@@ -653,7 +653,7 @@ ext_host_run :: proc(h: ^Ext_Host) -> int {
 
 // `diri-cua chrome-extension://<id>/`: started by the browser.
 ext_host_main :: proc(origin: string) -> int {
-	if origin != EXT_ORIGIN {
+	if !ext_is_allowed_origin(origin) {
 		fmt.eprintln("diri-cua: refusing native messaging from", origin)
 		return 1
 	}

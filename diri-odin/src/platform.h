@@ -34,6 +34,13 @@ enum {
     DIRI_EV_NOTIFY_OPEN = 13, /* text = thread id of a clicked system notification */
     DIRI_EV_MIDDLE_CLICK = 14, /* middle button pressed and released in place */
     DIRI_EV_MAGNIFY = 15, /* trackpad pinch: dx = magnification, key = phase bits (1 began, 4 ended, 8 smart zoom) */
+    DIRI_EV_KEY_UP = 16, /* a shortcut's key let go (it went down with Cmd or Ctrl): key and mods */
+};
+
+/* .phase on DIRI_EV_KEY_DOWN. 0: a key with no release to come (a menu item clicked, a synthetic key). */
+enum {
+    DIRI_KEY_PHASE_HELD = 1,   /* a real key press: a DIRI_EV_KEY_UP follows when it is let go */
+    DIRI_KEY_PHASE_REPEAT = 2, /* the key repeating while held */
 };
 
 enum {
@@ -392,7 +399,11 @@ void diri_os_notify_refresh_status(void);
 int32_t diri_os_notify_auth_status(void);
 bool diri_os_notify_sound_muted_by_system(void);
 void diri_os_open_notification_settings(void);
+void diri_os_open_privacy_settings(int32_t which);
+void diri_os_activate_app(void);
 void diri_os_allow_computer_use(int32_t which);
+int32_t diri_os_bundle_location_kind(void);
+bool diri_os_move_to_applications(char *err_buf, int32_t cap);
 void diri_os_play_sound(const char *name); /* a /System/Library/Sounds name, at alert volume */
 void diri_os_play_alert_sound(void);
 void diri_os_set_dock_badge(int32_t count);
@@ -512,6 +523,7 @@ float   diri_os_stt_audio_level(void);
 int32_t diri_os_stt_poll_transcript(char *out_buf, int32_t cap, bool *out_is_final);
 int32_t diri_os_stt_last_error(char *out_buf, int32_t cap);
 void    diri_os_voice_permission_status(bool *out_mic_granted, bool *out_speech_granted);
+void    diri_os_voice_permission_states(int32_t *out_mic, int32_t *out_speech);
 
 // Reactive Event Engine Bridge: Crypto HMAC, Loopback HTTP Webhook Listener, Slack Socket Mode, Outbound HTTP POST (src/events_bridge.m)
 void    diri_crypto_hmac_sha256_hex(const uint8_t *secret, int32_t secret_len, const uint8_t *data, int32_t data_len, char *out_hex65);

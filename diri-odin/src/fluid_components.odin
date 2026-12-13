@@ -670,9 +670,10 @@ Composer_Attachment_Hit :: struct {
 }
 
 Composer_Voice_Hit :: struct {
-	mic_r:    Rect,
-	cancel_r: Rect, // dictation pill ✕ (composer_voice.odin)
-	done_r:   Rect, // dictation pill ✓
+	mic_r:      Rect,
+	cancel_r:   Rect, // dictation pill ✕ (composer_voice.odin)
+	done_r:     Rect, // dictation pill ✓
+	settings_r: Rect, // "Settings" or "Continue" action inside permission pill
 }
 
 MAX_VISIBLE_QUEUED :: 4

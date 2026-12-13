@@ -95,6 +95,7 @@ float diri_os_stt_audio_level(void) { return 0; }
 int32_t diri_os_stt_poll_transcript(char *out, int32_t cap, bool *fin) { if (fin) *fin = false; return put("", out, cap); }
 int32_t diri_os_stt_last_error(char *out, int32_t cap) { return put("", out, cap); }
 void diri_os_voice_permission_status(bool *mic, bool *speech) { if (mic) *mic = false; if (speech) *speech = false; }
+void diri_os_voice_permission_states(int32_t *mic, int32_t *speech) { if (mic) *mic = 0; if (speech) *speech = 0; }
 
 // The welcome's sound and its closing wave, and marks drawn by the window server
 bool diri_os_audio_play(const float *s, int32_t n, double rate, float vol) { (void)s; (void)n; (void)rate; (void)vol; return false; }
@@ -124,7 +125,11 @@ int32_t diri_os_login_item_set(const char *plist, bool on, char *err, int32_t ca
 void diri_os_login_items_open_settings(void) {}
 int32_t diri_os_qr_modules(const uint8_t *s, int32_t len, uint8_t *out, int32_t cap) { (void)s; (void)len; (void)out; (void)cap; return 0; }
 void diri_os_announce(const char *text) { (void)text; }
+void diri_os_open_privacy_settings(int32_t which) { (void)which; }
+void diri_os_activate_app(void) {}
 void diri_os_allow_computer_use(int32_t which) { (void)which; }
+int32_t diri_os_bundle_location_kind(void) { return 0; }
+bool diri_os_move_to_applications(char *err_buf, int32_t cap) { put("", err_buf, cap); return false; }
 void diri_os_play_sound(const char *name) { (void)name; }
 void diri_os_play_alert_sound(void) {}
 void diri_os_set_dock_badge(int32_t n) { (void)n; }

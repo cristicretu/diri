@@ -1539,6 +1539,8 @@ void diri_os_lens_prepare(void) { diri_lens_prepare(g_device); }
 - (void)renderNow:(double)input_start_ms;
 - (void)renderPendingInput;
 - (void)dispatchSyntheticKey:(int32_t)key mods:(uint32_t)mods;
+- (void)dispatchSyntheticKey:(int32_t)key mods:(uint32_t)mods phase:(int32_t)phase;
+- (void)pushEvent:(DiriEvent)ev;
 @end
 
 @implementation DiriMetalView
@@ -1883,10 +1885,25 @@ static void perform_titlebar_double_click(NSWindow *win) {
 }
 
 - (void)dispatchSyntheticKey:(int32_t)key mods:(uint32_t)mods {
+    [self dispatchSyntheticKey:key mods:mods phase:0];
+}
+
+- (void)dispatchSyntheticKey:(int32_t)key mods:(uint32_t)mods phase:(int32_t)phase {
     double t0 = now_ms();
-    DiriEvent ev = { .kind = DIRI_EV_KEY_DOWN, .key = key, .mods = mods };
+    DiriEvent ev = { .kind = DIRI_EV_KEY_DOWN, .key = key, .mods = mods, .phase = phase };
     [self pushEvent:ev];
     [self renderNow:t0];
+}
+
+// DIRI_KEY_PHASE_* for a key down: held when a real key is behind it (its key up follows), repeat
+// when that key is auto-repeating. A menu item clicked with the mouse has neither.
+// The key of the shortcut held now: only its release is sent (DIRI_EV_KEY_UP), so typing costs nothing.
+static int g_shortcut_keycode = -1;
+
+static int32_t key_phase_of(NSEvent *e) {
+    if (!e || e.type != NSEventTypeKeyDown) return 0;
+    if (e.modifierFlags & (NSEventModifierFlagCommand | NSEventModifierFlagControl)) g_shortcut_keycode = e.keyCode;
+    return DIRI_KEY_PHASE_HELD | (e.isARepeat ? DIRI_KEY_PHASE_REPEAT : 0);
 }
 
 // Standard macOS Responder Chain Edit Actions (routes Edit menu & ⌘X/C/V/A/Z/⇧Z cleanly without breaking NSOpenPanel!)
@@ -2097,7 +2114,7 @@ static NSPoint g_middle_down;
     }
     if (!_handled_ime_text) {
         if (is_control_key || has_cmd_or_ctrl) {
-            DiriEvent ev = { .kind = DIRI_EV_KEY_DOWN, .key = key, .mods = mods };
+            DiriEvent ev = { .kind = DIRI_EV_KEY_DOWN, .key = key, .mods = mods, .phase = key_phase_of(e) };
             // Also include unshifted character for Ctrl+<letter> so terminal PTYs get every Ctrl+A..Z!
             NSString *raw_chars = e.charactersIgnoringModifiers;
             if (raw_chars.length > 0) {
@@ -4594,7 +4611,8 @@ static void show_and_focus_main_window(void) {
     }
     DiriMetalView *v = g_active_view;
     if (v) {
-        [v dispatchSyntheticKey:key mods:mods | from_menu];
+        // A key equivalent (⌘T held) repeats through here: say so, so a press stays one action.
+        [v dispatchSyntheticKey:key mods:mods | from_menu phase:key_phase_of(NSApp.currentEvent)];
     }
 }
 
@@ -5107,6 +5125,18 @@ void diri_os_run(const char *title, int32_t width, int32_t height, DiriFrameFn f
         [vev addSubview:view];
         g_active_view = view;
         attach_fd_watch_if_ready();
+        // Key ups, for the hold of ⌘T (launch_ring.odin). AppKit never sends keyUp: to the view
+        // while ⌘ is down, so a local monitor reads them on their way through the app.
+        [NSEvent addLocalMonitorForEventsMatchingMask:NSEventMaskKeyUp handler:^NSEvent *(NSEvent *e) {
+            DiriMetalView *v = g_active_view;
+            if (v && e.window == v.window && e.keyCode == g_shortcut_keycode) {
+                g_shortcut_keycode = -1;
+                DiriEvent ev = { .kind = DIRI_EV_KEY_UP, .key = translate_key(e.keyCode), .mods = translate_mods(e.modifierFlags) };
+                [v pushEvent:ev];
+                [v renderNow:now_ms()];
+            }
+            return e;
+        }];
 
         g_dark_chrome = true;
         win.appearance = [NSAppearance appearanceNamed:NSAppearanceNameDarkAqua];
@@ -5293,7 +5323,23 @@ void diri_os_notify_request_auth(void) {
             UNNotificationRequest *pending = g_notify_pending;
             g_notify_pending = nil;
             if (granted && pending) diri_notify_add(pending);
-            diri_os_notify_refresh_status();
+            // Refresh status; if the user missed or dismissed a background prompt and status
+            // is still NotDetermined, release the latch so "Allow now" in Settings works.
+            UNUserNotificationCenter *cc = diri_notify_center();
+            if (cc) {
+                [cc getNotificationSettingsWithCompletionHandler:^(UNNotificationSettings *st) {
+                    int32_t s = (int32_t)st.authorizationStatus;
+                    bool muted = (st.soundSetting == UNNotificationSettingDisabled);
+                    dispatch_async(dispatch_get_main_queue(), ^{
+                        g_notify_auth = s;
+                        g_notify_sound_setting_off = muted;
+                        if (s == UNAuthorizationStatusNotDetermined) g_notify_auth_requested = NO;
+                        diri_notify_wake();
+                    });
+                }];
+            } else {
+                diri_os_notify_refresh_status();
+            }
         });
     }];
 }
@@ -5392,19 +5438,63 @@ void diri_os_open_notification_settings(void) {
     }
 }
 
-// Settings › Computer use: puts Diri in macOS's list for a permission (the first time, macOS asks)
-// and opens that list. 0 = Accessibility, 1 = Screen Recording.
-void diri_os_allow_computer_use(int32_t which) {
+// Opens the exact System Settings > Privacy & Security pane directly (no blocking prompt).
+// 0 = Accessibility, 1 = Screen Recording, 2 = Microphone, 3 = Speech Recognition.
+void diri_os_open_privacy_settings(int32_t which) {
     if (!diri_alerts_live()) return;
     NSString *page = @"Privacy_Accessibility";
-    if (which == 1) {
-        page = @"Privacy_ScreenCapture";
-        CGRequestScreenCaptureAccess();
-    } else {
-        AXIsProcessTrustedWithOptions((__bridge CFDictionaryRef)@{(__bridge NSString *)kAXTrustedCheckOptionPrompt : @YES});
+    switch (which) {
+        case 0: page = @"Privacy_Accessibility"; break;
+        case 1: page = @"Privacy_ScreenCapture"; break;
+        case 2: page = @"Privacy_Microphone"; break;
+        case 3: page = @"Privacy_SpeechRecognition"; break;
+        default: break;
     }
     NSString *u = [@"x-apple.systempreferences:com.apple.preference.security?" stringByAppendingString:page];
     [[NSWorkspace sharedWorkspace] openURL:[NSURL URLWithString:u]];
+}
+
+// Brings Diri back to the front (e.g. right after macOS or the browser finishes a setup step).
+void diri_os_activate_app(void) {
+    if (!diri_alerts_live()) return;
+    dispatch_async(dispatch_get_main_queue(), ^{
+        if (@available(macOS 14.0, *)) {
+            [NSApp activate];
+        } else {
+            [NSApp activateIgnoringOtherApps:YES];
+        }
+        [NSApp.mainWindow makeKeyAndOrderFront:nil];
+    });
+}
+
+// Registers Diri in macOS's privacy list and opens System Settings without stacking a blocking
+// TCC alert on top of System Settings. 0 = Accessibility, 1 = Screen Recording.
+void diri_os_allow_computer_use(int32_t which) {
+    if (!diri_alerts_live()) return;
+    static bool ax_prompted = false;
+    static bool sr_prompted = false;
+    if (which == 1) {
+        if (!sr_prompted) {
+            sr_prompted = true;
+            CGRequestScreenCaptureAccess();
+            // CGRequestScreenCaptureAccess() is a no-op if already denied/registered; open Settings
+            // cleanly after a brief beat so the user always lands on the toggle.
+            dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(180 * NSEC_PER_MSEC)), dispatch_get_main_queue(), ^{
+                diri_os_open_privacy_settings(1);
+            });
+        } else {
+            diri_os_open_privacy_settings(1);
+        }
+    } else {
+        if (!ax_prompted) {
+            ax_prompted = true;
+            // First time: trigger macOS's native Accessibility prompt (which registers Diri in
+            // the list and offers "Open System Settings") without popping System Settings over it.
+            AXIsProcessTrustedWithOptions((__bridge CFDictionaryRef)@{(__bridge NSString *)kAXTrustedCheckOptionPrompt : @YES});
+        } else {
+            diri_os_open_privacy_settings(0);
+        }
+    }
 }
 
 // System Sound Services: plays at the user's alert volume on the sound-effects output device,

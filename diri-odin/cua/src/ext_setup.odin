@@ -25,6 +25,30 @@ import "core:time"
 // application folders, so tests never touch the person's real browsers.
 // ═════════════════════════════════════════════════════════════════════════════
 
+// Chrome Web Store extension ID once published (or DIRI_CUA_CWS_ID for staging/tests).
+// Native Messaging manifests allow both the bundled unpacked ID and the store ID.
+EXT_CWS_ID           :: ""
+
+ext_cws_id :: proc(allocator := context.temp_allocator) -> string {
+	if env := strings.trim_space(os.get_env("DIRI_CUA_CWS_ID", allocator)); len(env) > 0 do return env
+	return EXT_CWS_ID
+}
+
+ext_cws_url :: proc(allocator := context.temp_allocator) -> string {
+	id := ext_cws_id(context.temp_allocator)
+	if len(id) == 0 do return ""
+	return fmt.aprintf("https://chromewebstore.google.com/detail/diri/%s", id, allocator = allocator)
+}
+
+ext_is_allowed_origin :: proc(origin: string, cws_override := "") -> bool {
+	if origin == EXT_ORIGIN do return true
+	cws := len(cws_override) > 0 ? cws_override : ext_cws_id(context.temp_allocator)
+	if len(cws) > 0 {
+		if origin == fmt.tprintf("chrome-extension://%s/", cws) do return true
+	}
+	return false
+}
+
 Ext_Browser :: struct {
 	name:    string, // shown to the person
 	app:     string, // bundle name in /Applications (macOS), relative exe path (Windows), or primary binary (Linux)
@@ -59,6 +83,26 @@ when ODIN_OS == .Windows {
 		{"Microsoft Edge", "microsoft-edge", "microsoft-edge"},
 		{"Vivaldi", "vivaldi", "vivaldi"},
 	}
+}
+
+ext_browser_ext_url :: proc(name: string) -> string {
+	switch name {
+	case "Arc": return "arc://extensions"
+	case "Brave": return "brave://extensions"
+	case "Microsoft Edge": return "edge://extensions"
+	case "Vivaldi": return "vivaldi://extensions"
+	}
+	return "chrome://extensions"
+}
+
+// Human-readable name of a macOS .app path (e.g. "/System/Volumes/Preboot/.../Safari.app" -> "Safari").
+ext_default_browser_name :: proc(default_app: string) -> string {
+	p := strings.trim_right(default_app, "/")
+	if len(p) == 0 do return ""
+	for b in EXT_BROWSERS do if strings.has_suffix(p, b.app) do return b.name
+	if s := strings.last_index_byte(p, '/'); s >= 0 do p = p[s + 1:]
+	if strings.has_suffix(p, ".app") do p = p[:len(p) - 4]
+	return p
 }
 
 ext_setup_home :: proc() -> string {
@@ -167,12 +211,19 @@ ext_host_manifest_dir :: proc(b: Ext_Browser) -> string {
 	}
 }
 
-ext_host_manifest_json :: proc(host_bin: string, allocator := context.temp_allocator) -> string {
+ext_host_manifest_json :: proc(host_bin: string, allocator := context.temp_allocator, cws_override := "") -> string {
 	sb: strings.Builder
 	strings.builder_init(&sb, allocator)
 	strings.write_string(&sb, `{"name":"` + EXT_HOST_NAME + `","description":"Diri computer use","path":`)
 	write_json_string(&sb, host_bin)
-	strings.write_string(&sb, `,"type":"stdio","allowed_origins":["` + EXT_ORIGIN + `"]}`)
+	strings.write_string(&sb, `,"type":"stdio","allowed_origins":["` + EXT_ORIGIN + `"`)
+	cws := len(cws_override) > 0 ? cws_override : ext_cws_id(context.temp_allocator)
+	if len(cws) > 0 {
+		strings.write_string(&sb, `,"chrome-extension://`)
+		strings.write_string(&sb, cws)
+		strings.write_string(&sb, `/"`)
+	}
+	strings.write_string(&sb, `]}`)
 	strings.write_byte(&sb, '\n')
 	return strings.to_string(sb)
 }
@@ -295,9 +346,15 @@ ext_setup_json :: proc(r: Ext_Setup_Result, allocator := context.temp_allocator)
 	}
 	strings.write_string(&sb, `],"preferred":`)
 	write_json_string(&sb, r.preferred)
+	strings.write_string(&sb, `,"ext_url":`)
+	write_json_string(&sb, ext_browser_ext_url(r.preferred))
 	strings.write_string(&sb, `,"extension_dir":`)
 	write_json_string(&sb, r.ext_dir)
 	strings.write_string(&sb, `,"extension_id":"` + EXT_ID + `"`)
+	if cws := ext_cws_url(context.temp_allocator); len(cws) > 0 {
+		strings.write_string(&sb, `,"cws_url":`)
+		write_json_string(&sb, cws)
+	}
 	if len(r.error) > 0 {
 		strings.write_string(&sb, `,"error":`)
 		write_json_string(&sb, r.error)
@@ -325,25 +382,32 @@ ext_declined_path :: proc() -> string {
 	return fmt.tprintf("%s/declined", ext_bridge_dir())
 }
 
-// Opens the browser's extensions page and shows the extension folder, both in the
-// background apart from the browser window the person is about to use.
+// Opens the browser's extensions page (or Chrome Web Store once published) and highlights the
+// extension *folder* itself in Finder (never manifest.json, which Chrome rejects on drop).
 ext_open_install_page :: proc(r: Ext_Setup_Result) {
 	app := ""
+	url := "chrome://extensions"
 	for b in EXT_BROWSERS {
 		if b.name == r.preferred {
 			app = ext_browser_app_path(b)
+			url = ext_browser_ext_url(b.name)
 			break
 		}
 	}
+	cws := ext_cws_url(context.temp_allocator)
+	if len(cws) > 0 do url = cws
 	when ODIN_OS == .Windows {
-		if len(app) > 0 do _ = ext_run({app, "chrome://extensions"})
-		_ = ext_run({"explorer.exe", r.ext_dir})
+		if len(app) > 0 do _ = ext_run({app, url})
+		else if len(cws) > 0 do _ = ext_run({"explorer.exe", cws})
+		if len(cws) == 0 do _ = ext_run({"explorer.exe", r.ext_dir})
 	} else when ODIN_OS == .Darwin {
-		if len(app) > 0 do _ = ext_run({"/usr/bin/open", "-a", app, "chrome://extensions"})
-		_ = ext_run({"/usr/bin/open", "-R", fmt.tprintf("%s/manifest.json", r.ext_dir)})
+		if len(app) > 0 do _ = ext_run({"/usr/bin/open", "-a", app, url})
+		else if len(cws) > 0 do _ = ext_run({"/usr/bin/open", cws})
+		if len(cws) == 0 do _ = ext_run({"/usr/bin/open", "-R", r.ext_dir})
 	} else {
-		if len(app) > 0 do _ = ext_run({app, "chrome://extensions"})
-		_ = ext_run({"xdg-open", r.ext_dir})
+		if len(app) > 0 do _ = ext_run({app, url})
+		else if len(cws) > 0 do _ = ext_run({"xdg-open", cws})
+		if len(cws) == 0 do _ = ext_run({"xdg-open", r.ext_dir})
 	}
 }
 
@@ -356,15 +420,43 @@ ext_run :: proc(argv: []string) -> bool {
 	return st.exited && st.exit_code == 0
 }
 
-// Status for Settings & diagnostics: {"connected":bool,"browser":...,"profile":...,"profiles":[...],"set_up":bool}.
+// Status for Settings, Computer Use onboarding, & diagnostics.
 ext_status_json :: proc(allocator := context.temp_allocator) -> string {
 	connected := ext_connect()
 	prof, prof_dir := ext_connected_profile()
+	def_buf: [2048]u8
+	def_app := ""
+	if n := cua_hal_default_browser_path(&def_buf[0], i32(len(def_buf))); n > 0 do def_app = string(def_buf[:n])
+	def_name := ext_default_browser_name(def_app)
+	preferred := ""
+	installed := make([dynamic]string, 0, len(EXT_BROWSERS), context.temp_allocator)
+	for b in EXT_BROWSERS {
+		app := ext_browser_app_path(b)
+		if len(app) == 0 do continue
+		append(&installed, b.name)
+		if len(preferred) == 0 do preferred = b.name
+		if len(def_app) > 0 && strings.trim_right(def_app, "/") == app do preferred = b.name
+	}
 	sb: strings.Builder
 	strings.builder_init(&sb, allocator)
 	fmt.sbprintf(&sb, `{{"connected":%s,"set_up":%s,"browser":`, connected ? "true" : "false", ext_setup_done() ? "true" : "false")
 	write_json_string(&sb, connected ? ext_connected_browser() : "")
-	strings.write_string(&sb, `,"profile":`)
+	strings.write_string(&sb, `,"preferred":`)
+	write_json_string(&sb, preferred)
+	strings.write_string(&sb, `,"default_browser":`)
+	write_json_string(&sb, def_name)
+	strings.write_string(&sb, `,"ext_url":`)
+	write_json_string(&sb, ext_browser_ext_url(preferred))
+	strings.write_string(&sb, `,"extension_dir":`)
+	write_json_string(&sb, ext_installed_extension_dir())
+	strings.write_string(&sb, `,"cws_url":`)
+	write_json_string(&sb, ext_cws_url(context.temp_allocator))
+	strings.write_string(&sb, `,"browsers":[`)
+	for b, i in installed {
+		if i > 0 do strings.write_byte(&sb, ',')
+		write_json_string(&sb, b)
+	}
+	strings.write_string(&sb, `],"profile":`)
 	write_json_string(&sb, prof)
 	strings.write_string(&sb, `,"profile_dir":`)
 	write_json_string(&sb, prof_dir)
@@ -441,14 +533,22 @@ ext_repair_to :: proc(host_bin: string) -> (n: int) {
 	return
 }
 
-// `diri-cua browser-setup [--open]`
-ext_setup_main :: proc(open_page: bool) -> int {
+// `diri-cua browser-setup [--open] [--browser <name>]`
+ext_setup_main :: proc(open_page: bool, browser_override := "") -> int {
 	host := os.args[0]
 	if p, err := os.get_executable_path(context.temp_allocator); err == nil do host = p
 	buf: [2048]u8
 	default_app := ""
 	if n := cua_hal_default_browser_path(&buf[0], i32(len(buf))); n > 0 do default_app = string(buf[:n])
 	r := ext_setup(host, ext_bundled_extension_dir(), default_app)
+	if len(browser_override) > 0 {
+		for b in r.browsers {
+			if b == browser_override {
+				r.preferred = b
+				break
+			}
+		}
+	}
 	if len(r.error) == 0 {
 		_ = os.remove(ext_declined_path())
 		if open_page do ext_open_install_page(r)

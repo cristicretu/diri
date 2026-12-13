@@ -55,10 +55,10 @@ bt_shot :: proc(name: string) {
 	_ = diri_os_headless_render_png(cp, g_bt.qc, g_bt.w, g_bt.h, &bg[0])
 }
 
-// Needs-you breath quads in the last frame (amber; a done row's green light is not one).
+// Breath quads in the last frame.
 @(private = "file")
 bt_lit :: proc() -> (n: int) {
-	for q in g_bt.quads[:g_bt.qc] do if q.kind == BREATH_KIND && q.r > q.g do n += 1
+	for q in g_bt.quads[:g_bt.qc] do if q.kind == BREATH_KIND do n += 1
 	return
 }
 

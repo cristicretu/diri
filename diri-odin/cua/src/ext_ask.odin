@@ -124,6 +124,43 @@ cua_ask_tab :: proc(title, url: string) -> (allow: bool, why: string) {
 	return cua_ask("tab", title, url)
 }
 
+@(private = "file")
+g_desktop_perms_asked: bool
+
+@(private = "file")
+desktop_perms_fresh_granted :: proc() -> bool {
+	p := cua_hal_check_permissions()
+	if p.accessibility && p.screen_recording do return true
+	// macOS caches Screen Recording per process; spawn ourselves fresh to observe a new grant.
+	exe := os.args[0]
+	if ep, err := os.get_executable_path(context.temp_allocator); err == nil do exe = ep
+	st, stdout, _, err := os.process_exec(os.Process_Desc{command = {exe, "call", "check_permissions", "{}"}}, context.temp_allocator)
+	if err != nil || !st.exited do return false
+	s := string(stdout)
+	return strings.contains(s, `"accessibility":true`) && strings.contains(s, `"screen_recording":true`)
+}
+
+// Called before desktop Mac-app CUA calls when Accessibility or Screen Recording is missing.
+// Shows an in-chat card once per chat ("Let Claude use Mac apps?"); if the person clicks Set up,
+// Diri opens the guided Computer Use onboarding flow and this waits until both permissions are on.
+desktop_offer_perms :: proc() -> bool {
+	when ODIN_OS != .Darwin {
+		return true
+	}
+	p := cua_hal_check_permissions()
+	if p.accessibility && p.screen_recording do return true
+	if g_desktop_perms_asked || len(cua_ask_thread()) == 0 do return false
+	g_desktop_perms_asked = true
+	allow, _ := cua_ask("desktop_perms", "", "")
+	if !allow do return false
+	start := time.tick_now()
+	for time.duration_seconds(time.tick_since(start)) < 300 {
+		if desktop_perms_fresh_granted() do return true
+		time.sleep(750 * time.Millisecond)
+	}
+	return false
+}
+
 // ── Fast UI Handoff via Diri Daemon (`@Fast` / low-effort child executor) ────
 
 // Streams daemon lines skipping giant `ev:"state"` broadcasts until a small line
