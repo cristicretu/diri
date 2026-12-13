@@ -227,17 +227,19 @@ open_target :: proc(
 	rep.pid = r.pid
 	rep.app = strings.clone(cstr_buf_to_string(r.app_name[:]), allocator)
 
-	// Find the opened app's primary window right away (up to 2500 ms) so callers don't
+	// Find the opened app's primary window right away so callers don't
 	// have to spend 2 extra LLM turns on `cua_list_surfaces` + `cua_observe`.
 	if r.pid > 0 && reg != nil && !reg.mock_only {
 		prefer_title := open_file_prefer_title(url)
+		max_wait_ms := len(prefer_title) > 0 ? f64(4500) : f64(3500)
+		tried_new_win := false
 		t_wait := time.tick_now()
 		win_buf: [128]Cua_Window_Info
 		for {
 			elapsed := time.duration_milliseconds(time.tick_since(t_wait))
 			n := cua_hal_list_windows(&win_buf[0], i32(len(win_buf)))
 			found_wid, is_mirror, matched_title := select_best_app_window_ex(win_buf[:n], r.pid, prefer_title)
-			if found_wid > 0 && (len(prefer_title) == 0 || matched_title || elapsed >= 1500) {
+			if found_wid > 0 && (len(prefer_title) == 0 || matched_title || elapsed >= 2500) {
 				pref := is_mirror ? "mirror" : "win"
 				rep.surface = fmt.aprintf("%s:%d", pref, found_wid, allocator = allocator)
 				// Brief settle (120ms) so self-activating apps are still caught by focus guard.
@@ -246,7 +248,14 @@ open_target :: proc(
 				}
 				break
 			}
-			if elapsed >= 2500 do break
+			// Some apps (e.g. Ghostty) only create their initial window on didBecomeActive;
+			// invoke File > New Window via AXMenuBar in the background so they open a window
+			// with zero focus steal.
+			if found_wid == 0 && len(url) == 0 && !tried_new_win && elapsed >= 900 {
+				tried_new_win = true
+				_ = cua_hal_ax_invoke_menu(r.pid, "File > New Window", nil, 0)
+			}
+			if elapsed >= max_wait_ms do break
 			time.sleep(40 * time.Millisecond)
 		}
 	}

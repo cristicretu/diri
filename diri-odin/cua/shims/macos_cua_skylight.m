@@ -38,6 +38,7 @@ typedef int32_t (*fn_SLPSReleaseKeyFocusWithID)(uint32_t token_id);
 typedef CGSSpaceID (*fn_SLSGetActiveSpace)(CGSConnectionID cid);
 typedef CFArrayRef (*fn_SLSCopyManagedDisplaySpaces)(CGSConnectionID cid);
 typedef CFArrayRef (*fn_SLSCopySpacesForWindows)(CGSConnectionID cid, uint32_t mask, CFArrayRef wids);
+typedef int32_t (*fn_SLSWindowIsOrderedIn)(CGSConnectionID cid, uint32_t wid, bool *out_ordered_in);
 typedef CFArrayRef (*fn_SLSHWCaptureWindowList)(CGSConnectionID cid, const uint32_t *wids, uint32_t count, uint32_t opts);
 
 typedef AXError (*fn_AXUIElementGetWindow)(AXUIElementRef el, CGWindowID *out);
@@ -59,6 +60,7 @@ typedef struct {
     fn_SLSGetActiveSpace                 get_active_space;
     fn_SLSCopyManagedDisplaySpaces       copy_managed_display_spaces;
     fn_SLSCopySpacesForWindows           copy_spaces_for_windows;
+    fn_SLSWindowIsOrderedIn              window_is_ordered_in;
     fn_SLSHWCaptureWindowList            hw_capture_window_list;
 
     fn_AXUIElementGetWindow              ax_get_window;
@@ -99,6 +101,10 @@ static void cua_sl_init(void) {
         g_sl.get_active_space            = (fn_SLSGetActiveSpace)dlsym(sym_src, "SLSGetActiveSpace");
         g_sl.copy_managed_display_spaces = (fn_SLSCopyManagedDisplaySpaces)dlsym(sym_src, "SLSCopyManagedDisplaySpaces");
         g_sl.copy_spaces_for_windows     = (fn_SLSCopySpacesForWindows)dlsym(sym_src, "SLSCopySpacesForWindows");
+        g_sl.window_is_ordered_in        = (fn_SLSWindowIsOrderedIn)dlsym(sym_src, "SLSWindowIsOrderedIn");
+        if (!g_sl.window_is_ordered_in) {
+            g_sl.window_is_ordered_in    = (fn_SLSWindowIsOrderedIn)dlsym(sym_src, "CGSWindowIsOrderedIn");
+        }
         g_sl.hw_capture_window_list = (fn_SLSHWCaptureWindowList)dlsym(sym_src, "SLSHWCaptureWindowList");
 
         g_sl.ax_get_window               = (fn_AXUIElementGetWindow)dlsym(RTLD_DEFAULT, "_AXUIElementGetWindow");
@@ -318,6 +324,22 @@ bool cua_sl_is_window_off_space(uint32_t wid) {
     }
 }
 
+// Returns true when WindowServer reports `wid` as ordered-in (or when the SPI
+// is unavailable so future macOS releases degrade safely without hiding windows).
+bool cua_sl_window_is_ordered_in(uint32_t wid) {
+    cua_sl_init();
+    if (wid == 0 || !g_sl.main_cid || !g_sl.window_is_ordered_in) {
+        return true;
+    }
+    CGSConnectionID cid = g_sl.main_cid();
+    if (cid == 0) return true;
+    bool ordered = true;
+    if (g_sl.window_is_ordered_in(cid, wid, &ordered) != 0) {
+        return true;
+    }
+    return ordered;
+}
+
 CGImageRef cua_sl_capture_window_hw(uint32_t wid) {
     cua_sl_init();
     if (wid == 0 || !g_sl.main_cid || !g_sl.hw_capture_window_list) return NULL;
@@ -461,25 +483,84 @@ bool cua_sl_pid_is_chromium_family(int32_t pid, const char *bundle_id) {
             strcasestr(bundle_id, "vscode") || strcasestr(bundle_id, "cursor") ||
             strcasestr(bundle_id, "slack") || strcasestr(bundle_id, "discord") ||
             strcasestr(bundle_id, "notion") || strcasestr(bundle_id, "figma") ||
-            strcasestr(bundle_id, "linear") || strcasestr(bundle_id, "obsidian")) {
+            strcasestr(bundle_id, "linear") || strcasestr(bundle_id, "obsidian") ||
+            strcasestr(bundle_id, "spotify") || strcasestr(bundle_id, "anki")) {
             return true;
         }
     }
     if (pid <= 0) return false;
     char pathbuf[PROC_PIDPATHINFO_MAXSIZE];
     if (proc_pidpath((int)pid, pathbuf, sizeof(pathbuf)) <= 0) return false;
-    // Check Contents/Frameworks for Electron Framework or Chromium Embedded Framework.
+    // Check Contents/Frameworks for Electron, CEF, or QtWebEngine.
     char *contents = strstr(pathbuf, "/Contents/MacOS/");
     if (!contents) return false;
     size_t prefix_len = (size_t)(contents - pathbuf);
-    if (prefix_len + 80 >= sizeof(pathbuf)) return false;
+    if (prefix_len + 96 >= sizeof(pathbuf)) return false;
 
-    char probe[PROC_PIDPATHINFO_MAXSIZE + 96];
+    char probe[PROC_PIDPATHINFO_MAXSIZE + 128];
     snprintf(probe, sizeof(probe), "%.*s/Contents/Frameworks/Electron Framework.framework", (int)prefix_len, pathbuf);
     if (access(probe, F_OK) == 0) return true;
     snprintf(probe, sizeof(probe), "%.*s/Contents/Frameworks/Chromium Embedded Framework.framework", (int)prefix_len, pathbuf);
     if (access(probe, F_OK) == 0) return true;
+    snprintf(probe, sizeof(probe), "%.*s/Contents/Frameworks/QtWebEngineCore.framework", (int)prefix_len, pathbuf);
+    if (access(probe, F_OK) == 0) return true;
     return false;
+}
+
+static void cua_sl_copy_bundle_id(int32_t pid, char *out, size_t cap) {
+    if (!out || cap == 0) return;
+    out[0] = '\0';
+    if (pid <= 0) return;
+    @autoreleasepool {
+        NSRunningApplication *app = [NSRunningApplication runningApplicationWithProcessIdentifier:pid];
+        NSString *bid = app.bundleIdentifier;
+        if (bid && bid.length > 0) {
+            strlcpy(out, bid.UTF8String, cap);
+        }
+    }
+}
+
+// Apps with custom WebKit/Gecko/Metal/GPUI/iWork input loops that ignore PID-posted
+// background mouse/keyboard events unless their NSWindow receives synthetic background
+// ApplicationActivated + make-key records (never steals frontmost focus).
+bool cua_sl_pid_needs_key_prime(int32_t pid, const char *bundle_id) {
+    char buf[160];
+    const char *bid = bundle_id;
+    if (!bid || !bid[0]) {
+        cua_sl_copy_bundle_id(pid, buf, sizeof(buf));
+        bid = buf;
+    }
+    if (!bid || !bid[0]) return false;
+    return strcasestr(bid, "com.apple.Safari") != NULL ||
+           strcasestr(bid, "org.mozilla.") != NULL ||
+           strcasestr(bid, "app.zen-browser.") != NULL ||
+           strcasestr(bid, "org.waterfox.") != NULL ||
+           strcasestr(bid, "org.zotero.") != NULL ||
+           strcasestr(bid, "com.apple.iWork.") != NULL ||
+           strcasestr(bid, "dev.zed.") != NULL ||
+           strcasestr(bid, "com.mitchellh.ghostty") != NULL ||
+           strcasestr(bid, "org.alacritty") != NULL ||
+           strcasestr(bid, "net.kovidgoyal.kitty") != NULL ||
+           strcasestr(bid, "com.github.wez.wezterm") != NULL ||
+           strcasestr(bid, "com.apple.ScreenContinuity") != NULL;
+}
+
+// Apps whose keyDown/Metal input handlers inspect virtual keycodes (or read only
+// event.characters[0]) and drop batched keycode=0 Unicode CGEvent chunks.
+bool cua_sl_pid_needs_physical_keys(int32_t pid, const char *bundle_id) {
+    char buf[160];
+    const char *bid = bundle_id;
+    if (!bid || !bid[0]) {
+        cua_sl_copy_bundle_id(pid, buf, sizeof(buf));
+        bid = buf;
+    }
+    if (!bid || !bid[0]) return false;
+    return strcasestr(bid, "com.apple.calculator") != NULL ||
+           strcasestr(bid, "dev.zed.") != NULL ||
+           strcasestr(bid, "com.mitchellh.ghostty") != NULL ||
+           strcasestr(bid, "org.alacritty") != NULL ||
+           strcasestr(bid, "net.kovidgoyal.kitty") != NULL ||
+           strcasestr(bid, "com.github.wez.wezterm") != NULL;
 }
 
 bool cua_hal_is_security_prompt_pid(int32_t pid) {

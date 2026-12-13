@@ -31,6 +31,7 @@ extern void           cua_sl_set_window_location(CGEventRef ev, double wx, doubl
 extern void           cua_sl_stamp_mouse_fields(CGEventRef ev, int32_t pid, uint32_t wid, int64_t click_group, int64_t event_num, int64_t click_state, int64_t button_num, int64_t subtype, double wx, double wy);
 extern bool           cua_sl_prime_background_window(int32_t pid, uint32_t wid, bool make_key);
 extern bool           cua_sl_is_window_off_space(uint32_t wid);
+extern bool           cua_sl_window_is_ordered_in(uint32_t wid);
 extern CGImageRef     cua_sl_capture_window_hw(uint32_t wid);
 extern bool           cua_sl_ax_get_window(AXUIElementRef el, CGWindowID *out_wid);
 extern CFDataRef      cua_sl_ax_create_remote_token(AXUIElementRef el);
@@ -38,6 +39,8 @@ extern AXUIElementRef cua_sl_ax_from_remote_token(CFDataRef token);
 extern AXUIElementRef cua_sl_find_off_space_ax_window(int32_t pid, uint32_t target_wid);
 extern uint64_t       cua_sl_proc_start_token(int32_t pid);
 extern bool           cua_sl_pid_is_chromium_family(int32_t pid, const char *bundle_id);
+extern bool           cua_sl_pid_needs_key_prime(int32_t pid, const char *bundle_id);
+extern bool           cua_sl_pid_needs_physical_keys(int32_t pid, const char *bundle_id);
 
 // ── String & Window Geometry Helpers ─────────────────────────────────────────
 
@@ -201,8 +204,13 @@ int32_t cua_hal_list_windows(CuaWindowInfo *out, int32_t cap) {
             if (is_mirror) cua_hal_warm_ocr_async();
             bool off_space = (!onscreen) ? cua_sl_is_window_off_space(wid) : false;
 
-            // Keep onscreen windows, iPhone Mirroring, real off-Space windows, or titled background windows.
-            if (!is_mirror && !onscreen && !off_space && title.length == 0) continue;
+            // Reject ordered-out / closed ghost WindowServer tombstones on the active Space
+            // (e.g., dead Electron BrowserWindows after renderer reload or closed About panels).
+            // Real windows on other macOS Desktops have off_space=true; visible ones have onscreen=true.
+            if (!is_mirror && !onscreen && !off_space) {
+                if (!cua_sl_window_is_ordered_in(wid)) continue;
+                if (title.length == 0) continue;
+            }
             if (layer != 0 && !onscreen) continue; // Only surface live sheets/dialogs
 
             CuaWindowInfo *w = &out[count++];
@@ -849,17 +857,19 @@ static void cua_ax_enable_web_tree_if_needed(AXUIElementRef app, int32_t pid, ui
     NSRunningApplication *ra = [NSRunningApplication runningApplicationWithProcessIdentifier:pid];
     NSString *bid = ra.bundleIdentifier ?: @"";
     bool is_iwork_or_excel = [bid hasPrefix:@"com.apple.iWork."] || [bid isEqualToString:@"com.microsoft.Excel"];
-    if (!cua_sl_pid_is_chromium_family(pid, bid.UTF8String) && !is_iwork_or_excel) {
+    bool is_gecko = [bid hasPrefix:@"org.mozilla."] || [bid hasPrefix:@"app.zen-browser."] ||
+                    [bid hasPrefix:@"org.waterfox."] || [bid hasPrefix:@"org.zotero."];
+    if (!cua_sl_pid_is_chromium_family(pid, bid.UTF8String) && !is_iwork_or_excel && !is_gecko) {
         return; // Native AppKit/SwiftUI apps need zero web-AX activation and zero stall!
     }
 
     AXUIElementSetMessagingTimeout(app, 0.25f);
     AXError err = kAXErrorFailure;
-    if (is_iwork_or_excel) {
-        // Apple Numbers/Pages/Keynote and Excel lazily populate AXLayoutArea/AXTable/AXCell
-        // when AXEnhancedUserInterface is toggled (even if the setter returns -25208).
+    if (is_iwork_or_excel || is_gecko) {
+        // Apple iWork, Excel, and Mozilla Gecko (Firefox/Zen/Zotero) lazily expose
+        // their full AX tree only after AXEnhancedUserInterface is enabled.
         err = AXUIElementSetAttributeValue(app, CFSTR("AXEnhancedUserInterface"), kCFBooleanTrue);
-        usleep(50 * 1000);
+        usleep(is_gecko ? (80 * 1000) : (50 * 1000));
         return;
     }
     err = AXUIElementSetAttributeValue(app, CFSTR("AXManualAccessibility"), kCFBooleanTrue);
@@ -1066,6 +1076,19 @@ int32_t cua_hal_read_ax_tree(
             ctx.skip = web;
         }
         ax_walk_node(&ctx, root, 0, 0, 0, false, false, cap);
+        // If a Chromium/CEF/Electron/Gecko app only exposed window chrome (<= 4 nodes),
+        // its WebView was likely still mounting during cold launch; evict it from g_ax_enabled
+        // so the next observe re-triggers AXManualAccessibility / AXEnhancedUserInterface.
+        if (ctx.count <= 4) {
+            pthread_mutex_lock(&g_ax_en_mu);
+            for (uint32_t i = 0; i < CUA_AX_ENABLED_CAP; i++) {
+                if (g_ax_enabled[i].pid == pid && g_ax_enabled[i].start == proc_start) {
+                    g_ax_enabled[i].pid = 0;
+                    g_ax_enabled[i].start = 0;
+                }
+            }
+            pthread_mutex_unlock(&g_ax_en_mu);
+        }
         if (web) CFRelease(web);
         if (toolbar) CFRelease(toolbar);
 
@@ -2427,24 +2450,28 @@ bool cua_hal_post_mouse_ex(
     double wy = bounds.size.height * norm_y;
     CGPoint pt = CGPointMake(bounds.origin.x + wx, bounds.origin.y + wy);
 
-    if (cua_pid_is_iphone_mirror(pid) && window_id != 0) {
-        (void)cua_sl_prime_background_window(pid, window_id, true);
-        usleep(12 * 1000);
-    }
-
     int64_t group = atomic_fetch_add(&g_click_group_seq, 1);
     bool is_mirror = cua_pid_is_iphone_mirror(pid);
-    int64_t subtype = is_mirror ? 0 : 3;
+    bool needs_key_prime = is_mirror || cua_sl_pid_needs_key_prime(pid, NULL);
+    // Use standard mouse subtype (0) for iPhone Mirroring, Chromium/Electron, and custom
+    // WebKit/Gecko/Metal/iWork windows; NX_SUBTYPE_MOUSE_TOUCH (3) crashes Electron renderers.
+    int64_t subtype = (needs_key_prime || is_chromium) ? 0 : 3;
     CGEventType down_t = is_right ? kCGEventRightMouseDown : kCGEventLeftMouseDown;
     CGEventType up_t   = is_right ? kCGEventRightMouseUp   : kCGEventLeftMouseUp;
     CGMouseButton btn  = is_right ? kCGMouseButtonRight    : kCGMouseButtonLeft;
     int64_t btn_num    = is_right ? 1 : 0;
 
-    // Device Hub / iPhone Mirroring requires background key-window priming + standard
-    // mouse subtype (0) + ~45 ms touch-down hold so iOS registers taps without focus steal.
-    if (is_mirror && window_id != 0) {
+    // Prime background window before pointer delivery (zero focus steal):
+    // - iPhone Mirroring, Safari, Firefox, iWork, Zed, Ghostty need make_key=true.
+    // - Chromium/Electron/CEF/QtWebEngine need gentle ApplicationActivated priming (make_key=false)
+    //   WITHOUT sending negative-coordinate (-1,-1) synthetic clicks, which trigger
+    //   Blink/V8 IMMEDIATE_CRASH (SIGTRAP) in Electron renderers such as Notion Calendar.
+    if (needs_key_prime && window_id != 0) {
         (void)cua_sl_prime_background_window(pid, window_id, true);
         usleep(18 * 1000);
+    } else if (is_chromium && window_id != 0) {
+        (void)cua_sl_prime_background_window(pid, window_id, false);
+        usleep(15 * 1000);
     }
 
     // Step 1: Hover/Move primer so the app registers pointer coordinates inside the window.
@@ -2453,26 +2480,7 @@ bool cua_hal_post_mouse_ex(
         cua_sl_stamp_mouse_fields(mv, pid, window_id, group, 1, 0, 0, subtype, wx, wy);
         cua_sl_post_event_to_pid(pid, mv, false);
         CFRelease(mv);
-        if (is_mirror) usleep(10 * 1000);
-    }
-
-    // Step 2: Chromium/Electron user-activation primer (-1, -1 off-screen click) + gentle window prime.
-    if (is_chromium) {
-        (void)cua_sl_prime_background_window(pid, window_id, false);
-        usleep(12 * 1000);
-        CGPoint off = CGPointMake(-1.0, -1.0);
-        CGEventRef pd = CGEventCreateMouseEvent(NULL, kCGEventLeftMouseDown, off, kCGMouseButtonLeft);
-        CGEventRef pu = CGEventCreateMouseEvent(NULL, kCGEventLeftMouseUp, off, kCGMouseButtonLeft);
-        if (pd && pu) {
-            cua_sl_stamp_mouse_fields(pd, pid, window_id, group, 1, 1, 0, 3, -1.0, -1.0);
-            cua_sl_stamp_mouse_fields(pu, pid, window_id, group, 2, 1, 0, 3, -1.0, -1.0);
-            cua_sl_post_event_to_pid(pid, pd, false);
-            usleep(1000);
-            cua_sl_post_event_to_pid(pid, pu, false);
-            usleep(20 * 1000);
-        }
-        if (pd) CFRelease(pd);
-        if (pu) CFRelease(pu);
+        if (needs_key_prime || is_chromium) usleep(12 * 1000);
     }
 
     int clicks = is_double ? 2 : 1;
@@ -2484,10 +2492,12 @@ bool cua_hal_post_mouse_ex(
             if (up) CFRelease(up);
             return false;
         }
-        cua_sl_stamp_mouse_fields(down, pid, window_id, group, 2, c, btn_num, subtype, wx, wy);
-        cua_sl_stamp_mouse_fields(up,   pid, window_id, group, 3, c, btn_num, subtype, wx, wy);
+        int64_t down_num = 2 + (int64_t)(c - 1) * 2;
+        int64_t up_num   = down_num + 1;
+        cua_sl_stamp_mouse_fields(down, pid, window_id, group, down_num, c, btn_num, subtype, wx, wy);
+        cua_sl_stamp_mouse_fields(up,   pid, window_id, group, up_num,   c, btn_num, subtype, wx, wy);
         cua_sl_post_event_to_pid(pid, down, false); // NEVER attach keyboard auth to mouse events!
-        usleep(is_mirror ? (45 * 1000) : 2000);
+        usleep(is_mirror ? (45 * 1000) : ((needs_key_prime || is_chromium) ? (12 * 1000) : 2000));
         cua_sl_post_event_to_pid(pid, up, false);
         CFRelease(down);
         CFRelease(up);
@@ -2694,8 +2704,14 @@ bool cua_hal_post_key_named(
 ) {
     copy_lit(method_out, method_cap, "");
     if (pid <= 0 || cua_hal_is_security_prompt_pid(pid)) return false;
-    if (physical_keycode_only && window_id != 0) {
-        (void)cua_sl_prime_background_window(pid, window_id, true);
+    if (window_id != 0) {
+        if (physical_keycode_only || cua_sl_pid_needs_key_prime(pid, NULL)) {
+            (void)cua_sl_prime_background_window(pid, window_id, true);
+            usleep(15 * 1000);
+        } else if (cua_sl_pid_is_chromium_family(pid, NULL)) {
+            (void)cua_sl_prime_background_window(pid, window_id, false);
+            usleep(12 * 1000);
+        }
     }
     uint16_t kc = resolve_key_name(key_name, !physical_keycode_only);
     bool ok = cua_hal_post_key(pid, kc, mods);
@@ -2733,19 +2749,25 @@ bool cua_hal_post_text_ex(
 ) {
     copy_lit(method_out, method_cap, "");
     if (pid <= 0 || !utf8_text || !utf8_text[0] || cua_hal_is_security_prompt_pid(pid)) return false;
-    if (physical_keycode_only && window_id != 0) {
-        (void)cua_sl_prime_background_window(pid, window_id, true);
+    if (window_id != 0) {
+        if (physical_keycode_only || cua_sl_pid_needs_key_prime(pid, NULL)) {
+            (void)cua_sl_prime_background_window(pid, window_id, true);
+            usleep(15 * 1000);
+        } else if (cua_sl_pid_is_chromium_family(pid, NULL)) {
+            (void)cua_sl_prime_background_window(pid, window_id, false);
+            usleep(12 * 1000);
+        }
     }
     @autoreleasepool {
         NSString *s = [NSString stringWithUTF8String:utf8_text];
         if (!s) return false;
         NSUInteger len = s.length;
 
-        // SwiftUI/AppKit key-handler apps like Calculator read only event.characters[0]
-        // per keyDown event, so batched multi-character Unicode events drop chars 2..N.
+        // SwiftUI/AppKit key-handler apps (Calculator) and Metal/GPUI terminals & editors
+        // (Ghostty, Zed, Alacritty, Kitty) inspect virtual keycodes and drop batched keycode=0 Unicode chunks.
         if (!physical_keycode_only) {
             NSRunningApplication *ra_chk = [NSRunningApplication runningApplicationWithProcessIdentifier:pid];
-            if ([ra_chk.bundleIdentifier isEqualToString:@"com.apple.calculator"]) {
+            if (cua_sl_pid_needs_physical_keys(pid, ra_chk.bundleIdentifier.UTF8String)) {
                 physical_keycode_only = true;
             }
         }
@@ -2837,9 +2859,14 @@ bool cua_hal_post_drag_ex(int32_t pid, uint32_t window_id, float x0, float y0, f
     (void)cua_hal_wait_hid_typing_quiet(320, 2500);
     int64_t group = atomic_fetch_add(&g_click_group_seq, 1);
     bool is_mirror = cua_pid_is_iphone_mirror(pid);
-    if (is_mirror && window_id != 0) {
+    bool needs_key_prime = is_mirror || cua_sl_pid_needs_key_prime(pid, NULL);
+    bool is_chromium = (!needs_key_prime) && cua_sl_pid_is_chromium_family(pid, NULL);
+    if (needs_key_prime && window_id != 0) {
         (void)cua_sl_prime_background_window(pid, window_id, true);
         usleep(18 * 1000);
+    } else if (is_chromium && window_id != 0) {
+        (void)cua_sl_prime_background_window(pid, window_id, false);
+        usleep(15 * 1000);
     }
 
     CGEventFlags flags = 0;
@@ -2859,17 +2886,18 @@ bool cua_hal_post_drag_ex(int32_t pid, uint32_t window_id, float x0, float y0, f
 
     CGEventRef mv = CGEventCreateMouseEvent(NULL, kCGEventMouseMoved, p0, kCGMouseButtonLeft);
     if (mv) {
-        if (flags) CGEventSetFlags(mv, flags);
         cua_sl_stamp_mouse_fields(mv, pid, window_id, group, 1, 0, 0, 0, wx0, wy0);
+        if (flags) CGEventSetFlags(mv, flags);
         cua_sl_post_event_to_pid(pid, mv, false);
         CFRelease(mv);
         if (is_mirror) usleep(10 * 1000);
+        else if (is_chromium) usleep(12 * 1000);
     }
 
     CGEventRef down = CGEventCreateMouseEvent(NULL, kCGEventLeftMouseDown, p0, kCGMouseButtonLeft);
     if (!down) return false;
-    if (flags) CGEventSetFlags(down, flags);
     cua_sl_stamp_mouse_fields(down, pid, window_id, group, 2, 1, 0, 0, wx0, wy0);
+    if (flags) CGEventSetFlags(down, flags);
     cua_sl_post_event_to_pid(pid, down, false);
     CFRelease(down);
     usleep(is_mirror ? (24 * 1000) : (12 * 1000));
@@ -2883,8 +2911,8 @@ bool cua_hal_post_drag_ex(int32_t pid, uint32_t window_id, float x0, float y0, f
         CGPoint p = CGPointMake(bounds.origin.x + wx, bounds.origin.y + wy);
         CGEventRef drag = CGEventCreateMouseEvent(NULL, kCGEventLeftMouseDragged, p, kCGMouseButtonLeft);
         if (drag) {
-            if (flags) CGEventSetFlags(drag, flags);
             cua_sl_stamp_mouse_fields(drag, pid, window_id, group, 2 + i, 1, 0, 0, wx, wy);
+            if (flags) CGEventSetFlags(drag, flags);
             cua_sl_post_event_to_pid(pid, drag, false);
             CFRelease(drag);
         }
@@ -2894,8 +2922,8 @@ bool cua_hal_post_drag_ex(int32_t pid, uint32_t window_id, float x0, float y0, f
     usleep(8 * 1000);
     CGEventRef up = CGEventCreateMouseEvent(NULL, kCGEventLeftMouseUp, p1, kCGMouseButtonLeft);
     if (up) {
-        if (flags) CGEventSetFlags(up, flags);
         cua_sl_stamp_mouse_fields(up, pid, window_id, group, 3 + steps, 1, 0, 0, wx1, wy1);
+        if (flags) CGEventSetFlags(up, flags);
         cua_sl_post_event_to_pid(pid, up, false);
         CFRelease(up);
     }
