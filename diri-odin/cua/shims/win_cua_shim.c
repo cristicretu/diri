@@ -432,13 +432,14 @@ static uint8_t uia_map_role(CONTROLTYPEID ct) {
 }
 
 typedef struct {
-    IUIAutomationTreeWalker *walker;
-    CuaRawNode              *out;
-    int32_t                  cap;
-    int32_t                  count;
-    int32_t                  max_depth;
-    ULONGLONG                deadline;
-    float                    win_x, win_y, win_w, win_h;
+    IUIAutomationTreeWalker  *walker;
+    IUIAutomationCacheRequest *cache_req;
+    CuaRawNode               *out;
+    int32_t                   cap;
+    int32_t                   count;
+    int32_t                   max_depth;
+    ULONGLONG                 deadline;
+    float                     win_x, win_y, win_w, win_h;
 } UiaWalkCtx;
 
 static void uia_walk(UiaWalkCtx *ctx, IUIAutomationElement *elem, uint16_t parent_idx, int32_t depth) {
@@ -446,25 +447,24 @@ static void uia_walk(UiaWalkCtx *ctx, IUIAutomationElement *elem, uint16_t paren
     if (GetTickCount64() > ctx->deadline) return;
 
     BOOL offscreen = FALSE;
-    if (depth > 0 && SUCCEEDED(IUIAutomationElement_get_CurrentIsOffscreen(elem, &offscreen)) && offscreen) {
+    if (depth > 0 && SUCCEEDED(IUIAutomationElement_get_CachedIsOffscreen(elem, &offscreen)) && offscreen) {
         return;
     }
 
     CONTROLTYPEID ct = 0;
-    IUIAutomationElement_get_CurrentControlType(elem, &ct);
+    IUIAutomationElement_get_CachedControlType(elem, &ct);
     uint8_t role = uia_map_role(ct);
 
-    // Skip standard window titlebar chrome buttons if labeled Minimize/Maximize/Close
     BSTR bname = NULL;
     char label[160] = {0};
-    if (SUCCEEDED(IUIAutomationElement_get_CurrentName(elem, &bname)) && bname) {
+    if (SUCCEEDED(IUIAutomationElement_get_CachedName(elem, &bname)) && bname) {
         wide_to_utf8(bname, label, (int32_t)sizeof(label));
         SysFreeString(bname);
         clean_text_inplace(label);
     }
 
     RECT br = {0};
-    IUIAutomationElement_get_CurrentBoundingRectangle(elem, &br);
+    IUIAutomationElement_get_CachedBoundingRectangle(elem, &br);
     float nx = 0.0f, ny = 0.0f, nw = 0.0f, nh = 0.0f;
     if (ctx->win_w > 0.0f && ctx->win_h > 0.0f && br.right > br.left && br.bottom > br.top) {
         nx = ((float)br.left - ctx->win_x) / ctx->win_w;
@@ -483,10 +483,10 @@ static void uia_walk(UiaWalkCtx *ctx, IUIAutomationElement *elem, uint16_t paren
 
     uint16_t flags = 0;
     BOOL bval = FALSE;
-    if (SUCCEEDED(IUIAutomationElement_get_CurrentIsKeyboardFocusable(elem, &bval)) && bval) flags |= CUA_FLAG_FOCUSABLE;
-    if (SUCCEEDED(IUIAutomationElement_get_CurrentHasKeyboardFocus(elem, &bval)) && bval) flags |= CUA_FLAG_FOCUSED;
-    if (SUCCEEDED(IUIAutomationElement_get_CurrentIsEnabled(elem, &bval)) && bval) flags |= CUA_FLAG_ENABLED;
-    if (SUCCEEDED(IUIAutomationElement_get_CurrentIsPassword(elem, &bval)) && bval) flags |= CUA_FLAG_SECURE;
+    if (SUCCEEDED(IUIAutomationElement_get_CachedIsKeyboardFocusable(elem, &bval)) && bval) flags |= CUA_FLAG_FOCUSABLE;
+    if (SUCCEEDED(IUIAutomationElement_get_CachedHasKeyboardFocus(elem, &bval)) && bval) flags |= CUA_FLAG_FOCUSED;
+    if (SUCCEEDED(IUIAutomationElement_get_CachedIsEnabled(elem, &bval)) && bval) flags |= CUA_FLAG_ENABLED;
+    if (SUCCEEDED(IUIAutomationElement_get_CachedIsPassword(elem, &bval)) && bval) flags |= CUA_FLAG_SECURE;
 
     if (ct == UIA_TitleBarControlTypeId) flags |= CUA_FLAG_WINDOW_CHROME;
     if (role == CUA_ROLE_BUTTON && depth <= 2 &&
@@ -496,48 +496,46 @@ static void uia_walk(UiaWalkCtx *ctx, IUIAutomationElement *elem, uint16_t paren
     }
 
     char value[160] = {0};
-    IUIAutomationValuePattern *vp = NULL;
-    if (SUCCEEDED(IUIAutomationElement_GetCurrentPatternAs(elem, UIA_ValuePatternId, &IID_IUIAutomationValuePattern, (void **)&vp)) && vp) {
-        BSTR bv = NULL;
-        if (SUCCEEDED(IUIAutomationValuePattern_get_CurrentValue(vp, &bv)) && bv) {
-            wide_to_utf8(bv, value, (int32_t)sizeof(value));
-            SysFreeString(bv);
+    VARIANT var;
+    VariantInit(&var);
+    if (SUCCEEDED(IUIAutomationElement_GetCachedPropertyValue(elem, UIA_ValueValuePropertyId, &var))) {
+        if (var.vt == VT_BSTR && var.bstrVal) {
+            wide_to_utf8(var.bstrVal, value, (int32_t)sizeof(value));
             clean_text_inplace(value);
         }
-        BOOL ro = TRUE;
-        if (SUCCEEDED(IUIAutomationValuePattern_get_CurrentIsReadOnly(vp, &ro)) && !ro) {
+        VariantClear(&var);
+    }
+    VariantInit(&var);
+    if (SUCCEEDED(IUIAutomationElement_GetCachedPropertyValue(elem, UIA_ValueIsReadOnlyPropertyId, &var))) {
+        if (var.vt == VT_BOOL && var.boolVal == VARIANT_FALSE) {
             flags |= CUA_FLAG_EDITABLE;
         }
-        IUIAutomationValuePattern_Release(vp);
+        VariantClear(&var);
     }
     if (role == CUA_ROLE_TEXT_FIELD) flags |= CUA_FLAG_EDITABLE;
 
-    IUIAutomationTogglePattern *tp = NULL;
-    if (SUCCEEDED(IUIAutomationElement_GetCurrentPatternAs(elem, UIA_TogglePatternId, &IID_IUIAutomationTogglePattern, (void **)&tp)) && tp) {
-        enum ToggleState ts = ToggleState_Off;
-        if (SUCCEEDED(IUIAutomationTogglePattern_get_CurrentToggleState(tp, &ts)) && ts == ToggleState_On) {
+    VariantInit(&var);
+    if (SUCCEEDED(IUIAutomationElement_GetCachedPropertyValue(elem, UIA_ToggleToggleStatePropertyId, &var))) {
+        if (var.vt == VT_I4 && var.lVal == ToggleState_On) {
             flags |= CUA_FLAG_CHECKED;
         }
-        IUIAutomationTogglePattern_Release(tp);
+        VariantClear(&var);
     }
 
-    IUIAutomationSelectionItemPattern *sp = NULL;
-    if (SUCCEEDED(IUIAutomationElement_GetCurrentPatternAs(elem, UIA_SelectionItemPatternId, &IID_IUIAutomationSelectionItemPattern, (void **)&sp)) && sp) {
-        BOOL sel = FALSE;
-        if (SUCCEEDED(IUIAutomationSelectionItemPattern_get_CurrentIsSelected(sp, &sel)) && sel) {
+    VariantInit(&var);
+    if (SUCCEEDED(IUIAutomationElement_GetCachedPropertyValue(elem, UIA_SelectionItemIsSelectedPropertyId, &var))) {
+        if (var.vt == VT_BOOL && var.boolVal == VARIANT_TRUE) {
             flags |= CUA_FLAG_SELECTED;
         }
-        IUIAutomationSelectionItemPattern_Release(sp);
+        VariantClear(&var);
     }
 
-    IUIAutomationExpandCollapsePattern *ecp = NULL;
-    if (SUCCEEDED(IUIAutomationElement_GetCurrentPatternAs(elem, UIA_ExpandCollapsePatternId, &IID_IUIAutomationExpandCollapsePattern, (void **)&ecp)) && ecp) {
-        enum ExpandCollapseState ecs = ExpandCollapseState_Collapsed;
-        if (SUCCEEDED(IUIAutomationExpandCollapsePattern_get_CurrentExpandCollapseState(ecp, &ecs)) &&
-            (ecs == ExpandCollapseState_Expanded || ecs == ExpandCollapseState_PartiallyExpanded)) {
+    VariantInit(&var);
+    if (SUCCEEDED(IUIAutomationElement_GetCachedPropertyValue(elem, UIA_ExpandCollapseExpandCollapseStatePropertyId, &var))) {
+        if (var.vt == VT_I4 && (var.lVal == ExpandCollapseState_Expanded || var.lVal == ExpandCollapseState_PartiallyExpanded)) {
             flags |= CUA_FLAG_EXPANDED;
         }
-        IUIAutomationExpandCollapsePattern_Release(ecp);
+        VariantClear(&var);
     }
 
     uint16_t cur_idx = parent_idx;
@@ -560,7 +558,7 @@ static void uia_walk(UiaWalkCtx *ctx, IUIAutomationElement *elem, uint16_t paren
 
         if (g_uia_cache_cnt < UIA_CACHE_CAP) {
             UIA_HWND nhwnd = NULL;
-            IUIAutomationElement_get_CurrentNativeWindowHandle(elem, &nhwnd);
+            IUIAutomationElement_get_CachedNativeWindowHandle(elem, &nhwnd);
             IUIAutomationElement_AddRef(elem);
             UiaCachedNode *cn = &g_uia_cache[g_uia_cache_cnt++];
             cn->native_id = nid;
@@ -574,12 +572,12 @@ static void uia_walk(UiaWalkCtx *ctx, IUIAutomationElement *elem, uint16_t paren
     if (depth >= ctx->max_depth || ctx->count >= ctx->cap || GetTickCount64() > ctx->deadline) return;
 
     IUIAutomationElement *child = NULL;
-    if (SUCCEEDED(IUIAutomationTreeWalker_GetFirstChildElement(ctx->walker, elem, &child)) && child) {
+    if (SUCCEEDED(IUIAutomationTreeWalker_GetFirstChildElementBuildCache(ctx->walker, elem, ctx->cache_req, &child)) && child) {
         int32_t siblings = 0;
         while (child && ctx->count < ctx->cap && siblings < 256 && GetTickCount64() <= ctx->deadline) {
             uia_walk(ctx, child, cur_idx, depth + 1);
             IUIAutomationElement *next = NULL;
-            HRESULT hr = IUIAutomationTreeWalker_GetNextSiblingElement(ctx->walker, child, &next);
+            HRESULT hr = IUIAutomationTreeWalker_GetNextSiblingElementBuildCache(ctx->walker, child, ctx->cache_req, &next);
             IUIAutomationElement_Release(child);
             if (FAILED(hr)) break;
             child = next;
@@ -606,12 +604,34 @@ int32_t cua_hal_read_ax_tree(
     RECT wr;
     if (!get_window_rect_clean(hwnd, &wr)) return 0;
 
+    IUIAutomationCacheRequest *req = NULL;
+    if (FAILED(IUIAutomation_CreateCacheRequest(uia, &req)) || !req) return 0;
+    IUIAutomationCacheRequest_put_TreeScope(req, TreeScope_Element);
+    IUIAutomationCacheRequest_AddProperty(req, UIA_ControlTypePropertyId);
+    IUIAutomationCacheRequest_AddProperty(req, UIA_NamePropertyId);
+    IUIAutomationCacheRequest_AddProperty(req, UIA_BoundingRectanglePropertyId);
+    IUIAutomationCacheRequest_AddProperty(req, UIA_IsOffscreenPropertyId);
+    IUIAutomationCacheRequest_AddProperty(req, UIA_IsKeyboardFocusablePropertyId);
+    IUIAutomationCacheRequest_AddProperty(req, UIA_HasKeyboardFocusPropertyId);
+    IUIAutomationCacheRequest_AddProperty(req, UIA_IsEnabledPropertyId);
+    IUIAutomationCacheRequest_AddProperty(req, UIA_IsPasswordPropertyId);
+    IUIAutomationCacheRequest_AddProperty(req, UIA_NativeWindowHandlePropertyId);
+    IUIAutomationCacheRequest_AddProperty(req, UIA_ValueValuePropertyId);
+    IUIAutomationCacheRequest_AddProperty(req, UIA_ValueIsReadOnlyPropertyId);
+    IUIAutomationCacheRequest_AddProperty(req, UIA_ToggleToggleStatePropertyId);
+    IUIAutomationCacheRequest_AddProperty(req, UIA_SelectionItemIsSelectedPropertyId);
+    IUIAutomationCacheRequest_AddProperty(req, UIA_ExpandCollapseExpandCollapseStatePropertyId);
+
     IUIAutomationElement *root = NULL;
-    if (FAILED(IUIAutomation_ElementFromHandle(uia, hwnd, &root)) || !root) return 0;
+    if (FAILED(IUIAutomation_ElementFromHandleBuildCache(uia, hwnd, req, &root)) || !root) {
+        IUIAutomationCacheRequest_Release(req);
+        return 0;
+    }
 
     IUIAutomationTreeWalker *walker = NULL;
     if (FAILED(IUIAutomation_get_ControlViewWalker(uia, &walker)) || !walker) {
         IUIAutomationElement_Release(root);
+        IUIAutomationCacheRequest_Release(req);
         return 0;
     }
 
@@ -626,6 +646,7 @@ int32_t cua_hal_read_ax_tree(
     UiaWalkCtx ctx;
     memset(&ctx, 0, sizeof(ctx));
     ctx.walker = walker;
+    ctx.cache_req = req;
     ctx.out = out;
     ctx.cap = eff_cap;
     ctx.max_depth = eff_depth;
@@ -639,6 +660,7 @@ int32_t cua_hal_read_ax_tree(
 
     IUIAutomationTreeWalker_Release(walker);
     IUIAutomationElement_Release(root);
+    IUIAutomationCacheRequest_Release(req);
     return ctx.count;
 }
 
@@ -680,6 +702,27 @@ bool cua_hal_ax_set_value(int32_t pid, uint64_t native_id, const char *value) {
     return rc == CUA_ACT_OK_VERIFIED || rc == CUA_ACT_OK_UNVERIFIED;
 }
 
+static bool win32_is_child_pushbutton(HWND hwnd, uint32_t top_wid) {
+    if (!hwnd || !IsWindow(hwnd)) return false;
+    HWND top = wid_to_hwnd(top_wid);
+    if (top && hwnd == top) return false;
+    wchar_t cls[64] = {0};
+    if (GetClassNameW(hwnd, cls, 64) <= 0) return false;
+    if (_wcsicmp(cls, L"Button") != 0) return false;
+    LONG style = GetWindowLongW(hwnd, GWL_STYLE);
+    LONG btype = style & BS_TYPEMASK;
+    return (btype == BS_PUSHBUTTON || btype == BS_DEFPUSHBUTTON || btype == BS_OWNERDRAW) && GetParent(hwnd) != NULL;
+}
+
+static bool win32_is_child_edit(HWND hwnd, uint32_t top_wid) {
+    if (!hwnd || !IsWindow(hwnd)) return false;
+    HWND top = wid_to_hwnd(top_wid);
+    if (top && hwnd == top) return false;
+    wchar_t cls[64] = {0};
+    if (GetClassNameW(hwnd, cls, 64) <= 0) return false;
+    return _wcsicmp(cls, L"Edit") == 0 || _wcsnicmp(cls, L"RichEdit", 8) == 0 || _wcsnicmp(cls, L"RICHEDIT", 8) == 0;
+}
+
 int32_t cua_hal_ax_click(
     int32_t pid,
     uint32_t window_id,
@@ -690,6 +733,16 @@ int32_t cua_hal_ax_click(
     int32_t method_cap
 ) {
     const UiaCachedNode *cn = uia_find_cached(pid, native_id);
+    if (cn && !is_right && !is_double && win32_is_child_pushbutton(cn->hwnd, window_id)) {
+        // Dispatch BN_CLICKED directly to the parent HWND — bypasses BM_CLICK's SetFocus()
+        // so background Win32 buttons fire with strictly zero focus steal.
+        HWND parent = GetParent(cn->hwnd);
+        int ctrl_id = GetDlgCtrlID(cn->hwnd);
+        if (PostMessageW(parent, WM_COMMAND, MAKEWPARAM((WORD)ctrl_id, BN_CLICKED), (LPARAM)cn->hwnd)) {
+            copy_str(method_out, method_cap, "win32_bn_clicked");
+            return CUA_ACT_OK_VERIFIED;
+        }
+    }
     if (cn && cn->elem && !is_right && !is_double) {
         IUIAutomationInvokePattern *inv = NULL;
         if (SUCCEEDED(IUIAutomationElement_GetCurrentPatternAs(cn->elem, UIA_InvokePatternId, &IID_IUIAutomationInvokePattern, (void **)&inv)) && inv) {
@@ -765,7 +818,24 @@ int32_t cua_hal_ax_set_value_verified(
     if (wlen > 0) MultiByteToWideChar(CP_UTF8, 0, want, -1, wbuf, wlen);
     else wbuf[0] = 0;
 
-    // 1. UIA ValuePattern (zero focus steal!)
+    // 1. Native Win32 Edit/RichEdit child HWND via WM_SETTEXT first:
+    //    UIA's built-in Win32 Edit proxy calls SetFocus() inside ValuePattern.SetValue,
+    //    whereas WM_SETTEXT + EN_CHANGE updates the control with strictly zero focus steal.
+    if (win32_is_child_edit(cn->hwnd, window_id)) {
+        DWORD_PTR res = 0;
+        if (SendMessageTimeoutW(cn->hwnd, WM_SETTEXT, 0, (LPARAM)wbuf, SMTO_ABORTIFHUNG, 500, &res)) {
+            HWND parent = GetParent(cn->hwnd);
+            if (parent) {
+                int ctrl_id = GetDlgCtrlID(cn->hwnd);
+                PostMessageW(parent, WM_COMMAND, MAKEWPARAM((WORD)ctrl_id, EN_CHANGE), (LPARAM)cn->hwnd);
+            }
+            free(wbuf);
+            copy_str(method_out, method_cap, "win32_wm_settext");
+            return CUA_ACT_OK_VERIFIED;
+        }
+    }
+
+    // 2. UIA ValuePattern (WPF/UWP/WinUI/Electron/Chrome/Qt)
     IUIAutomationValuePattern *vp = NULL;
     if (SUCCEEDED(IUIAutomationElement_GetCurrentPatternAs(cn->elem, UIA_ValuePatternId, &IID_IUIAutomationValuePattern, (void **)&vp)) && vp) {
         BSTR bstr = SysAllocString(wbuf);

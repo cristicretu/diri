@@ -25,11 +25,13 @@ def start_win32_fixture():
         "target_hwnd": 0,
         "edit_hwnd": 0,
         "status_hwnd": 0,
+        "target_tid": 0,
+        "anchor_tid": 0,
         "clicked": 0,
         "last_text": "",
         "activated_target": 0,
-        "ready": threading.Event(),
-        "stop": False,
+        "target_ready": threading.Event(),
+        "anchor_ready": threading.Event(),
     }
 
     user32 = ctypes.windll.user32
@@ -99,17 +101,17 @@ def start_win32_fixture():
 
     proc_ref = WNDPROC(wnd_proc)
 
-    def gui_thread():
+    def target_thread():
         hinst = kernel32.GetModuleHandleW(None)
         wc = WNDCLASSW()
         wc.lpfnWndProc = proc_ref
         wc.hInstance = hinst
         wc.hbrBackground = gdi32.GetStockObject(0)
-        wc.lpszClassName = "DiriCuaSmokeWinClass"
+        wc.lpszClassName = "DiriCuaSmokeTargetClass"
         user32.RegisterClassW(ctypes.byref(wc))
 
         target = user32.CreateWindowExW(
-            0, "DiriCuaSmokeWinClass", "Diri Win32 Target",
+            0, "DiriCuaSmokeTargetClass", "Diri Win32 Target",
             WS_OVERLAPPEDWINDOW | WS_VISIBLE,
             60, 60, 480, 320, None, None, hinst, None,
         )
@@ -128,41 +130,61 @@ def start_win32_fixture():
             WS_CHILD | WS_VISIBLE,
             30, 140, 300, 28, target, ctypes.c_void_p(STAT_ID), hinst, None,
         )
-
-        # Create foreground anchor window AFTER target so target stays in the background!
-        anchor = user32.CreateWindowExW(
-            0, "DiriCuaSmokeWinClass", "Diri Focus Anchor",
-            WS_OVERLAPPEDWINDOW | WS_VISIBLE,
-            560, 60, 360, 240, None, None, hinst, None,
-        )
         user32.ShowWindow(target, SW_SHOWNOACTIVATE)
-        user32.ShowWindow(anchor, SW_SHOW)
-        user32.SetForegroundWindow(anchor)
         user32.UpdateWindow(target)
-        user32.UpdateWindow(anchor)
 
+        state["target_tid"] = kernel32.GetCurrentThreadId()
         state["target_hwnd"] = target
         state["edit_hwnd"] = edit
         state["status_hwnd"] = stat
-        state["anchor_hwnd"] = anchor
-        state["activated_target"] = 0
-        state["ready"].set()
+        state["target_ready"].set()
 
         msg = wintypes.MSG()
-        while not state["stop"]:
-            while user32.PeekMessageW(ctypes.byref(msg), None, 0, 0, 1):
-                user32.TranslateMessage(ctypes.byref(msg))
-                user32.DispatchMessageW(ctypes.byref(msg))
-            time.sleep(0.01)
+        while user32.GetMessageW(ctypes.byref(msg), None, 0, 0) > 0:
+            user32.TranslateMessage(ctypes.byref(msg))
+            user32.DispatchMessageW(ctypes.byref(msg))
 
         user32.DestroyWindow(target)
+
+    def anchor_thread():
+        hinst = kernel32.GetModuleHandleW(None)
+        wc = WNDCLASSW()
+        wc.lpfnWndProc = proc_ref
+        wc.hInstance = hinst
+        wc.hbrBackground = gdi32.GetStockObject(0)
+        wc.lpszClassName = "DiriCuaSmokeAnchorClass"
+        user32.RegisterClassW(ctypes.byref(wc))
+
+        anchor = user32.CreateWindowExW(
+            0, "DiriCuaSmokeAnchorClass", "Diri Focus Anchor",
+            WS_OVERLAPPEDWINDOW | WS_VISIBLE,
+            560, 60, 360, 240, None, None, hinst, None,
+        )
+        user32.ShowWindow(anchor, SW_SHOW)
+        user32.SetForegroundWindow(anchor)
+        user32.UpdateWindow(anchor)
+
+        state["anchor_tid"] = kernel32.GetCurrentThreadId()
+        state["anchor_hwnd"] = anchor
+        state["activated_target"] = 0
+        state["anchor_ready"].set()
+
+        msg = wintypes.MSG()
+        while user32.GetMessageW(ctypes.byref(msg), None, 0, 0) > 0:
+            user32.TranslateMessage(ctypes.byref(msg))
+            user32.DispatchMessageW(ctypes.byref(msg))
+
         user32.DestroyWindow(anchor)
 
-    th = threading.Thread(target=gui_thread, daemon=True)
-    th.start()
-    assert state["ready"].wait(timeout=5), "Win32 fixture failed to create windows"
+    th_target = threading.Thread(target=target_thread, daemon=True)
+    th_target.start()
+    assert state["target_ready"].wait(timeout=5), "Win32 target window failed"
+    th_anchor = threading.Thread(target=anchor_thread, daemon=True)
+    th_anchor.start()
+    assert state["anchor_ready"].wait(timeout=5), "Win32 anchor window failed"
     time.sleep(0.25)
-    return state, th, user32
+    state["activated_target"] = 0
+    return state, (th_target, th_anchor), user32
 
 
 def main():
@@ -277,10 +299,15 @@ def main():
         finally:
             srv.shutdown()
     finally:
-        fx["stop"] = True
+        WM_QUIT = 0x0012
+        if fx["target_tid"]:
+            user32.PostThreadMessageW(fx["target_tid"], WM_QUIT, 0, 0)
+        if fx["anchor_tid"]:
+            user32.PostThreadMessageW(fx["anchor_tid"], WM_QUIT, 0, 0)
         p.stdin.close()
         p.wait(timeout=15)
-        th.join(timeout=3)
+        for t in th:
+            t.join(timeout=3)
 
     print("ALL WINDOWS CUA SMOKE CHECKS PASSED")
 
