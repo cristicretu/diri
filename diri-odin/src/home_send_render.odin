@@ -9,14 +9,16 @@ import "core:strings"
 import "core:sys/posix"
 import "core:time"
 
-// `diri-odin --render-home-send OUT [light] [before] [reduce] [video] [1x] [time]`: sending a
+// `diri-odin --render-home-send OUT [light] [before] [reduce] [video] [click] [1x] [time]`: sending a
 // prompt from the new-session home, headless, through the real app_frame. HOME is OUT/home.
 //   typed.png        the home with the prompt in it
 //   send-NNN.png     NNN ms into the move
 //   after.png        the conversation once it has landed
 //   before           sending as it was: straight to the conversation
 //   reduce           Reduce Motion's cross-fade
-//   video            typing then sending, every frame at 60 fps (f-0000.png …)
+//   video            typing then sending, every frame at 60 fps (f-0000.png …), and haptics.txt: the
+//                    trackpad taps, against the frame each lands on (haptics.odin)
+//   click            video: send with the send button rather than Enter
 //   1x               one pixel per point (quicker; the session's clocks are real time)
 //   time             GPU ms per frame in a 1728 x 1117 window (3456 x 2234 pixels), no PNGs
 
@@ -41,13 +43,16 @@ hr_frame :: proc(events: []Event, dt: f32) {
 	dark: bool
 	ime: [4]f32
 	diri_os_headless_frame_tick()
+	haptic_render_frame_begin()
 	_ = app_frame(raw_data(events), i32(len(events)), hr.w, hr.h, dt, hr.quads, hr.cap, &hr.qc, &hr.bg, &dark, &ime)
+	haptic_render_frame_end()
 }
 
 @(private = "file")
 hr_png :: proc(name: string) {
 	path := fmt.tprintf("%s/%s.png", hr.out, name)
 	if !diri_os_headless_render_png(strings.clone_to_cstring(path, context.temp_allocator), hr.qc, hr.w, hr.h, &hr.bg[0]) do fmt.eprintln("render failed:", path)
+	haptic_render_png(name)
 }
 
 @(private = "file")
@@ -113,6 +118,7 @@ home_send_render_main :: proc(args: []string) -> int {
 	if timing do return hr_time()
 
 	if has(args, "video") {
+		haptic_render_begin(out) // haptics.txt: the taps, against the frames that show them
 		png :: proc() {
 			hr_png(fmt.tprintf("f-%04d", hr.n))
 			hr.n += 1
@@ -135,7 +141,14 @@ home_send_render_main :: proc(args: []string) -> int {
 			hr_frame(nil, 1.0 / 60)
 			png()
 		}
-		hr_frame({Event{kind = .Key_Down, key = .Enter}}, 1.0 / 60)
+		if has(args, "click") { // sent with the send button: what its click does, and a tap when it lands
+			g_haptic_pointer = true
+			submit_prompt(&g_app, field_str(&g_app.composer_field))
+			g_haptic_pointer = false
+			hr_frame(nil, 1.0 / 60)
+		} else {
+			hr_frame({Event{kind = .Key_Down, key = .Enter}}, 1.0 / 60)
+		}
 		if reduce do g_hs.reduce = true
 		png()
 		for _ in 0 ..< 120 {

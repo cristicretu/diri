@@ -9,6 +9,7 @@ import "core:slice"
 // passes and fall into the Settled count, which ticks once when they land. The row keeps its place
 // until it is gone, then the rows below close the gap with the list's usual glide. Several rows
 // settled together go top to bottom a beat apart and their grains land together.
+// Settled with the pointer, the landing is one tap on the trackpad (haptics.odin), however many rows.
 //
 // The settle is saved at once; only the row's place in the list is held (sbg_rebuild asks
 // ad_held), so quitting mid-dissolve loses nothing. The row's quads are masked by the main shader
@@ -44,6 +45,7 @@ Ad_Row :: struct {
 	released: bool, // gone from its place
 	grains:   bool, // it was on screen: its grains fly
 	misses:   u8, // frames it was not drawn before it got its start
+	pointer:  bool, // settled with the pointer: the landing is a tap on the trackpad (haptics.odin)
 }
 
 Archive_Dissolve :: struct {
@@ -53,6 +55,7 @@ Archive_Dissolve :: struct {
 	arrive:    f32, // the grains land
 	landed:    bool,
 	pending:   i32, // rows already in Settled whose grains are still in the air: not counted yet
+	felt:      bool, // one of them was settled with the pointer: one tap when they land, however many
 	tick:      f32, // seconds since the count ticked; < 0 none
 	published: bool,
 	seeds:     u32,
@@ -100,10 +103,11 @@ ad_begin :: proc(app: ^App_State, idx: int) -> bool {
 		g_ad.arrive = 0
 		g_ad.landed = false
 		g_ad.pending = 0
+		g_ad.felt = false
 	}
 	g_ad.seeds = g_ad.seeds * 747796405 + 2891336453
 	r := &g_ad.rows[g_ad.n]
-	r^ = Ad_Row{idx = idx, sec = sec, seed = g_ad.seeds, id_len = len(id)}
+	r^ = Ad_Row{idx = idx, sec = sec, seed = g_ad.seeds, id_len = len(id), pointer = g_haptic_pointer}
 	copy(r.id[:], id)
 	g_ad.n += 1
 	return true
@@ -178,8 +182,12 @@ ad_frame_begin :: proc(app: ^App_State, dt: f32) {
 	}
 	if !g_ad.landed && g_ad.arrive > 0 && g_ad.t >= g_ad.arrive {
 		g_ad.landed = true
-		if g_ad.pending > 0 do g_ad.tick = 0
+		if g_ad.pending > 0 {
+			g_ad.tick = 0
+			if g_ad.felt do haptic(.Generic) // the frame the count ticks
+		}
 		g_ad.pending = 0
+		g_ad.felt = false
 	}
 	if !busy && (g_ad.landed || g_ad.pending == 0) && g_ad.t >= g_ad.arrive + 0.06 {
 		g_ad.n = 0
@@ -190,7 +198,10 @@ ad_frame_begin :: proc(app: ^App_State, dt: f32) {
 @(private = "file")
 ad_release :: proc(app: ^App_State, r: ^Ad_Row) {
 	r.released = true
-	if r.grains && !g_ad.landed do g_ad.pending += 1
+	if r.grains && !g_ad.landed {
+		g_ad.pending += 1
+		if r.pointer do g_ad.felt = true
+	}
 	if r.idx >= 0 && r.idx < MAX_AGENTS && r.idx == app.active_agent {
 		app.sbg.row_pass[r.idx] = 0 // the open session is listed under Settled: it appears there, it doesn't slide
 	}

@@ -4260,6 +4260,7 @@ app_frame :: proc "c" (
 	// ── Event Processing ─────────────────────────────────────────────────────
 	for ei in 0 ..< event_count {
 		ev := events[ei]
+		haptic_note_event(ev) // haptics.odin: did the finger on the trackpad do this?
 		if ev.kind == .Key_Down && ev.key == .Menu_Welcome { // Help › Welcome to Diri
 			if theme_editor_is_open() { g_te.open = false; g_themes.preview_on = false; themes_bump() }
 			for g_app.beh.overlay_count > 0 do behavior_dismiss_top(&g_app.beh)
@@ -6112,6 +6113,7 @@ app_frame :: proc "c" (
 			}
 		}
 	}
+	g_haptic_pointer = false // haptics.odin: what happens outside the events isn't the pointer's
 
 	perf_lap(.Events)
 	// ── Step All Springs & Compute Animated Geometry ─────────────────────────
