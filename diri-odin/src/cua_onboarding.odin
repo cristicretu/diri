@@ -108,9 +108,6 @@ Ob_Str :: enum {
 	// Intro
 	Intro_Title,
 	Intro_Body,
-	Trust_Bg,
-	Trust_Ask,
-	Trust_Stop,
 	Scope_Browser,
 	Scope_Browser_Sub,
 	Scope_Desktop,
@@ -122,10 +119,8 @@ Ob_Str :: enum {
 	Br_Safari_Note,
 	Br_Cws_Body,
 	Br_Cws_Btn,
-	Br_Unpacked_Body,
 	Br_Step_1,
 	Br_Step_2,
-	Br_Step_3,
 	Br_Open_Btn,
 	Br_Open_Again,
 	Br_Waiting,
@@ -171,32 +166,27 @@ ob_t :: proc(loc: Locale, s: Ob_Str) -> string {
 		.Move_Primary        = "Move and reopen",
 		.Moving              = "Moving…",
 		.Not_Now             = "Not now",
-		.Intro_Title         = "Let agents use your computer",
-		.Intro_Body          = "Agents can open websites and use apps in the background while you keep working. Your mouse and windows stay yours.",
-		.Trust_Bg            = "Works in the background — agents open their own tabs and never take over your screen.",
-		.Trust_Ask           = "Asks first — agents can't touch tabs you already have open, and never read passwords.",
-		.Trust_Stop          = "Stop anytime — press Stop in the chat or close the agent's tab.",
+		.Intro_Title         = "Where can agents work?",
+		.Intro_Body          = "Agents work in the background. You can stop them in the chat.",
 		.Scope_Browser       = "Your browser",
-		.Scope_Browser_Sub   = "Work on sites where you're already signed in. No Mac restart needed.",
+		.Scope_Browser_Sub   = "Use sites you're signed in to. Agents ask before using an open tab.",
 		.Scope_Desktop       = "Mac apps",
-		.Scope_Desktop_Sub   = "Click, type, and see windows in apps like Mail, Finder, or Numbers. Needs two Mac permissions.",
+		.Scope_Desktop_Sub   = "Click and type in apps like Mail or Finder. Requires two Mac permissions.",
 		.Continue            = "Continue",
 		.Br_Title            = "Add Diri to %s",
 		.Br_Title_Fallback   = "Add Diri to your browser",
 		.Br_Safari_Note      = "Safari doesn't support background agents yet. Use %s instead.",
 		.Br_Cws_Body         = "Click Add to Chrome on the page that opens. Diri connects automatically once it's installed.",
 		.Br_Cws_Btn          = "Open Chrome Web Store",
-		.Br_Unpacked_Body    = "Drop the Diri extension folder into %s once so agents can open background tabs.",
-		.Br_Step_1           = "1. Turn on Developer mode in the top-right corner of the page that opens.",
-		.Br_Step_2           = "2. Drag the highlighted browser-extension folder from Finder onto that page.",
-		.Br_Step_3           = "3. Come back here — this step finishes on its own.",
+		.Br_Step_1           = "1. On the extensions page, turn on Developer mode.",
+		.Br_Step_2           = "2. Drag the selected folder from Finder onto that page.",
 		.Br_Open_Btn         = "Open %s and Finder",
 		.Br_Open_Again       = "Open again",
 		.Br_Waiting          = "Waiting for %s…",
 		.Br_Copy_Url         = "Copy %s",
 		.Br_Copied           = "Copied",
-		.Br_None_Title       = "Install Chrome to let agents use websites",
-		.Br_None_Body        = "Safari doesn't let apps run background tabs. Install Google Chrome, Brave, or Arc, and Diri will detect it automatically.",
+		.Br_None_Title       = "Choose a supported browser",
+		.Br_None_Body        = "Install Chrome, Brave, or Arc to use Diri’s browser extension.",
 		.Br_Download_Chrome  = "Download Google Chrome",
 		.Br_Skip             = "Skip browser for now",
 		.Br_Connected        = "Connected",
@@ -206,7 +196,7 @@ ob_t :: proc(loc: Locale, s: Ob_Str) -> string {
 		.Ax_Waiting          = "Waiting for Accessibility…",
 		.Open_Settings_Again = "Open settings again",
 		.Sr_Title            = "Allow Diri to see app windows",
-		.Sr_Body             = "In the window that opens, turn on the switch next to Diri. When macOS asks to Quit & Reopen, click Quit & Reopen — Diri will come right back here.",
+		.Sr_Body             = "Turn on Diri in System Settings. If your Mac asks, choose Quit & Reopen to return to setup.",
 		.Sr_Btn              = "Open Screen Recording settings",
 		.Sr_Waiting          = "Waiting for Screen Recording…",
 		.Ready_Title         = "Computer use is ready",
@@ -229,32 +219,27 @@ ob_t :: proc(loc: Locale, s: Ob_Str) -> string {
 		.Move_Primary        = "Mover y volver a abrir",
 		.Moving              = "Moviendo…",
 		.Not_Now             = "Ahora no",
-		.Intro_Title         = "Deja que los agentes usen tu Mac",
-		.Intro_Body          = "Los agentes pueden abrir sitios web y usar apps en segundo plano mientras sigues trabajando. Tu ratón y tus ventanas siguen siendo tuyos.",
-		.Trust_Bg            = "Trabaja en segundo plano: los agentes abren sus propias pestañas sin tomar tu pantalla.",
-		.Trust_Ask           = "Pregunta antes: no tocan pestañas que ya tengas abiertas ni leen contraseñas.",
-		.Trust_Stop          = "Detenlo cuando quieras: pulsa Detener en el chat o cierra la pestaña del agente.",
+		.Intro_Title         = "¿Dónde pueden trabajar los agentes?",
+		.Intro_Body          = "Los agentes trabajan en segundo plano. Puedes detenerlos desde el chat.",
 		.Scope_Browser       = "Tu navegador",
-		.Scope_Browser_Sub   = "Trabaja en sitios donde ya iniciaste sesión. No requiere reiniciar.",
+		.Scope_Browser_Sub   = "Usar sitios donde ya has iniciado sesión. Los agentes piden permiso para usar una pestaña abierta.",
 		.Scope_Desktop       = "Apps del Mac",
-		.Scope_Desktop_Sub   = "Hacer clic, escribir y ver ventanas en apps como Mail, Finder o Numbers. Requiere dos permisos.",
+		.Scope_Desktop_Sub   = "Hacer clic y escribir en apps como Mail o Finder. Requiere dos permisos del Mac.",
 		.Continue            = "Continuar",
 		.Br_Title            = "Añadir Diri a %s",
 		.Br_Title_Fallback   = "Añadir Diri a tu navegador",
 		.Br_Safari_Note      = "Safari aún no admite agentes en segundo plano. Usa %s en su lugar.",
 		.Br_Cws_Body         = "Haz clic en Añadir a Chrome en la página que se abre. Diri se conecta automáticamente.",
 		.Br_Cws_Btn          = "Abrir Chrome Web Store",
-		.Br_Unpacked_Body    = "Arrastra una vez la carpeta de la extensión de Diri a %s para abrir pestañas en segundo plano.",
-		.Br_Step_1           = "1. Activa el Modo de desarrollador en la esquina superior derecha de la página.",
-		.Br_Step_2           = "2. Arrastra la carpeta browser-extension resaltada en Finder a esa página.",
-		.Br_Step_3           = "3. Vuelve aquí: este paso termina solo.",
+		.Br_Step_1           = "1. En la página de extensiones, activa el modo de desarrollador.",
+		.Br_Step_2           = "2. Arrastra la carpeta seleccionada en Finder a esa página.",
 		.Br_Open_Btn         = "Abrir %s y Finder",
 		.Br_Open_Again       = "Abrir de nuevo",
 		.Br_Waiting          = "Esperando a %s…",
 		.Br_Copy_Url         = "Copiar %s",
 		.Br_Copied           = "Copiado",
-		.Br_None_Title       = "Instala Chrome para usar sitios web",
-		.Br_None_Body        = "Safari no permite pestañas en segundo plano. Instala Google Chrome, Brave o Arc y Diri lo detectará solo.",
+		.Br_None_Title       = "Elige un navegador compatible",
+		.Br_None_Body        = "Instala Chrome, Brave o Arc para usar la extensión de Diri.",
 		.Br_Download_Chrome  = "Descargar Google Chrome",
 		.Br_Skip             = "Omitir navegador por ahora",
 		.Br_Connected        = "Conectado",
@@ -264,7 +249,7 @@ ob_t :: proc(loc: Locale, s: Ob_Str) -> string {
 		.Ax_Waiting          = "Esperando Accesibilidad…",
 		.Open_Settings_Again = "Abrir ajustes de nuevo",
 		.Sr_Title            = "Permitir que Diri vea ventanas",
-		.Sr_Body             = "En la ventana que se abre, activa el interruptor junto a Diri. Si macOS pide Salir y volver a abrir, acéptalo: Diri volverá justo aquí.",
+		.Sr_Body             = "Activa Diri en Ajustes del Sistema. Si el Mac te lo pide, elige Salir y volver a abrir para continuar.",
 		.Sr_Btn              = "Abrir ajustes de Grabación de pantalla",
 		.Sr_Waiting          = "Esperando Grabación de pantalla…",
 		.Ready_Title         = "Listo para usar tu Mac",
@@ -287,32 +272,27 @@ ob_t :: proc(loc: Locale, s: Ob_Str) -> string {
 		.Move_Primary        = "移动并重新打开",
 		.Moving              = "正在移动…",
 		.Not_Now             = "以后再说",
-		.Intro_Title         = "让智能体使用你的电脑",
-		.Intro_Body          = "智能体可以在后台打开网页和操作应用，不影响你继续工作。鼠标和窗口始终归你控制。",
-		.Trust_Bg            = "后台运行——智能体会打开自己的标签页，不会抢占屏幕。",
-		.Trust_Ask           = "先征求同意——不会碰你已打开的标签页，也绝不读取密码。",
-		.Trust_Stop          = "随时停止——在对话中点停止，或直接关闭智能体的标签页。",
+		.Intro_Title         = "允许智能体在哪里操作？",
+		.Intro_Body          = "智能体在后台操作。你可以随时在对话中点击停止。",
 		.Scope_Browser       = "你的浏览器",
-		.Scope_Browser_Sub   = "在你已登录的网站上操作，无需重启 Mac。",
+		.Scope_Browser_Sub   = "在已登录的网站上操作。使用已打开的标签页前，智能体会先询问你。",
 		.Scope_Desktop       = "Mac 应用",
-		.Scope_Desktop_Sub   = "在邮件、访达、Numbers 等应用中点击、输入和查看窗口。需要两项 Mac 权限。",
+		.Scope_Desktop_Sub   = "在邮件、访达等应用中点击和输入。需要开启两项 Mac 权限。",
 		.Continue            = "继续",
 		.Br_Title            = "将 Diri 添加到 %s",
 		.Br_Title_Fallback   = "将 Diri 添加到浏览器",
 		.Br_Safari_Note      = "Safari 暂不支持后台智能体，请先使用 %s。",
 		.Br_Cws_Body         = "在打开的页面中点击“添加至 Chrome”，安装完成后 Diri 会自动连接。",
 		.Br_Cws_Btn          = "打开 Chrome 应用店",
-		.Br_Unpacked_Body    = "将 Diri 扩展文件夹拖入 %s 一次，智能体就能打开后台标签页。",
-		.Br_Step_1           = "1. 在打开页面的右上角开启“开发者模式”。",
-		.Br_Step_2           = "2. 将访达中高亮的 browser-extension 文件夹拖到该页面。",
-		.Br_Step_3           = "3. 回到这里——连接后会自动进入下一步。",
+		.Br_Step_1           = "1. 在扩展程序页面开启“开发者模式”。",
+		.Br_Step_2           = "2. 将访达中选中的文件夹拖到该页面。",
 		.Br_Open_Btn         = "打开 %s 和访达",
 		.Br_Open_Again       = "再次打开",
 		.Br_Waiting          = "正在等待 %s 连接…",
 		.Br_Copy_Url         = "复制 %s",
 		.Br_Copied           = "已复制",
-		.Br_None_Title       = "安装 Chrome 以让智能体使用网页",
-		.Br_None_Body        = "Safari 不支持后台标签页。安装 Google Chrome、Brave 或 Arc 后，Diri 会自动检测。",
+		.Br_None_Title       = "选择支持的浏览器",
+		.Br_None_Body        = "安装 Chrome、Brave 或 Arc 即可使用 Diri 浏览器扩展。",
 		.Br_Download_Chrome  = "下载 Google Chrome",
 		.Br_Skip             = "暂时跳过浏览器",
 		.Br_Connected        = "已连接",
@@ -322,7 +302,7 @@ ob_t :: proc(loc: Locale, s: Ob_Str) -> string {
 		.Ax_Waiting          = "正在等待辅助功能权限…",
 		.Open_Settings_Again = "再次打开设置",
 		.Sr_Title            = "允许 Diri 查看应用窗口",
-		.Sr_Body             = "在打开的窗口中开启 Diri 旁的开关。当 macOS 提示“退出并重新打开”时点击确认，Diri 会直接回到这里。",
+		.Sr_Body             = "在系统设置中开启 Diri。如果 Mac 显示提示，请选择“退出并重新打开”以继续设置。",
 		.Sr_Btn              = "打开屏幕录制设置",
 		.Sr_Waiting          = "正在等待屏幕录制权限…",
 		.Ready_Title         = "电脑操作已就绪",
@@ -531,19 +511,19 @@ cua_ob_rect :: proc(w, h: f32) -> Rect {
 	case .Move:
 		dh = min(f32(g_cua_ob.err_len > 0 ? 256.0 : 220.0), h - 48.0)
 	case .Intro:
-		dh = min(f32(486.0), h - 48.0)
+		dh = min(f32(374.0), h - 48.0)
 	case .Browser:
 		if len(cua_ob_selected_browser(&g_cua_ob)) == 0 {
 			dh = min(f32(252.0), h - 48.0)
 		} else if len(bext_cws_url()) > 0 {
 			dh = min(f32(296.0), h - 48.0)
 		} else {
-			dh = min(f32(436.0), h - 48.0)
+			dh = min(f32(350.0), h - 48.0)
 		}
 	case .Accessibility:
-		dh = min(f32(g_cua_ob.ax_opened ? 286.0 : 238.0), h - 48.0)
+		dh = min(f32(g_cua_ob.ax_opened ? 252.0 : 238.0), h - 48.0)
 	case .Screen_Recording:
-		dh = min(f32(g_cua_ob.sr_opened ? 308.0 : 262.0), h - 48.0)
+		dh = min(f32(g_cua_ob.sr_opened ? 274.0 : 262.0), h - 48.0)
 	case .Ready:
 		dh = min(f32(316.0), h - 48.0)
 	}
@@ -733,6 +713,10 @@ cua_ob_do_primary :: proc(app: ^App_State) {
 			ob.step = cua_ob_next_step(.Accessibility, ob.want_browser, ob.want_desktop, g_bext.status == .Connected, true, ob.sr == .Granted)
 			return
 		}
+		if ob.ax_opened {
+			if !ob.sim do diri_os_open_privacy_settings(0)
+			return
+		}
 		ob.ax_opened = true
 		if !ob.sim do diri_os_allow_computer_use(0)
 
@@ -740,6 +724,10 @@ cua_ob_do_primary :: proc(app: ^App_State) {
 		if ob.sr == .Granted {
 			cua_ob_clear_resume()
 			ob.step = .Ready
+			return
+		}
+		if ob.sr_opened {
+			if !ob.sim do diri_os_open_privacy_settings(1)
 			return
 		}
 		ob.sr_opened = true
@@ -839,10 +827,6 @@ cua_onboarding_click :: proc(app: ^App_State, x, y: f32) -> bool {
 			if len(url) == 0 do url = "chrome://extensions"
 			if !ob.sim do diri_os_clipboard_set(raw_data(url), i32(len(url)))
 			ob.copied_url_t = 2.0
-		} else if ob.step == .Accessibility {
-			if !ob.sim do diri_os_open_privacy_settings(0)
-		} else if ob.step == .Screen_Recording {
-			if !ob.sim do diri_os_open_privacy_settings(1)
 		}
 		diri_os_request_render()
 		return true
@@ -980,12 +964,6 @@ cua_onboarding_draw :: proc(app: ^App_State, dl: ^Draw_List, width, height, sc: 
 		y += 30.0
 		y += draw_text_wrapped(dl, ob_t(loc, .Intro_Body), x, y, w, 13.5, 19.5, th.text_secondary, .Regular) + 16.0
 
-		// Three calm trust lines — plain typography, no cards, no emojis.
-		for k in ([3]Ob_Str{.Trust_Bg, .Trust_Ask, .Trust_Stop}) {
-			draw_rect(dl, Rect{x + 2, y + 7, 4, 4}, th.text_muted, 2.0)
-			y += draw_text_wrapped(dl, ob_t(loc, k), x + 14, y, w - 14, 12.5, 17.5, th.text_muted, .Regular) + 6.0
-		}
-		y += 12.0
 
 		// Scope choice: Browser vs Mac apps.
 		ob.opt_browser_r = Rect{x, y, w, 72}
@@ -1039,10 +1017,9 @@ cua_onboarding_draw :: proc(app: ^App_State, dl: ^Draw_List, width, height, sc: 
 
 			if len(cws) > 0 {
 				y += draw_text_wrapped(dl, ob_t(loc, .Br_Cws_Body), x, y, w, 13.5, 20.0, th.text_secondary, .Regular) + 16.0
-				primary_lbl = ob.browser_opened ? fmt.tprintf(ob_t(loc, .Br_Waiting), br) : ob_t(loc, .Br_Cws_Btn)
+				primary_lbl = ob.browser_opened ? ob_t(loc, .Br_Open_Again) : ob_t(loc, .Br_Cws_Btn)
 			} else {
-				y += draw_text_wrapped(dl, fmt.tprintf(ob_t(loc, .Br_Unpacked_Body), br), x, y, w, 13.5, 19.5, th.text_secondary, .Regular) + 14.0
-				for k in ([3]Ob_Str{.Br_Step_1, .Br_Step_2, .Br_Step_3}) {
+				for k in ([2]Ob_Str{.Br_Step_1, .Br_Step_2}) {
 					y += draw_text_wrapped(dl, ob_t(loc, k), x, y, w, 13.0, 19.0, th.text, .Regular) + 6.0
 				}
 				y += 8.0
@@ -1068,12 +1045,8 @@ cua_onboarding_draw :: proc(app: ^App_State, dl: ^Draw_List, width, height, sc: 
 		if ob.ax_opened && ob.ax != .Granted {
 			y += 16.0
 			draw_text_ellipsized(dl, ob_t(loc, .Ax_Waiting), x, Rect{x, y, w, 18}, w, 12.5, th.text_muted, .Regular)
-			lbl := ob_t(loc, .Open_Settings_Again)
-			lw := measure_text(lbl, 12.0, .Regular) + 20.0
-			ob.tertiary_r = Rect{x - 10, y + 22, lw, 26}
-			draw_ff_button(dl, ob.tertiary_r, lbl, .Ghost, th, .Compact, live && rect_contains(ob.tertiary_r, mx, my), false, false)
 		}
-		primary_lbl = ob_t(loc, .Ax_Btn)
+		primary_lbl = ob.ax_opened ? ob_t(loc, .Open_Settings_Again) : ob_t(loc, .Ax_Btn)
 		secondary_lbl = ob.entry == .Full ? ob_t(loc, .Back) : ob_t(loc, .Not_Now)
 
 	case .Screen_Recording:
@@ -1083,12 +1056,8 @@ cua_onboarding_draw :: proc(app: ^App_State, dl: ^Draw_List, width, height, sc: 
 		if ob.sr_opened && ob.sr != .Granted {
 			y += 16.0
 			draw_text_ellipsized(dl, ob_t(loc, .Sr_Waiting), x, Rect{x, y, w, 18}, w, 12.5, th.text_muted, .Regular)
-			lbl := ob_t(loc, .Open_Settings_Again)
-			lw := measure_text(lbl, 12.0, .Regular) + 20.0
-			ob.tertiary_r = Rect{x - 10, y + 22, lw, 26}
-			draw_ff_button(dl, ob.tertiary_r, lbl, .Ghost, th, .Compact, live && rect_contains(ob.tertiary_r, mx, my), false, false)
 		}
-		primary_lbl = ob_t(loc, .Sr_Btn)
+		primary_lbl = ob.sr_opened ? ob_t(loc, .Open_Settings_Again) : ob_t(loc, .Sr_Btn)
 		secondary_lbl = ob.entry == .Full ? ob_t(loc, .Back) : ob_t(loc, .Not_Now)
 
 	case .Ready:

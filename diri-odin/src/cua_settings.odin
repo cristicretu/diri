@@ -48,7 +48,7 @@ cstr :: proc(loc: Locale, s: Cstr) -> string {
 		.Set_Up = "Set up", .Setting_Up = "Setting up…",
 		.Load = "Load the Diri extension in %s", .Your_Browser = "your browser",
 		.Open_Again = "Open again", .Connected = "Connected",
-		.Guided_Title = "Guided setup", .Guided_Why = "Walk through connecting your browser and Mac apps step by step", .Guided_Btn = "Start setup",
+		.Guided_Title = "Guided setup", .Guided_Why = "Choose browser access, Mac app access, or both", .Guided_Btn = "Start setup",
 	}
 	es := [Cstr]string{
 		.Helper = "No instalado",
@@ -59,7 +59,7 @@ cstr :: proc(loc: Locale, s: Cstr) -> string {
 		.Set_Up = "Configurar", .Setting_Up = "Configurando…",
 		.Load = "Carga la extensión de Diri en %s", .Your_Browser = "tu navegador",
 		.Open_Again = "Abrir de nuevo", .Connected = "Conectado",
-		.Guided_Title = "Configuración guiada", .Guided_Why = "Conecta tu navegador y las apps del Mac paso a paso", .Guided_Btn = "Iniciar",
+		.Guided_Title = "Configuración guiada", .Guided_Why = "Elige acceso al navegador, a las apps del Mac o a ambos", .Guided_Btn = "Iniciar",
 	}
 	zh := [Cstr]string{
 		.Helper = "未安装",
@@ -70,7 +70,7 @@ cstr :: proc(loc: Locale, s: Cstr) -> string {
 		.Set_Up = "设置", .Setting_Up = "正在设置…",
 		.Load = "在 %s 中加载 Diri 扩展", .Your_Browser = "浏览器",
 		.Open_Again = "再次打开", .Connected = "已连接",
-		.Guided_Title = "向导设置", .Guided_Why = "一步步连接浏览器并开启 Mac 应用权限", .Guided_Btn = "开始设置",
+		.Guided_Title = "向导设置", .Guided_Why = "选择允许智能体使用浏览器、Mac 应用或两者", .Guided_Btn = "开始设置",
 	}
 	switch loc {
 	case .EN: return en[s]
