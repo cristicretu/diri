@@ -67,13 +67,6 @@ se_shot :: proc(name: string) {
 	_ = diri_os_headless_render_png(cp, g_se.qc, g_se.w, g_se.h, &bg[0])
 }
 
-// Done lights in the last frame: breath quads in the done green (needs-you ones are amber).
-@(private = "file")
-se_done_lights :: proc() -> (n: int) {
-	for q in g_se.quads[:g_se.qc] do if q.kind == BREATH_KIND && q.g > q.r do n += 1
-	return
-}
-
 // Edge quads in the last frame: working dots, done rings, breaths.
 @(private = "file")
 se_count :: proc() -> (dots, done, breath: int) {
@@ -225,27 +218,27 @@ test_state_edges :: proc(t: ^testing.T) {
 	dots, done, breath := se_count()
 	testing.expect(t, dots == 0 && done == 0 && breath == 0, "an idle sidebar has no edges")
 
-	// Done at launch: sidebar rows get a small still green light at the dot, never a ring or a run.
+	// Done at launch: the ring is on and still, with no run (we didn't see it finish).
 	se_states()
 	g_edge = {}
 	se_at(1)
 	_, done, breath = se_count()
-	testing.expectf(t, done == 0, "no ring round a sidebar row (%d)", done)
-	testing.expectf(t, se_done_lights() >= 1, "a visible done row has its green light (%d)", se_done_lights())
+	testing.expectf(t, done >= 1, "a visible done row has its ring (%d)", done)
 	testing.expect_value(t, g_edge.sweeping, 0)
 	for i in SE_DONE do testing.expect_value(t, state_edge_done_age(find_agent_idx_by_id(&g_app, fmt.tprintf("c-%02d", i))), f32(-1))
 
-	// Finishing while watched: the light is on at once and still; nothing runs along the row.
-	lights := se_done_lights()
+	// Finishing while watched: one run, then still.
 	se_set(1, false, false, true)
 	se_at(2)
 	ai1 := find_agent_idx_by_id(&g_app, "c-01")
 	testing.expect_value(t, state_edge_done_age(ai1), f32(0))
+	testing.expect(t, state_edge_sweep(ai1) < 1, "the run starts")
 	g_edge.t = 2 + EDGE_SWEEP_S * 0.5
+	testing.expect(t, se_frame(), "the run wants frames")
+	g_edge.t = 2 + EDGE_SWEEP_S + 0.01
 	_ = se_frame()
-	testing.expectf(t, se_done_lights() == lights + 1, "the finished row lights (%d -> %d)", lights, se_done_lights())
-	_, done, _ = se_count()
-	testing.expectf(t, done == 0, "no run in the sidebar (%d)", done)
+	testing.expect_value(t, state_edge_sweep(ai1), f32(1))
+	testing.expect(t, !state_edge_frame_end(), "at rest: no frames")
 	se_set(1, true, false, false)
 	se_at(3)
 
@@ -331,7 +324,7 @@ se_shots :: proc(home: string, d: ^Daemon) {
 	se_set(1, true, false, false)
 	se_set(2, true, false, false)
 
-	// The sidebar alone: done rows (a small green light) beside needs-you rows (the breath).
+	// The sidebar alone: done rows (a ring) beside needs-you rows (the breath).
 	canvas_close()
 	for _ in 0 ..< 6 do _ = se_frame()
 	se_at(BREATH_PERIOD * 0.5)

@@ -32,39 +32,45 @@ Cstr :: enum {
 	Your_Browser,
 	Open_Again,
 	Connected,
+	Guided_Title,
+	Guided_Why,
+	Guided_Btn,
 }
 
 @(private = "file")
 cstr :: proc(loc: Locale, s: Cstr) -> string {
 	en := [Cstr]string{
 		.Helper = "Not installed",
-		.Ax = "Accessibility", .Ax_Why = "Lets agents click and type in apps",
-		.Sr = "Screen recording", .Sr_Why = "Lets agents see app windows",
+		.Ax = "Accessibility", .Ax_Why = "Lets agents click and type in Mac apps",
+		.Sr = "Screen recording", .Sr_Why = "Lets agents see Mac app windows",
 		.Allow = "Allow", .Allowed = "Allowed",
-		.Browser = "Your browser", .Browser_Why = "Lets agents open background tabs where you're signed in",
+		.Browser = "Your browser", .Browser_Why = "Work on sites where you're signed in. No Mac permissions needed.",
 		.Set_Up = "Set up", .Setting_Up = "Setting up…",
 		.Load = "Load the Diri extension in %s", .Your_Browser = "your browser",
 		.Open_Again = "Open again", .Connected = "Connected",
+		.Guided_Title = "Guided setup", .Guided_Why = "Choose browser access, Mac app access, or both", .Guided_Btn = "Start setup",
 	}
 	es := [Cstr]string{
 		.Helper = "No instalado",
 		.Ax = "Accesibilidad", .Ax_Why = "Permite a los agentes hacer clic y escribir en las apps",
 		.Sr = "Grabación de pantalla", .Sr_Why = "Permite a los agentes ver las ventanas de las apps",
 		.Allow = "Permitir", .Allowed = "Permitido",
-		.Browser = "Tu navegador", .Browser_Why = "Permite a los agentes abrir pestañas en segundo plano con tus sesiones",
+		.Browser = "Tu navegador", .Browser_Why = "Trabaja en sitios donde ya iniciaste sesión. Sin permisos de Mac.",
 		.Set_Up = "Configurar", .Setting_Up = "Configurando…",
 		.Load = "Carga la extensión de Diri en %s", .Your_Browser = "tu navegador",
 		.Open_Again = "Abrir de nuevo", .Connected = "Conectado",
+		.Guided_Title = "Configuración guiada", .Guided_Why = "Elige acceso al navegador, a las apps del Mac o a ambos", .Guided_Btn = "Iniciar",
 	}
 	zh := [Cstr]string{
 		.Helper = "未安装",
-		.Ax = "辅助功能", .Ax_Why = "让智能体在应用中点击和输入",
-		.Sr = "屏幕录制", .Sr_Why = "让智能体看到应用窗口",
+		.Ax = "辅助功能", .Ax_Why = "让智能体在 Mac 应用中点击和输入",
+		.Sr = "屏幕录制", .Sr_Why = "让智能体看到 Mac 应用窗口",
 		.Allow = "允许", .Allowed = "已允许",
-		.Browser = "你的浏览器", .Browser_Why = "让智能体在你已登录的浏览器中打开后台标签页",
+		.Browser = "你的浏览器", .Browser_Why = "在已登录的网站上操作，无需 Mac 权限。",
 		.Set_Up = "设置", .Setting_Up = "正在设置…",
 		.Load = "在 %s 中加载 Diri 扩展", .Your_Browser = "浏览器",
 		.Open_Again = "再次打开", .Connected = "已连接",
+		.Guided_Title = "向导设置", .Guided_Why = "选择允许智能体使用浏览器、Mac 应用或两者", .Guided_Btn = "开始设置",
 	}
 	switch loc {
 	case .EN: return en[s]
@@ -79,7 +85,7 @@ Cua_Settings_View :: struct {
 	looking:    bool,
 	looked_at:  time.Tick,
 	last_draw:  time.Tick,
-	install_r, ax_r, sr_r, browser_r: Rect,
+	install_r, guided_r, ax_r, sr_r, browser_r: Rect,
 }
 
 g_cua_set: Cua_Settings_View
@@ -172,7 +178,7 @@ cua_settings_draw :: proc(app: ^App_State, dl: ^Draw_List, pane: Rect, th: ^Them
 	live := live && rect_contains(vp, mx, my) // not what is scrolled under the title
 	x, w := pane.x + 28, max(f32(260), pane.w - 56)
 	y := pane.y + 72 - sa.offset
-	v.install_r, v.ax_r, v.sr_r, v.browser_r = {}, {}, {}, {}
+	v.install_r, v.guided_r, v.ax_r, v.sr_r, v.browser_r = {}, {}, {}, {}, {}
 
 	if button := settings_cua_action(app); len(button) > 0 {
 		line, col := tr(loc, .Tip_Computer_Use), th.text_muted
@@ -199,18 +205,29 @@ cua_settings_draw :: proc(app: ^App_State, dl: ^Draw_List, pane: Rect, th: ^Them
 		}
 		return
 	}
+
+	bext_poll(opened)
+
+	// Offer Guided setup at the top whenever browser or Mac app permissions aren't all set yet.
+	all_ready := g_bext.status == .Connected && v.ax == .Granted && v.sr == .Granted
+	if !all_ready {
+		v.guided_r = row(dl, x, y, w, cstr(loc, .Guided_Title), cstr(loc, .Guided_Why), "", cstr(loc, .Guided_Btn), th.text_muted, th, mx, my, live)
+		line_at(dl, x, y, w, th)
+		y += CUA_SET_PITCH
+	}
+
+	// Browser first (zero macOS permissions or restarts needed).
+	line, bvalue, bbutton, bad := browser_row(&g_bext, loc)
+	v.browser_r = row(dl, x, y, w, cstr(loc, .Browser), line, bvalue, bbutton, bad ? rgba_hex(0xEF4444) : th.text_muted, th, mx, my, live && !g_bext.setting_up)
+	line_at(dl, x, y, w, th)
+	y += CUA_SET_PITCH
+
 	value, button := state(loc, v.ax)
 	v.ax_r = row(dl, x, y, w, cstr(loc, .Ax), cstr(loc, .Ax_Why), value, button, th.text_muted, th, mx, my, live)
 	line_at(dl, x, y, w, th)
 	y += CUA_SET_PITCH
 	value, button = state(loc, v.sr)
 	v.sr_r = row(dl, x, y, w, cstr(loc, .Sr), cstr(loc, .Sr_Why), value, button, th.text_muted, th, mx, my, live)
-	line_at(dl, x, y, w, th)
-	y += CUA_SET_PITCH
-
-	bext_poll(opened)
-	line, bvalue, bbutton, bad := browser_row(&g_bext, loc)
-	v.browser_r = row(dl, x, y, w, cstr(loc, .Browser), line, bvalue, bbutton, bad ? rgba_hex(0xEF4444) : th.text_muted, th, mx, my, live && !g_bext.setting_up)
 	y += CUA_SET_PITCH
 
 	end := cua_skills_settings_draw(dl, x, y, w, loc, th, mx, my, live) // cua_skills_ui.odin
@@ -226,12 +243,15 @@ cua_settings_draw :: proc(app: ^App_State, dl: ^Draw_List, pane: Rect, th: ^Them
 
 cua_settings_click :: proc(x, y: f32) -> bool {
 	v := &g_cua_set
+	w := g_app.win_w > 0 ? g_app.win_w : 1280
+	h := g_app.win_h > 0 ? g_app.win_h : 800
 	hit :: proc(r: Rect, x, y: f32) -> bool {return r.w > 0 && rect_contains(r, x, y)}
 	switch {
 	case hit(v.install_r, x, y): trigger_bg_cua_install()
+	case hit(v.guided_r, x, y):  cua_onboarding_open(&g_app, .Full, w, h)
 	case hit(v.ax_r, x, y):      diri_os_allow_computer_use(0)
 	case hit(v.sr_r, x, y):      diri_os_allow_computer_use(1)
-	case hit(v.browser_r, x, y): if !g_bext.setting_up do bext_trigger_setup()
+	case hit(v.browser_r, x, y): cua_onboarding_open(&g_app, .Browser_Only, w, h)
 	case:                        return cua_skills_settings_click(x, y)
 	}
 	return true

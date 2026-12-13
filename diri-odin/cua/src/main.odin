@@ -4,7 +4,6 @@ import "core:encoding/json"
 import "core:fmt"
 import "core:os"
 import "core:strings"
-import "core:sys/posix"
 import "core:thread"
 import "core:time"
 
@@ -85,7 +84,7 @@ run_parallel_bench :: proc() {
 }
 
 main :: proc() {
-	posix.signal(.SIGPIPE, auto_cast posix.SIG_IGN)
+	cua_ignore_sigpipe()
 	args := os.args
 	if len(args) < 2 {
 		fmt.println("Usage: diri-cua [--version | list-tools | call <tool> <json> | mcp | surfaces | observe | bench]")
@@ -97,7 +96,16 @@ main :: proc() {
 	if strings.has_prefix(cmd, "chrome-extension://") do os.exit(ext_host_main(cmd))
 	switch cmd {
 	case "browser-setup":
-		os.exit(ext_setup_main(len(args) > 2 && args[2] == "--open"))
+		open_page := false
+		browser_override := ""
+		for i := 2; i < len(args); i += 1 {
+			if args[i] == "--open" do open_page = true
+			else if args[i] == "--browser" && i + 1 < len(args) {
+				i += 1
+				browser_override = args[i]
+			}
+		}
+		os.exit(ext_setup_main(open_page, browser_override))
 	case "browser-repair":
 		fmt.println(ext_repair())
 		return

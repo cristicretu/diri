@@ -148,18 +148,40 @@ parse_git_owner_repo :: proc(git_config: string) -> (name: string, ok: bool) {
 	return u, true
 }
 
+// True when `path` is inside one of macOS's TCC-protected user folders (`~/Desktop`,
+// `~/Documents`, `~/Downloads`, `~/Library/Mobile Documents`). Passive scans (Welcome Frame 0,
+// background history discovery) must not stat or read inside these folders or macOS pops cold
+// privacy dialogs before the user asked to open them.
+path_is_tcc_protected :: proc(path, home: string) -> bool {
+	h := strings.trim_right(home, "/")
+	if len(h) == 0 || !strings.has_prefix(path, h) do return false
+	if len(path) <= len(h) || path[len(h)] != '/' do return false
+	rel := path[len(h) + 1:]
+	for prefix in ([4]string{"Desktop", "Documents", "Downloads", "Library/Mobile Documents"}) {
+		if rel == prefix do return true
+		if strings.has_prefix(rel, prefix) && len(rel) > len(prefix) && rel[len(prefix)] == '/' {
+			return true
+		}
+	}
+	return false
+}
+
 // Derive clean display name from project directory (prefers `.git/config` owner/repo, falls back to folder name)
 resolve_project_display_name :: proc(cwd: string, out_buf: []u8) -> int {
 	trimmed := strings.trim_right(path_own(cwd), "/")
 	if len(trimmed) == 0 do return 0
 
-	// Try reading `<cwd>/.git/config` for crisp `owner/repo` matching
-	git_cfg_path := fmt.tprintf("%s/.git/config", trimmed)
-	if raw, err := os.read_entire_file_from_path(git_cfg_path, context.temp_allocator); err == nil {
-		if repo, ok := parse_git_owner_repo(string(raw)); ok && len(repo) > 0 {
-			n := min(len(repo), len(out_buf))
-			copy(out_buf[:n], repo[:n])
-			return n
+	// Try reading `<cwd>/.git/config` for crisp `owner/repo` — skip TCC-protected folders so
+	// passive history scans never trigger unsolicited macOS folder prompts.
+	home := os.get_env("HOME", context.temp_allocator)
+	if !path_is_tcc_protected(trimmed, home) {
+		git_cfg_path := fmt.tprintf("%s/.git/config", trimmed)
+		if raw, err := os.read_entire_file_from_path(git_cfg_path, context.temp_allocator); err == nil {
+			if repo, ok := parse_git_owner_repo(string(raw)); ok && len(repo) > 0 {
+				n := min(len(repo), len(out_buf))
+				copy(out_buf[:n], repo[:n])
+				return n
+			}
 		}
 	}
 
@@ -270,6 +292,11 @@ resolve_canonical_repo_root :: proc(cwd: string) -> string {
 	// Handle `.../.worktrees/<name>` immediately
 	if wt_idx := strings.index(trimmed, "/.worktrees/"); wt_idx > 0 {
 		trimmed = trimmed[:wt_idx]
+	}
+
+	// Never stat inside macOS TCC-protected folders during passive history discovery.
+	if path_is_tcc_protected(trimmed, os.get_env("HOME", context.temp_allocator)) {
+		return trimmed
 	}
 
 	// Walk up to 6 parent directories looking for `.git` (file = worktree pointer, dir = repo root)

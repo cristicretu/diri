@@ -5,10 +5,9 @@ import "core:math"
 // State edges: one light language for "where is each session", in the sidebar and on the canvas.
 //
 //   Needs you  breathes: the welcome wave's rim light, slowly in and out (approval_breath.odin).
-//   Done       (canvas cards) one light runs along the edge once, from the left end to the right,
-//              as the agent finishes; the edge then keeps a still, cool ring until you open it. It
-//              never moves again: still means "finished, look when you like". Sidebar rows get only
-//              a small still green light at the done dot (approval_breath.odin, breath_done_row).
+//   Done       one light runs along the edge once, from the left end to the right, as the agent
+//              finishes; the edge then keeps a still, cool ring until you open it. It never moves
+//              again: still means "finished, look when you like".
 //   Working    (canvas cards) a row of fine dots round the border, a few of them lit and marching,
 //              the onboarding intro's dot matrix. Motion means working.
 //   Idle       the plain border.
@@ -92,9 +91,9 @@ state_edge_done_color :: proc(th: ^Theme) -> Color {
 }
 
 @(private = "file")
-edge_quad :: proc(dl: ^Draw_List, r: Rect, radius: f32, c: Color, level, mode, p, gap, dot_r, inset: f32, th: ^Theme) {
+edge_quad :: proc(dl: ^Draw_List, r: Rect, radius: f32, c: Color, level, mode, p, gap, dot_r, inset: f32, th: ^Theme, halo_margin := EDGE_MARGIN) {
 	if level <= 0.002 || r.w < 2 || r.h < 2 do return
-	m := EDGE_MARGIN
+	m := halo_margin
 	dark: f32 = th.dark ? 1 : 0
 	still: f32 = g_marks_still ? 1 : 0
 	draw_push(dl, Quad{
@@ -109,10 +108,10 @@ edge_quad :: proc(dl: ^Draw_List, r: Rect, radius: f32, c: Color, level, mode, p
 }
 
 // The done edge of `r` (a sidebar row or a canvas card) for session `ai`: the run, then the ring.
-state_edge_done :: proc(dl: ^Draw_List, r: Rect, radius: f32, ai: int, th: ^Theme, alpha: f32 = 1) {
+state_edge_done :: proc(dl: ^Draw_List, r: Rect, radius: f32, ai: int, th: ^Theme, alpha: f32 = 1, halo_margin := EDGE_MARGIN) {
 	p := state_edge_sweep(ai)
 	if p < 1 do g_edge.sweeping += 1
-	edge_quad(dl, r, radius, state_edge_done_color(th), alpha, EDGE_MODE_DONE, p, 0, 0, 0, th)
+	edge_quad(dl, r, radius, state_edge_done_color(th), alpha, EDGE_MODE_DONE, p, 0, 0, 0, th, halo_margin)
 }
 
 // The working edge of a canvas card: fine dots round it, a few lit and marching.

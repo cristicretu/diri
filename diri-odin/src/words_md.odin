@@ -1058,7 +1058,9 @@ append_table_row_cells :: proc(doc: ^Words_Doc, line: string, cols: int) {
 }
 
 // Entry point: parses complete or streaming GFM Markdown into flat zero-DOM Words_Doc
-words_parse :: proc(raw_src: string, streaming: bool = false, allocator := context.temp_allocator) -> Words_Doc {
+// `hard_breaks`: a single newline inside a paragraph or quote is a line break, not a space.
+// Sent prompts are typed, so their line breaks are meant (bubble_text.odin).
+words_parse :: proc(raw_src: string, streaming: bool = false, allocator := context.temp_allocator, hard_breaks := false) -> Words_Doc {
 	doc := Words_Doc{
 		blocks           = make([dynamic]Words_Block, 0, 16, allocator),
 		spans            = make([dynamic]Words_Span, 0, 32, allocator),
@@ -1285,7 +1287,7 @@ words_parse :: proc(raw_src: string, streaming: bool = false, allocator := conte
 				d, body := count_quote_depth(lines[li])
 				if d == 0 || d != first_depth do break
 				if len(body) > 0 {
-					if strings.builder_len(qsb) > 0 do strings.write_byte(&qsb, ' ')
+					if strings.builder_len(qsb) > 0 do strings.write_byte(&qsb, hard_breaks ? '\n' : ' ')
 					strings.write_string(&qsb, strings.trim_space(body))
 				}
 				li += 1
@@ -1350,7 +1352,7 @@ words_parse :: proc(raw_src: string, streaming: bool = false, allocator := conte
 		}
 
 		// 7. Paragraph line (collects consecutive plain lines; single-line fast-path!)
-		if strings.builder_len(para_sb) > 0 do strings.write_byte(&para_sb, ' ')
+		if strings.builder_len(para_sb) > 0 do strings.write_byte(&para_sb, hard_breaks ? '\n' : ' ')
 		strings.write_string(&para_sb, line)
 		li += 1
 	}
@@ -1849,6 +1851,13 @@ draw_words_code_block :: proc(
 	return copy_btn_r
 }
 
+// Sent-bubble mode for words_layout_or_draw_whole (bubble_text.odin): line breaks are kept,
+// and `used_w` gets the widest line so the bubble can hug short text. Code, tables, math,
+// images and rules take the full width.
+Words_Bubble :: struct {
+	used_w: f32,
+}
+
 // Complete Metal measure + draw pass for a parsed Words_Doc!
 words_layout_or_draw_whole :: proc(
 	dl: ^Draw_List, // nil = measure only!
@@ -1864,17 +1873,22 @@ words_layout_or_draw_whole :: proc(
 	wi: ^Words_Interact = nil,
 	sel: ^Words_Selection = nil,
 	first := true, // false: a later piece of a longer text (words_segments.odin)
+	bubble: ^Words_Bubble = nil,
 ) -> f32 {
 	if len(raw_src) == 0 do return 0
-	doc := words_parse(raw_src, streaming, context.temp_allocator)
+	doc := words_parse(raw_src, streaming, context.temp_allocator, bubble != nil)
 	sel_col := theme_tok(th, .Selection)
+	uw: f32 // widest line of the block just laid out
+	bw_out: ^f32 = bubble != nil ? &uw : nil
 
 	y := start_y
 	for &blk, bi in doc.blocks {
+		uw = w
+		defer if bubble != nil do bubble.used_w = max(bubble.used_w, min(w, uw))
 		switch blk.kind {
 		case .Paragraph:
 			spans := doc.spans[blk.span_start:blk.span_start + blk.span_count]
-			h := words_layout_or_draw_spans(dl, spans, x, y, w, sm.body_pt, 21.0, .Regular, th.text, th, wi, sel)
+			h := words_layout_or_draw_spans(dl, spans, x, y, w, sm.body_pt, 21.0, .Regular, th.text, th, wi, sel, bw_out)
 			y += h + 10.0
 
 		case .Heading:
@@ -1888,7 +1902,7 @@ words_layout_or_draw_whole :: proc(
 			case:   h_pt = 13.5; h_lh = 21.0
 			}
 			spans := doc.spans[blk.span_start:blk.span_start + blk.span_count]
-			h := words_layout_or_draw_spans(dl, spans, x, y, w, h_pt, h_lh, .Semibold, th.text, th, wi, sel)
+			h := words_layout_or_draw_spans(dl, spans, x, y, w, h_pt, h_lh, .Semibold, th.text, th, wi, sel, bw_out)
 			y += h + 8.0
 
 		case .Code_Fence:
@@ -2001,7 +2015,8 @@ words_layout_or_draw_whole :: proc(
 			depth := max(int(blk.level), 1)
 			qx := x + f32(depth) * 14.0
 			qw := max(40.0, w - f32(depth) * 14.0)
-			h := words_layout_or_draw_spans(dl, spans, qx, y + 2.0, qw, sm.body_pt, 21.0, .Regular, th.text_secondary, th, wi, sel)
+			h := words_layout_or_draw_spans(dl, spans, qx, y + 2.0, qw, sm.body_pt, 21.0, .Regular, th.text_secondary, th, wi, sel, bw_out)
+			if bw_out != nil do uw += qx - x
 			if dl != nil {
 				for d in 0 ..< depth {
 					draw_rect(dl, Rect{x + 2.0 + f32(d) * 14.0, y + 3.0, 2.5, max(16.0, h - 2.0)}, th.border_strong, 1.25)
@@ -2032,7 +2047,8 @@ words_layout_or_draw_whole :: proc(
 					draw_rect(dl, Rect{x + indent + 6.5, y + 8.5, 4.0, 4.0}, th.text_muted, 2.0)
 				}
 			}
-			h := words_layout_or_draw_spans(dl, spans, lx, y, lw, sm.body_pt, 21.0, .Regular, th.text, th, wi, sel)
+			h := words_layout_or_draw_spans(dl, spans, lx, y, lw, sm.body_pt, 21.0, .Regular, th.text, th, wi, sel, bw_out)
+			if bw_out != nil do uw += lx - x
 			next_is_list := (bi + 1 < len(doc.blocks) && doc.blocks[bi + 1].kind == .List_Item)
 			y += h + (next_is_list ? 4.0 : 10.0)
 

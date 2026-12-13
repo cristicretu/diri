@@ -149,5 +149,33 @@ test_newlines_survive_paste_send_store :: proc(t: ^testing.T) {
 
 	// Transcript: one row per line, so the bubble is at least as many rows as the text has lines.
 	_, h := user_text_measure(st2.threads[0].messages[0].text, 4000, 14, 20)
-	testing.expect_value(t, int(h / 20), strings.count(want, "\n") + 1)
+	rows, lines := int(h / 20), strings.count(want, "\n") + 1 // markdown headings and block gaps add height
+	testing.expectf(t, rows >= lines, "%d rows for %d lines", rows, lines)
+}
+
+@(test)
+test_bubble_markdown_detection :: proc(t: ^testing.T) {
+	yes := [?]string{"## Plan\nship it", "- one\n- two", "1. first", "use `odin test`", "**bold** move", "see [docs](https://x)", "| a | b |\n|---|---|", "> quoted"}
+	no := [?]string{"hello there", "5 * 3 = 15", "line one\nline two", "#hashtag", "-1 degrees"}
+	for s in yes do testing.expectf(t, user_text_is_markdown(s), "markdown: %q", s)
+	for s in no do testing.expectf(t, !user_text_is_markdown(s), "plain: %q", s)
+}
+
+@(test)
+test_bubble_markdown_keeps_breaks_and_hugs :: proc(t: ^testing.T) {
+	defer free_all(context.temp_allocator)
+	// Single newlines stay line breaks: two lines are taller than one.
+	_, one := user_text_measure("**a** b", 600, 14, 20)
+	_, two := user_text_measure("**a**\nb", 600, 14, 20)
+	testing.expectf(t, two > one + 10, "one line %v, two lines %v", one, two)
+	// A short bold prompt hugs its text instead of taking the full width.
+	w, _ := user_text_measure("**hi**", 600, 14, 20)
+	testing.expectf(t, w > 0 && w < 100, "used width %v", w)
+	// A code block takes the full width.
+	cw, _ := user_text_measure("```\nx\n```", 600, 14, 20)
+	testing.expect_value(t, cw, 600)
+	// Chat replies still join a paragraph's lines.
+	doc := words_parse("a\nb")
+	testing.expect_value(t, len(doc.blocks), 1)
+	testing.expect_value(t, doc.spans[0].text, "a b")
 }

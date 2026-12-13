@@ -360,7 +360,9 @@ static bool down(int vk) { return GetKeyState(vk) < 0; }
 static bool alt_gr(void) { return down(VK_RMENU) && down(VK_LCONTROL); } // types a character, as the right Alt of many layouts does
 static uint32_t mods_now(void) { return (down(VK_SHIFT) ? 1u : 0) | (down(VK_CONTROL) ? 2u : 0) | (down(VK_MENU) ? 4u : 0); }
 
-static bool key_down(WPARAM vk) { // false: its character comes as text
+static bool g_shortcut_down[256]; // went down with Ctrl: only these send their release
+
+static bool key_down(WPARAM vk, bool repeat) { // false: its character comes as text
     uint32_t ch = vk >= 'A' && vk <= 'Z' ? (uint32_t)vk + 32 : vk >= '0' && vk <= '9' ? (uint32_t)vk : MapVirtualKeyW((UINT)vk, MAPVK_VK_TO_CHAR) & 0x7FFF;
     int32_t key = key_from_vk(vk, ch);
     uint32_t mods = mods_now();
@@ -370,6 +372,8 @@ static bool key_down(WPARAM vk) { // false: its character comes as text
     DiriEvent *e = plat_event(DIRI_EV_KEY_DOWN);
     e->key = key;
     e->mods = mods;
+    e->phase = DIRI_KEY_PHASE_HELD | (repeat ? DIRI_KEY_PHASE_REPEAT : 0);
+    if (mods & 2) g_shortcut_down[vk & 0xFF] = true;
     if (!control && ch >= 0x20 && ch < 0x7F) { e->text[0] = (char)ch; e->text_len = 1; }
     return true;
 }
@@ -628,8 +632,18 @@ static LRESULT CALLBACK proc(HWND hwnd, UINT m, WPARAM wp, LPARAM lp) {
     case WM_KEYDOWN: case WM_SYSKEYDOWN:
         if (m == WM_SYSKEYDOWN && (wp == VK_SPACE || wp == VK_F4)) break; // the window menu, close
         if (wp == VK_PROCESSKEY || wp == VK_PACKET) return 0;
-        key_down(wp);
+        key_down(wp, (lp & (1 << 30)) != 0); // bit 30: the key was already down, so this is a repeat
         return 0;
+    case WM_KEYUP: case WM_SYSKEYUP: {
+        if (wp == VK_CONTROL || wp == VK_MENU || wp == VK_SHIFT || !g_shortcut_down[wp & 0xFF]) break;
+        g_shortcut_down[wp & 0xFF] = false;
+        uint32_t ch = wp >= 'A' && wp <= 'Z' ? (uint32_t)wp + 32 : wp >= '0' && wp <= '9' ? (uint32_t)wp : MapVirtualKeyW((UINT)wp, MAPVK_VK_TO_CHAR) & 0x7FFF;
+        DiriEvent *e = plat_event(DIRI_EV_KEY_UP);
+        e->key = key_from_vk(wp, ch);
+        e->mods = mods_now();
+        if (m == WM_SYSKEYUP) break; // Alt's release still goes on to Windows
+        return 0;
+    }
     case WM_CHAR: if (!down(VK_CONTROL) || alt_gr()) type_char((wchar_t)wp); return 0;
     case WM_SYSCHAR: if (wp == ' ') break; return 0;
     case WM_SYSCOMMAND: if ((wp & 0xFFF0) == SC_KEYMENU && lp == 0) return 0; break; // Alt alone opens nothing

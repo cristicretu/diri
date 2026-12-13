@@ -26,6 +26,8 @@ when ODIN_OS == .Darwin {
 	@(require) foreign import metal_framework "system:Metal.framework" // the edge light (macos_cua_rim.m)
 } else when ODIN_OS == .Linux {
 	foreign import cua_shims "system:c"
+} else when ODIN_OS == .Windows {
+	foreign import cua_shims "../build/cua_shims.lib"
 } else {
 	foreign import cua_shims "../build/cua_shims.a"
 }
@@ -205,6 +207,13 @@ foreign cua_shims {
 	cua_llama_unload_model         :: proc() ---
 	cua_llama_is_loaded            :: proc() -> bool ---
 	cua_llama_infer_constrained    :: proc(prompt: cstring, gbnf_grammar: cstring, max_tokens: i32) -> Cua_Llama_Result ---
+}
+
+when ODIN_OS == .Windows {
+	@(default_calling_convention = "c")
+	foreign cua_shims {
+		cua_win_reg_set_nmh :: proc(subkey_utf8: cstring, manifest_path_utf8: cstring) -> bool ---
+	}
 }
 
 cstr_buf_to_string :: proc(buf: []u8) -> string {

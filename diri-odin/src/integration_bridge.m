@@ -5,6 +5,8 @@
 #import <Cocoa/Cocoa.h>
 #include <dlfcn.h>
 #include <string.h>
+#include <sys/mount.h>
+#include <unistd.h>
 
 #include "platform.h"
 
@@ -138,6 +140,126 @@ int32_t diri_os_main_bundle(char *out_path, int32_t cap) {
     @autoreleasepool {
         NSString *p = NSBundle.mainBundle.bundlePath;
         return [p hasSuffix:@".app"] ? put_utf8(p, out_path, cap) : 0;
+    }
+}
+
+// 0 = OK (in /Applications, ~/Applications, dev build, or DIRI_NO_RELOCATE=1)
+// 1 = Disk image (/Volumes/... or read-only mount)
+// 2 = App Translocation (/AppTranslocation/ or SecTranslocateIsTranslocatedURL)
+// 3 = ~/Downloads
+// 4 = ~/Desktop
+int32_t diri_os_bundle_location_kind(void) {
+    @autoreleasepool {
+        const char *skip = getenv("DIRI_NO_RELOCATE");
+        if (skip && skip[0] == '1') return 0;
+        NSString *p = NSBundle.mainBundle.bundlePath;
+        if (!p || ![p hasSuffix:@".app"]) return 0;
+
+        // Check macOS Gatekeeper App Translocation first.
+        if ([p containsString:@"/AppTranslocation/"]) return 2;
+        typedef Boolean (*SecTranslocateIsTranslocatedFn)(CFURLRef, bool *, CFErrorRef *);
+        static SecTranslocateIsTranslocatedFn trans_fn = NULL;
+        static dispatch_once_t once;
+        dispatch_once(&once, ^{
+            void *h = dlopen("/System/Library/Frameworks/Security.framework/Security", RTLD_LAZY);
+            if (h) trans_fn = (SecTranslocateIsTranslocatedFn)dlsym(h, "SecTranslocateIsTranslocatedURL");
+        });
+        if (trans_fn) {
+            bool is_trans = false;
+            NSURL *u = [NSURL fileURLWithPath:p];
+            if (trans_fn((__bridge CFURLRef)u, &is_trans, NULL) && is_trans) return 2;
+        }
+
+        NSString *home = NSHomeDirectory() ?: @"";
+        NSString *user_apps = [home stringByAppendingPathComponent:@"Applications"];
+        if ([p hasPrefix:@"/Applications/"] || [p hasPrefix:[user_apps stringByAppendingString:@"/"]]) return 0;
+
+        struct statfs st;
+        if (statfs(p.fileSystemRepresentation, &st) == 0 && (st.f_flags & MNT_RDONLY)) return 1;
+        if ([p hasPrefix:@"/Volumes/"]) return 1;
+
+        NSString *downloads = [home stringByAppendingPathComponent:@"Downloads"];
+        if ([p hasPrefix:[downloads stringByAppendingString:@"/"]]) return 3;
+
+        NSString *desktop = [home stringByAppendingPathComponent:@"Desktop"];
+        if ([p hasPrefix:[desktop stringByAppendingString:@"/"]]) return 4;
+
+        // Any other path (e.g. build/Diri Odin.app during local dev) is left alone.
+        return 0;
+    }
+}
+
+// Copies the running .app bundle into /Applications (or ~/Applications when /Applications is not
+// writable by the user — never asks for sudo), strips quarantine via `ditto --noqtn`, launches the
+// moved copy once this process exits, and quits the current instance.
+bool diri_os_move_to_applications(char *err_buf, int32_t cap) {
+    @autoreleasepool {
+        if (err_buf && cap > 0) err_buf[0] = '\0';
+        NSString *src = NSBundle.mainBundle.bundlePath;
+        if (!src || ![src hasSuffix:@".app"]) {
+            put_utf8(@"This copy of Diri isn't an app bundle.", err_buf, cap);
+            return false;
+        }
+        NSFileManager *fm = [NSFileManager defaultManager];
+        NSString *app_name = src.lastPathComponent;
+        NSString *target_dir = @"/Applications";
+        if (![fm isWritableFileAtPath:target_dir]) {
+            target_dir = [NSHomeDirectory() stringByAppendingPathComponent:@"Applications"];
+            NSError *mk_err = nil;
+            if (![fm fileExistsAtPath:target_dir] &&
+                ![fm createDirectoryAtPath:target_dir withIntermediateDirectories:YES attributes:nil error:&mk_err]) {
+                put_utf8(@"Couldn't create your Applications folder.", err_buf, cap);
+                return false;
+            }
+        }
+        NSString *dst = [target_dir stringByAppendingPathComponent:app_name];
+        NSString *staging = [target_dir stringByAppendingPathComponent:[NSString stringWithFormat:@".%@.moving.%d", app_name, (int)getpid()]];
+        [fm removeItemAtPath:staging error:nil];
+
+        // `ditto --noqtn` preserves symlinks, Mach-O signatures, and bundles while dropping quarantine.
+        NSTask *cp = [NSTask new];
+        cp.launchPath = @"/usr/bin/ditto";
+        cp.arguments = @[ @"--noqtn", src, staging ];
+        NSError *launch_err = nil;
+        if (![cp launchAndReturnError:&launch_err]) {
+            [fm removeItemAtPath:staging error:nil];
+            put_utf8(@"Couldn't copy Diri to Applications.", err_buf, cap);
+            return false;
+        }
+        [cp waitUntilExit];
+        if (cp.terminationStatus != 0) {
+            [fm removeItemAtPath:staging error:nil];
+            put_utf8(@"Couldn't copy Diri to Applications.", err_buf, cap);
+            return false;
+        }
+
+        // Replace existing bundle atomically when possible.
+        if ([fm fileExistsAtPath:dst]) {
+            NSURL *dst_url = [NSURL fileURLWithPath:dst];
+            NSURL *stg_url = [NSURL fileURLWithPath:staging];
+            NSError *rep_err = nil;
+            if (![fm replaceItemAtURL:dst_url withItemAtURL:stg_url backupItemName:nil options:0 resultingItemURL:nil error:&rep_err]) {
+                [fm removeItemAtPath:staging error:nil];
+                put_utf8(@"Couldn't replace the existing copy in Applications.", err_buf, cap);
+                return false;
+            }
+        } else {
+            NSError *mv_err = nil;
+            if (![fm moveItemAtPath:staging toPath:dst error:&mv_err]) {
+                [fm removeItemAtPath:staging error:nil];
+                put_utf8(@"Couldn't move Diri into Applications.", err_buf, cap);
+                return false;
+            }
+        }
+
+        // Relaunch from the destination once this process exits.
+        NSTask *relaunch = [NSTask new];
+        relaunch.launchPath = @"/bin/sh";
+        relaunch.arguments = @[ @"-c", @"while kill -0 \"$1\" 2>/dev/null; do sleep 0.1; done; exec /usr/bin/open -n \"$2\"",
+                                @"diri-relocate", [NSString stringWithFormat:@"%d", (int)getpid()], dst ];
+        [relaunch launchAndReturnError:nil];
+        dispatch_async(dispatch_get_main_queue(), ^{ [NSApp terminate:nil]; });
+        return true;
     }
 }
 

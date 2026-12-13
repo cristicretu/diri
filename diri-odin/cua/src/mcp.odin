@@ -742,6 +742,9 @@ mcp_dispatch_tool :: proc(
 		}
 		trace_backend("desktop")
 		trace_scope(.Ax)
+		when ODIN_OS == .Darwin {
+			if !ctx.reg.mock_only do _ = desktop_offer_perms()
+		}
 		rep := open_target(ctx.reg, url, app, fg, context.temp_allocator)
 		if len(rep.app) > 0 do trace_app(rep.app)
 		if !rep.ok do return strings.clone(rep.error, allocator), true

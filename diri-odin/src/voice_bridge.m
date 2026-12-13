@@ -553,14 +553,14 @@ bool diri_os_stt_start(void) {
 
         AVAuthorizationStatus mic_status = [AVCaptureDevice authorizationStatusForMediaType:AVMediaTypeAudio];
         if (mic_status == AVAuthorizationStatusDenied || mic_status == AVAuthorizationStatusRestricted) {
-            set_stt_error(@"Microphone access denied. Enable Diri in System Settings > Privacy & Security > Microphone.");
+            set_stt_error(@"Microphone access is off");
             return false;
         }
 
         SFSpeechRecognizerAuthorizationStatus speech_status = [SFSpeechRecognizer authorizationStatus];
         if (speech_status == SFSpeechRecognizerAuthorizationStatusDenied ||
             speech_status == SFSpeechRecognizerAuthorizationStatusRestricted) {
-            set_stt_error(@"Speech Recognition access denied. Enable Diri in System Settings > Privacy & Security > Speech Recognition.");
+            set_stt_error(@"Speech Recognition is off");
             return false;
         }
 
@@ -597,7 +597,7 @@ bool diri_os_stt_start(void) {
                 }];
             } @catch (NSException *ex) {
                 (void)ex;
-                set_stt_error(@"Speech Recognition requires NSSpeechRecognitionUsageDescription in Info.plist.");
+                set_stt_error(@"Speech Recognition isn't available right now");
                 atomic_store_explicit(&g_stt_listening, false, memory_order_release);
             }
         };
@@ -608,13 +608,13 @@ bool diri_os_stt_start(void) {
                     if (granted) {
                         request_speech_and_start();
                     } else {
-                        set_stt_error(@"Microphone permission was not granted.");
+                        set_stt_error(@"Microphone access is off");
                         atomic_store_explicit(&g_stt_listening, false, memory_order_release);
                     }
                 }];
             } @catch (NSException *ex) {
                 (void)ex;
-                set_stt_error(@"Microphone access requires NSMicrophoneUsageDescription in Info.plist.");
+                set_stt_error(@"Microphone isn't available right now");
                 atomic_store_explicit(&g_stt_listening, false, memory_order_release);
                 return false;
             }
@@ -688,5 +688,21 @@ void diri_os_voice_permission_status(bool *out_mic_granted, bool *out_speech_gra
         SFSpeechRecognizerAuthorizationStatus speech = [SFSpeechRecognizer authorizationStatus];
         if (out_mic_granted) *out_mic_granted = (mic == AVAuthorizationStatusAuthorized);
         if (out_speech_granted) *out_speech_granted = (speech == SFSpeechRecognizerAuthorizationStatusAuthorized);
+    }
+}
+
+// 0 = not determined, 1 = granted, 2 = denied/restricted.
+void diri_os_voice_permission_states(int32_t *out_mic, int32_t *out_speech) {
+    @autoreleasepool {
+        AVAuthorizationStatus mic = [AVCaptureDevice authorizationStatusForMediaType:AVMediaTypeAudio];
+        SFSpeechRecognizerAuthorizationStatus speech = [SFSpeechRecognizer authorizationStatus];
+        int32_t m = 0;
+        if (mic == AVAuthorizationStatusAuthorized) m = 1;
+        else if (mic == AVAuthorizationStatusDenied || mic == AVAuthorizationStatusRestricted) m = 2;
+        int32_t s = 0;
+        if (speech == SFSpeechRecognizerAuthorizationStatusAuthorized) s = 1;
+        else if (speech == SFSpeechRecognizerAuthorizationStatusDenied || speech == SFSpeechRecognizerAuthorizationStatusRestricted) s = 2;
+        if (out_mic) *out_mic = m;
+        if (out_speech) *out_speech = s;
     }
 }

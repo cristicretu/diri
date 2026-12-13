@@ -2111,7 +2111,10 @@ static CGImageRef cua_capture_window_cgimage(uint32_t window_id, int32_t max_w, 
             }];
         }
 
-        dispatch_semaphore_wait(sem, dispatch_time(DISPATCH_TIME_NOW, (int64_t)(2.5 * NSEC_PER_SEC)));
+        // Uncached SCShareableContent can trigger macOS Sequoia's monthly re-consent prompt;
+        // give the user enough time to answer it instead of timing out at 2.5s.
+        double wait_sec = cached ? 2.5 : 15.0;
+        dispatch_semaphore_wait(sem, dispatch_time(DISPATCH_TIME_NOW, (int64_t)(wait_sec * NSEC_PER_SEC)));
         if (captured) return captured;
 
         // Secondary fallback: SkyLight hardware window capture.
