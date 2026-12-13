@@ -44,7 +44,7 @@ sbo_drag :: proc(app: ^App_State, sg: ^Sidebar_Geom) -> bool {
 	d := &app.sb_drag
 	c := &app.sbg
 	src := d.src_idx
-	if d.kind != .Agent || !d.active || d.detached || src < 0 || src >= app.agent_count || !sbo_can_move(c.section[src]) do return false
+	if d.kind != .Agent || !d.active || d.detached || src < 0 || src >= app.agent_count || sbg_settled_now(app, src) || !sbo_can_move(c.section[src]) do return false
 
 	// Neighbours in the order shown: same parent, section and (in a folder) project.
 	sib: [MAX_AGENTS]i16

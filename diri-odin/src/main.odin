@@ -450,6 +450,7 @@ App_State :: struct {
 
 	// Sidebar drag-to-reorder & right-click context menu
 	sb_drag:               Sidebar_Drag_State,
+	sbd:                   Sbd_State, // sidebar_drop_settle.odin: drop on Settled, drag back out
 	sb_swipe:              Sb_Swipe, // trackpad swipe on a sidebar row (sidebar_swipe.odin)
 	ctx_menu:              Ctx_Menu_State,
 
@@ -3699,6 +3700,7 @@ draw_sidebar_contents :: proc(
 		if !is_floating {
 			draw_fluid_hover(dl, &app.sb_hover, th.hover_fill)
 		}
+		fast_anim |= sbd_step(app, sg, mx, my, dt) // sidebar_drop_settle.odin
 
 		// 1. Scope row, project folder headers, "Show more" rows and shelf headers (sidebar_g.odin)
 		vp_top := sg.list_vp_r.y - 4.0
@@ -4754,36 +4756,51 @@ app_frame :: proc "c" (
 							g_app.sb_drag.settle_x_sp = Spring{value = g_app.sb_drag.cur_x, target = tx}
 							g_app.sb_drag.settle_y_sp = Spring{value = g_app.sb_drag.cur_y, target = ty}
 						}
+					} else if drop := sbd_drop(&g_app, &sg, ev.x, ev.y); drop == .Settle { // sidebar_drop_settle.odin
+						g_app.sb_drag = {} // the row is back in its place, crumbling into Settled
 					} else {
-						sbo_drop(&g_app) // sidebar_order.odin
-						// Commit final order & project group once to detached daemon cleanly!
-						if g_app.client.connected && (g_app.sb_drag.src_idx != g_app.sb_drag.orig_idx || g_app.sb_drag.src_group != g_app.sb_drag.orig_group) {
-							if g_app.sb_drag.kind == .Agent && g_app.sb_drag.src_idx >= 0 && g_app.sb_drag.src_idx < g_app.agent_count {
-								src_id := agent_id(&g_app.agents[g_app.sb_drag.src_idx])
-								prev := find_sibling_session(&g_app, g_app.sb_drag.src_idx, -1)
-								if prev >= 0 {
-									dst_id := agent_id(&g_app.agents[prev])
-									if len(src_id) > 0 && len(dst_id) > 0 {
-										daemon_client_reorder_thread(&g_app.client, src_id, dst_id, true)
+						// Un-settled by the drop or reordered: the row springs into its slot.
+						if drop == .None {
+							sbo_drop(&g_app) // sidebar_order.odin
+							// Commit final order & project group once to detached daemon cleanly!
+							if g_app.client.connected && (g_app.sb_drag.src_idx != g_app.sb_drag.orig_idx || g_app.sb_drag.src_group != g_app.sb_drag.orig_group) {
+								if g_app.sb_drag.kind == .Agent && g_app.sb_drag.src_idx >= 0 && g_app.sb_drag.src_idx < g_app.agent_count {
+									src_id := agent_id(&g_app.agents[g_app.sb_drag.src_idx])
+									prev := find_sibling_session(&g_app, g_app.sb_drag.src_idx, -1)
+									if prev >= 0 {
+										dst_id := agent_id(&g_app.agents[prev])
+										if len(src_id) > 0 && len(dst_id) > 0 {
+											daemon_client_reorder_thread(&g_app.client, src_id, dst_id, true)
+										}
+									} else if next := find_sibling_session(&g_app, g_app.sb_drag.src_idx, 1); next >= 0 {
+										dst_id := agent_id(&g_app.agents[next])
+										if len(src_id) > 0 && len(dst_id) > 0 {
+											daemon_client_reorder_thread(&g_app.client, src_id, dst_id, false)
+										}
+									} else if len(src_id) > 0 && g_app.sb_drag.src_group != g_app.sb_drag.orig_group {
+										// Dropped into an empty project!
+										daemon_client_set_thread_group(&g_app.client, src_id, g_app.sb_drag.src_group)
 									}
-								} else if next := find_sibling_session(&g_app, g_app.sb_drag.src_idx, 1); next >= 0 {
-									dst_id := agent_id(&g_app.agents[next])
-									if len(src_id) > 0 && len(dst_id) > 0 {
-										daemon_client_reorder_thread(&g_app.client, src_id, dst_id, false)
-									}
-								} else if len(src_id) > 0 && g_app.sb_drag.src_group != g_app.sb_drag.orig_group {
-									// Dropped into an empty project!
-									daemon_client_set_thread_group(&g_app.client, src_id, g_app.sb_drag.src_group)
+								} else if g_app.sb_drag.kind == .Group {
+									daemon_client_reorder_group(&g_app.client, g_app.sb_drag.orig_idx, g_app.sb_drag.src_idx)
 								}
-							} else if g_app.sb_drag.kind == .Group {
-								daemon_client_reorder_group(&g_app.client, g_app.sb_drag.orig_idx, g_app.sb_drag.src_idx)
 							}
 						}
 						// Hand off to smooth Dia release settle spring!
+						// On .Unsettle, only aim at a previewed slot in the active list; if the folder is
+						// collapsed (no row rect), glide toward its header or settle in place.
 						tx := g_app.sb_drag.base_x
 						ty := g_app.sb_drag.cur_y
 						if g_app.sb_drag.kind == .Agent {
-							if rr, ok := sidebar_find_agent_rect(&sg, g_app.sb_drag.src_idx); ok {
+							if drop == .Unsettle {
+								if rr, ok := sidebar_find_agent_rect(&sg, g_app.sb_drag.src_idx); ok && rr.y < sg.sbg.shelf_r[1].y {
+									tx = rr.x
+									ty = rr.y
+								} else if grp := g_app.agents[g_app.sb_drag.src_idx].group; grp >= 0 && grp < sg.group_count && sg.sbg.folder_vis[grp] {
+									tx = sg.group_hdr_r[grp].x
+									ty = sg.group_hdr_r[grp].y
+								}
+							} else if rr, ok := sidebar_find_agent_rect(&sg, g_app.sb_drag.src_idx); ok {
 								tx = rr.x
 								ty = rr.y
 							}

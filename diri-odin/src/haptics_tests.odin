@@ -105,6 +105,8 @@ haptic_test_archive_lands_once :: proc(t: ^testing.T) {
 @(test)
 haptic_test_archive_begin_notes_the_pointer :: proc(t: ^testing.T) {
 	when ODIN_OS != .Darwin do return // the settle crumble is macOS-only (ad_begin returns false elsewhere)
+	test_app_wide_lock() // g_ad_motion makes every settle crumble, in other tests too (canvas_tests.odin)
+	defer test_app_wide_unlock()
 	sync.mutex_lock(&g_ad_test_mu)
 	defer sync.mutex_unlock(&g_ad_test_mu)
 	saved := g_ad
