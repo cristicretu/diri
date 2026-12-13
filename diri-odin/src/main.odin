@@ -436,6 +436,7 @@ App_State :: struct {
 	auto_scroll_chat:      bool,
 	follow_chat_bottom:    bool, // True when user is parked at bottom and wants streaming deltas to follow smoothly
 	last_chat_vp_h:        f32,
+	last_term_vp:          Rect,
 	anchor_last_turn:      bool, // Keep newly submitted user message anchored at top of viewport!
 	pending_anchor_scroll: bool,
 
@@ -1926,6 +1927,14 @@ app_sync_pending_daemon_split :: proc(app: ^App_State) {
 	}
 }
 
+app_initial_term_size :: proc(app: ^App_State) -> (cols, rows: int, measured: bool) {
+	if app != nil && app.last_term_vp.w >= 40 && app.last_term_vp.h >= 30 {
+		m := term_compute_viewport_metrics(app.last_term_vp)
+		return max(10, m.cols), max(4, m.rows), true
+	}
+	return 96, 30, false
+}
+
 ensure_terminal_spawned :: proc(app: ^App_State, idx: int) -> ^Term_Session {
 	if idx < 0 || idx >= app.agent_count do return nil
 	a := &app.agents[idx]
@@ -1962,7 +1971,8 @@ ensure_terminal_spawned :: proc(app: ^App_State, idx: int) -> ^Term_Session {
 		a.term_slot = slot
 		return dts
 	}
-	ts := term_session_create(96, 30, app.dark_mode)
+	init_cols, init_rows, _ := app_initial_term_size(app)
+	ts := term_session_create(init_cols, init_rows, app.dark_mode)
 	term_inject_set_owner(ts, agent_id(a), app.client.sock_path) // its agent's Diri tools know this row
 	open_argv_attach(ts)
 	_, handled, ok := d1_launch(ts, a.term_agent, cwd, resume_id, dterm_row_meta(app, a)) // diri1_launch.odin
@@ -2053,7 +2063,8 @@ create_terminal_session :: proc(app: ^App_State, group_idx: int = -2, agent: Tui
 
 	ts: ^Term_Session
 	if len(g_dterm_sock) == 0 { // with a daemon, ensure_terminal_spawned below starts it there
-		ts = term_session_create(96, 30, app.dark_mode)
+		init_cols, init_rows, _ := app_initial_term_size(app)
+		ts = term_session_create(init_cols, init_rows, app.dark_mode)
 		open_argv_attach(ts) // open_handler.odin
 		if !term_session_spawn(ts, agent, len(g_open_cwd) > 0 ? g_open_cwd : base_cwd) {
 			term_session_destroy(ts)
@@ -4272,6 +4283,7 @@ app_frame :: proc "c" (
 		pr := g_app.split_vis.pane_rects[sp.focused]
 		term_vp = Rect{pr.x, pr.y + hdr_h + 1, pr.w, max(0, pr.h - hdr_h - 1)}
 	}
+	if term_vp.w >= 40 && term_vp.h >= 30 do g_app.last_term_vp = term_vp
 
 	code_lines := [4]string{
 		"day_1: Shibuya Crossing -> Meiji Shrine -> Yoyogi Park",
@@ -6431,6 +6443,7 @@ app_frame :: proc "c" (
 		chat_vp = g_app.split_vis.pane_vp_rects[sp.focused]
 		pr := g_app.split_vis.pane_rects[sp.focused]
 		term_vp = Rect{pr.x, pr.y + hdr_h + 1, pr.w, max(0, pr.h - hdr_h - 1)}
+		if term_vp.w >= 40 && term_vp.h >= 30 do g_app.last_term_vp = term_vp
 
 		// Pre-measure every split chat pane's exact height & scroll ONLY when needed (tab switch, resize, sync, or auto-scroll)!
 		need_split_measure := (g_app.active_agent != pre_ev_agent) || daemon_synced || g_app.resizing_sidebar || g_app.split_vis.resizing_div >= 0
@@ -6464,6 +6477,7 @@ app_frame :: proc "c" (
 		if !is_home do ap_card_pad += sub_dock_pad(active_live) // subagent_dock.odin
 		chat_vp = Rect{sheet.x, sheet.y + hdr_h + 1, sheet.w, max(0, comp_r.y - (q_tray_pad + ap_card_pad) - (sheet.y + hdr_h + 1) - 12)}
 		term_vp = Rect{sheet.x, sheet.y + hdr_h + 1, sheet.w, max(0, sheet.h - hdr_h - 1)}
+		if term_vp.w >= 40 && term_vp.h >= 30 do g_app.last_term_vp = term_vp
 
 		// Pre-measure active single-pane chat height ONLY on tab switch, initial frame, or width change
 		// (NEVER overwrite exact rendered content_h during scrolling or streaming ticks — eliminates bottom-bounce!)

@@ -333,3 +333,168 @@ test_pty_closed_at_once_ends_its_process :: proc(t: ^testing.T) {
 		}
 	}
 }
+
+// Re-attaching to a running full-screen TUI (Claude Code / Ink) through dterm_client_spawn must
+// not briefly shrink the daemon terminal to 96x30 before the pane draws its real size: a 140x48 ->
+// 96x30 -> 140x48 bounce crops every line at col 96 and wipes rows below 30 while SIGWINCH sees
+// 140x48 unchanged and the TUI does not repaint.
+@(test)
+test_dterm_reattach_preserves_tui_screen :: proc(t: ^testing.T) {
+	sync.mutex_lock(&g_dterm_test_mu)
+	defer sync.mutex_unlock(&g_dterm_test_mu)
+	dir := scratch_dir("reattach-tui")
+	sock := fmt.aprintf("%s/d.sock", dir)
+	defer delete(sock)
+	// Simulate a Claude-like TUI: enters alt screen, paints a 125-col line on row 1 and a bottom
+	// prompt bar on row 48, and only repaints on SIGWINCH when the size actually changes.
+	script := `
+paint() {
+  printf '\033[?1049h\033[2J\033[1;1H'
+  printf '012345678901234567890123456789012345678901234567890123456789012345678901234567890123456789012345_PAST96_TAIL_END'
+  printf '\033[48;1HCLAUDE_PROMPT_BOTTOM_ROW_48'
+  printf '\033[47;3H'
+}
+last=$(stty size)
+trap 'cur=$(stty size); if [ "$cur" != "$last" ]; then last="$cur"; paint; fi' WINCH
+paint
+while :; do sleep 0.05; done
+`
+	argv := []cstring{"/bin/sh", "-c", strings.clone_to_cstring(script, context.temp_allocator), nil}
+	g_dterm_test_argv = argv
+	defer g_dterm_test_argv = nil
+	g_dterm_client_watch = false
+	defer { g_dterm_client_watch = true }
+	g_dterm_quitting = false
+
+	testing.expect(t, dterm_service_start(sock, ""), "service starts")
+	defer dterm_service_stop(true)
+	tsock := dterm_sock_path(sock, context.temp_allocator)
+	prev_sock := g_dterm_sock
+	g_dterm_sock = strings.clone(tsock)
+	defer {
+		delete(g_dterm_sock)
+		g_dterm_sock = prev_sock
+	}
+
+	active_text :: proc(ts: ^Term_Session, allocator := context.temp_allocator) -> string {
+		sc := term_active_screen(ts)
+		sb := strings.builder_make(allocator)
+		for r in 0 ..< sc.rows {
+			row := sc.cells[r * sc.cols:(r + 1) * sc.cols]
+			end := len(row)
+			for end > 0 && (row[end - 1].ch == ' ' || row[end - 1].ch == 0) do end -= 1
+			for c in row[:end] {
+				if c.wide_cont do continue
+				strings.write_rune(&sb, c.ch == 0 ? ' ' : c.ch)
+			}
+			strings.write_byte(&sb, '\n')
+		}
+		return strings.to_string(sb)
+	}
+	pump_active :: proc(ts: ^Term_Session, want: string, ms: int) -> bool {
+		start := time.tick_now()
+		for time.duration_milliseconds(time.tick_since(start)) < f64(ms) {
+			_ = dterm_client_poll(ts, 0)
+			if len(want) > 0 && strings.contains(active_text(ts), want) do return true
+			time.sleep(2 * time.Millisecond)
+		}
+		return len(want) == 0
+	}
+
+	// Start the session at its real desktop pane size 140x48.
+	a := term_session_create(140, 48, true)
+	testing.expect(t, dterm_client_attach(a, tsock, "dt_tui", .Claude, dir, "", `{"project":"/p","ts":7}`), "initial attach")
+	testing.expect(t, pump_active(a, "CLAUDE_PROMPT_BOTTOM_ROW_48", 5000), "initial TUI paint")
+	testing.expect(t, strings.contains(active_text(a), "_PAST96_TAIL_END"), "initial wide text")
+
+	// App quits/detaches; daemon keeps Claude running at 140x48.
+	g_dterm_quitting = true
+	term_session_destroy(a)
+	g_dterm_quitting = false
+	time.sleep(20 * time.Millisecond)
+
+	// User opens the app and clicks back to the lazy Claude tab (dterm_client_spawn), then the
+	// first frame's draw_terminal_pane measures the 140x48 viewport and calls term_session_resize.
+	app := new(App_State)
+	defer free(app)
+	app.dark_mode = true
+	app.agent_count = 1
+	app.agents[0] = Agent_Thread{kind = .Terminal, term_agent = .Claude, term_slot = -1, browser_slot = -1, note_slot = -1}
+	app.agents[0].dterm_id_len = copy(app.agents[0].dterm_id_buf[:], "dt_tui")
+
+	b := dterm_client_spawn(app, &app.agents[0], dir, "")
+	testing.expect(t, b != nil, "reattach via dterm_client_spawn")
+	if b == nil do return
+	defer {
+		g_dterm_quitting = true
+		term_session_destroy(b)
+		g_dterm_quitting = false
+	}
+
+	// Same frame: draw_terminal_pane measures 140x48 and requests resize.
+	term_session_resize(b, 140, 48)
+	_ = pump_active(b, "", 250)
+
+	txt := active_text(b)
+	testing.expect_value(t, b.primary.cols, 140)
+	testing.expect_value(t, b.primary.rows, 48)
+	testing.expect(t, strings.contains(txt, "_PAST96_TAIL_END"), "text past column 96 must not be cropped on reattach")
+	testing.expect(t, strings.contains(txt, "CLAUDE_PROMPT_BOTTOM_ROW_48"), "bottom rows past row 30 must not be wiped on reattach")
+
+	// When the pane's actual size DID change (e.g. opened in a narrower split), it still resizes once.
+	term_session_resize(b, 110, 40)
+	_ = pump_active(b, "", 200)
+	testing.expect_value(t, b.primary.cols, 110)
+	testing.expect_value(t, b.primary.rows, 40)
+	testing.expect(t, strings.contains(active_text(b), "_PAST96_TAIL_"), "TUI repainted for the new 110x40 size")
+}
+
+// A tab resized externally while hidden (e.g. phone or Diri 1.0) must reclaim its desktop pane
+// size when the user switches back to it, rather than being dropped by stale dterm_req_cols/rows.
+@(test)
+test_dterm_return_reclaims_size_after_external_resize :: proc(t: ^testing.T) {
+	sync.mutex_lock(&g_dterm_test_mu)
+	defer sync.mutex_unlock(&g_dterm_test_mu)
+	dir := scratch_dir("reclaim-size")
+	sock := fmt.aprintf("%s/d.sock", dir)
+	defer delete(sock)
+	argv := []cstring{"/bin/sh", "-c", "echo ready; sleep 60", nil}
+	g_dterm_test_argv = argv
+	defer g_dterm_test_argv = nil
+	g_dterm_client_watch = false
+	defer { g_dterm_client_watch = true }
+	g_dterm_quitting = false
+
+	testing.expect(t, dterm_service_start(sock, ""), "service starts")
+	defer dterm_service_stop(true)
+	tsock := dterm_sock_path(sock, context.temp_allocator)
+
+	ts := term_session_create(140, 48, true)
+	testing.expect(t, dterm_client_attach(ts, tsock, "dt_ext", .Shell, dir, "", `{"project":"/p","ts":7}`), "attach")
+	defer {
+		g_dterm_quitting = true
+		term_session_destroy(ts)
+		g_dterm_quitting = false
+	}
+	testing.expect(t, pump_until(ts, "ready", 5000), "ready")
+	testing.expect_value(t, ts.primary.cols, 140)
+	testing.expect_value(t, ts.primary.rows, 48)
+
+	// Tab becomes hidden; while hidden, an external viewer (phone / Diri 1.0) resizes the
+	// daemon's terminal and delivers a Resize_Ack(60, 30) while dterm_req stays at 140x48.
+	dterm_client_visibility(ts, false, 1.0)
+	p := dterm_u16_pair(60, 30)
+	dterm_frame_write(&ts.dterm_rx, .Resize_Ack, p[:])
+	_ = dterm_client_poll(ts, 1.5)
+	testing.expect_value(t, ts.primary.cols, 60)
+	testing.expect_value(t, ts.primary.rows, 30)
+	testing.expect_value(t, ts.dterm_req_cols, 140)
+	testing.expect_value(t, ts.dterm_req_rows, 48)
+
+	// User switches back to the tab on Mac and draw_terminal_pane requests 140x48 again.
+	dterm_client_visibility(ts, true, 2.0)
+	term_session_resize(ts, 140, 48)
+	_ = pump_until(ts, "", 150)
+	testing.expect_value(t, ts.primary.cols, 140)
+	testing.expect_value(t, ts.primary.rows, 48)
+}

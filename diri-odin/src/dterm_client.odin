@@ -49,14 +49,18 @@ dc_connect :: proc(sock: string) -> i32 {
 }
 
 @(private = "file")
-dc_send_hello :: proc(ts: ^Term_Session, fd: i32) -> bool {
-	line := fmt.tprintf("%s,\"cols\":%d,\"rows\":%d,\"dark\":%v}}\n", ts.dterm_hello, ts.primary.cols, ts.primary.rows, ts.dark_mode_hint)
+dc_send_hello :: proc(ts: ^Term_Session, fd: i32, keep_size := false) -> bool {
+	line := keep_size \
+		? fmt.tprintf("%s,\"cols\":%d,\"rows\":%d,\"keep_size\":true,\"dark\":%v}}\n", ts.dterm_hello, ts.primary.cols, ts.primary.rows, ts.dark_mode_hint) \
+		: fmt.tprintf("%s,\"cols\":%d,\"rows\":%d,\"dark\":%v}}\n", ts.dterm_hello, ts.primary.cols, ts.primary.rows, ts.dark_mode_hint)
 	return diri_fd_write_all(fd, raw_data(line), i32(len(line))) == 0
 }
 
 // Points `ts` at daemon terminal `id`, creating it there (agent, cwd, resume) when it doesn't exist.
 // False when the daemon can't be reached; the caller then runs the terminal in the app.
-dterm_client_attach :: proc(ts: ^Term_Session, sock, id: string, agent: Tui_Agent_Kind, cwd, resume, meta: string, d1_sid := "") -> bool {
+// When `keep_size` is true, an existing daemon terminal keeps its current size until the pane draws
+// and asks for a resize — avoiding a transient shrink to a placeholder size before layout runs.
+dterm_client_attach :: proc(ts: ^Term_Session, sock, id: string, agent: Tui_Agent_Kind, cwd, resume, meta: string, d1_sid := "", keep_size := false) -> bool {
 	if len(sock) == 0 || len(id) == 0 do return false
 	fd := dc_connect(sock)
 	if fd < 0 do return false
@@ -82,10 +86,10 @@ dterm_client_attach :: proc(ts: ^Term_Session, sock, id: string, agent: Tui_Agen
 		plain := ts.dterm_hello
 		open_argv_write_json(&sb, ts.open_argv)
 		ts.dterm_hello = strings.to_string(sb)
-		sent = dc_send_hello(ts, fd)
+		sent = dc_send_hello(ts, fd, keep_size)
 		ts.dterm_hello = plain
 	} else {
-		sent = dc_send_hello(ts, fd)
+		sent = dc_send_hello(ts, fd, keep_size)
 	}
 	if !sent {
 		diri_fd_close(fd)
@@ -100,7 +104,7 @@ dterm_client_attach :: proc(ts: ^Term_Session, sock, id: string, agent: Tui_Agen
 	ts.agent_kind = agent
 	ts.launch_cwd_len = copy(ts.launch_cwd_buf[:], cwd)
 	ts.dterm_req_cols, ts.dterm_req_rows = ts.primary.cols, ts.primary.rows
-	if len(d1_sid) > 0 do ts.dterm_req_cols = 0 // keeps its size until the pane asks for one
+	if keep_size || len(d1_sid) > 0 do ts.dterm_req_cols, ts.dterm_req_rows = 0, 0 // keeps its size until the pane asks for one
 	ts.dterm_dark = ts.dark_mode_hint ? 1 : 0
 	if g_dterm_client_watch do diri_os_watch_extra_fd(fd)
 	return true
@@ -187,7 +191,7 @@ dc_reconnect :: proc(ts: ^Term_Session, now_sec: f32) {
 		diri_os_request_render_after(f64(DTERM_RETRY_S) * 1000 + 1)
 		return
 	}
-	if !dc_send_hello(ts, fd) {
+	if !dc_send_hello(ts, fd, keep_size = true) {
 		diri_fd_close(fd)
 		return
 	}
@@ -390,9 +394,10 @@ dterm_client_spawn :: proc(app: ^App_State, a: ^Agent_Thread, cwd, resume: strin
 		}
 	}
 	fam_app_know(string(a.dterm_id_buf[:a.dterm_id_len]))
-	ts := term_session_create(96, 30, app.dark_mode)
+	cols, rows, _ := app_initial_term_size(app)
+	ts := term_session_create(cols, rows, app.dark_mode)
 	open_argv_attach(ts) // open_handler.odin
-	if !dterm_client_attach(ts, g_dterm_sock, string(a.dterm_id_buf[:a.dterm_id_len]), a.term_agent, cwd, resume, dterm_row_meta(app, a), string(a.d1_sid_buf[:a.d1_sid_len])) {
+	if !dterm_client_attach(ts, g_dterm_sock, string(a.dterm_id_buf[:a.dterm_id_len]), a.term_agent, cwd, resume, dterm_row_meta(app, a), string(a.d1_sid_buf[:a.d1_sid_len]), keep_size = true) {
 		term_session_destroy(ts)
 		return nil
 	}
@@ -429,12 +434,21 @@ DTERM_PARK_AFTER_S :: f32(5)
 dterm_client_visibility :: proc(ts: ^Term_Session, visible: bool, now_sec: f32) {
 	if visible {
 		ts.dterm_seen_at = now_sec
+		if ts.dterm_hidden {
+			ts.dterm_hidden = false
+			// While hidden, another viewer (phone, Diri 1.0) may have resized the daemon's copy
+			// while dterm_req still held this pane's old size; let the next draw re-claim it.
+			if ts.dterm_got_snap {
+				ts.dterm_req_cols, ts.dterm_req_rows = ts.primary.cols, ts.primary.rows
+			}
+		}
 		if ts.dterm_parked {
 			ts.dterm_parked = false
 			dc_send(ts, .Resnap, nil)
 		}
 		return
 	}
+	ts.dterm_hidden = true
 	if ts.dterm_parked || ts.master_fd < 0 do return
 	if ts.dterm_seen_at == 0 { // never shown since it was created here: start the clock now
 		ts.dterm_seen_at = max(now_sec, 0.001)
