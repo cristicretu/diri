@@ -367,7 +367,7 @@ App_State :: struct {
 
 	// Settings dialog state (2-pane Fluid Functionalism Settings!)
 	settings_scroll:    Scroll_Area, // the page shown, when it can outgrow the dialog (settings_simple.odin)
-	settings_tab:       int, // 0=General, 1=Appearance (default), 2=Usage, 3=Events, 4=Notifications, 5=About
+	settings_tab:       int, // 0=General, 1=Appearance (default), 2=Usage, 3=Events, 4=Notifications, 5=About (folded into General)
 	settings_select:    Settings_Select_Kind,
 	settings_select_r:  Rect, // Anchor rect of currently open nested select dropdown
 	alerts_on:          bool,
@@ -3671,15 +3671,16 @@ compute_settings_geom :: proc(app: ^App_State, width, height: f32) -> Settings_G
 		sg.row_sel_r[i] = Rect{sel_x, settings_rows_y(app, sg.pane_r) + f32(i) * settings_row_pitch(app.settings_tab), sel_w, sel_h}
 	}
 
+	settings_sub_sync(app) // settings_simple.odin
 	switch app.settings_tab {
 	case 0:
-		sg.row_kinds[0] = .Sidebar_Side
-		sg.row_kinds[1] = .Language
-		sg.row_kinds[2] = .New_Session
-		sg.row_kinds[3] = .Followup_Mode
-		sg.row_kinds[4] = .New_Chat_Perm
-		sg.row_kinds[5] = .Confirm_Close
-		sg.row_count = 6
+		if g_set_gen.sub != .None do break // Always allowed / Worktree cleanup: settings_simple.odin
+		sg.row_kinds[0] = .Language
+		sg.row_kinds[1] = .New_Session
+		sg.row_kinds[2] = .Followup_Mode
+		sg.row_kinds[3] = .New_Chat_Perm
+		sg.row_kinds[4] = .Confirm_Close
+		sg.row_count = 5
 		when HAS_CRASHES {
 			sg.row_kinds[sg.row_count] = .Share_Usage
 			sg.row_count += 1
@@ -3694,7 +3695,8 @@ compute_settings_geom :: proc(app: ^App_State, width, height: f32) -> Settings_G
 		sg.row_kinds[2] = .Surface_Tint
 		sg.row_kinds[3] = .Density
 		sg.row_kinds[4] = .Working_Mark
-		sg.row_count = 5
+		sg.row_kinds[5] = .Sidebar_Side
+		sg.row_count = 6
 	case 2:
 		sg.row_count = 0 // Usage Graphs dashboard
 	case 3:
@@ -4889,6 +4891,7 @@ app_frame :: proc "c" (
 			if mcpx_settings_key(&g_app, ev) do continue // mcpx_settings.odin
 			if ev.key == .Escape && mcpx_settings_escape(&g_app) do continue
 			if ev.key == .Escape && g_app.settings_tab == 0 && behavior_is_open(&g_app.beh, ID_SETTINGS_DIALOG) && wtc_settings_escape() do continue // worktree_cleanup_ui.odin
+			if ev.key == .Escape && settings_general_escape(&g_app) do continue // settings_simple.odin
 			if perm_menu_handle_key(&g_app, ev) do continue // approvals_ui.odin
 			if sbsel_handle_key(&g_app, &sg, ev, g_app.composer_field.len == 0, active_is_term || active_is_note || active_is_browser) do continue // sidebar_select.odin
 			if !is_home && !active_is_term && !active_is_note && !active_is_browser && ask_ui_handle_key(&g_app, ev) do continue // ask_ui.odin
@@ -5539,17 +5542,16 @@ app_frame :: proc "c" (
 				case ID_SETTINGS_DIALOG:
 					if rect_contains(set_g.close_r, ev.x, ev.y) {
 						behavior_dismiss_top(&g_app.beh)
+					} else if g_app.settings_tab == 0 && settings_general_click(&g_app, settings_general_vp(set_g.pane_r), ev.x, ev.y) { // settings_simple.odin
+						set_g = compute_settings_geom(&g_app, width, height)
 					} else if settings_tab_scrolls(g_app.settings_tab) && rect_contains(set_g.pane_r, ev.x, ev.y) && !rect_contains(settings_general_vp(set_g.pane_r), ev.x, ev.y) {
 						// The title: rows scrolled under it don't take the click.
 					} else if settings_tab_scrolls(g_app.settings_tab) && scroll_area_pointer_down(&g_app.settings_scroll, settings_general_vp(set_g.pane_r), ev.x, ev.y) {
 						set_g = compute_settings_geom(&g_app, width, height)
-					} else if g_app.settings_tab == SETTINGS_TAB_ABOUT && g_app.settings_update_btn_r.w > 0 && rect_contains(g_app.settings_update_btn_r, ev.x, ev.y) {
-						update_row_press(&g_app) // update_row.odin
-					} else if g_app.settings_tab == SETTINGS_TAB_ABOUT && go_back_click(ev.x, ev.y) { // go_back.odin
 					} else if g_app.settings_tab == SETTINGS_TAB_CUA && cua_settings_click(ev.x, ev.y) { // cua_settings.odin
 					} else if g_app.settings_tab == SETTINGS_TAB_KEYBOARD && keys_settings_click(&g_app, ev.x, ev.y) { // keys_settings.odin
-					} else if g_app.settings_tab == 0 && perm_settings_click(&g_app, ev.x, ev.y) { // approvals_ui.odin
-					} else if g_app.settings_tab == 0 && wtc_settings_click(&g_app, ev.x, ev.y) { // worktree_cleanup_ui.odin
+					} else if g_app.settings_tab == 0 && g_set_gen.sub == .Always_Allowed && perm_settings_click(&g_app, ev.x, ev.y) { // approvals_ui.odin
+					} else if g_app.settings_tab == 0 && g_set_gen.sub == .Worktrees && wtc_settings_click(&g_app, ev.x, ev.y) { // worktree_cleanup_ui.odin
 					} else if g_app.settings_tab == 4 && (notify_settings_click(&g_app, ev.x, ev.y) || settings_preview_click(g_app.locale, g_app.voice.tts_rate, ev.x, ev.y)) {
 						// Played the completion sound / a voice sample.
 					} else if g_app.settings_tab == 2 && usage_view_handle_click(&g_app.usage_view, ev.x, ev.y) {
@@ -7527,7 +7529,7 @@ app_frame :: proc "c" (
 			px := set_g.pane_r.x + 28
 			pw := max(100.0, set_g.pane_r.w - 56)
 			tab_i := clamp(g_app.settings_tab, 0, SETTINGS_TAB_COUNT - 1)
-			draw_text_ellipsized(&dl, nav_titles[tab_i], px, Rect{px, set_g.pane_r.y + 18, pw - 36, 24}, pw - 36, 17.0, th.text, .Medium)
+			settings_title_draw(&dl, nav_titles[tab_i], px, set_g.pane_r.y + 18, pw - 36, &th, mx, my, is_top) // settings_simple.odin
 			if sub := settings_tab_subtitle(tab_i); len(sub) > 0 do draw_text_ellipsized(&dl, sub, px, Rect{px, set_g.pane_r.y + 44, pw, 20}, pw, 12.5, th.text_muted, .Regular)
 
 			if g_app.settings_tab == 2 {
@@ -7558,11 +7560,6 @@ app_frame :: proc "c" (
 			} else if g_app.settings_tab == SETTINGS_TAB_KEYBOARD {
 				g_app.settings_update_btn_r = {}
 				anim |= keys_settings_draw(&dl, &g_app, set_g.pane_r, &th, mx, my, is_top, dt) // keys_settings.odin
-			} else if g_app.settings_tab == SETTINGS_TAB_ABOUT {
-				// Version + update check. The shortcuts have their own page (Keyboard).
-				ry := set_g.pane_r.y + 64
-				g_app.settings_update_btn_r = update_row_draw(&dl, &g_app, Rect{px, ry, pw, 32}, &th, mx, my, is_top) // update_row.odin
-				if go_back_available() do ry += 36 + go_back_draw(&dl, &g_app, Rect{px, ry + 36, pw, 32}, &th, mx, my, is_top) - 32 // go_back.odin
 			} else {
 				g_app.settings_update_btn_r = {}
 				// Rows: title left, select or switch right, hairline between rows.
@@ -7604,8 +7601,12 @@ app_frame :: proc "c" (
 					}
 				}
 				if g_app.settings_tab == 0 {
-					end := perm_settings_draw(&dl, &g_app, px, row_base + f32(set_g.row_count) * pitch, pw, &th, mx, my, is_top) // approvals_ui.odin
-					end = wtc_settings_draw(&dl, &g_app, px, end + 20, pw, g_vp, &th, mx, my, is_top) // worktree_cleanup_ui.odin
+					end: f32
+					switch g_set_gen.sub { // settings_simple.odin
+					case .None:           end = settings_general_extras_draw(&dl, &g_app, px, row_base + f32(set_g.row_count) * pitch, pw, &th, mx, my, is_top)
+					case .Always_Allowed: end = perm_settings_draw(&dl, &g_app, px, row_base, pw, &th, mx, my, is_top) // approvals_ui.odin
+					case .Worktrees:      end = wtc_settings_draw(&dl, &g_app, px, row_base, pw, g_vp, &th, mx, my, is_top) // worktree_cleanup_ui.odin
+					}
 					dl.fade = rows_fade
 					dl.clip = rows_clip
 					sa := &g_app.settings_scroll

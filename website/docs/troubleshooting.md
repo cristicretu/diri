@@ -74,8 +74,8 @@ If they are on but you see none, look at **Only when Diri is in the background**
 
 **Diri didn't restart** means something kept the app open. Quit Diri yourself, and the update installs as it quits. Your sessions keep running.
 
-**Check failed** in Settings, under **About**, shows the reason. Check your network, then click **Check for updates**.
+**Check failed** at the bottom of Settings, **General**, shows the reason. Check your network, then click **Check for updates**.
 
 ## Still stuck?
 
-Search or open an [issue on GitHub](https://github.com/cristicretu/diri/issues). Say what you did, what you saw and your version, which is in Settings under **About**. Remove private names and code from any screenshot.
+Search or open an [issue on GitHub](https://github.com/cristicretu/diri/issues). Say what you did, what you saw and your version, which is at the bottom of Settings, **General**. Remove private names and code from any screenshot.
