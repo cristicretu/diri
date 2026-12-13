@@ -60,9 +60,18 @@ coord_dir :: proc(allocator := context.temp_allocator) -> string {
 		tmp := strings.trim_right(os.get_env("TMPDIR", context.temp_allocator), "/")
 		return fmt.aprintf("%s/diri-cua-test-coord-%d", len(tmp) > 0 ? tmp : "/tmp", posix.getpid(), allocator = allocator)
 	}
-	home := os.get_env("HOME", context.temp_allocator)
-	if len(home) == 0 do return strings.clone("/tmp/diri-cua-coord", allocator)
-	return fmt.aprintf("%s/Library/Application Support/Diri Odin/cua-coord", home, allocator = allocator)
+	when ODIN_OS == .Darwin {
+		home := os.get_env("HOME", context.temp_allocator)
+		if len(home) == 0 do return strings.clone("/tmp/diri-cua-coord", allocator)
+		return fmt.aprintf("%s/Library/Application Support/Diri Odin/cua-coord", home, allocator = allocator)
+	} else {
+		if xdg := os.get_env("XDG_RUNTIME_DIR", context.temp_allocator); len(xdg) > 0 {
+			return fmt.aprintf("%s/diri-odin/cua-coord", strings.trim_right(xdg, "/"), allocator = allocator)
+		}
+		home := os.get_env("HOME", context.temp_allocator)
+		if len(home) == 0 do return strings.clone("/tmp/diri-cua-coord", allocator)
+		return fmt.aprintf("%s/.local/share/diri-odin/cua-coord", home, allocator = allocator)
+	}
 }
 
 @(private = "file")
@@ -79,7 +88,7 @@ coord_ensure_dir :: proc(dir: string) -> bool {
 @(private = "file")
 coord_open_lockfile :: proc(path: string) -> posix.FD {
 	cpath := strings.clone_to_cstring(path, context.temp_allocator)
-	return posix.open(cpath, {.RDWR, .CREAT}, {.IRUSR, .IWUSR})
+	return posix.open(cpath, {.RDWR, .CREAT, .CLOEXEC}, {.IRUSR, .IWUSR})
 }
 
 @(private = "file")
@@ -177,7 +186,7 @@ coord_lease_owner :: proc(surface_id: string, allocator := context.temp_allocato
 	path := coord_surface_lock_path(surface_id)
 	if !os.exists(path) do return ""
 	cpath := strings.clone_to_cstring(path, context.temp_allocator)
-	fd := posix.open(cpath, {})
+	fd := posix.open(cpath, {.CLOEXEC})
 	if fd < 0 do return ""
 	defer posix.close(fd)
 	// If we can grab LOCK_EX|LOCK_NB, no live process holds it!
@@ -292,7 +301,7 @@ coord_browser_has_other_clients :: proc(profile_dir: string) -> bool {
 		if !strings.has_prefix(fi.name, prefix) || !strings.has_suffix(fi.name, ".lock") do continue
 		if fi.name == my_name do continue
 		cpath := strings.clone_to_cstring(fi.fullpath, context.temp_allocator)
-		fd := posix.open(cpath, {.RDWR})
+		fd := posix.open(cpath, {.RDWR, .CLOEXEC})
 		if fd < 0 do continue
 		if flock(c.int(fd), LOCK_EX | LOCK_NB) != 0 {
 			posix.close(fd)

@@ -6,6 +6,7 @@ import "core:fmt"
 import "core:os"
 import "core:strconv"
 import "core:strings"
+import "core:sys/posix"
 import "core:time"
 
 // ═════════════════════════════════════════════════════════════════════════════
@@ -96,6 +97,13 @@ ab_find_browser :: proc() -> string {
 	if p := os.get_env("DIRI_CUA_BROWSER", context.temp_allocator); len(p) > 0 && os.exists(p) {
 		return p
 	}
+	when ODIN_OS == .Linux {
+		buf: [1024]u8
+		if n := cua_hal_default_browser_path(&buf[0], i32(len(buf))); n > 0 {
+			p := strings.clone(string(buf[:n]), context.temp_allocator)
+			if os.exists(p) do return p
+		}
+	}
 	for c in AB_BROWSER_CANDIDATES {
 		if os.exists(c) do return c
 	}
@@ -136,6 +144,9 @@ ab_launch_args :: proc(bin, profile: string, allocator := context.temp_allocator
 	)
 	when ODIN_OS == .Linux {
 		append(&args, "--disable-dev-shm-usage")
+		if posix.geteuid() == 0 || os.get_env("DIRI_CUA_NO_SANDBOX", context.temp_allocator) == "1" {
+			append(&args, "--no-sandbox")
+		}
 	}
 	append(&args, "about:blank")
 	return args[:]

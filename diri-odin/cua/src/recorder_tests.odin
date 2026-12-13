@@ -19,6 +19,7 @@ rec_test_call :: proc(ctx: ^Mcp_Context, tool, raw_args: string) -> (payload: st
 
 @(test)
 test_cua_record_chaptered_mp4_and_manifest :: proc(t: ^testing.T) {
+	when ODIN_OS != .Darwin do return
 	root := fmt.tprintf("/tmp/diri-cua-rec-test-%d", os.get_pid())
 	skills_rm_rf(root)
 	defer skills_rm_rf(root)

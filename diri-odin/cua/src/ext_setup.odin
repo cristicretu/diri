@@ -27,20 +27,30 @@ import "core:time"
 
 Ext_Browser :: struct {
 	name:    string, // shown to the person
-	app:     string, // bundle name in /Applications
-	support: string, // under ~/Library/Application Support
+	app:     string, // bundle name in /Applications (macOS) or primary binary (Linux)
+	support: string, // under ~/Library/Application Support (macOS) or ~/.config (Linux)
 }
 
-@(rodata) EXT_BROWSERS := [?]Ext_Browser{
-	{"Google Chrome", "Google Chrome.app", "Google/Chrome"},
-	{"Helium", "Helium.app", "net.imput.helium"},
-	{"Arc", "Arc.app", "Arc/User Data"},
-	{"Brave", "Brave Browser.app", "BraveSoftware/Brave-Browser"},
-	{"Microsoft Edge", "Microsoft Edge.app", "Microsoft Edge"},
-	{"Chromium", "Chromium.app", "Chromium"},
-	{"Vivaldi", "Vivaldi.app", "Vivaldi"},
-	{"Chrome Canary", "Google Chrome Canary.app", "Google/Chrome Canary"},
-	{"Chrome Beta", "Google Chrome Beta.app", "Google/Chrome Beta"},
+when ODIN_OS == .Darwin {
+	@(rodata) EXT_BROWSERS := [?]Ext_Browser{
+		{"Google Chrome", "Google Chrome.app", "Google/Chrome"},
+		{"Helium", "Helium.app", "net.imput.helium"},
+		{"Arc", "Arc.app", "Arc/User Data"},
+		{"Brave", "Brave Browser.app", "BraveSoftware/Brave-Browser"},
+		{"Microsoft Edge", "Microsoft Edge.app", "Microsoft Edge"},
+		{"Chromium", "Chromium.app", "Chromium"},
+		{"Vivaldi", "Vivaldi.app", "Vivaldi"},
+		{"Chrome Canary", "Google Chrome Canary.app", "Google/Chrome Canary"},
+		{"Chrome Beta", "Google Chrome Beta.app", "Google/Chrome Beta"},
+	}
+} else {
+	@(rodata) EXT_BROWSERS := [?]Ext_Browser{
+		{"Google Chrome", "google-chrome", "google-chrome"},
+		{"Chromium", "chromium", "chromium"},
+		{"Brave", "brave-browser", "BraveSoftware/Brave-Browser"},
+		{"Microsoft Edge", "microsoft-edge", "microsoft-edge"},
+		{"Vivaldi", "vivaldi", "vivaldi"},
+	}
 }
 
 ext_setup_home :: proc() -> string {
@@ -48,25 +58,71 @@ ext_setup_home :: proc() -> string {
 	return os.get_env("HOME", context.temp_allocator)
 }
 
-ext_app_dirs :: proc() -> []string {
-	if d := os.get_env("DIRI_CUA_APPS_DIRS", context.temp_allocator); len(d) > 0 do return strings.split(d, ":", context.temp_allocator)
-	out := make([]string, 2, context.temp_allocator)
-	out[0] = "/Applications"
-	out[1] = fmt.tprintf("%s/Applications", ext_setup_home())
-	return out
+ext_linux_config_home :: proc() -> string {
+	if h := os.get_env("DIRI_CUA_SETUP_HOME", context.temp_allocator); len(h) > 0 {
+		return fmt.tprintf("%s/.config", strings.trim_right(h, "/"))
+	}
+	if xdg := os.get_env("XDG_CONFIG_HOME", context.temp_allocator); len(xdg) > 0 {
+		return strings.trim_right(xdg, "/")
+	}
+	return fmt.tprintf("%s/.config", strings.trim_right(ext_setup_home(), "/"))
 }
 
-// Path of the browser's .app, or "" when it is not installed.
+ext_app_dirs :: proc() -> []string {
+	if d := os.get_env("DIRI_CUA_APPS_DIRS", context.temp_allocator); len(d) > 0 do return strings.split(d, ":", context.temp_allocator)
+	when ODIN_OS == .Darwin {
+		out := make([]string, 2, context.temp_allocator)
+		out[0] = "/Applications"
+		out[1] = fmt.tprintf("%s/Applications", ext_setup_home())
+		return out
+	} else {
+		dirs := make([dynamic]string, 0, 8, context.temp_allocator)
+		append(&dirs, "/usr/bin", "/usr/local/bin", "/snap/bin", "/opt/google/chrome")
+		if p := os.get_env("PATH", context.temp_allocator); len(p) > 0 {
+			for seg in strings.split(p, ":", context.temp_allocator) {
+				if len(seg) == 0 do continue
+				dup := false
+				for ex in dirs do if ex == seg { dup = true; break }
+				if !dup do append(&dirs, seg)
+			}
+		}
+		return dirs[:]
+	}
+}
+
+@(private = "file")
+ext_linux_alt_bin :: proc(app: string) -> string {
+	switch app {
+	case "google-chrome":  return "google-chrome-stable"
+	case "chromium":       return "chromium-browser"
+	case "brave-browser":  return "brave"
+	case "microsoft-edge": return "microsoft-edge-stable"
+	case "vivaldi":        return "vivaldi-stable"
+	}
+	return ""
+}
+
+// Path of the browser's .app (macOS) or executable (Linux), or "" when not installed.
 ext_browser_app_path :: proc(b: Ext_Browser) -> string {
 	for d in ext_app_dirs() {
 		p := fmt.tprintf("%s/%s", d, b.app)
 		if os.exists(p) do return p
+		when ODIN_OS != .Darwin {
+			if alt := ext_linux_alt_bin(b.app); len(alt) > 0 {
+				p2 := fmt.tprintf("%s/%s", d, alt)
+				if os.exists(p2) do return p2
+			}
+		}
 	}
 	return ""
 }
 
 ext_host_manifest_dir :: proc(b: Ext_Browser) -> string {
-	return fmt.tprintf("%s/Library/Application Support/%s/NativeMessagingHosts", ext_setup_home(), b.support)
+	when ODIN_OS == .Darwin {
+		return fmt.tprintf("%s/Library/Application Support/%s/NativeMessagingHosts", ext_setup_home(), b.support)
+	} else {
+		return fmt.tprintf("%s/%s/NativeMessagingHosts", ext_linux_config_home(), b.support)
+	}
 }
 
 ext_host_manifest_json :: proc(host_bin: string, allocator := context.temp_allocator) -> string {
@@ -80,7 +136,11 @@ ext_host_manifest_json :: proc(host_bin: string, allocator := context.temp_alloc
 }
 
 ext_installed_extension_dir :: proc() -> string {
-	return fmt.tprintf("%s/Library/Application Support/Diri Odin/browser-extension", ext_setup_home())
+	when ODIN_OS == .Darwin {
+		return fmt.tprintf("%s/Library/Application Support/Diri Odin/browser-extension", ext_setup_home())
+	} else {
+		return fmt.tprintf("%s/.local/share/diri-odin/browser-extension", strings.trim_right(ext_setup_home(), "/"))
+	}
 }
 
 // The extension shipped next to this binary (build/cua/browser-extension).
@@ -217,8 +277,13 @@ ext_open_install_page :: proc(r: Ext_Setup_Result) {
 			break
 		}
 	}
-	if len(app) > 0 do _ = ext_run({"/usr/bin/open", "-a", app, "chrome://extensions"})
-	_ = ext_run({"/usr/bin/open", "-R", fmt.tprintf("%s/manifest.json", r.ext_dir)})
+	when ODIN_OS == .Darwin {
+		if len(app) > 0 do _ = ext_run({"/usr/bin/open", "-a", app, "chrome://extensions"})
+		_ = ext_run({"/usr/bin/open", "-R", fmt.tprintf("%s/manifest.json", r.ext_dir)})
+	} else {
+		if len(app) > 0 do _ = ext_run({app, "chrome://extensions"})
+		_ = ext_run({"xdg-open", r.ext_dir})
+	}
 }
 
 ext_run :: proc(argv: []string) -> bool {

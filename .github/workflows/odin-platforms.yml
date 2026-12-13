@@ -101,6 +101,87 @@ jobs:
           name: linux-tests
           path: diri-odin/build/shots/linux/tests.log
 
+  cua-linux:
+    needs: changes
+    if: needs.changes.outputs.odin == 'true'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    defaults:
+      run:
+        working-directory: diri-odin/cua
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - name: Tools
+        run: |
+          sudo apt-get update -q
+          sudo apt-get install -qy --no-install-recommends clang xvfb xdotool x11-utils imagemagick xclip tesseract-ocr
+          curl -fsSL -o /tmp/odin.tgz https://github.com/odin-lang/Odin/releases/download/dev-2026-11/odin-linux-amd64-dev-2026-11.tar.gz
+          echo "65c9f6e97d6f8a30930e151f270ce5aeaa98fe8b2ba49fe067394e2af04f7618  /tmp/odin.tgz" | sha256sum -c
+          sudo mkdir -p /opt/odin && sudo tar xzf /tmp/odin.tgz -C /opt/odin --strip-components=1
+          echo /opt/odin >> "$GITHUB_PATH"
+      - name: Build diri-cua
+        run: ./build.sh --release
+      - name: Unit tests
+        run: ./build.sh --test
+      - name: Smoke test MCP + headless Chrome + Xvfb
+        run: |
+          ../build/cua/diri-cua --version
+          ../build/cua/diri-cua list-tools | grep -q "cua_open"
+          ../build/cua/diri-cua call check_permissions '{}'
+          python3 - <<'PY'
+          import http.server, json, os, socketserver, subprocess, threading
+
+          class H(http.server.BaseHTTPRequestHandler):
+              def do_GET(self):
+                  body = b"<html><head><title>Linux CUA Smoke</title></head><body><h1>Linux CUA OK</h1><button id='b' onclick=\"document.getElementById('out').textContent='CLICKED'\">Go</button><div id='out'>READY</div></body></html>"
+                  self.send_response(200)
+                  self.send_header("Content-Type", "text/html")
+                  self.send_header("Content-Length", str(len(body)))
+                  self.end_headers()
+                  self.wfile.write(body)
+              def log_message(self, *a): pass
+
+          srv = socketserver.TCPServer(("127.0.0.1", 0), H)
+          port = srv.server_address[1]
+          threading.Thread(target=srv.serve_forever, daemon=True).start()
+
+          env = os.environ.copy()
+          env["DIRI_CUA_NO_SANDBOX"] = "1"
+          p = subprocess.Popen(["../build/cua/diri-cua", "mcp"], stdin=subprocess.PIPE, stdout=subprocess.PIPE, text=True, env=env)
+          def rpc(obj):
+              p.stdin.write(json.dumps(obj) + "\n")
+              p.stdin.flush()
+              line = p.stdout.readline()
+              assert line, "MCP closed early"
+              return json.loads(line)
+
+          r_init = rpc({"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":"2025-06-18","capabilities":{},"clientInfo":{"name":"ci","version":"1"}}})
+          assert "result" in r_init, r_init
+          r_list = rpc({"jsonrpc":"2.0","id":2,"method":"tools/list"})
+          assert any(t["name"] == "cua_open" for t in r_list["result"]["tools"])
+          r_open = rpc({"jsonrpc":"2.0","id":3,"method":"tools/call","params":{"name":"cua_open","arguments":{"url":f"http://127.0.0.1:{port}/"}}})
+          txt = r_open["result"]["content"][0]["text"]
+          assert not r_open["result"].get("isError"), txt
+          assert "Linux CUA OK" in txt, txt
+          r_act = rpc({"jsonrpc":"2.0","id":4,"method":"tools/call","params":{"name":"cua_act","arguments":{"actions":[{"op":"click","role":"button","name":"Go"}]}}})
+          act_txt = r_act["result"]["content"][0]["text"]
+          assert not r_act["result"].get("isError"), act_txt
+          assert "CLICKED" in act_txt, act_txt
+          r_close = rpc({"jsonrpc":"2.0","id":5,"method":"tools/call","params":{"name":"cua_close","arguments":{}}})
+          assert not r_close["result"].get("isError"), r_close
+          p.stdin.close()
+          p.wait(timeout=10)
+          srv.shutdown()
+          print("MCP + headless Chrome smoke test PASSED")
+          PY
+          # Verify Xvfb X11 desktop permissions + window listing cleanly
+          Xvfb :99 -screen 0 1280x800x24 >/dev/null 2>&1 &
+          XVFB_PID=$!
+          trap 'kill "$XVFB_PID" 2>/dev/null || true' EXIT
+          sleep 0.5
+          DISPLAY=:99 ../build/cua/diri-cua call check_permissions '{}' | grep -q '"skylight":true'
+          echo "Xvfb desktop permissions check PASSED"
+
   windows:
     needs: changes
     if: needs.changes.outputs.odin == 'true'

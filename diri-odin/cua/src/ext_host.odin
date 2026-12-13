@@ -105,8 +105,17 @@ ext_with_id :: proc(payload: string, id: i64, allocator := context.temp_allocato
 
 ext_bridge_dir :: proc(allocator := context.temp_allocator) -> string {
 	if p := os.get_env("DIRI_CUA_BRIDGE_DIR", context.temp_allocator); len(p) > 0 do return strings.clone(p, allocator)
-	home := os.get_env("HOME", context.temp_allocator)
-	return fmt.aprintf("%s/Library/Application Support/Diri Odin/browser", home, allocator = allocator)
+	when ODIN_OS == .Darwin {
+		home := os.get_env("HOME", context.temp_allocator)
+		return fmt.aprintf("%s/Library/Application Support/Diri Odin/browser", home, allocator = allocator)
+	} else {
+		if xdg := os.get_env("XDG_RUNTIME_DIR", context.temp_allocator); len(xdg) > 0 {
+			return fmt.aprintf("%s/diri-odin/browser", strings.trim_right(xdg, "/"), allocator = allocator)
+		}
+		home := os.get_env("HOME", context.temp_allocator)
+		if len(home) == 0 do return strings.clone("/tmp/diri-cua-browser", allocator)
+		return fmt.aprintf("%s/.local/share/diri-odin/browser", home, allocator = allocator)
+	}
 }
 
 ext_ensure_dir :: proc(dir: string) -> bool {
@@ -127,13 +136,28 @@ ext_sockaddr :: proc(path: string) -> (addr: posix.sockaddr_un, ok: bool) {
 	return addr, true
 }
 
-// "Helium" from /Applications/Helium.app/Contents/MacOS/Helium; "" when unknown.
+// "Helium" from /Applications/Helium.app/Contents/MacOS/Helium or "Google Chrome" from
+// /opt/google/chrome/chrome; "" when unknown.
 ext_app_name_from_path :: proc(path: string) -> string {
-	i := strings.index(path, ".app/")
-	if i < 0 do return ""
-	head := path[:i]
-	if s := strings.last_index_byte(head, '/'); s >= 0 do head = head[s + 1:]
-	return head
+	if i := strings.index(path, ".app/"); i >= 0 {
+		head := path[:i]
+		if s := strings.last_index_byte(head, '/'); s >= 0 do head = head[s + 1:]
+		return head
+	}
+	if len(path) == 0 do return ""
+	low := strings.to_lower(path, context.temp_allocator)
+	base := low
+	if s := strings.last_index_byte(base, '/'); s >= 0 do base = base[s + 1:]
+	switch {
+	case strings.contains(low, "brave"):                              return "Brave"
+	case strings.contains(low, "microsoft-edge") || base == "msedge": return "Microsoft Edge"
+	case strings.contains(low, "vivaldi"):                            return "Vivaldi"
+	case strings.contains(low, "helium"):                             return "Helium"
+	case strings.contains(low, "chromium"):                           return "Chromium"
+	case strings.contains(low, "google-chrome") || strings.contains(low, "/google/chrome/") || base == "chrome":
+		return "Google Chrome"
+	}
+	return ""
 }
 
 // File-name-safe lower-case tag: "Google Chrome" -> "google-chrome".
@@ -277,11 +301,13 @@ ext_browser_user_data_dir :: proc(app: string, allocator := context.temp_allocat
 	if len(app) == 0 do return ""
 	low := strings.to_lower(app, context.temp_allocator)
 	for b in EXT_BROWSERS {
-		if strings.equal_fold(b.name, app) || strings.equal_fold(strings.trim_suffix(b.app, ".app"), app) {
-			return fmt.aprintf("%s/Library/Application Support/%s", ext_setup_home(), b.support, allocator = allocator)
-		}
-		if strings.contains(low, strings.to_lower(b.name, context.temp_allocator)) {
-			return fmt.aprintf("%s/Library/Application Support/%s", ext_setup_home(), b.support, allocator = allocator)
+		if strings.equal_fold(b.name, app) || strings.equal_fold(strings.trim_suffix(b.app, ".app"), app) ||
+		   strings.contains(low, strings.to_lower(b.name, context.temp_allocator)) {
+			when ODIN_OS == .Darwin {
+				return fmt.aprintf("%s/Library/Application Support/%s", ext_setup_home(), b.support, allocator = allocator)
+			} else {
+				return fmt.aprintf("%s/%s", ext_linux_config_home(), b.support, allocator = allocator)
+			}
 		}
 	}
 	return ""

@@ -143,6 +143,7 @@ cua_binary_path :: proc() -> string {
 
 @(test)
 test_cursor_window_is_click_through_nonactivating_and_only_lives_during_actions :: proc(t: ^testing.T) {
+	when ODIN_OS != .Darwin do return
 	bin := cua_binary_path()
 	if !testing.expect(t, len(bin) > 0, "run ./build.sh first: this test executes build/cua/diri-cua") do return
 	st, stdout, _, err := os.process_exec(os.Process_Desc{command = {bin, "selftest-cursor"}}, context.temp_allocator)
@@ -218,6 +219,7 @@ test_tint_env_parses :: proc(t: ^testing.T) {
 
 @(test)
 test_cursor_png_renders :: proc(t: ^testing.T) {
+	when ODIN_OS != .Darwin do return
 	claude := app_logo_tint(0) // Claude coral, as the sidebar asterisk
 	gemini := app_logo_tint(3) // Gemini blue, as the sidebar star
 	if !testing.expect(t, claude != 0 && gemini != 0, "provider tints must be readable from ../src/fluid_components.odin") do return
@@ -244,6 +246,7 @@ test_cursor_png_renders :: proc(t: ^testing.T) {
 
 @(test)
 test_rim_png_renders :: proc(t: ^testing.T) {
+	when ODIN_OS != .Darwin do return
 	dir := fmt.tprintf("/tmp/diri-cua-rim-%d", posix.getpid())
 	_ = os.make_directory_all(dir)
 	defer _ = os.remove_all(dir)
@@ -364,6 +367,7 @@ fixture_open_background :: proc(t: ^testing.T, fx: ^Fixture) -> bool {
 
 @(test)
 test_open_url_in_background :: proc(t: ^testing.T) {
+	when ODIN_OS != .Darwin do return
 	fx, ok := fixture_build(t, "open")
 	if !ok do return
 	defer fixture_cleanup(fx)
@@ -372,6 +376,7 @@ test_open_url_in_background :: proc(t: ^testing.T) {
 
 @(test)
 test_no_tool_activates_by_default :: proc(t: ^testing.T) {
+	when ODIN_OS != .Darwin do return
 	fx, ok := fixture_build(t, "act")
 	if !ok do return
 	defer fixture_cleanup(fx)
