@@ -351,8 +351,10 @@ mcp_parse_actions_array :: proc(arr: json.Array, allocator := context.temp_alloc
 			})
 		case "wait":
 			wt := jstr(aobj, "text")
+			def_ms := len(wt) > 0 ? 5000 : 80
+			wait_ms := jint(aobj, "duration_ms", jint(aobj, "ms", def_ms))
 			append(&out, Act_Wait_Idle{
-				timeout_ms = u16(clamp(jint(aobj, "duration_ms", len(wt) > 0 ? 5000 : 80), 10, 60_000)),
+				timeout_ms = u16(clamp(wait_ms, 10, 60_000)),
 				text       = strings.clone(wt, allocator),
 			})
 		case "goto", "navigate", "open":
@@ -711,7 +713,7 @@ mcp_dispatch_tool :: proc(
 		return strings.to_string(sb), false
 
 	case "cua_open":
-		url := jstr(args, "url")
+		url := jstr(args, "url", jstr(args, "path", jstr(args, "target")))
 		app := jstr(args, "app")
 		profile := jstr(args, "profile")
 		fg := jbool(args, "foreground", false)
@@ -740,7 +742,7 @@ mcp_dispatch_tool :: proc(
 		}
 		trace_backend("desktop")
 		trace_scope(.Ax)
-		rep := open_target(ctx.reg, jstr(args, "url"), jstr(args, "app"), fg, context.temp_allocator)
+		rep := open_target(ctx.reg, url, app, fg, context.temp_allocator)
 		if len(rep.app) > 0 do trace_app(rep.app)
 		if !rep.ok do return strings.clone(rep.error, allocator), true
 		mcp_set_last_surface(ctx, rep.surface)
