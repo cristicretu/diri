@@ -55,7 +55,7 @@ int32_t diri_key_equivalent_route(int32_t key, uint32_t mods, uint32_t ch, bool 
                       key == DIRI_KEY_LBRACKET || key == DIRI_KEY_RBRACKET ||
                       key == DIRI_KEY_EQUAL || key == DIRI_KEY_MINUS || key == DIRI_KEY_0 ||
                       ch == '+' || ch == '=' || ch == '-' || ch == '_' || ch == '0' ||
-                      (mods == 8 && (key == DIRI_KEY_UP || key == DIRI_KEY_DOWN)); // previous / next session
+                      ((mods == 8 || mods == (8 | 4)) && (key == DIRI_KEY_UP || key == DIRI_KEY_DOWN)); // previous / next session
     if (app_global) return 1;
     if (web_focused) return 0;
     bool text_nav = key == DIRI_KEY_ENTER || key == DIRI_KEY_BACKSPACE || key == DIRI_KEY_DELETE ||

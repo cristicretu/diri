@@ -4837,11 +4837,12 @@ app_frame :: proc "c" (
 
 		case .Key_Down:
 			if sbc_confirm_key(&g_app, ev) do continue // sidebar_close.odin
+			if (ev.key == .Up || ev.key == .Down) && (ev.mods == MOD_CMD || ev.mods == MOD_CMD | MOD_ALT) && g_app.beh.overlay_count == 0 {
+				// ⌘↑/⌘↓ and ⌘⌥↑/⌘⌥↓: previous / next session
+				cycle_sidebar_session(&g_app, &sg, ev.key == .Up ? -1 : 1)
+				continue
+			}
 			if ev.mods == MOD_CMD && g_app.beh.overlay_count == 0 {
-				if ev.key == .Up || ev.key == .Down {
-					cycle_sidebar_session(&g_app, &sg, ev.key == .Up ? -1 : 1)
-					continue
-				}
 				if ev.key == .R {
 					_ = rename_start(&g_app, g_app.active_agent) // session_rename.odin
 					continue
