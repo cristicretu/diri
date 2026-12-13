@@ -598,7 +598,8 @@ subagents_parent_steps_meta :: proc(m: ^Store_Message, thread_id: string, mi: in
 subagents_height_key :: proc(key: u64, thread_id: string, mi: int) -> u64 {
 	sm := sub_slot(subagent_msg_key(thread_id, mi), false)
 	if sm == nil do return key
-	return ((key ~ u64(sm.rev)) * 0x100000001b3) | 1
+	cov: u64 = sub_dock_covers(thread_id, mi) ? 0x9E37 : 0 // the reply line comes and goes with the dock
+	return ((key ~ u64(sm.rev) ~ cov) * 0x100000001b3) | 1
 }
 
 subagents_frame_begin :: proc() {
@@ -610,6 +611,12 @@ subagents_frame_begin :: proc() {
 }
 
 subagents_handle_click :: proc(x, y: f32) -> bool {
+	for i in 0 ..< g_sub_dock.reply_count {
+		h := g_sub_dock.reply_hits[i]
+		if !rect_contains(h.r, x, y) do continue
+		sub_dock_open_from(h.mi) // subagent_dock.odin
+		return true
+	}
 	for i in 0 ..< g_subagents.hit_count {
 		h := g_subagents.hits[i]
 		if !rect_contains(h.r, x, y) do continue
@@ -662,8 +669,10 @@ steps_follow_update :: proc(sm: ^Subagent_Msg, scroll_y: ^f32, max_s: f32, live:
 SUB_ROW_H :: f32(26.0)
 SUB_CHILD_ROW_H :: f32(22.0)
 
-// Draws (dl != nil) or measures (dl == nil) the subagent rows of a message.
-// Returns the block height (0 when the message launched no subagents) and whether a row animates.
+// Draws (dl != nil) or measures (dl == nil) the line a reply keeps for the subagents it started:
+// their faces and "3 subagents ›", which opens the dock's sheet (subagent_dock.odin) for them.
+// The subagents themselves live in the dock above the composer, so they don't scroll away.
+// Returns the line's height (0 when the message launched no subagents).
 subagents_draw :: proc(
 	dl: ^Draw_List,
 	m: ^Store_Message,
@@ -674,101 +683,11 @@ subagents_draw :: proc(
 	th: ^Theme,
 	mx, my: f32,
 	blocked: bool,
+	provider: Agent_Provider = .Claude,
 ) -> (h: f32, animating: bool) {
 	sm := subagents_for(m, thread_id, mi)
-	if sm == nil || len(sm.rows) == 0 do return 0, false
-	key := subagent_msg_key(thread_id, mi)
-	smx := size_metrics(g_app.size_tier)
-	pt := smx.cap_pt + 0.5
-	now := diri_now_unix()
-
-	// Titles share one column so parallel rows line up.
-	title_w: f32 = 0
-	if dl != nil {
-		for &r in sm.rows do title_w = max(title_w, measure_text(subagent_title(&r), pt, .Regular))
-		title_w = min(title_w + 1, max(60, w * 0.42))
-	}
-
-	cy := y
-	for &r, ri in sm.rows {
-		row_r := Rect{x, cy, w, SUB_ROW_H}
-		st := subagent_display_status(&r, live)
-		if dl != nil {
-			hov := !blocked && rect_contains(row_r, mx, my)
-			mid := cy + SUB_ROW_H * 0.5
-			switch st {
-			case .Running:
-				draw_working_mark(dl, x + 7.0, mid, g_app.elapsed_sec, th.text_secondary)
-				idle_label_tick_seconds() // only its time changes; the mark runs in Core Animation
-			case .Done:
-				draw_ui_icon(dl, .Check, x + 7.0, mid, 11.5, th.text_muted)
-			case .Failed:
-				draw_ui_icon(dl, .Alert_Circle, x + 7.0, mid, 11.5, rgba_hex(0xEF4444))
-			case .Stopped:
-				draw_rect(dl, Rect{x + 4.0, mid - 3.0, 6.0, 6.0}, Color{0, 0, 0, 0}, 3.0, th.text_muted, 1.0)
-			}
-
-			// Elapsed (live while running, the recorded duration once settled).
-			ebuf: [32]u8
-			secs: i64 = -1
-			if st == .Running && r.started > 0 do secs = max(0, now - r.started)
-			else if r.duration_ms > 0 do secs = r.duration_ms / 1000
-			el := secs >= 0 ? subagent_format_secs(secs, ebuf[:]) : ""
-			right := x + w - 20.0
-			if len(el) > 0 {
-				ew := measure_text(el, pt - 0.5, .Regular)
-				right -= ew
-				draw_text_centered_y(dl, el, right, row_r, pt - 0.5, th.text_muted, .Regular)
-				right -= 12.0
-			}
-			if hov || r.expanded {
-				draw_ui_icon(dl, r.expanded ? .Chevron_Down : .Chevron_Right, x + w - 7.0, mid, 11.0, hov ? th.text : th.text_muted)
-			}
-
-			tx := x + 22.0
-			tw := min(title_w, max(0, right - tx))
-			draw_text_ellipsized(dl, subagent_title(&r), tx, row_r, tw, pt, (hov || r.expanded) ? th.text : th.text_secondary, .Regular)
-
-			dbuf: [ACTIVITY_LABEL_CAP]u8
-			// Expanded and settled, the report below says it in full.
-			detail := (r.expanded && st != .Running && len(r.report) > 0) ? "" : subagent_detail(&r, st, dbuf[:])
-			dx := tx + tw + 12.0
-			if len(detail) > 0 && right - dx > 24 {
-				draw_text_ellipsized(dl, detail, dx, row_r, right - dx, pt, th.text_muted, .Regular)
-			}
-			if g_subagents.hit_count < len(g_subagents.hits) {
-				g_subagents.hits[g_subagents.hit_count] = Subagent_Hit{row_r, key, ri}
-				g_subagents.hit_count += 1
-			}
-		}
-		cy += SUB_ROW_H
-
-		if r.expanded {
-			cy += 2.0
-			for c in r.children {
-				if dl != nil {
-					cr := Rect{x + 22.0, cy, max(0, w - 22.0), SUB_CHILD_ROW_H}
-					icon, is_narr := classify_step_icon(c)
-					if is_narr {
-						draw_rect(dl, Rect{x + 26.5, cy + SUB_CHILD_ROW_H * 0.5 - 2.0, 4.0, 4.0}, th.text_muted, 2.0)
-					} else {
-						draw_ui_icon(dl, icon, x + 29.0, cy + SUB_CHILD_ROW_H * 0.5, 11.0, th.text_muted)
-					}
-					draw_text_ellipsized(dl, c, x + 42.0, cr, max(0, cr.w - 24.0), smx.cap_pt, th.text_secondary, .Regular)
-				}
-				cy += SUB_CHILD_ROW_H
-			}
-			if len(r.report) > 0 {
-				cy += 6.0
-				// A step under the turn, not the reply: one tone quieter than the reply text.
-				rth := th^
-				rth.text = th.text_secondary
-				cy += words_layout_or_draw_metal(dl, r.report, false, x + 22.0, cy, max(40, w - 22.0), smx, &rth, g_app.code_copied, tr(g_app.locale, .Copy_Code), tr(g_app.locale, .Copied_Code), mx, my, blocked, dl != nil ? &g_app.words_wi : nil, dl != nil ? &g_app.words_sel : nil)
-			}
-			cy += 8.0
-		}
-	}
-	return cy - y + 8.0, animating
+	if sm == nil || len(sm.rows) == 0 || sub_dock_covers(thread_id, mi) do return 0, false
+	return sub_reply_line_draw(dl, sm, thread_id, mi, x, y, w, live, provider, th, mx, my, blocked), false
 }
 
 subagent_title :: proc(r: ^Subagent_Row) -> string {

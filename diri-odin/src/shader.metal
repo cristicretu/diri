@@ -88,6 +88,58 @@ static inline float edge_s(float2 p, float2 b, float r) {
 }
 
 // How bright dot k of n is with the marching runs `head` dots along (state_edge_dot_level).
+// Kind 23: a subagent's face (subagent_dock.odin). A small lit sphere of slowly flowing value
+// noise, one quad per face, no texture. color = the model's tint and level; uv = (flow phase, seed),
+// the same at every corner; border.rgb = the error colour, border.a = state (0 working, 1 done:
+// greyed, 2 failed: a fine crack of the error colour); shadow_blur = 1 in dark themes.
+// quad.shader carries the same function for Linux and Windows.
+static inline float face_hash(float2 p) { return fract(sin(dot(p, float2(127.1, 311.7))) * 43758.5453); }
+static inline float face_noise(float2 p) {
+    float2 i = floor(p), f = fract(p);
+    float2 u = f * f * (3.0 - 2.0 * f);
+    float a = face_hash(i), b = face_hash(i + float2(1.0, 0.0));
+    float c = face_hash(i + float2(0.0, 1.0)), d = face_hash(i + float2(1.0, 1.0));
+    return mix(mix(a, b, u.x), mix(c, d, u.x), u.y);
+}
+static inline float4 face_shade(float2 local, float2 hs, float4 color, float2 uv, float4 border, float dark) {
+    // Flat: two tones in a few big warped bands or blobs (picked by the seed), a crisp edge,
+    // no lighting. A = color.rgb, B = border.rgb (failed: the crack), state = border.a.
+    float r = max(min(hs.x, hs.y), 1.0);
+    float2 p = local / r;
+    float len = length(p);
+    float aa = 1.0 / r;
+    float cov = 1.0 - smoothstep(1.0 - aa, 1.0, len);
+    if (cov <= 0.0) return float4(0.0);
+    float t = uv.x, s = uv.y;
+    float s2 = fract(s * 7.31);
+    float ang = s * 6.2831;
+    float2 q = p * 0.8 + float2(s * 31.0, s * 17.0);
+    float w = face_noise(q + float2(t * 0.55, -t * 0.35));
+    float e = 1.3 / r;
+    float m;
+    if (s2 < 0.45) {
+        float v = dot(p, float2(cos(ang), sin(ang))) * 1.05 + (w - 0.5) * 2.4 + t * 0.3;
+        m = smoothstep(0.5 - e, 0.5 + e, abs(fract(v * 0.7) - 0.5) * 2.0);
+    } else {
+        float n = face_noise(q * 1.35 + float2(w * 1.6 - t * 0.3, w * 1.1 + t * 0.4));
+        m = smoothstep(0.5 - e * 0.3, 0.5 + e * 0.3, n);
+    }
+    float3 a3 = color.rgb;
+    float3 b3 = border.rgb;
+    if (border.a > 1.5) b3 = a3 * 0.8;
+    float3 c = mix(a3, b3, m);
+    if (border.a > 1.5) {
+        // Failed: frozen grey with a jagged crack in the error colour, at least a pixel wide.
+        float zig = abs(fract(p.x * 4.5 + s * 3.0) - 0.5) * 2.0 - 0.5;
+        float y = p.y - p.x * 0.85 - zig * 0.09; // falls left to right: broken, not a chart
+        float cw = max(1.1 / r, 0.07);
+        float crack = (1.0 - smoothstep(cw, cw + aa, abs(y))) ;
+        c = mix(c, border.rgb, crack);
+    }
+    float al = color.a * cov;
+    return float4(c * al, al);
+}
+
 static inline float edge_dot_level(float k, float n, float head) {
     float lit = 0.0;
     for (int j = 0; j < 2; j++) {
@@ -566,6 +618,12 @@ static inline float4 diri_shade(
             return float4(in.border_color.rgb * ba + pm * (1.0 - ba), ba + a * (1.0 - ba));
         }
         return float4(pm, a);
+    }
+
+    if (in.kind > 22.5 && in.kind < 23.5) {
+        float4 f = face_shade(in.local_pos, in.half_size, in.color, in.uv, in.border_color, in.shadow_blur);
+        if (f.a < 0.002) discard_fragment();
+        return f;
     }
 
     // Kind 20: the breath (approval_breath.odin), the edge light of a sidebar row whose agent waits
