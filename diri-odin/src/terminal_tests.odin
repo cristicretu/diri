@@ -145,6 +145,69 @@ test_claude_under_shell_integration_does_not_flap :: proc(t: ^testing.T) {
 	testing.expect_value(t, sh.status, Term_Status.Working)
 }
 
+// nvim 0.12 shows plugin and language server progress with OSC 9;4 and clears it with 9;4;0 when
+// done. The terminal keeps that "cleared" after nvim quits, and a Claude started later in the tab
+// read it as done on every frame between two screen readings: each turn flipped between working
+// and done, posting and withdrawing a "finished" alert every time.
+@(test)
+test_progress_left_by_an_earlier_program_does_not_flap_claude :: proc(t: ^testing.T) {
+	feed :: proc(ts: ^Term_Session, s: string, now: f32) {
+		term_feed(ts, transmute([]u8)s, now)
+		term_update_agent_and_status(ts, now)
+		ts.dirty = false
+	}
+	working :: proc(spin: string) -> string {
+		return fmt.tprintf("\x1b[2J\x1b[H\x1b]0;%s Qwen local coding\x07❯ set up qwen\r\n\r\n✶ Pondering… (3s · esc to interrupt)\r\n────\r\n❯ \r\n────", spin)
+	}
+	// Two seconds in nvim, which reports progress and clears it, then back at the prompt.
+	start :: proc(ts: ^Term_Session, cleared_with: string) {
+		feed(ts, "$ nvim .env\r\n", 1.0)
+		feed(ts, "\x1b]9;4;1;40\x1b\\", 1.5)
+		feed(ts, cleared_with, 2.0)
+		feed(ts, "\x1b[2J\x1b[H$ claude\r\n", 3.0)
+	}
+
+	ts := term_session_create(80, 24, true)
+	defer term_session_destroy(ts)
+	start(ts, "\x1b]9;4;0;0\x1b\\")
+	ts.launch_agent = .Claude // what the foreground check finds once claude runs
+	feed(ts, working("⠂"), 4.0)
+	testing.expect_value(t, ts.status, Term_Status.Working)
+	// A 10 s turn: Claude redraws its spinner every 250 ms, the app draws a frame every 50 ms.
+	flips := 0
+	for i in 0 ..< 200 {
+		now := 4.0 + f32(i + 1) * 0.05
+		if i % 5 == 4 {
+			feed(ts, working(i % 10 == 4 ? "⠐" : "⠂"), now)
+		} else {
+			term_update_agent_and_status(ts, now)
+		}
+		if ts.status != .Working do flips += 1
+	}
+	testing.expect_value(t, flips, 0)
+	feed(ts, "\x1b[2J\x1b[H\x1b]0;✳ Qwen local coding\x07❯ set up qwen\r\n\r\n⏺ Done.\r\n────\r\n❯ \r\n────", 14.1)
+	for i in 0 ..< 20 do term_update_agent_and_status(ts, 14.1 + f32(i + 1) * 0.05)
+	testing.expect_value(t, ts.status, Term_Status.Done)
+
+	// An error a program left behind is not Claude's question either.
+	err := term_session_create(80, 24, true)
+	defer term_session_destroy(err)
+	start(err, "\x1b]9;4;2\x1b\\")
+	err.launch_agent = .Claude
+	feed(err, working("⠂"), 4.0)
+	testing.expect_value(t, err.status, Term_Status.Working)
+
+	// The agent's own progress still counts, even in the output it sends before it is recognised.
+	pi := term_session_create(80, 24, true)
+	defer term_session_destroy(pi)
+	start(pi, "\x1b]9;4;0;0\x1b\\")
+	pi.launch_agent = .Pi
+	feed(pi, "\x1b]9;4;3\x07working", 4.0)
+	testing.expect_value(t, pi.status, Term_Status.Working)
+	feed(pi, "\x1b]9;4;0\x07", 5.0)
+	testing.expect_value(t, pi.status, Term_Status.Done)
+}
+
 @(test)
 test_multi_agent_manifest_recognition_and_status :: proc(t: ^testing.T) {
 	// 1. Codex: queued follow-up footer keeps Working even with Action Required OSC title!
