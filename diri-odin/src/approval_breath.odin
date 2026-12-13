@@ -66,18 +66,17 @@ breath_smooth :: proc(x: f32) -> f32 {
 // One quad: the edge light of the pill `r` (or of a card with corners `radius`), gathered round
 // `spot` within `reach` (0: a fifth of the width).
 @(private = "file")
-breath_quad :: proc(dl: ^Draw_List, r: Rect, level: f32, spot: [2]f32, th: ^Theme, radius: f32 = -1, reach: f32 = 0, band: f32 = 4, tint: Maybe(Color) = nil, clock: Maybe(f32) = nil) {
+breath_quad :: proc(dl: ^Draw_List, r: Rect, level: f32, spot: [2]f32, th: ^Theme, radius: f32 = -1, reach: f32 = 0, band: f32 = 4) {
 	if level <= 0.002 do return
 	m := BREATH_MARGIN
-	c := tint.? or_else th.status_waiting
-	t := clock.? or_else g_breath.t
+	c := th.status_waiting
 	draw_push(dl, Quad{
 		x = r.x - m, y = r.y - m, w = r.w + 2 * m, h = r.h + 2 * m,
 		r = c[0], g = c[1], b = c[2], a = clamp(level, 0, 1),
 		border_r = spot.x - (r.x + r.w * 0.5), border_g = spot.y - (r.y + r.h * 0.5), border_b = reach > 0 ? reach : r.w * 0.22,
 		corner_radius = radius >= 0 ? radius : r.h * 0.5, border_width = band, shadow_blur = m,
 		kind = BREATH_KIND,
-		u0 = t, u1 = t,
+		u0 = g_breath.t, u1 = g_breath.t,
 		v0 = th.dark ? 1 : 0, v1 = th.dark ? 1 : 0,
 	})
 }
@@ -103,14 +102,6 @@ breath_row :: proc(dl: ^Draw_List, r: Rect, spot: [2]f32, key: u64, th: ^Theme) 
 	k.dx = r.x + r.w - spot.x
 	k.level = (g_marks_still ? 0.8 : breath_level(g.t) * breath_smooth((g.t - k.since) / BREATH_RISE)) * 0.5
 	breath_quad(dl, r, k.level, spot, th)
-}
-
-// A sidebar row whose agent finished a turn nobody has looked at yet: the same light as "Needs you",
-// in the done green, gathered small round the done dot at `spot`. It never moves: still means
-// "finished, look when you like", so it asks for no frames.
-breath_done_row :: proc(dl: ^Draw_List, r: Rect, spot: [2]f32, th: ^Theme) {
-	if r.w < 1 || r.h < 1 do return
-	breath_quad(dl, r, 0.6, spot, th, reach = r.w * 0.12, tint = th.status_active, clock = 0)
 }
 
 // A canvas card (canvas.odin, state_edge.odin) whose agent waits: the same breath, all round its
