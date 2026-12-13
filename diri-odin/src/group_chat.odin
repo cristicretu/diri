@@ -102,7 +102,10 @@ group_settle_child_turn :: proc(s: ^Store_State, child_id: string, text: string,
 	if pi < 0 do return false
 	bi := group_find_pending(&s.threads[pi], child_id)
 	if bi < 0 do return false
-	group_settle_block(&s.threads[pi].messages[bi], text, worked_secs, err)
+	m := &s.threads[pi].messages[bi]
+	group_settle_block(m, text, worked_secs, err)
+	// An agent tagged it: that agent gets the reply with its next turn. The person's own tags don't.
+	m.mention.relay = m.mention.reply_to_sender != "You" && len(strings.trim_space(text)) > 0
 	s.threads[pi].updated_at = diri_now_unix()
 	return true
 }
@@ -133,6 +136,52 @@ group_pending_children :: proc(pth: ^Store_Thread, allocator := context.temp_all
 		if !dup do append(&out, m.mention.child_thread_id)
 	}
 	return out
+}
+
+// ── Replies back to the agent that asked ─────────────────────────────────────
+// A chat's agent doesn't read its own timeline: a reply posted in it by a session the agent opened
+// or tagged reaches the agent with its next turn, ahead of what starts that turn. So the agent has
+// no reason to sit in diri_wait_for_session, and the person can keep talking to it meanwhile.
+
+GROUP_RELAY_MAX :: 8 * 1024 // per reply; the rest is in the session
+
+// `base` with the replies this thread's agent hasn't read put in front. `base` as it is when there
+// are none. group_relay_taken marks them read once the agent has them.
+group_relay_prompt :: proc(s: ^Store_State, tidx: int, base: string, allocator := context.temp_allocator) -> string {
+	th := &s.threads[tidx]
+	sb: strings.Builder
+	n := 0
+	for &m in th.messages {
+		if !m.mention.relay || m.mention.pending do continue
+		txt := strings.trim_space(m.text)
+		if len(txt) == 0 do continue
+		if n == 0 {
+			strings.builder_init(&sb, allocator)
+			strings.write_string(&sb, "[Replies from sessions you opened or tagged, posted in this chat since your last turn:]\n")
+		}
+		n += 1
+		cid := m.mention.child_thread_id
+		title := ""
+		if ci := store_find_thread(s, cid); ci >= 0 do title = s.threads[ci].title
+		cut := len(txt) > GROUP_RELAY_MAX
+		if cut {
+			end := GROUP_RELAY_MAX
+			for end > 0 && (txt[end] & 0xC0) == 0x80 do end -= 1
+			txt = txt[:end]
+		}
+		strings.write_byte(&sb, '\n')
+		strings.write_string(&sb, fam_frame_message(.Finished, title, cid, txt))
+		if cut do strings.write_string(&sb, "\n(Cut short here: diri_read_session has the rest.)")
+		strings.write_byte(&sb, '\n')
+	}
+	if n == 0 do return base
+	strings.write_string(&sb, "\n[Message:]\n")
+	strings.write_string(&sb, base)
+	return strings.to_string(sb)
+}
+
+group_relay_taken :: proc(s: ^Store_State, thread_id: string) {
+	if ti := store_find_thread(s, thread_id); ti >= 0 do for &m in s.threads[ti].messages do m.mention.relay = false
 }
 
 // Leading "@Handle " tokens of a prompt, for a short title and quote preview.

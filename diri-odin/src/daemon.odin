@@ -2028,6 +2028,7 @@ daemon_deliver_to_parent :: proc(d: ^Daemon, job: ^Daemon_Job) -> ^Store_Thread 
 		child_id_copy := strings.clone(th.id, context.temp_allocator)
 		child_mid_copy := strings.clone(th.model_id, context.temp_allocator)
 		reply_txt := strings.clone(msg.text, context.temp_allocator)
+		relay := th.turn_by == th.parent_id // the parent's agent asked; the person didn't
 		prompt_preview := ""
 		reply_sender := "You"
 		if job.msg_idx - 1 >= 0 && th.messages[job.msg_idx - 1].from_user {
@@ -2062,6 +2063,7 @@ daemon_deliver_to_parent :: proc(d: ^Daemon, job: ^Daemon_Job) -> ^Store_Thread 
 					child_thread_id  = strings.clone(child_id_copy),
 					parent_thread_id = strings.clone(parent_id_copy),
 					is_cross_agent   = true,
+					relay            = relay, // group_relay_prompt (group_chat.odin)
 				},
 			})
 			pth.updated_at = diri_now_unix()

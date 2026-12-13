@@ -269,3 +269,58 @@ test_group_anchor_keeps_reading_position :: proc(t: ^testing.T) {
 	testing.expect_value(t, group_anchor_adjust(&c, 0, 260, 0, 100, &off, false), f32(0))
 	testing.expect_value(t, off, f32(940))
 }
+
+// Replies from sessions an agent tagged reach that agent with its next turn; the person's own tags
+// only show in the chat.
+@(test)
+test_group_relay_agent_replies :: proc(t: ^testing.T) {
+	defer free_all(context.temp_allocator)
+	sim: Sim
+	sim_init(&sim)
+	defer store_state_destroy(&sim.s)
+	sim_tag(&sim, "@Carbon look", "c-carbon") // the person
+	group_post_block(sim_thread(&sim, "p"), "c-neon", "neon", "@Opus", "check", 0) // the main agent
+	nt := sim_thread(&sim, "c-neon")
+	append(&nt.messages, Store_Message{from_user = true, text = strings.clone("check")})
+	append(&nt.messages, Store_Message{text = strings.clone("")})
+	nt.title = strings.clone("Neon check")
+	sim_delta(&sim, "c-neon", "All green.")
+	sim_delta(&sim, "c-carbon", "Looks fine.")
+	sim_finish_child(&sim, "c-neon")
+	sim_finish_child(&sim, "c-carbon")
+
+	p := sim_thread(&sim, "p")
+	pi := store_find_thread(&sim.s, "p")
+	got := group_relay_prompt(&sim.s, pi, "next")
+	testing.expect(t, strings.contains(got, "All green.") && strings.contains(got, "c-neon") && strings.contains(got, "Neon check"), got)
+	testing.expect(t, !strings.contains(got, "Looks fine."), "the person's tag stays in the chat")
+	testing.expect(t, strings.has_suffix(got, "\n[Message:]\nnext"), got)
+
+	// Saved and read back, it is still owed; once taken, never again.
+	sb := strings.builder_make(context.temp_allocator)
+	store_state_write_json(&sb, &sim.s)
+	val, _ := json.parse(transmute([]u8)strings.to_string(sb), allocator = context.temp_allocator)
+	loaded: Store_State
+	store_state_init(&loaded)
+	defer store_state_destroy(&loaded)
+	store_state_parse_obj(val.(json.Object), &loaded)
+	testing.expect(t, strings.contains(group_relay_prompt(&loaded, store_find_thread(&loaded, "p"), "x"), "All green."), "survives a save")
+
+	group_relay_taken(&sim.s, p.id)
+	testing.expect_value(t, group_relay_prompt(&sim.s, pi, "next"), "next")
+}
+
+// diri_wait_for_session ends when the person writes to the agent that waits: a message in its chat
+// (sent or steered) or one queued by the person. Messages queued by other sessions don't count.
+@(test)
+test_wait_counts_what_the_person_sends :: proc(t: ^testing.T) {
+	th: Store_Thread
+	defer store_thread_destroy(&th)
+	append(&th.messages, Store_Message{from_user = true, text = strings.clone("go")})
+	append(&th.messages, Store_Message{text = strings.clone("working"), mention = Message_Mention_Info{is_cross_agent = true, child_thread_id = strings.clone("c")}})
+	testing.expect_value(t, mcp_person_messages(&th), 1)
+	append(&th.queued, Queued_Message{id = strings.clone("q1"), prompt = strings.clone("report"), by = strings.clone("c")})
+	testing.expect_value(t, mcp_person_messages(&th), 1)
+	append(&th.queued, Queued_Message{id = strings.clone("q2"), prompt = strings.clone("also this")})
+	testing.expect_value(t, mcp_person_messages(&th), 2)
+}

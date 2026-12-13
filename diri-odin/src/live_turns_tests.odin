@@ -524,3 +524,38 @@ test_live_claude_split_reply_png :: proc(t: ^testing.T) {
 	path := fmt.tprintf("%s/split-reply.png", LIVE_PNG_OUT)
 	testing.expect(t, diri_os_headless_render_png(strings.clone_to_cstring(path, context.temp_allocator), dl.count, W, H, &bg[0]), path)
 }
+
+// A child whose agent ends its turn while its subagents run on: the parent's chat gets the reply
+// when the turn ends, not when the process does, and once only.
+@(test)
+test_live_child_reply_reaches_parent_at_turn_end :: proc(t: ^testing.T) {
+	defer free_all(context.temp_allocator)
+	l: Live_Test
+	_, _ = live_test_begin(&l)
+	defer live_test_end(&l)
+	d := &l.d
+	append(&d.state.threads, Store_Thread{id = strings.clone("t-parent"), title = strings.clone("Parent"), model_id = strings.clone("claude-opus-5-5"), group_idx = -1})
+	d.state.threads[0].parent_id = strings.clone("t-parent")
+	d.state.threads[0].turn_by = strings.clone("t-parent") // the parent's agent opened it
+
+	feed(&l, replay("m-one"))
+	started, ended := AGENT_STARTED, AGENT_ENDED
+	feed(&l, ..started[:])
+	feed(&l, says("Found it."), TURN_OVER)
+	th := &d.state.threads[store_find_thread(&d.state, "t-live")]
+	testing.expect(t, !th.running && d.jobs[0].stdin_fd > 0, "the main turn is over, its process is not")
+	p := &d.state.threads[store_find_thread(&d.state, "t-parent")]
+	testing.expect_value(t, len(p.messages), 1)
+	if len(p.messages) == 1 {
+		testing.expect_value(t, p.messages[0].text, "Found it.")
+		testing.expect(t, p.messages[0].mention.relay, "the parent's agent gets it with its next turn")
+		testing.expect_value(t, p.messages[0].mention.child_thread_id, "t-live")
+	}
+
+	// The process ends later: nothing more is posted.
+	feed(&l, ..ended[:])
+	d.jobs[0].live.idle = true
+	_ = live_finish(d, &d.jobs[0])
+	p = &d.state.threads[store_find_thread(&d.state, "t-parent")]
+	testing.expect_value(t, len(p.messages), 1)
+}

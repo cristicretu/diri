@@ -1292,6 +1292,25 @@ mcp_format_wait_result :: proc(th: ^Store_Thread, settled, timed_out: bool, allo
 	return strings.to_string(sb)
 }
 
+// What the person has sent a session: messages in it and messages waiting to go in.
+mcp_person_messages :: proc(th: ^Store_Thread) -> (n: int) {
+	for &m in th.messages do if m.from_user do n += 1
+	for &q in th.queued do if len(q.by) == 0 do n += 1
+	return
+}
+
+// A wait the person cut short by writing to the agent that waits.
+mcp_format_wait_yield :: proc(th: ^Store_Thread, allocator: mem.Allocator) -> string {
+	sb: strings.Builder
+	strings.builder_init(&sb, allocator)
+	strings.write_string(&sb, "{\"session_id\":")
+	json_write_str(&sb, th.id)
+	strings.write_string(&sb, ",\"settled\":false,\"running\":true,\"title\":")
+	json_write_str(&sb, th.title)
+	strings.write_string(&sb, ",\"stopped_waiting\":\"The person sent you a message, so the wait ended. Answer them. This session is still working; its reply will be posted in your chat and given to you with your next turn, so there is no need to wait again unless you can't go on without it.\"}")
+	return strings.to_string(sb)
+}
+
 @(private = "file")
 mcp_tool_wait_for_session :: proc(srv: ^Mcp_Server, args: json.Object, allocator: mem.Allocator) -> (string, bool) {
 	sid := strings.trim_space(json_obj_str(args, "session_id", ""))
@@ -1319,6 +1338,7 @@ mcp_tool_wait_for_session :: proc(srv: ^Mcp_Server, args: json.Object, allocator
 
 	elapsed_ms: i64 = 0
 	last_refresh_ms: i64 = 0
+	person_base := -1 // mcp_person_messages of the caller when the wait began
 	scratch: virtual.Arena // each round's lines: a wait can last half an hour
 	defer virtual.arena_destroy(&scratch)
 	context.temp_allocator = virtual.arena_allocator(&scratch)
@@ -1341,6 +1361,15 @@ mcp_tool_wait_for_session :: proc(srv: ^Mcp_Server, args: json.Object, allocator
 						}
 						if !thread_working(&snap.state.threads[ti]) {
 							return mcp_format_wait_result(&snap.state.threads[ti], true, false, allocator), false
+						}
+						// The person wrote to the session that is waiting: it goes back to them.
+						if ci := store_find_thread(&snap.state, srv.caller_session_id); ci >= 0 && len(srv.caller_session_id) > 0 {
+							n := mcp_person_messages(&snap.state.threads[ci])
+							if person_base < 0 {
+								person_base = n
+							} else if n > person_base {
+								return mcp_format_wait_yield(&snap.state.threads[ti], allocator), false
+							}
 						}
 					}
 				} else if ev_name == "done" && ev_tid == sid {
@@ -2190,15 +2219,15 @@ mcp_build_initialize_result_json :: proc(client_version: string, allocator := co
 mcp_build_tools_list_json :: proc(allocator := context.allocator) -> string {
 	TOOLS_JSON :: `{"tools":[` +
 		`{"name":"diri_list_sessions","description":"List projects and their chats and terminals: parents, models, folders, running or not.","inputSchema":{"type":"object","properties":{"include_archived":{"type":"boolean"},"running_only":{"type":"boolean"},"project":{"type":"string","description":"Project name or path substring."},"parent_session_id":{"type":"string","description":"Only direct children of this session."}}}},` +
-		`{"name":"diri_open_session","description":"Open a chat, terminal agent, browser or note tab, with an optional first prompt, worktree, host or split pane.","inputSchema":{"type":"object","properties":{"kind":{"type":"string","enum":["chat","claude","codex","gemini","agy","pi","opencode","cursor","amp","terminal","shell","browser","note"],"description":"Default: chat."},"url":{"type":"string","description":"For browser."},"note_id":{"type":"string","description":"For note."},"model_id":{"type":"string","description":"Model ID or @alias: @Opus, @Codex, @Neon. For a model inside another agent: agent/model, e.g. opencode/big-pickle, devin/swe-2, cursor/gpt-6."},"cwd":{"type":"string"},"project":{"type":"string","description":"Project name or root path."},"group_idx":{"type":"integer","description":"Sidebar project index."},"title":{"type":"string"},"prompt":{"type":"string","description":"Sent at once."},"parent_session_id":{"type":"string","description":"Nest under this session."},"worktree":{"type":"boolean","description":"Work in a new git worktree."},"branch":{"type":"string","description":"Worktree branch."},"base":{"type":"string","description":"Worktree starting ref."},"split":{"type":"string","enum":["none","left","right","bottom"]},"host":{"type":"string","description":"Run the chat on this host (a name from diri_list_hosts) in its checkout of the project. Chat kind only; the agent uses that host's own login."}}}},` +
+		`{"name":"diri_open_session","description":"Open a chat, terminal agent, browser or note tab, with an optional first prompt, worktree, host or split pane. A chat's reply is posted in your chat and given to you with your next turn: end your turn instead of waiting for it.","inputSchema":{"type":"object","properties":{"kind":{"type":"string","enum":["chat","claude","codex","gemini","agy","pi","opencode","cursor","amp","terminal","shell","browser","note"],"description":"Default: chat."},"url":{"type":"string","description":"For browser."},"note_id":{"type":"string","description":"For note."},"model_id":{"type":"string","description":"Model ID or @alias: @Opus, @Codex, @Neon. For a model inside another agent: agent/model, e.g. opencode/big-pickle, devin/swe-2, cursor/gpt-6."},"cwd":{"type":"string"},"project":{"type":"string","description":"Project name or root path."},"group_idx":{"type":"integer","description":"Sidebar project index."},"title":{"type":"string"},"prompt":{"type":"string","description":"Sent at once."},"parent_session_id":{"type":"string","description":"Nest under this session."},"worktree":{"type":"boolean","description":"Work in a new git worktree."},"branch":{"type":"string","description":"Worktree branch."},"base":{"type":"string","description":"Worktree starting ref."},"split":{"type":"string","enum":["none","left","right","bottom"]},"host":{"type":"string","description":"Run the chat on this host (a name from diri_list_hosts) in its checkout of the project. Chat kind only; the agent uses that host's own login."}}}},` +
 		`{"name":"diri_list_hosts","description":"List connected SSH hosts and how many chats run on each.","inputSchema":{"type":"object","properties":{}}},` +
-		`{"name":"diri_open_sessions","description":"Open several chats at once, nested under this one. Pass sessions, or count with shared arguments; {n} in prompt or title becomes the 1-based index.","inputSchema":{"type":"object","properties":{"sessions":{"type":"array","items":{"type":"object"},"description":"diri_open_session arguments per chat; shared arguments fill the gaps."},"count":{"type":"integer","description":"Without sessions: how many (max 20)."},"host":{"type":"string","description":"From diri_list_hosts."},"model_id":{"type":"string","description":"Model ID or @alias."},"prompt":{"type":"string"},"title":{"type":"string"},"cwd":{"type":"string","description":"Folder on this Mac."},"parent_session_id":{"type":"string","description":"Default: the calling session."}}}},` +
+		`{"name":"diri_open_sessions","description":"Open several chats at once, nested under this one. Pass sessions, or count with shared arguments; {n} in prompt or title becomes the 1-based index. Their replies are posted in your chat and given to you with your next turn.","inputSchema":{"type":"object","properties":{"sessions":{"type":"array","items":{"type":"object"},"description":"diri_open_session arguments per chat; shared arguments fill the gaps."},"count":{"type":"integer","description":"Without sessions: how many (max 20)."},"host":{"type":"string","description":"From diri_list_hosts."},"model_id":{"type":"string","description":"Model ID or @alias."},"prompt":{"type":"string"},"title":{"type":"string"},"cwd":{"type":"string","description":"Folder on this Mac."},"parent_session_id":{"type":"string","description":"Default: the calling session."}}}},` +
 		`{"name":"diri_close_session","description":"Stop and close a session. Not the calling one.","inputSchema":{"type":"object","properties":{"session_id":{"type":"string"},"force":{"type":"boolean","description":"Close it even while it runs."}},"required":["session_id"]}},` +
 		`{"name":"diri_split_pane","description":"Show a session, or a new one, in a pane beside the current one.","inputSchema":{"type":"object","properties":{"direction":{"type":"string","enum":["left","right","bottom"]},"session_id":{"type":"string","description":"Existing session to show."},"target_session_id":{"type":"string","description":"Session to split beside. Default: the calling session."},"kind":{"type":"string","enum":["chat","claude","codex","gemini","agy","pi","opencode","cursor","amp","terminal","shell"],"description":"New session to open without session_id."},"model_id":{"type":"string","description":"For the new session."},"cwd":{"type":"string","description":"For the new session."},"prompt":{"type":"string","description":"For the new session."}},"required":["direction"]}},` +
 		`{"name":"diri_send_message","description":"Send a prompt to an existing session.","inputSchema":{"type":"object","properties":{"session_id":{"type":"string"},"prompt":{"type":"string"},"model_id":{"type":"string","description":"Model ID or @alias for this turn."},"post_to_parent":{"type":"boolean","description":"Post the reply into the parent chat."},"reply_to_preview":{"type":"string","description":"Short quote shown above the reply."}},"required":["session_id","prompt"]}},` +
-		`{"name":"diri_tag_agent","description":"Ask another model (@Fast, @Claude, @Opus, @Haiku, @Codex, @Gemini, @Neon): opens a child session, posts its reply in the parent chat, and can wait for it. Use @Fast for quick UI clicking/browsing subtasks.","inputSchema":{"type":"object","properties":{"agent":{"type":"string","description":"Agent or model, e.g. @Fast, @Haiku, @Codex."},"prompt":{"type":"string"},"effort":{"type":"string","enum":["low","medium","high"],"description":"Optional reasoning effort (default: low for @Fast)."},"parent_session_id":{"type":"string","description":"Default: the calling session."},"cwd":{"type":"string"},"split":{"type":"string","enum":["none","left","right","bottom"]},"wait":{"type":"boolean","description":"Wait and return the reply."},"timeout_s":{"type":"number","description":"With wait (default 180)."}},"required":["agent","prompt"]}},` +
+		`{"name":"diri_tag_agent","description":"Ask another model (@Fast, @Claude, @Opus, @Haiku, @Codex, @Gemini, @Neon): opens a child session, posts its reply in the parent chat, and can wait for it. Use @Fast for quick UI clicking/browsing subtasks.","inputSchema":{"type":"object","properties":{"agent":{"type":"string","description":"Agent or model, e.g. @Fast, @Haiku, @Codex."},"prompt":{"type":"string"},"effort":{"type":"string","enum":["low","medium","high"],"description":"Optional reasoning effort (default: low for @Fast)."},"parent_session_id":{"type":"string","description":"Default: the calling session."},"cwd":{"type":"string"},"split":{"type":"string","enum":["none","left","right","bottom"]},"wait":{"type":"boolean","description":"Wait and return the reply. Without it the reply is given to you with your next turn."},"timeout_s":{"type":"number","description":"With wait (default 180)."}},"required":["agent","prompt"]}},` +
 		`{"name":"diri_read_session","description":"Read a session's latest messages, status and final reply.","inputSchema":{"type":"object","properties":{"session_id":{"type":"string"},"last_n":{"type":"integer","description":"Messages to return (default 10)."},"include_steps":{"type":"boolean","description":"Include tool steps."},"max_chars":{"type":"integer","description":"Default 16000."}},"required":["session_id"]}},` +
-		`{"name":"diri_wait_for_session","description":"Wait until a session finishes its turn, then return its final reply.","inputSchema":{"type":"object","properties":{"session_id":{"type":"string"},"timeout_s":{"type":"number","description":"Default 300."},"poll_ms":{"type":"integer","description":"Default 120."}},"required":["session_id"]}},` +
+		`{"name":"diri_wait_for_session","description":"Wait until a session finishes its turn, then return its final reply. Only when you can't go on without it: replies from sessions you opened reach you anyway. Ends early if the person writes to you.","inputSchema":{"type":"object","properties":{"session_id":{"type":"string"},"timeout_s":{"type":"number","description":"Default 300."},"poll_ms":{"type":"integer","description":"Default 120."}},"required":["session_id"]}},` +
 		`{"name":"diri_whoami","description":"The calling session: its ID, parent and children.","inputSchema":{"type":"object","properties":{}}},` +
 		`{"name":"diri_list_children","description":"List the sessions nested under this one.","inputSchema":{"type":"object","properties":{"parent_session_id":{"type":"string","description":"Default: the calling session."},"include_archived":{"type":"boolean"}}}},` +
 		`{"name":"diri_report_to_parent","description":"Post an update, result, blocker or failure in the parent chat.","inputSchema":{"type":"object","properties":{"summary":{"type":"string"},"status":{"type":"string","enum":["update","done","blocked","failed"],"description":"Default: done."},"details":{"type":"string"},"parent_session_id":{"type":"string"}},"required":["summary"]}},` +
