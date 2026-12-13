@@ -99,11 +99,21 @@ wave_style :: proc(type: Wave_Type) -> Wave_Style {
 Wave_Look :: enum u8 {
 	Welcome,
 	Update, // update_wave.odin
+	Corner, // screensaver.odin: the mark hit a corner; a ring out of it at the welcome's full strength
 }
 
 // The style a run uses.
 wave_look_style :: proc(look: Wave_Look, type: Wave_Type) -> Wave_Style {
 	s := wave_style(type)
+	if look == .Corner {
+		// The ring's shape and timing, the welcome's colour and lens: over a black window the
+		// ring's own softer strengths barely show.
+		w := wave_style(.Vertical)
+		s.strength, s.rim_strength, s.aberration = w.strength, w.rim_strength, w.aberration
+		s.anticipation, s.gather_glow, s.gather_dots = 0.45, 0.33, 1
+		s.particle_count = 89
+		return s
+	}
 	if look != .Update do return s
 	// The new build gathers at the note while the window is still empty, then opens out of it.
 	s.anticipation, s.gather_glow, s.gather_dots = 0.45, 0.33, 1
@@ -411,7 +421,7 @@ wave_start :: proc(src: Rect, click: Maybe([2]f32), w, h: f32, reduce: bool, loo
 	g := &g_wave
 	g.phase = .Capture
 	g.look = look
-	g.type = look == .Update ? .Center : wave_type_for(src, w, h)
+	g.type = look != .Welcome ? .Center : wave_type_for(src, w, h)
 	g.t = 0
 	g.w, g.h = w, h
 	g.src = src

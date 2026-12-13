@@ -77,6 +77,7 @@ Store_Prefs :: struct {
 	notify_sounds:         string, // "Glass,Basso,Ping": finished, failed, needs input; "" name = none
 	working_mark:          Mark_Pattern, // how working marks move (mark_patterns.odin)
 	term_font_pt:          f32,    // terminal text size (term_font.odin); 0 = the default
+	screensaver_off:       bool,   // Settings › Appearance › Screensaver turned off (screensaver.odin)
 }
 
 Store_Group :: struct {
@@ -481,6 +482,7 @@ json_write_prefs :: proc(sb: ^strings.Builder, p: ^Store_Prefs) {
 	if p.theme_auto do strings.write_string(sb, ",\"theme_auto\":true")
 	if p.start_in_terminal do strings.write_string(sb, ",\"start_in_terminal\":true")
 	if p.confirm_close do strings.write_string(sb, ",\"confirm_close\":true")
+	if p.screensaver_off do strings.write_string(sb, ",\"screensaver_off\":true")
 	if len(p.theme_id) > 0 {
 		strings.write_string(sb, ",\"theme_id\":")
 		json_write_str(sb, p.theme_id)
@@ -776,6 +778,7 @@ store_prefs_from_json :: proc(obj: json.Object, p: ^Store_Prefs) {
 	p.onboarding_completed = json_obj_bool(obj, "onboarding_completed", p.onboarding_completed)
 	p.start_in_terminal = json_obj_bool(obj, "start_in_terminal", p.start_in_terminal)
 	p.confirm_close = json_obj_bool(obj, "confirm_close", p.confirm_close)
+	p.screensaver_off = json_obj_bool(obj, "screensaver_off", p.screensaver_off)
 	p.dark_mode = json_obj_bool(obj, "dark_mode", p.dark_mode)
 	p.theme_preset = clamp(json_obj_int(obj, "theme_preset", p.theme_preset), 0, 5)
 	p.tint_surfaces = json_obj_bool(obj, "tint_surfaces", p.tint_surfaces)

@@ -52,6 +52,7 @@ Settings_Select_Kind :: enum {
 	New_Chat_Perm, // permission mode new chats start in (approvals_ui.odin)
 	Open_At_Login, // login_items.odin
 	Confirm_Close, // sidebar_close.odin
+	Screensaver, // screensaver.odin
 }
 
 Message :: struct {
@@ -697,6 +698,7 @@ app_build_prefs_snapshot :: proc(app: ^App_State) -> Store_Prefs {
 		notify_sounds         = notify_sounds_encode(app.notify.sounds),
 		start_in_terminal     = app.start_in_terminal,
 		confirm_close         = app.sbc.confirm,
+		screensaver_off       = g_ss.off,
 		working_mark          = g_mark_pattern,
 		term_font_pt          = g_term_font_pt == TERM_FONT_DEFAULT_PT ? 0 : g_term_font_pt,
 	}
@@ -767,6 +769,7 @@ sync_app_from_daemon :: proc(app: ^App_State) {
 		model_select_id(app, st.prefs.default_model)
 		app.start_in_terminal = st.prefs.start_in_terminal
 		app.sbc.confirm = st.prefs.confirm_close
+		g_ss.off = st.prefs.screensaver_off
 		term_font_set(st.prefs.term_font_pt) // term_font.odin
 		g_mark_pattern = st.prefs.working_mark
 		if !app.onboarding_completed && onboarding_is_fresh(st) && !d1_auto_first_run(app) do welcome_open(app, false) // diri1_auto.odin
@@ -3221,6 +3224,10 @@ settings_select_options :: proc(kind: Settings_Select_Kind, loc: Locale, out: ^[
 		out[0] = tr(loc, .Val_On)
 		out[1] = tr(loc, .Val_Off)
 		return 2, g_app.sbc.confirm ? 0 : 1
+	case .Screensaver:
+		out[0] = tr(loc, .Val_On)
+		out[1] = tr(loc, .Val_Off)
+		return 2, g_ss.off ? 1 : 0
 	}
 	return 0, 0
 }
@@ -3265,6 +3272,8 @@ apply_settings_select :: proc(app: ^App_State, kind: Settings_Select_Kind, idx: 
 		return
 	case .Confirm_Close:
 		app.sbc.confirm = idx == 0
+	case .Screensaver:
+		g_ss.off = idx != 0
 	}
 	persist_prefs_to_daemon(app)
 }
@@ -3716,7 +3725,8 @@ compute_settings_geom :: proc(app: ^App_State, width, height: f32) -> Settings_G
 		sg.row_kinds[3] = .Density
 		sg.row_kinds[4] = .Working_Mark
 		sg.row_kinds[5] = .Sidebar_Side
-		sg.row_count = 6
+		sg.row_kinds[6] = .Screensaver
+		sg.row_count = 7
 	case 2:
 		sg.row_count = 0 // Usage Graphs dashboard
 	case 3:
@@ -3872,6 +3882,7 @@ app_frame :: proc "c" (
 	keys_frame_begin(events[:event_count], &g_keys) // a menu item's key -> its command's key now
 	caret_frame_begin(events[:event_count]) // caret blink clock (caret_blink.odin)
 	key_guard_filter(events[:event_count]) // ⌘W / Delete meant for another window (key_guard.odin)
+	ss_frame_begin(events[:event_count], width, height) // screensaver.odin: input that wakes it is swallowed here
 	wave_frame_begin(events[:event_count], width, height, min(dt_in, 0.05)) // wave.odin: one compare unless the welcome just closed
 	update_wave_frame_begin(events[:event_count], min(dt_in, 0.05)) // update_wave.odin: one compare unless an update just relaunched
 	when WAVE_DEV {
@@ -4043,6 +4054,20 @@ app_frame :: proc "c" (
 			caret_frame_end()
 			return anim
 		}
+	}
+
+	if ss_covers() { // screensaver.odin: fully black, so the app under it isn't built
+		out_bg_rgba^ = {0, 0, 0, 1}
+		out_dark_chrome^ = true
+		dl := Draw_List{quads = out_quads, cap = max_quads}
+		diri_os_browser_hide_all()
+		_ = ss_draw(&dl, width, height, dt)
+		_ = ca_marks_finish(&dl, true) // no working marks over the black
+		out_quad_count^ = dl.count
+		perf_frame_end(&g_app, width, height, dl.count)
+		caret_frame_end()
+		diri_os_set_anim_fps(SS_FPS)
+		return true
 	}
 
 	sm := size_metrics(g_app.size_tier)
@@ -7870,6 +7895,11 @@ app_frame :: proc "c" (
 	// Keep native WKWebView subviews strictly synchronized & hidden whenever covered by overlays/peek/drag!
 	diri_os_browser_hide_all_except(vis_browser_slots[0], vis_browser_slots[1], vis_browser_slots[2], vis_browser_slots[3])
 
+	if g_ss.on { // screensaver.odin: fading in over the app
+		diri_os_browser_hide_all()
+		_ = ss_draw(&dl, width, height, dt)
+		anim = true // working marks drawn as quads, under the black, not as layers over it
+	}
 	anim |= wave_playing() // wave.odin
 	anim |= goal_beam_take_anim() // goal_beam.odin: the "/goal" beam spins or fades
 	anim |= breath_frame_end(g_app.elapsed_sec) // approval_breath.odin: the next breath, at 15 Hz
@@ -7884,6 +7914,10 @@ app_frame :: proc "c" (
 	caret_frame_end() // one redraw at the next blink toggle, not a continuous display link
 	width_warm_tick(&g_app) // width_warm.odin: measures other chats' words in the background
 	idle_ticks_frame_end() // idle_ticks.odin: one redraw when the next drawn time label changes
+	if g_ss.on {
+		diri_os_set_anim_fps(SS_FPS)
+		return true
+	}
 	if anim {
 		diri_os_set_anim_fps(120)
 		return true
@@ -8380,6 +8414,9 @@ main :: proc() {
 		}
 		if os.args[i] == "--render-welcome" && i + 1 < len(os.args) { // welcome_render.odin
 			os.exit(wl_render_main(os.args[i + 1]))
+		}
+		if os.args[i] == "--render-screensaver" && i + 1 < len(os.args) { // screensaver_render.odin
+			os.exit(screensaver_render_main(os.args[i + 1:]))
 		}
 		if os.args[i] == "--render-mcp-settings" && i + 1 < len(os.args) { // mcpx_settings_render.odin
 			os.exit(mcpx_settings_render_main(os.args[i + 1]))
