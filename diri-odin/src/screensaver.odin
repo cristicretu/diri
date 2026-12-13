@@ -11,8 +11,10 @@ import "core:time"
 // After SS_IDLE_SEC with Diri in front and nothing typed, clicked, scrolled or moved over it, the
 // window goes black and the "d" of Diri's icon drifts across it, bouncing off the edges like an idle
 // DVD logo. Each bounce lights the window's edge where it hit with the welcome wave's rim (its
-// palette, band and hairline), running out both ways and fading; a corner hit runs it all the way
-// round. The mark takes a little of that colour. (shader.metal kinds 23 and 24; on the other
+// palette, band and hairline), running out both ways and fading. A corner hit is the moment
+// everyone waits for: the mark stops, the welcome's wave (wave.odin, look .Corner) gathers into it
+// and rings out across the whole window, and the mark sets off again as it passes. The
+// mark takes a little of each hit's colour. (shader.metal kinds 23 and 24; on the other
 // platforms, whose shader has neither, it is the word "diri" on black.) Any input brings the app back and is swallowed,
 // so the click or key that wakes it does nothing else. On by default; Settings › Appearance.
 //
@@ -55,6 +57,8 @@ Screensaver :: struct {
 	hit_n:      int, // total so far; hits[hit_n % SS_HITS] is the next slot
 	tint:       [3]f32, // the mark's colour, easing toward that of the last bounce
 	tint_to:    [3]f32,
+	hold_until: f64, // the mark waits here while the corner's wave gathers
+	wave:       bool, // a corner's wave is ours (wave.odin)
 	mark_path:  string,
 	bounces:    int,
 	corners:    int,
@@ -139,11 +143,19 @@ ss_start :: proc(ss: ^Screensaver, now: f64, w, h: f32) {
 	ss.hits = {}
 	ss.hit_n = 0
 	ss.tint, ss.tint_to = {1, 1, 1}, {1, 1, 1}
+	ss.hold_until, ss.wave = 0, false
+	when SS_USE_MARK {
+		wave_prepare() // the corner's wave: its pipelines compile off the main thread, long before
+	}
 }
 
 ss_stop :: proc(ss: ^Screensaver, now: f64) {
 	ss.on = false
 	ss.last_input = now
+	if ss.wave {
+		ss.wave = false
+		if wave_playing() do wave_finish() // the app comes back now, not after the ring
+	}
 }
 
 // Room the top-left corner of what bounces can move in.
@@ -270,7 +282,8 @@ ss_draw :: proc(dl: ^Draw_List, w, h, dt: f32) -> bool {
 	box := ss_box(w, h)
 	r := ss_corner_radius()
 	ss.pos = {clamp(ss.pos[0], 0, room[0]), clamp(ss.pos[1], 0, room[1])} // after a resize
-	if a >= 1 {
+	if ss.wave && !wave_playing() do ss.wave = false
+	if a >= 1 && now >= ss.hold_until {
 		hx, hy: bool
 		ss.pos, ss.vel, hx, hy = ss_bounce(ss.pos, ss.vel, room, dt)
 		if hx || hy {
@@ -281,8 +294,21 @@ ss_draw :: proc(dl: ^Draw_List, w, h, dt: f32) -> bool {
 			px := hx ? (ss.vel[0] < 0 ? w : 0) : c[0]
 			py := hy ? (ss.vel[1] < 0 ? h : 0) : c[1]
 			along := ss_along(px, py, w, h, r)
-			ss.hits[ss.hit_n % SS_HITS] = Ss_Hit{along = along, at = now, ring = hx && hy}
-			ss.hit_n += 1
+			corner_wave := false
+			when SS_USE_MARK {
+				if hx && hy && !wave_playing() {
+					wave_start(Rect{ss.pos[0], ss.pos[1], box[0], box[1]}, nil, w, h, false, .Corner)
+					if wave_playing() {
+						ss.wave, corner_wave = true, true
+						st := wave_look_style(.Corner, .Center)
+						ss.hold_until = now + f64(st.anticipation) // gathered into the still mark, then out
+					}
+				}
+			}
+			if !corner_wave { // the wave brings its own rim round the window
+				ss.hits[ss.hit_n % SS_HITS] = Ss_Hit{along = along, at = now, ring = hx && hy}
+				ss.hit_n += 1
+			}
 			around := ss_around(w, h, r)
 			col := ss_palette(along / around * max(1, math.round(around / 1400)) + t * 0.12) // kind 23's colour there
 			for i in 0 ..< 3 do ss.tint_to[i] = 1 + (col[i] - 1) * SS_MARK_TINT

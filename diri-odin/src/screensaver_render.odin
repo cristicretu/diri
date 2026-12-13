@@ -61,7 +61,7 @@ screensaver_render_main :: proc(args: []string) -> int {
 	sr.quads = diri_os_headless_quad_buf(&sr.cap)
 	sr.out = out
 	g_ss.fake_clock = true
-	g_welcome_headless = true
+	g_welcome_headless, g_wave_headless = true, true
 	app_init()
 	perf_init(replay = true)
 	themes_store_init(themes_default_path())
@@ -94,8 +94,14 @@ screensaver_render_main :: proc(args: []string) -> int {
 	g_ss.vel = {SS_SPEED, SS_SPEED}
 	for i in 0 ..< 24 * 60 {
 		sr_frame(nil, dt)
-		if i % 3 == 0 do sr_png(fmt.tprintf("f-%04d", i / 3))
+		if i % 3 == 0 {
+			sr_png(fmt.tprintf("f-%04d", i / 3))
+		} else if wave_playing() {
+			sr_png("wave-scratch") // the wave takes its pictures while a frame is drawn: draw them all
+		}
+		if wave_playing() do sr_png(fmt.tprintf("w-%04d", i)) // the corner's wave at 60 fps
 	}
+	fmt.printf("corner wave ran: %v\n", g_ss.hold_until > 0)
 	fmt.printf("24 s: %d bounces, %d corners, word %.0f pt\n", g_ss.bounces, g_ss.corners, ss_word_size(sr.w, sr.h))
 
 	// A click on the sidebar's first row wakes it; the row underneath must not take it.
