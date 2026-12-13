@@ -1,11 +1,14 @@
 #!/usr/bin/env bash
-# Builds the Odin release that Diri 1.0's updater installs in place of itself (docs/cutover.md):
-# bundle id com.dirijor.diri, named diri, with 1.0's last Contents/Resources/bin and wake helper
-# inside so agents 1.0 started keep working. Signing and packaging are package_beta.sh's.
+# Builds a general Odin release for the Mac (docs/cutover.md), bundle id com.dirijor.diri, named
+# diri, in two builds of the same app. Signing and packaging are package_beta.sh's.
 #
-#   <out>/diri-<version>-mac.zip     what 1.0's updater and Sparkle download
-#   <out>/diri-<version>-mac.dmg     first install
-#   <out>/<feed>                     the published feed of 1.0 with this build in it
+#   <out>/diri-<version>-mac-diri1.zip  what 1.0's updater downloads: 1.0's last
+#                                    Contents/Resources/bin inside, so agents 1.0 started keep
+#                                    working (about 30 MB more)
+#   <out>/diri-<version>-mac.zip     what Sparkle downloads, Odin to Odin: of 1.0's bin/ only the
+#                                    wake helper, and a dirijor that says 1.0 was replaced
+#   <out>/diri-<version>-mac.dmg     first install (the slim build)
+#   <out>/<feed>                     the published feed of 1.0 with the -diri1 build in it
 #   <out>/diri-appcast.xml           the Sparkle feed for later Odin updates (NOTARIZE=1 only)
 #   <out>/go-back-to-diri-1.sh       the way back, for someone whose Diri won't open
 # It publishes nothing; it prints the commands that do, and the ones that take it back.
@@ -46,6 +49,7 @@ diri1_app() {
 
 # package_beta.sh calls this with the unsigned app. 1.0's files keep their own signatures:
 # launchd, the approved wake helper and 1.0's running processes were checked against them.
+# CUTOVER_STAGE=slim carries only the wake helper (its plist names it, and Odin's schedules use it).
 if [[ "${1:-}" == "--stage" ]]; then
     app="${2:?app}"
     one="$(diri1_app)"
@@ -54,14 +58,21 @@ if [[ "${1:-}" == "--stage" ]]; then
     [[ "$(pl "${one}" CFBundleIdentifier)" == "${BUNDLE_ID}" ]] || fail "${one} is not ${BUNDLE_ID}"
     [[ "$(codesign -dv "${one}" 2>&1 || true)" == *"TeamIdentifier=${TEAM}"* ]] || fail "${one} is not signed by ${TEAM}"
     [[ "$(pl "${one}" CFBundleExecutable)" == "diri" ]] || fail "${one} is not a Diri 1.0 app"
-    ditto "${one}/Contents/Resources/bin" "${app}/Contents/Resources/bin"
+    if [[ "${CUTOVER_STAGE:-}" == slim ]]; then
+        mkdir -p "${app}/Contents/Resources/bin"
+        ditto "${one}/Contents/Resources/bin/diri-wake-helper" "${app}/Contents/Resources/bin/diri-wake-helper"
+        cp scripts/diri1-dirijor-stub.sh "${app}/Contents/Resources/bin/dirijor"
+        chmod 755 "${app}/Contents/Resources/bin/dirijor"
+    else
+        ditto "${one}/Contents/Resources/bin" "${app}/Contents/Resources/bin"
+    fi
     mkdir -p "${app}/$(dirname "${WAKE_PLIST}")"
     cp "${one}/${WAKE_PLIST}" "${app}/${WAKE_PLIST}"
     # Which 1.0 the carried files come from. For support and bug reports; nothing reads it.
     plutil -replace Diri1Version -string "$(pl "${one}" CFBundleShortVersionString)" "${app}/Contents/Info.plist"
     old="$(pl "${one}" CFBundleVersion)"; new="$(pl "${app}" CFBundleVersion)"
     (( new > ${old%%.*} )) || fail "build ${new} must be above 1.0's ${old}"
-    echo "==> Carrying bin/ and the wake helper from Diri $(pl "${one}" CFBundleShortVersionString)"
+    echo "==> Carrying ${CUTOVER_STAGE:-all of} bin/ and the wake helper from Diri $(pl "${one}" CFBundleShortVersionString)"
     exit 0
 fi
 
@@ -74,6 +85,7 @@ OUT="${DIRI_CUTOVER_OUT:-dist/cutover-${VERSION}}"
 export DIRI_ARCHS="${DIRI_ARCHS:-arm64 x86_64}"
 BASE="diri-${VERSION}-mac"
 [[ "${DIRI_ARCHS}" == *" "* ]] || BASE="diri-${VERSION}-${DIRI_ARCHS}"
+FULL_BASE="${BASE}-diri1"
 # Always odin-v: the Linux and Windows packages are built on odin-v tags (.github/workflows/odin-release.yml).
 # The general release also gets a vX.Y.Z release with only the DMG, for Homebrew (docs/cutover.md, rule 4).
 TAG="odin-v${VERSION}"
@@ -101,7 +113,8 @@ fi
 
 check_channels() {
     [[ -z "${SKIP_CHANNEL_CHECK:-}" ]] || { echo "==> Release channels not checked"; return 0; }
-    python3 -I scripts/check_release_channels.py --tag "${TAG}" --asset "${BASE}.zip" --asset "${BASE}.dmg" "$@"
+    python3 -I scripts/check_release_channels.py --tag "${TAG}" --asset "${BASE}.zip" --asset "${BASE}.dmg" \
+        --asset "${FULL_BASE}.zip" "$@"
 }
 check_channels
 APPCAST_PY=scripts/appcast.py
@@ -116,24 +129,40 @@ BUILT="build/Diri Odin.app"
 
 skip_notarize=1
 [[ "${NOTARIZE:-}" == "1" ]] && skip_notarize=""
-DIRI1_APP="${DIRI1}" DIRI_BETA_OUT="${OUT}" SKIP_BUILD=1 SKIP_NOTARIZE="${skip_notarize}" \
-    DIRI_PKG_VERSION="${VERSION}" DIRI_PKG_LABEL="" DIRI_PKG_APP="diri" DIRI_PKG_BASE="${BASE}" \
-    DIRI_PKG_VOLUME="diri" DIRI_PKG_FEED="diri-appcast.xml" DIRI_PKG_TAG="${TAG}" DIRI_PKG_NO_STEPS=1 \
-    DIRI_PKG_NO_FEED="${skip_notarize}" \
-    DIRI_PKG_STAGE="${SELF}" scripts/package_beta.sh 0 "${BN}"
+pkg() {
+    DIRI1_APP="${DIRI1}" SKIP_BUILD=1 SKIP_NOTARIZE="${skip_notarize}" \
+        DIRI_PKG_VERSION="${VERSION}" DIRI_PKG_LABEL="" DIRI_PKG_APP="diri" \
+        DIRI_PKG_VOLUME="diri" DIRI_PKG_FEED="diri-appcast.xml" DIRI_PKG_TAG="${TAG}" DIRI_PKG_NO_STEPS=1 \
+        DIRI_PKG_STAGE="${SELF}" scripts/package_beta.sh 0 "${BN}"
+}
+# The slim build first: package_beta.sh empties its output folder, and the full one goes inside.
+# Sparkle's feed names the slim zip; 1.0's feed names the full one.
+(export CUTOVER_STAGE=slim DIRI_BETA_OUT="${OUT}" DIRI_PKG_BASE="${BASE}" DIRI_PKG_NO_FEED="${skip_notarize}"; pkg)
+(export DIRI_BETA_OUT="${OUT}/diri1" DIRI_PKG_BASE="${FULL_BASE}" DIRI_PKG_NO_FEED=1 DIRI_PKG_NO_DMG=1; pkg)
 
-APP="${OUT}/diri.app"
-ZIP="${OUT}/${BASE}.zip"
+SLIM_APP="${OUT}/diri.app"
+APP="${OUT}/diri1/diri.app"
+mv "${OUT}/diri1/${FULL_BASE}.zip" "${OUT}/"
+ZIP="${OUT}/${FULL_BASE}.zip"
+(cd "${OUT}" && shasum -a 256 "${FULL_BASE}.zip" >> SHA256SUMS)
 
 # What 1.0's updater checks before it installs (diri-updater: install.rs, codesign.rs, lib.rs).
+# The slim build must meet it too: Sparkle installs it over the full one, and macOS keeps 1.0's
+# permissions only for the same requirement.
 requirement="$(codesign -d -r- "${DIRI1}" 2>/dev/null | sed -n 's/^designated => //p')"
 [[ -n "${requirement}" ]] || fail "could not read 1.0's signing requirement"
-codesign --verify --deep --strict -R="${requirement}" "${APP}" || fail "the app does not meet 1.0's signing requirement"
-[[ "$(codesign -d -r- "${APP}" 2>/dev/null | sed -n 's/^designated => //p')" == "${requirement}" ]] \
-    || fail "the app's own requirement differs from 1.0's, so macOS would ask for permissions again"
+for app in "${APP}" "${SLIM_APP}"; do
+    codesign --verify --deep --strict -R="${requirement}" "${app}" || fail "${app} does not meet 1.0's signing requirement"
+    [[ "$(codesign -d -r- "${app}" 2>/dev/null | sed -n 's/^designated => //p')" == "${requirement}" ]] \
+        || fail "${app}'s own requirement differs from 1.0's, so macOS would ask for permissions again"
+    cmp "${DIRI1}/${WAKE_PLIST}" "${app}/${WAKE_PLIST}" || fail "${app}: the wake helper's plist differs from 1.0's"
+    cmp "${DIRI1}/Contents/Resources/bin/diri-wake-helper" "${app}/Contents/Resources/bin/diri-wake-helper" \
+        || fail "${app}: the wake helper differs from 1.0's"
+    cmp scripts/go-back-to-diri-1.sh "${app}/Contents/Resources/go-back-to-diri-1.sh" || fail "${app} has no way back inside"
+done
 diff -r "${DIRI1}/Contents/Resources/bin" "${APP}/Contents/Resources/bin" >/dev/null || fail "bin/ differs from 1.0's"
-cmp "${DIRI1}/${WAKE_PLIST}" "${APP}/${WAKE_PLIST}" || fail "the wake helper's plist differs from 1.0's"
-cmp scripts/go-back-to-diri-1.sh "${APP}/Contents/Resources/go-back-to-diri-1.sh" || fail "the app has no way back inside"
+[[ "$(ls "${SLIM_APP}/Contents/Resources/bin" | tr '\n' ' ')" == "diri-wake-helper dirijor " ]] \
+    || fail "the slim build's bin/ should hold only the wake helper and the dirijor note"
 cp scripts/go-back-to-diri-1.sh "${OUT}/"
 python3 -I - "${ZIP}" <<'PY'
 import os, posixpath, stat, sys, zipfile
@@ -164,7 +193,7 @@ PY
 # 1.0's own feed tool, moved here from 0.12, writes the feed, so both release lines agree on it
 # (docs/diri1-updater.md, "Diri 2").
 # It starts from the published one: earlier rows, and 1.0's own in appcast-v2.json, stay.
-URL="https://github.com/cristicretu/diri/releases/download/${TAG}/${BASE}.zip"
+URL="https://github.com/cristicretu/diri/releases/download/${TAG}/${FULL_BASE}.zip"
 if [[ -n "${DIRI_FEED_BASE:-}" ]]; then
     cp "${DIRI_FEED_BASE}" "${OUT}/${FEED}"
 elif [[ -z "${SKIP_CHANNEL_CHECK:-}" ]]; then
@@ -196,7 +225,8 @@ To publish, in this order:
 
   # created as not latest; it becomes latest below, once it carries 1.0's feeds
   gh release create ${TAG} --repo cristicretu/diri --target ${FULL_SHA} ${kind} \\
-    --title "diri ${VERSION}" --notes-file <notes> "${OUT}/${BASE}.dmg" "${ZIP}" "${OUT}/SHA256SUMS" "${OUT}/go-back-to-diri-1.sh"
+    --title "diri ${VERSION}" --notes-file <notes> "${OUT}/${BASE}.dmg" "${OUT}/${BASE}.zip" "${ZIP}" \\
+    "${OUT}/SHA256SUMS" "${OUT}/go-back-to-diri-1.sh"
   gh release upload odin-latest --repo cristicretu/diri --clobber "${OUT}/diri-appcast.xml"
 EOT
 if [[ -n "${latest}" ]]; then

@@ -17,6 +17,7 @@
 #        DIRI_PKG_STAGE    command run with the unsigned app's path, to add files before signing
 #        DIRI_PKG_NO_STEPS set: don't print the publishing steps
 #        DIRI_PKG_NO_FEED  set: no Sparkle feed, so the key that signs it is not used
+#        DIRI_PKG_NO_DMG   set: the zip only
 set -euo pipefail
 cd "$(dirname "$0")/.."
 N="${1:?usage: package_beta.sh <n> <build-number>}"
@@ -86,7 +87,9 @@ fi
 ZIP="${OUT}/${BASE}.zip"
 ditto -c -k --sequesterRsrc --keepParent "${APP}" "${ZIP}"
 
+sums=("$(basename "${ZIP}")")
 DMG="${OUT}/${BASE}.dmg"
+if [[ -z "${DIRI_PKG_NO_DMG:-}" ]]; then
 # The drag-to-Applications window: background and icon places live in packaging/dmg. dmgbuild
 # writes the window layout without opening Finder; pinned so a release can't pick up a new one.
 uvx --quiet --from dmgbuild==2.0.0 dmgbuild -s packaging/dmg/settings.py \
@@ -97,8 +100,9 @@ if [[ -z "${SKIP_NOTARIZE:-}" ]]; then
     xcrun stapler staple "${DMG}"
     spctl -a -t open --context context:primary-signature -v "${DMG}"
 fi
+sums+=("$(basename "${DMG}")")
+fi
 
-sums=("$(basename "${DMG}")" "$(basename "${ZIP}")")
 if [[ -z "${DIRI_PKG_NO_FEED:-}" ]]; then
     DIRI_RELEASE_TAG="${TAG}" scripts/build_release_appcast.sh "${APP}" "${ZIP}" "${OUT}/${FEED}"
     [[ "${FEED}" != odin-appcast.xml ]] || cp "${OUT}/${FEED}" "${OUT}/appcast.xml"
