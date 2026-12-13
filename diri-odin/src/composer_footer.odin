@@ -1,10 +1,10 @@
 package diri
 
 // The composer's settings row, under the box (composer_split.odin):
-//   [model ▾] [permissions ▾] [schedule chip ✕] .......................... [meter]
+//   [model ▾] [permissions ▾] [schedule chip ✕] .............. [meter] [+] [🎤]
 //
-// The model chip is placed by draw_ff_input_message and the meter sits at the right end; the items
-// between them share the span that is left, and give way in this order when it runs short:
+// The model chip, "+" and mic are placed by draw_ff_input_message; the meter sits to the left of
+// them, and the items between share the span that is left, giving way in this order when short:
 //   1. the schedule chip drops "· next …", then ellipsizes down to its minimum width;
 //   2. the permission control shrinks to its mode's icon;
 //   3. the context meter goes;
@@ -17,8 +17,9 @@ FOOTER_CHIP_MIN :: f32(104)
 FOOTER_CHIP_COMPACT_W :: f32(52)
 
 Composer_Footer_State :: struct {
-	right_inset: f32,  // room the box's right-hand buttons took in the last draw, from its right edge
-	attach_r:    Rect, // last drawn "+" rect (shifts left when Queue/Steer is shown)
+	right_inset:  f32,  // room the box's right-hand buttons took in the last draw, from its right edge
+	meta_right_x: f32,  // left edge of the meta row's right-hand tools (+ / mic / dictation)
+	attach_r:     Rect, // last drawn "+" rect on the meta row
 }
 
 g_composer_footer: Composer_Footer_State
@@ -119,9 +120,13 @@ composer_footer_draw :: proc(dl: ^Draw_List, app: ^App_State, mode_r, comp_r: Re
 	meter_t := is_home ? nil : live
 	_, perm_lbl := perm_ui_label(app, live, prov)
 	chip_full, chip_short, chip_ok := sched_chip_texts(app)
+	meta_right := g_composer_footer.meta_right_x
+	if meta_right <= mode_r.x + mode_r.w || meta_right > comp_r.x + comp_r.w {
+		meta_right = comp_r.x + comp_r.w - 8
+	}
 	in_ := Footer_In{
 		left        = mode_r.x + mode_r.w + FOOTER_GAP,
-		right       = comp_r.x + comp_r.w - 8,
+		right       = meta_right,
 		y           = mode_r.y,
 		h           = mode_r.h,
 		meter_w     = ctx_meter_w(meter_t),

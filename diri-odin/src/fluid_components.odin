@@ -1102,8 +1102,7 @@ draw_ff_input_message :: proc(
 		}
 	}
 
-	// Right-hand buttons first: the draft ends where they begin.
-	// Order (left to right): [+] [mic] [Queue/Steer] [Send/Stop]
+	// Right-hand buttons inside the box: only Send/Stop (plus Queue/Steer while running with a draft).
 	has_text := field.len > 0 || field.marked_len > 0 || len(attachments) > 0
 	send_r = g.send
 	left_edge_x := send_r.x
@@ -1121,22 +1120,8 @@ draw_ff_input_message :: proc(
 		draw_ui_icon(dl, followup_mode == .Steer ? .Corner_Up_Right : .List_Plus, f_r.x + btn_h * 0.5, f_r.y + btn_h * 0.5, 15.0, f_hov ? th.text : th.text_secondary)
 		left_edge_x = f_r.x
 	}
-
-	voice_left := left_edge_x
-	if out_voice_hit != nil do out_voice_hit^ = {}
-	if voice != nil && out_voice_hit != nil {
-		// Mic, or [✕] + level track + [✓] while dictating (composer_voice.odin)
-		voice_left = draw_composer_voice(dl, out_voice_hit, left_edge_x, by, btn_h, box.x + COMPOSER_PAD, th, mx, my, blocked, g_app.elapsed_sec)
-	}
-
-	// "+" sits to the left of mic (or Send/Queue when voice is absent); fades out while dictating.
-	has_voice_slot := HAS_VOICE && voice != nil && out_voice_hit != nil
-	plus_anchor_x := has_voice_slot ? (left_edge_x - 6.0 - btn_h) : left_edge_x
-	attach_r = Rect{plus_anchor_x - 6.0 - btn_h, by, btn_h, btn_h}
-	left_edge_x = min(voice_left, attach_r.x)
 	if field == &g_app.composer_field {
 		g_composer_footer.right_inset = box.x + box.w - left_edge_x + COMPOSER_TEXT_GAP // composer_split.odin
-		g_composer_footer.attach_r = attach_r
 	}
 
 	// The draft: its first line centred on the buttons when it is one line, growing upwards from there.
@@ -1162,14 +1147,6 @@ draw_ff_input_message :: proc(
 		draw_ff_multiline_input(dl, input_r, field, placeholder, focused, th, out_ime_rect)
 	}
 
-	// "+" gives its place to dictation's ✕ (composer_voice.odin).
-	if voice_a := HAS_VOICE && voice != nil && out_voice_hit != nil ? cvoice_plus_alpha() : 1; voice_a > 0.001 {
-		a_hov := !blocked && voice_a > 0.999 && rect_contains(attach_r, mx, my)
-		if a_hov do draw_rect(dl, attach_r, th.hover_fill, btn_h * 0.5)
-		a_col := a_hov ? th.text : th.text_secondary
-		draw_ui_icon(dl, .Plus, attach_r.x + btn_h * 0.5, attach_r.y + btn_h * 0.5, 14.0 * (0.85 + 0.15 * voice_a), Color{a_col[0], a_col[1], a_col[2], a_col[3] * voice_a})
-	}
-
 	// Send, or Stop while the agent runs: Stop is in ink, not the accent; it is on screen for the
 	// whole turn and shouldn't be the loudest thing in the window.
 	s_hov := !blocked && rect_contains(send_r, mx, my)
@@ -1187,7 +1164,8 @@ draw_ff_input_message :: proc(
 	}
 	dl.clip = box_clip
 
-	// Settings row: the model chip; composer_footer_draw fills in the rest.
+	// Settings row under the box: model chip on the left, "+" and mic/dictation on the right;
+	// composer_footer_draw fills the span between them (permissions, schedule, context meter).
 	mode_r = g.model
 	m_hov := !blocked && rect_contains(mode_r, mx, my)
 	if m_hov || mode_open do draw_rect(dl, mode_r, th.hover_fill, 7.0)
@@ -1196,6 +1174,27 @@ draw_ff_input_message :: proc(
 	draw_agent_logo(dl, model_logo_id, mode_r.x + COMPOSER_CHIP_LOGO_X, mcy, 12.5, agent_logo_tint(model_logo_id, th))
 	draw_text_ellipsized(dl, mode_label, label_x, mode_r, max(0, mode_r.x + mode_r.w - COMPOSER_CHIP_CHEV_W - label_x), 12.5, (m_hov || mode_open) ? th.text : th.text_secondary, .Regular)
 	draw_chevron_down(dl, mode_r.x + mode_r.w - 11, mcy, th.text_muted, mode_open)
+
+	mb := COMPOSER_META_H
+	mic_slot := Rect{send_r.x + btn_h * 0.5 - mb * 0.5, g.meta.y, mb, mb}
+	has_voice_slot := HAS_VOICE && voice != nil && out_voice_hit != nil
+	voice_left := mic_slot.x + mic_slot.w
+	if out_voice_hit != nil do out_voice_hit^ = {}
+	if voice != nil && out_voice_hit != nil {
+		// Mic, or [✕] + level track + [✓] while dictating (composer_voice.odin)
+		voice_left = draw_composer_voice(dl, out_voice_hit, mic_slot, mode_r.x + mode_r.w + FOOTER_GAP, th, mx, my, blocked, g_app.elapsed_sec)
+	}
+	attach_r = has_voice_slot ? Rect{mic_slot.x - COMPOSER_META_BTN_GAP - mb, g.meta.y, mb, mb} : mic_slot
+	if voice_a := has_voice_slot ? cvoice_plus_alpha() : 1; voice_a > 0.001 {
+		a_hov := !blocked && voice_a > 0.999 && rect_contains(attach_r, mx, my)
+		if a_hov do draw_rect(dl, attach_r, th.hover_fill, mb * 0.5)
+		a_col := a_hov ? th.text : th.text_secondary
+		draw_ui_icon(dl, .Plus, attach_r.x + mb * 0.5, attach_r.y + mb * 0.5, 13.5 * (0.85 + 0.15 * voice_a), Color{a_col[0], a_col[1], a_col[2], a_col[3] * voice_a})
+	}
+	if field == &g_app.composer_field {
+		g_composer_footer.attach_r = attach_r
+		g_composer_footer.meta_right_x = min(voice_left, attach_r.x) - FOOTER_GAP
+	}
 	return input_r, attach_r, mode_r, send_r
 }
 

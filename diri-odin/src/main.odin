@@ -4164,7 +4164,7 @@ app_frame :: proc "c" (
 	active_live := (!is_home) ? app_active_store_thread(&g_app) : nil
 	comp := thread_composer(&g_app, active_live, cur_model) // live_turns.odin
 	comp_g := composer_geom(comp_r, g_app.size_tier, measure_text(model_trigger_label(cur_model), 12.5, .Regular)) // composer_split.odin
-	attach_btn_r := (g_composer_footer.attach_r.w > 0 && rect_contains(comp_g.box, g_composer_footer.attach_r.x + 1, g_composer_footer.attach_r.y + 1)) ? g_composer_footer.attach_r : comp_g.attach
+	attach_btn_r := (g_composer_footer.attach_r.w > 0 && rect_contains(comp_g.meta, g_composer_footer.attach_r.x + 1, g_composer_footer.attach_r.y + 1)) ? g_composer_footer.attach_r : comp_g.attach
 	mode_btn_r := comp_g.model
 	send_btn_r := comp_g.send
 

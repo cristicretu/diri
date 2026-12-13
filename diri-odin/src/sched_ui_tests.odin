@@ -21,14 +21,14 @@ overlaps :: proc(a, b: Rect) -> bool {
 }
 
 // The composer's settings row as draw_ff_input_message + composer_footer_draw lay it out, for a
-// composer `comp_w` wide (composer_split.odin). `right` is the row's right padding.
+// composer `comp_w` wide (composer_split.odin). `right` is the "+" + mic cluster on the right.
 @(private = "file")
 footer_at :: proc(c: Footer_Case, comp_w: f32) -> (attach, model, right: Rect, out: Footer_Out) {
 	g := composer_geom(Rect{0, 0, comp_w, 120}, .Default, c.model_w)
 	model = g.model
-	right = Rect{comp_w - 8, g.meta.y, 8, g.meta.h}
+	right = Rect{g.attach.x, g.meta.y, comp_w - g.attach.x, g.meta.h}
 	out = composer_footer_layout(Footer_In{
-		left = model.x + model.w + FOOTER_GAP, right = comp_w - 8, y = g.meta.y, h = g.meta.h,
+		left = model.x + model.w + FOOTER_GAP, right = g.attach.x - FOOTER_GAP, y = g.meta.y, h = g.meta.h,
 		meter_w = c.meter_w, perm_w = c.perm_w, perm_icon_w = PERM_CTRL_ICON_W,
 		chip_full_w = c.chip_full, chip_short_w = c.chip_short, chip_h = 22,
 	})
@@ -89,7 +89,7 @@ test_composer_footer_never_overlaps :: proc(t: ^testing.T) {
 	_, model, _, out = footer_at(cases[0], 340)
 	testing.expect_value(t, out.perm_mode, Footer_Perm.Icon)
 	testing.expect_value(t, out.chip_mode, Footer_Chip.Compact)
-	testing.expect(t, model.w - 34 - COMPOSER_CHIP_CHEV_W >= 110, "model name readable")
+	testing.expect(t, model.w - COMPOSER_CHIP_LABEL_X - COMPOSER_CHIP_CHEV_W >= 110, "model name readable")
 	_, model, _, out = footer_at(cases[0], 480)
 	testing.expect_value(t, model.w, full_model_w)
 

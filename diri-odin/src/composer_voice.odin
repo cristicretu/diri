@@ -549,13 +549,14 @@ DICT_RED :: Color{0.93, 0.27, 0.27, 1.0}
 
 DICT_TRACK_BARS :: 14 // bars in the composer's level track
 
-// Draws the mic, or while dictating: ✓ in the mic's place with a level track and timer sliding out
-// to its left, and ✕ to the left of the track. The draft keeps the left side of the box clean so
-// streaming words stay anchored. Returns the new left edge of the voice controls.
+// Draws the mic at `slot` on the meta row, or while dictating: ✓ in `slot` with a level track and
+// timer sliding out to its left, and ✕ to the left of the track. The composer box above stays full
+// width so streaming words never wrap or jump. Returns the new left edge of the voice controls.
 draw_composer_voice :: proc(
 	dl: ^Draw_List,
 	hit: ^Composer_Voice_Hit,
-	right_x, by, btn_h, min_x: f32,
+	slot: Rect,
+	min_x: f32,
 	th: ^Theme,
 	mx, my: f32,
 	blocked: bool,
@@ -569,8 +570,8 @@ draw_composer_voice :: proc(
 	g_cvoice.settings_r = {}
 	hit.settings_r = {}
 
-	when !HAS_VOICE do return right_x
-	slot := Rect{right_x - 6.0 - btn_h, by, btn_h, btn_h}
+	when !HAS_VOICE do return slot.x + slot.w
+	by, btn_h := slot.y, slot.h
 	cx, cy := slot.x + btn_h * 0.5, slot.y + btn_h * 0.5
 	// Icons swap in sequence, never overlapping: the old one is gone by halfway, then the new one
 	// comes in (out_a / in_a); the track rides the whole swap.
@@ -581,7 +582,7 @@ draw_composer_voice :: proc(
 		a := out_a
 		hov := !blocked && !dict_active(d) && rect_contains(slot, mx, my)
 		if hov do draw_rect(dl, slot, fade(th.hover_fill, a), btn_h * 0.5)
-		draw_ui_icon(dl, .Microphone_01, cx, cy, 15.5 * (0.85 + 0.15 * a), fade(hov ? th.text : th.text_secondary, a))
+		draw_ui_icon(dl, .Microphone_01, cx, cy, 14.0 * (0.85 + 0.15 * a), fade(hov ? th.text : th.text_secondary, a))
 		if !dict_active(d) {
 			hit.mic_r = slot
 			g_cvoice.mic_r = slot
@@ -589,7 +590,7 @@ draw_composer_voice :: proc(
 	}
 	if e <= 0.001 do return slot.x
 
-	// ✓ in the mic's slot: tinted, not filled, so Send beside it stays the one primary button.
+	// ✓ in the mic's slot: tinted, not filled, so Send above stays the one primary button.
 	starting := d.phase == .Starting
 	is_err := d.phase == .Error
 	is_confirm := d.phase == .Confirm_Perm
@@ -599,9 +600,9 @@ draw_composer_voice :: proc(
 		ds := btn_h * (0.85 + 0.15 * in_a)
 		draw_rect(dl, Rect{cx - ds * 0.5, cy - ds * 0.5, ds, ds}, fade(dbg, in_a), ds * 0.5)
 		if d.phase == .Transcribing || starting {
-			draw_matrix_loader(dl, cx, cy, now, fade(th.text_muted, in_a), 1.8, 1.3)
+			draw_matrix_loader(dl, cx, cy, now, fade(th.text_muted, in_a), 1.6, 1.2)
 		} else {
-			draw_ui_icon(dl, .Check, cx, cy, 13.5, fade(th.text, in_a))
+			draw_ui_icon(dl, .Check, cx, cy, 12.0, fade(th.text, in_a))
 		}
 		if !starting {
 			hit.done_r = slot
@@ -623,8 +624,8 @@ draw_composer_voice :: proc(
 		}
 		left := min_x + btn_h + 6
 		if len(action) > 0 {
-			w := min(measure_text(action, 11.5, .Medium) + 18, max(0, right - left))
-			sr := Rect{right - w, by + 2, w, btn_h - 4}
+			w := min(measure_text(action, 11.5, .Medium) + 16, max(0, right - left))
+			sr := Rect{right - w, by + 1, w, btn_h - 2}
 			hov := !blocked && rect_contains(sr, mx, my)
 			draw_rect(dl, sr, fade(hov ? th.pressed_fill : th.hover_fill, e), sr.h * 0.5)
 			draw_text_center(dl, action, sr, 11.5, fade(th.text, e), .Medium)
@@ -652,7 +653,7 @@ draw_composer_voice :: proc(
 		draw_rect(dl, Rect{x, cy - 3.5, 7.0, 7.0}, fade(starting ? th.text_muted : DICT_RED, e), 3.5)
 		x += 7.0 + 6.0
 		x += draw_tabular(dl, ts, x, box, 11.5, fade(th.text_muted, e)) + 8.0
-		full_h: f32 = 14.0
+		full_h: f32 = 13.0
 		for i in 0 ..< DICT_TRACK_BARS {
 			lvl := starting ? f32(0) : d.wave[DICT_WAVE_BARS - DICT_TRACK_BARS + i]
 			bh := max(3.0, max(0.2, lvl) * full_h)
@@ -664,7 +665,7 @@ draw_composer_voice :: proc(
 	cr := Rect{track_left - btn_h, by, btn_h, btn_h}
 	c_hov := !blocked && rect_contains(cr, mx, my)
 	if c_hov do draw_rect(dl, cr, fade(th.hover_fill, e), cr.h * 0.5)
-	draw_ui_icon(dl, .X_Close, cr.x + cr.w * 0.5, cr.y + cr.h * 0.5, 13.0 * (0.85 + 0.15 * in_a), fade(c_hov ? th.text : th.text_secondary, in_a))
+	draw_ui_icon(dl, .X_Close, cr.x + cr.w * 0.5, cr.y + cr.h * 0.5, 12.0 * (0.85 + 0.15 * in_a), fade(c_hov ? th.text : th.text_secondary, in_a))
 	hit.cancel_r = cr
 	g_cvoice.cancel_r = cr
 	return cr.x
