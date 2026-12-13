@@ -5,9 +5,10 @@ import "core:math"
 // State edges: one light language for "where is each session", in the sidebar and on the canvas.
 //
 //   Needs you  breathes: the welcome wave's rim light, slowly in and out (approval_breath.odin).
-//   Done       one light runs along the edge once, from the left end to the right, as the agent
-//              finishes; the edge then keeps a still, cool ring until you open it. It never moves
-//              again: still means "finished, look when you like".
+//   Done       (canvas cards) one light runs along the edge once, from the left end to the right,
+//              as the agent finishes; the edge then keeps a still, cool ring until you open it. It
+//              never moves again: still means "finished, look when you like". Sidebar rows get only
+//              a small still green light at the done dot (approval_breath.odin, breath_done_row).
 //   Working    (canvas cards) a row of fine dots round the border, a few of them lit and marching,
 //              the onboarding intro's dot matrix. Motion means working.
 //   Idle       the plain border.
