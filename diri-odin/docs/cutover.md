@@ -14,6 +14,7 @@ is under "Who is moved, and how".
 
 | Script | What it does |
 |---|---|
+| `scripts/release.sh X.Y.Z --notes <file>` | releases X.Y.Z to everyone: Mac, Homebrew, then Linux and Windows ([releasing.md](releasing.md)) |
 | `scripts/package_cutover.sh 2.0.0` | makes the pilot's release files (`--everyone`: the general release) |
 | `scripts/rehearse_cutover.sh` | installs them over a copy of 1.0 with 1.0's own updater |
 | `scripts/go_back_e2e.py` | the whole way there, back and there again, with the real programs of both |
@@ -281,8 +282,10 @@ To withdraw: `appcast.py withdraw-beta`, then upload the file again. The script 
 2. Homebrew follows from the `vX.Y.Z` release the script prints (rule 4). The update mirror
    serves `odin-v` tags' zips once deployed with this change; before that, people who can't reach
    GitHub stay on 1.0.
-3. `NOTARIZE=1 scripts/package_cutover.sh <version> --everyone`, the same checks, then the commands it
-   prints. The feed row is last, and taking it out again withdraws the offer.
+3. `DIRI1_APP=<0.12's diri.app> scripts/release.sh <version> --notes <file>` (docs/releasing.md). It
+   runs `NOTARIZE=1 scripts/package_cutover.sh <version> --everyone` in a clean checkout of
+   origin/main and then the commands that script prints. The feed row is the last Mac step, and
+   taking it out again withdraws the offer.
 4. One release later, drop 1.0's `bin/` except the wake helper, once telemetry shows no 1.0 Engines.
 
 Done on 2026-12-12 up to step 3, with 2.0.1. The pilot's beta feed is withdrawn
