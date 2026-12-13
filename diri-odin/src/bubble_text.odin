@@ -61,9 +61,48 @@ user_text_layout :: proc(
 		if dl != nil do draw_mention_flow(dl, t, toks, items[:], x, y, line_h, size_pt, color, .Regular, th)
 		return w, f32(lines) * line_h
 	}
+	if user_text_is_markdown(t) {
+		sm := size_metrics(g_app.size_tier)
+		sm.body_pt = size_pt
+		md_th := th^
+		md_th.text = color
+		bub: Words_Bubble
+		h = words_layout_or_draw_whole(dl, t, false, x, y, max_w, sm, &md_th, false, "", "", -1, -1, true, wi, sel, true, &bub)
+		return bub.used_w, max(line_h, h - 10.0) // the renderer's trailing block gap
+	}
 	sp := [1]Words_Span{{text = t}}
 	h = words_layout_or_draw_spans(dl, sp[:], x, y, max_w, size_pt, line_h, .Regular, color, th, wi, sel, &used_w)
 	return
+}
+
+// Whether a typed prompt uses markdown worth rendering: a heading, list, quote, fence, table,
+// rule or math at the start of a line, or bold, inline code, a link or strikethrough inline.
+// Anything else stays plain text, exactly as typed.
+user_text_is_markdown :: proc(t: string) -> bool {
+	if strings.contains(t, "**") || strings.contains(t, "__") || strings.contains(t, "~~") || strings.contains(t, "](") || strings.index_byte(t, '`') >= 0 do return true
+	rest := t
+	for len(rest) > 0 {
+		nl := strings.index_byte(rest, '\n')
+		line := nl < 0 ? rest : rest[:nl]
+		rest = nl < 0 ? "" : rest[nl + 1:]
+		l := strings.trim_left(line, " \t")
+		if len(l) < 2 do continue
+		switch {
+		case l[0] == '#':
+			i := 0
+			for i < len(l) && i < 6 && l[i] == '#' do i += 1
+			if i < len(l) && l[i] == ' ' do return true
+		case (l[0] == '-' || l[0] == '*' || l[0] == '+' || l[0] == '>') && l[1] == ' ':
+			return true
+		case l[0] == '|' && strings.count(l, "|") >= 2, strings.has_prefix(l, "$$"), strings.has_prefix(l, "---"), strings.has_prefix(l, "***"):
+			return true
+		case l[0] >= '0' && l[0] <= '9':
+			i := 0
+			for i < len(l) && l[i] >= '0' && l[i] <= '9' do i += 1
+			if i + 1 < len(l) && (l[i] == '.' || l[i] == ')') && l[i + 1] == ' ' do return true
+		}
+	}
+	return false
 }
 
 // Measure side of user_text_layout, cached by content: a long prompt on screen is measured
