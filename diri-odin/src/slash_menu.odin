@@ -1,18 +1,23 @@
 package diri
 
 // The composer's "/" menu: the commands and skills the chosen agent can run (agent_commands.odin),
-// in the @ picker's popup (mention_picker.odin). It opens only on a "/" that starts the message,
-// because that is the only place an agent reads one as a command. Tab or Enter completes
-// "/name ", Up/Down move, Escape closes (mention_popup_handle_key).
+// in the @ picker's popup (mention_picker.odin). It opens on a "/" at the start of the message or
+// after a space or line break, so "fix this with /code-review" works too; a "/" inside a word
+// ("src/main") is a path. Tab or Enter completes "/name ", Up/Down move, Escape closes
+// (mention_popup_handle_key).
 
 import "core:strings"
 
-// "/query" from the start of `text` to the cursor, or not active.
-slash_query_at_cursor :: proc(text: string, cursor_byte: int) -> (query: string, active: bool) {
+// The "/query" that ends at the cursor, and where its "/" is; not active when the word at the
+// cursor is not one (a "/" inside a word is a path).
+slash_query_at_cursor :: proc(text: string, cursor_byte: int) -> (query: string, start: int, active: bool) {
 	pos := clamp(cursor_byte, 0, len(text))
-	if pos < 1 || text[0] != '/' do return "", false
-	for i in 1 ..< pos do if !cmd_name_byte(text[i]) do return "", false
-	return text[1:pos], true
+	i := pos
+	for i > 0 && cmd_name_byte(text[i - 1]) do i -= 1
+	if i < 1 || text[i - 1] != '/' do return "", 0, false
+	start = i - 1
+	if start > 0 && text[start - 1] > ' ' do return "", 0, false
+	return text[i:pos], start, true
 }
 
 // The agent and folder the composer is writing to, or ok = false when its agent can't take
@@ -75,7 +80,7 @@ slash_build_candidates :: proc(items: []Agent_Command, query: string, out: []Men
 // Opens, updates or closes the popup for a "/" query. False = not a "/" query (the @ picker
 // decides).
 slash_popup_sync :: proc(st: ^Mention_Popup_State, text: string, cursor_byte: int) -> bool {
-	q, active := slash_query_at_cursor(text, cursor_byte)
+	q, start, active := slash_query_at_cursor(text, cursor_byte)
 	if !active do return false
 	agent, cwd, ok := slash_composer_source(&g_app)
 	items: []Agent_Command
@@ -85,9 +90,9 @@ slash_popup_sync :: proc(st: ^Mention_Popup_State, text: string, cursor_byte: in
 		mention_popup_close(st)
 		return true
 	}
-	if !st.open || string(st.query_buf[:st.query_len]) != q || st.trigger_start != 0 do st.selected = 0
+	if !st.open || string(st.query_buf[:st.query_len]) != q || st.trigger_start != start do st.selected = 0
 	st.open = true
-	st.trigger_start = 0
+	st.trigger_start = start
 	st.trigger_end = clamp(cursor_byte, 0, len(text))
 	qn := min(len(q), len(st.query_buf))
 	if qn > 0 do copy(st.query_buf[:qn], q[:qn])
@@ -103,16 +108,17 @@ slash_apply_completion :: proc(f: ^Text_Field, st: ^Mention_Popup_State, idx: in
 	c := &st.candidates[idx]
 	name := string(c.handle_buf[:c.handle_len])
 	cur := field_str(f)
-	s1 := clamp(st.trigger_end, 0, len(cur))
+	s0 := clamp(st.trigger_start, 0, len(cur))
+	s1 := clamp(st.trigger_end, s0, len(cur))
 	// The rest of the word the cursor was in is part of what is being replaced.
 	for s1 < len(cur) && cmd_name_byte(cur[s1]) do s1 += 1
 	rest := cur[s1:]
 	sep := (len(rest) > 0 && rest[0] <= ' ') ? "" : " "
-	out := strings.concatenate({name, sep, rest}, context.temp_allocator)
+	out := strings.concatenate({cur[:s0], name, sep, rest}, context.temp_allocator)
 	n := min(len(out), len(f.buf))
 	copy(f.buf[:n], out[:n])
 	f.len = n
-	f.cursor = min(n, len(name) + 1)
+	f.cursor = min(n, s0 + len(name) + 1)
 	f.cursor_active = true
 	f.sel_anchor = -1
 	f.select_all = false
@@ -125,6 +131,6 @@ slash_apply_completion :: proc(f: ^Text_Field, st: ^Mention_Popup_State, idx: in
 // A list arrived: the open menu (or one waiting for it) shows it.
 slash_on_commands :: proc() {
 	f := &g_app.composer_field
-	if f.len == 0 || f.buf[0] != '/' do return
+	if _, _, active := slash_query_at_cursor(field_str(f), field_cursor(f)); !active do return
 	mention_popup_sync(&g_app.mention_popup, field_str(f), field_cursor(f))
 }
