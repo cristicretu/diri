@@ -5,7 +5,6 @@ import "core:encoding/json"
 import "core:fmt"
 import "core:os"
 import "core:strings"
-import "core:sys/posix"
 import "core:time"
 
 // ═════════════════════════════════════════════════════════════════════════════
@@ -26,8 +25,8 @@ g_cua_live_step: int
 cua_live_dir_for_thread :: proc(thread_id: string, allocator := context.temp_allocator) -> string {
 	base := os.get_env("DIRI_CUA_LIVE_DIR", context.temp_allocator)
 	if len(base) == 0 {
-		home := os.get_env("HOME", context.temp_allocator)
-		if len(home) == 0 do base = "/tmp/diri-cua-live"
+		home := cua_home_dir()
+		if len(home) == 0 do base = fmt.tprintf("%s/diri-cua-live", cua_tmp_dir())
 		else do base = fmt.tprintf("%s/.diri-odin/cua-live", home)
 	}
 	// Sanitize thread_id for filesystem safety.
@@ -169,19 +168,7 @@ cua_live_wire_line :: proc(
 
 @(private = "file")
 cua_live_send_daemon :: proc(sock_path, line: string) -> bool {
-	if len(sock_path) == 0 || len(line) == 0 do return false
-	fd, _ := ext_dial(sock_path)
-	if fd < 0 do return false
-	defer posix.close(fd)
-	data := transmute([]u8)line
-	written := 0
-	for written < len(data) {
-		rem := len(data) - written
-		n := posix.write(fd, raw_data(data[written:]), uint(rem))
-		if n <= 0 do return false
-		written += int(n)
-	}
-	return true
+	return cua_live_send_daemon_raw(sock_path, line)
 }
 
 cua_live_write_jpeg :: proc(dir: string, step: int, jpeg_bytes: []u8, allocator := context.temp_allocator) -> (path: string, ok: bool) {
@@ -193,8 +180,8 @@ cua_live_write_jpeg :: proc(dir: string, step: int, jpeg_bytes: []u8, allocator 
 	if werr := os.write_entire_file(tmp, jpeg_bytes); werr != nil {
 		return "", false
 	}
-	_ = posix.chmod(strings.clone_to_cstring(tmp, context.temp_allocator), {.IRUSR, .IWUSR})
-	if posix.rename(strings.clone_to_cstring(tmp, context.temp_allocator), strings.clone_to_cstring(dst, context.temp_allocator)) != 0 {
+	cua_chmod_owner_file(tmp)
+	if !cua_rename_atomic(tmp, dst) {
 		_ = os.remove(tmp)
 		return "", false
 	}

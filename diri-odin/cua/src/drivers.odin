@@ -26,6 +26,8 @@ when ODIN_OS == .Darwin {
 	@(require) foreign import metal_framework "system:Metal.framework" // the edge light (macos_cua_rim.m)
 } else when ODIN_OS == .Linux {
 	foreign import cua_shims "system:c"
+} else when ODIN_OS == .Windows {
+	foreign import cua_shims "../build/cua_shims.lib"
 } else {
 	foreign import cua_shims "../build/cua_shims.a"
 }
@@ -205,6 +207,13 @@ foreign cua_shims {
 	cua_llama_unload_model         :: proc() ---
 	cua_llama_is_loaded            :: proc() -> bool ---
 	cua_llama_infer_constrained    :: proc(prompt: cstring, gbnf_grammar: cstring, max_tokens: i32) -> Cua_Llama_Result ---
+}
+
+when ODIN_OS == .Windows {
+	@(default_calling_convention = "c")
+	foreign cua_shims {
+		cua_win_reg_set_nmh :: proc(subkey_utf8: cstring, manifest_path_utf8: cstring) -> bool ---
+	}
 }
 
 cstr_buf_to_string :: proc(buf: []u8) -> string {
@@ -609,21 +618,27 @@ registry_observe_with_stats :: proc(
 		raw_nodes = cdp_nodes[:]
 
 	case .Desktop_Window:
+		if mode == .Vision {
+			sess.vision_mode = true
+		} else if mode == .Tree {
+			sess.vision_mode = false
+		}
+		use_vision := mode == .Vision || (mode == .Diff && sess.vision_mode)
 		raw_buf: [MAX_NODES]Cua_Raw_Node
 		cnt: i32 = 0
-		if mode != .Vision {
+		if !use_vision {
 			cnt = cua_hal_read_ax_tree(info.pid, info.window_id, &raw_buf[0], MAX_NODES, 24, 450)
 		}
 		ax_nodes := raw_nodes_to_ui(raw_buf[:cnt], context.temp_allocator)
 		// Smart Hybrid AX + Vision ANE OCR: count non-chrome content nodes (ignoring titlebar
 		// Close/Minimize/Zoom buttons) so canvas/video/TikTok/game apps automatically get OCR!
-		if mode == .Vision || count_content_nodes(ax_nodes) < 3 {
+		if use_vision || count_content_nodes(ax_nodes) < 3 {
 			ocr_buf: [MAX_NODES]Cua_Raw_Node
 			ocr_cnt := cua_hal_capture_window_ocr(info.window_id, 1280, 900, &ocr_buf[0], MAX_NODES)
 			if ocr_cnt > 0 {
-				trace_delivery(len(ax_nodes) > 0 && mode != .Vision ? "hybrid_ax_ocr" : "vision_ocr", false)
+				trace_delivery(len(ax_nodes) > 0 && !use_vision ? "hybrid_ax_ocr" : "vision_ocr", false)
 				ocr_nodes := raw_nodes_to_ui(ocr_buf[:ocr_cnt], context.temp_allocator)
-				if mode == .Vision || len(ax_nodes) == 0 {
+				if use_vision || len(ax_nodes) == 0 {
 					raw_nodes = ocr_nodes
 				} else {
 					merged := make([dynamic]Ui_Node, 0, min(len(ax_nodes) + len(ocr_nodes), MAX_NODES), context.temp_allocator)

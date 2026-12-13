@@ -307,7 +307,7 @@ test_chat_follow_send_stream_and_read :: proc(t: ^testing.T) {
 	cf_wheel(-400, 12)
 	{
 		m := &th.messages[len(th.messages) - 1]
-		for k in 0 ..< 9 do append(&m.steps, fmt.aprintf("Read src/table_%d.odin", k))
+		for k in 0 ..< 9 do append(&m.steps, fmt.aprintf("Edited src/table_%d.odin", k)) // nine lines: a log worth folding (reads would fold to one line)
 		cf_set_text(m, "Done.")
 		g_app.client.dirty_version += 1
 		cf_settle(10)

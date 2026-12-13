@@ -8,7 +8,7 @@ import "core:testing"
 
 @(private = "file")
 skills_test_dir :: proc(tag: string) -> string {
-	return fmt.tprintf("/tmp/diri-cua-skills-test-%s-%d", tag, os.get_pid())
+	return fmt.tprintf("%s/diri-cua-skills-test-%s-%d", cua_tmp_dir(), tag, os.get_pid())
 }
 
 @(private = "file")

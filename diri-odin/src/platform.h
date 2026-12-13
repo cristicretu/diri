@@ -88,6 +88,7 @@ enum {
     DIRI_KEY_G = 49,
     DIRI_KEY_S = 50,
     DIRI_KEY_MENU_WELCOME = 44, // Help › Welcome to Diri (menu only, no physical key)
+    DIRI_KEY_MENU_WHATS_NEW = 51, // Help › What's New (menu only, no physical key)
 };
 
 typedef struct {
@@ -432,6 +433,11 @@ int32_t diri_os_image_slot(
 // The attachment zoom view's full-size image (attachment_zoom.odin): 1 ready, 0 loading, -1 none.
 // NULL or "" releases it.
 int32_t diri_os_zoom_image(const char *path, float *out_w, float *out_h);
+// Animated images in the atlas (whats_new.odin). diri_os_image_frames: how many frames a local
+// file has (1 = a still, 0 = not known yet), with each frame's delay in ms. diri_os_image_show_frame
+// puts frame `idx` in the place diri_os_image_slot gave the file; returns the frame there now.
+int32_t diri_os_image_frames(const char *path, float *out_delays_ms, int32_t cap);
+int32_t diri_os_image_show_frame(const char *path, int32_t idx);
 
 // Hardware-decoded AVPlayer video playback bridge (src/video_bridge.m)
 bool    diri_os_video_open(const char *path);
@@ -490,6 +496,8 @@ void    diri_os_browser_hide_all(void);
 void    diri_os_set_seams(const float *rects, int32_t count);
 void    diri_os_browser_hide_all_except(int32_t active_slot_a, int32_t active_slot_b, int32_t active_slot_c, int32_t active_slot_d);
 bool    diri_os_browser_get_state(int32_t slot, DiriBrowserState *out_state);
+bool    diri_os_browser_read_page(int32_t slot);
+int32_t diri_os_browser_page_poll(int32_t slot, char *out, int32_t cap);
 
 // Native macOS Voice Bridge: AVSpeechSynthesizer TTS + SFSpeechRecognizer / AVAudioEngine STT (src/voice_bridge.m)
 void    diri_os_tts_speak(const char *utf8, float rate);

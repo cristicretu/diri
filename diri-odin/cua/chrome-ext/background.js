@@ -11,8 +11,9 @@
 //   - Any other tab is refused (code "not_agent_tab") until Diri approves it for that chat on
 //     an approval card; diri-cua then sends "approve".
 //   - Page text is read and acted on with scripts injected into the tab (no banner). The
-//     debugger is attached only for steps that ask for trusted input, and for screenshots,
-//     and detached when the batch ends.
+//     debugger is attached only when a step needs trusted input or a screenshot, stays
+//     attached across consecutive steps/frames so Chrome's debugging infobar never flickers
+//     or reflows the page, and detaches immediately on release/close or after 15s idle.
 //   - Idle means no timers: no keepalive, no polling, no alarms. Waits use timers only while a
 //     command runs. __diriIdle() reports what is pending, for tests.
 //   - Nothing here reads cookies or passwords, and page text is never logged.
@@ -24,6 +25,9 @@ let port = null;
 let timers = 0; // live timers started by sleep() / withTimeout()
 let inflight = 0; // commands being handled
 const attached = new Set(); // tabs the debugger is attached to right now
+const detachTimers = new Map(); // tabId -> idle-detach timeout id (prevents banner flicker/reflows)
+const screencasts = new Map(); // tabId -> { frames: [{ts, data}], lastTs, minGapMs, maxFrames }
+const DETACH_IDLE_MS = 15000;
 const pendingDialogs = new Map(); // tabId -> { type, message, defaultPrompt }
 const armedDialogs = new Map(); // tabId -> { accept, promptText }
 const tabCursors = new Map(); // tabId -> { x, y, nx, ny, mode, tint, who }
@@ -176,7 +180,7 @@ function pageSnapshot() {
   if (window !== window.top && (window.innerWidth < 16 || window.innerHeight < 16 || document.visibilityState === 'hidden')) return null;
   const INTER = 'a[href],button,input:not([type=hidden]),select,textarea,summary,[role=button],[role=link],[role=tab],[role=checkbox],[role=radio],[role=menuitem],[role=option],[role=switch],[role=combobox],[role=textbox],[role=searchbox],[role=gridcell],[role=columnheader],[contenteditable=""],[contenteditable=true]';
   const FIELD = 'input:not([type=hidden]):not([type=submit]):not([type=button]):not([type=reset]),select,textarea,[contenteditable=""],[contenteditable=true],[role=textbox],[role=searchbox],[role=combobox]';
-  const SKIP = { SCRIPT: 1, STYLE: 1, NOSCRIPT: 1, TEMPLATE: 1, HEAD: 1, META: 1, LINK: 1, svg: 1, SVG: 1 };
+  const SKIP = { SCRIPT: 1, STYLE: 1, NOSCRIPT: 1, TEMPLATE: 1, HEAD: 1, META: 1, LINK: 1, svg: 1, SVG: 1, 'MJX-ASSISTIVE-MML': 1 };
   if (!window.__diriMO) {
     window.__diriLast = performance.now();
     window.__diriMO = new MutationObserver(() => { window.__diriLast = performance.now(); });
@@ -275,7 +279,7 @@ function pageSnapshot() {
   };
   const seen = new WeakSet();
   const walk = (e) => {
-    if (!e || seen.has(e) || out.length > 1500 || SKIP[e.tagName] || !shown(e)) return;
+    if (!e || seen.has(e) || out.length > 6000 || SKIP[e.tagName] || !shown(e)) return;
     seen.add(e);
     if (e.tagName === 'IFRAME') {
       try {
@@ -313,17 +317,27 @@ function pageSnapshot() {
       const dl = clean(e.getAttribute('aria-label') || '');
       if (dl) out.push('## [dialog] ' + q(cut(dl, 80)));
     }
-    // Fast textContent check avoids O(N^2) innerText layout reflows on empty containers.
-    // Never skip elements with a shadowRoot or interactive controls (e.g., SVG icon-only buttons).
-    const rawTxt = clean(e.textContent);
-    if (!rawTxt && !e.shadowRoot && !e.querySelector(INTER + ',iframe,canvas')) return;
     const h = /^H([1-6])$/.exec(e.tagName);
-    const row = /^(LI|P|TR|TD|TH|DT|DD|LABEL|H[1-6]|FIGCAPTION|BLOCKQUOTE)$/.test(e.tagName) || !e.querySelector('h1,h2,h3,h4,h5,h6,p,li,tr,ul,ol,table');
-    if (row && e !== document.body && !e.shadowRoot && !e.querySelector(FIELD + ',iframe,canvas') && rawTxt.length > 0 && rawTxt.length <= 240 && e.querySelectorAll(INTER).length <= 4) {
-      const pre = h ? '#'.repeat(+h[1]) + ' ' : (e.tagName === 'LI' ? '- ' : '');
-      const line = cut(clean(inline(e)), 400);
-      if (line && line !== out[out.length - 1]) out.push(pre + line);
+    const pre = h ? '#'.repeat(+h[1]) + ' ' : (e.tagName === 'LI' ? '- ' : '');
+    if (e.childElementCount === 0 && !e.shadowRoot) {
+      const t = clean(e.textContent);
+      if (t) {
+        const line = pre + cut(t, 400);
+        if (line !== out[out.length - 1]) out.push(line);
+      }
       return;
+    }
+    if (e !== document.body && !e.shadowRoot && e.childElementCount <= 12) {
+      const isRowTag = !!(h || /^(LI|P|TR|TD|TH|DT|DD|LABEL|FIGCAPTION|BLOCKQUOTE)$/.test(e.tagName));
+      const noNestedBlock = isRowTag ? !e.querySelector('ul,ol,table,section,article') : !e.querySelector('h1,h2,h3,h4,h5,h6,p,li,tr,ul,ol,table,div,section,article');
+      if (noNestedBlock) {
+        const rawTxt = clean(e.textContent);
+        if (rawTxt.length > 0 && rawTxt.length <= 240 && !e.querySelector(FIELD + ',iframe,canvas') && e.querySelectorAll(INTER).length <= 4) {
+          const line = cut(clean(inline(e)), 400);
+          if (line && line !== out[out.length - 1]) out.push(pre + line);
+          return;
+        }
+      }
     }
     let buf = '';
     const flush = () => { const t = clean(buf); if (t) out.push(cut(t, 400)); buf = ''; };
@@ -667,7 +681,7 @@ function pageCursor(sel, nx, ny, tint, who, click, modeOrTyping, role, name, nth
         try {
           if (el.contentDocument) {
             const fr = el.getBoundingClientRect();
-            const hit = findDeep(el.contentDocument, s, ox + fr.left, oy + fr.top);
+            const hit = findDeep(el.contentDocument, s, ox + fr.left + (el.clientLeft || 0), oy + fr.top + (el.clientTop || 0));
             if (hit) return hit;
           }
         } catch {}
@@ -718,7 +732,7 @@ function pageCursor(sel, nx, ny, tint, who, click, modeOrTyping, role, name, nth
           try {
             if (el.contentDocument) {
               const fr = el.getBoundingClientRect();
-              scan(el.contentDocument, ox + fr.left, oy + fr.top);
+              scan(el.contentDocument, ox + fr.left + (el.clientLeft || 0), oy + fr.top + (el.clientTop || 0));
             }
           } catch {}
         }
@@ -731,9 +745,14 @@ function pageCursor(sel, nx, ny, tint, who, click, modeOrTyping, role, name, nth
     if (list[wantNth || 0]) return { el: list[wantNth || 0].el, ox: list[wantNth || 0].ox, oy: list[wantNth || 0].oy };
     if (nl.length >= 3 && cands.length > 0 && !(wantNth || 0)) {
       const toks = nl.split(/[^a-z0-9]+/).filter((t) => t.length >= 2);
+      const nums = nl.match(/\d+/g) || [];
       if (toks.length > 0) {
         let best = null, bestSc = 0;
         for (const c of cands) {
+          if (nums.length > 0) {
+            const ln = c.l.match(/\d+/g) || [];
+            if (!nums.every((nm) => ln.includes(nm))) continue;
+          }
           const lt = c.l.split(/[^a-z0-9]+/).filter((t) => t.length >= 2);
           if (!lt.length) continue;
           let hit = 0;
@@ -1101,9 +1120,14 @@ function pageStep(step, sel) {
     if (list[wantNth || 0]) return { el: list[wantNth || 0].el, doc: list[wantNth || 0].doc, win: list[wantNth || 0].win };
     if (nl.length >= 3 && cands.length > 0 && !(wantNth || 0)) {
       const toks = nl.split(/[^a-z0-9]+/).filter((t) => t.length >= 2);
+      const nums = nl.match(/\d+/g) || [];
       if (toks.length > 0) {
         let best = null, bestSc = 0;
         for (const c of cands) {
+          if (nums.length > 0) {
+            const ln = c.l.match(/\d+/g) || [];
+            if (!nums.every((nm) => ln.includes(nm))) continue;
+          }
           const lt = c.l.split(/[^a-z0-9]+/).filter((t) => t.length >= 2);
           if (!lt.length) continue;
           let hit = 0;
@@ -2087,15 +2111,26 @@ async function watchTab(tabId) {
   };
 }
 
-// ── Debugger (trusted input, screenshots): attached for one batch, then detached ──
+// ── Debugger (trusted input, screenshots): sticky across bursts, idle-detached cleanly ──
+
+function cancelScheduledDetach(tabId) {
+  const tid = detachTimers.get(tabId);
+  if (tid !== undefined) {
+    clearTimeout(tid);
+    detachTimers.delete(tabId);
+  }
+}
 
 async function attach(tabId) {
+  cancelScheduledDetach(tabId);
   if (attached.has(tabId)) return;
   await chrome.debugger.attach({ tabId }, "1.3");
   attached.add(tabId);
 }
 
 async function detach(tabId) {
+  cancelScheduledDetach(tabId);
+  screencasts.delete(tabId);
   if (!attached.has(tabId)) return;
   attached.delete(tabId);
   try {
@@ -2103,7 +2138,23 @@ async function detach(tabId) {
   } catch {}
 }
 
+function scheduleDetach(tabId, delayMs = DETACH_IDLE_MS) {
+  if (!attached.has(tabId) || screencasts.has(tabId)) return;
+  cancelScheduledDetach(tabId);
+  const tid = setTimeout(() => {
+    detachTimers.delete(tabId);
+    if (inflight > 0 || screencasts.has(tabId)) {
+      scheduleDetach(tabId, delayMs);
+      return;
+    }
+    detach(tabId).catch(() => {});
+  }, delayMs);
+  detachTimers.set(tabId, tid);
+}
+
 chrome.debugger.onDetach.addListener((src) => {
+  cancelScheduledDetach(src.tabId);
+  screencasts.delete(src.tabId);
   attached.delete(src.tabId);
   pendingDialogs.delete(src.tabId);
 });
@@ -2122,6 +2173,20 @@ chrome.debugger.onEvent.addListener((src, method, params) => {
     }
   } else if (method === "Page.javascriptDialogClosed" && src && src.tabId !== undefined) {
     pendingDialogs.delete(src.tabId);
+  } else if (method === "Page.screencastFrame" && src && src.tabId !== undefined) {
+    const sid = params && params.sessionId;
+    if (sid !== undefined) {
+      cdp(src.tabId, "Page.screencastFrameAck", { sessionId: sid }).catch(() => {});
+    }
+    const sc = screencasts.get(src.tabId);
+    if (sc && params && params.data) {
+      const now = Date.now();
+      if (now - sc.lastTs >= sc.minGapMs) {
+        sc.lastTs = now;
+        if (sc.frames.length >= sc.maxFrames) sc.frames.shift();
+        sc.frames.push({ ts: now, data: params.data });
+      }
+    }
   }
 });
 
@@ -2547,7 +2612,23 @@ async function doStep(tab, msg, step, trusted, batchState) {
           sc -= Math.min(20, Math.log10(Math.max(1, rc.width * rc.height)));
           if (sc > bestSc) { bestSc = sc; best = el; }
         }
-        return best;
+        if (best || !nl) return best;
+        // Fallback for non-ARIA sortable list rows / kanban cards (SortableJS, dnd-kit, MiniWoB++).
+        const SKIP = { SCRIPT: 1, STYLE: 1, NOSCRIPT: 1, TEMPLATE: 1, HEAD: 1, META: 1, LINK: 1, SVG: 1, HTML: 1, BODY: 1 };
+        let fbBest = null, fbSc = -1e9;
+        for (const el of document.querySelectorAll('*')) {
+          if (SKIP[el.tagName] || !shown(el)) continue;
+          const er = clean(el.getAttribute('role') || el.tagName);
+          if (rl && !er.includes(rl)) continue;
+          const cur = (getComputedStyle(el).cursor || '');
+          if (el.childElementCount > 2 && !/grab|move|pointer/.test(cur)) continue;
+          const lbl = clean(el.getAttribute('aria-label') || el.getAttribute('title') || el.innerText || el.textContent);
+          if (!lbl || (lbl !== nl && !lbl.includes(nl))) continue;
+          const rc = el.getBoundingClientRect();
+          const sc = (lbl === nl ? 100 : (lbl.startsWith(nl) ? 60 : 25)) + (/grab|move/.test(cur) ? 15 : 0) - Math.min(25, Math.log10(Math.max(1, rc.width * rc.height)) * 4);
+          if (sc > fbSc) { fbSc = sc; fbBest = el; }
+        }
+        return fbBest;
       };
       const se = fS ? findDeep(document, fS) : findByLabel(fRole, fName);
       const de = tS ? findDeep(document, tS) : findByLabel(tRole, tName);
@@ -3166,7 +3247,7 @@ const OPS = {
       }
     } finally {
       await unwatch();
-      if (!batchState.dialog) await detach(tab.id);
+      if (!batchState.dialog) scheduleDetach(tab.id);
       if (guardedWin !== null) activeGuard.delete(guardedWin);
     }
     const spawnedIds = spawnedBy.get(tab.id) || [];
@@ -3204,8 +3285,55 @@ const OPS = {
       return { tab: tab.id, data: shot.data, w: Math.round(vw * scale), h: Math.round(vh * scale), annotated: annotate };
     } finally {
       if (annotate) await run(tab.id, pageAnnotate, [false]).catch(() => {});
-      await detach(tab.id);
+      scheduleDetach(tab.id);
     }
+  },
+
+  // Continuous compositor-driven screencast for smooth `cua_record` video capture (10–15 fps
+  // during live cursor glides, typing, and UI transitions with zero infobar flicker).
+  async screencast_start(msg) {
+    const tab = await usableTab(msg);
+    await attach(tab.id);
+    const fps = Math.max(4, Math.min(20, Number(msg.fps) || 12));
+    const maxWidth = Math.max(320, Math.min(1920, Number(msg.width) || 1280));
+    const maxHeight = Math.max(240, Math.min(1200, Number(msg.height) || 720));
+    screencasts.set(tab.id, {
+      frames: [],
+      lastTs: 0,
+      minGapMs: Math.max(50, Math.round(1000 / fps)),
+      maxFrames: 240,
+    });
+    await cdp(tab.id, "Page.startScreencast", {
+      format: "jpeg",
+      quality: 65,
+      maxWidth,
+      maxHeight,
+      everyNthFrame: 1,
+    });
+    return { tab: tab.id, ok: true };
+  },
+
+  async screencast_drain(msg) {
+    const tab = await usableTab(msg);
+    const sc = screencasts.get(tab.id);
+    const limit = Math.max(1, Math.min(24, Number(msg.max_frames) || 12));
+    const frames = sc ? sc.frames.splice(0, limit) : [];
+    const more = !!(sc && sc.frames.length > 0);
+    return { tab: tab.id, frames, more };
+  },
+
+  async screencast_stop(msg) {
+    const tab = await usableTab(msg);
+    const sc = screencasts.get(tab.id);
+    const limit = Math.max(1, Math.min(24, Number(msg.max_frames) || 12));
+    const frames = sc ? sc.frames.splice(0, limit) : [];
+    const more = !!(sc && sc.frames.length > 0);
+    if (!more) {
+      screencasts.delete(tab.id);
+      await cdp(tab.id, "Page.stopScreencast").catch(() => {});
+      scheduleDetach(tab.id);
+    }
+    return { tab: tab.id, frames, more };
   },
 
   // Every tab, so the agent can ask for one by name. Titles and URLs only, never contents.
@@ -3237,7 +3365,8 @@ const OPS = {
     const tabId = Number(msg.tab);
     if (!mayUse(s, msg.lane, tabId)) throw fail("not_agent_tab", "not this agent's tab");
     tabCursors.delete(tabId);
-  tabHover.delete(tabId);
+    tabHover.delete(tabId);
+    await detach(tabId);
     await runSafe(tabId, pageRelease, []);
     return {};
   },
@@ -3246,6 +3375,7 @@ const OPS = {
     const s = await state();
     const tabId = Number(msg.tab);
     if (!owns(s, msg.lane, tabId)) throw fail("not_agent_tab", "only tabs the agent opened can be closed");
+    await detach(tabId);
     await chrome.tabs.remove(tabId);
     return {};
   },
@@ -3317,6 +3447,9 @@ chrome.tabs.onUpdated.addListener((tabId, info) => {
 });
 
 chrome.tabs.onRemoved.addListener(async (tabId) => {
+  cancelScheduledDetach(tabId);
+  screencasts.delete(tabId);
+  attached.delete(tabId);
   pendingDialogs.delete(tabId);
   armedDialogs.delete(tabId);
   tabCursors.delete(tabId);
@@ -3369,6 +3502,7 @@ function connect() {
   p.onDisconnect.addListener(() => {
     void chrome.runtime.lastError;
     if (port === p) port = null;
+    for (const tid of [...attached]) detach(tid).catch(() => {});
     // If Diri upgraded and asked the old host to exit cleanly (reload_host), reconnect once
     // promptly (rate-limited to 3/min; zero idle polling when connected or when host stays gone).
     const now = Date.now();

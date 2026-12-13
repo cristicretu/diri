@@ -315,41 +315,6 @@
     "hash": "55e1f8cb9e5970d3"
   },
   {
-    "key": "compare-cmux",
-    "url": "/compare/cmux/",
-    "eyebrow": "Compare",
-    "title": "Diri vs cmux",
-    "hash": "951e100a7b8c72ac"
-  },
-  {
-    "key": "compare-conductor",
-    "url": "/compare/conductor/",
-    "eyebrow": "Compare",
-    "title": "Diri vs Conductor",
-    "hash": "85073323db28b54b"
-  },
-  {
-    "key": "compare-herdr",
-    "url": "/compare/herdr/",
-    "eyebrow": "Compare",
-    "title": "Diri vs herdr",
-    "hash": "73562e7aca96aae4"
-  },
-  {
-    "key": "compare-superset",
-    "url": "/compare/superset/",
-    "eyebrow": "Compare",
-    "title": "Diri vs Superset",
-    "hash": "e34d237b0bdd78d0"
-  },
-  {
-    "key": "compare",
-    "url": "/compare/",
-    "eyebrow": "Compare",
-    "title": "Diri compared",
-    "hash": "6137cf49cc0bae61"
-  },
-  {
     "key": "whats-new-0-11-6",
     "url": "/whats-new/0.11.6/",
     "eyebrow": "Release · November 19, 2026",

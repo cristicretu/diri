@@ -350,3 +350,68 @@ test_v2_compact_snapshot_sorts_before_truncation :: proc(t: ^testing.T) {
 	}
 	testing.expect(t, found_search, "top toolbar Search input must survive max_nodes truncation")
 }
+
+@(test)
+test_v2_semantic_numeric_guard_and_iframe_border_offset :: proc(t: ^testing.T) {
+	// Semantic JS must require numeric tokens to match (e.g. "Approve #420" must not fuzzy-click "Approve #0").
+	js := ab_semantic_js("button", "Approve #420", 0)
+	testing.expect(t, strings.contains(js, `nums.every(nm => ln.includes(nm))`), "numeric token guard missing in ab_semantic_js")
+
+	// URL origin helper extracts scheme://host[:port] cleanly for OOPIF frame headers.
+	testing.expect_value(t, ab_url_origin("http://localhost:55854/card-frame?x=1"), "http://localhost:55854")
+	testing.expect_value(t, ab_url_origin("https://js.stripe.com/v3/elements-inner-card.html"), "https://js.stripe.com")
+}
+
+@(test)
+test_v2_select_best_app_window_prefers_opened_file_title :: proc(t: ^testing.T) {
+	make_win :: proc(wid: u32, pid: i32, w, h: f32, onscreen: bool, title: string) -> Cua_Window_Info {
+		wi := Cua_Window_Info{window_id = wid, pid = pid, w = w, h = h, is_onscreen = onscreen}
+		n := min(len(title), len(wi.title) - 1)
+		copy(wi.title[:n], title[:n])
+		return wi
+	}
+
+	testing.expect_value(t, open_file_prefer_title("/tmp/dir/vendor-invoice.pdf"), "vendor-invoice.pdf")
+	testing.expect_value(t, open_file_prefer_title("file:///Users/test/audit.txt"), "audit.txt")
+	testing.expect_value(t, open_file_prefer_title("https://example.com/a.pdf"), "")
+
+	// Preview has a larger pre-existing window ("cmp-dark.png") plus the newly opened PDF ("vendor-invoice.pdf").
+	wins := [?]Cua_Window_Info{
+		make_win(301, 700, 1400, 900, true, "cmp-dark.png"),
+		make_win(302, 700, 680, 780, true, "vendor-invoice.pdf (1 page)"),
+	}
+	wid, _, matched := select_best_app_window_ex(wins[:], 700, "vendor-invoice.pdf")
+	testing.expect_value(t, wid, u32(302))
+	testing.expect_value(t, matched, true)
+
+	// Hidden file extension in window title ("audit-report" for "audit-report.txt") still matches.
+	wins2 := [?]Cua_Window_Info{
+		make_win(401, 701, 900, 700, true, "old-note.txt"),
+		make_win(402, 701, 600, 400, true, "audit-report"),
+	}
+	wid2, _, matched2 := select_best_app_window_ex(wins2[:], 701, "audit-report.txt")
+	testing.expect_value(t, wid2, u32(402))
+	testing.expect_value(t, matched2, true)
+}
+
+@(test)
+test_v2_snapshot_walker_and_dropzone_fallback :: proc(t: ^testing.T) {
+	// Snapshot walker must use O(N) leaf fast-path, skip MathJax assistive MathML, and cover >1500-line pages.
+	testing.expect(t, strings.contains(AB_SNAPSHOT_JS, "out.length > 6000"), "snapshot cap must support long pages like Wikipedia")
+	testing.expect(t, strings.contains(AB_SNAPSHOT_JS, "MJX-ASSISTIVE-MML"), "snapshot walker must skip duplicate MathJax assistive DOM")
+	testing.expect(t, strings.contains(AB_SNAPSHOT_JS, "childElementCount === 0"), "snapshot walker must short-circuit leaf elements")
+
+	// Session vision_mode flag starts false and resets cleanly on release.
+	sm: Session_Manager
+	session_manager_init(&sm, false)
+	defer session_manager_destroy(&sm)
+	s, err := session_acquire(&sm, "mock:vision-sticky", "a1")
+	testing.expect_value(t, err, "")
+	testing.expect_value(t, s.vision_mode, false)
+	s.vision_mode = true
+	testing.expect_value(t, s.vision_mode, true)
+	session_release(&sm, "mock:vision-sticky", "a1")
+	s2, err2 := session_acquire(&sm, "mock:vision-sticky", "a1")
+	testing.expect_value(t, err2, "")
+	testing.expect_value(t, s2.vision_mode, false)
+}

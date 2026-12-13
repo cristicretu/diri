@@ -27,11 +27,19 @@ import "core:time"
 
 Ext_Browser :: struct {
 	name:    string, // shown to the person
-	app:     string, // bundle name in /Applications (macOS) or primary binary (Linux)
-	support: string, // under ~/Library/Application Support (macOS) or ~/.config (Linux)
+	app:     string, // bundle name in /Applications (macOS), relative exe path (Windows), or primary binary (Linux)
+	support: string, // under ~/Library/Application Support (macOS), %LOCALAPPDATA% (Windows), or ~/.config (Linux)
 }
 
-when ODIN_OS == .Darwin {
+when ODIN_OS == .Windows {
+	@(rodata) EXT_BROWSERS := [?]Ext_Browser{
+		{"Google Chrome", "Google\\Chrome\\Application\\chrome.exe", "Google/Chrome/User Data"},
+		{"Microsoft Edge", "Microsoft\\Edge\\Application\\msedge.exe", "Microsoft/Edge/User Data"},
+		{"Brave", "BraveSoftware\\Brave-Browser\\Application\\brave.exe", "BraveSoftware/Brave-Browser/User Data"},
+		{"Chromium", "Chromium\\Application\\chrome.exe", "Chromium/User Data"},
+		{"Vivaldi", "Vivaldi\\Application\\vivaldi.exe", "Vivaldi/User Data"},
+	}
+} else when ODIN_OS == .Darwin {
 	@(rodata) EXT_BROWSERS := [?]Ext_Browser{
 		{"Google Chrome", "Google Chrome.app", "Google/Chrome"},
 		{"Helium", "Helium.app", "net.imput.helium"},
@@ -55,7 +63,27 @@ when ODIN_OS == .Darwin {
 
 ext_setup_home :: proc() -> string {
 	if h := os.get_env("DIRI_CUA_SETUP_HOME", context.temp_allocator); len(h) > 0 do return h
-	return os.get_env("HOME", context.temp_allocator)
+	return cua_home_dir()
+}
+
+when ODIN_OS == .Windows {
+	ext_win_local_appdata :: proc() -> string {
+		if h := os.get_env("DIRI_CUA_SETUP_HOME", context.temp_allocator); len(h) > 0 {
+			return fmt.tprintf("%s/AppData/Local", strings.trim_right(h, "\\/"))
+		}
+		return cua_local_appdata_dir()
+	}
+
+	ext_win_reg_subkey :: proc(b: Ext_Browser) -> string {
+		switch b.name {
+		case "Google Chrome":  return "Software\\Google\\Chrome\\NativeMessagingHosts\\" + EXT_HOST_NAME
+		case "Microsoft Edge": return "Software\\Microsoft\\Edge\\NativeMessagingHosts\\" + EXT_HOST_NAME
+		case "Brave":          return "Software\\BraveSoftware\\Brave-Browser\\NativeMessagingHosts\\" + EXT_HOST_NAME
+		case "Chromium":       return "Software\\Chromium\\NativeMessagingHosts\\" + EXT_HOST_NAME
+		case "Vivaldi":        return "Software\\Vivaldi\\NativeMessagingHosts\\" + EXT_HOST_NAME
+		}
+		return ""
+	}
 }
 
 ext_linux_config_home :: proc() -> string {
@@ -69,8 +97,20 @@ ext_linux_config_home :: proc() -> string {
 }
 
 ext_app_dirs :: proc() -> []string {
-	if d := os.get_env("DIRI_CUA_APPS_DIRS", context.temp_allocator); len(d) > 0 do return strings.split(d, ":", context.temp_allocator)
-	when ODIN_OS == .Darwin {
+	if d := os.get_env("DIRI_CUA_APPS_DIRS", context.temp_allocator); len(d) > 0 {
+		when ODIN_OS == .Windows {
+			return strings.split(d, ";", context.temp_allocator)
+		} else {
+			return strings.split(d, ":", context.temp_allocator)
+		}
+	}
+	when ODIN_OS == .Windows {
+		dirs := make([dynamic]string, 0, 4, context.temp_allocator)
+		for k in ([3]string{"ProgramFiles", "ProgramFiles(x86)", "LOCALAPPDATA"}) {
+			if v := os.get_env(k, context.temp_allocator); len(v) > 0 do append(&dirs, strings.trim_right(v, "\\/"))
+		}
+		return dirs[:]
+	} else when ODIN_OS == .Darwin {
 		out := make([]string, 2, context.temp_allocator)
 		out[0] = "/Applications"
 		out[1] = fmt.tprintf("%s/Applications", ext_setup_home())
@@ -102,12 +142,12 @@ ext_linux_alt_bin :: proc(app: string) -> string {
 	return ""
 }
 
-// Path of the browser's .app (macOS) or executable (Linux), or "" when not installed.
+// Path of the browser's .app (macOS), exe (Windows), or executable (Linux), or "" when not installed.
 ext_browser_app_path :: proc(b: Ext_Browser) -> string {
 	for d in ext_app_dirs() {
 		p := fmt.tprintf("%s/%s", d, b.app)
 		if os.exists(p) do return p
-		when ODIN_OS != .Darwin {
+		when ODIN_OS == .Linux {
 			if alt := ext_linux_alt_bin(b.app); len(alt) > 0 {
 				p2 := fmt.tprintf("%s/%s", d, alt)
 				if os.exists(p2) do return p2
@@ -118,7 +158,9 @@ ext_browser_app_path :: proc(b: Ext_Browser) -> string {
 }
 
 ext_host_manifest_dir :: proc(b: Ext_Browser) -> string {
-	when ODIN_OS == .Darwin {
+	when ODIN_OS == .Windows {
+		return fmt.tprintf("%s/Diri Odin/NativeMessagingHosts/%s", ext_win_local_appdata(), ext_tag(b.name))
+	} else when ODIN_OS == .Darwin {
 		return fmt.tprintf("%s/Library/Application Support/%s/NativeMessagingHosts", ext_setup_home(), b.support)
 	} else {
 		return fmt.tprintf("%s/%s/NativeMessagingHosts", ext_linux_config_home(), b.support)
@@ -136,7 +178,9 @@ ext_host_manifest_json :: proc(host_bin: string, allocator := context.temp_alloc
 }
 
 ext_installed_extension_dir :: proc() -> string {
-	when ODIN_OS == .Darwin {
+	when ODIN_OS == .Windows {
+		return fmt.tprintf("%s/Diri Odin/browser-extension", ext_win_local_appdata())
+	} else when ODIN_OS == .Darwin {
 		return fmt.tprintf("%s/Library/Application Support/Diri Odin/browser-extension", ext_setup_home())
 	} else {
 		return fmt.tprintf("%s/.local/share/diri-odin/browser-extension", strings.trim_right(ext_setup_home(), "/"))
@@ -148,7 +192,8 @@ ext_bundled_extension_dir :: proc() -> string {
 	exe := os.args[0]
 	if p, err := os.get_executable_path(context.temp_allocator); err == nil do exe = p
 	dir := exe
-	if s := strings.last_index_byte(dir, '/'); s >= 0 do dir = dir[:s]
+	s := max(strings.last_index_byte(dir, '/'), strings.last_index_byte(dir, '\\'))
+	if s >= 0 do dir = dir[:s]
 	return fmt.tprintf("%s/browser-extension", dir)
 }
 
@@ -213,9 +258,22 @@ ext_setup :: proc(host_bin, bundled_ext, default_app: string) -> Ext_Setup_Resul
 			append(&r.failed, b.name)
 			continue
 		}
-		if !ext_write_if_changed(fmt.tprintf("%s/%s.json", dir, EXT_HOST_NAME), manifest) {
+		manifest_path := fmt.tprintf("%s/%s.json", dir, EXT_HOST_NAME)
+		if !ext_write_if_changed(manifest_path, manifest) {
 			append(&r.failed, b.name)
 			continue
+		}
+		when ODIN_OS == .Windows {
+			// Register in HKCU unless running in isolated test mode (DIRI_CUA_SETUP_HOME set).
+			if len(os.get_env("DIRI_CUA_SETUP_HOME", context.temp_allocator)) == 0 {
+				if subkey := ext_win_reg_subkey(b); len(subkey) > 0 {
+					win_path, _ := strings.replace_all(manifest_path, "/", "\\", context.temp_allocator)
+					_ = cua_win_reg_set_nmh(
+						strings.clone_to_cstring(subkey, context.temp_allocator),
+						strings.clone_to_cstring(win_path, context.temp_allocator),
+					)
+				}
+			}
 		}
 		append(&r.browsers, b.name)
 		if len(r.preferred) == 0 do r.preferred = b.name
@@ -277,7 +335,10 @@ ext_open_install_page :: proc(r: Ext_Setup_Result) {
 			break
 		}
 	}
-	when ODIN_OS == .Darwin {
+	when ODIN_OS == .Windows {
+		if len(app) > 0 do _ = ext_run({app, "chrome://extensions"})
+		_ = ext_run({"explorer.exe", r.ext_dir})
+	} else when ODIN_OS == .Darwin {
 		if len(app) > 0 do _ = ext_run({"/usr/bin/open", "-a", app, "chrome://extensions"})
 		_ = ext_run({"/usr/bin/open", "-R", fmt.tprintf("%s/manifest.json", r.ext_dir)})
 	} else {
@@ -287,7 +348,7 @@ ext_open_install_page :: proc(r: Ext_Setup_Result) {
 }
 
 ext_run :: proc(argv: []string) -> bool {
-	devnull, _ := os.open("/dev/null", {.Read, .Write})
+	devnull, _ := os.open(cua_devnull_path(), {.Read, .Write})
 	defer if devnull != nil do os.close(devnull)
 	p, err := os.process_start(os.Process_Desc{command = argv, stdin = devnull, stdout = devnull, stderr = devnull})
 	if err != nil do return false

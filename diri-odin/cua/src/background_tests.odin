@@ -5,7 +5,6 @@ import "core:fmt"
 import "core:os"
 import "core:strconv"
 import "core:strings"
-import "core:sys/posix"
 import "core:testing"
 import "core:time"
 
@@ -228,7 +227,7 @@ test_cursor_png_renders :: proc(t: ^testing.T) {
 
 	dir := os.get_env("DIRI_CUA_PNG_DIR", context.temp_allocator)
 	keep := len(dir) > 0
-	if !keep do dir = fmt.tprintf("/tmp/diri-cua-png-%d", posix.getpid())
+	if !keep do dir = fmt.tprintf("%s/diri-cua-png-%d", cua_tmp_dir(), os.get_pid())
 	_ = os.make_directory_all(dir)
 	defer if !keep do _ = os.remove_all(dir)
 	cases := [4]struct{name: string, dark: bool, lanes: i32}{
@@ -247,7 +246,7 @@ test_cursor_png_renders :: proc(t: ^testing.T) {
 @(test)
 test_rim_png_renders :: proc(t: ^testing.T) {
 	when ODIN_OS != .Darwin do return
-	dir := fmt.tprintf("/tmp/diri-cua-rim-%d", posix.getpid())
+	dir := fmt.tprintf("%s/diri-cua-rim-%d", cua_tmp_dir(), os.get_pid())
 	_ = os.make_directory_all(dir)
 	defer _ = os.remove_all(dir)
 	for c in ([4]struct{name: string, scene: i32, rim: bool}{{"a", 0, false}, {"b", 0, true}, {"c", 1, false}, {"d", 1, true}}) {
@@ -292,7 +291,7 @@ fixture_source :: proc() -> string {
 fixture_build :: proc(t: ^testing.T, tag: string) -> (fx: Fixture, ok: bool) {
 	src := fixture_source()
 	if !testing.expect(t, len(src) > 0, "tests/fixture_app.m not found (run tests from cua/)") do return
-	fx.root = fmt.aprintf("/tmp/diri-cua-fx-%d-%s", posix.getpid(), tag, allocator = context.temp_allocator)
+	fx.root = fmt.aprintf("%s/diri-cua-fx-%d-%s", cua_tmp_dir(), os.get_pid(), tag, allocator = context.temp_allocator)
 	fx.bundle = fmt.aprintf("%s/CuaFixture.app", fx.root, allocator = context.temp_allocator)
 	fx.log = fmt.aprintf("%s.log", fx.bundle, allocator = context.temp_allocator)
 	macos := fmt.tprintf("%s/Contents/MacOS", fx.bundle)
@@ -309,7 +308,7 @@ fixture_build :: proc(t: ^testing.T, tag: string) -> (fx: Fixture, ok: bool) {
 <key>CFBundleTypeRole</key><string>Viewer</string>
 <key>LSItemContentTypes</key><array><string>public.data</string></array>
 </dict></array>
-</dict></plist>`, tag, posix.getpid())
+</dict></plist>`, tag, os.get_pid())
 	_ = os.write_entire_file(fmt.tprintf("%s/Contents/Info.plist", fx.bundle), transmute([]u8)plist)
 	st, _, serr, err := os.process_exec(os.Process_Desc{command = {
 		"/usr/bin/clang", "-fobjc-arc", "-mmacosx-version-min=14.0", "-framework", "Cocoa",
@@ -337,7 +336,7 @@ fixture_wait_for :: proc(fx: Fixture, needle: string, ms: int) -> bool {
 
 @(private = "file")
 fixture_cleanup :: proc(fx: Fixture) {
-	if fx.pid > 0 do posix.kill(posix.pid_t(fx.pid), .SIGTERM)
+	if fx.pid > 0 do _ = cua_hal_close_window_or_app(fx.pid, 0, true, nil, 0)
 	_, _, _, _ = os.process_exec(os.Process_Desc{command = {
 		"/System/Library/Frameworks/CoreServices.framework/Frameworks/LaunchServices.framework/Support/lsregister",
 		"-u", fx.bundle,

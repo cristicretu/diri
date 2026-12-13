@@ -25,6 +25,14 @@ old_shortcut :: proc(ev: Event, dialog: bool) -> (cmd: Key_Cmd, early: bool) {
 		case .R:    return .Session_Rename, true
 		}
 	}
+	if m == MOD_CMD | MOD_ALT && !dialog { // toolbar.odin, added after the table: focus the pane that way
+		#partial switch ev.key {
+		case .Left:  return .Pane_Left, true
+		case .Right: return .Pane_Right, true
+		case .Up:    return .Pane_Up, true
+		case .Down:  return .Pane_Down, true
+		}
+	}
 	if !cmd_held do return .None, false
 	if m & MOD_ALT != 0 && m & MOD_CTRL == 0 { // canvas.odin, added after the table: ⌥ moved off text zoom
 		#partial switch ev.key {
@@ -90,7 +98,7 @@ test_keys_defaults_match_old_checks :: proc(t: ^testing.T) {
 	defer {keys_destroy(k); free(k)}
 	events := make([dynamic]Event, context.temp_allocator)
 	for kc in Key_Code {
-		if kc == .Unknown || kc == .Menu_Welcome do continue
+		if kc == .Unknown || kc == .Menu_Welcome || kc == .Menu_Whats_New do continue
 		for m in u32(0) ..< 16 do append(&events, key_ev(kc, m))
 	}
 	// Keys without a code arrive as the character they type; 'j' on another key is not ⌘J.

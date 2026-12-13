@@ -339,3 +339,15 @@ test_update_poll_starts_sparkle_quietly :: proc(t: ^testing.T) {
 	testing.expect(t, !update_poll_apply(&p, &u, newer))
 	testing.expect_value(t, checks()[1], 0)
 }
+
+// ⌘K finds "Check for updates" by the word people type for it.
+@(test)
+test_command_palette_offers_update_check :: proc(t: ^testing.T) {
+	app := new(App_State)
+	defer free(app)
+	out: [48]Cmd_Entry
+	n := build_command_entries(app, "update", &out)
+	found := false
+	for e in out[:n] do if e.kind == .Check_Updates do found = true
+	testing.expect(t, found, "⌘K \"update\" should list Check for updates")
+}

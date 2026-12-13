@@ -1,3 +1,4 @@
+#+build !windows
 package cua
 
 import "core:encoding/json"
@@ -521,4 +522,14 @@ test_ext_downloads_watcher_and_stale_host :: proc(t: ^testing.T) {
 	ct, ch := cua_clipboard_read(context.temp_allocator)
 	testing.expect_value(t, ct, "Copied from page")
 	testing.expect_value(t, ch, "")
+}
+
+@(test)
+test_ext_debugger_detach_debounced_to_prevent_banner_flicker :: proc(t: ^testing.T) {
+	raw, err := os.read_entire_file_from_path("chrome-ext/background.js", context.temp_allocator)
+	testing.expect_value(t, err, nil)
+	src := string(raw)
+	testing.expect(t, strings.contains(src, "function scheduleDetach("), "extension must debounce debugger detach across consecutive frames/steps")
+	testing.expect(t, strings.contains(src, "scheduleDetach(tab.id)"), "act/screenshot must use scheduleDetach instead of immediate detach")
+	testing.expect(t, strings.contains(src, "for (const tid of [...attached]) detach(tid)"), "host disconnect must immediately detach active debugger sessions")
 }

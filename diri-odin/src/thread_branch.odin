@@ -38,6 +38,7 @@ store_message_clone :: proc(m: ^Store_Message) -> Store_Message {
 		},
 	}
 	for s in m.steps do append(&c.steps, strings.clone(s))
+	for x in m.step_meta do append(&c.step_meta, x)
 	for a in m.attachments do append(&c.attachments, strings.clone(a))
 	return c
 }

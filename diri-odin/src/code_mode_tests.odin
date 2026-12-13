@@ -149,6 +149,8 @@ test_code_mode_picker_frames :: proc(t: ^testing.T) {
 	}
 	if !testing.expect(t, diri_os_headless_init(2.0, 1.0), "Metal headless") do return
 	g_sc.quads = diri_os_headless_quad_buf(&g_sc.qcap)
+	acp_test_pin_none() // acp_catalog.odin
+	defer acp_test_unlock_dirs()
 	if !sc_reset(t, home) do return
 
 	open :: proc() {
@@ -187,6 +189,7 @@ test_code_mode_picker_frames :: proc(t: ^testing.T) {
 	sc_shot("02-hover")
 	click(r)
 	th = app_active_store_thread(&g_app)
+	if !testing.expect(t, th != nil, "the chat is still open") do return // a crash here would hold g_dterm_test_mu for good
 	testing.expect(t, th.code_mode, "a click turns it on")
 	testing.expect(t, g_app.beh.overlay_count > 0, "the menu stays open")
 	sc_shot("03-on")
@@ -197,6 +200,7 @@ test_code_mode_picker_frames :: proc(t: ^testing.T) {
 	open()
 	click(row())
 	th = app_active_store_thread(&g_app)
+	if !testing.expect(t, th != nil, "the chat is still open") do return
 	testing.expect(t, th.code_mode, "a started chat keeps it")
 	hover(row())
 	sc_shot("04-locked")

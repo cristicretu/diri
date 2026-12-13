@@ -252,9 +252,11 @@ daemon_client_apply_line :: proc(c: ^Daemon_Client, line: string) -> bool {
 			th := &c.state.threads[ti]
 			if midx >= 0 && midx < len(th.messages) && len(step) > 0 {
 				m := &th.messages[midx]
+				meta := step_meta_parse(json_obj_str(obj, "m", "")) // its kind; an older daemon sends none
 				dup := len(m.steps) > 0 && m.steps[len(m.steps) - 1] == step
 				if !dup {
 					append(&m.steps, strings.clone(step))
+					msg_step_meta_set(m, len(m.steps) - 1, meta)
 					c.dirty_version += 1
 					return true
 				}
@@ -273,6 +275,7 @@ daemon_client_apply_line :: proc(c: ^Daemon_Client, line: string) -> bool {
 				if sidx >= 0 && sidx < len(m.steps) {
 					delete(m.steps[sidx])
 					m.steps[sidx] = strings.clone(step)
+					msg_step_meta_set(m, sidx, step_meta_parse(json_obj_str(obj, "m", "")))
 					c.dirty_version += 1
 					return true
 				}
@@ -353,6 +356,9 @@ daemon_client_apply_line :: proc(c: ^Daemon_Client, line: string) -> bool {
 			c.dirty_version += 1
 			return true
 		}
+	case "pane_context_req": // side_panes.odin: an agent asks what is beside it
+		side_panes_app_answer(c, obj)
+		return false
 
 	case "phone_state", "phone_changed": // phone_settings.odin
 		phone_settings_event(ev, obj)

@@ -1,7 +1,7 @@
 package diri
 
-// Questions an agent asks the person mid-turn (T3 Code parity: ClaudeAdapterV2 canUseTool +
-// CodexAdapterV2 async request_user_input, ComposerPendingUserInputPanel.tsx).
+// Questions an agent asks the person mid-turn (Claude canUseTool, Codex async
+// request_user_input).
 //
 // Claude: GUI chats run `claude -p --input-format stream-json --permission-prompt-tool stdio`. The
 //   prompt goes in as a stream-json user message on stdin; the CLI asks every permission question as
@@ -12,8 +12,8 @@ package diri
 //   Without --permission-prompt-tool the CLI drops AskUserQuestion / ExitPlanMode from the tool list
 //   (that was the "this session doesn't have the AskUserQuestion tool" reply).
 //   - AskUserQuestion: the card waits (no timeout) and answers allow with
-//     updatedInput {questions, answers:{question: "label" | "a, b"}} (T3 claudeSdkUserInputAnswers).
-//   - ExitPlanMode: deny with T3's "client captured your plan" message; the plan card shows it.
+//     updatedInput {questions, answers:{question: "label" | "a, b"}}.
+//   - ExitPlanMode: deny with a "client captured your plan" message; the plan card shows it.
 //   - Any other tool: deny, exactly as print mode did before (Diri has no approval prompts yet).
 //   stdin closes on `result`, so the CLI exits as it did in plain print mode.
 // Codex: `exec --json` cannot take a synchronous answer ("request_user_input is not supported in
@@ -22,7 +22,7 @@ package diri
 //   flattens the question into plain agent_message text, so the structured questions are read from
 //   the session rollout (~/.codex/sessions/.../rollout-*-<thread>.jsonl, an item_completed
 //   AgentMessage with delivery "async" and questions [{title, options:[string]}]). The answer goes
-//   back as a normal turn, formatted like T3: "question\nanswer" blocks joined by a blank line.
+//   back as a normal turn, formatted as "question\nanswer" blocks joined by a blank line.
 //
 // The pending question lives on Store_Thread.pending_ask (state.json + the state broadcast), and
 // each answered question becomes a compact Store_Message.asked row in history.
@@ -318,7 +318,7 @@ ask_pair_answers :: proc(p: ^Pending_Ask, answers: []string, allocator := contex
 	return out[:]
 }
 
-// T3 Orchestrator: message-mode answers are "question\nanswer" blocks joined by a blank line.
+// Message-mode answers are "question\nanswer" blocks joined by a blank line.
 ask_codex_answer_prompt :: proc(pairs: []Message_Ask_Answer, allocator := context.temp_allocator) -> string {
 	sb: strings.Builder
 	strings.builder_init(&sb, allocator)

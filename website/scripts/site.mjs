@@ -19,7 +19,7 @@ export async function buildSite() {
   const outputs = new Map([...docs.outputs, ...pages.outputs]);
 
   const llms = [`# Diri\n\n> Diri is a native app for Mac, Linux and Windows that runs the real coding agent CLIs (Claude Code, Codex, Gemini, Cursor and others) on your own accounts, in chats and terminals, with an iPhone app to answer them away from the desk. It has branches, notes, schedules, computer use, SSH hosts, and an MCP server that lets agents start and message other agents. Free and open source (AGPL-3.0).\n\nEach page is available as Markdown at the URL below. The docs are concatenated in ${site}/llms-full.txt. A read-only docs MCP server is at ${site}/mcp.\n`, ...docs.llms];
-  for (const group of ['Agents', 'Compare', 'Releases']) {
+  for (const group of ['Agents', 'Releases']) {
     const list = pages.entries.filter(entry => entry.group === group);
     if (!list.length) continue;
     llms.push(`\n## ${group}\n`, ...list.map(entry => `- [${entry.title}](${site}${entry.md || entry.url}): ${entry.description}`));

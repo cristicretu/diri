@@ -58,6 +58,11 @@ store_message_chain :: proc(h: u64, m: ^Store_Message) -> u64 {
 	x = mix_str(x, m.text)
 	x = mix_str(x, m.jid)
 	for s in m.steps do x = mix_str(x, s)
+	if len(m.step_meta) > 0 { // as store_write_step_meta writes them
+		sb := strings.builder_make(context.temp_allocator)
+		store_write_step_meta(&sb, m.step_meta[:], len(m.steps))
+		if strings.builder_len(sb) > 0 do x = mix_str(x, strings.to_string(sb))
+	}
 	for s in m.attachments do if len(s) > 0 do x = mix_str(x, s) // as they are read back
 	if message_has_mention(m) || len(m.asked) > 0 {
 		sb := strings.builder_make(context.temp_allocator)

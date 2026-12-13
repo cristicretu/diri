@@ -1,3 +1,4 @@
+#+build !windows
 package cua
 
 import "core:c"

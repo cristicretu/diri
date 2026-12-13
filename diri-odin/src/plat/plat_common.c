@@ -139,8 +139,16 @@ static DiriGlyph coverage_put(const uint8_t *px, int32_t w, int32_t h) {
     return g;
 }
 
+static void images_forget_ready(void);
+
+// A full image atlas starts over at its top-left corner. Everything already in it (pictures, icons,
+// colour emoji) is about to be drawn over, so forget it all: each is read again when next drawn.
+// Keeping the old coordinates showed a pasted screenshot where a project icon used to be.
 static void image_put(const uint8_t *rgba, int32_t w, int32_t h, float uv[4]) {
-    (void)shelf_put(&g_img_shelf, w, h, 2);
+    if (!shelf_put(&g_img_shelf, w, h, 2)) {
+        images_forget_ready();
+        atlas_reset(); // colour glyphs live in the image atlas too
+    }
     gfx_upload(1, g_img_shelf.x, g_img_shelf.y, w, h, rgba);
     uv[0] = (float)g_img_shelf.x / PLAT_ATLAS;
     uv[1] = (float)g_img_shelf.y / PLAT_ATLAS;
@@ -1028,11 +1036,15 @@ int32_t diri_os_icon_file_to_png(const char *src, const char *dst) {
     return ok;
 }
 
+static void images_forget_ready(void) {
+    for (int i = 0; i < 64; i++) if (g_images[i].state == 2) g_images[i] = (ImageSlot){0}; // read again when next drawn
+    g_dirty = true;
+}
+
 void plat_gfx_lost(void) {
     atlas_reset();
     g_img_shelf = (Shelf){1, 1, 0};
-    for (int i = 0; i < 64; i++) if (g_images[i].state == 2) g_images[i] = (ImageSlot){0}; // read again when next drawn
-    g_dirty = true;
+    images_forget_ready();
 }
 
 static void image_decode(void *ctx) {
@@ -1065,8 +1077,8 @@ static void image_decode(void *ctx) {
 
 static void image_done(void *ctx) {
     ImageSlot *s = ctx;
+    if (s->px) image_put(s->px, s->pw, s->ph, s->uv); // before it is ready: a restart forgets ready ones
     s->state = s->px ? 2 : -1;
-    if (s->px) image_put(s->px, s->pw, s->ph, s->uv);
     free(s->px);
     s->px = NULL;
     diri_os_request_render();

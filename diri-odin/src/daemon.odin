@@ -116,7 +116,7 @@ clean_provisional_title :: proc(prompt: string, allocator := context.temp_alloca
 	saw_pr := false
 	saw_url := false
 
-	rest := strings.trim_space(prompt)
+	rest := strings.trim_space(prompt_strip_side(prompt)) // side_panes.odin
 	i := 0
 	prev_sp := true
 	for i < len(rest) && strings.builder_len(sb) < 56 {
@@ -364,26 +364,37 @@ daemon_broadcast_replace_text :: proc(d: ^Daemon, thread_id: string, msg_idx: in
 	daemon_broadcast_line(d, strings.to_string(sb))
 }
 
-daemon_broadcast_step :: proc(d: ^Daemon, thread_id: string, msg_idx: int, step: string) {
+// `m` carries the step's kind (work_log.odin); clients that predate it ignore the key.
+daemon_broadcast_step :: proc(d: ^Daemon, thread_id: string, msg_idx: int, step: string, meta := Step_Meta{}) {
 	sb: strings.Builder
 	strings.builder_init(&sb, context.temp_allocator)
 	strings.write_string(&sb, "{\"ev\":\"step\",\"thread_id\":")
 	json_write_str(&sb, thread_id)
 	fmt.sbprintf(&sb, ",\"msg_idx\":%d,\"step\":", msg_idx)
 	json_write_str(&sb, step)
+	daemon_write_meta_key(&sb, meta)
 	strings.write_byte(&sb, '}')
 	daemon_broadcast_line(d, strings.to_string(sb))
 }
 
-daemon_broadcast_replace_step :: proc(d: ^Daemon, thread_id: string, msg_idx, step_idx: int, step: string) {
+daemon_broadcast_replace_step :: proc(d: ^Daemon, thread_id: string, msg_idx, step_idx: int, step: string, meta := Step_Meta{}) {
 	sb: strings.Builder
 	strings.builder_init(&sb, context.temp_allocator)
 	strings.write_string(&sb, "{\"ev\":\"replace_step\",\"thread_id\":")
 	json_write_str(&sb, thread_id)
 	fmt.sbprintf(&sb, ",\"msg_idx\":%d,\"step_idx\":%d,\"step\":", msg_idx, step_idx)
 	json_write_str(&sb, step)
+	daemon_write_meta_key(&sb, meta)
 	strings.write_byte(&sb, '}')
 	daemon_broadcast_line(d, strings.to_string(sb))
+}
+
+daemon_write_meta_key :: proc(sb: ^strings.Builder, meta: Step_Meta) {
+	buf: [32]u8
+	if tok := step_meta_token(meta, buf[:]); len(tok) > 0 {
+		strings.write_string(sb, ",\"m\":")
+		json_write_str(sb, tok)
+	}
 }
 
 daemon_broadcast_split_pane :: proc(d: ^Daemon, direction, session_id, target_session_id: string) {
@@ -475,7 +486,7 @@ daemon_stop_thread :: proc(d: ^Daemon, thread_id: string) {
 	if ti := store_find_thread(&d.state, thread_id); ti >= 0 do d.state.threads[ti].relay_held = true
 }
 
-// Immediately supersedes a running job for T3 Code-style live Steering:
+// Immediately supersedes a running job for live Steering:
 // kills the old process group, detaches its pipes & removes it from `d.jobs` immediately
 // so its exit can NEVER clobber the newly launched steering turn's `running = true` state,
 // and queues its PID for async non-blocking reaping (zero zombies!).
@@ -791,9 +802,9 @@ daemon_launch_thread_turn :: proc(
 	daemon_save_state(d)
 	daemon_broadcast_state(d)
 
-	// Spawn async background LLM title rename (T3 Code style: renames sidebar & header automatically!)
+	// Spawn async background LLM title rename (renames sidebar & header automatically!)
 	if title_due(th, is_new_thread) {
-		daemon_spawn_title_job(d, th.id, prompt)
+		daemon_spawn_title_job(d, th.id, prompt_strip_side(prompt)) // side_panes.odin: the title is about the typed text
 	}
 
 	if len(th.host) > 0 {
@@ -1065,7 +1076,7 @@ daemon_handle_client_line :: proc(d: ^Daemon, client_fd: i32, line: string) {
 		if tidx := store_find_thread(&d.state, tid); tidx >= 0 {
 			th := &d.state.threads[tidx]
 			if len(th.queued) > 0 {
-				qidx := 0 // Empty queue_id promotes oldest queued message (⌘⇧Enter in T3 Code!)
+				qidx := 0 // Empty queue_id promotes oldest queued message
 				if len(qid) > 0 {
 					qidx = -1
 					for &q, i in th.queued {
@@ -1767,6 +1778,8 @@ daemon_handle_client_line :: proc(d: ^Daemon, client_fd: i32, line: string) {
 		fmt_s := ok_d ? `{"ev":"mcp_result","ok":true}` : `{"ev":"mcp_result","ok":false}`
 		daemon_send_line(client_fd, fmt_s)
 
+	case "pane_context", "pane_context_reply": // side_panes.odin
+		side_panes_daemon_op(d, client_fd, op, obj)
 	case "cua_ask": // cua_ask.odin
 		cua_ask_daemon_op(d, client_fd, obj)
 
@@ -1828,13 +1841,9 @@ daemon_demote_text_into_steps :: proc(d: ^Daemon, th: ^Store_Thread, job: ^Daemo
 			p = p[:k]
 		}
 		if len(p) == 0 do continue
-		dup := len(msg.steps) > 0 && msg.steps[len(msg.steps) - 1] == p
-		if !dup {
-			append(&msg.steps, strings.clone(p))
-			daemon_broadcast_step(d, th.id, job.msg_idx, p)
-		}
+		if msg_step_append(msg, p, {kind = .Narration}) do daemon_broadcast_step(d, th.id, job.msg_idx, p, {kind = .Narration})
 	}
-	// Clear ephemeral pre-tool narration out of the final response body (T3 Code parity!)
+	// Clear ephemeral pre-tool narration out of the final response body
 	delete(msg.text)
 	msg.text = strings.clone("")
 	job.turn_text_start = 0
@@ -1845,6 +1854,8 @@ daemon_demote_text_into_steps :: proc(d: ^Daemon, th: ^Store_Thread, job: ^Daemo
 daemon_record_or_upgrade_tool_step :: proc(d: ^Daemon, th: ^Store_Thread, job: ^Daemon_Job, msg: ^Store_Message, tu_in: Stream_Tool_Use) {
 	tu := tu_in
 	if len(tu.label) == 0 do return
+	// Whatever comes through here is a tool; a driver that did not name the kind has a label for it.
+	if tu.meta.kind == .Unknown || tu.meta.kind == .Narration do tu.meta.kind = step_tool_kind_from_label(tu.label)
 	// If this tool_use ID was already added at content_block_start, upgrade it in-place with rich details!
 	if len(tu.id) > 0 {
 		for i in 0 ..< job.tool_step_count {
@@ -1852,10 +1863,12 @@ daemon_record_or_upgrade_tool_step :: proc(d: ^Daemon, th: ^Store_Thread, job: ^
 			if ref.id_len == len(tu.id) && string(ref.id_buf[:ref.id_len]) == tu.id {
 				if ref.step_idx >= 0 && ref.step_idx < len(msg.steps) {
 					tu.label = subagent_keep_stamp(tu.label, msg.steps[ref.step_idx], diri_now_unix()) // subagents.odin
-					if msg.steps[ref.step_idx] != tu.label {
+					old_meta := step_meta_at(msg.steps[:], msg.step_meta[:], ref.step_idx)
+					if msg.steps[ref.step_idx] != tu.label || old_meta != tu.meta {
 						delete(msg.steps[ref.step_idx])
 						msg.steps[ref.step_idx] = strings.clone(tu.label)
-						daemon_broadcast_replace_step(d, th.id, job.msg_idx, ref.step_idx, tu.label)
+						msg_step_meta_set(msg, ref.step_idx, tu.meta)
+						daemon_broadcast_replace_step(d, th.id, job.msg_idx, ref.step_idx, tu.label, tu.meta)
 					}
 				}
 				return
@@ -1869,7 +1882,8 @@ daemon_record_or_upgrade_tool_step :: proc(d: ^Daemon, th: ^Store_Thread, job: ^
 	}
 	sidx := len(msg.steps)
 	append(&msg.steps, strings.clone(tu.label))
-	daemon_broadcast_step(d, th.id, job.msg_idx, tu.label)
+	msg_step_meta_set(msg, sidx, tu.meta)
+	daemon_broadcast_step(d, th.id, job.msg_idx, tu.label, tu.meta)
 	if len(tu.id) > 0 && job.tool_step_count < len(job.tool_steps) {
 		ref := &job.tool_steps[job.tool_step_count]
 		n := min(len(tu.id), len(ref.id_buf))
@@ -1949,11 +1963,9 @@ daemon_process_job_line :: proc(d: ^Daemon, job: ^Daemon_Job, raw_line: string) 
 		if len(msg.text) > 0 {
 			job.need_para_break = true
 		}
-		dup := len(msg.steps) > 0 && msg.steps[len(msg.steps) - 1] == ev.step_label
-		if !dup {
-			append(&msg.steps, strings.clone(ev.step_label))
-			daemon_broadcast_step(d, th.id, job.msg_idx, ev.step_label)
-		}
+		meta := ev.step_meta
+		if meta.kind == .Unknown do meta.kind = step_kind_guess(ev.step_label)
+		if msg_step_append(msg, ev.step_label, meta) do daemon_broadcast_step(d, th.id, job.msg_idx, ev.step_label, meta)
 	}
 
 	if len(ev.subagent_result) > 0 do daemon_apply_subagent_result(d, th, job, ev.subagent_result) // subagents.odin
@@ -2204,7 +2216,7 @@ daemon_finish_job :: proc(d: ^Daemon, job: ^Daemon_Job) -> (drain_tid: string) {
 		daemon_save_state(d)
 		daemon_broadcast_done(d, th, job.msg_idx)
 		daemon_broadcast_state(d)
-		// T3 Code parity: auto-drain next queued message ONLY after a natural turn completion
+		// Auto-drain next queued message ONLY after a natural turn completion
 		// (never immediately after user clicked Stop — queued items stay safely in the tray!).
 		if !job.stopped_by_user && !job.superseded_by_steer && len(th.queued) > 0 && th.limit.resume_at == 0 && th.auto.at == 0 {
 			drain_tid = strings.clone(th.id, context.temp_allocator)
@@ -2329,7 +2341,7 @@ parse_iso8601_secs :: proc(ts: string) -> (i64, bool) {
 }
 
 // Tier 1 Backfill: Locate ~/.claude/projects/*/<claude_sid>.jsonl and reconstruct clean
-// T3 Code / Fluid timeline (exact worked_secs, rich tool steps + pre-tool narrations, and strictly final response!).
+// Fluid timeline (exact worked_secs, rich tool steps + pre-tool narrations, and strictly final response!).
 @(private = "file")
 daemon_backfill_from_claude_jsonl :: proc(claude_sid: string, msg: ^Store_Message) -> bool {
 	if len(claude_sid) < 8 do return false
@@ -2468,6 +2480,7 @@ daemon_backfill_from_claude_jsonl :: proc(claude_sid: string, msg: ^Store_Messag
 	for s in msg.steps do delete(s)
 	delete(msg.steps)
 	msg.steps = new_steps
+	msg_step_meta_reset(msg) // kinds no longer line up; labels say
 	if last_ts > first_ts && first_ts > 0 {
 		msg.worked_secs = int(last_ts - first_ts)
 	}
@@ -2514,6 +2527,7 @@ daemon_repair_legacy_messages :: proc(d: ^Daemon) {
 				if m.steps[si] == "Reasoning through response" || m.steps[si] == "Using ToolSearch" {
 					delete(m.steps[si])
 					ordered_remove(&m.steps, si)
+					if si < len(m.step_meta) do ordered_remove(&m.step_meta, si)
 					repaired = true
 				} else {
 					si += 1
@@ -2821,6 +2835,7 @@ daemon_run :: proc(sock_path, state_path: string) -> int {
 			if closed {
 				cua_ask_client_gone(&d, d.clients[ci].fd) // cua_ask.odin
 				mcpx_ask_client_gone(&d, d.clients[ci].fd) // mcpx_ask.odin
+				side_panes_client_gone(d.clients[ci].fd) // side_panes.odin
 				diri_fd_close(d.clients[ci].fd)
 				delete(d.clients[ci].rx_buf)
 				delete(d.clients[ci].tx)

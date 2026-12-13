@@ -8,7 +8,7 @@ import "core:strings"
 import "core:testing"
 import "core:time"
 
-// ── Model prices from LiteLLM (same source and semantics as T3 Code) ─────────
+// ── Model prices from LiteLLM ─────────────────────────────────────────────────
 // Source: BerriAI/litellm `model_prices_and_context_window.json`, fetched in the
 // background with /usr/bin/curl, cached at ~/.diri-odin/litellm-prices.json and
 // refreshed at most once a day. The cache is used offline. The 5 MB document is
@@ -157,7 +157,7 @@ price_read_entry :: proc(entry: string) -> (Usage_Rate, bool) {
 	r: Usage_Rate
 	inp, ok_i := price_field(entry, "input_cost_per_token")
 	outp, ok_o := price_field(entry, "output_cost_per_token")
-	if !ok_i || !ok_o do return {}, false // T3: drop models missing input or output rates
+	if !ok_i || !ok_o do return {}, false // drop models missing input or output rates
 	b := &r.base
 	b.input = inp
 	b.output = outp
@@ -219,7 +219,7 @@ price_same_base :: proc(a, b: Usage_Rate) -> bool {
 }
 
 // LiteLLM prefixes for the model makers' own APIs; their price beats a cloud's
-// or reseller's for a bare name (T3 Code `FIRST_PARTY_PROVIDERS`).
+// or reseller's for a bare name.
 @(private = "file")
 price_first_party :: proc(prefix: string) -> bool {
 	switch prefix {
@@ -350,7 +350,7 @@ usage_price_strip_effort :: proc(s: string) -> string {
 	return s
 }
 
-// Synthetic messages are unbilled; bare family names are generation-ambiguous (T3 Code).
+// Synthetic messages are unbilled; bare family names are generation-ambiguous.
 @(private = "file")
 price_unpriceable :: proc(bare: string) -> bool {
 	switch bare {

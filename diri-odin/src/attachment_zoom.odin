@@ -1,6 +1,7 @@
 package diri
 
 import "core:strings"
+import "core:sync"
 import "core:testing"
 
 // ═════════════════════════════════════════════════════════════════════════════
@@ -23,6 +24,8 @@ import "core:testing"
 ZOOM_MAX_THUMBS :: 32
 ZOOM_KEY_COMPOSER :: u64(1) << 60
 ZOOM_KEY_CHAT :: u64(2) << 60
+ZOOM_KEY_WHATS_NEW :: u64(3) << 60 // whats_new.odin
+ZOOM_KEY_KIND :: u64(15) << 60
 ZOOM_MARGIN :: f32(40)
 ZOOM_RADIUS :: f32(8)
 ZOOM_SCRIM :: f32(0.78)
@@ -135,7 +138,8 @@ zoom_event :: proc(app: ^App_State, ev: Event) -> bool {
 		return false
 	}
 	if ev.kind == .Mouse_Down && ev.mods == 0 && app.beh.overlay_count == 0 && !history_is_open() {
-		if t := zoom_thumb_at(ev.x, ev.y); t != nil {
+		// Over What's New only its own pictures open: the page under it is out of reach.
+		if t := zoom_thumb_at(ev.x, ev.y); t != nil && (!whats_new_is_open() || t.key & ZOOM_KEY_KIND == ZOOM_KEY_WHATS_NEW) {
 			zoom_open(t)
 			return true
 		}
@@ -276,6 +280,8 @@ test_zoom_fit_never_upscales :: proc(t: ^testing.T) {
 
 @(test)
 test_zoom_click_hits_drawn_thumb_not_its_badge :: proc(t: ^testing.T) {
+	sync.mutex_lock(&g_dterm_test_mu) // g_zoom is app-wide: every frame other tests draw resets its thumbs
+	defer sync.mutex_unlock(&g_dterm_test_mu)
 	saved := g_zoom
 	defer g_zoom = saved
 	g_zoom = {}

@@ -8,9 +8,11 @@ package diri
 //           commands, and the CLI's own. The `system/init` line then says which are skills and
 //           which need the terminal (`terminal_slash_commands`, dropped). A stream-json user
 //           message whose text starts with `/name` runs it (checked against Claude Code 2.1: the
-//           CLI expands it; a leading space or text before it makes it plain text).
-//   Codex   `skills/list` on each app-server turn. A message starting with `/name` of a known skill
-//           goes out with a `skill` input item (name + SKILL.md path), the way Codex runs skills.
+//           CLI expands it). Later in the message `/name` reaches the model as text, which runs
+//           a skill named that way; the CLI's own commands (/compact) only run at the start.
+//   Codex   `skills/list` on each app-server turn. Each `/name` of a known skill in a message (at
+//           the start or after a space) adds a `skill` input item (name + SKILL.md path), the way
+//           Codex runs skills.
 //           Codex's own slash commands belong to its terminal UI and are not offered.
 //   ACP     `available_commands_update` session updates (agy too). Commands are prompt text.
 // Until an agent has said what it has in a folder (a new chat there, a restarted daemon): Claude
@@ -580,19 +582,33 @@ cmd_event_json :: proc(e: ^Agent_Cmd_Entry, allocator := context.temp_allocator)
 	return strings.to_string(sb)
 }
 
-// The skill a Codex message starting with `/name` runs, if `name` is one ("" otherwise).
-cmd_codex_skill_for :: proc(text, cwd: string) -> (name, path: string) {
+// The skills a Codex message names with `/name` (at the start or after a space or line break),
+// each once, in the order written. Names that are not skills stay plain text.
+cmd_codex_skills_in :: proc(text, cwd: string) -> []Agent_Command {
 	context.allocator = runtime.heap_allocator() // the lists outlive the call
-	if len(text) < 2 || text[0] != '/' do return
-	end := 1
-	for end < len(text) && cmd_name_byte(text[end]) do end += 1
-	if end < len(text) && text[end] > ' ' do return
-	want := text[1:end]
+	out := make([dynamic]Agent_Command, 0, 2, context.temp_allocator)
 	sync.guard(&g_cmd_daemon.mu)
 	e := cmd_daemon_list("codex", cwd)
-	if e == nil do return
-	for &it in e.items do if it.name == want && len(it.path) > 0 do return strings.clone(it.name, context.temp_allocator), strings.clone(it.path, context.temp_allocator)
-	return
+	if e == nil do return nil
+	for i := 0; i < len(text); i += 1 {
+		if text[i] != '/' || (i > 0 && text[i - 1] > ' ') do continue
+		end := i + 1
+		for end < len(text) && cmd_name_byte(text[end]) do end += 1
+		want := text[i + 1:end]
+		if end == i + 1 || (end < len(text) && text[end] > ' ') {
+			i = end - 1
+			continue
+		}
+		i = end - 1
+		dup := false
+		for &o in out do if o.name == want do dup = true
+		if dup do continue
+		for &it in e.items do if it.name == want && len(it.path) > 0 {
+			append(&out, Agent_Command{name = strings.clone(it.name, context.temp_allocator), path = strings.clone(it.path, context.temp_allocator)})
+			break
+		}
+	}
+	return out[:]
 }
 
 // ── App ──────────────────────────────────────────────────────────────────────

@@ -76,6 +76,8 @@ int32_t diri_os_browser_take_link(char *out, int32_t cap) { (void)out; (void)cap
 void diri_os_focus_take(void) {} // no web page can have the keys
 void diri_os_focus_return(void) {}
 int32_t diri_os_browser_obscure(int32_t s) { (void)s; return -1; }
+bool diri_os_browser_read_page(int32_t s) { (void)s; return false; } // no web view: title and address only
+int32_t diri_os_browser_page_poll(int32_t s, char *out, int32_t cap) { (void)s; (void)out; (void)cap; return -1; }
 int32_t diri_os_favicon_request(int32_t s, const char *key) { (void)s; (void)key; return -1; }
 int32_t diri_os_favicon_poll(int32_t r) { (void)r; return -1; }
 int32_t diri_os_favicon_key(const char *url, char *out, int32_t cap) { (void)url; return put("", out, cap); }
@@ -173,3 +175,7 @@ void diri_os_reveal_in_finder(const char *path) {
 
 // The attachment zoom view's full-size texture (attachment_zoom.odin): the atlas copy stands in.
 int32_t diri_os_zoom_image(const char *path, float *w, float *h) { (void)path; (void)w; (void)h; return -1; }
+
+// Animated images (whats_new.odin): Linux and Windows show the first frame.
+int32_t diri_os_image_frames(const char *path, float *delays, int32_t cap) { (void)path; (void)delays; (void)cap; return 1; }
+int32_t diri_os_image_show_frame(const char *path, int32_t idx) { (void)path; (void)idx; return 0; }
