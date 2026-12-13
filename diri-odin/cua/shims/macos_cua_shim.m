@@ -55,23 +55,49 @@ static void copy_lit(char *dst, int32_t cap, const char *lit) {
     strlcpy(dst, lit ? lit : "", (size_t)cap);
 }
 
-bool cua_window_bounds(uint32_t window_id, CGRect *out_rect) {
-    if (!out_rect || window_id == 0) return false;
+static NSDictionary *cua_copy_window_dict(uint32_t window_id) {
+    if (window_id == 0) return nil;
+    // Fast O(1) path for onscreen windows on the active Space.
     CFArrayRef list = CGWindowListCopyWindowInfo(
         kCGWindowListOptionIncludingWindow,
         (CGWindowID)window_id
     );
-    if (!list) return false;
-    bool found = false;
-    if (CFArrayGetCount(list) > 0) {
-        NSDictionary *info = (__bridge NSDictionary *)CFArrayGetValueAtIndex(list, 0);
-        NSDictionary *b = info[(id)kCGWindowBounds];
-        if (b && CGRectMakeWithDictionaryRepresentation((__bridge CFDictionaryRef)b, out_rect)) {
-            found = true;
+    if (list) {
+        NSDictionary *hit = nil;
+        if (CFArrayGetCount(list) > 0) {
+            hit = (__bridge NSDictionary *)CFArrayGetValueAtIndex(list, 0);
+        }
+        CFRelease(list);
+        if (hit) return hit;
+    }
+    // Fallback for off-Space / non-onscreen windows (kCGWindowListOptionIncludingWindow
+    // returns an empty array for windows on other Spaces or occluded/minimized windows).
+    CFArrayRef all = CGWindowListCopyWindowInfo(
+        kCGWindowListOptionAll | kCGWindowListExcludeDesktopElements,
+        kCGNullWindowID
+    );
+    if (!all) return nil;
+    NSDictionary *found = nil;
+    CFIndex n = CFArrayGetCount(all);
+    for (CFIndex i = 0; i < n; i++) {
+        NSDictionary *info = (__bridge NSDictionary *)CFArrayGetValueAtIndex(all, i);
+        if ([info[(id)kCGWindowNumber] unsignedIntValue] == window_id) {
+            found = info;
+            break;
         }
     }
-    CFRelease(list);
+    CFRelease(all);
     return found;
+}
+
+bool cua_window_bounds(uint32_t window_id, CGRect *out_rect) {
+    if (!out_rect || window_id == 0) return false;
+    @autoreleasepool {
+        NSDictionary *info = cua_copy_window_dict(window_id);
+        if (!info) return false;
+        NSDictionary *b = info[(id)kCGWindowBounds];
+        return (b && CGRectMakeWithDictionaryRepresentation((__bridge CFDictionaryRef)b, out_rect));
+    }
 }
 
 // ── Permissions & Process Memory ─────────────────────────────────────────────
@@ -201,49 +227,41 @@ int32_t cua_hal_list_windows(CuaWindowInfo *out, int32_t cap) {
     }
 }
 
-// O(1) single-window lookup (avoids enumerating 100+ windows on every observe/action!).
+// O(1) single-window lookup for onscreen windows, with OptionAll fallback for off-Space windows.
 bool cua_hal_get_window_info(uint32_t window_id, CuaWindowInfo *out) {
     if (!out || window_id == 0) return false;
     @autoreleasepool {
-        CFArrayRef list = CGWindowListCopyWindowInfo(
-            kCGWindowListOptionIncludingWindow,
-            (CGWindowID)window_id
-        );
-        if (!list) return false;
-        bool ok = false;
-        if (CFArrayGetCount(list) > 0) {
-            NSDictionary *info = (__bridge NSDictionary *)CFArrayGetValueAtIndex(list, 0);
-            CGRect bounds = CGRectZero;
-            NSDictionary *bdict = info[(id)kCGWindowBounds];
-            if (bdict && CGRectMakeWithDictionaryRepresentation((__bridge CFDictionaryRef)bdict, &bounds)) {
-                int32_t pid = [info[(id)kCGWindowOwnerPID] intValue];
-                NSString *owner = info[(id)kCGWindowOwnerName] ?: @"";
-                NSString *title = info[(id)kCGWindowName] ?: @"";
-                bool onscreen = [info[(id)kCGWindowIsOnscreen] boolValue];
-                NSRunningApplication *app = [NSRunningApplication runningApplicationWithProcessIdentifier:pid];
-                NSString *bundle = app.bundleIdentifier ?: @"";
-                bool is_mirror = is_iphone_mirror_app(bundle, owner);
-
-                memset(out, 0, sizeof(*out));
-                out->window_id = window_id;
-                out->pid = pid;
-                out->x = (float)bounds.origin.x;
-                out->y = (float)bounds.origin.y;
-                out->w = (float)bounds.size.width;
-                out->h = (float)bounds.size.height;
-                out->layer = [info[(id)kCGWindowLayer] intValue];
-                out->is_onscreen = onscreen;
-                out->is_iphone_mirror = is_mirror;
-                out->is_off_space = (!onscreen) ? cua_sl_is_window_off_space(window_id) : false;
-                out->is_chromium = cua_sl_pid_is_chromium_family(pid, bundle.UTF8String);
-                copy_cstr(out->app_name, sizeof(out->app_name), owner);
-                copy_cstr(out->title, sizeof(out->title), title.length > 0 ? title : owner);
-                copy_cstr(out->bundle_id, sizeof(out->bundle_id), bundle);
-                ok = true;
-            }
+        NSDictionary *info = cua_copy_window_dict(window_id);
+        if (!info) return false;
+        CGRect bounds = CGRectZero;
+        NSDictionary *bdict = info[(id)kCGWindowBounds];
+        if (!bdict || !CGRectMakeWithDictionaryRepresentation((__bridge CFDictionaryRef)bdict, &bounds)) {
+            return false;
         }
-        CFRelease(list);
-        return ok;
+        int32_t pid = [info[(id)kCGWindowOwnerPID] intValue];
+        NSString *owner = info[(id)kCGWindowOwnerName] ?: @"";
+        NSString *title = info[(id)kCGWindowName] ?: @"";
+        bool onscreen = [info[(id)kCGWindowIsOnscreen] boolValue];
+        NSRunningApplication *app = [NSRunningApplication runningApplicationWithProcessIdentifier:pid];
+        NSString *bundle = app.bundleIdentifier ?: @"";
+        bool is_mirror = is_iphone_mirror_app(bundle, owner);
+
+        memset(out, 0, sizeof(*out));
+        out->window_id = window_id;
+        out->pid = pid;
+        out->x = (float)bounds.origin.x;
+        out->y = (float)bounds.origin.y;
+        out->w = (float)bounds.size.width;
+        out->h = (float)bounds.size.height;
+        out->layer = [info[(id)kCGWindowLayer] intValue];
+        out->is_onscreen = onscreen;
+        out->is_iphone_mirror = is_mirror;
+        out->is_off_space = (!onscreen) ? cua_sl_is_window_off_space(window_id) : false;
+        out->is_chromium = cua_sl_pid_is_chromium_family(pid, bundle.UTF8String);
+        copy_cstr(out->app_name, sizeof(out->app_name), owner);
+        copy_cstr(out->title, sizeof(out->title), title.length > 0 ? title : owner);
+        copy_cstr(out->bundle_id, sizeof(out->bundle_id), bundle);
+        return true;
     }
 }
 
@@ -934,6 +952,19 @@ static AXUIElementRef ax_window_for_id(AXUIElementRef app, int32_t pid, uint32_t
         }
         CFRelease(wins);
         if (found) return found;
+    }
+    // Check single-window attributes (AXMainWindow / AXFocusedWindow), which macOS may still
+    // expose even when AXWindows omits windows on another Space.
+    CFStringRef singles[2] = { kAXMainWindowAttribute, kAXFocusedWindowAttribute };
+    for (int si = 0; si < 2; si++) {
+        CFTypeRef sw = NULL;
+        if (AXUIElementCopyAttributeValue(app, singles[si], &sw) == kAXErrorSuccess && sw) {
+            CGWindowID wid = 0;
+            if (cua_sl_ax_get_window((AXUIElementRef)sw, &wid) && wid == window_id) {
+                return (AXUIElementRef)sw; // already +1 retained
+            }
+            CFRelease(sw);
+        }
     }
     // Off-Space fallback: recover AXWindow via 20-byte 'coco' remote token without switching Spaces!
     if (cua_sl_is_window_off_space(window_id)) {
@@ -2691,6 +2722,15 @@ bool cua_hal_post_text_ex(
         NSString *s = [NSString stringWithUTF8String:utf8_text];
         if (!s) return false;
         NSUInteger len = s.length;
+
+        // SwiftUI/AppKit key-handler apps like Calculator read only event.characters[0]
+        // per keyDown event, so batched multi-character Unicode events drop chars 2..N.
+        if (!physical_keycode_only) {
+            NSRunningApplication *ra_chk = [NSRunningApplication runningApplicationWithProcessIdentifier:pid];
+            if ([ra_chk.bundleIdentifier isEqualToString:@"com.apple.calculator"]) {
+                physical_keycode_only = true;
+            }
+        }
 
         if (physical_keycode_only) {
             // Synthesize real physical keycodes + Shift so iPhone Mirroring receives background typing!

@@ -937,24 +937,28 @@ registry_exec_action :: proc(
 	case .Ios_Simulator:
 		cudid := strings.clone_to_cstring(info.udid, context.temp_allocator)
 		trace_delivery("sim_hid")
+		sim_err :: proc(ok: bool) -> (bool, string) {
+			if ok do return true, ""
+			return false, "simulator input unavailable headlessly (install idb or open the simulator in Device Hub / Simulator.app)"
+		}
 		switch a in act {
 		case Act_Click:
-			return cua_sim_tap(cudid, tx, ty), ""
+			return sim_err(cua_sim_tap(cudid, tx, ty))
 		case Act_Fill:
 			_ = cua_sim_tap(cudid, tx, ty)
-			return cua_sim_type_text(cudid, strings.clone_to_cstring(a.text, context.temp_allocator)), ""
+			return sim_err(cua_sim_type_text(cudid, strings.clone_to_cstring(a.text, context.temp_allocator)))
 		case Act_Clear:
-			return cua_sim_tap(cudid, tx, ty), ""
+			return sim_err(cua_sim_tap(cudid, tx, ty))
 		case Act_Swipe:
-			return cua_sim_swipe(cudid, a.x0, a.y0, a.x1, a.y1, a.duration_ms), ""
+			return sim_err(cua_sim_swipe(cudid, a.x0, a.y0, a.x1, a.y1, a.duration_ms))
 		case Act_Drag:
-			return cua_sim_swipe(cudid, a.x0, a.y0, a.x1, a.y1, a.duration_ms), ""
+			return sim_err(cua_sim_swipe(cudid, a.x0, a.y0, a.x1, a.y1, a.duration_ms))
 		case Act_Scroll:
 			y0: f32 = a.dy > 0 ? 0.72 : 0.28
 			y1: f32 = a.dy > 0 ? 0.28 : 0.72
-			return cua_sim_swipe(cudid, 0.5, y0, 0.5, y1, 180), ""
+			return sim_err(cua_sim_swipe(cudid, 0.5, y0, 0.5, y1, 180))
 		case Act_Key:
-			return cua_sim_type_text(cudid, strings.clone_to_cstring(a.key == "Enter" ? "\n" : a.key, context.temp_allocator)), ""
+			return sim_err(cua_sim_type_text(cudid, strings.clone_to_cstring(a.key == "Enter" ? "\n" : a.key, context.temp_allocator)))
 		case Act_Hover, Act_Select, Act_Scroll_To, Act_Menu, Act_Wait_Idle, Act_Goto, Act_Upload, Act_Dialog:
 			return true, ""
 		}

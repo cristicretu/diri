@@ -532,22 +532,41 @@ static void lane_stop_tracking(CuaLane *lane) {
 
 static bool target_window_state(uint32_t wid, CGRect *out_frame, bool *out_onscreen) {
     if (wid == 0) return false;
+    NSDictionary *info = nil;
     CFArrayRef list = CGWindowListCopyWindowInfo(kCGWindowListOptionIncludingWindow, (CGWindowID)wid);
-    if (!list) return false;
-    bool found = false;
-    if (CFArrayGetCount(list) > 0) {
-        NSDictionary *info = (__bridge NSDictionary *)CFArrayGetValueAtIndex(list, 0);
-        CGRect b = CGRectZero;
-        NSDictionary *bd = info[(id)kCGWindowBounds];
-        if (bd && CGRectMakeWithDictionaryRepresentation((__bridge CFDictionaryRef)bd, &b) &&
-            b.size.width >= 8.0 && b.size.height >= 8.0) {
-            if (out_frame) *out_frame = b;
-            if (out_onscreen) *out_onscreen = [info[(id)kCGWindowIsOnscreen] boolValue];
-            found = true;
+    if (list) {
+        if (CFArrayGetCount(list) > 0) {
+            info = (__bridge NSDictionary *)CFArrayGetValueAtIndex(list, 0);
+        }
+        CFRelease(list);
+    }
+    if (!info) {
+        CFArrayRef all = CGWindowListCopyWindowInfo(
+            kCGWindowListOptionAll | kCGWindowListExcludeDesktopElements,
+            kCGNullWindowID
+        );
+        if (all) {
+            CFIndex n = CFArrayGetCount(all);
+            for (CFIndex i = 0; i < n; i++) {
+                NSDictionary *cand = (__bridge NSDictionary *)CFArrayGetValueAtIndex(all, i);
+                if ([cand[(id)kCGWindowNumber] unsignedIntValue] == wid) {
+                    info = cand;
+                    break;
+                }
+            }
+            CFRelease(all);
         }
     }
-    CFRelease(list);
-    return found;
+    if (!info) return false;
+    CGRect b = CGRectZero;
+    NSDictionary *bd = info[(id)kCGWindowBounds];
+    if (bd && CGRectMakeWithDictionaryRepresentation((__bridge CFDictionaryRef)bd, &b) &&
+        b.size.width >= 8.0 && b.size.height >= 8.0) {
+        if (out_frame) *out_frame = b;
+        if (out_onscreen) *out_onscreen = [info[(id)kCGWindowIsOnscreen] boolValue];
+        return true;
+    }
+    return false;
 }
 
 // True only when `my_wid` is the immediate layer-0 window directly above `target_wid`
@@ -827,7 +846,8 @@ static void overlay_on_main(CuaCursorOverlayEvent ev) {
     if (!ensure_accessory_app()) return;
 
     CGRect frame = CGRectMake(ev.win_x, ev.win_y, ev.win_w, ev.win_h);
-    if (ev.window_id != 0 && !cua_window_bounds(ev.window_id, &frame)) return;
+    bool target_onscreen = true;
+    if (ev.window_id != 0 && !target_window_state(ev.window_id, &frame, &target_onscreen)) return;
     if (frame.size.width < 8 || frame.size.height < 8) return;
 
     CuaLane *lane = g_lanes[idx];
@@ -851,13 +871,21 @@ static void overlay_on_main(CuaCursorOverlayEvent ev) {
     lane.targetWid = ev.window_id;
     lane.targetFrame = frame;
     if (ev.window_id != 0) {
-        [lane.panel orderWindow:NSWindowAbove relativeTo:(NSInteger)ev.window_id];
+        if (target_onscreen) {
+            [lane.panel orderWindow:NSWindowAbove relativeTo:(NSInteger)ev.window_id];
+            lane.shown = YES;
+        } else {
+            // Target lives on another macOS Desktop (Space) or is minimized: never flash a
+            // ghost border on the user's active Desktop; tracking will show it if they switch.
+            [lane.panel orderOut:nil];
+            lane.shown = NO;
+        }
         lane_start_tracking(lane, idx);
     } else {
         lane_stop_tracking(lane);
         [lane.panel orderFrontRegardless];
+        lane.shown = YES;
     }
-    lane.shown = YES;
 
     bool reduce = [[NSWorkspace sharedWorkspace] accessibilityDisplayShouldReduceMotion];
     lane_apply(lane, &ev, frame.size, fresh, reduce);
@@ -1191,12 +1219,62 @@ static NSURL *resolve_app_url(NSString *app) {
     NSWorkspace *ws = [NSWorkspace sharedWorkspace];
     NSURL *byId = [ws URLForApplicationWithBundleIdentifier:app];
     if (byId) return byId;
-    NSString *name = [app hasSuffix:@".app"] ? app : [app stringByAppendingString:@".app"];
-    NSArray<NSString *> *dirs = @[@"/Applications", @"/System/Applications", @"/System/Applications/Utilities",
-                                  @"/Applications/Utilities", [@"~/Applications" stringByExpandingTildeInPath]];
+
+    // Fast path for common system / developer apps whose display name differs from bundle folder or location.
+    NSString *low = [app lowercaseString];
+    NSDictionary<NSString *, NSString *> *wellKnown = @{
+        @"finder": @"com.apple.finder",
+        @"device hub": @"com.apple.dt.Devices",
+        @"devicehub": @"com.apple.dt.Devices",
+        @"iphone mirroring": @"com.apple.ScreenContinuity",
+        @"simulator": @"com.apple.iphonesimulator",
+        @"screen sharing": @"com.apple.ScreenSharing",
+        @"system settings": @"com.apple.systempreferences",
+        @"system preferences": @"com.apple.systempreferences",
+    };
+    NSString *mappedBid = wellKnown[low];
+    if (mappedBid) {
+        NSURL *u = [ws URLForApplicationWithBundleIdentifier:mappedBid];
+        if (u) return u;
+    }
+
+    // Check currently running applications (matches localizedName, e.g. "Finder", "Device Hub").
+    for (NSRunningApplication *ra in ws.runningApplications) {
+        if (ra.bundleURL && ra.localizedName && [ra.localizedName caseInsensitiveCompare:app] == NSOrderedSame) {
+            return ra.bundleURL;
+        }
+    }
+
+    NSString *base = [app hasSuffix:@".app"] ? [app substringToIndex:app.length - 4] : app;
+    NSString *name = [base stringByAppendingString:@".app"];
+    NSString *compact = [[base stringByReplacingOccurrencesOfString:@" " withString:@""] stringByAppendingString:@".app"];
+
+    NSMutableArray<NSString *> *dirs = [NSMutableArray arrayWithArray:@[
+        @"/Applications",
+        @"/System/Applications",
+        @"/System/Applications/Utilities",
+        @"/Applications/Utilities",
+        @"/System/Library/CoreServices",
+        @"/System/Library/CoreServices/Applications",
+        [@"~/Applications" stringByExpandingTildeInPath],
+    ]];
+    // Include Xcode bundled developer apps (DeviceHub.app, Simulator.app, Instruments.app).
+    NSArray<NSString *> *topApps = [fm contentsOfDirectoryAtPath:@"/Applications" error:nil];
+    for (NSString *entry in topApps) {
+        if ([entry hasPrefix:@"Xcode"] && [entry hasSuffix:@".app"]) {
+            NSString *sub = [[@"/Applications" stringByAppendingPathComponent:entry]
+                             stringByAppendingPathComponent:@"Contents/Applications"];
+            if ([fm fileExistsAtPath:sub]) [dirs addObject:sub];
+        }
+    }
+
     for (NSString *d in dirs) {
-        NSString *p = [d stringByAppendingPathComponent:name];
-        if ([fm fileExistsAtPath:p]) return [NSURL fileURLWithPath:p];
+        NSString *p1 = [d stringByAppendingPathComponent:name];
+        if ([fm fileExistsAtPath:p1]) return [NSURL fileURLWithPath:p1];
+        if (![compact isEqualToString:name]) {
+            NSString *p2 = [d stringByAppendingPathComponent:compact];
+            if ([fm fileExistsAtPath:p2]) return [NSURL fileURLWithPath:p2];
+        }
     }
     return nil;
 }
