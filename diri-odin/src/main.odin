@@ -3808,12 +3808,8 @@ measure_chat_messages :: proc(live: ^Store_Thread, from, to: int, col_w: f32, sm
 				cy += u_att_h + u_bub_h + USER_TURN_GAP
 				continue
 			}
-			max_bw := min(col_w * 0.80, 420.0)
-			u_text := prompt_strip_side(m.text)
-			tw := min(measure_text(u_text, sm.body_pt, .Regular), max(60.0, max_bw - 24.0))
-			_, th_h := measure_text_wrapped(u_text, tw + 1, sm.body_pt, 20.0, .Regular)
-			_, cap_h := side_caption_measure(m.text, max(60.0, max_bw - 24.0), sm.body_pt)
-			cy += (th_h + cap_h + 16.0) + 14.0
+			_, u_bub_h, _ := split_user_bubble_size(m.text, col_w, sm.body_pt) // msg_header.odin
+			cy += u_bub_h + 14.0
 		} else {
 			r_live := live.running && mi == len(live.messages) - 1
 			if !in_split do cy += chat_reply_pre_h(m, reply_head_kind(live.messages[:], mi, live.model_id), len(m.steps) > 0) // msg_header.odin
@@ -6873,19 +6869,15 @@ app_frame :: proc "c" (
 						defer chat_height_cache_put(p_cache, mi, m_key, cy - m_y, cy - m_y)
 						defer if is_foc do chat_find_note_runs(mi, &g_app.words_wi, f_run0, f_seg0)
 						if m.from_user {
-							max_bw := min(p_col_w * 0.80, 420.0)
-							u_text := prompt_strip_side(m.text) // side_panes.odin: its block is a caption
-							tw := min(measure_text(u_text, sm.body_pt, .Regular), max(60.0, max_bw - 24.0))
-							_, th_h := measure_text_wrapped(u_text, tw + 1, sm.body_pt, 20.0, .Regular)
-							cap_w, cap_h := side_caption_measure(m.text, max(60.0, max_bw - 24.0), sm.body_pt)
-							tw = max(tw, cap_w)
-							bw := min(max_bw, tw + 24.0)
-							bh := th_h + cap_h + 16.0
+							bw, bh, wrap_w := split_user_bubble_size(m.text, p_col_w, sm.body_pt) // msg_header.odin
 							br := Rect{p_col_x + p_col_w - bw, cy, bw, bh}
 							draw_surface(&dl, br, 2, 14.0, &th, 0)
-							user_sp := [1]Words_Span{{text = u_text}}
-							words_layout_or_draw_spans(&dl, user_sp[:], br.x + 12, br.y + 8, max(40, br.w - 24), sm.body_pt, 20.0, .Regular, th.text, &th, wi_ptr, sel_ptr)
-							side_caption_draw(&dl, m.text, br.x + 12, br.y + 8 + th_h, max(40, br.w - 24), sm.body_pt, &th)
+							tx, ty := br.x + SPLIT_BUBBLE_PAD_X, br.y + SPLIT_BUBBLE_PAD_Y
+							uq_h := user_bubble_draw_quotes(&dl, m.text, tx, ty, wrap_w, &th, wi_ptr, sel_ptr) // composer_quotes.odin
+							u_clip := clip_push(&dl, br) // nothing draws outside the bubble
+							_, u_txt_h := user_text_layout(&dl, user_bubble_body(m.text), tx, ty + uq_h, wrap_w, sm.body_pt, SPLIT_BUBBLE_LH, th.text, &th, wi_ptr, sel_ptr) // bubble_text.odin
+							side_caption_draw(&dl, m.text, tx, ty + uq_h + u_txt_h, wrap_w, sm.body_pt, &th) // side_panes.odin
+							dl.clip = u_clip
 							cy += bh + 14.0
 						} else {
 							mspec := model_spec_by_id(len(m.model_id) > 0 ? m.model_id : p_live.model_id)

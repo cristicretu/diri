@@ -397,6 +397,19 @@ chat_user_block_h :: proc(m: ^Store_Message, col_w, body_pt: f32) -> (att_h, bub
 	return
 }
 
+// A sent bubble in a split pane: narrower and tighter than the chat's, laid out by the same
+// user_bubble_measure / user_text_layout pair at `wrap_w`, so the text fits its bubble.
+SPLIT_BUBBLE_PAD_X :: f32(12.0)
+SPLIT_BUBBLE_PAD_Y :: f32(8.0)
+SPLIT_BUBBLE_LH :: f32(20.0)
+
+split_user_bubble_size :: proc(text: string, col_w, body_pt: f32) -> (bw, bh, wrap_w: f32) {
+	max_bw := min(col_w * 0.80, 420.0)
+	wrap_w = max(60.0, max_bw - 2 * SPLIT_BUBBLE_PAD_X)
+	used_w, th_h := user_bubble_measure(text, wrap_w, body_pt, SPLIT_BUBBLE_LH, .Regular)
+	return min(max_bw, used_w + 2 * SPLIT_BUBBLE_PAD_X), th_h + 2 * SPLIT_BUBBLE_PAD_Y, wrap_w
+}
+
 // Space above a reply's content: its head plus the pad that puts the first line on the logo.
 chat_reply_pre_h :: proc(m: ^Store_Message, k: Reply_Head, steps_drawn: bool) -> f32 {
 	return reply_head_h(k) + reply_content_pad(m, steps_drawn)
