@@ -111,6 +111,10 @@ int32_t cua_hal_overlay_window_count(void) { return atomic_load(&g_window_count)
 @property (assign) uint64_t      gen;
 @property (assign) BOOL          shown;
 @property (assign) int           cursorMode; // 0 = arrow, 1 = caret, 2 = grab
+@property (assign) uint32_t      targetWid;
+@property (assign) CGRect        targetFrame;
+@property (strong) NSTimer      *trackTimer;
+@property (strong) id            wsObserver;
 @end
 @implementation CuaLane
 @end
@@ -497,7 +501,7 @@ static CuaLane *lane_create(CGRect cg_frame, uint32_t slot) {
     p.excludedFromWindowsMenu = YES;
     p.animationBehavior = NSWindowAnimationBehaviorNone;
     p.collectionBehavior = NSWindowCollectionBehaviorCanJoinAllSpaces |
-                           NSWindowCollectionBehaviorStationary |
+                           NSWindowCollectionBehaviorTransient |
                            NSWindowCollectionBehaviorIgnoresCycle |
                            NSWindowCollectionBehaviorFullScreenAuxiliary;
     NSView *v = p.contentView;
@@ -514,9 +518,127 @@ static CuaLane *lane_create(CGRect cg_frame, uint32_t slot) {
     return lane;
 }
 
+static void lane_stop_tracking(CuaLane *lane) {
+    if (!lane) return;
+    if (lane.trackTimer) {
+        [lane.trackTimer invalidate];
+        lane.trackTimer = nil;
+    }
+    if (lane.wsObserver) {
+        [[[NSWorkspace sharedWorkspace] notificationCenter] removeObserver:lane.wsObserver];
+        lane.wsObserver = nil;
+    }
+}
+
+static bool target_window_state(uint32_t wid, CGRect *out_frame, bool *out_onscreen) {
+    if (wid == 0) return false;
+    CFArrayRef list = CGWindowListCopyWindowInfo(kCGWindowListOptionIncludingWindow, (CGWindowID)wid);
+    if (!list) return false;
+    bool found = false;
+    if (CFArrayGetCount(list) > 0) {
+        NSDictionary *info = (__bridge NSDictionary *)CFArrayGetValueAtIndex(list, 0);
+        CGRect b = CGRectZero;
+        NSDictionary *bd = info[(id)kCGWindowBounds];
+        if (bd && CGRectMakeWithDictionaryRepresentation((__bridge CFDictionaryRef)bd, &b) &&
+            b.size.width >= 8.0 && b.size.height >= 8.0) {
+            if (out_frame) *out_frame = b;
+            if (out_onscreen) *out_onscreen = [info[(id)kCGWindowIsOnscreen] boolValue];
+            found = true;
+        }
+    }
+    CFRelease(list);
+    return found;
+}
+
+// True only when `my_wid` is the immediate layer-0 window directly above `target_wid`
+// (neither buried behind `target_wid` nor stranded above another app that came between them).
+static bool window_is_directly_above(uint32_t my_wid, uint32_t target_wid) {
+    if (my_wid == 0 || target_wid == 0) return false;
+    CFArrayRef list = CGWindowListCopyWindowInfo(kCGWindowListOptionOnScreenAboveWindow, (CGWindowID)target_wid);
+    if (!list) return false;
+    uint32_t immediate_above = 0;
+    CFIndex n = CFArrayGetCount(list);
+    for (CFIndex i = n - 1; i >= 0; i--) {
+        NSDictionary *info = (__bridge NSDictionary *)CFArrayGetValueAtIndex(list, i);
+        if ([info[(id)kCGWindowLayer] intValue] == 0) {
+            immediate_above = [info[(id)kCGWindowNumber] unsignedIntValue];
+            break;
+        }
+    }
+    CFRelease(list);
+    return immediate_above == my_wid;
+}
+
+static void lane_close(uint32_t idx);
+
+static void lane_sync_target(uint32_t idx) {
+    CuaLane *lane = g_lanes[idx];
+    if (!lane || lane.leaving || lane.targetWid == 0) return;
+
+    CGRect frame = CGRectZero;
+    bool onscreen = false;
+    if (!target_window_state(lane.targetWid, &frame, &onscreen)) {
+        lane_close(idx);
+        return;
+    }
+    if (!onscreen) {
+        if (lane.shown) {
+            [lane.panel orderOut:nil];
+            lane.shown = NO;
+        }
+        return;
+    }
+
+    CGRect tf = lane.targetFrame;
+    bool moved = fabs(frame.origin.x - tf.origin.x) > 0.5 ||
+                 fabs(frame.origin.y - tf.origin.y) > 0.5 ||
+                 fabs(frame.size.width - tf.size.width) > 0.5 ||
+                 fabs(frame.size.height - tf.size.height) > 0.5;
+    if (moved) {
+        lane.targetFrame = frame;
+        [lane.panel setFrame:cg_to_cocoa(frame) display:NO];
+        [CATransaction begin];
+        [CATransaction setDisableActions:YES];
+        lane.canvas.frame = lane.panel.contentView.layer.bounds;
+        [CATransaction commit];
+        [lane.rim layoutForSize:frame.size];
+    }
+
+    uint32_t my_wid = (uint32_t)lane.panel.windowNumber;
+    if (!lane.shown || moved || !window_is_directly_above(my_wid, lane.targetWid)) {
+        [lane.panel orderWindow:NSWindowAbove relativeTo:(NSInteger)lane.targetWid];
+        lane.shown = YES;
+    }
+}
+
+static void lane_start_tracking(CuaLane *lane, uint32_t idx) {
+    if (!lane || lane.targetWid == 0) {
+        lane_stop_tracking(lane);
+        return;
+    }
+    if (!lane.trackTimer) {
+        lane.trackTimer = [NSTimer scheduledTimerWithTimeInterval:0.10 repeats:YES block:^(NSTimer *t) {
+            (void)t;
+            lane_sync_target(idx);
+        }];
+        lane.trackTimer.tolerance = 0.03;
+    }
+    if (!lane.wsObserver) {
+        NSNotificationCenter *wc = [[NSWorkspace sharedWorkspace] notificationCenter];
+        lane.wsObserver = [wc addObserverForName:NSWorkspaceDidActivateApplicationNotification
+                                          object:nil
+                                           queue:[NSOperationQueue mainQueue]
+                                      usingBlock:^(NSNotification *n) {
+            (void)n;
+            lane_sync_target(idx);
+        }];
+    }
+}
+
 static void lane_close(uint32_t idx) {
     CuaLane *lane = g_lanes[idx];
     if (!lane) return;
+    lane_stop_tracking(lane);
     [lane.rim stop];
     lane.rim = nil;
     [lane.panel orderOut:nil];
@@ -726,9 +848,13 @@ static void overlay_on_main(CuaCursorOverlayEvent ev) {
     [lane.rim setColor:ev.rgba dark:[look isEqualToString:NSAppearanceNameDarkAqua]];
     [lane.rim layoutForSize:frame.size];
 
+    lane.targetWid = ev.window_id;
+    lane.targetFrame = frame;
     if (ev.window_id != 0) {
         [lane.panel orderWindow:NSWindowAbove relativeTo:(NSInteger)ev.window_id];
+        lane_start_tracking(lane, idx);
     } else {
+        lane_stop_tracking(lane);
         [lane.panel orderFrontRegardless];
     }
     lane.shown = YES;
@@ -770,14 +896,16 @@ int32_t cua_hal_overlay_describe_lane(uint32_t slot, char *out, int32_t cap) {
         CuaLanePanel *p = lane.panel;
         bool nonact = (p.styleMask & NSWindowStyleMaskNonactivatingPanel) != 0;
         bool in_cycle = (p.collectionBehavior & NSWindowCollectionBehaviorIgnoresCycle) == 0;
+        bool transient = (p.collectionBehavior & NSWindowCollectionBehaviorTransient) != 0;
         json = [NSString stringWithFormat:
             @"{\"exists\":true,\"visible\":%s,\"key\":%s,\"can_key\":%s,\"can_main\":%s,"
              "\"nonactivating\":%s,\"ignores_mouse\":%s,\"sharing_none\":%s,\"in_cycle\":%s,"
-             "\"level\":%ld,\"app_active\":%s,\"policy\":%ld,\"rim\":%s,\"rim_animating\":%s}",
+             "\"transient\":%s,\"level\":%ld,\"app_active\":%s,\"policy\":%ld,\"rim\":%s,\"rim_animating\":%s}",
             p.isVisible ? "true" : "false", p.isKeyWindow ? "true" : "false",
             p.canBecomeKeyWindow ? "true" : "false", p.canBecomeMainWindow ? "true" : "false",
             nonact ? "true" : "false", p.ignoresMouseEvents ? "true" : "false",
             p.sharingType == NSWindowSharingNone ? "true" : "false", in_cycle ? "true" : "false",
+            transient ? "true" : "false",
             (long)p.level, app_active ? "true" : "false", policy,
             lane.rim ? "true" : "false", [lane.rim animating] ? "true" : "false"];
     });

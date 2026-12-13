@@ -368,6 +368,15 @@ int32_t cua_hal_capture_window_ocr(uint32_t window_id, int32_t max_w, int32_t ma
     return 0;
 }
 
+int32_t cua_hal_capture_window_ocr_region(uint32_t window_id, int32_t max_w, int32_t max_h, float crop_x, float crop_y, float crop_w, float crop_h, CuaRawNode *out, int32_t cap) {
+    (void)window_id; (void)max_w; (void)max_h;
+    (void)crop_x; (void)crop_y; (void)crop_w; (void)crop_h;
+    (void)out; (void)cap;
+    return 0;
+}
+
+void cua_hal_warm_ocr_async(void) {}
+
 int32_t cua_hal_capture_window_jpeg(uint32_t window_id, int32_t max_dim, int32_t quality, const CuaSomBox *som_boxes, int32_t som_count, uint8_t **out_bytes, int32_t *out_w, int32_t *out_h) {
     (void)som_boxes; (void)som_count;
     if (out_bytes) *out_bytes = NULL;
