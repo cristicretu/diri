@@ -93,6 +93,10 @@ test_key_equivalent_route :: proc(t: ^testing.T) {
 	testing.expect_value(t, diri_key_equivalent_route(i32(Key_Code.Num_1), MOD_CMD, '1', false), 1)
 	testing.expect_value(t, diri_key_equivalent_route(i32(Key_Code.Num_1), MOD_CMD, '1', true), 1)
 	testing.expect_value(t, diri_key_equivalent_route(i32(Key_Code.Equal), MOD_CMD, '=', true), 1)
+	// ⌘↑/⌘↓ and ⌘⌥↑/⌘⌥↓ switch sessions, even from a web page.
+	testing.expect_value(t, diri_key_equivalent_route(i32(Key_Code.Down), MOD_CMD, 0, true), 1)
+	testing.expect_value(t, diri_key_equivalent_route(i32(Key_Code.Up), MOD_CMD | MOD_ALT, 0, true), 1)
+	testing.expect_value(t, diri_key_equivalent_route(i32(Key_Code.Down), MOD_CMD | MOD_ALT, 0, false), 1)
 	// ⌘←/⌘⌫/⌘↩ edit Diri's own fields, but belong to the page when it has focus.
 	testing.expect_value(t, diri_key_equivalent_route(i32(Key_Code.Left), MOD_CMD, 0, false), 1)
 	testing.expect_value(t, diri_key_equivalent_route(i32(Key_Code.Left), MOD_CMD, 0, true), 0)

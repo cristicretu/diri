@@ -4980,7 +4980,14 @@ app_frame :: proc "c" (
 			if sbc_confirm_key(&g_app, ev) do continue // sidebar_close.odin
 			keys_ctx := keys_app_ctx(&g_app) // keybindings.odin
 			// Commands checked before open menus and fields see the key (⌘↑ ⌘↓ ⌘R).
-			#partial switch keys_resolve(&g_keys, ev, keys_ctx, .Early) {
+			#partial switch kc := keys_resolve(&g_keys, ev, keys_ctx, .Early); kc {
+			case .Pane_Left, .Pane_Right, .Pane_Up, .Pane_Down:
+				dx := kc == .Pane_Left ? -1 : kc == .Pane_Right ? 1 : 0
+				dy := kc == .Pane_Up ? -1 : kc == .Pane_Down ? 1 : 0
+				if split_focus_toward(&g_app, active_si, dx, dy) do continue // toolbar.odin
+				// No pane that way: ⌘⌥↑ / ⌘⌥↓ go to the session before / after, like ⌘[ / ⌘] in one pane.
+				if dy != 0 do cycle_sidebar_session(&g_app, &sg, dy)
+				continue
 			case .Session_Previous:
 				cycle_sidebar_session(&g_app, &sg, -1)
 				continue
@@ -5137,12 +5144,6 @@ app_frame :: proc "c" (
 				} else {
 					cycle_sidebar_session(&g_app, &sg, dir) // one pane: the session before / after
 				}
-				continue
-			case .Pane_Left, .Pane_Right, .Pane_Up, .Pane_Down:
-				if active_si < 0 do continue
-				dx := kc == .Pane_Left ? -1 : kc == .Pane_Right ? 1 : 0
-				dy := kc == .Pane_Up ? -1 : kc == .Pane_Down ? 1 : 0
-				_ = split_focus_toward(&g_app, active_si, dx, dy) // toolbar.odin
 				continue
 			case .Session_Previous, .Session_Next:
 				cycle_sidebar_session(&g_app, &sg, kc == .Session_Next ? 1 : -1)
