@@ -32,7 +32,7 @@ g_keys_ui: Keys_Ui
 
 // The order rows appear in: what people reach for first.
 KEYS_ROW_ORDER := [?]Key_Cmd{
-	.Palette_Open, .Session_New, .Terminal_New, .Note_New, .Browser_New, .Folder_Open,
+	.Palette_Open, .Session_New, .Terminal_New, .Terminal_New_Session, .Note_New, .Browser_New, .Folder_Open,
 	.History_Open, .Chat_Find, .Session_Rename, .Tab_Close, .Session_Reopen,
 	.Pane_Split_Right, .Pane_Split_Down, .Pane_Previous, .Pane_Next, .Pane_Left, .Pane_Right, .Pane_Up, .Pane_Down,
 	.Session_Previous, .Session_Next,
@@ -157,7 +157,8 @@ KEY_CMD_LABELS := [Locale][Key_Cmd]string {
 		.Pane_Right = "Pane to the right",
 		.Pane_Up = "Pane above",
 		.Pane_Down = "Pane below",
-		.Terminal_New = "New terminal",
+		.Terminal_New = "New terminal in split",
+		.Terminal_New_Session = "New terminal",
 		.Note_New = "New note",
 		.Browser_New = "New browser",
 		.Palette_Open = "Command palette",
@@ -195,7 +196,8 @@ KEY_CMD_LABELS := [Locale][Key_Cmd]string {
 		.Pane_Right = "Panel a la derecha",
 		.Pane_Up = "Panel de arriba",
 		.Pane_Down = "Panel de abajo",
-		.Terminal_New = "Nueva terminal",
+		.Terminal_New = "Nueva terminal en división",
+		.Terminal_New_Session = "Nueva terminal",
 		.Note_New = "Nueva nota",
 		.Browser_New = "Nuevo navegador",
 		.Palette_Open = "Paleta de comandos",
@@ -233,7 +235,8 @@ KEY_CMD_LABELS := [Locale][Key_Cmd]string {
 		.Pane_Right = "右侧面板",
 		.Pane_Up = "上方面板",
 		.Pane_Down = "下方面板",
-		.Terminal_New = "新建终端",
+		.Terminal_New = "在分屏中新建终端",
+		.Terminal_New_Session = "新建终端",
 		.Note_New = "新建笔记",
 		.Browser_New = "新建浏览器",
 		.Palette_Open = "命令面板",

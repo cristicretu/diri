@@ -28,9 +28,10 @@ Without any setup, the agent works in a separate browser that stays out of sight
 
 Connect your browser if agents should see pages where you are signed in.
 
-1. Open **Settings › General** and click **Set up** next to **Your browser**.
-2. Your browser opens its extensions page, and Finder shows the Diri extension.
-3. Drag the extension into the browser.
+1. Open **Settings › Computer use** and click **Guided setup** (or **Set up** next to **Your browser**).
+2. Your browser opens its extensions page, and Finder highlights the `browser-extension` folder.
+3. Turn on **Developer mode** in the top-right corner of the extensions page, then drag the `browser-extension` folder onto the page.
+4. Diri detects the connection automatically and returns you to your chat.
 
 This works in Chrome, Arc, Brave, Edge, Chromium, Vivaldi and Helium. The first time a chat needs a web page, Diri also offers to set this up. If you choose **Not now**, agents keep using the separate browser.
 
@@ -47,7 +48,7 @@ Agents can read, click, type and scroll in other apps, including the iOS Simulat
 
 > Open the order export in Numbers and check the totals against the invoices.
 
-This needs two macOS permissions, **Accessibility** and **Screen Recording**. Web pages need neither. **Settings › General › Computer use** tells you if one is missing.
+This needs two macOS permissions, **Accessibility** and **Screen Recording**. Web pages need neither. **Settings › Computer use** shows what is enabled and walks you through setup step by step.
 
 Only one agent at a time can use a window or a tab. If an app does come to the front, Diri puts yours back and the agent tells you. Ask the agent if you want to see the app.
 

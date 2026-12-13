@@ -236,3 +236,35 @@ test_layout_restore_missing_sessions :: proc(t: ^testing.T) {
 	layout_restore_from_bytes(app, transmute([]u8)string(`not json`))
 	testing.expect(t, before == app.splits)
 }
+
+@(test)
+test_split_show_beside :: proc(t: ^testing.T) {
+	app := test_app(4)
+	defer free(app)
+	// Unsplit: a new split with the shell on the right.
+	testing.expect(t, split_show_beside(app, 0, 1))
+	si, _ := find_split_for_agent(app, 0)
+	testing.expect(t, si >= 0)
+	sp := &app.splits[si]
+	testing.expect_value(t, sp.pane_count, 2)
+	testing.expect_value(t, sp.panes[1], 1)
+	testing.expect_value(t, app.active_agent, 1)
+
+	// Split already: the next shell takes the pane beside the current session, left or right.
+	select_agent(app, 0)
+	testing.expect(t, split_show_beside(app, 0, 2))
+	testing.expect_value(t, sp.pane_count, 2)
+	testing.expect_value(t, sp.panes[0], 0)
+	testing.expect_value(t, sp.panes[1], 2)
+	testing.expect_value(t, split_pane_id(sp, 1), "t2")
+	testing.expect_value(t, app.active_agent, 2)
+	osi, _ := find_split_for_agent(app, 1)
+	testing.expect_value(t, osi, -1) // out of the split, still a session
+	testing.expect_value(t, app.agent_count, 4)
+	testing.expect(t, split_show_beside(app, 2, 3))
+	testing.expect_value(t, sp.panes[0], 3)
+	testing.expect_value(t, sp.panes[1], 2)
+
+	testing.expect(t, !split_show_beside(app, 2, 3), "already beside it")
+	testing.expect(t, !split_show_beside(app, -1, 1), "nothing to split beside")
+}

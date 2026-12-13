@@ -48,8 +48,8 @@ changed command. Comments in the file are not kept.
 ## Matching
 
 A key matches a binding when the key is the same and its modifiers are the binding's. The defaults
-keep the slack the old hard-coded checks had: ⌘J fired with any other modifier held, ⌘P only without
-⇧, ⌘⇧T was separate from ⌘T. That slack is `ignore` on a default; keys from the file are exact. Of
+keep the slack the old hard-coded checks had: ⌘J fires with ⌥ or ⌃ held (⌘⇧J is its own command), ⌘P
+only without ⇧, ⌘⇧T was separate from ⌘T. That slack is `ignore` on a default; keys from the file are exact. Of
 several matches the one with more modifiers of its own wins, then an exact match, then the later one.
 `test_keys_defaults_match_old_checks` runs every key and modifier combination through the table and
 through a copy of the old checks.

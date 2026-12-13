@@ -4753,7 +4753,7 @@ static void setup_menu(NSString *app_name) {
     add_key_menu_item(file_menu, @"Split Down", @"d",
                       NSEventModifierFlagCommand | NSEventModifierFlagShift, DIRI_KEY_D, 8 | 1);
     add_key_menu_item(file_menu, @"New Launchpad", @"n", NSEventModifierFlagCommand, DIRI_KEY_N, 8);
-    add_key_menu_item(file_menu, @"New Terminal", @"j", NSEventModifierFlagCommand, DIRI_KEY_J, 8);
+    add_key_menu_item(file_menu, @"New Terminal in Split", @"j", NSEventModifierFlagCommand, DIRI_KEY_J, 8);
     [file_menu addItem:[NSMenuItem separatorItem]];
     add_key_menu_item(file_menu, @"Rename Session", @"r", NSEventModifierFlagCommand, DIRI_KEY_R, 8);
     add_key_menu_item(file_menu, @"Close Tab", @"w", NSEventModifierFlagCommand, DIRI_KEY_W, 8);
