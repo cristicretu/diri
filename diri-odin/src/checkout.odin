@@ -250,7 +250,7 @@ checkout_pill_label :: proc(c: ^Checkout_State, loc: Locale, out_buf: []u8) -> s
 }
 
 // Thread-safe direct-exec git worktree creator (safe to run on GCD background queue — zero main-thread beachball!)
-checkout_create_worktree_direct :: proc(repo_path, base_branch: string, seq: int, allocator := context.allocator) -> (string, bool) {
+checkout_create_worktree_direct :: proc(repo_path, base_branch: string, seq: int, allocator := context.allocator, branch := "") -> (string, bool) {
 	clean := strings.trim_right(strings.trim_space(repo_path), "/")
 	if len(clean) == 0 do return "", false
 
@@ -277,6 +277,10 @@ checkout_create_worktree_direct :: proc(repo_path, base_branch: string, seq: int
 	stamp := u64(time.to_unix_seconds(time.now())) & 0xFFFFF
 	wt_tag := fmt.tprintf("%x-%d", stamp, seq)
 	new_branch := fmt.tprintf("diri/%s-%s", repo_slug, wt_tag)
+	if len(branch) > 0 {
+		if !checkout_is_safe_branch_name(branch) do return "", false
+		new_branch = branch
+	}
 
 	wt_root := fmt.tprintf("%s/worktrees", diri_data_dir(context.temp_allocator))
 	when ODIN_OS == .Darwin {
@@ -341,4 +345,30 @@ test_checkout_repo_inspect_and_label :: proc(t: ^testing.T) {
 	testing.expect(t, checkout_is_safe_branch_name("feat/ui-2"))
 	testing.expect(t, !checkout_is_safe_branch_name("--exec"))
 	testing.expect(t, !checkout_is_safe_branch_name("a..b"))
+}
+
+// diri_open_session with worktree + branch + base (mcp_diri.odin): the named branch from the base.
+@(test)
+test_checkout_worktree_named_branch :: proc(t: ^testing.T) {
+	defer free_all(context.temp_allocator)
+	tmp := fmt.tprintf("/tmp/diri-wt-named-%d", time.to_unix_nanoseconds(time.now()))
+	defer os.remove_all(tmp)
+	run :: proc(args: ..string) -> bool {
+		state, _, _, err := proc_exec(os.Process_Desc{command = args}, context.temp_allocator)
+		return err == nil && state.exited && state.exit_code == 0
+	}
+	if !testing.expect(t, run("git", "init", "-q", "-b", "main", tmp)) do return
+	if !testing.expect(t, run("git", "-C", tmp, "-c", "user.email=t@t", "-c", "user.name=t", "commit", "-q", "--allow-empty", "-m", "one")) do return
+	path, ok := checkout_create_worktree_direct(tmp, "main", 7, context.temp_allocator, "neon/prd-1-fix")
+	if !testing.expect(t, ok, "made") do return
+	defer {
+		_ = run("git", "-C", tmp, "worktree", "remove", "--force", path)
+		_ = os.remove_all(path)
+	}
+	testing.expect(t, os.is_dir(path))
+	testing.expect(t, run("git", "-C", path, "rev-parse", "--verify", "--quiet", "refs/heads/neon/prd-1-fix"), "on the named branch")
+	_, bad := checkout_create_worktree_direct(tmp, "main", 8, context.temp_allocator, "bad name;rm")
+	testing.expect(t, !bad, "an unsafe branch name is refused")
+	_, taken := checkout_create_worktree_direct(tmp, "main", 9, context.temp_allocator, "neon/prd-1-fix")
+	testing.expect(t, !taken, "a branch that exists is refused")
 }

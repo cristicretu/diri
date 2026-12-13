@@ -581,6 +581,8 @@ test_live_child_reply_reaches_parent_at_turn_end :: proc(t: ^testing.T) {
 	if len(p.messages) == 1 {
 		testing.expect_value(t, p.messages[0].text, "Found it.")
 		testing.expect(t, p.messages[0].mention.relay, "the parent's agent gets it with its next turn")
+		testing.expect(t, group_agent_only(&p.messages[0]), "it wasn't tagged: not drawn in the person's chat")
+		testing.expect(t, reply_steered_away(&p.messages[0], false, "t-parent", 0), "the chat skips it")
 		testing.expect_value(t, p.messages[0].mention.child_thread_id, "t-live")
 	}
 
@@ -683,4 +685,74 @@ test_relay_after_the_persons_queue :: proc(t: ^testing.T) {
 	post_relay(d, "Ready.")
 	testing.expect(t, !daemon_relay_turn(d, 0), "the queue first")
 	testing.expect(t, d.state.threads[0].messages[len(d.state.threads[0].messages) - 1].mention.relay, "still owed")
+}
+
+// A session the agent opened writes to it (diri_send_message) mid-turn: it waits for the turn like
+// a reply. It is not a queued follow-up with Steer, not a message in the person's name, and not
+// drawn in the chat.
+@(test)
+test_child_message_to_parent_is_a_relay_not_a_queued_prompt :: proc(t: ^testing.T) {
+	defer free_all(context.temp_allocator)
+	l: Live_Test
+	_, _ = live_test_begin(&l)
+	defer live_test_end(&l)
+	d := &l.d
+	append(&d.state.threads, Store_Thread{id = strings.clone("t-kid"), title = strings.clone("PRD-1 fix"), parent_id = strings.clone("t-live"), model_id = strings.clone("gemini-4-neon-high"), group_idx = -1})
+	feed(&l, replay("m-one"))
+	started := AGENT_STARTED
+	feed(&l, ..started[:]) // subagents keep the process up past the turn
+
+	daemon_handle_client_line(d, -1, `{"op":"send","thread_id":"t-live","prompt":"Blocked: need the ticket text.","mode":"queue","sender_session_id":"t-kid"}`)
+	th := &d.state.threads[store_find_thread(&d.state, "t-live")]
+	testing.expect_value(t, len(th.queued), 0)
+	testing.expect_value(t, len(th.messages), 3)
+	m := &th.messages[len(th.messages) - 1]
+	testing.expect(t, !m.from_user, "not in the person's name")
+	testing.expect(t, m.mention.relay && group_agent_only(m), "for the agent only")
+	testing.expect_value(t, m.mention.child_thread_id, "t-kid")
+	daemon_relay_pump(d)
+	testing.expect_value(t, live_test_written(&l), "") // mid-turn: nothing interrupts it
+
+	feed(&l, says("Started."), TURN_OVER)
+	daemon_relay_pump(d)
+	w := live_test_written(&l)
+	testing.expect(t, strings.contains(w, "Blocked: need the ticket text.") && strings.contains(w, `Message from \"PRD-1 fix\" (Diri session t-kid)`), w)
+}
+
+// The person's answer to a question goes in as theirs, even when the turn that asked was a child's.
+@(test)
+test_ask_answer_is_not_routed_as_a_child_message :: proc(t: ^testing.T) {
+	defer free_all(context.temp_allocator)
+	l: Live_Test
+	_, _ = live_test_begin(&l)
+	defer live_test_end(&l)
+	d := &l.d
+	append(&d.state.threads, Store_Thread{id = strings.clone("t-kid"), parent_id = strings.clone("t-live"), group_idx = -1})
+	feed(&l, replay("m-one"))
+	daemon_handle_client_line(d, -1, `{"op":"send","thread_id":"t-live","prompt":"B","mode":"queue","sender_session_id":"t-kid","ask_answer":true}`)
+	th := &d.state.threads[store_find_thread(&d.state, "t-live")]
+	for &m in th.messages do testing.expect(t, !group_agent_only(&m), "the answer is the person's")
+}
+
+// Reports from before agent_only existed are recognised by their label; tagged blocks still draw.
+@(test)
+test_agent_only_covers_old_reports_not_tag_blocks :: proc(t: ^testing.T) {
+	old_report := Store_Message{text = "(blocked) need X", mention = Message_Mention_Info{is_cross_agent = true, relay = true, reply_to_sender = GROUP_FROM_REPORT, child_thread_id = "t-kid"}}
+	testing.expect(t, group_agent_only(&old_report), "an old report is not drawn")
+	block := Store_Message{text = "Looks fine.", mention = Message_Mention_Info{is_cross_agent = true, reply_to_sender = "You", child_thread_id = "t-neon"}}
+	testing.expect(t, !group_agent_only(&block), "a tagged agent's reply is drawn")
+	testing.expect(t, !reply_steered_away(&block, false, "t-p", 1), "and the chat keeps it")
+	mine := Store_Message{from_user = true, text = "hi"}
+	testing.expect(t, !group_agent_only(&mine))
+}
+
+// diri_open_sessions: a shared brief plus one task each.
+@(test)
+test_open_sessions_prompt_keeps_the_shared_brief :: proc(t: ^testing.T) {
+	defer free_all(context.temp_allocator)
+	testing.expect_value(t, mcp_open_sessions_prompt("TICKET: PRD-1\n\n{shared}", "Do the work."), "TICKET: PRD-1\n\nDo the work.")
+	testing.expect_value(t, mcp_open_sessions_prompt("TICKET: PRD-1", "Do the work."), "TICKET: PRD-1\n\nDo the work.")
+	testing.expect_value(t, mcp_open_sessions_prompt("", "Do the work."), "Do the work.")
+	testing.expect_value(t, mcp_open_sessions_prompt("Only mine", ""), "Only mine")
+	testing.expect_value(t, mcp_open_sessions_prompt("A {shared} B {shared}", "x"), "A x B x")
 }

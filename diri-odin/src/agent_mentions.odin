@@ -84,6 +84,9 @@ Message_Mention_Info :: struct {
 	// A reply from a session an agent opened or tagged: the parent's agent has not read it yet and
 	// gets it with its next turn (group_relay_prompt, group_chat.odin).
 	relay:            bool,
+	// For the parent's agent only, never drawn in the chat: what a session it opened (not tagged)
+	// reported, replied or asked. Only tagged agents speak in the person's timeline (group_chat.odin).
+	agent_only:       bool,
 }
 
 Sidebar_Tree_Entry :: struct {
@@ -722,6 +725,7 @@ message_mention_info_clone :: proc(src: ^Message_Mention_Info, allocator := cont
 		failed           = src.failed,
 		error_text       = strings.clone(src.error_text, allocator),
 		relay            = src.relay,
+		agent_only       = src.agent_only,
 	}
 }
 
@@ -755,6 +759,7 @@ message_mention_info_write_json :: proc(sb: ^strings.Builder, info: ^Message_Men
 	if info.pending do strings.write_string(sb, ",\"pending\":true")
 	if info.failed do strings.write_string(sb, ",\"failed\":true")
 	if info.relay do strings.write_string(sb, ",\"relay\":true")
+	if info.agent_only do strings.write_string(sb, ",\"agent_only\":true")
 	if len(info.error_text) > 0 {
 		strings.write_string(sb, ",\"error_text\":")
 		json_write_str(sb, info.error_text)
@@ -775,6 +780,7 @@ message_mention_info_from_json :: proc(obj: json.Object, allocator := context.al
 		failed           = json_obj_bool(obj, "failed", false),
 		error_text       = strings.clone(json_obj_str(obj, "error_text", ""), allocator),
 		relay            = json_obj_bool(obj, "relay", false),
+		agent_only       = json_obj_bool(obj, "agent_only", false),
 	}
 }
 
