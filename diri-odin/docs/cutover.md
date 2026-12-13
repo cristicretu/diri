@@ -290,6 +290,13 @@ To withdraw: `appcast.py withdraw-beta`, then upload the file again. The script 
    origin/main and then the commands that script prints. The feed row is the last Mac step, and
    taking it out again withdraws the offer.
 4. One release later, drop 1.0's `bin/` except the wake helper, once telemetry shows no 1.0 Engines.
+   Done another way from 2026-12-13: 1.0's feeds stay on **2.0.4, the hop**, which carries all of
+   `bin/`; Sparkle updates it to the newest. Ordinary releases use `package_cutover.sh <v> --odin`:
+   a 16 MB build (44 before) with only the wake helper and a `dirijor` that says 1.0 was replaced
+   (`scripts/diri1-dirijor-stub.sh`), no row in 1.0's feeds. Sparkle reaches only Odin installs,
+   whose daemon has already stopped 1.0's Engine ("Running 1.0 agents"); running holders need no
+   file on disk. `--everyone` makes a new hop, only when the build 1.0 installs must change (a
+   fix to the import itself).
 
 Done on 2026-12-12 up to step 3, with 2.0.1. The pilot's beta feed is withdrawn
 (`appcast-diri2-beta.json` with no rows): 0.12 on that channel reads the stable feed too, so it gets
