@@ -648,6 +648,28 @@ split_add_session :: proc(app: ^App_State, dragged_idx: int, side: Split_Drop_Si
 	return true
 }
 
+// Shows session `idx` beside `anchor` and focuses it. When `anchor` is already split, `idx` takes
+// the next pane; the session there leaves the split, not the sidebar.
+split_show_beside :: proc(app: ^App_State, anchor, idx: int) -> bool {
+	if anchor < 0 || anchor >= app.agent_count || idx < 0 || idx >= app.agent_count || anchor == idx do return false
+	if osi, _ := find_split_for_agent(app, idx); osi >= 0 do return false
+	si, pi := find_split_for_agent(app, anchor)
+	if si < 0 {
+		app.active_agent = anchor
+		return split_add_session(app, idx, .Right)
+	}
+	sp := &app.splits[si]
+	save_current_scroll_positions(app)
+	ri := (pi + 1) % sp.pane_count
+	sp.panes[ri] = idx
+	split_set_pane_id(sp, ri, agent_id(&app.agents[idx]))
+	sp.draft_serial[ri] = 0
+	app.split_vis.pane_scrolls[ri] = {}
+	app.split_vis.pane_auto_scroll[ri] = true
+	select_agent(app, idx)
+	return true
+}
+
 // Helper: find Store_Thread for any sidebar agent index (returns nil for .Terminal panes!)
 app_store_thread_for_agent :: proc(app: ^App_State, agent_idx: int) -> ^Store_Thread {
 	if !app.client.has_state || agent_idx < 0 || agent_idx >= app.agent_count do return nil

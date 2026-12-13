@@ -228,7 +228,8 @@ Press <kbd>⌘</kbd><kbd>/</kbd> in Diri for a short list. To do something witho
 | Keys | Action |
 | --- | --- |
 | <kbd>⌘</kbd><kbd>T</kbd> or <kbd>⌘</kbd><kbd>N</kbd> | New session |
-| <kbd>⌘</kbd><kbd>J</kbd> | New terminal |
+| <kbd>⌘</kbd><kbd>J</kbd> | New terminal in a split, in the current session's folder |
+| <kbd>⇧</kbd><kbd>⌘</kbd><kbd>J</kbd> | New terminal in the current session's folder |
 | <kbd>⇧</kbd><kbd>⌘</kbd><kbd>N</kbd> | New note |
 | <kbd>⇧</kbd><kbd>⌘</kbd><kbd>B</kbd> | New browser page |
 | <kbd>⌘</kbd><kbd>P</kbd> | Open a folder |

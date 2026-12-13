@@ -46,7 +46,7 @@ old_shortcut :: proc(ev: Event, dialog: bool) -> (cmd: Key_Cmd, early: bool) {
 	case .Minus:     return .Zoom_Out, false
 	case .Num_0:     return .Zoom_Reset, false
 	case .V, .X, .C: return .None, false // copy / paste, not commands
-	case .J:         return .Terminal_New, false
+	case .J:         return shift ? .Terminal_New_Session : .Terminal_New, false
 	case .K:         return .Palette_Open, false
 	case .P:         if !shift do return .Folder_Open, false
 	}

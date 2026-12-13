@@ -314,6 +314,7 @@ agent_push_i18n_msg :: proc(a: ^Agent_Thread, from_user: bool, key: Str_Id) {
 Cmd_Item_Kind :: enum {
 	New_Chat,
 	New_Terminal,
+	New_Terminal_Split,
 	New_Browser,
 	New_Note,
 	Launch_Tui,
@@ -1986,7 +1987,27 @@ ensure_terminal_spawned :: proc(app: ^App_State, idx: int) -> ^Term_Session {
 	return ts
 }
 
-create_terminal_session :: proc(app: ^App_State, group_idx: int = -2, agent: Tui_Agent_Kind = .Shell) -> int {
+// ⌘J (split) / ⇧⌘J: a shell in the current session's folder and project, or in the selected
+// project's folder when no session is open. In a split the shell takes the pane beside the current
+// session (splits.odin, split_show_beside); a focused ⌘D pane takes it whichever key it was.
+terminal_open_here :: proc(app: ^App_State, split: bool) -> int {
+	anchor := (app.active_agent >= 0 && app.active_agent < app.agent_count) ? app.active_agent : -1
+	group := anchor >= 0 ? app.agents[anchor].group : app.new_chat_group
+	cwd := (anchor >= 0 && !remote_agent_is(&app.agents[anchor])) ? strings.clone(active_session_cwd(app), context.temp_allocator) : ""
+	anchor_id := anchor >= 0 ? strings.clone(agent_id(&app.agents[anchor]), context.temp_allocator) : ""
+	draft := split_focused_draft(app)
+	idx := create_terminal_session(app, group, .Shell, cwd)
+	if idx < 0 do return -1
+	if draft != 0 {
+		_ = split_draft_fill(app, draft, idx)
+	} else if split {
+		_ = split_show_beside(app, find_agent_idx_by_id(app, anchor_id), idx)
+	}
+	return idx
+}
+
+// `cwd`: where the shell starts, as is (no new worktree); empty = the project's folder.
+create_terminal_session :: proc(app: ^App_State, group_idx: int = -2, agent: Tui_Agent_Kind = .Shell, cwd := "") -> int {
 	if app.agent_count >= MAX_AGENTS do return -1
 	slot := -1
 	for i in 0 ..< MAX_TERM_SESSIONS {
@@ -2018,7 +2039,7 @@ create_terminal_session :: proc(app: ^App_State, group_idx: int = -2, agent: Tui
 		base_cwd = string(app.groups[gidx].path_buf[:app.groups[gidx].path_len])
 	}
 	want_async_wt := false
-	if len(base_cwd) > 0 {
+	if len(base_cwd) > 0 && len(cwd) == 0 {
 		checkout_sync_for_path(&app.checkout, base_cwd)
 		if app.checkout.mode == .New_Worktree && app.checkout.is_git_repo {
 			want_async_wt = true
@@ -2066,7 +2087,7 @@ create_terminal_session :: proc(app: ^App_State, group_idx: int = -2, agent: Tui
 		init_cols, init_rows, _ := app_initial_term_size(app)
 		ts = term_session_create(init_cols, init_rows, app.dark_mode)
 		open_argv_attach(ts) // open_handler.odin
-		if !term_session_spawn(ts, agent, len(g_open_cwd) > 0 ? g_open_cwd : base_cwd) {
+		if !term_session_spawn(ts, agent, len(g_open_cwd) > 0 ? g_open_cwd : (len(cwd) > 0 ? cwd : base_cwd)) {
 			term_session_destroy(ts)
 			return -1
 		}
@@ -2089,10 +2110,10 @@ create_terminal_session :: proc(app: ^App_State, group_idx: int = -2, agent: Tui
 		group        = gidx,
 		sort_ts      = diri_now_unix(),
 	}
+	if start := len(cwd) > 0 ? cwd : base_cwd; len(start) > 0 {
+		a.term_cwd_len = copy(a.term_cwd_buf[:], start)
+	}
 	if len(base_cwd) > 0 {
-		cn := min(len(base_cwd), len(a.term_cwd_buf))
-		copy(a.term_cwd_buf[:cn], base_cwd[:cn])
-		a.term_cwd_len = cn
 		gn := min(len(base_cwd), len(a.term_group_path_buf))
 		copy(a.term_group_path_buf[:gn], base_cwd[:gn])
 		a.term_group_path_len = gn
@@ -3037,14 +3058,15 @@ build_command_entries :: proc(app: ^App_State, query: string, out: ^[48]Cmd_Entr
 	if remote_palette_active(app) do return remote_palette_entries(app, query, out)
 	if folder_palette_active(app) do return folder_palette_entries(app, query, out)
 	n := 0
-	actions := [12]struct {
+	actions := [13]struct {
 		kind: Cmd_Item_Kind,
 		key:  Str_Id,
 		sc:   Key_Cmd, // its keys, from keybindings.odin
 	}{
 		{.New_Chat, .Cmd_New_Chat, .Session_New},
 		{.Open_Folder, .Cmd_Open_Folder, .Folder_Open},
-		{.New_Terminal, .Cmd_New_Terminal, .Terminal_New},
+		{.New_Terminal, .Cmd_New_Terminal, .Terminal_New_Session},
+		{.New_Terminal_Split, .Cmd_New_Terminal_Split, .Terminal_New},
 		{.New_Browser, .Launch_Browser, .Browser_New},
 		{.New_Note, .Launch_Notes, .Note_New},
 		{.Toggle_Theme, .Cmd_Toggle_Theme, .Theme_Toggle},
@@ -3121,8 +3143,8 @@ execute_command :: proc(app: ^App_State, entry: Cmd_Entry, dlg_r, settings_r: Re
 		_ = rename_start(app, app.active_agent)
 	case .New_Chat:
 		start_new_chat_home(app)
-	case .New_Terminal:
-		execute_launcher_item(app, Launcher_Item{kind = .Terminal, id = "tool:terminal"}, -2, open_in_split)
+	case .New_Terminal, .New_Terminal_Split:
+		_ = terminal_open_here(app, open_in_split || entry.kind == .New_Terminal_Split)
 	case .New_Browser:
 		execute_launcher_item(app, Launcher_Item{kind = .Browser, id = "tool:browser"}, -2, open_in_split)
 	case .New_Note:
@@ -5078,11 +5100,11 @@ app_frame :: proc "c" (
 				}
 				persist_prefs_to_daemon(&g_app)
 				continue
-			case .Terminal_New:
+			case .Terminal_New, .Terminal_New_Session:
 				for g_app.beh.overlay_count > 0 {
 					behavior_dismiss_top(&g_app.beh)
 				}
-				_ = create_terminal_session(&g_app, -1, .Shell)
+				_ = terminal_open_here(&g_app, kc == .Terminal_New)
 				active_is_term = !is_home && g_app.active_agent >= 0 && g_app.active_agent < g_app.agent_count && g_app.agents[g_app.active_agent].kind == .Terminal
 				continue
 			case .Palette_Open:
@@ -7625,7 +7647,7 @@ app_frame :: proc "c" (
 						}
 					} else if e.kind == .Open_Closed_Note {
 						// a note row: no icon, like an open note's row
-					} else if e.kind == .New_Terminal {
+					} else if e.kind == .New_Terminal || e.kind == .New_Terminal_Split {
 						draw_terminal_icon(&dl, ir.x + 16, ir.y + 16, sel ? th.text : th.text_muted, 13.0)
 					} else if e.kind == .Open_Folder {
 						draw_ui_icon(&dl, .Folder, ir.x + 16, ir.y + 16, 13.0, sel ? th.text : th.text_muted)
