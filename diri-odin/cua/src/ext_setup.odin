@@ -574,10 +574,14 @@ ext_manifest_version :: proc(dir: string) -> string {
 // The browser a native host reported ("Helium", "Google Chrome", "Brave Browser").
 ext_browser_by_name :: proc(app: string) -> (Ext_Browser, bool) {
 	if len(app) == 0 do return {}, false
+	for b in EXT_BROWSERS {
+		if strings.equal_fold(b.name, app) || strings.equal_fold(strings.trim_suffix(b.app, ".app"), app) {
+			return b, true
+		}
+	}
 	low := strings.to_lower(app, context.temp_allocator)
 	for b in EXT_BROWSERS {
-		if strings.equal_fold(b.name, app) || strings.equal_fold(strings.trim_suffix(b.app, ".app"), app) ||
-		   strings.contains(low, strings.to_lower(b.name, context.temp_allocator)) {
+		if strings.contains(low, strings.to_lower(b.name, context.temp_allocator)) {
 			return b, true
 		}
 	}

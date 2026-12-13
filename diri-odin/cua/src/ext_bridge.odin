@@ -261,7 +261,7 @@ ext_reload_due :: proc(c: ^Ext_Conn, expected := EXT_EXPECTED_VERSION) -> bool {
 	_ = ext_refresh_installed(ext_bundled_extension_dir(), installed)
 	if ext_manifest_version(installed) != expected do return false
 	id := len(c.profile_dir) > 0 ? c.profile_dir : "unknown"
-	marker := fmt.tprintf("%s/reloaded-%s-%s-%s", ext_bridge_dir(), ext_tag(c.browser), ext_tag(id), ext_tag(c.version))
+	marker := fmt.tprintf("%s/reloaded-%s-%s-%s-%s", ext_bridge_dir(), ext_tag(c.browser), ext_tag(id), ext_tag(c.version), ext_tag(expected))
 	if os.exists(marker) do return false
 	return os.write_entire_file(marker, transmute([]u8)string("1\n")) == nil
 }

@@ -709,6 +709,16 @@ test_ext_refresh_and_reload_once :: proc(t: ^testing.T) {
 	testing.expect(t, !ext_reload_due(&c, "1.6.0")) // the folder is not at 1.6.0 yet
 	testing.expect(t, ext_reload_due(&c, "1.5.0"))
 	testing.expect(t, !ext_reload_due(&c, "1.5.0"))
+	write(installed, "1.6.0", "newer")
+	testing.expect(t, ext_reload_due(&c, "1.6.0")) // a newer target version can still trigger one reload
+	testing.expect(t, !ext_reload_due(&c, "1.6.0"))
+	when ODIN_OS == .Darwin {
+		canary, ok_c := ext_browser_by_name("Google Chrome Canary")
+		testing.expect(t, ok_c && canary.name == "Chrome Canary", canary.name)
+		beta, ok_b := ext_browser_by_name("Google Chrome Beta")
+		testing.expect(t, ok_b && beta.name == "Chrome Beta", beta.name)
+	}
+	write(installed, "1.5.0", "new")
 	c_other := Ext_Conn{browser = "Helium", profile_dir = "Default", version = "1.4.0"}
 	testing.expect(t, ext_reload_due(&c_other, "1.5.0"))
 	c_old := Ext_Conn{browser = "Helium", profile_dir = "Profile 3", version = "1.0.0"}
