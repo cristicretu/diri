@@ -96,7 +96,17 @@ typedef struct {
     uint32_t mods; // 1=shift, 2=ctrl, 4=alt, 8=cmd
     char text[64];
     int32_t text_len;
+    int32_t phase; // scroll gesture phase (DIRI_SCROLL_PHASE_*); 0 when the platform does not say
 } DiriEvent;
+
+enum {
+    DIRI_SCROLL_PHASE_NONE = 0,
+    DIRI_SCROLL_PHASE_BEGAN = 1,
+    DIRI_SCROLL_PHASE_CHANGED = 2,
+    DIRI_SCROLL_PHASE_ENDED = 3,
+    DIRI_SCROLL_PHASE_CANCELLED = 4,
+    DIRI_SCROLL_PHASE_MOMENTUM = 5,
+};
 
 typedef struct {
     float u0, v0, u1, v1;

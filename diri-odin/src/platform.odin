@@ -122,6 +122,7 @@ Event :: struct {
 	mods:     u32,
 	text:     [64]u8,
 	text_len: i32,
+	phase:    i32, // .Scroll gesture phase (Scroll_Phase, sidebar_swipe.odin); 0 = unknown
 }
 
 Glyph :: struct {

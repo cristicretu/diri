@@ -1575,6 +1575,13 @@ sbg_draw_agent_row_slot :: proc(dl: ^Draw_List, sg: ^Sidebar_Geom, ri: int, app:
 	for k in 0 ..< 2 {
 		if acts[k].w > 0 do acts[k].y += dy
 	}
+	if sw := sb_swipe_offset(app, idx); sw != 0 { // sidebar_swipe.odin: the row follows the fingers
+		sb_swipe_draw_gap(dl, app, rr, sw, th, sm)
+		old := clip_push(dl, rr)
+		defer dl.clip = old
+		rr.x += sw // the hover buttons stay hidden: the row being swiped reads as itself
+		return sbg_draw_row(dl, rr, idx, m, {}, sel, false, 0, app, th, sm, mx, my)
+	}
 	return sbg_draw_row(dl, rr, idx, m, acts, sel, row_hov, 0, app, th, sm, mx, my)
 }
 
