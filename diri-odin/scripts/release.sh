@@ -22,10 +22,12 @@
 #     commit being built; pending checks are waited for.
 #  2. A new worktree of origin/main at that fixed commit, in a temp folder (never your checkout).
 #  3. The odin-vX.Y.Z tag is pushed to that commit, so odin-release.yml builds Linux and Windows
-#     (~12 min) while this Mac builds, signs and notarizes (~6 min, package_cutover.sh --everyone).
+#     (~12 min) while this Mac builds, signs and notarizes (~6 min, package_cutover.sh --odin: the slim
+#     build; Diri 1.0 stays pinned to 2.0.4 and Sparkle takes it on from there, docs/cutover.md).
 #  4. Mac, as soon as it is notarized: the odin-vX.Y.Z release (or the draft the workflow made, if it
-#     was first), diri-appcast.xml on odin-latest, appcast-v2.json on updates (the moment Diri 1.0
-#     Macs are offered it), the vX.Y.Z release for Homebrew, check_release_channels.py.
+#     was first), 1.0's feeds copied forward and the release made GitHub's latest, diri-appcast.xml
+#     on odin-latest (the moment Mac installs are offered it), the vX.Y.Z release for Homebrew,
+#     check_release_channels.py. appcast-v2.json (Diri 1.0's offer) is never touched.
 #  5. Linux and Windows: waits for the workflow, checks every file odin-release.json names against
 #     the release (size, SHA-256, URL) and SHA256SUMS-linux-windows, then uploads odin-release.json
 #     to odin-latest. If the workflow failed, the Mac release stays, odin-release.json is not
@@ -345,13 +347,13 @@ mac_failed() {
 DMG="${OUT}/${BASE}.dmg"; ZIP="${OUT}/${BASE}.zip"
 if [[ -n "${DRY}" && -n "${SKIP_BUILD:-}" ]]; then
     say "SKIP_BUILD: not building the Mac app. Would run in ${SRC}/diri-odin:"
-    printf '  NOTARIZE=1 DIRI1_APP=%q DIRI_CUTOVER_OUT=%q scripts/package_cutover.sh %s --everyone\n' "${DIRI1_APP}" "${OUT}" "${VERSION}"
+    printf '  NOTARIZE=1 DIRI1_APP=%q DIRI_CUTOVER_OUT=%q scripts/package_cutover.sh %s --odin\n' "${DIRI1_APP}" "${OUT}" "${VERSION}"
 else
-    say "[$(stamp)] Building, signing and notarizing the Mac app (package_cutover.sh ${VERSION} --everyone)"
+    say "[$(stamp)] Building, signing and notarizing the Mac app (package_cutover.sh ${VERSION} --odin)"
     notarize=1; [[ -z "${DRY}" ]] || notarize="" # a dry run signs but doesn't notarize
     (cd "${SRC}/diri-odin" && NOTARIZE="${notarize}" DIRI1_APP="${DIRI1_APP}" DIRI_CUTOVER_OUT="${OUT}" \
-        scripts/package_cutover.sh "${VERSION}" --everyone) || mac_failed
-    need=("${DMG}" "${ZIP}" "${OUT}/SHA256SUMS" "${OUT}/go-back-to-diri-1.sh" "${OUT}/appcast-v2.json")
+        scripts/package_cutover.sh "${VERSION}" --odin) || mac_failed
+    need=("${DMG}" "${ZIP}" "${OUT}/SHA256SUMS" "${OUT}/go-back-to-diri-1.sh")
     [[ -n "${DRY}" ]] || need+=("${OUT}/diri-appcast.xml")
     for f in "${need[@]}"; do [[ -s "${f}" ]] || { echo "error: package_cutover.sh left out ${f}" >&2; mac_failed; }; done
     say "[$(stamp)] Mac packages are in ${OUT}"
@@ -373,9 +375,20 @@ if [[ "${state}" == true ]]; then
 elif [[ "${state}" == false ]]; then
     fail "${TAG} is already published; nothing was changed"
 fi
+# GitHub's latest (docs/cutover.md, rule 1): 1.0 before 0.12 reads releases/latest/download/appcast.json,
+# so 1.0's feeds are copied forward unchanged from the current latest before ${TAG} takes the badge.
+FEEDS="$(mktemp -d)"
+publish gh release download --repo "${REPO}" -D "${FEEDS}" -p appcast.json -p linux-release.json -p linux-release.json.sigstore.json
+if [[ -z "${DRY}" ]]; then
+    for f in appcast.json linux-release.json linux-release.json.sigstore.json; do
+        [[ -s "${FEEDS}/${f}" ]] || fail "the current latest release has no ${f}; not moving latest"
+    done
+fi
+publish gh release upload "${TAG}" --repo "${REPO}" --clobber "${FEEDS}/appcast.json" "${FEEDS}/linux-release.json" "${FEEDS}/linux-release.json.sigstore.json"
+publish gh release edit "${TAG}" --repo "${REPO}" --latest
+# Sparkle's feed last: this is the moment every Mac install of Diri 2 is offered ${VERSION}.
+# Diri 1.0's appcast-v2.json stays on its pinned build (package_cutover.sh --everyone changes it).
 publish gh release upload odin-latest --repo "${REPO}" --clobber "${OUT}/diri-appcast.xml"
-# This is the moment every Diri 1.0 Mac (0.12 or later) is offered ${VERSION}.
-publish gh release upload updates --repo "${REPO}" --clobber "${OUT}/appcast-v2.json"
 # Homebrew: BrewTestBot bumps the cask from this release.
 BREW_DMG="${OUT}/diri-${VERSION}-universal.dmg"
 [[ -n "${DRY}" && ! -f "${DMG}" ]] || cp "${DMG}" "${BREW_DMG}"
@@ -383,7 +396,7 @@ publish gh release create "${BREW_TAG}" --repo "${REPO}" --target "${SHA}" --lat
     --title "diri ${VERSION} (Homebrew)" --notes "Same app as ${TAG}, named for Homebrew." "${BREW_DMG}"
 if [[ -z "${DRY}" ]]; then
     python3 -I "${SRC}/diri-odin/scripts/check_release_channels.py" --tag "${TAG}" \
-        || fail "the release channels are unsafe (above). To withdraw the Mac offer, upload appcast-v2.json again without the ${VERSION} row"
+        || fail "the release channels are unsafe (above). To withdraw the Mac offer, upload the previous release's diri-appcast.xml to odin-latest again"
 else
     publish python3 -I scripts/check_release_channels.py --tag "${TAG}"
 fi
@@ -396,10 +409,10 @@ DESKTOP_DONE=""
 release_desktop
 cleanup
 if [[ -n "${DESKTOP_DONE}" ]]; then
-    summary "${VERSION} (${TAG}, Sparkle feed, appcast-v2.json for 1.0, Homebrew ${BREW_TAG}) at ${MAC_AT}" \
+    summary "${VERSION} (${TAG}, Sparkle feed, latest, Homebrew ${BREW_TAG}) at ${MAC_AT}" \
         "${VERSION} (odin-release.json on odin-latest) at $(stamp)" 1
 else
-    summary "${VERSION} (${TAG}, Sparkle feed, appcast-v2.json for 1.0, Homebrew ${BREW_TAG})" \
+    summary "${VERSION} (${TAG}, Sparkle feed, latest, Homebrew ${BREW_TAG})" \
         "not yet (dry run)"
 fi
 exit 0
