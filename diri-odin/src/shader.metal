@@ -54,26 +54,54 @@ static inline float fast_erf(float x) {
 }
 
 
-// ── Screensaver field (kind 13) ─────────────────────────────────────────────
-static inline float ss_hash(float2 p) {
-    float3 p3 = fract(float3(p.xyx) * 0.1031);
-    p3 += dot(p3, p3.yzx + 33.33);
-    return fract((p3.x + p3.y) * p3.z);
+// ── Screensaver rim (kind 13) ───────────────────────────────────────────────
+// The welcome wave's rim (wave.metal): its "colorful" palette in Oklab, flowing along the window's
+// edge in a soft band with a white hairline on the very edge.
+constant float3 ss_pal[7] = {
+    float3(0.8597, 0.0043, 0.1727), float3(0.7967, -0.0461, -0.0999), float3(0.5886, 0.1866, -0.1896),
+    float3(0.6875, 0.1765, -0.0154), float3(0.8215, 0.0669, 0.0947), float3(0.7398, 0.0231, -0.1346),
+    float3(0.8365, -0.0750, -0.0515),
+};
+static inline float3 ss_palette(float v) {
+    float x = fract(v) * 7.0;
+    int i = min(int(x), 6);
+    int j = i == 6 ? 0 : i + 1;
+    float m = fract(x);
+    return mix(ss_pal[i], ss_pal[j], m * m * (3.0 - 2.0 * m));
 }
-static inline float ss_noise(float2 p) {
-    float2 i = floor(p), f = fract(p);
-    float2 u = f * f * (3.0 - 2.0 * f);
-    return mix(mix(ss_hash(i), ss_hash(i + float2(1, 0)), u.x),
-               mix(ss_hash(i + float2(0, 1)), ss_hash(i + float2(1, 1)), u.x), u.y);
+static inline float3 ss_oklab_srgb(float3 c) {
+    float l = c.x + 0.3963377774 * c.y + 0.2158037573 * c.z;
+    float m = c.x - 0.1055613458 * c.y - 0.0638541728 * c.z;
+    float s = c.x - 0.0894841775 * c.y - 1.2914855480 * c.z;
+    l = l * l * l; m = m * m * m; s = s * s * s;
+    float3 lin = saturate(float3(
+         4.0767416621 * l - 3.3077115913 * m + 0.2309699292 * s,
+        -1.2684380046 * l + 2.6097574011 * m - 0.3413193965 * s,
+        -0.0041960863 * l - 0.7034186147 * m + 1.7076147010 * s));
+    return select(1.055 * pow(lin, float3(1.0 / 2.4)) - 0.055, 12.92 * lin, lin <= float3(0.0031308));
 }
-static inline float ss_fbm(float2 p) {
-    float v = 0.0, amp = 0.5;
-    for (int i = 0; i < 4; i++) {
-        v += amp * ss_noise(p);
-        p = float2x2(1.6, 1.2, -1.2, 1.6) * p;
-        amp *= 0.5;
+// How deep p (from the centre) is inside a rounded window, and how far along its edge, as
+// wave.metal's edge_at measures them for points near the edge.
+static inline float2 ss_edge(float2 p, float2 hs, float r) {
+    float ex = max(hs.x - r, 0.0), ey = max(hs.y - r, 0.0), arc = 0.5 * 3.14159265 * r;
+    float quarter = ex + arc + ey;
+    float2 from = hs - abs(p);
+    float depth, s;
+    float2 q = r - from;
+    if (q.x > 0.0 && q.y > 0.0) { // in a corner's arc
+        depth = r - length(q);
+        s = ex + atan2(q.x, q.y) / (0.5 * 3.14159265) * arc;
+    } else if (from.x < from.y) { // a side
+        depth = from.x;
+        s = quarter - abs(p.y);
+    } else { // the top or bottom
+        depth = from.y;
+        s = abs(p.x);
     }
-    return v;
+    float along;
+    if (p.x >= 0.0) along = p.y < 0.0 ? s : 2.0 * quarter - s;
+    else along = p.y >= 0.0 ? 2.0 * quarter + s : 4.0 * quarter - s;
+    return float2(depth, along);
 }
 
 // ── Theme editor (themes.odin / theme_editor.odin) ──────────────────────────
@@ -250,34 +278,46 @@ static inline float4 diri_shade(
         return float4(rgb * a, a);
     }
 
-    // Kind 13: the screensaver's field (screensaver.odin). Black, lit by the bouncing mark: a light
-    // that drags a tail behind it through slow smoke, and dust that glints as it passes.
-    // color = tint + fade, uv = light centre (points), border_color.xy = direction of travel,
-    // border_width = light radius, shadow_blur = seconds since it came on.
+    // Kind 13: one bounce of the screensaver (screensaver.odin) lighting the window's edge. The rim
+    // runs out both ways from where the mark hit and fades; a corner hit runs it all the way round.
+    // uv.x = where it hit, along the edge; uv.y = seconds since; border_width = window corner radius;
+    // shadow_blur = seconds since the screensaver came on (the colours' flow); border_color.r = 1
+    // for a corner.
     if (in.kind > 12.5 && in.kind < 13.5) {
-        float2 p = in.screen_pos;
-        float t = in.shadow_blur;
-        float R = max(in.border_width, 1.0);
-        float2 d = p - in.uv;
-        float2 dir = in.border_color.xy;
-        float behind = clamp(dot(d, -dir), 0.0, R * 2.2);
-        float dist = length(d + dir * behind * 0.7); // points behind it count as nearer: a tail
-        float light = R * R / (dist * dist + R * R);
-        float2 q = p / R * 0.55;
-        float2 w = float2(ss_fbm(q + float2(0.0, t * 0.05)), ss_fbm(q + float2(5.2, 1.3) - t * 0.04));
-        float smoke = ss_fbm(q + w * 1.6 + float2(t * 0.02, 0.0));
-        float3 tint = in.color.rgb;
-        float3 rgb = tint * (light * light * (0.35 + 1.1 * smoke) + smoke * smoke * 0.05);
-        // Dust: one mote per 36 pt cell at a random spot, twinkling on its own clock.
-        float2 cell = floor(p / 36.0);
-        float h1 = ss_hash(cell), h2 = ss_hash(cell + 17.0), h3 = ss_hash(cell + 41.0);
-        float2 mote = (cell + float2(h1, h2) * 0.8 + 0.1) * 36.0;
-        float md = length(p - mote);
-        float tw = 0.5 + 0.5 * sin(t * (0.6 + h3 * 1.7) + h1 * 6.2831853);
-        float glint = smoothstep(1.4, 0.0, md) * step(0.75, h3) * tw * (0.12 + light * 1.6);
-        rgb += mix(tint, float3(1.0), 0.6) * glint;
-        float a = in.color.a;
-        return float4(saturate(rgb) * a, a);
+        float2 hs = in.half_size;
+        float2 e = ss_edge(in.local_pos, hs, in.border_width);
+        float inset = max(e.x, 0.0);
+        if (inset > 44.0) discard_fragment();
+        float around = 4.0 * (max(hs.x - in.border_width, 0.0) + max(hs.y - in.border_width, 0.0) + 0.5 * 3.14159265 * in.border_width);
+        float age = in.uv.y, t = in.shadow_blur;
+        bool ring = in.border_color.r > 0.5;
+        float ds = e.y - in.uv.x;
+        ds = abs(ds - around * floor(ds / around + 0.5));
+        float front = age * (ring ? 1400.0 : 700.0);
+        float reached = 1.0 - smoothstep(front - 60.0, front + 60.0, ds);
+        float life = ring ? 2.6 : 1.8;
+        float fade = exp(-age / (life * 0.45)) * (1.0 - smoothstep(life * 0.8, life, age));
+        float spot = exp(-ds * ds / (140.0 * 140.0)) * exp(-age / 0.35); // brightest where it hit
+        float strength = saturate(reached * fade * (ring ? 0.9 : 0.75) + spot * 0.5) * in.color.a;
+        // Uneven like the wave's rim: a few slow swells along the edge, drifting.
+        // Whole numbers of swells around, so there is no seam where `along` wraps.
+        float turn = e.y / around * 6.28318531;
+        float n1 = round(around * 0.011 / 6.28318531), n2 = round(around * 0.0047 / 6.28318531);
+        float swell = 0.5 + 0.5 * sin(turn * n1 + t * 0.7) * cos(turn * n2 - t * 0.45 + 1.3);
+        float width = 16.0 * (0.7 + 0.9 * swell) * (1.0 + 0.5 * spot);
+        float hk = inset / width;
+        float rim = exp(-hk * hk) * strength;
+        float line = (1.0 - smoothstep(0.75, 1.5, inset)) * strength;
+        float shimmer = 0.5 + 0.5 * sin(t * 3.4 - e.y / around * 4.0 * 3.14159265);
+        float cycles = max(1.0, round(around / 1400.0)); // about a colour every 200 pt, seamless all the way round
+        float3 lab = ss_palette(e.y / around * cycles + t * 0.12 + inset * 0.0012);
+        lab.yz *= 1.1;
+        float3 rgb = ss_oklab_srgb(lab);
+        float3 hc = mix(rgb, float3(1.0), 0.95 * (0.5 + 0.5 * shimmer));
+        float a = 1.0 - (1.0 - rim) * (1.0 - line);
+        if (a < 0.002) discard_fragment();
+        float3 pm = rgb * rim * (1.0 - line) + hc * line;
+        return float4(pm, a);
     }
 
     // Kind 14: an alpha mask from the image atlas, tinted with color (the screensaver's mark).

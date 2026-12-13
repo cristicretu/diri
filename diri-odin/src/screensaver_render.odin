@@ -92,7 +92,6 @@ screensaver_render_main :: proc(args: []string) -> int {
 	room := ss_room(sr.w, sr.h)
 	g_ss.pos = {room[0] - 8 * SS_SPEED, room[1] - 8 * SS_SPEED}
 	g_ss.vel = {SS_SPEED, SS_SPEED}
-	g_ss.color = 0
 	for i in 0 ..< 24 * 60 {
 		sr_frame(nil, dt)
 		if i % 3 == 0 do sr_png(fmt.tprintf("f-%04d", i / 3))

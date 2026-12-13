@@ -1,6 +1,7 @@
 package diri
 
 import "core:fmt"
+import "core:math"
 import "core:os"
 import "core:strings"
 import "core:testing"
@@ -8,13 +9,16 @@ import "core:time"
 
 // ── Screensaver ──────────────────────────────────────────────────────────────
 // After SS_IDLE_SEC with Diri in front and nothing typed, clicked, scrolled or moved over it, the
-// window goes dark and Diri's mark drifts across it, bouncing off the edges and changing colour at
-// every bounce, like an idle DVD player. On macOS the mark carries a light through slow smoke and
-// leaves a tail behind it (shader.metal kinds 13 and 14); elsewhere it is the word on black. Any input brings the app back and is swallowed,
+// window goes black and the "d" of Diri's icon drifts across it, bouncing off the edges like an idle
+// DVD logo. Each bounce lights the window's edge where it hit with the welcome wave's rim (its
+// palette, band and hairline), running out both ways and fading; a corner hit runs it all the way
+// round. The mark takes a little of that colour. (shader.metal kinds 13 and 14; on the other
+// platforms, whose shader has neither, it is the word "diri" on black.) Any input brings the app back and is swallowed,
 // so the click or key that wakes it does nothing else. On by default; Settings › Appearance.
 //
 // Cost. While waiting: one timed redraw at the moment the idle time runs out, nothing else. While
-// showing: the app's own UI is not built, only one full-window quad and the mark, at 60 fps. It never
+// showing: the app's own UI is not built, only a black rect, the mark and a rim quad per recent
+// bounce (its pixels away from the edge are discarded at once), at 60 fps. It never
 // starts or keeps running while another app is in front, the window is covered, or Reduce Motion
 // is on.
 
@@ -23,15 +27,15 @@ SS_FADE_SEC :: 1.2 // fade to black; waking is instant
 SS_SPEED :: f32(70) // points per second on each axis
 SS_FPS :: 60
 
-// Each bounce takes the next one: the colours of the app icon's glow, then a few past it.
-SS_COLORS := [?]Color{
-	{1.00, 0.62, 0.42, 1}, // ember
-	{0.98, 0.48, 0.62, 1}, // rose
-	{0.70, 0.56, 1.00, 1}, // lavender
-	{0.46, 0.66, 1.00, 1}, // periwinkle
-	{0.36, 0.88, 0.82, 1}, // sea
-	{1.00, 0.80, 0.40, 1}, // gold
-	{0.98, 0.98, 0.98, 1}, // white
+SS_HIT_SEC :: 2.6 // a bounce's light on the edge lasts this long (a corner's, the longest)
+SS_HITS :: 4
+SS_MARK_TINT :: f32(0.3) // how much of the last bounce's colour the white mark takes
+
+// Where a bounce hit, along the window's edge (shader.metal ss_edge), and when.
+Ss_Hit :: struct {
+	along: f32,
+	at:    f64,
+	ring:  bool, // a corner
 }
 
 // The white ribbon "d" of the app icon, cut out by scripts/screensaver_mark.py. Drawn as a tinted mask.
@@ -47,8 +51,10 @@ Screensaver :: struct {
 	on:         bool,
 	since:      f64, // when it came on
 	pos, vel:   [2]f32,
-	color:      int,
-	tint:       [3]f32, // drawn colour, easing toward SS_COLORS[color]
+	hits:       [SS_HITS]Ss_Hit,
+	hit_n:      int, // total so far; hits[hit_n % SS_HITS] is the next slot
+	tint:       [3]f32, // the mark's colour, easing toward that of the last bounce
+	tint_to:    [3]f32,
 	mark_path:  string,
 	bounces:    int,
 	corners:    int,
@@ -93,7 +99,7 @@ ss_word_size :: proc(w, h: f32) -> (pt: f32) {
 // Size of what bounces.
 ss_box :: proc(w, h: f32) -> [2]f32 {
 	when SS_USE_MARK {
-		mh := clamp(min(w, h) * 0.19, 64, 220)
+		mh := clamp(min(w, h) * 0.16, 56, 190)
 		return {mh * SS_MARK_ASPECT, mh}
 	} else {
 		pt := ss_word_size(w, h)
@@ -130,9 +136,9 @@ ss_start :: proc(ss: ^Screensaver, now: f64, w, h: f32) {
 	room := ss_room(w, h)
 	ss.pos = {f32(seed % 1000) / 1000 * room[0], f32((seed >> 16) % 1000) / 1000 * room[1]}
 	ss.vel = {(seed & 1) == 0 ? SS_SPEED : -SS_SPEED, (seed & 2) == 0 ? SS_SPEED : -SS_SPEED}
-	ss.color = int((seed >> 32) % u64(len(SS_COLORS)))
-	c := SS_COLORS[ss.color]
-	ss.tint = {c[0], c[1], c[2]}
+	ss.hits = {}
+	ss.hit_n = 0
+	ss.tint, ss.tint_to = {1, 1, 1}, {1, 1, 1}
 }
 
 ss_stop :: proc(ss: ^Screensaver, now: f64) {
@@ -209,43 +215,98 @@ ss_fade :: proc(ss: ^Screensaver) -> f32 {
 	return t * t * (3 - 2 * t)
 }
 
+// Perimeter of a window with corner radius r, and where a point on its edge lies along it, from
+// the middle of the top, clockwise: the same measure as shader.metal's ss_edge.
+ss_around :: proc(w, h, r: f32) -> f32 {
+	return 4 * (max(w * 0.5 - r, 0) + max(h * 0.5 - r, 0) + 0.5 * math.PI * r)
+}
+
+ss_along :: proc(x, y, w, h, r: f32) -> f32 {
+	hx, hy := w * 0.5, h * 0.5
+	px, py := x - hx, y - hy
+	ex, ey := max(hx - r, 0), max(hy - r, 0)
+	arc := 0.5 * math.PI * r
+	quarter := ex + arc + ey
+	fx, fy := hx - abs(px), hy - abs(py)
+	qx, qy := r - fx, r - fy
+	s: f32
+	if qx > 0 && qy > 0 {
+		s = ex + math.atan2(qx, qy) / (0.5 * math.PI) * arc
+	} else if fx < fy {
+		s = quarter - abs(py)
+	} else {
+		s = abs(px)
+	}
+	if px >= 0 do return py < 0 ? s : 2 * quarter - s
+	return py >= 0 ? 2 * quarter + s : 4 * quarter - s
+}
+
+// The wave palette's colour (wave.odin WAVE_COLORS) at a point of its flow, 0..1 wrapping.
+ss_palette :: proc(v: f32) -> [3]f32 {
+	x := (v - math.floor(v)) * f32(len(WAVE_COLORS))
+	i := min(int(x), len(WAVE_COLORS) - 1)
+	j := (i + 1) % len(WAVE_COLORS)
+	m := x - f32(i)
+	m = m * m * (3 - 2 * m)
+	return (WAVE_COLORS[i] * (1 - m) + WAVE_COLORS[j] * m) / 255
+}
+
+ss_corner_radius :: proc() -> f32 {
+	when ODIN_OS == .Darwin {
+		return max(0, diri_os_window_corner())
+	} else {
+		return 0
+	}
+}
+
 // Moves the mark and draws it over whatever is in `dl`. Returns true while it needs frames.
 ss_draw :: proc(dl: ^Draw_List, w, h, dt: f32) -> bool {
 	ss := &g_ss
 	if !ss.on do return false
 	a := ss_fade(ss)
+	now := ss_now(ss)
+	t := f32(now - ss.since)
 	room := ss_room(w, h)
+	box := ss_box(w, h)
+	r := ss_corner_radius()
 	ss.pos = {clamp(ss.pos[0], 0, room[0]), clamp(ss.pos[1], 0, room[1])} // after a resize
 	if a >= 1 {
 		hx, hy: bool
 		ss.pos, ss.vel, hx, hy = ss_bounce(ss.pos, ss.vel, room, dt)
 		if hx || hy {
 			ss.bounces += 1
-			ss.color = (ss.color + 1) % len(SS_COLORS)
+			if hx && hy do ss.corners += 1
+			// The point of the edge it touched: the wall it hit, level with the mark's middle.
+			c := ss.pos + box * 0.5
+			px := hx ? (ss.vel[0] < 0 ? w : 0) : c[0]
+			py := hy ? (ss.vel[1] < 0 ? h : 0) : c[1]
+			along := ss_along(px, py, w, h, r)
+			ss.hits[ss.hit_n % SS_HITS] = Ss_Hit{along = along, at = now, ring = hx && hy}
+			ss.hit_n += 1
+			around := ss_around(w, h, r)
+			col := ss_palette(along / around * max(1, math.round(around / 1400)) + t * 0.12) // kind 13's colour there
+			for i in 0 ..< 3 do ss.tint_to[i] = 1 + (col[i] - 1) * SS_MARK_TINT
 		}
-		if hx && hy do ss.corners += 1
 	}
-	target := SS_COLORS[ss.color]
-	k := 1 - f32(1 / (1 + 9 * f64(dt))) // ~0.3 s to the new colour: the light changes, it doesn't blink
-	for i in 0 ..< 3 do ss.tint[i] += (target[i] - ss.tint[i]) * k
-	tint := Color{ss.tint[0], ss.tint[1], ss.tint[2], a}
-	box := ss_box(w, h)
+	k := 1 - f32(1 / (1 + 6 * f64(dt))) // ~0.4 s to the new colour
+	for i in 0 ..< 3 do ss.tint[i] += (ss.tint_to[i] - ss.tint[i]) * k
+	ink := Color{ss.tint[0], ss.tint[1], ss.tint[2], a}
+	draw_rect(dl, Rect{0, 0, w, h}, Color{0, 0, 0, a})
 	when SS_USE_MARK {
-		centre := ss.pos + box * 0.5
-		speed := max(f32(1e-3), abs(ss.vel[0]) + abs(ss.vel[1]))
-		dir := ss.vel / speed * 1.41421356
-		draw_push(dl, Quad{
-			x = 0, y = 0, w = w, h = h,
-			r = tint[0], g = tint[1], b = tint[2], a = a,
-			border_r = dir[0], border_g = dir[1],
-			border_width = box[1] * 1.15, // light radius
-			shadow_blur = f32(ss_now(ss) - ss.since), // the smoke's clock
-			kind = 13,
-			u0 = centre[0], v0 = centre[1], u1 = centre[0], v1 = centre[1],
-		})
+		for hit in ss.hits {
+			age := f32(now - hit.at)
+			if hit.at <= 0 || age >= SS_HIT_SEC do continue
+			draw_push(dl, Quad{
+				x = 0, y = 0, w = w, h = h,
+				a = a,
+				border_r = hit.ring ? 1 : 0,
+				border_width = r,
+				shadow_blur = t,
+				kind = 13,
+				u0 = hit.along, v0 = age, u1 = hit.along, v1 = age,
+			})
+		}
 		if uv, ok := ss_mark_uv(ss); ok {
-			ink := Color{0, 0, 0, a}
-			for i in 0 ..< 3 do ink[i] = tint[i] + (1 - tint[i]) * 0.62 // white-hot, coloured by its light
 			draw_push(dl, Quad{
 				x = ss.pos[0], y = ss.pos[1], w = box[0], h = box[1],
 				r = ink[0], g = ink[1], b = ink[2], a = ink[3],
@@ -254,9 +315,8 @@ ss_draw :: proc(dl: ^Draw_List, w, h, dt: f32) -> bool {
 			})
 		}
 	} else {
-		draw_rect(dl, Rect{0, 0, w, h}, Color{0, 0, 0, a})
 		pt := ss_word_size(w, h)
-		draw_text(dl, "diri", ss.pos[0], ss.pos[1] + pt * 0.76, pt, tint, .Bold) // ink sits between 0.02 and 0.775 pt below pos
+		draw_text(dl, "diri", ss.pos[0], ss.pos[1] + pt * 0.76, pt, ink, .Bold) // ink sits between 0.02 and 0.775 pt below pos
 	}
 	return true
 }
