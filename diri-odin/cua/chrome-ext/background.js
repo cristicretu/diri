@@ -574,12 +574,32 @@ function pageReadRef(sel, role, name, nth, maxChars) {
   const lim = maxChars > 0 ? maxChars : 16000;
   const truncated = totalLen > lim;
   if (truncated) val = val.slice(0, lim);
-  let selStart = -1, selEnd = -1, selectedText = '', formats = [];
+  let selStart = -1, selEnd = -1, selectedText = '', formats = [], marks = [];
   if (el.tagName === 'INPUT' || el.tagName === 'TEXTAREA') {
     selStart = el.selectionStart ?? -1;
     selEnd = el.selectionEnd ?? -1;
     if (selStart >= 0 && selEnd > selStart) selectedText = String(el.value || '').slice(selStart, selEnd).slice(0, 500);
   } else if (el.isContentEditable) {
+    // Scan actual rich-text DOM structure (ProseMirror/TipTap/Lexical/Gmail) so agents can
+    // deterministically verify bold, italic, headings, bullet/ordered lists, code, and links.
+    try {
+      const nBold = el.querySelectorAll('strong,b,[style*="font-weight: 700"],[style*="font-weight: 600"],[style*="font-weight: bold"]').length;
+      const nItal = el.querySelectorAll('em,i,[style*="font-style: italic"]').length;
+      const nUnd  = el.querySelectorAll('u,[style*="text-decoration: underline"]').length;
+      const nHead = el.querySelectorAll('h1,h2,h3,h4,h5,h6').length;
+      const nUl   = el.querySelectorAll('ul li').length;
+      const nOl   = el.querySelectorAll('ol li').length;
+      const nCode = el.querySelectorAll('code,pre').length;
+      const nLink = el.querySelectorAll('a[href]').length;
+      if (nBold) marks.push('bold(' + nBold + ')');
+      if (nItal) marks.push('italic(' + nItal + ')');
+      if (nUnd)  marks.push('underline(' + nUnd + ')');
+      if (nHead) marks.push('heading(' + nHead + ')');
+      if (nUl)   marks.push('bullet_list(' + nUl + ')');
+      if (nOl)   marks.push('ordered_list(' + nOl + ')');
+      if (nCode) marks.push('code(' + nCode + ')');
+      if (nLink) marks.push('link(' + nLink + ')');
+    } catch {}
     const s = win.getSelection && win.getSelection();
     if (s && s.rangeCount > 0 && s.anchorNode && el.contains(s.anchorNode)) {
       selectedText = s.toString().slice(0, 500);
@@ -629,6 +649,7 @@ function pageReadRef(sel, role, name, nth, maxChars) {
     selection_end: selEnd,
     selected_text: selectedText,
     formats: formats.join(','),
+    marks: marks.join(','),
     states: states.join(' '),
     bbox,
   };
@@ -1719,7 +1740,8 @@ function pageStep(step, sel) {
     if (!best) scanScroll(doc.body || doc.documentElement, false);
     return best || win;
   };
-  switch (step.op) {
+  const op = String(step.op || step.action || "").toLowerCase();
+  switch (op) {
     case 'click': {
       const t = e || doc.elementFromPoint(step.x, step.y) || doc.body;
       const r = t.getBoundingClientRect();
@@ -2316,7 +2338,8 @@ async function doStep(tab, msg, step, trusted, batchState) {
   const sel = parsed.sel;
   const frameId = parsed.frameId;
   if (step.ref && !sel) return `${step.ref} is not a page ref; use @eN or @f<id>eN from the snapshot`;
-  switch (step.op) {
+  const op = String(step.op || step.action || "").toLowerCase();
+  switch (op) {
     case "goto": {
       if (step.url === "back") await chrome.tabs.goBack(tabId);
       else await chrome.tabs.update(tabId, { url: step.url });

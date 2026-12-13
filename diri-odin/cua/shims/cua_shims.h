@@ -257,6 +257,7 @@ bool    cua_hal_paste_text(int32_t pid, uint32_t window_id, const char *utf8_tex
 int32_t cua_hal_extract_pdf_text(const char *path_or_url, uint8_t **out_text, int32_t max_chars);
 
 // Targeted background input (SkyLight SLEventPostToPid + full window/click fields)
+bool cua_hal_prime_window(int32_t pid, uint32_t window_id, bool make_key);
 bool cua_hal_post_mouse(int32_t pid, uint32_t window_id, float norm_x, float norm_y, bool is_right, bool is_double);
 bool cua_hal_post_mouse_ex(int32_t pid, uint32_t window_id, float norm_x, float norm_y, bool is_right, bool is_double, bool is_chromium, char *method_out, int32_t method_cap);
 bool cua_hal_post_scroll(int32_t pid, uint32_t window_id, float norm_x, float norm_y, float dx, float dy);
