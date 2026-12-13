@@ -48,7 +48,7 @@ test_split_tree_insert_remove_ratio :: proc(t: ^testing.T) {
 	testing.expect(t, split_tree_valid(&sp))
 	vis: Split_Visual_State
 	sheet := Rect{0, 0, 800, 600}
-	split_compute_pane_layout(&sp, &vis, sheet, 36, 96, 0)
+	split_compute_pane_layout(&sp, &vis, sheet, 36, 96)
 	testing.expect_value(t, vis.pane_rects[0], Rect{0, 0, 400, 600})
 	testing.expect_value(t, vis.pane_rects[1], Rect{400, 0, 400, 300})
 	testing.expect_value(t, vis.pane_rects[2], Rect{400, 300, 400, 300})
@@ -57,10 +57,10 @@ test_split_tree_insert_remove_ratio :: proc(t: ^testing.T) {
 
 	// Drag the horizontal divider to 2/3 (1:1 with the pointer); the vertical one follows x only.
 	split_resize_divider(&sp, sheet, 1, 0, 400)
-	split_compute_pane_layout(&sp, &vis, sheet, 36, 96, 0)
+	split_compute_pane_layout(&sp, &vis, sheet, 36, 96)
 	testing.expect_value(t, vis.pane_rects[1].h, f32(400))
 	split_resize_divider(&sp, sheet, 0, 560, 10)
-	split_compute_pane_layout(&sp, &vis, sheet, 36, 96, 0)
+	split_compute_pane_layout(&sp, &vis, sheet, 36, 96)
 	testing.expect_value(t, vis.pane_rects[0].w, f32(560))
 	testing.expect_value(t, vis.pane_rects[1].h, f32(400))
 	// Clamped so no pane collapses.
@@ -69,7 +69,7 @@ test_split_tree_insert_remove_ratio :: proc(t: ^testing.T) {
 
 	// Equal reset: the column side spans one slot along the row, so the row splits 50/50.
 	split_reset_weights(&sp)
-	split_compute_pane_layout(&sp, &vis, sheet, 36, 96, 0)
+	split_compute_pane_layout(&sp, &vis, sheet, 36, 96)
 	testing.expect_value(t, vis.pane_rects[0].w, f32(400))
 	testing.expect_value(t, vis.pane_rects[1].h, f32(300))
 
@@ -78,7 +78,7 @@ test_split_tree_insert_remove_ratio :: proc(t: ^testing.T) {
 	testing.expect_value(t, sp.pane_count, 2)
 	testing.expect(t, split_tree_valid(&sp))
 	testing.expect_value(t, sp.panes[1], 7)
-	split_compute_pane_layout(&sp, &vis, sheet, 36, 96, 0)
+	split_compute_pane_layout(&sp, &vis, sheet, 36, 96)
 	testing.expect_value(t, vis.pane_rects[1], Rect{400, 0, 400, 600})
 
 	// Wrapping the root on the left keeps panes in visual order after canonicalize.
@@ -87,7 +87,7 @@ test_split_tree_insert_remove_ratio :: proc(t: ^testing.T) {
 	sp.pane_count = 3
 	split_tree_canonicalize(&sp, nil)
 	testing.expect_value(t, sp.panes[0], 9)
-	split_compute_pane_layout(&sp, &vis, sheet, 36, 96, 0)
+	split_compute_pane_layout(&sp, &vis, sheet, 36, 96)
 	testing.expect(t, vis.pane_rects[0].x == 0 && abs(vis.pane_rects[0].w - 800.0 / 3.0) < 1, "new left pane takes one third")
 }
 
@@ -113,7 +113,7 @@ test_split_cmd_d_draft_panes :: proc(t: ^testing.T) {
 	testing.expect_value(t, sp.focused, 2)
 	testing.expect_value(t, sp.nodes[0].dir, Split_Dir.Row)
 	sheet := Rect{0, 0, 900, 700}
-	split_compute_pane_layout(sp, &app.split_vis, sheet, 36, 96, 0)
+	split_compute_pane_layout(sp, &app.split_vis, sheet, 36, 96)
 	testing.expect(t, app.split_vis.pane_rects[2].y > 300 && app.split_vis.pane_rects[2].x >= 450, "new pane below the right pane")
 
 	// A send from the focused draft claims that pane for the new thread.
@@ -131,7 +131,7 @@ test_split_cmd_d_draft_panes :: proc(t: ^testing.T) {
 	testing.expect(t, split_close_focused_draft(app))
 	testing.expect_value(t, sp.pane_count, 2)
 	testing.expect(t, !split_is_draft(sp, 0) && !split_is_draft(sp, 1))
-	split_compute_pane_layout(sp, &app.split_vis, sheet, 36, 96, 0)
+	split_compute_pane_layout(sp, &app.split_vis, sheet, 36, 96)
 	testing.expect_value(t, app.split_vis.pane_rects[1].h, f32(700))
 
 	// Existing drag-to-split still extends the same tree.

@@ -231,6 +231,7 @@ Ctx_Target_Kind :: enum {
 	Group,
 	Message, // transcript message (message_actions.odin); target_idx = message index
 	Island,  // canvas_menu.odin: a project's island on the canvas; target_idx = its group (-1: no project)
+	Split,   // toolbar's split button (toolbar.odin); target_idx = the split
 }
 
 Ctx_Action :: enum {
@@ -261,6 +262,8 @@ Ctx_Action :: enum {
 	Move_Session,       // machine_move.odin: arg = the machine
 	Settle_Done,        // canvas_menu.odin: an island's sessions that are done
 	Collapse_Island,    // canvas_menu.odin
+	Unsplit_All,        // split menu: keep only the focused pane
+	Swap_Panes,         // split menu: two panes trade places
 }
 
 CTX_MENU_MAX :: 12
@@ -614,13 +617,8 @@ compute_shell_layout :: proc(width, height: f32, side: Sidebar_Side, want_sb_w: 
 	seam_r := seam_grab_x(side == .Left ? sheet_x : sheet_x + sheet_w, SHELL_INSET_MAC + 12, max(0, height - SHELL_INSET_MAC * 2 - 24)) // seams.odin
 
 	sb_top_y := sidebar_first_row_top(side_t, size_metrics(g_app.size_tier).row_h) // window_chrome.odin
-	// When Left: toggle sits at left edge of sheet (gliding clear of the window's buttons on collapse).
-	// When Right: toggle sits at RIGHT edge of sheet (directly beside the right sidebar!), or beside
-	// the window's buttons once the sheet reaches under them.
-	needed_left := max(12.0, chrome_left_clear() - sheet_x)
-	left_toggle_x := chrome_mac() ? 12.0 + (needed_left - 12.0) * (1.0 - open_t) : needed_left
-	right_toggle_x := max(12.0, sheet_header_right(sheet_r, width) - sheet_x - 12.0 - 28.0)
-	sheet_hdr_x := left_toggle_x * (1.0 - side_t) + right_toggle_x * side_t
+	// The toggle never moves with the sidebar: it sits in the window's corner row (toolbar.odin).
+	sheet_hdr_x := (sidebar_toggle_x(.Left, width) * (1.0 - side_t) + sidebar_toggle_x(.Right, width) * side_t) - sheet_x
 
 	return Shell_Layout{
 		sidebar_clip_r    = Rect{sb_clip_x, 0, vis_w, height},
@@ -2847,6 +2845,17 @@ build_ctx_menu_items :: proc(app: ^App_State, out: ^[CTX_MENU_MAX]Ctx_Menu_Item)
 		return msg_actions_ctx_items(app, out)
 	case .Island:
 		return canvas_island_ctx_items(app, out) // canvas_menu.odin
+	case .Split:
+		si := app.ctx_menu.target_idx
+		if si < 0 || si >= MAX_SPLITS || !app.splits[si].active do return 0
+		out[n] = Ctx_Menu_Item{.Unsplit_All, tr(app.locale, .Ctx_Unsplit), false, 0}
+		n += 1
+		if app.splits[si].pane_count == 2 {
+			out[n] = Ctx_Menu_Item{.Swap_Panes, tr(app.locale, .Ctx_Swap_Panes), false, 0}
+			n += 1
+		}
+		out[n] = Ctx_Menu_Item{.Unsplit_Pane, tr(app.locale, .Ctx_Unsplit_Pane), false, 0}
+		n += 1
 	case .Agent:
 		idx := app.ctx_menu.target_idx
 		if idx < 0 || idx >= app.agent_count do return 0
@@ -2975,8 +2984,15 @@ execute_ctx_action :: proc(app: ^App_State, act: Ctx_Action, arg := 0) {
 		if app.ctx_menu.target_kind == .Agent {
 			stop_session_at(app, app.ctx_menu.target_idx)
 		}
+	case .Unsplit_All:
+		if app.ctx_menu.target_kind == .Split do split_unsplit_keep_focused(app, app.ctx_menu.target_idx) // splits.odin
+	case .Swap_Panes:
+		if app.ctx_menu.target_kind == .Split do split_swap_panes(app, app.ctx_menu.target_idx)
 	case .Unsplit_Pane:
-		if app.ctx_menu.target_kind == .Agent {
+		if app.ctx_menu.target_kind == .Split {
+			si := app.ctx_menu.target_idx
+			if si >= 0 && si < MAX_SPLITS && app.splits[si].active do split_remove_pane(app, si, app.splits[si].focused)
+		} else if app.ctx_menu.target_kind == .Agent {
 			if si, pi := find_split_for_agent(app, app.ctx_menu.target_idx); si >= 0 {
 				split_remove_pane(app, si, pi)
 			}
@@ -4101,12 +4117,6 @@ app_frame :: proc "c" (
 	hdr_cy := toolbar_row_center_y()
 	hdr_h := toolbar_row_height(hdr_cy) // window_chrome.odin: same row the sidebar's Search shares
 	sb_toggle_r := Rect{sheet.x + lay.sheet_hdr_x, hdr_cy - 14.0, 28, 28}
-	ws_btn_r := Rect{
-		(g_app.sidebar_side == .Right) ? (sb_toggle_r.x - 34.0) : (sheet_header_right(sheet, width) - 38.0),
-		hdr_cy - 14.0,
-		28.0,
-		28.0,
-	}
 
 	active_tid := (!is_home && !active_no_composer) ? string(g_app.agents[g_app.active_agent].id_buf[:g_app.agents[g_app.active_agent].id_len]) : ""
 	chat_sheet, comp_pane_r, comp_pane_vis := cua_computer_split_sheet(sheet, active_si < 0 ? active_tid : "")
@@ -4131,6 +4141,8 @@ app_frame :: proc "c" (
 		col_w = comp_r.w
 	}
 	if active_si >= 0 && is_home do col_x, col_w, home_top_y, comp_h, comp_r, _ = split_draft_home_layout(&g_app, active_si, hdr_h)
+	ws_btn_r, split_btn_r := toolbar_layout(&g_app, sheet, width, sb_toggle_r, hdr_cy, active_si) // toolbar.odin
+	g_app.split_vis.split_btn_r = split_btn_r
 
 	model_cat := model_catalog_slice()
 	cur_model := model_current(&g_app)
@@ -4206,9 +4218,10 @@ app_frame :: proc "c" (
 	if ws_art_count > 0 do pr_meta_request(ws_arts[:ws_art_count])
 	ws_popup_w: f32 = WS_POP_W
 	ws_pop_x := clamp(ws_btn_r.x + ws_btn_r.w - ws_popup_w, 12.0, max(12.0, width - ws_popup_w - 12.0))
-	ws_pop := ws_pop_build(&g_app, ws_pop_x, sheet.y + hdr_h + 8.0, ws_vis_arts, ws_art_count) // ws_popover.odin
-	ws_btn_on := !is_home && ws_pop_button_shown(&g_app)
-	ws_popup_r := Rect{ws_pop_x, sheet.y + hdr_h + 8.0, ws_popup_w, min(height - 72.0, ws_pop.h)}
+	ws_pop_y := max(sheet.y + hdr_h + 8.0, ws_btn_r.y + ws_btn_r.h + 8.0)
+	ws_pop := ws_pop_build(&g_app, ws_pop_x, ws_pop_y, ws_vis_arts, ws_art_count) // ws_popover.odin
+	ws_btn_on := !is_home && ws_btn_r.w > 0
+	ws_popup_r := Rect{ws_pop_x, ws_pop_y, ws_popup_w, min(height - 72.0, ws_pop.h)}
 
 	behavior_set_overlay_bounds(&g_app.beh, ID_SETTINGS_SELECT_MENU, set_sel_popup_r)
 	behavior_set_overlay_bounds(&g_app.beh, ID_CONTEXT_MENU, ctx_popup_r)
@@ -4310,7 +4323,7 @@ app_frame :: proc "c" (
 	update_about_tick(&g_app, set_g.dlg_r, sg.settings_r) // update_row.odin: app menu › Check for Updates…
 	go_back_tick() // go_back.odin
 
-	cfr := canvas_frame_make(sheet, lay.sidebar_clip_r, width, height, hdr_h, hdr_cy, header_content_x((g_app.sidebar_side == .Right) ? (sheet.x + 14.0) : (sb_toggle_r.x + 34.0)), sb_toggle_r) // canvas.odin
+	cfr := canvas_frame_make(sheet, lay.sidebar_clip_r, width, height, hdr_h, hdr_cy, toolbar_text_x(sheet.x, sb_toggle_r), sb_toggle_r) // canvas.odin
 	// ── Event Processing ─────────────────────────────────────────────────────
 	for ei in 0 ..< event_count {
 		ev := events[ei]
@@ -5110,6 +5123,12 @@ app_frame :: proc "c" (
 					cycle_sidebar_session(&g_app, &sg, dir) // one pane: the session before / after
 				}
 				continue
+			case .Pane_Left, .Pane_Right, .Pane_Up, .Pane_Down:
+				if active_si < 0 do continue
+				dx := kc == .Pane_Left ? -1 : kc == .Pane_Right ? 1 : 0
+				dy := kc == .Pane_Up ? -1 : kc == .Pane_Down ? 1 : 0
+				_ = split_focus_toward(&g_app, active_si, dx, dy) // toolbar.odin
+				continue
 			case .Session_Previous, .Session_Next:
 				cycle_sidebar_session(&g_app, &sg, kc == .Session_Next ? 1 : -1)
 				continue
@@ -5892,14 +5911,37 @@ app_frame :: proc "c" (
 					}
 				}
 				if handled_split_hdr do continue
-				for pi in 0 ..< sp.pane_count {
-					if rect_contains(g_app.split_vis.pane_close_r[pi], ev.x, ev.y) {
-						split_remove_pane(&g_app, active_si, pi)
-						handled_split_hdr = true
-						break
+				// The split button opens the split menu under it, right-aligned (toolbar.odin).
+				if sbr := g_app.split_vis.split_btn_r; sbr.w > 0 && rect_contains(sbr, ev.x, ev.y) {
+					g_app.ctx_menu = Ctx_Menu_State{target_kind = .Split, target_idx = active_si}
+					ctx_count = build_ctx_menu_items(&g_app, &ctx_items)
+					if ctx_count > 0 {
+						ctx_h = f32(ctx_count) * 30.0 + 12.0
+						ctx_x = clamp(sbr.x + sbr.w - ctx_w, 8.0, max(8.0, width - ctx_w - 8.0))
+						ctx_y = clamp(sbr.y + sbr.h + 6.0, 8.0, max(8.0, height - ctx_h - 8.0))
+						g_app.ctx_menu.pos_x, g_app.ctx_menu.pos_y = ctx_x, ctx_y
+						ctx_popup_r = Rect{ctx_x, ctx_y, ctx_w, ctx_h}
+						if behavior_open_overlay(&g_app.beh, Overlay_Layer{
+							id = ID_CONTEXT_MENU, kind = .Dropdown,
+							bounds = ctx_popup_r, trigger_bounds = sbr,
+							roving_count = i32(ctx_count), roving_index = 0,
+						}) {
+							trigger_overlay_entrance(&g_app)
+						}
 					}
+					continue
 				}
-				if handled_split_hdr do continue
+				if ws_btn_on && rect_contains(ws_btn_r, ev.x, ev.y) {
+					ws_cwd, t_pr := prt_thread_location(&g_app)
+					trigger_bg_ws_inspect(ws_cwd, t_pr)
+					if behavior_toggle_overlay(&g_app.beh, Overlay_Layer{
+						id = ID_WORKSPACE_POPOVER, kind = .Popover,
+						bounds = ws_popup_r, trigger_bounds = ws_btn_r,
+					}) {
+						trigger_overlay_entrance(&g_app)
+					}
+					continue
+				}
 				// Clicking an unfocused split pane focuses it immediately (and allows dragging empty header strip)!
 				for pi in 0 ..< sp.pane_count {
 					if pi != sp.focused && rect_contains(g_app.split_vis.pane_rects[pi], ev.x, ev.y) {
@@ -5918,7 +5960,7 @@ app_frame :: proc "c" (
 			}
 			if rect_contains(sb_toggle_r, ev.x, ev.y) {
 				toggle_sidebar_open(&g_app)
-			} else if !is_home && active_si < 0 && ws_btn_on && rect_contains(ws_btn_r, ev.x, ev.y) {
+			} else if !is_home && ws_btn_on && rect_contains(ws_btn_r, ev.x, ev.y) {
 				ws_cwd, t_pr := prt_thread_location(&g_app)
 				trigger_bg_ws_inspect(ws_cwd, t_pr) // usually already prefetched; refreshes only if stale
 				if behavior_toggle_overlay(&g_app.beh, Overlay_Layer{
@@ -6312,12 +6354,6 @@ app_frame :: proc "c" (
 
 	sheet = lay.sheet_r
 	sb_toggle_r = Rect{sheet.x + lay.sheet_hdr_x, hdr_cy - 14.0, 28, 28}
-	ws_btn_r = Rect{
-		(g_app.sidebar_side == .Right) ? (sb_toggle_r.x - 34.0) : (sheet_header_right(sheet, width) - 38.0),
-		hdr_cy - 14.0,
-		28.0,
-		28.0,
-	}
 	is_home = g_app.active_agent < 0 || g_app.active_agent >= g_app.agent_count
 	active_is_term = !is_home && g_app.agents[g_app.active_agent].kind == .Terminal
 	active_is_browser = !is_home && g_app.agents[g_app.active_agent].kind == .Browser
@@ -6341,6 +6377,8 @@ app_frame :: proc "c" (
 	cur_model = model_current(&g_app)
 	active_live = (!is_home && !active_no_composer) ? app_active_store_thread(&g_app) : nil
 	comp = thread_composer(&g_app, active_live, cur_model)
+	ws_btn_r, split_btn_r = toolbar_layout(&g_app, sheet, width, sb_toggle_r, hdr_cy, -1)
+	g_app.split_vis.split_btn_r = {}
 
 	if active_si >= 0 {
 		sp := &g_app.splits[active_si]
@@ -6349,6 +6387,8 @@ app_frame :: proc "c" (
 		comp_h = composer_shown_h(composer_desired_height(&g_app.composer_field, comp_r.w, false, len(g_app.composer_attachments)), composer_h_key(is_home, g_app.active_agent, active_si))
 		split_compute_pane_layout(sp, &g_app.split_vis, sheet, hdr_h, comp_h)
 		comp_r = g_app.split_vis.pane_comp_rects[sp.focused]
+		ws_btn_r, split_btn_r = toolbar_layout(&g_app, sheet, width, sb_toggle_r, hdr_cy, active_si)
+		g_app.split_vis.split_btn_r = split_btn_r
 		col_x = comp_r.x
 		col_w = comp_r.w
 		if active_live != nil && len(active_live.queued) > 0 {
@@ -6598,7 +6638,7 @@ app_frame :: proc "c" (
 		cursor = .IBeam
 	} else if !blocked && active_is_note && rect_contains(term_vp, mx, my) && g_app.note_cursor != .Arrow {
 		cursor = g_app.note_cursor
-	} else if !blocked && (chat_link_hov || sb_hit || aq_hit_on || rect_contains(sb_toggle_r, mx, my) || (!is_home && active_si < 0 && ws_btn_on && rect_contains(ws_btn_r, mx, my)) || (!active_no_composer && (rect_contains(mode_btn_r, mx, my) || rect_contains(send_btn_r, mx, my) || (g_app.composer_followup_hit.followup_r.w > 0 && rect_contains(g_app.composer_followup_hit.followup_r, mx, my)) || (g_app.composer_followup_hit.tray_r.w > 0 && rect_contains(g_app.composer_followup_hit.tray_r, mx, my)))) || (sb_visible && (rect_contains(active_sg.settings_r, mx, my) || rect_contains(active_sg.usage_r, mx, my)))) {
+	} else if !blocked && (chat_link_hov || sb_hit || aq_hit_on || rect_contains(sb_toggle_r, mx, my) || (!is_home && ws_btn_on && rect_contains(ws_btn_r, mx, my)) || rect_contains(g_app.split_vis.split_btn_r, mx, my) || (!active_no_composer && (rect_contains(mode_btn_r, mx, my) || rect_contains(send_btn_r, mx, my) || (g_app.composer_followup_hit.followup_r.w > 0 && rect_contains(g_app.composer_followup_hit.followup_r, mx, my)) || (g_app.composer_followup_hit.tray_r.w > 0 && rect_contains(g_app.composer_followup_hit.tray_r, mx, my)))) || (sb_visible && (rect_contains(active_sg.settings_r, mx, my) || rect_contains(active_sg.usage_r, mx, my)))) {
 		cursor = .Pointer
 	} else if !blocked && sb_visible && !g_app.sb_drag.active && rect_contains(active_sg.list_vp_r, mx, my) {
 		for grp in 0 ..< active_sg.group_count {
@@ -6653,7 +6693,7 @@ app_frame :: proc "c" (
 	// canvas.odin: with the canvas open, every session is a tile on one plane. The session you are in
 	// still draws itself here, into the sheet, and is then moved onto its tile: one object at every zoom.
 	canvas_on := canvas_is_open()
-	if canvas_on do canvas_draw(&dl, &g_app, &th, canvas_frame_make(sheet, lay.sidebar_clip_r, width, height, hdr_h, hdr_cy, header_content_x((g_app.sidebar_side == .Right) ? (sheet.x + 14.0) : (sb_toggle_r.x + 34.0)), sb_toggle_r), blocked)
+	if canvas_on do canvas_draw(&dl, &g_app, &th, canvas_frame_make(sheet, lay.sidebar_clip_r, width, height, hdr_h, hdr_cy, toolbar_text_x(sheet.x, sb_toggle_r), sb_toggle_r), blocked)
 	live_q0 := dl.count
 	sheet_mx, sheet_my := mx, my
 	tip_mx, tip_my := g_tip.mx, g_tip.my
@@ -6667,9 +6707,13 @@ app_frame :: proc "c" (
 		old := clip_push(&dl, sheet)
 		defer dl.clip = old
 
+		// The toggle sits in the window's corner row, over the sidebar when it is open (toolbar.odin).
 		t_hov := !blocked && rect_contains(sb_toggle_r, mx, my)
-		if t_hov do draw_rect(&dl, sb_toggle_r, th.hover_fill, 14.0)
+		sheet_clip := dl.clip
+		dl.clip = old
+		if t_hov do draw_rect(&dl, sb_toggle_r, th.hover_fill, 7.0)
 		draw_sidebar_icon(&dl, sb_toggle_r.x + 14, sb_toggle_r.y + 14, t_hov ? th.text : th.text_muted, g_app.sidebar_side == .Right)
+		dl.clip = sheet_clip
 
 		if active_si >= 0 {
 			// ── Dia Multi-Pane Split Workspace (right / below tree of panes, split_panes.odin) ────
@@ -6685,38 +6729,20 @@ app_frame :: proc "c" (
 				pr := g_app.split_vis.pane_rects[pi]
 				p_vp := g_app.split_vis.pane_vp_rects[pi]
 				p_comp := g_app.split_vis.pane_comp_rects[pi]
-				p_close := g_app.split_vis.pane_close_r[pi]
 				is_foc := (pi == sp.focused)
 				hdr_cy := pr.y + (hdr_cy - sheet.y) // this pane's header row (top panes share the traffic-light baseline)
 
-				bc_x := split_pane_header_x(pr, sheet, sb_toggle_r, g_app.sidebar_side)
-				bc_right := split_pane_header_right(pr, sheet, p_close, sb_toggle_r, g_app.sidebar_side)
-				if pr.y <= sheet.y + 0.5 && pr.x + pr.w >= sheet.x + sheet.w - 0.5 do bc_right = update_note_toolbar_room(&g_app, bc_x, bc_right, hdr_cy, pa.kind == .Diff ? 400 : 160) // update_ready.odin
-				if pa.kind == .Browser {
-					draw_browser_agent_icon(&dl, &g_app, pa, bc_x + 7.0, hdr_cy, is_foc ? th.text : th.status_active, 13.0)
-					bc_x += 20.0
-				} else if pa.kind == .Note {
-					draw_notes_icon(&dl, bc_x + 7.0, hdr_cy, is_foc ? th.text : th.text_muted, 13.0)
-					bc_x += 20.0
-				} else if pa.kind == .Terminal {
-					lid := tui_agent_logo_id(pa.term_agent)
-					if lid >= 0 {
-						draw_agent_logo(&dl, lid, bc_x + 7.0, hdr_cy, 12.5, agent_logo_tint(lid, &th))
-					} else {
-						draw_terminal_icon(&dl, bc_x + 7.0, hdr_cy, is_foc ? th.text : th.text_muted, 13.0)
-					}
-					bc_x += 20.0
-				} else if pa.kind == .Diff {
-					draw_ui_icon(&dl, .Git_Branch_02, bc_x + 7.0, hdr_cy, 13.0, is_foc ? th.text : th.text_muted)
-					bc_x += 20.0
-					bc_right = diff_view_draw_header(&dl, &th, bc_right, pr.y, hdr_h, mx, my, blocked) - 8.0
+				// Each pane names its session; the focused one also carries the branch (toolbar.odin).
+				bc_x := split_pane_header_x(pr, sheet, sb_toggle_r)
+				bc_right := toolbar_pane_right(pr, sheet, g_app.split_vis.split_btn_r)
+				if is_foc && ws_btn_on {
+					ws_open := behavior_is_open(&g_app.beh, ID_WORKSPACE_POPOVER)
+					toolbar_draw_branch(&dl, &g_app, ws_btn_r, !blocked && rect_contains(ws_btn_r, mx, my), ws_open, ws_art_count, &th)
+					bc_right = ws_btn_r.x - 10.0
 				}
-				anim |= bc_draw(&dl, &g_app, pi, ai, bc_x, pr.y, hdr_h, max(0, bc_right - bc_x), &th, mx, my, blocked, !is_foc, dt) // breadcrumb.odin
-
-				pc_hov := !blocked && rect_contains(p_close, mx, my)
-				if pc_hov do draw_rect(&dl, p_close, th.hover_fill, 12.0)
-				draw_close_icon(&dl, p_close.x + p_close.w * 0.5, p_close.y + p_close.h * 0.5, pc_hov ? th.text : th.text_muted)
-				tip_hov(pc_hov, p_close, tr(g_app.locale, .Tip_Close_Pane), "", pi)
+				if pr.y <= sheet.y + 0.5 && pr.x + pr.w >= sheet.x + sheet.w - 0.5 do bc_right = update_note_toolbar_room(&g_app, bc_x, bc_right, hdr_cy, pa.kind == .Diff ? 400 : 160) // update_ready.odin
+				if pa.kind == .Diff do bc_right = diff_view_draw_header(&dl, &th, bc_right, pr.y, hdr_h, mx, my, blocked) - 8.0
+				anim |= toolbar_pane_header(&dl, &g_app, pi, ai, bc_x, bc_right, pr.y, hdr_h, is_foc, false, &th, mx, my, blocked, dt)
 
 				// Native WKWebView Browser preview pane!
 				if pa.kind == .Browser {
@@ -6770,6 +6796,7 @@ app_frame :: proc "c" (
 				p_col_w := p_comp.w
 
 				vp_old, fade_old := chat_float_push(&dl, p_vp, COMPOSER_FLOAT_GAP_SPLIT, COMPOSER_FLOAT_FADE_SPLIT)
+				toolbar_top_fade(&dl, p_scroll.offset) // toolbar.odin: no rule under the header
 				p_mx, p_my := mx, my
 				mx, my := chat_float_mouse(p_vp, mx, my)
 				cy := p_vp.y + 16.0 + chat_find_room(p_live, p_scroll, nil) - p_scroll.offset // chat_find.odin
@@ -6916,7 +6943,10 @@ app_frame :: proc "c" (
 					draw_text_ellipsized(&dl, pm.label, p_comp.x + 34.0, Rect{p_comp.x + 34.0, p_comp.y + p_comp.h - 36.0, max(20, p_comp.w - 50.0), 24.0}, max(20, p_comp.w - 50.0), 12.0, th.text_muted, .Regular)
 				}
 			}
-			split_draw_dividers(&dl, sp, &g_app.split_vis, hdr_h, split_seam_hov, &th) // over the panes' edges
+			split_draw_dividers(&dl, sp, &g_app.split_vis, split_seam_hov, &th) // over the panes' edges
+			sbr := g_app.split_vis.split_btn_r
+			split_menu_open := behavior_is_open(&g_app.beh, ID_CONTEXT_MENU) && g_app.ctx_menu.target_kind == .Split
+			toolbar_draw_split_btn(&dl, &g_app, sbr, !blocked && rect_contains(sbr, mx, my), split_menu_open, &th) // toolbar.odin
 			// Dim the panes that don't have focus so the active one reads at a glance. The veil is the
 			// sheet's own rounded shape clipped to each pane, so outer corners stay round and seams stay square.
 			if sp.pane_count > 1 {
@@ -6933,12 +6963,12 @@ app_frame :: proc "c" (
 		}
 		if (active_si < 0 || is_home) && !sched_on { // a focused ⌘D draft pane draws the home launchpad + composer here
 			if is_home && active_si < 0 { // update_ready.odin: home's toolbar row is empty
-				_ = update_note_toolbar_room(&g_app, header_content_x((g_app.sidebar_side == .Right) ? (sheet.x + 14.0) : (sb_toggle_r.x + 34.0)), g_app.sidebar_side == .Right ? sb_toggle_r.x - 8.0 : sheet_header_right(sheet, width) - 14.0, hdr_cy, 0)
+				_ = update_note_toolbar_room(&g_app, toolbar_text_x(sheet.x, sb_toggle_r), toolbar_right(sheet, width, sb_toggle_r) - 6.0, hdr_cy, 0)
 			}
 			if !is_home {
 				a := &g_app.agents[g_app.active_agent]
-				bc_x := header_content_x((g_app.sidebar_side == .Right) ? (sheet.x + 14.0) : (sb_toggle_r.x + 34.0))
-				bc_right := ws_btn_r.x - 10.0
+				bc_x := toolbar_text_x(sheet.x, sb_toggle_r) // toolbar.odin
+				bc_right := ws_btn_r.w > 0 ? ws_btn_r.x - 10.0 : toolbar_right(sheet, width, sb_toggle_r)
 				if !active_no_composer && active_si < 0 {
 					bc_right = cua_computer_draw_header_btn(&dl, &th, active_tid, bc_right, sheet.y, hdr_h, mx, my, blocked)
 				}
@@ -6950,33 +6980,14 @@ app_frame :: proc "c" (
 					g_app.events_view.taint_hit = {}
 				}
 				bc_right = update_note_toolbar_room(&g_app, bc_x, bc_right, hdr_cy, a.kind == .Diff ? 400 : 160) // update_ready.odin
-				if a.kind == .Browser {
-					draw_browser_agent_icon(&dl, &g_app, a, bc_x + 7.0, hdr_cy, th.status_active, 13.0)
-					bc_x += 20.0
-				} else if a.kind == .Note {
-					draw_notes_icon(&dl, bc_x + 7.0, hdr_cy, th.text, 13.0)
-					bc_x += 20.0
-				} else if a.kind == .Terminal {
-					lid := tui_agent_logo_id(a.term_agent)
-					if lid >= 0 {
-						draw_agent_logo(&dl, lid, bc_x + 7.0, hdr_cy, 12.5, agent_logo_tint(lid, &th))
-					} else {
-						draw_terminal_icon(&dl, bc_x + 7.0, hdr_cy, th.text, 13.0)
-					}
-					bc_x += 20.0
-				} else if a.kind == .Diff {
-					draw_ui_icon(&dl, .Git_Branch_02, bc_x + 7.0, hdr_cy, 13.0, th.text)
-					bc_x += 20.0
-					bc_right = diff_view_draw_header(&dl, &th, bc_right, sheet.y, hdr_h, mx, my, blocked) - 8.0
-				}
-				bc_max := max(0, bc_right - bc_x)
-				anim |= bc_draw(&dl, &g_app, BC_MAIN_SLOT, g_app.active_agent, bc_x, sheet.y, hdr_h, bc_max, &th, mx, my, blocked, false, dt) // breadcrumb.odin
+				if a.kind == .Diff do bc_right = diff_view_draw_header(&dl, &th, bc_right, sheet.y, hdr_h, mx, my, blocked) - 8.0
+				// The project leads the trail only when the sidebar, which names it, is hidden.
+				anim |= toolbar_pane_header(&dl, &g_app, BC_MAIN_SLOT, g_app.active_agent, bc_x, bc_right, sheet.y, hdr_h, true, !g_app.sidebar_open, &th, mx, my, blocked, dt) // toolbar.odin
 
-				// Top-right Workspace + Captured Links inspector trigger (as in Diri 1.0)
+				// The branch, readable, opens the workspace popover (ws_popover.odin)
 				ws_open := behavior_is_open(&g_app.beh, ID_WORKSPACE_POPOVER)
 				ws_hov := !blocked && rect_contains(ws_btn_r, mx, my)
-				ws_pop_draw_button(&dl, &g_app, ws_btn_r, ws_hov, ws_open, ws_art_count, &th) // ws_popover.odin: hidden when empty
-				draw_rect(&dl, Rect{sheet.x, sheet.y + hdr_h, sheet.w, 1}, th.border)
+				if ws_btn_on do toolbar_draw_branch(&dl, &g_app, ws_btn_r, ws_hov, ws_open, ws_art_count, &th)
 			}
 
 			col_x, col_w, g_app.reply_inset = chat_column_rect(chat_wrap_sheet(chat_sheet, width, height), is_home)
@@ -7067,6 +7078,7 @@ app_frame :: proc "c" (
 				extra_above_comp := (q_tray_h > 0 ? q_tray_h + 6.0 : 0.0) + (ap_card_h > 0 ? ap_card_h + 8.0 : 0.0) + ask_dock_pad(&g_app, comp_r.w)
 				chat_vp = Rect{sheet.x, sheet.y + hdr_h + 1, sheet.w, max(0, comp_r.y - extra_above_comp - (sheet.y + hdr_h + 1) - 12)}
 				vp_old, fade_old := chat_float_push(&dl, chat_vp) // composer_float.odin: text runs on behind the stack
+				toolbar_top_fade(&dl, g_app.chat_scroll.offset) // toolbar.odin: no rule under the header
 				mx, my := chat_float_mouse(chat_vp, mx, my)
 				cy := chat_vp.y + 18.0 + chat_find_room(active_live, &g_app.chat_scroll, &g_app.words_sel) - g_app.chat_scroll.offset // chat_find.odin
 				msg_scroller_begin_frame(&g_app.msg_scroller)

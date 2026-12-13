@@ -70,16 +70,16 @@ test_split_divider_grab_does_not_jump :: proc(t: ^testing.T) {
 	split_reset_weights(&sp)
 	vis: Split_Visual_State
 	sheet := Rect{0, 0, 1000, 600}
-	split_compute_pane_layout(&sp, &vis, sheet, 36, 96, 0)
+	split_compute_pane_layout(&sp, &vis, sheet, 36, 96)
 	g := vis.pane_seam_r[0]
-	testing.expect(t, g.w >= 14 && g.x < 500 && g.x + g.w > 500 && g.h == 600, "wide, around the line, full height")
+	testing.expect(t, g.w >= 14 && g.x < 500 && g.x + g.w > 500 && g.y == 36 && g.h == 564, "wide, around the line, from under the toolbar row down")
 	// Grabbed at the area's far edge: the line stays, then follows the pointer one to one.
 	px := g.x + g.w - 1
 	off := px - vis.seam_line[0].x
 	split_resize_divider(&sp, sheet, 0, px - off)
-	split_compute_pane_layout(&sp, &vis, sheet, 36, 96, 0)
+	split_compute_pane_layout(&sp, &vis, sheet, 36, 96)
 	testing.expect_value(t, vis.seam_line[0].x, 500)
 	split_resize_divider(&sp, sheet, 0, px + 60 - off)
-	split_compute_pane_layout(&sp, &vis, sheet, 36, 96, 0)
+	split_compute_pane_layout(&sp, &vis, sheet, 36, 96)
 	testing.expect_value(t, vis.seam_line[0].x, 560)
 }
