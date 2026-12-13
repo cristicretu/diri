@@ -496,6 +496,8 @@ void    diri_os_browser_hide_all(void);
 void    diri_os_set_seams(const float *rects, int32_t count);
 void    diri_os_browser_hide_all_except(int32_t active_slot_a, int32_t active_slot_b, int32_t active_slot_c, int32_t active_slot_d);
 bool    diri_os_browser_get_state(int32_t slot, DiriBrowserState *out_state);
+bool    diri_os_browser_read_page(int32_t slot);
+int32_t diri_os_browser_page_poll(int32_t slot, char *out, int32_t cap);
 
 // Native macOS Voice Bridge: AVSpeechSynthesizer TTS + SFSpeechRecognizer / AVAudioEngine STT (src/voice_bridge.m)
 void    diri_os_tts_speak(const char *utf8, float rate);

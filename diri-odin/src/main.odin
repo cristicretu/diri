@@ -1467,6 +1467,7 @@ focus_split_pane :: proc(app: ^App_State, si, pi: int) {
 	if prev_si != si {
 		save_current_scroll_positions(app)
 	}
+	side_panes_focus_leaving(app, sp, pi) // side_panes.odin: a page's selection, read as focus leaves it
 	sp.focused = pi
 	idx := sp.panes[pi]
 	if idx < 0 || idx >= app.agent_count do return
@@ -2230,7 +2231,7 @@ edit_queued_message_in_composer :: proc(app: ^App_State, thread_id: string, qidx
 
 	q := &th.queued[qidx]
 	qid := strings.clone(q.id, context.temp_allocator)
-	prompt_copy := strings.clone(q.prompt, context.temp_allocator)
+	prompt_copy := strings.clone(prompt_strip_side(q.prompt), context.temp_allocator) // side_panes.odin: sent again if still current
 
 	// Load queued prompt + attachments back into composer cleanly!
 	field_clear(&app.composer_field)
@@ -2255,6 +2256,7 @@ submit_prompt :: proc(app: ^App_State, prompt_in: string, open_in_split: bool = 
 	if len(prompt) > 0 && msg_edit_submit(app, prompt) do return // editing a sent prompt (message_actions.odin)
 	if len(prompt) == 0 && len(app.composer_attachments) == 0 do return
 	if len(prompt) == 0 do prompt = "Review the attached files."
+	prompt = side_panes_attach(app, prompt) // what the split shows beside this chat (side_panes.odin)
 	launchers_record_use(&app.launchers, "gui:chat")
 	split_draft_note_submit(app)
 	home_draft_note_start(app)
@@ -3915,6 +3917,7 @@ app_frame :: proc "c" (
 		diri_os_fd_watches_rearm() // socket drained: let its next byte wake us (no level-triggered spin)
 	}
 	fam_app_tick(&g_app) // term_family_app.odin: before the sync below, which may show a new terminal in a split
+	if len(g_side_pending) > 0 do side_panes_tick(&g_app) // side_panes.odin: answers waiting on a page read
 	daemon_reconnect_tick() // daemon_handoff.odin: reconnects only after a lost connection
 	if len(g_app.client.provisional) > 0 do send_instant_tick(&g_app.client)
 	if g_app.client.connected {
@@ -6796,14 +6799,18 @@ app_frame :: proc "c" (
 						defer if is_foc do chat_find_note_runs(mi, &g_app.words_wi, f_run0, f_seg0)
 						if m.from_user {
 							max_bw := min(p_col_w * 0.80, 420.0)
-							tw := min(measure_text(m.text, sm.body_pt, .Regular), max(60.0, max_bw - 24.0))
-							_, th_h := measure_text_wrapped(m.text, tw + 1, sm.body_pt, 20.0, .Regular)
+							u_text := prompt_strip_side(m.text) // side_panes.odin: its block is a caption
+							tw := min(measure_text(u_text, sm.body_pt, .Regular), max(60.0, max_bw - 24.0))
+							_, th_h := measure_text_wrapped(u_text, tw + 1, sm.body_pt, 20.0, .Regular)
+							cap_w, cap_h := side_caption_measure(m.text, max(60.0, max_bw - 24.0), sm.body_pt)
+							tw = max(tw, cap_w)
 							bw := min(max_bw, tw + 24.0)
-							bh := th_h + 16.0
+							bh := th_h + cap_h + 16.0
 							br := Rect{p_col_x + p_col_w - bw, cy, bw, bh}
 							draw_surface(&dl, br, 2, 14.0, &th, 0)
-							user_sp := [1]Words_Span{{text = m.text}}
+							user_sp := [1]Words_Span{{text = u_text}}
 							words_layout_or_draw_spans(&dl, user_sp[:], br.x + 12, br.y + 8, max(40, br.w - 24), sm.body_pt, 20.0, .Regular, th.text, &th, wi_ptr, sel_ptr)
+							side_caption_draw(&dl, m.text, br.x + 12, br.y + 8 + th_h, max(40, br.w - 24), sm.body_pt, &th)
 							cy += bh + 14.0
 						} else {
 							mspec := model_spec_by_id(len(m.model_id) > 0 ? m.model_id : p_live.model_id)
@@ -7135,7 +7142,8 @@ app_frame :: proc "c" (
 								u_body := user_bubble_body(m.text)
 								_ = has_m
 								u_clip := clip_push(&dl, br) // nothing draws outside the bubble
-								user_text_layout(&dl, u_body, br.x + 14, br.y + 9 + uq_h, max(60.0, max_bw - 28.0), sm.body_pt, lh, th.text, &th, &g_app.words_wi, &g_app.words_sel) // measured width (bubble_text.odin)
+								_, u_txt_h := user_text_layout(&dl, u_body, br.x + 14, br.y + 9 + uq_h, max(60.0, max_bw - 28.0), sm.body_pt, lh, th.text, &th, &g_app.words_wi, &g_app.words_sel) // measured width (bubble_text.odin)
+								side_caption_draw(&dl, m.text, br.x + 14, br.y + 9 + uq_h + u_txt_h, max(40, br.w - 28), sm.body_pt, &th) // side_panes.odin
 								dl.clip = u_clip
 							}
 							cy += bh + USER_TURN_GAP
@@ -7145,7 +7153,7 @@ app_frame :: proc "c" (
 							if mi + 1 < len(active_live.messages) && !active_live.messages[mi + 1].from_user {
 								paired = active_live.messages[mi + 1].text
 							}
-							msg_scroller_record_item(&g_app.msg_scroller, mi, msg_y_start + g_app.chat_scroll.offset - chat_vp.y, att_h + bh, m.text, paired)
+							msg_scroller_record_item(&g_app.msg_scroller, mi, msg_y_start + g_app.chat_scroll.offset - chat_vp.y, att_h + bh, prompt_strip_side(m.text), paired)
 						} else {
 							// Group-chat author: logo in the left gutter on the first reply of a run (msg_header.odin)
 							rx, rw := col_x + g_app.reply_inset, col_w - g_app.reply_inset // chat_column.odin

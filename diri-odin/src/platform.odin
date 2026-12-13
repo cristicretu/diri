@@ -380,6 +380,8 @@ when NATIVE_PLATFORM {
 		diri_os_browser_obscure         :: proc(slot: i32) -> i32 ---
 		diri_os_set_seams               :: proc(rects: [^]f32, count: i32) --- // x, y, w, h, 1 = drags up and down
 		diri_os_browser_get_state       :: proc(slot: i32, out_state: ^Browser_Native_State) -> bool ---
+		diri_os_browser_read_page       :: proc(slot: i32) -> bool --- // side_panes.odin: selection + visible text, async
+		diri_os_browser_page_poll       :: proc(slot: i32, out_buf: [^]u8, cap: i32) -> i32 --- // -1 while reading
 
 		// Native macOS Voice Bridge (AVSpeechSynthesizer TTS + SFSpeechRecognizer STT)
 		diri_os_tts_speak               :: proc(utf8: cstring, rate: f32) ---
