@@ -1,7 +1,6 @@
 # Checkpoints, diff pane, approvals and plans
 
-This note covers what exists today and what comes next. The model is T3 Code: `vcs/GitVcsDriver.ts`,
-`checkpointing/*`, `ClaudeAdapterV2.ts` and `ProposedPlanCard.tsx`.
+This note covers what exists today and what comes next.
 
 ## Checkpoints (`src/checkpoints.odin`)
 
@@ -30,7 +29,7 @@ Known gaps:
 - The begin capture is queued, not awaited. If the agent edits files within milliseconds of
   launch, the edit can land in `pre/N`.
 - There is no GC of old refs.
-- Submodules and nested repos are not excluded. T3 excludes them.
+- Submodules and nested repos are not excluded.
 - Sparse checkouts and skip-worktree entries are not handled.
 - There is no restore UI.
 

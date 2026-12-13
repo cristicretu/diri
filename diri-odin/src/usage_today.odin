@@ -9,7 +9,7 @@ import "core:testing"
 import "core:time"
 
 // ── Unified Today's Multi-Agent Usage Tracker (Claude, Codex, Gemini, Pi, OpenCode) ─
-// Mirrors Diri 1.0 `diri-usage` & T3 Code local transcript accounting:
+// Mirrors Diri 1.0 `diri-usage` local transcript accounting:
 // - Strictly read-only, mtime-pruned to today's local calendar day (< 2ms scan!)
 // - Exact Claude (id:requestId) & Codex (CodexTotal) deduplication
 // - API-equivalent USD cost estimates + total token counts per agent
@@ -64,7 +64,7 @@ Usage_Today_Summary :: struct {
 	day_start_unix: i64,
 	label_buf:      [48]u8,
 	label_len:      int,
-	// Multi-day & hourly analytics for Diri 1.0 / T3 Code style Usage Graphs
+	// Multi-day & hourly analytics for Diri 1.0 style Usage Graphs
 	days:           [USAGE_HISTORY_DAYS]Usage_Day_Bucket,
 	today_hours:    [24][Usage_Provider]Usage_Bucket,
 	models:         [USAGE_MAX_MODELS]Usage_Model_Row,
@@ -532,7 +532,7 @@ usage_parse_pi_jsonl :: proc(content: string, min_unix: i64, out: ^Usage_Bucket,
 			turns              = 1,
 		}
 		usage_apply_price(&b, model, Usage_Turn_Tokens{uncached_input = inp, cache_read = cr, cache_write_5m = cw, output = outp})
-		// Pi records the provider's own cost; it beats a list-price estimate (T3 "providerReported").
+		// Pi records the provider's own cost; it beats a list-price estimate.
 		if has_reported && (reported > 0 || b.unpriced_tokens > 0) {
 			b.cost_usd = reported
 			b.unpriced_tokens = 0

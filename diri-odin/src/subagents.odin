@@ -16,10 +16,7 @@ import "core:strings"
 // Background launches (`run_in_background`) answer `status: async_launched` at once and
 // settle later through `task_notification`.
 //
-// T3 Code (ClaudeAdapterV2) routes those frames by parent_tool_use_id into one child thread
-// per subagent and shows a collapsible group row ("3 subagents", avatars, status summary,
-// elapsed) that expands to one lifecycle row per subagent. Diri keeps each subagent as its
-// own row directly under the turn, like the Claude Code TUI's agent list.
+// Diri keeps each subagent as its own row directly under the turn, like the Claude Code TUI's agent list.
 //
 // Storage: the daemon records subagent facts as tagged entries in the message's existing
 // `steps` list, so they reach the client through the existing `step` / `replace_step`

@@ -11,7 +11,7 @@ import "core:testing"
 // ═════════════════════════════════════════════════════════════════════════════
 // WORKSPACE INSPECTOR + DIRI 1.0 CAPTURED LINKS & ARTIFACTS
 //
-// Combines T3 Code's floating right Workspace Card (device, Open in Editor,
+// Combines a floating right Workspace Card (device, Open in Editor,
 // git branch, live GitHub PR + CI check status, +N -M diff changes) with
 // Diri 1.0's ArtifactScanner (`diri/crates/diri-engine/src/artifacts.rs`)
 // capturing PRs, Linear issues, Slack threads, dev previews, and links from
@@ -361,7 +361,7 @@ Workspace_Inspect_State :: struct {
 	prt_tid:          u64,    // thread they were matched for
 }
 
-// ── Editors (mirrors T3 Code's catalog + discovery: PATH, /Applications, ~/Applications) ──
+// ── Editors (catalog + discovery: PATH, /Applications, ~/Applications) ──
 
 Editor_Spec :: struct {
 	id:    string,
@@ -504,7 +504,7 @@ workspace_normalize_github_remote :: proc(raw: string, out_buf: []u8) -> string 
 	return ""
 }
 
-// Sums `git diff-index --numstat` output. Binary files ("-\t-") count as 0, like T3 Code.
+// Sums `git diff-index --numstat` output. Binary files ("-\t-") count as 0.
 workspace_parse_numstat :: proc(out_txt: string) -> (files, adds, dels: int) {
 	rest := out_txt
 	for line in strings.split_lines_iterator(&rest) {
@@ -531,7 +531,7 @@ ws_set :: proc(buf: []u8, n: ^int, v: string) {
 	n^ = k
 }
 
-// Runs OFF the main thread. Mirrors T3 Code's thread details card: every value comes from the
+// Runs OFF the main thread. Every value comes from the
 // thread's own working directory (its worktree when it has one).
 workspace_inspect_cwd_bg :: proc(cwd: string, out: ^Workspace_Inspect_State) {
 	out^ = {}
@@ -634,7 +634,7 @@ workspace_inspect_cwd_bg :: proc(cwd: string, out: ^Workspace_Inspect_State) {
 		}
 	}
 
-	// On the default branch only an open PR is meaningful (T3 Code rule).
+	// On the default branch only an open PR is meaningful.
 	if out.has_pr && out.is_default && string(out.pr_state_buf[:out.pr_state_len]) != "OPEN" {
 		out.has_pr = false
 	}

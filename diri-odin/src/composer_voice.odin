@@ -1,6 +1,6 @@
 package diri
 
-// Composer dictation + per-message read-aloud (T3 Code model).
+// Composer dictation + per-message read-aloud.
 //
 // Idle: a plain ghost mic button beside Send. Dictating: the mic gives way to a pill
 // [✕ | ● m:ss ▁▃▅ waveform | ✓] whose waveform is the real microphone level history and whose
@@ -71,7 +71,7 @@ dict_reset_wave :: proc(d: ^Dictation) {
 }
 
 // Feeds one frame of real input level; every DICT_WAVE_STEP seconds the loudest level seen in
-// that window scrolls in from the right (T3 VoiceWaveform: copyWithin + push).
+// that window scrolls in from the right.
 dict_push_level :: proc(d: ^Dictation, level: f32, dt: f32) -> (pushed: bool) {
 	l := clamp(level, 0, 1)
 	if l > d.wave_peak do d.wave_peak = l

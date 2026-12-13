@@ -15,7 +15,7 @@ import "core:unicode/utf8"
 // ═════════════════════════════════════════════════════════════════════════════
 // FULL-TEXT SEARCH INDEX (~/.diri-odin/search.sqlite, SQLite FTS5 trigram)
 //
-// Same shape as T3 Code's ThreadSearch: a trigram FTS5 table answers substring
+// A trigram FTS5 table answers substring
 // queries of 3+ characters; shorter words narrow the hits with LIKE. One store
 // holds two kinds of document:
 //   - every Diri thread message (kind 1, key = thread id, idx = message index)
@@ -74,11 +74,11 @@ SRC_CLAUDE_HISTORY :: 4 // ~/.claude/history.jsonl only (transcript gone: prompt
 
 SEARCH_DOC_MAX_BYTES  :: 64 * 1024 // longer messages index their first 64 KiB
 SEARCH_LINE_MAX_BYTES :: 1024 * 1024
-SEARCH_SNIPPET_LEAD   :: 24        // bytes of context kept before the first match (T3: 24)
+SEARCH_SNIPPET_LEAD   :: 24        // bytes of context kept before the first match
 SEARCH_MAX_MSG_HITS   :: 6
 SEARCH_MAX_OLDER_HITS :: 6
 SEARCH_MAX_PER_THREAD :: 2
-SEARCH_CANDIDATES     :: 2000      // newest index hits read per query (T3 MESSAGE_HIT_LIMIT)
+SEARCH_CANDIDATES     :: 2000      // newest index hits read per query
 SEARCH_WORD_CHECK     :: 300       // newest candidates checked for word-start matches
 
 // ── Thin SQLite helpers ───────────────────────────────────────────────────────

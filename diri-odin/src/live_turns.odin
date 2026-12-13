@@ -20,8 +20,7 @@ package diri
 //   OpenCode     its current step.
 //   others       nothing documented and tested: wait, or restart when no subagent can be running.
 //
-// T3 Code (provider drivers) uses the same channels behind capability flags, but keeps one process
-// per thread forever. Here a process still ends once its turn and its background work are done.
+// A process ends once its turn and its background work are done.
 
 import "core:encoding/json"
 import "core:fmt"

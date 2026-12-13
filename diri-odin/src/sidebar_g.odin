@@ -5,18 +5,13 @@ import "core:fmt"
 import "core:slice"
 import "core:time"
 
-// ── Sidebar G: T3 Code's "boring mode" thread list ───────────────────────────
-// Semantics copied from T3 Code (read-only reference):
-//   client-runtime/state/threadList.ts   partitionThreadList (workingShelfEnabled = false, sortActiveBySend)
-//   client-runtime/state/threadSettled.ts snooze presets/labels, effectiveSnoozed, threadRaisedHandWhileSnoozed
-//   client-runtime/state/threadListV2.ts  buildProjectFolderSections, resolveProjectFolderDot
-//   apps/web Sidebar.tsx / SidebarThreadRow.tsx  folder preview, shelves, row slot and hover actions
+// ── Sidebar G: the "boring mode" thread list ─────────────────────────────────
 //
 // Layout, top to bottom: Search, New (with the project filter button at its right end), (no-project rows), Pinned rows, one folder per
 // project with active threads (or the scoped project), then the Snoozed and Settled shelves (collapsed by
 // default). Archived rows are listed as settled (sbg_absorb_archived). There is no Working shelf in this mode.
 //
-// Diri deviations: notes, terminals and browsers live in their project folder next to threads; child
+// Also: notes, terminals and browsers live in their project folder next to threads; child
 // threads stay nested under their parent; "your latest message" is the start of the reply that followed
 // it (Diri stores no user-message timestamps); pinning stays in the daemon (state.json, as before);
 // snooze/settle/view facts live app-side in ~/.diri-odin/ui-state.json (status_indicator.odin).
@@ -112,7 +107,7 @@ Sidebar_G_State :: struct {
 	animate:       bool, // the pending rebuild may glide rows (never after keyboard actions)
 	next_wake:     i64,  // earliest timed snooze wake, 0 = none
 	rebuilds:      int,
-	// View state (zero value = T3 defaults: all projects, shelves collapsed)
+	// View state (zero value = defaults: all projects, shelves collapsed)
 	scope:         int, // 0 = all projects, g+1 = group g (resolved from scope_path on rebuild)
 	scope_path:    [256]u8,
 	scope_len:     int,
@@ -173,7 +168,7 @@ Sbg_Facts :: struct {
 }
 
 // Advances one thread's stored triage state to `now`. Returns true when it changed (caller persists).
-//  - Settled: a new run or a new user message un-settles (T3: thread dispatch emits thread.unsettled).
+//  - Settled: a new run or a new user message un-settles.
 //    A thread settled mid-run stays settled through that run; only the next one un-settles it.
 //  - Snoozed: a message the user sent ends the snooze (no Woke). It wakes early only when it raises
 //    its hand: a pending approval, a NEW question, or a fresh failure. A finished run never wakes it.
@@ -228,12 +223,12 @@ sbg_view_is_woke :: proc(v: Ui_Thread_View) -> bool {
 	return v.woke_at > 0 && v.viewed_at < v.woke_at && v.settled_at == 0
 }
 
-// T3 canSnooze: a pending approval cannot be snoozed (it would wake at once).
+// A pending approval cannot be snoozed (it would wake at once).
 sbg_can_snooze :: proc(status: Thread_Status) -> bool {
 	return status != .Pending_Approval
 }
 
-// T3 resolveProjectFolderDot over the threads a folder hides: attention > failed > unread > working.
+// Folder dot over the threads a folder hides: attention > failed > unread > working.
 sbg_dot_for :: proc(status: Thread_Status, woke: bool) -> Sbg_Dot {
 	switch status {
 	case .Pending_Approval, .Awaiting_Input, .Plan_Ready:
@@ -269,7 +264,7 @@ sbg_thread_send_times :: proc(dt: ^Store_Thread) -> (send_at, run_started: i64) 
 
 // ── Labels ──────────────────────────────────────────────────────────────────
 
-// T3 snoozeWakeLabel: "∞", "now", "45m", "3h", "2d" (hours and days round up).
+// Snooze wake label: "∞", "now", "45m", "3h", "2d" (hours and days round up).
 sbg_wake_label :: proc(buf: []u8, now, until: i64, loc: Locale) -> string {
 	if until >= SBG_INDEFINITE do return "∞"
 	if until <= now do return tr(loc, .Sbg_Now)
@@ -290,7 +285,7 @@ sbg_age_label :: proc(buf: []u8, now, ts: i64, loc: Locale) -> string {
 	return fmt.bprintf(buf, "%dw", d / (7 * 86400))
 }
 
-// ── Snooze presets (T3 DEFAULT_SNOOZE_PRESETS + resolveSnoozePresets) ──────────
+// ── Snooze presets ─────────────────────────────────────────────────────────────
 
 Sbg_Local :: struct {
 	year, yday, wday, hour, minute: int,
@@ -352,7 +347,7 @@ sbg_set_str :: proc(dst: []u8, n: ^int, s: string) {
 	n^ = k
 }
 
-// Resolves one preset at `now`; false when a set time today has passed (T3 leaves it out until tomorrow).
+// Resolves one preset at `now`; false when a set time today has passed (it is left out until tomorrow).
 sbg_resolve_preset :: proc(kind: Sbg_Preset_Kind, minutes: int, now: i64, loc: Locale, out: ^Sbg_Preset) -> bool {
 	out^ = Sbg_Preset{kind = kind, minutes = minutes}
 	buf: [48]u8
@@ -613,7 +608,7 @@ sbg_rebuild :: proc(app: ^App_State, now: i64) {
 	}
 	if changed do ui_view_save(app)
 
-	// Child threads ride under a listed parent (T3 isShownUnderParent).
+	// Child threads ride under a listed parent.
 	for i in 0 ..< n {
 		a := &app.agents[i]
 		if a.parent_id_len == 0 || a.archived do continue
@@ -828,7 +823,7 @@ sbg_settle :: proc(app: ^App_State, idx: int, animate := false) {
 	v.snoozed_at = 0
 	v.snooze_q = false
 	v.woke_at = 0
-	// T3 applySettle clears the pin too.
+	// Settling clears the pin too.
 	if a.pinned do toggle_pin_session(app, idx)
 	sbg_commit(app, id, v, animate)
 }
@@ -1048,7 +1043,7 @@ sbg_menu_confirm :: proc(app: ^App_State, i: int, animate: bool) {
 		p := &m.presets[i]
 		until := p.until
 		now := diri_now_unix()
-		// T3 pickSnoozePreset: a duration starts at selection; a set time keeps the shown wake.
+		// Picking a snooze preset: a duration starts at selection; a set time keeps the shown wake.
 		if p.kind == .After do until = now + i64(p.minutes) * 60
 		if until > now do sbg_snooze(app, idx, until, animate)
 	case .Scope:
@@ -1250,7 +1245,7 @@ sbg_layout :: proc(app: ^App_State, sg: ^Sidebar_Geom, inner_x, inner_w, y_in, t
 			it := c.items[k]
 			idx := int(it.idx)
 			if it.depth == 0 {
-				// A closed folder previews nothing; either way the open thread stays listed (T3).
+				// A closed folder previews nothing; either way the open thread stays listed.
 				in_preview := top < preview
 				selected := idx == app.active_agent || is_agent_visible(app, idx)
 				top += 1
@@ -1276,7 +1271,7 @@ sbg_layout :: proc(app: ^App_State, sg: ^Sidebar_Geom, inner_x, inner_w, y_in, t
 		sg.group_end_y[grp] = y
 	}
 
-	// Shelves sit at the bottom of the list when it is short (T3's spacer), else after the folders.
+	// Shelves sit at the bottom of the list when it is short (a spacer), else after the folders.
 	sel := app.active_agent
 	shelf_rows :: proc(c: ^Sidebar_G_State, sec: Sbg_Section, open: bool, limit: int, sel: int) -> (rows: int, hidden: int) {
 		s0, sl := int(c.sec_start[sec]), int(c.sec_len[sec])
@@ -1342,7 +1337,7 @@ sbg_layout :: proc(app: ^App_State, sg: ^Sidebar_Geom, inner_x, inner_w, y_in, t
 	return y + 8
 }
 
-// Hover action buttons, right-aligned in the row (T3: they take the time slot's place).
+// Hover action buttons, right-aligned in the row (they take the time slot's place).
 sbg_row_actions :: proc(app: ^App_State, idx: int, sec: Sbg_Section, r: Rect, out: ^[2]Rect) {
 	if len(agent_id(&app.agents[idx])) == 0 do return
 	bw: f32 = 24
@@ -1662,7 +1657,7 @@ Sbg_Slot_Kind :: enum u8 {
 	Done,
 }
 
-// T3 row status in the time slot: Working > Approval/Input > Failed > Woke > Done (unread).
+// Row status in the time slot: Working > Approval/Input > Failed > Woke > Done (unread).
 sbg_slot_kind :: proc(status: Thread_Status, woke: bool) -> Sbg_Slot_Kind {
 	switch status {
 	case .Working:
@@ -1875,7 +1870,7 @@ sbg_draw_row :: proc(dl: ^Draw_List, r: Rect, idx: int, m: Sbg_Row_Meta, acts: [
 			draw_ui_icon(dl, icon, ar.x + ar.w * 0.5, ar.y + ar.h * 0.5, 12.5, ic)
 		}
 		slot_w = r.x + r.w - left
-		// The status indicator stays beside the buttons (T3), so they never slide under the pointer.
+		// The status indicator stays beside the buttons, so they never slide under the pointer.
 		if kind != .None {
 			cx := left - 10
 			anim |= sbg_draw_slot_indicator(dl, kind, status, cx, mid, th, app.elapsed_sec, emph, row_a)
@@ -1921,7 +1916,7 @@ sbg_draw_row :: proc(dl: ^Draw_List, r: Rect, idx: int, m: Sbg_Row_Meta, acts: [
 	}
 
 	slot_w += remote_row_badge(dl, app, idx, r, r.x + r.w - 12 - slot_w, th, sm, hov) // remote.odin: server glyph + link trouble
-	// Title: bright when it has news (unread, woke, failed, a question), receded otherwise (T3).
+	// Title: bright when it has news (unread, woke, failed, a question), receded otherwise.
 	unread := kind == .Done || kind == .Woke || kind == .Failed || kind == .Input || kind == .Approval
 	tcol := th.text
 	if !emph {

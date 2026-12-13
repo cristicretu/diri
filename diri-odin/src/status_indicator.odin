@@ -12,10 +12,10 @@ import "core:testing"
 // rows, split pills, the command palette) resolves it with `resolve_thread_status` and draws it with
 // `draw_status_indicator`, so a row can never stack a spinner, a dot and a check on top of each other.
 //
-// Precedence mirrors T3 Code's resolveThreadStatusPill (apps/web/src/components/Sidebar.logic.ts):
+// Precedence:
 //   Pending approval > Awaiting input > Working > Connecting > Failed > Plan ready > Completed (unread)
 //
-// Unread follows T3's hasUnseenCompletion: a thread is unread when its last run completed after the
+// Unread: a thread is unread when its last run completed after the
 // user last viewed it. `last_viewed_at` lives app-side in ~/.diri-odin/ui-state.json, never in the
 // daemon's state.json.
 
@@ -52,13 +52,13 @@ thread_status_from_facts :: proc(f: Thread_Status_Facts) -> Thread_Status {
 }
 
 // A completed run is unread when it finished after the last visit. A thread that has never been
-// visited has no unread completion (T3: no lastVisitedAt -> false), so boot never floods the list.
+// visited has no unread completion, so boot never floods the list.
 thread_completion_unread :: proc(completed_at, last_viewed_at: i64) -> bool {
 	if completed_at <= 0 || last_viewed_at <= 0 do return false
 	return completed_at > last_viewed_at
 }
 
-// A failed run stays visible until the user looks at it; never visited counts as unseen (T3).
+// A failed run stays visible until the user looks at it; never visited counts as unseen.
 thread_failure_unseen :: proc(failed_at, last_viewed_at: i64) -> bool {
 	if failed_at <= 0 do return false
 	if last_viewed_at <= 0 do return true

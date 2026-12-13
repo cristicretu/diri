@@ -1,6 +1,6 @@
 package diri
 
-// Reply / Quote in the composer (T3 Code: a reply is a context card above the editor, not editor text).
+// Reply / Quote in the composer (a reply is a context card above the editor, not editor text).
 //
 // Reply on an assistant message, or Quote on a transcript selection, adds a quote here. The composer
 // shows each one above the input: a thin left bar, "Replying to <model>" and the quoted markdown

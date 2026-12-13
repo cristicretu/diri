@@ -1,6 +1,6 @@
 package diri
 
-// Diff data for the Changes pane (T3 Code: checkpointing/CheckpointDiffQuery.ts, Diffs.ts).
+// Diff data for the Changes pane.
 //
 // Data: a unified patch parsed into files -> hunks -> lines, then enriched on the background queue
 // with syntax spans, word-level change ranges and (for expandable context) the new-side file text.

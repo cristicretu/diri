@@ -1,6 +1,6 @@
 package diri
 
-// Per-message hover actions (T3 Code TimelineUserMessageRow / TimelineAssistantRows).
+// Per-message hover actions.
 //
 // User prompt, under the bubble:  [time] [Revert] [Edit] [Retry] [Fork] [Copy]
 // Assistant reply, on its header: [Copy] [Retry] [Fork] [Reply] [Read aloud] [time]

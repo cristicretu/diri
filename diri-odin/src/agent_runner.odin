@@ -65,7 +65,7 @@ clip_step_text :: proc(s: string, max_len: int) -> string {
 	return tr[:k]
 }
 
-// Formats a Claude tool_use into a concise, human-readable Fluid/T3 step label.
+// Formats a Claude tool_use into a concise, human-readable Fluid step label.
 // Returns "" for internal housekeeping tools (ToolSearch, TaskList, TaskGet).
 format_claude_tool_step :: proc(
 	name: string,
