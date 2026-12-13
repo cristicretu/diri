@@ -582,7 +582,8 @@ subagents_parent_steps :: proc(m: ^Store_Message, thread_id: string, mi: int) ->
 subagents_height_key :: proc(key: u64, thread_id: string, mi: int) -> u64 {
 	sm := sub_slot(subagent_msg_key(thread_id, mi), false)
 	if sm == nil do return key
-	return ((key ~ u64(sm.rev)) * 0x100000001b3) | 1
+	cov: u64 = sub_dock_covers(thread_id, mi) ? 0x9E37 : 0 // the reply line comes and goes with the dock
+	return ((key ~ u64(sm.rev) ~ cov) * 0x100000001b3) | 1
 }
 
 subagents_frame_begin :: proc() {
@@ -669,7 +670,7 @@ subagents_draw :: proc(
 	provider: Agent_Provider = .Claude,
 ) -> (h: f32, animating: bool) {
 	sm := subagents_for(m, thread_id, mi)
-	if sm == nil || len(sm.rows) == 0 do return 0, false
+	if sm == nil || len(sm.rows) == 0 || sub_dock_covers(thread_id, mi) do return 0, false
 	return sub_reply_line_draw(dl, sm, thread_id, mi, x, y, w, live, provider, th, mx, my, blocked), false
 }
 

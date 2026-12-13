@@ -16,15 +16,17 @@ import "core:strings"
 // failed or stopped; once only finished ones are left it goes when the turn ends (their results
 // are in the reply). Failed and stopped ones stay until the person sends the next message.
 //
-// Faces are one quad each (shader kind 23): a lit sphere of value noise tinted by the model.
-// A face's noise moves on only when its subagent records a step (eased over FACE_EASE_SECS, frames
-// at FACE_EASE_HZ while easing), and flows continuously only while the sheet is open. Reduce
-// Motion holds them still. Collapsed and idle the dock asks for no frames.
+// Faces are one quad each (shader kind 23): a flat disc of two tones in a few big warped bands
+// or blobs, both picked from the subagent's id, the tones spread round the model's colour. A
+// face's pattern moves on only when its subagent records a step: eased to an end on a shared
+// 400 ms grid, so a step costs two frames and faces moving together share them. It flows
+// continuously only while the sheet is open. Reduce Motion holds them still. Collapsed and idle
+// the dock asks for no frames. While it shows, the replies it covers drop their own line.
 
 SUB_DOCK_H :: f32(28.0)
 SUB_DOCK_GAP :: f32(2.0)
 SUB_DOCK_FACE :: f32(18.0)
-SUB_DOCK_FACE_STEP :: f32(12.0)
+SUB_DOCK_FACE_STEP :: f32(22.0) // 4 pt apart: separate faces, not a pile of coins
 SUB_DOCK_MAX_FACES :: 5
 SUB_SHEET_W :: f32(460.0)
 SUB_SHEET_ROW_H :: f32(54.0)
@@ -33,8 +35,9 @@ SUB_SHEET_FOLD_H :: f32(34.0)
 SUB_SHEET_CHILD_H :: f32(20.0)
 SUB_SHEET_MAX_CHILDREN :: 8
 FACE_EASE_SECS :: f32(0.6)
-FACE_EASE_HZ :: f64(5) // with a 0.25 move per step, each eased frame moves under a pixel on an 18 pt face
-FACE_STEP :: f32(0.25)
+FACE_EASE_HZ :: f64(2.5) // eases are drawn on one shared 400 ms grid: two frames per step
+FACE_EASE_MIN_SECS :: f32(0.2)
+FACE_STEP :: f32(0.15) // small enough that each of those two frames moves the pattern under a pixel
 SUB_SHEET_OPEN_SECS :: f32(0.2)
 SUB_SHEET_CLOSE_SECS :: f32(0.15)
 
@@ -47,11 +50,11 @@ Sub_Dock_Item :: struct {
 	st:     Subagent_Status,
 }
 
-// A face's flow: its noise phase moves one unit per recorded step, eased.
+// A face's flow: its pattern moves FACE_STEP per recorded step, eased.
 Face_Flow :: struct {
 	children: int,
 	from, to: f32,
-	t0:       f32, // app clock when the current ease began
+	t0, t1:   f32, // app clock when the current ease began and when it ends
 	init:     bool,
 }
 
@@ -70,6 +73,8 @@ Sub_Dock :: struct {
 	flow_t:      f32, // continuous flow clock, runs only while the sheet is open
 	last_clock:  f32,
 	flows:       map[u64]Face_Flow,
+	cover_key:   u64,
+	cover_after: int, // messages after this index are on the dock; max(int) = none
 	summary_r:   Rect,
 	sheet_r:     Rect,
 	sheet_vp:    Rect,
@@ -113,6 +118,8 @@ sub_dock_visible :: proc(c: Sub_Dock_Counts, turn_working: bool) -> bool {
 
 // Advances a face's flow for a subagent with `children` recorded steps at app clock `now`.
 // Returns the phase to draw and whether it is still easing (wants frames).
+// A step that lands mid-ease joins it: the target moves on, the end stays (at least
+// FACE_EASE_MIN_SECS away), so a run of steps is one ease, not one per step.
 face_flow_update :: proc(f: ^Face_Flow, children: int, now: f32, still: bool) -> (phase: f32, easing: bool) {
 	if !f.init {
 		f.init = true
@@ -120,18 +127,22 @@ face_flow_update :: proc(f: ^Face_Flow, children: int, now: f32, still: bool) ->
 		f.from = f32(children) * FACE_STEP
 		f.to = f.from
 		f.t0 = now - FACE_EASE_SECS
+		f.t1 = now
 	}
 	if children > f.children {
-		cur, _ := face_flow_at(f, now)
+		cur, moving := face_flow_at(f, now)
 		f.from = cur
 		f.to += f32(min(children - f.children, 3)) * FACE_STEP // a burst of steps moves it at most three
 		f.children = children
+		// Ends land on the shared frame grid, so the last eased frame is exactly the settled one.
+		f.t1 = moving ? max(f.t1, face_grid_ceil(now + FACE_EASE_MIN_SECS)) : face_grid_ceil(now + f32(1.0 / FACE_EASE_HZ)) // 400–800 ms, 600 on average
 		f.t0 = now
 	} else if children < f.children {
 		f.children = children // the steps were rebuilt; keep where it is
 	}
 	if still {
 		f.from = f.to
+		f.t1 = now
 		return f.to, false
 	}
 	return face_flow_at(f, now)
@@ -139,9 +150,22 @@ face_flow_update :: proc(f: ^Face_Flow, children: int, now: f32, still: bool) ->
 
 @(private = "file")
 face_flow_at :: proc(f: ^Face_Flow, now: f32) -> (phase: f32, easing: bool) {
-	u := clamp((now - f.t0) / FACE_EASE_SECS, 0, 1)
+	if now >= f.t1 - 0.002 do return f.to, false
+	u := clamp((now - f.t0) / max(f.t1 - f.t0, 0.001), 0, 1)
 	e := 1 - (1 - u) * (1 - u) * (1 - u) // ease-out
-	return f.from + (f.to - f.from) * e, u < 1
+	return f.from + (f.to - f.from) * e, true
+}
+
+// Seconds until the next shared ease frame: every face eases on one 400 ms grid, so faces
+// moving at once share frames.
+face_grid_ceil :: proc(t: f32) -> f32 {
+	g := f32(1.0 / FACE_EASE_HZ)
+	return math.ceil(t / g - 0.001) * g
+}
+
+face_ease_next :: proc(now: f32) -> f32 {
+	g := f32(1.0 / FACE_EASE_HZ)
+	return (math.floor(now / g) + 1) * g - now
 }
 
 // A stable 0..1 seed from a subagent's id.
@@ -182,13 +206,38 @@ face_state_for :: proc(st: Subagent_Status) -> Face_State {
 	return .Done
 }
 
-// One quad: shader.metal / quad.shader kind 23.
+// A face's two tones. Each subagent gets its own pair from its seed: hues spread round the
+// model's colour (so Claude's are corals, ambers and roses, not one orange), one light and one
+// deep. Done = two greys; failed = greys too, the crack carries the colour.
+face_tones :: proc(hue: Color, seed: f32, state: Face_State, dark: bool) -> (a, b: Color) {
+	if state != .Working {
+		if dark do return oklch_color(0.66, 0.012, 250), oklch_color(0.47, 0.012, 250)
+		return oklch_color(0.80, 0.010, 250), oklch_color(0.64, 0.012, 250)
+	}
+	lab := oklab_from_color(hue)
+	C := max(math.sqrt(lab[1] * lab[1] + lab[2] * lab[2]), 0.06)
+	h := math.atan2(lab[2], lab[1]) * (180.0 / math.PI)
+	s2 := seed * 7.31 - math.floor(seed * 7.31)
+	// Hues stay near the model's colour (±25°): the light tone leans warm, the deep one toward
+	// red, so Claude's read as peach, coral, rose and terracotta rather than drifting to olive.
+	hs := h + (seed - 0.5) * 50
+	ha, hb := hs + 14, hs - 22
+	la, lb := f32(0.84), f32(0.60)
+	if !dark do la, lb = 0.82, 0.58
+	if s2 > 0.6 do la, lb = lb + 0.04, la - 0.02 // some are mostly deep with light veins
+	return oklch_color(la, C * 0.8, ha), oklch_color(lb, C * 1.05, hb)
+}
+
+// One quad: shader.metal / quad.shader kind 23. Colour = tone A, border.rgb = tone B (the crack's
+// colour when failed), border.a = state, uv = (phase, seed).
 draw_face :: proc(dl: ^Draw_List, cx, cy, d: f32, hue: Color, seed, phase: f32, state: Face_State, err: Color, dark: bool, alpha: f32 = 1) {
 	if dl == nil do return
+	ta, tb := face_tones(hue, seed, state, dark)
+	if state == .Failed do tb = err
 	draw_push(dl, Quad{
 		x = cx - d * 0.5, y = cy - d * 0.5, w = d, h = d,
-		r = hue[0], g = hue[1], b = hue[2], a = hue[3] * alpha,
-		border_r = err[0], border_g = err[1], border_b = err[2], border_a = f32(state),
+		r = ta[0], g = ta[1], b = ta[2], a = alpha,
+		border_r = tb[0], border_g = tb[1], border_b = tb[2], border_a = f32(state),
 		corner_radius = d * 0.5,
 		shadow_blur = dark ? 1 : 0,
 		kind = 23,
@@ -249,7 +298,17 @@ sub_dock_collect :: proc(th: ^Store_Thread, src: int) -> Sub_Dock_Counts {
 sub_dock_pad :: proc(th: ^Store_Thread) -> f32 {
 	if th == nil do return 0
 	c := sub_dock_collect(th, -1)
-	return sub_dock_visible(c, thread_working(th)) ? SUB_DOCK_H + SUB_DOCK_GAP : 0
+	vis := sub_dock_visible(c, thread_working(th))
+	// While the line shows, it covers this turn's replies: their own line would only repeat it.
+	g_sub_dock.cover_key = hash.fnv64a(transmute([]u8)th.id)
+	g_sub_dock.cover_after = vis ? sub_dock_last_user(th) : max(int)
+	return vis ? SUB_DOCK_H + SUB_DOCK_GAP : 0
+}
+
+// Whether message `mi`'s subagents are on the dock right now (its reply line then stays empty).
+sub_dock_covers :: proc(thread_id: string, mi: int) -> bool {
+	d := &g_sub_dock
+	return d.cover_after != max(int) && mi > d.cover_after && d.cover_key == hash.fnv64a(transmute([]u8)thread_id)
 }
 
 // ── Summary line ─────────────────────────────────────────────────────────────
@@ -326,7 +385,7 @@ sub_dock_draw :: proc(dl: ^Draw_List, th: ^Store_Thread, comp_r: Rect, stack_top
 		tw: f32 = 0
 		for p, i in parts[:np] do tw += measure_text(p, pt) + (i > 0 ? measure_text(" · ", pt) : 0)
 		faces_w := nf > 0 ? SUB_DOCK_FACE + f32(nf - 1) * SUB_DOCK_FACE_STEP + 8 : 0
-		hit := Rect{x - 6, y + 2, faces_w + tw + 30, SUB_DOCK_H - 4}
+		hit := Rect{x - 8, y + 2, faces_w + tw + 32, SUB_DOCK_H - 4}
 		d.summary_r = hit
 		hov := !blocked && rect_contains(hit, mx, my)
 		// The window's own colour behind it, so chat text running under the stack never shows through.
@@ -344,7 +403,6 @@ sub_dock_draw :: proc(dl: ^Draw_List, th: ^Store_Thread, comp_r: Rect, stack_top
 				r := dock_row(th, it)
 				if r == nil do continue
 				fx := x + SUB_DOCK_FACE * 0.5 + f32(fi) * SUB_DOCK_FACE_STEP
-				draw_rect(dl, Rect{fx - SUB_DOCK_FACE * 0.5 - 1.5, mid - SUB_DOCK_FACE * 0.5 - 1.5, SUB_DOCK_FACE + 3, SUB_DOCK_FACE + 3}, bg, SUB_DOCK_FACE * 0.5 + 1.5)
 				ph, easing := dock_face_phase(r, it.st, still)
 				if easing do ease_frames = true
 				draw_face(dl, fx, mid, SUB_DOCK_FACE, hue, face_seed(r.id), ph, face_state_for(it.st), err, tm.dark)
@@ -378,7 +436,7 @@ sub_dock_draw :: proc(dl: ^Draw_List, th: ^Store_Thread, comp_r: Rect, stack_top
 	} else {
 		d.sheet_r = {}
 	}
-	if ease_frames && !anim do diri_os_request_render_after(1000.0 / FACE_EASE_HZ)
+	if ease_frames && !anim do diri_os_request_render_after(f64(face_ease_next(now)) * 1000.0 + 1)
 	return anim
 }
 
@@ -430,7 +488,7 @@ sub_sheet_draw :: proc(dl: ^Draw_List, th: ^Store_Thread, comp_r: Rect, bottom, 
 	if n_done > 0 do content_h += SUB_SHEET_FOLD_H
 	content_h += 8
 	h := min(content_h, max(120, bottom - top_limit))
-	sr := Rect{comp_r.x + 6, bottom - h, w, h}
+	sr := Rect{comp_r.x + 8, bottom - h, w, h} // left edge with the line and the queue tray
 	d.sheet_r = sr
 	d.sheet_vp = sr
 	d.scroll.content_h = content_h
@@ -527,7 +585,7 @@ sub_sheet_draw :: proc(dl: ^Draw_List, th: ^Store_Thread, comp_r: Rect, bottom, 
 				if it.st != .Done || nfd >= 3 do continue
 				r := dock_row(th, it)
 				if r == nil do continue
-				fx := sr.x + 22 + f32(nfd) * 10
+				fx := sr.x + 22 + f32(nfd) * 16
 				draw_face(dl, fx, y + SUB_SHEET_FOLD_H * 0.5, 13, hue, face_seed(r.id), f32(len(r.children)) * FACE_STEP, .Done, err, tm.dark)
 				nfd += 1
 			}
@@ -682,13 +740,10 @@ sub_reply_line_draw :: proc(dl: ^Draw_List, sm: ^Subagent_Msg, th_id: string, mi
 	nf := min(n, 4)
 	fd: f32 = 14
 	tx := x + fd * 0.5
-	bg := tm.surfaces[0]
-	bg[3] = 1
 	for i in 0 ..< nf {
 		r := &sm.rows[i]
 		st := subagent_display_status(r, live)
-		fx := x + fd * 0.5 + f32(i) * 9
-		draw_rect(dl, Rect{fx - fd * 0.5 - 1.5, mid - fd * 0.5 - 1.5, fd + 3, fd + 3}, bg, fd * 0.5 + 1.5)
+		fx := x + fd * 0.5 + f32(i) * (fd + 3)
 		f := g_sub_dock.flows[dock_flow_key(hash.fnv64a(transmute([]u8)th_id), r.id)]
 		draw_face(dl, fx, mid, fd, hue, face_seed(r.id), f.init ? f.to : f32(len(r.children)) * FACE_STEP, face_state_for(st), err, tm.dark)
 		tx = fx + fd * 0.5

@@ -5,6 +5,7 @@ package diri
 // odin test src ... -define:SUB_DOCK_PNG_OUT=<dir> -define:ODIN_TEST_NAMES=diri.test_sub_dock_png
 
 import "core:fmt"
+import "core:hash"
 import "core:os"
 import "core:strings"
 import "core:testing"
@@ -85,18 +86,24 @@ test_face_flow_advances_on_steps_only :: proc(t: ^testing.T) {
 	testing.expect_value(t, ph, 5 * S)
 	testing.expect(t, !easing)
 
-	// A burst moves it at most three steps; a step mid-ease continues from where it is.
+	// A burst moves it at most three steps; a step mid-ease joins that ease: it continues from
+	// where it is and the ease still ends when it would have, on the shared frame grid.
 	ph, _ = face_flow_update(&f, 12, 40, false)
-	_, _ = face_flow_update(&f, 12, 40 + FACE_EASE_SECS * 0.2, false)
-	ph, _ = face_flow_update(&f, 13, 40 + FACE_EASE_SECS * 0.2, false)
+	end := f.t1
+	testing.expect(t, end - 40 >= 0.4 && end - 40 <= 0.8, fmt.tprint(end))
+	_, _ = face_flow_update(&f, 12, 40.1, false)
+	ph, _ = face_flow_update(&f, 13, 40.1, false)
 	testing.expect(t, ph > 5 * S && ph < 8 * S, fmt.tprint(ph))
-	ph, easing = face_flow_update(&f, 13, 41 + FACE_EASE_SECS, false)
-	testing.expect(t, abs(ph - 9 * S) < 1e-4, fmt.tprint(ph))
+	testing.expect_value(t, f.t1, end)
+	_, _ = face_flow_update(&f, 14, end - 0.05, false) // just before the end: keeps a short tail
+	testing.expect(t, f.t1 > end && f.t1 - end <= 0.41, fmt.tprint(f.t1))
+	ph, easing = face_flow_update(&f, 14, 42 + FACE_EASE_SECS, false)
+	testing.expect(t, abs(ph - 10 * S) < 1e-4, fmt.tprint(ph))
 	testing.expect(t, !easing)
 
 	// Reduce Motion: it jumps and never asks for frames.
-	ph, easing = face_flow_update(&f, 14, 50, true)
-	testing.expect(t, abs(ph - 10 * S) < 1e-4, fmt.tprint(ph))
+	ph, easing = face_flow_update(&f, 15, 50, true)
+	testing.expect(t, abs(ph - 11 * S) < 1e-4, fmt.tprint(ph))
 	testing.expect(t, !easing)
 }
 
@@ -127,7 +134,7 @@ sub_dock_sim_minute :: proc(period_ms: int) -> (frames, today, steps: int) {
 			_, e := face_flow_update(&flows[i], children[i], now, false)
 			easing_any ||= e
 		}
-		next_frame = easing_any ? now + f32(1.0 / FACE_EASE_HZ) : -1
+		next_frame = easing_any ? now + face_ease_next(now) : -1 // the shared 200 ms grid
 	}
 	return
 }
@@ -138,7 +145,7 @@ test_sub_dock_idle_frame_budget :: proc(t: ^testing.T) {
 		frames, today, steps := sub_dock_sim_minute(period)
 		fmt.printfln("sub dock, 3 working, collapsed, %d steps/min: %d frames/min (today %d)", steps, frames, today)
 		if period == 0 do testing.expect_value(t, frames, 0) // thinking without steps: nothing redraws
-		if period >= 20_000 do testing.expect(t, frames <= today, fmt.tprint(frames, today))
+		testing.expect(t, frames < today, fmt.tprint(frames, today)) // cheaper than the rows at every pace
 	}
 }
 
@@ -191,12 +198,24 @@ DW :: f32(980)
 DH :: f32(720)
 
 @(private = "file")
+g_dock_scene_queued: int // queued follow-ups drawn in the tray (0 = none)
+
+@(private = "file")
+DOCK_QUEUED := [?]string{
+	"and make sure the failed one tells me why",
+	"then rerun the Windows check once it's fixed",
+	"also bump the changelog",
+}
+
+@(private = "file")
 dock_scene :: proc(dl: ^Draw_List, th: ^Store_Thread, tm: ^Theme) {
 	sm := size_metrics(.Default)
 	cw: f32 = 680
 	cx := (DW - cw) * 0.5
 	comp_r := Rect{cx - 8, DH - 24 - 96, cw + 16, 96}
-	// The conversation: the request, and the reply that started them with its one quiet line.
+	_ = sub_dock_pad(th) // as main.odin's layout does each frame, before the chat draws
+	// The conversation: the request, and the reply that started them (its line hides while the
+	// dock shows them).
 	ub := Rect{cx + cw - 360, 40, 360, 44}
 	draw_surface(dl, ub, 2, USER_BUBBLE_R, tm, 0)
 	draw_text(dl, "build the work log and check both platforms", ub.x + 14, ub.y + 27, sm.body_pt, tm.text)
@@ -209,7 +228,26 @@ dock_scene :: proc(dl: ^Draw_List, th: ^Store_Thread, tm: ^Theme) {
 	draw_surface(dl, comp_r, 2, 22, tm, 0)
 	draw_text(dl, "Queue follow-up...", comp_r.x + 18, comp_r.y + 28, sm.body_pt, tm.text_muted)
 	draw_text(dl, "Claude Opus 5.5 · Medium", comp_r.x + 18, comp_r.y + comp_r.h - 16, sm.cap_pt, tm.text_secondary)
-	_ = sub_dock_draw(dl, th, comp_r, comp_r.y - SUB_DOCK_GAP, 20, .Claude, tm, -1, -1, false)
+	// The composer stack as main.odin draws it: queue tray, then the dock line above it.
+	below: f32 = 0
+	if g_dock_scene_queued > 0 {
+		q: [3]Queued_Message
+		for i in 0 ..< g_dock_scene_queued do q[i] = Queued_Message{id = fmt.tprint(i), prompt = DOCK_QUEUED[i]}
+		draw_composer_queue_tray(dl, comp_r, q[:g_dock_scene_queued], Composer_Send{busy = true, mode = .Queue}, tm, -1, -1, false, nil)
+		below = composer_queue_tray_height(g_dock_scene_queued) + 6
+	}
+	_ = sub_dock_draw(dl, th, comp_r, comp_r.y - below - SUB_DOCK_GAP, 20, .Claude, tm, -1, -1, false)
+}
+
+// Swaps the failed subagent's report for one that runs past the sheet's width.
+@(private = "file")
+dock_fixture_long_failure :: proc(th: ^Store_Thread) {
+	m := &th.messages[1]
+	for &st, i in m.steps {
+		if !strings.has_prefix(st, "\x1eR\x1ftoolu_d4") do continue
+		delete(st)
+		m.steps[i] = subagent_make_record('R', {"toolu_d4", "failed", "70000", "build_windows.ps1 stopped at link: term_family.odin(212): cannot use dterm_fd (a Handle on Linux) where Windows expects HANDLE; 2 more errors"}, context.allocator)
+	}
 }
 
 @(private = "file")
@@ -252,6 +290,33 @@ test_sub_dock_png :: proc(t: ^testing.T) {
 		dock_shot(t, fmt.tprintf("expanded-%s", mode), &th, dark)
 		if sm := subagents_for(&th.messages[1], th.id, 1); sm != nil do sm.rows[3].expanded = false
 		d.done_open = false
+	}
+	// With the composer's queue tray: 1 and 3 queued, collapsed and open.
+	for dark in ([?]bool{false, true}) {
+		mode := dark ? "dark" : "light"
+		for n in ([?]int{1, 3}) {
+			g_dock_scene_queued = n
+			d.open = false
+			d.open_t = 0
+			dock_shot(t, fmt.tprintf("queued%d-collapsed-%s", n, mode), &th, dark)
+			d.open = true
+			d.open_t = 1
+			dock_shot(t, fmt.tprintf("queued%d-open-%s", n, mode), &th, dark)
+		}
+		g_dock_scene_queued = 0
+	}
+	// A failure reason longer than the sheet.
+	{
+		th2 := sub_dock_fixture_thread("dock-png-long")
+		defer sub_dock_fixture_free(&th2)
+		dock_fixture_long_failure(&th2)
+		d.thread_key = hash.fnv64a(transmute([]u8)th2.id) // already showing this thread, so it keeps the sheet open
+		d.open = true
+		d.open_t = 1
+		dock_shot(t, "long-failure-dark", &th2, true)
+		d.open = false
+		d.open_t = 0
+		dock_shot(t, "long-failure-collapsed-light", &th2, false)
 	}
 	// The opening, at 60 fps through the real easing, then a second of flow.
 	os.make_directory(fmt.tprintf("%s/open", SUB_DOCK_PNG_OUT))
