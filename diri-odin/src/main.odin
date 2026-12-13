@@ -3975,6 +3975,7 @@ app_frame :: proc "c" (
 	notes_discard_blank_on_leave(&g_app) // notes_closed.odin: leaving a blank untitled note trashes it
 	search_frame_tick(&g_app) // FTS index upkeep + palette search results (all I/O off the main thread)
 	history_frame_tick(&g_app, width, height) // ⌘Y session history (history_palette.odin)
+	ring_frame_tick(&g_app, width, height) // launch_ring.odin: ⌘T held long enough opens the ring
 
 	// Non-blocking drain of all live local Terminal PTYs + OSC / TUI Agent status reduction!
 	term_ambient_anim := false
@@ -4357,6 +4358,7 @@ app_frame :: proc "c" (
 		if rename_event(&g_app, ev) do continue // session_rename.odin: the name being edited comes first
 		if zoom_event(&g_app, ev) do continue // attachment_zoom.odin: an image open full-window is modal
 		if whats_new_event(&g_app, ev) do continue // whats_new.odin: the release notes, modal while open
+		if ring_event(&g_app, ev) do continue // launch_ring.odin: ⌘T tap or hold; the ring is modal while open
 		if history_event(&g_app, ev) do continue // ⌘Y session history: modal while open
 		if theme_editor_event(&g_app, ev, width, height) do continue // theme editor (theme_editor.odin)
 		if canvas_event(&g_app, ev, cfr) { // canvas.odin: pinch, pan and keys over the plane of sessions
@@ -6502,7 +6504,7 @@ app_frame :: proc "c" (
 	}
 
 	mx, my := g_app.mouse_x, g_app.mouse_y
-	blocked := g_app.beh.overlay_count > 0 || history_is_open() || zoom_is_open() || whats_new_is_open()
+	blocked := g_app.beh.overlay_count > 0 || history_is_open() || zoom_is_open() || whats_new_is_open() || ring_is_open()
 
 	// Fluid Hover: Sidebar (pinned OR peeked!) + Dia Split Hover Popover detection
 	sb_hit_r: Rect
@@ -7936,6 +7938,7 @@ app_frame :: proc "c" (
 	anim |= rename_frame_end(&g_app, out_ime_rect) // session_rename.odin
 	anim |= chat_find_frame_end(&g_app, out_ime_rect) // chat_find.odin
 	anim |= history_draw(&dl, &g_app, &th, width, height, dt, out_ime_rect) // ⌘Y session history
+	anim |= ring_draw(&dl, &g_app, &th, dt) // launch_ring.odin: hold ⌘T
 	anim |= whats_new_draw(&dl, &g_app, &th, width, height, dt) // whats_new.odin
 	anim |= theme_editor_draw(&dl, &g_app, &th, width, height, dt, out_ime_rect) // theme editor
 	anim |= zoom_frame(&dl, &th, width, height, dt) // attachment_zoom.odin: over everything

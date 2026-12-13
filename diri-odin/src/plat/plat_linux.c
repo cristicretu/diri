@@ -687,7 +687,28 @@ static uint32_t mods_from_state(unsigned s) {
     return (s & ShiftMask ? 1u : 0) | (s & ControlMask ? 2u : 0) | (s & Mod1Mask ? 4u : 0);
 }
 
+// Keys down now, by keycode. Auto-repeat is detectable (XkbSetDetectableAutoRepeat), so a repeat is a
+// KeyPress for a key that is already down.
+static bool g_key_down[256];
+static bool g_shortcut_down[256]; // went down with Ctrl: only these send their release
+
+static int32_t key_of(XKeyEvent *k) {
+    KeySym sym = XkbKeycodeToKeysym(g_x, (KeyCode)k->keycode, 0, 0);
+    return key_from_sym(sym);
+}
+
+static void key_release(XKeyEvent *k) {
+    g_key_down[k->keycode & 0xFF] = false;
+    if (!g_shortcut_down[k->keycode & 0xFF]) return;
+    g_shortcut_down[k->keycode & 0xFF] = false;
+    DiriEvent *e = plat_event(DIRI_EV_KEY_UP);
+    e->key = key_of(k);
+    e->mods = mods_from_state(k->state);
+}
+
 static void key_press(XKeyEvent *k) {
+    int32_t phase = DIRI_KEY_PHASE_HELD | (g_key_down[k->keycode & 0xFF] ? DIRI_KEY_PHASE_REPEAT : 0);
+    g_key_down[k->keycode & 0xFF] = true;
     char buf[512];
     KeySym sym = 0;
     Status st = 0;
@@ -705,6 +726,8 @@ static void key_press(XKeyEvent *k) {
         DiriEvent *e = plat_event(DIRI_EV_KEY_DOWN);
         e->key = key;
         e->mods = mods;
+        e->phase = phase;
+        if (mods & 2) g_shortcut_down[k->keycode & 0xFF] = true;
         if (plain >= 0x20 && plain < 0x7F) { e->text[0] = (char)plain; e->text_len = 1; }
         return;
     }
@@ -902,11 +925,14 @@ static void handle(XEvent *e) {
         g_focused = false;
         if (g_ic) XUnsetICFocus(g_ic);
         plat_set_key(false);
+        memset(g_key_down, 0, sizeof g_key_down); // their releases go to another window
+        memset(g_shortcut_down, 0, sizeof g_shortcut_down);
         break;
     case PropertyNotify:
         if (e->xproperty.atom == _NET_WM_STATE || e->xproperty.atom == _NET_FRAME_EXTENTS) read_state();
         break;
     case KeyPress: g_time = e->xkey.time; key_press(&e->xkey); break;
+    case KeyRelease: key_release(&e->xkey); break;
     case ButtonPress: g_time = e->xbutton.time; button_press(&e->xbutton); break;
     case ButtonRelease: button_release(&e->xbutton); break;
     case MotionNotify: motion(&e->xmotion); break;

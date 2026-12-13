@@ -34,6 +34,13 @@ enum {
     DIRI_EV_NOTIFY_OPEN = 13, /* text = thread id of a clicked system notification */
     DIRI_EV_MIDDLE_CLICK = 14, /* middle button pressed and released in place */
     DIRI_EV_MAGNIFY = 15, /* trackpad pinch: dx = magnification, key = phase bits (1 began, 4 ended, 8 smart zoom) */
+    DIRI_EV_KEY_UP = 16, /* a shortcut's key let go (it went down with Cmd or Ctrl): key and mods */
+};
+
+/* .phase on DIRI_EV_KEY_DOWN. 0: a key with no release to come (a menu item clicked, a synthetic key). */
+enum {
+    DIRI_KEY_PHASE_HELD = 1,   /* a real key press: a DIRI_EV_KEY_UP follows when it is let go */
+    DIRI_KEY_PHASE_REPEAT = 2, /* the key repeating while held */
 };
 
 enum {
