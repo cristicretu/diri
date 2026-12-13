@@ -94,9 +94,12 @@ img { max-width: 100%; }
 .download-options summary::-webkit-details-marker, .faq summary::-webkit-details-marker { display: none; }
 .download-options summary .icon { width: 12px; height: 12px; }
 .download-menu { position: absolute; top: calc(100% + 6px); left: 0; width: 320px; padding: 6px; border-radius: 14px; background: var(--raised); box-shadow: 0 0 0 1px var(--line-strong), var(--shadow); font-size: 14px; }
-.download-menu > a, #download-assets a, .download-menu-head { display: flex; align-items: center; justify-content: space-between; min-height: 36px; padding: 0 10px; border-radius: 8px; }
+.download-menu > a, #download-assets a, .download-menu-head, .brew-line { display: flex; align-items: center; justify-content: space-between; min-height: 36px; padding: 0 10px; border-radius: 8px; }
 .download-menu-head { color: var(--muted); }
 .download-menu-head a { color: var(--link); }
+.brew-line { margin-top: 6px; padding-right: 4px; background: var(--fill); }
+.brew-line code { font: 13px var(--mono); }
+.brew-copy { height: 28px; padding: 0 10px; border-radius: 6px; color: var(--muted); }
 
 /* The app itself. Frames add only what the window and the phone really have. */
 .mac img { display: block; width: 100%; height: auto; border-radius: 12px; box-shadow: 0 0 0 1px var(--line-strong), var(--shadow); background: var(--sheet); }
@@ -293,7 +296,7 @@ img { max-width: 100%; }
 .not-found h1 { font-size: 34px; letter-spacing: -.025em; font-weight: 600; }
 
 @media (hover: hover) and (pointer: fine) {
-  :is(.site-nav a, .github-link, .footer-links a, .download-options summary):hover { color: var(--ink); }
+  :is(.site-nav a, .github-link, .footer-links a, .download-options summary, .brew-copy):hover { color: var(--ink); }
   .row:is(button):not([aria-pressed="true"]):hover { background: var(--fill); }
   .note li button[aria-checked="false"]:hover { background: var(--fill-strong); }
   .button:hover { background: var(--fill); }

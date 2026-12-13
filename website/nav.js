@@ -1,6 +1,8 @@
 // Runs before the first paint, on every page, so nothing shows up late when you move around the site.
 (() => {
   const html = document.documentElement;
+  // Homebrew casks are macOS only, so install boxes show the brew line on Macs. iPads can report a Mac, so touch screens are excluded.
+  html.classList.toggle('is-mac', /mac/i.test(navigator.userAgentData?.platform ?? navigator.platform ?? '') && navigator.maxTouchPoints < 2);
   // The star count from an earlier page. stats.js fetches it the first time.
   try {
     const stars = JSON.parse(sessionStorage.getItem('diri.stars'))?.value;
