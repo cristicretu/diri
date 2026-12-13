@@ -218,6 +218,19 @@ int32_t cua_hal_capture_window_ocr(
     CuaRawNode *out,
     int32_t cap
 );
+int32_t cua_hal_capture_window_ocr_region(
+    uint32_t window_id,
+    int32_t max_w,
+    int32_t max_h,
+    float crop_x,
+    float crop_y,
+    float crop_w,
+    float crop_h,
+    CuaRawNode *out,
+    int32_t cap
+);
+// Asynchronously warms the Vision ANE model once per process (zero-blocking).
+void cua_hal_warm_ocr_async(void);
 
 // Captures a single window as a resized JPEG (optional Set-of-Marks boxes). Caller frees with cua_hal_free_bytes.
 int32_t cua_hal_capture_window_jpeg(

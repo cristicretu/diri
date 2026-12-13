@@ -1468,7 +1468,9 @@ canvas_draw_tile_body :: proc(dl: ^Draw_List, app: ^App_State, th: ^Theme, sm: S
 	if ai < 0 || ai >= app.agent_count do return
 	sr := canvas_rect_w2s(c.cam, fr.vp, t.r)
 	if !tile_visible(sr, fr.area) do return
-	draw_rect(dl, sr, with_alpha(surface_color(th, 1), alpha), 14 * c.cam.z, with_alpha(th.border, alpha), 1)
+	// A working card's border is its dots (state_edge.odin), so the line steps aside for them.
+	edge := thread_status_animates(resolve_agent_status(&app.agents[ai])) ? alpha * (1 - canvas_keep(c.cam.z)) : alpha
+	draw_rect(dl, sr, with_alpha(surface_color(th, 1), alpha), 14 * c.cam.z, with_alpha(th.border, edge), 1)
 	_ = canvas_draw_mini(dl, app, th, sm, ai, sr, alpha, fr)
 }
 
@@ -1509,12 +1511,17 @@ canvas_draw_over :: proc(dl: ^Draw_List, app: ^App_State, th: ^Theme, blocked: b
 			draw_rect(dl, sr, Color{bg[0], bg[1], bg[2], 0.62 * dim * keep}, radius)
 		}
 		if keep > 0.001 {
+			// state_edge.odin: needs you breathes, done keeps a still ring (after one run along it),
+			// working is a dotted border with marching lights. Same language as the sidebar.
 			if is_waiting(st) {
 				if far > 0.001 do draw_rect(dl, sr, with_alpha(th.status_waiting, 0.16 * far * keep), radius)
-				draw_rect(dl, sr, {}, radius, with_alpha(th.status_waiting, keep), 2)
+				breath_card(dl, sr, radius, ca_mark_key_for(agent_id(a)), th, keep)
+			} else if thread_status_animates(st) {
+				state_edge_working(dl, sr, radius, th, keep, faint = st == .Connecting)
 			} else if i == hov {
 				draw_rect(dl, sr, {}, radius, with_alpha(th.border_strong, keep), 1)
 			}
+			if st == .Completed do state_edge_done(dl, sr, radius, ai, th, keep)
 			if (i == sel && nsel == 0) || canvas_tile_selected(app, i) {
 				o: f32 = 4
 				draw_rect(dl, Rect{sr.x - o, sr.y - o, sr.w + o * 2, sr.h + o * 2}, {}, radius + o, with_alpha(th.focus_ring, keep), 2)

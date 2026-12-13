@@ -9,15 +9,18 @@ import "core:strings"
 import "core:sys/posix"
 import "core:time"
 
-// `diri-odin --render-home-send OUT [light] [before] [reduce] [video] [1x] [time]`: sending a
+// `diri-odin --render-home-send OUT [light] [before] [reduce] [video] [click] [1x] [time]`: sending a
 // prompt from the new-session home, headless, through the real app_frame. HOME is OUT/home.
 //   typed.png        the home with the prompt in it
 //   send-NNN.png     NNN ms into the move
 //   after.png        the conversation once it has landed
 //   before           sending as it was: straight to the conversation
 //   reduce           Reduce Motion's cross-fade
-//   video            typing then sending, every frame at 60 fps (f-0000.png …)
+//   video            typing then sending, every frame at 60 fps (f-0000.png …), and haptics.txt: the
+//                    trackpad taps, against the frame each lands on (haptics.odin)
+//   click            video: send with the send button rather than Enter
 //   1x               one pixel per point (quicker; the session's clocks are real time)
+//   followup         a follow-up in the open conversation (follow-*.png)
 //   time             GPU ms per frame in a 1728 x 1117 window (3456 x 2234 pixels), no PNGs
 
 HS_PROMPT :: "Find out why the login page sometimes loads without styles"
@@ -41,13 +44,16 @@ hr_frame :: proc(events: []Event, dt: f32) {
 	dark: bool
 	ime: [4]f32
 	diri_os_headless_frame_tick()
+	haptic_render_frame_begin()
 	_ = app_frame(raw_data(events), i32(len(events)), hr.w, hr.h, dt, hr.quads, hr.cap, &hr.qc, &hr.bg, &dark, &ime)
+	haptic_render_frame_end()
 }
 
 @(private = "file")
 hr_png :: proc(name: string) {
 	path := fmt.tprintf("%s/%s.png", hr.out, name)
 	if !diri_os_headless_render_png(strings.clone_to_cstring(path, context.temp_allocator), hr.qc, hr.w, hr.h, &hr.bg[0]) do fmt.eprintln("render failed:", path)
+	haptic_render_png(name)
 }
 
 @(private = "file")
@@ -113,6 +119,7 @@ home_send_render_main :: proc(args: []string) -> int {
 	if timing do return hr_time()
 
 	if has(args, "video") {
+		haptic_render_begin(out) // haptics.txt: the taps, against the frames that show them
 		png :: proc() {
 			hr_png(fmt.tprintf("f-%04d", hr.n))
 			hr.n += 1
@@ -135,7 +142,14 @@ home_send_render_main :: proc(args: []string) -> int {
 			hr_frame(nil, 1.0 / 60)
 			png()
 		}
-		hr_frame({Event{kind = .Key_Down, key = .Enter}}, 1.0 / 60)
+		if has(args, "click") { // sent with the send button: what its click does, and a tap when it lands
+			g_haptic_pointer = true
+			submit_prompt(&g_app, field_str(&g_app.composer_field))
+			g_haptic_pointer = false
+			hr_frame(nil, 1.0 / 60)
+		} else {
+			hr_frame({Event{kind = .Key_Down, key = .Enter}}, 1.0 / 60)
+		}
 		if reduce do g_hs.reduce = true
 		png()
 		for _ in 0 ..< 120 {
@@ -149,6 +163,8 @@ home_send_render_main :: proc(args: []string) -> int {
 		}
 		return 0
 	}
+
+	if has(args, "followup") do return hr_followup(reduce)
 
 	hr_type_all()
 	for _ in 0 ..< 40 do hr_frame(nil, 1.0 / 60) // the caret settles
@@ -167,6 +183,52 @@ home_send_render_main :: proc(args: []string) -> int {
 	for _ in 0 ..< 3 do hr_frame(nil, 1.0 / 60)
 	if home_send_playing() do fmt.eprintln("render-home-send: still playing")
 	hr_png("after")
+	return 0
+}
+
+HS_FOLLOWUP :: "Also check the signup page"
+
+// `followup`: the first prompt lands, its turn ends, then a follow-up is sent from the composer and
+// the daemon echoes it a few frames later. follow-typed.png, follow-NNN.png, follow-after.png.
+@(private = "file")
+hr_followup :: proc(reduce: bool) -> int {
+	hr_type_all()
+	hr_frame({Event{kind = .Key_Down, key = .Enter}}, 1.0 / 60)
+	for _ in 0 ..< 60 do hr_frame(nil, 1.0 / 60)
+	live := app_active_store_thread(&g_app)
+	if live == nil {
+		fmt.eprintln("render-home-send: no conversation")
+		return 1
+	}
+	live.running = false
+	append(&live.messages, Store_Message{text = strings.clone("The styles load from a CDN that sometimes times out; the page renders before it answers.")})
+	for _ in 0 ..< 20 do hr_frame(nil, 1.0 / 60)
+	for r in HS_FOLLOWUP {
+		buf: [4]u8
+		hr_frame({hr_text(fmt.bprint(buf[:], r))}, 1.0 / 60)
+	}
+	for _ in 0 ..< 40 do hr_frame(nil, 1.0 / 60)
+	hr_png("follow-typed")
+	hr_frame({Event{kind = .Key_Down, key = .Enter}}, 0)
+	if reduce do g_hs.reduce = true
+	if !home_send_playing() && !g_home_send_off {
+		fmt.eprintln("render-home-send: the follow-up didn't move")
+		return 1
+	}
+	for _ in 0 ..< 3 do hr_frame(nil, 1.0 / 60) // the daemon hasn't echoed yet
+	hr_png("follow-wait")
+	live = app_active_store_thread(&g_app)
+	live.running = false
+	append(&live.messages, Store_Message{from_user = true, text = strings.clone(HS_FOLLOWUP)})
+	hr_frame(nil, 0)
+	for ms in ([]int{0, 30, 60, 90, 120, 150, 180, 210, 240, 270, 300, 330, 360, 390, 420}) {
+		g_hs.t = f32(ms) / 1000
+		hr_frame(nil, 0)
+		hr_png(fmt.tprintf("follow-%03d", ms))
+	}
+	for _ in 0 ..< 3 do hr_frame(nil, 1.0 / 60)
+	if home_send_playing() do fmt.eprintln("render-home-send: still playing")
+	hr_png("follow-after")
 	return 0
 }
 

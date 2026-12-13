@@ -100,6 +100,22 @@ uint64_t cua_hal_process_rss_bytes(void) {
 
 // ── Window Discovery (macOS Apps, Sheets/Popovers, Off-Space, iPhone Mirroring)
 
+static bool is_iphone_mirror_app(NSString *bundle, NSString *owner) {
+    return [bundle isEqualToString:@"com.apple.ScreenContinuity"] ||
+           [bundle isEqualToString:@"com.apple.dt.Devices"] ||
+           [owner isEqualToString:@"iPhone Mirroring"] ||
+           [owner isEqualToString:@"Device Hub"];
+}
+
+static bool cua_pid_is_iphone_mirror(int32_t pid) {
+    if (pid <= 0) return false;
+    @autoreleasepool {
+        NSRunningApplication *app = [NSRunningApplication runningApplicationWithProcessIdentifier:pid];
+        if (!app) return false;
+        return is_iphone_mirror_app(app.bundleIdentifier ?: @"", app.localizedName ?: @"");
+    }
+}
+
 int32_t cua_hal_list_windows(CuaWindowInfo *out, int32_t cap) {
     if (!out || cap <= 0) return 0;
     pid_t self_pid = getpid();
@@ -155,8 +171,8 @@ int32_t cua_hal_list_windows(CuaWindowInfo *out, int32_t cap) {
                 continue;
             }
 
-            bool is_mirror = [bundle isEqualToString:@"com.apple.ScreenContinuity"] ||
-                             [owner isEqualToString:@"iPhone Mirroring"];
+            bool is_mirror = is_iphone_mirror_app(bundle, owner);
+            if (is_mirror) cua_hal_warm_ocr_async();
             bool off_space = (!onscreen) ? cua_sl_is_window_off_space(wid) : false;
 
             // Keep onscreen windows, iPhone Mirroring, real off-Space windows, or titled background windows.
@@ -206,8 +222,7 @@ bool cua_hal_get_window_info(uint32_t window_id, CuaWindowInfo *out) {
                 bool onscreen = [info[(id)kCGWindowIsOnscreen] boolValue];
                 NSRunningApplication *app = [NSRunningApplication runningApplicationWithProcessIdentifier:pid];
                 NSString *bundle = app.bundleIdentifier ?: @"";
-                bool is_mirror = [bundle isEqualToString:@"com.apple.ScreenContinuity"] ||
-                                 [owner isEqualToString:@"iPhone Mirroring"];
+                bool is_mirror = is_iphone_mirror_app(bundle, owner);
 
                 memset(out, 0, sizeof(*out));
                 out->window_id = window_id;
@@ -1747,6 +1762,11 @@ int32_t cua_hal_ax_hover(int32_t pid, uint32_t window_id, uint64_t native_id, fl
     double wx = bounds.size.width * norm_x;
     double wy = bounds.size.height * norm_y;
     CGPoint pt = CGPointMake(bounds.origin.x + wx, bounds.origin.y + wy);
+
+    if (cua_pid_is_iphone_mirror(pid) && window_id != 0) {
+        (void)cua_sl_prime_background_window(pid, window_id, true);
+        usleep(12 * 1000);
+    }
     CGEventRef mv = CGEventCreateMouseEvent(NULL, kCGEventMouseMoved, pt, kCGMouseButtonLeft);
     if (!mv) return CUA_ACT_FAILED;
     cua_sl_stamp_mouse_fields(mv, pid, window_id, 0, 2, 0, 0, 0, wx, wy);
@@ -2173,9 +2193,88 @@ void cua_hal_free_bytes(uint8_t *ptr) {
 
 // ── Apple Vision Neural Engine OCR ───────────────────────────────────────────
 
-int32_t cua_ocr_cgimage(CGImageRef img, CuaRawNode *out, int32_t cap) {
+void cua_hal_warm_ocr_async(void) {
+    static dispatch_once_t once;
+    dispatch_once(&once, ^{
+        dispatch_async(dispatch_get_global_queue(DISPATCH_QUEUE_PRIORITY_LOW, 0), ^{
+            @autoreleasepool {
+                CGColorSpaceRef cs = CGColorSpaceCreateDeviceRGB();
+                if (!cs) return;
+                CGContextRef ctx = CGBitmapContextCreate(NULL, 64, 64, 8, 64 * 4, cs,
+                                                         (CGBitmapInfo)kCGImageAlphaPremultipliedLast);
+                CGColorSpaceRelease(cs);
+                if (!ctx) return;
+                CGImageRef img = CGBitmapContextCreateImage(ctx);
+                CGContextRelease(ctx);
+                if (!img) return;
+                VNRecognizeTextRequest *req = [[VNRecognizeTextRequest alloc] init];
+                req.recognitionLevel = VNRequestTextRecognitionLevelAccurate;
+                req.usesLanguageCorrection = NO;
+                VNImageRequestHandler *handler = [[VNImageRequestHandler alloc] initWithCGImage:img options:@{}];
+                NSError *err = nil;
+                [handler performRequests:@[req] error:&err];
+                CGImageRelease(img);
+            }
+        });
+    });
+}
+
+static int compare_ocr_reading_order(const void *a, const void *b) {
+    const CuaRawNode *na = (const CuaRawNode *)a;
+    const CuaRawNode *nb = (const CuaRawNode *)b;
+    float ya = na->y + na->h * 0.5f;
+    float yb = nb->y + nb->h * 0.5f;
+    float band = fmaxf(0.014f, fminf(na->h, nb->h) * 0.65f);
+    if (fabsf(ya - yb) > band) {
+        return (ya < yb) ? -1 : 1;
+    }
+    if (na->x < nb->x) return -1;
+    if (na->x > nb->x) return 1;
+    return 0;
+}
+
+static int32_t cua_ocr_cgimage_region(
+    CGImageRef img,
+    float crop_x,
+    float crop_y,
+    float crop_w,
+    float crop_h,
+    CuaRawNode *out,
+    int32_t cap
+) {
     if (!img || !out || cap <= 0) return 0;
     @autoreleasepool {
+        float cx = fmaxf(0.0f, fminf(0.95f, crop_x));
+        float cy = fmaxf(0.0f, fminf(0.95f, crop_y));
+        float cw = (crop_w > 0.05f) ? fminf(crop_w, 1.0f - cx) : (1.0f - cx);
+        float ch = (crop_h > 0.05f) ? fminf(crop_h, 1.0f - cy) : (1.0f - cy);
+
+        CGImageRef work_img = img;
+        CGImageRef owned_crop = NULL;
+        size_t full_w = CGImageGetWidth(img);
+        size_t full_h = CGImageGetHeight(img);
+        bool do_crop = (cx > 0.001f || cy > 0.001f || cw < 0.999f || ch < 0.999f);
+        if (do_crop && full_w > 32 && full_h > 32) {
+            CGRect r = CGRectMake(
+                floor((double)full_w * cx),
+                floor((double)full_h * cy),
+                fmax(16.0, floor((double)full_w * cw)),
+                fmax(16.0, floor((double)full_h * ch))
+            );
+            owned_crop = CGImageCreateWithImageInRect(img, r);
+            if (owned_crop) {
+                work_img = owned_crop;
+                cx = (float)(r.origin.x / (double)full_w);
+                cy = (float)(r.origin.y / (double)full_h);
+                cw = (float)(r.size.width / (double)full_w);
+                ch = (float)(r.size.height / (double)full_h);
+            } else {
+                cx = 0.0f; cy = 0.0f; cw = 1.0f; ch = 1.0f;
+            }
+        } else {
+            cx = 0.0f; cy = 0.0f; cw = 1.0f; ch = 1.0f;
+        }
+
         __block int32_t count = 0;
         VNRecognizeTextRequest *req = [[VNRecognizeTextRequest alloc] initWithCompletionHandler:^(VNRequest *request, NSError *error) {
             if (error) return;
@@ -2185,29 +2284,61 @@ int32_t cua_ocr_cgimage(CGImageRef img, CuaRawNode *out, int32_t cap) {
                 if (!top || top.string.length == 0) continue;
 
                 // Vision boundingBox uses bottom-left origin; flip Y to top-left 0..1
+                // and project back into full-window normalized coordinates.
                 CGRect bb = obs.boundingBox;
                 CuaRawNode *n = &out[count++];
                 memset(n, 0, sizeof(*n));
-                n->native_id = (uint64_t)(count) | (1ULL << 60);
                 n->role = CUA_ROLE_BUTTON;
                 n->flags = CUA_FLAG_ENABLED | CUA_FLAG_OCR_DERIVED;
-                n->x = (float)bb.origin.x;
-                n->y = (float)(1.0 - bb.origin.y - bb.size.height);
-                n->w = (float)bb.size.width;
-                n->h = (float)bb.size.height;
+                n->x = cx + (float)bb.origin.x * cw;
+                n->y = cy + (float)(1.0 - bb.origin.y - bb.size.height) * ch;
+                n->w = (float)bb.size.width * cw;
+                n->h = (float)bb.size.height * ch;
                 copy_cstr(n->label, sizeof(n->label), top.string);
             }
         }];
-        // Accurate ANE recognition catches small iPhone Mirroring & icon labels cleanly.
-        size_t pixels = CGImageGetWidth(img) * CGImageGetHeight(img);
+        // Accurate ANE recognition catches small iPhone Mirroring & icon labels cleanly;
+        // disabling language correction speeds up inference and preserves exact app/UI names.
+        size_t pixels = CGImageGetWidth(work_img) * CGImageGetHeight(work_img);
         req.recognitionLevel = (pixels <= 1400 * 1400) ? VNRequestTextRecognitionLevelAccurate : VNRequestTextRecognitionLevelFast;
-        req.usesLanguageCorrection = (pixels <= 1400 * 1400);
+        req.usesLanguageCorrection = NO;
 
-        VNImageRequestHandler *handler = [[VNImageRequestHandler alloc] initWithCGImage:img options:@{}];
+        VNImageRequestHandler *handler = [[VNImageRequestHandler alloc] initWithCGImage:work_img options:@{}];
         NSError *err = nil;
         [handler performRequests:@[req] error:&err];
+        if (owned_crop) CGImageRelease(owned_crop);
+
+        if (count > 1) {
+            qsort(out, (size_t)count, sizeof(CuaRawNode), compare_ocr_reading_order);
+        }
+        for (int32_t i = 0; i < count; i++) {
+            out[i].native_id = (uint64_t)(i + 1) | (1ULL << 60);
+        }
         return count;
     }
+}
+
+int32_t cua_ocr_cgimage(CGImageRef img, CuaRawNode *out, int32_t cap) {
+    return cua_ocr_cgimage_region(img, 0.0f, 0.0f, 1.0f, 1.0f, out, cap);
+}
+
+int32_t cua_hal_capture_window_ocr_region(
+    uint32_t window_id,
+    int32_t max_w,
+    int32_t max_h,
+    float crop_x,
+    float crop_y,
+    float crop_w,
+    float crop_h,
+    CuaRawNode *out,
+    int32_t cap
+) {
+    if (!out || cap <= 0 || window_id == 0) return 0;
+    CGImageRef captured = cua_capture_window_cgimage(window_id, max_w, max_h);
+    if (!captured) return 0;
+    int32_t count = cua_ocr_cgimage_region(captured, crop_x, crop_y, crop_w, crop_h, out, cap);
+    CGImageRelease(captured);
+    return count;
 }
 
 int32_t cua_hal_capture_window_ocr(
@@ -2217,12 +2348,7 @@ int32_t cua_hal_capture_window_ocr(
     CuaRawNode *out,
     int32_t cap
 ) {
-    if (!out || cap <= 0 || window_id == 0) return 0;
-    CGImageRef captured = cua_capture_window_cgimage(window_id, max_w, max_h);
-    if (!captured) return 0;
-    int32_t count = cua_ocr_cgimage(captured, out, cap);
-    CGImageRelease(captured);
-    return count;
+    return cua_hal_capture_window_ocr_region(window_id, max_w, max_h, 0.0f, 0.0f, 1.0f, 1.0f, out, cap);
 }
 
 // ── Targeted Background Input (SkyLight SLEventPostToPid + Full Field Stamping)
@@ -2252,18 +2378,33 @@ bool cua_hal_post_mouse_ex(
     double wy = bounds.size.height * norm_y;
     CGPoint pt = CGPointMake(bounds.origin.x + wx, bounds.origin.y + wy);
 
+    if (cua_pid_is_iphone_mirror(pid) && window_id != 0) {
+        (void)cua_sl_prime_background_window(pid, window_id, true);
+        usleep(12 * 1000);
+    }
+
     int64_t group = atomic_fetch_add(&g_click_group_seq, 1);
+    bool is_mirror = cua_pid_is_iphone_mirror(pid);
+    int64_t subtype = is_mirror ? 0 : 3;
     CGEventType down_t = is_right ? kCGEventRightMouseDown : kCGEventLeftMouseDown;
     CGEventType up_t   = is_right ? kCGEventRightMouseUp   : kCGEventLeftMouseUp;
     CGMouseButton btn  = is_right ? kCGMouseButtonRight    : kCGMouseButtonLeft;
     int64_t btn_num    = is_right ? 1 : 0;
 
+    // Device Hub / iPhone Mirroring requires background key-window priming + standard
+    // mouse subtype (0) + ~45 ms touch-down hold so iOS registers taps without focus steal.
+    if (is_mirror && window_id != 0) {
+        (void)cua_sl_prime_background_window(pid, window_id, true);
+        usleep(18 * 1000);
+    }
+
     // Step 1: Hover/Move primer so the app registers pointer coordinates inside the window.
     CGEventRef mv = CGEventCreateMouseEvent(NULL, kCGEventMouseMoved, pt, kCGMouseButtonLeft);
     if (mv) {
-        cua_sl_stamp_mouse_fields(mv, pid, window_id, group, 2, 0, 0, 3, wx, wy);
+        cua_sl_stamp_mouse_fields(mv, pid, window_id, group, 1, 0, 0, subtype, wx, wy);
         cua_sl_post_event_to_pid(pid, mv, false);
         CFRelease(mv);
+        if (is_mirror) usleep(10 * 1000);
     }
 
     // Step 2: Chromium/Electron user-activation primer (-1, -1 off-screen click) + gentle window prime.
@@ -2294,16 +2435,16 @@ bool cua_hal_post_mouse_ex(
             if (up) CFRelease(up);
             return false;
         }
-        cua_sl_stamp_mouse_fields(down, pid, window_id, group, 3, c, btn_num, 3, wx, wy);
-        cua_sl_stamp_mouse_fields(up,   pid, window_id, group, 3, c, btn_num, 3, wx, wy);
+        cua_sl_stamp_mouse_fields(down, pid, window_id, group, 2, c, btn_num, subtype, wx, wy);
+        cua_sl_stamp_mouse_fields(up,   pid, window_id, group, 3, c, btn_num, subtype, wx, wy);
         cua_sl_post_event_to_pid(pid, down, false); // NEVER attach keyboard auth to mouse events!
-        usleep(2000);
+        usleep(is_mirror ? (45 * 1000) : 2000);
         cua_sl_post_event_to_pid(pid, up, false);
         CFRelease(down);
         CFRelease(up);
         if (c < clicks) usleep(45 * 1000);
     }
-    copy_lit(method_out, method_cap, cua_hal_skylight_available() ? "skylight_click" : "cgevent_click");
+    copy_lit(method_out, method_cap, is_mirror ? "skylight_touch" : (cua_hal_skylight_available() ? "skylight_click" : "cgevent_click"));
     return true;
 }
 
@@ -2318,6 +2459,11 @@ bool cua_hal_post_scroll(int32_t pid, uint32_t window_id, float norm_x, float no
     double wx = bounds.size.width * norm_x;
     double wy = bounds.size.height * norm_y;
     CGPoint pt = CGPointMake(bounds.origin.x + wx, bounds.origin.y + wy);
+
+    if (cua_pid_is_iphone_mirror(pid) && window_id != 0) {
+        (void)cua_sl_prime_background_window(pid, window_id, true);
+        usleep(12 * 1000);
+    }
 
     CGEventRef mv = CGEventCreateMouseEvent(NULL, kCGEventMouseMoved, pt, kCGMouseButtonLeft);
     if (mv) {
@@ -2632,6 +2778,11 @@ bool cua_hal_post_drag_ex(int32_t pid, uint32_t window_id, float x0, float y0, f
 
     (void)cua_hal_wait_hid_typing_quiet(320, 2500);
     int64_t group = atomic_fetch_add(&g_click_group_seq, 1);
+    bool is_mirror = cua_pid_is_iphone_mirror(pid);
+    if (is_mirror && window_id != 0) {
+        (void)cua_sl_prime_background_window(pid, window_id, true);
+        usleep(18 * 1000);
+    }
 
     CGEventFlags flags = 0;
     if (mods & 1) flags |= kCGEventFlagMaskShift;
@@ -2651,18 +2802,19 @@ bool cua_hal_post_drag_ex(int32_t pid, uint32_t window_id, float x0, float y0, f
     CGEventRef mv = CGEventCreateMouseEvent(NULL, kCGEventMouseMoved, p0, kCGMouseButtonLeft);
     if (mv) {
         if (flags) CGEventSetFlags(mv, flags);
-        cua_sl_stamp_mouse_fields(mv, pid, window_id, group, 2, 0, 0, 0, wx0, wy0);
+        cua_sl_stamp_mouse_fields(mv, pid, window_id, group, 1, 0, 0, 0, wx0, wy0);
         cua_sl_post_event_to_pid(pid, mv, false);
         CFRelease(mv);
+        if (is_mirror) usleep(10 * 1000);
     }
 
     CGEventRef down = CGEventCreateMouseEvent(NULL, kCGEventLeftMouseDown, p0, kCGMouseButtonLeft);
     if (!down) return false;
     if (flags) CGEventSetFlags(down, flags);
-    cua_sl_stamp_mouse_fields(down, pid, window_id, group, 3, 1, 0, 0, wx0, wy0);
+    cua_sl_stamp_mouse_fields(down, pid, window_id, group, 2, 1, 0, 0, wx0, wy0);
     cua_sl_post_event_to_pid(pid, down, false);
     CFRelease(down);
-    usleep(12 * 1000);
+    usleep(is_mirror ? (24 * 1000) : (12 * 1000));
 
     for (int i = 1; i <= steps; i++) {
         float t = (float)i / (float)steps;
@@ -2674,7 +2826,7 @@ bool cua_hal_post_drag_ex(int32_t pid, uint32_t window_id, float x0, float y0, f
         CGEventRef drag = CGEventCreateMouseEvent(NULL, kCGEventLeftMouseDragged, p, kCGMouseButtonLeft);
         if (drag) {
             if (flags) CGEventSetFlags(drag, flags);
-            cua_sl_stamp_mouse_fields(drag, pid, window_id, group, 3, 1, 0, 0, wx, wy);
+            cua_sl_stamp_mouse_fields(drag, pid, window_id, group, 2 + i, 1, 0, 0, wx, wy);
             cua_sl_post_event_to_pid(pid, drag, false);
             CFRelease(drag);
         }
@@ -2685,7 +2837,7 @@ bool cua_hal_post_drag_ex(int32_t pid, uint32_t window_id, float x0, float y0, f
     CGEventRef up = CGEventCreateMouseEvent(NULL, kCGEventLeftMouseUp, p1, kCGMouseButtonLeft);
     if (up) {
         if (flags) CGEventSetFlags(up, flags);
-        cua_sl_stamp_mouse_fields(up, pid, window_id, group, 3, 1, 0, 0, wx1, wy1);
+        cua_sl_stamp_mouse_fields(up, pid, window_id, group, 3 + steps, 1, 0, 0, wx1, wy1);
         cua_sl_post_event_to_pid(pid, up, false);
         CFRelease(up);
     }

@@ -307,7 +307,7 @@ bez :: #force_inline proc(p0, c1, c2, p3: [2]f32, t: f32) -> [2]f32 {
 	return p0 * (u * u * u) + c1 * (3 * u * u * t) + c2 * (3 * u * t * t) + p3 * (t * t * t)
 }
 
-// One straight piece of a line (shader kind 21): thickness w0 → w1, `s0` along the whole line where
+// One straight piece of a line (shader kind 22): thickness w0 → w1, `s0` along the whole line where
 // it starts (for dashes), `period` 0 for solid.
 draw_line_piece :: proc(dl: ^Draw_List, a, b: [2]f32, w0, w1, s0, period, on: f32, color: Color) {
 	pad := max(w0, w1, 1) * 0.5 + 1
@@ -319,7 +319,7 @@ draw_line_piece :: proc(dl: ^Draw_List, a, b: [2]f32, w0, w1, s0, period, on: f3
 		r = color[0], g = color[1], b = color[2], a = color[3],
 		border_r = a.x - cx, border_g = a.y - cy, border_b = b.x - cx, border_a = b.y - cy,
 		corner_radius = w0, border_width = w1, shadow_blur = s0,
-		kind = 21,
+		kind = 22,
 		u0 = period, v0 = on, u1 = period, v1 = on,
 	})
 }

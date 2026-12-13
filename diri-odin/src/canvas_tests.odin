@@ -722,7 +722,7 @@ canvas_links_show_who_started_and_wrote_to_whom :: proc(t: ^testing.T) {
 	th := theme_build(.Neutral, true, false)
 	canvas_links_draw(&dl, app, &th, g_canvas.fr, 1)
 	testing.expect(t, g_links.stat_quads > 4, "lines are drawn far out")
-	for q in buf[:dl.count] do testing.expect(t, q.kind == 21)
+	for q in buf[:dl.count] do testing.expect(t, q.kind == 22)
 	saved_cam := g_canvas.cam
 	g_canvas.cam.z = 0.9
 	dl.count = 0

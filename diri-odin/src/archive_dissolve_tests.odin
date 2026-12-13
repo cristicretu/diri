@@ -3,13 +3,12 @@ package diri
 import "core:sync"
 import "core:testing"
 
-@(private = "file")
-ad_test_mu: sync.Mutex
+g_ad_test_mu: sync.Mutex // g_ad is app-wide (haptics_tests.odin too)
 
 @(test)
 test_ad_count_waits_for_grains :: proc(t: ^testing.T) {
-	sync.mutex_lock(&ad_test_mu)
-	defer sync.mutex_unlock(&ad_test_mu)
+	sync.mutex_lock(&g_ad_test_mu)
+	defer sync.mutex_unlock(&g_ad_test_mu)
 	saved := g_ad
 	defer g_ad = saved
 	buf: [12]u8
@@ -22,8 +21,8 @@ test_ad_count_waits_for_grains :: proc(t: ^testing.T) {
 
 @(test)
 test_ad_tick_is_one_small_dip :: proc(t: ^testing.T) {
-	sync.mutex_lock(&ad_test_mu)
-	defer sync.mutex_unlock(&ad_test_mu)
+	sync.mutex_lock(&g_ad_test_mu)
+	defer sync.mutex_unlock(&g_ad_test_mu)
 	saved := g_ad
 	defer g_ad = saved
 	g_ad = Archive_Dissolve{tick = -1}
@@ -72,8 +71,8 @@ test_ad_grains_land_on_the_count :: proc(t: ^testing.T) {
 // and everything is let go.
 @(test)
 test_ad_timeline_lets_go :: proc(t: ^testing.T) {
-	sync.mutex_lock(&ad_test_mu)
-	defer sync.mutex_unlock(&ad_test_mu)
+	sync.mutex_lock(&g_ad_test_mu)
+	defer sync.mutex_unlock(&g_ad_test_mu)
 	saved := g_ad
 	defer g_ad = saved
 	app := new(App_State)
@@ -104,8 +103,8 @@ test_ad_timeline_lets_go :: proc(t: ^testing.T) {
 
 @(test)
 test_ad_never_begins_with_the_shelf_open :: proc(t: ^testing.T) {
-	sync.mutex_lock(&ad_test_mu)
-	defer sync.mutex_unlock(&ad_test_mu)
+	sync.mutex_lock(&g_ad_test_mu)
+	defer sync.mutex_unlock(&g_ad_test_mu)
 	saved := g_ad
 	defer g_ad = saved
 	g_ad = Archive_Dissolve{tick = -1}

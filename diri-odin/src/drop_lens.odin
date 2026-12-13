@@ -12,6 +12,8 @@ import "core:math"
 // its middle stays sharp, so text under it reads, only larger. drop_lens.metal draws it and
 // drop_lens_bridge.m holds the window's picture, made when a lens starts and dropped when it ends:
 // no lens, no texture and no pipeline. Reduce Motion keeps the plain overlay (drop_overlay.odin).
+// On a Force Touch trackpad the lens coming up is a soft alignment tap, and the drop landing a tap
+// (haptics.odin); moving the lens around, or across panes, is not.
 
 DROP_LENS_RADIUS :: f32(46) // where the edge is, points
 DROP_LENS_BULGE :: f32(0.3) // the middle shows 1 / (1 - 0.3) = 1.43x
@@ -78,6 +80,7 @@ drop_lens_step :: proc(l: ^Drop_Lens, want: bool, x, y: f32, clip: Rect, dt: f32
 		l.phase = .Hover
 		l.show = 0
 		l.x, l.y, l.clip = x, y, clip
+		haptic(.Alignment) // the frame the lens comes up
 	case .Settle:
 		l.t += dt
 		if l.t >= DROP_LENS_SETTLE_S {
@@ -102,6 +105,7 @@ drop_lens_step :: proc(l: ^Drop_Lens, want: bool, x, y: f32, clip: Rect, dt: f32
 // The files landed at (x, y): the lens flattens and a ripple runs out from there.
 drop_lens_on_drop :: proc(l: ^Drop_Lens, x, y: f32) {
 	if l.phase != .Hover do return
+	haptic(.Generic) // the next frame starts the ripple
 	l.phase = .Settle
 	l.t = 0
 	l.from = l.show

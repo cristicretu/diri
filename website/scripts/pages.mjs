@@ -52,7 +52,7 @@ function agentMarkdown(agent, agents) {
   if (agent.id === 'pi') rows.find(r => r[0] === 'Can start other agents')[1] = 'No. Chats with other agents can start Pi for you';
 
   const intro = agent.status === 'none'
-    ? `Diri 2.0 has no built-in support for ${n}. You can run it in a plain terminal, where it works as it does anywhere else, but the sidebar doesn’t show when it needs you. If you want its status in the sidebar, use [Diri 1.0](/docs/1.0/agents/).`
+    ? `Diri 2.0 has no built-in support for ${n}. You can run it in a plain terminal, where it works as it does anywhere else, but the sidebar doesn’t show when it needs you.`
     : chats
       ? `You can use ${n} in Diri in two ways: as a chat, or in a terminal with its own interface. Both run the ${agent.chatCommand ? `${n} programs` : `\`${agent.command}\``} you installed and the account you signed in to.`
       : `${n} runs in a terminal in Diri, with its own interface. Diri starts the \`${agent.command}\` you installed and uses the account you signed in to.`;
@@ -225,7 +225,7 @@ async function buildReleases(outputs, cards, entries) {
 <p>Every fix and smaller change is in the <a href="${repo}/releases/tag/v${release.version}">full release notes</a>. Diri updates itself; this release shows up as a restart prompt when it is ready.</p>`;
     outputs.set(`whats-new/${release.version}/index.html`, article({
       url, title, docTitle: `${title} · Diri`, description: release.summary, eyebrow: `What's new · ${release.date}`, eyebrowHref: '/whats-new/',
-      lead: release.summary, html, cta: `Get Diri ${release.version}`, after: pager,
+      lead: release.summary, html, cta: 'Get Diri', after: pager,
       ld: { '@context': 'https://schema.org', '@type': 'TechArticle', headline: title, description: release.summary, url: site + url, inLanguage: 'en', datePublished: new Date(`${release.date} 00:00 UTC`).toISOString().slice(0, 10), publisher },
     }));
     cards.push({ url, eyebrow: `Release · ${release.date}`, title: `Diri ${release.version}`, subtitle: release.headline });

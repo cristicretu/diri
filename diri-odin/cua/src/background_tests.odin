@@ -172,7 +172,7 @@ test_cursor_window_is_click_through_nonactivating_and_only_lives_during_actions 
 	testing.expect_value(t, num(o, "front_after"), num(o, "front_before"))
 
 	lane := o["lane"].(json.Object)
-	want_true := []string{"exists", "visible", "nonactivating", "ignores_mouse", "sharing_none"}
+	want_true := []string{"exists", "visible", "nonactivating", "ignores_mouse", "sharing_none", "transient"}
 	for k in want_true do testing.expectf(t, lane[k].(json.Boolean), "lane.%s must be true: %s", k, out)
 	want_false := []string{"key", "can_key", "can_main", "in_cycle", "app_active"}
 	for k in want_false do testing.expectf(t, !lane[k].(json.Boolean), "lane.%s must be false: %s", k, out)

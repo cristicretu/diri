@@ -10,7 +10,8 @@ import "core:time"
 // `diri-odin --render-drop-lens OUT [light] [video] [time]`: a file dragged over a chat, headless,
 // through the real app_frame. HOME is OUT/home.
 //   before.png, after.png   mid-drag at the same point: the plain overlay (main, Reduce Motion) and the lens
-//   video                   drop/f-NNNN.png (in, move, drop, settle) and leave/f-NNNN.png (in, move, out), 60 fps
+//   video                   drop/f-NNNN.png (in, move, drop, settle) and leave/f-NNNN.png (in, move, out), 60 fps,
+//                           and haptics.txt: the trackpad taps, against the frame each lands on (haptics.odin)
 //   time                    GPU time per frame and memory, in a 1728 x 1117 window, no PNGs
 
 @(private = "file")
@@ -32,13 +33,16 @@ lr_frame :: proc(events: []Event, dt: f32) {
 	dark: bool
 	ime: [4]f32
 	diri_os_headless_frame_tick()
+	haptic_render_frame_begin()
 	_ = app_frame(raw_data(events), i32(len(events)), lr.w, lr.h, dt, lr.quads, lr.cap, &lr.qc, &lr.bg, &dark, &ime)
+	haptic_render_frame_end()
 }
 
 @(private = "file")
 lr_png :: proc(name: string) {
 	path := fmt.tprintf("%s/%s.png", lr.out, name)
 	if !diri_os_headless_render_png(strings.clone_to_cstring(path, context.temp_allocator), lr.qc, lr.w, lr.h, &lr.bg[0]) do fmt.eprintln("render failed:", path)
+	haptic_render_png(name)
 }
 
 @(private = "file")
@@ -113,6 +117,7 @@ drop_lens_render_main :: proc(args: []string) -> int {
 	if timing do return lr_time()
 
 	if has(args, "video") {
+		haptic_render_begin(out) // haptics.txt: the taps, against the frames that show them
 		shot := fmt.aprintf("%s/screenshot.png", home) // something real to drop: the window itself
 		_ = diri_os_headless_render_png(strings.clone_to_cstring(shot, context.temp_allocator), lr.qc, lr.w, lr.h, &lr.bg[0])
 		lr_video_drop(shot)
@@ -157,7 +162,14 @@ lr_video_drop :: proc(shot: string) {
 	}
 	for _ in 0 ..< 8 do lr_frame(nil, 1.0 / 60)
 	png(dir, &n)
-	p := lr_enter(0.3, 0.22)
+	// lr_enter, with its first frame saved too: the lens comes up there (and the trackpad taps).
+	g_drop.payload = Drop_Payload{items = 1, images = 1}
+	lr_drag(lr.w * 0.6, lr.h * 0.4)
+	png(dir, &n)
+	for sf in g_drop.surfaces[:g_drop.surface_count] do if sf.kind == .Chat do lr.chat = sf.r
+	p := lr_at(0.3, 0.22)
+	lr_drag(p.x, p.y)
+	time.sleep(150 * time.Millisecond)
 	png(dir, &n)
 	for i in 0 ..< 20 { // a rest as it comes up
 		lr_drag(p.x, p.y)
