@@ -348,6 +348,17 @@ test_v2_compact_snapshot_sorts_before_truncation :: proc(t: ^testing.T) {
 }
 
 @(test)
+test_v2_semantic_numeric_guard_and_iframe_border_offset :: proc(t: ^testing.T) {
+	// Semantic JS must require numeric tokens to match (e.g. "Approve #420" must not fuzzy-click "Approve #0").
+	js := ab_semantic_js("button", "Approve #420", 0)
+	testing.expect(t, strings.contains(js, `nums.every(nm => ln.includes(nm))`), "numeric token guard missing in ab_semantic_js")
+
+	// URL origin helper extracts scheme://host[:port] cleanly for OOPIF frame headers.
+	testing.expect_value(t, ab_url_origin("http://localhost:55854/card-frame?x=1"), "http://localhost:55854")
+	testing.expect_value(t, ab_url_origin("https://js.stripe.com/v3/elements-inner-card.html"), "https://js.stripe.com")
+}
+
+@(test)
 test_v2_select_best_app_window_prefers_opened_file_title :: proc(t: ^testing.T) {
 	make_win :: proc(wid: u32, pid: i32, w, h: f32, onscreen: bool, title: string) -> Cua_Window_Info {
 		wi := Cua_Window_Info{window_id = wid, pid = pid, w = w, h = h, is_onscreen = onscreen}

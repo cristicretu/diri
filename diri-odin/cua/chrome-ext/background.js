@@ -677,7 +677,7 @@ function pageCursor(sel, nx, ny, tint, who, click, modeOrTyping, role, name, nth
         try {
           if (el.contentDocument) {
             const fr = el.getBoundingClientRect();
-            const hit = findDeep(el.contentDocument, s, ox + fr.left, oy + fr.top);
+            const hit = findDeep(el.contentDocument, s, ox + fr.left + (el.clientLeft || 0), oy + fr.top + (el.clientTop || 0));
             if (hit) return hit;
           }
         } catch {}
@@ -728,7 +728,7 @@ function pageCursor(sel, nx, ny, tint, who, click, modeOrTyping, role, name, nth
           try {
             if (el.contentDocument) {
               const fr = el.getBoundingClientRect();
-              scan(el.contentDocument, ox + fr.left, oy + fr.top);
+              scan(el.contentDocument, ox + fr.left + (el.clientLeft || 0), oy + fr.top + (el.clientTop || 0));
             }
           } catch {}
         }
@@ -741,9 +741,14 @@ function pageCursor(sel, nx, ny, tint, who, click, modeOrTyping, role, name, nth
     if (list[wantNth || 0]) return { el: list[wantNth || 0].el, ox: list[wantNth || 0].ox, oy: list[wantNth || 0].oy };
     if (nl.length >= 3 && cands.length > 0 && !(wantNth || 0)) {
       const toks = nl.split(/[^a-z0-9]+/).filter((t) => t.length >= 2);
+      const nums = nl.match(/\d+/g) || [];
       if (toks.length > 0) {
         let best = null, bestSc = 0;
         for (const c of cands) {
+          if (nums.length > 0) {
+            const ln = c.l.match(/\d+/g) || [];
+            if (!nums.every((nm) => ln.includes(nm))) continue;
+          }
           const lt = c.l.split(/[^a-z0-9]+/).filter((t) => t.length >= 2);
           if (!lt.length) continue;
           let hit = 0;
@@ -1111,9 +1116,14 @@ function pageStep(step, sel) {
     if (list[wantNth || 0]) return { el: list[wantNth || 0].el, doc: list[wantNth || 0].doc, win: list[wantNth || 0].win };
     if (nl.length >= 3 && cands.length > 0 && !(wantNth || 0)) {
       const toks = nl.split(/[^a-z0-9]+/).filter((t) => t.length >= 2);
+      const nums = nl.match(/\d+/g) || [];
       if (toks.length > 0) {
         let best = null, bestSc = 0;
         for (const c of cands) {
+          if (nums.length > 0) {
+            const ln = c.l.match(/\d+/g) || [];
+            if (!nums.every((nm) => ln.includes(nm))) continue;
+          }
           const lt = c.l.split(/[^a-z0-9]+/).filter((t) => t.length >= 2);
           if (!lt.length) continue;
           let hit = 0;
