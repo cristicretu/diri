@@ -41,33 +41,43 @@ Rec_Chapter :: struct {
 	checks:   [dynamic]Rec_Check,
 }
 
+// Caps idle thinking pauses between actions so recorded QA videos play smoothly without
+// 15-second frozen gaps while preserving real-time 12–15 fps motion during actions.
+REC_MAX_IDLE_GAP_MS :: 650
+
 Recorder_State :: struct {
-	mu:          sync.Mutex,
-	root:        string,
-	active:      bool,
-	id:          string,
-	title:       string,
-	surface:     string,
-	window_id:   u32,
-	dir:         string,
-	video_path:  string,
-	poster_path: string,
-	width:       i32,
-	height:      i32,
-	fps:         i32,
-	started_at:     u64,
-	started:        time.Tick,
+	mu:              sync.Mutex,
+	root:            string,
+	active:          bool,
+	id:              string,
+	title:           string,
+	surface:         string,
+	window_id:       u32,
+	dir:             string,
+	video_path:      string,
+	poster_path:     string,
+	width:           i32,
+	height:          i32,
+	fps:             i32,
+	started_at:      u64,
+	started:         time.Tick,
 	has_first_frame: bool,
-	first_frame_ms: i64,
-	writer:         rawptr,
-	frames:      int,
-	cursor_x:    f32,
-	cursor_y:    f32,
-	chapters:    [dynamic]Rec_Chapter,
+	first_frame_ms:  i64,
+	last_wall_ms:    i64,
+	video_pts_ms:    i64,
+	screencast_on:   bool,
+	writer:          rawptr,
+	frames:          int,
+	cursor_x:        f32,
+	cursor_y:        f32,
+	chapters:        [dynamic]Rec_Chapter,
 	// Background desktop polling thread (only used for win:/mirror: surfaces).
-	bg_stop:     bool,
-	bg_thread:   ^thread.Thread,
+	bg_stop:         bool,
+	bg_thread:       ^thread.Thread,
 }
+
+@(private = "file")
+g_active_recorder: ^Recorder_State
 
 recorder_default_root :: proc(allocator := context.allocator) -> string {
 	if env := os.get_env("DIRI_CUA_RECORDINGS_DIR", context.temp_allocator); len(env) > 0 {
@@ -114,10 +124,17 @@ recorder_clear_session :: proc(r: ^Recorder_State) {
 	r.frames = 0
 	r.has_first_frame = false
 	r.first_frame_ms = 0
+	r.last_wall_ms = 0
+	r.video_pts_ms = 0
+	r.screencast_on = false
 	r.writer = nil
 	r.active = false
 	r.cursor_x = -1
 	r.cursor_y = -1
+	if g_active_recorder == r {
+		g_active_recorder = nil
+		g_ab_step_frame_cb = nil
+	}
 }
 
 recorder_stop_bg_thread :: proc(r: ^Recorder_State) {
@@ -134,8 +151,12 @@ recorder_stop_bg_thread :: proc(r: ^Recorder_State) {
 recorder_destroy :: proc(r: ^Recorder_State) {
 	if r == nil do return
 	recorder_stop_bg_thread(r)
+	if r.screencast_on && len(r.surface) > 0 && ext_is_surface(r.surface) {
+		_ = ext_screencast_drain(r.surface, true, context.temp_allocator)
+		r.screencast_on = false
+	}
 	if r.writer != nil {
-		_ = cua_rec_close(r.writer, recorder_elapsed_ms(r))
+		_ = cua_rec_close(r.writer, max(i64(500), r.video_pts_ms + 250))
 		r.writer = nil
 	}
 	recorder_clear_session(r)
@@ -148,16 +169,91 @@ recorder_elapsed_ms :: proc(r: ^Recorder_State) -> i64 {
 	return i64(max(0.0, time.duration_milliseconds(time.tick_since(r.started))))
 }
 
-// Video-relative PTS (0 ms at the first captured frame so MP4 duration and chapter timestamps match 1:1).
-@(private = "file")
-recorder_video_pts_ms :: proc(r: ^Recorder_State) -> i64 {
-	raw := recorder_elapsed_ms(r)
+// Advances compressed video PTS for a frame captured at relative `wall_ms`.
+// Real-time motion (< REC_MAX_IDLE_GAP_MS) runs 1:1; long LLM thinking pauses compress
+// to REC_MAX_IDLE_GAP_MS so QA videos stay tight and fluid instead of freezing on dead air.
+recorder_video_pts_ms_at :: proc(r: ^Recorder_State, wall_ms: i64) -> i64 {
+	w := max(i64(0), wall_ms)
 	if !r.has_first_frame {
 		r.has_first_frame = true
-		r.first_frame_ms = raw
+		r.first_frame_ms = w
+		r.last_wall_ms = w
+		r.video_pts_ms = 0
 		return 0
 	}
-	return max(0, raw - r.first_frame_ms)
+	delta := w - r.last_wall_ms
+	if delta <= 0 {
+		r.video_pts_ms += 16
+	} else {
+		r.last_wall_ms = w
+		r.video_pts_ms += min(delta, i64(REC_MAX_IDLE_GAP_MS))
+	}
+	return r.video_pts_ms
+}
+
+@(private = "file")
+recorder_video_pts_ms :: proc(r: ^Recorder_State) -> i64 {
+	return recorder_video_pts_ms_at(r, recorder_elapsed_ms(r))
+}
+
+@(private = "file")
+recorder_current_video_ms :: proc(r: ^Recorder_State) -> i64 {
+	if !r.has_first_frame do return 0
+	return r.video_pts_ms
+}
+
+@(private = "file")
+recorder_maybe_start_screencast :: proc(r: ^Recorder_State) {
+	if r == nil || !r.active || r.screencast_on || len(r.surface) == 0 do return
+	if ext_is_surface(r.surface) {
+		target_fps := max(r.fps, i32(12))
+		if ext_screencast_start(r.surface, r.width, r.height, target_fps) {
+			r.screencast_on = true
+		}
+	} else if surface_id_prefix(r.surface) == "tab" {
+		g_active_recorder = r
+		g_ab_step_frame_cb = recorder_headless_step_cb
+	}
+}
+
+@(private = "file")
+recorder_headless_step_cb :: proc(surface_id: string) {
+	r := g_active_recorder
+	if r == nil || !r.active || r.writer == nil || r.surface != surface_id do return
+	_, img_b64, err := ab_observe(surface_id, "screenshot", "", 0, context.temp_allocator)
+	if len(err) != 0 || len(img_b64) == 0 do return
+	if raw, dec_err := base64.decode(img_b64, allocator = context.temp_allocator); dec_err == nil && len(raw) > 0 {
+		poster_c := len(r.poster_path) > 0 ? strings.clone_to_cstring(r.poster_path, context.temp_allocator) : nil
+		sync.mutex_lock(&r.mu)
+		pts := recorder_video_pts_ms(r)
+		if cua_rec_append_jpeg(r.writer, raw_data(raw), i32(len(raw)), pts, -1, -1, false, poster_c) {
+			r.frames += 1
+		}
+		sync.mutex_unlock(&r.mu)
+	}
+}
+
+@(private = "file")
+recorder_drain_ext_screencast :: proc(r: ^Recorder_State, stop: bool) -> int {
+	if r == nil || !r.screencast_on || r.writer == nil || !ext_is_surface(r.surface) do return 0
+	frames := ext_screencast_drain(r.surface, stop, context.temp_allocator)
+	if stop do r.screencast_on = false
+	if len(frames) == 0 do return 0
+	poster_c := len(r.poster_path) > 0 ? strings.clone_to_cstring(r.poster_path, context.temp_allocator) : nil
+	written := 0
+	sync.mutex_lock(&r.mu)
+	for f in frames {
+		raw, dec_err := base64.decode(f.data, allocator = context.temp_allocator)
+		if dec_err != nil || len(raw) == 0 do continue
+		rel_wall := f.ts_ms > 0 ? max(i64(0), f.ts_ms - i64(r.started_at)) : recorder_elapsed_ms(r)
+		pts := recorder_video_pts_ms_at(r, rel_wall)
+		if cua_rec_append_jpeg(r.writer, raw_data(raw), i32(len(raw)), pts, -1, -1, false, poster_c) {
+			r.frames += 1
+			written += 1
+		}
+	}
+	sync.mutex_unlock(&r.mu)
+	return written
 }
 
 @(private = "file")
@@ -223,6 +319,7 @@ recorder_capture_frame :: proc(ctx: ^Mcp_Context, click_ring := false) {
 		r.window_id = recorder_resolve_window_id(ctx, r.surface)
 		sync.mutex_unlock(&r.mu)
 		recorder_maybe_start_bg(r)
+		recorder_maybe_start_screencast(r)
 	}
 	surface := r.surface
 	if len(surface) == 0 do return
@@ -266,8 +363,17 @@ recorder_capture_frame :: proc(ctx: ^Mcp_Context, click_ring := false) {
 		return
 	}
 
-	// 3. Browser tab (extension or headless CDP) -> JPEG screenshot decoded into CVPixelBuffer.
+	// 3. Browser tab (extension or headless CDP) -> drain continuous compositor screencast frames
+	// first (smooth 12–15 fps motion during acts), falling back to a single screenshot if idle.
 	if ext_is_surface(surface) || surface_id_prefix(surface) == "tab" {
+		if ext_is_surface(surface) {
+			recorder_maybe_start_screencast(r)
+			if r.screencast_on {
+				if recorder_drain_ext_screencast(r, false) > 0 {
+					return
+				}
+			}
+		}
 		img_b64 := ""
 		err := ""
 		if ext_is_surface(surface) {
@@ -321,12 +427,17 @@ recorder_observe_tool_call :: proc(ctx: ^Mcp_Context, tool_name: string, args: j
 		if len(ctx.last_surface) > 0 {
 			sync.mutex_lock(&r.mu)
 			if len(r.surface) == 0 || r.surface != ctx.last_surface {
+				if r.screencast_on && ext_is_surface(r.surface) {
+					_ = ext_screencast_drain(r.surface, true, context.temp_allocator)
+					r.screencast_on = false
+				}
 				delete(r.surface)
 				r.surface = strings.clone(ctx.last_surface)
 				r.window_id = recorder_resolve_window_id(ctx, r.surface)
 			}
 			sync.mutex_unlock(&r.mu)
 			recorder_maybe_start_bg(r)
+			recorder_maybe_start_screencast(r)
 		}
 		recorder_capture_frame(ctx, false)
 
@@ -461,6 +572,7 @@ recorder_dispatch :: proc(ctx: ^Mcp_Context, args: json.Object, allocator := con
 		r.writer = w
 		r.chapters = make([dynamic]Rec_Chapter, 0, 16)
 
+		recorder_maybe_start_screencast(r)
 		recorder_capture_frame(ctx, false)
 		recorder_maybe_start_bg(r)
 
@@ -479,7 +591,8 @@ recorder_dispatch :: proc(ctx: ^Mcp_Context, args: json.Object, allocator := con
 		ctitle := strings.trim_space(jstr(args, "title"))
 		if len(ctitle) == 0 do return strings.clone("chapter requires title", allocator), true
 		st_arg := strings.trim_space(jstr(args, "status"))
-		now := recorder_elapsed_ms(r)
+		recorder_capture_frame(ctx, false)
+		now := recorder_current_video_ms(r)
 		if len(r.chapters) > 0 {
 			prev := &r.chapters[len(r.chapters) - 1]
 			if prev.end_ms <= prev.start_ms do prev.end_ms = max(now, prev.start_ms + 100)
@@ -491,7 +604,6 @@ recorder_dispatch :: proc(ctx: ^Mcp_Context, args: json.Object, allocator := con
 			status   = len(st_arg) > 0 ? strings.clone(recorder_normalize_status(st_arg, "info")) : strings.clone(""),
 			checks   = make([dynamic]Rec_Check, 0, 4),
 		})
-		recorder_capture_frame(ctx, false)
 		return fmt.aprintf(`{{"ok":true,"chapter":%d,"at_ms":%d,"title":%q}}`, len(r.chapters), now, ctitle, allocator = allocator), false
 
 	case "check":
@@ -499,7 +611,8 @@ recorder_dispatch :: proc(ctx: ^Mcp_Context, args: json.Object, allocator := con
 		lbl := strings.trim_space(jstr(args, "label", jstr(args, "title")))
 		if len(lbl) == 0 do return strings.clone("check requires label", allocator), true
 		st := recorder_normalize_status(jstr(args, "status", "passed"), "passed")
-		now := recorder_elapsed_ms(r)
+		recorder_capture_frame(ctx, false)
+		now := recorder_current_video_ms(r)
 		if len(r.chapters) == 0 {
 			append(&r.chapters, Rec_Chapter{
 				title    = strings.clone(r.title),
@@ -515,18 +628,20 @@ recorder_dispatch :: proc(ctx: ^Mcp_Context, args: json.Object, allocator := con
 			at_ms  = now,
 			status = strings.clone(st),
 		})
-		recorder_capture_frame(ctx, false)
 		return fmt.aprintf(`{{"ok":true,"chapter":%d,"at_ms":%d,"status":%q,"label":%q}}`, len(r.chapters), now, st, lbl, allocator = allocator), false
 
 	case "stop":
 		if !r.active do return strings.clone("no active recording", allocator), true
 		summary := strings.trim_space(jstr(args, "summary"))
-		recorder_capture_frame(ctx, false)
+		if r.screencast_on {
+			_ = recorder_drain_ext_screencast(r, true)
+		} else {
+			recorder_capture_frame(ctx, false)
+		}
 		recorder_stop_bg_thread(r)
 
-		// Rebase all chapters & checks relative to first_frame_ms so timeline matches video 1:1.
-		offset := r.has_first_frame ? r.first_frame_ms : 0
-		dur_ms := max(i64(500), recorder_elapsed_ms(r) - offset)
+		// All chapter/check timestamps already live on the compressed video_pts_ms timeline.
+		dur_ms := max(i64(500), recorder_current_video_ms(r) + 250)
 		if len(r.chapters) == 0 {
 			append(&r.chapters, Rec_Chapter{
 				title    = strings.clone(r.title),
@@ -537,10 +652,10 @@ recorder_dispatch :: proc(ctx: ^Mcp_Context, args: json.Object, allocator := con
 			})
 		} else {
 			for &ch in r.chapters {
-				ch.start_ms = max(0, ch.start_ms - offset)
-				ch.end_ms = max(ch.start_ms + 100, ch.end_ms - offset)
+				ch.start_ms = max(0, ch.start_ms)
+				ch.end_ms = max(ch.start_ms + 100, ch.end_ms)
 				for &ck in ch.checks {
-					ck.at_ms = max(ch.start_ms, ck.at_ms - offset)
+					ck.at_ms = max(ch.start_ms, ck.at_ms)
 				}
 			}
 			// Keep consecutive chapters contiguous and clamp final chapter to video duration.

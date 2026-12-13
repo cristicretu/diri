@@ -11,8 +11,9 @@
 //   - Any other tab is refused (code "not_agent_tab") until Diri approves it for that chat on
 //     an approval card; diri-cua then sends "approve".
 //   - Page text is read and acted on with scripts injected into the tab (no banner). The
-//     debugger is attached only for steps that ask for trusted input, and for screenshots,
-//     and detached when the batch ends.
+//     debugger is attached only when a step needs trusted input or a screenshot, stays
+//     attached across consecutive steps/frames so Chrome's debugging infobar never flickers
+//     or reflows the page, and detaches immediately on release/close or after 15s idle.
 //   - Idle means no timers: no keepalive, no polling, no alarms. Waits use timers only while a
 //     command runs. __diriIdle() reports what is pending, for tests.
 //   - Nothing here reads cookies or passwords, and page text is never logged.
@@ -24,6 +25,9 @@ let port = null;
 let timers = 0; // live timers started by sleep() / withTimeout()
 let inflight = 0; // commands being handled
 const attached = new Set(); // tabs the debugger is attached to right now
+const detachTimers = new Map(); // tabId -> idle-detach timeout id (prevents banner flicker/reflows)
+const screencasts = new Map(); // tabId -> { frames: [{ts, data}], lastTs, minGapMs, maxFrames }
+const DETACH_IDLE_MS = 15000;
 const pendingDialogs = new Map(); // tabId -> { type, message, defaultPrompt }
 const armedDialogs = new Map(); // tabId -> { accept, promptText }
 const tabCursors = new Map(); // tabId -> { x, y, nx, ny, mode, tint, who }
@@ -2107,15 +2111,26 @@ async function watchTab(tabId) {
   };
 }
 
-// ── Debugger (trusted input, screenshots): attached for one batch, then detached ──
+// ── Debugger (trusted input, screenshots): sticky across bursts, idle-detached cleanly ──
+
+function cancelScheduledDetach(tabId) {
+  const tid = detachTimers.get(tabId);
+  if (tid !== undefined) {
+    clearTimeout(tid);
+    detachTimers.delete(tabId);
+  }
+}
 
 async function attach(tabId) {
+  cancelScheduledDetach(tabId);
   if (attached.has(tabId)) return;
   await chrome.debugger.attach({ tabId }, "1.3");
   attached.add(tabId);
 }
 
 async function detach(tabId) {
+  cancelScheduledDetach(tabId);
+  screencasts.delete(tabId);
   if (!attached.has(tabId)) return;
   attached.delete(tabId);
   try {
@@ -2123,7 +2138,23 @@ async function detach(tabId) {
   } catch {}
 }
 
+function scheduleDetach(tabId, delayMs = DETACH_IDLE_MS) {
+  if (!attached.has(tabId) || screencasts.has(tabId)) return;
+  cancelScheduledDetach(tabId);
+  const tid = setTimeout(() => {
+    detachTimers.delete(tabId);
+    if (inflight > 0 || screencasts.has(tabId)) {
+      scheduleDetach(tabId, delayMs);
+      return;
+    }
+    detach(tabId).catch(() => {});
+  }, delayMs);
+  detachTimers.set(tabId, tid);
+}
+
 chrome.debugger.onDetach.addListener((src) => {
+  cancelScheduledDetach(src.tabId);
+  screencasts.delete(src.tabId);
   attached.delete(src.tabId);
   pendingDialogs.delete(src.tabId);
 });
@@ -2142,6 +2173,20 @@ chrome.debugger.onEvent.addListener((src, method, params) => {
     }
   } else if (method === "Page.javascriptDialogClosed" && src && src.tabId !== undefined) {
     pendingDialogs.delete(src.tabId);
+  } else if (method === "Page.screencastFrame" && src && src.tabId !== undefined) {
+    const sid = params && params.sessionId;
+    if (sid !== undefined) {
+      cdp(src.tabId, "Page.screencastFrameAck", { sessionId: sid }).catch(() => {});
+    }
+    const sc = screencasts.get(src.tabId);
+    if (sc && params && params.data) {
+      const now = Date.now();
+      if (now - sc.lastTs >= sc.minGapMs) {
+        sc.lastTs = now;
+        if (sc.frames.length >= sc.maxFrames) sc.frames.shift();
+        sc.frames.push({ ts: now, data: params.data });
+      }
+    }
   }
 });
 
@@ -3202,7 +3247,7 @@ const OPS = {
       }
     } finally {
       await unwatch();
-      if (!batchState.dialog) await detach(tab.id);
+      if (!batchState.dialog) scheduleDetach(tab.id);
       if (guardedWin !== null) activeGuard.delete(guardedWin);
     }
     const spawnedIds = spawnedBy.get(tab.id) || [];
@@ -3240,8 +3285,55 @@ const OPS = {
       return { tab: tab.id, data: shot.data, w: Math.round(vw * scale), h: Math.round(vh * scale), annotated: annotate };
     } finally {
       if (annotate) await run(tab.id, pageAnnotate, [false]).catch(() => {});
-      await detach(tab.id);
+      scheduleDetach(tab.id);
     }
+  },
+
+  // Continuous compositor-driven screencast for smooth `cua_record` video capture (10–15 fps
+  // during live cursor glides, typing, and UI transitions with zero infobar flicker).
+  async screencast_start(msg) {
+    const tab = await usableTab(msg);
+    await attach(tab.id);
+    const fps = Math.max(4, Math.min(20, Number(msg.fps) || 12));
+    const maxWidth = Math.max(320, Math.min(1920, Number(msg.width) || 1280));
+    const maxHeight = Math.max(240, Math.min(1200, Number(msg.height) || 720));
+    screencasts.set(tab.id, {
+      frames: [],
+      lastTs: 0,
+      minGapMs: Math.max(50, Math.round(1000 / fps)),
+      maxFrames: 240,
+    });
+    await cdp(tab.id, "Page.startScreencast", {
+      format: "jpeg",
+      quality: 65,
+      maxWidth,
+      maxHeight,
+      everyNthFrame: 1,
+    });
+    return { tab: tab.id, ok: true };
+  },
+
+  async screencast_drain(msg) {
+    const tab = await usableTab(msg);
+    const sc = screencasts.get(tab.id);
+    const limit = Math.max(1, Math.min(24, Number(msg.max_frames) || 12));
+    const frames = sc ? sc.frames.splice(0, limit) : [];
+    const more = !!(sc && sc.frames.length > 0);
+    return { tab: tab.id, frames, more };
+  },
+
+  async screencast_stop(msg) {
+    const tab = await usableTab(msg);
+    const sc = screencasts.get(tab.id);
+    const limit = Math.max(1, Math.min(24, Number(msg.max_frames) || 12));
+    const frames = sc ? sc.frames.splice(0, limit) : [];
+    const more = !!(sc && sc.frames.length > 0);
+    if (!more) {
+      screencasts.delete(tab.id);
+      await cdp(tab.id, "Page.stopScreencast").catch(() => {});
+      scheduleDetach(tab.id);
+    }
+    return { tab: tab.id, frames, more };
   },
 
   // Every tab, so the agent can ask for one by name. Titles and URLs only, never contents.
@@ -3273,7 +3365,8 @@ const OPS = {
     const tabId = Number(msg.tab);
     if (!mayUse(s, msg.lane, tabId)) throw fail("not_agent_tab", "not this agent's tab");
     tabCursors.delete(tabId);
-  tabHover.delete(tabId);
+    tabHover.delete(tabId);
+    await detach(tabId);
     await runSafe(tabId, pageRelease, []);
     return {};
   },
@@ -3282,6 +3375,7 @@ const OPS = {
     const s = await state();
     const tabId = Number(msg.tab);
     if (!owns(s, msg.lane, tabId)) throw fail("not_agent_tab", "only tabs the agent opened can be closed");
+    await detach(tabId);
     await chrome.tabs.remove(tabId);
     return {};
   },
@@ -3353,6 +3447,9 @@ chrome.tabs.onUpdated.addListener((tabId, info) => {
 });
 
 chrome.tabs.onRemoved.addListener(async (tabId) => {
+  cancelScheduledDetach(tabId);
+  screencasts.delete(tabId);
+  attached.delete(tabId);
   pendingDialogs.delete(tabId);
   armedDialogs.delete(tabId);
   tabCursors.delete(tabId);
@@ -3405,6 +3502,7 @@ function connect() {
   p.onDisconnect.addListener(() => {
     void chrome.runtime.lastError;
     if (port === p) port = null;
+    for (const tid of [...attached]) detach(tid).catch(() => {});
     // If Diri upgraded and asked the old host to exit cleanly (reload_host), reconnect once
     // promptly (rate-limited to 3/min; zero idle polling when connected or when host stays gone).
     const now = Date.now();

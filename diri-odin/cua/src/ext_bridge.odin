@@ -527,6 +527,57 @@ ext_observe :: proc(surface: string, mode: string, find: string, max_chars: int,
 	return ab_render_after(t, snap, find, max_chars, mode != "diff", allocator, offset), "", ""
 }
 
+Ext_Screencast_Frame :: struct {
+	ts_ms: i64,
+	data:  string, // base64 JPEG
+}
+
+ext_screencast_start :: proc(surface: string, width, height, fps: i32) -> bool {
+	c, tab, _ := ext_conn_for_surface(surface)
+	if c == nil do return false
+	extra := fmt.tprintf(`"width":%d,"height":%d,"fps":%d`, width, height, fps)
+	r := ext_with_approval(c, "screencast_start", tab, extra)
+	return r.ok
+}
+
+ext_screencast_drain :: proc(surface: string, stop := false, allocator := context.temp_allocator) -> []Ext_Screencast_Frame {
+	c, tab, _ := ext_conn_for_surface(surface)
+	if c == nil do return nil
+	op := stop ? "screencast_stop" : "screencast_drain"
+	out := make([dynamic]Ext_Screencast_Frame, 0, 16, allocator)
+	for batch in 0 ..< 20 {
+		r := ext_with_approval(c, op, tab, `"max_frames":12`)
+		if !r.ok do break
+		if fv, has_f := r.obj["frames"]; has_f {
+			if arr, is_arr := fv.(json.Array); is_arr {
+				for item in arr {
+					fo, is_obj := item.(json.Object)
+					if !is_obj do continue
+					data := ext_obj_str(fo, "data")
+					if len(data) == 0 do continue
+					ts := i64(0)
+					if tv, ok_t := fo["ts"]; ok_t {
+						#partial switch v in tv {
+						case json.Integer: ts = i64(v)
+						case json.Float:   ts = i64(v)
+						}
+					}
+					append(&out, Ext_Screencast_Frame{
+						ts_ms = ts,
+						data  = strings.clone(data, allocator),
+					})
+				}
+			}
+		}
+		more := false
+		if mv, has_m := r.obj["more"]; has_m {
+			if mb, is_b := mv.(json.Boolean); is_b do more = mb
+		}
+		if !more do break
+	}
+	return out[:]
+}
+
 @(private = "file")
 ext_is_paste_step :: proc(o: json.Object) -> (is_paste: bool, plain_only: bool) {
 	op := strings.to_lower(ext_obj_str(o, "op"), context.temp_allocator)

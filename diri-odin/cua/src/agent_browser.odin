@@ -59,6 +59,7 @@ Agent_Browser :: struct {
 }
 
 g_ab: Agent_Browser
+g_ab_step_frame_cb: proc(surface_id: string)
 
 // ── Discovery and launch ─────────────────────────────────────────────────────
 
@@ -1309,6 +1310,9 @@ ab_act :: proc(surface_id: string, actions: []Action, find: string, max_chars: i
 			break
 		}
 		executed += 1
+		if g_ab_step_frame_cb != nil && !fast_batch {
+			g_ab_step_frame_cb(surface_id)
+		}
 	}
 	if fast_batch && len(step_err) == 0 {
 		ab_settle(t, 2000, 15)
