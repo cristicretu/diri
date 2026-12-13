@@ -244,7 +244,7 @@ test_tip_place_never_covers_control :: proc(t: ^testing.T) {
 tips_composer :: proc(app: ^App_State, attach_r, mode_r, send_r: Rect, comp: Composer_Send, blocked: bool) {
 	if blocked do return
 	loc := app.locale
-	tip(attach_r, tr(loc, .Tip_Attach))
+	if !dict_active(&g_cvoice.dict) do tip(attach_r, tr(loc, .Tip_Attach))
 	if !behavior_is_open(&app.beh, ID_MODE_MENU) do tip(mode_r, tr(loc, .Tip_Model))
 	if comp.stop {
 		tip(send_r, tr(loc, .Tip_Stop), "Esc")

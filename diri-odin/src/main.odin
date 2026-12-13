@@ -3808,21 +3808,20 @@ measure_chat_messages :: proc(live: ^Store_Thread, from, to: int, col_w: f32, sm
 				cy += u_att_h + u_bub_h + USER_TURN_GAP
 				continue
 			}
-			max_bw := in_split ? min(col_w * 0.80, 420.0) : min(col_w * 0.74, 680.0)
-			pad_x: f32 = in_split ? 24.0 : 28.0
-			pad_y: f32 = in_split ? 16.0 : 18.0
-			gap_y: f32 = in_split ? 14.0 : 16.0
-			_, th_h := user_bubble_measure(m.text, max(60.0, max_bw - pad_x), sm.body_pt, 22.0, .Regular)
-			att_h: f32 = len(m.attachments) > 0 ? 44.0 : 0.0
-			cy += (th_h + pad_y + att_h) + gap_y
+			max_bw := min(col_w * 0.80, 420.0)
+			u_text := prompt_strip_side(m.text)
+			tw := min(measure_text(u_text, sm.body_pt, .Regular), max(60.0, max_bw - 24.0))
+			_, th_h := measure_text_wrapped(u_text, tw + 1, sm.body_pt, 20.0, .Regular)
+			_, cap_h := side_caption_measure(m.text, max(60.0, max_bw - 24.0), sm.body_pt)
+			cy += (th_h + cap_h + 16.0) + 14.0
 		} else {
 			r_live := live.running && mi == len(live.messages) - 1
 			if !in_split do cy += chat_reply_pre_h(m, reply_head_kind(live.messages[:], mi, live.model_id), len(m.steps) > 0) // msg_header.odin
 			if in_split do cy += 20.0
-			if m.mention.is_cross_agent && len(m.mention.reply_to_sender) > 0 && !group_is_block(m) {
+			if !in_split && m.mention.is_cross_agent && len(m.mention.reply_to_sender) > 0 && !group_is_block(m) {
 				cy += 26.0
 			}
-			if m.mention.pending || m.mention.failed do cy += REPLY_THINK_H + 6.0 // group_chat_view.odin
+			if !in_split && (m.mention.pending || m.mention.failed) do cy += REPLY_THINK_H + 6.0 // group_chat_view.odin
 			psteps, pmetas := subagents_parent_steps_meta(m, live.id, mi) // subagents.odin
 			ps_n := len(psteps)
 			if !in_split && ps_n > 0 {
@@ -3861,7 +3860,7 @@ measure_chat_content_height :: proc(
 	if live != nil {
 		msgs_h, last_had_steps := measure_chat_messages(live, chat_from(live, a != nil && a.has_saved_scroll && !a.saved_follow), len(live.messages), col_w, sm, th, in_split, reply_inset)
 		cy += msgs_h
-		if live.running && in_split do cy += 32.0
+		if live.running && in_split do cy += 34.0
 		if live.running && !in_split && !last_had_steps {
 			lm := len(live.messages) > 0 ? &live.messages[len(live.messages) - 1] : nil
 			if lm == nil || lm.from_user do cy += reply_head_h(reply_head_for(live.messages[:], live.model_id, live.model_id))
@@ -4176,7 +4175,7 @@ app_frame :: proc "c" (
 	active_live := (!is_home) ? app_active_store_thread(&g_app) : nil
 	comp := thread_composer(&g_app, active_live, cur_model) // live_turns.odin
 	comp_g := composer_geom(comp_r, g_app.size_tier, measure_text(model_trigger_label(cur_model), 12.5, .Regular)) // composer_split.odin
-	attach_btn_r := comp_g.attach
+	attach_btn_r := (g_composer_footer.attach_r.w > 0 && rect_contains(comp_g.meta, g_composer_footer.attach_r.x + 1, g_composer_footer.attach_r.y + 1)) ? g_composer_footer.attach_r : comp_g.attach
 	mode_btn_r := comp_g.model
 	send_btn_r := comp_g.send
 
@@ -6021,8 +6020,8 @@ app_frame :: proc "c" (
 					}
 				}
 			} else if !active_no_composer && cvoice_click(&g_app, &g_app.composer_voice_hit, ev.x, ev.y) {
-				// before "+": while dictating, its place is the ✕ (composer_voice.odin)
-			} else if !active_no_composer && rect_contains(attach_btn_r, ev.x, ev.y) {
+				// before "+": while dictating, "+" is hidden under the dictation controls (composer_voice.odin)
+			} else if !active_no_composer && !dict_active(&g_cvoice.dict) && rect_contains(attach_btn_r, ev.x, ev.y) {
 				fbuf: [4096]u8
 				fn := diri_os_pick_files(raw_data(fbuf[:]), i32(len(fbuf)))
 				if fn > 0 {
@@ -6445,8 +6444,9 @@ app_frame :: proc "c" (
 		term_vp = Rect{pr.x, pr.y + hdr_h + 1, pr.w, max(0, pr.h - hdr_h - 1)}
 		if term_vp.w >= 40 && term_vp.h >= 30 do g_app.last_term_vp = term_vp
 
-		// Pre-measure every split chat pane's exact height & scroll ONLY when needed (tab switch, resize, sync, or auto-scroll)!
-		need_split_measure := (g_app.active_agent != pre_ev_agent) || daemon_synced || g_app.resizing_sidebar || g_app.split_vis.resizing_div >= 0
+		// Pre-measure every split chat pane's exact height & scroll ONLY on tab switch, initial frame,
+		// or width change (NEVER overwrite exact rendered content_h on daemon sync ticks — avoids 1-frame jump).
+		need_split_measure := (g_app.active_agent != pre_ev_agent) || g_app.resizing_sidebar || g_app.split_vis.resizing_div >= 0 || fw_anim
 		for pi in 0 ..< sp.pane_count {
 			ai := sp.panes[pi]
 			if ai < 0 || ai >= g_app.agent_count || g_app.agents[ai].kind != .Chat do continue
@@ -6682,11 +6682,11 @@ app_frame :: proc "c" (
 		cursor = .IBeam
 	} else if behavior_is_open(&g_app.beh, ID_CMD_MENU) && rect_contains(cmd_input_r, mx, my) {
 		cursor = .IBeam
-	} else if !blocked && !active_no_composer && (rect_contains(Rect{comp_r.x + 18, comp_r.y + 14, comp_r.w - 36, comp_r.h - 60}, mx, my) || (ask_hit.other_rect.w >= 96 && rect_contains(ask_hit.other_rect, mx, my))) {
+	} else if !blocked && !active_no_composer && (rect_contains(Rect{comp_g.box.x + composer_text_inset_l(comp_g.btn_h), comp_g.box.y + COMPOSER_PAD, max(0, comp_g.box.w - composer_text_inset_l(comp_g.btn_h) - composer_text_inset_r(comp_g.btn_h)), max(0, comp_g.box.h - COMPOSER_PAD * 2)}, mx, my) || (ask_hit.other_rect.w >= 96 && rect_contains(ask_hit.other_rect, mx, my))) {
 		cursor = .IBeam
 	} else if !blocked && active_is_note && rect_contains(term_vp, mx, my) && g_app.note_cursor != .Arrow {
 		cursor = g_app.note_cursor
-	} else if !blocked && (chat_link_hov || sb_hit || aq_hit_on || rect_contains(sb_toggle_r, mx, my) || (!is_home && ws_btn_on && rect_contains(ws_btn_r, mx, my)) || rect_contains(g_app.split_vis.split_btn_r, mx, my) || (!active_no_composer && (rect_contains(mode_btn_r, mx, my) || rect_contains(send_btn_r, mx, my) || (g_app.composer_followup_hit.followup_r.w > 0 && rect_contains(g_app.composer_followup_hit.followup_r, mx, my)) || (g_app.composer_followup_hit.tray_r.w > 0 && rect_contains(g_app.composer_followup_hit.tray_r, mx, my)))) || (sb_visible && (rect_contains(active_sg.settings_r, mx, my) || rect_contains(active_sg.usage_r, mx, my)))) {
+	} else if !blocked && (chat_link_hov || sb_hit || aq_hit_on || rect_contains(sb_toggle_r, mx, my) || (!is_home && ws_btn_on && rect_contains(ws_btn_r, mx, my)) || rect_contains(g_app.split_vis.split_btn_r, mx, my) || (!active_no_composer && (rect_contains(mode_btn_r, mx, my) || rect_contains(send_btn_r, mx, my) || (!dict_active(&g_cvoice.dict) && rect_contains(attach_btn_r, mx, my)) || (g_app.composer_voice_hit.mic_r.w > 0 && rect_contains(g_app.composer_voice_hit.mic_r, mx, my)) || (g_app.composer_voice_hit.cancel_r.w > 0 && rect_contains(g_app.composer_voice_hit.cancel_r, mx, my)) || (g_app.composer_voice_hit.done_r.w > 0 && rect_contains(g_app.composer_voice_hit.done_r, mx, my)) || (g_app.composer_voice_hit.settings_r.w > 0 && rect_contains(g_app.composer_voice_hit.settings_r, mx, my)) || (g_app.composer_followup_hit.followup_r.w > 0 && rect_contains(g_app.composer_followup_hit.followup_r, mx, my)) || (g_app.composer_followup_hit.tray_r.w > 0 && rect_contains(g_app.composer_followup_hit.tray_r, mx, my)))) || (sb_visible && (rect_contains(active_sg.settings_r, mx, my) || rect_contains(active_sg.usage_r, mx, my)))) {
 		cursor = .Pointer
 	} else if !blocked && sb_visible && !g_app.sb_drag.active && rect_contains(active_sg.list_vp_r, mx, my) {
 		for grp in 0 ..< active_sg.group_count {

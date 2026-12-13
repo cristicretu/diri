@@ -112,3 +112,104 @@ test_split_chat_skips_offscreen_messages :: proc(t: ^testing.T) {
 	testing.expect(t, c.entries[1].key != k, "measured again at the new width")
 	testing.expect(t, sc.content_h > full, "narrower is taller")
 }
+
+// Regression test: an unfocused chat pane in a split (e.g. beside a focused Home draft pane)
+// must never jump on background daemon syncs, and measure_chat_content_height must agree with
+// the split chat draw loop even when user messages have attachments or multi-line text.
+@(test)
+test_split_chat_no_flicker_on_daemon_sync :: proc(t: ^testing.T) {
+	sync.mutex_lock(&g_dterm_test_mu)
+	defer sync.mutex_unlock(&g_dterm_test_mu)
+	defer free_all(context.temp_allocator)
+	context.allocator = runtime.default_allocator()
+	saved := test_home_save()
+	defer test_home_restore(saved)
+	home := fmt.aprintf("%s/../build/test-homes/split-flicker-%d", #directory, os.get_pid())
+	wl_remove_tree(home)
+	_ = os.make_directory_all(fmt.tprintf("%s/.diri-odin", home))
+	defer {wl_remove_tree(home); delete(home)}
+	diri_os_wake_owner_only(true)
+	os.set_env("HOME", home)
+	defer {
+		diri_os_wake_owner_only(false)
+		store_state_destroy(&g_app.client.state)
+		g_app.client.state = {}
+		g_app.client.has_state = false
+		g_app.splits = {}
+		g_app.split_home_draft = 0
+		for &c in g_split_h_cache {
+			chat_height_cache_destroy(&c)
+			c = {}
+		}
+	}
+	if !testing.expect(t, diri_os_headless_init(2.0, 1.0), "Metal headless") do return
+
+	b := strings.builder_make(context.temp_allocator)
+	fmt.sbprintf(&b, `{{"version":1,"prefs":{{"onboarding_completed":true,"dark_mode":true,"alerts_on":false,"sounds_on":false,"default_model":"claude-opus-5-5"}},"groups":[{{"name":"surface","path":"%s/surface"}}],"threads":[{{"id":"s-left","group_idx":0,"title":"PR review","cwd":"%s","model_id":"claude-opus-5-5","last_provider":"claude","running":false,"updated_at":1,"messages":[`, home, home)
+	for mi in 0 ..< 16 {
+		if mi > 0 do strings.write_byte(&b, ',')
+		if mi % 2 == 0 {
+			fmt.sbprintf(&b, `{{"from_user":true,"model_id":"claude-opus-5-5","text":"Check turn %d across all files and verify the timing regression does not reproduce after the latest patch lands on main.","attachments":["/tmp/shot-%d.png"],"steps":[]}}`, mi, mi)
+		} else {
+			fmt.sbprintf(&b, `{{"from_user":false,"model_id":"claude-opus-5-5","text":"Reply %d: checked the diff, ran tests, and verified the fix handles the edge case cleanly.","steps":[]}}`, mi)
+		}
+	}
+	strings.write_string(&b, "]}]}")
+	path := fmt.tprintf("%s/.diri-odin/state.json", home)
+	if !testing.expect(t, os.write_entire_file(path, transmute([]u8)strings.to_string(b)) == nil) do return
+
+	app_init()
+	store_state_destroy(&g_app.client.state)
+	if !testing.expect(t, store_state_load(path, &g_app.client.state)) do return
+	g_app.client.has_state = true
+	sync_app_from_daemon(&g_app)
+	g_app.onboarding.active = false
+	g_app.ui_view.path = ""
+	select_agent(&g_app, find_agent_idx_by_id(&g_app, "s-left"))
+	testing.expect(t, split_open_draft(&g_app, .Row), "open Home draft pane beside chat")
+
+	frame_one :: proc() {
+		qcap, qc: i32
+		quads := diri_os_headless_quad_buf(&qcap)
+		bg, ime: [4]f32
+		dark: bool
+		diri_os_headless_frame_tick()
+		_ = app_frame(nil, 0, 1440, 900, 1.0 / 60, quads, qcap, &qc, &bg, &dark, &ime)
+	}
+	for _ in 0 ..< 8 do frame_one()
+
+	sc := &g_app.split_vis.pane_scrolls[0]
+	vp_h := g_app.split_vis.pane_vp_rects[0].h
+	testing.expect(t, sc.content_h > vp_h, "left chat overflows viewport")
+	settled_h := sc.content_h
+	settled_off := sc.offset
+
+	// 1. Pre-measurement matches the rendered split height (even with attachments & wrapped user bubbles).
+	pa := &g_app.agents[g_app.splits[0].panes[0]]
+	p_live := app_store_thread_for_agent(&g_app, g_app.splits[0].panes[0])
+	th := theme_build(.Neutral, true, false)
+	sm := size_metrics(g_app.size_tier)
+	code_lines: [1]string
+	measured := measure_chat_content_height(&g_app, pa, p_live, g_app.split_vis.pane_comp_rects[0].w, sm, &th, true, code_lines[:])
+	testing.expectf(t, abs(measured - settled_h) < 1.0, "split measure (%.1f) must match rendered height (%.1f)", measured, settled_h)
+
+	// 2. Background daemon sync (dirty_version / roster_version bump from another session)
+	// must not overwrite content_h or budge the unfocused left pane on any frame.
+	saved_conn, saved_fd := g_app.client.connected, g_app.client.fd
+	defer {
+		g_app.client.connected = saved_conn
+		g_app.client.fd = saved_fd
+	}
+	g_app.client.connected = true
+	g_app.client.fd = -1
+	g_app.client.dirty_version += 1
+	frame_one()
+	testing.expectf(t, abs(sc.offset - settled_off) < 0.5, "offset jumped on dirty sync frame: %.1f -> %.1f", settled_off, sc.offset)
+	testing.expectf(t, abs(sc.content_h - settled_h) < 0.5, "content_h jumped on dirty sync frame: %.1f -> %.1f", settled_h, sc.content_h)
+	g_app.client.roster_version += 1
+	frame_one()
+	testing.expectf(t, abs(sc.offset - settled_off) < 0.5, "offset jumped on roster sync frame: %.1f -> %.1f", settled_off, sc.offset)
+	testing.expectf(t, abs(sc.content_h - settled_h) < 0.5, "content_h jumped on roster sync frame: %.1f -> %.1f", settled_h, sc.content_h)
+	frame_one()
+	testing.expectf(t, abs(sc.offset - settled_off) < 0.5, "offset jumped after sync frame: %.1f -> %.1f", settled_off, sc.offset)
+}

@@ -810,19 +810,19 @@ draw_composer_queue_tray :: proc(
 }
 
 composer_desired_height :: proc(field: ^Text_Field, col_w: f32, is_home: bool, att_count: int = 0) -> f32 {
+	_ = is_home
 	att_h: f32 = att_count > 0 ? COMPOSER_ATT_STRIP_H : 0.0
 	if field == &g_app.composer_field do att_h += composer_quotes_area_h(col_w) // composer_quotes.odin
-	// composer_split.odin: one line when empty (two on the home, where it is the page's prompt)
+	// composer_split.odin: one line when empty so the prompt and button row share a centerline.
 	btn_h := composer_btn_h(g_app.size_tier)
-	min_lines := is_home ? 2 : 1
-	n_lines := min_lines
+	n_lines := 1
 	if field != nil && (field.len > 0 || field.marked_len > 0) {
 		txt := field_str(field)
 		marked := field_marked(field)
 		full := (len(marked) > 0) ? fmt.tprintf("%s%s", txt, marked) : txt
 		lines := make([dynamic]Composer_Wrapped_Line, 0, 16, context.temp_allocator)
 		composer_wrap_lines(full, composer_text_w(col_w), COMPOSER_FONT_PT, &lines)
-		n_lines = max(min_lines, len(lines))
+		n_lines = max(1, len(lines))
 	}
 	text_h := min(f32(n_lines) * COMPOSER_LINE_H, COMPOSER_MAX_TEXT_H)
 	return att_h + composer_box_h(text_h, btn_h) + COMPOSER_META_TOTAL
@@ -1102,9 +1102,8 @@ draw_ff_input_message :: proc(
 		}
 	}
 
-	// Right-hand buttons first: the draft ends where they begin.
+	// Right-hand buttons inside the box: only Send/Stop (plus Queue/Steer while running with a draft).
 	has_text := field.len > 0 || field.marked_len > 0 || len(attachments) > 0
-	attach_r = g.attach
 	send_r = g.send
 	left_edge_x := send_r.x
 	text_x := box.x + composer_text_inset_l(btn_h)
@@ -1121,13 +1120,9 @@ draw_ff_input_message :: proc(
 		draw_ui_icon(dl, followup_mode == .Steer ? .Corner_Up_Right : .List_Plus, f_r.x + btn_h * 0.5, f_r.y + btn_h * 0.5, 15.0, f_hov ? th.text : th.text_secondary)
 		left_edge_x = f_r.x
 	}
-
-	if out_voice_hit != nil do out_voice_hit^ = {}
-	if voice != nil && out_voice_hit != nil {
-		// Mic, or ✓ and the level track while dictating, with ✕ over "+" (composer_voice.odin)
-		left_edge_x = draw_composer_voice(dl, out_voice_hit, left_edge_x, by, btn_h, g.attach, th, mx, my, blocked, g_app.elapsed_sec)
+	if field == &g_app.composer_field {
+		g_composer_footer.right_inset = box.x + box.w - left_edge_x + COMPOSER_TEXT_GAP // composer_split.odin
 	}
-	if field == &g_app.composer_field do g_composer_footer.right_inset = box.x + box.w - left_edge_x + COMPOSER_TEXT_GAP // composer_split.odin
 
 	// The draft: its first line centred on the buttons when it is one line, growing upwards from there.
 	// Laid out at the height the box is heading for, so a growing box slides the lines up rather than
@@ -1152,14 +1147,6 @@ draw_ff_input_message :: proc(
 		draw_ff_multiline_input(dl, input_r, field, placeholder, focused, th, out_ime_rect)
 	}
 
-	// "+" gives its place to dictation's ✕ (composer_voice.odin).
-	if voice_a := HAS_VOICE && voice != nil && out_voice_hit != nil ? cvoice_plus_alpha() : 1; voice_a > 0.001 {
-		a_hov := !blocked && voice_a > 0.999 && rect_contains(attach_r, mx, my)
-		if a_hov do draw_rect(dl, attach_r, th.hover_fill, btn_h * 0.5)
-		a_col := a_hov ? th.text : th.text_secondary
-		draw_ui_icon(dl, .Plus, attach_r.x + btn_h * 0.5, attach_r.y + btn_h * 0.5, 14.0 * (0.85 + 0.15 * voice_a), Color{a_col[0], a_col[1], a_col[2], a_col[3] * voice_a})
-	}
-
 	// Send, or Stop while the agent runs: Stop is in ink, not the accent; it is on screen for the
 	// whole turn and shouldn't be the loudest thing in the window.
 	s_hov := !blocked && rect_contains(send_r, mx, my)
@@ -1177,14 +1164,37 @@ draw_ff_input_message :: proc(
 	}
 	dl.clip = box_clip
 
-	// Settings row: the model chip; composer_footer_draw fills in the rest.
+	// Settings row under the box: model chip on the left, "+" and mic/dictation on the right;
+	// composer_footer_draw fills the span between them (permissions, schedule, context meter).
 	mode_r = g.model
 	m_hov := !blocked && rect_contains(mode_r, mx, my)
 	if m_hov || mode_open do draw_rect(dl, mode_r, th.hover_fill, 7.0)
 	mcy := mode_r.y + mode_r.h * 0.5
+	label_x := mode_r.x + COMPOSER_CHIP_LABEL_X
 	draw_agent_logo(dl, model_logo_id, mode_r.x + COMPOSER_CHIP_LOGO_X, mcy, 12.5, agent_logo_tint(model_logo_id, th))
-	draw_text_ellipsized(dl, mode_label, text_x, mode_r, max(0, mode_r.x + mode_r.w - COMPOSER_CHIP_CHEV_W - text_x), 12.5, (m_hov || mode_open) ? th.text : th.text_secondary, .Regular)
+	draw_text_ellipsized(dl, mode_label, label_x, mode_r, max(0, mode_r.x + mode_r.w - COMPOSER_CHIP_CHEV_W - label_x), 12.5, (m_hov || mode_open) ? th.text : th.text_secondary, .Regular)
 	draw_chevron_down(dl, mode_r.x + mode_r.w - 11, mcy, th.text_muted, mode_open)
+
+	mb := COMPOSER_META_H
+	mic_slot := Rect{send_r.x + btn_h * 0.5 - mb * 0.5, g.meta.y, mb, mb}
+	has_voice_slot := HAS_VOICE && voice != nil && out_voice_hit != nil
+	voice_left := mic_slot.x + mic_slot.w
+	if out_voice_hit != nil do out_voice_hit^ = {}
+	if voice != nil && out_voice_hit != nil {
+		// Mic, or [✕] + level track + [✓] while dictating (composer_voice.odin)
+		voice_left = draw_composer_voice(dl, out_voice_hit, mic_slot, mode_r.x + mode_r.w + FOOTER_GAP, th, mx, my, blocked, g_app.elapsed_sec)
+	}
+	attach_r = has_voice_slot ? Rect{mic_slot.x - COMPOSER_META_BTN_GAP - mb, g.meta.y, mb, mb} : mic_slot
+	if voice_a := has_voice_slot ? cvoice_plus_alpha() : 1; voice_a > 0.001 {
+		a_hov := !blocked && voice_a > 0.999 && rect_contains(attach_r, mx, my)
+		if a_hov do draw_rect(dl, attach_r, th.hover_fill, mb * 0.5)
+		a_col := a_hov ? th.text : th.text_secondary
+		draw_ui_icon(dl, .Plus, attach_r.x + mb * 0.5, attach_r.y + mb * 0.5, 13.5 * (0.85 + 0.15 * voice_a), Color{a_col[0], a_col[1], a_col[2], a_col[3] * voice_a})
+	}
+	if field == &g_app.composer_field {
+		g_composer_footer.attach_r = attach_r
+		g_composer_footer.meta_right_x = min(voice_left, attach_r.x) - FOOTER_GAP
+	}
 	return input_r, attach_r, mode_r, send_r
 }
 
@@ -1240,7 +1250,7 @@ test_composer_multiline_wrap_urls_and_newlines :: proc(t: ^testing.T) {
 	// 3. Desired composer height grows with lines and clamps cleanly at 8 lines max!
 	f: Text_Field
 	h0 := composer_desired_height(&f, 520.0, true)
-	testing.expect_value(t, h0, composer_box_h(2 * COMPOSER_LINE_H, composer_btn_h(g_app.size_tier)) + COMPOSER_META_TOTAL) // home: two lines
+	testing.expect_value(t, h0, composer_box_h(COMPOSER_LINE_H, composer_btn_h(g_app.size_tier)) + COMPOSER_META_TOTAL) // home: one line
 	_ = field_append_text(&f, "a\nb\nc\nd\ne\nf\ng\nh\ni\nj\nk", true)
 	h_max := composer_desired_height(&f, 520.0, true)
 	testing.expect_value(t, h_max, composer_box_h(COMPOSER_MAX_TEXT_H, composer_btn_h(g_app.size_tier)) + COMPOSER_META_TOTAL)
