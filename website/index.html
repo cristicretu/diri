@@ -152,6 +152,14 @@
         },
         {
           "@type": "Question",
+          "name": "What isn’t done yet?",
+          "acceptedAnswer": {
+            "@type": "Answer",
+            "text": "The iPhone app is a beta and doesn’t send notifications. Agents can use other apps only on a Mac. Our speed numbers are from a Mac; Linux and Windows aren’t measured yet."
+          }
+        },
+        {
+          "@type": "Question",
           "name": "What do I need to run it?",
           "acceptedAnswer": {
             "@type": "Answer",
@@ -220,13 +228,14 @@
 
       <section class="more why" aria-labelledby="why-title">
         <h2 id="why-title">Take the wheel. Don’t reinvent it.</h2>
-        <dl><div><dt>The real agents</dt><dd>Diri runs the Claude Code and Codex you already have, on your own subscription. There’s no agent of ours in between, and no Diri account. When they ship something, you have it that day.</dd></div><div><dt>Native, and measured</dt><dd>Written in Odin, drawn with Metal. On a Mac it opens in 80 ms, puts a key on screen in about 25, and scrolls a 2,000-message chat at 120 fps. At rest it draws nothing.</dd></div><div><dt>Fewer controls</dt><dd>A feature has to earn its place. A schedule is a sentence, a second opinion is an @, and a split is one key. Anything we can’t make simple stays out.</dd></div><div><dt>For everyone</dt><dd>Chat if you like chats, terminals if you don’t. Mac, Linux, Windows and iPhone. Free, AGPL, and your sessions stay on your machines.</dd></div></dl>
+        <p class="under">Agent apps make you pick: the real CLI in a bare terminal, or a nice window with someone else’s agent inside. We didn’t want to pick.</p>
+        <dl><div><dt>The real agents</dt><dd>The Claude Code and Codex you already have, on your own subscription. No agent of ours in between, no Diri account. When they ship something, you have it that day.</dd></div><div><dt>Native, and measured</dt><dd>Odin and Metal. On a Mac it opens in 80 ms, puts a key on screen in 25 and scrolls a 2,000-message chat at 120 fps. At rest it draws nothing. <a href="https://github.com/cristicretu/diri/blob/main/diri-odin/docs/bench.md">How we measured.</a></dd></div><div><dt>Fewer controls</dt><dd>A schedule is a sentence. A second opinion is an @. A split is ⌘D. Anything we can’t make that simple stays out.</dd></div><div><dt>For everyone</dt><dd>Chat if you like chats, terminals if you don’t. Mac, Linux, Windows and iPhone. Free, AGPL, and your sessions stay on your machines.</dd></div></dl>
       </section>
 
       <section class="answer" id="features" aria-labelledby="feature-phone">
         <div class="answer-copy">
           <h2 id="feature-phone">Walk away</h2>
-          <p>Your Mac keeps working. Open the phone to see who needs you, approve a command or reply. It talks to your Mac over your own Tailscale, not our servers.</p>
+          <p>Agents stop to ask, usually right after you leave. Approve the command or reply from your phone. It reaches your Mac over your own Tailscale, not our servers.</p>
           <ul class="rows" data-rows aria-label="Sessions on your Mac">
             <li class="row" data-row="approve" aria-current="true"><span class="agent-logo claude" style="--icon:url('/assets/brand/claude.svg')" aria-hidden="true"></span><span>Add address book to checkout</span><span class="state" data-state="needs"></span></li>
             <li class="row" data-row="ask"><span class="agent-logo codex" style="--icon:url('/assets/brand/codex.svg')" aria-hidden="true"></span><span>Dark mode for the reading view</span><span class="state" data-state="needs"></span></li>
@@ -263,7 +272,7 @@
           <div class="sheet terminal" role="img" aria-label="Claude Code in a terminal, finding and fixing a Linux build that fails"><pre data-types aria-hidden="true"><span><b>&gt;</b> The arm64 build fails on Linux. Find out why.</span><span> </span><span><i class="ok">●</i> Bash(cargo build --target aarch64-unknown-linux-gnu)</span><span>  <i>⎿ error: linking with `cc` failed: exit status: 1</i></span><span> </span><span><i class="ok">●</i> Read(.github/workflows/build.yml)</span><span>  <i>⎿ Read 84 lines</i></span><span> </span><span><i class="ok">●</i> The job installs the arm64 target but still links</span><span>  with the x86 linker. I’ll point Cargo at the cross linker.</span><span> </span><span><i class="ok">●</i> Update(.cargo/config.toml)</span><span class="added">  + [target.aarch64-unknown-linux-gnu]</span><span class="added">  + linker = "aarch64-linux-gnu-gcc"</span><span> </span><span><i class="ok">●</i> The arm64 build works now.</span></pre></div>
           <div class="sheet talk"><p class="me">What’s left before we tag 0.4?</p><p class="who"><span class="agent-logo" style="--icon:url('/assets/brand/codex.svg')" aria-hidden="true"></span>Codex</p><p>Two things. The arm64 build, which Claude is fixing in the terminal, and the changelog.</p><p>I can write the changelog while you wait.</p><p class="me">Go for it</p></div>
         </div>
-        <p class="under">Claude Code in a real terminal, exactly as you run it today, or in Diri’s chat. Any conversation opens either way.</p>
+        <p class="under">Some days you want the raw CLI, some days a chat. Same conversation, opened either way.</p>
       </section>
 
       <section class="split-up" aria-labelledby="feature-split">
@@ -305,7 +314,7 @@
 
       <section class="day" aria-labelledby="feature-day">
         <h2 id="feature-day">Work while you sleep</h2>
-        <p class="under">Start a message with “every weekday at 9” and it’s a schedule. Diri wakes the Mac to run it on time. A Sentry error or a Slack mention can start one too. Drag through the day.</p>
+        <p class="under">A sleeping Mac used to mean a missed run. Now Diri wakes it. Start a message with “every weekday at 9” and it’s a schedule; a Sentry error or a Slack mention can start one too. Drag through the day.</p>
         <div class="ruler" data-day role="slider" tabindex="0" aria-label="Time of day" aria-valuemin="0" aria-valuemax="1439" aria-valuenow="510" aria-valuetext="8:30">
           <div class="now"><output>8:30</output></div>
           <div class="ticks" aria-hidden="true"><i class="hour"></i><i></i><i></i><i></i><i class="hour"></i><i></i><i></i><i></i><i class="hour"></i><i></i><i></i><i></i><i class="hour"></i><i></i><i></i><i></i><i class="hour"></i><i></i><i></i><i></i><i class="hour"></i><i></i><i></i><i></i><i class="hour"></i><i></i><i></i><i></i><i class="hour"></i><i></i><i></i><i></i><i class="hour"></i><i></i><i></i><i></i><i class="hour"></i><i></i><i></i><i></i><i class="hour"></i><i></i><i></i><i></i><i class="hour"></i><i></i><i></i><i></i><i class="hour"></i><i></i><i></i><i></i><i class="hour"></i><i></i><i></i><i></i><i class="hour"></i><i></i><i></i><i></i><i class="hour"></i><i></i><i></i><i></i><i class="hour"></i><i></i><i></i><i></i><i class="hour"></i><i></i><i></i><i></i><i class="hour"></i><i></i><i></i><i></i><i class="hour"></i><i></i><i></i><i></i><i class="hour"></i><i></i><i></i><i></i><i class="hour"></i><i></i><i></i><i></i><i class="hour"></i><i></i><i></i><i></i><i class="hour"></i><i></i><i></i><i></i><i class="hour"></i></div>
@@ -321,7 +330,7 @@
 
       <section class="faq" id="faq" aria-labelledby="faq-title">
         <h2 id="faq-title">Questions</h2>
-        <div class="faq-list"><details><summary>Is Diri free?<span class="icon" data-icon="chevron-down" aria-hidden="true"></span></summary><p>Yes. AGPL-3.0, on GitHub. You keep paying Anthropic, OpenAI or whoever you already pay, through your own account. We never see that bill.</p></details><details><summary>Which agents work with it?<span class="icon" data-icon="chevron-down" aria-hidden="true"></span></summary><p>Claude Code, Codex, Gemini, Cursor, Copilot, OpenCode, Pi, Amp and about a dozen more. Anything else runs in a terminal.</p></details><details><summary>What happens when I close Diri?<span class="icon" data-icon="chevron-down" aria-hidden="true"></span></summary><p>Nothing. Your agents keep going, and they’re where you left them when you open it again. Restarting the Mac ends them, and you can usually pick the conversation back up.</p></details><details><summary>How does the iPhone app reach my Mac?<span class="icon" data-icon="chevron-down" aria-hidden="true"></span></summary><p>Over Tailscale, which links your own devices privately. No Diri server sits in between. Scan a code on the Mac once and you’re done.</p></details><details><summary>Does Diri see my code or prompts?<span class="icon" data-icon="chevron-down" aria-hidden="true"></span></summary><p>No. Sessions and notes stay on your machines. Each agent talks to its own provider, as it does without Diri. Diri sends anonymous usage counts and crash reports. They never include prompts, output or file names, and you can turn them off in Settings.</p></details><details><summary>What do I need to run it?<span class="icon" data-icon="chevron-down" aria-hidden="true"></span></summary><p>A Mac with macOS 14 or newer, Linux on x86_64 or arm64, or Windows on x86_64. The iPhone app is in public beta.</p></details></div>
+        <div class="faq-list"><details><summary>Is Diri free?<span class="icon" data-icon="chevron-down" aria-hidden="true"></span></summary><p>Yes. AGPL-3.0, on GitHub. You keep paying Anthropic, OpenAI or whoever you already pay, through your own account. We never see that bill.</p></details><details><summary>Which agents work with it?<span class="icon" data-icon="chevron-down" aria-hidden="true"></span></summary><p>Claude Code, Codex, Gemini, Cursor, Copilot, OpenCode, Pi, Amp and about a dozen more. Anything else runs in a terminal.</p></details><details><summary>What happens when I close Diri?<span class="icon" data-icon="chevron-down" aria-hidden="true"></span></summary><p>Nothing. Your agents keep going, and they’re where you left them when you open it again. Restarting the Mac ends them, and you can usually pick the conversation back up.</p></details><details><summary>How does the iPhone app reach my Mac?<span class="icon" data-icon="chevron-down" aria-hidden="true"></span></summary><p>Over Tailscale, which links your own devices privately. No Diri server sits in between. Scan a code on the Mac once and you’re done.</p></details><details><summary>Does Diri see my code or prompts?<span class="icon" data-icon="chevron-down" aria-hidden="true"></span></summary><p>No. Sessions and notes stay on your machines. Each agent talks to its own provider, as it does without Diri. Diri sends anonymous usage counts and crash reports. They never include prompts, output or file names, and you can turn them off in Settings.</p></details><details><summary>What isn’t done yet?<span class="icon" data-icon="chevron-down" aria-hidden="true"></span></summary><p>The iPhone app is a beta and doesn’t send notifications. Agents can use other apps only on a Mac. Our speed numbers are from a Mac; Linux and Windows aren’t measured yet.</p></details><details><summary>What do I need to run it?<span class="icon" data-icon="chevron-down" aria-hidden="true"></span></summary><p>A Mac with macOS 14 or newer, Linux on x86_64 or arm64, or Windows on x86_64. The iPhone app is in public beta.</p></details></div>
       </section>
 
       <section class="closing" aria-labelledby="closing-title">

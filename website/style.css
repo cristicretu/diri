@@ -280,6 +280,8 @@ img { max-width: 100%; }
 .more dl { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: 40px 40px; margin-top: 48px; }
 .more dt { font-size: 17px; font-weight: 500; }
 .more dd { margin-top: 6px; color: var(--muted); font-size: 16px; text-wrap: pretty; }
+.more dd a { color: var(--body); text-decoration: underline; text-decoration-color: var(--line-strong); text-underline-offset: 3px; }
+.more dd a:hover { color: var(--ink); }
 
 .faq { display: grid; grid-template-columns: minmax(0, 4fr) minmax(0, 9fr); gap: 64px; }
 .faq-list details { border-bottom: 1px solid var(--line); }
