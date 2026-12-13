@@ -438,7 +438,46 @@ def child_reply(e):
     check(len(msgs(parent)) == 6, "a second turn on the same reply: %r" % msgs(parent))
 
 
-CHECKS = [idle_send, queue_drains, steer, stop, two_quick, ends_during_turn, on_host, upgrade, child_reply]
+def child_asks(e):
+    """A child asks its parent something mid-task: the parent's answer goes back down to the child,
+    the child carries on and its result comes back up, and then everything stops (no ping-pong)."""
+    e.send("HI-parent")
+    e.wait_text("reply to parent")
+    e.wait_idle(False)
+    parent = e.tid
+
+    def th(tid):
+        return next((dict({"messages": [], "queued": []}, **t) for t in (e.c.state or {}).get("threads", []) if t["id"] == tid), None)
+
+    def texts(tid):
+        return [e.c.texts.get((tid, i), "") or m.get("text", "") for i, m in enumerate(th(tid)["messages"])]
+
+    def busy():
+        return any(t.get("running") for t in e.c.state.get("threads", []))
+
+    e.c.send({"op": "open_session", "kind": "chat", "model_id": e.model, "group_idx": 0, "cwd": e.work, "title": "Kid",
+              "prompt": "go", "parent_id": parent, "caller_session_id": parent, "split": "none"})
+    e.wait(lambda: any(t.get("parent_id") == parent for t in e.c.state.get("threads", [])), "the child")
+    kid = next(t["id"] for t in e.c.state["threads"] if t.get("parent_id") == parent)
+    e.wait(lambda: not busy() and len(th(parent)["messages"]) >= 4, "the child's first answer handled", 15)
+    before = len(th(parent)["messages"])
+
+    # What the child's diri_send_message to its parent sends.
+    e.c.send({"op": "send", "thread_id": parent, "prompt": "HI-q", "model_id": e.model, "cwd": e.work, "group_idx": 0, "sender_session_id": kid})
+    e.wait(lambda: any("reply to q" in x for x in texts(kid)), "the parent's answer posted in the child", 15)
+    e.wait(lambda: not busy() and len(th(parent)["messages"]) >= before + 3, "the child's result back up", 15)
+    n_parent, n_kid = len(th(parent)["messages"]), len(th(kid)["messages"])
+    time.sleep(2)
+    check(not busy() and len(th(parent)["messages"]) == n_parent and len(th(kid)["messages"]) == n_kid,
+          "it kept going: parent %r / kid %r" % (texts(parent), texts(kid)))
+    log = open(e.home + "/argv.log").read()
+    check(log.count("\n") <= 8, "too many turns: %d" % log.count("\n"))
+    if os.environ.get("E2E_SHOW"):
+        for tid in (parent, kid):
+            print("  ", tid, [("you" if m["from_user"] else "agent", x[:70]) for m, x in zip(th(tid)["messages"], texts(tid))])
+
+
+CHECKS = [idle_send, queue_drains, steer, stop, two_quick, ends_during_turn, on_host, upgrade, child_reply, child_asks]
 
 
 def main(env_class=Env, checks=CHECKS):

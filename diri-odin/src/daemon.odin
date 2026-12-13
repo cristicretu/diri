@@ -1459,9 +1459,11 @@ daemon_handle_client_line :: proc(d: ^Daemon, client_fd: i32, line: string) {
 				title = spec.short
 			}
 		}
+		caller := json_obj_str(obj, "caller_session_id", "")
 		th := Store_Thread{
 			id         = new_id,
 			parent_id  = strings.clone(parent_id),
+			task_by    = strings.clone(len(caller) > 0 && caller == parent_id ? caller : ""), // group_chat.odin
 			kind       = strings.clone(kind),
 			group_idx  = gidx,
 			title      = strings.clone(title),
@@ -1477,7 +1479,8 @@ daemon_handle_client_line :: proc(d: ^Daemon, client_fd: i32, line: string) {
 		inject_at(&d.state.threads, 0, th)
 		created_id := strings.clone(d.state.threads[0].id, context.temp_allocator)
 		if len(prompt) > 0 && kind == "chat" {
-			daemon_launch_thread_turn(d, 0, spec, prompt, cwd, nil, true, turn_by = json_obj_str(obj, "caller_session_id", ""))
+			framed := len(caller) > 0 ? fam_frame_message(.Message, fam_session_title(d, caller), caller, prompt) : "" // who it is from (group_chat.odin)
+			daemon_launch_thread_turn(d, 0, spec, prompt, cwd, nil, true, cli_prompt_override = framed, turn_by = caller)
 		} else {
 			daemon_save_state(d)
 			daemon_broadcast_state(d)
@@ -2107,6 +2110,13 @@ daemon_deliver_to_parent :: proc(d: ^Daemon, job: ^Daemon_Job) -> ^Store_Thread 
 	}
 	th = &d.state.threads[store_find_thread(&d.state, job.thread_id)]
 	if len(th.parent_id) > 0 do group_relay_check(&d.state, th.parent_id) // group_chat.odin
+	// It answered something one of its children asked: the answer goes back down (group_chat.odin).
+	if by := th.turn_by; !job.stopped_by_user && len(by) > 0 && by != th.parent_id && group_relative(d, th, by) {
+		if txt := strings.trim_space(th.messages[job.msg_idx].text); len(txt) > 0 {
+			group_relay_post(d, strings.clone(by, context.temp_allocator), strings.clone(th.id, context.temp_allocator), strings.clone(th.model_id, context.temp_allocator), strings.clone(txt, context.temp_allocator), .Reply)
+			th = &d.state.threads[store_find_thread(&d.state, job.thread_id)]
+		}
+	}
 	return th
 }
 

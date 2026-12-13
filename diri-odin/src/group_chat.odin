@@ -153,7 +153,54 @@ group_pending_children :: proc(pth: ^Store_Thread, allocator := context.temp_all
 // what it started won't answer.
 // Terminal parents get theirs typed in instead (fam_turn_finished, term_family.odin).
 
+// Parent and child talk freely, and only they do: each turn's reply goes to whoever the turn answers.
+//   - the person's message: stays in the chat;
+//   - a message from its parent or a child (diri_send_message, diri_open_session's prompt, an agent's
+//     tag): back to that session;
+//   - replies it was owed (the turns above): to whoever gave it the work it is on (task_by), so a
+//     child's answer to a question goes back up, and the parent's turn on that answer goes to the
+//     parent's own task giver, never back down: no ping-pong.
+
 GROUP_RELAY_MAX :: 8 * 1024 // per reply; the rest is in the session
+
+// `by` is `th`'s parent or one of its children, a chat or a terminal.
+group_relative :: proc(d: ^Daemon, th: ^Store_Thread, by: string) -> bool {
+	if len(by) == 0 || by == th.id do return false
+	if by == th.parent_id do return true
+	if ci := store_find_thread(&d.state, by); ci >= 0 do return d.state.threads[ci].parent_id == th.id
+	if r, ok := fam_row(by); ok do return r.parent == th.id
+	return false
+}
+
+// A message `by` starts a turn of `th` with: the work it is on now comes from them, unless a child
+// is only asking something.
+group_task_from :: proc(th: ^Store_Thread, by: string) {
+	if len(by) > 0 && by != th.parent_id do return
+	if th.task_by == by do return
+	delete(th.task_by)
+	th.task_by = strings.clone(by)
+}
+
+// `from`'s reply, posted in `to` (a chat or a terminal) for its agent.
+group_relay_post :: proc(d: ^Daemon, to, from, from_model, text: string, kind: Fam_Message_Kind) {
+	if fam_post(d, to, from, text, kind) do return // a terminal: typed in when its agent is idle
+	ti := store_find_thread(&d.state, to)
+	if ti < 0 do return
+	append(&d.state.threads[ti].messages, Store_Message{
+		from_user = false,
+		model_id  = strings.clone(from_model),
+		text      = strings.clone(text),
+		mention   = Message_Mention_Info{
+			sender_model_id  = strings.clone(from_model),
+			child_thread_id  = strings.clone(from),
+			parent_thread_id = strings.clone(to),
+			is_cross_agent   = true,
+			relay            = true,
+		},
+	})
+	d.state.threads[ti].updated_at = diri_now_unix()
+	d.state.threads[ti].relay_check = true
+}
 
 // Index of the latest reply this thread's agent hasn't had, -1 when none.
 group_relay_due :: proc(th: ^Store_Thread) -> int {
@@ -186,7 +233,7 @@ group_relay_text :: proc(s: ^Store_State, tidx: int, allocator := context.temp_a
 			for end > 0 && (txt[end] & 0xC0) == 0x80 do end -= 1
 			txt = txt[:end]
 		}
-		strings.write_string(&sb, fam_frame_message(.Finished, title, cid, txt))
+		strings.write_string(&sb, fam_frame_message(cid == th.parent_id ? .Reply : .Finished, title, cid, txt))
 		if cut do strings.write_string(&sb, "\n(Cut short here: diri_read_session has the rest.)")
 	}
 	return n > 0 ? strings.to_string(sb) : ""
@@ -243,7 +290,7 @@ daemon_relay_turn :: proc(d: ^Daemon, tidx: int) -> bool {
 		group_relay_taken(&d.state, th.id)
 		return false
 	}
-	_ = daemon_submit(d, tidx, spec, text, cwd, nil, prompt_at = at)
+	_ = daemon_submit(d, tidx, spec, text, cwd, nil, by = strings.clone(th.task_by, context.temp_allocator), prompt_at = at)
 	return true
 }
 
@@ -413,7 +460,7 @@ daemon_tag_agent_op :: proc(d: ^Daemon, client_fd: i32, obj: json.Object) {
 	for l in launches {
 		ci := store_find_thread(&d.state, l.child_id)
 		if ci < 0 do continue
-		if .Queue != daemon_submit(d, ci, l.spec, prompt, req_cwd, atts, true, l.is_new, cli_prompt = l.cli_prompt) {
+		if .Queue != daemon_submit(d, ci, l.spec, prompt, req_cwd, atts, true, l.is_new, by = from_user ? "" : parent_id_owned, cli_prompt = l.cli_prompt) {
 			if ci = store_find_thread(&d.state, l.child_id); ci >= 0 do d.state.threads[ci].parent_synced_msg_count = plen
 		}
 		if split != "none" && len(split) > 0 do daemon_broadcast_split_pane(d, split, l.child_id, parent_id_owned)

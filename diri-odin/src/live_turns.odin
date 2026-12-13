@@ -307,12 +307,17 @@ daemon_submit :: proc(
 ) -> Send_Choice {
 	if len(by) == 0 && prompt_at < 0 do d.state.threads[tidx].relay_held = false // the person (or a schedule) speaks again
 	th := &d.state.threads[tidx]
+	// A message from its parent or a child says who it is from (group_chat.odin).
+	cli_prompt := cli_prompt
+	if prompt_at < 0 && len(cli_prompt) == 0 && group_relative(d, th, by) do cli_prompt = fam_frame_message(.Message, fam_session_title(d, by), by, prompt)
 	choice := live_choose(d, th, spec, cwd, steer)
 	turn_by := fam_turn_by(d, th, by, steer)
 	// Replies posted here for this agent go in front of what it is sent (group_chat.odin).
 	relayed := prompt_at >= 0 ? prompt : group_relay_prompt(&d.state, tidx, len(cli_prompt) > 0 ? cli_prompt : prompt)
 	if choice == .Live {
 		if live_send(d, tidx, spec, prompt, cwd, atts, turn_by, relayed, prompt_at) {
+			th = &d.state.threads[tidx]
+			if prompt_at < 0 do group_task_from(th, by)
 			group_relay_taken(&d.state, th.id)
 			return .Live
 		}
@@ -324,6 +329,7 @@ daemon_submit :: proc(
 		if prompt_at >= 0 do return choice // never queued: daemon_relay_pump tries again when the turn ends
 		_ = daemon_enqueue_message(d, tidx, spec, prompt, cwd, atts, by)
 	} else {
+		if prompt_at < 0 do group_task_from(th, by)
 		group_relay_taken(&d.state, th.id)
 		daemon_launch_thread_turn(d, tidx, spec, prompt, cwd, atts, is_new, cli_prompt_override = relayed, turn_by = turn_by, prompt_at = prompt_at)
 	}

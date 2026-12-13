@@ -324,3 +324,52 @@ test_wait_counts_what_the_person_sends :: proc(t: ^testing.T) {
 	append(&th.queued, Queued_Message{id = strings.clone("q2"), prompt = strings.clone("also this")})
 	testing.expect_value(t, mcp_person_messages(&th), 2)
 }
+
+// Parent and child only: an answer to what a child asked goes back down to it; a turn some other
+// session started sends nothing anywhere.
+@(test)
+test_relay_answer_goes_back_to_the_child_that_asked :: proc(t: ^testing.T) {
+	defer free_all(context.temp_allocator)
+	d: Daemon
+	d.listen_fd = -1
+	store_state_init(&d.state)
+	defer store_state_destroy(&d.state)
+	append(&d.state.threads, Store_Thread{id = strings.clone("P"), title = strings.clone("Plan"), model_id = strings.clone("claude-opus-5-5"), group_idx = -1})
+	append(&d.state.threads, Store_Thread{id = strings.clone("C"), title = strings.clone("Kid"), parent_id = strings.clone("P"), task_by = strings.clone("P"), model_id = strings.clone("gpt-6.2-astra"), group_idx = -1})
+	append(&d.state.threads, Store_Thread{id = strings.clone("X"), title = strings.clone("Other"), model_id = strings.clone("gpt-6.2-astra"), group_idx = -1})
+	p := &d.state.threads[0]
+	append(&p.messages, Store_Message{from_user = true, text = strings.clone("which version?")})
+	append(&p.messages, Store_Message{text = strings.clone("Use v2.")})
+	p.turn_by = strings.clone("C") // the child asked
+	job := Daemon_Job{thread_id = "P", msg_idx = 1}
+	_ = daemon_deliver_to_parent(&d, &job)
+	c := &d.state.threads[store_find_thread(&d.state, "C")]
+	testing.expect_value(t, len(c.messages), 1)
+	if len(c.messages) == 1 {
+		testing.expect_value(t, c.messages[0].text, "Use v2.")
+		testing.expect(t, c.messages[0].mention.relay && c.messages[0].mention.child_thread_id == "P" && c.relay_check, "owed to the child's agent")
+		testing.expect(t, strings.contains(group_relay_text(&d.state, store_find_thread(&d.state, "C")), `"Plan" (Diri session P) replied:`), "framed as the parent's reply")
+	}
+
+	// A session that is neither parent nor child gets nothing back.
+	p = &d.state.threads[0]
+	delete(p.turn_by)
+	p.turn_by = strings.clone("X")
+	_ = daemon_deliver_to_parent(&d, &job)
+	testing.expect_value(t, len(d.state.threads[store_find_thread(&d.state, "X")].messages), 0)
+	testing.expect_value(t, len(d.state.threads[store_find_thread(&d.state, "C")].messages), 1)
+}
+
+// Who gave an agent its work: the person or its parent. A child asking something doesn't change it,
+// which is what keeps parent and child from answering each other forever.
+@(test)
+test_task_owner :: proc(t: ^testing.T) {
+	th := Store_Thread{id = "C", parent_id = "P"}
+	defer delete(th.task_by)
+	group_task_from(&th, "P")
+	testing.expect_value(t, th.task_by, "P")
+	group_task_from(&th, "G") // its own child asking
+	testing.expect_value(t, th.task_by, "P")
+	group_task_from(&th, "") // the person
+	testing.expect_value(t, th.task_by, "")
+}

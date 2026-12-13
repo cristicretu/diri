@@ -247,6 +247,7 @@ Store_Thread :: struct {
 	steer_ok:                bool, // a steer would not have to wait
 	live_from:               int,  // first message of the running process, -1 = none
 	turn_by:                 string, // session that started the latest turn; "" = the person, a schedule or an event (term_family.odin)
+	task_by:                 string, // who gave its agent the work it is on: "" = the person, or its parent session (group_chat.odin)
 	// In the app only: what of `messages` has arrived (state_tail.odin)
 	wire:                    Thread_Wire,
 	load_from:               int, // messages below this are still to be fetched
@@ -328,6 +329,7 @@ store_thread_destroy :: proc(t: ^Store_Thread) {
 	delete(t.acp_agent)
 	delete(t.acp_sid)
 	delete(t.turn_by)
+	delete(t.task_by)
 	pending_ask_destroy(&t.pending_ask)
 	approvals_thread_destroy(t)
 	for &m in t.messages do store_message_destroy(&m)
@@ -633,6 +635,10 @@ store_state_write_json :: proc(sb: ^strings.Builder, s: ^Store_State, include_ru
 			strings.write_string(sb, ",\"turn_by\":")
 			json_write_str(sb, t.turn_by)
 		}
+		if len(t.task_by) > 0 {
+			strings.write_string(sb, ",\"task_by\":")
+			json_write_str(sb, t.task_by)
+		}
 		ask_write_thread_json(sb, &t)
 		limit_write_thread_json(sb, &t) // usage_limit.odin
 		acp_write_thread_json(sb, &t) // acp_driver.odin
@@ -907,6 +913,7 @@ store_state_parse_obj :: proc(root: json.Object, out: ^Store_State) -> bool {
 						closed_bg               = json_obj_bool(tobj, "closed_bg", false),
 						relay_held              = json_obj_bool(tobj, "relay_held", false),
 						turn_by                 = strings.clone(json_obj_str(tobj, "turn_by", "")),
+						task_by                 = strings.clone(json_obj_str(tobj, "task_by", "")),
 					}
 					ask_parse_thread_json(tobj, &th)
 					limit_parse_thread_json(tobj, &th) // usage_limit.odin
