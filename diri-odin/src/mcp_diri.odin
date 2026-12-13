@@ -1362,6 +1362,16 @@ mcp_tool_wait_for_session :: proc(srv: ^Mcp_Server, args: json.Object, allocator
 							return fmt.aprintf("Session %s no longer exists", sid, allocator = allocator), true
 						}
 						if !thread_working(&snap.state.threads[ti]) {
+							// The agent that asked has the reply now: no turn brings it again (group_chat.odin).
+							if ti < len(snap.parent_ids) && len(srv.caller_session_id) > 0 && snap.parent_ids[ti] == srv.caller_session_id {
+								tk := strings.builder_make(context.temp_allocator)
+								strings.write_string(&tk, `{"op":"relay_taken","thread_id":`)
+								json_write_str(&tk, srv.caller_session_id)
+								strings.write_string(&tk, `,"child_session_id":`)
+								json_write_str(&tk, sid)
+								strings.write_byte(&tk, '}')
+								_ = daemon_send_line(fd, strings.to_string(tk))
+							}
 							return mcp_format_wait_result(&snap.state.threads[ti], true, false, allocator), false
 						}
 						if ci := store_find_thread(&snap.state, srv.caller_session_id); ci >= 0 && ci != ti {
