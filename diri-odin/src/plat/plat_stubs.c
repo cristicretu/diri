@@ -173,3 +173,7 @@ void diri_os_reveal_in_finder(const char *path) {
 
 // The attachment zoom view's full-size texture (attachment_zoom.odin): the atlas copy stands in.
 int32_t diri_os_zoom_image(const char *path, float *w, float *h) { (void)path; (void)w; (void)h; return -1; }
+
+// Animated images (whats_new.odin): Linux and Windows show the first frame.
+int32_t diri_os_image_frames(const char *path, float *delays, int32_t cap) { (void)path; (void)delays; (void)cap; return 1; }
+int32_t diri_os_image_show_frame(const char *path, int32_t idx) { (void)path; (void)idx; return 0; }

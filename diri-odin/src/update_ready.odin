@@ -14,7 +14,8 @@ import "core:strings"
 //               restart means for the sessions, Restart, Later
 //   Restarting  Restart was clicked; one line until the app quits
 //   Failed      the app is still here UN_FAIL_AFTER later
-//   Back        the updated app: "Updated", gone after UN_BACK_FOR or a click
+//   Back        the updated app: "Updated", gone after UN_BACK_FOR or a click, which opens
+//               What's New at that version (whats_new.odin)
 //
 // The note opens by itself once per update version, then only from the entry. It goes back into the
 // entry on Later or after UN_OPEN_FOR with the window in front, and the update installs on quit.
@@ -69,7 +70,7 @@ Un_Hit :: enum {
 	Entry,
 	Restart,
 	Later,
-	Dismiss, // a click anywhere on "Updated"
+	Dismiss, // a click anywhere on "Updated": it goes, and What's New opens
 }
 
 Update_Note :: struct {
@@ -427,6 +428,8 @@ un_changed :: proc(app: ^App_State, was: Un_Phase) {
 	#partial switch n.phase {
 	case .Open:
 		un_save(n)
+	case .Back:
+		whats_new_prefetch() // so a click on "Updated" finds the notes there
 	}
 	if n.phase == .None || n.phase == .Small do return
 	title, body, _ := un_text(app.locale, n.phase, n.back_alive)
@@ -661,17 +664,22 @@ un_hit :: proc(x, y: f32) -> Un_Hit {
 		if rect_contains(n.restart_r, x, y) do return .Restart
 		if rect_contains(n.later_r, x, y) do return .Later
 	case .Back:
-		if n.grow.value > 0.3 && rect_contains(n.open_r, x, y) do return .Dismiss
+		if n.bar.value > 0.3 && n.back_r.w > 0 && rect_contains(n.back_r, x, y) do return .Dismiss // the toolbar's line
+		if n.bar.value <= 0.3 && n.grow.value > 0.3 && rect_contains(n.open_r, x, y) do return .Dismiss
 	}
 	return .None
 }
+
+// The pointer is on "Updated", which opens What's New.
+update_note_back_hover :: proc(x, y: f32) -> bool {return g_un.vis.value > 0.5 && un_hit(x, y) == .Dismiss}
 
 // True when the press is the note's. Buttons act on release, so a press can be taken back.
 update_note_mouse_down :: proc(app: ^App_State, sidebar_shown: bool, x, y: f32) -> bool {
 	n := &g_un
 	if app.beh.overlay_count > 0 || n.vis.value <= 0 do return false
 	hit := un_hit(x, y)
-	if (hit == .Entry || hit == .Dismiss) && !sidebar_shown do return false
+	if hit == .Entry && !sidebar_shown do return false
+	if hit == .Dismiss && !sidebar_shown && n.bar.value <= 0.3 do return false
 	if hit != .None {
 		n.press = hit
 		n.press_sp.target = 1
@@ -685,7 +693,10 @@ update_note_mouse_up :: proc(app: ^App_State, x, y: f32) {
 	if n.press == .None do return
 	hit := n.press
 	was := n.phase
-	if un_hit(x, y) == hit do un_act(n, hit, un_now(app))
+	if un_hit(x, y) == hit {
+		un_act(n, hit, un_now(app))
+		if hit == .Dismiss do whats_new_open(app, updater_current_version(&app.updater)) // whats_new.odin
+	}
 	n.press_sp.target = 0
 	if n.phase != was do un_changed(app, was)
 }
