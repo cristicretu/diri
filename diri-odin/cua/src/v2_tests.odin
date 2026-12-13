@@ -346,3 +346,14 @@ test_v2_compact_snapshot_sorts_before_truncation :: proc(t: ^testing.T) {
 	}
 	testing.expect(t, found_search, "top toolbar Search input must survive max_nodes truncation")
 }
+
+@(test)
+test_v2_semantic_numeric_guard_and_iframe_border_offset :: proc(t: ^testing.T) {
+	// Semantic JS must require numeric tokens to match (e.g. "Approve #420" must not fuzzy-click "Approve #0").
+	js := ab_semantic_js("button", "Approve #420", 0)
+	testing.expect(t, strings.contains(js, `nums.every(nm => ln.includes(nm))`), "numeric token guard missing in ab_semantic_js")
+
+	// URL origin helper extracts scheme://host[:port] cleanly for OOPIF frame headers.
+	testing.expect_value(t, ab_url_origin("http://localhost:55854/card-frame?x=1"), "http://localhost:55854")
+	testing.expect_value(t, ab_url_origin("https://js.stripe.com/v3/elements-inner-card.html"), "https://js.stripe.com")
+}
