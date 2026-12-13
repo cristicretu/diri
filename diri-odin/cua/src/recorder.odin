@@ -7,7 +7,6 @@ import "core:os"
 import "core:slice"
 import "core:strings"
 import "core:sync"
-import "core:sys/posix"
 import "core:thread"
 import "core:time"
 
@@ -83,8 +82,8 @@ recorder_default_root :: proc(allocator := context.allocator) -> string {
 	if env := os.get_env("DIRI_CUA_RECORDINGS_DIR", context.temp_allocator); len(env) > 0 {
 		return strings.clone(env, allocator)
 	}
-	home := os.get_env("HOME", context.temp_allocator)
-	if len(home) == 0 do return strings.clone("/tmp/diri-odin-recordings", allocator)
+	home := cua_home_dir()
+	if len(home) == 0 do return fmt.aprintf("%s/diri-odin-recordings", cua_tmp_dir(), allocator = allocator)
 	return fmt.aprintf("%s/.diri-odin/recordings", home, allocator = allocator)
 }
 
@@ -733,16 +732,11 @@ recorder_dispatch :: proc(ctx: ^Mcp_Context, args: json.Object, allocator := con
 
 	case "list":
 		ids := make([dynamic]string, 0, 16, context.temp_allocator)
-		d := posix.opendir(strings.clone_to_cstring(r.root, context.temp_allocator))
-		if d != nil {
-			for {
-				ent := posix.readdir(d)
-				if ent == nil do break
-				nm := string(cstring(&ent.d_name[0]))
-				if !strings.has_prefix(nm, "rec-") do continue
-				append(&ids, strings.clone(nm, context.temp_allocator))
+		if entries, derr := os.read_all_directory_by_path(r.root, context.temp_allocator); derr == nil {
+			for fi in entries {
+				if !strings.has_prefix(fi.name, "rec-") do continue
+				append(&ids, strings.clone(fi.name, context.temp_allocator))
 			}
-			posix.closedir(d)
 		}
 		slice.reverse_sort(ids[:])
 		sb := strings.builder_make(allocator)

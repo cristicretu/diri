@@ -4,7 +4,6 @@ import "base:runtime"
 import "core:fmt"
 import "core:os"
 import "core:strings"
-import "core:sys/posix"
 import "core:time"
 
 // ═════════════════════════════════════════════════════════════════════════════
@@ -371,20 +370,16 @@ trace_clean_id :: proc(s: string, max_len: int, allow_space: bool, allocator := 
 trace_dir :: proc(allocator := context.allocator) -> string {
 	if d := os.get_env("DIRI_CUA_TRACE_DIR", context.temp_allocator); len(d) > 0 do return strings.clone(d, allocator)
 	when ODIN_TEST {
-		tmp := strings.trim_right(os.get_env("TMPDIR", context.temp_allocator), "/")
-		return fmt.aprintf("%s/diri-cua-test-traces", len(tmp) > 0 ? tmp : "/tmp", allocator = allocator)
+		return fmt.aprintf("%s/diri-cua-test-traces", cua_tmp_dir(), allocator = allocator)
 	}
-	home := os.get_env("HOME", context.temp_allocator)
+	home := cua_home_dir()
 	if len(home) == 0 do return ""
 	return fmt.aprintf("%s/.diri-odin/traces", home, allocator = allocator)
 }
 
 // Local calendar day (yyyymmdd) of a unix time.
 trace_local_day :: proc(unix: i64) -> i32 {
-	t := posix.time_t(unix)
-	tm: posix.tm
-	if posix.localtime_r(&t, &tm) == nil do return 0
-	return i32(tm.tm_year + 1900) * 10000 + i32(tm.tm_mon + 1) * 100 + i32(tm.tm_mday)
+	return cua_local_day(unix)
 }
 
 trace_day_name :: proc(day: i32, allocator := context.temp_allocator) -> string {
@@ -396,8 +391,7 @@ trace_ensure_dir :: proc(dir: string) -> bool {
 	if !os.exists(dir) {
 		_ = os.make_directory_all(dir, {.Read_User, .Write_User, .Execute_User})
 	}
-	c := strings.clone_to_cstring(dir, context.temp_allocator)
-	_ = posix.chmod(c, {.IRUSR, .IWUSR, .IXUSR})
+	cua_chmod_owner_dir(dir)
 	return os.exists(dir)
 }
 
@@ -548,7 +542,7 @@ trace_call_end :: proc(tool: string, resp_bytes: int, is_err: bool, err_msg: str
 
 trace_line_json :: proc(sb: ^strings.Builder, tr: Tool_Trace, now_ms: i64, thread, agent: string, ovh_us: f64) {
 	fmt.sbprintf(sb, `{{"v":1,"k":"call","ts":%d,"pid":%d,"thread":"%s","agent":"%s","step":%d,"tool":"%s","backend":"%s"`,
-		now_ms, posix.getpid(), thread, agent, tr.step, tr.tool, tr.backend)
+		now_ms, os.get_pid(), thread, agent, tr.step, tr.tool, tr.backend)
 	if len(tr.app) > 0 do fmt.sbprintf(sb, `,"app":"%s"`, tr.app)
 	if len(tr.delivery) > 0 do fmt.sbprintf(sb, `,"delivery":"%s"`, tr.delivery)
 	if tr.steps > 0 do fmt.sbprintf(sb, `,"steps":%d`, tr.steps)

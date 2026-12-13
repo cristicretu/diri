@@ -4,7 +4,6 @@ import "core:encoding/json"
 import "core:fmt"
 import "core:os"
 import "core:strings"
-import "core:sys/posix"
 import "core:testing"
 
 @(test)
@@ -35,7 +34,7 @@ test_cua_live_wire_and_ring_pruning :: proc(t: ^testing.T) {
 	testing.expect_value(t, jint(obj, "step"), 1)
 
 	// Verify 32-frame ring pruning cleans up step 1 when step 33 lands.
-	root := fmt.tprintf("/tmp/diri-cua-live-ring-%d", i32(posix.getpid()))
+	root := fmt.tprintf("%s/diri-cua-live-ring-%d", cua_tmp_dir(), os.get_pid())
 	_ = os.remove_all(root)
 	defer os.remove_all(root)
 
