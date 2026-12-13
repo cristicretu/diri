@@ -116,7 +116,7 @@ sbd_draw_zone :: proc(dl: ^Draw_List, sg: ^Sidebar_Geom, app: ^App_State, th: ^T
 sbd_follow_limit :: proc(app: ^App_State, sg: ^Sidebar_Geom, hi: f32) -> f32 {
 	d := &app.sb_drag
 	r := sg.sbg.shelf_r[1]
-	if r.w <= 0 || !app.sbg.valid || d.src_idx < 0 || d.src_idx >= app.agent_count do return hi
+	if d.split_drag || d.detached || r.w <= 0 || !app.sbg.valid || d.src_idx < 0 || d.src_idx >= app.agent_count do return hi
 	#partial switch app.sbg.section[d.src_idx] {
 	case .Ungrouped, .Pinned, .Active:
 		if stop := r.y - d.block_h - 2; stop > sg.list_vp_r.y do return min(hi, stop)

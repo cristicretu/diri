@@ -4740,38 +4740,42 @@ app_frame :: proc "c" (
 							g_app.sb_drag.settle_x_sp = Spring{value = g_app.sb_drag.cur_x, target = tx}
 							g_app.sb_drag.settle_y_sp = Spring{value = g_app.sb_drag.cur_y, target = ty}
 						}
-					} else if sbd_drop(&g_app, &sg, ev.x, ev.y) == .Settle { // sidebar_drop_settle.odin
+					} else if drop := sbd_drop(&g_app, &sg, ev.x, ev.y); drop == .Settle { // sidebar_drop_settle.odin
 						g_app.sb_drag = {} // the row is back in its place, crumbling into Settled
 					} else {
 						// Un-settled by the drop or reordered: the row springs into its slot.
-						sbo_drop(&g_app) // sidebar_order.odin
-						// Commit final order & project group once to detached daemon cleanly!
-						if g_app.client.connected && (g_app.sb_drag.src_idx != g_app.sb_drag.orig_idx || g_app.sb_drag.src_group != g_app.sb_drag.orig_group) {
-							if g_app.sb_drag.kind == .Agent && g_app.sb_drag.src_idx >= 0 && g_app.sb_drag.src_idx < g_app.agent_count {
-								src_id := agent_id(&g_app.agents[g_app.sb_drag.src_idx])
-								prev := find_sibling_session(&g_app, g_app.sb_drag.src_idx, -1)
-								if prev >= 0 {
-									dst_id := agent_id(&g_app.agents[prev])
-									if len(src_id) > 0 && len(dst_id) > 0 {
-										daemon_client_reorder_thread(&g_app.client, src_id, dst_id, true)
+						if drop == .None {
+							sbo_drop(&g_app) // sidebar_order.odin
+							// Commit final order & project group once to detached daemon cleanly!
+							if g_app.client.connected && (g_app.sb_drag.src_idx != g_app.sb_drag.orig_idx || g_app.sb_drag.src_group != g_app.sb_drag.orig_group) {
+								if g_app.sb_drag.kind == .Agent && g_app.sb_drag.src_idx >= 0 && g_app.sb_drag.src_idx < g_app.agent_count {
+									src_id := agent_id(&g_app.agents[g_app.sb_drag.src_idx])
+									prev := find_sibling_session(&g_app, g_app.sb_drag.src_idx, -1)
+									if prev >= 0 {
+										dst_id := agent_id(&g_app.agents[prev])
+										if len(src_id) > 0 && len(dst_id) > 0 {
+											daemon_client_reorder_thread(&g_app.client, src_id, dst_id, true)
+										}
+									} else if next := find_sibling_session(&g_app, g_app.sb_drag.src_idx, 1); next >= 0 {
+										dst_id := agent_id(&g_app.agents[next])
+										if len(src_id) > 0 && len(dst_id) > 0 {
+											daemon_client_reorder_thread(&g_app.client, src_id, dst_id, false)
+										}
+									} else if len(src_id) > 0 && g_app.sb_drag.src_group != g_app.sb_drag.orig_group {
+										// Dropped into an empty project!
+										daemon_client_set_thread_group(&g_app.client, src_id, g_app.sb_drag.src_group)
 									}
-								} else if next := find_sibling_session(&g_app, g_app.sb_drag.src_idx, 1); next >= 0 {
-									dst_id := agent_id(&g_app.agents[next])
-									if len(src_id) > 0 && len(dst_id) > 0 {
-										daemon_client_reorder_thread(&g_app.client, src_id, dst_id, false)
-									}
-								} else if len(src_id) > 0 && g_app.sb_drag.src_group != g_app.sb_drag.orig_group {
-									// Dropped into an empty project!
-									daemon_client_set_thread_group(&g_app.client, src_id, g_app.sb_drag.src_group)
+								} else if g_app.sb_drag.kind == .Group {
+									daemon_client_reorder_group(&g_app.client, g_app.sb_drag.orig_idx, g_app.sb_drag.src_idx)
 								}
-							} else if g_app.sb_drag.kind == .Group {
-								daemon_client_reorder_group(&g_app.client, g_app.sb_drag.orig_idx, g_app.sb_drag.src_idx)
 							}
 						}
 						// Hand off to smooth Dia release settle spring!
+						// On .Unsettle, `sg` is still pre-unsettle (down in Settled); keep `cur_y` so a
+						// collapsed folder does not spring back down to Settled before the next frame.
 						tx := g_app.sb_drag.base_x
 						ty := g_app.sb_drag.cur_y
-						if g_app.sb_drag.kind == .Agent {
+						if g_app.sb_drag.kind == .Agent && drop != .Unsettle {
 							if rr, ok := sidebar_find_agent_rect(&sg, g_app.sb_drag.src_idx); ok {
 								tx = rr.x
 								ty = rr.y

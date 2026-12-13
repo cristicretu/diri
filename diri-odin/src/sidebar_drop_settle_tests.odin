@@ -107,5 +107,17 @@ test_sidebar_drop_settle_frames :: proc(t: ^testing.T) {
 		sd_drag_to("s-h", 700, 300)
 		testing.expect(t, sbg_settled_now(&g_app, h), "dropped outside: still settled")
 		testing.expect(t, g_app.sbd.zone_sp.value < 0.01 && g_app.sbd.glow_sp.value < 0.01, "nothing left lit")
+
+		// 4. Unsettling into a collapsed project folder keeps the release spring in the list
+		//    instead of aiming back down at the row's old slot in Settled.
+		g_app.groups[0].collapsed = true
+		sbg_mark_dirty(&g_app, false)
+		sc_settle()
+		sg = sc_geom()
+		zx, zy = sd_mid(sbd_zone(&sg))
+		sd_drag_to("s-c", zx, zy, after = 0)
+		testing.expect(t, !sbg_settled_now(&g_app, c), "dropped on list with collapsed folder: un-settled")
+		testing.expect(t, g_app.sb_drag.settling && g_app.sb_drag.settle_y_sp.target < sg.sbg.shelf_r[1].y, "release spring does not aim back into Settled")
+		sc_settle()
 	}
 }

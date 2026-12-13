@@ -355,6 +355,10 @@ test_sbd_drop_settles_and_brings_back :: proc(t: ^testing.T) {
 
 	// a1 onto the Settled row.
 	lift(app, &sg, 1)
+	testing.expect(t, sbd_follow_limit(app, &sg, 900) < sg.sbg.shelf_r[1].y)
+	app.sb_drag.split_drag = true
+	testing.expect_value(t, sbd_follow_limit(app, &sg, 900), f32(900)) // split pills are not settle targets
+	app.sb_drag.split_drag = false
 	sx, sy := mid(sg.sbg.shelf_r[1])
 	testing.expect_value(t, sbd_target(app, &sg, sx, sy), Sbd_Target.Settle)
 	zx, zy := mid(sbd_zone(&sg))
