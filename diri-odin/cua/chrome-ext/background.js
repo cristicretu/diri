@@ -11,8 +11,9 @@
 //   - Any other tab is refused (code "not_agent_tab") until Diri approves it for that chat on
 //     an approval card; diri-cua then sends "approve".
 //   - Page text is read and acted on with scripts injected into the tab (no banner). The
-//     debugger is attached only for steps that ask for trusted input, and for screenshots,
-//     and detached when the batch ends.
+//     debugger is attached only when a step needs trusted input or a screenshot, stays
+//     attached across consecutive steps/frames so Chrome's debugging infobar never flickers
+//     or reflows the page, and detaches immediately on release/close or after 15s idle.
 //   - Idle means no timers: no keepalive, no polling, no alarms. Waits use timers only while a
 //     command runs. __diriIdle() reports what is pending, for tests.
 //   - Nothing here reads cookies or passwords, and page text is never logged.
@@ -24,6 +25,8 @@ let port = null;
 let timers = 0; // live timers started by sleep() / withTimeout()
 let inflight = 0; // commands being handled
 const attached = new Set(); // tabs the debugger is attached to right now
+const detachTimers = new Map(); // tabId -> idle-detach timeout id (prevents banner flicker/reflows)
+const DETACH_IDLE_MS = 15000;
 const pendingDialogs = new Map(); // tabId -> { type, message, defaultPrompt }
 const armedDialogs = new Map(); // tabId -> { accept, promptText }
 const tabCursors = new Map(); // tabId -> { x, y, nx, ny, mode, tint, who }
@@ -2087,15 +2090,25 @@ async function watchTab(tabId) {
   };
 }
 
-// ── Debugger (trusted input, screenshots): attached for one batch, then detached ──
+// ── Debugger (trusted input, screenshots): sticky across bursts, idle-detached cleanly ──
+
+function cancelScheduledDetach(tabId) {
+  const tid = detachTimers.get(tabId);
+  if (tid !== undefined) {
+    clearTimeout(tid);
+    detachTimers.delete(tabId);
+  }
+}
 
 async function attach(tabId) {
+  cancelScheduledDetach(tabId);
   if (attached.has(tabId)) return;
   await chrome.debugger.attach({ tabId }, "1.3");
   attached.add(tabId);
 }
 
 async function detach(tabId) {
+  cancelScheduledDetach(tabId);
   if (!attached.has(tabId)) return;
   attached.delete(tabId);
   try {
@@ -2103,7 +2116,22 @@ async function detach(tabId) {
   } catch {}
 }
 
+function scheduleDetach(tabId, delayMs = DETACH_IDLE_MS) {
+  if (!attached.has(tabId)) return;
+  cancelScheduledDetach(tabId);
+  const tid = setTimeout(() => {
+    detachTimers.delete(tabId);
+    if (inflight > 0) {
+      scheduleDetach(tabId, delayMs);
+      return;
+    }
+    detach(tabId).catch(() => {});
+  }, delayMs);
+  detachTimers.set(tabId, tid);
+}
+
 chrome.debugger.onDetach.addListener((src) => {
+  cancelScheduledDetach(src.tabId);
   attached.delete(src.tabId);
   pendingDialogs.delete(src.tabId);
 });
@@ -3166,7 +3194,7 @@ const OPS = {
       }
     } finally {
       await unwatch();
-      if (!batchState.dialog) await detach(tab.id);
+      if (!batchState.dialog) scheduleDetach(tab.id);
       if (guardedWin !== null) activeGuard.delete(guardedWin);
     }
     const spawnedIds = spawnedBy.get(tab.id) || [];
@@ -3204,7 +3232,7 @@ const OPS = {
       return { tab: tab.id, data: shot.data, w: Math.round(vw * scale), h: Math.round(vh * scale), annotated: annotate };
     } finally {
       if (annotate) await run(tab.id, pageAnnotate, [false]).catch(() => {});
-      await detach(tab.id);
+      scheduleDetach(tab.id);
     }
   },
 
@@ -3237,7 +3265,8 @@ const OPS = {
     const tabId = Number(msg.tab);
     if (!mayUse(s, msg.lane, tabId)) throw fail("not_agent_tab", "not this agent's tab");
     tabCursors.delete(tabId);
-  tabHover.delete(tabId);
+    tabHover.delete(tabId);
+    await detach(tabId);
     await runSafe(tabId, pageRelease, []);
     return {};
   },
@@ -3246,6 +3275,7 @@ const OPS = {
     const s = await state();
     const tabId = Number(msg.tab);
     if (!owns(s, msg.lane, tabId)) throw fail("not_agent_tab", "only tabs the agent opened can be closed");
+    await detach(tabId);
     await chrome.tabs.remove(tabId);
     return {};
   },
@@ -3317,6 +3347,8 @@ chrome.tabs.onUpdated.addListener((tabId, info) => {
 });
 
 chrome.tabs.onRemoved.addListener(async (tabId) => {
+  cancelScheduledDetach(tabId);
+  attached.delete(tabId);
   pendingDialogs.delete(tabId);
   armedDialogs.delete(tabId);
   tabCursors.delete(tabId);
@@ -3369,6 +3401,7 @@ function connect() {
   p.onDisconnect.addListener(() => {
     void chrome.runtime.lastError;
     if (port === p) port = null;
+    for (const tid of [...attached]) detach(tid).catch(() => {});
     // If Diri upgraded and asked the old host to exit cleanly (reload_host), reconnect once
     // promptly (rate-limited to 3/min; zero idle polling when connected or when host stays gone).
     const now = Date.now();
