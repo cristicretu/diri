@@ -1,10 +1,10 @@
 ---
 title: Diri documentation
 nav: Introduction
-description: How to install Diri, work with several coding agents side by side on your Mac, review what they change, and answer them from your iPhone.
+description: How to install Diri, run coding agents side by side on Mac, Linux or Windows, review what they change, and answer them from your iPhone.
 lead: Everything you can do in Diri 2.0. If you would rather be shown, start with the [guides](/guides/).
 ---
-Diri runs Claude Code, Codex, Gemini and other coding agents side by side on your Mac. You can talk to them in a chat or use their own terminal programs. The sidebar shows who is working, who is done and who needs you.
+Diri runs the real Claude Code, Codex, Gemini and other coding agents side by side, on your own accounts. Talk to them in a chat or in their own terminal programs. The sidebar shows who is working, who is done and who needs you.
 
 ## Start here
 

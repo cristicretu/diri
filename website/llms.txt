@@ -1,13 +1,13 @@
 # Diri
 
-> Diri is a Mac app for working with coding agents (Claude Code, Codex, Gemini, Cursor and others) in chats and terminals, with an iPhone app to follow them away from the desk. It has branches, notes, schedules, computer use, SSH hosts, and an MCP server that lets agents start and message other agents. Free and open source (AGPL-3.0).
+> Diri is a native app for Mac, Linux and Windows that runs the real coding agent CLIs (Claude Code, Codex, Gemini, Cursor and others) on your own accounts, in chats and terminals, with an iPhone app to answer them away from the desk. It has branches, notes, schedules, computer use, SSH hosts, and an MCP server that lets agents start and message other agents. Free and open source (AGPL-3.0).
 
 Each page is available as Markdown at the URL below. The docs are concatenated in https://diri.sh/llms-full.txt. A read-only docs MCP server is at https://diri.sh/mcp.
 
 
 ## Getting started
 
-- [Diri documentation](https://diri.sh/docs/index.md): How to install Diri, work with several coding agents side by side on your Mac, review what they change, and answer them from your iPhone.
+- [Diri documentation](https://diri.sh/docs/index.md): How to install Diri, run coding agents side by side on Mac, Linux or Windows, review what they change, and answer them from your iPhone.
 - [Install Diri](https://diri.sh/docs/install.md): Install Diri on a Mac, Linux or Windows, keep it up to date, move over from Diri 1.0, or remove it and everything it saved.
 - [Quickstart](https://diri.sh/docs/quickstart.md): Open Diri for the first time, go through the welcome screens, and have an agent working in one of your projects a few minutes later.
 - [Keyboard shortcuts](https://diri.sh/docs/keyboard-shortcuts.md): Every keyboard shortcut in Diri, grouped by what you are doing, from starting sessions, moving around, writing messages, terminals, notes and reviewing.
