@@ -323,3 +323,73 @@ test_sbg_status_slot_dots_only :: proc(t: ^testing.T) {
 		testing.expectf(t, abs(lum(sbg_slot_color(.Failed, &th)) - lum(sbg_slot_color(.Done, &th))) > 0.08, "failed vs done lightness (dark=%v)", dark)
 	}
 }
+
+// sidebar_drop_settle.odin: a row dropped on the Settled row settles; a settled row dropped on the list
+// goes back to its project, even one with nothing else listed; dropped anywhere else, nothing changes.
+@(test)
+test_sbd_drop_settles_and_brings_back :: proc(t: ^testing.T) {
+	app := new(App_State)
+	defer free(app)
+	defer sbg_test_free_views(&app.ui_view)
+	app.locale = .EN
+	app.group_count = 2
+	copy(app.groups[0].name_buf[:], "anara"); app.groups[0].name_len = 5
+	copy(app.groups[1].name_buf[:], "diri"); app.groups[1].name_len = 4
+	now := i64(2_000_000_000)
+	sbg_test_agent(app, 0, "a0", 0, now - 300)
+	sbg_test_agent(app, 1, "a1", 0, now - 200)
+	sbg_test_agent(app, 2, "b0", 1, now - 100) // the only session of project 1, settled
+	app.agent_count = 3
+	app.active_agent = -1
+	_ = ui_view_put(&app.ui_view, "b0", Ui_Thread_View{settled_at = now - 5})
+	clip := Rect{0, 0, 260, 900}
+	sg := compute_sidebar_geom_in_box(app, 0, 52, 260, 0, 900, clip)
+	testing.expect(t, !sg.sbg.folder_vis[1])
+
+	lift :: proc(app: ^App_State, sg: ^Sidebar_Geom, idx: int) {
+		r: Rect
+		for ri in 0 ..< sg.row_count do if sg.rows[ri].kind == .Agent && sg.rows[ri].agent_idx == idx do r = sg.rows[ri].r
+		app.sb_drag = Sidebar_Drag_State{kind = .Agent, src_idx = idx, orig_idx = idx, active = true, cur_x = r.x, cur_y = r.y, block_w = r.w, block_h = r.h}
+	}
+	mid :: proc(r: Rect) -> (f32, f32) {return r.x + r.w * 0.5, r.y + r.h * 0.5}
+
+	// a1 onto the Settled row.
+	lift(app, &sg, 1)
+	sx, sy := mid(sg.sbg.shelf_r[1])
+	testing.expect_value(t, sbd_target(app, &sg, sx, sy), Sbd_Target.Settle)
+	zx, zy := mid(sbd_zone(&sg))
+	testing.expect_value(t, sbd_target(app, &sg, zx, zy), Sbd_Target.None) // an active row has nowhere to go back to
+	testing.expect_value(t, sbd_drop(app, &sg, sx, sy), Sbd_Target.Settle)
+	app.sb_drag = {}
+	sg = compute_sidebar_geom_in_box(app, 0, 52, 260, 0, 900, clip)
+	testing.expect_value(t, app.sbg.section[1], Sbg_Section.Settled)
+	testing.expect_value(t, sg.sbg.shelf_n[1], i32(2))
+
+	// Open Settled and lift b0: over its own shelf nothing happens.
+	app.sbg.shelf_open[1] = true
+	sg = compute_sidebar_geom_in_box(app, 0, 52, 260, 0, 900, clip)
+	lift(app, &sg, 2)
+	sx, sy = mid(sg.sbg.shelf_r[1])
+	testing.expect_value(t, sbd_target(app, &sg, sx, sy), Sbd_Target.None)
+	testing.expect_value(t, sbd_drop(app, &sg, sx, sy), Sbd_Target.None)
+	testing.expect_value(t, app.sbg.section[2], Sbg_Section.Settled)
+
+	// Dropped on the list: back in project 1, whose folder shows again with it.
+	zx, zy = mid(sbd_zone(&sg))
+	testing.expect_value(t, sbd_drop(app, &sg, zx, zy), Sbd_Target.Unsettle)
+	app.sb_drag = {}
+	sg = compute_sidebar_geom_in_box(app, 0, 52, 260, 0, 900, clip)
+	testing.expect_value(t, app.sbg.section[2], Sbg_Section.Active)
+	testing.expect(t, sg.sbg.folder_vis[1])
+	listed := false
+	for ri in 0 ..< sg.row_count {
+		if sg.rows[ri].kind == .Agent && sg.rows[ri].agent_idx == 2 {
+			listed = sg.sbg.meta[ri].in_folder
+			testing.expect(t, sg.rows[ri].r.y > sg.group_hdr_r[1].y)
+		}
+	}
+	testing.expect(t, listed)
+	v, _ := ui_view_get(&app.ui_view, "b0")
+	testing.expect_value(t, v.settled_at, i64(0))
+	testing.expect(t, v.unsettled_at > 0)
+}

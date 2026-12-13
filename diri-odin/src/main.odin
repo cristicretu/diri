@@ -449,6 +449,7 @@ App_State :: struct {
 
 	// Sidebar drag-to-reorder & right-click context menu
 	sb_drag:               Sidebar_Drag_State,
+	sbd:                   Sbd_State, // sidebar_drop_settle.odin: drop on Settled, drag back out
 	sb_swipe:              Sb_Swipe, // trackpad swipe on a sidebar row (sidebar_swipe.odin)
 	ctx_menu:              Ctx_Menu_State,
 
@@ -3677,6 +3678,8 @@ draw_sidebar_contents :: proc(
 		if !is_floating {
 			draw_fluid_hover(dl, &app.sb_hover, th.hover_fill)
 		}
+		fast_anim |= sbd_step(app, sg, mx, my, dt) // sidebar_drop_settle.odin
+		list_q0 := dl.count
 
 		// 1. Scope row, project folder headers, "Show more" rows and shelf headers (sidebar_g.odin)
 		vp_top := sg.list_vp_r.y - 4.0
@@ -3719,6 +3722,7 @@ draw_sidebar_contents :: proc(
 		}
 
 		ad_draw_grains(dl, sg, app, th, sm) // archive_dissolve.odin: grains falling into the Settled count
+		sbd_draw_zone(dl, sg, app, th, list_q0) // sidebar_drop_settle.odin: where a settled row goes back
 		dl.fade = sb_fade // lifted rows and the scrollbar stay crisp
 		// 3. Dia-style lifted floating session (when inside sidebar!) OR floating project group rendered ON TOP!
 		//    (When detached past the safe zone, the mini preview card renders at the top layer outside sidebar clip!)
@@ -4736,7 +4740,10 @@ app_frame :: proc "c" (
 							g_app.sb_drag.settle_x_sp = Spring{value = g_app.sb_drag.cur_x, target = tx}
 							g_app.sb_drag.settle_y_sp = Spring{value = g_app.sb_drag.cur_y, target = ty}
 						}
+					} else if sbd_drop(&g_app, &sg, ev.x, ev.y) == .Settle { // sidebar_drop_settle.odin
+						g_app.sb_drag = {} // the row is back in its place, crumbling into Settled
 					} else {
+						// Un-settled by the drop or reordered: the row springs into its slot.
 						sbo_drop(&g_app) // sidebar_order.odin
 						// Commit final order & project group once to detached daemon cleanly!
 						if g_app.client.connected && (g_app.sb_drag.src_idx != g_app.sb_drag.orig_idx || g_app.sb_drag.src_group != g_app.sb_drag.orig_group) {

@@ -1372,6 +1372,7 @@ sbg_note_row_y :: proc(app: ^App_State, idx: int, rel_y: f32) {
 sbg_drag_follow :: proc(app: ^App_State, sg: ^Sidebar_Geom, raw_y: f32) {
 	lo := sg.list_vp_r.y
 	hi := max(lo, sg.list_vp_r.y + sg.list_vp_r.h - app.sb_drag.block_h)
+	hi = sbd_follow_limit(app, sg, hi) // sidebar_drop_settle.odin: stops above the Settled row
 	app.sb_drag.cur_y = rubber_band_axis(raw_y, lo, hi, 0.22)
 }
 
@@ -1531,6 +1532,12 @@ sbg_draw_chrome :: proc(dl: ^Draw_List, sg: ^Sidebar_Geom, app: ^App_State, th: 
 		h := hov_ok && rect_contains(r, mx, my)
 		if h do draw_rect(dl, r, th.hover_fill, 8.0)
 		col := h ? th.text_secondary : th.text_muted
+		if glow := si == 1 ? sbd_glow(app) : 0; glow > 0.01 { // sidebar_drop_settle.odin: a row held over it
+			fill := th.active_fill
+			fill[3] *= glow
+			draw_rect(dl, r, fill, 8.0)
+			for k in 0 ..< 4 do col[k] += (th.text[k] - col[k]) * glow
+		}
 		draw_text_ellipsized(dl, tr(app.locale, si == 0 ? .Sbg_Snoozed : .Sbg_Settled), r.x + 12, r, max(0, r.w - 70), lbl_pt, col, .Regular)
 		cbuf: [12]u8
 		cs := fmt.bprintf(cbuf[:], "%d", g.shelf_n[si])
