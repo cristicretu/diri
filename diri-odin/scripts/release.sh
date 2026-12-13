@@ -3,6 +3,8 @@
 # docs/releasing.md). One command for what was done by hand for 2.0.2 to 2.0.4.
 #
 #   scripts/release.sh X.Y.Z --notes <file>        the whole release
+#                                                  <file> is the GitHub release body; write it with the
+#                                                  changelog skill (.claude/skills/changelog/SKILL.md)
 #   scripts/release.sh X.Y.Z --desktop-only        finish Linux and Windows after a failed build
 #   scripts/release.sh X.Y.Z --notes <file> --resume
 #                                                  the tag is pushed but the Mac half failed: build
