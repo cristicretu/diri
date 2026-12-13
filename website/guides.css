@@ -120,7 +120,7 @@ a.eyebrow:hover { color: var(--ink); }
 .whats-new h2 { font-size: clamp(27px, 3vw, 38px); line-height: 1.1; letter-spacing: -.028em; font-weight: 600; text-wrap: balance; }
 .whats-new kbd { display: inline-block; min-width: 1.75em; padding: 0 6px; border-radius: 6px; font: 500 .85em/1.65 -apple-system, BlinkMacSystemFont, sans-serif; text-align: center; color: var(--ink); background: var(--fill-strong); box-shadow: inset 0 0 0 1px var(--line); }
 .keys-combo { display: inline-flex; gap: 3px; white-space: nowrap; }
-.whats-new :is(.v2-part > div > p, .v2-aside, .v2-old p) a { color: var(--ink); text-decoration: underline; text-decoration-color: var(--line-strong); text-underline-offset: 4px; }
+.whats-new :is(.v2-part > div > p, .v2-old p) a { color: var(--ink); text-decoration: underline; text-decoration-color: var(--line-strong); text-underline-offset: 4px; }
 
 /* One session in both views. Each line keeps its name, so it moves from one view to the other. */
 .same { padding-top: 96px; }
@@ -177,14 +177,12 @@ a.eyebrow:hover { color: var(--ink); }
 .v2-move { display: grid; grid-template-columns: 1fr 1fr; gap: 32px; padding-top: 6px; }
 .v2-move h3 { font-size: 17px; font-weight: 500; }
 .v2-move ul { display: grid; gap: 9px; margin: 14px 0 0; padding: 0; list-style: none; color: var(--body); }
-.v2-aside { grid-column: 2; color: var(--muted); font-size: 15px; }
 .v2-old { margin: 144px 0 40px; padding-top: 56px; border-top: 1px solid var(--line); }
 .v2-old p { margin-top: 12px; color: var(--body); }
 .v2-old ~ .release h2 { font-size: 22px; line-height: 1.35; font-weight: 500; letter-spacing: -.02em; }
 
 @media (max-width: 900px) {
   .v2-part { grid-template-columns: minmax(0, 1fr); padding-top: 96px; }
-  .v2-aside { grid-column: 1; }
   .same { padding-top: 88px; }
 }
 @media (max-width: 640px) {

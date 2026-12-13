@@ -66,6 +66,39 @@ static inline float fast_erf(float x) {
     return s * y;
 }
 
+// Arc length along a rounded box's edge (half size b, radius r) to the point nearest p, from the
+// top middle, clockwise on screen (y down). Kind 21 spaces its dots and runs its light along it.
+static inline float edge_s(float2 p, float2 b, float r) {
+    float ex = b.x - r, ey = b.y - r, qa = 1.57079633 * r;
+    float ax = abs(p.x), ay = abs(p.y);
+    if (ax > ex && ay > ey) {
+        float a = atan2(p.y - (p.y > 0.0 ? ey : -ey), p.x - (p.x > 0.0 ? ex : -ex));
+        if (p.x > 0.0 && p.y < 0.0) return ex + (a + 1.57079633) * r;
+        if (p.x > 0.0) return ex + qa + 2.0 * ey + a * r;
+        if (p.y > 0.0) return 3.0 * ex + 2.0 * qa + 2.0 * ey + (a - 1.57079633) * r;
+        if (a > 0.0) a -= 6.28318531;
+        return 3.0 * ex + 3.0 * qa + 4.0 * ey + (a + 3.14159265) * r;
+    }
+    if (ax <= ex && (ay > ey || b.y - ay < b.x - ax)) {
+        if (p.y < 0.0) return p.x >= 0.0 ? p.x : 4.0 * ex + 4.0 * qa + 4.0 * ey + p.x;
+        return ex + 2.0 * qa + 2.0 * ey + (ex - p.x);
+    }
+    if (p.x > 0.0) return ex + qa + (p.y + ey);
+    return 3.0 * ex + 3.0 * qa + 2.0 * ey + (ey - p.y);
+}
+
+// How bright dot k of n is with the marching runs `head` dots along (state_edge_dot_level).
+static inline float edge_dot_level(float k, float n, float head) {
+    float lit = 0.0;
+    for (int j = 0; j < 2; j++) {
+        float x = head + float(j) * n * 0.5 - k;
+        x -= n * floor(x / n);
+        if (x > n - 1.0) lit = max(lit, x - (n - 1.0));
+        else if (x < 7.0) { float u = 1.0 - x / 7.0; lit = max(lit, u * u); }
+    }
+    return 0.22 + 0.78 * lit;
+}
+
 
 // ── Theme editor (themes.odin / theme_editor.odin) ──────────────────────────
 // OKLCH -> sRGB with chroma reduced (bisection) until it fits sRGB, matching oklch_color on the CPU.
@@ -507,6 +540,63 @@ static inline float4 diri_shade(
         float n = fract(52.9829189 * fract(dot(in.position.xy, float2(0.06711056, 0.00583715)))) - 0.5;
         rgb = max(rgb + n * (1.5 / 255.0) * step(0.002, lum), 0.0);
         if (a < 0.001 && lum < 0.001) discard_fragment();
+        return float4(rgb, a);
+    }
+
+    // Kind 21: a state edge (state_edge.odin), round a sidebar row or a canvas card. The quad is the
+    // rounded rect grown by shadow_blur on every side. border.r = mode: 0 = working, a dotted line
+    // round the edge whose dots light in two short runs that march (border.g = the runs' head, in
+    // dots; border.b = dot spacing; border.a = dot radius; border_width = how far inside the edge the
+    // dots sit); 1 = done, a still ring on the edge with a soft halo outside, which a single light
+    // draws in from the left end to the right (border.g = how far, 0..1; 1 = at rest). color = tint
+    // and level, uv.x = 1 in dark themes, uv.y = 1 under Reduce Motion (the dots hold still).
+    if (in.kind > 20.5 && in.kind < 21.5) {
+        float2 p = in.local_pos;
+        float m = in.shadow_blur;
+        float2 hb = max(in.half_size - m, float2(1.0));
+        float rr = min(in.radius, min(hb.x, hb.y));
+        float d = sd_rounded_box(p, hb, rr);
+        if (d > m || d < -m) discard_fragment();
+        float per = 4.0 * (hb.x - rr) + 4.0 * (hb.y - rr) + 6.28318531 * rr;
+        float s = edge_s(p, hb, rr);
+        float dark = in.uv.x;
+        if (in.border_color.r < 0.5) {
+            float n = max(floor(per / max(in.border_color.b, 1.0) + 0.5), 6.0);
+            float gap = per / n;
+            float kf = floor(s / gap + 0.5);
+            float dist = length(float2(s - kf * gap, d + in.border_width));
+            float rad = in.border_color.a;
+            float cov = 1.0 - smoothstep(rad - 0.55, rad + 0.55, dist);
+            if (cov < 0.002) discard_fragment();
+            float k = kf - n * floor(kf / n);
+            float lit = in.uv.y > 0.5 ? 0.62 : edge_dot_level(k, n, in.border_color.g);
+            float a = cov * lit * in.color.a;
+            return float4(in.color.rgb * a, a);
+        }
+        float ring = 1.0 - smoothstep(0.25, 1.0, abs(d + 0.6));
+        float ho = max(d, 0.0) / (m * 0.45);
+        float halo = exp(-ho * ho) * 0.3 * smoothstep(-0.5, 0.5, d);
+        float hi = max(-d, 0.0) / (m * 0.25);
+        float inner = exp(-hi * hi) * 0.1;
+        float rest = ring * 0.65 + halo + inner;
+        float pr = saturate(in.border_color.g);
+        float lit = rest;
+        float spot = 0.0;
+        if (pr < 1.0) {
+            float ex = hb.x - rr, ey = hb.y - rr, qa = 1.57079633 * rr;
+            float dl = abs(s - (3.0 * ex + 3.0 * qa + 3.0 * ey)); // from the left end, either way round
+            dl = min(dl, per - dl);
+            float e = pr * pr * (3.0 - 2.0 * pr);
+            float behind = e * (per * 0.5 + 48.0) - dl;
+            spot = exp(-(behind / 16.0) * (behind / 16.0));
+            lit = rest * smoothstep(-6.0, 28.0, behind) + spot * (ring * 0.9 + halo * 1.8 + inner * 2.5);
+        }
+        lit *= in.color.a;
+        if (lit < 0.002) discard_fragment();
+        float3 col = mix(in.color.rgb, float3(1.0), spot * 0.55 * dark);
+        float a = saturate(lit * mix(1.0, 0.45, dark));
+        float n = fract(52.9829189 * fract(dot(in.position.xy, float2(0.06711056, 0.00583715)))) - 0.5;
+        float3 rgb = max(col * lit * mix(0.9, 0.75, dark) + n * (1.5 / 255.0), 0.0);
         return float4(rgb, a);
     }
 

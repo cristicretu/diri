@@ -239,6 +239,12 @@ Act_Swipe :: struct {
 Act_Drag :: struct {
 	x0, y0:      f32,
 	x1, y1:      f32,
+	from_x:      f32,
+	from_y:      f32,
+	has_from_xy: bool,
+	to_x:        f32,
+	to_y:        f32,
+	has_to_xy:   bool,
 	dx, dy:      f32,
 	has_delta:   bool,
 	duration_ms: u16,

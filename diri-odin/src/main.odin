@@ -3916,6 +3916,7 @@ app_frame :: proc "c" (
 	dup_resume_tick(&g_app) // dup_resume.odin: one row and one process per conversation
 	d1_row_tick(&g_app) // d1_row.odin: sessions that run in Diri 1.0
 	alerts_tick(&g_app)
+	state_edge_track(&g_app) // state_edge.odin: which sessions just finished their turn
 	voice_fast_anim := false
 
 	// Sync native WKWebView states -> sidebar tab titles & toolbar progress!
@@ -4260,6 +4261,7 @@ app_frame :: proc "c" (
 	// ── Event Processing ─────────────────────────────────────────────────────
 	for ei in 0 ..< event_count {
 		ev := events[ei]
+		haptic_note_event(ev) // haptics.odin: did the finger on the trackpad do this?
 		if ev.kind == .Key_Down && ev.key == .Menu_Welcome { // Help › Welcome to Diri
 			if theme_editor_is_open() { g_te.open = false; g_themes.preview_on = false; themes_bump() }
 			for g_app.beh.overlay_count > 0 do behavior_dismiss_top(&g_app.beh)
@@ -6112,6 +6114,7 @@ app_frame :: proc "c" (
 			}
 		}
 	}
+	g_haptic_pointer = false // haptics.odin: what happens outside the events isn't the pointer's
 
 	perf_lap(.Events)
 	// ── Step All Springs & Compute Animated Geometry ─────────────────────────
@@ -7811,6 +7814,7 @@ app_frame :: proc "c" (
 	anim |= wave_playing() // wave.odin
 	anim |= goal_beam_take_anim() // goal_beam.odin: the "/goal" beam spins or fades
 	anim |= breath_frame_end(g_app.elapsed_sec) // approval_breath.odin: the next breath, at 15 Hz
+	anim |= state_edge_frame_end() // state_edge.odin: a finishing run, or the next step of the working dots
 	if layout_store_tick(&g_app) do diri_os_request_render_after(f64(max(0, LAYOUT_SAVE_INTERVAL - (g_app.elapsed_sec - g_app.layout_store.last_write))) * 1000.0 + 1.0) // debounced layout.json save: one later frame writes it
 	anim |= ad_frame_end(&g_app, &th) // archive_dissolve.odin: crumbling rows' masks, before marks pick a layer
 	ambient_anim |= ca_marks_finish(&dl, anim) // ca_marks.odin: working marks Core Animation can't run
