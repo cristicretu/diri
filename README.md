@@ -8,7 +8,7 @@
 # Diri
 
 Diri runs Claude Code, Codex, Gemini and other coding agents side by side on
-your Mac, and shows you which one needs you. It's free and open source. You use
+your Mac, Linux or Windows machine, and shows you which one needs you. It's free and open source. You use
 the agents and accounts you already have.
 
 [Website](https://diri.sh) · [Quickstart](https://diri.sh/docs/quickstart/) ·
@@ -17,12 +17,9 @@ the agents and accounts you already have.
 
 ## Install
 
-- **Mac** (macOS 14 or newer, Apple silicon or Intel): the DMG from [diri.sh](https://diri.sh), or from the newest `odin-v` release on [Releases](https://github.com/cristicretu/diri/releases). `brew install --cask diri` still installs 1.0, which then updates itself to 2.0.
+- **Mac** (macOS 14 or newer, Apple silicon or Intel): the DMG from [diri.sh](https://diri.sh), or from the newest `odin-v` release on [Releases](https://github.com/cristicretu/diri/releases).
 - **Linux** (x86_64 or arm64, glibc 2.35 or newer) and **Windows** (x86_64): the AppImage, Debian package or setup file from the same release.
-- **Diri 1.0** on a Mac updates itself to 2.0. On Linux it can't: install the 2.0 Debian package over it (`sudo apt install ./diri_<version>_amd64.deb`) or use the AppImage. See [Move from Diri 1.0](https://diri.sh/docs/install/#move-from-diri-1-0).
 - **iPhone beta** (iOS 17 or newer): [TestFlight](https://testflight.apple.com/join/82BeaW5c)
-
-The pictures and the list below show 2.0. Version 1.0 has [its own docs](https://diri.sh/docs/1.0/).
 
 ## Chats and real terminals
 
@@ -44,14 +41,22 @@ In a chat you can type `@Codex` to get a second opinion on what Claude did.
 Approve a command, reply, or start something new. The phone talks to your Mac
 over your own [Tailscale](https://tailscale.com) network.
 
+## See every session at once
+
+Pinch out on a session, or press ⌥⌘-, and it shrinks into a tile on a canvas
+of every session, grouped by project. Tiles that need you pulse at the edge.
+Zoom in and the tiles show live chats and terminals. Pinch in or click
+to go back into one.
+
 ## Also in Diri
 
+- **[Run it later.](https://diri.sh/docs/scheduled-tasks/)** Type `every weekday at 9, check CI` and Diri saves it as a schedule. Agents can also start when something happens in Slack, GitHub, Linear, Sentry or Vercel.
 - **[Split up a big job.](https://diri.sh/docs/mcp/)** An agent can start other agents, wait for them and check their work.
-- **[Keep work apart.](https://diri.sh/docs/worktrees/)** Give a session its own Git worktree, then read the diff beside the chat.
-- **[Run it later.](https://diri.sh/docs/scheduled-tasks/)** Start an agent every weekday at 9, or when someone mentions it in Slack.
-- **[Use other apps.](https://diri.sh/docs/computer-use/)** Agents can click and type in Mac apps in the background while you keep working.
+- **[Keep work apart.](https://diri.sh/docs/worktrees/)** Give a session its own Git worktree, then read the diff beside the chat. Diri removes the worktree when the work is merged.
+- **[Use other apps.](https://diri.sh/docs/computer-use/)** Agents click and type in Mac apps in the background. Watch each step beside the chat and scrub back through them.
 - **[Share a note.](https://diri.sh/docs/notes/)** Write the plan once. Agents read it and tick things off.
-- **[Use another machine.](https://diri.sh/docs/remote-hosts/)** Run agents on a server over SSH. They carry on while your Mac sleeps.
+- **[Use another machine.](https://diri.sh/docs/remote-hosts/)** Run agents on a server over SSH, or move a running session there with its branch, uncommitted changes and conversation.
+- **[Find anything.](https://diri.sh/docs/sessions/)** ⌘F searches a chat or a terminal's whole history. ⌘Y finds an old conversation.
 - **[Quit any time.](https://diri.sh/docs/sessions/)** Closing or updating Diri doesn't stop your agents.
 
 It works with [21 agents](https://diri.sh/agents/), including Cursor, Copilot,
@@ -59,8 +64,7 @@ OpenCode, Pi and Amp. Anything else runs in a terminal.
 
 ## Build it
 
-- **Diri 2.0:** [`diri-odin/`](diri-odin/), in Odin and Metal. Run `./build.sh` there (`./build_linux.sh` on Linux, `./build_windows.ps1` on Windows).
-- **Diri 1.0:** the Rust app was removed after 0.12.0. Its source is at the [`v0.12.0`](https://github.com/cristicretu/diri/tree/v0.12.0) tag.
+- **App:** [`diri-odin/`](diri-odin/), in Odin and Metal. Run `./build.sh` there (`./build_linux.sh` on Linux, `./build_windows.ps1` on Windows).
 - **iPhone app:** [`ios/`](ios/), in Swift. See its [build steps](ios/README.md#build).
 - **Website:** [`website/`](website/). Run `npm run dev` there.
 

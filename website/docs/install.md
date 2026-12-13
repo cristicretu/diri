@@ -70,8 +70,6 @@ Diri keeps the old app for a week.
 
 Your 1.0 sessions and notes are still there. Anything you started in 2.0 stays in 2.0. Version 1.0 will offer the update again unless you turn off **Update automatically** in its settings.
 
-After the first week, download 1.0 from the releases page and replace the app.
-
 ### On Linux
 
 Diri 1.0 on Linux can't update itself, so it won't tell you about 2.0. Install 2.0 yourself:
