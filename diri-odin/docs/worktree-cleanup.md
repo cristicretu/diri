@@ -70,7 +70,7 @@ removal in progress finish (up to 10 s) and starts no new one.
 
 ## Where it shows
 
-Settings › General › Worktree cleanup: the rules (a project picker switches to that project's
+Settings › General › Worktree cleanup (a row that opens its own view): the rules (a project picker switches to that project's
 override; "Use the rules for all projects" drops it), then each worktree with the reason it is
 kept ("uncommitted changes (4 files)", "inactive for 3 of 7 days", "a terminal or program is
 open in it"), then the latest removals with their reason.

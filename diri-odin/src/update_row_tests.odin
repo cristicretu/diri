@@ -18,6 +18,8 @@ foreign update_test_lib {
 	diri_updater_fake        :: proc(state: Updater_Status, version: cstring) ---
 	diri_updater_fake_end    :: proc() ---
 	diri_updater_fake_checks :: proc(loud, quiet: ^i32) ---
+	diri_updater_fake_auto   :: proc(on: bool) --- // Sparkle's "check automatically"
+	diri_updater_fake_busy   :: proc(busy: bool) --- // Sparkle's sessionInProgress
 }
 
 // Every user driver callback against a made-up Sparkle: each reply once, each check with an end.
@@ -194,7 +196,7 @@ test_update_row_frames :: proc(t: ^testing.T) {
 	g_un = {}
 	app_init()
 	g_app.onboarding.active = false
-	about :: proc() -> bool {return behavior_is_open(&g_app.beh, ID_SETTINGS_DIALOG) && g_app.settings_tab == SETTINGS_TAB_ABOUT}
+	about :: proc() -> bool {return behavior_is_open(&g_app.beh, ID_SETTINGS_DIALOG) && g_app.settings_tab == 0 && g_set_gen.sub == .None}
 
 	// App menu › Check for Updates…: About opens and the check runs, over whatever was open.
 	say(.Idle)
@@ -286,4 +288,54 @@ test_update_row_frames :: proc(t: ^testing.T) {
 	testing.expect(t, g_app.settings_update_btn_r.w > 0)
 	click(&f, g_app.settings_update_btn_r)
 	testing.expect_value(t, checks(), [2]i32{1, 0})
+}
+
+// The fast check (update_poll.odin) against a made-up Sparkle: a newer version starts Sparkle's
+// quiet check, once; the person's own check, a busy Sparkle or a waiting update start nothing.
+@(test)
+test_update_poll_starts_sparkle_quietly :: proc(t: ^testing.T) {
+	sync.mutex_lock(&g_dterm_test_mu)
+	defer sync.mutex_unlock(&g_dterm_test_mu)
+	defer free_all(context.temp_allocator)
+	defer diri_updater_fake_end()
+	checks :: proc() -> [2]i32 {
+		c: [2]i32
+		diri_updater_fake_checks(&c[0], &c[1])
+		return c
+	}
+	u: Updater_State
+	updater_init(&u, "2.0.1", "2026121201", DEFAULT_APPCAST_URL, true)
+	newer :: `{"version":"2.0.2","build":"2026121301","desktop":"2.0.2"}`
+
+	diri_updater_fake(.Idle, "2.0.2")
+	testing.expect(t, !diri_os_updater_auto_checks(), "automatic checks off")
+	diri_updater_fake_auto(true)
+	testing.expect(t, diri_os_updater_auto_checks())
+
+	p: Update_Poll
+	testing.expect(t, !update_poll_apply(&p, &u, `{"version":"2.0.1","build":"2026121201"}`), "this version")
+	testing.expect(t, !update_poll_apply(&p, &u, `{"error":"unavailable"}`), "a 503")
+	testing.expect_value(t, checks(), [2]i32{0, 0})
+
+	diri_updater_fake_busy(true) // Sparkle's own scheduled check is running
+	testing.expect(t, !update_poll_apply(&p, &u, newer))
+	testing.expect_value(t, checks(), [2]i32{0, 0})
+	diri_updater_fake_busy(false)
+	testing.expect(t, update_poll_apply(&p, &u, newer), "tried again on the next ask")
+	testing.expect_value(t, checks(), [2]i32{0, 1}) // the quiet one, never the person's
+	diri_updater_fake_busy(false)
+	testing.expect(t, !update_poll_apply(&p, &u, newer), "the same version again")
+	testing.expect_value(t, checks(), [2]i32{0, 1})
+	testing.expect(t, update_poll_apply(&p, &u, `{"version":"2.0.3","build":"2026121401"}`), "a later one")
+	testing.expect_value(t, checks(), [2]i32{0, 2})
+
+	p = {}
+	diri_updater_fake(.Checking, "2.0.2") // somebody pressed Check for Updates
+	diri_updater_fake_auto(true)
+	diri_updater_fake_busy(false)
+	testing.expect(t, !update_poll_apply(&p, &u, newer))
+	diri_updater_fake(.Ready, "2.0.2") // already downloaded and waiting
+	diri_updater_fake_auto(true)
+	testing.expect(t, !update_poll_apply(&p, &u, newer))
+	testing.expect_value(t, checks()[1], 0)
 }

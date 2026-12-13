@@ -67,6 +67,7 @@ reply_head_for :: proc(before: []Store_Message, model, thread_model: string) -> 
 	saw_prompt := false
 	for j := len(before) - 1; j >= 0; j -= 1 {
 		p := &before[j]
+		if reply_bare_steered(p) do continue // not drawn, so it can't head the next reply
 		if p.from_user {
 			saw_prompt = true
 			continue
@@ -266,7 +267,8 @@ user_bubble_max_w :: #force_inline proc(col_w: f32) -> f32 {
 }
 
 // Draws the attachment row with its top-right corner at (right_x, y). Returns the row rect.
-draw_user_attachments :: proc(dl: ^Draw_List, atts: []string, right_x, y, max_w: f32, th: ^Theme) -> Rect {
+// zoom_key identifies the message for attachment_zoom.odin (the attachment's index is added).
+draw_user_attachments :: proc(dl: ^Draw_List, atts: []string, right_x, y, max_w: f32, th: ^Theme, zoom_key: u64 = 0) -> Rect {
 	L := user_att_layout(atts, max_w)
 	if L.count == 0 do return {}
 	outline := th.dark ? Color{1, 1, 1, 0.10} : Color{0, 0, 0, 0.10}
@@ -279,7 +281,8 @@ draw_user_attachments :: proc(dl: ^Draw_List, atts: []string, right_x, y, max_w:
 		if it.is_img {
 			draw_rect(dl, r, th.surfaces[2], USER_THUMB_R)
 			cbuf: [1024]u8
-			if len(p) < len(cbuf) {
+			lifted := zoom_thumb(dl, r, p, zoom_key | u64(it.idx), true, USER_THUMB_R) // attachment_zoom.odin: open, leaves its slot
+			if !lifted && len(p) < len(cbuf) {
 				copy(cbuf[:], p)
 				cbuf[len(p)] = 0
 				iw, ih, u0, v0, u1, v1: f32
@@ -397,4 +400,20 @@ chat_user_block_h :: proc(m: ^Store_Message, col_w, body_pt: f32) -> (att_h, bub
 // Space above a reply's content: its head plus the pad that puts the first line on the logo.
 chat_reply_pre_h :: proc(m: ^Store_Message, k: Reply_Head, steps_drawn: bool) -> f32 {
 	return reply_head_h(k) + reply_content_pad(m, steps_drawn)
+}
+
+// What the daemon leaves in a reply the person steered away from before it said anything
+// (daemon.odin, live_turns.odin, group_chat.odin). It stays in the store as a marker and is never shown.
+STEERED_TEXT :: "(Steered)"
+
+// A steered-away reply, or tagged agent's block, with nothing else in it: no work or answers.
+reply_bare_steered :: proc(m: ^Store_Message) -> bool {
+	if m.from_user || m.text != STEERED_TEXT do return false
+	return len(m.steps) == 0 && len(m.asked) == 0 && !m.mention.pending && !m.mention.failed
+}
+
+// Such a reply is not drawn, unless it is live or has subagents under it.
+reply_steered_away :: proc(m: ^Store_Message, live: bool, thread_id: string, mi: int) -> bool {
+	if live || !reply_bare_steered(m) do return false
+	return len(subagents_parent_steps(m, thread_id, mi)) == 0
 }

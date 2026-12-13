@@ -428,7 +428,7 @@ daemon_tag_agent_op :: proc(d: ^Daemon, client_fd: i32, obj: json.Object) {
 		waits := live_choose(d, &d.state.threads[cidx], spec, req_cwd, true) == .Queue
 		if bi := group_find_pending(&d.state.threads[pidx], child_id); bi >= 0 && !waits {
 			txt, worked := group_child_text(&d.state.threads[cidx])
-			group_settle_block(&d.state.threads[pidx].messages[bi], len(txt) > 0 ? txt : "(Steered)", worked, "")
+			group_settle_block(&d.state.threads[pidx].messages[bi], len(txt) > 0 ? txt : STEERED_TEXT, worked, "")
 		}
 
 		pth := &d.state.threads[pidx]

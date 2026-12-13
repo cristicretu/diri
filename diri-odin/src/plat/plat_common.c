@@ -601,6 +601,7 @@ static DiriMetrics g_metrics;
 static DiriVoidFn g_first_cb, g_quit_fn;
 static void *g_first_ctx;
 static int32_t g_wakes_render, g_wakes_after;
+static int32_t g_timer_fires; // timed wakes that came due (headless live counts, as platform_macos.m's hl_wake(1))
 
 // Tests: only this thread's requests count, as the others belong to tests running beside it.
 static bool g_owner_only;
@@ -730,7 +731,7 @@ bool plat_tick(double *wait_ms) {
     // Take what arrived now; draw only if something on screen changed.
     if (main_ready && (!g_pump_fn || g_pump_fn())) g_dirty = true;
     if (term_ready && (!g_term_pump_fn || g_term_pump_fn())) g_dirty = true;
-    if (g_render_at && now >= g_render_at) { g_render_at = 0; g_dirty = true; }
+    if (g_render_at && now >= g_render_at) { g_render_at = 0; g_dirty = true; g_timer_fires++; }
     now = plat_now_ms();
     bool due = g_dirty;
     double wait = -1;
@@ -777,6 +778,7 @@ void diri_os_set_anim_fps(int32_t fps) { g_anim_fps = fps < 1 ? 1 : fps; }
 int32_t diri_os_anim_fps(void) { return g_anim_fps; }
 bool diri_os_window_is_key(void) { return g_key; }
 bool diri_os_app_is_active(void) { return g_key; }
+bool diri_os_window_is_shown(void) { return g_shown; }
 bool diri_os_scroller_overlay(void) { return true; }
 void diri_os_set_cursor(int32_t kind) {
     if (kind == g_cursor) return;
@@ -914,7 +916,12 @@ bool diri_os_headless_take_timer(void) {
     g_render_at = 0;
     return true;
 }
-void diri_os_headless_live_counts(int32_t *w4, int32_t *loops) { if (w4) memset(w4, 0, 16); if (loops) *loops = 0; }
+// w4 by kind: request, timer, socket, pty. The timer's is counted where plat_tick takes it, so a
+// wait that sleeps past the deadline (diri_os_headless_wait) still reports the timed wake.
+void diri_os_headless_live_counts(int32_t *w4, int32_t *loops) {
+    if (w4) { memset(w4, 0, 16); w4[1] = g_timer_fires; }
+    if (loops) *loops = 0;
+}
 void diri_os_wake_counts(int32_t *render, int32_t *after) {
     if (render) *render = g_wakes_render;
     if (after) *after = g_wakes_after;

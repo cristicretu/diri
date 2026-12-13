@@ -392,19 +392,20 @@ LIVE_PNG_OUT :: #config(LIVE_PNG_OUT, "")
 test_live_composer_png :: proc(t: ^testing.T) {
 	when LIVE_PNG_OUT == "" do return
 	defer free_all(context.temp_allocator)
-	W, H :: f32(720), f32(780)
+	W, H :: f32(720), f32(870)
 	testing.expect(t, diri_os_headless_init(2.0, 1.0), "Metal headless")
 	os.make_directory(LIVE_PNG_OUT)
 	app := &g_app
 	spec := model_spec_by_id("claude-opus-5-5")
-	Shot :: struct {label, draft: string, th: Store_Thread, queued: bool}
+	Shot :: struct {label, draft: string, th: Store_Thread, queued: bool, steer: bool}
 	shots := [?]Shot{
-		{"Idle", "", {}, false},
-		{"Only subagents running", "", {background = true, live_ok = true}, false},
-		{"Only subagents running, with a draft", "and check the tests too", {background = true, live_ok = true}, false},
-		{"Main agent working, with a draft", "and check the tests too", {running = true, live_ok = true}, false},
-		{"Main agent working, one queued", "", {running = true, live_ok = true}, true},
-		{"Steering would end a subagent, one queued", "and check the tests too", {running = true}, true},
+		{"Idle", "", {}, false, false},
+		{"Only subagents running", "", {background = true, live_ok = true}, false, false},
+		{"Only subagents running, with a draft", "and check the tests too", {background = true, live_ok = true}, false, false},
+		{"Main agent working, with a draft", "and check the tests too", {running = true, live_ok = true}, false, false},
+		{"Main agent working, steering a draft", "and check the tests too", {running = true, live_ok = true}, false, true},
+		{"Main agent working, one queued", "", {running = true, live_ok = true}, true, false},
+		{"Steering would end a subagent, one queued", "and check the tests too", {running = true}, true, false},
 	}
 	for dark in ([2]bool{true, false}) {
 		qcap: i32
@@ -419,6 +420,7 @@ test_live_composer_png :: proc(t: ^testing.T) {
 			field_clear(&app.composer_field)
 			_ = field_append_text(&app.composer_field, s.draft, true)
 			app.client.has_state = true
+			app.followup_mode = s.steer ? .Steer : .Queue
 			draw_text(&dl, s.label, 20, y, 11.5, th.text_muted, .Regular)
 			y += 18 + (s.queued ? 44 : 0)
 			r := Rect{20, y, W - 40, 72}
@@ -431,6 +433,7 @@ test_live_composer_png :: proc(t: ^testing.T) {
 			y += 72 + 16
 		}
 		field_clear(&app.composer_field)
+		app.followup_mode = .Queue
 		bg := th.surfaces[0]
 		bg[3] = 1
 		path := fmt.tprintf("%s/composer-%s.png", LIVE_PNG_OUT, dark ? "dark" : "light")
@@ -523,6 +526,35 @@ test_live_claude_split_reply_png :: proc(t: ^testing.T) {
 	bg[3] = 1
 	path := fmt.tprintf("%s/split-reply.png", LIVE_PNG_OUT)
 	testing.expect(t, diri_os_headless_render_png(strings.clone_to_cstring(path, context.temp_allocator), dl.count, W, H, &bg[0]), path)
+}
+
+@(test)
+test_steered_away_reply_is_hidden :: proc(t: ^testing.T) {
+	m := Store_Message{text = STEERED_TEXT}
+	testing.expect(t, reply_steered_away(&m, false, "t-steer", 1), "a steered reply with nothing in it is not drawn")
+	testing.expect(t, !reply_steered_away(&m, true, "t-steer", 1), "a live reply is always drawn")
+	m.from_user = true
+	testing.expect(t, !reply_steered_away(&m, false, "t-steer", 1), "a person's message is always drawn")
+	m.from_user = false
+	append(&m.steps, "Read main.odin")
+	defer delete(m.steps)
+	testing.expect(t, !reply_steered_away(&m, false, "t-steer", 1), "work done before the steer stays visible")
+	w := Store_Message{text = "Half an answer"}
+	testing.expect(t, !reply_steered_away(&w, false, "t-steer", 1), "words written before the steer stay visible")
+
+	// A tagged agent's block, replaced by a second tag before it said anything.
+	b := Store_Message{text = STEERED_TEXT, mention = {is_cross_agent = true, child_thread_id = "t-child"}}
+	testing.expect(t, reply_steered_away(&b, false, "t-steer", 1), "a replaced block with nothing in it is not drawn")
+	b.mention.pending = true
+	testing.expect(t, !reply_steered_away(&b, false, "t-steer", 1), "a block still typing is drawn")
+
+	// The hidden reply doesn't head the next one: after it, the same agent starts fresh.
+	msgs := [?]Store_Message{
+		{from_user = true, text = "do X"},
+		{text = STEERED_TEXT, model_id = "claude-opus-5-5"},
+		{text = "done", model_id = "codex"},
+	}
+	testing.expect_value(t, reply_head_kind(msgs[:], 2, "claude-opus-5-5"), Reply_Head.First)
 }
 
 // A child whose agent ends its turn while its subagents run on: the parent's chat gets the reply

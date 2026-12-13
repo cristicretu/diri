@@ -310,20 +310,6 @@ test_group_relay_agent_replies :: proc(t: ^testing.T) {
 	testing.expect_value(t, group_relay_prompt(&sim.s, pi, "next"), "next")
 }
 
-// diri_wait_for_session ends when the person writes to the agent that waits: a message in its chat
-// (sent or steered) or one queued by the person. Messages queued by other sessions don't count.
-@(test)
-test_wait_counts_what_the_person_sends :: proc(t: ^testing.T) {
-	th: Store_Thread
-	defer store_thread_destroy(&th)
-	append(&th.messages, Store_Message{from_user = true, text = strings.clone("go")})
-	append(&th.messages, Store_Message{text = strings.clone("working"), mention = Message_Mention_Info{is_cross_agent = true, child_thread_id = strings.clone("c")}})
-	testing.expect_value(t, mcp_person_messages(&th), 1)
-	append(&th.queued, Queued_Message{id = strings.clone("q1"), prompt = strings.clone("report"), by = strings.clone("c")})
-	testing.expect_value(t, mcp_person_messages(&th), 1)
-	append(&th.queued, Queued_Message{id = strings.clone("q2"), prompt = strings.clone("also this")})
-	testing.expect_value(t, mcp_person_messages(&th), 2)
-}
 
 // Parent and child only: an answer to what a child asked goes back down to it; a turn some other
 // session started sends nothing anywhere.

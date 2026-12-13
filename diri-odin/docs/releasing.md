@@ -1,8 +1,42 @@
 # Releasing Diri
 
-The macOS build is made on the maintainer's Mac (`scripts/package_beta.sh`,
-`scripts/package_cutover.sh`; see [cutover.md](cutover.md)). This page covers Linux and Windows,
-which GitHub Actions builds.
+Every release goes through one command, on the maintainer's Mac:
+
+```sh
+DIRI1_APP=<a published 1.0 0.12 diri.app> scripts/release.sh 2.0.5 --notes notes.md
+```
+
+It publishes the Mac half first and Linux and Windows when they are ready:
+
+1. Checks before anything is published: `gh` is signed in, the notes file and the 1.0 app exist,
+   the version is above the newest `odin-v` release, neither `odin-v2.0.5` nor `v2.0.5` exists, and
+   the Odin checks (`linux`, `macos`, `windows` in `odin-platforms.yml`) passed on the commit being
+   built. Pending checks are waited for; failed ones stop it unless `--allow-red`.
+2. A clean worktree of origin/main at that fixed commit, in a temp folder (`DIRI_RELEASE_WORK`,
+   default `$TMPDIR/diri-release-<version>`), never your checkout.
+3. It pushes the `odin-v2.0.5` tag at that commit, so `odin-release.yml` builds Linux and Windows
+   while the Mac builds and notarizes (`package_cutover.sh --everyone`, see
+   [cutover.md](cutover.md)).
+4. Mac, as soon as it is notarized: the `odin-v2.0.5` release, `diri-appcast.xml` on `odin-latest`
+   (Diri 2 Macs), `appcast-v2.json` on `updates` (Diri 1.0 Macs), the `v2.0.5` release for Homebrew,
+   then `check_release_channels.py`. If the workflow finished first, its draft gets the Mac files
+   and is published instead.
+5. Linux and Windows: it waits for the workflow, checks every file in `odin-release.json` against
+   the release (size, SHA-256, URL) and `SHA256SUMS-linux-windows`, then uploads `odin-release.json`
+   to `odin-latest`.
+6. It prints what is live where and what `https://telemetry.diri.sh/latest` reports.
+
+If the Linux or Windows build fails, the Mac release stays and `odin-release.json` is not
+uploaded, so installed Linux and Windows copies stay on the previous version. It names the failed
+jobs; fix them (or `gh run rerun <run> --failed`), then `scripts/release.sh 2.0.5 --desktop-only`.
+If the Mac build fails after the tag is pushed, nothing is published (the workflow's release is a
+draft); fix it and run again with `--resume`, which builds the tag's commit.
+
+`--dry-run` does every check and the Mac build (signed, not notarized; `SKIP_BUILD=1` skips it)
+and prints each publishing command instead of running it. The log is `release.log` in the work
+folder.
+
+The rest of this page covers Linux and Windows, which GitHub Actions builds.
 
 ## Linux and Windows
 
@@ -21,7 +55,9 @@ on a Mac over SSH. The Linux packages are built on Ubuntu 22.04 and need glibc 2
 a virtual display and uninstalls it. Pull requests that touch packaging run it too; their packages
 are the run's artifacts.
 
-### Cutting a release
+### Cutting a release by hand
+
+`scripts/release.sh` does this; these are the steps it runs.
 
 1. Tag the commit and push the tag: `git tag odin-v2.0.1 <sha> && git push origin odin-v2.0.1`.
    The version is the tag without `odin-v` (`2.0.1`, or `2.0.1-beta.3`).
@@ -48,7 +84,14 @@ files a failed run left out.
 ### How installed copies update
 
 Release builds read `odin-release.json` from the `odin-latest` release 20 seconds after launch and
-every 6 hours, and from Settings › About › Check for updates (`src/updater_desktop.odin`).
+every 6 hours, and from Settings › General › Check for updates (the last row) (`src/updater_desktop.odin`).
+
+Between those checks, release builds on every system ask `https://telemetry.diri.sh/latest` every
+15 minutes (and when the app comes to the front, at most every 5) for the newest version
+(`src/update_poll.odin`, `telemetry/worker/src/latest.ts`). When it is newer, the app runs its
+normal check at once: Sparkle's background check on macOS, the check above elsewhere. So a release
+reaches running copies within about 16 minutes of its feed going up (the Worker caches for one).
+Without automatic update checks there are no requests; dev builds ask only with `DIRI_UPDATE_POLL=1`.
 
 - **AppImage**: downloads the new AppImage next to the running one, checks its size and SHA-256,
   and shows "Update ready". Restart to update renames it over the old file and opens it.
@@ -56,7 +99,7 @@ every 6 hours, and from Settings › About › Check for updates (`src/updater_d
   on Restart to update runs it silently. It waits for the app to quit, installs the new version in
   its own folder (the daemon may still be running from the old one), opens it, and removes older
   folders nothing runs from.
-- **.deb and Windows zip**: Settings › About shows "Download 2.0.1", which opens the release page.
+- **.deb and Windows zip**: Settings › General shows "Download 2.0.1" on its last row, which opens the release page.
 
 A download that doesn't match the size and SHA-256 in the feed is deleted, and nothing is
 installed. The feed may only point at this repository's release downloads. The trust in the feed

@@ -1,8 +1,11 @@
 package cua
 
 import "core:encoding/json"
+import "core:fmt"
+import "core:os"
 import "core:strings"
 import "core:testing"
+import "core:time"
 
 // Fixture-only tests for the agent browser bridge, timing trace and the
 // surface routing fixes. No browser, network or desktop access.
@@ -312,4 +315,100 @@ test_surface_prefix_and_http_completion :: proc(t: ^testing.T) {
 	full := "HTTP/1.1 200 OK\r\nContent-Length: 10\r\n\r\n1234567890"
 	testing.expect(t, !http_response_complete(transmute([]u8)string(partial)))
 	testing.expect(t, http_response_complete(transmute([]u8)string(full)), "stop reading at Content-Length, not at the timeout")
+}
+
+@(test)
+test_ext_enrich_upload_steps_and_mime :: proc(t: ^testing.T) {
+	defer free_all(context.temp_allocator)
+	testing.expect_value(t, ext_mime_for_path("/tmp/spec.PNG"), "image/png")
+	testing.expect_value(t, ext_mime_for_path("/tmp/photo.jpeg"), "image/jpeg")
+	testing.expect_value(t, ext_mime_for_path("/tmp/doc.pdf"), "application/pdf")
+	testing.expect_value(t, ext_mime_for_path("/tmp/data.bin"), "application/octet-stream")
+	testing.expect_value(t, ext_basename("/Users/test/launch-spec.png"), "launch-spec.png")
+	testing.expect_value(t, ext_basename("plain.txt"), "plain.txt")
+
+	// Non-upload steps pass through unchanged.
+	plain := `[{"op":"click","ref":"@e1"}]`
+	testing.expect_value(t, ext_enrich_upload_steps(plain, context.temp_allocator), plain)
+
+	// Upload step with a real temp PNG gets enriched with file_data [{name, mime, b64}].
+	tmp_path := fmt.tprintf("/tmp/diri-cua-test-upload-%d.png", time.time_to_unix_nano(time.now()))
+	payload := []u8{0x89, 'P', 'N', 'G', 0x0d, 0x0a, 0x1a, 0x0a}
+	werr := os.write_entire_file(tmp_path, payload)
+	testing.expect(t, werr == nil, "write temp test png")
+	defer _ = os.remove(tmp_path)
+
+	in_json := fmt.tprintf(`[{{"op":"upload","paths":[%q]}}]`, tmp_path)
+	out_json := ext_enrich_upload_steps(in_json, context.temp_allocator)
+	testing.expect(t, strings.contains(out_json, `"file_data"`), "upload step should carry base64 file_data for paste/drop")
+	testing.expect(t, strings.contains(out_json, `"image/png"`), "upload step should infer image/png mime")
+	testing.expect(t, strings.contains(out_json, `"iVBORw0KGgo="`), "upload step should base64-encode PNG header")
+}
+
+@(test)
+test_ext_version_and_web_preserve_constants :: proc(t: ^testing.T) {
+	testing.expect_value(t, EXT_EXPECTED_VERSION, "1.4.0")
+	testing.expect_value(t, CUA_ACT_WEB_EDITOR_PRESERVE, i32(6))
+}
+
+@(test)
+test_select_text_action_parsing :: proc(t: ^testing.T) {
+	defer free_all(context.temp_allocator)
+	raw := `[{"op":"fill","ref":"@e5","select_text":"Q2 budget","text":"Q3 budget"},{"op":"type","select_text":"ship date"}]`
+	v, err := json.parse(transmute([]u8)raw, allocator = context.temp_allocator)
+	testing.expect(t, err == .None, "actions json must parse")
+	arr := v.(json.Array)
+	acts := mcp_parse_actions_array(arr)
+	testing.expect_value(t, len(acts), 2)
+	f0 := acts[0].(Act_Fill)
+	testing.expect_value(t, f0.sref, "e5")
+	testing.expect_value(t, f0.select_text, "Q2 budget")
+	testing.expect_value(t, f0.text, "Q3 budget")
+	f1 := acts[1].(Act_Fill)
+	testing.expect_value(t, f1.select_text, "ship date")
+	testing.expect_value(t, f1.text, "")
+
+	kraw := `[{"op":"key","key":"b","mods":8},{"op":"key","key":"b","mods":["cmd","shift"]},{"op":"key","key":"Cmd+Shift+z"}]`
+	kv, kerr := json.parse(transmute([]u8)kraw, allocator = context.temp_allocator)
+	testing.expect(t, kerr == .None, "key actions json must parse")
+	kacts := mcp_parse_actions_array(kv.(json.Array))
+	testing.expect_value(t, len(kacts), 3)
+	testing.expect_value(t, kacts[0].(Act_Key).mods, u8(8))
+	testing.expect_value(t, kacts[1].(Act_Key).mods, u8(9))
+	testing.expect_value(t, kacts[2].(Act_Key).key, "z")
+	testing.expect_value(t, kacts[2].(Act_Key).mods, u8(9))
+}
+
+@(test)
+test_drag_edge_delta_and_mods_parsing :: proc(t: ^testing.T) {
+	defer free_all(context.temp_allocator)
+	raw := `[{"op":"drag","from_name":"Design Review","from_edge":"bottom","dy":60},{"op":"drag","from_name":"Standup","to_name":"Thu 14:00","mods":["alt"]}]`
+	v, err := json.parse(transmute([]u8)raw, allocator = context.temp_allocator)
+	testing.expect(t, err == .None, "drag actions json must parse")
+	acts := mcp_parse_actions_array(v.(json.Array))
+	testing.expect_value(t, len(acts), 2)
+	d0 := acts[0].(Act_Drag)
+	testing.expect_value(t, d0.from_name, "Design Review")
+	testing.expect_value(t, d0.from_edge, "bottom")
+	testing.expect_value(t, d0.dy, f32(60))
+	testing.expect(t, d0.has_delta, "dy sets has_delta")
+	d1 := acts[1].(Act_Drag)
+	testing.expect_value(t, d1.from_name, "Standup")
+	testing.expect_value(t, d1.to_name, "Thu 14:00")
+	testing.expect_value(t, d1.mods, u8(4))
+
+	sraw := `[{"op":"select_text","ref":"@e18","find":"typing in here","replace":"DIRI CUA"},{"op":"select_text","ref":"@e18","text":"examples"},{"op":"select_text","ref":"@e18","select_text":"examples","text":"examples"}]`
+	sv, serr := json.parse(transmute([]u8)sraw, allocator = context.temp_allocator)
+	testing.expect(t, serr == .None, "select_text op alias must parse")
+	sacts := mcp_parse_actions_array(sv.(json.Array))
+	testing.expect_value(t, len(sacts), 3)
+	sf0 := sacts[0].(Act_Fill)
+	testing.expect_value(t, sf0.select_text, "typing in here")
+	testing.expect_value(t, sf0.text, "DIRI CUA")
+	sf1 := sacts[1].(Act_Fill)
+	testing.expect_value(t, sf1.select_text, "examples")
+	testing.expect_value(t, sf1.text, "")
+	sf2 := sacts[2].(Act_Fill)
+	testing.expect_value(t, sf2.select_text, "examples")
+	testing.expect_value(t, sf2.text, "")
 }

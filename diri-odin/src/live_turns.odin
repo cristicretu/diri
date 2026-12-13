@@ -419,7 +419,7 @@ live_leave_message :: proc(d: ^Daemon, th: ^Store_Thread, job: ^Daemon_Job) {
 	daemon_set_worked(job, msg)
 	if len(strings.trim_space(msg.text)) == 0 {
 		delete(msg.text)
-		msg.text = strings.clone("(Steered)")
+		msg.text = strings.clone(STEERED_TEXT)
 		daemon_broadcast_replace_text(d, th.id, job.msg_idx, msg.text)
 	}
 	cua_turn_end(job, job.model_id, "steered")

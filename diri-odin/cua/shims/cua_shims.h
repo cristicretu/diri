@@ -72,8 +72,9 @@ enum {
     CUA_ACT_OK_VERIFIED    = 1,
     CUA_ACT_OK_UNVERIFIED  = 2,
     CUA_ACT_STALE_REF      = 3,
-    CUA_ACT_POLICY_REFUSED = 4,
-    CUA_ACT_UNCERTAIN      = 5,
+    CUA_ACT_POLICY_REFUSED      = 4,
+    CUA_ACT_UNCERTAIN           = 5,
+    CUA_ACT_WEB_EDITOR_PRESERVE = 6,
 };
 
 typedef struct {
@@ -181,6 +182,17 @@ int32_t cua_hal_ax_insert_text(
     char *method_out,
     int32_t method_cap
 );
+// Selects `needle` inside an AX text area/field (and replaces only it when `replacement` != NULL && replacement[0] != 0).
+int32_t cua_hal_ax_select_text(
+    int32_t pid,
+    uint32_t window_id,
+    uint64_t native_id,
+    const char *needle,
+    const char *replacement,
+    int32_t nth,
+    char *method_out,
+    int32_t method_cap
+);
 int32_t cua_hal_ax_scroll(
     int32_t pid,
     uint32_t window_id,
@@ -206,6 +218,19 @@ int32_t cua_hal_capture_window_ocr(
     CuaRawNode *out,
     int32_t cap
 );
+int32_t cua_hal_capture_window_ocr_region(
+    uint32_t window_id,
+    int32_t max_w,
+    int32_t max_h,
+    float crop_x,
+    float crop_y,
+    float crop_w,
+    float crop_h,
+    CuaRawNode *out,
+    int32_t cap
+);
+// Asynchronously warms the Vision ANE model once per process (zero-blocking).
+void cua_hal_warm_ocr_async(void);
 
 // Captures a single window as a resized JPEG (optional Set-of-Marks boxes). Caller frees with cua_hal_free_bytes.
 int32_t cua_hal_capture_window_jpeg(
@@ -224,6 +249,10 @@ void cua_hal_free_bytes(uint8_t *ptr);
 int32_t cua_hal_clipboard_read(uint8_t **out_text, uint8_t **out_html, int32_t *out_html_len);
 // Writes UTF-8 plain text to the macOS general pasteboard.
 bool    cua_hal_clipboard_write(const char *utf8_text);
+// Pastes local files/images into a background window via NSPasteboard file URLs + Edit > Paste (restores user's pasteboard).
+bool    cua_hal_paste_files(int32_t pid, uint32_t window_id, const char *const *paths, int32_t count, bool physical_keycode_only);
+// Atomically pastes UTF-8 text into a background window via NSPasteboard + Edit > Paste (restores user's pasteboard).
+bool    cua_hal_paste_text(int32_t pid, uint32_t window_id, const char *utf8_text, bool physical_keycode_only);
 // Extracts UTF-8 text from a local file path or HTTP(S) PDF URL using Apple PDFKit (caller frees out_text with cua_hal_free_bytes).
 int32_t cua_hal_extract_pdf_text(const char *path_or_url, uint8_t **out_text, int32_t max_chars);
 
@@ -237,6 +266,7 @@ bool cua_hal_post_text(int32_t pid, const char *utf8_text);
 bool cua_hal_post_text_ex(int32_t pid, uint32_t window_id, const char *utf8_text, bool physical_keycode_only, char *method_out, int32_t method_cap);
 bool cua_hal_post_swipe(int32_t pid, uint32_t window_id, float x0, float y0, float x1, float y1, uint16_t duration_ms);
 bool cua_hal_post_drag(int32_t pid, uint32_t window_id, float x0, float y0, float x1, float y1, uint16_t duration_ms);
+bool cua_hal_post_drag_ex(int32_t pid, uint32_t window_id, float x0, float y0, float x1, float y1, uint16_t duration_ms, uint32_t mods);
 
 // ── Agent cursor overlay (shims/macos_cua_overlay.m) ─────────────────────────
 bool    cua_hal_gui_session_available(void);
@@ -248,6 +278,11 @@ void    cua_hal_cursor_overlay(const CuaCursorOverlayEvent *ev);
 int32_t cua_hal_overlay_window_count(void);     // any thread; live lane windows
 int32_t cua_hal_overlay_describe_lane(uint32_t slot, char *out, int32_t cap);
 bool    cua_hal_overlay_render_png(const char *path, bool dark, int32_t lanes, const uint32_t *rgba, const char *const *labels);
+// The edge light: stills and GIF frames (scene 0 one window, 1 three agents), GPU ms per frame,
+// and whether its GPU state is held (only while a lane shows it).
+bool    cua_hal_rim_render_png(const char *path, int32_t scene, bool dark, bool rim, float motion, float alive, float reveal, float cursor_alpha);
+double  cua_hal_rim_gpu_ms(int32_t w_px, int32_t h_px, int32_t frames);
+bool    cua_hal_rim_gpu_alive(void);
 
 // ── Background-first focus control ───────────────────────────────────────────
 

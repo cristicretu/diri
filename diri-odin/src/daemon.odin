@@ -494,7 +494,7 @@ daemon_supersede_active_job :: proc(d: ^Daemon, thread_id: string) -> bool {
 		}
 		if len(strings.trim_space(msg.text)) == 0 {
 			delete(msg.text)
-			msg.text = strings.clone("(Steered)")
+			msg.text = strings.clone(STEERED_TEXT)
 		}
 	}
 	if len(job.remote_host) > 0 do remote_chat_kill(job.remote_host, job.remote_sid)
@@ -692,7 +692,7 @@ build_mention_context_prompt :: proc(
 daemon_append_turn :: proc(d: ^Daemon, th: ^Store_Thread, spec: Model_Spec, prompt, req_cwd: string, attachments: []string, mention: Message_Mention_Info, open: bool, prompt_at := -1) -> int {
 	delete(th.model_id)
 	th.model_id = strings.clone(spec.id)
-	if len(req_cwd) > 0 && th.cwd != req_cwd {
+	if len(req_cwd) > 0 && th.cwd != req_cwd && !th.cwd_fixed {
 		delete(th.cwd)
 		th.cwd = strings.clone(req_cwd)
 	}
@@ -746,6 +746,7 @@ turn_prompt_key :: proc(th: ^Store_Thread, msg_idx: int) -> string {
 
 // Explicit cwd -> the thread's saved one -> its project -> none.
 daemon_thread_cwd :: proc(d: ^Daemon, th: ^Store_Thread, req_cwd: string) -> string {
+	if th.cwd_fixed && len(th.cwd) > 0 do return th.cwd // moved here (machine_move.odin)
 	if len(req_cwd) > 0 do return req_cwd
 	if len(th.cwd) > 0 do return th.cwd
 	if th.group_idx >= 0 && th.group_idx < len(d.state.groups) do return d.state.groups[th.group_idx].path
@@ -847,11 +848,12 @@ daemon_launch_thread_turn :: proc(
 	sid := thread_provider_sid(th, spec.provider)
 	// Claude reads the prompt from stdin so it can also receive AskUserQuestion answers (ask_user.odin).
 	stdin_prompt := spec.provider == .Claude || spec.provider == .Acp || spec.provider == .Gemini || spec.provider == .Codex // Gemini: `agy acp` (gemini_acp.odin); Codex: app-server (codex_server.odin)
-	argv := build_provider_argv(spec, sid, effective_prompt, context.temp_allocator, attachments, extra[:], stdin_prompt, perm_mode_resolved(perm_mode_for_thread(&d.state, th)))
+	argv := build_provider_argv(spec, sid, effective_prompt, context.temp_allocator, attachments, extra[:], stdin_prompt, perm_mode_resolved(perm_mode_for_thread(&d.state, th)), th.code_mode)
 	if spec.provider == .Gemini do argv = gemini_acp_argv(attachments, perm_mode_for_thread(&d.state, th))
 	if spec.provider == .Codex do argv = codex_server_argv(extra[:], perm_mode_for_thread(&d.state, th))
 	ask_apply_bin_override(spec.provider, argv)
 	acct := accounts_apply_argv(&g_accounts, spec.provider, &argv) // accounts.odin
+	if spec.provider == .Codex do mcpx_argv_env(&argv, inj.env_vars[:]) // mcpx_inject.odin: the token for shared MCP servers
 	if spec.provider == .Gemini do agy_turn_prepare(&argv, inj.env_vars[:]) // agy_mcp.odin
 	ccwd := len(cwd) > 0 ? strings.clone_to_cstring(cwd, context.temp_allocator) : cstring("")
 
@@ -912,7 +914,7 @@ daemon_launch_remote_turn :: proc(d: ^Daemon, th: ^Store_Thread, spec: Model_Spe
 	// Claude takes the prompt on stdin so AskUserQuestion can be answered (ask_user.odin).
 	stdin_prompt := spec.provider == .Claude
 	remote_extra := remote_chat_cua_extra_args(th.host, spec.provider, th.title, model_is_fast_executor(spec.id, spec.effort), context.temp_allocator)
-	argv := remote_chat_argv(build_provider_argv(spec, sid, prompt, context.temp_allocator, nil, remote_extra, stdin_prompt, perm_mode_resolved(perm_mode_for_thread(&d.state, th)))[:])
+	argv := remote_chat_argv(build_provider_argv(spec, sid, prompt, context.temp_allocator, nil, remote_extra, stdin_prompt, perm_mode_resolved(perm_mode_for_thread(&d.state, th)), th.code_mode)[:])
 	rsid := remote_new_sid()
 	fd, ok := remote_chat_start(th.host, rsid, provider_name(spec.provider), th.title, argv, th.remote_cwd, th.origin, stdin_prompt)
 	if !ok {
@@ -997,6 +999,7 @@ daemon_handle_send :: proc(d: ^Daemon, obj: json.Object) {
 		}
 		remote_chat_thread_target(&th, obj, nil)
 		approvals_daemon_new_thread(&th, obj) // approvals.odin
+		code_mode_daemon_new_thread(&th, obj) // code_mode.odin
 		inject_at(&d.state.threads, 0, th)
 		tidx = 0
 	} else {
@@ -1044,11 +1047,17 @@ daemon_handle_client_line :: proc(d: ^Daemon, client_fd: i32, line: string) {
 		tid := json_obj_str(obj, "thread_id", "")
 		daemon_stop_thread(d, tid)
 
+	case "thread_move": // machine_move.odin
+		move_daemon_thread(d, obj)
+
 	case "ask_answer", "ask_dismiss": // ask_user.odin
 		_ = ask_daemon_handle_op(d, op, obj)
 
 	case "approval_decide", "set_perm_mode", "set_project_perm_mode", "approval_rule_remove", "set_default_perm_mode": // approvals.odin
 		_ = approvals_daemon_handle_op(d, op, obj)
+
+	case "set_code_mode": // code_mode.odin
+		code_mode_daemon_handle_op(d, obj)
 
 	case "steer_queued":
 		tid := json_obj_str(obj, "thread_id", "")
@@ -1788,6 +1797,14 @@ daemon_handle_client_line :: proc(d: ^Daemon, client_fd: i32, line: string) {
 
 	case "commands_get": // agent_commands.odin
 		cmd_daemon_get(d, client_fd, obj)
+
+	case "mcpx_get", "mcpx_upsert", "mcpx_delete", "mcpx_settings", "mcpx_signin", "mcpx_signout", "mcpx_check", "mcpx_import": // mcpx_service.odin
+		// Changes come from the app; agents ask through mcpx_tool, which the person approves.
+		if op == "mcpx_get" || mcpx_client_is_app(d, client_fd) do _ = mcpx_daemon_handle_op(d, client_fd, op, obj)
+	case "mcpx_tool": // mcpx_ask.odin
+		mcpx_tool_op(d, client_fd, obj)
+	case "mcpx_answer":
+		mcpx_answer_op(d, client_fd, obj)
 
 	case "shutdown", "hello", "daemon_status", "daemon_upgrade": // daemon_handoff.odin
 		_ = daemon_handoff_handle_op(d, client_fd, op, obj)
@@ -2661,6 +2678,8 @@ daemon_run :: proc(sock_path, state_path: string) -> int {
 	}
 	if is_owner_daemon do phone_boot(&d) // phone_net.odin: the iPhone app's API, when it is on
 	defer phone_stop()
+	if is_owner_daemon do mcpx_boot(diri_data_dir(context.temp_allocator)) // mcpx_service.odin: shared MCP servers
+	defer mcpx_shutdown()
 	dterm_catch_sigterm()
 	daemon_launchd_sweep(sock_path) // daemon_launchd.odin: finished jobs of earlier daemons
 	out_pending := false
@@ -2723,6 +2742,12 @@ daemon_run :: proc(sock_path, state_path: string) -> int {
 			poll_fds[nfds] = pfd
 			nfds += 1
 		}
+		mcpx_slot: i32 = -1
+		if mfd := mcpx_daemon_fd(); mfd >= 0 && nfds < 128 { // mcpx_service.odin
+			mcpx_slot = nfds
+			poll_fds[nfds] = mfd
+			nfds += 1
+		}
 
 		timeout_ms: i32 = (len(d.jobs) > 0 || len(d.title_jobs) > 0 || len(d.events.pending_debounces) > 0) ? 25 : 250
 		if out_pending do timeout_ms = 250 // POLLOUT wakes the loop when a lagging client can take more
@@ -2746,6 +2771,7 @@ daemon_run :: proc(sock_path, state_path: string) -> int {
 		}
 
 		if phone_slot >= 0 && poll_ready[phone_slot] != 0 do phone_daemon_tick(&d)
+		if mcpx_slot >= 0 && poll_ready[mcpx_slot] != 0 do mcpx_daemon_tick(&d)
 
 		// 2. Drain client commands
 		ci := 0
@@ -2794,6 +2820,7 @@ daemon_run :: proc(sock_path, state_path: string) -> int {
 			}
 			if closed {
 				cua_ask_client_gone(&d, d.clients[ci].fd) // cua_ask.odin
+				mcpx_ask_client_gone(&d, d.clients[ci].fd) // mcpx_ask.odin
 				diri_fd_close(d.clients[ci].fd)
 				delete(d.clients[ci].rx_buf)
 				delete(d.clients[ci].tx)
