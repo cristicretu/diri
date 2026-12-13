@@ -33,6 +33,7 @@ Agent_Session :: struct {
 	curr_idx:      int,
 
 	focus_note:    string, // set when an app came to the front during the running batch (heap)
+	vision_mode:   bool,   // sticky when cua_observe(mode:"vision") was requested on a desktop window
 }
 
 Session_Manager :: struct {
@@ -292,7 +293,10 @@ session_act_batch :: proc(
 		}
 	}
 
-	for act in actions {
+	is_mirror := surface_id_prefix(surface_id) == "mirror"
+	last_was_wait := false
+	last_was_home := false
+	for act, idx in actions {
 		snap := session_curr_snapshot(s)
 		ok, aerr := registry_exec_action(reg, sm, s, snap, act)
 		if !ok {
@@ -300,20 +304,50 @@ session_act_batch :: proc(
 			break
 		}
 		report.executed += 1
+		_, is_wait := act.(Act_Wait_Idle)
+		last_was_wait = is_wait
+		is_home := false
+		if ca, ok_c := act.(Act_Click); ok_c {
+			if strings.equal_fold(ca.name, "Home") {
+				is_home = true
+			} else if ca.ref > 0 && snap != nil {
+				if n, nok := snapshot_find_ref(snap, ca.ref); nok && strings.equal_fold(n.label, "Home") {
+					is_home = true
+				}
+			}
+		}
+		last_was_home = is_home
 
 		if stop_on_change && report.executed < len(actions) {
 			prev_hash := snap != nil ? snap.hash : 0
+			if is_mirror && !is_wait do time.sleep((is_home ? 420 : 260) * time.Millisecond)
 			_, _ = registry_observe(reg, sm, surface_id, agent_id, .Diff, MAX_NODES, context.temp_allocator)
 			after := session_curr_snapshot(s)
 			if after != nil && after.hash != prev_hash {
 				report.stopped_early = true
 				break
 			}
+		} else if is_mirror && !is_wait && idx + 1 < len(actions) {
+			// Give iOS / Continuity a brief beat to process touch/key animations between steps.
+			time.sleep((is_home ? 420 : 140) * time.Millisecond)
 		}
+	}
+
+	// Let mirrored iPhone video streams deliver the post-action frame before OCR diffing.
+	// Use adaptive settle: return immediately at 220 ms when the frame has already updated;
+	// if Continuity/iOS is still animating (no diff yet), wait one more beat and re-sample.
+	if is_mirror && report.executed > 0 && !last_was_wait {
+		time.sleep((last_was_home ? 320 : 220) * time.Millisecond)
 	}
 
 	// Final compact diff after the batch settles
 	diff_text, dstats, oerr := registry_observe_with_stats(reg, sm, surface_id, agent_id, .Diff, MAX_NODES, allocator)
+	if is_mirror && report.executed > 0 && !last_was_wait && len(oerr) == 0 &&
+	   dstats.added == 0 && dstats.removed == 0 && dstats.changed == 0 {
+		time.sleep(260 * time.Millisecond)
+		delete(diff_text, allocator)
+		diff_text, dstats, oerr = registry_observe_with_stats(reg, sm, surface_id, agent_id, .Diff, MAX_NODES, allocator)
+	}
 	if len(oerr) > 0 && len(report.error_msg) == 0 {
 		report.error_msg = strings.clone(oerr, allocator)
 	}

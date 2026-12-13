@@ -10,7 +10,6 @@ import "core:time/datetime"
 import "core:time/timezone"
 
 // ── Usage limits: pause, resume at the reset, or continue on another account ─
-// After Zeron's keep-going / account-rotate plugins and Codevisor's Auto Resume Chats.
 //
 // A chat turn that runs into the agent's plan limit is not an error. The daemon reads the limit
 // (and its reset time when the agent gives one) from the turn's own output:

@@ -151,7 +151,7 @@ favicon_for_browser :: proc(bt: ^Browser_Tab_State, now: f32) -> (uv: [4]f32, ok
 
 	switch e.state {
 	case .Ready:
-		return e.uv, true
+		e.state = .Uploading // ask the atlas every time: a full atlas starts over and the icon moves
 	case .Failed:
 		return
 	case .Unknown:

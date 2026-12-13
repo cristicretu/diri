@@ -116,6 +116,11 @@ test_live_turn_rules :: proc(t: ^testing.T) {
 	testing.expect_value(t, claude("my name", "✻ Waiting for 2 background agents to finish", "────", "❯ ", "────"), Manifest_State.Working)
 	testing.expect_value(t, claude("my name", "✻ Worked for 3s · 1 MCP task still", "  running", "────", "❯ ", "────"), Manifest_State.Working)
 	testing.expect_value(t, claude("◐ Project", "────", "❯ ", "────"), Manifest_State.Working)
+	// The same lines left in the transcript once the work is done (they flapped a row between
+	// working and finished as the panel under the prompt changed height).
+	testing.expect_value(t, claude("✳ Project", "✻ Waiting for 1 background agent to finish", "⏺ Agent \"Fix\" finished", "※ Update installed", "────", "❯ ", "────", "  4 shells · 1 agent"), Manifest_State.Idle)
+	testing.expect_value(t, claude("✳ Project", "✻ Worked for 3s · 1 MCP task still running", "⏺ Done.", "────", "❯ ", "────"), Manifest_State.Idle)
+	testing.expect_value(t, claude("my name", "✻ Waiting for 2 background agents to finish", "  ⎿  Tip: press ctrl+b", "────", "❯ ", "────"), Manifest_State.Working)
 	// Finished turns and ordinary text are not work.
 	testing.expect_value(t, claude("✳ Project", "✻ Worked for 12s", "────", "❯ ", "────"), Manifest_State.Idle)
 	testing.expect_value(t, claude("✳ Project", "* a list item… with more", "────", "❯ ", "────", "  ⏵⏵ accept edits on"), Manifest_State.Idle)

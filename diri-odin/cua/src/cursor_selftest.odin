@@ -53,18 +53,22 @@ run_cursor_selftest :: proc() {
 		time.sleep(100 * time.Millisecond)
 		count_second := cua_hal_overlay_window_count()
 
-		// Explicit hide closes the lane panel cleanly when the session ends.
+		// Explicit hide: the cursor and the edge light fade together (0.7 s), then the panel
+		// closes and the light's GPU state is dropped.
 		ev.kind = u8(Motion_Kind.Hide)
 		cua_hal_cursor_overlay(&ev)
 		time.sleep(150 * time.Millisecond)
+		count_fading := cua_hal_overlay_window_count()
+		time.sleep(800 * time.Millisecond)
 		count_after := cua_hal_overlay_window_count()
+		rim_gpu_after := cua_hal_rim_gpu_alive()
 		after_buf: [512]u8
 		an := cua_hal_overlay_describe_lane(SELFTEST_SLOT, &after_buf[0], i32(len(after_buf)))
 		front_after := cua_hal_frontmost_pid()
 
 		fmt.printf(
-			`{{"count_before":%d,"count_during":%d,"count_second":%d,"count_after":%d,"front_before":%d,"front_during":%d,"front_after":%d,"lane":%s,"lane_after":%s}}` + "\n",
-			count_before, count_during, count_second, count_after,
+			`{{"count_before":%d,"count_during":%d,"count_second":%d,"count_fading":%d,"count_after":%d,"rim_gpu_after":%v,"front_before":%d,"front_during":%d,"front_after":%d,"lane":%s,"lane_after":%s}}` + "\n",
+			count_before, count_during, count_second, count_fading, count_after, rim_gpu_after,
 			front_before, front_during, front_after,
 			len(lane) > 0 ? lane : "null",
 			an > 0 ? string(after_buf[:an]) : "null",

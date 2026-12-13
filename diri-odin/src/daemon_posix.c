@@ -116,6 +116,10 @@ int32_t diri_uds_listen(const char *path) {
 
     int fd = socket(AF_UNIX, SOCK_STREAM, 0);
     if (fd < 0) return -1;
+    // At once, not after listen(): macOS has no SOCK_CLOEXEC, and a child another thread forks
+    // meanwhile (core:os's process_start closes nothing) keeps the socket listening after we
+    // close it, so whoever probes it still finds a daemon there.
+    fcntl(fd, F_SETFD, FD_CLOEXEC);
 
     struct sockaddr_un addr;
     memset(&addr, 0, sizeof(addr));

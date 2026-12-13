@@ -5,6 +5,7 @@
 #ifdef HLSL
 #define STATIC static
 #define TEX(t, uv) t.SampleLevel(t##_s, uv, 0)
+#define fract frac
 #define OUT(T, n, i) T n : TEXCOORD##i
 #else
 precision highp float;
@@ -16,6 +17,7 @@ precision highp int;
 #define lerp mix
 #define saturate(x) clamp(x, 0.0, 1.0)
 #define fmod mod
+#define atan2 atan
 #define TEX(t, uv) texture(t, uv)
 #endif
 
@@ -67,9 +69,11 @@ flat VARY vec4 v_fade;
 // shape: corner radius, border width, blur, kind. Glyphs and images sit on whole pixels; the rest
 // gets room for its soft edge.
 STATIC float2 corner_at(float4 rect, float4 shape, float2 c) {
-    if ((shape.w > 0.5 && shape.w < 1.5) || shape.w > 2.5)
+    bool beam = shape.w > 12.5 && shape.w < 13.5; // padded by its glow like a shadow
+    bool seg = shape.w > 21.5 && shape.w < 22.5; // a piece of a line, padded like a rect
+    if (((shape.w > 0.5 && shape.w < 1.5) || shape.w > 2.5) && !beam && !seg)
         return floor(rect.xy * scale + 0.502) / scale + c * rect.zw;
-    float pad = shape.w > 1.5 ? shape.z * 2.5 + 2.0 : 1.0;
+    float pad = (shape.w > 1.5 && !seg) ? shape.z * 2.5 + 2.0 : 1.0;
     return rect.xy - pad + c * (rect.zw + pad * 2.0);
 }
 #ifdef HLSL
@@ -134,6 +138,328 @@ STATIC float3 oklch(float L, float C, float h) { // less chroma until sRGB can s
     return float3(gamma1(v.x), gamma1(v.y), gamma1(v.z));
 }
 
+#define BEAM_ERF erf1
+// ── Goal beam (goal_beam.odin) ─────────────────────────────────────────────
+// border-beam 1.6.0 (https://github.com/Jakubantalik/Libraries.dev, MIT, Copyright (c) 2026 Jakub
+// Antalik; docs/third-party/border-beam.txt): the rotate family's "colorful" md and sm beams, from
+// BorderBeamKit's beamRotateLayer and beam-spec.json. Colour blobs fixed to the box, seen through a
+// conic window that turns; a white (dark theme) or black (light) conic highlight on the stroke; the
+// CSS filter hue-rotate -> brightness -> saturate as W3C feColorMatrix maths.
+STATIC float beam_mask_md(float t, float dark) {
+    float v = 0.0;
+    if (t > 0.0) v = lerp(0.0, 0.0, saturate((t - 0.0) / 0.3));
+    if (t > 0.3) v = lerp(0.0, 0.1, saturate((t - 0.3) / 0.06));
+    if (t > 0.36) v = lerp(0.1, 0.35, saturate((t - 0.36) / 0.08));
+    if (t > 0.44) v = lerp(0.35, 1.0, saturate((t - 0.44) / 0.08));
+    if (t > 0.52) v = lerp(1.0, 1.0, saturate((t - 0.52) / 0.28));
+    if (t > 0.8) v = lerp(1.0, 0.35, saturate((t - 0.8) / 0.06));
+    if (t > 0.86) v = lerp(0.35, 0.1, saturate((t - 0.86) / 0.06));
+    if (t > 0.92) v = lerp(0.1, 0.0, saturate((t - 0.92) / 0.03));
+    if (t > 0.95) v = lerp(0.0, 0.0, saturate((t - 0.95) / 0.05));
+    return v;
+}
+STATIC float beam_mask_sm(float t, float dark) {
+    float v = 0.0;
+    if (t > 0.0) v = lerp(0.0, 0.0, saturate((t - 0.0) / 0.22));
+    if (t > 0.22) v = lerp(0.0, 0.12, saturate((t - 0.22) / 0.06));
+    if (t > 0.28) v = lerp(0.12, 0.4, saturate((t - 0.28) / 0.08));
+    if (t > 0.36) v = lerp(0.4, 1.0, saturate((t - 0.36) / 0.1));
+    if (t > 0.46) v = lerp(1.0, 1.0, saturate((t - 0.46) / 0.36));
+    if (t > 0.82) v = lerp(1.0, 0.4, saturate((t - 0.82) / 0.06));
+    if (t > 0.88) v = lerp(0.4, 0.12, saturate((t - 0.88) / 0.06));
+    if (t > 0.94) v = lerp(0.12, 0.0, saturate((t - 0.94) / 0.03));
+    if (t > 0.97) v = lerp(0.0, 0.0, saturate((t - 0.97) / 0.03));
+    return v;
+}
+STATIC float beam_white(float t, float dark) {
+    float v = 0.0;
+    if (t > 0.54) v = lerp(0.0, lerp(0.08, 0.1, dark), saturate((t - 0.54) / 0.03));
+    if (t > 0.57) v = lerp(lerp(0.08, 0.1, dark), lerp(0.2, 0.3, dark), saturate((t - 0.57) / 0.03));
+    if (t > 0.6) v = lerp(lerp(0.2, 0.3, dark), lerp(0.4, 0.6, dark), saturate((t - 0.6) / 0.03));
+    if (t > 0.63) v = lerp(lerp(0.4, 0.6, dark), lerp(0.55, 0.75, dark), saturate((t - 0.63) / 0.03));
+    if (t > 0.66) v = lerp(lerp(0.55, 0.75, dark), lerp(0.4, 0.6, dark), saturate((t - 0.66) / 0.03));
+    if (t > 0.69) v = lerp(lerp(0.4, 0.6, dark), lerp(0.2, 0.3, dark), saturate((t - 0.69) / 0.03));
+    if (t > 0.72) v = lerp(lerp(0.2, 0.3, dark), lerp(0.08, 0.1, dark), saturate((t - 0.72) / 0.03));
+    if (t > 0.75) v = lerp(lerp(0.08, 0.1, dark), 0.0, saturate((t - 0.75) / 0.03));
+    return v;
+}
+STATIC float beam_bloom(float t, float dark) {
+    float v = 0.0;
+    if (t > 0.58) v = lerp(0.0, lerp(0.02, 0.03, dark), saturate((t - 0.58) / 0.04));
+    if (t > 0.62) v = lerp(lerp(0.02, 0.03, dark), 0.08, saturate((t - 0.62) / 0.03));
+    if (t > 0.65) v = lerp(0.08, 0.2, saturate((t - 0.65) / 0.02));
+    if (t > 0.67) v = lerp(0.2, lerp(0.4, 0.45, dark), saturate((t - 0.67) / 0.02));
+    if (t > 0.69) v = lerp(lerp(0.4, 0.45, dark), lerp(0.6, 0.85, dark), saturate((t - 0.69) / 0.01));
+    if (t > 0.7) v = lerp(lerp(0.6, 0.85, dark), lerp(0.6, 0.85, dark), saturate((t - 0.7) / 0.005));
+    if (t > 0.705) v = lerp(lerp(0.6, 0.85, dark), lerp(0.4, 0.45, dark), saturate((t - 0.705) / 0.01));
+    if (t > 0.715) v = lerp(lerp(0.4, 0.45, dark), 0.2, saturate((t - 0.715) / 0.015));
+    if (t > 0.73) v = lerp(0.2, 0.08, saturate((t - 0.73) / 0.02));
+    if (t > 0.75) v = lerp(0.08, lerp(0.02, 0.03, dark), saturate((t - 0.75) / 0.03));
+    if (t > 0.78) v = lerp(lerp(0.02, 0.03, dark), 0.0, saturate((t - 0.78) / 0.04));
+    return v;
+}
+STATIC float4 beam_blob(float4 acc, float2 p, float2 size, float rx, float ry, float cx, float cy, float3 c, float a) {
+    float al = a * saturate(1.0 - length((p - float2(cx, cy) * size) / float2(max(rx, 0.001), max(ry, 0.001))));
+    return float4(c * al, al) + acc * (1.0 - al);
+}
+STATIC float3 beam_filter(float3 rgb, float hue_deg, float bright, float sat) {
+    float h = hue_deg * 0.01745329, c = cos(h), s = sin(h);
+    float3 r = float3(
+        dot(float3(0.213 + c * 0.787 - s * 0.213, 0.715 - c * 0.715 - s * 0.715, 0.072 - c * 0.072 + s * 0.928), rgb),
+        dot(float3(0.213 - c * 0.213 + s * 0.143, 0.715 + c * 0.285 + s * 0.140, 0.072 - c * 0.072 - s * 0.283), rgb),
+        dot(float3(0.213 - c * 0.213 - s * 0.787, 0.715 - c * 0.715 + s * 0.715, 0.072 + c * 0.928 + s * 0.072), rgb)) * bright;
+    return saturate(float3(
+        dot(float3(0.213 + 0.787 * sat, 0.715 - 0.715 * sat, 0.072 - 0.072 * sat), r),
+        dot(float3(0.213 - 0.213 * sat, 0.715 + 0.285 * sat, 0.072 - 0.072 * sat), r),
+        dot(float3(0.213 - 0.213 * sat, 0.715 - 0.715 * sat, 0.072 + 0.928 * sat), r)));
+}
+STATIC float beam_sdf(float2 p, float2 b, float r) {
+    float2 q = abs(p) - b + float2(r, r);
+    return length(max(q, float2(0.0, 0.0))) + min(max(q.x, q.y), 0.0) - r;
+}
+// One layer, premultiplied, before its opacity. layer: 0 stroke ring, 1 inner glow, 2 bloom.
+// local = from the box centre; angle = turn 0..1; hue in degrees.
+STATIC float4 beam_layer(float2 local, float2 half_size, float radius, float bw, float layer, float dark, float sm,
+                         float angle, float hue, float bright, float sat, float shadow_a, float edge_px, float blur) {
+    float2 size = half_size * 2.0;
+    float2 p = local + half_size;
+    float outer = beam_sdf(local, half_size, radius);
+    float outer_cov = 1.0 - smoothstep(-1.0, 0.0, outer);
+    float inner_cov = 1.0 - smoothstep(-1.0, 0.0, beam_sdf(local, half_size - float2(bw, bw), max(radius - bw, 0.0)));
+    float conic = fract(atan2(local.x, -local.y) / 6.28318531 + 1.0);
+    float t = fract(conic - angle);
+    if (layer > 1.5) { // bloom: the ring under blur(blur px), no window, no hue drift
+        float sg = max(blur, 0.5) * 1.41421356;
+        float band = 0.5 * (BEAM_ERF((outer + bw) / sg) - BEAM_ERF(outer / sg));
+        float a = beam_bloom(t, dark) * saturate(band);
+        float3 rgb = beam_filter(float3(dark, dark, dark), 0.0, bright, sat);
+        return float4(rgb * a, a);
+    }
+    bool inner = layer > 0.5;
+    float geom = inner ? outer_cov : outer_cov - inner_cov;
+    float mask = (inner && sm > 0.5) ? beam_mask_sm(t, dark) : beam_mask_md(t, dark);
+    if (inner && edge_px > 0.0) {
+        float ev = max(1.0 - p.y / edge_px, 1.0 - (size.y - p.y) / edge_px);
+        float eh = max(1.0 - p.x / edge_px, 1.0 - (size.x - p.x) / edge_px);
+        mask *= saturate(max(ev, 0.0) + max(eh, 0.0));
+    }
+    if (geom <= 0.0 || mask <= 0.001) return float4(0.0, 0.0, 0.0, 0.0);
+    float k = (inner && sm < 0.5) ? 0.9 : 1.0;
+    float4 acc = float4(0.0, 0.0, 0.0, 0.0);
+    if (sm < 0.5) {
+        acc = beam_blob(acc, p, size, floor(52.0 * k + 0.5), floor(48.0 * k + 0.5), 1.0, 0.271, float3(0.7059, 0.1569, 0.9412), inner ? 0.45 : 1.0);
+        acc = beam_blob(acc, p, size, floor(26.0 * k + 0.5), floor(42.0 * k + 0.5), 1.0, 0.271, float3(0.9412, 0.1961, 0.7059), inner ? 0.45 : 1.0);
+        acc = beam_blob(acc, p, size, floor(74.0 * k + 0.5), floor(32.0 * k + 0.5), 0.939, 0.0, float3(1.0, 0.4706, 0.1569), inner ? 0.45 : 1.0);
+        acc = beam_blob(acc, p, size, floor(85.0 * k + 0.5), floor(26.0 * k + 0.5), 0.55, 1.0, float3(0.1569, 0.549, 1.0), inner ? 0.45 : 1.0);
+        acc = beam_blob(acc, p, size, floor(180.0 * k + 0.5), floor(32.0 * k + 0.5), 0.744, 1.0, float3(0.3922, 0.2745, 1.0), inner ? 0.45 : 1.0);
+        acc = beam_blob(acc, p, size, floor(20.0 * k + 0.5), floor(35.0 * k + 0.5), 0.021, 0.683, float3(0.1176, 0.7255, 0.6667), inner ? 0.45 : 1.0);
+        acc = beam_blob(acc, p, size, floor(40.0 * k + 0.5), floor(70.0 * k + 0.5), 0.021, 0.683, float3(0.1961, 0.7843, 0.3137), inner ? 0.45 : 1.0);
+        acc = beam_blob(acc, p, size, floor(60.0 * k + 0.5), floor(35.0 * k + 0.5), 0.12, -0.05, float3(0.1569, 0.549, 1.0), inner ? 0.45 : 1.0);
+        acc = beam_blob(acc, p, size, floor(70.0 * k + 0.5), floor(40.0 * k + 0.5), 0.33, -0.074, float3(1.0, 0.1961, 0.3922), inner ? 0.45 : 1.0);
+    } else {
+        acc = beam_blob(acc, p, size, 11.0, 12.0, 1.0, 0.27, float3(1.0, 0.1961, 0.3922), inner ? 0.3 : 1.0);
+        acc = beam_blob(acc, p, size, 5.0, 10.0, 1.0, 0.27, float3(0.1569, 0.549, 1.0), inner ? 0.3 : 1.0);
+        acc = beam_blob(acc, p, size, 10.0, 18.0, 1.0, 0.27, float3(0.7059, 0.1569, 0.9412), inner ? 0.4 : 1.0);
+        acc = beam_blob(acc, p, size, 10.0, 17.0, 1.0, 0.27, float3(0.9412, 0.1961, 0.7059), inner ? 0.3 : 1.0);
+        acc = beam_blob(acc, p, size, 42.0, 7.0, 0.74, 1.0, float3(0.3922, 0.2745, 1.0), inner ? 0.35 : 1.0);
+        acc = beam_blob(acc, p, size, 59.0, 9.0, 0.72, -0.03, float3(1.0, 0.4706, 0.1569), inner ? 0.35 : 1.0);
+        acc = beam_blob(acc, p, size, 4.0, 8.0, 0.02, 0.68, float3(0.1176, 0.7255, 0.6667), inner ? 0.45 : 1.0);
+        acc = beam_blob(acc, p, size, 9.0, 18.0, 0.02, 0.68, float3(0.1961, 0.7843, 0.3137), inner ? 0.5 : 1.0);
+    }
+    if (!inner) {
+        float w = beam_white(t, dark);
+        acc = float4(float3(dark, dark, dark) * w, w) + acc * (1.0 - w);
+    } else if (shadow_a > 0.0 && blur > 0.0) { // inset shadow, strongest at the edge
+        float fall = saturate(1.0 + outer / (blur + 1.0));
+        float a = shadow_a * fall * fall;
+        acc = float4(float3(dark, dark, dark) * a, a) + acc * (1.0 - a);
+    }
+    if (acc.a <= 0.0001) return float4(0.0, 0.0, 0.0, 0.0);
+    float3 rgb = beam_filter(acc.rgb / acc.a, hue, bright, sat);
+    float a = acc.a * geom * mask;
+    return float4(rgb * a, a);
+}
+
+// The breath (approval_breath.odin): shader.metal's kind 20, line for line.
+STATIC float3 breath_hue(int i) { // the welcome wave's "colorful" palette
+    if (i == 0) return float3(1.0, 0.788, 0.082);
+    if (i == 1) return float3(0.494, 0.769, 1.0);
+    if (i == 2) return float3(0.706, 0.157, 0.902);
+    if (i == 3) return float3(0.922, 0.392, 0.627);
+    if (i == 4) return float3(1.0, 0.690, 0.478);
+    if (i == 5) return float3(0.604, 0.627, 1.0);
+    return float3(0.498, 0.851, 0.933);
+}
+STATIC float4 breath(float2 p, float2 half_size, float2 uv, float4 color, float4 border, float4 shape, float2 pixel) {
+    float m = shape.z;
+    float2 hb = max(half_size - float2(m, m), float2(1.0, 1.0));
+    float d = box(p, hb, shape.x);
+    if (d > m || d < -shape.y * 4.0) return float4(0.0, 0.0, 0.0, 0.0);
+    float t = uv.x, dark = uv.y;
+#ifdef HLSL
+    float ang = atan2(p.y / hb.y, p.x / hb.x);
+#else
+    float ang = atan(p.y / hb.y, p.x / hb.x);
+#endif
+    float lump = 0.5 + 0.5 * sin(ang * 2.0 + t * 0.31) * cos(ang * 3.0 - t * 0.19 + 1.3);
+    float thick = shape.y * (0.55 + 0.9 * lump);
+    float split = 0.35 + 0.9 * lump;
+    float3 dd = float3(d + split, d, d - split);
+    float3 inside = float3(1.0, 1.0, 1.0) - smoothstep(float3(-0.6, -0.6, -0.6), float3(0.6, 0.6, 0.6), dd);
+    float3 k = max(-dd, float3(0.0, 0.0, 0.0)) / thick;
+    float3 band = exp(-k * k) * inside * (0.55 + 0.45 * lump);
+    float3 ho = max(dd, float3(0.0, 0.0, 0.0)) / (m * 0.45);
+    float3 halo = exp(-ho * ho) * (float3(1.0, 1.0, 1.0) - inside) * 0.2;
+    float hair = (1.0 - smoothstep(0.4, 1.3, abs(d + 0.6))) * (0.3 + 0.35 * lump);
+    float3 light = (band + halo + float3(hair, hair, hair)) * color.a;
+    float q = length(p - border.xy) / max(border.z, 1.0);
+    light = light * (0.03 + 0.97 * exp(-q * q));
+    float xa = ang * 0.15915494 + 0.5 + t * 0.025;
+    float x = (xa - floor(xa)) * 7.0;
+    int i = int(min(floor(x), 6.0));
+    float f = x - floor(x);
+    float3 hue = lerp(breath_hue(i), breath_hue(i == 6 ? 0 : i + 1), f * f * (3.0 - 2.0 * f));
+    float3 col = lerp(color.rgb, hue, 0.35);
+    col = lerp(col, float3(1.0, 1.0, 1.0), hair / max(band.y + halo.y + hair, 1e-3) * 0.5 * dark);
+    float peak = lerp(0.22, 0.3, dark);
+    float3 rgb = col * light * peak;
+    float lum = (light.x + light.y + light.z) * (1.0 / 3.0) * peak;
+    float a = saturate(lum * lerp(1.0, 0.3, dark));
+    float nd = dot(pixel, float2(0.06711056, 0.00583715));
+    float n1 = 52.9829189 * (nd - floor(nd));
+    float n = (n1 - floor(n1)) - 0.5;
+    rgb = max(rgb + float3(n, n, n) * (1.5 / 255.0) * step(0.002, lum), float3(0.0, 0.0, 0.0));
+    return float4(rgb, a);
+}
+
+// A state edge (state_edge.odin): shader.metal's kind 21, line for line.
+STATIC float edge_s(float2 p, float2 b, float r) {
+    float ex = b.x - r, ey = b.y - r, qa = 1.57079633 * r;
+    float ax = abs(p.x), ay = abs(p.y);
+    if (ax > ex && ay > ey) {
+        float a = atan2(p.y - (p.y > 0.0 ? ey : -ey), p.x - (p.x > 0.0 ? ex : -ex));
+        if (p.x > 0.0 && p.y < 0.0) return ex + (a + 1.57079633) * r;
+        if (p.x > 0.0) return ex + qa + 2.0 * ey + a * r;
+        if (p.y > 0.0) return 3.0 * ex + 2.0 * qa + 2.0 * ey + (a - 1.57079633) * r;
+        if (a > 0.0) a -= 6.28318531;
+        return 3.0 * ex + 3.0 * qa + 4.0 * ey + (a + 3.14159265) * r;
+    }
+    if (ax <= ex && (ay > ey || b.y - ay < b.x - ax)) {
+        if (p.y < 0.0) return p.x >= 0.0 ? p.x : 4.0 * ex + 4.0 * qa + 4.0 * ey + p.x;
+        return ex + 2.0 * qa + 2.0 * ey + (ex - p.x);
+    }
+    if (p.x > 0.0) return ex + qa + (p.y + ey);
+    return 3.0 * ex + 3.0 * qa + 2.0 * ey + (ey - p.y);
+}
+STATIC float edge_dot_level(float k, float n, float head) {
+    float lit = 0.0;
+    for (int j = 0; j < 2; j++) {
+        float x = head + float(j) * n * 0.5 - k;
+        x -= n * floor(x / n);
+        if (x > n - 1.0) lit = max(lit, x - (n - 1.0));
+        else if (x < 7.0) { float u = 1.0 - x / 7.0; lit = max(lit, u * u); }
+    }
+    return 0.22 + 0.78 * lit;
+}
+STATIC float4 state_edge(float2 p, float2 half_size, float2 uv, float4 color, float4 border, float4 shape, float2 pixel) {
+    float4 none = float4(0.0, 0.0, 0.0, 0.0);
+    float m = shape.z;
+    float2 hb = max(half_size - float2(m, m), float2(1.0, 1.0));
+    float rr = min(shape.x, min(hb.x, hb.y));
+    float d = box(p, hb, rr);
+    if (d > m || d < -m) return none;
+    float per = 4.0 * (hb.x - rr) + 4.0 * (hb.y - rr) + 6.28318531 * rr;
+    float s = edge_s(p, hb, rr);
+    float dark = uv.x;
+    if (border.x < 0.5) {
+        float n = max(floor(per / max(border.z, 1.0) + 0.5), 6.0);
+        float gap = per / n;
+        float kf = floor(s / gap + 0.5);
+        float dist = length(float2(s - kf * gap, d + shape.y));
+        float rad = border.w;
+        float cov = 1.0 - smoothstep(rad - 0.55, rad + 0.55, dist);
+        float k = kf - n * floor(kf / n);
+        float lit = uv.y > 0.5 ? 0.62 : edge_dot_level(k, n, border.y);
+        float a = cov * lit * color.a;
+        return float4(color.rgb * a, a);
+    }
+    float ring = 1.0 - smoothstep(0.25, 1.0, abs(d + 0.6));
+    float ho = max(d, 0.0) / (m * 0.45);
+    float halo = exp(-ho * ho) * 0.3 * smoothstep(-0.5, 0.5, d);
+    float hi = max(-d, 0.0) / (m * 0.25);
+    float inner = exp(-hi * hi) * 0.1;
+    float rest = ring * 0.65 + halo + inner;
+    float pr = saturate(border.y);
+    float lit = rest;
+    float spot = 0.0;
+    if (pr < 1.0) {
+        float ex = hb.x - rr, ey = hb.y - rr, qa = 1.57079633 * rr;
+        float dl = abs(s - (3.0 * ex + 3.0 * qa + 3.0 * ey));
+        dl = min(dl, per - dl);
+        float e = pr * pr * (3.0 - 2.0 * pr);
+        float behind = e * (per * 0.5 + 48.0) - dl;
+        spot = exp(-(behind / 16.0) * (behind / 16.0));
+        lit = rest * smoothstep(-6.0, 28.0, behind) + spot * (ring * 0.9 + halo * 1.8 + inner * 2.5);
+    }
+    lit = lit * color.a;
+    if (lit < 0.002) return none;
+    float3 col = lerp(color.rgb, float3(1.0, 1.0, 1.0), spot * 0.55 * dark);
+    float a = saturate(lit * lerp(1.0, 0.45, dark));
+    float nd = dot(pixel, float2(0.06711056, 0.00583715));
+    float n1 = 52.9829189 * (nd - floor(nd));
+    float nz = (n1 - floor(n1)) - 0.5;
+    float3 rgb = max(col * lit * lerp(0.9, 0.75, dark) + float3(nz, nz, nz) * (1.5 / 255.0), float3(0.0, 0.0, 0.0));
+    return float4(rgb, a);
+}
+
+// A subagent's face: shader.metal's kind 23, line for line.
+STATIC float face_hash(float2 p) { return fract(sin(dot(p, float2(127.1, 311.7))) * 43758.5453); }
+STATIC float face_noise(float2 p) {
+    float2 i = floor(p), f = fract(p);
+    float2 u = f * f * (3.0 - 2.0 * f);
+    float a = face_hash(i), b = face_hash(i + float2(1.0, 0.0));
+    float c = face_hash(i + float2(0.0, 1.0)), d = face_hash(i + float2(1.0, 1.0));
+    return lerp(lerp(a, b, u.x), lerp(c, d, u.x), u.y);
+}
+STATIC float4 face_shade(float2 local, float2 hs, float4 color, float2 uv, float4 border, float dark) {
+    // Flat: two tones in a few big warped bands or blobs (picked by the seed), a crisp edge,
+    // no lighting. A = color.rgb, B = border.rgb (failed: the crack), state = border.a.
+    float r = max(min(hs.x, hs.y), 1.0);
+    float2 p = local / r;
+    float len = length(p);
+    float aa = 1.0 / r;
+    float cov = 1.0 - smoothstep(1.0 - aa, 1.0, len);
+    if (cov <= 0.0) return float4(0.0, 0.0, 0.0, 0.0);
+    float t = uv.x, s = uv.y;
+    float s2 = fract(s * 7.31);
+    float ang = s * 6.2831;
+    float2 q = p * 0.8 + float2(s * 31.0, s * 17.0);
+    float w = face_noise(q + float2(t * 0.55, -t * 0.35));
+    float e = 1.3 / r;
+    float m;
+    if (s2 < 0.45) {
+        float v = dot(p, float2(cos(ang), sin(ang))) * 1.05 + (w - 0.5) * 2.4 + t * 0.3;
+        m = smoothstep(0.5 - e, 0.5 + e, abs(fract(v * 0.7) - 0.5) * 2.0);
+    } else {
+        float n = face_noise(q * 1.35 + float2(w * 1.6 - t * 0.3, w * 1.1 + t * 0.4));
+        m = smoothstep(0.5 - e * 0.3, 0.5 + e * 0.3, n);
+    }
+    float3 a3 = color.rgb;
+    float3 b3 = border.rgb;
+    if (border.a > 1.5) b3 = a3 * 0.8;
+    float3 c = lerp(a3, b3, m);
+    if (border.a > 1.5) {
+        // Failed: frozen grey with a jagged crack in the error colour, at least a pixel wide.
+        float zig = abs(fract(p.x * 4.5 + s * 3.0) - 0.5) * 2.0 - 0.5;
+        float y = p.y - p.x * 0.85 - zig * 0.09; // falls left to right: broken, not a chart
+        float cw = max(1.1 / r, 0.07);
+        float crack = (1.0 - smoothstep(cw, cw + aa, abs(y))) ;
+        c = lerp(c, border.rgb, crack);
+    }
+    float al = color.a * cov;
+    return float4(c * al, al);
+}
+
 STATIC float4 shade(float2 local, float2 screen, float2 uv, float2 half_size, float4 color, float4 border, float4 shape, float2 pixel) {
     float kind = shape.w;
     float4 none = float4(0.0, 0.0, 0.0, 0.0);
@@ -154,6 +480,33 @@ STATIC float4 shade(float2 local, float2 screen, float2 uv, float2 half_size, fl
         float a = color.a * (1.0 - smoothstep(-wave_aa * 0.5, wave_aa * 0.5, dist));
         return float4(color.rgb * a, a);
     }
+    if (kind > 12.5 && kind < 13.5) { // a goal-beam layer (shader.metal, kind 13)
+        float4 c = beam_layer(local, half_size, shape.x, shape.y, color.r, color.g, color.b, uv.x, uv.y, border.r, border.g, border.b, border.a, shape.z);
+        return c * saturate(color.a);
+    }
+    if (kind > 19.5 && kind < 20.5) return breath(local, half_size, uv, color, border, shape, pixel);
+    if (kind > 20.5 && kind < 21.5) return state_edge(local, half_size, uv, color, border, shape, pixel);
+    if (kind > 21.5 && kind < 22.5) { // a piece of a line (shader.metal, kind 22)
+        float2 a = border.xy, ab = border.zw - border.xy;
+        float l2 = max(dot(ab, ab), 1e-6);
+        float t = dot(local - a, ab) / l2;
+        if (t < 0.0 || t >= 1.0) return none;
+        float len = sqrt(l2);
+        float dist = abs((local.x - a.x) * ab.y - (local.y - a.y) * ab.x) / len;
+        float w = lerp(shape.x, shape.y, t);
+        float k = min(w, 1.0);
+        w = max(w, 1.0);
+        float sc = saturate(w * 0.5 - dist + 0.5) * k;
+        if (uv.x > 0.0) {
+            float s = shape.z + t * len;
+            float q = s - floor(s / uv.x) * uv.x;
+            float on = uv.x * uv.y;
+            sc *= saturate(max(min(q, on - q), q - uv.x) + 0.5);
+        }
+        float a2 = color.a * sc;
+        return float4(color.rgb * a2, a2);
+    }
+    if (kind > 22.5 && kind < 23.5) return face_shade(local, half_size, color, uv, border, shape.z);
     if (kind > 10.5) { // film grain
         if (shape.x <= 0.0) cov = 1.0;
         float2 cell = uv.y > 0.0 ? floor(screen / uv.y) : floor(pixel);

@@ -417,7 +417,7 @@ history_match_quality :: proc(field, tok: string) -> (q: int, at: int) {
 	return 0, -1
 }
 
-// Score of a row for a query (0 = no match), T3-style field weights: the title counts
+// Score of a row for a query (0 = no match), with field weights: the title counts
 // fully, the first prompt less, the project folder least. Fills title highlight ranges.
 history_score_row :: proc(r: ^Hist_Row, toks: ^Hist_Tokens, now: i64, item: ^Hist_Item) -> f32 {
 	if toks.count == 0 do return 0

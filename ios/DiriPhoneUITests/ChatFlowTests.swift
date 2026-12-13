@@ -4,7 +4,7 @@ import XCTest
 /// to end. Uses the same variable as `ScreenshotTests`.
 @MainActor
 final class ChatFlowTests: XCTestCase {
-    private func launch(_ arguments: [String] = [], hears: String? = nil) throws -> XCUIApplication {
+    private func launch(_ arguments: [String] = [], hears: String? = nil, speechSeconds: Double? = nil) throws -> XCUIApplication {
         guard let link = ProcessInfo.processInfo.environment["DIRI_SHOTS_URL"] else {
             throw XCTSkip("Set TEST_RUNNER_DIRI_SHOTS_URL.")
         }
@@ -12,6 +12,7 @@ final class ChatFlowTests: XCTestCase {
         // Every folder open, whatever an earlier run left behind.
         app.launchArguments = ["-endpoint", link, "-sidebar.closedProjects", "()"] + (arguments.contains("-keepNotes") ? [] : ["-forgetNotes"]) + arguments
         if let hears { app.launchEnvironment["DIRI_VOICE_TEST_TRANSCRIPT"] = hears }
+        if let speechSeconds { app.launchEnvironment["DIRI_VOICE_TEST_SPEECH_SECONDS"] = String(speechSeconds) }
         app.launch()
         return app
     }
@@ -137,6 +138,100 @@ final class ChatFlowTests: XCTestCase {
         XCTAssertEqual(field.value as? String, whole, "the words stay, unsent")
         app.buttons["composer-send"].tap()
         XCTAssertTrue(app.textViews.matching(NSPredicate(format: "value == %@", whole)).firstMatch.waitForExistence(timeout: 5))
+    }
+
+    // MARK: - Voice mode
+    //
+    // The simulator has no recogniser and these runs stay silent: what is
+    // "heard" is scripted, one utterance per listen, and reading aloud is a
+    // timed stand-in. The state line says what voice mode is doing, and its
+    // value is the text being read.
+
+    private func voiceLine(_ app: XCUIApplication) -> XCUIElement {
+        app.descendants(matching: .any)["voice-state"].firstMatch
+    }
+
+    private func wait(_ app: XCUIApplication, says label: String, reading: String? = nil, timeout: TimeInterval = 15) -> Bool {
+        var format = "label == %@"
+        var arguments: [Any] = [label]
+        if let reading {
+            format += " AND value CONTAINS %@"
+            arguments.append(reading)
+        }
+        let line = voiceLine(app)
+        let expectation = XCTNSPredicateExpectation(predicate: NSPredicate(format: format, argumentArray: arguments), object: line)
+        return XCTWaiter().wait(for: [expectation], timeout: timeout) == .completed
+    }
+
+    private func turnOnVoice(_ app: XCUIApplication) {
+        let button = app.buttons["voice-mode"].firstMatch
+        XCTAssertTrue(button.waitForExistence(timeout: 10))
+        XCTAssertEqual(button.value as? String, "Off")
+        button.tap() // scripted hearing asks for no permissions
+    }
+
+    func testVoiceModeTalksReadsAndStopsMidSentence() throws {
+        try mac("reset")
+        let words = "Mail the customers who got two"
+        let app = try launch(["-session", "s_receipts"], hears: words + "|Thanks, that is all|", speechSeconds: 6)
+        turnOnVoice(app)
+        XCTAssertTrue(wait(app, says: "Listening"), "listening as soon as it is on")
+        XCTAssertTrue(wait(app, says: words), "the words, as they are heard")
+        keep(app)
+        XCTAssertTrue(wait(app, says: "Waiting for Opus 5.5"), "quiet while the agent works")
+        keep(app)
+        // Sent after the pause, once, as a message of its own.
+        let mine = app.textViews.matching(NSPredicate(format: "value == %@", words))
+        XCTAssertTrue(mine.firstMatch.waitForExistence(timeout: 10))
+        XCTAssertTrue(wait(app, says: "Reading the reply", reading: "everything passes", timeout: 30), "the reply is read")
+        keep(app)
+        // Then it listens for the answer, which goes the same way.
+        XCTAssertTrue(app.textViews.matching(NSPredicate(format: "value == 'Thanks, that is all'")).firstMatch.waitForExistence(timeout: 20))
+        XCTAssertTrue(wait(app, says: "Reading the reply", reading: "everything passes", timeout: 30))
+        // Turned off halfway through reading.
+        app.buttons["voice-mode"].firstMatch.tap()
+        XCTAssertTrue(XCTWaiter().wait(for: [XCTNSPredicateExpectation(predicate: NSPredicate(format: "value == 'Off'"),
+                                                                       object: app.buttons["voice-mode"].firstMatch)], timeout: 5) == .completed)
+        XCTAssertFalse(voiceLine(app).isHittable, "the state line goes with it")
+        keep(app)
+        sleep(4)
+        XCTAssertEqual(mine.count, 1, "nothing was sent twice")
+        XCTAssertEqual(app.textViews.matching(NSPredicate(format: "value == 'Thanks, that is all'")).count, 1)
+        XCTAssertEqual(app.descendants(matching: .any)["composer-field"].firstMatch.value as? String ?? "", "", "nothing left in the field")
+    }
+
+    func testVoiceModeAnswersAnApproval() throws {
+        try mac("reset")
+        let app = try launch(["-session", "s_migrate"], hears: "what is that|allow|", speechSeconds: 6)
+        turnOnVoice(app)
+        XCTAssertTrue(wait(app, says: "Reading the request", reading: "pnpm db:migrate --env staging"), "the request is read first")
+        keep(app)
+        XCTAssertTrue(wait(app, says: "Say allow or deny"))
+        // Something unclear is kept, never taken as a yes, and asked again.
+        let field = app.descendants(matching: .any)["composer-field"].firstMatch
+        XCTAssertTrue(XCTWaiter().wait(for: [XCTNSPredicateExpectation(predicate: NSPredicate(format: "value == 'what is that'"), object: field)],
+                                       timeout: 15) == .completed, "unclear words are kept as a draft")
+        XCTAssertTrue(app.buttons["allow"].firstMatch.exists, "still waiting for a clear answer")
+        keep(app)
+        // "allow" is clear.
+        XCTAssertTrue(app.buttons["allow"].firstMatch.waitForNonExistence(timeout: 20))
+        XCTAssertTrue(app.textViews.matching(NSPredicate(format: "value CONTAINS 'Allowed'")).firstMatch.waitForExistence(timeout: 10))
+        XCTAssertTrue(wait(app, says: "Reading the reply", reading: "The table is on staging", timeout: 30))
+        keep(app)
+        app.buttons["voice-mode"].firstMatch.tap()
+    }
+
+    func testVoiceModeAnswersAQuestion() throws {
+        try mac("reset")
+        let app = try launch(["-session", "s_palette"], hears: "Only bright ones.|", speechSeconds: 6)
+        turnOnVoice(app)
+        XCTAssertTrue(wait(app, says: "Reading the question", reading: "Which photos should dim in dark mode?"))
+        keep(app)
+        let option = app.buttons.containing(NSPredicate(format: "label CONTAINS 'Only bright ones'")).firstMatch
+        XCTAssertTrue(option.waitForNonExistence(timeout: 20), "answered with the option's words")
+        XCTAssertTrue(wait(app, says: "Reading the reply", reading: "brightness check", timeout: 30))
+        keep(app)
+        app.buttons["voice-mode"].firstMatch.tap()
     }
 
     func testDictatingElsewhere() throws {

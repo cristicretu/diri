@@ -247,13 +247,12 @@ tips_composer :: proc(app: ^App_State, attach_r, mode_r, send_r: Rect, comp: Com
 	tip(attach_r, tr(loc, .Tip_Attach))
 	if !behavior_is_open(&app.beh, ID_MODE_MENU) do tip(mode_r, tr(loc, .Tip_Model))
 	if comp.stop {
-		tip(send_r, tr(loc, .Tip_Stop))
+		tip(send_r, tr(loc, .Tip_Stop), "Esc")
 	} else {
 		tip(send_r, tr(loc, .Tip_Send), "↵")
 	}
 	fh := &app.composer_followup_hit
 	tip(fh.followup_r, tr(loc, comp.mode == .Steer ? .Tip_Steer : .Tip_Queue), "↵")
-	tip(fh.promote_top_r, tr(loc, .Tip_Steer_Next), "⌘⇧↵")
 	for i in 0 ..< fh.row_count {
 		row := fh.rows[i]
 		tip(row.steer_r, tr(loc, comp.busy ? .Tip_Steer : .Tip_Send), "", i)

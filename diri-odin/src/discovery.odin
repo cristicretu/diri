@@ -8,7 +8,7 @@ import "core:testing"
 import "core:time"
 
 // ═════════════════════════════════════════════════════════════════════════════
-// NATIVE AGENT & LOCAL HISTORY DISCOVERY (inspired by T3 Code onboarding)
+// NATIVE AGENT & LOCAL HISTORY DISCOVERY
 // - Detects real installed agent CLIs (Claude, Codex, Pi, Gemini, OpenCode, Aider, Amp)
 // - Scans real Claude Code (~/.claude/projects), Codex (~/.codex/sessions), and
 //   Pi (~/.pi/agent/sessions) JSONL transcripts in milliseconds (first 8 KB only!)
@@ -153,7 +153,7 @@ resolve_project_display_name :: proc(cwd: string, out_buf: []u8) -> int {
 	trimmed := strings.trim_right(path_own(cwd), "/")
 	if len(trimmed) == 0 do return 0
 
-	// Try reading `<cwd>/.git/config` for crisp `owner/repo` matching T3 Code!
+	// Try reading `<cwd>/.git/config` for crisp `owner/repo` matching
 	git_cfg_path := fmt.tprintf("%s/.git/config", trimmed)
 	if raw, err := os.read_entire_file_from_path(git_cfg_path, context.temp_allocator); err == nil {
 		if repo, ok := parse_git_owner_repo(string(raw)); ok && len(repo) > 0 {

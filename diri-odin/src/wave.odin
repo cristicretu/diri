@@ -94,6 +94,39 @@ wave_style :: proc(type: Wave_Type) -> Wave_Style {
 	return s
 }
 
+// Whose wave it is. The update's is a sibling of the welcome's: a ring out of the "Updated" note
+// rather than a front up from a button, in the colours of the app's icon rather than the library's.
+Wave_Look :: enum u8 {
+	Welcome,
+	Update, // update_wave.odin
+	Corner, // screensaver.odin: the mark hit a corner; a ring out of it at the welcome's full strength
+}
+
+// The style a run uses.
+wave_look_style :: proc(look: Wave_Look, type: Wave_Type) -> Wave_Style {
+	s := wave_style(type)
+	if look == .Corner {
+		// The ring's shape and timing, the welcome's colour and lens: over a black window the
+		// ring's own softer strengths barely show.
+		w := wave_style(.Vertical)
+		s.strength, s.rim_strength, s.aberration = w.strength, w.rim_strength, w.aberration
+		s.anticipation, s.gather_glow, s.gather_dots = 0.45, 0.33, 1
+		s.particle_count = 89
+		return s
+	}
+	if look != .Update do return s
+	// The new build gathers at the note while the window is still empty, then opens out of it.
+	s.anticipation, s.gather_glow, s.gather_dots = 0.45, 0.33, 1
+	s.aberration = 0.45
+	s.particle_count = 72
+	return s
+}
+
+// The icon's dusk, from its peach corner to its plum top, sRGB 0-255.
+WAVE_UPDATE_COLORS := [7][3]f32{{246, 200, 168}, {226, 150, 140}, {200, 140, 172}, {168, 136, 186}, {150, 162, 214}, {120, 104, 176}, {250, 216, 190}}
+WAVE_UPDATE_AHEAD := [3]f32{240, 172, 150}
+WAVE_UPDATE_BEHIND := [3]f32{150, 160, 214}
+
 // The "colorful" palette, sRGB 0-255.
 WAVE_COLORS := [7][3]f32{{255, 201, 21}, {126, 196, 255}, {180, 40, 230}, {235, 100, 160}, {255, 176, 122}, {154, 160, 255}, {127, 217, 238}}
 WAVE_AHEAD := [3]f32{255, 122, 182}
@@ -341,6 +374,7 @@ Wave_Phase :: enum u8 {
 Wave :: struct {
 	phase:      Wave_Phase,
 	type:       Wave_Type,
+	look:       Wave_Look,
 	reduce:     bool,
 	t:          f32, // seconds in
 	w, h:       f32, // the window, when the pictures were taken
@@ -380,13 +414,14 @@ wave_prepare :: proc() {
 
 // Done was pressed on `src`: the frame being built is the welcome's last. `click` is where, or nil
 // for the keyboard.
-wave_start :: proc(src: Rect, click: Maybe([2]f32), w, h: f32, reduce: bool) {
+wave_start :: proc(src: Rect, click: Maybe([2]f32), w, h: f32, reduce: bool, look := Wave_Look.Welcome) {
 	if (wl.headless && !g_wave_headless) || w < 1 || h < 1 || src.w < 1 do return
 	if g_wave.phase != .Off do wave_finish()
 	wave_prepare()
 	g := &g_wave
 	g.phase = .Capture
-	g.type = wave_type_for(src, w, h)
+	g.look = look
+	g.type = look != .Welcome ? .Center : wave_type_for(src, w, h)
 	g.t = 0
 	g.w, g.h = w, h
 	g.src = src
@@ -411,7 +446,7 @@ wave_start :: proc(src: Rect, click: Maybe([2]f32), w, h: f32, reduce: bool) {
 // The moments the run turns on.
 wave_retime :: proc() {
 	g := &g_wave
-	s := wave_style(g.type)
+	s := wave_look_style(g.look, g.type)
 	k := wave_scale(g.w, g.h)
 	focus: Maybe([2]f32)
 	if g.has_focus do focus = g.focus / k
@@ -438,6 +473,7 @@ wave_playing :: proc() -> bool {
 
 // The app is behind the wave: no native views over the window, and the pointer waits.
 wave_covers :: proc() -> bool {
+	if g_uw.waiting do return true // update_wave.odin: the empty window before it
 	#partial switch g_wave.phase {
 	case .Capture, .Fade: return true
 	case .Run:            return g_wave.t < g_wave.settle_t
@@ -463,7 +499,7 @@ wave_frame_begin :: proc(events: []Event, w, h, dt: f32) {
 	} else if !g.held {
 		g.t += dt
 	}
-	s := wave_style(g.type)
+	s := wave_look_style(g.look, g.type)
 	end := g.phase == .Fade ? WAVE_FADE_S : wave_duration(&s)
 	// The pictures are of a window this size; after them the edge colour just follows it.
 	resized := g.t < g.settle_t && (abs(w - g.w) > 0.5 || abs(h - g.h) > 0.5)
@@ -512,7 +548,7 @@ wave_fill :: proc(f: ^Wave_Frame, t: f32) {
 		u.fade = clamp(t / WAVE_FADE_S, 0, 1)
 		return
 	}
-	s := wave_style(g.type)
+	s := wave_look_style(g.look, g.type)
 	src := rect_div(g.src, k)
 	focus: Maybe([2]f32)
 	if g.has_focus do focus = g.focus / k
@@ -537,9 +573,11 @@ wave_fill :: proc(f: ^Wave_Frame, t: f32) {
 	fine := math.sqrt(k)
 	u.hair_w, u.hair_o, u.hair_white = s.hairline_width / fine, s.hairline_opacity, s.hairline_white
 	s.particle_size /= fine
-	u.pal_count = i32(len(WAVE_COLORS))
-	for c, i in WAVE_COLORS do u.pal[i] = wave_oklab(c)
-	u.ahead, u.behind = wave_oklab(WAVE_AHEAD), wave_oklab(WAVE_BEHIND)
+	pal, ahead, behind := WAVE_COLORS, WAVE_AHEAD, WAVE_BEHIND
+	if g.look == .Update do pal, ahead, behind = WAVE_UPDATE_COLORS, WAVE_UPDATE_AHEAD, WAVE_UPDATE_BEHIND
+	u.pal_count = i32(len(pal))
+	for c, i in pal do u.pal[i] = wave_oklab(c)
+	u.ahead, u.behind = wave_oklab(ahead), wave_oklab(behind)
 	u.lumps = wave_lumps(t, vw, vh, u.corner, s.rim_pulse)
 
 	// From a button in the top half the dots fall; the library only ever sends them up.

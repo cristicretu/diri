@@ -64,6 +64,7 @@ layout_signature :: proc(app: ^App_State) -> u64 {
 	fnv_mix(&h, u64(app.new_chat_group + 2))
 	fnv_mix(&h, app.sidebar_open ? 1 : 0)
 	fnv_mix(&h, u64(app.home_drafts.rev))
+	fnv_mix(&h, canvas_saved_sig()) // canvas.odin: where the canvas was last left
 	for si in 0 ..< MAX_SPLITS {
 		sp := &app.splits[si]
 		if !sp.active do continue
@@ -173,6 +174,10 @@ layout_write_agent :: proc(app: ^App_State, sb: ^strings.Builder, ai: int) {
 		write_kv(sb, "cwd", diff_view_cwd())
 		write_kv(sb, "src", diff_view_tid())
 		fmt.sbprintf(sb, `,"scope":%d`, int(g_dv.scope))
+		if g_dv.mode == .Files {
+			strings.write_string(sb, `,"mode":"files"`)
+			if g_fv.doc != nil do write_kv(sb, "file", g_fv.doc.rel)
+		}
 	}
 	if a.named && a.kind != .Chat {
 		strings.write_string(sb, `,"named":true`)
@@ -238,6 +243,7 @@ layout_serialize :: proc(app: ^App_State, sb: ^strings.Builder) {
 		strings.write_byte(sb, '}')
 	}
 	home_draft_write_json(app, sb) // home_drafts.odin: ,"drafts":[...] when any
+	canvas_write_json(app, sb) // canvas.odin: the overview last left and where each tile is
 	strings.write_string(sb, "}\n")
 }
 
@@ -424,6 +430,10 @@ make_diff :: proc(app: ^App_State, o: json.Object) -> string {
 	a^ = Agent_Thread{kind = .Diff, term_slot = -1, browser_slot = -1, note_slot = -1, group = gidx, sort_ts = diri_now_unix()}
 	ws_set(a.id_buf[:], &a.id_len, DIFF_AGENT_ID)
 	ws_set(a.title_buf[:], &a.title_len, "Changes")
+	if json_obj_str(o, "mode", "") == "files" {
+		diff_view_set_mode(app, .Files)
+		if f := json_obj_str(o, "file", ""); len(f) > 0 do fv_open(strings.clone(f, context.temp_allocator))
+	}
 	return DIFF_AGENT_ID
 }
 
@@ -480,6 +490,9 @@ layout_restore_from_bytes :: proc(app: ^App_State, data: []u8) {
 	}
 
 	home_draft_read_json(app, root) // before the ⌘T restore below enters its draft
+	if co, is_obj := root["canvas"].(json.Object); is_obj { // canvas.odin
+		canvas_read_json(co)
+	}
 	ao, _ := root["active"].(json.Object)
 	active_k := json_obj_int(ao, "split", -1)
 

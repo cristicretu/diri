@@ -652,7 +652,16 @@ project_icon_uv :: proc(root: string, resolve := true) -> (uv: [4]f32, ok: bool)
 	}
 	switch e.state {
 	case .Ready:
-		return e.uv, true
+		// Ask the atlas every time: when it fills up it starts over and the icon moves (or reloads).
+		w, h, u0, v0, u1, v1: f32
+		switch diri_os_image_slot(cstring(raw_data(e.png[:])), &w, &h, &u0, &v0, &u1, &v1) {
+		case 1:
+			e.uv = {u0, v0, u1, v1}
+			return e.uv, true
+		case -1:
+			e.state = .None
+		}
+		return
 	case .None, .Resolving:
 		return
 	case .Unknown:

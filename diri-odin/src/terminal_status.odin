@@ -279,7 +279,11 @@ term_update_agent_and_status :: proc(ts: ^Term_Session, now_sec: f32) {
 	}
 
 	// 9. OSC 9;4 & OSC 133 & ProcessOnly / fallback handling
-	if osc_progress_working || ts.osc133_state == .Running {
+	// OSC 133;C comes from the shell (fish 4 sends it by itself) when it starts a command. For an
+	// agent typed at that shell the command is the agent, running until it quits: it says nothing
+	// about a turn. Read as working, it overrode the screen on every frame between two scans, and
+	// an idle Claude flipped between done and working at the scan rate.
+	if osc_progress_working || (ts.osc133_state == .Running && auth == .Process_Only) {
 		term_reducer_go_working(ts, true)
 		return
 	}

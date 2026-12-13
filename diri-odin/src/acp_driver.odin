@@ -859,9 +859,7 @@ acp_thought_label :: proc(text: string) -> string {
 @(private = "file")
 acp_add_step :: proc(d: ^Daemon, th: ^Store_Thread, job: ^Daemon_Job, msg: ^Store_Message, label: string) {
 	if len(label) == 0 do return
-	if len(msg.steps) > 0 && msg.steps[len(msg.steps) - 1] == label do return
-	append(&msg.steps, strings.clone(label))
-	daemon_broadcast_step(d, th.id, job.msg_idx, label)
+	if msg_step_append(msg, label, {kind = .Other}) do daemon_broadcast_step(d, th.id, job.msg_idx, label, {kind = .Other})
 }
 
 @(private = "file")
@@ -940,7 +938,8 @@ acp_on_update :: proc(d: ^Daemon, job: ^Daemon_Job, upd: json.Object, line: stri
 		} else {
 			r.thought_step = len(msg.steps)
 			append(&msg.steps, strings.clone(label))
-			daemon_broadcast_step(d, th.id, job.msg_idx, label)
+			msg_step_meta_set(msg, r.thought_step, {kind = .Narration})
+			daemon_broadcast_step(d, th.id, job.msg_idx, label, {kind = .Narration})
 		}
 
 	case "tool_call", "tool_call_update":
@@ -951,7 +950,7 @@ acp_on_update :: proc(d: ^Daemon, job: ^Daemon_Job, upd: json.Object, line: stri
 		if r.provider == .Gemini && strings.contains(t.title, "invoke_subagent") do r.spawned = true
 		job.had_tool_steps = true
 		if len(msg.text) > 0 do daemon_demote_text_into_steps(d, th, job, msg)
-		daemon_record_or_upgrade_tool_step(d, th, job, msg, Stream_Tool_Use{id = id, label = acp_tool_label(t)})
+		daemon_record_or_upgrade_tool_step(d, th, job, msg, Stream_Tool_Use{id = id, label = acp_tool_label(t), meta = {kind = acp_kind_step_kind(t.kind)}})
 
 	case "plan":
 		agent_events_ingest_daemon(d, th.id, .Acp, line) // todos card (agent_events.odin)
@@ -1108,7 +1107,7 @@ acp_mark_denied :: proc(d: ^Daemon, job: ^Daemon_Job, tool_call: string) {
 		if tidx < 0 do return
 		th := &d.state.threads[tidx]
 		if job.msg_idx < 0 || job.msg_idx >= len(th.messages) do return
-		daemon_record_or_upgrade_tool_step(d, th, job, &th.messages[job.msg_idx], Stream_Tool_Use{id = t.id, label = acp_tool_label(&t)})
+		daemon_record_or_upgrade_tool_step(d, th, job, &th.messages[job.msg_idx], Stream_Tool_Use{id = t.id, label = acp_tool_label(&t), meta = {kind = acp_kind_step_kind(t.kind)}})
 		return
 	}
 }

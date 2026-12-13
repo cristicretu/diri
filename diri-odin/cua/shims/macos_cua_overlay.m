@@ -14,6 +14,7 @@
 #import <stdatomic.h>
 
 #include "cua_shims.h"
+#include "cua_rim.h"
 #include <math.h>
 #include <string.h>
 
@@ -21,7 +22,7 @@ bool cua_window_bounds(uint32_t window_id, CGRect *out_rect); // macos_cua_shim.
 
 #define CUA_LANES 16
 static const double kHideAfterDefault = 180.0; // stay steadily visible across multi-minute LLM thinking gaps
-static const double kFadeOut          = 0.22;
+static const double kFadeOut          = 0.7; // the cursor and the edge light leave together
 
 static double overlay_hide_after_sec(void) {
     const char *env = getenv("DIRI_CUA_CURSOR_IDLE_MS");
@@ -105,9 +106,15 @@ int32_t cua_hal_overlay_window_count(void) { return atomic_load(&g_window_count)
 @property (strong) CATextLayer  *pillText;
 @property (strong) CAShapeLayer *ripple;
 @property (strong) CAShapeLayer *outline;
+@property (strong) CuaRim       *rim;      // the light on the window's edge (nil without Metal)
+@property (assign) BOOL          leaving;  // fading out after the agent let go
 @property (assign) uint64_t      gen;
 @property (assign) BOOL          shown;
 @property (assign) int           cursorMode; // 0 = arrow, 1 = caret, 2 = grab
+@property (assign) uint32_t      targetWid;
+@property (assign) CGRect        targetFrame;
+@property (strong) NSTimer      *trackTimer;
+@property (strong) id            wsObserver;
 @end
 @implementation CuaLane
 @end
@@ -476,7 +483,7 @@ static bool ensure_accessory_app(void) {
     return true;
 }
 
-static CuaLane *lane_create(CGRect cg_frame) {
+static CuaLane *lane_create(CGRect cg_frame, uint32_t slot) {
     CuaLanePanel *p = [[CuaLanePanel alloc] initWithContentRect:cg_to_cocoa(cg_frame)
                                                       styleMask:NSWindowStyleMaskBorderless | NSWindowStyleMaskNonactivatingPanel
                                                         backing:NSBackingStoreBuffered
@@ -494,7 +501,7 @@ static CuaLane *lane_create(CGRect cg_frame) {
     p.excludedFromWindowsMenu = YES;
     p.animationBehavior = NSWindowAnimationBehaviorNone;
     p.collectionBehavior = NSWindowCollectionBehaviorCanJoinAllSpaces |
-                           NSWindowCollectionBehaviorStationary |
+                           NSWindowCollectionBehaviorTransient |
                            NSWindowCollectionBehaviorIgnoresCycle |
                            NSWindowCollectionBehaviorFullScreenAuxiliary;
     NSView *v = p.contentView;
@@ -506,17 +513,177 @@ static CuaLane *lane_create(CGRect cg_frame) {
     lane_build_layers(lane, p.backingScaleFactor > 0 ? p.backingScaleFactor : 2.0);
     lane.canvas.frame = v.layer.bounds;
     [v.layer addSublayer:lane.canvas];
+    lane.rim = [CuaRim rimInView:v below:lane.canvas slot:slot];
     atomic_fetch_add(&g_window_count, 1);
     return lane;
+}
+
+static void lane_stop_tracking(CuaLane *lane) {
+    if (!lane) return;
+    if (lane.trackTimer) {
+        [lane.trackTimer invalidate];
+        lane.trackTimer = nil;
+    }
+    if (lane.wsObserver) {
+        [[[NSWorkspace sharedWorkspace] notificationCenter] removeObserver:lane.wsObserver];
+        lane.wsObserver = nil;
+    }
+}
+
+static bool target_window_state(uint32_t wid, CGRect *out_frame, bool *out_onscreen) {
+    if (wid == 0) return false;
+    NSDictionary *info = nil;
+    CFArrayRef list = CGWindowListCopyWindowInfo(kCGWindowListOptionIncludingWindow, (CGWindowID)wid);
+    if (list) {
+        if (CFArrayGetCount(list) > 0) {
+            info = (__bridge NSDictionary *)CFArrayGetValueAtIndex(list, 0);
+        }
+        CFRelease(list);
+    }
+    if (!info) {
+        CFArrayRef all = CGWindowListCopyWindowInfo(
+            kCGWindowListOptionAll | kCGWindowListExcludeDesktopElements,
+            kCGNullWindowID
+        );
+        if (all) {
+            CFIndex n = CFArrayGetCount(all);
+            for (CFIndex i = 0; i < n; i++) {
+                NSDictionary *cand = (__bridge NSDictionary *)CFArrayGetValueAtIndex(all, i);
+                if ([cand[(id)kCGWindowNumber] unsignedIntValue] == wid) {
+                    info = cand;
+                    break;
+                }
+            }
+            CFRelease(all);
+        }
+    }
+    if (!info) return false;
+    CGRect b = CGRectZero;
+    NSDictionary *bd = info[(id)kCGWindowBounds];
+    if (bd && CGRectMakeWithDictionaryRepresentation((__bridge CFDictionaryRef)bd, &b) &&
+        b.size.width >= 8.0 && b.size.height >= 8.0) {
+        if (out_frame) *out_frame = b;
+        if (out_onscreen) *out_onscreen = [info[(id)kCGWindowIsOnscreen] boolValue];
+        return true;
+    }
+    return false;
+}
+
+// True only when `my_wid` is the immediate layer-0 window directly above `target_wid`
+// (neither buried behind `target_wid` nor stranded above another app that came between them).
+static bool window_is_directly_above(uint32_t my_wid, uint32_t target_wid) {
+    if (my_wid == 0 || target_wid == 0) return false;
+    CFArrayRef list = CGWindowListCopyWindowInfo(kCGWindowListOptionOnScreenAboveWindow, (CGWindowID)target_wid);
+    if (!list) return false;
+    uint32_t immediate_above = 0;
+    CFIndex n = CFArrayGetCount(list);
+    for (CFIndex i = n - 1; i >= 0; i--) {
+        NSDictionary *info = (__bridge NSDictionary *)CFArrayGetValueAtIndex(list, i);
+        if ([info[(id)kCGWindowLayer] intValue] == 0) {
+            immediate_above = [info[(id)kCGWindowNumber] unsignedIntValue];
+            break;
+        }
+    }
+    CFRelease(list);
+    return immediate_above == my_wid;
+}
+
+static void lane_close(uint32_t idx);
+
+static void lane_sync_target(uint32_t idx) {
+    CuaLane *lane = g_lanes[idx];
+    if (!lane || lane.leaving || lane.targetWid == 0) return;
+
+    CGRect frame = CGRectZero;
+    bool onscreen = false;
+    if (!target_window_state(lane.targetWid, &frame, &onscreen)) {
+        lane_close(idx);
+        return;
+    }
+    if (!onscreen) {
+        if (lane.shown) {
+            [lane.panel orderOut:nil];
+            lane.shown = NO;
+        }
+        return;
+    }
+
+    CGRect tf = lane.targetFrame;
+    bool moved = fabs(frame.origin.x - tf.origin.x) > 0.5 ||
+                 fabs(frame.origin.y - tf.origin.y) > 0.5 ||
+                 fabs(frame.size.width - tf.size.width) > 0.5 ||
+                 fabs(frame.size.height - tf.size.height) > 0.5;
+    if (moved) {
+        lane.targetFrame = frame;
+        [lane.panel setFrame:cg_to_cocoa(frame) display:NO];
+        [CATransaction begin];
+        [CATransaction setDisableActions:YES];
+        lane.canvas.frame = lane.panel.contentView.layer.bounds;
+        [CATransaction commit];
+        [lane.rim layoutForSize:frame.size];
+    }
+
+    uint32_t my_wid = (uint32_t)lane.panel.windowNumber;
+    if (!lane.shown || moved || !window_is_directly_above(my_wid, lane.targetWid)) {
+        [lane.panel orderWindow:NSWindowAbove relativeTo:(NSInteger)lane.targetWid];
+        lane.shown = YES;
+    }
+}
+
+static void lane_start_tracking(CuaLane *lane, uint32_t idx) {
+    if (!lane || lane.targetWid == 0) {
+        lane_stop_tracking(lane);
+        return;
+    }
+    if (!lane.trackTimer) {
+        lane.trackTimer = [NSTimer scheduledTimerWithTimeInterval:0.10 repeats:YES block:^(NSTimer *t) {
+            (void)t;
+            lane_sync_target(idx);
+        }];
+        lane.trackTimer.tolerance = 0.03;
+    }
+    if (!lane.wsObserver) {
+        NSNotificationCenter *wc = [[NSWorkspace sharedWorkspace] notificationCenter];
+        lane.wsObserver = [wc addObserverForName:NSWorkspaceDidActivateApplicationNotification
+                                          object:nil
+                                           queue:[NSOperationQueue mainQueue]
+                                      usingBlock:^(NSNotification *n) {
+            (void)n;
+            lane_sync_target(idx);
+        }];
+    }
 }
 
 static void lane_close(uint32_t idx) {
     CuaLane *lane = g_lanes[idx];
     if (!lane) return;
+    lane_stop_tracking(lane);
+    [lane.rim stop];
+    lane.rim = nil;
     [lane.panel orderOut:nil];
     [lane.panel close];
     g_lanes[idx] = nil;
     atomic_fetch_sub(&g_window_count, 1);
+}
+
+// The agent let go (or went quiet for long): cursor and edge light fade together, then the panel
+// closes. An action meanwhile bumps `gen` and keeps the lane.
+static void lane_fade_close(uint32_t idx) {
+    CuaLane *lane = g_lanes[idx];
+    if (!lane || lane.leaving) return;
+    lane.leaving = YES;
+    uint64_t gen = lane.gen;
+    bool reduce = [[NSWorkspace sharedWorkspace] accessibilityDisplayShouldReduceMotion];
+    double dur = reduce ? 0.2 : kFadeOut;
+    [CATransaction begin];
+    [CATransaction setAnimationDuration:dur];
+    lane.canvas.opacity = 0;
+    [CATransaction commit];
+    [lane.rim fadeOut:dur then:nil];
+    dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)((dur + 0.05) * NSEC_PER_SEC)), dispatch_get_main_queue(), ^{
+        CuaLane *l2 = g_lanes[idx];
+        if (l2 && l2.gen == gen && l2.leaving) lane_close(idx);
+    });
 }
 
 static void lane_schedule_hide(uint32_t idx, uint64_t gen) {
@@ -524,14 +691,7 @@ static void lane_schedule_hide(uint32_t idx, uint64_t gen) {
     dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(wait_s * NSEC_PER_SEC)), dispatch_get_main_queue(), ^{
         CuaLane *lane = g_lanes[idx];
         if (!lane || lane.gen != gen) return;
-        [CATransaction begin];
-        [CATransaction setAnimationDuration:kFadeOut];
-        lane.canvas.opacity = 0;
-        [CATransaction commit];
-        dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)((kFadeOut + 0.05) * NSEC_PER_SEC)), dispatch_get_main_queue(), ^{
-            CuaLane *l2 = g_lanes[idx];
-            if (l2 && l2.gen == gen) lane_close(idx);
-        });
+        lane_fade_close(idx);
     });
 }
 
@@ -680,19 +840,20 @@ static void lane_apply(CuaLane *lane, const CuaCursorOverlayEvent *ev, CGSize si
 static void overlay_on_main(CuaCursorOverlayEvent ev) {
     uint32_t idx = ev.agent_slot % CUA_LANES;
     if (ev.kind == CUA_MOTION_HIDE) {
-        lane_close(idx);
+        lane_fade_close(idx);
         return;
     }
     if (!ensure_accessory_app()) return;
 
     CGRect frame = CGRectMake(ev.win_x, ev.win_y, ev.win_w, ev.win_h);
-    if (ev.window_id != 0 && !cua_window_bounds(ev.window_id, &frame)) return;
+    bool target_onscreen = true;
+    if (ev.window_id != 0 && !target_window_state(ev.window_id, &frame, &target_onscreen)) return;
     if (frame.size.width < 8 || frame.size.height < 8) return;
 
     CuaLane *lane = g_lanes[idx];
     bool fresh = lane == nil;
     if (fresh) {
-        lane = lane_create(frame);
+        lane = lane_create(frame, idx);
         g_lanes[idx] = lane;
     } else {
         [lane.panel setFrame:cg_to_cocoa(frame) display:NO];
@@ -702,16 +863,33 @@ static void overlay_on_main(CuaCursorOverlayEvent ev) {
     lane.canvas.frame = lane.panel.contentView.layer.bounds;
     lane_set_style(lane, ev.rgba, ev.agent_label);
     [CATransaction commit];
+    lane.leaving = NO;
+    NSAppearanceName look = [NSApp.effectiveAppearance bestMatchFromAppearancesWithNames:@[NSAppearanceNameAqua, NSAppearanceNameDarkAqua]];
+    [lane.rim setColor:ev.rgba dark:[look isEqualToString:NSAppearanceNameDarkAqua]];
+    [lane.rim layoutForSize:frame.size];
 
+    lane.targetWid = ev.window_id;
+    lane.targetFrame = frame;
     if (ev.window_id != 0) {
-        [lane.panel orderWindow:NSWindowAbove relativeTo:(NSInteger)ev.window_id];
+        if (target_onscreen) {
+            [lane.panel orderWindow:NSWindowAbove relativeTo:(NSInteger)ev.window_id];
+            lane.shown = YES;
+        } else {
+            // Target lives on another macOS Desktop (Space) or is minimized: never flash a
+            // ghost border on the user's active Desktop; tracking will show it if they switch.
+            [lane.panel orderOut:nil];
+            lane.shown = NO;
+        }
+        lane_start_tracking(lane, idx);
     } else {
+        lane_stop_tracking(lane);
         [lane.panel orderFrontRegardless];
+        lane.shown = YES;
     }
-    lane.shown = YES;
 
     bool reduce = [[NSWorkspace sharedWorkspace] accessibilityDisplayShouldReduceMotion];
     lane_apply(lane, &ev, frame.size, fresh, reduce);
+    [lane.rim actedAt:CGPointMake(ev.norm_x, ev.norm_y) reduceMotion:reduce];
     lane.gen += 1;
     lane_schedule_hide(idx, lane.gen);
 }
@@ -746,15 +924,18 @@ int32_t cua_hal_overlay_describe_lane(uint32_t slot, char *out, int32_t cap) {
         CuaLanePanel *p = lane.panel;
         bool nonact = (p.styleMask & NSWindowStyleMaskNonactivatingPanel) != 0;
         bool in_cycle = (p.collectionBehavior & NSWindowCollectionBehaviorIgnoresCycle) == 0;
+        bool transient = (p.collectionBehavior & NSWindowCollectionBehaviorTransient) != 0;
         json = [NSString stringWithFormat:
             @"{\"exists\":true,\"visible\":%s,\"key\":%s,\"can_key\":%s,\"can_main\":%s,"
              "\"nonactivating\":%s,\"ignores_mouse\":%s,\"sharing_none\":%s,\"in_cycle\":%s,"
-             "\"level\":%ld,\"app_active\":%s,\"policy\":%ld}",
+             "\"transient\":%s,\"level\":%ld,\"app_active\":%s,\"policy\":%ld,\"rim\":%s,\"rim_animating\":%s}",
             p.isVisible ? "true" : "false", p.isKeyWindow ? "true" : "false",
             p.canBecomeKeyWindow ? "true" : "false", p.canBecomeMainWindow ? "true" : "false",
             nonact ? "true" : "false", p.ignoresMouseEvents ? "true" : "false",
             p.sharingType == NSWindowSharingNone ? "true" : "false", in_cycle ? "true" : "false",
-            (long)p.level, app_active ? "true" : "false", policy];
+            transient ? "true" : "false",
+            (long)p.level, app_active ? "true" : "false", policy,
+            lane.rim ? "true" : "false", [lane.rim animating] ? "true" : "false"];
     });
     const char *u = json.UTF8String ?: "";
     strlcpy(out, u, (size_t)cap);
@@ -872,6 +1053,129 @@ bool cua_hal_overlay_render_png(const char *path, bool dark, int32_t lanes, cons
     }
 }
 
+// ── PNG render of the edge light (the PR's stills and GIF frames, and the tests) ──
+
+static void save_png(CGContextRef c, const char *path, bool *ok) {
+    CGImageRef img = CGBitmapContextCreateImage(c);
+    *ok = false;
+    if (!img) return;
+    NSURL *url = [NSURL fileURLWithPath:[NSString stringWithUTF8String:path]];
+    CGImageDestinationRef dst = CGImageDestinationCreateWithURL((__bridge CFURLRef)url, CFSTR("public.png"), 1, NULL);
+    if (dst) {
+        CGImageDestinationAddImage(dst, img, NULL);
+        *ok = CGImageDestinationFinalize(dst);
+        CFRelease(dst);
+    }
+    CGImageRelease(img);
+}
+
+// One driven (or not) window at `org` (y-down points in a canvas `ch` tall): the window, its edge
+// light, then the agent's cursor.
+typedef struct {
+    CGRect   frame;
+    uint32_t rgba;
+    const char *label;
+    bool     driven;
+    CGPoint  from, to; // cursor arc, window points y-down
+    bool     click;
+} RimShot;
+
+static void draw_rim_shot(CGContextRef c, CGFloat ch, CGFloat scale, bool dark, RimShot w, uint32_t slot, bool rim,
+                          float motion, float alive, float reveal, float reveal_from, float cursor_alpha) {
+    CGSize sz = w.frame.size;
+    CGFloat corner = 24;
+    // y-down for the window and the light
+    CGContextSaveGState(c);
+    CGContextTranslateCTM(c, 0, ch);
+    CGContextScaleCTM(c, 1, -1);
+    CGContextTranslateCTM(c, w.frame.origin.x, w.frame.origin.y);
+    CGPathRef shape = CGPathCreateWithRoundedRect(CGRectMake(0, 0, sz.width, sz.height), corner, corner, NULL);
+    CGContextSaveGState(c);
+    CGContextSetShadowWithColor(c, CGSizeMake(0, 10), 28, rgba_color(0x00000000, dark ? 0.55 : 0.22));
+    CGContextAddPath(c, shape);
+    CGContextSetFillColorWithColor(c, dark ? rgba_color(0x1E1E20FF, 1) : rgba_color(0xFFFFFFFF, 1));
+    CGContextFillPath(c);
+    CGContextRestoreGState(c);
+    CGContextAddPath(c, shape);
+    CGContextClip(c);
+    draw_fixture_window(c, sz, dark);
+    CGContextAddPath(c, shape);
+    CGContextSetStrokeColorWithColor(c, dark ? rgba_color(0xFFFFFFFF, 0.12) : rgba_color(0x000000FF, 0.10));
+    CGContextSetLineWidth(c, 1);
+    CGContextStrokePath(c);
+    if (w.driven && rim && alive > 0) cua_rim_draw_offscreen(c, sz, scale, w.rgba, dark, slot, motion, alive, reveal, reveal_from);
+    CGPathRelease(shape);
+    CGContextRestoreGState(c);
+    if (!w.driven || cursor_alpha <= 0) return;
+
+    // y-up for the cursor layers
+    CGContextSaveGState(c);
+    CGContextTranslateCTM(c, w.frame.origin.x, ch - w.frame.origin.y - sz.height);
+    CGContextSetAlpha(c, cursor_alpha);
+    [CATransaction begin];
+    [CATransaction setDisableActions:YES];
+    CuaLane *lane = [CuaLane new];
+    lane_build_layers(lane, scale);
+    lane.canvas.frame = CGRectMake(0, 0, sz.width, sz.height);
+    lane_set_style(lane, w.rgba, w.label ? w.label : "");
+    CGPoint from_y = flip_pt(w.from, sz.height), to_y = flip_pt(w.to, sz.height);
+    if (hypot(w.to.x - w.from.x, w.to.y - w.from.y) > 4) {
+        CuaArcSpec arc = compute_signature_arc(from_y, to_y);
+        CGPathRef tp = arc_spec_cgpath(arc);
+        lane.trail.path = tp;
+        CGPathRelease(tp);
+        lane.trail.strokeStart = 0.25;
+        lane.trail.strokeEnd = 1.0;
+        lane.trail.opacity = 0.65f;
+    }
+    lane.cursor.position = to_y;
+    lane.cursor.opacity = 1;
+    if (w.click) {
+        lane.ripple.position = to_y;
+        lane.ripple.opacity = 0.55f;
+    }
+    [lane.canvas renderInContext:c];
+    [CATransaction commit];
+    CGContextRestoreGState(c);
+}
+
+// scene 0: one window an agent drives. scene 1: three agents in three windows, and a fourth
+// window nobody drives. `rim` false draws the same scene as before the edge light.
+bool cua_hal_rim_render_png(const char *path, int32_t scene, bool dark, bool rim, float motion, float alive, float reveal, float cursor_alpha) {
+    if (!path || !path[0]) return false;
+    @autoreleasepool {
+        const CGFloat scale = 2.0;
+        CGSize canvas = scene == 0 ? CGSizeMake(680, 440) : CGSizeMake(1240, 760);
+        CGColorSpaceRef cs = CGColorSpaceCreateWithName(kCGColorSpaceSRGB);
+        CGContextRef c = CGBitmapContextCreate(NULL, (size_t)(canvas.width * scale), (size_t)(canvas.height * scale), 8, 0, cs,
+                                               (CGBitmapInfo)kCGImageAlphaPremultipliedLast);
+        CGColorSpaceRelease(cs);
+        if (!c) return false;
+        CGContextScaleCTM(c, scale, scale);
+        // A plain desktop, so the windows' own edges are what you look at.
+        CGContextSetFillColorWithColor(c, dark ? rgba_color(0x2B2D33FF, 1) : rgba_color(0xC9CED6FF, 1));
+        CGContextFillRect(c, CGRectMake(0, 0, canvas.width, canvas.height));
+        if (scene == 0) {
+            RimShot w = {CGRectMake(60, 50, 560, 340), 0xD97857FF, "", true, CGPointMake(300, 150), CGPointMake(92, 265), true};
+            draw_rim_shot(c, canvas.height, scale, dark, w, 0, rim, motion, alive, reveal, 0.62f, cursor_alpha);
+        } else {
+            RimShot idle = {CGRectMake(70, 430, 360, 280), 0, NULL, false, CGPointZero, CGPointZero, false};
+            RimShot ws[3] = {
+                {CGRectMake(40, 40, 560, 340), 0xD97857FF, "Claude", true, CGPointMake(300, 150), CGPointMake(92, 265), true},
+                {CGRectMake(640, 60, 560, 320), 0x4F8FFAFF, "Gemini", true, CGPointMake(160, 180), CGPointMake(380, 96), false},
+                {CGRectMake(470, 420, 520, 300), 0x059669FF, "Codex", true, CGPointMake(420, 240), CGPointMake(300, 200), false},
+            };
+            draw_rim_shot(c, canvas.height, scale, dark, idle, 9, rim, motion, alive, reveal, 0, cursor_alpha);
+            const float from[3] = {0.62f, 0.1f, 0.4f};
+            for (int i = 0; i < 3; i++) draw_rim_shot(c, canvas.height, scale, dark, ws[i], (uint32_t)i, rim, motion + i * 3.1f, alive, reveal, from[i], cursor_alpha);
+        }
+        bool ok = false;
+        save_png(c, path, &ok);
+        CGContextRelease(c);
+        return ok;
+    }
+}
+
 // ── Focus control ────────────────────────────────────────────────────────────
 
 #pragma clang diagnostic push
@@ -915,12 +1219,62 @@ static NSURL *resolve_app_url(NSString *app) {
     NSWorkspace *ws = [NSWorkspace sharedWorkspace];
     NSURL *byId = [ws URLForApplicationWithBundleIdentifier:app];
     if (byId) return byId;
-    NSString *name = [app hasSuffix:@".app"] ? app : [app stringByAppendingString:@".app"];
-    NSArray<NSString *> *dirs = @[@"/Applications", @"/System/Applications", @"/System/Applications/Utilities",
-                                  @"/Applications/Utilities", [@"~/Applications" stringByExpandingTildeInPath]];
+
+    // Fast path for common system / developer apps whose display name differs from bundle folder or location.
+    NSString *low = [app lowercaseString];
+    NSDictionary<NSString *, NSString *> *wellKnown = @{
+        @"finder": @"com.apple.finder",
+        @"device hub": @"com.apple.dt.Devices",
+        @"devicehub": @"com.apple.dt.Devices",
+        @"iphone mirroring": @"com.apple.ScreenContinuity",
+        @"simulator": @"com.apple.iphonesimulator",
+        @"screen sharing": @"com.apple.ScreenSharing",
+        @"system settings": @"com.apple.systempreferences",
+        @"system preferences": @"com.apple.systempreferences",
+    };
+    NSString *mappedBid = wellKnown[low];
+    if (mappedBid) {
+        NSURL *u = [ws URLForApplicationWithBundleIdentifier:mappedBid];
+        if (u) return u;
+    }
+
+    // Check currently running applications (matches localizedName, e.g. "Finder", "Device Hub").
+    for (NSRunningApplication *ra in ws.runningApplications) {
+        if (ra.bundleURL && ra.localizedName && [ra.localizedName caseInsensitiveCompare:app] == NSOrderedSame) {
+            return ra.bundleURL;
+        }
+    }
+
+    NSString *base = [app hasSuffix:@".app"] ? [app substringToIndex:app.length - 4] : app;
+    NSString *name = [base stringByAppendingString:@".app"];
+    NSString *compact = [[base stringByReplacingOccurrencesOfString:@" " withString:@""] stringByAppendingString:@".app"];
+
+    NSMutableArray<NSString *> *dirs = [NSMutableArray arrayWithArray:@[
+        @"/Applications",
+        @"/System/Applications",
+        @"/System/Applications/Utilities",
+        @"/Applications/Utilities",
+        @"/System/Library/CoreServices",
+        @"/System/Library/CoreServices/Applications",
+        [@"~/Applications" stringByExpandingTildeInPath],
+    ]];
+    // Include Xcode bundled developer apps (DeviceHub.app, Simulator.app, Instruments.app).
+    NSArray<NSString *> *topApps = [fm contentsOfDirectoryAtPath:@"/Applications" error:nil];
+    for (NSString *entry in topApps) {
+        if ([entry hasPrefix:@"Xcode"] && [entry hasSuffix:@".app"]) {
+            NSString *sub = [[@"/Applications" stringByAppendingPathComponent:entry]
+                             stringByAppendingPathComponent:@"Contents/Applications"];
+            if ([fm fileExistsAtPath:sub]) [dirs addObject:sub];
+        }
+    }
+
     for (NSString *d in dirs) {
-        NSString *p = [d stringByAppendingPathComponent:name];
-        if ([fm fileExistsAtPath:p]) return [NSURL fileURLWithPath:p];
+        NSString *p1 = [d stringByAppendingPathComponent:name];
+        if ([fm fileExistsAtPath:p1]) return [NSURL fileURLWithPath:p1];
+        if (![compact isEqualToString:name]) {
+            NSString *p2 = [d stringByAppendingPathComponent:compact];
+            if ([fm fileExistsAtPath:p2]) return [NSURL fileURLWithPath:p2];
+        }
     }
     return nil;
 }

@@ -556,6 +556,8 @@ test_remote_project_identity_merges_across_machines :: proc(t: ^testing.T) {
 
 @(test)
 test_remote_sidebar_children_nest_and_collapse :: proc(t: ^testing.T) {
+	sync.mutex_lock(&g_dterm_test_mu) // g_sbg_tree is app-wide: other tests' sidebars read what this collapses
+	defer sync.mutex_unlock(&g_dterm_test_mu)
 	app := new(App_State)
 	defer free(app)
 	defer {
@@ -742,7 +744,8 @@ test_settings_hosts_nav_position :: proc(t: ^testing.T) {
 	seen: [SETTINGS_TAB_COUNT]bool
 	for i in 0 ..< SETTINGS_TAB_COUNT do seen[settings_nav_pos(i)] = true
 	for s in seen do testing.expect(t, s)
-	testing.expect_value(t, settings_nav_pos(SETTINGS_TAB_HOSTS), 7)
+	testing.expect_value(t, settings_nav_pos(SETTINGS_TAB_HOSTS), 8)
+	testing.expect_value(t, settings_nav_pos(SETTINGS_TAB_MCP), settings_nav_pos(SETTINGS_TAB_ACCOUNTS) + 1) // MCP servers under Accounts
 	testing.expect_value(t, settings_nav_pos(5), SETTINGS_TAB_COUNT - 1) // About stays last
 }
 

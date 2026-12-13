@@ -26,6 +26,10 @@ import "core:time"
 //   memattr     footprint after each deferred startup job (reads the real ~/.claude, writes nothing)
 //   firstword   A4 against a private daemon: send to first reply token applied and drawn
 //   cat         real PTY: `cat` a file (--dir path) in a visible terminal at 120 Hz frame pacing
+//   canvas      the plane of sessions (canvas.json): pinch out, pan far and near, stream, idle, land;
+//               --png <prefix> writes <prefix>-<name>.png stills and a frame strip
+//   canvas_links the canvas fixture with who-started-whom and messages: lines far and mid, a hover
+//               trace, a tile's menu, five selected tiles settled from their menu
 
 BENCH_W :: f32(1280)
 BENCH_H :: f32(800)
@@ -166,6 +170,10 @@ bench_main :: proc(args: []string) -> int {
 	case "partial":   return bench_partial(state_path)
 	case "soak":      return bench_soak(state_path, secs_s)
 	case "idlewake":  return bench_idlewake(state_path, sock, secs_s) // idle_probe.odin
+	case "canvas":    return bench_canvas(state_path) // canvas.odin
+	case "canvas_sweep": return bench_canvas_sweep(state_path)
+	case "canvas_tour": return bench_canvas_tour(state_path)
+	case "canvas_links": return bench_canvas_links(state_path) // canvas_links.odin, canvas_menu.odin
 	}
 	fmt.eprintln("usage: diri-odin --bench startup|idle|long|newthread|typing|memory|vt|firstword [--state f] [--dir d] [--sock s]")
 	return 2
@@ -946,5 +954,544 @@ bench_partial :: proc(state_path: string) -> int {
 	full := diri_os_headless_gpu_ms(g_bench.qc, BENCH_W, BENCH_H, 0, 0, 0, 0, 41)
 	part := diri_os_headless_gpu_ms(g_bench.qc, BENCH_W, BENCH_H, BENCH_W * 0.3, BENCH_H - 320, BENCH_W * 0.6, 320, 41)
 	fmt.printf(`{{"case":"partial","quads":%d,"frame_cpu_ms_p50":%.3f,"gpu_full_ms":%.3f,"gpu_scissor_ms":%.3f}}` + "\n", g_bench.qc, pct(cpu[:], 0.5), full, part)
+	return 0
+}
+
+// ── canvas (canvas.odin) ─────────────────────────────────────────────────────
+// 46 threads in 7 projects (make_states.py canvas.json) plus 4 terminals with output. Times are
+// app_frame CPU per frame, as everywhere in this file.
+
+@(private = "file")
+bench_canvas_shot :: proc(prefix, name: string) {
+	if len(prefix) == 0 do return
+	path := fmt.tprintf("%s-%s.png", prefix, name)
+	_ = diri_os_headless_render_png(strings.clone_to_cstring(path, context.temp_allocator), g_bench.qc, BENCH_W, BENCH_H, raw_data(g_bench.bg[:]))
+}
+
+@(private = "file")
+bench_canvas_term :: proc(group: int, title: string, out: string) {
+	slot := -1
+	for i in 0 ..< MAX_TERM_SESSIONS {
+		if g_app.terms[i] == nil {slot = i; break}
+	}
+	idx := alloc_agent_at_front(&g_app)
+	if slot < 0 || idx < 0 do return
+	ts := term_session_create(110, 34, g_app.dark_mode)
+	g_app.terms[slot] = ts
+	term_feed(ts, transmute([]u8)out)
+	a := &g_app.agents[idx]
+	a^ = Agent_Thread{kind = .Terminal, term_slot = slot, browser_slot = -1, note_slot = -1, term_agent = .Shell, group = group}
+	a.id_len = len(fmt.bprintf(a.id_buf[:], "term-canvas-%d", slot))
+	a.title_len = copy(a.title_buf[:], title)
+	a.named = true
+	a.sort_ts = 1796700500 + i64(slot)
+}
+
+@(private = "file")
+bench_canvas_agent :: proc(id: string) -> ^Agent_Thread {
+	for i in 0 ..< g_app.agent_count do if agent_id(&g_app.agents[i]) == id do return &g_app.agents[i]
+	return nil
+}
+
+// The canvas fixture: 4 terminals with output, four sessions waiting on you, three unread replies.
+@(private = "file")
+bench_canvas_setup :: proc() {
+	CSI :: "\x1b["
+	tests := strings.concatenate({
+		"$ go test ./ledger/...\r\n",
+		CSI + "32mok  " + CSI + "0m  ledger/total     0.412s\r\n",
+		CSI + "32mok  " + CSI + "0m  ledger/tax       0.208s\r\n",
+		CSI + "31mFAIL" + CSI + "0m  ledger/rounding  0.031s\r\n",
+		"--- FAIL: TestLongInvoice (0.00s)\r\n    total_test.go:88: got 1000.01, want 1000.00\r\n",
+		CSI + "31mFAIL" + CSI + "0m\r\n$ ",
+	}, context.temp_allocator)
+	top := strings.concatenate({
+		CSI + "1mPID    COMMAND      %CPU  MEM" + CSI + "0m\r\n",
+		"4121   postgres     12.4  412M\r\n4188   api-server    8.1  220M\r\n",
+		"5120   worker        3.9  180M\r\n5302   redis-server  1.2   38M\r\n",
+	}, context.temp_allocator)
+	logs := strings.concatenate({
+		CSI + "2m12:04:11" + CSI + "0m GET /v2/search 200 18ms\r\n",
+		CSI + "2m12:04:12" + CSI + "0m GET /v2/search " + CSI + "33m429" + CSI + "0m 1ms\r\n",
+		CSI + "2m12:04:12" + CSI + "0m POST /orders 201 44ms\r\n",
+		CSI + "2m12:04:13" + CSI + "0m GET /orders/88 " + CSI + "31m500" + CSI + "0m 902ms\r\n",
+	}, context.temp_allocator)
+	bench_canvas_term(0, "go test ./ledger/...", tests)
+	bench_canvas_term(3, "top", top)
+	bench_canvas_term(0, "api logs", logs)
+	bench_canvas_term(4, "zsh", "$ git status\r\nOn branch proration\r\nnothing to commit, working tree clean\r\n$ ")
+	// Waiting on you (an approval), and finished replies not yet read.
+	for id in ([]string{"t-bench-102", "t-bench-111", "t-bench-125", "t-bench-133"}) {
+		if a := bench_canvas_agent(id); a != nil do a.needs_attention = true
+	}
+	for id in ([]string{"t-bench-104", "t-bench-118", "t-bench-140"}) {
+		if a := bench_canvas_agent(id); a != nil do a.has_reply = true
+	}
+	g_app.sbg.valid = false
+	_ = bench_select_thread("t-bench-100")
+	_, _ = bench_settle(600)
+}
+
+// A slow zoom out of one session, the camera held on its centre: the frames show whether anything
+// on the tile moves other than by the zoom itself.
+@(private = "file")
+bench_canvas_sweep :: proc(state_path: string) -> int {
+	if !bench_load(state_path) do return 1
+	prefix := g_bench.png
+	g_bench.png = ""
+	bench_canvas_setup()
+	canvas_request(.Out)
+	_, _ = bench_settle(600)
+	t := canvas_tile_of(find_agent_idx_by_id(&g_app, "t-bench-100"))
+	if t < 0 do return 1
+	r := g_canvas.tiles[t].r
+	vp := g_canvas.fr.vp
+	zs := [?]f32{1.0, 0.7, 0.5, 0.36, 0.28, 0.23, 0.21, 0.19, 0.17, 0.14, 0.11, 0.08}
+	for z, i in zs {
+		g_canvas.anim = false
+		g_canvas.cam = canvas_cam_centered(r.x + r.w * 0.5, r.y + r.h * 0.5, z, vp)
+		_, _ = bench_frame(nil)
+		bench_canvas_shot(prefix, fmt.tprintf("sweep-%02d", i))
+	}
+	// A miniature at zoom 1 next to its session: the closer they match, the less a landing shows.
+	if m := canvas_tile_of(find_agent_idx_by_id(&g_app, "t-bench-104")); m >= 0 {
+		mr := g_canvas.tiles[m].r
+		g_canvas.cam = canvas_cam_on_tile(mr, vp)
+		_, _ = bench_frame(nil)
+		bench_canvas_shot(prefix, "mini")
+		canvas_close()
+		_ = bench_select_thread("t-bench-104")
+		_, _ = bench_settle(600)
+		bench_canvas_shot(prefix, "real")
+	}
+	fmt.printf(`{{"case":"canvas_sweep","frames":%d}}` + "\n", len(zs))
+	return 0
+}
+
+// For the GIF: pinch out of a session, throw the plane sideways, click a tile and fly into it.
+// Every other frame is shot (60 per second of a 120 Hz display).
+@(private = "file")
+bench_canvas_tour :: proc(state_path: string) -> int {
+	if !bench_load(state_path) do return 1
+	prefix := g_bench.png
+	g_bench.png = ""
+	bench_canvas_setup()
+	n := 0
+	shoot :: proc(prefix: string, n: ^int) {
+		if n^ % 2 == 0 do bench_canvas_shot(prefix, fmt.tprintf("tour-%03d", n^ / 2))
+		n^ += 1
+	}
+	for _ in 0 ..< 16 {_, _ = bench_frame(nil); shoot(prefix, &n)}
+	cx, cy := BENCH_W * 0.6, BENCH_H * 0.45
+	for i in 0 ..< 44 {
+		ev := [1]Event{Event{kind = .Magnify, x = cx, y = cy, dx = -0.035, key = Key_Code(i == 0 ? CANVAS_MAG_BEGAN : 2)}}
+		_, _ = bench_frame(ev[:])
+		shoot(prefix, &n)
+	}
+	end := [1]Event{Event{kind = .Magnify, x = cx, y = cy, key = Key_Code(CANVAS_MAG_ENDED)}}
+	_, _ = bench_frame(end[:])
+	for i := 0; i < 240; i += 1 {
+		_, more := bench_frame(nil)
+		shoot(prefix, &n)
+		if !more do break
+	}
+	for _ in 0 ..< 20 {_, _ = bench_frame(nil); shoot(prefix, &n)}
+	// Grab open water and throw the plane to the left.
+	area := g_canvas.fr.area
+	gx, gy: f32 = -1, -1
+	search: for y := area.y + area.h * 0.55; y < area.y + area.h - 10; y += 9 {
+		for x := area.x + area.w * 0.5; x < area.x + area.w - 10; x += 9 {
+			if canvas_hit(x, y) < 0 {gx, gy = x, y; break search}
+		}
+	}
+	if gx >= 0 {
+		dn := [2]Event{{kind = .Mouse_Move, x = gx, y = gy}, {kind = .Mouse_Down, x = gx, y = gy}}
+		_, _ = bench_frame(dn[:])
+		shoot(prefix, &n)
+		for i in 1 ..= 14 {
+			mv := [1]Event{{kind = .Mouse_Move, x = gx - f32(i) * 5, y = gy - f32(i) * 2}}
+			_, _ = bench_frame(mv[:])
+			shoot(prefix, &n)
+		}
+		up := [1]Event{{kind = .Mouse_Up, x = gx - 14 * 5, y = gy - 14 * 2}}
+		_, _ = bench_frame(up[:])
+		for i := 0; i < 240; i += 1 {
+			_, more := bench_frame(nil)
+			shoot(prefix, &n)
+			if !more do break
+		}
+	}
+	for _ in 0 ..< 24 {_, _ = bench_frame(nil); shoot(prefix, &n)}
+	// Click the waiting tile nearest the middle and fly into it.
+	vp := g_canvas.fr.vp
+	best, best_d := -1, f32(1e30)
+	for i in 0 ..< g_canvas.n {
+		ai := int(g_canvas.tiles[i].agent)
+		if !g_app.agents[ai].needs_attention do continue
+		sr := canvas_rect_w2s(g_canvas.cam, vp, g_canvas.tiles[i].r)
+		dx, dy := sr.x + sr.w * 0.5 - (area.x + area.w * 0.5), sr.y + sr.h * 0.5 - (area.y + area.h * 0.5)
+		if !rect_contains(area, sr.x + sr.w * 0.5, sr.y + sr.h * 0.5) do continue
+		if d := dx * dx + dy * dy; d < best_d do best, best_d = i, d
+	}
+	if best >= 0 {
+		sr := canvas_rect_w2s(g_canvas.cam, vp, g_canvas.tiles[best].r)
+		px, py := sr.x + sr.w * 0.5, sr.y + sr.h * 0.5
+		mv := [1]Event{{kind = .Mouse_Move, x = px, y = py}}
+		for _ in 0 ..< 16 {_, _ = bench_frame(mv[:]); shoot(prefix, &n)}
+		cl := [2]Event{{kind = .Mouse_Down, x = px, y = py}, {kind = .Mouse_Up, x = px, y = py}}
+		_, _ = bench_frame(cl[:])
+		shoot(prefix, &n)
+		for i := 0; i < 120 && canvas_is_open(); i += 1 {_, _ = bench_frame(nil); shoot(prefix, &n)}
+	}
+	for _ in 0 ..< 40 {_, _ = bench_frame(nil); shoot(prefix, &n)}
+	fmt.printf(`{{"case":"canvas_tour","frames":%d}}` + "\n", n)
+	return 0
+}
+
+bench_canvas :: proc(state_path: string) -> int {
+	if !bench_load(state_path) do return 1
+	prefix := g_bench.png
+	g_bench.png = ""
+	bench_canvas_setup()
+	sessions := g_app.agent_count
+	mb_closed := diri_os_footprint_mb()
+	bench_canvas_shot(prefix, "0-session")
+
+	// Pinch out from the session: one magnify event per frame, as a trackpad delivers them.
+	vp := g_canvas.fr.vp
+	cx, cy := BENCH_W * 0.62, BENCH_H * 0.45
+	pinch := make([dynamic]f64, 0, 64)
+	strip := 0
+	for i in 0 ..< 48 {
+		ev := [1]Event{Event{kind = .Magnify, x = cx, y = cy, dx = -0.035, key = Key_Code(i == 0 ? CANVAS_MAG_BEGAN : 2)}}
+		ms, _ := bench_frame(ev[:])
+		append(&pinch, ms)
+		if i % 3 == 0 || i == 47 {
+			bench_canvas_shot(prefix, fmt.tprintf("strip-%02d", strip))
+			strip += 1
+		}
+	}
+	end := [1]Event{Event{kind = .Magnify, x = cx, y = cy, key = Key_Code(CANVAS_MAG_ENDED)}}
+	_, _ = bench_frame(end[:])
+	glide := 0 // frames the pinch's momentum carries on for
+	for {
+		_, more := bench_frame(nil)
+		if !more || glide > 240 do break
+		glide += 1
+	}
+	z_after_pinch := g_canvas.cam.z
+	vp = g_canvas.fr.vp
+
+	// Far: everything at once.
+	canvas_request(.All)
+	_, _ = bench_settle(600)
+	bench_canvas_shot(prefix, "2-far")
+	far_z := g_canvas.cam.z
+	far_quads := g_bench.qc
+	// Idle: nothing typed. Headless there is no Core Animation, so a running thread's working
+	// mark asks for frames by itself; run canvas-still.json (no runs) to see the canvas alone.
+	idle_want := 0
+	for _ in 0 ..< 120 {
+		_, more := bench_frame(nil)
+		if more do idle_want += 1
+	}
+	pan_far := make([dynamic]f64, 0, 120)
+	for i in 0 ..< 120 {
+		d := f32(i < 60 ? 6 : -6)
+		ev := [1]Event{Event{kind = .Scroll, x = cx, y = cy, dx = d, dy = d * 0.5, key = Key_Code(1)}}
+		ms, _ := bench_frame(ev[:])
+		append(&pan_far, ms)
+	}
+
+	// Middle: live miniatures you can read, centred on the session we came from.
+	t0 := canvas_tile_of(find_agent_idx_by_id(&g_app, "t-bench-100"))
+	mid_cold: f64 = 0
+	mid_quads: i32 = 0
+	pan_mid := make([dynamic]f64, 0, 120)
+	stream_mid := make([dynamic]f64, 0, 120)
+	if t0 >= 0 {
+		r := g_canvas.tiles[t0].r
+		g_canvas.cam = canvas_cam_centered(r.x + r.w * 1.05, r.y + r.h * 0.9, 0.42, vp)
+		built0 := g_canvas.stat_built
+		mid_cold, _ = bench_frame(nil)
+		fmt.eprintfln("canvas: %d miniatures drawn on the first middle frame", g_canvas.stat_built - built0)
+		mid_quads = g_bench.qc
+		bench_canvas_shot(prefix, "1-middle")
+		for i in 0 ..< 120 {
+			d := f32(i < 60 ? 5 : -5)
+			ev := [1]Event{Event{kind = .Scroll, x = cx, y = cy, dx = d, dy = 0, key = Key_Code(1)}}
+			ms, _ := bench_frame(ev[:])
+			append(&pan_mid, ms)
+		}
+		// Streaming: the running threads on screen get 80 tokens/s each.
+		running: [8]string
+		nr := 0
+		for &th in g_app.client.state.threads do if th.running && nr < len(running) {running[nr] = th.id; nr += 1}
+		acc: f64
+		for _ in 0 ..< 120 {
+			acc += 80.0 / 120.0
+			for acc >= 1 {
+				acc -= 1
+				for k in 0 ..< nr {
+					ti := store_find_thread(&g_app.client.state, running[k])
+					if ti < 0 do continue
+					mi := len(g_app.client.state.threads[ti].messages) - 1
+					line := fmt.tprintf(`{{"ev":"delta","thread_id":"%s","msg_idx":%d,"text":"%s"}}`, running[k], mi, "the ledger ")
+					_ = daemon_client_apply_line(&g_app.client, line)
+				}
+			}
+			ms, _ := bench_frame(nil)
+			append(&stream_mid, ms)
+		}
+	}
+	mb_open := diri_os_footprint_mb()
+	cache_quads := g_canvas.mini_quads
+
+	// Text halfway between lines and glyphs, for the stills.
+	if t0 >= 0 {
+		r := g_canvas.tiles[t0].r
+		g_canvas.cam = canvas_cam_centered(r.x + r.w * 1.05, r.y + r.h * 0.9, 0.36, vp)
+		_, _ = bench_frame(nil)
+		bench_canvas_shot(prefix, "1b-band")
+		g_canvas.cam = canvas_cam_centered(r.x + r.w * 1.05, r.y + r.h * 0.9, 0.42, vp)
+		_, _ = bench_frame(nil)
+	}
+
+	// Land: click a tile and fly into it.
+	land := make([dynamic]f64, 0, 64)
+	landed_id := ""
+	target := canvas_tile_of(find_agent_idx_by_id(&g_app, "t-bench-102"))
+	if target < 0 do target = t0
+	if target >= 0 {
+		tr := g_canvas.tiles[target].r
+		g_canvas.cam = canvas_cam_centered(tr.x + tr.w * 0.5, tr.y + tr.h * 0.5, 0.42, vp)
+		_, _ = bench_frame(nil)
+		sr := canvas_rect_w2s(g_canvas.cam, vp, g_canvas.tiles[target].r)
+		px, py := sr.x + sr.w * 0.5, sr.y + sr.h * 0.5
+		evs := [3]Event{{kind = .Mouse_Move, x = px, y = py}, {kind = .Mouse_Down, x = px, y = py}, {kind = .Mouse_Up, x = px, y = py}}
+		ms, more := bench_frame(evs[:])
+		append(&land, ms)
+		k := 0
+		for more && len(land) < 120 {
+			ms, more = bench_frame(nil)
+			append(&land, ms)
+			if k % 3 == 0 {
+				bench_canvas_shot(prefix, fmt.tprintf("strip-%02d", strip))
+				strip += 1
+			}
+			k += 1
+		}
+		_, _ = bench_settle(600)
+		bench_canvas_shot(prefix, fmt.tprintf("strip-%02d", strip))
+		bench_canvas_shot(prefix, "3-landed")
+		if g_app.active_agent >= 0 do landed_id = agent_id(&g_app.agents[g_app.active_agent])
+	}
+	fmt.printf(
+		`{{"case":"canvas","sessions":%d,"pinch_frames":%d,"pinch_p50_ms":%.3f,"pinch_p95_ms":%.3f,"pinch_max_ms":%.3f,"glide_frames":%d,"z_after_pinch":%.3f,` +
+		`"far_z":%.3f,"far_quads":%d,"idle_frames_wanting_more":%d,"pan_far_p50_ms":%.3f,"pan_far_p95_ms":%.3f,"pan_far_max_ms":%.3f,` +
+		`"middle_first_frame_ms":%.3f,"middle_quads":%d,"pan_middle_p50_ms":%.3f,"pan_middle_p95_ms":%.3f,"pan_middle_max_ms":%.3f,` +
+		`"stream_middle_p50_ms":%.3f,"stream_middle_p95_ms":%.3f,"land_frames":%d,"land_p95_ms":%.3f,"landed":"%s","canvas_open":%v,` +
+		`"cache_quads":%d,"footprint_closed_mb":%.1f,"footprint_open_mb":%.1f,"footprint_after_mb":%.1f}}` + "\n",
+		sessions, len(pinch), pct(pinch[:], 0.5), pct(pinch[:], 0.95), pct(pinch[:], 1), glide, z_after_pinch,
+		far_z, far_quads, idle_want, pct(pan_far[:], 0.5), pct(pan_far[:], 0.95), pct(pan_far[:], 1),
+		mid_cold, mid_quads, pct(pan_mid[:], 0.5), pct(pan_mid[:], 0.95), pct(pan_mid[:], 1),
+		pct(stream_mid[:], 0.5), pct(stream_mid[:], 0.95), len(land), pct(land[:], 0.95), landed_id, canvas_is_open(),
+		cache_quads, mb_closed, mb_open, diri_os_footprint_mb(),
+	)
+	return 0
+}
+
+// ── canvas_links (canvas_links.odin, canvas_menu.odin) ────────────────────────
+
+// Who started whom and who wrote to whom, on the canvas fixture: trees inside projects, one parent
+// across projects, tags and a report.
+@(private = "file")
+bench_canvas_links_setup :: proc() {
+	spawn := [?][2]string{
+		{"t-bench-100", "t-bench-101"}, {"t-bench-100", "t-bench-102"}, {"t-bench-100", "t-bench-103"},
+		{"t-bench-102", "t-bench-104"}, {"t-bench-102", "t-bench-105"},
+		{"t-bench-109", "t-bench-110"}, {"t-bench-109", "t-bench-111"}, {"t-bench-109", "t-bench-112"}, {"t-bench-111", "t-bench-113"},
+		{"t-bench-100", "t-bench-117"}, {"t-bench-117", "t-bench-118"}, {"t-bench-117", "t-bench-119"},
+		{"t-bench-124", "t-bench-125"}, {"t-bench-124", "t-bench-126"},
+		{"t-bench-131", "t-bench-132"}, {"t-bench-131", "t-bench-133"}, {"t-bench-131", "t-bench-134"},
+		{"t-bench-137", "t-bench-138"}, {"t-bench-137", "t-bench-139"}, {"t-bench-142", "t-bench-143"},
+	}
+	st := &g_app.client.state
+	for e in spawn {
+		if a := bench_canvas_agent(e[1]); a != nil do a.parent_id_len = copy(a.parent_id_buf[:], e[0])
+		if ti := store_find_thread(st, e[1]); ti >= 0 {
+			delete(st.threads[ti].parent_id)
+			st.threads[ti].parent_id = strings.clone(e[0])
+		}
+	}
+	// Tags and a report: a cross-agent message in the writer's thread naming the other session.
+	tags := [?][2]string{{"t-bench-100", "t-bench-106"}, {"t-bench-104", "t-bench-120"}, {"t-bench-109", "t-bench-133"}, {"t-bench-127", "t-bench-140"}}
+	for e in tags {
+		if ti := store_find_thread(st, e[0]); ti >= 0 {
+			append(&st.threads[ti].messages, Store_Message{model_id = strings.clone("claude-opus-5-5"), mention = Message_Mention_Info{child_thread_id = strings.clone(e[1]), is_cross_agent = true}})
+		}
+	}
+	// diri_send_message: 125 started 127's latest turn.
+	if ti := store_find_thread(st, "t-bench-127"); ti >= 0 {
+		delete(st.threads[ti].turn_by)
+		st.threads[ti].turn_by = strings.clone("t-bench-125")
+	}
+}
+
+@(private = "file")
+bench_tile_center :: proc(id: string) -> (x, y: f32, ok: bool) {
+	t := canvas_tile_of(find_agent_idx_by_id(&g_app, id))
+	if t < 0 do return
+	r := canvas_rect_w2s(g_canvas.cam, g_canvas.fr.vp, g_canvas.tiles[t].r)
+	return r.x + r.w * 0.5, r.y + r.h * 0.5, true
+}
+
+@(private = "file")
+bench_canvas_links :: proc(state_path: string) -> int {
+	if !bench_load(state_path) do return 1
+	prefix := g_bench.png
+	g_bench.png = ""
+	bench_canvas_setup()
+	bench_canvas_links_setup()
+	_, _ = bench_settle(600)
+	sessions := g_app.agent_count
+
+	// Far: everything, with its lines.
+	canvas_request(.All)
+	_, _ = bench_settle(600)
+	bench_canvas_shot(prefix, "links-far")
+	links := g_links.n
+	spawned := 0
+	for k in 0 ..< g_links.n do if g_links.list[k].kind == .Spawned do spawned += 1
+	far_quads, link_quads := g_bench.qc, g_links.stat_quads
+	idle_want := 0
+	for _ in 0 ..< 120 {
+		_, more := bench_frame(nil)
+		if more do idle_want += 1
+	}
+	cx, cy := BENCH_W * 0.62, BENCH_H * 0.45
+	pan_far := make([dynamic]f64, 0, 120)
+	for i in 0 ..< 120 {
+		d := f32(i < 60 ? 6 : -6)
+		ev := [1]Event{Event{kind = .Scroll, x = cx, y = cy, dx = d, dy = d * 0.5, key = Key_Code(1)}}
+		ms, _ := bench_frame(ev[:])
+		append(&pan_far, ms)
+	}
+	// Pinch through the band where the lines fade, both ways.
+	pinch := make([dynamic]f64, 0, 120)
+	for i in 0 ..< 100 {
+		ev := [1]Event{Event{kind = .Magnify, x = cx, y = cy, dx = i < 50 ? 0.03 : -0.03, key = Key_Code(i == 0 ? CANVAS_MAG_BEGAN : 2)}}
+		ms, _ := bench_frame(ev[:])
+		append(&pinch, ms)
+	}
+	end := [1]Event{Event{kind = .Magnify, x = cx, y = cy, key = Key_Code(CANVAS_MAG_ENDED)}}
+	_, _ = bench_frame(end[:])
+	_, _ = bench_settle(600)
+
+	// Mid: the miniatures readable as shapes, the lines still whole.
+	vp := g_canvas.fr.vp
+	t0 := canvas_tile_of(find_agent_idx_by_id(&g_app, "t-bench-102"))
+	if t0 >= 0 {
+		r := g_canvas.tiles[t0].r
+		g_canvas.cam = canvas_cam_centered(r.x + r.w * 0.5, r.y + r.h * 0.2, 0.2, vp)
+	}
+	g_app.mouse_x, g_app.mouse_y = 2, BENCH_H - 2
+	_, _ = bench_settle(600)
+	bench_canvas_shot(prefix, "links-mid")
+	// Hover 102: its lineage stands out.
+	trace := make([dynamic]f64, 0, 64)
+	if x, y, ok := bench_tile_center("t-bench-102"); ok {
+		ev := [1]Event{Event{kind = .Mouse_Move, x = x, y = y}}
+		ms, more := bench_frame(ev[:])
+		append(&trace, ms)
+		for more && len(trace) < 120 {
+			ms, more = bench_frame(nil)
+			append(&trace, ms)
+		}
+	}
+	bench_canvas_shot(prefix, "links-hover")
+	pan_lit := make([dynamic]f64, 0, 60)
+	for i in 0 ..< 60 {
+		x, y, _ := bench_tile_center("t-bench-102")
+		ev := [1]Event{Event{kind = .Mouse_Move, x = x + f32(i % 10), y = y}}
+		ms, _ := bench_frame(ev[:])
+		append(&pan_lit, ms)
+	}
+
+	// A tile's menu: its sidebar row's. The tile left of the one hovered, so the menu opens over the plane.
+	if x, y, ok := bench_tile_center("t-bench-101"); ok {
+		ev := [2]Event{{kind = .Mouse_Move, x = x, y = y}, {kind = .Right_Mouse_Down, x = x, y = y}}
+		_, _ = bench_frame(ev[:])
+		_, _ = bench_settle(600)
+		bench_canvas_shot(prefix, "menu-single")
+		esc := [1]Event{{kind = .Key_Down, key = .Escape}}
+		_, _ = bench_frame(esc[:])
+		_, _ = bench_settle(600)
+	}
+
+	// Five tiles selected, their menu, and settling them from it.
+	g_canvas.cam = canvas_cam_fit(g_canvas.bounds, vp, 48, CANVAS_Z_LAND - 0.05)
+	// Sessions with no parent: a settled child stays listed under its parent, as in the sidebar.
+	picked := [?]string{"t-bench-127", "t-bench-128", "t-bench-129", "t-bench-130"}
+	{
+		b: Rect
+		for id, i in picked {
+			t := canvas_tile_of(find_agent_idx_by_id(&g_app, id))
+			if t < 0 do continue
+			r := g_canvas.tiles[t].r
+			b = i == 0 ? r : Rect{min(b.x, r.x), min(b.y, r.y), max(b.x + b.w, r.x + r.w) - min(b.x, r.x), max(b.y + b.h, r.y + r.h) - min(b.y, r.y)}
+		}
+		g_canvas.cam = canvas_cam_centered(b.x + b.w * 0.5, b.y + b.h * 0.5, 0.16, vp)
+	}
+	_, _ = bench_settle(600)
+	for id in picked {
+		if x, y, ok := bench_tile_center(id); ok {
+			ev := [3]Event{{kind = .Mouse_Move, x = x, y = y}, {kind = .Mouse_Down, x = x, y = y, mods = MOD_SHIFT}, {kind = .Mouse_Up, x = x, y = y, mods = MOD_SHIFT}}
+			_, _ = bench_frame(ev[:])
+		}
+	}
+	_, _ = bench_settle(600)
+	selected := canvas_sel_count(&g_app)
+	settle := make([dynamic]f64, 0, 120)
+	settled := 0
+	if x, y, ok := bench_tile_center("t-bench-128"); ok {
+		ev := [2]Event{{kind = .Mouse_Move, x = x, y = y}, {kind = .Right_Mouse_Down, x = x, y = y}}
+		_, _ = bench_frame(ev[:])
+		_, _ = bench_settle(600)
+		bench_canvas_shot(prefix, "menu-multi")
+		items: [CTX_MENU_MAX]Ctx_Menu_Item
+		n := build_ctx_menu_items(&g_app, &items)
+		row := -1
+		for it, i in items[:n] do if it.action == .Settle_Session do row = i
+		if row >= 0 {
+			h := f32(n) * 30 + 12
+			mx := clamp(g_app.ctx_menu.pos_x, 8, BENCH_W - 192 - 8) + 60
+			my := clamp(g_app.ctx_menu.pos_y, 8, BENCH_H - h - 8) + 6 + f32(row) * 30 + 15
+			hover := [1]Event{{kind = .Mouse_Move, x = mx, y = my}}
+			_, _ = bench_frame(hover[:])
+			_, _ = bench_settle(600)
+			bench_canvas_shot(prefix, "settle-00")
+			click := [2]Event{{kind = .Mouse_Down, x = mx, y = my}, {kind = .Mouse_Up, x = mx, y = my}}
+			ms, more := bench_frame(click[:])
+			append(&settle, ms)
+			k := 1
+			bench_canvas_shot(prefix, fmt.tprintf("settle-%02d", k))
+			for more && len(settle) < 240 {
+				ms, more = bench_frame(nil)
+				append(&settle, ms)
+				k += 1
+				bench_canvas_shot(prefix, fmt.tprintf("settle-%02d", k))
+			}
+			for id in picked do if ai := find_agent_idx_by_id(&g_app, id); ai >= 0 && sbg_settled_now(&g_app, ai) do settled += 1
+		}
+	}
+	fmt.printf(
+		`{{"case":"canvas_links","sessions":%d,"links":%d,"spawned":%d,"far_quads":%d,"link_quads":%d,"idle_frames_wanting_more":%d,` +
+		`"pan_far_p50_ms":%.3f,"pan_far_p95_ms":%.3f,"pan_far_max_ms":%.3f,"pinch_p50_ms":%.3f,"pinch_p95_ms":%.3f,"pinch_max_ms":%.3f,` +
+		`"trace_frames":%d,"trace_p95_ms":%.3f,"hover_moves_p95_ms":%.3f,"selected":%d,"settled":%d,"settle_frames":%d,"settle_p95_ms":%.3f,"settle_max_ms":%.3f,"canvas_open":%v}}` + "\n",
+		sessions, links, spawned, far_quads, link_quads, idle_want,
+		pct(pan_far[:], 0.5), pct(pan_far[:], 0.95), pct(pan_far[:], 1), pct(pinch[:], 0.5), pct(pinch[:], 0.95), pct(pinch[:], 1),
+		len(trace), pct(trace[:], 0.95), pct(pan_lit[:], 0.95), selected, settled, len(settle), pct(settle[:], 0.95), pct(settle[:], 1), canvas_is_open(),
+	)
 	return 0
 }

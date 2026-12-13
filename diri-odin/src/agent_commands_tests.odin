@@ -1,5 +1,6 @@
 package diri
 
+import "base:runtime"
 import "core:encoding/json"
 import "core:fmt"
 import "core:os"
@@ -158,6 +159,31 @@ test_agent_commands_codex_and_acp_lists :: proc(t: ^testing.T) {
 	testing.expect_value(t, agent_commands_key(Model_Spec{id = "gemini-x", provider = .Gemini}), "gemini")
 }
 
+// Codex: every "/name" of a skill in the message runs it, not just one at the start; paths and
+// unknown names stay text.
+@(test)
+test_agent_commands_codex_skills_anywhere :: proc(t: ^testing.T) {
+	defer free_all(context.temp_allocator)
+	cwd := "/diri-test/codex-skills-anywhere"
+	{
+		context.allocator = runtime.heap_allocator()
+		items := make([dynamic]Agent_Command)
+		append(&items, Agent_Command{name = strings.clone("tidy"), desc = strings.clone(""), hint = strings.clone(""), path = strings.clone("/p/tidy/SKILL.md")})
+		append(&items, Agent_Command{name = strings.clone("lint"), desc = strings.clone(""), hint = strings.clone(""), path = strings.clone("/p/lint/SKILL.md")})
+		sync.guard(&g_cmd_daemon.mu)
+		_ = cmd_cache_put(&g_cmd_daemon, "codex", cwd, items, true)
+	}
+	names :: proc(sk: []Agent_Command) -> string {
+		ns := make([dynamic]string, context.temp_allocator)
+		for s in sk do append(&ns, s.name)
+		return strings.join(ns[:], " ", context.temp_allocator)
+	}
+	testing.expect_value(t, names(cmd_codex_skills_in("/tidy now", cwd)), "tidy")
+	testing.expect_value(t, names(cmd_codex_skills_in("fix it then /lint and\n/tidy, done", cwd)), "lint")
+	testing.expect_value(t, names(cmd_codex_skills_in("fix it then /lint and\n/tidy /tidy", cwd)), "lint tidy")
+	testing.expect_value(t, names(cmd_codex_skills_in("see src/tidy and /nope", cwd)), "")
+}
+
 @(private = "file")
 act_items :: proc() -> [dynamic]Agent_Command {
 	items := make([dynamic]Agent_Command)
@@ -173,20 +199,26 @@ act_items :: proc() -> [dynamic]Agent_Command {
 	return items
 }
 
-// "/" only at the very start (Claude reads " /x" and "text /x" as plain text); name matches rank
+// "/" starting a word, anywhere in the message (not inside a path); name matches rank
 // above description matches; Tab completes "/name " and the cursor lands after the space.
 @(test)
 test_slash_menu_query_filter_complete :: proc(t: ^testing.T) {
 	defer free_all(context.temp_allocator)
-	q, ok := slash_query_at_cursor("/rev", 4)
-	testing.expect(t, ok && q == "rev")
-	_, ok = slash_query_at_cursor(" /rev", 5)
-	testing.expect(t, !ok, "leading space")
-	_, ok = slash_query_at_cursor("fix /rev", 8)
-	testing.expect(t, !ok, "mid-text")
-	_, ok = slash_query_at_cursor("/review now", 11)
+	q, at, ok := slash_query_at_cursor("/rev", 4)
+	testing.expect(t, ok && q == "rev" && at == 0)
+	q, at, ok = slash_query_at_cursor(" /rev", 5)
+	testing.expect(t, ok && q == "rev" && at == 1, "leading space")
+	q, at, ok = slash_query_at_cursor("fix /rev", 8)
+	testing.expect(t, ok && q == "rev" && at == 4, "mid-text")
+	q, at, ok = slash_query_at_cursor("fix\n/rev now", 8)
+	testing.expect(t, ok && q == "rev" && at == 4, "after a line break, cursor mid-text")
+	_, _, ok = slash_query_at_cursor("/review now", 11)
 	testing.expect(t, !ok, "past the name")
-	q, ok = slash_query_at_cursor("/", 1)
+	_, _, ok = slash_query_at_cursor("open src/main", 13)
+	testing.expect(t, !ok, "a path")
+	_, _, ok = slash_query_at_cursor("open src/", 9)
+	testing.expect(t, !ok, "a path, nothing after the slash")
+	q, _, ok = slash_query_at_cursor("/", 1)
 	testing.expect(t, ok && q == "")
 
 	items := act_items()
@@ -224,6 +256,16 @@ test_slash_menu_query_filter_complete :: proc(t: ^testing.T) {
 	testing.expect(t, mention_popup_handle_key(&st, &f, .Down))
 	testing.expect(t, mention_popup_handle_key(&st, &f, .Enter))
 	testing.expect_value(t, field_str(&f), fmt.tprintf("%s main", mention_candidate_handle(&st.candidates[1])))
+
+	// Mid-message: only the "/query" is replaced; the text around it stays.
+	field_clear(&f)
+	_ = field_append_text(&f, "please /cod then push", false)
+	f.cursor = len("please /cod")
+	st.candidate_count = slash_build_candidates(items[:], "cod", st.candidates[:])
+	st.open, st.trigger_start, st.trigger_end, st.selected = true, len("please "), len("please /cod"), 0
+	testing.expect(t, mention_popup_handle_key(&st, &f, .Tab))
+	testing.expect_value(t, field_str(&f), "please /code-review then push")
+	testing.expect_value(t, field_cursor(&f), len("please /code-review "))
 }
 
 // The composer opens the menu from what the daemon sent for its agent and folder, and shows
@@ -348,7 +390,7 @@ test_slash_menu_png :: proc(t: ^testing.T) {
 	items := act_items()
 	defer cmd_items_destroy(&items)
 	Shot :: struct {name, draft: string, menu: bool}
-	shots := [?]Shot{{"before", "/skill-creator", false}, {"open", "/", true}, {"filtered", "/rev", true}}
+	shots := [?]Shot{{"before", "/skill-creator", false}, {"open", "/", true}, {"filtered", "/rev", true}, {"mid-main", "Fix the flaky test, then /rev", false}, {"mid", "Fix the flaky test, then /rev", true}}
 	for s in shots {
 		for dark in ([2]bool{true, false}) {
 			qcap: i32
@@ -363,7 +405,7 @@ test_slash_menu_png :: proc(t: ^testing.T) {
 			_, _, _, _ = draw_ff_input_message(&dl, r, &app.composer_field, "", "Claude Opus 5.5", spec.logo_id, false, true, false, 1, &th, .Default, -1, -1, false, &ime, nil, nil, &app.voice, &app.composer_voice_hit, .Queue, 0, &app.composer_followup_hit, false)
 			if s.menu {
 				st: Mention_Popup_State
-				q, _ := slash_query_at_cursor(s.draft, len(s.draft))
+				q, _, _ := slash_query_at_cursor(s.draft, len(s.draft))
 				st.candidate_count = slash_build_candidates(items[:], q, st.candidates[:])
 				st.open = true
 				st.open_sp.value = 1

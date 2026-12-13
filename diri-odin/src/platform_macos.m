@@ -33,6 +33,7 @@
 #include <sys/resource.h>
 #include "platform.h"
 #include "wave_bridge.h"
+#include "drop_lens_bridge.h"
 #include "../build/shader_src.h"
 
 extern int32_t diri_posix_mkdir_0700(const char *path);
@@ -72,6 +73,8 @@ static id<MTLTexture> g_snap_tex = nil; // browser snapshot drawn while an overl
 extern id<MTLTexture> diri_os_video_texture(void);
 id<MTLDevice> diri_os_get_metal_device(void) { return g_device; }
 static id<MTLSamplerState> g_img_sampler = nil;
+static id<MTLTexture> g_zoom_tex = nil; // the open attachment at full size (diri_os_zoom_image)
+static id<MTLSamplerState> g_zoom_sampler = nil;
 
 static ImageCacheEntry g_img_cache[MAX_CACHED_IMAGES];
 static bool g_headless_images_inline = false; // diri_os_headless_init: local images load synchronously
@@ -341,6 +344,27 @@ static void ensure_img_atlas(void) {
 
 static CGColorSpaceRef g_rgb_cs = NULL;
 
+// Moves the image atlas pen to a spot with room for pw x ph. A full atlas starts over at its top-left
+// corner, which draws over everything already there (pictures, icons, colour emoji), so all of it is
+// forgotten and read again when next drawn. Keeping the old coordinates showed a pasted screenshot
+// where a project icon used to be. Loading slots keep going: they are placed after this.
+static void img_atlas_make_room(int32_t pw, int32_t ph) {
+    if (g_img_atlas_x + pw + 2 >= IMG_ATLAS_SIZE) {
+        g_img_atlas_x = 1;
+        g_img_atlas_y += g_img_atlas_row_h + 2;
+        g_img_atlas_row_h = 0;
+    }
+    if (g_img_atlas_y + ph + 2 < IMG_ATLAS_SIZE) return;
+    g_img_atlas_x = 1;
+    g_img_atlas_y = 1;
+    g_img_atlas_row_h = 0;
+    for (int i = 0; i < MAX_CACHED_IMAGES; i++) {
+        if (g_img_cache[i].state == 2) memset(&g_img_cache[i], 0, sizeof g_img_cache[i]);
+    }
+    if (g_atlas_tex) atlas_reset(); // colour glyphs live in the image atlas too
+    diri_os_request_render(); // this frame may already hold the old coordinates
+}
+
 static DiriGlyph rasterize_glyph(CTFontRef font, CGGlyph glyph, float size_pt, int32_t subpx_phase) {
     DiriGlyph empty = {0};
     if (!g_atlas_tex || glyph == 0) return empty;
@@ -390,16 +414,7 @@ static DiriGlyph rasterize_glyph(CTFontRef font, CGGlyph glyph, float size_pt, i
         if (is_color) {
             ensure_img_atlas();
             if (g_img_tex) {
-                if (g_img_atlas_x + px_w + 2 >= IMG_ATLAS_SIZE) {
-                    g_img_atlas_x = 1;
-                    g_img_atlas_y += g_img_atlas_row_h + 2;
-                    g_img_atlas_row_h = 0;
-                }
-                if (g_img_atlas_y + px_h + 2 >= IMG_ATLAS_SIZE) {
-                    g_img_atlas_x = 1;
-                    g_img_atlas_y = 1;
-                    g_img_atlas_row_h = 0;
-                }
+                img_atlas_make_room(px_w, px_h);
                 uint8_t *rgba_bytes = calloc(npix * 4, 1);
                 if (rgba_bytes) {
                     CGContextRef ctx = CGBitmapContextCreate(
@@ -1287,6 +1302,7 @@ static int32_t translate_key(unsigned short kc) {
         case 15: return DIRI_KEY_R;
         case 3: return DIRI_KEY_F;
         case 5: return DIRI_KEY_G;
+        case 1: return DIRI_KEY_S;
         default: return DIRI_KEY_UNKNOWN;
     }
 }
@@ -1401,6 +1417,37 @@ static DiriDragPayload drag_payload_from_pasteboard(NSPasteboard *pb) {
     return pl;
 }
 
+// Archived rows crumbling (archive_dissolve.odin): Uniforms in shader.metal. The app sets them for
+// the frame it just built; with no row dissolving dissolve_n is 0 and the shader does one compare.
+#define DIRI_DISSOLVE_MAX 16
+typedef struct {
+    float viewport[2];
+    float scale;
+    float dissolve_n;
+    float ember[4];
+    float dissolve[DIRI_DISSOLVE_MAX][8];
+} DiriUniforms;
+static float g_dissolve[DIRI_DISSOLVE_MAX][8];
+static float g_dissolve_ember[4];
+static int32_t g_dissolve_n;
+
+void diri_os_dissolve_set(const float *rows, int32_t n, const float *ember) {
+    if (n < 0) n = 0;
+    if (n > DIRI_DISSOLVE_MAX) n = DIRI_DISSOLVE_MAX;
+    if (n > 0) memcpy(g_dissolve, rows, sizeof(float) * 8 * (size_t)n);
+    if (ember) memcpy(g_dissolve_ember, ember, sizeof(g_dissolve_ember));
+    g_dissolve_n = n;
+}
+
+static DiriUniforms diri_uniforms(float logical_w, float logical_h, float sc) {
+    DiriUniforms u = {{logical_w, logical_h}, sc, (float)g_dissolve_n, {0, 0, 0, 0}, {{0}}};
+    if (g_dissolve_n > 0) {
+        memcpy(u.ember, g_dissolve_ember, sizeof(u.ember));
+        memcpy(u.dissolve, g_dissolve, sizeof(float) * 8 * (size_t)g_dissolve_n);
+    }
+    return u;
+}
+
 // The app's quads into `target`, then whatever `over` adds in the same pass.
 static void encode_quads(id<MTLCommandBuffer> cb, id<MTLTexture> target, MTLClearColor clear, int32_t quad_count, float logical_w, float logical_h, float sc, void (^over)(id<MTLRenderCommandEncoder>)) {
     MTLRenderPassDescriptor *rp = [MTLRenderPassDescriptor renderPassDescriptor];
@@ -1410,10 +1457,10 @@ static void encode_quads(id<MTLCommandBuffer> cb, id<MTLTexture> target, MTLClea
     rp.colorAttachments[0].clearColor = clear;
     id<MTLRenderCommandEncoder> enc = [cb renderCommandEncoderWithDescriptor:rp];
     if (quad_count > 0) {
-        float uniforms[4] = {logical_w, logical_h, sc, 0.0f};
+        DiriUniforms uniforms = diri_uniforms(logical_w, logical_h, sc);
         [enc setRenderPipelineState:g_pipeline];
         [enc setVertexBuffer:g_quad_buf offset:0 atIndex:0];
-        [enc setVertexBytes:uniforms length:sizeof(uniforms) atIndex:1];
+        [enc setVertexBytes:&uniforms length:sizeof(uniforms) atIndex:1];
         [enc setFragmentTexture:g_atlas_tex atIndex:0];
         [enc setFragmentSamplerState:g_sampler atIndex:0];
         [enc setFragmentTexture:(g_img_tex ? g_img_tex : g_img_placeholder_tex) atIndex:1];
@@ -1421,6 +1468,8 @@ static void encode_quads(id<MTLCommandBuffer> cb, id<MTLTexture> target, MTLClea
         id<MTLTexture> vtex = diri_os_video_texture();
         [enc setFragmentTexture:(vtex ? vtex : g_img_placeholder_tex) atIndex:3];
         [enc setFragmentSamplerState:g_img_sampler atIndex:1];
+        [enc setFragmentTexture:(g_zoom_tex ? g_zoom_tex : g_img_placeholder_tex) atIndex:4];
+        [enc setFragmentSamplerState:(g_zoom_sampler ? g_zoom_sampler : g_img_sampler) atIndex:2];
         [enc drawPrimitives:MTLPrimitiveTypeTriangleStrip vertexStart:0 vertexCount:4 instanceCount:(NSUInteger)quad_count];
     }
     if (over) over(enc);
@@ -1431,6 +1480,14 @@ static void encode_quads(id<MTLCommandBuffer> cb, id<MTLTexture> target, MTLClea
 // (wave_bridge.m): it keeps the welcome's last frame, then draws the app through a picture.
 static void encode_frame(id<MTLCommandBuffer> cb, id<MTLTexture> target, MTLClearColor clear, int32_t quad_count, float logical_w, float logical_h, float sc) {
     if (diri_wave_mode() == DIRI_WAVE_OFF) {
+        // A file drag's lens (drop_lens_bridge.m): the app into a picture, the lens draws the window.
+        id<MTLTexture> lens = diri_lens_picture(g_device, target.width, target.height);
+        if (lens) {
+            encode_quads(cb, lens, clear, quad_count, logical_w, logical_h, sc, nil);
+            NSUInteger LW = target.width, LH = target.height;
+            encode_quads(cb, target, MTLClearColorMake(0, 0, 0, 0), 0, logical_w, logical_h, sc, ^(id<MTLRenderCommandEncoder> enc) { diri_lens_draw(enc, LW, LH, logical_w); });
+            return;
+        }
         encode_quads(cb, target, clear, quad_count, logical_w, logical_h, sc, nil);
         return;
     }
@@ -1456,6 +1513,7 @@ static float g_seams[DIRI_MAX_SEAMS][5];
 static int g_seam_count = 0;
 
 void diri_os_wave_prepare(void) { diri_wave_prepare(g_device); }
+void diri_os_lens_prepare(void) { diri_lens_prepare(g_device); }
 
 
 @interface DiriMetalView : NSView <NSTextInputClient, NSDraggingDestination> {
@@ -1923,8 +1981,16 @@ static NSPoint g_middle_down;
     float mult = (precise ? 1.8f : 28.0f) / g_ui_zoom;
     float dx = (float)e.scrollingDeltaX * mult;
     float dy = (float)e.scrollingDeltaY * mult;
-    // Coalesce consecutive scroll events already queued before next frame
-    if (_ev_count > 0 && _events[_ev_count - 1].kind == DIRI_EV_SCROLL && _events[_ev_count - 1].key == precise) {
+    // Trackpad gesture phase, for swipes on sidebar rows (sidebar_swipe.odin). MayBegin (fingers
+    // resting) and Stationary carry no movement and read as Changed.
+    int32_t phase = DIRI_SCROLL_PHASE_NONE;
+    if (e.momentumPhase != NSEventPhaseNone) phase = DIRI_SCROLL_PHASE_MOMENTUM;
+    else if (e.phase & NSEventPhaseBegan) phase = DIRI_SCROLL_PHASE_BEGAN;
+    else if (e.phase & NSEventPhaseEnded) phase = DIRI_SCROLL_PHASE_ENDED;
+    else if (e.phase & NSEventPhaseCancelled) phase = DIRI_SCROLL_PHASE_CANCELLED;
+    else if (e.phase != NSEventPhaseNone) phase = DIRI_SCROLL_PHASE_CHANGED;
+    // Coalesce consecutive scroll events already queued before next frame, never across a phase change
+    if (_ev_count > 0 && _events[_ev_count - 1].kind == DIRI_EV_SCROLL && _events[_ev_count - 1].key == precise && _events[_ev_count - 1].phase == phase) {
         _events[_ev_count - 1].dx += dx;
         _events[_ev_count - 1].dy += dy;
         _events[_ev_count - 1].x = (float)p.x;
@@ -1938,12 +2004,43 @@ static NSPoint g_middle_down;
             .dy = dy,
             .key = precise,
             .mods = translate_mods(e.modifierFlags),
+            .phase = phase,
         };
         [self pushEvent:ev];
     }
     // Scroll streams render on the next vsync via the display link: even frame pacing at the
     // display's full rate (120 Hz on ProMotion) instead of an 8 ms gate + 15 ms coalesce timer.
     (void)t0;
+    [self requestInputFrame];
+}
+
+// Trackpad pinch (canvas.odin). Deltas between frames add up as factors; phase bits are OR-ed so a
+// pinch that begins and ends between two frames is still seen whole.
+- (void)magnifyWithEvent:(NSEvent *)e {
+    NSPoint p = [self localPt:e];
+    int32_t phase = 0;
+    if (e.phase & NSEventPhaseBegan) phase |= 1;
+    if (e.phase & NSEventPhaseChanged) phase |= 2;
+    if (e.phase & (NSEventPhaseEnded | NSEventPhaseCancelled)) phase |= 4;
+    float m = (float)e.magnification;
+    if (_ev_count > 0 && _events[_ev_count - 1].kind == DIRI_EV_MAGNIFY && !(_events[_ev_count - 1].key & 4)) {
+        DiriEvent *last = &_events[_ev_count - 1];
+        last->dx = (1.0f + last->dx) * (1.0f + m) - 1.0f;
+        last->key |= phase;
+        last->x = (float)p.x;
+        last->y = (float)p.y;
+    } else {
+        DiriEvent ev = { .kind = DIRI_EV_MAGNIFY, .x = (float)p.x, .y = (float)p.y, .dx = m, .key = phase, .mods = translate_mods(e.modifierFlags) };
+        [self pushEvent:ev];
+    }
+    [self requestInputFrame];
+}
+
+// Two-finger double tap: in and out of the canvas.
+- (void)smartMagnifyWithEvent:(NSEvent *)e {
+    NSPoint p = [self localPt:e];
+    DiriEvent ev = { .kind = DIRI_EV_MAGNIFY, .x = (float)p.x, .y = (float)p.y, .key = 8, .mods = translate_mods(e.modifierFlags) };
+    [self pushEvent:ev];
     [self requestInputFrame];
 }
 
@@ -2318,10 +2415,10 @@ double diri_os_headless_gpu_ms(int32_t quad_count, float logical_w, float logica
                 NSUInteger w = (NSUInteger)fmin(W - x, sw * sc), h = (NSUInteger)fmin(H - y, sh * sc);
                 [enc setScissorRect:(MTLScissorRect){x, y, w, h}];
             }
-            float uniforms[4] = {logical_w, logical_h, sc, 0.0f};
+            DiriUniforms uniforms = diri_uniforms(logical_w, logical_h, sc);
             [enc setRenderPipelineState:g_pipeline];
             [enc setVertexBuffer:g_quad_buf offset:0 atIndex:0];
-            [enc setVertexBytes:uniforms length:sizeof(uniforms) atIndex:1];
+            [enc setVertexBytes:&uniforms length:sizeof(uniforms) atIndex:1];
             [enc setFragmentTexture:g_atlas_tex atIndex:0];
             [enc setFragmentSamplerState:g_sampler atIndex:0];
             [enc setFragmentTexture:(g_img_tex ? g_img_tex : g_img_placeholder_tex) atIndex:1];
@@ -2329,6 +2426,8 @@ double diri_os_headless_gpu_ms(int32_t quad_count, float logical_w, float logica
             id<MTLTexture> vtex2 = diri_os_video_texture();
             [enc setFragmentTexture:(vtex2 ? vtex2 : g_img_placeholder_tex) atIndex:3];
             [enc setFragmentSamplerState:g_img_sampler atIndex:1];
+            [enc setFragmentTexture:(g_zoom_tex ? g_zoom_tex : g_img_placeholder_tex) atIndex:4];
+            [enc setFragmentSamplerState:(g_zoom_sampler ? g_zoom_sampler : g_img_sampler) atIndex:2];
             [enc drawPrimitives:MTLPrimitiveTypeTriangleStrip vertexStart:0 vertexCount:4 instanceCount:(NSUInteger)quad_count];
             [enc endEncoding];
             [cb commit];
@@ -3720,14 +3819,7 @@ static bool try_upload_svg_to_slot(int slot_idx, NSData *data) {
     int32_t pw = (int32_t)fmax(24.0, round(vb_w * sc));
     int32_t ph = (int32_t)fmax(24.0, round(vb_h * sc));
 
-    if (g_img_atlas_x + pw + 2 >= IMG_ATLAS_SIZE) {
-        g_img_atlas_x = 1;
-        g_img_atlas_y += g_img_atlas_row_h + 2;
-        g_img_atlas_row_h = 0;
-    }
-    if (g_img_atlas_y + ph + 2 >= IMG_ATLAS_SIZE) {
-        g_img_atlas_x = 1; g_img_atlas_y = 1; g_img_atlas_row_h = 0;
-    }
+    img_atlas_make_room(pw, ph);
 
     uint8_t *rgba = calloc((size_t)(pw * ph * 4), 1);
     if (!rgba) return false;
@@ -3891,17 +3983,7 @@ static void upload_decoded_image_to_slot(int slot_idx, NSData *svg, DecodedImage
     int32_t pw = im.pw, ph = im.ph;
     float nat_w = im.nat_w, nat_h = im.nat_h;
     uint8_t *rgba = im.rgba;
-    if (g_img_atlas_x + pw + 2 >= IMG_ATLAS_SIZE) {
-        g_img_atlas_x = 1;
-        g_img_atlas_y += g_img_atlas_row_h + 2;
-        g_img_atlas_row_h = 0;
-    }
-    if (g_img_atlas_y + ph + 2 >= IMG_ATLAS_SIZE) {
-        // Simple atlas wrap reset if completely full
-        g_img_atlas_x = 1;
-        g_img_atlas_y = 1;
-        g_img_atlas_row_h = 0;
-    }
+    img_atlas_make_room(pw, ph);
 
     [g_img_tex replaceRegion:MTLRegionMake2D((NSUInteger)g_img_atlas_x, (NSUInteger)g_img_atlas_y, (NSUInteger)pw, (NSUInteger)ph)
                  mipmapLevel:0
@@ -3919,6 +4001,126 @@ static void upload_decoded_image_to_slot(int slot_idx, NSData *svg, DecodedImage
 
     g_img_atlas_x += pw + 2;
     if (ph > g_img_atlas_row_h) g_img_atlas_row_h = ph;
+}
+
+// ── Full-size attachment (attachment_zoom.odin) ─────────────────────────────
+// The atlas keeps images at 512 px, too soft for a full-window view. The one open image is decoded
+// again at up to the screen's pixel size into its own mipmapped texture (mips keep it clean while it
+// is small mid-flight), and released when the view closes.
+static char g_zoom_path[1024];
+static int32_t g_zoom_state = 0; // 0 none, 1 loading, 2 ready, -1 failed
+static uint32_t g_zoom_gen = 0;
+static float g_zoom_nat_w = 0, g_zoom_nat_h = 0;
+
+static DecodedImage decode_image_max(NSData *data, CGFloat max_side) {
+    DecodedImage out = {0};
+    if (!data || data.length == 0) return out;
+    NSImage *img = [[NSImage alloc] initWithData:data];
+    if (!img) return out;
+    CGImageRef cg = [img CGImageForProposedRect:NULL context:nil hints:nil];
+    if (!cg) return out;
+    // Pixel size, not point size: a Retina screenshot keeps its full detail.
+    CGFloat nat_w = (CGFloat)CGImageGetWidth(cg), nat_h = (CGFloat)CGImageGetHeight(cg);
+    if (nat_w <= 0 || nat_h <= 0) return out;
+    CGFloat sc = fmin(1.0, max_side / fmax(nat_w, nat_h));
+    int32_t pw = (int32_t)fmax(1.0, round(nat_w * sc)), ph = (int32_t)fmax(1.0, round(nat_h * sc));
+    uint8_t *rgba = calloc((size_t)pw * (size_t)ph * 4, 1);
+    if (!rgba) return out;
+    CGColorSpaceRef cs = CGColorSpaceCreateDeviceRGB();
+    CGContextRef ctx = CGBitmapContextCreate(rgba, (size_t)pw, (size_t)ph, 8, (size_t)pw * 4, cs,
+                                             (CGBitmapInfo)(kCGImageAlphaPremultipliedLast | kCGBitmapByteOrder32Big));
+    CGColorSpaceRelease(cs);
+    if (!ctx) { free(rgba); return out; }
+    CGContextSetInterpolationQuality(ctx, kCGInterpolationHigh);
+    CGContextDrawImage(ctx, CGRectMake(0, 0, pw, ph), cg);
+    CGContextRelease(ctx);
+    // Natural size in points, like the atlas reports it.
+    return (DecodedImage){ rgba, pw, ph, (float)img.size.width, (float)img.size.height };
+}
+
+static void zoom_upload(DecodedImage im) {
+    if (!im.rgba || !g_device || !g_queue) { free(im.rgba); g_zoom_state = -1; return; }
+    MTLTextureDescriptor *td = [MTLTextureDescriptor texture2DDescriptorWithPixelFormat:MTLPixelFormatRGBA8Unorm
+                                                                                  width:(NSUInteger)im.pw
+                                                                                 height:(NSUInteger)im.ph
+                                                                              mipmapped:YES];
+    td.usage = MTLTextureUsageShaderRead;
+    td.storageMode = MTLStorageModePrivate;
+    id<MTLTexture> tex = [g_device newTextureWithDescriptor:td];
+    MTLTextureDescriptor *sd = [MTLTextureDescriptor texture2DDescriptorWithPixelFormat:MTLPixelFormatRGBA8Unorm
+                                                                                  width:(NSUInteger)im.pw
+                                                                                 height:(NSUInteger)im.ph
+                                                                              mipmapped:NO];
+    sd.storageMode = cpu_texture_mode();
+    id<MTLTexture> staging = [g_device newTextureWithDescriptor:sd];
+    if (!tex || !staging) { free(im.rgba); g_zoom_state = -1; return; }
+    [staging replaceRegion:MTLRegionMake2D(0, 0, (NSUInteger)im.pw, (NSUInteger)im.ph)
+               mipmapLevel:0
+                 withBytes:im.rgba
+               bytesPerRow:(NSUInteger)im.pw * 4];
+    free(im.rgba);
+    id<MTLCommandBuffer> cb = [g_queue commandBuffer];
+    id<MTLBlitCommandEncoder> blit = [cb blitCommandEncoder];
+    [blit copyFromTexture:staging sourceSlice:0 sourceLevel:0 sourceOrigin:MTLOriginMake(0, 0, 0)
+               sourceSize:MTLSizeMake((NSUInteger)im.pw, (NSUInteger)im.ph, 1)
+                toTexture:tex destinationSlice:0 destinationLevel:0 destinationOrigin:MTLOriginMake(0, 0, 0)];
+    [blit generateMipmapsForTexture:tex];
+    [blit endEncoding];
+    [cb commit]; // queued ahead of the next frame's draw on the same queue
+    if (!g_zoom_sampler) {
+        MTLSamplerDescriptor *zsd = [[MTLSamplerDescriptor alloc] init];
+        zsd.minFilter = MTLSamplerMinMagFilterLinear;
+        zsd.magFilter = MTLSamplerMinMagFilterLinear;
+        zsd.mipFilter = MTLSamplerMipFilterLinear;
+        zsd.sAddressMode = MTLSamplerAddressModeClampToEdge;
+        zsd.tAddressMode = MTLSamplerAddressModeClampToEdge;
+        g_zoom_sampler = [g_device newSamplerStateWithDescriptor:zsd];
+    }
+    g_zoom_tex = tex;
+    g_zoom_nat_w = im.nat_w;
+    g_zoom_nat_h = im.nat_h;
+    g_zoom_state = 2;
+}
+
+// 1 = ready (sizes out), 0 = loading, -1 = unavailable. NULL or "" releases the texture.
+int32_t diri_os_zoom_image(const char *path, float *out_w, float *out_h) {
+    if (!path || !path[0]) {
+        if (g_zoom_state != 0 || g_zoom_tex) { g_zoom_tex = nil; g_zoom_state = 0; g_zoom_path[0] = 0; g_zoom_gen++; }
+        return 0;
+    }
+    if (!g_device) return -1;
+    if (g_zoom_state != 0 && strcmp(g_zoom_path, path) == 0) {
+        if (g_zoom_state == 2) {
+            if (out_w) *out_w = g_zoom_nat_w;
+            if (out_h) *out_h = g_zoom_nat_h;
+            return 1;
+        }
+        return g_zoom_state == 1 ? 0 : -1;
+    }
+    if (strlen(path) >= sizeof(g_zoom_path)) return -1;
+    strcpy(g_zoom_path, path);
+    g_zoom_tex = nil;
+    g_zoom_state = 1;
+    uint32_t gen = ++g_zoom_gen;
+    NSString *ps = [NSString stringWithUTF8String:path];
+    NSString *fpath = [ps hasPrefix:@"file://"] ? [[NSURL URLWithString:ps] path] : ps;
+    NSScreen *scr = NSScreen.mainScreen;
+    CGFloat max_side = scr ? fmax(scr.frame.size.width, scr.frame.size.height) * scr.backingScaleFactor : 4096.0;
+    max_side = fmin(fmax(max_side, 1024.0), 4096.0);
+    if (g_headless_images_inline) {
+        zoom_upload(decode_image_max(fpath ? [NSData dataWithContentsOfFile:fpath] : nil, max_side));
+        return diri_os_zoom_image(path, out_w, out_h);
+    }
+    dispatch_async(dispatch_get_global_queue(QOS_CLASS_USER_INITIATED, 0), ^{
+        DecodedImage im = decode_image_max(fpath ? [NSData dataWithContentsOfFile:fpath] : nil, max_side);
+        dispatch_async(dispatch_get_main_queue(), ^{
+            if (gen != g_zoom_gen) { free(im.rgba); return; } // closed or replaced meanwhile
+            zoom_upload(im);
+            DiriMetalView *v = g_active_view;
+            if (v) [v requestDataFrame];
+        });
+    });
+    return 0;
 }
 
 int32_t diri_os_image_slot(
@@ -3998,6 +4200,157 @@ int32_t diri_os_image_slot(
         });
         return 0;
     }
+}
+
+// ── Animated images in the atlas (whats_new.odin) ────────────────────────────
+// A GIF keeps the place diri_os_image_slot gave its first frame; each later frame is decoded at
+// that size on a background queue and written over it. One decode per image at a time: a slow
+// one skips frames rather than queueing them. Nothing runs unless a frame is asked for.
+#define MAX_ANIM_IMAGES 8
+#define MAX_ANIM_FRAMES 600
+typedef struct {
+    char path[512];
+    int32_t count;       // frames; 1 = a still
+    float *delays;       // ms, `count` of them
+    CGImageSourceRef src;
+    int32_t shown;       // frame in the atlas now
+    bool busy;
+    uint32_t used;
+} AnimEntry;
+static AnimEntry g_anim[MAX_ANIM_IMAGES];
+static uint32_t g_anim_tick = 0;
+static dispatch_queue_t g_anim_queue;
+
+static AnimEntry *anim_entry(const char *path, bool make) {
+    AnimEntry *free_e = NULL, *old = NULL;
+    for (int i = 0; i < MAX_ANIM_IMAGES; i++) {
+        AnimEntry *e = &g_anim[i];
+        if (e->path[0] && strcmp(e->path, path) == 0) { e->used = ++g_anim_tick; return e; }
+        if (!e->path[0] && !free_e) free_e = e;
+        if (e->path[0] && !e->busy && (!old || e->used < old->used)) old = e;
+    }
+    if (!make || strlen(path) >= sizeof(g_anim[0].path)) return NULL;
+    AnimEntry *e = free_e ? free_e : old;
+    if (!e) return NULL;
+    if (e->src) CFRelease(e->src);
+    free(e->delays);
+    memset(e, 0, sizeof *e);
+    strcpy(e->path, path);
+    e->used = ++g_anim_tick;
+    NSURL *u = [NSURL fileURLWithPath:[NSString stringWithUTF8String:path] ?: @""];
+    CGImageSourceRef src = u ? CGImageSourceCreateWithURL((__bridge CFURLRef)u, NULL) : NULL;
+    size_t n = src ? CGImageSourceGetCount(src) : 0;
+    if (n > MAX_ANIM_FRAMES) n = MAX_ANIM_FRAMES;
+    e->count = n > 0 ? (int32_t)n : 1;
+    if (n > 1) {
+        e->src = src;
+        e->delays = calloc(n, sizeof(float));
+        for (size_t i = 0; i < n && e->delays; i++) {
+            float d = 100.0f;
+            CFDictionaryRef props = CGImageSourceCopyPropertiesAtIndex(src, i, NULL);
+            if (props) {
+                CFDictionaryRef gif = CFDictionaryGetValue(props, kCGImagePropertyGIFDictionary);
+                CFDictionaryRef png = CFDictionaryGetValue(props, kCGImagePropertyPNGDictionary);
+                CFNumberRef num = NULL;
+                if (gif) {
+                    num = CFDictionaryGetValue(gif, kCGImagePropertyGIFUnclampedDelayTime);
+                    if (!num) num = CFDictionaryGetValue(gif, kCGImagePropertyGIFDelayTime);
+                } else if (png) {
+                    num = CFDictionaryGetValue(png, kCGImagePropertyAPNGUnclampedDelayTime);
+                    if (!num) num = CFDictionaryGetValue(png, kCGImagePropertyAPNGDelayTime);
+                }
+                double sec = 0;
+                if (num && CFNumberGetValue(num, kCFNumberDoubleType, &sec) && sec > 0.0) d = (float)(sec * 1000.0);
+                CFRelease(props);
+            }
+            // Browsers draw 0 and 10 ms frames at 100 ms; so does this.
+            e->delays[i] = d <= 10.0f ? 100.0f : d;
+        }
+    } else if (src) {
+        CFRelease(src);
+    }
+    return e;
+}
+
+int32_t diri_os_image_frames(const char *path, float *out_delays_ms, int32_t cap) {
+    if (!path || !path[0]) return 0;
+    AnimEntry *e = anim_entry(path, true);
+    if (!e) return 1;
+    for (int32_t i = 0; out_delays_ms && e->delays && i < cap && i < e->count; i++) out_delays_ms[i] = e->delays[i];
+    return e->count;
+}
+
+// Draws frame `idx` of `src` into a pw x ph bitmap, as decode_image draws the first.
+static uint8_t *anim_decode(CGImageSourceRef src, int32_t idx, int32_t pw, int32_t ph) {
+    CGImageRef cg = CGImageSourceCreateImageAtIndex(src, (size_t)idx, NULL);
+    if (!cg) return NULL;
+    uint8_t *rgba = calloc((size_t)pw * (size_t)ph * 4, 1);
+    if (rgba) {
+        CGColorSpaceRef cs = CGColorSpaceCreateDeviceRGB();
+        CGContextRef ctx = CGBitmapContextCreate(rgba, (size_t)pw, (size_t)ph, 8, (size_t)pw * 4, cs,
+                                                 (CGBitmapInfo)(kCGImageAlphaPremultipliedLast | kCGBitmapByteOrder32Big));
+        CGColorSpaceRelease(cs);
+        if (ctx) {
+            CGContextSetInterpolationQuality(ctx, kCGInterpolationHigh);
+            CGContextDrawImage(ctx, CGRectMake(0, 0, pw, ph), cg);
+            CGContextRelease(ctx);
+        }
+    }
+    CGImageRelease(cg);
+    return rgba;
+}
+
+int32_t diri_os_image_show_frame(const char *path, int32_t idx) {
+    if (!path || !path[0]) return -1;
+    AnimEntry *e = anim_entry(path, false);
+    if (!e || !e->src || e->count < 2) return 0;
+    idx = ((idx % e->count) + e->count) % e->count;
+    if (idx == e->shown || e->busy) return e->shown;
+    int slot = -1;
+    for (int i = 0; i < MAX_CACHED_IMAGES; i++) {
+        if (g_img_cache[i].state == 2 && strcmp(g_img_cache[i].url, path) == 0) { slot = i; break; }
+    }
+    if (slot < 0 || !g_img_tex) return e->shown;
+    int32_t x = (int32_t)lroundf(g_img_cache[slot].u0 * IMG_ATLAS_SIZE), y = (int32_t)lroundf(g_img_cache[slot].v0 * IMG_ATLAS_SIZE);
+    int32_t pw = (int32_t)lroundf((g_img_cache[slot].u1 - g_img_cache[slot].u0) * IMG_ATLAS_SIZE);
+    int32_t ph = (int32_t)lroundf((g_img_cache[slot].v1 - g_img_cache[slot].v0) * IMG_ATLAS_SIZE);
+    if (pw <= 0 || ph <= 0) return e->shown;
+    CGImageSourceRef src = (CGImageSourceRef)CFRetain(e->src);
+    char *want = strdup(e->path); // freed by `put`, which runs once
+    if (!want) { CFRelease(src); return e->shown; }
+    void (^put)(uint8_t *) = ^(uint8_t *rgba) {
+        AnimEntry *now = anim_entry(want, false);
+        if (now) now->busy = false;
+        // Still the same file in the same place: the atlas may have been reset meanwhile.
+        bool same = rgba && now && g_img_tex && g_img_cache[slot].state == 2 && strcmp(g_img_cache[slot].url, want) == 0 &&
+                    (int32_t)lroundf(g_img_cache[slot].u0 * IMG_ATLAS_SIZE) == x && (int32_t)lroundf(g_img_cache[slot].v0 * IMG_ATLAS_SIZE) == y;
+        if (same) {
+            [g_img_tex replaceRegion:MTLRegionMake2D((NSUInteger)x, (NSUInteger)y, (NSUInteger)pw, (NSUInteger)ph)
+                         mipmapLevel:0
+                           withBytes:rgba
+                         bytesPerRow:(NSUInteger)pw * 4];
+            now->shown = idx;
+        }
+        free(rgba);
+        free(want);
+    };
+    e->busy = true;
+    if (g_headless_images_inline) {
+        put(anim_decode(src, idx, pw, ph));
+        CFRelease(src);
+        return e->shown;
+    }
+    if (!g_anim_queue) g_anim_queue = dispatch_queue_create("diri.anim", DISPATCH_QUEUE_SERIAL);
+    dispatch_async(g_anim_queue, ^{
+        uint8_t *rgba = anim_decode(src, idx, pw, ph);
+        CFRelease(src);
+        dispatch_async(dispatch_get_main_queue(), ^{
+            put(rgba);
+            DiriMetalView *v = g_active_view;
+            if (v) [v requestDataFrame];
+        });
+    });
+    return e->shown;
 }
 
 static bool get_window_json_path(char *dir_buf, size_t dir_cap, char *file_buf, size_t file_cap) {
@@ -4232,6 +4585,7 @@ static void show_and_focus_main_window(void) {
     NSInteger tag = sender.tag;
     int32_t key = (int32_t)(tag & 0xFFFF);
     uint32_t mods = (uint32_t)((tag >> 16) & 0xFFFF);
+    uint32_t from_menu = key == DIRI_KEY_MENU_WELCOME || key == DIRI_KEY_MENU_WHATS_NEW ? 0 : 0x100; // MOD_MENU: keybindings.odin maps it to the command's key now
     if (key == DIRI_KEY_W && (!g_main_window || !g_main_window.isVisible)) {
         return;
     }
@@ -4240,7 +4594,7 @@ static void show_and_focus_main_window(void) {
     }
     DiriMetalView *v = g_active_view;
     if (v) {
-        [v dispatchSyntheticKey:key mods:mods];
+        [v dispatchSyntheticKey:key mods:mods | from_menu];
     }
 }
 
@@ -4295,6 +4649,39 @@ static NSMenuItem *add_key_menu_item(
     item.tag = ((NSInteger)(diri_mods & 0xFFFF) << 16) | (NSInteger)(diri_key & 0xFFFF);
     [menu addItem:item];
     return item;
+}
+
+static NSMenuItem *find_key_menu_item(NSMenu *menu, NSInteger tag) {
+    for (NSMenuItem *it in menu.itemArray) {
+        if (it.action == @selector(menuDispatchKey:) && it.tag == tag) return it;
+        if (it.submenu) {
+            NSMenuItem *f = find_key_menu_item(it.submenu, tag);
+            if (f) return f;
+        }
+    }
+    return nil;
+}
+
+void diri_os_menu_set_key(int32_t key, uint32_t mods, const char *equiv, uint32_t equiv_mods, bool as_made) {
+    NSInteger tag = ((NSInteger)(mods & 0xFFFF) << 16) | (NSInteger)(key & 0xFFFF);
+    NSMenuItem *it = find_key_menu_item([NSApp mainMenu], tag);
+    if (!it) return;
+    if (!it.representedObject) { // the shortcut it was made with, to put back
+        it.representedObject = @[ it.keyEquivalent ?: @"", @(it.keyEquivalentModifierMask) ];
+    }
+    if (as_made) {
+        NSArray *orig = it.representedObject;
+        it.keyEquivalent = orig[0];
+        it.keyEquivalentModifierMask = [orig[1] unsignedIntegerValue];
+        return;
+    }
+    NSEventModifierFlags m = 0;
+    if (equiv_mods & 1) m |= NSEventModifierFlagShift;
+    if (equiv_mods & 2) m |= NSEventModifierFlagControl;
+    if (equiv_mods & 4) m |= NSEventModifierFlagOption;
+    if (equiv_mods & 8) m |= NSEventModifierFlagCommand;
+    it.keyEquivalent = (equiv && equiv[0]) ? [NSString stringWithUTF8String:equiv] : @"";
+    it.keyEquivalentModifierMask = m;
 }
 
 static void setup_menu(NSString *app_name) {
@@ -4414,6 +4801,7 @@ static void setup_menu(NSString *app_name) {
     [bar addItem:help_item];
     NSMenu *help_menu = [[NSMenu alloc] initWithTitle:@"Help"];
     add_key_menu_item(help_menu, @"Welcome to Diri", @"", 0, DIRI_KEY_MENU_WELCOME, 0);
+    add_key_menu_item(help_menu, @"What's New", @"", 0, DIRI_KEY_MENU_WHATS_NEW, 0);
     add_key_menu_item(help_menu, @"Keyboard Shortcuts", @"/", NSEventModifierFlagCommand, DIRI_KEY_SLASH, 8);
     [help_item setSubmenu:help_menu];
     [NSApp setHelpMenu:help_menu];
@@ -5071,6 +5459,17 @@ bool diri_os_app_is_active(void) {
     return diri_alerts_live() && NSApp.isActive;
 }
 
+bool diri_os_window_is_shown(void) {
+    NSWindow *w = g_main_window;
+    if (!w) return !g_hl_occluded; // headless / tests
+    return w.isVisible && !w.isMiniaturized;
+}
+
+void diri_os_request_attention(void) {
+    if (!diri_alerts_live() || NSApp.isActive) return;
+    [NSApp requestUserAttention:NSInformationalRequest];
+}
+
 // ── System appearance (themes.odin "Auto") ───────────────────────────────────
 // Read once, then kept current by the distributed theme-change notification, which also wakes
 // the render loop: no polling, no frames while nothing changes.
@@ -5151,6 +5550,13 @@ void diri_os_end_watch_stop(int64_t watch) {
     if (w.proc) dispatch_source_cancel(w.proc);
     if (w.file) dispatch_source_cancel(w.file);
     dispatch_sync(end_watch_queue(), ^{}); // a handler already running is done with `fired`
+}
+
+// haptics.odin: one tap on a Force Touch trackpad, played when the frame being built has been drawn,
+// so it lands on the frame that shows the moment. AppKit applies the trackpad's own settings.
+void diri_os_haptic(int32_t pattern) {
+    [[NSHapticFeedbackManager defaultPerformer] performFeedbackPattern:(NSHapticFeedbackPattern)pattern
+                                                       performanceTime:NSHapticFeedbackPerformanceTimeDrawCompleted];
 }
 
 #ifdef DIRI_WINDOW_BENCH

@@ -269,3 +269,93 @@ test_group_anchor_keeps_reading_position :: proc(t: ^testing.T) {
 	testing.expect_value(t, group_anchor_adjust(&c, 0, 260, 0, 100, &off, false), f32(0))
 	testing.expect_value(t, off, f32(940))
 }
+
+// Replies from sessions an agent tagged reach that agent with its next turn; the person's own tags
+// only show in the chat.
+@(test)
+test_group_relay_agent_replies :: proc(t: ^testing.T) {
+	defer free_all(context.temp_allocator)
+	sim: Sim
+	sim_init(&sim)
+	defer store_state_destroy(&sim.s)
+	sim_tag(&sim, "@Carbon look", "c-carbon") // the person
+	group_post_block(sim_thread(&sim, "p"), "c-neon", "neon", "@Opus", "check", 0) // the main agent
+	nt := sim_thread(&sim, "c-neon")
+	append(&nt.messages, Store_Message{from_user = true, text = strings.clone("check")})
+	append(&nt.messages, Store_Message{text = strings.clone("")})
+	nt.title = strings.clone("Neon check")
+	sim_delta(&sim, "c-neon", "All green.")
+	sim_delta(&sim, "c-carbon", "Looks fine.")
+	sim_finish_child(&sim, "c-neon")
+	sim_finish_child(&sim, "c-carbon")
+
+	p := sim_thread(&sim, "p")
+	pi := store_find_thread(&sim.s, "p")
+	got := group_relay_prompt(&sim.s, pi, "next")
+	testing.expect(t, strings.contains(got, "All green.") && strings.contains(got, "c-neon") && strings.contains(got, "Neon check"), got)
+	testing.expect(t, !strings.contains(got, "Looks fine."), "the person's tag stays in the chat")
+	testing.expect(t, strings.has_suffix(got, "\n[Message:]\nnext"), got)
+
+	// Saved and read back, it is still owed; once taken, never again.
+	sb := strings.builder_make(context.temp_allocator)
+	store_state_write_json(&sb, &sim.s)
+	val, _ := json.parse(transmute([]u8)strings.to_string(sb), allocator = context.temp_allocator)
+	loaded: Store_State
+	store_state_init(&loaded)
+	defer store_state_destroy(&loaded)
+	store_state_parse_obj(val.(json.Object), &loaded)
+	testing.expect(t, strings.contains(group_relay_prompt(&loaded, store_find_thread(&loaded, "p"), "x"), "All green."), "survives a save")
+
+	group_relay_taken(&sim.s, p.id)
+	testing.expect_value(t, group_relay_prompt(&sim.s, pi, "next"), "next")
+}
+
+
+// Parent and child only: an answer to what a child asked goes back down to it; a turn some other
+// session started sends nothing anywhere.
+@(test)
+test_relay_answer_goes_back_to_the_child_that_asked :: proc(t: ^testing.T) {
+	defer free_all(context.temp_allocator)
+	d: Daemon
+	d.listen_fd = -1
+	store_state_init(&d.state)
+	defer store_state_destroy(&d.state)
+	append(&d.state.threads, Store_Thread{id = strings.clone("P"), title = strings.clone("Plan"), model_id = strings.clone("claude-opus-5-5"), group_idx = -1})
+	append(&d.state.threads, Store_Thread{id = strings.clone("C"), title = strings.clone("Kid"), parent_id = strings.clone("P"), task_by = strings.clone("P"), model_id = strings.clone("gpt-6.2-astra"), group_idx = -1})
+	append(&d.state.threads, Store_Thread{id = strings.clone("X"), title = strings.clone("Other"), model_id = strings.clone("gpt-6.2-astra"), group_idx = -1})
+	p := &d.state.threads[0]
+	append(&p.messages, Store_Message{from_user = true, text = strings.clone("which version?")})
+	append(&p.messages, Store_Message{text = strings.clone("Use v2.")})
+	p.turn_by = strings.clone("C") // the child asked
+	job := Daemon_Job{thread_id = "P", msg_idx = 1}
+	_ = daemon_deliver_to_parent(&d, &job)
+	c := &d.state.threads[store_find_thread(&d.state, "C")]
+	testing.expect_value(t, len(c.messages), 1)
+	if len(c.messages) == 1 {
+		testing.expect_value(t, c.messages[0].text, "Use v2.")
+		testing.expect(t, c.messages[0].mention.relay && c.messages[0].mention.child_thread_id == "P" && c.relay_check, "owed to the child's agent")
+		testing.expect(t, strings.contains(group_relay_text(&d.state, store_find_thread(&d.state, "C")), `"Plan" (Diri session P) replied:`), "framed as the parent's reply")
+	}
+
+	// A session that is neither parent nor child gets nothing back.
+	p = &d.state.threads[0]
+	delete(p.turn_by)
+	p.turn_by = strings.clone("X")
+	_ = daemon_deliver_to_parent(&d, &job)
+	testing.expect_value(t, len(d.state.threads[store_find_thread(&d.state, "X")].messages), 0)
+	testing.expect_value(t, len(d.state.threads[store_find_thread(&d.state, "C")].messages), 1)
+}
+
+// Who gave an agent its work: the person or its parent. A child asking something doesn't change it,
+// which is what keeps parent and child from answering each other forever.
+@(test)
+test_task_owner :: proc(t: ^testing.T) {
+	th := Store_Thread{id = "C", parent_id = "P"}
+	defer delete(th.task_by)
+	group_task_from(&th, "P")
+	testing.expect_value(t, th.task_by, "P")
+	group_task_from(&th, "G") // its own child asking
+	testing.expect_value(t, th.task_by, "P")
+	group_task_from(&th, "") // the person
+	testing.expect_value(t, th.task_by, "")
+}

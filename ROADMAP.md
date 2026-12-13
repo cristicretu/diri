@@ -1,8 +1,8 @@
 # Roadmap
 
-diri should be the best way to work with coding agents. Agents are good enough
-now that the bottleneck is you: how many you can keep track of and how much
-context you can hold. Everything below is about removing that bottleneck.
+Diri runs the agents you already use and adds only what they can't do alone.
+They're good enough now that the bottleneck is you: how many you can keep track
+of, and how much context you can hold. Everything below removes that bottleneck.
 
 This is direction, not a release calendar. Specific work is tracked in
 [Issues](https://github.com/cristicretu/diri/issues).

@@ -383,7 +383,7 @@ valid_build :: proc(s: string) -> bool {
 
 // ── Repository identity (same repo across machines = one project folder) ────
 //
-// The key is the normalized origin URL, as T3 Code does (projectGrouping.ts): scheme, user,
+// The key is the normalized origin URL: scheme, user,
 // port and ".git" dropped, host lowercased, "host:owner/repo" scp syntax folded into a path.
 //   git@github.com:Cristi/Diri.git  ->  github.com/Cristi/Diri
 //   https://user@GitHub.com/Cristi/Diri  ->  github.com/Cristi/Diri

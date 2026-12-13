@@ -94,6 +94,7 @@ ca_marks_finish :: proc(main: ^Draw_List, moving := false) -> bool {
 	can_host := !moving && (g_ca_marks_force || diri_os_marks_supported())
 	for mi in 0 ..< g_ca_mark_count {
 		m := &g_ca_marks[mi]
+		if m.dl == 0 do continue // its quads moved apart (ca_marks_moved): drawn still
 		col := m.color
 		if !can_host || main == nil || m.dl != uintptr(main) || !ca_mark_hostable(main, m, &col) {
 			g_ca_marks_unhosted += 1
@@ -110,6 +111,40 @@ ca_marks_finish :: proc(main: ^Draw_List, moving := false) -> bool {
 }
 
 g_ca_mark_hosted_last: int // for tests and benches
+
+// The canvas (canvas.odin, canvas_place_live) moved quads q0.. of `dl` onto a tile: quad i is now
+// `new_of[i - q0]` (-1: dropped), and a point p is now `to.xy + (p - from.xy) * s`. Loaders drawn
+// there follow their quads; one that lost any of them is drawn as it is, unanimated. Without this,
+// their layers kept the session's full-size places and the indices of quads that had moved or gone.
+ca_marks_moved :: proc(dl: ^Draw_List, q0: i32, new_of: []i32, from, to: Rect, s: f32) {
+	for mi in 0 ..< g_ca_mark_count {
+		m := &g_ca_marks[mi]
+		if m.dl != uintptr(dl) || m.q1 <= q0 do continue
+		n0, n1 := i32(-1), i32(-1)
+		whole := m.q0 >= q0
+		if whole {
+			for qi in m.q0 ..< m.q1 {
+				k := new_of[qi - q0]
+				if k < 0 || (n1 >= 0 && k != n1) {
+					whole = false
+					break
+				}
+				if n0 < 0 do n0 = k
+				n1 = k + 1
+			}
+		}
+		if !whole {
+			m.dl = 0 // ca_marks_finish leaves it alone
+			continue
+		}
+		m.q0, m.q1 = n0, n1
+		m.cx = to.x + (m.cx - from.x) * s
+		m.cy = to.y + (m.cy - from.y) * s
+		m.dot *= s
+		m.gap *= s
+	}
+	ca_sprites_moved(dl, q0, new_of, from, to, s) // ca_sprites.odin
+}
 
 // A thread's mark key: its id hashed, never 0 (0 means "no owner").
 ca_mark_key_for :: proc(id: string) -> u64 {

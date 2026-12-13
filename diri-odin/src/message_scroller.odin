@@ -20,7 +20,7 @@ import "core:testing"
 //   - Floating circular Jump-to-Latest (`↓`) pill that rises in when scrolled away
 
 // The rail lists what the person asked, one entry per prompt, and never draws more than
-// MSG_RAIL_MARKS ticks: in a longer chat neighbouring prompts share one (as T3 Code does), so
+// MSG_RAIL_MARKS ticks: in a longer chat neighbouring prompts share one, so
 // the rail stays short and every prompt is still a hover or drag away.
 MSG_RAIL_MARKS :: 20
 MSG_RAIL_STEP :: f32(14.0)

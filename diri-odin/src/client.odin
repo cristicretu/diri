@@ -252,9 +252,11 @@ daemon_client_apply_line :: proc(c: ^Daemon_Client, line: string) -> bool {
 			th := &c.state.threads[ti]
 			if midx >= 0 && midx < len(th.messages) && len(step) > 0 {
 				m := &th.messages[midx]
+				meta := step_meta_parse(json_obj_str(obj, "m", "")) // its kind; an older daemon sends none
 				dup := len(m.steps) > 0 && m.steps[len(m.steps) - 1] == step
 				if !dup {
 					append(&m.steps, strings.clone(step))
+					msg_step_meta_set(m, len(m.steps) - 1, meta)
 					c.dirty_version += 1
 					return true
 				}
@@ -273,6 +275,7 @@ daemon_client_apply_line :: proc(c: ^Daemon_Client, line: string) -> bool {
 				if sidx >= 0 && sidx < len(m.steps) {
 					delete(m.steps[sidx])
 					m.steps[sidx] = strings.clone(step)
+					msg_step_meta_set(m, sidx, step_meta_parse(json_obj_str(obj, "m", "")))
 					c.dirty_version += 1
 					return true
 				}
@@ -343,6 +346,19 @@ daemon_client_apply_line :: proc(c: ^Daemon_Client, line: string) -> bool {
 			c.roster_version += 1
 			return true
 		}
+
+	case "mcpx_ask": // mcpx_ask.odin
+		mcpx_ask_client_apply(obj)
+		c.dirty_version += 1
+		return true
+	case "mcpx", "mcpx_imports", "mcpx_open": // mcpx_settings.odin
+		if mcpx_client_apply(c, obj) {
+			c.dirty_version += 1
+			return true
+		}
+	case "pane_context_req": // side_panes.odin: an agent asks what is beside it
+		side_panes_app_answer(c, obj)
+		return false
 
 	case "phone_state", "phone_changed": // phone_settings.odin
 		phone_settings_event(ev, obj)
@@ -503,6 +519,7 @@ daemon_client_send_prompt :: proc(c: ^Daemon_Client, thread_id: string, group_id
 	}
 	remote_chat_target_write(&sb, remote)
 	perm_ui_write_send(&sb, c, thread_id) // approvals_ui.odin: mode picked on the home composer
+	code_mode_write_send(&sb, c, thread_id) // code_mode.odin
 	if len(attachments) > 0 {
 		strings.write_string(&sb, ",\"attachments\":[")
 		for att, ai in attachments {

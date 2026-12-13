@@ -1,5 +1,6 @@
 package cua
 
+import "core:encoding/base64"
 import "core:encoding/json"
 import "core:fmt"
 import "core:os"
@@ -475,9 +476,9 @@ AB_PENDING_JS :: `(() => {
 // headings) become one line with links inline as [text](@eN); controls get
 // their own `@eN role "name"` line. Hidden elements are skipped.
 AB_SNAPSHOT_JS :: `(() => {
-  const INTER = 'a[href],button,input:not([type=hidden]),select,textarea,summary,[role=button],[role=link],[role=tab],[role=checkbox],[role=radio],[role=menuitem],[role=option],[role=switch],[role=combobox],[role=textbox],[role=searchbox],[contenteditable=""],[contenteditable=true]';
+  const INTER = 'a[href],button,input:not([type=hidden]),select,textarea,summary,[role=button],[role=link],[role=tab],[role=checkbox],[role=radio],[role=menuitem],[role=option],[role=switch],[role=combobox],[role=textbox],[role=searchbox],[role=gridcell],[role=columnheader],[contenteditable=""],[contenteditable=true]';
   const FIELD = 'input:not([type=hidden]):not([type=submit]):not([type=button]):not([type=reset]),select,textarea,[contenteditable=""],[contenteditable=true],[role=textbox],[role=searchbox],[role=combobox]';
-  const SKIP = { SCRIPT: 1, STYLE: 1, NOSCRIPT: 1, TEMPLATE: 1, HEAD: 1, META: 1, LINK: 1, svg: 1, SVG: 1 };
+  const SKIP = { SCRIPT: 1, STYLE: 1, NOSCRIPT: 1, TEMPLATE: 1, HEAD: 1, META: 1, LINK: 1, svg: 1, SVG: 1, 'MJX-ASSISTIVE-MML': 1 };
   const out = [];
   let n = window.__diriRefN || 0;
   const clean = (s) => (s || '').replace(/\s+/g, ' ').trim();
@@ -485,7 +486,11 @@ AB_SNAPSHOT_JS :: `(() => {
   const q = JSON.stringify;
   const shown = (e) => {
     if (e.id === '__diri_cursor' || e.id === '__diri_cua_cursor' || e.id === '__diri_som') return false;
-    if (e.checkVisibility) return e.checkVisibility({ checkOpacity: true, checkVisibilityCSS: true });
+    if (e.checkVisibility) {
+      if (e.checkVisibility({ checkOpacity: true, checkVisibilityCSS: true })) return true;
+      const cs = getComputedStyle(e);
+      return cs.display === 'contents' && cs.visibility !== 'hidden' && cs.opacity !== '0';
+    }
     const cs = getComputedStyle(e);
     return cs.display !== 'none' && cs.visibility !== 'hidden';
   };
@@ -514,8 +519,9 @@ AB_SNAPSHOT_JS :: `(() => {
   const name = (e) => {
     let s = e.getAttribute('aria-label') || '';
     if (!s && e.labels && e.labels.length) s = e.labels[0].innerText;
-    if (!s && e.tagName !== 'INPUT' && e.tagName !== 'TEXTAREA' && e.tagName !== 'SELECT') s = e.innerText;
-    if (!s) s = e.getAttribute('placeholder') || e.getAttribute('title') || e.getAttribute('alt') || '';
+    if (!s && e.tagName !== 'INPUT' && e.tagName !== 'TEXTAREA' && e.tagName !== 'SELECT') s = e.innerText || e.textContent;
+    if (!s) s = e.getAttribute('placeholder') || e.getAttribute('title') || e.getAttribute('data-tooltip') || e.getAttribute('alt') || '';
+    if (!s && /^(INPUT|SELECT|TEXTAREA)$/.test(e.tagName)) s = e.getAttribute('name') || e.id || '';
     if (!s && e.tagName === 'INPUT' && /^(submit|button|reset)$/i.test(e.type)) s = e.value;
     return cut(clean(s), 100);
   };
@@ -536,6 +542,8 @@ AB_SNAPSHOT_JS :: `(() => {
     else if (e.getAttribute('aria-checked') === 'false') s += ' unchecked';
     if (e.getAttribute('aria-expanded') === 'true') s += ' expanded';
     if (e.getAttribute('aria-selected') === 'true') s += ' selected';
+    const sort = e.getAttribute('aria-sort');
+    if (sort && sort !== 'none') s += ' sort=' + sort;
     if (e.required || e.getAttribute('aria-required') === 'true') s += ' required';
     if (e.disabled || e.getAttribute('aria-disabled') === 'true') s += ' disabled';
     if (document.activeElement === e) s += ' focused';
@@ -546,13 +554,25 @@ AB_SNAPSHOT_JS :: `(() => {
     for (const c of e.childNodes) {
       if (c.nodeType === 3) { s += c.data; continue; }
       if (c.nodeType !== 1 || SKIP[c.tagName] || !shown(c)) continue;
-      if (c.matches(INTER)) s += ' [' + (name(c) || kind(c)) + '](@' + ref(c) + ') ';
+      if (c.matches(INTER)) {
+        let lbl = name(c) || kind(c);
+        const r = c.getAttribute('role');
+        if (r === 'gridcell') {
+          const val = cut(clean(c.innerText || c.textContent), 60);
+          if (val && val !== lbl && !lbl.includes(val)) lbl += ': ' + val;
+        }
+        const sort = r === 'columnheader' ? c.getAttribute('aria-sort') : '';
+        if (sort && sort !== 'none') lbl += ' sort=' + sort;
+        s += ' [' + lbl + '](@' + ref(c) + ') ';
+      }
       else s += ' ' + inline(c) + ' ';
     }
     return s;
   };
+  const seen = new WeakSet();
   const walk = (e) => {
-    if (out.length > 1500 || SKIP[e.tagName] || !shown(e)) return;
+    if (!e || seen.has(e) || out.length > 6000 || SKIP[e.tagName] || !shown(e)) return;
+    seen.add(e);
     if (e.tagName === 'IFRAME') {
       try { const d = e.contentDocument; if (d && d.body) { walk(d.body); return; } } catch {}
       const r = e.getBoundingClientRect();
@@ -564,20 +584,42 @@ AB_SNAPSHOT_JS :: `(() => {
       if (r.width >= 48 && r.height >= 32) out.push('@' + ref(e) + ' canvas ' + q(cut(clean(e.getAttribute('aria-label') || e.getAttribute('title') || (Math.round(r.width) + 'x' + Math.round(r.height))), 60)));
       return;
     }
-    if (e.matches(INTER)) { out.push(control(e)); return; }
+    if (e.matches(INTER)) {
+      out.push(control(e));
+      if (e.getAttribute('role') === 'gridcell' && e.querySelector(INTER)) {
+        for (const c of e.children) walk(c);
+      } else if (e.isContentEditable && e.querySelector('[role=checkbox],input[type=checkbox]')) {
+        for (const cb of e.querySelectorAll('[role=checkbox],input[type=checkbox]')) {
+          if (!seen.has(cb) && shown(cb)) { seen.add(cb); out.push(control(cb)); }
+        }
+      }
+      return;
+    }
     if (e.getAttribute('role') === 'dialog' || e.getAttribute('aria-modal') === 'true' || (e.tagName === 'DIALOG' && e.open)) {
       const dl = clean(e.getAttribute('aria-label') || '');
       if (dl) out.push('## [dialog] ' + q(cut(dl, 80)));
     }
-    const rawTxt = clean(e.textContent);
-    if (!rawTxt && !e.shadowRoot && !e.querySelector(INTER + ',iframe,canvas')) return;
     const h = /^H([1-6])$/.exec(e.tagName);
-    const row = /^(LI|P|TR|TD|TH|DT|DD|LABEL|H[1-6]|FIGCAPTION|BLOCKQUOTE)$/.test(e.tagName) || !e.querySelector('h1,h2,h3,h4,h5,h6,p,li,tr,ul,ol,table');
-    if (row && e !== document.body && !e.shadowRoot && !e.querySelector(FIELD + ',iframe,canvas') && rawTxt.length > 0 && rawTxt.length <= 240 && e.querySelectorAll(INTER).length <= 4) {
-      const pre = h ? '#'.repeat(+h[1]) + ' ' : (e.tagName === 'LI' ? '- ' : '');
-      const line = cut(clean(inline(e)), 400);
-      if (line && line !== out[out.length - 1]) out.push(pre + line);
+    const pre = h ? '#'.repeat(+h[1]) + ' ' : (e.tagName === 'LI' ? '- ' : '');
+    if (e.childElementCount === 0 && !e.shadowRoot) {
+      const t = clean(e.textContent);
+      if (t) {
+        const line = pre + cut(t, 400);
+        if (line !== out[out.length - 1]) out.push(line);
+      }
       return;
+    }
+    if (e !== document.body && !e.shadowRoot && e.childElementCount <= 12) {
+      const isRowTag = !!(h || /^(LI|P|TR|TD|TH|DT|DD|LABEL|FIGCAPTION|BLOCKQUOTE)$/.test(e.tagName));
+      const noNestedBlock = isRowTag ? !e.querySelector('ul,ol,table,section,article') : !e.querySelector('h1,h2,h3,h4,h5,h6,p,li,tr,ul,ol,table,div,section,article');
+      if (noNestedBlock) {
+        const rawTxt = clean(e.textContent);
+        if (rawTxt.length > 0 && rawTxt.length <= 240 && !e.querySelector(FIELD + ',iframe,canvas') && e.querySelectorAll(INTER).length <= 4) {
+          const line = cut(clean(inline(e)), 400);
+          if (line && line !== out[out.length - 1]) out.push(pre + line);
+          return;
+        }
+      }
     }
     let buf = '';
     const flush = () => { const t = clean(buf); if (t) out.push(cut(t, 400)); buf = ''; };
@@ -588,7 +630,16 @@ AB_SNAPSHOT_JS :: `(() => {
     flush();
     if (e.shadowRoot) for (const c of e.shadowRoot.children) walk(c);
   };
-  if (document.body) walk(document.body);
+  if (document.body) {
+    const dlgs = document.querySelectorAll('[role="dialog"],[aria-modal="true"],dialog[open],[role="listbox"],[role="menu"]');
+    for (const dlg of dlgs) {
+      if (!seen.has(dlg) && shown(dlg)) {
+        const r = dlg.getBoundingClientRect();
+        if (r.width >= 80 && r.height >= 28) walk(dlg);
+      }
+    }
+    walk(document.body);
+  }
   window.__diriRefN = n;
   if (document.contentType === 'application/pdf' || (out.length === 0 && document.querySelector('embed[type="application/pdf"]'))) out.push('__DIRI_PDF__');
   return document.title + '\n' + location.href + '\n' + out.join('\n');
@@ -770,8 +821,11 @@ ab_format_snapshot :: proc(surface_id: string, snap: Ab_Snapshot, find: string, 
 
 	body, matched, total := ab_filter_lines(s.lines, find)
 	if len(find) > 0 && matched == 0 {
-		fmt.sbprintf(&sb, "no line matches %q; whole page follows\n", find)
+		fmt.sbprintf(&sb, "no line matches %q (0 of %d lines); showing summary:\n", find, total)
 		body, matched, total = ab_filter_lines(s.lines, "")
+		if len(body) > 1500 {
+			body = body[:1500]
+		}
 	}
 	start_line := max(0, offset)
 	if start_line > 0 {
@@ -988,6 +1042,9 @@ ab_observe :: proc(surface_id: string, mode: string, find: string, max_chars: in
 		defer trace_leave(tprev)
 		raw, ok := ab_call(t, "Page.captureScreenshot", fmt.tprintf(
 			`{{"format":"jpeg","quality":60,"clip":{{"x":0,"y":0,"width":%d,"height":%d,"scale":%.3f}}}}`, w, h, scale))
+		if !ok {
+			raw, ok = ab_call(t, "Page.captureScreenshot", `{"format":"jpeg","quality":60}`)
+		}
 		if !ok do return "", "", "screenshot failed"
 		v, perr := json.parse(transmute([]u8)raw, allocator = context.temp_allocator)
 		if perr != .None do return "", "", "screenshot failed"
@@ -1006,7 +1063,7 @@ ab_observe :: proc(surface_id: string, mode: string, find: string, max_chars: in
 
 AB_ANNOTATE_ON_JS :: `(() => {
   const prev = document.getElementById('__diri_som'); if (prev) prev.remove();
-  const INTER = 'a[href],button,input:not([type=hidden]),select,textarea,summary,[role=button],[role=link],[role=tab],[role=checkbox],[role=radio],[role=menuitem],[role=option],[role=switch],[role=combobox],[role=textbox],[role=searchbox],[contenteditable=""],[contenteditable=true]';
+  const INTER = 'a[href],button,input:not([type=hidden]),select,textarea,summary,[role=button],[role=link],[role=tab],[role=checkbox],[role=radio],[role=menuitem],[role=option],[role=switch],[role=combobox],[role=textbox],[role=searchbox],[role=gridcell],[role=columnheader],[contenteditable=""],[contenteditable=true]';
   let n = window.__diriRefN || 0, cnt = 0;
   const host = document.createElement('div'); host.id = '__diri_som'; host.style.cssText = 'position:fixed;inset:0;pointer-events:none;z-index:2147483646;';
   const sh = host.attachShadow({mode:'closed'});
@@ -1051,7 +1108,7 @@ ab_observe_ref :: proc(surface_id: string, ref: string, max_chars: int, allocato
 	if t == nil do return "", fmt.tprintf("tab %s is gone; open the page again with cua_open", surface_id)
 	lim := max_chars > 0 ? max_chars : 16000
 	expr := fmt.tprintf(
-		`(() => {{ const e = %s; if (!e) return 'MISSING'; const d = e.ownerDocument || document; const w = d.defaultView || window; let v = e.tagName === 'SELECT' ? (e.selectedOptions[0] ? e.selectedOptions[0].text : '') : (e.isContentEditable ? e.innerText : ('value' in e ? (e.type === 'password' ? '••••' : String(e.value || '')) : (e.innerText || ''))); const tot = v.length; const tr = tot > %d; if (tr) v = v.slice(0, %d); let s0 = -1, s1 = -1; if (e.tagName === 'INPUT' || e.tagName === 'TEXTAREA') {{ s0 = e.selectionStart ?? -1; s1 = e.selectionEnd ?? -1; }} else if (e.isContentEditable && w.getSelection) {{ const s = w.getSelection(); if (s && s.rangeCount > 0 && s.anchorNode && e.contains(s.anchorNode)) {{ try {{ const r = d.createRange(); r.selectNodeContents(e); r.setEnd(s.anchorNode, s.anchorOffset); s0 = r.toString().length; s1 = s0 + s.toString().length; }} catch {{}} }} }} return JSON.stringify({{role: e.getAttribute('role') || e.tagName.toLowerCase(), label: (e.getAttribute('aria-label') || e.placeholder || '').slice(0, 120), len: tot, s0, s1, tr, ce: !!e.isContentEditable, val: v}}); }})()`,
+		`(() => {{ const e = %s; if (!e) return 'MISSING'; const d = e.ownerDocument || document; const w = d.defaultView || window; let v = e.tagName === 'SELECT' ? (e.selectedOptions[0] ? e.selectedOptions[0].text : '') : (e.isContentEditable ? e.innerText : ('value' in e ? (e.type === 'password' ? '••••' : String(e.value || '')) : (e.innerText || ''))); const tot = v.length; const tr = tot > %d; if (tr) v = v.slice(0, %d); let s0 = -1, s1 = -1, sel = '', fmts = []; if (e.tagName === 'INPUT' || e.tagName === 'TEXTAREA') {{ s0 = e.selectionStart ?? -1; s1 = e.selectionEnd ?? -1; if (s0 >= 0 && s1 > s0) sel = String(e.value || '').slice(s0, s1).slice(0, 200); }} else if (e.isContentEditable && w.getSelection) {{ const s = w.getSelection(); if (s && s.rangeCount > 0 && s.anchorNode && e.contains(s.anchorNode)) {{ sel = s.toString().slice(0, 200); try {{ const rg = s.getRangeAt(0); const r = d.createRange(); r.selectNodeContents(e); r.setEnd(rg.startContainer, rg.startOffset); s0 = Math.min(tot, r.toString().length); s1 = Math.min(tot, s0 + sel.length); }} catch {{}} try {{ for (const f of ['bold','italic','underline']) if (d.queryCommandState && d.queryCommandState(f)) fmts.push(f); }} catch {{}} }} }} const rc = e.getBoundingClientRect ? e.getBoundingClientRect() : null; const bbox = rc ? (Math.round(rc.left)+','+Math.round(rc.top)+','+Math.round(rc.width)+','+Math.round(rc.height)+' ('+(w.innerWidth||0)+'x'+(w.innerHeight||0)+')') : ''; return JSON.stringify({{role: e.getAttribute('role') || e.tagName.toLowerCase(), label: (e.getAttribute('aria-label') || e.placeholder || '').slice(0, 120), len: tot, s0, s1, sel, fmt: fmts.join(','), bbox, tr, ce: !!e.isContentEditable, val: v}}); }})()`,
 		ab_ref_js(ref), lim, lim,
 	)
 	raw, ok := ab_eval(t, expr)
@@ -1067,6 +1124,9 @@ ab_observe_ref :: proc(surface_id: string, ref: string, max_chars: int, allocato
 	if lbl := ext_obj_str(o, "label"); len(lbl) > 0 do fmt.sbprintf(&sb, " %q", lbl)
 	fmt.sbprintf(&sb, " | len=%d", ext_obj_int(o, "len"))
 	if s0 := ext_obj_int(o, "s0"); s0 >= 0 do fmt.sbprintf(&sb, " | caret=%d..%d", s0, ext_obj_int(o, "s1"))
+	if sel := ext_obj_str(o, "sel"); len(sel) > 0 do fmt.sbprintf(&sb, " | sel=%q", sel)
+	if fmt_s := ext_obj_str(o, "fmt"); len(fmt_s) > 0 do fmt.sbprintf(&sb, " | fmt=%s", fmt_s)
+	if bbox := ext_obj_str(o, "bbox"); len(bbox) > 0 do fmt.sbprintf(&sb, " | bbox=%s", bbox)
 	if ce, _ := o["ce"].(json.Boolean); ce do strings.write_string(&sb, " | contenteditable")
 	if tr, _ := o["tr"].(json.Boolean); tr do strings.write_string(&sb, " | truncated")
 	strings.write_byte(&sb, '\n')
@@ -1214,9 +1274,11 @@ ab_ref_or_err :: proc(sref: string, ref: u16) -> (string, bool) {
 @(private = "file")
 ab_semantic_js :: proc(role, name: string, nth := 0, include_dropzones := false) -> string {
 	sel_extra := include_dropzones ? `,[draggable=true],[role=region],[data-col],[data-card],[data-droppable]` : ``
+	dz_fb := include_dropzones ? `if (nl) { const SKIP = {SCRIPT:1,STYLE:1,NOSCRIPT:1,TEMPLATE:1,HEAD:1,META:1,LINK:1,SVG:1,HTML:1,BODY:1}; let best = null, bestSc = -1e9; const scanDz = (root) => { if (!root) return; for (const el of root.querySelectorAll('*')) { if (SKIP[el.tagName] || !shown(el)) continue; if (rl && !rm(kind(el))) continue; const w = (el.ownerDocument && el.ownerDocument.defaultView) || window; const cur = (w.getComputedStyle(el).cursor || ''); if (el.childElementCount > 2 && !/grab|move|pointer/.test(cur)) continue; const l = lbl(el); if (!l || (l !== nl && !l.includes(nl))) continue; const rc = el.getBoundingClientRect(); let sc = (l === nl ? 100 : (l.startsWith(nl) ? 60 : 25)) + (/grab|move/.test(cur) ? 15 : 0) - Math.min(25, Math.log10(Math.max(1, rc.width * rc.height)) * 4); if (sc > bestSc) { bestSc = sc; best = el; } } for (const el of root.querySelectorAll('*')) { if (el.shadowRoot) scanDz(el.shadowRoot); if (el.tagName === 'IFRAME') { try { if (el.contentDocument) scanDz(el.contentDocument); } catch {} } } }; scanDz(document); if (best) return best; }` : ``
 	return fmt.tprintf(
-		`((rl, nl, nth) => {{ const INTER = 'a[href],button,input:not([type=hidden]),select,textarea,summary,[role=button],[role=link],[role=tab],[role=checkbox],[role=radio],[role=menuitem],[role=option],[role=switch],[role=combobox],[role=textbox],[role=searchbox],[contenteditable=""],[contenteditable=true]%s'; const clean = (s) => (s || '').replace(/\s+/g, ' ').trim().toLowerCase(); const shown = (e) => {{ if (!e || e.id === '__diri_cursor' || e.id === '__diri_cua_cursor' || e.id === '__diri_som') return false; if (e.checkVisibility) {{ try {{ return e.checkVisibility({{ checkOpacity: true, checkVisibilityCSS: true }}); }} catch {{}} }} const w = (e.ownerDocument && e.ownerDocument.defaultView) || window; const cs = w.getComputedStyle(e); if (cs.display === 'none' || cs.visibility === 'hidden' || cs.opacity === '0') return false; const r = e.getBoundingClientRect(); return r.width > 0 && r.height > 0; }}; const kind = (e) => {{ const r = e.getAttribute('role'); if (r) return r.toLowerCase(); const t = e.tagName; if (t === 'A') return 'link'; if (t === 'BUTTON' || t === 'SUMMARY') return 'button'; if (t === 'SELECT') return 'select'; if (t === 'TEXTAREA') return 'textbox'; if (t === 'INPUT') {{ const ty = (e.type || 'text').toLowerCase(); if (ty === 'checkbox' || ty === 'radio') return ty; if (/^(submit|button|reset|image)$/.test(ty)) return 'button'; if (ty === 'search') return 'searchbox'; return 'textbox'; }} return e.isContentEditable ? 'textbox' : 'el'; }}; const lbl = (e) => clean(e.getAttribute('aria-label') || (e.labels && e.labels[0] && e.labels[0].innerText) || (e.dataset && e.dataset.col) || (e.tagName !== 'INPUT' && e.tagName !== 'TEXTAREA' && e.tagName !== 'SELECT' ? e.innerText : '') || e.getAttribute('placeholder') || e.getAttribute('title') || e.getAttribute('name') || ''); const rm = (k) => !rl || k === rl || ((rl === 'input' || rl === 'textfield' || rl === 'textarea') && (k === 'textbox' || k === 'searchbox' || k === 'combobox')) || ((rl === 'select' || rl === 'dropdown') && (k === 'select' || k === 'combobox')) || (rl === 'btn' && k === 'button') || (rl === 'check' && (k === 'checkbox' || k === 'radio' || k === 'switch')); const inM = (e) => !!(e.closest && e.closest('[role=dialog],[aria-modal=true],dialog[open],[role=listbox],[role=menu]')); const hasModal = !![...document.querySelectorAll('[role=dialog],[aria-modal=true],dialog[open]')].find(shown); const exact = [], partial = [], cands = []; const scan = (root) => {{ if (!root) return; for (const el of root.querySelectorAll(INTER)) {{ if (!shown(el)) continue; if (!rm(kind(el))) continue; const l = lbl(el); const m = hasModal && inM(el) ? 1 : 0; if (!nl || l === nl) exact.push([el, m]); else if (l.includes(nl)) partial.push([el, m]); else if (nl.length >= 3 && l.length >= 2) cands.push([el, l, m]); }} for (const el of root.querySelectorAll('*')) {{ if (el.shadowRoot) scan(el.shadowRoot); if (el.tagName === 'IFRAME') {{ try {{ if (el.contentDocument) scan(el.contentDocument); }} catch {{}} }} }} }}; scan(document); const prio = (a) => a.filter(x => x[1]).concat(a.filter(x => !x[1])).map(x => x[0]); const exL = prio(exact), paL = prio(partial); const list = exL.length > nth ? exL : exL.concat(paL); if (list[nth]) return list[nth]; if (nl.length >= 3 && cands.length > 0 && nth === 0) {{ const toks = nl.split(/[^a-z0-9]+/).filter(t => t.length >= 2); if (toks.length > 0) {{ let best = null, bestSc = 0; for (const [el, l, m] of cands) {{ const lt = l.split(/[^a-z0-9]+/).filter(t => t.length >= 2); if (!lt.length) continue; let hit = 0; for (const wt of toks) {{ if (lt.some(ct => ct === wt || (wt.length >= 4 && ct.length >= 4 && (ct.startsWith(wt.slice(0, 4)) || wt.startsWith(ct.slice(0, 4)))))) hit++; }} const sc = (hit / toks.length) + (m ? 0.25 : 0); if ((hit / toks.length) >= 0.5 && sc > bestSc) {{ bestSc = sc; best = el; }} }} if (best) return best; }} }} return null; }})(%s, %s, %d)`,
+		`((rl, nl, nth) => {{ const INTER = 'a[href],button,input:not([type=hidden]),select,textarea,summary,[role=button],[role=link],[role=tab],[role=checkbox],[role=radio],[role=menuitem],[role=option],[role=switch],[role=combobox],[role=textbox],[role=searchbox],[role=gridcell],[role=columnheader],[contenteditable=""],[contenteditable=true]%s'; const clean = (s) => (s || '').replace(/\s+/g, ' ').trim().toLowerCase(); const shown = (e) => {{ if (!e || e.id === '__diri_cursor' || e.id === '__diri_cua_cursor' || e.id === '__diri_som') return false; if (e.checkVisibility) {{ try {{ return e.checkVisibility({{ checkOpacity: true, checkVisibilityCSS: true }}); }} catch {{}} }} const w = (e.ownerDocument && e.ownerDocument.defaultView) || window; const cs = w.getComputedStyle(e); if (cs.display === 'none' || cs.visibility === 'hidden' || cs.opacity === '0') return false; const r = e.getBoundingClientRect(); return r.width > 0 && r.height > 0; }}; const kind = (e) => {{ const r = e.getAttribute('role'); if (r) return r.toLowerCase(); const t = e.tagName; if (t === 'A') return 'link'; if (t === 'BUTTON' || t === 'SUMMARY') return 'button'; if (t === 'SELECT') return 'select'; if (t === 'TEXTAREA') return 'textbox'; if (t === 'INPUT') {{ const ty = (e.type || 'text').toLowerCase(); if (ty === 'checkbox' || ty === 'radio') return ty; if (/^(submit|button|reset|image)$/.test(ty)) return 'button'; if (ty === 'search') return 'searchbox'; return 'textbox'; }} return e.isContentEditable ? 'textbox' : 'el'; }}; const lbl = (e) => clean(e.getAttribute('aria-label') || (e.labels && e.labels[0] && e.labels[0].innerText) || (e.dataset && e.dataset.col) || (e.tagName !== 'INPUT' && e.tagName !== 'TEXTAREA' && e.tagName !== 'SELECT' ? (e.innerText || e.textContent) : '') || e.getAttribute('placeholder') || e.getAttribute('title') || e.getAttribute('name') || ''); const rm = (k) => !rl || k === rl || ((rl === 'input' || rl === 'textfield' || rl === 'textarea') && (k === 'textbox' || k === 'searchbox' || k === 'combobox')) || ((rl === 'select' || rl === 'dropdown') && (k === 'select' || k === 'combobox')) || (rl === 'btn' && k === 'button') || (rl === 'check' && (k === 'checkbox' || k === 'radio' || k === 'switch')) || ((rl === 'cell' || rl === 'gridcell') && (k === 'gridcell' || k === 'cell')) || ((rl === 'colheader' || rl === 'columnheader') && k === 'columnheader'); const inM = (e) => !!(e.closest && e.closest('[role=dialog],[aria-modal=true],dialog[open],[role=listbox],[role=menu]')); const hasModal = !![...document.querySelectorAll('[role=dialog],[aria-modal=true],dialog[open]')].find(shown); const exact = [], partial = [], cands = []; const scan = (root) => {{ if (!root) return; for (const el of root.querySelectorAll(INTER)) {{ if (!shown(el)) continue; if (!rm(kind(el))) continue; const l = lbl(el); const m = hasModal && inM(el) ? 1 : 0; if (!nl || l === nl) exact.push([el, m]); else if (l.includes(nl)) partial.push([el, m]); else if (nl.length >= 3 && l.length >= 2) cands.push([el, l, m]); }} for (const el of root.querySelectorAll('*')) {{ if (el.shadowRoot) scan(el.shadowRoot); if (el.tagName === 'IFRAME') {{ try {{ if (el.contentDocument) scan(el.contentDocument); }} catch {{}} }} }} }}; scan(document); const prio = (a) => a.filter(x => x[1]).concat(a.filter(x => !x[1])).map(x => x[0]); const exL = prio(exact), paL = prio(partial); const list = exL.length > nth ? exL : exL.concat(paL); if (list[nth]) return list[nth]; if (nl.length >= 3 && cands.length > 0 && nth === 0) {{ const toks = nl.split(/[^a-z0-9]+/).filter(t => t.length >= 2); if (toks.length > 0) {{ let best = null, bestSc = 0; for (const [el, l, m] of cands) {{ const lt = l.split(/[^a-z0-9]+/).filter(t => t.length >= 2); if (!lt.length) continue; let hit = 0; for (const wt of toks) {{ if (lt.some(ct => ct === wt || (wt.length >= 4 && ct.length >= 4 && (ct.startsWith(wt.slice(0, 4)) || wt.startsWith(ct.slice(0, 4)))))) hit++; }} const sc = (hit / toks.length) + (m ? 0.25 : 0); if ((hit / toks.length) >= 0.5 && sc > bestSc) {{ bestSc = sc; best = el; }} }} if (best) return best; }} }} %s return null; }})(%s, %s, %d)`,
 		sel_extra,
+		dz_fb,
 		ab_json_quote(strings.to_lower(strings.trim_space(role), context.temp_allocator)),
 		ab_json_quote(strings.to_lower(strings.trim_space(name), context.temp_allocator)),
 		nth,
@@ -1323,6 +1385,18 @@ ab_press :: proc(t: ^Ab_Tab, name: string, mods: u8) -> string {
 		strings.write_string(&sb, `,"text":`)
 		write_json_string(&sb, k.text)
 	}
+	if ((mods & 8) != 0 || (mods & 2) != 0) && (mods & 4) == 0 {
+		low := strings.to_lower(k.key, context.temp_allocator)
+		cmd := ""
+		if low == "a" && (mods & 1) == 0 { cmd = "selectAll" }
+		else if low == "z" { cmd = (mods & 1) != 0 ? "redo" : "undo" }
+		else if low == "b" && (mods & 1) == 0 { cmd = "toggleBold" }
+		else if low == "i" && (mods & 1) == 0 { cmd = "toggleItalic" }
+		else if low == "u" && (mods & 1) == 0 { cmd = "toggleUnderline" }
+		if len(cmd) > 0 {
+			fmt.sbprintf(&sb, `,"commands":[%q]`, cmd)
+		}
+	}
 	strings.write_byte(&sb, '}')
 	if _, ok := ab_call(t, "Input.dispatchKeyEvent", strings.to_string(sb)); !ok do return "key press failed"
 	up := fmt.tprintf(`{{"type":"keyUp","key":%q,"code":%q,"windowsVirtualKeyCode":%d,"modifiers":%d}}`, k.key, k.code, k.vk, m)
@@ -1365,7 +1439,9 @@ ab_exec :: proc(t: ^Ab_Tab, act: Action) -> string {
 			parts := strings.split(dims, ",", context.temp_allocator)
 			w := len(parts) == 2 ? (strconv.parse_f64(parts[0]) or_else 1280) : 1280
 			h := len(parts) == 2 ? (strconv.parse_f64(parts[1]) or_else 900) : 900
-			return ab_click_at(t, f64(a.x) * w, f64(a.y) * h, a.right, a.double)
+			cx := f64(a.x) > 1.0 ? f64(a.x) : f64(a.x) * w
+			cy := f64(a.y) > 1.0 ? f64(a.y) : f64(a.y) * h
+			return ab_click_at(t, cx, cy, a.right, a.double)
 		}
 		target_js := has_ref ? ab_ref_js(ref) : ab_semantic_js(a.role, a.name, a.nth)
 		lbl := has_ref ? fmt.tprintf("@%s", strings.trim_prefix(ref, "@")) : fmt.tprintf("%s %q", a.role, a.name)
@@ -1425,8 +1501,23 @@ ab_exec :: proc(t: ^Ab_Tab, act: Action) -> string {
 				}
 				return lerr
 			}
+			if len(a.select_text) > 0 {
+				sel_js := fmt.tprintf(
+					`((el, needle, wantNth) => {{ if (!el) return 'missing'; const doc = el.ownerDocument || document; const win = doc.defaultView || window; el.scrollIntoView({{block:'center'}}); el.focus({{preventScroll:true}}); if (el.tagName === 'INPUT' || el.tagName === 'TEXTAREA') {{ const v = String(el.value || ''); let pos = -1, from = 0; for (let k = 0; k <= wantNth; k++) {{ pos = v.indexOf(needle, from); if (pos < 0) return 'not-found'; from = pos + needle.length; }} try {{ el.setSelectionRange(pos, pos + needle.length); }} catch {{}} return 'selected'; }} if (el.isContentEditable) {{ const tw = doc.createTreeWalker(el, NodeFilter.SHOW_TEXT); const segs = []; let full = '', nd; while ((nd = tw.nextNode())) {{ const st = nd.data || ''; if (!st.length) continue; segs.push({{node:nd, start:full.length, end:full.length + st.length}}); full += st; }} let pos = -1, from = 0; for (let k = 0; k <= wantNth; k++) {{ pos = full.indexOf(needle, from); if (pos < 0) return 'not-found'; from = pos + needle.length; }} const endPos = pos + needle.length; let sn = null, so = 0, en = null, eo = 0; for (const sg of segs) {{ if (!sn && pos >= sg.start && pos < sg.end) {{ sn = sg.node; so = pos - sg.start; }} if (endPos > sg.start && endPos <= sg.end) {{ en = sg.node; eo = endPos - sg.start; break; }} }} const sl = win.getSelection(); if (!sn || !en || !sl) return 'not-found'; const r = doc.createRange(); r.setStart(sn, so); r.setEnd(en, eo); sl.removeAllRanges(); sl.addRange(r); return 'selected'; }} return 'not-found'; }})(%s, %s, %d)`,
+					target_js, ab_json_quote(a.select_text), a.nth,
+				)
+				sv, sok := ab_eval(t, sel_js)
+				if !sok do return "page is loading; try again"
+				if sv == "missing" do return fmt.tprintf("%s is not on the page any more; observe again", lbl)
+				if sv != "selected" do return fmt.tprintf("select_text %q not found", a.select_text)
+				if len(a.text) > 0 {
+					if _, iok := ab_call(t, "Input.insertText", fmt.tprintf(`{{"text":%s}}`, ab_json_quote(a.text))); !iok do return "fill failed"
+				}
+				if a.submit do return ab_press(t, "Enter", 0)
+				return ""
+			}
 			prep := fmt.tprintf(
-				`(() => {{ const e = %s; if (!e) return 'missing'; const doc = e.ownerDocument || document; const win = doc.defaultView || window; e.scrollIntoView({{block:'center'}}); const md = %q; const val = %s; if (e.tagName === 'SELECT') {{ e.focus(); const o = [...e.options].find(o => o.value === val || o.text.trim() === val || o.text.trim().toLowerCase() === val.toLowerCase()); if (o) {{ e.value = o.value; e.dispatchEvent(new Event('input', {{bubbles:true}})); e.dispatchEvent(new Event('change', {{bubbles:true}})); return 'done'; }} return 'no-option'; }} const ty = e.tagName === 'INPUT' ? (e.type || 'text').toLowerCase() : ''; if (e.tagName === 'INPUT' && /^(date|time|datetime-local|month|week|range|color)$/.test(ty)) {{ e.focus({{preventScroll:true}}); const d = Object.getOwnPropertyDescriptor((win.HTMLInputElement || HTMLInputElement).prototype, 'value'); if (d && d.set) d.set.call(e, val); else e.value = val; e.dispatchEvent(new Event('input', {{bubbles:true}})); e.dispatchEvent(new Event('change', {{bubbles:true}})); return 'done'; }} if (doc !== document && (e.tagName === 'INPUT' || e.tagName === 'TEXTAREA')) {{ e.focus({{preventScroll:true}}); const proto = e.tagName === 'TEXTAREA' ? (win.HTMLTextAreaElement || HTMLTextAreaElement).prototype : (win.HTMLInputElement || HTMLInputElement).prototype; const d = Object.getOwnPropertyDescriptor(proto, 'value'); const next = md === 'start' ? val + e.value : (md === 'end' ? e.value + val : val); if (d && d.set) d.set.call(e, next); else e.value = next; e.dispatchEvent(new Event('input', {{bubbles:true}})); e.dispatchEvent(new Event('change', {{bubbles:true}})); return 'done'; }} if (md === 'replace') {{ e.focus(); if (e.select) e.select(); else doc.execCommand('selectAll'); return 'ok'; }} if (e.tagName === 'INPUT' || e.tagName === 'TEXTAREA') {{ if (doc.activeElement !== e) e.focus({{preventScroll:true}}); const n = e.value.length; if (md === 'start') {{ try {{ e.setSelectionRange(0, 0); }} catch {{}} }} else if (md === 'end') {{ try {{ e.setSelectionRange(n, n); }} catch {{}} }} }} else if (e.isContentEditable) {{ const inside = doc.activeElement === e || (doc.activeElement && e.contains(doc.activeElement)); if (!inside) e.focus({{preventScroll:true}}); const sl = win.getSelection(); if (sl && !(md === 'insert' && sl.rangeCount > 0 && sl.anchorNode && e.contains(sl.anchorNode))) {{ const r = doc.createRange(); r.selectNodeContents(e); r.collapse(md === 'start'); sl.removeAllRanges(); sl.addRange(r); }} }} return 'ok'; }})()`,
+				`(() => {{ const e = %s; if (!e) return 'missing'; const doc = e.ownerDocument || document; const win = doc.defaultView || window; e.scrollIntoView({{block:'center'}}); const md = %q; const val = %s; if (e.tagName === 'SELECT') {{ e.focus(); const o = [...e.options].find(o => o.value === val || o.text.trim() === val || o.text.trim().toLowerCase() === val.toLowerCase()); if (o) {{ e.value = o.value; e.dispatchEvent(new Event('input', {{bubbles:true}})); e.dispatchEvent(new Event('change', {{bubbles:true}})); return 'done'; }} return 'no-option'; }} const ty = e.tagName === 'INPUT' ? (e.type || 'text').toLowerCase() : ''; if (e.tagName === 'INPUT' && /^(date|time|datetime-local|month|week|range|color)$/.test(ty)) {{ e.focus({{preventScroll:true}}); const d = Object.getOwnPropertyDescriptor((win.HTMLInputElement || HTMLInputElement).prototype, 'value'); if (d && d.set) d.set.call(e, val); else e.value = val; e.dispatchEvent(new Event('input', {{bubbles:true}})); e.dispatchEvent(new Event('change', {{bubbles:true}})); return 'done'; }} if (doc !== document && (e.tagName === 'INPUT' || e.tagName === 'TEXTAREA')) {{ e.focus({{preventScroll:true}}); const proto = e.tagName === 'TEXTAREA' ? (win.HTMLTextAreaElement || HTMLTextAreaElement).prototype : (win.HTMLInputElement || HTMLInputElement).prototype; const d = Object.getOwnPropertyDescriptor(proto, 'value'); const next = md === 'start' ? val + e.value : (md === 'end' ? e.value + val : val); if (d && d.set) d.set.call(e, next); else e.value = next; e.dispatchEvent(new Event('input', {{bubbles:true}})); e.dispatchEvent(new Event('change', {{bubbles:true}})); return 'done'; }} if (e.isContentEditable) {{ const PRES = '.gmail_signature_prefix,.gmail_signature,[data-smartmail="gmail_signature"],.gmail_quote,.gmail_extra,.gmail_attr,blockquote.gmail_quote,blockquote[type="cite"],#AppleMailSignature,#Signature,#divRplyFwdMsg,.protonmail_signature_block,.protonmail_quote,[data-signature],[data-testid*="signature" i],[class*="email-signature" i],[class*="mail-signature" i]'; const isSep = (n) => {{ if (!n) return false; if (n.nodeType === 3) {{ const s = (n.data || '').replace(/\u00a0/g, ' ').trim(); return s === '' || s === '--'; }} if (n.nodeType === 1) {{ if (n.tagName === 'BR') return n.getAttribute('clear') === 'all'; if (n.matches && n.matches('.gmail_signature_prefix')) return true; const s = (n.textContent || '').replace(/\u00a0/g, ' ').trim(); if (s === '--' && !n.querySelector('img,a,input,textarea')) return true; }} return false; }}; const hit = e.querySelector(PRES); let b = (hit && hit !== e) ? hit : null; if (b) {{ while (b.parentNode && b.parentNode !== e) {{ let hb = false; for (let p = b.previousSibling; p; p = p.previousSibling) {{ if (!isSep(p) && !(p.nodeType === 1 && p.tagName === 'BR')) {{ hb = true; break; }} }} if (hb) break; b = b.parentNode; }} while (b.previousSibling && isSep(b.previousSibling)) b = b.previousSibling; }} const inside = doc.activeElement === e || (doc.activeElement && e.contains(doc.activeElement)); if (!inside) e.focus({{preventScroll:true}}); const sl = win.getSelection(); if (b && sl) {{ const beforeB = (nd) => nd && nd !== b && !(b.contains && b.contains(nd)) && !!(nd.compareDocumentPosition(b) & 4); if (md === 'replace') {{ const del = doc.createRange(); del.setStart(e, 0); del.setEndBefore(b); del.deleteContents(); const slot = doc.createElement('div'); slot.appendChild(doc.createElement('br')); b.parentNode.insertBefore(slot, b); if (!(b.nodeType === 1 && b.tagName === 'BR')) {{ const gap = doc.createElement('div'); gap.setAttribute('data-diri-sig-gap', '1'); gap.appendChild(doc.createElement('br')); b.parentNode.insertBefore(gap, b); }} const r = doc.createRange(); r.setStart(slot, 0); r.collapse(true); sl.removeAllRanges(); sl.addRange(r); return 'preserved'; }} if (md === 'insert' && sl.rangeCount > 0 && sl.anchorNode && e.contains(sl.anchorNode) && beforeB(sl.anchorNode)) return 'preserved'; if (md === 'start') {{ const r = doc.createRange(); if (e.firstChild && e.firstChild !== b && beforeB(e.firstChild)) r.setStart(e.firstChild, 0); else {{ const slot = doc.createElement('div'); slot.appendChild(doc.createElement('br')); e.insertBefore(slot, e.firstChild || b); r.setStart(slot, 0); }} r.collapse(true); sl.removeAllRanges(); sl.addRange(r); return 'preserved'; }} let an = b.previousSibling; while (an && an.nodeType === 1 && an.getAttribute && an.getAttribute('data-diri-sig-gap') === '1') an = an.previousSibling; const r = doc.createRange(); if (an && beforeB(an)) {{ if (an.nodeType === 3) r.setStart(an, an.data.length); else {{ r.selectNodeContents(an); r.collapse(false); }} }} else {{ const slot = doc.createElement('div'); slot.appendChild(doc.createElement('br')); b.parentNode.insertBefore(slot, b); r.setStart(slot, 0); }} r.collapse(true); sl.removeAllRanges(); sl.addRange(r); return 'preserved'; }} }} if (md === 'replace') {{ e.focus(); if (e.select) e.select(); else doc.execCommand('selectAll'); return 'ok'; }} if (e.tagName === 'INPUT' || e.tagName === 'TEXTAREA') {{ if (doc.activeElement !== e) e.focus({{preventScroll:true}}); const n = e.value.length; if (md === 'start') {{ try {{ e.setSelectionRange(0, 0); }} catch {{}} }} else if (md === 'end') {{ try {{ e.setSelectionRange(n, n); }} catch {{}} }} }} else if (e.isContentEditable) {{ const inside = doc.activeElement === e || (doc.activeElement && e.contains(doc.activeElement)); if (!inside) e.focus({{preventScroll:true}}); const sl = win.getSelection(); if (sl && !(md === 'insert' && sl.rangeCount > 0 && sl.anchorNode && e.contains(sl.anchorNode))) {{ const r = doc.createRange(); r.selectNodeContents(e); r.collapse(md === 'start'); sl.removeAllRanges(); sl.addRange(r); }} }} return 'ok'; }})()`,
 				target_js, mode_str, ab_json_quote(a.text),
 			)
 			v, ok := ab_eval(t, prep)
@@ -1437,6 +1528,24 @@ ab_exec :: proc(t: ^Ab_Tab, act: Action) -> string {
 				if a.submit do return ab_press(t, "Enter", 0)
 				return ""
 			}
+			if v == "preserved" && len(a.text) == 0 {
+				if a.submit do return ab_press(t, "Enter", 0)
+				return ""
+			}
+		} else if len(a.select_text) > 0 {
+			sel_js := fmt.tprintf(
+				`((el, needle, wantNth) => {{ if (!el) return 'missing'; const doc = el.ownerDocument || document; const win = doc.defaultView || window; el.focus({{preventScroll:true}}); if (el.tagName === 'INPUT' || el.tagName === 'TEXTAREA') {{ const v = String(el.value || ''); let pos = -1, from = 0; for (let k = 0; k <= wantNth; k++) {{ pos = v.indexOf(needle, from); if (pos < 0) return 'not-found'; from = pos + needle.length; }} try {{ el.setSelectionRange(pos, pos + needle.length); }} catch {{}} return 'selected'; }} if (el.isContentEditable) {{ const tw = doc.createTreeWalker(el, NodeFilter.SHOW_TEXT); const segs = []; let full = '', nd; while ((nd = tw.nextNode())) {{ const st = nd.data || ''; if (!st.length) continue; segs.push({{node:nd, start:full.length, end:full.length + st.length}}); full += st; }} let pos = -1, from = 0; for (let k = 0; k <= wantNth; k++) {{ pos = full.indexOf(needle, from); if (pos < 0) return 'not-found'; from = pos + needle.length; }} const endPos = pos + needle.length; let sn = null, so = 0, en = null, eo = 0; for (const sg of segs) {{ if (!sn && pos >= sg.start && pos < sg.end) {{ sn = sg.node; so = pos - sg.start; }} if (endPos > sg.start && endPos <= sg.end) {{ en = sg.node; eo = endPos - sg.start; break; }} }} const sl = win.getSelection(); if (!sn || !en || !sl) return 'not-found'; const r = doc.createRange(); r.setStart(sn, so); r.setEnd(en, eo); sl.removeAllRanges(); sl.addRange(r); return 'selected'; }} return 'not-found'; }})(document.activeElement, %s, %d)`,
+				ab_json_quote(a.select_text), a.nth,
+			)
+			sv, sok := ab_eval(t, sel_js)
+			if !sok do return "page is loading; try again"
+			if sv == "missing" do return "nothing is focused"
+			if sv != "selected" do return fmt.tprintf("select_text %q not found", a.select_text)
+			if len(a.text) > 0 {
+				if _, iok := ab_call(t, "Input.insertText", fmt.tprintf(`{{"text":%s}}`, ab_json_quote(a.text))); !iok do return "fill failed"
+			}
+			if a.submit do return ab_press(t, "Enter", 0)
+			return ""
 		} else if a.mode == .Start || a.mode == .End {
 			_, _ = ab_eval(t, fmt.tprintf(
 				`(() => {{ const e = document.activeElement; if (!e) return ''; const md = %q; if (e.tagName === 'INPUT' || e.tagName === 'TEXTAREA') {{ const n = e.value.length; try {{ e.setSelectionRange(md === 'start' ? 0 : n, md === 'start' ? 0 : n); }} catch {{}} }} else if (e.isContentEditable) {{ const sl = window.getSelection(); if (sl) {{ const r = document.createRange(); r.selectNodeContents(e); r.collapse(md === 'start'); sl.removeAllRanges(); sl.addRange(r); }} }} return ''; }})()`,
@@ -1449,12 +1558,40 @@ ab_exec :: proc(t: ^Ab_Tab, act: Action) -> string {
 				_, _ = ab_call(t, "Input.dispatchKeyEvent", `{"type":"keyUp","key":"Backspace","code":"Backspace","windowsVirtualKeyCode":8}`)
 			}
 		} else {
-			if _, ok := ab_call(t, "Input.insertText", fmt.tprintf(`{{"text":%s}}`, ab_json_quote(a.text))); !ok do return "fill failed"
+			is_chat := false
+			if strings.contains(a.text, "\n") {
+				if a.submit {
+					is_chat = true
+				} else {
+					cv, _ := ab_eval(t, `(() => { const e = document.activeElement; if (!e) return ''; if (e.getAttribute && e.getAttribute('enterkeyhint') === 'send') return 'yes'; const s = ((e.getAttribute && e.getAttribute('aria-label')) || '') + ' ' + ((e.getAttribute && e.getAttribute('placeholder')) || '') + ' ' + ((e.getAttribute && e.getAttribute('data-qa')) || '') + ' ' + (e.id || '') + ' ' + (e.className || ''); if (/\b(message|chat|reply|prompt|comment|channel|dm|thread|slack|discord|composer)\b/i.test(s) && !/message body/i.test((e.getAttribute && e.getAttribute('aria-label')) || '')) return 'yes'; return ''; })()`)
+					is_chat = (cv == "yes")
+				}
+			}
+			if is_chat && strings.contains(a.text, "\n") {
+				lines := strings.split(a.text, "\n", context.temp_allocator)
+				for ln, idx in lines {
+					if len(ln) > 0 {
+						if _, ok := ab_call(t, "Input.insertText", fmt.tprintf(`{{"text":%s}}`, ab_json_quote(ln))); !ok do return "fill failed"
+					}
+					if idx + 1 < len(lines) {
+						if perr := ab_press(t, "Enter", 1); len(perr) > 0 do return perr
+					}
+				}
+			} else {
+				if _, ok := ab_call(t, "Input.insertText", fmt.tprintf(`{{"text":%s}}`, ab_json_quote(a.text))); !ok do return "fill failed"
+			}
 		}
 		if a.submit do return ab_press(t, "Enter", 0)
 		return ""
 
 	case Act_Key:
+		if strings.to_lower(a.key, context.temp_allocator) == "c" && ((a.mods & 8) != 0 || (a.mods & 2) != 0) && (a.mods & 5) == 0 {
+			copied, cok := ab_eval(t, `(() => { const t = document.activeElement || document.body; let txt = ''; if (t && (t.tagName === 'INPUT' || t.tagName === 'TEXTAREA')) { const s = t.selectionStart ?? 0, en = t.selectionEnd ?? 0; if (en > s) txt = t.value.slice(s, en); } else { const sl = window.getSelection && window.getSelection(); if (sl) txt = sl.toString(); } try { const dt = new DataTransfer(); if (txt) dt.setData('text/plain', txt); t.dispatchEvent(new ClipboardEvent('copy', {bubbles:true,cancelable:true,composed:true,clipboardData:dt})); const fromDt = dt.getData('text/plain'); if (fromDt) txt = fromDt; } catch {} return txt; })()`)
+			if cok && len(copied) > 0 {
+				_ = cua_clipboard_write(copied)
+				return ""
+			}
+		}
 		if strings.to_lower(a.key, context.temp_allocator) == "v" && ((a.mods & 8) != 0 || (a.mods & 2) != 0) && (a.mods & 4) == 0 {
 			clip_text, clip_html := cua_clipboard_read(context.temp_allocator)
 			plain_only := (a.mods & 1) != 0
@@ -1503,29 +1640,94 @@ ab_exec :: proc(t: ^Ab_Tab, act: Action) -> string {
 				if len(lerr) > 0 && lerr != "zero-size" do return lerr
 			}
 		}
-		drag_js := fmt.tprintf(
-			`(() => {{ const vw = innerWidth || 1280, vh = innerHeight || 900; const se = %s; const de = %s; const sr = se ? se.getBoundingClientRect() : null; const dr = de ? de.getBoundingClientRect() : null; const x0 = sr ? sr.left + sr.width / 2 : %.4f * vw; const y0 = sr ? sr.top + sr.height / 2 : %.4f * vh; const x1 = dr ? dr.left + dr.width / 2 : %.4f * vw; const y1 = dr ? dr.top + dr.height / 2 : %.4f * vh; const src = se || document.elementFromPoint(x0, y0) || document.body; const dst = de || document.elementFromPoint(x1, y1) || document.body; const fire = (el, type, init, Ctor) => el && el.dispatchEvent(new Ctor(type, Object.assign({{bubbles:true,cancelable:true,composed:true,view:window}}, init))); const dt = typeof DataTransfer === 'function' ? new DataTransfer() : undefined; const p0 = {{clientX:x0,clientY:y0,button:0,buttons:1}}; const p1 = {{clientX:x1,clientY:y1,button:0,buttons:0}}; fire(src, 'pointerdown', p0, PointerEvent); fire(src, 'mousedown', p0, MouseEvent); if (typeof DragEvent === 'function') fire(src, 'dragstart', Object.assign({{dataTransfer:dt}}, p0), DragEvent); for (let i = 1; i <= 5; i++) {{ const f = i / 5; const pm = {{clientX:x0+(x1-x0)*f,clientY:y0+(y1-y0)*f,buttons:1}}; const over = document.elementFromPoint(pm.clientX, pm.clientY) || dst; fire(over, 'pointermove', pm, PointerEvent); fire(over, 'mousemove', pm, MouseEvent); if (typeof DragEvent === 'function') fire(over, 'dragover', Object.assign({{dataTransfer:dt}}, pm), DragEvent); }} if (typeof DragEvent === 'function') {{ fire(dst, 'dragenter', Object.assign({{dataTransfer:dt}}, p1), DragEvent); fire(dst, 'dragover', Object.assign({{dataTransfer:dt}}, p1), DragEvent); fire(dst, 'drop', Object.assign({{dataTransfer:dt}}, p1), DragEvent); fire(src, 'dragend', Object.assign({{dataTransfer:dt}}, p1), DragEvent); }} fire(dst, 'pointerup', p1, PointerEvent); fire(dst, 'mouseup', p1, MouseEvent); return 'ok'; }})()`,
-			src_js, dst_js, a.x0, a.y0, a.x1, a.y1,
+		edge_str := strings.to_lower(strings.trim_space(a.from_edge), context.temp_allocator)
+		geom_js := fmt.tprintf(
+			`(() => {{ const vw = innerWidth || 1280, vh = innerHeight || 900; const se = %s; const de = %s; const edge = %q; const sr = se ? se.getBoundingClientRect() : null; const dr = de ? de.getBoundingClientRect() : null; let x0 = (%.4f > 1 ? %.4f : %.4f * vw), y0 = (%.4f > 1 ? %.4f : %.4f * vh); if (sr) {{ const ix = Math.min(4, sr.width * 0.25), iy = Math.min(4, sr.height * 0.25); x0 = sr.left + sr.width * %.4f; y0 = sr.top + sr.height * %.4f; if (edge === 'top') y0 = sr.top + iy; else if (edge === 'bottom') y0 = sr.bottom - iy; else if (edge === 'left') x0 = sr.left + ix; else if (edge === 'right') x0 = sr.right - ix; }} let x1 = (%.4f > 1 ? %.4f : %.4f * vw), y1 = (%.4f > 1 ? %.4f : %.4f * vh); if (dr) {{ x1 = dr.left + dr.width * %.4f; y1 = dr.top + dr.height * %.4f; }} else if (%s) {{ x1 = x0 + %.2f; y1 = y0 + %.2f; }} const hit = se || document.elementFromPoint(x0, y0); const isDnd = !!(hit && (hit.draggable || (hit.getAttribute && hit.getAttribute('draggable') === 'true'))); return x0.toFixed(1) + ',' + y0.toFixed(1) + ',' + x1.toFixed(1) + ',' + y1.toFixed(1) + ',' + (isDnd ? '1' : '0'); }})()`,
+			src_js, dst_js, edge_str,
+			a.x0, a.x0, a.x0, a.y0, a.y0, a.y0,
+			a.has_from_xy ? a.from_x : f32(0.5), a.has_from_xy ? a.from_y : f32(0.5),
+			a.x1, a.x1, a.x1, a.y1, a.y1, a.y1,
+			a.has_to_xy ? a.to_x : f32(0.5), a.has_to_xy ? a.to_y : f32(0.5),
+			a.has_delta ? "true" : "false", a.dx, a.dy,
 		)
-		v, ok := ab_eval(t, drag_js)
-		if !ok || v != "ok" do return "drag failed"
+		gv, gok := ab_eval(t, geom_js)
+		if !gok do return "drag failed"
+		gp := strings.split(gv, ",", context.temp_allocator)
+		if len(gp) != 5 do return "drag failed"
+		x0 := strconv.parse_f64(gp[0]) or_else 0
+		y0 := strconv.parse_f64(gp[1]) or_else 0
+		x1 := strconv.parse_f64(gp[2]) or_else 0
+		y1 := strconv.parse_f64(gp[3]) or_else 0
+		is_dnd := gp[4] == "1"
+
+		if is_dnd {
+			// HTML5 draggable="true" elements need DataTransfer DragEvents in headless Chromium.
+			dnd_js := fmt.tprintf(
+				`(() => {{ const x0 = %.1f, y0 = %.1f, x1 = %.1f, y1 = %.1f, mods = %d; const src = %s || document.elementFromPoint(x0, y0) || document.body; const dst = %s || document.elementFromPoint(x1, y1) || document.body; const mf = {{shiftKey:!!(mods&1),ctrlKey:!!(mods&2),altKey:!!(mods&4),metaKey:!!(mods&8)}}; const fire = (el, type, init, Ctor) => el && el.dispatchEvent(new Ctor(type, Object.assign({{bubbles:true,cancelable:true,composed:true,view:window}}, mf, init))); const dt = typeof DataTransfer === 'function' ? new DataTransfer() : undefined; const p0 = {{clientX:x0,clientY:y0,button:0,buttons:1}}; const p1 = {{clientX:x1,clientY:y1,button:0,buttons:0}}; fire(src, 'pointerdown', p0, PointerEvent); fire(src, 'mousedown', p0, MouseEvent); if (typeof DragEvent === 'function') fire(src, 'dragstart', Object.assign({{dataTransfer:dt}}, p0), DragEvent); for (let i = 1; i <= 6; i++) {{ const f = i / 6; const pm = {{clientX:x0+(x1-x0)*f,clientY:y0+(y1-y0)*f,buttons:1}}; const over = document.elementFromPoint(pm.clientX, pm.clientY) || dst; fire(over, 'pointermove', pm, PointerEvent); fire(over, 'mousemove', pm, MouseEvent); if (typeof DragEvent === 'function') fire(over, 'dragover', Object.assign({{dataTransfer:dt}}, pm), DragEvent); }} if (typeof DragEvent === 'function') {{ fire(dst, 'dragenter', Object.assign({{dataTransfer:dt}}, p1), DragEvent); fire(dst, 'dragover', Object.assign({{dataTransfer:dt}}, p1), DragEvent); fire(dst, 'drop', Object.assign({{dataTransfer:dt}}, p1), DragEvent); fire(src, 'dragend', Object.assign({{dataTransfer:dt}}, p1), DragEvent); }} fire(dst, 'pointerup', p1, PointerEvent); fire(dst, 'mouseup', p1, MouseEvent); return 'ok'; }})()`,
+				x0, y0, x1, y1, int(a.mods), src_js, dst_js,
+			)
+			v, ok := ab_eval(t, dnd_js)
+			if !ok || v != "ok" do return "drag failed"
+			return ""
+		}
+
+		// Direct pointer/mouse drag via real trusted CDP Input.dispatchMouseEvent (calendars, time-grids,
+		// resize handles, canvases, sliders, dnd-kit) — supports setPointerCapture, isTrusted, modifiers!
+		cdp_mods := ab_cdp_modifiers(a.mods)
+		_, _ = ab_call(t, "Emulation.setFocusEmulationEnabled", `{"enabled":true}`)
+		_, _ = ab_call(t, "Input.dispatchMouseEvent", fmt.tprintf(`{{"type":"mouseMoved","x":%.1f,"y":%.1f,"modifiers":%d}}`, x0, y0, cdp_mods))
+		if _, ok := ab_call(t, "Input.dispatchMouseEvent", fmt.tprintf(`{{"type":"mousePressed","x":%.1f,"y":%.1f,"button":"left","buttons":1,"clickCount":1,"modifiers":%d}}`, x0, y0, cdp_mods)); !ok {
+			return "drag failed"
+		}
+		steps := 10
+		step_ms := clamp(int(a.duration_ms) / steps, 4, 25)
+		for i in 1 ..= steps {
+			ft := f64(i) / f64(steps)
+			e := ft * ft * ft * (10.0 + ft * (-15.0 + 6.0 * ft))
+			mx := x0 + (x1 - x0) * e
+			my := y0 + (y1 - y0) * e
+			_, _ = ab_call(t, "Input.dispatchMouseEvent", fmt.tprintf(`{{"type":"mouseMoved","x":%.1f,"y":%.1f,"buttons":1,"modifiers":%d}}`, mx, my, cdp_mods))
+			time.sleep(time.Duration(step_ms) * time.Millisecond)
+		}
+		_, _ = ab_call(t, "Input.dispatchMouseEvent", fmt.tprintf(`{{"type":"mouseReleased","x":%.1f,"y":%.1f,"button":"left","clickCount":1,"modifiers":%d}}`, x1, y1, cdp_mods))
+		ab_settle(t, 400, 15)
 		return ""
 
 	case Act_Hover:
 		ref, has_ref := ab_ref_or_err(a.sref, a.ref)
+		has_sem := !has_ref && (len(a.role) > 0 || len(a.name) > 0)
+		hx, hy: f64 = f64(a.x) * 1280, f64(a.y) * 900
+		target_js := "null"
 		if has_ref {
 			x, y, lerr := ab_locate(t, ref, .Move)
 			if len(lerr) > 0 do return lerr
-			_, _ = ab_call(t, "Input.dispatchMouseEvent", fmt.tprintf(`{{"type":"mouseMoved","x":%.1f,"y":%.1f}}`, x, y))
-			return ""
+			hx, hy = x, y
+			target_js = ab_ref_js(ref)
+		} else if has_sem {
+			// Match interactive control first; fall back to tightest visible message/content block by text!
+			sem_js := ab_semantic_js(a.role, a.name, 0, true)
+			block_js := fmt.tprintf(
+				`(() => {{ const s = %s; if (s) return s; const nl = %s; if (!nl) return null; const clean = (v) => (v || '').replace(/\s+/g, ' ').trim().toLowerCase(); const shown = (e) => {{ if (!e) return false; if (e.checkVisibility) {{ try {{ return e.checkVisibility({{checkOpacity:true,checkVisibilityCSS:true}}); }} catch {{}} }} const rc = e.getBoundingClientRect(); return rc.width > 0 && rc.height > 0; }}; let best = null, ba = Infinity; for (const el of document.querySelectorAll('[role="listitem"],article,li,[data-message-id],[data-qa*="message"],[class*="message" i],tr,p,div')) {{ if (!shown(el)) continue; const tx = clean(el.innerText || el.textContent); if (!tx || !tx.includes(nl)) continue; const rc = el.getBoundingClientRect(); if (rc.width < 12 || rc.height < 10) continue; const sc = el.matches('[role="listitem"],article,li,[data-message-id],[data-qa*="message"]') ? rc.width * rc.height * 0.25 : rc.width * rc.height; if (sc < ba) {{ ba = sc; best = el; }} }} return best; }})()`,
+				sem_js, ab_json_quote(strings.to_lower(strings.trim_space(a.name), context.temp_allocator)),
+			)
+			lbl := fmt.tprintf("%s %q", a.role, a.name)
+			x, y, lerr := ab_locate_expr(t, block_js, lbl, .Move)
+			if len(lerr) > 0 do return lerr
+			hx, hy = x, y
+			target_js = block_js
 		}
-		_, _ = ab_call(t, "Input.dispatchMouseEvent", fmt.tprintf(`{{"type":"mouseMoved","x":%.1f,"y":%.1f}}`, f64(a.x) * 1280, f64(a.y) * 900))
+		_, _ = ab_call(t, "Emulation.setFocusEmulationEnabled", `{"enabled":true}`)
+		_, _ = ab_call(t, "Input.dispatchMouseEvent", fmt.tprintf(`{{"type":"mouseMoved","x":%.1f,"y":%.1f}}`, hx, hy))
+		_, _ = ab_eval(t, fmt.tprintf(
+			`(() => {{ const t = %s || document.elementFromPoint(%.1f, %.1f) || document.body; const pt = {{bubbles:true,cancelable:true,composed:true,clientX:%.1f,clientY:%.1f,view:window}}; for (const [ev, C] of [['pointerover', PointerEvent], ['mouseover', MouseEvent], ['pointerenter', PointerEvent], ['mouseenter', MouseEvent], ['pointermove', PointerEvent], ['mousemove', MouseEvent]]) {{ try {{ t.dispatchEvent(new C(ev, pt)); }} catch {{}} }} return ''; }})()`,
+			target_js, hx, hy, hx, hy,
+		))
 		return ""
 
 	case Act_Clear:
 		ref, has_ref := ab_ref_or_err(a.sref, a.ref)
 		if has_ref {
-			_, _ = ab_eval(t, fmt.tprintf(`(() => {{ const e = %s; if (!e) return ''; e.focus(); if ('value' in e) {{ e.value = ''; e.dispatchEvent(new Event('input', {{bubbles:true}})); e.dispatchEvent(new Event('change', {{bubbles:true}})); }} else if (e.isContentEditable) {{ document.execCommand('selectAll'); document.execCommand('delete'); }} return ''; }})()`, ab_ref_js(ref)))
+			_, _ = ab_eval(t, fmt.tprintf(`(() => {{ const e = %s; if (!e) return ''; e.focus(); if ('value' in e) {{ e.value = ''; e.dispatchEvent(new Event('input', {{bubbles:true}})); e.dispatchEvent(new Event('change', {{bubbles:true}})); }} else if (e.isContentEditable) {{ const PRES = '.gmail_signature_prefix,.gmail_signature,[data-smartmail="gmail_signature"],.gmail_quote,.gmail_extra,.gmail_attr,blockquote.gmail_quote,blockquote[type="cite"],#AppleMailSignature,#Signature,#divRplyFwdMsg,.protonmail_signature_block,.protonmail_quote,[data-signature],[data-testid*="signature" i],[class*="email-signature" i],[class*="mail-signature" i]'; const hit = e.querySelector(PRES); if (hit && hit !== e) {{ let b = hit; while (b.parentNode && b.parentNode !== e) {{ let hb = false; for (let p = b.previousSibling; p; p = p.previousSibling) {{ if (p.nodeType === 3 ? (p.data || '').trim() !== '' && (p.data || '').trim() !== '--' : (p.tagName !== 'BR' && !(p.matches && p.matches('.gmail_signature_prefix')))) {{ hb = true; break; }} }} if (hb) break; b = b.parentNode; }} while (b.previousSibling && ((b.previousSibling.nodeType === 1 && b.previousSibling.tagName === 'BR' && b.previousSibling.getAttribute('clear') === 'all') || (b.previousSibling.nodeType === 3 && ((b.previousSibling.data || '').trim() === '' || (b.previousSibling.data || '').trim() === '--')) || (b.previousSibling.nodeType === 1 && b.previousSibling.matches && b.previousSibling.matches('.gmail_signature_prefix')))) b = b.previousSibling; const del = document.createRange(); del.setStart(e, 0); del.setEndBefore(b); del.deleteContents(); const slot = document.createElement('div'); slot.appendChild(document.createElement('br')); b.parentNode.insertBefore(slot, b); const sl = window.getSelection(); if (sl) {{ const r = document.createRange(); r.setStart(slot, 0); r.collapse(true); sl.removeAllRanges(); sl.addRange(r); }} }} else {{ document.execCommand('selectAll'); document.execCommand('delete'); }} }} return ''; }})()`, ab_ref_js(ref)))
 		}
 		return ""
 
@@ -1596,6 +1798,47 @@ ab_exec :: proc(t: ^Ab_Tab, act: Action) -> string {
 		_, _ = ab_call(t, "DOM.getDocument", `{"depth":0}`)
 		ref, has_ref := ab_ref_or_err(a.sref, a.ref)
 		sel_expr := has_ref ? ab_ref_js(ref) : "null"
+		// Build JSON file_data for paste/drop fallback when targeting a contenteditable or when no <input type="file"> exists.
+		build_fdata :: proc(paths: []string) -> string {
+			fb: strings.Builder
+			strings.builder_init(&fb, context.temp_allocator)
+			strings.write_byte(&fb, '[')
+			added := 0
+			total := 0
+			for p in paths {
+				raw_b, rerr := os.read_entire_file_from_path(p, context.temp_allocator)
+				if rerr != nil || len(raw_b) == 0 || total + len(raw_b) > 6 * 1024 * 1024 do continue
+				total += len(raw_b)
+				if added > 0 do strings.write_byte(&fb, ',')
+				b64 := base64.encode(raw_b, allocator = context.temp_allocator)
+				strings.write_string(&fb, `{"name":`)
+				write_json_string(&fb, ext_basename(p))
+				strings.write_string(&fb, `,"mime":`)
+				write_json_string(&fb, ext_mime_for_path(p))
+				strings.write_string(&fb, `,"b64":`)
+				write_json_string(&fb, b64)
+				strings.write_byte(&fb, '}')
+				added += 1
+			}
+			strings.write_byte(&fb, ']')
+			return added > 0 ? strings.to_string(fb) : ""
+		}
+		if has_ref {
+			is_ce, _ := ab_eval(t, fmt.tprintf(`(() => {{ const e = %s; return e && e.isContentEditable ? 'yes' : 'no'; }})()`, sel_expr))
+			if is_ce == "yes" {
+				fd := build_fdata(a.paths)
+				if len(fd) > 0 {
+					res, rok := ab_eval(t, fmt.tprintf(
+						`(() => {{ const target = %s; if (!target) return 'no'; const fdata = %s; target.focus({{preventScroll:true}}); const dt = new DataTransfer(); for (const f of fdata) {{ const bin = atob(f.b64); const u = new Uint8Array(bin.length); for (let i = 0; i < bin.length; i++) u[i] = bin.charCodeAt(i); dt.items.add(new File([u], f.name, {{type:f.mime}})); }} let handled = false; try {{ handled = !target.dispatchEvent(new ClipboardEvent('paste', {{bubbles:true,cancelable:true,composed:true,clipboardData:dt}})); }} catch {{}} if (!handled && typeof DragEvent === 'function') {{ const rc = target.getBoundingClientRect(); const pt = {{bubbles:true,cancelable:true,composed:true,clientX:rc.left+rc.width/2,clientY:rc.top+rc.height/2,dataTransfer:dt}}; target.dispatchEvent(new DragEvent('dragenter', pt)); target.dispatchEvent(new DragEvent('dragover', pt)); target.dispatchEvent(new DragEvent('drop', pt)); }} return 'ok'; }})()`,
+						sel_expr, fd,
+					))
+					if rok && res == "ok" {
+						ab_settle(t, 500, 30)
+						return ""
+					}
+				}
+			}
+		}
 		expr := fmt.tprintf(
 			`(() => {{ const toFi = (el) => {{ if (!el) return null; if (el.tagName === 'INPUT' && el.type === 'file') return el; if (el.tagName === 'LABEL' && el.htmlFor) {{ const l = document.getElementById(el.htmlFor); if (l && l.type === 'file') return l; }} return (el.querySelector && el.querySelector('input[type="file"]')) || (el.parentElement && el.parentElement.querySelector('input[type="file"]')) || null; }}; const hit = %s; return toFi(hit) || document.querySelector('input[type="file"]'); }})()`,
 			sel_expr,
@@ -1612,7 +1855,21 @@ ab_exec :: proc(t: ^Ab_Tab, act: Action) -> string {
 				}
 			}
 		}
-		if len(oid) == 0 do return `no <input type="file"> found on the page`
+		if len(oid) == 0 {
+			// Fallback for apps like Gmail Compose with lazy file inputs: drop directly on dialog/editor.
+			fd := build_fdata(a.paths)
+			if len(fd) > 0 {
+				res, rok := ab_eval(t, fmt.tprintf(
+					`(() => {{ const fdata = %s; const shown = (e) => e && (!e.checkVisibility || e.checkVisibility({{checkOpacity:true,checkVisibilityCSS:true}})); const target = %s || [...document.querySelectorAll('[role="dialog"],[aria-modal="true"],dialog[open]')].reverse().find(shown) || [...document.querySelectorAll('[contenteditable="true"],[role="textbox"]')].reverse().find(shown) || document.body; if (!target) return 'no'; const dt = new DataTransfer(); for (const f of fdata) {{ const bin = atob(f.b64); const u = new Uint8Array(bin.length); for (let i = 0; i < bin.length; i++) u[i] = bin.charCodeAt(i); dt.items.add(new File([u], f.name, {{type:f.mime}})); }} const rc = target.getBoundingClientRect(); const pt = {{bubbles:true,cancelable:true,composed:true,clientX:rc.left+rc.width/2,clientY:rc.top+rc.height/2,dataTransfer:dt}}; target.dispatchEvent(new DragEvent('dragenter', pt)); target.dispatchEvent(new DragEvent('dragover', pt)); target.dispatchEvent(new DragEvent('drop', pt)); return 'ok'; }})()`,
+					fd, sel_expr,
+				))
+				if rok && res == "ok" {
+					ab_settle(t, 500, 30)
+					return ""
+				}
+			}
+			return `no <input type="file"> found on the page`
+		}
 		nraw, nok := ab_call(t, "DOM.requestNode", fmt.tprintf(`{{"objectId":%s}}`, ab_json_quote(oid)))
 		if !nok do return "could not resolve file input"
 		nid := 0
@@ -1632,8 +1889,9 @@ ab_exec :: proc(t: ^Ab_Tab, act: Action) -> string {
 			write_json_string(&sb, p)
 		}
 		strings.write_string(&sb, `]}`)
+		_, _ = ab_call(t, "Runtime.callFunctionOn", fmt.tprintf(`{{"objectId":%s,"functionDeclaration":"function(){{ this.__diriChg = false; this.addEventListener('change', () => {{ this.__diriChg = true; }}, {{once:true}}); }}"}}`, ab_json_quote(oid)))
 		if _, sok := ab_call(t, "DOM.setFileInputFiles", strings.to_string(sb)); !sok do return "setFileInputFiles failed"
-		_, _ = ab_call(t, "Runtime.callFunctionOn", fmt.tprintf(`{{"objectId":%s,"functionDeclaration":"function(){{ this.dispatchEvent(new Event('input', {{bubbles:true}})); this.dispatchEvent(new Event('change', {{bubbles:true}})); }}"}}`, ab_json_quote(oid)))
+		_, _ = ab_call(t, "Runtime.callFunctionOn", fmt.tprintf(`{{"objectId":%s,"functionDeclaration":"function(){{ if (!this.__diriChg) {{ this.dispatchEvent(new Event('input', {{bubbles:true}})); this.dispatchEvent(new Event('change', {{bubbles:true}})); }} delete this.__diriChg; }}"}}`, ab_json_quote(oid)))
 		ab_settle(t, 500, 30)
 		return ""
 
