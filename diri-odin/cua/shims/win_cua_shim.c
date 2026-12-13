@@ -1428,6 +1428,11 @@ bool cua_hal_post_mouse_ex(
     return true;
 }
 
+bool cua_hal_prime_window(int32_t pid, uint32_t window_id, bool make_key) {
+    (void)pid; (void)window_id; (void)make_key;
+    return false;
+}
+
 bool cua_hal_post_mouse(int32_t pid, uint32_t window_id, float norm_x, float norm_y, bool is_right, bool is_double) {
     return cua_hal_post_mouse_ex(pid, window_id, norm_x, norm_y, is_right, is_double, false, NULL, 0);
 }

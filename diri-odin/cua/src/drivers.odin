@@ -155,6 +155,7 @@ foreign cua_shims {
 	cua_hal_paste_text             :: proc(pid: i32, window_id: u32, utf8_text: cstring, physical_keycode_only: bool) -> bool ---
 	cua_hal_extract_pdf_text       :: proc(path_or_url: cstring, out_text: ^[^]u8, max_chars: i32) -> i32 ---
 
+	cua_hal_prime_window           :: proc(pid: i32, window_id: u32, make_key: bool) -> bool ---
 	cua_hal_post_mouse             :: proc(pid: i32, window_id: u32, norm_x, norm_y: f32, is_right, is_double: bool) -> bool ---
 	cua_hal_post_mouse_ex          :: proc(pid: i32, window_id: u32, norm_x, norm_y: f32, is_right, is_double, is_chromium: bool, method_out: [^]u8, method_cap: i32) -> bool ---
 	cua_hal_post_scroll            :: proc(pid: i32, window_id: u32, norm_x, norm_y, dx, dy: f32) -> bool ---
@@ -1323,11 +1324,32 @@ desktop_exec_action :: proc(info: Surface_Info, snap: ^Ui_Snapshot, act: Action,
 
 	case Act_Menu:
 		ebuf: [160]u8
-		rc := cua_hal_ax_invoke_menu(info.pid, strings.clone_to_cstring(a.path, context.temp_allocator), &ebuf[0], i32(len(ebuf)))
+		cpath := strings.clone_to_cstring(a.path, context.temp_allocator)
+		// Prime background document window BEFORE opening the menu bar so macOS NSMenu
+		// validation sees a valid mainWindow on the very first attempt (0 focus steal).
+		if info.window_id != 0 {
+			_ = cua_hal_prime_window(info.pid, info.window_id, true)
+			time.sleep(25 * time.Millisecond)
+		}
+		rc := cua_hal_ax_invoke_menu(info.pid, cpath, &ebuf[0], i32(len(ebuf)))
 		if rc == CUA_ACT_OK_VERIFIED || rc == CUA_ACT_OK_UNVERIFIED {
 			return true, "", "ax_menu", true
 		}
-		return false, strings.clone(cstr_buf_to_string(ebuf[:]), context.temp_allocator), "ax_menu", false
+		err_s := cstr_buf_to_string(ebuf[:])
+		if info.window_id != 0 && strings.contains(err_s, "disabled") {
+			// Dismiss any open menu, click inside document content area to establish firstResponder, and retry once.
+			_ = cua_hal_post_key_named(info.pid, info.window_id, "Escape", 0, false, nil, 0)
+			time.sleep(40 * time.Millisecond)
+			_ = cua_hal_post_mouse_ex(info.pid, info.window_id, 0.25, 0.30, false, false, info.is_chromium, nil, 0)
+			time.sleep(220 * time.Millisecond)
+			ebuf = {}
+			rc = cua_hal_ax_invoke_menu(info.pid, cpath, &ebuf[0], i32(len(ebuf)))
+			if rc == CUA_ACT_OK_VERIFIED || rc == CUA_ACT_OK_UNVERIFIED {
+				return true, "", "ax_menu_primed_click", true
+			}
+			err_s = cstr_buf_to_string(ebuf[:])
+		}
+		return false, strings.clone(err_s, context.temp_allocator), "ax_menu", false
 
 	case Act_Upload:
 		if len(a.paths) == 0 do return false, "upload requires paths", "", false

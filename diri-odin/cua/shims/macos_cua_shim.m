@@ -2693,6 +2693,40 @@ bool cua_hal_post_key(int32_t pid, uint16_t keycode, uint32_t mods) {
     return true;
 }
 
+static int32_t cua_resolve_panel_xpc_pid(int32_t pid, uint32_t window_id) {
+    if (pid <= 0 || window_id == 0) return pid;
+    @autoreleasepool {
+        NSDictionary *info = cua_copy_window_dict(window_id);
+        if (!info) return pid;
+        int layer = [info[(id)kCGWindowLayer] intValue];
+        NSString *title = info[(id)kCGWindowName] ?: @"";
+        NSString *tl = title.lowercaseString;
+        bool is_panel = (layer > 0) ||
+                        [tl isEqualToString:@"save"] || [tl isEqualToString:@"open"] ||
+                        [tl isEqualToString:@"export"] || [tl hasPrefix:@"save "] ||
+                        [tl hasPrefix:@"open "] || [tl hasPrefix:@"export "];
+        if (!is_panel) return pid;
+        NSRunningApplication *host = [NSRunningApplication runningApplicationWithProcessIdentifier:pid];
+        NSString *hname = host.localizedName ?: (info[(id)kCGWindowOwnerName] ?: @"");
+        if (hname.length == 0) return pid;
+        NSString *needle = [NSString stringWithFormat:@"(%@)", hname];
+        for (NSRunningApplication *ra in [NSWorkspace sharedWorkspace].runningApplications) {
+            if ([ra.bundleIdentifier isEqualToString:@"com.apple.appkit.xpc.openAndSavePanelService"]) {
+                NSString *rn = ra.localizedName ?: @"";
+                if ([rn containsString:needle]) {
+                    return (int32_t)ra.processIdentifier;
+                }
+            }
+        }
+        return pid;
+    }
+}
+
+bool cua_hal_prime_window(int32_t pid, uint32_t window_id, bool make_key) {
+    if (pid <= 0 || window_id == 0 || cua_hal_is_security_prompt_pid(pid)) return false;
+    return cua_sl_prime_background_window(pid, window_id, make_key);
+}
+
 bool cua_hal_post_key_named(
     int32_t pid,
     uint32_t window_id,
@@ -2704,8 +2738,13 @@ bool cua_hal_post_key_named(
 ) {
     copy_lit(method_out, method_cap, "");
     if (pid <= 0 || cua_hal_is_security_prompt_pid(pid)) return false;
+    int32_t target_pid = cua_resolve_panel_xpc_pid(pid, window_id);
     if (window_id != 0) {
-        if (physical_keycode_only || cua_sl_pid_needs_key_prime(pid, NULL)) {
+        if (target_pid != pid) {
+            (void)cua_sl_prime_background_window(pid, window_id, true);
+            (void)cua_sl_prime_background_window(target_pid, window_id, true);
+            usleep(18 * 1000);
+        } else if (physical_keycode_only || cua_sl_pid_needs_key_prime(pid, NULL)) {
             (void)cua_sl_prime_background_window(pid, window_id, true);
             usleep(15 * 1000);
         } else if (cua_sl_pid_is_chromium_family(pid, NULL)) {
@@ -2714,7 +2753,7 @@ bool cua_hal_post_key_named(
         }
     }
     uint16_t kc = resolve_key_name(key_name, !physical_keycode_only);
-    bool ok = cua_hal_post_key(pid, kc, mods);
+    bool ok = cua_hal_post_key(target_pid, kc, mods);
     if (ok) copy_lit(method_out, method_cap, physical_keycode_only ? "skylight_key_physical" : "skylight_key");
     return ok;
 }
@@ -2749,8 +2788,13 @@ bool cua_hal_post_text_ex(
 ) {
     copy_lit(method_out, method_cap, "");
     if (pid <= 0 || !utf8_text || !utf8_text[0] || cua_hal_is_security_prompt_pid(pid)) return false;
+    int32_t target_pid = cua_resolve_panel_xpc_pid(pid, window_id);
     if (window_id != 0) {
-        if (physical_keycode_only || cua_sl_pid_needs_key_prime(pid, NULL)) {
+        if (target_pid != pid) {
+            (void)cua_sl_prime_background_window(pid, window_id, true);
+            (void)cua_sl_prime_background_window(target_pid, window_id, true);
+            usleep(18 * 1000);
+        } else if (physical_keycode_only || cua_sl_pid_needs_key_prime(pid, NULL)) {
             (void)cua_sl_prime_background_window(pid, window_id, true);
             usleep(15 * 1000);
         } else if (cua_sl_pid_is_chromium_family(pid, NULL)) {
@@ -2758,6 +2802,7 @@ bool cua_hal_post_text_ex(
             usleep(12 * 1000);
         }
     }
+    pid = target_pid;
     @autoreleasepool {
         NSString *s = [NSString stringWithUTF8String:utf8_text];
         if (!s) return false;

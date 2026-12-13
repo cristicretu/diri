@@ -1,0 +1,559 @@
+package cua
+
+import "core:encoding/json"
+import "core:fmt"
+import "core:strings"
+import "core:time"
+
+// Single-call scripted workflow runner for `cua_act`.
+//
+// Lets the main model drive an entire multi-step, multi-window, or cross-app UI flow
+// in ONE tool call (zero subagent spawn overhead, zero extra LLM round-trips) while
+// still handling unexpected popups/modals gracefully:
+//   - Contiguous normal UI steps (click/fill/type/key/drag/scroll/menu/upload/wait)
+//     are chunked and executed as ONE native fast batch on the active surface.
+//   - Orchestration ops run inline between chunks:
+//       open    — open a URL, file, or desktop app in the background and switch to it
+//       switch  — switch active surface by id, app, or title (polls up to wait_ms for new sheets/dialogs)
+//       close   — close the current (or named) tab/window
+//       assert  — poll up to timeout_ms for text, absent text, or rich-text marks (bold,italic,heading,list,code,link)
+//       read    — capture targeted snapshot or full observe_ref (including rich-text marks) into `reads`
+//       chapter — log a cua_record chapter inline
+//       check   — log a cua_record assertion check inline
+//   - Any step with `"optional": true` runs in isolation and silently skips if absent
+//     (e.g. cookie banners, onboarding modals, update prompts).
+//   - If a required step fails mid-script, execution stops immediately (fail-fast) and
+//     returns the live snapshot right at the failure point so the caller can patch only
+//     the remaining steps in one follow-up call.
+
+@(private = "file")
+script_step_op :: proc(aobj: json.Object, allocator := context.temp_allocator) -> string {
+	return strings.to_lower(jstr(aobj, "op", jstr(aobj, "action")), allocator)
+}
+
+@(private = "file")
+script_is_orchestration_op :: proc(op: string, aobj: json.Object, cur_surface: string) -> bool {
+	switch op {
+	case "switch", "close", "assert", "read", "chapter", "check":
+		return true
+	case "open":
+		// On an existing browser tab, `{"op":"open","url":"..."}` without `app` or `new_tab`
+		// is an in-tab navigation (`goto`). Otherwise open a new background tab/app via `cua_open`.
+		if len(jstr(aobj, "app")) > 0 || jbool(aobj, "new_tab", false) || len(cur_surface) == 0 {
+			return true
+		}
+		if surface_id_prefix(cur_surface) != "tab" {
+			return true
+		}
+	}
+	return false
+}
+
+// Returns true when `arr` uses scripted workflow features (`open`/`switch`/`close`/
+// `assert`/`read`/`chapter`/`check`, or any step marked `optional: true`).
+// Pure single-surface action batches return false and stay on the zero-overhead fast path.
+mcp_actions_need_script :: proc(arr: json.Array, initial_surface: string) -> bool {
+	for item in arr {
+		aobj, ok := item.(json.Object)
+		if !ok do continue
+		if jbool(aobj, "optional", false) do return true
+		op := script_step_op(aobj, context.temp_allocator)
+		if script_is_orchestration_op(op, aobj, initial_surface) do return true
+	}
+	return false
+}
+
+@(private = "file")
+script_extract_surface_from_open :: proc(txt: string, allocator := context.temp_allocator) -> string {
+	trimmed := strings.trim_space(txt)
+	if len(trimmed) > 0 && trimmed[0] == '{' {
+		if v, err := json.parse(transmute([]u8)trimmed, allocator = context.temp_allocator); err == .None {
+			if obj, ok := v.(json.Object); ok {
+				if sid := jstr(obj, "surface"); len(sid) > 0 {
+					return strings.clone(sid, allocator)
+				}
+			}
+		}
+	}
+	// Browser snapshots begin with `[tab:...] ...` (optionally preceded by a note line).
+	for line in strings.split_lines(trimmed, context.temp_allocator) {
+		l := strings.trim_space(line)
+		if len(l) < 6 || l[0] != '[' do continue
+		rb := strings.index_byte(l, ']')
+		if rb <= 2 do continue
+		cand := l[1:rb]
+		pref := surface_id_prefix(cand)
+		if pref == "tab" || pref == "win" || pref == "mirror" || pref == "sim" || pref == "mock" {
+			return strings.clone(cand, allocator)
+		}
+	}
+	return ""
+}
+
+@(private = "file")
+script_observe_surface :: proc(
+	ctx: ^Mcp_Context,
+	surface: string,
+	agent: string,
+	ref_q: string,
+	find_q: string,
+	mode_s: string,
+	max_chars: int,
+	allocator := context.temp_allocator,
+) -> (text: string, is_err: bool) {
+	obs_args := make(json.Object, 8, context.temp_allocator)
+	obs_args["surface"] = json.String(surface)
+	obs_args["agent_id"] = json.String(agent)
+	if len(ref_q) > 0 do obs_args["ref"] = json.String(ref_q)
+	if len(find_q) > 0 do obs_args["find"] = json.String(find_q)
+	if len(mode_s) > 0 do obs_args["mode"] = json.String(mode_s)
+	if max_chars > 0 do obs_args["max_chars"] = json.Integer(max_chars)
+	return mcp_dispatch_tool(ctx, "cua_observe", obs_args, allocator)
+}
+
+@(private = "file")
+script_run_chunk :: proc(
+	ctx: ^Mcp_Context,
+	surface: string,
+	agent: string,
+	chunk: []json.Value,
+	stop_ch: bool,
+	find_q: string,
+	max_chars: int,
+	allocator := context.temp_allocator,
+) -> (out_text: string, executed: int, err_msg: string) {
+	if len(chunk) == 0 do return "", 0, ""
+	if len(surface) == 0 {
+		return "", 0, strings.clone("no active surface; start with {\"op\":\"open\",...} or pass surface", allocator)
+	}
+
+	dyn_chunk := make([dynamic]json.Value, 0, len(chunk), context.temp_allocator)
+	for item in chunk do append(&dyn_chunk, item)
+	jarr := json.Array(dyn_chunk)
+
+	if ext_is_surface(surface) {
+		raw, merr := json.marshal(jarr, allocator = context.temp_allocator)
+		if merr != nil do return "", 0, strings.clone("could not marshal actions", allocator)
+		txt, err := ext_act(surface, string(raw), find_q, max_chars, allocator)
+		if len(err) > 0 do return txt, 0, strings.clone(err, allocator)
+		return txt, len(chunk), ""
+	}
+
+	acts := mcp_parse_actions_array(jarr, context.temp_allocator)
+	if len(acts) == 0 do return "", 0, ""
+
+	if surface_id_prefix(surface) == "tab" {
+		sess, lerr := session_acquire(ctx.sm, surface, agent)
+		if lerr != "" do return "", 0, strings.clone(lerr, allocator)
+		txt, err := ab_act(surface, acts[:], find_q, max_chars, allocator, ctx.sm, sess)
+		if len(err) > 0 do return txt, 0, strings.clone(err, allocator)
+		return txt, len(acts), ""
+	}
+
+	rep := session_act_batch(ctx.reg, ctx.sm, surface, agent, acts[:], stop_ch, allocator)
+	if len(rep.error_msg) > 0 {
+		return rep.diff_text, rep.executed, rep.error_msg
+	}
+	return rep.diff_text, rep.executed, ""
+}
+
+@(private = "file")
+script_match_format_mark :: proc(obs_lower: string, want_tok: string) -> bool {
+	tok := strings.trim_space(strings.to_lower(want_tok, context.temp_allocator))
+	if len(tok) == 0 do return true
+	switch tok {
+	case "list":
+		return strings.contains(obs_lower, "bullet_list(") || strings.contains(obs_lower, "ordered_list(")
+	case "bullet", "ul", "bullet_list":
+		return strings.contains(obs_lower, "bullet_list(")
+	case "ordered", "ol", "numbered", "ordered_list":
+		return strings.contains(obs_lower, "ordered_list(")
+	case "bold", "strong":
+		return strings.contains(obs_lower, "bold(") || strings.contains(obs_lower, "fmt=bold") || strings.contains(obs_lower, ",bold")
+	case "italic", "em":
+		return strings.contains(obs_lower, "italic(") || strings.contains(obs_lower, "fmt=italic") || strings.contains(obs_lower, ",italic")
+	case "underline":
+		return strings.contains(obs_lower, "underline(") || strings.contains(obs_lower, "fmt=underline") || strings.contains(obs_lower, ",underline")
+	case "heading", "h1", "h2", "h3":
+		return strings.contains(obs_lower, "heading(") || strings.contains(obs_lower, "block=h")
+	case "code":
+		return strings.contains(obs_lower, "code(")
+	case "link":
+		return strings.contains(obs_lower, "link(")
+	}
+	return strings.contains(obs_lower, tok)
+}
+
+script_check_assert :: proc(obs_text: string, want_text: string, absent_text: string, want_format: string) -> (ok: bool, reason: string) {
+	low := strings.to_lower(obs_text, context.temp_allocator)
+	if len(want_text) > 0 {
+		// Support `a|b` OR alternatives just like `find`.
+		matched := false
+		for alt in strings.split(want_text, "|", context.temp_allocator) {
+			a := strings.trim_space(strings.to_lower(alt, context.temp_allocator))
+			if len(a) > 0 && strings.contains(low, a) {
+				matched = true
+				break
+			}
+		}
+		if !matched {
+			return false, fmt.tprintf("expected text %q not found", want_text)
+		}
+	}
+	if len(absent_text) > 0 {
+		ab := strings.trim_space(strings.to_lower(absent_text, context.temp_allocator))
+		if len(ab) > 0 && strings.contains(low, ab) {
+			return false, fmt.tprintf("unexpected text %q is still present", absent_text)
+		}
+	}
+	if len(want_format) > 0 {
+		for tok in strings.split(want_format, ",", context.temp_allocator) {
+			if !script_match_format_mark(low, tok) {
+				return false, fmt.tprintf("expected rich-text format %q not found (observe a contenteditable ref)", strings.trim_space(tok))
+			}
+		}
+	}
+	return true, ""
+}
+
+@(private = "file")
+script_find_switch_surface :: proc(
+	ctx: ^Mcp_Context,
+	cur_surface: string,
+	want_sid: string,
+	want_app: string,
+	want_title: string,
+	exclude_cur: bool,
+	wait_ms: int,
+	allocator := context.temp_allocator,
+) -> string {
+	if len(want_sid) > 0 do return strings.clone(want_sid, allocator)
+	app_l := strings.to_lower(want_app, context.temp_allocator)
+	title_l := strings.to_lower(want_title, context.temp_allocator)
+	limit := clamp(wait_ms > 0 ? wait_ms : 3000, 50, 15_000)
+	t0 := time.tick_now()
+	for {
+		list := registry_list_surfaces(ctx.reg, ctx.sm, "", context.temp_allocator)
+		best := ""
+		fallback := ""
+		for s in list {
+			al := strings.to_lower(s.app_or_url, context.temp_allocator)
+			tl := strings.to_lower(s.title, context.temp_allocator)
+			if len(app_l) > 0 && !strings.contains(al, app_l) do continue
+			if len(title_l) > 0 && !strings.contains(tl, title_l) do continue
+			if exclude_cur && s.id == cur_surface {
+				if len(fallback) == 0 do fallback = s.id
+				continue
+			}
+			best = s.id
+			break
+		}
+		if len(best) > 0 do return strings.clone(best, allocator)
+		if int(time.duration_milliseconds(time.tick_since(t0))) >= limit {
+			if len(fallback) > 0 do return strings.clone(fallback, allocator)
+			break
+		}
+		time.sleep(80 * time.Millisecond)
+	}
+	return ""
+}
+
+mcp_run_script :: proc(
+	ctx: ^Mcp_Context,
+	args: json.Object,
+	arr: json.Array,
+	initial_surface: string,
+	agent: string,
+	allocator := context.allocator,
+) -> (result_json: string, is_err: bool) {
+	t0 := time.tick_now()
+	stop_ch := jbool(args, "stop_on_change", false)
+	find_q := jstr(args, "find")
+	max_chars := jint(args, "max_chars", 0)
+	wait_for := jstr(args, "wait_for")
+
+	cur_surface := strings.clone(initial_surface, context.temp_allocator)
+	executed := 0
+	skipped_opt := 0
+	total := len(arr)
+	failed_step := -1
+	err_msg := ""
+	last_diff := ""
+
+	reads := make([dynamic]string, 0, 4, context.temp_allocator)
+	read_labels := make([dynamic]string, 0, 4, context.temp_allocator)
+
+	i := 0
+	for i < len(arr) {
+		aobj, ok := arr[i].(json.Object)
+		if !ok {
+			i += 1
+			continue
+		}
+		op := script_step_op(aobj, context.temp_allocator)
+		is_opt := jbool(aobj, "optional", false)
+
+		if !is_opt && !script_is_orchestration_op(op, aobj, cur_surface) {
+			// Greedily chunk consecutive required UI actions into one fast native batch.
+			j := i + 1
+			for j < len(arr) {
+				nobj, nok := arr[j].(json.Object)
+				if !nok do break
+				if jbool(nobj, "optional", false) do break
+				nop := script_step_op(nobj, context.temp_allocator)
+				if script_is_orchestration_op(nop, nobj, cur_surface) do break
+				j += 1
+			}
+			is_last := (j == len(arr))
+			diff, n_exec, cerr := script_run_chunk(
+				ctx, cur_surface, agent, arr[i:j], stop_ch,
+				is_last ? find_q : "", is_last ? max_chars : 0, context.temp_allocator,
+			)
+			if len(diff) > 0 do last_diff = diff
+			executed += n_exec
+			if len(cerr) > 0 {
+				failed_step = i + n_exec + 1
+				err_msg = fmt.tprintf("step %d: %s", failed_step, cerr)
+				break
+			}
+			i = j
+			continue
+		}
+
+		// Optional normal UI step: run in isolation, skip cleanly on failure.
+		if is_opt && !script_is_orchestration_op(op, aobj, cur_surface) {
+			diff, n_exec, cerr := script_run_chunk(ctx, cur_surface, agent, arr[i:i+1], false, "", 0, context.temp_allocator)
+			if len(cerr) > 0 {
+				skipped_opt += 1
+			} else {
+				if len(diff) > 0 do last_diff = diff
+				executed += max(1, n_exec)
+			}
+			i += 1
+			continue
+		}
+
+		// Orchestration directives.
+		switch op {
+		case "open":
+			open_args := make(json.Object, 8, context.temp_allocator)
+			if u := jstr(aobj, "url", jstr(aobj, "path", jstr(aobj, "target"))); len(u) > 0 do open_args["url"] = json.String(u)
+			if a := jstr(aobj, "app"); len(a) > 0 do open_args["app"] = json.String(a)
+			if p := jstr(aobj, "profile"); len(p) > 0 do open_args["profile"] = json.String(p)
+			if jbool(aobj, "foreground", false) do open_args["foreground"] = json.Boolean(true)
+			open_args["agent_id"] = json.String(agent)
+			otxt, oerr := mcp_dispatch_tool(ctx, "cua_open", open_args, context.temp_allocator)
+			if oerr {
+				if is_opt {
+					skipped_opt += 1
+				} else {
+					failed_step = i + 1
+					err_msg = fmt.tprintf("step %d (open): %s", failed_step, otxt)
+					break
+				}
+			} else {
+				if sid := script_extract_surface_from_open(otxt, context.temp_allocator); len(sid) > 0 {
+					cur_surface = sid
+					mcp_set_last_surface(ctx, sid)
+				}
+				last_diff = otxt
+				executed += 1
+			}
+
+		case "switch":
+			want_sid := jstr(aobj, "surface")
+			want_app := jstr(aobj, "app")
+			want_title := jstr(aobj, "title", jstr(aobj, "filter", jstr(aobj, "name")))
+			excl := jbool(aobj, "exclude_current", len(want_sid) == 0)
+			wms := jint(aobj, "wait_ms", jint(aobj, "duration_ms", jint(aobj, "ms", 3000)))
+			found := script_find_switch_surface(ctx, cur_surface, want_sid, want_app, want_title, excl, wms, context.temp_allocator)
+			if len(found) == 0 {
+				if is_opt {
+					skipped_opt += 1
+				} else {
+					failed_step = i + 1
+					err_msg = fmt.tprintf("step %d (switch): no surface matched app=%q title=%q within %dms", failed_step, want_app, want_title, wms)
+					break
+				}
+			} else {
+				cur_surface = found
+				mcp_set_last_surface(ctx, found)
+				executed += 1
+			}
+
+		case "close":
+			target_sid := jstr(aobj, "surface", cur_surface)
+			close_args := make(json.Object, 4, context.temp_allocator)
+			if len(target_sid) > 0 do close_args["surface"] = json.String(target_sid)
+			if jbool(aobj, "close_app", false) do close_args["close_app"] = json.Boolean(true)
+			ctxt, cerr := mcp_dispatch_tool(ctx, "cua_close", close_args, context.temp_allocator)
+			if cerr && !is_opt {
+				failed_step = i + 1
+				err_msg = fmt.tprintf("step %d (close): %s", failed_step, ctxt)
+				break
+			}
+			if target_sid == cur_surface do cur_surface = ""
+			executed += 1
+
+		case "chapter":
+			rec_args := make(json.Object, 4, context.temp_allocator)
+			rec_args["action"] = json.String("chapter")
+			rec_args["title"] = json.String(jstr(aobj, "title", jstr(aobj, "text", "Step")))
+			if st := jstr(aobj, "status"); len(st) > 0 do rec_args["status"] = json.String(st)
+			_, _ = mcp_dispatch_tool(ctx, "cua_record", rec_args, context.temp_allocator)
+			executed += 1
+
+		case "check":
+			rec_args := make(json.Object, 4, context.temp_allocator)
+			rec_args["action"] = json.String("check")
+			rec_args["label"] = json.String(jstr(aobj, "label", jstr(aobj, "text", "Check")))
+			rec_args["status"] = json.String(jstr(aobj, "status", "passed"))
+			_, _ = mcp_dispatch_tool(ctx, "cua_record", rec_args, context.temp_allocator)
+			executed += 1
+
+		case "read":
+			if len(cur_surface) == 0 {
+				if is_opt { skipped_opt += 1; i += 1; continue }
+				failed_step = i + 1
+				err_msg = fmt.tprintf("step %d (read): no active surface", failed_step)
+				break
+			}
+			r_ref := jstr(aobj, "ref")
+			r_find := jstr(aobj, "find")
+			r_mode := jstr(aobj, "mode", len(r_ref) > 0 ? "" : "snapshot")
+			r_lim := jint(aobj, "max_chars", 4000)
+			rtxt, rerr := script_observe_surface(ctx, cur_surface, agent, r_ref, r_find, r_mode, r_lim, context.temp_allocator)
+			if rerr {
+				if is_opt {
+					skipped_opt += 1
+				} else {
+					failed_step = i + 1
+					err_msg = fmt.tprintf("step %d (read): %s", failed_step, rtxt)
+					break
+				}
+			} else {
+				lbl := jstr(aobj, "as", jstr(aobj, "label", fmt.tprintf("step_%d", i + 1)))
+				append(&read_labels, lbl)
+				append(&reads, rtxt)
+				last_diff = rtxt
+				executed += 1
+			}
+
+		case "assert":
+			if len(cur_surface) == 0 {
+				if is_opt { skipped_opt += 1; i += 1; continue }
+				failed_step = i + 1
+				err_msg = fmt.tprintf("step %d (assert): no active surface", failed_step)
+				break
+			}
+			a_ref := jstr(aobj, "ref")
+			a_text := jstr(aobj, "text")
+			a_absent := jstr(aobj, "absent")
+			a_fmt := jstr(aobj, "format", jstr(aobj, "marks"))
+			a_mode := jstr(aobj, "mode", len(a_ref) > 0 ? "" : "tree")
+			t_lim := clamp(jint(aobj, "timeout_ms", jint(aobj, "duration_ms", jint(aobj, "ms", 2500))), 50, 15_000)
+			at0 := time.tick_now()
+			passed := false
+			reason := ""
+			obs_last := ""
+			for {
+				obs_txt, oerr := script_observe_surface(ctx, cur_surface, agent, a_ref, "", a_mode, 16000, context.temp_allocator)
+				if !oerr {
+					obs_last = obs_txt
+					passed, reason = script_check_assert(obs_txt, a_text, a_absent, a_fmt)
+					if passed do break
+				} else {
+					reason = obs_txt
+				}
+				if int(time.duration_milliseconds(time.tick_since(at0))) >= t_lim do break
+				time.sleep(150 * time.Millisecond)
+			}
+			// Auto-log to active recording if `label` is provided.
+			if albl := jstr(aobj, "label"); len(albl) > 0 {
+				rec_args := make(json.Object, 4, context.temp_allocator)
+				rec_args["action"] = json.String("check")
+				rec_args["label"] = json.String(albl)
+				rec_args["status"] = json.String(passed ? "passed" : "failed")
+				_, _ = mcp_dispatch_tool(ctx, "cua_record", rec_args, context.temp_allocator)
+			}
+			if !passed {
+				if is_opt {
+					skipped_opt += 1
+				} else {
+					if len(obs_last) > 0 do last_diff = obs_last
+					failed_step = i + 1
+					err_msg = fmt.tprintf("step %d (assert): %s", failed_step, reason)
+					break
+				}
+			} else {
+				if len(obs_last) > 0 do last_diff = obs_last
+				executed += 1
+			}
+		}
+
+		if failed_step >= 0 do break
+		i += 1
+	}
+
+	// Trailing `wait_for` support on top-level cua_act args.
+	if failed_step < 0 && len(wait_for) > 0 && len(cur_surface) > 0 {
+		wt0 := time.tick_now()
+		found_wf := false
+		for int(time.duration_milliseconds(time.tick_since(wt0))) < 5000 {
+			obs_txt, oerr := script_observe_surface(ctx, cur_surface, agent, "", "", "tree", 8000, context.temp_allocator)
+			if !oerr && strings.contains(strings.to_lower(obs_txt, context.temp_allocator), strings.to_lower(wait_for, context.temp_allocator)) {
+				last_diff = obs_txt
+				found_wf = true
+				break
+			}
+			time.sleep(120 * time.Millisecond)
+		}
+		if !found_wf {
+			failed_step = total
+			err_msg = fmt.tprintf("wait_for %q did not appear within 5000ms", wait_for)
+		}
+	}
+
+	// On mid-script failure, grab a fresh recovery snapshot right on the active surface so the
+	// caller can adjust only the remaining steps in one fast follow-up turn.
+	fail_snap := ""
+	if failed_step >= 0 && len(cur_surface) > 0 {
+		obs_txt, oerr := script_observe_surface(ctx, cur_surface, agent, "", "", "tree", 4000, context.temp_allocator)
+		if !oerr do fail_snap = obs_txt
+	}
+
+	elapsed_ms := time.duration_milliseconds(time.tick_since(t0))
+	sb: strings.Builder
+	strings.builder_init(&sb, allocator)
+	fmt.sbprintf(&sb, `{{"ok":%s,"script":true,"executed":%d,"total":%d,"elapsed_ms":%.1f`,
+		failed_step < 0 ? "true" : "false", executed, total, elapsed_ms)
+	if skipped_opt > 0 do fmt.sbprintf(&sb, `,"skipped_optional":%d`, skipped_opt)
+	if len(cur_surface) > 0 {
+		strings.write_string(&sb, `,"surface":`)
+		write_json_string(&sb, cur_surface)
+	}
+	if len(reads) > 0 {
+		strings.write_string(&sb, `,"reads":{`)
+		for r, idx in reads {
+			if idx > 0 do strings.write_byte(&sb, ',')
+			write_json_string(&sb, read_labels[idx])
+			strings.write_byte(&sb, ':')
+			write_json_string(&sb, r)
+		}
+		strings.write_byte(&sb, '}')
+	}
+	if failed_step >= 0 {
+		fmt.sbprintf(&sb, `,"failed_step":%d,"error":`, failed_step)
+		write_json_string(&sb, err_msg)
+		if len(fail_snap) > 0 {
+			strings.write_string(&sb, `,"snapshot":`)
+			write_json_string(&sb, fail_snap)
+		}
+		strings.write_string(&sb, `,"hint":"Stopped on unexpected state; inspect snapshot and send one follow-up cua_act for the remaining steps."`)
+	} else if len(last_diff) > 0 {
+		strings.write_string(&sb, `,"diff":`)
+		write_json_string(&sb, last_diff)
+	}
+	strings.write_byte(&sb, '}')
+	return strings.to_string(sb), failed_step >= 0
+}
