@@ -20,6 +20,7 @@ import "core:time"
 //                    trackpad taps, against the frame each lands on (haptics.odin)
 //   click            video: send with the send button rather than Enter
 //   1x               one pixel per point (quicker; the session's clocks are real time)
+//   followup         a follow-up in the open conversation (follow-*.png)
 //   time             GPU ms per frame in a 1728 x 1117 window (3456 x 2234 pixels), no PNGs
 
 HS_PROMPT :: "Find out why the login page sometimes loads without styles"
@@ -163,6 +164,8 @@ home_send_render_main :: proc(args: []string) -> int {
 		return 0
 	}
 
+	if has(args, "followup") do return hr_followup(reduce)
+
 	hr_type_all()
 	for _ in 0 ..< 40 do hr_frame(nil, 1.0 / 60) // the caret settles
 	hr_png("typed")
@@ -180,6 +183,52 @@ home_send_render_main :: proc(args: []string) -> int {
 	for _ in 0 ..< 3 do hr_frame(nil, 1.0 / 60)
 	if home_send_playing() do fmt.eprintln("render-home-send: still playing")
 	hr_png("after")
+	return 0
+}
+
+HS_FOLLOWUP :: "Also check the signup page"
+
+// `followup`: the first prompt lands, its turn ends, then a follow-up is sent from the composer and
+// the daemon echoes it a few frames later. follow-typed.png, follow-NNN.png, follow-after.png.
+@(private = "file")
+hr_followup :: proc(reduce: bool) -> int {
+	hr_type_all()
+	hr_frame({Event{kind = .Key_Down, key = .Enter}}, 1.0 / 60)
+	for _ in 0 ..< 60 do hr_frame(nil, 1.0 / 60)
+	live := app_active_store_thread(&g_app)
+	if live == nil {
+		fmt.eprintln("render-home-send: no conversation")
+		return 1
+	}
+	live.running = false
+	append(&live.messages, Store_Message{text = strings.clone("The styles load from a CDN that sometimes times out; the page renders before it answers.")})
+	for _ in 0 ..< 20 do hr_frame(nil, 1.0 / 60)
+	for r in HS_FOLLOWUP {
+		buf: [4]u8
+		hr_frame({hr_text(fmt.bprint(buf[:], r))}, 1.0 / 60)
+	}
+	for _ in 0 ..< 40 do hr_frame(nil, 1.0 / 60)
+	hr_png("follow-typed")
+	hr_frame({Event{kind = .Key_Down, key = .Enter}}, 0)
+	if reduce do g_hs.reduce = true
+	if !home_send_playing() && !g_home_send_off {
+		fmt.eprintln("render-home-send: the follow-up didn't move")
+		return 1
+	}
+	for _ in 0 ..< 3 do hr_frame(nil, 1.0 / 60) // the daemon hasn't echoed yet
+	hr_png("follow-wait")
+	live = app_active_store_thread(&g_app)
+	live.running = false
+	append(&live.messages, Store_Message{from_user = true, text = strings.clone(HS_FOLLOWUP)})
+	hr_frame(nil, 0)
+	for ms in ([]int{0, 30, 60, 90, 120, 150, 180, 210, 240, 270, 300, 330, 360, 390, 420}) {
+		g_hs.t = f32(ms) / 1000
+		hr_frame(nil, 0)
+		hr_png(fmt.tprintf("follow-%03d", ms))
+	}
+	for _ in 0 ..< 3 do hr_frame(nil, 1.0 / 60)
+	if home_send_playing() do fmt.eprintln("render-home-send: still playing")
+	hr_png("follow-after")
 	return 0
 }
 
