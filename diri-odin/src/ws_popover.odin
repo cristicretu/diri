@@ -23,6 +23,7 @@ Ws_Pop_Plan :: struct {
 	git:    bool,
 	editor: bool,
 	finder: bool,
+	files:  bool, // browse and edit the folder's files in the Files pane
 	links:  bool,
 }
 
@@ -38,6 +39,7 @@ ws_pop_plan :: proc(kind: Session_Kind, remote_host, cwd: string, is_git, has_ed
 	p.git = is_git && (kind == .Chat || kind == .Terminal) // notes and browsers have no branch of their own
 	p.editor = has_editor
 	p.finder = true
+	p.files = kind == .Chat || kind == .Terminal // the pane follows a session
 	return
 }
 
@@ -53,6 +55,7 @@ Ws_Pop :: struct {
 	git_y:      f32,
 	ed_r:       Rect,
 	fi_r:       Rect,
+	files_r:    Rect,
 	links_y:    f32, // first link row
 	link_vis:   int,
 	link_total: int,
@@ -102,6 +105,10 @@ ws_pop_build :: proc(app: ^App_State, x, y: f32, link_vis, link_total: int) -> (
 		}
 		if p.plan.finder {
 			p.fi_r = row(x, cy)
+			cy += WS_POP_ROW
+		}
+		if p.plan.files {
+			p.files_r = row(x, cy)
 			cy += WS_POP_ROW
 		}
 	}
@@ -269,6 +276,13 @@ ws_pop_draw :: proc(dl: ^Draw_List, app: ^App_State, p: ^Ws_Pop, pr: Rect, arts:
 		draw_ui_icon(dl, .Folder, r.x + 14, r.y + 14, 13.0, hov ? th.text : th.text_muted)
 		draw_text_ellipsized(dl, "Open in " + FILES_APP, r.x + 28, r, r.w - 38, 12.5, hov ? th.text : th.text_secondary, .Regular)
 	}
+	if p.plan.files {
+		r := p.files_r
+		hov := rect_contains(r, mx, my)
+		if hov do draw_rect(dl, r, th.hover_fill, 8.0)
+		draw_ui_icon(dl, .File_06, r.x + 14, r.y + 14, 13.0, hov ? th.text : th.text_muted)
+		draw_text_ellipsized(dl, "Browse files", r.x + 28, r, r.w - 38, 12.5, hov ? th.text : th.text_secondary, .Regular)
+	}
 
 	if p.plan.links {
 		lbl_r := Rect{x + 12, p.links_y - 24, pr.w - 24, 22}
@@ -318,6 +332,11 @@ ws_pop_click :: proc(app: ^App_State, p: ^Ws_Pop, pr: Rect, arts: []Captured_Art
 		workspace_open_in_finder(p.cwd)
 		return true
 	}
+	if p.plan.files && rect_contains(p.files_r, x, y) {
+		diff_view_open(app, p.cwd, false)
+		if diff_agent_idx(app) >= 0 do diff_view_set_mode(app, .Files)
+		return true
+	}
 	if p.plan.git {
 		pr_h, cr_h, _ := ws_git_rows(wi)
 		ry := p.git_y + WS_ROW_H
@@ -361,16 +380,16 @@ ws_pop_click :: proc(app: ^App_State, p: ^Ws_Pop, pr: Rect, arts: []Captured_Art
 test_ws_pop_plan_per_session_kind :: proc(t: ^testing.T) {
 	// Local chat in a git checkout, no links: branch first, editor + Finder, no Links section.
 	p := ws_pop_plan(.Chat, "", "/repo", true, true, 0)
-	testing.expect_value(t, p, Ws_Pop_Plan{git = true, editor = true, finder = true})
+	testing.expect_value(t, p, Ws_Pop_Plan{git = true, editor = true, finder = true, files = true})
 	// Same chat with links.
 	p = ws_pop_plan(.Chat, "", "/repo", true, true, 3)
 	testing.expect(t, p.links && p.git)
 	// Not a git folder: no branch section, so the button must not use the branch glyph.
 	p = ws_pop_plan(.Terminal, "", "/tmp/x", false, true, 0)
-	testing.expect_value(t, p, Ws_Pop_Plan{editor = true, finder = true})
+	testing.expect_value(t, p, Ws_Pop_Plan{editor = true, finder = true, files = true})
 	// No editor installed: no dead "No editor found" row.
 	p = ws_pop_plan(.Chat, "", "/repo", false, false, 0)
-	testing.expect_value(t, p, Ws_Pop_Plan{finder = true})
+	testing.expect_value(t, p, Ws_Pop_Plan{finder = true, files = true})
 	// Notes and browsers in a project open the project folder but show no branch.
 	p = ws_pop_plan(.Note, "", "/repo", true, true, 0)
 	testing.expect_value(t, p, Ws_Pop_Plan{editor = true, finder = true})
@@ -403,13 +422,14 @@ test_ws_pop_layout_hides_empty_sections :: proc(t: ^testing.T) {
 	p := ws_pop_build(app, 0, 0, 0, 0)
 	testing.expect_value(t, p.ed_r.y, f32(6))
 	testing.expect_value(t, p.fi_r.y, f32(6) + WS_POP_ROW)
+	testing.expect_value(t, p.files_r.y, f32(6) + 2 * WS_POP_ROW)
 	testing.expect_value(t, p.div_n, 0)
-	testing.expect_value(t, p.h, f32(6) + 2 * WS_POP_ROW + 4)
+	testing.expect_value(t, p.h, f32(6) + 3 * WS_POP_ROW + 4)
 
 	// Links add one section below a divider; clicks map to the same rects that are drawn.
 	q := ws_pop_build(app, 0, 0, 2, 2)
 	testing.expect_value(t, q.div_n, 1)
-	testing.expect(t, ws_pop_link_rect(&q, 0, 0).y > q.fi_r.y + q.fi_r.h)
+	testing.expect(t, ws_pop_link_rect(&q, 0, 0).y > q.files_r.y + q.files_r.h)
 
 	// Git puts the branch first, above the open actions.
 	app.ws_inspect.is_git_repo = true

@@ -1290,6 +1290,7 @@ static int32_t translate_key(unsigned short kc) {
         case 15: return DIRI_KEY_R;
         case 3: return DIRI_KEY_F;
         case 5: return DIRI_KEY_G;
+        case 1: return DIRI_KEY_S;
         default: return DIRI_KEY_UNKNOWN;
     }
 }

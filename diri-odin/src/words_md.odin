@@ -1449,6 +1449,15 @@ words_layout_or_draw_spans :: proc(
 		ts_cap := caption_pt > 0 ? caption_pt : max(11.0, size_pt - 1.0)
 		in_heading := typeset && size_pt > ts_cap + 2.0
 		fpt := is_code ? (typeset ? (in_heading ? math.round(size_pt * 0.875) : ts_cap) : max(11.0, size_pt - 1.0)) : size_pt
+		link_url := sp.url
+		// `src/app.ts:42` in inline code opens the file (file_links.odin). Only where clicks are
+		// recorded (the chat), so other text never looks like a link it is not.
+		if !is_link && is_code && wi != nil {
+			if u := file_ref_url(sp.text, true); len(u) > 0 {
+				is_link = true
+				link_url = u
+			}
+		}
 		col := base_col
 		if is_link do col = typeset ? th.text : theme_tok(th, .Link)
 		else if is_strike do col = typeset ? base_col : th.text_muted
@@ -1600,7 +1609,11 @@ words_layout_or_draw_spans :: proc(
 					}
 				}
 				draw_text_ellipsized(dl, sp.text, cx + pad_x, pill_r, max(0, pw - pad_x * 2.0), fpt, is_link ? col : th.text, .Mono)
-				if is_link do words_record_link(wi, pill_r, sp.url)
+				if is_link {
+					// Typeset links share the text colour; the underline is what says "click me".
+					if typeset do draw_rect(dl, Rect{cx + pad_x, pill_r.y + pill_r.h - 2.0, max(0, min(measure_text(sp.text, fpt, .Mono), pw - pad_x * 2.0)), 1.0}, Color{col.r, col.g, col.b, 0.35})
+					words_record_link(wi, pill_r, link_url)
+				}
 				words_record_run(wi, Rect{cx + pad_x, cy, max(0, pw - pad_x * 2.0), line_h}, sp.text, fpt, .Mono)
 			}
 			cx += pw
@@ -1661,13 +1674,21 @@ words_layout_or_draw_spans :: proc(
 						}
 					}
 				}
+				// A path with a line number in prose ("Foo.m:23", "src/a.ts:4") is a file link.
+				tok_link, tok_url, tok_col := is_link, link_url, col
+				if !is_link && !is_ws && wi != nil && !is_code && len(tok) > 3 {
+					if u := file_ref_url(tok, false); len(u) > 0 {
+						tok_link, tok_url = true, u
+						tok_col = typeset ? th.text : theme_tok(th, .Link)
+					}
+				}
 				// Spaces draw nothing; at a line's right edge an ellipsized space would draw a stray dot.
-				if !is_ws do draw_text_ellipsized(dl, tok, cx, tr_r, avail + 2.0, fpt, col, fstyle)
-				if is_link {
+				if !is_ws do draw_text_ellipsized(dl, tok, cx, tr_r, avail + 2.0, fpt, tok_col, fstyle)
+				if tok_link {
 					u_alpha: f32 = typeset ? 0.35 : 0.48
 					u_y := typeset ? (cy + line_h - 2.0) : (cy + line_h - 3.0)
-					draw_rect(dl, Rect{cx, u_y, min(tw, avail), 1.0}, Color{col.r, col.g, col.b, u_alpha})
-					words_record_link(wi, tr_r, sp.url)
+					draw_rect(dl, Rect{cx, u_y, min(tw, avail), 1.0}, Color{tok_col.r, tok_col.g, tok_col.b, u_alpha})
+					words_record_link(wi, tr_r, tok_url)
 				}
 				if is_strike {
 					s_y := typeset ? (cy + line_h * 0.56) : (cy + line_h * 0.52)

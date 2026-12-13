@@ -86,6 +86,7 @@ Key_Code :: enum i32 {
 	R         = 47,
 	F         = 48,
 	G         = 49,
+	S         = 50,
 	Menu_Welcome = 44, // Help › Welcome to Diri
 }
 

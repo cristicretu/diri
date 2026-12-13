@@ -20,6 +20,12 @@ Diff_Layout :: enum u8 {
 	Split,
 }
 
+// What the pane shows: the diff, or every file with an editor (file_view.odin).
+Diff_Mode :: enum u8 {
+	Changes,
+	Files,
+}
+
 Diff_Row_Kind :: enum u8 {
 	File,    // file header
 	Gap,     // hidden unchanged lines: a = gap index
@@ -81,7 +87,15 @@ Diff_View :: struct {
 	tid_len:    int,
 	scope:      Diff_Scope,
 	layout:     Diff_Layout,
+	mode:       Diff_Mode,
 	res:        ^Diff_Result,
+	// The Changes list as a tree (files_tree.odin)
+	ctree:        Ftree,
+	ctree_serial: u64,
+	crows:        [dynamic]Ftree_Row,
+	ccollapsed:   map[string]bool,
+	crows_dirty:  bool,
+	mode_r:       [2]Rect,
 	// Row table
 	rows:       [dynamic]Diff_Row,
 	row_y:      [dynamic]f32,
@@ -173,6 +187,7 @@ diff_view_retarget :: proc(cwd, tid: string, scope: Diff_Scope) {
 		g_dv.dirty = true
 		kb: [192]u8
 		diff_comments_load(&g_diff_comments, diff_comments_key(tid, cwd, kb[:]))
+		if g_dv.mode == .Files do fv_index_request(cwd)
 	}
 	diff_request(cwd, tid, scope, urgent = true)
 }
@@ -265,7 +280,10 @@ diff_view_track_source :: proc(app: ^App_State) {
 	if si < 0 do return
 	running := false
 	if st := app_store_thread_for_agent(app, si); st != nil do running = thread_working(st)
-	if g_dv.src_running && !running do diff_request(diff_view_cwd(), diff_view_tid(), g_dv.scope, urgent = true)
+	if g_dv.src_running && !running {
+		diff_request(diff_view_cwd(), diff_view_tid(), g_dv.scope, urgent = true)
+		if g_dv.mode == .Files do fv_after_files_changed()
+	}
 	g_dv.src_running = running
 }
 
@@ -700,7 +718,6 @@ diff_colors :: proc(th: ^Theme) -> Diff_Colors {
 	return c
 }
 
-@(private = "file")
 dv_class_color :: proc(c: ^Diff_Colors, th: ^Theme, k: Syn_Class, plain: Color) -> Color {
 	switch k {
 	case .Plain:    return plain
@@ -733,7 +750,6 @@ dv_col_of :: proc(s: string, pos: int) -> int {
 
 // Draws s[lo:hi] starting at display column `col`, returning the column after it. Only the part
 // inside [vis_lo, vis_hi) columns is shaped, so long lines never overflow the shaping buffer.
-@(private = "file")
 dv_draw_seg :: proc(dl: ^Draw_List, s: string, lo, hi, col_in: int, x0, baseline, mw: f32, vis_lo, vis_hi: int, color: Color) -> int {
 	col := col_in
 	i := lo
@@ -780,7 +796,6 @@ dv_draw_seg :: proc(dl: ^Draw_List, s: string, lo, hi, col_in: int, x0, baseline
 }
 
 // One line of code: change-word backgrounds, then syntax-colored text.
-@(private = "file")
 dv_draw_code :: proc(dl: ^Draw_List, th: ^Theme, dc: ^Diff_Colors, text: string, toks: []Syn_Span, words: []Diff_Range, word_bg: Color, x, y, w, h, hscroll, mw: f32, plain: Color) {
 	if len(text) == 0 do return
 	old := clip_push(dl, Rect{x, y, w, h})
@@ -837,6 +852,10 @@ dv_status_letter :: proc(f: ^Diff_File) -> string {
 // Pane header controls (scope switch), right-aligned ending at `right`. Returns their left edge.
 diff_view_draw_header :: proc(dl: ^Draw_List, th: ^Theme, right, y, h, mx, my: f32, blocked: bool) -> f32 {
 	v := &g_dv
+	if v.mode == .Files {
+		v.tab_r = {}
+		return right
+	}
 	tabs := [3]string{"Last turn", "Uncommitted", "Branch"}
 	pad: f32 = 3
 	ws: [3]f32
@@ -865,6 +884,128 @@ diff_view_draw_header :: proc(dl: ^Draw_List, th: ^Theme, right, y, h, mx, my: f
 	return r.x
 }
 
+// Mode tabs ("Changes 5", "All files") in `r`, left-aligned. Records their rects for clicks.
+dv_draw_mode_tabs :: proc(dl: ^Draw_List, th: ^Theme, v: ^Diff_View, r: Rect, mx, my: f32, blocked: bool, changes: int) -> f32 {
+	x := r.x + 8
+	cnt: [16]u8
+	for i in 0 ..< 2 {
+		lbl := i == 0 ? "Changes" : "All files"
+		num := ""
+		if i == 0 && changes > 0 do num = fmt.bprintf(cnt[:], "%d", changes)
+		w := measure_text(lbl, 12.5, .Regular) + 20
+		nw: f32 = 0
+		if len(num) > 0 {
+			nw = measure_text(num, 11, .Regular) + 10
+			w += nw + 4
+		}
+		tr := Rect{x, r.y + (r.h - 26) * 0.5, w, 26}
+		v.mode_r[i] = tr
+		on := Diff_Mode(i) == v.mode
+		hov := !blocked && rect_contains(tr, mx, my)
+		if on {
+			draw_rect(dl, tr, th.dark ? th.surfaces[3] : th.surfaces[1], 7, th.border, 0.5)
+		} else if hov {
+			draw_rect(dl, tr, th.hover_fill, 7)
+		}
+		draw_text_centered_y(dl, lbl, tr.x + 10, tr, 12.5, on || hov ? th.text : th.text_secondary, .Regular)
+		if len(num) > 0 {
+			nr := Rect{tr.x + tr.w - 10 - nw, tr.y + 5, nw, tr.h - 10}
+			draw_rect(dl, nr, th.hover_fill, nr.h * 0.5)
+			draw_text_center(dl, num, nr, 11, th.text_secondary, .Regular)
+		}
+		tip(tr, tip_tr(i == 0 ? .Tip_Files_Changes : .Tip_Files_All), "", 0, blocked)
+		x += w + 2
+	}
+	return x - r.x
+}
+
+diff_view_set_mode :: proc(app: ^App_State, mode: Diff_Mode) {
+	v := &g_dv
+	if v.mode == mode do return
+	v.mode = mode
+	if mode == .Files && v.cwd_len > 0 {
+		fv_index_request(diff_view_cwd()) // status may have moved on since it was last shown
+		if g_fv.doc == nil do g_fv.focus = .Tree
+	}
+	if di := diff_agent_idx(app); di >= 0 {
+		a := &app.agents[di]
+		if !a.named do ws_set(a.title_buf[:], &a.title_len, mode == .Files ? "Files" : "Changes")
+	}
+}
+
+@(private = "file")
+dv_ctree_open :: proc(t: ^Ftree, node: i32, ud: rawptr) -> bool {
+	return !g_dv.ccollapsed[t.nodes[node].path]
+}
+
+// The Changes list as a tree, rebuilt when a new result lands or a folder toggles.
+dv_ctree_refresh :: proc(v: ^Diff_View) {
+	if v.res == nil do return
+	if v.ctree_serial != v.res.serial {
+		v.ctree_serial = v.res.serial
+		ftree_destroy(&v.ctree)
+		paths := make([]string, len(v.res.patch.files), context.temp_allocator)
+		for &f, i in v.res.patch.files do paths[i] = diff_file_display_path(&f)
+		ftree_build(&v.ctree, paths)
+		v.crows_dirty = true
+	}
+	if !v.crows_dirty do return
+	v.crows_dirty = false
+	ftree_rows(&v.ctree, &v.crows, dv_ctree_open, nil)
+}
+
+@(private = "file")
+dv_status_byte :: proc(f: ^Diff_File) -> u8 {
+	switch f.status {
+	case .Added:    return 'A'
+	case .Deleted:  return 'D'
+	case .Renamed:  return 'R'
+	case .Modified: return 'M'
+	}
+	return 'M'
+}
+
+// The Files mode of the pane: tree on the left, the open file on the right.
+@(private = "file")
+dv_draw_files :: proc(dl: ^Draw_List, th: ^Theme, app: ^App_State, pane: Rect, mx, my: f32, focused, blocked: bool, dt: f32, out_ime_rect: ^[4]f32) -> (anim: bool) {
+	v := &g_dv
+	fv := &g_fv
+	nchanges := 0
+	if r := diff_cache_get(diff_view_cwd(), diff_view_tid(), .Uncommitted); r != nil do nchanges = len(r.patch.files)
+	if g_fv.idx == nil && !fv_index_loading() && v.cwd_len > 0 do fv_index_request(diff_view_cwd())
+	side_w: f32 = pane.w >= 560 ? clamp(math.floor(pane.w * 0.28), 210, 320) : 0
+	narrow := side_w == 0
+	show_tree := narrow && (fv.tree_only || (fv.doc == nil && fv.want_rel_len == 0))
+	right := Rect{pane.x + side_w + (narrow ? 0 : 1), pane.y, pane.w - side_w - (narrow ? 0 : 1), pane.h}
+	fv.side_r = {}
+	if !narrow {
+		sr := Rect{pane.x, pane.y, side_w, pane.h}
+		fv.side_r = sr
+		draw_rect(dl, Rect{sr.x + sr.w, sr.y, 1, sr.h}, th.border)
+		_ = dv_draw_mode_tabs(dl, th, v, Rect{sr.x, sr.y, sr.w, DIFF_TOOLBAR_H}, mx, my, blocked, nchanges)
+		draw_rect(dl, Rect{sr.x, sr.y + DIFF_TOOLBAR_H - 1, sr.w, 1}, th.border)
+		anim |= fv_draw_side(dl, th, app, Rect{sr.x, sr.y + DIFF_TOOLBAR_H, sr.w, sr.h - DIFF_TOOLBAR_H}, mx, my, focused, blocked, dt)
+	}
+	tb := Rect{right.x, right.y, right.w, DIFF_TOOLBAR_H}
+	draw_rect(dl, Rect{tb.x, tb.y + tb.h - 1, tb.w, 1}, th.border)
+	if narrow {
+		tw := dv_draw_mode_tabs(dl, th, v, tb, mx, my, blocked, nchanges)
+		fv_draw_toolbar(dl, th, Rect{tb.x + tw, tb.y, tb.w - tw, tb.h}, mx, my, blocked, true)
+	} else {
+		fv_draw_toolbar(dl, th, tb, mx, my, blocked, false)
+	}
+	body := Rect{right.x, right.y + DIFF_TOOLBAR_H, right.w, max(0, right.h - DIFF_TOOLBAR_H)}
+	if show_tree {
+		fv.side_r = body
+		fv.body_r = {}
+		fv.text_r = {}
+		anim |= fv_draw_side(dl, th, app, body, mx, my, focused, blocked, dt)
+		return
+	}
+	anim |= fv_draw_body(dl, th, app, body, mx, my, focused, blocked, dt, out_ime_rect)
+	return
+}
+
 diff_view_draw :: proc(dl: ^Draw_List, th: ^Theme, app: ^App_State, pane: Rect, mx, my: f32, focused, blocked: bool, dt: f32, out_ime_rect: ^[4]f32) -> bool {
 	v := &g_dv
 	anim := false
@@ -881,13 +1022,32 @@ diff_view_draw :: proc(dl: ^Draw_List, th: ^Theme, app: ^App_State, pane: Rect, 
 			v.dirty = true
 		}
 	}
+	v.mode_r = {}
+	if v.mode == .Files {
+		v.list_r, v.body_r, v.refresh_r, v.send_r, v.plus_r = {}, {}, {}, {}, {}
+		v.layout_r = {}
+		return dv_draw_files(dl, th, app, pane, mx, my, focused, blocked, dt, out_ime_rect)
+	}
+	fv_clear_geometry()
 	loading := v.cwd_len > 0 && diff_is_loading(diff_view_cwd(), diff_view_tid(), v.scope)
+	nfiles := v.res != nil && len(v.res.err) == 0 ? len(v.res.patch.files) : 0
+
+	// Side list (when there is room), full height with the mode tabs on top.
+	list_w: f32 = pane.w >= 720 ? clamp(math.floor(pane.w * 0.26), 210, 300) : 0
+	right := Rect{pane.x + list_w + (list_w > 0 ? 1 : 0), pane.y, pane.w - list_w - (list_w > 0 ? 1 : 0), pane.h}
+	v.list_r = {}
+	if list_w > 0 {
+		sr := Rect{pane.x, pane.y, list_w, pane.h}
+		draw_rect(dl, Rect{sr.x + sr.w, sr.y, 1, sr.h}, th.border)
+		_ = dv_draw_mode_tabs(dl, th, v, Rect{sr.x, sr.y, sr.w, DIFF_TOOLBAR_H}, mx, my, blocked, nfiles)
+		draw_rect(dl, Rect{sr.x, sr.y + DIFF_TOOLBAR_H - 1, sr.w, 1}, th.border)
+	}
 
 	// Toolbar
-	tb := Rect{pane.x, pane.y, pane.w, DIFF_TOOLBAR_H}
+	tb := Rect{right.x, right.y, right.w, DIFF_TOOLBAR_H}
 	draw_rect(dl, Rect{tb.x, tb.y + tb.h - 1, tb.w, 1}, th.border)
 	// Right side: refresh, layout switch, send comments.
-	rx := pane.x + pane.w - 12
+	rx := right.x + right.w - 12
 	v.refresh_r = Rect{rx - 26, tb.y + (tb.h - 26) * 0.5, 26, 26}
 	rx -= 26
 	if loading {
@@ -917,7 +1077,7 @@ diff_view_draw :: proc(dl: ^Draw_List, th: ^Theme, app: ^App_State, pane: Rect, 
 	}
 	rx = seg.x - 8
 	v.send_r = {}
-	if unsent := diff_comments_unsent(&g_diff_comments); unsent > 0 && rx - pane.x > 330 {
+	if unsent := diff_comments_unsent(&g_diff_comments); unsent > 0 && rx - right.x > 330 {
 		sb: [64]u8
 		lbl := fmt.bprintf(sb[:], "Add %d %s to prompt", unsent, unsent == 1 ? "comment" : "comments")
 		w := measure_text(lbl, 12.0, .Regular) + 22
@@ -927,13 +1087,16 @@ diff_view_draw :: proc(dl: ^Draw_List, th: ^Theme, app: ^App_State, pane: Rect, 
 		draw_text_center(dl, lbl, v.send_r, 12.0, th.primary_fg, .Regular)
 	}
 
-	tx := pane.x + 14
+	tx := right.x + 14
+	if list_w == 0 do tx = right.x + dv_draw_mode_tabs(dl, th, v, tb, mx, my, blocked, nfiles) + 8
 	left_limit := (v.send_r.w > 0 ? v.send_r.x : seg.x) - 10
 	lold_tb := clip_push(dl, Rect{tx, tb.y, max(0, left_limit - tx), tb.h})
 	if v.res != nil && len(v.res.err) == 0 {
 		nb: [64]u8
-		files := fmt.bprintf(nb[:], "%d %s", len(v.res.patch.files), len(v.res.patch.files) == 1 ? "file" : "files")
-		tx += draw_text_ellipsized(dl, files, tx, tb, 120, 12.0, th.text_secondary, .Regular) + 10
+		if list_w > 0 {
+			files := fmt.bprintf(nb[:], "%d %s", len(v.res.patch.files), len(v.res.patch.files) == 1 ? "file" : "files")
+			tx += draw_text_ellipsized(dl, files, tx, tb, 120, 12.0, th.text_secondary, .Regular) + 10
+		}
 		ab, db: [24]u8
 		astr := fmt.bprintf(ab[:], "+%d", v.total_add)
 		dstr := fmt.bprintf(db[:], "-%d", v.total_del)
@@ -943,7 +1106,7 @@ diff_view_draw :: proc(dl: ^Draw_List, th: ^Theme, app: ^App_State, pane: Rect, 
 	}
 	dl.clip = lold_tb
 
-	content := Rect{pane.x, pane.y + DIFF_TOOLBAR_H, pane.w, max(0, pane.h - DIFF_TOOLBAR_H)}
+	content := Rect{right.x, right.y + DIFF_TOOLBAR_H, right.w, max(0, right.h - DIFF_TOOLBAR_H)}
 	if v.res == nil {
 		draw_text_center(dl, v.cwd_len == 0 ? "No work tree" : "Loading…", content, 12.5, th.text_muted)
 		return anim
@@ -953,55 +1116,35 @@ diff_view_draw :: proc(dl: ^Draw_List, th: ^Theme, app: ^App_State, pane: Rect, 
 		return anim
 	}
 
-	// File list (when there is room).
-	list_w: f32 = pane.w >= 720 ? min(f32(260), pane.w * 0.26) : 0
-	body := Rect{content.x + list_w + (list_w > 0 ? 1 : 0), content.y, content.w - list_w - (list_w > 0 ? 1 : 0), content.h}
+	body := content
 	if v.dirty || abs(v.built_w - body.w) > 0.5 do diff_view_build_rows(v, body.w)
 	v.body_r = body
-	v.list_r = {}
 	p := &v.res.patch
 	first_vis := diff_first_visible_row(v.row_y[:], v.scroll.offset)
 	cur_file := len(v.rows) > 0 ? int(v.rows[first_vis].file) : 0
 	if list_w > 0 {
-		lr := Rect{content.x, content.y + 6, list_w, content.h - 12}
+		lr := Rect{pane.x, pane.y + DIFF_TOOLBAR_H + 4, list_w, pane.h - DIFF_TOOLBAR_H - 10}
 		v.list_r = lr
-		v.list.content_h = f32(len(p.files)) * DIFF_LIST_ROW_H
-		draw_rect(dl, Rect{content.x + list_w, content.y, 1, content.h}, th.border)
+		dv_ctree_refresh(v)
+		v.list.content_h = f32(len(v.crows)) * FV_ROW_H + 8
+		scroll_area_wheel(&v.list, 0, lr.h)
+		hov_list := !blocked && rect_contains(lr, mx, my)
 		lold := clip_push(dl, lr)
-		first := max(0, int(v.list.offset / DIFF_LIST_ROW_H))
-		last := min(len(p.files), first + int(lr.h / DIFF_LIST_ROW_H) + 2)
-		for fi in first ..< last {
-			f := &p.files[fi]
-			r := Rect{lr.x + 6, lr.y + f32(fi) * DIFF_LIST_ROW_H - v.list.offset, list_w - 12, DIFF_LIST_ROW_H - 2}
-			if fi == cur_file {
-				draw_rect(dl, r, th.active_fill, 7.0)
-			} else if !blocked && rect_contains(r, mx, my) {
-				draw_rect(dl, r, th.hover_fill, 7.0)
+		first := max(0, int(v.list.offset / FV_ROW_H) - 1)
+		last := min(len(v.crows), first + int(lr.h / FV_ROW_H) + 3)
+		for i in first ..< last {
+			row := v.crows[i]
+			n := &v.ctree.nodes[row.node]
+			r := Rect{lr.x, lr.y + f32(i) * FV_ROW_H - v.list.offset, list_w, FV_ROW_H}
+			if n.entry < 0 {
+				fv_draw_tree_row(dl, th, r, row.depth, row.name, "", true, !v.ccollapsed[n.path], 0, 0, 0, false, false, hov_list && rect_contains(r, mx, my), hov_list)
+				continue
 			}
-			path := diff_file_display_path(f)
-			name := path
-			dir := ""
-			if sl := strings.last_index_byte(path, '/'); sl >= 0 {
-				name = path[sl + 1:]
-				dir = path[:sl]
-			}
-			ab, db: [24]u8
-			astr := fmt.bprintf(ab[:], "+%d", f.additions)
-			dstr := fmt.bprintf(db[:], "-%d", f.deletions)
-			if f.binary do astr, dstr = "bin", ""
-			dw := measure_text(dstr, 11.0, .Mono)
-			aw := measure_text(astr, 11.0, .Mono)
-			draw_text_right(dl, dstr, r, 8, 11.0, rgba_hex(0xEF4444), .Mono)
-			draw_text_right(dl, astr, r, 8 + (dw > 0 ? dw + 5 : 0), 11.0, f.binary ? th.text_muted : th.status_active, .Mono)
-			scol := th.text_muted
-			if f.status == .Added do scol = th.status_active
-			if f.status == .Deleted do scol = rgba_hex(0xEF4444)
-			draw_text_ellipsized(dl, dv_status_letter(f), r.x + 8, r, 14, 11.0, scol, .Mono)
-			avail := max(0, r.w - 24 - aw - dw - 24)
-			nw := draw_text_ellipsized(dl, name, r.x + 24, r, avail, 12.0, th.text, .Regular)
-			if len(dir) > 0 && avail - nw > 30 {
-				draw_text_ellipsized(dl, dir, r.x + 24 + nw + 6, r, avail - nw - 6, 11.0, th.text_muted, .Regular)
-			}
+			f := &p.files[n.entry]
+			name := row.name
+			if f.status == .Renamed do name = fmt.tprintf("%s ← %s", row.name, f.old_path)
+			fv_draw_tree_row(dl, th, r, row.depth, name, "", false, false, dv_status_byte(f), i32(f.additions), i32(f.deletions),
+				false, int(n.entry) == cur_file, hov_list && rect_contains(r, mx, my), hov_list)
 		}
 		dl.clip = lold
 		anim |= draw_overlay_scrollbar(dl, lr, &v.list, mx, my, th, dt)
@@ -1312,6 +1455,24 @@ diff_view_event :: proc(app: ^App_State, ev: Event) -> bool {
 	focused := app.active_agent == di
 	in_pane := rect_contains(v.pane_r, ev.x, ev.y)
 
+	if ev.kind == .Mouse_Down {
+		for r, i in v.mode_r {
+			if rect_contains(r, ev.x, ev.y) {
+				if !focused do diff_view_focus(app, di)
+				diff_view_set_mode(app, Diff_Mode(i))
+				return true
+			}
+		}
+	}
+	if v.mode == .Files {
+		if ev.kind == .Mouse_Down && in_pane && !focused {
+			diff_view_focus(app, di)
+			focused = true
+		}
+		if fv_event(app, ev, focused) do return true
+		return ev.kind == .Mouse_Down && in_pane
+	}
+
 	#partial switch ev.kind {
 	case .Scroll:
 		if !in_pane do return false
@@ -1357,7 +1518,23 @@ diff_view_event :: proc(app: ^App_State, ev: Event) -> bool {
 		}
 		if v.res == nil do return true
 		if v.list_r.w > 0 && rect_contains(v.list_r, ev.x, ev.y) {
-			dv_jump_to_file(v, int((ev.y - v.list_r.y + v.list.offset) / DIFF_LIST_ROW_H))
+			i := int((ev.y - v.list_r.y + v.list.offset) / FV_ROW_H)
+			if i >= 0 && i < len(v.crows) {
+				n := &v.ctree.nodes[v.crows[i].node]
+				if n.entry < 0 {
+					if _, has := v.ccollapsed[n.path]; has {
+						v.ccollapsed[n.path] = !v.ccollapsed[n.path]
+					} else {
+						v.ccollapsed[strings.clone(n.path)] = true
+					}
+					v.crows_dirty = true
+				} else if int(ev.key) >= 2 {
+					// Double-click: open the file itself.
+					dv_open_in_files(app, diff_file_display_path(&v.res.patch.files[n.entry]), 0)
+				} else {
+					dv_jump_to_file(v, int(n.entry))
+				}
+			}
 			return true
 		}
 		if !rect_contains(v.body_r, ev.x, ev.y) do return true
@@ -1431,6 +1608,10 @@ diff_view_event :: proc(app: ^App_State, ev: Event) -> bool {
 				diff_comments_remove(&g_diff_comments, int(row.a))
 				v.dirty = true
 			}
+			return true
+		}
+		if _, side, no, ok := dv_hit_line(v, ev.x, ev.y); ok && (ev.mods & MOD_CMD) != 0 && side == DIFF_SIDE_NEW {
+			dv_open_in_files(app, diff_file_display_path(&p.files[row.file]), no)
 			return true
 		}
 		if _, side, no, ok := dv_hit_line(v, ev.x, ev.y); ok {
@@ -1512,6 +1693,14 @@ diff_view_event :: proc(app: ^App_State, ev: Event) -> bool {
 		return true // typing never leaks into the hidden composer
 	}
 	return false
+}
+
+// Switches to Files and opens `rel` (relative to the repository top, as in the diff) at `line`.
+@(private = "file")
+dv_open_in_files :: proc(app: ^App_State, rel: string, line: i32) {
+	r := strings.clone(rel, context.temp_allocator)
+	diff_view_set_mode(app, .Files)
+	fv_open(r, line, 0)
 }
 
 @(private = "file")
