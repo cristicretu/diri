@@ -1,10 +1,11 @@
 package diri
 
 // Two-finger trackpad swipes on sidebar session rows (macOS; other platforms send no scroll phase,
-// so this never starts there). Swipe right marks the row unread; swipe left settles it (moves a
-// settled row back to the list, wakes a snoozed one). The row follows the fingers; the action's
-// name shows in the gap it leaves and darkens once letting go would run it. A direction with
-// nothing to do rubber-bands and shows nothing.
+// so this never starts there). Swipe right marks the row unread, or read if it is unread; swipe left
+// settles it (moves a settled row back to the list, wakes a snoozed one). The row follows the
+// fingers up to a stop just wide enough for the action's name, which shows in the gap it leaves and
+// brightens at the stop: letting go there runs it, and the trackpad taps when it gets there (a
+// softer tap when pulled back off it). A direction with nothing to do rubber-bands and shows nothing.
 
 // Scroll phase carried on .Scroll events (platform.h DIRI_SCROLL_PHASE_*). 0 = the platform does
 // not say (mouse wheels, Linux, Windows).
@@ -19,7 +20,9 @@ Scroll_Phase :: enum i32 {
 
 SB_SWIPE_DECIDE  :: f32(8)    // movement before the gesture picks an axis
 SB_SWIPE_RATIO   :: f32(1.5)  // horizontal must beat vertical by this much to be a swipe
-SB_SWIPE_COMMIT  :: f32(80)   // release past this (or 35% of the row) runs the action
+SB_SWIPE_MIN     :: f32(56)   // shortest stop: a short name still takes a deliberate swipe
+SB_SWIPE_PAD     :: f32(14)   // the name's inset from the row edge, and its gap to the row
+SB_SWIPE_SLACK   :: f32(12)   // travel past the stop that is remembered: a lift's jitter keeps it
 SB_SWIPE_RUBBER  :: f32(0.18) // resistance in a direction with no action
 
 Sb_Swipe_Mode :: enum u8 {
@@ -32,6 +35,7 @@ Sb_Swipe_Mode :: enum u8 {
 Sb_Swipe_Act :: enum u8 {
 	None,
 	Mark_Unread,
+	Mark_Read,
 	Settle,
 	Unsettle,
 	Wake,
@@ -45,7 +49,9 @@ Sb_Swipe :: struct {
 	acc_x:     f32,          // movement while deciding
 	acc_y:     f32,
 	raw:       f32,          // finger travel since the swipe locked
-	row_w:     f32,
+	stop_l:    f32,          // the row's furthest travel and commit point each way (0 = no action)
+	stop_r:    f32,
+	armed:     bool,         // at a stop: letting go runs the action
 	off:       Spring,       // drawn offset: follows raw while swiping, springs home after
 	shown_idx: int,          // row the offset belongs to while it springs home (-1 = none)
 	ate:       bool,         // this gesture was a swipe: swallow its momentum too
@@ -60,23 +66,32 @@ sb_swipe_decide :: proc(acc_x, acc_y: f32, over_row: bool) -> Sb_Swipe_Mode {
 	return .Scrolling
 }
 
-// Drawn offset for finger travel `raw`: 1:1 toward a direction with an action (stopping at the row
-// width), rubber-banded toward one without.
-sb_swipe_visual :: proc(raw: f32, can_left, can_right: bool, row_w: f32) -> f32 {
-	lo := can_left ? -row_w : 0
-	hi := can_right ? row_w : 0
-	return rubber_band_axis(raw, lo, hi, SB_SWIPE_RUBBER)
+// Where the row stops for an action whose name is `label_w` wide: the name fits in the gap, and at
+// most half the row moves, so the title stays readable.
+sb_swipe_stop :: proc(label_w, row_w: f32) -> f32 {
+	return min(max(label_w + 2 * SB_SWIPE_PAD, SB_SWIPE_MIN), max(row_w, 1) * 0.5)
 }
 
-sb_swipe_threshold :: proc(row_w: f32) -> f32 {
-	return min(SB_SWIPE_COMMIT, max(row_w, 1) * 0.35)
+// Finger travel after a move of `dx`. Past a stop it is kept only up to SB_SWIPE_SLACK, so pulling
+// back moves the row again at once.
+sb_swipe_follow :: proc(raw, dx, stop_l, stop_r: f32) -> f32 {
+	r := raw + dx
+	if stop_r > 0 do r = min(r, stop_r + SB_SWIPE_SLACK)
+	if stop_l > 0 do r = max(r, -stop_l - SB_SWIPE_SLACK)
+	return r
+}
+
+// Drawn offset for finger travel `raw`: 1:1 toward a direction with an action up to its stop, where
+// it holds; rubber-banded toward one without.
+sb_swipe_visual :: proc(raw, stop_l, stop_r: f32) -> f32 {
+	if raw > 0 do return stop_r > 0 ? min(raw, stop_r) : raw * SB_SWIPE_RUBBER
+	return stop_l > 0 ? max(raw, -stop_l) : raw * SB_SWIPE_RUBBER
 }
 
 // The action a release at drawn offset `off` runs (None = spring back).
-sb_swipe_commit :: proc(off, row_w: f32, left, right: Sb_Swipe_Act) -> Sb_Swipe_Act {
-	t := sb_swipe_threshold(row_w)
-	if off >= t do return right
-	if off <= -t do return left
+sb_swipe_commit :: proc(off, stop_l, stop_r: f32, left, right: Sb_Swipe_Act) -> Sb_Swipe_Act {
+	if stop_r > 0 && off >= stop_r do return right
+	if stop_l > 0 && off <= -stop_l do return left
 	return .None
 }
 
@@ -91,14 +106,26 @@ sb_swipe_acts :: proc(app: ^App_State, idx: int, sec: Sbg_Section) -> (left, rig
 	case:
 		left = .Settle
 	}
-	if status_can_mark_unread(app, idx) do right = .Mark_Unread
+	if app.agents[idx].has_reply do right = .Mark_Read
+	else if status_can_mark_unread(app, idx) do right = .Mark_Unread
 	return
+}
+
+sb_swipe_label_pt :: proc(sm: Size_Metrics) -> f32 {
+	return sm.body_pt - 1
+}
+
+sb_swipe_stop_for :: proc(app: ^App_State, act: Sb_Swipe_Act, row_w: f32) -> f32 {
+	if act == .None do return 0
+	return sb_swipe_stop(measure_text(sb_swipe_label(app, act), sb_swipe_label_pt(size_metrics(app.size_tier)), .Medium), row_w)
 }
 
 sb_swipe_label :: proc(app: ^App_State, act: Sb_Swipe_Act) -> string {
 	switch act {
 	case .Mark_Unread:
 		return tr(app.locale, .Ctx_Mark_Unread)
+	case .Mark_Read:
+		return tr(app.locale, .Ctx_Mark_Read)
 	case .Settle:
 		return tr(app.locale, .Sbg_Ctx_Settle)
 	case .Unsettle:
@@ -115,6 +142,8 @@ sb_swipe_run :: proc(app: ^App_State, idx: int, act: Sb_Swipe_Act) {
 	switch act {
 	case .Mark_Unread:
 		status_mark_unread(app, idx)
+	case .Mark_Read:
+		mark_agent_seen(app, idx)
 	case .Settle:
 		sbg_settle(app, idx, true)
 	case .Unsettle:
@@ -135,14 +164,14 @@ sb_swipe_event :: proc(app: ^App_State, sg: ^Sidebar_Geom, ev: Event, list_ok: b
 	case .Momentum:
 		return s.ate
 	case .Began:
-		s.mode, s.idx, s.acc_x, s.acc_y, s.raw, s.ate = .Scrolling, -1, 0, 0, 0, false
+		s.mode, s.idx, s.acc_x, s.acc_y, s.raw, s.ate, s.armed = .Scrolling, -1, 0, 0, 0, false, false
 		if !list_ok || !rect_contains(sg.list_vp_r, ev.x, ev.y) || app.sb_drag.active do return false
 		for ri in 0 ..< sg.row_count {
 			row := sg.rows[ri]
 			if row.kind != .Agent || !rect_contains(row.r, ev.x, ev.y) do continue
 			s.idx = row.agent_idx
-			s.row_w = row.r.w
 			s.left, s.right = sb_swipe_acts(app, s.idx, sg.sbg.meta[ri].section)
+			s.stop_l, s.stop_r = sb_swipe_stop_for(app, s.left, row.r.w), sb_swipe_stop_for(app, s.right, row.r.w)
 			s.mode = .Deciding
 			break
 		}
@@ -158,20 +187,26 @@ sb_swipe_event :: proc(app: ^App_State, sg: ^Sidebar_Geom, ev: Event, list_ok: b
 			s.mode = sb_swipe_decide(s.acc_x, s.acc_y, true)
 			if s.mode != .Swiping do return false
 			s.ate = true
-			s.raw = s.acc_x
+			s.raw = sb_swipe_follow(0, s.acc_x, s.stop_l, s.stop_r)
 			if s.shown_idx != s.idx do s.off = spring_init(0)
 			s.shown_idx = s.idx
 		case .Swiping:
-			s.raw += ev.dx
+			s.raw = sb_swipe_follow(s.raw, ev.dx, s.stop_l, s.stop_r)
 		}
-		v := sb_swipe_visual(s.raw, s.left != .None, s.right != .None, s.row_w)
+		v := sb_swipe_visual(s.raw, s.stop_l, s.stop_r)
 		s.off.value, s.off.target, s.off.vel = v, v, 0
+		// haptics.odin: one tap reaching a stop, a softer one leaving it; a trackpad swipe is the finger.
+		if armed := sb_swipe_commit(v, s.stop_l, s.stop_r, s.left, s.right) != .None; armed != s.armed {
+			s.armed = armed
+			haptic(armed ? .Generic : .Alignment)
+		}
 		return true
 	case .Ended, .Cancelled:
 		was := s.mode
 		s.mode = .Idle
 		if was != .Swiping do return false
-		act := Scroll_Phase(ev.phase) == .Ended ? sb_swipe_commit(s.off.value, s.row_w, s.left, s.right) : .None
+		act := Scroll_Phase(ev.phase) == .Ended ? sb_swipe_commit(s.off.value, s.stop_l, s.stop_r, s.left, s.right) : .None
+		s.armed = false
 		s.off.target = 0
 		if sb_swipe_reduce_motion() do s.off = spring_init(0)
 		sb_swipe_run(app, s.idx, act)
@@ -216,9 +251,9 @@ sb_swipe_draw_gap :: proc(dl: ^Draw_List, app: ^App_State, r: Rect, off: f32, th
 	gap := off > 0 ? Rect{r.x, r.y, off, r.h} : Rect{r.x + r.w + off, r.y, -off, r.h}
 	old := clip_push(dl, gap)
 	defer dl.clip = old
-	pt := sm.body_pt - 1
+	pt := sb_swipe_label_pt(sm)
 	w := measure_text(label, pt, .Medium)
-	x := off > 0 ? r.x + 14 : r.x + r.w - 14 - w
-	col := abs(off) >= sb_swipe_threshold(r.w) ? th.text : th.text_muted
+	x := off > 0 ? r.x + SB_SWIPE_PAD : r.x + r.w - SB_SWIPE_PAD - w
+	col := abs(off) >= (off > 0 ? s.stop_r : s.stop_l) ? th.text : th.text_muted
 	draw_text_centered_y(dl, label, x, r, pt, col, .Medium)
 }
