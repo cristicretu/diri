@@ -953,6 +953,19 @@ static AXUIElementRef ax_window_for_id(AXUIElementRef app, int32_t pid, uint32_t
         CFRelease(wins);
         if (found) return found;
     }
+    // Check single-window attributes (AXMainWindow / AXFocusedWindow), which macOS may still
+    // expose even when AXWindows omits windows on another Space.
+    CFStringRef singles[2] = { kAXMainWindowAttribute, kAXFocusedWindowAttribute };
+    for (int si = 0; si < 2; si++) {
+        CFTypeRef sw = NULL;
+        if (AXUIElementCopyAttributeValue(app, singles[si], &sw) == kAXErrorSuccess && sw) {
+            CGWindowID wid = 0;
+            if (cua_sl_ax_get_window((AXUIElementRef)sw, &wid) && wid == window_id) {
+                return (AXUIElementRef)sw; // already +1 retained
+            }
+            CFRelease(sw);
+        }
+    }
     // Off-Space fallback: recover AXWindow via 20-byte 'coco' remote token without switching Spaces!
     if (cua_sl_is_window_off_space(window_id)) {
         return cua_sl_find_off_space_ax_window(pid, window_id);

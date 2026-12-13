@@ -846,7 +846,8 @@ static void overlay_on_main(CuaCursorOverlayEvent ev) {
     if (!ensure_accessory_app()) return;
 
     CGRect frame = CGRectMake(ev.win_x, ev.win_y, ev.win_w, ev.win_h);
-    if (ev.window_id != 0 && !cua_window_bounds(ev.window_id, &frame)) return;
+    bool target_onscreen = true;
+    if (ev.window_id != 0 && !target_window_state(ev.window_id, &frame, &target_onscreen)) return;
     if (frame.size.width < 8 || frame.size.height < 8) return;
 
     CuaLane *lane = g_lanes[idx];
@@ -870,13 +871,21 @@ static void overlay_on_main(CuaCursorOverlayEvent ev) {
     lane.targetWid = ev.window_id;
     lane.targetFrame = frame;
     if (ev.window_id != 0) {
-        [lane.panel orderWindow:NSWindowAbove relativeTo:(NSInteger)ev.window_id];
+        if (target_onscreen) {
+            [lane.panel orderWindow:NSWindowAbove relativeTo:(NSInteger)ev.window_id];
+            lane.shown = YES;
+        } else {
+            // Target lives on another macOS Desktop (Space) or is minimized: never flash a
+            // ghost border on the user's active Desktop; tracking will show it if they switch.
+            [lane.panel orderOut:nil];
+            lane.shown = NO;
+        }
         lane_start_tracking(lane, idx);
     } else {
         lane_stop_tracking(lane);
         [lane.panel orderFrontRegardless];
+        lane.shown = YES;
     }
-    lane.shown = YES;
 
     bool reduce = [[NSWorkspace sharedWorkspace] accessibilityDisplayShouldReduceMotion];
     lane_apply(lane, &ev, frame.size, fresh, reduce);

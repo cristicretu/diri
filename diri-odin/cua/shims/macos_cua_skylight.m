@@ -36,6 +36,7 @@ typedef int32_t (*fn_SLPSGetFrontProcess)(ProcessSerialNumber *psn);
 typedef int32_t (*fn_SLPSStealKeyFocusReturningID)(CGSConnectionID cid, uint32_t flags, uint32_t *out_id);
 typedef int32_t (*fn_SLPSReleaseKeyFocusWithID)(uint32_t token_id);
 typedef CGSSpaceID (*fn_SLSGetActiveSpace)(CGSConnectionID cid);
+typedef CFArrayRef (*fn_SLSCopyManagedDisplaySpaces)(CGSConnectionID cid);
 typedef CFArrayRef (*fn_SLSCopySpacesForWindows)(CGSConnectionID cid, uint32_t mask, CFArrayRef wids);
 typedef CFArrayRef (*fn_SLSHWCaptureWindowList)(CGSConnectionID cid, const uint32_t *wids, uint32_t count, uint32_t opts);
 
@@ -56,6 +57,7 @@ typedef struct {
     fn_SLPSStealKeyFocusReturningID      steal_key_focus;
     fn_SLPSReleaseKeyFocusWithID         release_key_focus;
     fn_SLSGetActiveSpace                 get_active_space;
+    fn_SLSCopyManagedDisplaySpaces       copy_managed_display_spaces;
     fn_SLSCopySpacesForWindows           copy_spaces_for_windows;
     fn_SLSHWCaptureWindowList            hw_capture_window_list;
 
@@ -94,8 +96,9 @@ static void cua_sl_init(void) {
         g_sl.get_front_psn          = (fn_SLPSGetFrontProcess)dlsym(sym_src, "_SLPSGetFrontProcess");
         g_sl.steal_key_focus        = (fn_SLPSStealKeyFocusReturningID)dlsym(sym_src, "SLPSStealKeyFocusReturningID");
         g_sl.release_key_focus      = (fn_SLPSReleaseKeyFocusWithID)dlsym(sym_src, "SLPSReleaseKeyFocusWithID");
-        g_sl.get_active_space       = (fn_SLSGetActiveSpace)dlsym(sym_src, "SLSGetActiveSpace");
-        g_sl.copy_spaces_for_windows = (fn_SLSCopySpacesForWindows)dlsym(sym_src, "SLSCopySpacesForWindows");
+        g_sl.get_active_space            = (fn_SLSGetActiveSpace)dlsym(sym_src, "SLSGetActiveSpace");
+        g_sl.copy_managed_display_spaces = (fn_SLSCopyManagedDisplaySpaces)dlsym(sym_src, "SLSCopyManagedDisplaySpaces");
+        g_sl.copy_spaces_for_windows     = (fn_SLSCopySpacesForWindows)dlsym(sym_src, "SLSCopySpacesForWindows");
         g_sl.hw_capture_window_list = (fn_SLSHWCaptureWindowList)dlsym(sym_src, "SLSHWCaptureWindowList");
 
         g_sl.ax_get_window               = (fn_AXUIElementGetWindow)dlsym(RTLD_DEFAULT, "_AXUIElementGetWindow");
@@ -259,15 +262,39 @@ bool cua_sl_prime_background_window(int32_t pid, uint32_t wid, bool make_key) {
 
 bool cua_sl_is_window_off_space(uint32_t wid) {
     cua_sl_init();
-    if (wid == 0 || !g_sl.main_cid || !g_sl.get_active_space || !g_sl.copy_spaces_for_windows) {
+    if (wid == 0 || !g_sl.main_cid || !g_sl.copy_spaces_for_windows) {
         return false;
     }
     CGSConnectionID cid = g_sl.main_cid();
     if (cid == 0) return false;
-    CGSSpaceID active = g_sl.get_active_space(cid);
-    if (active == 0) return false;
 
     @autoreleasepool {
+        // Collect the active Space ID of EVERY connected display so multi-monitor setups
+        // never misclassify a visible window on Monitor 2 as off-Space.
+        uint64_t active_spaces[16];
+        int active_n = 0;
+        if (g_sl.copy_managed_display_spaces) {
+            CFArrayRef displays = g_sl.copy_managed_display_spaces(cid);
+            if (displays) {
+                CFIndex dn = CFArrayGetCount(displays);
+                for (CFIndex i = 0; i < dn && active_n < 16; i++) {
+                    NSDictionary *disp = (__bridge NSDictionary *)CFArrayGetValueAtIndex(displays, i);
+                    if (![disp isKindOfClass:[NSDictionary class]]) continue;
+                    NSDictionary *cur = disp[@"Current Space"];
+                    if ([cur isKindOfClass:[NSDictionary class]]) {
+                        uint64_t sid = [cur[@"ManagedSpaceID"] unsignedLongLongValue];
+                        if (sid != 0) active_spaces[active_n++] = sid;
+                    }
+                }
+                CFRelease(displays);
+            }
+        }
+        if (active_n == 0 && g_sl.get_active_space) {
+            CGSSpaceID a = g_sl.get_active_space(cid);
+            if (a != 0) active_spaces[active_n++] = a;
+        }
+        if (active_n == 0) return false;
+
         NSArray *wids = @[@(wid)];
         CFArrayRef spaces = g_sl.copy_spaces_for_windows(cid, 0x7, (__bridge CFArrayRef)wids);
         if (!spaces) return false;
@@ -277,11 +304,13 @@ bool cua_sl_is_window_off_space(uint32_t wid) {
             return false; // Hidden helper window (no Space), not an off-Space user window.
         }
         bool on_active = false;
-        for (CFIndex i = 0; i < n; i++) {
-            NSNumber *sid = (__bridge NSNumber *)CFArrayGetValueAtIndex(spaces, i);
-            if ([sid unsignedLongLongValue] == active) {
-                on_active = true;
-                break;
+        for (CFIndex i = 0; i < n && !on_active; i++) {
+            uint64_t sid = [(__bridge NSNumber *)CFArrayGetValueAtIndex(spaces, i) unsignedLongLongValue];
+            for (int k = 0; k < active_n; k++) {
+                if (sid == active_spaces[k]) {
+                    on_active = true;
+                    break;
+                }
             }
         }
         CFRelease(spaces);
@@ -329,6 +358,52 @@ AXUIElementRef cua_sl_ax_from_remote_token(CFDataRef token) {
     return g_sl.ax_create_with_remote_token(token);
 }
 
+// Tiny O(1) cache of discovered off-Space 'coco' AXWindow element IDs so repeated
+// observes/actions on another macOS Desktop skip the 0..1023 scan completely.
+typedef struct {
+    int32_t  pid;
+    uint32_t wid;
+    uint64_t elem_id;
+} CuaCocoCacheEntry;
+
+static pthread_mutex_t   g_coco_mu = PTHREAD_MUTEX_INITIALIZER;
+static CuaCocoCacheEntry g_coco_cache[64];
+static uint32_t          g_coco_cursor = 0;
+
+static AXUIElementRef coco_try_elem_id(int32_t pid, uint32_t target_wid, uint64_t elem_id) {
+    uint8_t raw[20];
+    int32_t zero = 0;
+    int32_t coco = 0x636f636f; // 'coco'
+    memcpy(raw + 0, &pid, 4);
+    memcpy(raw + 4, &zero, 4);
+    memcpy(raw + 8, &coco, 4);
+    memcpy(raw + 12, &elem_id, 8);
+    CFDataRef data = CFDataCreate(kCFAllocatorDefault, raw, sizeof(raw));
+    if (!data) return NULL;
+    AXUIElementRef el = g_sl.ax_create_with_remote_token(data);
+    CFRelease(data);
+    if (!el) return NULL;
+
+    AXUIElementSetMessagingTimeout(el, 0.04f);
+    CGWindowID wid = 0;
+    if (g_sl.ax_get_window(el, &wid) == kAXErrorSuccess && wid == target_wid) {
+        CFTypeRef role = NULL;
+        bool is_win = false;
+        if (AXUIElementCopyAttributeValue(el, kAXRoleAttribute, &role) == kAXErrorSuccess && role) {
+            if (CFGetTypeID(role) == CFStringGetTypeID() && CFEqual(role, kAXWindowRole)) {
+                is_win = true;
+            }
+            CFRelease(role);
+        }
+        if (is_win) {
+            AXUIElementSetMessagingTimeout(el, 0.0f);
+            return el; // +1 retained
+        }
+    }
+    CFRelease(el);
+    return NULL;
+}
+
 // Synthesizes 20-byte 'coco' AX remote tokens to recover an off-Space AXWindow
 // without switching macOS Spaces (stolen from agent-desktop & cua-driver).
 AXUIElementRef cua_sl_find_off_space_ax_window(int32_t pid, uint32_t target_wid) {
@@ -336,41 +411,33 @@ AXUIElementRef cua_sl_find_off_space_ax_window(int32_t pid, uint32_t target_wid)
     if (pid <= 0 || target_wid == 0 || !g_sl.ax_create_with_remote_token || !g_sl.ax_get_window) {
         return NULL;
     }
-    double deadline = CACurrentMediaTime() + 0.25;
-    uint8_t raw[20];
-    int32_t p32 = pid;
-    int32_t zero = 0;
-    int32_t coco = 0x636f636f; // 'coco'
-    memcpy(raw + 0, &p32, 4);
-    memcpy(raw + 4, &zero, 4);
-    memcpy(raw + 8, &coco, 4);
 
+    // Fast O(1) cache probe first.
+    uint64_t cached_id = UINT64_MAX;
+    pthread_mutex_lock(&g_coco_mu);
+    for (int i = 0; i < 64; i++) {
+        if (g_coco_cache[i].pid == pid && g_coco_cache[i].wid == target_wid) {
+            cached_id = g_coco_cache[i].elem_id;
+            break;
+        }
+    }
+    pthread_mutex_unlock(&g_coco_mu);
+    if (cached_id != UINT64_MAX) {
+        AXUIElementRef hit = coco_try_elem_id(pid, target_wid, cached_id);
+        if (hit) return hit;
+    }
+
+    double deadline = CACurrentMediaTime() + 0.25;
     for (uint64_t elem_id = 0; elem_id < 1024; elem_id++) {
         if ((elem_id & 31) == 0 && CACurrentMediaTime() > deadline) break;
-        memcpy(raw + 12, &elem_id, 8);
-        CFDataRef data = CFDataCreate(kCFAllocatorDefault, raw, sizeof(raw));
-        if (!data) continue;
-        AXUIElementRef el = g_sl.ax_create_with_remote_token(data);
-        CFRelease(data);
-        if (!el) continue;
-
-        AXUIElementSetMessagingTimeout(el, 0.04f);
-        CGWindowID wid = 0;
-        if (g_sl.ax_get_window(el, &wid) == kAXErrorSuccess && wid == target_wid) {
-            CFTypeRef role = NULL;
-            bool is_win = false;
-            if (AXUIElementCopyAttributeValue(el, kAXRoleAttribute, &role) == kAXErrorSuccess && role) {
-                if (CFGetTypeID(role) == CFStringGetTypeID() && CFEqual(role, kAXWindowRole)) {
-                    is_win = true;
-                }
-                CFRelease(role);
-            }
-            if (is_win) {
-                AXUIElementSetMessagingTimeout(el, 0.0f); // restore default
-                return el; // +1 retained
-            }
+        AXUIElementRef hit = coco_try_elem_id(pid, target_wid, elem_id);
+        if (hit) {
+            pthread_mutex_lock(&g_coco_mu);
+            uint32_t slot = g_coco_cursor++ % 64;
+            g_coco_cache[slot] = (CuaCocoCacheEntry){ pid, target_wid, elem_id };
+            pthread_mutex_unlock(&g_coco_mu);
+            return hit;
         }
-        CFRelease(el);
     }
     return NULL;
 }
