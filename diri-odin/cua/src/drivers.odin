@@ -609,21 +609,27 @@ registry_observe_with_stats :: proc(
 		raw_nodes = cdp_nodes[:]
 
 	case .Desktop_Window:
+		if mode == .Vision {
+			sess.vision_mode = true
+		} else if mode == .Tree {
+			sess.vision_mode = false
+		}
+		use_vision := mode == .Vision || (mode == .Diff && sess.vision_mode)
 		raw_buf: [MAX_NODES]Cua_Raw_Node
 		cnt: i32 = 0
-		if mode != .Vision {
+		if !use_vision {
 			cnt = cua_hal_read_ax_tree(info.pid, info.window_id, &raw_buf[0], MAX_NODES, 24, 450)
 		}
 		ax_nodes := raw_nodes_to_ui(raw_buf[:cnt], context.temp_allocator)
 		// Smart Hybrid AX + Vision ANE OCR: count non-chrome content nodes (ignoring titlebar
 		// Close/Minimize/Zoom buttons) so canvas/video/TikTok/game apps automatically get OCR!
-		if mode == .Vision || count_content_nodes(ax_nodes) < 3 {
+		if use_vision || count_content_nodes(ax_nodes) < 3 {
 			ocr_buf: [MAX_NODES]Cua_Raw_Node
 			ocr_cnt := cua_hal_capture_window_ocr(info.window_id, 1280, 900, &ocr_buf[0], MAX_NODES)
 			if ocr_cnt > 0 {
-				trace_delivery(len(ax_nodes) > 0 && mode != .Vision ? "hybrid_ax_ocr" : "vision_ocr", false)
+				trace_delivery(len(ax_nodes) > 0 && !use_vision ? "hybrid_ax_ocr" : "vision_ocr", false)
 				ocr_nodes := raw_nodes_to_ui(ocr_buf[:ocr_cnt], context.temp_allocator)
-				if mode == .Vision || len(ax_nodes) == 0 {
+				if use_vision || len(ax_nodes) == 0 {
 					raw_nodes = ocr_nodes
 				} else {
 					merged := make([dynamic]Ui_Node, 0, min(len(ax_nodes) + len(ocr_nodes), MAX_NODES), context.temp_allocator)
