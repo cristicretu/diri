@@ -147,8 +147,6 @@ Ob_Str :: enum {
 	Ready_Body,
 	Ready_Browser,
 	Ready_Desktop,
-	Ready_Connected,
-	Ready_Allowed,
 	Done,
 	Try_Test,
 	Back,
@@ -159,10 +157,10 @@ ob_t :: proc(loc: Locale, s: Ob_Str) -> string {
 	en := [Ob_Str]string{
 		.Step_Of             = "%d of %d",
 		.Move_Title          = "Move Diri to Applications",
-		.Move_Body_Dmg       = "Diri is running from the disk image. Move it to Applications so updates, macOS permissions, and your browser stay connected.",
-		.Move_Body_Downloads = "Diri is running from Downloads. Move it to Applications so updates, macOS permissions, and your browser stay connected.",
-		.Move_Body_Desktop   = "Diri is running from Desktop. Move it to Applications so updates, macOS permissions, and your browser stay connected.",
-		.Move_Body_General   = "Diri needs to live in your Applications folder so updates, macOS permissions, and your browser keep working.",
+		.Move_Body_Dmg       = "Diri is running from the disk image. Move it to Applications so updates and Mac permissions keep working.",
+		.Move_Body_Downloads = "Diri is running from Downloads. Move it to Applications so updates and Mac permissions keep working.",
+		.Move_Body_Desktop   = "Diri is running from Desktop. Move it to Applications so updates and Mac permissions keep working.",
+		.Move_Body_General   = "Move Diri to Applications so updates and Mac permissions keep working.",
 		.Move_Primary        = "Move and reopen",
 		.Moving              = "Moving…",
 		.Not_Now             = "Not now",
@@ -175,7 +173,7 @@ ob_t :: proc(loc: Locale, s: Ob_Str) -> string {
 		.Continue            = "Continue",
 		.Br_Title            = "Add Diri to %s",
 		.Br_Title_Fallback   = "Add Diri to your browser",
-		.Br_Safari_Note      = "Safari doesn't support background agents yet. Use %s instead.",
+		.Br_Safari_Note      = "Safari can't run background agents. Use %s instead.",
 		.Br_Cws_Body         = "Click Add to Chrome on the page that opens. Diri connects automatically once it's installed.",
 		.Br_Cws_Btn          = "Open Chrome Web Store",
 		.Br_Step_1           = "1. On the extensions page, turn on Developer mode.",
@@ -200,11 +198,9 @@ ob_t :: proc(loc: Locale, s: Ob_Str) -> string {
 		.Sr_Btn              = "Open Screen Recording settings",
 		.Sr_Waiting          = "Waiting for Screen Recording…",
 		.Ready_Title         = "Computer use is ready",
-		.Ready_Body          = "Ask any agent to open a site or use an app. You can pause or stop it anytime from the chat.",
+		.Ready_Body          = "Ask any agent to open a site or use an app.",
 		.Ready_Browser       = "Your browser",
 		.Ready_Desktop       = "Mac apps",
-		.Ready_Connected     = "Connected",
-		.Ready_Allowed       = "Ready",
 		.Done                = "Done",
 		.Try_Test            = "Try a quick test",
 		.Back                = "Back",
@@ -212,10 +208,10 @@ ob_t :: proc(loc: Locale, s: Ob_Str) -> string {
 	es := [Ob_Str]string{
 		.Step_Of             = "%d de %d",
 		.Move_Title          = "Mover Diri a Aplicaciones",
-		.Move_Body_Dmg       = "Diri se está ejecutando desde la imagen de disco. Muévelo a Aplicaciones para que las actualizaciones, los permisos de macOS y tu navegador sigan conectados.",
-		.Move_Body_Downloads = "Diri se está ejecutando desde Descargas. Muévelo a Aplicaciones para que las actualizaciones, los permisos de macOS y tu navegador sigan conectados.",
-		.Move_Body_Desktop   = "Diri se está ejecutando desde el Escritorio. Muévelo a Aplicaciones para que las actualizaciones, los permisos de macOS y tu navegador sigan conectados.",
-		.Move_Body_General   = "Diri debe estar en tu carpeta Aplicaciones para que las actualizaciones, los permisos de macOS y tu navegador funcionen siempre.",
+		.Move_Body_Dmg       = "Diri se está ejecutando desde la imagen de disco. Muévelo a Aplicaciones para que las actualizaciones y los permisos del Mac sigan funcionando.",
+		.Move_Body_Downloads = "Diri se está ejecutando desde Descargas. Muévelo a Aplicaciones para que las actualizaciones y los permisos del Mac sigan funcionando.",
+		.Move_Body_Desktop   = "Diri se está ejecutando desde el Escritorio. Muévelo a Aplicaciones para que las actualizaciones y los permisos del Mac sigan funcionando.",
+		.Move_Body_General   = "Mueve Diri a Aplicaciones para que las actualizaciones y los permisos del Mac sigan funcionando.",
 		.Move_Primary        = "Mover y volver a abrir",
 		.Moving              = "Moviendo…",
 		.Not_Now             = "Ahora no",
@@ -228,7 +224,7 @@ ob_t :: proc(loc: Locale, s: Ob_Str) -> string {
 		.Continue            = "Continuar",
 		.Br_Title            = "Añadir Diri a %s",
 		.Br_Title_Fallback   = "Añadir Diri a tu navegador",
-		.Br_Safari_Note      = "Safari aún no admite agentes en segundo plano. Usa %s en su lugar.",
+		.Br_Safari_Note      = "Safari no puede ejecutar agentes en segundo plano. Usa %s en su lugar.",
 		.Br_Cws_Body         = "Haz clic en Añadir a Chrome en la página que se abre. Diri se conecta automáticamente.",
 		.Br_Cws_Btn          = "Abrir Chrome Web Store",
 		.Br_Step_1           = "1. En la página de extensiones, activa el modo de desarrollador.",
@@ -253,11 +249,9 @@ ob_t :: proc(loc: Locale, s: Ob_Str) -> string {
 		.Sr_Btn              = "Abrir ajustes de Grabación de pantalla",
 		.Sr_Waiting          = "Esperando Grabación de pantalla…",
 		.Ready_Title         = "Listo para usar tu Mac",
-		.Ready_Body          = "Pide a cualquier agente que abra una web o use una app. Puedes detenerlo en cualquier momento desde el chat.",
+		.Ready_Body          = "Pide a cualquier agente que abra una web o use una app.",
 		.Ready_Browser       = "Tu navegador",
 		.Ready_Desktop       = "Apps del Mac",
-		.Ready_Connected     = "Conectado",
-		.Ready_Allowed       = "Listo",
 		.Done                = "Listo",
 		.Try_Test            = "Hacer una prueba rápida",
 		.Back                = "Atrás",
@@ -265,10 +259,10 @@ ob_t :: proc(loc: Locale, s: Ob_Str) -> string {
 	zh := [Ob_Str]string{
 		.Step_Of             = "第 %d 步，共 %d 步",
 		.Move_Title          = "将 Diri 移到“应用程序”",
-		.Move_Body_Dmg       = "Diri 正从磁盘映像运行。请移到“应用程序”文件夹，这样更新、macOS 权限和浏览器扩展才能持续保持连接。",
-		.Move_Body_Downloads = "Diri 正从“下载”文件夹运行。请移到“应用程序”文件夹，这样更新、macOS 权限和浏览器扩展才能持续保持连接。",
-		.Move_Body_Desktop   = "Diri 正从桌面运行。请移到“应用程序”文件夹，这样更新、macOS 权限和浏览器扩展才能持续保持连接。",
-		.Move_Body_General   = "Diri 需要放在“应用程序”文件夹中，更新、macOS 权限和浏览器扩展才能正常工作。",
+		.Move_Body_Dmg       = "Diri 正从磁盘映像运行。请移到“应用程序”文件夹，这样更新和 Mac 权限才能正常工作。",
+		.Move_Body_Downloads = "Diri 正从“下载”文件夹运行。请移到“应用程序”文件夹，这样更新和 Mac 权限才能正常工作。",
+		.Move_Body_Desktop   = "Diri 正从桌面运行。请移到“应用程序”文件夹，这样更新和 Mac 权限才能正常工作。",
+		.Move_Body_General   = "请将 Diri 移到“应用程序”文件夹，这样更新和 Mac 权限才能正常工作。",
 		.Move_Primary        = "移动并重新打开",
 		.Moving              = "正在移动…",
 		.Not_Now             = "以后再说",
@@ -281,7 +275,7 @@ ob_t :: proc(loc: Locale, s: Ob_Str) -> string {
 		.Continue            = "继续",
 		.Br_Title            = "将 Diri 添加到 %s",
 		.Br_Title_Fallback   = "将 Diri 添加到浏览器",
-		.Br_Safari_Note      = "Safari 暂不支持后台智能体，请先使用 %s。",
+		.Br_Safari_Note      = "Safari 无法运行后台智能体，请使用 %s。",
 		.Br_Cws_Body         = "在打开的页面中点击“添加至 Chrome”，安装完成后 Diri 会自动连接。",
 		.Br_Cws_Btn          = "打开 Chrome 应用店",
 		.Br_Step_1           = "1. 在扩展程序页面开启“开发者模式”。",
@@ -306,11 +300,9 @@ ob_t :: proc(loc: Locale, s: Ob_Str) -> string {
 		.Sr_Btn              = "打开屏幕录制设置",
 		.Sr_Waiting          = "正在等待屏幕录制权限…",
 		.Ready_Title         = "电脑操作已就绪",
-		.Ready_Body          = "现在可以让任意智能体打开网页或操作应用，随时都能在对话中暂停或停止。",
+		.Ready_Body          = "现在可以让任意智能体打开网页或操作应用。",
 		.Ready_Browser       = "你的浏览器",
 		.Ready_Desktop       = "Mac 应用",
-		.Ready_Connected     = "已连接",
-		.Ready_Allowed       = "已就绪",
 		.Done                = "完成",
 		.Try_Test            = "快速试一下",
 		.Back                = "返回",
@@ -518,14 +510,14 @@ cua_ob_rect :: proc(w, h: f32) -> Rect {
 		} else if len(bext_cws_url()) > 0 {
 			dh = min(f32(296.0), h - 48.0)
 		} else {
-			dh = min(f32(350.0), h - 48.0)
+			dh = min(f32(316.0), h - 48.0)
 		}
 	case .Accessibility:
 		dh = min(f32(g_cua_ob.ax_opened ? 252.0 : 238.0), h - 48.0)
 	case .Screen_Recording:
 		dh = min(f32(g_cua_ob.sr_opened ? 274.0 : 262.0), h - 48.0)
 	case .Ready:
-		dh = min(f32(316.0), h - 48.0)
+		dh = min(f32(262.0), h - 48.0)
 	}
 	return Rect{(w - dw) * 0.5, (h - dh) * 0.5, dw, dh}
 }
@@ -1026,7 +1018,7 @@ cua_onboarding_draw :: proc(app: ^App_State, dl: ^Draw_List, width, height, sc: 
 				url := bext_ext_url()
 				if len(url) == 0 do url = "chrome://extensions"
 				copy_lbl := ob.copied_url_t > 0 ? ob_t(loc, .Br_Copied) : fmt.tprintf(ob_t(loc, .Br_Copy_Url), url)
-				cw := measure_text(copy_lbl, 12.0, .Regular) + 20.0
+				cw := measure_text(copy_lbl, 13.0, .Regular) + 20.0
 				ob.tertiary_r = Rect{x - 10, y, cw, 26}
 				draw_ff_button(dl, ob.tertiary_r, copy_lbl, .Ghost, th, .Compact, live && rect_contains(ob.tertiary_r, mx, my), false, false)
 				primary_lbl = ob.browser_opened ? ob_t(loc, .Br_Open_Again) : fmt.tprintf(ob_t(loc, .Br_Open_Btn), br)
@@ -1072,8 +1064,7 @@ cua_onboarding_draw :: proc(app: ^App_State, dl: ^Draw_List, width, height, sc: 
 		}
 		if ob.want_browser && g_bext.status == .Connected {
 			bn := bext_browser()
-			val := len(bn) > 0 ? fmt.tprintf("%s (%s)", ob_t(loc, .Ready_Connected), bn) : ob_t(loc, .Ready_Connected)
-			draw_ready_row(dl, x, y, w, ob_t(loc, .Ready_Browser), val, th)
+			draw_ready_row(dl, x, y, w, ob_t(loc, .Ready_Browser), bn, th)
 			y += 34.0
 		}
 		if ob.want_desktop && ob.ax == .Granted && ob.sr == .Granted {
@@ -1081,7 +1072,7 @@ cua_onboarding_draw :: proc(app: ^App_State, dl: ^Draw_List, width, height, sc: 
 				draw_rect(dl, Rect{x, y - 6, w, 1}, th.border)
 				y += 4.0
 			}
-			draw_ready_row(dl, x, y, w, ob_t(loc, .Ready_Desktop), ob_t(loc, .Ready_Allowed), th)
+			draw_ready_row(dl, x, y, w, ob_t(loc, .Ready_Desktop), "", th)
 			y += 34.0
 		}
 		primary_lbl = ob_t(loc, .Done)

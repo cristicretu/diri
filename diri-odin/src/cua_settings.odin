@@ -44,7 +44,7 @@ cstr :: proc(loc: Locale, s: Cstr) -> string {
 		.Ax = "Accessibility", .Ax_Why = "Lets agents click and type in Mac apps",
 		.Sr = "Screen recording", .Sr_Why = "Lets agents see Mac app windows",
 		.Allow = "Allow", .Allowed = "Allowed",
-		.Browser = "Your browser", .Browser_Why = "Work on sites where you're signed in. No Mac permissions needed.",
+		.Browser = "Your browser", .Browser_Why = "Lets agents use sites where you're signed in",
 		.Set_Up = "Set up", .Setting_Up = "Setting up…",
 		.Load = "Load the Diri extension in %s", .Your_Browser = "your browser",
 		.Open_Again = "Open again", .Connected = "Connected",
@@ -55,7 +55,7 @@ cstr :: proc(loc: Locale, s: Cstr) -> string {
 		.Ax = "Accesibilidad", .Ax_Why = "Permite a los agentes hacer clic y escribir en las apps",
 		.Sr = "Grabación de pantalla", .Sr_Why = "Permite a los agentes ver las ventanas de las apps",
 		.Allow = "Permitir", .Allowed = "Permitido",
-		.Browser = "Tu navegador", .Browser_Why = "Trabaja en sitios donde ya iniciaste sesión. Sin permisos de Mac.",
+		.Browser = "Tu navegador", .Browser_Why = "Permite a los agentes usar sitios donde iniciaste sesión",
 		.Set_Up = "Configurar", .Setting_Up = "Configurando…",
 		.Load = "Carga la extensión de Diri en %s", .Your_Browser = "tu navegador",
 		.Open_Again = "Abrir de nuevo", .Connected = "Conectado",
@@ -66,7 +66,7 @@ cstr :: proc(loc: Locale, s: Cstr) -> string {
 		.Ax = "辅助功能", .Ax_Why = "让智能体在 Mac 应用中点击和输入",
 		.Sr = "屏幕录制", .Sr_Why = "让智能体看到 Mac 应用窗口",
 		.Allow = "允许", .Allowed = "已允许",
-		.Browser = "你的浏览器", .Browser_Why = "在已登录的网站上操作，无需 Mac 权限。",
+		.Browser = "你的浏览器", .Browser_Why = "让智能体使用你已登录的网站",
 		.Set_Up = "设置", .Setting_Up = "正在设置…",
 		.Load = "在 %s 中加载 Diri 扩展", .Your_Browser = "浏览器",
 		.Open_Again = "再次打开", .Connected = "已连接",
@@ -208,9 +208,9 @@ cua_settings_draw :: proc(app: ^App_State, dl: ^Draw_List, pane: Rect, th: ^Them
 
 	bext_poll(opened)
 
-	// Offer Guided setup at the top whenever browser or Mac app permissions aren't all set yet.
-	all_ready := g_bext.status == .Connected && v.ax == .Granted && v.sr == .Granted
-	if !all_ready {
+	// Guided setup only while nothing is set up; after that the rows below are the way in.
+	nothing_ready := g_bext.status != .Connected && v.ax != .Granted && v.sr != .Granted
+	if nothing_ready {
 		v.guided_r = row(dl, x, y, w, cstr(loc, .Guided_Title), cstr(loc, .Guided_Why), "", cstr(loc, .Guided_Btn), th.text_muted, th, mx, my, live)
 		line_at(dl, x, y, w, th)
 		y += CUA_SET_PITCH

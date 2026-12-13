@@ -58,7 +58,7 @@ cua_ask_card_text :: proc(agent, kind, tab_title, tab_url: string, allocator := 
 	}
 	if kind == "desktop_perms" {
 		return fmt.aprintf("Let %s use Mac apps?", agent, allocator = allocator),
-			strings.clone("Needs Accessibility and Screen Recording in System Settings. Setup walks you through both.", allocator)
+			strings.clone("Needs Accessibility and Screen Recording in System Settings.", allocator)
 	}
 	name := strings.trim_space(tab_title)
 	if len(name) == 0 do name = "Untitled"
