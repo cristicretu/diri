@@ -317,6 +317,8 @@ test_mcpx_imports_read_only :: proc(t: ^testing.T) {
 // What each agent gets at launch, from the list, the gateway's port and its key.
 @(test)
 test_mcpx_inject_formats :: proc(t: ^testing.T) {
+	test_app_wide_lock() // HOME and g_test_data_dir are process-wide; other tests point them elsewhere
+	defer test_app_wide_unlock()
 	defer free_all(context.temp_allocator)
 	dir := scratch("inject")
 	defer delete(dir)
