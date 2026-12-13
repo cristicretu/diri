@@ -48,7 +48,7 @@ provider_name :: proc(p: Agent_Provider) -> string {
 }
 
 Followup_Mode :: enum {
-	Queue, // Default (matches T3 Code): Enter queues while running, ⌘Enter steers!
+	Queue, // Default: Enter queues while running, ⌘Enter steers!
 	Steer, // Enter steers immediately while running, ⌘Enter queues!
 }
 
@@ -67,7 +67,7 @@ Store_Prefs :: struct {
 	locale:                int,
 	alerts_on:             bool,
 	sounds_on:             bool,
-	followup_mode:         int, // 0 = Queue (T3 Code default), 1 = Steer
+	followup_mode:         int, // 0 = Queue (default), 1 = Steer
 	default_model:         string,
 	last_active_thread_id: string,
 	auto_speak:            bool, // read finished replies aloud (composer_voice.odin)
@@ -77,6 +77,7 @@ Store_Prefs :: struct {
 	notify_sounds:         string, // "Glass,Basso,Ping": finished, failed, needs input; "" name = none
 	working_mark:          Mark_Pattern, // how working marks move (mark_patterns.odin)
 	term_font_pt:          f32,    // terminal text size (term_font.odin); 0 = the default
+	screensaver_off:       bool,   // Settings › Appearance › Screensaver turned off (screensaver.odin)
 }
 
 Store_Group :: struct {
@@ -235,6 +236,8 @@ Store_Thread :: struct {
 	cwd_fixed:               bool, // moved to this Mac (machine_move.odin): turns run in `cwd`, not the folder a send names
 	pending_ask:             Pending_Ask, // question waiting for the person (ask_user.odin)
 	closed_bg:               bool, // closed while its agent works: hidden from apps, finishes into history (thread_journal.odin)
+	relay_held:              bool, // the person stopped it: replies for its agent wait for their next message (group_chat.odin)
+	relay_check:             bool, // daemon only, never saved: look for replies to give its agent (daemon_relay_pump)
 	limit:                   Thread_Limit, // paused for a usage limit (usage_limit.odin)
 	auto:                    Auto_Resume,  // its agent was killed: continues by itself (auto_resume.odin)
 	acp_agent:               string, // ACP agent model ID that owns acp_sid (acp_driver.odin)
@@ -248,6 +251,7 @@ Store_Thread :: struct {
 	steer_ok:                bool, // a steer would not have to wait
 	live_from:               int,  // first message of the running process, -1 = none
 	turn_by:                 string, // session that started the latest turn; "" = the person, a schedule or an event (term_family.odin)
+	task_by:                 string, // who gave its agent the work it is on: "" = the person, or its parent session (group_chat.odin)
 	// In the app only: what of `messages` has arrived (state_tail.odin)
 	wire:                    Thread_Wire,
 	load_from:               int, // messages below this are still to be fetched
@@ -330,6 +334,7 @@ store_thread_destroy :: proc(t: ^Store_Thread) {
 	delete(t.acp_agent)
 	delete(t.acp_sid)
 	delete(t.turn_by)
+	delete(t.task_by)
 	pending_ask_destroy(&t.pending_ask)
 	approvals_thread_destroy(t)
 	for &m in t.messages do store_message_destroy(&m)
@@ -479,6 +484,7 @@ json_write_prefs :: proc(sb: ^strings.Builder, p: ^Store_Prefs) {
 	if p.theme_auto do strings.write_string(sb, ",\"theme_auto\":true")
 	if p.start_in_terminal do strings.write_string(sb, ",\"start_in_terminal\":true")
 	if p.confirm_close do strings.write_string(sb, ",\"confirm_close\":true")
+	if p.screensaver_off do strings.write_string(sb, ",\"screensaver_off\":true")
 	if len(p.theme_id) > 0 {
 		strings.write_string(sb, ",\"theme_id\":")
 		json_write_str(sb, p.theme_id)
@@ -631,10 +637,15 @@ store_state_write_json :: proc(sb: ^strings.Builder, s: ^Store_State, include_ru
 			strings.write_string(sb, ",\"origin\":")
 			json_write_str(sb, t.origin)
 		}
+		if t.relay_held do strings.write_string(sb, ",\"relay_held\":true")
 		if t.cwd_fixed do strings.write_string(sb, ",\"cwd_fixed\":true")
 		if len(t.turn_by) > 0 {
 			strings.write_string(sb, ",\"turn_by\":")
 			json_write_str(sb, t.turn_by)
+		}
+		if len(t.task_by) > 0 {
+			strings.write_string(sb, ",\"task_by\":")
+			json_write_str(sb, t.task_by)
 		}
 		ask_write_thread_json(sb, &t)
 		limit_write_thread_json(sb, &t) // usage_limit.odin
@@ -770,6 +781,7 @@ store_prefs_from_json :: proc(obj: json.Object, p: ^Store_Prefs) {
 	p.onboarding_completed = json_obj_bool(obj, "onboarding_completed", p.onboarding_completed)
 	p.start_in_terminal = json_obj_bool(obj, "start_in_terminal", p.start_in_terminal)
 	p.confirm_close = json_obj_bool(obj, "confirm_close", p.confirm_close)
+	p.screensaver_off = json_obj_bool(obj, "screensaver_off", p.screensaver_off)
 	p.dark_mode = json_obj_bool(obj, "dark_mode", p.dark_mode)
 	p.theme_preset = clamp(json_obj_int(obj, "theme_preset", p.theme_preset), 0, 5)
 	p.tint_surfaces = json_obj_bool(obj, "tint_surfaces", p.tint_surfaces)
@@ -910,8 +922,10 @@ store_state_parse_obj :: proc(root: json.Object, out: ^Store_State) -> bool {
 						remote_cwd              = strings.clone(json_obj_str(tobj, "remote_cwd", "")),
 						origin                  = strings.clone(json_obj_str(tobj, "origin", "")),
 						closed_bg               = json_obj_bool(tobj, "closed_bg", false),
+						relay_held              = json_obj_bool(tobj, "relay_held", false),
 						cwd_fixed               = json_obj_bool(tobj, "cwd_fixed", false),
 						turn_by                 = strings.clone(json_obj_str(tobj, "turn_by", "")),
+						task_by                 = strings.clone(json_obj_str(tobj, "task_by", "")),
 					}
 					ask_parse_thread_json(tobj, &th)
 					limit_parse_thread_json(tobj, &th) // usage_limit.odin

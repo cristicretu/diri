@@ -1,7 +1,7 @@
 package diri
 
-// Codex chats over `codex app-server` (JSON-RPC over stdio, protocol v2, codex-cli 0.172), the way
-// T3 Code drives Codex (CodexAdapterV2). `codex exec` could neither stop mid-turn to ask nor take
+// Codex chats over `codex app-server` (JSON-RPC over stdio, protocol v2, codex-cli 0.172).
+// `codex exec` could neither stop mid-turn to ask nor take
 // an answer, so Ask ran read-only and MCP tools such as computer use ran unasked. Remote Codex
 // turns (remote_chat.odin) still run `codex exec`.
 //

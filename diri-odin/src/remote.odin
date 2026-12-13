@@ -6,7 +6,7 @@ package diri
 //
 // A remote session row is a .Terminal agent with id "r:<sid>". It lives in its project folder like
 // any local terminal: the project is the local folder whose repository has the same origin
-// (T3 Code's canonical repo key), so one repo is one folder across machines. Spawning in a
+// (the canonical repo key), so one repo is one folder across machines. Spawning in a
 // project asks the host for its own clone of that repo (`serve` looks under $HOME), else $HOME.
 //
 // Cost: remote_tick is a few integer compares per frame; files are written off the main thread

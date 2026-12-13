@@ -1,13 +1,13 @@
 # Diri
 
-> Diri is a Mac app for working with coding agents (Claude Code, Codex, Gemini, Cursor and others) in chats and terminals, with an iPhone app to follow them away from the desk. It has branches, notes, schedules, computer use, SSH hosts, and an MCP server that lets agents start and message other agents. Free and open source (AGPL-3.0).
+> Diri is a native app for Mac, Linux and Windows that runs the real coding agent CLIs (Claude Code, Codex, Gemini, Cursor and others) on your own accounts, in chats and terminals, with an iPhone app to answer them away from the desk. It has branches, notes, schedules, computer use, SSH hosts, and an MCP server that lets agents start and message other agents. Free and open source (AGPL-3.0).
 
 Each page is available as Markdown at the URL below. The docs are concatenated in https://diri.sh/llms-full.txt. A read-only docs MCP server is at https://diri.sh/mcp.
 
 
 ## Getting started
 
-- [Diri documentation](https://diri.sh/docs/index.md): How to install Diri, work with several coding agents side by side on your Mac, review what they change, and answer them from your iPhone.
+- [Diri documentation](https://diri.sh/docs/index.md): How to install Diri, run coding agents side by side on Mac, Linux or Windows, review what they change, and answer them from your iPhone.
 - [Install Diri](https://diri.sh/docs/install.md): Install Diri on a Mac, Linux or Windows, keep it up to date, move over from Diri 1.0, or remove it and everything it saved.
 - [Quickstart](https://diri.sh/docs/quickstart.md): Open Diri for the first time, go through the welcome screens, and have an agent working in one of your projects a few minutes later.
 - [Keyboard shortcuts](https://diri.sh/docs/keyboard-shortcuts.md): Every keyboard shortcut in Diri, grouped by what you are doing, from starting sessions, moving around, writing messages, terminals, notes and reviewing.
@@ -80,13 +80,6 @@ Docs for the previous version.
 - [Run Maki in parallel](https://diri.sh/agents/maki.md): Run several Maki sessions side by side in Diri, in terminals. How to install it, start it, and see when one needs you.
 - [Run Qoder CLI in parallel](https://diri.sh/agents/qoder.md): Run several Qoder CLI sessions side by side in Diri, in terminals. How to install it, start it, and see when one needs you.
 - [Run WhipCode in parallel](https://diri.sh/agents/whipcode.md): Run WhipCode in a plain terminal in Diri on your Mac. How to install it and start it, and what Diri can and can’t show about it.
-
-## Compare
-
-- [Diri vs cmux](https://diri.sh/compare/cmux.md): cmux is a free, scriptable Ghostty-based Mac terminal for agents. Diri adds chats, agent status, worktrees and agents that start other agents, and they outlive the app.
-- [Diri vs Conductor](https://diri.sh/compare/conductor.md): Conductor runs four agents behind a Mac chat interface with a PR flow and paid cloud workspaces. Diri has chats and terminals for many more, free and open source.
-- [Diri vs herdr](https://diri.sh/compare/herdr.md): herdr is a cross-platform terminal multiplexer for agents with a socket API. Diri is a native Mac app with chats, notes, schedules and agents that start other agents.
-- [Diri vs Superset](https://diri.sh/compare/superset.md): Both run many coding agents in parallel. Superset adds a hosted MCP, an SDK and paid remote access. Diri is a native Mac app, AGPL-3.0, and uses plain SSH.
 
 ## Releases
 

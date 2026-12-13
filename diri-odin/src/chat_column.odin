@@ -6,7 +6,7 @@ import "core:testing"
 // Every chat lane (the sheet, or one split pane) gets one centred reading column. The
 // person's bubbles, replies, work-log and subagent rows, ask cards and the composer all
 // share its two edges, so nothing runs to the window edge and a line of body text stays
-// under 100 characters at any window width (T3 Code's 46rem lane, Claude.ai, ChatGPT).
+// under 100 characters at any window width (as in Claude.ai and ChatGPT).
 //
 // The reply author's logo hangs in a gutter left of the column, so reply text starts on
 // the same edge as the composer. When the lane is too narrow to leave that gutter, the

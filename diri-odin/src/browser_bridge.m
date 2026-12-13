@@ -55,6 +55,8 @@ void diri_os_browser_hide_all_except(
 );
 bool diri_os_browser_get_state(int32_t slot, DiriBrowserState *out_state);
 int32_t diri_os_browser_obscure(int32_t slot);
+bool diri_os_browser_read_page(int32_t slot);
+int32_t diri_os_browser_page_poll(int32_t slot, char *out, int32_t cap);
 
 static void *kDiriBrowserKVOContext = &kDiriBrowserKVOContext;
 
@@ -155,6 +157,9 @@ typedef struct {
     uint32_t snap_gen;
     bool snap_marked;   // diri_os_browser_obscure called since the last hide_all_except pass
     bool had_focus;     // the page had keyboard focus when the overlay took it
+    // What the page shows (side_panes.odin): 0 = not asked, 1 = reading, 2 = page_json ready
+    int32_t page_state;
+    NSString *page_json;
 } BrowserSlot;
 
 static BrowserSlot g_browser_slots[MAX_BROWSER_SESSIONS];
@@ -457,6 +462,8 @@ int32_t diri_os_browser_create(const char *initial_url) {
         bs->web_view = wv;
         bs->delegate = del;
         bs->active = true;
+        bs->page_state = 0;
+        bs->page_json = nil;
 
         for (NSString *key in browser_kvo_keys()) {
             [wv addObserver:del forKeyPath:key options:NSKeyValueObservingOptionNew context:kDiriBrowserKVOContext];
@@ -745,6 +752,55 @@ bool diri_os_browser_get_state(int32_t slot, DiriBrowserState *out_state) {
     browser_slot_sync_from_webview(slot);
     *out_state = g_browser_slots[slot].state;
     return true;
+}
+
+// ── What the page shows (side_panes.odin) ───────────────────────────────────
+// On demand only: an agent asked what is beside it, or focus just left the page. One script reads
+// the selection and the text in the viewport; the answer is kept until the next read.
+
+static NSString *const kDiriPageReadJS =
+    @"(function(){"
+     "var sel='';try{sel=String(window.getSelection()||'');}catch(e){}"
+     "var vh=window.innerHeight||0,out=[],n=0,k=0,root=document.body||document.documentElement;"
+     "if(root){var w=document.createTreeWalker(root,NodeFilter.SHOW_TEXT),t;"
+     "while((t=w.nextNode())&&n<12000&&k<20000){k++;var p=t.parentElement;if(!p)continue;"
+     "var tag=p.tagName;if(tag==='SCRIPT'||tag==='STYLE'||tag==='NOSCRIPT')continue;"
+     "var x=t.textContent.replace(/\\s+/g,' ').trim();if(!x)continue;"
+     "var r=document.createRange();r.selectNodeContents(t);var b=r.getBoundingClientRect();"
+     "if(b.bottom<0||b.top>vh||b.width===0||b.height===0)continue;"
+     "out.push(x);n+=x.length+1;}}"
+     "return JSON.stringify({selection:sel.slice(0,40000),text:out.join('\\n').slice(0,12000),"
+     "loading:document.readyState!=='complete'});})()";
+
+bool diri_os_browser_read_page(int32_t slot) {
+    if (slot < 0 || slot >= MAX_BROWSER_SESSIONS || !g_browser_slots[slot].active || !g_browser_slots[slot].web_view) return false;
+    BrowserSlot *bs = &g_browser_slots[slot];
+    if (bs->page_state == 1) return true; // already reading
+    bs->page_state = 1;
+    WKWebView *wv = bs->web_view;
+    [wv evaluateJavaScript:kDiriPageReadJS completionHandler:^(id result, NSError *error) {
+        if (slot < 0 || slot >= MAX_BROWSER_SESSIONS || !g_browser_slots[slot].active || g_browser_slots[slot].web_view != wv) return;
+        g_browser_slots[slot].page_json = (!error && [result isKindOfClass:[NSString class]]) ? (NSString *)result : @"";
+        g_browser_slots[slot].page_state = 2;
+        diri_os_request_render();
+    }];
+    return true;
+}
+
+// -1 while reading or never read; else the JSON's length, copied into `out` (cut at `cap`).
+int32_t diri_os_browser_page_poll(int32_t slot, char *out, int32_t cap) {
+    if (slot < 0 || slot >= MAX_BROWSER_SESSIONS || !g_browser_slots[slot].active) return -1;
+    BrowserSlot *bs = &g_browser_slots[slot];
+    if (bs->page_state != 2) return -1;
+    const char *u = bs->page_json.UTF8String;
+    if (!u) u = "";
+    int32_t n = (int32_t)strlen(u);
+    if (out && cap > 0) {
+        int32_t c = n < cap ? n : cap;
+        memcpy(out, u, (size_t)c);
+        n = c;
+    }
+    return n;
 }
 
 // ── Site favicons ────────────────────────────────────────────────────────────

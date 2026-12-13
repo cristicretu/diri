@@ -37,7 +37,8 @@ mcp_wait_cancelled :: proc(srv: ^Mcp_Server) -> bool {
 	return srv.cancelled != nil && sync.atomic_load(srv.cancelled)
 }
 
-mcp_tool_waits :: proc(tool: string) -> bool {
+mcp_tool_waits :: proc(tool: string, args: json.Object = nil) -> bool {
+	if tool == "diri_tag_agent" do return json_obj_bool(args, "wait", false) // waits for the reply
 	return tool == "diri_wait_for_session" || tool == "wait_for_agent" || mcpx_tool_waits(tool) // mcpx_ask.odin: waits for the person
 }
 
@@ -49,7 +50,7 @@ id_json :: proc(v: json.Value) -> string {
 
 // Takes a wait request or a cancellation off the loop. False: an ordinary line.
 mcp_wait_take :: proc(srv: ^Mcp_Server, line: string) -> bool {
-	if !strings.contains(line, "wait_for_") && !strings.contains(line, "diri_mcp_server") && !strings.contains(line, "notifications/cancelled") do return false
+	if !strings.contains(line, "wait_for_") && !strings.contains(line, "diri_tag_agent") && !strings.contains(line, "diri_mcp_server") && !strings.contains(line, "notifications/cancelled") do return false
 	v, err := json.parse(transmute([]u8)line, allocator = context.temp_allocator)
 	if err != .None do return false
 	o, _ := v.(json.Object)
@@ -62,7 +63,8 @@ mcp_wait_take :: proc(srv: ^Mcp_Server, line: string) -> bool {
 		return true
 	case "tools/call":
 		idv, has_id := o["id"]
-		if !has_id || !mcp_tool_waits(json_obj_str(p, "name", "")) do return false
+		targs, _ := p["arguments"].(json.Object)
+		if !has_id || !mcp_tool_waits(json_obj_str(p, "name", ""), targs) do return false
 		for i := len(g_waits) - 1; i >= 0; i -= 1 do if sync.atomic_load(&g_waits[i].done) {
 			wait_free(g_waits[i])
 			unordered_remove(&g_waits, i)
@@ -179,7 +181,7 @@ wait_inbox_news :: proc(inbox: ^Wait_Inbox, th: ^Store_Thread) -> Wait_News {
 // What the agent is told when its wait ends early.
 wait_inbox_note :: proc(news: Wait_News) -> string {
 	if news == .Queued {
-		return "You have a new message. It is held until your turn ends, so end your turn now to read it. This session is still working; check on it again afterwards."
+		return "You have a new message. It is held until your turn ends, so end your turn now to read it. This session is still working; when it finishes, its reply comes to you as a new message."
 	}
-	return "You have a new message. This session is still working; answer the message, then wait for this session again if you still need its result."
+	return "You have a new message. This session is still working; answer the message. When it finishes, its reply comes to you as a new message."
 }

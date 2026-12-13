@@ -284,7 +284,7 @@ draw_agent_activity_row :: proc(dl: ^Draw_List, x, y, max_w: f32, app: ^App_Stat
 	return draw_ff_thinking_indicator(dl, x, y, max_w, app.elapsed_sec, label, meta, th, app.size_tier)
 }
 
-// Formats elapsed run time the way T3 Code's WorkingTimer does: "42s", "1m 12s",
+// Formats elapsed run time: "42s", "1m 12s",
 // "1h 4m 2s". Returns "" when `started_at` is unknown.
 activity_elapsed_label :: proc(started_at, now: i64, buf: []u8) -> string {
 	if started_at <= 0 do return ""

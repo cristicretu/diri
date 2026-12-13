@@ -6,6 +6,7 @@ import "core:os"
 import "core:path/filepath"
 import "core:strconv"
 import "core:strings"
+import "core:sync"
 import "core:testing"
 import "core:time"
 
@@ -274,6 +275,8 @@ test_codex_is_cask :: proc(t: ^testing.T) {
 
 @(test)
 test_codex_update_states :: proc(t: ^testing.T) {
+	sync.mutex_lock(&g_dterm_test_mu) // g_codex_update is app-wide: the model picker's frames read it
+	defer sync.mutex_unlock(&g_dterm_test_mu)
 	defer free_all(context.temp_allocator)
 	saved := g_codex_update
 	defer g_codex_update = saved

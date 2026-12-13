@@ -1,6 +1,6 @@
 package diri
 
-// Per-turn work-tree checkpoints (T3 Code model: vcs/GitVcsDriver.ts captureCheckpoint).
+// Per-turn work-tree checkpoints.
 //
 // At the start of turn N the daemon snapshots the work tree into
 //   refs/diri/checkpoints/<thread>/pre/<N>

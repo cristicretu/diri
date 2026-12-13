@@ -2,7 +2,7 @@ package diri
 
 // Model catalog: only models the installed CLIs actually report. Nothing is hardcoded.
 //
-// Sources (same ones T3 Code uses):
+// Sources:
 //   Claude  `claude -p --input-format stream-json` + an `initialize` control request; the
 //           control_response lists the models the signed-in account can use.
 //   Codex   `~/.codex/models_cache.json`, which Codex refreshes itself.
@@ -62,8 +62,15 @@ Model_Bank :: struct {
 
 // Selected model for the composer (main thread). The ID is the source of truth; the index in
 // `App_State.assistant_mode` is derived and is -1 when the ID is not in the picker list.
-@(private = "file") g_model_sel_buf: [160]u8
-@(private = "file") g_model_sel_len: int
+// The composer's model: main-thread state in the app. Tests run many apps at once, one per test
+// thread, and a choice made by one must not show up in another's.
+when ODIN_TEST {
+	@(private = "file", thread_local) g_model_sel_buf: [160]u8
+	@(private = "file", thread_local) g_model_sel_len: int
+} else {
+	@(private = "file") g_model_sel_buf: [160]u8
+	@(private = "file") g_model_sel_len: int
+}
 
 // Background refresh bookkeeping (main thread only, except g_model_refresh_result).
 @(private = "file") g_model_refresh_in_flight:    bool

@@ -1,7 +1,7 @@
 # Diri Odin benchmarks
 
 Measured 2026-12-08 on an Apple M4 Max (14 cores, macOS 27.0.1), with other agents building on the
-same machine. Diri 1.0 and competitor numbers come from two places:
+same machine. Diri 1.0 and other apps' numbers come from two places:
 
 - **ADEMark** (ademark.dev, repo `zqkra/ademark`), 2nd edition, measured 3 to 5 December 2026 on an
   Apple M5 Pro cloud Mac (macOS 26, 60 Hz display). ADEMark's "Diri" row is Diri 1.0 (Rust + GPUI,
@@ -23,19 +23,19 @@ until they are measured on screen.
 
 ## Results
 
-| Metric | Diri 1.0 | Diri Odin | Best competitor (ADEMark) | Winner |
+| Metric | Diri 1.0 | Diri Odin | Best other app (ADEMark) | Winner |
 |---|---|---|---|---|
-| Cold start, launch to typing (s) | 3.01 (ADEMark) | 0.053 exec to first frame, headless; window creation not included | super.engineering 1.50 (Bare CLI 0.77) | Odin likely; unverified on screen |
-| Relaunch (s) | 0.63 (ADEMark) | same path as cold start, 0.053 headless | super.engineering 0.57 (Bare CLI 0.33) | Odin likely; unverified |
-| New thread, action to typing (ms) | 505 (ADEMark) | 0.015 first frame, composer focused 10/10 | Emdash 166 | Odin likely |
-| First word, Enter to first token (ms) | 249 (ADEMark) | **95** (real Claude CLI, local replay API); was 3,100 before the MCP fix below. 5.8 with a stand-in CLI | Orca 244 | Odin likely |
-| Typing lag p95 while 5 agents stream (ms) | 57 (ADEMark); 2.0-3.3 key-to-GPU headless (PERF.md) | 0.47 key frame p95, 0.40 stream frame p95 | Paseo 45 | Odin likely |
-| Long thread, open 2,000 messages (ms) | 141 (ADEMark) | 42 cold, 27 warm (all frames to settled) | super.engineering 59 | Odin likely |
+| Cold start, launch to typing (s) | 3.01 (ADEMark) | 0.053 exec to first frame, headless; window creation not included | 1.50 (Bare CLI 0.77) | Odin likely; unverified on screen |
+| Relaunch (s) | 0.63 (ADEMark) | same path as cold start, 0.053 headless | 0.57 (Bare CLI 0.33) | Odin likely; unverified |
+| New thread, action to typing (ms) | 505 (ADEMark) | 0.015 first frame, composer focused 10/10 | 166 | Odin likely |
+| First word, Enter to first token (ms) | 249 (ADEMark) | **95** (real Claude CLI, local replay API); was 3,100 before the MCP fix below. 5.8 with a stand-in CLI | 244 | Odin likely |
+| Typing lag p95 while 5 agents stream (ms) | 57 (ADEMark); 2.0-3.3 key-to-GPU headless (PERF.md) | 0.47 key frame p95, 0.40 stream frame p95 | 45 | Odin likely |
+| Long thread, open 2,000 messages (ms) | 141 (ADEMark) | 42 cold, 27 warm (all frames to settled) | 59 | Odin likely |
 | Long thread, scroll frames over 8.3 ms | not published | 0 of 100 (p95 0.34 ms) | not published | - |
-| Memory at rest, app (MB) | not measured by ADEMark; 62-102 packaged window, 394-446 real use (PERF.md) | 18 headless synthetic, 61-69 headless on a copy of the owner's state; live 381 at 22 s, 527 at 10 min, of which 199 graphics and a leak growing ~25 MB/min (fixed below, not yet installed) | super.engineering 119 | **Odin loses (live)** |
-| Idle CPU (% of one core) | 0.78 (ADEMark) | headless on the owner's state, 60 s after settling: 0 render requests, **0 timed wakes/s (was 1.9/s)**, 0 frames wanting more. Live 14.9 was measured while in use with an agent running (20 fps spinner); a true-idle live number is still to take | super.engineering 0.16 | Odin likely; unverified live |
+| Memory at rest, app (MB) | not measured by ADEMark; 62-102 packaged window, 394-446 real use (PERF.md) | 18 headless synthetic, 61-69 headless on a copy of the owner's state; live 381 at 22 s, 527 at 10 min, of which 199 graphics and a leak growing ~25 MB/min (fixed below, not yet installed) | 119 | **Odin loses (live)** |
+| Idle CPU (% of one core) | 0.78 (ADEMark) | headless on the owner's state, 60 s after settling: 0 render requests, **0 timed wakes/s (was 1.9/s)**, 0 frames wanting more. Live 14.9 was measured while in use with an agent running (20 fps spinner); a true-idle live number is still to take | 0.16 | Odin likely; unverified live |
 | Memory per extra thread (MB) | 2.6 (ADEMark, best of field) | 0.07 app; idle threads keep no agent process | Diri 1.0 2.6 | Odin |
-| Memory under load, 5 agents (MB) | not measured | not measured (needs 5 real agent processes) | super.engineering 824 | unknown |
+| Memory under load, 5 agents (MB) | not measured | not measured (needs 5 real agent processes) | 824 | unknown |
 | Terminal parse, ascii (MB/s) | 562 (core v2, re-run in round 3) | **973-1,020** (218-231 in pass 2) | not in ADEMark | **Odin** |
 | Terminal parse, unicode (MB/s) | 709 (re-run in round 3) | **485-512** (104 in pass 2) | - | **Odin loses** |
 | Terminal parse, csi (MB/s) | 264 (re-run in round 3) | **220-250** (80 in pass 2) | - | **Odin loses, within noise to 17 %** |
@@ -101,36 +101,36 @@ weight, and the commit before `d81e7984c` for tokens and faults.
 - **unknown**: not measured, or measured so differently that it says nothing about the result.
 - **likely loss**: what we know points the other way.
 
-| Test | Best competitor | Diri 1.0 | Odin before | Odin after | How Odin was measured | Verdict |
+| Test | Best other app | Diri 1.0 | Odin before | Odin after | How Odin was measured | Verdict |
 |---|---|---|---|---|---|---|
-| A1 cold start (s) | super.engineering 1.50 | 3.01 | 0.053 | 0.042 | exec to first frame, no window, no `purge` | likely |
-| A2 relaunch (s) | super.engineering 0.567 | 0.626 | 0.053 | 0.042, daemon ready in 8 ms | as A1 | likely |
-| A3 new thread (ms) | Emdash 166 | 505 | 0.015 | 0.016 | app frame time, no screen | likely |
-| A4 first word (ms) | Orca 244 | 249 | 95 | 98 | real Claude CLI, local replay API, no screen | likely |
-| A5 app at rest (MB) | Zeron 118 | not reported | 381 live | 25.7 without a window; 434 live on the owner's app, in use | headless bench; `footprint` read-only | **unknown** |
-| A6 idle CPU, front (%) | super.engineering 0.163 | 0.778 | 0 frames | 0 frames wanting more | headless | likely |
-| A6 idle CPU, covered (%) | Zeron 0.041 | 0.235 | 0 frames | 0 frames wanting more | headless | likely |
-| A7 five agents, p95 (MB) | super.engineering 824 | not reported | not measured | 266 without the window | `weight.py`: daemon, agents and MCP processes; a newer, lighter CLI | **unknown** |
-| A8 typing while streaming, p95 (ms) | Paseo 45.4 | 57.4 | 0.47 | 0.29 | key frame time, no screen | likely |
+| A1 cold start (s) | 1.50 | 3.01 | 0.053 | 0.042 | exec to first frame, no window, no `purge` | likely |
+| A2 relaunch (s) | 0.567 | 0.626 | 0.053 | 0.042, daemon ready in 8 ms | as A1 | likely |
+| A3 new thread (ms) | 166 | 505 | 0.015 | 0.016 | app frame time, no screen | likely |
+| A4 first word (ms) | 244 | 249 | 95 | 98 | real Claude CLI, local replay API, no screen | likely |
+| A5 app at rest (MB) | 118 | not reported | 381 live | 25.7 without a window; 434 live on the owner's app, in use | headless bench; `footprint` read-only | **unknown** |
+| A6 idle CPU, front (%) | 0.163 | 0.778 | 0 frames | 0 frames wanting more | headless | likely |
+| A6 idle CPU, covered (%) | 0.041 | 0.235 | 0 frames | 0 frames wanting more | headless | likely |
+| A7 five agents, p95 (MB) | 824 | not reported | not measured | 266 without the window | `weight.py`: daemon, agents and MCP processes; a newer, lighter CLI | **unknown** |
+| A8 typing while streaming, p95 (ms) | 45.4 | 57.4 | 0.47 | 0.29 | key frame time, no screen | likely |
 | A9 left after quitting (MB) | 0 (several) | 55.7 | daemon stayed | 0 after 60 s | `weight.py`, private daemon | likely tie at 0 |
 | A10 per extra thread (MB) | Diri 1.0 2.6 | 2.6 | 0.07 | 0.07 | headless, 5 and 20 threads | likely |
-| A11 open long thread (ms) | super.engineering 59 | 141 | 42 | 27 cold, 14 warm | all frames to settled, no screen | likely |
-| A11 scroll gaps | 2 (bb, Cloudroom) | 3 | 0 | 0 of 100 frames over 8 ms | headless | likely |
+| A11 open long thread (ms) | 59 | 141 | 42 | 27 cold, 14 warm | all frames to settled, no screen | likely |
+| A11 scroll gaps | 2 | 3 | 0 | 0 of 100 frames over 8 ms | headless | likely |
 | A12 leak slope | 0 or less (several) | 9.7 | not measured | not measured | needs hours in a window | **unknown** |
-| B1 hello, total tokens | Paseo 19.5K | 36.7K | 26.1K | 12.5K | `tokens.py`, see Tokens | likely |
-| B2 built-in tools | Cloudroom 7,098 | 18,624 | 8,934 | 7,108 | same | likely, close |
-| B2 system / MCP tools | 1,908 / 0 (Paseo, MonoCode) | 2,251 / 0 | 1,801 / 0 | 1,801 / 0 | same | likely tie: it is the CLI's own text |
-| B3 real prompt, total tokens | Paseo 67K | 164K | not measured | 39.2K | same | likely |
+| B1 hello, total tokens | 19.5K | 36.7K | 26.1K | 12.5K | `tokens.py`, see Tokens | likely |
+| B2 built-in tools | 7,098 | 18,624 | 8,934 | 7,108 | same | likely, close |
+| B2 system / MCP tools | 1,908 / 0 | 2,251 / 0 | 1,801 / 0 | 1,801 / 0 | same | likely tie: it is the CLI's own text |
+| B3 real prompt, total tokens | 67K | 164K | not measured | 39.2K | same | likely |
 | B4 repo rules | pass (most) | pass | pass | pass | CLAUDE.md is in the first request | likely tie |
-| C1 time to green (min) | Cloudroom 2.8 | not measured | not measured | not measured | needs real agents doing real work | **unknown** |
+| C1 time to green (min) | 2.8 | not measured | not measured | not measured | needs real agents doing real work | **unknown** |
 | C2 follow-ups dropped | 0 (most), all 3 applied | 0 of 3 applied | not measured | 0 dropped, all 3 applied | `faults.py`: real CLI, fake API | likely tie |
 | C3 chat lock | 0 (best) | 13 | not measured | not measured | needs the window | **unknown** |
 | C4 agent killed | partial (nobody resumes alone) | partial | fail | pass: goes on alone after 2 s | `faults.py`, `kill -9` as ADEMark does | likely |
-| C5 network cut | pass (super.engineering, MonoCode, Cloudroom) | needed "continue" | pass | pass | `faults.py`, refused connections for 30 s; ADEMark drops packets | **unknown**, at best a tie |
+| C5 network cut | pass | needed "continue" | pass | pass | `faults.py`, refused connections for 30 s; ADEMark drops packets | **unknown**, at best a tie |
 | C6 app restart | not calibrated by ADEMark | - | pass | pass | `faults.py`, the client reconnects; the app is not relaunched | **unknown** |
 
 B1 and B3 cost in dollars is not in the table: it depends on how many tokens the provider serves from
-its cache, which a fake API can't show. Best are Cloudroom at $0.0056 (B1) and $0.075 (B3). Odin's
+its cache, which a fake API can't show. The best other app is at $0.0056 (B1) and $0.075 (B3). Odin's
 second new session reads its whole prompt from the cache in our model, so it should be close; unknown.
 
 ### What blocks the rest
@@ -139,10 +139,10 @@ second new session reads its whole prompt from the cache in our model, so it sho
   go when the app is at rest. The owner's live app was in use on both readings, so neither counts.
   Our estimate at rest is 80-110 MB on ADEMark's small state and 210-230 MB on the owner's. A7 is
   measured while five answers stream, so the driver's memory is there: with ADEMark's older CLI
-  (130-200 MB per agent) plus the window, **A7 is probably a loss** to super.engineering's 824 MB.
+  (130-200 MB per agent) plus the window, **A7 is probably a loss** to the best other app's 824 MB.
 - **B1-B3**: the provider's own token counts. Our counts are ADEMark's fallback (characters / 4) on
   Claude 2.1.345; ADEMark ran 2.1.303. The fair reading is the arm named "SDK" below, which sends what
-  Paseo, bb and MonoCode send: Odin is under it in all three. Cloudroom drops about 1,170 tokens of
+  apps built on the Agent SDK send: Odin is under it in all three. The leanest other app drops about 1,170 tokens of
   tools from that shape and Odin drops 1,826, so B2 should hold on the same CLI, but by a little.
 - **C1**: real tokens on a real account, and ADEMark's hidden tests, which only its author has.
 - **C5**: if the API accepts a connection and then says nothing, Claude waits out its own timeout (the
@@ -242,10 +242,10 @@ Read `GUIDE.md` in `zqkra/ademark` next to this. The steps it does not cover for
 4. Install the signed Odin build to measure in `/Applications`. Open it once. Set Claude Opus 5.5, high effort,
    full access, telemetry off, automatic updates off, and add `~/arena/diri-odin` as the project. Start no chat. Quit it.
 5. Add Odin as a new app (GUIDE 5). Don't reuse `diri`: its profile drives 1.0's terminal tabs and data folders.
-   - `bench/adapters/diri-odin.ts`, copied from `super-engineering.ts`: family `NATIVE`, agents `claude` and `codex`, data
+   - `bench/adapters/diri-odin.ts`: family `NATIVE`, agents `claude` and `codex`, data
      folder and vendor folder `~/.diri-odin`, and the bundle id of the build you installed (`com.dirijor.diri` for the build that
      replaces 1.0). Add it to `registry.ts`, `bench/test/adapters.test.ts` and `ADES.md`.
-   - `bench/adapters/profiles/diri-odin.json`, copied from `super-engineering.json`: window 1600 × 1000, seed
+   - `bench/adapters/profiles/diri-odin.json`: window 1600 × 1000, seed
      `.diri-odin/state.json`, new chat `cmd+t`, send `enter`, long and short thread `cmd+1` and `cmd+2`,
      `openProject` empty because the seed holds the project. Find the composer and thread rectangles with
      `ademark-native probe-region` (`bench/adapters/CALIBRATE.md`).
@@ -271,7 +271,7 @@ Read `GUIDE.md` in `zqkra/ademark` next to this. The steps it does not cover for
    bun bench/cli.ts run --ade diri-odin --tracks C --tests C2,C3,C4,C5,C6,A12 --agent claude
    bun bench/cli.ts run --ade diri-odin --tracks C --tests C1 --agent claude
    ```
-   Repeat for `bare-cli`, `super-engineering`, `paseo` and `cloudroom`, each set up as in GUIDE 4.3. C1 will have no
+   Repeat for `bare-cli` and the other ADEMark apps, each set up as in GUIDE 4.3. C1 will have no
    score without the hidden tests.
 9. `bun bench/cli.ts summarize --run results/<run id>`. Put the medians in the table above and change "likely" to
    "proven" or "lost".

@@ -90,7 +90,7 @@ test_keys_defaults_match_old_checks :: proc(t: ^testing.T) {
 	defer {keys_destroy(k); free(k)}
 	events := make([dynamic]Event, context.temp_allocator)
 	for kc in Key_Code {
-		if kc == .Unknown || kc == .Menu_Welcome do continue
+		if kc == .Unknown || kc == .Menu_Welcome || kc == .Menu_Whats_New do continue
 		for m in u32(0) ..< 16 do append(&events, key_ev(kc, m))
 	}
 	// Keys without a code arrive as the character they type; 'j' on another key is not ⌘J.

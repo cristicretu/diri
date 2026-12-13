@@ -7,9 +7,8 @@
 
 # Diri
 
-Diri runs Claude Code, Codex, Gemini and other coding agents side by side on
-your Mac, Linux or Windows machine, and shows you which one needs you. It's free and open source. You use
-the agents and accounts you already have.
+Diri runs the real Claude Code, Codex, Gemini and 18 other coding agents, on
+your own accounts, in one native app that opens in 80 ms. Free and open source.
 
 [Website](https://diri.sh) · [Quickstart](https://diri.sh/docs/quickstart/) ·
 [Docs](https://diri.sh/docs/) · [Guides](https://diri.sh/guides/) ·
@@ -50,7 +49,7 @@ to go back into one.
 
 ## Also in Diri
 
-- **[Run it later.](https://diri.sh/docs/scheduled-tasks/)** Type `every weekday at 9, check CI` and Diri saves it as a schedule. Agents can also start when something happens in Slack, GitHub, Linear, Sentry or Vercel.
+- **[Run it later.](https://diri.sh/docs/scheduled-tasks/)** Type `every weekday at 9, check CI` and Diri saves it as a schedule. Agents can also start when something happens in Slack, GitHub, Linear, Sentry or Vercel. Diri can wake a sleeping Mac to run on time.
 - **[Split up a big job.](https://diri.sh/docs/mcp/)** An agent can start other agents, wait for them and check their work.
 - **[Keep work apart.](https://diri.sh/docs/worktrees/)** Give a session its own Git worktree, then read the diff beside the chat. Diri removes the worktree when the work is merged.
 - **[Use other apps.](https://diri.sh/docs/computer-use/)** Agents click and type in Mac apps in the background. Watch each step beside the chat and scrub back through them.

@@ -6,6 +6,11 @@ Every release goes through one command, on the maintainer's Mac:
 DIRI1_APP=<a published 1.0 0.12 diri.app> scripts/release.sh 2.0.5 --notes notes.md
 ```
 
+`notes.md` is the release body on GitHub, which is also what Linux `.deb` and Windows zip users
+read before updating. Write it with the changelog skill (`.claude/skills/changelog/SKILL.md`): one
+or two lead items with a picture, a short list of other changes, then Fixes. The same skill cuts
+the website's `website/whats-new-src/releases.json` entry from it.
+
 It publishes the Mac half first and Linux and Windows when they are ready:
 
 1. Checks before anything is published: `gh` is signed in, the notes file and the 1.0 app exist,

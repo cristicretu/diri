@@ -1,6 +1,6 @@
 package diri
 
-// ⌘T checkout menu with machines (T3 Code's "Run on"): a top section picks where the session
+// ⌘T checkout menu with machines ("Run on"): a top section picks where the session
 // runs (This Mac, each host, "Connect a host…"); the checkout section below applies to that
 // machine. On this Mac: Local / New worktree / branches as before. On a host: its clone of the
 // same repo (found by origin URL) and the branch it is on, or "Not on forge" when the host has no

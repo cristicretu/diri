@@ -1545,6 +1545,9 @@ canvas_place_live :: proc(dl: ^Draw_List, q0: i32, app: ^App_State) {
 	c := &g_canvas
 	t := int(c.live_tile)
 	if t < 0 || t >= c.n {
+		gone := make([]i32, max(0, int(dl.count - q0)), context.temp_allocator)
+		slice.fill(gone, -1)
+		ca_marks_moved(dl, q0, gone, {}, {}, 1) // ca_marks.odin: their quads are gone too
 		dl.count = q0
 		return
 	}
@@ -1563,8 +1566,11 @@ canvas_place_live :: proc(dl: ^Draw_List, q0: i32, app: ^App_State) {
 	if ta < 0.999 do canvas_lines_from_glyphs(src, &bars, true)
 	probe_content(src, vp, sr, s, int(c.tiles[t].agent))
 	box := fr.area
+	// Where each quad went, for the loaders Core Animation runs (ca_marks.odin): -1 when dropped.
+	new_of := make([]i32, len(src), context.temp_allocator)
 	w := q0
 	for i in q0 ..< dl.count {
+		new_of[i - q0] = -1
 		q := dl.quads[i]
 		if is_glyph(&q) {
 			if ta < 0.001 do continue
@@ -1572,9 +1578,11 @@ canvas_place_live :: proc(dl: ^Draw_List, q0: i32, app: ^App_State) {
 		}
 		if !place_quad(&q, vp, sr, s, box) do continue
 		dl.quads[w] = q
+		new_of[i - q0] = w
 		w += 1
 	}
 	dl.count = w
+	ca_marks_moved(dl, q0, new_of, vp, sr, s)
 	for b in bars {
 		if dl.count >= dl.cap do break
 		q := b

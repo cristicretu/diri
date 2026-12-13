@@ -33,6 +33,7 @@ Agent_Session :: struct {
 	curr_idx:      int,
 
 	focus_note:    string, // set when an app came to the front during the running batch (heap)
+	vision_mode:   bool,   // sticky when cua_observe(mode:"vision") was requested on a desktop window
 }
 
 Session_Manager :: struct {

@@ -609,21 +609,27 @@ registry_observe_with_stats :: proc(
 		raw_nodes = cdp_nodes[:]
 
 	case .Desktop_Window:
+		if mode == .Vision {
+			sess.vision_mode = true
+		} else if mode == .Tree {
+			sess.vision_mode = false
+		}
+		use_vision := mode == .Vision || (mode == .Diff && sess.vision_mode)
 		raw_buf: [MAX_NODES]Cua_Raw_Node
 		cnt: i32 = 0
-		if mode != .Vision {
+		if !use_vision {
 			cnt = cua_hal_read_ax_tree(info.pid, info.window_id, &raw_buf[0], MAX_NODES, 24, 450)
 		}
 		ax_nodes := raw_nodes_to_ui(raw_buf[:cnt], context.temp_allocator)
 		// Smart Hybrid AX + Vision ANE OCR: count non-chrome content nodes (ignoring titlebar
 		// Close/Minimize/Zoom buttons) so canvas/video/TikTok/game apps automatically get OCR!
-		if mode == .Vision || count_content_nodes(ax_nodes) < 3 {
+		if use_vision || count_content_nodes(ax_nodes) < 3 {
 			ocr_buf: [MAX_NODES]Cua_Raw_Node
 			ocr_cnt := cua_hal_capture_window_ocr(info.window_id, 1280, 900, &ocr_buf[0], MAX_NODES)
 			if ocr_cnt > 0 {
-				trace_delivery(len(ax_nodes) > 0 && mode != .Vision ? "hybrid_ax_ocr" : "vision_ocr", false)
+				trace_delivery(len(ax_nodes) > 0 && !use_vision ? "hybrid_ax_ocr" : "vision_ocr", false)
 				ocr_nodes := raw_nodes_to_ui(ocr_buf[:ocr_cnt], context.temp_allocator)
-				if mode == .Vision || len(ax_nodes) == 0 {
+				if use_vision || len(ax_nodes) == 0 {
 					raw_nodes = ocr_nodes
 				} else {
 					merged := make([dynamic]Ui_Node, 0, min(len(ax_nodes) + len(ocr_nodes), MAX_NODES), context.temp_allocator)
@@ -937,24 +943,28 @@ registry_exec_action :: proc(
 	case .Ios_Simulator:
 		cudid := strings.clone_to_cstring(info.udid, context.temp_allocator)
 		trace_delivery("sim_hid")
+		sim_err :: proc(ok: bool) -> (bool, string) {
+			if ok do return true, ""
+			return false, "simulator input unavailable headlessly (install idb or open the simulator in Device Hub / Simulator.app)"
+		}
 		switch a in act {
 		case Act_Click:
-			return cua_sim_tap(cudid, tx, ty), ""
+			return sim_err(cua_sim_tap(cudid, tx, ty))
 		case Act_Fill:
 			_ = cua_sim_tap(cudid, tx, ty)
-			return cua_sim_type_text(cudid, strings.clone_to_cstring(a.text, context.temp_allocator)), ""
+			return sim_err(cua_sim_type_text(cudid, strings.clone_to_cstring(a.text, context.temp_allocator)))
 		case Act_Clear:
-			return cua_sim_tap(cudid, tx, ty), ""
+			return sim_err(cua_sim_tap(cudid, tx, ty))
 		case Act_Swipe:
-			return cua_sim_swipe(cudid, a.x0, a.y0, a.x1, a.y1, a.duration_ms), ""
+			return sim_err(cua_sim_swipe(cudid, a.x0, a.y0, a.x1, a.y1, a.duration_ms))
 		case Act_Drag:
-			return cua_sim_swipe(cudid, a.x0, a.y0, a.x1, a.y1, a.duration_ms), ""
+			return sim_err(cua_sim_swipe(cudid, a.x0, a.y0, a.x1, a.y1, a.duration_ms))
 		case Act_Scroll:
 			y0: f32 = a.dy > 0 ? 0.72 : 0.28
 			y1: f32 = a.dy > 0 ? 0.28 : 0.72
-			return cua_sim_swipe(cudid, 0.5, y0, 0.5, y1, 180), ""
+			return sim_err(cua_sim_swipe(cudid, 0.5, y0, 0.5, y1, 180))
 		case Act_Key:
-			return cua_sim_type_text(cudid, strings.clone_to_cstring(a.key == "Enter" ? "\n" : a.key, context.temp_allocator)), ""
+			return sim_err(cua_sim_type_text(cudid, strings.clone_to_cstring(a.key == "Enter" ? "\n" : a.key, context.temp_allocator)))
 		case Act_Hover, Act_Select, Act_Scroll_To, Act_Menu, Act_Wait_Idle, Act_Goto, Act_Upload, Act_Dialog:
 			return true, ""
 		}

@@ -116,7 +116,7 @@ clean_provisional_title :: proc(prompt: string, allocator := context.temp_alloca
 	saw_pr := false
 	saw_url := false
 
-	rest := strings.trim_space(prompt)
+	rest := strings.trim_space(prompt_strip_side(prompt)) // side_panes.odin
 	i := 0
 	prev_sp := true
 	for i < len(rest) && strings.builder_len(sb) < 56 {
@@ -482,9 +482,11 @@ daemon_stop_thread :: proc(d: ^Daemon, thread_id: string) {
 		}
 	}
 	group_stop_children(d, thread_id) // tagged agents replying in this conversation (group_chat.odin)
+	// Replies still coming for its agent wait for the person's next message (group_chat.odin).
+	if ti := store_find_thread(&d.state, thread_id); ti >= 0 do d.state.threads[ti].relay_held = true
 }
 
-// Immediately supersedes a running job for T3 Code-style live Steering:
+// Immediately supersedes a running job for live Steering:
 // kills the old process group, detaches its pipes & removes it from `d.jobs` immediately
 // so its exit can NEVER clobber the newly launched steering turn's `running = true` state,
 // and queues its PID for async non-blocking reaping (zero zombies!).
@@ -696,7 +698,9 @@ build_mention_context_prompt :: proc(
 // A turn's two messages, the person's and the reply to fill, and what it changes on the thread.
 // On disk before state.json and before the agent sees it. `open` = the reply starts now; otherwise
 // the agent is still on an earlier one (live_turns.odin). Returns the reply's index.
-daemon_append_turn :: proc(d: ^Daemon, th: ^Store_Thread, spec: Model_Spec, prompt, req_cwd: string, attachments: []string, mention: Message_Mention_Info, open: bool) -> int {
+// `prompt_at` >= 0: the turn answers a message already in the chat (a reply from a session this
+// agent asked, group_chat.odin), so no message of the person's is added.
+daemon_append_turn :: proc(d: ^Daemon, th: ^Store_Thread, spec: Model_Spec, prompt, req_cwd: string, attachments: []string, mention: Message_Mention_Info, open: bool, prompt_at := -1) -> int {
 	delete(th.model_id)
 	th.model_id = strings.clone(spec.id)
 	if len(req_cwd) > 0 && th.cwd != req_cwd && !th.cwd_fixed {
@@ -719,16 +723,20 @@ daemon_append_turn :: proc(d: ^Daemon, th: ^Store_Thread, spec: Model_Spec, prom
 		d.state.prefs.default_model = strings.clone(spec.id)
 	}
 
-	user_msg := Store_Message{
-		from_user = true,
-		model_id  = strings.clone(spec.id),
-		text      = strings.clone(prompt),
-		mention   = mention,
+	prompt_at := prompt_at
+	if prompt_at < 0 || prompt_at >= len(th.messages) {
+		user_msg := Store_Message{
+			from_user = true,
+			model_id  = strings.clone(spec.id),
+			text      = strings.clone(prompt),
+			mention   = mention,
+		}
+		for att in attachments {
+			if len(att) > 0 do append(&user_msg.attachments, strings.clone(att))
+		}
+		append(&th.messages, user_msg)
+		prompt_at = len(th.messages) - 1
 	}
-	for att in attachments {
-		if len(att) > 0 do append(&user_msg.attachments, strings.clone(att))
-	}
-	append(&th.messages, user_msg)
 	append(&th.messages, Store_Message{
 		from_user  = false,
 		model_id   = strings.clone(spec.id),
@@ -736,8 +744,15 @@ daemon_append_turn :: proc(d: ^Daemon, th: ^Store_Thread, spec: Model_Spec, prom
 		started_at = now,
 	})
 	msg_idx := len(th.messages) - 1
-	journal_daemon_turn_begin(d, th, msg_idx - 1, msg_idx, open)
+	journal_daemon_turn_begin(d, th, prompt_at, msg_idx, open)
 	return msg_idx
+}
+
+// Journal id of the message a reply answers: the reply's own id without ".a" (journal_daemon_turn_begin).
+// Not always the message before it: a turn can answer a reply posted earlier in the chat.
+turn_prompt_key :: proc(th: ^Store_Thread, msg_idx: int) -> string {
+	if msg_idx < 0 || msg_idx >= len(th.messages) do return ""
+	return strings.clone(strings.trim_suffix(th.messages[msg_idx].jid, ".a"), context.temp_allocator)
 }
 
 // Explicit cwd -> the thread's saved one -> its project -> none.
@@ -760,6 +775,7 @@ daemon_launch_thread_turn :: proc(
 	user_mention: Message_Mention_Info = {},
 	cli_prompt_override: string = "",
 	turn_by: string = "", // the session that starts it (term_family.odin)
+	prompt_at := -1, // daemon_append_turn
 ) {
 	if tidx < 0 || tidx >= len(d.state.threads) do return
 	th := &d.state.threads[tidx]
@@ -778,17 +794,17 @@ daemon_launch_thread_turn :: proc(
 
 	th.running = true
 	now := diri_now_unix()
-	msg_idx := daemon_append_turn(d, th, spec, prompt, req_cwd, attachments, user_mention, true)
-	turn_key := strings.clone(th.messages[msg_idx - 1].jid, context.temp_allocator)
+	msg_idx := daemon_append_turn(d, th, spec, prompt, req_cwd, attachments, user_mention, true, prompt_at)
+	turn_key := turn_prompt_key(th, msg_idx)
 	cwd := daemon_thread_cwd(d, th, req_cwd)
 
 	// Persist immediately and notify all connected GUI/TUI clients
 	daemon_save_state(d)
 	daemon_broadcast_state(d)
 
-	// Spawn async background LLM title rename (T3 Code style: renames sidebar & header automatically!)
+	// Spawn async background LLM title rename (renames sidebar & header automatically!)
 	if title_due(th, is_new_thread) {
-		daemon_spawn_title_job(d, th.id, prompt)
+		daemon_spawn_title_job(d, th.id, prompt_strip_side(prompt)) // side_panes.odin: the title is about the typed text
 	}
 
 	if len(th.host) > 0 {
@@ -862,6 +878,7 @@ daemon_launch_thread_turn :: proc(
 		th.last_error = strings.clone(len(cwd) > 0 && !os.exists(cwd) ? fmt.tprintf("This session's folder no longer exists: %s", cwd) : fmt.tprintf("Failed to launch %s CLI", spec.label)) // a worktree cleaned up (worktree_cleanup.odin)
 		_ = group_settle_child_turn(&d.state, th.id, "", 0, th.last_error) // group_chat.odin
 		th = &d.state.threads[store_find_thread(&d.state, th.id)]
+		if len(th.parent_id) > 0 do group_relay_check(&d.state, th.parent_id)
 		daemon_save_state(d)
 		daemon_broadcast_done(d, th, msg_idx)
 		daemon_broadcast_state(d)
@@ -933,7 +950,7 @@ daemon_launch_remote_turn :: proc(d: ^Daemon, th: ^Store_Thread, spec: Model_Spe
 		remote_sid  = rsid,
 		stdin_fd    = stdin_prompt ? i32(remote_chat_dup(fd)) : -1,
 	})
-	turn_key := strings.clone(msg_idx > 0 ? th.messages[msg_idx - 1].jid : "", context.temp_allocator)
+	turn_key := turn_prompt_key(th, msg_idx)
 	live_begin(&d.jobs[len(d.jobs) - 1], turn_key, spec) // live_turns.odin
 	if stdin_prompt do _ = ask_job_send_prompt(&d.jobs[len(d.jobs) - 1], prompt, turn_key)
 }
@@ -1059,7 +1076,7 @@ daemon_handle_client_line :: proc(d: ^Daemon, client_fd: i32, line: string) {
 		if tidx := store_find_thread(&d.state, tid); tidx >= 0 {
 			th := &d.state.threads[tidx]
 			if len(th.queued) > 0 {
-				qidx := 0 // Empty queue_id promotes oldest queued message (⌘⇧Enter in T3 Code!)
+				qidx := 0 // Empty queue_id promotes oldest queued message
 				if len(qid) > 0 {
 					qidx = -1
 					for &q, i in th.queued {
@@ -1462,9 +1479,11 @@ daemon_handle_client_line :: proc(d: ^Daemon, client_fd: i32, line: string) {
 				title = spec.short
 			}
 		}
+		caller := json_obj_str(obj, "caller_session_id", "")
 		th := Store_Thread{
 			id         = new_id,
 			parent_id  = strings.clone(parent_id),
+			task_by    = strings.clone(len(caller) > 0 && caller == parent_id ? caller : ""), // group_chat.odin
 			kind       = strings.clone(kind),
 			group_idx  = gidx,
 			title      = strings.clone(title),
@@ -1480,7 +1499,8 @@ daemon_handle_client_line :: proc(d: ^Daemon, client_fd: i32, line: string) {
 		inject_at(&d.state.threads, 0, th)
 		created_id := strings.clone(d.state.threads[0].id, context.temp_allocator)
 		if len(prompt) > 0 && kind == "chat" {
-			daemon_launch_thread_turn(d, 0, spec, prompt, cwd, nil, true, turn_by = json_obj_str(obj, "caller_session_id", ""))
+			framed := len(caller) > 0 ? fam_frame_message(.Message, fam_session_title(d, caller), caller, prompt) : "" // who it is from (group_chat.odin)
+			daemon_launch_thread_turn(d, 0, spec, prompt, cwd, nil, true, cli_prompt_override = framed, turn_by = caller)
 		} else {
 			daemon_save_state(d)
 			daemon_broadcast_state(d)
@@ -1516,6 +1536,9 @@ daemon_handle_client_line :: proc(d: ^Daemon, client_fd: i32, line: string) {
 		if fam_tag_agent_op(d, client_fd, obj) do return // tagged from a terminal (term_family.odin)
 		daemon_tag_agent_op(d, client_fd, obj) // group_chat.odin
 
+	case "relay_taken": // diri_wait_for_session returned this reply to the agent that asked (group_chat.odin)
+		group_relay_taken(&d.state, json_obj_str(obj, "thread_id", ""), json_obj_str(obj, "child_session_id", ""))
+
 	case "report_to_parent":
 		parent_id := json_obj_str(obj, "parent_session_id", "")
 		child_id := json_obj_str(obj, "child_session_id", json_obj_str(obj, "session_id", ""))
@@ -1528,11 +1551,15 @@ daemon_handle_client_line :: proc(d: ^Daemon, client_fd: i32, line: string) {
 				} else {
 					sender_mid = fam_sender_model(child_id) // a terminal
 				}
+				text := summary
+				if det := strings.trim_space(json_obj_str(obj, "details", "")); len(det) > 0 do text = fmt.tprintf("%s\n\n%s", summary, det)
+				if st := json_obj_str(obj, "status", "done"); st == "blocked" || st == "failed" do text = fmt.tprintf("(%s) %s", st, text)
 				append(&d.state.threads[pi].messages, Store_Message{
 					from_user = false,
 					model_id  = strings.clone(sender_mid),
-					text      = strings.clone(summary),
+					text      = strings.clone(text),
 					mention   = Message_Mention_Info{
+						relay            = true, // a report is for the parent's agent (group_chat.odin)
 						sender_model_id  = strings.clone(sender_mid),
 						reply_to_sender  = strings.clone("Delegated task"),
 						child_thread_id  = strings.clone(child_id),
@@ -1541,6 +1568,7 @@ daemon_handle_client_line :: proc(d: ^Daemon, client_fd: i32, line: string) {
 					},
 				})
 				d.state.threads[pi].updated_at = diri_now_unix()
+				d.state.threads[pi].relay_check = true
 				daemon_save_state(d)
 				daemon_broadcast_state(d)
 			}
@@ -1750,6 +1778,8 @@ daemon_handle_client_line :: proc(d: ^Daemon, client_fd: i32, line: string) {
 		fmt_s := ok_d ? `{"ev":"mcp_result","ok":true}` : `{"ev":"mcp_result","ok":false}`
 		daemon_send_line(client_fd, fmt_s)
 
+	case "pane_context", "pane_context_reply": // side_panes.odin
+		side_panes_daemon_op(d, client_fd, op, obj)
 	case "cua_ask": // cua_ask.odin
 		cua_ask_daemon_op(d, client_fd, obj)
 
@@ -1813,7 +1843,7 @@ daemon_demote_text_into_steps :: proc(d: ^Daemon, th: ^Store_Thread, job: ^Daemo
 		if len(p) == 0 do continue
 		if msg_step_append(msg, p, {kind = .Narration}) do daemon_broadcast_step(d, th.id, job.msg_idx, p, {kind = .Narration})
 	}
-	// Clear ephemeral pre-tool narration out of the final response body (T3 Code parity!)
+	// Clear ephemeral pre-tool narration out of the final response body
 	delete(msg.text)
 	msg.text = strings.clone("")
 	job.turn_text_start = 0
@@ -2050,11 +2080,12 @@ daemon_deliver_to_parent :: proc(d: ^Daemon, job: ^Daemon_Job) -> ^Store_Thread 
 		tidx = store_find_thread(&d.state, job.thread_id)
 		th = &d.state.threads[tidx]
 		msg = &th.messages[job.msg_idx]
-	} else if len(th.parent_id) > 0 && !job.stopped_by_user && len(strings.trim_space(msg.text)) > 0 {
+	} else if relay, failed := daemon_child_reply_kind(th, job, msg); len(th.parent_id) > 0 && !job.stopped_by_user && (len(strings.trim_space(msg.text)) > 0 || (relay && failed)) {
 		parent_id_copy := strings.clone(th.parent_id, context.temp_allocator)
 		child_id_copy := strings.clone(th.id, context.temp_allocator)
 		child_mid_copy := strings.clone(th.model_id, context.temp_allocator)
 		reply_txt := strings.clone(msg.text, context.temp_allocator)
+		err_txt := strings.clone(failed ? th.last_error : "", context.temp_allocator)
 		prompt_preview := ""
 		reply_sender := "You"
 		if job.msg_idx - 1 >= 0 && th.messages[job.msg_idx - 1].from_user {
@@ -2089,6 +2120,9 @@ daemon_deliver_to_parent :: proc(d: ^Daemon, job: ^Daemon_Job) -> ^Store_Thread 
 					child_thread_id  = strings.clone(child_id_copy),
 					parent_thread_id = strings.clone(parent_id_copy),
 					is_cross_agent   = true,
+					relay            = relay, // daemon_relay_pump (group_chat.odin)
+					failed           = failed,
+					error_text       = strings.clone(err_txt),
 				},
 			})
 			pth.updated_at = diri_now_unix()
@@ -2103,7 +2137,25 @@ daemon_deliver_to_parent :: proc(d: ^Daemon, job: ^Daemon_Job) -> ^Store_Thread 
 			}
 		}
 	}
-	return &d.state.threads[store_find_thread(&d.state, job.thread_id)]
+	th = &d.state.threads[store_find_thread(&d.state, job.thread_id)]
+	if len(th.parent_id) > 0 do group_relay_check(&d.state, th.parent_id) // group_chat.odin
+	// It answered something one of its children asked: the answer goes back down (group_chat.odin).
+	if by := th.turn_by; !job.stopped_by_user && len(by) > 0 && by != th.parent_id && group_relative(d, th, by) {
+		if txt := strings.trim_space(th.messages[job.msg_idx].text); len(txt) > 0 {
+			group_relay_post(d, strings.clone(by, context.temp_allocator), strings.clone(th.id, context.temp_allocator), strings.clone(th.model_id, context.temp_allocator), strings.clone(txt, context.temp_allocator), .Reply)
+			th = &d.state.threads[store_find_thread(&d.state, job.thread_id)]
+		}
+	}
+	return th
+}
+
+// A child's finished turn: whether its parent's agent asked for it (and so gets the reply, or the
+// failure), and whether it failed without a word.
+@(private = "file")
+daemon_child_reply_kind :: proc(th: ^Store_Thread, job: ^Daemon_Job, msg: ^Store_Message) -> (relay, failed: bool) {
+	relay = len(th.parent_id) > 0 && th.turn_by == th.parent_id // the parent's agent started it, not the person
+	failed = job.exit_code != 0 && len(strings.trim_space(msg.text)) == 0 && len(th.last_error) > 0
+	return
 }
 
 daemon_set_worked :: proc(job: ^Daemon_Job, msg: ^Store_Message) {
@@ -2152,6 +2204,7 @@ daemon_finish_job :: proc(d: ^Daemon, job: ^Daemon_Job) -> (drain_tid: string) {
 			th = daemon_deliver_to_parent(d, job)
 			live_note_unread(d, th, job) // live_turns.odin
 		}
+		th.relay_check = true // its turn ended: replies that came meanwhile go now (group_chat.odin)
 		limit_daemon_on_finish(d, th, job) // usage_limit.odin: pause or switch accounts, not an error
 		auto_resume_on_finish(th, job, diri_now_unix()) // auto_resume.odin: the agent was killed
 		fam_turn_finished(d, th, job) // term_family.odin: the reply, when a terminal asked for it
@@ -2163,7 +2216,7 @@ daemon_finish_job :: proc(d: ^Daemon, job: ^Daemon_Job) -> (drain_tid: string) {
 		daemon_save_state(d)
 		daemon_broadcast_done(d, th, job.msg_idx)
 		daemon_broadcast_state(d)
-		// T3 Code parity: auto-drain next queued message ONLY after a natural turn completion
+		// Auto-drain next queued message ONLY after a natural turn completion
 		// (never immediately after user clicked Stop — queued items stay safely in the tray!).
 		if !job.stopped_by_user && !job.superseded_by_steer && len(th.queued) > 0 && th.limit.resume_at == 0 && th.auto.at == 0 {
 			drain_tid = strings.clone(th.id, context.temp_allocator)
@@ -2288,7 +2341,7 @@ parse_iso8601_secs :: proc(ts: string) -> (i64, bool) {
 }
 
 // Tier 1 Backfill: Locate ~/.claude/projects/*/<claude_sid>.jsonl and reconstruct clean
-// T3 Code / Fluid timeline (exact worked_secs, rich tool steps + pre-tool narrations, and strictly final response!).
+// Fluid timeline (exact worked_secs, rich tool steps + pre-tool narrations, and strictly final response!).
 @(private = "file")
 daemon_backfill_from_claude_jsonl :: proc(claude_sid: string, msg: ^Store_Message) -> bool {
 	if len(claude_sid) < 8 do return false
@@ -2541,6 +2594,7 @@ daemon_poll_jobs :: proc(d: ^Daemon) {
 			ji += 1
 		}
 	}
+	daemon_relay_pump(d) // group_chat.odin: after drains, so the person's queued messages go first
 	remote_turns_sync(d) // remote_chat_adopt.odin
 	journal_daemon_tick(d) // thread_journal.odin
 	if len(d.jobs) > 0 do approvals_daemon_tick(d) // approvals.odin: stale requests time out
@@ -2598,6 +2652,7 @@ daemon_run :: proc(sock_path, state_path: string) -> int {
 		_ = remote_turns_adopt(&d) // remote_chat_adopt.odin: turns still running on their hosts
 		journal_daemon_boot(&d)   // threads missing from state.json come back (thread_journal.odin)
 		if group_repair_pending(&d.state) > 0 do daemon_save_state(&d) // group_chat.odin
+		for &th in d.state.threads do th.relay_check = group_relay_due(&th) >= 0 // replies owed before the restart
 		ask_daemon_boot(&d)
 		daemon_sched_boot(&d) // schedules_daemon.odin
 		if is_owner_daemon {
@@ -2780,6 +2835,7 @@ daemon_run :: proc(sock_path, state_path: string) -> int {
 			if closed {
 				cua_ask_client_gone(&d, d.clients[ci].fd) // cua_ask.odin
 				mcpx_ask_client_gone(&d, d.clients[ci].fd) // mcpx_ask.odin
+				side_panes_client_gone(d.clients[ci].fd) // side_panes.odin
 				diri_fd_close(d.clients[ci].fd)
 				delete(d.clients[ci].rx_buf)
 				delete(d.clients[ci].tx)

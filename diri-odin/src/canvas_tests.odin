@@ -939,3 +939,73 @@ canvas_menu_and_selection_act_like_the_sidebar :: proc(t: ^testing.T) {
 	_ = canvas_tick(app, 1.0 / 120)
 	testing.expect(t, g_canvas.open && !g_canvas.anim, "the camera stays")
 }
+
+// The session drawn small on its tile hands its loaders to Core Animation (ca_marks.odin) by index
+// into the frame's quads. canvas_place_live drops and compacts those quads; the loaders must follow
+// them onto the tile. They used to keep the full-size place and an index that now named another
+// quad, or one past the frame: layers over the plane at the session's full size, on every still frame.
+@(test)
+canvas_live_loaders_follow_their_tile :: proc(t: ^testing.T) {
+	test_app_wide_lock()
+	defer test_app_wide_unlock()
+	defer free_all(context.temp_allocator)
+	canvas_test_reset()
+	defer canvas_test_reset()
+	g_ca_marks_force = true
+	defer g_ca_marks_force = false
+	g_marks_still, g_marks_still_fixed = false, true
+	defer g_marks_still, g_marks_still_fixed = false, false
+	app := canvas_test_app()
+	defer free(app)
+	app.active_agent = 2
+	sheet := Rect{260, 10, 1000, 780}
+	fr := canvas_frame_make(sheet, Rect{0, 0, 250, 800}, 1270, 800, 40, 30, 300)
+	testing.expect(t, canvas_open_here(app, fr))
+	lt := canvas_tile_of(2)
+	tr := g_canvas.tiles[lt].r
+	g_canvas.cam = canvas_cam_centered(tr.x + tr.w * 0.5, tr.y + tr.h * 0.5, 0.25, fr.vp)
+	g_canvas.live_tile = i32(lt)
+	sr := canvas_rect_w2s(g_canvas.cam, fr.vp, tr)
+	s := sr.w / sheet.w
+
+	quads: [512]Quad
+	dl := Draw_List{quads = raw_data(quads[:]), cap = 512}
+	white := Color{1, 1, 1, 1}
+	ca_marks_frame_begin()
+	// The session: text off to the side (dropped: outside the plane), then a loader and a dot.
+	draw_rect(&dl, Rect{-5000, 400, 20, 20}, white)
+	draw_rect(&dl, Rect{-5000, 440, 20, 20}, white)
+	draw_matrix_loader(&dl, 700, 500, 0, white)
+	q0 := dl.count
+	draw_rect(&dl, Rect{760, 497, 6, 6}, white, 3)
+	ca_sprite_record(&dl, q0, 9, TYPING_DOT_S, ca_curve_typing, 30)
+	dot0 := g_ca_marks[0].dot
+	canvas_place_live(&dl, 0, app)
+
+	testing.expect_value(t, g_ca_mark_count, 1)
+	m := g_ca_marks[0]
+	testing.expect_value(t, m.q0, 0) // the two dropped quads before it are gone
+	testing.expect(t, near(m.cx, sr.x + (700 - sheet.x) * s) && near(m.cy, sr.y + (500 - sheet.y) * s), "the loader is on the tile")
+	testing.expect(t, near(m.dot, dot0 * s), "and as small as the tile")
+	for qi in m.q0 ..< m.q1 do testing.expect(t, rect_contains(sr, dl.quads[qi].x, dl.quads[qi].y), "its own quads")
+
+	testing.expect(t, !ca_marks_finish(&dl), "hosted where it is: no frames")
+	testing.expect_value(t, g_ca_mark_hosted_last, 1)
+	testing.expect_value(t, g_ca_sprites_hosted_last, 1)
+	dot := dl.quads[dl.count - 1]
+	testing.expect(t, dot.a == 0 && near(dot.x, sr.x + (760 - sheet.x) * s), "the dot it hid is its own, moved")
+
+	// The tile out of view: every quad of the session goes, and nothing is hosted for it.
+	ca_marks_frame_begin()
+	dl.count = 0
+	draw_matrix_loader(&dl, 700, 500, 0, white)
+	q0 = dl.count
+	draw_rect(&dl, Rect{760, 497, 6, 6}, white, 3)
+	ca_sprite_record(&dl, q0, 9, TYPING_DOT_S, ca_curve_typing, 30)
+	g_canvas.live_tile = -1
+	canvas_place_live(&dl, 0, app)
+	testing.expect_value(t, dl.count, 0)
+	testing.expect(t, !ca_marks_finish(&dl))
+	testing.expect_value(t, g_ca_mark_hosted_last, 0)
+	testing.expect_value(t, g_ca_sprites_hosted_last, 0)
+}

@@ -1,0 +1,56 @@
+[
+ {
+  "tag_name": "odin-v2.0.5",
+  "name": "diri 2.0.5",
+  "draft": true,
+  "prerelease": false,
+  "html_url": "https://github.com/cristicretu/diri/releases/tag/untagged-1",
+  "published_at": null,
+  "body": "Not out yet."
+ },
+ {
+  "tag_name": "v2.0.4",
+  "name": "diri 2.0.4 (Homebrew)",
+  "draft": false,
+  "prerelease": false,
+  "html_url": "https://github.com/cristicretu/diri/releases/tag/v2.0.4",
+  "published_at": "2026-12-13T09:46:02Z",
+  "body": "Same app as odin-v2.0.4, named for Homebrew."
+ },
+ {
+  "tag_name": "odin-v2.0.4",
+  "name": "diri 2.0.4",
+  "draft": false,
+  "prerelease": false,
+  "html_url": "https://github.com/cristicretu/diri/releases/tag/odin-v2.0.4",
+  "published_at": "2026-12-13T09:45:50Z",
+  "body": "### See which agents are done, waiting or working\n\nEach session's edge now shows its state, in the sidebar and on the canvas. A session waiting for you breathes amber. One that just finished gets a sweep of light, then keeps a still green ring until you open it. A working one has dots moving around its edge.\n\n![Sessions as tiles on the canvas. Working ones have dotted edges with moving dots, ones waiting for an answer glow amber, finished ones keep a green ring, and a session finishes partway through.](https://raw.githubusercontent.com/cristicretu/diri/6e297d391dc7d068d3cad0b058ca8613d2c9eb2d/diri-odin/docs/assets/state-edges/canvas-states.gif)\n\n### New on Linux and Windows\n\nEverything from 2.0.3, which came out for Mac only.\n\n**Every session on one canvas.** Press Ctrl+Alt+0 to see all your sessions as tiles, grouped by project.\n\n![Seven projects, each a cluster of session tiles with its name above it. The tiles waiting for an answer are outlined in amber.](https://github.com/user-attachments/assets/7f71ebc8-f711-4757-bc77-7aba0c8756fa)\n\n- The model picker is one list you can search (`op55` finds Opus 5.5), with an Intelligence slider for how hard the model thinks.\n- The model picker offers to update Codex when a newer one is out, so new GPT models show up.\n- Code Mode for Claude chats, set before the first message: Claude runs several tools in one step.\n- An orchestrator waiting on a child session answers you right away.\n- Codex chats start again when a shared MCP server has the same name as one in Codex's config.\n\n### Other changes\n\n- A message you send moves from the message box up into its bubble.\n- On a Mac with a Force Touch trackpad, you feel a light tap when a settled row lands, a dropped file lands, or a prompt sent from the new-session screen comes to rest.\n- Computer use can work an iPhone through Apple's Device Hub, and is better at Google Sheets, checklists and data grids.\n\n### Fixes\n\n- An idle Claude started from fish no longer flickers between working and finished, or sends \"Finished\" notifications over and over.\n- A session that finishes, works for a moment and finishes again no longer notifies twice.\n\nWindows builds aren't code-signed yet, so SmartScreen warns before the first launch.\n"
+ },
+ {
+  "tag_name": "odin-v2.0.3",
+  "name": "diri 2.0.3",
+  "draft": false,
+  "prerelease": false,
+  "html_url": "https://github.com/cristicretu/diri/releases/tag/odin-v2.0.3",
+  "published_at": "2026-12-12T23:18:11Z",
+  "body": "- Pinch out on a session to see every session on one canvas, grouped by project. Pinch in, click a tile or press Return to go back.\n- The model picker is one searchable list (`op55` finds Opus 5.5), with an Intelligence slider for the reasoning level.\n- When a newer Codex is out, the model picker offers to update it, so new GPT models show up.\n- Code Mode for Claude chats, chosen in the model picker before the first turn.\n- Fixed: Codex chats failed to start when a shared MCP server had the same name as one in Codex's own config.\n- An orchestrator waiting on a child session answers you right away instead of after the child finishes.\n- Settled sessions crumble into the Settled count instead of vanishing.\n- The prompt you send from the home carries over into the conversation.\n- Computer use handles spreadsheets, block editors, chat apps and hover-only buttons better.\n\nWindows builds aren't code-signed yet, so SmartScreen warns before the first launch.\n"
+ },
+ {
+  "tag_name": "odin-v2.0.0-beta.9",
+  "name": "Diri Odin 2.0.0-beta.9",
+  "draft": false,
+  "prerelease": true,
+  "html_url": "https://github.com/cristicretu/diri/releases/tag/odin-v2.0.0-beta.9",
+  "published_at": "2026-12-11T17:40:59Z",
+  "body": "Diri Odin beta 9. If you have an earlier beta, you don't need to download this: it updates itself.\n\n- Messages sent to Claude terminals arrive again. With recent Claude versions they could wait forever.\n- When an agent opens another agent with a message, Diri answers Claude's \"trust this folder?\" question with yes, so it can start. Without a message, the session shows that it needs you.\n- Agents can keep using Diri while they wait for another session.\n- Sessions opened by an agent go under the right project and keep the title they were given.\n- Rename a session with ⌘R.\n- Move between sessions with ⌘↑ and ⌘↓.\n- Middle-click works in more places.\n- An agent can record what it does with computer use, and you can watch the recording in the chat.\n\nAgents that are already open need a restart to keep using Diri while they wait.\n\nNew here? Download the DMG and drag Diri Odin to Applications. Needs macOS 14 or later, on Apple silicon or Intel. It runs next to Diri 1.0 and doesn't replace it.\n"
+ },
+ {
+  "tag_name": "odin-latest",
+  "name": "Diri Odin updates",
+  "draft": false,
+  "prerelease": true,
+  "html_url": "https://github.com/cristicretu/diri/releases/tag/odin-latest",
+  "published_at": "2026-12-10T19:22:02Z",
+  "body": "Diri Odin looks here for updates. To install it, use the newest Diri Odin beta."
+ }
+]

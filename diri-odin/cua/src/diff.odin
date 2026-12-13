@@ -101,11 +101,14 @@ compact_nodes_into_snapshot :: proc(
 	arena_alloc: mem.Allocator,
 ) {
 	cap_n := min(max_nodes > 0 ? max_nodes : MAX_NODES, MAX_NODES)
-	kept := make([dynamic]Ui_Node, 0, min(len(raw), cap_n), context.temp_allocator)
+	kept := make([dynamic]Ui_Node, 0, min(len(raw), MAX_NODES), context.temp_allocator)
 
+	// Collect up to MAX_NODES interesting nodes FIRST, sort into top-to-bottom reading
+	// order, and THEN truncate to `cap_n` so top toolbar/search fields are never dropped
+	// when a macOS AX tree visits a long sidebar before the toolbar.
 	for n in raw {
 		if !node_is_interesting(n) do continue
-		if len(kept) >= cap_n do break
+		if len(kept) >= MAX_NODES do break
 		c := n
 		c.label = strings.trim_space(c.label)
 		c.value = strings.trim_space(c.value)
@@ -122,8 +125,9 @@ compact_nodes_into_snapshot :: proc(
 		return a.bounds.x < b.bounds.x
 	})
 
-	final_nodes := make([]Ui_Node, len(kept), arena_alloc)
-	for i := 0; i < len(kept); i += 1 {
+	final_len := min(len(kept), cap_n)
+	final_nodes := make([]Ui_Node, final_len, arena_alloc)
+	for i := 0; i < final_len; i += 1 {
 		n := kept[i]
 		n.ref = u16(i + 1)
 		n.label = len(n.label) > 0 ? strings.clone(n.label, arena_alloc) : ""

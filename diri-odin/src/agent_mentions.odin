@@ -81,6 +81,9 @@ Message_Mention_Info :: struct {
 	pending:          bool,
 	failed:           bool,
 	error_text:       string,
+	// A reply from a session an agent opened or tagged: the parent's agent has not read it yet and
+	// gets it with its next turn (group_relay_prompt, group_chat.odin).
+	relay:            bool,
 }
 
 Sidebar_Tree_Entry :: struct {
@@ -718,6 +721,7 @@ message_mention_info_clone :: proc(src: ^Message_Mention_Info, allocator := cont
 		pending          = src.pending,
 		failed           = src.failed,
 		error_text       = strings.clone(src.error_text, allocator),
+		relay            = src.relay,
 	}
 }
 
@@ -750,6 +754,7 @@ message_mention_info_write_json :: proc(sb: ^strings.Builder, info: ^Message_Men
 	json_write_str(sb, info.parent_thread_id)
 	if info.pending do strings.write_string(sb, ",\"pending\":true")
 	if info.failed do strings.write_string(sb, ",\"failed\":true")
+	if info.relay do strings.write_string(sb, ",\"relay\":true")
 	if len(info.error_text) > 0 {
 		strings.write_string(sb, ",\"error_text\":")
 		json_write_str(sb, info.error_text)
@@ -769,6 +774,7 @@ message_mention_info_from_json :: proc(obj: json.Object, allocator := context.al
 		pending          = json_obj_bool(obj, "pending", false),
 		failed           = json_obj_bool(obj, "failed", false),
 		error_text       = strings.clone(json_obj_str(obj, "error_text", ""), allocator),
+		relay            = json_obj_bool(obj, "relay", false),
 	}
 }
 

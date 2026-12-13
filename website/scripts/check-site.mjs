@@ -38,7 +38,7 @@ const titles = new Set();
 for (const page of new Set(pagePaths)) {
   const content = await read(page);
   assert.equal((content.match(/<h1\b/g) || []).length, 1, `${page}: one heading`);
-  if (/^(guides|whats-new|docs|agents|compare)\//.test(page)) {
+  if (/^(guides|whats-new|docs|agents)\//.test(page)) {
     const url = 'https://diri.sh/' + page.replace(/index\.html$/, '');
     assert.ok(content.includes(`rel="canonical" href="${url}"`), `${page}: canonical`);
     assert.ok(sitemap.includes(`<loc>${url}</loc>`), `${page}: sitemap`);

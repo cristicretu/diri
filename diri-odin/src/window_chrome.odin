@@ -407,6 +407,8 @@ test_chrome_buttons_never_covered :: proc(t: ^testing.T) {
 // title bar, and closed, the sidebar button sits at the window's edge.
 @(test)
 test_chrome_no_room_for_traffic_lights_off_macos :: proc(t: ^testing.T) {
+	sync.mutex_lock(&g_dterm_test_mu) // sets g_chrome, which other tests' layouts read
+	defer sync.mutex_unlock(&g_dterm_test_mu)
 	saved := g_chrome
 	defer g_chrome = saved
 	for kind in ([2]Chrome_Style{.Windows, .Linux}) {

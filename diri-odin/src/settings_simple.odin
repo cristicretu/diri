@@ -32,7 +32,7 @@ settings_row_pitch :: proc(tab: int) -> f32 {
 
 settings_kind_is_switch :: proc(k: Settings_Select_Kind) -> bool {
 	#partial switch k {
-	case .Surface_Tint, .Alerts, .Sounds, .Auto_Speak, .Share_Usage, .Open_At_Login, .Confirm_Close:
+	case .Surface_Tint, .Alerts, .Sounds, .Auto_Speak, .Share_Usage, .Open_At_Login, .Confirm_Close, .Screensaver:
 		return true
 	}
 	return false
@@ -93,6 +93,7 @@ settings_row_label :: proc(app: ^App_State, k: Settings_Select_Kind) -> (title: 
 	case .New_Chat_Perm: return "New chats start in", "Chats you set yourself keep their mode"
 	case .Open_At_Login: return login_row_title(loc), ""
 	case .Confirm_Close: return sbc_tr(loc, .Setting), ""
+	case .Screensaver:  return SS_SETTING[loc][0], SS_SETTING[loc][1]
 	}
 	return "", ""
 }
@@ -258,6 +259,7 @@ Settings_General_UI :: struct {
 	back_r:    Rect,
 	allowed_r: Rect,
 	wtc_r:     Rect,
+	whats_new_r: Rect,
 }
 
 g_set_gen: Settings_General_UI
@@ -300,7 +302,7 @@ settings_title_draw :: proc(dl: ^Draw_List, title: string, px, y, w: f32, th: ^T
 // Under General's rows: a row for each view that has something in it, then the version.
 settings_general_extras_draw :: proc(dl: ^Draw_List, app: ^App_State, px, y, pw: f32, th: ^Theme, mx, my: f32, live: bool) -> (end: f32) {
 	u := &g_set_gen
-	u.allowed_r, u.wtc_r = {}, {}
+	u.allowed_r, u.wtc_r, u.whats_new_r = {}, {}, {}
 	pitch := SETTINGS_GENERAL_PITCH
 	cy := y
 	link :: proc(dl: ^Draw_List, label, value, tip_s: string, px, cy, pw: f32, th: ^Theme, mx, my: f32, live: bool, tip_id: int) -> Rect {
@@ -323,6 +325,8 @@ settings_general_extras_draw :: proc(dl: ^Draw_List, app: ^App_State, px, y, pw:
 		u.wtc_r = link(dl, "Worktree cleanup", "", "Only worktrees Diri made. Their branches are kept.", px, cy, pw, th, mx, my, live, 9502)
 		cy += pitch
 	}
+	u.whats_new_r = link(dl, tr(app.locale, .Whats_New), "", "", px, cy, pw, th, mx, my, live, 9503) // whats_new.odin
+	cy += pitch
 	// The version and its update button, where About used to be.
 	draw_rect(dl, Rect{px, cy - SETTINGS_GENERAL_GAP, pw, 1}, th.border)
 	app.settings_update_btn_r = update_row_draw(dl, app, Rect{px, cy + 1, pw, 32}, th, mx, my, live) // update_row.odin
@@ -347,6 +351,8 @@ settings_general_click :: proc(app: ^App_State, vp: Rect, x, y: f32) -> bool {
 		settings_open_sub(app, .Always_Allowed)
 	case u.wtc_r.w > 0 && rect_contains(u.wtc_r, x, y):
 		settings_open_sub(app, .Worktrees)
+	case u.whats_new_r.w > 0 && rect_contains(u.whats_new_r, x, y):
+		whats_new_open(app, keep_overlays = true) // over Settings, which is still there after Esc
 	case app.settings_update_btn_r.w > 0 && rect_contains(app.settings_update_btn_r, x, y):
 		update_row_press(app) // update_row.odin
 	case go_back_click(x, y): // go_back.odin

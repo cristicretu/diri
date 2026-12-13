@@ -4,8 +4,8 @@ package diri
 //
 // One manifest per agent: the executable names to look for, the argv that starts its ACP server
 // on stdio, an install hint, and a logo. Commands come from the official ACP registry
-// (cdn.agentclientprotocol.com/registry/v1/latest/registry.json, read 2026-12-08) and Zeron's
-// live-verified harness (Grok's --no-auto-update / --no-leader).
+// (cdn.agentclientprotocol.com/registry/v1/latest/registry.json, read 2026-12-08) plus
+// flags verified live (Grok's --no-auto-update / --no-leader).
 //
 // Claude Code, Codex and Gemini via agy keep their native drivers. Their ACP adapters
 // (claude-agent-acp, codex-acp) are separate entries that show only when the adapter is installed.
@@ -239,4 +239,12 @@ acp_test_lock_dirs :: proc(dir: string) {
 acp_test_unlock_dirs :: proc() {
 	g_acp_search_dirs_override = nil
 	sync.mutex_unlock(&g_acp_test_dirs_mu)
+}
+
+// Tests that read the model picker's rows: no ACP agent until acp_test_unlock_dirs. Opening the
+// picker re-detects agents, and another test's fake one would otherwise publish a new catalog
+// under them (rows move, a slice they hold goes stale).
+acp_test_pin_none :: proc() {
+	acp_test_lock_dirs("/nonexistent-diri-acp")
+	_ = models_reload_acp()
 }
