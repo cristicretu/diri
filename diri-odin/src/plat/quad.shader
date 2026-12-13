@@ -331,6 +331,86 @@ STATIC float4 breath(float2 p, float2 half_size, float2 uv, float4 color, float4
     return float4(rgb, a);
 }
 
+// A state edge (state_edge.odin): shader.metal's kind 21, line for line.
+STATIC float edge_s(float2 p, float2 b, float r) {
+    float ex = b.x - r, ey = b.y - r, qa = 1.57079633 * r;
+    float ax = abs(p.x), ay = abs(p.y);
+    if (ax > ex && ay > ey) {
+        float a = atan2(p.y - (p.y > 0.0 ? ey : -ey), p.x - (p.x > 0.0 ? ex : -ex));
+        if (p.x > 0.0 && p.y < 0.0) return ex + (a + 1.57079633) * r;
+        if (p.x > 0.0) return ex + qa + 2.0 * ey + a * r;
+        if (p.y > 0.0) return 3.0 * ex + 2.0 * qa + 2.0 * ey + (a - 1.57079633) * r;
+        if (a > 0.0) a -= 6.28318531;
+        return 3.0 * ex + 3.0 * qa + 4.0 * ey + (a + 3.14159265) * r;
+    }
+    if (ax <= ex && (ay > ey || b.y - ay < b.x - ax)) {
+        if (p.y < 0.0) return p.x >= 0.0 ? p.x : 4.0 * ex + 4.0 * qa + 4.0 * ey + p.x;
+        return ex + 2.0 * qa + 2.0 * ey + (ex - p.x);
+    }
+    if (p.x > 0.0) return ex + qa + (p.y + ey);
+    return 3.0 * ex + 3.0 * qa + 2.0 * ey + (ey - p.y);
+}
+STATIC float edge_dot_level(float k, float n, float head) {
+    float lit = 0.0;
+    for (int j = 0; j < 2; j++) {
+        float x = head + float(j) * n * 0.5 - k;
+        x -= n * floor(x / n);
+        if (x > n - 1.0) lit = max(lit, x - (n - 1.0));
+        else if (x < 7.0) { float u = 1.0 - x / 7.0; lit = max(lit, u * u); }
+    }
+    return 0.22 + 0.78 * lit;
+}
+STATIC float4 state_edge(float2 p, float2 half_size, float2 uv, float4 color, float4 border, float4 shape, float2 pixel) {
+    float4 none = float4(0.0, 0.0, 0.0, 0.0);
+    float m = shape.z;
+    float2 hb = max(half_size - float2(m, m), float2(1.0, 1.0));
+    float rr = min(shape.x, min(hb.x, hb.y));
+    float d = box(p, hb, rr);
+    if (d > m || d < -m) return none;
+    float per = 4.0 * (hb.x - rr) + 4.0 * (hb.y - rr) + 6.28318531 * rr;
+    float s = edge_s(p, hb, rr);
+    float dark = uv.x;
+    if (border.x < 0.5) {
+        float n = max(floor(per / max(border.z, 1.0) + 0.5), 6.0);
+        float gap = per / n;
+        float kf = floor(s / gap + 0.5);
+        float dist = length(float2(s - kf * gap, d + shape.y));
+        float rad = border.w;
+        float cov = 1.0 - smoothstep(rad - 0.55, rad + 0.55, dist);
+        float k = kf - n * floor(kf / n);
+        float lit = uv.y > 0.5 ? 0.62 : edge_dot_level(k, n, border.y);
+        float a = cov * lit * color.a;
+        return float4(color.rgb * a, a);
+    }
+    float ring = 1.0 - smoothstep(0.25, 1.0, abs(d + 0.6));
+    float ho = max(d, 0.0) / (m * 0.45);
+    float halo = exp(-ho * ho) * 0.3 * smoothstep(-0.5, 0.5, d);
+    float hi = max(-d, 0.0) / (m * 0.25);
+    float inner = exp(-hi * hi) * 0.1;
+    float rest = ring * 0.65 + halo + inner;
+    float pr = saturate(border.y);
+    float lit = rest;
+    float spot = 0.0;
+    if (pr < 1.0) {
+        float ex = hb.x - rr, ey = hb.y - rr, qa = 1.57079633 * rr;
+        float dl = abs(s - (3.0 * ex + 3.0 * qa + 3.0 * ey));
+        dl = min(dl, per - dl);
+        float e = pr * pr * (3.0 - 2.0 * pr);
+        float behind = e * (per * 0.5 + 48.0) - dl;
+        spot = exp(-(behind / 16.0) * (behind / 16.0));
+        lit = rest * smoothstep(-6.0, 28.0, behind) + spot * (ring * 0.9 + halo * 1.8 + inner * 2.5);
+    }
+    lit = lit * color.a;
+    if (lit < 0.002) return none;
+    float3 col = lerp(color.rgb, float3(1.0, 1.0, 1.0), spot * 0.55 * dark);
+    float a = saturate(lit * lerp(1.0, 0.45, dark));
+    float nd = dot(pixel, float2(0.06711056, 0.00583715));
+    float n1 = 52.9829189 * (nd - floor(nd));
+    float nz = (n1 - floor(n1)) - 0.5;
+    float3 rgb = max(col * lit * lerp(0.9, 0.75, dark) + float3(nz, nz, nz) * (1.5 / 255.0), float3(0.0, 0.0, 0.0));
+    return float4(rgb, a);
+}
+
 STATIC float4 shade(float2 local, float2 screen, float2 uv, float2 half_size, float4 color, float4 border, float4 shape, float2 pixel) {
     float kind = shape.w;
     float4 none = float4(0.0, 0.0, 0.0, 0.0);
@@ -356,6 +436,7 @@ STATIC float4 shade(float2 local, float2 screen, float2 uv, float2 half_size, fl
         return c * saturate(color.a);
     }
     if (kind > 19.5 && kind < 20.5) return breath(local, half_size, uv, color, border, shape, pixel);
+    if (kind > 20.5 && kind < 21.5) return state_edge(local, half_size, uv, color, border, shape, pixel);
     if (kind > 10.5) { // film grain
         if (shape.x <= 0.0) cov = 1.0;
         float2 cell = uv.y > 0.0 ? floor(screen / uv.y) : floor(pixel);
