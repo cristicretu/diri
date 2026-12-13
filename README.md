@@ -7,9 +7,20 @@
 
 # Diri
 
-Diri runs Claude Code, Codex, Gemini and other coding agents side by side on
-your Mac, Linux or Windows machine, and shows you which one needs you. It's free and open source. You use
-the agents and accounts you already have.
+Diri runs the real Claude Code, Codex, Gemini and 18 other coding agents side
+by side on your Mac, Linux or Windows machine, and shows you which one needs
+you. It's free and open source, and it uses the agents and accounts you already
+have.
+
+We don't write our own agent or put one in between. The CLIs are good and get
+better every week, so Diri takes the wheel instead of reinventing it: one fast
+window around them, a phone to answer from, and the few things they can't do
+alone.
+
+- **The real agents.** Your subscription, your CLI, no Diri account. When Claude Code ships something, you have it that day.
+- **Native, and measured.** Odin and Metal. On a Mac it opens in 80 ms, puts a key on screen in about 25 ms and scrolls a 2,000-message chat at 120 fps. At rest it draws nothing. [Numbers and method.](diri-odin/docs/bench.md)
+- **Fewer controls.** A schedule is a sentence, a second opinion is an `@`, a split is `⌘D`. If we can't make a feature simple, it stays out.
+- **For everyone.** Chat or terminal, Mac, Linux, Windows and iPhone.
 
 [Website](https://diri.sh) · [Quickstart](https://diri.sh/docs/quickstart/) ·
 [Docs](https://diri.sh/docs/) · [Guides](https://diri.sh/guides/) ·
@@ -50,7 +61,7 @@ to go back into one.
 
 ## Also in Diri
 
-- **[Run it later.](https://diri.sh/docs/scheduled-tasks/)** Type `every weekday at 9, check CI` and Diri saves it as a schedule. Agents can also start when something happens in Slack, GitHub, Linear, Sentry or Vercel.
+- **[Run it later.](https://diri.sh/docs/scheduled-tasks/)** Type `every weekday at 9, check CI` and Diri saves it as a schedule. Agents can also start when something happens in Slack, GitHub, Linear, Sentry or Vercel. Diri can wake a sleeping Mac to run on time.
 - **[Split up a big job.](https://diri.sh/docs/mcp/)** An agent can start other agents, wait for them and check their work.
 - **[Keep work apart.](https://diri.sh/docs/worktrees/)** Give a session its own Git worktree, then read the diff beside the chat. Diri removes the worktree when the work is merged.
 - **[Use other apps.](https://diri.sh/docs/computer-use/)** Agents click and type in Mac apps in the background. Watch each step beside the chat and scrub back through them.
