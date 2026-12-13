@@ -2308,6 +2308,10 @@ submit_prompt :: proc(app: ^App_State, prompt_in: string, open_in_split: bool = 
 			daemon_client_tag_agent(&app.client, tid, gidx, tgt.id, "user", prompt, cwd, app.composer_attachments[:], group_mention_ids(mentions[:]))
 		} else {
 			daemon_client_send_prompt(&app.client, tid, gidx, mid, prompt, cwd, app.composer_attachments[:], followup_override, effort_for_spec(model_spec_by_id(mid)), len(tid) == 0 ? remote_chat_target_new(app) : {})
+			// A follow-up that lands as a bubble (not queued behind a running turn) moves there too (home_send.odin).
+			if len(tid) > 0 && live_now != nil && !live_now.running && !open_in_split && split_active_index(app) < 0 && len(user_bubble_body(prompt)) == len(prompt) {
+				home_send_follow_start(tid, prompt, len(live_now.messages))
+			}
 		}
 		composer_clear_attachments(app)
 		field_clear(&app.composer_field)
