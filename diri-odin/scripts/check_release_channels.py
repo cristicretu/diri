@@ -11,7 +11,8 @@ Both release lines publish to cristicretu/diri, and 1.0 finds its updates throug
 
 (Linux 1.0 has no updater; linux-release.json on "latest" is read by scripts and people.)
 
-So "latest" stays on the 1.0 line (v0.*, v1.*), appcast.json never names an Odin build, and
+So "latest" is a 1.0 release (v0.*, v1.*) or a general Odin release (odin-v*) that carries copies
+of 1.0's appcast.json and linux-release.json, appcast.json never names an Odin build, and
 appcast-v2.json names one only when it is marked "everyone". Every Odin release is tagged
 odin-vX.Y.Z, which Homebrew's 1.0 cask ignores. The nightly feed must offer 0.12 or later, or a Mac
 on the nightly channel before 0.12 never reaches Diri 2, and never a Diri 2 row itself. Homebrew's
@@ -160,8 +161,8 @@ def run(tag, assets, planned, planned_beta=None):
         problems.append("there is no latest release")
     else:
         name = latest.get("tag_name", "")
-        if not re.match(r"^v[01]\.", name):
-            problems.append(f"the latest release is {name}; it must be a 1.0 release (v0.* or v1.*)")
+        if not re.match(r"^(v[01]\.|odin-v)", name):
+            problems.append(f"the latest release is {name}; it must be a 1.0 release (v0.*, v1.*) or an odin-v release")
         have = {asset["name"] for asset in latest.get("assets", [])}
         for needed in NEEDED_IN_LATEST:
             if needed not in have:
@@ -205,7 +206,9 @@ def self_test():
         ("everyone", {}, "odin-v2.0.0", ["diri-2.0.0-mac.zip"], 0),
         ("no second feed yet", {"appcast-v2.json": None}, "odin-v2.0.0", [], 0),
         ("a v2 tag", {}, "v2.0.0", [], 1),
-        ("Odin marked latest", {"latest.json": {"tag_name": "v2.0.0", "assets": assets}}, None, [], 1),
+        ("Odin latest with 1.0's feeds", {"latest.json": {"tag_name": "odin-v2.0.4", "assets": assets}}, None, [], 0),
+        ("Odin latest without 1.0's feeds", {"latest.json": {"tag_name": "odin-v2.0.4", "assets": []}}, None, [], 2),
+        ("the Homebrew copy marked latest", {"latest.json": {"tag_name": "v2.0.0", "assets": assets}}, None, [], 1),
         ("latest without the Linux feed", {"latest.json": {"tag_name": "v0.12.0", "assets": assets[:1]}}, None, [], 1),
         ("Odin in the old feed", {"appcast.json": {"releases": [odin, old]}}, None, [], 1),
         ("second feed without 1.0's rows for Intel", {"appcast-v2.json": {"releases": [{**odin, "architectures": ["arm64"]}]}}, None, [], 1),
@@ -256,7 +259,7 @@ def main():
     for problem in problems:
         print(f"error: {problem}", file=sys.stderr)
     if not problems:
-        print("==> Release channels are safe: latest is on the 1.0 line, and only the beta channel or an everyone row offers Odin")
+        print("==> Release channels are safe: latest carries 1.0's feeds, and only the beta channel or an everyone row offers Odin")
     return 1 if problems else 0
 
 

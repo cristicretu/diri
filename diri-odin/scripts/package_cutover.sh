@@ -189,14 +189,27 @@ if [[ -n "${skip_notarize}" ]]; then
     echo "It is NOT notarized: Gatekeeper and 1.0's updater refuse it. Run again with NOTARIZE=1 to release."
     exit 0
 fi
-if [[ -n "${EVERYONE}" ]]; then who="everyone on Diri 1.0 (0.12 or later) is"; kind="--latest=false"; else who="people on the Diri 2 beta channel are"; kind="--prerelease --latest=false"; fi
+latest=""
+if [[ -n "${EVERYONE}" ]]; then who="everyone on Diri 1.0 (0.12 or later) is"; kind="--latest=false"; latest=1; else who="people on the Diri 2 beta channel are"; kind="--prerelease --latest=false"; fi
 cat <<EOT
 To publish, in this order:
 
-  # "latest" must stay on the 1.0 line: 1.0 finds its feeds there
+  # created as not latest; it becomes latest below, once it carries 1.0's feeds
   gh release create ${TAG} --repo cristicretu/diri --target ${FULL_SHA} ${kind} \\
     --title "diri ${VERSION}" --notes-file <notes> "${OUT}/${BASE}.dmg" "${ZIP}" "${OUT}/SHA256SUMS" "${OUT}/go-back-to-diri-1.sh"
   gh release upload odin-latest --repo cristicretu/diri --clobber "${OUT}/diri-appcast.xml"
+EOT
+if [[ -n "${latest}" ]]; then
+    cat <<EOT
+  # 1.0 before 0.12 reads releases/latest/download/appcast.json: copy 1.0's feeds from the
+  # current latest release, unchanged, then make ${TAG} latest (docs/cutover.md, rule 1)
+  feeds="\$(mktemp -d)"
+  gh release download --repo cristicretu/diri -D "\$feeds" -p appcast.json -p linux-release.json -p linux-release.json.sigstore.json
+  gh release upload ${TAG} --repo cristicretu/diri "\$feeds"/*
+  gh release edit ${TAG} --repo cristicretu/diri --latest
+EOT
+fi
+cat <<EOT
   # last: this is the moment ${who} offered ${VERSION}
   gh release upload updates --repo cristicretu/diri --clobber "${OUT}/${FEED}"
   scripts/check_release_channels.py --tag ${TAG}
