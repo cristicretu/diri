@@ -173,6 +173,10 @@ layout_write_agent :: proc(app: ^App_State, sb: ^strings.Builder, ai: int) {
 		write_kv(sb, "cwd", diff_view_cwd())
 		write_kv(sb, "src", diff_view_tid())
 		fmt.sbprintf(sb, `,"scope":%d`, int(g_dv.scope))
+		if g_dv.mode == .Files {
+			strings.write_string(sb, `,"mode":"files"`)
+			if g_fv.doc != nil do write_kv(sb, "file", g_fv.doc.rel)
+		}
 	}
 	if a.named && a.kind != .Chat {
 		strings.write_string(sb, `,"named":true`)
@@ -424,6 +428,10 @@ make_diff :: proc(app: ^App_State, o: json.Object) -> string {
 	a^ = Agent_Thread{kind = .Diff, term_slot = -1, browser_slot = -1, note_slot = -1, group = gidx, sort_ts = diri_now_unix()}
 	ws_set(a.id_buf[:], &a.id_len, DIFF_AGENT_ID)
 	ws_set(a.title_buf[:], &a.title_len, "Changes")
+	if json_obj_str(o, "mode", "") == "files" {
+		diff_view_set_mode(app, .Files)
+		if f := json_obj_str(o, "file", ""); len(f) > 0 do fv_open(strings.clone(f, context.temp_allocator))
+	}
 	return DIFF_AGENT_ID
 }
 

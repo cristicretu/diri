@@ -4830,6 +4830,7 @@ app_frame :: proc "c" (
 			if !is_home && !active_no_composer && rect_contains(chat_vp, ev.x, ev.y) {
 				for lk in g_app.words_wi.links[:g_app.words_wi.link_count] {
 					if !rect_contains(lk.r, ev.x, ev.y) do continue
+					if strings.has_prefix(lk.url, FILE_LINK_SCHEME) do break // not a page to open
 					diri_os_open_url(strings.clone_to_cstring(lk.url, context.temp_allocator))
 					break
 				}
@@ -5990,6 +5991,13 @@ app_frame :: proc "c" (
 						if rect_contains(lk.r, ev.x, ev.y) {
 							if cua_rec_is_url(lk.url) {
 								_ = cua_rec_modal_open(&g_app, cua_rec_id_from_url(lk.url), width, height)
+							} else if file_link_is_local(lk.url) {
+								// A file in the project opens in the Files pane at its line (file_links.odin);
+								// anything else local still goes to the default app.
+								link_cwd, _ := prt_thread_location(&g_app)
+								if !file_link_open(&g_app, lk.url, link_cwd) && !strings.has_prefix(lk.url, FILE_LINK_SCHEME) {
+									diri_os_open_url(strings.clone_to_cstring(lk.url, context.temp_allocator))
+								}
 							} else {
 								curl := strings.clone_to_cstring(lk.url, context.temp_allocator)
 								diri_os_open_url(curl)
@@ -6451,7 +6459,7 @@ app_frame :: proc "c" (
 	cursor := Cursor_Kind.Arrow
 	if g_app.resizing_sidebar || seam_hov || g_app.split_vis.resizing_div >= 0 || split_seam_hov >= 0 {
 		cursor = split_resize_cursor(&g_app.split_vis, g_app.resizing_sidebar || seam_hov, split_seam_hov)
-	} else if rename_cursor_at(mx, my) || (!blocked && chat_find_cursor_at(mx, my)) {
+	} else if rename_cursor_at(mx, my) || (!blocked && chat_find_cursor_at(mx, my)) || (!blocked && diff_view_ibeam_at(&g_app, mx, my)) {
 		cursor = .IBeam
 	} else if msg_rail_hov {
 		cursor = .Pointer

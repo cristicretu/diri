@@ -85,6 +85,7 @@ enum {
     DIRI_KEY_R = 47,
     DIRI_KEY_F = 48,
     DIRI_KEY_G = 49,
+    DIRI_KEY_S = 50,
     DIRI_KEY_MENU_WELCOME = 44, // Help › Welcome to Diri (menu only, no physical key)
 };
 
