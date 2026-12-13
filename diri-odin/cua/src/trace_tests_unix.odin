@@ -5,6 +5,7 @@ import "core:encoding/json"
 import "core:fmt"
 import "core:os"
 import "core:strings"
+import "core:sync"
 import "core:sys/posix"
 import "core:testing"
 import "core:thread"
@@ -58,6 +59,8 @@ test_trace_extension_fixture_phases_and_redaction :: proc(t: ^testing.T) {
 	fx := new(Fake_Ext, context.temp_allocator)
 	fx.fd = fds[1]
 	fx.delay_ms = 40
+	sync.mutex_lock(&g_ext_test_env_mu) // tests share these process-wide variables
+	defer sync.mutex_unlock(&g_ext_test_env_mu)
 	os.set_env("DIRI_CUA_BRIDGE_DIR", dir)
 	defer os.unset_env("DIRI_CUA_BRIDGE_DIR")
 	th := thread.create_and_start_with_poly_data(fx, fake_ext_run)

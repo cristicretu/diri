@@ -344,34 +344,7 @@ ext_host_resolve_profile :: proc(h: ^Ext_Host) {
 	user_dir := ext_browser_user_data_dir(h.app, context.temp_allocator)
 	if len(user_dir) == 0 do return
 
-	Prof_Info :: struct {
-		dir:  string,
-		name: string,
-	}
-	profs := make([dynamic]Prof_Info, 0, 8, context.temp_allocator)
-	if ls_bytes, lerr := os.read_entire_file(fmt.tprintf("%s/Local State", user_dir), context.temp_allocator); lerr == nil {
-		if lsv, lperr := json.parse(ls_bytes, allocator = context.temp_allocator); lperr == .None {
-			if lso, ok_ls := lsv.(json.Object); ok_ls {
-				if pv, has_p := lso["profile"]; has_p {
-					if po, ok_p := pv.(json.Object); ok_p {
-						if icv, has_ic := po["info_cache"]; has_ic {
-							if ico, ok_ic := icv.(json.Object); ok_ic {
-								for dir_k, info_v in ico {
-									pname := dir_k
-									if io, ok_i := info_v.(json.Object); ok_i {
-										if n := ext_obj_str(io, "name"); len(n) > 0 do pname = n
-										else if n2 := ext_obj_str(io, "gaia_name"); len(n2) > 0 do pname = n2
-										else if n3 := ext_obj_str(io, "user_name"); len(n3) > 0 do pname = n3
-									}
-									append(&profs, Prof_Info{dir = dir_k, name = pname})
-								}
-							}
-						}
-					}
-				}
-			}
-		}
-	}
+	profs := ext_local_state_profiles(user_dir, h.app)
 
 	if len(token) > 0 {
 		for p in profs {

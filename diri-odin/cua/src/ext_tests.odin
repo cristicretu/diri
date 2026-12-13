@@ -5,6 +5,7 @@ import "core:encoding/json"
 import "core:fmt"
 import "core:os"
 import "core:strings"
+import "core:sync"
 import "core:sys/posix"
 import "core:testing"
 import "core:thread"
@@ -186,6 +187,8 @@ test_ext_setup_writes_user_manifests_only :: proc(t: ^testing.T) {
 	_ = os.make_directory_all(fmt.tprintf("%s/icons", ext))
 	_ = os.write_entire_file(fmt.tprintf("%s/manifest.json", ext), transmute([]u8)string(`{"name":"Diri"}`))
 	_ = os.write_entire_file(fmt.tprintf("%s/icons/16.png", ext), transmute([]u8)string("png"))
+	sync.mutex_lock(&g_ext_test_env_mu) // tests share these process-wide variables
+	defer sync.mutex_unlock(&g_ext_test_env_mu)
 	os.set_env("DIRI_CUA_SETUP_HOME", home)
 	os.set_env("DIRI_CUA_APPS_DIRS", apps)
 	defer os.unset_env("DIRI_CUA_SETUP_HOME")
@@ -232,6 +235,8 @@ test_ext_unreachable_falls_back :: proc(t: ^testing.T) {
 	fd := posix.socket(.UNIX, .STREAM)
 	testing.expect(t, posix.bind(fd, (^posix.sockaddr)(&addr), posix.socklen_t(size_of(addr))) == .OK)
 	posix.close(fd)
+	sync.mutex_lock(&g_ext_test_env_mu) // tests share these process-wide variables
+	defer sync.mutex_unlock(&g_ext_test_env_mu)
 	os.set_env("DIRI_CUA_BRIDGE_DIR", dir)
 	defer os.unset_env("DIRI_CUA_BRIDGE_DIR")
 	testing.expect(t, !ext_connect())
@@ -313,11 +318,13 @@ test_ext_profile_discovery_and_routing :: proc(t: ^testing.T) {
 	_ = os.make_directory_all(fmt.tprintf("%s/Profile 1/Local Extension Settings/%s", browser_dir, EXT_ID))
 	_ = os.make_directory_all(bdir)
 
-	local_state := `{"profile":{"info_cache":{"Default":{"name":"Personal"},"Profile 1":{"name":"Work"}}}}`
+	local_state := `{"profile":{"info_cache":{"Default":{"name":"Personal"},"Profile 1":{"name":"Work"},"Profile 2":{"name":"Client"},"Profile 3":{"name":"Per"}}}}`
 	_ = os.write_entire_file(fmt.tprintf("%s/Local State", browser_dir), transmute([]u8)string(local_state))
 	_ = os.write_entire_file(fmt.tprintf("%s/Default/Local Extension Settings/%s/000003.log", browser_dir, EXT_ID), transmute([]u8)string("binary-header-diri-prof-personal-aaa-tail"))
 	_ = os.write_entire_file(fmt.tprintf("%s/Profile 1/Local Extension Settings/%s/000003.log", browser_dir, EXT_ID), transmute([]u8)string("binary-header-diri-prof-work-bbb-tail"))
 
+	sync.mutex_lock(&g_ext_test_env_mu) // tests share these process-wide variables
+	defer sync.mutex_unlock(&g_ext_test_env_mu)
 	os.set_env("DIRI_CUA_SETUP_HOME", home)
 	os.set_env("DIRI_CUA_BRIDGE_DIR", bdir)
 	defer os.unset_env("DIRI_CUA_SETUP_HOME")
@@ -399,6 +406,40 @@ test_ext_profile_discovery_and_routing :: proc(t: ^testing.T) {
 	_, _, err_bad, unr_bad := ext_open("https://work.example/", "", 0, context.temp_allocator, "NonExistent")
 	testing.expect(t, !unr_bad, "unknown profile must fail closed instead of falling back to headless")
 	testing.expect(t, strings.contains(err_bad, "NonExistent") && strings.contains(err_bad, "Work") && strings.contains(err_bad, "Personal"), err_bad)
+
+	// 7. A profile that exists but has no extension connected gets its window opened once, and
+	//    the call still never lands in another profile.
+	g_ext_test_launch = proc(browser, profile_dir: string) -> bool {
+		g_launched += 1
+		g_launched_dir = profile_dir
+		return true
+	}
+	g_ext_profile_wait_ms = 300
+	defer g_ext_test_launch = nil
+	defer g_ext_profile_wait_ms = 0
+	g_launched = 0
+	_, _, err_c, unr_c := ext_open("https://client.example/", "", 0, context.temp_allocator, "Client")
+	testing.expect(t, !unr_c)
+	testing.expect_value(t, g_launched, 1)
+	testing.expect_value(t, g_launched_dir, "Profile 2")
+	testing.expect(t, strings.contains(err_c, `window for profile "Client"`) && strings.contains(err_c, "same profile"), err_c)
+	_, _, err_c2, _ := ext_open("https://client.example/", "", 0, context.temp_allocator, "client")
+	testing.expect_value(t, g_launched, 1) // once per process
+	testing.expect(t, strings.contains(err_c2, "no Diri extension connected"), err_c2)
+	_, _, err_n, _ := ext_open("https://work.example/", "", 0, context.temp_allocator, "NonExistent")
+	testing.expect_value(t, g_launched, 1)
+	testing.expect(t, strings.contains(err_n, "Client") && strings.contains(err_n, "keep profile set"), err_n)
+	// "Per" names Profile 3 exactly; it is only part of the connected "Personal".
+	_, _, err_per, _ := ext_open("https://per.example/", "", 0, context.temp_allocator, "Per")
+	testing.expect_value(t, g_launched, 2)
+	testing.expect_value(t, g_launched_dir, "Profile 3")
+	testing.expect(t, strings.contains(err_per, `"Per"`), err_per)
+	// Part of a connected profile's name still finds it when nothing matches better.
+	_, sid_part, err_part, _ := ext_open("https://work.example/", "", 0, context.temp_allocator, "wor")
+	testing.expect(t, len(err_part) == 0, err_part)
+	testing.expect_value(t, sid_part, "tab:b-work:7")
+	testing.expect_value(t, fb_w.opens, 2)
+	testing.expect_value(t, fb_p.opens, 1)
 
 	// Clean up.
 	ext_disconnect()
@@ -553,4 +594,125 @@ test_ext_debugger_detach_debounced_to_prevent_banner_flicker :: proc(t: ^testing
 	testing.expect(t, strings.contains(src, "function scheduleDetach("), "extension must debounce debugger detach across consecutive frames/steps")
 	testing.expect(t, strings.contains(src, "scheduleDetach(tab.id)"), "act/screenshot must use scheduleDetach instead of immediate detach")
 	testing.expect(t, strings.contains(src, "for (const tid of [...attached]) detach(tid)"), "host disconnect must immediately detach active debugger sessions")
+}
+
+g_ext_test_env_mu: sync.Mutex
+
+@(private = "file") @(thread_local) g_launched: int
+@(private = "file") @(thread_local) g_launched_dir: string
+
+@(test)
+test_ext_profile_score_and_versions :: proc(t: ^testing.T) {
+	defer free_all(context.temp_allocator)
+	testing.expect_value(t, ext_profile_score("work", "Helium", "Work", "Profile 1", "work"), 3)
+	testing.expect_value(t, ext_profile_score("Profile 1", "Helium", "Work", "Profile 1", ""), 3)
+	testing.expect_value(t, ext_profile_score("Helium Work", "Helium", "Work", "Profile 1", ""), 2)
+	testing.expect_value(t, ext_profile_score("Work (Profile 1, Helium)", "Helium", "Work", "Profile 1", ""), 2)
+	testing.expect_value(t, ext_profile_score("robite", "Helium", "ROBITE S.A.", "Profile 1", ""), 1)
+	testing.expect_value(t, ext_profile_score("Personal", "Helium", "Work", "Profile 1", "work"), 0)
+	testing.expect_value(t, ext_profile_score("", "Helium", "Work", "Profile 1", "work"), 0)
+	testing.expect_value(t, ext_profile_score("work", "Helium", "", "", ""), 0) // an unnamed connection never matches a name
+	testing.expect(t, ext_version_older("1.0.0", "1.4.0"))
+	testing.expect(t, ext_version_older("1.4", "1.4.1"))
+	testing.expect(t, ext_version_older("1.9.0", "1.10.0"))
+	testing.expect(t, !ext_version_older("1.4.0", "1.4.0"))
+	testing.expect(t, !ext_version_older("2.0.0", "1.4.0"))
+}
+
+// Old extensions that cannot tell their profile never get a requested profile, and no window opens.
+@(test)
+test_ext_profile_old_extension_fails_closed :: proc(t: ^testing.T) {
+	root := fmt.tprintf("/tmp/dco-%d", posix.getpid())
+	defer os.remove_all(root)
+	home := fmt.tprintf("%s/home", root)
+	bdir := fmt.tprintf("%s/bridge", root)
+	when ODIN_OS == .Darwin {
+		browser_name := "Helium"
+		browser_dir := fmt.tprintf("%s/Library/Application Support/net.imput.helium", home)
+	} else {
+		browser_name := "Chromium"
+		browser_dir := fmt.tprintf("%s/.config/chromium", home)
+	}
+	_ = os.make_directory_all(browser_dir)
+	_ = os.make_directory_all(bdir)
+	_ = os.write_entire_file(fmt.tprintf("%s/Local State", browser_dir), transmute([]u8)string(`{"profile":{"info_cache":{"Default":{"name":"PERSONAL"},"Profile 2":{"name":"AXELEN"}}}}`))
+	sync.mutex_lock(&g_ext_test_env_mu) // tests share these process-wide variables
+	defer sync.mutex_unlock(&g_ext_test_env_mu)
+	os.set_env("DIRI_CUA_SETUP_HOME", home)
+	os.set_env("DIRI_CUA_BRIDGE_DIR", bdir)
+	defer os.unset_env("DIRI_CUA_SETUP_HOME")
+	defer os.unset_env("DIRI_CUA_BRIDGE_DIR")
+	g_ext_test_launch = proc(browser, profile_dir: string) -> bool {
+		g_launched += 1
+		return true
+	}
+	defer g_ext_test_launch = nil
+	g_launched = 0
+
+	fds: [2]posix.FD
+	testing.expect(t, posix.socketpair(.UNIX, .STREAM, .IP, &fds) == .OK)
+	defer posix.close(fds[1])
+	append(&g_ext_pool.conns, Ext_Conn{fd = fds[0], open = true, browser = strings.clone(browser_name), version = strings.clone("1.0.0"), tag = strings.clone("helium")})
+	defer ext_disconnect()
+
+	c, _, err := ext_select_conn("AXELEN")
+	testing.expect(t, c == nil)
+	testing.expect(t, strings.contains(err, "too old") && strings.contains(err, "same profile"), err)
+	testing.expect_value(t, g_launched, 0)
+	c2, _, err2 := ext_select_conn("Work")
+	testing.expect(t, c2 == nil)
+	testing.expect(t, strings.contains(err2, "AXELEN") && strings.contains(err2, "PERSONAL"), err2)
+	c3, _, _ := ext_select_conn("")
+	testing.expect(t, c3 != nil) // no profile asked: the newest connection, as before
+}
+
+@(test)
+test_ext_refresh_and_reload_once :: proc(t: ^testing.T) {
+	root := fmt.tprintf("/tmp/dcr-%d", posix.getpid())
+	defer os.remove_all(root)
+	home := fmt.tprintf("%s/home", root)
+	bundled := fmt.tprintf("%s/bundled", root)
+	bdir := fmt.tprintf("%s/bridge", root)
+	_ = os.make_directory_all(bundled)
+	_ = os.make_directory_all(bdir)
+	sync.mutex_lock(&g_ext_test_env_mu) // tests share these process-wide variables
+	defer sync.mutex_unlock(&g_ext_test_env_mu)
+	os.set_env("DIRI_CUA_SETUP_HOME", home)
+	os.set_env("DIRI_CUA_BRIDGE_DIR", bdir)
+	defer os.unset_env("DIRI_CUA_SETUP_HOME")
+	defer os.unset_env("DIRI_CUA_BRIDGE_DIR")
+	installed := ext_installed_extension_dir()
+	write :: proc(dir, version, js: string) {
+		_ = os.make_directory_all(dir)
+		_ = os.write_entire_file(fmt.tprintf("%s/manifest.json", dir), transmute([]u8)fmt.tprintf(`{{"version":"%s"}}`, version))
+		_ = os.write_entire_file(fmt.tprintf("%s/background.js", dir), transmute([]u8)js)
+	}
+	write(bundled, "1.5.0", "new")
+
+	// Never set up: Diri's folder is not created.
+	testing.expect(t, !ext_refresh_installed(bundled, installed))
+	testing.expect(t, !os.exists(installed))
+	// Set up with an old copy: brought up to date, once.
+	write(installed, "1.0.0", "old")
+	testing.expect(t, ext_refresh_installed(bundled, installed))
+	testing.expect_value(t, ext_manifest_version(installed), "1.5.0")
+	testing.expect(t, !ext_refresh_installed(bundled, installed))
+	// An older copy of Diri never rolls the folder back.
+	older := fmt.tprintf("%s/older", root)
+	write(older, "1.4.0", "older")
+	testing.expect(t, !ext_refresh_installed(older, installed))
+	testing.expect_value(t, ext_manifest_version(installed), "1.5.0")
+
+	// Reload: only extensions that understand it, only when the folder holds the expected
+	// version, and once per profile and version.
+	c := Ext_Conn{browser = "Helium", profile_dir = "Profile 2", version = "1.4.0"}
+	testing.expect(t, !ext_reload_due(&c, "1.6.0")) // the folder is not at 1.6.0 yet
+	testing.expect(t, ext_reload_due(&c, "1.5.0"))
+	testing.expect(t, !ext_reload_due(&c, "1.5.0"))
+	c_other := Ext_Conn{browser = "Helium", profile_dir = "Default", version = "1.4.0"}
+	testing.expect(t, ext_reload_due(&c_other, "1.5.0"))
+	c_old := Ext_Conn{browser = "Helium", profile_dir = "Profile 3", version = "1.0.0"}
+	testing.expect(t, !ext_reload_due(&c_old, "1.5.0")) // cannot reload itself
+	c_new := Ext_Conn{browser = "Helium", profile_dir = "Profile 3", version = "1.5.0"}
+	testing.expect(t, !ext_reload_due(&c_new, "1.5.0"))
 }
