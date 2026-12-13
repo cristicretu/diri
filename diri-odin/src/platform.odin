@@ -306,7 +306,11 @@ when NATIVE_PLATFORM {
 		diri_os_notify_auth_status      :: proc() -> i32 ---
 		diri_os_notify_sound_muted_by_system :: proc() -> bool ---
 		diri_os_open_notification_settings :: proc() ---
+		diri_os_open_privacy_settings   :: proc(which: i32) ---
+		diri_os_activate_app            :: proc() ---
 		diri_os_allow_computer_use      :: proc(which: i32) ---
+		diri_os_bundle_location_kind    :: proc() -> i32 ---
+		diri_os_move_to_applications    :: proc(err_buf: [^]u8, cap: i32) -> bool ---
 		diri_os_play_sound              :: proc(name: cstring) ---
 		diri_os_play_alert_sound        :: proc() ---
 		diri_os_set_dock_badge          :: proc(count: i32) ---
@@ -382,6 +386,7 @@ when NATIVE_PLATFORM {
 		diri_os_stt_poll_transcript     :: proc(out_buf: [^]u8, cap: i32, out_is_final: ^bool) -> i32 ---
 		diri_os_stt_last_error          :: proc(out_buf: [^]u8, cap: i32) -> i32 ---
 		diri_os_voice_permission_status :: proc(out_mic_granted, out_speech_granted: ^bool) ---
+		diri_os_voice_permission_states :: proc(out_mic, out_speech: ^i32) ---
 
 		// POSIX detached daemon, UDS IPC, direct argv spawn, atomic persistence & TUI helpers
 		diri_posix_ignore_sigpipe  :: proc() ---

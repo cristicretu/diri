@@ -33,9 +33,32 @@ import "core:sys/posix"
 EXT_HOST_NAME        :: "dev.diri.odin"
 EXT_ID               :: "fndhaeiakdmekljjlcpiphapgffeieha"
 EXT_ORIGIN           :: "chrome-extension://" + EXT_ID + "/"
+// Chrome Web Store extension ID once published (or DIRI_CUA_CWS_ID for staging/tests).
+// Native Messaging manifests allow both the bundled unpacked ID and the store ID.
+EXT_CWS_ID           :: ""
 EXT_EXPECTED_VERSION :: "1.2.0"
 EXT_MAX_FRAME        :: 64 * 1024 * 1024 // Chrome's own limit for messages to a host
 EXT_MAX_TO_EXT       :: 1024 * 1024      // and for messages from the host to the extension
+
+ext_cws_id :: proc(allocator := context.temp_allocator) -> string {
+	if env := strings.trim_space(os.get_env("DIRI_CUA_CWS_ID", allocator)); len(env) > 0 do return env
+	return EXT_CWS_ID
+}
+
+ext_cws_url :: proc(allocator := context.temp_allocator) -> string {
+	id := ext_cws_id(context.temp_allocator)
+	if len(id) == 0 do return ""
+	return fmt.aprintf("https://chromewebstore.google.com/detail/diri/%s", id, allocator = allocator)
+}
+
+ext_is_allowed_origin :: proc(origin: string, cws_override := "") -> bool {
+	if origin == EXT_ORIGIN do return true
+	cws := len(cws_override) > 0 ? cws_override : ext_cws_id(context.temp_allocator)
+	if len(cws) > 0 {
+		if origin == fmt.tprintf("chrome-extension://%s/", cws) do return true
+	}
+	return false
+}
 
 // ── Framing ──────────────────────────────────────────────────────────────────
 
@@ -574,7 +597,7 @@ ext_host_run :: proc(h: ^Ext_Host) -> int {
 
 // `diri-cua chrome-extension://<id>/`: started by the browser.
 ext_host_main :: proc(origin: string) -> int {
-	if origin != EXT_ORIGIN {
+	if !ext_is_allowed_origin(origin) {
 		fmt.eprintln("diri-cua: refusing native messaging from", origin)
 		return 1
 	}

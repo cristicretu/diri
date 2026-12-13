@@ -18,6 +18,7 @@ DICT_SWAP_SECS :: f32(0.14) // mic <-> pill crossfade (ease-out, <= 150 ms)
 
 Dictation_Phase :: enum {
 	Idle,
+	Confirm_Perm, // first-time framing before macOS asks for Microphone + Speech Recognition
 	Starting,     // permission / audio engine spin-up; grey dot, frozen 0:00
 	Recording,
 	Transcribing, // ✓ pressed, waiting for the final transcript
@@ -36,6 +37,7 @@ Dictation :: struct {
 	written_len: int,
 	err:         [256]u8,
 	err_len:     int,
+	denied_perm: i32, // 2 = Microphone, 3 = Speech Recognition (deep-link target for "Settings")
 	last_tr:     [2048]u8, // latest cumulative transcript from the recognizer
 	last_tr_len: int,
 	consumed:    int, // transcript bytes already folded into `base` (user edited mid-dictation)
@@ -48,6 +50,7 @@ Composer_Voice :: struct {
 	mic_r:       Rect, // last-frame rects for tooltips
 	cancel_r:    Rect,
 	done_r:      Rect,
+	settings_r:  Rect,
 	// Read-aloud: which assistant message is being spoken
 	read_tid:    [64]u8,
 	read_tid_len: int,
@@ -93,6 +96,7 @@ dict_begin :: proc(d: ^Dictation, draft: string) {
 	d.phase = .Starting
 	d.started_at = 0
 	d.err_len = 0
+	d.denied_perm = 0
 	n := min(len(draft), len(d.base))
 	copy(d.base[:n], draft[:n])
 	d.base_len = n
@@ -187,16 +191,45 @@ dict_settle :: proc(d: ^Dictation) {
 }
 
 dict_cancel :: proc(d: ^Dictation, f: ^Text_Field) {
-	if d.phase != .Error {
+	if d.phase != .Error && d.phase != .Confirm_Perm {
 		_ = dict_field_set(f, string(d.base[:d.base_len]))
 	}
 	d.phase = .Idle
+	d.denied_perm = 0
 	dict_reset_wave(d)
 }
 
 // ── App glue (OS bridge) ─────────────────────────────────────────────────────
 
-cvoice_start :: proc(app: ^App_State, animate := true) {
+@(private = "file")
+cvoice_denied_copy :: proc(loc: Locale, perm: i32) -> (msg, btn: string) {
+	if perm == 3 {
+		switch loc {
+		case .EN: return "Speech recognition is off", "Settings"
+		case .ES: return "El reconocimiento de voz está desactivado", "Ajustes"
+		case .ZH: return "语音识别未开启", "设置"
+		}
+	}
+	switch loc {
+	case .EN: return "Microphone is off", "Settings"
+	case .ES: return "El micrófono está desactivado", "Ajustes"
+	case .ZH: return "麦克风未开启", "设置"
+	}
+	return "Microphone is off", "Settings"
+}
+
+@(private = "file")
+cvoice_confirm_copy :: proc(loc: Locale) -> (msg, btn: string) {
+	switch loc {
+	case .EN: return "Allow Microphone and Speech", "Continue"
+	case .ES: return "Permite micrófono y voz", "Continuar"
+	case .ZH: return "允许麦克风和语音识别", "继续"
+	}
+	return "Allow Microphone and Speech", "Continue"
+}
+
+@(private = "file")
+cvoice_start_capture :: proc(app: ^App_State, animate := true) {
 	d := &g_cvoice.dict
 	if voice_begin_stt(&app.voice) do diri_os_tts_stop()
 	dict_begin(d, field_str(&app.composer_field))
@@ -204,12 +237,60 @@ cvoice_start :: proc(app: ^App_State, animate := true) {
 	app.beh.focused_id = ID_COMPOSER_INPUT
 	if g_cvoice.sim do return
 	if !diri_os_stt_start() {
+		mic_st, speech_st: i32
+		diri_os_voice_permission_states(&mic_st, &speech_st)
+		if mic_st == 2 {
+			msg, _ := cvoice_denied_copy(app.locale, 2)
+			voice_apply_stt_started(&app.voice, false, msg)
+			dict_fail(d, msg)
+			d.denied_perm = 2
+			return
+		}
+		if speech_st == 2 {
+			msg, _ := cvoice_denied_copy(app.locale, 3)
+			voice_apply_stt_started(&app.voice, false, msg)
+			dict_fail(d, msg)
+			d.denied_perm = 3
+			return
+		}
 		ebuf: [256]u8
 		en := diri_os_stt_last_error(raw_data(ebuf[:]), i32(len(ebuf)))
 		msg := en > 0 ? string(ebuf[:en]) : "Microphone unavailable"
 		voice_apply_stt_started(&app.voice, false, msg)
 		dict_fail(d, msg)
 	}
+}
+
+cvoice_start :: proc(app: ^App_State, animate := true) {
+	d := &g_cvoice.dict
+	if !g_cvoice.sim {
+		mic_st, speech_st: i32
+		diri_os_voice_permission_states(&mic_st, &speech_st)
+		if mic_st == 2 {
+			dict_begin(d, field_str(&app.composer_field))
+			msg, _ := cvoice_denied_copy(app.locale, 2)
+			dict_fail(d, msg)
+			d.denied_perm = 2
+			if !animate do g_cvoice.swap = 1
+			return
+		}
+		if speech_st == 2 {
+			dict_begin(d, field_str(&app.composer_field))
+			msg, _ := cvoice_denied_copy(app.locale, 3)
+			dict_fail(d, msg)
+			d.denied_perm = 3
+			if !animate do g_cvoice.swap = 1
+			return
+		}
+		// Either permission not yet requested: frame the two macOS dialogs before asking.
+		if mic_st == 0 || speech_st == 0 {
+			dict_begin(d, field_str(&app.composer_field))
+			d.phase = .Confirm_Perm
+			if !animate do g_cvoice.swap = 1
+			return
+		}
+	}
+	cvoice_start_capture(app, animate)
 }
 
 // ✓: stop listening, keep (and finalize) the transcript in the editable draft.
@@ -304,9 +385,31 @@ cvoice_tick :: proc(app: ^App_State, dt: f32) -> (animating: bool) {
 				voice_stop_stt(&app.voice)
 				app.voice.stt_phase = .Idle
 			} else if en > 0 {
-				dict_fail(d, string(ebuf[:en]))
-				voice_apply_stt_started(&app.voice, false, string(ebuf[:en]))
+				mic_st, speech_st: i32
+				diri_os_voice_permission_states(&mic_st, &speech_st)
+				if mic_st == 2 {
+					msg, _ := cvoice_denied_copy(app.locale, 2)
+					dict_fail(d, msg)
+					d.denied_perm = 2
+					voice_apply_stt_started(&app.voice, false, msg)
+				} else if speech_st == 2 {
+					msg, _ := cvoice_denied_copy(app.locale, 3)
+					dict_fail(d, msg)
+					d.denied_perm = 3
+					voice_apply_stt_started(&app.voice, false, msg)
+				} else {
+					dict_fail(d, string(ebuf[:en]))
+					voice_apply_stt_started(&app.voice, false, string(ebuf[:en]))
+				}
 			}
+		}
+	} else if !g_cvoice.sim && d.phase == .Error && d.denied_perm != 0 {
+		// If the user just enabled the permission in System Settings and came back, clear the error.
+		mic_st, speech_st: i32
+		diri_os_voice_permission_states(&mic_st, &speech_st)
+		if (d.denied_perm == 2 && mic_st == 1) || (d.denied_perm == 3 && speech_st == 1) {
+			d.phase = .Idle
+			d.denied_perm = 0
 		}
 	} else if g_cvoice.sim && d.phase == .Recording {
 		// Probe-driven: callers feed levels with dict_push_level directly.
@@ -353,6 +456,15 @@ cvoice_tooltip :: proc(tt: ^Tooltip_State, mx, my: f32, blocked: bool) {
 cvoice_click :: proc(app: ^App_State, hit: ^Composer_Voice_Hit, x, y: f32) -> bool {
 	if hit.cancel_r.w > 0 && rect_contains(hit.cancel_r, x, y) {
 		cvoice_cancel(app)
+		return true
+	}
+	if hit.settings_r.w > 0 && rect_contains(hit.settings_r, x, y) {
+		d := &g_cvoice.dict
+		if d.phase == .Confirm_Perm {
+			cvoice_start_capture(app, false)
+		} else if d.denied_perm != 0 {
+			diri_os_open_privacy_settings(d.denied_perm)
+		}
 		return true
 	}
 	if hit.done_r.w > 0 && rect_contains(hit.done_r, x, y) {
@@ -448,6 +560,8 @@ draw_composer_voice :: proc(
 	g_cvoice.mic_r = {}
 	g_cvoice.cancel_r = {}
 	g_cvoice.done_r = {}
+	g_cvoice.settings_r = {}
+	hit.settings_r = {}
 
 	when !HAS_VOICE do return left
 	// Idle mic: same ghost treatment, size and colour as the composer's "+" button.
@@ -465,11 +579,28 @@ draw_composer_voice :: proc(
 	}
 	if e <= 0.001 do return left
 
-	// Pill: [✕][● m:ss waveform][✓] — or an error capsule with the reason + ✕.
+	// Pill: [✕][● m:ss waveform][✓] — or a permission framing / denial capsule with inline action.
 	inner := btn_h - 4.0
 	pad: f32 = 2.0
 	is_err := d.phase == .Error
-	want_w: f32 = is_err ? min(320.0, measure_text(dict_error(d), 12.0, .Regular) + inner + 26.0) : pad * 2 + inner * 2 + 8 + 8 + 6 + 30 + 8 + f32(DICT_WAVE_BARS) * 4.0 + 6
+	is_confirm := d.phase == .Confirm_Perm
+	action_lbl := ""
+	pill_msg := ""
+	if is_confirm {
+		pill_msg, action_lbl = cvoice_confirm_copy(g_app.locale)
+	} else if is_err {
+		pill_msg = dict_error(d)
+		if d.denied_perm != 0 {
+			_, action_lbl = cvoice_denied_copy(g_app.locale, d.denied_perm)
+		}
+	}
+	action_w: f32 = len(action_lbl) > 0 ? (measure_text(action_lbl, 11.5, .Medium) + 18.0) : 0
+	want_w: f32
+	if is_err || is_confirm {
+		want_w = min(380.0, measure_text(pill_msg, 12.0, .Regular) + inner + (action_w > 0 ? action_w + 26.0 : 26.0))
+	} else {
+		want_w = pad * 2 + inner * 2 + 8 + 8 + 6 + 30 + 8 + f32(DICT_WAVE_BARS) * 4.0 + 6
+	}
 	avail := max(btn_h * 2 + 40, right_x - 6.0 - min_x)
 	pw := min(want_w, avail)
 	pr := Rect{right_x - 6.0 - pw, by, pw, btn_h}
@@ -487,10 +618,26 @@ draw_composer_voice :: proc(
 	hit.cancel_r = cr
 	g_cvoice.cancel_r = cr
 
-	if is_err {
-		msg := dict_error(d)
+	if is_err || is_confirm {
 		tx := cr.x + cr.w + 4.0
-		draw_text_ellipsized(dl, msg, tx, pr, max(10, pr.x + pr.w - 12 - tx), 12.0, fade(DICT_RED, e), .Regular)
+		text_right := pr.x + pr.w - 10.0
+		if action_w > 0 {
+			sr := Rect{pr.x + pr.w - pad - action_w, pr.y + pad, action_w, inner}
+			s_hov := !blocked && rect_contains(sr, mx, my)
+			if is_confirm {
+				sbg := s_hov ? mix_rgb(th.primary_bg, th.surfaces[2], 0.12, th.primary_bg[3]) : th.primary_bg
+				draw_rect(dl, sr, fade(sbg, e), inner * 0.5)
+				draw_text_center(dl, action_lbl, sr, 11.5, fade(th.primary_fg, e), .Medium)
+			} else {
+				sbg := s_hov ? th.active_fill : th.surfaces[2]
+				draw_rect(dl, sr, fade(sbg, e), inner * 0.5, fade(th.border, e), 1.0)
+				draw_text_center(dl, action_lbl, sr, 11.5, fade(th.text, e), .Medium)
+			}
+			hit.settings_r = sr
+			g_cvoice.settings_r = sr
+			text_right = sr.x - 8.0
+		}
+		draw_text_ellipsized(dl, pill_msg, tx, pr, max(10, text_right - tx), 12.0, fade(is_err ? DICT_RED : th.text, e), .Regular)
 		return pr.x
 	}
 

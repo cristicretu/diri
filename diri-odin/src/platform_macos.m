@@ -4905,7 +4905,23 @@ void diri_os_notify_request_auth(void) {
             UNNotificationRequest *pending = g_notify_pending;
             g_notify_pending = nil;
             if (granted && pending) diri_notify_add(pending);
-            diri_os_notify_refresh_status();
+            // Refresh status; if the user missed or dismissed a background prompt and status
+            // is still NotDetermined, release the latch so "Allow now" in Settings works.
+            UNUserNotificationCenter *cc = diri_notify_center();
+            if (cc) {
+                [cc getNotificationSettingsWithCompletionHandler:^(UNNotificationSettings *st) {
+                    int32_t s = (int32_t)st.authorizationStatus;
+                    bool muted = (st.soundSetting == UNNotificationSettingDisabled);
+                    dispatch_async(dispatch_get_main_queue(), ^{
+                        g_notify_auth = s;
+                        g_notify_sound_setting_off = muted;
+                        if (s == UNAuthorizationStatusNotDetermined) g_notify_auth_requested = NO;
+                        diri_notify_wake();
+                    });
+                }];
+            } else {
+                diri_os_notify_refresh_status();
+            }
         });
     }];
 }
@@ -5004,19 +5020,63 @@ void diri_os_open_notification_settings(void) {
     }
 }
 
-// Settings › Computer use: puts Diri in macOS's list for a permission (the first time, macOS asks)
-// and opens that list. 0 = Accessibility, 1 = Screen Recording.
-void diri_os_allow_computer_use(int32_t which) {
+// Opens the exact System Settings > Privacy & Security pane directly (no blocking prompt).
+// 0 = Accessibility, 1 = Screen Recording, 2 = Microphone, 3 = Speech Recognition.
+void diri_os_open_privacy_settings(int32_t which) {
     if (!diri_alerts_live()) return;
     NSString *page = @"Privacy_Accessibility";
-    if (which == 1) {
-        page = @"Privacy_ScreenCapture";
-        CGRequestScreenCaptureAccess();
-    } else {
-        AXIsProcessTrustedWithOptions((__bridge CFDictionaryRef)@{(__bridge NSString *)kAXTrustedCheckOptionPrompt : @YES});
+    switch (which) {
+        case 0: page = @"Privacy_Accessibility"; break;
+        case 1: page = @"Privacy_ScreenCapture"; break;
+        case 2: page = @"Privacy_Microphone"; break;
+        case 3: page = @"Privacy_SpeechRecognition"; break;
+        default: break;
     }
     NSString *u = [@"x-apple.systempreferences:com.apple.preference.security?" stringByAppendingString:page];
     [[NSWorkspace sharedWorkspace] openURL:[NSURL URLWithString:u]];
+}
+
+// Brings Diri back to the front (e.g. right after macOS or the browser finishes a setup step).
+void diri_os_activate_app(void) {
+    if (!diri_alerts_live()) return;
+    dispatch_async(dispatch_get_main_queue(), ^{
+        if (@available(macOS 14.0, *)) {
+            [NSApp activate];
+        } else {
+            [NSApp activateIgnoringOtherApps:YES];
+        }
+        [NSApp.mainWindow makeKeyAndOrderFront:nil];
+    });
+}
+
+// Registers Diri in macOS's privacy list and opens System Settings without stacking a blocking
+// TCC alert on top of System Settings. 0 = Accessibility, 1 = Screen Recording.
+void diri_os_allow_computer_use(int32_t which) {
+    if (!diri_alerts_live()) return;
+    static bool ax_prompted = false;
+    static bool sr_prompted = false;
+    if (which == 1) {
+        if (!sr_prompted) {
+            sr_prompted = true;
+            CGRequestScreenCaptureAccess();
+            // CGRequestScreenCaptureAccess() is a no-op if already denied/registered; open Settings
+            // cleanly after a brief beat so the user always lands on the toggle.
+            dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(180 * NSEC_PER_MSEC)), dispatch_get_main_queue(), ^{
+                diri_os_open_privacy_settings(1);
+            });
+        } else {
+            diri_os_open_privacy_settings(1);
+        }
+    } else {
+        if (!ax_prompted) {
+            ax_prompted = true;
+            // First time: trigger macOS's native Accessibility prompt (which registers Diri in
+            // the list and offers "Open System Settings") without popping System Settings over it.
+            AXIsProcessTrustedWithOptions((__bridge CFDictionaryRef)@{(__bridge NSString *)kAXTrustedCheckOptionPrompt : @YES});
+        } else {
+            diri_os_open_privacy_settings(0);
+        }
+    }
 }
 
 // System Sound Services: plays at the user's alert volume on the sound-effects output device,

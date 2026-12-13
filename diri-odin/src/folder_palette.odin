@@ -130,7 +130,7 @@ folder_basename_off :: proc(path: string) -> int {
 // ── Walker ───────────────────────────────────────────────────────────────────
 
 FOLDER_SKIP_NAMES :: [?]string{
-	"Library", "node_modules", "target", "build", "dist", "Caches", "__pycache__",
+	"Library", "Desktop", "Documents", "Downloads", "node_modules", "target", "build", "dist", "Caches", "__pycache__",
 	"venv", "Pods", "DerivedData", "vendor", "bower_components", "site-packages",
 }
 FOLDER_SKIP_SUFFIXES :: [?]string{
