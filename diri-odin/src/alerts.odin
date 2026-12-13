@@ -44,7 +44,16 @@ Alert_Slot :: struct {
 	answering: bool,
 	attention: bool,
 	unread:    bool, // notified while unseen; viewing the session withdraws the notification
+	run_from:  f64, // when it last started working (tracker clock, seconds)
+	done_at:   f64, // when it last finished, alerted or not
 }
+
+// A status that flaps (a misread screen, a signal that comes and goes) finishes again and again.
+// A finish after less than ALERT_FLAP_RUN_S of work, within ALERT_FLAP_WINDOW_S of the session's
+// last finish, is the same finish: no second alert. Each one moves the window on, so a row that
+// keeps flapping stays quiet; a real turn that took longer still alerts.
+ALERT_FLAP_RUN_S    :: 3.0
+ALERT_FLAP_WINDOW_S :: 30.0
 
 // macOS UNAuthorizationStatus, plus the two states before there is one.
 Notify_Auth :: enum i8 {
@@ -324,7 +333,7 @@ alert_transition :: proc(prev_running, prev_attention: bool, next: Alert_Obs) ->
 
 // Realigns slots with `ids` (only when the roster order changed), then records each observation
 // and writes the transition into `fires`. A session seen for the first time never fires.
-alert_tracker_step :: proc(tr: ^Alert_Tracker, ids: []string, obs: []Alert_Obs, fires: []Alert_Kind) -> (any_fire: bool) {
+alert_tracker_step :: proc(tr: ^Alert_Tracker, ids: []string, obs: []Alert_Obs, fires: []Alert_Kind, now := f64(0)) -> (any_fire: bool) {
 	n := min(len(ids), len(obs), len(fires), MAX_AGENTS)
 	aligned := tr.count == n
 	if aligned {
@@ -368,6 +377,12 @@ alert_tracker_step :: proc(tr: ^Alert_Tracker, ids: []string, obs: []Alert_Obs, 
 			fires[i] = alert_transition(s.running, s.attention, obs[i])
 			// Asked while subagents worked, and answered: that is worth saying before they are done.
 			if fires[i] == .None && s.answering && !obs[i].answering && !obs[i].silent && !obs[i].attention do fires[i] = .Finished
+		}
+		if obs[i].running && !s.running do s.run_from = now
+		if fires[i] == .Finished && !s.answering {
+			again := s.done_at > 0 && now - s.done_at < ALERT_FLAP_WINDOW_S && now - s.run_from < ALERT_FLAP_RUN_S
+			s.done_at = now
+			if again do fires[i] = .None
 		}
 		s.running = obs[i].running
 		s.answering = obs[i].answering
@@ -511,13 +526,13 @@ alerts_tick :: proc(app: ^App_State) {
 		}
 		if a.needs_attention && !obs[i].silent do waiting += 1
 	}
-	any_fire := alert_tracker_step(tr, ids[:n], obs[:n], fires[:n])
+	now := time.duration_seconds(time.tick_since(tr.clock0))
+	any_fire := alert_tracker_step(tr, ids[:n], obs[:n], fires[:n], now)
 
 	if any_fire {
 		app_active := br.app_active()
 		window_key := br.window_key()
 		auth := br.auth()
-		now := time.duration_seconds(time.tick_since(tr.clock0))
 		best := Alert_Kind.None
 		for i in 0 ..< n {
 			kind := fires[i]
@@ -634,6 +649,37 @@ test_alert_tracker_step_detects_once :: proc(t: ^testing.T) {
 	testing.expect_value(t, fires[1], Alert_Kind.None)
 	_ = alert_tracker_step(tr, ids, []Alert_Obs{{}, {}, {}}, fires[:])
 	testing.expect_value(t, fires[1], Alert_Kind.Finished)
+}
+
+@(test)
+test_alert_tracker_flapping_finishes_once :: proc(t: ^testing.T) {
+	tr := new(Alert_Tracker)
+	defer free(tr)
+	fires: [1]Alert_Kind
+	ids := []string{"t-1"}
+	step :: proc(tr: ^Alert_Tracker, ids: []string, fires: []Alert_Kind, running: bool, now: f64) -> Alert_Kind {
+		_ = alert_tracker_step(tr, ids, []Alert_Obs{{running = running}}, fires, now)
+		return fires[0]
+	}
+	_ = step(tr, ids, fires[:], true, 1)
+	testing.expect_value(t, step(tr, ids, fires[:], false, 20), Alert_Kind.Finished) // a real turn
+	// The row then flips back to working for a frame every 205 ms, for a minute: no more alerts.
+	n := 0
+	for k in 0 ..< 300 {
+		at := 20 + f64(k) * 0.205
+		if step(tr, ids, fires[:], true, at + 0.05) != .None do n += 1
+		if step(tr, ids, fires[:], false, at + 0.1) != .None do n += 1
+	}
+	testing.expect_value(t, n, 0)
+	// A real turn afterwards alerts again, even right after the flapping.
+	_ = step(tr, ids, fires[:], true, 90)
+	testing.expect_value(t, step(tr, ids, fires[:], false, 95), Alert_Kind.Finished)
+	// So does a short one once the session has been quiet for a while.
+	_ = step(tr, ids, fires[:], true, 130)
+	testing.expect_value(t, step(tr, ids, fires[:], false, 131), Alert_Kind.Finished)
+	// A short one right after another finish is the flap again.
+	_ = step(tr, ids, fires[:], true, 132)
+	testing.expect_value(t, step(tr, ids, fires[:], false, 133), Alert_Kind.None)
 }
 
 @(test)
