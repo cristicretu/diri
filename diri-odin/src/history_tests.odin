@@ -4,8 +4,12 @@ import "core:fmt"
 import "core:mem/virtual"
 import "core:os"
 import "core:strings"
+import "core:sync"
 import "core:testing"
 import "core:time"
+
+@(private = "file")
+g_hist_test_mu: sync.Mutex
 
 // Fixtures mirror the field shapes of real ~/.claude and ~/.codex files on this Mac;
 // every value in them is invented.
@@ -305,6 +309,8 @@ test_history_resume_plan_and_argv :: proc(t: ^testing.T) {
 
 @(test)
 test_history_unarchive_and_resume_in_terminal :: proc(t: ^testing.T) {
+	sync.mutex_lock(&g_hist_test_mu)
+	defer sync.mutex_unlock(&g_hist_test_mu)
 	defer free_all(context.temp_allocator)
 	app := new(App_State)
 	defer free(app)
@@ -348,4 +354,92 @@ test_history_unarchive_and_resume_in_terminal :: proc(t: ^testing.T) {
 	history_resume_in_terminal(app, &r)
 	testing.expect_value(t, app.agent_count, 3)
 	testing.expect_value(t, app.active_agent, 0)
+}
+
+@(private = "file")
+hist_test_stage_job :: proc(entries: [][2]string, ts_base: i64) {
+	arena := hist_arena_new()
+	al := virtual.arena_allocator(arena)
+	rows := make([dynamic]Hist_Row, 0, len(entries))
+	for e, i in entries {
+		k := strings.clone(e[0], al)
+		append(&rows, Hist_Row{
+			kind  = .Transcript,
+			key   = k,
+			sid   = k,
+			title = strings.clone(e[1], al),
+			ts    = ts_base + i64(i) * 10,
+		})
+	}
+	g_hist.job_arena = arena
+	g_hist.job_rows = rows
+}
+
+@(test)
+test_history_reload_preserves_selection_without_uaf :: proc(t: ^testing.T) {
+	sync.mutex_lock(&g_hist_test_mu)
+	defer sync.mutex_unlock(&g_hist_test_mu)
+	defer free_all(context.temp_allocator)
+	saved := g_hist
+	g_hist = {}
+	defer {
+		delete(g_hist.tr_rows)
+		hist_arena_free(g_hist.tr_arena)
+		delete(g_hist.job_rows)
+		hist_arena_free(g_hist.job_arena)
+		delete(g_hist.diri_rows)
+		hist_arena_free(g_hist.diri_arena)
+		delete(g_hist.rows)
+		history_view_destroy(&g_hist.view)
+		g_hist = saved
+	}
+
+	app := new(App_State)
+	defer free(app)
+
+	// 1. Live background reload while the ⌘Y palette is open on a transcript row whose strings
+	// live in `tr_arena`. `tr_arena` is unmapped on adoption; refreshing must not dereference it.
+	hist_test_stage_job({
+		{"sid-alpha-111111111", "Older transcript"},
+		{"sid-beta-2222222222", "Selected transcript"},
+	}, 1_765_000_000)
+	history_adopt_job()
+	history_open(app)
+	testing.expect_value(t, len(g_hist.view.items), 2)
+	g_hist.sel = 1 // "sid-alpha-111111111" (sorted newest-first)
+
+	hist_test_stage_job({
+		{"sid-alpha-111111111", "Older transcript"},
+		{"sid-beta-2222222222", "Selected transcript"},
+		{"sid-gamma-333333333", "Newest transcript"},
+	}, 1_765_000_000)
+	// Exact main-thread completion path from history_bg_load_done.
+	history_finish_load(app)
+	testing.expect_value(t, len(g_hist.view.items), 3)
+	testing.expect_value(t, g_hist.sel, 2)
+	if g_hist.sel >= 0 && g_hist.sel < len(g_hist.view.items) {
+		testing.expect_value(t, g_hist.rows[g_hist.view.items[g_hist.sel].row].key, "sid-alpha-111111111")
+	}
+
+	// 2. Direct history_adopt_job while open followed by history_refresh must also never UAF.
+	hist_test_stage_job({
+		{"sid-alpha-111111111", "Older transcript"},
+		{"sid-beta-2222222222", "Selected transcript"},
+	}, 1_765_000_000)
+	history_adopt_job()
+	history_refresh(app, false)
+	testing.expect_value(t, len(g_hist.view.items), 2)
+
+	// 3. Background reload while the palette is closed, followed by pressing ⌘Y again.
+	history_close()
+	hist_test_stage_job({
+		{"sid-delta-444444444", "Fresh transcript"},
+	}, 1_765_000_100)
+	history_finish_load(app)
+	history_open(app)
+	testing.expect_value(t, len(g_hist.view.items), 1)
+	testing.expect_value(t, g_hist.sel, 0)
+	if len(g_hist.view.items) == 1 {
+		testing.expect_value(t, g_hist.rows[g_hist.view.items[0].row].key, "sid-delta-444444444")
+	}
 }
