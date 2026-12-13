@@ -113,6 +113,35 @@ open_is_web_url :: proc(s: string) -> bool {
 	return strings.has_prefix(l, "http://") || strings.has_prefix(l, "https://")
 }
 
+// Picks the primary interactive window for `pid` when an app launches (skipping
+// offscreen "Save Panel Accessory View" / tiny auxiliary windows in favor of the main window).
+select_best_app_window :: proc(wins: []Cua_Window_Info, pid: i32) -> (wid: u32, is_mirror: bool) {
+	best_score := -1_000_000
+	for &w in wins {
+		if w.pid != pid || w.layer != 0 do continue
+		score := 0
+		if w.is_onscreen do score += 1000
+		if w.w >= 160 && w.h >= 120 do score += 500
+		else if w.w < 100 || w.h < 80 do score -= 800
+		title := cstr_buf_to_string(w.title[:])
+		if len(title) > 0 do score += 100
+		if strings.contains(title, "Accessory View") || strings.contains(title, "Item-0") {
+			score -= 2000
+		}
+		if title == "Open" || title == "Save" {
+			score -= 50 // prefer an actual document window over an Open/Save sheet if both exist
+		}
+		area_bonus := int(min(w.w * w.h / 10000.0, f32(400.0)))
+		score += area_bonus
+		if score > best_score {
+			best_score = score
+			wid = w.window_id
+			is_mirror = w.is_iphone_mirror
+		}
+	}
+	return wid, is_mirror
+}
+
 // Opens `url` and/or `app`. Background by default: a Chrome background tab when Chrome's
 // debugging port is reachable and no app was named, else LaunchServices with activates = NO,
 // followed by the focus guard. `foreground` = true only when the person asked to see it.
@@ -158,7 +187,7 @@ open_target :: proc(
 	rep.pid = r.pid
 	rep.app = strings.clone(cstr_buf_to_string(r.app_name[:]), allocator)
 
-	// Find the opened app's primary window right away (up to 900 ms) so callers don't
+	// Find the opened app's primary window right away (up to 2500 ms) so callers don't
 	// have to spend 2 extra LLM turns on `cua_list_surfaces` + `cua_observe`.
 	if r.pid > 0 && reg != nil && !reg.mock_only {
 		t_wait := time.tick_now()
@@ -166,15 +195,10 @@ open_target :: proc(
 		for {
 			elapsed := time.duration_milliseconds(time.tick_since(t_wait))
 			n := cua_hal_list_windows(&win_buf[0], i32(len(win_buf)))
-			found_wid: u32 = 0
-			for i := 0; i < int(n); i += 1 {
-				if win_buf[i].pid == r.pid && win_buf[i].layer == 0 {
-					found_wid = win_buf[i].window_id
-					break
-				}
-			}
+			found_wid, is_mirror := select_best_app_window(win_buf[:n], r.pid)
 			if found_wid > 0 {
-				rep.surface = fmt.aprintf("win:%d", found_wid, allocator = allocator)
+				pref := is_mirror ? "mirror" : "win"
+				rep.surface = fmt.aprintf("%s:%d", pref, found_wid, allocator = allocator)
 				// Brief settle (120ms) so self-activating apps are still caught by focus guard.
 				if !foreground && elapsed < 120 {
 					time.sleep(time.Duration(120 - int(elapsed)) * time.Millisecond)

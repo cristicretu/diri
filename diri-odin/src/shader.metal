@@ -14,10 +14,20 @@ struct DiriQuad {
     float fade_y0, fade_y1, fade_size, fade_ab; // scroll-edge alpha mask (scroll_fade.odin)
 };
 
+// Archived rows crumbling (archive_dissolve.odin). Quads iid in [q0, q1) belong to one row; its
+// mask eats it from the right. rect = the row (points); p = q0, q1, progress 0..1, seed.
+#define DIRI_DISSOLVE_MAX 16
+struct Dissolve {
+    float4 rect;
+    float4 p;
+};
+
 struct Uniforms {
     float2 viewport;
     float scale;
-    float _pad;
+    float dissolve_n; // rows dissolving this frame; 0 = one compare per vertex
+    float4 ember;     // the colour at the dissolve's front, straight alpha
+    Dissolve dissolve[DIRI_DISSOLVE_MAX];
 };
 
 struct VSOut {
@@ -35,6 +45,9 @@ struct VSOut {
     float border_width;
     float shadow_blur;
     float kind;
+    float4 dis_rect [[flat]]; // archive dissolve: the row (z = 0: none)
+    float4 dis_p [[flat]];    // progress, seed, unused, unused
+    float4 dis_ember [[flat]];
 };
 
 // Analytical SDF for a rounded box (Inigo Quilez)
@@ -53,8 +66,41 @@ static inline float fast_erf(float x) {
     return s * y;
 }
 
+// Arc length along a rounded box's edge (half size b, radius r) to the point nearest p, from the
+// top middle, clockwise on screen (y down). Kind 21 spaces its dots and runs its light along it.
+static inline float edge_s(float2 p, float2 b, float r) {
+    float ex = b.x - r, ey = b.y - r, qa = 1.57079633 * r;
+    float ax = abs(p.x), ay = abs(p.y);
+    if (ax > ex && ay > ey) {
+        float a = atan2(p.y - (p.y > 0.0 ? ey : -ey), p.x - (p.x > 0.0 ? ex : -ex));
+        if (p.x > 0.0 && p.y < 0.0) return ex + (a + 1.57079633) * r;
+        if (p.x > 0.0) return ex + qa + 2.0 * ey + a * r;
+        if (p.y > 0.0) return 3.0 * ex + 2.0 * qa + 2.0 * ey + (a - 1.57079633) * r;
+        if (a > 0.0) a -= 6.28318531;
+        return 3.0 * ex + 3.0 * qa + 4.0 * ey + (a + 3.14159265) * r;
+    }
+    if (ax <= ex && (ay > ey || b.y - ay < b.x - ax)) {
+        if (p.y < 0.0) return p.x >= 0.0 ? p.x : 4.0 * ex + 4.0 * qa + 4.0 * ey + p.x;
+        return ex + 2.0 * qa + 2.0 * ey + (ex - p.x);
+    }
+    if (p.x > 0.0) return ex + qa + (p.y + ey);
+    return 3.0 * ex + 3.0 * qa + 2.0 * ey + (ey - p.y);
+}
 
-// ── Screensaver rim (kind 13) ───────────────────────────────────────────────
+// How bright dot k of n is with the marching runs `head` dots along (state_edge_dot_level).
+static inline float edge_dot_level(float k, float n, float head) {
+    float lit = 0.0;
+    for (int j = 0; j < 2; j++) {
+        float x = head + float(j) * n * 0.5 - k;
+        x -= n * floor(x / n);
+        if (x > n - 1.0) lit = max(lit, x - (n - 1.0));
+        else if (x < 7.0) { float u = 1.0 - x / 7.0; lit = max(lit, u * u); }
+    }
+    return 0.22 + 0.78 * lit;
+}
+
+
+// ── Screensaver rim (kind 23) ───────────────────────────────────────────────
 // The welcome wave's rim (wave.metal): its "colorful" palette in Oklab, flowing along the window's
 // edge in a soft band with a white hairline on the very edge.
 constant float3 ss_pal[7] = {
@@ -134,6 +180,148 @@ static inline float3 diri_oklch_srgb(float L, float C, float h) {
     return select(1.055 * pow(lin, float3(1.0 / 2.4)) - 0.055, 12.92 * lin, lin <= float3(0.0031308));
 }
 
+#define BEAM_ERF fast_erf
+// ── Goal beam (goal_beam.odin) ─────────────────────────────────────────────
+// border-beam 1.6.0 (https://github.com/Jakubantalik/Libraries.dev, MIT, Copyright (c) 2026 Jakub
+// Antalik; docs/third-party/border-beam.txt): the rotate family's "colorful" md and sm beams, from
+// BorderBeamKit's beamRotateLayer and beam-spec.json. Colour blobs fixed to the box, seen through a
+// conic window that turns; a white (dark theme) or black (light) conic highlight on the stroke; the
+// CSS filter hue-rotate -> brightness -> saturate as W3C feColorMatrix maths.
+static inline float beam_mask_md(float t, float dark) {
+    float v = 0.0;
+    if (t > 0.0) v = mix(0.0, 0.0, saturate((t - 0.0) / 0.3));
+    if (t > 0.3) v = mix(0.0, 0.1, saturate((t - 0.3) / 0.06));
+    if (t > 0.36) v = mix(0.1, 0.35, saturate((t - 0.36) / 0.08));
+    if (t > 0.44) v = mix(0.35, 1.0, saturate((t - 0.44) / 0.08));
+    if (t > 0.52) v = mix(1.0, 1.0, saturate((t - 0.52) / 0.28));
+    if (t > 0.8) v = mix(1.0, 0.35, saturate((t - 0.8) / 0.06));
+    if (t > 0.86) v = mix(0.35, 0.1, saturate((t - 0.86) / 0.06));
+    if (t > 0.92) v = mix(0.1, 0.0, saturate((t - 0.92) / 0.03));
+    if (t > 0.95) v = mix(0.0, 0.0, saturate((t - 0.95) / 0.05));
+    return v;
+}
+static inline float beam_mask_sm(float t, float dark) {
+    float v = 0.0;
+    if (t > 0.0) v = mix(0.0, 0.0, saturate((t - 0.0) / 0.22));
+    if (t > 0.22) v = mix(0.0, 0.12, saturate((t - 0.22) / 0.06));
+    if (t > 0.28) v = mix(0.12, 0.4, saturate((t - 0.28) / 0.08));
+    if (t > 0.36) v = mix(0.4, 1.0, saturate((t - 0.36) / 0.1));
+    if (t > 0.46) v = mix(1.0, 1.0, saturate((t - 0.46) / 0.36));
+    if (t > 0.82) v = mix(1.0, 0.4, saturate((t - 0.82) / 0.06));
+    if (t > 0.88) v = mix(0.4, 0.12, saturate((t - 0.88) / 0.06));
+    if (t > 0.94) v = mix(0.12, 0.0, saturate((t - 0.94) / 0.03));
+    if (t > 0.97) v = mix(0.0, 0.0, saturate((t - 0.97) / 0.03));
+    return v;
+}
+static inline float beam_white(float t, float dark) {
+    float v = 0.0;
+    if (t > 0.54) v = mix(0.0, mix(0.08, 0.1, dark), saturate((t - 0.54) / 0.03));
+    if (t > 0.57) v = mix(mix(0.08, 0.1, dark), mix(0.2, 0.3, dark), saturate((t - 0.57) / 0.03));
+    if (t > 0.6) v = mix(mix(0.2, 0.3, dark), mix(0.4, 0.6, dark), saturate((t - 0.6) / 0.03));
+    if (t > 0.63) v = mix(mix(0.4, 0.6, dark), mix(0.55, 0.75, dark), saturate((t - 0.63) / 0.03));
+    if (t > 0.66) v = mix(mix(0.55, 0.75, dark), mix(0.4, 0.6, dark), saturate((t - 0.66) / 0.03));
+    if (t > 0.69) v = mix(mix(0.4, 0.6, dark), mix(0.2, 0.3, dark), saturate((t - 0.69) / 0.03));
+    if (t > 0.72) v = mix(mix(0.2, 0.3, dark), mix(0.08, 0.1, dark), saturate((t - 0.72) / 0.03));
+    if (t > 0.75) v = mix(mix(0.08, 0.1, dark), 0.0, saturate((t - 0.75) / 0.03));
+    return v;
+}
+static inline float beam_bloom(float t, float dark) {
+    float v = 0.0;
+    if (t > 0.58) v = mix(0.0, mix(0.02, 0.03, dark), saturate((t - 0.58) / 0.04));
+    if (t > 0.62) v = mix(mix(0.02, 0.03, dark), 0.08, saturate((t - 0.62) / 0.03));
+    if (t > 0.65) v = mix(0.08, 0.2, saturate((t - 0.65) / 0.02));
+    if (t > 0.67) v = mix(0.2, mix(0.4, 0.45, dark), saturate((t - 0.67) / 0.02));
+    if (t > 0.69) v = mix(mix(0.4, 0.45, dark), mix(0.6, 0.85, dark), saturate((t - 0.69) / 0.01));
+    if (t > 0.7) v = mix(mix(0.6, 0.85, dark), mix(0.6, 0.85, dark), saturate((t - 0.7) / 0.005));
+    if (t > 0.705) v = mix(mix(0.6, 0.85, dark), mix(0.4, 0.45, dark), saturate((t - 0.705) / 0.01));
+    if (t > 0.715) v = mix(mix(0.4, 0.45, dark), 0.2, saturate((t - 0.715) / 0.015));
+    if (t > 0.73) v = mix(0.2, 0.08, saturate((t - 0.73) / 0.02));
+    if (t > 0.75) v = mix(0.08, mix(0.02, 0.03, dark), saturate((t - 0.75) / 0.03));
+    if (t > 0.78) v = mix(mix(0.02, 0.03, dark), 0.0, saturate((t - 0.78) / 0.04));
+    return v;
+}
+static inline float4 beam_blob(float4 acc, float2 p, float2 size, float rx, float ry, float cx, float cy, float3 c, float a) {
+    float al = a * saturate(1.0 - length((p - float2(cx, cy) * size) / float2(max(rx, 0.001), max(ry, 0.001))));
+    return float4(c * al, al) + acc * (1.0 - al);
+}
+static inline float3 beam_filter(float3 rgb, float hue_deg, float bright, float sat) {
+    float h = hue_deg * 0.01745329, c = cos(h), s = sin(h);
+    float3 r = float3(
+        dot(float3(0.213 + c * 0.787 - s * 0.213, 0.715 - c * 0.715 - s * 0.715, 0.072 - c * 0.072 + s * 0.928), rgb),
+        dot(float3(0.213 - c * 0.213 + s * 0.143, 0.715 + c * 0.285 + s * 0.140, 0.072 - c * 0.072 - s * 0.283), rgb),
+        dot(float3(0.213 - c * 0.213 - s * 0.787, 0.715 - c * 0.715 + s * 0.715, 0.072 + c * 0.928 + s * 0.072), rgb)) * bright;
+    return saturate(float3(
+        dot(float3(0.213 + 0.787 * sat, 0.715 - 0.715 * sat, 0.072 - 0.072 * sat), r),
+        dot(float3(0.213 - 0.213 * sat, 0.715 + 0.285 * sat, 0.072 - 0.072 * sat), r),
+        dot(float3(0.213 - 0.213 * sat, 0.715 - 0.715 * sat, 0.072 + 0.928 * sat), r)));
+}
+static inline float beam_sdf(float2 p, float2 b, float r) {
+    float2 q = abs(p) - b + float2(r, r);
+    return length(max(q, float2(0.0, 0.0))) + min(max(q.x, q.y), 0.0) - r;
+}
+// One layer, premultiplied, before its opacity. layer: 0 stroke ring, 1 inner glow, 2 bloom.
+// local = from the box centre; angle = turn 0..1; hue in degrees.
+static inline float4 beam_layer(float2 local, float2 half_size, float radius, float bw, float layer, float dark, float sm,
+                         float angle, float hue, float bright, float sat, float shadow_a, float edge_px, float blur) {
+    float2 size = half_size * 2.0;
+    float2 p = local + half_size;
+    float outer = beam_sdf(local, half_size, radius);
+    float outer_cov = 1.0 - smoothstep(-1.0, 0.0, outer);
+    float inner_cov = 1.0 - smoothstep(-1.0, 0.0, beam_sdf(local, half_size - float2(bw, bw), max(radius - bw, 0.0)));
+    float conic = fract(atan2(local.x, -local.y) / 6.28318531 + 1.0);
+    float t = fract(conic - angle);
+    if (layer > 1.5) { // bloom: the ring under blur(blur px), no window, no hue drift
+        float sg = max(blur, 0.5) * 1.41421356;
+        float band = 0.5 * (BEAM_ERF((outer + bw) / sg) - BEAM_ERF(outer / sg));
+        float a = beam_bloom(t, dark) * saturate(band);
+        float3 rgb = beam_filter(float3(dark, dark, dark), 0.0, bright, sat);
+        return float4(rgb * a, a);
+    }
+    bool inner = layer > 0.5;
+    float geom = inner ? outer_cov : outer_cov - inner_cov;
+    float mask = (inner && sm > 0.5) ? beam_mask_sm(t, dark) : beam_mask_md(t, dark);
+    if (inner && edge_px > 0.0) {
+        float ev = max(1.0 - p.y / edge_px, 1.0 - (size.y - p.y) / edge_px);
+        float eh = max(1.0 - p.x / edge_px, 1.0 - (size.x - p.x) / edge_px);
+        mask *= saturate(max(ev, 0.0) + max(eh, 0.0));
+    }
+    if (geom <= 0.0 || mask <= 0.001) return float4(0.0, 0.0, 0.0, 0.0);
+    float k = (inner && sm < 0.5) ? 0.9 : 1.0;
+    float4 acc = float4(0.0, 0.0, 0.0, 0.0);
+    if (sm < 0.5) {
+        acc = beam_blob(acc, p, size, floor(52.0 * k + 0.5), floor(48.0 * k + 0.5), 1.0, 0.271, float3(0.7059, 0.1569, 0.9412), inner ? 0.45 : 1.0);
+        acc = beam_blob(acc, p, size, floor(26.0 * k + 0.5), floor(42.0 * k + 0.5), 1.0, 0.271, float3(0.9412, 0.1961, 0.7059), inner ? 0.45 : 1.0);
+        acc = beam_blob(acc, p, size, floor(74.0 * k + 0.5), floor(32.0 * k + 0.5), 0.939, 0.0, float3(1.0, 0.4706, 0.1569), inner ? 0.45 : 1.0);
+        acc = beam_blob(acc, p, size, floor(85.0 * k + 0.5), floor(26.0 * k + 0.5), 0.55, 1.0, float3(0.1569, 0.549, 1.0), inner ? 0.45 : 1.0);
+        acc = beam_blob(acc, p, size, floor(180.0 * k + 0.5), floor(32.0 * k + 0.5), 0.744, 1.0, float3(0.3922, 0.2745, 1.0), inner ? 0.45 : 1.0);
+        acc = beam_blob(acc, p, size, floor(20.0 * k + 0.5), floor(35.0 * k + 0.5), 0.021, 0.683, float3(0.1176, 0.7255, 0.6667), inner ? 0.45 : 1.0);
+        acc = beam_blob(acc, p, size, floor(40.0 * k + 0.5), floor(70.0 * k + 0.5), 0.021, 0.683, float3(0.1961, 0.7843, 0.3137), inner ? 0.45 : 1.0);
+        acc = beam_blob(acc, p, size, floor(60.0 * k + 0.5), floor(35.0 * k + 0.5), 0.12, -0.05, float3(0.1569, 0.549, 1.0), inner ? 0.45 : 1.0);
+        acc = beam_blob(acc, p, size, floor(70.0 * k + 0.5), floor(40.0 * k + 0.5), 0.33, -0.074, float3(1.0, 0.1961, 0.3922), inner ? 0.45 : 1.0);
+    } else {
+        acc = beam_blob(acc, p, size, 11.0, 12.0, 1.0, 0.27, float3(1.0, 0.1961, 0.3922), inner ? 0.3 : 1.0);
+        acc = beam_blob(acc, p, size, 5.0, 10.0, 1.0, 0.27, float3(0.1569, 0.549, 1.0), inner ? 0.3 : 1.0);
+        acc = beam_blob(acc, p, size, 10.0, 18.0, 1.0, 0.27, float3(0.7059, 0.1569, 0.9412), inner ? 0.4 : 1.0);
+        acc = beam_blob(acc, p, size, 10.0, 17.0, 1.0, 0.27, float3(0.9412, 0.1961, 0.7059), inner ? 0.3 : 1.0);
+        acc = beam_blob(acc, p, size, 42.0, 7.0, 0.74, 1.0, float3(0.3922, 0.2745, 1.0), inner ? 0.35 : 1.0);
+        acc = beam_blob(acc, p, size, 59.0, 9.0, 0.72, -0.03, float3(1.0, 0.4706, 0.1569), inner ? 0.35 : 1.0);
+        acc = beam_blob(acc, p, size, 4.0, 8.0, 0.02, 0.68, float3(0.1176, 0.7255, 0.6667), inner ? 0.45 : 1.0);
+        acc = beam_blob(acc, p, size, 9.0, 18.0, 0.02, 0.68, float3(0.1961, 0.7843, 0.3137), inner ? 0.5 : 1.0);
+    }
+    if (!inner) {
+        float w = beam_white(t, dark);
+        acc = float4(float3(dark, dark, dark) * w, w) + acc * (1.0 - w);
+    } else if (shadow_a > 0.0 && blur > 0.0) { // inset shadow, strongest at the edge
+        float fall = saturate(1.0 + outer / (blur + 1.0));
+        float a = shadow_a * fall * fall;
+        acc = float4(float3(dark, dark, dark) * a, a) + acc * (1.0 - a);
+    }
+    if (acc.a <= 0.0001) return float4(0.0, 0.0, 0.0, 0.0);
+    float3 rgb = beam_filter(acc.rgb / acc.a, hue, bright, sat);
+    float a = acc.a * geom * mask;
+    return float4(rgb * a, a);
+}
+
 vertex VSOut diri_vs(
     uint vid [[vertex_id]],
     uint iid [[instance_id]],
@@ -154,12 +342,27 @@ vertex VSOut diri_vs(
     // Kind 2 (Shadow): expand by shadow_blur * 2.5
     // Kind 3 (RGBA Image): ZERO pad so UV [0..1] maps cleanly to image bounds with rounded SDF clip!
     float2 pos;
-    if ((q.kind > 0.5 && q.kind < 1.5) || q.kind > 2.5) {
+    bool beam = q.kind > 12.5 && q.kind < 13.5; // Kind 13: padded by its glow like a shadow
+    bool streak = q.kind > 14.5 && q.kind < 15.5;
+    bool seg = q.kind > 21.5 && q.kind < 22.5; // Kind 22: a piece of a line, padded like a rect
+    float2 uv0 = float2(q.u0, q.v0), uv1 = float2(q.u1, q.v1);
+    if (streak) {
+        // Kind 15: the glyph grown to hold its smear behind it and a little lead ahead, not
+        // snapped (it is moving); uv runs on past the glyph's own at the same rate.
+        float2 s = float2(q.corner_radius, q.border_width);
+        float2 o = float2(q.x, q.y), sz = float2(q.w, q.h);
+        float2 lo = o + min(min(-s, s * 0.15), float2(0.0)) - 1.0;
+        float2 hi = o + sz + max(max(-s, s * 0.15), float2(0.0)) + 1.0;
+        pos = mix(lo, hi, c);
+        float2 duv = (uv1 - uv0) / max(sz, float2(1e-3));
+        uv0 = float2(q.u0, q.v0) + (lo - o) * duv;
+        uv1 = float2(q.u0, q.v0) + (hi - o) * duv;
+    } else if (((q.kind > 0.5 && q.kind < 1.5) || q.kind > 2.5) && !beam && !seg) {
         // A hair past the half pixel, so letters of one word never round to different sides of it.
         float2 base = floor(float2(q.x, q.y) * u.scale + 0.502) / u.scale;
         pos = base + c * float2(q.w, q.h);
     } else {
-        float pad = (q.kind > 1.5) ? (q.shadow_blur * 2.5 + 2.0) : 1.0;
+        float pad = (q.kind > 1.5 && !seg) ? (q.shadow_blur * 2.5 + 2.0) : 1.0;
         pos = float2(q.x - pad, q.y - pad) + c * float2(q.w + pad * 2.0, q.h + pad * 2.0);
     }
     float2 center = float2(q.x + q.w * 0.5, q.y + q.h * 0.5);
@@ -173,9 +376,9 @@ vertex VSOut diri_vs(
     out.local_pos = pos - center;
     out.half_size = float2(q.w * 0.5, q.h * 0.5);
     out.screen_pos = pos;
-    out.uv = mix(float2(q.u0, q.v0), float2(q.u1, q.v1), c);
+    out.uv = mix(uv0, uv1, c);
     out.color = float4(q.r, q.g, q.b, q.a);
-    out.border_color = float4(q.border_r, q.border_g, q.border_b, q.border_a);
+    out.border_color = streak ? float4(q.u0, q.v0, q.u1, q.v1) : float4(q.border_r, q.border_g, q.border_b, q.border_a);
     out.clip_rect = float4(q.clip_x, q.clip_y, q.clip_w, q.clip_h);
     out.fade = float4(q.fade_y0, q.fade_y1, q.fade_size, 0.0);
     float ab = q.fade_ab;
@@ -184,7 +387,63 @@ vertex VSOut diri_vs(
     out.border_width = q.border_width;
     out.shadow_blur = q.shadow_blur;
     out.kind = q.kind;
+    out.dis_rect = float4(0.0);
+    out.dis_p = float4(0.0);
+    out.dis_ember = float4(0.0);
+    if (u.dissolve_n > 0.5) {
+        float fi = float(iid);
+        for (int k = 0; k < DIRI_DISSOLVE_MAX && float(k) < u.dissolve_n; k++) {
+            Dissolve d = u.dissolve[k];
+            if (fi >= d.p.x && fi < d.p.y) {
+                out.dis_rect = d.rect;
+                out.dis_p = float4(d.p.z, d.p.w, 0.0, 0.0);
+                out.dis_ember = u.ember;
+                break;
+            }
+        }
+    }
     return out;
+}
+
+// Glyph coverage at uv, nothing outside the glyph's own box in the atlas (kind 15).
+static inline float streak_cov(texture2d<float> atlas, sampler samp, float2 uv, float4 box) {
+    float2 lo = min(box.xy, box.zw), hi = max(box.xy, box.zw);
+    if (any(uv < lo) || any(uv > hi)) return 0.0;
+    return atlas.sample(samp, uv).r;
+}
+
+// ── Archive dissolve (archive_dissolve.odin) ────────────────────────────────
+// A settled row crumbles from its right end, where its Settle button is: each point of it goes when a
+// threshold sweeping right to left passes its own value, which is its distance from the right end
+// mixed with grainy noise (fine sand on soft clumps), so the front is ragged and grains go a little
+// ahead of it. A thin ember line rides the front on whatever the row drew there. The particles that
+// lift off are ordinary quads (archive_dissolve.odin); this only takes the row away.
+static inline float dis_hash(float2 cell) {
+    uint2 q = uint2(int2(cell) + int2(32768));
+    uint h = q.x * 1597334677u ^ q.y * 3812015801u;
+    h = (h ^ (h >> 16)) * 0x45d9f3bu;
+    h ^= h >> 16;
+    return float(h & 0xffffu) * (1.0 / 65535.0);
+}
+static inline float dis_vnoise(float2 p) {
+    float2 i = floor(p), f = fract(p);
+    f = f * f * (3.0 - 2.0 * f);
+    return mix(mix(dis_hash(i), dis_hash(i + float2(1, 0)), f.x), mix(dis_hash(i + float2(0, 1)), dis_hash(i + float2(1, 1)), f.x), f.y);
+}
+// The point's value; the CPU's particles use the same mix (AD_JAGGED).
+// `fill`: a plain rect (the row's backing): the line shows on it even where it is nearly clear.
+static inline float4 dis_mask(float4 c, float2 sp, float4 rect, float progress, float seed, float4 ember, bool fill) {
+    const float J = 0.26;
+    float u = saturate((rect.x + rect.z - sp.x) / max(rect.z, 1.0));
+    float2 o = float2(seed * 97.0, seed * 31.0);
+    float n = 0.62 * dis_vnoise((sp + o) / 4.5) + 0.38 * dis_hash(floor((sp + o) / 0.75));
+    float f = u * (1.0 - J) + n * J;
+    float d = f - mix(-0.02, 1.02, progress);
+    if (d < 0.0) return float4(0.0);
+    float heat = 1.0 - smoothstep(0.0, 2.6 / max(rect.z, 1.0), d);
+    float h = heat * heat * ember.a;
+    float a = fill && c.a > 0.0 ? mix(c.a, max(c.a, 0.8), h) : c.a;
+    return float4(mix(c.rgb * (a / max(c.a, 1e-4)), ember.rgb * a, h), a);
 }
 
 static inline float4 diri_shade(
@@ -194,7 +453,9 @@ static inline float4 diri_shade(
     texture2d<float> img_atlas,
     sampler img_samp,
     texture2d<float> snap_tex,
-    texture2d<float> video_tex
+    texture2d<float> video_tex,
+    texture2d<float> zoom_tex,
+    sampler zoom_samp
 ) {
     // Per-quad hardware clip rect
     if (in.clip_rect.z > 0.0 && in.clip_rect.w > 0.0) {
@@ -204,6 +465,89 @@ static inline float4 diri_shade(
             in.screen_pos.y > in.clip_rect.y + in.clip_rect.w) {
             discard_fragment();
         }
+    }
+
+    // Kind 15: a glyph of the prompt carried from the home's composer (home_send.odin), with its
+    // smear: the path it covered in the last instant, fading toward the tail. Red runs furthest
+    // back and blue a little ahead, so the tail splits like light through the wave's lens. At rest
+    // the smear is zero and it is kind 1 again. radius / border_width = smear in points (the way
+    // it moves), border = the glyph's uv box, shadow_blur = how much of the split shows.
+    if (in.kind > 14.5 && in.kind < 15.5) {
+        float4 box = in.border_color;
+        float2 duv = (box.zw - box.xy) / max(in.half_size * 2.0, float2(1e-3));
+        float2 s = float2(in.radius, in.border_width) * duv;
+        float c0 = streak_cov(atlas, samp, in.uv, box);
+        float3 acc = float3(0.0);
+        float wsum = 0.0;
+        // Taps start at a per-pixel offset, so a long smear reads as a blur and not a stack of copies.
+        float j = fract(52.9829189 * fract(dot(in.position.xy, float2(0.06711056, 0.00583715))));
+        for (int i = 0; i < 16; i++) {
+            float f = (float(i) + j) / 16.0;
+            float w = pow(1.0 - f * 0.92, 1.6);
+            acc.r += w * streak_cov(atlas, samp, in.uv + s * f, box);
+            acc.g += w * streak_cov(atlas, samp, in.uv + s * (f * 0.8), box);
+            acc.b += w * streak_cov(atlas, samp, in.uv + s * (f * 0.75 - 0.15), box);
+            wsum += w;
+        }
+        float3 ch = max(float3(c0), acc / wsum * 0.7);
+        float m = max(ch.r, max(ch.g, ch.b));
+        if (m < 0.002) discard_fragment();
+        float lum = dot(in.color.rgb, float3(0.2126, 0.7152, 0.0722));
+        float gamma = mix(1.0, 0.80, smoothstep(0.20, 0.82, lum));
+        float a = pow(m, gamma) * in.color.a;
+        float d = (ch.r - ch.b) / m; // > 0 the tail, < 0 the lead
+        float3 tint = d > 0.0 ? float3(1.0, 0.30, 0.34) : float3(0.28, 0.52, 1.0);
+        float3 rgb = mix(in.color.rgb, tint, saturate(abs(d) * 1.4) * in.shadow_blur);
+        return float4(rgb * a, a);
+    }
+
+    // Kind 22: one straight piece of a line (canvas_links.odin), ends cut square so the pieces of a
+    // curve meet without overlapping. border = its two ends from the quad's centre; radius / border
+    // width = thickness at either end; shadow_blur = distance along the whole line where it starts;
+    // uv.x = dash period (0 = solid), uv.y = the part of a period that is drawn. Thinner than a
+    // point it stays a point wide and gets fainter instead.
+    if (in.kind > 21.5 && in.kind < 22.5) {
+        float2 a = in.border_color.xy, b = in.border_color.zw, ab = b - a;
+        float l2 = max(dot(ab, ab), 1e-6);
+        float t = dot(in.local_pos - a, ab) / l2;
+        if (t < 0.0 || t >= 1.0) discard_fragment();
+        float len = sqrt(l2);
+        float dist = abs((in.local_pos.x - a.x) * ab.y - (in.local_pos.y - a.y) * ab.x) / len;
+        float w = mix(in.radius, in.border_width, t);
+        float k = min(w, 1.0);
+        w = max(w, 1.0);
+        float cov = saturate(w * 0.5 - dist + 0.5) * k;
+        if (in.uv.x > 0.0) {
+            float s = in.shadow_blur + t * len;
+            float q = s - floor(s / in.uv.x) * in.uv.x;
+            float on = in.uv.x * in.uv.y;
+            cov *= saturate(max(min(q, on - q), q - in.uv.x) + 0.5);
+        }
+        float a2 = in.color.a * cov;
+        if (a2 < 0.002) discard_fragment();
+        return float4(in.color.rgb * a2, a2);
+    }
+
+    // Kind 14: the open attachment at full size (attachment_zoom.odin). uv is the crop, which with
+    // the rect and radius morphs per frame from the thumbnail's square to the whole image. Mipmapped,
+    // so it doesn't shimmer while still small, and premultiplied as CoreGraphics decoded it.
+    if (in.kind > 13.5 && in.kind < 14.5) {
+        float d = sd_rounded_box(in.local_pos, in.half_size, in.radius);
+        float aa = max(fwidth(d), 0.5);
+        float cov = 1.0 - smoothstep(-aa * 0.5, aa * 0.5, d);
+        if (cov < 0.002) discard_fragment();
+        return zoom_tex.sample(zoom_samp, in.uv) * (in.color.a * cov);
+    }
+
+    // Kind 13: one goal-beam layer (goal_beam.odin). color = layer, dark, sm, opacity; uv = turn,
+    // hue degrees; border = brightness, saturation, inset-shadow alpha, edge fade px; shadow_blur =
+    // inset-shadow or bloom blur.
+    if (in.kind > 12.5 && in.kind < 13.5) {
+        float4 c = beam_layer(in.local_pos, in.half_size, in.radius, in.border_width, in.color.r, in.color.g, in.color.b,
+                              in.uv.x, in.uv.y, in.border_color.r, in.border_color.g, in.border_color.b, in.border_color.a, in.shadow_blur);
+        c *= saturate(in.color.a);
+        if (c.a < 0.002) discard_fragment();
+        return c;
     }
 
     // Kind 12: Hardware-decoded AVPlayer video frame (BGRA8Unorm) with rounded SDF clip + border
@@ -222,6 +566,116 @@ static inline float4 diri_shade(
             return float4(in.border_color.rgb * ba + pm * (1.0 - ba), ba + a * (1.0 - ba));
         }
         return float4(pm, a);
+    }
+
+    // Kind 20: the breath (approval_breath.odin), the edge light of a sidebar row whose agent waits
+    // for the person. The quad is the rounded rect grown by shadow_blur on every side. The
+    // light is the welcome wave's rim (wave.metal): a band inside the edge that thickens and thins in
+    // slow lumps travelling round it, a hairline on the edge and a faint halo outside, each colour
+    // channel set a little apart (the spectral split, widest where the band is thickest).
+    // color = tint and level, border_width = band width, uv.x = breath clock, uv.y = 1 in dark
+    // themes. border.rg = the spot the light gathers round (from the quad's centre), border.b = its
+    // reach.
+    if (in.kind > 19.5 && in.kind < 20.5) {
+        float2 p = in.local_pos;
+        float m = in.shadow_blur;
+        float2 hb = max(in.half_size - m, float2(1.0));
+        float d = sd_rounded_box(p, hb, in.radius);
+        // Deep inside nothing is lit: leave before the edge maths.
+        if (d > m || d < -in.border_width * 4.0) discard_fragment();
+        float t = in.uv.x;
+        float dark = in.uv.y;
+        float ang = atan2(p.y / hb.y, p.x / hb.x);
+        float lump = 0.5 + 0.5 * sin(ang * 2.0 + t * 0.31) * cos(ang * 3.0 - t * 0.19 + 1.3);
+        float thick = in.border_width * (0.55 + 0.9 * lump);
+        float split = 0.35 + 0.9 * lump; // points between neighbouring channels
+        float3 dd = float3(d + split, d, d - split); // red outermost, blue innermost
+        float3 inside = 1.0 - smoothstep(-0.6, 0.6, dd);
+        float3 k = max(-dd, 0.0) / thick;
+        float3 band = exp(-k * k) * inside * (0.55 + 0.45 * lump);
+        float3 ho = max(dd, 0.0) / (m * 0.45);
+        float3 halo = exp(-ho * ho) * (1.0 - inside) * 0.2;
+        float hair = (1.0 - smoothstep(0.4, 1.3, abs(d + 0.6))) * (0.3 + 0.35 * lump);
+        float3 light = (band + halo + hair) * in.color.a;
+        float q = length(p - float2(in.border_color.r, in.border_color.g)) / max(in.border_color.b, 1.0);
+        light *= 0.03 + 0.97 * exp(-q * q);
+        // The wave's "colorful" palette, slowly round the edge, under the waiting tint.
+        const float3 pal[7] = {
+            float3(1.0, 0.788, 0.082), float3(0.494, 0.769, 1.0), float3(0.706, 0.157, 0.902),
+            float3(0.922, 0.392, 0.627), float3(1.0, 0.690, 0.478), float3(0.604, 0.627, 1.0),
+            float3(0.498, 0.851, 0.933)};
+        float x = fract(ang * 0.15915494 + 0.5 + t * 0.025) * 7.0;
+        int i = min(int(x), 6);
+        float f = fract(x);
+        float3 hue = mix(pal[i], pal[i == 6 ? 0 : i + 1], f * f * (3.0 - 2.0 * f));
+        float3 col = mix(in.color.rgb, hue, 0.35);
+        col = mix(col, float3(1.0), hair / max(band.g + halo.g + hair, 1e-3) * 0.5 * dark);
+        float peak = mix(0.22, 0.3, dark);
+        float3 rgb = col * light * peak;
+        float lum = (light.r + light.g + light.b) * (1.0 / 3.0) * peak;
+        // Dark themes add the light; light themes lay it over, so it shows on white.
+        float a = saturate(lum * mix(1.0, 0.3, dark));
+        float n = fract(52.9829189 * fract(dot(in.position.xy, float2(0.06711056, 0.00583715)))) - 0.5;
+        rgb = max(rgb + n * (1.5 / 255.0) * step(0.002, lum), 0.0);
+        if (a < 0.001 && lum < 0.001) discard_fragment();
+        return float4(rgb, a);
+    }
+
+    // Kind 21: a state edge (state_edge.odin), round a sidebar row or a canvas card. The quad is the
+    // rounded rect grown by shadow_blur on every side. border.r = mode: 0 = working, a dotted line
+    // round the edge whose dots light in two short runs that march (border.g = the runs' head, in
+    // dots; border.b = dot spacing; border.a = dot radius; border_width = how far inside the edge the
+    // dots sit); 1 = done, a still ring on the edge with a soft halo outside, which a single light
+    // draws in from the left end to the right (border.g = how far, 0..1; 1 = at rest). color = tint
+    // and level, uv.x = 1 in dark themes, uv.y = 1 under Reduce Motion (the dots hold still).
+    if (in.kind > 20.5 && in.kind < 21.5) {
+        float2 p = in.local_pos;
+        float m = in.shadow_blur;
+        float2 hb = max(in.half_size - m, float2(1.0));
+        float rr = min(in.radius, min(hb.x, hb.y));
+        float d = sd_rounded_box(p, hb, rr);
+        if (d > m || d < -m) discard_fragment();
+        float per = 4.0 * (hb.x - rr) + 4.0 * (hb.y - rr) + 6.28318531 * rr;
+        float s = edge_s(p, hb, rr);
+        float dark = in.uv.x;
+        if (in.border_color.r < 0.5) {
+            float n = max(floor(per / max(in.border_color.b, 1.0) + 0.5), 6.0);
+            float gap = per / n;
+            float kf = floor(s / gap + 0.5);
+            float dist = length(float2(s - kf * gap, d + in.border_width));
+            float rad = in.border_color.a;
+            float cov = 1.0 - smoothstep(rad - 0.55, rad + 0.55, dist);
+            if (cov < 0.002) discard_fragment();
+            float k = kf - n * floor(kf / n);
+            float lit = in.uv.y > 0.5 ? 0.62 : edge_dot_level(k, n, in.border_color.g);
+            float a = cov * lit * in.color.a;
+            return float4(in.color.rgb * a, a);
+        }
+        float ring = 1.0 - smoothstep(0.25, 1.0, abs(d + 0.6));
+        float ho = max(d, 0.0) / (m * 0.45);
+        float halo = exp(-ho * ho) * 0.3 * smoothstep(-0.5, 0.5, d);
+        float hi = max(-d, 0.0) / (m * 0.25);
+        float inner = exp(-hi * hi) * 0.1;
+        float rest = ring * 0.65 + halo + inner;
+        float pr = saturate(in.border_color.g);
+        float lit = rest;
+        float spot = 0.0;
+        if (pr < 1.0) {
+            float ex = hb.x - rr, ey = hb.y - rr, qa = 1.57079633 * rr;
+            float dl = abs(s - (3.0 * ex + 3.0 * qa + 3.0 * ey)); // from the left end, either way round
+            dl = min(dl, per - dl);
+            float e = pr * pr * (3.0 - 2.0 * pr);
+            float behind = e * (per * 0.5 + 48.0) - dl;
+            spot = exp(-(behind / 16.0) * (behind / 16.0));
+            lit = rest * smoothstep(-6.0, 28.0, behind) + spot * (ring * 0.9 + halo * 1.8 + inner * 2.5);
+        }
+        lit *= in.color.a;
+        if (lit < 0.002) discard_fragment();
+        float3 col = mix(in.color.rgb, float3(1.0), spot * 0.55 * dark);
+        float a = saturate(lit * mix(1.0, 0.45, dark));
+        float n = fract(52.9829189 * fract(dot(in.position.xy, float2(0.06711056, 0.00583715)))) - 0.5;
+        float3 rgb = max(col * lit * mix(0.9, 0.75, dark) + n * (1.5 / 255.0), 0.0);
+        return float4(rgb, a);
     }
 
     // Kind 9: theme canvas field. x = hue 0..360, y = chroma (uv.y at the top) .. 0, lightness uv.x.
@@ -278,12 +732,12 @@ static inline float4 diri_shade(
         return float4(rgb * a, a);
     }
 
-    // Kind 13: one bounce of the screensaver (screensaver.odin) lighting the window's edge. The rim
+    // Kind 23: one bounce of the screensaver (screensaver.odin) lighting the window's edge. The rim
     // runs out both ways from where the mark hit and fades; a corner hit runs it all the way round.
     // uv.x = where it hit, along the edge; uv.y = seconds since; border_width = window corner radius;
     // shadow_blur = seconds since the screensaver came on (the colours' flow); border_color.r = 1
     // for a corner.
-    if (in.kind > 12.5 && in.kind < 13.5) {
+    if (in.kind > 22.5 && in.kind < 23.5) {
         float2 hs = in.half_size;
         float2 e = ss_edge(in.local_pos, hs, in.border_width);
         float inset = max(e.x, 0.0);
@@ -320,8 +774,8 @@ static inline float4 diri_shade(
         return float4(pm, a);
     }
 
-    // Kind 14: an alpha mask from the image atlas, tinted with color (the screensaver's mark).
-    if (in.kind > 13.5 && in.kind < 14.5) {
+    // Kind 24: an alpha mask from the image atlas, tinted with color (the screensaver's mark).
+    if (in.kind > 23.5 && in.kind < 24.5) {
         float m = img_atlas.sample(img_samp, in.uv).a;
         float a = m * in.color.a;
         if (a < 0.002) discard_fragment();
@@ -359,6 +813,16 @@ static inline float4 diri_shade(
     // Kind 1: Native Apple CoreGraphics smoothed R8 glyph (4-phase subpixel positioned)
     if (in.kind > 0.5 && in.kind < 1.5) {
         float cov = atlas.sample(samp, in.uv).r;
+        // Drawn smaller than rasterised (canvas.odin miniatures): average the texels under the
+        // pixel instead of picking one, so shrunken text stays smooth. Text at its own size has
+        // one texel per pixel and never takes this branch.
+        float2 fw = fwidth(in.uv);
+        float2 fp = fw * float2(atlas.get_width(), atlas.get_height());
+        if (max(fp.x, fp.y) > 1.25) {
+            float2 d = fw * 0.25;
+            cov = 0.25 * (atlas.sample(img_samp, in.uv + float2(-d.x, -d.y)).r + atlas.sample(img_samp, in.uv + float2(d.x, -d.y)).r +
+                          atlas.sample(img_samp, in.uv + float2(-d.x, d.y)).r + atlas.sample(img_samp, in.uv + float2(d.x, d.y)).r);
+        }
         if (cov < 0.002) discard_fragment();
         // Light mode: pure CoreGraphics coverage (gamma 1.0);
         // Dark mode: smooth optical lift down to 0.80 to match CoreGraphics light-on-dark stem dilation
@@ -409,14 +873,20 @@ fragment float4 diri_fs(
     texture2d<float> img_atlas [[texture(1)]],
     sampler img_samp [[sampler(1)]],
     texture2d<float> snap_tex [[texture(2)]],
-    texture2d<float> video_tex [[texture(3)]]
+    texture2d<float> video_tex [[texture(3)]],
+    texture2d<float> zoom_tex [[texture(4)]],
+    sampler zoom_samp [[sampler(2)]]
 ) {
-    float4 c = diri_shade(in, atlas, samp, img_atlas, img_samp, snap_tex, video_tex);
+    float4 c = diri_shade(in, atlas, samp, img_atlas, img_samp, snap_tex, video_tex, zoom_tex, zoom_samp);
     if (in.fade.z > 0.0) {
         float y = in.screen_pos.y;
         float t0 = saturate((y - in.fade.x) / in.fade.z);
         float t1 = saturate((in.fade.y - y) / in.fade.z);
         c *= (1.0 - in.fade_k.x * (1.0 - t0)) * (1.0 - in.fade_k.y * (1.0 - t1));
+    }
+    if (in.dis_rect.z > 0.0) {
+        c = dis_mask(c, in.screen_pos, in.dis_rect, in.dis_p.x, in.dis_p.y, in.dis_ember, in.kind < 0.5);
+        if (c.a < 0.002) discard_fragment();
     }
     return c;
 }

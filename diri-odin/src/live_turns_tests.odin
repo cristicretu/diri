@@ -392,19 +392,20 @@ LIVE_PNG_OUT :: #config(LIVE_PNG_OUT, "")
 test_live_composer_png :: proc(t: ^testing.T) {
 	when LIVE_PNG_OUT == "" do return
 	defer free_all(context.temp_allocator)
-	W, H :: f32(720), f32(780)
+	W, H :: f32(720), f32(870)
 	testing.expect(t, diri_os_headless_init(2.0, 1.0), "Metal headless")
 	os.make_directory(LIVE_PNG_OUT)
 	app := &g_app
 	spec := model_spec_by_id("claude-opus-5-5")
-	Shot :: struct {label, draft: string, th: Store_Thread, queued: bool}
+	Shot :: struct {label, draft: string, th: Store_Thread, queued: bool, steer: bool}
 	shots := [?]Shot{
-		{"Idle", "", {}, false},
-		{"Only subagents running", "", {background = true, live_ok = true}, false},
-		{"Only subagents running, with a draft", "and check the tests too", {background = true, live_ok = true}, false},
-		{"Main agent working, with a draft", "and check the tests too", {running = true, live_ok = true}, false},
-		{"Main agent working, one queued", "", {running = true, live_ok = true}, true},
-		{"Steering would end a subagent, one queued", "and check the tests too", {running = true}, true},
+		{"Idle", "", {}, false, false},
+		{"Only subagents running", "", {background = true, live_ok = true}, false, false},
+		{"Only subagents running, with a draft", "and check the tests too", {background = true, live_ok = true}, false, false},
+		{"Main agent working, with a draft", "and check the tests too", {running = true, live_ok = true}, false, false},
+		{"Main agent working, steering a draft", "and check the tests too", {running = true, live_ok = true}, false, true},
+		{"Main agent working, one queued", "", {running = true, live_ok = true}, true, false},
+		{"Steering would end a subagent, one queued", "and check the tests too", {running = true}, true, false},
 	}
 	for dark in ([2]bool{true, false}) {
 		qcap: i32
@@ -419,6 +420,7 @@ test_live_composer_png :: proc(t: ^testing.T) {
 			field_clear(&app.composer_field)
 			_ = field_append_text(&app.composer_field, s.draft, true)
 			app.client.has_state = true
+			app.followup_mode = s.steer ? .Steer : .Queue
 			draw_text(&dl, s.label, 20, y, 11.5, th.text_muted, .Regular)
 			y += 18 + (s.queued ? 44 : 0)
 			r := Rect{20, y, W - 40, 72}
@@ -431,6 +433,7 @@ test_live_composer_png :: proc(t: ^testing.T) {
 			y += 72 + 16
 		}
 		field_clear(&app.composer_field)
+		app.followup_mode = .Queue
 		bg := th.surfaces[0]
 		bg[3] = 1
 		path := fmt.tprintf("%s/composer-%s.png", LIVE_PNG_OUT, dark ? "dark" : "light")
@@ -523,4 +526,161 @@ test_live_claude_split_reply_png :: proc(t: ^testing.T) {
 	bg[3] = 1
 	path := fmt.tprintf("%s/split-reply.png", LIVE_PNG_OUT)
 	testing.expect(t, diri_os_headless_render_png(strings.clone_to_cstring(path, context.temp_allocator), dl.count, W, H, &bg[0]), path)
+}
+
+@(test)
+test_steered_away_reply_is_hidden :: proc(t: ^testing.T) {
+	m := Store_Message{text = STEERED_TEXT}
+	testing.expect(t, reply_steered_away(&m, false, "t-steer", 1), "a steered reply with nothing in it is not drawn")
+	testing.expect(t, !reply_steered_away(&m, true, "t-steer", 1), "a live reply is always drawn")
+	m.from_user = true
+	testing.expect(t, !reply_steered_away(&m, false, "t-steer", 1), "a person's message is always drawn")
+	m.from_user = false
+	append(&m.steps, "Read main.odin")
+	defer delete(m.steps)
+	testing.expect(t, !reply_steered_away(&m, false, "t-steer", 1), "work done before the steer stays visible")
+	w := Store_Message{text = "Half an answer"}
+	testing.expect(t, !reply_steered_away(&w, false, "t-steer", 1), "words written before the steer stay visible")
+
+	// A tagged agent's block, replaced by a second tag before it said anything.
+	b := Store_Message{text = STEERED_TEXT, mention = {is_cross_agent = true, child_thread_id = "t-child"}}
+	testing.expect(t, reply_steered_away(&b, false, "t-steer", 1), "a replaced block with nothing in it is not drawn")
+	b.mention.pending = true
+	testing.expect(t, !reply_steered_away(&b, false, "t-steer", 1), "a block still typing is drawn")
+
+	// The hidden reply doesn't head the next one: after it, the same agent starts fresh.
+	msgs := [?]Store_Message{
+		{from_user = true, text = "do X"},
+		{text = STEERED_TEXT, model_id = "claude-opus-5-5"},
+		{text = "done", model_id = "codex"},
+	}
+	testing.expect_value(t, reply_head_kind(msgs[:], 2, "claude-opus-5-5"), Reply_Head.First)
+}
+
+// A child whose agent ends its turn while its subagents run on: the parent's chat gets the reply
+// when the turn ends, not when the process does, and once only.
+@(test)
+test_live_child_reply_reaches_parent_at_turn_end :: proc(t: ^testing.T) {
+	defer free_all(context.temp_allocator)
+	l: Live_Test
+	_, _ = live_test_begin(&l)
+	defer live_test_end(&l)
+	d := &l.d
+	append(&d.state.threads, Store_Thread{id = strings.clone("t-parent"), title = strings.clone("Parent"), model_id = strings.clone("claude-opus-5-5"), group_idx = -1})
+	d.state.threads[0].parent_id = strings.clone("t-parent")
+	d.state.threads[0].turn_by = strings.clone("t-parent") // the parent's agent opened it
+
+	feed(&l, replay("m-one"))
+	started, ended := AGENT_STARTED, AGENT_ENDED
+	feed(&l, ..started[:])
+	feed(&l, says("Found it."), TURN_OVER)
+	th := &d.state.threads[store_find_thread(&d.state, "t-live")]
+	testing.expect(t, !th.running && d.jobs[0].stdin_fd > 0, "the main turn is over, its process is not")
+	p := &d.state.threads[store_find_thread(&d.state, "t-parent")]
+	testing.expect_value(t, len(p.messages), 1)
+	if len(p.messages) == 1 {
+		testing.expect_value(t, p.messages[0].text, "Found it.")
+		testing.expect(t, p.messages[0].mention.relay, "the parent's agent gets it with its next turn")
+		testing.expect_value(t, p.messages[0].mention.child_thread_id, "t-live")
+	}
+
+	// The process ends later: nothing more is posted.
+	feed(&l, ..ended[:])
+	d.jobs[0].live.idle = true
+	_ = live_finish(d, &d.jobs[0])
+	p = &d.state.threads[store_find_thread(&d.state, "t-parent")]
+	testing.expect_value(t, len(p.messages), 1)
+}
+
+// A reply posted in this chat by a session its agent started.
+@(private = "file")
+post_relay :: proc(d: ^Daemon, text: string) {
+	th := &d.state.threads[store_find_thread(&d.state, "t-live")]
+	append(&th.messages, Store_Message{text = strings.clone(text), model_id = strings.clone("gpt-6.2-astra"), mention = Message_Mention_Info{
+		is_cross_agent = true, relay = true, child_thread_id = strings.clone("t-kid"), parent_thread_id = strings.clone("t-live"),
+	}})
+	th.relay_check = true
+}
+
+// The agent is mid-turn when a reply arrives: nothing interrupts it. Its turn ends (subagents run
+// on, so the process stays): the reply goes in as the next message, with no message in the
+// person's name, and the agent's answer follows the reply in the chat.
+@(test)
+test_relay_waits_for_the_turn_then_goes_in :: proc(t: ^testing.T) {
+	defer free_all(context.temp_allocator)
+	l: Live_Test
+	_, _ = live_test_begin(&l)
+	defer live_test_end(&l)
+	d := &l.d
+	append(&d.state.threads, Store_Thread{id = strings.clone("t-kid"), title = strings.clone("Check the tests"), parent_id = strings.clone("t-live"), group_idx = -1})
+	feed(&l, replay("m-one"))
+	started := AGENT_STARTED
+	feed(&l, ..started[:])
+
+	post_relay(d, "All 12 pass.")
+	daemon_relay_pump(d)
+	testing.expect_value(t, live_test_written(&l), "")
+
+	feed(&l, says("Started the check."), TURN_OVER)
+	daemon_relay_pump(d)
+	w := live_test_written(&l)
+	testing.expect(t, strings.contains(w, "All 12 pass.") && strings.contains(w, `\"Check the tests\" (Diri session t-kid) finished`), w)
+	th := &d.state.threads[store_find_thread(&d.state, "t-live")]
+	testing.expect_value(t, len(th.messages), 4) // one, the first answer, the reply, the answer to come
+	for &m in th.messages[1:] do testing.expect(t, !m.from_user, "nothing in the person's name")
+	testing.expect(t, !th.messages[2].mention.relay, "the agent has it")
+	testing.expect(t, th.running, "its turn is on")
+	testing.expectf(t, strings.has_suffix(th.messages[3].jid, ".a") && th.messages[2].jid == th.messages[3].jid[:len(th.messages[3].jid) - 2], "the turn answers the reply: %s %s", th.messages[2].jid, th.messages[3].jid)
+	k := strings.clone(th.messages[2].jid, context.temp_allocator)
+	testing.expect(t, strings.contains(w, k), "the agent's echo finds the turn")
+
+	// Once only.
+	th.relay_check = true
+	daemon_relay_pump(d)
+	testing.expect_value(t, live_test_written(&l), "")
+}
+
+// Stop holds replies until the person writes; that message carries them in front of it.
+@(test)
+test_relay_held_after_stop :: proc(t: ^testing.T) {
+	defer free_all(context.temp_allocator)
+	l: Live_Test
+	_, _ = live_test_begin(&l)
+	defer live_test_end(&l)
+	d := &l.d
+	spec := model_spec_by_id("claude-opus-5-5")
+	feed(&l, replay("m-one"))
+	started := AGENT_STARTED
+	feed(&l, ..started[:])
+	feed(&l, says("On it."), TURN_OVER)
+	d.state.threads[0].relay_held = true // what Stop leaves (daemon_stop_thread)
+
+	post_relay(d, "Done: 3 files.")
+	daemon_relay_pump(d)
+	testing.expect_value(t, live_test_written(&l), "")
+	testing.expect(t, d.state.threads[0].messages[len(d.state.threads[0].messages) - 1].mention.relay, "still owed")
+
+	testing.expect_value(t, daemon_submit(d, 0, spec, "what did it find?", "", nil), Send_Choice.Live)
+	w := live_test_written(&l)
+	testing.expect(t, strings.contains(w, "Done: 3 files.") && strings.contains(w, "what did it find?"), w)
+	th := &d.state.threads[0]
+	testing.expect(t, !th.relay_held, "the person spoke")
+	testing.expect_value(t, th.messages[len(th.messages) - 2].text, "what did it find?") // the chat shows only what they typed
+	testing.expect_value(t, group_relay_due(th), -1)
+}
+
+// The person's queued message goes before a reply turn.
+@(test)
+test_relay_after_the_persons_queue :: proc(t: ^testing.T) {
+	defer free_all(context.temp_allocator)
+	l: Live_Test
+	_, _ = live_test_begin(&l)
+	defer live_test_end(&l)
+	d := &l.d
+	feed(&l, replay("m-one"), says("Hi."), TURN_OVER)
+	th := &d.state.threads[0]
+	append(&th.queued, Queued_Message{id = strings.clone("q1"), prompt = strings.clone("next"), model_id = strings.clone("claude-opus-5-5")})
+	post_relay(d, "Ready.")
+	testing.expect(t, !daemon_relay_turn(d, 0), "the queue first")
+	testing.expect(t, d.state.threads[0].messages[len(d.state.threads[0].messages) - 1].mention.relay, "still owed")
 }

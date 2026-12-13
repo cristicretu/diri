@@ -1,5 +1,6 @@
 package diri
 
+import "core:fmt"
 import "core:strings"
 import "core:testing"
 
@@ -16,8 +17,9 @@ settings_rows_y :: proc(app: ^App_State, pane: Rect) -> f32 {
 	return pane.y + 96 + settings_content_shift(app.settings_tab) - (app.settings_tab == 0 ? app.settings_scroll.offset : 0)
 }
 
-// Pages with a list that can outgrow the dialog: General (always allowed), Computer use (learned tasks).
-settings_tab_scrolls :: proc(tab: int) -> bool {return tab == 0 || tab == SETTINGS_TAB_CUA}
+// Pages with a list that can outgrow the dialog: General (always allowed), Computer use (learned tasks),
+// Keyboard, MCP servers.
+settings_tab_scrolls :: proc(tab: int) -> bool {return tab == 0 || tab == SETTINGS_TAB_CUA || tab == SETTINGS_TAB_KEYBOARD || tab == SETTINGS_TAB_MCP}
 
 // The part of the pane those scroll in: all of it under the title.
 settings_general_vp :: proc(pane: Rect) -> Rect {
@@ -243,4 +245,121 @@ test_general_rows_move_with_the_scroll :: proc(t: ^testing.T) {
 	testing.expect(t, !rect_contains(settings_general_vp(down.pane_r), down.row_sel_r[0].x + 4, down.row_sel_r[0].y + 4), "under the title: takes no clicks")
 	app.settings_tab = 1
 	testing.expect_value(t, compute_settings_geom(app, 1280, 800).row_sel_r[0].y, top.row_sel_r[0].y)
+}
+
+// ── General: short rows, two views behind a row each, the version last ──
+// "Always allowed" and "Worktree cleanup" are lists and rule sets that grow; on General they are
+// one row each that opens its own view in the same pane (title gets a back arrow, Esc returns).
+// About was a page with one line, so the version and update button close out General instead.
+
+Settings_Sub :: enum u8 {None, Always_Allowed, Worktrees}
+
+Settings_General_UI :: struct {
+	sub:       Settings_Sub,
+	back_r:    Rect,
+	allowed_r: Rect,
+	wtc_r:     Rect,
+}
+
+g_set_gen: Settings_General_UI
+
+settings_sub_title :: proc(sub: Settings_Sub) -> string {
+	switch sub {
+	case .None:           return ""
+	case .Always_Allowed: return "Always allowed"
+	case .Worktrees:      return "Worktree cleanup"
+	}
+	return ""
+}
+
+settings_open_sub :: proc(app: ^App_State, sub: Settings_Sub) {
+	g_set_gen.sub = sub
+	app.settings_scroll.offset = 0
+}
+
+// A view only lives while General is the open page.
+settings_sub_sync :: proc(app: ^App_State) {
+	if app.settings_tab != 0 || !behavior_is_open(&app.beh, ID_SETTINGS_DIALOG) do g_set_gen.sub = .None
+}
+
+// The pane title: the page's, or a back arrow and the open view's.
+settings_title_draw :: proc(dl: ^Draw_List, title: string, px, y, w: f32, th: ^Theme, mx, my: f32, live: bool) {
+	g_set_gen.back_r = {}
+	if g_set_gen.sub == .None {
+		draw_text_ellipsized(dl, title, px, Rect{px, y, w, 24}, w, 17.0, th.text, .Medium)
+		return
+	}
+	sub := settings_sub_title(g_set_gen.sub)
+	g_set_gen.back_r = Rect{px - 6, y - 2, 28 + measure_text(sub, 17.0, .Medium) + 8, 28}
+	hov := live && rect_contains(g_set_gen.back_r, mx, my)
+	if hov do draw_rect(dl, g_set_gen.back_r, th.hover_fill, 8.0)
+	draw_ui_icon(dl, .Chevron_Left, px + 6, y + 12, 13.0, hov ? th.text : th.text_secondary)
+	draw_text_ellipsized(dl, sub, px + 22, Rect{px + 22, y, w - 22, 24}, w - 22, 17.0, th.text, .Medium)
+	tip(g_set_gen.back_r, title, "Esc", 9500, !live)
+}
+
+// Under General's rows: a row for each view that has something in it, then the version.
+settings_general_extras_draw :: proc(dl: ^Draw_List, app: ^App_State, px, y, pw: f32, th: ^Theme, mx, my: f32, live: bool) -> (end: f32) {
+	u := &g_set_gen
+	u.allowed_r, u.wtc_r = {}, {}
+	pitch := SETTINGS_GENERAL_PITCH
+	cy := y
+	link :: proc(dl: ^Draw_List, label, value, tip_s: string, px, cy, pw: f32, th: ^Theme, mx, my: f32, live: bool, tip_id: int) -> Rect {
+		draw_rect(dl, Rect{px, cy - SETTINGS_GENERAL_GAP, pw, 1}, th.border)
+		r := Rect{px - 8, cy, pw + 16, 34}
+		hov := live && rect_contains(r, mx, my)
+		if hov do draw_rect(dl, r, th.hover_fill, 8.0)
+		lr := Rect{px, cy + 7, measure_text(label, 13.5, .Regular) + 4, 20}
+		draw_text_ellipsized(dl, label, px, lr, pw - 80, 13.5, th.text, .Regular)
+		if len(tip_s) > 0 do tip(lr, tip_s, "", tip_id, !live)
+		draw_ui_icon(dl, .Chevron_Right, px + pw - 6, cy + 17, 12.0, hov ? th.text : th.text_muted)
+		if len(value) > 0 do draw_text_right(dl, value, Rect{px, cy, pw - 22, 34}, 0, 13.0, th.text_muted, .Regular)
+		return r
+	}
+	if n := len(app.client.state.approval_rules); n > 0 {
+		u.allowed_r = link(dl, "Always allowed", fmt.tprintf("%d", n), "", px, cy, pw, th, mx, my, live, 9501)
+		cy += pitch
+	}
+	if wtc_settings_poll(app) {
+		u.wtc_r = link(dl, "Worktree cleanup", "", "Only worktrees Diri made. Their branches are kept.", px, cy, pw, th, mx, my, live, 9502)
+		cy += pitch
+	}
+	// The version and its update button, where About used to be.
+	draw_rect(dl, Rect{px, cy - SETTINGS_GENERAL_GAP, pw, 1}, th.border)
+	app.settings_update_btn_r = update_row_draw(dl, app, Rect{px, cy + 1, pw, 32}, th, mx, my, live) // update_row.odin
+	cy += 34
+	if go_back_available() do cy += 16 + go_back_draw(dl, app, Rect{px, cy + 16, pw, 32}, th, mx, my, live) // go_back.odin
+	return cy
+}
+
+// Clicks on General that aren't a row's control. `vp` is where the rows scroll.
+settings_general_click :: proc(app: ^App_State, vp: Rect, x, y: f32) -> bool {
+	u := &g_set_gen
+	if u.sub != .None {
+		if u.back_r.w > 0 && rect_contains(u.back_r, x, y) {
+			settings_open_sub(app, .None)
+			return true
+		}
+		return false
+	}
+	if !rect_contains(vp, x, y) do return false // scrolled under the title
+	switch {
+	case u.allowed_r.w > 0 && rect_contains(u.allowed_r, x, y):
+		settings_open_sub(app, .Always_Allowed)
+	case u.wtc_r.w > 0 && rect_contains(u.wtc_r, x, y):
+		settings_open_sub(app, .Worktrees)
+	case app.settings_update_btn_r.w > 0 && rect_contains(app.settings_update_btn_r, x, y):
+		update_row_press(app) // update_row.odin
+	case go_back_click(x, y): // go_back.odin
+	case:
+		return false
+	}
+	return true
+}
+
+// Esc in a view goes back to General before it closes Settings.
+settings_general_escape :: proc(app: ^App_State) -> bool {
+	if g_set_gen.sub == .None || app.settings_tab != 0 || !behavior_is_open(&app.beh, ID_SETTINGS_DIALOG) do return false
+	settings_open_sub(app, .None)
+	return true
 }

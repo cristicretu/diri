@@ -162,12 +162,26 @@ final class ChatStore {
         Task { await deliver(item.id) }
     }
 
+    /// Words said in voice mode, under the id voice mode chose for them. The
+    /// draft is left alone.
+    func sendSpoken(_ text: String, id: String) {
+        guard !text.isEmpty, !outbox.contains(where: { $0.id == id }) else { return }
+        outbox.append(Outgoing(id: id, text: text, state: .sending))
+        Task { await deliver(id) }
+    }
+
     /// With a Mac that delivers each id once, a lost reply is simply retried.
     /// Without that promise the person decides: it may have arrived.
     func deliver(_ id: String) async {
         while let index = outbox.firstIndex(where: { $0.id == id }) {
             outbox[index].state = .sending
-            guard let client = model.client(for: sessionID) else { return }
+            guard let client = model.client(for: sessionID) else {
+                // No Mac answering right now: wait for one rather than sit at "sending".
+                outbox[index].state = features.contains("sendOnce") ? .waiting : .uncertain
+                guard features.contains("sendOnce") else { return }
+                try? await Task.sleep(for: .seconds(3))
+                continue
+            }
             do {
                 try await client.sendMessage(
                     outbox[index].text, to: sessionID, id: id, steer: outbox[index].steer, attachments: outbox[index].attachments

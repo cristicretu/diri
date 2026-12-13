@@ -330,9 +330,16 @@ mcp_inject_env_and_args :: proc(
 
 	suffix := len(spec.session_id) > 0 ? fmt.tprintf("-%s", mcp_safe_filename_suffix(spec.session_id)) : ""
 
+	// Shared MCP servers (mcpx_inject.odin): entries next to Diri's own, in the agent's format.
+	plan, has_plan := mcpx_inject_plan(spec.session_id)
+	if has_plan && target == .Codex {
+		append(&res.env_vars, Mcp_Env_Pair{strings.clone(MCPX_TOKEN_ENV, allocator), strings.clone(plan.token, allocator)})
+	}
+
 	switch target {
 	case .Claude:
 		cfg_json := mcp_build_claude_config_json(exe, sock, spec.session_id, context.temp_allocator)
+		if has_plan do cfg_json = mcpx_splice(cfg_json, mcpx_claude_entries(&plan))
 		fname := fmt.tprintf("claude-mcp%s.json", suffix)
 		cfg_path := ""
 		if write_files {
@@ -346,6 +353,7 @@ mcp_inject_env_and_args :: proc(
 			res.config_path = cfg_path
 			append(&res.extra_args, strings.clone("--mcp-config", allocator))
 			append(&res.extra_args, strings.clone(cfg_path, allocator))
+			if has_plan && plan.only_diri do append(&res.extra_args, strings.clone("--strict-mcp-config", allocator))
 		}
 
 	case .Codex:
@@ -354,11 +362,13 @@ mcp_inject_env_and_args :: proc(
 			append(&res.extra_args, a)
 		}
 		delete(codex_args)
+		if has_plan do mcpx_codex_args(&plan, &res.extra_args, allocator)
 
 	case .Agy:
 		// `agy` CLI does NOT accept `--mcp-config` (it reads MCP servers from its own config / `agy mcp add`),
 		// so expose the generated JSON path strictly via `DIRI_MCP_CONFIG` env without passing invalid CLI flags!
 		cfg_json := mcp_build_claude_config_json(exe, sock, spec.session_id, context.temp_allocator)
+		if has_plan do cfg_json = mcpx_splice(cfg_json, mcpx_claude_entries(&plan, exe))
 		fname := fmt.tprintf("agy-mcp%s.json", suffix)
 		cfg_path := ""
 		if write_files {
@@ -375,6 +385,7 @@ mcp_inject_env_and_args :: proc(
 
 	case .Pi:
 		cfg_json := mcp_build_claude_config_json(exe, sock, spec.session_id, context.temp_allocator)
+		if has_plan do cfg_json = mcpx_splice(cfg_json, mcpx_claude_entries(&plan, exe))
 		fname := fmt.tprintf("pi-mcp%s.json", suffix)
 		cfg_path := ""
 		if write_files {
@@ -392,10 +403,16 @@ mcp_inject_env_and_args :: proc(
 
 	case .OpenCode:
 		oc_json := mcp_build_opencode_config_json(exe, sock, spec.session_id, allocator)
+		if has_plan {
+			spliced := mcpx_splice(oc_json, mcpx_opencode_entries(&plan), allocator)
+			delete(oc_json, allocator)
+			oc_json = spliced
+		}
 		append(&res.env_vars, Mcp_Env_Pair{strings.clone("OPENCODE_CONFIG_CONTENT", allocator), oc_json})
 
 	case .Cursor, .Generic:
 		cfg_json := mcp_build_claude_config_json(exe, sock, spec.session_id, context.temp_allocator)
+		if has_plan do cfg_json = mcpx_splice(cfg_json, mcpx_claude_entries(&plan, exe))
 		fname := fmt.tprintf("diri-mcp%s.json", suffix)
 		if write_files {
 			if written, ok := mcp_write_config_file_atomic(dir, fname, cfg_json, allocator); ok {
@@ -470,7 +487,6 @@ mcp_parse_state_frame :: proc(line: string, out: ^Mcp_State_Snapshot) -> bool {
 	return true
 }
 
-@(private = "file")
 mcp_uds_read_line :: proc(fd: i32, rx_buf: ^[dynamic]u8, timeout_ms: i32, allocator := context.temp_allocator) -> (line: string, ok: bool) {
 	elapsed: i32 = 0
 	tmp: [4096]u8
@@ -1268,7 +1284,7 @@ mcp_tool_read_session :: proc(srv: ^Mcp_Server, args: json.Object, allocator: me
 }
 
 @(private = "file")
-mcp_format_wait_result :: proc(th: ^Store_Thread, settled, timed_out: bool, allocator: mem.Allocator) -> string {
+mcp_format_wait_result :: proc(th: ^Store_Thread, settled, timed_out: bool, allocator: mem.Allocator, note := "") -> string {
 	latest := mcp_latest_assistant_response(th)
 	sb: strings.Builder
 	strings.builder_init(&sb, allocator)
@@ -1288,6 +1304,10 @@ mcp_format_wait_result :: proc(th: ^Store_Thread, settled, timed_out: bool, allo
 	json_write_str(&sb, th.last_error)
 	fmt.sbprintf(&sb, ",\"message_count\":%d,\"response\":", len(th.messages))
 	json_write_str(&sb, latest)
+	if len(note) > 0 {
+		strings.write_string(&sb, ",\"new_message\":true,\"note\":")
+		json_write_str(&sb, note)
+	}
 	strings.write_byte(&sb, '}')
 	return strings.to_string(sb)
 }
@@ -1317,6 +1337,8 @@ mcp_tool_wait_for_session :: proc(srv: ^Mcp_Server, args: json.Object, allocator
 	defer mcp_state_snapshot_destroy(&snap)
 	has_snap := false
 
+	inbox: Wait_Inbox // the caller's: a message for it ends the wait (an orchestrator stays reachable)
+	defer delete(inbox.queued)
 	elapsed_ms: i64 = 0
 	last_refresh_ms: i64 = 0
 	scratch: virtual.Arena // each round's lines: a wait can last half an hour
@@ -1340,7 +1362,22 @@ mcp_tool_wait_for_session :: proc(srv: ^Mcp_Server, args: json.Object, allocator
 							return fmt.aprintf("Session %s no longer exists", sid, allocator = allocator), true
 						}
 						if !thread_working(&snap.state.threads[ti]) {
+							// The agent that asked has the reply now: no turn brings it again (group_chat.odin).
+							if ti < len(snap.parent_ids) && len(srv.caller_session_id) > 0 && snap.parent_ids[ti] == srv.caller_session_id {
+								tk := strings.builder_make(context.temp_allocator)
+								strings.write_string(&tk, `{"op":"relay_taken","thread_id":`)
+								json_write_str(&tk, srv.caller_session_id)
+								strings.write_string(&tk, `,"child_session_id":`)
+								json_write_str(&tk, sid)
+								strings.write_byte(&tk, '}')
+								_ = daemon_send_line(fd, strings.to_string(tk))
+							}
 							return mcp_format_wait_result(&snap.state.threads[ti], true, false, allocator), false
+						}
+						if ci := store_find_thread(&snap.state, srv.caller_session_id); ci >= 0 && ci != ti {
+							if news := wait_inbox_news(&inbox, &snap.state.threads[ci]); news != .None {
+								return mcp_format_wait_result(&snap.state.threads[ti], false, false, allocator, wait_inbox_note(news)), false
+							}
 						}
 					}
 				} else if ev_name == "done" && ev_tid == sid {
@@ -2101,6 +2138,8 @@ mcp_dispatch_tool :: proc(
 		return mcp_tool_events_replay(srv, args, allocator)
 	case "diri_events_reply":
 		return mcp_tool_events_reply(srv, args, allocator)
+	case "diri_mcp_servers_list", "diri_mcp_server_add", "diri_mcp_server_change": // mcpx_ask.odin
+		return mcpx_tool_call(srv, tool_name, args, allocator)
 	case "diri_schedule_agent", "schedule_agent": // schedules_mcp.odin
 		return mcp_tool_schedule_agent(srv, args, allocator)
 	case "diri_list_schedules", "list_schedules":
@@ -2212,6 +2251,7 @@ mcp_build_tools_list_json :: proc(allocator := context.allocator) -> string {
 		`{"name":"diri_notes_replace","description":"Replace a note's whole content with Markdown.","inputSchema":{"type":"object","properties":{"note_id":{"type":"string"},"markdown":{"type":"string"},"title":{"type":"string","description":"New title."}},"required":["note_id","markdown"]}},` +
 		`{"name":"diri_events_log","description":"Recent events and what happened to each: dispatched, debounced, throttled, filtered_when, bad_signature, rate_limited, no_route.","inputSchema":{"type":"object","properties":{"limit":{"type":"integer","description":"Default 30."},"source":{"type":"string","description":"Only this source."},"outcome":{"type":"string","description":"Only this outcome."}}}},` +
 		`{"name":"diri_events_replay","description":"Run a past event through the routes again.","inputSchema":{"type":"object","properties":{"log_id":{"type":"string","description":"From diri_events_log."}},"required":["log_id"]}},` +
+		MCPX_TOOLS_JSON + `,` +
 		`{"name":"diri_events_reply","description":"Reply outside Diri: a Slack message, a GitHub or Linear comment, or a webhook POST. Waits for the user's OK when the session handles an untrusted event.","inputSchema":{"type":"object","properties":{"action_kind":{"type":"string","enum":["slack_reply","github_comment","linear_comment","webhook_post"]},"source_name":{"type":"string","description":"Source that holds the credentials."},"target_label":{"type":"string","description":"Where it goes, e.g. Slack #eng-bugs."},"channel_or_url":{"type":"string","description":"Slack channel ID, GitHub comments API URL or webhook URL."},"thread_ts_or_ref":{"type":"string","description":"Slack thread_ts, GitHub repo#num or Linear issue ID."},"text":{"type":"string"},"thread_id":{"type":"string","description":"Default: the calling session."}},"required":["text"]}}` +
 		`,` + SCHED_MCP_TOOLS_JSON + // schedules_mcp.odin
 		`,` + EVENTS_MCP_TOOLS_JSON + // events_mcp.odin

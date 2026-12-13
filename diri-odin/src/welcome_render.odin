@@ -159,7 +159,10 @@ wl_render_main :: proc(out: string) -> int {
 	_ = wl_r_frame({Event{kind = .Scroll, x = WL_RENDER_W * 0.5, y = WL_RENDER_H * 0.5, dy = -900}}, 1.0 / 60)
 	wl_r_settle()
 	wl_r_shot("settings-general-end")
-	_ = wl_r_frame({Event{kind = .Scroll, x = WL_RENDER_W * 0.5, y = WL_RENDER_H * 0.5, dy = -3000}}, 1.0 / 60)
+	settings_open_sub(&g_app, .Always_Allowed) // settings_simple.odin
+	wl_r_settle()
+	wl_r_shot("settings-always-allowed")
+	settings_open_sub(&g_app, .Worktrees)
 	wl_r_settle()
 	wl_r_shot("settings-worktree-cleanup")
 	if kr := wtc_view_keep_rect(); kr.w > 0 {
@@ -167,6 +170,7 @@ wl_render_main :: proc(out: string) -> int {
 		wl_r_shot("settings-worktree-cleanup-menu")
 		_ = wtc_settings_click(&g_app, 1, 1)
 	}
+	settings_open_sub(&g_app, .None)
 	g_app.settings_tab = 1
 	wl_r_settle()
 	wl_r_shot("settings-appearance")
@@ -217,7 +221,8 @@ wl_render_main :: proc(out: string) -> int {
 	}
 	// About in the build that replaced Diri 1.0 (go_back.odin), in each language, light and dark.
 	go_back_init(wl_r.out, wl_r.out)
-	g_app.settings_tab = SETTINGS_TAB_ABOUT
+	g_app.settings_tab = 0
+	g_app.settings_scroll.offset = 1e6 // the bottom of General
 	for l in ([]Locale{.EN, .ES, .ZH}) do for dark in ([]bool{true, false}) {
 		g_app.locale, g_app.dark_mode = l, dark
 		for p in ([]Go_Back_Phase{.Idle, .Ask, .Offline}) {

@@ -682,6 +682,23 @@ term_link_at_cell :: proc(ts: ^Term_Session, col, window_row: int, allocator := 
 	return "", false
 }
 
+// The whitespace-delimited run of text under a cell (temp).
+term_word_at_cell :: proc(ts: ^Term_Session, col, window_row: int) -> string {
+	if ts == nil do return ""
+	row := term_row_cells_at_abs(ts, term_window_to_abs_row(ts, window_row))
+	if col < 0 || col >= len(row) do return ""
+	if ch := row[col].ch; ch == 0 || unicode.is_space(ch) do return ""
+	s, e := col, col + 1
+	for s > 0 && row[s - 1].ch != 0 && !unicode.is_space(row[s - 1].ch) do s -= 1
+	for e < len(row) && row[e].ch != 0 && !unicode.is_space(row[e].ch) do e += 1
+	sb := strings.builder_make(context.temp_allocator)
+	for i in s ..< e {
+		if row[i].wide_cont do continue
+		strings.write_rune(&sb, row[i].ch)
+	}
+	return strings.to_string(sb)
+}
+
 term_link_at_pos :: proc(ts: ^Term_Session, vp: Rect, px, py: f32, allocator := context.temp_allocator) -> (string, bool) {
 	col, row, ok := term_pos_to_cell(ts, vp, px, py)
 	if !ok do return "", false
@@ -696,12 +713,18 @@ term_handle_mouse_down :: proc(ts: ^Term_Session, vp: Rect, ev: Event, click_cou
 	col, row, inside := term_pos_to_cell(ts, vp, ev.x, ev.y)
 	if !inside do return false
 
-	// Cmd+Click opens OSC 8 hyperlink or detected URL!
+	// Cmd+Click opens OSC 8 hyperlink or detected URL, or a file path in the Files pane.
 	if (ev.mods & MOD_CMD) != 0 {
+		base := term_osc_cwd(ts)
+		if len(base) == 0 do base = string(ts.launch_cwd_buf[:ts.launch_cwd_len])
 		if url, ok := term_link_at_cell(ts, col, row, context.temp_allocator); ok {
+			if strings.has_prefix(url, "file://") && file_link_open(&g_app, url, base) do return true
 			curl := strings.clone_to_cstring(url, context.temp_allocator)
 			diri_os_open_url(curl)
 			return true
+		}
+		if word := term_word_at_cell(ts, col, row); len(word) > 0 {
+			if _, fok := file_ref_parse(word, true); fok && file_link_open(&g_app, word, base) do return true
 		}
 	}
 

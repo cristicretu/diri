@@ -314,6 +314,11 @@ int32_t cua_hal_ax_insert_text(int32_t pid, uint32_t window_id, uint64_t native_
     copy_str(method_out, method_cap, "");
     return CUA_ACT_FAILED;
 }
+int32_t cua_hal_ax_select_text(int32_t pid, uint32_t window_id, uint64_t native_id, const char *needle, const char *replacement, int32_t nth, char *method_out, int32_t method_cap) {
+    (void)pid; (void)window_id; (void)native_id; (void)needle; (void)replacement; (void)nth;
+    copy_str(method_out, method_cap, "");
+    return CUA_ACT_FAILED;
+}
 int32_t cua_hal_ax_scroll(int32_t pid, uint32_t window_id, uint64_t native_id, float norm_x, float norm_y, float dx, float dy, char *method_out, int32_t method_cap) {
     (void)native_id;
     bool ok = cua_hal_post_scroll(pid, window_id, norm_x, norm_y, dx, dy);
@@ -363,6 +368,15 @@ int32_t cua_hal_capture_window_ocr(uint32_t window_id, int32_t max_w, int32_t ma
     return 0;
 }
 
+int32_t cua_hal_capture_window_ocr_region(uint32_t window_id, int32_t max_w, int32_t max_h, float crop_x, float crop_y, float crop_w, float crop_h, CuaRawNode *out, int32_t cap) {
+    (void)window_id; (void)max_w; (void)max_h;
+    (void)crop_x; (void)crop_y; (void)crop_w; (void)crop_h;
+    (void)out; (void)cap;
+    return 0;
+}
+
+void cua_hal_warm_ocr_async(void) {}
+
 int32_t cua_hal_capture_window_jpeg(uint32_t window_id, int32_t max_dim, int32_t quality, const CuaSomBox *som_boxes, int32_t som_count, uint8_t **out_bytes, int32_t *out_w, int32_t *out_h) {
     (void)som_boxes; (void)som_count;
     if (out_bytes) *out_bytes = NULL;
@@ -405,6 +419,16 @@ int32_t cua_hal_clipboard_read(uint8_t **out_text, uint8_t **out_html, int32_t *
 
 bool cua_hal_clipboard_write(const char *utf8_text) {
     (void)utf8_text;
+    return false;
+}
+
+bool cua_hal_paste_files(int32_t pid, uint32_t window_id, const char *const *paths, int32_t count, bool physical_keycode_only) {
+    (void)pid; (void)window_id; (void)paths; (void)count; (void)physical_keycode_only;
+    return false;
+}
+
+bool cua_hal_paste_text(int32_t pid, uint32_t window_id, const char *utf8_text, bool physical_keycode_only) {
+    (void)pid; (void)window_id; (void)utf8_text; (void)physical_keycode_only;
     return false;
 }
 
@@ -535,6 +559,11 @@ bool cua_hal_post_drag(int32_t pid, uint32_t window_id, float x0, float y0, floa
     return run_argv_ok(argv, disp);
 }
 
+bool cua_hal_post_drag_ex(int32_t pid, uint32_t window_id, float x0, float y0, float x1, float y1, uint16_t duration_ms, uint32_t mods) {
+    (void)mods;
+    return cua_hal_post_drag(pid, window_id, x0, y0, x1, y1, duration_ms);
+}
+
 bool cua_hal_post_swipe(int32_t pid, uint32_t window_id, float x0, float y0, float x1, float y1, uint16_t duration_ms) {
     return cua_hal_post_drag(pid, window_id, x0, y0, x1, y1, duration_ms);
 }
@@ -572,6 +601,15 @@ bool    cua_hal_overlay_render_png(const char *path, bool dark, int32_t lanes, c
     (void)path; (void)dark; (void)lanes; (void)rgba; (void)labels;
     return false;
 }
+bool    cua_hal_rim_render_png(const char *path, int32_t scene, bool dark, bool rim, float motion, float alive, float reveal, float cursor_alpha) {
+    (void)path; (void)scene; (void)dark; (void)rim; (void)motion; (void)alive; (void)reveal; (void)cursor_alpha;
+    return false;
+}
+double  cua_hal_rim_gpu_ms(int32_t w_px, int32_t h_px, int32_t frames) {
+    (void)w_px; (void)h_px; (void)frames;
+    return 0.0;
+}
+bool    cua_hal_rim_gpu_alive(void) { return false; }
 
 int32_t cua_hal_frontmost_pid(void) { return 0; }
 bool    cua_hal_activate_pid(int32_t pid) { (void)pid; return false; }

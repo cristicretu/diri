@@ -659,6 +659,7 @@ Diff_Result :: struct {
 	load_ms:   f64,
 	used:      u64,
 	bytes:     int, // diff_result_bytes, for DIFF_CACHE_IDLE_BUDGET (diff_cache_budget.odin)
+	serial:    u64, // unique per installed result (views key derived tables on it)
 }
 
 @(private = "file")
@@ -674,6 +675,7 @@ Diff_Req :: struct {
 @(private = "file") g_diff_job:       Diff_Req
 @(private = "file") g_diff_job_busy:  bool
 @(private = "file") g_diff_job_out:   ^Diff_Result
+@(private = "file") g_diff_serial:    u64
 
 @(private = "file")
 diff_heap :: proc() -> runtime.Allocator {
@@ -796,6 +798,8 @@ diff_job_done :: proc "c" (_: rawptr) {
 // least recently used entry the view is not showing.
 diff_cache_install :: proc(r: ^Diff_Result) {
 	g_diff_use_seq += 1
+	g_diff_serial += 1
+	r.serial = g_diff_serial
 	r.used = g_diff_use_seq
 	slot := -1
 	for c, i in g_diff_cache {

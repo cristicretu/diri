@@ -27,6 +27,7 @@ const attached = new Set(); // tabs the debugger is attached to right now
 const pendingDialogs = new Map(); // tabId -> { type, message, defaultPrompt }
 const armedDialogs = new Map(); // tabId -> { accept, promptText }
 const tabCursors = new Map(); // tabId -> { x, y, nx, ny, mode, tint, who }
+const tabHover = new Map(); // tabId -> { x, y, ts } (re-warms CSS :hover toolbars across 2-turn hover -> click)
 const spawnedBy = new Map(); // openerTabId -> [newTabId] during an act batch
 const activeGuard = new Map(); // windowId -> user's active tabId during an act batch
 const reconnectStamps = []; // rate-limit clean host-reload reconnects (max 3/min)
@@ -172,7 +173,8 @@ async function addToGroup(s, msg, tab) {
 // Compact page text: title, URL, then one line per block or control, with @eN refs stamped
 // as data-diri-ref. Same output as diri-cua's headless bridge (agent_browser.odin).
 function pageSnapshot() {
-  const INTER = 'a[href],button,input:not([type=hidden]),select,textarea,summary,[role=button],[role=link],[role=tab],[role=checkbox],[role=radio],[role=menuitem],[role=option],[role=switch],[role=combobox],[role=textbox],[role=searchbox],[contenteditable=""],[contenteditable=true]';
+  if (window !== window.top && (window.innerWidth < 16 || window.innerHeight < 16 || document.visibilityState === 'hidden')) return null;
+  const INTER = 'a[href],button,input:not([type=hidden]),select,textarea,summary,[role=button],[role=link],[role=tab],[role=checkbox],[role=radio],[role=menuitem],[role=option],[role=switch],[role=combobox],[role=textbox],[role=searchbox],[role=gridcell],[role=columnheader],[contenteditable=""],[contenteditable=true]';
   const FIELD = 'input:not([type=hidden]):not([type=submit]):not([type=button]):not([type=reset]),select,textarea,[contenteditable=""],[contenteditable=true],[role=textbox],[role=searchbox],[role=combobox]';
   const SKIP = { SCRIPT: 1, STYLE: 1, NOSCRIPT: 1, TEMPLATE: 1, HEAD: 1, META: 1, LINK: 1, svg: 1, SVG: 1 };
   if (!window.__diriMO) {
@@ -187,7 +189,11 @@ function pageSnapshot() {
   const q = JSON.stringify;
   const shown = (e) => {
     if (e.id === '__diri_cursor') return false;
-    if (e.checkVisibility) return e.checkVisibility({ checkOpacity: true, checkVisibilityCSS: true });
+    if (e.checkVisibility) {
+      if (e.checkVisibility({ checkOpacity: true, checkVisibilityCSS: true })) return true;
+      const cs = getComputedStyle(e);
+      return cs.display === 'contents' && cs.visibility !== 'hidden' && cs.opacity !== '0';
+    }
     const cs = getComputedStyle(e);
     return cs.display !== 'none' && cs.visibility !== 'hidden';
   };
@@ -216,8 +222,9 @@ function pageSnapshot() {
   const name = (e) => {
     let s = e.getAttribute('aria-label') || '';
     if (!s && e.labels && e.labels.length) s = e.labels[0].innerText;
-    if (!s && e.tagName !== 'INPUT' && e.tagName !== 'TEXTAREA' && e.tagName !== 'SELECT') s = e.innerText;
-    if (!s) s = e.getAttribute('placeholder') || e.getAttribute('title') || e.getAttribute('alt') || '';
+    if (!s && e.tagName !== 'INPUT' && e.tagName !== 'TEXTAREA' && e.tagName !== 'SELECT') s = e.innerText || e.textContent;
+    if (!s) s = e.getAttribute('placeholder') || e.getAttribute('title') || e.getAttribute('data-tooltip') || e.getAttribute('alt') || '';
+    if (!s && /^(INPUT|SELECT|TEXTAREA)$/.test(e.tagName)) s = e.getAttribute('name') || e.id || '';
     if (!s && e.tagName === 'INPUT' && /^(submit|button|reset)$/i.test(e.type)) s = e.value;
     return cut(clean(s), 100);
   };
@@ -238,6 +245,9 @@ function pageSnapshot() {
     else if (e.getAttribute('aria-checked') === 'false') s += ' unchecked';
     if (e.getAttribute('aria-expanded') === 'true') s += ' expanded';
     if (e.getAttribute('aria-selected') === 'true') s += ' selected';
+    if (e.getAttribute('aria-pressed') === 'true' || e.getAttribute('data-state') === 'on' || (e.classList && (e.classList.contains('ProseMirror-menu-active') || (e.classList.contains('active') && e.closest && e.closest('[role=toolbar],.toolbar,.floating-text-format-popup'))))) s += ' pressed';
+    const sort = e.getAttribute('aria-sort');
+    if (sort && sort !== 'none') s += ' sort=' + sort;
     if (e.required || e.getAttribute('aria-required') === 'true') s += ' required';
     if (e.disabled || e.getAttribute('aria-disabled') === 'true') s += ' disabled';
     if (document.activeElement === e) s += ' focused';
@@ -248,13 +258,25 @@ function pageSnapshot() {
     for (const c of e.childNodes) {
       if (c.nodeType === 3) { s += c.data; continue; }
       if (c.nodeType !== 1 || SKIP[c.tagName] || !shown(c)) continue;
-      if (c.matches(INTER)) s += ' [' + (name(c) || kind(c)) + '](@' + ref(c) + ') ';
+      if (c.matches(INTER)) {
+        let lbl = name(c) || kind(c);
+        const r = c.getAttribute('role');
+        if (r === 'gridcell') {
+          const val = cut(clean(c.innerText || c.textContent), 60);
+          if (val && val !== lbl && !lbl.includes(val)) lbl += ': ' + val;
+        }
+        const sort = r === 'columnheader' ? c.getAttribute('aria-sort') : '';
+        if (sort && sort !== 'none') lbl += ' sort=' + sort;
+        s += ' [' + lbl + '](@' + ref(c) + ') ';
+      }
       else s += ' ' + inline(c) + ' ';
     }
     return s;
   };
+  const seen = new WeakSet();
   const walk = (e) => {
-    if (out.length > 1500 || SKIP[e.tagName] || !shown(e)) return;
+    if (!e || seen.has(e) || out.length > 1500 || SKIP[e.tagName] || !shown(e)) return;
+    seen.add(e);
     if (e.tagName === 'IFRAME') {
       try {
         const doc = e.contentDocument;
@@ -275,7 +297,18 @@ function pageSnapshot() {
       }
       return;
     }
-    if (e.matches(INTER)) { out.push(control(e)); return; }
+    if (e.matches(INTER)) {
+      out.push(control(e));
+      const r = e.getAttribute('role');
+      if (r === 'gridcell' && e.querySelector(INTER)) {
+        for (const c of e.children) walk(c);
+      } else if (e.isContentEditable && e.querySelector('[role=checkbox],input[type=checkbox]')) {
+        for (const cb of e.querySelectorAll('[role=checkbox],input[type=checkbox]')) {
+          if (!seen.has(cb) && shown(cb)) { seen.add(cb); out.push(control(cb)); }
+        }
+      }
+      return;
+    }
     if (e.getAttribute('role') === 'dialog' || e.getAttribute('aria-modal') === 'true' || (e.tagName === 'DIALOG' && e.open)) {
       const dl = clean(e.getAttribute('aria-label') || '');
       if (dl) out.push('## [dialog] ' + q(cut(dl, 80)));
@@ -301,7 +334,18 @@ function pageSnapshot() {
     flush();
     if (e.shadowRoot) for (const c of e.shadowRoot.children) walk(c);
   };
-  if (document.body) walk(document.body);
+  if (document.body) {
+    // Surface visible open dialogs/compose modals and portaled autocomplete/menu popovers first
+    // so long inboxes or chat histories never push them past max_chars.
+    const dlgs = document.querySelectorAll('[role="dialog"],[aria-modal="true"],dialog[open],[role="listbox"],[role="menu"]');
+    for (const dlg of dlgs) {
+      if (!seen.has(dlg) && shown(dlg)) {
+        const r = dlg.getBoundingClientRect();
+        if (r.width >= 80 && r.height >= 28) walk(dlg);
+      }
+    }
+    walk(document.body);
+  }
   window.__diriRefN = n;
   const isPdf = document.contentType === 'application/pdf' || (out.length === 0 && !!document.querySelector('embed[type="application/pdf"]'));
   if (isPdf) out.push('__DIRI_PDF__');
@@ -320,7 +364,7 @@ function pageAnnotate(show) {
   const prev = document.getElementById('__diri_som');
   if (!show) { if (prev) prev.remove(); return { count: 0 }; }
   if (prev) prev.remove();
-  const INTER = 'a[href],button,input:not([type=hidden]),select,textarea,summary,[role=button],[role=link],[role=tab],[role=checkbox],[role=radio],[role=menuitem],[role=option],[role=switch],[role=combobox],[role=textbox],[role=searchbox],[contenteditable=""],[contenteditable=true]';
+  const INTER = 'a[href],button,input:not([type=hidden]),select,textarea,summary,[role=button],[role=link],[role=tab],[role=checkbox],[role=radio],[role=menuitem],[role=option],[role=switch],[role=combobox],[role=textbox],[role=searchbox],[role=gridcell],[role=columnheader],[contenteditable=""],[contenteditable=true]';
   let n = window.__diriRefN || 0;
   const host = document.createElement('div');
   host.id = '__diri_som';
@@ -408,13 +452,23 @@ function pagePump() {
   const now = performance.now();
   let soon = 0;
   for (const t of T.q.values()) if (t.due - now < 1000) soon++;
-  return { timers: soon, fetches: T.f, sinceLoad: T.loaded ? now - T.loaded : 0 };
+  // Ignore long-lived streaming / long-poll fetches (>1500ms, e.g. Gmail channel/bind, Slack, SSE)
+  // so settle() returns in ~100ms instead of burning its entire 5s cap on live apps.
+  let shortFetches = 0;
+  if (T.reqs && T.reqs.size > 0) {
+    for (const started of T.reqs.values()) {
+      if (now - started < 1500) shortFetches++;
+    }
+  } else {
+    shortFetches = T.f;
+  }
+  return { timers: soon, fetches: shortFetches, sinceLoad: T.loaded ? now - T.loaded : 0 };
 }
 
 // Reads the full untruncated content + caret/selection state of one @ref (or semantic match),
 // walking Shadow DOM and same-origin iframes so long rich-text editors aren't cut off at 80 chars.
 function pageReadRef(sel, role, name, nth, maxChars) {
-  const INTER = 'a[href],button,input:not([type=hidden]),select,textarea,summary,[role=button],[role=link],[role=tab],[role=checkbox],[role=radio],[role=menuitem],[role=option],[role=switch],[role=combobox],[role=textbox],[role=searchbox],[contenteditable=""],[contenteditable=true]';
+  const INTER = 'a[href],button,input:not([type=hidden]),select,textarea,summary,[role=button],[role=link],[role=tab],[role=checkbox],[role=radio],[role=menuitem],[role=option],[role=switch],[role=combobox],[role=textbox],[role=searchbox],[role=gridcell],[role=columnheader],[contenteditable=""],[contenteditable=true]';
   const clean = (s) => (s || '').replace(/\s+/g, ' ').trim();
   const kind = (e) => {
     const r = e.getAttribute('role');
@@ -436,8 +490,9 @@ function pageReadRef(sel, role, name, nth, maxChars) {
   const elLabel = (e) => {
     let s = e.getAttribute('aria-label') || '';
     if (!s && e.labels && e.labels.length) s = e.labels[0].innerText;
-    if (!s && e.tagName !== 'INPUT' && e.tagName !== 'TEXTAREA' && e.tagName !== 'SELECT') s = e.innerText;
-    if (!s) s = e.getAttribute('placeholder') || e.getAttribute('title') || e.getAttribute('alt') || '';
+    if (!s && e.tagName !== 'INPUT' && e.tagName !== 'TEXTAREA' && e.tagName !== 'SELECT') s = e.innerText || e.textContent;
+    if (!s) s = e.getAttribute('placeholder') || e.getAttribute('title') || e.getAttribute('data-tooltip') || e.getAttribute('alt') || '';
+    if (!s && /^(INPUT|SELECT|TEXTAREA)$/.test(e.tagName)) s = e.getAttribute('name') || e.id || '';
     return clean(s).slice(0, 120);
   };
   const findDeep = (root, doc, win) => {
@@ -505,7 +560,7 @@ function pageReadRef(sel, role, name, nth, maxChars) {
   const lim = maxChars > 0 ? maxChars : 16000;
   const truncated = totalLen > lim;
   if (truncated) val = val.slice(0, lim);
-  let selStart = -1, selEnd = -1, selectedText = '';
+  let selStart = -1, selEnd = -1, selectedText = '', formats = [];
   if (el.tagName === 'INPUT' || el.tagName === 'TEXTAREA') {
     selStart = el.selectionStart ?? -1;
     selEnd = el.selectionEnd ?? -1;
@@ -515,14 +570,38 @@ function pageReadRef(sel, role, name, nth, maxChars) {
     if (s && s.rangeCount > 0 && s.anchorNode && el.contains(s.anchorNode)) {
       selectedText = s.toString().slice(0, 500);
       try {
+        const rg = s.getRangeAt(0);
         const pre = doc.createRange();
         pre.selectNodeContents(el);
-        pre.setEnd(s.anchorNode, s.anchorOffset);
-        selStart = pre.toString().length;
-        selEnd = selStart + selectedText.length;
+        pre.setEnd(rg.startContainer, rg.startOffset);
+        selStart = Math.min(totalLen, pre.toString().length);
+        selEnd = Math.min(totalLen, selStart + selectedText.length);
+      } catch {}
+      try {
+        for (const f of ['bold', 'italic', 'underline']) {
+          if (doc.queryCommandState && doc.queryCommandState(f)) formats.push(f);
+        }
+        const anc = s.anchorNode && (s.anchorNode.nodeType === 1 ? s.anchorNode : s.anchorNode.parentElement);
+        if (anc && anc.closest) {
+          const lnk = anc.closest('a[href]');
+          if (lnk && el.contains(lnk)) formats.push('link(' + (lnk.getAttribute('href') || '').slice(0, 60) + ')');
+          const hd = anc.closest('h1,h2,h3,h4,h5,h6');
+          if (hd && el.contains(hd)) formats.push('block=' + hd.tagName.toLowerCase());
+        }
       } catch {}
     }
   }
+  const states = [];
+  if (el.checked || el.getAttribute('aria-checked') === 'true') states.push('checked');
+  else if (el.getAttribute('aria-checked') === 'false') states.push('unchecked');
+  if (el.getAttribute('aria-pressed') === 'true' || el.getAttribute('data-state') === 'on' || (el.classList && (el.classList.contains('ProseMirror-menu-active') || (el.classList.contains('active') && el.closest && el.closest('[role=toolbar],.toolbar,.floating-text-format-popup'))))) states.push('pressed');
+  if (el.getAttribute('aria-expanded') === 'true') states.push('expanded');
+  if (el.getAttribute('aria-selected') === 'true') states.push('selected');
+  const sort = el.getAttribute('aria-sort');
+  if (sort && sort !== 'none') states.push('sort=' + sort);
+  if (el.disabled || el.getAttribute('aria-disabled') === 'true') states.push('disabled');
+  const rc = el.getBoundingClientRect ? el.getBoundingClientRect() : null;
+  const bbox = rc ? `${Math.round(rc.left)},${Math.round(rc.top)},${Math.round(rc.width)},${Math.round(rc.height)} (${win.innerWidth || 0}x${win.innerHeight || 0})` : '';
   return {
     tag: el.tagName.toLowerCase(),
     role: kind(el),
@@ -535,17 +614,20 @@ function pageReadRef(sel, role, name, nth, maxChars) {
     selection_start: selStart,
     selection_end: selEnd,
     selected_text: selectedText,
+    formats: formats.join(','),
+    states: states.join(' '),
+    bbox,
   };
 }
 
 // Draws the agent cursor along a Cubic Bezier signature_arc with MinJerk easing,
 // Arrow <-> I-beam caret <-> Grabbing hand morph, click squish, impact ripple, target highlight,
 // and continuous persistent visibility across multi-minute LLM thinking gaps & navigations (0 JS timers).
-function pageCursor(sel, nx, ny, tint, who, click, modeOrTyping, role, name, nth, prevPos) {
+function pageCursor(sel, nx, ny, tint, who, click, modeOrTyping, role, name, nth, prevPos, allowTextMatch) {
   const mode = (modeOrTyping === 'typing' || modeOrTyping === 'grab' || modeOrTyping === 'arrow')
     ? modeOrTyping : (modeOrTyping ? 'typing' : 'arrow');
   const typing = mode === 'typing';
-  const INTER = 'a[href],button,input:not([type=hidden]),select,textarea,summary,[role=button],[role=link],[role=tab],[role=checkbox],[role=radio],[role=menuitem],[role=option],[role=switch],[role=combobox],[role=textbox],[role=searchbox],[contenteditable=""],[contenteditable=true]';
+  const INTER = 'a[href],button,input:not([type=hidden]),select,textarea,summary,[role=button],[role=link],[role=tab],[role=checkbox],[role=radio],[role=menuitem],[role=option],[role=switch],[role=combobox],[role=textbox],[role=searchbox],[role=gridcell],[role=columnheader],[contenteditable=""],[contenteditable=true]';
   const clean = (s) => (s || '').replace(/\s+/g, ' ').trim();
   const kind = (e) => {
     const r = e.getAttribute('role');
@@ -567,8 +649,9 @@ function pageCursor(sel, nx, ny, tint, who, click, modeOrTyping, role, name, nth
   const elLabel = (e) => {
     let s = e.getAttribute('aria-label') || '';
     if (!s && e.labels && e.labels.length) s = e.labels[0].innerText;
-    if (!s && e.tagName !== 'INPUT' && e.tagName !== 'TEXTAREA' && e.tagName !== 'SELECT') s = e.innerText;
-    if (!s) s = e.getAttribute('placeholder') || e.getAttribute('title') || e.getAttribute('alt') || '';
+    if (!s && e.tagName !== 'INPUT' && e.tagName !== 'TEXTAREA' && e.tagName !== 'SELECT') s = e.innerText || e.textContent;
+    if (!s) s = e.getAttribute('placeholder') || e.getAttribute('title') || e.getAttribute('data-tooltip') || e.getAttribute('alt') || '';
+    if (!s && /^(INPUT|SELECT|TEXTAREA)$/.test(e.tagName)) s = e.getAttribute('name') || e.id || '';
     return clean(s);
   };
   const findDeep = (root, s, ox, oy) => {
@@ -611,6 +694,8 @@ function pageCursor(sel, nx, ny, tint, who, click, modeOrTyping, role, name, nth
       if ((rl === 'select' || rl === 'dropdown') && (k === 'select' || k === 'combobox')) return true;
       if (rl === 'btn' && k === 'button') return true;
       if (rl === 'check' && (k === 'checkbox' || k === 'radio' || k === 'switch')) return true;
+      if ((rl === 'cell' || rl === 'gridcell') && (k === 'gridcell' || k === 'cell')) return true;
+      if ((rl === 'colheader' || rl === 'columnheader') && k === 'columnheader') return true;
       return false;
     };
     const inM = (el) => !!(el.closest && el.closest('[role=dialog],[aria-modal=true],dialog[open],[role=listbox],[role=menu]'));
@@ -662,6 +747,29 @@ function pageCursor(sel, nx, ny, tint, who, click, modeOrTyping, role, name, nth
         if (best) return { el: best.el, ox: best.ox, oy: best.oy };
       }
     }
+    // For hover-by-text (e.g. hovering a Slack/Discord message row to reveal its action bar),
+    // match the tightest visible message/content block containing `wantName`.
+    if (allowTextMatch && nl && !rl) {
+      const BLOCK_SEL = '[role="listitem"],article,li,[data-message-id],[data-qa*="message"],[class*="message" i],tr,p,div';
+      let bestBlock = null, bestArea = Infinity, bestOx = 0, bestOy = 0;
+      const scanBlocks = (root, ox, oy) => {
+        if (!root) return;
+        for (const el of root.querySelectorAll(BLOCK_SEL)) {
+          if (!isShown(el)) continue;
+          const txt = clean(el.innerText || el.textContent).toLowerCase();
+          if (!txt || !txt.includes(nl)) continue;
+          const rc = el.getBoundingClientRect();
+          if (rc.width < 12 || rc.height < 10) continue;
+          const area = rc.width * rc.height;
+          // Prefer semantic message rows over huge outer page containers, and tightest match among peers.
+          const isMsgRow = el.matches('[role="listitem"],article,li,[data-message-id],[data-qa*="message"]');
+          const score = isMsgRow ? area * 0.25 : area;
+          if (score < bestArea) { bestArea = score; bestBlock = el; bestOx = ox; bestOy = oy; }
+        }
+      };
+      scanBlocks(document, 0, 0);
+      if (bestBlock) return { el: bestBlock, ox: bestOx, oy: bestOy };
+    }
     return null;
   };
   let x, y, w = 1, h = 1, rx = 0, ry = 0;
@@ -672,6 +780,8 @@ function pageCursor(sel, nx, ny, tint, who, click, modeOrTyping, role, name, nth
   if (!hit && typing && document.activeElement && document.activeElement !== document.body && document.activeElement !== document.documentElement) {
     hit = { el: document.activeElement, ox: 0, oy: 0 };
   }
+  let leftCheckbox = false;
+  let needsTrustedClick = false;
   if (hit) {
     const e = hit.el;
     let r = e.getBoundingClientRect();
@@ -681,13 +791,24 @@ function pageCursor(sel, nx, ny, tint, who, click, modeOrTyping, role, name, nth
       r = e.getBoundingClientRect();
     }
     rx = r.left + hit.ox; ry = r.top + hit.oy; w = r.width; h = r.height;
-    x = rx + r.width / 2; y = ry + r.height / 2;
+    const roleAttr = e.getAttribute && e.getAttribute('role');
+    // Wide <li role="checkbox"> (Lexical / Notion checklists) render the toggle box via ::before on the left edge!
+    if (roleAttr === 'checkbox' && r.width > 80 && !(e.querySelector && e.querySelector('input[type="checkbox"]'))) {
+      leftCheckbox = true;
+      needsTrustedClick = true;
+      x = rx + Math.min(12, r.width * 0.15);
+      y = ry + r.height / 2;
+    } else {
+      if (roleAttr === 'columnheader') needsTrustedClick = true;
+      x = rx + r.width / 2; y = ry + r.height / 2;
+    }
   } else {
     const existing = document.getElementById('__diri_cursor');
     if (typing && existing && existing.__pos) {
       x = existing.__pos.x; y = existing.__pos.y;
     } else {
-      x = innerWidth * nx; y = innerHeight * ny;
+      x = nx > 1 ? nx : innerWidth * nx;
+      y = ny > 1 ? ny : innerHeight * ny;
     }
   }
   let host = document.getElementById('__diri_cursor');
@@ -714,8 +835,18 @@ function pageCursor(sel, nx, ny, tint, who, click, modeOrTyping, role, name, nth
       '.r{position:fixed;width:28px;height:28px;margin:-14px 0 0 -14px;border-radius:50%;border:2px solid currentColor;opacity:0}' +
       '.box{position:fixed;border:1.5px solid currentColor;border-radius:5px;opacity:0}' +
       '.arc{position:fixed;inset:0;width:100vw;height:100vh;overflow:visible}' +
+      // The edge light (as on driven windows in macos_cua_rim.m): a hairline and a soft glow in
+      // the agent's colour, a faint red/blue split on opposite edges, and slow lumps that travel
+      // round the edge and swell it. Transforms and opacity only; no layout, no pointer events.
+      '.rim{position:fixed;inset:0;overflow:hidden;opacity:0;box-shadow:inset 0 0 0 1px var(--h),inset 0 0 26px 0 var(--g)}' +
+      '.rim::before{content:"";position:absolute;inset:0;box-shadow:inset 1px 1px 0 0 rgba(255,72,96,.16),inset -1px -1px 0 0 rgba(72,140,255,.16)}' +
+      '.rim i{position:absolute;top:0;left:0;width:var(--w);height:70px;margin:-35px 0 0 calc(var(--w) / -2);border-radius:50%;' +
+      'background:radial-gradient(closest-side,var(--l) 0%,var(--l0) 100%);offset-path:inset(0);offset-rotate:auto;will-change:offset-distance}' +
+      '.rim i:nth-child(1){--w:420px;--l:var(--c0)}.rim i:nth-child(2){--w:300px;--l:var(--c1)}.rim i:nth-child(3){--w:520px;--l:var(--c2)}' +
+      '.rim i:nth-child(4){--w:260px;--l:var(--c0)}.rim i:nth-child(5){--w:360px;--l:var(--c1)}' +
       '</style>' +
       '<div class="wrap">' +
+      '<div class="rim"><i></i><i></i><i></i><i></i><i></i></div>' +
       '<div class="box"></div>' +
       '<svg class="arc"><path fill="none" stroke-width="1.5" stroke-linecap="round" opacity="0"/></svg>' +
       '<div class="r"></div>' +
@@ -732,10 +863,58 @@ function pageCursor(sel, nx, ny, tint, who, click, modeOrTyping, role, name, nth
     const col = '#' + (/^[0-9a-f]{6}$/i.test(tint || '') ? tint : '059669');
     const reduce = matchMedia('(prefers-reduced-motion: reduce)').matches;
     p.style.color = col; l.style.background = col; l.textContent = who || '';
+    const rim = sh.querySelector('.rim');
+    if (rim) {
+      // The agent's colour and two neighbours in Oklab (a little hue either way), as native.
+      const lin = (c) => (c <= 0.04045 ? c / 12.92 : Math.pow((c + 0.055) / 1.055, 2.4));
+      const gam = (c) => Math.round(255 * Math.min(1, Math.max(0, c <= 0.0031308 ? 12.92 * c : 1.055 * Math.pow(c, 1 / 2.4) - 0.055)));
+      const hex = col.slice(1), r0 = lin(parseInt(hex.slice(0, 2), 16) / 255), g0 = lin(parseInt(hex.slice(2, 4), 16) / 255), b0 = lin(parseInt(hex.slice(4, 6), 16) / 255);
+      const lc = Math.cbrt(0.4122214708 * r0 + 0.5363325363 * g0 + 0.0514459929 * b0);
+      const mc = Math.cbrt(0.2119034982 * r0 + 0.6806995451 * g0 + 0.1073969566 * b0);
+      const sc = Math.cbrt(0.0883024619 * r0 + 0.2817188376 * g0 + 0.6299787005 * b0);
+      const L0 = 0.2104542553 * lc + 0.7936177850 * mc - 0.0040720468 * sc;
+      const A0 = 1.9779984951 * lc - 2.4285922050 * mc + 0.4505937099 * sc;
+      const B0 = 0.0259040371 * lc + 0.7827717662 * mc - 0.8086757660 * sc;
+      const bg = getComputedStyle(document.body || document.documentElement).backgroundColor.match(/[\d.]+/g) || [];
+      const dark = bg.length >= 3 && (bg.length < 4 || +bg[3] > 0.5) ? (0.2126 * bg[0] + 0.7152 * bg[1] + 0.0722 * bg[2]) / 255 < 0.4 : matchMedia('(prefers-color-scheme: dark)').matches;
+      const C = Math.max(Math.hypot(A0, B0), 0.09), H = Math.atan2(B0, A0);
+      const L = dark ? Math.min(Math.max(L0, 0.68), 0.82) : Math.min(Math.max(L0, 0.5), 0.64);
+      const rgb = (dl, dh, dc, a) => {
+        const l = Math.min(L + dl, 0.9), aa = C * dc * Math.cos(H + dh), bb = C * dc * Math.sin(H + dh);
+        const l3 = (l + 0.3963377774 * aa + 0.2158037573 * bb) ** 3, m3 = (l - 0.1055613458 * aa - 0.0638541728 * bb) ** 3, s3 = (l - 0.0894841775 * aa - 1.2914855480 * bb) ** 3;
+        return `rgba(${gam(4.0767416621 * l3 - 3.3077115913 * m3 + 0.2309699292 * s3)},${gam(-1.2684380046 * l3 + 2.6097574011 * m3 - 0.3413193965 * s3)},${gam(-0.0041960863 * l3 - 0.7034186147 * m3 + 1.7076147010 * s3)},${a})`;
+      };
+      const st = rim.style;
+      st.setProperty('--h', rgb(0, 0, 1, dark ? 0.7 : 0.62));
+      st.setProperty('--g', rgb(0, 0, 1, dark ? 0.3 : 0.34));
+      st.setProperty('--c0', rgb(0, 0, 1, dark ? 0.42 : 0.46));
+      st.setProperty('--c1', rgb(0.05, 0.32, 0.95, dark ? 0.36 : 0.4));
+      st.setProperty('--c2', rgb(0.09, -0.26, 0.85, dark ? 0.32 : 0.36));
+      st.setProperty('--l0', rgb(0, 0, 1, 0));
+      if (!rim.__on) { // arrives once per hold, then stays until the agent lets go
+        rim.__on = true;
+        rim.animate([{ opacity: 0 }, { opacity: 1 }], { duration: reduce ? 200 : 600, easing: 'cubic-bezier(.22,1,.36,1)', fill: 'forwards' });
+        rim.__lumps = [...rim.querySelectorAll('i')].map((el, i) => {
+          const dur = [64000, 52000, 78000, 58000, 70000][i], back = i % 2 === 1;
+          const a = el.animate([{ offsetDistance: '0%' }, { offsetDistance: '100%' }], { duration: dur, iterations: Infinity, direction: back ? 'reverse' : 'normal' });
+          a.currentTime = dur * ((i * 0.618 + (who || '').length * 0.137) % 1); // where each starts, per agent
+          if (reduce) a.pause();
+          return a;
+        });
+      }
+      // Moves while the agent acts; after 8 s without an action it rests where it is.
+      if (!reduce) {
+        rim.__lumps.forEach((a) => a.play());
+        const keep = rim.animate([{}, {}], { duration: 8000 });
+        rim.__keep = keep;
+        keep.finished.then(() => { if (rim.__keep === keep) rim.__lumps.forEach((a) => a.pause()); }).catch(() => {});
+      }
+    }
     const prev = host.__pos || (prevPos && typeof prevPos.x === 'number' ? prevPos : null);
     host.__pos = { x, y };
 
     // Pure-CSS persistent visibility across multi-minute LLM thinking gaps (fades only after 180 s idle, 0 JS timers).
+    host.__releasing = null;
     wrap.getAnimations().forEach((a) => a.cancel());
     wrap.animate([{ opacity: 1, offset: 0 }, { opacity: 1, offset: 0.995 }, { opacity: 0, offset: 1 }], { duration: 180000, fill: 'forwards' });
 
@@ -793,12 +972,35 @@ function pageCursor(sel, nx, ny, tint, who, click, modeOrTyping, role, name, nth
       box.animate([{ opacity: 0.7 }, { opacity: 0 }], { duration: 600, easing: 'ease-in' });
     }
   }
-  return { x, y, w, h, vw: innerWidth, vh: innerHeight };
+  let resolvedSel = sel || '';
+  if (hit && hit.el && !resolvedSel) {
+    let id = hit.el.getAttribute && hit.el.getAttribute('data-diri-ref');
+    if (!id) {
+      window.__diriRefN = (window.__diriRefN || 0) + 1;
+      id = 'e' + window.__diriRefN;
+      try { hit.el.setAttribute('data-diri-ref', id); } catch {}
+    }
+    resolvedSel = `[data-diri-ref="${id}"]`;
+  }
+  return { x, y, w, h, vw: innerWidth, vh: innerHeight, sel: resolvedSel, leftCheckbox, needsTrustedClick };
+}
+
+// The agent let go of this tab: the cursor and the edge light fade out together, then go.
+function pageRelease() {
+  const host = document.getElementById('__diri_cursor');
+  if (!host) return { released: false };
+  const wrap = host.__sh && host.__sh.querySelector('.wrap');
+  if (!wrap || matchMedia('(prefers-reduced-motion: reduce)').matches) { host.remove(); return { released: true }; }
+  wrap.getAnimations().forEach((a) => a.cancel());
+  const fade = wrap.animate([{ opacity: 1 }, { opacity: 0 }], { duration: 700, easing: 'ease-in-out', fill: 'forwards' });
+  fade.finished.then(() => { if (wrap.isConnected && host.__releasing === fade) host.remove(); }).catch(() => {});
+  host.__releasing = fade;
+  return { released: true };
 }
 
 // One step in the page with synthetic DOM events. Returns {} (or {copied}) or {err}.
 function pageStep(step, sel) {
-  const INTER = 'a[href],button,input:not([type=hidden]),select,textarea,summary,[role=button],[role=link],[role=tab],[role=checkbox],[role=radio],[role=menuitem],[role=option],[role=switch],[role=combobox],[role=textbox],[role=searchbox],[contenteditable=""],[contenteditable=true]';
+  const INTER = 'a[href],button,input:not([type=hidden]),select,textarea,summary,[role=button],[role=link],[role=tab],[role=checkbox],[role=radio],[role=menuitem],[role=option],[role=switch],[role=combobox],[role=textbox],[role=searchbox],[role=gridcell],[role=columnheader],[contenteditable=""],[contenteditable=true]';
   const clean = (s) => (s || '').replace(/\s+/g, ' ').trim();
   const kind = (el) => {
     const r = el.getAttribute && el.getAttribute('role');
@@ -820,7 +1022,7 @@ function pageStep(step, sel) {
   const elLabel = (el) => {
     let s = (el.getAttribute && el.getAttribute('aria-label')) || '';
     if (!s && el.labels && el.labels.length) s = el.labels[0].innerText;
-    if (!s && el.tagName !== 'INPUT' && el.tagName !== 'TEXTAREA' && el.tagName !== 'SELECT') s = el.innerText;
+    if (!s && el.tagName !== 'INPUT' && el.tagName !== 'TEXTAREA' && el.tagName !== 'SELECT') s = el.innerText || el.textContent;
     if (!s && el.getAttribute) s = el.getAttribute('placeholder') || el.getAttribute('title') || el.getAttribute('alt') || '';
     return clean(s);
   };
@@ -864,6 +1066,8 @@ function pageStep(step, sel) {
       if ((rl === 'select' || rl === 'dropdown') && (k === 'select' || k === 'combobox')) return true;
       if (rl === 'btn' && k === 'button') return true;
       if (rl === 'check' && (k === 'checkbox' || k === 'radio' || k === 'switch')) return true;
+      if ((rl === 'cell' || rl === 'gridcell') && (k === 'gridcell' || k === 'cell')) return true;
+      if ((rl === 'colheader' || rl === 'columnheader') && k === 'columnheader') return true;
       return false;
     };
     const inM = (el) => !!(el.closest && el.closest('[role=dialog],[aria-modal=true],dialog[open],[role=listbox],[role=menu]'));
@@ -969,6 +1173,163 @@ function pageStep(step, sel) {
     if (m === 'end' || m === 'append') return 'end';
     return st && st.op === 'type' ? 'insert' : 'replace';
   };
+  const PRESERVED_SEL = [
+    '.gmail_signature_prefix',
+    '.gmail_signature',
+    '[data-smartmail="gmail_signature"]',
+    '.gmail_quote',
+    '.gmail_extra',
+    '.gmail_attr',
+    'blockquote.gmail_quote',
+    'blockquote[type="cite"]',
+    '#AppleMailSignature',
+    '#Signature',
+    '#divRplyFwdMsg',
+    '.protonmail_signature_block',
+    '.protonmail_quote',
+    '[data-signature]',
+    '[data-testid*="signature" i]',
+    '[class*="email-signature" i]',
+    '[class*="mail-signature" i]',
+  ].join(',');
+  const isSigSepNode = (n) => {
+    if (!n) return false;
+    if (n.nodeType === 3) {
+      const s = (n.data || '').replace(/\u00a0/g, ' ').trim();
+      return s === '' || s === '--';
+    }
+    if (n.nodeType === 1) {
+      if (n.tagName === 'BR') return n.getAttribute('clear') === 'all';
+      if (n.matches && n.matches('.gmail_signature_prefix')) return true;
+      const s = (n.textContent || '').replace(/\u00a0/g, ' ').trim();
+      if (s === '--' && !n.querySelector('img,a,input,textarea')) return true;
+    }
+    return false;
+  };
+  const findPreservedBoundary = (el) => {
+    if (!el || !el.querySelector) return null;
+    const hit = el.querySelector(PRESERVED_SEL);
+    if (!hit || hit === el) return null;
+    let b = hit;
+    while (b.parentNode && b.parentNode !== el) {
+      let hasDraftBefore = false;
+      for (let prev = b.previousSibling; prev; prev = prev.previousSibling) {
+        if (!isSigSepNode(prev) && !(prev.nodeType === 1 && prev.tagName === 'BR')) {
+          hasDraftBefore = true;
+          break;
+        }
+      }
+      if (hasDraftBefore) break;
+      b = b.parentNode;
+    }
+    while (b.previousSibling && isSigSepNode(b.previousSibling)) {
+      b = b.previousSibling;
+    }
+    return b;
+  };
+  const isNodeBeforeBoundary = (node, boundary) => {
+    if (!node || !boundary) return true;
+    if (node === boundary || (boundary.contains && boundary.contains(node))) return false;
+    const pos = node.compareDocumentPosition(boundary);
+    return !!(pos & 4); // boundary follows node
+  };
+  const ensureEditableBefore = (el, d, boundary, atStart) => {
+    const slot = d.createElement('div');
+    slot.appendChild(d.createElement('br'));
+    if (atStart) {
+      el.insertBefore(slot, el.firstChild || boundary);
+    } else {
+      boundary.parentNode.insertBefore(slot, boundary);
+    }
+    return slot;
+  };
+  const prepareContentEditable = (el, d, w, mode, isClear) => {
+    const activeInside = d.activeElement === el || (d.activeElement && el.contains(d.activeElement));
+    if (!activeInside) el.focus({ preventScroll: true });
+    const s = w.getSelection();
+    if (!s) return { preserved: false };
+    const boundary = findPreservedBoundary(el);
+    if (!boundary) {
+      if (mode === 'replace' || isClear) {
+        d.execCommand('selectAll');
+        return { preserved: false };
+      }
+      if (mode === 'insert' && s.rangeCount > 0 && s.anchorNode && el.contains(s.anchorNode)) return { preserved: false };
+      const r = d.createRange();
+      // Place caret inside the first/last leaf text node so Lexical/Slate/ProseMirror accept the selection.
+      const tw = d.createTreeWalker(el, NodeFilter.SHOW_TEXT);
+      let firstTxt = null, lastTxt = null, nd;
+      while ((nd = tw.nextNode())) { if ((nd.data || '').length) { if (!firstTxt) firstTxt = nd; lastTxt = nd; } }
+      if (mode === 'start' && firstTxt) { r.setStart(firstTxt, 0); r.collapse(true); }
+      else if (mode === 'end' && lastTxt) { r.setStart(lastTxt, lastTxt.data.length); r.collapse(true); }
+      else { r.selectNodeContents(el); r.collapse(mode === 'start'); }
+      s.removeAllRanges();
+      s.addRange(r);
+      return { preserved: false };
+    }
+    // Preserved signature / quoted reply detected inside contenteditable!
+    if (mode === 'replace' || isClear) {
+      const del = d.createRange();
+      del.setStart(el, 0);
+      del.setEndBefore(boundary);
+      del.deleteContents();
+      const slot = d.createElement('div');
+      slot.appendChild(d.createElement('br'));
+      boundary.parentNode.insertBefore(slot, boundary);
+      // Add one clean blank line before signature/quote when boundary doesn't already start with <br clear="all">.
+      if (!(boundary.nodeType === 1 && boundary.tagName === 'BR')) {
+        const gap = d.createElement('div');
+        gap.setAttribute('data-diri-sig-gap', '1');
+        gap.appendChild(d.createElement('br'));
+        boundary.parentNode.insertBefore(gap, boundary);
+      }
+      const r = d.createRange();
+      r.setStart(slot, 0);
+      r.collapse(true);
+      s.removeAllRanges();
+      s.addRange(r);
+      return { preserved: true };
+    }
+    if (mode === 'insert' && s.rangeCount > 0 && s.anchorNode && el.contains(s.anchorNode) && isNodeBeforeBoundary(s.anchorNode, boundary)) {
+      return { preserved: true };
+    }
+    if (mode === 'start') {
+      const first = el.firstChild;
+      const r = d.createRange();
+      if (first && first !== boundary && isNodeBeforeBoundary(first, boundary)) {
+        r.setStart(first, 0);
+      } else {
+        const slot = ensureEditableBefore(el, d, boundary, true);
+        r.setStart(slot, 0);
+      }
+      r.collapse(true);
+      s.removeAllRanges();
+      s.addRange(r);
+      return { preserved: true };
+    }
+    // mode === 'end' or fallback for 'insert' when caret was inside/after signature:
+    // place caret at the end of the draft content strictly ABOVE boundary.
+    let anchor = boundary.previousSibling;
+    while (anchor && anchor.nodeType === 1 && anchor.getAttribute && anchor.getAttribute('data-diri-sig-gap') === '1') {
+      anchor = anchor.previousSibling;
+    }
+    const r = d.createRange();
+    if (anchor && isNodeBeforeBoundary(anchor, boundary)) {
+      if (anchor.nodeType === 3) {
+        r.setStart(anchor, anchor.data.length);
+      } else {
+        r.selectNodeContents(anchor);
+        r.collapse(false);
+      }
+    } else {
+      const slot = ensureEditableBefore(el, d, boundary, false);
+      r.setStart(slot, 0);
+    }
+    r.collapse(true);
+    s.removeAllRanges();
+    s.addRange(r);
+    return { preserved: true };
+  };
   const placeCaret = (el, mode) => {
     if (!el) return;
     if (el.tagName === 'INPUT' || el.tagName === 'TEXTAREA') {
@@ -979,16 +1340,7 @@ function pageStep(step, sel) {
       return;
     }
     if (el.isContentEditable) {
-      const activeInside = doc.activeElement === el || (doc.activeElement && el.contains(doc.activeElement));
-      if (!activeInside) el.focus({ preventScroll: true });
-      const s = win.getSelection();
-      if (!s) return;
-      if (mode === 'insert' && s.rangeCount > 0 && s.anchorNode && el.contains(s.anchorNode)) return;
-      const r = doc.createRange();
-      r.selectNodeContents(el);
-      r.collapse(mode === 'start');
-      s.removeAllRanges();
-      s.addRange(r);
+      prepareContentEditable(el, doc, win, mode, false);
     }
   };
   const insert = (el, text, inputType = 'insertText') => {
@@ -999,6 +1351,51 @@ function pageStep(step, sel) {
       setValue(el, el.value.slice(0, s) + text + el.value.slice(en));
       try { el.setSelectionRange(s + text.length, s + text.length); } catch {}
       fire(el, 'input', { inputType, data: text }, InputEvent);
+      return;
+    }
+    // For multi-line contenteditable inserts (Slack/Discord/chat composers), insert line-by-line
+    // with Shift+Enter / insertLineBreak between lines so Enter-to-send listeners never fire mid-message.
+    if (el && el.isContentEditable && text.includes('\n')) {
+      const lines = text.split('\n');
+      for (let i = 0; i < lines.length; i++) {
+        if (lines[i]) {
+          const ok = typeof doc.execCommand === 'function' && doc.execCommand('insertText', false, lines[i]);
+          if (!ok) {
+            const s = win.getSelection();
+            if (s && s.rangeCount > 0) {
+              const r = s.getRangeAt(0);
+              r.deleteContents();
+              const tn = doc.createTextNode(lines[i]);
+              r.insertNode(tn);
+              r.setStartAfter(tn);
+              r.collapse(true);
+              s.removeAllRanges();
+              s.addRange(r);
+              fire(el, 'input', { inputType, data: lines[i] }, InputEvent);
+            }
+          }
+        }
+        if (i + 1 < lines.length) {
+          const shiftInit = { key: 'Enter', code: 'Enter', keyCode: 13, which: 13, shiftKey: true };
+          const go = fire(el, 'keydown', shiftInit, KeyboardEvent);
+          if (go) {
+            const okBr = typeof doc.execCommand === 'function' && (doc.execCommand('insertLineBreak') || doc.execCommand('insertHTML', false, '<br>'));
+            if (!okBr) {
+              const s = win.getSelection();
+              if (s && s.rangeCount > 0) {
+                const r = s.getRangeAt(0);
+                const br = doc.createElement('br');
+                r.insertNode(br);
+                r.setStartAfter(br);
+                r.collapse(true);
+                s.removeAllRanges();
+                s.addRange(r);
+              }
+            }
+          }
+          fire(el, 'keyup', shiftInit, KeyboardEvent);
+        }
+      }
       return;
     }
     const ok = typeof doc.execCommand === 'function' && doc.execCommand('insertText', false, text);
@@ -1143,7 +1540,29 @@ function pageStep(step, sel) {
     } catch {}
   };
   let lastCopied = '';
-  const press = (name, mods, st) => {
+  const parseMods = (rawName, rawMods) => {
+    const tok = (s) => {
+      const l = String(s || '').trim().toLowerCase();
+      if (l === 'shift') return 1;
+      if (l === 'ctrl' || l === 'control') return 2;
+      if (l === 'alt' || l === 'opt' || l === 'option') return 4;
+      if (l === 'cmd' || l === 'command' || l === 'meta' || l === 'super') return 8;
+      return 0;
+    };
+    let m = typeof rawMods === 'number' ? rawMods : 0;
+    if (Array.isArray(rawMods)) { for (const x of rawMods) m |= tok(x); }
+    else if (typeof rawMods === 'string') { for (const x of rawMods.split('+')) m |= tok(x); }
+    let nm = String(rawName || 'Enter');
+    if (nm.includes('+') && nm.length > 1) {
+      const ps = nm.split('+');
+      let pm = 0, ok = ps.length >= 2 && ps[ps.length - 1].length > 0;
+      for (let i = 0; i < ps.length - 1; i++) { const b = tok(ps[i]); if (!b) { ok = false; break; } pm |= b; }
+      if (ok) { m |= pm; nm = ps[ps.length - 1]; }
+    }
+    return [nm, m];
+  };
+  const press = (rawName, rawMods, st) => {
+    const [name, mods] = parseMods(rawName, rawMods);
     const k = keyInfo(name);
     const t = activeCtx ? activeCtx.el : (doc.activeElement || doc.body);
     const init = Object.assign({ key: k.key, code: k.code, keyCode: k.keyCode, which: k.keyCode }, { shiftKey: !!(mods & 1), ctrlKey: !!(mods & 2), altKey: !!(mods & 4), metaKey: !!(mods & 8) });
@@ -1156,6 +1575,9 @@ function pageStep(step, sel) {
     const isCut = low === 'x' && accel && !(mods & 1);
     const isUndo = low === 'z' && accel && !(mods & 1);
     const isRedo = (low === 'z' && accel && !!(mods & 1)) || (low === 'y' && !!(mods & 2) && !(mods & 13));
+    const isBold = low === 'b' && accel && !(mods & 1);
+    const isItalic = low === 'i' && accel && !(mods & 1);
+    const isUnderline = low === 'u' && accel && !(mods & 1);
     if (go && isPaste) {
       doPaste(t, st && st.clipboard, st && st.clipboard_html, !!(mods & 1));
     } else if (go && isCopy) {
@@ -1166,6 +1588,12 @@ function pageStep(step, sel) {
       if (typeof doc.execCommand === 'function') doc.execCommand('undo');
     } else if (go && isRedo) {
       if (typeof doc.execCommand === 'function') doc.execCommand('redo');
+    } else if (go && isBold && t && t.isContentEditable) {
+      if (typeof doc.execCommand === 'function') doc.execCommand('bold');
+    } else if (go && isItalic && t && t.isContentEditable) {
+      if (typeof doc.execCommand === 'function') doc.execCommand('italic');
+    } else if (go && isUnderline && t && t.isContentEditable) {
+      if (typeof doc.execCommand === 'function') doc.execCommand('underline');
     } else if (go && isSelectAll) {
       if (t.select) t.select();
       else if (t.isContentEditable && typeof doc.execCommand === 'function') doc.execCommand('selectAll');
@@ -1271,14 +1699,29 @@ function pageStep(step, sel) {
     case 'click': {
       const t = e || doc.elementFromPoint(step.x, step.y) || doc.body;
       const r = t.getBoundingClientRect();
-      const pt = { clientX: r.left + r.width / 2, clientY: r.top + r.height / 2, button: step.right ? 2 : 0, view: win };
+      // Preserve exact viewport (step.x, step.y) for coordinate clicks on <canvas> / grids!
+      const cx = (!e && typeof step.x === 'number') ? step.x : (r.left + r.width / 2);
+      const cy = (!e && typeof step.y === 'number') ? step.y : (r.top + r.height / 2);
+      const pt = { clientX: cx, clientY: cy, button: step.right ? 2 : 0, view: win };
       fire(t, 'pointerover', pt, PointerEvent); fire(t, 'mouseover', pt, MouseEvent);
       fire(t, 'pointerdown', pt, PointerEvent); fire(t, 'mousedown', pt, MouseEvent);
       if (t.focus) t.focus({ preventScroll: true });
       fire(t, 'pointerup', pt, PointerEvent); fire(t, 'mouseup', pt, MouseEvent);
       if (step.right) { fire(t, 'contextmenu', pt, MouseEvent); return {}; }
-      t.click();
-      if (step.double) { t.click(); fire(t, 'dblclick', Object.assign({ detail: 2 }, pt), MouseEvent); }
+      if (!e && t.tagName === 'CANVAS') {
+        fire(t, 'click', Object.assign({ detail: 1 }, pt), MouseEvent);
+        if (step.double) {
+          fire(t, 'pointerdown', Object.assign({ detail: 2 }, pt), PointerEvent);
+          fire(t, 'mousedown', Object.assign({ detail: 2 }, pt), MouseEvent);
+          fire(t, 'pointerup', Object.assign({ detail: 2 }, pt), PointerEvent);
+          fire(t, 'mouseup', Object.assign({ detail: 2 }, pt), MouseEvent);
+          fire(t, 'click', Object.assign({ detail: 2 }, pt), MouseEvent);
+          fire(t, 'dblclick', Object.assign({ detail: 2 }, pt), MouseEvent);
+        }
+      } else {
+        t.click();
+        if (step.double) { t.click(); fire(t, 'dblclick', Object.assign({ detail: 2 }, pt), MouseEvent); }
+      }
       return {};
     }
     case 'fill':
@@ -1286,6 +1729,64 @@ function pageStep(step, sel) {
       const t = e || (activeCtx ? activeCtx.el : doc.activeElement);
       if (!t) return { err: 'nothing is focused' };
       const mode = fillMode(step);
+      const selectText = (el, needle, wantNth) => {
+        if (!el || !needle) return false;
+        el.focus({ preventScroll: true });
+        if (el.tagName === 'INPUT' || el.tagName === 'TEXTAREA') {
+          const v = String(el.value || '');
+          let pos = -1, from = 0;
+          for (let k = 0; k <= (wantNth || 0); k++) {
+            pos = v.indexOf(needle, from);
+            if (pos < 0) return false;
+            from = pos + needle.length;
+          }
+          try { el.setSelectionRange(pos, pos + needle.length); return true; } catch { return false; }
+        }
+        if (el.isContentEditable) {
+          const tw = doc.createTreeWalker(el, NodeFilter.SHOW_TEXT);
+          const segs = [];
+          let full = '', nd;
+          while ((nd = tw.nextNode())) {
+            const s = nd.data || '';
+            if (!s.length) continue;
+            segs.push({ node: nd, start: full.length, end: full.length + s.length });
+            full += s;
+          }
+          let pos = -1, from = 0;
+          for (let k = 0; k <= (wantNth || 0); k++) {
+            pos = full.indexOf(needle, from);
+            if (pos < 0) return false;
+            from = pos + needle.length;
+          }
+          const endPos = pos + needle.length;
+          let sn = null, so = 0, en = null, eo = 0;
+          for (const sg of segs) {
+            if (!sn && pos >= sg.start && pos < sg.end) { sn = sg.node; so = pos - sg.start; }
+            if (endPos > sg.start && endPos <= sg.end) { en = sg.node; eo = endPos - sg.start; break; }
+          }
+          if (!sn || !en) return false;
+          const sl = win.getSelection();
+          if (!sl) return false;
+          const r = doc.createRange();
+          r.setStart(sn, so);
+          r.setEnd(en, eo);
+          sl.removeAllRanges();
+          sl.addRange(r);
+          return true;
+        }
+        return false;
+      };
+      if (step.select_text) {
+        if (!selectText(t, String(step.select_text), step.nth || 0)) {
+          return { err: `select_text ${JSON.stringify(step.select_text)} not found` };
+        }
+        if (step.text) {
+          insert(t, step.text);
+          if (t.tagName === 'INPUT' || t.tagName === 'TEXTAREA') fire(t, 'change', {}, Event);
+        }
+        if (step.submit) press('Enter', 0);
+        return {};
+      }
       if (t.tagName === 'SELECT') {
         t.focus({ preventScroll: true });
         const o = [...t.options].find((o) => o.value === step.text || o.text.trim() === step.text);
@@ -1315,13 +1816,11 @@ function pageStep(step, sel) {
           }
         }
       } else if (t.isContentEditable) {
-        if (mode === 'replace') {
-          t.focus({ preventScroll: true });
-          doc.execCommand('selectAll');
-          if (step.text) insert(t, step.text); else doc.execCommand('delete');
-        } else {
-          placeCaret(t, mode);
-          if (step.text) insert(t, step.text);
+        const prep = prepareContentEditable(t, doc, win, mode, false);
+        if (step.text) {
+          insert(t, step.text);
+        } else if (mode === 'replace' && !prep.preserved) {
+          doc.execCommand('delete');
         }
       } else return { err: 'not a text field' };
       if (step.submit) press('Enter', 0);
@@ -1348,20 +1847,31 @@ function pageStep(step, sel) {
         : ((step.to_role || step.to_name) ? findSemantic(step.to_role, step.to_name, 0, true) : null);
       const sr = (fHit && fHit.el) ? fHit.el.getBoundingClientRect() : (e ? e.getBoundingClientRect() : null);
       const dr = (tHit && tHit.el) ? tHit.el.getBoundingClientRect() : null;
-      const x0 = sr ? sr.left + sr.width / 2 : (step.x0 ?? 0.3) * vw;
-      const y0 = sr ? sr.top + sr.height / 2 : (step.y0 ?? 0.5) * vh;
-      const x1 = dr ? dr.left + dr.width / 2 : (step.x1 ?? 0.7) * vw;
-      const y1 = dr ? dr.top + dr.height / 2 : (step.y1 ?? 0.5) * vh;
+      const edge = String(step.from_edge || step.edge || 'center').trim().toLowerCase();
+      let x0 = (step.x0 ?? 0.3) * vw, y0 = (step.y0 ?? 0.5) * vh;
+      if (sr) {
+        const ix = Math.min(4, sr.width * 0.25), iy = Math.min(4, sr.height * 0.25);
+        x0 = sr.left + sr.width / 2; y0 = sr.top + sr.height / 2;
+        if (edge === 'top') y0 = sr.top + iy;
+        else if (edge === 'bottom') y0 = sr.bottom - iy;
+        else if (edge === 'left') x0 = sr.left + ix;
+        else if (edge === 'right') x0 = sr.right - ix;
+      }
+      const hasDelta = (typeof step.dx === 'number' || typeof step.dy === 'number');
+      let x1 = dr ? dr.left + dr.width / 2 : (hasDelta ? x0 + (step.dx || 0) : (step.x1 ?? 0.7) * vw);
+      let y1 = dr ? dr.top + dr.height / 2 : (hasDelta ? y0 + (step.dy || 0) : (step.y1 ?? 0.5) * vh);
       const src = (fHit && fHit.el) || e || doc.elementFromPoint(x0, y0) || doc.body;
       const dst = (tHit && tHit.el) || doc.elementFromPoint(x1, y1) || doc.body;
+      const [, dmods] = parseMods('Enter', step.mods || 0);
+      const mf = { shiftKey: !!(dmods & 1), ctrlKey: !!(dmods & 2), altKey: !!(dmods & 4), metaKey: !!(dmods & 8) };
       const dt = typeof DataTransfer === 'function' ? new DataTransfer() : undefined;
-      const p0 = { clientX: x0, clientY: y0, button: 0, buttons: 1, view: win };
-      const p1 = { clientX: x1, clientY: y1, button: 0, buttons: 0, view: win };
+      const p0 = Object.assign({ clientX: x0, clientY: y0, button: 0, buttons: 1, view: win }, mf);
+      const p1 = Object.assign({ clientX: x1, clientY: y1, button: 0, buttons: 0, view: win }, mf);
       fire(src, 'pointerdown', p0, PointerEvent); fire(src, 'mousedown', p0, MouseEvent);
       if (typeof DragEvent === 'function') fire(src, 'dragstart', Object.assign({ dataTransfer: dt }, p0), DragEvent);
       for (let i = 1; i <= 5; i++) {
         const f = i / 5;
-        const pm = { clientX: x0 + (x1 - x0) * f, clientY: y0 + (y1 - y0) * f, buttons: 1, view: win };
+        const pm = Object.assign({ clientX: x0 + (x1 - x0) * f, clientY: y0 + (y1 - y0) * f, buttons: 1, view: win }, mf);
         const over = doc.elementFromPoint(pm.clientX, pm.clientY) || dst;
         fire(over, 'pointermove', pm, PointerEvent); fire(over, 'mousemove', pm, MouseEvent);
         if (typeof DragEvent === 'function') fire(over, 'dragover', Object.assign({ dataTransfer: dt }, pm), DragEvent);
@@ -1384,8 +1894,8 @@ function pageStep(step, sel) {
         fire(t, 'input', { inputType: 'deleteContentBackward' }, InputEvent);
         fire(t, 'change', {}, Event);
       } else if (t.isContentEditable) {
-        doc.execCommand('selectAll');
-        doc.execCommand('delete');
+        const prep = prepareContentEditable(t, doc, win, 'replace', true);
+        if (!prep.preserved) doc.execCommand('delete');
       }
       return {};
     }
@@ -1547,12 +2057,15 @@ async function settleRaw(tabId, capMs, quietMs) {
     let need = quietMs;
     let busy = !q || q.ready !== "complete";
     if (p && p.sinceLoad < 1e9) {
-      // The page's own timers and fetches tell "still building" from "done"; once idle,
+      // The page's own timers and short fetches tell "still building" from "done"; once idle,
       // a short quiet is enough.
       busy = busy || p.fetches > 0 || (p.timers > 0 && p.sinceLoad < 1500);
       need = Math.min(quietMs, 35);
     }
     if (!busy && q.quiet >= need) return;
+    // Escape hatch for live SPAs (Gmail, Slack, Linear) whose background syncs never stop:
+    // if document is complete and DOM has been quiet for >=300ms after >=350ms elapsed, settle now.
+    if (q && q.ready === "complete" && q.quiet >= 300 && (performance.now() - t0) >= 350) return;
     await sleep(busy ? 10 : Math.max(10, Math.min(40, need - q.quiet)));
   }
 }
@@ -1619,7 +2132,30 @@ function cdp(tabId, method, params = {}) {
 const CDP_KEYS = { Enter: [13, "\r"], Tab: [9, ""], Escape: [27, ""], Backspace: [8, ""], Delete: [46, ""], ArrowDown: [40, ""], ArrowUp: [38, ""], ArrowLeft: [37, ""], ArrowRight: [39, ""], PageDown: [34, ""], PageUp: [33, ""], Home: [36, ""], End: [35, ""], " ": [32, " "] };
 const KEY_ALIASES = { enter: "Enter", return: "Enter", tab: "Tab", escape: "Escape", esc: "Escape", backspace: "Backspace", delete: "Delete", space: " ", down: "ArrowDown", up: "ArrowUp", left: "ArrowLeft", right: "ArrowRight", arrowdown: "ArrowDown", arrowup: "ArrowUp", arrowleft: "ArrowLeft", arrowright: "ArrowRight", pagedown: "PageDown", pageup: "PageUp", home: "Home", end: "End" };
 
-async function cdpKey(tabId, name, mods) {
+function normalizeKeyAndMods(rawName, rawMods) {
+  const tok = (s) => {
+    const l = String(s || "").trim().toLowerCase();
+    if (l === "shift") return 1;
+    if (l === "ctrl" || l === "control") return 2;
+    if (l === "alt" || l === "opt" || l === "option") return 4;
+    if (l === "cmd" || l === "command" || l === "meta" || l === "super") return 8;
+    return 0;
+  };
+  let mods = typeof rawMods === "number" ? rawMods : 0;
+  if (Array.isArray(rawMods)) { for (const x of rawMods) mods |= tok(x); }
+  else if (typeof rawMods === "string") { for (const x of rawMods.split("+")) mods |= tok(x); }
+  let name = String(rawName || "Enter");
+  if (name.includes("+") && name.length > 1) {
+    const ps = name.split("+");
+    let pm = 0, ok = ps.length >= 2 && ps[ps.length - 1].length > 0;
+    for (let i = 0; i < ps.length - 1; i++) { const b = tok(ps[i]); if (!b) { ok = false; break; } pm |= b; }
+    if (ok) { mods |= pm; name = ps[ps.length - 1]; }
+  }
+  return [name, mods];
+}
+
+async function cdpKey(tabId, rawName, rawMods) {
+  const [name, mods] = normalizeKeyAndMods(rawName, rawMods);
   const key = KEY_ALIASES[String(name).toLowerCase()] || name;
   const info = CDP_KEYS[key] || [key.length === 1 ? key.toUpperCase().charCodeAt(0) : 0, key.length === 1 ? key : ""];
   const code = CDP_KEYS[key] ? (key === " " ? "Space" : key) : (/^[a-z]$/i.test(key) ? "Key" + key.toUpperCase() : key);
@@ -1633,6 +2169,9 @@ async function cdpKey(tabId, name, mods) {
     else if (low === "x" && !(mods & 1)) commands.push("cut");
     else if (low === "v") commands.push((mods & 1) ? "pasteAndMatchStyle" : "paste");
     else if (low === "z") commands.push((mods & 1) ? "redo" : "undo");
+    else if (low === "b" && !(mods & 1)) commands.push("toggleBold");
+    else if (low === "i" && !(mods & 1)) commands.push("toggleItalic");
+    else if (low === "u" && !(mods & 1)) commands.push("toggleUnderline");
   }
   const down = { type: text ? "keyDown" : "rawKeyDown", key, code, windowsVirtualKeyCode: info[0], modifiers: m, text };
   if (commands.length) down.commands = commands;
@@ -1743,7 +2282,81 @@ async function doStep(tab, msg, step, trusted, batchState) {
     case "upload": {
       const files = Array.isArray(step.paths) ? step.paths.filter((p) => typeof p === "string" && p.length > 0)
         : (typeof step.path === "string" && step.path.length > 0 ? [step.path] : []);
-      if (!files.length) return "upload requires paths: [\"/abs/path/to/file\"]";
+      const fileData = Array.isArray(step.file_data) ? step.file_data : [];
+      if (!files.length && !fileData.length) return "upload requires paths: [\"/abs/path/to/file\"]";
+
+      // Path 1: If target is a contenteditable (e.g. Gmail Message Body) and we have file_data,
+      // paste/drop directly into the editor (above any signature/quote!) with zero native OS dialog!
+      if (fileData.length > 0 && (sel || step.name)) {
+        const directRes = await run(tabId, (s, wantName, fdata) => {
+          const findDeep = (root, fn) => {
+            if (!root) return null;
+            for (const el of (root.querySelectorAll ? root.querySelectorAll('*') : [])) {
+              if (fn(el)) return el;
+              if (el.shadowRoot) { const h = findDeep(el.shadowRoot, fn); if (h) return h; }
+              if (el.tagName === 'IFRAME') { try { if (el.contentDocument) { const h = findDeep(el.contentDocument, fn); if (h) return h; } } catch {} }
+            }
+            return null;
+          };
+          const target = s
+            ? findDeep(document, (el) => el.matches && el.matches(s))
+            : (wantName ? findDeep(document, (el) => el.isContentEditable && ((el.getAttribute('aria-label') || el.getAttribute('title') || '').toLowerCase().includes(wantName))) : null);
+          if (!target || !target.isContentEditable) return { handled: false };
+          const d = target.ownerDocument || document;
+          const w = d.defaultView || window;
+          target.focus({ preventScroll: true });
+          // Place caret strictly above any signature / quoted reply before pasting inline image.
+          const sig = target.querySelector('.gmail_signature_prefix,.gmail_signature,[data-smartmail="gmail_signature"],.gmail_quote,.gmail_extra,blockquote.gmail_quote,blockquote[type="cite"],#AppleMailSignature,#Signature');
+          const sl = w.getSelection();
+          if (sl) {
+            const r = d.createRange();
+            if (sig) {
+              let b = sig;
+              while (b.parentNode && b.parentNode !== target) b = b.parentNode;
+              const prev = b.previousSibling;
+              if (prev && prev.nodeType === 1 && prev.getAttribute && prev.getAttribute('data-diri-sig-gap') === '1' && prev.previousSibling) {
+                r.selectNodeContents(prev.previousSibling);
+                r.collapse(false);
+              } else {
+                r.setStartBefore(b);
+                r.collapse(true);
+              }
+            } else {
+              r.selectNodeContents(target);
+              r.collapse(false);
+            }
+            sl.removeAllRanges();
+            sl.addRange(r);
+          }
+          const dt = new DataTransfer();
+          for (const fd of fdata) {
+            const bin = atob(fd.b64 || '');
+            const bytes = new Uint8Array(bin.length);
+            for (let i = 0; i < bin.length; i++) bytes[i] = bin.charCodeAt(i);
+            dt.items.add(new File([bytes], fd.name || 'attachment', { type: fd.mime || 'application/octet-stream' }));
+          }
+          let ok = false;
+          try {
+            const ev = new ClipboardEvent('paste', { bubbles: true, cancelable: true, composed: true, clipboardData: dt });
+            ok = !target.dispatchEvent(ev);
+          } catch {}
+          if (!ok && typeof DragEvent === 'function') {
+            const rc = target.getBoundingClientRect();
+            const pt = { bubbles: true, cancelable: true, composed: true, clientX: rc.left + rc.width / 2, clientY: rc.top + rc.height / 2, dataTransfer: dt };
+            target.dispatchEvent(new DragEvent('dragenter', pt));
+            target.dispatchEvent(new DragEvent('dragover', pt));
+            target.dispatchEvent(new DragEvent('drop', pt));
+            ok = true;
+          }
+          return { handled: true, ok };
+        }, [sel, String(step.name || "").trim().toLowerCase(), fileData]).catch(() => null);
+        if (directRes && directRes.handled) {
+          await sleep(250);
+          return "";
+        }
+      }
+
+      // Path 2: Standard <input type="file"> via CDP DOM.setFileInputFiles (zero OS dialog).
       await attach(tabId);
       await cdp(tabId, "DOM.getDocument", { depth: 0 });
       const expr = `(() => {
@@ -1787,15 +2400,53 @@ async function doStep(tab, msg, step, trusted, batchState) {
       })()`;
       const ev = await cdp(tabId, "Runtime.evaluate", { expression: expr, returnByValue: false });
       const objId = ev && ev.result && ev.result.objectId;
-      if (!objId) return "no <input type=\"file\"> found on the page";
-      const req = await cdp(tabId, "DOM.requestNode", { objectId: objId });
-      if (!req || !req.nodeId) return "could not resolve file input node";
-      await cdp(tabId, "DOM.setFileInputFiles", { nodeId: req.nodeId, files });
-      await cdp(tabId, "Runtime.callFunctionOn", {
-        objectId: objId,
-        functionDeclaration: "function(){ this.dispatchEvent(new Event('input', {bubbles:true})); this.dispatchEvent(new Event('change', {bubbles:true})); }",
-      }).catch(() => {});
-      return "";
+      if (objId) {
+        const req = await cdp(tabId, "DOM.requestNode", { objectId: objId });
+        if (!req || !req.nodeId) return "could not resolve file input node";
+        // Chromium's DOM.setFileInputFiles fires native input/change events; only dispatch synthetic
+        // fallback if native change did NOT fire (avoids duplicate attachments in Gmail!).
+        await cdp(tabId, "Runtime.callFunctionOn", {
+          objectId: objId,
+          functionDeclaration: "function(){ this.__diriChg = false; this.addEventListener('change', () => { this.__diriChg = true; }, { once: true }); }",
+        }).catch(() => {});
+        await cdp(tabId, "DOM.setFileInputFiles", { nodeId: req.nodeId, files });
+        await cdp(tabId, "Runtime.callFunctionOn", {
+          objectId: objId,
+          functionDeclaration: "function(){ if (!this.__diriChg) { this.dispatchEvent(new Event('input', {bubbles:true})); this.dispatchEvent(new Event('change', {bubbles:true})); } delete this.__diriChg; }",
+        }).catch(() => {});
+        return "";
+      }
+
+      // Path 3: Apps like Gmail Compose create <input type="file"> lazily on click; drop files directly
+      // onto the active Compose dialog / drop zone / contenteditable via DataTransfer (zero OS dialog!).
+      if (fileData.length > 0) {
+        const dropRes = await run(tabId, (s, fdata) => {
+          const shown = (e) => e && (!e.checkVisibility || e.checkVisibility({ checkOpacity: true, checkVisibilityCSS: true }));
+          const target = (s && document.querySelector(s))
+            || [...document.querySelectorAll('[role="dialog"],[aria-modal="true"],dialog[open]')].reverse().find(shown)
+            || [...document.querySelectorAll('[contenteditable="true"],[role="textbox"]')].reverse().find(shown)
+            || document.body;
+          if (!target) return { ok: false };
+          const dt = new DataTransfer();
+          for (const fd of fdata) {
+            const bin = atob(fd.b64 || '');
+            const bytes = new Uint8Array(bin.length);
+            for (let i = 0; i < bin.length; i++) bytes[i] = bin.charCodeAt(i);
+            dt.items.add(new File([bytes], fd.name || 'attachment', { type: fd.mime || 'application/octet-stream' }));
+          }
+          const rc = target.getBoundingClientRect();
+          const pt = { bubbles: true, cancelable: true, composed: true, clientX: rc.left + rc.width / 2, clientY: rc.top + rc.height / 2, dataTransfer: dt };
+          target.dispatchEvent(new DragEvent('dragenter', pt));
+          target.dispatchEvent(new DragEvent('dragover', pt));
+          target.dispatchEvent(new DragEvent('drop', pt));
+          return { ok: true };
+        }, [sel, fileData]).catch(() => null);
+        if (dropRes && dropRes.ok) {
+          await sleep(300);
+          return "";
+        }
+      }
+      return "no <input type=\"file\"> found on the page";
     }
     case "wait": {
       if (!step.text) {
@@ -1814,6 +2465,13 @@ async function doStep(tab, msg, step, trusted, batchState) {
       return `"${step.text}" did not appear within ${limit} ms`;
     }
   }
+  if (step.op === "select_text") {
+    const needle = step.select_text || step.find || step.text || "";
+    const repl = step.replace !== undefined
+      ? step.replace
+      : ((step.find && step.text && step.text !== needle) ? step.text : "");
+    step = Object.assign({}, step, { op: "fill", select_text: needle, text: repl });
+  }
   const isFill = step.op === "fill" || step.op === "type";
   const isKey = step.op === "key" || step.op === "press";
   const hasSem = !!(step.role || step.name);
@@ -1823,9 +2481,25 @@ async function doStep(tab, msg, step, trusted, batchState) {
   if (point && frameId === 0) {
     const prevCur = tabCursors.get(tabId) || null;
     const wt0 = performance.now();
+    let rewarmedHover = false;
     while (true) {
-      at = await runSafe(tabId, pageCursor, [sel, step.x ?? 0.5, step.y ?? 0.5, msg.tint || "", msg.who || "", step.op === "click", cursorMode, step.role || "", step.name || "", step.nth || 0, prevCur]);
+      at = await runSafe(tabId, pageCursor, [sel, step.x ?? 0.5, step.y ?? 0.5, msg.tint || "", msg.who || "", step.op === "click", cursorMode, step.role || "", step.name || "", step.nth || 0, prevCur, step.op === "hover"]);
       if (!at || !at.missing) break;
+      // If a button is inside a CSS :hover toolbar from the previous turn (e.g. Slack/Discord
+      // Reply in thread / Add reaction), re-warm the last hover point via CDP mouseMoved once!
+      if (!rewarmedHover && step.op !== "hover") {
+        const lh = tabHover.get(tabId);
+        if (lh && (Date.now() - lh.ts) < 15000) {
+          rewarmedHover = true;
+          try {
+            await attach(tabId);
+            await cdp(tabId, "Emulation.setFocusEmulationEnabled", { enabled: true });
+            await cdp(tabId, "Input.dispatchMouseEvent", { type: "mouseMoved", x: lh.x, y: lh.y });
+            await sleep(40);
+            continue;
+          } catch {}
+        }
+      }
       if (performance.now() - wt0 >= 1500) {
         return sel
           ? `@${String(step.ref).replace(/^@/, "")} is not on the page any more; read the page again`
@@ -1838,16 +2512,150 @@ async function doStep(tab, msg, step, trusted, batchState) {
     }
   } else if (step.op === "drag" && frameId === 0) {
     const prevCur = tabCursors.get(tabId) || null;
-    const fSel = step.from_ref ? `[data-diri-ref="${String(step.from_ref).replace(/^@/, "")}"]` : "";
+    const fSel = step.from_ref ? `[data-diri-ref="${String(step.from_ref).replace(/^@/, "")}"]` : (sel || "");
     const tSel = step.to_ref ? `[data-diri-ref="${String(step.to_ref).replace(/^@/, "")}"]` : "";
-    const a0 = await runSafe(tabId, pageCursor, [fSel, step.x0 ?? 0.3, step.y0 ?? 0.5, msg.tint || "", msg.who || "", false, "grab", step.from_role || "", step.from_name || "", 0, prevCur]);
-    const a1 = await runSafe(tabId, pageCursor, [tSel, step.x1 ?? 0.7, step.y1 ?? 0.5, msg.tint || "", msg.who || "", false, "grab", step.to_role || "", step.to_name || "", 0, a0 || prevCur]);
+    const geom = await run(tabId, (fS, fRole, fName, fEdge, fFx, fFy, tS, tRole, tName, tFx, tFy, rx0, ry0, rx1, ry1, hasDelta, dx, dy) => {
+      const vw = window.innerWidth || 1280, vh = window.innerHeight || 800;
+      const clean = (s) => (s || '').replace(/\s+/g, ' ').trim().toLowerCase();
+      const shown = (el) => {
+        if (!el) return false;
+        if (el.checkVisibility) { try { return el.checkVisibility({ checkOpacity: true, checkVisibilityCSS: true }); } catch {} }
+        const r = el.getBoundingClientRect(); return r.width > 0 && r.height > 0;
+      };
+      const findDeep = (root, q) => {
+        if (!root || !q) return null;
+        const h = root.querySelector && root.querySelector(q);
+        if (h) return h;
+        for (const el of root.querySelectorAll('*')) {
+          if (el.shadowRoot) { const r = findDeep(el.shadowRoot, q); if (r) return r; }
+        }
+        return null;
+      };
+      const findByLabel = (role, name) => {
+        const nl = clean(name), rl = clean(role);
+        if (!nl && !rl) return null;
+        const all = [...document.querySelectorAll('a[href],button,input,textarea,select,[role],[tabindex],[draggable="true"],[data-event-id],[data-slot],[class*="event" i]')].filter(shown);
+        let best = null, bestSc = -1;
+        for (const el of all) {
+          const er = clean(el.getAttribute('role') || el.tagName);
+          if (rl && !er.includes(rl)) continue;
+          const lbl = clean(el.getAttribute('aria-label') || el.getAttribute('title') || el.innerText || el.textContent);
+          if (nl && !lbl.includes(nl)) continue;
+          let sc = 0;
+          if (nl) sc = (lbl === nl) ? 100 : (lbl.startsWith(nl) ? 60 : 25);
+          const rc = el.getBoundingClientRect();
+          sc -= Math.min(20, Math.log10(Math.max(1, rc.width * rc.height)));
+          if (sc > bestSc) { bestSc = sc; best = el; }
+        }
+        return best;
+      };
+      const se = fS ? findDeep(document, fS) : findByLabel(fRole, fName);
+      const de = tS ? findDeep(document, tS) : findByLabel(tRole, tName);
+      if (se && se.scrollIntoView) se.scrollIntoView({ block: 'nearest', inline: 'nearest' });
+      const sr = se ? se.getBoundingClientRect() : null;
+      const dr = de ? de.getBoundingClientRect() : null;
+      let x0 = rx0 > 1 ? rx0 : rx0 * vw, y0 = ry0 > 1 ? ry0 : ry0 * vh;
+      if (sr) {
+        const ix = Math.min(4, sr.width * 0.25), iy = Math.min(4, sr.height * 0.25);
+        x0 = sr.left + sr.width * (typeof fFx === 'number' ? fFx : 0.5);
+        y0 = sr.top + sr.height * (typeof fFy === 'number' ? fFy : 0.5);
+        if (fEdge === 'top') y0 = sr.top + iy;
+        else if (fEdge === 'bottom') y0 = sr.bottom - iy;
+        else if (fEdge === 'left') x0 = sr.left + ix;
+        else if (fEdge === 'right') x0 = sr.right - ix;
+      }
+      let x1 = rx1 > 1 ? rx1 : rx1 * vw, y1 = ry1 > 1 ? ry1 : ry1 * vh;
+      if (dr) {
+        x1 = dr.left + dr.width * (typeof tFx === 'number' ? tFx : 0.5);
+        y1 = dr.top + dr.height * (typeof tFy === 'number' ? tFy : 0.5);
+      }
+      else if (hasDelta) { x1 = x0 + dx; y1 = y0 + dy; }
+      const hit = se || document.elementFromPoint(x0, y0);
+      const draggable = !!(hit && (hit.draggable || (hit.getAttribute && hit.getAttribute('draggable') === 'true')));
+      return { x0, y0, x1, y1, vw, vh, draggable, foundSrc: !!(fS || fRole || fName) ? !!se : true, foundDst: !!(tS || tRole || tName) ? !!de : true };
+    }, [
+      fSel, step.from_role || step.role || "", step.from_name || step.name || "",
+      String(step.from_edge || step.edge || "center").trim().toLowerCase(),
+      typeof step.from_x === "number" ? step.from_x : null,
+      typeof step.from_y === "number" ? step.from_y : null,
+      tSel, step.to_role || "", step.to_name || "",
+      typeof step.to_x === "number" ? step.to_x : null,
+      typeof step.to_y === "number" ? step.to_y : null,
+      step.x0 ?? 0.3, step.y0 ?? 0.5, step.x1 ?? 0.7, step.y1 ?? 0.5,
+      typeof step.dx === "number" || typeof step.dy === "number", step.dx || 0, step.dy || 0,
+    ]).catch(() => null);
+    if (geom && !geom.foundSrc) return `drag source not found: ${step.from_ref || step.from_name || step.name || ""}`;
+    if (geom && !geom.foundDst) return `drag target not found: ${step.to_ref || step.to_name || ""}`;
+    const gx0 = geom ? geom.x0 : (step.x0 ?? 0.3) * 1280;
+    const gy0 = geom ? geom.y0 : (step.y0 ?? 0.5) * 800;
+    const gx1 = geom ? geom.x1 : (step.x1 ?? 0.7) * 1280;
+    const gy1 = geom ? geom.y1 : (step.y1 ?? 0.5) * 800;
+    const gvw = Math.max((geom && geom.vw) || 1280, 1);
+    const gvh = Math.max((geom && geom.vh) || 800, 1);
+    const a0 = await runSafe(tabId, pageCursor, ["", gx0 / gvw, gy0 / gvh, msg.tint || "", msg.who || "", false, "grab", "", "", 0, prevCur]);
+    const a1 = await runSafe(tabId, pageCursor, ["", gx1 / gvw, gy1 / gvh, msg.tint || "", msg.who || "", false, "grab", "", "", 0, a0 || prevCur]);
     if (a1 && typeof a1.x === "number") {
-      tabCursors.set(tabId, { x: a1.x, y: a1.y, nx: a1.x / Math.max(a1.vw || 1280, 1), ny: a1.y / Math.max(a1.vh || 800, 1), mode: "arrow", tint: msg.tint || "", who: msg.who || "" });
+      tabCursors.set(tabId, { x: a1.x, y: a1.y, nx: a1.x / gvw, ny: a1.y / gvh, mode: "arrow", tint: msg.tint || "", who: msg.who || "" });
+    }
+    // Deliver real CDP mouse drag for trusted drags OR any non-HTML5-draggable surface (calendars, time-grids,
+    // resize handles, canvases, sliders, dnd-kit) so isTrusted, setPointerCapture, and modifiers work natively!
+    if (trusted || !(geom && geom.draggable)) {
+      const [, dmods] = normalizeKeyAndMods("Enter", step.mods || 0);
+      const cdpMods = (dmods & 1 ? 8 : 0) | (dmods & 2 ? 2 : 0) | (dmods & 4 ? 1 : 0) | (dmods & 8 ? 4 : 0);
+      await attach(tabId);
+      await cdp(tabId, "Emulation.setFocusEmulationEnabled", { enabled: true });
+      await cdp(tabId, "Input.dispatchMouseEvent", { type: "mouseMoved", x: gx0, y: gy0, modifiers: cdpMods });
+      await cdp(tabId, "Input.dispatchMouseEvent", { type: "mousePressed", x: gx0, y: gy0, button: "left", buttons: 1, clickCount: 1, modifiers: cdpMods });
+      const steps = 8;
+      const stepMs = Math.max(4, Math.min(18, Math.floor((step.duration_ms || 120) / steps)));
+      for (let i = 1; i <= steps; i++) {
+        const t = i / steps;
+        const e = t * t * t * (10 + t * (-15 + 6 * t));
+        await cdp(tabId, "Input.dispatchMouseEvent", { type: "mouseMoved", x: gx0 + (gx1 - gx0) * e, y: gy0 + (gy1 - gy0) * e, buttons: 1, modifiers: cdpMods });
+        await sleep(stepMs);
+      }
+      await cdp(tabId, "Input.dispatchMouseEvent", { type: "mouseReleased", x: gx1, y: gy1, button: "left", clickCount: 1, modifiers: cdpMods });
+      await sleep(25);
+      return "";
     }
   }
-  if (trusted && frameId === 0 && (step.op === "click" || isFill || isKey || step.op === "hover" || step.op === "drag")) {
+  // Always deliver real CDP mouseMoved on `hover` (even when `trusted` is false) so CSS `:hover`
+  // / Tailwind `group-hover:*` action bars reveal reliably, PLUS dispatch JS pointer/mouse enter events.
+  if (step.op === "hover" && frameId === 0 && at && typeof at.x === "number") {
     await attach(tabId);
+    await cdp(tabId, "Emulation.setFocusEmulationEnabled", { enabled: true });
+    await cdp(tabId, "Input.dispatchMouseEvent", { type: "mouseMoved", x: at.x, y: at.y });
+    tabHover.set(tabId, { x: at.x, y: at.y, ts: Date.now() });
+    await run(tabId, (x, y, s) => {
+      const t = (s && document.querySelector(s)) || document.elementFromPoint(x, y) || document.body;
+      const pt = { bubbles: true, cancelable: true, composed: true, clientX: x, clientY: y, view: window };
+      for (const [ev, Ctor] of [['pointerover', PointerEvent], ['mouseover', MouseEvent], ['pointerenter', PointerEvent], ['mouseenter', MouseEvent], ['pointermove', PointerEvent], ['mousemove', MouseEvent]]) {
+        try { t.dispatchEvent(new Ctor(ev, pt)); } catch {}
+      }
+    }, [at.x, at.y, sel || (at && at.sel) || ""]).catch(() => {});
+    await sleep(30);
+    return "";
+  }
+  const isSheetsUrl = (tab.url || "").includes("docs.google.com/spreadsheets");
+  const isClipKey = isKey && frameId === 0 && (() => {
+    const [kn, km] = normalizeKeyAndMods(step.key || "", step.mods || 0);
+    const l = kn.toLowerCase();
+    return (l === "c" || l === "x" || l === "v") && ((km & 8) || (km & 2)) && !(km & 4);
+  })();
+  // Auto-use real CDP input for:
+  // - clipboard keys (Cmd+C/X/V),
+  // - Lexical/Slate/ProseMirror select_text replacements (they ignore untrusted execCommand),
+  // - Google Sheets fills/types/keys (Name Box click-focus, cell Input.insertText, Tab/Enter/Escape),
+  // - Wide <li role="checkbox"> (Lexical/Notion ::before toggle square).
+  const autoTrusted = frameId === 0 && (
+    isClipKey ||
+    (isFill && (!!step.select_text || isSheetsUrl)) ||
+    (isKey && isSheetsUrl) ||
+    (step.op === "click" && !!(at && (at.leftCheckbox || at.needsTrustedClick)))
+  );
+  if ((trusted || autoTrusted) && frameId === 0 && (step.op === "click" || isFill || isKey || step.op === "hover" || step.op === "drag")) {
+    await attach(tabId);
+    await cdp(tabId, "Emulation.setFocusEmulationEnabled", { enabled: true });
     if (step.op === "click") {
       await cdpClick(tabId, at.x, at.y, step);
     } else if (step.op === "hover") {
@@ -1873,7 +2681,7 @@ async function doStep(tab, msg, step, trusted, batchState) {
         : (mRaw === "start" || mRaw === "prepend" || mRaw === "beginning") ? "start"
         : (mRaw === "end" || mRaw === "append") ? "end"
         : (step.op === "type" ? "insert" : "replace");
-      const prep = await run(tabId, (s, md, txt) => {
+      const prep = await run(tabId, (s, md, txt, selTxt, wantNth) => {
         const findDeep = (root, q, d, w) => {
           if (!root || !q) return null;
           const hit = root.querySelector && root.querySelector(q);
@@ -1889,6 +2697,33 @@ async function doStep(tab, msg, step, trusted, batchState) {
         const d = (found && found.doc) || document;
         const w = (found && found.win) || window;
         if (!e) return { err: s ? "missing" : "nothing is focused" };
+        if (selTxt) {
+          e.focus({ preventScroll: true });
+          if (e.tagName === "INPUT" || e.tagName === "TEXTAREA") {
+            const v = String(e.value || "");
+            let pos = -1, from = 0;
+            for (let k = 0; k <= (wantNth || 0); k++) { pos = v.indexOf(selTxt, from); if (pos < 0) return { err: `select_text ${JSON.stringify(selTxt)} not found` }; from = pos + selTxt.length; }
+            try { e.setSelectionRange(pos, pos + selTxt.length); } catch {}
+            return { selectedText: true };
+          }
+          if (e.isContentEditable) {
+            const tw = d.createTreeWalker(e, NodeFilter.SHOW_TEXT);
+            const segs = []; let full = "", nd;
+            while ((nd = tw.nextNode())) { const st = nd.data || ""; if (!st.length) continue; segs.push({ node: nd, start: full.length, end: full.length + st.length }); full += st; }
+            let pos = -1, from = 0;
+            for (let k = 0; k <= (wantNth || 0); k++) { pos = full.indexOf(selTxt, from); if (pos < 0) return { err: `select_text ${JSON.stringify(selTxt)} not found` }; from = pos + selTxt.length; }
+            const endPos = pos + selTxt.length;
+            let sn = null, so = 0, en = null, eo = 0;
+            for (const sg of segs) {
+              if (!sn && pos >= sg.start && pos < sg.end) { sn = sg.node; so = pos - sg.start; }
+              if (endPos > sg.start && endPos <= sg.end) { en = sg.node; eo = endPos - sg.start; break; }
+            }
+            const sl = w.getSelection();
+            if (!sn || !en || !sl) return { err: `select_text ${JSON.stringify(selTxt)} not found` };
+            const r = d.createRange(); r.setStart(sn, so); r.setEnd(en, eo); sl.removeAllRanges(); sl.addRange(r);
+            return { selectedText: true };
+          }
+        }
         if (e.tagName === "SELECT") {
           e.focus({ preventScroll: true });
           const o = [...e.options].find((o) => o.value === txt || o.text.trim() === txt);
@@ -1898,11 +2733,124 @@ async function doStep(tab, msg, step, trusted, batchState) {
           e.dispatchEvent(new Event("change", { bubbles: true }));
           return { select: true };
         }
+        const PRESERVED_SEL = '.gmail_signature_prefix,.gmail_signature,[data-smartmail="gmail_signature"],.gmail_quote,.gmail_extra,.gmail_attr,blockquote.gmail_quote,blockquote[type="cite"],#AppleMailSignature,#Signature,#divRplyFwdMsg,.protonmail_signature_block,.protonmail_quote,[data-signature],[data-testid*="signature" i],[class*="email-signature" i],[class*="mail-signature" i]';
+        const isSigSep = (n) => {
+          if (!n) return false;
+          if (n.nodeType === 3) { const s = (n.data || '').replace(/\u00a0/g, ' ').trim(); return s === '' || s === '--'; }
+          if (n.nodeType === 1) {
+            if (n.tagName === 'BR') return n.getAttribute('clear') === 'all';
+            if (n.matches && n.matches('.gmail_signature_prefix')) return true;
+            const s = (n.textContent || '').replace(/\u00a0/g, ' ').trim();
+            if (s === '--' && !n.querySelector('img,a,input,textarea')) return true;
+          }
+          return false;
+        };
+        const findBoundary = (el) => {
+          if (!el || !el.querySelector) return null;
+          const hit = el.querySelector(PRESERVED_SEL);
+          if (!hit || hit === el) return null;
+          let b = hit;
+          while (b.parentNode && b.parentNode !== el) {
+            let hasBefore = false;
+            for (let p = b.previousSibling; p; p = p.previousSibling) {
+              if (!isSigSep(p) && !(p.nodeType === 1 && p.tagName === 'BR')) { hasBefore = true; break; }
+            }
+            if (hasBefore) break;
+            b = b.parentNode;
+          }
+          while (b.previousSibling && isSigSep(b.previousSibling)) b = b.previousSibling;
+          return b;
+        };
+        const isBefore = (node, boundary) => {
+          if (!node || !boundary) return true;
+          if (node === boundary || (boundary.contains && boundary.contains(node))) return false;
+          return !!(node.compareDocumentPosition(boundary) & 4);
+        };
+        if (e.isContentEditable) {
+          const inside = d.activeElement === e || (d.activeElement && e.contains(d.activeElement));
+          if (!inside) e.focus({ preventScroll: true });
+          const sl = w.getSelection();
+          const boundary = findBoundary(e);
+          if (boundary && sl) {
+            if (md === "replace") {
+              const del = d.createRange();
+              del.setStart(e, 0);
+              del.setEndBefore(boundary);
+              del.deleteContents();
+              const slot = d.createElement("div");
+              slot.appendChild(d.createElement("br"));
+              boundary.parentNode.insertBefore(slot, boundary);
+              if (!(boundary.nodeType === 1 && boundary.tagName === "BR")) {
+                const gap = d.createElement("div");
+                gap.setAttribute("data-diri-sig-gap", "1");
+                gap.appendChild(d.createElement("br"));
+                boundary.parentNode.insertBefore(gap, boundary);
+              }
+              const r = d.createRange();
+              r.setStart(slot, 0);
+              r.collapse(true);
+              sl.removeAllRanges();
+              sl.addRange(r);
+              return { preserved: true };
+            }
+            if (md === "insert" && sl.rangeCount > 0 && sl.anchorNode && e.contains(sl.anchorNode) && isBefore(sl.anchorNode, boundary)) {
+              return { preserved: true };
+            }
+            if (md === "start") {
+              const r = d.createRange();
+              if (e.firstChild && e.firstChild !== boundary && isBefore(e.firstChild, boundary)) {
+                r.setStart(e.firstChild, 0);
+              } else {
+                const slot = d.createElement("div");
+                slot.appendChild(d.createElement("br"));
+                e.insertBefore(slot, e.firstChild || boundary);
+                r.setStart(slot, 0);
+              }
+              r.collapse(true);
+              sl.removeAllRanges();
+              sl.addRange(r);
+              return { preserved: true };
+            }
+            let anchor = boundary.previousSibling;
+            while (anchor && anchor.nodeType === 1 && anchor.getAttribute && anchor.getAttribute("data-diri-sig-gap") === "1") {
+              anchor = anchor.previousSibling;
+            }
+            const r = d.createRange();
+            if (anchor && isBefore(anchor, boundary)) {
+              if (anchor.nodeType === 3) r.setStart(anchor, anchor.data.length);
+              else { r.selectNodeContents(anchor); r.collapse(false); }
+            } else {
+              const slot = d.createElement("div");
+              slot.appendChild(d.createElement("br"));
+              boundary.parentNode.insertBefore(slot, boundary);
+              r.setStart(slot, 0);
+            }
+            r.collapse(true);
+            sl.removeAllRanges();
+            sl.addRange(r);
+            return { preserved: true };
+          }
+        }
+        const isSheetsCell = (location.host || "").includes("docs.google.com") && (location.pathname || "").includes("/spreadsheets") && e.id !== "t-name-box" && e.id !== "t-formula-bar-input" && !(e.closest && e.closest("#t-formula-bar-input-container"));
+        if (isSheetsCell) {
+          // Google Sheets distinguishes selection mode (Zoom list enabled) from edit mode (Zoom list disabled).
+          // Never call execCommand('selectAll') on a non-editing cell (selects entire sheet!).
+          const zoom = d.querySelector('[aria-label*="Zoom list"]');
+          const inEditMode = !!(zoom && zoom.getAttribute("aria-disabled") === "true");
+          if (inEditMode && md === "replace" && e.isContentEditable && (e.textContent || "").length > 0 && w.getSelection) {
+            const r = d.createRange();
+            r.selectNodeContents(e);
+            const sl = w.getSelection();
+            sl.removeAllRanges();
+            sl.addRange(r);
+          }
+          return { isSheetsCell: true, inEditMode };
+        }
         if (md === "replace") {
           e.focus({ preventScroll: true });
           if (e.select) e.select();
           else d.execCommand("selectAll");
-          return {};
+          return { isNameBox: e.id === "t-name-box" };
         }
         if (e.tagName === "INPUT" || e.tagName === "TEXTAREA") {
           if (d.activeElement !== e) e.focus({ preventScroll: true });
@@ -1915,29 +2863,72 @@ async function doStep(tab, msg, step, trusted, batchState) {
           const sl = w.getSelection();
           if (sl && !(md === "insert" && sl.rangeCount > 0 && sl.anchorNode && e.contains(sl.anchorNode))) {
             const r = d.createRange();
-            r.selectNodeContents(e);
-            r.collapse(md === "start");
+            const tw = d.createTreeWalker(e, NodeFilter.SHOW_TEXT);
+            let firstTxt = null, lastTxt = null, nd;
+            while ((nd = tw.nextNode())) { if ((nd.data || "").length) { if (!firstTxt) firstTxt = nd; lastTxt = nd; } }
+            if (md === "start" && firstTxt) { r.setStart(firstTxt, 0); r.collapse(true); }
+            else if (md === "end" && lastTxt) { r.setStart(lastTxt, lastTxt.data.length); r.collapse(true); }
+            else { r.selectNodeContents(e); r.collapse(md === "start"); }
             sl.removeAllRanges();
             sl.addRange(r);
           }
         }
-        return {};
-      }, [sel, mode, step.text || ""]);
+        return {
+          isNameBox: e.id === "t-name-box",
+          isChat: !!((e.getAttribute && (e.getAttribute("enterkeyhint") === "send" || /\b(message|chat|reply|prompt|comment|channel|dm|thread|slack|discord|composer)\b/i.test((e.getAttribute("aria-label") || "") + " " + (e.getAttribute("placeholder") || "") + " " + (e.getAttribute("data-qa") || "") + " " + (e.id || "") + " " + (e.className || "")) && !/message body/i.test(e.getAttribute("aria-label") || "")))),
+        };
+      }, [sel || (at && at.sel) || "", mode, step.text || "", step.select_text || "", step.nth || 0]);
       if (prep && prep.err === "missing") return `@${String(step.ref).replace(/^@/, "")} is not on the page any more; read the page again`;
       if (prep && prep.err === "no-option") return `no option "${step.text}"`;
       if (prep && prep.err) return prep.err;
-      if (!prep || !prep.select) {
-        if (step.text) await cdp(tabId, "Input.insertText", { text: step.text });
-        else if (mode === "replace") await cdpKey(tabId, "Backspace", 0);
+      // On Google Sheets Name Box, click it via CDP first so Sheets exits any open cell editor cleanly!
+      if (prep && prep.isNameBox && at && typeof at.x === "number") {
+        await cdpClick(tabId, at.x, at.y, {});
+        await sleep(25);
+        await cdpKey(tabId, "a", 8);
       }
-      if (step.submit) await cdpKey(tabId, "Enter", 0);
+      // On Google Sheets cells in selection mode, Input.insertText alone is dropped until Enter/F2 opens edit mode!
+      if (prep && prep.isSheetsCell && !prep.inEditMode && step.text) {
+        if (mode === "replace") {
+          await cdpKey(tabId, "Backspace", 0);
+          await sleep(15);
+        }
+        await cdpKey(tabId, "Enter", 0);
+        await sleep(25);
+      }
+      if (!prep || !prep.select) {
+        if (step.text) {
+          const txt = String(step.text);
+          if (txt.includes("\n") && ((prep && prep.isChat) || step.submit)) {
+            // Enter-to-send chat composer (Slack, Discord, ChatGPT, Claude, Linear comments):
+            // split on \n and send Shift+Enter between lines so bare Enter never sends half a message!
+            const lines = txt.split("\n");
+            for (let li = 0; li < lines.length; li++) {
+              if (lines[li]) await cdp(tabId, "Input.insertText", { text: lines[li] });
+              if (li + 1 < lines.length) await cdpKey(tabId, "Enter", 1);
+            }
+          } else {
+            await cdp(tabId, "Input.insertText", { text: txt });
+          }
+        }
+        else if (mode === "replace" && !(prep && (prep.preserved || prep.selectedText || prep.isSheetsCell))) await cdpKey(tabId, "Backspace", 0);
+      }
+      if (step.submit) {
+        await cdpKey(tabId, "Enter", 0);
+        if (isSheetsUrl || (prep && prep.isNameBox) || /name box/i.test(step.name || "")) await sleep(70);
+      }
     } else if (isKey) {
-      const kname = String(step.key || "Enter");
-      const kmods = step.mods || 0;
+      const [kname, kmods] = normalizeKeyAndMods(step.key || "Enter", step.mods || 0);
       const isPaste = kname.toLowerCase() === "v" && ((kmods & 8) || (kmods & 2)) && !(kmods & 4);
+      const isCopy = (kname.toLowerCase() === "c" || kname.toLowerCase() === "x") && ((kmods & 8) || (kmods & 2)) && !(kmods & 5);
       const effClip = (batchState && batchState.copied) ? batchState.copied : (step.clipboard || "");
       const effHtml = (batchState && batchState.copied) ? "" : (step.clipboard_html || "");
-      if (isPaste && (effClip || effHtml)) {
+      const isSheets = (tab.url || "").includes("docs.google.com/spreadsheets");
+      if (isPaste && isSheets && !(batchState && batchState.copied)) {
+        // Google Sheets manages its own internal copy/paste buffer; deliver real CDP Cmd+V with focus emulation!
+        await cdpKey(tabId, kname, kmods);
+        await sleep(50);
+      } else if (isPaste && (effClip || effHtml)) {
         const plainOnly = !!(kmods & 1);
         const res = await run(tabId, (clipText, clipHtml, plain) => {
           let d = document;
@@ -1961,10 +2952,42 @@ async function doStep(tab, msg, step, trusted, batchState) {
           return { done: false };
         }, [effClip, effHtml, plainOnly]);
         if ((!res || !res.done) && effClip) {
-          await cdp(tabId, "Input.insertText", { text: effClip });
+          if (isSheets) await cdpKey(tabId, kname, kmods);
+          else await cdp(tabId, "Input.insertText", { text: effClip });
         }
+      } else if (isCopy) {
+        // Capture TSV / text from canvas spreadsheets (Google Sheets, Airtable, AG-Grid) and text selections!
+        const evName = kname.toLowerCase() === "x" ? "cut" : "copy";
+        const cap = await run(tabId, (evType) => {
+          let d = document;
+          let t = d.activeElement || d.body;
+          while (t && t.tagName === "IFRAME") {
+            try { if (t.contentDocument && t.contentDocument.activeElement) { d = t.contentDocument; t = d.activeElement; continue; } } catch {}
+            break;
+          }
+          let txt = "";
+          if (t && (t.tagName === "INPUT" || t.tagName === "TEXTAREA")) {
+            const s = t.selectionStart ?? 0, en = t.selectionEnd ?? 0;
+            if (en > s) txt = t.value.slice(s, en);
+          } else {
+            const w = d.defaultView || window;
+            const sl = w.getSelection && w.getSelection();
+            if (sl) txt = sl.toString();
+          }
+          try {
+            const dt = new DataTransfer();
+            if (txt) dt.setData("text/plain", txt);
+            t.dispatchEvent(new ClipboardEvent(evType, { bubbles: true, cancelable: true, composed: true, clipboardData: dt }));
+            const fromDt = dt.getData("text/plain");
+            if (fromDt) txt = fromDt;
+          } catch {}
+          return { copied: txt };
+        }, [evName]).catch(() => null);
+        if (cap && cap.copied && batchState) batchState.copied = cap.copied;
+        if (isSheets || !cap || !cap.copied) await cdpKey(tabId, kname, kmods);
       } else {
         await cdpKey(tabId, kname, kmods);
+        if (isSheetsUrl) await sleep(45);
       }
     }
     return "";
@@ -1984,6 +3007,9 @@ async function doStep(tab, msg, step, trusted, batchState) {
       s.y = at.y;
     }
     r = await run(tabId, pageStep, [s, sel], "ISOLATED", 6000, frameId);
+    if (isFill && step.submit && ((tab.url || "").includes("docs.google.com/spreadsheets") || /name box/i.test(step.name || ""))) {
+      await sleep(65);
+    }
   } catch (e) {
     if (e && e.code === "script_timeout") {
       // Check if a JS alert/confirm/prompt dialog is blocking the tab.
@@ -2115,6 +3141,7 @@ const OPS = {
       }
     } catch {}
     const unwatch = await watchTab(tab.id);
+    let snapText = "";
     try {
       for (const step of msg.steps || []) {
         const trusted = msg.via === "cdp" || !!step.trusted;
@@ -2125,7 +3152,18 @@ const OPS = {
           await settle(tab.id, 1500, msg.fast_batch ? 15 : 25);
         }
       }
+      const lastStep = (msg.steps && msg.steps.length) ? msg.steps[msg.steps.length - 1] : null;
+      if (!batchState.dialog && !msg.fast_batch && lastStep && (lastStep.op === "click" || lastStep.op === "drag")) {
+        // Give async React/Closure popovers (e.g. Google Calendar event details, Sheets modals)
+        // a brief window to start mounting before settle() checks quiet time.
+        await sleep(55);
+      }
       if (!batchState.dialog) await settle(tab.id, msg.fast_batch ? 2000 : 5000, msg.fast_batch ? 15 : 35);
+      // Capture snapshot BEFORE detaching CDP so CSS `:hover`-revealed toolbars (e.g. Slack/Discord
+      // message actions) stay visible in the returned snapshot!
+      if (!batchState.dialog && !(msg.fast_batch && !error)) {
+        try { snapText = await snapshotOf(tab.id); } catch {}
+      }
     } finally {
       await unwatch();
       if (!batchState.dialog) await detach(tab.id);
@@ -2139,10 +3177,6 @@ const OPS = {
         const nt = await chrome.tabs.get(nid);
         opened_tabs.push({ tab: nt.id, title: nt.title || "", url: nt.url || "" });
       } catch {}
-    }
-    let snapText = "";
-    if (!batchState.dialog && !(msg.fast_batch && !error)) {
-      try { snapText = await snapshotOf(tab.id); } catch {}
     }
     const out = { tab: tab.id, executed, error, ms: Math.round(performance.now() - t0), text: snapText };
     if (batchState.copied) out.copied = batchState.copied;
@@ -2197,12 +3231,28 @@ const OPS = {
     return {};
   },
 
+  // The agent's lease on this tab ended: let the edge light and cursor fade out.
+  async release(msg) {
+    const s = await state();
+    const tabId = Number(msg.tab);
+    if (!mayUse(s, msg.lane, tabId)) throw fail("not_agent_tab", "not this agent's tab");
+    tabCursors.delete(tabId);
+  tabHover.delete(tabId);
+    await runSafe(tabId, pageRelease, []);
+    return {};
+  },
+
   async close(msg) {
     const s = await state();
     const tabId = Number(msg.tab);
     if (!owns(s, msg.lane, tabId)) throw fail("not_agent_tab", "only tabs the agent opened can be closed");
     await chrome.tabs.remove(tabId);
     return {};
+  },
+
+  async reload_extension() {
+    setTimeout(() => { try { chrome.runtime.reload(); } catch {} }, 40);
+    return { reloading: true };
   },
 };
 
@@ -2220,7 +3270,7 @@ async function handle(msg) {
   try {
     const fn = OPS[msg.op];
     if (!fn) throw fail("bad_op", "unknown command");
-    if (msg.op !== "status" && !msg.lane) throw fail("bad_lane", "missing lane");
+    if (msg.op !== "status" && msg.op !== "reload_extension" && !msg.lane) throw fail("bad_lane", "missing lane");
     const res = await fn(msg);
     post(Object.assign({ id: msg.id, ok: true }, res, { t: took(tabOf(res)) }));
   } catch (e) {
@@ -2270,6 +3320,7 @@ chrome.tabs.onRemoved.addListener(async (tabId) => {
   pendingDialogs.delete(tabId);
   armedDialogs.delete(tabId);
   tabCursors.delete(tabId);
+  tabHover.delete(tabId);
   spawnedBy.delete(tabId);
   const s = await state();
   if (s.owned[tabId] === undefined && s.approved[tabId] === undefined) return;

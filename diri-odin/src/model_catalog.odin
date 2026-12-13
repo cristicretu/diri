@@ -68,6 +68,7 @@ Model_Bank :: struct {
 // Background refresh bookkeeping (main thread only, except g_model_refresh_result).
 @(private = "file") g_model_refresh_in_flight:    bool
 @(private = "file") g_model_refresh_last_attempt: i64
+@(private = "file") g_model_refresh_again:        bool // a forced refresh asked while one ran
 @(private = "file") g_model_refresh_result:       ^Model_Bank
 @(private = "file") g_model_probe_seq:            int
 
@@ -675,22 +676,29 @@ model_current :: proc(app: ^App_State) -> Model_Spec {
 // Runs `cmd` with `stdin_text` on stdin; returns stdout. Kills it after `timeout`.
 @(private = "file")
 models_run_capture :: proc(cmd: []string, stdin_text: string, cwd: string, timeout: time.Duration) -> (string, bool) {
+	out, _, ok := run_capture_timed(cmd, stdin_text, cwd, nil, timeout)
+	return out, ok
+}
+
+// Runs `cmd` (with `env`, or Diri's own when nil) and returns its stdout and exit code; ok=false
+// when it couldn't start or ran past `timeout` and was killed. Background threads.
+run_capture_timed :: proc(cmd: []string, stdin_text: string, cwd: string, env: []string, timeout: time.Duration) -> (out: string, code: int, ok: bool) {
 	seq := sync.atomic_add(&g_model_probe_seq, 1)
 	out_path := fmt.tprintf("%s/model-probe-%d-%d.out", diri_ensure_data_dir(), time.to_unix_nanoseconds(time.now()), seq)
 	out_f, cerr := os.create(out_path)
-	if cerr != nil do return "", false
+	if cerr != nil do return
 	defer os.remove(out_path)
 	in_r, in_w, perr := os.pipe()
 	if perr != nil {
 		os.close(out_f)
-		return "", false
+		return
 	}
-	h, serr := proc_start(os.Process_Desc{command = cmd, working_dir = cwd, stdin = in_r, stdout = out_f})
+	h, serr := proc_start(os.Process_Desc{command = cmd, working_dir = cwd, env = env, stdin = in_r, stdout = out_f})
 	os.close(in_r)
 	os.close(out_f)
 	if serr != nil {
 		os.close(in_w)
-		return "", false
+		return
 	}
 	if len(stdin_text) > 0 do _, _ = os.write(in_w, transmute([]u8)stdin_text)
 	os.close(in_w)
@@ -698,11 +706,11 @@ models_run_capture :: proc(cmd: []string, stdin_text: string, cwd: string, timeo
 	if werr != nil || !st.exited {
 		_ = os.process_kill(h)
 		_, _ = os.process_wait(h)
-		return "", false
+		return
 	}
 	data, rerr := os.read_entire_file_from_path(out_path, context.temp_allocator)
-	if rerr != nil do return "", false
-	return string(data), true
+	if rerr != nil do return
+	return string(data), st.exit_code, true
 }
 
 CLAUDE_INIT_REQUEST :: `{"type":"control_request","request_id":"diri-models","request":{"subtype":"initialize"}}` + "\n"
@@ -780,18 +788,27 @@ models_refresh_done :: proc "c" (_: rawptr) {
 		sync.atomic_store(&g_model_bank, b)
 		g_app.assistant_mode = model_index_by_id(model_selected_id())
 	}
+	if g_model_refresh_again {
+		g_model_refresh_again = false
+		models_refresh_maybe(force = true)
+	}
 	diri_os_request_render()
 }
 
-// Starts a background refresh when the cache is older than its TTL (or `force`), at most one
-// at a time and not more often than MODEL_RETRY_SECS. Main thread only; never blocks.
+// Starts a background refresh when the cache is older than its TTL, at most one at a time and not
+// more often than MODEL_RETRY_SECS. `force` (a CLI just changed) skips both waits, running right
+// after a refresh already under way. Main thread only; never blocks.
 models_refresh_maybe :: proc(force := false) {
 	when ODIN_TEST {
 		return
 	}
-	if g_model_refresh_in_flight do return
+	codex_update_check_maybe() // codex_update.odin
+	if g_model_refresh_in_flight {
+		if force do g_model_refresh_again = true
+		return
+	}
 	now := time.to_unix_seconds(time.now())
-	if now - g_model_refresh_last_attempt < MODEL_RETRY_SECS do return
+	if !force && now - g_model_refresh_last_attempt < MODEL_RETRY_SECS do return
 	b := models_bank()
 	if !force && b.fetched_at > 0 && now >= b.fetched_at && now - b.fetched_at < MODEL_CACHE_TTL_SECS do return
 	g_model_refresh_last_attempt = now

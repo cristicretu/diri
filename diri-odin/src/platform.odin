@@ -33,6 +33,7 @@ Event_Kind :: enum i32 {
 	Drop_Files       = 12,
 	Notify_Open      = 13, // text = thread id of a clicked system notification
 	Middle_Click     = 14, // middle button pressed and released in place
+	Magnify          = 15, // trackpad pinch: dx = magnification, key = phase bits (canvas.odin)
 }
 
 Key_Code :: enum i32 {
@@ -85,6 +86,7 @@ Key_Code :: enum i32 {
 	R         = 47,
 	F         = 48,
 	G         = 49,
+	S         = 50,
 	Menu_Welcome = 44, // Help › Welcome to Diri
 }
 
@@ -122,6 +124,7 @@ Event :: struct {
 	mods:     u32,
 	text:     [64]u8,
 	text_len: i32,
+	phase:    i32, // .Scroll gesture phase (Scroll_Phase, sidebar_swipe.odin); 0 = unknown
 }
 
 Glyph :: struct {
@@ -232,6 +235,7 @@ when NATIVE_PLATFORM {
 		diri_os_ui_icon          :: proc(icon_id: i32, size_pt: f32, out_glyph: ^Glyph) -> bool ---
 		diri_os_titlebar_center_y      :: proc() -> f32 ---
 		diri_os_set_ui_zoom            :: proc(zoom: f32) ---
+		diri_os_menu_set_key           :: proc(key: i32, mods: u32, equiv: cstring, equiv_mods: u32, as_made: bool) --- // keybindings.odin
 		diri_os_get_ui_zoom            :: proc() -> f32 ---
 		diri_os_first_frame_ms         :: proc() -> f32 ---
 		diri_os_begin_titlebar_drag    :: proc() ---
@@ -311,6 +315,8 @@ when NATIVE_PLATFORM {
 		diri_os_play_alert_sound        :: proc() ---
 		diri_os_set_dock_badge          :: proc(count: i32) ---
 		diri_os_app_is_active           :: proc() -> bool ---
+		diri_os_window_is_shown         :: proc() -> bool ---
+		diri_os_request_attention       :: proc() ---
 		diri_os_clear_dropped_paths     :: proc() ---
 		diri_os_pick_files              :: proc(out_buf: [^]u8, cap: i32) -> i32 ---
 		diri_os_probe_path              :: proc(path: cstring) -> i32 ---
@@ -318,6 +324,7 @@ when NATIVE_PLATFORM {
 		diri_os_local_day_start_unix :: proc() -> i64 ---
 		diri_os_agy_load_conversations :: proc(db_path: cstring, out_items: [^]Agy_Conv_Record, max_items: i32) -> i32 ---
 		diri_os_image_slot    :: proc(url: cstring, out_w, out_h, out_u0, out_v0, out_u1, out_v1: ^f32) -> i32 ---
+		diri_os_zoom_image    :: proc(path: cstring, out_w, out_h: ^f32) -> i32 --- // attachment_zoom.odin; nil releases
 
 		// Native AVPlayer -> Metal video bridge (video_bridge.m)
 		diri_os_video_open        :: proc(path: cstring) -> bool ---
@@ -335,6 +342,8 @@ when NATIVE_PLATFORM {
 		diri_os_updater_install_available :: proc() ---
 		diri_os_updater_state             :: proc(out_buf: [^]u8, cap: i32) -> i32 --- // Updater_Status
 		diri_os_updater_take_about        :: proc() -> bool --- // app menu › Check for Updates…
+		diri_os_updater_auto_checks       :: proc() -> bool --- // update_poll.odin
+		diri_os_updater_check_in_background :: proc() -> bool --- // update_poll.odin
 		diri_os_updater_fetch_appcast     :: proc(url: cstring, out_buf: [^]u8, cap: i32) -> i32 ---
 		diri_os_app_version               :: proc(out_buf: [^]u8, cap: i32) -> i32 ---
 		diri_os_app_build                 :: proc(out_buf: [^]u8, cap: i32) -> i32 ---
@@ -443,6 +452,7 @@ when NATIVE_PLATFORM {
 		diri_slack_socket_poll_event  :: proc(out_buf: [^]u8, cap: i32) -> i32 ---
 		diri_slack_socket_status      :: proc(out_err_buf: [^]u8, err_cap: i32) -> i32 ---
 		diri_http_post_json           :: proc(url, auth_header, extra_headers: cstring, body: [^]u8, body_len: i32, out_resp: [^]u8, resp_cap: i32) -> i32 ---
+		diri_http_stream              :: proc(method, url, headers: cstring, body: [^]u8, body_len: i32, idle_s: i32, on_head: Http_Head_Fn, on_chunk: Http_Chunk_Fn, ctx: rawptr) -> i32 --- // mcpx_http.odin
 		// phone_posix.c, phone_bridge.m
 		diri_phone_listen        :: proc(ip: u32, port: i32) -> i32 ---
 		diri_phone_local_port    :: proc(fd: i32) -> i32 ---

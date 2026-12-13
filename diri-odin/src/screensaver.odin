@@ -12,7 +12,7 @@ import "core:time"
 // window goes black and the "d" of Diri's icon drifts across it, bouncing off the edges like an idle
 // DVD logo. Each bounce lights the window's edge where it hit with the welcome wave's rim (its
 // palette, band and hairline), running out both ways and fading; a corner hit runs it all the way
-// round. The mark takes a little of that colour. (shader.metal kinds 13 and 14; on the other
+// round. The mark takes a little of that colour. (shader.metal kinds 23 and 24; on the other
 // platforms, whose shader has neither, it is the word "diri" on black.) Any input brings the app back and is swallowed,
 // so the click or key that wakes it does nothing else. On by default; Settings › Appearance.
 //
@@ -41,7 +41,7 @@ Ss_Hit :: struct {
 // The white ribbon "d" of the app icon, cut out by scripts/screensaver_mark.py. Drawn as a tinted mask.
 SS_MARK_PNG :: #load("../assets/screensaver-mark.png")
 SS_MARK_ASPECT :: f32(271.0 / 320.0)
-SS_USE_MARK :: ODIN_OS == .Darwin // the other platforms' shader has no kinds 13 and 14
+SS_USE_MARK :: ODIN_OS == .Darwin // the other platforms' shader has no kinds 23 and 24
 
 Screensaver :: struct {
 	off:        bool, // the person turned it off (prefs: screensaver_off)
@@ -284,7 +284,7 @@ ss_draw :: proc(dl: ^Draw_List, w, h, dt: f32) -> bool {
 			ss.hits[ss.hit_n % SS_HITS] = Ss_Hit{along = along, at = now, ring = hx && hy}
 			ss.hit_n += 1
 			around := ss_around(w, h, r)
-			col := ss_palette(along / around * max(1, math.round(around / 1400)) + t * 0.12) // kind 13's colour there
+			col := ss_palette(along / around * max(1, math.round(around / 1400)) + t * 0.12) // kind 23's colour there
 			for i in 0 ..< 3 do ss.tint_to[i] = 1 + (col[i] - 1) * SS_MARK_TINT
 		}
 	}
@@ -302,7 +302,7 @@ ss_draw :: proc(dl: ^Draw_List, w, h, dt: f32) -> bool {
 				border_r = hit.ring ? 1 : 0,
 				border_width = r,
 				shadow_blur = t,
-				kind = 13,
+				kind = 23,
 				u0 = hit.along, v0 = age, u1 = hit.along, v1 = age,
 			})
 		}
@@ -310,7 +310,7 @@ ss_draw :: proc(dl: ^Draw_List, w, h, dt: f32) -> bool {
 			draw_push(dl, Quad{
 				x = ss.pos[0], y = ss.pos[1], w = box[0], h = box[1],
 				r = ink[0], g = ink[1], b = ink[2], a = ink[3],
-				kind = 14,
+				kind = 24,
 				u0 = uv[0], v0 = uv[1], u1 = uv[2], v1 = uv[3],
 			})
 		}

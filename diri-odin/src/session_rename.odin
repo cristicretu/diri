@@ -312,7 +312,7 @@ session_rename :: proc(app: ^App_State, idx: int, name: string) {
 			a.title_len = set_buf(a.title_buf[:], browser_tab_display_title(bt, buf[:]))
 		}
 	case .Diff:
-		if !named do a.title_len = set_buf(a.title_buf[:], "Changes")
+		if !named do a.title_len = set_buf(a.title_buf[:], g_dv.mode == .Files ? "Files" : "Changes")
 	}
 }
 

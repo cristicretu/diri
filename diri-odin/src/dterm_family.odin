@@ -556,6 +556,7 @@ Fam_Message_Kind :: enum {
 	First,    // opens a session: says how to report back
 	Finished, // a child's last reply
 	Report,
+	Reply,    // the parent's answer to what a child asked
 }
 
 fam_frame_message :: proc(kind: Fam_Message_Kind, title, id, text: string, status := "") -> string {
@@ -566,6 +567,7 @@ fam_frame_message :: proc(kind: Fam_Message_Kind, title, id, text: string, statu
 	case .First:    return fmt.tprintf("Message from \"%s\" (Diri session %s):\n\n%s\n\nWhen you are done, send the result back with diri_report_to_parent.", name, id, text)
 	case .Finished: return fmt.tprintf("\"%s\" (Diri session %s) finished:\n\n%s", name, id, text)
 	case .Report:   return fmt.tprintf("Report from \"%s\" (Diri session %s), %s:\n\n%s", name, id, len(status) > 0 ? status : "update", text)
+	case .Reply:    return fmt.tprintf("\"%s\" (Diri session %s) replied:\n\n%s", name, id, text)
 	}
 	return text
 }

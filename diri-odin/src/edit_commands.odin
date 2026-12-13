@@ -711,6 +711,14 @@ edit_context_menu_flags :: proc(app: ^App_State, env: Edit_Env) -> (flags: i32, 
 	case .Browser_Page, .None:
 		return 0, false
 	case .Diff:
+		if g_dv.mode == .Files {
+			d := g_fv.doc
+			if d == nil || d.kind != .Text do return 0, false
+			flags = EDIT_MENU_SELECT_ALL
+			if !d.read_only do flags |= EDIT_MENU_EDITABLE
+			if _, _, has := fd_sel(d); has do flags |= EDIT_MENU_HAS_SELECTION
+			return flags, true
+		}
 		flags = EDIT_MENU_SELECT_ALL
 		if g_dv.sel.active do flags |= EDIT_MENU_HAS_SELECTION
 		return flags, true

@@ -79,7 +79,7 @@ actor DiriClient {
         }
     }
 
-    private let endpoint: Endpoint
+    let endpoint: Endpoint
     let session: URLSession
 
     /// Enrollment must fail promptly with actionable setup guidance. Normal

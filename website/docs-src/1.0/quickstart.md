@@ -5,11 +5,7 @@ description: Go from a fresh install to a running agent in diri: install an agen
 This page takes you from a fresh install to a working agent in a few minutes.
 
 ## 1. Install diri
-Install with Homebrew or the DMG. You need macOS 15 or newer. See [Install](/docs/1.0/install/) for Linux and details.
-
-```sh
-brew install --cask diri
-```
+Diri 1.0 is no longer offered for download. New installs get Diri 2.0: see [Install](/docs/install/).
 
 ## 2. Add an agent
 diri runs the agent CLIs already on your machine. On first launch it checks which ones are installed.

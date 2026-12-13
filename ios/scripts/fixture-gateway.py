@@ -355,7 +355,7 @@ BUSY = "This conversation is running in another app on your Mac. Close it there 
 NO_FILES = "Diri on your Mac is missing its files for build-box. Install Diri again to fix it."
 
 FEATURES = ["messages", "approvals", "ask", "stop", "sendOnce", "models", "projects", "diffFiles", "settle", "upload", "rowDetail",
-            "notes", "projectIcons", "chatModel"]
+            "notes", "projectIcons", "chatModel", "preview"]
 NEW_KEYS = {"surface", "model", "preview", "activity", "turnStartedAt", "changes", "settled", "error",
             "approval", "approvalCount", "ask"}
 
@@ -510,6 +510,38 @@ def log_line(i):
     return {"runs": [{"t": f"12:{i // 60 % 60:02}:{i % 60:02} ", "fg": 8}, {"t": f"GET /search?page={i} 200"}]}
 
 
+PREVIEW_SERVERS = {
+    "s_receipts": [{"port": 5173, "title": "Storefront", "everywhere": False}],
+    "s_shell": [{"port": 5173, "title": "Storefront", "everywhere": False},
+                {"port": 6006, "title": "Storybook", "everywhere": True}],
+}
+PREVIEW_LOADS = {"orders": 0}
+PREVIEW_STYLE = b"""body{font:17px -apple-system,sans-serif;margin:32px 22px;color:#1d1d1f}
+h1{font-size:26px;margin:0 0 6px}p{color:#555;margin:0 0 22px}a{color:#0a66c2}
+ul{padding:0;list-style:none}li{padding:12px 0;border-bottom:1px solid #eee;display:flex;justify-content:space-between}
+@media (prefers-color-scheme:dark){body{background:#111;color:#eee}p{color:#aaa}li{border-color:#333}}"""
+
+
+def preview_page(port, path):
+    """A storefront's dev server: a page, an asset, a redirect and a page that counts its loads."""
+    page = lambda title, inner: ("<!doctype html><meta charset=utf-8><meta name=viewport content='width=device-width'>"
+                                 f"<title>{title}</title><link rel=stylesheet href=/style.css>{inner}").encode()
+    if path == "/":
+        return 200, "text/html; charset=utf-8", page("Storefront", (
+            "<h1>Storefront</h1><p>Spring collection, 24 items.</p>"
+            f"<a id=orders href='http://localhost:{port}/orders'>Recent orders</a> &middot; <a href=/old-orders>Old link</a>")), ""
+    if path == "/style.css":
+        return 200, "text/css", PREVIEW_STYLE, ""
+    if path == "/old-orders":
+        return 302, "text/plain", b"", f"Location: http://localhost:{port}/orders\r\n"
+    if path == "/orders":
+        PREVIEW_LOADS["orders"] += 1
+        rows = "".join(f"<li><span>Order {1040 + i}</span><span>${(i * 37) % 90 + 12}.00</span></li>" for i in range(6))
+        return 200, "text/html; charset=utf-8", page("Orders", (
+            f"<h1>Recent orders</h1><p id=loads>Loaded {PREVIEW_LOADS['orders']} time{'' if PREVIEW_LOADS['orders'] == 1 else 's'}</p><ul>{rows}</ul><a href=/>Back to the shop</a>")), ""
+    return 404, "text/plain", b"not found", ""
+
+
 class Handler(BaseHTTPRequestHandler):
     protocol_version = "HTTP/1.1"
     fixture: Fixture
@@ -576,6 +608,7 @@ class Handler(BaseHTTPRequestHandler):
                 with f.lock:
                     f.rules, f.served = {}, {}
                     f.state = build_state(Fixture.settled, f.laptop)
+                    PREVIEW_LOADS["orders"] = 0
                 f.publish("updated", {})
             elif parts[1] == "note":  # someone edits it on the Mac
                 with f.lock:
@@ -734,6 +767,16 @@ class Handler(BaseHTTPRequestHandler):
             code, sentence = s["refuses"]
             return {"error": sentence}, code
         match (method, rest):
+            case ("GET", ["preview"]) if new:
+                return {"servers": PREVIEW_SERVERS.get(sid, [])}
+            case ("GET", ["preview", port]) if new:
+                if not any(str(x["port"]) == port for x in PREVIEW_SERVERS.get(sid, [])):
+                    return {"error": f"nothing this session started listens on port {port}"}, 403
+                if "diri-preview" not in (self.headers.get("Upgrade") or "").lower():
+                    return {"error": "this route needs Upgrade: diri-preview"}, 400
+                if port == "6006":  # listed a moment ago, stopped since
+                    return {"error": "the server on port 6006 stopped"}, 502
+                return lambda: self.preview_tunnel(int(port))
             case ("GET", ["screen"]):
                 lines = terminal_lines(s)
                 return {"text": "\n".join("".join(r["t"] for r in l["runs"]) for l in lines), "cols": 100, "rows": 40}
@@ -848,6 +891,32 @@ class Handler(BaseHTTPRequestHandler):
         padded = lines + [{"runs": []}] * (rows - len(lines))
         return {"cols": 100, "rows": rows, "seq": 1, "historySize": size, "cursor": {"x": 2, "y": max(0, len(lines) - 3),
                 "visible": True, "shape": "bar"}, "modes": {"altScreen": not size}, "lines": padded[:rows]}
+
+    def preview_tunnel(self, port):
+        """The tunnel a Mac opens to a dev server, with a tiny made-up site at the other end."""
+        self.send_response_only(101)
+        self.send_header("Upgrade", "diri-preview")
+        self.send_header("Connection", "Upgrade")
+        self.end_headers()
+        self.wfile.flush()
+        self.close_connection = True
+        try:
+            while True:
+                line = self.rfile.readline(8192)
+                if not line:
+                    return
+                if not line.strip():
+                    continue
+                path = line.split(b" ")[1].decode()
+                while self.rfile.readline(8192).strip():
+                    pass
+                status, ctype, body, extra = preview_page(port, path)
+                head = f"HTTP/1.1 {status} {'OK' if status == 200 else 'Found' if status == 302 else 'Not Found'}\r\n"
+                head += f"Content-Type: {ctype}\r\nContent-Length: {len(body)}\r\nCache-Control: no-store\r\n{extra}\r\n"
+                self.wfile.write(head.encode() + body)
+                self.wfile.flush()
+        except OSError:
+            pass
 
     def do_GET(self):
         self.handle_any("GET")

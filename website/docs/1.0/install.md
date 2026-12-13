@@ -1,22 +1,11 @@
 # Install
 
-> Install diri on macOS with the DMG or Homebrew, understand how updates arrive, try the Linux and iPhone betas, and remove every local file.
+> How Diri 1.0 updates, where it keeps its data, and how to remove it. Diri 1.0 is no longer offered for download.
 
 diri is a native app for macOS 15 or newer. A Linux beta runs on x86_64 Ubuntu, and an iPhone companion is in beta. Agents are installed separately; diri runs the CLIs and accounts already on your machine.
 
-## macOS
-The macOS build is universal (Apple silicon and Intel), signed with a Developer ID, and notarized.
-
-### Homebrew
-
-```sh
-brew install --cask diri
-```
-
-### DMG
-1. Download the latest DMG from [GitHub Releases](https://github.com/cristicretu/diri/releases/latest).
-2. Open it and drag diri to Applications.
-3. Open diri. The first launch checks which agents are installed and offers to install one if none are. See the [Quickstart](/docs/1.0/quickstart/).
+## Install
+Diri 1.0 is no longer offered for download. New installs get Diri 2.0: see [Install](/docs/install/). On a Mac, Diri 1.0 updates itself to 2.0.
 
 | Requirement | Value |
 | --- | --- |
@@ -46,41 +35,18 @@ Open **Settings → General → Software updates**.
 To install a specific release, including an older one, **Option-click** the update button. A **Switch version** list shows the releases the feed still carries, with **Install** next to each. Choosing one turns off **Update automatically** so it is not replaced on the next check. Turn it back on to return to the latest release.
 
 > [!NOTE]
-> A build that is not inside a signed `.app`, such as one you built from source, shows "Updates off for this build". If diri sits in a folder your user cannot write to, download the DMG by hand instead.
+> A build that is not inside a signed `.app`, such as one you built from source, shows "Updates off for this build".
 
 ## Linux beta
-diri runs on x86_64 and arm64 Ubuntu 22.04 and 24.04 under Wayland or X11. Linux packages are not included in every release, so check the [release list](https://github.com/cristicretu/diri/releases) for one with Linux assets.
+diri ran on x86_64 and arm64 Ubuntu 22.04 and 24.04 under Wayland or X11. To move to Diri 2.0, see [Move from Diri 1.0](/docs/install/#move-from-diri-1-0).
 
 | Requirement | Value |
 | --- | --- |
 | Distribution | Ubuntu 22.04 or 24.04, x86_64 or arm64 (glibc 2.35 or newer) |
 | Display | Wayland or X11 |
 | Graphics | A Vulkan 1.3 driver |
-| Packages | `.deb` and `.AppImage` |
 
-Verify the download against the `SHA256SUMS` file from the same release:
-
-```sh
-sha256sum --ignore-missing --check SHA256SUMS
-```
-
-Each Linux file also has a Sigstore bundle. The [Linux guide](https://github.com/cristicretu/diri/blob/v0.12.0/diri/LINUX.md) has the `cosign verify-blob` command that proves a file was built by the project's CI.
-
-Install the Debian package with APT so its dependencies resolve. It adds the desktop entry and the `diri`, `dirijor` and `dirijor-mcp` commands:
-
-```sh
-sudo apt install ./diri_<version>_amd64.deb    # x86_64
-sudo apt install ./diri_<version>_arm64.deb    # arm64
-```
-
-Or run the AppImage directly:
-
-```sh
-chmod +x diri_<version>_x86_64.AppImage    # or diri_<version>_aarch64.AppImage on arm64
-./diri_<version>_x86_64.AppImage
-```
-
-diri does not update itself on Linux. Settings shows the installed version; update by installing a newer package the same way.
+diri does not update itself on Linux.
 
 ### Linux limits
 - No native tray or notification actions. Approvals and status still work inside diri.
