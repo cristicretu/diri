@@ -439,6 +439,7 @@ App_State :: struct {
 
 	// Sidebar drag-to-reorder & right-click context menu
 	sb_drag:               Sidebar_Drag_State,
+	sb_swipe:              Sb_Swipe, // trackpad swipe on a sidebar row (sidebar_swipe.odin)
 	ctx_menu:              Ctx_Menu_State,
 
 	// Dia-style Split Tabs (combined sidebar pills + multi-pane workspace + drag-out preview)
@@ -4776,6 +4777,8 @@ app_frame :: proc "c" (
 			_ = drop_deliver(&g_app, ev.x, ev.y, dropped[:]) // drop_overlay.odin: terminal, note, chat or composer under the pointer
 
 		case .Scroll:
+			// sidebar_swipe.odin: a sideways trackpad swipe on a session row marks it unread or settles it
+			if sb_swipe_event(&g_app, &sg, ev, sb_interactive && g_app.beh.overlay_count == 0) do continue
 			if top, has_top := behavior_top_overlay(&g_app.beh); has_top && top.id == ID_RECORDING_MODAL {
 				cua_rec_modal_scroll(ev.dy)
 				continue
@@ -4803,6 +4806,10 @@ app_frame :: proc "c" (
 			}
 			if top, has_top := behavior_top_overlay(&g_app.beh); has_top && top.id == ID_PROJECT_TARGET_MENU {
 				pp_wheel(&g_app, ev.x, ev.y, ev.dy)
+				continue
+			}
+			if top, has_top := behavior_top_overlay(&g_app.beh); has_top && top.id == ID_SBG_MENU {
+				sbg_menu_wheel(&g_app, ev.x, ev.y, ev.dy)
 				continue
 			}
 			if g_app.beh.overlay_count == 0 {
@@ -4921,6 +4928,7 @@ app_frame :: proc "c" (
 			}
 			if project_style_handle_key(&g_app, ev) do continue // project_style.odin
 			if ev.key == .Escape && g_app.beh.overlay_count == 0 && (cvoice_escape(&g_app) || msg_edit_escape(&g_app)) do continue
+			if active_live != nil && !active_is_term && !active_is_note && !active_is_browser && msg_sel_bar_key(&g_app, ev) do continue // message_actions.odin
 			if settings_events_key(&g_app, ev) do continue
 			if ev.key == .Escape && settings_events_escape(&g_app) do continue
 			if ev.key == .Escape && notify_settings_escape(&g_app) do continue
@@ -5263,6 +5271,7 @@ app_frame :: proc "c" (
 			pp_sync(&g_app)
 			outcome, oid, idx := behavior_key_down(&g_app.beh, ev.key, ev.mods, dlg_ring[:])
 			if outcome == .Roving_Moved && oid == ID_PROJECT_TARGET_MENU do pp_follow(int(idx))
+			if outcome == .Roving_Moved && oid == ID_SBG_MENU do sbg_menu_follow(&g_app, int(idx))
 			if outcome == .Roving_Confirmed {
 				want_split := (ev.mods & MOD_SHIFT) != 0
 				if oid == ID_CMD_MENU && idx >= 0 && int(idx) < cmd_count {
@@ -5405,6 +5414,7 @@ app_frame :: proc "c" (
 				_, _ = model_picker_event(mode_popup_r, model_cat, ev)
 				continue
 			}
+			if active_live != nil && !active_is_term && !active_is_note && !active_is_browser && msg_sel_bar_key(&g_app, ev) do continue // Q / C on a chat selection (message_actions.odin)
 			if !is_home && !active_is_term && !active_is_note && !active_is_browser && ask_ui_handle_text(&g_app, ev) do continue // digit shortcuts (ask_ui.odin / approvals_ui.odin / events_view.odin)
 			if g_app.beh.focused_id == ID_CMD_INPUT && behavior_is_open(&g_app.beh, ID_CMD_MENU) {
 				if field_handle_event(&g_app.cmd_field, ev) {
@@ -5958,7 +5968,10 @@ app_frame :: proc "c" (
 					}
 				}
 				if !removed_att do removed_att = composer_quotes_click(&g_app, ev.x, ev.y) // quote ✕ / expand
-				if !removed_att do g_app.beh.focused_id = ID_COMPOSER_INPUT
+				if !removed_att {
+					g_app.beh.focused_id = ID_COMPOSER_INPUT
+					g_app.words_sel = {} // typing in the composer must not hit the selection bar's keys
+				}
 			} else if is_home {
 				want_split := (ev.mods & MOD_SHIFT) != 0
 				if remote_machine_chip_click(&g_app, lg.machine_pill_r, ev.x, ev.y) {
@@ -6211,6 +6224,7 @@ app_frame :: proc "c" (
 	for ai in 0 ..< g_app.agent_count {
 		anim |= spring_step(&g_app.agents[ai].y_off_sp, dt, 0.15)
 	}
+	anim |= sb_swipe_tick(&g_app, dt) // sidebar_swipe.odin: a released row springs home
 	fw_anim := spring_step(&g_app.full_width_sp, dt, 0.16)
 	anim |= fw_anim
 	anim |= spring_step(&g_app.split_vis.morph_sp, dt, 0.15)
