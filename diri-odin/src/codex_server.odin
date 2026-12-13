@@ -741,6 +741,24 @@ cx_item_step :: proc(it: ^Codex_Item) -> string {
 	return it.base
 }
 
+// The item's kind for the work log (work_log.odin); a command Codex read as a read or search
+// keeps the label's verb.
+@(private = "file")
+cx_item_meta :: proc(it: ^Codex_Item) -> Step_Meta {
+	switch it.kind {
+	case "commandExecution":
+		k := step_tool_kind_from_label(it.base)
+		return {kind = k == .Read || k == .Search ? k : .Command}
+	case "fileChange":
+		return {kind = .Edit, add = i32(it.adds), del = i32(it.dels)}
+	case "webSearch":
+		return {kind = .Web}
+	case "imageView":
+		return {kind = .Read}
+	}
+	return {kind = .Other}
+}
+
 @(private = "file")
 cx_turn_msg :: proc(d: ^Daemon, job: ^Daemon_Job) -> (^Store_Thread, ^Store_Message) {
 	tidx := store_find_thread(&d.state, job.thread_id)
@@ -756,7 +774,7 @@ cx_show_item :: proc(d: ^Daemon, job: ^Daemon_Job, it: ^Codex_Item) {
 	if msg == nil || len(it.base) == 0 do return
 	job.had_tool_steps = true
 	if len(msg.text) > 0 do daemon_demote_text_into_steps(d, th, job, msg)
-	daemon_record_or_upgrade_tool_step(d, th, job, msg, Stream_Tool_Use{id = it.id, label = cx_item_step(it)})
+	daemon_record_or_upgrade_tool_step(d, th, job, msg, Stream_Tool_Use{id = it.id, label = cx_item_step(it), meta = cx_item_meta(it)})
 }
 
 @(private = "file")
@@ -808,7 +826,8 @@ cx_thought_delta :: proc(d: ^Daemon, job: ^Daemon_Job, item_id, txt: string) {
 	} else {
 		r.thought_step = len(msg.steps)
 		append(&msg.steps, strings.clone(label))
-		daemon_broadcast_step(d, th.id, job.msg_idx, label)
+		msg_step_meta_set(msg, r.thought_step, {kind = .Narration})
+		daemon_broadcast_step(d, th.id, job.msg_idx, label, {kind = .Narration})
 	}
 }
 
@@ -941,7 +960,8 @@ cx_on_notification :: proc(d: ^Daemon, job: ^Daemon_Job, method: string, params:
 		agent_events_ingest_daemon(d, th.id, .Codex, strings.to_string(sb))
 		if msg != nil && (len(msg.steps) == 0 || msg.steps[len(msg.steps) - 1] != "Updated plan") {
 			append(&msg.steps, strings.clone("Updated plan"))
-			daemon_broadcast_step(d, th.id, job.msg_idx, "Updated plan")
+			msg_step_meta_set(msg, len(msg.steps) - 1, {kind = .Other})
+			daemon_broadcast_step(d, th.id, job.msg_idx, "Updated plan", {kind = .Other})
 		}
 	case "thread/tokenUsage/updated":
 		th, _ := cx_turn_msg(d, job)

@@ -392,6 +392,7 @@ live_empty_message :: proc(m: ^Store_Message) {
 	m.text = strings.clone("")
 	for s in m.steps do delete(s)
 	clear(&m.steps)
+	clear(&m.step_meta)
 	m.worked_secs = 0
 }
 

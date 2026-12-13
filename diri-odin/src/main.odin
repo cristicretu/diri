@@ -1855,8 +1855,8 @@ composer_attach_files_from_blob :: proc(app: ^App_State, blob: string) -> int {
 msg_steps_is_open :: proc(m: ^Store_Message, is_live_running: bool) -> bool {
 	if m == nil do return false
 	if m.steps_user_toggled do return m.steps_expanded
-	// Exact Fluid Functionalism / T3 Code default: collapsed when finished, expanded only while actively running!
-	return is_live_running
+	// Collapsed unless opened (T3 Code): while it runs, the header carries the step in flight.
+	return false
 }
 
 app_sync_pending_daemon_split :: proc(app: ^App_State) {
@@ -3769,11 +3769,14 @@ measure_chat_messages :: proc(live: ^Store_Thread, from, to: int, col_w: f32, sm
 				cy += 26.0
 			}
 			if m.mention.pending || m.mention.failed do cy += REPLY_THINK_H + 6.0 // group_chat_view.odin
-			ps_n := len(subagents_parent_steps(m, live.id, mi)) // subagents.odin
+			psteps, pmetas := subagents_parent_steps_meta(m, live.id, mi) // subagents.odin
+			ps_n := len(psteps)
 			if !in_split && ps_n > 0 {
 				is_last := (mi == len(live.messages) - 1)
 				is_open := msg_steps_is_open(m, live.running && is_last)
-				sh, _ := measure_ff_thinking_steps_live(is_open, ps_n)
+				wsm := sub_slot(subagent_msg_key(live.id, mi), false)
+				wa := Work_Log_Args{running = live.running && is_last, expanded = is_open}
+				sh, _, _ := measure_work_log(psteps, pmetas, rw, wa, g_app.size_tier, wsm != nil ? wsm.open_groups[:] : nil) // work_log.odin
 				cy += sh + 10.0
 				if is_last do last_had_steps = true
 			}
@@ -6089,6 +6092,10 @@ app_frame :: proc "c" (
 						}
 					}
 				}
+				if !handled_chat && work_log_handle_click(ev.x, ev.y) { // work_log.odin: a folded group
+					chat_follow_hold(&g_app)
+					handled_chat = true
+				}
 				if !handled_chat && subagents_handle_click(ev.x, ev.y) { // subagents.odin
 					chat_follow_hold(&g_app)
 					handled_chat = true
@@ -7121,20 +7128,26 @@ app_frame :: proc "c" (
 
 							is_last := m_live
 							is_live_run := m_live
-							psteps := subagents_parent_steps(&m, active_live.id, mi) // subagents.odin
+							psteps, pmetas := subagents_parent_steps_meta(&m, active_live.id, mi) // subagents.odin
 							if len(psteps) > 0 {
 								if is_last do last_had_steps = true
 								is_open := msg_steps_is_open(&m, is_live_run)
-								sh, _ := measure_ff_thinking_steps_live(is_open, len(psteps))
-								steps_sa := is_open ? steps_list_follow(&m, active_live.id, mi, len(psteps), is_live_run) : nil
+								wl_key := subagent_msg_key(active_live.id, mi)
+								wl_sm := sub_slot(wl_key, true)
 								act_buf: [32]u8
 								act_lbl, act_meta: string
 								if is_live_run && !agent_activity_card_shown(&g_app, g_app.active_agent) do act_lbl, act_meta = agent_activity_display(&g_app, g_app.active_agent, act_buf[:])
-								tog_r, lst_r, max_sy := draw_ff_thinking_steps_live(
-									&dl, Rect{rx, cy, rw, sh},
-									m.worked_secs, psteps, is_live_run, is_open, m.steps_scroll_y, g_app.elapsed_sec,
-									&th, g_app.size_tier, mx, my, blocked, act_lbl, act_meta, r_head == .Continue, steps_sa,
-								)
+								wl_args := Work_Log_Args{
+									worked_secs = m.worked_secs, running = is_live_run, expanded = is_open, scroll_y = m.steps_scroll_y,
+									live_label = act_lbl, live_meta = act_meta, show_loader = r_head == .Continue,
+									locale = g_app.locale, still = g_marks_still,
+								}
+								sh, wl_content_h, _ := measure_work_log(psteps, pmetas, rw, wl_args, g_app.size_tier, wl_sm.open_groups[:])
+								steps_sa := is_open ? steps_list_follow(&m, active_live.id, mi, wl_content_h, is_live_run) : nil
+								wl_args.scroll_y = m.steps_scroll_y
+								wl := draw_work_log(&dl, Rect{rx, cy, rw, sh}, psteps, pmetas, wl_args, wl_sm, wl_key, g_app.elapsed_sec, &th, g_app.size_tier, mx, my, blocked, steps_sa) // work_log.odin
+								tog_r, lst_r, max_sy := wl.toggle_r, wl.list_r, wl.max_scroll_y
+								if wl.animating do ambient_anim = true // one pass of the shimmer over a new step
 								if g_app.steps_hit_count < len(g_app.steps_hits) {
 									g_app.steps_hits[g_app.steps_hit_count] = Steps_Hit{
 										msg_idx      = mi,
