@@ -116,7 +116,7 @@ clean_provisional_title :: proc(prompt: string, allocator := context.temp_alloca
 	saw_pr := false
 	saw_url := false
 
-	rest := strings.trim_space(prompt)
+	rest := strings.trim_space(prompt_strip_side(prompt)) // side_panes.odin
 	i := 0
 	prev_sp := true
 	for i < len(rest) && strings.builder_len(sb) < 56 {
@@ -793,7 +793,7 @@ daemon_launch_thread_turn :: proc(
 
 	// Spawn async background LLM title rename (T3 Code style: renames sidebar & header automatically!)
 	if title_due(th, is_new_thread) {
-		daemon_spawn_title_job(d, th.id, prompt)
+		daemon_spawn_title_job(d, th.id, prompt_strip_side(prompt)) // side_panes.odin: the title is about the typed text
 	}
 
 	if len(th.host) > 0 {
@@ -1767,6 +1767,8 @@ daemon_handle_client_line :: proc(d: ^Daemon, client_fd: i32, line: string) {
 		fmt_s := ok_d ? `{"ev":"mcp_result","ok":true}` : `{"ev":"mcp_result","ok":false}`
 		daemon_send_line(client_fd, fmt_s)
 
+	case "pane_context", "pane_context_reply": // side_panes.odin
+		side_panes_daemon_op(d, client_fd, op, obj)
 	case "cua_ask": // cua_ask.odin
 		cua_ask_daemon_op(d, client_fd, obj)
 
@@ -2821,6 +2823,7 @@ daemon_run :: proc(sock_path, state_path: string) -> int {
 			if closed {
 				cua_ask_client_gone(&d, d.clients[ci].fd) // cua_ask.odin
 				mcpx_ask_client_gone(&d, d.clients[ci].fd) // mcpx_ask.odin
+				side_panes_client_gone(d.clients[ci].fd) // side_panes.odin
 				diri_fd_close(d.clients[ci].fd)
 				delete(d.clients[ci].rx_buf)
 				delete(d.clients[ci].tx)
