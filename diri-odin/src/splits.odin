@@ -659,6 +659,10 @@ split_show_beside :: proc(app: ^App_State, anchor, idx: int) -> bool {
 		return split_add_session(app, idx, .Right)
 	}
 	sp := &app.splits[si]
+	if sp.pane_count < 2 {
+		app.active_agent = anchor
+		return split_add_session(app, idx, .Right)
+	}
 	save_current_scroll_positions(app)
 	ri := (pi + 1) % sp.pane_count
 	sp.panes[ri] = idx

@@ -59,7 +59,7 @@
 <p>Without any setup, the agent works in a separate browser that stays out of sight and isn’t signed in to anything. You need Chrome, Chromium, Brave, Edge or Helium installed.</p>
 <h3 id="let-them-use-your-own-browser"><a class="anchor" href="#let-them-use-your-own-browser" aria-hidden="true" tabindex="-1">#</a>Let them use your own browser</h3>
 <p>Connect your browser if agents should see pages where you are signed in.</p>
-<ol><li>Open <strong>Settings › General</strong> and click <strong>Set up</strong> next to <strong>Your browser</strong>.</li><li>Your browser opens its extensions page, and Finder shows the Diri extension.</li><li>Drag the extension into the browser.</li></ol>
+<ol><li>Open <strong>Settings › Computer use</strong> and click <strong>Guided setup</strong> (or <strong>Set up</strong> next to <strong>Your browser</strong>).</li><li>Your browser opens its extensions page, and Finder highlights the <code>browser-extension</code> folder.</li><li>Turn on <strong>Developer mode</strong> in the top-right corner of the extensions page, then drag the <code>browser-extension</code> folder onto the page.</li><li>Diri detects the connection automatically and returns you to your chat.</li></ol>
 <p>This works in Chrome, Arc, Brave, Edge, Chromium, Vivaldi and Helium. The first time a chat needs a web page, Diri also offers to set this up. If you choose <strong>Not now</strong>, agents keep using the separate browser.</p>
 <p>Agents open their own tabs in the background, in a tab group named after the chat. An agent that wants a tab you already have open asks first, whatever permission mode the chat is in. From a terminal there is nowhere to ask, so the answer is no.</p>
 <aside class="callout warning"><strong>Warning</strong><p>In a connected browser, an agent can do what you can do on the sites you are signed in to. Use <strong>Ask first</strong> if you want to approve each step.</p></aside>
@@ -67,7 +67,7 @@
 <h2 id="let-agents-use-mac-apps"><a class="anchor" href="#let-agents-use-mac-apps" aria-hidden="true" tabindex="-1">#</a>Let agents use Mac apps</h2>
 <p>Agents can read, click, type and scroll in other apps, including the iOS Simulator. A small pointer shows where each agent is working. Your own pointer stays free, and the app stays in the background.</p>
 <blockquote><p>Open the order export in Numbers and check the totals against the invoices.</p></blockquote>
-<p>This needs two macOS permissions, <strong>Accessibility</strong> and <strong>Screen Recording</strong>. Web pages need neither. <strong>Settings › General › Computer use</strong> tells you if one is missing.</p>
+<p>This needs two macOS permissions, <strong>Accessibility</strong> and <strong>Screen Recording</strong>. Web pages need neither. <strong>Settings › Computer use</strong> shows what is enabled and walks you through setup step by step.</p>
 <p>Only one agent at a time can use a window or a tab. If an app does come to the front, Diri puts yours back and the agent tells you. Ask the agent if you want to see the app.</p>
 <h2 id="what-they-ask-for"><a class="anchor" href="#what-they-ask-for" aria-hidden="true" tabindex="-1">#</a>What they ask for</h2>
 <div class="table-wrap"><table><thead><tr><th></th><th>Full access and Auto</th><th>Ask first</th></tr></thead><tbody><tr><td>Open and use web pages</td><td>Goes ahead</td><td>Asks</td></tr><tr><td>Use Mac apps</td><td>Goes ahead</td><td>Asks</td></tr><tr><td>Use a tab you already have open</td><td>Asks</td><td>Asks</td></tr></tbody></table></div>
