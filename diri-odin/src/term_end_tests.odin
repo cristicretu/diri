@@ -151,7 +151,9 @@ term_end_test_zdotdir :: proc "contextless" () {
 test_term_end_real_shell_error_restart_close :: proc(t: ^testing.T) {
 	// ZDOTDIR is set before any test thread starts (term_end_test_zdotdir).
 	g_term_parse_deadline = {} // a test that ran app frames on this thread leaves its last one
-	ts := term_session_create(80, 24)
+	// Wide enough that `exit 3` never wraps: bash's prompt carries the host name, and on a CI
+	// runner (`iad20-eo1212-60c9599c-….local:tmp runner$ `) 80 columns put the 3 on the next row.
+	ts := term_session_create(240, 24)
 	if !testing.expect(t, term_session_spawn(ts, .Shell, "/tmp")) do return
 	app := one_term_app(ts)
 	defer free(app)

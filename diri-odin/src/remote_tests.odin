@@ -556,6 +556,8 @@ test_remote_project_identity_merges_across_machines :: proc(t: ^testing.T) {
 
 @(test)
 test_remote_sidebar_children_nest_and_collapse :: proc(t: ^testing.T) {
+	sync.mutex_lock(&g_dterm_test_mu) // g_sbg_tree is app-wide: other tests' sidebars read what this collapses
+	defer sync.mutex_unlock(&g_dterm_test_mu)
 	app := new(App_State)
 	defer free(app)
 	defer {

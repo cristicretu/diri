@@ -91,8 +91,13 @@ effort_options :: proc(spec: Model_Spec, out: ^[16]Effort_Level) -> int {
 
 // ── Composer choice (main thread), persisted in ~/.diri-odin/effort.json ────
 
-@(private = "file") g_effort_sel:    [Agent_Provider]Effort_Level
-@(private = "file") g_effort_loaded: bool
+when ODIN_TEST { // one app per test thread, like the model (model_catalog.odin)
+	@(private = "file", thread_local) g_effort_sel:    [Agent_Provider]Effort_Level
+	@(private = "file", thread_local) g_effort_loaded: bool
+} else {
+	@(private = "file") g_effort_sel:    [Agent_Provider]Effort_Level
+	@(private = "file") g_effort_loaded: bool
+}
 
 @(private = "file")
 effort_path :: proc() -> string {

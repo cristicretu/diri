@@ -240,3 +240,11 @@ acp_test_unlock_dirs :: proc() {
 	g_acp_search_dirs_override = nil
 	sync.mutex_unlock(&g_acp_test_dirs_mu)
 }
+
+// Tests that read the model picker's rows: no ACP agent until acp_test_unlock_dirs. Opening the
+// picker re-detects agents, and another test's fake one would otherwise publish a new catalog
+// under them (rows move, a slice they hold goes stale).
+acp_test_pin_none :: proc() {
+	acp_test_lock_dirs("/nonexistent-diri-acp")
+	_ = models_reload_acp()
+}
