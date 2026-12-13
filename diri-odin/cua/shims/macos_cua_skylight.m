@@ -38,6 +38,7 @@ typedef int32_t (*fn_SLPSReleaseKeyFocusWithID)(uint32_t token_id);
 typedef CGSSpaceID (*fn_SLSGetActiveSpace)(CGSConnectionID cid);
 typedef CFArrayRef (*fn_SLSCopyManagedDisplaySpaces)(CGSConnectionID cid);
 typedef CFArrayRef (*fn_SLSCopySpacesForWindows)(CGSConnectionID cid, uint32_t mask, CFArrayRef wids);
+typedef int32_t (*fn_SLSWindowIsOrderedIn)(CGSConnectionID cid, uint32_t wid, bool *out_ordered_in);
 typedef CFArrayRef (*fn_SLSHWCaptureWindowList)(CGSConnectionID cid, const uint32_t *wids, uint32_t count, uint32_t opts);
 
 typedef AXError (*fn_AXUIElementGetWindow)(AXUIElementRef el, CGWindowID *out);
@@ -59,6 +60,7 @@ typedef struct {
     fn_SLSGetActiveSpace                 get_active_space;
     fn_SLSCopyManagedDisplaySpaces       copy_managed_display_spaces;
     fn_SLSCopySpacesForWindows           copy_spaces_for_windows;
+    fn_SLSWindowIsOrderedIn              window_is_ordered_in;
     fn_SLSHWCaptureWindowList            hw_capture_window_list;
 
     fn_AXUIElementGetWindow              ax_get_window;
@@ -99,6 +101,10 @@ static void cua_sl_init(void) {
         g_sl.get_active_space            = (fn_SLSGetActiveSpace)dlsym(sym_src, "SLSGetActiveSpace");
         g_sl.copy_managed_display_spaces = (fn_SLSCopyManagedDisplaySpaces)dlsym(sym_src, "SLSCopyManagedDisplaySpaces");
         g_sl.copy_spaces_for_windows     = (fn_SLSCopySpacesForWindows)dlsym(sym_src, "SLSCopySpacesForWindows");
+        g_sl.window_is_ordered_in        = (fn_SLSWindowIsOrderedIn)dlsym(sym_src, "SLSWindowIsOrderedIn");
+        if (!g_sl.window_is_ordered_in) {
+            g_sl.window_is_ordered_in    = (fn_SLSWindowIsOrderedIn)dlsym(sym_src, "CGSWindowIsOrderedIn");
+        }
         g_sl.hw_capture_window_list = (fn_SLSHWCaptureWindowList)dlsym(sym_src, "SLSHWCaptureWindowList");
 
         g_sl.ax_get_window               = (fn_AXUIElementGetWindow)dlsym(RTLD_DEFAULT, "_AXUIElementGetWindow");
@@ -316,6 +322,22 @@ bool cua_sl_is_window_off_space(uint32_t wid) {
         CFRelease(spaces);
         return !on_active;
     }
+}
+
+// Returns true when WindowServer reports `wid` as ordered-in (or when the SPI
+// is unavailable so future macOS releases degrade safely without hiding windows).
+bool cua_sl_window_is_ordered_in(uint32_t wid) {
+    cua_sl_init();
+    if (wid == 0 || !g_sl.main_cid || !g_sl.window_is_ordered_in) {
+        return true;
+    }
+    CGSConnectionID cid = g_sl.main_cid();
+    if (cid == 0) return true;
+    bool ordered = true;
+    if (g_sl.window_is_ordered_in(cid, wid, &ordered) != 0) {
+        return true;
+    }
+    return ordered;
 }
 
 CGImageRef cua_sl_capture_window_hw(uint32_t wid) {
