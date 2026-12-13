@@ -28,6 +28,8 @@ Bt :: struct {
 	late_n:   int,
 	late_sum: f64,
 	late_max: f64,
+	ask_n:    int, // and the latest wake a frame asked for, in ms after it ended (the breath's;
+	ask_max:  f64, // anything else only asks for an earlier one)
 }
 
 @(private = "file")
@@ -267,16 +269,18 @@ test_breath_frames :: proc(t: ^testing.T) {
 	if timing do bt_time(t, &peer, home)
 	bt_push(peer, home, three)
 	bt_settle(40) // past any settling
-	// The next wake is asked for 1/15 s after a frame ends, so each frame's own time, and how late
-	// the test thread wakes for it, add to the gap: about 15 a second in the app, fewer on a loaded
-	// CI runner. The frames record both; expect the rate they allow.
-	g_bt.has_due, g_bt.late_n, g_bt.late_sum, g_bt.late_max = false, 0, 0, 0
+	// The app asks for the next wake 1/15 s after each frame ends: that is what is checked exactly.
+	// The frames then come that long plus the frame's own time plus however late the test thread
+	// wakes for it: about 15 a second here, but CI runners wake it 30-80 ms late (measured), so
+	// expect the rate the measured lateness allows.
+	g_bt.has_due, g_bt.late_n, g_bt.late_sum, g_bt.late_max, g_bt.ask_n, g_bt.ask_max = false, 0, 0, 0, 0, 0
 	probe := bt_probe(&peer, 0.3, 1.0)
 	timed := f64(probe.by_trigger[.Timer])
+	testing.expectf(t, g_bt.ask_n > 0 && abs(g_bt.ask_max - 1000.0 / BREATH_FPS) < 2, "each frame asks for the next 1/15 s later (asked %.1f ms)", g_bt.ask_max)
 	frame_s := probe.frame_ms / 1000 / f64(max(probe.frames, 1))
 	late_s := g_bt.late_sum / 1000 / f64(max(g_bt.late_n, 1))
 	allowed := probe.secs / (1.0 / BREATH_FPS + frame_s + late_s)
-	testing.expectf(t, timed >= 13 && timed <= 17, "about 15 timed frames a second while waiting (got %v; frames take %.1f ms and come %.1f ms late, at most %.1f, which allows %.1f)", timed, frame_s * 1000, late_s * 1000, g_bt.late_max, allowed)
+	testing.expectf(t, timed >= min(10, allowed * 0.7) && timed <= 17, "about 15 timed frames a second while waiting (got %v; frames take %.1f ms and come %.1f ms late, at most %.1f, which allows %.1f)", timed, frame_s * 1000, late_s * 1000, g_bt.late_max, allowed)
 	g_bt.has_due = false
 	testing.expectf(t, probe.by_trigger[.Anim] == 0, "no animation frames (got %d)", probe.by_trigger[.Anim])
 	hidden := bt_probe(&peer, 0.2, 1.0, true)
@@ -309,7 +313,11 @@ bt_live_frame :: proc(dt: f32) -> (ms: f64, wants_more: bool) {
 	frame_ms := time.duration_milliseconds(time.tick_since(t0))
 	tm := diri_os_headless_timer_in_ms()
 	g_bt.has_due = tm >= 0
-	if g_bt.has_due do g_bt.due = time.tick_add(time.tick_now(), time.Duration(tm * f64(time.Millisecond)))
+	if g_bt.has_due {
+		g_bt.due = time.tick_add(time.tick_now(), time.Duration(tm * f64(time.Millisecond)))
+		g_bt.ask_n += 1
+		g_bt.ask_max = max(g_bt.ask_max, tm)
+	}
 	return frame_ms, more
 }
 
