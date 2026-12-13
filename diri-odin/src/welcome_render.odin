@@ -244,3 +244,132 @@ wl_render_main :: proc(out: string) -> int {
 	fmt.printf("rendered into %s (sessions %d, projects %d)\n", out, g_app.agent_count, g_app.group_count)
 	return 0
 }
+
+// `diri-odin --render-cua-onboarding OUT`: headless PNGs of the Computer Use onboarding flow,
+// Move-to-Applications prompt, updated Settings › Computer use, and Welcome › Computer use
+// in both Dark and Light themes.
+cua_ob_render_main :: proc(out: string) -> int {
+	os.make_directory(out)
+	home := fmt.aprintf("%s/home", strings.trim_right(out, "/"))
+	if !strings.has_prefix(home, "/") || strings.has_prefix(home, "/tmp") || strings.has_prefix(home, "/private/tmp") {
+		fmt.eprintln("render-cua-onboarding: give an absolute OUT outside /tmp")
+		return 2
+	}
+	wl_mkdir_all(home)
+	os.set_env("HOME", home)
+	wl_make_fixture(home)
+
+	if !diri_os_headless_init(2.0, 1.0) {
+		fmt.eprintln("render-cua-onboarding: Metal unavailable")
+		return 1
+	}
+	wl_r.quads = diri_os_headless_quad_buf(&wl_r.cap)
+	wl_r.out = out
+	g_welcome_headless = true
+	app_init()
+	perf_init(replay = true)
+	themes_store_init(themes_default_path())
+	g_app.onboarding_completed = true
+	g_app.onboarding.active = false
+	g_app.computer_use.status = .Ready
+	g_app.locale = .EN
+
+	for dark in ([2]bool{true, false}) {
+		tag := dark ? "dark" : "light"
+		g_app.dark_mode = dark
+		g_themes.builtin_auto = false
+		g_themes.selected = -1
+
+		// 1. Move to Applications
+		g_cua_ob = {sim = true, bundle_loc = .Downloads}
+		cua_onboarding_open(&g_app, .Move_Only, WL_RENDER_W, WL_RENDER_H)
+		wl_r_settle(20)
+		wl_r_shot(fmt.tprintf("01-move-%s", tag))
+
+		// 2. Intro & Scope choice (Browser + Mac apps)
+		g_cua_ob.bundle_loc = .Ok
+		cua_onboarding_open(&g_app, .Full, WL_RENDER_W, WL_RENDER_H)
+		wl_r_settle(20)
+		wl_r_shot(fmt.tprintf("02-intro-%s", tag))
+
+		// 3. Browser setup (Safari default + Chrome & Arc installed, unpacked flow)
+		g_bext = {}
+		bext_apply_status(&g_bext, `{"connected":false,"set_up":true,"preferred":"Google Chrome","default_browser":"Safari","ext_url":"chrome://extensions","browsers":["Google Chrome","Arc","Brave"]}`)
+		g_cua_ob.step = .Browser
+		g_cua_ob.browser_opened = false
+		cua_ob_set_selected_browser(&g_cua_ob, "Google Chrome")
+		wl_r_settle(20)
+		wl_r_shot(fmt.tprintf("03-browser-chrome-%s", tag))
+
+		// 4. Browser setup — Safari-only fallback (no Chromium browser installed)
+		g_bext = {}
+		bext_apply_status(&g_bext, `{"connected":false,"set_up":false,"preferred":"","default_browser":"Safari","browsers":[]}`)
+		g_cua_ob.selected_browser_n = 0
+		g_cua_ob.step = .Browser
+		wl_r_settle(20)
+		wl_r_shot(fmt.tprintf("04-browser-safari-only-%s", tag))
+
+		// 5. Mac apps — Accessibility (1 of 2)
+		g_cua_ob.want_browser = true
+		g_cua_ob.want_desktop = true
+		g_cua_ob.ax = .Denied
+		g_cua_ob.sr = .Denied
+		g_cua_ob.step = .Accessibility
+		g_cua_ob.ax_opened = true
+		wl_r_settle(20)
+		wl_r_shot(fmt.tprintf("05-accessibility-%s", tag))
+
+		// 6. Mac apps — Screen Recording (2 of 2, Quit & Reopen reassurance)
+		g_cua_ob.ax = .Granted
+		g_cua_ob.sr = .Denied
+		g_cua_ob.step = .Screen_Recording
+		g_cua_ob.sr_opened = false
+		wl_r_settle(20)
+		wl_r_shot(fmt.tprintf("06-screen-recording-%s", tag))
+
+		// 7. Ready screen
+		g_bext = {}
+		bext_apply_status(&g_bext, `{"connected":true,"set_up":true,"browser":"Google Chrome","preferred":"Google Chrome"}`)
+		g_cua_ob.ax = .Granted
+		g_cua_ob.sr = .Granted
+		g_cua_ob.step = .Ready
+		wl_r_settle(20)
+		wl_r_shot(fmt.tprintf("07-ready-%s", tag))
+
+		// 8. Updated Settings › Computer use (Browser first + Guided setup)
+		cua_onboarding_close(&g_app)
+		g_bext = {}
+		bext_apply_status(&g_bext, `{"connected":false,"set_up":false,"preferred":"Google Chrome"}`)
+		g_cua_set.ax = .Denied
+		g_cua_set.sr = .Denied
+		g_cua_set.looking = true // prevent background spawn during headless capture
+		_ = wl_r_frame({Event{kind = .Key_Down, key = .Comma, mods = MOD_CMD}}, 1.0 / 60)
+		g_app.settings_tab = SETTINGS_TAB_CUA
+		wl_r_settle(20)
+		wl_r_shot(fmt.tprintf("08-settings-cua-%s", tag))
+		for g_app.beh.overlay_count > 0 do behavior_dismiss_top(&g_app.beh)
+		wl_r_settle(10)
+
+		// 9. Voice permission denied capsule (concise + inline Settings button)
+		g_cvoice.sim = true
+		dict_begin(&g_cvoice.dict, "")
+		dict_fail(&g_cvoice.dict, "Microphone is off")
+		g_cvoice.dict.denied_perm = 2
+		g_cvoice.swap = 1
+		wl_r_settle(10)
+		wl_r_shot(fmt.tprintf("09-voice-denied-%s", tag))
+
+		// 10. Voice first-time framing pill (before macOS asks for Mic + Speech)
+		dict_begin(&g_cvoice.dict, "")
+		g_cvoice.dict.phase = .Confirm_Perm
+		g_cvoice.swap = 1
+		wl_r_settle(10)
+		wl_r_shot(fmt.tprintf("10-voice-confirm-%s", tag))
+		dict_settle(&g_cvoice.dict)
+		g_cvoice.swap = 0
+		g_cvoice.sim = false
+	}
+
+	fmt.printf("rendered cua onboarding shots into %s\n", out)
+	return 0
+}

@@ -176,10 +176,10 @@ WL_COPY_EN :: T{
 	.Start_Terminal = "Terminal",
 
 	.Cu_Title = "Let agents use your Mac",
-	.Cu_Body = "Agents can see the screen, click and type in the apps you allow.",
-	.Cu_Set_Up = "Set up",
+	.Cu_Body = "Agents can open websites and use apps in the background while you keep working.",
+	.Cu_Set_Up = "Set up after welcome",
 	.Cu_Not_Now = "Not now",
-	.Cu_Will_Set_Up = "Diri downloads a small helper next time it opens, and macOS asks for Accessibility and Screen Recording.",
+	.Cu_Will_Set_Up = "Guided setup opens right after Welcome finishes — no permissions asked until then.",
 
 	.Tag_Title = "Tag another agent",
 	.Tag_Body = "Type @ and a name. That agent answers in the same chat.",
@@ -303,10 +303,10 @@ WL_COPY_ES :: T{
 	.Start_Terminal = "Terminal",
 
 	.Cu_Title = "Deja que los agentes usen tu Mac",
-	.Cu_Body = "Los agentes pueden ver la pantalla, hacer clic y escribir en las apps que permitas.",
-	.Cu_Set_Up = "Configurar",
+	.Cu_Body = "Los agentes pueden abrir sitios web y usar apps en segundo plano mientras sigues trabajando.",
+	.Cu_Set_Up = "Configurar al terminar",
 	.Cu_Not_Now = "Ahora no",
-	.Cu_Will_Set_Up = "Diri descargará un pequeño ayudante al abrirse, y macOS pedirá Accesibilidad y Grabación de pantalla.",
+	.Cu_Will_Set_Up = "La configuración guiada se abre al terminar la bienvenida; no se pedirá ningún permiso antes.",
 
 	.Tag_Title = "Etiqueta a otro agente",
 	.Tag_Body = "Escribe @ y un nombre. Ese agente responde en el mismo chat.",
@@ -430,10 +430,10 @@ WL_COPY_ZH :: T{
 	.Start_Terminal = "终端",
 
 	.Cu_Title = "让智能体使用你的 Mac",
-	.Cu_Body = "智能体可以查看屏幕，并在你允许的应用中点击和输入。",
-	.Cu_Set_Up = "设置",
+	.Cu_Body = "智能体可以在后台打开网页和使用应用，不影响你继续工作。",
+	.Cu_Set_Up = "欢迎结束后设置",
 	.Cu_Not_Now = "以后再说",
-	.Cu_Will_Set_Up = "Diri 下次打开时会下载一个小助手，macOS 会请求辅助功能和屏幕录制权限。",
+	.Cu_Will_Set_Up = "欢迎结束后会自动打开向导设置，在此之前不会请求任何权限。",
 
 	.Tag_Title = "@ 另一个智能体",
 	.Tag_Body = "输入“@”加名字。那个智能体会在同一个对话里回复。",

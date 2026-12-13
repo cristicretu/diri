@@ -28,6 +28,7 @@ ID_USAGE_POPOVER        :: Widget_Id(118)
 ID_CHECKOUT_MENU        :: Widget_Id(119)
 ID_WORKSPACE_POPOVER    :: Widget_Id(120)
 ID_RECORDING_MODAL      :: Widget_Id(121)
+ID_CUA_ONBOARDING_MODAL :: Widget_Id(122)
 
 Sidebar_Side :: enum {
 	Left,
@@ -525,6 +526,7 @@ App_State :: struct {
 	split_draft_seq:        u32,
 	split_draft_pending:    u32, // draft pane waiting for the thread its send creates
 	win_w:                  f32, // this frame's
+	win_h:                  f32,
 	layout_store:           Layout_Store, // layout_store.odin: ~/.diri-odin/layout.json
 	home_drafts:            Home_Drafts, // home_drafts.odin: one "New session" sidebar row per project
 	reply_inset:            f32, // chat_column.odin: reply indent when the author logo sits inside the column
@@ -3910,6 +3912,7 @@ app_frame :: proc "c" (
 	ad_frame_begin(&g_app, min(dt_in, 0.05)) // archive_dissolve.odin: one compare unless a row is crumbling
 	perf_frame_begin(events, event_count)
 	g_app.win_w = width
+	g_app.win_h = height
 	chrome_frame_begin() // window_chrome.odin
 	platform_keys_filter(events[:event_count]) // platform_keys.odin
 	keys_tick(&g_keys, g_app.locale) // keybindings.odin: ~/.diri-odin/keybindings.json, when it changed
@@ -4220,6 +4223,8 @@ app_frame :: proc "c" (
 	behavior_set_overlay_bounds(&g_app.beh, ID_SETTINGS_DIALOG, set_g.dlg_r)
 	behavior_set_overlay_bounds(&g_app.beh, ID_RECORDING_MODAL, cua_rec_modal_rect(width, height))
 	cua_rec_modal_sync_closed(&g_app)
+	behavior_set_overlay_bounds(&g_app.beh, ID_CUA_ONBOARDING_MODAL, cua_ob_rect(width, height))
+	cua_onboarding_sync_closed(&g_app)
 	usage_popup_w: f32 = 286.0
 	usage_popup_h: f32 = 44.0 + 48.0 + f32(len(Usage_Provider)) * 28.0 + 42.0
 	usage_popup_h += limits_popover_height()
@@ -5326,6 +5331,9 @@ app_frame :: proc "c" (
 				if top, has_top := behavior_top_overlay(&g_app.beh); has_top && top.id == ID_RECORDING_MODAL {
 					if cua_rec_modal_key(&g_app, ev.key) do continue
 				}
+				if top, has_top := behavior_top_overlay(&g_app.beh); has_top && top.id == ID_CUA_ONBOARDING_MODAL {
+					if cua_onboarding_key(&g_app, ev.key) do continue
+				}
 			}
 
 			if agents_page_key(&g_app, ev) || folder_palette_handle_key(&g_app, ev) || remote_palette_handle_key(&g_app, ev) {
@@ -5668,6 +5676,8 @@ app_frame :: proc "c" (
 					}
 				case ID_RECORDING_MODAL:
 					_ = cua_rec_modal_click(&g_app, ev.x, ev.y)
+				case ID_CUA_ONBOARDING_MODAL:
+					_ = cua_onboarding_click(&g_app, ev.x, ev.y)
 				case ID_SETTINGS_DIALOG:
 					if rect_contains(set_g.close_r, ev.x, ev.y) {
 						behavior_dismiss_top(&g_app.beh)
@@ -7630,6 +7640,9 @@ app_frame :: proc "c" (
 		case ID_RECORDING_MODAL:
 			anim |= cua_rec_modal_draw(&dl, width, height, sc, &th, mx, my, is_top)
 
+		case ID_CUA_ONBOARDING_MODAL:
+			anim |= cua_onboarding_draw(&g_app, &dl, width, height, sc, &th, mx, my, is_top, dt)
+
 		case ID_SETTINGS_DIALOG:
 			draw_rect(&dl, Rect{0, 0, width, height}, th.backdrop)
 			dr := rect_scale_center(set_g.dlg_r, sc)
@@ -8467,6 +8480,7 @@ on_after_first_frame :: proc "c" (_: rawptr) {
 	if !g_app.onboarding.active do welcome_launch_imports()
 	odin_copies_start(g_app.client.sock_path) // odin_copies.odin: the newer copy's daemon serves both
 	term_old_d1_done(&g_app) // term_family_app.odin: no import to wait for
+	cua_onboarding_check_launch(&g_app, g_app.win_w > 0 ? g_app.win_w : 1280, g_app.win_h > 0 ? g_app.win_h : 800)
 }
 
 main :: proc() {
@@ -8492,6 +8506,9 @@ main :: proc() {
 		}
 		if os.args[i] == "--render-welcome" && i + 1 < len(os.args) { // welcome_render.odin
 			os.exit(wl_render_main(os.args[i + 1]))
+		}
+		if os.args[i] == "--render-cua-onboarding" && i + 1 < len(os.args) { // welcome_render.odin
+			os.exit(cua_ob_render_main(os.args[i + 1]))
 		}
 		if os.args[i] == "--render-screensaver" && i + 1 < len(os.args) { // screensaver_render.odin
 			os.exit(screensaver_render_main(os.args[i + 1:]))

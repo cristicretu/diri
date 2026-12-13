@@ -21,11 +21,12 @@ import "../sysport/posix"
 import "core:testing"
 import "core:time"
 
-CUA_TAB_TOOL   :: "cua_tab"
-CUA_SETUP_TOOL :: "cua_browser_setup"
+CUA_TAB_TOOL           :: "cua_tab"
+CUA_SETUP_TOOL         :: "cua_browser_setup"
+CUA_DESKTOP_PERMS_TOOL :: "cua_desktop_perms"
 
 cua_ask_is :: proc(tool: string) -> bool {
-	return tool == CUA_TAB_TOOL || tool == CUA_SETUP_TOOL
+	return tool == CUA_TAB_TOOL || tool == CUA_SETUP_TOOL || tool == CUA_DESKTOP_PERMS_TOOL
 }
 
 // ── Daemon side ──────────────────────────────────────────────────────────────
@@ -55,6 +56,10 @@ cua_ask_card_text :: proc(agent, kind, tab_title, tab_url: string, allocator := 
 		return fmt.aprintf("Let %s use your browser?", agent, allocator = allocator),
 			strings.clone("Your sign-ins would work there. Setup adds Diri's extension, which only uses tabs the agent opens and tabs you allow.", allocator)
 	}
+	if kind == "desktop_perms" {
+		return fmt.aprintf("Let %s use Mac apps?", agent, allocator = allocator),
+			strings.clone("Needs Accessibility and Screen Recording in System Settings. Setup walks you through both.", allocator)
+	}
 	name := strings.trim_space(tab_title)
 	if len(name) == 0 do name = "Untitled"
 	if len(name) > 60 do name = fmt.tprintf("%s…", name[:57])
@@ -83,9 +88,12 @@ cua_ask_daemon_op :: proc(d: ^Daemon, fd: i32, obj: json.Object) {
 	}
 	th := &d.state.threads[tidx]
 	title, detail := cua_ask_card_text(cua_ask_agent_name(d.jobs[ji].provider), kind, json_obj_str(obj, "tab_title", ""), json_obj_str(obj, "tab_url", ""))
+	tool_name := CUA_TAB_TOOL
+	if kind == "setup" do tool_name = CUA_SETUP_TOOL
+	else if kind == "desktop_perms" do tool_name = CUA_DESKTOP_PERMS_TOOL
 	append(&th.tool_approvals, Tool_Approval{
 		id         = strings.clone(rid),
-		tool       = strings.clone(kind == "setup" ? CUA_SETUP_TOOL : CUA_TAB_TOOL),
+		tool       = strings.clone(tool_name),
 		title      = strings.clone(title),
 		detail     = strings.clone(detail),
 		msg_idx    = d.jobs[ji].msg_idx,
@@ -147,21 +155,28 @@ cua_ask_client_gone :: proc(d: ^Daemon, fd: i32) {
 
 cua_ask_allow_label :: proc(a: ^Tool_Approval) -> string {
 	switch a.tool {
-	case CUA_SETUP_TOOL: return "Set up"
-	case CUA_TAB_TOOL:   return "Allow"
+	case CUA_SETUP_TOOL, CUA_DESKTOP_PERMS_TOOL: return "Set up"
+	case CUA_TAB_TOOL:                           return "Allow"
 	}
 	return "Allow once"
 }
 
 cua_ask_deny_label :: proc(a: ^Tool_Approval) -> string {
-	if a.tool == CUA_SETUP_TOOL do return "Not now"
+	if a.tool == CUA_SETUP_TOOL || a.tool == CUA_DESKTOP_PERMS_TOOL do return "Not now"
 	return "Deny"
 }
 
-// Called before the decision goes to the daemon: "Set up" also runs setup here, where the
-// browser and Finder can be opened.
+// Called before the decision goes to the daemon: "Set up" opens the guided Computer Use
+// onboarding flow right on the needed step (Browser or Mac apps) instead of stranding the user.
 cua_ask_on_decide :: proc(a: ^Tool_Approval, decision: string) {
-	if a != nil && a.tool == CUA_SETUP_TOOL && decision == "allow" do bext_trigger_setup()
+	if a == nil || decision != "allow" do return
+	w := g_app.win_w > 0 ? g_app.win_w : 1280
+	h := g_app.win_h > 0 ? g_app.win_h : 800
+	if a.tool == CUA_SETUP_TOOL {
+		cua_onboarding_open(&g_app, .Browser_Only, w, h)
+	} else if a.tool == CUA_DESKTOP_PERMS_TOOL {
+		cua_onboarding_open(&g_app, .Desktop_Only, w, h)
+	}
 }
 
 // ── Settings > General: "Your browser" ──────────────────────────────────────
@@ -174,24 +189,71 @@ Bext_Status :: enum u8 {
 	Error,
 }
 
+BEXT_MAX_INSTALLED :: 8
+
 Bext_State :: struct {
-	status:      Bext_Status,
-	browser_buf: [64]u8,
-	browser_len: int,
-	error_buf:   [160]u8,
-	error_len:   int,
-	in_flight:   bool,
-	setting_up:  bool,
-	next_check:  time.Tick,
+	status:          Bext_Status,
+	browser_buf:     [64]u8,
+	browser_len:     int,
+	preferred_buf:   [64]u8,
+	preferred_len:   int,
+	default_buf:     [64]u8,
+	default_len:     int,
+	ext_url_buf:     [64]u8,
+	ext_url_len:     int,
+	cws_url_buf:     [160]u8,
+	cws_url_len:     int,
+	installed_buf:   [BEXT_MAX_INSTALLED][40]u8,
+	installed_lens:  [BEXT_MAX_INSTALLED]int,
+	installed_n:     int,
+	error_buf:       [160]u8,
+	error_len:       int,
+	in_flight:       bool,
+	setting_up:      bool,
+	next_check:      time.Tick,
 }
 
 g_bext: Bext_State
 
 bext_browser :: proc() -> string { return string(g_bext.browser_buf[:g_bext.browser_len]) }
+bext_preferred :: proc() -> string { return string(g_bext.preferred_buf[:g_bext.preferred_len]) }
+bext_default_browser :: proc() -> string { return string(g_bext.default_buf[:g_bext.default_len]) }
+bext_ext_url :: proc() -> string { return string(g_bext.ext_url_buf[:g_bext.ext_url_len]) }
+bext_cws_url :: proc() -> string { return string(g_bext.cws_url_buf[:g_bext.cws_url_len]) }
+bext_installed_name :: proc(i: int) -> string {
+	if i < 0 || i >= g_bext.installed_n do return ""
+	return string(g_bext.installed_buf[i][:g_bext.installed_lens[i]])
+}
 
 @(private = "file")
 bext_set_str :: proc(buf: []u8, n: ^int, s: string) {
 	n^ = copy(buf, s)
+}
+
+@(private = "file")
+bext_apply_browser_meta :: proc(s: ^Bext_State, o: json.Object) {
+	if p := json_obj_str(o, "preferred", ""); len(p) > 0 || "preferred" in o {
+		bext_set_str(s.preferred_buf[:], &s.preferred_len, p)
+	}
+	if d := json_obj_str(o, "default_browser", ""); len(d) > 0 || "default_browser" in o {
+		bext_set_str(s.default_buf[:], &s.default_len, d)
+	}
+	if u := json_obj_str(o, "ext_url", ""); len(u) > 0 {
+		bext_set_str(s.ext_url_buf[:], &s.ext_url_len, u)
+	}
+	if cws := json_obj_str(o, "cws_url", ""); len(cws) > 0 || "cws_url" in o {
+		bext_set_str(s.cws_url_buf[:], &s.cws_url_len, cws)
+	}
+	if arr, ok := o["browsers"].(json.Array); ok {
+		s.installed_n = 0
+		for elem in arr {
+			if s.installed_n >= BEXT_MAX_INSTALLED do break
+			if name, is_s := elem.(json.String); is_s && len(name) > 0 {
+				s.installed_lens[s.installed_n] = copy(s.installed_buf[s.installed_n][:], name)
+				s.installed_n += 1
+			}
+		}
+	}
 }
 
 // Applies `diri-cua browser-status` output.
@@ -200,6 +262,7 @@ bext_apply_status :: proc(s: ^Bext_State, raw: string) {
 	if err != .None do return
 	o, ok := v.(json.Object)
 	if !ok do return
+	bext_apply_browser_meta(s, o)
 	connected := json_obj_bool(o, "connected", false)
 	set_up := json_obj_bool(o, "set_up", false)
 	if connected {
@@ -225,6 +288,7 @@ bext_apply_setup :: proc(s: ^Bext_State, raw: string) {
 		bext_set_str(s.error_buf[:], &s.error_len, "Couldn't set up the browser")
 		return
 	}
+	bext_apply_browser_meta(s, o)
 	if !json_obj_bool(o, "ok", false) {
 		s.status = .Error
 		e := json_obj_str(o, "error", "")
@@ -233,13 +297,16 @@ bext_apply_setup :: proc(s: ^Bext_State, raw: string) {
 		bext_set_str(s.error_buf[:], &s.error_len, msg)
 		return
 	}
-	s.status = .Waiting
+	if s.status != .Connected do s.status = .Waiting
 	bext_set_str(s.browser_buf[:], &s.browser_len, json_obj_str(o, "preferred", ""))
 }
 
 @(private = "file") g_bext_out: [4096]u8
 @(private = "file") g_bext_out_len: int
 @(private = "file") g_bext_job_setup: bool
+@(private = "file") g_bext_job_open: bool
+@(private = "file") g_bext_job_browser: [64]u8
+@(private = "file") g_bext_job_browser_len: int
 
 @(private = "file")
 bext_work :: proc "c" (_: rawptr) {
@@ -248,8 +315,19 @@ bext_work :: proc "c" (_: rawptr) {
 	g_bext_out_len = 0
 	bin, found := computer_use_discover_binary("", context.temp_allocator)
 	if !found || !computer_use_is_native_binary(bin) do return
-	cmd := g_bext_job_setup ? []string{bin, "browser-setup", "--open"} : []string{bin, "browser-status"}
-	st, stdout, _, err := proc_exec(os.Process_Desc{command = cmd}, context.temp_allocator)
+	args := make([dynamic]string, 0, 5, context.temp_allocator)
+	append(&args, bin)
+	if g_bext_job_setup {
+		append(&args, "browser-setup")
+		if g_bext_job_open do append(&args, "--open")
+		if g_bext_job_browser_len > 0 {
+			append(&args, "--browser")
+			append(&args, string(g_bext_job_browser[:g_bext_job_browser_len]))
+		}
+	} else {
+		append(&args, "browser-status")
+	}
+	st, stdout, _, err := proc_exec(os.Process_Desc{command = args[:]}, context.temp_allocator)
 	if err != nil || !st.exited do return
 	g_bext_out_len = copy(g_bext_out[:], stdout)
 }
@@ -261,21 +339,38 @@ bext_done :: proc "c" (_: rawptr) {
 	out := string(g_bext_out[:g_bext_out_len])
 	if g_bext_job_setup {
 		g_bext.setting_up = false
-		bext_apply_setup(&g_bext, out)
+		if len(out) > 0 do bext_apply_setup(&g_bext, out)
 	} else if len(out) > 0 {
 		bext_apply_status(&g_bext, out)
 	}
 	g_bext.in_flight = false
-	// Waiting for the extension: look again in a second while Settings is open.
+	// Waiting for the extension: look again in a second while Settings or onboarding is open.
 	g_bext.next_check = time.tick_now()
 	diri_os_request_render()
 }
 
 bext_trigger_setup :: proc() {
+	bext_trigger_setup_for("")
+}
+
+bext_trigger_setup_for :: proc(browser: string) {
 	if g_bext.in_flight do return
 	g_bext.in_flight = true
 	g_bext.setting_up = true
 	g_bext_job_setup = true
+	g_bext_job_open = true
+	g_bext_job_browser_len = copy(g_bext_job_browser[:], browser)
+	diri_os_dispatch_async_bg(bext_work, bext_done, nil)
+}
+
+// Writes Native Messaging manifests + copies extension silently without opening Chrome or Finder.
+bext_trigger_setup_silent :: proc() {
+	if g_bext.in_flight do return
+	g_bext.in_flight = true
+	g_bext.setting_up = false
+	g_bext_job_setup = true
+	g_bext_job_open = false
+	g_bext_job_browser_len = 0
 	diri_os_dispatch_async_bg(bext_work, bext_done, nil)
 }
 
@@ -304,10 +399,15 @@ test_cua_ask_card_text :: proc(t: ^testing.T) {
 	testing.expect_value(t, detail, "mail.google.com")
 	st, _ := cua_ask_card_text("Gemini", "setup", "", "")
 	testing.expect_value(t, st, "Let Gemini use your browser?")
+	dt, _ := cua_ask_card_text("Claude", "desktop_perms", "", "")
+	testing.expect_value(t, dt, "Let Claude use Mac apps?")
 	testing.expect_value(t, cua_ask_answer_line("cua-1-2", true), `{"ev":"cua_answer","request_id":"cua-1-2","allow":true}`)
 	a := Tool_Approval{tool = CUA_SETUP_TOOL}
 	testing.expect_value(t, cua_ask_allow_label(&a), "Set up")
 	testing.expect_value(t, cua_ask_deny_label(&a), "Not now")
+	dp := Tool_Approval{tool = CUA_DESKTOP_PERMS_TOOL}
+	testing.expect_value(t, cua_ask_allow_label(&dp), "Set up")
+	testing.expect_value(t, cua_ask_deny_label(&dp), "Not now")
 	b := Tool_Approval{tool = "Bash"}
 	testing.expect_value(t, cua_ask_allow_label(&b), "Allow once")
 }

@@ -316,9 +316,17 @@ if [[ "${build_app}" -eq 1 ]]; then
     <key>NSPrincipalClass</key>
     <string>NSApplication</string>
 ${open_types}${update_keys}    <key>NSMicrophoneUsageDescription</key>
-    <string>${app_name} uses the microphone so you can dictate prompts and speak with your agents.</string>
+    <string>${app_name} uses the microphone to dictate prompts.</string>
     <key>NSSpeechRecognitionUsageDescription</key>
-    <string>${app_name} uses Apple Speech Recognition to transcribe your voice prompts locally.</string>
+    <string>${app_name} uses Speech Recognition to turn your voice into text.</string>
+    <key>NSDesktopFolderUsageDescription</key>
+    <string>${app_name} reads files on your Desktop when you open a project or run an agent there.</string>
+    <key>NSDocumentsFolderUsageDescription</key>
+    <string>${app_name} reads files in your Documents folder when you open a project or run an agent there.</string>
+    <key>NSDownloadsFolderUsageDescription</key>
+    <string>${app_name} reads files in your Downloads folder when you open a project or an agent checks a downloaded file.</string>
+    <key>NSLocalNetworkUsageDescription</key>
+    <string>${app_name} connects to devices and local servers on your network when you open them in a browser pane or over SSH.</string>
     <key>NSUserNotificationAlertStyle</key>
     <string>alert</string>
     <key>NSUserNotificationUsageDescription</key>

@@ -496,6 +496,27 @@ test_ext_downloads_watcher_and_stale_host :: proc(t: ^testing.T) {
 }
 
 @(test)
+test_ext_setup_urls_and_cws_origins :: proc(t: ^testing.T) {
+	defer free_all(context.temp_allocator)
+	testing.expect_value(t, ext_browser_ext_url("Google Chrome"), "chrome://extensions")
+	testing.expect_value(t, ext_browser_ext_url("Arc"), "arc://extensions")
+	testing.expect_value(t, ext_browser_ext_url("Brave"), "brave://extensions")
+	testing.expect_value(t, ext_browser_ext_url("Microsoft Edge"), "edge://extensions")
+	testing.expect_value(t, ext_browser_ext_url("Vivaldi"), "vivaldi://extensions")
+	testing.expect_value(t, ext_default_browser_name("/System/Volumes/Preboot/Cryptexes/App/System/Applications/Safari.app"), "Safari")
+	testing.expect_value(t, ext_default_browser_name("/Applications/Google Chrome.app"), "Google Chrome")
+
+	// Dual-origin Native Messaging manifest when a CWS ID is configured (pure, no env mutation).
+	cws := "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+	mj := ext_host_manifest_json("/Applications/Diri.app/Contents/Resources/cua/diri-cua", context.temp_allocator, cws)
+	testing.expect(t, strings.contains(mj, EXT_ORIGIN), mj)
+	testing.expect(t, strings.contains(mj, "chrome-extension://aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa/"), mj)
+	testing.expect(t, ext_is_allowed_origin(EXT_ORIGIN, cws))
+	testing.expect(t, ext_is_allowed_origin("chrome-extension://aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa/", cws))
+	testing.expect(t, !ext_is_allowed_origin("chrome-extension://bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb/", cws))
+}
+
+@(test)
 test_ext_debugger_detach_debounced_to_prevent_banner_flicker :: proc(t: ^testing.T) {
 	raw, err := os.read_entire_file_from_path("chrome-ext/background.js", context.temp_allocator)
 	testing.expect_value(t, err, nil)

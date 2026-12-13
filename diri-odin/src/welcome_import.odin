@@ -154,12 +154,15 @@ wl_scan_history :: proc(p: ^Wl_Plan, home: string) {
 		})
 	}
 	// Projects whose folder is gone or temporary are not worth a sidebar row.
+	// Skip stat() for macOS TCC-protected folders (Desktop/Documents/Downloads) so the Frame-0
+	// Welcome scan never fires cold system folder-access alerts.
 	kept := 0
 	for i in 0 ..< res.project_count {
 		pp := &res.projects[i]
 		path := project_path(pp)
 		// Same temporary prefixes discovery itself skips.
-		if strings.has_prefix(path, "/tmp") || strings.has_prefix(path, "/private/tmp") || strings.has_prefix(path, "/var/folders") || !wl_is_dir(path) do continue
+		if strings.has_prefix(path, "/tmp") || strings.has_prefix(path, "/private/tmp") || strings.has_prefix(path, "/var/folders") do continue
+		if !path_is_tcc_protected(path, home) && !wl_is_dir(path) do continue
 		res.projects[kept] = pp^
 		res.projects[kept].selected = true
 		kept += 1

@@ -204,7 +204,9 @@ wl_choices_from_app :: proc(app: ^App_State) -> Wl_Choices {
 	c.compact = app.size_tier == .Compact
 	c.locale = app.locale
 	c.start_in = app.start_in_terminal ? .Terminal : .Chat
-	c.computer_use = app.computer_use.status == .Ready ? .Set_Up : .Unset
+	// Never pre-select Set_Up just because diri-cua is bundled: real setup only happens when the
+	// person asks for it (opens the guided Computer Use onboarding after Welcome finishes).
+	c.computer_use = .Unset
 	return c
 }
 
@@ -646,7 +648,9 @@ wl_done :: proc() {
 	app.onboarding.active = false
 	themes_save()
 	persist_prefs_to_daemon(app) // not connected yet on a first run: the first sync sends them
-	if wl.choices.computer_use == .Set_Up && !wl.headless do trigger_bg_cua_install()
+	if wl.choices.computer_use == .Set_Up && !wl.headless {
+		cua_onboarding_open(app, .Full, wl.view_w > 0 ? wl.view_w : 1280, wl.view_h > 0 ? wl.view_h : 800)
+	}
 	wl_import_start(app)
 	if wl.choices.start_in == .Terminal && !wl.headless {
 		execute_launcher_item(app, Launcher_Item{kind = .Terminal, id = "tool:terminal"}, -2, false)
