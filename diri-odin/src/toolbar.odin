@@ -30,7 +30,9 @@ toolbar_text_x :: proc(px: f32, toggle: Rect) -> f32 {
 // sits over the sheet's right edge.
 toolbar_right :: proc(sheet: Rect, width: f32, toggle: Rect) -> f32 {
 	r := sheet_header_right(sheet, width) - 8
-	if toggle.x < sheet.x + sheet.w && toggle.x + toggle.w > sheet.x + sheet.w - 80 do r = min(r, toggle.x - 4)
+	// The sidebar toggle in this row stops the toolbar wherever it sits: on Linux the window's own
+	// buttons are on the right too, which pushes the toggle further in than 80 px from the sheet's edge.
+	if toggle.x < r && toggle.x + toggle.w > r - TOOLBAR_BTN - 4 do r = min(r, toggle.x - 4)
 	return r
 }
 
