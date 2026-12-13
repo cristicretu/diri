@@ -37,6 +37,8 @@ targets:
         NSLocalNetworkUsageDescription: Connect to Diri on your Mac to control your coding sessions.
         NSMicrophoneUsageDescription: Dictation turns what you say into a message. It is transcribed on this iPhone.
         NSSpeechRecognitionUsageDescription: Dictation turns what you say into a message. Recognition runs on this iPhone.
+        "NSMicrophoneUsageDescription~ipad": Dictation turns what you say into a message. It is transcribed on this iPad.
+        "NSSpeechRecognitionUsageDescription~ipad": Dictation turns what you say into a message. Recognition runs on this iPad.
         # Voice mode keeps listening and reading aloud with the screen locked.
         UIBackgroundModes:
           - audio

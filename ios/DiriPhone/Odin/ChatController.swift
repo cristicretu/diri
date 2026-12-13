@@ -411,9 +411,11 @@ final class ChatController: UIViewController, UIScrollViewDelegate {
     }
 
     private func place() {
-        let margin = Odin.pt(view.bounds.width >= 700 ? 32 : 15)
-        let column = min(Odin.pt(640), view.bounds.width - margin * 2)
-        let left = (view.bounds.width - column) / 2
+        // A readable column, centred in what the window's safe area leaves.
+        let safe = view.safeAreaInsets, room = view.bounds.width - safe.left - safe.right
+        let margin = Odin.pt(room >= 700 ? 32 : 15)
+        let column = max(0, min(Odin.pt(640), room - margin * 2))
+        let left = safe.left + (room - column) / 2
 
         // The composer keeps clear of the home bar, or sits on the keyboard.
         let bottom = keyboard > 0 ? keyboard + Odin.pt(8) : max(view.safeAreaInsets.bottom - 6, Odin.pt(12))
@@ -430,7 +432,7 @@ final class ChatController: UIViewController, UIScrollViewDelegate {
         dock.frame = CGRect(x: 0, y: view.bounds.height - dockHeight, width: view.bounds.width, height: dockHeight)
         fade.frame = CGRect(x: 0, y: dock.frame.minY - Odin.pt(32), width: view.bounds.width, height: Odin.pt(32))
         let side: CGFloat = 40
-        jump.frame = CGRect(x: view.bounds.midX - side / 2, y: dock.frame.minY - side - 10, width: side, height: side)
+        jump.frame = CGRect(x: left + column / 2 - side / 2, y: dock.frame.minY - side - 10, width: side, height: side)
         status.frame = CGRect(x: left, y: 0, width: column, height: dock.frame.minY)
 
         let wasAtEnd = atEnd
@@ -440,6 +442,9 @@ final class ChatController: UIViewController, UIScrollViewDelegate {
             scroll.contentInset = insets
             scroll.verticalScrollIndicatorInsets = insets
         }
+        // A new width rewraps every turn; the one at the top of the screen
+        // stays there, as far through as it was.
+        let anchor = wasAtEnd || columnFrame.width == column ? nil : ChatAnchor.find(rows.map { ($0.y, $0.height) }, top: scroll.contentOffset.y)
         var y = Odin.pt(20)
         for index in rows.indices {
             y += Odin.pt(rows[index].spacing)
@@ -451,7 +456,12 @@ final class ChatController: UIViewController, UIScrollViewDelegate {
         self.column.frame = CGRect(x: 0, y: 0, width: view.bounds.width, height: y)
         columnFrame = CGRect(x: left, y: 0, width: column, height: y)
         scroll.contentSize = self.column.bounds.size
-        if wasAtEnd, !scroll.isDragging, !scroll.isDecelerating { toEnd(animated: false) }
+        if wasAtEnd, !scroll.isDragging, !scroll.isDecelerating {
+            toEnd(animated: false)
+        } else if let anchor, anchor.index < rows.count {
+            let row = rows[anchor.index], highest = max(0, y + insets.bottom - scroll.bounds.height)
+            scroll.contentOffset.y = min(max(0, row.y + anchor.fraction * row.height), highest)
+        }
         tile()
         if !rows.isEmpty { laidOut = true }
     }
@@ -682,5 +692,18 @@ final class FadeView: UIView {
     private func paint() {
         let color = Odin.Ink.surface1.resolvedColor(with: traitCollection)
         (layer as? CAGradientLayer)?.colors = [color.withAlphaComponent(0).cgColor, color.cgColor]
+    }
+}
+
+/// Which turn is at the top of a chat, and how far through it, to keep in
+/// place while the turns rewrap at a new width.
+struct ChatAnchor: Equatable {
+    var index: Int
+    var fraction: CGFloat
+
+    static func find(_ rows: [(y: CGFloat, height: CGFloat)], top: CGFloat) -> ChatAnchor? {
+        guard let index = rows.firstIndex(where: { $0.y + $0.height > top }) else { return nil }
+        let row = rows[index]
+        return ChatAnchor(index: index, fraction: row.height > 0 ? min(max((top - row.y) / row.height, 0), 1) : 0)
     }
 }

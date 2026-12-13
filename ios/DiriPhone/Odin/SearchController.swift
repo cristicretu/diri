@@ -47,6 +47,7 @@ final class SearchController: UIViewController, UITableViewDataSource, UITableVi
         glass.contentMode = .center
         line.backgroundColor = Odin.Ink.border
         cancel.reach = 6
+        cancel.accessibilityIdentifier = "search-close"
         cancel.onTap = { [weak self] in self?.dismiss(animated: true) }
         none.text = "No matches"
         none.textAlignment = .center
@@ -63,6 +64,17 @@ final class SearchController: UIViewController, UITableViewDataSource, UITableVi
         search()
         field.becomeFirstResponder()
     }
+
+    override var keyCommands: [UIKeyCommand]? { [EscapeKey.command(#selector(closeKey))] }
+    @objc private func closeKey() { dismiss(animated: true) }
+
+    override func viewDidDisappear(_ animated: Bool) {
+        super.viewDidDisappear(animated)
+        if isBeingDismissed { onClosed() }
+    }
+
+    /// Runs once the search has gone.
+    var onClosed: () -> Void = {}
 
     private func search() {
         let words = (field.text ?? "").lowercased().split(separator: " ").map(String.init)
@@ -124,12 +136,13 @@ final class SearchController: UIViewController, UITableViewDataSource, UITableVi
 
     override func viewDidLayoutSubviews() {
         super.viewDidLayoutSubviews()
-        let width = min(view.bounds.width - Odin.pt(20), Odin.pt(480)), head = Odin.pt(46)
-        let top = view.safeAreaInsets.top + Odin.pt(view.bounds.width >= 700 ? 60 : 6)
+        let safe = view.safeAreaInsets, across = view.bounds.width - safe.left - safe.right
+        let width = min(across - Odin.pt(20), Odin.pt(480)), head = Odin.pt(46)
+        let top = safe.top + Odin.pt(across >= 700 ? 60 : 6)
         let room = view.bounds.height - top - max(keyboard, view.safeAreaInsets.bottom) - Odin.pt(10)
         let rows = groups.reduce(0) { $0 + Odin.pt(28) + CGFloat($1.entries.count) * list.rowHeight } + Odin.pt(8)
         let height = min(room, head + (groups.isEmpty ? Odin.pt(70) : rows))
-        panel.frame = CGRect(x: (view.bounds.width - width) / 2, y: top, width: width, height: height)
+        panel.frame = CGRect(x: safe.left + (across - width) / 2, y: top, width: width, height: height)
         glass.frame = CGRect(x: Odin.pt(10), y: 0, width: Odin.pt(22), height: head)
         let side = Odin.pt(30)
         cancel.frame = CGRect(x: width - side - Odin.pt(8), y: (head - side) / 2, width: side, height: side)

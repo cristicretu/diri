@@ -99,13 +99,22 @@ final class PreviewController: UIViewController, WKNavigationDelegate {
         if isBeingDismissed || presentingViewController == nil { relay.stop() }
     }
 
+    override var canBecomeFirstResponder: Bool { true }
+    override var keyCommands: [UIKeyCommand]? { [EscapeKey.command(#selector(closeKey))] }
+    @objc private func closeKey() { dismiss(animated: true) }
+
+    override func viewDidAppear(_ animated: Bool) {
+        super.viewDidAppear(animated)
+        becomeFirstResponder()
+    }
+
     override func viewDidLayoutSubviews() {
         super.viewDidLayoutSubviews()
-        let top = view.safeAreaInsets.top, height: CGFloat = 50, side: CGFloat = 44
+        let safe = view.safeAreaInsets, top = safe.top, height: CGFloat = 50, side: CGFloat = 44
         bar.frame = CGRect(x: 0, y: 0, width: view.bounds.width, height: top + height)
         let middle = top + height / 2
-        back.frame = CGRect(x: 6, y: middle - side / 2, width: side, height: side)
-        close.frame = CGRect(x: bar.bounds.width - 6 - side, y: middle - side / 2, width: side, height: side)
+        back.frame = CGRect(x: safe.left + 6, y: middle - side / 2, width: side, height: side)
+        close.frame = CGRect(x: bar.bounds.width - safe.right - 6 - side, y: middle - side / 2, width: side, height: side)
         reload.frame = close.frame.offsetBy(dx: -side, dy: 0)
         let inset = max(back.frame.maxX, bar.bounds.width - reload.frame.minX) + 4
         address.frame = CGRect(x: inset, y: middle - side / 2, width: bar.bounds.width - inset * 2, height: side)
@@ -132,7 +141,7 @@ final class PreviewController: UIViewController, WKNavigationDelegate {
         server = next
         address.menu = addressMenu()
         guard let where_ = addresses[next.port], let url = URL(string: "http://\(where_)/") else {
-            say("This preview couldn't start on your iPhone.")
+            say("This preview couldn't start on your \(Device.name).")
             return
         }
         hideNotice()

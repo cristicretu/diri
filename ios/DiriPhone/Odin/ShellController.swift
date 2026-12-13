@@ -1,9 +1,11 @@
 import SwiftUI
 import UIKit
 
-/// The frame: Odin's sidebar with the open chat on a sheet. On a phone the
-/// sheet covers the sidebar and slides aside to show it; from 700 pt the two
-/// sit next to each other, as on the Mac.
+/// The frame: Odin's sidebar with the open chat on a sheet. In a narrow window
+/// the sheet covers the sidebar and slides aside to show it; in a wide one the
+/// two sit next to each other, as on the Mac (`ShellLayout` decides which).
+/// The chat, its draft and anything presented over it stay put when the
+/// window changes between the two.
 @MainActor
 final class ShellController: UIViewController, UIGestureRecognizerDelegate {
     private let model: AppModel
@@ -25,6 +27,9 @@ final class ShellController: UIViewController, UIGestureRecognizerDelegate {
     /// 0 is the sheet alone, 1 the sidebar fully shown.
     private var progress: CGFloat = 1
     private var sidebarHidden = false
+    /// The arrangement last laid out, to notice a change of window size that
+    /// crosses from one to the other.
+    private(set) var placedMode: ShellLayout.Mode?
     private var newProject: String?
     private var newCount = 0
     /// Diri 1.0 agents the person asked to see as their terminal.
@@ -41,8 +46,15 @@ final class ShellController: UIViewController, UIGestureRecognizerDelegate {
 
     @available(*, unavailable) required init?(coder: NSCoder) { fatalError() }
 
-    private var wide: Bool { view.bounds.width >= 700 }
-    private var sidebarWidth: CGFloat { wide ? Odin.pt(260) : min(view.bounds.width - 56, 340) }
+    var layout: ShellLayout { ShellLayout(width: view.bounds.width, insets: view.safeAreaInsets, scale: Odin.scale) }
+    private var wide: Bool { layout.mode == .split }
+    private var sidebarWidth: CGFloat { layout.sidebarWidth }
+    /// How far the sheet slides to show the whole sidebar.
+    private var reveal: CGFloat { view.safeAreaInsets.left + sidebarWidth }
+    /// What the sheet shows, for tests.
+    var shownController: UIViewController? { content }
+    /// Whether the sidebar is in sight: beside the chat, or drawn over it.
+    var isSidebarOut: Bool { wide ? !sidebarHidden : progress > 0.5 }
 
     override func viewDidLoad() {
         super.viewDidLoad()
@@ -92,6 +104,18 @@ final class ShellController: UIViewController, UIGestureRecognizerDelegate {
 
     override var preferredStatusBarStyle: UIStatusBarStyle { .default }
 
+    override func viewDidAppear(_ animated: Bool) {
+        super.viewDidAppear(animated)
+        // A hardware keyboard's shortcuts work before anything is tapped.
+        takeKeys()
+    }
+
+    /// Takes the keyboard's shortcuts back after a page over the chat closes.
+    private func takeKeys() {
+        guard presentedViewController == nil else { return }
+        becomeFirstResponder()
+    }
+
     // MARK: - Layout
 
     override func viewDidLayoutSubviews() {
@@ -99,20 +123,60 @@ final class ShellController: UIViewController, UIGestureRecognizerDelegate {
         place()
     }
 
+    override func viewWillTransition(to size: CGSize, with coordinator: UIViewControllerTransitionCoordinator) {
+        super.viewWillTransition(to: size, with: coordinator)
+        // Rotating, folding or resizing moves everything in one motion, from
+        // where it was to where it goes; nothing is shown in between.
+        coordinator.animate(alongsideTransition: { _ in
+            self.view.setNeedsLayout()
+            self.view.layoutIfNeeded()
+        })
+    }
+
+    /// Where an iPad window's own buttons (close, resize) leave room: `x` to
+    /// their right, `y` below them. Elsewhere, the safe area's edges.
+    private var windowControls: CGPoint {
+        let safe = view.safeAreaInsets
+        guard #available(iOS 26.0, *) else { return CGPoint(x: safe.left, y: safe.top) }
+        let across = view.layoutGuide(for: .safeArea(cornerAdaptation: .horizontal)).layoutFrame
+        let down = view.layoutGuide(for: .safeArea(cornerAdaptation: .vertical)).layoutFrame
+        return CGPoint(x: max(safe.left, across.minX), y: max(safe.top, down.minY))
+    }
+
+    /// A window that turns narrow keeps the chat in front; one that turns
+    /// wide keeps the sidebar that was out.
+    private func arrange(_ mode: ShellLayout.Mode) {
+        defer { placedMode = mode }
+        guard let before = placedMode, before != mode else { return }
+        sheet.layer.removeAllAnimations()
+        if mode == .drawer {
+            progress = 0
+            feltOpen = false
+        } else if progress > 0.5 {
+            sidebarHidden = false
+        }
+    }
+
     private func place() {
-        let bounds = view.bounds, width = sidebarWidth
-        sidebar.view.frame = CGRect(x: 0, y: 0, width: width, height: bounds.height)
+        let bounds = view.bounds, safe = view.safeAreaInsets, layout = layout, width = layout.sidebarWidth
+        arrange(layout.mode)
+        let controls = windowControls
+        sidebar.view.frame = CGRect(x: safe.left, y: 0, width: width, height: bounds.height)
+        // The sidebar's first row goes below an iPad window's close and
+        // resize buttons.
+        let below = UIEdgeInsets(top: max(0, controls.y - safe.top), left: 0, bottom: 0, right: 0)
+        if sidebar.additionalSafeAreaInsets != below { sidebar.additionalSafeAreaInsets = below }
         let frame: CGRect
         let radius: CGFloat
         if wide {
             let inset = Odin.pt(7)
-            let x = sidebarHidden ? inset : width
+            let x = safe.left + (sidebarHidden ? inset : width)
             frame = CGRect(x: x, y: inset, width: bounds.width - x - inset, height: bounds.height - inset * 2)
             radius = Odin.pt(14)
             sidebar.view.alpha = sidebarHidden ? 0 : 1
             cover.isHidden = true
         } else {
-            frame = CGRect(x: width * progress, y: 0, width: bounds.width, height: bounds.height)
+            frame = CGRect(x: reveal * progress, y: 0, width: bounds.width, height: bounds.height)
             // Rounded like the phone itself while it is off the edge.
             radius = min(1, progress * 8) * 44
             sidebar.view.alpha = 1
@@ -132,6 +196,10 @@ final class ShellController: UIViewController, UIGestureRecognizerDelegate {
         let bar = Odin.pt(38)
         header.frame = CGRect(x: 0, y: 0, width: frame.width, height: safeTop + bar)
         header.safeTop = safeTop
+        // Clear of a notch, a sensor bar or the status bar at the side.
+        // Beside them, for a header at the window's top left.
+        let beside = frame.minY < controls.y ? controls.x : safe.left
+        header.safeSides = (max(0, beside - frame.minX), max(0, frame.maxX - (bounds.width - safe.right)))
         body.frame = CGRect(x: 0, y: header.frame.maxY, width: frame.width, height: frame.height - header.frame.maxY)
         cover.frame = sheet.bounds
         content?.view.frame = body.bounds
@@ -153,7 +221,7 @@ final class ShellController: UIViewController, UIGestureRecognizerDelegate {
         if open { view.endEditing(true) }
         feel(open)
         let target: CGFloat = open ? 1 : 0
-        let distance = abs(target - progress) * sidebarWidth
+        let distance = abs(target - progress) * reveal
         let speed = distance > 1 ? min(abs(velocity) / distance, 30) : 0
         cover.isHidden = false
         guard !UIAccessibility.isReduceMotionEnabled else { progress = target; place(); return }
@@ -178,19 +246,19 @@ final class ShellController: UIViewController, UIGestureRecognizerDelegate {
         switch gesture.state {
         case .began:
             // Catch a sheet that is still moving where it is on screen.
-            if let layer = sheet.layer.presentation() { progress = min(max(layer.frame.minX / sidebarWidth, 0), 1) }
+            if let layer = sheet.layer.presentation() { progress = min(max(layer.frame.minX / reveal, 0), 1) }
             sheet.layer.removeAllAnimations()
             panStart = progress
             Haptics.prepare()
             view.endEditing(true)
         case .changed:
-            let moved = panStart + gesture.translation(in: view).x / sidebarWidth
+            let moved = panStart + gesture.translation(in: view).x / reveal
             progress = moved > 1 ? 1 + (moved - 1) * 0.15 : max(0, moved)
             feel(progress > 0.5)
             place()
         case .ended, .cancelled:
             let velocity = gesture.velocity(in: view).x
-            setOpen(progress + velocity * 0.15 / sidebarWidth > 0.5, velocity: velocity)
+            setOpen(progress + velocity * 0.15 / reveal > 0.5, velocity: velocity)
         default: break
         }
     }
@@ -323,17 +391,21 @@ final class ShellController: UIViewController, UIGestureRecognizerDelegate {
 
     private func showChanges() {
         guard let id = model.selectedSessionID else { return }
-        present(UIHostingController(rootView: ChangesView(sessionID: id).environment(model)), animated: true)
+        let changes = SheetHost(rootView: ChangesView(sessionID: id).environment(model))
+        changes.onClosed = { [weak self] in self?.takeKeys() }
+        present(changes, animated: true)
     }
 
     private func showPreview(_ server: PreviewServer) {
         guard let id = model.selectedSessionID, let client = model.client(for: id) else { return }
+        // Full screen, so this controller appears again (and takes the keys) when it closes.
         present(PreviewController(client: client, sessionID: id, servers: header.previews, open: server), animated: true)
     }
 
     private func showConnect() {
         let connect = ConnectController(model: model)
         connect.onConnected = { [weak self] in self?.dismiss(animated: true) }
+        connect.onClosed = { [weak self] in self?.takeKeys() }
         present(connect, animated: true)
     }
 
@@ -343,6 +415,7 @@ final class ShellController: UIViewController, UIGestureRecognizerDelegate {
             self?.dismiss(animated: true)
             self?.open(destination)
         }
+        search.onClosed = { [weak self] in self?.takeKeys() }
         search.modalPresentationStyle = .overFullScreen
         search.modalTransitionStyle = .crossDissolve
         present(search, animated: true)
@@ -352,20 +425,53 @@ final class ShellController: UIViewController, UIGestureRecognizerDelegate {
 
     override var canBecomeFirstResponder: Bool { true }
 
+    /// A hardware keyboard's shortcuts, the Mac's where it has them. Each has a
+    /// title so it is listed while ⌘ is held; a second key for the same thing
+    /// works without being listed again.
     override var keyCommands: [UIKeyCommand]? {
-        [
-            UIKeyCommand(title: "Search", action: #selector(keySearch), input: "k", modifierFlags: .command),
-            UIKeyCommand(title: "New session", action: #selector(keyNew), input: "t", modifierFlags: .command),
-            UIKeyCommand(title: "New session", action: #selector(keyNew), input: "n", modifierFlags: .command),
-            UIKeyCommand(title: "Previous session", action: #selector(keyPrevious), input: "[", modifierFlags: .command),
-            UIKeyCommand(title: "Next session", action: #selector(keyNext), input: "]", modifierFlags: .command),
+        func key(_ title: String, _ action: Selector, _ input: String, _ flags: UIKeyModifierFlags = .command, listed: Bool = true) -> UIKeyCommand {
+            let command = UIKeyCommand(title: title, action: action, input: input, modifierFlags: flags)
+            // Before the text field's own use of the key (⌘↑ is "to the top" there).
+            command.wantsPriorityOverSystemBehavior = true
+            if !listed { command.attributes = .hidden }
+            return command
+        }
+        var keys = [
+            key("New session", #selector(keyNew), "n"),
+            key("New session", #selector(keyNew), "t", listed: false),
+            key("Search", #selector(keySearch), "k"),
+            key("Search", #selector(keySearch), "f", listed: false),
+            key("Previous session", #selector(keyPrevious), UIKeyCommand.inputUpArrow),
+            key("Next session", #selector(keyNext), UIKeyCommand.inputDownArrow),
+            key("Previous session", #selector(keyPrevious), "[", listed: false),
+            key("Next session", #selector(keyNext), "]", listed: false),
+            key(isSidebarOut ? "Hide sidebar" : "Show sidebar", #selector(keySidebar), "b"),
         ]
+        if canClose { keys.append(key("Close", #selector(keyClose), UIKeyCommand.inputEscape, [])) }
+        return keys
     }
 
-    @objc private func keySearch() { command(.switcher) }
-    @objc private func keyNew() { open(.new(project: nil)) }
-    @objc private func keyPrevious() { command(.previous) }
-    @objc private func keyNext() { command(.next) }
+    @objc func keySearch() { command(.switcher) }
+    @objc func keyNew() { open(.new(project: nil)) }
+    @objc func keyPrevious() { command(.previous) }
+    @objc func keyNext() { command(.next) }
+    @objc func keySidebar() { toggleSidebar() }
+
+    /// Esc closes what is over the chat: a page shown on top of it, or the
+    /// sidebar drawn across it. Menus and alerts close themselves; with
+    /// neither, Esc is left to the terminal and the fields.
+    private var canClose: Bool {
+        if let presented = presentedViewController { return !(presented is UIAlertController) && !presented.isBeingDismissed }
+        return !wide && progress > 0.5 && content != nil
+    }
+
+    @objc private func keyClose() {
+        if let presented = presentedViewController {
+            presented.dismiss(animated: true)
+        } else {
+            setOpen(false)
+        }
+    }
 
     private func command(_ command: TerminalView.Command) {
         switch command {
@@ -399,6 +505,8 @@ final class SheetHeader: UIView {
     /// Outermost first.
     var crumbs: [Crumb] = [] { didSet { if crumbs != oldValue { build() } } }
     var safeTop: CGFloat = 0
+    /// What the window's safe area takes from either side of the bar.
+    var safeSides: (left: CGFloat, right: CGFloat) = (0, 0) { didSet { if safeSides != oldValue { setNeedsLayout() } } }
     var hasSession = false
     var hasChanges = false
     /// The session's web servers on the Mac; the globe shows when there are any.
@@ -446,6 +554,7 @@ final class SheetHeader: UIView {
             })
         }
         title.accessibilityTraits = .header
+        title.accessibilityIdentifier = "session-title"
         for view in [toggle, title, changes, preview, folded, more, line] as [UIView] { addSubview(view) }
     }
 
@@ -473,10 +582,10 @@ final class SheetHeader: UIView {
     override func layoutSubviews() {
         super.layoutSubviews()
         let height = bounds.height - safeTop, middle = safeTop + height / 2, side: CGFloat = 44
-        toggle.frame = CGRect(x: 8, y: middle - side / 2, width: side, height: side)
+        toggle.frame = CGRect(x: safeSides.left + 8, y: middle - side / 2, width: side, height: side)
         for view in [title, more, line] as [UIView] { view.isHidden = !hasSession }
         changes.isHidden = !hasSession || !hasChanges
-        more.frame = CGRect(x: bounds.width - 8 - side, y: middle - side / 2, width: side, height: side)
+        more.frame = CGRect(x: bounds.width - safeSides.right - 8 - side, y: middle - side / 2, width: side, height: side)
         changes.frame = more.frame.offsetBy(dx: -side + 4, dy: 0)
         preview.isHidden = !hasSession || previews.isEmpty
         preview.frame = (changes.isHidden ? more.frame : changes.frame).offsetBy(dx: -side + 4, dy: 0)
@@ -531,7 +640,10 @@ final class CrumbButton: OdinButton {
     @available(*, unavailable) required init?(coder: NSCoder) { fatalError() }
 
     var fit: CGFloat { ceil(words.intrinsicContentSize.width) }
-    override var isHighlighted: Bool { didSet { words.textColor = isHighlighted ? Odin.Ink.text : Odin.Ink.muted } }
+    override func paint() {
+        super.paint()
+        words.textColor = isHighlighted || pointerOver ? Odin.Ink.text : Odin.Ink.muted
+    }
 
     override func layoutSubviews() {
         super.layoutSubviews()
@@ -553,7 +665,7 @@ enum TerminalActions {
             ? UIAction(title: "Resize back to Mac") { _ in
                 attempt { try await $0.session.refit(); PhoneSizedSessions.set(id, false) }
             }
-            : UIAction(title: "Resize to this phone") { _ in
+            : UIAction(title: "Resize to this \(Device.name)") { _ in
                 attempt { view in
                     let grid = view.fittingGrid
                     try await view.session.resize(cols: grid.cols, rows: grid.rows)
