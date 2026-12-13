@@ -9,12 +9,48 @@ mkdir -p build ../build/cua
 t0=$(python3 -c 'import time; print(time.time())')
 
 opt_flag="-o:minimal"
+run_tests=0
 for arg in "$@"; do
     case "${arg}" in
         --debug) opt_flag="-o:minimal" ;;
         --release|--speed|--app) opt_flag="-o:speed" ;;
+        --test) run_tests=1 ;;
     esac
 done
+
+host_os="$(uname -s)"
+if [[ "${host_os}" == "Linux" ]]; then
+    cc_bin="${CC:-$(command -v clang || command -v gcc || command -v cc)}"
+    shim_o="$(pwd)/build/linux_cua_shim.o"
+    if [[ ! -f "${shim_o}" || shims/linux_cua_shim.c -nt "${shim_o}" || shims/cua_shims.h -nt "${shim_o}" ]]; then
+        "${cc_bin}" -O2 -Wall -Wextra -c shims/linux_cua_shim.c -o "${shim_o}"
+    fi
+    if [[ "${run_tests}" -eq 1 ]]; then
+        rc=0
+        odin test src -define:ODIN_TEST_THREADS=1 -define:ODIN_TEST_FANCY=false -extra-linker-flags:"${shim_o} -lm" || rc=$?
+        rm -f src.bin
+        exit "${rc}"
+    fi
+    odin build src "${opt_flag}" -out:../build/cua/diri-cua -extra-linker-flags:"${shim_o} -lm"
+    chmod 700 ../build/cua/diri-cua
+    arch_norm="$(uname -m)"
+    case "${arch_norm}" in
+        x86_64|amd64) arch_norm="amd64" ;;
+        aarch64|arm64) arch_norm="arm64" ;;
+    esac
+    build_id=$({ cat src/*.odin shims/cua_shims.h shims/linux_cua_shim.c; echo "${opt_flag}"; odin version | awk '{print $NF}'; } | sha256sum | cut -c1-16)
+    sha=$(sha256sum ../build/cua/diri-cua | cut -d' ' -f1)
+    printf 'linux-%s\t%s\t%s\t%s\n' "${arch_norm}" "${build_id}" "${sha}" "diri-cua" > ../build/cua/manifest.tsv
+    rm -rf ../build/cua/browser-extension
+    mkdir -p ../build/cua/browser-extension
+    cp chrome-ext/manifest.json chrome-ext/background.js chrome-ext/timers.js ../build/cua/browser-extension/
+    cp -R chrome-ext/icons ../build/cua/browser-extension/icons
+    t1=$(python3 -c 'import time; print(time.time())')
+    elapsed=$(python3 -c "print(f'{$t1 - $t0:.2f}s')")
+    size=$(du -h ../build/cua/diri-cua | awk '{print $1}')
+    echo "==> Built ../build/cua/diri-cua (linux-${arch_norm}, ${size}, ${opt_flag}) in ${elapsed}"
+    exit 0
+fi
 
 archs="${DIRI_ARCHS:-$(uname -m)}" # as in ../build.sh
 arch_flags=()
@@ -65,6 +101,14 @@ if ! has_archs build/cua_shims.a || [[ ! -f build/cua_shims.a \
     libtool -static -o build/cua_shims.a build/macos_cua_skylight.o build/macos_cua_shim.o build/macos_cua_overlay.o build/macos_cua_rim.o build/macos_cua_recorder.o build/sim_cua_shim.o build/llama_cua_shim.o
 fi
 
+if [[ "${run_tests}" -eq 1 ]]; then
+    rc=0
+    odin test src -define:ODIN_TEST_THREADS=1 -minimum-os-version:14.0 \
+        -extra-linker-flags:"-framework Cocoa -framework Carbon -framework ApplicationServices -framework CoreGraphics -framework QuartzCore -framework Metal -framework ScreenCaptureKit -framework Vision -framework ImageIO -framework UniformTypeIdentifiers -framework AVFoundation -framework CoreMedia -framework CoreVideo" || rc=$?
+    rm -f src.bin
+    exit "${rc}"
+fi
+
 slices=()
 for a in ${archs}; do
     mkdir -p "build/bin/${a}"
@@ -99,7 +143,7 @@ if command -v zig >/dev/null 2>&1 && [[ "${DIRI_CUA_SKIP_LINUX:-0}" != "1" ]]; t
         out_bin="../build/cua/diri-cua-linux-${larch}"
         shim_o="build/linux_cua_shim_${larch}.o"
         if [[ ! -f "${shim_o}" || shims/linux_cua_shim.c -nt "${shim_o}" || shims/cua_shims.h -nt "${shim_o}" ]]; then
-            zig cc -target "${zarch}-linux-musl" -O2 -c shims/linux_cua_shim.c -o "${shim_o}"
+            zig cc -target "${zarch}-linux-musl" -O2 -Wall -Wextra -c shims/linux_cua_shim.c -o "${shim_o}"
         fi
         need_linux=0
         if [[ ! -f "${out_bin}" || "${shim_o}" -nt "${out_bin}" ]]; then

@@ -40,6 +40,9 @@ test_ext_ids :: proc(t: ^testing.T) {
 	_, ok = ext_with_id(`[1]`, 1)
 	testing.expect(t, !ok)
 	testing.expect_value(t, ext_app_name_from_path("/Applications/Helium.app/Contents/MacOS/Helium"), "Helium")
+	testing.expect_value(t, ext_app_name_from_path("/opt/google/chrome/chrome"), "Google Chrome")
+	testing.expect_value(t, ext_app_name_from_path("/usr/bin/chromium"), "Chromium")
+	testing.expect_value(t, ext_app_name_from_path("/usr/bin/brave-browser"), "Brave")
 	testing.expect_value(t, ext_tag("Google Chrome"), "google-chrome")
 }
 
@@ -160,8 +163,26 @@ test_ext_setup_writes_user_manifests_only :: proc(t: ^testing.T) {
 	home := fmt.tprintf("%s/home", root)
 	apps := fmt.tprintf("%s/apps", root)
 	ext := fmt.tprintf("%s/ext", root)
-	_ = os.make_directory_all(fmt.tprintf("%s/Helium.app", apps))
-	_ = os.make_directory_all(fmt.tprintf("%s/Google Chrome.app", apps))
+	when ODIN_OS == .Darwin {
+		_ = os.make_directory_all(fmt.tprintf("%s/Helium.app", apps))
+		_ = os.make_directory_all(fmt.tprintf("%s/Google Chrome.app", apps))
+		pref_app_path := fmt.tprintf("%s/Helium.app", apps)
+		pref_name := "Helium"
+		pref_manifest := fmt.tprintf("%s/Library/Application Support/net.imput.helium/NativeMessagingHosts/dev.diri.odin.json", home)
+		second_manifest := fmt.tprintf("%s/Library/Application Support/Google/Chrome/NativeMessagingHosts/dev.diri.odin.json", home)
+		untouched_dir := fmt.tprintf("%s/Library/Application Support/BraveSoftware", home)
+		copied_icon := fmt.tprintf("%s/Library/Application Support/Diri Odin/browser-extension/icons/16.png", home)
+	} else {
+		_ = os.make_directory_all(apps)
+		_ = os.write_entire_file(fmt.tprintf("%s/google-chrome", apps), transmute([]u8)string("#!/bin/sh\n"))
+		_ = os.write_entire_file(fmt.tprintf("%s/chromium-browser", apps), transmute([]u8)string("#!/bin/sh\n"))
+		pref_app_path := fmt.tprintf("%s/chromium-browser", apps)
+		pref_name := "Chromium"
+		pref_manifest := fmt.tprintf("%s/.config/chromium/NativeMessagingHosts/dev.diri.odin.json", home)
+		second_manifest := fmt.tprintf("%s/.config/google-chrome/NativeMessagingHosts/dev.diri.odin.json", home)
+		untouched_dir := fmt.tprintf("%s/.config/BraveSoftware", home)
+		copied_icon := fmt.tprintf("%s/.local/share/diri-odin/browser-extension/icons/16.png", home)
+	}
 	_ = os.make_directory_all(fmt.tprintf("%s/icons", ext))
 	_ = os.write_entire_file(fmt.tprintf("%s/manifest.json", ext), transmute([]u8)string(`{"name":"Diri"}`))
 	_ = os.write_entire_file(fmt.tprintf("%s/icons/16.png", ext), transmute([]u8)string("png"))
@@ -171,19 +192,19 @@ test_ext_setup_writes_user_manifests_only :: proc(t: ^testing.T) {
 	defer os.unset_env("DIRI_CUA_APPS_DIRS")
 
 	testing.expect(t, !ext_setup_done())
-	r := ext_setup("/X/Diri Odin.app/Contents/Resources/cua/diri-cua", ext, fmt.tprintf("%s/Helium.app", apps))
+	r := ext_setup("/X/Diri Odin.app/Contents/Resources/cua/diri-cua", ext, pref_app_path)
 	testing.expect_value(t, r.error, "")
 	testing.expect_value(t, len(r.browsers), 2)
-	testing.expect_value(t, r.preferred, "Helium") // the default browser wins over list order
-	m, err := os.read_entire_file_from_path(fmt.tprintf("%s/Library/Application Support/net.imput.helium/NativeMessagingHosts/dev.diri.odin.json", home), context.temp_allocator)
+	testing.expect_value(t, r.preferred, pref_name) // the default browser wins over list order
+	m, err := os.read_entire_file_from_path(pref_manifest, context.temp_allocator)
 	testing.expect(t, err == nil)
 	v, _ := json.parse(m, allocator = context.temp_allocator)
 	o := v.(json.Object)
 	testing.expect_value(t, ext_obj_str(o, "path"), "/X/Diri Odin.app/Contents/Resources/cua/diri-cua")
 	testing.expect_value(t, string(o["allowed_origins"].(json.Array)[0].(json.String)), EXT_ORIGIN)
-	testing.expect(t, os.exists(fmt.tprintf("%s/Library/Application Support/Google/Chrome/NativeMessagingHosts/dev.diri.odin.json", home)))
-	testing.expect(t, !os.exists(fmt.tprintf("%s/Library/Application Support/BraveSoftware", home))) // not installed: untouched
-	testing.expect(t, os.exists(fmt.tprintf("%s/Library/Application Support/Diri Odin/browser-extension/icons/16.png", home)))
+	testing.expect(t, os.exists(second_manifest))
+	testing.expect(t, !os.exists(untouched_dir)) // not installed: untouched
+	testing.expect(t, os.exists(copied_icon))
 	testing.expect(t, ext_setup_done())
 	// Idempotent
 	r2 := ext_setup("/X/Diri Odin.app/Contents/Resources/cua/diri-cua", ext, "")
@@ -193,11 +214,11 @@ test_ext_setup_writes_user_manifests_only :: proc(t: ^testing.T) {
 	// That copy of Diri is gone (/X never existed): both browsers move to the one that asks.
 	mine := fmt.tprintf("%s/diri-cua", root)
 	testing.expect_value(t, ext_repair_to(mine), 2)
-	m2, _ := os.read_entire_file_from_path(fmt.tprintf("%s/Library/Application Support/net.imput.helium/NativeMessagingHosts/dev.diri.odin.json", home), context.temp_allocator)
+	m2, _ := os.read_entire_file_from_path(pref_manifest, context.temp_allocator)
 	testing.expect(t, strings.contains(string(m2), mine))
 	_ = os.write_entire_file(mine, transmute([]u8)string("x"))
 	testing.expect_value(t, ext_repair_to("/Y/diri-cua"), 0) // its copy still exists: left alone
-	testing.expect(t, !os.exists(fmt.tprintf("%s/Library/Application Support/BraveSoftware", home)))
+	testing.expect(t, !os.exists(untouched_dir))
 }
 
 @(test)
@@ -279,15 +300,23 @@ test_ext_profile_discovery_and_routing :: proc(t: ^testing.T) {
 	defer os.remove_all(root)
 	home := fmt.tprintf("%s/home", root)
 	bdir := fmt.tprintf("%s/bridge", root)
-	helium := fmt.tprintf("%s/Library/Application Support/net.imput.helium", home)
-	_ = os.make_directory_all(fmt.tprintf("%s/Default/Local Extension Settings/%s", helium, EXT_ID))
-	_ = os.make_directory_all(fmt.tprintf("%s/Profile 1/Local Extension Settings/%s", helium, EXT_ID))
+	when ODIN_OS == .Darwin {
+		browser_name := "Helium"
+		browser_alt := "Helium Work"
+		browser_dir := fmt.tprintf("%s/Library/Application Support/net.imput.helium", home)
+	} else {
+		browser_name := "Chromium"
+		browser_alt := "Chromium Work"
+		browser_dir := fmt.tprintf("%s/.config/chromium", home)
+	}
+	_ = os.make_directory_all(fmt.tprintf("%s/Default/Local Extension Settings/%s", browser_dir, EXT_ID))
+	_ = os.make_directory_all(fmt.tprintf("%s/Profile 1/Local Extension Settings/%s", browser_dir, EXT_ID))
 	_ = os.make_directory_all(bdir)
 
 	local_state := `{"profile":{"info_cache":{"Default":{"name":"Personal"},"Profile 1":{"name":"Work"}}}}`
-	_ = os.write_entire_file(fmt.tprintf("%s/Local State", helium), transmute([]u8)string(local_state))
-	_ = os.write_entire_file(fmt.tprintf("%s/Default/Local Extension Settings/%s/000003.log", helium, EXT_ID), transmute([]u8)string("binary-header-diri-prof-personal-aaa-tail"))
-	_ = os.write_entire_file(fmt.tprintf("%s/Profile 1/Local Extension Settings/%s/000003.log", helium, EXT_ID), transmute([]u8)string("binary-header-diri-prof-work-bbb-tail"))
+	_ = os.write_entire_file(fmt.tprintf("%s/Local State", browser_dir), transmute([]u8)string(local_state))
+	_ = os.write_entire_file(fmt.tprintf("%s/Default/Local Extension Settings/%s/000003.log", browser_dir, EXT_ID), transmute([]u8)string("binary-header-diri-prof-personal-aaa-tail"))
+	_ = os.write_entire_file(fmt.tprintf("%s/Profile 1/Local Extension Settings/%s/000003.log", browser_dir, EXT_ID), transmute([]u8)string("binary-header-diri-prof-work-bbb-tail"))
 
 	os.set_env("DIRI_CUA_SETUP_HOME", home)
 	os.set_env("DIRI_CUA_BRIDGE_DIR", bdir)
@@ -295,19 +324,19 @@ test_ext_profile_discovery_and_routing :: proc(t: ^testing.T) {
 	defer os.unset_env("DIRI_CUA_BRIDGE_DIR")
 	defer ext_disconnect()
 
-	// Spin up TWO simultaneous Helium native hosts (Personal + Work).
+	// Spin up TWO simultaneous browser native hosts (Personal + Work).
 	to_p, from_p, to_w, from_w: [2]posix.FD
 	testing.expect(t, posix.pipe(&to_p) == .OK && posix.pipe(&from_p) == .OK)
 	testing.expect(t, posix.pipe(&to_w) == .OK && posix.pipe(&from_w) == .OK)
 
 	fx_p := new(Relay_Fixture, context.temp_allocator)
-	fx_p.h = Ext_Host{in_fd = to_p[0], out_fd = from_p[1], app = "Helium"}
+	fx_p.h = Ext_Host{in_fd = to_p[0], out_fd = from_p[1], app = browser_name}
 	testing.expect(t, ext_host_listen(&fx_p.h, bdir))
 	// Give host 2 a distinct socket filename (same PID in-process test).
 	fx_w := new(Relay_Fixture, context.temp_allocator)
-	fx_w.h = Ext_Host{in_fd = to_w[0], out_fd = from_w[1], app = "Helium Work"}
+	fx_w.h = Ext_Host{in_fd = to_w[0], out_fd = from_w[1], app = browser_alt}
 	testing.expect(t, ext_host_listen(&fx_w.h, bdir))
-	fx_w.h.app = "Helium"
+	fx_w.h.app = browser_name
 
 	th_p := thread.create_and_start_with_poly_data(fx_p, proc(f: ^Relay_Fixture) { f.code = ext_host_run(&f.h) }, context)
 	th_w := thread.create_and_start_with_poly_data(fx_w, proc(f: ^Relay_Fixture) { f.code = ext_host_run(&f.h) }, context)
@@ -333,7 +362,7 @@ test_ext_profile_discovery_and_routing :: proc(t: ^testing.T) {
 	txt_w, sid_w, err_w, unr_w := ext_open("https://work.example/", "", 0, context.temp_allocator, "Work")
 	testing.expect(t, !unr_w && len(err_w) == 0, err_w)
 	testing.expect_value(t, sid_w, "tab:b-work:7")
-	testing.expect(t, strings.contains(txt_w, "profile: Work (Profile 1, Helium)"), txt_w)
+	testing.expect(t, strings.contains(txt_w, fmt.tprintf("profile: Work (Profile 1, %s)", browser_name)), txt_w)
 	testing.expect_value(t, fb_w.opens, 1)
 	testing.expect_value(t, fb_p.opens, 0)
 
@@ -341,19 +370,19 @@ test_ext_profile_discovery_and_routing :: proc(t: ^testing.T) {
 	txt_p, sid_p, err_p, unr_p := ext_open("https://personal.example/", "", 0, context.temp_allocator, "Default")
 	testing.expect(t, !unr_p && len(err_p) == 0, err_p)
 	testing.expect_value(t, sid_p, "tab:b-personal:7")
-	testing.expect(t, strings.contains(txt_p, "profile: Personal (Default, Helium)"), txt_p)
+	testing.expect(t, strings.contains(txt_p, fmt.tprintf("profile: Personal (Default, %s)", browser_name)), txt_p)
 	testing.expect_value(t, fb_p.opens, 1)
 
 	// 4. cua_observe routes by surface tag AND includes profile in snapshot + screenshot headers.
 	obs_w, _, oerr_w := ext_observe(sid_w, "snapshot", "", 0, context.temp_allocator)
 	testing.expect(t, len(oerr_w) == 0, oerr_w)
-	testing.expect(t, strings.contains(obs_w, "profile: Work (Profile 1, Helium)"), obs_w)
+	testing.expect(t, strings.contains(obs_w, fmt.tprintf("profile: Work (Profile 1, %s)", browser_name)), obs_w)
 	testing.expect_value(t, fb_w.snaps, 1)
 	testing.expect_value(t, fb_p.snaps, 0)
 
 	shot_w, _, serr_w := ext_observe(sid_w, "screenshot", "", 0, context.temp_allocator)
 	testing.expect(t, len(serr_w) == 0, serr_w)
-	testing.expect(t, strings.contains(shot_w, "profile: Work (Profile 1, Helium)"), shot_w)
+	testing.expect(t, strings.contains(shot_w, fmt.tprintf("profile: Work (Profile 1, %s)", browser_name)), shot_w)
 
 	// 5. cua_list_surfaces returns tabs from BOTH profiles with profile metadata + profile filtering.
 	sb_all := strings.builder_make(context.temp_allocator)

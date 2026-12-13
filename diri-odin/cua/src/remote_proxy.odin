@@ -229,7 +229,10 @@ remote_cua_run_cmd :: proc(argv: []string, stdin_data: []u8, timeout_ms: int, al
 		posix.close(out_p[0])
 		_ = posix.dup2(in_p[0], posix.STDIN_FILENO)
 		_ = posix.dup2(out_p[1], posix.STDOUT_FILENO)
-		_ = posix.dup2(out_p[1], posix.STDERR_FILENO)
+		if dn := posix.open("/dev/null", {.RDWR}); dn >= 0 {
+			_ = posix.dup2(dn, posix.STDERR_FILENO)
+			if dn > 2 do posix.close(dn)
+		}
 		posix.close(in_p[0])
 		posix.close(out_p[1])
 		_ = posix.execvp(cargs[0], raw_data(cargs))
@@ -254,6 +257,8 @@ remote_cua_run_cmd :: proc(argv: []string, stdin_data: []u8, timeout_ms: int, al
 	out_buf := make([dynamic]u8, 0, 1024, allocator)
 	t0 := time.tick_now()
 	tmp: [4096]u8
+	status: i32
+	reaped := false
 	for {
 		left := timeout_ms - int(time.duration_milliseconds(time.tick_since(t0)))
 		if left <= 0 {
@@ -261,17 +266,24 @@ remote_cua_run_cmd :: proc(argv: []string, stdin_data: []u8, timeout_ms: int, al
 			break
 		}
 		pfd := posix.pollfd{fd = out_p[0], events = {.IN}}
-		pr := posix.poll(&pfd, 1, i32(min(left, 250)))
+		pr := posix.poll(&pfd, 1, i32(min(left, 100)))
 		if pr < 0 do break
-		if pr == 0 do continue
+		if pr == 0 {
+			if posix.waitpid(pid, &status, {.NOHANG}) == pid {
+				reaped = true
+				break
+			}
+			continue
+		}
 		n := posix.read(out_p[0], raw_data(tmp[:]), len(tmp))
 		if n <= 0 do break
 		append(&out_buf, ..tmp[:int(n)])
 		if len(out_buf) > 256 * 1024 do break
 	}
 	posix.close(out_p[0])
-	status: i32
-	_ = posix.waitpid(pid, &status, {})
+	if !reaped {
+		_ = posix.waitpid(pid, &status, {})
+	}
 	code := (status >> 8) & 0xFF
 	if (status & 0x7F) != 0 do code = -1
 	return string(out_buf[:]), int(code)
@@ -475,7 +487,10 @@ remote_peer_spawn :: proc(p: ^Remote_Cua_Peer) -> (err: string) {
 		posix.close(out_p[0])
 		_ = posix.dup2(in_p[0], posix.STDIN_FILENO)
 		_ = posix.dup2(out_p[1], posix.STDOUT_FILENO)
-		_ = posix.dup2(out_p[1], posix.STDERR_FILENO)
+		if dn := posix.open("/dev/null", {.RDWR}); dn >= 0 {
+			_ = posix.dup2(dn, posix.STDERR_FILENO)
+			if dn > 2 do posix.close(dn)
+		}
 		posix.close(in_p[0])
 		posix.close(out_p[1])
 		_ = posix.execvp(cargs[0], raw_data(cargs))

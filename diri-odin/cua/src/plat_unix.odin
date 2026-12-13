@@ -10,6 +10,10 @@ cua_ignore_sigpipe :: proc() {
 	posix.signal(.SIGPIPE, auto_cast posix.SIG_IGN)
 }
 
+cua_is_root :: proc() -> bool {
+	return posix.geteuid() == 0
+}
+
 cua_home_dir :: proc(allocator := context.temp_allocator) -> string {
 	return strings.clone(os.get_env("HOME", context.temp_allocator), allocator)
 }

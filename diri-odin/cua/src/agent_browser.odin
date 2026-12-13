@@ -102,13 +102,13 @@ ab_find_browser :: proc() -> string {
 	if p := os.get_env("DIRI_CUA_BROWSER", context.temp_allocator); len(p) > 0 && os.exists(p) {
 		return p
 	}
-	when ODIN_OS == .Windows {
+	when ODIN_OS == .Linux || ODIN_OS == .Windows {
 		buf: [1024]u8
 		if n := cua_hal_default_browser_path(&buf[0], i32(len(buf))); n > 0 {
 			p := strings.clone(string(buf[:n]), context.temp_allocator)
 			if os.exists(p) do return p
 		}
-		return ""
+		when ODIN_OS == .Windows do return ""
 	}
 	for c in AB_BROWSER_CANDIDATES {
 		if os.exists(c) do return c
@@ -149,7 +149,16 @@ ab_launch_args :: proc(bin, profile: string, allocator := context.temp_allocator
 		"--window-size=1280,900",
 	)
 	when ODIN_OS == .Linux {
-		append(&args, "--disable-dev-shm-usage", "--disable-gpu")
+		append(&args,
+			"--disable-dev-shm-usage",
+			"--disable-gpu",
+			"--disable-software-rasterizer",
+			"--no-service-autorun",
+			"--disable-features=Translate,MediaRouter,Vulkan",
+		)
+		if cua_is_root() || os.get_env("DIRI_CUA_NO_SANDBOX", context.temp_allocator) == "1" {
+			append(&args, "--no-sandbox", "--disable-setuid-sandbox")
+		}
 	} else when ODIN_OS == .Windows {
 		append(&args, "--disable-gpu")
 	}
@@ -242,8 +251,27 @@ ab_ensure :: proc() -> (port: int, err: string) {
 	_ = os.remove(port_file) // stale from a crashed run; we checked it is not alive
 
 	devnull, _ := os.open(cua_devnull_path(), {.Read, .Write})
+	child_env: []string
+	when ODIN_OS == .Linux {
+		// Prevent headless Chromium from blocking 25s on systemd/D-Bus portal activation
+		// or probing X11/Wayland sockets on headless Linux VPSs & CI runners.
+		if cur_env, eerr := os.environ(context.temp_allocator); eerr == nil {
+			filtered := make([dynamic]string, 0, len(cur_env) + 1, context.temp_allocator)
+			for kv in cur_env {
+				if strings.has_prefix(kv, "DBUS_SESSION_BUS_ADDRESS=") ||
+				   strings.has_prefix(kv, "DISPLAY=") ||
+				   strings.has_prefix(kv, "WAYLAND_DISPLAY=") {
+					continue
+				}
+				append(&filtered, kv)
+			}
+			append(&filtered, "DBUS_SESSION_BUS_ADDRESS=disabled:")
+			child_env = filtered[:]
+		}
+	}
 	proc_h, perr := os.process_start(os.Process_Desc{
 		command = ab_launch_args(bin, profile),
+		env     = child_env,
 		stdin   = devnull,
 		stdout  = devnull,
 		stderr  = devnull,

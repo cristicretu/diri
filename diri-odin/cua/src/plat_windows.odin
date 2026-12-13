@@ -7,6 +7,7 @@ import win32 "core:sys/windows"
 import "core:time"
 
 cua_ignore_sigpipe :: proc() {}
+cua_is_root :: proc() -> bool { return false }
 
 cua_home_dir :: proc(allocator := context.temp_allocator) -> string {
 	if h := os.get_env("USERPROFILE", context.temp_allocator); len(h) > 0 {
