@@ -14,7 +14,8 @@ import "core:strings"
 //               restart means for the sessions, Restart, Later
 //   Restarting  Restart was clicked; one line until the app quits
 //   Failed      the app is still here UN_FAIL_AFTER later
-//   Back        the updated app: "Updated", gone after UN_BACK_FOR or a click
+//   Back        the updated app: "Updated", gone after UN_BACK_FOR or a click, which opens
+//               What's New at that version (whats_new.odin)
 //
 // The note opens by itself once per update version, then only from the entry. It goes back into the
 // entry on Later or after UN_OPEN_FOR with the window in front, and the update installs on quit.
@@ -69,7 +70,7 @@ Un_Hit :: enum {
 	Entry,
 	Restart,
 	Later,
-	Dismiss, // a click anywhere on "Updated"
+	Dismiss, // a click anywhere on "Updated": it goes, and What's New opens
 }
 
 Update_Note :: struct {
@@ -82,6 +83,8 @@ Update_Note :: struct {
 	asked:      bool,   // Restarting: the updater was told to go
 	back_due:   bool,   // this launch follows a Restart that updated the app
 	back_alive: bool,   // sessions were running when the app came back
+	back_wave:  bool,   // and the window was in front when Restart was asked for (update_wave.odin)
+	back_r:     Rect,   // where "Updated" drew this frame ({} when it didn't)
 	ask:        bool,   // not staged: it needs Install in Settings › About first (update_row.odin)
 	about:      bool,   // the entry was clicked for that
 
@@ -226,8 +229,9 @@ un_act :: proc(n: ^Update_Note, hit: Un_Hit, now: f32) {
 }
 
 // ── What survives the restart ────────────────────────────────────────────────
-// update.json: {"shown":"2.0.1","restarting":"200","at":1796820000}. `restarting` is the build the
-// person restarted from; the next launch says "Updated" only if it runs another one.
+// update.json: {"shown":"2.0.1","restarting":"200","at":1796820000,"wave":true}. `restarting` is the
+// build the person restarted from; the next launch says "Updated" only if it runs another one.
+// `wave`: the window was in front then, so the new one arrives with the update's wave.
 
 un_build_id :: proc(buf: []u8) -> string {
 	when UPDATE_NOTE_DEV do return un_dev_build_id(buf)
@@ -235,7 +239,7 @@ un_build_id :: proc(buf: []u8) -> string {
 	return n > 0 ? string(buf[:n]) : ""
 }
 
-un_save :: proc(n: ^Update_Note, restarting := "") {
+un_save :: proc(n: ^Update_Note, restarting := "", wave := false) {
 	if len(n.path) == 0 do return
 	sb := strings.builder_make(context.temp_allocator)
 	strings.write_string(&sb, `{"shown":`)
@@ -244,6 +248,7 @@ un_save :: proc(n: ^Update_Note, restarting := "") {
 		strings.write_string(&sb, `,"restarting":`)
 		json_write_str(&sb, restarting)
 		fmt.sbprintf(&sb, `,"at":%d`, diri_now_unix())
+		if wave do strings.write_string(&sb, `,"wave":true`)
 	}
 	strings.write_byte(&sb, '}')
 	_ = os.write_entire_file(n.path, transmute([]u8)strings.to_string(sb))
@@ -263,6 +268,7 @@ un_load :: proc(n: ^Update_Note, path, build: string, now_unix: i64) {
 	age := now_unix - json_obj_i64(o, "at", 0)
 	if from == build || age < 0 || age > UN_BACK_FRESH do return
 	n.back_due = true
+	n.back_wave = json_obj_bool(o, "wave", false)
 	// The window opens with "Updated" where the last one closed on "Restarting…".
 	n.face = .Back
 	n.prev = .Back
@@ -275,6 +281,7 @@ un_load :: proc(n: ^Update_Note, path, build: string, now_unix: i64) {
 update_note_init :: proc() {
 	buf: [64]u8
 	un_load(&g_un, fmt.tprintf("%s/update.json", diri_ensure_data_dir()), un_build_id(buf[:]), diri_now_unix())
+	update_wave_init() // update_wave.odin
 }
 
 // ── App side ─────────────────────────────────────────────────────────────────
@@ -315,8 +322,9 @@ un_text :: proc(loc: Locale, p: Un_Phase, alive: bool) -> (title, body: string, 
 		return tr(loc, .Update_Restarting), "", false
 	case .Failed:
 		return tr(loc, .Update_Failed), tr(loc, .Update_Failed_Body), true
-	case .Back:
-		return tr(loc, .Update_Done), alive ? tr(loc, .Update_Done_Body) : "", false
+	case .Back: // with the version it runs now
+		vbuf: [64]u8
+		return fmt.tprintf(tr(loc, .Update_Done), updater_display_version(&g_app.updater, vbuf[:])), alive ? tr(loc, .Update_Done_Body) : "", false
 	}
 	return
 }
@@ -364,7 +372,7 @@ update_note_frame :: proc(app: ^App_State, sidebar_w, dt: f32) -> (anim: bool) {
 	if n.phase != was do un_changed(app, was)
 	if install {
 		bbuf: [64]u8
-		un_save(n, un_build_id(bbuf[:]))
+		un_save(n, un_build_id(bbuf[:]), wave = key)
 		when UPDATE_NOTE_DEV {if g_un_clock < 0 do un_dev_install()} else {when ODIN_OS == .Darwin {diri_os_updater_install_now()} else {desk_install_now()}}
 	}
 	if wake > 0 && g_un_clock < 0 do diri_os_request_render_after(f64(wake) * 1000 + 4)
@@ -397,7 +405,7 @@ update_note_frame :: proc(app: ^App_State, sidebar_w, dt: f32) -> (anim: bool) {
 		anim |= un_spring(&n.press_sp, dt, 0.10, 0)
 		if n.press_sp.target == 0 && n.press_sp.value == 0 do n.press = .None
 	}
-	n.bar_slot, n.restart_r, n.later_r = {}, {}, {} // whatever draws this frame sets them
+	n.bar_slot, n.restart_r, n.later_r, n.back_r = {}, {}, {}, {} // whatever draws this frame sets them
 	return anim
 }
 
@@ -420,6 +428,8 @@ un_changed :: proc(app: ^App_State, was: Un_Phase) {
 	#partial switch n.phase {
 	case .Open:
 		un_save(n)
+	case .Back:
+		whats_new_prefetch() // so a click on "Updated" finds the notes there
 	}
 	if n.phase == .None || n.phase == .Small do return
 	title, body, _ := un_text(app.locale, n.phase, n.back_alive)
@@ -501,6 +511,7 @@ update_note_draw :: proc(dl: ^Draw_List, sg: ^Sidebar_Geom, th: ^Theme, loc: Loc
 	n.closed_r = sg.update_r
 	n.open_r = un_open_rect(sg)
 	C, P := n.closed_r, n.open_r
+	if n.face == .Back do n.back_r = P
 	g, vis := n.grow.value, n.vis.value
 	if n.reduce { // no travel: the entry and the note trade places
 		if g < 0.999 do un_draw_entry(dl, C, th, loc, mx, my, blocked || n.phase != .Small, vis * (1 - un_span(g, 0, 0.5)))
@@ -630,6 +641,7 @@ update_note_toolbar_draw :: proc(dl: ^Draw_List, app: ^App_State, th: ^Theme, mx
 	s := n.bar_slot
 	r := Rect{s.x + s.w - w, s.y, w, s.h}
 	if !n.reduce do r.x += 14 * (1 - t) // out from the sidebar's side
+	if n.face == .Back do n.back_r = r
 	title, body, buttons := un_text(loc, n.face, n.back_alive)
 	a := un_span(t, 0.2, 1)
 	x := r.x + draw_text_ellipsized(dl, title, r.x, r, w, UN_PT, un_a(th.text, a))
@@ -652,17 +664,22 @@ un_hit :: proc(x, y: f32) -> Un_Hit {
 		if rect_contains(n.restart_r, x, y) do return .Restart
 		if rect_contains(n.later_r, x, y) do return .Later
 	case .Back:
-		if n.grow.value > 0.3 && rect_contains(n.open_r, x, y) do return .Dismiss
+		if n.bar.value > 0.3 && n.back_r.w > 0 && rect_contains(n.back_r, x, y) do return .Dismiss // the toolbar's line
+		if n.bar.value <= 0.3 && n.grow.value > 0.3 && rect_contains(n.open_r, x, y) do return .Dismiss
 	}
 	return .None
 }
+
+// The pointer is on "Updated", which opens What's New.
+update_note_back_hover :: proc(x, y: f32) -> bool {return g_un.vis.value > 0.5 && un_hit(x, y) == .Dismiss}
 
 // True when the press is the note's. Buttons act on release, so a press can be taken back.
 update_note_mouse_down :: proc(app: ^App_State, sidebar_shown: bool, x, y: f32) -> bool {
 	n := &g_un
 	if app.beh.overlay_count > 0 || n.vis.value <= 0 do return false
 	hit := un_hit(x, y)
-	if (hit == .Entry || hit == .Dismiss) && !sidebar_shown do return false
+	if hit == .Entry && !sidebar_shown do return false
+	if hit == .Dismiss && !sidebar_shown && n.bar.value <= 0.3 do return false
 	if hit != .None {
 		n.press = hit
 		n.press_sp.target = 1
@@ -676,7 +693,10 @@ update_note_mouse_up :: proc(app: ^App_State, x, y: f32) {
 	if n.press == .None do return
 	hit := n.press
 	was := n.phase
-	if un_hit(x, y) == hit do un_act(n, hit, un_now(app))
+	if un_hit(x, y) == hit {
+		un_act(n, hit, un_now(app))
+		if hit == .Dismiss do whats_new_open(app, updater_current_version(&app.updater)) // whats_new.odin
+	}
 	n.press_sp.target = 0
 	if n.phase != was do un_changed(app, was)
 }

@@ -5,7 +5,6 @@ import "core:fmt"
 import "core:os"
 import "core:strconv"
 import "core:strings"
-import "core:sys/posix"
 import "core:testing"
 import "core:time"
 
@@ -143,6 +142,7 @@ cua_binary_path :: proc() -> string {
 
 @(test)
 test_cursor_window_is_click_through_nonactivating_and_only_lives_during_actions :: proc(t: ^testing.T) {
+	when ODIN_OS != .Darwin do return
 	bin := cua_binary_path()
 	if !testing.expect(t, len(bin) > 0, "run ./build.sh first: this test executes build/cua/diri-cua") do return
 	st, stdout, _, err := os.process_exec(os.Process_Desc{command = {bin, "selftest-cursor"}}, context.temp_allocator)
@@ -165,16 +165,19 @@ test_cursor_window_is_click_through_nonactivating_and_only_lives_during_actions 
 	testing.expect_value(t, num(o, "count_before"), 0) // idle: no window
 	testing.expect_value(t, num(o, "count_during"), 1)
 	testing.expect_value(t, num(o, "count_second"), 1) // one lane, one window
-	testing.expect_value(t, num(o, "count_after"), 0) // hidden and closed after the last action
+	testing.expect_value(t, num(o, "count_fading"), 1) // the cursor and edge light fade out first
+	testing.expect_value(t, num(o, "count_after"), 0) // then the panel closes
+	testing.expect(t, !o["rim_gpu_after"].(json.Boolean), "the edge light's GPU state must be dropped with the last lane")
 	testing.expect_value(t, num(o, "front_during"), num(o, "front_before"))
 	testing.expect_value(t, num(o, "front_after"), num(o, "front_before"))
 
 	lane := o["lane"].(json.Object)
-	want_true := []string{"exists", "visible", "nonactivating", "ignores_mouse", "sharing_none"}
+	want_true := []string{"exists", "visible", "nonactivating", "ignores_mouse", "sharing_none", "transient"}
 	for k in want_true do testing.expectf(t, lane[k].(json.Boolean), "lane.%s must be true: %s", k, out)
 	want_false := []string{"key", "can_key", "can_main", "in_cycle", "app_active"}
 	for k in want_false do testing.expectf(t, !lane[k].(json.Boolean), "lane.%s must be false: %s", k, out)
 	testing.expect_value(t, num(lane, "policy"), 1) // Accessory: no Dock icon, not in Cmd-Tab
+	testing.expectf(t, lane["rim"].(json.Boolean), "a driven window gets the edge light: %s", out)
 	testing.expect(t, !o["lane_after"].(json.Object)["exists"].(json.Boolean))
 }
 
@@ -215,6 +218,7 @@ test_tint_env_parses :: proc(t: ^testing.T) {
 
 @(test)
 test_cursor_png_renders :: proc(t: ^testing.T) {
+	when ODIN_OS != .Darwin do return
 	claude := app_logo_tint(0) // Claude coral, as the sidebar asterisk
 	gemini := app_logo_tint(3) // Gemini blue, as the sidebar star
 	if !testing.expect(t, claude != 0 && gemini != 0, "provider tints must be readable from ../src/fluid_components.odin") do return
@@ -223,7 +227,7 @@ test_cursor_png_renders :: proc(t: ^testing.T) {
 
 	dir := os.get_env("DIRI_CUA_PNG_DIR", context.temp_allocator)
 	keep := len(dir) > 0
-	if !keep do dir = fmt.tprintf("/tmp/diri-cua-png-%d", posix.getpid())
+	if !keep do dir = fmt.tprintf("%s/diri-cua-png-%d", cua_tmp_dir(), os.get_pid())
 	_ = os.make_directory_all(dir)
 	defer if !keep do _ = os.remove_all(dir)
 	cases := [4]struct{name: string, dark: bool, lanes: i32}{
@@ -237,6 +241,31 @@ test_cursor_png_renders :: proc(t: ^testing.T) {
 		fi, ferr := os.stat(p, context.temp_allocator)
 		testing.expectf(t, ferr == nil && fi.size > 1000, "%s must be a real PNG", p)
 	}
+}
+
+@(test)
+test_rim_png_renders :: proc(t: ^testing.T) {
+	when ODIN_OS != .Darwin do return
+	dir := fmt.tprintf("%s/diri-cua-rim-%d", cua_tmp_dir(), os.get_pid())
+	_ = os.make_directory_all(dir)
+	defer _ = os.remove_all(dir)
+	for c in ([4]struct{name: string, scene: i32, rim: bool}{{"a", 0, false}, {"b", 0, true}, {"c", 1, false}, {"d", 1, true}}) {
+		p := fmt.tprintf("%s/%s.png", dir, c.name)
+		ok := cua_hal_rim_render_png(strings.clone_to_cstring(p, context.temp_allocator), c.scene, true, c.rim, 2, 1, 1, 1)
+		if !ok {
+			testing.expect(t, !cua_hal_gui_session_available(), "rim render needs Metal") // CI without a GPU
+			return
+		}
+		fi, ferr := os.stat(p, context.temp_allocator)
+		testing.expectf(t, ferr == nil && fi.size > 1000, "%s must be a real PNG", p)
+	}
+	// The light is drawn: the PNG with it differs from the one without.
+	a, _ := os.read_entire_file(fmt.tprintf("%s/a.png", dir), context.temp_allocator)
+	b, _ := os.read_entire_file(fmt.tprintf("%s/b.png", dir), context.temp_allocator)
+	testing.expect(t, len(a) > 0 && string(a) != string(b))
+	testing.expect(t, !cua_hal_rim_gpu_alive(), "offscreen renders must not keep GPU state")
+	ms := cua_hal_rim_gpu_ms(3456, 2234, 30)
+	testing.expectf(t, ms >= 0 && ms < 2.0, "edge light GPU %.3f ms per full-screen Retina frame", ms)
 }
 
 // ── Fixture app: open in the background, act without activating ────────────
@@ -262,7 +291,7 @@ fixture_source :: proc() -> string {
 fixture_build :: proc(t: ^testing.T, tag: string) -> (fx: Fixture, ok: bool) {
 	src := fixture_source()
 	if !testing.expect(t, len(src) > 0, "tests/fixture_app.m not found (run tests from cua/)") do return
-	fx.root = fmt.aprintf("/tmp/diri-cua-fx-%d-%s", posix.getpid(), tag, allocator = context.temp_allocator)
+	fx.root = fmt.aprintf("%s/diri-cua-fx-%d-%s", cua_tmp_dir(), os.get_pid(), tag, allocator = context.temp_allocator)
 	fx.bundle = fmt.aprintf("%s/CuaFixture.app", fx.root, allocator = context.temp_allocator)
 	fx.log = fmt.aprintf("%s.log", fx.bundle, allocator = context.temp_allocator)
 	macos := fmt.tprintf("%s/Contents/MacOS", fx.bundle)
@@ -279,7 +308,7 @@ fixture_build :: proc(t: ^testing.T, tag: string) -> (fx: Fixture, ok: bool) {
 <key>CFBundleTypeRole</key><string>Viewer</string>
 <key>LSItemContentTypes</key><array><string>public.data</string></array>
 </dict></array>
-</dict></plist>`, tag, posix.getpid())
+</dict></plist>`, tag, os.get_pid())
 	_ = os.write_entire_file(fmt.tprintf("%s/Contents/Info.plist", fx.bundle), transmute([]u8)plist)
 	st, _, serr, err := os.process_exec(os.Process_Desc{command = {
 		"/usr/bin/clang", "-fobjc-arc", "-mmacosx-version-min=14.0", "-framework", "Cocoa",
@@ -307,7 +336,7 @@ fixture_wait_for :: proc(fx: Fixture, needle: string, ms: int) -> bool {
 
 @(private = "file")
 fixture_cleanup :: proc(fx: Fixture) {
-	if fx.pid > 0 do posix.kill(posix.pid_t(fx.pid), .SIGTERM)
+	if fx.pid > 0 do _ = cua_hal_close_window_or_app(fx.pid, 0, true, nil, 0)
 	_, _, _, _ = os.process_exec(os.Process_Desc{command = {
 		"/System/Library/Frameworks/CoreServices.framework/Frameworks/LaunchServices.framework/Support/lsregister",
 		"-u", fx.bundle,
@@ -337,6 +366,7 @@ fixture_open_background :: proc(t: ^testing.T, fx: ^Fixture) -> bool {
 
 @(test)
 test_open_url_in_background :: proc(t: ^testing.T) {
+	when ODIN_OS != .Darwin do return
 	fx, ok := fixture_build(t, "open")
 	if !ok do return
 	defer fixture_cleanup(fx)
@@ -345,6 +375,7 @@ test_open_url_in_background :: proc(t: ^testing.T) {
 
 @(test)
 test_no_tool_activates_by_default :: proc(t: ^testing.T) {
+	when ODIN_OS != .Darwin do return
 	fx, ok := fixture_build(t, "act")
 	if !ok do return
 	defer fixture_cleanup(fx)

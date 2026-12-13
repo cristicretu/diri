@@ -9,6 +9,7 @@ import "core:unicode/utf8"
 Stream_Tool_Use :: struct {
 	id:    string,
 	label: string,
+	meta:  Step_Meta, // its kind (work_log.odin); Unknown = read from the label
 }
 
 Stream_Event :: struct {
@@ -17,6 +18,7 @@ Stream_Event :: struct {
 	fallback_full_text: string,
 	final_result_text:  string,
 	step_label:         string,
+	step_meta:          Step_Meta, // step_label's kind; Unknown = read from the label
 	tool_uses:          [8]Stream_Tool_Use,
 	tool_use_count:     int,
 	has_tool_use:       bool,
@@ -65,7 +67,7 @@ clip_step_text :: proc(s: string, max_len: int) -> string {
 	return tr[:k]
 }
 
-// Formats a Claude tool_use into a concise, human-readable Fluid/T3 step label.
+// Formats a Claude tool_use into a concise, human-readable Fluid step label.
 // Returns "" for internal housekeeping tools (ToolSearch, TaskList, TaskGet).
 format_claude_tool_step :: proc(
 	name: string,
@@ -351,6 +353,7 @@ build_provider_argv :: proc(
 	extra_args: []string = nil,
 	stdin_prompt: bool = false, // Claude: prompt goes in on stdin as stream-json (ask_user.odin)
 	perm: Perm_Mode = .Unset, // permission mode flags (approvals.odin); Unset = PERM_MODE_DEFAULT, never the CLI's ask-first default
+	code_mode := false, // Claude Code Mode (code_mode.odin)
 ) -> [dynamic]cstring {
 	argv := make([dynamic]cstring, 0, 24, allocator)
 	switch spec.provider {
@@ -379,6 +382,7 @@ build_provider_argv :: proc(
 			if len(ea) > 0 do append(&argv, strings.clone_to_cstring(ea, allocator))
 		}
 		for pa in perm_mode_args(.Claude, perm) do append(&argv, strings.clone_to_cstring(pa, allocator))
+		for ca in code_mode_args(code_mode) do append(&argv, strings.clone_to_cstring(ca, allocator))
 		if stdin_prompt {
 			// Answers AskUserQuestion / permission prompts over the stdio control protocol.
 			append(&argv, cstring("--input-format"))
@@ -527,6 +531,7 @@ parse_provider_stream_line :: proc(
 										ev.tool_uses[0] = Stream_Tool_Use{
 											id    = strings.clone(tid, allocator),
 											label = lbl,
+											meta  = claude_tool_step_meta(tname, nil, false),
 										}
 										ev.tool_use_count = 1
 									}
@@ -568,6 +573,7 @@ parse_provider_stream_line :: proc(
 												ev.tool_uses[ev.tool_use_count] = Stream_Tool_Use{
 													id    = strings.clone(tid, allocator),
 													label = lbl,
+													meta  = claude_tool_step_meta(tname, in_obj, has_in),
 												}
 												ev.tool_use_count += 1
 											}
@@ -614,13 +620,14 @@ parse_provider_stream_line :: proc(
 							short := txt
 							if len(short) > 72 do short = short[:72]
 							ev.step_label = strings.clone(short, allocator)
+							ev.step_meta = {kind = .Narration}
 						}
 					} else if it == "command_execution" {
 						cmd := clip_step_text(json_obj_str(iobj, "command", "command"), 64)
 						lbl := fmt.aprintf("Run %s", cmd, allocator = allocator)
 						ev.has_tool_use = true
 						ev.step_label = lbl
-						ev.tool_uses[0] = Stream_Tool_Use{label = lbl}
+						ev.tool_uses[0] = Stream_Tool_Use{label = lbl, meta = {kind = .Command}}
 						ev.tool_use_count = 1
 					} else if it == "file_change" {
 						lbl := strings.clone("Edited files", allocator)
@@ -713,6 +720,7 @@ parse_provider_stream_line :: proc(
 		case "tool_use":
 			tname := json_obj_str(obj, "tool_name", "tool")
 			ev.step_label = fmt.aprintf("Using %s", tname, allocator = allocator)
+			ev.step_meta = {kind = .Other}
 		case "error":
 			ev.error_text = strings.clone(json_obj_str(obj, "message", "Gemini error"), allocator)
 		case "result":

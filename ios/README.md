@@ -166,7 +166,35 @@ is sent, the screen closes, the app leaves the screen or a call comes in.
 
 The simulator has no recogniser. DEBUG builds read `DIRI_VOICE_TEST_TRANSCRIPT`
 (hear this text) and `DIRI_VOICE_TEST_AUDIO` (transcribe this file) from the
-launch environment instead.
+launch environment instead. `a|b|` hears `a`, then `b`, then nothing, one per
+listen; `DIRI_VOICE_TEST_SPEECH_SECONDS` makes reading aloud a silent pause of
+that length.
+
+## Voice mode
+
+The audio-lines button beside the microphone in a chat turns on hands-free
+voice mode: it listens, sends what you said after a pause, stays quiet while
+the agent works, reads a short version of the reply (its first paragraph,
+without code), then listens again. Approvals and questions are read out and
+answered by voice. Only a clear yes ("allow", "yes", "go ahead") allows; any
+word of refusal denies; anything else is kept in the message field and asked
+again. Voice mode never grants "always". The line beside the button says what
+it is doing; a tap on it sends now, skips the reading, or resumes after a
+pause, and so does a press on the headphones.
+
+It is a state machine, `Voice/VoiceMode.swift`, copied from the Lean model in
+`VoiceModel/`, where its properties are proved: the microphone and the speaker
+are never on together, every finished utterance is sent once or kept, nothing
+sends without words, turning it off always releases the audio, only the chat
+it started in is read or answered, and approvals need a clear yes. Build the
+proofs with `cd VoiceModel && lake build`. `VoiceModeTests` replays the same
+scripts as `VoiceModel/Traces.lean` and checks the properties on random
+traces. `Voice/VoiceDriver.swift` connects it to the microphone, the speaker,
+the chat and iOS.
+
+It needs a Mac with chats (`messages` in `/api/health`); elsewhere the button
+is hidden. It keeps running with the screen locked (the audio background
+mode), so the microphone indicator stays on while it is on.
 
 ## Notes
 

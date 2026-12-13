@@ -20,7 +20,7 @@ zig_ver=$(command -v zig >/dev/null 2>&1 && zig version || echo none)
 # Off macOS (the Linux and Windows packages) the build machine is in the id too: zig there may not
 # give the same bytes as zig on a Mac, and one id must never name two different files.
 host_os=$(uname -s)
-build_id=$({ cat host/*.odin rproto/rproto.odin; echo "$flags $macos_min"; odin version | awk '{print $NF}'; echo "zig $zig_ver"; [[ "$host_os" == Darwin ]] || echo "built on $host_os"; } | shasum -a 256 | cut -c1-16)
+build_id=$({ cat host/*.odin rproto/rproto.odin move/*.odin; echo "$flags $macos_min"; odin version | awk '{print $NF}'; echo "zig $zig_ver"; [[ "$host_os" == Darwin ]] || echo "built on $host_os"; } | shasum -a 256 | cut -c1-16)
 # File names only in source locations: the same sources give the same bytes from any checkout, so
 # two Diri builds with one build id never replace each other's helper on a host.
 def="-define:BUILD_ID=${build_id} $flags"

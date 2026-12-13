@@ -1,6 +1,6 @@
 package diri
 
-// Reply / Quote in the composer (T3 Code: a reply is a context card above the editor, not editor text).
+// Reply / Quote in the composer (a reply is a context card above the editor, not editor text).
 //
 // Reply on an assistant message, or Quote on a transcript selection, adds a quote here. The composer
 // shows each one above the input: a thin left bar, "Replying to <model>" and the quoted markdown
@@ -345,7 +345,8 @@ cq_quote_theme :: proc(th: ^Theme) -> Theme {
 // ── Sent user bubble ────────────────────────────────────────────────────────
 
 // The typed text of a prompt, without its leading quotes.
-user_bubble_body :: proc(text: string) -> string {
+user_bubble_body :: proc(text_in: string) -> string {
+	text := prompt_strip_side(text_in) // side_panes.odin: drawn as a caption under the text
 	if len(text) == 0 || text[0] != '>' do return text
 	_, body := prompt_split_quotes(text)
 	return strings.trim_left(body, " \t\r\n")
@@ -362,7 +363,13 @@ uq_quotes_h :: proc(qs: []string, w: f32) -> f32 {
 }
 
 // measure_text_with_mentions for a user bubble, counting its quote blocks.
-user_bubble_measure :: proc(text: string, max_w, size_pt, line_h: f32, style: Font_Style = .Regular) -> (used_w, total_h: f32) {
+user_bubble_measure :: proc(text_in: string, max_w, size_pt, line_h: f32, style: Font_Style = .Regular) -> (used_w, total_h: f32) {
+	text, side := prompt_split_side(text_in) // side_panes.odin
+	if len(side) > 0 {
+		cw, ch := side_caption_measure(text_in, max_w, size_pt)
+		used_w, total_h = user_bubble_measure(text, max_w, size_pt, line_h, style)
+		return max(used_w, cw), total_h + ch
+	}
 	if len(text) == 0 || text[0] != '>' do return user_text_measure(text, max_w, size_pt, line_h) // bubble_text.odin
 	qs, body := prompt_split_quotes(text)
 	body = strings.trim_left(body, " \t\r\n")
@@ -377,7 +384,7 @@ user_bubble_measure :: proc(text: string, max_w, size_pt, line_h: f32, style: Fo
 // Draws a bubble's quote blocks at (x, y); returns the height before the typed text starts (0: none).
 user_bubble_draw_quotes :: proc(dl: ^Draw_List, text: string, x, y, w: f32, th: ^Theme, wi: ^Words_Interact, sel: ^Words_Selection) -> f32 {
 	if len(text) == 0 || text[0] != '>' do return 0
-	qs, body := prompt_split_quotes(text)
+	qs, body := prompt_split_quotes(prompt_strip_side(text))
 	sm := cq_metrics()
 	qth := cq_quote_theme(th)
 	cy := y

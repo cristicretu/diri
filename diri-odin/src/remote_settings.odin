@@ -12,7 +12,7 @@ import "core:sync"
 import "core:time"
 
 SETTINGS_TAB_HOSTS :: 6
-SETTINGS_TAB_COUNT :: 10
+SETTINGS_TAB_COUNT :: 12
 
 // Rail position of a settings tab.
 settings_nav_pos :: proc(tab: int) -> int {
@@ -27,6 +27,7 @@ settings_tab_here :: proc(tab: int) -> bool {
 	switch tab {
 	case SETTINGS_TAB_CUA:   return HAS_COMPUTER_USE
 	case SETTINGS_TAB_PHONE: return HAS_PHONE
+	case SETTINGS_TAB_ABOUT: return false // the version closes out General (settings_simple.odin)
 	}
 	return true
 }
@@ -36,11 +37,13 @@ settings_nav_order :: proc(tab: int) -> int {
 	case SETTINGS_TAB_CUA:      return 2 // cua_settings.odin
 	case 2:                     return 3 // Usage
 	case SETTINGS_TAB_ACCOUNTS: return 4
-	case 3:                     return 5 // Events
-	case 4:                     return 6 // Notifications
-	case SETTINGS_TAB_HOSTS:    return 7
-	case SETTINGS_TAB_PHONE:    return 8
-	case SETTINGS_TAB_ABOUT:    return 9
+	case SETTINGS_TAB_MCP:      return 5 // mcpx_settings.odin
+	case 3:                     return 6 // Events
+	case 4:                     return 7 // Notifications
+	case SETTINGS_TAB_HOSTS:    return 8
+	case SETTINGS_TAB_PHONE:    return 9
+	case SETTINGS_TAB_KEYBOARD: return 10 // keys_settings.odin
+	case SETTINGS_TAB_ABOUT:    return 11
 	}
 	return tab
 }

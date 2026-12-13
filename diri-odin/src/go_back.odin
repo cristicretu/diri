@@ -103,13 +103,15 @@ go_back_step :: proc(g: ^Go_Back) -> bool {
 	case s == "failed offline":
 		intrinsics.atomic_store(&g.phase, .Offline)
 		return false
-	case strings.has_prefix(s, "failed") || ended:
-		intrinsics.atomic_store(&g.phase, .Failed)
-		return false
 	case s == "ready" && phase == .Getting:
+		// Before `ended`: a poll that wakes late (a busy Mac) can find the script already gone
+		// after it said "ready". It got there; the next poll reports an ending that follows.
 		intrinsics.atomic_store(&g.phase, .Quitting)
 		diri_os_request_render()
 		if !g_go_back_no_quit do diri_os_quit()
+	case strings.has_prefix(s, "failed") || ended:
+		intrinsics.atomic_store(&g.phase, .Failed)
+		return false
 	}
 	return true
 }
@@ -208,6 +210,9 @@ test_going_back_waits_for_the_script :: proc(t: ^testing.T) {
 	}
 	// Told which app and which process, then "ready".
 	testing.expect_value(t, run(app, dir, fmt.tprintf(`[ "$1 $3 $4" = "--app --for %d" ] && echo ready >"%s/work/status"; sleep 0.3`, os.get_pid(), dir)), Go_Back_Phase.Quitting)
+	// Said "ready" and was gone before the next look (a poll that wakes late on a busy Mac): it
+	// still got there.
+	testing.expect_value(t, run(app, dir, fmt.tprintf(`echo ready >"%s/work/status"`, dir)), Go_Back_Phase.Quitting)
 	testing.expect_value(t, run(app, dir, fmt.tprintf(`echo "failed offline" >"%s/work/status"`, dir)), Go_Back_Phase.Offline)
 	testing.expect_value(t, run(app, dir, "exit 1"), Go_Back_Phase.Failed)
 }

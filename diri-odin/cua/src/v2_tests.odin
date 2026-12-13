@@ -195,3 +195,219 @@ test_v2_enriched_trace_metadata :: proc(t: ^testing.T) {
 	testing.expect(t, strings.contains(resp, `"diri.cua/backend":"desktop"`), resp)
 	testing.expect(t, strings.contains(resp, `"diri.cua/ms":`), resp)
 }
+
+@(test)
+test_v2_device_hub_canvas_crop_and_chrome :: proc(t: ^testing.T) {
+	// Simulated Apple Device Hub AX tree with left Sidebar open + toolbar + bottom phone bar.
+	ax := [?]Ui_Node{
+		{role = .Button,   bounds = {0.180, 0.000, 0.041, 0.056}, label = "Hide Sidebar", native_id = 101},
+		{role = .Generic,  bounds = {0.572, 0.000, 0.042, 0.056}, label = "Capture Keyboard", native_id = 102},
+		{role = .Checkbox, bounds = {0.579, 0.013, 0.033, 0.030}, label = "Capture Keyboard", native_id = 103},
+		{role = .Table,    bounds = {0.000, 0.105, 0.225, 0.895}, label = "Sidebar", native_id = 104},
+		{role = .Cell,     bounds = {0.010, 0.160, 0.200, 0.050}, label = "Cristian's iPhone", native_id = 105},
+		{role = .Button,   bounds = {0.561, 0.957, 0.030, 0.030}, label = "Home", native_id = 106},
+		{role = .Button,   bounds = {0.598, 0.957, 0.030, 0.030}, label = "Screenshot", native_id = 107},
+		{role = .Button,   bounds = {0.634, 0.953, 0.034, 0.039}, label = "Rotate Left", native_id = 108},
+	}
+
+	cx, cy, cw, ch, chrome := iphone_mirror_canvas_and_chrome("Device Hub", ax[:], context.temp_allocator)
+	testing.expect(t, cx > 0.225 && cx < 0.25, "sidebar should be cropped out on left")
+	testing.expect(t, cy >= 0.06 && cy < 0.08, "top toolbar should be cropped out")
+	testing.expect(t, cy + ch <= 0.952 && cy + ch > 0.90, "bottom chrome bar should be cropped out")
+	testing.expect(t, cx + cw > 0.99, "right side of phone canvas should remain full")
+	testing.expect_value(t, len(chrome), 2)
+	testing.expect_value(t, chrome[0].label, "Home")
+	testing.expect_value(t, chrome[0].native_id, u64(106))
+	testing.expect_value(t, chrome[1].label, "Rotate Left")
+
+	// Device Hub with sidebar hidden keeps full width.
+	ax_no_sb := [?]Ui_Node{
+		{role = .Button, bounds = {0.080, 0.000, 0.041, 0.056}, label = "Show Sidebar", native_id = 201},
+		{role = .Button, bounds = {0.460, 0.955, 0.030, 0.030}, label = "Home", native_id = 202},
+	}
+	cx2, _, cw2, _, chrome2 := iphone_mirror_canvas_and_chrome("Device Hub", ax_no_sb[:], context.temp_allocator)
+	testing.expect(t, cx2 == 0.0 && cw2 == 1.0, "no sidebar means full width crop")
+	testing.expect_value(t, len(chrome2), 1)
+
+	// iPhone Mirroring (ScreenContinuity) has no sidebar crop.
+	cx3, cy3, cw3, _, _ := iphone_mirror_canvas_and_chrome("iPhone Mirroring", nil, context.temp_allocator)
+	testing.expect(t, cx3 == 0.0 && cw3 == 1.0 && cy3 < 0.05)
+}
+
+@(test)
+test_v2_iphone_mirror_scroll_coords :: proc(t: ^testing.T) {
+	snap: Ui_Snapshot
+	ocr_nodes := [?]Ui_Node{
+		{role = .Button, flags = {.Enabled, .Ocr_Derived}, bounds = {0.45, 0.20, 0.12, 0.03}, label = "General"},
+		{role = .Button, flags = {.Enabled, .Ocr_Derived}, bounds = {0.65, 0.50, 0.12, 0.03}, label = "Idioma"},
+	}
+	snap.nodes = ocr_nodes[:]
+
+	// Scroll down (dy > 0) drags finger UP (y0 > y1), centered on OCR span (0.45..0.77 -> 0.61).
+	x0, y0, x1, y1 := iphone_mirror_scroll_coords(&snap, "Device Hub", nil, 0, 0, 0, 420)
+	testing.expect(t, abs(x0 - 0.61) < 0.02 && abs(x1 - 0.61) < 0.02, "scroll should center on mirrored phone")
+	testing.expect(t, y0 > y1 + 0.30, "scroll down must swipe upward")
+
+	// Scroll up (dy < 0) drags finger DOWN (y0 < y1).
+	_, uy0, _, uy1 := iphone_mirror_scroll_coords(&snap, "Device Hub", nil, 0, 0, 0, -420)
+	testing.expect(t, uy1 > uy0 + 0.30, "scroll up must swipe downward")
+
+	// Horizontal scroll right (dx > 0) drags finger LEFT (x0 > x1).
+	hx0, hy0, hx1, hy1 := iphone_mirror_scroll_coords(&snap, "Device Hub", nil, 0, 0, 300, 0)
+	testing.expect(t, hx0 > hx1 + 0.15 && hy0 == hy1, "horizontal scroll right must swipe left")
+}
+
+@(test)
+test_v2_iphone_homescreen_icon_tap_lift :: proc(t: ^testing.T) {
+	snap: Ui_Snapshot
+	nodes := [?]Ui_Node{
+		{role = .Button, flags = {.Enabled, .Ocr_Derived}, bounds = {0.48, 0.625, 0.04, 0.015}, label = "• diri"},
+		{role = .Button, flags = {.Enabled, .Ocr_Derived}, bounds = {0.71, 0.720, 0.05, 0.016}, label = "Ajustes"},
+		{role = .Button, flags = {.Enabled, .Ocr_Derived}, bounds = {0.70, 0.370, 0.05, 0.050}, label = "R"},
+		{role = .Button, flags = {.Enabled, .Ocr_Derived}, bounds = {0.58, 0.765, 0.07, 0.018}, label = "Q Búsqueda"},
+	}
+	snap.nodes = nodes[:]
+
+	// Compact Home Screen app captions lift upward onto the 60x60 icon square above them.
+	y_diri := iphone_mirror_adjust_tap_y(&snap, "Device Hub", &nodes[0], 0.50, 0.632)
+	testing.expect(t, y_diri < 0.60 && y_diri > 0.57, "diri caption should lift onto icon center")
+
+	y_settings := iphone_mirror_adjust_tap_y(&snap, "Device Hub", &nodes[1], 0.735, 0.728)
+	testing.expect(t, y_settings < 0.695 && y_settings > 0.67, "Ajustes caption should lift onto icon center")
+
+	// Tall text rendered inside an icon (h >= 0.024) stays untouched.
+	y_icon_glyph := iphone_mirror_adjust_tap_y(&snap, "Device Hub", &nodes[2], 0.725, 0.395)
+	testing.expect_value(t, y_icon_glyph, f32(0.395))
+
+	// Search pill itself (y >= 0.74) stays untouched.
+	y_search := iphone_mirror_adjust_tap_y(&snap, "Device Hub", &nodes[3], 0.615, 0.774)
+	testing.expect_value(t, y_search, f32(0.774))
+}
+
+@(test)
+test_v2_select_best_app_window_skips_accessory_views :: proc(t: ^testing.T) {
+	make_win :: proc(wid: u32, pid: i32, w, h: f32, onscreen, mirror: bool, title: string) -> Cua_Window_Info {
+		wi := Cua_Window_Info{window_id = wid, pid = pid, w = w, h = h, is_onscreen = onscreen, is_iphone_mirror = mirror}
+		n := min(len(title), len(wi.title) - 1)
+		copy(wi.title[:n], title[:n])
+		return wi
+	}
+
+	// TextEdit: auxiliary Save Panel Accessory View listed first must lose to Open/Untitled.
+	wins := [?]Cua_Window_Info{
+		make_win(101, 500, 420, 120, false, false, "Save Panel Accessory View"),
+		make_win(102, 500, 720, 540, true, false, "Open"),
+		make_win(103, 500, 760, 600, true, false, "Untitled"),
+	}
+	wid, mirror := select_best_app_window(wins[:], 500)
+	testing.expect_value(t, wid, u32(103))
+	testing.expect_value(t, mirror, false)
+
+	// Device Hub: preserves mirror flag for mirror:<wid> surface prefix.
+	dh := [?]Cua_Window_Info{
+		make_win(201, 600, 1065, 930, true, true, "Cristian's iPhone"),
+	}
+	wid2, mirror2 := select_best_app_window(dh[:], 600)
+	testing.expect_value(t, wid2, u32(201))
+	testing.expect_value(t, mirror2, true)
+}
+
+@(test)
+test_v2_compact_snapshot_sorts_before_truncation :: proc(t: ^testing.T) {
+	raw := make([dynamic]Ui_Node, 0, 60, context.temp_allocator)
+	// 50 sidebar rows emitted BEFORE the top toolbar Search field (like macOS System Settings).
+	for i in 0 ..< 50 {
+		append(&raw, Ui_Node{
+			role = .Row,
+			flags = {.Enabled},
+			bounds = {0.02, 0.12 + f32(i) * 0.015, 0.25, 0.014},
+			label = fmt.tprintf("Sidebar Item %d", i),
+			native_id = u64(100 + i),
+		})
+	}
+	// Top Search input emitted LAST in AX traversal order at y=0.02.
+	append(&raw, Ui_Node{
+		role = .Text_Field,
+		flags = {.Enabled, .Editable, .Focusable},
+		bounds = {0.04, 0.02, 0.20, 0.03},
+		label = "Search",
+		native_id = 999,
+	})
+
+	snap: Ui_Snapshot
+	compact_nodes_into_snapshot(raw[:], &snap, 20, context.temp_allocator)
+	testing.expect_value(t, len(snap.nodes), 20)
+	found_search := false
+	for n in snap.nodes {
+		if n.label == "Search" && n.role == .Text_Field {
+			found_search = true
+			break
+		}
+	}
+	testing.expect(t, found_search, "top toolbar Search input must survive max_nodes truncation")
+}
+
+@(test)
+test_v2_semantic_numeric_guard_and_iframe_border_offset :: proc(t: ^testing.T) {
+	// Semantic JS must require numeric tokens to match (e.g. "Approve #420" must not fuzzy-click "Approve #0").
+	js := ab_semantic_js("button", "Approve #420", 0)
+	testing.expect(t, strings.contains(js, `nums.every(nm => ln.includes(nm))`), "numeric token guard missing in ab_semantic_js")
+
+	// URL origin helper extracts scheme://host[:port] cleanly for OOPIF frame headers.
+	testing.expect_value(t, ab_url_origin("http://localhost:55854/card-frame?x=1"), "http://localhost:55854")
+	testing.expect_value(t, ab_url_origin("https://js.stripe.com/v3/elements-inner-card.html"), "https://js.stripe.com")
+}
+
+@(test)
+test_v2_select_best_app_window_prefers_opened_file_title :: proc(t: ^testing.T) {
+	make_win :: proc(wid: u32, pid: i32, w, h: f32, onscreen: bool, title: string) -> Cua_Window_Info {
+		wi := Cua_Window_Info{window_id = wid, pid = pid, w = w, h = h, is_onscreen = onscreen}
+		n := min(len(title), len(wi.title) - 1)
+		copy(wi.title[:n], title[:n])
+		return wi
+	}
+
+	testing.expect_value(t, open_file_prefer_title("/tmp/dir/vendor-invoice.pdf"), "vendor-invoice.pdf")
+	testing.expect_value(t, open_file_prefer_title("file:///Users/test/audit.txt"), "audit.txt")
+	testing.expect_value(t, open_file_prefer_title("https://example.com/a.pdf"), "")
+
+	// Preview has a larger pre-existing window ("cmp-dark.png") plus the newly opened PDF ("vendor-invoice.pdf").
+	wins := [?]Cua_Window_Info{
+		make_win(301, 700, 1400, 900, true, "cmp-dark.png"),
+		make_win(302, 700, 680, 780, true, "vendor-invoice.pdf (1 page)"),
+	}
+	wid, _, matched := select_best_app_window_ex(wins[:], 700, "vendor-invoice.pdf")
+	testing.expect_value(t, wid, u32(302))
+	testing.expect_value(t, matched, true)
+
+	// Hidden file extension in window title ("audit-report" for "audit-report.txt") still matches.
+	wins2 := [?]Cua_Window_Info{
+		make_win(401, 701, 900, 700, true, "old-note.txt"),
+		make_win(402, 701, 600, 400, true, "audit-report"),
+	}
+	wid2, _, matched2 := select_best_app_window_ex(wins2[:], 701, "audit-report.txt")
+	testing.expect_value(t, wid2, u32(402))
+	testing.expect_value(t, matched2, true)
+}
+
+@(test)
+test_v2_snapshot_walker_and_dropzone_fallback :: proc(t: ^testing.T) {
+	// Snapshot walker must use O(N) leaf fast-path, skip MathJax assistive MathML, and cover >1500-line pages.
+	testing.expect(t, strings.contains(AB_SNAPSHOT_JS, "out.length > 6000"), "snapshot cap must support long pages like Wikipedia")
+	testing.expect(t, strings.contains(AB_SNAPSHOT_JS, "MJX-ASSISTIVE-MML"), "snapshot walker must skip duplicate MathJax assistive DOM")
+	testing.expect(t, strings.contains(AB_SNAPSHOT_JS, "childElementCount === 0"), "snapshot walker must short-circuit leaf elements")
+
+	// Session vision_mode flag starts false and resets cleanly on release.
+	sm: Session_Manager
+	session_manager_init(&sm, false)
+	defer session_manager_destroy(&sm)
+	s, err := session_acquire(&sm, "mock:vision-sticky", "a1")
+	testing.expect_value(t, err, "")
+	testing.expect_value(t, s.vision_mode, false)
+	s.vision_mode = true
+	testing.expect_value(t, s.vision_mode, true)
+	session_release(&sm, "mock:vision-sticky", "a1")
+	s2, err2 := session_acquire(&sm, "mock:vision-sticky", "a1")
+	testing.expect_value(t, err2, "")
+	testing.expect_value(t, s2.vision_mode, false)
+}

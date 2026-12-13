@@ -15,6 +15,8 @@ import "core:strings"
 // and AppKit is told the drop is refused, so the cursor shows no "+".
 // dragExited/dragEntered pairs (child views, a fast pass over the edge) are debounced so the veil
 // does not flicker; it fades in over 120 ms and out over 100 ms.
+// Over a surface that takes the drop, a lens bulges under the pointer (drop_lens.odin); the veil is
+// lighter then, since the pane under it is what bends.
 
 DROP_DEBOUNCE_S :: f32(0.06)
 DROP_FADE_IN_S :: f32(0.12)
@@ -251,9 +253,10 @@ drop_handle_update :: proc(x, y: f32) {
 
 // Per frame, after layout: resolve the target, tell AppKit whether it takes the drop, draw.
 drop_frame :: proc(dl: ^Draw_List, app: ^App_State, th: ^Theme, sheet: Rect, hdr_h: f32, comp_r: Rect, active_si: int, dt: f32) -> bool {
-	if !g_drop.hovering && g_drop.fade <= 0 && g_drop.leave_in <= 0 do return false
+	if !g_drop.hovering && g_drop.fade <= 0 && g_drop.leave_in <= 0 && !drop_lens_busy() do return false
 	if g_drop.hovering do drop_build_surfaces(app, &g_drop, sheet, hdr_h, comp_r, active_si)
 	anim := drop_tick(&g_drop, dt, len(app.composer_attachments))
+	anim |= drop_lens_frame(&g_drop, th, dt) // drop_lens.odin
 	when ODIN_OS == .Darwin do diri_os_set_drop_accept(g_drop.accept)
 	drop_draw(dl, &g_drop, th)
 	return anim
@@ -280,6 +283,8 @@ drop_draw :: proc(dl: ^Draw_List, s: ^Drop_Overlay, th: ^Theme) {
 	}
 	veil := surface_color(th, 1)
 	veil[3] = (th.dark ? 0.84 : 0.86) * a
+	// With the lens the pane must show through: it is what bends.
+	if !drop_lens_plain() do veil[3] = (th.dark ? 0.5 : 0.55) * a
 	// The sheet's rounded shape clipped to the pane: outer corners stay round, split seams square.
 	r := s.shown.r
 	old := clip_push(dl, r)
@@ -311,6 +316,13 @@ drop_draw :: proc(dl: ^Draw_List, s: ^Drop_Overlay, th: ^Theme) {
 
 // Routes dropped paths to the surface under (x, y). Returns false when nothing took them.
 drop_deliver :: proc(app: ^App_State, x, y: f32, paths: []string) -> bool {
+	ok := drop_deliver_paths(app, x, y, paths)
+	if ok do drop_lens_on_drop(&g_drop_lens, x, y) // the ripple; otherwise the lens relaxes
+	return ok
+}
+
+@(private = "file")
+drop_deliver_paths :: proc(app: ^App_State, x, y: f32, paths: []string) -> bool {
 	tgt := drop_resolve(g_drop.surfaces[:g_drop.surface_count], x, y)
 	split := g_drop.split
 	drop_on_drop(&g_drop)

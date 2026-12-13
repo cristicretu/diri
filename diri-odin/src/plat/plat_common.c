@@ -139,8 +139,16 @@ static DiriGlyph coverage_put(const uint8_t *px, int32_t w, int32_t h) {
     return g;
 }
 
+static void images_forget_ready(void);
+
+// A full image atlas starts over at its top-left corner. Everything already in it (pictures, icons,
+// colour emoji) is about to be drawn over, so forget it all: each is read again when next drawn.
+// Keeping the old coordinates showed a pasted screenshot where a project icon used to be.
 static void image_put(const uint8_t *rgba, int32_t w, int32_t h, float uv[4]) {
-    (void)shelf_put(&g_img_shelf, w, h, 2);
+    if (!shelf_put(&g_img_shelf, w, h, 2)) {
+        images_forget_ready();
+        atlas_reset(); // colour glyphs live in the image atlas too
+    }
     gfx_upload(1, g_img_shelf.x, g_img_shelf.y, w, h, rgba);
     uv[0] = (float)g_img_shelf.x / PLAT_ATLAS;
     uv[1] = (float)g_img_shelf.y / PLAT_ATLAS;
@@ -601,6 +609,7 @@ static DiriMetrics g_metrics;
 static DiriVoidFn g_first_cb, g_quit_fn;
 static void *g_first_ctx;
 static int32_t g_wakes_render, g_wakes_after;
+static int32_t g_timer_fires; // timed wakes that came due (headless live counts, as platform_macos.m's hl_wake(1))
 
 // Tests: only this thread's requests count, as the others belong to tests running beside it.
 static bool g_owner_only;
@@ -730,7 +739,7 @@ bool plat_tick(double *wait_ms) {
     // Take what arrived now; draw only if something on screen changed.
     if (main_ready && (!g_pump_fn || g_pump_fn())) g_dirty = true;
     if (term_ready && (!g_term_pump_fn || g_term_pump_fn())) g_dirty = true;
-    if (g_render_at && now >= g_render_at) { g_render_at = 0; g_dirty = true; }
+    if (g_render_at && now >= g_render_at) { g_render_at = 0; g_dirty = true; g_timer_fires++; }
     now = plat_now_ms();
     bool due = g_dirty;
     double wait = -1;
@@ -777,6 +786,7 @@ void diri_os_set_anim_fps(int32_t fps) { g_anim_fps = fps < 1 ? 1 : fps; }
 int32_t diri_os_anim_fps(void) { return g_anim_fps; }
 bool diri_os_window_is_key(void) { return g_key; }
 bool diri_os_app_is_active(void) { return g_key; }
+bool diri_os_window_is_shown(void) { return g_shown; }
 bool diri_os_scroller_overlay(void) { return true; }
 void diri_os_set_cursor(int32_t kind) {
     if (kind == g_cursor) return;
@@ -914,7 +924,12 @@ bool diri_os_headless_take_timer(void) {
     g_render_at = 0;
     return true;
 }
-void diri_os_headless_live_counts(int32_t *w4, int32_t *loops) { if (w4) memset(w4, 0, 16); if (loops) *loops = 0; }
+// w4 by kind: request, timer, socket, pty. The timer's is counted where plat_tick takes it, so a
+// wait that sleeps past the deadline (diri_os_headless_wait) still reports the timed wake.
+void diri_os_headless_live_counts(int32_t *w4, int32_t *loops) {
+    if (w4) { memset(w4, 0, 16); w4[1] = g_timer_fires; }
+    if (loops) *loops = 0;
+}
 void diri_os_wake_counts(int32_t *render, int32_t *after) {
     if (render) *render = g_wakes_render;
     if (after) *after = g_wakes_after;
@@ -1021,11 +1036,15 @@ int32_t diri_os_icon_file_to_png(const char *src, const char *dst) {
     return ok;
 }
 
+static void images_forget_ready(void) {
+    for (int i = 0; i < 64; i++) if (g_images[i].state == 2) g_images[i] = (ImageSlot){0}; // read again when next drawn
+    g_dirty = true;
+}
+
 void plat_gfx_lost(void) {
     atlas_reset();
     g_img_shelf = (Shelf){1, 1, 0};
-    for (int i = 0; i < 64; i++) if (g_images[i].state == 2) g_images[i] = (ImageSlot){0}; // read again when next drawn
-    g_dirty = true;
+    images_forget_ready();
 }
 
 static void image_decode(void *ctx) {
@@ -1058,8 +1077,8 @@ static void image_decode(void *ctx) {
 
 static void image_done(void *ctx) {
     ImageSlot *s = ctx;
+    if (s->px) image_put(s->px, s->pw, s->ph, s->uv); // before it is ready: a restart forgets ready ones
     s->state = s->px ? 2 : -1;
-    if (s->px) image_put(s->px, s->pw, s->ph, s->uv);
     free(s->px);
     s->px = NULL;
     diri_os_request_render();

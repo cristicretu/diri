@@ -28,6 +28,9 @@ Term_Status_Reducer :: struct {
 	has_screen_seq:        bool,
 	last_matched_rule_id:  string,
 	skip_active:           bool,
+
+	agent_seen:            bool,
+	progress_base:         u32, // osc_progress_seq when the agent last changed: older progress is another program's
 }
 
 term_reducer_cancel_idle :: proc(r: ^Term_Status_Reducer) {
@@ -150,7 +153,17 @@ term_update_agent_and_status :: proc(ts: ^Term_Session, now_sec: f32) {
 			detected = ak
 		}
 	}
+	// OSC 9;4 progress belongs to the program that sent it, and the terminal keeps the last state
+	// after that program quits: nvim 0.12 sends 9;4;0 when its plugins or language servers finish
+	// loading. Left as "cleared", it read as done on every frame between two screen scans of a
+	// Claude started later in that tab, which flipped between working and done for every turn.
+	// Cleared, error and paused only count once the current agent sent them. Working counts either
+	// way: the foreground check recognises an agent a moment after its first output.
+	if ts.reducer.agent_seen && detected != ts.agent_kind do ts.reducer.progress_base = ts.osc_progress_seq
+	ts.reducer.agent_seen = true
 	ts.agent_kind = detected
+	progress := ts.has_osc_progress &&
+	            (ts.osc_progress_seq != ts.reducer.progress_base || ts.osc_progress_state == 1 || ts.osc_progress_state == 3)
 
 	// 4. Exited is absorbing
 	if ts.exited {
@@ -162,15 +175,15 @@ term_update_agent_and_status :: proc(ts: ^Term_Session, now_sec: f32) {
 	auth := term_manifest_authority(ts.agent_kind)
 
 	// 5. Explicit OSC 9;4 error/paused or unread desktop notification -> Needs_Attention
-	if ts.osc_progress_state == 2 || ts.osc_progress_state == 4 || ts.has_unread_notify {
+	if (progress && (ts.osc_progress_state == 2 || ts.osc_progress_state == 4)) || ts.has_unread_notify {
 		term_reducer_cancel_idle(r)
 		ts.status = .Needs_Attention
 		return
 	}
 
 	// 6. Explicit OSC 9;4 active progress (1 = normal, 3 = indeterminate) or OSC 133;C (running)
-	osc_progress_working := ts.has_osc_progress && (ts.osc_progress_state == 1 || ts.osc_progress_state == 3)
-	osc_progress_cleared := ts.has_osc_progress && (ts.osc_progress_state == 0)
+	osc_progress_working := progress && (ts.osc_progress_state == 1 || ts.osc_progress_state == 3)
+	osc_progress_cleared := progress && (ts.osc_progress_state == 0)
 
 	// 7. Evaluate Diri 1.0 manifest rules for non-ProcessOnly agents
 	if auth != .Process_Only && need_scan {
@@ -179,7 +192,7 @@ term_update_agent_and_status :: proc(ts: ^Term_Session, now_sec: f32) {
 			lines,
 			title,
 			ts.osc_progress_state,
-			ts.has_osc_progress,
+			progress,
 			ts.content_seq,
 		)
 
@@ -279,7 +292,11 @@ term_update_agent_and_status :: proc(ts: ^Term_Session, now_sec: f32) {
 	}
 
 	// 9. OSC 9;4 & OSC 133 & ProcessOnly / fallback handling
-	if osc_progress_working || ts.osc133_state == .Running {
+	// OSC 133;C comes from the shell (fish 4 sends it by itself) when it starts a command. For an
+	// agent typed at that shell the command is the agent, running until it quits: it says nothing
+	// about a turn. Read as working, it overrode the screen on every frame between two scans, and
+	// an idle Claude flipped between done and working at the scan rate.
+	if osc_progress_working || (ts.osc133_state == .Running && auth == .Process_Only) {
 		term_reducer_go_working(ts, true)
 		return
 	}

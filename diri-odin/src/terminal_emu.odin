@@ -191,6 +191,7 @@ Term_Session :: struct {
 	osc_progress_state:  int, // 0=clear, 1=normal, 2=error, 3=indeterminate, 4=paused
 	osc_progress_pct:    int,
 	has_osc_progress:    bool,
+	osc_progress_seq:    u32, // bumps on every OSC 9;4: the reducer tells which program sent the last one
 	osc133_state:        Osc133_State,
 	osc133_exit_code:    int,
 
@@ -1443,6 +1444,7 @@ term_dispatch_osc :: proc(ts: ^Term_Session) {
 				ts.osc_progress_state = sv
 				ts.osc_progress_pct = pct
 				ts.has_osc_progress = true
+				ts.osc_progress_seq += 1
 				ts.content_seq += 1
 				if sv == 1 || sv == 3 {
 					ts.was_working = true
@@ -1986,13 +1988,13 @@ draw_terminal_pane :: proc(
 	_ = term_flush_expired_sync(ts, elapsed_sec)
 
 	m := term_compute_viewport_metrics(vp)
-	term_session_resize(ts, m.cols, m.rows)
+	if !g_term_draw_keep_size do term_session_resize(ts, m.cols, m.rows) // canvas.odin: a miniature never resizes
 
 	old := clip_push(dl, vp)
 	defer dl.clip = old
 
 	// Subtle OSC 9;4 progress bar along the top edge of the terminal viewport
-	if ts.osc_progress_state == 1 || ts.osc_progress_state == 2 || ts.osc_progress_state == 3 {
+	if !g_term_draw_keep_size && (ts.osc_progress_state == 1 || ts.osc_progress_state == 2 || ts.osc_progress_state == 3) {
 		pcol := (ts.osc_progress_state == 2) ? Color{0.92, 0.34, 0.34, 0.85} : th.status_active
 		if ts.osc_progress_state == 3 {
 			q0 := dl.count

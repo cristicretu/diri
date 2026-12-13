@@ -8,7 +8,7 @@ import "core:testing"
 import "core:time"
 
 // ═════════════════════════════════════════════════════════════════════════════
-// STARTING CHECKOUT (T3 Code Local / New Worktree + Base Branch Selector)
+// STARTING CHECKOUT (Local / New Worktree + Base Branch Selector)
 //
 // - Pure-filesystem .git/HEAD + refs/heads/ + packed-refs reader (< 0.1ms,
 //   zero subprocess forks on UI thread -> 0ms cold-start / switching latency!).
@@ -299,7 +299,7 @@ checkout_create_worktree_direct :: proc(repo_path, base_branch: string, seq: int
 	return strings.clone(wt_path, allocator), true
 }
 
-// Creates an isolated git worktree (T3 Code model: `~/.diri-odin/worktrees/<repo>-<slug>` on branch `diri/<slug>`)
+// Creates an isolated git worktree (`~/.diri-odin/worktrees/<repo>-<slug>` on branch `diri/<slug>`)
 // using direct-exec argv (NO shell string concatenation!). Returns the created worktree path on success.
 checkout_create_worktree :: proc(c: ^Checkout_State, repo_path: string, allocator := context.temp_allocator) -> (string, bool) {
 	if c == nil || !c.is_git_repo do return "", false

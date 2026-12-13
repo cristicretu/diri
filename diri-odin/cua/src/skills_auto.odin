@@ -698,6 +698,12 @@ skills_auto_observe :: proc(ctx: ^Mcp_Context, tool_name: string, args: json.Obj
 			if !ok_o do continue
 			op := strings.to_lower(jstr(aobj, "op"), context.temp_allocator)
 			if len(op) == 0 || op == "wait" do continue
+			if op == "key" || op == "press" {
+				kl := strings.to_lower(strings.trim_space(jstr(aobj, "key")), context.temp_allocator)
+				if kl == "arrowleft" || kl == "arrowright" || kl == "arrowup" || kl == "arrowdown" || kl == "left" || kl == "right" || kl == "up" || kl == "down" || kl == "home" || kl == "end" || kl == "pageup" || kl == "pagedown" || kl == "escape" || kl == "esc" {
+					continue
+				}
+			}
 
 			role := jstr(aobj, "role")
 			name := jstr(aobj, "name")

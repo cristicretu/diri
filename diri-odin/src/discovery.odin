@@ -8,7 +8,7 @@ import "core:testing"
 import "core:time"
 
 // ═════════════════════════════════════════════════════════════════════════════
-// NATIVE AGENT & LOCAL HISTORY DISCOVERY (inspired by T3 Code onboarding)
+// NATIVE AGENT & LOCAL HISTORY DISCOVERY
 // - Detects real installed agent CLIs (Claude, Codex, Pi, Gemini, OpenCode, Aider, Amp)
 // - Scans real Claude Code (~/.claude/projects), Codex (~/.codex/sessions), and
 //   Pi (~/.pi/agent/sessions) JSONL transcripts in milliseconds (first 8 KB only!)

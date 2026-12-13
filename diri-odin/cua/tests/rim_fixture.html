@@ -1,0 +1,26 @@
+<!doctype html>
+<meta charset="utf-8">
+<title>Order a print</title>
+<style>
+  body { margin: 0; font: 15px/1.5 -apple-system, system-ui, sans-serif; color: #1d1d1f; background: #fff; }
+  body.dark { color: #e8e8ea; background: #1c1c1e; }
+  header { padding: 18px 32px; border-bottom: 1px solid #0001; font-weight: 600; }
+  .dark header { border-color: #fff1; }
+  main { max-width: 520px; padding: 28px 32px; }
+  label { display: block; margin: 14px 0 4px; font-size: 13px; opacity: .7; }
+  input, select { width: 100%; box-sizing: border-box; padding: 8px 10px; border: 1px solid #0002; border-radius: 7px; font: inherit; background: transparent; color: inherit; }
+  .dark input, .dark select { border-color: #fff2; }
+  button { margin-top: 20px; padding: 8px 16px; border: 0; border-radius: 7px; background: #1d1d1f; color: #fff; font: inherit; }
+  .dark button { background: #e8e8ea; color: #1c1c1e; }
+  p { opacity: .75; }
+</style>
+<header>Prints</header>
+<main>
+  <h2>Order a print</h2>
+  <p>A4 matte, shipped in a flat box.</p>
+  <label for="name">Name</label><input id="name" value="Ana Popescu">
+  <label for="size">Size</label><select id="size"><option>A4</option><option>A3</option></select>
+  <label for="copies">Copies</label><input id="copies" value="2">
+  <button id="go">Place order</button>
+</main>
+<script>if (location.search === "?dark") document.body.classList.add("dark");</script>

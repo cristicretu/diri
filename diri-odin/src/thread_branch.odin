@@ -38,6 +38,7 @@ store_message_clone :: proc(m: ^Store_Message) -> Store_Message {
 		},
 	}
 	for s in m.steps do append(&c.steps, strings.clone(s))
+	for x in m.step_meta do append(&c.step_meta, x)
 	for a in m.attachments do append(&c.attachments, strings.clone(a))
 	return c
 }
@@ -56,6 +57,7 @@ store_thread_branch_clone :: proc(src: ^Store_Thread, keep: int, new_id, title: 
 		pinned     = false,
 		updated_at = diri_now_unix(),
 		perm_mode  = src.perm_mode, // a picked mode carries over; Unset keeps following the default (approvals.odin)
+		code_mode  = src.code_mode, // a branch keeps how Claude works (code_mode.odin)
 	}
 	for i in 0 ..< k do append(&t.messages, store_message_clone(&src.messages[i]))
 	return t

@@ -1,11 +1,10 @@
 package cua
 
+import "core:encoding/base64"
 import "core:encoding/json"
 import "core:fmt"
 import "core:os"
-import "core:slice"
 import "core:strings"
-import "core:sys/posix"
 import "core:time"
 
 // ═════════════════════════════════════════════════════════════════════════════
@@ -27,7 +26,7 @@ EXT_SURFACE_PREFIX  :: "tab:b"
 
 Ext_Conn :: struct {
 	sock_path:   string,
-	fd:          posix.FD,
+	fd:          Ext_Fd,
 	open:        bool,
 	rx:          [dynamic]u8,
 	browser:     string,
@@ -49,7 +48,7 @@ ext_lane :: proc() -> string {
 	for k in ([2]string{"DIRI_SESSION_ID", "DIRIJOR_SESSION_ID"}) {
 		if v := os.get_env(k, context.temp_allocator); len(v) > 0 do return v
 	}
-	return fmt.tprintf("pid-%d", posix.getpid())
+	return fmt.tprintf("pid-%d", os.get_pid())
 }
 
 ext_label :: proc() -> string {
@@ -58,41 +57,9 @@ ext_label :: proc() -> string {
 	return "Agent"
 }
 
-// Socket paths in the bridge dir, newest first.
-ext_socket_candidates :: proc(dir: string, allocator := context.temp_allocator) -> []string {
-	Cand :: struct {
-		path:  string,
-		mtime: i64,
-	}
-	entries, err := os.read_all_directory_by_path(dir, context.temp_allocator)
-	if err != nil do return nil
-	cands := make([dynamic]Cand, 0, len(entries), context.temp_allocator)
-	for fi in entries {
-		if !strings.has_suffix(fi.name, ".sock") do continue
-		append(&cands, Cand{path = fi.fullpath, mtime = time.time_to_unix_nano(fi.modification_time)})
-	}
-	slice.sort_by(cands[:], proc(a, b: Cand) -> bool { return a.mtime > b.mtime })
-	out := make([]string, len(cands), allocator)
-	for c, i in cands do out[i] = strings.clone(c.path, allocator)
-	return out
-}
-
-ext_dial :: proc(path: string) -> (fd: posix.FD, refused: bool) {
-	addr, ok := ext_sockaddr(path)
-	if !ok do return -1, false
-	fd = posix.socket(.UNIX, .STREAM)
-	if fd < 0 do return -1, false
-	if posix.connect(fd, (^posix.sockaddr)(&addr), posix.socklen_t(size_of(addr))) != .OK {
-		e := posix.errno()
-		posix.close(fd)
-		return -1, e == .ECONNREFUSED
-	}
-	return fd, false
-}
-
 @(private = "file")
 ext_conn_close :: proc(c: ^Ext_Conn) {
-	if c.open do posix.close(c.fd)
+	if c.open do ext_fd_close(c.fd)
 	delete(c.sock_path)
 	delete(c.rx)
 	delete(c.browser)
@@ -133,13 +100,12 @@ ext_conn_roundtrip :: proc(c: ^Ext_Conn, req: string, timeout_ms: int) -> (json.
 			c.open = false // a late reply would be read as the next one's
 			return nil, false
 		}
-		pfd := posix.pollfd{fd = c.fd, events = {.IN}}
-		if posix.poll(&pfd, 1, i32(left)) <= 0 do continue
-		n := posix.read(c.fd, &tmp[0], len(tmp))
-		if n <= 0 {
+		n, closed := ext_fd_read_timeout(c.fd, tmp[:], left)
+		if closed {
 			c.open = false
 			return nil, false
 		}
+		if n <= 0 do continue
 		append(&c.rx, ..tmp[:n])
 	}
 }
@@ -218,7 +184,7 @@ ext_connect :: proc() -> bool {
 			if already do continue
 
 			fd, refused := ext_dial(p)
-			if fd < 0 {
+			if !ext_fd_valid(fd) {
 				if refused do _ = os.remove(p)
 				continue
 			}
@@ -526,6 +492,57 @@ ext_observe :: proc(surface: string, mode: string, find: string, max_chars: int,
 	return ab_render_after(t, snap, find, max_chars, mode != "diff", allocator, offset), "", ""
 }
 
+Ext_Screencast_Frame :: struct {
+	ts_ms: i64,
+	data:  string, // base64 JPEG
+}
+
+ext_screencast_start :: proc(surface: string, width, height, fps: i32) -> bool {
+	c, tab, _ := ext_conn_for_surface(surface)
+	if c == nil do return false
+	extra := fmt.tprintf(`"width":%d,"height":%d,"fps":%d`, width, height, fps)
+	r := ext_with_approval(c, "screencast_start", tab, extra)
+	return r.ok
+}
+
+ext_screencast_drain :: proc(surface: string, stop := false, allocator := context.temp_allocator) -> []Ext_Screencast_Frame {
+	c, tab, _ := ext_conn_for_surface(surface)
+	if c == nil do return nil
+	op := stop ? "screencast_stop" : "screencast_drain"
+	out := make([dynamic]Ext_Screencast_Frame, 0, 16, allocator)
+	for batch in 0 ..< 20 {
+		r := ext_with_approval(c, op, tab, `"max_frames":12`)
+		if !r.ok do break
+		if fv, has_f := r.obj["frames"]; has_f {
+			if arr, is_arr := fv.(json.Array); is_arr {
+				for item in arr {
+					fo, is_obj := item.(json.Object)
+					if !is_obj do continue
+					data := ext_obj_str(fo, "data")
+					if len(data) == 0 do continue
+					ts := i64(0)
+					if tv, ok_t := fo["ts"]; ok_t {
+						#partial switch v in tv {
+						case json.Integer: ts = i64(v)
+						case json.Float:   ts = i64(v)
+						}
+					}
+					append(&out, Ext_Screencast_Frame{
+						ts_ms = ts,
+						data  = strings.clone(data, allocator),
+					})
+				}
+			}
+		}
+		more := false
+		if mv, has_m := r.obj["more"]; has_m {
+			if mb, is_b := mv.(json.Boolean); is_b do more = mb
+		}
+		if !more do break
+	}
+	return out[:]
+}
+
 @(private = "file")
 ext_is_paste_step :: proc(o: json.Object) -> (is_paste: bool, plain_only: bool) {
 	op := strings.to_lower(ext_obj_str(o, "op"), context.temp_allocator)
@@ -574,6 +591,79 @@ ext_enrich_paste_steps :: proc(actions_json: string, allocator := context.temp_a
 		if len(clip_text) > 0 do o["clipboard"] = json.String(clip_text)
 		if !plain_only && len(clip_html) > 0 do o["clipboard_html"] = json.String(clip_html)
 	}
+	raw, merr := json.marshal(arr, allocator = allocator)
+	if merr != nil do return actions_json
+	return string(raw)
+}
+
+ext_mime_for_path :: proc(path: string) -> string {
+	low := strings.to_lower(path, context.temp_allocator)
+	if strings.has_suffix(low, ".png") do return "image/png"
+	if strings.has_suffix(low, ".jpg") || strings.has_suffix(low, ".jpeg") do return "image/jpeg"
+	if strings.has_suffix(low, ".gif") do return "image/gif"
+	if strings.has_suffix(low, ".webp") do return "image/webp"
+	if strings.has_suffix(low, ".svg") do return "image/svg+xml"
+	if strings.has_suffix(low, ".pdf") do return "application/pdf"
+	if strings.has_suffix(low, ".txt") || strings.has_suffix(low, ".md") do return "text/plain"
+	if strings.has_suffix(low, ".csv") do return "text/csv"
+	if strings.has_suffix(low, ".json") do return "application/json"
+	if strings.has_suffix(low, ".zip") do return "application/zip"
+	if strings.has_suffix(low, ".mp4") do return "video/mp4"
+	return "application/octet-stream"
+}
+
+ext_basename :: proc(path: string) -> string {
+	if i := strings.last_index_byte(path, '/'); i >= 0 && i + 1 < len(path) do return path[i + 1:]
+	return path
+}
+
+// Attaches base64 file_data to `upload` steps (files <= 6 MiB) so background tabs on
+// Gmail/Slack/Linear can paste inline images or drop attachments without a hidden <input type="file">
+// and without ever triggering a native OS NSOpenPanel dialog.
+ext_enrich_upload_steps :: proc(actions_json: string, allocator := context.temp_allocator) -> string {
+	if !strings.contains(actions_json, `"upload"`) do return actions_json
+	v, perr := json.parse(transmute([]u8)actions_json, allocator = context.temp_allocator)
+	if perr != .None do return actions_json
+	arr, ok := v.(json.Array)
+	if !ok do return actions_json
+
+	modified := false
+	for item in arr {
+		o, ok_o := item.(json.Object)
+		if !ok_o do continue
+		if strings.to_lower(ext_obj_str(o, "op"), context.temp_allocator) != "upload" do continue
+		if _, exists := o["file_data"]; exists do continue
+
+		paths := make([dynamic]string, 0, 4, context.temp_allocator)
+		if pv, has_ps := o["paths"].(json.Array); has_ps {
+			for p in pv {
+				if ps, ok_s := p.(json.String); ok_s && len(ps) > 0 do append(&paths, ps)
+			}
+		} else if ps := ext_obj_str(o, "path"); len(ps) > 0 {
+			append(&paths, ps)
+		}
+		if len(paths) == 0 do continue
+
+		fdata := make([dynamic]json.Value, 0, len(paths), context.temp_allocator)
+		total_bytes := 0
+		for p in paths {
+			raw, rerr := os.read_entire_file_from_path(p, context.temp_allocator)
+			if rerr != nil || len(raw) == 0 do continue
+			if total_bytes + len(raw) > 6 * 1024 * 1024 do break
+			total_bytes += len(raw)
+			b64 := base64.encode(raw, allocator = context.temp_allocator)
+			fo := make(json.Object, 4, context.temp_allocator)
+			fo["name"] = json.String(ext_basename(p))
+			fo["mime"] = json.String(ext_mime_for_path(p))
+			fo["b64"] = json.String(b64)
+			append(&fdata, fo)
+		}
+		if len(fdata) > 0 {
+			o["file_data"] = json.Array(fdata)
+			modified = true
+		}
+	}
+	if !modified do return actions_json
 	raw, merr := json.marshal(arr, allocator = allocator)
 	if merr != nil do return actions_json
 	return string(raw)
@@ -678,6 +768,10 @@ ext_observe_ref :: proc(surface: string, ref: string, max_chars: int, allocator 
 	total_len := ext_obj_int(r.obj, "total_length")
 	s0 := ext_obj_int(r.obj, "selection_start")
 	s1 := ext_obj_int(r.obj, "selection_end")
+	sel_txt := ext_obj_str(r.obj, "selected_text")
+	fmts := ext_obj_str(r.obj, "formats")
+	states := ext_obj_str(r.obj, "states")
+	bbox := ext_obj_str(r.obj, "bbox")
 	trunc, _ := r.obj["truncated"].(json.Boolean)
 	ce, _ := r.obj["contenteditable"].(json.Boolean)
 	foc, _ := r.obj["focused"].(json.Boolean)
@@ -685,8 +779,12 @@ ext_observe_ref :: proc(surface: string, ref: string, max_chars: int, allocator 
 	strings.builder_init(&sb, allocator)
 	fmt.sbprintf(&sb, "[%s] @%s %s", surface, strings.trim_prefix(ref, "@"), role)
 	if len(lbl) > 0 do fmt.sbprintf(&sb, " %q", lbl)
+	if len(states) > 0 do fmt.sbprintf(&sb, " %s", states)
 	fmt.sbprintf(&sb, " | len=%d", total_len)
 	if s0 >= 0 do fmt.sbprintf(&sb, " | caret=%d..%d", s0, s1)
+	if len(sel_txt) > 0 do fmt.sbprintf(&sb, " | sel=%q", sel_txt)
+	if len(fmts) > 0 do fmt.sbprintf(&sb, " | fmt=%s", fmts)
+	if len(bbox) > 0 do fmt.sbprintf(&sb, " | bbox=%s", bbox)
 	if ce do strings.write_string(&sb, " | contenteditable")
 	if foc do strings.write_string(&sb, " | focused")
 	if trunc do strings.write_string(&sb, " | truncated")
@@ -705,7 +803,7 @@ ext_act :: proc(surface: string, actions_json: string, find: string, max_chars: 
 	watch_dl := !fast_batch && (strings.contains(actions_json, `"click"`) || strings.contains(actions_json, `"key"`) || strings.contains(actions_json, `"goto"`))
 	dl_before: map[string]i64
 	if watch_dl do dl_before = cua_downloads_snapshot(context.temp_allocator)
-	enriched := ext_enrich_paste_steps(actions_json, context.temp_allocator)
+	enriched := ext_enrich_upload_steps(ext_enrich_paste_steps(actions_json, context.temp_allocator), context.temp_allocator)
 	fields := fast_batch ? fmt.tprintf(`"steps":%s,"fast_batch":true`, enriched) : fmt.tprintf(`"steps":%s`, enriched)
 	r := ext_with_approval(c, "act", tab, fields, 120_000)
 	if !r.ok do return "", strings.clone(r.error, allocator)
@@ -749,6 +847,14 @@ ext_act :: proc(surface: string, actions_json: string, find: string, max_chars: 
 	}
 	strings.write_string(&sb, body)
 	return strings.to_string(sb), ""
+}
+
+// The agent let go of the tab: its cursor and edge light fade out. Best effort (an older
+// extension answers bad_op, and the light then fades on its own after 180 s idle).
+ext_release :: proc(surface: string) {
+	c, tab, _ := ext_conn_for_surface(surface)
+	if c == nil do return
+	_ = ext_call_conn(c, "release", fmt.tprintf(`"tab":%s`, tab), 3000)
 }
 
 ext_close :: proc(surface: string) -> (ok: bool, err: string) {

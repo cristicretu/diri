@@ -173,9 +173,11 @@ test_dterm_reattach_and_reboot :: proc(t: ^testing.T) {
 	c := attach(tsock, "dtc")
 	testing.expect(t, pump_until(c, "line 300", 5000))
 	dterm_client_request_resize(c, 90, 20)
-	testing.expect(t, pump_until(c, "line 1500", 5000))
+	testing.expect(t, pump_until(c, "line 1500", 30_000))
 	dterm_client_request_resize(c, 120, 40)
-	testing.expect(t, pump_until(c, "all-done", 10000))
+	// As generous as the reattach above: every line forks a printf, and a loaded Mac runs
+	// 4000 forks well past 10 s.
+	testing.expect(t, pump_until(c, "all-done", 60_000))
 	testing.expect(t, pump_until(c, "", 400))
 	if dc := daemon_term("dtc"); dc != nil {
 		testing.expect(t, dterm_snapshots_equal(c, dc.ts), "live pane equals the daemon's")

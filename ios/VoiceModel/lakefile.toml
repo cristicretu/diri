@@ -1,0 +1,5 @@
+name = "VoiceModel"
+defaultTargets = ["VoiceModel"]
+
+[[lean_lib]]
+name = "VoiceModel"

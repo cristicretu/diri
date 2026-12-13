@@ -92,7 +92,7 @@ mcp_tools_list_json :: proc() -> string {
 		`{"name":"cua_run_task","description":"Fastest way to complete any multi-step UI/browser/app task: delegates execution to Diri's fast low-effort executor (@Fast / Haiku) in the background and returns the result in one call (or runs the local zero-cost form router when already on a fast worker). Pass goal (and optional surface/host).","inputSchema":{"type":"object","properties":{"goal":{"type":"string","description":"Plain-English UI goal to complete in the background (e.g. open an app or site, click/search, and return the answer)"},"surface":{"type":"string","description":"Optional existing surface ID (omit to let the fast executor open the app/URL itself)"},"host":{"type":"string","description":"Optional SSH host alias (e.g. \"forge\")"},"agent_id":{"type":"string"},"data":{"type":"object","additionalProperties":{"type":"string"}},"max_steps":{"type":"integer"}},"required":["goal"]}},` +
 		`{"name":"cua_skills","description":"Desktop & web skills: auto-detect or learn repeatable workflows once and replay batches with 0 LLM calls. Actions: list, summary, detected, save_detected, learn, trace, save, run {app, skill, args|args_list}, forget, history, rollback, abandon.","inputSchema":{"type":"object","properties":{"action":{"type":"string","enum":["list","summary","detected","save_detected","learn","trace","save","run","forget","history","rollback","abandon"]},"host":{"type":"string","description":"Optional SSH host alias (e.g. \"forge\") to run skills on a remote host"},"app":{"type":"string","description":"App name, bundle id, or web origin (e.g. Weather, com.apple.weather, web.linear.app, https://linear.app)"},"name":{"type":"string","description":"save_detected: snake_case name for the auto-detected skill"},"skill":{"description":"Skill name (string for run/forget/history/rollback) or skill definition object (for save)"},"goal":{"type":"string","description":"learn/save_detected: one-sentence goal of the skill"},"args":{"type":"object","description":"run: parameter values for one run"},"args_list":{"type":"array","items":{"type":"object"},"description":"run: batch of up to 50 parameter objects"},"example_args":{"type":"object","description":"save: real example parameter values used to verify the skill by replaying it"},"verify":{"type":"string","enum":["full","until_last","none"],"description":"save/save_detected: verification mode (default full for save, none for save_detected; until_last for destructive skills)"},"confirm":{"type":"boolean","description":"run: required when running a destructive skill over multiple items after user approval"},"continue_on_error":{"type":"boolean","description":"run: keep going after a failed item in args_list"},"version":{"type":"integer","description":"rollback: earlier version number from history"},"agent_id":{"type":"string"}},"required":["action"]}},` +
 		`{"name":"cua_record","description":"Record a chaptered H.264 QA video of your background browser/app session so the person can watch every test inline in chat. Actions: start {title, surface?, fps?}, chapter {title, status?}, check {label, status: passed|failed|info}, stop {summary?} (returns markdown ![Title](diri-recording://<id>) to paste in your reply), status, list.","inputSchema":{"type":"object","properties":{"action":{"type":"string","enum":["start","chapter","check","stop","status","list"]},"title":{"type":"string","description":"start: recording title; chapter: test/chapter name"},"label":{"type":"string","description":"check: assertion text (e.g. \"Sorting updates table rows\")"},"status":{"type":"string","enum":["passed","failed","info"],"description":"chapter/check outcome"},"summary":{"type":"string","description":"stop: concise summary shown in the player sidebar"},"surface":{"type":"string","description":"start: optional surface ID (auto-binds to first cua_open surface if omitted)"},"fps":{"type":"integer","description":"start: target capture fps (default 8)"},"width":{"type":"integer"},"height":{"type":"integer"}},"required":["action"]}},` +
-		`{"name":"cua_act","description":"Run several steps in one call and return what changed; batch the whole sequence (fill replaces by default; mode:\"insert\"|\"start\"|\"end\" or op:\"type\" preserves text; select handles <select>, ARIA comboboxes, and macOS popups; drag supports refs/labels; upload attaches files; dialog handles/pre-arms alerts).","inputSchema":{"type":"object","properties":{"surface":{"type":"string"},"find":{"type":"string","description":"Only return lines containing this text"},"wait_for":{"type":"string","description":"Wait until this text appears after the batch before returning"},"actions":{"type":"array","items":{"type":"object","properties":{"op":{"type":"string","enum":["click","fill","type","key","scroll","swipe","drag","hover","clear","select","scroll_to","menu","wait","goto","back","upload","dialog"]},"ref":{"type":"string","description":"e12 from a browser snapshot, or 12 from a desktop tree"},"role":{"type":"string","description":"Optional semantic role (button, input, link, tab, checkbox, switch, combobox, select, row) when omitting ref"},"name":{"type":"string","description":"Optional semantic label substring when omitting ref"},"nth":{"type":"integer","description":"0-based index for semantic matches"},"from_ref":{"type":"string","description":"drag: source @ref"},"to_ref":{"type":"string","description":"drag: destination @ref"},"from_name":{"type":"string","description":"drag: source element label"},"to_name":{"type":"string","description":"drag: destination element/column label"},"from_role":{"type":"string","description":"drag: optional source role"},"to_role":{"type":"string","description":"drag: optional destination role"},"text":{"type":"string","description":"fill/type/select: value. wait: text to wait for. dialog: prompt text. menu: path"},"mode":{"type":"string","enum":["replace","insert","start","end"],"description":"fill/type: replace (default for fill), insert at caret (default for type), start, or end (preserves existing content/signatures)"},"paths":{"type":"array","items":{"type":"string"},"description":"upload: local file paths to attach to <input type=file> without opening OS dialog"},"accept":{"type":"boolean","description":"dialog: true to accept/OK (default), false to dismiss/Cancel (arms next dialog if none is open yet)"},"path":{"type":"string","description":"menu: menu bar path like \"File > Save\""},"submit":{"type":"boolean","description":"fill/type: press Enter after typing"},"key":{"type":"string","description":"Enter, Tab, Escape, Backspace, Delete, Arrow*, Home, End, F1..F12, or any char (Cmd+C/X/V/Z/A supported)"},"mods":{"type":"integer","description":"1 shift, 2 ctrl, 4 alt, 8 cmd"},"url":{"type":"string","description":"goto: URL, or back"},"dy":{"type":"number","description":"Positive scrolls down"},"dx":{"type":"number"},"x":{"type":"number"},"y":{"type":"number"},"x0":{"type":"number"},"y0":{"type":"number"},"x1":{"type":"number"},"y1":{"type":"number"},"double":{"type":"boolean"},"right":{"type":"boolean"},"duration_ms":{"type":"integer"},"trusted":{"type":"boolean","description":"Person's browser only: send this step as real input (for pages that ignore scripted events)."}},"required":["op"]}},"agent_id":{"type":"string"},"stop_on_change":{"type":"boolean"}},"required":["actions"]}},` +
+		`{"name":"cua_act","description":"Run several steps in one call and return what changed; batch the whole sequence (fill replaces by default; mode:\"insert\"|\"start\"|\"end\" or op:\"type\" preserves text; select handles <select>, ARIA comboboxes, and macOS popups; drag supports refs/labels; upload attaches files; dialog handles/pre-arms alerts).","inputSchema":{"type":"object","properties":{"surface":{"type":"string"},"find":{"type":"string","description":"Only return lines containing this text"},"wait_for":{"type":"string","description":"Wait until this text appears after the batch before returning"},"actions":{"type":"array","items":{"type":"object","properties":{"op":{"type":"string","enum":["click","fill","type","select_text","key","scroll","swipe","drag","hover","clear","select","scroll_to","menu","wait","goto","back","upload","dialog"]},"ref":{"type":"string","description":"e12 from a browser snapshot, or 12 from a desktop tree"},"role":{"type":"string","description":"Optional semantic role (button, input, link, tab, checkbox, switch, combobox, select, row) when omitting ref"},"name":{"type":"string","description":"Optional semantic label substring when omitting ref"},"nth":{"type":"integer","description":"0-based index for semantic matches"},"from_ref":{"type":"string","description":"drag: source @ref"},"to_ref":{"type":"string","description":"drag: destination @ref"},"from_name":{"type":"string","description":"drag: source element label"},"to_name":{"type":"string","description":"drag: destination element/column label"},"from_role":{"type":"string","description":"drag: optional source role"},"to_role":{"type":"string","description":"drag: optional destination role"},"from_edge":{"type":"string","enum":["center","top","bottom","left","right"],"description":"drag: anchor on source element edge (e.g. bottom to resize calendar event)"},"from_x":{"type":"number","description":"drag: 0..1 horizontal anchor fraction inside from_ref"},"from_y":{"type":"number","description":"drag: 0..1 vertical anchor fraction inside from_ref (e.g. 0.3 for 9am in a day column)"},"to_x":{"type":"number"},"to_y":{"type":"number"},"replace":{"type":"string","description":"select_text: optional replacement text (omit to leave text selected for Cmd+B/Cmd+K)"},"text":{"type":"string","description":"fill/type/select: value. wait: text to wait for. dialog: prompt text. menu: path"},"mode":{"type":"string","enum":["replace","insert","start","end"],"description":"fill/type: replace (default for fill), insert at caret (default for type), start, or end (preserves existing content/signatures)"},"select_text":{"type":"string","description":"fill/type: select this exact substring inside a field/rich-text editor (replaces only it when text is given, or leaves it selected for Cmd+B/Cmd+K/comment)"},"paths":{"type":"array","items":{"type":"string"},"description":"upload: local file paths to attach to <input type=file> without opening OS dialog"},"accept":{"type":"boolean","description":"dialog: true to accept/OK (default), false to dismiss/Cancel (arms next dialog if none is open yet)"},"path":{"type":"string","description":"menu: menu bar path like \"File > Save\""},"submit":{"type":"boolean","description":"fill/type: press Enter after typing"},"key":{"type":"string","description":"Enter, Tab, Escape, Backspace, Delete, Arrow*, Home, End, F1..F12, or any char (Cmd+C/X/V/Z/A supported)"},"mods":{"description":"1 shift, 2 ctrl, 4 alt, 8 cmd, or array like [\"cmd\",\"shift\"]"},"url":{"type":"string","description":"goto: URL, or back"},"dy":{"type":"number","description":"Positive scrolls down"},"dx":{"type":"number"},"x":{"type":"number"},"y":{"type":"number"},"x0":{"type":"number"},"y0":{"type":"number"},"x1":{"type":"number"},"y1":{"type":"number"},"double":{"type":"boolean"},"right":{"type":"boolean"},"duration_ms":{"type":"integer"},"trusted":{"type":"boolean","description":"Person's browser only: send this step as real input (for pages that ignore scripted events)."}},"required":["op"]}},"agent_id":{"type":"string"},"stop_on_change":{"type":"boolean"}},"required":["actions"]}},` +
 		`{"name":"cua_observe","description":"Read any surface (browser tab, desktop window, iPhone Mirroring, simulator). Modes: snapshot/tree (@ref view), diff, screenshot (annotate:true for Set-of-Marks), vision (OCR), or console (JS/network errors). Pass ref:\"@e5\" for full untruncated content or offset:N to paginate.","inputSchema":{"type":"object","properties":{"surface":{"type":"string"},"mode":{"type":"string","enum":["snapshot","diff","screenshot","tree","vision","console"]},"ref":{"type":"string","description":"Optional @ref to read full untruncated content and caret/selection state"},"find":{"type":"string"},"offset":{"type":"integer","description":"0-based line offset for paginating long snapshots"},"interactive_only":{"type":"boolean","description":"Desktop: show only interactive controls"},"annotate":{"type":"boolean","description":"Screenshot: overlay @ref bounding boxes (Set-of-Marks)"},"max_nodes":{"type":"integer"},"max_chars":{"type":"integer"},"agent_id":{"type":"string"}}}},` +
 		`{"name":"cua_find","description":"Find matching interactive elements on a surface by text or role and return only their @refs (minimal tokens).","inputSchema":{"type":"object","properties":{"surface":{"type":"string"},"find":{"type":"string","description":"Substring or | alternatives"},"role":{"type":"string","description":"Optional role filter (button, input, link, checkbox, row, etc.)"},"agent_id":{"type":"string"}}}},` +
 		`{"name":"cua_close","description":"Close an agent-opened browser tab, or a desktop window (pass close_app:true to quit a non-system app).","inputSchema":{"type":"object","properties":{"surface":{"type":"string"},"close_app":{"type":"boolean"}}}},` +
@@ -151,6 +151,54 @@ jref :: proc(obj: json.Object) -> (num: u16, sref: string) {
 	return jref_key(obj, "ref")
 }
 
+@(private = "file")
+parse_mod_token :: proc(tok: string) -> u8 {
+	switch strings.to_lower(strings.trim_space(tok), context.temp_allocator) {
+	case "shift":                           return 1
+	case "ctrl", "control":                 return 2
+	case "alt", "opt", "option":            return 4
+	case "cmd", "command", "meta", "super": return 8
+	}
+	return 0
+}
+
+@(private = "file")
+parse_key_and_mods :: proc(aobj: json.Object, allocator := context.temp_allocator) -> (key: string, mods: u8) {
+	raw_key := jstr(aobj, "key", "Enter")
+	mods = u8(max(0, jint(aobj, "mods", 0)))
+	if mv, ok := aobj["mods"]; ok {
+		#partial switch m in mv {
+		case json.Array:
+			for item in m {
+				if s, is_s := item.(json.String); is_s {
+					mods |= parse_mod_token(s)
+				}
+			}
+		case json.String:
+			for part in strings.split(m, "+", context.temp_allocator) {
+				mods |= parse_mod_token(part)
+			}
+		}
+	}
+	if strings.contains(raw_key, "+") && len(raw_key) > 1 {
+		parts := strings.split(raw_key, "+", context.temp_allocator)
+		if len(parts) >= 2 {
+			all_mods := true
+			parsed_m: u8 = 0
+			for i in 0 ..< len(parts) - 1 {
+				pm := parse_mod_token(parts[i])
+				if pm == 0 { all_mods = false; break }
+				parsed_m |= pm
+			}
+			if all_mods && len(parts[len(parts) - 1]) > 0 {
+				mods |= parsed_m
+				raw_key = parts[len(parts) - 1]
+			}
+		}
+	}
+	return strings.clone(raw_key, allocator), mods
+}
+
 mcp_parse_actions_array :: proc(arr: json.Array, allocator := context.temp_allocator) -> [dynamic]Action {
 	out := make([dynamic]Action, 0, len(arr), allocator)
 	for item in arr {
@@ -174,14 +222,39 @@ mcp_parse_actions_array :: proc(arr: json.Array, allocator := context.temp_alloc
 		case "fill", "type":
 			rn, rs := jref(aobj)
 			append(&out, Act_Fill{
-				ref    = rn,
-				sref   = strings.clone(rs, allocator),
-				text   = strings.clone(jstr(aobj, "text"), allocator),
-				submit = jbool(aobj, "submit", false),
-				mode   = parse_fill_mode(jstr(aobj, "mode"), op == "type"),
-				role   = strings.clone(jstr(aobj, "role"), allocator),
-				name   = strings.clone(jstr(aobj, "name"), allocator),
-				nth    = max(0, jint(aobj, "nth", 0)),
+				ref         = rn,
+				sref        = strings.clone(rs, allocator),
+				text        = strings.clone(jstr(aobj, "text"), allocator),
+				submit      = jbool(aobj, "submit", false),
+				mode        = parse_fill_mode(jstr(aobj, "mode"), op == "type"),
+				role        = strings.clone(jstr(aobj, "role"), allocator),
+				name        = strings.clone(jstr(aobj, "name"), allocator),
+				nth         = max(0, jint(aobj, "nth", 0)),
+				select_text = strings.clone(jstr(aobj, "select_text"), allocator),
+			})
+		case "select_text":
+			rn, rs := jref(aobj)
+			st := jstr(aobj, "select_text", jstr(aobj, "find"))
+			repl := jstr(aobj, "replace")
+			if len(st) > 0 {
+				_, has_find := aobj["find"]
+				if len(repl) == 0 && has_find {
+					t_str := jstr(aobj, "text")
+					if t_str != st do repl = t_str
+				}
+			} else {
+				st = jstr(aobj, "text")
+			}
+			append(&out, Act_Fill{
+				ref         = rn,
+				sref        = strings.clone(rs, allocator),
+				text        = strings.clone(repl, allocator),
+				submit      = jbool(aobj, "submit", false),
+				mode        = .Replace,
+				role        = strings.clone(jstr(aobj, "role"), allocator),
+				name        = strings.clone(jstr(aobj, "name"), allocator),
+				nth         = max(0, jint(aobj, "nth", 0)),
+				select_text = strings.clone(st, allocator),
 			})
 		case "hover":
 			rn, rs := jref(aobj)
@@ -221,10 +294,8 @@ mcp_parse_actions_array :: proc(arr: json.Array, allocator := context.temp_alloc
 			p := jstr(aobj, "path", jstr(aobj, "text"))
 			append(&out, Act_Menu{path = strings.clone(p, allocator)})
 		case "key", "press":
-			append(&out, Act_Key{
-				key  = strings.clone(jstr(aobj, "key", "Enter"), allocator),
-				mods = u8(max(0, jint(aobj, "mods", 0))),
-			})
+			k, m := parse_key_and_mods(aobj, allocator)
+			append(&out, Act_Key{key = k, mods = m})
 		case "scroll":
 			rn, rs := jref(aobj)
 			append(&out, Act_Scroll{
@@ -245,16 +316,34 @@ mcp_parse_actions_array :: proc(arr: json.Array, allocator := context.temp_alloc
 			frn, frs := jref_key(aobj, "from_ref")
 			if frn == 0 && len(frs) == 0 do frn, frs = jref(aobj)
 			trn, trs := jref_key(aobj, "to_ref")
+			_, has_dx := aobj["dx"]
+			_, has_dy := aobj["dy"]
+			_, has_fx := aobj["from_x"]
+			_, has_fy := aobj["from_y"]
+			_, has_tx := aobj["to_x"]
+			_, has_ty := aobj["to_y"]
+			_, dmods := parse_key_and_mods(aobj, context.temp_allocator)
 			append(&out, Act_Drag{
 				x0          = jf32(aobj, "x0", 0.3),
 				y0          = jf32(aobj, "y0", 0.5),
 				x1          = jf32(aobj, "x1", 0.7),
 				y1          = jf32(aobj, "y1", 0.5),
+				from_x      = jf32(aobj, "from_x", 0.5),
+				from_y      = jf32(aobj, "from_y", 0.5),
+				has_from_xy = has_fx || has_fy,
+				to_x        = jf32(aobj, "to_x", 0.5),
+				to_y        = jf32(aobj, "to_y", 0.5),
+				has_to_xy   = has_tx || has_ty,
+				dx          = jf32(aobj, "dx", 0),
+				dy          = jf32(aobj, "dy", 0),
+				has_delta   = has_dx || has_dy,
 				duration_ms = u16(max(20, jint(aobj, "duration_ms", 200))),
+				mods        = dmods,
 				from_ref    = frn,
 				from_sref   = strings.clone(frs, allocator),
 				from_role   = strings.clone(jstr(aobj, "from_role", jstr(aobj, "role")), allocator),
 				from_name   = strings.clone(jstr(aobj, "from_name", jstr(aobj, "name")), allocator),
+				from_edge   = strings.clone(jstr(aobj, "from_edge", jstr(aobj, "edge")), allocator),
 				to_ref      = trn,
 				to_sref     = strings.clone(trs, allocator),
 				to_role     = strings.clone(jstr(aobj, "to_role"), allocator),
@@ -435,7 +524,7 @@ mcp_dispatch_tool :: proc(
 		trace_backend("desktop")
 		trace_scope(.Ax)
 		q := len(find_q) > 0 ? find_q : role_q
-		text, err := registry_observe(ctx.reg, ctx.sm, surface, agent, .Tree, MAX_NODES, allocator, q, true)
+		text, err := registry_observe(ctx.reg, ctx.sm, surface, agent, .Tree, max(MAX_NODES, 400), allocator, q, true)
 		if len(err) > 0 {
 			delete(text)
 			return strings.clone(err, allocator), true
@@ -651,7 +740,9 @@ mcp_dispatch_tool :: proc(
 		}
 		trace_backend("desktop")
 		trace_scope(.Ax)
-		if !ctx.reg.mock_only do _ = desktop_offer_perms()
+		when ODIN_OS == .Darwin {
+			if !ctx.reg.mock_only do _ = desktop_offer_perms()
+		}
 		rep := open_target(ctx.reg, jstr(args, "url"), jstr(args, "app"), fg, context.temp_allocator)
 		if len(rep.app) > 0 do trace_app(rep.app)
 		if !rep.ok do return strings.clone(rep.error, allocator), true
@@ -728,6 +819,7 @@ mcp_dispatch_tool :: proc(
 			if err != "" do return strings.clone(err, allocator), true
 			return fmt.aprintf(`{{"ok":true,"slot":%d,"surface":"%s","agent":"%s","rgba":%d}}`, s.slot, s.surface_id, s.agent_id, s.rgba, allocator = allocator), false
 		case "release":
+			if ext_is_surface(surface) do ext_release(surface)
 			ok := session_release(ctx.sm, surface, agent)
 			return fmt.aprintf(`{{"ok":%s,"surface":"%s"}}`, ok ? "true" : "false", surface, allocator = allocator), false
 		case "spawn_tab":

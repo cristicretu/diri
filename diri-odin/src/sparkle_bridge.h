@@ -26,6 +26,8 @@ typedef enum {
 
 void diri_updater_adopt(id updater, id delegate, id driver);
 void diri_os_updater_check_for_updates(void);
+bool diri_os_updater_auto_checks(void);
+bool diri_os_updater_check_in_background(void);
 void diri_os_updater_install_available(void);
 int32_t diri_os_updater_state(char *out_buf, int32_t cap);
 int32_t diri_os_updater_staged(char *out_buf, int32_t cap);

@@ -263,6 +263,7 @@ phone_stop :: proc() {
 		diri_sleep_ms(2)
 	}
 	phone_remote_stop_all()
+	preview_forget_all()
 	phone_chats_reset()
 	phone_fronts_reset()
 	phone_logs_reset()

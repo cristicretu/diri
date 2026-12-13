@@ -113,6 +113,75 @@ open_is_web_url :: proc(s: string) -> bool {
 	return strings.has_prefix(l, "http://") || strings.has_prefix(l, "https://")
 }
 
+// Extracts the expected document filename (basename) when opening a local file path or file:// URL.
+open_file_prefer_title :: proc(url: string) -> string {
+	s := strings.trim_space(url)
+	if len(s) == 0 || open_is_web_url(s) do return ""
+	if strings.has_prefix(strings.to_lower(s, context.temp_allocator), "file://") {
+		s = s[7:]
+	}
+	for len(s) > 1 && s[len(s) - 1] == '/' {
+		s = s[:len(s) - 1]
+	}
+	if idx := strings.last_index_byte(s, '/'); idx >= 0 {
+		s = s[idx + 1:]
+	}
+	return s
+}
+
+@(private = "file")
+window_matches_prefer_title :: proc(title, prefer: string) -> bool {
+	if len(title) == 0 || len(prefer) == 0 do return false
+	tl := strings.to_lower(title, context.temp_allocator)
+	pl := strings.to_lower(prefer, context.temp_allocator)
+	if strings.contains(tl, pl) do return true
+	// macOS apps often hide file extensions in window titles (e.g. "vendor-invoice" for "vendor-invoice.pdf").
+	if dot := strings.last_index_byte(pl, '.'); dot >= 2 {
+		stem := pl[:dot]
+		if strings.contains(tl, stem) do return true
+	}
+	return false
+}
+
+// Picks the primary interactive window for `pid` when an app launches (skipping
+// offscreen "Save Panel Accessory View" / tiny auxiliary windows in favor of the main window).
+// When `prefer_title` is non-empty (e.g. a filename passed to cua_open), strongly prefers
+// the window displaying that document over pre-existing or restored windows of the same app.
+select_best_app_window_ex :: proc(wins: []Cua_Window_Info, pid: i32, prefer_title := "") -> (wid: u32, is_mirror: bool, matched_title: bool) {
+	best_score := -1_000_000
+	for &w in wins {
+		if w.pid != pid || w.layer != 0 do continue
+		score := 0
+		if w.is_onscreen do score += 1000
+		if w.w >= 160 && w.h >= 120 do score += 500
+		else if w.w < 100 || w.h < 80 do score -= 800
+		title := cstr_buf_to_string(w.title[:])
+		if len(title) > 0 do score += 100
+		hit_title := window_matches_prefer_title(title, prefer_title)
+		if hit_title do score += 5000
+		if strings.contains(title, "Accessory View") || strings.contains(title, "Item-0") {
+			score -= 2000
+		}
+		if title == "Open" || title == "Save" {
+			score -= 50 // prefer an actual document window over an Open/Save sheet if both exist
+		}
+		area_bonus := int(min(w.w * w.h / 10000.0, f32(400.0)))
+		score += area_bonus
+		if score > best_score {
+			best_score = score
+			wid = w.window_id
+			is_mirror = w.is_iphone_mirror
+			matched_title = hit_title
+		}
+	}
+	return wid, is_mirror, matched_title
+}
+
+select_best_app_window :: proc(wins: []Cua_Window_Info, pid: i32, prefer_title := "") -> (wid: u32, is_mirror: bool) {
+	w, m, _ := select_best_app_window_ex(wins, pid, prefer_title)
+	return w, m
+}
+
 // Opens `url` and/or `app`. Background by default: a Chrome background tab when Chrome's
 // debugging port is reachable and no app was named, else LaunchServices with activates = NO,
 // followed by the focus guard. `foreground` = true only when the person asked to see it.
@@ -158,23 +227,19 @@ open_target :: proc(
 	rep.pid = r.pid
 	rep.app = strings.clone(cstr_buf_to_string(r.app_name[:]), allocator)
 
-	// Find the opened app's primary window right away (up to 900 ms) so callers don't
+	// Find the opened app's primary window right away (up to 2500 ms) so callers don't
 	// have to spend 2 extra LLM turns on `cua_list_surfaces` + `cua_observe`.
 	if r.pid > 0 && reg != nil && !reg.mock_only {
+		prefer_title := open_file_prefer_title(url)
 		t_wait := time.tick_now()
 		win_buf: [128]Cua_Window_Info
 		for {
 			elapsed := time.duration_milliseconds(time.tick_since(t_wait))
 			n := cua_hal_list_windows(&win_buf[0], i32(len(win_buf)))
-			found_wid: u32 = 0
-			for i := 0; i < int(n); i += 1 {
-				if win_buf[i].pid == r.pid && win_buf[i].layer == 0 {
-					found_wid = win_buf[i].window_id
-					break
-				}
-			}
-			if found_wid > 0 {
-				rep.surface = fmt.aprintf("win:%d", found_wid, allocator = allocator)
+			found_wid, is_mirror, matched_title := select_best_app_window_ex(win_buf[:n], r.pid, prefer_title)
+			if found_wid > 0 && (len(prefer_title) == 0 || matched_title || elapsed >= 1500) {
+				pref := is_mirror ? "mirror" : "win"
+				rep.surface = fmt.aprintf("%s:%d", pref, found_wid, allocator = allocator)
 				// Brief settle (120ms) so self-activating apps are still caught by focus guard.
 				if !foreground && elapsed < 120 {
 					time.sleep(time.Duration(120 - int(elapsed)) * time.Millisecond)

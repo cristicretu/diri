@@ -1,6 +1,6 @@
 package diri
 
-// Per-message hover actions (T3 Code TimelineUserMessageRow / TimelineAssistantRows).
+// Per-message hover actions.
 //
 // User prompt, under the bubble:  [time] [Revert] [Edit] [Retry] [Fork] [Copy]
 // Assistant reply, on its header: [Copy] [Retry] [Fork] [Reply] [Read aloud] [time]
@@ -170,8 +170,8 @@ msg_action_label :: proc(a: Msg_Action, reading := false, confirming := false) -
 	case .Reply: return "Reply"
 	case .Read_Aloud: return reading ? "Stop reading" : "Read aloud"
 	case .Edit_Cancel: return "Cancel edit (Esc)"
-	case .Sel_Quote: return "Quote"
-	case .Sel_Copy: return "Copy"
+	case .Sel_Quote: return "Quote (Q)"
+	case .Sel_Copy: return "Copy (C)"
 	case .Sel_Read: return "Read aloud"
 	}
 	return ""
@@ -431,6 +431,34 @@ msg_actions_selection_bar :: proc(dl: ^Draw_List, app: ^App_State, vp: Rect, th:
 	push_hit(bar, .None, -1) // swallow clicks on the bar's padding
 }
 
+// Keys while the selection bar is up: Q quotes, C copies, Esc clears the selection. Any other
+// typed text goes to the composer and drops the selection, so a later c or q is just text.
+msg_sel_bar_key :: proc(app: ^App_State, ev: Event) -> bool {
+	sel := &app.words_sel
+	if sel.dragging || app.beh.overlay_count > 0 do return false
+	if _, _, _, _, ok := words_selection_bounds(sel); !ok do return false
+	#partial switch ev.kind {
+	case .Key_Down:
+		if ev.key != .Escape || ev.mods != 0 do return false
+		app.words_sel = {}
+		return true
+	case .Text:
+		if (ev.mods & (MOD_CMD | MOD_CTRL | MOD_ALT)) != 0 do return false
+		if ev.text_len == 1 {
+			switch ev.text[0] {
+			case 'q', 'Q':
+				msg_actions_run(app, .Sel_Quote, -1)
+				return true
+			case 'c', 'C':
+				msg_actions_run(app, .Sel_Copy, -1)
+				return true
+			}
+		}
+		app.words_sel = {}
+	}
+	return false
+}
+
 // Banner above the composer while a prompt is being edited.
 msg_edit_draw_banner :: proc(dl: ^Draw_List, comp_r: Rect, th: ^Theme, mx, my: f32, blocked: bool) {
 	a := &g_msg_act
@@ -568,11 +596,11 @@ msg_actions_run :: proc(app: ^App_State, act: Msg_Action, mi: int) {
 	switch act {
 	case .None, .Time, .Edit_Cancel, .Sel_Quote, .Sel_Copy, .Sel_Read:
 	case .Copy:
-		clip_set(m.text)
+		clip_set(m.from_user ? prompt_strip_side(m.text) : m.text) // side_panes.odin
 		a.copied_mi = mi
 		a.copied_t = 1.4
 	case .Edit:
-		if !thread_working(st) do msg_edit_begin(app, st.id, mi, m.text)
+		if !thread_working(st) do msg_edit_begin(app, st.id, mi, prompt_strip_side(m.text))
 	case .Retry:
 		if thread_working(st) do return
 		pi := branch_prompt_index(st.messages[:], mi)
@@ -592,8 +620,9 @@ msg_actions_run :: proc(app: ^App_State, act: Msg_Action, mi: int) {
 		a.pend_t = 0
 		a.pend_text_n = 0
 		if m.from_user {
-			k := min(len(m.text), len(a.pend_text))
-			copy(a.pend_text[:k], m.text[:k])
+			pt := prompt_strip_side(m.text)
+			k := min(len(pt), len(a.pend_text))
+			copy(a.pend_text[:k], pt[:k])
 			a.pend_text_n = k
 		}
 	case .Revert:
@@ -656,7 +685,7 @@ msg_actions_ctx_entries :: proc(app: ^App_State, mi: int, out: ^[8]Msg_Action) -
 	return n
 }
 
-msg_actions_ctx_items :: proc(app: ^App_State, out: ^[8]Ctx_Menu_Item) -> int {
+msg_actions_ctx_items :: proc(app: ^App_State, out: ^[CTX_MENU_MAX]Ctx_Menu_Item) -> int {
 	acts: [8]Msg_Action
 	mi := app.ctx_menu.target_idx
 	n := min(msg_actions_ctx_entries(app, mi, &acts), 6)
@@ -664,7 +693,7 @@ msg_actions_ctx_items :: proc(app: ^App_State, out: ^[8]Ctx_Menu_Item) -> int {
 	for i in 0 ..< n {
 		lbl := msg_action_label(acts[i], cvoice_reading(tid, mi))
 		if acts[i] == .Revert do lbl = "Revert to here"
-		out[i] = Ctx_Menu_Item{Ctx_Action(int(Ctx_Action.Msg_Action_0) + i), lbl, acts[i] == .Revert}
+		out[i] = Ctx_Menu_Item{Ctx_Action(int(Ctx_Action.Msg_Action_0) + i), lbl, acts[i] == .Revert, 0}
 	}
 	return n
 }

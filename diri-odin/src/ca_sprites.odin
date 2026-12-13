@@ -80,6 +80,24 @@ ca_sprite_apply :: proc(q: ^Quad, period: f32, curve: Ca_Curve, arg: f32) {
 	q.y += m.dy
 }
 
+// ca_marks_moved for sprites: follow the quad onto the tile, scaled, or stay as drawn if it went.
+ca_sprites_moved :: proc(dl: ^Draw_List, q0: i32, new_of: []i32, from, to: Rect, s: f32) {
+	for &sp in g_ca_sprites[:g_ca_sprite_count] {
+		if sp.dl != uintptr(dl) || sp.q < q0 do continue
+		k := new_of[sp.q - q0]
+		if k < 0 {
+			sp.dl = 0
+			continue
+		}
+		sp.q = k
+		sp.travel = Rect{to.x + (sp.travel.x - from.x) * s, to.y + (sp.travel.y - from.y) * s, sp.travel.w * s, sp.travel.h * s}
+		for i in 0 ..= CA_SPRITE_STEPS {
+			sp.dx[i] *= s
+			sp.dy[i] *= s
+		}
+	}
+}
+
 // From ca_marks_finish, once everything is drawn.
 ca_sprites_finish :: proc(main: ^Draw_List, can_host: bool) {
 	out: [CA_SPRITES_MAX]Ca_Sprite_Out

@@ -48,7 +48,7 @@ provider_name :: proc(p: Agent_Provider) -> string {
 }
 
 Followup_Mode :: enum {
-	Queue, // Default (matches T3 Code): Enter queues while running, ⌘Enter steers!
+	Queue, // Default: Enter queues while running, ⌘Enter steers!
 	Steer, // Enter steers immediately while running, ⌘Enter queues!
 }
 
@@ -67,7 +67,7 @@ Store_Prefs :: struct {
 	locale:                int,
 	alerts_on:             bool,
 	sounds_on:             bool,
-	followup_mode:         int, // 0 = Queue (T3 Code default), 1 = Steer
+	followup_mode:         int, // 0 = Queue (default), 1 = Steer
 	default_model:         string,
 	last_active_thread_id: string,
 	auto_speak:            bool, // read finished replies aloud (composer_voice.odin)
@@ -77,6 +77,7 @@ Store_Prefs :: struct {
 	notify_sounds:         string, // "Glass,Basso,Ping": finished, failed, needs input; "" name = none
 	working_mark:          Mark_Pattern, // how working marks move (mark_patterns.odin)
 	term_font_pt:          f32,    // terminal text size (term_font.odin); 0 = the default
+	screensaver_off:       bool,   // Settings › Appearance › Screensaver turned off (screensaver.odin)
 }
 
 Store_Group :: struct {
@@ -90,6 +91,7 @@ Store_Message :: struct {
 	model_id:           string,
 	text:               string,
 	steps:              [dynamic]string,
+	step_meta:          [dynamic]Step_Meta, // each step's kind, parallel to steps, may be shorter (work_log.odin)
 	attachments:        [dynamic]string,
 	started_at:         i64,
 	worked_secs:        int,
@@ -231,13 +233,17 @@ Store_Thread :: struct {
 	host:                    string,
 	remote_cwd:              string,
 	origin:                  string,
+	cwd_fixed:               bool, // moved to this Mac (machine_move.odin): turns run in `cwd`, not the folder a send names
 	pending_ask:             Pending_Ask, // question waiting for the person (ask_user.odin)
 	closed_bg:               bool, // closed while its agent works: hidden from apps, finishes into history (thread_journal.odin)
+	relay_held:              bool, // the person stopped it: replies for its agent wait for their next message (group_chat.odin)
+	relay_check:             bool, // daemon only, never saved: look for replies to give its agent (daemon_relay_pump)
 	limit:                   Thread_Limit, // paused for a usage limit (usage_limit.odin)
 	auto:                    Auto_Resume,  // its agent was killed: continues by itself (auto_resume.odin)
 	acp_agent:               string, // ACP agent model ID that owns acp_sid (acp_driver.odin)
 	acp_sid:                 string, // that agent's ACP sessionId, for session/load
 	perm_mode:               Perm_Mode,             // approvals.odin; Unset = project default
+	code_mode:               bool,                  // Claude Code Mode, fixed once its session starts (code_mode.odin)
 	tool_approvals:          [dynamic]Tool_Approval, // queued permission requests (approvals.odin)
 	// From the daemon only, never saved (live_turns.odin); `running` = the main agent is in a turn
 	background:              bool, // ... it is not, but subagents or commands it started are
@@ -245,6 +251,7 @@ Store_Thread :: struct {
 	steer_ok:                bool, // a steer would not have to wait
 	live_from:               int,  // first message of the running process, -1 = none
 	turn_by:                 string, // session that started the latest turn; "" = the person, a schedule or an event (term_family.odin)
+	task_by:                 string, // who gave its agent the work it is on: "" = the person, or its parent session (group_chat.odin)
 	// In the app only: what of `messages` has arrived (state_tail.odin)
 	wire:                    Thread_Wire,
 	load_from:               int, // messages below this are still to be fetched
@@ -296,6 +303,7 @@ store_message_destroy :: proc(m: ^Store_Message) {
 	delete(m.text)
 	for s in m.steps do delete(s)
 	delete(m.steps)
+	delete(m.step_meta)
 	for a in m.attachments do delete(a)
 	delete(m.attachments)
 	message_mention_info_destroy(&m.mention)
@@ -326,6 +334,7 @@ store_thread_destroy :: proc(t: ^Store_Thread) {
 	delete(t.acp_agent)
 	delete(t.acp_sid)
 	delete(t.turn_by)
+	delete(t.task_by)
 	pending_ask_destroy(&t.pending_ask)
 	approvals_thread_destroy(t)
 	for &m in t.messages do store_message_destroy(&m)
@@ -475,6 +484,7 @@ json_write_prefs :: proc(sb: ^strings.Builder, p: ^Store_Prefs) {
 	if p.theme_auto do strings.write_string(sb, ",\"theme_auto\":true")
 	if p.start_in_terminal do strings.write_string(sb, ",\"start_in_terminal\":true")
 	if p.confirm_close do strings.write_string(sb, ",\"confirm_close\":true")
+	if p.screensaver_off do strings.write_string(sb, ",\"screensaver_off\":true")
 	if len(p.theme_id) > 0 {
 		strings.write_string(sb, ",\"theme_id\":")
 		json_write_str(sb, p.theme_id)
@@ -506,6 +516,7 @@ store_message_write_json :: proc(sb: ^strings.Builder, m: ^Store_Message) {
 		json_write_str(sb, st)
 	}
 	strings.write_byte(sb, ']')
+	store_write_step_meta(sb, m.step_meta[:], len(m.steps))
 	if len(m.attachments) > 0 {
 		strings.write_string(sb, ",\"attachments\":[")
 		for att, ai in m.attachments {
@@ -626,14 +637,21 @@ store_state_write_json :: proc(sb: ^strings.Builder, s: ^Store_State, include_ru
 			strings.write_string(sb, ",\"origin\":")
 			json_write_str(sb, t.origin)
 		}
+		if t.relay_held do strings.write_string(sb, ",\"relay_held\":true")
+		if t.cwd_fixed do strings.write_string(sb, ",\"cwd_fixed\":true")
 		if len(t.turn_by) > 0 {
 			strings.write_string(sb, ",\"turn_by\":")
 			json_write_str(sb, t.turn_by)
+		}
+		if len(t.task_by) > 0 {
+			strings.write_string(sb, ",\"task_by\":")
+			json_write_str(sb, t.task_by)
 		}
 		ask_write_thread_json(sb, &t)
 		limit_write_thread_json(sb, &t) // usage_limit.odin
 		acp_write_thread_json(sb, &t) // acp_driver.odin
 		approvals_write_thread_json(sb, &t, for_clients)
+		code_mode_write_thread_json(sb, &t)
 		msg_from := state_tail_write(sb, &t, tail) // state_tail.odin
 		strings.write_string(sb, ",\"messages\":[")
 		for &m, mi in t.messages[msg_from:] {
@@ -763,6 +781,7 @@ store_prefs_from_json :: proc(obj: json.Object, p: ^Store_Prefs) {
 	p.onboarding_completed = json_obj_bool(obj, "onboarding_completed", p.onboarding_completed)
 	p.start_in_terminal = json_obj_bool(obj, "start_in_terminal", p.start_in_terminal)
 	p.confirm_close = json_obj_bool(obj, "confirm_close", p.confirm_close)
+	p.screensaver_off = json_obj_bool(obj, "screensaver_off", p.screensaver_off)
 	p.dark_mode = json_obj_bool(obj, "dark_mode", p.dark_mode)
 	p.theme_preset = clamp(json_obj_int(obj, "theme_preset", p.theme_preset), 0, 5)
 	p.tint_surfaces = json_obj_bool(obj, "tint_surfaces", p.tint_surfaces)
@@ -821,6 +840,7 @@ store_message_from_json :: proc(mobj: json.Object) -> Store_Message {
 			}
 		}
 	}
+	store_read_step_meta(mobj, "step_meta", &msg)
 	if av, aok := mobj["attachments"]; aok {
 		if aarr, is_aa := av.(json.Array); is_aa {
 			for aitem in aarr {
@@ -902,12 +922,16 @@ store_state_parse_obj :: proc(root: json.Object, out: ^Store_State) -> bool {
 						remote_cwd              = strings.clone(json_obj_str(tobj, "remote_cwd", "")),
 						origin                  = strings.clone(json_obj_str(tobj, "origin", "")),
 						closed_bg               = json_obj_bool(tobj, "closed_bg", false),
+						relay_held              = json_obj_bool(tobj, "relay_held", false),
+						cwd_fixed               = json_obj_bool(tobj, "cwd_fixed", false),
 						turn_by                 = strings.clone(json_obj_str(tobj, "turn_by", "")),
+						task_by                 = strings.clone(json_obj_str(tobj, "task_by", "")),
 					}
 					ask_parse_thread_json(tobj, &th)
 					limit_parse_thread_json(tobj, &th) // usage_limit.odin
 					acp_parse_thread_json(tobj, &th) // acp_driver.odin
 					approvals_parse_thread_json(tobj, &th)
+					code_mode_parse_thread_json(tobj, &th)
 					state_tail_parse_thread(tobj, &th) // state_tail.odin
 					if mv, mok := tobj["messages"]; mok {
 						if marr, is_ma := mv.(json.Array); is_ma {
@@ -1071,4 +1095,30 @@ test_state_store_roundtrip_and_atomic_save :: proc(t: ^testing.T) {
 	testing.expect_value(t, len(loaded.threads[0].messages), 1)
 	testing.expect_value(t, len(loaded.threads[0].messages[0].steps), 1)
 	testing.expect_value(t, loaded.threads[0].messages[0].steps[0], "Read src/main.odin")
+}
+
+// `"step_meta":["n","c","e+12-3",…]`, one token per step, written only when some kind is known.
+// Older builds ignore the key; a message without it reads kinds from labels (work_log.odin).
+store_write_step_meta :: proc(sb: ^strings.Builder, metas: []Step_Meta, n_steps: int, key := "step_meta") {
+	n := min(len(metas), n_steps)
+	for n > 0 && metas[n - 1].kind == .Unknown do n -= 1
+	if n == 0 do return
+	fmt.sbprintf(sb, ",\"%s\":[", key)
+	buf: [32]u8
+	for m, i in metas[:n] {
+		if i > 0 do strings.write_byte(sb, ',')
+		json_write_str(sb, step_meta_token(m, buf[:]))
+	}
+	strings.write_byte(sb, ']')
+}
+
+store_read_step_meta :: proc(obj: json.Object, key: string, msg: ^Store_Message) {
+	arr, ok := obj[key].(json.Array)
+	if !ok do return
+	clear(&msg.step_meta)
+	for v, i in arr {
+		if i >= len(msg.steps) do break
+		s, _ := v.(json.String)
+		append(&msg.step_meta, step_meta_parse(s))
+	}
 }

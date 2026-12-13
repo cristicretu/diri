@@ -2,7 +2,7 @@ package diri
 
 import "core:fmt"
 
-// Settings › About, first row: the version on the left; on the right, in one place, what can be done
+// Settings › General, last row (About was folded into it): the version on the left; on the right, in one place, what can be done
 // about updates or what is going on. Sparkle's answers arrive as a state (sparkle_bridge.m), never
 // as a window. An update that is ready also has its note (update_ready.odin).
 
@@ -128,8 +128,16 @@ update_row_press :: proc(app: ^App_State) {
 	updater_sync(&app.updater)
 }
 
+// About is the bottom of General: open General on its main view, scrolled to the version.
 settings_open_about :: proc(app: ^App_State, dlg_r, from: Rect) {
-	app.settings_tab = SETTINGS_TAB_ABOUT
+	settings_open_tab(app, 0, dlg_r, from)
+	g_set_gen.sub = .None
+	app.settings_scroll.offset = 1e6 // clamped to the end when drawn
+}
+
+settings_open_tab :: proc(app: ^App_State, tab: int, dlg_r, from: Rect) {
+	if tab != app.settings_tab do app.settings_scroll.offset = 0
+	app.settings_tab = tab
 	if behavior_is_open(&app.beh, ID_SETTINGS_DIALOG) do return
 	if behavior_open_overlay(&app.beh, Overlay_Layer {
 		id = ID_SETTINGS_DIALOG, kind = .Modal,

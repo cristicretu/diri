@@ -1,0 +1,1795 @@
+// Native Windows HAL shim for diri-cua:
+//   - Window enumeration (EnumWindows + DwmGetWindowAttribute(DWMWA_CLOAKED) + QueryFullProcessImageNameW)
+//   - Semantic UI tree & zero-focus-steal actions via Windows UI Automation (IUIAutomation COM API)
+//   - Background Win32 PostMessageW input (zero SetForegroundWindow) + focus-steal guard
+//   - Background/occluded screenshots via PrintWindow(PW_RENDERFULLCONTENT) + WIC JPEG encoder
+//   - Native Win32 Clipboard + Registry Native Messaging Host registration helper
+//
+// Compiles cleanly with MSVC/clang-cl/clang (--target=x86_64-pc-windows-msvc) and zig cc.
+
+#define COBJMACROS
+#define WIN32_LEAN_AND_MEAN
+#ifndef UNICODE
+#define UNICODE
+#endif
+#ifndef _UNICODE
+#define _UNICODE
+#endif
+#ifndef _CRT_SECURE_NO_WARNINGS
+#define _CRT_SECURE_NO_WARNINGS
+#endif
+
+#include "cua_shims.h"
+
+#include <windows.h>
+#include <dwmapi.h>
+#include <psapi.h>
+#include <ole2.h>
+#include <oleauto.h>
+#include <uiautomation.h>
+#include <wincodec.h>
+#include <shellapi.h>
+#include <ctype.h>
+#include <math.h>
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+
+#ifndef PW_RENDERFULLCONTENT
+#define PW_RENDERFULLCONTENT 0x00000002
+#endif
+#ifndef DWMWA_EXTENDED_FRAME_BOUNDS
+#define DWMWA_EXTENDED_FRAME_BOUNDS 9
+#endif
+#ifndef DWMWA_CLOAKED
+#define DWMWA_CLOAKED 14
+#endif
+
+// ── String & UTF-8 / UTF-16 Helpers ──────────────────────────────────────────
+
+static void copy_str(char *dst, int32_t cap, const char *src) {
+    if (!dst || cap <= 0) return;
+    if (!src) { dst[0] = '\0'; return; }
+    size_t n = strlen(src);
+    if (n >= (size_t)cap) n = (size_t)cap - 1;
+    memcpy(dst, src, n);
+    dst[n] = '\0';
+}
+
+static int32_t wide_to_utf8(const wchar_t *w, char *out, int32_t cap) {
+    if (!out || cap <= 0) return 0;
+    if (!w || !w[0]) { out[0] = '\0'; return 0; }
+    int n = WideCharToMultiByte(CP_UTF8, 0, w, -1, out, cap, NULL, NULL);
+    if (n <= 0) {
+        out[0] = '\0';
+        return 0;
+    }
+    return (int32_t)(n - 1);
+}
+
+static int32_t utf8_to_wide(const char *s, wchar_t *out, int32_t cap) {
+    if (!out || cap <= 0) return 0;
+    if (!s || !s[0]) { out[0] = 0; return 0; }
+    int n = MultiByteToWideChar(CP_UTF8, 0, s, -1, out, cap);
+    if (n <= 0) {
+        out[0] = 0;
+        return 0;
+    }
+    return (int32_t)(n - 1);
+}
+
+static bool ascii_icontains(const char *hay, const char *needle) {
+    if (!hay || !needle || !needle[0]) return false;
+    size_t nl = strlen(needle);
+    for (const char *p = hay; *p; p++) {
+        size_t i = 0;
+        while (i < nl && p[i] && tolower((unsigned char)p[i]) == tolower((unsigned char)needle[i])) i++;
+        if (i == nl) return true;
+    }
+    return false;
+}
+
+static bool ascii_ieq(const char *a, const char *b) {
+    if (!a || !b) return false;
+    while (*a && *b) {
+        if (tolower((unsigned char)*a) != tolower((unsigned char)*b)) return false;
+        a++; b++;
+    }
+    return *a == 0 && *b == 0;
+}
+
+static bool file_exists_w(const wchar_t *path) {
+    if (!path || !path[0]) return false;
+    DWORD attr = GetFileAttributesW(path);
+    return attr != INVALID_FILE_ATTRIBUTES && (attr & FILE_ATTRIBUTE_DIRECTORY) == 0;
+}
+
+static void clean_text_inplace(char *s) {
+    if (!s) return;
+    char *r = s, *w = s;
+    bool prev_sp = true;
+    while (*r) {
+        unsigned char c = (unsigned char)*r++;
+        if (c == '\r' || c == '\n' || c == '\t' || c == ' ') {
+            if (!prev_sp) { *w++ = ' '; prev_sp = true; }
+        } else if (c >= 0x20) {
+            *w++ = (char)c;
+            prev_sp = false;
+        }
+    }
+    while (w > s && *(w - 1) == ' ') w--;
+    *w = '\0';
+}
+
+// ── COM / IUIAutomation Lazy Init ────────────────────────────────────────────
+
+static bool           g_com_init = false;
+static IUIAutomation *g_uia      = NULL;
+
+static void ensure_com(void) {
+    if (!g_com_init) {
+        HRESULT hr = CoInitializeEx(NULL, COINIT_APARTMENTTHREADED);
+        if (SUCCEEDED(hr) || hr == RPC_E_CHANGED_MODE) {
+            g_com_init = true;
+        }
+    }
+}
+
+static IUIAutomation *ensure_uia(void) {
+    ensure_com();
+    if (!g_uia) {
+        HRESULT hr = CoCreateInstance(
+            &CLSID_CUIAutomation,
+            NULL,
+            CLSCTX_INPROC_SERVER,
+            &IID_IUIAutomation,
+            (void **)&g_uia
+        );
+        if (FAILED(hr)) g_uia = NULL;
+    }
+    return g_uia;
+}
+
+// ── Process & Window Helpers ─────────────────────────────────────────────────
+
+static HWND wid_to_hwnd(uint32_t wid) {
+    if (wid == 0) return NULL;
+    HWND h = (HWND)(uintptr_t)wid;
+    return IsWindow(h) ? h : NULL;
+}
+
+static uint32_t hwnd_to_wid(HWND hwnd) {
+    return (uint32_t)(uintptr_t)hwnd;
+}
+
+static bool get_window_rect_clean(HWND hwnd, RECT *out) {
+    if (!hwnd || !out) return false;
+    RECT r = {0};
+    if (SUCCEEDED(DwmGetWindowAttribute(hwnd, DWMWA_EXTENDED_FRAME_BOUNDS, &r, sizeof(r))) &&
+        (r.right - r.left) > 0 && (r.bottom - r.top) > 0) {
+        *out = r;
+        return true;
+    }
+    if (GetWindowRect(hwnd, &r)) {
+        *out = r;
+        return true;
+    }
+    return false;
+}
+
+static bool is_window_cloaked(HWND hwnd) {
+    DWORD cloaked = 0;
+    if (SUCCEEDED(DwmGetWindowAttribute(hwnd, DWMWA_CLOAKED, &cloaked, sizeof(cloaked)))) {
+        return cloaked != 0;
+    }
+    return false;
+}
+
+static bool fill_window_info(HWND hwnd, CuaWindowInfo *out, bool strict_filter) {
+    if (!hwnd || !out || !IsWindow(hwnd)) return false;
+    if (strict_filter) {
+        if (!IsWindowVisible(hwnd)) return false;
+        if (IsIconic(hwnd)) return false;
+        if (is_window_cloaked(hwnd)) return false;
+        LONG_PTR ex = GetWindowLongPtrW(hwnd, GWL_EXSTYLE);
+        LONG_PTR st = GetWindowLongPtrW(hwnd, GWL_STYLE);
+        if ((ex & WS_EX_TOOLWINDOW) && !(st & WS_CAPTION)) return false;
+        if (ex & WS_EX_NOACTIVATE) {
+            // Skip invisible helper/overlay windows
+            if (!(st & WS_CAPTION)) return false;
+        }
+    }
+
+    RECT r;
+    if (!get_window_rect_clean(hwnd, &r)) return false;
+    float w = (float)(r.right - r.left);
+    float h = (float)(r.bottom - r.top);
+    if (strict_filter && (w < 40.0f || h < 30.0f)) return false;
+
+    wchar_t wtitle[256] = {0};
+    GetWindowTextW(hwnd, wtitle, (int)(sizeof(wtitle) / sizeof(wtitle[0])));
+    char title[256] = {0};
+    wide_to_utf8(wtitle, title, (int32_t)sizeof(title));
+    if (strict_filter) {
+        if (!title[0]) return false;
+        if (strcmp(title, "Program Manager") == 0 ||
+            strcmp(title, "Windows Input Experience") == 0 ||
+            strcmp(title, "Default IME") == 0 ||
+            strcmp(title, "MSCTFIME UI") == 0) {
+            return false;
+        }
+    }
+
+    DWORD pid = 0;
+    GetWindowThreadProcessId(hwnd, &pid);
+
+    memset(out, 0, sizeof(*out));
+    out->window_id = hwnd_to_wid(hwnd);
+    out->pid = (int32_t)pid;
+    out->x = (float)r.left;
+    out->y = (float)r.top;
+    out->w = w;
+    out->h = h;
+    out->is_onscreen = IsWindowVisible(hwnd) && !IsIconic(hwnd) && !is_window_cloaked(hwnd);
+    copy_str(out->title, (int32_t)sizeof(out->title), title);
+
+    if (pid > 0) {
+        cua_hal_app_name((int32_t)pid, out->app_name, (int32_t)sizeof(out->app_name));
+    }
+    if (!out->app_name[0]) copy_str(out->app_name, (int32_t)sizeof(out->app_name), "Window");
+    if (!out->title[0]) copy_str(out->title, (int32_t)sizeof(out->title), out->app_name);
+
+    char bid[128];
+    snprintf(bid, sizeof(bid), "win.%s", out->app_name);
+    copy_str(out->bundle_id, (int32_t)sizeof(out->bundle_id), bid);
+
+    if (ascii_icontains(out->app_name, "chrome") ||
+        ascii_icontains(out->app_name, "msedge") ||
+        ascii_icontains(out->app_name, "brave") ||
+        ascii_icontains(out->app_name, "chromium") ||
+        ascii_icontains(out->app_name, "vivaldi") ||
+        ascii_icontains(out->app_name, "electron")) {
+        out->is_chromium = true;
+    }
+    return true;
+}
+
+typedef struct {
+    CuaWindowInfo *out;
+    int32_t        cap;
+    int32_t        count;
+} EnumWinCtx;
+
+static BOOL CALLBACK enum_windows_cb(HWND hwnd, LPARAM lparam) {
+    EnumWinCtx *ctx = (EnumWinCtx *)lparam;
+    if (ctx->count >= ctx->cap) return FALSE;
+    CuaWindowInfo info;
+    if (fill_window_info(hwnd, &info, true)) {
+        ctx->out[ctx->count++] = info;
+    }
+    return TRUE;
+}
+
+// ── Permissions, RSS, Focus Watch ────────────────────────────────────────────
+
+CuaPermissions cua_hal_check_permissions(void) {
+    CuaPermissions p = {0};
+    p.accessibility = ensure_uia() != NULL;
+    p.screen_recording = true;
+    p.skylight = true; // Win32 PostMessageW + UIA background patterns available without special entitlements
+    return p;
+}
+
+uint64_t cua_hal_process_rss_bytes(void) {
+    PROCESS_MEMORY_COUNTERS pmc;
+    memset(&pmc, 0, sizeof(pmc));
+    if (GetProcessMemoryInfo(GetCurrentProcess(), &pmc, sizeof(pmc))) {
+        return (uint64_t)pmc.WorkingSetSize;
+    }
+    return 0;
+}
+
+bool cua_hal_skylight_available(void) { return true; }
+
+double cua_hal_hid_typing_idle_sec(void) {
+    LASTINPUTINFO lii;
+    lii.cbSize = sizeof(lii);
+    if (!GetLastInputInfo(&lii)) return 999.0;
+    DWORD now = GetTickCount();
+    DWORD diff = now - lii.dwTime;
+    return (double)diff / 1000.0;
+}
+
+bool cua_hal_wait_hid_typing_quiet(int32_t quiet_ms, int32_t max_wait_ms) {
+    (void)quiet_ms; (void)max_wait_ms;
+    return true;
+}
+
+bool cua_hal_is_security_prompt_pid(int32_t pid) {
+    char name[128] = {0};
+    if (cua_hal_app_name(pid, name, (int32_t)sizeof(name)) <= 0) return false;
+    return ascii_ieq(name, "consent") || ascii_ieq(name, "CredentialUIBroker");
+}
+
+typedef struct {
+    HWND    prior_hwnd;
+    int32_t prior_pid;
+    int32_t target_pid;
+    bool    active;
+} WinFocusWatch;
+
+static WinFocusWatch g_focus_watch = {0};
+
+uint64_t cua_hal_focus_watch_begin(int32_t prior_pid, int32_t target_pid) {
+    HWND fg = GetForegroundWindow();
+    DWORD fg_pid = 0;
+    if (fg) GetWindowThreadProcessId(fg, &fg_pid);
+    g_focus_watch.prior_hwnd = fg;
+    g_focus_watch.prior_pid = prior_pid > 0 ? prior_pid : (int32_t)fg_pid;
+    g_focus_watch.target_pid = target_pid;
+    g_focus_watch.active = g_focus_watch.prior_pid > 0 && g_focus_watch.prior_pid != target_pid;
+    return g_focus_watch.active ? 1ULL : 0ULL;
+}
+
+void cua_hal_focus_watch_end(uint64_t watch_id, bool *out_taken, bool *out_restored) {
+    if (out_taken) *out_taken = false;
+    if (out_restored) *out_restored = false;
+    if (watch_id == 0 || !g_focus_watch.active) return;
+    g_focus_watch.active = false;
+    int32_t now_pid = cua_hal_frontmost_pid();
+    if (now_pid > 0 && now_pid == g_focus_watch.target_pid && now_pid != g_focus_watch.prior_pid) {
+        if (out_taken) *out_taken = true;
+        bool restored = false;
+        if (g_focus_watch.prior_hwnd && IsWindow(g_focus_watch.prior_hwnd)) {
+            restored = SetForegroundWindow(g_focus_watch.prior_hwnd) != FALSE;
+        } else {
+            restored = cua_hal_activate_pid(g_focus_watch.prior_pid);
+        }
+        if (out_restored) *out_restored = restored;
+    }
+}
+
+int32_t cua_hal_list_windows(CuaWindowInfo *out, int32_t cap) {
+    if (!out || cap <= 0) return 0;
+    EnumWinCtx ctx = { out, cap, 0 };
+    EnumWindows(enum_windows_cb, (LPARAM)&ctx);
+    return ctx.count;
+}
+
+bool cua_hal_get_window_info(uint32_t window_id, CuaWindowInfo *out) {
+    HWND hwnd = wid_to_hwnd(window_id);
+    if (!hwnd || !out) return false;
+    return fill_window_info(hwnd, out, false);
+}
+
+// ── UI Automation Semantic Tree & Live Element Cache ─────────────────────────
+
+#define UIA_CACHE_CAP 512
+
+typedef struct {
+    uint64_t              native_id;
+    IUIAutomationElement *elem;
+    HWND                  hwnd;
+    float                 x, y, w, h;
+    uint8_t               role;
+} UiaCachedNode;
+
+static uint64_t      g_uia_next_id    = 1;
+static int32_t       g_uia_cached_pid = 0;
+static uint32_t      g_uia_cached_wid = 0;
+static int32_t       g_uia_cache_cnt  = 0;
+static UiaCachedNode g_uia_cache[UIA_CACHE_CAP];
+
+static void uia_clear_cache(void) {
+    for (int32_t i = 0; i < g_uia_cache_cnt; i++) {
+        if (g_uia_cache[i].elem) {
+            IUIAutomationElement_Release(g_uia_cache[i].elem);
+            g_uia_cache[i].elem = NULL;
+        }
+    }
+    g_uia_cache_cnt = 0;
+    g_uia_cached_pid = 0;
+    g_uia_cached_wid = 0;
+}
+
+static const UiaCachedNode *uia_find_cached(int32_t pid, uint64_t native_id) {
+    if (native_id == 0) return NULL;
+    if (pid > 0 && g_uia_cached_pid > 0 && g_uia_cached_pid != pid) return NULL;
+    for (int32_t i = 0; i < g_uia_cache_cnt; i++) {
+        if (g_uia_cache[i].native_id == native_id) return &g_uia_cache[i];
+    }
+    return NULL;
+}
+
+static uint8_t uia_map_role(CONTROLTYPEID ct) {
+    switch (ct) {
+    case UIA_ButtonControlTypeId:
+    case UIA_SplitButtonControlTypeId:   return CUA_ROLE_BUTTON;
+    case UIA_HyperlinkControlTypeId:     return CUA_ROLE_LINK;
+    case UIA_EditControlTypeId:
+    case UIA_DocumentControlTypeId:
+    case UIA_SpinnerControlTypeId:       return CUA_ROLE_TEXT_FIELD;
+    case UIA_CheckBoxControlTypeId:
+    case UIA_RadioButtonControlTypeId:   return CUA_ROLE_CHECKBOX;
+    case UIA_ComboBoxControlTypeId:
+    case UIA_ListControlTypeId:          return CUA_ROLE_SELECT;
+    case UIA_TabItemControlTypeId:       return CUA_ROLE_TAB;
+    case UIA_MenuItemControlTypeId:      return CUA_ROLE_MENU_ITEM;
+    case UIA_ImageControlTypeId:         return CUA_ROLE_IMAGE;
+    case UIA_TextControlTypeId:          return CUA_ROLE_STATIC_TEXT;
+    case UIA_ScrollBarControlTypeId:     return CUA_ROLE_SCROLL_AREA;
+    case UIA_SliderControlTypeId:        return CUA_ROLE_SLIDER;
+    case UIA_DataGridControlTypeId:
+    case UIA_TableControlTypeId:         return CUA_ROLE_TABLE;
+    case UIA_DataItemControlTypeId:
+    case UIA_ListItemControlTypeId:      return CUA_ROLE_ROW;
+    case UIA_MenuControlTypeId:
+    case UIA_MenuBarControlTypeId:       return CUA_ROLE_MENU;
+    case UIA_TreeItemControlTypeId:      return CUA_ROLE_DISCLOSURE;
+    case UIA_WindowControlTypeId:        return CUA_ROLE_DIALOG;
+    default:                             return CUA_ROLE_GENERIC;
+    }
+}
+
+typedef struct {
+    IUIAutomationTreeWalker *walker;
+    CuaRawNode              *out;
+    int32_t                  cap;
+    int32_t                  count;
+    int32_t                  max_depth;
+    ULONGLONG                deadline;
+    float                    win_x, win_y, win_w, win_h;
+} UiaWalkCtx;
+
+static void uia_walk(UiaWalkCtx *ctx, IUIAutomationElement *elem, uint16_t parent_idx, int32_t depth) {
+    if (!elem || ctx->count >= ctx->cap || depth > ctx->max_depth) return;
+    if (GetTickCount64() > ctx->deadline) return;
+
+    BOOL offscreen = FALSE;
+    if (depth > 0 && SUCCEEDED(IUIAutomationElement_get_CurrentIsOffscreen(elem, &offscreen)) && offscreen) {
+        return;
+    }
+
+    CONTROLTYPEID ct = 0;
+    IUIAutomationElement_get_CurrentControlType(elem, &ct);
+    uint8_t role = uia_map_role(ct);
+
+    // Skip standard window titlebar chrome buttons if labeled Minimize/Maximize/Close
+    BSTR bname = NULL;
+    char label[160] = {0};
+    if (SUCCEEDED(IUIAutomationElement_get_CurrentName(elem, &bname)) && bname) {
+        wide_to_utf8(bname, label, (int32_t)sizeof(label));
+        SysFreeString(bname);
+        clean_text_inplace(label);
+    }
+
+    RECT br = {0};
+    IUIAutomationElement_get_CurrentBoundingRectangle(elem, &br);
+    float nx = 0.0f, ny = 0.0f, nw = 0.0f, nh = 0.0f;
+    if (ctx->win_w > 0.0f && ctx->win_h > 0.0f && br.right > br.left && br.bottom > br.top) {
+        nx = ((float)br.left - ctx->win_x) / ctx->win_w;
+        ny = ((float)br.top - ctx->win_y) / ctx->win_h;
+        nw = (float)(br.right - br.left) / ctx->win_w;
+        nh = (float)(br.bottom - br.top) / ctx->win_h;
+        if (nx < 0.0f) { nw += nx; nx = 0.0f; }
+        if (ny < 0.0f) { nh += ny; ny = 0.0f; }
+        if (nx > 1.0f) nx = 1.0f;
+        if (ny > 1.0f) ny = 1.0f;
+        if (nw < 0.0f) nw = 0.0f;
+        if (nh < 0.0f) nh = 0.0f;
+        if (nx + nw > 1.0f) nw = 1.0f - nx;
+        if (ny + nh > 1.0f) nh = 1.0f - ny;
+    }
+
+    uint16_t flags = 0;
+    BOOL bval = FALSE;
+    if (SUCCEEDED(IUIAutomationElement_get_CurrentIsKeyboardFocusable(elem, &bval)) && bval) flags |= CUA_FLAG_FOCUSABLE;
+    if (SUCCEEDED(IUIAutomationElement_get_CurrentHasKeyboardFocus(elem, &bval)) && bval) flags |= CUA_FLAG_FOCUSED;
+    if (SUCCEEDED(IUIAutomationElement_get_CurrentIsEnabled(elem, &bval)) && bval) flags |= CUA_FLAG_ENABLED;
+    if (SUCCEEDED(IUIAutomationElement_get_CurrentIsPassword(elem, &bval)) && bval) flags |= CUA_FLAG_SECURE;
+
+    if (ct == UIA_TitleBarControlTypeId) flags |= CUA_FLAG_WINDOW_CHROME;
+    if (role == CUA_ROLE_BUTTON && depth <= 2 &&
+        (strcmp(label, "Minimize") == 0 || strcmp(label, "Maximize") == 0 ||
+         strcmp(label, "Restore") == 0 || strcmp(label, "Close") == 0)) {
+        flags |= CUA_FLAG_WINDOW_CHROME;
+    }
+
+    char value[160] = {0};
+    IUIAutomationValuePattern *vp = NULL;
+    if (SUCCEEDED(IUIAutomationElement_GetCurrentPatternAs(elem, UIA_ValuePatternId, &IID_IUIAutomationValuePattern, (void **)&vp)) && vp) {
+        BSTR bv = NULL;
+        if (SUCCEEDED(IUIAutomationValuePattern_get_CurrentValue(vp, &bv)) && bv) {
+            wide_to_utf8(bv, value, (int32_t)sizeof(value));
+            SysFreeString(bv);
+            clean_text_inplace(value);
+        }
+        BOOL ro = TRUE;
+        if (SUCCEEDED(IUIAutomationValuePattern_get_CurrentIsReadOnly(vp, &ro)) && !ro) {
+            flags |= CUA_FLAG_EDITABLE;
+        }
+        IUIAutomationValuePattern_Release(vp);
+    }
+    if (role == CUA_ROLE_TEXT_FIELD) flags |= CUA_FLAG_EDITABLE;
+
+    IUIAutomationTogglePattern *tp = NULL;
+    if (SUCCEEDED(IUIAutomationElement_GetCurrentPatternAs(elem, UIA_TogglePatternId, &IID_IUIAutomationTogglePattern, (void **)&tp)) && tp) {
+        enum ToggleState ts = ToggleState_Off;
+        if (SUCCEEDED(IUIAutomationTogglePattern_get_CurrentToggleState(tp, &ts)) && ts == ToggleState_On) {
+            flags |= CUA_FLAG_CHECKED;
+        }
+        IUIAutomationTogglePattern_Release(tp);
+    }
+
+    IUIAutomationSelectionItemPattern *sp = NULL;
+    if (SUCCEEDED(IUIAutomationElement_GetCurrentPatternAs(elem, UIA_SelectionItemPatternId, &IID_IUIAutomationSelectionItemPattern, (void **)&sp)) && sp) {
+        BOOL sel = FALSE;
+        if (SUCCEEDED(IUIAutomationSelectionItemPattern_get_CurrentIsSelected(sp, &sel)) && sel) {
+            flags |= CUA_FLAG_SELECTED;
+        }
+        IUIAutomationSelectionItemPattern_Release(sp);
+    }
+
+    IUIAutomationExpandCollapsePattern *ecp = NULL;
+    if (SUCCEEDED(IUIAutomationElement_GetCurrentPatternAs(elem, UIA_ExpandCollapsePatternId, &IID_IUIAutomationExpandCollapsePattern, (void **)&ecp)) && ecp) {
+        enum ExpandCollapseState ecs = ExpandCollapseState_Collapsed;
+        if (SUCCEEDED(IUIAutomationExpandCollapsePattern_get_CurrentExpandCollapseState(ecp, &ecs)) &&
+            (ecs == ExpandCollapseState_Expanded || ecs == ExpandCollapseState_PartiallyExpanded)) {
+            flags |= CUA_FLAG_EXPANDED;
+        }
+        IUIAutomationExpandCollapsePattern_Release(ecp);
+    }
+
+    uint16_t cur_idx = parent_idx;
+    bool keep = (depth > 0) && ((role != CUA_ROLE_GENERIC) || label[0] || value[0]) && (nw > 0.0f || nh > 0.0f);
+    if (keep && ctx->count < ctx->cap) {
+        uint64_t nid = g_uia_next_id++;
+        if (nid == 0) nid = g_uia_next_id++;
+
+        CuaRawNode nd;
+        memset(&nd, 0, sizeof(nd));
+        nd.native_id = nid;
+        nd.parent_idx = parent_idx;
+        nd.flags = flags;
+        nd.role = role;
+        nd.x = nx; nd.y = ny; nd.w = nw; nd.h = nh;
+        copy_str(nd.label, (int32_t)sizeof(nd.label), label);
+        copy_str(nd.value, (int32_t)sizeof(nd.value), value);
+        cur_idx = (uint16_t)ctx->count;
+        ctx->out[ctx->count++] = nd;
+
+        if (g_uia_cache_cnt < UIA_CACHE_CAP) {
+            UIA_HWND nhwnd = NULL;
+            IUIAutomationElement_get_CurrentNativeWindowHandle(elem, &nhwnd);
+            IUIAutomationElement_AddRef(elem);
+            UiaCachedNode *cn = &g_uia_cache[g_uia_cache_cnt++];
+            cn->native_id = nid;
+            cn->elem = elem;
+            cn->hwnd = (HWND)nhwnd;
+            cn->x = nx; cn->y = ny; cn->w = nw; cn->h = nh;
+            cn->role = role;
+        }
+    }
+
+    if (depth >= ctx->max_depth || ctx->count >= ctx->cap || GetTickCount64() > ctx->deadline) return;
+
+    IUIAutomationElement *child = NULL;
+    if (SUCCEEDED(IUIAutomationTreeWalker_GetFirstChildElement(ctx->walker, elem, &child)) && child) {
+        int32_t siblings = 0;
+        while (child && ctx->count < ctx->cap && siblings < 256 && GetTickCount64() <= ctx->deadline) {
+            uia_walk(ctx, child, cur_idx, depth + 1);
+            IUIAutomationElement *next = NULL;
+            HRESULT hr = IUIAutomationTreeWalker_GetNextSiblingElement(ctx->walker, child, &next);
+            IUIAutomationElement_Release(child);
+            if (FAILED(hr)) break;
+            child = next;
+            siblings++;
+        }
+        if (child) IUIAutomationElement_Release(child);
+    }
+}
+
+int32_t cua_hal_read_ax_tree(
+    int32_t pid,
+    uint32_t window_id,
+    CuaRawNode *out,
+    int32_t cap,
+    int32_t max_depth,
+    int32_t timeout_ms
+) {
+    if (!out || cap <= 0) return 0;
+    HWND hwnd = wid_to_hwnd(window_id);
+    if (!hwnd) return 0;
+    IUIAutomation *uia = ensure_uia();
+    if (!uia) return 0;
+
+    RECT wr;
+    if (!get_window_rect_clean(hwnd, &wr)) return 0;
+
+    IUIAutomationElement *root = NULL;
+    if (FAILED(IUIAutomation_ElementFromHandle(uia, hwnd, &root)) || !root) return 0;
+
+    IUIAutomationTreeWalker *walker = NULL;
+    if (FAILED(IUIAutomation_get_ControlViewWalker(uia, &walker)) || !walker) {
+        IUIAutomationElement_Release(root);
+        return 0;
+    }
+
+    uia_clear_cache();
+    g_uia_cached_pid = pid;
+    g_uia_cached_wid = window_id;
+
+    int32_t eff_cap = cap < UIA_CACHE_CAP ? cap : UIA_CACHE_CAP;
+    int32_t eff_depth = max_depth > 0 && max_depth <= 24 ? max_depth : 18;
+    int32_t eff_to = timeout_ms > 0 ? timeout_ms : 450;
+
+    UiaWalkCtx ctx;
+    memset(&ctx, 0, sizeof(ctx));
+    ctx.walker = walker;
+    ctx.out = out;
+    ctx.cap = eff_cap;
+    ctx.max_depth = eff_depth;
+    ctx.deadline = GetTickCount64() + (ULONGLONG)eff_to;
+    ctx.win_x = (float)wr.left;
+    ctx.win_y = (float)wr.top;
+    ctx.win_w = (float)(wr.right - wr.left);
+    ctx.win_h = (float)(wr.bottom - wr.top);
+
+    uia_walk(&ctx, root, 0xFFFF, 0);
+
+    IUIAutomationTreeWalker_Release(walker);
+    IUIAutomationElement_Release(root);
+    return ctx.count;
+}
+
+// ── Zero-Focus-Steal UIA Actions ─────────────────────────────────────────────
+
+bool cua_hal_ax_press(int32_t pid, uint64_t native_id) {
+    const UiaCachedNode *cn = uia_find_cached(pid, native_id);
+    if (!cn || !cn->elem) return false;
+
+    IUIAutomationInvokePattern *inv = NULL;
+    if (SUCCEEDED(IUIAutomationElement_GetCurrentPatternAs(cn->elem, UIA_InvokePatternId, &IID_IUIAutomationInvokePattern, (void **)&inv)) && inv) {
+        HRESULT hr = IUIAutomationInvokePattern_Invoke(inv);
+        IUIAutomationInvokePattern_Release(inv);
+        if (SUCCEEDED(hr)) return true;
+    }
+    IUIAutomationTogglePattern *tog = NULL;
+    if (SUCCEEDED(IUIAutomationElement_GetCurrentPatternAs(cn->elem, UIA_TogglePatternId, &IID_IUIAutomationTogglePattern, (void **)&tog)) && tog) {
+        HRESULT hr = IUIAutomationTogglePattern_Toggle(tog);
+        IUIAutomationTogglePattern_Release(tog);
+        if (SUCCEEDED(hr)) return true;
+    }
+    IUIAutomationSelectionItemPattern *sel = NULL;
+    if (SUCCEEDED(IUIAutomationElement_GetCurrentPatternAs(cn->elem, UIA_SelectionItemPatternId, &IID_IUIAutomationSelectionItemPattern, (void **)&sel)) && sel) {
+        HRESULT hr = IUIAutomationSelectionItemPattern_Select(sel);
+        IUIAutomationSelectionItemPattern_Release(sel);
+        if (SUCCEEDED(hr)) return true;
+    }
+    if (cn->hwnd && IsWindow(cn->hwnd)) {
+        // Direct Win32 button click without stealing foreground focus!
+        PostMessageW(cn->hwnd, BM_CLICK, 0, 0);
+        return true;
+    }
+    return false;
+}
+
+bool cua_hal_ax_set_value(int32_t pid, uint64_t native_id, const char *value) {
+    char m[32] = {0};
+    int32_t rc = cua_hal_ax_set_value_verified(pid, g_uia_cached_wid, native_id, value ? value : "", false, m, (int32_t)sizeof(m));
+    return rc == CUA_ACT_OK_VERIFIED || rc == CUA_ACT_OK_UNVERIFIED;
+}
+
+int32_t cua_hal_ax_click(
+    int32_t pid,
+    uint32_t window_id,
+    uint64_t native_id,
+    bool is_right,
+    bool is_double,
+    char *method_out,
+    int32_t method_cap
+) {
+    const UiaCachedNode *cn = uia_find_cached(pid, native_id);
+    if (cn && cn->elem && !is_right && !is_double) {
+        IUIAutomationInvokePattern *inv = NULL;
+        if (SUCCEEDED(IUIAutomationElement_GetCurrentPatternAs(cn->elem, UIA_InvokePatternId, &IID_IUIAutomationInvokePattern, (void **)&inv)) && inv) {
+            HRESULT hr = IUIAutomationInvokePattern_Invoke(inv);
+            IUIAutomationInvokePattern_Release(inv);
+            if (SUCCEEDED(hr)) {
+                copy_str(method_out, method_cap, "uia_invoke");
+                return CUA_ACT_OK_VERIFIED;
+            }
+        }
+        IUIAutomationTogglePattern *tog = NULL;
+        if (SUCCEEDED(IUIAutomationElement_GetCurrentPatternAs(cn->elem, UIA_TogglePatternId, &IID_IUIAutomationTogglePattern, (void **)&tog)) && tog) {
+            HRESULT hr = IUIAutomationTogglePattern_Toggle(tog);
+            IUIAutomationTogglePattern_Release(tog);
+            if (SUCCEEDED(hr)) {
+                copy_str(method_out, method_cap, "uia_toggle");
+                return CUA_ACT_OK_VERIFIED;
+            }
+        }
+        IUIAutomationSelectionItemPattern *sel = NULL;
+        if (SUCCEEDED(IUIAutomationElement_GetCurrentPatternAs(cn->elem, UIA_SelectionItemPatternId, &IID_IUIAutomationSelectionItemPattern, (void **)&sel)) && sel) {
+            HRESULT hr = IUIAutomationSelectionItemPattern_Select(sel);
+            IUIAutomationSelectionItemPattern_Release(sel);
+            if (SUCCEEDED(hr)) {
+                copy_str(method_out, method_cap, "uia_select");
+                return CUA_ACT_OK_VERIFIED;
+            }
+        }
+        IUIAutomationExpandCollapsePattern *ecp = NULL;
+        if (SUCCEEDED(IUIAutomationElement_GetCurrentPatternAs(cn->elem, UIA_ExpandCollapsePatternId, &IID_IUIAutomationExpandCollapsePattern, (void **)&ecp)) && ecp) {
+            enum ExpandCollapseState st = ExpandCollapseState_Collapsed;
+            IUIAutomationExpandCollapsePattern_get_CurrentExpandCollapseState(ecp, &st);
+            HRESULT hr = (st == ExpandCollapseState_Expanded)
+                ? IUIAutomationExpandCollapsePattern_Collapse(ecp)
+                : IUIAutomationExpandCollapsePattern_Expand(ecp);
+            IUIAutomationExpandCollapsePattern_Release(ecp);
+            if (SUCCEEDED(hr)) {
+                copy_str(method_out, method_cap, "uia_expand");
+                return CUA_ACT_OK_VERIFIED;
+            }
+        }
+    }
+
+    if (cn && cn->w > 0.0f && cn->h > 0.0f) {
+        if (cua_hal_post_mouse_ex(pid, window_id, cn->x + cn->w * 0.5f, cn->y + cn->h * 0.5f, is_right, is_double, false, method_out, method_cap)) {
+            return CUA_ACT_OK_UNVERIFIED;
+        }
+    }
+    copy_str(method_out, method_cap, "");
+    return CUA_ACT_FAILED;
+}
+
+int32_t cua_hal_ax_set_value_verified(
+    int32_t pid,
+    uint32_t window_id,
+    uint64_t native_id,
+    const char *value,
+    bool clear_only,
+    char *method_out,
+    int32_t method_cap
+) {
+    (void)window_id;
+    const UiaCachedNode *cn = uia_find_cached(pid, native_id);
+    if (!cn || !cn->elem) {
+        copy_str(method_out, method_cap, "");
+        return CUA_ACT_STALE_REF;
+    }
+
+    const char *want = clear_only ? "" : (value ? value : "");
+    int wlen = MultiByteToWideChar(CP_UTF8, 0, want, -1, NULL, 0);
+    wchar_t *wbuf = (wchar_t *)malloc((size_t)(wlen > 0 ? wlen : 1) * sizeof(wchar_t));
+    if (!wbuf) return CUA_ACT_FAILED;
+    if (wlen > 0) MultiByteToWideChar(CP_UTF8, 0, want, -1, wbuf, wlen);
+    else wbuf[0] = 0;
+
+    // 1. UIA ValuePattern (zero focus steal!)
+    IUIAutomationValuePattern *vp = NULL;
+    if (SUCCEEDED(IUIAutomationElement_GetCurrentPatternAs(cn->elem, UIA_ValuePatternId, &IID_IUIAutomationValuePattern, (void **)&vp)) && vp) {
+        BSTR bstr = SysAllocString(wbuf);
+        HRESULT hr = IUIAutomationValuePattern_SetValue(vp, bstr);
+        SysFreeString(bstr);
+        if (SUCCEEDED(hr)) {
+            BSTR got = NULL;
+            bool matched = false;
+            if (SUCCEEDED(IUIAutomationValuePattern_get_CurrentValue(vp, &got)) && got) {
+                matched = wcscmp(got, wbuf) == 0;
+                SysFreeString(got);
+            }
+            IUIAutomationValuePattern_Release(vp);
+            free(wbuf);
+            copy_str(method_out, method_cap, "uia_value");
+            return matched ? CUA_ACT_OK_VERIFIED : CUA_ACT_OK_UNVERIFIED;
+        }
+        IUIAutomationValuePattern_Release(vp);
+    }
+
+    // 2. Classic Win32 child HWND fallback via WM_SETTEXT (zero focus steal!)
+    if (cn->hwnd && IsWindow(cn->hwnd)) {
+        DWORD_PTR res = 0;
+        if (SendMessageTimeoutW(cn->hwnd, WM_SETTEXT, 0, (LPARAM)wbuf, SMTO_ABORTIFHUNG, 500, &res)) {
+            free(wbuf);
+            copy_str(method_out, method_cap, "win32_wm_settext");
+            return CUA_ACT_OK_VERIFIED;
+        }
+    }
+
+    free(wbuf);
+    copy_str(method_out, method_cap, "");
+    return CUA_ACT_FAILED;
+}
+
+int32_t cua_hal_ax_select(
+    int32_t pid,
+    uint32_t window_id,
+    uint64_t native_id,
+    const char *option,
+    char *method_out,
+    int32_t method_cap
+) {
+    (void)window_id;
+    const UiaCachedNode *cn = uia_find_cached(pid, native_id);
+    if (!cn || !cn->elem || !option || !option[0]) {
+        copy_str(method_out, method_cap, "");
+        return CUA_ACT_FAILED;
+    }
+
+    // Try Win32 ComboBox direct selection first if native HWND exists
+    if (cn->hwnd && IsWindow(cn->hwnd)) {
+        wchar_t wopt[256];
+        utf8_to_wide(option, wopt, 256);
+        LRESULT idx = SendMessageW(cn->hwnd, CB_FINDSTRINGEXACT, (WPARAM)-1, (LPARAM)wopt);
+        if (idx == CB_ERR) idx = SendMessageW(cn->hwnd, CB_FINDSTRING, (WPARAM)-1, (LPARAM)wopt);
+        if (idx != CB_ERR) {
+            SendMessageW(cn->hwnd, CB_SETCURSEL, (WPARAM)idx, 0);
+            copy_str(method_out, method_cap, "win32_cb_select");
+            return CUA_ACT_OK_VERIFIED;
+        }
+    }
+
+    IUIAutomation *uia = ensure_uia();
+    if (!uia) return CUA_ACT_FAILED;
+    IUIAutomationTreeWalker *walker = NULL;
+    if (FAILED(IUIAutomation_get_ControlViewWalker(uia, &walker)) || !walker) return CUA_ACT_FAILED;
+
+    IUIAutomationElement *child = NULL;
+    int32_t result = CUA_ACT_FAILED;
+    if (SUCCEEDED(IUIAutomationTreeWalker_GetFirstChildElement(walker, cn->elem, &child)) && child) {
+        int guard = 0;
+        while (child && guard < 128) {
+            BSTR bn = NULL;
+            char nm[160] = {0};
+            if (SUCCEEDED(IUIAutomationElement_get_CurrentName(child, &bn)) && bn) {
+                wide_to_utf8(bn, nm, (int32_t)sizeof(nm));
+                SysFreeString(bn);
+                if (ascii_ieq(nm, option) || ascii_icontains(nm, option)) {
+                    IUIAutomationSelectionItemPattern *sp = NULL;
+                    if (SUCCEEDED(IUIAutomationElement_GetCurrentPatternAs(child, UIA_SelectionItemPatternId, &IID_IUIAutomationSelectionItemPattern, (void **)&sp)) && sp) {
+                        if (SUCCEEDED(IUIAutomationSelectionItemPattern_Select(sp))) {
+                            copy_str(method_out, method_cap, "uia_select");
+                            result = CUA_ACT_OK_VERIFIED;
+                        }
+                        IUIAutomationSelectionItemPattern_Release(sp);
+                        break;
+                    }
+                }
+            }
+            IUIAutomationElement *next = NULL;
+            HRESULT hr = IUIAutomationTreeWalker_GetNextSiblingElement(walker, child, &next);
+            IUIAutomationElement_Release(child);
+            if (FAILED(hr)) { child = NULL; break; }
+            child = next;
+            guard++;
+        }
+        if (child) IUIAutomationElement_Release(child);
+    }
+    IUIAutomationTreeWalker_Release(walker);
+    return result;
+}
+
+int32_t cua_hal_ax_insert_text(
+    int32_t pid,
+    uint32_t window_id,
+    uint64_t native_id,
+    const char *text,
+    int32_t mode,
+    char *method_out,
+    int32_t method_cap
+) {
+    const UiaCachedNode *cn = uia_find_cached(pid, native_id);
+    if (!cn || !cn->elem || !text) {
+        copy_str(method_out, method_cap, "");
+        return CUA_ACT_FAILED;
+    }
+
+    // Read current text from ValuePattern, splice according to mode (2=start, 3=end, 1=end/caret)
+    char cur[4096] = {0};
+    IUIAutomationValuePattern *vp = NULL;
+    if (SUCCEEDED(IUIAutomationElement_GetCurrentPatternAs(cn->elem, UIA_ValuePatternId, &IID_IUIAutomationValuePattern, (void **)&vp)) && vp) {
+        BSTR bv = NULL;
+        if (SUCCEEDED(IUIAutomationValuePattern_get_CurrentValue(vp, &bv)) && bv) {
+            wide_to_utf8(bv, cur, (int32_t)sizeof(cur));
+            SysFreeString(bv);
+        }
+        IUIAutomationValuePattern_Release(vp);
+    }
+    size_t clen = strlen(cur), tlen = strlen(text);
+    char *merged = (char *)malloc(clen + tlen + 1);
+    if (!merged) return CUA_ACT_FAILED;
+    if (mode == 2) {
+        memcpy(merged, text, tlen);
+        memcpy(merged + tlen, cur, clen + 1);
+    } else {
+        memcpy(merged, cur, clen);
+        memcpy(merged + clen, text, tlen + 1);
+    }
+    int32_t rc = cua_hal_ax_set_value_verified(pid, window_id, native_id, merged, false, method_out, method_cap);
+    free(merged);
+    return rc;
+}
+
+int32_t cua_hal_ax_select_text(
+    int32_t pid,
+    uint32_t window_id,
+    uint64_t native_id,
+    const char *needle,
+    const char *replacement,
+    int32_t nth,
+    char *method_out,
+    int32_t method_cap
+) {
+    const UiaCachedNode *cn = uia_find_cached(pid, native_id);
+    if (!cn || !cn->elem || !needle || !needle[0]) return CUA_ACT_FAILED;
+    char cur[8192] = {0};
+    IUIAutomationValuePattern *vp = NULL;
+    if (SUCCEEDED(IUIAutomationElement_GetCurrentPatternAs(cn->elem, UIA_ValuePatternId, &IID_IUIAutomationValuePattern, (void **)&vp)) && vp) {
+        BSTR bv = NULL;
+        if (SUCCEEDED(IUIAutomationValuePattern_get_CurrentValue(vp, &bv)) && bv) {
+            wide_to_utf8(bv, cur, (int32_t)sizeof(cur));
+            SysFreeString(bv);
+        }
+        IUIAutomationValuePattern_Release(vp);
+    }
+    const char *p = cur;
+    const char *found = NULL;
+    int32_t idx = 0;
+    size_t nlen = strlen(needle);
+    while ((p = strstr(p, needle)) != NULL) {
+        if (idx == nth) { found = p; break; }
+        idx++;
+        p += nlen;
+    }
+    if (!found) return CUA_ACT_FAILED;
+    if (replacement && replacement[0]) {
+        size_t pre = (size_t)(found - cur);
+        size_t rlen = strlen(replacement);
+        size_t tail = strlen(found + nlen);
+        char *out = (char *)malloc(pre + rlen + tail + 1);
+        if (!out) return CUA_ACT_FAILED;
+        memcpy(out, cur, pre);
+        memcpy(out + pre, replacement, rlen);
+        memcpy(out + pre + rlen, found + nlen, tail + 1);
+        int32_t rc = cua_hal_ax_set_value_verified(pid, window_id, native_id, out, false, method_out, method_cap);
+        free(out);
+        return rc;
+    }
+    copy_str(method_out, method_cap, "uia_select_text");
+    return CUA_ACT_OK_UNVERIFIED;
+}
+
+int32_t cua_hal_ax_scroll(
+    int32_t pid,
+    uint32_t window_id,
+    uint64_t native_id,
+    float norm_x,
+    float norm_y,
+    float dx,
+    float dy,
+    char *method_out,
+    int32_t method_cap
+) {
+    (void)native_id;
+    bool ok = cua_hal_post_scroll(pid, window_id, norm_x, norm_y, dx, dy);
+    copy_str(method_out, method_cap, ok ? "win32_wm_wheel" : "");
+    return ok ? CUA_ACT_OK_UNVERIFIED : CUA_ACT_FAILED;
+}
+
+int32_t cua_hal_ax_scroll_to(int32_t pid, uint64_t native_id) {
+    const UiaCachedNode *cn = uia_find_cached(pid, native_id);
+    if (!cn || !cn->elem) return CUA_ACT_FAILED;
+    IUIAutomationScrollItemPattern *sip = NULL;
+    if (SUCCEEDED(IUIAutomationElement_GetCurrentPatternAs(cn->elem, UIA_ScrollItemPatternId, &IID_IUIAutomationScrollItemPattern, (void **)&sip)) && sip) {
+        HRESULT hr = IUIAutomationScrollItemPattern_ScrollIntoView(sip);
+        IUIAutomationScrollItemPattern_Release(sip);
+        if (SUCCEEDED(hr)) return CUA_ACT_OK_VERIFIED;
+    }
+    return CUA_ACT_FAILED;
+}
+
+int32_t cua_hal_ax_hover(int32_t pid, uint32_t window_id, uint64_t native_id, float norm_x, float norm_y) {
+    (void)pid; (void)native_id;
+    HWND hwnd = wid_to_hwnd(window_id);
+    if (!hwnd) return CUA_ACT_FAILED;
+    RECT wr;
+    if (!get_window_rect_clean(hwnd, &wr)) return CUA_ACT_FAILED;
+    POINT pt;
+    pt.x = wr.left + (LONG)((float)(wr.right - wr.left) * norm_x);
+    pt.y = wr.top + (LONG)((float)(wr.bottom - wr.top) * norm_y);
+    ScreenToClient(hwnd, &pt);
+    PostMessageW(hwnd, WM_MOUSEMOVE, 0, MAKELPARAM(pt.x, pt.y));
+    return CUA_ACT_OK_UNVERIFIED;
+}
+
+int32_t cua_hal_ax_invoke_menu(int32_t pid, const char *menu_path, char *err_out, int32_t err_cap) {
+    (void)pid; (void)menu_path;
+    copy_str(err_out, err_cap, "use UIA menu item click on Windows");
+    return CUA_ACT_FAILED;
+}
+
+bool cua_hal_close_window_or_app(int32_t pid, uint32_t window_id, bool close_app, char *err_out, int32_t err_cap) {
+    copy_str(err_out, err_cap, "");
+    if (close_app && pid > 0) {
+        HANDLE hp = OpenProcess(PROCESS_TERMINATE, FALSE, (DWORD)pid);
+        if (hp) {
+            BOOL ok = TerminateProcess(hp, 0);
+            CloseHandle(hp);
+            if (ok) return true;
+        }
+        copy_str(err_out, err_cap, "failed to terminate process");
+        return false;
+    }
+    HWND hwnd = wid_to_hwnd(window_id);
+    if (hwnd) {
+        if (PostMessageW(hwnd, WM_CLOSE, 0, 0)) return true;
+    }
+    copy_str(err_out, err_cap, "could not close window");
+    return false;
+}
+
+// ── Background PrintWindow + WIC JPEG Capture ────────────────────────────────
+
+static int32_t encode_bgra_to_jpeg(const uint8_t *bgra, int32_t w, int32_t h, int32_t quality, uint8_t **out_bytes) {
+    ensure_com();
+    IWICImagingFactory *factory = NULL;
+    if (FAILED(CoCreateInstance(&CLSID_WICImagingFactory, NULL, CLSCTX_INPROC_SERVER, &IID_IWICImagingFactory, (void **)&factory)) || !factory) {
+        return 0;
+    }
+
+    IStream *stream = NULL;
+    IWICBitmapEncoder *enc = NULL;
+    IWICBitmapFrameEncode *frame = NULL;
+    IPropertyBag2 *props = NULL;
+    int32_t out_len = 0;
+
+    if (FAILED(CreateStreamOnHGlobal(NULL, TRUE, &stream)) || !stream) goto done;
+    if (FAILED(IWICImagingFactory_CreateEncoder(factory, &GUID_ContainerFormatJpeg, NULL, &enc)) || !enc) goto done;
+    if (FAILED(IWICBitmapEncoder_Initialize(enc, stream, WICBitmapEncoderNoCache))) goto done;
+    if (FAILED(IWICBitmapEncoder_CreateNewFrame(enc, &frame, &props)) || !frame) goto done;
+
+    if (props) {
+        PROPBAG2 opt;
+        memset(&opt, 0, sizeof(opt));
+        opt.pstrName = L"ImageQuality";
+        VARIANT var;
+        VariantInit(&var);
+        var.vt = VT_R4;
+        float q = (quality > 0 && quality <= 100) ? ((float)quality / 100.0f) : 0.72f;
+        var.fltVal = q;
+        IPropertyBag2_Write(props, 1, &opt, &var);
+    }
+
+    if (FAILED(IWICBitmapFrameEncode_Initialize(frame, props))) goto done;
+    if (FAILED(IWICBitmapFrameEncode_SetSize(frame, (UINT)w, (UINT)h))) goto done;
+
+    WICPixelFormatGUID pf = GUID_WICPixelFormat32bppBGRA;
+    if (FAILED(IWICBitmapFrameEncode_SetPixelFormat(frame, &pf))) goto done;
+
+    UINT stride = (UINT)w * 4;
+    if (FAILED(IWICBitmapFrameEncode_WritePixels(frame, (UINT)h, stride, stride * (UINT)h, (BYTE *)bgra))) goto done;
+    if (FAILED(IWICBitmapFrameEncode_Commit(frame))) goto done;
+    if (FAILED(IWICBitmapEncoder_Commit(enc))) goto done;
+
+    HGLOBAL hg = NULL;
+    if (SUCCEEDED(GetHGlobalFromStream(stream, &hg)) && hg) {
+        SIZE_T sz = GlobalSize(hg);
+        void *ptr = GlobalLock(hg);
+        if (ptr && sz > 0 && sz <= 16 * 1024 * 1024) {
+            uint8_t *copy = (uint8_t *)malloc(sz);
+            if (copy) {
+                memcpy(copy, ptr, sz);
+                *out_bytes = copy;
+                out_len = (int32_t)sz;
+            }
+        }
+        if (ptr) GlobalUnlock(hg);
+    }
+
+done:
+    if (props) IPropertyBag2_Release(props);
+    if (frame) IWICBitmapFrameEncode_Release(frame);
+    if (enc) IWICBitmapEncoder_Release(enc);
+    if (stream) IStream_Release(stream);
+    if (factory) IWICImagingFactory_Release(factory);
+    return out_len;
+}
+
+int32_t cua_hal_capture_window_jpeg(
+    uint32_t window_id,
+    int32_t max_dim,
+    int32_t quality,
+    const CuaSomBox *som_boxes,
+    int32_t som_count,
+    uint8_t **out_bytes,
+    int32_t *out_w,
+    int32_t *out_h
+) {
+    (void)som_boxes; (void)som_count;
+    if (out_bytes) *out_bytes = NULL;
+    if (out_w) *out_w = 0;
+    if (out_h) *out_h = 0;
+
+    HWND hwnd = wid_to_hwnd(window_id);
+    if (!hwnd) return 0;
+
+    RECT wr;
+    if (!GetWindowRect(hwnd, &wr)) return 0;
+    int32_t src_w = wr.right - wr.left;
+    int32_t src_h = wr.bottom - wr.top;
+    if (src_w <= 0 || src_h <= 0) return 0;
+
+    HDC hdc_win = GetDC(NULL);
+    if (!hdc_win) return 0;
+    HDC hdc_mem = CreateCompatibleDC(hdc_win);
+    HBITMAP hbm = CreateCompatibleBitmap(hdc_win, src_w, src_h);
+    HGDIOBJ old = SelectObject(hdc_mem, hbm);
+
+    // Zero-focus-steal background capture: PrintWindow(PW_RENDERFULLCONTENT) works even when occluded!
+    BOOL ok = PrintWindow(hwnd, hdc_mem, PW_RENDERFULLCONTENT);
+    if (!ok) ok = PrintWindow(hwnd, hdc_mem, 0);
+    if (!ok) {
+        HDC wdc = GetWindowDC(hwnd);
+        if (wdc) {
+            ok = BitBlt(hdc_mem, 0, 0, src_w, src_h, wdc, 0, 0, SRCCOPY | CAPTUREBLT);
+            ReleaseDC(hwnd, wdc);
+        }
+    }
+
+    int32_t dst_w = src_w, dst_h = src_h;
+    int32_t mdim = max_dim > 0 ? max_dim : 1280;
+    if (dst_w > mdim || dst_h > mdim) {
+        if (dst_w >= dst_h) {
+            dst_h = (int32_t)((int64_t)dst_h * mdim / dst_w);
+            dst_w = mdim;
+        } else {
+            dst_w = (int32_t)((int64_t)dst_w * mdim / dst_h);
+            dst_h = mdim;
+        }
+        if (dst_w < 1) dst_w = 1;
+        if (dst_h < 1) dst_h = 1;
+    }
+
+    HDC hdc_scaled = hdc_mem;
+    HBITMAP hbm_scaled = hbm;
+    HGDIOBJ old_scaled = NULL;
+    if (ok && (dst_w != src_w || dst_h != src_h)) {
+        hdc_scaled = CreateCompatibleDC(hdc_win);
+        hbm_scaled = CreateCompatibleBitmap(hdc_win, dst_w, dst_h);
+        old_scaled = SelectObject(hdc_scaled, hbm_scaled);
+        SetStretchBltMode(hdc_scaled, HALFTONE);
+        StretchBlt(hdc_scaled, 0, 0, dst_w, dst_h, hdc_mem, 0, 0, src_w, src_h, SRCCOPY);
+    }
+
+    int32_t jpeg_len = 0;
+    if (ok) {
+        BITMAPINFO bmi;
+        memset(&bmi, 0, sizeof(bmi));
+        bmi.bmiHeader.biSize = sizeof(BITMAPINFOHEADER);
+        bmi.bmiHeader.biWidth = dst_w;
+        bmi.bmiHeader.biHeight = -dst_h; // top-down
+        bmi.bmiHeader.biPlanes = 1;
+        bmi.bmiHeader.biBitCount = 32;
+        bmi.bmiHeader.biCompression = BI_RGB;
+
+        uint8_t *bgra = (uint8_t *)malloc((size_t)dst_w * (size_t)dst_h * 4);
+        if (bgra) {
+            if (GetDIBits(hdc_scaled, hbm_scaled, 0, (UINT)dst_h, bgra, &bmi, DIB_RGB_COLORS)) {
+                jpeg_len = encode_bgra_to_jpeg(bgra, dst_w, dst_h, quality, out_bytes);
+                if (jpeg_len > 0) {
+                    if (out_w) *out_w = dst_w;
+                    if (out_h) *out_h = dst_h;
+                }
+            }
+            free(bgra);
+        }
+    }
+
+    if (hdc_scaled != hdc_mem) {
+        SelectObject(hdc_scaled, old_scaled);
+        DeleteObject(hbm_scaled);
+        DeleteDC(hdc_scaled);
+    }
+    SelectObject(hdc_mem, old);
+    DeleteObject(hbm);
+    DeleteDC(hdc_mem);
+    ReleaseDC(NULL, hdc_win);
+    return jpeg_len;
+}
+
+int32_t cua_hal_capture_window_ocr(uint32_t window_id, int32_t max_w, int32_t max_h, CuaRawNode *out, int32_t cap) {
+    (void)window_id; (void)max_w; (void)max_h; (void)out; (void)cap;
+    return 0; // v1 relies on UIA semantic tree; WinRT OCR helper can be layered on later
+}
+
+int32_t cua_hal_capture_window_ocr_region(uint32_t window_id, int32_t max_w, int32_t max_h, float crop_x, float crop_y, float crop_w, float crop_h, CuaRawNode *out, int32_t cap) {
+    (void)window_id; (void)max_w; (void)max_h; (void)crop_x; (void)crop_y; (void)crop_w; (void)crop_h; (void)out; (void)cap;
+    return 0;
+}
+
+void cua_hal_warm_ocr_async(void) {}
+
+void cua_hal_free_bytes(uint8_t *ptr) {
+    if (ptr) free(ptr);
+}
+
+// ── Native Win32 Clipboard ───────────────────────────────────────────────────
+
+int32_t cua_hal_clipboard_read(uint8_t **out_text, uint8_t **out_html, int32_t *out_html_len) {
+    if (out_text) *out_text = NULL;
+    if (out_html) *out_html = NULL;
+    if (out_html_len) *out_html_len = 0;
+
+    if (!OpenClipboard(NULL)) return 0;
+    HANDLE h = GetClipboardData(CF_UNICODETEXT);
+    int32_t out_len = 0;
+    if (h) {
+        const wchar_t *w = (const wchar_t *)GlobalLock(h);
+        if (w) {
+            int n = WideCharToMultiByte(CP_UTF8, 0, w, -1, NULL, 0, NULL, NULL);
+            if (n > 1) {
+                uint8_t *buf = (uint8_t *)malloc((size_t)n);
+                if (buf) {
+                    WideCharToMultiByte(CP_UTF8, 0, w, -1, (char *)buf, n, NULL, NULL);
+                    out_len = (int32_t)(n - 1);
+                    if (out_text) *out_text = buf; else free(buf);
+                }
+            }
+            GlobalUnlock(h);
+        }
+    }
+    CloseClipboard();
+    return out_len;
+}
+
+bool cua_hal_clipboard_write(const char *utf8_text) {
+    if (!utf8_text) utf8_text = "";
+    int wlen = MultiByteToWideChar(CP_UTF8, 0, utf8_text, -1, NULL, 0);
+    if (wlen <= 0) return false;
+    HGLOBAL hg = GlobalAlloc(GMEM_MOVEABLE, (size_t)wlen * sizeof(wchar_t));
+    if (!hg) return false;
+    wchar_t *dst = (wchar_t *)GlobalLock(hg);
+    if (!dst) { GlobalFree(hg); return false; }
+    MultiByteToWideChar(CP_UTF8, 0, utf8_text, -1, dst, wlen);
+    GlobalUnlock(hg);
+
+    if (!OpenClipboard(NULL)) {
+        GlobalFree(hg);
+        return false;
+    }
+    EmptyClipboard();
+    if (!SetClipboardData(CF_UNICODETEXT, hg)) {
+        CloseClipboard();
+        GlobalFree(hg);
+        return false;
+    }
+    CloseClipboard();
+    return true;
+}
+
+bool cua_hal_paste_files(int32_t pid, uint32_t window_id, const char *const *paths, int32_t count, bool physical_keycode_only) {
+    (void)pid; (void)window_id; (void)paths; (void)count; (void)physical_keycode_only;
+    return false;
+}
+
+bool cua_hal_paste_text(int32_t pid, uint32_t window_id, const char *utf8_text, bool physical_keycode_only) {
+    (void)pid; (void)physical_keycode_only;
+    if (!utf8_text) return false;
+    HWND hwnd = wid_to_hwnd(window_id);
+    if (!hwnd) return false;
+    uint8_t *prev = NULL;
+    int32_t prev_len = cua_hal_clipboard_read(&prev, NULL, NULL);
+    if (!cua_hal_clipboard_write(utf8_text)) {
+        if (prev) free(prev);
+        return false;
+    }
+    PostMessageW(hwnd, WM_PASTE, 0, 0);
+    if (prev && prev_len >= 0) {
+        Sleep(30);
+        (void)cua_hal_clipboard_write((const char *)prev);
+        free(prev);
+    }
+    return true;
+}
+
+int32_t cua_hal_extract_pdf_text(const char *path_or_url, uint8_t **out_text, int32_t max_chars) {
+    (void)path_or_url; (void)max_chars;
+    if (out_text) *out_text = NULL;
+    return 0;
+}
+
+// ── Background PostMessageW Input (Zero SetForegroundWindow) ─────────────────
+
+static HWND resolve_deepest_child(HWND root, POINT screen_pt, POINT *out_client_pt) {
+    HWND cur = root;
+    for (int depth = 0; depth < 16; depth++) {
+        POINT cp = screen_pt;
+        ScreenToClient(cur, &cp);
+        HWND child = ChildWindowFromPointEx(cur, cp, CWP_SKIPINVISIBLE | CWP_SKIPDISABLED | CWP_SKIPTRANSPARENT);
+        if (!child || child == cur) {
+            *out_client_pt = cp;
+            return cur;
+        }
+        cur = child;
+    }
+    POINT cp = screen_pt;
+    ScreenToClient(cur, &cp);
+    *out_client_pt = cp;
+    return cur;
+}
+
+bool cua_hal_post_mouse_ex(
+    int32_t pid,
+    uint32_t window_id,
+    float norm_x,
+    float norm_y,
+    bool is_right,
+    bool is_double,
+    bool is_chromium,
+    char *method_out,
+    int32_t method_cap
+) {
+    (void)pid; (void)is_chromium;
+    HWND hwnd = wid_to_hwnd(window_id);
+    if (!hwnd) return false;
+    RECT wr;
+    if (!get_window_rect_clean(hwnd, &wr)) return false;
+
+    POINT spt;
+    spt.x = wr.left + (LONG)((float)(wr.right - wr.left) * norm_x);
+    spt.y = wr.top + (LONG)((float)(wr.bottom - wr.top) * norm_y);
+
+    POINT cpt = {0};
+    HWND target = resolve_deepest_child(hwnd, spt, &cpt);
+    LPARAM lp = MAKELPARAM(cpt.x, cpt.y);
+
+    UINT down_msg = is_right ? WM_RBUTTONDOWN : WM_LBUTTONDOWN;
+    UINT up_msg   = is_right ? WM_RBUTTONUP   : WM_LBUTTONUP;
+    WPARAM btn_w  = is_right ? MK_RBUTTON     : MK_LBUTTON;
+
+    PostMessageW(target, WM_MOUSEMOVE, 0, lp);
+    PostMessageW(target, down_msg, btn_w, lp);
+    PostMessageW(target, up_msg, 0, lp);
+    if (is_double) {
+        PostMessageW(target, is_right ? WM_RBUTTONDBLCLK : WM_LBUTTONDBLCLK, btn_w, lp);
+        PostMessageW(target, up_msg, 0, lp);
+    }
+    copy_str(method_out, method_cap, "win32_postmessage");
+    return true;
+}
+
+bool cua_hal_post_mouse(int32_t pid, uint32_t window_id, float norm_x, float norm_y, bool is_right, bool is_double) {
+    return cua_hal_post_mouse_ex(pid, window_id, norm_x, norm_y, is_right, is_double, false, NULL, 0);
+}
+
+bool cua_hal_post_scroll(int32_t pid, uint32_t window_id, float norm_x, float norm_y, float dx, float dy) {
+    (void)pid; (void)dx;
+    HWND hwnd = wid_to_hwnd(window_id);
+    if (!hwnd) return false;
+    RECT wr;
+    if (!get_window_rect_clean(hwnd, &wr)) return false;
+    POINT spt;
+    spt.x = wr.left + (LONG)((float)(wr.right - wr.left) * norm_x);
+    spt.y = wr.top + (LONG)((float)(wr.bottom - wr.top) * norm_y);
+    POINT cpt = {0};
+    HWND target = resolve_deepest_child(hwnd, spt, &cpt);
+    // In CUA conventions positive dy scrolls down (negative WHEEL_DELTA on Win32)
+    short delta = (short)(-dy * (float)WHEEL_DELTA / 120.0f);
+    if (delta == 0) delta = dy >= 0 ? -WHEEL_DELTA : WHEEL_DELTA;
+    return PostMessageW(target, WM_MOUSEWHEEL, MAKEWPARAM(0, delta), MAKELPARAM(spt.x, spt.y)) != FALSE;
+}
+
+bool cua_hal_post_key(int32_t pid, uint16_t keycode, uint32_t mods) {
+    (void)pid; (void)keycode; (void)mods;
+    return false;
+}
+
+static UINT map_win_vk(const char *k, wchar_t *out_ch) {
+    if (out_ch) *out_ch = 0;
+    if (!k || !k[0]) return VK_RETURN;
+    if (ascii_ieq(k, "Enter") || ascii_ieq(k, "Return")) { if (out_ch) *out_ch = L'\r'; return VK_RETURN; }
+    if (ascii_ieq(k, "Escape") || ascii_ieq(k, "Esc")) return VK_ESCAPE;
+    if (ascii_ieq(k, "Backspace")) return VK_BACK;
+    if (ascii_ieq(k, "Delete")) return VK_DELETE;
+    if (ascii_ieq(k, "Tab")) { if (out_ch) *out_ch = L'\t'; return VK_TAB; }
+    if (ascii_ieq(k, "Space") || strcmp(k, " ") == 0) { if (out_ch) *out_ch = L' '; return VK_SPACE; }
+    if (ascii_ieq(k, "ArrowUp") || ascii_ieq(k, "Up")) return VK_UP;
+    if (ascii_ieq(k, "ArrowDown") || ascii_ieq(k, "Down")) return VK_DOWN;
+    if (ascii_ieq(k, "ArrowLeft") || ascii_ieq(k, "Left")) return VK_LEFT;
+    if (ascii_ieq(k, "ArrowRight") || ascii_ieq(k, "Right")) return VK_RIGHT;
+    if (ascii_ieq(k, "Home")) return VK_HOME;
+    if (ascii_ieq(k, "End")) return VK_END;
+    if (ascii_ieq(k, "PageUp")) return VK_PRIOR;
+    if (ascii_ieq(k, "PageDown")) return VK_NEXT;
+    if ((k[0] == 'F' || k[0] == 'f') && isdigit((unsigned char)k[1])) {
+        int fn = atoi(k + 1);
+        if (fn >= 1 && fn <= 24) return (UINT)(VK_F1 + fn - 1);
+    }
+    if (strlen(k) == 1) {
+        unsigned char c = (unsigned char)k[0];
+        if (out_ch) *out_ch = (wchar_t)c;
+        SHORT vk = VkKeyScanA((CHAR)c);
+        if (vk != -1) return (UINT)(vk & 0xFF);
+        return (UINT)toupper(c);
+    }
+    return 0;
+}
+
+bool cua_hal_post_key_named(
+    int32_t pid,
+    uint32_t window_id,
+    const char *key_name,
+    uint32_t mods,
+    bool physical_keycode_only,
+    char *method_out,
+    int32_t method_cap
+) {
+    (void)pid; (void)physical_keycode_only;
+    HWND hwnd = wid_to_hwnd(window_id);
+    if (!hwnd) return false;
+    wchar_t ch = 0;
+    UINT vk = map_win_vk(key_name, &ch);
+    if (vk == 0) return false;
+
+    if (mods & 2) PostMessageW(hwnd, WM_KEYDOWN, VK_CONTROL, 0);
+    if (mods & 1) PostMessageW(hwnd, WM_KEYDOWN, VK_SHIFT, 0);
+    if (mods & 4) PostMessageW(hwnd, WM_SYSKEYDOWN, VK_MENU, 0);
+
+    PostMessageW(hwnd, WM_KEYDOWN, (WPARAM)vk, 1);
+    if (ch != 0 && (mods & (2 | 4 | 8)) == 0) {
+        PostMessageW(hwnd, WM_CHAR, (WPARAM)ch, 1);
+    }
+    PostMessageW(hwnd, WM_KEYUP, (WPARAM)vk, (LPARAM)(0xC0000001U));
+
+    if (mods & 4) PostMessageW(hwnd, WM_SYSKEYUP, VK_MENU, (LPARAM)(0xC0000001U));
+    if (mods & 1) PostMessageW(hwnd, WM_KEYUP, VK_SHIFT, (LPARAM)(0xC0000001U));
+    if (mods & 2) PostMessageW(hwnd, WM_KEYUP, VK_CONTROL, (LPARAM)(0xC0000001U));
+
+    copy_str(method_out, method_cap, "win32_postmessage");
+    return true;
+}
+
+bool cua_hal_post_text_ex(
+    int32_t pid,
+    uint32_t window_id,
+    const char *utf8_text,
+    bool physical_keycode_only,
+    char *method_out,
+    int32_t method_cap
+) {
+    (void)pid; (void)physical_keycode_only;
+    if (!utf8_text || !utf8_text[0]) return true;
+    HWND hwnd = wid_to_hwnd(window_id);
+    if (!hwnd) return false;
+
+    int wlen = MultiByteToWideChar(CP_UTF8, 0, utf8_text, -1, NULL, 0);
+    if (wlen <= 1) return true;
+    wchar_t *wbuf = (wchar_t *)malloc((size_t)wlen * sizeof(wchar_t));
+    if (!wbuf) return false;
+    MultiByteToWideChar(CP_UTF8, 0, utf8_text, -1, wbuf, wlen);
+
+    for (int i = 0; i < wlen - 1; i++) {
+        PostMessageW(hwnd, WM_CHAR, (WPARAM)wbuf[i], 1);
+    }
+    free(wbuf);
+    copy_str(method_out, method_cap, "win32_postmessage");
+    return true;
+}
+
+bool cua_hal_post_text(int32_t pid, const char *utf8_text) {
+    return cua_hal_post_text_ex(pid, g_uia_cached_wid, utf8_text, false, NULL, 0);
+}
+
+bool cua_hal_post_drag(int32_t pid, uint32_t window_id, float x0, float y0, float x1, float y1, uint16_t duration_ms) {
+    (void)pid;
+    HWND hwnd = wid_to_hwnd(window_id);
+    if (!hwnd) return false;
+    RECT wr;
+    if (!get_window_rect_clean(hwnd, &wr)) return false;
+
+    POINT p0 = { wr.left + (LONG)((float)(wr.right - wr.left) * x0), wr.top + (LONG)((float)(wr.bottom - wr.top) * y0) };
+    POINT p1 = { wr.left + (LONG)((float)(wr.right - wr.left) * x1), wr.top + (LONG)((float)(wr.bottom - wr.top) * y1) };
+    POINT c0 = {0};
+    HWND target = resolve_deepest_child(hwnd, p0, &c0);
+    POINT c1 = p1;
+    ScreenToClient(target, &c1);
+
+    PostMessageW(target, WM_MOUSEMOVE, 0, MAKELPARAM(c0.x, c0.y));
+    PostMessageW(target, WM_LBUTTONDOWN, MK_LBUTTON, MAKELPARAM(c0.x, c0.y));
+    int steps = 8;
+    int sleep_ms = duration_ms > 0 ? (duration_ms / steps) : 10;
+    for (int i = 1; i <= steps; i++) {
+        LONG ix = c0.x + (c1.x - c0.x) * i / steps;
+        LONG iy = c0.y + (c1.y - c0.y) * i / steps;
+        PostMessageW(target, WM_MOUSEMOVE, MK_LBUTTON, MAKELPARAM(ix, iy));
+        if (sleep_ms > 0) Sleep((DWORD)sleep_ms);
+    }
+    PostMessageW(target, WM_LBUTTONUP, 0, MAKELPARAM(c1.x, c1.y));
+    return true;
+}
+
+bool cua_hal_post_drag_ex(int32_t pid, uint32_t window_id, float x0, float y0, float x1, float y1, uint16_t duration_ms, uint32_t mods) {
+    (void)mods;
+    return cua_hal_post_drag(pid, window_id, x0, y0, x1, y1, duration_ms);
+}
+
+bool cua_hal_post_swipe(int32_t pid, uint32_t window_id, float x0, float y0, float x1, float y1, uint16_t duration_ms) {
+    return cua_hal_post_drag(pid, window_id, x0, y0, x1, y1, duration_ms);
+}
+
+// ── Browser Discovery & Windows Registry NMH Helper ──────────────────────────
+
+bool cua_hal_gui_session_available(void) { return false; }
+
+static bool check_win_browser_cand(const wchar_t *env_var, const wchar_t *rel, char *out, int32_t cap) {
+    wchar_t base[MAX_PATH] = {0};
+    if (env_var) {
+        if (GetEnvironmentVariableW(env_var, base, MAX_PATH) == 0) return false;
+    }
+    wchar_t full[MAX_PATH * 2];
+    if (env_var) _snwprintf(full, MAX_PATH * 2, L"%ls\\%ls", base, rel);
+    else _snwprintf(full, MAX_PATH * 2, L"%ls", rel);
+    if (file_exists_w(full)) {
+        return wide_to_utf8(full, out, cap) > 0;
+    }
+    return false;
+}
+
+int32_t cua_hal_default_browser_path(char *out, int32_t cap) {
+    if (!out || cap <= 0) return 0;
+    out[0] = '\0';
+
+    wchar_t env_b[MAX_PATH * 2] = {0};
+    if (GetEnvironmentVariableW(L"DIRI_CUA_BROWSER", env_b, MAX_PATH * 2) > 0 && file_exists_w(env_b)) {
+        return wide_to_utf8(env_b, out, cap);
+    }
+
+    static const struct { const wchar_t *env; const wchar_t *rel; } cands[] = {
+        { L"ProgramFiles",      L"Google\\Chrome\\Application\\chrome.exe" },
+        { L"ProgramFiles(x86)", L"Google\\Chrome\\Application\\chrome.exe" },
+        { L"LOCALAPPDATA",      L"Google\\Chrome\\Application\\chrome.exe" },
+        { L"ProgramFiles",      L"Microsoft\\Edge\\Application\\msedge.exe" },
+        { L"ProgramFiles(x86)", L"Microsoft\\Edge\\Application\\msedge.exe" },
+        { L"LOCALAPPDATA",      L"Microsoft\\Edge\\Application\\msedge.exe" },
+        { L"ProgramFiles",      L"BraveSoftware\\Brave-Browser\\Application\\brave.exe" },
+        { L"ProgramFiles(x86)", L"BraveSoftware\\Brave-Browser\\Application\\brave.exe" },
+        { L"LOCALAPPDATA",      L"BraveSoftware\\Brave-Browser\\Application\\brave.exe" },
+        { L"LOCALAPPDATA",      L"Chromium\\Application\\chrome.exe" },
+        { L"LOCALAPPDATA",      L"Vivaldi\\Application\\vivaldi.exe" },
+    };
+    for (size_t i = 0; i < sizeof(cands) / sizeof(cands[0]); i++) {
+        if (check_win_browser_cand(cands[i].env, cands[i].rel, out, cap)) {
+            return (int32_t)strlen(out);
+        }
+    }
+
+    // Check Playwright cache under %LOCALAPPDATA%\ms-playwright\chromium-*\chrome-win\chrome.exe
+    wchar_t local_app[MAX_PATH] = {0};
+    if (GetEnvironmentVariableW(L"LOCALAPPDATA", local_app, MAX_PATH) > 0) {
+        wchar_t pat[MAX_PATH * 2];
+        _snwprintf(pat, MAX_PATH * 2, L"%ls\\ms-playwright\\chromium-*", local_app);
+        WIN32_FIND_DATAW fd;
+        HANDLE hf = FindFirstFileW(pat, &fd);
+        if (hf != INVALID_HANDLE_VALUE) {
+            do {
+                if (fd.dwFileAttributes & FILE_ATTRIBUTE_DIRECTORY) {
+                    wchar_t exe[MAX_PATH * 2];
+                    _snwprintf(exe, MAX_PATH * 2, L"%ls\\ms-playwright\\%ls\\chrome-win\\chrome.exe", local_app, fd.cFileName);
+                    if (file_exists_w(exe)) {
+                        FindClose(hf);
+                        return wide_to_utf8(exe, out, cap);
+                    }
+                    _snwprintf(exe, MAX_PATH * 2, L"%ls\\ms-playwright\\%ls\\chrome-win64\\chrome.exe", local_app, fd.cFileName);
+                    if (file_exists_w(exe)) {
+                        FindClose(hf);
+                        return wide_to_utf8(exe, out, cap);
+                    }
+                }
+            } while (FindNextFileW(hf, &fd));
+            FindClose(hf);
+        }
+    }
+    return 0;
+}
+
+// Registers a Chrome/Edge/Brave Native Messaging Host path in HKCU Registry.
+bool cua_win_reg_set_nmh(const char *subkey_utf8, const char *manifest_path_utf8) {
+    if (!subkey_utf8 || !subkey_utf8[0] || !manifest_path_utf8 || !manifest_path_utf8[0]) return false;
+    wchar_t wkey[512], wval[MAX_PATH * 2];
+    if (utf8_to_wide(subkey_utf8, wkey, 512) <= 0) return false;
+    if (utf8_to_wide(manifest_path_utf8, wval, MAX_PATH * 2) <= 0) return false;
+
+    HKEY hkey = NULL;
+    LONG rc = RegCreateKeyExW(HKEY_CURRENT_USER, wkey, 0, NULL, 0, KEY_SET_VALUE, NULL, &hkey, NULL);
+    if (rc != ERROR_SUCCESS || !hkey) return false;
+    DWORD bytes = (DWORD)((wcslen(wval) + 1) * sizeof(wchar_t));
+    rc = RegSetValueExW(hkey, NULL, 0, REG_SZ, (const BYTE *)wval, bytes);
+    RegCloseKey(hkey);
+    return rc == ERROR_SUCCESS;
+}
+
+// ── Overlay / Rim Stubs (v1 no-op on Windows) ────────────────────────────────
+
+void    cua_hal_overlay_run_main_loop(void) {}
+void    cua_hal_overlay_quit_main_loop(void) {}
+bool    cua_hal_overlay_loop_running(void) { return false; }
+void    cua_hal_cursor_overlay(const CuaCursorOverlayEvent *ev) { (void)ev; }
+int32_t cua_hal_overlay_window_count(void) { return 0; }
+int32_t cua_hal_overlay_describe_lane(uint32_t slot, char *out, int32_t cap) { (void)slot; copy_str(out, cap, ""); return 0; }
+bool    cua_hal_overlay_render_png(const char *path, bool dark, int32_t lanes, const uint32_t *rgba, const char *const *labels) {
+    (void)path; (void)dark; (void)lanes; (void)rgba; (void)labels;
+    return false;
+}
+bool    cua_hal_rim_render_png(const char *path, int32_t scene, bool dark, bool rim, float motion, float alive, float reveal, float cursor_alpha) {
+    (void)path; (void)scene; (void)dark; (void)rim; (void)motion; (void)alive; (void)reveal; (void)cursor_alpha;
+    return false;
+}
+double  cua_hal_rim_gpu_ms(int32_t w_px, int32_t h_px, int32_t frames) { (void)w_px; (void)h_px; (void)frames; return 0.0; }
+bool    cua_hal_rim_gpu_alive(void) { return false; }
+
+// ── Focus / App Info / Launch ────────────────────────────────────────────────
+
+int32_t cua_hal_frontmost_pid(void) {
+    HWND fg = GetForegroundWindow();
+    if (!fg) return 0;
+    DWORD pid = 0;
+    GetWindowThreadProcessId(fg, &pid);
+    return (int32_t)pid;
+}
+
+typedef struct {
+    DWORD pid;
+    HWND  found;
+} FindPidWinCtx;
+
+static BOOL CALLBACK find_pid_win_cb(HWND hwnd, LPARAM lp) {
+    FindPidWinCtx *c = (FindPidWinCtx *)lp;
+    if (!IsWindowVisible(hwnd)) return TRUE;
+    DWORD pid = 0;
+    GetWindowThreadProcessId(hwnd, &pid);
+    if (pid == c->pid) {
+        c->found = hwnd;
+        return FALSE;
+    }
+    return TRUE;
+}
+
+bool cua_hal_activate_pid(int32_t pid) {
+    if (pid <= 0) return false;
+    FindPidWinCtx c = { (DWORD)pid, NULL };
+    EnumWindows(find_pid_win_cb, (LPARAM)&c);
+    if (!c.found) return false;
+    if (IsIconic(c.found)) ShowWindow(c.found, SW_RESTORE);
+    return SetForegroundWindow(c.found) != FALSE;
+}
+
+bool cua_hal_app_is_active(int32_t pid) {
+    return pid > 0 && cua_hal_frontmost_pid() == pid;
+}
+
+int32_t cua_hal_app_name(int32_t pid, char *out, int32_t cap) {
+    copy_str(out, cap, "");
+    if (pid <= 0) return 0;
+    HANDLE hp = OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, FALSE, (DWORD)pid);
+    if (!hp) return 0;
+    wchar_t path[MAX_PATH * 2] = {0};
+    DWORD sz = MAX_PATH * 2;
+    BOOL ok = QueryFullProcessImageNameW(hp, 0, path, &sz);
+    CloseHandle(hp);
+    if (!ok || !path[0]) return 0;
+
+    const wchar_t *base = wcsrchr(path, L'\\');
+    base = base ? (base + 1) : path;
+    char nm[256] = {0};
+    wide_to_utf8(base, nm, (int32_t)sizeof(nm));
+    size_t len = strlen(nm);
+    if (len > 4 && ascii_ieq(nm + len - 4, ".exe")) nm[len - 4] = '\0';
+    copy_str(out, cap, nm);
+    return (int32_t)strlen(out);
+}
+
+bool cua_hal_app_bundle_info(int32_t pid, char *bundle_id, int32_t bid_cap, char *name, int32_t name_cap, char *version, int32_t ver_cap) {
+    char nm[128] = {0};
+    if (cua_hal_app_name(pid, nm, (int32_t)sizeof(nm)) <= 0) return false;
+    char bid[160];
+    snprintf(bid, sizeof(bid), "win.%s", nm);
+    copy_str(bundle_id, bid_cap, bid);
+    copy_str(name, name_cap, nm);
+    copy_str(version, ver_cap, "win32");
+    return true;
+}
+
+bool cua_hal_resolve_installed_app(const char *query, char *bundle_id, int32_t bid_cap, char *name, int32_t name_cap, char *version, int32_t ver_cap) {
+    if (!query || !query[0]) return false;
+    wchar_t wq[256], found[MAX_PATH * 2] = {0};
+    utf8_to_wide(query, wq, 256);
+    if (SearchPathW(NULL, wq, L".exe", MAX_PATH * 2, found, NULL) == 0 && !file_exists_w(wq)) {
+        return false;
+    }
+    char bid[160];
+    snprintf(bid, sizeof(bid), "win.%s", query);
+    copy_str(bundle_id, bid_cap, bid);
+    copy_str(name, name_cap, query);
+    copy_str(version, ver_cap, "win32");
+    return true;
+}
+
+CuaOpenResult cua_hal_open(const char *target, const char *app, bool activate) {
+    CuaOpenResult res;
+    memset(&res, 0, sizeof(res));
+    const char *prog = (app && app[0]) ? app : target;
+    if (!prog || !prog[0]) {
+        copy_str(res.error, (int32_t)sizeof(res.error), "app or target is required");
+        return res;
+    }
+
+    wchar_t wprog[MAX_PATH * 2] = {0};
+    wchar_t warg[MAX_PATH * 2]  = {0};
+    utf8_to_wide(prog, wprog, MAX_PATH * 2);
+    if (app && app[0] && target && target[0] && strcmp(app, target) != 0) {
+        utf8_to_wide(target, warg, MAX_PATH * 2);
+    }
+
+    SHELLEXECUTEINFOW sei;
+    memset(&sei, 0, sizeof(sei));
+    sei.cbSize = sizeof(sei);
+    sei.fMask = SEE_MASK_NOCLOSEPROCESS | SEE_MASK_FLAG_NO_UI;
+    sei.lpVerb = L"open";
+    sei.lpFile = wprog;
+    sei.lpParameters = warg[0] ? warg : NULL;
+    sei.nShow = activate ? SW_SHOWNORMAL : SW_SHOWNOACTIVATE;
+
+    if (!ShellExecuteExW(&sei)) {
+        snprintf(res.error, sizeof(res.error), "ShellExecuteExW failed for %s (err %lu)", prog, (unsigned long)GetLastError());
+        return res;
+    }
+    res.ok = true;
+    if (sei.hProcess) {
+        res.pid = (int32_t)GetProcessId(sei.hProcess);
+        CloseHandle(sei.hProcess);
+    }
+    copy_str(res.app_name, (int32_t)sizeof(res.app_name), prog);
+    return res;
+}
+
+// ── Recorder / iOS Simulator / Llama Stubs on Windows ────────────────────────
+
+void *cua_rec_open(const char *mp4_path, int32_t width, int32_t height, int32_t fps) {
+    (void)mp4_path; (void)width; (void)height; (void)fps; return NULL;
+}
+bool cua_rec_append_jpeg(void *handle, const uint8_t *jpeg_bytes, int32_t jpeg_len, int64_t pts_ms, float cursor_x, float cursor_y, bool click_ring, const char *poster_path) {
+    (void)handle; (void)jpeg_bytes; (void)jpeg_len; (void)pts_ms; (void)cursor_x; (void)cursor_y; (void)click_ring; (void)poster_path; return false;
+}
+bool cua_rec_append_window(void *handle, uint32_t window_id, int64_t pts_ms, float cursor_x, float cursor_y, bool click_ring, const char *poster_path) {
+    (void)handle; (void)window_id; (void)pts_ms; (void)cursor_x; (void)cursor_y; (void)click_ring; (void)poster_path; return false;
+}
+bool cua_rec_append_solid_frame(void *handle, uint32_t rgba, int64_t pts_ms, const char *poster_path) {
+    (void)handle; (void)rgba; (void)pts_ms; (void)poster_path; return false;
+}
+bool cua_rec_close(void *handle, int64_t end_pts_ms) { (void)handle; (void)end_pts_ms; return false; }
+
+int32_t cua_sim_list(CuaSimInfo *out, int32_t cap) { (void)out; (void)cap; return 0; }
+bool    cua_sim_any_booted(void) { return false; }
+bool    cua_sim_boot_headless(const char *udid) { (void)udid; return false; }
+int32_t cua_sim_observe_ocr(const char *udid, CuaRawNode *out, int32_t cap) { (void)udid; (void)out; (void)cap; return 0; }
+int32_t cua_sim_capture_jpeg(const char *udid, int32_t max_dim, int32_t quality, uint8_t **out_bytes, int32_t *out_w, int32_t *out_h) {
+    (void)udid; (void)max_dim; (void)quality; (void)out_bytes; (void)out_w; (void)out_h; return 0;
+}
+bool cua_sim_tap(const char *udid, float norm_x, float norm_y) { (void)udid; (void)norm_x; (void)norm_y; return false; }
+bool cua_sim_swipe(const char *udid, float x0, float y0, float x1, float y1, uint16_t duration_ms) {
+    (void)udid; (void)x0; (void)y0; (void)x1; (void)y1; (void)duration_ms; return false;
+}
+bool cua_sim_type_text(const char *udid, const char *utf8_text) { (void)udid; (void)utf8_text; return false; }
+bool cua_sim_open_url(const char *udid, const char *url) { (void)udid; (void)url; return false; }
+
+bool cua_llama_is_available(void) { return false; }
+bool cua_llama_load_model(const char *gguf_path, int32_t n_ctx, int32_t n_gpu_layers) { (void)gguf_path; (void)n_ctx; (void)n_gpu_layers; return false; }
+void cua_llama_unload_model(void) {}
+bool cua_llama_is_loaded(void) { return false; }
+CuaLlamaResult cua_llama_infer_constrained(const char *prompt, const char *gbnf_grammar, int32_t max_tokens) {
+    (void)prompt; (void)gbnf_grammar; (void)max_tokens;
+    CuaLlamaResult r;
+    memset(&r, 0, sizeof(r));
+    copy_str(r.error, (int32_t)sizeof(r.error), "local llama inference not enabled on Windows helper");
+    return r;
+}

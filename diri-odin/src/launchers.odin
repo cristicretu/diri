@@ -323,7 +323,7 @@ compute_launchpad_geom :: proc(
 ) -> Launchpad_Geom {
 	lg: Launchpad_Geom
 
-	// Project context pill + T3 Code Starting Checkout pill centered cleanly above headline!
+	// Project context pill + Starting Checkout pill centered cleanly above headline!
 	grp_lbl := tr(app.locale, .No_Project)
 	grp_path := ""
 	if app.new_chat_group >= 0 && app.new_chat_group < app.group_count {

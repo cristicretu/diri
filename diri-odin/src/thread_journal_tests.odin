@@ -690,3 +690,41 @@ test_key_guard_drops_destructive_keys_after_focus :: proc(t: ^testing.T) {
 	evs4 := []Event{mk(.W, MOD_CMD)}
 	testing.expect_value(t, key_guard_step(&g, true, at(t0, 9000), evs4), 1) // back: guarded again
 }
+
+// A turn that answers a reply from another session comes back after a crash as that reply, not as
+// something the person typed, and is not mistaken for an unfinished turn or a history prompt.
+@(test)
+test_journal_relay_turn_replays_as_reply :: proc(t: ^testing.T) {
+	defer free_all(context.temp_allocator)
+	dir := jt_dir("relay")
+	defer os.remove_all(dir)
+	lines := []string{
+		journal_user_line({tid = "t-p", jid = "m-1", text = "check the tests", model = "claude-opus-5-5", group_idx = -1, turn = true, ts = 10}),
+		journal_end_line("t-p", "m-1.a", "", 3, false),
+		journal_user_line({tid = "t-p", jid = "m-2", text = "All 12 pass.", model = "claude-opus-5-5", group_idx = -1, turn = true, ts = 20, from = "t-kid"}),
+		journal_end_line("t-p", "m-2.a", "", 2, false),
+	}
+	data := strings.concatenate({strings.join(lines, "\n", context.temp_allocator), "\n"}, context.temp_allocator)
+	_ = os.write_entire_file(fmt.tprintf("%s/%s", dir, JOURNAL_THREADS_FILE), transmute([]u8)data)
+
+	jr: Journal_Replay
+	journal_load(&jr, dir, true)
+	defer journal_replay_destroy(&jr)
+	st: Store_State
+	store_state_init(&st)
+	defer store_state_destroy(&st)
+	running: map[string]bool
+	defer delete(running)
+	res := journal_apply(&jr, &st, running)
+	testing.expect_value(t, len(res.interrupted), 0)
+	ti := store_find_thread(&st, "t-p")
+	testing.expect(t, ti >= 0)
+	if ti < 0 do return
+	th := &st.threads[ti]
+	testing.expect_value(t, len(th.messages), 4)
+	if len(th.messages) == 4 {
+		testing.expect(t, th.messages[0].from_user && !th.messages[2].from_user, "only the first is the person's")
+		testing.expect(t, th.messages[2].mention.is_cross_agent && th.messages[2].mention.child_thread_id == "t-kid", "shown as the reply it was")
+	}
+	testing.expect(t, jt_history_has(dir, "t-p", "check the tests"), "history keeps the person's prompt")
+}

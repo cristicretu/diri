@@ -51,7 +51,6 @@ fam_reply_ok :: proc(reply: string) -> (o: json.Object, err: string) {
 }
 
 // Title and id of a session as a message shows its sender.
-@(private = "file")
 fam_session_title :: proc(d: ^Daemon, id: string) -> string {
 	if ti := store_find_thread(&d.state, id); ti >= 0 do return d.state.threads[ti].title
 	if r, ok := fam_row(id); ok do return r.title
@@ -69,7 +68,7 @@ fam_post :: proc(d: ^Daemon, to, from, text: string, kind: Fam_Message_Kind, sta
 	json_write_str(&sb, from)
 	strings.write_string(&sb, `,"text":`)
 	json_write_str(&sb, framed)
-	fmt.sbprintf(&sb, `,"auto":%v}`, kind == .Finished)
+	fmt.sbprintf(&sb, `,"auto":%v}`, kind == .Finished || kind == .Reply)
 	_, err := fam_reply_ok(fam_call(strings.to_string(sb)))
 	return len(err) == 0
 }

@@ -11,6 +11,7 @@ It is a Cloudflare Worker with two storage bindings:
 Engine uploader ──POST /v1/ingest (gzip NDJSON)──▶ Worker ──PUT original bytes──▶ R2
                                                      └──one D1 batch (≤5 statements)──▶ D1
 diri-debug ──GET /v1/admin/* (Bearer ADMIN_TOKEN)──▶ Worker ──▶ D1 index, R2 bodies
+Diri 2 app ──GET /latest (every 15 min)──▶ Worker ──▶ edge cache (60 s) ──▶ GitHub odin-latest feeds
 cron 03:17 UTC ──▶ delete D1 rows + their R2 objects older than 30 days
 ```
 
@@ -49,6 +50,23 @@ operation. A failed R2 operation or later index write keeps the reservation,
 so retries can exhaust the budget early but cannot leave unaccounted usage.
 The global/source limits are independent of these monthly storage budgets.
 
+
+## Latest version
+
+`GET /latest` answers the newest Diri 2 version for the app's 15-minute update check (`diri-odin/src/update_poll.odin`):
+
+```json
+{"version":"2.0.1","build":"2026121201","desktop":"2.0.1"}
+```
+
+| Field | From (on the `odin-latest` release) | Read by |
+|---|---|---|
+| `version`, `build` | `diri-appcast.xml`, the item with the highest `sparkle:version` | macOS: newer than the running copy starts Sparkle's background check |
+| `desktop` | `odin-release.json` | Linux and Windows: newer starts `updater_desktop.odin`'s check |
+
+The answer is kept in the Cache API of each Cloudflare location for 60 seconds, so GitHub sees at most two requests a minute per location, however many copies ask. A feed that can't be fetched or parsed keeps its last value (for up to 7 days); a field is left out rather than guessed, and with nothing read yet the answer is `503` (`no-store`). Failures are cached for the same minute. The route reads nothing from the request but its method, logs nothing, and never touches D1 or R2. The app only uses it to decide *when* to run its updater; the updater still reads the real feed and checks every signature.
+
+Load: a copy that runs all day asks about 100 times (every 15 minutes, plus coming to the front at most every 5). That counts against the Workers free plan's 100,000 requests per day together with ingest; watch the Workers request count as installs grow.
 
 ## Admin API
 

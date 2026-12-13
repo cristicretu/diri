@@ -178,9 +178,18 @@ chrome_draw :: proc(dl: ^Draw_List, th: ^Theme, width: f32) {
 TRAFFIC_LIGHTS_FALLBACK_RIGHT :: f32(70.0)
 TRAFFIC_LIGHTS_GAP :: f32(8.0)
 
-// Width the sidebar toggle claims at the right of the sheet when the sidebar is on the right:
-// the 28 pt button, its 12 pt edge margin, and a 6 pt gap before pane controls.
-SIDEBAR_TOGGLE_RIGHT_RESERVE :: f32(12.0 + 28.0 + 6.0)
+// The sidebar toggle lives in the window's corner row on the sidebar's side, beside the window's
+// buttons, and stays put whether the sidebar is open or closed: the button under the pointer does not
+// run away after a click. Window coordinates.
+sidebar_toggle_x :: proc(side: Sidebar_Side, width: f32) -> f32 {
+	if side == .Left {
+		if chrome_mac() do return chrome_left_clear()
+		lane := chrome_left_lane()
+		return lane > 0 ? lane + 6 : 10
+	}
+	lane := chrome_right_lane()
+	return width - lane - (lane > 0 ? 6 : 10) - 28
+}
 
 // Logical x where header content may start without sitting under the window's buttons.
 // 0 when there are none on the left (full screen, Windows).
@@ -243,16 +252,11 @@ toolbar_row_height :: proc(center_y: f32) -> f32 {
 	return max(32.0, (center_y - shell_inset()) * 2.0)
 }
 
-// Top of the sidebar's first row (Search). Where the window's buttons own the toolbar row, Search
-// starts one gap below it; on the other side the row shares the toolbar centre. side_t blends
-// during the flip.
+// Top of the sidebar's first row (Search): one gap below the toolbar row, on every platform and
+// both sides. The toolbar row over the sidebar belongs to the window (its buttons and the sidebar
+// toggle), so the sidebar starts at the same height wherever it is.
 sidebar_first_row_top :: proc(side_t, row_h: f32) -> f32 {
-	cy := toolbar_row_center_y()
-	below := shell_inset() + toolbar_row_height(cy) + SIDEBAR_BELOW_TOOLBAR_GAP
-	beside := cy - row_h * 0.5
-	left := chrome_over_sidebar(.Left) ? below : beside
-	right := chrome_over_sidebar(.Right) ? below : beside
-	return left * (1.0 - side_t) + right * side_t
+	return shell_inset() + toolbar_row_height(toolbar_row_center_y()) + SIDEBAR_BELOW_TOOLBAR_GAP
 }
 
 // Clamp a header's leading content x so the leftmost header never starts under the window's buttons.
@@ -261,13 +265,6 @@ header_content_x :: proc(want_x: f32) -> f32 {
 	return max(want_x, traffic_lights_inset())
 }
 
-// Extra room the last split pane must leave at its right edge for the global header buttons and the
-// window's own.
-split_header_right_reserve :: proc(side: Sidebar_Side, sheet: Rect = {}, width: f32 = 0) -> f32 {
-	own := side == .Right ? SIDEBAR_TOGGLE_RIGHT_RESERVE : 0
-	if width <= 0 do return own
-	return own + max(0, sheet.x + sheet.w - sheet_header_right(sheet, width))
-}
 
 @(test)
 test_header_clear_of_traffic_lights :: proc(t: ^testing.T) {
@@ -281,27 +278,33 @@ test_header_clear_of_traffic_lights :: proc(t: ^testing.T) {
 }
 
 @(test)
-test_split_close_clears_right_sidebar_toggle :: proc(t: ^testing.T) {
+test_split_button_clears_sidebar_toggle :: proc(t: ^testing.T) {
 	for side in Sidebar_Side {
-		lay := compute_shell_layout(1200, 800, side, 260, 1.0)
-		sheet := lay.sheet_r
-		toggle := Rect{sheet.x + lay.sheet_hdr_x, 12, 28, 28}
-		sp := Split_Tab{active = true, pane_count = 2}
-		split_reset_weights(&sp)
-		vis: Split_Visual_State
-		split_compute_pane_layout(&sp, &vis, sheet, 36, 96, split_header_right_reserve(side))
-		for pi in 0 ..< sp.pane_count {
-			c := vis.pane_close_r[pi]
-			overlap := c.x < toggle.x + toggle.w && toggle.x < c.x + c.w
-			testing.expectf(t, !overlap, "side %v pane %d close %v overlaps toggle %v", side, pi, c, toggle)
-			testing.expect(t, c.x + c.w <= vis.pane_rects[pi].x + vis.pane_rects[pi].w, "close stays inside its pane")
+		for open in ([2]f32{0, 1}) {
+			lay := compute_shell_layout(1200, 800, side, 260, open)
+			sheet := lay.sheet_r
+			cy := toolbar_row_center_y()
+			toggle := Rect{sheet.x + lay.sheet_hdr_x, cy - 14, 28, 28}
+			// The toggle stays put whether the sidebar is open or not.
+			testing.expect_value(t, toggle.x, sidebar_toggle_x(side, 1200))
+			sb := toolbar_split_btn_rect(sheet, 1200, toggle, cy)
+			overlap := sb.x < toggle.x + toggle.w && toggle.x < sb.x + sb.w
+			testing.expectf(t, !overlap, "side %v open %v: split button %v overlaps toggle %v", side, open, sb, toggle)
+			testing.expectf(t, sb.x + sb.w <= sheet.x + sheet.w, "side %v open %v: split button %v inside the sheet %v", side, open, sb, sheet)
+			sp := Split_Tab{active = true, pane_count = 2}
+			split_reset_weights(&sp)
+			vis: Split_Visual_State
+			split_compute_pane_layout(&sp, &vis, sheet, 36, 96)
+			testing.expect(t, toolbar_pane_right(vis.pane_rects[1], sheet, sb) < sb.x, "the right pane's title stops before the split button")
+			// Side-by-side dividers leave the toolbar row whole.
+			testing.expect_value(t, vis.seam_line[0].y, sheet.y + 36)
 		}
 	}
 }
 
-// The pane toolbar and the sidebar's first row share one centre (and, with the same text size, one
-// baseline) for both sides, both size tiers, every zoom, theme and tint. On the left the traffic
-// lights own that row, so Search sits one fixed gap below it; Search -> New keeps its 2 pt step.
+// The toolbar row sits on the traffic lights' centre, and the sidebar's Search one fixed gap below
+// it on both sides (the row over the sidebar holds the window's buttons and the sidebar toggle), for
+// both size tiers, every zoom, theme and tint. Search -> New keeps its 2 pt step.
 @(test)
 test_sidebar_search_shares_toolbar_row :: proc(t: ^testing.T) {
 	sync.mutex_lock(&g_dterm_test_mu) // sets g_app zoom/theme that other tests' frames read
@@ -332,13 +335,8 @@ test_sidebar_search_shares_toolbar_row :: proc(t: ^testing.T) {
 						search := sg.rows[0].r
 						newr := sg.rows[1].r
 						testing.expect_value(t, sg.rows[0].kind, Sidebar_Item_Kind.Search)
-						if side == .Right {
-							search_cy := search.y + search.h * 0.5
-							testing.expectf(t, abs(search_cy - toolbar_cy) <= 0.5, "%v %v zoom %v %v flags %d: search centre %v, toolbar centre %v", side, tier, zoom, preset, flags, search_cy, toolbar_cy)
-						} else {
-							want := lay.sheet_r.y + hdr_h + SIDEBAR_BELOW_TOOLBAR_GAP
-							testing.expectf(t, abs(search.y - want) <= 0.5, "%v %v: search top %v, want %v below the traffic-light row", side, tier, search.y, want)
-						}
+						want := lay.sheet_r.y + hdr_h + SIDEBAR_BELOW_TOOLBAR_GAP
+						testing.expectf(t, abs(search.y - want) <= 0.5, "%v %v: search top %v, want %v below the toolbar row", side, tier, search.y, want)
 						testing.expectf(t, abs(newr.y - (search.y + search.h) - 2.0) <= 0.01, "%v %v: Search -> New gap %v", side, tier, newr.y - (search.y + search.h))
 					}
 				}
@@ -377,8 +375,8 @@ test_chrome_buttons_never_covered :: proc(t: ^testing.T) {
 					sheet := lay.sheet_r
 					cy := toolbar_row_center_y()
 					toggle := Rect{sheet.x + lay.sheet_hdr_x, cy - 14, 28, 28}
-					ws := Rect{side == .Right ? toggle.x - 34 : sheet_header_right(sheet, W) - 38, cy - 14, 28, 28}
-					crumb := Rect{header_content_x(side == .Right ? sheet.x + 14 : toggle.x + 34), cy - 9, 40, 18}
+					ws := toolbar_split_btn_rect(sheet, W, toggle, cy) // the toolbar's right end (toolbar.odin)
+					crumb := Rect{toolbar_text_x(sheet.x, toggle), cy - 9, 40, 18}
 					search := Rect{lay.sidebar_content_x, lay.sb_top_y, lay.sidebar_full_w, 30}
 					for b in btns[:n] {
 						testing.expectf(t, !hits(b, toggle), "%v zoom %v %v open %v: sidebar button %v under %v", cs, z, side, open, toggle, b)
@@ -387,12 +385,6 @@ test_chrome_buttons_never_covered :: proc(t: ^testing.T) {
 						if open == 1 do testing.expectf(t, !hits(b, search), "%v zoom %v %v: Search %v under %v", cs, z, side, search, b)
 					}
 					testing.expectf(t, toggle.x >= 0 && toggle.x + toggle.w <= W, "%v %v open %v: sidebar button on screen", cs, side, open)
-					// A split's last pane: its close button steps aside too.
-					sp := Split_Tab{active = true, pane_count = 2}
-					split_reset_weights(&sp)
-					vis: Split_Visual_State
-					split_compute_pane_layout(&sp, &vis, sheet, toolbar_row_height(cy), 96, split_header_right_reserve(side, sheet, W))
-					for b in btns[:n] do testing.expectf(t, !hits(b, vis.pane_close_r[1]), "%v %v open %v: pane close %v under %v", cs, side, open, vis.pane_close_r[1], b)
 				}
 				// The peek card slides in below the buttons.
 				g_chrome.active = true
@@ -403,19 +395,21 @@ test_chrome_buttons_never_covered :: proc(t: ^testing.T) {
 	}
 }
 
-// Windows keeps nothing for traffic lights: with the sidebar on the left its first row shares the
-// title bar, and closed, the sidebar button sits at the window's edge.
+// Windows keeps nothing for traffic lights: closed, the sidebar button sits at the window's edge.
+// Search starts below the title bar on both sides, as on macOS.
 @(test)
 test_chrome_no_room_for_traffic_lights_off_macos :: proc(t: ^testing.T) {
+	sync.mutex_lock(&g_dterm_test_mu) // sets g_chrome, which other tests' layouts read
+	defer sync.mutex_unlock(&g_dterm_test_mu)
 	saved := g_chrome
 	defer g_chrome = saved
 	for kind in ([2]Chrome_Style{.Windows, .Linux}) {
 		g_chrome = chrome_default(kind)
 		closed := compute_shell_layout(1080, 720, .Left, 244, 0)
-		testing.expect_value(t, closed.sheet_r.x + closed.sheet_hdr_x, f32(12))
+		testing.expect_value(t, closed.sheet_r.x + closed.sheet_hdr_x, f32(10))
 		testing.expect_value(t, closed.sheet_r, Rect{0, 0, 1080, 720})
 		open := compute_shell_layout(1080, 720, .Left, 244, 1)
-		testing.expectf(t, open.sb_top_y < toolbar_row_height(toolbar_row_center_y()) * 0.5, "%v: Search starts in the title bar, not below it", kind)
+		testing.expectf(t, open.sb_top_y >= toolbar_row_height(toolbar_row_center_y()), "%v: Search starts below the title bar", kind)
 		right := compute_shell_layout(1080, 720, .Right, 244, 1)
 		testing.expectf(t, right.sb_top_y >= toolbar_row_height(toolbar_row_center_y()), "%v: Search starts below the window's buttons", kind)
 		// Full screen, or a desktop that frames the window itself: no buttons, no room kept.

@@ -602,6 +602,7 @@ daemon_handoff_handle_op :: proc(d: ^Daemon, client_fd: i32, op: string, obj: js
 		build := json_obj_str(obj, "build", "")
 		exe := json_obj_str(obj, "exe", "")
 		if ci := daemon_client_index(d, client_fd); ci >= 0 do d.clients[ci].is_app = true
+		mcpx_asks_send(client_fd) // mcpx_ask.odin: questions waiting for the person
 		if len(build) > 0 && build != d.build_id && len(exe) > 0 && exe == d.exe_path {
 			if err, _ := daemon_handoff_exec(d, exe); len(err) > 0 {
 				dlog("automatic upgrade failed: %s", err)

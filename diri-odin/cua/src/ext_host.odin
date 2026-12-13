@@ -1,11 +1,14 @@
+#+build !windows
 package cua
 
 import "core:encoding/json"
 import "core:fmt"
 import "core:os"
+import "core:slice"
 import "core:strconv"
 import "core:strings"
 import "core:sys/posix"
+import "core:time"
 
 // ═════════════════════════════════════════════════════════════════════════════
 // BROWSER EXTENSION NATIVE HOST
@@ -33,32 +36,9 @@ import "core:sys/posix"
 EXT_HOST_NAME        :: "dev.diri.odin"
 EXT_ID               :: "fndhaeiakdmekljjlcpiphapgffeieha"
 EXT_ORIGIN           :: "chrome-extension://" + EXT_ID + "/"
-// Chrome Web Store extension ID once published (or DIRI_CUA_CWS_ID for staging/tests).
-// Native Messaging manifests allow both the bundled unpacked ID and the store ID.
-EXT_CWS_ID           :: ""
-EXT_EXPECTED_VERSION :: "1.2.0"
+EXT_EXPECTED_VERSION :: "1.4.0"
 EXT_MAX_FRAME        :: 64 * 1024 * 1024 // Chrome's own limit for messages to a host
 EXT_MAX_TO_EXT       :: 1024 * 1024      // and for messages from the host to the extension
-
-ext_cws_id :: proc(allocator := context.temp_allocator) -> string {
-	if env := strings.trim_space(os.get_env("DIRI_CUA_CWS_ID", allocator)); len(env) > 0 do return env
-	return EXT_CWS_ID
-}
-
-ext_cws_url :: proc(allocator := context.temp_allocator) -> string {
-	id := ext_cws_id(context.temp_allocator)
-	if len(id) == 0 do return ""
-	return fmt.aprintf("https://chromewebstore.google.com/detail/diri/%s", id, allocator = allocator)
-}
-
-ext_is_allowed_origin :: proc(origin: string, cws_override := "") -> bool {
-	if origin == EXT_ORIGIN do return true
-	cws := len(cws_override) > 0 ? cws_override : ext_cws_id(context.temp_allocator)
-	if len(cws) > 0 {
-		if origin == fmt.tprintf("chrome-extension://%s/", cws) do return true
-	}
-	return false
-}
 
 // ── Framing ──────────────────────────────────────────────────────────────────
 
@@ -86,7 +66,57 @@ ext_frame_take :: proc(buf: ^[dynamic]u8, allocator := context.temp_allocator) -
 	return payload, true, false
 }
 
-ext_write_all :: proc(fd: posix.FD, data: []u8) -> bool {
+Ext_Fd :: posix.FD
+
+ext_fd_valid :: proc(fd: Ext_Fd) -> bool {
+	return fd >= 0
+}
+
+ext_fd_close :: proc(fd: Ext_Fd) {
+	if fd >= 0 do posix.close(fd)
+}
+
+ext_fd_read_timeout :: proc(fd: Ext_Fd, buf: []u8, timeout_ms: int) -> (n: int, closed: bool) {
+	pfd := posix.pollfd{fd = fd, events = {.IN}}
+	if posix.poll(&pfd, 1, i32(max(timeout_ms, 1))) <= 0 do return 0, false
+	r := posix.read(fd, raw_data(buf), len(buf))
+	if r <= 0 do return 0, true
+	return int(r), false
+}
+
+// Socket paths in the bridge dir, newest first.
+ext_socket_candidates :: proc(dir: string, allocator := context.temp_allocator) -> []string {
+	Cand :: struct {
+		path:  string,
+		mtime: i64,
+	}
+	entries, err := os.read_all_directory_by_path(dir, context.temp_allocator)
+	if err != nil do return nil
+	cands := make([dynamic]Cand, 0, len(entries), context.temp_allocator)
+	for fi in entries {
+		if !strings.has_suffix(fi.name, ".sock") do continue
+		append(&cands, Cand{path = fi.fullpath, mtime = time.time_to_unix_nano(fi.modification_time)})
+	}
+	slice.sort_by(cands[:], proc(a, b: Cand) -> bool { return a.mtime > b.mtime })
+	out := make([]string, len(cands), allocator)
+	for c, i in cands do out[i] = strings.clone(c.path, allocator)
+	return out
+}
+
+ext_dial :: proc(path: string) -> (fd: Ext_Fd, refused: bool) {
+	addr, ok := ext_sockaddr(path)
+	if !ok do return -1, false
+	fd = posix.socket(.UNIX, .STREAM)
+	if fd < 0 do return -1, false
+	if posix.connect(fd, (^posix.sockaddr)(&addr), posix.socklen_t(size_of(addr))) != .OK {
+		e := posix.errno()
+		posix.close(fd)
+		return -1, e == .ECONNREFUSED
+	}
+	return fd, false
+}
+
+ext_write_all :: proc(fd: Ext_Fd, data: []u8) -> bool {
 	off := 0
 	for off < len(data) {
 		n := posix.write(fd, raw_data(data[off:]), uint(len(data)) - uint(off))

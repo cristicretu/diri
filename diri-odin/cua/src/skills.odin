@@ -7,7 +7,6 @@ import "core:path/filepath"
 import "core:slice"
 import "core:strconv"
 import "core:strings"
-import "core:sys/posix"
 import "core:time"
 
 // ═════════════════════════════════════════════════════════════════════════════
@@ -189,8 +188,8 @@ skills_default_root :: proc(allocator := context.allocator) -> string {
 	if env := os.get_env("DIRI_CUA_SKILLS_DIR", context.temp_allocator); len(env) > 0 {
 		return strings.clone(env, allocator)
 	}
-	home := os.get_env("HOME", context.temp_allocator)
-	if len(home) == 0 do return strings.clone("/tmp/diri-odin-app-skills", allocator)
+	home := cua_home_dir()
+	if len(home) == 0 do return fmt.aprintf("%s/diri-odin-app-skills", cua_tmp_dir(), allocator = allocator)
 	return fmt.aprintf("%s/.diri-odin/app-skills", home, allocator = allocator)
 }
 
@@ -272,32 +271,29 @@ skills_valid_param_name :: proc(name: string) -> bool {
 
 @(private = "file")
 skills_is_symlink :: proc(path: string) -> bool {
-	cpath := strings.clone_to_cstring(path, context.temp_allocator)
-	st: posix.stat_t
-	if posix.lstat(cpath, &st) != .OK do return false
-	return posix.S_ISLNK(st.st_mode)
+	return cua_is_symlink(path)
 }
 
 skills_mkdir_private :: proc(dir: string) -> bool {
 	if len(dir) == 0 do return false
 	if skills_is_symlink(dir) do return false
-	// Create parent directories one component at a time (0700).
-	// Do not reject OS-level symlinks like `/tmp -> /private/tmp` on ancestors.
-	cur := strings.builder_make(context.temp_allocator)
-	parts := strings.split(dir, "/", context.temp_allocator)
-	if len(dir) > 0 && dir[0] == '/' do strings.write_byte(&cur, '/')
-	for p in parts {
-		if len(p) == 0 do continue
-		if strings.builder_len(cur) > 1 || (strings.builder_len(cur) == 1 && strings.to_string(cur)[0] != '/') {
-			strings.write_byte(&cur, '/')
+	when ODIN_OS == .Windows {
+		_ = os.make_directory_all(dir)
+		return cua_is_dir(dir)
+	} else {
+		cur := strings.builder_make(context.temp_allocator)
+		parts := strings.split(dir, "/", context.temp_allocator)
+		if len(dir) > 0 && dir[0] == '/' do strings.write_byte(&cur, '/')
+		for p in parts {
+			if len(p) == 0 do continue
+			if strings.builder_len(cur) > 1 || (strings.builder_len(cur) == 1 && strings.to_string(cur)[0] != '/') {
+				strings.write_byte(&cur, '/')
+			}
+			strings.write_string(&cur, p)
+			cua_mkdir_owner_component(strings.to_string(cur))
 		}
-		strings.write_string(&cur, p)
-		s := strings.to_string(cur)
-		c := strings.clone_to_cstring(s, context.temp_allocator)
-		_ = posix.mkdir(c, {.IRUSR, .IWUSR, .IXUSR})
+		return cua_is_dir(dir)
 	}
-	st: posix.stat_t
-	return posix.stat(strings.clone_to_cstring(dir, context.temp_allocator), &st) == .OK && posix.S_ISDIR(st.st_mode)
 }
 
 skills_write_atomic :: proc(path: string, data: []u8) -> bool {
@@ -305,25 +301,9 @@ skills_write_atomic :: proc(path: string, data: []u8) -> bool {
 	parent := filepath.dir(path)
 	if !skills_mkdir_private(parent) do return false
 	tmp := fmt.tprintf("%s.tmp-%d-%d", path, os.get_pid(), skills_now_ms())
-	ctmp := strings.clone_to_cstring(tmp, context.temp_allocator)
-	fd := posix.open(ctmp, {.WRONLY, .CREAT, .TRUNC}, {.IRUSR, .IWUSR})
-	if fd < 0 do return false
-	written: int = 0
-	total := len(data)
-	for written < total {
-		rem := total - written
-		n := posix.write(fd, raw_data(data[written:]), uint(rem))
-		if n <= 0 {
-			_ = posix.close(fd)
-			_ = posix.unlink(ctmp)
-			return false
-		}
-		written += int(n)
-	}
-	_ = posix.close(fd)
-	cpath := strings.clone_to_cstring(path, context.temp_allocator)
-	if posix.rename(ctmp, cpath) != 0 {
-		_ = posix.unlink(ctmp)
+	if !cua_write_private_file(tmp, data) do return false
+	if !cua_rename_atomic(tmp, path) {
+		cua_unlink_file(tmp)
 		return false
 	}
 	return true
@@ -332,26 +312,17 @@ skills_write_atomic :: proc(path: string, data: []u8) -> bool {
 @(private = "file")
 skills_copy_dir_if_missing :: proc(src_dir, dst_dir: string) {
 	if skills_is_symlink(src_dir) || skills_is_symlink(dst_dir) do return
-	// If destination bundle already exists, leave Odin's copy intact.
-	st_dst: posix.stat_t
-	if posix.lstat(strings.clone_to_cstring(dst_dir, context.temp_allocator), &st_dst) == .OK do return
-	d := posix.opendir(strings.clone_to_cstring(src_dir, context.temp_allocator))
-	if d == nil do return
-	defer posix.closedir(d)
+	if cua_lstat_exists(dst_dir) do return
+	entries, err := os.read_all_directory_by_path(src_dir, context.temp_allocator)
+	if err != nil do return
 	if !skills_mkdir_private(dst_dir) do return
-	for {
-		ent := posix.readdir(d)
-		if ent == nil do break
-		name := string(cstring(&ent.d_name[0]))
-		if name == "." || name == ".." do continue
-		sp := fmt.tprintf("%s/%s", src_dir, name)
-		dp := fmt.tprintf("%s/%s", dst_dir, name)
+	for fi in entries {
+		sp := fmt.tprintf("%s/%s", src_dir, fi.name)
+		dp := fmt.tprintf("%s/%s", dst_dir, fi.name)
 		if skills_is_symlink(sp) do continue
-		st: posix.stat_t
-		if posix.lstat(strings.clone_to_cstring(sp, context.temp_allocator), &st) != .OK do continue
-		if posix.S_ISDIR(st.st_mode) {
+		if cua_lstat_is_dir(sp) {
 			skills_copy_dir_if_missing(sp, dp)
-		} else if posix.S_ISREG(st.st_mode) {
+		} else if cua_lstat_is_reg(sp) {
 			if bytes, rerr := os.read_entire_file(sp, context.temp_allocator); rerr == nil {
 				_ = skills_write_atomic(dp, bytes)
 			}
@@ -364,7 +335,7 @@ skills_maybe_migrate_old_diri :: proc(eng: ^Skill_Engine) {
 	if eng.migrated do return
 	eng.migrated = true
 	if len(os.get_env("DIRI_CUA_SKILLS_DIR", context.temp_allocator)) > 0 do return
-	home := os.get_env("HOME", context.temp_allocator)
+	home := cua_home_dir()
 	if len(home) == 0 do return
 	sources := [3]string{
 		fmt.tprintf("%s/.diri/app-skills", home),
@@ -373,16 +344,12 @@ skills_maybe_migrate_old_diri :: proc(eng: ^Skill_Engine) {
 	}
 	for src in sources {
 		if skills_is_symlink(src) do continue
-		d := posix.opendir(strings.clone_to_cstring(src, context.temp_allocator))
-		if d == nil do continue
-		for {
-			ent := posix.readdir(d)
-			if ent == nil do break
-			bid := string(cstring(&ent.d_name[0]))
-			if !skills_valid_bundle_id(bid) do continue
-			skills_copy_dir_if_missing(fmt.tprintf("%s/%s", src, bid), fmt.tprintf("%s/%s", eng.root, bid))
+		entries, err := os.read_all_directory_by_path(src, context.temp_allocator)
+		if err != nil do continue
+		for fi in entries {
+			if !skills_valid_bundle_id(fi.name) do continue
+			skills_copy_dir_if_missing(fmt.tprintf("%s/%s", src, fi.name), fmt.tprintf("%s/%s", eng.root, fi.name))
 		}
-		posix.closedir(d)
 	}
 }
 
@@ -417,18 +384,13 @@ skills_store_list_apps :: proc(eng: ^Skill_Engine, allocator := context.temp_all
 	skills_maybe_migrate_old_diri(eng)
 	out := make([dynamic]string, 0, 8, allocator)
 	if skills_is_symlink(eng.root) do return out
-	d := posix.opendir(strings.clone_to_cstring(eng.root, context.temp_allocator))
-	if d == nil do return out
-	defer posix.closedir(d)
-	for {
-		ent := posix.readdir(d)
-		if ent == nil do break
-		name := string(cstring(&ent.d_name[0]))
-		if !skills_valid_bundle_id(name) do continue
-		full := fmt.tprintf("%s/%s", eng.root, name)
-		st: posix.stat_t
-		if posix.lstat(strings.clone_to_cstring(full, context.temp_allocator), &st) == .OK && posix.S_ISDIR(st.st_mode) {
-			append(&out, strings.clone(name, allocator))
+	entries, err := os.read_all_directory_by_path(eng.root, context.temp_allocator)
+	if err != nil do return out
+	for fi in entries {
+		if !skills_valid_bundle_id(fi.name) do continue
+		full := fmt.tprintf("%s/%s", eng.root, fi.name)
+		if cua_lstat_is_dir(full) {
+			append(&out, strings.clone(fi.name, allocator))
 		}
 	}
 	slice.sort(out[:])
@@ -439,15 +401,11 @@ skills_store_list_names :: proc(eng: ^Skill_Engine, bundle_id: string, allocator
 	out := make([dynamic]string, 0, 8, allocator)
 	sd, ok := skills_dir_for_app(eng, bundle_id, context.temp_allocator)
 	if !ok do return out
-	d := posix.opendir(strings.clone_to_cstring(sd, context.temp_allocator))
-	if d == nil do return out
-	defer posix.closedir(d)
-	for {
-		ent := posix.readdir(d)
-		if ent == nil do break
-		fn := string(cstring(&ent.d_name[0]))
-		if !strings.has_suffix(fn, ".json") do continue
-		stem := fn[:len(fn) - 5]
+	entries, err := os.read_all_directory_by_path(sd, context.temp_allocator)
+	if err != nil do return out
+	for fi in entries {
+		if !strings.has_suffix(fi.name, ".json") do continue
+		stem := fi.name[:len(fi.name) - 5]
 		if skills_valid_name(stem) {
 			append(&out, strings.clone(stem, allocator))
 		}
@@ -460,16 +418,12 @@ skills_store_archived_versions :: proc(eng: ^Skill_Engine, bundle_id, name: stri
 	out := make([dynamic]u32, 0, 8, allocator)
 	sd, ok := skills_dir_for_app(eng, bundle_id, context.temp_allocator)
 	if !ok do return out
-	d := posix.opendir(strings.clone_to_cstring(sd, context.temp_allocator))
-	if d == nil do return out
-	defer posix.closedir(d)
+	entries, err := os.read_all_directory_by_path(sd, context.temp_allocator)
+	if err != nil do return out
 	prefix := fmt.tprintf("%s.v", name)
-	for {
-		ent := posix.readdir(d)
-		if ent == nil do break
-		fn := string(cstring(&ent.d_name[0]))
-		if !strings.has_prefix(fn, prefix) || !strings.has_suffix(fn, ".json") do continue
-		num_s := fn[len(prefix):len(fn) - 5]
+	for fi in entries {
+		if !strings.has_prefix(fi.name, prefix) || !strings.has_suffix(fi.name, ".json") do continue
+		num_s := fi.name[len(prefix):len(fi.name) - 5]
 		if v, vok := strconv.parse_uint(num_s); vok && v > 0 {
 			append(&out, u32(v))
 		}
@@ -729,7 +683,7 @@ skills_store_save_new_version :: proc(eng: ^Skill_Engine, sk: ^Skill_Record) -> 
 		excess := len(archived2) - SKILL_KEPT_VERSIONS
 		for i := 0; i < excess; i += 1 {
 			if dp, dok := skills_file_path(eng, sk.app.bundle_id, sk.name, archived2[i], context.temp_allocator); dok {
-				_ = posix.unlink(strings.clone_to_cstring(dp, context.temp_allocator))
+				cua_unlink_file(dp)
 			}
 		}
 	}
@@ -748,40 +702,34 @@ skills_store_rewrite_in_place :: proc(eng: ^Skill_Engine, sk: ^Skill_Record) -> 
 
 skills_rm_rf :: proc(path: string) {
 	if skills_is_symlink(path) {
-		_ = posix.unlink(strings.clone_to_cstring(path, context.temp_allocator))
+		cua_unlink_file(path)
 		return
 	}
-	d := posix.opendir(strings.clone_to_cstring(path, context.temp_allocator))
-	if d == nil {
-		_ = posix.unlink(strings.clone_to_cstring(path, context.temp_allocator))
+	if !cua_lstat_is_dir(path) {
+		cua_unlink_file(path)
 		return
 	}
-	for {
-		ent := posix.readdir(d)
-		if ent == nil do break
-		name := string(cstring(&ent.d_name[0]))
-		if name == "." || name == ".." do continue
-		child := fmt.tprintf("%s/%s", path, name)
-		st: posix.stat_t
-		if posix.lstat(strings.clone_to_cstring(child, context.temp_allocator), &st) == .OK && posix.S_ISDIR(st.st_mode) {
-			skills_rm_rf(child)
-		} else {
-			_ = posix.unlink(strings.clone_to_cstring(child, context.temp_allocator))
+	if entries, err := os.read_all_directory_by_path(path, context.temp_allocator); err == nil {
+		for fi in entries {
+			child := fmt.tprintf("%s/%s", path, fi.name)
+			if cua_lstat_is_dir(child) {
+				skills_rm_rf(child)
+			} else {
+				cua_unlink_file(child)
+			}
 		}
 	}
-	posix.closedir(d)
-	_ = posix.rmdir(strings.clone_to_cstring(path, context.temp_allocator))
+	cua_rmdir_empty(path)
 }
 
 skills_store_forget :: proc(eng: ^Skill_Engine, bundle_id, name: string) -> bool {
 	cur_p, cok := skills_file_path(eng, bundle_id, name, 0, context.temp_allocator)
 	if !cok do return false
-	st: posix.stat_t
-	existed := posix.lstat(strings.clone_to_cstring(cur_p, context.temp_allocator), &st) == .OK
-	_ = posix.unlink(strings.clone_to_cstring(cur_p, context.temp_allocator))
+	existed := cua_lstat_exists(cur_p)
+	cua_unlink_file(cur_p)
 	for v in skills_store_archived_versions(eng, bundle_id, name, context.temp_allocator) {
 		if vp, vok := skills_file_path(eng, bundle_id, name, v, context.temp_allocator); vok {
-			_ = posix.unlink(strings.clone_to_cstring(vp, context.temp_allocator))
+			cua_unlink_file(vp)
 		}
 	}
 	rem := skills_store_list_names(eng, bundle_id, context.temp_allocator)
@@ -818,12 +766,7 @@ skills_store_append_run :: proc(eng: ^Skill_Engine, bundle_id: string, rec: Skil
 	if rec.has_failed_step do fmt.sbprintf(&sb, `,"failed_step":%d`, rec.failed_step)
 	fmt.sbprintf(&sb, `,"duration_ms":%d}}`, rec.duration_ms)
 	strings.write_byte(&sb, '\n')
-	cpath := strings.clone_to_cstring(path, context.temp_allocator)
-	fd := posix.open(cpath, {.WRONLY, .CREAT, .APPEND}, {.IRUSR, .IWUSR})
-	if fd < 0 do return
-	line := strings.to_string(sb)
-	_ = posix.write(fd, raw_data(transmute([]u8)line), uint(len(line)))
-	_ = posix.close(fd)
+	_ = cua_append_line_private(path, strings.to_string(sb))
 }
 
 skills_store_load_runs :: proc(eng: ^Skill_Engine, bundle_id, skill_name: string, limit: int, allocator := context.temp_allocator) -> [dynamic]Skill_Run_Record {

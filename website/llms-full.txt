@@ -7,9 +7,9 @@ Source: https://diri.sh/docs/
 
 # Diri documentation
 
-> How to install Diri, work with several coding agents side by side on your Mac, review what they change, and answer them from your iPhone.
+> How to install Diri, run coding agents side by side on Mac, Linux or Windows, review what they change, and answer them from your iPhone.
 
-Diri runs Claude Code, Codex, Gemini and other coding agents side by side on your Mac. You can talk to them in a chat or use their own terminal programs. The sidebar shows who is working, who is done and who needs you.
+Diri runs the real Claude Code, Codex, Gemini and other coding agents side by side, on your own accounts. Talk to them in a chat or in their own terminal programs. The sidebar shows who is working, who is done and who needs you.
 
 ## Start here
 
@@ -77,7 +77,7 @@ Diri checks for updates every few hours and downloads them in the background. Wh
 - **Restart** installs it now. Your sessions keep running while Diri restarts.
 - **Later** hides the message. The update installs when you quit.
 
-To check yourself, open Settings, then **About**, and click **Check for updates**. The same page shows your version.
+To check yourself, open Settings and click **Check for updates** at the bottom of **General**, next to your version.
 
 The Debian package and the Windows ZIP don't update themselves. When a new version is out, **About** shows a button that opens its download page.
 
@@ -125,8 +125,6 @@ Diri keeps the old app for a week.
 4. Turn your schedules on again.
 
 Your 1.0 sessions and notes are still there. Anything you started in 2.0 stays in 2.0. Version 1.0 will offer the update again unless you turn off **Update automatically** in its settings.
-
-After the first week, download 1.0 from the releases page and replace the app.
 
 ### On Linux
 
@@ -244,6 +242,7 @@ Press <kbd>⌘</kbd><kbd>/</kbd> in Diri for a short list. To do something witho
 | <kbd>⌘</kbd><kbd>1</kbd> to <kbd>⌘</kbd><kbd>8</kbd> | Open that row of the sidebar |
 | <kbd>⌘</kbd><kbd>9</kbd> | Open the last row |
 | <kbd>⇧</kbd><kbd>⌘</kbd><kbd>[</kbd> or <kbd>]</kbd> | Previous or next session |
+| <kbd>⌥</kbd><kbd>⌘</kbd><kbd>↑</kbd> or <kbd>↓</kbd> | Part of a split above or below, or previous or next session |
 | <kbd>⌘</kbd><kbd>[</kbd> or <kbd>]</kbd> | Previous or next part of a split, or session |
 
 In a search list, <kbd>↑</kbd> <kbd>↓</kbd> move, <kbd>Return</kbd> opens and <kbd>Esc</kbd> closes. <kbd>⇧</kbd><kbd>Return</kbd> in <kbd>⌘</kbd><kbd>K</kbd> opens in a split. In history, <kbd>⌥</kbd><kbd>Return</kbd> opens a chat as a terminal, or a terminal as a chat.
@@ -1832,9 +1831,9 @@ If they are on but you see none, look at **Only when Diri is in the background**
 
 **Diri didn't restart** means something kept the app open. Quit Diri yourself, and the update installs as it quits. Your sessions keep running.
 
-**Check failed** in Settings, under **About**, shows the reason. Check your network, then click **Check for updates**.
+**Check failed** at the bottom of Settings, **General**, shows the reason. Check your network, then click **Check for updates**.
 
 ## Still stuck?
 
-Search or open an [issue on GitHub](https://github.com/cristicretu/diri/issues). Say what you did, what you saw and your version, which is in Settings under **About**. Remove private names and code from any screenshot.
+Search or open an [issue on GitHub](https://github.com/cristicretu/diri/issues). Say what you did, what you saw and your version, which is at the bottom of Settings, **General**. Remove private names and code from any screenshot.
 

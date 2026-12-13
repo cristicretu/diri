@@ -4,7 +4,6 @@ import "core:encoding/json"
 import "core:fmt"
 import "core:os"
 import "core:strings"
-import "core:sys/posix"
 import "core:thread"
 import "core:time"
 
@@ -85,7 +84,7 @@ run_parallel_bench :: proc() {
 }
 
 main :: proc() {
-	posix.signal(.SIGPIPE, auto_cast posix.SIG_IGN)
+	cua_ignore_sigpipe()
 	args := os.args
 	if len(args) < 2 {
 		fmt.println("Usage: diri-cua [--version | list-tools | call <tool> <json> | mcp | surfaces | observe | bench]")
@@ -130,6 +129,9 @@ main :: proc() {
 	case "selftest-cursor":
 		run_cursor_selftest()
 		return
+
+	case "render-rim":
+		os.exit(run_render_rim(os.args[2:]))
 	}
 
 	reg: Surface_Registry

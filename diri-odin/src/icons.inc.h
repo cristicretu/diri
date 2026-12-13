@@ -597,7 +597,7 @@ static void draw_cg_ui_icon(CGContextRef ctx, int32_t icon_id, CGFloat s) {
             draw_svg_stroke_paths(ctx, s, p, 1, 1.8);
             break;
         }
-        case 36: { // Microphone (Zeron geometry: 7x12.5 capsule, open cradle arc, stem + foot)
+        case 36: { // Microphone (7x12.5 capsule, open cradle arc, stem + foot)
             static const char *const p[] = {
                 "M8.5 5.75a3.5 3.5 0 0 1 7 0v5.5a3.5 3.5 0 0 1-7 0Z",
                 "M5 11a7 7 0 0 0 14 0M12 18v3.75M9 21.75h6"
@@ -645,6 +645,16 @@ static void draw_cg_ui_icon(CGContextRef ctx, int32_t icon_id, CGFloat s) {
         case 70: { // TextQuote (lucide geometry): reply / quote into composer
             static const char *const p[] = { "M17 6H3M21 12H8M21 18H8M3 12v6" };
             draw_svg_stroke_paths(ctx, s, p, 1, 1.9);
+            break;
+        }
+        case 71: { // ListPlus (lucide geometry): queue the draft while the agent works
+            static const char *const p[] = { "M11 12H3", "M16 6H3", "M16 18H3", "M18 9v6", "M21 12h-6" };
+            draw_svg_stroke_paths(ctx, s, p, 5, 2.0);
+            break;
+        }
+        case 72: { // CornerUpRight (lucide geometry): steer the draft into the running turn
+            static const char *const p[] = { "m15 14 5-5-5-5", "M4 20v-7a4 4 0 0 1 4-4h12" };
+            draw_svg_stroke_paths(ctx, s, p, 2, 2.0);
             break;
         }
         // Terminal program glyphs (lucide geometry): terminal_names.odin
@@ -709,6 +719,14 @@ static void draw_cg_ui_icon(CGContextRef ctx, int32_t icon_id, CGFloat s) {
         case 38: { // ArrowDown (@untitledui/icons@0.0.23)
             static const char *const p[] = { "M12 5v14m0 0 7-7m-7 7-7-7" };
             draw_svg_stroke_paths(ctx, s, p, 1, sw);
+            break;
+        }
+        case 89: { // Keyboard (lucide geometry): Settings › Keyboard
+            static const char *const p[] = {
+                "M4 4h16a2 2 0 0 1 2 2v12a2 2 0 0 1-2 2H4a2 2 0 0 1-2-2V6a2 2 0 0 1 2-2z",
+                "M6 8h.01 M10 8h.01 M14 8h.01 M18 8h.01 M8 12h.01 M12 12h.01 M16 12h.01 M7 16h10"
+            };
+            draw_svg_stroke_paths(ctx, s, p, 2, 2.0);
             break;
         }
         case 88: { // Windows' close button: ten pixels corner to corner, one pixel thick

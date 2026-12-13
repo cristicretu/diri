@@ -19,7 +19,8 @@ rec_test_call :: proc(ctx: ^Mcp_Context, tool, raw_args: string) -> (payload: st
 
 @(test)
 test_cua_record_chaptered_mp4_and_manifest :: proc(t: ^testing.T) {
-	root := fmt.tprintf("/tmp/diri-cua-rec-test-%d", os.get_pid())
+	when ODIN_OS != .Darwin do return
+	root := fmt.tprintf("%s/diri-cua-rec-test-%d", cua_tmp_dir(), os.get_pid())
 	skills_rm_rf(root)
 	defer skills_rm_rf(root)
 
@@ -99,4 +100,22 @@ test_cua_record_chaptered_mp4_and_manifest :: proc(t: ^testing.T) {
 	lp, lerr := rec_test_call(&ctx, "cua_record", `{"action":"list"}`)
 	testing.expect(t, !lerr, lp)
 	testing.expect(t, strings.contains(lp, `"Site E2E"`), lp)
+}
+
+@(test)
+test_cua_record_dead_air_compression_and_realtime_motion :: proc(t: ^testing.T) {
+	rec: Recorder_State
+	recorder_init(&rec)
+	defer recorder_destroy(&rec)
+
+	// Real-time 12.5fps motion frames (80ms apart) preserve exact 1:1 timing.
+	testing.expect_value(t, recorder_video_pts_ms_at(&rec, 100), i64(0))
+	testing.expect_value(t, recorder_video_pts_ms_at(&rec, 180), i64(80))
+	testing.expect_value(t, recorder_video_pts_ms_at(&rec, 260), i64(160))
+
+	// A 20-second LLM thinking pause compresses to REC_MAX_IDLE_GAP_MS (650ms) instead of dead air.
+	testing.expect_value(t, recorder_video_pts_ms_at(&rec, 20_260), i64(160 + REC_MAX_IDLE_GAP_MS))
+
+	// Subsequent motion frames resume 1:1 real-time smoothly.
+	testing.expect_value(t, recorder_video_pts_ms_at(&rec, 20_340), i64(160 + REC_MAX_IDLE_GAP_MS + 80))
 }
