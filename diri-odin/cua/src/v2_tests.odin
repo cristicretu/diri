@@ -283,3 +283,66 @@ test_v2_iphone_homescreen_icon_tap_lift :: proc(t: ^testing.T) {
 	y_search := iphone_mirror_adjust_tap_y(&snap, "Device Hub", &nodes[3], 0.615, 0.774)
 	testing.expect_value(t, y_search, f32(0.774))
 }
+
+@(test)
+test_v2_select_best_app_window_skips_accessory_views :: proc(t: ^testing.T) {
+	make_win :: proc(wid: u32, pid: i32, w, h: f32, onscreen, mirror: bool, title: string) -> Cua_Window_Info {
+		wi := Cua_Window_Info{window_id = wid, pid = pid, w = w, h = h, is_onscreen = onscreen, is_iphone_mirror = mirror}
+		n := min(len(title), len(wi.title) - 1)
+		copy(wi.title[:n], title[:n])
+		return wi
+	}
+
+	// TextEdit: auxiliary Save Panel Accessory View listed first must lose to Open/Untitled.
+	wins := [?]Cua_Window_Info{
+		make_win(101, 500, 420, 120, false, false, "Save Panel Accessory View"),
+		make_win(102, 500, 720, 540, true, false, "Open"),
+		make_win(103, 500, 760, 600, true, false, "Untitled"),
+	}
+	wid, mirror := select_best_app_window(wins[:], 500)
+	testing.expect_value(t, wid, u32(103))
+	testing.expect_value(t, mirror, false)
+
+	// Device Hub: preserves mirror flag for mirror:<wid> surface prefix.
+	dh := [?]Cua_Window_Info{
+		make_win(201, 600, 1065, 930, true, true, "Cristian's iPhone"),
+	}
+	wid2, mirror2 := select_best_app_window(dh[:], 600)
+	testing.expect_value(t, wid2, u32(201))
+	testing.expect_value(t, mirror2, true)
+}
+
+@(test)
+test_v2_compact_snapshot_sorts_before_truncation :: proc(t: ^testing.T) {
+	raw := make([dynamic]Ui_Node, 0, 60, context.temp_allocator)
+	// 50 sidebar rows emitted BEFORE the top toolbar Search field (like macOS System Settings).
+	for i in 0 ..< 50 {
+		append(&raw, Ui_Node{
+			role = .Row,
+			flags = {.Enabled},
+			bounds = {0.02, 0.12 + f32(i) * 0.015, 0.25, 0.014},
+			label = fmt.tprintf("Sidebar Item %d", i),
+			native_id = u64(100 + i),
+		})
+	}
+	// Top Search input emitted LAST in AX traversal order at y=0.02.
+	append(&raw, Ui_Node{
+		role = .Text_Field,
+		flags = {.Enabled, .Editable, .Focusable},
+		bounds = {0.04, 0.02, 0.20, 0.03},
+		label = "Search",
+		native_id = 999,
+	})
+
+	snap: Ui_Snapshot
+	compact_nodes_into_snapshot(raw[:], &snap, 20, context.temp_allocator)
+	testing.expect_value(t, len(snap.nodes), 20)
+	found_search := false
+	for n in snap.nodes {
+		if n.label == "Search" && n.role == .Text_Field {
+			found_search = true
+			break
+		}
+	}
+	testing.expect(t, found_search, "top toolbar Search input must survive max_nodes truncation")
+}

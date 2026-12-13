@@ -4,7 +4,9 @@
 
 #include "cua_shims.h"
 #include <libproc.h>
+#include <stdatomic.h>
 #include <string.h>
+#include <unistd.h>
 
 // Implemented in macos_cua_shim.m (Apple Vision Neural Engine OCR & JPEG encoder)
 extern int32_t cua_ocr_cgimage(CGImageRef img, CuaRawNode *out, int32_t cap);
@@ -108,6 +110,7 @@ int32_t cua_sim_list(CuaSimInfo *out, int32_t cap) {
                     strlcpy(s->name, [name UTF8String], sizeof(s->name));
                     strlcpy(s->runtime, [runtime UTF8String], sizeof(s->runtime));
                     s->booted = is_booted;
+                    if (is_booted) cua_hal_warm_ocr_async();
                 }
             }
         }
@@ -126,19 +129,33 @@ bool cua_sim_boot_headless(const char *udid) {
     }
 }
 
+static atomic_uint g_sim_shot_seq = 0;
+
+// Captures a booted simulator framebuffer via `simctl io <udid> screenshot` into a unique
+// temp file (Xcode's simctl treats "-" as a literal filename in CWD rather than stdout!).
+static CGImageRef sim_capture_cgimage(NSString *udid) {
+    if (udid.length == 0) return NULL;
+    uint32_t seq = atomic_fetch_add(&g_sim_shot_seq, 1);
+    NSString *tmpPath = [NSTemporaryDirectory() stringByAppendingPathComponent:
+        [NSString stringWithFormat:@"diri-sim-%d-%u.png", (int)getpid(), (unsigned)seq]];
+    int code = 0;
+    (void)run_tool_capture(@"/usr/bin/xcrun", @[@"simctl", @"io", udid, @"screenshot", @"--type=png", tmpPath], &code);
+    NSData *png = (code == 0) ? [NSData dataWithContentsOfFile:tmpPath] : nil;
+    unlink(tmpPath.fileSystemRepresentation);
+    if (!png || png.length < 32) return NULL;
+
+    CGImageSourceRef src = CGImageSourceCreateWithData((__bridge CFDataRef)png, NULL);
+    if (!src) return NULL;
+    CGImageRef img = CGImageSourceCreateImageAtIndex(src, 0, NULL);
+    CFRelease(src);
+    return img;
+}
+
 int32_t cua_sim_observe_ocr(const char *udid, CuaRawNode *out, int32_t cap) {
     if (!valid_udid(udid) || !out || cap <= 0) return 0;
     @autoreleasepool {
-        int code = 0;
         NSString *u = [NSString stringWithUTF8String:udid];
-        // Stream PNG directly to stdout ("-") — zero temporary disk writes!
-        NSData *png = run_tool_capture(@"/usr/bin/xcrun", @[@"simctl", @"io", u, @"screenshot", @"--type=png", @"-"], &code);
-        if (code != 0 || !png || png.length < 32) return 0;
-
-        CGImageSourceRef src = CGImageSourceCreateWithData((__bridge CFDataRef)png, NULL);
-        if (!src) return 0;
-        CGImageRef img = CGImageSourceCreateImageAtIndex(src, 0, NULL);
-        CFRelease(src);
+        CGImageRef img = sim_capture_cgimage(u);
         if (!img) return 0;
 
         int32_t count = cua_ocr_cgimage(img, out, cap);
@@ -151,15 +168,8 @@ int32_t cua_sim_capture_jpeg(const char *udid, int32_t max_dim, int32_t quality,
     if (!valid_udid(udid) || !out_bytes) return 0;
     *out_bytes = NULL;
     @autoreleasepool {
-        int code = 0;
         NSString *u = [NSString stringWithUTF8String:udid];
-        NSData *png = run_tool_capture(@"/usr/bin/xcrun", @[@"simctl", @"io", u, @"screenshot", @"--type=png", @"-"], &code);
-        if (code != 0 || !png || png.length < 32) return 0;
-
-        CGImageSourceRef src = CGImageSourceCreateWithData((__bridge CFDataRef)png, NULL);
-        if (!src) return 0;
-        CGImageRef img = CGImageSourceCreateImageAtIndex(src, 0, NULL);
-        CFRelease(src);
+        CGImageRef img = sim_capture_cgimage(u);
         if (!img) return 0;
 
         int32_t n = cua_encode_cgimage_jpeg(img, max_dim > 64 ? max_dim : 1024, quality, NULL, 0, out_bytes, out_w, out_h);
