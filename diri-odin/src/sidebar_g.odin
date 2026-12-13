@@ -86,6 +86,7 @@ Sbg_Menu :: struct {
 	count:       int,
 	rect:        Rect,
 	anchor:      Rect,
+	scroll:      f32,  // rows scrolled past the top when the list is taller than SBG_MENU_MAX_ROWS
 	bulk:        bool, // sidebar_select.odin: snooze the selection the menu was opened for
 }
 
@@ -934,20 +935,62 @@ sbg_ctx_settle :: proc(app: ^App_State, idx: int) {
 // ── Menus (snooze presets, project scope) ────────────────────────────────────
 
 SBG_MENU_ROW :: f32(30)
+SBG_MENU_MAX_ROWS :: 12 // a long project list scrolls instead of running off the window
 
 sbg_menu_item_rect :: proc(m: ^Sbg_Menu, i: int) -> Rect {
-	return Rect{m.rect.x + 5, m.rect.y + 5 + f32(i) * SBG_MENU_ROW, m.rect.w - 10, SBG_MENU_ROW - 2}
+	return Rect{m.rect.x + 5, m.rect.y + 5 + f32(i) * SBG_MENU_ROW - m.scroll, m.rect.w - 10, SBG_MENU_ROW - 2}
+}
+
+@(private = "file")
+sbg_menu_list_rect :: proc(m: ^Sbg_Menu) -> Rect {
+	return Rect{m.rect.x, m.rect.y + 5, m.rect.w, max(0, m.rect.h - 10)}
+}
+
+@(private = "file")
+sbg_menu_scroll_max :: proc(m: ^Sbg_Menu) -> f32 {
+	return max(0, f32(m.count) * SBG_MENU_ROW - sbg_menu_list_rect(m).h)
+}
+
+sbg_menu_wheel :: proc(app: ^App_State, x, y, dy: f32) {
+	m := &app.sbg.menu
+	m.scroll = clamp(m.scroll - dy, 0, sbg_menu_scroll_max(m))
+	sbg_menu_hover(app, x, y)
+}
+
+// Scrolls the keyboard-highlighted row into view.
+sbg_menu_follow :: proc(app: ^App_State, i: int) {
+	m := &app.sbg.menu
+	if i >= 0 && i < m.count {
+		h := sbg_menu_list_rect(m).h
+		y := f32(i) * SBG_MENU_ROW
+		if y < m.scroll do m.scroll = y
+		if y + SBG_MENU_ROW > m.scroll + h do m.scroll = y + SBG_MENU_ROW - h
+	}
+	m.scroll = clamp(m.scroll, 0, sbg_menu_scroll_max(m))
 }
 
 @(private = "file")
 sbg_open_menu :: proc(app: ^App_State, anchor: Rect, w: f32, count: int, align_right: bool, animate := true) {
 	m := &app.sbg.menu
-	h := f32(count) * SBG_MENU_ROW + 10
+	h := f32(min(count, SBG_MENU_MAX_ROWS)) * SBG_MENU_ROW + 10
+	m.scroll = 0
 	x := align_right ? anchor.x + anchor.w - w : anchor.x
 	x = max(8, x)
 	y := anchor.y + anchor.h + 4
-	// Keep it on screen: open above the anchor when it would run past the bottom of the window.
-	if win_h := app.sbg.win_h; win_h > 0 && y + h > win_h - 8 do y = max(8, anchor.y - h - 4)
+	// Keep it on screen: open on whichever side of the anchor has room, shrinking to the roomier one
+	// when neither fits it whole (the rest scrolls).
+	if win_h := app.sbg.win_h; win_h > 0 && y + h > win_h - 8 {
+		below := win_h - 8 - y
+		above := anchor.y - 4 - 8
+		if above >= h {
+			y = anchor.y - h - 4
+		} else if above > below {
+			h = max(SBG_MENU_ROW + 10, above)
+			y = anchor.y - h - 4
+		} else {
+			h = max(SBG_MENU_ROW + 10, below)
+		}
+	}
 	m.rect = Rect{x, y, w, h}
 	m.anchor = anchor
 	m.count = count
@@ -1018,6 +1061,7 @@ sbg_menu_confirm :: proc(app: ^App_State, i: int, animate: bool) {
 
 sbg_menu_hover :: proc(app: ^App_State, x, y: f32) {
 	m := &app.sbg.menu
+	if !rect_contains(sbg_menu_list_rect(m), x, y) do return
 	for i in 0 ..< m.count {
 		if rect_contains(sbg_menu_item_rect(m, i), x, y) {
 			behavior_set_roving_index(&app.beh, ID_SBG_MENU, i32(i))
@@ -1028,6 +1072,7 @@ sbg_menu_hover :: proc(app: ^App_State, x, y: f32) {
 
 sbg_menu_click :: proc(app: ^App_State, x, y: f32) {
 	m := &app.sbg.menu
+	if !rect_contains(sbg_menu_list_rect(m), x, y) do return
 	for i in 0 ..< m.count {
 		if rect_contains(sbg_menu_item_rect(m, i), x, y) {
 			behavior_dismiss_top(&app.beh)
@@ -1048,8 +1093,14 @@ sbg_menu_draw :: proc(dl: ^Draw_List, app: ^App_State, th: ^Theme, roving: i32, 
 	draw_surface(dl, pr, 4, 12.0, th, 2)
 	old := clip_push(dl, pr)
 	defer dl.clip = old
+	lr := sbg_menu_list_rect(m)
+	list_old := clip_push(dl, lr)
+	defer dl.clip = list_old
+	fade := scroll_fade_push(dl, lr, m.scroll, f32(m.count) * SBG_MENU_ROW)
+	defer dl.fade = fade
 	for i in 0 ..< m.count {
 		ir := sbg_menu_item_rect(m, i)
+		if ir.y + ir.h < lr.y || ir.y > lr.y + lr.h do continue
 		rov := roving == i32(i)
 		if rov do draw_rect(dl, ir, th.hover_fill, 8.0)
 		tcol := rov ? th.text : th.text_secondary
