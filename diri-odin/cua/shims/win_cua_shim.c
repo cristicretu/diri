@@ -702,6 +702,27 @@ bool cua_hal_ax_set_value(int32_t pid, uint64_t native_id, const char *value) {
     return rc == CUA_ACT_OK_VERIFIED || rc == CUA_ACT_OK_UNVERIFIED;
 }
 
+static bool win32_is_child_pushbutton(HWND hwnd, uint32_t top_wid) {
+    if (!hwnd || !IsWindow(hwnd)) return false;
+    HWND top = wid_to_hwnd(top_wid);
+    if (top && hwnd == top) return false;
+    wchar_t cls[64] = {0};
+    if (GetClassNameW(hwnd, cls, 64) <= 0) return false;
+    if (_wcsicmp(cls, L"Button") != 0) return false;
+    LONG style = GetWindowLongW(hwnd, GWL_STYLE);
+    LONG btype = style & BS_TYPEMASK;
+    return (btype == BS_PUSHBUTTON || btype == BS_DEFPUSHBUTTON || btype == BS_OWNERDRAW) && GetParent(hwnd) != NULL;
+}
+
+static bool win32_is_child_edit(HWND hwnd, uint32_t top_wid) {
+    if (!hwnd || !IsWindow(hwnd)) return false;
+    HWND top = wid_to_hwnd(top_wid);
+    if (top && hwnd == top) return false;
+    wchar_t cls[64] = {0};
+    if (GetClassNameW(hwnd, cls, 64) <= 0) return false;
+    return _wcsicmp(cls, L"Edit") == 0 || _wcsnicmp(cls, L"RichEdit", 8) == 0 || _wcsnicmp(cls, L"RICHEDIT", 8) == 0;
+}
+
 int32_t cua_hal_ax_click(
     int32_t pid,
     uint32_t window_id,
@@ -712,6 +733,16 @@ int32_t cua_hal_ax_click(
     int32_t method_cap
 ) {
     const UiaCachedNode *cn = uia_find_cached(pid, native_id);
+    if (cn && !is_right && !is_double && win32_is_child_pushbutton(cn->hwnd, window_id)) {
+        // Dispatch BN_CLICKED directly to the parent HWND — bypasses BM_CLICK's SetFocus()
+        // so background Win32 buttons fire with strictly zero focus steal.
+        HWND parent = GetParent(cn->hwnd);
+        int ctrl_id = GetDlgCtrlID(cn->hwnd);
+        if (PostMessageW(parent, WM_COMMAND, MAKEWPARAM((WORD)ctrl_id, BN_CLICKED), (LPARAM)cn->hwnd)) {
+            copy_str(method_out, method_cap, "win32_bn_clicked");
+            return CUA_ACT_OK_VERIFIED;
+        }
+    }
     if (cn && cn->elem && !is_right && !is_double) {
         IUIAutomationInvokePattern *inv = NULL;
         if (SUCCEEDED(IUIAutomationElement_GetCurrentPatternAs(cn->elem, UIA_InvokePatternId, &IID_IUIAutomationInvokePattern, (void **)&inv)) && inv) {
@@ -787,7 +818,24 @@ int32_t cua_hal_ax_set_value_verified(
     if (wlen > 0) MultiByteToWideChar(CP_UTF8, 0, want, -1, wbuf, wlen);
     else wbuf[0] = 0;
 
-    // 1. UIA ValuePattern (zero focus steal!)
+    // 1. Native Win32 Edit/RichEdit child HWND via WM_SETTEXT first:
+    //    UIA's built-in Win32 Edit proxy calls SetFocus() inside ValuePattern.SetValue,
+    //    whereas WM_SETTEXT + EN_CHANGE updates the control with strictly zero focus steal.
+    if (win32_is_child_edit(cn->hwnd, window_id)) {
+        DWORD_PTR res = 0;
+        if (SendMessageTimeoutW(cn->hwnd, WM_SETTEXT, 0, (LPARAM)wbuf, SMTO_ABORTIFHUNG, 500, &res)) {
+            HWND parent = GetParent(cn->hwnd);
+            if (parent) {
+                int ctrl_id = GetDlgCtrlID(cn->hwnd);
+                PostMessageW(parent, WM_COMMAND, MAKEWPARAM((WORD)ctrl_id, EN_CHANGE), (LPARAM)cn->hwnd);
+            }
+            free(wbuf);
+            copy_str(method_out, method_cap, "win32_wm_settext");
+            return CUA_ACT_OK_VERIFIED;
+        }
+    }
+
+    // 2. UIA ValuePattern (WPF/UWP/WinUI/Electron/Chrome/Qt)
     IUIAutomationValuePattern *vp = NULL;
     if (SUCCEEDED(IUIAutomationElement_GetCurrentPatternAs(cn->elem, UIA_ValuePatternId, &IID_IUIAutomationValuePattern, (void **)&vp)) && vp) {
         BSTR bstr = SysAllocString(wbuf);
