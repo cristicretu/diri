@@ -179,7 +179,7 @@ WL_COPY_EN :: T{
 	.Cu_Body = "Agents can open websites and use apps in the background while you keep working.",
 	.Cu_Set_Up = "Set up after welcome",
 	.Cu_Not_Now = "Not now",
-	.Cu_Will_Set_Up = "Guided setup opens right after Welcome finishes — no permissions asked until then.",
+	.Cu_Will_Set_Up = "Guided setup opens after Welcome.",
 
 	.Tag_Title = "Tag another agent",
 	.Tag_Body = "Type @ and a name. That agent answers in the same chat.",
@@ -306,7 +306,7 @@ WL_COPY_ES :: T{
 	.Cu_Body = "Los agentes pueden abrir sitios web y usar apps en segundo plano mientras sigues trabajando.",
 	.Cu_Set_Up = "Configurar al terminar",
 	.Cu_Not_Now = "Ahora no",
-	.Cu_Will_Set_Up = "La configuración guiada se abre al terminar la bienvenida; no se pedirá ningún permiso antes.",
+	.Cu_Will_Set_Up = "La configuración guiada se abre al terminar la bienvenida.",
 
 	.Tag_Title = "Etiqueta a otro agente",
 	.Tag_Body = "Escribe @ y un nombre. Ese agente responde en el mismo chat.",
@@ -433,7 +433,7 @@ WL_COPY_ZH :: T{
 	.Cu_Body = "智能体可以在后台打开网页和使用应用，不影响你继续工作。",
 	.Cu_Set_Up = "欢迎结束后设置",
 	.Cu_Not_Now = "以后再说",
-	.Cu_Will_Set_Up = "欢迎结束后会自动打开向导设置，在此之前不会请求任何权限。",
+	.Cu_Will_Set_Up = "欢迎结束后会打开向导设置。",
 
 	.Tag_Title = "@ 另一个智能体",
 	.Tag_Body = "输入“@”加名字。那个智能体会在同一个对话里回复。",
