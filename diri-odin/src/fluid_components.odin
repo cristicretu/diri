@@ -936,9 +936,9 @@ draw_ff_multiline_input :: proc(
 			}
 		}
 
-		// The "/goal" word wears a small beam of its own (goal_beam.odin).
-		if visible && ln.start == 0 && field == &g_app.composer_field && g_goal_beam.fade > 0.002 && goal_beam_starts_goal(full) {
-			draw_goal_word_beam(dl, r.x, measure_text(GOAL_BEAM_WORD, pt, .Regular), line_box, pt, th)
+		// Each standalone "/goal" word on this line wears a small beam of its own (goal_beam.odin).
+		if visible && field == &g_app.composer_field && g_goal_beam.fade > 0.002 {
+			draw_goal_words_on_line(dl, full, ln.start, ln.end, r.x, line_box, pt, th)
 		}
 
 		// Render prefix text, optional IME marked text with underline, and suffix text
@@ -1039,7 +1039,7 @@ draw_ff_input_message :: proc(
 	border := focused ? (th.dark ? Color{1, 1, 1, 0.13} : Color{0, 0, 0, 0.12}) : th.border
 	draw_rect(dl, box, surface_color(th, level), rad, border, 1.0)
 	if field == &g_app.composer_field {
-		goal_beam_frame(field) // goal_beam.odin: a draft that starts with "/goal"
+		goal_beam_frame(field) // goal_beam.odin: a draft that contains "/goal"
 		goal_beam_draw(dl, box, rad, .Md, th)
 	}
 	// While its height animates, everything inside stays inside.
