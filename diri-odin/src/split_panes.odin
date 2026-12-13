@@ -251,23 +251,14 @@ split_draw_draft_body :: proc(dl: ^Draw_List, app: ^App_State, sp: ^Split_Tab, p
 
 // ── Drawing ──────────────────────────────────────────────────────────────────
 
-// Header text start: the top-left pane clears the sidebar toggle / traffic lights.
-split_pane_header_x :: proc(pr, sheet, sb_toggle_r: Rect, side: Sidebar_Side) -> f32 {
+// Header text start: top panes clear the sidebar toggle / the window's buttons.
+split_pane_header_x :: proc(pr, sheet, sb_toggle_r: Rect) -> f32 {
 	if pr.y > sheet.y + 0.5 do return pr.x + 14.0
-	return header_content_x((pr.x <= sheet.x + 0.5 && side == .Left) ? (sb_toggle_r.x + 34.0) : (pr.x + 14.0))
+	return toolbar_text_x(pr.x, sb_toggle_r) // toolbar.odin
 }
 
-split_pane_header_right :: proc(pr, sheet, close_r, sb_toggle_r: Rect, side: Sidebar_Side) -> f32 {
-	top_right := pr.y <= sheet.y + 0.5 && pr.x + pr.w >= sheet.x + sheet.w - 0.5
-	return (top_right && side == .Right) ? min(close_r.x - 8.0, sb_toggle_r.x - 10.0) : (close_r.x - 8.0)
-}
-
-// Header underlines per pane + one crisp 1pt divider per seam (grip pill on hover / drag).
-split_draw_dividers :: proc(dl: ^Draw_List, sp: ^Split_Tab, vis: ^Split_Visual_State, hdr_h: f32, hov_div: int, th: ^Theme) {
-	for pi in 0 ..< sp.pane_count {
-		pr := vis.pane_rects[pi]
-		draw_rect(dl, Rect{pr.x, pr.y + hdr_h, pr.w, 1}, th.border)
-	}
+// One crisp 1pt divider per seam (grip pill on hover / drag). Headers have no underline.
+split_draw_dividers :: proc(dl: ^Draw_List, sp: ^Split_Tab, vis: ^Split_Visual_State, hov_div: int, th: ^Theme) {
 	for di in 0 ..< sp.pane_count - 1 {
 		act := vis.resizing_div == di
 		hov := hov_div == di
@@ -288,20 +279,15 @@ split_draw_dividers :: proc(dl: ^Draw_List, sp: ^Split_Tab, vis: ^Split_Visual_S
 split_draw_draft_pane :: proc(dl: ^Draw_List, app: ^App_State, sp: ^Split_Tab, pi: int, sheet, sb_toggle_r: Rect, hdr_h, hdr_cy_off: f32, th: ^Theme, sm: Size_Metrics, mx, my: f32, blocked: bool) {
 	vis := &app.split_vis
 	pr := vis.pane_rects[pi]
-	p_close := vis.pane_close_r[pi]
 	is_foc := pi == sp.focused && app.active_agent < 0
 	g := sp.draft_group[pi]
 	grp_lbl := (g >= 0 && g < app.group_count) ? group_label(&app.groups[g], app.locale) : tr(app.locale, .No_Project)
 	title := tr(app.locale, .Split_New_Session)
-	bc_x := split_pane_header_x(pr, sheet, sb_toggle_r, app.sidebar_side)
-	bc_right := split_pane_header_right(pr, sheet, p_close, sb_toggle_r, app.sidebar_side)
+	bc_x := split_pane_header_x(pr, sheet, sb_toggle_r)
+	bc_right := toolbar_pane_right(pr, sheet, vis.split_btn_r)
 	draw_plus_icon(dl, bc_x + 7.0, pr.y + hdr_cy_off, is_foc ? th.text : th.text_muted, 4.5)
 	bc_x += 20.0
 	draw_ff_breadcrumb(dl, bc_x, pr.y, hdr_h, max(0, bc_right - bc_x), grp_lbl, title, th, app.size_tier, mx, my, blocked, !is_foc)
-
-	pc_hov := !blocked && rect_contains(p_close, mx, my)
-	if pc_hov do draw_rect(dl, p_close, th.hover_fill, 12.0)
-	draw_close_icon(dl, p_close.x + p_close.w * 0.5, p_close.y + p_close.h * 0.5, pc_hov ? th.text : th.text_muted)
 
 	if !is_foc do split_draw_draft_body(dl, app, sp, pi, hdr_h, th)
 }

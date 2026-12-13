@@ -203,6 +203,8 @@ sbc_close_key :: proc(app: ^App_State, sg: ^Sidebar_Geom) {
 		n := sbsel_targets(app, units[:nu], ids[:])
 		sbc_close(app, ids[:n])
 	} else if split_close_focused_draft(app) {
+	} else if si := split_active_index(app); si >= 0 {
+		split_remove_pane(app, si, app.splits[si].focused) // in a split, ⌘W takes the focused pane out; the session lives on
 	} else if app.active_agent >= 0 && app.active_agent < app.agent_count {
 		sbc_close_one(app, app.active_agent)
 	} else if i := hd_current(app); i >= 0 {
