@@ -231,6 +231,7 @@ Term_Session :: struct {
 	dterm_retry_at:      f32,
 	dterm_dark:          i8,     // dark hint last told to the daemon (-1 unknown)
 	dterm_parked:        bool,   // hidden: only the visible grid is kept; the daemon has the history
+	dterm_hidden:        bool,   // not shown on the previous poll (visibility transition)
 	dterm_seen_at:       f32,
 	styles:              [dynamic]Term_Style, // terminal_style.odin: what a cell's style id means
 	style_ids:           [dynamic]u16, // open-addressing slots over `styles` (terminal_style.odin)

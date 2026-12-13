@@ -519,7 +519,8 @@ remote_ensure_terminal :: proc(app: ^App_State, idx: int) -> ^Term_Session {
 	big: i32 = 1 << 20
 	setsockopt(i32(sv[0]), 0xffff, 0x1002, &big, 4) // SOL_SOCKET, SO_RCVBUF
 	setsockopt(i32(sv[1]), 0xffff, 0x1001, &big, 4) // SOL_SOCKET, SO_SNDBUF
-	ts := term_session_create(96, 30, app.dark_mode)
+	init_cols, init_rows, measured := app_initial_term_size(app)
+	ts := term_session_create(init_cols, init_rows, app.dark_mode)
 	ts.master_fd = i32(sv[0])
 	ts.pid = -1
 	ts.remote = true
@@ -540,7 +541,7 @@ remote_ensure_terminal :: proc(app: ^App_State, idx: int) -> ^Term_Session {
 	d1_remote_start(cn, rec) // diri1_remote.odin: a session from Diri 1.0 starts here
 	remote_conn_push(cn, Remote_Cmd{
 		kind = .Attach, sid = strings.clone(rec.sid), mux_fd = sv[1],
-		cols = u16(ts.primary.cols), rows = u16(ts.primary.rows),
+		cols = measured ? u16(ts.primary.cols) : 0, rows = measured ? u16(ts.primary.rows) : 0,
 	})
 	remote_conn_kick(cn) // opening a remote tab is a user action: connect now
 	return ts

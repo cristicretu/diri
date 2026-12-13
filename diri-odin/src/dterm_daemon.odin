@@ -676,6 +676,7 @@ dt_attach :: proc(fd: i32, o: json.Object) -> bool {
 	if !dt_id_ok(id) do return false
 	cols := clamp(json_obj_int(o, "cols", 96), 10, 1000)
 	rows := clamp(json_obj_int(o, "rows", 30), 4, 1000)
+	keep_size := json_obj_bool(o, "keep_size", false)
 	t := dt_find(id)
 	if t == nil {
 		if fam_was_closed(id) do return false // ended through the tools; the app removes its row
@@ -721,7 +722,7 @@ dt_attach :: proc(fd: i32, o: json.Object) -> bool {
 			g_dterm.index_dirty = true
 		} else {
 		if len(t.restore_note) > 0 do dt_mark_restored(t)
-		if cols != t.ts.primary.cols || rows != t.ts.primary.rows {
+		if !keep_size && (cols != t.ts.primary.cols || rows != t.ts.primary.rows) {
 			t.ts.headless_resize = true
 			term_session_resize(t.ts, cols, rows)
 			t.ts.headless_resize = false
@@ -733,12 +734,12 @@ dt_attach :: proc(fd: i32, o: json.Object) -> bool {
 	}
 	if t.conn >= 0 do dt_drop_conn(t) // one controller: the newest connection wins
 	t.conn = fd
-	phone_term_mac_resize(t) // phone_term.odin: an attach brings the Mac's size too
+	if !keep_size do phone_term_mac_resize(t) // phone_term.odin: an attach brings the Mac's size too
 	t.closed = false
 	if _, has := o["closed"]; has do t.closed = json_obj_bool(o, "closed", false)
 	dt_send_snapshot(t)
 	if want := json_obj_str(o, "agent", ""); t.agent == .Shell && len(want) > 0 && want != "Shell" do dt_send(t, .Info, transmute([]u8)string(`{"agent":"Shell"}`)) // a shell opened instead (diri1_launch.odin), or the agent quit since
-	if t.running && t.d1 == nil && (cols != t.ts.primary.cols || rows != t.ts.primary.rows) do dt_resize(t, cols, rows)
+	if t.running && t.d1 == nil && !keep_size && (cols != t.ts.primary.cols || rows != t.ts.primary.rows) do dt_resize(t, cols, rows)
 	delete(t.fg_sig)
 	t.fg_sig = ""
 	t.fg_due_ms = dterm_now_ms() + DTERM_FG_DEBOUNCE_MS // a program just started may not have exec'd yet
