@@ -363,6 +363,7 @@ Subagent_Msg :: struct {
 	built:         bool,
 	rev:           u32, // bumps on every height-changing UI toggle
 	parent:        [dynamic]string,
+	parent_src:    [dynamic]int, // each parent step's index in the message's steps
 	rows:          [dynamic]Subagent_Row,
 	alias:         [dynamic]Subagent_Alias,
 	// Steps list follow (stick-to-bottom) state, see steps_list_follow.
@@ -371,13 +372,19 @@ Subagent_Msg :: struct {
 	written_y:     f32,
 	prev_max:      f32,
 	steps_sa:      Scroll_Area,
+	// Work log (work_log.odin): open groups by first step, and the step in flight's sweep.
+	open_groups:   [dynamic]int,
+	live_n:        int,
+	live_t:        f32,
 }
 
 subagent_msg_destroy :: proc(sm: ^Subagent_Msg) {
 	for &r in sm.rows do delete(r.children)
 	delete(sm.rows)
 	delete(sm.parent)
+	delete(sm.parent_src)
 	delete(sm.alias)
+	delete(sm.open_groups)
 }
 
 subagent_find_row :: proc(sm: ^Subagent_Msg, id: string) -> int {
@@ -399,12 +406,14 @@ subagent_reduce :: proc(sm: ^Subagent_Msg, steps: []string) {
 	}
 	clear(&sm.rows)
 	clear(&sm.parent)
+	clear(&sm.parent_src)
 	clear(&sm.alias)
 
-	for s in steps {
+	for s, si in steps {
 		switch subagent_record_kind(s) {
 		case 0:
 			append(&sm.parent, s)
+			append(&sm.parent_src, si)
 		case 'S':
 			f: [5]string
 			if subagent_fields(s, f[:]) != 5 || subagent_find_row(sm, f[0]) >= 0 do continue
@@ -533,7 +542,7 @@ subagent_msg_key :: proc(thread_id: string, mi: int) -> u64 {
 	return hash.fnv64a(transmute([]u8)thread_id) ~ (u64(mi + 1) * 0x9E3779B97F4A7C15)
 }
 
-@(private = "file")
+// One reply's reduced view and UI state; nil when absent and `create` is false.
 sub_slot :: proc(key: u64, create: bool) -> ^Subagent_Msg {
 	if sm, ok := g_subagents.msgs[key]; ok do return sm
 	if !create do return nil
@@ -575,6 +584,16 @@ subagents_parent_steps :: proc(m: ^Store_Message, thread_id: string, mi: int) ->
 	return sm.parent[:]
 }
 
+// The parent's own steps with their kinds lined up (work_log.odin).
+subagents_parent_steps_meta :: proc(m: ^Store_Message, thread_id: string, mi: int) -> (steps: []string, metas: []Step_Meta) {
+	sm := subagents_for(m, thread_id, mi)
+	if sm == nil do return m.steps[:], m.step_meta[:]
+	if len(m.step_meta) == 0 do return sm.parent[:], nil
+	out := make([]Step_Meta, len(sm.parent), context.temp_allocator)
+	for src, i in sm.parent_src do if src < len(m.step_meta) do out[i] = m.step_meta[src]
+	return sm.parent[:], out
+}
+
 // Mixes the message's UI revision (expanded rows) into a chat height cache key.
 subagents_height_key :: proc(key: u64, thread_id: string, mi: int) -> u64 {
 	sm := sub_slot(subagent_msg_key(thread_id, mi), false)
@@ -584,6 +603,7 @@ subagents_height_key :: proc(key: u64, thread_id: string, mi: int) -> u64 {
 
 subagents_frame_begin :: proc() {
 	g_subagents.hit_count = 0
+	g_work_log_hit_count = 0 // work_log.odin
 	now := g_app.elapsed_sec
 	g_subagents.dt = clamp(now - g_subagents.last_elapsed, 0, 0.05)
 	g_subagents.last_elapsed = now
@@ -607,10 +627,9 @@ subagents_handle_click :: proc(x, y: f32) -> bool {
 // Keeps an expanded steps list pinned to its newest row while it sits at the bottom: a live
 // list starts pinned, scrolling up unpins it, scrolling back to the bottom pins it again.
 // Returns the list's scroll area for the shared overlay scrollbar.
-steps_list_follow :: proc(m: ^Store_Message, thread_id: string, mi: int, n_steps: int, live: bool) -> ^Scroll_Area {
+steps_list_follow :: proc(m: ^Store_Message, thread_id: string, mi: int, content_h: f32, live: bool) -> ^Scroll_Area {
 	sm := sub_slot(subagent_msg_key(thread_id, mi), true)
-	content_h := f32(n_steps) * THINKING_STEPS_ROW_H + 8.0
-	vis_h := min(content_h, THINKING_STEPS_MAX_LIST_H)
+	vis_h := min(content_h, WL_MAX_LIST_H)
 	max_s := max(0, content_h - vis_h)
 	steps_follow_update(sm, &m.steps_scroll_y, max_s, live)
 	sm.steps_sa.content_h = content_h

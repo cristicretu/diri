@@ -1877,8 +1877,9 @@ mini_msg :: proc(dl: ^Draw_List, live: ^Store_Thread, mi: int, col_x, col_w, ins
 	}
 	cy += reply_content_pad(m, len(m.steps) > 0)
 	if len(m.steps) > 0 {
-		sh, _ := measure_ff_thinking_steps_live(false, len(m.steps))
-		if dl != nil do _, _, _ = draw_ff_thinking_steps_live(dl, Rect{rx, cy, rw, sh}, m.worked_secs, m.steps[:], streaming, false, 0, 0, th, g_app.size_tier, -1e6, -1e6, true, "", "", head == .Continue)
+		wa := Work_Log_Args{worked_secs = m.worked_secs, running = streaming, show_loader = head == .Continue, locale = loc, still = true}
+		sh, _, _ := measure_work_log(m.steps[:], m.step_meta[:], rw, wa, g_app.size_tier, nil)
+		if dl != nil do _ = draw_work_log(dl, Rect{rx, cy, rw, sh}, m.steps[:], m.step_meta[:], wa, nil, 0, 0, th, g_app.size_tier, -1e6, -1e6, true) // work_log.odin
 		cy += sh + 10.0
 	}
 	if len(m.text) > 0 && m.text != STEERED_TEXT {

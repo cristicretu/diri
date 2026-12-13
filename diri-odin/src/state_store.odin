@@ -91,6 +91,7 @@ Store_Message :: struct {
 	model_id:           string,
 	text:               string,
 	steps:              [dynamic]string,
+	step_meta:          [dynamic]Step_Meta, // each step's kind, parallel to steps, may be shorter (work_log.odin)
 	attachments:        [dynamic]string,
 	started_at:         i64,
 	worked_secs:        int,
@@ -302,6 +303,7 @@ store_message_destroy :: proc(m: ^Store_Message) {
 	delete(m.text)
 	for s in m.steps do delete(s)
 	delete(m.steps)
+	delete(m.step_meta)
 	for a in m.attachments do delete(a)
 	delete(m.attachments)
 	message_mention_info_destroy(&m.mention)
@@ -514,6 +516,7 @@ store_message_write_json :: proc(sb: ^strings.Builder, m: ^Store_Message) {
 		json_write_str(sb, st)
 	}
 	strings.write_byte(sb, ']')
+	store_write_step_meta(sb, m.step_meta[:], len(m.steps))
 	if len(m.attachments) > 0 {
 		strings.write_string(sb, ",\"attachments\":[")
 		for att, ai in m.attachments {
@@ -837,6 +840,7 @@ store_message_from_json :: proc(mobj: json.Object) -> Store_Message {
 			}
 		}
 	}
+	store_read_step_meta(mobj, "step_meta", &msg)
 	if av, aok := mobj["attachments"]; aok {
 		if aarr, is_aa := av.(json.Array); is_aa {
 			for aitem in aarr {
@@ -1091,4 +1095,30 @@ test_state_store_roundtrip_and_atomic_save :: proc(t: ^testing.T) {
 	testing.expect_value(t, len(loaded.threads[0].messages), 1)
 	testing.expect_value(t, len(loaded.threads[0].messages[0].steps), 1)
 	testing.expect_value(t, loaded.threads[0].messages[0].steps[0], "Read src/main.odin")
+}
+
+// `"step_meta":["n","c","e+12-3",…]`, one token per step, written only when some kind is known.
+// Older builds ignore the key; a message without it reads kinds from labels (work_log.odin).
+store_write_step_meta :: proc(sb: ^strings.Builder, metas: []Step_Meta, n_steps: int, key := "step_meta") {
+	n := min(len(metas), n_steps)
+	for n > 0 && metas[n - 1].kind == .Unknown do n -= 1
+	if n == 0 do return
+	fmt.sbprintf(sb, ",\"%s\":[", key)
+	buf: [32]u8
+	for m, i in metas[:n] {
+		if i > 0 do strings.write_byte(sb, ',')
+		json_write_str(sb, step_meta_token(m, buf[:]))
+	}
+	strings.write_byte(sb, ']')
+}
+
+store_read_step_meta :: proc(obj: json.Object, key: string, msg: ^Store_Message) {
+	arr, ok := obj[key].(json.Array)
+	if !ok do return
+	clear(&msg.step_meta)
+	for v, i in arr {
+		if i >= len(msg.steps) do break
+		s, _ := v.(json.String)
+		append(&msg.step_meta, step_meta_parse(s))
+	}
 }
