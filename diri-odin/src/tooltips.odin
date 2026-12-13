@@ -247,7 +247,7 @@ tips_composer :: proc(app: ^App_State, attach_r, mode_r, send_r: Rect, comp: Com
 	tip(attach_r, tr(loc, .Tip_Attach))
 	if !behavior_is_open(&app.beh, ID_MODE_MENU) do tip(mode_r, tr(loc, .Tip_Model))
 	if comp.stop {
-		tip(send_r, tr(loc, .Tip_Stop))
+		tip(send_r, tr(loc, .Tip_Stop), "Esc")
 	} else {
 		tip(send_r, tr(loc, .Tip_Send), "↵")
 	}
