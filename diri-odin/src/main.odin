@@ -5387,6 +5387,12 @@ app_frame :: proc "c" (
 						continue
 					}
 				}
+				// Esc stops the turn, like the round Stop button. Popups, menus, question cards and
+				// an IME composition take Esc first (above).
+				if ev.key == .Escape && ev.mods == 0 && comp.stop && !is_home && g_app.composer_field.marked_len == 0 {
+					stop_active_agent(&g_app)
+					continue
+				}
 				// T3 Code Option+Up: pull most recently queued message back into composer to edit!
 				if ev.key == .Up && (ev.mods & MOD_ALT) != 0 && active_live != nil && len(active_live.queued) > 0 && (g_app.composer_field.len == 0 || g_app.composer_field.cursor == 0) {
 					if edit_queued_message_in_composer(&g_app, active_live.id, len(active_live.queued) - 1) {
