@@ -3679,7 +3679,6 @@ draw_sidebar_contents :: proc(
 			draw_fluid_hover(dl, &app.sb_hover, th.hover_fill)
 		}
 		fast_anim |= sbd_step(app, sg, mx, my, dt) // sidebar_drop_settle.odin
-		list_q0 := dl.count
 
 		// 1. Scope row, project folder headers, "Show more" rows and shelf headers (sidebar_g.odin)
 		vp_top := sg.list_vp_r.y - 4.0
@@ -3722,7 +3721,6 @@ draw_sidebar_contents :: proc(
 		}
 
 		ad_draw_grains(dl, sg, app, th, sm) // archive_dissolve.odin: grains falling into the Settled count
-		sbd_draw_zone(dl, sg, app, th, list_q0) // sidebar_drop_settle.odin: where a settled row goes back
 		dl.fade = sb_fade // lifted rows and the scrollbar stay crisp
 		// 3. Dia-style lifted floating session (when inside sidebar!) OR floating project group rendered ON TOP!
 		//    (When detached past the safe zone, the mini preview card renders at the top layer outside sidebar clip!)
@@ -4771,12 +4769,20 @@ app_frame :: proc "c" (
 							}
 						}
 						// Hand off to smooth Dia release settle spring!
-						// On .Unsettle, `sg` is still pre-unsettle (down in Settled); keep `cur_y` so a
-						// collapsed folder does not spring back down to Settled before the next frame.
+						// On .Unsettle, only aim at a previewed slot in the active list; if the folder is
+						// collapsed (no row rect), glide toward its header or settle in place.
 						tx := g_app.sb_drag.base_x
 						ty := g_app.sb_drag.cur_y
-						if g_app.sb_drag.kind == .Agent && drop != .Unsettle {
-							if rr, ok := sidebar_find_agent_rect(&sg, g_app.sb_drag.src_idx); ok {
+						if g_app.sb_drag.kind == .Agent {
+							if drop == .Unsettle {
+								if rr, ok := sidebar_find_agent_rect(&sg, g_app.sb_drag.src_idx); ok && rr.y < sg.sbg.shelf_r[1].y {
+									tx = rr.x
+									ty = rr.y
+								} else if grp := g_app.agents[g_app.sb_drag.src_idx].group; grp >= 0 && grp < sg.group_count && sg.sbg.folder_vis[grp] {
+									tx = sg.group_hdr_r[grp].x
+									ty = sg.group_hdr_r[grp].y
+								}
+							} else if rr, ok := sidebar_find_agent_rect(&sg, g_app.sb_drag.src_idx); ok {
 								tx = rr.x
 								ty = rr.y
 							}

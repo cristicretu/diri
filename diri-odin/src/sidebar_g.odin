@@ -590,6 +590,7 @@ sbg_rebuild :: proc(app: ^App_State, now: i64) {
 			}
 		}
 		if a.archived do settled, snoozed = true, false // not absorbed yet (no saved view): still listed as settled
+		if settled && sbd_previewing(app, i) do settled = false // sidebar_drop_settle.odin: live landing slot
 		sec := Sbg_Section.Active
 		if snoozed {
 			sec = .Snoozed
@@ -1567,6 +1568,11 @@ sbg_draw_chrome :: proc(dl: ^Draw_List, sg: ^Sidebar_Geom, app: ^App_State, th: 
 sbg_draw_folder_header :: proc(dl: ^Draw_List, sg: ^Sidebar_Geom, app: ^App_State, grp: int, hr: Rect, th: ^Theme, sm: Size_Metrics, mx, my: f32, hov: bool, dx: f32) -> bool {
 	g := &sg.sbg
 	if hov do draw_rect(dl, hr, th.hover_fill, 8.0)
+	if glow := sbd_folder_glow(app, grp); glow > 0.01 { // sidebar_drop_settle.odin: collapsed folder receiving row
+		fill := th.active_fill
+		fill[3] *= glow
+		draw_rect(dl, hr, fill, 8.0)
+	}
 	mid := hr.y + hr.h * 0.5
 	project_style_draw_trigger(dl, app, grp, hr, mx, my, hov, th) // project_style.odin
 	sbg_draw_tile(dl, app, grp, hr.x + 16, mid, th, 1.0)
@@ -1625,12 +1631,15 @@ sbg_draw_agent_row_slot :: proc(dl: ^Draw_List, sg: ^Sidebar_Geom, ri: int, app:
 	if idx < 0 || idx >= app.agent_count do return false
 	a := &app.agents[idx]
 	m := sg.sbg.meta[ri]
-	if is_floating && app.sb_drag.kind == .Agent && app.sb_drag.src_idx == idx do return false
-	if is_floating && app.sb_drag.kind == .Group && m.in_folder && a.group == app.sb_drag.src_idx do return false
 	g_off := (m.in_folder && a.group >= 0 && a.group < app.group_count) ? app.groups[a.group].y_off_sp.value : f32(0)
 	dy := g_off + a.y_off_sp.value
 	rr := row.r
 	rr.y += dy
+	if is_floating && app.sb_drag.kind == .Agent && (app.sb_drag.src_idx == idx || sbd_previewing(app, idx)) {
+		if rr.y + rr.h >= vp_top && rr.y <= vp_bot do sbd_draw_slot(dl, rr, idx, app, th)
+		return false
+	}
+	if is_floating && app.sb_drag.kind == .Group && m.in_folder && a.group == app.sb_drag.src_idx do return false
 	if rr.y + rr.h < vp_top || rr.y > vp_bot do return false
 	sel := idx == app.active_agent
 	menu_open := sbg_menu_open_for(app, idx)
