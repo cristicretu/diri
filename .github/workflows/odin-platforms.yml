@@ -128,7 +128,7 @@ jobs:
           ../build/cua/diri-cua --version
           ../build/cua/diri-cua list-tools | grep -q "cua_open"
           ../build/cua/diri-cua call check_permissions '{}'
-          python3 - <<'PY'
+          timeout 60 python3 - <<'PY'
           import http.server, json, os, socketserver, subprocess, threading
 
           class H(http.server.BaseHTTPRequestHandler):
@@ -155,24 +155,31 @@ jobs:
               assert line, "MCP closed early"
               return json.loads(line)
 
+          print("-> initialize", flush=True)
           r_init = rpc({"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":"2025-06-18","capabilities":{},"clientInfo":{"name":"ci","version":"1"}}})
           assert "result" in r_init, r_init
+          print("-> tools/list", flush=True)
           r_list = rpc({"jsonrpc":"2.0","id":2,"method":"tools/list"})
           assert any(t["name"] == "cua_open" for t in r_list["result"]["tools"])
+          print("-> cua_open", flush=True)
           r_open = rpc({"jsonrpc":"2.0","id":3,"method":"tools/call","params":{"name":"cua_open","arguments":{"url":f"http://127.0.0.1:{port}/"}}})
           txt = r_open["result"]["content"][0]["text"]
+          print("cua_open:", txt[:200], flush=True)
           assert not r_open["result"].get("isError"), txt
           assert "Linux CUA OK" in txt, txt
+          print("-> cua_act", flush=True)
           r_act = rpc({"jsonrpc":"2.0","id":4,"method":"tools/call","params":{"name":"cua_act","arguments":{"actions":[{"op":"click","role":"button","name":"Go"}]}}})
           act_txt = r_act["result"]["content"][0]["text"]
+          print("cua_act:", act_txt[:200], flush=True)
           assert not r_act["result"].get("isError"), act_txt
           assert "CLICKED" in act_txt, act_txt
+          print("-> cua_close", flush=True)
           r_close = rpc({"jsonrpc":"2.0","id":5,"method":"tools/call","params":{"name":"cua_close","arguments":{}}})
           assert not r_close["result"].get("isError"), r_close
           p.stdin.close()
           p.wait(timeout=10)
           srv.shutdown()
-          print("MCP + headless Chrome smoke test PASSED")
+          print("MCP + headless Chrome smoke test PASSED", flush=True)
           PY
           # Verify Xvfb X11 desktop permissions + window listing cleanly
           Xvfb :99 -screen 0 1280x800x24 >/dev/null 2>&1 &

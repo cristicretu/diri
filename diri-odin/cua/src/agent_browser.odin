@@ -153,9 +153,6 @@ ab_launch_args :: proc(bin, profile: string, allocator := context.temp_allocator
 			"--disable-dev-shm-usage",
 			"--disable-gpu",
 			"--disable-software-rasterizer",
-			"--ozone-platform=headless",
-			"--disable-crash-reporter",
-			"--disable-breakpad",
 			"--no-service-autorun",
 			"--disable-features=Translate,MediaRouter,Vulkan",
 		)
