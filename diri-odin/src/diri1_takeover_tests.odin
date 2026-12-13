@@ -219,7 +219,7 @@ test_d1_takeover_on_exit :: proc(t: ^testing.T) {
 	testing.expect_value(t, peer, i32(os.get_pid()))
 
 	pid := spawn_sleep()
-	testing.expect(t, pid > 0)
+	if !testing.expect(t, pid > 0) do return // kill(-1) below would end every process of this user
 	d := daemon_at(dir, NOW)
 	defer daemon_free(d)
 	d.d1.test_pid = pid
@@ -270,6 +270,7 @@ test_d1_restart_after_takeover_runs_nothing_twice :: proc(t: ^testing.T) {
 	// 1.0 starts: its folder changes, its socket answers. It finds nothing to fire, even late.
 	lfd := diri_uds_listen(fmt.ctprintf("%s/daemon.sock", dir))
 	pid := spawn_sleep()
+	if !testing.expect(t, pid > 0) do return // kill(-1) below would end every process of this user
 	d.d1.test_pid = pid
 	testing.expect(t, wait_kq(d, 2000), "1.0's start is noticed")
 	testing.expect_value(t, d.d1.pid, pid)
@@ -459,6 +460,7 @@ test_d1_reenabled_in_d1_pauses_here_until_it_closes :: proc(t: ^testing.T) {
 	// spec: on, armed for 22:00, our mark gone).
 	lfd := diri_uds_listen(fmt.ctprintf("%s/daemon.sock", dir))
 	pid := spawn_sleep()
+	if !testing.expect(t, pid > 0) do return // kill(-1) below would end every process of this user
 	d.d1.test_pid = pid
 	testing.expect(t, wait_kq(d, 2000), "1.0's start is noticed")
 	testing.expect_value(t, d.d1.pid, pid)

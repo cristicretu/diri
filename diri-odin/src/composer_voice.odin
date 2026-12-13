@@ -1,6 +1,6 @@
 package diri
 
-// Composer dictation + per-message read-aloud (T3 Code model).
+// Composer dictation + per-message read-aloud.
 //
 // Idle: a plain ghost mic button beside Send. Dictating: the mic gives way to a pill
 // [✕ | ● m:ss ▁▃▅ waveform | ✓] whose waveform is the real microphone level history and whose
@@ -71,7 +71,7 @@ dict_reset_wave :: proc(d: ^Dictation) {
 }
 
 // Feeds one frame of real input level; every DICT_WAVE_STEP seconds the loudest level seen in
-// that window scrolls in from the right (T3 VoiceWaveform: copyWithin + push).
+// that window scrolls in from the right.
 dict_push_level :: proc(d: ^Dictation, level: f32, dt: f32) -> (pushed: bool) {
 	l := clamp(level, 0, 1)
 	if l > d.wave_peak do d.wave_peak = l
@@ -415,6 +415,9 @@ ease_out :: proc(t: f32) -> f32 {
 	return 1 - u * u * u
 }
 
+// How much of "+" still shows while dictation's ✕ takes its place: gone by halfway through the swap.
+cvoice_plus_alpha :: proc() -> f32 {return clamp(1 - ease_out(g_cvoice.swap) * 2, 0, 1)}
+
 // Tabular m:ss: every glyph sits in a fixed cell so the timer never jitters.
 @(private = "file")
 draw_tabular :: proc(dl: ^Draw_List, s: string, x: f32, box: Rect, pt: f32, col: Color) -> f32 {
@@ -432,11 +435,16 @@ draw_tabular :: proc(dl: ^Draw_List, s: string, x: f32, box: Rect, pt: f32, col:
 
 DICT_RED :: Color{0.93, 0.27, 0.27, 1.0}
 
-// Draws the mic button or the dictation pill right-to-left from `right_x`; returns the new left edge.
+DICT_TRACK_BARS :: 14 // bars in the composer's level track
+
+// Draws the mic, or while dictating: ✓ in the mic's place with a level track and timer sliding out
+// of it, and ✕ in the "+" button's place (`cancel_slot`). The draft keeps the rest of the row, so
+// the words streaming in stay readable. Returns the new left edge of the right-hand buttons.
 draw_composer_voice :: proc(
 	dl: ^Draw_List,
 	hit: ^Composer_Voice_Hit,
-	right_x, by, btn_h, min_x: f32,
+	right_x, by, btn_h: f32,
+	cancel_slot: Rect,
 	th: ^Theme,
 	mx, my: f32,
 	blocked: bool,
@@ -444,104 +452,92 @@ draw_composer_voice :: proc(
 ) -> f32 {
 	d := &g_cvoice.dict
 	e := ease_out(g_cvoice.swap)
-	left := right_x
 	g_cvoice.mic_r = {}
 	g_cvoice.cancel_r = {}
 	g_cvoice.done_r = {}
 
-	when !HAS_VOICE do return left
+	when !HAS_VOICE do return right_x
+	slot := Rect{right_x - 6.0 - btn_h, by, btn_h, btn_h}
+	cx, cy := slot.x + btn_h * 0.5, slot.y + btn_h * 0.5
+	// Icons swap in sequence, never overlapping: the old one is gone by halfway, then the new one
+	// comes in (out_a / in_a); the track rides the whole swap.
+	out_a := clamp(1 - e * 2, 0, 1)
+	in_a := clamp(e * 2 - 1, 0, 1)
 	// Idle mic: same ghost treatment, size and colour as the composer's "+" button.
-	if e < 0.999 {
-		mic_r := Rect{right_x - 6.0 - btn_h, by, btn_h, btn_h}
-		a := 1 - e
-		hov := !blocked && !dict_active(d) && rect_contains(mic_r, mx, my)
-		if hov do draw_rect(dl, mic_r, fade(th.hover_fill, a), btn_h * 0.5)
-		draw_ui_icon(dl, .Microphone_01, mic_r.x + btn_h * 0.5, mic_r.y + btn_h * 0.5, 15.5, fade(hov ? th.text : th.text_secondary, a))
+	if out_a > 0.001 {
+		a := out_a
+		hov := !blocked && !dict_active(d) && rect_contains(slot, mx, my)
+		if hov do draw_rect(dl, slot, fade(th.hover_fill, a), btn_h * 0.5)
+		draw_ui_icon(dl, .Microphone_01, cx, cy, 15.5 * (0.85 + 0.15 * a), fade(hov ? th.text : th.text_secondary, a))
 		if !dict_active(d) {
-			hit.mic_r = mic_r
-			g_cvoice.mic_r = mic_r
+			hit.mic_r = slot
+			g_cvoice.mic_r = slot
 		}
-		left = mic_r.x
 	}
-	if e <= 0.001 do return left
+	if e <= 0.001 do return slot.x
 
-	// Pill: [✕][● m:ss waveform][✓] — or an error capsule with the reason + ✕.
-	inner := btn_h - 4.0
-	pad: f32 = 2.0
+	// ✕ in the "+" slot (the caller fades "+" out as this comes in).
+	if cancel_slot.w > 0 {
+		cr := cancel_slot
+		c_hov := !blocked && rect_contains(cr, mx, my)
+		if c_hov do draw_rect(dl, cr, fade(th.hover_fill, e), cr.h * 0.5)
+		draw_ui_icon(dl, .X_Close, cr.x + cr.w * 0.5, cr.y + cr.h * 0.5, 13.0 * (0.85 + 0.15 * in_a), fade(c_hov ? th.text : th.text_secondary, in_a))
+		hit.cancel_r = cr
+		g_cvoice.cancel_r = cr
+	}
+
+	// ✓ in the mic's slot: tinted, not filled, so Send beside it stays the one primary button.
+	starting := d.phase == .Starting
 	is_err := d.phase == .Error
-	want_w: f32 = is_err ? min(320.0, measure_text(dict_error(d), 12.0, .Regular) + inner + 26.0) : pad * 2 + inner * 2 + 8 + 8 + 6 + 30 + 8 + f32(DICT_WAVE_BARS) * 4.0 + 6
-	avail := max(btn_h * 2 + 40, right_x - 6.0 - min_x)
-	pw := min(want_w, avail)
-	pr := Rect{right_x - 6.0 - pw, by, pw, btn_h}
-	if is_err {
-		draw_rect(dl, pr, fade(Color{DICT_RED[0], DICT_RED[1], DICT_RED[2], 0.08}, e), btn_h * 0.5, fade(Color{DICT_RED[0], DICT_RED[1], DICT_RED[2], 0.28}, e), 1.0)
-	} else {
-		draw_rect(dl, pr, fade(th.hover_fill, e), btn_h * 0.5, fade(th.border, e), 1.0)
+	if !is_err {
+		d_hov := !blocked && !starting && rect_contains(slot, mx, my)
+		dbg := d_hov ? th.pressed_fill : th.hover_fill
+		ds := btn_h * (0.85 + 0.15 * in_a)
+		draw_rect(dl, Rect{cx - ds * 0.5, cy - ds * 0.5, ds, ds}, fade(dbg, in_a), ds * 0.5)
+		if d.phase == .Transcribing || starting {
+			draw_matrix_loader(dl, cx, cy, now, fade(th.text_muted, in_a), 1.8, 1.3)
+		} else {
+			draw_ui_icon(dl, .Check, cx, cy, 13.5, fade(th.text, in_a))
+		}
+		if !starting {
+			hit.done_r = slot
+			g_cvoice.done_r = slot
+		}
 	}
 
-	// ✕ cancel (ghost)
-	cr := Rect{pr.x + pad, pr.y + pad, inner, inner}
-	c_hov := !blocked && rect_contains(cr, mx, my)
-	if c_hov do draw_rect(dl, cr, fade(th.active_fill, e), inner * 0.5)
-	draw_ui_icon(dl, .X_Close, cr.x + inner * 0.5, cr.y + inner * 0.5, 12.5, fade(c_hov ? th.text : th.text_secondary, e))
-	hit.cancel_r = cr
-	g_cvoice.cancel_r = cr
-
+	// The track beside it slides out of the mic: 8 pt and a fade.
+	right := (is_err ? slot.x + btn_h : slot.x) - 8.0 + (1 - e) * 8.0
+	box := Rect{right - 200, by, 200, btn_h}
 	if is_err {
 		msg := dict_error(d)
-		tx := cr.x + cr.w + 4.0
-		draw_text_ellipsized(dl, msg, tx, pr, max(10, pr.x + pr.w - 12 - tx), 12.0, fade(DICT_RED, e), .Regular)
-		return pr.x
+		w := min(260.0, measure_text(msg, 12.0, .Regular))
+		draw_text_ellipsized(dl, msg, right - w, box, w, 12.0, fade(DICT_RED, e), .Regular)
+		return right - w - 4.0
 	}
-
-	// ✓ done (primary)
-	dr := Rect{pr.x + pr.w - pad - inner, pr.y + pad, inner, inner}
-	starting := d.phase == .Starting
-	d_hov := !blocked && !starting && rect_contains(dr, mx, my)
-	dbg := starting ? th.active_fill : th.primary_bg
-	if d_hov do dbg = mix_rgb(th.primary_bg, th.surfaces[2], 0.12, th.primary_bg[3])
-	draw_rect(dl, dr, fade(dbg, e), inner * 0.5)
-	if d.phase == .Transcribing || starting {
-		draw_matrix_loader(dl, dr.x + inner * 0.5, dr.y + inner * 0.5, now, fade(starting ? th.text_muted : th.primary_fg, e), 1.8, 1.3)
-	} else {
-		draw_ui_icon(dl, .Check, dr.x + inner * 0.5, dr.y + inner * 0.5, 13.0, fade(th.primary_fg, e))
-	}
-	if !starting {
-		hit.done_r = dr
-		g_cvoice.done_r = dr
-	}
-
-	// ● m:ss
-	x := cr.x + cr.w + 6.0
-	dot_c := starting ? th.text_muted : DICT_RED
-	draw_rect(dl, Rect{x, pr.y + btn_h * 0.5 - 4.0, 8.0, 8.0}, fade(dot_c, e), 4.0)
-	x += 8.0 + 6.0
 	if d.phase == .Transcribing {
-		draw_text_ellipsized(dl, "Transcribing…", x, pr, max(10, dr.x - 6 - x), 12.0, fade(th.text_muted, e), .Regular)
-		return pr.x
+		lbl := "Transcribing…"
+		w := measure_text(lbl, 12.0, .Regular)
+		draw_text_centered_y(dl, lbl, right - w, box, 12.0, fade(th.text_muted, e))
+		return right - w - 4.0
 	}
-	tbuf: [16]u8
-	tw := draw_tabular(dl, dict_format_elapsed(dict_elapsed(d, now), tbuf[:]), x, pr, 11.5, fade(th.text_muted, e))
-	x += tw + 8.0
-
-	// Live waveform, newest bar on the right; as many bars as fit.
-	wave_r := dr.x - 8.0
 	bar_w: f32 = 2.0
 	gap: f32 = 2.0
-	n := min(DICT_WAVE_BARS, int((wave_r - x) / (bar_w + gap)))
-	if n > 0 {
-		bx := wave_r - f32(n) * (bar_w + gap) + gap
-		full_h: f32 = 16.0
-		cy := pr.y + btn_h * 0.5
-		for i in 0 ..< n {
-			lvl := starting ? f32(0) : d.wave[DICT_WAVE_BARS - n + i]
-			bh := max(0.2, lvl) * full_h
-			bh = max(bh, 3.0)
-			col := fade(th.text, e * (0.3 + lvl * 0.55))
-			draw_rect(dl, Rect{bx + f32(i) * (bar_w + gap), cy - bh * 0.5, bar_w, bh}, col, 1.0)
-		}
+	wave_w := f32(DICT_TRACK_BARS) * (bar_w + gap) - gap
+	tbuf: [16]u8
+	ts := dict_format_elapsed(dict_elapsed(d, now), tbuf[:])
+	tw := f32(len(ts)) * measure_text("0", 11.5, .Regular)
+	x := right - wave_w - 8.0 - tw - 6.0 - 7.0
+	left := x
+	draw_rect(dl, Rect{x, cy - 3.5, 7.0, 7.0}, fade(starting ? th.text_muted : DICT_RED, e), 3.5)
+	x += 7.0 + 6.0
+	x += draw_tabular(dl, ts, x, box, 11.5, fade(th.text_muted, e)) + 8.0
+	full_h: f32 = 14.0
+	for i in 0 ..< DICT_TRACK_BARS {
+		lvl := starting ? f32(0) : d.wave[DICT_WAVE_BARS - DICT_TRACK_BARS + i]
+		bh := max(3.0, max(0.2, lvl) * full_h)
+		draw_rect(dl, Rect{right - wave_w + f32(i) * (bar_w + gap), cy - bh * 0.5, bar_w, bh}, fade(th.text, e * (0.3 + lvl * 0.55)), 1.0)
 	}
-	return pr.x
+	return left - 4.0
 }
 
 // ── Tests ────────────────────────────────────────────────────────────────────

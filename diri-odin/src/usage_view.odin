@@ -5,7 +5,7 @@ import "core:math"
 import "core:testing"
 
 // ── Native Metal Usage Graphs & Analytics Dashboard ──────────────────────────
-// Inspired by Diri 1.0 (`diri-app/src/usage_page.rs`) + T3 Code analytics:
+// Inspired by Diri 1.0 (`diri-app/src/usage_page.rs`):
 //   - Range selector: Today (24h) | 7 days | 30 days
 //   - Metric toggle:  Cost ($) | Tokens
 //   - Hero API cost + provider share bars (Claude, Codex, Gemini, Pi, OpenCode)
@@ -133,7 +133,7 @@ draw_usage_seg_pill :: proc(
 	draw_text_center(dl, label, r, 11.5, active ? th.text : (hovered ? th.text_secondary : th.text_muted), .Regular)
 }
 
-// Renders the complete Diri 1.0 / T3 Code Usage Graphs Dashboard inside the Settings right pane!
+// Renders the complete Usage Graphs Dashboard inside the Settings right pane!
 draw_usage_settings_page :: proc(
 	dl: ^Draw_List,
 	pane: Rect,

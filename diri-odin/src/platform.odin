@@ -88,6 +88,7 @@ Key_Code :: enum i32 {
 	G         = 49,
 	S         = 50,
 	Menu_Welcome = 44, // Help › Welcome to Diri
+	Menu_Whats_New = 51, // Help › What's New (whats_new.odin)
 }
 
 MOD_SHIFT :: u32(1)
@@ -325,6 +326,8 @@ when NATIVE_PLATFORM {
 		diri_os_agy_load_conversations :: proc(db_path: cstring, out_items: [^]Agy_Conv_Record, max_items: i32) -> i32 ---
 		diri_os_image_slot    :: proc(url: cstring, out_w, out_h, out_u0, out_v0, out_u1, out_v1: ^f32) -> i32 ---
 		diri_os_zoom_image    :: proc(path: cstring, out_w, out_h: ^f32) -> i32 --- // attachment_zoom.odin; nil releases
+		diri_os_image_frames     :: proc(path: cstring, out_delays_ms: [^]f32, cap: i32) -> i32 --- // whats_new.odin: 1 = still, 0 = not known yet
+		diri_os_image_show_frame :: proc(path: cstring, idx: i32) -> i32 --- // the frame in the atlas now
 
 		// Native AVPlayer -> Metal video bridge (video_bridge.m)
 		diri_os_video_open        :: proc(path: cstring) -> bool ---
@@ -377,6 +380,8 @@ when NATIVE_PLATFORM {
 		diri_os_browser_obscure         :: proc(slot: i32) -> i32 ---
 		diri_os_set_seams               :: proc(rects: [^]f32, count: i32) --- // x, y, w, h, 1 = drags up and down
 		diri_os_browser_get_state       :: proc(slot: i32, out_state: ^Browser_Native_State) -> bool ---
+		diri_os_browser_read_page       :: proc(slot: i32) -> bool --- // side_panes.odin: selection + visible text, async
+		diri_os_browser_page_poll       :: proc(slot: i32, out_buf: [^]u8, cap: i32) -> i32 --- // -1 while reading
 
 		// Native macOS Voice Bridge (AVSpeechSynthesizer TTS + SFSpeechRecognizer STT)
 		diri_os_tts_speak               :: proc(utf8: cstring, rate: f32) ---

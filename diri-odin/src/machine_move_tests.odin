@@ -54,7 +54,7 @@ Mt :: struct {
 // /bin/sh -c `script` in `dir`; the output, or a failed test.
 @(private = "file")
 mt_sh :: proc(t: ^testing.T, dir, script: string, loc := #caller_location) -> string {
-	st, out, errb, err := os.process_exec({working_dir = dir, command = {"/bin/sh", "-c", script}}, context.temp_allocator)
+	st, out, errb, err := proc_exec({working_dir = dir, command = {"/bin/sh", "-c", script}}, context.temp_allocator) // posix_spawn: inherits no other test's descriptors
 	testing.expectf(t, err == nil && st.exit_code == 0, "sh %q: %s %s", script, string(out), string(errb), loc = loc)
 	return strings.trim_space(string(out))
 }
@@ -396,7 +396,7 @@ test_move_session_to_host_and_back :: proc(t: ^testing.T) {
 	// 3. Someone edits forge's copy meanwhile; the session runs here. Moving fails before anything
 	// stops, and the running agent stays as it was.
 	mt_sh(t, host_top, "echo theirs >> b.txt")
-	sleeper, serr := os.process_start({command = {"/bin/sleep", "60"}})
+	sleeper, serr := proc_start({command = {"/bin/sleep", "60"}}) // not os.process_start: its fork keeps whatever other tests have open for the whole minute
 	if !testing.expect(t, serr == nil) do return
 	ts := term_session_create(96, 30, true)
 	ts.pid = i32(sleeper.pid)

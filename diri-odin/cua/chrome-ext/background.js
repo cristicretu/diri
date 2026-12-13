@@ -176,7 +176,7 @@ function pageSnapshot() {
   if (window !== window.top && (window.innerWidth < 16 || window.innerHeight < 16 || document.visibilityState === 'hidden')) return null;
   const INTER = 'a[href],button,input:not([type=hidden]),select,textarea,summary,[role=button],[role=link],[role=tab],[role=checkbox],[role=radio],[role=menuitem],[role=option],[role=switch],[role=combobox],[role=textbox],[role=searchbox],[role=gridcell],[role=columnheader],[contenteditable=""],[contenteditable=true]';
   const FIELD = 'input:not([type=hidden]):not([type=submit]):not([type=button]):not([type=reset]),select,textarea,[contenteditable=""],[contenteditable=true],[role=textbox],[role=searchbox],[role=combobox]';
-  const SKIP = { SCRIPT: 1, STYLE: 1, NOSCRIPT: 1, TEMPLATE: 1, HEAD: 1, META: 1, LINK: 1, svg: 1, SVG: 1 };
+  const SKIP = { SCRIPT: 1, STYLE: 1, NOSCRIPT: 1, TEMPLATE: 1, HEAD: 1, META: 1, LINK: 1, svg: 1, SVG: 1, 'MJX-ASSISTIVE-MML': 1 };
   if (!window.__diriMO) {
     window.__diriLast = performance.now();
     window.__diriMO = new MutationObserver(() => { window.__diriLast = performance.now(); });
@@ -275,7 +275,7 @@ function pageSnapshot() {
   };
   const seen = new WeakSet();
   const walk = (e) => {
-    if (!e || seen.has(e) || out.length > 1500 || SKIP[e.tagName] || !shown(e)) return;
+    if (!e || seen.has(e) || out.length > 6000 || SKIP[e.tagName] || !shown(e)) return;
     seen.add(e);
     if (e.tagName === 'IFRAME') {
       try {
@@ -313,17 +313,27 @@ function pageSnapshot() {
       const dl = clean(e.getAttribute('aria-label') || '');
       if (dl) out.push('## [dialog] ' + q(cut(dl, 80)));
     }
-    // Fast textContent check avoids O(N^2) innerText layout reflows on empty containers.
-    // Never skip elements with a shadowRoot or interactive controls (e.g., SVG icon-only buttons).
-    const rawTxt = clean(e.textContent);
-    if (!rawTxt && !e.shadowRoot && !e.querySelector(INTER + ',iframe,canvas')) return;
     const h = /^H([1-6])$/.exec(e.tagName);
-    const row = /^(LI|P|TR|TD|TH|DT|DD|LABEL|H[1-6]|FIGCAPTION|BLOCKQUOTE)$/.test(e.tagName) || !e.querySelector('h1,h2,h3,h4,h5,h6,p,li,tr,ul,ol,table');
-    if (row && e !== document.body && !e.shadowRoot && !e.querySelector(FIELD + ',iframe,canvas') && rawTxt.length > 0 && rawTxt.length <= 240 && e.querySelectorAll(INTER).length <= 4) {
-      const pre = h ? '#'.repeat(+h[1]) + ' ' : (e.tagName === 'LI' ? '- ' : '');
-      const line = cut(clean(inline(e)), 400);
-      if (line && line !== out[out.length - 1]) out.push(pre + line);
+    const pre = h ? '#'.repeat(+h[1]) + ' ' : (e.tagName === 'LI' ? '- ' : '');
+    if (e.childElementCount === 0 && !e.shadowRoot) {
+      const t = clean(e.textContent);
+      if (t) {
+        const line = pre + cut(t, 400);
+        if (line !== out[out.length - 1]) out.push(line);
+      }
       return;
+    }
+    if (e !== document.body && !e.shadowRoot && e.childElementCount <= 12) {
+      const isRowTag = !!(h || /^(LI|P|TR|TD|TH|DT|DD|LABEL|FIGCAPTION|BLOCKQUOTE)$/.test(e.tagName));
+      const noNestedBlock = isRowTag ? !e.querySelector('ul,ol,table,section,article') : !e.querySelector('h1,h2,h3,h4,h5,h6,p,li,tr,ul,ol,table,div,section,article');
+      if (noNestedBlock) {
+        const rawTxt = clean(e.textContent);
+        if (rawTxt.length > 0 && rawTxt.length <= 240 && !e.querySelector(FIELD + ',iframe,canvas') && e.querySelectorAll(INTER).length <= 4) {
+          const line = cut(clean(inline(e)), 400);
+          if (line && line !== out[out.length - 1]) out.push(pre + line);
+          return;
+        }
+      }
     }
     let buf = '';
     const flush = () => { const t = clean(buf); if (t) out.push(cut(t, 400)); buf = ''; };
@@ -2547,7 +2557,23 @@ async function doStep(tab, msg, step, trusted, batchState) {
           sc -= Math.min(20, Math.log10(Math.max(1, rc.width * rc.height)));
           if (sc > bestSc) { bestSc = sc; best = el; }
         }
-        return best;
+        if (best || !nl) return best;
+        // Fallback for non-ARIA sortable list rows / kanban cards (SortableJS, dnd-kit, MiniWoB++).
+        const SKIP = { SCRIPT: 1, STYLE: 1, NOSCRIPT: 1, TEMPLATE: 1, HEAD: 1, META: 1, LINK: 1, SVG: 1, HTML: 1, BODY: 1 };
+        let fbBest = null, fbSc = -1e9;
+        for (const el of document.querySelectorAll('*')) {
+          if (SKIP[el.tagName] || !shown(el)) continue;
+          const er = clean(el.getAttribute('role') || el.tagName);
+          if (rl && !er.includes(rl)) continue;
+          const cur = (getComputedStyle(el).cursor || '');
+          if (el.childElementCount > 2 && !/grab|move|pointer/.test(cur)) continue;
+          const lbl = clean(el.getAttribute('aria-label') || el.getAttribute('title') || el.innerText || el.textContent);
+          if (!lbl || (lbl !== nl && !lbl.includes(nl))) continue;
+          const rc = el.getBoundingClientRect();
+          const sc = (lbl === nl ? 100 : (lbl.startsWith(nl) ? 60 : 25)) + (/grab|move/.test(cur) ? 15 : 0) - Math.min(25, Math.log10(Math.max(1, rc.width * rc.height)) * 4);
+          if (sc > fbSc) { fbSc = sc; fbBest = el; }
+        }
+        return fbBest;
       };
       const se = fS ? findDeep(document, fS) : findByLabel(fRole, fName);
       const de = tS ? findDeep(document, tS) : findByLabel(tRole, tName);

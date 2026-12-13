@@ -2,8 +2,8 @@ package diri
 
 // Durable conversation journal: no conversation is lost to a crash, a kill or a daemon swap.
 //
-// state.json is a snapshot. The journal is the record it can be rebuilt from, written the way
-// T3 Code commits a message before any provider effect runs (event appended in the same
+// state.json is a snapshot. The journal is the record it can be rebuilt from, written so
+// a message is committed before any provider effect runs (event appended in the same
 // transaction as its projection, then the provider start is dispatched from an outbox):
 //
 //   <state dir>/journal/threads.jsonl  conversation log: every prompt the moment Enter is pressed

@@ -353,6 +353,9 @@ daemon_client_apply_line :: proc(c: ^Daemon_Client, line: string) -> bool {
 			c.dirty_version += 1
 			return true
 		}
+	case "pane_context_req": // side_panes.odin: an agent asks what is beside it
+		side_panes_app_answer(c, obj)
+		return false
 
 	case "phone_state", "phone_changed": // phone_settings.odin
 		phone_settings_event(ev, obj)

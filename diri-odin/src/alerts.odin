@@ -4,7 +4,7 @@ import "core:strings"
 import "core:testing"
 import "core:time"
 
-// Agent alerts (Settings > Notifications), after T3 Code's ThreadNotificationCoordinator:
+// Agent alerts (Settings > Notifications):
 // a run that finishes, fails or starts waiting on the user posts a system notification
 // ("<session title>" / "Finished" | "Failed" | "Needs your input") and plays that event's sound,
 // unless the user is looking at the session (Diri active, window key, session on screen).

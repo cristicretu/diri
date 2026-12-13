@@ -7,7 +7,7 @@ description: Write Diri's release notes from what shipped between two tags - one
 
 Release notes answer one question for someone who just got an update: what can I do now, and what stopped bothering me? Diri's notes until 2.0.4 didn't answer it. They were PR titles reworded into one flat list: a new feature next to a haptic tweak next to a bug fix, with internal names ("shader moments", "OSC", "cua") and no pictures. `references/example-2.0.4.md` shows the 2.0.4 notes before and after this skill.
 
-The patterns below come from ten changelogs people point to as good (Linear, Raycast, Zed, Ghostty, Cursor, Things, Warp, Vercel, Tailscale, Conductor). `references/research.md` has what each one does.
+The patterns below come from eight changelogs people point to as good (Linear, Raycast, Zed, Ghostty, Cursor, Things, Vercel, Tailscale). `references/research.md` has what each one does.
 
 ## 1. Gather what shipped
 

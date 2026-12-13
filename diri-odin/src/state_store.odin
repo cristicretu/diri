@@ -48,7 +48,7 @@ provider_name :: proc(p: Agent_Provider) -> string {
 }
 
 Followup_Mode :: enum {
-	Queue, // Default (matches T3 Code): Enter queues while running, ⌘Enter steers!
+	Queue, // Default: Enter queues while running, ⌘Enter steers!
 	Steer, // Enter steers immediately while running, ⌘Enter queues!
 }
 
@@ -67,7 +67,7 @@ Store_Prefs :: struct {
 	locale:                int,
 	alerts_on:             bool,
 	sounds_on:             bool,
-	followup_mode:         int, // 0 = Queue (T3 Code default), 1 = Steer
+	followup_mode:         int, // 0 = Queue (default), 1 = Steer
 	default_model:         string,
 	last_active_thread_id: string,
 	auto_speak:            bool, // read finished replies aloud (composer_voice.odin)

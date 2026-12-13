@@ -447,7 +447,7 @@ test_live_composer_png :: proc(t: ^testing.T) {
 @(private = "file")
 SPLIT_REPLY :: [?]string{
 	"Things we already have that match or beat the", "irs: answering appro", "vals and questions, dict",
-	"ation, a terminal with a", " key bar, and fast sc", "rolling.", " Zeron need", "ed a Rust text",
+	"ation, a terminal with a", " key bar, and fast sc", "rolling.", " That app need", "ed a Rust text",
 	" layout to get there", "; we got", " there in", " Swift.\\n\\nI'd build", " ", "2 and 4 now,",
 	" because they", " need n", "othing new out", "side the app", ".",
 }
@@ -471,7 +471,7 @@ live_test_speaks_after_close :: proc(l: ^Live_Test) {
 	}
 }
 
-SPLIT_REPLY_TEXT :: "Things we already have that match or beat theirs: answering approvals and questions, dictation, a terminal with a key bar, and fast scrolling. Zeron needed a Rust text layout to get there; we got there in Swift.\n\nI'd build 2 and 4 now, because they need nothing new outside the app."
+SPLIT_REPLY_TEXT :: "Things we already have that match or beat theirs: answering approvals and questions, dictation, a terminal with a key bar, and fast scrolling. That app needed a Rust text layout to get there; we got there in Swift.\n\nI'd build 2 and 4 now, because they need nothing new outside the app."
 
 @(test)
 test_live_claude_speaks_after_stdin_closed :: proc(t: ^testing.T) {

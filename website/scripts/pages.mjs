@@ -1,6 +1,5 @@
 // Pages outside the docs, generated from data the repository already has:
-// one page per agent (docs-src/agents.json), comparisons (compare-src/*.md),
-// and one page per release (whats-new-src/releases.json).
+// one page per agent (docs-src/agents.json) and one page per release (whats-new-src/releases.json).
 import { readFile, readdir } from 'node:fs/promises';
 import { resolve } from 'node:path';
 import { root, site, repo, today, esc, render, frontmatter, article, ogPath, footer } from './render.mjs';
@@ -171,38 +170,6 @@ If yours isn’t here, open a terminal in Diri and run it there. [Supported agen
   return ['/agents/', ...agents.map(a => `/agents/${a.id}/`)];
 }
 
-// ── Comparisons ─────────────────────────────────────────────────────────────
-async function buildCompare(outputs, cards, entries) {
-  const dir = resolve(root, 'compare-src');
-  const files = (await readdir(dir).catch(() => [])).filter(f => f.endsWith('.md')).sort();
-  const list = [];
-  for (const file of files) {
-    const slug = file.replace(/\.md$/, '');
-    const { meta, body } = frontmatter(await readFile(resolve(dir, file), 'utf8'), `compare-src/${file}`);
-    const url = `/compare/${slug}/`;
-    const { html, toc } = await render(body);
-    outputs.set(`compare/${slug}/index.html`, article({
-      url, title: meta.title, docTitle: `${meta.title}: ${meta.competitor} alternative · Diri`, description: meta.description, eyebrow: 'Compare', eyebrowHref: '/compare/',
-      lead: meta.lead || meta.description, chips: [`Checked ${meta.checked}`, 'Sources linked'], html, toc, raw: `/compare/${slug}.md`, cta: 'Try Diri side by side',
-      ld: { '@context': 'https://schema.org', '@type': 'TechArticle', headline: meta.title, description: meta.description, url: site + url, inLanguage: 'en', dateModified: meta.checked, publisher },
-    }));
-    outputs.set(`compare/${slug}.md`, `# ${meta.title}\n\n> ${meta.description}\n\n${body}`);
-    cards.push({ url, eyebrow: 'Compare', title: meta.title });
-    entries.push({ group: 'Compare', url, md: `/compare/${slug}.md`, title: meta.title, description: meta.description });
-    list.push({ url, meta });
-  }
-  if (!list.length) return [];
-  const md = `Honest notes on how Diri differs from other tools for running coding agents, and when the other tool is the better fit. Each page lists the sources it was checked against and the date.\n\n${list.map(({ url, meta }) => `### [${meta.title}](${url})\n\n${meta.description}`).join('\n\n')}\n`;
-  const { html } = await render(md);
-  const description = 'How Diri compares with other apps for running coding agents in parallel: what is different, where the alternative fits better, with sources.';
-  outputs.set('compare/index.html', article({
-    url: '/compare/', title: 'Diri compared', docTitle: 'Diri compared with other agent tools · Diri', description, eyebrow: 'Compare', html, cta: 'Try Diri',
-    ld: { '@context': 'https://schema.org', '@type': 'CollectionPage', headline: 'Diri compared', description, url: `${site}/compare/`, inLanguage: 'en', publisher },
-  }));
-  cards.push({ url: '/compare/', eyebrow: 'Compare', title: 'Diri compared' });
-  return ['/compare/', ...list.map(({ url }) => url)];
-}
-
 // ── Releases ────────────────────────────────────────────────────────────────
 const clip = item => {
   if (!item.clip) return '';
@@ -261,7 +228,6 @@ export async function buildPages() {
   const entries = [];
   const urls = [
     ...await buildAgents(outputs, cards, entries),
-    ...await buildCompare(outputs, cards, entries),
     ...await buildReleases(outputs, cards, entries),
   ];
   await retagGuides(outputs, cards);

@@ -9,11 +9,10 @@ import "core:strings"
 import "core:testing"
 
 // ═════════════════════════════════════════════════════════════════════════════
-// PER-THREAD PULL REQUEST TRACKING (T3 Code parity)
+// PER-THREAD PULL REQUEST TRACKING
 //
 // A thread's PRs are found by the branch it worked on, not by whatever PR links its messages
-// mention (T3: PullRequestService links open PRs matching a thread's branch; linkCreatedPullRequest
-// links PRs the thread created with `gh pr create`).
+// mention: open PRs matching a thread's branch, and PRs the thread created with `gh pr create`.
 //
 // 1. Work location: the newest git worktree the agent created or cd'd into, read from the
 //    thread's step labels ("Run cd <path> && …", "Run git worktree add -b <br> <path>") and

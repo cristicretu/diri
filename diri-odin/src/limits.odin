@@ -10,10 +10,10 @@ import "core:time"
 import "core:time/datetime"
 import "core:time/timezone"
 
-// ── Real rate limits and context usage (T3 Code parity) ──────────────────────
+// ── Real rate limits and context usage ──────────────────────────────────────
 // Every number here comes from the agent CLIs themselves; nothing is estimated.
-// - Claude rate limits: `get_usage` control request answered by `claude -p --input-format stream-json`
-//   (what T3 reads through the Agent SDK), plus `rate_limit_event` frames in the turn stream.
+// - Claude rate limits: `get_usage` control request answered by `claude -p --input-format stream-json`,
+//   plus `rate_limit_event` frames in the turn stream.
 // - Codex rate limits: `codex app-server` `account/rateLimits/read`, falling back to the latest
 //   `token_count` event recorded in ~/.codex/sessions.
 // - Context: Claude `assistant.message.usage` + `result.modelUsage[*].contextWindow`;
