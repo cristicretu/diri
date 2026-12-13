@@ -261,6 +261,7 @@ vertex VSOut diri_vs(
     float2 pos;
     bool beam = q.kind > 12.5 && q.kind < 13.5; // Kind 13: padded by its glow like a shadow
     bool streak = q.kind > 14.5 && q.kind < 15.5;
+    bool seg = q.kind > 20.5 && q.kind < 21.5; // Kind 21: a piece of a line, padded like a rect
     float2 uv0 = float2(q.u0, q.v0), uv1 = float2(q.u1, q.v1);
     if (streak) {
         // Kind 15: the glyph grown to hold its smear behind it and a little lead ahead, not
@@ -273,12 +274,12 @@ vertex VSOut diri_vs(
         float2 duv = (uv1 - uv0) / max(sz, float2(1e-3));
         uv0 = float2(q.u0, q.v0) + (lo - o) * duv;
         uv1 = float2(q.u0, q.v0) + (hi - o) * duv;
-    } else if (((q.kind > 0.5 && q.kind < 1.5) || q.kind > 2.5) && !beam) {
+    } else if (((q.kind > 0.5 && q.kind < 1.5) || q.kind > 2.5) && !beam && !seg) {
         // A hair past the half pixel, so letters of one word never round to different sides of it.
         float2 base = floor(float2(q.x, q.y) * u.scale + 0.502) / u.scale;
         pos = base + c * float2(q.w, q.h);
     } else {
-        float pad = (q.kind > 1.5) ? (q.shadow_blur * 2.5 + 2.0) : 1.0;
+        float pad = (q.kind > 1.5 && !seg) ? (q.shadow_blur * 2.5 + 2.0) : 1.0;
         pos = float2(q.x - pad, q.y - pad) + c * float2(q.w + pad * 2.0, q.h + pad * 2.0);
     }
     float2 center = float2(q.x + q.w * 0.5, q.y + q.h * 0.5);
@@ -415,6 +416,33 @@ static inline float4 diri_shade(
         float3 tint = d > 0.0 ? float3(1.0, 0.30, 0.34) : float3(0.28, 0.52, 1.0);
         float3 rgb = mix(in.color.rgb, tint, saturate(abs(d) * 1.4) * in.shadow_blur);
         return float4(rgb * a, a);
+    }
+
+    // Kind 21: one straight piece of a line (canvas_links.odin), ends cut square so the pieces of a
+    // curve meet without overlapping. border = its two ends from the quad's centre; radius / border
+    // width = thickness at either end; shadow_blur = distance along the whole line where it starts;
+    // uv.x = dash period (0 = solid), uv.y = the part of a period that is drawn. Thinner than a
+    // point it stays a point wide and gets fainter instead.
+    if (in.kind > 20.5 && in.kind < 21.5) {
+        float2 a = in.border_color.xy, b = in.border_color.zw, ab = b - a;
+        float l2 = max(dot(ab, ab), 1e-6);
+        float t = dot(in.local_pos - a, ab) / l2;
+        if (t < 0.0 || t >= 1.0) discard_fragment();
+        float len = sqrt(l2);
+        float dist = abs((in.local_pos.x - a.x) * ab.y - (in.local_pos.y - a.y) * ab.x) / len;
+        float w = mix(in.radius, in.border_width, t);
+        float k = min(w, 1.0);
+        w = max(w, 1.0);
+        float cov = saturate(w * 0.5 - dist + 0.5) * k;
+        if (in.uv.x > 0.0) {
+            float s = in.shadow_blur + t * len;
+            float q = s - floor(s / in.uv.x) * in.uv.x;
+            float on = in.uv.x * in.uv.y;
+            cov *= saturate(max(min(q, on - q), q - in.uv.x) + 0.5);
+        }
+        float a2 = in.color.a * cov;
+        if (a2 < 0.002) discard_fragment();
+        return float4(in.color.rgb * a2, a2);
     }
 
     // Kind 14: the open attachment at full size (attachment_zoom.odin). uv is the crop, which with

@@ -70,9 +70,10 @@ flat VARY vec4 v_fade;
 // gets room for its soft edge.
 STATIC float2 corner_at(float4 rect, float4 shape, float2 c) {
     bool beam = shape.w > 12.5 && shape.w < 13.5; // padded by its glow like a shadow
-    if (((shape.w > 0.5 && shape.w < 1.5) || shape.w > 2.5) && !beam)
+    bool seg = shape.w > 20.5 && shape.w < 21.5; // a piece of a line, padded like a rect
+    if (((shape.w > 0.5 && shape.w < 1.5) || shape.w > 2.5) && !beam && !seg)
         return floor(rect.xy * scale + 0.502) / scale + c * rect.zw;
-    float pad = shape.w > 1.5 ? shape.z * 2.5 + 2.0 : 1.0;
+    float pad = (shape.w > 1.5 && !seg) ? shape.z * 2.5 + 2.0 : 1.0;
     return rect.xy - pad + c * (rect.zw + pad * 2.0);
 }
 #ifdef HLSL
@@ -356,6 +357,26 @@ STATIC float4 shade(float2 local, float2 screen, float2 uv, float2 half_size, fl
         return c * saturate(color.a);
     }
     if (kind > 19.5 && kind < 20.5) return breath(local, half_size, uv, color, border, shape, pixel);
+    if (kind > 20.5 && kind < 21.5) { // a piece of a line (shader.metal, kind 21)
+        float2 a = border.xy, ab = border.zw - border.xy;
+        float l2 = max(dot(ab, ab), 1e-6);
+        float t = dot(local - a, ab) / l2;
+        if (t < 0.0 || t >= 1.0) return none;
+        float len = sqrt(l2);
+        float dist = abs((local.x - a.x) * ab.y - (local.y - a.y) * ab.x) / len;
+        float w = lerp(shape.x, shape.y, t);
+        float k = min(w, 1.0);
+        w = max(w, 1.0);
+        float sc = saturate(w * 0.5 - dist + 0.5) * k;
+        if (uv.x > 0.0) {
+            float s = shape.z + t * len;
+            float q = s - floor(s / uv.x) * uv.x;
+            float on = uv.x * uv.y;
+            sc *= saturate(max(min(q, on - q), q - uv.x) + 0.5);
+        }
+        float a2 = color.a * sc;
+        return float4(color.rgb * a2, a2);
+    }
     if (kind > 10.5) { // film grain
         if (shape.x <= 0.0) cov = 1.0;
         float2 cell = uv.y > 0.0 ? floor(screen / uv.y) : floor(pixel);

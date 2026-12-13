@@ -28,6 +28,8 @@ import "core:time"
 //   cat         real PTY: `cat` a file (--dir path) in a visible terminal at 120 Hz frame pacing
 //   canvas      the plane of sessions (canvas.json): pinch out, pan far and near, stream, idle, land;
 //               --png <prefix> writes <prefix>-<name>.png stills and a frame strip
+//   canvas_links the canvas fixture with who-started-whom and messages: lines far and mid, a hover
+//               trace, a tile's menu, five selected tiles settled from their menu
 
 BENCH_W :: f32(1280)
 BENCH_H :: f32(800)
@@ -171,6 +173,7 @@ bench_main :: proc(args: []string) -> int {
 	case "canvas":    return bench_canvas(state_path) // canvas.odin
 	case "canvas_sweep": return bench_canvas_sweep(state_path)
 	case "canvas_tour": return bench_canvas_tour(state_path)
+	case "canvas_links": return bench_canvas_links(state_path) // canvas_links.odin, canvas_menu.odin
 	}
 	fmt.eprintln("usage: diri-odin --bench startup|idle|long|newthread|typing|memory|vt|firstword [--state f] [--dir d] [--sock s]")
 	return 2
@@ -1294,6 +1297,201 @@ bench_canvas :: proc(state_path: string) -> int {
 		mid_cold, mid_quads, pct(pan_mid[:], 0.5), pct(pan_mid[:], 0.95), pct(pan_mid[:], 1),
 		pct(stream_mid[:], 0.5), pct(stream_mid[:], 0.95), len(land), pct(land[:], 0.95), landed_id, canvas_is_open(),
 		cache_quads, mb_closed, mb_open, diri_os_footprint_mb(),
+	)
+	return 0
+}
+
+// ── canvas_links (canvas_links.odin, canvas_menu.odin) ────────────────────────
+
+// Who started whom and who wrote to whom, on the canvas fixture: trees inside projects, one parent
+// across projects, tags and a report.
+@(private = "file")
+bench_canvas_links_setup :: proc() {
+	spawn := [?][2]string{
+		{"t-bench-100", "t-bench-101"}, {"t-bench-100", "t-bench-102"}, {"t-bench-100", "t-bench-103"},
+		{"t-bench-102", "t-bench-104"}, {"t-bench-102", "t-bench-105"},
+		{"t-bench-109", "t-bench-110"}, {"t-bench-109", "t-bench-111"}, {"t-bench-109", "t-bench-112"}, {"t-bench-111", "t-bench-113"},
+		{"t-bench-100", "t-bench-117"}, {"t-bench-117", "t-bench-118"}, {"t-bench-117", "t-bench-119"},
+		{"t-bench-124", "t-bench-125"}, {"t-bench-124", "t-bench-126"},
+		{"t-bench-131", "t-bench-132"}, {"t-bench-131", "t-bench-133"}, {"t-bench-131", "t-bench-134"},
+		{"t-bench-137", "t-bench-138"}, {"t-bench-137", "t-bench-139"}, {"t-bench-142", "t-bench-143"},
+	}
+	st := &g_app.client.state
+	for e in spawn {
+		if a := bench_canvas_agent(e[1]); a != nil do a.parent_id_len = copy(a.parent_id_buf[:], e[0])
+		if ti := store_find_thread(st, e[1]); ti >= 0 {
+			delete(st.threads[ti].parent_id)
+			st.threads[ti].parent_id = strings.clone(e[0])
+		}
+	}
+	// Tags and a report: a cross-agent message in the writer's thread naming the other session.
+	tags := [?][2]string{{"t-bench-100", "t-bench-106"}, {"t-bench-104", "t-bench-120"}, {"t-bench-109", "t-bench-133"}, {"t-bench-127", "t-bench-140"}}
+	for e in tags {
+		if ti := store_find_thread(st, e[0]); ti >= 0 {
+			append(&st.threads[ti].messages, Store_Message{model_id = strings.clone("claude-opus-5-5"), mention = Message_Mention_Info{child_thread_id = strings.clone(e[1]), is_cross_agent = true}})
+		}
+	}
+	// diri_send_message: 125 started 127's latest turn.
+	if ti := store_find_thread(st, "t-bench-127"); ti >= 0 {
+		delete(st.threads[ti].turn_by)
+		st.threads[ti].turn_by = strings.clone("t-bench-125")
+	}
+}
+
+@(private = "file")
+bench_tile_center :: proc(id: string) -> (x, y: f32, ok: bool) {
+	t := canvas_tile_of(find_agent_idx_by_id(&g_app, id))
+	if t < 0 do return
+	r := canvas_rect_w2s(g_canvas.cam, g_canvas.fr.vp, g_canvas.tiles[t].r)
+	return r.x + r.w * 0.5, r.y + r.h * 0.5, true
+}
+
+@(private = "file")
+bench_canvas_links :: proc(state_path: string) -> int {
+	if !bench_load(state_path) do return 1
+	prefix := g_bench.png
+	g_bench.png = ""
+	bench_canvas_setup()
+	bench_canvas_links_setup()
+	_, _ = bench_settle(600)
+	sessions := g_app.agent_count
+
+	// Far: everything, with its lines.
+	canvas_request(.All)
+	_, _ = bench_settle(600)
+	bench_canvas_shot(prefix, "links-far")
+	links := g_links.n
+	spawned := 0
+	for k in 0 ..< g_links.n do if g_links.list[k].kind == .Spawned do spawned += 1
+	far_quads, link_quads := g_bench.qc, g_links.stat_quads
+	idle_want := 0
+	for _ in 0 ..< 120 {
+		_, more := bench_frame(nil)
+		if more do idle_want += 1
+	}
+	cx, cy := BENCH_W * 0.62, BENCH_H * 0.45
+	pan_far := make([dynamic]f64, 0, 120)
+	for i in 0 ..< 120 {
+		d := f32(i < 60 ? 6 : -6)
+		ev := [1]Event{Event{kind = .Scroll, x = cx, y = cy, dx = d, dy = d * 0.5, key = Key_Code(1)}}
+		ms, _ := bench_frame(ev[:])
+		append(&pan_far, ms)
+	}
+	// Pinch through the band where the lines fade, both ways.
+	pinch := make([dynamic]f64, 0, 120)
+	for i in 0 ..< 100 {
+		ev := [1]Event{Event{kind = .Magnify, x = cx, y = cy, dx = i < 50 ? 0.03 : -0.03, key = Key_Code(i == 0 ? CANVAS_MAG_BEGAN : 2)}}
+		ms, _ := bench_frame(ev[:])
+		append(&pinch, ms)
+	}
+	end := [1]Event{Event{kind = .Magnify, x = cx, y = cy, key = Key_Code(CANVAS_MAG_ENDED)}}
+	_, _ = bench_frame(end[:])
+	_, _ = bench_settle(600)
+
+	// Mid: the miniatures readable as shapes, the lines still whole.
+	vp := g_canvas.fr.vp
+	t0 := canvas_tile_of(find_agent_idx_by_id(&g_app, "t-bench-102"))
+	if t0 >= 0 {
+		r := g_canvas.tiles[t0].r
+		g_canvas.cam = canvas_cam_centered(r.x + r.w * 0.5, r.y + r.h * 0.2, 0.2, vp)
+	}
+	g_app.mouse_x, g_app.mouse_y = 2, BENCH_H - 2
+	_, _ = bench_settle(600)
+	bench_canvas_shot(prefix, "links-mid")
+	// Hover 102: its lineage stands out.
+	trace := make([dynamic]f64, 0, 64)
+	if x, y, ok := bench_tile_center("t-bench-102"); ok {
+		ev := [1]Event{Event{kind = .Mouse_Move, x = x, y = y}}
+		ms, more := bench_frame(ev[:])
+		append(&trace, ms)
+		for more && len(trace) < 120 {
+			ms, more = bench_frame(nil)
+			append(&trace, ms)
+		}
+	}
+	bench_canvas_shot(prefix, "links-hover")
+	pan_lit := make([dynamic]f64, 0, 60)
+	for i in 0 ..< 60 {
+		x, y, _ := bench_tile_center("t-bench-102")
+		ev := [1]Event{Event{kind = .Mouse_Move, x = x + f32(i % 10), y = y}}
+		ms, _ := bench_frame(ev[:])
+		append(&pan_lit, ms)
+	}
+
+	// A tile's menu: its sidebar row's. The tile left of the one hovered, so the menu opens over the plane.
+	if x, y, ok := bench_tile_center("t-bench-101"); ok {
+		ev := [2]Event{{kind = .Mouse_Move, x = x, y = y}, {kind = .Right_Mouse_Down, x = x, y = y}}
+		_, _ = bench_frame(ev[:])
+		_, _ = bench_settle(600)
+		bench_canvas_shot(prefix, "menu-single")
+		esc := [1]Event{{kind = .Key_Down, key = .Escape}}
+		_, _ = bench_frame(esc[:])
+		_, _ = bench_settle(600)
+	}
+
+	// Five tiles selected, their menu, and settling them from it.
+	g_canvas.cam = canvas_cam_fit(g_canvas.bounds, vp, 48, CANVAS_Z_LAND - 0.05)
+	// Sessions with no parent: a settled child stays listed under its parent, as in the sidebar.
+	picked := [?]string{"t-bench-127", "t-bench-128", "t-bench-129", "t-bench-130"}
+	{
+		b: Rect
+		for id, i in picked {
+			t := canvas_tile_of(find_agent_idx_by_id(&g_app, id))
+			if t < 0 do continue
+			r := g_canvas.tiles[t].r
+			b = i == 0 ? r : Rect{min(b.x, r.x), min(b.y, r.y), max(b.x + b.w, r.x + r.w) - min(b.x, r.x), max(b.y + b.h, r.y + r.h) - min(b.y, r.y)}
+		}
+		g_canvas.cam = canvas_cam_centered(b.x + b.w * 0.5, b.y + b.h * 0.5, 0.16, vp)
+	}
+	_, _ = bench_settle(600)
+	for id in picked {
+		if x, y, ok := bench_tile_center(id); ok {
+			ev := [3]Event{{kind = .Mouse_Move, x = x, y = y}, {kind = .Mouse_Down, x = x, y = y, mods = MOD_SHIFT}, {kind = .Mouse_Up, x = x, y = y, mods = MOD_SHIFT}}
+			_, _ = bench_frame(ev[:])
+		}
+	}
+	_, _ = bench_settle(600)
+	selected := canvas_sel_count(&g_app)
+	settle := make([dynamic]f64, 0, 120)
+	settled := 0
+	if x, y, ok := bench_tile_center("t-bench-128"); ok {
+		ev := [2]Event{{kind = .Mouse_Move, x = x, y = y}, {kind = .Right_Mouse_Down, x = x, y = y}}
+		_, _ = bench_frame(ev[:])
+		_, _ = bench_settle(600)
+		bench_canvas_shot(prefix, "menu-multi")
+		items: [CTX_MENU_MAX]Ctx_Menu_Item
+		n := build_ctx_menu_items(&g_app, &items)
+		row := -1
+		for it, i in items[:n] do if it.action == .Settle_Session do row = i
+		if row >= 0 {
+			h := f32(n) * 30 + 12
+			mx := clamp(g_app.ctx_menu.pos_x, 8, BENCH_W - 192 - 8) + 60
+			my := clamp(g_app.ctx_menu.pos_y, 8, BENCH_H - h - 8) + 6 + f32(row) * 30 + 15
+			hover := [1]Event{{kind = .Mouse_Move, x = mx, y = my}}
+			_, _ = bench_frame(hover[:])
+			_, _ = bench_settle(600)
+			bench_canvas_shot(prefix, "settle-00")
+			click := [2]Event{{kind = .Mouse_Down, x = mx, y = my}, {kind = .Mouse_Up, x = mx, y = my}}
+			ms, more := bench_frame(click[:])
+			append(&settle, ms)
+			k := 1
+			bench_canvas_shot(prefix, fmt.tprintf("settle-%02d", k))
+			for more && len(settle) < 240 {
+				ms, more = bench_frame(nil)
+				append(&settle, ms)
+				k += 1
+				bench_canvas_shot(prefix, fmt.tprintf("settle-%02d", k))
+			}
+			for id in picked do if ai := find_agent_idx_by_id(&g_app, id); ai >= 0 && sbg_settled_now(&g_app, ai) do settled += 1
+		}
+	}
+	fmt.printf(
+		`{{"case":"canvas_links","sessions":%d,"links":%d,"spawned":%d,"far_quads":%d,"link_quads":%d,"idle_frames_wanting_more":%d,` +
+		`"pan_far_p50_ms":%.3f,"pan_far_p95_ms":%.3f,"pan_far_max_ms":%.3f,"pinch_p50_ms":%.3f,"pinch_p95_ms":%.3f,"pinch_max_ms":%.3f,` +
+		`"trace_frames":%d,"trace_p95_ms":%.3f,"hover_moves_p95_ms":%.3f,"selected":%d,"settled":%d,"settle_frames":%d,"settle_p95_ms":%.3f,"settle_max_ms":%.3f,"canvas_open":%v}}` + "\n",
+		sessions, links, spawned, far_quads, link_quads, idle_want,
+		pct(pan_far[:], 0.5), pct(pan_far[:], 0.95), pct(pan_far[:], 1), pct(pinch[:], 0.5), pct(pinch[:], 0.95), pct(pinch[:], 1),
+		len(trace), pct(trace[:], 0.95), pct(pan_lit[:], 0.95), selected, settled, len(settle), pct(settle[:], 0.95), pct(settle[:], 1), canvas_is_open(),
 	)
 	return 0
 }

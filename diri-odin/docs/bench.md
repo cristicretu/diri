@@ -667,6 +667,24 @@ counts 120 too. Miniature caches hold at most 60,000 quads and are freed when th
 session: 360 of 4.1 M pixels differ, the caret and the folder button); `--bench canvas_tour` shoots
 pinch out, a thrown pan and a fly-in, every other frame.
 
+## Canvas lines and menu (2026-12-13)
+
+`--bench canvas_links` on `canvas-still.json`: the same 50 sessions with 20 spawned links and 5
+message links (tags, `diri_send_message`), 2560x1600 headless, `-o:minimal` build. App_frame CPU per
+frame, one run.
+
+| Step | Result |
+|---|---|
+| Everything in view, quads / of which lines | 7,431 / 147 |
+| Idle frames asking for another, of 120 | **0** |
+| Pan, everything in view, p50 / p95 / max | 0.64 / 0.79 / 0.89 ms |
+| Pinch through the band where lines fade, p50 / p95 / max | 0.60 / 0.74 / 0.85 ms |
+| Hover a tile to trace its lineage: frames, p95 | 16, 0.53 ms |
+| Hover moving across tiles, p95 | 0.59 ms |
+| Settle 4 selected tiles from the menu: frames until still, p95 / max | 42, 0.48 / 0.79 ms |
+
+Lines are clipped out of tiles and labels on the CPU, so they cost quads only over open water.
+
 ## Reproduce
 
 All commands run from `diri-odin/`, headless, on synthetic state. Nothing touches
@@ -696,6 +714,7 @@ python3 scripts/bench/make_states.py /tmp/states /tmp/arena
 HOME=/tmp/bench-home ./build/diri-odin --bench long --state /tmp/states/long.json
 HOME=/tmp/bench-home ./build/diri-odin --bench typing --state /tmp/states/streams.json --png /tmp/typing.png
 HOME=/tmp/bench-home ./build/diri-odin --bench canvas --state /tmp/states/canvas.json --png /tmp/canvas   # stills + frame strip
+HOME=/tmp/bench-home ./build/diri-odin --bench canvas_links --state /tmp/states/canvas-still.json --png /tmp/links   # lines, menus, settle frames
 scripts/bench/firstword.sh ./build/diri-odin /tmp/fw real   # real Claude CLI, local replay API, dummy key
 scripts/bench/firstword.sh ./build/diri-odin /tmp/fw fake   # stand-in CLI: app + daemon path only
 ./build/diri-odin --bench memattr --state /tmp/states/seeded.json   # reads ~/.claude, writes nothing

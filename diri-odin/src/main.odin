@@ -229,6 +229,7 @@ Ctx_Target_Kind :: enum {
 	Agent,
 	Group,
 	Message, // transcript message (message_actions.odin); target_idx = message index
+	Island,  // canvas_menu.odin: a project's island on the canvas; target_idx = its group (-1: no project)
 }
 
 Ctx_Action :: enum {
@@ -257,6 +258,8 @@ Ctx_Action :: enum {
 	Rename_Session,     // session_rename.odin
 	Sort_By_Latest,     // sidebar_order.odin: undo a folder's own order
 	Move_Session,       // machine_move.odin: arg = the machine
+	Settle_Done,        // canvas_menu.odin: an island's sessions that are done
+	Collapse_Island,    // canvas_menu.odin
 }
 
 CTX_MENU_MAX :: 12
@@ -331,6 +334,7 @@ Cmd_Item_Kind :: enum {
 	Agent_Item,       // a row on that page
 	Move_Session,     // machine_move.odin: search_idx = the machine
 	Show_Canvas,      // canvas.odin
+	Canvas_Action,    // canvas_menu.odin: a menu item for the tiles selected on the canvas; search_idx = the Ctx_Action, agent_idx = its arg
 }
 
 Cmd_Entry :: struct {
@@ -2830,6 +2834,8 @@ build_ctx_menu_items :: proc(app: ^App_State, out: ^[CTX_MENU_MAX]Ctx_Menu_Item)
 		return 0
 	case .Message:
 		return msg_actions_ctx_items(app, out)
+	case .Island:
+		return canvas_island_ctx_items(app, out) // canvas_menu.odin
 	case .Agent:
 		idx := app.ctx_menu.target_idx
 		if idx < 0 || idx >= app.agent_count do return 0
@@ -2899,6 +2905,11 @@ build_ctx_menu_items :: proc(app: ^App_State, out: ^[CTX_MENU_MAX]Ctx_Menu_Item)
 }
 
 execute_ctx_action :: proc(app: ^App_State, act: Ctx_Action, arg := 0) {
+	if app.ctx_menu.target_kind == .Island {
+		canvas_island_ctx_run(app, act) // canvas_menu.odin
+		app.ctx_menu.target_kind = .None
+		return
+	}
 	if app.ctx_menu.target_kind == .Agent && sbsel_ctx_run(app, act) { // sidebar_select.odin: bulk menu
 		app.ctx_menu.target_kind = .None
 		return
@@ -2975,6 +2986,7 @@ execute_ctx_action :: proc(app: ^App_State, act: Ctx_Action, arg := 0) {
 		if app.ctx_menu.target_kind == .Group {
 			remove_project_group(app, app.ctx_menu.target_idx)
 		}
+	case .Settle_Done, .Collapse_Island: // islands only, above
 	}
 	app.ctx_menu.target_kind = .None
 }
@@ -3010,7 +3022,7 @@ build_command_entries :: proc(app: ^App_State, query: string, out: ^[48]Cmd_Entr
 			n += 1
 		}
 	}
-	if lbl := tr(app.locale, .Cmd_Rename_Session); app.active_agent >= 0 && app.active_agent < app.agent_count && contains_ci(lbl, query) && n < len(out) {
+	if lbl := tr(app.locale, .Cmd_Rename_Session); app.active_agent >= 0 && app.active_agent < app.agent_count && !canvas_is_open() && contains_ci(lbl, query) && n < len(out) { // on the canvas: the chosen tile's menu below
 		out[n] = Cmd_Entry{kind = .Rename_Session, agent_idx = -1, label = lbl, shortcut = keys_label(.Session_Rename)}
 		n += 1
 	}
@@ -3018,6 +3030,7 @@ build_command_entries :: proc(app: ^App_State, query: string, out: ^[48]Cmd_Entr
 	n = move_cmd_append(app, query, out, n) // machine_move.odin
 	n = agents_cmd_append(app, query, out, n)
 	n = sched_cmd_append(app, query, out, n)
+	n = canvas_cmd_append(app, query, out, n) // canvas_menu.odin
 	if lbl := tr(app.locale, .Update_Restart); update_staged() && contains_ci(lbl, query) && n < len(out) {
 		out[n] = Cmd_Entry{kind = .Restart_Update, agent_idx = -1, label = lbl}
 		n += 1
@@ -3126,6 +3139,8 @@ execute_command :: proc(app: ^App_State, entry: Cmd_Entry, dlg_r, settings_r: Re
 		sched_cmd_execute(app, entry)
 	case .Show_Canvas:
 		canvas_request(.Remembered) // canvas.odin
+	case .Canvas_Action:
+		canvas_cmd_execute(app, Ctx_Action(entry.search_idx), entry.agent_idx) // canvas_menu.odin
 	}
 }
 
@@ -4272,7 +4287,23 @@ app_frame :: proc "c" (
 		if zoom_event(&g_app, ev) do continue // attachment_zoom.odin: an image open full-window is modal
 		if history_event(&g_app, ev) do continue // ⌘Y session history: modal while open
 		if theme_editor_event(&g_app, ev, width, height) do continue // theme editor (theme_editor.odin)
-		if canvas_event(&g_app, ev, cfr) do continue // canvas.odin: pinch, pan and keys over the plane of sessions
+		if canvas_event(&g_app, ev, cfr) { // canvas.odin: pinch, pan and keys over the plane of sessions
+			if canvas_take_menu() { // canvas_menu.odin: a tile's or an island's menu, opened as the sidebar opens its own
+				ctx_count = build_ctx_menu_items(&g_app, &ctx_items)
+				if ctx_count > 0 {
+					ctx_h = f32(ctx_count) * 30.0 + 12.0
+					ctx_x = clamp(ev.x, 8.0, max(8.0, width - ctx_w - 8.0))
+					ctx_y = clamp(ev.y, 8.0, max(8.0, height - ctx_h - 8.0))
+					ctx_popup_r = Rect{ctx_x, ctx_y, ctx_w, ctx_h}
+					if behavior_open_overlay(&g_app.beh, Overlay_Layer{id = ID_CONTEXT_MENU, kind = .Dropdown, bounds = ctx_popup_r, roving_count = i32(ctx_count), roving_index = 0}) {
+						trigger_overlay_entrance(&g_app)
+					}
+				} else {
+					g_app.ctx_menu.target_kind = .None
+				}
+			}
+			continue
+		}
 		if chat_find_event(&g_app, ev) do continue // chat_find.odin: the find bar's own keys and ⌘G (its key opens it below)
 		edit_observe_event(&g_app, ev, Edit_Env{active_is_term, active_is_note, active_is_browser, term_vp})
 		if diff_view_event(&g_app, ev) do continue
@@ -7324,6 +7355,7 @@ app_frame :: proc "c" (
 			vis_browser_n = 0
 		}
 		canvas_draw_over(&dl, &g_app, &th, blocked)
+		anim |= canvas_still_moving() // canvas_menu.odin: a tile that left during this frame's layout fades from the next
 	}
 
 	perf_lap(.Sheet)
