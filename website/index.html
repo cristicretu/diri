@@ -226,16 +226,10 @@
         <a class="all" href="/agents/">All agents</a>
       </nav>
 
-      <section class="more why" aria-labelledby="why-title">
-        <h2 id="why-title">Take the wheel. Don’t reinvent it.</h2>
-        <p class="under">Agent apps make you pick: the real CLI in a bare terminal, or a nice window with someone else’s agent inside. We didn’t want to pick.</p>
-        <dl><div><dt>The real agents</dt><dd>The Claude Code and Codex you already have, on your own subscription. No agent of ours in between, no Diri account. When they ship something, you have it that day.</dd></div><div><dt>Native, and measured</dt><dd>Odin and Metal. On a Mac it opens in 80 ms, puts a key on screen in 25 and scrolls a 2,000-message chat at 120 fps. At rest it draws nothing. <a href="https://github.com/cristicretu/diri/blob/main/diri-odin/docs/bench.md">How we measured.</a></dd></div><div><dt>Fewer controls</dt><dd>A schedule is a sentence. A second opinion is an @. A split is ⌘D. Anything we can’t make that simple stays out.</dd></div><div><dt>For everyone</dt><dd>Chat if you like chats, terminals if you don’t. Mac, Linux, Windows and iPhone. Free, AGPL, and your sessions stay on your machines.</dd></div></dl>
-      </section>
-
       <section class="answer" id="features" aria-labelledby="feature-phone">
         <div class="answer-copy">
           <h2 id="feature-phone">Walk away</h2>
-          <p>Agents stop to ask, usually right after you leave. Approve the command or reply from your phone. It reaches your Mac over your own Tailscale, not our servers.</p>
+          <p>Approve or reply from your phone. Your Mac keeps working.</p>
           <ul class="rows" data-rows aria-label="Sessions on your Mac">
             <li class="row" data-row="approve" aria-current="true"><span class="agent-logo claude" style="--icon:url('/assets/brand/claude.svg')" aria-hidden="true"></span><span>Add address book to checkout</span><span class="state" data-state="needs"></span></li>
             <li class="row" data-row="ask"><span class="agent-logo codex" style="--icon:url('/assets/brand/codex.svg')" aria-hidden="true"></span><span>Dark mode for the reading view</span><span class="state" data-state="needs"></span></li>
@@ -263,7 +257,7 @@
           </div></div>
           <div class="composer"><p data-draft><span class="hint">Message…</span></p><button type="button" data-send aria-label="Send" disabled><svg viewBox="0 0 20 20" aria-hidden="true"><path d="M10 16V4M5 9l5-5 5 5"/></svg></button></div>
         </div>
-        <div class="side-copy"><h2 id="feature-tag">Two models, one chat</h2><p>Type @Codex and it reads everything Claude did, then says what it missed.</p></div>
+        <div class="side-copy"><h2 id="feature-tag">Two models, one chat</h2><p>Type @Codex. It reads the chat and says what Claude missed.</p></div>
       </section>
 
       <section class="both" aria-labelledby="feature-terminals">
@@ -272,11 +266,11 @@
           <div class="sheet terminal" role="img" aria-label="Claude Code in a terminal, finding and fixing a Linux build that fails"><pre data-types aria-hidden="true"><span><b>&gt;</b> The arm64 build fails on Linux. Find out why.</span><span> </span><span><i class="ok">●</i> Bash(cargo build --target aarch64-unknown-linux-gnu)</span><span>  <i>⎿ error: linking with `cc` failed: exit status: 1</i></span><span> </span><span><i class="ok">●</i> Read(.github/workflows/build.yml)</span><span>  <i>⎿ Read 84 lines</i></span><span> </span><span><i class="ok">●</i> The job installs the arm64 target but still links</span><span>  with the x86 linker. I’ll point Cargo at the cross linker.</span><span> </span><span><i class="ok">●</i> Update(.cargo/config.toml)</span><span class="added">  + [target.aarch64-unknown-linux-gnu]</span><span class="added">  + linker = "aarch64-linux-gnu-gcc"</span><span> </span><span><i class="ok">●</i> The arm64 build works now.</span></pre></div>
           <div class="sheet talk"><p class="me">What’s left before we tag 0.4?</p><p class="who"><span class="agent-logo" style="--icon:url('/assets/brand/codex.svg')" aria-hidden="true"></span>Codex</p><p>Two things. The arm64 build, which Claude is fixing in the terminal, and the changelog.</p><p>I can write the changelog while you wait.</p><p class="me">Go for it</p></div>
         </div>
-        <p class="under">Some days you want the raw CLI, some days a chat. Same conversation, opened either way.</p>
+        <p class="under">The raw CLI or a chat. Same conversation.</p>
       </section>
 
       <section class="split-up" aria-labelledby="feature-split">
-        <div class="side-copy"><h2 id="feature-split">Hand over the whole job</h2><p>One agent splits it up, starts a session per part, waits for them, and checks their work against each other.</p></div>
+        <div class="side-copy"><h2 id="feature-split">Hand over the whole job</h2><p>One agent splits it up, runs the parts and checks the work.</p></div>
         <div class="tree" data-tree>
           <div class="branch"><button type="button" class="row" data-open="all" aria-pressed="true"><span class="agent-logo claude" style="--icon:url('/assets/brand/claude.svg')" aria-hidden="true"></span><span>Move the app to the new API</span><span class="state" data-state="done"></span></button>
             <div class="twigs"><div><button type="button" class="row" data-open="search" aria-pressed="false"><span>Search on v3</span><span class="state" data-state="done"></span></button></div><div><button type="button" class="row" data-open="sync" aria-pressed="false"><span>Sync on v3</span><span class="state" data-state="done"></span></button></div><div><button type="button" class="row" data-open="settings" aria-pressed="false"><span>Settings on v3</span><span class="state" data-state="done"></span></button></div></div>
@@ -291,7 +285,7 @@
       </section>
 
       <section class="computer" aria-labelledby="feature-computer">
-        <div class="head"><h2 id="feature-computer">Agents get their own mouse</h2><p>They click and type in other apps in the background, each with a pointer of its own. Yours stays free: type in the last column while Claude works.</p></div>
+        <div class="head"><h2 id="feature-computer">Agents get their own mouse</h2><p>They click and type in other apps in the background. Yours stays free, try the last column.</p></div>
         <div class="desk" data-desk>
           <table><thead><tr><th scope="col">Order</th><th scope="col">Paid</th><th scope="col">Shipped</th><th scope="col">Note</th></tr></thead><tbody><tr><th scope="row">1042</th><td data-by="claude">$64.18</td><td data-by="claude">12 Dec</td><td><input type="text" aria-label="Your note for order 1042" maxlength="40" autocomplete="off" placeholder="Type here"></td></tr><tr><th scope="row">1043</th><td data-by="claude">$18.00</td><td data-by="claude">12 Dec</td><td><input type="text" aria-label="Your note for order 1043" maxlength="40" autocomplete="off"></td></tr><tr><th scope="row">1044</th><td data-by="claude">$240.50</td><td data-by="claude">13 Dec</td><td><input type="text" aria-label="Your note for order 1044" maxlength="40" autocomplete="off"></td></tr><tr><th scope="row">1045</th><td data-by="claude">$31.99</td><td data-by="claude">13 Dec</td><td><input type="text" aria-label="Your note for order 1045" maxlength="40" autocomplete="off"></td></tr><tr><th scope="row">1046</th><td data-by="claude">$87.20</td><td data-by="claude">14 Dec</td><td><input type="text" aria-label="Your note for order 1046" maxlength="40" autocomplete="off"></td></tr></tbody></table>
           <div class="pointer claude" data-pointer="claude" aria-hidden="true"><svg viewBox="-1 -1 15.6 22.6"><path d="M0 0V17L4.2 13.2 7 19.6 9.7 18.4 7 12.2H12.6Z"/></svg><b>Claude</b></div>
@@ -309,12 +303,12 @@
             <li><button type="button" role="checkbox" aria-checked="false" aria-label="Done"><svg viewBox="0 0 22 22" aria-hidden="true"><path d="M6.4 11.4l3.1 3.1 6.2-6.8"/></svg></button><div><span class="text">Guest checkout keeps the cart after signing in</span></div></li>
           </ul>
         </div>
-        <div class="side-copy"><h2 id="feature-notes">Write the plan once</h2><p>Agents read the note and tick things off as they finish. This one is real. Add something to it.</p></div>
+        <div class="side-copy"><h2 id="feature-notes">Write the plan once</h2><p>Agents tick it off as they go. Add something.</p></div>
       </section>
 
       <section class="day" aria-labelledby="feature-day">
         <h2 id="feature-day">Work while you sleep</h2>
-        <p class="under">A sleeping Mac used to mean a missed run. Now Diri wakes it. Start a message with “every weekday at 9” and it’s a schedule; a Sentry error or a Slack mention can start one too. Drag through the day.</p>
+        <p class="under">Type “every weekday at 9” and it’s a schedule. Diri wakes the Mac to run it.</p>
         <div class="ruler" data-day role="slider" tabindex="0" aria-label="Time of day" aria-valuemin="0" aria-valuemax="1439" aria-valuenow="510" aria-valuetext="8:30">
           <div class="now"><output>8:30</output></div>
           <div class="ticks" aria-hidden="true"><i class="hour"></i><i></i><i></i><i></i><i class="hour"></i><i></i><i></i><i></i><i class="hour"></i><i></i><i></i><i></i><i class="hour"></i><i></i><i></i><i></i><i class="hour"></i><i></i><i></i><i></i><i class="hour"></i><i></i><i></i><i></i><i class="hour"></i><i></i><i></i><i></i><i class="hour"></i><i></i><i></i><i></i><i class="hour"></i><i></i><i></i><i></i><i class="hour"></i><i></i><i></i><i></i><i class="hour"></i><i></i><i></i><i></i><i class="hour"></i><i></i><i></i><i></i><i class="hour"></i><i></i><i></i><i></i><i class="hour"></i><i></i><i></i><i></i><i class="hour"></i><i></i><i></i><i></i><i class="hour"></i><i></i><i></i><i></i><i class="hour"></i><i></i><i></i><i></i><i class="hour"></i><i></i><i></i><i></i><i class="hour"></i><i></i><i></i><i></i><i class="hour"></i><i></i><i></i><i></i><i class="hour"></i><i></i><i></i><i></i><i class="hour"></i><i></i><i></i><i></i><i class="hour"></i><i></i><i></i><i></i><i class="hour"></i><i></i><i></i><i></i><i class="hour"></i></div>
@@ -325,7 +319,7 @@
 
       <section class="more" aria-labelledby="more-title">
         <h2 id="more-title">And the rest</h2>
-        <dl><div><dt>See what changed</dt><dd>The diff sits beside the chat. The last turn, or the whole branch.</dd></div><div><dt>Move to a server</dt><dd>Send a running session to a server over SSH, with its branch, uncommitted changes and conversation. It keeps going while your Mac sleeps.</dd></div><div><dt>Quit any time</dt><dd>Closing or updating Diri doesn’t stop a single agent.</dd></div><div><dt>Every session at once</dt><dd>Pinch out and every session becomes a tile. The ones that need you pulse at the edge.</dd></div><div><dt>Find anything</dt><dd>⌘K finds a session or a command, ⌘F searches a chat or a terminal’s whole history, ⌘Y opens every past conversation.</dd></div><div><dt>A browser beside it</dt><dd>Open localhost next to the chat that’s changing it.</dd></div><div><dt>What it costs</dt><dd>Today’s estimate sits at the bottom of the sidebar.</dd></div><div><dt>Old conversations</dt><dd>Claude Code and Codex chats you had in another terminal open here too.</dd></div></dl>
+        <dl><div><dt>See what changed</dt><dd>The diff, beside the chat.</dd></div><div><dt>Move to a server</dt><dd>Move a running session over SSH. It keeps going while your Mac sleeps.</dd></div><div><dt>Quit any time</dt><dd>Closing Diri stops nothing.</dd></div><div><dt>Every session at once</dt><dd>Pinch out to see them all as tiles.</dd></div><div><dt>Find anything</dt><dd>⌘K, ⌘F and ⌘Y. Sessions, history, old chats.</dd></div><div><dt>A browser beside it</dt><dd>localhost, next to the chat.</dd></div><div><dt>What it costs</dt><dd>Today’s cost, in the sidebar.</dd></div><div><dt>Old conversations</dt><dd>Chats from other terminals open here too.</dd></div></dl>
       </section>
 
       <section class="faq" id="faq" aria-labelledby="faq-title">

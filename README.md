@@ -7,24 +7,8 @@
 
 # Diri
 
-Diri runs the real Claude Code, Codex, Gemini and 18 other coding agents side
-by side on your Mac, Linux or Windows machine, and shows you which one needs
-you. It's free and open source, and it uses the agents and accounts you already
-have.
-
-Agent apps make you pick: the real CLI in a bare terminal, or a nice window
-with someone else's agent inside. We didn't want to pick. The CLIs are good and
-get better every week, so Diri takes the wheel instead of reinventing it: one
-fast window around them, a phone to answer from, and the few things they can't
-do alone.
-
-- **The real agents.** Your subscription, your CLI, no Diri account. When Claude Code ships something, you have it that day.
-- **Native, and measured.** Odin and Metal. On a Mac it opens in 80 ms, puts a key on screen in about 25 ms and scrolls a 2,000-message chat at 120 fps. At rest it draws nothing. [Numbers and method.](diri-odin/docs/bench.md)
-- **Fewer controls.** A schedule is a sentence, a second opinion is an `@`, a split is `⌘D`. If we can't make a feature simple, it stays out.
-- **For everyone.** Chat or terminal, Mac, Linux, Windows and iPhone.
-
-Not done yet: the iPhone app is a beta without notifications, agents can use other
-apps only on a Mac, and the speed numbers are from a Mac.
+Diri runs the real Claude Code, Codex, Gemini and 18 other coding agents, on
+your own accounts, in one native app that opens in 80 ms. Free and open source.
 
 [Website](https://diri.sh) · [Quickstart](https://diri.sh/docs/quickstart/) ·
 [Docs](https://diri.sh/docs/) · [Guides](https://diri.sh/guides/) ·
