@@ -1312,7 +1312,6 @@ is_waiting :: proc(s: Thread_Status) -> bool {
 is_glyph :: #force_inline proc(q: ^Quad) -> bool {return q.kind > 0.5 && q.kind < 1.5}
 
 // A session's icon where its status has nothing to say: the agent's logo, or what kind it is.
-@(private = "file")
 draw_kind_icon :: proc(dl: ^Draw_List, app: ^App_State, ai: int, cx, cy: f32, th: ^Theme, color: Color) {
 	a := &app.agents[ai]
 	switch a.kind {
@@ -1813,19 +1812,16 @@ mini_build :: proc(dl: ^Draw_List, app: ^App_State, th: ^Theme, sm: Size_Metrics
 	a := &app.agents[ai]
 	hdr_y := vp.y + fr.hdr_cy
 	x := vp.x + fr.bc_x // where the session's breadcrumb starts (main.odin's header)
-	draw_sidebar_icon(dl, vp.x + fr.tog_x + 14, vp.y + fr.tog_y + 14, th.text_muted, app.sidebar_side == .Right)
-	if a.kind != .Chat {
-		draw_kind_icon(dl, app, ai, x + 7, hdr_y, th, th.text)
-		x += 20
-	}
+	if fr.tog_x >= 0 && fr.tog_x + 28 <= vp.w do draw_sidebar_icon(dl, vp.x + fr.tog_x + 14, vp.y + fr.tog_y + 14, th.text_muted, app.sidebar_side == .Right) // the toggle over the sheet
+	draw_kind_icon(dl, app, ai, x + 7, hdr_y, th, th.text) // toolbar.odin: every header leads with its mark
+	x += TOOLBAR_MARK_W
 	m := bc_metrics(app.size_tier)
 	steps: [BC_MAX_STEPS]Bc_Crumb
 	text_ws: [BC_MAX_STEPS]f32
-	n := bc_build_steps(app, ai, &steps, &text_ws, m)
+	n := bc_build_steps(app, ai, &steps, &text_ws, m, !app.sidebar_open)
 	lay: Bc_Layout
 	bc_layout(steps[:n], text_ws[:n], x, vp.y, fr.hdr_h, max(0, vp.x + vp.w - 60 - x), m, &lay)
-	for i in 0 ..< lay.n do bc_draw_crumb(dl, &lay.crumbs[i], m, th, 0, 0, false)
-	draw_rect(dl, Rect{vp.x, vp.y + fr.hdr_h, vp.w, 1}, th.border)
+	for i in 0 ..< lay.n do bc_draw_crumb(dl, &lay.crumbs[i], m, th, 0, false)
 
 	body := Rect{vp.x, vp.y + fr.hdr_h + 1, vp.w, max(0, vp.h - fr.hdr_h - 1)}
 	switch a.kind {
@@ -1881,8 +1877,9 @@ mini_msg :: proc(dl: ^Draw_List, live: ^Store_Thread, mi: int, col_x, col_w, ins
 	}
 	cy += reply_content_pad(m, len(m.steps) > 0)
 	if len(m.steps) > 0 {
-		sh, _ := measure_ff_thinking_steps_live(false, len(m.steps))
-		if dl != nil do _, _, _ = draw_ff_thinking_steps_live(dl, Rect{rx, cy, rw, sh}, m.worked_secs, m.steps[:], streaming, false, 0, 0, th, g_app.size_tier, -1e6, -1e6, true, "", "", head == .Continue)
+		wa := Work_Log_Args{worked_secs = m.worked_secs, running = streaming, show_loader = head == .Continue, locale = loc, still = true}
+		sh, _, _ := measure_work_log(m.steps[:], m.step_meta[:], rw, wa, g_app.size_tier, nil)
+		if dl != nil do _ = draw_work_log(dl, Rect{rx, cy, rw, sh}, m.steps[:], m.step_meta[:], wa, nil, 0, 0, th, g_app.size_tier, -1e6, -1e6, true) // work_log.odin
 		cy += sh + 10.0
 	}
 	if len(m.text) > 0 && m.text != STEERED_TEXT {

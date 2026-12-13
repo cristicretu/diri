@@ -54,7 +54,7 @@ Split_Visual_State :: struct {
 	lag_y_sp:        Spring,
 	pane_scrolls:    [MAX_SPLIT_PANES]Scroll_Area,
 	pane_auto_scroll:[MAX_SPLIT_PANES]bool,
-	pane_close_r:    [MAX_SPLIT_PANES]Rect,
+	split_btn_r:     Rect, // Toolbar's split menu button (toolbar.odin); zero outside a split
 	pane_rects:      [MAX_SPLIT_PANES]Rect,
 	pane_vp_rects:   [MAX_SPLIT_PANES]Rect,
 	pane_comp_rects: [MAX_SPLIT_PANES]Rect,
@@ -347,10 +347,8 @@ split_normalize_weights :: proc(sp: ^Split_Tab) {
 	}
 }
 
-split_compute_pane_layout :: proc(sp: ^Split_Tab, vis: ^Split_Visual_State, sheet: Rect, hdr_h, comp_h: f32, right_reserve: f32 = -1) {
+split_compute_pane_layout :: proc(sp: ^Split_Tab, vis: ^Split_Visual_State, sheet: Rect, hdr_h, comp_h: f32) {
 	if !sp.active || sp.pane_count <= 0 do return
-	// The top-right pane's close button steps left of the global sidebar toggle (right-side sidebar).
-	reserve := right_reserve >= 0 ? right_reserve : split_header_right_reserve(g_app.sidebar_side, sheet, g_app.win_w)
 	split_tree_ensure(sp)
 	sp.focused = clamp(sp.focused, 0, sp.pane_count - 1)
 
@@ -363,9 +361,11 @@ split_compute_pane_layout :: proc(sp: ^Split_Tab, vis: ^Split_Visual_State, shee
 			if di >= MAX_SPLIT_PANES do continue
 			r, ra := rects[i], rects[nd.a]
 			if nd.dir == .Row {
+				// A side-by-side divider starts under the toolbar row: the row runs unbroken across panes.
 				x := ra.x + ra.w
-				vis.pane_seam_r[di] = seam_grab_x(x, r.y, r.h)
-				vis.seam_line[di] = Rect{x, r.y, 1.0, r.h}
+				y0 := r.y <= sheet.y + 0.5 ? r.y + hdr_h : r.y
+				vis.pane_seam_r[di] = seam_grab_x(x, y0, r.y + r.h - y0)
+				vis.seam_line[di] = Rect{x, y0, 1.0, r.y + r.h - y0}
 			} else {
 				y := ra.y + ra.h
 				vis.pane_seam_r[di] = seam_grab_y(y, r.x, r.w)
@@ -378,8 +378,6 @@ split_compute_pane_layout :: proc(sp: ^Split_Tab, vis: ^Split_Visual_State, shee
 		pi := int(nd.pane)
 		pr := rects[i]
 		vis.pane_rects[pi] = pr
-		top_right := pr.y <= sheet.y + 0.5 && pr.x + pr.w >= sheet.x + sheet.w - 0.5
-		vis.pane_close_r[pi] = Rect{pr.x + pr.w - 34.0 - (top_right ? reserve : 0), pr.y + (hdr_h - 24.0) * 0.5, 24.0, 24.0}
 		col_x, col_w := chat_lane_column(pr.x, pr.w, CHAT_COL_MAX, CHAT_PANE_COL_MIN, CHAT_PANE_COL_MARGIN) // chat_column.odin
 		pcr := Rect{col_x, pr.y + pr.h - comp_h - 16.0, col_w, comp_h}
 		vis.pane_comp_rects[pi] = pcr
@@ -962,4 +960,32 @@ draw_mini_tab_preview_card :: proc(
 	comp_bg := surface_color(th, 2); comp_bg[3] *= 0.85 * ca
 	draw_rect(dl, Rect{bx, r.y + r.h - 22.0 + ly * 0.5, bw, 14.0}, comp_bg, 7.0, div_c, 1.0)
 	return anim
+}
+
+// Split menu (toolbar.odin): the two panes trade places; focus stays with its session.
+split_swap_panes :: proc(app: ^App_State, si: int) {
+	if si < 0 || si >= MAX_SPLITS || !app.splits[si].active do return
+	sp := &app.splits[si]
+	if sp.pane_count != 2 do return
+	sp.panes[0], sp.panes[1] = sp.panes[1], sp.panes[0]
+	sp.pane_ids[0], sp.pane_ids[1] = sp.pane_ids[1], sp.pane_ids[0]
+	sp.pane_id_len[0], sp.pane_id_len[1] = sp.pane_id_len[1], sp.pane_id_len[0]
+	sp.draft_group[0], sp.draft_group[1] = sp.draft_group[1], sp.draft_group[0]
+	sp.draft_serial[0], sp.draft_serial[1] = sp.draft_serial[1], sp.draft_serial[0]
+	if split_active_index(app) == si {
+		vis := &app.split_vis
+		vis.pane_scrolls[0], vis.pane_scrolls[1] = vis.pane_scrolls[1], vis.pane_scrolls[0]
+		vis.pane_auto_scroll[0], vis.pane_auto_scroll[1] = vis.pane_auto_scroll[1], vis.pane_auto_scroll[0]
+	}
+	sp.focused = 1 - clamp(sp.focused, 0, 1)
+}
+
+// Split menu: every pane but the focused one leaves; the focused session fills the sheet.
+split_unsplit_keep_focused :: proc(app: ^App_State, si: int) {
+	for si >= 0 && si < MAX_SPLITS && app.splits[si].active && app.splits[si].pane_count >= 2 {
+		sp := &app.splits[si]
+		pi := sp.pane_count - 1
+		if pi == sp.focused do pi -= 1
+		split_remove_pane(app, si, pi)
+	}
 }

@@ -525,7 +525,7 @@ journal_daemon_flush_turn :: proc(d: ^Daemon, tid: string, tt: ^Journal_Turn) {
 	}
 	steps_at := -1
 	for s, si in m.steps {
-		h := hash.fnv64a(transmute([]u8)s)
+		h := journal_step_hash(m, si)
 		if si >= len(tt.step_hashes) || tt.step_hashes[si] != h {
 			steps_at = si
 			break
@@ -553,11 +553,24 @@ journal_daemon_flush_turn :: proc(d: ^Daemon, tid: string, tt: ^Journal_Turn) {
 			json_write_str(&sb, s)
 		}
 		strings.write_byte(&sb, ']')
+		// Their kinds from the same index ("k"); replay before kinds existed ignores the key.
+		if steps_at < len(m.step_meta) do store_write_step_meta(&sb, m.step_meta[steps_at:], len(m.steps) - steps_at, "k")
 		resize(&tt.step_hashes, len(m.steps))
-		for s, si in m.steps do tt.step_hashes[si] = hash.fnv64a(transmute([]u8)s)
+		for _, si in m.steps do tt.step_hashes[si] = journal_step_hash(m, si)
 	}
 	strings.write_byte(&sb, '}')
 	_ = journal_append(d.journal.stream_fd, strings.to_string(sb), .None, &d.journal.stats)
+}
+
+// A step's label and kind: a kind arriving after its label is a change to write.
+@(private = "file")
+journal_step_hash :: proc(m: ^Store_Message, si: int) -> u64 {
+	h := hash.fnv64a(transmute([]u8)m.steps[si])
+	if si < len(m.step_meta) {
+		k := m.step_meta[si]
+		h ~= (u64(k.kind) << 56) ~ (u64(u32(k.add)) << 24) ~ u64(u32(k.del)) ~ 0x9E3779B97F4A7C15
+	}
+	return h
 }
 
 // daemon_poll_jobs: bounded flush interval for streamed replies.
@@ -674,6 +687,7 @@ Jr_Msg :: struct {
 	from:        string, // a reply posted by this session that started a turn (Journal_User_Rec.from)
 	text:        [dynamic]u8,
 	steps:       [dynamic]string,
+	metas:       [dynamic]Step_Meta, // the steps' kinds, may be shorter
 	atts:        []string,
 	model:       string,
 	ts:          i64,
@@ -753,6 +767,7 @@ jr_new_msg :: proc(jr: ^Journal_Replay, t: ^Jr_Thread, jid: string, from_user: b
 	m.from_user = from_user
 	m.text = make([dynamic]u8, jr.alloc)
 	m.steps = make([dynamic]string, jr.alloc)
+	m.metas = make([dynamic]Step_Meta, jr.alloc)
 	pos := len(t.msgs)
 	if after != nil {
 		for x, i in t.msgs do if x == after do pos = i + 1
@@ -836,6 +851,11 @@ jr_apply_record :: proc(jr: ^Journal_Replay, obj: json.Object) {
 			sa := clamp(json_obj_int(obj, "sa", 0), 0, len(m.steps))
 			resize(&m.steps, sa)
 			for s in sv do append(&m.steps, strings.clone(json_val_str(s), jr.alloc))
+			if len(m.metas) > sa do resize(&m.metas, sa)
+			if kv, has_k := obj["k"].(json.Array); has_k {
+				for len(m.metas) < sa do append(&m.metas, Step_Meta{})
+				for k in kv do if len(m.metas) < len(m.steps) do append(&m.metas, step_meta_parse(json_val_str(k)))
+			}
 		}
 	case "e":
 		if m, ok := jr.by_jid[json_obj_str(obj, "j", "")]; ok {
@@ -958,6 +978,7 @@ jr_store_msg :: proc(m: ^Jr_Msg) -> Store_Message {
 		jid         = strings.clone(m.jid),
 	}
 	for s in m.steps do append(&sm.steps, strings.clone(s))
+	for x in m.metas do append(&sm.step_meta, x)
 	for a in m.atts do append(&sm.attachments, strings.clone(a))
 	if len(m.from) > 0 {
 		sm.mention = Message_Mention_Info{is_cross_agent = true, child_thread_id = strings.clone(m.from)}
@@ -1025,6 +1046,8 @@ journal_apply :: proc(jr: ^Journal_Replay, st: ^Store_State, running: map[string
 						for s in sm.steps do delete(s)
 						clear(&sm.steps)
 						for s in m.steps do append(&sm.steps, strings.clone(s))
+						clear(&sm.step_meta)
+						for x in m.metas do append(&sm.step_meta, x)
 						res.msgs_updated += 1
 						res.changed = true
 					}

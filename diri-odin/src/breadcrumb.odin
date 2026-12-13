@@ -7,21 +7,21 @@ import "core:time"
 // Pane titlebar breadcrumb, after Fluid Functionalism's Breadcrumb
 // (fluidfunctionalism.com/docs/breadcrumb, registry breadcrumb.tsx + craft.md):
 //
-// - Trail: project › ancestor sessions › current. Ancestors come from the session's parent link,
-//   walked up to BC_MAX_DEPTH (cycle-safe). Top-level sessions show project › current.
+// - Trail: [project /] ancestor sessions / current. Ancestors come from the session's parent link,
+//   walked up to BC_MAX_DEPTH (cycle-safe). The project leads the trail only where nothing else on
+//   screen names it: the single-pane header with the sidebar hidden (toolbar.odin).
 // - One fluid hover scope per trail: a single highlight springs between crumbs (spring.fast:
 //   0.08 s position, 0.08 s fade in, 0.06 s out). Crumbs sit flush, the separator is each crumb's
-//   trailing chevron (glyph 2pt under the icon size, muted), so the highlight never goes dark
-//   between crumbs. The current crumb joins the hover too but is not clickable.
+//   trailing slash (muted, half strength), so the highlight never goes dark between crumbs. The
+//   current crumb joins the hover too but is not clickable.
 // - Links are muted at rest and turn foreground while the highlight sits on them (80 ms colour).
-//   The current crumb is foreground at normal weight: colour, not weight, marks where you are.
+//   The current crumb is foreground and medium weight: it is the pane's title.
 // - One row. Links stop at 12rem (10rem compact) and truncate; only the current crumb shrinks into
 //   whatever room is left. A cut crumb shows its full name in a tooltip.
 // - Collapse (useBreadcrumbCollapse): while the trail is wider than its box, steps hide from the
 //   second on; the first step, the last link and the current crumb always stay. The hidden steps
-//   sit behind an ellipsis crumb that opens a menu of them; its chevron turns down (150 ms
-//   ease-out) on hover and while the menu is open. With click-only menus a tooltip counts the
-//   hidden steps, closed while the menu is open.
+//   sit behind an ellipsis crumb that opens a menu of them. With click-only menus a tooltip counts
+//   the hidden steps, closed while the menu is open.
 //
 // Nothing here allocates: crumbs, chain and hit rects live in fixed arrays on g_bc.
 
@@ -42,18 +42,21 @@ Bc_Metrics :: struct {
 	h, pad, gap, sep, pad_sep, link_max, more_sz, text_pt: f32,
 }
 
-// Fluid size ladder: default 28px crumbs / 8px row padding / 6px icon gap / 14px chevron, compact
-// 24 / 6 / 4 / 12. Text keeps the app's header size so the titlebar weight doesn't change.
+// Fluid size ladder: default 28px crumbs / 8px row padding / 6px gap / 8px slash, compact
+// 24 / 6 / 5 / 8. Text is titlebar size (13 pt, 12 compact), a step under the conversation's body,
+// so the toolbar sits behind the content instead of competing with it.
 bc_metrics :: proc(tier: Size_Tier) -> Bc_Metrics {
-	sm := size_metrics(tier)
 	if tier == .Compact {
-		return Bc_Metrics{h = 24, pad = 6, gap = 4, sep = 12, pad_sep = 4, link_max = 160, more_sz = 14, text_pt = sm.body_pt - 0.5}
+		return Bc_Metrics{h = 24, pad = 6, gap = 5, sep = 8, pad_sep = 0, link_max = 160, more_sz = 14, text_pt = 12}
 	}
-	return Bc_Metrics{h = 28, pad = 8, gap = 6, sep = 14, pad_sep = 6, link_max = 192, more_sz = 16, text_pt = sm.body_pt - 0.5}
+	return Bc_Metrics{h = 28, pad = 8, gap = 6, sep = 8, pad_sep = 0, link_max = 192, more_sz = 16, text_pt = 13}
 }
 
-// Width of a crumb with nothing cut. Links carry the trailing chevron and the stepped-down right
-// padding (the chevron glyph has its own side bearing); the current crumb keeps full padding.
+// The weight each crumb's label is measured and drawn in.
+bc_style :: #force_inline proc(kind: Bc_Kind) -> Font_Style { return kind == .Current ? .Medium : .Regular }
+
+// Width of a crumb with nothing cut. Links carry the trailing slash; the current crumb keeps full
+// padding.
 bc_natural_w :: proc(kind: Bc_Kind, text_w: f32, m: Bc_Metrics) -> f32 {
 	switch kind {
 	case .Current:
@@ -176,7 +179,6 @@ Bc_Slot :: struct {
 	hidden:    [BC_MAX_DEPTH]i16,
 	hover:     Fluid_Hover,
 	lit:       [BC_MAX_VIS]Spring, // link colour: muted -> foreground (80 ms)
-	chev:      Spring,             // ellipsis chevron: 0 = right, 1 = turned down (150 ms)
 	tip_buf:   [64]u8,
 	draw_ns:   i64,                // last draw cost (perf probe)
 }
@@ -223,37 +225,37 @@ bc_menu_open_for :: proc(app: ^App_State, slot: int) -> bool {
 	return g_bc.menu.slot == slot && behavior_is_open(&app.beh, ID_BC_MENU)
 }
 
-// Draws one crumb's content (label + trailing chevron). `link_t` is the hover colour progress.
+// Draws one crumb's content (label + trailing slash). `link_t` is the hover colour progress.
 // Also canvas.odin's miniatures, so a tile's header is the session's.
-bc_draw_crumb :: proc(dl: ^Draw_List, c: ^Bc_Crumb, m: Bc_Metrics, th: ^Theme, link_t, chev_t: f32, dimmed: bool) {
+bc_draw_crumb :: proc(dl: ^Draw_List, c: ^Bc_Crumb, m: Bc_Metrics, th: ^Theme, link_t: f32, dimmed: bool) {
 	if c.r.w <= 0.5 do return
 	cy := c.r.y + c.r.h * 0.5
 	switch c.kind {
 	case .Current:
 		col := dimmed ? th.text_muted : th.text
-		draw_text_ellipsized(dl, c.label, c.r.x + m.pad, c.r, c.text_w, m.text_pt, col, .Regular)
+		draw_text_ellipsized(dl, c.label, c.r.x + m.pad, c.r, c.text_w, m.text_pt, col, .Medium)
+		return
 	case .Project, .Ancestor:
 		col := bc_mix(th.text_muted, th.text, link_t)
 		draw_text_ellipsized(dl, c.label, c.r.x + m.pad, c.r, c.text_w, m.text_pt, col, .Regular)
-		draw_ui_icon(dl, .Chevron_Right, c.r.x + c.r.w - m.pad_sep - m.sep * 0.5, cy, m.sep, th.text_muted)
 	case .Ellipsis:
 		col := bc_mix(th.text_muted, th.text, link_t)
 		draw_ui_icon(dl, .Dots_Horizontal, c.r.x + m.pad + m.more_sz * 0.5, cy, m.more_sz, col)
-		sx := c.r.x + c.r.w - m.pad_sep - m.sep * 0.5
-		// The chevron turns to point down; the glyph atlas has no rotation, so the two poses
-		// cross over on the same 150 ms ease-out curve.
-		if chev_t < 0.999 do draw_ui_icon(dl, .Chevron_Right, sx, cy, m.sep, bc_alpha(th.text_muted, 1 - chev_t))
-		if chev_t > 0.001 do draw_ui_icon(dl, .Chevron_Down, sx, cy, m.sep, bc_alpha(th.text_muted, chev_t))
 	}
+	sw := measure_text("/", m.text_pt, .Regular)
+	sx := c.r.x + c.r.w - m.pad_sep - m.sep * 0.5 - sw * 0.5
+	draw_text_ellipsized(dl, "/", sx, c.r, sw + 2, m.text_pt, bc_alpha(th.text_muted, 0.5), .Regular)
 }
 
 // Builds the trail for session `agent_idx`. Shared by the live header and the tests/probe.
-bc_build_steps :: proc(app: ^App_State, agent_idx: int, steps: ^[BC_MAX_STEPS]Bc_Crumb, text_ws: ^[BC_MAX_STEPS]f32, m: Bc_Metrics) -> int {
+bc_build_steps :: proc(app: ^App_State, agent_idx: int, steps: ^[BC_MAX_STEPS]Bc_Crumb, text_ws: ^[BC_MAX_STEPS]f32, m: Bc_Metrics, with_project := true) -> int {
 	a := &app.agents[agent_idx]
 	n := 0
 	plbl := (a.group >= 0 && a.group < app.group_count) ? group_label(&app.groups[a.group], app.locale) : tr(app.locale, .No_Project)
-	steps[n] = Bc_Crumb{kind = .Project, agent = -1, label = plbl}
-	n += 1
+	if with_project {
+		steps[n] = Bc_Crumb{kind = .Project, agent = -1, label = plbl}
+		n += 1
+	}
 	chain: [BC_MAX_DEPTH]i16
 	cn := bc_chain(app.agents[:app.agent_count], agent_idx, &chain)
 	for k in 0 ..< cn {
@@ -262,7 +264,7 @@ bc_build_steps :: proc(app: ^App_State, agent_idx: int, steps: ^[BC_MAX_STEPS]Bc
 	}
 	steps[n] = Bc_Crumb{kind = .Current, agent = i16(agent_idx), label = agent_title(a, app.locale)}
 	n += 1
-	for i in 0 ..< n do text_ws[i] = measure_text(steps[i].label, m.text_pt, .Regular)
+	for i in 0 ..< n do text_ws[i] = measure_text(steps[i].label, m.text_pt, bc_style(steps[i].kind))
 	return n
 }
 
@@ -278,6 +280,7 @@ bc_draw :: proc(
 	blocked: bool,
 	dimmed: bool,
 	dt: f32,
+	with_project := true,
 ) -> (anim: bool) {
 	t0 := time.tick_now()
 	s := &g_bc.slots[slot]
@@ -289,11 +292,10 @@ bc_draw :: proc(
 	m := bc_metrics(app.size_tier)
 	steps: [BC_MAX_STEPS]Bc_Crumb
 	text_ws: [BC_MAX_STEPS]f32
-	n := bc_build_steps(app, agent_idx, &steps, &text_ws, m)
+	n := bc_build_steps(app, agent_idx, &steps, &text_ws, m, with_project)
 	if s.agent != agent_idx {
 		s.hover = {}
 		s.lit = {}
-		s.chev = {}
 	}
 	s.agent = agent_idx
 	s.group = app.agents[agent_idx].group
@@ -337,13 +339,7 @@ bc_draw :: proc(
 		on := hov_i == i || (c.kind == .Ellipsis && menu_open)
 		s.lit[i].target = on ? 1 : 0
 		anim |= spring_step(&s.lit[i], dt, 0.08)
-		chev_t: f32 = 0
-		if c.kind == .Ellipsis {
-			s.chev.target = on ? 1 : 0
-			anim |= spring_step(&s.chev, dt, 0.15)
-			chev_t = s.chev.value
-		}
-		bc_draw_crumb(dl, c, m, th, s.lit[i].value, chev_t, dimmed)
+		bc_draw_crumb(dl, c, m, th, s.lit[i].value, dimmed)
 		if blocked do continue
 		if c.kind == .Ellipsis {
 			if !menu_open {
@@ -356,6 +352,14 @@ bc_draw :: proc(
 	}
 	s.draw_ns = i64(time.duration_nanoseconds(time.tick_since(t0)))
 	return anim
+}
+
+// Right edge of the trail drawn in `slot` this frame (its last crumb), or `fallback` when empty.
+bc_trail_right :: proc(slot: int, fallback: f32) -> f32 {
+	s := &g_bc.slots[slot]
+	if s.lay.n == 0 do return fallback
+	c := s.lay.crumbs[s.lay.n - 1]
+	return c.r.x + c.r.w
 }
 
 // Header slot a click or hover at (x, y) refers to, given the current pane layout.
@@ -495,12 +499,12 @@ bc_menu_draw :: proc(dl: ^Draw_List, app: ^App_State, th: ^Theme, roving: i32, s
 bc_draw_static :: proc(dl: ^Draw_List, x, y, h, max_w: f32, project_lbl, current_lbl: string, th: ^Theme, tier: Size_Tier, dimmed: bool) -> Rect {
 	m := bc_metrics(tier)
 	steps := [2]Bc_Crumb{{kind = .Project, agent = -1, label = project_lbl}, {kind = .Current, agent = -1, label = current_lbl}}
-	tws := [2]f32{measure_text(project_lbl, m.text_pt, .Regular), measure_text(current_lbl, m.text_pt, .Regular)}
+	tws := [2]f32{measure_text(project_lbl, m.text_pt, .Regular), measure_text(current_lbl, m.text_pt, .Medium)}
 	lay: Bc_Layout
 	bc_layout(steps[:], tws[:], x, y, h, max_w, m, &lay)
 	old := clip_push(dl, Rect{x, y, max_w, h})
 	defer dl.clip = old
-	for i in 0 ..< lay.n do bc_draw_crumb(dl, &lay.crumbs[i], m, th, 0, 0, dimmed)
+	for i in 0 ..< lay.n do bc_draw_crumb(dl, &lay.crumbs[i], m, th, 0, dimmed)
 	return lay.n > 0 ? lay.crumbs[0].r : {}
 }
 

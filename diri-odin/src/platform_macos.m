@@ -344,6 +344,27 @@ static void ensure_img_atlas(void) {
 
 static CGColorSpaceRef g_rgb_cs = NULL;
 
+// Moves the image atlas pen to a spot with room for pw x ph. A full atlas starts over at its top-left
+// corner, which draws over everything already there (pictures, icons, colour emoji), so all of it is
+// forgotten and read again when next drawn. Keeping the old coordinates showed a pasted screenshot
+// where a project icon used to be. Loading slots keep going: they are placed after this.
+static void img_atlas_make_room(int32_t pw, int32_t ph) {
+    if (g_img_atlas_x + pw + 2 >= IMG_ATLAS_SIZE) {
+        g_img_atlas_x = 1;
+        g_img_atlas_y += g_img_atlas_row_h + 2;
+        g_img_atlas_row_h = 0;
+    }
+    if (g_img_atlas_y + ph + 2 < IMG_ATLAS_SIZE) return;
+    g_img_atlas_x = 1;
+    g_img_atlas_y = 1;
+    g_img_atlas_row_h = 0;
+    for (int i = 0; i < MAX_CACHED_IMAGES; i++) {
+        if (g_img_cache[i].state == 2) memset(&g_img_cache[i], 0, sizeof g_img_cache[i]);
+    }
+    if (g_atlas_tex) atlas_reset(); // colour glyphs live in the image atlas too
+    diri_os_request_render(); // this frame may already hold the old coordinates
+}
+
 static DiriGlyph rasterize_glyph(CTFontRef font, CGGlyph glyph, float size_pt, int32_t subpx_phase) {
     DiriGlyph empty = {0};
     if (!g_atlas_tex || glyph == 0) return empty;
@@ -393,16 +414,7 @@ static DiriGlyph rasterize_glyph(CTFontRef font, CGGlyph glyph, float size_pt, i
         if (is_color) {
             ensure_img_atlas();
             if (g_img_tex) {
-                if (g_img_atlas_x + px_w + 2 >= IMG_ATLAS_SIZE) {
-                    g_img_atlas_x = 1;
-                    g_img_atlas_y += g_img_atlas_row_h + 2;
-                    g_img_atlas_row_h = 0;
-                }
-                if (g_img_atlas_y + px_h + 2 >= IMG_ATLAS_SIZE) {
-                    g_img_atlas_x = 1;
-                    g_img_atlas_y = 1;
-                    g_img_atlas_row_h = 0;
-                }
+                img_atlas_make_room(px_w, px_h);
                 uint8_t *rgba_bytes = calloc(npix * 4, 1);
                 if (rgba_bytes) {
                     CGContextRef ctx = CGBitmapContextCreate(
@@ -3807,14 +3819,7 @@ static bool try_upload_svg_to_slot(int slot_idx, NSData *data) {
     int32_t pw = (int32_t)fmax(24.0, round(vb_w * sc));
     int32_t ph = (int32_t)fmax(24.0, round(vb_h * sc));
 
-    if (g_img_atlas_x + pw + 2 >= IMG_ATLAS_SIZE) {
-        g_img_atlas_x = 1;
-        g_img_atlas_y += g_img_atlas_row_h + 2;
-        g_img_atlas_row_h = 0;
-    }
-    if (g_img_atlas_y + ph + 2 >= IMG_ATLAS_SIZE) {
-        g_img_atlas_x = 1; g_img_atlas_y = 1; g_img_atlas_row_h = 0;
-    }
+    img_atlas_make_room(pw, ph);
 
     uint8_t *rgba = calloc((size_t)(pw * ph * 4), 1);
     if (!rgba) return false;
@@ -3978,17 +3983,7 @@ static void upload_decoded_image_to_slot(int slot_idx, NSData *svg, DecodedImage
     int32_t pw = im.pw, ph = im.ph;
     float nat_w = im.nat_w, nat_h = im.nat_h;
     uint8_t *rgba = im.rgba;
-    if (g_img_atlas_x + pw + 2 >= IMG_ATLAS_SIZE) {
-        g_img_atlas_x = 1;
-        g_img_atlas_y += g_img_atlas_row_h + 2;
-        g_img_atlas_row_h = 0;
-    }
-    if (g_img_atlas_y + ph + 2 >= IMG_ATLAS_SIZE) {
-        // Simple atlas wrap reset if completely full
-        g_img_atlas_x = 1;
-        g_img_atlas_y = 1;
-        g_img_atlas_row_h = 0;
-    }
+    img_atlas_make_room(pw, ph);
 
     [g_img_tex replaceRegion:MTLRegionMake2D((NSUInteger)g_img_atlas_x, (NSUInteger)g_img_atlas_y, (NSUInteger)pw, (NSUInteger)ph)
                  mipmapLevel:0

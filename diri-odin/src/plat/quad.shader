@@ -412,6 +412,54 @@ STATIC float4 state_edge(float2 p, float2 half_size, float2 uv, float4 color, fl
     return float4(rgb, a);
 }
 
+// A subagent's face: shader.metal's kind 23, line for line.
+STATIC float face_hash(float2 p) { return fract(sin(dot(p, float2(127.1, 311.7))) * 43758.5453); }
+STATIC float face_noise(float2 p) {
+    float2 i = floor(p), f = fract(p);
+    float2 u = f * f * (3.0 - 2.0 * f);
+    float a = face_hash(i), b = face_hash(i + float2(1.0, 0.0));
+    float c = face_hash(i + float2(0.0, 1.0)), d = face_hash(i + float2(1.0, 1.0));
+    return lerp(lerp(a, b, u.x), lerp(c, d, u.x), u.y);
+}
+STATIC float4 face_shade(float2 local, float2 hs, float4 color, float2 uv, float4 border, float dark) {
+    // Flat: two tones in a few big warped bands or blobs (picked by the seed), a crisp edge,
+    // no lighting. A = color.rgb, B = border.rgb (failed: the crack), state = border.a.
+    float r = max(min(hs.x, hs.y), 1.0);
+    float2 p = local / r;
+    float len = length(p);
+    float aa = 1.0 / r;
+    float cov = 1.0 - smoothstep(1.0 - aa, 1.0, len);
+    if (cov <= 0.0) return float4(0.0, 0.0, 0.0, 0.0);
+    float t = uv.x, s = uv.y;
+    float s2 = fract(s * 7.31);
+    float ang = s * 6.2831;
+    float2 q = p * 0.8 + float2(s * 31.0, s * 17.0);
+    float w = face_noise(q + float2(t * 0.55, -t * 0.35));
+    float e = 1.3 / r;
+    float m;
+    if (s2 < 0.45) {
+        float v = dot(p, float2(cos(ang), sin(ang))) * 1.05 + (w - 0.5) * 2.4 + t * 0.3;
+        m = smoothstep(0.5 - e, 0.5 + e, abs(fract(v * 0.7) - 0.5) * 2.0);
+    } else {
+        float n = face_noise(q * 1.35 + float2(w * 1.6 - t * 0.3, w * 1.1 + t * 0.4));
+        m = smoothstep(0.5 - e * 0.3, 0.5 + e * 0.3, n);
+    }
+    float3 a3 = color.rgb;
+    float3 b3 = border.rgb;
+    if (border.a > 1.5) b3 = a3 * 0.8;
+    float3 c = lerp(a3, b3, m);
+    if (border.a > 1.5) {
+        // Failed: frozen grey with a jagged crack in the error colour, at least a pixel wide.
+        float zig = abs(fract(p.x * 4.5 + s * 3.0) - 0.5) * 2.0 - 0.5;
+        float y = p.y - p.x * 0.85 - zig * 0.09; // falls left to right: broken, not a chart
+        float cw = max(1.1 / r, 0.07);
+        float crack = (1.0 - smoothstep(cw, cw + aa, abs(y))) ;
+        c = lerp(c, border.rgb, crack);
+    }
+    float al = color.a * cov;
+    return float4(c * al, al);
+}
+
 STATIC float4 shade(float2 local, float2 screen, float2 uv, float2 half_size, float4 color, float4 border, float4 shape, float2 pixel) {
     float kind = shape.w;
     float4 none = float4(0.0, 0.0, 0.0, 0.0);
@@ -458,6 +506,7 @@ STATIC float4 shade(float2 local, float2 screen, float2 uv, float2 half_size, fl
         float a2 = color.a * sc;
         return float4(color.rgb * a2, a2);
     }
+    if (kind > 22.5 && kind < 23.5) return face_shade(local, half_size, color, uv, border, shape.z);
     if (kind > 10.5) { // film grain
         if (shape.x <= 0.0) cov = 1.0;
         float2 cell = uv.y > 0.0 ? floor(screen / uv.y) : floor(pixel);
