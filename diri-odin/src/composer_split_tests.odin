@@ -42,7 +42,7 @@ test_composer_split_layout :: proc(t: ^testing.T) {
 	w := f32(640)
 	h := composer_desired_height(&g_app.composer_field, w, false)
 	testing.expect_value(t, h, f32(48) + COMPOSER_META_TOTAL)
-	testing.expect_value(t, composer_desired_height(&g_app.composer_field, w, true), f32(48 + 23) + COMPOSER_META_TOTAL) // home: two lines
+	testing.expect_value(t, composer_desired_height(&g_app.composer_field, w, true), f32(48) + COMPOSER_META_TOTAL) // home: one line, aligned with buttons
 
 	// Each wrapped line adds one line height, up to the cap.
 	set_draft("one\ntwo")
@@ -73,6 +73,11 @@ test_composer_split_layout :: proc(t: ^testing.T) {
 				testing.expectf(t, mode.y >= g.box.y + g.box.h, "%v %q %.0f: model chip inside the box", running, draft, cw)
 				testing.expectf(t, mode.y + mode.h <= r.y + r.h + 0.01, "%v %q %.0f: model chip below the block", running, draft, cw)
 				testing.expectf(t, send.y + send.h <= g.box.y + g.box.h - COMPOSER_PAD + 0.01, "%v %q %.0f: send outside the box", running, draft, cw)
+				if len(draft) == 0 {
+					line_cy := in_r.y + COMPOSER_LINE_H * 0.5
+					testing.expectf(t, abs(line_cy - (att.y + att.h * 0.5)) < 0.01, "%v %.0f: empty prompt misaligned with +", running, cw)
+					testing.expectf(t, abs(line_cy - (send.y + send.h * 0.5)) < 0.01, "%v %.0f: empty prompt misaligned with send", running, cw)
+				}
 			}
 		}
 	}

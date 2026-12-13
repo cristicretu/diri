@@ -810,19 +810,19 @@ draw_composer_queue_tray :: proc(
 }
 
 composer_desired_height :: proc(field: ^Text_Field, col_w: f32, is_home: bool, att_count: int = 0) -> f32 {
+	_ = is_home
 	att_h: f32 = att_count > 0 ? COMPOSER_ATT_STRIP_H : 0.0
 	if field == &g_app.composer_field do att_h += composer_quotes_area_h(col_w) // composer_quotes.odin
-	// composer_split.odin: one line when empty (two on the home, where it is the page's prompt)
+	// composer_split.odin: one line when empty so the prompt and button row share a centerline.
 	btn_h := composer_btn_h(g_app.size_tier)
-	min_lines := is_home ? 2 : 1
-	n_lines := min_lines
+	n_lines := 1
 	if field != nil && (field.len > 0 || field.marked_len > 0) {
 		txt := field_str(field)
 		marked := field_marked(field)
 		full := (len(marked) > 0) ? fmt.tprintf("%s%s", txt, marked) : txt
 		lines := make([dynamic]Composer_Wrapped_Line, 0, 16, context.temp_allocator)
 		composer_wrap_lines(full, composer_text_w(col_w), COMPOSER_FONT_PT, &lines)
-		n_lines = max(min_lines, len(lines))
+		n_lines = max(1, len(lines))
 	}
 	text_h := min(f32(n_lines) * COMPOSER_LINE_H, COMPOSER_MAX_TEXT_H)
 	return att_h + composer_box_h(text_h, btn_h) + COMPOSER_META_TOTAL
@@ -1240,7 +1240,7 @@ test_composer_multiline_wrap_urls_and_newlines :: proc(t: ^testing.T) {
 	// 3. Desired composer height grows with lines and clamps cleanly at 8 lines max!
 	f: Text_Field
 	h0 := composer_desired_height(&f, 520.0, true)
-	testing.expect_value(t, h0, composer_box_h(2 * COMPOSER_LINE_H, composer_btn_h(g_app.size_tier)) + COMPOSER_META_TOTAL) // home: two lines
+	testing.expect_value(t, h0, composer_box_h(COMPOSER_LINE_H, composer_btn_h(g_app.size_tier)) + COMPOSER_META_TOTAL) // home: one line
 	_ = field_append_text(&f, "a\nb\nc\nd\ne\nf\ng\nh\ni\nj\nk", true)
 	h_max := composer_desired_height(&f, 520.0, true)
 	testing.expect_value(t, h_max, composer_box_h(COMPOSER_MAX_TEXT_H, composer_btn_h(g_app.size_tier)) + COMPOSER_META_TOTAL)
