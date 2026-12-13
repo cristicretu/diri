@@ -230,9 +230,17 @@ class OdinButton: UIButton {
     var reach: CGFloat = 0
     var onTap: (() -> Void)?
 
+    /// Under a pointer, it shows what pressing it would.
+    var pointerOver = false { didSet { if pointerOver != oldValue { paint() } } }
+
     override init(frame: CGRect) {
         super.init(frame: frame)
         addAction(UIAction { [weak self] _ in self?.onTap?() }, for: .touchUpInside)
+        addGestureRecognizer(UIHoverGestureRecognizer(target: self, action: #selector(hovered)))
+    }
+
+    @objc private func hovered(_ hover: UIHoverGestureRecognizer) {
+        pointerOver = hover.state == .began || hover.state == .changed
     }
 
     convenience init(_ icon: OdinIcon, _ size: CGFloat, label: String) {
@@ -265,9 +273,9 @@ class OdinButton: UIButton {
         bounds.insetBy(dx: -reach, dy: -reach).contains(point)
     }
 
-    private func paint() {
+    func paint() {
         if fill == .clear {
-            backgroundColor = isHighlighted ? pressedFill : .clear
+            backgroundColor = isHighlighted || pointerOver ? pressedFill : .clear
         } else {
             backgroundColor = fill
             alpha = !isEnabled ? 0.4 : isHighlighted ? 0.8 : 1

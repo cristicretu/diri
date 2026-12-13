@@ -73,8 +73,8 @@ struct NoteScreen: View {
     private var notice: String? {
         guard store.notes[sessionID]?.unsaved == true else { return nil }
         switch store.problems[sessionID] {
-        case .away: return "Saved on this iPhone"
-        case .old: return "Saved on this iPhone. Update Diri on your Mac to sync notes."
+        case .away: return "Saved on this \(Device.name)"
+        case .old: return "Saved on this \(Device.name). Update Diri on your Mac to sync notes."
         case let .refused(sentence): return sentence
         case nil: return nil
         }

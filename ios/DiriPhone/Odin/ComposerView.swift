@@ -45,7 +45,7 @@ final class ComposerView: UIView, UITextViewDelegate, PHPickerViewControllerDele
 
     let modelButton = MenuButton(), permissionButton = MenuButton()
     private let kind: Kind
-    private let box = BorderedView(), field = UITextView(), hint = UILabel(Odin.font(Odin.body), Odin.Ink.muted)
+    private let box = BorderedView(), field = ComposerField(), hint = UILabel(Odin.font(Odin.body), Odin.Ink.muted)
     private let plus = OdinButton(.plus, 16, label: "Add a picture"), mic = OdinButton(.microphone, 16, label: "Dictate")
     private let send = OdinButton(.arrowUp, 16, label: "Send"), stop = OdinButton(), square = UIView(), queue = OdinButton()
     private let voice = OdinButton(frame: .zero), voiceLine = UILabel(Odin.font(12.5), Odin.Ink.secondary)
@@ -75,6 +75,7 @@ final class ComposerView: UIView, UITextViewDelegate, PHPickerViewControllerDele
         field.textContainer.lineFragmentPadding = 0
         field.showsVerticalScrollIndicator = false
         field.delegate = self
+        field.onReturn = { [weak self] in self?.submit(steer: false) }
         field.accessibilityIdentifier = "composer-field"
         hint.isAccessibilityElement = false
         send.accessibilityIdentifier = "composer-send"
@@ -256,15 +257,6 @@ final class ComposerView: UIView, UITextViewDelegate, PHPickerViewControllerDele
 
     func textView(_ textView: UITextView, shouldChangeTextIn range: NSRange, replacementText text: String) -> Bool { true }
 
-    override func pressesBegan(_ presses: Set<UIPress>, with event: UIPressesEvent?) {
-        // ⌘Return on a hardware keyboard.
-        if presses.contains(where: { $0.key?.keyCode == .keyboardReturnOrEnter && $0.key?.modifierFlags.contains(.command) == true }) {
-            submit(steer: false)
-        } else {
-            super.pressesBegan(presses, with: event)
-        }
-    }
-
     private func grow() {
         let height = height(bounds.width)
         if abs(height - lastHeight) > 0.5, bounds.width > 0 { onResize() }
@@ -426,6 +418,36 @@ private final class ThumbView: UIView {
         spinner.center = CGPoint(x: bounds.midX, y: bounds.midY)
         let side = Odin.pt(18)
         remove.frame = CGRect(x: bounds.width - side - 4, y: 4, width: side, height: side)
+    }
+}
+
+/// The composer's text. On a hardware keyboard Return sends, as in Messages
+/// and on the Mac, and Shift-Return starts a new line. The on-screen
+/// keyboard's Return still starts a new line: it has the send button beside it.
+/// Key commands only ever come from a hardware keyboard, and come before the
+/// text system types the key.
+final class ComposerField: UITextView {
+    var onReturn: () -> Void = {}
+
+    override var keyCommands: [UIKeyCommand]? {
+        let send = UIKeyCommand(title: "Send", action: #selector(returnKey), input: "\r", modifierFlags: [])
+        let line = UIKeyCommand(title: "New line", action: #selector(newLineKey), input: "\r", modifierFlags: .shift)
+        // ⌘Return sent before Return did; it still does.
+        let also = UIKeyCommand(title: "Send", action: #selector(returnKey), input: "\r", modifierFlags: .command)
+        also.attributes = .hidden
+        for command in [send, line, also] { command.wantsPriorityOverSystemBehavior = true }
+        return [send, line, also]
+    }
+
+    @objc private func returnKey() {
+        // Return also finishes a word being composed (Japanese, Chinese).
+        if markedTextRange != nil { return unmarkText() }
+        onReturn()
+    }
+
+    @objc private func newLineKey() {
+        if markedTextRange != nil { return unmarkText() }
+        insertText("\n")
     }
 }
 

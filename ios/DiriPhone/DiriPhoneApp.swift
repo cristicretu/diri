@@ -11,12 +11,56 @@ struct DiriPhoneApp: App {
                 if !model.hasGateways {
                     ConnectView(model: model).ignoresSafeArea()
                 } else {
-                    ShellView(model: model).ignoresSafeArea()
+                    sized(ShellView(model: model).ignoresSafeArea())
                 }
             }
             .environment(model)
             .tint(Tokens.Ink.primary)
             .onChange(of: scenePhase) { _, phase in model.setActive(phase != .background) }
         }
+        .commands { SessionCommands() }
+    }
+
+    /// Debug builds take `-frameSize 669x951` to lay the app out at a size
+    /// no simulator can be put in (an unfolded iPhone Duo), for screenshots.
+    @ViewBuilder private func sized(_ content: some View) -> some View {
+        #if DEBUG
+        let parts = (UserDefaults.standard.string(forKey: "frameSize") ?? "").split(separator: "x").compactMap { Double($0) }
+        if parts.count == 2 {
+            ZStack {
+                Color.black.ignoresSafeArea()
+                content.frame(width: parts[0], height: parts[1])
+            }
+        } else {
+            content
+        }
+        #else
+        content
+        #endif
+    }
+}
+
+/// The shortcuts in an iPad's menu bar, which is what holding ⌘ shows. Each
+/// is sent down the responder chain to the frame (`ShellController`), which
+/// also answers them on an iPhone with a keyboard. ⌘F searches the sessions,
+/// in place of the text Find nothing here offers.
+struct SessionCommands: Commands {
+    var body: some Commands {
+        CommandGroup(replacing: .textEditing) {}
+        CommandMenu("Session") {
+            item("New session", #selector(ShellController.keyNew), "n")
+            item("Search", #selector(ShellController.keySearch), "k")
+            item("Find session", #selector(ShellController.keySearch), "f")
+            Divider()
+            item("Previous session", #selector(ShellController.keyPrevious), .upArrow)
+            item("Next session", #selector(ShellController.keyNext), .downArrow)
+            Divider()
+            item("Show or hide sidebar", #selector(ShellController.keySidebar), "b")
+        }
+    }
+
+    private func item(_ title: String, _ action: Selector, _ key: KeyEquivalent) -> some View {
+        Button(title) { UIApplication.shared.sendAction(action, to: nil, from: nil, for: nil) }
+            .keyboardShortcut(key, modifiers: .command)
     }
 }

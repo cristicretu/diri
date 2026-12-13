@@ -21,7 +21,7 @@ final class ConnectController: UIViewController {
     }
     private let steps = [
         "On your Mac, open Diri’s settings and turn on Phone access.",
-        "Your iPhone reaches your Mac through Tailscale. Install it on both and sign in with the same account.",
+        "Your \(Device.name) reaches your Mac through Tailscale. Install it on both and sign in with the same account.",
     ].map { text in
         let label = UILabel(Odin.font(Odin.body), Odin.Ink.text, lines: 0)
         label.text = text
@@ -92,7 +92,14 @@ final class ConnectController: UIViewController {
         super.viewDidDisappear(animated)
         // Not when the camera covers it.
         if presentedViewController == nil { task?.cancel() }
+        if isBeingDismissed { onClosed() }
     }
+
+    /// Runs once this page, shown over the chat, has gone.
+    var onClosed: () -> Void = {}
+    override var canBecomeFirstResponder: Bool { presentingViewController != nil }
+    override var keyCommands: [UIKeyCommand]? { presentingViewController == nil ? [] : [EscapeKey.command(#selector(closeKey))] }
+    @objc private func closeKey() { dismiss(animated: true) }
 
     override func viewDidLayoutSubviews() {
         super.viewDidLayoutSubviews()
@@ -239,11 +246,11 @@ enum PairingHelp {
         case DiriClient.Failure.unauthorized:
             "That code no longer works. Scan the current code in Phone access on your Mac."
         case DiriClient.Failure.http(403, _):
-            "This iPhone uses another Tailscale account. Sign in with the same one as your Mac."
+            "This \(Device.name) uses another Tailscale account. Sign in with the same one as your Mac."
         case DiriClient.Failure.http(400, _):
             "That isn’t a pairing code from Diri. Use the one in Phone access on your Mac."
         case DiriClient.Failure.malformed:
-            "Diri on your Mac and on this iPhone don’t match. Update both, then scan again."
+            "Diri on your Mac and on this \(Device.name) don’t match. Update both, then scan again."
         default:
             "Couldn’t reach your Mac. Check that it’s awake with Diri open, and that Tailscale is connected on both."
         }

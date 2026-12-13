@@ -125,6 +125,24 @@ final class TerminalView: UIScrollView, UIKeyInput, UITextInputTraits {
             canvas.frame.size.width = contentSize.width
             if following { scrollToBottom() }
             autoFit()
+            followWindow()
+        }
+    }
+
+    private var resizing: Task<Void, Never>?
+
+    /// A session sized to this screen stays sized to it as the window
+    /// changes (rotating, folding, Split View): once the size has settled,
+    /// the Mac is told the columns and rows that now fit.
+    private func followWindow() {
+        guard PhoneSizedSessions.contains(session.sessionID), bounds.width > 0, session.buffer.hasSnapshot else { return }
+        resizing?.cancel()
+        resizing = Task { [weak self] in
+            try? await Task.sleep(for: .milliseconds(300))
+            guard let self, !Task.isCancelled else { return }
+            let grid = fittingGrid
+            guard grid.cols != session.buffer.cols || grid.rows != session.buffer.rows else { return }
+            try? await session.resize(cols: grid.cols, rows: grid.rows)
         }
     }
 

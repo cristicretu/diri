@@ -343,7 +343,7 @@ final class SidebarController: UIViewController, UICollectionViewDelegate {
         }
         guard busy || only else { close(); return }
         let alert = only
-            ? UIAlertController(title: "Delete this note?", message: "It is only on this iPhone.", preferredStyle: .alert)
+            ? UIAlertController(title: "Delete this note?", message: "It is only on this \(Device.name).", preferredStyle: .alert)
             : UIAlertController(title: "Close this session?", message: "It is still working and will be stopped.", preferredStyle: .alert)
         alert.addAction(UIAlertAction(title: "Cancel", style: .cancel))
         alert.addAction(UIAlertAction(title: only ? "Delete note" : "Close session", style: .destructive) { _ in close() })
@@ -418,6 +418,11 @@ final class SidebarCell: UICollectionViewCell {
         super.init(frame: frame)
         contentView.addSubview(row)
         backgroundConfiguration = .clear()
+        addGestureRecognizer(UIHoverGestureRecognizer(target: self, action: #selector(hovered)))
+    }
+
+    @objc private func hovered(_ hover: UIHoverGestureRecognizer) {
+        row.hovered = hover.state == .began || hover.state == .changed
     }
 
     @available(*, unavailable) required init?(coder: NSCoder) { fatalError() }
@@ -453,6 +458,7 @@ final class SidebarRowView: UIView {
     var shelf = false
     var selected = false { didSet { paint() } }
     var pressed = false { didSet { paint() } }
+    var hovered = false { didSet { if hovered != oldValue { paint() } } }
     var faded = false
     private var summary = false
 
@@ -586,7 +592,7 @@ final class SidebarRowView: UIView {
     }
 
     private func paint() {
-        capsule.backgroundColor = selected ? Odin.Ink.active : pressed ? Odin.Ink.hover : .clear
+        capsule.backgroundColor = selected ? Odin.Ink.active : pressed || hovered ? Odin.Ink.hover : .clear
     }
 
     override func layoutSubviews() {

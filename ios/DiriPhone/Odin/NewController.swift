@@ -227,7 +227,7 @@ final class NewController: UIViewController {
 
     private func browse() {
         let picker = FolderPicker(host: nil, initialPath: folder ?? "~") { [weak self] in self?.use($0) }
-        present(UIHostingController(rootView: picker.environment(model)), animated: true)
+        present(SheetHost(rootView: picker.environment(model)), animated: true)
     }
 
     // MARK: - Starting
@@ -284,21 +284,22 @@ final class NewController: UIViewController {
 
     override func viewDidLayoutSubviews() {
         super.viewDidLayoutSubviews()
-        let margin = Odin.pt(15), width = min(Odin.pt(600), view.bounds.width - margin * 2), left = (view.bounds.width - width) / 2
+        let safe = view.safeAreaInsets, across = view.bounds.width - safe.left - safe.right, middle = safe.left + across / 2
+        let margin = Odin.pt(15), width = max(0, min(Odin.pt(600), across - margin * 2)), left = middle - width / 2
         let chip = Odin.pt(28), field = composer.height(width), side = Odin.pt(32)
         let headHeight = ceil(heading.font.lineHeight)
         let total = chip + Odin.pt(14) + headHeight + Odin.pt(22) + field + Odin.pt(14) + side
         let room = view.bounds.height - max(keyboard, view.safeAreaInsets.bottom)
         var y = max(Odin.pt(10), (room - total) * (keyboard > 0 ? 0.5 : 0.42))
         let chipWidth = min(project.fit, width)
-        project.frame = CGRect(x: (view.bounds.width - chipWidth) / 2, y: y, width: chipWidth, height: chip)
+        project.frame = CGRect(x: middle - chipWidth / 2, y: y, width: chipWidth, height: chip)
         y += chip + Odin.pt(14)
         heading.frame = CGRect(x: left, y: y, width: width, height: headHeight)
         y += headHeight + Odin.pt(22)
         composer.frame = CGRect(x: left, y: y, width: width, height: field)
         y += field + Odin.pt(14)
         let gap = Odin.pt(8), widths = [terminal.fit + Odin.pt(6), note.fit + Odin.pt(6)]
-        var x = (view.bounds.width - widths.reduce(gap, +)) / 2
+        var x = middle - widths.reduce(gap, +) / 2
         for (button, width) in zip([terminal, note], widths) {
             button.frame = CGRect(x: x, y: y, width: width, height: side)
             x += width + gap
