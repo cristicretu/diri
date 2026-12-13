@@ -4197,6 +4197,7 @@ app_frame :: proc "c" (
 		ap_h := composer_approval_card_height(g_app.client.state.pending_approvals[:], active_live.id, g_app.events_view.editing_appr_n > 0, comp_r.w, g_app.size_tier == .Compact)
 		chat_above_pad = (qt_h > 0 ? qt_h + 6.0 : 0.0) + (ap_h > 0 ? ap_h + 8.0 : 0.0)
 		chat_above_pad += ask_dock_pad(&g_app, comp_r.w) // ask_ui.odin
+		if active_si < 0 do chat_above_pad += sub_dock_pad(active_live) // subagent_dock.odin
 	}
 	chat_vp := Rect{sheet.x, sheet.y + hdr_h + 1, sheet.w, max(0, comp_r.y - chat_above_pad - (sheet.y + hdr_h + 1) - 12)}
 	term_vp := Rect{sheet.x, sheet.y + hdr_h + 1, sheet.w, max(0, sheet.h - hdr_h - 1)}
@@ -4812,6 +4813,7 @@ app_frame :: proc "c" (
 				sbg_menu_wheel(&g_app, ev.x, ev.y, ev.dy)
 				continue
 			}
+			if g_app.beh.overlay_count == 0 && sub_dock_scroll(ev.x, ev.y, ev.dy) do continue // subagent_dock.odin
 			if g_app.beh.overlay_count == 0 {
 				// 1. Scroll inside expanded ThinkingSteps 312px bounded rail if hovered!
 				scrolled_steps := false
@@ -4927,6 +4929,7 @@ app_frame :: proc "c" (
 				continue
 			}
 			if project_style_handle_key(&g_app, ev) do continue // project_style.odin
+			if ev.key == .Escape && g_app.beh.overlay_count == 0 && sub_dock_escape() do continue // subagent_dock.odin
 			if ev.key == .Escape && g_app.beh.overlay_count == 0 && (cvoice_escape(&g_app) || msg_edit_escape(&g_app)) do continue
 			if active_live != nil && !active_is_term && !active_is_note && !active_is_browser && msg_sel_bar_key(&g_app, ev) do continue // message_actions.odin
 			if settings_events_key(&g_app, ev) do continue
@@ -5467,6 +5470,7 @@ app_frame :: proc "c" (
 			_, dismissed := behavior_pointer_down(&g_app.beh, ev.x, ev.y)
 			if dismissed do continue
 			if g_app.beh.overlay_count == 0 && !active_no_composer && perm_ui_mouse_down(&g_app, ev.x, ev.y, is_home) do continue // approvals_ui.odin
+			if g_app.beh.overlay_count == 0 && !is_home && sub_dock_mouse_down(app_active_store_thread(&g_app), ev.x, ev.y) do continue // subagent_dock.odin
 			if g_app.beh.overlay_count == 0 do sbsel_pointer_down(&g_app, &sg, sb_interactive, ev.x, ev.y, ev.mods) // sidebar_select.odin: a click outside clears
 			if !is_home && msg_actions_mouse_down(&g_app, ev.x, ev.y) do continue // message hover actions
 			if !is_home && send_instant_mouse_down(&g_app, ev.x, ev.y) do continue // Try again on a session that didn't start
@@ -6334,6 +6338,7 @@ app_frame :: proc "c" (
 		ap_card_pad := (active_live != nil) ? composer_approval_card_height(g_app.client.state.pending_approvals[:], active_live.id, g_app.events_view.editing_appr_n > 0, comp_r.w, g_app.size_tier == .Compact) : 0.0
 		if ap_card_pad > 0 do ap_card_pad += 8.0
 		if !is_home do ap_card_pad += ask_dock_pad(&g_app, comp_r.w) // ask_ui.odin
+		if !is_home do ap_card_pad += sub_dock_pad(active_live) // subagent_dock.odin
 		chat_vp = Rect{sheet.x, sheet.y + hdr_h + 1, sheet.w, max(0, comp_r.y - (q_tray_pad + ap_card_pad) - (sheet.y + hdr_h + 1) - 12)}
 		term_vp = Rect{sheet.x, sheet.y + hdr_h + 1, sheet.w, max(0, sheet.h - hdr_h - 1)}
 
@@ -7003,7 +7008,7 @@ app_frame :: proc "c" (
 				a := &g_app.agents[g_app.active_agent]
 				q_tray_h := (active_live != nil) ? composer_queue_tray_height(len(active_live.queued)) : 0.0
 				ap_card_h := (active_live != nil) ? composer_approval_card_height(g_app.client.state.pending_approvals[:], active_live.id, g_app.events_view.editing_appr_n > 0, comp_r.w, g_app.size_tier == .Compact) : 0.0
-				extra_above_comp := (q_tray_h > 0 ? q_tray_h + 6.0 : 0.0) + (ap_card_h > 0 ? ap_card_h + 8.0 : 0.0) + ask_dock_pad(&g_app, comp_r.w)
+				extra_above_comp := (q_tray_h > 0 ? q_tray_h + 6.0 : 0.0) + (ap_card_h > 0 ? ap_card_h + 8.0 : 0.0) + ask_dock_pad(&g_app, comp_r.w) + sub_dock_pad(active_live)
 				chat_vp = Rect{sheet.x, sheet.y + hdr_h + 1, sheet.w, max(0, comp_r.y - extra_above_comp - (sheet.y + hdr_h + 1) - 12)}
 				vp_old, fade_old := chat_float_push(&dl, chat_vp) // composer_float.odin: text runs on behind the stack
 				mx, my := chat_float_mouse(chat_vp, mx, my)
@@ -7019,6 +7024,7 @@ app_frame :: proc "c" (
 					g_app.steps_hit_count = 0
 					g_app.reply_hit_count = 0
 					subagents_frame_begin() // subagents.odin
+					g_sub_dock.reply_count = 0 // subagent_dock.odin
 					last_had_steps := false
 					chat_height_cache_bind(&g_app.chat_h_cache, active_live.id, len(active_live.messages))
 					grp_live := group_live_idx(active_live) // main agent's streaming reply; tagged agents have their own blocks (group_chat.odin)
@@ -7147,7 +7153,7 @@ app_frame :: proc "c" (
 								if is_live_run do idle_label_tick_seconds() // idle_ticks.odin: only its "· 4s" changes (a loader, if shown, runs in Core Animation)
 								cy += sh + 10.0
 							}
-							if sa_h, sa_anim := subagents_draw(&dl, &m, active_live.id, mi, rx, cy, rw, thread_subagents_live(active_live, mi), &th, mx, my, blocked); sa_h > 0 {
+							if sa_h, sa_anim := subagents_draw(&dl, &m, active_live.id, mi, rx, cy, rw, thread_subagents_live(active_live, mi), &th, mx, my, blocked, cur_model.provider); sa_h > 0 {
 								cy += sa_h
 								if sa_anim do ambient_anim = true
 							}
@@ -7332,6 +7338,10 @@ app_frame :: proc "c" (
 				ask_ap_h := composer_approval_card_height(g_app.client.state.pending_approvals[:], active_live.id, g_app.events_view.editing_appr_n > 0, comp_r.w, g_app.size_tier == .Compact)
 				ask_below := (q_tray_h_draw > 0 ? q_tray_h_draw + 6.0 : 0.0) + (ask_ap_h > 0 ? ask_ap_h + 8.0 : 0.0)
 				if draw_ask_card(&dl, &g_app, comp_r, ask_below, &th, mx, my, blocked, dt) do anim = true // ask_ui.odin
+				if active_si < 0 {
+					stack := ask_below + ask_dock_pad(&g_app, comp_r.w)
+					if sub_dock_draw(&dl, active_live, comp_r, comp_r.y - stack - SUB_DOCK_GAP, chat_vp.y + 8, cur_model.provider, &th, mx, my, blocked) do anim = true // subagent_dock.odin
+				}
 			} else {
 				g_app.events_view.approval_hit = {approval_idx = -1}
 				g_ask_ui.hit = {}

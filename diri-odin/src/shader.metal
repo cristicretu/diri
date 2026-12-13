@@ -88,6 +88,55 @@ static inline float edge_s(float2 p, float2 b, float r) {
 }
 
 // How bright dot k of n is with the marching runs `head` dots along (state_edge_dot_level).
+// Kind 23: a subagent's face (subagent_dock.odin). A small lit sphere of slowly flowing value
+// noise, one quad per face, no texture. color = the model's tint and level; uv = (flow phase, seed),
+// the same at every corner; border.rgb = the error colour, border.a = state (0 working, 1 done:
+// greyed, 2 failed: a fine crack of the error colour); shadow_blur = 1 in dark themes.
+// quad.shader carries the same function for Linux and Windows.
+static inline float face_hash(float2 p) { return fract(sin(dot(p, float2(127.1, 311.7))) * 43758.5453); }
+static inline float face_noise(float2 p) {
+    float2 i = floor(p), f = fract(p);
+    float2 u = f * f * (3.0 - 2.0 * f);
+    float a = face_hash(i), b = face_hash(i + float2(1.0, 0.0));
+    float c = face_hash(i + float2(0.0, 1.0)), d = face_hash(i + float2(1.0, 1.0));
+    return mix(mix(a, b, u.x), mix(c, d, u.x), u.y);
+}
+static inline float4 face_shade(float2 local, float2 hs, float4 color, float2 uv, float4 border, float dark) {
+    float r = max(min(hs.x, hs.y), 1.0);
+    float2 p = local / r;
+    float len = length(p);
+    float aa = 1.2 / r;
+    float cov = 1.0 - smoothstep(1.0 - aa, 1.0, len);
+    if (cov <= 0.0) return float4(0.0);
+    float z = sqrt(saturate(1.0 - len * len));
+    float light = saturate(0.32 + 0.68 * dot(float3(p, z), float3(-0.42, -0.52, 0.74)));
+    float t = uv.x, s = uv.y;
+    float2 q = p / (0.55 + 0.45 * z); // the pattern bends a little round the edge
+    float k = face_noise(q * 2.1 + float2(s * 17.0 + t * 0.9, s * 5.0 - t * 0.55)) * 0.68
+            + face_noise(q * 4.6 + float2(3.0 + s * 9.0, -t * 1.2)) * 0.32;
+    k = smoothstep(0.18, 0.82, k); // more of the pattern shows at 18 pt
+    float lum = light * (0.5 + 0.7 * k);
+    float3 c = mix(color.rgb * 0.34, color.rgb, saturate(lum * 1.15));
+    c = mix(c, float3(1.0), saturate(lum - 0.62) * 1.1); // the lit cap
+    if (border.a > 0.5 && border.a < 1.5) {
+        float g = dot(c, float3(0.2126, 0.7152, 0.0722));
+        c = mix(float3(g, g, g), c, 0.1) * mix(1.0, 0.78, dark);
+    }
+    if (border.a > 1.5) {
+        // Frozen, flushed toward the error colour, with a fine jagged crack across it.
+        c = mix(c, border.rgb * (0.55 + 0.45 * lum), 0.45);
+        float x = p.x * 7.0 + s * 3.0;
+        float zig = abs(fract(x) - 0.5) * 2.0 - 0.5;
+        float y = p.y + p.x * 0.85 + 0.05 - zig * 0.09;
+        float w = 0.35 / r;
+        float crack = (1.0 - smoothstep(w, w + aa, abs(y))) * (1.0 - smoothstep(0.42, 0.55, abs(p.x - 0.12)));
+        c = mix(c, mix(border.rgb, float3(1.0), 0.35), crack);
+    }
+    c *= mix(0.78, 1.0, smoothstep(0.0, 0.35, z));
+    float a = color.a * cov;
+    return float4(c * a, a);
+}
+
 static inline float edge_dot_level(float k, float n, float head) {
     float lit = 0.0;
     for (int j = 0; j < 2; j++) {
@@ -516,6 +565,12 @@ static inline float4 diri_shade(
             return float4(in.border_color.rgb * ba + pm * (1.0 - ba), ba + a * (1.0 - ba));
         }
         return float4(pm, a);
+    }
+
+    if (in.kind > 22.5 && in.kind < 23.5) {
+        float4 f = face_shade(in.local_pos, in.half_size, in.color, in.uv, in.border_color, in.shadow_blur);
+        if (f.a < 0.002) discard_fragment();
+        return f;
     }
 
     // Kind 20: the breath (approval_breath.odin), the edge light of a sidebar row whose agent waits

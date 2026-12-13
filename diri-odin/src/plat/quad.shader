@@ -412,6 +412,51 @@ STATIC float4 state_edge(float2 p, float2 half_size, float2 uv, float4 color, fl
     return float4(rgb, a);
 }
 
+// A subagent's face: shader.metal's kind 23, line for line.
+STATIC float face_hash(float2 p) { return fract(sin(dot(p, float2(127.1, 311.7))) * 43758.5453); }
+STATIC float face_noise(float2 p) {
+    float2 i = floor(p), f = fract(p);
+    float2 u = f * f * (3.0 - 2.0 * f);
+    float a = face_hash(i), b = face_hash(i + float2(1.0, 0.0));
+    float c = face_hash(i + float2(0.0, 1.0)), d = face_hash(i + float2(1.0, 1.0));
+    return lerp(lerp(a, b, u.x), lerp(c, d, u.x), u.y);
+}
+STATIC float4 face_shade(float2 local, float2 hs, float4 color, float2 uv, float4 border, float dark) {
+    float r = max(min(hs.x, hs.y), 1.0);
+    float2 p = local / r;
+    float len = length(p);
+    float aa = 1.2 / r;
+    float cov = 1.0 - smoothstep(1.0 - aa, 1.0, len);
+    if (cov <= 0.0) return float4(0.0, 0.0, 0.0, 0.0);
+    float z = sqrt(saturate(1.0 - len * len));
+    float light = saturate(0.32 + 0.68 * dot(float3(p.x, p.y, z), float3(-0.42, -0.52, 0.74)));
+    float t = uv.x, s = uv.y;
+    float2 q = p / (0.55 + 0.45 * z);
+    float k = face_noise(q * 2.1 + float2(s * 17.0 + t * 0.9, s * 5.0 - t * 0.55)) * 0.68
+            + face_noise(q * 4.6 + float2(3.0 + s * 9.0, -t * 1.2)) * 0.32;
+    k = smoothstep(0.18, 0.82, k); // more of the pattern shows at 18 pt
+    float lum = light * (0.5 + 0.7 * k);
+    float3 c = lerp(color.rgb * 0.34, color.rgb, saturate(lum * 1.15));
+    c = lerp(c, float3(1.0, 1.0, 1.0), saturate(lum - 0.62) * 1.1); // the lit cap
+    if (border.a > 0.5 && border.a < 1.5) {
+        float g = dot(c, float3(0.2126, 0.7152, 0.0722));
+        c = lerp(float3(g, g, g), c, 0.1) * lerp(1.0, 0.78, dark);
+    }
+    if (border.a > 1.5) {
+        // Frozen, flushed toward the error colour, with a fine jagged crack across it.
+        c = lerp(c, border.rgb * (0.55 + 0.45 * lum), 0.45);
+        float x = p.x * 7.0 + s * 3.0;
+        float zig = abs(fract(x) - 0.5) * 2.0 - 0.5;
+        float y = p.y + p.x * 0.85 + 0.05 - zig * 0.09;
+        float w = 0.35 / r;
+        float crack = (1.0 - smoothstep(w, w + aa, abs(y))) * (1.0 - smoothstep(0.42, 0.55, abs(p.x - 0.12)));
+        c = lerp(c, lerp(border.rgb, float3(1.0, 1.0, 1.0), 0.35), crack);
+    }
+    c = c * lerp(0.78, 1.0, smoothstep(0.0, 0.35, z));
+    float a = color.a * cov;
+    return float4(c * a, a);
+}
+
 STATIC float4 shade(float2 local, float2 screen, float2 uv, float2 half_size, float4 color, float4 border, float4 shape, float2 pixel) {
     float kind = shape.w;
     float4 none = float4(0.0, 0.0, 0.0, 0.0);
@@ -458,6 +503,7 @@ STATIC float4 shade(float2 local, float2 screen, float2 uv, float2 half_size, fl
         float a2 = color.a * sc;
         return float4(color.rgb * a2, a2);
     }
+    if (kind > 22.5 && kind < 23.5) return face_shade(local, half_size, color, uv, border, shape.z);
     if (kind > 10.5) { // film grain
         if (shape.x <= 0.0) cov = 1.0;
         float2 cell = uv.y > 0.0 ? floor(screen / uv.y) : floor(pixel);
