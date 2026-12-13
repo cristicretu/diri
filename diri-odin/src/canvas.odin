@@ -68,9 +68,18 @@ Canvas_Tile :: struct {
 }
 
 Canvas_Island :: struct {
-	group: i32,
-	r:     Rect, // world: around its tiles
-	lx, ly: f32, // world: where its name sits (left of the top row, its top edge)
+	group:     i32,
+	r:         Rect, // world: around its tiles (a collapsed island's too)
+	lx, ly:    f32, // world: where its name sits (left of the top row, its top edge)
+	count:     i32, // sessions in it
+	collapsed: bool, // only its name shows (canvas_menu.odin)
+}
+
+// A tile whose session just left the canvas (closed, settled, snoozed): it fades where it was.
+Canvas_Ghost :: struct {
+	id: u64,
+	r:  Rect, // world
+	t:  f32, // 1 → 0
 }
 
 Canvas_Mini :: struct {
@@ -171,6 +180,8 @@ Canvas_State :: struct {
 	layout_fp:  u64,
 	fr:         Canvas_Frame,
 	live_tile:  i32,
+	tile_ids:   [MAX_AGENTS]u64, // id_hash of each tile's session
+	laid_out:   bool, // tiles are from this opening
 	// miniatures
 	minis:      [dynamic]Canvas_Mini,
 	mini_quads: int,
@@ -180,6 +191,16 @@ Canvas_State :: struct {
 	// bench counters
 	stat_built:  int,
 	stat_reused: int,
+	// selection and menus (canvas_menu.odin)
+	key_focus:  bool, // the chosen tile was chosen with the keys: its lines are traced
+	lasso:      bool,
+	lasso_r:    Rect, // screen
+	quiet:      bool, // a menu or key acted here: the session that becomes active is not flown to
+	menu_open:  bool, // a menu was asked for this event (main.odin opens it)
+	collapsed:  [dynamic]string, // project keys whose islands show only their names (layout.json)
+	coll_rev:   u64,
+	ghosts:     [64]Canvas_Ghost,
+	nghost:     int,
 }
 
 g_canvas := Canvas_State{live_agent = -1, live_tile = -1, drag_tile = -1, press_tile = -1, press_isle = -1, probe = {agent = -1}}
@@ -464,6 +485,7 @@ canvas_layout_ensure :: proc(app: ^App_State, vp: Rect) {
 	fp = fnv1(fp, u64(sb.count) << 32 | u64(app.agent_count))
 	fp = fnv1(fp, u64(app.group_count))
 	fp = fnv1(fp, c.spots_rev)
+	fp = fnv1(fp, c.coll_rev)
 	fp = fnv1(fp, u64(transmute(u32)vp.w) << 32 | u64(transmute(u32)vp.h))
 	if fp == c.layout_fp && c.tw > 0 do return
 
@@ -551,30 +573,57 @@ canvas_layout_ensure :: proc(app: ^App_State, vp: Rect) {
 	fp = fnv1(fp, u64(sb.count) << 32 | u64(app.agent_count))
 	fp = fnv1(fp, u64(app.group_count))
 	fp = fnv1(fp, c.spots_rev)
+	fp = fnv1(fp, c.coll_rev)
 	fp = fnv1(fp, u64(transmute(u32)vp.w) << 32 | u64(transmute(u32)vp.h))
 	c.layout_fp = fp
 
-	c.n = n
+	// While open, a tile that goes away fades where it was (the others keep their places).
+	Was :: struct {
+		id: u64,
+		r:  Rect,
+	}
+	was := make([dynamic]Was, 0, c.n, context.temp_allocator)
+	if c.open && c.laid_out {
+		for i in 0 ..< c.n do if ai := int(c.tiles[i].agent); ai >= 0 && ai < MAX_AGENTS {
+			append(&was, Was{c.tile_ids[i], c.tiles[i].r})
+		}
+	}
+	c.n = 0
 	c.ni = 0
 	for i in 0 ..< n {
-		c.tiles[i] = Canvas_Tile{agent = order[i], group = grp_of[i], r = Rect{pos[i].x * c.tw, pos[i].y * c.th, c.tw, c.th}}
-		c.bounds = i == 0 ? c.tiles[i].r : rect_union(c.bounds, c.tiles[i].r)
-	}
-	if n == 0 do c.bounds = {}
-	for i in 0 ..< n {
 		g := grp_of[i]
+		r := Rect{pos[i].x * c.tw, pos[i].y * c.th, c.tw, c.th}
 		ii := -1
 		for k in 0 ..< c.ni do if c.islands[k].group == g do ii = k
-		r := c.tiles[i].r
 		if ii < 0 {
-			c.islands[c.ni] = Canvas_Island{group = g, r = r, lx = r.x, ly = r.y}
+			c.islands[c.ni] = Canvas_Island{group = g, r = r, lx = r.x, ly = r.y, collapsed = canvas_isle_is_collapsed(app, int(g))}
+			ii = c.ni
 			c.ni += 1
-			continue
+		} else {
+			is := &c.islands[ii]
+			is.r = rect_union(is.r, r)
+			if r.y < is.ly - 1 || (abs(r.y - is.ly) <= 1 && r.x < is.lx) do is.lx, is.ly = r.x, r.y
 		}
-		is := &c.islands[ii]
-		is.r = rect_union(is.r, r)
-		if r.y < is.ly - 1 || (abs(r.y - is.ly) <= 1 && r.x < is.lx) do is.lx, is.ly = r.x, r.y
+		c.islands[ii].count += 1
+		c.bounds = i == 0 ? r : rect_union(c.bounds, r)
+		if c.islands[ii].collapsed do continue
+		c.tiles[c.n] = Canvas_Tile{agent = order[i], group = g, r = r}
+		c.tile_ids[c.n] = id_hash(agent_id(&app.agents[order[i]]))
+		c.n += 1
 	}
+	if n == 0 do c.bounds = {}
+	for w in was {
+		gone := true
+		for i in 0 ..< c.n do if c.tile_ids[i] == w.id {
+			gone = false
+			break
+		}
+		if gone && c.nghost < len(c.ghosts) {
+			c.ghosts[c.nghost] = Canvas_Ghost{id = w.id, r = w.r, t = 1}
+			c.nghost += 1
+		}
+	}
+	c.laid_out = c.open
 }
 
 @(private = "file")
@@ -633,6 +682,9 @@ select_tile :: proc(app: ^App_State, t: int) {
 	set_id(&c.sel_id, &c.sel_len, agent_id(&app.agents[c.tiles[t].agent]))
 }
 
+canvas_chosen_tile :: proc(app: ^App_State) -> int {return sel_tile(app)}
+canvas_choose :: proc(app: ^App_State, t: int) {select_tile(app, t)}
+
 @(private = "file")
 zmin :: proc() -> f32 {return canvas_zoom_min(g_canvas.bounds, g_canvas.fr.vp)}
 
@@ -649,6 +701,7 @@ canvas_open_here :: proc(app: ^App_State, fr: Canvas_Frame) -> bool {
 	canvas_layout_ensure(app, fr.vp)
 	if c.n == 0 do return false
 	c.open = true
+	c.laid_out = true // the tiles are this opening's: one that goes from here on fades
 	c.closing = false
 	c.anim = false
 	c.land = -1
@@ -683,6 +736,9 @@ canvas_close :: proc() {
 	c.drag_tile, c.drag_isle = -1, 0
 	c.vx, c.vy, c.vz = 0, 0, 0
 	c.xfade = 0
+	c.laid_out, c.lasso, c.quiet, c.key_focus, c.menu_open = false, false, false, false, false
+	c.nghost = 0
+	canvas_links_reset() // canvas_links.odin
 	for &m in c.minis {
 		delete(m.quads)
 		delete(m.bars)
@@ -846,11 +902,40 @@ canvas_tick :: proc(app: ^App_State, dt: f32) -> (anim: bool) {
 	if aid != string(c.seen_id[:c.seen_len]) {
 		set_id(&c.seen_id, &c.seen_len, aid)
 		t := canvas_tile_of(active)
-		if t < 0 {
+		if c.quiet {
+			// Closed or settled from here: the next session is in front now, the camera stays.
+			anim = true
+		} else if t < 0 {
 			canvas_close()
 			return true
+		} else {
+			canvas_land_on(app, t)
 		}
-		canvas_land_on(app, t)
+	}
+	if c.tw > 0 do canvas_layout_ensure(app, c.fr.vp)
+	anim |= canvas_ghosts_tick(dt) // canvas_menu.odin: after the layout, so a tile that just went fades from this frame
+	{
+		focus: [MAX_AGENTS]i32
+		nf := 0
+		hov := -1
+		if app.beh.overlay_count == 0 && !c.panning && c.drag_tile < 0 && c.drag_isle == 0 && !c.lasso && rect_contains(c.fr.area, app.mouse_x, app.mouse_y) {
+			hov = tile_at(app.mouse_x, app.mouse_y)
+		}
+		if hov >= 0 {
+			focus[0] = i32(hov)
+			nf = 1
+		} else if c.key_focus {
+			if t := sel_tile(app); t >= 0 {
+				focus[0] = i32(t)
+				nf = 1
+			}
+		} else if app.sbsel.count > 0 {
+			for i in 0 ..< c.n do if canvas_tile_selected(app, i) {
+				focus[nf] = i32(i)
+				nf += 1
+			}
+		}
+		anim |= canvas_links_tick(app, focus[:nf], dt) // canvas_links.odin
 	}
 	if c.xfade > 0 {
 		c.xfade = max(0, c.xfade - dt / CANVAS_XFADE_S)
@@ -927,6 +1012,8 @@ isle_name_rect :: proc(app: ^App_State, ii: int) -> (r: Rect, pt: f32) {
 	return Rect{sx, base - pt * 1.05, w, pt * 1.35}, pt
 }
 
+canvas_isle_name_rect :: proc(app: ^App_State, ii: int) -> (r: Rect, pt: f32) {return isle_name_rect(app, ii)}
+
 @(private = "file")
 isle_at :: proc(app: ^App_State, sx, sy: f32) -> int {
 	c := &g_canvas
@@ -934,6 +1021,23 @@ isle_at :: proc(app: ^App_State, sx, sy: f32) -> int {
 	for ii in 0 ..< c.ni {
 		r, _ := isle_name_rect(app, ii)
 		if rect_contains(r, sx, sy) do return ii
+	}
+	return -1
+}
+
+// An island under a screen point: its name, or the water between its tiles.
+canvas_isle_at_point :: proc(app: ^App_State, sx, sy: f32) -> int {
+	c := &g_canvas
+	for ii in 0 ..< c.ni {
+		r, _ := isle_name_rect(app, ii)
+		if rect_contains(r, sx, sy) do return ii
+	}
+	wx, wy := canvas_s2w(c.cam, c.fr.vp, sx, sy)
+	for ii in 0 ..< c.ni {
+		is := &c.islands[ii]
+		if is.collapsed do continue
+		gx, gy := c.tw * CANVAS_GAP_X, c.th * CANVAS_GAP_Y
+		if rect_contains(Rect{is.r.x - gx, is.r.y - gy, is.r.w + gx * 2, is.r.h + gy * 2}, wx, wy) do return ii
 	}
 	return -1
 }
@@ -991,6 +1095,13 @@ canvas_event :: proc(app: ^App_State, ev: Event, fr: Canvas_Frame) -> bool {
 		}
 		return true
 	}
+	if c.open && busy && ev.kind == .Right_Mouse_Down && rect_contains(fr.area, ev.x, ev.y) {
+		// A menu already open: this click opens the one under it instead (as in the sidebar).
+		if top, has_top := behavior_top_overlay(&app.beh); has_top && top.id == ID_CONTEXT_MENU && app.beh.overlay_count == 1 && !history_is_open() {
+			behavior_dismiss_top(&app.beh)
+			busy = false
+		}
+	}
 	if !c.open || busy do return false
 	c.fr = fr
 	in_area := rect_contains(fr.area, ev.x, ev.y)
@@ -998,13 +1109,18 @@ canvas_event :: proc(app: ^App_State, ev: Event, fr: Canvas_Frame) -> bool {
 	case .Mouse_Move:
 		if !in_area && !c.press do return false
 		app.mouse_x, app.mouse_y = ev.x, ev.y
+		if c.press && c.lasso {
+			if !c.moved && (abs(ev.x - c.press_x) > 4 || abs(ev.y - c.press_y) > 4) do c.moved = true
+			if c.moved do canvas_lasso_move(app, ev.x, ev.y) // canvas_menu.odin
+			return true
+		}
 		if c.press {
 			dx, dy := ev.x - c.last_x, ev.y - c.last_y
 			if !c.moved && (abs(ev.x - c.press_x) > 4 || abs(ev.y - c.press_y) > 4) {
 				c.moved = true
 				if c.press_tile >= 0 {
 					c.drag_tile = c.press_tile
-				} else if c.press_isle >= 0 {
+				} else if c.press_isle >= 0 && !c.islands[c.press_isle].collapsed {
 					c.drag_isle = c.islands[c.press_isle].group + 1
 				} else {
 					c.panning = true
@@ -1012,7 +1128,9 @@ canvas_event :: proc(app: ^App_State, ev: Event, fr: Canvas_Frame) -> bool {
 				c.anim = false
 				dx, dy = ev.x - c.press_x, ev.y - c.press_y
 			}
-			if c.drag_tile >= 0 {
+			if c.drag_tile >= 0 && canvas_drag_moves_selection(app, int(c.drag_tile)) {
+				for i in 0 ..< c.n do if canvas_tile_selected(app, i) do move_tile(app, i, dx / c.cam.z, dy / c.cam.z)
+			} else if c.drag_tile >= 0 {
 				move_tile(app, int(c.drag_tile), dx / c.cam.z, dy / c.cam.z)
 			} else if c.drag_isle != 0 {
 				for i in 0 ..< c.n do if c.tiles[i].group + 1 == c.drag_isle do move_tile(app, i, dx / c.cam.z, dy / c.cam.z)
@@ -1034,6 +1152,7 @@ canvas_event :: proc(app: ^App_State, ev: Event, fr: Canvas_Frame) -> bool {
 		c.press_tile = i32(tile_at(ev.x, ev.y))
 		c.press_isle = c.press_tile < 0 ? i32(isle_at(app, ev.x, ev.y)) : -1
 		c.vx, c.vy, c.pan_acc_x, c.pan_acc_y = 0, 0, 0, 0
+		canvas_menu_press(app, ev.mods) // canvas_menu.odin: ⇧ selects
 		return true
 	case .Mouse_Up:
 		if !c.press do return false
@@ -1042,14 +1161,32 @@ canvas_event :: proc(app: ^App_State, ev: Event, fr: Canvas_Frame) -> bool {
 		c.drag_tile, c.drag_isle = -1, 0
 		if was_pan && time.duration_seconds(time.tick_since(c.pan_wall)) > 0.08 do c.vx, c.vy = 0, 0
 		if !was_pan do c.vx, c.vy = 0, 0
+		if c.lasso {
+			canvas_lasso_end()
+			return true
+		}
+		if !moved && canvas_menu_click(app, c.press_tile >= 0 && i32(tile_at(ev.x, ev.y)) == c.press_tile ? int(c.press_tile) : -1) do return true
 		if !moved && c.press_tile >= 0 && i32(tile_at(ev.x, ev.y)) == c.press_tile {
 			canvas_land_on(app, int(c.press_tile))
 		} else if !moved && c.press_isle >= 0 && int(c.press_isle) < c.ni {
-			fly(canvas_cam_fit(c.islands[c.press_isle].r, fr.vp, 64, CANVAS_Z_LAND - 0.05))
+			is := &c.islands[c.press_isle]
+			if is.collapsed {
+				canvas_isle_set_collapsed(app, int(is.group), false) // a collapsed island's name opens it
+			} else {
+				fly(canvas_cam_fit(is.r, fr.vp, 64, CANVAS_Z_LAND - 0.05))
+			}
 		}
 		return true
-	case .Right_Mouse_Down, .Middle_Click:
-		return in_area
+	case .Right_Mouse_Down:
+		if !in_area do return false
+		c.press, c.panning, c.moved, c.lasso = false, false, false, false
+		c.drag_tile, c.drag_isle = -1, 0
+		canvas_menu_at(app, ev.x, ev.y) // canvas_menu.odin
+		return true
+	case .Middle_Click:
+		if !in_area do return false
+		canvas_middle_click(app, tile_at(ev.x, ev.y))
+		return true
 	case .Scroll:
 		if !in_area do return false
 		c.anim = false
@@ -1066,8 +1203,19 @@ canvas_event :: proc(app: ^App_State, ev: Event, fr: Canvas_Frame) -> bool {
 	case .Text, .IME_Marked:
 		return true
 	case .Key_Down:
+		c.quiet = false
 		if ev.mods & (MOD_CMD | MOD_CTRL) != 0 {
+			if ev.key == .A && ev.mods & (MOD_CMD | MOD_CTRL | MOD_SHIFT | MOD_ALT) == MOD_CMD {
+				canvas_select_all(app)
+				return true
+			}
 			#partial switch keys_resolve(&g_keys, ev, keys_app_ctx(app)) {
+			case .Tab_Close:
+				canvas_key_close(app) // canvas_menu.odin: the selected tiles, or the chosen one
+				return true
+			case .Session_Rename:
+				canvas_key_rename(app)
+				return true
 			case .Zoom_Out, .Canvas_Out:
 				canvas_key(app, .Out, fr)
 				return true
@@ -1082,10 +1230,17 @@ canvas_event :: proc(app: ^App_State, ev: Event, fr: Canvas_Frame) -> bool {
 		}
 		#partial switch ev.key {
 		case .Escape:
-			canvas_back(app)
+			if canvas_sel_count(app) > 0 {
+				sbsel_clear(app)
+			} else {
+				canvas_back(app)
+			}
 		case .Enter:
 			canvas_land_on(app, sel_tile(app))
+		case .Backspace, .Delete:
+			canvas_key_delete(app)
 		case .Left, .Right, .Up, .Down:
+			c.key_focus = true
 			from := sel_tile(app)
 			rects: [MAX_AGENTS]Rect
 			for i in 0 ..< c.n do rects[i] = c.tiles[i].r
@@ -1097,6 +1252,10 @@ canvas_event :: proc(app: ^App_State, ev: Event, fr: Canvas_Frame) -> bool {
 			case .Down:  dy = 1
 			}
 			if to := canvas_neighbor(rects[:c.n], from, dx, dy); to >= 0 {
+				if ev.mods & MOD_SHIFT != 0 { // ⇧ arrows grow the selection
+					canvas_select_tile(app, from, true)
+					canvas_select_tile(app, to, true)
+				}
 				select_tile(app, to)
 				reveal(to)
 			}
@@ -1253,6 +1412,7 @@ canvas_draw :: proc(dl: ^Draw_List, app: ^App_State, th: ^Theme, fr: Canvas_Fram
 	c.live_tile = i32(canvas_tile_of(app.active_agent))
 
 	if keep > 0.001 do canvas_draw_dots(dl, th, fr, keep)
+	if keep > 0.001 do canvas_links_draw(dl, app, th, fr, keep) // canvas_links.odin: under the tiles
 	if keep > 0.001 {
 		for ii in 0 ..< c.ni {
 			r, pt := isle_name_rect(app, ii)
@@ -1260,13 +1420,38 @@ canvas_draw :: proc(dl: ^Draw_List, app: ^App_State, th: ^Theme, fr: Canvas_Fram
 			is := &c.islands[ii]
 			name := is.group >= 0 ? group_label(&app.groups[is.group], app.locale) : tr(app.locale, .No_Project)
 			canvas_text_scaled(dl, name, r.x, r.y + pt * 1.05, pt, with_alpha(th.text_secondary, keep), .Medium)
+			if is.collapsed { // how many sessions it holds, after its name
+				buf: [16]u8
+				cnt := fmt.bprintf(buf[:], "%d", is.count)
+				canvas_text_scaled(dl, cnt, r.x + r.w + pt * 0.5, r.y + pt * 1.05, pt, with_alpha(th.text_muted, keep), .Regular)
+			}
 		}
 	}
+	group_drag := c.drag_tile >= 0 && canvas_drag_moves_selection(app, int(c.drag_tile))
 	for i in 0 ..< c.n {
-		if i32(i) == c.live_tile || i32(i) == c.drag_tile do continue
+		if i32(i) == c.live_tile || i32(i) == c.drag_tile || (group_drag && canvas_tile_selected(app, i)) do continue
 		canvas_draw_tile_body(dl, app, th, sm, i, fr, 1)
 	}
-	if c.drag_tile >= 0 && c.drag_tile != c.live_tile do canvas_draw_tile_body(dl, app, th, sm, int(c.drag_tile), fr, 1)
+	// What is being dragged goes over the rest.
+	if group_drag {
+		for i in 0 ..< c.n do if i32(i) != c.live_tile && canvas_tile_selected(app, i) do canvas_draw_tile_body(dl, app, th, sm, i, fr, 1)
+	} else if c.drag_tile >= 0 && c.drag_tile != c.live_tile {
+		canvas_draw_tile_body(dl, app, th, sm, int(c.drag_tile), fr, 1)
+	}
+	// Tiles of sessions that just left, fading where they were.
+	for gi in 0 ..< c.nghost {
+		g := &c.ghosts[gi]
+		sr := canvas_rect_w2s(c.cam, fr.vp, g.r)
+		if !tile_visible(sr, fr.area) do continue
+		a := canvas_ease(g.t)
+		draw_rect(dl, sr, with_alpha(surface_color(th, 1), a), 14 * c.cam.z, with_alpha(th.border, a), 1)
+		if mi := mini_find(g.id); mi >= 0 {
+			m := &c.minis[mi]
+			ta := canvas_text_alpha(z, sm.body_pt)
+			mini_emit(dl, m.quads[:], fr.vp, sr, fr.area, a, ta)
+			if ta < 0.999 do mini_emit(dl, m.bars[:], fr.vp, sr, fr.area, a * (1 - ta), 1)
+		}
+	}
 }
 
 @(private = "file")
@@ -1304,6 +1489,7 @@ canvas_draw_over :: proc(dl: ^Draw_List, app: ^App_State, th: ^Theme, blocked: b
 	hov := -1
 	if !blocked && !c.panning && c.drag_tile < 0 && rect_contains(fr.area, mx, my) do hov = tile_at(mx, my)
 	sel := sel_tile(app)
+	nsel := canvas_sel_count(app)
 	far := 1 - smooth01((z - 0.1) / 0.2) // the waiting tint is for spotting from afar
 	radius := 14 * z
 	for i in 0 ..< c.n {
@@ -1318,6 +1504,12 @@ canvas_draw_over :: proc(dl: ^Draw_List, app: ^App_State, th: ^Theme, blocked: b
 		if !tile_visible(sr, fr.area) do continue
 		a := &app.agents[ai]
 		st := resolve_agent_status(a)
+		// Tracing a lineage: tiles outside it step back (canvas_links.odin).
+		dim := canvas_links_tile_dim(i)
+		if dim > 0.001 && keep > 0.001 {
+			bg := th.surfaces[0]
+			draw_rect(dl, sr, Color{bg[0], bg[1], bg[2], 0.62 * dim * keep}, radius)
+		}
 		if keep > 0.001 {
 			// state_edge.odin: needs you breathes, done keeps a still ring (after one run along it),
 			// working is a dotted border with marching lights. Same language as the sidebar.
@@ -1330,13 +1522,13 @@ canvas_draw_over :: proc(dl: ^Draw_List, app: ^App_State, th: ^Theme, blocked: b
 				draw_rect(dl, sr, {}, radius, with_alpha(th.border_strong, keep), 1)
 			}
 			if st == .Completed do state_edge_done(dl, sr, radius, ai, th, keep)
-			if i == sel {
+			if (i == sel && nsel == 0) || canvas_tile_selected(app, i) {
 				o: f32 = 4
 				draw_rect(dl, Rect{sr.x - o, sr.y - o, sr.w + o * 2, sr.h + o * 2}, {}, radius + o, with_alpha(th.focus_ring, keep), 2)
 			}
 		}
 		// The name above the tile: a readable size at any zoom, cut to the tile's width.
-		la := smooth01((sr.w - 50) / 40) * keep // gone before names outgrow the gap between rows
+		la := smooth01((sr.w - 50) / 40) * keep * (1 - 0.6 * dim) // gone before names outgrow the gap between rows
 		cy := sr.y - 12
 		if ai == int(c.probe.agent) do c.probe.label_x, c.probe.label_y, c.probe.has_label = sr.x + 19, cy, true
 		if la < 0.004 do continue
@@ -1344,6 +1536,7 @@ canvas_draw_over :: proc(dl: ^Draw_List, app: ^App_State, th: ^Theme, blocked: b
 		name := agent_title(a, app.locale)
 		draw_text_ellipsized(dl, name, sr.x + 19, Rect{sr.x + 19, cy - 10, sr.w - 19, 20}, sr.w - 19, CANVAS_LABEL_PT, with_alpha(i == sel ? th.text : th.text_secondary, la), .Regular)
 	}
+	canvas_draw_lasso(dl, th) // canvas_menu.odin
 }
 
 // Moves what the session drew this frame (quads q0..) from the sheet onto its tile: scaled, its
@@ -1741,7 +1934,7 @@ mini_chat :: proc(dl: ^Draw_List, app: ^App_State, th: ^Theme, sm: Size_Metrics,
 
 canvas_saved_sig :: proc() -> u64 {
 	c := &g_canvas
-	h := c.spots_rev * 0x9e3779b97f4a7c15
+	h := (c.spots_rev + c.coll_rev << 32) * 0x9e3779b97f4a7c15
 	if !c.has_saved do return h
 	return h ~ (u64(transmute(u32)c.saved.x) ~ u64(transmute(u32)c.saved.y) << 21 ~ u64(transmute(u32)c.saved.z) << 42 | 1)
 }
@@ -1756,11 +1949,20 @@ canvas_set_saved :: proc(x, y, z: f32) {
 // sessions that still exist. Nothing when there is nothing to remember.
 canvas_write_json :: proc(app: ^App_State, sb: ^strings.Builder) {
 	c := &g_canvas
-	if !c.has_saved && len(c.spots) == 0 do return
+	if !c.has_saved && len(c.spots) == 0 && len(c.collapsed) == 0 do return
 	strings.write_string(sb, `,"canvas":{`)
 	sep := ""
 	if c.has_saved {
 		fmt.sbprintf(sb, `"x":%.4f,"y":%.4f,"z":%.4f`, c.saved.x, c.saved.y, c.saved.z)
+		sep = ","
+	}
+	if len(c.collapsed) > 0 { // islands showing only their names, by project
+		fmt.sbprintf(sb, `%s"collapsed":[`, sep)
+		for k, i in c.collapsed {
+			if i > 0 do strings.write_byte(sb, ',')
+			json_write_str(sb, k)
+		}
+		strings.write_byte(sb, ']')
 		sep = ","
 	}
 	wrote := false
@@ -1783,6 +1985,9 @@ canvas_write_json :: proc(app: ^App_State, sb: ^strings.Builder) {
 
 canvas_read_json :: proc(co: json.Object) {
 	canvas_set_saved(json_obj_f32(co, "x", 0), json_obj_f32(co, "y", 0), json_obj_f32(co, "z", 0))
+	if coll, has := co["collapsed"].(json.Array); has {
+		for v in coll do if k, is_s := v.(json.String); is_s && len(k) > 0 && len(g_canvas.collapsed) < MAX_GROUPS do canvas_collapsed_add(string(k))
+	}
 	tiles, ok := co["tiles"].(json.Array)
 	if !ok do return
 	for v in tiles {

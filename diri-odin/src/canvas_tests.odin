@@ -618,3 +618,324 @@ canvas_one_object_from_far_out_to_the_session :: proc(t: ^testing.T) {
 	testing.expect(t, len(png_last) > 0 && string(png_last) == string(png_after), "last fly-in frame == session frame (pixels)")
 	if same, why := same_quads(session, q); !same do testing.expectf(t, false, "and the session is as it was before the pinch: %s", why)
 }
+
+// ── Lines between tiles, and acting on tiles ─────────────────────────────────
+
+@(test)
+canvas_link_routes_leave_and_enter_at_edges :: proc(t: ^testing.T) {
+	a := Rect{0, 0, 10, 8}
+	// The next row: bottom edge to top edge.
+	p0, c1, c2, p3 := canvas_link_route(a, Rect{0, 12, 10, 8})
+	testing.expect_value(t, p0, [2]f32{5, 8})
+	testing.expect_value(t, p3, [2]f32{5, 12})
+	testing.expect(t, c1.y > p0.y && c2.y < p3.y, "leaves downwards, arrives from above")
+	// A child down and to the right: its line leaves right of centre and arrives left of centre.
+	p0, _, _, p3 = canvas_link_route(a, Rect{24, 12, 10, 8})
+	testing.expect(t, p0.y == 8 && p0.x > 5 && p0.x <= 8, "on the bottom edge, toward it")
+	testing.expect(t, p3.y == 12 && p3.x < 29 && p3.x >= 26)
+	// The row above: the other way round.
+	p0, _, _, p3 = canvas_link_route(a, Rect{0, -12, 10, 8})
+	testing.expect_value(t, p0, [2]f32{5, 0})
+	testing.expect_value(t, p3, [2]f32{5, -4})
+	// A neighbour: side to side.
+	p0, _, _, p3 = canvas_link_route(a, Rect{12, 0, 10, 8})
+	testing.expect_value(t, p0, [2]f32{10, 4})
+	testing.expect_value(t, p3, [2]f32{12, 4})
+	// Further along the row: an arc through the gap above, never down through the row.
+	p0, c1, c2, p3 = canvas_link_route(a, Rect{36, 0, 10, 8})
+	testing.expect_value(t, p0, [2]f32{5, 0})
+	testing.expect_value(t, p3, [2]f32{41, 0})
+	testing.expect(t, c1.y < 0 && c2.y < 0 && c1.y >= -8 * 0.3 - 1e-4, "the arc stays in the gap")
+	// Far out the lines are whole; where text is readable they are gone.
+	testing.expect_value(t, canvas_links_alpha(0.1), f32(1))
+	testing.expect_value(t, canvas_links_alpha(0.8), f32(0))
+}
+
+@(private = "file")
+link_between :: proc(a, b: int) -> (kind: Canvas_Link_Kind, ok: bool) {
+	ta, tb := i32(canvas_tile_of(a)), i32(canvas_tile_of(b))
+	for k in 0 ..< g_links.n {
+		lk := g_links.list[k]
+		if (lk.from == ta && lk.to == tb) || (lk.from == tb && lk.to == ta) do return lk.kind, true
+	}
+	return {}, false
+}
+
+@(private = "file")
+set_parent :: proc(app: ^App_State, child: int, parent: string) {
+	a := &app.agents[child]
+	a.parent_id_len = copy(a.parent_id_buf[:], parent)
+}
+
+@(test)
+canvas_links_show_who_started_and_wrote_to_whom :: proc(t: ^testing.T) {
+	test_app_wide_lock()
+	defer test_app_wide_unlock()
+	defer free_all(context.temp_allocator)
+	canvas_test_reset()
+	defer canvas_test_reset()
+	app := canvas_test_app()
+	defer free(app)
+	defer {store_state_destroy(&app.client.state); app.client.has_state = false}
+	sheet := Rect{260, 10, 1000, 780}
+	fr := canvas_frame_make(sheet, Rect{0, 0, 250, 800}, 1270, 800, 40, 30, 300)
+
+	// 1 started 2, 2 started 3; 6 (archived, no tile) started 5. 4 tagged 1; 3 sent 5 a message; 2
+	// also sent 3 one (already its parent: one line).
+	set_parent(app, 2, "t-canvas-1")
+	set_parent(app, 3, "t-canvas-2")
+	set_parent(app, 5, "t-canvas-6")
+	store_state_init(&app.client.state)
+	app.client.has_state = true
+	th4 := Store_Thread{id = strings.clone("t-canvas-4"), live_from = -1}
+	append(&th4.messages, Store_Message{mention = Message_Mention_Info{child_thread_id = strings.clone("t-canvas-1"), is_cross_agent = true}})
+	append(&app.client.state.threads, th4)
+	append(&app.client.state.threads, Store_Thread{id = strings.clone("t-canvas-5"), turn_by = strings.clone("t-canvas-3"), live_from = -1})
+	append(&app.client.state.threads, Store_Thread{id = strings.clone("t-canvas-3"), turn_by = strings.clone("t-canvas-2"), live_from = -1})
+
+	app.active_agent = 1
+	testing.expect(t, canvas_open_here(app, fr))
+	g_canvas.cam = canvas_cam_fit(g_canvas.bounds, sheet, 48, 1)
+	app.mouse_x, app.mouse_y = -100, -100
+	frames := 0
+	for canvas_tick(app, 1.0 / 120) && frames < 600 do frames += 1
+	testing.expect_value(t, g_links.n, 4)
+	k, ok := link_between(1, 2)
+	testing.expect(t, ok && k == .Spawned, "1 started 2")
+	k, ok = link_between(2, 3)
+	testing.expect(t, ok && k == .Spawned, "2 started 3, and its message is not a second line")
+	k, ok = link_between(4, 1)
+	testing.expect(t, ok && k == .Message, "4 tagged 1")
+	k, ok = link_between(3, 5)
+	testing.expect(t, ok && k == .Message, "3 wrote to 5")
+	for i in 0 ..< g_links.n {
+		lk := g_links.list[i]
+		if lk.kind == .Spawned do testing.expect(t, int(g_canvas.tiles[lk.from].agent) < int(g_canvas.tiles[lk.to].agent), "a spawn line runs parent → child")
+		testing.expect_value(t, lk.grow, f32(1)) // there when the canvas opened: drawn whole
+	}
+	testing.expect(t, !canvas_tick(app, 1.0 / 120), "idle: no frames")
+
+	// Drawn: under the tiles, only far out.
+	buf := make([]Quad, 8192)
+	defer delete(buf)
+	dl := Draw_List{quads = raw_data(buf), cap = i32(len(buf)), clip = Rect{0, 0, 1270, 800}}
+	th := theme_build(.Neutral, true, false)
+	canvas_links_draw(&dl, app, &th, g_canvas.fr, 1)
+	testing.expect(t, g_links.stat_quads > 4, "lines are drawn far out")
+	for q in buf[:dl.count] do testing.expect(t, q.kind == 22)
+	saved_cam := g_canvas.cam
+	g_canvas.cam.z = 0.9
+	dl.count = 0
+	canvas_links_draw(&dl, app, &th, g_canvas.fr, 1)
+	testing.expect_value(t, dl.count, 0) // close up: no lines over the text
+	g_canvas.cam = saved_cam
+
+	// Hovering 2: its lineage (1, 2, 3) stands out; 4 and 5 step back.
+	t2 := g_canvas.tiles[canvas_tile_of(2)].r
+	s2 := canvas_rect_w2s(g_canvas.cam, sheet, t2)
+	_ = canvas_event(app, Event{kind = .Mouse_Move, x = s2.x + s2.w * 0.5, y = s2.y + s2.h * 0.5}, fr)
+	frames = 0
+	for canvas_tick(app, 1.0 / 120) && frames < 600 do frames += 1
+	testing.expectf(t, frames > 5 && frames < 30, "a short fade (%d frames)", frames)
+	for ai in ([]int{1, 2, 3}) do testing.expect_value(t, canvas_links_tile_dim(canvas_tile_of(ai)), f32(0))
+	for ai in ([]int{4, 5}) do testing.expect(t, canvas_links_tile_dim(canvas_tile_of(ai)) > 0.99)
+	k1, _ := link_between(1, 2)
+	_ = k1
+	lit, unlit := 0, 0
+	for i in 0 ..< g_links.n do if g_links.list[i].lit {lit += 1} else {unlit += 1}
+	testing.expect_value(t, lit, 2)
+	testing.expect_value(t, unlit, 2)
+	// A tile with no lines dims nothing.
+	t0 := g_canvas.tiles[canvas_tile_of(0)].r
+	s0 := canvas_rect_w2s(g_canvas.cam, sheet, t0)
+	_ = canvas_event(app, Event{kind = .Mouse_Move, x = s0.x + 5, y = s0.y + 5}, fr)
+	for canvas_tick(app, 1.0 / 120) && frames < 600 do frames += 1
+	testing.expect_value(t, g_links.trace, f32(0))
+
+	// A tag sent while the canvas is open draws its line in once, then nothing moves.
+	append(&app.client.state.threads[0].messages, Store_Message{mention = Message_Mention_Info{child_thread_id = strings.clone("t-canvas-0"), is_cross_agent = true}})
+	testing.expect(t, canvas_tick(app, 1.0 / 120))
+	k, ok = link_between(4, 0)
+	testing.expect(t, ok && k == .Message)
+	frames = 0
+	for canvas_tick(app, 1.0 / 120) && frames < 600 do frames += 1
+	testing.expectf(t, frames > 50 && frames < 90, "drawn in over about half a second (%d frames)", frames)
+	for i in 0 ..< g_links.n do testing.expect_value(t, g_links.list[i].grow, f32(1))
+
+	// A dragged tile takes its lines with it.
+	before := g_canvas.tiles[canvas_tile_of(3)].r
+	s3 := canvas_rect_w2s(g_canvas.cam, sheet, before)
+	px, py := s3.x + s3.w * 0.5, s3.y + s3.h * 0.5
+	for e in ([]Event{{kind = .Mouse_Down, x = px, y = py}, {kind = .Mouse_Move, x = px + 60, y = py}, {kind = .Mouse_Move, x = px + 120, y = py + 30}}) do _ = canvas_event(app, e, fr)
+	p0a, _, _, p3a := canvas_link_route(g_canvas.tiles[canvas_tile_of(2)].r, g_canvas.tiles[canvas_tile_of(3)].r)
+	moved := g_canvas.tiles[canvas_tile_of(3)].r
+	testing.expect(t, moved.x > before.x)
+	testing.expect(t, near(p3a.x, moved.x + moved.w * 0.5, 0.01) || near(p3a.y, moved.y + moved.h * 0.5, 0.01), "the line ends on the moved tile")
+	_ = p0a
+	_ = canvas_event(app, Event{kind = .Mouse_Up, x = px + 120, y = py + 30}, fr)
+}
+
+@(private = "file")
+tile_center :: proc(ai: int) -> (x, y: f32) {
+	r := canvas_rect_w2s(g_canvas.cam, g_canvas.fr.vp, g_canvas.tiles[canvas_tile_of(ai)].r)
+	return r.x + r.w * 0.5, r.y + r.h * 0.5
+}
+
+@(private = "file")
+has_item :: proc(items: []Ctx_Menu_Item, act: Ctx_Action, label := "") -> bool {
+	for it in items do if it.action == act && (len(label) == 0 || it.label == label) do return true
+	return false
+}
+
+@(test)
+canvas_menu_and_selection_act_like_the_sidebar :: proc(t: ^testing.T) {
+	test_app_wide_lock()
+	defer test_app_wide_unlock()
+	defer free_all(context.temp_allocator)
+	canvas_test_reset()
+	defer canvas_test_reset()
+	defer {for s in g_canvas.collapsed do delete(s); clear(&g_canvas.collapsed)}
+	app := canvas_test_app()
+	defer free(app)
+	defer sbsel_clear(app)
+	sheet := Rect{260, 10, 1000, 780}
+	fr := canvas_frame_make(sheet, Rect{0, 0, 250, 800}, 1270, 800, 40, 30, 300)
+	app.active_agent = 1
+	testing.expect(t, canvas_open_here(app, fr))
+	g_canvas.cam = canvas_cam_fit(g_canvas.bounds, sheet, 48, 1)
+	for canvas_tick(app, 1.0 / 120) {}
+	items: [CTX_MENU_MAX]Ctx_Menu_Item
+
+	// ⇧-click adds a tile to the selection (and takes it out again); nothing lands.
+	x, y := tile_center(3)
+	for _ in 0 ..< 3 {
+		_ = canvas_event(app, Event{kind = .Mouse_Down, x = x, y = y, mods = MOD_SHIFT}, fr)
+		_ = canvas_event(app, Event{kind = .Mouse_Up, x = x, y = y, mods = MOD_SHIFT}, fr)
+	}
+	testing.expect(t, !g_canvas.anim, "a ⇧-click does not fly")
+	testing.expect(t, sbsel_has(app, "t-canvas-3") && app.sbsel.count == 1)
+	for ai in ([]int{1, 4}) {
+		x, y = tile_center(ai)
+		_ = canvas_event(app, Event{kind = .Mouse_Down, x = x, y = y, mods = MOD_SHIFT}, fr)
+		_ = canvas_event(app, Event{kind = .Mouse_Up, x = x, y = y, mods = MOD_SHIFT}, fr)
+	}
+	testing.expect_value(t, canvas_sel_count(app), 3)
+
+	// Right-click on one of them: the sidebar's bulk menu for all three.
+	x, y = tile_center(3)
+	testing.expect(t, canvas_event(app, Event{kind = .Right_Mouse_Down, x = x, y = y}, fr))
+	testing.expect(t, canvas_take_menu(), "a menu was asked for")
+	testing.expect_value(t, app.ctx_menu.target_kind, Ctx_Target_Kind.Agent)
+	n := build_ctx_menu_items(app, &items)
+	testing.expect(t, has_item(items[:n], .Settle_Session, "Settle 3 sessions"))
+	testing.expect(t, has_item(items[:n], .Close_Session, "Close 3 sessions"))
+
+	// ⌘K offers the same items, by name.
+	cmds: [48]Cmd_Entry
+	app.ctx_menu = {}
+	app.sbsel.ctx_bulk = false
+	cn := canvas_cmd_append(app, "settle", &cmds, 0)
+	testing.expect(t, cn == 1 && cmds[0].kind == .Canvas_Action && cmds[0].label == "Settle 3 sessions")
+
+	// Settling them from the menu: they leave the plane and fade where they were; nothing else moves.
+	before: [8]Rect
+	for i in 0 ..< g_canvas.n do before[g_canvas.tiles[i].agent] = g_canvas.tiles[i].r
+	x, y = tile_center(3)
+	_ = canvas_event(app, Event{kind = .Right_Mouse_Down, x = x, y = y}, fr)
+	_ = canvas_take_menu()
+	n = build_ctx_menu_items(app, &items)
+	execute_ctx_action(app, .Settle_Session)
+	for ai in ([]int{1, 3, 4}) do testing.expectf(t, sbg_settled_now(app, ai), "%d settled", ai)
+	testing.expect_value(t, app.sbsel.count, 0)
+	sbg_ensure(app, {})
+	_ = canvas_tick(app, 1.0 / 120)
+	testing.expect_value(t, g_canvas.n, 3)
+	testing.expect_value(t, g_canvas.nghost, 3)
+	for i in 0 ..< g_canvas.n do testing.expect_value(t, g_canvas.tiles[i].r, before[g_canvas.tiles[i].agent])
+	testing.expect(t, g_canvas.open && !g_canvas.anim, "the camera stays")
+	frames := 0
+	for canvas_tick(app, 1.0 / 120) && frames < 600 do frames += 1
+	testing.expectf(t, frames > 20 && frames < 40, "the gaps fade in a quarter second (%d frames)", frames)
+	testing.expect_value(t, g_canvas.nghost, 0)
+
+	// A single tile's menu is its row's menu.
+	x, y = tile_center(5)
+	_ = canvas_event(app, Event{kind = .Right_Mouse_Down, x = x, y = y}, fr)
+	_ = canvas_take_menu()
+	testing.expect_value(t, app.ctx_menu.target_idx, 5)
+	n = build_ctx_menu_items(app, &items)
+	testing.expect(t, has_item(items[:n], .Rename_Session) && has_item(items[:n], .Settle_Session, "Settle") && has_item(items[:n], .Close_Session, "Close session"))
+	app.ctx_menu = {}
+
+	// ⇧-drag over open water selects what the rectangle touches.
+	b := canvas_rect_w2s(g_canvas.cam, sheet, g_canvas.bounds)
+	sx, sy := b.x + b.w + 10, b.y + b.h + 10
+	testing.expect_value(t, canvas_hit(sx, sy), -1)
+	ex, ey := tile_center(5)
+	_ = canvas_event(app, Event{kind = .Mouse_Down, x = sx, y = sy, mods = MOD_SHIFT}, fr)
+	_ = canvas_event(app, Event{kind = .Mouse_Move, x = (sx + ex) * 0.5, y = (sy + ey) * 0.5, mods = MOD_SHIFT}, fr)
+	_ = canvas_event(app, Event{kind = .Mouse_Move, x = ex, y = ey, mods = MOD_SHIFT}, fr)
+	testing.expect(t, g_canvas.lasso)
+	lr := Rect{min(sx, ex), min(sy, ey), abs(ex - sx), abs(ey - sy)}
+	want := 0
+	for i in 0 ..< g_canvas.n {
+		hit := rect_intersect(canvas_rect_w2s(g_canvas.cam, sheet, g_canvas.tiles[i].r), lr)
+		on := hit.w > 0 && hit.h > 0
+		if on do want += 1
+		testing.expect_value(t, canvas_tile_selected(app, i), on)
+	}
+	testing.expect(t, want >= 1)
+	_ = canvas_event(app, Event{kind = .Mouse_Up, x = ex, y = ey, mods = MOD_SHIFT}, fr)
+	testing.expect(t, !g_canvas.lasso && g_canvas.open && !g_canvas.anim)
+	// Esc clears the selection before it leaves the canvas.
+	_ = canvas_event(app, Event{kind = .Key_Down, key = .Escape}, fr)
+	testing.expect_value(t, app.sbsel.count, 0)
+	testing.expect(t, g_canvas.open)
+
+	// ⌫ settles the chosen tile.
+	g_canvas.cam = canvas_cam_fit(g_canvas.bounds, sheet, 48, 1)
+	x, y = tile_center(0)
+	_ = canvas_event(app, Event{kind = .Mouse_Down, x = x, y = y, mods = MOD_SHIFT}, fr)
+	_ = canvas_event(app, Event{kind = .Mouse_Up, x = x, y = y, mods = MOD_SHIFT}, fr)
+	_ = canvas_event(app, Event{kind = .Key_Down, key = .Backspace}, fr)
+	testing.expect(t, sbg_settled_now(app, 0))
+
+	// An island's menu: a new session there, settle what is done, collapse.
+	sbg_ensure(app, {})
+	for i := 0; canvas_tick(app, 1.0 / 120) && i < 600; i += 1 {}
+	wi := -1
+	for ii in 0 ..< g_canvas.ni do if g_canvas.islands[ii].group == 1 do wi = ii
+	testing.expect(t, wi >= 0)
+	nr, _ := canvas_isle_name_rect(app, wi)
+	_ = canvas_event(app, Event{kind = .Right_Mouse_Down, x = nr.x + 4, y = nr.y + nr.h * 0.5}, fr)
+	testing.expect(t, canvas_take_menu())
+	testing.expect_value(t, app.ctx_menu.target_kind, Ctx_Target_Kind.Island)
+	testing.expect_value(t, app.ctx_menu.target_idx, 1)
+	n = build_ctx_menu_items(app, &items)
+	testing.expect(t, has_item(items[:n], .New_Session) && has_item(items[:n], .Settle_Done, "Settle all done") && has_item(items[:n], .Collapse_Island, "Collapse"))
+	web := 0
+	for i in 0 ..< g_canvas.n do if g_canvas.tiles[i].group == 1 do web += 1
+	keep_r := g_canvas.tiles[canvas_tile_of(2)].r
+	execute_ctx_action(app, .Collapse_Island)
+	_ = canvas_tick(app, 1.0 / 120)
+	for i in 0 ..< g_canvas.n do testing.expect(t, g_canvas.tiles[i].group != 1, "a collapsed island shows only its name")
+	testing.expectf(t, g_canvas.nghost == web, "ghosts %v web %d n %d", g_canvas.ghosts[:g_canvas.nghost], web, g_canvas.n)
+	testing.expect_value(t, g_canvas.tiles[canvas_tile_of(2)].r, keep_r)
+	sb := strings.builder_make(context.temp_allocator)
+	canvas_write_json(app, &sb)
+	testing.expect(t, strings.contains(strings.to_string(sb), `"collapsed":["/tmp/canvas-web"]`), strings.to_string(sb))
+	// Its name opens it again.
+	nr, _ = canvas_isle_name_rect(app, wi)
+	_ = canvas_event(app, Event{kind = .Mouse_Down, x = nr.x + 4, y = nr.y + nr.h * 0.5}, fr)
+	_ = canvas_event(app, Event{kind = .Mouse_Up, x = nr.x + 4, y = nr.y + nr.h * 0.5}, fr)
+	_ = canvas_tick(app, 1.0 / 120)
+	web2 := 0
+	for i in 0 ..< g_canvas.n do if g_canvas.tiles[i].group == 1 do web2 += 1
+	testing.expect_value(t, web2, web)
+
+	// A session made active by an action here is not flown to.
+	g_canvas.quiet = true
+	app.active_agent = 2
+	_ = canvas_tick(app, 1.0 / 120)
+	testing.expect(t, g_canvas.open && !g_canvas.anim, "the camera stays")
+}

@@ -203,6 +203,16 @@ sbsel_put :: proc(app: ^App_State, id: string, on: bool) {
 	}
 }
 
+// Adds or removes one session (the canvas selects tiles into the same selection, canvas_menu.odin).
+sbsel_set_id :: proc(app: ^App_State, id: string, on: bool) {
+	st := &app.sbsel
+	before := st.count
+	sbsel_put(app, id, on)
+	if st.count == before do return
+	st.units = st.count
+	st.ver += 1
+}
+
 sbsel_unit_selected :: proc(app: ^App_State, u: Sbsel_Unit) -> bool {
 	if app.sbsel.count == 0 do return false
 	ag: [MAX_SPLIT_PANES]int
