@@ -42,7 +42,9 @@ extern int32_t diri_atomic_write_file(const char *path, const uint8_t *data, int
 #define MAX_QUADS 16384
 #define MAX_EVENTS 128
 #define ATLAS_SIZE 2048
-#define IMG_ATLAS_SIZE 2048
+#define IMG_ATLAS_SIZE 4096
+#define IMG_ATLAS_MAX_W 1280.0
+#define IMG_ATLAS_MAX_H 960.0
 #define MAX_CACHED_IMAGES 64
 #define GLYPH_TABLE_BITS 14 // more than the atlas holds, so running out of space is what empties it
 #define GLYPH_TABLE_CAP (1 << GLYPH_TABLE_BITS)
@@ -3831,8 +3833,8 @@ static bool try_upload_svg_to_slot(int slot_idx, NSData *data) {
 
     // Rasterize crisp 2x Retina bitmap into g_img_tex!
     CGFloat sc = 2.0;
-    if (vb_w * sc > 512.0) sc = 512.0 / vb_w;
-    if (vb_h * sc > 384.0) sc = fmin(sc, 384.0 / vb_h);
+    if (vb_w * sc > IMG_ATLAS_MAX_W) sc = IMG_ATLAS_MAX_W / vb_w;
+    if (vb_h * sc > IMG_ATLAS_MAX_H) sc = fmin(sc, IMG_ATLAS_MAX_H / vb_h);
     int32_t pw = (int32_t)fmax(24.0, round(vb_w * sc));
     int32_t ph = (int32_t)fmax(24.0, round(vb_h * sc));
 
@@ -3957,13 +3959,16 @@ static DecodedImage decode_image(NSData *data) {
     DecodedImage out = {0};
     if (!data || data.length == 0) return out;
     NSImage *img = [[NSImage alloc] initWithData:data];
-    if (!img || img.size.width <= 0 || img.size.height <= 0) return out;
-    CGFloat nat_w = img.size.width;
-    CGFloat nat_h = img.size.height;
-    CGFloat max_w = 512.0, max_h = 384.0;
+    if (!img) return out;
+    CGImageRef cg = [img CGImageForProposedRect:NULL context:nil hints:nil];
+    if (!cg) return out;
+    // Pixel size, not point size: a Retina screenshot keeps its full detail.
+    CGFloat nat_w = (CGFloat)CGImageGetWidth(cg);
+    CGFloat nat_h = (CGFloat)CGImageGetHeight(cg);
+    if (nat_w <= 0 || nat_h <= 0) return out;
     CGFloat sc = 1.0;
-    if (nat_w > max_w) sc = fmin(sc, max_w / nat_w);
-    if (nat_h > max_h) sc = fmin(sc, max_h / nat_h);
+    if (nat_w > IMG_ATLAS_MAX_W) sc = fmin(sc, IMG_ATLAS_MAX_W / nat_w);
+    if (nat_h > IMG_ATLAS_MAX_H) sc = fmin(sc, IMG_ATLAS_MAX_H / nat_h);
     int32_t pw = (int32_t)fmax(16.0, round(nat_w * sc));
     int32_t ph = (int32_t)fmax(16.0, round(nat_h * sc));
 
@@ -3976,12 +3981,8 @@ static DecodedImage decode_image(NSData *data) {
     );
     CGColorSpaceRelease(cs);
     if (ctx) {
-        NSRect rect = NSMakeRect(0, 0, pw, ph);
-        CGImageRef cg = [img CGImageForProposedRect:&rect context:nil hints:nil];
-        if (cg) {
-            CGContextSetInterpolationQuality(ctx, kCGInterpolationHigh);
-            CGContextDrawImage(ctx, CGRectMake(0, 0, pw, ph), cg);
-        }
+        CGContextSetInterpolationQuality(ctx, kCGInterpolationHigh);
+        CGContextDrawImage(ctx, CGRectMake(0, 0, pw, ph), cg);
         CGContextRelease(ctx);
     }
     return (DecodedImage){ rgba, pw, ph, (float)nat_w, (float)nat_h };
@@ -4021,7 +4022,7 @@ static void upload_decoded_image_to_slot(int slot_idx, NSData *svg, DecodedImage
 }
 
 // ── Full-size attachment (attachment_zoom.odin) ─────────────────────────────
-// The atlas keeps images at 512 px, too soft for a full-window view. The one open image is decoded
+// The atlas caps images at 1280x960, too soft for a full-window view. The one open image is decoded
 // again at up to the screen's pixel size into its own mipmapped texture (mips keep it clean while it
 // is small mid-flight), and released when the view closes.
 static char g_zoom_path[1024];

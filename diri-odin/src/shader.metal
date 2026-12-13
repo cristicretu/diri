@@ -36,6 +36,7 @@ struct VSOut {
     float2 half_size;
     float2 screen_pos;
     float2 uv;
+    float4 uv_bounds [[flat]];
     float4 color;
     float4 border_color;
     float4 clip_rect;
@@ -429,6 +430,7 @@ vertex VSOut diri_vs(
     out.half_size = float2(q.w * 0.5, q.h * 0.5);
     out.screen_pos = pos;
     out.uv = mix(uv0, uv1, c);
+    out.uv_bounds = float4(min(uv0, uv1), max(uv0, uv1));
     out.color = float4(q.r, q.g, q.b, q.a);
     out.border_color = streak ? float4(q.u0, q.v0, q.u1, q.v1) : float4(q.border_r, q.border_g, q.border_b, q.border_a);
     out.clip_rect = float4(q.clip_x, q.clip_y, q.clip_w, q.clip_h);
@@ -850,13 +852,30 @@ static inline float4 diri_shade(
         return tex * (cov * in.color.a);
     }
 
-    // Kind 3: Rounded-corner RGBA Image Preview (async-decoded into 2048x2048 RGBA atlas!)
+    // Kind 3: Rounded-corner RGBA Image Preview (async-decoded into 4096x4096 RGBA atlas)
     if (in.kind > 2.5) {
         float d = sd_rounded_box(in.local_pos, in.half_size, in.radius);
         float aa = max(fwidth(d), 0.5);
+        float2 fw = fwidth(in.uv);
         float cov = 1.0 - smoothstep(-aa * 0.5, aa * 0.5, d);
         if (cov < 0.002) discard_fragment();
-        float4 tex = img_atlas.sample(img_samp, in.uv);
+        float2 atlas_sz = float2(img_atlas.get_width(), img_atlas.get_height());
+        float2 fp = fw * atlas_sz;
+        float4 tex;
+        if (max(fp.x, fp.y) > 1.25) {
+            float2 half_px = 0.5 / atlas_sz;
+            float2 uv_min = in.uv_bounds.xy + half_px;
+            float2 uv_max = max(uv_min, in.uv_bounds.zw - half_px);
+            float2 o = fw * 0.25;
+            tex = 0.25 * (
+                img_atlas.sample(img_samp, clamp(in.uv + float2(-o.x, -o.y), uv_min, uv_max)) +
+                img_atlas.sample(img_samp, clamp(in.uv + float2( o.x, -o.y), uv_min, uv_max)) +
+                img_atlas.sample(img_samp, clamp(in.uv + float2(-o.x,  o.y), uv_min, uv_max)) +
+                img_atlas.sample(img_samp, clamp(in.uv + float2( o.x,  o.y), uv_min, uv_max))
+            );
+        } else {
+            tex = img_atlas.sample(img_samp, in.uv);
+        }
         float a = tex.a * in.color.a * cov;
         float3 pm = tex.rgb * a;
         if (in.border_width > 0.0 && in.border_color.a > 0.0) {

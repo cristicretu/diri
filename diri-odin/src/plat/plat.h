@@ -16,6 +16,7 @@ extern "C" {
 #endif
 
 #define PLAT_ATLAS 2048
+#define PLAT_IMG_ATLAS 4096
 #define PLAT_MAX_QUADS 16384
 
 // ── Text ─────────────────────────────────────────────────────────────────────
