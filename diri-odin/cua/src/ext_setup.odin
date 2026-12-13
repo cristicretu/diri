@@ -510,15 +510,16 @@ ext_offer_setup :: proc() -> bool {
 
 // Setup wrote this binary's path into the browsers' files. When that copy of Diri is gone (an old
 // "Diri Odin.app" deleted after the app became diri.app), point them here. Files that still lead
-// to a copy that exists, and browsers that were never set up, are left alone. Returns how many
-// files changed.
+// to a copy that exists, and browsers that were never set up, are left alone. The extension
+// folder setup copied is brought up to the one this copy ships. Returns how many files changed.
 ext_repair :: proc() -> int {
 	host := os.args[0]
 	if p, err := os.get_executable_path(context.temp_allocator); err == nil do host = p
-	return ext_repair_to(host)
+	return ext_repair_to(host, ext_bundled_extension_dir())
 }
 
-ext_repair_to :: proc(host_bin: string) -> (n: int) {
+ext_repair_to :: proc(host_bin: string, bundled_ext := "") -> (n: int) {
+	if len(bundled_ext) > 0 && ext_refresh_installed(bundled_ext, ext_installed_extension_dir()) do n += 1
 	for b in EXT_BROWSERS {
 		path := fmt.tprintf("%s/%s.json", ext_host_manifest_dir(b), EXT_HOST_NAME)
 		data, err := os.read_entire_file_from_path(path, context.temp_allocator)
@@ -531,6 +532,108 @@ ext_repair_to :: proc(host_bin: string) -> (n: int) {
 		if ext_write_if_changed(path, ext_host_manifest_json(host_bin)) do n += 1
 	}
 	return
+}
+
+@(private = "file")
+ext_tree_differs :: proc(src, dst: string) -> bool {
+	entries, err := os.read_all_directory_by_path(src, context.temp_allocator)
+	if err != nil do return false
+	for fi in entries {
+		to := fmt.tprintf("%s/%s", dst, fi.name)
+		if fi.type == .Directory {
+			if ext_tree_differs(fi.fullpath, to) do return true
+			continue
+		}
+		a, aerr := os.read_entire_file_from_path(fi.fullpath, context.temp_allocator)
+		if aerr != nil do continue
+		b, berr := os.read_entire_file_from_path(to, context.temp_allocator)
+		if berr != nil || string(a) != string(b) do return true
+	}
+	return false
+}
+
+// Brings the extension folder setup copied up to the one this copy of Diri ships, so an
+// unpacked extension picks up the new files on its next reload. Only Diri's own folder is
+// written, and only after setup made it. Returns true when files changed.
+ext_refresh_installed :: proc(bundled, installed: string) -> bool {
+	if !os.exists(fmt.tprintf("%s/manifest.json", bundled)) || !os.exists(fmt.tprintf("%s/manifest.json", installed)) do return false
+	if ext_version_older(ext_manifest_version(bundled), ext_manifest_version(installed)) do return false // an older copy of Diri
+	if !ext_tree_differs(bundled, installed) do return false
+	return ext_copy_tree(bundled, installed)
+}
+
+ext_manifest_version :: proc(dir: string) -> string {
+	data, err := os.read_entire_file_from_path(fmt.tprintf("%s/manifest.json", dir), context.temp_allocator)
+	if err != nil do return ""
+	v, perr := json.parse(data, allocator = context.temp_allocator)
+	if perr != .None do return ""
+	o, _ := v.(json.Object)
+	return ext_obj_str(o, "version")
+}
+
+// The browser a native host reported ("Helium", "Google Chrome", "Brave Browser").
+ext_browser_by_name :: proc(app: string) -> (Ext_Browser, bool) {
+	if len(app) == 0 do return {}, false
+	for b in EXT_BROWSERS {
+		if strings.equal_fold(b.name, app) || strings.equal_fold(strings.trim_suffix(b.app, ".app"), app) {
+			return b, true
+		}
+	}
+	low := strings.to_lower(app, context.temp_allocator)
+	for b in EXT_BROWSERS {
+		if strings.contains(low, strings.to_lower(b.name, context.temp_allocator)) {
+			return b, true
+		}
+	}
+	return {}, false
+}
+
+Ext_Profile_Info :: struct {
+	browser: string,
+	dir:     string, // "Default", "Profile 1"
+	name:    string, // "Work"
+}
+
+// The profiles in `<user_dir>/Local State` (`profile.info_cache`), in temp memory.
+ext_local_state_profiles :: proc(user_dir, browser: string) -> []Ext_Profile_Info {
+	profs := make([dynamic]Ext_Profile_Info, 0, 8, context.temp_allocator)
+	data, err := os.read_entire_file_from_path(fmt.tprintf("%s/Local State", user_dir), context.temp_allocator)
+	if err != nil do return profs[:]
+	v, perr := json.parse(data, allocator = context.temp_allocator)
+	if perr != .None do return profs[:]
+	o, _ := v.(json.Object)
+	po, _ := o["profile"].(json.Object)
+	cache, _ := po["info_cache"].(json.Object)
+	for dir, info_v in cache {
+		name := dir
+		if io, ok := info_v.(json.Object); ok {
+			if n := ext_obj_str(io, "name"); len(n) > 0 do name = n
+			else if n2 := ext_obj_str(io, "gaia_name"); len(n2) > 0 do name = n2
+			else if n3 := ext_obj_str(io, "user_name"); len(n3) > 0 do name = n3
+		}
+		append(&profs, Ext_Profile_Info{browser = browser, dir = dir, name = name})
+	}
+	return profs[:]
+}
+
+// Tests replace the launch so no real browser opens.
+@(thread_local) g_ext_test_launch: proc(browser, profile_dir: string) -> bool
+
+// Opens a window for one profile of a browser that is already running: Chromium hands the
+// command line to the running browser, which opens that profile. The browser may come to the
+// front; callers put the person's app back.
+ext_launch_profile :: proc(browser, profile_dir: string) -> bool {
+	if g_ext_test_launch != nil do return g_ext_test_launch(browser, profile_dir)
+	b, found := ext_browser_by_name(browser)
+	if !found do return false
+	app := ext_browser_app_path(b)
+	if len(app) == 0 do return false
+	arg := fmt.tprintf("--profile-directory=%s", profile_dir)
+	when ODIN_OS == .Darwin {
+		return ext_run({"/usr/bin/open", "-n", "-g", "-a", app, "--args", arg})
+	} else {
+		return ext_run({app, arg})
+	}
 }
 
 // `diri-cua browser-setup [--open] [--browser <name>]`

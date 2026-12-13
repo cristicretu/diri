@@ -13,6 +13,12 @@ allowing only this extension's id. When the extension starts, the browser launch
 connects there. No open port, no stored secret, no polling: the open native port keeps the
 service worker alive and the host sleeps in `poll`.
 
+Each browser profile runs its own host, and the host works out its profile from Local State.
+`cua_open` with `profile` uses only that profile: when it is not connected, Diri opens a window
+for it with `--profile-directory` and puts the person's app back in front, or says what to do.
+`browser-repair` (run at app launch) keeps the copied extension folder current, and an older
+extension (1.4.0 or later) is asked to reload once per profile and version.
+
 ## What it may touch
 
 - Tabs it opened for a chat (in a tab group named after the chat), and tabs the person

@@ -4,6 +4,7 @@ import "core:encoding/base64"
 import "core:encoding/json"
 import "core:fmt"
 import "core:os"
+import "core:strconv"
 import "core:strings"
 import "core:time"
 
@@ -74,6 +75,9 @@ ext_disconnect :: proc() {
 	for &c in g_ext_pool.conns do ext_conn_close(&c)
 	delete(g_ext_pool.conns)
 	g_ext_pool = {}
+	for k in g_ext_profiles_opened do delete(k)
+	delete(g_ext_profiles_opened)
+	g_ext_profiles_opened = nil
 }
 
 @(private = "file")
@@ -148,22 +152,26 @@ ext_unique_tag :: proc(browser, profile, profile_dir, sock_path: string) -> stri
 // Human-readable profile info shown in surface headers, e.g. "Research (Profile 1, Helium)".
 ext_conn_profile_info :: proc(c: ^Ext_Conn, allocator := context.temp_allocator) -> string {
 	if c == nil do return ""
-	has_p := len(c.profile) > 0
-	has_d := len(c.profile_dir) > 0
-	has_b := len(c.browser) > 0
-	if has_p && has_d && !strings.equal_fold(c.profile, c.profile_dir) {
-		if has_b do return fmt.aprintf("%s (%s, %s)", c.profile, c.profile_dir, c.browser, allocator = allocator)
-		return fmt.aprintf("%s (%s)", c.profile, c.profile_dir, allocator = allocator)
+	return ext_profile_info_text(c.profile, c.profile_dir, c.browser, allocator)
+}
+
+ext_profile_info_text :: proc(profile, profile_dir, browser: string, allocator := context.temp_allocator) -> string {
+	has_p := len(profile) > 0
+	has_d := len(profile_dir) > 0
+	has_b := len(browser) > 0
+	if has_p && has_d && !strings.equal_fold(profile, profile_dir) {
+		if has_b do return fmt.aprintf("%s (%s, %s)", profile, profile_dir, browser, allocator = allocator)
+		return fmt.aprintf("%s (%s)", profile, profile_dir, allocator = allocator)
 	}
 	if has_p {
-		if has_b do return fmt.aprintf("%s (%s)", c.profile, c.browser, allocator = allocator)
-		return strings.clone(c.profile, allocator)
+		if has_b do return fmt.aprintf("%s (%s)", profile, browser, allocator = allocator)
+		return strings.clone(profile, allocator)
 	}
 	if has_d {
-		if has_b do return fmt.aprintf("%s (%s)", c.profile_dir, c.browser, allocator = allocator)
-		return strings.clone(c.profile_dir, allocator)
+		if has_b do return fmt.aprintf("%s (%s)", profile_dir, browser, allocator = allocator)
+		return strings.clone(profile_dir, allocator)
 	}
-	return strings.clone(c.browser, allocator)
+	return strings.clone(browser, allocator)
 }
 
 // Discovers and connects to every live native host socket in ext_bridge_dir().
@@ -172,6 +180,7 @@ ext_conn_profile_info :: proc(c: ^Ext_Conn, allocator := context.temp_allocator)
 ext_connect :: proc() -> bool {
 	ext_prune_closed()
 	reloaded := false
+	ext_reloaded := false // an extension restarts slower than a host
 	for pass in 0 ..< 2 {
 		for p in ext_socket_candidates(ext_bridge_dir()) {
 			already := false
@@ -206,6 +215,13 @@ ext_connect :: proc() -> bool {
 						c.profile_dir = strings.clone(ext_obj_str(o, "profile_dir"))
 						c.host_stale = stale
 						c.outdated = len(c.version) > 0 && c.version != EXT_EXPECTED_VERSION
+						if pass == 0 && c.outdated && ext_reload_due(&c) {
+							_, _ = ext_conn_roundtrip(&c, `{"op":"reload_extension"}`, 500)
+							ext_conn_close(&c)
+							reloaded = true
+							ext_reloaded = true
+							continue
+						}
 						c.tag = ext_unique_tag(c.browser, c.profile, c.profile_dir, c.sock_path)
 						append(&g_ext_pool.conns, c)
 						continue
@@ -215,10 +231,39 @@ ext_connect :: proc() -> bool {
 			ext_conn_close(&c)
 		}
 		if !reloaded do break
-		time.sleep(400 * time.Millisecond)
+		time.sleep((ext_reloaded ? 1500 : 400) * time.Millisecond)
 		reloaded = false
 	}
 	return len(g_ext_pool.conns) > 0
+}
+
+EXT_RELOAD_MIN_VERSION :: "1.4.0" // the first extension that answers reload_extension
+
+// Whether `a` is an older dotted version than `b`.
+ext_version_older :: proc(a, b: string) -> bool {
+	as := strings.split(a, ".", context.temp_allocator)
+	bs := strings.split(b, ".", context.temp_allocator)
+	for i in 0 ..< max(len(as), len(bs)) {
+		x, y: int
+		if i < len(as) do x, _ = strconv.parse_int(as[i])
+		if i < len(bs) do y, _ = strconv.parse_int(bs[i])
+		if x != y do return x < y
+	}
+	return false
+}
+
+// An extension older than this host is asked to reload once per profile and version, and only
+// when Diri's extension folder already holds the version this host expects (refreshed first).
+// The marker files in the bridge folder keep parallel agents from reloading it again.
+ext_reload_due :: proc(c: ^Ext_Conn, expected := EXT_EXPECTED_VERSION) -> bool {
+	if !ext_version_older(c.version, expected) || ext_version_older(c.version, EXT_RELOAD_MIN_VERSION) do return false
+	installed := ext_installed_extension_dir()
+	_ = ext_refresh_installed(ext_bundled_extension_dir(), installed)
+	if ext_manifest_version(installed) != expected do return false
+	id := len(c.profile_dir) > 0 ? c.profile_dir : "unknown"
+	marker := fmt.tprintf("%s/reloaded-%s-%s-%s-%s", ext_bridge_dir(), ext_tag(c.browser), ext_tag(id), ext_tag(c.version), ext_tag(expected))
+	if os.exists(marker) do return false
+	return os.write_entire_file(marker, transmute([]u8)string("1\n")) == nil
 }
 
 ext_connected_browser :: proc() -> string {
@@ -231,47 +276,131 @@ ext_connected_profile :: proc() -> (profile, profile_dir: string) {
 	return g_ext_pool.conns[0].profile, g_ext_pool.conns[0].profile_dir
 }
 
-// Lists connected profiles for error messages.
+// How well `q` names a profile: 3 for its name, folder or tag, 2 for "<browser> <profile>"
+// or the full info text, 1 for part of one of those, 0 for no match.
+ext_profile_score :: proc(q, browser, profile, profile_dir, tag: string) -> int {
+	q := strings.trim_space(q)
+	if len(q) == 0 do return 0
+	if strings.equal_fold(profile, q) || strings.equal_fold(profile_dir, q) || strings.equal_fold(tag, q) do return 3
+	info := ext_profile_info_text(profile, profile_dir, browser, context.temp_allocator)
+	if strings.equal_fold(info, q) do return 2
+	if len(browser) > 0 && len(profile) > 0 {
+		for sep in ([2]string{" ", ": "}) {
+			if strings.equal_fold(fmt.tprintf("%s%s%s", browser, sep, profile), q) do return 2
+		}
+	}
+	ql := strings.to_lower(q, context.temp_allocator)
+	for s in ([3]string{profile, profile_dir, info}) {
+		if len(s) > 0 && strings.contains(strings.to_lower(s, context.temp_allocator), ql) do return 1
+	}
+	return 0
+}
+
+@(private = "file")
+ext_best_conn :: proc(q: string) -> (best: ^Ext_Conn, best_s: int) {
+	for &c in g_ext_pool.conns {
+		if s := ext_profile_score(q, c.browser, c.profile, c.profile_dir, c.tag); s > best_s {
+			best, best_s = &c, s
+		}
+	}
+	return
+}
+
+// Every profile of the browsers that have the extension connected (from their Local State).
+ext_known_profiles :: proc() -> []Ext_Profile_Info {
+	out := make([dynamic]Ext_Profile_Info, 0, 8, context.temp_allocator)
+	seen := make([dynamic]string, 0, 4, context.temp_allocator)
+	outer: for &c in g_ext_pool.conns {
+		for s in seen do if strings.equal_fold(s, c.browser) do continue outer
+		append(&seen, c.browser)
+		if dir := ext_browser_user_data_dir(c.browser, context.temp_allocator); len(dir) > 0 {
+			append(&out, ..ext_local_state_profiles(dir, c.browser))
+		}
+	}
+	return out[:]
+}
+
+// Lists profiles for error messages.
 ext_profiles_list_text :: proc(allocator := context.temp_allocator) -> string {
-	if len(g_ext_pool.conns) == 0 do return "none"
 	sb := strings.builder_make(allocator)
+	known := ext_known_profiles()
+	for p, i in known {
+		if i > 0 do strings.write_string(&sb, ", ")
+		strings.write_string(&sb, ext_profile_info_text(p.name, p.dir, p.browser, context.temp_allocator))
+	}
+	if len(known) > 0 do return strings.to_string(sb)
+	if len(g_ext_pool.conns) == 0 do return "none"
 	for &c, i in g_ext_pool.conns {
 		if i > 0 do strings.write_string(&sb, ", ")
 		info := ext_conn_profile_info(&c, context.temp_allocator)
-		if len(info) > 0 do strings.write_string(&sb, info)
-		else do strings.write_string(&sb, c.tag)
+		strings.write_string(&sb, len(info) > 0 ? info : c.tag)
 	}
 	return strings.to_string(sb)
 }
 
-// Selects the connection matching `profile_query` (name, folder, tag, or "browser profile").
-// Empty query returns the newest/primary connection.
-ext_select_conn :: proc(profile_query: string) -> (conn: ^Ext_Conn, err: string) {
-	if !ext_connect() do return nil, "the browser extension is not connected"
-	q := strings.trim_space(profile_query)
-	if len(q) == 0 do return &g_ext_pool.conns[0], ""
+EXT_PROFILE_WAIT_MS :: 10_000 // how long to wait for a profile's extension after opening its window
+@(thread_local) g_ext_profile_wait_ms: int // tests shorten the wait
+@(thread_local) g_ext_profiles_opened: [dynamic]string // "browser/dir" already opened by this process
 
-	ql := strings.to_lower(q, context.temp_allocator)
-	// Pass 1: exact case-insensitive match on profile name, folder, or tag.
+// Selects the connection for `profile_query` (name, folder, tag, or "browser profile"). Empty
+// returns the newest connection. A profile that exists but has no extension connected gets its
+// window opened once; it never falls back to a different profile. `note` says what was opened.
+ext_select_conn :: proc(profile_query: string) -> (conn: ^Ext_Conn, note: string, err: string) {
+	if !ext_connect() do return nil, "", "the browser extension is not connected"
+	q := strings.trim_space(profile_query)
+	if len(q) == 0 do return &g_ext_pool.conns[0], "", ""
+	c_best, c_s := ext_best_conn(q)
+	if c_s == 3 do return c_best, "", ""
+
+	// A closer match on a profile that is not connected wins over part of a connected one's name.
+	known := ext_known_profiles()
+	best, best_s := -1, 0
+	for p, i in known {
+		if s := ext_profile_score(q, p.browser, p.name, p.dir, ""); s > best_s do best, best_s = i, s
+	}
+	if c_best != nil && c_s >= best_s do return c_best, "", ""
+	if best < 0 {
+		return nil, "", fmt.tprintf("no browser profile matches %q. Profiles: %s. Retry with one of these as profile; keep profile set.", q, ext_profiles_list_text())
+	}
+	p := known[best]
+	label := fmt.tprintf("%s profile %q", p.browser, p.name)
 	for &c in g_ext_pool.conns {
-		if strings.equal_fold(c.profile, q) || strings.equal_fold(c.profile_dir, q) || strings.equal_fold(c.tag, q) {
-			return &c, ""
+		if strings.equal_fold(c.browser, p.browser) && c.profile_dir == p.dir do return &c, "", ""
+	}
+	for &c in g_ext_pool.conns {
+		if strings.equal_fold(c.browser, p.browser) && len(c.profile_dir) == 0 {
+			return nil, "", fmt.tprintf("%s may already be open, but its Diri extension is too old to say which profile it is in. Ask the person to reload the Diri extension on %s or restart %s, then retry with the same profile.", label, ext_browser_ext_url(p.browser), p.browser)
 		}
 	}
-	// Pass 2: exact match on "<browser> <profile>" or "<browser>: <profile>".
-	for &c in g_ext_pool.conns {
-		combo := strings.to_lower(ext_conn_profile_info(&c, context.temp_allocator), context.temp_allocator)
-		if combo == ql do return &c, ""
-	}
-	// Pass 3: substring match on profile name, folder, tag, or combined info.
-	for &c in g_ext_pool.conns {
-		if (len(c.profile) > 0 && strings.contains(strings.to_lower(c.profile, context.temp_allocator), ql)) ||
-		   (len(c.profile_dir) > 0 && strings.contains(strings.to_lower(c.profile_dir, context.temp_allocator), ql)) ||
-		   strings.contains(strings.to_lower(ext_conn_profile_info(&c, context.temp_allocator), context.temp_allocator), ql) {
-			return &c, ""
+	no_ext := fmt.tprintf("%s has no Diri extension connected. Ask the person to open that profile and turn on the Diri extension on %s, then retry with the same profile.", label, ext_browser_ext_url(p.browser))
+	key := fmt.tprintf("%s/%s", p.browser, p.dir)
+	for k in g_ext_profiles_opened do if k == key do return nil, "", no_ext
+	append(&g_ext_profiles_opened, strings.clone(key))
+
+	before := focus_frontmost()
+	if !ext_launch_profile(p.browser, p.dir) do return nil, "", no_ext
+	guarded := false
+	wait_ms := g_ext_profile_wait_ms > 0 ? g_ext_profile_wait_ms : EXT_PROFILE_WAIT_MS
+	start := time.tick_now()
+	for int(time.duration_milliseconds(time.tick_since(start))) < wait_ms {
+		if !guarded && before > 0 && g_ext_test_launch == nil {
+			// The browser may come to the front to show the new window: put the person's app back.
+			if now := focus_frontmost(); now > 0 && now != before &&
+			   strings.contains(strings.to_lower(focus_native_app_name(now), context.temp_allocator), strings.to_lower(p.browser, context.temp_allocator)) {
+				guarded = true
+				note = focus_guard_after(before, now, "the profile launch").note
+			}
 		}
+		_ = ext_connect()
+		for &c in g_ext_pool.conns {
+			if strings.equal_fold(c.browser, p.browser) && c.profile_dir == p.dir {
+				opened := fmt.tprintf("Opened a %s window for profile %q.", p.browser, p.name)
+				return &c, len(note) > 0 ? fmt.tprintf("%s %s", opened, note) : opened, ""
+			}
+		}
+		time.sleep(250 * time.Millisecond)
 	}
-	return nil, fmt.tprintf("no connected browser profile matches %q; connected profiles: %s", q, ext_profiles_list_text())
+	return nil, "", fmt.tprintf("Opened a %s window for profile %q, but its Diri extension did not connect. Ask the person to turn on the Diri extension on %s in that profile, then retry with the same profile.", p.browser, p.name, ext_browser_ext_url(p.browser))
 }
 
 Ext_Reply :: struct {
@@ -410,7 +539,7 @@ ext_ab_tab :: proc(surface_id: string, tab_id: string, c: ^Ext_Conn) -> ^Ab_Tab 
 EXT_LOGGED_OUT_NOTE :: "This page is in Diri's own browser, which is signed in to nothing. If the task needs the person's accounts, ask them to connect their browser in Diri (Settings, Computer use).\n"
 
 ext_open :: proc(url: string, find: string, max_chars: int, allocator := context.allocator, profile := "") -> (text: string, surface_id: string, err: string, unreachable: bool) {
-	c, serr := ext_select_conn(profile)
+	c, note, serr := ext_select_conn(profile)
 	if c == nil {
 		// If a specific profile was requested and some browser IS connected, fail closed (do not fall back to logged-out headless).
 		if len(strings.trim_space(profile)) > 0 && len(g_ext_pool.conns) > 0 {
@@ -426,7 +555,13 @@ ext_open :: proc(url: string, find: string, max_chars: int, allocator := context
 	sid := ext_surface_id_for(c, tab, context.temp_allocator)
 	t := ext_ab_tab(sid, tab, c)
 	snap := ab_split_snapshot(ext_obj_str(r.obj, "text"))
-	return ab_render_after(t, snap, find, max_chars, true, allocator), t.surface_id, "", false
+	text = ab_render_after(t, snap, find, max_chars, true, allocator)
+	if len(note) > 0 {
+		with_note := strings.concatenate({note, "\n", text}, allocator)
+		delete(text, allocator)
+		text = with_note
+	}
+	return text, t.surface_id, "", false
 }
 
 // Runs `op` once; a refusal for a tab the person owns goes to the approval card, and on
