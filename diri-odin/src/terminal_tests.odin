@@ -1,5 +1,6 @@
 package diri
 
+import "core:fmt"
 import "core:testing"
 
 // ── Comprehensive Diri 1.0 Terminal Parity Unit Tests ────────────────────────
@@ -95,6 +96,53 @@ test_claude_code_idle_star_is_never_infinite_loading :: proc(t: ^testing.T) {
 	// 7. User types -> Done resets cleanly to Idle!
 	term_reducer_on_user_input(ts)
 	testing.expect_value(t, ts.status, Term_Status.Idle)
+}
+
+// Claude typed at a fish prompt: fish 4 marks the command running (OSC 133;C) for as long as
+// Claude is open. The app reads the screen when output arrives and every 200 ms; frames in
+// between reuse the last reading. Those frames took the 133 mark for work, so an idle Claude went
+// done at each 200 ms reading and back to working on the next frame (a "finished" alert each time).
+@(test)
+test_claude_under_shell_integration_does_not_flap :: proc(t: ^testing.T) {
+	run :: proc(t: ^testing.T, answer: string) -> (flips: int, final: Term_Status) {
+		ts := term_session_create(80, 24, true)
+		defer term_session_destroy(ts)
+		ts.launch_agent = .Claude
+		feed :: proc(ts: ^Term_Session, s: string, now: f32) {
+			term_feed(ts, transmute([]u8)s, now)
+			term_update_agent_and_status(ts, now)
+			ts.dirty = false
+		}
+		feed(ts, "\x1b]133;A\x07$ claude\r\n\x1b]133;C\x07", 1.0)
+		feed(ts, "\x1b[2J\x1b[H\x1b]0;◐ Qwen local coding\x07❯ compare them\r\n\r\n✶ Pondering… (3s · esc to interrupt)\r\n────\r\n❯ \r\n────", 2.0)
+		testing.expect_value(t, ts.status, Term_Status.Working)
+		feed(ts, fmt.tprintf("\x1b[2J\x1b[H\x1b]0;✳ Qwen local coding\x07❯ compare them\r\n\r\n%s\r\n────\r\n❯ \r\n────", answer), 3.0)
+		prev := ts.status
+		for i in 0 ..< 200 { // 10 s: a reading every 200 ms, frames every 50 ms between
+			now := 3.0 + f32(i + 1) * 0.05
+			term_update_agent_and_status(ts, now)
+			if ts.status != prev do flips += 1
+			prev = ts.status
+		}
+		return flips, ts.status
+	}
+	// A table in the answer: its "│" rows hide the prompt box, so the idle ✳ title decides.
+	flips, final := run(t, "│ Model │ Size │\r\n│ Qwen4-35B-A3B │ 35B │")
+	testing.expect_value(t, final, Term_Status.Done)
+	testing.expect(t, flips <= 1, "done once, and it stays done")
+	// Plain text: the prompt box decides. The 133 mark kept it working forever.
+	flips, final = run(t, "⏺ Done.")
+	testing.expect_value(t, final, Term_Status.Done)
+	testing.expect(t, flips <= 1, "done once, and it stays done")
+
+	// A shell running a command is still working on the same mark.
+	sh := term_session_create(80, 24, true)
+	defer term_session_destroy(sh)
+	term_feed(sh, transmute([]u8)string("\x1b]133;A\x07$ make dev\r\n\x1b]133;C\x07"), 1.0)
+	term_update_agent_and_status(sh, 1.0)
+	sh.dirty = false
+	term_update_agent_and_status(sh, 1.05)
+	testing.expect_value(t, sh.status, Term_Status.Working)
 }
 
 @(test)
