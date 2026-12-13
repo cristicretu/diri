@@ -3,8 +3,8 @@ package diri
 import "core:math"
 import "core:testing"
 
-// The beam that rides the composer while its message starts with "/goal": the composer gets
-// border-beam's "md" beam, the "/goal" word an "sm" beam of its own.
+// The beam that rides the composer while its message contains "/goal": the composer gets
+// border-beam's "md" beam, each "/goal" word an "sm" beam of its own.
 //
 // Ported from border-beam 1.6.0 (https://github.com/Jakubantalik/Libraries.dev): the rotate family's
 // "colorful" palettes, conic window, highlight, inner glow, bloom and hue drift (beam-spec.json,
@@ -12,7 +12,7 @@ import "core:testing"
 // plat/quad.shader (kind 13); this file keeps its clock and fades and emits one quad per layer.
 // MIT License. Copyright (c) 2026 Jakub Antalik. Full text: docs/third-party/border-beam.txt
 //
-// Cost: nothing while no draft starts with "/goal". While one does, the window redraws at the
+// Cost: nothing while no draft contains "/goal". While one does, the window redraws at the
 // display's rate only while it is key and something was typed or clicked in the last
 // GOAL_BEAM_SPIN_SEC; after that the beam holds still where it is and the app makes no wakeups
 // for it. Reduce Motion holds it still from the start; its fades stay.
@@ -36,7 +36,7 @@ Goal_Beam_Size :: enum u8 {
 Goal_Beam :: struct {
 	clock:      f64, // beam time: moves only while the beam spins
 	last_frame: f64, // g_app.elapsed_sec of the last frame the composer was drawn in
-	shown:      bool, // the draft starts with "/goal"
+	shown:      bool, // the draft contains "/goal"
 	fade_from:  f32,
 	fade_start: f64, // on the beam's own frame clock (last_frame)
 	fade:       f32, // eased 0..1
@@ -45,11 +45,25 @@ Goal_Beam :: struct {
 
 g_goal_beam: Goal_Beam
 
-// Whether `text` asks for a goal: "/goal" alone or followed by a space or newline.
-goal_beam_starts_goal :: proc(text: string) -> bool {
+// Byte offset of the next standalone "/goal" word in `text` at or after `from`, or -1.
+// Matches at the start of the draft or after whitespace, ending at the end or before whitespace,
+// so paths ("src/goal") and longer words ("/goals") do not trigger it.
+goal_beam_find :: proc(text: string, from := 0) -> int {
 	n := len(GOAL_BEAM_WORD)
-	if len(text) < n || text[:n] != GOAL_BEAM_WORD do return false
-	return len(text) == n || text[n] == ' ' || text[n] == '\n' || text[n] == '\t'
+	i := max(0, from)
+	for i + n <= len(text) {
+		if text[i] == '/' && (i == 0 || text[i - 1] <= ' ') && text[i:i + n] == GOAL_BEAM_WORD {
+			end := i + n
+			if end == len(text) || text[end] <= ' ' do return i
+		}
+		i += 1
+	}
+	return -1
+}
+
+// Whether `text` asks for a goal: a standalone "/goal" anywhere in the message.
+goal_beam_has_goal :: proc(text: string) -> bool {
+	return goal_beam_find(text) >= 0
 }
 
 // CSS `ease`, cubic-bezier(0.25, 0.1, 0.25, 1): the library's fade curve.
@@ -143,16 +157,16 @@ goal_beam_draw_at :: proc(dl: ^Draw_List, r: Rect, radius: f32, size: Goal_Beam_
 }
 
 // The beam in its current state, over `r`.
-goal_beam_draw :: proc(dl: ^Draw_List, r: Rect, radius: f32, size: Goal_Beam_Size, th: ^Theme) {
-	gb := &g_goal_beam
-	if gb.fade <= 0.002 do return
-	turn, hue := goal_beam_turn_hue(gb.clock, g_marks_still)
-	goal_beam_draw_at(dl, r, radius, size, th.dark, turn, hue, gb.fade)
+goal_beam_draw :: proc(dl: ^Draw_List, r: Rect, radius: f32, size: Goal_Beam_Size, th: ^Theme, gb: ^Goal_Beam = nil) {
+	b := gb != nil ? gb : &g_goal_beam
+	if b.fade <= 0.002 do return
+	turn, hue := goal_beam_turn_hue(b.clock, g_marks_still)
+	goal_beam_draw_at(dl, r, radius, size, th.dark, turn, hue, b.fade)
 }
 
 // Called by the composer each frame it is drawn.
 goal_beam_frame :: proc(field: ^Text_Field) {
-	shown := field.marked_len == 0 && goal_beam_starts_goal(field_str(field))
+	shown := field.marked_len == 0 && goal_beam_has_goal(field_str(field))
 	goal_beam_step(&g_goal_beam, shown, f64(g_app.elapsed_sec), g_caret.now - g_caret.reset_at, g_caret.window_key, g_marks_still)
 }
 
@@ -164,36 +178,88 @@ goal_beam_take_anim :: proc() -> bool {
 	return w
 }
 
-GOAL_WORD_PAD_X :: f32(7.0)
+GOAL_WORD_PAD_X :: f32(4.0)
 
 // The pill behind the "/goal" word: x = where the word starts, w = its width. Text is drawn over
 // it by the caller, where it would be anyway; the pill's padding and bloom reach into the margin.
-draw_goal_word_beam :: proc(dl: ^Draw_List, x, w: f32, line_box: Rect, pt: f32, th: ^Theme) {
-	gb := &g_goal_beam
+draw_goal_word_beam :: proc(dl: ^Draw_List, x, w: f32, line_box: Rect, pt: f32, th: ^Theme, gb: ^Goal_Beam = nil) {
+	b := gb != nil ? gb : &g_goal_beam
 	h := min(line_box.h - 2.0, pt + 6.0)
 	cy := line_box.y + line_box.h * 0.5 + pt * 0.03 // the optical centre draw_text_centered_y uses
 	pr := Rect{x - GOAL_WORD_PAD_X, cy - h * 0.5, w + GOAL_WORD_PAD_X * 2.0, h}
 	old := dl.clip
-	if old.w > 0 do dl.clip = Rect{old.x - GOAL_WORD_PAD_X - 12.0, old.y - 12.0, old.w + GOAL_WORD_PAD_X + 24.0, old.h + 24.0}
+	if old.w > 0 {
+		pad_x := GOAL_WORD_PAD_X + 12.0
+		pad_top: f32 = line_box.y >= old.y - 0.5 ? 12.0 : 0.0
+		pad_bot: f32 = line_box.y + line_box.h <= old.y + old.h + 0.5 ? 12.0 : 0.0
+		dl.clip = Rect{old.x - pad_x, old.y - pad_top, old.w + pad_x * 2.0, old.h + pad_top + pad_bot}
+	}
 	defer dl.clip = old
 	fill := th.hover_fill
-	fill[3] *= gb.fade
+	fill[3] *= b.fade
 	draw_rect(dl, pr, fill, h * 0.5)
-	goal_beam_draw(dl, pr, h * 0.5, .Sm, th)
+	goal_beam_draw(dl, pr, h * 0.5, .Sm, th, b)
+}
+
+// Draws the small beam pill behind every standalone "/goal" word on the composer line
+// `full[ls:le]`. Text is drawn over it by the caller; x positions are measured from `ls` so
+// indentation, wrapping and earlier @mentions stay aligned.
+draw_goal_words_on_line :: proc(dl: ^Draw_List, full: string, ls, le: int, x: f32, line_box: Rect, pt: f32, th: ^Theme, gb: ^Goal_Beam = nil) {
+	b := gb != nil ? gb : &g_goal_beam
+	if b.fade <= 0.002 || ls >= le do return
+	n := len(GOAL_BEAM_WORD)
+	from := max(0, ls - n + 1)
+	word_w: f32 = 0
+	for pos := goal_beam_find(full, from); pos >= 0 && pos < le; pos = goal_beam_find(full, pos + n) {
+		end := pos + n
+		s := max(pos, ls)
+		e := min(end, le)
+		if s >= e do continue
+		gx := s > ls ? x + measure_text(full[ls:s], pt, .Regular) : x
+		gw: f32
+		if s == pos && e == end {
+			if word_w == 0 do word_w = measure_text(GOAL_BEAM_WORD, pt, .Regular)
+			gw = word_w
+		} else {
+			gw = measure_text(full[s:e], pt, .Regular)
+		}
+		draw_goal_word_beam(dl, gx, gw, line_box, pt, th, b)
+	}
 }
 
 // ── Tests ────────────────────────────────────────────────────────────────────
 
 @(test)
-test_goal_beam_starts_goal :: proc(t: ^testing.T) {
-	testing.expect(t, goal_beam_starts_goal("/goal"))
-	testing.expect(t, goal_beam_starts_goal("/goal ship the importer"))
-	testing.expect(t, goal_beam_starts_goal("/goal\nfirst line"))
-	testing.expect(t, !goal_beam_starts_goal("/goals"))
-	testing.expect(t, !goal_beam_starts_goal("/go"))
-	testing.expect(t, !goal_beam_starts_goal(" /goal"))
-	testing.expect(t, !goal_beam_starts_goal("set a /goal"))
-	testing.expect(t, !goal_beam_starts_goal(""))
+test_goal_beam_has_goal :: proc(t: ^testing.T) {
+	testing.expect(t, goal_beam_has_goal("/goal"))
+	testing.expect(t, goal_beam_has_goal("/goal ship the importer"))
+	testing.expect(t, goal_beam_has_goal("/goal\nfirst line"))
+	testing.expect(t, goal_beam_has_goal(" /goal"))
+	testing.expect(t, goal_beam_has_goal("set a /goal"))
+	testing.expect(t, goal_beam_has_goal("ship the importer /goal please"))
+	testing.expect(t, goal_beam_has_goal("first line\n/goal"))
+	testing.expect(t, goal_beam_has_goal("first line\n/goal\nnext"))
+	testing.expect(t, goal_beam_has_goal("tab\t/goal\tend"))
+	testing.expect(t, goal_beam_has_goal("src/goal then /goal"))
+	testing.expect(t, goal_beam_has_goal("/goals /goal"))
+
+	testing.expect(t, !goal_beam_has_goal("/goals"))
+	testing.expect(t, !goal_beam_has_goal("/go"))
+	testing.expect(t, !goal_beam_has_goal("src/goal"))
+	testing.expect(t, !goal_beam_has_goal("/path/to/goal"))
+	testing.expect(t, !goal_beam_has_goal("https://example.com/goal"))
+	testing.expect(t, !goal_beam_has_goal("/goal/sub"))
+	testing.expect(t, !goal_beam_has_goal("/goal-mode"))
+	testing.expect(t, !goal_beam_has_goal("//goal"))
+	testing.expect(t, !goal_beam_has_goal(""))
+
+	// Finds every occurrence in order, skipping non-word matches.
+	txt := "src/goal first /goal then /goals and /goal"
+	p0 := goal_beam_find(txt, 0)
+	testing.expect_value(t, p0, 15)
+	p1 := goal_beam_find(txt, p0 + len(GOAL_BEAM_WORD))
+	testing.expect_value(t, p1, 37)
+	testing.expect_value(t, goal_beam_find(txt, p1 + len(GOAL_BEAM_WORD)), -1)
 }
 
 @(test)
@@ -273,4 +339,58 @@ test_goal_beam_emits_three_layers :: proc(t: ^testing.T) {
 	dl.count = 0
 	goal_beam_draw_at(&dl, Rect{10, 10, 600, 120}, 22, .Md, true, 0.25, 0, 0)
 	testing.expect_value(t, dl.count, i32(0))
+}
+
+@(test)
+test_goal_beam_words_on_line :: proc(t: ^testing.T) {
+	quads: [16]Quad
+	dl := Draw_List{quads = raw_data(quads[:]), cap = len(quads), clip = Rect{40, 20, 400, 44}}
+	th := theme_build(.Neutral, true, false)
+	gb := Goal_Beam{clock = 0.5, shown = true, fade = 1}
+	line_box := Rect{40, 20, 400, 22}
+
+	// Leading "/goal": 1 fill rect + 3 sm beam quads at x - GOAL_WORD_PAD_X.
+	s_lead := "/goal ship"
+	draw_goal_words_on_line(&dl, s_lead, 0, len(s_lead), 40, line_box, COMPOSER_FONT_PT, &th, &gb)
+	testing.expect_value(t, dl.count, i32(4))
+	testing.expect(t, abs(quads[0].x - (40 - GOAL_WORD_PAD_X)) < 0.01)
+	testing.expect_value(t, quads[1].kind, f32(13))
+	testing.expect_value(t, quads[1].b, f32(1)) // .Sm
+
+	// Mid-line "/goal": shifted right by the prefix text width.
+	dl.count = 0
+	s_mid := "ship /goal now"
+	draw_goal_words_on_line(&dl, s_mid, 0, len(s_mid), 40, line_box, COMPOSER_FONT_PT, &th, &gb)
+	testing.expect_value(t, dl.count, i32(4))
+	testing.expect(t, quads[0].x > 40, "pill moves right with prefix text")
+
+	// Multiple "/goal" words on the same line: two pills, second strictly to the right.
+	dl.count = 0
+	s_two := "first /goal and /goal"
+	draw_goal_words_on_line(&dl, s_two, 0, len(s_two), 40, line_box, COMPOSER_FONT_PT, &th, &gb)
+	testing.expect_value(t, dl.count, i32(8))
+	testing.expect(t, quads[4].x > quads[0].x + quads[0].w, "second pill sits after first")
+
+	// A wrapped path "foo/goal" broken onto a new line right before "/" still does not match.
+	dl.count = 0
+	s_path := "foo/goal"
+	draw_goal_words_on_line(&dl, s_path, 3, len(s_path), 40, line_box, COMPOSER_FONT_PT, &th, &gb)
+	testing.expect_value(t, dl.count, i32(0))
+
+	// A wrapped standalone "/goal" after a space matches at column 0 of the second line.
+	dl.count = 0
+	s_wrap := "foo /goal"
+	draw_goal_words_on_line(&dl, s_wrap, 4, len(s_wrap), 40, line_box, COMPOSER_FONT_PT, &th, &gb)
+	testing.expect_value(t, dl.count, i32(4))
+	testing.expect(t, abs(quads[0].x - (40 - GOAL_WORD_PAD_X)) < 0.01)
+
+	// Clip stays symmetric left/right and does not expand upward for a line scrolled above clip.y.
+	dl.count = 0
+	scrolled_box := Rect{40, 8, 400, 22} // above dl.clip.y (20)
+	draw_goal_words_on_line(&dl, s_lead, 0, len(s_lead), 40, scrolled_box, COMPOSER_FONT_PT, &th, &gb)
+	testing.expect_value(t, dl.count, i32(4))
+	testing.expect_value(t, quads[0].clip_y, f32(20)) // top clip did not expand into header/padding
+	pad_x := GOAL_WORD_PAD_X + 12.0
+	testing.expect(t, abs(quads[0].clip_x - (40 - pad_x)) < 0.01)
+	testing.expect(t, abs(quads[0].clip_w - (400 + pad_x * 2.0)) < 0.01)
 }
