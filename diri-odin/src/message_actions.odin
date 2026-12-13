@@ -596,11 +596,11 @@ msg_actions_run :: proc(app: ^App_State, act: Msg_Action, mi: int) {
 	switch act {
 	case .None, .Time, .Edit_Cancel, .Sel_Quote, .Sel_Copy, .Sel_Read:
 	case .Copy:
-		clip_set(m.text)
+		clip_set(m.from_user ? prompt_strip_side(m.text) : m.text) // side_panes.odin
 		a.copied_mi = mi
 		a.copied_t = 1.4
 	case .Edit:
-		if !thread_working(st) do msg_edit_begin(app, st.id, mi, m.text)
+		if !thread_working(st) do msg_edit_begin(app, st.id, mi, prompt_strip_side(m.text))
 	case .Retry:
 		if thread_working(st) do return
 		pi := branch_prompt_index(st.messages[:], mi)
@@ -620,8 +620,9 @@ msg_actions_run :: proc(app: ^App_State, act: Msg_Action, mi: int) {
 		a.pend_t = 0
 		a.pend_text_n = 0
 		if m.from_user {
-			k := min(len(m.text), len(a.pend_text))
-			copy(a.pend_text[:k], m.text[:k])
+			pt := prompt_strip_side(m.text)
+			k := min(len(pt), len(a.pend_text))
+			copy(a.pend_text[:k], pt[:k])
 			a.pend_text_n = k
 		}
 	case .Revert:

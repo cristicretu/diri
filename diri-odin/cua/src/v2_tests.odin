@@ -357,3 +357,25 @@ test_v2_semantic_numeric_guard_and_iframe_border_offset :: proc(t: ^testing.T) {
 	testing.expect_value(t, ab_url_origin("http://localhost:55854/card-frame?x=1"), "http://localhost:55854")
 	testing.expect_value(t, ab_url_origin("https://js.stripe.com/v3/elements-inner-card.html"), "https://js.stripe.com")
 }
+
+@(test)
+test_v2_snapshot_walker_and_dropzone_fallback :: proc(t: ^testing.T) {
+	// Snapshot walker must use O(N) leaf fast-path, skip MathJax assistive MathML, and cover >1500-line pages.
+	testing.expect(t, strings.contains(AB_SNAPSHOT_JS, "out.length > 6000"), "snapshot cap must support long pages like Wikipedia")
+	testing.expect(t, strings.contains(AB_SNAPSHOT_JS, "MJX-ASSISTIVE-MML"), "snapshot walker must skip duplicate MathJax assistive DOM")
+	testing.expect(t, strings.contains(AB_SNAPSHOT_JS, "childElementCount === 0"), "snapshot walker must short-circuit leaf elements")
+
+	// Session vision_mode flag starts false and resets cleanly on release.
+	sm: Session_Manager
+	session_manager_init(&sm, false)
+	defer session_manager_destroy(&sm)
+	s, err := session_acquire(&sm, "mock:vision-sticky", "a1")
+	testing.expect_value(t, err, "")
+	testing.expect_value(t, s.vision_mode, false)
+	s.vision_mode = true
+	testing.expect_value(t, s.vision_mode, true)
+	session_release(&sm, "mock:vision-sticky", "a1")
+	s2, err2 := session_acquire(&sm, "mock:vision-sticky", "a1")
+	testing.expect_value(t, err2, "")
+	testing.expect_value(t, s2.vision_mode, false)
+}

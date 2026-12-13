@@ -512,7 +512,7 @@ AB_PENDING_JS :: `(() => {
 AB_SNAPSHOT_JS :: `(() => {
   const INTER = 'a[href],button,input:not([type=hidden]),select,textarea,summary,[role=button],[role=link],[role=tab],[role=checkbox],[role=radio],[role=menuitem],[role=option],[role=switch],[role=combobox],[role=textbox],[role=searchbox],[role=gridcell],[role=columnheader],[contenteditable=""],[contenteditable=true]';
   const FIELD = 'input:not([type=hidden]):not([type=submit]):not([type=button]):not([type=reset]),select,textarea,[contenteditable=""],[contenteditable=true],[role=textbox],[role=searchbox],[role=combobox]';
-  const SKIP = { SCRIPT: 1, STYLE: 1, NOSCRIPT: 1, TEMPLATE: 1, HEAD: 1, META: 1, LINK: 1, svg: 1, SVG: 1 };
+  const SKIP = { SCRIPT: 1, STYLE: 1, NOSCRIPT: 1, TEMPLATE: 1, HEAD: 1, META: 1, LINK: 1, svg: 1, SVG: 1, 'MJX-ASSISTIVE-MML': 1 };
   const out = [];
   let n = window.__diriRefN || 0;
   const clean = (s) => (s || '').replace(/\s+/g, ' ').trim();
@@ -555,6 +555,7 @@ AB_SNAPSHOT_JS :: `(() => {
     if (!s && e.labels && e.labels.length) s = e.labels[0].innerText;
     if (!s && e.tagName !== 'INPUT' && e.tagName !== 'TEXTAREA' && e.tagName !== 'SELECT') s = e.innerText || e.textContent;
     if (!s) s = e.getAttribute('placeholder') || e.getAttribute('title') || e.getAttribute('data-tooltip') || e.getAttribute('alt') || '';
+    if (!s && /^(INPUT|SELECT|TEXTAREA)$/.test(e.tagName)) s = e.getAttribute('name') || e.id || '';
     if (!s && e.tagName === 'INPUT' && /^(submit|button|reset)$/i.test(e.type)) s = e.value;
     return cut(clean(s), 100);
   };
@@ -604,7 +605,7 @@ AB_SNAPSHOT_JS :: `(() => {
   };
   const seen = new WeakSet();
   const walk = (e) => {
-    if (!e || seen.has(e) || out.length > 1500 || SKIP[e.tagName] || !shown(e)) return;
+    if (!e || seen.has(e) || out.length > 6000 || SKIP[e.tagName] || !shown(e)) return;
     seen.add(e);
     if (e.tagName === 'IFRAME') {
       try { const d = e.contentDocument; if (d && d.body) { walk(d.body); return; } } catch {}
@@ -632,15 +633,27 @@ AB_SNAPSHOT_JS :: `(() => {
       const dl = clean(e.getAttribute('aria-label') || '');
       if (dl) out.push('## [dialog] ' + q(cut(dl, 80)));
     }
-    const rawTxt = clean(e.textContent);
-    if (!rawTxt && !e.shadowRoot && !e.querySelector(INTER + ',iframe,canvas')) return;
     const h = /^H([1-6])$/.exec(e.tagName);
-    const row = /^(LI|P|TR|TD|TH|DT|DD|LABEL|H[1-6]|FIGCAPTION|BLOCKQUOTE)$/.test(e.tagName) || !e.querySelector('h1,h2,h3,h4,h5,h6,p,li,tr,ul,ol,table');
-    if (row && e !== document.body && !e.shadowRoot && !e.querySelector(FIELD + ',iframe,canvas') && rawTxt.length > 0 && rawTxt.length <= 240 && e.querySelectorAll(INTER).length <= 4) {
-      const pre = h ? '#'.repeat(+h[1]) + ' ' : (e.tagName === 'LI' ? '- ' : '');
-      const line = cut(clean(inline(e)), 400);
-      if (line && line !== out[out.length - 1]) out.push(pre + line);
+    const pre = h ? '#'.repeat(+h[1]) + ' ' : (e.tagName === 'LI' ? '- ' : '');
+    if (e.childElementCount === 0 && !e.shadowRoot) {
+      const t = clean(e.textContent);
+      if (t) {
+        const line = pre + cut(t, 400);
+        if (line !== out[out.length - 1]) out.push(line);
+      }
       return;
+    }
+    if (e !== document.body && !e.shadowRoot && e.childElementCount <= 12) {
+      const isRowTag = !!(h || /^(LI|P|TR|TD|TH|DT|DD|LABEL|FIGCAPTION|BLOCKQUOTE)$/.test(e.tagName));
+      const noNestedBlock = isRowTag ? !e.querySelector('ul,ol,table,section,article') : !e.querySelector('h1,h2,h3,h4,h5,h6,p,li,tr,ul,ol,table,div,section,article');
+      if (noNestedBlock) {
+        const rawTxt = clean(e.textContent);
+        if (rawTxt.length > 0 && rawTxt.length <= 240 && !e.querySelector(FIELD + ',iframe,canvas') && e.querySelectorAll(INTER).length <= 4) {
+          const line = cut(clean(inline(e)), 400);
+          if (line && line !== out[out.length - 1]) out.push(pre + line);
+          return;
+        }
+      }
     }
     let buf = '';
     const flush = () => { const t = clean(buf); if (t) out.push(cut(t, 400)); buf = ''; };
@@ -1359,9 +1372,11 @@ ab_ref_or_err :: proc(sref: string, ref: u16) -> (string, bool) {
 
 ab_semantic_js :: proc(role, name: string, nth := 0, include_dropzones := false) -> string {
 	sel_extra := include_dropzones ? `,[draggable=true],[role=region],[data-col],[data-card],[data-droppable]` : ``
+	dz_fb := include_dropzones ? `if (nl) { const SKIP = {SCRIPT:1,STYLE:1,NOSCRIPT:1,TEMPLATE:1,HEAD:1,META:1,LINK:1,SVG:1,HTML:1,BODY:1}; let best = null, bestSc = -1e9; const scanDz = (root) => { if (!root) return; for (const el of root.querySelectorAll('*')) { if (SKIP[el.tagName] || !shown(el)) continue; if (rl && !rm(kind(el))) continue; const w = (el.ownerDocument && el.ownerDocument.defaultView) || window; const cur = (w.getComputedStyle(el).cursor || ''); if (el.childElementCount > 2 && !/grab|move|pointer/.test(cur)) continue; const l = lbl(el); if (!l || (l !== nl && !l.includes(nl))) continue; const rc = el.getBoundingClientRect(); let sc = (l === nl ? 100 : (l.startsWith(nl) ? 60 : 25)) + (/grab|move/.test(cur) ? 15 : 0) - Math.min(25, Math.log10(Math.max(1, rc.width * rc.height)) * 4); if (sc > bestSc) { bestSc = sc; best = el; } } for (const el of root.querySelectorAll('*')) { if (el.shadowRoot) scanDz(el.shadowRoot); if (el.tagName === 'IFRAME') { try { if (el.contentDocument) scanDz(el.contentDocument); } catch {} } } }; scanDz(document); if (best) return best; }` : ``
 	return fmt.tprintf(
-		`((rl, nl, nth) => {{ const INTER = 'a[href],button,input:not([type=hidden]),select,textarea,summary,[role=button],[role=link],[role=tab],[role=checkbox],[role=radio],[role=menuitem],[role=option],[role=switch],[role=combobox],[role=textbox],[role=searchbox],[role=gridcell],[role=columnheader],[contenteditable=""],[contenteditable=true]%s'; const clean = (s) => (s || '').replace(/\s+/g, ' ').trim().toLowerCase(); const shown = (e) => {{ if (!e || e.id === '__diri_cursor' || e.id === '__diri_cua_cursor' || e.id === '__diri_som') return false; if (e.checkVisibility) {{ try {{ return e.checkVisibility({{ checkOpacity: true, checkVisibilityCSS: true }}); }} catch {{}} }} const w = (e.ownerDocument && e.ownerDocument.defaultView) || window; const cs = w.getComputedStyle(e); if (cs.display === 'none' || cs.visibility === 'hidden' || cs.opacity === '0') return false; const r = e.getBoundingClientRect(); return r.width > 0 && r.height > 0; }}; const kind = (e) => {{ const r = e.getAttribute('role'); if (r) return r.toLowerCase(); const t = e.tagName; if (t === 'A') return 'link'; if (t === 'BUTTON' || t === 'SUMMARY') return 'button'; if (t === 'SELECT') return 'select'; if (t === 'TEXTAREA') return 'textbox'; if (t === 'INPUT') {{ const ty = (e.type || 'text').toLowerCase(); if (ty === 'checkbox' || ty === 'radio') return ty; if (/^(submit|button|reset|image)$/.test(ty)) return 'button'; if (ty === 'search') return 'searchbox'; return 'textbox'; }} return e.isContentEditable ? 'textbox' : 'el'; }}; const lbl = (e) => clean(e.getAttribute('aria-label') || (e.labels && e.labels[0] && e.labels[0].innerText) || (e.dataset && e.dataset.col) || (e.tagName !== 'INPUT' && e.tagName !== 'TEXTAREA' && e.tagName !== 'SELECT' ? (e.innerText || e.textContent) : '') || e.getAttribute('placeholder') || e.getAttribute('title') || e.getAttribute('name') || ''); const rm = (k) => !rl || k === rl || ((rl === 'input' || rl === 'textfield' || rl === 'textarea') && (k === 'textbox' || k === 'searchbox' || k === 'combobox')) || ((rl === 'select' || rl === 'dropdown') && (k === 'select' || k === 'combobox')) || (rl === 'btn' && k === 'button') || (rl === 'check' && (k === 'checkbox' || k === 'radio' || k === 'switch')) || ((rl === 'cell' || rl === 'gridcell') && (k === 'gridcell' || k === 'cell')) || ((rl === 'colheader' || rl === 'columnheader') && k === 'columnheader'); const inM = (e) => !!(e.closest && e.closest('[role=dialog],[aria-modal=true],dialog[open],[role=listbox],[role=menu]')); const hasModal = !![...document.querySelectorAll('[role=dialog],[aria-modal=true],dialog[open]')].find(shown); const exact = [], partial = [], cands = []; const scan = (root) => {{ if (!root) return; for (const el of root.querySelectorAll(INTER)) {{ if (!shown(el)) continue; if (!rm(kind(el))) continue; const l = lbl(el); const m = hasModal && inM(el) ? 1 : 0; if (!nl || l === nl) exact.push([el, m]); else if (l.includes(nl)) partial.push([el, m]); else if (nl.length >= 3 && l.length >= 2) cands.push([el, l, m]); }} for (const el of root.querySelectorAll('*')) {{ if (el.shadowRoot) scan(el.shadowRoot); if (el.tagName === 'IFRAME') {{ try {{ if (el.contentDocument) scan(el.contentDocument); }} catch {{}} }} }} }}; scan(document); const prio = (a) => a.filter(x => x[1]).concat(a.filter(x => !x[1])).map(x => x[0]); const exL = prio(exact), paL = prio(partial); const list = exL.length > nth ? exL : exL.concat(paL); if (list[nth]) return list[nth]; if (nl.length >= 3 && cands.length > 0 && nth === 0) {{ const toks = nl.split(/[^a-z0-9]+/).filter(t => t.length >= 2); const nums = nl.match(/\d+/g) || []; if (toks.length > 0) {{ let best = null, bestSc = 0; for (const [el, l, m] of cands) {{ if (nums.length > 0) {{ const ln = l.match(/\d+/g) || []; if (!nums.every(nm => ln.includes(nm))) continue; }} const lt = l.split(/[^a-z0-9]+/).filter(t => t.length >= 2); if (!lt.length) continue; let hit = 0; for (const wt of toks) {{ if (lt.some(ct => ct === wt || (wt.length >= 4 && ct.length >= 4 && (ct.startsWith(wt.slice(0, 4)) || wt.startsWith(ct.slice(0, 4)))))) hit++; }} const sc = (hit / toks.length) + (m ? 0.25 : 0); if ((hit / toks.length) >= 0.5 && sc > bestSc) {{ bestSc = sc; best = el; }} }} if (best) return best; }} }} return null; }})(%s, %s, %d)`,
+		`((rl, nl, nth) => {{ const INTER = 'a[href],button,input:not([type=hidden]),select,textarea,summary,[role=button],[role=link],[role=tab],[role=checkbox],[role=radio],[role=menuitem],[role=option],[role=switch],[role=combobox],[role=textbox],[role=searchbox],[role=gridcell],[role=columnheader],[contenteditable=""],[contenteditable=true]%s'; const clean = (s) => (s || '').replace(/\s+/g, ' ').trim().toLowerCase(); const shown = (e) => {{ if (!e || e.id === '__diri_cursor' || e.id === '__diri_cua_cursor' || e.id === '__diri_som') return false; if (e.checkVisibility) {{ try {{ return e.checkVisibility({{ checkOpacity: true, checkVisibilityCSS: true }}); }} catch {{}} }} const w = (e.ownerDocument && e.ownerDocument.defaultView) || window; const cs = w.getComputedStyle(e); if (cs.display === 'none' || cs.visibility === 'hidden' || cs.opacity === '0') return false; const r = e.getBoundingClientRect(); return r.width > 0 && r.height > 0; }}; const kind = (e) => {{ const r = e.getAttribute('role'); if (r) return r.toLowerCase(); const t = e.tagName; if (t === 'A') return 'link'; if (t === 'BUTTON' || t === 'SUMMARY') return 'button'; if (t === 'SELECT') return 'select'; if (t === 'TEXTAREA') return 'textbox'; if (t === 'INPUT') {{ const ty = (e.type || 'text').toLowerCase(); if (ty === 'checkbox' || ty === 'radio') return ty; if (/^(submit|button|reset|image)$/.test(ty)) return 'button'; if (ty === 'search') return 'searchbox'; return 'textbox'; }} return e.isContentEditable ? 'textbox' : 'el'; }}; const lbl = (e) => clean(e.getAttribute('aria-label') || (e.labels && e.labels[0] && e.labels[0].innerText) || (e.dataset && e.dataset.col) || (e.tagName !== 'INPUT' && e.tagName !== 'TEXTAREA' && e.tagName !== 'SELECT' ? (e.innerText || e.textContent) : '') || e.getAttribute('placeholder') || e.getAttribute('title') || e.getAttribute('name') || ''); const rm = (k) => !rl || k === rl || ((rl === 'input' || rl === 'textfield' || rl === 'textarea') && (k === 'textbox' || k === 'searchbox' || k === 'combobox')) || ((rl === 'select' || rl === 'dropdown') && (k === 'select' || k === 'combobox')) || (rl === 'btn' && k === 'button') || (rl === 'check' && (k === 'checkbox' || k === 'radio' || k === 'switch')) || ((rl === 'cell' || rl === 'gridcell') && (k === 'gridcell' || k === 'cell')) || ((rl === 'colheader' || rl === 'columnheader') && k === 'columnheader'); const inM = (e) => !!(e.closest && e.closest('[role=dialog],[aria-modal=true],dialog[open],[role=listbox],[role=menu]')); const hasModal = !![...document.querySelectorAll('[role=dialog],[aria-modal=true],dialog[open]')].find(shown); const exact = [], partial = [], cands = []; const scan = (root) => {{ if (!root) return; for (const el of root.querySelectorAll(INTER)) {{ if (!shown(el)) continue; if (!rm(kind(el))) continue; const l = lbl(el); const m = hasModal && inM(el) ? 1 : 0; if (!nl || l === nl) exact.push([el, m]); else if (l.includes(nl)) partial.push([el, m]); else if (nl.length >= 3 && l.length >= 2) cands.push([el, l, m]); }} for (const el of root.querySelectorAll('*')) {{ if (el.shadowRoot) scan(el.shadowRoot); if (el.tagName === 'IFRAME') {{ try {{ if (el.contentDocument) scan(el.contentDocument); }} catch {{}} }} }} }}; scan(document); const prio = (a) => a.filter(x => x[1]).concat(a.filter(x => !x[1])).map(x => x[0]); const exL = prio(exact), paL = prio(partial); const list = exL.length > nth ? exL : exL.concat(paL); if (list[nth]) return list[nth]; if (nl.length >= 3 && cands.length > 0 && nth === 0) {{ const toks = nl.split(/[^a-z0-9]+/).filter(t => t.length >= 2); const nums = nl.match(/\d+/g) || []; if (toks.length > 0) {{ let best = null, bestSc = 0; for (const [el, l, m] of cands) {{ if (nums.length > 0) {{ const ln = l.match(/\d+/g) || []; if (!nums.every(nm => ln.includes(nm))) continue; }} const lt = l.split(/[^a-z0-9]+/).filter(t => t.length >= 2); if (!lt.length) continue; let hit = 0; for (const wt of toks) {{ if (lt.some(ct => ct === wt || (wt.length >= 4 && ct.length >= 4 && (ct.startsWith(wt.slice(0, 4)) || wt.startsWith(ct.slice(0, 4)))))) hit++; }} const sc = (hit / toks.length) + (m ? 0.25 : 0); if ((hit / toks.length) >= 0.5 && sc > bestSc) {{ bestSc = sc; best = el; }} }} if (best) return best; }} }} %s return null; }})(%s, %s, %d)`,
 		sel_extra,
+		dz_fb,
 		ab_json_quote(strings.to_lower(strings.trim_space(role), context.temp_allocator)),
 		ab_json_quote(strings.to_lower(strings.trim_space(name), context.temp_allocator)),
 		nth,

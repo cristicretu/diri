@@ -330,6 +330,7 @@ Cmd_Item_Kind :: enum {
 	Open_Closed_Note, // a closed note (notes_closed.odin), search_idx = its index
 	Schedule,         // schedules_ui.odin
 	Restart_Update,   // update_ready.odin
+	Whats_New,        // whats_new.odin
 	Rename_Session,   // session_rename.odin
 	Add_Agent,        // enters the ⌘K agents page (agent_palette.odin)
 	Agent_Item,       // a row on that page
@@ -1466,6 +1467,7 @@ focus_split_pane :: proc(app: ^App_State, si, pi: int) {
 	if prev_si != si {
 		save_current_scroll_positions(app)
 	}
+	side_panes_focus_leaving(app, sp, pi) // side_panes.odin: a page's selection, read as focus leaves it
 	sp.focused = pi
 	idx := sp.panes[pi]
 	if idx < 0 || idx >= app.agent_count do return
@@ -2229,7 +2231,7 @@ edit_queued_message_in_composer :: proc(app: ^App_State, thread_id: string, qidx
 
 	q := &th.queued[qidx]
 	qid := strings.clone(q.id, context.temp_allocator)
-	prompt_copy := strings.clone(q.prompt, context.temp_allocator)
+	prompt_copy := strings.clone(prompt_strip_side(q.prompt), context.temp_allocator) // side_panes.odin: sent again if still current
 
 	// Load queued prompt + attachments back into composer cleanly!
 	field_clear(&app.composer_field)
@@ -2254,6 +2256,7 @@ submit_prompt :: proc(app: ^App_State, prompt_in: string, open_in_split: bool = 
 	if len(prompt) > 0 && msg_edit_submit(app, prompt) do return // editing a sent prompt (message_actions.odin)
 	if len(prompt) == 0 && len(app.composer_attachments) == 0 do return
 	if len(prompt) == 0 do prompt = "Review the attached files."
+	prompt = side_panes_attach(app, prompt) // what the split shows beside this chat (side_panes.odin)
 	launchers_record_use(&app.launchers, "gui:chat")
 	split_draft_note_submit(app)
 	home_draft_note_start(app)
@@ -3004,7 +3007,7 @@ build_command_entries :: proc(app: ^App_State, query: string, out: ^[48]Cmd_Entr
 	if remote_palette_active(app) do return remote_palette_entries(app, query, out)
 	if folder_palette_active(app) do return folder_palette_entries(app, query, out)
 	n := 0
-	actions := [11]struct {
+	actions := [12]struct {
 		kind: Cmd_Item_Kind,
 		key:  Str_Id,
 		sc:   Key_Cmd, // its keys, from keybindings.odin
@@ -3020,6 +3023,7 @@ build_command_entries :: proc(app: ^App_State, query: string, out: ^[48]Cmd_Entr
 		{.Open_Settings, .Cmd_Open_Settings, .Settings_Open},
 		{.Import_Diri1, .Cmd_Import_Diri1, .None},
 		{.Open_Onboarding, .Cmd_Welcome_Import, .None},
+		{.Whats_New, .Whats_New, .None},
 	}
 	for act in actions {
 		if act.kind == .New_Browser && !HAS_BROWSER do continue
@@ -3113,6 +3117,8 @@ execute_command :: proc(app: ^App_State, entry: Cmd_Entry, dlg_r, settings_r: Re
 		}
 	case .Restart_Update:
 		update_note_restart()
+	case .Whats_New:
+		whats_new_open(app)
 	case .Open_Onboarding:
 		welcome_open(app, true)
 	case .Import_Diri1:
@@ -3911,6 +3917,7 @@ app_frame :: proc "c" (
 		diri_os_fd_watches_rearm() // socket drained: let its next byte wake us (no level-triggered spin)
 	}
 	fam_app_tick(&g_app) // term_family_app.odin: before the sync below, which may show a new terminal in a split
+	if len(g_side_pending) > 0 do side_panes_tick(&g_app) // side_panes.odin: answers waiting on a page read
 	daemon_reconnect_tick() // daemon_handoff.odin: reconnects only after a lost connection
 	if len(g_app.client.provisional) > 0 do send_instant_tick(&g_app.client)
 	if g_app.client.connected {
@@ -4106,6 +4113,7 @@ app_frame :: proc "c" (
 	col_x, col_w, _ := chat_column_rect(chat_wrap_sheet(chat_sheet, width, height), is_home)
 
 	comp_h := composer_desired_height(&g_app.composer_field, col_w, is_home, len(g_app.composer_attachments))
+	if active_si < 0 do comp_h = composer_shown_h(comp_h, composer_h_key(is_home, g_app.active_agent, active_si)) // composer_split.odin: height springs
 	home_block_h: f32 = 32.0 + 22.0 + 112.0 + 18.0 + (32.0 * 2 + 8.0)
 	home_top_y := max(sheet.y + hdr_h + 24.0, sheet.y + (sheet.h - home_block_h) * 0.44)
 	comp_y := is_home ? (home_top_y + 54.0) : (sheet.y + sheet.h - comp_h - 18.0)
@@ -4116,7 +4124,7 @@ app_frame :: proc "c" (
 		sp := &g_app.splits[active_si]
 		split_compute_pane_layout(sp, &g_app.split_vis, sheet, hdr_h, comp_h)
 		comp_r = g_app.split_vis.pane_comp_rects[sp.focused]
-		comp_h = composer_desired_height(&g_app.composer_field, comp_r.w, false, len(g_app.composer_attachments))
+		comp_h = composer_shown_h(composer_desired_height(&g_app.composer_field, comp_r.w, false, len(g_app.composer_attachments)), composer_h_key(is_home, g_app.active_agent, active_si))
 		split_compute_pane_layout(sp, &g_app.split_vis, sheet, hdr_h, comp_h)
 		comp_r = g_app.split_vis.pane_comp_rects[sp.focused]
 		col_x = comp_r.x
@@ -4124,16 +4132,14 @@ app_frame :: proc "c" (
 	}
 	if active_si >= 0 && is_home do col_x, col_w, home_top_y, comp_h, comp_r, _ = split_draft_home_layout(&g_app, active_si, hdr_h)
 
-	btn_h: f32 = (g_app.size_tier == .Compact) ? 28.0 : 32.0
-	comp_by := comp_r.y + comp_r.h - 10.0 - btn_h
-	attach_btn_r := Rect{comp_r.x + 12, comp_by, btn_h, btn_h}
 	model_cat := model_catalog_slice()
 	cur_model := model_current(&g_app)
 	active_live := (!is_home) ? app_active_store_thread(&g_app) : nil
 	comp := thread_composer(&g_app, active_live, cur_model) // live_turns.odin
-	mode_w := max(108.0, measure_text(model_trigger_label(cur_model), 12.5, .Regular) + 52.0)
-	mode_btn_r := Rect{attach_btn_r.x + attach_btn_r.w + 4, comp_by, mode_w, btn_h}
-	send_btn_r := Rect{comp_r.x + comp_r.w - 12 - btn_h, comp_by, btn_h, btn_h}
+	comp_g := composer_geom(comp_r, g_app.size_tier, measure_text(model_trigger_label(cur_model), 12.5, .Regular)) // composer_split.odin
+	attach_btn_r := comp_g.attach
+	mode_btn_r := comp_g.model
+	send_btn_r := comp_g.send
 
 	lg: Launchpad_Geom
 	if is_home {
@@ -4315,10 +4321,16 @@ app_frame :: proc "c" (
 			welcome_open(&g_app, true)
 			continue
 		}
+		if ev.kind == .Key_Down && ev.key == .Menu_Whats_New { // Help › What's New (whats_new.odin)
+			if theme_editor_is_open() { g_te.open = false; g_themes.preview_on = false; themes_bump() }
+			whats_new_open(&g_app)
+			continue
+		}
 		if mcpx_ask_event(&g_app, ev) do continue // mcpx_ask.odin: an agent's MCP server change waits for Allow / Deny
 		if keys_capture_event(&g_app, ev) do continue // keys_settings.odin: Settings › Keyboard is waiting for a key
 		if rename_event(&g_app, ev) do continue // session_rename.odin: the name being edited comes first
 		if zoom_event(&g_app, ev) do continue // attachment_zoom.odin: an image open full-window is modal
+		if whats_new_event(&g_app, ev) do continue // whats_new.odin: the release notes, modal while open
 		if history_event(&g_app, ev) do continue // ⌘Y session history: modal while open
 		if theme_editor_event(&g_app, ev, width, height) do continue // theme editor (theme_editor.odin)
 		if canvas_event(&g_app, ev, cfr) { // canvas.odin: pinch, pan and keys over the plane of sessions
@@ -5925,6 +5937,8 @@ app_frame :: proc "c" (
 						break
 					}
 				}
+			} else if !active_no_composer && cvoice_click(&g_app, &g_app.composer_voice_hit, ev.x, ev.y) {
+				// before "+": while dictating, its place is the ✕ (composer_voice.odin)
 			} else if !active_no_composer && rect_contains(attach_btn_r, ev.x, ev.y) {
 				fbuf: [4096]u8
 				fn := diri_os_pick_files(raw_data(fbuf[:]), i32(len(fbuf)))
@@ -5932,7 +5946,6 @@ app_frame :: proc "c" (
 					_ = composer_attach_files_from_blob(&g_app, string(fbuf[:fn]))
 				}
 				g_app.beh.focused_id = ID_COMPOSER_INPUT
-			} else if !active_no_composer && cvoice_click(&g_app, &g_app.composer_voice_hit, ev.x, ev.y) {
 			} else if !active_no_composer && rect_contains(mode_btn_r, ev.x, ev.y) {
 				if behavior_open_overlay(&g_app.beh, Overlay_Layer{
 					id = ID_MODE_MENU, kind = .Dropdown,
@@ -6220,6 +6233,7 @@ app_frame :: proc "c" (
 	anim |= spring_step(&g_app.peek_sp, dt, 0.16)
 	anim |= spring_step(&g_app.overlay_scale, dt, 0.13)
 	anim |= spring_step(&g_app.send_btn_scale, dt, 0.10)
+	anim |= composer_height_step(dt) // composer_split.odin
 	anim |= update_note_frame(&g_app, lay.sidebar_full_w - 24.0, dt) // update_ready.odin
 
 	sm = size_metrics(g_app.size_tier)
@@ -6317,6 +6331,7 @@ app_frame :: proc "c" (
 	chat_sheet, comp_pane_r, comp_pane_vis = cua_computer_split_sheet(sheet, active_si < 0 ? active_tid : "")
 	col_x, col_w, g_app.reply_inset = chat_column_rect(chat_wrap_sheet(chat_sheet, width, height), is_home)
 	comp_h = composer_desired_height(&g_app.composer_field, col_w, is_home, len(g_app.composer_attachments))
+	if active_si < 0 do comp_h = composer_shown_h(comp_h, composer_h_key(is_home, g_app.active_agent, active_si))
 	home_block_h = f32(32.0 + 22.0 + 112.0 + 18.0 + (32.0 * 2 + 8.0))
 	home_top_y = max(sheet.y + hdr_h + 24.0, sheet.y + (sheet.h - home_block_h) * 0.44)
 	comp_r = Rect{col_x, is_home ? (home_top_y + 54.0) : (sheet.y + sheet.h - comp_h - 18.0), col_w, comp_h}
@@ -6331,7 +6346,7 @@ app_frame :: proc "c" (
 		sp := &g_app.splits[active_si]
 		split_compute_pane_layout(sp, &g_app.split_vis, sheet, hdr_h, comp_h)
 		comp_r = g_app.split_vis.pane_comp_rects[sp.focused]
-		comp_h = composer_desired_height(&g_app.composer_field, comp_r.w, false, len(g_app.composer_attachments))
+		comp_h = composer_shown_h(composer_desired_height(&g_app.composer_field, comp_r.w, false, len(g_app.composer_attachments)), composer_h_key(is_home, g_app.active_agent, active_si))
 		split_compute_pane_layout(sp, &g_app.split_vis, sheet, hdr_h, comp_h)
 		comp_r = g_app.split_vis.pane_comp_rects[sp.focused]
 		col_x = comp_r.x
@@ -6425,7 +6440,7 @@ app_frame :: proc "c" (
 	}
 
 	mx, my := g_app.mouse_x, g_app.mouse_y
-	blocked := g_app.beh.overlay_count > 0 || history_is_open() || zoom_is_open()
+	blocked := g_app.beh.overlay_count > 0 || history_is_open() || zoom_is_open() || whats_new_is_open()
 
 	// Fluid Hover: Sidebar (pinned OR peeked!) + Dia Split Hover Popover detection
 	sb_hit_r: Rect
@@ -6613,6 +6628,8 @@ app_frame :: proc "c" (
 		}
 	}
 	if !blocked && cursor == .Arrow && zoom_hovering_thumb(mx, my) do cursor = .Pointer // attachment_zoom.odin
+	if !blocked && cursor == .Arrow && update_note_back_hover(mx, my) do cursor = .Pointer // update_ready.odin: "Updated" opens What's New
+	if wk, on := whats_new_cursor(mx, my); on do cursor = wk // whats_new.odin
 	if ck, on := canvas_cursor(mx, my); on && !blocked do cursor = ck // canvas.odin
 	diri_os_set_cursor(i32(cursor))
 
@@ -6782,14 +6799,18 @@ app_frame :: proc "c" (
 						defer if is_foc do chat_find_note_runs(mi, &g_app.words_wi, f_run0, f_seg0)
 						if m.from_user {
 							max_bw := min(p_col_w * 0.80, 420.0)
-							tw := min(measure_text(m.text, sm.body_pt, .Regular), max(60.0, max_bw - 24.0))
-							_, th_h := measure_text_wrapped(m.text, tw + 1, sm.body_pt, 20.0, .Regular)
+							u_text := prompt_strip_side(m.text) // side_panes.odin: its block is a caption
+							tw := min(measure_text(u_text, sm.body_pt, .Regular), max(60.0, max_bw - 24.0))
+							_, th_h := measure_text_wrapped(u_text, tw + 1, sm.body_pt, 20.0, .Regular)
+							cap_w, cap_h := side_caption_measure(m.text, max(60.0, max_bw - 24.0), sm.body_pt)
+							tw = max(tw, cap_w)
 							bw := min(max_bw, tw + 24.0)
-							bh := th_h + 16.0
+							bh := th_h + cap_h + 16.0
 							br := Rect{p_col_x + p_col_w - bw, cy, bw, bh}
 							draw_surface(&dl, br, 2, 14.0, &th, 0)
-							user_sp := [1]Words_Span{{text = m.text}}
+							user_sp := [1]Words_Span{{text = u_text}}
 							words_layout_or_draw_spans(&dl, user_sp[:], br.x + 12, br.y + 8, max(40, br.w - 24), sm.body_pt, 20.0, .Regular, th.text, &th, wi_ptr, sel_ptr)
+							side_caption_draw(&dl, m.text, br.x + 12, br.y + 8 + th_h, max(40, br.w - 24), sm.body_pt, &th)
 							cy += bh + 14.0
 						} else {
 							mspec := model_spec_by_id(len(m.model_id) > 0 ? m.model_id : p_live.model_id)
@@ -6960,6 +6981,7 @@ app_frame :: proc "c" (
 
 			col_x, col_w, g_app.reply_inset = chat_column_rect(chat_wrap_sheet(chat_sheet, width, height), is_home)
 			comp_h = composer_desired_height(&g_app.composer_field, col_w, is_home, len(g_app.composer_attachments))
+			if active_si < 0 do comp_h = composer_shown_h(comp_h, composer_h_key(is_home, g_app.active_agent, active_si))
 			comp_r = Rect{col_x, is_home ? (home_top_y + 54.0) : (sheet.y + sheet.h - comp_h - 18.0), col_w, comp_h}
 			lg = compute_launchpad_geom(&g_app, col_x, col_w, home_top_y, comp_r.y + comp_r.h)
 			if active_si >= 0 do col_x, col_w, home_top_y, comp_h, comp_r, lg = split_draft_home_layout(&g_app, active_si, hdr_h)
@@ -7120,7 +7142,8 @@ app_frame :: proc "c" (
 								u_body := user_bubble_body(m.text)
 								_ = has_m
 								u_clip := clip_push(&dl, br) // nothing draws outside the bubble
-								user_text_layout(&dl, u_body, br.x + 14, br.y + 9 + uq_h, max(60.0, max_bw - 28.0), sm.body_pt, lh, th.text, &th, &g_app.words_wi, &g_app.words_sel) // measured width (bubble_text.odin)
+								_, u_txt_h := user_text_layout(&dl, u_body, br.x + 14, br.y + 9 + uq_h, max(60.0, max_bw - 28.0), sm.body_pt, lh, th.text, &th, &g_app.words_wi, &g_app.words_sel) // measured width (bubble_text.odin)
+								side_caption_draw(&dl, m.text, br.x + 14, br.y + 9 + uq_h + u_txt_h, max(40, br.w - 28), sm.body_pt, &th) // side_panes.odin
 								dl.clip = u_clip
 							}
 							cy += bh + USER_TURN_GAP
@@ -7130,7 +7153,7 @@ app_frame :: proc "c" (
 							if mi + 1 < len(active_live.messages) && !active_live.messages[mi + 1].from_user {
 								paired = active_live.messages[mi + 1].text
 							}
-							msg_scroller_record_item(&g_app.msg_scroller, mi, msg_y_start + g_app.chat_scroll.offset - chat_vp.y, att_h + bh, m.text, paired)
+							msg_scroller_record_item(&g_app.msg_scroller, mi, msg_y_start + g_app.chat_scroll.offset - chat_vp.y, att_h + bh, prompt_strip_side(m.text), paired)
 						} else {
 							// Group-chat author: logo in the left gutter on the first reply of a run (msg_header.odin)
 							rx, rw := col_x + g_app.reply_inset, col_w - g_app.reply_inset // chat_column.odin
@@ -7868,6 +7891,7 @@ app_frame :: proc "c" (
 	anim |= rename_frame_end(&g_app, out_ime_rect) // session_rename.odin
 	anim |= chat_find_frame_end(&g_app, out_ime_rect) // chat_find.odin
 	anim |= history_draw(&dl, &g_app, &th, width, height, dt, out_ime_rect) // ⌘Y session history
+	anim |= whats_new_draw(&dl, &g_app, &th, width, height, dt) // whats_new.odin
 	anim |= theme_editor_draw(&dl, &g_app, &th, width, height, dt, out_ime_rect) // theme editor
 	anim |= zoom_frame(&dl, &th, width, height, dt) // attachment_zoom.odin: over everything
 	anim |= tip_frame_end(g_app.elapsed_sec, dt, g_app.mouse_down)
@@ -8440,6 +8464,9 @@ main :: proc() {
 			if os.args[i] == "--render-home-send" && i + 1 < len(os.args) { // home_send_render.odin
 				os.exit(home_send_render_main(os.args[i + 1:]))
 			}
+		}
+		if os.args[i] == "--render-whats-new" && i + 2 < len(os.args) { // whats_new_render.odin
+			os.exit(whats_new_render_main(os.args[i + 1:]))
 		}
 		if os.args[i] == "--render-update-wave" && i + 1 < len(os.args) { // update_wave_render.odin
 			os.exit(update_wave_render_main(os.args[i + 1:]))
