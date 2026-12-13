@@ -163,6 +163,7 @@ Journal_User_Rec :: struct {
 	host, rcwd, origin: string,
 	turn:               bool, // written by the daemon as it starts the turn (assistant jid = jid + ".a")
 	ts:                 i64,
+	from:               string, // not the person's: a reply from this session, posted in the chat (group_chat.odin)
 }
 
 @(private = "file")
@@ -189,6 +190,7 @@ journal_user_line :: proc(r: Journal_User_Rec, allocator := context.temp_allocat
 	jw_kv(&sb, "host", r.host)
 	jw_kv(&sb, "rcwd", r.rcwd)
 	jw_kv(&sb, "org", r.origin)
+	jw_kv(&sb, "from", r.from)
 	if len(r.attachments) > 0 {
 		strings.write_string(&sb, ",\"atts\":[")
 		for a, i in r.attachments {
@@ -426,6 +428,7 @@ journal_daemon_turn_begin :: proc(d: ^Daemon, th: ^Store_Thread, user_idx, asst_
 		tid = th.id, jid = jid, text = um.text, model = th.model_id, attachments = um.attachments[:],
 		group_path = gpath, group_idx = th.group_idx, cwd = th.cwd, parent = th.parent_id,
 		host = th.host, rcwd = th.remote_cwd, origin = th.origin, turn = true, ts = diri_now_unix(),
+		from = um.from_user ? "" : um.mention.child_thread_id,
 	})
 	_ = journal_append(j.threads_fd, line, .Fsync, &j.stats)
 	// Title so far (provisional) for history, until the generated one arrives.
@@ -668,6 +671,7 @@ journal_daemon_reopen :: proc(d: ^Daemon, tid: string) {
 Jr_Msg :: struct {
 	jid:         string,
 	from_user:   bool,
+	from:        string, // a reply posted by this session that started a turn (Journal_User_Rec.from)
 	text:        [dynamic]u8,
 	steps:       [dynamic]string,
 	atts:        []string,
@@ -793,7 +797,9 @@ jr_apply_record :: proc(jr: ^Journal_Replay, obj: json.Object) {
 		t.group_idx = json_obj_int(obj, "gi", t.group_idx)
 		m, have := jr.by_jid[jid]
 		if !have {
-			m = jr_new_msg(jr, t, jid, true)
+			from := jr_str(jr, obj, "from")
+			m = jr_new_msg(jr, t, jid, len(from) == 0)
+			m.from = from
 			strings_append(&m.text, json_obj_str(obj, "text", ""))
 			m.model = jr_str(jr, obj, "m")
 			m.ts = ts
@@ -953,6 +959,9 @@ jr_store_msg :: proc(m: ^Jr_Msg) -> Store_Message {
 	}
 	for s in m.steps do append(&sm.steps, strings.clone(s))
 	for a in m.atts do append(&sm.attachments, strings.clone(a))
+	if len(m.from) > 0 {
+		sm.mention = Message_Mention_Info{is_cross_agent = true, child_thread_id = strings.clone(m.from)}
+	}
 	return sm
 }
 
@@ -1058,7 +1067,7 @@ journal_apply :: proc(jr: ^Journal_Replay, st: ^Store_State, running: map[string
 			th.running = false
 		}
 		for m in jt.msgs {
-			if m.from_user || m.ended do continue
+			if m.from_user || m.ended || len(m.from) > 0 do continue // replies, and what started a turn
 			mi := journal_find_msg(th, m.jid)
 			if mi >= 0 && th.messages[mi].worked_secs > 0 do continue // the snapshot saw it finish
 			append(&res.interrupted, Journal_Interrupted{strings.clone(th.id, context.temp_allocator), strings.clone(m.jid, context.temp_allocator)})

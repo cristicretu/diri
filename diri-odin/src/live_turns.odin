@@ -303,14 +303,16 @@ send_wants_steer :: proc(d: ^Daemon, mode: string) -> bool {
 daemon_submit :: proc(
 	d: ^Daemon, tidx: int, spec: Model_Spec, prompt, cwd: string, atts: []string,
 	steer := false, is_new := false, by := "", cli_prompt := "",
+	prompt_at := -1, // answers a reply already in the chat (daemon_relay_turn, group_chat.odin)
 ) -> Send_Choice {
+	if len(by) == 0 && prompt_at < 0 do d.state.threads[tidx].relay_held = false // the person (or a schedule) speaks again
 	th := &d.state.threads[tidx]
 	choice := live_choose(d, th, spec, cwd, steer)
 	turn_by := fam_turn_by(d, th, by, steer)
 	// Replies posted here for this agent go in front of what it is sent (group_chat.odin).
-	relayed := group_relay_prompt(&d.state, tidx, len(cli_prompt) > 0 ? cli_prompt : prompt)
+	relayed := prompt_at >= 0 ? prompt : group_relay_prompt(&d.state, tidx, len(cli_prompt) > 0 ? cli_prompt : prompt)
 	if choice == .Live {
-		if live_send(d, tidx, spec, prompt, cwd, atts, turn_by, relayed) {
+		if live_send(d, tidx, spec, prompt, cwd, atts, turn_by, relayed, prompt_at) {
 			group_relay_taken(&d.state, th.id)
 			return .Live
 		}
@@ -319,17 +321,18 @@ daemon_submit :: proc(
 		if choice == .Live do choice = .Queue // it is between two turns
 	}
 	if choice == .Queue {
+		if prompt_at >= 0 do return choice // never queued: daemon_relay_pump tries again when the turn ends
 		_ = daemon_enqueue_message(d, tidx, spec, prompt, cwd, atts, by)
 	} else {
 		group_relay_taken(&d.state, th.id)
-		daemon_launch_thread_turn(d, tidx, spec, prompt, cwd, atts, is_new, cli_prompt_override = relayed, turn_by = turn_by)
+		daemon_launch_thread_turn(d, tidx, spec, prompt, cwd, atts, is_new, cli_prompt_override = relayed, turn_by = turn_by, prompt_at = prompt_at)
 	}
 	return choice
 }
 
 // Writes the message to the running process and shows it in the chat. False = nothing was sent.
 @(private = "file")
-live_send :: proc(d: ^Daemon, tidx: int, spec: Model_Spec, prompt, cwd: string, atts: []string, turn_by, cli_prompt: string) -> bool {
+live_send :: proc(d: ^Daemon, tidx: int, spec: Model_Spec, prompt, cwd: string, atts: []string, turn_by, cli_prompt: string, prompt_at := -1) -> bool {
 	th := &d.state.threads[tidx]
 	ji := daemon_find_job(d, th.id)
 	if ji < 0 do return false
@@ -361,7 +364,7 @@ live_send :: proc(d: ^Daemon, tidx: int, spec: Model_Spec, prompt, cwd: string, 
 		return false
 	}
 	fam_turn_started(th, turn_by)
-	m.idx = daemon_append_turn(d, th, spec, prompt, cwd, atts, {}, false)
+	m.idx = daemon_append_turn(d, th, spec, prompt, cwd, atts, {}, false, prompt_at)
 	th.running = true
 	l.idle = false
 	l.idle_ms = 0
@@ -517,6 +520,7 @@ live_settle :: proc(d: ^Daemon, job: ^Daemon_Job, next_is_new: bool) {
 	// background work ends (live_finish no longer does it).
 	th = daemon_deliver_to_parent(d, job)
 	fam_turn_finished(d, th, job)
+	th.relay_check = true // group_chat.odin
 	l.drain = len(th.queued) > 0 && !job.stopped_by_user && th.limit.resume_at == 0
 	daemon_save_state(d)
 	daemon_broadcast_done(d, th, job.msg_idx)
@@ -534,6 +538,7 @@ live_finish :: proc(d: ^Daemon, job: ^Daemon_Job) -> (drain_tid: string) {
 	th.running = false
 	th.updated_at = diri_now_unix()
 	job.exit_code = 0 // the reply went to the parent when the turn ended (live_settle)
+	th.relay_check = true // the process held the next turn back (group_chat.odin)
 	ask_on_job_gone(d, job)
 	daemon_save_state(d)
 	daemon_broadcast_done(d, th, job.msg_idx)

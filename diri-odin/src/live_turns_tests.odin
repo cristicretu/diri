@@ -559,3 +559,96 @@ test_live_child_reply_reaches_parent_at_turn_end :: proc(t: ^testing.T) {
 	p = &d.state.threads[store_find_thread(&d.state, "t-parent")]
 	testing.expect_value(t, len(p.messages), 1)
 }
+
+// A reply posted in this chat by a session its agent started.
+@(private = "file")
+post_relay :: proc(d: ^Daemon, text: string) {
+	th := &d.state.threads[store_find_thread(&d.state, "t-live")]
+	append(&th.messages, Store_Message{text = strings.clone(text), model_id = strings.clone("gpt-6.2-astra"), mention = Message_Mention_Info{
+		is_cross_agent = true, relay = true, child_thread_id = strings.clone("t-kid"), parent_thread_id = strings.clone("t-live"),
+	}})
+	th.relay_check = true
+}
+
+// The agent is mid-turn when a reply arrives: nothing interrupts it. Its turn ends (subagents run
+// on, so the process stays): the reply goes in as the next message, with no message in the
+// person's name, and the agent's answer follows the reply in the chat.
+@(test)
+test_relay_waits_for_the_turn_then_goes_in :: proc(t: ^testing.T) {
+	defer free_all(context.temp_allocator)
+	l: Live_Test
+	_, _ = live_test_begin(&l)
+	defer live_test_end(&l)
+	d := &l.d
+	append(&d.state.threads, Store_Thread{id = strings.clone("t-kid"), title = strings.clone("Check the tests"), parent_id = strings.clone("t-live"), group_idx = -1})
+	feed(&l, replay("m-one"))
+	started := AGENT_STARTED
+	feed(&l, ..started[:])
+
+	post_relay(d, "All 12 pass.")
+	daemon_relay_pump(d)
+	testing.expect_value(t, live_test_written(&l), "")
+
+	feed(&l, says("Started the check."), TURN_OVER)
+	daemon_relay_pump(d)
+	w := live_test_written(&l)
+	testing.expect(t, strings.contains(w, "All 12 pass.") && strings.contains(w, `\"Check the tests\" (Diri session t-kid) finished`), w)
+	th := &d.state.threads[store_find_thread(&d.state, "t-live")]
+	testing.expect_value(t, len(th.messages), 4) // one, the first answer, the reply, the answer to come
+	for &m in th.messages[1:] do testing.expect(t, !m.from_user, "nothing in the person's name")
+	testing.expect(t, !th.messages[2].mention.relay, "the agent has it")
+	testing.expect(t, th.running, "its turn is on")
+	testing.expectf(t, strings.has_suffix(th.messages[3].jid, ".a") && th.messages[2].jid == th.messages[3].jid[:len(th.messages[3].jid) - 2], "the turn answers the reply: %s %s", th.messages[2].jid, th.messages[3].jid)
+	k := strings.clone(th.messages[2].jid, context.temp_allocator)
+	testing.expect(t, strings.contains(w, k), "the agent's echo finds the turn")
+
+	// Once only.
+	th.relay_check = true
+	daemon_relay_pump(d)
+	testing.expect_value(t, live_test_written(&l), "")
+}
+
+// Stop holds replies until the person writes; that message carries them in front of it.
+@(test)
+test_relay_held_after_stop :: proc(t: ^testing.T) {
+	defer free_all(context.temp_allocator)
+	l: Live_Test
+	_, _ = live_test_begin(&l)
+	defer live_test_end(&l)
+	d := &l.d
+	spec := model_spec_by_id("claude-opus-5-5")
+	feed(&l, replay("m-one"))
+	started := AGENT_STARTED
+	feed(&l, ..started[:])
+	feed(&l, says("On it."), TURN_OVER)
+	d.state.threads[0].relay_held = true // what Stop leaves (daemon_stop_thread)
+
+	post_relay(d, "Done: 3 files.")
+	daemon_relay_pump(d)
+	testing.expect_value(t, live_test_written(&l), "")
+	testing.expect(t, d.state.threads[0].messages[len(d.state.threads[0].messages) - 1].mention.relay, "still owed")
+
+	testing.expect_value(t, daemon_submit(d, 0, spec, "what did it find?", "", nil), Send_Choice.Live)
+	w := live_test_written(&l)
+	testing.expect(t, strings.contains(w, "Done: 3 files.") && strings.contains(w, "what did it find?"), w)
+	th := &d.state.threads[0]
+	testing.expect(t, !th.relay_held, "the person spoke")
+	testing.expect_value(t, th.messages[len(th.messages) - 2].text, "what did it find?") // the chat shows only what they typed
+	testing.expect_value(t, group_relay_due(th), -1)
+}
+
+// The person's queued message goes before a reply turn.
+@(test)
+test_relay_after_the_persons_queue :: proc(t: ^testing.T) {
+	defer free_all(context.temp_allocator)
+	l: Live_Test
+	_, _ = live_test_begin(&l)
+	defer live_test_end(&l)
+	d := &l.d
+	feed(&l, replay("m-one"), says("Hi."), TURN_OVER)
+	th := &d.state.threads[0]
+	append(&th.queued, Queued_Message{id = strings.clone("q1"), prompt = strings.clone("next"), model_id = strings.clone("claude-opus-5-5")})
+	post_relay(d, "Ready.")
+	testing.expect(t, !daemon_relay_turn(d, 0), "the queue first")
+	testing.expect(t, d.state.threads[0].messages[len(d.state.threads[0].messages) - 1].mention.relay, "still owed")
+}

@@ -104,8 +104,8 @@ group_settle_child_turn :: proc(s: ^Store_State, child_id: string, text: string,
 	if bi < 0 do return false
 	m := &s.threads[pi].messages[bi]
 	group_settle_block(m, text, worked_secs, err)
-	// An agent tagged it: that agent gets the reply with its next turn. The person's own tags don't.
-	m.mention.relay = m.mention.reply_to_sender != "You" && len(strings.trim_space(text)) > 0
+	// An agent tagged it: that agent gets the reply, or the failure. The person's own tags only show.
+	m.mention.relay = m.mention.reply_to_sender != "You" && (len(strings.trim_space(text)) > 0 || len(err) > 0)
 	s.threads[pi].updated_at = diri_now_unix()
 	return true
 }
@@ -139,26 +139,43 @@ group_pending_children :: proc(pth: ^Store_Thread, allocator := context.temp_all
 }
 
 // ── Replies back to the agent that asked ─────────────────────────────────────
-// A chat's agent doesn't read its own timeline: a reply posted in it by a session the agent opened
-// or tagged reaches the agent with its next turn, ahead of what starts that turn. So the agent has
-// no reason to sit in diri_wait_for_session, and the person can keep talking to it meanwhile.
+// A chat or terminal an agent opens (diri_open_session), messages or tags is that agent's background
+// task, the way Claude Code's background agents are. Its reply is posted in the agent's chat with
+// `mention.relay` set, and the agent gets it as input, without anyone waiting:
+//   - the agent is idle: a turn starts at once, answering the posted reply (nothing is added in the
+//     person's name);
+//   - the agent is in a turn: when that turn ends; replies that arrived meanwhile go in one turn;
+//   - the person's queued message goes first and carries them in front of it (group_relay_prompt);
+//   - the person pressed Stop: they wait for the person's next message (Store_Thread.relay_held);
+//   - paused for a usage limit: they go with the turn that resumes it;
+//   - the agent waited for that reply and got it (diri_wait_for_session): not again (relay_taken).
+// Replies to the person's own @tags only show. Failures are relayed too: an agent must learn that
+// what it started won't answer.
+// Terminal parents get theirs typed in instead (fam_turn_finished, term_family.odin).
 
 GROUP_RELAY_MAX :: 8 * 1024 // per reply; the rest is in the session
 
-// `base` with the replies this thread's agent hasn't read put in front. `base` as it is when there
-// are none. group_relay_taken marks them read once the agent has them.
-group_relay_prompt :: proc(s: ^Store_State, tidx: int, base: string, allocator := context.temp_allocator) -> string {
+// Index of the latest reply this thread's agent hasn't had, -1 when none.
+group_relay_due :: proc(th: ^Store_Thread) -> int {
+	for i := len(th.messages) - 1; i >= 0; i -= 1 {
+		m := &th.messages[i]
+		if m.mention.relay && !m.mention.pending do return i
+	}
+	return -1
+}
+
+// The replies this thread's agent hasn't had, framed with who sent them. "" when none.
+group_relay_text :: proc(s: ^Store_State, tidx: int, allocator := context.temp_allocator) -> string {
 	th := &s.threads[tidx]
 	sb: strings.Builder
 	n := 0
 	for &m in th.messages {
 		if !m.mention.relay || m.mention.pending do continue
 		txt := strings.trim_space(m.text)
+		if m.mention.failed do txt = fmt.tprintf("It could not reply: %s", len(m.mention.error_text) > 0 ? m.mention.error_text : "it stopped")
 		if len(txt) == 0 do continue
-		if n == 0 {
-			strings.builder_init(&sb, allocator)
-			strings.write_string(&sb, "[Replies from sessions you opened or tagged, posted in this chat since your last turn:]\n")
-		}
+		if n == 0 do strings.builder_init(&sb, allocator)
+		else do strings.write_string(&sb, "\n\n")
 		n += 1
 		cid := m.mention.child_thread_id
 		title := ""
@@ -169,19 +186,65 @@ group_relay_prompt :: proc(s: ^Store_State, tidx: int, base: string, allocator :
 			for end > 0 && (txt[end] & 0xC0) == 0x80 do end -= 1
 			txt = txt[:end]
 		}
-		strings.write_byte(&sb, '\n')
 		strings.write_string(&sb, fam_frame_message(.Finished, title, cid, txt))
 		if cut do strings.write_string(&sb, "\n(Cut short here: diri_read_session has the rest.)")
-		strings.write_byte(&sb, '\n')
 	}
-	if n == 0 do return base
-	strings.write_string(&sb, "\n[Message:]\n")
-	strings.write_string(&sb, base)
-	return strings.to_string(sb)
+	return n > 0 ? strings.to_string(sb) : ""
 }
 
-group_relay_taken :: proc(s: ^Store_State, thread_id: string) {
-	if ti := store_find_thread(s, thread_id); ti >= 0 do for &m in s.threads[ti].messages do m.mention.relay = false
+// `base` with the replies this thread's agent hasn't had in front, for a message that starts a turn
+// anyway. `base` itself when there are none. group_relay_taken once the agent has it.
+group_relay_prompt :: proc(s: ^Store_State, tidx: int, base: string, allocator := context.temp_allocator) -> string {
+	r := group_relay_text(s, tidx, allocator)
+	if len(r) == 0 do return base
+	return strings.concatenate({"[Replies from sessions you started, posted in this chat since your last turn:]\n\n", r, "\n\n[Message:]\n", base}, allocator)
+}
+
+// The agent has them. `child_id` != "": only that session's.
+group_relay_taken :: proc(s: ^Store_State, thread_id: string, child_id := "") {
+	ti := store_find_thread(s, thread_id)
+	if ti < 0 do return
+	for &m in s.threads[ti].messages {
+		if len(child_id) > 0 && m.mention.child_thread_id != child_id do continue
+		m.mention.relay = false
+	}
+}
+
+// A reply for `thread_id`'s agent was posted, or one of its turns ended: daemon_relay_pump looks.
+group_relay_check :: proc(s: ^Store_State, thread_id: string) {
+	if ti := store_find_thread(s, thread_id); ti >= 0 do s.threads[ti].relay_check = true
+}
+
+// Daemon loop, after finished turns and queue drains: starts the turns that answer posted replies.
+daemon_relay_pump :: proc(d: ^Daemon) {
+	for i := 0; i < len(d.state.threads); i += 1 {
+		if !d.state.threads[i].relay_check do continue
+		d.state.threads[i].relay_check = false
+		id := strings.clone(d.state.threads[i].id, context.temp_allocator)
+		daemon_relay_turn(d, i)
+		i = store_find_thread(&d.state, id) // a turn may move threads
+		if i < 0 do i = -1
+	}
+}
+
+// Starts a turn answering the replies `tidx`'s agent hasn't had, when nothing comes first.
+daemon_relay_turn :: proc(d: ^Daemon, tidx: int) -> bool {
+	th := &d.state.threads[tidx]
+	at := group_relay_due(th)
+	if at < 0 || th.relay_held || th.closed_bg || th.running || th.limit.resume_at > 0 do return false
+	for &q in th.queued do if len(q.by) == 0 do return false // the person's message goes first and takes them
+	spec := model_spec_by_id(len(th.model_id) > 0 ? th.model_id : DEFAULT_MODEL_ID)
+	// The effort its process runs at, if one is up (the app keeps the person's choice); else the CLI's.
+	if ji := daemon_find_job(d, th.id); ji >= 0 do spec.effort = d.jobs[ji].live.effort
+	cwd := strings.clone(th.cwd, context.temp_allocator)
+	if live_choose(d, th, spec, cwd, false) == .Queue do return false // a turn of its own is still on
+	text := group_relay_text(&d.state, tidx)
+	if len(text) == 0 {
+		group_relay_taken(&d.state, th.id)
+		return false
+	}
+	_ = daemon_submit(d, tidx, spec, text, cwd, nil, prompt_at = at)
+	return true
 }
 
 // Leading "@Handle " tokens of a prompt, for a short title and quote preview.
