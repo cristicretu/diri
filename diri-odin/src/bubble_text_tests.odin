@@ -71,6 +71,45 @@ test_bubble_height_equals_drawn_text :: proc(t: ^testing.T) {
 	}
 }
 
+// The same in a split pane, which has its own bubble metrics. It used to measure with the
+// 32-line buffer and draw with no cap, so a long prompt spilled past its bubble onto the reply.
+@(test)
+test_split_bubble_height_equals_drawn_text :: proc(t: ^testing.T) {
+	sync.mutex_lock(&g_dterm_test_mu)
+	defer sync.mutex_unlock(&g_dterm_test_mu)
+	defer free_all(context.temp_allocator)
+	if !diri_os_headless_init(2.0, 1.0) do return
+	th := theme_build(.Neutral, true, false)
+	quads := make([]Quad, 60000)
+	defer delete(quads)
+	pt: f32 = 14.0
+	plain := strings.repeat("the swipe should stop once the title is fully visible and give a little trackpad feedback there ", 24, context.temp_allocator)
+	for text in ([2]string{bt_fixture(), plain}) {
+		first_h: f32 = -1
+		widths := [?]f32{300, 520, 900, 300} // the last one is a resize back to the first width
+		for col_w, wi in widths {
+			bw, bh, wrap_w := split_user_bubble_size(text, col_w, pt)
+			if wi == 0 do first_h = bh
+			if wi == len(widths) - 1 do testing.expect_value(t, bh, first_h)
+			dl := Draw_List{quads = raw_data(quads), cap = i32(len(quads))}
+			x, y := SPLIT_BUBBLE_PAD_X, SPLIT_BUBBLE_PAD_Y
+			_, drawn_h := user_text_layout(&dl, text, x, y, wrap_w, pt, SPLIT_BUBBLE_LH, th.text, &th)
+			testing.expectf(t, drawn_h + 2 * y == bh, "width %v: bubble %v, text %v", col_w, bh, drawn_h)
+			if wi == 0 do testing.expectf(t, drawn_h / SPLIT_BUBBLE_LH > 32, "narrow pane wraps past the old 32-line buffer: %v", drawn_h / SPLIT_BUBBLE_LH)
+			lo, hi, right: f32 = 1e9, -1e9, -1e9
+			for q in quads[:dl.count] {
+				if q.w <= 0 || q.h <= 0 do continue
+				lo = min(lo, q.y)
+				hi = max(hi, q.y + q.h)
+				right = max(right, q.x + q.w)
+			}
+			testing.expect(t, dl.count > 100, "glyphs were drawn")
+			testing.expectf(t, lo >= 0 && hi <= bh, "width %v: glyphs span %v..%v, bubble 0..%v", col_w, lo, hi, bh)
+			testing.expectf(t, right <= bw, "width %v: glyphs reach %v, bubble %v wide", col_w, right, bw)
+		}
+	}
+}
+
 @(test)
 test_bubble_text_line_breaks :: proc(t: ^testing.T) {
 	defer free_all(context.temp_allocator)
