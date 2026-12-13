@@ -358,11 +358,11 @@ cx_send_input :: proc(job: ^Daemon_Job, method, text, images: string) -> bool {
 	strings.write_string(&sb, `,"input":[{"type":"text","text":`)
 	json_write_str(&sb, text)
 	strings.write_byte(&sb, '}')
-	if name, path := cmd_codex_skill_for(text, r.cwd); len(path) > 0 { // "/name": run that skill (agent_commands.odin)
+	for sk in cmd_codex_skills_in(text, r.cwd) { // each "/name" of a skill: run it (agent_commands.odin)
 		strings.write_string(&sb, `,{"type":"skill","name":`)
-		json_write_str(&sb, name)
+		json_write_str(&sb, sk.name)
 		strings.write_string(&sb, `,"path":`)
-		json_write_str(&sb, path)
+		json_write_str(&sb, sk.path)
 		strings.write_byte(&sb, '}')
 	}
 	rest := images

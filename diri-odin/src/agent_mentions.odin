@@ -605,7 +605,7 @@ mention_popup_close :: proc(st: ^Mention_Popup_State) {
 }
 
 mention_popup_sync :: proc(st: ^Mention_Popup_State, text: string, cursor_byte: int) {
-	if slash_popup_sync(st, text, cursor_byte) do return // "/" at the start: the agent's commands (slash_menu.odin)
+	if slash_popup_sync(st, text, cursor_byte) do return // "/" starting a word: the agent's commands (slash_menu.odin)
 	q, trig, active := mention_query_at_cursor(text, cursor_byte)
 	if !active {
 		mention_popup_close(st)
