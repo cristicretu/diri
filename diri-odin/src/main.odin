@@ -370,7 +370,9 @@ App_State :: struct {
 	resize_sb_off:      f32, // sidebar width less the pointer's, when grabbed
 	sb_reveal:          int, // session_rename.odin: frames left to bring sb_reveal_idx's row into view
 	sb_reveal_idx:      int,
-	sidebar_peeking:    bool,         // Hover-to-peek floating sidebar when closed!
+	sidebar_peeking:       bool,         // Hover-to-peek floating sidebar when closed!
+	sidebar_peek_suppress: bool,         // Closing via toggle suppresses peek until pointer leaves toggle/edge
+	sidebar_toggle_hov_at: f32,          // elapsed_sec when pointer entered sb_toggle_r while closed (0 = none)
 	archived_expanded:  bool,         // Collapsible "Archived" section at bottom of sidebar
 	size_tier:          Size_Tier,    // Default (36pt) or Compact (28pt)
 	assistant_mode:     int,          // 0 = Auto, 1 = Fast, 2 = Deep
@@ -636,9 +638,10 @@ compute_shell_layout :: proc(width, height: f32, side: Sidebar_Side, want_sb_w: 
 }
 
 // Floating peek sidebar card rect when collapsed + hovered!
+// Always starts below the top toolbar row so it never covers the window's buttons or the sidebar toggle.
 compute_peek_card_rect :: proc(width, height: f32, side: Sidebar_Side, full_sb_w: f32, peek_t: f32) -> Rect {
 	pad: f32 = 10.0
-	top_y: f32 = !chrome_over_sidebar(side) ? 12.0 : chrome_mac() ? 48.0 : toolbar_row_height(toolbar_row_center_y()) + 6.0
+	top_y: f32 = shell_inset() + toolbar_row_height(toolbar_row_center_y()) + 6.0
 	h := max(180.0, height - top_y - pad)
 	if side == .Left {
 		x := pad - (1.0 - peek_t) * (full_sb_w + pad + 8.0)
@@ -2173,18 +2176,103 @@ select_model_id :: proc(app: ^App_State, id: string) {
 	}
 }
 
+SIDEBAR_TOGGLE_PEEK_DELAY :: f32(0.18) // dwell on the toggle button before peeking so a normal click doesn't flash peek
+
 toggle_sidebar_side :: proc(app: ^App_State) {
 	app.sidebar_side = (app.sidebar_side == .Left) ? .Right : .Left
 	app.sidebar_side_sp.target = (app.sidebar_side == .Right) ? 1.0 : 0.0
+	app.sidebar_toggle_hov_at = 0
+	app.sidebar_peek_suppress = false
 	persist_prefs_to_daemon(app)
 }
 
 toggle_sidebar_open :: proc(app: ^App_State) {
 	app.sidebar_open = !app.sidebar_open
 	app.sidebar_open_sp.target = app.sidebar_open ? 1.0 : 0.0
+	app.sidebar_peeking = false
+	app.sidebar_toggle_hov_at = 0
 	if app.sidebar_open {
-		app.sidebar_peeking = false
+		app.sidebar_peek_suppress = false
+		app.peek_sp = spring_init(0.0)
+	} else {
+		app.sidebar_peek_suppress = true
 		app.peek_sp.target = 0
+	}
+}
+
+sidebar_peek_near_edge :: proc(side: Sidebar_Side, x, y, width: f32, peek_r: Rect) -> bool {
+	if y < peek_r.y || y > peek_r.y + peek_r.h do return false
+	return (side == .Left) ? (x >= 0 && x <= 16.0) : (x <= width && x >= width - 16.0)
+}
+
+sidebar_peek_grace_rect :: proc(peek_r, sb_toggle_r: Rect) -> Rect {
+	top := min(peek_r.y - 14.0, sb_toggle_r.y)
+	bottom := peek_r.y + peek_r.h + 12.0
+	return Rect{peek_r.x - 14.0, top, peek_r.w + 28.0, bottom - top}
+}
+
+sidebar_peek_update_pointer :: proc(app: ^App_State, x, y, width: f32, peek_r, sb_toggle_r: Rect) {
+	if app.sidebar_open || app.beh.overlay_count > 0 || rename_active() {
+		app.sidebar_toggle_hov_at = 0
+		return
+	}
+	if x < 0 || y < 0 || x > width {
+		app.sidebar_peeking = false
+		app.sidebar_peek_suppress = false
+		app.sidebar_toggle_hov_at = 0
+		app.peek_sp.target = 0
+		return
+	}
+	on_toggle := rect_contains(sb_toggle_r, x, y)
+	near_edge := sidebar_peek_near_edge(app.sidebar_side, x, y, width, peek_r)
+	if app.sidebar_peek_suppress {
+		if !on_toggle && !near_edge {
+			app.sidebar_peek_suppress = false
+		}
+		app.sidebar_toggle_hov_at = 0
+		app.peek_sp.target = 0
+		return
+	}
+	if !app.sidebar_peeking {
+		if app.mouse_down || app.sidebar_open_sp.value > 0.05 {
+			app.sidebar_toggle_hov_at = 0
+		} else if near_edge {
+			app.sidebar_peeking = true
+			app.sidebar_toggle_hov_at = 0
+		} else if on_toggle {
+			if app.sidebar_toggle_hov_at <= 0 {
+				app.sidebar_toggle_hov_at = max(app.elapsed_sec, 0.001)
+			}
+		} else {
+			app.sidebar_toggle_hov_at = 0
+		}
+	} else {
+		app.sidebar_toggle_hov_at = 0
+		grace := sidebar_peek_grace_rect(peek_r, sb_toggle_r)
+		if !rect_contains(grace, x, y) && !on_toggle {
+			app.sidebar_peeking = false
+		}
+	}
+	app.peek_sp.target = app.sidebar_peeking ? 1.0 : 0.0
+}
+
+sidebar_peek_tick :: proc(app: ^App_State, sb_toggle_r: Rect) {
+	if app.sidebar_open || app.sidebar_peeking || app.sidebar_peek_suppress || app.beh.overlay_count > 0 || rename_active() || app.mouse_down || app.sidebar_open_sp.value > 0.05 {
+		app.sidebar_toggle_hov_at = 0
+		return
+	}
+	if app.sidebar_toggle_hov_at <= 0 do return
+	if !rect_contains(sb_toggle_r, app.mouse_x, app.mouse_y) {
+		app.sidebar_toggle_hov_at = 0
+		return
+	}
+	rem := SIDEBAR_TOGGLE_PEEK_DELAY - (app.elapsed_sec - app.sidebar_toggle_hov_at)
+	if rem <= 0 {
+		app.sidebar_peeking = true
+		app.sidebar_toggle_hov_at = 0
+		app.peek_sp.target = 1.0
+	} else {
+		diri_os_request_render_after(f64(rem) * 1000.0 + 4.0)
 	}
 }
 
@@ -4541,22 +4629,7 @@ app_frame :: proc "c" (
 			}
 
 			// Hover-to-Peek Sidebar when closed (exact Fluid Functionalism peek!)
-			if !g_app.sidebar_open && g_app.beh.overlay_count == 0 && !rename_active() {
-				if ev.x < 0 || ev.y < 0 {
-					g_app.sidebar_peeking = false
-				} else if !g_app.sidebar_peeking {
-					near_edge := (g_app.sidebar_side == .Left) ? (ev.x <= 16.0 && ev.y >= 42.0) : (ev.x >= width - 16.0)
-					if near_edge || rect_contains(sb_toggle_r, ev.x, ev.y) {
-						g_app.sidebar_peeking = true
-					}
-				} else {
-					grace := Rect{peek_r.x - 14, peek_r.y - 44, peek_r.w + 28, peek_r.h + 56}
-					if !rect_contains(grace, ev.x, ev.y) && !rect_contains(sb_toggle_r, ev.x, ev.y) {
-						g_app.sidebar_peeking = false
-					}
-				}
-				g_app.peek_sp.target = g_app.sidebar_peeking ? 1.0 : 0.0
-			}
+			sidebar_peek_update_pointer(&g_app, ev.x, ev.y, width, peek_r, sb_toggle_r)
 
 			if top, has_top := behavior_top_overlay(&g_app.beh); has_top {
 				switch top.id {
@@ -5925,8 +5998,14 @@ app_frame :: proc "c" (
 				continue
 			}
 
-			// Empty top titlebar strip inside the sidebar (beside the window's buttons)
-			if g_app.sidebar_open && (g_app.sidebar_side == .Left || !chrome_mac()) && rect_contains(lay.sidebar_clip_r, ev.x, ev.y) && ev.y < lay.sb_top_y {
+			// Sidebar toggle sits in the window's corner row on either side, whether open or closed.
+			if rect_contains(sb_toggle_r, ev.x, ev.y) {
+				toggle_sidebar_open(&g_app)
+				continue
+			}
+
+			// Empty top titlebar strip inside the sidebar (beside the window's buttons and sidebar toggle)
+			if g_app.sidebar_open && rect_contains(lay.sidebar_clip_r, ev.x, ev.y) && ev.y < lay.sb_top_y {
 				diri_os_begin_titlebar_drag()
 				continue
 			}
@@ -5986,7 +6065,7 @@ app_frame :: proc "c" (
 				for pi in 0 ..< sp.pane_count {
 					if pi != sp.focused && rect_contains(g_app.split_vis.pane_rects[pi], ev.x, ev.y) {
 						focus_split_pane(&g_app, active_si, pi)
-						if ev.y <= titlebar_bottom && !rect_contains(sb_toggle_r, ev.x, ev.y) {
+						if ev.y <= titlebar_bottom {
 							diri_os_begin_titlebar_drag()
 						}
 						handled_split_hdr = true
@@ -5998,9 +6077,7 @@ app_frame :: proc "c" (
 			if !is_home && !active_no_composer && active_si < 0 && cua_computer_click(&g_app, active_tid, ev.x, ev.y) {
 				continue
 			}
-			if rect_contains(sb_toggle_r, ev.x, ev.y) {
-				toggle_sidebar_open(&g_app)
-			} else if !is_home && ws_btn_on && rect_contains(ws_btn_r, ev.x, ev.y) {
+			if !is_home && ws_btn_on && rect_contains(ws_btn_r, ev.x, ev.y) {
 				ws_cwd, t_pr := prt_thread_location(&g_app)
 				trigger_bg_ws_inspect(ws_cwd, t_pr) // usually already prefetched; refreshes only if stale
 				if behavior_toggle_overlay(&g_app.beh, Overlay_Layer{
@@ -6316,6 +6393,7 @@ app_frame :: proc "c" (
 	ambient_anim := term_ambient_anim
 	anim |= spring_step(&g_app.sidebar_open_sp, dt, 0.22)
 	anim |= spring_step(&g_app.sidebar_side_sp, dt, 0.22)
+	sidebar_peek_tick(&g_app, sb_toggle_r)
 	anim |= spring_step(&g_app.peek_sp, dt, 0.16)
 	anim |= spring_step(&g_app.overlay_scale, dt, 0.13)
 	anim |= spring_step(&g_app.send_btn_scale, dt, 0.10)
@@ -6603,7 +6681,7 @@ app_frame :: proc "c" (
 	// Tooltips (tooltips.odin): controls offer theirs while drawing; these use last frame's rects.
 	sb_toggle_r = Rect{sheet.x + lay.sheet_hdr_x, hdr_cy - 14.0, 28, 28}
 	tip_frame_begin(mx, my)
-	tip(sb_toggle_r, tr(g_app.locale, .Tip_Sidebar), keys_symbols(.Sidebar_Toggle), 0, blocked || g_app.resizing_sidebar || g_app.sb_drag.active)
+	tip(sb_toggle_r, tr(g_app.locale, .Tip_Sidebar), keys_symbols(.Sidebar_Toggle), 0, blocked || g_app.resizing_sidebar || g_app.sb_drag.active || g_app.sidebar_peeking)
 	g_app.tooltip.active = false
 	limits_ctx_meter_tooltip(&g_app.tooltip, mx, my, blocked)
 	sched_on := sched_page_active(&g_app) // sched_page.odin: the page is all the main pane shows
@@ -6756,7 +6834,7 @@ app_frame :: proc "c" (
 		defer dl.clip = old
 
 		// The toggle sits in the window's corner row, over the sidebar when it is open (toolbar.odin).
-		t_hov := !blocked && rect_contains(sb_toggle_r, mx, my)
+		t_hov := !blocked && !g_app.resizing_sidebar && !g_app.sb_drag.active && rect_contains(sb_toggle_r, mx, my)
 		sheet_clip := dl.clip
 		dl.clip = old
 		if t_hov do draw_rect(&dl, sb_toggle_r, th.hover_fill, 7.0)

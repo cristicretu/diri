@@ -386,10 +386,14 @@ test_chrome_buttons_never_covered :: proc(t: ^testing.T) {
 					}
 					testing.expectf(t, toggle.x >= 0 && toggle.x + toggle.w <= W, "%v %v open %v: sidebar button on screen", cs, side, open)
 				}
-				// The peek card slides in below the buttons.
+				// The peek card slides in below the buttons and the sidebar toggle.
 				g_chrome.active = true
 				pk := compute_peek_card_rect(W, H, side, 244, 1)
+				closed := compute_shell_layout(W, H, side, 244, 0)
+				cy := toolbar_row_center_y()
+				toggle := Rect{closed.sheet_r.x + closed.sheet_hdr_x, cy - 14, 28, 28}
 				for b in btns[:n] do testing.expectf(t, !hits(b, pk), "%v %v: peek card %v under %v", cs, side, pk, b)
+				testing.expectf(t, !hits(toggle, pk), "%v zoom %v %v: peek card %v covers sidebar toggle %v", cs, z, side, pk, toggle)
 			}
 		}
 	}
