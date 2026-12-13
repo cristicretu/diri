@@ -5395,6 +5395,13 @@ void diri_os_end_watch_stop(int64_t watch) {
     dispatch_sync(end_watch_queue(), ^{}); // a handler already running is done with `fired`
 }
 
+// haptics.odin: one tap on a Force Touch trackpad, played when the frame being built has been drawn,
+// so it lands on the frame that shows the moment. AppKit applies the trackpad's own settings.
+void diri_os_haptic(int32_t pattern) {
+    [[NSHapticFeedbackManager defaultPerformer] performFeedbackPattern:(NSHapticFeedbackPattern)pattern
+                                                       performanceTime:NSHapticFeedbackPerformanceTimeDrawCompleted];
+}
+
 #ifdef DIRI_WINDOW_BENCH
 #include "window_bench.inc.m"
 #endif

@@ -15,6 +15,9 @@ import "core:math"
 // Nothing else is drawn differently and nothing is captured from the GPU: the home's fading copy
 // is last frame's quads for the home (a few hundred), kept on the heap for the 0.42 s of the move.
 // Reduce Motion: the prompt fades in where it lands.
+//
+// Sent with the pointer (the send button), the prompt coming to rest in its bubble is one tap on the
+// trackpad (haptics.odin). Enter gets none: the finger on the trackpad didn't send it.
 // ═════════════════════════════════════════════════════════════════════════════
 
 HS_DUR :: f32(0.42) // the move
@@ -39,6 +42,8 @@ Home_Send :: struct {
 	// The move.
 	on:          bool,
 	reduce:      bool,
+	pointer:     bool, // sent with the pointer: a tap when it comes to rest
+	felt:        bool, // the tap was played
 	t:           f32,
 	tid_buf:     [96]u8,
 	tid_len:     int,
@@ -106,6 +111,8 @@ home_send_start :: proc(tid: string) {
 		i += 1
 	}
 	g_hs.on = true
+	g_hs.pointer = g_haptic_pointer
+	g_hs.felt = false
 	when ODIN_TEST { g_hs.reduce = false } else { g_hs.reduce = diri_os_reduce_motion() }
 	g_hs.t = 0
 	g_hs.tid_len = min(len(tid), len(g_hs.tid_buf))
@@ -162,6 +169,7 @@ home_send_draw :: proc(dl: ^Draw_List, th: ^Theme, dt: f32) -> bool {
 	t := g_hs.t
 	dur := g_hs.reduce ? HS_REDUCED_DUR : HS_DUR
 	if t >= dur {
+		hs_rest() // not yet felt: the bubble draws itself in this frame
 		home_send_end()
 		return false
 	}
@@ -200,6 +208,8 @@ home_send_draw :: proc(dl: ^Draw_List, th: ^Theme, dt: f32) -> bool {
 		alpha = hs_smooth(clamp(t / dur, 0, 1))
 	} else {
 		x, y, s = hs_pose(t)
+		// At rest: within half a Retina pixel of where it lands, and of its bubble's size.
+		if math.hypot(x - g_hs.tx, y - g_hs.ty) < 0.25 && abs(1 - s) * max(g_hs.br.w, g_hs.br.h) < 0.25 do hs_rest()
 		px, py, _ := hs_pose(max(0, t - HS_SHUTTER))
 		smear = {x - px, y - py}
 		if l := math.hypot(smear.x, smear.y); l > HS_SMEAR_MAX do smear *= HS_SMEAR_MAX / l
@@ -243,6 +253,14 @@ home_send_draw :: proc(dl: ^Draw_List, th: ^Theme, dt: f32) -> bool {
 		}
 	}
 	return true
+}
+
+// The prompt has come to rest in its bubble: one tap, if the pointer sent it.
+@(private = "file")
+hs_rest :: proc() {
+	if g_hs.felt || g_hs.reduce || !g_hs.pointer do return
+	g_hs.felt = true
+	haptic(.Generic)
 }
 
 @(private = "file")

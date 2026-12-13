@@ -13,6 +13,7 @@ import "../sysport/posix"
 //   one/f-NNNN.png          one row settled from its hover button, 60 fps
 //   three/f-NNNN.png        three selected rows settled with ⌫, 60 fps
 //   slow/f-NN.png           one row every 1/30 s, for a frame strip
+//   haptics.txt             the trackpad taps, against the frame each lands on (haptics.odin)
 //   time                    GPU time per frame in a 1728 x 1117 window, no PNGs
 
 @(private = "file")
@@ -34,13 +35,16 @@ ar_frame :: proc(events: []Event = nil) {
 	dark: bool
 	ime: [4]f32
 	diri_os_headless_frame_tick()
+	haptic_render_frame_begin()
 	_ = app_frame(raw_data(events), i32(len(events)), ar.w, ar.h, 1.0 / 60, ar.quads, ar.cap, &ar.qc, &ar.bg, &dark, &ime)
+	haptic_render_frame_end()
 }
 
 @(private = "file")
 ar_png :: proc(name: string) {
 	path := fmt.tprintf("%s/%s.png", ar.out, name)
 	if !diri_os_headless_render_png(strings.clone_to_cstring(path, context.temp_allocator), ar.qc, ar.w, ar.h, &ar.bg[0]) do fmt.eprintln("render failed:", path)
+	haptic_render_png(name)
 }
 
 @(private = "file")
@@ -120,6 +124,7 @@ archive_dissolve_render_main :: proc(args: []string) -> int {
 	g_ad_motion = true
 	ar_boot(home, !has(args, "light"))
 	if timing do return ar_time()
+	haptic_render_begin(out) // haptics.txt: the taps, against the frames that show them
 
 	// The same moment with and without: hover the row, Settle, 0.16 s later.
 	one := ar_idx("t-ad-3")

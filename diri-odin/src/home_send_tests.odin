@@ -68,6 +68,8 @@ home_send_test_run :: proc(t: ^testing.T) {
 		return
 	}
 
+	haptic_test_begin()
+	defer haptic_test_end()
 	for reduce in ([]bool{false, true}) {
 		start_new_chat_home(&g_app)
 		g_app.beh.focused_id = ID_COMPOSER_INPUT
@@ -98,6 +100,43 @@ home_send_test_run :: proc(t: ^testing.T) {
 			testing.expect(t, streaks > 0, "the letters smear while moving")
 		}
 		testing.expect_value(t, frame(&r), 0) // landed: plain text again
+		testing.expect_value(t, len(g_haptic_taps), 0) // sent with Enter: nothing on the trackpad
+	}
+
+	// Sent with the pointer (the send button's click is being handled): one tap, on the frame the
+	// prompt comes to rest in its bubble.
+	for reduce in ([]bool{false, true}) {
+		clear(&g_haptic_taps)
+		start_new_chat_home(&g_app)
+		g_app.beh.focused_id = ID_COMPOSER_INPUT
+		for _ in 0 ..< 3 do frame(&r)
+		ev := Event{kind = .Text, text_len = 13}
+		copy(ev.text[:], "fix the login")
+		frame(&r, {ev})
+		frame(&r)
+		g_haptic_pointer = true
+		submit_prompt(&g_app, field_str(&g_app.composer_field))
+		g_haptic_pointer = false
+		testing.expect(t, home_send_playing(), "the prompt is on its way")
+		g_hs.reduce = reduce
+		g_haptic_frame = 0
+		at_t: f32 = -1
+		for home_send_playing() && g_haptic_frame < 60 {
+			g_haptic_frame += 1
+			before := g_hs.t
+			frame(&r)
+			if len(g_haptic_taps) == 1 && at_t < 0 do at_t = before
+		}
+		if reduce {
+			testing.expect_value(t, len(g_haptic_taps), 0) // Reduce Motion: no moment, no tap
+			continue
+		}
+		testing.expect_value(t, len(g_haptic_taps), 1)
+		testing.expect_value(t, g_haptic_taps[0].h, Haptic.Generic)
+		// Its ease-out leaves the last stretch sub-point: it rests before the move's clock runs out.
+		testing.expect(t, at_t > HS_DUR * 0.5 && at_t < HS_DUR, "at rest in its bubble, not at the start or after")
+		for _ in 0 ..< 10 do frame(&r)
+		testing.expect_value(t, len(g_haptic_taps), 1) // once
 	}
 
 	// Leaving the conversation mid-move lets it go.
