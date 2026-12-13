@@ -54,6 +54,28 @@ static inline float fast_erf(float x) {
 }
 
 
+// ── Screensaver field (kind 13) ─────────────────────────────────────────────
+static inline float ss_hash(float2 p) {
+    float3 p3 = fract(float3(p.xyx) * 0.1031);
+    p3 += dot(p3, p3.yzx + 33.33);
+    return fract((p3.x + p3.y) * p3.z);
+}
+static inline float ss_noise(float2 p) {
+    float2 i = floor(p), f = fract(p);
+    float2 u = f * f * (3.0 - 2.0 * f);
+    return mix(mix(ss_hash(i), ss_hash(i + float2(1, 0)), u.x),
+               mix(ss_hash(i + float2(0, 1)), ss_hash(i + float2(1, 1)), u.x), u.y);
+}
+static inline float ss_fbm(float2 p) {
+    float v = 0.0, amp = 0.5;
+    for (int i = 0; i < 4; i++) {
+        v += amp * ss_noise(p);
+        p = float2x2(1.6, 1.2, -1.2, 1.6) * p;
+        amp *= 0.5;
+    }
+    return v;
+}
+
 // ── Theme editor (themes.odin / theme_editor.odin) ──────────────────────────
 // OKLCH -> sRGB with chroma reduced (bisection) until it fits sRGB, matching oklch_color on the CPU.
 static inline float3 diri_oklab_to_lin(float L, float a, float b) {
@@ -226,6 +248,44 @@ static inline float4 diri_shade(
         float3 rgb = saturate(in.color.rgb + n * in.uv.x);
         float a = in.color.a * cov;
         return float4(rgb * a, a);
+    }
+
+    // Kind 13: the screensaver's field (screensaver.odin). Black, lit by the bouncing mark: a light
+    // that drags a tail behind it through slow smoke, and dust that glints as it passes.
+    // color = tint + fade, uv = light centre (points), border_color.xy = direction of travel,
+    // border_width = light radius, shadow_blur = seconds since it came on.
+    if (in.kind > 12.5 && in.kind < 13.5) {
+        float2 p = in.screen_pos;
+        float t = in.shadow_blur;
+        float R = max(in.border_width, 1.0);
+        float2 d = p - in.uv;
+        float2 dir = in.border_color.xy;
+        float behind = clamp(dot(d, -dir), 0.0, R * 2.2);
+        float dist = length(d + dir * behind * 0.7); // points behind it count as nearer: a tail
+        float light = R * R / (dist * dist + R * R);
+        float2 q = p / R * 0.55;
+        float2 w = float2(ss_fbm(q + float2(0.0, t * 0.05)), ss_fbm(q + float2(5.2, 1.3) - t * 0.04));
+        float smoke = ss_fbm(q + w * 1.6 + float2(t * 0.02, 0.0));
+        float3 tint = in.color.rgb;
+        float3 rgb = tint * (light * light * (0.35 + 1.1 * smoke) + smoke * smoke * 0.05);
+        // Dust: one mote per 36 pt cell at a random spot, twinkling on its own clock.
+        float2 cell = floor(p / 36.0);
+        float h1 = ss_hash(cell), h2 = ss_hash(cell + 17.0), h3 = ss_hash(cell + 41.0);
+        float2 mote = (cell + float2(h1, h2) * 0.8 + 0.1) * 36.0;
+        float md = length(p - mote);
+        float tw = 0.5 + 0.5 * sin(t * (0.6 + h3 * 1.7) + h1 * 6.2831853);
+        float glint = smoothstep(1.4, 0.0, md) * step(0.75, h3) * tw * (0.12 + light * 1.6);
+        rgb += mix(tint, float3(1.0), 0.6) * glint;
+        float a = in.color.a;
+        return float4(saturate(rgb) * a, a);
+    }
+
+    // Kind 14: an alpha mask from the image atlas, tinted with color (the screensaver's mark).
+    if (in.kind > 13.5 && in.kind < 14.5) {
+        float m = img_atlas.sample(img_samp, in.uv).a;
+        float a = m * in.color.a;
+        if (a < 0.002) discard_fragment();
+        return float4(in.color.rgb * a, a);
     }
 
     // Kind 4: Browser snapshot (premultiplied RGBA), shown while an overlay covers a WKWebView

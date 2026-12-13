@@ -1,16 +1,20 @@
 package diri
 
+import "core:fmt"
+import "core:os"
+import "core:strings"
 import "core:testing"
 import "core:time"
 
 // ── Screensaver ──────────────────────────────────────────────────────────────
 // After SS_IDLE_SEC with Diri in front and nothing typed, clicked, scrolled or moved over it, the
-// window goes black and the word "diri" drifts across it, bouncing off the edges and changing
-// colour at every bounce, like an idle DVD player. Any input brings the app back and is swallowed,
+// window goes dark and Diri's mark drifts across it, bouncing off the edges and changing colour at
+// every bounce, like an idle DVD player. On macOS the mark carries a light through slow smoke and
+// leaves a tail behind it (shader.metal kinds 13 and 14); elsewhere it is the word on black. Any input brings the app back and is swallowed,
 // so the click or key that wakes it does nothing else. On by default; Settings › Appearance.
 //
 // Cost. While waiting: one timed redraw at the moment the idle time runs out, nothing else. While
-// showing: the app's own UI is not built, only a black rect and one word, at 60 fps. It never
+// showing: the app's own UI is not built, only one full-window quad and the mark, at 60 fps. It never
 // starts or keeps running while another app is in front, the window is covered, or Reduce Motion
 // is on.
 
@@ -19,16 +23,21 @@ SS_FADE_SEC :: 1.2 // fade to black; waking is instant
 SS_SPEED :: f32(70) // points per second on each axis
 SS_FPS :: 60
 
-// Each bounce takes the next one. Saturated enough to read on black in either theme.
+// Each bounce takes the next one: the colours of the app icon's glow, then a few past it.
 SS_COLORS := [?]Color{
+	{1.00, 0.62, 0.42, 1}, // ember
+	{0.98, 0.48, 0.62, 1}, // rose
+	{0.70, 0.56, 1.00, 1}, // lavender
+	{0.46, 0.66, 1.00, 1}, // periwinkle
+	{0.36, 0.88, 0.82, 1}, // sea
+	{1.00, 0.80, 0.40, 1}, // gold
 	{0.98, 0.98, 0.98, 1}, // white
-	{0.96, 0.33, 0.33, 1}, // red
-	{0.99, 0.72, 0.20, 1}, // amber
-	{0.38, 0.84, 0.44, 1}, // green
-	{0.30, 0.78, 0.96, 1}, // cyan
-	{0.45, 0.52, 0.98, 1}, // blue
-	{0.92, 0.42, 0.86, 1}, // magenta
 }
+
+// The white ribbon "d" of the app icon, cut out by scripts/screensaver_mark.py. Drawn as a tinted mask.
+SS_MARK_PNG :: #load("../assets/screensaver-mark.png")
+SS_MARK_ASPECT :: f32(271.0 / 320.0)
+SS_USE_MARK :: ODIN_OS == .Darwin // the other platforms' shader has no kinds 13 and 14
 
 Screensaver :: struct {
 	off:        bool, // the person turned it off (prefs: screensaver_off)
@@ -39,6 +48,8 @@ Screensaver :: struct {
 	since:      f64, // when it came on
 	pos, vel:   [2]f32,
 	color:      int,
+	tint:       [3]f32, // drawn colour, easing toward SS_COLORS[color]
+	mark_path:  string,
 	bounces:    int,
 	corners:    int,
 	// Headless renders and tests drive the clock themselves.
@@ -79,6 +90,17 @@ ss_word_size :: proc(w, h: f32) -> (pt: f32) {
 	return clamp(min(w, h) * 0.11, 36, 132)
 }
 
+// Size of what bounces.
+ss_box :: proc(w, h: f32) -> [2]f32 {
+	when SS_USE_MARK {
+		mh := clamp(min(w, h) * 0.19, 64, 220)
+		return {mh * SS_MARK_ASPECT, mh}
+	} else {
+		pt := ss_word_size(w, h)
+		return {measure_text("diri", pt, .Bold), pt * 0.78}
+	}
+}
+
 // One step of the bounce inside [0, room]. Returns which walls it hit.
 ss_bounce :: proc(pos, vel: [2]f32, room: [2]f32, dt: f32) -> (p, v: [2]f32, hit_x, hit_y: bool) {
 	p, v = pos + vel * dt, vel
@@ -109,6 +131,8 @@ ss_start :: proc(ss: ^Screensaver, now: f64, w, h: f32) {
 	ss.pos = {f32(seed % 1000) / 1000 * room[0], f32((seed >> 16) % 1000) / 1000 * room[1]}
 	ss.vel = {(seed & 1) == 0 ? SS_SPEED : -SS_SPEED, (seed & 2) == 0 ? SS_SPEED : -SS_SPEED}
 	ss.color = int((seed >> 32) % u64(len(SS_COLORS)))
+	c := SS_COLORS[ss.color]
+	ss.tint = {c[0], c[1], c[2]}
 }
 
 ss_stop :: proc(ss: ^Screensaver, now: f64) {
@@ -116,10 +140,10 @@ ss_stop :: proc(ss: ^Screensaver, now: f64) {
 	ss.last_input = now
 }
 
-// Room the word's top-left corner can move in.
+// Room the top-left corner of what bounces can move in.
 ss_room :: proc(w, h: f32) -> [2]f32 {
-	pt := ss_word_size(w, h)
-	return {max(0, w - measure_text("diri", pt, .Bold)), max(0, h - pt * 0.78)}
+	b := ss_box(w, h)
+	return {max(0, w - b[0]), max(0, h - b[1])}
 }
 
 // Before anything reads the frame's events. Returns true when input woke the app this frame (the
@@ -185,7 +209,7 @@ ss_fade :: proc(ss: ^Screensaver) -> f32 {
 	return t * t * (3 - 2 * t)
 }
 
-// Moves the word and draws it over whatever is in `dl`. Returns true while it needs frames.
+// Moves the mark and draws it over whatever is in `dl`. Returns true while it needs frames.
 ss_draw :: proc(dl: ^Draw_List, w, h, dt: f32) -> bool {
 	ss := &g_ss
 	if !ss.on do return false
@@ -201,12 +225,57 @@ ss_draw :: proc(dl: ^Draw_List, w, h, dt: f32) -> bool {
 		}
 		if hx && hy do ss.corners += 1
 	}
-	draw_rect(dl, Rect{0, 0, w, h}, Color{0, 0, 0, a})
-	pt := ss_word_size(w, h)
-	c := SS_COLORS[ss.color]
-	c[3] = a
-	draw_text(dl, "diri", ss.pos[0], ss.pos[1] + pt * 0.76, pt, c, .Bold) // ink sits between 0.02 and 0.775 pt below pos
+	target := SS_COLORS[ss.color]
+	k := 1 - f32(1 / (1 + 9 * f64(dt))) // ~0.3 s to the new colour: the light changes, it doesn't blink
+	for i in 0 ..< 3 do ss.tint[i] += (target[i] - ss.tint[i]) * k
+	tint := Color{ss.tint[0], ss.tint[1], ss.tint[2], a}
+	box := ss_box(w, h)
+	when SS_USE_MARK {
+		centre := ss.pos + box * 0.5
+		speed := max(f32(1e-3), abs(ss.vel[0]) + abs(ss.vel[1]))
+		dir := ss.vel / speed * 1.41421356
+		draw_push(dl, Quad{
+			x = 0, y = 0, w = w, h = h,
+			r = tint[0], g = tint[1], b = tint[2], a = a,
+			border_r = dir[0], border_g = dir[1],
+			border_width = box[1] * 1.15, // light radius
+			shadow_blur = f32(ss_now(ss) - ss.since), // the smoke's clock
+			kind = 13,
+			u0 = centre[0], v0 = centre[1], u1 = centre[0], v1 = centre[1],
+		})
+		if uv, ok := ss_mark_uv(ss); ok {
+			ink := Color{0, 0, 0, a}
+			for i in 0 ..< 3 do ink[i] = tint[i] + (1 - tint[i]) * 0.62 // white-hot, coloured by its light
+			draw_push(dl, Quad{
+				x = ss.pos[0], y = ss.pos[1], w = box[0], h = box[1],
+				r = ink[0], g = ink[1], b = ink[2], a = ink[3],
+				kind = 14,
+				u0 = uv[0], v0 = uv[1], u1 = uv[2], v1 = uv[3],
+			})
+		}
+	} else {
+		draw_rect(dl, Rect{0, 0, w, h}, Color{0, 0, 0, a})
+		pt := ss_word_size(w, h)
+		draw_text(dl, "diri", ss.pos[0], ss.pos[1] + pt * 0.76, pt, tint, .Bold) // ink sits between 0.02 and 0.775 pt below pos
+	}
 	return true
+}
+
+// The mark's place in the image atlas, once it has loaded. The PNG is written next to Diri's state
+// the first time, since the atlas loads from a path.
+ss_mark_uv :: proc(ss: ^Screensaver) -> (uv: [4]f32, ok: bool) {
+	when SS_USE_MARK {
+		if len(ss.mark_path) == 0 {
+			home := os.get_env("HOME", context.temp_allocator)
+			dir := fmt.tprintf("%s/.diri-odin", home)
+			_ = os.make_directory_all(dir)
+			ss.mark_path = fmt.aprintf("%s/screensaver-mark-1.png", dir)
+			if !os.exists(ss.mark_path) do _ = os.write_entire_file(ss.mark_path, SS_MARK_PNG)
+		}
+		iw, ih: f32
+		if diri_os_image_slot(strings.clone_to_cstring(ss.mark_path, context.temp_allocator), &iw, &ih, &uv[0], &uv[1], &uv[2], &uv[3]) == 1 do return uv, true
+	}
+	return {}, false
 }
 
 // Fully black: the app under it needn't be built.

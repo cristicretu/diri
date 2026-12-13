@@ -12,6 +12,7 @@ import "core:strings"
 //   f-NNNN.png       every 3rd frame of 24 s of bouncing (20 per second)
 //   wake.png         the frame after a click on the black: the app, and the click went nowhere
 //   settings.png     Settings › Appearance with its row
+// `time` instead: GPU time per screensaver frame in a 1728 x 1117 window at 2x, no PNGs.
 
 @(private = "file")
 Sr :: struct {
@@ -71,6 +72,7 @@ screensaver_render_main :: proc(args: []string) -> int {
 	g_app.dark_mode = !slice.contains(args, "light")
 	g_themes.builtin_auto = false
 	if g_app.agent_count > 0 do select_agent(&g_app, 0)
+	if slice.contains(args, "time") do return sr_time()
 	dt := f32(1.0 / 60)
 	for _ in 0 ..< 30 do sr_frame(nil, dt)
 
@@ -110,5 +112,28 @@ screensaver_render_main :: proc(args: []string) -> int {
 	_ = behavior_open_overlay(&g_app.beh, Overlay_Layer{id = ID_SETTINGS_DIALOG, kind = .Modal})
 	for _ in 0 ..< 60 do sr_frame(nil, dt)
 	sr_png("settings")
+	return 0
+}
+
+@(private = "file")
+sr_time :: proc() -> int {
+	sr.w, sr.h = 1728, 1117
+	dt := f32(1.0 / 60)
+	for _ in 0 ..< 30 do sr_frame(nil, dt)
+	app_ms: [dynamic]f64
+	for _ in 0 ..< 60 {
+		sr_frame(nil, dt)
+		append(&app_ms, diri_os_headless_frame_gpu_ms(sr.qc, sr.w, sr.h, &sr.bg))
+	}
+	ss_start(&g_ss, g_ss.fake_now, sr.w, sr.h)
+	g_ss.since -= SS_FADE_SEC + 1
+	ms: [dynamic]f64
+	for _ in 0 ..< 240 {
+		sr_frame(nil, dt)
+		append(&ms, diri_os_headless_frame_gpu_ms(sr.qc, sr.w, sr.h, &sr.bg))
+	}
+	slice.sort(app_ms[:])
+	slice.sort(ms[:])
+	fmt.printf("3456 x 2234 px: app frame GPU median %.2f ms; screensaver median %.2f ms, p95 %.2f ms, max %.2f ms, %d quads\n", app_ms[len(app_ms) / 2], ms[len(ms) / 2], ms[len(ms) * 95 / 100], ms[len(ms) - 1], sr.qc)
 	return 0
 }
