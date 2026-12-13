@@ -1968,8 +1968,16 @@ static NSPoint g_middle_down;
     float mult = (precise ? 1.8f : 28.0f) / g_ui_zoom;
     float dx = (float)e.scrollingDeltaX * mult;
     float dy = (float)e.scrollingDeltaY * mult;
-    // Coalesce consecutive scroll events already queued before next frame
-    if (_ev_count > 0 && _events[_ev_count - 1].kind == DIRI_EV_SCROLL && _events[_ev_count - 1].key == precise) {
+    // Trackpad gesture phase, for swipes on sidebar rows (sidebar_swipe.odin). MayBegin (fingers
+    // resting) and Stationary carry no movement and read as Changed.
+    int32_t phase = DIRI_SCROLL_PHASE_NONE;
+    if (e.momentumPhase != NSEventPhaseNone) phase = DIRI_SCROLL_PHASE_MOMENTUM;
+    else if (e.phase & NSEventPhaseBegan) phase = DIRI_SCROLL_PHASE_BEGAN;
+    else if (e.phase & NSEventPhaseEnded) phase = DIRI_SCROLL_PHASE_ENDED;
+    else if (e.phase & NSEventPhaseCancelled) phase = DIRI_SCROLL_PHASE_CANCELLED;
+    else if (e.phase != NSEventPhaseNone) phase = DIRI_SCROLL_PHASE_CHANGED;
+    // Coalesce consecutive scroll events already queued before next frame, never across a phase change
+    if (_ev_count > 0 && _events[_ev_count - 1].kind == DIRI_EV_SCROLL && _events[_ev_count - 1].key == precise && _events[_ev_count - 1].phase == phase) {
         _events[_ev_count - 1].dx += dx;
         _events[_ev_count - 1].dy += dy;
         _events[_ev_count - 1].x = (float)p.x;
@@ -1983,6 +1991,7 @@ static NSPoint g_middle_down;
             .dy = dy,
             .key = precise,
             .mods = translate_mods(e.modifierFlags),
+            .phase = phase,
         };
         [self pushEvent:ev];
     }

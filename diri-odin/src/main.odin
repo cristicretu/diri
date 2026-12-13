@@ -439,6 +439,7 @@ App_State :: struct {
 
 	// Sidebar drag-to-reorder & right-click context menu
 	sb_drag:               Sidebar_Drag_State,
+	sb_swipe:              Sb_Swipe, // trackpad swipe on a sidebar row (sidebar_swipe.odin)
 	ctx_menu:              Ctx_Menu_State,
 
 	// Dia-style Split Tabs (combined sidebar pills + multi-pane workspace + drag-out preview)
@@ -4776,6 +4777,8 @@ app_frame :: proc "c" (
 			_ = drop_deliver(&g_app, ev.x, ev.y, dropped[:]) // drop_overlay.odin: terminal, note, chat or composer under the pointer
 
 		case .Scroll:
+			// sidebar_swipe.odin: a sideways trackpad swipe on a session row marks it unread or settles it
+			if sb_swipe_event(&g_app, &sg, ev, sb_interactive && g_app.beh.overlay_count == 0) do continue
 			if top, has_top := behavior_top_overlay(&g_app.beh); has_top && top.id == ID_RECORDING_MODAL {
 				cua_rec_modal_scroll(ev.dy)
 				continue
@@ -6221,6 +6224,7 @@ app_frame :: proc "c" (
 	for ai in 0 ..< g_app.agent_count {
 		anim |= spring_step(&g_app.agents[ai].y_off_sp, dt, 0.15)
 	}
+	anim |= sb_swipe_tick(&g_app, dt) // sidebar_swipe.odin: a released row springs home
 	fw_anim := spring_step(&g_app.full_width_sp, dt, 0.16)
 	anim |= fw_anim
 	anim |= spring_step(&g_app.split_vis.morph_sp, dt, 0.15)
