@@ -377,7 +377,7 @@ App_State :: struct {
 	settings_select_r:  Rect, // Anchor rect of currently open nested select dropdown
 	alerts_on:          bool,
 	sounds_on:          bool,
-	followup_mode:      Followup_Mode, // 0 = Queue (T3 Code default), 1 = Steer
+	followup_mode:      Followup_Mode, // 0 = Queue (default), 1 = Steer
 
 	groups:             [MAX_GROUPS]Sidebar_Group,
 	group_count:        int,
@@ -430,7 +430,7 @@ App_State :: struct {
 	auto_scroll_chat:      bool,
 	follow_chat_bottom:    bool, // True when user is parked at bottom and wants streaming deltas to follow smoothly
 	last_chat_vp_h:        f32,
-	anchor_last_turn:      bool, // T3 Code style: keep newly submitted user message anchored at top of viewport!
+	anchor_last_turn:      bool, // Keep newly submitted user message anchored at top of viewport!
 	pending_anchor_scroll: bool,
 
 	// Rich Markdown interaction, native chat text selection & Codex Preview Rail / Message Scroller
@@ -1264,7 +1264,7 @@ execute_checkout_menu_choice :: proc(app: ^App_State, idx: int) {
 		br := checkout_branch_at(&app.checkout, idx - 2)
 		if len(br) > 0 {
 			checkout_set_selected_branch(&app.checkout, br)
-			// Like T3 Code: selecting a non-current branch switches to New Worktree so local dirty checkout stays untouched!
+			// Selecting a non-current branch switches to New Worktree so local dirty checkout stays untouched!
 			if br != checkout_current_branch(&app.checkout) {
 				app.checkout.mode = .New_Worktree
 			}
@@ -1858,7 +1858,7 @@ composer_attach_files_from_blob :: proc(app: ^App_State, blob: string) -> int {
 msg_steps_is_open :: proc(m: ^Store_Message, is_live_running: bool) -> bool {
 	if m == nil do return false
 	if m.steps_user_toggled do return m.steps_expanded
-	// Exact Fluid Functionalism / T3 Code default: collapsed when finished, expanded only while actively running!
+	// Exact Fluid Functionalism default: collapsed when finished, expanded only while actively running!
 	return is_live_running
 }
 
@@ -5393,7 +5393,7 @@ app_frame :: proc "c" (
 					stop_active_agent(&g_app)
 					continue
 				}
-				// T3 Code Option+Up: pull most recently queued message back into composer to edit!
+				// Option+Up: pull most recently queued message back into composer to edit!
 				if ev.key == .Up && (ev.mods & MOD_ALT) != 0 && active_live != nil && len(active_live.queued) > 0 && (g_app.composer_field.len == 0 || g_app.composer_field.cursor == 0) {
 					if edit_queued_message_in_composer(&g_app, active_live.id, len(active_live.queued) - 1) {
 						continue
@@ -6951,7 +6951,7 @@ app_frame :: proc "c" (
 				bc_max := max(0, bc_right - bc_x)
 				anim |= bc_draw(&dl, &g_app, BC_MAIN_SLOT, g_app.active_agent, bc_x, sheet.y, hdr_h, bc_max, &th, mx, my, blocked, false, dt) // breadcrumb.odin
 
-				// Top-right Workspace + Captured Links inspector trigger (T3 Code + Diri 1.0!)
+				// Top-right Workspace + Captured Links inspector trigger (as in Diri 1.0)
 				ws_open := behavior_is_open(&g_app.beh, ID_WORKSPACE_POPOVER)
 				ws_hov := !blocked && rect_contains(ws_btn_r, mx, my)
 				ws_pop_draw_button(&dl, &g_app, ws_btn_r, ws_hov, ws_open, ws_art_count, &th) // ws_popover.odin: hidden when empty
@@ -7309,7 +7309,7 @@ app_frame :: proc "c" (
 					}
 				}
 				// Always keep scroll content height strictly synchronized with the rendered chat so you can NEVER
-				// get stuck above a response/error banner, AND support T3 Code turn-anchored top scrolling on send!
+				// get stuck above a response/error banner, AND support turn-anchored top scrolling on send!
 				raw_h := (cy + g_app.chat_scroll.offset) - chat_vp.y + 24.0
 				exact_h := raw_h
 				if g_app.anchor_last_turn && last_user_y_doc >= 0.0 {
@@ -7355,7 +7355,7 @@ app_frame :: proc "c" (
 				}
 			}
 
-			// T3 Code-style Queued Messages Tray docked directly above composer!
+			// Queued messages tray docked directly above composer!
 			qcnt := (active_live != nil) ? len(active_live.queued) : 0
 			q_tray_h_draw: f32 = 0.0
 			if !is_home && active_live != nil && qcnt > 0 {

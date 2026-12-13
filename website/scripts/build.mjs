@@ -27,7 +27,7 @@ for (const file of ['robots.txt', 'sitemap.xml', '_redirects', 'favicon.svg', 'f
   await cp(resolve(root, file), resolve(output, file), { recursive: true });
 }
 // Agents read the raw Markdown and the search index beside each page.
-for (const dir of ['docs', 'agents', 'compare']) {
+for (const dir of ['docs', 'agents']) {
   for (const file of await readdir(resolve(root, dir), { recursive: true }).catch(() => [])) {
     if (/\.(md|json)$/.test(file)) await cp(resolve(root, dir, file), resolve(output, dir, file));
   }
@@ -56,7 +56,7 @@ https://:version.:project.pages.dev/*
   Content-Type: application/speculationrules+json
   Cache-Control: ${ASSET_CACHE}
 
-${['/', '/docs/*', '/guides/*', '/agents/*', '/compare/*', '/whats-new/*'].map(path => `${path}\n  Cache-Control: ${PAGE_CACHE}`).join('\n\n')}
+${['/', '/docs/*', '/guides/*', '/agents/*', '/whats-new/*'].map(path => `${path}\n  Cache-Control: ${PAGE_CACHE}`).join('\n\n')}
 
 /assets/*
   Cache-Control: ${ASSET_CACHE}

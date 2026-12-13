@@ -11,7 +11,7 @@ Own HOME, own daemon, own socket. The API key is a dummy and the base URL is thi
 usage: tokens.py --work DIR [--diri build/diri-odin] [--arms bare,print,odin,codex,odin-codex] [--test b1|b3] [--reps 3]
        arms: bare      interactive `claude` in a PTY (ADEMark's control)
              print     `claude -p`, stream-json, nothing added
-             sdk       the same plus permission prompts, as apps built on the Agent SDK run it (Paseo, bb, MonoCode)
+             sdk       the same plus permission prompts, as apps built on the Agent SDK run it
              odin      a chat sent through a private Odin daemon
              codex     `codex exec`, nothing added
              odin-codex  a Codex chat through the daemon

@@ -1,8 +1,7 @@
 # Shared MCP servers
 
 One list of MCP servers in Diri, used by every agent Diri starts. The daemon is the proxy: agents
-connect to Diri, Diri keeps one connection per server and holds the credentials. The idea comes
-from Zeron; T3 Code was read for its OAuth and transport handling. No code was copied from either.
+connect to Diri, Diri keeps one connection per server and holds the credentials.
 
 ## Pieces
 

@@ -4,8 +4,8 @@ package diri
 //
 // One manifest per agent: the executable names to look for, the argv that starts its ACP server
 // on stdio, an install hint, and a logo. Commands come from the official ACP registry
-// (cdn.agentclientprotocol.com/registry/v1/latest/registry.json, read 2026-12-08) and Zeron's
-// live-verified harness (Grok's --no-auto-update / --no-leader).
+// (cdn.agentclientprotocol.com/registry/v1/latest/registry.json, read 2026-12-08) plus
+// flags verified live (Grok's --no-auto-update / --no-leader).
 //
 // Claude Code, Codex and Gemini via agy keep their native drivers. Their ACP adapters
 // (claude-agent-acp, codex-acp) are separate entries that show only when the adapter is installed.

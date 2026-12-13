@@ -1,7 +1,6 @@
 package diri
 
-// Permission modes and tool approvals for chat agents (T3 Code parity: docs/user/permission-modes.md,
-// ClaudeAdapterV2 permissionModeForClaudeRuntimePolicy, CodexAdapterV2 codexRuntimeModeTurnDefaults).
+// Permission modes and tool approvals for chat agents.
 //
 // Each chat has a mode (Store_Thread.perm_mode). Unset means "follow the default" and is how a chat
 // the person never set is told apart from one they picked: it falls back to its project's default
@@ -21,7 +20,7 @@ package diri
 // Auto is Claude's classifier mode: routine actions run, risky ones come back as can_use_tool and
 // land on the approval card. Codex's nearest (approvalsReviewer auto_review) still sandboxes the
 // network and spends a reviewer turn per escalation, and agy's ACP "auto" is account-dependent
-// (T3 Code falls back to asking without it), so for both Auto runs as Full access, and the control
+// (without it the agent falls back to asking), so for both Auto runs as Full access, and the control
 // says so. Remote `codex exec` / `agy -p` cannot stop mid-turn, so Ask runs read-only there.
 //
 // Claude asks every permission question as a can_use_tool control request (ask_user.odin). Tools

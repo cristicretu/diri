@@ -355,7 +355,7 @@ agent_logo_tint :: proc(logo_id: i32, th: ^Theme) -> Color {
 	return th.text
 }
 
-// Formats T3 Code worked duration ("Worked for 10m 10s", "Worked for 42s")
+// Formats worked duration ("Worked for 10m 10s", "Worked for 42s")
 format_worked_duration :: proc(secs: int, buf: []u8) -> string {
 	if secs <= 0 do return "Worked"
 	if secs < 60 {
@@ -409,7 +409,7 @@ measure_ff_thinking_steps_live :: proc(expanded: bool, step_count: int) -> (tota
 	return 26.0 + 4.0 + vis_h, content_h
 }
 
-// Fluid Functionalism ThinkingSteps + T3 Code "Worked for Xm Ys >" disclosure:
+// Fluid Functionalism ThinkingSteps + "Worked for Xm Ys >" disclosure:
 // Borderless inline w-fit trigger, vertical 1px timeline rail, @untitledui/icons@0.0.23
 // step icons, and bounded 312px scroll viewport for long multi-step agent runs.
 draw_ff_thinking_steps_live :: proc(
@@ -1274,7 +1274,7 @@ draw_ff_input_message :: proc(
 		out_followup_hit.followup_r = {}
 	}
 	if is_running && out_followup_hit != nil && has_text {
-		// Round icon button beside Stop, as in T3 Code: what Enter does with the draft (⌘-click does the other).
+		// Round icon button beside Stop: what Enter does with the draft (⌘-click does the other).
 		f_r := Rect{left_edge_x - 6.0 - btn_h, by, btn_h, btn_h}
 		out_followup_hit.followup_r = f_r
 		f_hov := !blocked && rect_contains(f_r, mx, my)

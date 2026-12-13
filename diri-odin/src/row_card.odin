@@ -9,9 +9,8 @@ import "core:unicode/utf8"
 // One card for every sidebar row: chats, terminals, notes, browsers, remote sessions, drafts and
 // split pills (one section per pane). It answers "what is this and where is it at" without opening
 // the row: the full title, what runs it, status in words, where it works, and the last reply line.
-// Every field hides when its value is unknown. Reference: T3 Code's SidebarThreadTooltip
-// (ThreadHoverCard.tsx, shared-tooltip.tsx): title, project, environment, branch, worktree, model,
-// handed-off-from, terminal processes, last error, PRs.
+// Every field hides when its value is unknown. Fields: title, project, environment, branch,
+// worktree, model, handed-off-from, terminal processes, last error, PRs.
 //
 // Timing (Emil Kowalski): the first card waits RC_DELAY on a still pointer; once one is open, moving
 // to another row swaps it at once with no animation. A press or a sidebar scroll hides it until the

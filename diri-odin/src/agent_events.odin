@@ -1,7 +1,7 @@
 package diri
 
-// Structured agent events beyond text and tool steps (T3 Code: ClaudeAdapterV2 canUseTool /
-// TodoWrite / ExitPlanMode / AskUserQuestion, Codex todo_list items, ProposedPlanCard.tsx).
+// Structured agent events beyond text and tool steps (Claude canUseTool / TodoWrite /
+// ExitPlanMode / AskUserQuestion, Codex todo_list items).
 //
 // Sources in the CLI modes Diri runs today:
 //   Claude `-p --output-format stream-json`: assistant tool_use blocks named TodoWrite

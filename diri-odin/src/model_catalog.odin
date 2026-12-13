@@ -2,7 +2,7 @@ package diri
 
 // Model catalog: only models the installed CLIs actually report. Nothing is hardcoded.
 //
-// Sources (same ones T3 Code uses):
+// Sources:
 //   Claude  `claude -p --input-format stream-json` + an `initialize` control request; the
 //           control_response lists the models the signed-in account can use.
 //   Codex   `~/.codex/models_cache.json`, which Codex refreshes itself.

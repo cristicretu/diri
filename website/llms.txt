@@ -81,13 +81,6 @@ Docs for the previous version.
 - [Run Qoder CLI in parallel](https://diri.sh/agents/qoder.md): Run several Qoder CLI sessions side by side in Diri, in terminals. How to install it, start it, and see when one needs you.
 - [Run WhipCode in parallel](https://diri.sh/agents/whipcode.md): Run WhipCode in a plain terminal in Diri on your Mac. How to install it and start it, and what Diri can and can’t show about it.
 
-## Compare
-
-- [Diri vs cmux](https://diri.sh/compare/cmux.md): cmux is a free, scriptable Ghostty-based Mac terminal for agents. Diri adds chats, agent status, worktrees and agents that start other agents, and they outlive the app.
-- [Diri vs Conductor](https://diri.sh/compare/conductor.md): Conductor runs four agents behind a Mac chat interface with a PR flow and paid cloud workspaces. Diri has chats and terminals for many more, free and open source.
-- [Diri vs herdr](https://diri.sh/compare/herdr.md): herdr is a cross-platform terminal multiplexer for agents with a socket API. Diri is a native Mac app with chats, notes, schedules and agents that start other agents.
-- [Diri vs Superset](https://diri.sh/compare/superset.md): Both run many coding agents in parallel. Superset adds a hosted MCP, an SDK and paid remote access. Diri is a native Mac app, AGPL-3.0, and uses plain SSH.
-
 ## Releases
 
 - [Diri 0.11.6: Teach agents a task in a Mac app](https://diri.sh/whats-new/0.11.6/): Diri 0.11.6 lets an agent learn a task in a Mac app and repeat it, keeps pinned projects in the sidebar, and asks and interrupts less.

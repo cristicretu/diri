@@ -597,7 +597,7 @@ static void draw_cg_ui_icon(CGContextRef ctx, int32_t icon_id, CGFloat s) {
             draw_svg_stroke_paths(ctx, s, p, 1, 1.8);
             break;
         }
-        case 36: { // Microphone (Zeron geometry: 7x12.5 capsule, open cradle arc, stem + foot)
+        case 36: { // Microphone (7x12.5 capsule, open cradle arc, stem + foot)
             static const char *const p[] = {
                 "M8.5 5.75a3.5 3.5 0 0 1 7 0v5.5a3.5 3.5 0 0 1-7 0Z",
                 "M5 11a7 7 0 0 0 14 0M12 18v3.75M9 21.75h6"

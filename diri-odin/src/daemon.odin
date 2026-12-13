@@ -475,7 +475,7 @@ daemon_stop_thread :: proc(d: ^Daemon, thread_id: string) {
 	if ti := store_find_thread(&d.state, thread_id); ti >= 0 do d.state.threads[ti].relay_held = true
 }
 
-// Immediately supersedes a running job for T3 Code-style live Steering:
+// Immediately supersedes a running job for live Steering:
 // kills the old process group, detaches its pipes & removes it from `d.jobs` immediately
 // so its exit can NEVER clobber the newly launched steering turn's `running = true` state,
 // and queues its PID for async non-blocking reaping (zero zombies!).
@@ -791,7 +791,7 @@ daemon_launch_thread_turn :: proc(
 	daemon_save_state(d)
 	daemon_broadcast_state(d)
 
-	// Spawn async background LLM title rename (T3 Code style: renames sidebar & header automatically!)
+	// Spawn async background LLM title rename (renames sidebar & header automatically!)
 	if title_due(th, is_new_thread) {
 		daemon_spawn_title_job(d, th.id, prompt)
 	}
@@ -1065,7 +1065,7 @@ daemon_handle_client_line :: proc(d: ^Daemon, client_fd: i32, line: string) {
 		if tidx := store_find_thread(&d.state, tid); tidx >= 0 {
 			th := &d.state.threads[tidx]
 			if len(th.queued) > 0 {
-				qidx := 0 // Empty queue_id promotes oldest queued message (⌘⇧Enter in T3 Code!)
+				qidx := 0 // Empty queue_id promotes oldest queued message
 				if len(qid) > 0 {
 					qidx = -1
 					for &q, i in th.queued {
@@ -1834,7 +1834,7 @@ daemon_demote_text_into_steps :: proc(d: ^Daemon, th: ^Store_Thread, job: ^Daemo
 			daemon_broadcast_step(d, th.id, job.msg_idx, p)
 		}
 	}
-	// Clear ephemeral pre-tool narration out of the final response body (T3 Code parity!)
+	// Clear ephemeral pre-tool narration out of the final response body
 	delete(msg.text)
 	msg.text = strings.clone("")
 	job.turn_text_start = 0
@@ -2204,7 +2204,7 @@ daemon_finish_job :: proc(d: ^Daemon, job: ^Daemon_Job) -> (drain_tid: string) {
 		daemon_save_state(d)
 		daemon_broadcast_done(d, th, job.msg_idx)
 		daemon_broadcast_state(d)
-		// T3 Code parity: auto-drain next queued message ONLY after a natural turn completion
+		// Auto-drain next queued message ONLY after a natural turn completion
 		// (never immediately after user clicked Stop — queued items stay safely in the tray!).
 		if !job.stopped_by_user && !job.superseded_by_steer && len(th.queued) > 0 && th.limit.resume_at == 0 && th.auto.at == 0 {
 			drain_tid = strings.clone(th.id, context.temp_allocator)
@@ -2329,7 +2329,7 @@ parse_iso8601_secs :: proc(ts: string) -> (i64, bool) {
 }
 
 // Tier 1 Backfill: Locate ~/.claude/projects/*/<claude_sid>.jsonl and reconstruct clean
-// T3 Code / Fluid timeline (exact worked_secs, rich tool steps + pre-tool narrations, and strictly final response!).
+// Fluid timeline (exact worked_secs, rich tool steps + pre-tool narrations, and strictly final response!).
 @(private = "file")
 daemon_backfill_from_claude_jsonl :: proc(claude_sid: string, msg: ^Store_Message) -> bool {
 	if len(claude_sid) < 8 do return false
