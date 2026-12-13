@@ -4106,6 +4106,7 @@ app_frame :: proc "c" (
 	col_x, col_w, _ := chat_column_rect(chat_wrap_sheet(chat_sheet, width, height), is_home)
 
 	comp_h := composer_desired_height(&g_app.composer_field, col_w, is_home, len(g_app.composer_attachments))
+	if active_si < 0 do comp_h = composer_shown_h(comp_h, composer_h_key(is_home, g_app.active_agent, active_si)) // composer_split.odin: height springs
 	home_block_h: f32 = 32.0 + 22.0 + 112.0 + 18.0 + (32.0 * 2 + 8.0)
 	home_top_y := max(sheet.y + hdr_h + 24.0, sheet.y + (sheet.h - home_block_h) * 0.44)
 	comp_y := is_home ? (home_top_y + 54.0) : (sheet.y + sheet.h - comp_h - 18.0)
@@ -4116,7 +4117,7 @@ app_frame :: proc "c" (
 		sp := &g_app.splits[active_si]
 		split_compute_pane_layout(sp, &g_app.split_vis, sheet, hdr_h, comp_h)
 		comp_r = g_app.split_vis.pane_comp_rects[sp.focused]
-		comp_h = composer_desired_height(&g_app.composer_field, comp_r.w, false, len(g_app.composer_attachments))
+		comp_h = composer_shown_h(composer_desired_height(&g_app.composer_field, comp_r.w, false, len(g_app.composer_attachments)), composer_h_key(is_home, g_app.active_agent, active_si))
 		split_compute_pane_layout(sp, &g_app.split_vis, sheet, hdr_h, comp_h)
 		comp_r = g_app.split_vis.pane_comp_rects[sp.focused]
 		col_x = comp_r.x
@@ -4124,16 +4125,14 @@ app_frame :: proc "c" (
 	}
 	if active_si >= 0 && is_home do col_x, col_w, home_top_y, comp_h, comp_r, _ = split_draft_home_layout(&g_app, active_si, hdr_h)
 
-	btn_h: f32 = (g_app.size_tier == .Compact) ? 28.0 : 32.0
-	comp_by := comp_r.y + comp_r.h - 10.0 - btn_h
-	attach_btn_r := Rect{comp_r.x + 12, comp_by, btn_h, btn_h}
 	model_cat := model_catalog_slice()
 	cur_model := model_current(&g_app)
 	active_live := (!is_home) ? app_active_store_thread(&g_app) : nil
 	comp := thread_composer(&g_app, active_live, cur_model) // live_turns.odin
-	mode_w := max(108.0, measure_text(model_trigger_label(cur_model), 12.5, .Regular) + 52.0)
-	mode_btn_r := Rect{attach_btn_r.x + attach_btn_r.w + 4, comp_by, mode_w, btn_h}
-	send_btn_r := Rect{comp_r.x + comp_r.w - 12 - btn_h, comp_by, btn_h, btn_h}
+	comp_g := composer_geom(comp_r, g_app.size_tier, measure_text(model_trigger_label(cur_model), 12.5, .Regular)) // composer_split.odin
+	attach_btn_r := comp_g.attach
+	mode_btn_r := comp_g.model
+	send_btn_r := comp_g.send
 
 	lg: Launchpad_Geom
 	if is_home {
@@ -5925,6 +5924,8 @@ app_frame :: proc "c" (
 						break
 					}
 				}
+			} else if !active_no_composer && cvoice_click(&g_app, &g_app.composer_voice_hit, ev.x, ev.y) {
+				// before "+": while dictating, its place is the ✕ (composer_voice.odin)
 			} else if !active_no_composer && rect_contains(attach_btn_r, ev.x, ev.y) {
 				fbuf: [4096]u8
 				fn := diri_os_pick_files(raw_data(fbuf[:]), i32(len(fbuf)))
@@ -5932,7 +5933,6 @@ app_frame :: proc "c" (
 					_ = composer_attach_files_from_blob(&g_app, string(fbuf[:fn]))
 				}
 				g_app.beh.focused_id = ID_COMPOSER_INPUT
-			} else if !active_no_composer && cvoice_click(&g_app, &g_app.composer_voice_hit, ev.x, ev.y) {
 			} else if !active_no_composer && rect_contains(mode_btn_r, ev.x, ev.y) {
 				if behavior_open_overlay(&g_app.beh, Overlay_Layer{
 					id = ID_MODE_MENU, kind = .Dropdown,
@@ -6220,6 +6220,7 @@ app_frame :: proc "c" (
 	anim |= spring_step(&g_app.peek_sp, dt, 0.16)
 	anim |= spring_step(&g_app.overlay_scale, dt, 0.13)
 	anim |= spring_step(&g_app.send_btn_scale, dt, 0.10)
+	anim |= composer_height_step(dt) // composer_split.odin
 	anim |= update_note_frame(&g_app, lay.sidebar_full_w - 24.0, dt) // update_ready.odin
 
 	sm = size_metrics(g_app.size_tier)
@@ -6317,6 +6318,7 @@ app_frame :: proc "c" (
 	chat_sheet, comp_pane_r, comp_pane_vis = cua_computer_split_sheet(sheet, active_si < 0 ? active_tid : "")
 	col_x, col_w, g_app.reply_inset = chat_column_rect(chat_wrap_sheet(chat_sheet, width, height), is_home)
 	comp_h = composer_desired_height(&g_app.composer_field, col_w, is_home, len(g_app.composer_attachments))
+	if active_si < 0 do comp_h = composer_shown_h(comp_h, composer_h_key(is_home, g_app.active_agent, active_si))
 	home_block_h = f32(32.0 + 22.0 + 112.0 + 18.0 + (32.0 * 2 + 8.0))
 	home_top_y = max(sheet.y + hdr_h + 24.0, sheet.y + (sheet.h - home_block_h) * 0.44)
 	comp_r = Rect{col_x, is_home ? (home_top_y + 54.0) : (sheet.y + sheet.h - comp_h - 18.0), col_w, comp_h}
@@ -6331,7 +6333,7 @@ app_frame :: proc "c" (
 		sp := &g_app.splits[active_si]
 		split_compute_pane_layout(sp, &g_app.split_vis, sheet, hdr_h, comp_h)
 		comp_r = g_app.split_vis.pane_comp_rects[sp.focused]
-		comp_h = composer_desired_height(&g_app.composer_field, comp_r.w, false, len(g_app.composer_attachments))
+		comp_h = composer_shown_h(composer_desired_height(&g_app.composer_field, comp_r.w, false, len(g_app.composer_attachments)), composer_h_key(is_home, g_app.active_agent, active_si))
 		split_compute_pane_layout(sp, &g_app.split_vis, sheet, hdr_h, comp_h)
 		comp_r = g_app.split_vis.pane_comp_rects[sp.focused]
 		col_x = comp_r.x
@@ -6960,6 +6962,7 @@ app_frame :: proc "c" (
 
 			col_x, col_w, g_app.reply_inset = chat_column_rect(chat_wrap_sheet(chat_sheet, width, height), is_home)
 			comp_h = composer_desired_height(&g_app.composer_field, col_w, is_home, len(g_app.composer_attachments))
+			if active_si < 0 do comp_h = composer_shown_h(comp_h, composer_h_key(is_home, g_app.active_agent, active_si))
 			comp_r = Rect{col_x, is_home ? (home_top_y + 54.0) : (sheet.y + sheet.h - comp_h - 18.0), col_w, comp_h}
 			lg = compute_launchpad_geom(&g_app, col_x, col_w, home_top_y, comp_r.y + comp_r.h)
 			if active_si >= 0 do col_x, col_w, home_top_y, comp_h, comp_r, lg = split_draft_home_layout(&g_app, active_si, hdr_h)

@@ -20,20 +20,17 @@ overlaps :: proc(a, b: Rect) -> bool {
 	return a.x < b.x + b.w - 0.01 && b.x < a.x + a.w - 0.01
 }
 
-// The composer's bottom row as draw_ff_input_message + composer_footer_draw lay it out, for a
-// composer `comp_w` wide with the mic and send on the right.
+// The composer's settings row as draw_ff_input_message + composer_footer_draw lay it out, for a
+// composer `comp_w` wide (composer_split.odin). `right` is the row's right padding.
 @(private = "file")
 footer_at :: proc(c: Footer_Case, comp_w: f32) -> (attach, model, right: Rect, out: Footer_Out) {
-	btn_h: f32 = 32
-	attach = Rect{12, 0, btn_h, btn_h}
-	model = Rect{attach.x + attach.w + 4, 0, composer_model_pill_w(c.model_w, comp_w, btn_h), btn_h}
-	send_x := comp_w - 12 - btn_h
-	mic_x := send_x - 6 - btn_h
-	right = Rect{mic_x, 0, comp_w - 12 - mic_x, btn_h}
+	g := composer_geom(Rect{0, 0, comp_w, 120}, .Default, c.model_w)
+	model = g.model
+	right = Rect{comp_w - 8, g.meta.y, 8, g.meta.h}
 	out = composer_footer_layout(Footer_In{
-		left = model.x + model.w + FOOTER_GAP, right = mic_x, y = 0, h = btn_h,
+		left = model.x + model.w + FOOTER_GAP, right = comp_w - 8, y = g.meta.y, h = g.meta.h,
 		meter_w = c.meter_w, perm_w = c.perm_w, perm_icon_w = PERM_CTRL_ICON_W,
-		chip_full_w = c.chip_full, chip_short_w = c.chip_short, chip_h = 26,
+		chip_full_w = c.chip_full, chip_short_w = c.chip_short, chip_h = 22,
 	})
 	return
 }
@@ -51,7 +48,7 @@ test_composer_footer_never_overlaps :: proc(t: ^testing.T) {
 		for w := f32(300); w <= 1400; w += 3 {
 			attach, model, right, out := footer_at(c, w)
 			items := [6]Rect{attach, model, out.meter, out.perm, out.chip, right}
-			names := [6]string{"+", "model", "meter", "permissions", "schedule", "mic/send"}
+			names := [6]string{"+", "model", "meter", "permissions", "schedule", "row end"}
 			for i in 0 ..< len(items) {
 				if items[i].w > 0 && (items[i].x < 0 || items[i].x + items[i].w > w + 0.01) {
 					testing.expectf(t, false, "%s at %.0f: %s outside the composer", c.name, w, names[i])
@@ -68,16 +65,17 @@ test_composer_footer_never_overlaps :: proc(t: ^testing.T) {
 		}
 	}
 
-	// A wide window: everything at full size.
+	// A wide window: everything at full size, the model chip as wide as its label needs.
 	_, model, _, out := footer_at(cases[0], 900)
 	testing.expect_value(t, out.chip_mode, Footer_Chip.Full)
 	testing.expect_value(t, out.perm_mode, Footer_Perm.Full)
 	testing.expect(t, out.meter.w > 0)
-	testing.expect_value(t, model.w, f32(150 + 52))
+	full_model_w := model.w
+	testing.expect(t, full_model_w >= 150 + COMPOSER_CHIP_CHEV_W, "label fits")
 
 	// The chip gives way first: at a width where the full chip doesn't fit, the permission label
 	// is still whole.
-	_, _, _, out = footer_at(cases[0], 640)
+	_, _, _, out = footer_at(cases[0], 600)
 	testing.expect(t, out.chip_mode == .Short || out.chip_mode == .Fit, "chip shortened")
 	testing.expect_value(t, out.perm_mode, Footer_Perm.Full)
 
@@ -88,19 +86,19 @@ test_composer_footer_never_overlaps :: proc(t: ^testing.T) {
 
 	// Narrow: the permission control is down to its icon and the chip to its clock and ✕; the
 	// model label keeps at least its name ("Claude Opus 5.5" is about 110 wide).
-	_, model, _, out = footer_at(cases[0], 400)
+	_, model, _, out = footer_at(cases[0], 340)
 	testing.expect_value(t, out.perm_mode, Footer_Perm.Icon)
 	testing.expect_value(t, out.chip_mode, Footer_Chip.Compact)
-	testing.expect(t, model.w - 46 >= 110, "model name readable")
-	_, model, _, out = footer_at(cases[0], 460)
-	testing.expect_value(t, model.w, f32(150 + 52))
+	testing.expect(t, model.w - 34 - COMPOSER_CHIP_CHEV_W >= 110, "model name readable")
+	_, model, _, out = footer_at(cases[0], 480)
+	testing.expect_value(t, model.w, full_model_w)
 
-	// A long model name keeps the icon-sized permission control beside it.
+	// A long model name ellipsizes and leaves the permission control room beside it.
 	_, model2, right2, out2 := footer_at(cases[2], 760)
-	testing.expect(t, model2.w < 620 + 52, "long name ellipsizes")
-	testing.expect(t, model2.w > 400, "and stays readable")
-	testing.expect_value(t, out2.perm_mode, Footer_Perm.Icon)
-	testing.expect(t, out2.perm.x + out2.perm.w <= right2.x, "icon before the mic")
+	testing.expect(t, model2.w < 620, "long name ellipsizes")
+	testing.expect(t, model2.w > 300, "and stays readable")
+	testing.expect(t, out2.perm_mode != .Hidden, "permissions still there")
+	testing.expect(t, out2.perm.x + out2.perm.w <= right2.x, "inside the row")
 }
 
 // ── Scheduled list ──────────────────────────────────────────────────────────

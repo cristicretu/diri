@@ -251,7 +251,7 @@ perm_ui_label :: proc(app: ^App_State, live: ^Store_Thread, prov: Agent_Provider
 	return eff, perm_mode_label(eff)
 }
 
-PERM_CTRL_ICON_W :: f32(32.0)
+PERM_CTRL_ICON_W :: f32(28.0)
 
 perm_ui_control_w :: proc(lbl: string) -> f32 {return measure_text(lbl, 12.5, .Regular) + 34.0}
 
@@ -276,7 +276,7 @@ perm_ui_draw_control :: proc(dl: ^Draw_List, app: ^App_State, r: Rect, icon_only
 	eff, lbl := perm_ui_label(app, live, prov)
 	u.ctrl_r = r
 	hov := !blocked && rect_contains(r, mx, my)
-	if hov || u.menu_open do draw_rect(dl, r, th.hover_fill, r.h * 0.5)
+	if hov || u.menu_open do draw_rect(dl, r, th.hover_fill, 7.0)
 	col := (hov || u.menu_open) ? th.text : th.text_secondary
 	if icon_only {
 		draw_ui_icon(dl, perm_mode_icon(eff), r.x + r.w * 0.5, r.y + r.h * 0.5, 13.0, col)
