@@ -276,7 +276,7 @@ test_breath_frames :: proc(t: ^testing.T) {
 	frame_s := probe.frame_ms / 1000 / f64(max(probe.frames, 1))
 	late_s := g_bt.late_sum / 1000 / f64(max(g_bt.late_n, 1))
 	allowed := probe.secs / (1.0 / BREATH_FPS + frame_s + late_s)
-	testing.expectf(t, timed >= min(10, allowed * 0.7) && timed <= 17, "about 15 timed frames a second while waiting (got %v; frames take %.1f ms and come %.1f ms late, at most %.1f, which allows %.1f)", timed, frame_s * 1000, late_s * 1000, g_bt.late_max, allowed)
+	testing.expectf(t, timed >= 13 && timed <= 17, "about 15 timed frames a second while waiting (got %v; frames take %.1f ms and come %.1f ms late, at most %.1f, which allows %.1f)", timed, frame_s * 1000, late_s * 1000, g_bt.late_max, allowed)
 	g_bt.has_due = false
 	testing.expectf(t, probe.by_trigger[.Anim] == 0, "no animation frames (got %d)", probe.by_trigger[.Anim])
 	hidden := bt_probe(&peer, 0.2, 1.0, true)
