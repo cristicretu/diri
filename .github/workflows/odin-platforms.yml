@@ -152,3 +152,27 @@ jobs:
         with:
           name: windows-tests
           path: diri-odin/build/shots/windows/tests.log
+
+  cua-windows:
+    needs: changes
+    if: needs.changes.outputs.odin == 'true'
+    runs-on: windows-2025
+    timeout-minutes: 25
+    defaults:
+      run:
+        working-directory: diri-odin/cua
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - name: Tools
+        run: |
+          $ErrorActionPreference = "Stop"
+          Invoke-WebRequest https://github.com/odin-lang/Odin/releases/download/dev-2026-11/odin-windows-amd64-dev-2026-11.zip -OutFile $env:RUNNER_TEMP\odin.zip
+          if ((Get-FileHash $env:RUNNER_TEMP\odin.zip).Hash -ne "259effedf2997293c8fa4a5e497496f8ebce9f826652d9dd353a9dd2113c31fd") { throw "not the Odin we expect" }
+          Expand-Archive $env:RUNNER_TEMP\odin.zip $env:RUNNER_TEMP\odin
+          Split-Path (Get-ChildItem $env:RUNNER_TEMP\odin -Recurse -Filter odin.exe | Select-Object -First 1).FullName >> $env:GITHUB_PATH
+      - name: Build diri-cua.exe
+        run: ./build.ps1 -Release
+      - name: Unit tests
+        run: ./build.ps1 -Test
+      - name: Real Win32 UIA + PrintWindow + headless browser smoke test
+        run: python tests/win_smoke.py

@@ -64,10 +64,13 @@ ab_profile_dir :: proc(allocator := context.temp_allocator) -> string {
 	if p := os.get_env("DIRI_CUA_BROWSER_PROFILE", context.temp_allocator); len(p) > 0 {
 		return strings.clone(p, allocator)
 	}
-	home := os.get_env("HOME", context.temp_allocator)
 	when ODIN_OS == .Darwin {
+		home := cua_home_dir()
 		return fmt.aprintf("%s/Library/Application Support/Diri Odin/agent-browser", home, allocator = allocator)
+	} else when ODIN_OS == .Windows {
+		return fmt.aprintf("%s/Diri Odin/agent-browser", cua_local_appdata_dir(), allocator = allocator)
 	} else {
+		home := cua_home_dir()
 		return fmt.aprintf("%s/.local/share/diri-odin/agent-browser", home, allocator = allocator)
 	}
 }
@@ -96,11 +99,19 @@ ab_find_browser :: proc() -> string {
 	if p := os.get_env("DIRI_CUA_BROWSER", context.temp_allocator); len(p) > 0 && os.exists(p) {
 		return p
 	}
+	when ODIN_OS == .Windows {
+		buf: [1024]u8
+		if n := cua_hal_default_browser_path(&buf[0], i32(len(buf))); n > 0 {
+			p := strings.clone(string(buf[:n]), context.temp_allocator)
+			if os.exists(p) do return p
+		}
+		return ""
+	}
 	for c in AB_BROWSER_CANDIDATES {
 		if os.exists(c) do return c
 	}
 	when ODIN_OS == .Darwin {
-		home := os.get_env("HOME", context.temp_allocator)
+		home := cua_home_dir()
 		for c in AB_BROWSER_CANDIDATES {
 			p := fmt.tprintf("%s%s", home, c)
 			if os.exists(p) do return p
@@ -135,7 +146,9 @@ ab_launch_args :: proc(bin, profile: string, allocator := context.temp_allocator
 		"--window-size=1280,900",
 	)
 	when ODIN_OS == .Linux {
-		append(&args, "--disable-dev-shm-usage")
+		append(&args, "--disable-dev-shm-usage", "--disable-gpu")
+	} else when ODIN_OS == .Windows {
+		append(&args, "--disable-gpu")
 	}
 	append(&args, "about:blank")
 	return args[:]
@@ -225,7 +238,7 @@ ab_ensure :: proc() -> (port: int, err: string) {
 	port_file := fmt.tprintf("%s/DevToolsActivePort", profile)
 	_ = os.remove(port_file) // stale from a crashed run; we checked it is not alive
 
-	devnull, _ := os.open("/dev/null", {.Read, .Write})
+	devnull, _ := os.open(cua_devnull_path(), {.Read, .Write})
 	proc_h, perr := os.process_start(os.Process_Desc{
 		command = ab_launch_args(bin, profile),
 		stdin   = devnull,
@@ -238,15 +251,15 @@ ab_ensure :: proc() -> (port: int, err: string) {
 	g_ab.launched = true
 
 	deadline := time.tick_now()
-	for time.duration_milliseconds(time.tick_since(deadline)) < 10_000 {
+	for time.duration_milliseconds(time.tick_since(deadline)) < 20_000 {
 		if p := ab_read_port_file(profile); p > 0 && ab_alive(p) {
 			g_ab.port = p
 			coord_browser_register_client(profile)
 			return p, ""
 		}
-		time.sleep(12 * time.Millisecond)
+		time.sleep(25 * time.Millisecond)
 	}
-	return 0, "the agent browser did not start within 10 s"
+	return 0, "the agent browser did not start within 20 s"
 }
 
 // ── Tabs and CDP calls ───────────────────────────────────────────────────────

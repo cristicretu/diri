@@ -332,7 +332,7 @@ test_ext_enrich_upload_steps_and_mime :: proc(t: ^testing.T) {
 	testing.expect_value(t, ext_enrich_upload_steps(plain, context.temp_allocator), plain)
 
 	// Upload step with a real temp PNG gets enriched with file_data [{name, mime, b64}].
-	tmp_path := fmt.tprintf("/tmp/diri-cua-test-upload-%d.png", time.time_to_unix_nano(time.now()))
+	tmp_path := fmt.tprintf("%s/diri-cua-test-upload-%d.png", cua_tmp_dir(), time.time_to_unix_nano(time.now()))
 	payload := []u8{0x89, 'P', 'N', 'G', 0x0d, 0x0a, 0x1a, 0x0a}
 	werr := os.write_entire_file(tmp_path, payload)
 	testing.expect(t, werr == nil, "write temp test png")

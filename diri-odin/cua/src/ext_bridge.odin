@@ -4,9 +4,7 @@ import "core:encoding/base64"
 import "core:encoding/json"
 import "core:fmt"
 import "core:os"
-import "core:slice"
 import "core:strings"
-import "core:sys/posix"
 import "core:time"
 
 // ═════════════════════════════════════════════════════════════════════════════
@@ -28,7 +26,7 @@ EXT_SURFACE_PREFIX  :: "tab:b"
 
 Ext_Conn :: struct {
 	sock_path:   string,
-	fd:          posix.FD,
+	fd:          Ext_Fd,
 	open:        bool,
 	rx:          [dynamic]u8,
 	browser:     string,
@@ -50,7 +48,7 @@ ext_lane :: proc() -> string {
 	for k in ([2]string{"DIRI_SESSION_ID", "DIRIJOR_SESSION_ID"}) {
 		if v := os.get_env(k, context.temp_allocator); len(v) > 0 do return v
 	}
-	return fmt.tprintf("pid-%d", posix.getpid())
+	return fmt.tprintf("pid-%d", os.get_pid())
 }
 
 ext_label :: proc() -> string {
@@ -59,41 +57,9 @@ ext_label :: proc() -> string {
 	return "Agent"
 }
 
-// Socket paths in the bridge dir, newest first.
-ext_socket_candidates :: proc(dir: string, allocator := context.temp_allocator) -> []string {
-	Cand :: struct {
-		path:  string,
-		mtime: i64,
-	}
-	entries, err := os.read_all_directory_by_path(dir, context.temp_allocator)
-	if err != nil do return nil
-	cands := make([dynamic]Cand, 0, len(entries), context.temp_allocator)
-	for fi in entries {
-		if !strings.has_suffix(fi.name, ".sock") do continue
-		append(&cands, Cand{path = fi.fullpath, mtime = time.time_to_unix_nano(fi.modification_time)})
-	}
-	slice.sort_by(cands[:], proc(a, b: Cand) -> bool { return a.mtime > b.mtime })
-	out := make([]string, len(cands), allocator)
-	for c, i in cands do out[i] = strings.clone(c.path, allocator)
-	return out
-}
-
-ext_dial :: proc(path: string) -> (fd: posix.FD, refused: bool) {
-	addr, ok := ext_sockaddr(path)
-	if !ok do return -1, false
-	fd = posix.socket(.UNIX, .STREAM)
-	if fd < 0 do return -1, false
-	if posix.connect(fd, (^posix.sockaddr)(&addr), posix.socklen_t(size_of(addr))) != .OK {
-		e := posix.errno()
-		posix.close(fd)
-		return -1, e == .ECONNREFUSED
-	}
-	return fd, false
-}
-
 @(private = "file")
 ext_conn_close :: proc(c: ^Ext_Conn) {
-	if c.open do posix.close(c.fd)
+	if c.open do ext_fd_close(c.fd)
 	delete(c.sock_path)
 	delete(c.rx)
 	delete(c.browser)
@@ -134,13 +100,12 @@ ext_conn_roundtrip :: proc(c: ^Ext_Conn, req: string, timeout_ms: int) -> (json.
 			c.open = false // a late reply would be read as the next one's
 			return nil, false
 		}
-		pfd := posix.pollfd{fd = c.fd, events = {.IN}}
-		if posix.poll(&pfd, 1, i32(left)) <= 0 do continue
-		n := posix.read(c.fd, &tmp[0], len(tmp))
-		if n <= 0 {
+		n, closed := ext_fd_read_timeout(c.fd, tmp[:], left)
+		if closed {
 			c.open = false
 			return nil, false
 		}
+		if n <= 0 do continue
 		append(&c.rx, ..tmp[:n])
 	}
 }
@@ -219,7 +184,7 @@ ext_connect :: proc() -> bool {
 			if already do continue
 
 			fd, refused := ext_dial(p)
-			if fd < 0 {
+			if !ext_fd_valid(fd) {
 				if refused do _ = os.remove(p)
 				continue
 			}
