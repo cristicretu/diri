@@ -170,8 +170,8 @@ msg_action_label :: proc(a: Msg_Action, reading := false, confirming := false) -
 	case .Reply: return "Reply"
 	case .Read_Aloud: return reading ? "Stop reading" : "Read aloud"
 	case .Edit_Cancel: return "Cancel edit (Esc)"
-	case .Sel_Quote: return "Quote"
-	case .Sel_Copy: return "Copy"
+	case .Sel_Quote: return "Quote (Q)"
+	case .Sel_Copy: return "Copy (C)"
 	case .Sel_Read: return "Read aloud"
 	}
 	return ""
@@ -429,6 +429,34 @@ msg_actions_selection_bar :: proc(dl: ^Draw_List, app: ^App_State, vp: Rect, th:
 		draw_act_btn(dl, Rect{bar.x + 3 + f32(i) * (MSG_ACT_BTN + 2), bar.y + 3, MSG_ACT_BTN, MSG_ACT_BTN}, act, -1, 1, th, mx, my, blocked, "")
 	}
 	push_hit(bar, .None, -1) // swallow clicks on the bar's padding
+}
+
+// Keys while the selection bar is up: Q quotes, C copies, Esc clears the selection. Any other
+// typed text goes to the composer and drops the selection, so a later c or q is just text.
+msg_sel_bar_key :: proc(app: ^App_State, ev: Event) -> bool {
+	sel := &app.words_sel
+	if sel.dragging || app.beh.overlay_count > 0 do return false
+	if _, _, _, _, ok := words_selection_bounds(sel); !ok do return false
+	#partial switch ev.kind {
+	case .Key_Down:
+		if ev.key != .Escape || ev.mods != 0 do return false
+		app.words_sel = {}
+		return true
+	case .Text:
+		if (ev.mods & (MOD_CMD | MOD_CTRL | MOD_ALT)) != 0 do return false
+		if ev.text_len == 1 {
+			switch ev.text[0] {
+			case 'q', 'Q':
+				msg_actions_run(app, .Sel_Quote, -1)
+				return true
+			case 'c', 'C':
+				msg_actions_run(app, .Sel_Copy, -1)
+				return true
+			}
+		}
+		app.words_sel = {}
+	}
+	return false
 }
 
 // Banner above the composer while a prompt is being edited.

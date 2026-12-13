@@ -4849,6 +4849,7 @@ app_frame :: proc "c" (
 			}
 			if project_style_handle_key(&g_app, ev) do continue // project_style.odin
 			if ev.key == .Escape && g_app.beh.overlay_count == 0 && (cvoice_escape(&g_app) || msg_edit_escape(&g_app)) do continue
+			if active_live != nil && !active_is_term && !active_is_note && !active_is_browser && msg_sel_bar_key(&g_app, ev) do continue // message_actions.odin
 			if settings_events_key(&g_app, ev) do continue
 			if ev.key == .Escape && settings_events_escape(&g_app) do continue
 			if ev.key == .Escape && notify_settings_escape(&g_app) do continue
@@ -5330,6 +5331,7 @@ app_frame :: proc "c" (
 				_, _ = model_picker_event(mode_popup_r, model_cat, int(top.roving_index), ev)
 				continue
 			}
+			if active_live != nil && !active_is_term && !active_is_note && !active_is_browser && msg_sel_bar_key(&g_app, ev) do continue // Q / C on a chat selection (message_actions.odin)
 			if !is_home && !active_is_term && !active_is_note && !active_is_browser && ask_ui_handle_text(&g_app, ev) do continue // digit shortcuts (ask_ui.odin / approvals_ui.odin / events_view.odin)
 			if g_app.beh.focused_id == ID_CMD_INPUT && behavior_is_open(&g_app.beh, ID_CMD_MENU) {
 				if field_handle_event(&g_app.cmd_field, ev) {
@@ -5899,7 +5901,10 @@ app_frame :: proc "c" (
 					}
 				}
 				if !removed_att do removed_att = composer_quotes_click(&g_app, ev.x, ev.y) // quote ✕ / expand
-				if !removed_att do g_app.beh.focused_id = ID_COMPOSER_INPUT
+				if !removed_att {
+					g_app.beh.focused_id = ID_COMPOSER_INPUT
+					g_app.words_sel = {} // typing in the composer must not hit the selection bar's keys
+				}
 			} else if is_home {
 				want_split := (ev.mods & MOD_SHIFT) != 0
 				if remote_machine_chip_click(&g_app, lg.machine_pill_r, ev.x, ev.y) {
