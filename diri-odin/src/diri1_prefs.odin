@@ -35,9 +35,12 @@ Diri1_Prefs :: struct {
 	window:        [4]f32, // x, y (top-left of the main display, y down), w, h
 	collapsed_ids: [dynamic]string, // 1.0 project ids
 	order_ids:     [dynamic]string, // 1.0 project ids, top first
-	has_font_pt:   bool,
-	font_pt:       f32, // terminal text size; the family maps to Odin's one terminal face
-	has_locale:    bool, // diri1_auto.odin, when the welcome is skipped
+	has_font_pt:     bool,
+	font_pt:         f32, // terminal text size
+	has_font_family: bool,
+	font_family_buf: [256]u8, // copied here so it survives bg_temp_release
+	font_family_len: int,
+	has_locale:      bool, // diri1_auto.odin, when the welcome is skipped
 	locale:        Locale,
 	pinned_sessions: [dynamic]string, // pinned from the sidebar: 1.0 keeps these here, not in state.json
 	pinned_projects: [dynamic]string, // 1.0 project ids
@@ -123,6 +126,11 @@ diri1_prefs_read :: proc(home: string, diri1_dir: string) -> (p: Diri1_Prefs) {
 			}
 		}
 		if fs, fok := d1p_f32(obj, "terminalFontSize"); fok && term_font_clamp(fs) > 0 do p.has_font_pt, p.font_pt = true, term_font_clamp(fs)
+		if ff := term_font_normalize_family(json_obj_str(obj, "terminalFontFamily", "")); len(ff) > 0 {
+			p.font_family_len = copy(p.font_family_buf[:len(p.font_family_buf) - 1], ff)
+			p.font_family_buf[p.font_family_len] = 0
+			p.has_font_family = true
+		}
 		switch json_obj_str(obj, "uiLanguage", "") { // "system" stays with Odin's default
 		case "en":      p.has_locale, p.locale = true, .EN
 		case "es":      p.has_locale, p.locale = true, .ES

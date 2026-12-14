@@ -14,6 +14,7 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <strings.h>
 
 const char *plat_ui_font(void);   // plat_linux.c: the desktop's interface font, or ""
 uint8_t *plat_resize_rgba(const uint8_t *px, int32_t w, int32_t h, int32_t pw, int32_t ph);
@@ -43,6 +44,7 @@ static int32_t g_face_n;
 static Style g_styles[16];
 static FT_Library g_ft;
 static int32_t g_emoji = -2; // -2: not looked for, -1: none
+static char g_term_font[256] = {0};
 static plat_mutex g_mu = PLAT_MUTEX_INIT; // FreeType faces belong to one thread at a time
 
 static int32_t face_add(FcPattern *p, int32_t style) {
@@ -88,7 +90,12 @@ static int32_t face_add(FcPattern *p, int32_t style) {
 
 static FcPattern *style_pattern(int32_t style) {
     FcPattern *p = FcPatternCreate();
-    if (style == 3) {
+    if (style == 10 && g_term_font[0]) {
+        // Custom terminal font: do not force FC_SPACING=FC_MONO because Nerd Fonts with wide
+        // icons are tagged FC_DUAL or proportional and would otherwise be rejected by fontconfig.
+        FcPatternAddString(p, FC_FAMILY, (const FcChar8 *)g_term_font);
+        FcPatternAddString(p, FC_FAMILY, (const FcChar8 *)"monospace");
+    } else if (style == 3 || style == 10) {
         FcPatternAddString(p, FC_FAMILY, (const FcChar8 *)"monospace");
         FcPatternAddInteger(p, FC_SPACING, FC_MONO);
     } else if (style == 6 || style == 7) {
@@ -112,7 +119,7 @@ static FcPattern *style_pattern(int32_t style) {
 }
 
 static Style *style_get(int32_t style) {
-    if (style < 0 || style >= 10) style = 0;
+    if (style < 0 || style >= 11) style = 0;
     Style *s = &g_styles[style];
     if (s->ready) return s;
     if (!g_ft) { FcInit(); FT_Init_FreeType(&g_ft); }
@@ -301,4 +308,103 @@ float txt_line_height(float pt, int32_t style) {
     float h = f >= 0 ? (g_faces[f].ascent + g_faces[f].descent) * pt : pt * 1.2f;
     plat_unlock(&g_mu);
     return h;
+}
+
+bool txt_set_terminal_font(const char *family) {
+    char next[256] = {0};
+    if (family && family[0]) {
+        snprintf(next, sizeof(next), "%s", family);
+    }
+    plat_lock(&g_mu);
+    if (strcmp(g_term_font, next) == 0) {
+        plat_unlock(&g_mu);
+        return false;
+    }
+    snprintf(g_term_font, sizeof(g_term_font), "%s", next);
+    Style *s = &g_styles[10];
+    if (s->rest) { FcFontSetDestroy(s->rest); s->rest = NULL; }
+    free(s->rest_face);
+    s->rest_face = NULL;
+    s->ready = false;
+    s->first = -1;
+    s->miss_n = 0;
+    plat_unlock(&g_mu);
+    return true;
+}
+
+typedef struct { char *name; bool mono; } FtFontItem;
+
+static int ft_font_cmp(const void *a, const void *b) {
+    return strcasecmp(((const FtFontItem *)a)->name, ((const FtFontItem *)b)->name);
+}
+
+static bool ft_name_looks_terminal(const char *s) {
+    static const char *const hints[] = {
+        "mono", "nerd", " nf", "powerline", "meslo", "hack", "iosevka", "fira",
+        "code", "console", "term", "fixed", "courier", "cascadia", "caskaydia",
+        "berkeley", "pragmata", "inconsolata", "input", "maple", "victor", "jetbrains"
+    };
+    char lo[256];
+    size_t n = strlen(s);
+    if (n >= sizeof(lo)) n = sizeof(lo) - 1;
+    for (size_t i = 0; i < n; i++) lo[i] = (char)((s[i] >= 'A' && s[i] <= 'Z') ? s[i] + 32 : s[i]);
+    lo[n] = '\0';
+    for (size_t i = 0; i < sizeof(hints) / sizeof(hints[0]); i++) {
+        if (strstr(lo, hints[i])) return true;
+    }
+    return false;
+}
+
+int32_t txt_list_fonts(char *out_buf, int32_t cap) {
+    if (!out_buf || cap <= 1) return 0;
+    plat_lock(&g_mu);
+    if (!g_ft) { FcInit(); FT_Init_FreeType(&g_ft); }
+    FcPattern *pat = FcPatternCreate();
+    FcPatternAddBool(pat, FC_SCALABLE, FcTrue);
+    FcObjectSet *os = FcObjectSetBuild(FC_FAMILY, FC_SPACING, (char *)0);
+    FcFontSet *fs = FcFontList(NULL, pat, os);
+    FcObjectSetDestroy(os);
+    FcPatternDestroy(pat);
+    FtFontItem *items = NULL;
+    int32_t count = 0, alloc_cap = 0;
+    if (fs) {
+        for (int i = 0; i < fs->nfont; i++) {
+            FcChar8 *fam = NULL;
+            if (FcPatternGetString(fs->fonts[i], FC_FAMILY, 0, &fam) != FcResultMatch || !fam || !fam[0]) continue;
+            int spacing = FC_PROPORTIONAL;
+            FcPatternGetInteger(fs->fonts[i], FC_SPACING, 0, &spacing);
+            bool mono = (spacing >= FC_DUAL) || ft_name_looks_terminal((const char *)fam);
+            int32_t found = -1;
+            for (int32_t j = 0; j < count; j++) {
+                if (strcmp(items[j].name, (const char *)fam) == 0) { found = j; break; }
+            }
+            if (found >= 0) {
+                if (mono) items[found].mono = true;
+            } else {
+                if (count >= alloc_cap) {
+                    alloc_cap = alloc_cap ? alloc_cap * 2 : 128;
+                    items = realloc(items, sizeof(FtFontItem) * (size_t)alloc_cap);
+                }
+                items[count++] = (FtFontItem){ strdup((const char *)fam), mono };
+            }
+        }
+        FcFontSetDestroy(fs);
+    }
+    plat_unlock(&g_mu);
+    if (count > 1) qsort(items, (size_t)count, sizeof(FtFontItem), ft_font_cmp);
+    int32_t pos = 0;
+    for (int32_t i = 0; i < count; i++) {
+        int32_t ulen = (int32_t)strlen(items[i].name);
+        if (pos + 2 + ulen + 1 < cap) {
+            out_buf[pos++] = items[i].mono ? 'M' : 'P';
+            out_buf[pos++] = '\t';
+            memcpy(out_buf + pos, items[i].name, (size_t)ulen);
+            pos += ulen;
+            out_buf[pos++] = '\n';
+        }
+        free(items[i].name);
+    }
+    free(items);
+    out_buf[pos] = '\0';
+    return pos;
 }

@@ -1652,6 +1652,7 @@ mini_key :: proc(app: ^App_State, th: ^Theme, sm: Size_Metrics, ai: int, vp: Rec
 	h := theme_fp(th)
 	h = fnv1(h, u64(transmute(u32)vp.w) << 32 | u64(transmute(u32)vp.h))
 	h = fnv1(h, u64(transmute(u32)sm.body_pt) << 32 | u64(transmute(u32)g_term_font_pt))
+	h = fnv1(h, u64(g_term_font_gen))
 	h = fnv1(h, u64(a.kind) << 8 | u64(i64(a.group) + 1) << 16)
 	h = fnv1(h, id_hash(agent_title(a, app.locale)))
 	switch a.kind {

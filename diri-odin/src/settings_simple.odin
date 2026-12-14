@@ -94,6 +94,7 @@ settings_row_label :: proc(app: ^App_State, k: Settings_Select_Kind) -> (title: 
 	case .Open_At_Login: return login_row_title(loc), ""
 	case .Confirm_Close: return sbc_tr(loc, .Setting), ""
 	case .Screensaver:  return SS_SETTING[loc][0], SS_SETTING[loc][1]
+	case .Terminal_Font: return tfp_tr(loc, .Title), ""
 	case .Feature_Tips: return FT_SETTING[loc][0], FT_SETTING[loc][1]
 	}
 	return "", ""

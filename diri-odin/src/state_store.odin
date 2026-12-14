@@ -77,6 +77,7 @@ Store_Prefs :: struct {
 	notify_sounds:         string, // "Glass,Basso,Ping": finished, failed, needs input; "" name = none
 	working_mark:          Mark_Pattern, // how working marks move (mark_patterns.odin)
 	term_font_pt:          f32,    // terminal text size (term_font.odin); 0 = the default
+	term_font_family:      string, // custom terminal font family (term_font.odin); "" = system monospace
 	screensaver_off:       bool,   // Settings › Appearance › Screensaver turned off (screensaver.odin)
 }
 
@@ -298,6 +299,8 @@ store_prefs_destroy :: proc(p: ^Store_Prefs) {
 	p.theme_id = ""
 	delete(p.notify_sounds)
 	p.notify_sounds = ""
+	delete(p.term_font_family)
+	p.term_font_family = ""
 }
 
 store_message_destroy :: proc(m: ^Store_Message) {
@@ -499,6 +502,10 @@ json_write_prefs :: proc(sb: ^strings.Builder, p: ^Store_Prefs) {
 	}
 	if p.working_mark != .Wave do fmt.sbprintf(sb, ",\"working_mark\":\"%s\"", MARK_ID[p.working_mark])
 	if p.term_font_pt > 0 do fmt.sbprintf(sb, ",\"term_font_pt\":%.1f", p.term_font_pt)
+	if len(p.term_font_family) > 0 {
+		strings.write_string(sb, ",\"term_font_family\":")
+		json_write_str(sb, p.term_font_family)
+	}
 	strings.write_byte(sb, '}')
 }
 
@@ -824,6 +831,11 @@ store_prefs_from_json :: proc(obj: json.Object, p: ^Store_Prefs) {
 	}
 	p.working_mark = mark_pattern_from_id(json_obj_str(obj, "working_mark", ""))
 	p.term_font_pt = term_font_clamp(json_obj_f32(obj, "term_font_pt", 0))
+	tf := term_font_normalize_family(json_obj_str(obj, "term_font_family", ""))
+	if tf != p.term_font_family {
+		delete(p.term_font_family)
+		p.term_font_family = strings.clone(tf)
+	}
 }
 
 store_message_from_json :: proc(mobj: json.Object) -> Store_Message {

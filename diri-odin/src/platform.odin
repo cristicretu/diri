@@ -113,6 +113,7 @@ Font_Style :: enum i32 {
 	Math_Italic = 7,
 	Bold        = 8,
 	Tabular     = 9,
+	Terminal    = 10,
 }
 
 Cursor_Kind :: enum i32 {
@@ -256,6 +257,8 @@ when NATIVE_PLATFORM {
 		diri_os_run        :: proc(title: cstring, width, height: i32, frame_fn: Frame_Fn) ---
 		diri_os_shape_text :: proc(utf8: rawptr, utf8_len: i32, size_pt: f32, font_style: i32, out_glyphs: [^]Shaped_Glyph, max_glyphs: i32, out_width: ^f32) -> i32 ---
 		diri_os_line_height :: proc(size_pt: f32, font_style: i32) -> f32 ---
+		diri_os_set_terminal_font :: proc(family: cstring) ---
+		diri_os_list_fonts :: proc(out_buf: [^]u8, cap: i32) -> i32 ---
 		diri_os_get_metrics :: proc(out: ^Metrics) ---
 		diri_os_set_cursor  :: proc(cursor_kind: i32) ---
 		diri_os_device_name :: proc(out_buf: [^]u8, buf_cap: i32) -> i32 ---

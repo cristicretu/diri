@@ -20,6 +20,7 @@ static Face g_faces[MAX_FACES];
 static int32_t g_face_n;
 static Style g_styles[16];
 static IDWriteTypography *g_tnum;
+static wchar_t g_term_font[256] = {0};
 static plat_mutex g_mu = PLAT_MUTEX_INIT;
 
 static bool start(void) {
@@ -31,7 +32,12 @@ static bool start(void) {
 static const wchar_t *family(int32_t style) {
     static const wchar_t *const ui[] = {L"Segoe UI Variable Text", L"Segoe UI", NULL}, *const mono[] = {L"Cascadia Mono", L"Consolas", NULL};
     static const wchar_t *const math[] = {L"Cambria Math", L"Cambria", NULL}, *const serif[] = {L"Cambria", L"Georgia", NULL};
-    const wchar_t *const *l = style == 3 ? mono : style == 6 ? math : style == 7 ? serif : ui;
+    if (style == 10 && g_term_font[0]) {
+        UINT32 idx = 0;
+        BOOL have = FALSE;
+        if (SUCCEEDED(g_fonts->FindFamilyName(g_term_font, &idx, &have)) && have) return g_term_font;
+    }
+    const wchar_t *const *l = (style == 3 || style == 10) ? mono : style == 6 ? math : style == 7 ? serif : ui;
     for (const wchar_t *const *p = l; *p; p++) {
         UINT32 i;
         BOOL have = FALSE;
@@ -41,7 +47,7 @@ static const wchar_t *family(int32_t style) {
 }
 
 static Style *style_get(int32_t style) {
-    if (style < 0 || style >= 10) style = 0;
+    if (style < 0 || style >= 11) style = 0;
     Style *s = &g_styles[style];
     if (s->ready || !start()) return s;
     s->ready = true;
@@ -247,4 +253,106 @@ extern "C" float txt_line_height(float pt, int32_t style) {
     float h = style_get(style)->line * pt;
     plat_unlock(&g_mu);
     return h > 0 ? h : pt * 1.33f;
+}
+
+extern "C" bool txt_set_terminal_font(const char *family_utf8) {
+    wchar_t next[256] = {0};
+    if (family_utf8 && family_utf8[0]) {
+        MultiByteToWideChar(CP_UTF8, 0, family_utf8, -1, next, 255);
+        next[255] = 0;
+    }
+    plat_lock(&g_mu);
+    if (wcscmp(g_term_font, next) == 0) {
+        plat_unlock(&g_mu);
+        return false;
+    }
+    wcsncpy(g_term_font, next, 255);
+    g_term_font[255] = 0;
+    Style *s = &g_styles[10];
+    if (s->fmt) { s->fmt->Release(); s->fmt = NULL; }
+    s->ready = false;
+    plat_unlock(&g_mu);
+    return true;
+}
+
+struct DwFontItem { char *name; bool mono; };
+
+static int dw_font_cmp(const void *a, const void *b) {
+    return _stricmp(((const DwFontItem *)a)->name, ((const DwFontItem *)b)->name);
+}
+
+static bool dw_font_is_ascii_fixed(IDWriteFont *font) {
+    IDWriteFont1 *f1 = NULL;
+    if (SUCCEEDED(font->QueryInterface(__uuidof(IDWriteFont1), (void **)&f1))) {
+        bool m = f1->IsMonospacedFont() != FALSE;
+        f1->Release();
+        if (m) return true;
+    }
+    IDWriteFontFace *face = NULL;
+    if (FAILED(font->CreateFontFace(&face)) || !face) return false;
+    UINT32 cps[4] = { 'i', 'M', 'l', 'W' };
+    UINT16 gids[4] = {0};
+    DWRITE_GLYPH_METRICS gm[4] = {};
+    bool ok = false;
+    if (SUCCEEDED(face->GetGlyphIndices(cps, 4, gids)) && gids[0] && gids[1] && gids[2] && gids[3] &&
+        SUCCEEDED(face->GetDesignGlyphMetrics(gids, 4, gm, FALSE))) {
+        ok = gm[1].advanceWidth > 0 && gm[0].advanceWidth == gm[1].advanceWidth && gm[2].advanceWidth == gm[3].advanceWidth;
+    }
+    face->Release();
+    return ok;
+}
+
+extern "C" int32_t txt_list_fonts(char *out_buf, int32_t cap) {
+    if (!out_buf || cap <= 1) return 0;
+    plat_lock(&g_mu);
+    if (!start()) { plat_unlock(&g_mu); out_buf[0] = 0; return 0; }
+    UINT32 n = g_fonts->GetFontFamilyCount();
+    DwFontItem *items = (DwFontItem *)malloc(sizeof(DwFontItem) * (size_t)(n + 1));
+    int32_t count = 0;
+    for (UINT32 i = 0; items && i < n; i++) {
+        IDWriteFontFamily *fam = NULL;
+        if (FAILED(g_fonts->GetFontFamily(i, &fam)) || !fam) continue;
+        IDWriteLocalizedStrings *names = NULL;
+        if (SUCCEEDED(fam->GetFamilyNames(&names)) && names) {
+            UINT32 idx = 0;
+            BOOL exists = FALSE;
+            if (FAILED(names->FindLocaleName(L"en-us", &idx, &exists)) || !exists) idx = 0;
+            UINT32 wlen = 0;
+            if (SUCCEEDED(names->GetStringLength(idx, &wlen)) && wlen > 0 && wlen < 250) {
+                wchar_t wbuf[256] = {0};
+                if (SUCCEEDED(names->GetString(idx, wbuf, wlen + 1))) {
+                    char u8[512] = {0};
+                    int ulen = WideCharToMultiByte(CP_UTF8, 0, wbuf, (int)wlen, u8, 511, NULL, NULL);
+                    if (ulen > 0) {
+                        bool mono = false;
+                        IDWriteFont *font = NULL;
+                        if (SUCCEEDED(fam->GetFirstMatchingFont(DWRITE_FONT_WEIGHT_NORMAL, DWRITE_FONT_STRETCH_NORMAL, DWRITE_FONT_STYLE_NORMAL, &font)) && font) {
+                            mono = dw_font_is_ascii_fixed(font);
+                            font->Release();
+                        }
+                        items[count++] = { _strdup(u8), mono };
+                    }
+                }
+            }
+            names->Release();
+        }
+        fam->Release();
+    }
+    plat_unlock(&g_mu);
+    if (count > 1) qsort(items, (size_t)count, sizeof(DwFontItem), dw_font_cmp);
+    int32_t pos = 0;
+    for (int32_t i = 0; i < count; i++) {
+        int32_t ulen = (int32_t)strlen(items[i].name);
+        if (pos + 2 + ulen + 1 < cap) {
+            out_buf[pos++] = items[i].mono ? 'M' : 'P';
+            out_buf[pos++] = '\t';
+            memcpy(out_buf + pos, items[i].name, (size_t)ulen);
+            pos += ulen;
+            out_buf[pos++] = '\n';
+        }
+        free(items[i].name);
+    }
+    free(items);
+    out_buf[pos] = 0;
+    return pos;
 }

@@ -34,6 +34,8 @@ int32_t txt_shape(const char *utf8, int32_t len, float pt, int32_t style, PlatGl
 // phase: quarter pixels to the right.
 bool txt_raster(uint32_t face, uint32_t id, float pt, float scale, int32_t phase, PlatBitmap *out);
 float txt_line_height(float pt, int32_t style);
+bool txt_set_terminal_font(const char *family); // true when the family changed
+int32_t txt_list_fonts(char *out_buf, int32_t cap);
 
 // ── Pixels ───────────────────────────────────────────────────────────────────
 bool gfx_init(void);               // the device, without a window

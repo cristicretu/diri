@@ -55,6 +55,7 @@ Settings_Select_Kind :: enum {
 	Open_At_Login, // login_items.odin
 	Confirm_Close, // sidebar_close.odin
 	Screensaver, // screensaver.odin
+	Terminal_Font, // term_font_picker.odin
 	Feature_Tips, // feature_tips.odin
 }
 
@@ -715,6 +716,7 @@ app_build_prefs_snapshot :: proc(app: ^App_State) -> Store_Prefs {
 		screensaver_off       = g_ss.off,
 		working_mark          = g_mark_pattern,
 		term_font_pt          = g_term_font_pt == TERM_FONT_DEFAULT_PT ? 0 : g_term_font_pt,
+		term_font_family      = term_font_family(),
 	}
 }
 
@@ -785,6 +787,7 @@ sync_app_from_daemon :: proc(app: ^App_State) {
 		app.sbc.confirm = st.prefs.confirm_close
 		g_ss.off = st.prefs.screensaver_off
 		term_font_set(st.prefs.term_font_pt) // term_font.odin
+		term_font_set_family(st.prefs.term_font_family)
 		g_mark_pattern = st.prefs.working_mark
 		if !app.onboarding_completed && onboarding_is_fresh(st) && !d1_auto_first_run(app) do welcome_open(app, false) // diri1_auto.odin
 	}
@@ -3430,6 +3433,8 @@ settings_select_options :: proc(kind: Settings_Select_Kind, loc: Locale, out: ^[
 		out[0] = tr(loc, .Val_On)
 		out[1] = tr(loc, .Val_Off)
 		return 2, g_ss.off ? 1 : 0
+	case .Terminal_Font:
+		return 0, 0 // custom searchable picker (term_font_picker.odin)
 	case .Feature_Tips:
 		out[0] = tr(loc, .Val_On)
 		out[1] = tr(loc, .Val_Off)
@@ -3480,6 +3485,8 @@ apply_settings_select :: proc(app: ^App_State, kind: Settings_Select_Kind, idx: 
 		app.sbc.confirm = idx == 0
 	case .Screensaver:
 		g_ss.off = idx != 0
+	case .Terminal_Font:
+		return // handled by term_font_picker.odin
 	case .Feature_Tips:
 		feature_tips_set_enabled(idx == 0)
 		return // tips.json, not daemon prefs
@@ -3937,7 +3944,8 @@ compute_settings_geom :: proc(app: ^App_State, width, height: f32) -> Settings_G
 		sg.row_kinds[4] = .Working_Mark
 		sg.row_kinds[5] = .Sidebar_Side
 		sg.row_kinds[6] = .Screensaver
-		sg.row_count = 7
+		sg.row_kinds[7] = .Terminal_Font
+		sg.row_count = 8
 	case 2:
 		sg.row_count = 0 // Usage Graphs dashboard
 	case 3:
@@ -4389,6 +4397,13 @@ app_frame :: proc "c" (
 	remote_palette_layout_input(&g_app, cmd_r, &cmd_input_r)
 
 	set_g := compute_settings_geom(&g_app, width, height)
+	tfp_trig: Rect
+	if g_app.settings_tab == 1 {
+		for ri in 0 ..< set_g.row_count {
+			if set_g.row_kinds[ri] == .Terminal_Font { tfp_trig = set_g.row_sel_r[ri]; break }
+		}
+	}
+	tfp_frame(&g_app, tfp_trig, width, height) // term_font_picker.odin
 	sel_opts: [6]string
 	sel_opt_count, sel_cur_idx := settings_select_options(g_app.settings_select, g_app.locale, &sel_opts)
 	set_sel_popup_r := anchor_popup(g_app.settings_select_r, max(152.0, g_app.settings_select_r.w), f32(max(1, sel_opt_count)) * 32 + 12, width, height)
@@ -4771,6 +4786,8 @@ app_frame :: proc "c" (
 					}
 				case ID_PROJECT_TARGET_MENU:
 					pp_hover(&g_app, ev.x, ev.y)
+				case ID_TERM_FONT_MENU:
+					tfp_hover(&g_app, ev.x, ev.y)
 				case ID_CHECKOUT_MENU:
 					for i in 0 ..< checkout_item_count {
 						ir := ckm_item_rect(checkout_popup_r, &ckm, i)
@@ -5067,6 +5084,10 @@ app_frame :: proc "c" (
 			}
 			if top, has_top := behavior_top_overlay(&g_app.beh); has_top && top.id == ID_PROJECT_TARGET_MENU {
 				pp_wheel(&g_app, ev.x, ev.y, ev.dy)
+				continue
+			}
+			if top, has_top := behavior_top_overlay(&g_app.beh); has_top && top.id == ID_TERM_FONT_MENU {
+				tfp_wheel(&g_app, ev.x, ev.y, ev.dy)
 				continue
 			}
 			if top, has_top := behavior_top_overlay(&g_app.beh); has_top && top.id == ID_SBG_MENU {
@@ -5546,8 +5567,10 @@ app_frame :: proc "c" (
 			}
 			dlg_ring := [?]Widget_Id{ID_SETTINGS_CLOSE}
 			pp_sync(&g_app)
+			tfp_sync(&g_app)
 			outcome, oid, idx := behavior_key_down(&g_app.beh, ev.key, ev.mods, dlg_ring[:])
 			if outcome == .Roving_Moved && oid == ID_PROJECT_TARGET_MENU do pp_follow(int(idx))
+			if outcome == .Roving_Moved && oid == ID_TERM_FONT_MENU do tfp_follow(int(idx))
 			if outcome == .Roving_Moved && oid == ID_SBG_MENU do sbg_menu_follow(&g_app, int(idx))
 			if outcome == .Roving_Confirmed {
 				want_split := (ev.mods & MOD_SHIFT) != 0
@@ -5569,6 +5592,8 @@ app_frame :: proc "c" (
 					execute_launcher_item(&g_app, lg.more_items[idx], g_app.new_chat_group, want_split)
 				} else if oid == ID_PROJECT_TARGET_MENU {
 					pp_confirm(&g_app, int(idx))
+				} else if oid == ID_TERM_FONT_MENU {
+					tfp_confirm(&g_app, int(idx))
 				} else if oid == ID_CHECKOUT_MENU && idx >= 0 && int(idx) < checkout_item_count {
 					if ckm_execute(&g_app, &ckm, int(idx)) do ckm_open(&g_app, lg.checkout_pill_r, width, height, false)
 				} else if oid == ID_BROWSER_VIEWPORT_MENU {
@@ -5578,6 +5603,7 @@ app_frame :: proc "c" (
 			}
 			if outcome != .None do continue
 			if pp_field_event(&g_app, ev) do continue // project_picker.odin
+			if tfp_field_event(&g_app, ev) do continue // term_font_picker.odin
 
 			if g_app.beh.focused_id == ID_CMD_INPUT && behavior_is_open(&g_app.beh, ID_CMD_MENU) {
 				if field_handle_event(&g_app.cmd_field, ev) {
@@ -5696,6 +5722,7 @@ app_frame :: proc "c" (
 			if settings_events_text(&g_app, ev) do continue
 			if mcpx_settings_text(&g_app, ev) do continue // mcpx_settings.odin
 			if pp_field_event(&g_app, ev) do continue // project_picker.odin
+			if tfp_field_event(&g_app, ev) do continue // term_font_picker.odin
 			if top, has_top := behavior_top_overlay(&g_app.beh); has_top && top.id == ID_MODE_MENU {
 				_, _ = model_picker_event(mode_popup_r, model_cat, ev)
 				continue
@@ -5837,6 +5864,8 @@ app_frame :: proc "c" (
 					}
 				case ID_PROJECT_TARGET_MENU:
 					pp_click(&g_app, ev.x, ev.y)
+				case ID_TERM_FONT_MENU:
+					tfp_click(&g_app, ev.x, ev.y)
 				case ID_CHECKOUT_MENU:
 					for i in 0 ..< checkout_item_count {
 						ir := ckm_item_rect(checkout_popup_r, &ckm, i)
@@ -5926,6 +5955,10 @@ app_frame :: proc "c" (
 							}
 							if rk == .Working_Mark {
 								if mark_tiles_click(&g_app, rr, ev.x, ev.y) { clicked_sel = true; break }
+								continue
+							}
+							if rk == .Terminal_Font {
+								if tfp_row_click(&g_app, rr, ev.x, ev.y, width, height) { clicked_sel = true; break }
 								continue
 							}
 							if rk != .None && settings_kind_is_switch(rk) && rect_contains(rr, ev.x, ev.y) {
@@ -6909,6 +6942,8 @@ app_frame :: proc "c" (
 	} else if g_app.words_sel.dragging || chat_text_hov || term_hov {
 		cursor = .IBeam
 	} else if !overlay_covered && behavior_is_open(&g_app.beh, ID_CMD_MENU) && rect_contains(cmd_input_r, mx, my) {
+		cursor = .IBeam
+	} else if !overlay_covered && behavior_is_open(&g_app.beh, ID_TERM_FONT_MENU) && rect_contains(tfp_field_rect(), mx, my) {
 		cursor = .IBeam
 	} else if !blocked && !active_no_composer && (rect_contains(Rect{comp_g.box.x + composer_text_inset_l(comp_g.btn_h), comp_g.box.y + COMPOSER_PAD, max(0, comp_g.box.w - composer_text_inset_l(comp_g.btn_h) - composer_text_inset_r(comp_g.btn_h)), max(0, comp_g.box.h - COMPOSER_PAD * 2)}, mx, my) || (ask_hit.other_rect.w >= 96 && rect_contains(ask_hit.other_rect, mx, my))) {
 		cursor = .IBeam
@@ -8054,7 +8089,8 @@ app_frame :: proc "c" (
 					sr := set_g.row_sel_r[ri]
 					by := row_base + f32(ri) * pitch
 					rt, rtip := settings_row_label(&g_app, rk)
-					text_max := max(60.0, (sr.x - 16) - px)
+					right_edge := rk == .Terminal_Font ? (sr.x - TFP_STEPPER_GAP - TFP_STEPPER_W) : sr.x
+					text_max := max(60.0, (right_edge - 16) - px)
 					t_r := Rect{px, by + 7, min(text_max, measure_text(rt, 13.5, .Regular) + 4), 20}
 					draw_text_ellipsized(&dl, rt, px, t_r, text_max, 13.5, th.text, .Regular)
 					if len(rtip) > 0 do tip(t_r, rtip, "", ri, !is_top)
@@ -8068,6 +8104,8 @@ app_frame :: proc "c" (
 						theme_swatches_draw(&dl, &g_app, sr, &th, mx, my, is_top) // theme_editor.odin
 					} else if rk == .Working_Mark {
 						mark_tiles_draw(&dl, &g_app, sr, &th, mx, my, is_top) // mark_patterns.odin
+					} else if rk == .Terminal_Font {
+						tfp_row_draw(&dl, &g_app, sr, &th, mx, my, is_top) // term_font_picker.odin
 					} else {
 						r_open := behavior_is_open(&g_app.beh, ID_SETTINGS_SELECT_MENU) && g_app.settings_select == rk
 						draw_ff_select_trigger(&dl, sr, settings_row_value(&g_app, rk), r_open, s_hov, false, &th)
@@ -8186,6 +8224,8 @@ app_frame :: proc "c" (
 
 		case ID_PROJECT_TARGET_MENU:
 			pp_draw(&dl, &g_app, &th, int(ov.roving_index), sc, out_ime_rect) // project_picker.odin
+		case ID_TERM_FONT_MENU:
+			tfp_draw(&dl, &g_app, &th, int(ov.roving_index), sc, out_ime_rect) // term_font_picker.odin
 
 		case ID_USAGE_POPOVER:
 			pr := rect_scale_center(usage_popup_r, sc)
