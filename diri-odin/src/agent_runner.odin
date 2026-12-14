@@ -197,7 +197,7 @@ thread_set_provider_sid :: proc(t: ^Store_Thread, provider: Agent_Provider, sid:
 	}
 }
 
-// The prompt plus a list of attached file paths, so every agent can open them. Store_Message.text
+// The prompt plus a numbered list of attached file paths, so every agent can open them. Store_Message.text
 // keeps the clean prompt. Temp-allocated when anything is added.
 prompt_with_attachments :: proc(user_prompt: string, attachments: []string) -> string {
 	if len(attachments) == 0 do return user_prompt
@@ -207,10 +207,11 @@ prompt_with_attachments :: proc(user_prompt: string, attachments: []string) -> s
 		strings.write_string(&ab, user_prompt)
 		strings.write_string(&ab, "\n\n")
 	}
+	// Numbered, so "[Image N]" in the prompt names the Nth file (inline_images.odin).
 	strings.write_string(&ab, "[Attached files]\n")
-	for p in attachments {
+	for p, i in attachments {
 		if len(p) == 0 do continue
-		fmt.sbprintf(&ab, "- %s\n", p)
+		fmt.sbprintf(&ab, "%d. %s\n", i + 1, p)
 	}
 	return strings.trim_right(strings.to_string(ab), "\n")
 	}

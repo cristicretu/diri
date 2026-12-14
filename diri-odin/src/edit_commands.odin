@@ -333,11 +333,13 @@ edit_field_apply :: proc(f: ^Text_Field, cmd: Edit_Cmd, allow_newlines: bool, h:
 	case .Copy:
 		sel := field_selected_text(f)
 		if len(sel) == 0 do return false, false
+		if f == &g_app.composer_field do sel = composer_inline_copy(sel) // images as their paths (inline_images.odin)
 		diri_os_clipboard_set(raw_data(sel), i32(len(sel)))
 		return true, false
 	case .Cut:
 		sel := field_selected_text(f)
 		if len(sel) == 0 do return false, false
+		if f == &g_app.composer_field do sel = composer_inline_copy(sel)
 		diri_os_clipboard_set(raw_data(sel), i32(len(sel)))
 		_ = field_delete_selection(f)
 		return true, true
@@ -345,7 +347,9 @@ edit_field_apply :: proc(f: ^Text_Field, cmd: Edit_Cmd, allow_newlines: bool, h:
 		buf := make([]u8, max(FIELD_CAP, len(f.ext)), context.temp_allocator)
 		n := int(diri_os_clipboard_get(raw_data(buf), i32(len(buf))))
 		if n <= 0 do return true, false
-		return true, field_append_text(f, string(buf[:n]), allow_newlines)
+		clip := string(buf[:n])
+		if f == &g_app.composer_field do clip = composer_inline_paste(clip) // plain text never makes an image (inline_images.odin)
+		return true, field_append_text(f, clip, allow_newlines)
 	case .Select_All:
 		if f.len > 0 {
 			f.cursor_active = true
@@ -517,7 +521,7 @@ edit_observe_event :: proc(app: ^App_State, ev: Event, env: Edit_Env) {
 
 @(private = "file")
 chat_selection_text :: proc(app: ^App_State) -> string {
-	return words_extract_selected_text(&app.words_wi, &app.words_sel, context.temp_allocator)
+	return inline_runes_to_text(words_extract_selected_text(&app.words_wi, &app.words_sel, context.temp_allocator)) // "[Image N]" (inline_images.odin)
 }
 
 @(private = "file")
