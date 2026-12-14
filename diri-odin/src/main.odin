@@ -1264,15 +1264,17 @@ resolve_launch_cwd :: proc(app: ^App_State, gidx: int) -> string {
 execute_checkout_menu_choice :: proc(app: ^App_State, idx: int) {
 	if idx == 0 {
 		app.checkout.mode = .Local
-		if cur := checkout_current_branch(&app.checkout); len(cur) > 0 {
-			checkout_set_selected_branch(&app.checkout, cur)
-		}
+		checkout_set_selected_branch(&app.checkout, checkout_current_branch(&app.checkout), false)
 	} else if idx == 1 {
+		was_local := app.checkout.mode == .Local
 		app.checkout.mode = .New_Worktree
+		if was_local || !app.checkout.selected_explicit {
+			checkout_set_selected_branch(&app.checkout, checkout_default_worktree_base(&app.checkout), false)
+		}
 	} else if idx >= 2 && idx - 2 < app.checkout.branch_count {
 		br := checkout_branch_at(&app.checkout, idx - 2)
 		if len(br) > 0 {
-			checkout_set_selected_branch(&app.checkout, br)
+			checkout_set_selected_branch(&app.checkout, br, true)
 			// Selecting a non-current branch switches to New Worktree so local dirty checkout stays untouched!
 			if br != checkout_current_branch(&app.checkout) {
 				app.checkout.mode = .New_Worktree

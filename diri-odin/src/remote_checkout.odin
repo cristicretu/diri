@@ -163,6 +163,7 @@ ckm_draw :: proc(dl: ^Draw_List, app: ^App_State, popup: Rect, L: ^Ckm_Layout, r
 		cy := ir.y + ir.h * 0.5
 		lbl := ""
 		detail := ""
+		detail_right := false
 		dcol := th.text_muted
 		sel := false
 		dim := false
@@ -201,6 +202,13 @@ ckm_draw :: proc(dl: ^Draw_List, app: ^App_State, popup: Rect, L: ^Ckm_Layout, r
 			} else {
 				lbl = checkout_branch_at(&app.checkout, row.idx - 2)
 				sel = lbl == cur_br
+				if lbl == checkout_current_branch(&app.checkout) {
+					detail = tr(loc, .Checkout_Branch_Current)
+					detail_right = true
+				} else if lbl == checkout_default_branch(&app.checkout) {
+					detail = tr(loc, .Checkout_Branch_Default)
+					detail_right = true
+				}
 				draw_ui_icon(dl, .Git_Branch_02, ir.x + 15, cy, 12.5, (sel || rov) ? th.text : th.text_muted)
 			}
 		case .Remote_Clone:
@@ -221,14 +229,15 @@ ckm_draw :: proc(dl: ^Draw_List, app: ^App_State, popup: Rect, L: ^Ckm_Layout, r
 			draw_files_icon(dl, ir.x + 15, cy, dim ? th.text_muted : th.text, 12.5)
 		}
 		tcol := dim ? th.text_muted : ((sel || rov) ? th.text : th.text_secondary)
-		right := ir.x + ir.w - (sel ? 30 : 10)
+		right := ir.x + ir.w - ((sel || detail_right) ? 30 : 10)
 		lw := measure_text(lbl, 12.5, .Regular)
-		dw := len(detail) > 0 ? measure_text(detail, 11.5, .Regular) + 10 : 0
+		dtw := len(detail) > 0 ? measure_text(detail, 11.0, .Regular) : 0
+		dw := dtw > 0 ? dtw + 10 : 0
 		maxw := max(16.0, right - (ir.x + 28) - dw)
 		draw_text_ellipsized(dl, lbl, ir.x + 28, ir, maxw, 12.5, tcol, .Regular)
-		if dw > 0 {
-			dx := ir.x + 28 + min(lw, maxw) + 10
-			draw_text_ellipsized(dl, detail, dx, ir, max(0, right - dx), 11.5, dcol, .Regular)
+		if dtw > 0 {
+			dx := detail_right ? max(ir.x + 28 + maxw + 8, right - dtw) : (ir.x + 28 + min(lw, maxw) + 10)
+			draw_text_ellipsized(dl, detail, dx, ir, max(0, right - dx), 11.0, dcol, .Regular)
 		}
 		if sel do draw_check_icon(dl, ir.x + ir.w - 14, cy, th.text_secondary)
 	}
@@ -250,11 +259,15 @@ ckm_pill_icon :: proc() -> UI_Icon {
 
 ckm_popup_rect :: proc(app: ^App_State, pill: Rect, width, height: f32) -> (Rect, Ckm_Layout) {
 	L := ckm_layout(app)
-	return anchor_popup(pill, max(216.0, pill.w + 32.0), min(height - 64.0, L.height), width, height), L
+	return anchor_popup(pill, max(256.0, pill.w + 32.0), min(height - 64.0, L.height), width, height), L
 }
 
 // Opens (or reopens, after a machine pick) the checkout menu under its pill.
 ckm_open :: proc(app: ^App_State, pill: Rect, width, height: f32, animate := true) {
+	if ckm_host() < 0 && app.checkout.loaded_path_len > 0 {
+		path := strings.clone(string(app.checkout.loaded_path_buf[:app.checkout.loaded_path_len]), context.temp_allocator)
+		checkout_sync_for_path(&app.checkout, path, true)
+	}
 	pr, L := ckm_popup_rect(app, pill, width, height)
 	if behavior_open_overlay(&app.beh, Overlay_Layer{
 		id = ID_CHECKOUT_MENU, kind = .Dropdown,
