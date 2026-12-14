@@ -9,7 +9,8 @@ side), and with --frames f-NNNN.png at 30 fps: the light arriving, moving, and l
 driven by hand (every animation paused and stepped), so frames are exact.
 
 Checks, in real time: the lumps stop moving 8 s after the last action; after release the cursor
-host is gone and the page has no animations left.
+host is gone and the page has no animations left. Stepped: a lump passes every corner without
+jumping (what it lights moves only as far as the lump does).
 
 Uses a scratch profile in a temp dir; Chrome runs headless (no window) and is killed at the end.
 """
@@ -153,15 +154,53 @@ def main():
                 n += 1
                 t = round(n * 1000 / 30)
 
+        # Stepped: one lump through each corner. Where each edge's copy of it lands on screen (its box,
+        # clipped to the page) moves a few pixels for a few pixels of travel, never jumps to the
+        # next edge.
+        load(True)
+        act("D97857", "")
+        corners = """(() => {
+          const sh = document.getElementById('__diri_cursor').__sh, W = innerWidth, H = innerHeight, P = 2 * (W + H);
+          const els = [...sh.querySelectorAll('.rim i')].filter((e, n) => n % 5 === 0); // lump 0: 64 s round, clockwise
+          const seen = (s) => els.map((el) => {
+            el.getAnimations()[0].currentTime = 64000 * (((s % P) + P) % P) / P;
+            const r = el.getBoundingClientRect(), x0 = Math.max(r.left, 0), y0 = Math.max(r.top, 0);
+            const x1 = Math.min(r.right, W), y1 = Math.min(r.bottom, H);
+            return +getComputedStyle(el).opacity > 0 && x1 > x0 && y1 > y0 ? [x0, y0, x1, y1] : null;
+          });
+          let worst = 0;
+          // At a corner, the copies on both its edges sit on it.
+          [[W, W, 0], [W + H, W, H], [2 * W + H, 0, H], [P, 0, 0]].forEach(([c, x, y]) => {
+            seen(c);
+            const on = els.filter((el) => { const r = el.getBoundingClientRect(); return Math.hypot((r.left + r.right) / 2 - x, (r.top + r.bottom) / 2 - y) < 1.5; });
+            if (on.length !== 2) worst = Math.max(worst, 1e3);
+          });
+          for (const c of [W, W + H, 2 * W + H, P]) for (const d of [-60, -3, 0, 3]) {
+            const a = seen(c + d), b = seen(c + d + 3);
+            a.forEach((ra, k) => {
+              const rb = b[k];
+              if (!ra !== !rb) worst = Math.max(worst, 1e3);
+              else if (ra) worst = Math.max(worst, ...ra.map((v, j) => Math.abs(v - rb[j])));
+            });
+          }
+          return worst; })()"""
+        worst = ws.eval(corners)
+        check(worst <= 4, f"a lump turns every corner without jumping (largest move {worst:.1f} px for 3 px of travel)")
+        ws.send("Emulation.setDeviceMetricsOverride", {"width": 700, "height": 430, "deviceScaleFactor": 2, "mobile": False})
+        time.sleep(0.2)
+        worst = ws.eval(corners)
+        ws.send("Emulation.clearDeviceMetricsOverride")
+        check(worst <= 4, f"... and still does after the tab is resized ({worst:.1f} px)")
+
         # Real time: rests after 8 s, and nothing is left once the agent lets go.
         load(False)
         ws.eval("pageCursor('#go', .5, .5, 'D97857', '', true, 'arrow', '', '', 0, null); true")
         time.sleep(0.5)
         moving = ws.eval("[...document.getElementById('__diri_cursor').__sh.querySelectorAll('.rim i')].map((e) => e.getAnimations()[0].playState).join()")
-        check(moving == ",".join(["running"] * 5), f"lumps move while the agent acts ({moving})")
+        check(moving == ",".join(["running"] * 20), f"lumps move while the agent acts ({moving})")
         time.sleep(8.2)
         rest = ws.eval("[...document.getElementById('__diri_cursor').__sh.querySelectorAll('.rim i')].map((e) => e.getAnimations()[0].playState).join()")
-        check(rest == ",".join(["paused"] * 5), f"lumps rest 8 s after the last action ({rest})")
+        check(rest == ",".join(["paused"] * 20), f"lumps rest 8 s after the last action ({rest})")
         lay = ws.eval("(() => { const r = document.getElementById('go').getBoundingClientRect(); return [r.x, r.y, document.documentElement.scrollWidth, document.documentElement.scrollHeight].join(); })()")
         ws.eval("document.getElementById('__diri_cursor').remove(); true")
         bare = ws.eval("(() => { const r = document.getElementById('go').getBoundingClientRect(); return [r.x, r.y, document.documentElement.scrollWidth, document.documentElement.scrollHeight].join(); })()")
