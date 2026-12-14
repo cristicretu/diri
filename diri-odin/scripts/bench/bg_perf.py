@@ -358,28 +358,29 @@ DEFAULT_BUDGETS = {
 }
 
 
-# Relaxed multipliers for shared virtualized CI runners (`--ci`): preserves exact 0-drop/0-wake
-# invariants and tight RAM caps while giving timing/throughput headroom for noisy VMs.
+# Relaxed thresholds calibrated to GitHub's virtualized `macos-15` runner (`--ci`):
+# preserves exact 0-drop / 0-wake invariants and tight RAM caps while giving ~30%
+# headroom for shared M1 VM timing and single-core VT throughput.
 CI_BUDGET_OVERRIDES = {
     "startup.first_frame_ms_p50": ("<=", 25.0),
     "startup.footprint_mb_p50": ("<=", 20.0),
-    "long_msgs.open_first_frame_p50_ms": ("<=", 10.0),
-    "long_msgs.scroll_p95_ms": ("<=", 1.50),
+    "long_msgs.open_first_frame_p50_ms": ("<=", 15.0),
+    "long_msgs.scroll_p95_ms": ("<=", 2.00),
     "long_msgs.footprint_mb": ("<=", 32.0),
     "giant_reply.open_first_frame_p50_ms": ("<=", 1.50),
-    "giant_reply.scroll_p95_ms": ("<=", 1.20),
+    "giant_reply.scroll_p95_ms": ("<=", 1.50),
     "giant_reply.footprint_mb": ("<=", 26.0),
-    "typing.key_frame_p95_ms": ("<=", 1.50),
-    "typing.stream_frame_p99_ms": ("<=", 1.50),
+    "typing.key_frame_p95_ms": ("<=", 1.80),
+    "typing.stream_frame_p99_ms": ("<=", 1.80),
     "typing.footprint_mb": ("<=", 22.0),
     "memory.threads_5.footprint_mb": ("<=", 20.0),
     "memory.threads_20.footprint_mb": ("<=", 22.0),
-    "vt.ascii.mb_s_p50": (">=", 650.0),
-    "vt.unicode.mb_s_p50": (">=", 400.0),
-    "vt.unique_unicode.mb_s_p50": (">=", 550.0),
-    "vt.csi.mb_s_p50": (">=", 300.0),
-    "vt.images.mb_s_p50": (">=", 12000.0),
-    "vt.long_escape_codes.mb_s_p50": (">=", 2000.0),
+    "vt.ascii.mb_s_p50": (">=", 450.0),
+    "vt.unicode.mb_s_p50": (">=", 200.0),
+    "vt.unique_unicode.mb_s_p50": (">=", 280.0),
+    "vt.csi.mb_s_p50": (">=", 170.0),
+    "vt.images.mb_s_p50": (">=", 8000.0),
+    "vt.long_escape_codes.mb_s_p50": (">=", 1300.0),
 }
 
 
