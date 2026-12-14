@@ -33,7 +33,13 @@ extension (1.4.0 or later) is asked to reload once per profile and version.
 
 `../build.sh` copies this folder to `../../build/cua/browser-extension` and writes
 `diri-browser-extension.zip` for the Web Store (without `"key"`).
-`python3 ../tests/ext_e2e.py` runs it against Chrome for Testing in a scratch profile.
+`../tests/ext_e2e.py` runs it against Chrome for Testing in a scratch profile. From `diri-odin/cua`,
+after `./build.sh`:
+
+```sh
+DIRI_CUA_TEST_CHROME="/path/Google Chrome for Testing.app/Contents/MacOS/Google Chrome for Testing" \
+  python3 tests/ext_e2e.py
+```
 
 The `"key"` in `manifest.json` fixes the unpacked id to `fndhaeiakdmekljjlcpiphapgffeieha`.
 A Web Store listing gets a different id, which must be added to `allowed_origins` in

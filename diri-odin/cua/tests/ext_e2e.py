@@ -9,8 +9,12 @@ Needs Chrome for Testing or Chromium (branded Chrome ignores --load-extension):
 Everything runs in a fresh temp dir under /tmp (short paths for Unix sockets): a fake HOME
 and app folder for `browser-setup`, a scratch headless browser profile with the native host
 manifest in <profile>/NativeMessagingHosts, a fake Diri daemon socket for approval cards.
-Every process started here is killed at the end and the temp dir removed. Nothing touches
-the person's browsers, profiles or ~/.diri-odin.
+HOME points into that dir too, so traces, live frames and leases stay there. Every process
+started here is killed at the end and the temp dir removed. Nothing touches the person's
+browsers, profiles or ~/.diri-odin.
+
+Every wait has a deadline: a step that gets no answer fails with the step's name instead of
+hanging.
 
 Covers: native host protocol, background-only tabs, tab groups, tab ownership, the approval
 path for the person's tabs, DOM vs debugger input, the idle state, and the headless fallback.
@@ -23,6 +27,7 @@ import http.server
 import json
 import os
 import re
+import select
 import shutil
 import socket
 import statistics
@@ -35,7 +40,26 @@ import time
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 FIXTURE = os.path.join(HERE, "..", "bench", "fixture")
+EXT_VERSION = json.load(open(os.path.join(HERE, "..", "chrome-ext", "manifest.json")))["version"]
+CALL_TIMEOUT = 30  # seconds for one host, CDP or MCP round trip
+DETACH_IDLE_S = 15  # DETACH_IDLE_MS in chrome-ext/background.js
 FAILS = []
+
+
+class Stuck(Exception):
+    """A step got no answer before its deadline."""
+
+
+def wait_for(what, fn, timeout=10, every=0.05):
+    """Polls fn() until it returns something truthy; raises Stuck after `timeout` seconds."""
+    end = time.monotonic() + timeout
+    while True:
+        v = fn()
+        if v:
+            return v
+        if time.monotonic() > end:
+            raise Stuck(f"{what}: nothing after {timeout} s")
+        time.sleep(every)
 
 
 def check(name, cond, detail=""):
@@ -60,10 +84,17 @@ def serve():
 class Host:
     def __init__(self, path):
         self.s = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
+        self.s.settimeout(CALL_TIMEOUT)
         self.s.connect(path)
         self.buf = b""
 
     def call(self, op, lane="lane-A", **kw):
+        try:
+            return self._call(op, lane, **kw)
+        except socket.timeout:
+            raise Stuck(f"native host: no reply to {op!r} after {CALL_TIMEOUT} s") from None
+
+    def _call(self, op, lane, **kw):
         msg = dict(op=op, lane=lane, label=kw.pop("label", "Test chat"), tint=kw.pop("tint", "D97857"), who="Claude", **kw)
         b = json.dumps(msg).encode()
         self.s.sendall(struct.pack("<I", len(b)) + b)
@@ -85,7 +116,7 @@ class Host:
 class WS:
     def __init__(self, url):
         m = re.match(r"ws://([^:/]+):(\d+)(/.*)", url)
-        self.s = socket.create_connection((m.group(1), int(m.group(2))))
+        self.s = socket.create_connection((m.group(1), int(m.group(2))), timeout=CALL_TIMEOUT)
         key = base64.b64encode(os.urandom(16)).decode()
         self.s.sendall((f"GET {m.group(3)} HTTP/1.1\r\nHost: {m.group(1)}:{m.group(2)}\r\nUpgrade: websocket\r\n"
                         f"Connection: Upgrade\r\nSec-WebSocket-Key: {key}\r\nSec-WebSocket-Version: 13\r\n\r\n").encode())
@@ -97,11 +128,20 @@ class WS:
 
     def _recv(self, k):
         while len(self.buf) < k:
-            self.buf += self.s.recv(1 << 20)
+            chunk = self.s.recv(1 << 20)
+            if not chunk:
+                raise Stuck("devtools: connection closed")
+            self.buf += chunk
         out, self.buf = self.buf[:k], self.buf[k:]
         return out
 
     def send(self, method, params=None):
+        try:
+            return self._send(method, params)
+        except socket.timeout:
+            raise Stuck(f"devtools: no reply to {method} after {CALL_TIMEOUT} s") from None
+
+    def _send(self, method, params):
         self.n += 1
         payload = json.dumps({"id": self.n, "method": method, "params": params or {}}).encode()
         mask = os.urandom(4)
@@ -135,7 +175,7 @@ class WS:
 
 def cdp_targets(port):
     import urllib.request
-    return json.load(urllib.request.urlopen(f"http://127.0.0.1:{port}/json/list"))
+    return json.load(urllib.request.urlopen(f"http://127.0.0.1:{port}/json/list", timeout=CALL_TIMEOUT))
 
 
 # ── diri-cua mcp over stdio ──
@@ -145,13 +185,31 @@ class Mcp:
         self.p = subprocess.Popen([binary, "mcp"], stdin=subprocess.PIPE, stdout=subprocess.PIPE,
                                   stderr=subprocess.DEVNULL, env=env, start_new_session=True)
         self.n = 0
+        self.buf = b""
         self.req("initialize", {})
+
+    def _line(self, what):
+        end = time.monotonic() + CALL_TIMEOUT
+        fd = self.p.stdout.fileno()
+        while b"\n" not in self.buf:
+            left = end - time.monotonic()
+            if left <= 0:
+                raise Stuck(f"diri-cua mcp: no reply to {what} after {CALL_TIMEOUT} s")
+            if not select.select([fd], [], [], left)[0]:
+                continue
+            chunk = os.read(fd, 1 << 20)
+            if not chunk:
+                raise Stuck(f"diri-cua mcp exited during {what} (code {self.p.poll()})")
+            self.buf += chunk
+        line, self.buf = self.buf.split(b"\n", 1)
+        return line
 
     def req(self, method, params):
         self.n += 1
         self.p.stdin.write((json.dumps({"jsonrpc": "2.0", "id": self.n, "method": method, "params": params}) + "\n").encode())
         self.p.stdin.flush()
-        return json.loads(self.p.stdout.readline())
+        what = params.get("name", method)
+        return json.loads(self._line(what))
 
     def tool(self, name, **args):
         t0 = time.perf_counter()
@@ -177,15 +235,20 @@ def ref_of(text, needle):
 
 
 # ── Fake Diri daemon: answers cua_ask after a large unrelated broadcast ──
+#
+# diri-cua opens one connection per message: {"op":"cua_ask"} waits for its answer,
+# {"op":"cua_live"} (the Computer review frame after a tool call) is sent and closed.
 
 class FakeDaemon:
     def __init__(self, path, answers):
         self.path = path
         self.answers = answers  # list of bools, one per question
         self.asked = []
+        self.live = []
+        self.errors = []
         self.srv = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
         self.srv.bind(path)
-        self.srv.listen(4)
+        self.srv.listen(16)
         threading.Thread(target=self.loop, daemon=True).start()
 
     def loop(self):
@@ -194,15 +257,39 @@ class FakeDaemon:
                 c, _ = self.srv.accept()
             except OSError:
                 return
-            c.sendall(b'{"ev":"state","state":{"pad":"' + b"x" * 200000 + b'"}}\n')
+            threading.Thread(target=self.serve, args=(c,), daemon=True).start()
+
+    def serve(self, c):
+        try:
+            c.settimeout(CALL_TIMEOUT)
+            try:
+                c.sendall(b'{"ev":"state","state":{"pad":"' + b"x" * 200000 + b'"}}\n')
+            except OSError:
+                pass  # a fire-and-forget sender may already have closed; its line is still readable
             line = b""
             while not line.endswith(b"\n"):
-                line += c.recv(4096)
+                chunk = c.recv(4096)
+                if not chunk:
+                    break
+                line += chunk
+            if not line.strip():
+                return
             q = json.loads(line)
-            self.asked.append(q)
-            allow = self.answers.pop(0) if self.answers else False
-            c.sendall((json.dumps({"ev": "cua_answer", "request_id": q["request_id"], "allow": allow}, separators=(",", ":")) + "\n").encode())
+            if q.get("op") == "cua_live":
+                self.live.append(q)
+            elif q.get("op") == "cua_ask":
+                self.asked.append(q)
+                allow = self.answers.pop(0) if self.answers else False
+                c.sendall((json.dumps({"ev": "cua_answer", "request_id": q["request_id"], "allow": allow}, separators=(",", ":")) + "\n").encode())
+            else:
+                self.errors.append(f"unexpected op {q.get('op')!r}")
+        except Exception as e:
+            self.errors.append(repr(e))
+        finally:
             c.close()
+
+    def close(self):
+        self.srv.close()
 
 
 def median(xs):
@@ -226,12 +313,15 @@ def main():
     try:
         home, apps, bridge = f"{tmp}/home", f"{tmp}/apps", f"{tmp}/b"
         os.makedirs(f"{apps}/Google Chrome.app")
-        env = dict(os.environ, DIRI_CUA_SETUP_HOME=home, DIRI_CUA_APPS_DIRS=apps, DIRI_CUA_BRIDGE_DIR=bridge, DIRI_CUA_NO_CURSOR="1")
-        for k in ("DIRI_SOCKET", "DIRIJOR_SOCKET", "DIRI_SESSION_ID", "DIRIJOR_SESSION_ID"):
+        os.makedirs(home)
+        env = dict(os.environ, HOME=home, DIRI_CUA_SETUP_HOME=home, DIRI_CUA_APPS_DIRS=apps, DIRI_CUA_BRIDGE_DIR=bridge,
+                   DIRI_CUA_COORD_DIR=f"{tmp}/c", DIRI_CUA_NO_CURSOR="1")
+        for k in ("DIRI_SOCKET", "DIRIJOR_SOCKET", "DIRI_SESSION_ID", "DIRIJOR_SESSION_ID", "DIRI_CUA_TRACE_DIR",
+                  "DIRI_CUA_LIVE_DIR", "DIRI_CUA_BROWSER", "DIRI_CUA_BROWSER_PROFILE", "DIRI_CUA_CDP_PORT"):
             env.pop(k, None)
 
         # Setup writes the host manifest for the installed browser only, and copies the extension.
-        out = subprocess.run([binary, "browser-setup"], env=env, capture_output=True, text=True)
+        out = subprocess.run([binary, "browser-setup"], env=env, capture_output=True, text=True, timeout=CALL_TIMEOUT)
         res = json.loads(out.stdout)
         man_path = f"{home}/Library/Application Support/Google/Chrome/NativeMessagingHosts/dev.diri.odin.json"
         check("setup: host manifest written for the installed browser", res["ok"] and os.path.exists(man_path), out.stdout)
@@ -250,35 +340,18 @@ def main():
                                "--use-mock-keychain", "--password-store=basic", person_url],
                               stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, env=env, start_new_session=True)
         procs.append(cp)
-        sock = None
-        for _ in range(500):
-            if os.path.isdir(bridge):
-                socks = [f for f in os.listdir(bridge) if f.endswith(".sock")]
-                if socks:
-                    sock = f"{bridge}/{socks[0]}"
-                    break
-            time.sleep(0.02)
-        check("host: the browser started the native host", sock is not None)
-        if not sock:
-            return 1
+        socks = lambda: os.path.isdir(bridge) and [f for f in os.listdir(bridge) if f.endswith(".sock")]
+        sock = f"{bridge}/{wait_for('the browser starting the native host', socks, timeout=CALL_TIMEOUT)[0]}"
+        check("host: the browser started the native host", True)
         check("host: socket is owner-only", (os.stat(sock).st_mode & 0o777) == 0o600, oct(os.stat(sock).st_mode))
         host = Host(sock)
-        st = {}
-        for _ in range(100):
-            st = host.call("status")
-            if st.get("connected"):
-                break
-            time.sleep(0.05)
-        check("host: status after the extension's hello", st.get("connected") and st.get("version") == "1.0.0", st)
+        st = wait_for("the extension's hello", lambda: (lambda r: r if r.get("connected") else None)(host.call("status")))
+        check(f"host: status after the extension's hello (version {EXT_VERSION})", st.get("version") == EXT_VERSION, st)
         print(f"     cold: browser launch to extension connected {((time.perf_counter() - t_launch) * 1000):.0f} ms")
 
         port = int(open(f"{prof}/DevToolsActivePort").read().split()[0])
-        sw = None
-        for _ in range(100):
-            sw = next((t for t in cdp_targets(port) if t["type"] == "service_worker" and "fndhaeiakdmekljjlcpiphapgffeieha" in t["url"]), None)
-            if sw:
-                break
-            time.sleep(0.05)
+        sw = wait_for("the extension's service worker in devtools",
+                      lambda: next((t for t in cdp_targets(port) if t["type"] == "service_worker" and "fndhaeiakdmekljjlcpiphapgffeieha" in t["url"]), None))
         w = WS(sw["webSocketDebuggerUrl"])
         active = lambda: w.eval("chrome.tabs.query({active:true}).then(t=>t.map(x=>x.url))")
         windows = lambda: w.eval("chrome.windows.getAll().then(w=>w.length)")
@@ -314,7 +387,9 @@ def main():
         check("act: scripted click is untrusted (page ignores it)", not err and "Trusted clicks: 1" not in text, text)
         text, err, _ = m.tool("cua_act", surface=form, actions=[{"op": "click", "ref": real_ref, "trusted": True}])
         check("act: trusted step goes through the debugger", "Trusted clicks: 1" in text, text)
-        check("debugger: detached after the batch", w.eval("__diriIdle().attached") == 0)
+        # The debugger stays attached between batches so the infobar does not flicker, then
+        # detaches after DETACH_IDLE_MS; the idle check at the end waits for that.
+        check("debugger: stays attached between batches", w.eval("__diriIdle().attached") == 1, w.eval("__diriIdle()"))
         text, err, _ = m.tool("cua_act", surface=surf, actions=[{"op": "fill", "ref": ref_of(m.tool("cua_observe", surface=surf)[0], "searchbox"), "text": "odin", "submit": True}])
         check("act: submit navigates and the new page is read", "search" in text.lower() and not err, text[:300])
 
@@ -355,12 +430,15 @@ def main():
         check("approval: Diri is asked for this tab in this chat", q.get("kind") == "tab" and q.get("thread_id") == "lane-A" and "Writing" in q.get("tab_title", ""), q)
         check("approval: allowed, the tab is read", not err and "Writing" in text, text[:200])
         check("background: approval did not switch tabs", active() == before_active)
+        check("live: tool calls in a Diri chat send Computer review frames", any(x.get("thread_id") == "lane-A" for x in daemon.live), daemon.live)
         m2.close()
         m3 = Mcp(binary, dict(menv, DIRI_SOCKET=dsock, DIRI_SESSION_ID="lane-C"))
         procs.append(m3.p)
         text, err, _ = m3.tool("cua_observe", surface=f"tab:b{person['tab']}")
         check("approval: denied in another chat, nothing is read", err and "did not allow" in text, text)
+        check("approval: the fake daemon saw only asks and frames", not daemon.errors, daemon.errors)
         m3.close()
+        daemon.close()
 
         # ── Benchmark: scripts vs debugger, through the host socket ──
         runs = a.runs
@@ -386,7 +464,12 @@ def main():
         m4.close()
 
         # ── Idle ──
-        idle = w.eval("__diriIdle()")
+        # Waits out DETACH_IDLE_MS since the last debugger step (the bench uses the debugger).
+        want = {"timers": 0, "inflight": 0, "attached": 0, "connected": True}
+        try:
+            idle = wait_for("idle", lambda: (lambda v: v if v == want else None)(w.eval("__diriIdle()")), timeout=DETACH_IDLE_S + 10, every=0.5)
+        except Stuck:
+            idle = w.eval("__diriIdle()")
         check("idle: no timers, no commands, debugger detached, port open", idle == {"timers": 0, "inflight": 0, "attached": 0, "connected": True}, idle)
 
         # ── Fallback: no extension ──
@@ -398,6 +481,8 @@ def main():
         text, err, _ = m5.tool("cua_open", url=f"{base}/index.html")
         check("fallback: headless browser, model told it is signed out", not err and text.startswith("This page is in Diri's own browser, which is signed in to nothing.") and "Shipping a terminal in Odin" in text, text[:300])
         m5.close()
+    except Stuck as e:
+        check("finished without getting stuck", False, str(e))
     finally:
         for p in procs:
             try:

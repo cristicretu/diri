@@ -10,7 +10,7 @@ cd diri-odin/cua
 ./build.sh --release
 
 odin test src -minimum-os-version:14.0 \
-  -extra-linker-flags:"-framework Cocoa -framework ApplicationServices -framework CoreGraphics -framework QuartzCore -framework Metal -framework ScreenCaptureKit -framework Vision -framework ImageIO -framework Carbon -framework UniformTypeIdentifiers"
+  -extra-linker-flags:"-framework Cocoa -framework ApplicationServices -framework CoreGraphics -framework QuartzCore -framework Metal -framework ScreenCaptureKit -framework Vision -framework ImageIO -framework Carbon -framework UniformTypeIdentifiers -framework AVFoundation -framework CoreMedia -framework CoreVideo"
 ```
 
 The tests run `../build/cua/diri-cua selftest-cursor` and compile `tests/fixture_app.m`, so build first. Nothing they start appears on screen: the fixture is a Dock-less app with an offscreen window, and the cursor selftest uses an offscreen frame. Set `DIRI_CUA_PNG_DIR` to keep the cursor PNGs.
