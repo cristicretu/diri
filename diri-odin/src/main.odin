@@ -488,8 +488,8 @@ App_State :: struct {
 	next_browser_seq:       int,
 	browser_tb_geom:        Browser_Toolbar_Geom,
 
-	// Notion-grade Block Notes tabs (single & Dia split-pane + live Agent MCP sync!)
-	notes:                  [MAX_NOTE_SESSIONS]Note_Editor_State,
+	// Notion-grade Block Notes tabs (lazy heap-allocated on open; ~132 KB each).
+	notes:                  [MAX_NOTE_SESSIONS]^Note_Editor_State,
 	note_used:              [MAX_NOTE_SESSIONS]bool,
 	next_note_seq:          int,
 	note_cursor:            Cursor_Kind,
@@ -559,6 +559,7 @@ app_init :: proc() {
 	// First call runs against fresh OS zero-filled .bss pages; skipping mem_zero avoids faulting
 	// ~15 MB of unused slots (agents[1024], notes[16], browsers[16]) into dirty physical RAM.
 	if g_app_inited {
+		destroy_all_notes(&g_app)
 		runtime.mem_zero(&g_app, size_of(g_app)) // field by field: a whole App_State literal would be built on the stack first
 	}
 	g_app_inited = true
@@ -1581,12 +1582,26 @@ destroy_all_browsers :: proc(app: ^App_State) {
 
 // ── Notion-Grade Block Notes Session Helpers ─────────────────────────────────
 
+app_note_slot_ensure :: proc(app: ^App_State, slot: int) -> ^Note_Editor_State {
+	if app.notes[slot] == nil do app.notes[slot] = new(Note_Editor_State)
+	return app.notes[slot]
+}
+
+app_note_slot_release :: proc(app: ^App_State, slot: int) {
+	if app.notes[slot] != nil {
+		note_editor_destroy(app.notes[slot])
+		free(app.notes[slot])
+		app.notes[slot] = nil
+	}
+	app.note_used[slot] = false
+}
+
 app_note_for_agent :: proc(app: ^App_State, idx: int) -> ^Note_Editor_State {
 	if app == nil || idx < 0 || idx >= app.agent_count do return nil
 	a := &app.agents[idx]
 	if a.kind != .Note do return nil
-	if a.note_slot >= 0 && a.note_slot < MAX_NOTE_SESSIONS && app.note_used[a.note_slot] {
-		return &app.notes[a.note_slot]
+	if a.note_slot >= 0 && a.note_slot < MAX_NOTE_SESSIONS && app.note_used[a.note_slot] && app.notes[a.note_slot] != nil {
+		return app.notes[a.note_slot]
 	}
 	// Lazy-open disk note into a live editor slot on first access
 	slot := -1
@@ -1607,18 +1622,18 @@ app_note_for_agent :: proc(app: ^App_State, idx: int) -> ^Note_Editor_State {
 	}
 	proj := a.term_group_path_len > 0 ? string(a.term_group_path_buf[:a.term_group_path_len]) : ""
 	tfb := a.title_len > 0 ? string(a.title_buf[:a.title_len]) : "Untitled note"
-	note_editor_open(&app.notes[slot], nid, tfb, proj)
+	ed := app_note_slot_ensure(app, slot)
+	note_editor_open(ed, nid, tfb, proj)
 	app.note_used[slot] = true
 	a.note_slot = slot
-	return &app.notes[slot]
+	return ed
 }
 
 destroy_all_notes :: proc(app: ^App_State) {
 	if app == nil do return
 	for i in 0 ..< MAX_NOTE_SESSIONS {
-		if app.note_used[i] {
-			note_editor_destroy(&app.notes[i])
-			app.note_used[i] = false
+		if app.note_used[i] || app.notes[i] != nil {
+			app_note_slot_release(app, i)
 		}
 	}
 }
@@ -1699,15 +1714,16 @@ create_note_session :: proc(app: ^App_State, group_idx: int = -2, note_id: strin
 
 	disp_title := len(title_fallback) > 0 ? title_fallback : "Untitled note"
 	if slot >= 0 {
-		note_editor_open(&app.notes[slot], eff_nid, disp_title, proj)
+		ed := app_note_slot_ensure(app, slot)
+		note_editor_open(ed, eff_nid, disp_title, proj)
 		app.note_used[slot] = true
-		if len(app.notes[slot].doc.title) > 0 {
-			disp_title = app.notes[slot].doc.title
+		if len(ed.doc.title) > 0 {
+			disp_title = ed.doc.title
 		}
-		if app.notes[slot].doc.updated_at > a.sort_ts {
-			a.sort_ts = app.notes[slot].doc.updated_at
+		if ed.doc.updated_at > a.sort_ts {
+			a.sort_ts = ed.doc.updated_at
 		}
-		a.parent_id_len = set_buf(a.parent_id_buf[:], app.notes[slot].doc.parent)
+		a.parent_id_len = set_buf(a.parent_id_buf[:], ed.doc.parent)
 		d1_notes_place(app)
 	}
 	tn := min(len(disp_title), len(a.title_buf))
@@ -2580,8 +2596,7 @@ close_session_at :: proc(app: ^App_State, idx: int, record_undo: bool = true) {
 				app.browsers[evicted.browser_slot] = {}
 				app.browser_used[evicted.browser_slot] = false
 			} else if evicted.kind == .Note && evicted.note_slot >= 0 && evicted.note_slot < MAX_NOTE_SESSIONS && app.note_used[evicted.note_slot] {
-				note_editor_destroy(&app.notes[evicted.note_slot])
-				app.note_used[evicted.note_slot] = false
+				app_note_slot_release(app, evicted.note_slot)
 			}
 			for i in 0 ..< MAX_UNDO_CLOSED - 1 {
 				app.undo_closed[i] = app.undo_closed[i + 1]
@@ -4221,8 +4236,8 @@ app_frame :: proc "c" (
 	for ai in 0 ..< g_app.agent_count {
 		if g_app.agents[ai].kind != .Note do continue
 		slot := g_app.agents[ai].note_slot
-		if slot < 0 || slot >= MAX_NOTE_SESSIONS || !g_app.note_used[slot] do continue
-		ed := &g_app.notes[slot]
+		if slot < 0 || slot >= MAX_NOTE_SESSIONS || !g_app.note_used[slot] || g_app.notes[slot] == nil do continue
+		ed := g_app.notes[slot]
 		note_editor_sync_disk(ed, g_app.elapsed_sec)
 		note_sync_sort_ts(&g_app.agents[ai], ed) // notes_sidebar.odin
 		if len(ed.doc.title) > 0 {
@@ -4265,8 +4280,8 @@ app_frame :: proc "c" (
 		}
 	}
 
-	// Periodic background refresh of today's multi-agent usage (~every 60s, streaming 64 KiB reader!)
-	// Never kick off a scan on a frame with active scroll/pointer events so waking from idle never hiccups!
+	// Periodic background refresh of today's multi-agent usage (streaming 64 KiB reader).
+	// Skip the 60s scan while idle and unchanged; fall back to a 10m floor to catch external CLIs.
 	frame_has_scroll := false
 	for ei in 0 ..< event_count {
 		if events[ei].kind == .Scroll {
@@ -4274,8 +4289,20 @@ app_frame :: proc "c" (
 			break
 		}
 	}
-	if !frame_has_scroll && g_app.usage_today.scanned && (g_app.elapsed_sec - g_app.usage_today.last_scan_sec) >= 60.0 {
-		trigger_bg_usage_scan()
+	if !frame_has_scroll && g_app.usage_today.scanned {
+		usage_age := g_app.elapsed_sec - g_app.usage_today.last_scan_sec
+		usage_dirty := g_app.client.dirty_version != g_bg_usage_scanned_ver
+		usage_visible := g_app.beh.overlay_count > 0 && (g_app.beh.overlays[g_app.beh.overlay_count - 1].id == ID_USAGE_POPOVER || (g_app.beh.overlays[g_app.beh.overlay_count - 1].id == ID_SETTINGS_DIALOG && g_app.settings_tab == 5))
+		any_running := false
+		for &th in g_app.client.state.threads {
+			if th.running {
+				any_running = true
+				break
+			}
+		}
+		if (usage_age >= 60.0 && (usage_dirty || any_running || usage_visible)) || usage_age >= 600.0 {
+			trigger_bg_usage_scan()
+		}
 	}
 
 	perf_lap(.Poll)
@@ -8509,6 +8536,7 @@ bg_daemon_spawn_done :: proc "c" (_: rawptr) {
 
 g_bg_usage_result:        Usage_Today_Summary
 g_bg_usage_in_flight:     bool
+g_bg_usage_scanned_ver:   u64
 g_bg_diri1_scan:          Diri1_Migration_Scan
 g_bg_diri1_in_flight:     bool
 
@@ -8524,6 +8552,7 @@ bg_usage_done :: proc "c" (_: rawptr) {
 	context = runtime.default_context()
 	defer free_all(context.temp_allocator)
 	g_bg_usage_in_flight = false
+	g_bg_usage_scanned_ver = g_app.client.dirty_version
 	prev_lbl := string(g_app.usage_today.label_buf[:g_app.usage_today.label_len])
 	next_lbl := string(g_bg_usage_result.label_buf[:g_bg_usage_result.label_len])
 	changed := !g_app.usage_today.scanned || prev_lbl != next_lbl ||

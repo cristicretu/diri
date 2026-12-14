@@ -18,6 +18,7 @@ ap.add_argument("--cases", default="rest,type,scroll,long,new,resize,stream"); a
 ap.add_argument("--size", default="1600x1000"); ap.add_argument("--secs", type=float, default=20)
 ap.add_argument("--state", default="long", help="which make_states.py file: seeded, long, scale20; or a path")
 ap.add_argument("--front", action="store_true", help="above other windows (still without focus)")
+ap.add_argument("--no-front", action="store_true", help="never order the window in front even if covered")
 a = ap.parse_args()
 a.app, a.arena, a.work = os.path.abspath(a.app), os.path.realpath(a.arena), os.path.realpath(a.work)
 exe = f"{a.app}/Contents/MacOS/diri-odin"
@@ -85,9 +86,9 @@ try:
             app = App(env); s = app.do("stat", True); time.sleep(0.6); s = app.do("stat", True)
             print(f"start {i}: process start to the first frame handed to the display {s['first_frame_ms']:.0f} ms, {s['footprint_mb']:.0f} MB", flush=True); app.quit()
     app = App(env); time.sleep(2.5)
-    if a.front: app.do("front")
+    if a.front and not a.no_front: app.do("front")
     s = app.do("stat")
-    if s["covered"]: app.do("front"); time.sleep(0.5); print("was covered: moved above the other windows"); app.do("stat")
+    if s["covered"] and not a.no_front: app.do("front"); time.sleep(0.5); print("was covered: moved above the other windows"); app.do("stat")
     mid = f"{W // 2} {H // 2}"
     for c in cases:
         print(c, flush=True)

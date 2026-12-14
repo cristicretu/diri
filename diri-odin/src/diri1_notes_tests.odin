@@ -91,7 +91,7 @@ nt_state :: proc(proj: string) -> string {
 nt_end :: proc(n: ^Nt) {
 	for k in n.app.ui_view.entries do delete(k, runtime.heap_allocator())
 	delete(n.app.ui_view.entries)
-	for i in 0 ..< MAX_NOTE_SESSIONS do if n.app.note_used[i] do note_editor_destroy(&n.app.notes[i])
+	destroy_all_notes(n.app)
 	d1_rows_destroy(&n.app.d1_rows)
 	free(n.app)
 	notes_closed_reset(&g_notes_closed)

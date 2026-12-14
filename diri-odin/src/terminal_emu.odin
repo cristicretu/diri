@@ -1571,6 +1571,13 @@ term_feed :: proc(ts: ^Term_Session, data: []u8, now_sec: f32 = 0) {
 	for i < len(data) {
 		b := data[i]
 		i += 1
+		// Fast-path common CSI sequences (`ESC [ digits/semicolons final`) directly from the input slice.
+		if b == 0x1B && ts.parse_state == .Ground && ts.utf8_need == 0 && i < len(data) && data[i] == '[' {
+			if consumed := term_try_fast_csi(ts, data[i:]); consumed > 0 {
+				i += consumed
+				continue
+			}
+		}
 		// Printable ASCII runs bypass the per-byte state machine (terminal_ascii_run.odin).
 		if b >= 0x20 && b < 0x7F && ts.parse_state == .Ground && ts.utf8_need == 0 {
 			j := i + term_ascii_printable_len(data[i:])

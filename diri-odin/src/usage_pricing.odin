@@ -240,13 +240,13 @@ Price_Alias :: struct {
 // Returns the number of priced model names.
 usage_prices_parse :: proc(doc: string, t: ^Usage_Price_Table) -> int {
 	usage_price_table_destroy(t)
-	if virtual.arena_init_growing(&t.arena) != nil do return 0
+	if virtual.arena_init_growing(&t.arena, 64 * 1024) != nil do return 0
 	t.ready = true
 	alloc := virtual.arena_allocator(&t.arena)
 	t.rates = make(map[string]Usage_Rate, 1024, alloc)
 
 	scratch: virtual.Arena
-	if virtual.arena_init_growing(&scratch) != nil do return 0
+	if virtual.arena_init_growing(&scratch, 64 * 1024) != nil do return 0
 	defer virtual.arena_destroy(&scratch)
 	salloc := virtual.arena_allocator(&scratch)
 	aliases := make(map[string]Price_Alias, 2048, salloc)
@@ -461,9 +461,12 @@ usage_prices_load_cache :: proc(t: ^Usage_Price_Table, path: string) -> i64 {
 	if serr != nil || st.type != .Regular do return 0
 	mtime := time.to_unix_seconds(st.modification_time)
 	if t.ready && t.count > 0 && t.source_mtime == mtime do return mtime
-	raw, rerr := os.read_entire_file_from_path(path, context.allocator)
+	// Read the ~5.6 MB price JSON via page-backed mmap so munmap returns all pages to the OS
+	// immediately instead of stranding a 5.5 MB Malloc Large (empty) region on macOS.
+	page_alloc := bg_page_allocator()
+	raw, rerr := os.read_entire_file_from_path(path, page_alloc)
 	if rerr != nil do return mtime
-	defer delete(raw)
+	defer delete(raw, page_alloc)
 	fresh: Usage_Price_Table
 	if usage_prices_parse(string(raw), &fresh) > 0 {
 		usage_price_table_destroy(t)
@@ -497,12 +500,13 @@ usage_prices_fetch :: proc(home: string) -> bool {
 	)
 	if err != nil || !st.exited || st.exit_code != 0 do return false
 
-	raw, rerr := os.read_entire_file_from_path(tmp_path, context.allocator)
+	page_alloc := bg_page_allocator()
+	raw, rerr := os.read_entire_file_from_path(tmp_path, page_alloc)
 	if rerr != nil do return false
 	probe: Usage_Price_Table
 	n := usage_prices_parse(string(raw), &probe)
 	usage_price_table_destroy(&probe)
-	delete(raw)
+	delete(raw, page_alloc)
 	if n < USAGE_PRICES_MIN_MODELS do return false
 	return os.rename(tmp_path, final_path) == nil
 }

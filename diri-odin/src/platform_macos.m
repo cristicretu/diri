@@ -2017,6 +2017,7 @@ void diri_os_lens_prepare(void) { diri_lens_prepare(g_device); }
                 s->_idle_relief_pending = NO;
                 if (s->_link && s->_link.paused && !s->_needs_frame && !s->_anim_on) {
                     s->_last_relief_ms = now_ms();
+                    diri_os_composer_blur_release();
                     dispatch_async(dispatch_get_global_queue(QOS_CLASS_UTILITY, 0), ^{
                         malloc_zone_pressure_relief(NULL, 0);
                     });
