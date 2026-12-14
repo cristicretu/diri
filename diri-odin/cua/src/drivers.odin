@@ -659,17 +659,12 @@ registry_observe_with_stats :: proc(
 		}
 
 	case .Iphone_Mirror:
-		ax_nodes: []Ui_Node
-		if mode != .Vision {
-			ax_buf: [128]Cua_Raw_Node
-			ax_cnt := cua_hal_read_ax_tree(info.pid, info.window_id, &ax_buf[0], i32(len(ax_buf)), 10, 120)
-			if ax_cnt > 0 {
-				ax_nodes = raw_nodes_to_ui(ax_buf[:ax_cnt], context.temp_allocator)
-			}
-		}
-		cx, cy, cw, ch, chrome := iphone_mirror_canvas_and_chrome(info.app_or_url, ax_nodes, context.temp_allocator)
+		cx, cy, cw, ch, chrome := iphone_mirror_resolve_layout(info, mode, context.temp_allocator)
 		ocr_buf: [MAX_NODES]Cua_Raw_Node
-		ocr_cnt := cua_hal_capture_window_ocr_region(info.window_id, 1280, 1400, cx, cy, cw, ch, &ocr_buf[0], MAX_NODES)
+		// Capture Device Hub / iPhone Mirroring at Retina scale; the macOS shim trims away
+		// Device Hub's empty dark canvas margin before Vision OCR so small bio handles/emails
+		// read crisply while keeping the OCR bitmap compact and fast.
+		ocr_cnt := cua_hal_capture_window_ocr_region(info.window_id, 2200, 2000, cx, cy, cw, ch, &ocr_buf[0], MAX_NODES)
 		ocr_nodes := raw_nodes_to_ui(ocr_buf[:ocr_cnt], context.temp_allocator)
 		if len(chrome) > 0 && mode != .Vision {
 			trace_delivery("mirror_hybrid_ocr", false)
@@ -894,22 +889,32 @@ registry_exec_action :: proc(
 		mkind = .Move
 	case Act_Wait_Idle:
 		if len(a.text) > 0 {
-			want := strings.to_lower(a.text, context.temp_allocator)
+			alts := strings.split(a.text, "|", context.temp_allocator)
 			limit := a.timeout_ms > 80 ? int(a.timeout_ms) : 5000
 			start := time.tick_now()
 			for int(time.duration_milliseconds(time.tick_since(start))) < limit {
 				txt, oerr := registry_observe(reg, sm, sess.surface_id, sess.agent_id, .Tree, MAX_NODES, context.temp_allocator)
-				if len(oerr) == 0 && strings.contains(strings.to_lower(txt, context.temp_allocator), want) {
-					return true, ""
+				if len(oerr) == 0 {
+					low_txt := strings.to_lower(txt, context.temp_allocator)
+					for alt in alts {
+						w := strings.to_lower(strings.trim_space(alt), context.temp_allocator)
+						if len(w) > 0 && strings.contains(low_txt, w) {
+							return true, ""
+						}
+					}
 				}
-				time.sleep(80 * time.Millisecond)
+				time.sleep(60 * time.Millisecond)
 			}
 			return false, fmt.tprintf("%q did not appear within %d ms", a.text, limit)
 		}
 		time.sleep(time.Duration(min(int(a.timeout_ms), 10_000)) * time.Millisecond)
 		return true, ""
 	case Act_Goto:
-		if info.kind != .Browser_Tab do return false, "goto works in browser tabs; open one with cua_open"
+		if info.kind == .Iphone_Mirror && strings.equal_fold(strings.trim_space(a.url), "back") {
+			mkind = .Drag
+		} else if info.kind != .Browser_Tab {
+			return false, "goto works in browser tabs (or op:\"back\" on iPhone Mirroring)"
+		}
 	case Act_Upload:
 		if info.kind != .Browser_Tab && info.kind != .Desktop_Window && info.kind != .Mock_Surface do return false, "upload applies to browser tabs and desktop file dialogs"
 	case Act_Dialog:
@@ -983,6 +988,119 @@ registry_exec_action :: proc(
 		return false, "remote surface proxy not connected"
 	}
 	return false, "unsupported surface action"
+}
+
+Mirror_Layout_Entry :: struct {
+	wid:          u32,
+	vw, vh:       f32,
+	cx, cy, cw, ch: f32,
+	chrome_n:     int,
+	chrome:       [6]Ui_Node,
+	chrome_lbls:  [6][64]u8,
+	cached_at:    time.Time,
+}
+
+@(private = "file")
+g_mirror_layout_cache: [8]Mirror_Layout_Entry
+
+mirror_layout_cache_invalidate :: proc(wid: u32) {
+	if wid == 0 do return
+	for i in 0 ..< len(g_mirror_layout_cache) {
+		if g_mirror_layout_cache[i].wid == wid {
+			g_mirror_layout_cache[i].wid = 0
+		}
+	}
+}
+
+@(private = "file")
+mirror_layout_copy_chrome :: proc(e: ^Mirror_Layout_Entry, allocator := context.temp_allocator) -> []Ui_Node {
+	if e.chrome_n <= 0 do return nil
+	out := make([]Ui_Node, e.chrome_n, allocator)
+	for i in 0 ..< e.chrome_n {
+		out[i] = e.chrome[i]
+		out[i].label = strings.clone(cstr_buf_to_string(e.chrome_lbls[i][:]), allocator)
+	}
+	return out
+}
+
+// Resolves Device Hub / iPhone Mirroring canvas crop + chrome buttons with an 8s geometry-keyed
+// cache so repeated observe/act steps skip the 40-120ms synchronous AX walk AND never leak
+// Device Hub's sidebar into OCR on a transient AX timeout.
+@(private = "file")
+iphone_mirror_resolve_layout :: proc(
+	info: Surface_Info,
+	mode: Observe_Mode,
+	allocator := context.temp_allocator,
+) -> (crop_x, crop_y, crop_w, crop_h: f32, chrome: []Ui_Node) {
+	now := time.now()
+	stale_idx := -1
+	for i in 0 ..< len(g_mirror_layout_cache) {
+		e := &g_mirror_layout_cache[i]
+		if e.wid == info.window_id && e.wid != 0 {
+			same_size := abs(e.vw - info.viewport_w) < 2.0 && abs(e.vh - info.viewport_h) < 2.0
+			if same_size {
+				stale_idx = i
+				if time.diff(e.cached_at, now) < 60 * time.Second {
+					return e.cx, e.cy, e.cw, e.ch, mode == .Vision ? nil : mirror_layout_copy_chrome(e, allocator)
+				}
+			}
+			break
+		}
+	}
+
+	ax_nodes: []Ui_Node
+	if mode != .Vision {
+		ax_buf: [128]Cua_Raw_Node
+		ax_cnt := cua_hal_read_ax_tree(info.pid, info.window_id, &ax_buf[0], i32(len(ax_buf)), 10, 120)
+		if ax_cnt > 0 {
+			ax_nodes = raw_nodes_to_ui(ax_buf[:ax_cnt], context.temp_allocator)
+		}
+	}
+
+	// If AX timed out or returned empty, reuse the last known geometry-matched crop & chrome
+	// instead of falling back to full-window OCR (which would leak Device Hub's sidebar).
+	if len(ax_nodes) == 0 && mode != .Vision {
+		if stale_idx >= 0 {
+			e := &g_mirror_layout_cache[stale_idx]
+			return e.cx, e.cy, e.cw, e.ch, mirror_layout_copy_chrome(e, allocator)
+		}
+		if strings.equal_fold(info.app_or_url, "Device Hub") && info.viewport_w > info.viewport_h * 0.85 {
+			// Conservative fallback crop when Device Hub has its sidebar open and cold AX failed.
+			return 0.225, 0.062, 0.775, 0.883, nil
+		}
+	}
+
+	cx, cy, cw, ch, kept := iphone_mirror_canvas_and_chrome(info.app_or_url, ax_nodes, allocator)
+	if len(ax_nodes) > 0 && info.window_id != 0 {
+		slot := stale_idx
+		if slot < 0 {
+			slot = 0
+			for i in 0 ..< len(g_mirror_layout_cache) {
+				if g_mirror_layout_cache[i].wid == 0 {
+					slot = i
+					break
+				}
+				if time.diff(g_mirror_layout_cache[i].cached_at, g_mirror_layout_cache[slot].cached_at) > 0 {
+					slot = i
+				}
+			}
+		}
+		e := &g_mirror_layout_cache[slot]
+		e^ = {}
+		e.wid = info.window_id
+		e.vw = info.viewport_w
+		e.vh = info.viewport_h
+		e.cx, e.cy, e.cw, e.ch = cx, cy, cw, ch
+		e.cached_at = now
+		e.chrome_n = min(len(kept), len(e.chrome))
+		for i in 0 ..< e.chrome_n {
+			e.chrome[i] = kept[i]
+			e.chrome[i].label = ""
+			n := min(len(kept[i].label), len(e.chrome_lbls[i]) - 1)
+			copy(e.chrome_lbls[i][:n], kept[i].label[:n])
+		}
+	}
+	return cx, cy, cw, ch, kept
 }
 
 // Extracts the mirrored phone canvas crop rectangle (stripping Device Hub's sidebar and
@@ -1092,17 +1210,42 @@ iphone_mirror_scroll_coords :: proc(
 	return phone_cx, clamp(phone_cy - half, f32(0.14), f32(0.82)), phone_cx, clamp(phone_cy + half, f32(0.18), f32(0.84))
 }
 
+// Returns true only when `label` matches iOS SpringBoard's localized Home Screen Search pill
+// (e.g. "Search", "Q Search", "Q Búsqueda", "Buscar", "Rechercher", "Suche", "検索", etc.).
+// Requiring an explicit Search-pill label prevents false positives on in-app UI (e.g. TikTok
+// profiles, lists, or chat composers that happen to render short text near y=0.75).
+iphone_is_homescreen_search_pill_label :: proc(label: string) -> bool {
+	s := strings.trim_space(label)
+	if len(s) == 0 || len(s) > 28 do return false
+	low := strings.to_lower(s, context.temp_allocator)
+	// Vision OCR often reads the magnifying-glass glyph before Search as "q ", "o ", "0 ", "• ", or "🔍 ".
+	if sp := strings.index_byte(low, ' '); sp > 0 && sp <= 4 {
+		prefix := low[:sp]
+		if prefix == "q" || prefix == "o" || prefix == "0" || prefix == "a" || prefix == "•" || prefix == "🔍" {
+			low = strings.trim_space(low[sp + 1:])
+		}
+	}
+	low = strings.trim_left(low, "qQ•·.- ")
+	switch low {
+	case "search", "búsqueda", "busqueda", "buscar", "rechercher", "suche",
+	     "cerca", "pesquisar", "zoeken", "sök", "sok", "caută", "cauta",
+	     "検索", "검색", "搜索", "搜尋", "поиск", "ara":
+		return true
+	}
+	return false
+}
+
 // On iOS Home Screen, Vision OCR detects the tiny 11pt app caption underneath each
 // 60x60 app icon (which SpringBoard ignores if tapped directly). When the snapshot is
-// an iOS Home Screen (dock Search pill centered in y=[0.73, 0.81]) and the tapped OCR
-// label is a compact app caption above the pill, lift the tap center onto the icon above.
+// an iOS Home Screen (verified by a localized dock Search pill in y=[0.73, 0.83]) and the
+// tapped OCR label is a compact app caption above the pill, lift the tap center onto the icon.
 iphone_mirror_adjust_tap_y :: proc(snap: ^Ui_Snapshot, app_name: string, target_node: ^Ui_Node, tx, ty: f32) -> f32 {
 	if snap == nil || target_node == nil do return ty
 	if !(.Ocr_Derived in target_node.flags) do return ty
 	b := target_node.bounds
 	if b.y < 0.16 || b.y > 0.74 || b.h <= 0 || b.h >= 0.024 || b.w >= 0.18 do return ty
 
-	// Locate the iPhone horizontal center and verify a Home Screen Search pill exists below.
+	// Locate the iPhone horizontal center and verify a genuine Home Screen Search pill exists below.
 	phone_cx: f32 = strings.equal_fold(app_name, "Device Hub") ? 0.61 : 0.50
 	min_x: f32 = 1.0
 	max_x: f32 = 0.0
@@ -1118,13 +1261,17 @@ iphone_mirror_adjust_tap_y :: proc(snap: ^Ui_Snapshot, app_name: string, target_
 	}
 
 	has_search_pill := false
-	for n in snap.nodes {
+	for i in 0 ..< len(snap.nodes) {
+		n := snap.nodes[i]
 		if !(.Ocr_Derived in n.flags) do continue
+		if n.bounds == b && n.label == target_node.label do continue // Never self-match!
 		nb := n.bounds
 		ncx := nb.x + nb.w * 0.5
-		if nb.y >= 0.73 && nb.y <= 0.82 && nb.h > 0 && nb.h <= 0.032 && nb.w <= 0.16 && abs(ncx - phone_cx) <= 0.07 {
-			has_search_pill = true
-			break
+		if nb.y >= 0.73 && nb.y <= 0.83 && nb.h > 0 && nb.h <= 0.032 && nb.w <= 0.16 && abs(ncx - phone_cx) <= 0.07 {
+			if iphone_is_homescreen_search_pill_label(n.label) {
+				has_search_pill = true
+				break
+			}
 		}
 	}
 	if !has_search_pill do return ty
@@ -1143,7 +1290,9 @@ desktop_exec_action :: proc(info: Surface_Info, snap: ^Ui_Snapshot, act: Action,
 			switch rc {
 			case CUA_ACT_OK_VERIFIED:    return true, "", m, true
 			case CUA_ACT_OK_UNVERIFIED:  return true, "", m, false
-			case CUA_ACT_STALE_REF:      return false, "stale_ref: element changed or disappeared; observe again", "stale_ref", false
+			case CUA_ACT_STALE_REF:
+				if info.kind == .Iphone_Mirror do mirror_layout_cache_invalidate(info.window_id)
+				return false, "stale_ref: element changed or disappeared; observe again", "stale_ref", false
 			case CUA_ACT_POLICY_REFUSED: return false, "refused: security/system prompt is protected", m, false
 			}
 		}
@@ -1198,7 +1347,7 @@ desktop_exec_action :: proc(info: Surface_Info, snap: ^Ui_Snapshot, act: Action,
 			// for .Start/.End or OCR-derived iPhone/canvas refs, tap to focus first.
 			if target_node != nil && (a.mode != .Insert || .Ocr_Derived in target_node.flags) {
 				_ = cua_hal_post_mouse_ex(info.pid, info.window_id, tx, ty, false, false, info.is_chromium, nil, 0)
-				if phys_keys do time.sleep(240 * time.Millisecond)
+				if phys_keys do time.sleep(120 * time.Millisecond)
 			}
 			if !phys_keys {
 				if a.mode == .Start do _ = cua_hal_post_key_named(info.pid, info.window_id, "ArrowUp", 8, false, nil, 0)
@@ -1206,7 +1355,7 @@ desktop_exec_action :: proc(info: Surface_Info, snap: ^Ui_Snapshot, act: Action,
 			}
 			ok_t := len(a.text) == 0 ? true : cua_hal_post_text_ex(info.pid, info.window_id, strings.clone_to_cstring(a.text, context.temp_allocator), phys_keys, &mbuf[0], i32(len(mbuf)))
 			if a.submit {
-				if phys_keys do time.sleep(40 * time.Millisecond)
+				if phys_keys do time.sleep(20 * time.Millisecond)
 				_ = cua_hal_post_key_named(info.pid, info.window_id, "Enter", 0, phys_keys, nil, 0)
 			}
 			return ok_t, ok_t ? "" : "background typing failed", strings.clone(cstr_buf_to_string(mbuf[:]), context.temp_allocator), false
@@ -1253,15 +1402,15 @@ desktop_exec_action :: proc(info: Surface_Info, snap: ^Ui_Snapshot, act: Action,
 		// Fallback: click target -> Cmd+A + Backspace (replace, never blindly append!) -> typed text.
 		if !phys_keys || target_node != nil {
 			_ = cua_hal_post_mouse_ex(info.pid, info.window_id, tx, ty, false, false, info.is_chromium, nil, 0)
-			if phys_keys do time.sleep(240 * time.Millisecond)
+			if phys_keys do time.sleep(120 * time.Millisecond)
 		}
 		_ = cua_hal_post_key_named(info.pid, info.window_id, "a", 8, phys_keys, nil, 0)
-		if phys_keys do time.sleep(25 * time.Millisecond)
+		if phys_keys do time.sleep(18 * time.Millisecond)
 		_ = cua_hal_post_key_named(info.pid, info.window_id, "Backspace", 0, phys_keys, nil, 0)
-		if phys_keys do time.sleep(25 * time.Millisecond)
+		if phys_keys do time.sleep(18 * time.Millisecond)
 		ok_t := len(a.text) == 0 ? true : cua_hal_post_text_ex(info.pid, info.window_id, strings.clone_to_cstring(a.text, context.temp_allocator), phys_keys, &mbuf[0], i32(len(mbuf)))
 		if a.submit {
-			if phys_keys do time.sleep(40 * time.Millisecond)
+			if phys_keys do time.sleep(20 * time.Millisecond)
 			_ = cua_hal_post_key_named(info.pid, info.window_id, "Enter", 0, phys_keys, nil, 0)
 		}
 		return ok_t, ok_t ? "" : "background typing failed", strings.clone(cstr_buf_to_string(mbuf[:]), context.temp_allocator), false
@@ -1275,7 +1424,9 @@ desktop_exec_action :: proc(info: Surface_Info, snap: ^Ui_Snapshot, act: Action,
 			if rc == CUA_ACT_STALE_REF do return false, "stale_ref: element changed; observe again", "stale_ref", false
 		}
 		_ = cua_hal_post_mouse_ex(info.pid, info.window_id, tx, ty, false, false, info.is_chromium, nil, 0)
+		if phys_keys do time.sleep(120 * time.Millisecond)
 		_ = cua_hal_post_key_named(info.pid, info.window_id, "a", 8, phys_keys, nil, 0)
+		if phys_keys do time.sleep(18 * time.Millisecond)
 		ok_c := cua_hal_post_key_named(info.pid, info.window_id, "Backspace", 0, phys_keys, &mbuf[0], i32(len(mbuf)))
 		return ok_c, ok_c ? "" : "clear failed", strings.clone(cstr_buf_to_string(mbuf[:]), context.temp_allocator), false
 
@@ -1297,7 +1448,7 @@ desktop_exec_action :: proc(info: Surface_Info, snap: ^Ui_Snapshot, act: Action,
 	case Act_Scroll:
 		if info.kind == .Iphone_Mirror {
 			x0, y0, x1, y1 := iphone_mirror_scroll_coords(snap, info.app_or_url, target_node, tx, ty, a.dx, a.dy)
-			ok_s := cua_hal_post_swipe(info.pid, info.window_id, x0, y0, x1, y1, 220)
+			ok_s := cua_hal_post_swipe(info.pid, info.window_id, x0, y0, x1, y1, 130)
 			return ok_s, ok_s ? "" : "touch scroll failed", "skylight_touch_scroll", false
 		}
 		nid := target_node != nil ? target_node.native_id : 0
@@ -1321,6 +1472,27 @@ desktop_exec_action :: proc(info: Surface_Info, snap: ^Ui_Snapshot, act: Action,
 	case Act_Drag:
 		ok_d := cua_hal_post_drag_ex(info.pid, info.window_id, a.x0, a.y0, a.x1, a.y1, a.duration_ms, u32(a.mods))
 		return ok_d, ok_d ? "" : "drag failed", "skylight_drag", false
+
+	case Act_Goto:
+		if info.kind == .Iphone_Mirror && strings.equal_fold(strings.trim_space(a.url), "back") {
+			// Crisp iOS left-edge swipe back anchored inside the mirrored phone's left bezel.
+			phone_left: f32 = strings.equal_fold(info.app_or_url, "Device Hub") ? 0.492 : 0.03
+			if snap != nil {
+				min_x: f32 = 1.0
+				ocr_n := 0
+				for n in snap.nodes {
+					if !(.Ocr_Derived in n.flags) || n.bounds.w <= 0 do continue
+					min_x = min(min_x, n.bounds.x)
+					ocr_n += 1
+				}
+				if ocr_n >= 2 && min_x > 0.02 && min_x < 0.80 {
+					phone_left = max(f32(0.01), min_x - 0.014)
+				}
+			}
+			ok_b := cua_hal_post_swipe(info.pid, info.window_id, phone_left, 0.50, min(f32(0.95), phone_left + 0.20), 0.50, 110)
+			return ok_b, ok_b ? "" : "edge-swipe back failed", "skylight_edge_back", false
+		}
+		return false, "goto is not supported on desktop surfaces", "", false
 
 	case Act_Menu:
 		ebuf: [160]u8
@@ -1386,7 +1558,7 @@ desktop_exec_action :: proc(info: Surface_Info, snap: ^Ui_Snapshot, act: Action,
 		_ = cua_hal_post_key_named(info.pid, info.window_id, "Enter", 0, phys_keys, nil, 0)
 		return true, "", "macos_file_sheet", false
 
-	case Act_Wait_Idle, Act_Goto, Act_Dialog:
+	case Act_Wait_Idle, Act_Dialog:
 		return true, "", "", false
 	}
 	return false, "unsupported action", "", false

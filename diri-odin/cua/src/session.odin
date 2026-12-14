@@ -34,6 +34,7 @@ Agent_Session :: struct {
 
 	focus_note:    string, // set when an app came to the front during the running batch (heap)
 	vision_mode:   bool,   // sticky when cua_observe(mode:"vision") was requested on a desktop window
+	last_used_at:  time.Time,
 }
 
 Session_Manager :: struct {
@@ -91,6 +92,7 @@ session_acquire :: proc(
 
 	if existing := session_find_by_surface(sm, surface_id); existing != nil {
 		if existing.agent_id == eff_agent {
+			existing.last_used_at = time.now()
 			return existing, ""
 		}
 		return nil, fmt.tprintf("surface %s is already leased by %s", surface_id, existing.agent_id)
@@ -121,6 +123,7 @@ session_acquire :: proc(
 	s.rgba = sm.tint != 0 ? sm.tint : CURSOR_NEUTRAL_RGBA
 	s.last_x = 0.5
 	s.last_y = 0.5
+	s.last_used_at = time.now()
 
 	// Allocate fixed ping-pong arenas (compact 256 KiB per half = 512 KiB per active agent)
 	HALF_BYTES :: 256 * 1024
@@ -164,6 +167,25 @@ session_active_count :: proc(sm: ^Session_Manager) -> int {
 	return n
 }
 
+// Releases any session whose lease has been completely idle for at least `max_idle`
+// (unless it matches `skip_surface`, e.g. an active recording). Prevents long-lived
+// chat sessions from holding exclusive Device Hub / window locks indefinitely between turns.
+session_release_idle :: proc(sm: ^Session_Manager, max_idle: time.Duration, skip_surface := "") -> int {
+	if sm == nil || max_idle <= 0 do return 0
+	now := time.now()
+	released := 0
+	for i := 0; i < MAX_SESSIONS; i += 1 {
+		s := &sm.sessions[i]
+		if !s.active do continue
+		if len(skip_surface) > 0 && s.surface_id == skip_surface do continue
+		if time.diff(s.last_used_at, now) >= max_idle {
+			session_release_slot(sm, u32(i))
+			released += 1
+		}
+	}
+	return released
+}
+
 session_curr_snapshot :: proc(s: ^Agent_Session) -> ^Ui_Snapshot {
 	if s == nil || s.seq == 0 do return nil
 	return &s.snaps[s.curr_idx]
@@ -191,6 +213,7 @@ session_commit_snapshot :: proc(
 	a := mem.arena_allocator(&s.arenas[next_idx])
 
 	s.seq += 1
+	s.last_used_at = time.now()
 	dst := &s.snaps[next_idx]
 	dst^ = Ui_Snapshot{
 		seq        = s.seq,
@@ -320,31 +343,51 @@ session_act_batch :: proc(
 
 		if stop_on_change && report.executed < len(actions) {
 			prev_hash := snap != nil ? snap.hash : 0
-			if is_mirror && !is_wait do time.sleep((is_home ? 420 : 260) * time.Millisecond)
+			if is_mirror && !is_wait do time.sleep((is_home ? 300 : 140) * time.Millisecond)
 			_, _ = registry_observe(reg, sm, surface_id, agent_id, .Diff, MAX_NODES, context.temp_allocator)
 			after := session_curr_snapshot(s)
 			if after != nil && after.hash != prev_hash {
 				report.stopped_early = true
 				break
 			}
-		} else if is_mirror && !is_wait && idx + 1 < len(actions) {
-			// Give iOS / Continuity a brief beat to process touch/key animations between steps.
-			time.sleep((is_home ? 420 : 140) * time.Millisecond)
+		} else if is_mirror && idx + 1 < len(actions) {
+			next_act := actions[idx + 1]
+			_, next_is_wait := next_act.(Act_Wait_Idle)
+			_, prev_is_key := act.(Act_Key)
+			// Refresh snapshot after a timed wait if the following step uses a semantic `name:` lookup
+			// so multi-screen TikTok scripts (click "Mensajes|Message" -> wait -> click "Mensaje" -> type)
+			// resolve against the newly rendered screen in ONE batch call.
+			if is_wait {
+				next_needs_snap := false
+				switch na in next_act {
+				case Act_Click: next_needs_snap = len(na.name) > 0 && na.ref == 0
+				case Act_Fill:  next_needs_snap = len(na.name) > 0 && na.ref == 0
+				case Act_Hover: next_needs_snap = len(na.name) > 0 && na.ref == 0
+				case Act_Clear: next_needs_snap = len(na.name) > 0 && na.ref == 0
+				case Act_Select, Act_Scroll, Act_Scroll_To, Act_Key, Act_Swipe, Act_Drag, Act_Menu, Act_Wait_Idle, Act_Goto, Act_Upload, Act_Dialog:
+				}
+				if next_needs_snap {
+					_, _ = registry_observe(reg, sm, surface_id, agent_id, .Tree, MAX_NODES, context.temp_allocator)
+				}
+			} else if !next_is_wait && !prev_is_key {
+				// Give iOS / Continuity a brief beat to process touch animations between steps.
+				time.sleep((is_home ? 280 : 55) * time.Millisecond)
+			}
 		}
 	}
 
 	// Let mirrored iPhone video streams deliver the post-action frame before OCR diffing.
-	// Use adaptive settle: return immediately at 220 ms when the frame has already updated;
+	// Use adaptive settle: return immediately at 110 ms when the frame has already updated;
 	// if Continuity/iOS is still animating (no diff yet), wait one more beat and re-sample.
 	if is_mirror && report.executed > 0 && !last_was_wait {
-		time.sleep((last_was_home ? 320 : 220) * time.Millisecond)
+		time.sleep((last_was_home ? 240 : 110) * time.Millisecond)
 	}
 
 	// Final compact diff after the batch settles
 	diff_text, dstats, oerr := registry_observe_with_stats(reg, sm, surface_id, agent_id, .Diff, MAX_NODES, allocator)
 	if is_mirror && report.executed > 0 && !last_was_wait && len(oerr) == 0 &&
 	   dstats.added == 0 && dstats.removed == 0 && dstats.changed == 0 {
-		time.sleep(260 * time.Millisecond)
+		time.sleep(140 * time.Millisecond)
 		delete(diff_text, allocator)
 		diff_text, dstats, oerr = registry_observe_with_stats(reg, sm, surface_id, agent_id, .Diff, MAX_NODES, allocator)
 	}

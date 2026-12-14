@@ -253,6 +253,7 @@ bool cua_hal_get_window_info(uint32_t window_id, CuaWindowInfo *out) {
         NSRunningApplication *app = [NSRunningApplication runningApplicationWithProcessIdentifier:pid];
         NSString *bundle = app.bundleIdentifier ?: @"";
         bool is_mirror = is_iphone_mirror_app(bundle, owner);
+        if (is_mirror) cua_hal_warm_ocr_async();
 
         memset(out, 0, sizeof(*out));
         out->window_id = window_id;
@@ -265,7 +266,7 @@ bool cua_hal_get_window_info(uint32_t window_id, CuaWindowInfo *out) {
         out->is_onscreen = onscreen;
         out->is_iphone_mirror = is_mirror;
         out->is_off_space = (!onscreen) ? cua_sl_is_window_off_space(window_id) : false;
-        out->is_chromium = cua_sl_pid_is_chromium_family(pid, bundle.UTF8String);
+        out->is_chromium = is_mirror ? false : cua_sl_pid_is_chromium_family(pid, bundle.UTF8String);
         copy_cstr(out->app_name, sizeof(out->app_name), owner);
         copy_cstr(out->title, sizeof(out->title), title.length > 0 ? title : owner);
         copy_cstr(out->bundle_id, sizeof(out->bundle_id), bundle);
@@ -2026,9 +2027,24 @@ static SCContentFilter *sck_cache_get(uint32_t wid, CGRect cur_bounds) {
     return out;
 }
 
+static void sck_cache_evict(uint32_t wid) {
+    if (wid == 0) return;
+    pthread_mutex_lock(&g_sck_mu);
+    for (int i = 0; i < CUA_SCK_CACHE_CAP; i++) {
+        if (g_sck_cache[i].wid == wid) {
+            g_sck_cache[i].wid = 0;
+            g_sck_cache[i].filter = nil;
+            g_sck_cache[i].expires_at = 0;
+        }
+    }
+    pthread_mutex_unlock(&g_sck_mu);
+}
+
 static void sck_cache_put(uint32_t wid, CGRect bounds, SCContentFilter *filter) {
     if (!filter || wid == 0) return;
-    double exp = CACurrentMediaTime() + 2.0;
+    // Keep the SCContentFilter warm across multi-turn agent loops (60s); bounds mismatch
+    // or a capture error evicts it immediately, avoiding 100-250ms SCShareableContent XPC stalls.
+    double exp = CACurrentMediaTime() + 60.0;
     pthread_mutex_lock(&g_sck_mu);
     int slot = 0;
     for (int i = 0; i < CUA_SCK_CACHE_CAP; i++) {
@@ -2055,10 +2071,19 @@ static CGImageRef cua_capture_window_cgimage(uint32_t window_id, int32_t max_w, 
         CGRect cur_bounds = CGRectZero;
         bool has_bounds = cua_window_bounds(window_id, &cur_bounds);
 
-        // Off-Space windows: capture directly via SkyLight SLSHWCaptureWindowList!
-        if (cua_sl_is_window_off_space(window_id)) {
-            CGImageRef hw = cua_sl_capture_window_hw(window_id);
-            if (hw) return hw;
+        // Fast synchronous SkyLight WindowServer hardware capture (~5-18ms, native Retina,
+        // occluded-safe & off-Space-safe, zero SCShareableContent XPC enumeration stall).
+        // Verify aspect matches logical window bounds within 4% so shadow framing can never skew coords.
+        CGImageRef hw = cua_sl_capture_window_hw(window_id);
+        if (hw) {
+            bool aspect_ok = true;
+            if (has_bounds && cur_bounds.size.width > 16.0 && cur_bounds.size.height > 16.0) {
+                double win_ar = cur_bounds.size.width / cur_bounds.size.height;
+                double img_ar = (double)CGImageGetWidth(hw) / (double)CGImageGetHeight(hw);
+                if (fabs(img_ar - win_ar) / win_ar > 0.04) aspect_ok = false;
+            }
+            if (aspect_ok) return hw;
+            CGImageRelease(hw);
         }
 
         SCContentFilter *cached = has_bounds ? sck_cache_get(window_id, cur_bounds) : nil;
@@ -2067,8 +2092,9 @@ static CGImageRef cua_capture_window_cgimage(uint32_t window_id, int32_t max_w, 
 
         void (^run_shot)(SCContentFilter *, CGRect) = ^(SCContentFilter *filter, CGRect frame) {
             SCStreamConfiguration *cfg = [[SCStreamConfiguration alloc] init];
-            float w = (float)fmax(frame.size.width, 64.0);
-            float h = (float)fmax(frame.size.height, 64.0);
+            float pps = (float)fmax(1.0, (double)filter.pointPixelScale);
+            float w = (float)fmax(frame.size.width * pps, 64.0);
+            float h = (float)fmax(frame.size.height * pps, 64.0);
             float mw = (max_w > 0) ? (float)max_w : 1280.0f;
             float mh = (max_h > 0) ? (float)max_h : 900.0f;
             float scale = fminf(1.0f, fminf(mw / w, mh / h));
@@ -2088,7 +2114,13 @@ static CGImageRef cua_capture_window_cgimage(uint32_t window_id, int32_t max_w, 
 
         if (cached) {
             run_shot(cached, cur_bounds);
-        } else {
+            dispatch_semaphore_wait(sem, dispatch_time(DISPATCH_TIME_NOW, (int64_t)(2.5 * NSEC_PER_SEC)));
+            if (captured) return captured;
+            // Stale cached filter failed: evict and fall through to fresh SCShareableContent once.
+            sck_cache_evict(window_id);
+        }
+
+        {
             [SCShareableContent getShareableContentWithCompletionHandler:^(SCShareableContent *content, NSError *error) {
                 if (error || !content) {
                     dispatch_semaphore_signal(sem);
@@ -2113,8 +2145,7 @@ static CGImageRef cua_capture_window_cgimage(uint32_t window_id, int32_t max_w, 
 
         // Uncached SCShareableContent can trigger macOS Sequoia's monthly re-consent prompt;
         // give the user enough time to answer it instead of timing out at 2.5s.
-        double wait_sec = cached ? 2.5 : 15.0;
-        dispatch_semaphore_wait(sem, dispatch_time(DISPATCH_TIME_NOW, (int64_t)(wait_sec * NSEC_PER_SEC)));
+        dispatch_semaphore_wait(sem, dispatch_time(DISPATCH_TIME_NOW, (int64_t)(15.0 * NSEC_PER_SEC)));
         if (captured) return captured;
 
         // Secondary fallback: SkyLight hardware window capture.
@@ -2191,8 +2222,21 @@ int32_t cua_encode_cgimage_jpeg(
                         CGSize ts = [lbl sizeWithAttributes:attrs];
                         CGFloat tw = ts.width + 6.0;
                         CGFloat th = ts.height + 2.0;
-                        CGFloat tx = fmax(1.0, fmin((CGFloat)dw - tw - 1.0, rx));
-                        CGFloat ty = fmax(1.0, fmin((CGFloat)dh - th - 1.0, ry + rh - th));
+                        CGFloat tx = rx;
+                        CGFloat ty = ry + rh - th;
+                        // For short single-line OCR text (e.g. bio emails/handles), place the @ref
+                        // badge just to the left (or above) so it never obscures the text itself.
+                        if (rh < th + 5.0) {
+                            if (rx >= tw + 3.0) {
+                                tx = rx - tw - 2.0;
+                                ty = ry + (rh - th) * 0.5;
+                            } else if (ry + rh + th + 2.0 <= (CGFloat)dh) {
+                                tx = rx;
+                                ty = ry + rh + 1.0;
+                            }
+                        }
+                        tx = fmax(1.0, fmin((CGFloat)dw - tw - 1.0, tx));
+                        ty = fmax(1.0, fmin((CGFloat)dh - th - 1.0, ty));
                         CGRect pill = CGRectMake(tx, ty, tw, th);
                         CGPathRef pp = CGPathCreateWithRoundedRect(pill, 3.0, 3.0, NULL);
                         CGContextSetFillColorWithColor(ctx, tag_bg);
@@ -2305,6 +2349,103 @@ static int compare_ocr_reading_order(const void *a, const void *b) {
     return 0;
 }
 
+// Fast uniform-border auto-trim for canvas apps like Device Hub where a phone bezel sits
+// centered in a large solid dark/light background. Returns true and outputs tight pixel rect
+// if trimming removes at least 20% of useless margin pixels before Vision OCR.
+static bool cua_find_uniform_canvas_content_rect(CGImageRef img, CGRect *out_rect) {
+    if (!img || !out_rect) return false;
+    size_t w = CGImageGetWidth(img);
+    size_t h = CGImageGetHeight(img);
+    if (w < 120 || h < 120) return false;
+
+    // Downsample to a tiny 160x160 RGBA probe (<0.1ms) to detect uniform outer padding cleanly.
+    size_t pw = (w > 160) ? 160 : w;
+    size_t ph = (h > 160) ? 160 : h;
+    uint8_t *buf = (uint8_t *)malloc(pw * ph * 4);
+    if (!buf) return false;
+
+    CGColorSpaceRef cs = CGColorSpaceCreateDeviceRGB();
+    CGContextRef ctx = CGBitmapContextCreate(
+        buf, pw, ph, 8, pw * 4, cs,
+        (CGBitmapInfo)(kCGBitmapByteOrder32Big | kCGImageAlphaPremultipliedLast)
+    );
+    CGColorSpaceRelease(cs);
+    if (!ctx) {
+        free(buf);
+        return false;
+    }
+    CGContextSetInterpolationQuality(ctx, kCGInterpolationLow);
+    CGContextDrawImage(ctx, CGRectMake(0, 0, (CGFloat)pw, (CGFloat)ph), img);
+    CGContextRelease(ctx);
+
+    // Sample 4 inset corners to confirm a uniform canvas background (e.g. Device Hub #1d1d1d).
+    size_t c_coords[4][2] = {
+        {2, 2}, {pw - 3, 2}, {2, ph - 3}, {pw - 3, ph - 3}
+    };
+    uint8_t cr[4], cg[4], cb[4];
+    for (int i = 0; i < 4; i++) {
+        size_t off = (c_coords[i][1] * pw + c_coords[i][0]) * 4;
+        cr[i] = buf[off + 0];
+        cg[i] = buf[off + 1];
+        cb[i] = buf[off + 2];
+    }
+    // Find a corner color matched by at least 3 of 4 corners within +/-8 RGB.
+    int bg_idx = -1;
+    for (int i = 0; i < 4; i++) {
+        int matches = 0;
+        for (int j = 0; j < 4; j++) {
+            if (abs((int)cr[i] - (int)cr[j]) <= 8 &&
+                abs((int)cg[i] - (int)cg[j]) <= 8 &&
+                abs((int)cb[i] - (int)cb[j]) <= 8) {
+                matches++;
+            }
+        }
+        if (matches >= 3) {
+            bg_idx = i;
+            break;
+        }
+    }
+    if (bg_idx < 0) {
+        free(buf);
+        return false;
+    }
+    int br = cr[bg_idx], bg = cg[bg_idx], bb = cb[bg_idx];
+
+    size_t min_x = pw, max_x = 0, min_y = ph, max_y = 0;
+    for (size_t y = 0; y < ph; y++) {
+        const uint8_t *row = buf + y * pw * 4;
+        for (size_t x = 0; x < pw; x++) {
+            const uint8_t *px = row + x * 4;
+            if (abs((int)px[0] - br) > 12 ||
+                abs((int)px[1] - bg) > 12 ||
+                abs((int)px[2] - bb) > 12) {
+                if (x < min_x) min_x = x;
+                if (x > max_x) max_x = x;
+                if (y < min_y) min_y = y;
+                if (y > max_y) max_y = y;
+            }
+        }
+    }
+    free(buf);
+
+    if (max_x <= min_x + 10 || max_y <= min_y + 10) return false;
+    double sx = (double)w / (double)pw;
+    double sy = (double)h / (double)ph;
+    double pad = 8.0;
+    double rx = fmax(0.0, floor((double)min_x * sx - pad));
+    double ry = fmax(0.0, floor((double)min_y * sy - pad));
+    double rx2 = fmin((double)w, ceil((double)(max_x + 1) * sx + pad));
+    double ry2 = fmin((double)h, ceil((double)(max_y + 1) * sy + pad));
+    double rw = rx2 - rx;
+    double rh = ry2 - ry;
+    if (rw < 64.0 || rh < 64.0) return false;
+    // Only trim when it meaningfully reduces OCR area (>= 20% empty padding).
+    if ((rw * rh) > (double)(w * h) * 0.80) return false;
+
+    *out_rect = CGRectMake(rx, ry, rw, rh);
+    return true;
+}
+
 static int32_t cua_ocr_cgimage_region(
     CGImageRef img,
     float crop_x,
@@ -2323,6 +2464,7 @@ static int32_t cua_ocr_cgimage_region(
 
         CGImageRef work_img = img;
         CGImageRef owned_crop = NULL;
+        CGImageRef owned_trim = NULL;
         size_t full_w = CGImageGetWidth(img);
         size_t full_h = CGImageGetHeight(img);
         bool do_crop = (cx > 0.001f || cy > 0.001f || cw < 0.999f || ch < 0.999f);
@@ -2345,6 +2487,22 @@ static int32_t cua_ocr_cgimage_region(
             }
         } else {
             cx = 0.0f; cy = 0.0f; cw = 1.0f; ch = 1.0f;
+        }
+
+        // Trim uniform dark/light canvas padding around mirrored phone bezels (e.g. Device Hub)
+        // so Vision OCR runs strictly on the phone pixels (faster + sharper small text).
+        CGRect trim_r = CGRectZero;
+        if (do_crop && cua_find_uniform_canvas_content_rect(work_img, &trim_r)) {
+            size_t ww = CGImageGetWidth(work_img);
+            size_t wh = CGImageGetHeight(work_img);
+            owned_trim = CGImageCreateWithImageInRect(work_img, trim_r);
+            if (owned_trim && ww > 0 && wh > 0) {
+                cx = cx + (float)(trim_r.origin.x / (double)ww) * cw;
+                cy = cy + (float)(trim_r.origin.y / (double)wh) * ch;
+                cw = (float)(trim_r.size.width / (double)ww) * cw;
+                ch = (float)(trim_r.size.height / (double)wh) * ch;
+                work_img = owned_trim;
+            }
         }
 
         __block int32_t count = 0;
@@ -2370,14 +2528,21 @@ static int32_t cua_ocr_cgimage_region(
             }
         }];
         // Accurate ANE recognition catches small iPhone Mirroring & icon labels cleanly;
-        // disabling language correction speeds up inference and preserves exact app/UI names.
+        // disabling language correction/auto-detect + pruning tiny (<1.1% height) background
+        // video watermarks + reusing one shared VNSession keeps Vision ANE fast & sharp.
         size_t pixels = CGImageGetWidth(work_img) * CGImageGetHeight(work_img);
         req.recognitionLevel = (pixels <= 1400 * 1400) ? VNRequestTextRecognitionLevelAccurate : VNRequestTextRecognitionLevelFast;
         req.usesLanguageCorrection = NO;
+        req.automaticallyDetectsLanguage = NO;
+        req.minimumTextHeight = 0.011f;
+        if (@available(macOS 13.0, *)) {
+            req.revision = VNRecognizeTextRequestRevision3;
+        }
 
         VNImageRequestHandler *handler = [[VNImageRequestHandler alloc] initWithCGImage:work_img options:@{}];
         NSError *err = nil;
         [handler performRequests:@[req] error:&err];
+        if (owned_trim) CGImageRelease(owned_trim);
         if (owned_crop) CGImageRelease(owned_crop);
 
         if (count > 1) {
@@ -2427,6 +2592,61 @@ int32_t cua_hal_capture_window_ocr(
 
 static atomic_llong g_click_group_seq = 1000;
 
+static pthread_mutex_t g_prime_mu = PTHREAD_MUTEX_INITIALIZER;
+static int32_t         g_prime_pid = 0;
+static uint32_t        g_prime_wid = 0;
+static bool            g_prime_key = false;
+static double          g_prime_at  = 0.0;
+
+static void cua_prime_window_cached(int32_t pid, uint32_t window_id, bool make_key, useconds_t settle_us) {
+    if (pid <= 0 || window_id == 0) return;
+    double now = CACurrentMediaTime();
+    bool skip = false;
+    pthread_mutex_lock(&g_prime_mu);
+    if (g_prime_pid == pid && g_prime_wid == window_id && g_prime_key == make_key && (now - g_prime_at) < 0.40) {
+        skip = true;
+    } else {
+        g_prime_pid = pid;
+        g_prime_wid = window_id;
+        g_prime_key = make_key;
+        g_prime_at  = now;
+    }
+    pthread_mutex_unlock(&g_prime_mu);
+    if (skip) return;
+    (void)cua_sl_prime_background_window(pid, window_id, make_key);
+    if (settle_us > 0) usleep(settle_us);
+}
+
+// Posts real hardware kCGEventFlagsChanged events for modifier keys (Shift=56, Ctrl=59,
+// Option=58, Command=55) so iPhone Mirroring / Device Hub forwards modifier state over HID.
+static void cua_post_modifier_flags_changed(int32_t pid, CGKeyCode mod_kc, CGEventFlags flags, bool key_down, bool use_auth) {
+    CGEventRef ev = CGEventCreateKeyboardEvent(NULL, mod_kc, key_down);
+    if (!ev) return;
+    CGEventSetType(ev, kCGEventFlagsChanged);
+    CGEventSetFlags(ev, flags);
+    cua_sl_post_event_to_pid(pid, ev, use_auth);
+    CFRelease(ev);
+}
+
+static void cua_post_mods_flags_changed(int32_t pid, uint32_t mods, bool down, bool use_auth) {
+    CGEventFlags accum = 0;
+    if (down) {
+        if (mods & 8) { accum |= kCGEventFlagMaskCommand;   cua_post_modifier_flags_changed(pid, 55, accum, true, use_auth); usleep(1000); }
+        if (mods & 2) { accum |= kCGEventFlagMaskControl;   cua_post_modifier_flags_changed(pid, 59, accum, true, use_auth); usleep(1000); }
+        if (mods & 4) { accum |= kCGEventFlagMaskAlternate; cua_post_modifier_flags_changed(pid, 58, accum, true, use_auth); usleep(1000); }
+        if (mods & 1) { accum |= kCGEventFlagMaskShift;     cua_post_modifier_flags_changed(pid, 56, accum, true, use_auth); usleep(1000); }
+    } else {
+        if (mods & 1) accum |= kCGEventFlagMaskShift;
+        if (mods & 4) accum |= kCGEventFlagMaskAlternate;
+        if (mods & 2) accum |= kCGEventFlagMaskControl;
+        if (mods & 8) accum |= kCGEventFlagMaskCommand;
+        if (mods & 1) { accum &= ~kCGEventFlagMaskShift;     cua_post_modifier_flags_changed(pid, 56, accum, false, use_auth); usleep(800); }
+        if (mods & 4) { accum &= ~kCGEventFlagMaskAlternate; cua_post_modifier_flags_changed(pid, 58, accum, false, use_auth); usleep(800); }
+        if (mods & 2) { accum &= ~kCGEventFlagMaskControl;   cua_post_modifier_flags_changed(pid, 59, accum, false, use_auth); usleep(800); }
+        if (mods & 8) { accum &= ~kCGEventFlagMaskCommand;   cua_post_modifier_flags_changed(pid, 55, accum, false, use_auth); usleep(800); }
+    }
+}
+
 bool cua_hal_post_mouse_ex(
     int32_t pid,
     uint32_t window_id,
@@ -2443,15 +2663,18 @@ bool cua_hal_post_mouse_ex(
     CGRect bounds = CGRectZero;
     if (!cua_window_bounds(window_id, &bounds)) return false;
 
-    // Wait briefly if the user is actively typing on the physical keyboard.
-    (void)cua_hal_wait_hid_typing_quiet(320, 2500);
+    bool is_mirror = cua_pid_is_iphone_mirror(pid);
+    // Wait briefly if the user is actively typing on the physical keyboard (skip for PID-targeted
+    // mirror surfaces where mouse events zero modifier flags and never collide with Mac typing).
+    if (!is_mirror) {
+        (void)cua_hal_wait_hid_typing_quiet(320, 2500);
+    }
 
     double wx = bounds.size.width * norm_x;
     double wy = bounds.size.height * norm_y;
     CGPoint pt = CGPointMake(bounds.origin.x + wx, bounds.origin.y + wy);
 
     int64_t group = atomic_fetch_add(&g_click_group_seq, 1);
-    bool is_mirror = cua_pid_is_iphone_mirror(pid);
     bool needs_key_prime = is_mirror || cua_sl_pid_needs_key_prime(pid, NULL);
     // Use standard mouse subtype (0) for iPhone Mirroring, Chromium/Electron, and custom
     // WebKit/Gecko/Metal/iWork windows; NX_SUBTYPE_MOUSE_TOUCH (3) crashes Electron renderers.
@@ -2467,11 +2690,9 @@ bool cua_hal_post_mouse_ex(
     //   WITHOUT sending negative-coordinate (-1,-1) synthetic clicks, which trigger
     //   Blink/V8 IMMEDIATE_CRASH (SIGTRAP) in Electron renderers such as Notion Calendar.
     if (needs_key_prime && window_id != 0) {
-        (void)cua_sl_prime_background_window(pid, window_id, true);
-        usleep(18 * 1000);
+        cua_prime_window_cached(pid, window_id, true, is_mirror ? (8 * 1000) : (18 * 1000));
     } else if (is_chromium && window_id != 0) {
-        (void)cua_sl_prime_background_window(pid, window_id, false);
-        usleep(15 * 1000);
+        cua_prime_window_cached(pid, window_id, false, 15 * 1000);
     }
 
     // Step 1: Hover/Move primer so the app registers pointer coordinates inside the window.
@@ -2480,7 +2701,8 @@ bool cua_hal_post_mouse_ex(
         cua_sl_stamp_mouse_fields(mv, pid, window_id, group, 1, 0, 0, subtype, wx, wy);
         cua_sl_post_event_to_pid(pid, mv, false);
         CFRelease(mv);
-        if (needs_key_prime || is_chromium) usleep(12 * 1000);
+        if (is_mirror) usleep(5 * 1000);
+        else if (needs_key_prime || is_chromium) usleep(12 * 1000);
     }
 
     int clicks = is_double ? 2 : 1;
@@ -2497,11 +2719,11 @@ bool cua_hal_post_mouse_ex(
         cua_sl_stamp_mouse_fields(down, pid, window_id, group, down_num, c, btn_num, subtype, wx, wy);
         cua_sl_stamp_mouse_fields(up,   pid, window_id, group, up_num,   c, btn_num, subtype, wx, wy);
         cua_sl_post_event_to_pid(pid, down, false); // NEVER attach keyboard auth to mouse events!
-        usleep(is_mirror ? (45 * 1000) : ((needs_key_prime || is_chromium) ? (12 * 1000) : 2000));
+        usleep(is_mirror ? (22 * 1000) : ((needs_key_prime || is_chromium) ? (12 * 1000) : 2000));
         cua_sl_post_event_to_pid(pid, up, false);
         CFRelease(down);
         CFRelease(up);
-        if (c < clicks) usleep(45 * 1000);
+        if (c < clicks) usleep(is_mirror ? (28 * 1000) : (45 * 1000));
     }
     copy_lit(method_out, method_cap, is_mirror ? "skylight_touch" : (cua_hal_skylight_available() ? "skylight_click" : "cgevent_click"));
     return true;
@@ -2665,13 +2887,15 @@ static uint16_t resolve_key_name(const char *key_name, bool use_active_layout) {
     return 36;
 }
 
-bool cua_hal_post_key(int32_t pid, uint16_t keycode, uint32_t mods) {
+static bool cua_hal_post_key_internal(int32_t pid, uint16_t keycode, uint32_t mods, bool physical_keycode_only) {
     if (pid <= 0 || cua_hal_is_security_prompt_pid(pid)) return false;
     CGEventFlags flags = 0;
     if (mods & 1) flags |= kCGEventFlagMaskShift;
     if (mods & 2) flags |= kCGEventFlagMaskControl;
     if (mods & 4) flags |= kCGEventFlagMaskAlternate;
     if (mods & 8) flags |= kCGEventFlagMaskCommand;
+
+    bool is_phys_mod = (mods != 0) && (physical_keycode_only || cua_pid_is_iphone_mirror(pid));
 
     CGEventRef down = CGEventCreateKeyboardEvent(NULL, (CGKeyCode)keycode, true);
     CGEventRef up   = CGEventCreateKeyboardEvent(NULL, (CGKeyCode)keycode, false);
@@ -2682,15 +2906,26 @@ bool cua_hal_post_key(int32_t pid, uint16_t keycode, uint32_t mods) {
     }
     CGEventSetFlags(down, flags);
     // Mac Catalyst stuck-key fix: omit Command flag on key-up so background Catalyst apps
-    // never drop the key-up and stick repeating.
-    CGEventSetFlags(up, flags & ~kCGEventFlagMaskCommand);
-    bool use_auth = (mods == 0); // Omit auth on chords so NSMenu key equivalents fire cleanly.
+    // never drop the key-up and stick repeating. On mirror HID, keep flags consistent until release.
+    CGEventSetFlags(up, is_phys_mod ? flags : (flags & ~kCGEventFlagMaskCommand));
+    bool use_auth = is_phys_mod || (mods == 0); // Mirror HID requires keyboard auth + real FlagsChanged!
+    if (is_phys_mod) {
+        cua_post_mods_flags_changed(pid, mods, true, true);
+    }
     cua_sl_post_event_to_pid(pid, down, use_auth);
     usleep(1500);
     cua_sl_post_event_to_pid(pid, up, use_auth);
+    if (is_phys_mod) {
+        usleep(1000);
+        cua_post_mods_flags_changed(pid, mods, false, true);
+    }
     CFRelease(down);
     CFRelease(up);
     return true;
+}
+
+bool cua_hal_post_key(int32_t pid, uint16_t keycode, uint32_t mods) {
+    return cua_hal_post_key_internal(pid, keycode, mods, false);
 }
 
 static int32_t cua_resolve_panel_xpc_pid(int32_t pid, uint32_t window_id) {
@@ -2738,22 +2973,20 @@ bool cua_hal_post_key_named(
 ) {
     copy_lit(method_out, method_cap, "");
     if (pid <= 0 || cua_hal_is_security_prompt_pid(pid)) return false;
-    int32_t target_pid = cua_resolve_panel_xpc_pid(pid, window_id);
+    int32_t target_pid = physical_keycode_only ? pid : cua_resolve_panel_xpc_pid(pid, window_id);
     if (window_id != 0) {
         if (target_pid != pid) {
             (void)cua_sl_prime_background_window(pid, window_id, true);
             (void)cua_sl_prime_background_window(target_pid, window_id, true);
             usleep(18 * 1000);
         } else if (physical_keycode_only || cua_sl_pid_needs_key_prime(pid, NULL)) {
-            (void)cua_sl_prime_background_window(pid, window_id, true);
-            usleep(15 * 1000);
+            cua_prime_window_cached(pid, window_id, true, physical_keycode_only ? (8 * 1000) : (15 * 1000));
         } else if (cua_sl_pid_is_chromium_family(pid, NULL)) {
-            (void)cua_sl_prime_background_window(pid, window_id, false);
-            usleep(12 * 1000);
+            cua_prime_window_cached(pid, window_id, false, 12 * 1000);
         }
     }
     uint16_t kc = resolve_key_name(key_name, !physical_keycode_only);
-    bool ok = cua_hal_post_key(target_pid, kc, mods);
+    bool ok = cua_hal_post_key_internal(target_pid, kc, mods, physical_keycode_only);
     if (ok) copy_lit(method_out, method_cap, physical_keycode_only ? "skylight_key_physical" : "skylight_key");
     return ok;
 }
@@ -2788,18 +3021,16 @@ bool cua_hal_post_text_ex(
 ) {
     copy_lit(method_out, method_cap, "");
     if (pid <= 0 || !utf8_text || !utf8_text[0] || cua_hal_is_security_prompt_pid(pid)) return false;
-    int32_t target_pid = cua_resolve_panel_xpc_pid(pid, window_id);
+    int32_t target_pid = physical_keycode_only ? pid : cua_resolve_panel_xpc_pid(pid, window_id);
     if (window_id != 0) {
         if (target_pid != pid) {
             (void)cua_sl_prime_background_window(pid, window_id, true);
             (void)cua_sl_prime_background_window(target_pid, window_id, true);
             usleep(18 * 1000);
         } else if (physical_keycode_only || cua_sl_pid_needs_key_prime(pid, NULL)) {
-            (void)cua_sl_prime_background_window(pid, window_id, true);
-            usleep(15 * 1000);
+            cua_prime_window_cached(pid, window_id, true, physical_keycode_only ? (8 * 1000) : (15 * 1000));
         } else if (cua_sl_pid_is_chromium_family(pid, NULL)) {
-            (void)cua_sl_prime_background_window(pid, window_id, false);
-            usleep(12 * 1000);
+            cua_prime_window_cached(pid, window_id, false, 12 * 1000);
         }
     }
     pid = target_pid;
@@ -2818,12 +3049,60 @@ bool cua_hal_post_text_ex(
         }
 
         if (physical_keycode_only) {
-            // Synthesize real physical keycodes + Shift so iPhone Mirroring receives background typing!
+            // Synthesize real physical keycodes + hardware kCGEventFlagsChanged Shift transitions
+            // so Device Hub / iPhone Mirroring preserves uppercase letters & shifted punctuation (!?@:).
+            bool is_mirror = cua_pid_is_iphone_mirror(pid);
+            bool shift_held = false;
             for (NSUInteger i = 0; i < len; i++) {
                 unichar ch = [s characterAtIndex:i];
+                // Collapse CRLF to single LF so multiline drafts never send double Return.
+                if (ch == '\r' && (i + 1) < len && [s characterAtIndex:(i + 1)] == '\n') continue;
+                // Skip UTF-16 surrogate pairs (e.g. emoji) cleanly on physical HID instead of splitting.
+                if (ch >= 0xD800 && ch <= 0xDBFF && (i + 1) < len) {
+                    i++;
+                    if (is_mirror) continue;
+                }
+                // Normalize smart typography to US ASCII physical keys so em-dashes / curly quotes
+                // never fall through to keycode=0 (which iOS HID translates as literal 'a'!).
+                switch (ch) {
+                    case 0x2018: case 0x2019: case 0x2032: ch = '\''; break; // ‘ ’ ′
+                    case 0x201C: case 0x201D: case 0x2033: ch = '"';  break; // “ ” ″
+                    case 0x2013: case 0x2014: case 0x2212: ch = '-';  break; // – — −
+                    case 0x00A0: case 0x2009: case 0x202F: ch = ' ';  break; // nbsp / thin spaces
+                    default: break;
+                }
+                if (ch == 0x2026) { // … -> "..."
+                    if (shift_held) {
+                        cua_post_modifier_flags_changed(pid, 56, 0, false, true);
+                        shift_held = false;
+                        usleep(1000);
+                    }
+                    uint16_t dot_kc = 0; bool dot_sh = false;
+                    if (lookup_us_keycode_for_char('.', &dot_kc, &dot_sh)) {
+                        for (int d = 0; d < 3; d++) {
+                            CGEventRef dn = CGEventCreateKeyboardEvent(NULL, (CGKeyCode)dot_kc, true);
+                            CGEventRef up = CGEventCreateKeyboardEvent(NULL, (CGKeyCode)dot_kc, false);
+                            if (dn && up) {
+                                CGEventSetFlags(dn, 0); CGEventSetFlags(up, 0);
+                                cua_sl_post_event_to_pid(pid, dn, true);
+                                usleep(900);
+                                cua_sl_post_event_to_pid(pid, up, true);
+                            }
+                            if (dn) CFRelease(dn);
+                            if (up) CFRelease(up);
+                            usleep(1200);
+                        }
+                    }
+                    continue;
+                }
                 uint16_t kc = 0;
                 bool shift = false;
                 if (lookup_us_keycode_for_char(ch, &kc, &shift)) {
+                    if (shift != shift_held) {
+                        cua_post_modifier_flags_changed(pid, 56 /* kVK_Shift */, shift ? kCGEventFlagMaskShift : 0, shift, true);
+                        shift_held = shift;
+                        usleep(1200);
+                    }
                     CGEventFlags fl = shift ? kCGEventFlagMaskShift : 0;
                     CGEventRef down = CGEventCreateKeyboardEvent(NULL, (CGKeyCode)kc, true);
                     CGEventRef up   = CGEventCreateKeyboardEvent(NULL, (CGKeyCode)kc, false);
@@ -2831,14 +3110,22 @@ bool cua_hal_post_text_ex(
                         CGEventSetFlags(down, fl);
                         CGEventSetFlags(up, fl);
                         cua_sl_post_event_to_pid(pid, down, true);
-                        usleep(2500);
+                        usleep(900);
                         cua_sl_post_event_to_pid(pid, up, true);
                     }
                     if (down) CFRelease(down);
                     if (up) CFRelease(up);
-                    usleep(4000);
+                    usleep(1300);
                 } else {
-                    // Non-ASCII fallback: Unicode event.
+                    if (shift_held) {
+                        cua_post_modifier_flags_changed(pid, 56 /* kVK_Shift */, 0, false, true);
+                        shift_held = false;
+                        usleep(1000);
+                    }
+                    // On Device Hub / iPhone Mirroring, keycode=0 is kVK_ANSI_A (types literal 'a'
+                    // and ignores Unicode payloads), so never post keycode=0 to mirror HID.
+                    if (is_mirror) continue;
+                    // Non-ASCII fallback for macOS desktop apps: Unicode event.
                     UniChar u = ch;
                     CGEventRef down = CGEventCreateKeyboardEvent(NULL, 0, true);
                     CGEventRef up   = CGEventCreateKeyboardEvent(NULL, 0, false);
@@ -2853,6 +3140,9 @@ bool cua_hal_post_text_ex(
                     if (down) CFRelease(down);
                     if (up) CFRelease(up);
                 }
+            }
+            if (shift_held) {
+                cua_post_modifier_flags_changed(pid, 56 /* kVK_Shift */, 0, false, true);
             }
             copy_lit(method_out, method_cap, "skylight_text_physical");
             return true;
@@ -2896,22 +3186,22 @@ bool cua_hal_post_text(int32_t pid, const char *utf8_text) {
     return cua_hal_post_text_ex(pid, 0, utf8_text, false, NULL, 0);
 }
 
-bool cua_hal_post_drag_ex(int32_t pid, uint32_t window_id, float x0, float y0, float x1, float y1, uint16_t duration_ms, uint32_t mods) {
+static bool cua_hal_post_drag_internal(int32_t pid, uint32_t window_id, float x0, float y0, float x1, float y1, uint16_t duration_ms, uint32_t mods, bool is_swipe) {
     if (pid <= 0 || cua_hal_is_security_prompt_pid(pid)) return false;
     CGRect bounds = CGRectZero;
     if (!cua_window_bounds(window_id, &bounds)) return false;
 
-    (void)cua_hal_wait_hid_typing_quiet(320, 2500);
     int64_t group = atomic_fetch_add(&g_click_group_seq, 1);
     bool is_mirror = cua_pid_is_iphone_mirror(pid);
+    if (!is_mirror) {
+        (void)cua_hal_wait_hid_typing_quiet(320, 2500);
+    }
     bool needs_key_prime = is_mirror || cua_sl_pid_needs_key_prime(pid, NULL);
     bool is_chromium = (!needs_key_prime) && cua_sl_pid_is_chromium_family(pid, NULL);
     if (needs_key_prime && window_id != 0) {
-        (void)cua_sl_prime_background_window(pid, window_id, true);
-        usleep(18 * 1000);
+        cua_prime_window_cached(pid, window_id, true, is_mirror ? (8 * 1000) : (18 * 1000));
     } else if (is_chromium && window_id != 0) {
-        (void)cua_sl_prime_background_window(pid, window_id, false);
-        usleep(15 * 1000);
+        cua_prime_window_cached(pid, window_id, false, 15 * 1000);
     }
 
     CGEventFlags flags = 0;
@@ -2920,8 +3210,8 @@ bool cua_hal_post_drag_ex(int32_t pid, uint32_t window_id, float x0, float y0, f
     if (mods & 4) flags |= kCGEventFlagMaskAlternate;
     if (mods & 8) flags |= kCGEventFlagMaskCommand;
 
-    int steps = 14;
-    uint32_t dur = (duration_ms > 20) ? duration_ms : 180;
+    uint32_t dur = (duration_ms > 20) ? duration_ms : (is_swipe ? 130 : 180);
+    int steps = (is_mirror && dur <= 150) ? 10 : 14;
     uint32_t step_us = (uint32_t)(dur * 1000 / steps);
 
     double wx0 = bounds.size.width * x0, wy0 = bounds.size.height * y0;
@@ -2935,7 +3225,7 @@ bool cua_hal_post_drag_ex(int32_t pid, uint32_t window_id, float x0, float y0, f
         if (flags) CGEventSetFlags(mv, flags);
         cua_sl_post_event_to_pid(pid, mv, false);
         CFRelease(mv);
-        if (is_mirror) usleep(10 * 1000);
+        if (is_mirror) usleep(5 * 1000);
         else if (is_chromium) usleep(12 * 1000);
     }
 
@@ -2945,12 +3235,13 @@ bool cua_hal_post_drag_ex(int32_t pid, uint32_t window_id, float x0, float y0, f
     if (flags) CGEventSetFlags(down, flags);
     cua_sl_post_event_to_pid(pid, down, false);
     CFRelease(down);
-    usleep(is_mirror ? (24 * 1000) : (12 * 1000));
+    usleep(is_mirror ? (10 * 1000) : (12 * 1000));
 
     for (int i = 1; i <= steps; i++) {
         float t = (float)i / (float)steps;
-        // MinJerk quintic easing (10t^3 - 15t^4 + 6t^5) for smooth natural drag/swipe
-        float e = t * t * t * (10.0f + t * (-15.0f + 6.0f * t));
+        // Swipes use accelerating flick curve (t^1.35) so iOS receives real release velocity
+        // for TikTok FYP paging, inertial scroll, and left-edge back swipes; drags use MinJerk.
+        float e = is_swipe ? powf(t, 1.35f) : (t * t * t * (10.0f + t * (-15.0f + 6.0f * t)));
         double wx = wx0 + (wx1 - wx0) * e;
         double wy = wy0 + (wy1 - wy0) * e;
         CGPoint p = CGPointMake(bounds.origin.x + wx, bounds.origin.y + wy);
@@ -2964,7 +3255,9 @@ bool cua_hal_post_drag_ex(int32_t pid, uint32_t window_id, float x0, float y0, f
         usleep(step_us);
     }
 
-    usleep(8 * 1000);
+    if (!is_swipe) {
+        usleep(is_mirror ? (5 * 1000) : (8 * 1000));
+    }
     CGEventRef up = CGEventCreateMouseEvent(NULL, kCGEventLeftMouseUp, p1, kCGMouseButtonLeft);
     if (up) {
         cua_sl_stamp_mouse_fields(up, pid, window_id, group, 3 + steps, 1, 0, 0, wx1, wy1);
@@ -2975,12 +3268,16 @@ bool cua_hal_post_drag_ex(int32_t pid, uint32_t window_id, float x0, float y0, f
     return true;
 }
 
+bool cua_hal_post_drag_ex(int32_t pid, uint32_t window_id, float x0, float y0, float x1, float y1, uint16_t duration_ms, uint32_t mods) {
+    return cua_hal_post_drag_internal(pid, window_id, x0, y0, x1, y1, duration_ms, mods, false);
+}
+
 bool cua_hal_post_drag(int32_t pid, uint32_t window_id, float x0, float y0, float x1, float y1, uint16_t duration_ms) {
-    return cua_hal_post_drag_ex(pid, window_id, x0, y0, x1, y1, duration_ms, 0);
+    return cua_hal_post_drag_internal(pid, window_id, x0, y0, x1, y1, duration_ms, 0, false);
 }
 
 bool cua_hal_post_swipe(int32_t pid, uint32_t window_id, float x0, float y0, float x1, float y1, uint16_t duration_ms) {
-    return cua_hal_post_drag(pid, window_id, x0, y0, x1, y1, duration_ms);
+    return cua_hal_post_drag_internal(pid, window_id, x0, y0, x1, y1, duration_ms, 0, true);
 }
 
 int32_t cua_hal_clipboard_read(uint8_t **out_text, uint8_t **out_html, int32_t *out_html_len) {
