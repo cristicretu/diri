@@ -323,6 +323,7 @@ when NATIVE_PLATFORM {
 		diri_pacing_on_tick        :: proc(needs_frame, want_anim: bool, anim_fps, display_fps: i32, ms_since_frame: f64) -> i32 ---
 		diri_pacing_drain          :: proc(wait_ms, work_ms, vsync_ms, ms_since_drain: f64) -> bool ---
 		diri_pacing_input_delay_ms :: proc(link_fps: i32, link_running: bool, display_fps: i32, ms_since_frame: f64) -> f64 ---
+		diri_pacing_wake_immediate :: proc(link_running: bool, display_fps: i32, ms_since_frame: f64) -> bool ---
 		diri_os_open_url         :: proc(url: cstring) ---
 		diri_os_clipboard_use_private :: proc(on: bool) ---
 		diri_os_clipboard_has_content :: proc() -> bool ---

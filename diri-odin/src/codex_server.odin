@@ -800,9 +800,7 @@ cx_append_text :: proc(d: ^Daemon, job: ^Daemon_Job, txt: string) {
 		job.turn_text_start = len(msg.text)
 	}
 	job.need_para_break = false
-	combined := strings.concatenate({msg.text, delta})
-	delete(msg.text)
-	msg.text = combined
+	store_message_append_text(msg, delta)
 	daemon_broadcast_delta(d, th.id, job.msg_idx, delta)
 }
 

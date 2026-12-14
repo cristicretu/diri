@@ -105,6 +105,38 @@ Store_Message :: struct {
 	steps_scroll_y:     f32,
 	asked:              [dynamic]Message_Ask_Answer, // answered agent questions (ask_user.odin)
 	jid:                string, // journal id (thread_journal.odin); "" for messages older than the journal
+	// Runtime-only amortized append state for streaming deltas (turns O(N^2) concat into O(N)).
+	stream_buf_ptr:     rawptr,
+	stream_buf_len:     int,
+	stream_buf_cap:     int,
+}
+
+// Appends `delta` onto `m.text` in amortized O(1) time without leaking or breaking callers that
+// replace `m.text` directly: capacity is reused only when `raw_data(m.text)` and `len(m.text)`
+// match the last buffer we allocated.
+store_message_append_text :: proc(m: ^Store_Message, delta: string) {
+	if m == nil || len(delta) == 0 do return
+	cur_len := len(m.text)
+	new_len := cur_len + len(delta)
+	if m.stream_buf_ptr != nil &&
+	   raw_data(m.text) == m.stream_buf_ptr &&
+	   cur_len == m.stream_buf_len &&
+	   new_len <= m.stream_buf_cap {
+		dst := ([^]u8)(m.stream_buf_ptr)
+		copy(dst[cur_len:new_len], delta)
+		m.text = string(dst[:new_len])
+		m.stream_buf_len = new_len
+		return
+	}
+	new_cap := max(256, max(m.stream_buf_cap * 2, new_len))
+	buf := make([]u8, new_cap)
+	if cur_len > 0 do copy(buf[:cur_len], m.text)
+	copy(buf[cur_len:new_len], delta)
+	delete(m.text)
+	m.text = string(buf[:new_len])
+	m.stream_buf_ptr = raw_data(buf)
+	m.stream_buf_len = new_len
+	m.stream_buf_cap = new_cap
 }
 
 Queued_Message :: struct {

@@ -2094,9 +2094,7 @@ daemon_process_job_line :: proc(d: ^Daemon, job: ^Daemon_Job, raw_line: string) 
 			job.turn_text_start = len(msg.text)
 		}
 		job.need_para_break = false
-		combined := strings.concatenate({msg.text, delta_out})
-		delete(msg.text)
-		msg.text = combined
+		store_message_append_text(msg, delta_out)
 		daemon_broadcast_delta(d, th.id, job.msg_idx, delta_out)
 	} else if ev.is_done && len(ev.final_result_text) > 0 {
 		// Unconditionally replace ephemeral streaming text with the authoritative final result!
