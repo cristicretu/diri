@@ -139,6 +139,7 @@ sb_swipe_label :: proc(app: ^App_State, act: Sb_Swipe_Act) -> string {
 
 sb_swipe_run :: proc(app: ^App_State, idx: int, act: Sb_Swipe_Act) {
 	if idx < 0 || idx >= app.agent_count do return
+	if act != .None do feature_tips_mark_used(.Sidebar_Swipe)
 	switch act {
 	case .Mark_Unread:
 		status_mark_unread(app, idx)

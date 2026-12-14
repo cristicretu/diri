@@ -86,6 +86,7 @@ sched_ui_find :: proc(id: string) -> int {
 // ── Coming and going ────────────────────────────────────────────────────────
 
 sched_page_open :: proc(app: ^App_State, page: Sched_Page, id: string) {
+	feature_tips_mark_used(.Scheduled)
 	u := &g_sched_ui
 	id := strings.clone(id, context.temp_allocator)
 	if !sched_page_active(app) do page_enter(app)
