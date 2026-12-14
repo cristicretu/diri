@@ -1027,6 +1027,7 @@ draw_ff_input_message :: proc(
 	queued_count: int = 0,
 	out_followup_hit: ^Composer_Followup_Hit = nil,
 	no_steer: bool = false,
+	solid_over_blur: bool = false,
 ) -> (input_r, attach_r, mode_r, send_r: Rect) {
 	// composer_split.odin: the box for writing, and the settings row under it
 	g := composer_geom(r, tier, measure_text(mode_label, 12.5, .Regular))
@@ -1036,13 +1037,13 @@ draw_ff_input_message :: proc(
 	level := th.dark ? 2 : 3
 	rad := COMPOSER_RADIUS
 	if th.dark {
-		draw_shadow(dl, box, rad, 10.0, 2.0, Color{0, 0, 0, 0.12})
+		draw_shadow(dl, box, rad, 10.0, 2.0, Color{0, 0, 0, 0.14})
 	} else {
 		draw_shadow(dl, box, rad, 14.0, 3.0, Color{0, 0, 0, 0.045})
 		draw_shadow(dl, box, rad, 3.0, 1.0, Color{0, 0, 0, 0.025})
 	}
-	border := focused ? (th.dark ? Color{1, 1, 1, 0.13} : Color{0, 0, 0, 0.12}) : th.border
-	draw_rect(dl, box, surface_color(th, level), rad, border, 1.0)
+	border := composer_box_border(th, focused, solid_over_blur)
+	draw_rect(dl, box, composer_box_fill(th, solid_over_blur), rad, border, 1.0)
 	if field == &g_app.composer_field {
 		goal_beam_frame(field) // goal_beam.odin: a draft that contains "/goal"
 		goal_beam_draw(dl, box, rad, .Md, th)

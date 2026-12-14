@@ -34,6 +34,7 @@
 #include "platform.h"
 #include "wave_bridge.h"
 #include "drop_lens_bridge.h"
+#include "composer_blur_bridge.h"
 #include "../build/shader_src.h"
 
 extern int32_t diri_posix_mkdir_0700(const char *path);
@@ -1426,6 +1427,8 @@ typedef struct {
     float viewport[2];
     float scale;
     float dissolve_n;
+    float origin[2];
+    float sharp_fade[2];
     float ember[4];
     float dissolve[DIRI_DISSOLVE_MAX][8];
 } DiriUniforms;
@@ -1442,7 +1445,7 @@ void diri_os_dissolve_set(const float *rows, int32_t n, const float *ember) {
 }
 
 static DiriUniforms diri_uniforms(float logical_w, float logical_h, float sc) {
-    DiriUniforms u = {{logical_w, logical_h}, sc, (float)g_dissolve_n, {0, 0, 0, 0}, {{0}}};
+    DiriUniforms u = {{logical_w, logical_h}, sc, (float)g_dissolve_n, {0, 0}, {0, 0}, {0, 0, 0, 0}, {{0}}};
     if (g_dissolve_n > 0) {
         memcpy(u.ember, g_dissolve_ember, sizeof(u.ember));
         memcpy(u.dissolve, g_dissolve, sizeof(float) * 8 * (size_t)g_dissolve_n);
@@ -1450,8 +1453,41 @@ static DiriUniforms diri_uniforms(float logical_w, float logical_h, float sc) {
     return u;
 }
 
+static void bind_quad_pipeline(id<MTLRenderCommandEncoder> enc, const DiriUniforms *uniforms, id<MTLTexture> vtex) {
+    [enc setRenderPipelineState:g_pipeline];
+    [enc setVertexBuffer:g_quad_buf offset:0 atIndex:0];
+    [enc setVertexBytes:uniforms length:sizeof(*uniforms) atIndex:1];
+    [enc setFragmentTexture:g_atlas_tex atIndex:0];
+    [enc setFragmentSamplerState:g_sampler atIndex:0];
+    [enc setFragmentTexture:(g_img_tex ? g_img_tex : g_img_placeholder_tex) atIndex:1];
+    [enc setFragmentTexture:(g_snap_tex ? g_snap_tex : g_img_placeholder_tex) atIndex:2];
+    [enc setFragmentTexture:(vtex ? vtex : g_img_placeholder_tex) atIndex:3];
+    [enc setFragmentSamplerState:g_img_sampler atIndex:1];
+    [enc setFragmentTexture:(g_zoom_tex ? g_zoom_tex : g_img_placeholder_tex) atIndex:4];
+    [enc setFragmentSamplerState:(g_zoom_sampler ? g_zoom_sampler : g_img_sampler) atIndex:2];
+}
+
 // The app's quads into `target`, then whatever `over` adds in the same pass.
 static void encode_quads(id<MTLCommandBuffer> cb, id<MTLTexture> target, MTLClearColor clear, int32_t quad_count, float logical_w, float logical_h, float sc, void (^over)(id<MTLRenderCommandEncoder>)) {
+    id<MTLTexture> vtex = diri_os_video_texture();
+    id<MTLTexture> img_tex = g_img_tex ? g_img_tex : g_img_placeholder_tex;
+    id<MTLTexture> snap_tex = g_snap_tex ? g_snap_tex : g_img_placeholder_tex;
+    id<MTLTexture> vid_tex = vtex ? vtex : g_img_placeholder_tex;
+    id<MTLTexture> zoom_tex = g_zoom_tex ? g_zoom_tex : g_img_placeholder_tex;
+    id<MTLSamplerState> zoom_samp = g_zoom_sampler ? g_zoom_sampler : g_img_sampler;
+
+    // Progressive bottom blur behind scrolled chat composers (composer_blur_bridge.m):
+    // encode tiny strip-only prepasses BEFORE starting the main drawable render pass so the
+    // main swapchain stays single-pass and framebufferOnly = YES.
+    int32_t blur_n = 0;
+    if (quad_count > 0 && diri_cblur_count() > 0) {
+        if (diri_cblur_encode_prepasses(cb, g_device, g_pipeline, g_quad_buf,
+                                        g_atlas_tex, g_sampler, img_tex, g_img_sampler,
+                                        snap_tex, vid_tex, zoom_tex, zoom_samp, sc)) {
+            blur_n = diri_cblur_count();
+        }
+    }
+
     MTLRenderPassDescriptor *rp = [MTLRenderPassDescriptor renderPassDescriptor];
     rp.colorAttachments[0].texture = target;
     rp.colorAttachments[0].loadAction = MTLLoadActionClear;
@@ -1460,19 +1496,43 @@ static void encode_quads(id<MTLCommandBuffer> cb, id<MTLTexture> target, MTLClea
     id<MTLRenderCommandEncoder> enc = [cb renderCommandEncoderWithDescriptor:rp];
     if (quad_count > 0) {
         DiriUniforms uniforms = diri_uniforms(logical_w, logical_h, sc);
-        [enc setRenderPipelineState:g_pipeline];
-        [enc setVertexBuffer:g_quad_buf offset:0 atIndex:0];
-        [enc setVertexBytes:&uniforms length:sizeof(uniforms) atIndex:1];
-        [enc setFragmentTexture:g_atlas_tex atIndex:0];
-        [enc setFragmentSamplerState:g_sampler atIndex:0];
-        [enc setFragmentTexture:(g_img_tex ? g_img_tex : g_img_placeholder_tex) atIndex:1];
-        [enc setFragmentTexture:(g_snap_tex ? g_snap_tex : g_img_placeholder_tex) atIndex:2];
-        id<MTLTexture> vtex = diri_os_video_texture();
-        [enc setFragmentTexture:(vtex ? vtex : g_img_placeholder_tex) atIndex:3];
-        [enc setFragmentSamplerState:g_img_sampler atIndex:1];
-        [enc setFragmentTexture:(g_zoom_tex ? g_zoom_tex : g_img_placeholder_tex) atIndex:4];
-        [enc setFragmentSamplerState:(g_zoom_sampler ? g_zoom_sampler : g_img_sampler) atIndex:2];
-        [enc drawPrimitives:MTLPrimitiveTypeTriangleStrip vertexStart:0 vertexCount:4 instanceCount:(NSUInteger)quad_count];
+        bind_quad_pipeline(enc, &uniforms, vtex);
+        if (blur_n <= 0) {
+            [enc drawPrimitives:MTLPrimitiveTypeTriangleStrip vertexStart:0 vertexCount:4 instanceCount:(NSUInteger)quad_count];
+        } else {
+            int32_t cursor = 0;
+            for (int32_t bi = 0; bi < blur_n; bi++) {
+                const DiriComposerBlurRegion *r = diri_cblur_region(bi);
+                if (!r) continue;
+                int32_t q0 = r->q0 < cursor ? cursor : (r->q0 > quad_count ? quad_count : r->q0);
+                int32_t q1 = r->q1 < q0 ? q0 : (r->q1 > quad_count ? quad_count : r->q1);
+                if (q0 > cursor) {
+                    [enc drawPrimitives:MTLPrimitiveTypeTriangleStrip
+                            vertexStart:0 vertexCount:4
+                          instanceCount:(NSUInteger)(q0 - cursor)
+                           baseInstance:(NSUInteger)cursor];
+                }
+                if (q1 > q0) {
+                    DiriUniforms cu = uniforms;
+                    cu.sharp_fade[0] = r->draw[1];
+                    cu.sharp_fade[1] = r->crossfade_h;
+                    [enc setVertexBytes:&cu length:sizeof(cu) atIndex:1];
+                    [enc drawPrimitives:MTLPrimitiveTypeTriangleStrip
+                            vertexStart:0 vertexCount:4
+                          instanceCount:(NSUInteger)(q1 - q0)
+                           baseInstance:(NSUInteger)q0];
+                }
+                diri_cblur_draw_composite(enc, bi, logical_w, logical_h);
+                bind_quad_pipeline(enc, &uniforms, vtex);
+                cursor = q1;
+            }
+            if (quad_count > cursor) {
+                [enc drawPrimitives:MTLPrimitiveTypeTriangleStrip
+                        vertexStart:0 vertexCount:4
+                      instanceCount:(NSUInteger)(quad_count - cursor)
+                       baseInstance:(NSUInteger)cursor];
+            }
+        }
     }
     if (over) over(enc);
     [enc endEncoding];

@@ -4041,6 +4041,7 @@ app_frame :: proc "c" (
 	context = runtime.default_context()
 	defer free_all(context.temp_allocator)
 	ca_marks_frame_begin() // ca_marks.odin
+	composer_blur_frame_begin() // composer_blur.odin
 	ad_frame_begin(&g_app, min(dt_in, 0.05)) // archive_dissolve.odin: one compare unless a row is crumbling
 	perf_frame_begin(events, event_count)
 	g_app.win_w = width
@@ -4218,6 +4219,7 @@ app_frame :: proc "c" (
 			diri_os_browser_hide_all() // a replay opens over the app, web pages included
 			anim := welcome_frame(&dl, events[:event_count], width, height, dt)
 			chrome_draw(&dl, &th, width) // window_chrome.odin
+			composer_blur_frame_end()
 			anim |= ca_marks_finish(&dl, anim)
 			out_quad_count^ = dl.count
 			perf_lap(.Sheet)
@@ -4233,6 +4235,7 @@ app_frame :: proc "c" (
 		dl := Draw_List{quads = out_quads, cap = max_quads}
 		diri_os_browser_hide_all()
 		_ = ss_draw(&dl, width, height, dt)
+		composer_blur_frame_end()
 		_ = ca_marks_finish(&dl, true) // no working marks over the black
 		out_quad_count^ = dl.count
 		perf_frame_end(&g_app, width, height, dl.count)
@@ -6982,7 +6985,7 @@ app_frame :: proc "c" (
 				p_col_x := p_comp.x
 				p_col_w := p_comp.w
 
-				vp_old, fade_old := chat_float_push(&dl, p_vp, COMPOSER_FLOAT_GAP_SPLIT, COMPOSER_FLOAT_FADE_SPLIT)
+				p_draw_vp, p_q0, vp_old, fade_old, p_blur := composer_blur_chat_push(&dl, p_vp, pr.y + pr.h, canvas_live_is_small(), COMPOSER_FLOAT_GAP_SPLIT, COMPOSER_FLOAT_FADE_SPLIT)
 				toolbar_top_fade(&dl, p_scroll.offset) // toolbar.odin: no rule under the header
 				p_mx, p_my := mx, my
 				mx, my := chat_float_mouse(p_vp, mx, my)
@@ -7004,7 +7007,7 @@ app_frame :: proc "c" (
 						m_key := chat_msg_height_key(&m, p_col_w, sm.body_pt, m_live, false)
 						m_y := cy
 						if is_foc do chat_find_note_msg(mi, m_y + p_scroll.offset - p_vp.y)
-						if ce, ok := chat_height_cache_get(p_cache, mi, m_key); ok && chat_block_offscreen(cy, ce.total_h, p_vp) {
+						if ce, ok := chat_height_cache_get(p_cache, mi, m_key); ok && chat_block_offscreen(cy, ce.total_h, p_draw_vp) {
 							cy += ce.total_h
 							continue
 						}
@@ -7093,6 +7096,8 @@ app_frame :: proc "c" (
 				}
 				dl.fade = fade_old
 				dl.clip = vp_old
+				p_stack_top := p_vp.y + p_vp.h + COMPOSER_FLOAT_GAP_SPLIT
+				composer_blur_chat_end(&dl, p_blur, p_q0, cy, p_vp, p_comp, sheet_drawn_rect(sheet, width, height), 14.0, pr.y + pr.h, p_stack_top, g_app.size_tier, &th, COMPOSER_BLUR_LEAD_SPLIT)
 				if p_live != nil && is_foc && chat_find_targets(p_live) do chat_find_bar_draw(&dl, &g_app, p_vp, &th)
 				anim |= draw_overlay_scrollbar(&dl, p_vp, p_scroll, mx, my, &th, dt)
 				mx, my = p_mx, p_my // the pane's composer below takes the real pointer
@@ -7115,11 +7120,15 @@ app_frame :: proc "c" (
 						&th, g_app.size_tier, mx, my, blocked, out_ime_rect,
 						g_app.composer_attachments[:], &g_app.composer_att_hit,
 						&g_app.voice, &g_app.composer_voice_hit,
-						comp.mode, p_qcnt, &g_app.composer_followup_hit, comp.no_steer,
+						comp.mode, p_qcnt, &g_app.composer_followup_hit, comp.no_steer, p_blur,
 					)
 					tips_composer(&g_app, pc_att_r, pc_mode_r, pc_send_r, comp, blocked)
 				} else {
-					draw_surface(&dl, p_comp, 2, 18.0, &th, 0)
+					if p_blur {
+						draw_rect(&dl, p_comp, composer_box_fill(&th, true), 18.0, composer_box_border(&th, false, true), 1.0)
+					} else {
+						draw_surface(&dl, p_comp, 2, 18.0, &th, 0)
+					}
 					draw_text_ellipsized(&dl, tr(g_app.locale, .Reply_Placeholder), p_comp.x + 16.0, Rect{p_comp.x + 16.0, p_comp.y + 12.0, max(20, p_comp.w - 32.0), 24.0}, max(20, p_comp.w - 32.0), sm.body_pt - 0.5, th.text_muted, .Regular)
 					pm := model_spec_by_id(p_live != nil ? p_live.model_id : "")
 					draw_agent_logo(&dl, pm.logo_id, p_comp.x + 22.0, p_comp.y + p_comp.h - 24.0, 12.0, agent_logo_tint(pm.logo_id, &th))
@@ -7259,8 +7268,9 @@ app_frame :: proc "c" (
 				q_tray_h := (active_live != nil) ? composer_queue_tray_height(len(active_live.queued)) : 0.0
 				ap_card_h := (active_live != nil) ? composer_approval_card_height(g_app.client.state.pending_approvals[:], active_live.id, g_app.events_view.editing_appr_n > 0, comp_r.w, g_app.size_tier == .Compact) : 0.0
 				extra_above_comp := (q_tray_h > 0 ? q_tray_h + 6.0 : 0.0) + (ap_card_h > 0 ? ap_card_h + 8.0 : 0.0) + ask_dock_pad(&g_app, comp_r.w) + sub_dock_pad(active_live)
-				chat_vp = Rect{sheet.x, sheet.y + hdr_h + 1, sheet.w, max(0, comp_r.y - extra_above_comp - (sheet.y + hdr_h + 1) - 12)}
-				vp_old, fade_old := chat_float_push(&dl, chat_vp) // composer_float.odin: text runs on behind the stack
+				stack_top := comp_r.y - extra_above_comp
+				chat_vp = Rect{sheet.x, sheet.y + hdr_h + 1, sheet.w, max(0, stack_top - (sheet.y + hdr_h + 1) - 12)}
+				chat_draw_vp, chat_q0, vp_old, fade_old, chat_blur := composer_blur_chat_push(&dl, chat_vp, sheet.y + sheet.h, canvas_live_is_small())
 				toolbar_top_fade(&dl, g_app.chat_scroll.offset) // toolbar.odin: no rule under the header
 				mx, my := chat_float_mouse(chat_vp, mx, my)
 				cy := chat_vp.y + 18.0 + chat_find_room(active_live, &g_app.chat_scroll, &g_app.words_sel) - g_app.chat_scroll.offset // chat_find.odin
@@ -7306,7 +7316,7 @@ app_frame :: proc "c" (
 						}
 						if !m.from_user do m_key = reply_meta_key(reply_head_key(m_key, r_head), r_ends)
 						m_key = subagents_height_key(m_key, active_live.id, mi) // subagents.odin
-						if ce, ok := chat_height_cache_get(&g_app.chat_h_cache, mi, m_key); ok && chat_block_offscreen(cy, ce.total_h, chat_vp) {
+						if ce, ok := chat_height_cache_get(&g_app.chat_h_cache, mi, m_key); ok && chat_block_offscreen(cy, ce.total_h, chat_draw_vp) {
 							doc_y := msg_y_start + g_app.chat_scroll.offset - chat_vp.y
 							if m.from_user {
 								last_user_y_doc = doc_y
@@ -7584,6 +7594,8 @@ app_frame :: proc "c" (
 					}
 				}
 				dl.fade = fade_old
+				chat_blur_vp := Rect{chat_sheet.x, chat_vp.y, chat_sheet.w, chat_vp.h}
+				composer_blur_chat_end(&dl, chat_blur, chat_q0, cy, chat_blur_vp, comp_r, sheet_drawn_rect(sheet, width, height), 14.0, sheet.y + sheet.h, stack_top, g_app.size_tier, &th)
 				if active_live != nil do msg_actions_selection_bar(&dl, &g_app, chat_vp, &th, mx, my, blocked)
 				dl.clip = vp_old
 				if active_live != nil && chat_find_targets(active_live) do chat_find_bar_draw(&dl, &g_app, chat_vp, &th)
@@ -7632,7 +7644,7 @@ app_frame :: proc "c" (
 				&th, g_app.size_tier, mx, my, blocked, out_ime_rect,
 				g_app.composer_attachments[:], &g_app.composer_att_hit,
 				&g_app.voice, &g_app.composer_voice_hit,
-				comp.mode, qcnt, &g_app.composer_followup_hit, comp.no_steer,
+				comp.mode, qcnt, &g_app.composer_followup_hit, comp.no_steer, !is_home && composer_blur_enabled(canvas_live_is_small()),
 			)
 			tips_composer(&g_app, c_att_r, drawn_mode_r, c_send_r, comp, blocked)
 			composer_footer_draw(&dl, &g_app, drawn_mode_r, comp_r, active_live, is_home, cur_model.provider, &th, mx, my, blocked) // composer_footer.odin
@@ -8164,6 +8176,7 @@ app_frame :: proc "c" (
 	anim |= state_edge_frame_end() // state_edge.odin: a finishing run, or the next step of the working dots
 	if layout_store_tick(&g_app) do diri_os_request_render_after(f64(max(0, LAYOUT_SAVE_INTERVAL - (g_app.elapsed_sec - g_app.layout_store.last_write))) * 1000.0 + 1.0) // debounced layout.json save: one later frame writes it
 	anim |= ad_frame_end(&g_app, &th) // archive_dissolve.odin: crumbling rows' masks, before marks pick a layer
+	composer_blur_frame_end() // composer_blur.odin: publish scrolled chat blur strips before CA mark hosting
 	ambient_anim |= ca_marks_finish(&dl, anim) // ca_marks.odin: working marks Core Animation can't run
 	out_quad_count^ = dl.count
 	update_wave_frame_end(&g_app, out_quad_count, width, height) // update_wave.odin: the empty window, then the wave
@@ -8694,6 +8707,9 @@ main :: proc() {
 		}
 		if os.args[i] == "--render-drop-lens" && i + 1 < len(os.args) { // drop_lens_render.odin
 			os.exit(drop_lens_render_main(os.args[i + 1:]))
+		}
+		if os.args[i] == "--render-composer-blur" && i + 1 < len(os.args) { // composer_blur_render.odin
+			os.exit(composer_blur_render_main(os.args[i + 1:]))
 		}
 		if os.args[i] == "--render-wide-table" && i + 1 < len(os.args) { // wide_table_render.odin
 			os.exit(wide_table_render_main(os.args[i + 1:]))
