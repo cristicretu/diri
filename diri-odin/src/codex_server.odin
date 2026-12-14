@@ -510,16 +510,7 @@ cx_on_response :: proc(d: ^Daemon, job: ^Daemon_Job, id: int, obj: json.Object) 
 		r.sample_id = 0
 		if !job.live.idle || r.phase != .Turn do return
 		if !is_err && !job.stopped_by_user && cx_now_ms() < r.sample_until {
-			s := prompt_suggestion_text(json_obj_str(res, "text", ""))
-			if len(s) > 0 {
-				sb := strings.builder_make(context.temp_allocator)
-				strings.write_string(&sb, `{"ev":"prompt_suggestion","thread_id":`)
-				json_write_str(&sb, job.thread_id)
-				fmt.sbprintf(&sb, `,"msg_idx":%d,"text":`, job.msg_idx)
-				json_write_str(&sb, s)
-				strings.write_byte(&sb, '}')
-				for &c in d.clients do _ = daemon_send_line(c.fd, strings.to_string(sb))
-			}
+			prompt_suggestion_emit(d, job, json_obj_str(res, "text", ""))
 		}
 		if len(job.live.children) == 0 do cx_close(job)
 	case r.skills_id > 0 && id == r.skills_id:
@@ -1057,8 +1048,7 @@ cx_sample_next :: proc(d: ^Daemon, job: ^Daemon_Job, turn: string) -> bool {
 	i := store_find_thread(&d.state, job.thread_id)
 	if i < 0 do return false
 	th := &d.state.threads[i]
-	if len(th.event_route_id) > 0 || len(th.turn_by) > 0 do return false
-	if len(th.parent_id) > 0 || th.closed_bg || len(th.queued) > 0 || len(th.pending_ask.id) > 0 || len(th.tool_approvals) > 0 do return false
+	if !prompt_suggestion_enabled(d, th) do return false
 	if job.msg_idx < 0 || job.msg_idx != len(th.messages)-1 || len(strings.trim_space(th.messages[job.msg_idx].text)) == 0 do return false
 
 	sb := strings.builder_make(context.temp_allocator)

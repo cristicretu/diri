@@ -181,7 +181,7 @@ client_state_replace :: proc(c: ^Daemon_Client, root: json.Object) {
 		state_tail_merge(&th, oi >= 0 ? &old[oi] : nil)
 		if oi >= 0 && !th.running && len(old[oi].suggestion) > 0 {
 			n := len(th.messages)
-			if n > 0 && n == len(old[oi].messages) && th.messages[n-1].text == old[oi].messages[n-1].text && th.codex_sid == old[oi].codex_sid {
+			if n > 0 && n == len(old[oi].messages) && th.messages[n-1].text == old[oi].messages[n-1].text && th.model_id == old[oi].model_id && th.last_provider == old[oi].last_provider {
 				th.suggestion, old[oi].suggestion = old[oi].suggestion, ""
 			}
 		}

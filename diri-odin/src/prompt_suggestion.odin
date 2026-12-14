@@ -1,6 +1,7 @@
 package diri
 
 import "core:encoding/json"
+import "core:fmt"
 import "core:strings"
 import "core:unicode"
 
@@ -32,6 +33,7 @@ prompt_suggestion_receive :: proc(c: ^Daemon_Client, obj: json.Object) -> bool {
 
 prompt_suggestion_visible :: proc(app: ^App_State, th: ^Store_Thread) -> bool {
 	if th == nil || len(th.suggestion) == 0 || th.running || len(th.queued) > 0 || len(th.last_error) > 0 do return false
+	if len(th.last_provider) > 0 && th.last_provider != provider_name(model_current(app).provider) do return false
 	if app.composer_field.len != 0 || app.composer_field.marked_len != 0 || len(app.composer_attachments) != 0 do return false
 	if g_cq.n > 0 || app.mention_popup.open || g_msg_act.edit_mi >= 0 || app.beh.overlay_count != 0 do return false
 	_, answering := ask_ui_placeholder(app)
@@ -55,4 +57,57 @@ prompt_suggestion_draw :: proc(dl: ^Draw_List, r: Rect, text: string, th: ^Theme
 	x := r.x + 5
 	w := draw_text_ellipsized(dl, text, x, line, r.w - hint_w - 16, COMPOSER_FONT_PT, th.text_muted)
 	draw_text_centered_y(dl, "Tab", x + w + 10, line, 12, th.text_secondary, .Medium)
+}
+
+// Only request predictions for interactive local chats. Recheck on delivery because a
+// queued follow-up or a pending question takes priority over a prediction.
+prompt_suggestion_enabled :: proc(d: ^Daemon, th: ^Store_Thread) -> bool {
+	return len(d.clients) > 0 && len(th.host) == 0 && len(th.parent_id) == 0 && !th.closed_bg &&
+	       len(th.event_route_id) == 0 && len(th.turn_by) == 0 && len(th.queued) == 0 &&
+	       len(th.pending_ask.id) == 0 && len(th.tool_approvals) == 0
+}
+
+prompt_suggestion_emit :: proc(d: ^Daemon, job: ^Daemon_Job, raw: string) {
+	s := prompt_suggestion_text(raw)
+	if len(s) == 0 || job.stopped_by_user || job.limit.hit || live_unread(job) > 0 do return
+	i := store_find_thread(&d.state, job.thread_id)
+	if i < 0 do return
+	th := &d.state.threads[i]
+	if !prompt_suggestion_enabled(d, th) || th.running || len(th.last_error) > 0 do return
+	if job.msg_idx < 0 || job.msg_idx != len(th.messages)-1 || th.messages[job.msg_idx].from_user do return
+	sb := strings.builder_make(context.temp_allocator)
+	strings.write_string(&sb, `{"ev":"prompt_suggestion","thread_id":`)
+	json_write_str(&sb, job.thread_id)
+	fmt.sbprintf(&sb, `,"msg_idx":%d,"text":`, job.msg_idx)
+	json_write_str(&sb, s)
+	strings.write_byte(&sb, '}')
+	for &c in d.clients do _ = daemon_send_line(c.fd, strings.to_string(sb))
+}
+
+// ACP can send a replacement list before session/prompt returns. An empty list
+// withdraws the prediction. Never turn images or resource references into text.
+acp_suggestion_text :: proc(update: json.Object) -> string {
+	items, _ := update["suggestions"].(json.Array)
+	for item in items {
+		entry := item.(json.Object) or_continue
+		blocks := entry["prompt"].(json.Array) or_continue
+		sb := strings.builder_make(context.temp_allocator)
+		valid := true
+		for block in blocks {
+			part, ok := block.(json.Object)
+			if !ok || json_obj_str(part, "type", "") != "text" {
+				valid = false
+				break
+			}
+			strings.write_string(&sb, json_obj_str(part, "text", ""))
+			if strings.builder_len(sb) > 240 {
+				valid = false
+				break
+			}
+		}
+		if valid {
+			if s := prompt_suggestion_text(strings.to_string(sb)); len(s) > 0 do return s
+		}
+	}
+	return ""
 }

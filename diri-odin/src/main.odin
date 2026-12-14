@@ -5595,7 +5595,7 @@ app_frame :: proc "c" (
 						continue
 					}
 				}
-				if !comp.stop && cur_model.provider == .Codex && prompt_suggestion_key(&g_app, active_live, ev) do continue
+				if !comp.stop && prompt_suggestion_key(&g_app, active_live, ev) do continue
 				// Esc stops the turn, like the round Stop button. Popups, menus, question cards and
 				// an IME composition take Esc first (above).
 				if ev.key == .Escape && ev.mods == 0 && comp.stop && !is_home && g_app.composer_field.marked_len == 0 {
@@ -7662,7 +7662,7 @@ app_frame :: proc "c" (
 
 			// Polished InputMessage Composer (`maJBA`) with attachments, Voice Mic/TTS, Model Switcher, Queue/Steer & Stop button
 			ph := is_home ? tr(g_app.locale, .Composer_Placeholder) : (comp.busy ? (comp.mode == .Steer ? "Steer..." : "Queue follow-up...") : tr(g_app.locale, .Reply_Placeholder))
-			show_suggestion := !is_home && !blocked && !comp.stop && cur_model.provider == .Codex && prompt_suggestion_visible(&g_app, active_live)
+			show_suggestion := !is_home && !blocked && !comp.stop && prompt_suggestion_visible(&g_app, active_live)
 			if show_suggestion do ph = ""
 			if !is_home do if aph, ok := ask_ui_placeholder(&g_app); ok do ph = aph // ask_ui.odin
 			input_r, c_att_r, drawn_mode_r, c_send_r := draw_ff_input_message(

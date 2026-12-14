@@ -336,6 +336,7 @@ acp_job_begin :: proc(d: ^Daemon, job: ^Daemon_Job, prompt, fresh_prompt, cwd: s
 	r.fresh_prompt = strings.clone(len(fresh_prompt) > 0 ? fresh_prompt : prompt)
 	if tidx := store_find_thread(&d.state, job.thread_id); tidx >= 0 {
 		th := &d.state.threads[tidx]
+		job.live.suggest = prompt_suggestion_enabled(d, th)
 		if r.provider == .Gemini {
 			r.load_sid = strings.clone(th.gemini_sid) // also the ids `agy -p` wrote
 		} else if th.acp_agent == agent {
@@ -349,9 +350,10 @@ acp_job_begin :: proc(d: ^Daemon, job: ^Daemon_Job, prompt, fresh_prompt, cwd: s
 		// Diri's shared servers, the way every other agent gets them (mcpx_inject.odin).
 		if plan, has := mcpx_inject_plan(job.thread_id); has && len(r.mcp_exe) > 0 do r.mcp_shared = strings.clone(mcpx_acp_entries(&plan, r.mcp_exe))
 	}
+	suggestions := job.live.suggest ? `,"session":{"promptSuggestions":{}}` : ""
 	r.init_id = acp_request(job, "initialize", fmt.tprintf(
-		`{{"protocolVersion":%d,"clientCapabilities":{{"fs":{{"readTextFile":false,"writeTextFile":false}},"terminal":false}},"clientInfo":{{"name":"diri","title":"Diri","version":"%s"}}}}`,
-		ACP_PROTOCOL_VERSION, len(DIRI_BUILD_TAG) > 0 ? DIRI_BUILD_TAG : "dev",
+		`{{"protocolVersion":%d,"clientCapabilities":{{"fs":{{"readTextFile":false,"writeTextFile":false}},"terminal":false%s}},"clientInfo":{{"name":"diri","title":"Diri","version":"%s"}}}}`,
+		ACP_PROTOCOL_VERSION, suggestions, len(DIRI_BUILD_TAG) > 0 ? DIRI_BUILD_TAG : "dev",
 	))
 }
 
@@ -383,6 +385,8 @@ acp_send_prompt :: proc(job: ^Daemon_Job, text: string) -> bool {
 	strings.write_string(&sb, `,"prompt":[{"type":"text","text":`)
 	json_write_str(&sb, text)
 	strings.write_string(&sb, "}]}")
+	delete(job.live.suggestion)
+	job.live.suggestion = ""
 	r.model_replied = false
 	r.phase = .Prompt
 	r.quiet_ms = 0
@@ -722,6 +726,14 @@ acp_job_line :: proc(d: ^Daemon, job: ^Daemon_Job, line: string) {
 	if method == "session/update" && (r.phase == .Prompt || r.phase == .Closing) {
 		if sid := json_obj_str(params, "sessionId", ""); len(sid) > 0 && sid != r.session_id do return
 		upd, ok := acp_obj(params, "update")
+		if ok && json_obj_str(upd, "sessionUpdate", "") == "prompt_suggestions_update" {
+			meta, _ := acp_obj(params, "_meta")
+			if !job.live.suggest || json_obj_bool(meta, "isReplay", false) || r.cancel_at_ms > 0 do return
+			if len(r.session_id) == 0 || json_obj_str(params, "sessionId", "") != r.session_id do return
+			delete(job.live.suggestion)
+			job.live.suggestion = strings.clone(acp_suggestion_text(upd))
+			return
+		}
 		if ok do acp_on_update(d, job, upd, trimmed)
 	}
 }
