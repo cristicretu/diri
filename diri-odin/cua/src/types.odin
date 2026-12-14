@@ -213,6 +213,7 @@ Act_Fill :: struct {
 	ref:         u16,
 	text:        string,
 	submit:      bool,
+	paste:       bool, // opt-in clipboard paste fast-path (~20ms) with clipboard restore & HID fallback
 	mode:        Fill_Mode,
 	sref:        string,
 	role:        string,
@@ -257,11 +258,13 @@ Act_Drag :: struct {
 	from_sref:   string,
 	from_role:   string,
 	from_name:   string,
+	from_prompt: string, // optional visual source prompt for Apple Silicon Reflex sidecar
 	from_edge:   string,
 	to_ref:      u16,
 	to_sref:     string,
 	to_role:     string,
 	to_name:     string,
+	to_prompt:   string, // optional visual destination prompt for Apple Silicon Reflex sidecar
 }
 
 Act_Hover :: struct {

@@ -929,14 +929,31 @@ registry_exec_action :: proc(
 				}
 			}
 			max_tries := a.max_scrolls > 0 ? min(a.max_scrolls, 12) : 5
+			use_reflex_scroll_ocr := reflex_sidecar_ready_for_wait() && reflex_sidecar_session_open(info.window_id, info.pid)
 			for _ in 0 ..< max_tries {
 				x0, y0, x1, y1 := iphone_mirror_scroll_coords(snap, info.app_or_url, nil, 0, 0, 0, 420)
 				_ = cua_hal_post_swipe_ex(info.pid, info.window_id, x0, y0, x1, y1, 240, false)
 				time.sleep(200 * time.Millisecond)
-				ocr_buf: [MAX_NODES]Cua_Raw_Node
-				ocr_cnt := cua_hal_capture_window_ocr_region_fast(info.window_id, 2200, 2000, cx, cy, cw, ch, &ocr_buf[0], MAX_NODES)
-				if ocr_cnt > 0 {
-					filtered := mirror_filter_soft_keyboard(raw_nodes_to_ui(ocr_buf[:ocr_cnt], context.temp_allocator), context.temp_allocator)
+				raw_ui: []Ui_Node
+				got_ui := false
+				if use_reflex_scroll_ocr {
+					if rnodes, rok := reflex_sidecar_ocr_nodes(info.window_id, info.pid, cx, cy, cw, ch, false, MAX_NODES, context.temp_allocator); rok {
+						raw_ui = rnodes
+						got_ui = len(rnodes) > 0
+					} else {
+						use_reflex_scroll_ocr = false
+					}
+				}
+				if !got_ui {
+					ocr_buf: [MAX_NODES]Cua_Raw_Node
+					ocr_cnt := cua_hal_capture_window_ocr_region_fast(info.window_id, 2200, 2000, cx, cy, cw, ch, &ocr_buf[0], MAX_NODES)
+					if ocr_cnt > 0 {
+						raw_ui = raw_nodes_to_ui(ocr_buf[:ocr_cnt], context.temp_allocator)
+						got_ui = true
+					}
+				}
+				if got_ui {
+					filtered := mirror_filter_soft_keyboard(raw_ui, context.temp_allocator)
 					tmp_snap: Ui_Snapshot
 					tmp_snap.nodes = filtered
 					if _, found_n := snapshot_find_semantic(&tmp_snap, "", a.name, 0); found_n {
@@ -971,26 +988,71 @@ registry_exec_action :: proc(
 		da := a
 		vw := info.viewport_w > 1 ? info.viewport_w : f32(1280)
 		vh := info.viewport_h > 1 ? info.viewport_h : f32(800)
-		if da.from_ref > 0 || len(da.from_name) > 0 || len(da.from_role) > 0 {
+		if len(da.from_prompt) > 0 && (info.kind == .Desktop_Window || info.kind == .Iphone_Mirror) {
+			if rx, ry, rok := reflex_sidecar_locate(info.window_id, info.pid, da.from_prompt); rok {
+				da.x0, da.y0 = rx, ry
+			} else {
+				return false, "visual drag source not found (install Reflex in Settings > Computer use on Apple Silicon)"
+			}
+		} else if da.from_ref > 0 || len(da.from_name) > 0 || len(da.from_role) > 0 {
 			n0, e0 := resolve_target_node(snap, da.from_ref, da.from_role, da.from_name, 0)
-			if len(e0) > 0 do return false, e0
-			cx, cy := rect_center(n0.bounds)
-			ix := min(f32(4.0) / vw, n0.bounds.w * 0.25)
-			iy := min(f32(4.0) / vh, n0.bounds.h * 0.25)
-			switch strings.to_lower(strings.trim_space(da.from_edge), context.temp_allocator) {
-			case "top":    da.x0, da.y0 = cx, n0.bounds.y + iy
-			case "bottom": da.x0, da.y0 = cx, n0.bounds.y + n0.bounds.h - iy
-			case "left":   da.x0, da.y0 = n0.bounds.x + ix, cy
-			case "right":  da.x0, da.y0 = n0.bounds.x + n0.bounds.w - ix, cy
-			case:          da.x0, da.y0 = cx, cy
+			if len(e0) > 0 {
+				resolved_vis := false
+				if da.from_ref == 0 && len(da.from_name) > 0 && (info.kind == .Desktop_Window || info.kind == .Iphone_Mirror) {
+					if rx, ry, rok := reflex_sidecar_ocr_locate(info.window_id, info.pid, da.from_name); rok {
+						da.x0, da.y0 = rx, ry
+						resolved_vis = true
+					} else if len(da.from_role) == 0 {
+						if ax, ay, aok := reflex_sidecar_locate(info.window_id, info.pid, da.from_name); aok {
+							da.x0, da.y0 = ax, ay
+							resolved_vis = true
+						}
+					}
+				}
+				if !resolved_vis do return false, e0
+			} else {
+				cx, cy := rect_center(n0.bounds)
+				ix := min(f32(4.0) / vw, n0.bounds.w * 0.25)
+				iy := min(f32(4.0) / vh, n0.bounds.h * 0.25)
+				switch strings.to_lower(strings.trim_space(da.from_edge), context.temp_allocator) {
+				case "top":    da.x0, da.y0 = cx, n0.bounds.y + iy
+				case "bottom": da.x0, da.y0 = cx, n0.bounds.y + n0.bounds.h - iy
+				case "left":   da.x0, da.y0 = n0.bounds.x + ix, cy
+				case "right":  da.x0, da.y0 = n0.bounds.x + n0.bounds.w - ix, cy
+				case:          da.x0, da.y0 = cx, cy
+				}
 			}
 		}
-		if da.to_ref > 0 || len(da.to_name) > 0 || len(da.to_role) > 0 {
+		if len(da.to_prompt) > 0 && (info.kind == .Desktop_Window || info.kind == .Iphone_Mirror) {
+			if rx, ry, rok := reflex_sidecar_locate(info.window_id, info.pid, da.to_prompt); rok {
+				da.x1, da.y1 = rx, ry
+				mlabel = da.to_prompt
+			} else {
+				return false, "visual drag destination not found (install Reflex in Settings > Computer use on Apple Silicon)"
+			}
+		} else if da.to_ref > 0 || len(da.to_name) > 0 || len(da.to_role) > 0 {
 			n1, e1 := resolve_target_node(snap, da.to_ref, da.to_role, da.to_name, 0)
-			if len(e1) > 0 do return false, e1
-			da.x1, da.y1 = rect_center(n1.bounds)
-			trect = n1.bounds
-			mlabel = n1.label
+			if len(e1) > 0 {
+				resolved_vis := false
+				if da.to_ref == 0 && len(da.to_name) > 0 && (info.kind == .Desktop_Window || info.kind == .Iphone_Mirror) {
+					if rx, ry, rok := reflex_sidecar_ocr_locate(info.window_id, info.pid, da.to_name); rok {
+						da.x1, da.y1 = rx, ry
+						mlabel = da.to_name
+						resolved_vis = true
+					} else if len(da.to_role) == 0 {
+						if ax, ay, aok := reflex_sidecar_locate(info.window_id, info.pid, da.to_name); aok {
+							da.x1, da.y1 = ax, ay
+							mlabel = da.to_name
+							resolved_vis = true
+						}
+					}
+				}
+				if !resolved_vis do return false, e1
+			} else {
+				da.x1, da.y1 = rect_center(n1.bounds)
+				trect = n1.bounds
+				mlabel = n1.label
+			}
 		} else if da.has_delta {
 			da.x1 = clamp(da.x0 + da.dx / vw, f32(0.0), f32(1.0))
 			da.y1 = clamp(da.y0 + da.dy / vh, f32(0.0), f32(1.0))
@@ -1012,6 +1074,7 @@ registry_exec_action :: proc(
 				last_hash: u64 = 0
 				polls := 0
 				use_reflex_wait := reflex_sidecar_ready_for_wait() && reflex_sidecar_session_open(info.window_id, info.pid)
+				use_reflex_ocr := use_reflex_wait
 				for int(time.duration_milliseconds(time.tick_since(start))) < limit {
 					if !use_reflex_wait {
 						fh := cua_hal_window_frame_hash(info.window_id, cx, cy, cw, ch)
@@ -1022,30 +1085,67 @@ registry_exec_action :: proc(
 						last_hash = fh
 					}
 					polls += 1
-					ocr_buf: [MAX_NODES]Cua_Raw_Node
-					ocr_cnt := cua_hal_capture_window_ocr_region_fast(info.window_id, 2200, 2000, cx, cy, cw, ch, &ocr_buf[0], MAX_NODES)
-					matched := false
-					for i in 0 ..< int(ocr_cnt) {
-						low_lbl := strings.to_lower(cstr_buf_to_string(ocr_buf[i].label[:]), context.temp_allocator)
-						for alt in alts {
-							w := strings.to_lower(strings.trim_space(alt), context.temp_allocator)
-							if len(w) > 0 && strings.contains(low_lbl, w) {
-								matched = true
-								break
-							}
+					raw_ui: []Ui_Node
+					got_reflex_nodes := false
+					if use_reflex_ocr {
+						if rnodes, rok := reflex_sidecar_ocr_nodes(info.window_id, info.pid, cx, cy, cw, ch, false, MAX_NODES, context.temp_allocator); rok {
+							raw_ui = rnodes
+							got_reflex_nodes = true
+						} else {
+							// Gracefully downgrade if daemon is v0.1.0 (no reflex.ocr_nodes RPC).
+							use_reflex_ocr = false
 						}
-						if matched do break
+					}
+					ocr_buf: [MAX_NODES]Cua_Raw_Node
+					ocr_cnt: i32 = 0
+					if !got_reflex_nodes {
+						ocr_cnt = cua_hal_capture_window_ocr_region_fast(info.window_id, 2200, 2000, cx, cy, cw, ch, &ocr_buf[0], MAX_NODES)
+					}
+					matched := false
+					if got_reflex_nodes {
+						for nd in raw_ui {
+							low_lbl := strings.to_lower(nd.label, context.temp_allocator)
+							for alt in alts {
+								w := strings.to_lower(strings.trim_space(alt), context.temp_allocator)
+								if len(w) > 0 && strings.contains(low_lbl, w) {
+									matched = true
+									break
+								}
+							}
+							if matched do break
+						}
+					} else {
+						for i in 0 ..< int(ocr_cnt) {
+							low_lbl := strings.to_lower(cstr_buf_to_string(ocr_buf[i].label[:]), context.temp_allocator)
+							for alt in alts {
+								w := strings.to_lower(strings.trim_space(alt), context.temp_allocator)
+								if len(w) > 0 && strings.contains(low_lbl, w) {
+									matched = true
+									break
+								}
+							}
+							if matched do break
+						}
 					}
 					if matched {
 						// When the text just appeared during an iOS UINavigationController push/pop
-						// transition (polls > 1), wait one brief 120ms beat and re-capture Fast OCR (~30ms)
+						// transition (polls > 1), wait one brief 120ms beat and re-capture Fast OCR (~20-30ms)
 						// so buttons & visual Composer/nav icons are at their final resting coordinates.
 						if polls > 1 {
 							time.sleep(120 * time.Millisecond)
-							settled_cnt := cua_hal_capture_window_ocr_region_fast(info.window_id, 2200, 2000, cx, cy, cw, ch, &ocr_buf[0], MAX_NODES)
-							if settled_cnt > 0 do ocr_cnt = settled_cnt
+							if got_reflex_nodes {
+								if snodes, sok := reflex_sidecar_ocr_nodes(info.window_id, info.pid, cx, cy, cw, ch, false, MAX_NODES, context.temp_allocator); sok && len(snodes) > 0 {
+									raw_ui = snodes
+								}
+							} else {
+								settled_cnt := cua_hal_capture_window_ocr_region_fast(info.window_id, 2200, 2000, cx, cy, cw, ch, &ocr_buf[0], MAX_NODES)
+								if settled_cnt > 0 do ocr_cnt = settled_cnt
+							}
 						}
-						filtered := mirror_filter_soft_keyboard(raw_nodes_to_ui(ocr_buf[:ocr_cnt], context.temp_allocator), context.temp_allocator)
+						if !got_reflex_nodes {
+							raw_ui = raw_nodes_to_ui(ocr_buf[:ocr_cnt], context.temp_allocator)
+						}
+						filtered := mirror_filter_soft_keyboard(raw_ui, context.temp_allocator)
 						mirror_commit_ocr_nodes(sess, info, filtered, chrome)
 						return true, ""
 					}
@@ -1658,12 +1758,21 @@ desktop_exec_action :: proc(info: Surface_Info, snap: ^Ui_Snapshot, act: Action,
 		if phys_keys do time.sleep(18 * time.Millisecond)
 		_ = cua_hal_post_key_named(info.pid, info.window_id, "Backspace", 0, phys_keys, nil, 0)
 		if phys_keys do time.sleep(18 * time.Millisecond)
-		ok_t := len(a.text) == 0 ? true : cua_hal_post_text_ex(info.pid, info.window_id, strings.clone_to_cstring(a.text, context.temp_allocator), phys_keys, &mbuf[0], i32(len(mbuf)))
+		ok_t := true
+		used_paste := false
+		if len(a.text) > 0 {
+			ctext := strings.clone_to_cstring(a.text, context.temp_allocator)
+			if a.paste && cua_hal_paste_text(info.pid, info.window_id, ctext, phys_keys) {
+				used_paste = true
+			} else {
+				ok_t = cua_hal_post_text_ex(info.pid, info.window_id, ctext, phys_keys, &mbuf[0], i32(len(mbuf)))
+			}
+		}
 		if a.submit {
 			if phys_keys do time.sleep(20 * time.Millisecond)
 			_ = cua_hal_post_key_named(info.pid, info.window_id, "Enter", 0, phys_keys, nil, 0)
 		}
-		return ok_t, ok_t ? "" : "background typing failed", strings.clone(cstr_buf_to_string(mbuf[:]), context.temp_allocator), false
+		return ok_t, ok_t ? "" : "background typing failed", used_paste ? "clipboard_paste" : strings.clone(cstr_buf_to_string(mbuf[:]), context.temp_allocator), false
 
 	case Act_Clear:
 		if target_node != nil && !(.Ocr_Derived in target_node.flags) && target_node.native_id > 0 {

@@ -4,7 +4,9 @@ import "core:encoding/json"
 import "core:fmt"
 import "core:os"
 import "core:strings"
+import "core:sync"
 import "core:testing"
+import "core:thread"
 import "core:time"
 
 // ═════════════════════════════════════════════════════════════════════════════
@@ -22,21 +24,39 @@ import "core:time"
 // - Falls back gracefully when `diri-reflex` is not installed or on non-macOS hosts.
 // ═════════════════════════════════════════════════════════════════════════════
 
-REFLEX_BINARY_NAME        :: "diri-reflex"
-REFLEX_TESTED_VERSION     :: "0.1.0"
-REFLEX_TEAM_ID            :: CUA_DRIVER_TEAM_ID // "A56RVNJ69X"
-REFLEX_SOCKET_NAME        :: "reflex.sock"
-REFLEX_MODEL_REL_DIR      :: "models/ane-grounder"
-REFLEX_DOWNLOAD_TIMEOUT_S :: "300"
-REFLEX_IDLE_UNLOAD_S      :: "300"
+REFLEX_BINARY_NAME         :: "diri-reflex"
+REFLEX_TESTED_VERSION      :: "0.2.0"
+REFLEX_TEAM_ID             :: CUA_DRIVER_TEAM_ID // "A56RVNJ69X"
+REFLEX_SOCKET_NAME         :: "reflex.sock"
+REFLEX_MODEL_REL_DIR       :: "models/ane-grounder"
+REFLEX_DOWNLOAD_TIMEOUT_S  :: "300"
+REFLEX_IDLE_UNLOAD_S       :: "300"
 
 // Pinned GitHub Releases ($0 forever) URLs & SHA-256 checksums for the signed &
-// notarized macOS Apple Silicon binary and W8A16 CoreML model pack.
+// notarized macOS Apple Silicon binary and W8A16 INT8 (vision + text) model pack.
 // Overridable via `DIRI_REFLEX_*` env vars for staging/local verification.
-REFLEX_ARCHIVE_URL        :: "https://github.com/cristicretu/diri-reflex-releases/releases/download/v0.1.0/diri-reflex-0.1.0-darwin-arm64.tar.gz"
-REFLEX_ARCHIVE_SHA256     :: "1d7d59564b022a9cf8fc8e902860afcce876ec15216012d395c87f336a0b13e3"
-REFLEX_MODEL_URL          :: "https://github.com/cristicretu/diri-reflex-releases/releases/download/v0.1.0/diri-reflex-models-w8a16-v0.1.0.tar.gz"
-REFLEX_MODEL_SHA256       :: "c983caf83fb1ea599f04e9e925877546a20f0e22c267b1d70e0a94cdf64110e3"
+REFLEX_ARCHIVE_URL         :: "https://github.com/cristicretu/diri-reflex-releases/releases/download/v0.2.0/diri-reflex-0.2.0-darwin-arm64.tar.gz"
+REFLEX_ARCHIVE_SHA256      :: "2765ad668d34ef9fb8857d03122dde220eb510272b327fc7878a8fc5867f742e"
+REFLEX_ARCHIVE_BYTES       :: i64(79_048)
+REFLEX_MODEL_URL           :: "https://github.com/cristicretu/diri-reflex-releases/releases/download/v0.2.0/diri-reflex-models-w8a16-v0.2.0.tar.gz"
+REFLEX_MODEL_SHA256        :: "159f3820fb143abf3c00028de7155b4556a51efd5a6ab9debf0ff1a95ff48b39"
+REFLEX_MODEL_BYTES         :: i64(183_158_906)
+
+@(private = "file")
+g_reflex_live_pct: i32 = 0
+
+reflex_sidecar_live_progress_pct :: proc() -> int {
+	return int(sync.atomic_load(&g_reflex_live_pct))
+}
+
+@(private = "file")
+reflex_set_live_pct :: proc(pct: int, on_tick: proc() = nil) {
+	clamped := i32(clamp(pct, 0, 100))
+	prev := sync.atomic_exchange(&g_reflex_live_pct, clamped)
+	if clamped != prev && on_tick != nil {
+		on_tick()
+	}
+}
 
 Reflex_Sidecar_Status :: enum {
 	Not_Installed,
@@ -313,15 +333,88 @@ reflex_verify_codesign_strict :: proc(binary_path: string, expected_team_id: str
 	}
 }
 
+reflex_models_int8_complete :: proc(model_dir := "") -> bool {
+	dir := strings.trim_right(model_dir, "/")
+	if len(dir) == 0 {
+		dir = reflex_default_model_dir(context.temp_allocator)
+	}
+	if len(dir) == 0 do return false
+	return os.exists(fmt.tprintf("%s/vocab.tsv", dir)) &&
+		os.is_dir(fmt.tprintf("%s/diri_ane_vision_int8.mlmodelc", dir)) &&
+		os.is_dir(fmt.tprintf("%s/diri_ane_text_int8.mlmodelc", dir))
+}
+
+// Background-safe version check: probes `diri-reflex --version` so Settings can
+// show a 1-click Update button when a newer signed sidecar is pinned.
+reflex_sidecar_probe_outdated :: proc(s: ^Reflex_Sidecar_State) {
+	if s == nil do return
+	bin := reflex_sidecar_binary_path(s)
+	if len(bin) == 0 do return
+	vst, vout, _, verr := proc_exec(os.Process_Desc{command = {bin, "--version"}}, context.temp_allocator)
+	if verr != nil || !vst.exited || vst.exit_code != 0 do return
+	ver, ok := computer_use_parse_version(string(vout))
+	if !ok do return
+	s.version_len = reflex_copy_buf(s.version_buf[:], ver)
+	s.outdated = computer_use_version_older_than(ver, REFLEX_TESTED_VERSION)
+}
+
 @(private = "file")
-reflex_stage_download_file :: proc(url, dst_path: string) -> (ok: bool, err_msg: string) {
+Reflex_Dl_Watch :: struct {
+	path:           string,
+	expected_bytes: i64,
+	pct_base:       int,
+	pct_span:       int,
+	done:           bool,
+	on_tick:        proc(),
+}
+
+@(private = "file")
+reflex_stage_download_file :: proc(
+	url, dst_path: string,
+	expected_bytes: i64 = 0,
+	pct_base: int = 0,
+	pct_span: int = 0,
+	on_tick: proc() = nil,
+) -> (ok: bool, err_msg: string) {
 	if strings.has_prefix(url, "file://") {
 		local_src := url[len("file://"):]
 		raw, rerr := os.read_entire_file_from_path(local_src, context.temp_allocator)
 		if rerr != nil do return false, "Couldn't read the local archive."
 		if werr := os.write_entire_file(dst_path, raw); werr != nil do return false, "Couldn't stage the archive."
+		if pct_span > 0 do reflex_set_live_pct(pct_base + pct_span, on_tick)
 		return true, ""
 	}
+
+	watch: Reflex_Dl_Watch
+	watcher: ^thread.Thread = nil
+	if expected_bytes > 0 && pct_span > 0 {
+		watch = Reflex_Dl_Watch{
+			path           = dst_path,
+			expected_bytes = expected_bytes,
+			pct_base       = pct_base,
+			pct_span       = pct_span,
+			on_tick        = on_tick,
+		}
+		watcher = thread.create_and_start_with_poly_data(&watch, proc(w: ^Reflex_Dl_Watch) {
+			defer free_all(context.temp_allocator)
+			for !sync.atomic_load(&w.done) {
+				if fi, serr := os.stat(w.path, context.temp_allocator); serr == nil && fi.size > 0 {
+					frac := clamp(int((fi.size * i64(w.pct_span)) / w.expected_bytes), 0, w.pct_span)
+					reflex_set_live_pct(w.pct_base + frac, w.on_tick)
+				}
+				free_all(context.temp_allocator)
+				time.sleep(150 * time.Millisecond)
+			}
+		})
+	}
+	defer {
+		if watcher != nil {
+			sync.atomic_store(&watch.done, true)
+			thread.join(watcher)
+			thread.destroy(watcher)
+		}
+	}
+
 	st, _, _, err := proc_exec(
 		os.Process_Desc{
 			command = {
@@ -341,6 +434,7 @@ reflex_stage_download_file :: proc(url, dst_path: string) -> (ok: bool, err_msg:
 	if err != nil || !st.exited || st.exit_code != 0 {
 		return false, "Couldn't download. Check your connection and try again."
 	}
+	if pct_span > 0 do reflex_set_live_pct(pct_base + pct_span, on_tick)
 	return true, ""
 }
 
@@ -486,6 +580,7 @@ reflex_sidecar_download_blocking :: proc(
 reflex_model_download_blocking :: proc(
 	s: ^Reflex_Sidecar_State,
 	cfg: Reflex_Model_Download_Config,
+	on_tick: proc() = nil,
 ) -> bool {
 	if s == nil do return false
 	if !reflex_url_allowed(cfg.url) || len(cfg.sha256) != 64 {
@@ -519,10 +614,11 @@ reflex_model_download_blocking :: proc(
 	defer _ = os.remove_all(staging_dir)
 
 	archive_path := fmt.tprintf("%s/models.tar.gz", staging_dir)
-	if dl_ok, dl_err := reflex_stage_download_file(cfg.url, archive_path); !dl_ok {
+	if dl_ok, dl_err := reflex_stage_download_file(cfg.url, archive_path, REFLEX_MODEL_BYTES, 12, 76, on_tick); !dl_ok {
 		reflex_set_error(s, dl_err)
 		return false
 	}
+	reflex_set_live_pct(90, on_tick)
 
 	hex_buf: [64]u8
 	digest_hex, hash_ok := computer_use_sha256_file(archive_path, &hex_buf)
@@ -630,8 +726,8 @@ reflex_sidecar_ensure_daemon :: proc(socket_path := "", binary_path := "") -> bo
 	}
 }
 
-// Installs whichever pieces are missing (binary + W8A16 model pack) and starts the daemon.
-reflex_sidecar_install_all_blocking :: proc(s: ^Reflex_Sidecar_State) -> bool {
+// Installs whichever pieces are missing or outdated (binary + W8A16 model pack) and starts the daemon.
+reflex_sidecar_install_all_blocking :: proc(s: ^Reflex_Sidecar_State, on_tick: proc() = nil) -> bool {
 	if s == nil do return false
 	if !reflex_sidecar_supported() {
 		s.status = .Unsupported
@@ -642,10 +738,17 @@ reflex_sidecar_install_all_blocking :: proc(s: ^Reflex_Sidecar_State) -> bool {
 	s.error_len = 0
 	s.status = .Downloading
 	s.download_progress = 0.05
+	reflex_set_live_pct(3, on_tick)
 
-	// 1. Install signed `diri-reflex` binary if not already bundled or installed.
+	// 1. Install or upgrade signed `diri-reflex` binary if missing or older than REFLEX_TESTED_VERSION.
 	bin, has_bin := reflex_sidecar_discover_binary("", context.temp_allocator)
-	if !has_bin {
+	need_bin := !has_bin || s.outdated
+	if need_bin {
+		// Gracefully stop any running older daemon before swapping the binary in place.
+		if sock := reflex_default_socket_path(context.temp_allocator); len(sock) > 0 && os.exists(sock) {
+			_, _ = reflex_rpc_call("reflex.shutdown", "{}", sock, context.temp_allocator)
+			time.sleep(150 * time.Millisecond)
+		}
 		bcfg := reflex_default_download_config()
 		if len(bcfg.url) == 0 || len(bcfg.sha256) != 64 {
 			reflex_set_error(s, "Reflex download isn't published yet.")
@@ -658,18 +761,19 @@ reflex_sidecar_install_all_blocking :: proc(s: ^Reflex_Sidecar_State) -> bool {
 	} else {
 		s.binary_path_len = reflex_copy_buf(s.binary_path_buf[:], bin)
 	}
+	reflex_set_live_pct(12, on_tick)
 
-	// 2. Install compact W8A16 INT8 model bundle if not already present.
-	if !reflex_models_present() {
+	// 2. Install or upgrade compact W8A16 INT8 (vision + text) model bundle if missing or upgrading.
+	if !reflex_models_present() || (s.outdated && !reflex_models_int8_complete()) {
 		s.status = .Downloading
 		s.install_in_flight = true
-		s.download_progress = 0.45
+		s.download_progress = 0.15
 		mcfg := reflex_default_model_download_config()
 		if len(mcfg.url) == 0 || len(mcfg.sha256) != 64 {
 			reflex_set_error(s, "Model download isn't published yet.")
 			return false
 		}
-		if !reflex_model_download_blocking(s, mcfg) {
+		if !reflex_model_download_blocking(s, mcfg, on_tick) {
 			return false
 		}
 	} else {
@@ -678,8 +782,11 @@ reflex_sidecar_install_all_blocking :: proc(s: ^Reflex_Sidecar_State) -> bool {
 
 	// 3. Bring up the idle-sleeping daemon (2 MB RSS until first visual call).
 	s.download_progress = 0.95
+	reflex_set_live_pct(96, on_tick)
 	_ = reflex_sidecar_ensure_daemon("", bin)
 	s.download_progress = 1.0
+	reflex_set_live_pct(100, on_tick)
+	s.outdated = false
 	s.install_in_flight = false
 	s.error_len = 0
 	s.status = .Ready
@@ -763,7 +870,7 @@ test_reflex_sidecar_atomic_download_and_fallback :: proc(t: ^testing.T) {
 
 	// 2. Build deterministic fixture archive containing fake `diri-reflex`.
 	fake_bin := fmt.tprintf("%s/%s", src_dir, REFLEX_BINARY_NAME)
-	script := "#!/bin/sh\nif [ \"$1\" = \"--version\" ]; then echo \"diri-reflex 0.1.0\"; exit 0; fi\nexit 0\n"
+	script := fmt.tprintf("#!/bin/sh\nif [ \"$1\" = \"--version\" ]; then echo \"diri-reflex %s\"; exit 0; fi\nexit 0\n", REFLEX_TESTED_VERSION)
 	testing.expect(t, os.write_entire_file(fake_bin, transmute([]u8)script) == nil)
 	_ = os.chmod(fake_bin, os.perm_number(0o700))
 
@@ -801,7 +908,7 @@ test_reflex_sidecar_atomic_download_and_fallback :: proc(t: ^testing.T) {
 	})
 	testing.expect(t, ok_good, "valid reflex archive must install")
 	testing.expect_value(t, st.status, Reflex_Sidecar_Status.Ready)
-	testing.expect_value(t, reflex_sidecar_version(&st), "0.1.0")
+	testing.expect_value(t, reflex_sidecar_version(&st), REFLEX_TESTED_VERSION)
 	testing.expect(t, !st.outdated)
 
 	entries, derr := os.read_all_directory_by_path(bin_dir, context.temp_allocator)
