@@ -412,8 +412,10 @@ mention_pill_measure :: proc(full: string, t: Mention_Token, body_pt: f32, style
 	lbl := mention_pill_display_text(full, t, context.temp_allocator)
 	tw := measure_text(lbl, chip_pt, style)
 	btn_d := with_close ? max(16.0, h - MENTION_PILL_X_INSET * 2.0) : f32(0)
-	// Hover × replaces the leading icon in place, so every pill keeps clean symmetric padding.
-	pill_w := MENTION_PILL_PAD_L + icon_sz + MENTION_PILL_ICON_GAP + tw + MENTION_PILL_PAD_R
+	// Concentric left endcap: circle sits at (inset, inset) with radius = h*0.5 - inset,
+	// so top, bottom, and left gaps are identically MENTION_PILL_X_INSET.
+	lead_w := with_close ? (MENTION_PILL_X_INSET + btn_d + 3.5) : (h * 0.5 + icon_sz * 0.5 + MENTION_PILL_ICON_GAP)
+	pill_w := lead_w + tw + MENTION_PILL_PAD_R
 	return Mention_Pill_Metrics{
 		pill_w  = pill_w,
 		advance = pill_w + MENTION_PILL_GAP_X * 2.0,
@@ -611,11 +613,14 @@ draw_fluid_mention_chip :: proc(
 	pill_r = Rect{slot_x + gap_l, cy - m.h * 0.5, m.pill_w, m.h}
 	rad := m.h * 0.5
 
-	icx := pill_r.x + MENTION_PILL_PAD_L + m.icon_sz * 0.5
+	// Exact left-endcap center: (pill_r.x + h/2, pill_r.y + h/2) so the hover × circle
+	// (inset by MENTION_PILL_X_INSET on left, top, and bottom) is strictly concentric with the pill.
+	icx := pill_r.x + m.h * 0.5
+	icy := pill_r.y + m.h * 0.5
 	if with_close {
 		x_r = Rect{
-			max(pill_r.x + MENTION_PILL_X_INSET, icx - m.btn_d * 0.5),
-			pill_r.y + (pill_r.h - m.btn_d) * 0.5,
+			pill_r.x + MENTION_PILL_X_INSET,
+			pill_r.y + MENTION_PILL_X_INSET,
 			m.btn_d,
 			m.btn_d,
 		}
@@ -626,26 +631,27 @@ draw_fluid_mention_chip :: proc(
 	bg, ic := mt_pill_colors(t, th, pill_hov)
 	draw_rect(dl, pill_r, bg, rad)
 
-	// Leading icon at rest; replaced in-place by × on chip hover.
+	// Leading icon at rest; replaced in-place by concentric × on chip hover.
 	if pill_hov {
 		if x_hov {
 			draw_rect(dl, x_r, th.active_fill, m.btn_d * 0.5)
 		}
 		x_col := x_hov ? th.text : th.text_secondary
-		draw_ui_icon(dl, .X_Close, x_r.x + x_r.w * 0.5, x_r.y + x_r.h * 0.5, 9.5, x_col)
+		draw_ui_icon(dl, .X_Close, icx, icy, 9.5, x_col)
 	} else {
 		switch t.kind {
-		case .File:    draw_ui_icon(dl, .File_06, icx, cy, m.icon_sz, ic)
-		case .Thread:  draw_ui_icon(dl, .Message_Chat_Circle, icx, cy, m.icon_sz, ic)
-		case .Project: draw_ui_icon(dl, .Folder, icx, cy, m.icon_sz, ic)
-		case .PR:      draw_ui_icon(dl, .Git_Branch_02, icx, cy, m.icon_sz, ic)
-		case .Agent:   draw_agent_logo(dl, t.model.logo_id, icx, cy, m.icon_sz, ic)
+		case .File:    draw_ui_icon(dl, .File_06, icx, icy, m.icon_sz, ic)
+		case .Thread:  draw_ui_icon(dl, .Message_Chat_Circle, icx, icy, m.icon_sz, ic)
+		case .Project: draw_ui_icon(dl, .Folder, icx, icy, m.icon_sz, ic)
+		case .PR:      draw_ui_icon(dl, .Git_Branch_02, icx, icy, m.icon_sz, ic)
+		case .Agent:   draw_agent_logo(dl, t.model.logo_id, icx, icy, m.icon_sz, ic)
 		}
 	}
 
 	// Caption label (stepped down from body text, matching Fluid ComboboxChip).
 	lbl := mention_pill_display_text(full, t, context.temp_allocator)
-	lbl_x := pill_r.x + MENTION_PILL_PAD_L + m.icon_sz + MENTION_PILL_ICON_GAP
+	lead_w := with_close ? (MENTION_PILL_X_INSET + m.btn_d + 3.5) : (m.h * 0.5 + m.icon_sz * 0.5 + MENTION_PILL_ICON_GAP)
+	lbl_x := pill_r.x + lead_w
 	if len(lbl) > 0 {
 		draw_text_centered_y(dl, lbl, lbl_x, pill_r, m.chip_pt, text_col, style)
 	}

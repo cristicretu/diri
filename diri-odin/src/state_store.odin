@@ -208,12 +208,14 @@ Store_Thread :: struct {
 	last_provider:           string,
 	claude_sid:              string,
 	codex_sid:               string,
+	suggestion:              string, // client only, for the last completed reply
 	gemini_sid:              string,
 	running:                 bool,
 	pinned:                  bool,
 	archived:                bool,
 	named:                   bool, // the person chose the title (session_rename.odin): nothing else changes it
 	last_error:              string,
+	gemini_retrying:         bool, // waiting for Gemini to resume
 	updated_at:              i64,
 	parent_synced_msg_count: int,
 	// Reactive Event Engine routing & provenance taint state
@@ -322,6 +324,7 @@ store_thread_destroy :: proc(t: ^Store_Thread) {
 	delete(t.last_provider)
 	delete(t.claude_sid)
 	delete(t.codex_sid)
+	delete(t.suggestion)
 	delete(t.gemini_sid)
 	delete(t.last_error)
 	delete(t.event_route_id)
@@ -602,6 +605,7 @@ store_state_write_json :: proc(sb: ^strings.Builder, s: ^Store_State, include_ru
 		if t.named do strings.write_string(sb, ",\"named\":true")
 		strings.write_string(sb, ",\"last_error\":")
 		json_write_str(sb, t.last_error)
+		if include_running && t.gemini_retrying do strings.write_string(sb, `,"gemini_retrying":true`)
 		fmt.sbprintf(sb, ",\"updated_at\":%d", t.updated_at)
 		if t.parent_synced_msg_count > 0 {
 			fmt.sbprintf(sb, ",\"parent_synced_msg_count\":%d", t.parent_synced_msg_count)
@@ -907,6 +911,7 @@ store_state_parse_obj :: proc(root: json.Object, out: ^Store_State) -> bool {
 						pinned        = json_obj_bool(tobj, "pinned", false),
 						archived      = json_obj_bool(tobj, "archived", false),
 						named         = json_obj_bool(tobj, "named", false),
+						gemini_retrying         = json_obj_bool(tobj, "gemini_retrying", false),
 						last_error              = strings.clone(json_obj_str(tobj, "last_error", "")),
 						updated_at              = json_obj_i64(tobj, "updated_at", 0),
 						parent_synced_msg_count = json_obj_int(tobj, "parent_synced_msg_count", 0),

@@ -87,7 +87,9 @@ zt_state_json :: proc(home, img: string) -> string {
 	fmt.sbprintf(&b, `{{"id":"t-zoom","group_idx":0,"title":"Agent lineup","cwd":"%s","model_id":"claude-opus-5-5","last_provider":"claude","running":false,"updated_at":%d,"messages":[`, home, diri_now_unix())
 	strings.write_string(&b, `{"from_user":true,"model_id":"claude-opus-5-5","text":"Can the lineup image be tighter on the left?","attachments":[`)
 	json_write_str(&b, img)
-	strings.write_string(&b, `],"steps":[]},{"from_user":false,"model_id":"claude-opus-5-5","text":"Yes. The first figure sits 40 px further from the edge than the last one; trimming that margin centres the row.","steps":[]}]}]}`)
+	strings.write_string(&b, `],"steps":[]},{"from_user":false,"model_id":"claude-opus-5-5","text":`)
+	json_write_str(&b, fmt.tprintf("Here’s the [original](https://example.com/lineup.png).\n\n![Agent lineup](%s)", img))
+	strings.write_string(&b, `,"steps":[]}]}]}`)
 	return strings.to_string(b)
 }
 
@@ -180,6 +182,27 @@ test_attachment_zoom_flight :: proc(t: ^testing.T) {
 	testing.expectf(t, close_frames > 6, "the way back animates too (%d frames)", close_frames)
 	_, seen = zt_find(14)
 	testing.expect(t, !seen, "nothing of it left after closing")
+
+	// A rendered Markdown image uses the same modal. The ordinary link stays a link
+	// even though its destination also ends in .png.
+	zt_settle()
+	found_link, found_image := false, false
+	for lk in g_app.words_wi.links[:g_app.words_wi.link_count] {
+		if lk.url == "https://example.com/lineup.png" do found_link = lk.image.w == 0
+		if lk.url == img && lk.image.w > 0 {
+			found_image = true
+			cx, cy = lk.r.x + lk.r.w * 0.5, lk.r.y + lk.r.h * 0.5
+		}
+	}
+	testing.expect(t, found_link, "a text link stays a link")
+	if !testing.expect(t, found_image, "the reply image is clickable") do return
+	zt_frame({Event{kind = .Mouse_Move, x = cx, y = cy}, Event{kind = .Mouse_Down, x = cx, y = cy}})
+	zt_settle(60)
+	testing.expect(t, zoom_is_open() && g_zoom.path == img && g_zoom.key & ZOOM_KEY_KIND == ZOOM_KEY_MARKDOWN)
+	zt_shot("reply-open")
+	zt_frame({Event{kind = .Key_Down, key = .Escape}})
+	zt_settle(60)
+	testing.expect(t, !g_zoom.active, "back to the chat")
 
 	// A composer attachment opens the same way (shown in the light theme); its remove badge isn't part of it.
 	toggle_dark_mode(&g_app)

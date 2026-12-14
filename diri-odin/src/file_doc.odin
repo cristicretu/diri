@@ -122,19 +122,53 @@ fd_edit_free :: proc(d: ^File_Doc, e: ^Fd_Edit) {
 }
 
 FILE_IMAGE_EXTS :: [?]string{"png", "jpg", "jpeg", "gif", "webp", "bmp", "tif", "tiff", "heic", "heif", "ico", "icns", "svg", "pdf"}
+FILE_HTML_EXTS  :: [?]string{"html", "htm"}
+FILE_VIDEO_EXTS :: [?]string{"mp4", "mov", "m4v", "webm", "mkv", "avi", "ogv", "mpg", "mpeg", "wmv", "flv", "3gp"}
+
+@(private = "file")
+file_ext_lower :: proc(path: string, buf: []u8) -> (string, bool) {
+	dot := strings.last_index_byte(path, '.')
+	slash := max(strings.last_index_byte(path, '/'), strings.last_index_byte(path, '\\'))
+	if dot <= slash + 1 do return "", false
+	ext := path[dot + 1:]
+	if len(ext) == 0 || len(ext) > len(buf) do return "", false
+	for i in 0 ..< len(ext) do buf[i] = (ext[i] >= 'A' && ext[i] <= 'Z') ? ext[i] + 32 : ext[i]
+	return string(buf[:len(ext)]), true
+}
 
 file_is_image_path :: proc(path: string) -> bool {
-	dot := strings.last_index_byte(path, '.')
-	if dot < 0 || strings.last_index_byte(path, '/') > dot do return false
-	ext := path[dot + 1:]
-	if len(ext) > 8 do return false
 	buf: [8]u8
-	for i in 0 ..< len(ext) do buf[i] = (ext[i] >= 'A' && ext[i] <= 'Z') ? ext[i] + 32 : ext[i]
-	for e in FILE_IMAGE_EXTS do if string(buf[:len(ext)]) == e do return true
+	low, ok := file_ext_lower(path, buf[:])
+	if !ok do return false
+	for e in FILE_IMAGE_EXTS do if low == e do return true
 	return false
 }
 
-@(private = "file")
+file_is_html_path :: proc(path: string) -> bool {
+	buf: [8]u8
+	low, ok := file_ext_lower(path, buf[:])
+	if !ok do return false
+	for e in FILE_HTML_EXTS do if low == e do return true
+	return false
+}
+
+file_is_video_path :: proc(path: string) -> bool {
+	buf: [8]u8
+	low, ok := file_ext_lower(path, buf[:])
+	if !ok do return false
+	for e in FILE_VIDEO_EXTS do if low == e do return true
+	return false
+}
+
+// Local HTML pages and videos launch in the system's default app (browser / video player)
+// instead of opening in the Files pane. An explicit line reference in an HTML file still
+// opens in the code editor at that line.
+file_opens_externally :: proc(path: string, line: i32 = 0) -> bool {
+	if file_is_video_path(path) do return true
+	if line == 0 && file_is_html_path(path) do return true
+	return false
+}
+
 fd_looks_binary :: proc(data: []u8) -> bool {
 	n := min(len(data), 8000)
 	for i in 0 ..< n do if data[i] == 0 do return true

@@ -300,7 +300,7 @@ composer_paste_chips_draw :: proc(dl: ^Draw_List, box: Rect, y_off: f32, th: ^Th
 		} else {
 			draw_ui_icon(dl, .File_06, xr.x + btn_d * 0.5, mid_y, 11.5, th.text_muted)
 		}
-		draw_text_ellipsized(dl, paste_chip_label(c), pr.x + 25.0, pr, max(20.0, pr.w - 48.0), 12.0, th.text, .Regular)
+		draw_text_ellipsized(dl, paste_chip_label(c), pr.x + 26.0, pr, max(20.0, pr.w - 49.0), 12.0, th.text, .Regular)
 
 		// Chevron indicates collapsible preview.
 		draw_chevron_down(dl, pr.x + pr.w - 14.0, mid_y, p_hov && !x_hov ? th.text : th.text_muted, expanded)

@@ -709,6 +709,7 @@ daemon_append_turn :: proc(d: ^Daemon, th: ^Store_Thread, spec: Model_Spec, prom
 	}
 	delete(th.last_error)
 	th.last_error = ""
+	th.gemini_retrying = false
 	limit_on_launch(th) // usage_limit.odin
 	auto_resume_on_launch(th) // auto_resume.odin
 	now := diri_now_unix()
@@ -905,8 +906,11 @@ daemon_launch_thread_turn :: proc(
 	} else if spec.provider == .Codex {
 		codex_server_job_begin(d, &d.jobs[len(d.jobs) - 1], spec, effective_prompt, acp_fresh, cwd, attachments, perm_mode_for_thread(&d.state, th))
 	} else if stdin_prompt {
-		_ = ask_job_send_prompt(&d.jobs[len(d.jobs) - 1], effective_prompt, turn_key)
-		if spec.provider == .Claude do _ = live_claude_ask_commands(&d.jobs[len(d.jobs) - 1]) // the "/" menu (agent_commands.odin)
+		job := &d.jobs[len(d.jobs) - 1]
+		job.live.suggest = spec.provider == .Claude && prompt_suggestion_enabled(d, th)
+		if job.live.suggest do _ = live_claude_ask_commands(job)
+		_ = ask_job_send_prompt(job, effective_prompt, turn_key)
+		if spec.provider == .Claude && !job.live.suggest do _ = live_claude_ask_commands(job)
 	}
 }
 
@@ -2239,6 +2243,9 @@ daemon_finish_job :: proc(d: ^Daemon, job: ^Daemon_Job) -> (drain_tid: string) {
 		daemon_save_state(d)
 		daemon_broadcast_done(d, th, job.msg_idx)
 		daemon_broadcast_state(d)
+		if job.exit_code == 0 && len(job.live.suggestion) > 0 && (job.acp == nil || job.acp.stop_reason == "end_turn") {
+			prompt_suggestion_emit(d, job, job.live.suggestion)
+		}
 		// Auto-drain next queued message ONLY after a natural turn completion
 		// (never immediately after user clicked Stop — queued items stay safely in the tray!).
 		if !job.stopped_by_user && !job.superseded_by_steer && len(th.queued) > 0 && th.limit.resume_at == 0 && th.auto.at == 0 {

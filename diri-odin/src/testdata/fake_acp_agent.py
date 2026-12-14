@@ -138,6 +138,19 @@ def main():
             if scenario == "full":
                 run_full()
                 send({"jsonrpc": "2.0", "id": mid, "result": {"stopReason": "end_turn"}})
+            elif scenario in ("suggest", "withdraw"):
+                text("agent_message_chunk", "Ready.")
+                update({"sessionUpdate": "prompt_suggestions_update", "suggestions": [
+                    {"prompt": [{"type": "resource_link", "uri": "file:///tmp/foo"}]},
+                    {"prompt": [{"type": "text", "text": "Run "}, {"type": "text", "text": "the tests"}]},
+                ]})
+                clear = {"sessionUpdate": "prompt_suggestions_update", "suggestions": []}
+                update(clear, sid="different")
+                send({"jsonrpc": "2.0", "method": "session/update", "params": {
+                    "sessionId": SID, "_meta": {"isReplay": True}, "update": clear}})
+                if scenario == "withdraw":
+                    update(clear)
+                send({"jsonrpc": "2.0", "id": mid, "result": {"stopReason": "end_turn"}})
             elif scenario == "autoperm":
                 send({"jsonrpc": "2.0", "id": "perm-a", "method": "session/request_permission", "params": {
                     "sessionId": SID, "toolCall": {"toolCallId": "p1", "title": "Edit a.txt", "kind": "edit"},

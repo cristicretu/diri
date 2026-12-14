@@ -687,10 +687,9 @@ Composer_Queue_Row_Hit :: struct {
 }
 
 Composer_Followup_Hit :: struct {
-	followup_r:    Rect, // Queue / Steer icon button beside Stop when running with draft text
-	tray_r:        Rect, // Queued messages tray docked directly above composer
-	rows:          [MAX_VISIBLE_QUEUED]Composer_Queue_Row_Hit,
-	row_count:     int,
+	tray_r:    Rect, // Queued messages tray docked directly above composer
+	rows:      [MAX_VISIBLE_QUEUED]Composer_Queue_Row_Hit,
+	row_count: int,
 }
 
 composer_queue_tray_height :: proc(queued_count: int) -> f32 {
@@ -1037,7 +1036,6 @@ draw_ff_input_message :: proc(
 	g := composer_geom(r, tier, measure_text(mode_label, 12.5, .Regular))
 	box := g.box
 	btn_h := g.btn_h
-	by := g.by
 	level := th.dark ? 2 : 3
 	rad := COMPOSER_RADIUS
 	if th.dark {
@@ -1115,27 +1113,13 @@ draw_ff_input_message :: proc(
 		}
 	}
 
-	// Right-hand buttons inside the box: only Send/Stop (plus Queue/Steer while running with a draft).
+	// Single right-hand button inside the box: Send (idle), Stop (running + empty), or
+	// Steer/Queue (running + draft). Keeping one slot means drafts never rewrap when a turn starts or ends.
+	_ = out_followup_hit
 	has_text := field.len > 0 || field.marked_len > 0 || len(attachments) > 0 || (field == &g_app.composer_field && g_paste_chips.n > 0)
 	send_r = g.send
 	left_edge_x := send_r.x
 	text_x := box.x + composer_text_inset_l(btn_h)
-
-	if out_followup_hit != nil {
-		out_followup_hit.followup_r = {}
-	}
-	if is_running && out_followup_hit != nil && has_text {
-		// Round icon button beside Stop: what Enter does with the draft (⌘-click does the other).
-		f_r := Rect{left_edge_x - 6.0 - btn_h, by, btn_h, btn_h}
-		out_followup_hit.followup_r = f_r
-		f_hov := !blocked && rect_contains(f_r, mx, my)
-		draw_rect(dl, f_r, f_hov ? th.active_fill : th.hover_fill, btn_h * 0.5)
-		draw_ui_icon(dl, followup_mode == .Steer ? .Corner_Up_Right : .List_Plus, f_r.x + btn_h * 0.5, f_r.y + btn_h * 0.5, 15.0, f_hov ? th.text : th.text_secondary)
-		left_edge_x = f_r.x
-	}
-	if field == &g_app.composer_field {
-		g_composer_footer.right_inset = box.x + box.w - left_edge_x + COMPOSER_TEXT_GAP // composer_split.odin
-	}
 
 	// The draft: its first line centred on the buttons when it is one line, growing upwards from there.
 	// Laid out at the height the box is heading for, so a growing box slides the lines up rather than
@@ -1161,15 +1145,18 @@ draw_ff_input_message :: proc(
 		draw_ff_multiline_input(dl, input_r, field, placeholder, focused, th, out_ime_rect)
 	}
 
-	// Send, or Stop while the agent runs: Stop is in ink, not the accent; it is on screen for the
-	// whole turn and shouldn't be the loudest thing in the window.
+	// Single right-hand button: Stop while running with an empty draft (in ink so it stays calm
+	// across the turn; Esc stops even with a draft), Steer/Queue while running with a draft, or Send when idle.
 	s_hov := !blocked && rect_contains(send_r, mx, my)
 	sr := rect_scale_center(send_r, send_scale)
-	if is_running {
+	if is_running && !has_text {
 		s_bg := s_hov ? mix_rgb(th.text, surface_color(th, level), 0.12, 1.0) : th.text
 		draw_rect(dl, sr, s_bg, sr.h * 0.5)
 		sq: f32 = 9.0
 		draw_rect(dl, Rect{send_r.x + (btn_h - sq) * 0.5, send_r.y + (btn_h - sq) * 0.5, sq, sq}, surface_color(th, level), 2.0)
+	} else if is_running && has_text {
+		draw_rect(dl, sr, th.primary_bg, sr.h * 0.5)
+		draw_ui_icon(dl, followup_mode == .Steer ? .Corner_Up_Right : .List_Plus, send_r.x + btn_h * 0.5, send_r.y + btn_h * 0.5, 15.0, th.primary_fg)
 	} else {
 		s_bg := has_text ? th.primary_bg : (s_hov ? th.active_fill : th.hover_fill)
 		s_fg := has_text ? th.primary_fg : th.text_muted

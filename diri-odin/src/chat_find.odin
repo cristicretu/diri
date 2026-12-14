@@ -235,6 +235,9 @@ find_plain_md :: proc(src: string, allocator := context.temp_allocator) -> strin
 				r := doc.table_cell_spans[k]
 				spans(&sb, doc.spans[r.start:r.start + r.count])
 			}
+		case .Visual:
+			vd := visual_parse_lines(doc.code_lines[blk.line_start:blk.line_start + blk.line_count], blk.fence_open, context.temp_allocator)
+			if len(vd.title) > 0 do strings.write_string(&sb, vd.title)
 		case .Math_Block, .Image, .Thematic_Break:
 		}
 		if strings.builder_len(sb) > start do strings.write_byte(&sb, '\n')

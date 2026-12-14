@@ -60,6 +60,7 @@ chat_msg_height_key :: proc(m: ^Store_Message, col_w, body_pt: f32, live_run, st
 	h = mix(h, live_run ? 5 : 7)
 	h = mix(h, steps_open ? 11 : 13)
 	h = mix(h, u64(len(m.asked)) * 17) // answered-question rows (ask_ui.odin)
+	h = mix(h, visual_state_rev()) // Source/Visual toggle on inline visual cards (visual_render.odin)
 	return h | 1 // never 0, so 0 means "not measured"
 }
 

@@ -351,6 +351,11 @@ msg_rail_md_spans :: proc(src: string, allocator := context.temp_allocator) -> [
 					push_spans(&out, &prev_ws, &total_bytes, doc.spans[r.start:r.start + r.count], {}, allocator)
 				}
 			}
+		case .Visual:
+			vd := visual_parse_lines(doc.code_lines[blk.line_start:blk.line_start + blk.line_count], blk.fence_open, context.temp_allocator)
+			lbl := len(vd.title) > 0 ? vd.title : "Visual"
+			push_sep(&out, &prev_ws, &total_bytes)
+			push_span(&out, &prev_ws, &total_bytes, strings.clone(lbl, allocator), {}, allocator)
 		case .Image:
 			if len(blk.lang) > 0 {
 				push_sep(&out, &prev_ws, &total_bytes)

@@ -246,13 +246,15 @@ tips_composer :: proc(app: ^App_State, attach_r, mode_r, send_r: Rect, comp: Com
 	loc := app.locale
 	if !dict_active(&g_cvoice.dict) do tip(attach_r, tr(loc, .Tip_Attach))
 	if !behavior_is_open(&app.beh, ID_MODE_MENU) do tip(mode_r, tr(loc, .Tip_Model))
-	if comp.stop {
+	has_draft := app.composer_field.len > 0 || app.composer_field.marked_len > 0 || len(app.composer_attachments) > 0
+	if comp.stop && !has_draft {
 		tip(send_r, tr(loc, .Tip_Stop), "Esc")
+	} else if comp.busy && has_draft {
+		tip(send_r, tr(loc, comp.mode == .Steer ? .Tip_Steer : .Tip_Queue), "↵")
 	} else {
 		tip(send_r, tr(loc, .Tip_Send), "↵")
 	}
 	fh := &app.composer_followup_hit
-	tip(fh.followup_r, tr(loc, comp.mode == .Steer ? .Tip_Steer : .Tip_Queue), "↵")
 	for i in 0 ..< fh.row_count {
 		row := fh.rows[i]
 		tip(row.steer_r, tr(loc, comp.busy ? .Tip_Steer : .Tip_Send), "", i)
@@ -270,7 +272,7 @@ tips_composer :: proc(app: ^App_State, attach_r, mode_r, send_r: Rect, comp: Com
 // Tooltip text in the app's locale, for code where `tr` is shadowed by a local.
 tip_tr :: proc(id: Str_Id) -> string {return tr(g_app.locale, id)}
 
-DIFF_SCOPE_TIPS := [3]Str_Id{.Tip_Diff_Turn, .Tip_Diff_Uncommitted, .Tip_Diff_Branch}
+DIFF_SCOPE_TIPS := [4]Str_Id{.Tip_Diff_Turn, .Tip_Diff_Uncommitted, .Tip_Diff_Branch, .Tip_Diff_Commits}
 
 // Browser tab toolbar.
 tips_browser :: proc(geom: Browser_Toolbar_Geom, loading, blocked: bool) {

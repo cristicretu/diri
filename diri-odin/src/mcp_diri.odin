@@ -2229,13 +2229,13 @@ mcp_build_initialize_result_json :: proc(client_version: string, allocator := co
 	ver := len(client_version) > 0 ? client_version : MCP_PROTOCOL_DEFAULT
 	// In the model's context on every turn of every session: keep it short and the same bytes each
 	// time. Codex shows only the first 250 characters, so the abilities come first.
-	instructions := "Diri is the app you are running in. These tools open, read, message, wait for and close its agent sessions and terminals, @tag another model (diri_tag_agent), run agents later or on repeat (diri_schedule_agent), start one when something happens in Slack, GitHub or another app (diri_create_route), open browser tabs, edit notes and see what the user has open beside you (diri_whoami). Use them without asking when the user wants any of this."
+	instructions := "Diri runs your session. Tools manage sessions/terminals, @tag models (diri_tag_agent), schedule runs (diri_schedule_agent), react to Slack/GitHub (diri_create_route), open browsers, edit notes, and inspect panes (diri_whoami). For charts/KPIs/comparisons/timelines/flows, emit ```visual (<card>,<metrics>/<stat>,<bars>/<bar>,<line>/<series>,<spark>,<progress>,<kv>,<steps>,<flow>,<compare>,<callout>; read diri://visual-guide for syntax)."
 
 	sb: strings.Builder
 	strings.builder_init(&sb, allocator)
 	strings.write_string(&sb, "{\"protocolVersion\":")
 	json_write_str(&sb, ver)
-	strings.write_string(&sb, ",\"capabilities\":{\"tools\":{}},\"serverInfo\":{\"name\":")
+	strings.write_string(&sb, ",\"capabilities\":{\"tools\":{},\"resources\":{}},\"serverInfo\":{\"name\":")
 	json_write_str(&sb, MCP_SERVER_NAME)
 	strings.write_string(&sb, ",\"version\":")
 	json_write_str(&sb, MCP_SERVER_VERSION)
@@ -2331,6 +2331,23 @@ mcp_handle_jsonrpc_line :: proc(
 		if !has_id do return "", false
 		tools_json := mcp_build_tools_list_json(context.temp_allocator)
 		return mcp_jsonrpc_success(id_val, has_id, tools_json, allocator), true
+
+	case "resources/list":
+		if !has_id do return "", false
+		return mcp_jsonrpc_success(id_val, has_id, `{"resources":[{"uri":"diri://visual-guide","name":"Inline visual syntax","description":"Tag syntax for visual fenced blocks rendered natively by Diri.","mimeType":"text/plain"}]}`, allocator), true
+
+	case "resources/read":
+		if !has_id do return "", false
+		uri := has_params_obj ? json_obj_str(params_obj, "uri", "") : ""
+		if uri != "diri://visual-guide" {
+			return mcp_jsonrpc_error(id_val, has_id, -32602, "Unknown resource URI", allocator), true
+		}
+		sb: strings.Builder
+		strings.builder_init(&sb, context.temp_allocator)
+		strings.write_string(&sb, `{"contents":[{"uri":"diri://visual-guide","mimeType":"text/plain","text":`)
+		json_write_str(&sb, visual_prompt_text())
+		strings.write_string(&sb, `}]}`)
+		return mcp_jsonrpc_success(id_val, has_id, strings.to_string(sb), allocator), true
 
 	case "tools/call":
 		if !has_id do return "", false

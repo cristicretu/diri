@@ -99,6 +99,9 @@ Live :: struct {
 	msgs:      [dynamic]Live_Msg,
 	tools:     [dynamic]string, // the main agent's open tool calls (Claude)
 	children:  [dynamic]string, // threads of running subagents (Codex)
+	suggest: bool, // requested native suggestions at initialization
+	await_suggestion: bool, // Claude sent a successful result for this turn
+	suggestion: string, // pending until the reply is delivered
 	steer_was: bool, // last `steer_ok` the apps were told
 }
 
@@ -115,6 +118,7 @@ live_msg_destroy :: proc(m: ^Live_Msg) {
 live_destroy :: proc(l: ^Live) {
 	for &m in l.msgs do live_msg_destroy(&m)
 	delete(l.msgs)
+	delete(l.suggestion)
 	for s in l.tools do delete(s)
 	delete(l.tools)
 	for s in l.children do delete(s)
@@ -369,6 +373,9 @@ live_send :: proc(d: ^Daemon, tidx: int, spec: Model_Spec, prompt, cwd: string, 
 		live_msg_destroy(&m)
 		return false
 	}
+	l.await_suggestion = false
+	delete(l.suggestion)
+	l.suggestion = ""
 	fam_turn_started(th, turn_by)
 	m.idx = daemon_append_turn(d, th, spec, prompt, cwd, atts, {}, false, prompt_at)
 	th.running = true
@@ -386,6 +393,9 @@ live_send :: proc(d: ^Daemon, tidx: int, spec: Model_Spec, prompt, cwd: string, 
 @(private = "file")
 live_point_at :: proc(d: ^Daemon, th: ^Store_Thread, job: ^Daemon_Job, idx: int) {
 	now := diri_now_unix()
+	job.live.await_suggestion = false
+	delete(job.live.suggestion)
+	job.live.suggestion = ""
 	job.msg_idx = idx
 	job.got_text_delta, job.need_para_break, job.had_tool_steps = false, false, false
 	job.turn_text_start, job.tool_step_count, job.duration_ms = 0, 0, 0
@@ -596,12 +606,12 @@ live_tick :: proc(d: ^Daemon, job: ^Daemon_Job) {
 		done := false
 		switch l.way {
 		case .Claude_Stdin: done = l.bg == 0
-		case .Codex_Turn:   done = len(l.children) == 0
+		case .Codex_Turn:   done = len(l.children) == 0 && (job.codex == nil || job.codex.sample_id == 0)
 		case .Acp_Prompt, .None: // its open request says when
 		}
 		if done do l.idle_ms = now
 	}
-	if l.idle_ms > 0 && job.stdin_fd > 0 && now - l.idle_ms >= LIVE_IDLE_CLOSE_MS {
+	if l.idle_ms > 0 && job.stdin_fd > 0 && now - l.idle_ms >= (l.await_suggestion ? 5000 : LIVE_IDLE_CLOSE_MS) {
 		if job.codex != nil do codex_server_close(job)
 		else do ask_job_close_stdin(job)
 		daemon_broadcast_state(d)
@@ -627,6 +637,7 @@ live_control :: proc(job: ^Daemon_Job, kind, request: string) -> bool {
 
 // Asks the CLI for its commands and skills (agent_commands.odin); its answer is a control_response.
 live_claude_ask_commands :: proc(job: ^Daemon_Job) -> bool {
+	if job.live.suggest do return live_control(job, "init", `{"subtype":"initialize","promptSuggestions":true}`)
 	return live_control(job, "init", `{"subtype":"initialize"}`)
 }
 
@@ -681,6 +692,18 @@ live_claude_line :: proc(d: ^Daemon, job: ^Daemon_Job, line: string) -> bool {
 	}
 	content, _ := sub(obj, "message")["content"].(json.Array)
 	switch json_obj_str(obj, "type", "") {
+	case "prompt_suggestion":
+		if l.await_suggestion && live_unread(job) == 0 {
+			l.await_suggestion = false
+			s := json_obj_str(obj, "suggestion", "")
+			if l.idle {
+				prompt_suggestion_emit(d, job, s)
+				if l.bg == 0 do ask_job_close_stdin(job)
+			} else {
+				l.suggestion = strings.clone(prompt_suggestion_text(s))
+			}
+		}
+		return true
 	case "control_response":
 		r := sub(obj, "response")
 		if strings.has_prefix(json_obj_str(r, "request_id", ""), "diri-init-") {
@@ -723,6 +746,9 @@ live_claude_line :: proc(d: ^Daemon, job: ^Daemon_Job, line: string) -> bool {
 		if !l.ready && json_obj_str(sub(obj, "origin"), "kind", "") == "task-notification" && (l.replay_ms == 0 || json_obj_int(obj, "num_turns", 1) == 0) do return true
 		uuids, _ := obj["user_message_uuids"].(json.Array)
 		for v in uuids do if s, is_s := v.(json.String); is_s do _ = live_taken(d, job, s)
+		l.await_suggestion = l.suggest && !job.stopped_by_user && !job.limit.hit && live_unread(job) == 0 &&
+		                     json_obj_str(obj, "subtype", "") == "success" && !json_obj_bool(obj, "is_error", false) &&
+		                     json_obj_str(sub(obj, "origin"), "kind", "") != "task-notification"
 	case "system":
 		switch json_obj_str(obj, "subtype", "") {
 		case "init":
@@ -748,7 +774,7 @@ live_claude_keeps :: proc(job: ^Daemon_Job, line: string) -> bool {
 	l := &job.live
 	if l.way != .Claude_Stdin || !l.ready || job.limit.hit || job.stopped_by_user do return false
 	if live_unread(job) > 0 do return true
-	return l.bg > 0 && !strings.contains(line, `"is_error":true`)
+	return l.await_suggestion || l.bg > 0 && !strings.contains(line, `"is_error":true`)
 }
 
 // After a `result` line was applied to the reply.

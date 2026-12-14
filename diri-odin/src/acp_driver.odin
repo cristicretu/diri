@@ -83,6 +83,9 @@ Acp_Run :: struct {
 	prompt:         string, // prompt for a loaded session
 	fresh_prompt:   string, // prompt for a new session (carries the recent turns when resuming failed)
 	can_load:       bool,
+	can_continue:   bool, // agy 1.5+ accepts a follow-up session/prompt
+	continued:      bool, // one automatic continuation per user turn
+	model_replied:  bool, // current prompt only, excluding session/load replay
 	completed:      bool, // session/prompt answered
 	stop_reason:    string,
 	error:          string,
@@ -333,6 +336,7 @@ acp_job_begin :: proc(d: ^Daemon, job: ^Daemon_Job, prompt, fresh_prompt, cwd: s
 	r.fresh_prompt = strings.clone(len(fresh_prompt) > 0 ? fresh_prompt : prompt)
 	if tidx := store_find_thread(&d.state, job.thread_id); tidx >= 0 {
 		th := &d.state.threads[tidx]
+		job.live.suggest = prompt_suggestion_enabled(d, th)
 		if r.provider == .Gemini {
 			r.load_sid = strings.clone(th.gemini_sid) // also the ids `agy -p` wrote
 		} else if th.acp_agent == agent {
@@ -346,9 +350,10 @@ acp_job_begin :: proc(d: ^Daemon, job: ^Daemon_Job, prompt, fresh_prompt, cwd: s
 		// Diri's shared servers, the way every other agent gets them (mcpx_inject.odin).
 		if plan, has := mcpx_inject_plan(job.thread_id); has && len(r.mcp_exe) > 0 do r.mcp_shared = strings.clone(mcpx_acp_entries(&plan, r.mcp_exe))
 	}
+	suggestions := job.live.suggest ? `,"session":{"promptSuggestions":{}}` : ""
 	r.init_id = acp_request(job, "initialize", fmt.tprintf(
-		`{{"protocolVersion":%d,"clientCapabilities":{{"fs":{{"readTextFile":false,"writeTextFile":false}},"terminal":false}},"clientInfo":{{"name":"diri","title":"Diri","version":"%s"}}}}`,
-		ACP_PROTOCOL_VERSION, len(DIRI_BUILD_TAG) > 0 ? DIRI_BUILD_TAG : "dev",
+		`{{"protocolVersion":%d,"clientCapabilities":{{"fs":{{"readTextFile":false,"writeTextFile":false}},"terminal":false%s}},"clientInfo":{{"name":"diri","title":"Diri","version":"%s"}}}}`,
+		ACP_PROTOCOL_VERSION, suggestions, len(DIRI_BUILD_TAG) > 0 ? DIRI_BUILD_TAG : "dev",
 	))
 }
 
@@ -380,6 +385,9 @@ acp_send_prompt :: proc(job: ^Daemon_Job, text: string) -> bool {
 	strings.write_string(&sb, `,"prompt":[{"type":"text","text":`)
 	json_write_str(&sb, text)
 	strings.write_string(&sb, "}]}")
+	delete(job.live.suggestion)
+	job.live.suggestion = ""
+	r.model_replied = false
 	r.phase = .Prompt
 	r.quiet_ms = 0
 	r.prompt_id = acp_request(job, "session/prompt", strings.to_string(sb))
@@ -421,6 +429,7 @@ acp_new_turn :: proc(job: ^Daemon_Job) {
 	if r == nil do return
 	delete(r.error)
 	r.error = ""
+	r.continued = false
 	r.denied = false
 	acp_end_thought(r)
 }
@@ -550,6 +559,35 @@ acp_error_text :: proc(r: ^Acp_Run, eo: json.Object) -> string {
 }
 
 @(private = "file")
+gemini_model_replied :: proc(d: ^Daemon, r: ^Acp_Run, th: ^Store_Thread) {
+	r.model_replied = true
+	if th.gemini_retrying {
+		th.gemini_retrying = false
+		daemon_broadcast_state(d)
+	}
+}
+
+// agy ends a failed model call with a normal end_turn. A response in this prompt
+// rules out an unavailable model at startup. Continue on the same connection,
+// without replaying the user's request, attachments or previously executed tools.
+gemini_try_continue :: proc(d: ^Daemon, job: ^Daemon_Job, th: ^Store_Thread) -> bool {
+	r := job.acp
+	if r.provider != .Gemini || !r.can_continue || !r.model_replied || r.continued ||
+	   !gemini_model_missing(r.error) || !acp_takes_input(job) || job.stopped_by_user ||
+	   r.killed || len(r.perms) > 0 {
+		return false
+	}
+	if !acp_send_prompt(job, "continue") do return false
+	r.continued = true
+	delete(r.error)
+	r.error = ""
+	th.gemini_retrying = true
+	job.need_para_break = true
+	daemon_broadcast_state(d)
+	return true
+}
+
+@(private = "file")
 acp_on_response :: proc(d: ^Daemon, job: ^Daemon_Job, id: int, obj: json.Object) {
 	r := job.acp
 	eo, is_err := acp_obj(obj, "error")
@@ -564,6 +602,9 @@ acp_on_response :: proc(d: ^Daemon, job: ^Daemon_Job, id: int, obj: json.Object)
 		if v := json_obj_int(res, "protocolVersion", ACP_PROTOCOL_VERSION); v != ACP_PROTOCOL_VERSION {
 			acp_fail(job, fmt.tprintf("%s needs a newer version of Diri (protocol %d).", acp_agent_name(r), v))
 			return
+		}
+		if info, ok := acp_obj(res, "agentInfo"); ok && r.provider == .Gemini {
+			r.can_continue = semver_compare(json_obj_str(info, "version", ""), "1.5.0") >= 0
 		}
 		if caps, ok := acp_obj(res, "agentCapabilities"); ok do r.can_load = json_obj_bool(caps, "loadSession", false)
 		if len(r.load_sid) > 0 && r.can_load {
@@ -619,6 +660,8 @@ acp_on_response :: proc(d: ^Daemon, job: ^Daemon_Job, id: int, obj: json.Object)
 		acp_after_session(job)
 	case id == r.prompt_id && (r.phase == .Prompt || r.phase == .Closing):
 		live_take_all(d, job)
+		if !is_err && tidx >= 0 && json_obj_str(res, "stopReason", "") == "end_turn" &&
+		   gemini_try_continue(d, job, &d.state.threads[tidx]) { return }
 		r.completed = true
 		if is_err {
 			if len(r.error) == 0 do r.error = strings.clone(acp_error_text(r, eo))
@@ -683,6 +726,14 @@ acp_job_line :: proc(d: ^Daemon, job: ^Daemon_Job, line: string) {
 	if method == "session/update" && (r.phase == .Prompt || r.phase == .Closing) {
 		if sid := json_obj_str(params, "sessionId", ""); len(sid) > 0 && sid != r.session_id do return
 		upd, ok := acp_obj(params, "update")
+		if ok && json_obj_str(upd, "sessionUpdate", "") == "prompt_suggestions_update" {
+			meta, _ := acp_obj(params, "_meta")
+			if !job.live.suggest || json_obj_bool(meta, "isReplay", false) || r.cancel_at_ms > 0 do return
+			if len(r.session_id) == 0 || json_obj_str(params, "sessionId", "") != r.session_id do return
+			delete(job.live.suggestion)
+			job.live.suggestion = strings.clone(acp_suggestion_text(upd))
+			return
+		}
 		if ok do acp_on_update(d, job, upd, trimmed)
 	}
 }
@@ -905,11 +956,20 @@ acp_on_update :: proc(d: ^Daemon, job: ^Daemon_Job, upd: json.Object, line: stri
 		// agy reports a failed model call (quota, 429, network) as a message chunk, then ends the
 		// turn normally: it is the turn's error, not reply text (limits see it in last_error).
 		if r.provider == .Gemini {
+			// Newer agy also sends the status directly as a standalone warning.
+			if warning := strings.trim_space(txt); strings.has_prefix(warning, "⚠") {
+				detail := strings.trim_space(strings.trim_prefix(strings.trim_prefix(warning, "⚠"), "\uFE0F"))
+				if gemini_model_missing(detail) {
+					if len(r.error) == 0 do r.error = strings.clone(detail)
+					return
+				}
+			}
 			if i := strings.index(txt, "agent executor error:"); i >= 0 {
 				if len(r.error) == 0 do r.error = strings.clone(strings.trim_space(txt[i + len("agent executor error:"):]))
 				return
 			}
 		}
+		if r.provider == .Gemini && !r.model_replied && len(strings.trim_space(txt)) > 0 do gemini_model_replied(d, r, th)
 		job.got_text_delta = true
 		delta := txt
 		if job.need_para_break && len(msg.text) > 0 && msg.text[len(msg.text) - 1] != '\n' && txt[0] != '\n' {
@@ -948,6 +1008,7 @@ acp_on_update :: proc(d: ^Daemon, job: ^Daemon_Job, upd: json.Object, line: stri
 	case "tool_call", "tool_call_update":
 		id := json_obj_str(upd, "toolCallId", "")
 		if len(id) == 0 do return
+		if r.provider == .Gemini && kind == "tool_call" do gemini_model_replied(d, r, th)
 		t := acp_tool_find(r, id)
 		acp_tool_merge(t, upd)
 		if r.provider == .Gemini && strings.contains(t.title, "invoke_subagent") do r.spawned = true
@@ -1193,6 +1254,7 @@ acp_job_before_finish :: proc(d: ^Daemon, job: ^Daemon_Job) {
 	tidx := store_find_thread(&d.state, job.thread_id)
 	if tidx < 0 do return
 	th := &d.state.threads[tidx]
+	th.gemini_retrying = false
 	if job.stopped_by_user {
 		job.exit_code = 0
 		return
@@ -1233,6 +1295,7 @@ acp_handoff_write :: proc(sb: ^strings.Builder, j: ^Daemon_Job) {
 	r := j.acp
 	if r == nil do return
 	fmt.sbprintf(sb, `,"acp":{{"phase":%d,"next_id":%d,"init_id":%d,"session_req_id":%d,"prompt_id":%d`, int(r.phase), r.next_id, r.init_id, r.session_req_id, r.prompt_id)
+	fmt.sbprintf(sb, `,"can_continue":%v,"model_replied":%v,"continued":%v`, r.can_continue, r.model_replied, r.continued)
 	fmt.sbprintf(sb, `,"can_load":%v,"completed":%v,"killed":%v,"cancel_at":%d,"close_at":%d,"perm_seq":%d`, r.can_load, r.completed, r.killed, r.cancel_at_ms, r.close_at_ms, r.perm_seq)
 	fmt.sbprintf(sb, `,"use_fresh":%v,"denied":%v,"spawned":%v,"quiet":%d`, r.use_fresh, r.denied, r.spawned, r.quiet_ms)
 	kv := [?][2]string{
@@ -1302,6 +1365,9 @@ acp_handoff_read :: proc(o: json.Object, j: ^Daemon_Job) {
 	r.next_id = json_obj_int(a, "next_id", 0)
 	r.init_id = json_obj_int(a, "init_id", 0)
 	r.session_req_id = json_obj_int(a, "session_req_id", 0)
+	r.can_continue = json_obj_bool(a, "can_continue", false)
+	r.continued = json_obj_bool(a, "continued", false)
+	r.model_replied = json_obj_bool(a, "model_replied", false)
 	r.prompt_id = json_obj_int(a, "prompt_id", 0)
 	r.can_load = json_obj_bool(a, "can_load", false)
 	r.completed = json_obj_bool(a, "completed", false)

@@ -12,10 +12,13 @@ LONG_DRAFT :: "Rename the queue tray rows so they match the sidebar, then check 
 @(private = "file")
 draw_composer :: proc(dl: ^Draw_List, r: Rect, th: ^Theme, running, focused: bool, live: ^Store_Thread) -> (input_r, attach_r, mode_r, send_r: Rect) {
 	app := &g_app
-	spec := model_spec_by_id("claude-opus-5-5")
+	gem := live != nil && live.model_id == "gemini-4-neon-high"
+	spec := model_spec_by_id(gem ? "gemini-4-neon-high" : "claude-opus-5-5")
+	label := gem ? "Gemini 4 Neon" : "Claude Opus 5.5"
+	if gem do gemini_banner_draw(dl, gemini_banner(live, r, 0, .EN), th, -1, -1, false)
 	ime: [4]f32
-	ph := running ? "Queue follow-up..." : "Ask anything"
-	input_r, attach_r, mode_r, send_r = draw_ff_input_message(dl, r, &app.composer_field, ph, "Claude Opus 5.5", spec.logo_id, running, focused, false, 1, th, .Default, -1e6, -1e6, false, &ime, nil, nil, &app.voice, &app.composer_voice_hit, .Queue, 0, &app.composer_followup_hit, false)
+	ph := running ? "Queue follow-up..." : (gem ? "Message..." : "Ask anything")
+	input_r, attach_r, mode_r, send_r = draw_ff_input_message(dl, r, &app.composer_field, ph, label, spec.logo_id, running, focused, false, 1, th, .Default, -1e6, -1e6, false, &ime, nil, nil, &app.voice, &app.composer_voice_hit, .Queue, 0, &app.composer_followup_hit, false)
 	composer_footer_draw(dl, app, mode_r, r, live, false, spec.provider, th, -1e6, -1e6, false)
 	return
 }
@@ -50,8 +53,8 @@ test_composer_split_layout :: proc(t: ^testing.T) {
 	set_draft("1\n2\n3\n4\n5\n6\n7\n8\n9\n10\n11")
 	testing.expect_value(t, composer_desired_height(&g_app.composer_field, w, false), composer_box_h(COMPOSER_MAX_TEXT_H, 32) + COMPOSER_META_TOTAL)
 
-	// Drawn: the box holds only the draft and Send (+ Queue while running); the settings row under
-	// it holds the model chip on the left and "+" + mic on the right.
+	// Drawn: the box holds only the draft and the single action button (Send / Stop / Queue-Steer);
+	// the settings row under it holds the model chip on the left and "+" + mic on the right.
 	qcap: i32 = 4096
 	quads := make([]Quad, qcap, context.temp_allocator)
 	for running in ([2]bool{false, true}) {
@@ -67,9 +70,8 @@ test_composer_split_layout :: proc(t: ^testing.T) {
 				g := composer_geom(r, .Default, measure_text("Claude Opus 5.5", 12.5, .Regular))
 				testing.expectf(t, in_r.x == g.box.x + COMPOSER_TEXT_PAD_L, "%v %q %.0f: text not flush to clean left inset", running, draft, cw)
 				testing.expectf(t, in_r.x + in_r.w <= send.x, "%v %q %.0f: text under send", running, draft, cw)
-				if fr := g_app.composer_followup_hit.followup_r; fr.w > 0 {
-					testing.expectf(t, in_r.x + in_r.w <= fr.x, "%v %q %.0f: text under Queue", running, draft, cw)
-				}
+				want_w := g.send.x - COMPOSER_TEXT_GAP - in_r.x
+				testing.expectf(t, abs(in_r.w - want_w) < 0.01, "%v %q %.0f: text width shifted (%.1f vs %.1f)", running, draft, cw, in_r.w, want_w)
 				testing.expectf(t, mode.y >= g.box.y + g.box.h, "%v %q %.0f: model chip inside the box", running, draft, cw)
 				testing.expectf(t, mode.y + mode.h <= r.y + r.h + 0.01, "%v %q %.0f: model chip below the block", running, draft, cw)
 				testing.expectf(t, att.y >= g.box.y + g.box.h, "%v %q %.0f: + inside the box", running, draft, cw)
@@ -159,6 +161,19 @@ test_composer_split_png :: proc(t: ^testing.T) {
 		shot(t, LONG_DRAFT, false, dark, live, 0, fmt.tprintf("%s/idle-long-%s.png", COMPOSER_PNG_OUT, theme))
 	}
 
+	gem := new(Store_Thread, context.temp_allocator)
+	gem.gemini_retrying = true
+	gem.model_id = "gemini-4-neon-high"
+	append(&gem.messages, Store_Message{model_id = gem.model_id})
+	defer delete(gem.messages)
+	for dark in ([2]bool{true, false}) {
+		theme := dark ? "dark" : "light"
+		gem.running, gem.last_error = true, ""
+		shot(t, "", true, dark, gem, 0, fmt.tprintf("%s/continuing-%s.png", COMPOSER_PNG_OUT, theme))
+		gem.running, gem.last_error = false, "NOT_FOUND (code 404): Requested entity was not found."
+		shot(t, "", false, dark, gem, 0, fmt.tprintf("%s/unavailable-%s.png", COMPOSER_PNG_OUT, theme))
+	}
+
 	// Dictating: ✓ and the level track out of the mic, ✕ over "+", the draft keeps the row.
 	saved_v := g_cvoice
 	defer g_cvoice = saved_v
@@ -187,4 +202,64 @@ test_composer_split_png :: proc(t: ^testing.T) {
 		shot(t, LONG_DRAFT + " please", false, true, live, cur, fmt.tprintf("%s/grow-%03d.png", COMPOSER_PNG_OUT, i))
 		_ = composer_height_step(1.0 / 60.0)
 	}
+}
+
+@(test)
+test_composer_single_button_stable_wrap_and_tips :: proc(t: ^testing.T) {
+	defer free_all(context.temp_allocator)
+	test_app_wide_lock()
+	defer test_app_wide_unlock()
+	defer set_draft("")
+	saved_tier := g_app.size_tier
+	saved_tip := g_tip
+	defer {g_app.size_tier = saved_tier; g_tip = saved_tip}
+	g_app.size_tier = .Default
+	g_composer_footer = {}
+
+	// One action button inside the box: draft width and wrapped line breaks are identical
+	// whether idle or running, and never lose a second button's width at rest.
+	set_draft(LONG_DRAFT)
+	cw := f32(640)
+	qcap: i32 = 4096
+	quads := make([]Quad, qcap, context.temp_allocator)
+	th := theme_build(.Neutral, true, false)
+
+	dl := Draw_List{quads = raw_data(quads), cap = qcap}
+	h_idle := composer_desired_height(&g_app.composer_field, cw, false)
+	in_idle, _, _, send_idle := draw_composer(&dl, Rect{0, 0, cw, h_idle}, &th, false, true, nil)
+
+	dl.count = 0
+	h_run := composer_desired_height(&g_app.composer_field, cw, false)
+	in_run, _, _, send_run := draw_composer(&dl, Rect{0, 0, cw, h_run}, &th, true, true, nil)
+
+	testing.expect_value(t, h_run, h_idle)
+	testing.expect_value(t, in_run.w, in_idle.w)
+	testing.expect_value(t, send_run, send_idle)
+	want_w := cw - COMPOSER_TEXT_PAD_L - COMPOSER_PAD - composer_btn_h(.Default) - COMPOSER_TEXT_GAP
+	testing.expectf(t, abs(in_idle.w - want_w) < 0.01, "full single-button width: got %.1f want %.1f", in_idle.w, want_w)
+
+	idle_lines := make([dynamic]Composer_Wrapped_Line, 0, 8, context.temp_allocator)
+	run_lines := make([dynamic]Composer_Wrapped_Line, 0, 8, context.temp_allocator)
+	composer_wrap_lines(LONG_DRAFT, composer_wrap_w(in_idle.w), COMPOSER_FONT_PT, &idle_lines)
+	composer_wrap_lines(LONG_DRAFT, composer_wrap_w(in_run.w), COMPOSER_FONT_PT, &run_lines)
+	testing.expect_value(t, len(run_lines), len(idle_lines))
+	for i in 0 ..< min(len(idle_lines), len(run_lines)) {
+		testing.expect_value(t, run_lines[i].end, idle_lines[i].end)
+	}
+
+	// Tooltip on the single button matches its active state.
+	send_r := Rect{500, 100, 32, 32}
+	check_tip :: proc(t: ^testing.T, draft: string, comp: Composer_Send, want_lbl, want_sc: string, send_r: Rect) {
+		set_draft(draft)
+		g_tip = {}
+		g_tip.mx, g_tip.my = send_r.x + 16, send_r.y + 16
+		tips_composer(&g_app, Rect{}, Rect{}, send_r, comp, false)
+		testing.expect_value(t, g_tip.cand_lbl, want_lbl)
+		testing.expect_value(t, g_tip.cand_sc, want_sc)
+	}
+	check_tip(t, "", Composer_Send{busy = true, stop = true, mode = .Queue}, tr(g_app.locale, .Tip_Stop), "Esc", send_r)
+	check_tip(t, "follow up", Composer_Send{busy = true, stop = true, mode = .Queue}, tr(g_app.locale, .Tip_Queue), "↵", send_r)
+	check_tip(t, "steer now", Composer_Send{busy = true, stop = true, mode = .Steer}, tr(g_app.locale, .Tip_Steer), "↵", send_r)
+	check_tip(t, "", Composer_Send{}, tr(g_app.locale, .Tip_Send), "↵", send_r)
+	check_tip(t, "hello", Composer_Send{}, tr(g_app.locale, .Tip_Send), "↵", send_r)
 }

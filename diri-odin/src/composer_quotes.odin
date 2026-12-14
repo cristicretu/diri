@@ -34,6 +34,7 @@ UQ_GAP       :: f32(8.0)
 Composer_Quote :: struct {
 	text:      string, // heap
 	who:       string, // heap; "" = unknown (restored from markdown)
+	prefix:    string, // heap; optional line prepended when serialized to prompt (e.g. file:line)
 	selection: bool,
 	full_h:    f32, // rendered height at full_w
 	full_w:    f32,
@@ -128,7 +129,14 @@ cq_rebuild :: proc() {
 	g_cq.ser = ""
 	if g_cq.n == 0 do return
 	texts: [CQ_CAP]string
-	for i in 0 ..< g_cq.n do texts[i] = g_cq.q[i].text
+	for i in 0 ..< g_cq.n {
+		q := &g_cq.q[i]
+		if len(q.prefix) > 0 {
+			texts[i] = strings.concatenate({q.prefix, "\n", q.text}, context.temp_allocator)
+		} else {
+			texts[i] = q.text
+		}
+	}
 	g_cq.ser = quotes_to_markdown(texts[:g_cq.n], "", context.allocator)
 }
 
@@ -136,10 +144,11 @@ cq_rebuild :: proc() {
 cq_free :: proc(q: ^Composer_Quote) {
 	delete(q.text)
 	delete(q.who)
+	delete(q.prefix)
 	q^ = {}
 }
 
-composer_quote_add :: proc(text, who: string, selection: bool) -> bool {
+composer_quote_add :: proc(text, who: string, selection: bool, prefix := "") -> bool {
 	t := cq_clip(text)
 	if len(t) == 0 do return false
 	if g_cq.n == CQ_CAP {
@@ -148,7 +157,9 @@ composer_quote_add :: proc(text, who: string, selection: bool) -> bool {
 		g_cq.q[CQ_CAP - 1] = {}
 		g_cq.n -= 1
 	}
-	g_cq.q[g_cq.n] = Composer_Quote{text = strings.clone(t), who = strings.clone(who), selection = selection}
+	g_cq.q[g_cq.n] = Composer_Quote{
+		text = strings.clone(t), who = strings.clone(who), prefix = strings.clone(prefix), selection = selection,
+	}
 	g_cq.n += 1
 	g_cq.open1 = 0
 	cq_rebuild()
