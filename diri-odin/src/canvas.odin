@@ -1856,11 +1856,11 @@ mini_msg :: proc(dl: ^Draw_List, live: ^Store_Thread, mi: int, col_x, col_w, ins
 		max_bw := user_bubble_max_w(col_w)
 		att_h, bh, lh, used_w := chat_user_block_h(m, col_w, sm.body_pt)
 		if dl != nil && bh > 0 {
-			bw := min(max_bw, max(used_w + 28.0, 56.0))
+			bw, text_dx := user_bubble_fit(used_w, 14.0, USER_BUBBLE_R, max_bw) // msg_header.odin
 			br := Rect{col_x + col_w - bw, y + att_h, bw, bh}
 			draw_surface(dl, br, 2, USER_BUBBLE_R, th, 0)
 			old := clip_push(dl, br)
-			_, _ = user_text_layout(dl, user_bubble_body(m.text), br.x + 14, br.y + 9, max(60.0, max_bw - 28.0), sm.body_pt, lh, th.text, th)
+			_, _ = user_text_layout(dl, user_bubble_body(m.text), br.x + text_dx, br.y + 9, max(60.0, max_bw - 28.0), sm.body_pt, lh, th.text, th)
 			dl.clip = old
 		}
 		return att_h + bh + USER_TURN_GAP
