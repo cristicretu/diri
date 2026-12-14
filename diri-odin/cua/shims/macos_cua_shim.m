@@ -3053,6 +3053,7 @@ bool cua_hal_post_text_ex(
             // so Device Hub / iPhone Mirroring preserves uppercase letters & shifted punctuation (!?@:).
             bool is_mirror = cua_pid_is_iphone_mirror(pid);
             bool shift_held = false;
+            NSUInteger burst_chars = 0;
             for (NSUInteger i = 0; i < len; i++) {
                 unichar ch = [s characterAtIndex:i];
                 // Collapse CRLF to single LF so multiline drafts never send double Return.
@@ -3110,12 +3111,21 @@ bool cua_hal_post_text_ex(
                         CGEventSetFlags(down, fl);
                         CGEventSetFlags(up, fl);
                         cua_sl_post_event_to_pid(pid, down, true);
-                        usleep(900);
+                        usleep(is_mirror ? 1500 : 900);
                         cua_sl_post_event_to_pid(pid, up, true);
                     }
                     if (down) CFRelease(down);
                     if (up) CFRelease(up);
-                    usleep(1300);
+                    usleep(is_mirror ? 3000 : 1300);
+                    // Device Hub's mirrored iOS HID queue drops bursts beyond ~55 rapid key events;
+                    // a brief drain pause every 20 chars keeps 100+ char outreach DMs 100% lossless.
+                    if (is_mirror) {
+                        burst_chars++;
+                        if (burst_chars >= 20) {
+                            burst_chars = 0;
+                            usleep(24 * 1000);
+                        }
+                    }
                 } else {
                     if (shift_held) {
                         cua_post_modifier_flags_changed(pid, 56 /* kVK_Shift */, 0, false, true);
