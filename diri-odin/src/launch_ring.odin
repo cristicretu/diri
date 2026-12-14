@@ -277,6 +277,7 @@ ring_group :: proc(app: ^App_State) -> int {
 
 // What a tap does: the key's command, as main.odin runs it for a press that cannot hold.
 ring_tap :: proc(app: ^App_State) {
+	feature_tips_note_new_tap()
 	for app.beh.overlay_count > 0 do behavior_dismiss_top(&app.beh)
 	start_new_session_default(app, ring_group(app))
 }
@@ -338,6 +339,7 @@ ring_frame_tick :: proc(app: ^App_State, w, h: f32) {
 	for app.beh.overlay_count > 0 do behavior_dismiss_top(&app.beh)
 	cx, cy := ring_place(app.mouse_x, app.mouse_y, w, h)
 	ring_open(&g_ring, cx, cy, items[:n], ring_group(app), app.mouse_x, app.mouse_y, now)
+	feature_tips_mark_used(.Launch_Ring)
 }
 
 // The event loop: true when the event belongs to the gesture.

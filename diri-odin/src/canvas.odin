@@ -723,6 +723,7 @@ canvas_open_here :: proc(app: ^App_State, fr: Canvas_Frame) -> bool {
 		select_tile(app, 0)
 	}
 	c.lz_raw = math.ln(c.cam.z)
+	feature_tips_mark_used(.Pinch_Canvas)
 	return true
 }
 

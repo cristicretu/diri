@@ -54,6 +54,7 @@ Settings_Select_Kind :: enum {
 	Open_At_Login, // login_items.odin
 	Confirm_Close, // sidebar_close.odin
 	Screensaver, // screensaver.odin
+	Feature_Tips, // feature_tips.odin
 }
 
 Message :: struct {
@@ -2006,6 +2007,7 @@ terminal_open_here :: proc(app: ^App_State, split: bool) -> int {
 		_ = split_draft_fill(app, draft, idx)
 	} else if split {
 		_ = split_show_beside(app, find_agent_idx_by_id(app, anchor_id), idx)
+		feature_tips_mark_used(.Split_Shell)
 	}
 	return idx
 }
@@ -3383,6 +3385,10 @@ settings_select_options :: proc(kind: Settings_Select_Kind, loc: Locale, out: ^[
 		out[0] = tr(loc, .Val_On)
 		out[1] = tr(loc, .Val_Off)
 		return 2, g_ss.off ? 1 : 0
+	case .Feature_Tips:
+		out[0] = tr(loc, .Val_On)
+		out[1] = tr(loc, .Val_Off)
+		return 2, feature_tips_enabled() ? 0 : 1
 	}
 	return 0, 0
 }
@@ -3429,6 +3435,9 @@ apply_settings_select :: proc(app: ^App_State, kind: Settings_Select_Kind, idx: 
 		app.sbc.confirm = idx == 0
 	case .Screensaver:
 		g_ss.off = idx != 0
+	case .Feature_Tips:
+		feature_tips_set_enabled(idx == 0)
+		return // tips.json, not daemon prefs
 	}
 	persist_prefs_to_daemon(app)
 }
@@ -3865,7 +3874,8 @@ compute_settings_geom :: proc(app: ^App_State, width, height: f32) -> Settings_G
 		sg.row_kinds[2] = .Followup_Mode
 		sg.row_kinds[3] = .New_Chat_Perm
 		sg.row_kinds[4] = .Confirm_Close
-		sg.row_count = 5
+		sg.row_kinds[5] = .Feature_Tips
+		sg.row_count = 6
 		when HAS_CRASHES {
 			sg.row_kinds[sg.row_count] = .Share_Usage
 			sg.row_count += 1
@@ -4718,6 +4728,7 @@ app_frame :: proc "c" (
 			g_app.mouse_down = false
 			model_picker_release()
 			update_note_mouse_up(&g_app, ev.x, ev.y) // update_ready.odin
+			if feature_tips_mouse_up(&g_app, width, height, ev.x, ev.y) do continue // feature_tips.odin
 			g_app.words_sel.dragging = false
 			if active_is_term {
 				if ts := app_term_for_agent(&g_app, g_app.active_agent); ts != nil {
@@ -5104,6 +5115,7 @@ app_frame :: proc "c" (
 			}
 
 		case .Key_Down:
+			feature_tips_note_key(&g_app) // feature_tips.odin
 			if sbc_confirm_key(&g_app, ev) do continue // sidebar_close.odin
 			keys_ctx := keys_app_ctx(&g_app) // keybindings.odin
 			// Commands checked before open menus and fields see the key (⌘↑ ⌘↓ ⌘R).
@@ -5883,6 +5895,7 @@ app_frame :: proc "c" (
 			}
 
 			if update_note_mouse_down(&g_app, sb_interactive, ev.x, ev.y) do continue // update_ready.odin
+			if feature_tips_mouse_down(&g_app, ev.x, ev.y) do continue // feature_tips.odin
 
 			// 2. Sidebar drag-resize seam check first when pinned open!
 			if g_app.sidebar_open && rect_contains(lay.resize_seam_r, ev.x, ev.y) {
@@ -6838,6 +6851,7 @@ app_frame :: proc "c" (
 	}
 	if !blocked && cursor == .Arrow && zoom_hovering_thumb(mx, my) do cursor = .Pointer // attachment_zoom.odin
 	if !blocked && cursor == .Arrow && update_note_back_hover(mx, my) do cursor = .Pointer // update_ready.odin: "Updated" opens What's New
+	if !blocked && cursor == .Arrow && feature_tips_hover_pointer(mx, my) do cursor = .Pointer // feature_tips.odin
 	if wk, on := whats_new_cursor(mx, my); on do cursor = wk // whats_new.odin
 	if ck, on := canvas_cursor(mx, my); on && !blocked do cursor = ck // canvas.odin
 	diri_os_set_cursor(i32(cursor))
@@ -7635,6 +7649,9 @@ app_frame :: proc "c" (
 	perf_lap(.Sheet)
 	if !canvas_on do anim |= sched_page_draw(&dl, &g_app, sheet, sheet.y + hdr_h, &th, mx, my, blocked, dt, out_ime_rect) // sched_page.odin
 	update_note_toolbar_draw(&dl, &g_app, &th, mx, my, blocked) // update_ready.odin: sidebar hidden
+	ft_can_show := !blocked && !canvas_on && !sched_page_active(&g_app) && !update_note_up() && g_un.phase == .None && vis_browser_n == 0 && !g_app.onboarding.active && !g_ss.on && !chat_find_is_open()
+	anim |= feature_tips_frame(&g_app, sheet, hdr_h, comp_r, mx, my, ft_can_show, dt) // feature_tips.odin
+	feature_tips_draw(&dl, &g_app, &th, mx, my, !ft_can_show) // feature_tips.odin
 	anim |= home_send_draw(&dl, &th, dt) // home_send.odin: the prompt carried into its conversation
 	anim |= drop_frame(&dl, &g_app, &th, sheet, hdr_h, comp_r, active_si, dt) // drop_overlay.odin
 
@@ -8654,6 +8671,9 @@ main :: proc() {
 		if os.args[i] == "--render-archive-dissolve" && i + 1 < len(os.args) { // archive_dissolve_render.odin
 			os.exit(archive_dissolve_render_main(os.args[i + 1:]))
 		}
+		if os.args[i] == "--render-feature-tips" && i + 1 < len(os.args) { // feature_tips_render.odin
+			os.exit(feature_tips_render_main(os.args[i + 1:]))
+		}
 		if os.args[i] == "--render-drop-lens" && i + 1 < len(os.args) { // drop_lens_render.odin
 			os.exit(drop_lens_render_main(os.args[i + 1:]))
 		}
@@ -8770,6 +8790,7 @@ main :: proc() {
 	g_app.d1_rows.path = d1_rows_default_path()
 	themes_store_init(themes_default_path()) // ~/.diri-odin/themes.json
 	update_note_init() // update_ready.odin: are we back from "Restart"?
+	feature_tips_init() // feature_tips.odin: load used/dismissed tips
 	project_collapse_load() // project_collapse.odin: which projects are collapsed
 	diri1_rest_seed_window() // diri1_import_rest.odin: Diri 1.0's window frame, once, before the window opens
 	defer destroy_all_terminals(&g_app)

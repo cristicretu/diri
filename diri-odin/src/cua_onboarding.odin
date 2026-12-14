@@ -535,6 +535,7 @@ cua_ob_set_selected_browser :: proc(ob: ^Cua_Onboarding, name: string) {
 
 cua_onboarding_open :: proc(app: ^App_State, entry: Cua_Ob_Entry = .Full, width: f32 = 1280, height: f32 = 800) {
 	when !HAS_COMPUTER_USE do return
+	feature_tips_mark_used(.Computer_Use)
 	ob := &g_cua_ob
 	ob.open = true
 	ob.entry = entry
