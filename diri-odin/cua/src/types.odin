@@ -191,6 +191,9 @@ Act_Click :: struct {
 	name:         string, // optional semantic fallback: label substring ("Save")
 	prompt:       string, // optional visual target prompt for Apple Silicon Reflex sidecar
 	callout:      string, // optional brief action callout shown beside the target highlight
+	anchor:       string, // optional spatial graph anchor label (e.g. "Invoice #402")
+	relation:     string, // optional spatial relation (right_of, left_of, below, above, inside, same_row, nearest_to)
+	target_kind:  string, // optional spatial target kind (any, text, control, icon, input, button, row)
 	nth:          int,    // 0-based match index for semantic fallback
 }
 
@@ -305,10 +308,13 @@ Act_Menu :: struct {
 }
 
 Act_Wait_Idle :: struct {
-	timeout_ms: u16,
-	text:       string, // wait until this text appears on the surface
-	prompt:     string, // optional visual prompt for zero-token Reflex visual watch
-	on_change:  bool,   // wait for any real pixel change via Metal tile-diff
+	timeout_ms:        u16,
+	text:              string, // wait until this text appears on the surface
+	prompt:            string, // optional visual prompt for zero-token Reflex visual watch
+	on_change:         bool,   // wait for any real pixel change via Metal tile-diff
+	stable:            bool,   // wait for exact visual settle via Metal tile-diff when Reflex is installed
+	quiet_ms:          u16,    // quiet duration in ms for stable detection (default 70)
+	wait_motion_first: bool,   // wait for animation to start before settling
 }
 
 Act_Goto :: struct {
@@ -328,6 +334,13 @@ Act_Dialog :: struct {
 	text:   string, // optional prompt text
 }
 
+Act_Rewind :: struct {
+	steps:           int,
+	to_checkpoint:   string,
+	save_checkpoint: string, // non-empty => save named checkpoint instead of rewinding
+	verify_visual:   bool,
+}
+
 Action :: union {
 	Act_Click,
 	Act_Fill,
@@ -344,6 +357,7 @@ Action :: union {
 	Act_Goto,
 	Act_Upload,
 	Act_Dialog,
+	Act_Rewind,
 }
 
 // ── Cursor Telemetry (120Hz GPU multiplayer cursors at ~0% idle CPU) ─────────

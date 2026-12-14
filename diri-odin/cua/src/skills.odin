@@ -2417,8 +2417,46 @@ skills_dispatch :: proc(ctx: ^Mcp_Context, args: json.Object, allocator := conte
 		return skills_action_history(eng, args, allocator)
 	case "rollback":
 		return skills_action_rollback(eng, args, allocator)
+	case "policy_run":
+		return skills_action_policy_run(ctx, args, allocator)
 	}
-	return fmt.aprintf("unknown action %q; use list, summary, learn, trace, detected, save_detected, save, run, forget, history, rollback or abandon", action, allocator = allocator), true
+	return fmt.aprintf("unknown action %q; use list, summary, learn, trace, detected, save_detected, save, run, policy_run, forget, history, rollback or abandon", action, allocator = allocator), true
+}
+
+// Dispatches a compiled zero-LLM visual-motor policy to the optional Apple Silicon
+// `diri-reflex` sidecar over the Unix socket boundary (`reflex.policy_run`).
+@(private = "file")
+skills_action_policy_run :: proc(ctx: ^Mcp_Context, args: json.Object, allocator := context.allocator) -> (string, bool) {
+	pol_v, has_pol := args["policy"]
+	if !has_pol {
+		return strings.clone("policy_run requires a `policy` object", allocator), true
+	}
+	pol_bytes, merr := json.marshal(pol_v, allocator = context.temp_allocator)
+	if merr != nil {
+		return strings.clone("failed to serialize policy", allocator), true
+	}
+	items_json := ""
+	if iv, has_i := args["items"]; has_i {
+		if ib, ierr := json.marshal(iv, allocator = context.temp_allocator); ierr == nil {
+			items_json = string(ib)
+		}
+	}
+	wid: u32 = u32(max(0, jint(args, "window_id", 0)))
+	pid: i32 = i32(max(0, jint(args, "pid", 0)))
+	if wid == 0 {
+		surf := mcp_resolve_surface_arg(ctx, args)
+		if len(surf) > 0 {
+			if info, found := registry_resolve_surface(ctx.reg, ctx.sm, surf, context.temp_allocator); found {
+				wid = info.window_id
+				pid = info.pid
+			}
+		}
+	}
+	resp, ok := reflex_sidecar_policy_run(wid, pid, string(pol_bytes), items_json, allocator)
+	if !ok {
+		return strings.clone("reflex sidecar unavailable for policy_run (requires Apple Silicon + diri-reflex)", allocator), true
+	}
+	return resp, false
 }
 
 @(private = "file")

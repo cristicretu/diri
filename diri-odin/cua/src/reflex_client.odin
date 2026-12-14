@@ -654,3 +654,315 @@ cua_abort_stamp_triggered :: proc(start_stamp: i64) -> bool {
 	cur := cua_abort_stamp_read()
 	return cur > 0 && cur > start_stamp
 }
+
+// ── Moonshot IPC Seams (Strictly over JSON-RPC 2.0 Unix Socket) ──────────────
+
+Reflex_Batch_Hit :: struct {
+	prompt:     string,
+	x:          f32,
+	y:          f32,
+	confidence: f32,
+	margin:     f32,
+}
+
+// Waits for an ROI animation/transition to settle visually using the sidecar's
+// <0.2 ms 16x16 Metal tile-diff detector (`reflex.wait_stable`). Replaces fixed
+// animation sleeps on macOS popovers, sheets, and mirrored iOS push/pop transitions.
+// Returns `(wait_ms, settled, supported)`. `supported == false` lets callers fall back cleanly.
+reflex_sidecar_wait_stable :: proc(
+	window_id: u32,
+	pid: i32,
+	rx: f32 = 0,
+	ry: f32 = 0,
+	rw: f32 = 1,
+	rh: f32 = 1,
+	quiet_ms: int = 70,
+	motion_thresh: f32 = 0.004,
+	wait_motion_first := false,
+	timeout_ms: int = 2000,
+) -> (wait_ms: f32, settled: bool, supported: bool) {
+	when !(ODIN_OS == .Darwin && ODIN_ARCH == .arm64) {
+		return -1, false, false
+	} else {
+		if window_id == 0 || timeout_ms <= 0 do return -1, false, false
+		if !reflex_sidecar_session_open(window_id, pid) do return -1, false, false
+
+		qms := clamp(quiet_ms, 15, 2000)
+		to := clamp(timeout_ms, 50, 30_000)
+		params := fmt.tprintf(
+			`{{"window_id":%d,"roi":[%.4f,%.4f,%.4f,%.4f],"quiet_ms":%d,"motion_thresh":%.5f,"wait_motion_first":%s,"timeout_ms":%d}}`,
+			window_id, rx, ry, rw, rh, qms, motion_thresh, wait_motion_first ? "true" : "false", to,
+		)
+		resp, rok := reflex_sidecar_rpc_call("reflex.wait_stable", params, context.temp_allocator)
+		if !rok {
+			reflex_wid_untrack(window_id)
+			return -1, false, false
+		}
+		res, pok := reflex_parse_result_obj(resp)
+		if !pok do return -1, false, false
+		if !jbool(res, "ok", false) do return -1, false, false
+		return jf32(res, "wait_ms", 0), jbool(res, "settled", false), true
+	}
+}
+
+// Locates up to 64 visual prompts simultaneously in ONE ANE forward pass (`reflex.ane_locate_batch`).
+reflex_sidecar_ane_locate_batch :: proc(
+	window_id: u32,
+	pid: i32,
+	prompts: []string,
+	rx: f32 = 0,
+	ry: f32 = 0,
+	rw: f32 = 1,
+	rh: f32 = 1,
+	allocator := context.temp_allocator,
+) -> ([]Reflex_Batch_Hit, bool) {
+	when !(ODIN_OS == .Darwin && ODIN_ARCH == .arm64) {
+		return nil, false
+	} else {
+		if window_id == 0 || len(prompts) == 0 do return nil, false
+		if !reflex_sidecar_session_open(window_id, pid) do return nil, false
+
+		sb := strings.builder_make(context.temp_allocator)
+		fmt.sbprintf(&sb, `{{"window_id":%d,"roi":[%.4f,%.4f,%.4f,%.4f],"prompts":[`, window_id, rx, ry, rw, rh)
+		n := min(len(prompts), 64)
+		for i in 0 ..< n {
+			if i > 0 do strings.write_byte(&sb, ',')
+			write_json_string(&sb, prompts[i])
+		}
+		strings.write_string(&sb, `]}`)
+
+		resp, rok := reflex_sidecar_rpc_call("reflex.ane_locate_batch", strings.to_string(sb), context.temp_allocator)
+		if !rok {
+			reflex_wid_untrack(window_id)
+			return nil, false
+		}
+		res, pok := reflex_parse_result_obj(resp)
+		if !pok || !jbool(res, "ok", false) do return nil, false
+		rv, has_r := res["results"]
+		if !has_r do return nil, false
+		arr, is_arr := rv.(json.Array)
+		if !is_arr do return nil, false
+
+		out := make([dynamic]Reflex_Batch_Hit, 0, len(arr), allocator)
+		for item in arr {
+			obj, ook := item.(json.Object)
+			if !ook || !jbool(obj, "ok", false) do continue
+			append(&out, Reflex_Batch_Hit{
+				prompt     = strings.clone(jstr(obj, "prompt"), allocator),
+				x          = jf32(obj, "x", 0),
+				y          = jf32(obj, "y", 0),
+				confidence = jf32(obj, "confidence", 0),
+				margin     = jf32(obj, "margin", 0),
+			})
+		}
+		return out[:], true
+	}
+}
+
+// Queries the live semantic spatial screen graph (`reflex.graph_query`) for a target
+// positioned by `relation` (right_of, left_of, below, above, inside, same_row, nearest_to)
+// relative to `anchor`. Returns normalized center `(x, y)` and matched label.
+reflex_sidecar_graph_query :: proc(
+	window_id: u32,
+	pid: i32,
+	anchor: string,
+	relation: string,
+	target_kind := "any",
+	target_text := "",
+	rx: f32 = 0,
+	ry: f32 = 0,
+	rw: f32 = 1,
+	rh: f32 = 1,
+	allocator := context.temp_allocator,
+) -> (x: f32, y: f32, label: string, ok: bool) {
+	when !(ODIN_OS == .Darwin && ODIN_ARCH == .arm64) {
+		return 0, 0, "", false
+	} else {
+		if window_id == 0 || len(strings.trim_space(anchor)) == 0 do return 0, 0, "", false
+		if !reflex_sidecar_session_open(window_id, pid) do return 0, 0, "", false
+
+		sb := strings.builder_make(context.temp_allocator)
+		fmt.sbprintf(&sb, `{{"window_id":%d,"roi":[%.4f,%.4f,%.4f,%.4f],"include_controls":true,"limit":4,"anchor":`, window_id, rx, ry, rw, rh)
+		write_json_string(&sb, anchor)
+		strings.write_string(&sb, `,"relation":`)
+		write_json_string(&sb, len(relation) > 0 ? relation : "right_of")
+		strings.write_string(&sb, `,"target_kind":`)
+		write_json_string(&sb, len(target_kind) > 0 ? target_kind : "any")
+		if len(target_text) > 0 {
+			strings.write_string(&sb, `,"target_text":`)
+			write_json_string(&sb, target_text)
+		}
+		strings.write_byte(&sb, '}')
+
+		resp, rok := reflex_sidecar_rpc_call("reflex.graph_query", strings.to_string(sb), context.temp_allocator)
+		if !rok {
+			reflex_wid_untrack(window_id)
+			return 0, 0, "", false
+		}
+		res, pok := reflex_parse_result_obj(resp)
+		if !pok || !jbool(res, "ok", false) do return 0, 0, "", false
+		mv, has_m := res["matches"]
+		if !has_m do return 0, 0, "", false
+		arr, is_arr := mv.(json.Array)
+		if !is_arr || len(arr) == 0 do return 0, 0, "", false
+		first, fok := arr[0].(json.Object)
+		if !fok do return 0, 0, "", false
+
+		cx := jf32(first, "cx", -1)
+		cy := jf32(first, "cy", -1)
+		if cx < 0 || cx > 1 || cy < 0 || cy > 1 do return 0, 0, "", false
+		return cx, cy, strings.clone(jstr(first, "label"), allocator), true
+	}
+}
+
+// Runs a compiled zero-LLM visual-motor policy state machine inside `diri-reflex`
+// (`reflex.policy_run`) and returns the raw JSON result object (including any
+// structured `escalate_ood` payload for System-2 patching).
+reflex_sidecar_policy_run :: proc(
+	window_id: u32,
+	pid: i32,
+	policy_json: string,
+	items_json := "",
+	allocator := context.allocator,
+) -> (result_json: string, ok: bool) {
+	when !(ODIN_OS == .Darwin && ODIN_ARCH == .arm64) {
+		return "", false
+	} else {
+		if len(strings.trim_space(policy_json)) == 0 do return "", false
+		if !reflex_sidecar_ensure_daemon() do return "", false
+
+		sb := strings.builder_make(context.temp_allocator)
+		fmt.sbprintf(&sb, `{{"window_id":%d,"pid":%d,"policy":%s`, window_id, pid, policy_json)
+		if len(strings.trim_space(items_json)) > 0 {
+			fmt.sbprintf(&sb, `,"items":%s`, items_json)
+		}
+		strings.write_byte(&sb, '}')
+
+		resp, rok := reflex_sidecar_rpc_call("reflex.policy_run", strings.to_string(sb), allocator)
+		if !rok do return "", false
+		return resp, true
+	}
+}
+
+// Local on-device micro-brain classification (`reflex.decide`, $0 cloud tokens).
+reflex_sidecar_decide :: proc(
+	question: string,
+	context_text: string,
+	choices: []string,
+	include_screen := false,
+	window_id: u32 = 0,
+	pid: i32 = 0,
+	allocator := context.temp_allocator,
+) -> (choice: string, confidence: f32, ok: bool) {
+	when !(ODIN_OS == .Darwin && ODIN_ARCH == .arm64) {
+		return "", 0, false
+	} else {
+		if len(choices) < 2 do return "", 0, false
+		if !reflex_sidecar_daemon_listening() do return "", 0, false
+		if include_screen && window_id != 0 {
+			_ = reflex_sidecar_session_open(window_id, pid)
+		}
+
+		sb := strings.builder_make(context.temp_allocator)
+		strings.write_string(&sb, `{"question":`)
+		write_json_string(&sb, question)
+		strings.write_string(&sb, `,"context":`)
+		write_json_string(&sb, context_text)
+		fmt.sbprintf(&sb, `,"include_screen":%s,"choices":[`, include_screen ? "true" : "false")
+		n := min(len(choices), 16)
+		for i in 0 ..< n {
+			if i > 0 do strings.write_byte(&sb, ',')
+			write_json_string(&sb, choices[i])
+		}
+		strings.write_string(&sb, `]}`)
+
+		resp, rok := reflex_sidecar_rpc_call("reflex.decide", strings.to_string(sb), context.temp_allocator)
+		if !rok do return "", 0, false
+		res, pok := reflex_parse_result_obj(resp)
+		if !pok || !jbool(res, "ok", false) do return "", 0, false
+		return strings.clone(jstr(res, "choice"), allocator), jf32(res, "confidence", 0), true
+	}
+}
+
+// Local on-device micro-copy / structured extraction (`reflex.micro_gen`, $0 cloud tokens).
+reflex_sidecar_micro_gen :: proc(
+	task: string,
+	context_text: string,
+	template_str := "",
+	include_screen := false,
+	window_id: u32 = 0,
+	pid: i32 = 0,
+	allocator := context.temp_allocator,
+) -> (output: string, ok: bool) {
+	when !(ODIN_OS == .Darwin && ODIN_ARCH == .arm64) {
+		return "", false
+	} else {
+		if !reflex_sidecar_daemon_listening() do return "", false
+		if include_screen && window_id != 0 {
+			_ = reflex_sidecar_session_open(window_id, pid)
+		}
+
+		sb := strings.builder_make(context.temp_allocator)
+		strings.write_string(&sb, `{"task":`)
+		write_json_string(&sb, task)
+		strings.write_string(&sb, `,"context":`)
+		write_json_string(&sb, context_text)
+		if len(template_str) > 0 {
+			strings.write_string(&sb, `,"template":`)
+			write_json_string(&sb, template_str)
+		}
+		fmt.sbprintf(&sb, `,"include_screen":%s}}`, include_screen ? "true" : "false")
+
+		resp, rok := reflex_sidecar_rpc_call("reflex.micro_gen", strings.to_string(sb), context.temp_allocator)
+		if !rok do return "", false
+		res, pok := reflex_parse_result_obj(resp)
+		if !pok || !jbool(res, "ok", false) do return "", false
+		return strings.clone(jstr(res, "output"), allocator), true
+	}
+}
+
+// Records a named visual checkpoint in the per-window action journal (`reflex.checkpoint`).
+reflex_sidecar_checkpoint :: proc(window_id: u32, pid: i32, name: string) -> bool {
+	when !(ODIN_OS == .Darwin && ODIN_ARCH == .arm64) {
+		return false
+	} else {
+		if window_id == 0 do return false
+		if !reflex_sidecar_session_open(window_id, pid) do return false
+		sb := strings.builder_make(context.temp_allocator)
+		fmt.sbprintf(&sb, `{{"window_id":%d,"pid":%d,"name":`, window_id, pid)
+		write_json_string(&sb, len(name) > 0 ? name : "checkpoint")
+		strings.write_byte(&sb, '}')
+		resp, rok := reflex_sidecar_rpc_call("reflex.checkpoint", strings.to_string(sb), context.temp_allocator)
+		if !rok do return false
+		res, pok := reflex_parse_result_obj(resp)
+		return pok && jbool(res, "ok", false)
+	}
+}
+
+// Rewinds the last `steps` actions (or back to `to_checkpoint`) strictly on `window_id`
+// without stealing focus or touching any other window (`reflex.rewind`).
+reflex_sidecar_rewind :: proc(
+	window_id: u32,
+	steps: int = 1,
+	to_checkpoint := "",
+	verify_visual := true,
+) -> (rewound: int, visual_verified: bool, ok: bool) {
+	when !(ODIN_OS == .Darwin && ODIN_ARCH == .arm64) {
+		return 0, false, false
+	} else {
+		if window_id == 0 do return 0, false, false
+		if !reflex_sidecar_daemon_listening() do return 0, false, false
+		sb := strings.builder_make(context.temp_allocator)
+		fmt.sbprintf(&sb, `{{"window_id":%d,"steps":%d,"verify_visual":%s`, window_id, max(1, steps), verify_visual ? "true" : "false")
+		if len(to_checkpoint) > 0 {
+			strings.write_string(&sb, `,"to_checkpoint":`)
+			write_json_string(&sb, to_checkpoint)
+		}
+		strings.write_byte(&sb, '}')
+		resp, rok := reflex_sidecar_rpc_call("reflex.rewind", strings.to_string(sb), context.temp_allocator)
+		if !rok do return 0, false, false
+		res, pok := reflex_parse_result_obj(resp)
+		if !pok || !jbool(res, "ok", false) do return 0, false, false
+		return jint(res, "steps_rewound", 0), jbool(res, "visual_verified", false), true
+	}
+}
