@@ -1295,6 +1295,11 @@ bool cua_hal_get_mirror_phone_rect(uint32_t window_id, float *out_x, float *out_
     return false;
 }
 
+uint64_t cua_hal_window_frame_hash(uint32_t window_id, float crop_x, float crop_y, float crop_w, float crop_h) {
+    (void)window_id; (void)crop_x; (void)crop_y; (void)crop_w; (void)crop_h;
+    return 0;
+}
+
 void cua_hal_warm_ocr_async(void) {}
 
 void cua_hal_free_bytes(uint8_t *ptr) {

@@ -35,6 +35,7 @@ Agent_Session :: struct {
 	focus_note:    string, // set when an app came to the front during the running batch (heap)
 	vision_mode:   bool,   // sticky when cua_observe(mode:"vision") was requested on a desktop window
 	last_used_at:  time.Time,
+	last_snap_at:  time.Time,
 }
 
 Session_Manager :: struct {
@@ -213,7 +214,9 @@ session_commit_snapshot :: proc(
 	a := mem.arena_allocator(&s.arenas[next_idx])
 
 	s.seq += 1
-	s.last_used_at = time.now()
+	now := time.now()
+	s.last_used_at = now
+	s.last_snap_at = now
 	dst := &s.snaps[next_idx]
 	dst^ = Ui_Snapshot{
 		seq        = s.seq,
@@ -298,6 +301,7 @@ session_act_batch :: proc(
 	actions: []Action,
 	stop_on_change := false,
 	allocator := context.allocator,
+	skip_final_observe := false,
 ) -> Batch_Report {
 	t0 := time.now()
 	report: Batch_Report
@@ -357,10 +361,10 @@ session_act_batch :: proc(
 			next_act := actions[idx + 1]
 			_, next_is_wait := next_act.(Act_Wait_Idle)
 			_, prev_is_key := act.(Act_Key)
-			// Refresh snapshot after a timed wait if the following step uses a semantic `name:` lookup
-			// so multi-screen TikTok scripts (click "Mensajes|Message" -> wait -> click "Mensaje" -> type)
-			// resolve against the newly rendered screen in ONE batch call.
-			if is_wait {
+			// Refresh snapshot after a TIMED wait (wait(ms)) if the following step uses a semantic
+			// `name:` lookup. Skip when `last_committed_fresh` is true (wait(text) / scroll_to(name)
+			// already committed the freshly matched screen — saves ~140ms per wait!).
+			if is_wait && !last_committed_fresh {
 				next_needs_snap := false
 				switch na in next_act {
 				case Act_Click: next_needs_snap = len(na.name) > 0 && na.ref == 0
@@ -373,11 +377,21 @@ session_act_batch :: proc(
 				if next_needs_snap {
 					_, _ = registry_observe(reg, sm, surface_id, agent_id, .Tree, MAX_NODES, context.temp_allocator)
 				}
-			} else if !next_is_wait && !prev_is_key {
+			} else if !is_wait && !next_is_wait && !prev_is_key {
 				// Give iOS / Continuity a brief beat to process touch animations between steps.
 				time.sleep((is_home ? 280 : 55) * time.Millisecond)
 			}
 		}
+	}
+
+	if skip_final_observe && len(report.error_msg) == 0 {
+		if len(s.focus_note) > 0 {
+			report.foreground = strings.clone(s.focus_note, allocator)
+			delete(s.focus_note)
+			s.focus_note = ""
+		}
+		report.elapsed_ms = time.duration_milliseconds(time.since(t0))
+		return report
 	}
 
 	// Let mirrored iPhone video streams deliver the post-action frame before OCR diffing.
