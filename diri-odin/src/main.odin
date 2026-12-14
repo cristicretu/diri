@@ -344,6 +344,8 @@ Cmd_Item_Kind :: enum {
 	Move_Session,     // machine_move.odin: search_idx = the machine
 	Show_Canvas,      // canvas.odin
 	Canvas_Action,    // canvas_menu.odin: a menu item for the tiles selected on the canvas; search_idx = the Ctx_Action, agent_idx = its arg
+	Stash_Draft,      // prompt_stash.odin
+	Restore_Stash,    // prompt_stash.odin
 }
 
 Cmd_Entry :: struct {
@@ -2382,7 +2384,11 @@ submit_prompt :: proc(app: ^App_State, prompt_in: string, open_in_split: bool = 
 	if ask_ui_intercept_submit(app, prompt_in) do return // answers an open agent question (ask_ui.odin)
 	if sched_intercept_submit(app, prompt_in) do return // makes a schedule (schedules_ui.odin)
 	prompt := composer_quotes_compose(prompt_in) // Reply / Quote cards lead as blockquotes (composer_quotes.odin)
+	prompt = composer_context_compose(prompt) // @thread / @project / #PR refs (composer_context.odin)
+	prompt = composer_paste_compose(prompt) // large pasted-text chips (composer_paste.odin)
 	composer_quotes_clear()
+	composer_context_clear()
+	composer_paste_clear()
 	if len(prompt) > 0 && msg_edit_submit(app, prompt) do return // editing a sent prompt (message_actions.odin)
 	if len(prompt) == 0 && len(app.composer_attachments) == 0 do return
 	if len(prompt) == 0 do prompt = "Review the attached files."
@@ -3191,6 +3197,7 @@ build_command_entries :: proc(app: ^App_State, query: string, out: ^[48]Cmd_Entr
 	n = move_cmd_append(app, query, out, n) // machine_move.odin
 	n = agents_cmd_append(app, query, out, n)
 	n = sched_cmd_append(app, query, out, n)
+	n = prompt_stash_cmd_append(app, query, out, n) // prompt_stash.odin
 	n = canvas_cmd_append(app, query, out, n) // canvas_menu.odin
 	if lbl := tr(app.locale, .Update_Restart); update_staged() && contains_ci(lbl, query) && n < len(out) {
 		out[n] = Cmd_Entry{kind = .Restart_Update, agent_idx = -1, label = lbl}
@@ -3312,6 +3319,8 @@ execute_command :: proc(app: ^App_State, entry: Cmd_Entry, dlg_r, settings_r: Re
 		canvas_request(.Remembered) // canvas.odin
 	case .Canvas_Action:
 		canvas_cmd_execute(app, Ctx_Action(entry.search_idx), entry.agent_idx) // canvas_menu.odin
+	case .Stash_Draft, .Restore_Stash:
+		prompt_stash_cmd_execute(app, entry.kind) // prompt_stash.odin
 	}
 }
 
@@ -5169,6 +5178,7 @@ app_frame :: proc "c" (
 			if ev.key == .Escape && g_app.settings_tab == 0 && behavior_is_open(&g_app.beh, ID_SETTINGS_DIALOG) && wtc_settings_escape() do continue // worktree_cleanup_ui.odin
 			if ev.key == .Escape && settings_general_escape(&g_app) do continue // settings_simple.odin
 			if perm_menu_handle_key(&g_app, ev) do continue // approvals_ui.odin
+			if prompt_stash_handle_key(&g_app, ev, g_app.beh.overlay_count == 0 && !active_is_term && !active_is_note && !active_is_browser) do continue // prompt_stash.odin
 			if sbsel_handle_key(&g_app, &sg, ev, g_app.composer_field.len == 0, active_is_term || active_is_note || active_is_browser) do continue // sidebar_select.odin
 			if !is_home && !active_is_term && !active_is_note && !active_is_browser && ask_ui_handle_key(&g_app, ev) do continue // ask_ui.odin
 			// ⌘X/⌘C/⌘V/⌘A/⌘Z/⌘⇧Z (keys, Edit menu, right-click menu) for whichever surface has focus.
@@ -5377,7 +5387,7 @@ app_frame :: proc "c" (
 							attached_clip = true
 							g_app.beh.focused_id = ID_COMPOSER_INPUT
 						}
-						if !attached_clip && g_app.beh.focused_id != ID_CMD_INPUT && composer_paste_as_file(&g_app) {
+						if !attached_clip && g_app.beh.focused_id != ID_CMD_INPUT && composer_paste_as_file(&g_app, (ev.mods & MOD_SHIFT) != 0) {
 							attached_clip = true
 							g_app.beh.focused_id = ID_COMPOSER_INPUT
 						}
@@ -5620,7 +5630,7 @@ app_frame :: proc "c" (
 					// ⌘Enter while running: flip follow-up mode (Steer if default Queue, Queue if default Steer)!
 					if (ev.mods & MOD_CMD) != 0 {
 						txt := field_str(&g_app.composer_field)
-						if len(txt) > 0 || len(g_app.composer_attachments) > 0 {
+						if len(txt) > 0 || len(g_app.composer_attachments) > 0 || g_paste_chips.n > 0 {
 							opp := (g_app.followup_mode == .Steer) ? "queue" : "steer"
 							submit_prompt(&g_app, txt, false, opp)
 						}
@@ -5632,10 +5642,10 @@ app_frame :: proc "c" (
 						continue
 					}
 					txt := field_str(&g_app.composer_field)
-					if len(txt) > 0 || len(g_app.composer_attachments) > 0 do submit_prompt(&g_app, txt, false)
+					if len(txt) > 0 || len(g_app.composer_attachments) > 0 || g_paste_chips.n > 0 do submit_prompt(&g_app, txt, false)
 					continue
 				}
-				if ev.key == .Backspace && composer_quotes_backspace(&g_app) do continue // empty input: drop last quote
+				if ev.key == .Backspace && (composer_paste_chips_backspace(&g_app) || composer_quotes_backspace(&g_app)) do continue // empty input: drop last paste chip / quote
 				if voice_on_user_typing(&g_app.voice) {
 					diri_os_tts_stop()
 				}
@@ -5708,6 +5718,7 @@ app_frame :: proc "c" (
 			_, dismissed := behavior_pointer_down(&g_app.beh, ev.x, ev.y)
 			if dismissed do continue
 			if g_app.beh.overlay_count == 0 && !active_no_composer && perm_ui_mouse_down(&g_app, ev.x, ev.y, is_home) do continue // approvals_ui.odin
+			if g_app.beh.overlay_count == 0 && !active_no_composer && prompt_stash_mouse_down(&g_app, ev.x, ev.y) do continue // prompt_stash.odin
 			if g_app.beh.overlay_count == 0 && !is_home && sub_dock_mouse_down(app_active_store_thread(&g_app), ev.x, ev.y) do continue // subagent_dock.odin
 			if g_app.beh.overlay_count == 0 do sbsel_pointer_down(&g_app, &sg, sb_interactive, ev.x, ev.y, ev.mods) // sidebar_select.odin: a click outside clears
 			if !is_home && msg_actions_mouse_down(&g_app, ev.x, ev.y) do continue // message hover actions
@@ -6228,10 +6239,10 @@ app_frame :: proc "c" (
 				g_app.beh.active_id = ID_SEND_BTN
 				g_app.send_btn_scale.target = 0.94
 				txt := field_str(&g_app.composer_field)
-				has_draft := len(txt) > 0 || g_app.composer_field.marked_len > 0 || len(g_app.composer_attachments) > 0
+				has_draft := len(txt) > 0 || g_app.composer_field.marked_len > 0 || len(g_app.composer_attachments) > 0 || g_paste_chips.n > 0
 				if comp.stop && !has_draft { // Stop also stops tagged agents (group_chat.odin)
 					stop_active_agent(&g_app)
-				} else if len(txt) > 0 || len(g_app.composer_attachments) > 0 {
+				} else if len(txt) > 0 || len(g_app.composer_attachments) > 0 || g_paste_chips.n > 0 {
 					ov := "auto"
 					if comp.busy && (ev.mods & MOD_CMD) != 0 {
 						ov = (g_app.followup_mode == .Steer) ? "queue" : "steer"
@@ -6247,7 +6258,9 @@ app_frame :: proc "c" (
 						break
 					}
 				}
+				if !removed_att do removed_att = composer_paste_chips_click(&g_app, ev.x, ev.y) // paste chip ✕ / preview
 				if !removed_att do removed_att = composer_quotes_click(&g_app, ev.x, ev.y) // quote ✕ / expand
+				if !removed_att do removed_att = composer_mention_token_click(&g_app, ev.x, ev.y) // inline token ✕
 				if !removed_att {
 					g_app.beh.focused_id = ID_COMPOSER_INPUT
 					g_app.words_sel = {} // typing in the composer must not hit the selection bar's keys
@@ -6896,7 +6909,7 @@ app_frame :: proc "c" (
 	// Track visible native WKWebView slots this frame so overlays/peek/drag never clip under WebKit!
 	vis_browser_slots := [4]i32{-1, -1, -1, -1}
 	vis_browser_n := 0
-	browser_obscured := blocked || wave_covers() || (!g_app.sidebar_open && g_app.peek_sp.value > 0.02) || g_app.sb_drag.active || g_app.drag_hover_active || g_app.mention_popup.open
+	browser_obscured := blocked || wave_covers() || (!g_app.sidebar_open && g_app.peek_sp.value > 0.02) || g_app.sb_drag.active || g_app.drag_hover_active || g_app.mention_popup.open || g_stash.open
 
 	perf_lap(.Anim)
 	// ── 1. Pinned Frosted Sidebar (slides smoothly without squishing!) ───────
@@ -7148,6 +7161,9 @@ app_frame :: proc "c" (
 						comp.mode, p_qcnt, &g_app.composer_followup_hit, comp.no_steer, p_blur,
 					)
 					tips_composer(&g_app, pc_att_r, pc_mode_r, pc_send_r, comp, blocked)
+					if !blocked && (g_stash.open || g_stash.open_sp.value > 0.02) {
+						anim |= prompt_stash_draw_popover(&dl, &g_app, p_comp, &th, mx, my, dt)
+					}
 				} else {
 					if p_blur {
 						draw_rect(&dl, p_comp, composer_box_fill(&th, true), 18.0, composer_box_border(&th, false, true), 1.0)
@@ -7687,6 +7703,9 @@ app_frame :: proc "c" (
 			if !blocked && g_app.mention_popup.open {
 				_, m_anim := draw_mention_autocomplete_popup(&dl, &g_app.mention_popup, comp_r, &th, mx, my, dt, false)
 				anim |= m_anim
+			}
+			if !blocked && (g_stash.open || g_stash.open_sp.value > 0.02) {
+				anim |= prompt_stash_draw_popover(&dl, &g_app, comp_r, &th, mx, my, dt)
 			}
 			perm_ui_draw_menu(&dl, &g_app, active_live, cur_model.provider, &th, mx, my) // approvals_ui.odin
 			if comp_pane_vis {

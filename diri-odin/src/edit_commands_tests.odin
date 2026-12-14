@@ -34,7 +34,7 @@ test_edit_cmd_from_key :: proc(t: ^testing.T) {
 	testing.expect_value(t, edit_cmd_from_key(.C, MOD_CMD), Edit_Cmd.Copy)
 	testing.expect_value(t, edit_cmd_from_key(.X, MOD_CMD), Edit_Cmd.Cut)
 	testing.expect_value(t, edit_cmd_from_key(.V, MOD_CMD), Edit_Cmd.Paste)
-	testing.expect_value(t, edit_cmd_from_key(.V, MOD_CMD | MOD_SHIFT), Edit_Cmd.Paste)
+	testing.expect_value(t, edit_cmd_from_key(.V, MOD_CMD | MOD_SHIFT), Edit_Cmd.Paste_Inline)
 	testing.expect_value(t, edit_cmd_from_key(.A, MOD_CMD), Edit_Cmd.Select_All)
 	testing.expect_value(t, edit_cmd_from_key(.Z, MOD_CMD), Edit_Cmd.Undo)
 	testing.expect_value(t, edit_cmd_from_key(.Z, MOD_CMD | MOD_SHIFT), Edit_Cmd.Redo)

@@ -67,7 +67,7 @@ slash_build_candidates :: proc(items: []Agent_Command, query: string, out: []Men
 	for k in 0 ..< n {
 		it := &items[hits[k].idx]
 		c := &out[k]
-		c^ = Mention_Candidate{is_command = true, score = hits[k].score}
+		c^ = Mention_Candidate{kind = .Command, is_command = true, score = hits[k].score}
 		h := strings.concatenate({"/", it.name}, context.temp_allocator)
 		c.handle_len = min(len(h), len(c.handle_buf))
 		copy(c.handle_buf[:c.handle_len], h[:c.handle_len])

@@ -811,7 +811,10 @@ draw_composer_queue_tray :: proc(
 composer_desired_height :: proc(field: ^Text_Field, col_w: f32, is_home: bool, att_count: int = 0) -> f32 {
 	_ = is_home
 	att_h: f32 = att_count > 0 ? COMPOSER_ATT_STRIP_H : 0.0
-	if field == &g_app.composer_field do att_h += composer_quotes_area_h(col_w) // composer_quotes.odin
+	if field == &g_app.composer_field {
+		att_h += composer_quotes_area_h(col_w) // composer_quotes.odin
+		att_h += composer_paste_chips_area_h(col_w) // composer_paste.odin
+	}
 	// composer_split.odin: one line when empty so the prompt and button row share a centerline.
 	btn_h := composer_btn_h(g_app.size_tier)
 	n_lines := 1
@@ -820,7 +823,7 @@ composer_desired_height :: proc(field: ^Text_Field, col_w: f32, is_home: bool, a
 		marked := field_marked(field)
 		full := (len(marked) > 0) ? fmt.tprintf("%s%s", txt, marked) : txt
 		lines := make([dynamic]Composer_Wrapped_Line, 0, 16, context.temp_allocator)
-		composer_wrap_lines(full, composer_text_w(col_w), COMPOSER_FONT_PT, &lines)
+		composer_wrap_lines_for_field(field, full, composer_text_w(col_w), COMPOSER_FONT_PT, &lines)
 		n_lines = max(1, len(lines))
 	}
 	text_h := min(f32(n_lines) * COMPOSER_LINE_H, COMPOSER_MAX_TEXT_H)
@@ -833,7 +836,7 @@ composer_max_scroll_y :: proc(field: ^Text_Field, input_r: Rect) -> f32 {
 	marked := field_marked(field)
 	full := (len(marked) > 0) ? fmt.tprintf("%s%s", txt, marked) : txt
 	lines := make([dynamic]Composer_Wrapped_Line, 0, 16, context.temp_allocator)
-	composer_wrap_lines(full, composer_wrap_w(input_r.w), COMPOSER_FONT_PT, &lines)
+	composer_wrap_lines_for_field(field, full, composer_wrap_w(input_r.w), COMPOSER_FONT_PT, &lines)
 	content_h := f32(max(1, len(lines))) * COMPOSER_LINE_H
 	return max(0.0, content_h - input_r.h)
 }
@@ -848,6 +851,7 @@ draw_ff_multiline_input :: proc(
 	out_ime_rect: ^[4]f32,
 ) {
 	edit_register_text_hit(field, r) // pointer caret placement & selection (edit_commands.odin)
+	if field == &g_app.composer_field do composer_mention_hits_reset() // inline token × hit rects (mention_tokens.odin)
 	txt := field_str(field)
 	marked := field_marked(field)
 	pt := COMPOSER_FONT_PT
@@ -878,7 +882,7 @@ draw_ff_multiline_input :: proc(
 	full := (len(marked) > 0) ? fmt.tprintf("%s%s%s", txt[:cur_pos], marked, txt[cur_pos:]) : txt
 	lines := make([dynamic]Composer_Wrapped_Line, 0, 16, context.temp_allocator)
 	avail_w := composer_wrap_w(r.w)
-	composer_wrap_lines(full, avail_w, pt, &lines)
+	composer_wrap_lines_for_field(field, full, avail_w, pt, &lines)
 
 	// Locate exact line index for the live caret (`mark_end` in `full`)
 	caret_full_pos := mark_end
@@ -933,8 +937,8 @@ draw_ff_multiline_input :: proc(
 			s0 := max(ln.start, sel_lo)
 			s1 := min(ln.end, sel_hi)
 			if s1 > s0 || (sel_lo <= ln.start && sel_hi > ln.end) {
-				hx0 := r.x + ((s0 > ln.start) ? measure_text(full[ln.start:s0], pt, .Regular) : 0.0)
-				hx1 := r.x + ((s1 > ln.start) ? measure_text(full[ln.start:s1], pt, .Regular) : 6.0)
+				hx0 := r.x + ((s0 > ln.start) ? composer_line_x_at(field, full, ln.start, s0, pt) : 0.0)
+				hx1 := r.x + ((s1 > ln.start) ? composer_line_x_at(field, full, ln.start, s1, pt) : 6.0)
 				if s1 == s0 do hx1 = hx0 + 6.0
 				draw_rect(dl, Rect{hx0, ly + 1.0, min(r.w - (hx0 - r.x), max(4.0, hx1 - hx0)), line_h - 2.0}, sel_col, 2.5)
 			}
@@ -980,7 +984,7 @@ draw_ff_multiline_input :: proc(
 
 		if li == caret_line_idx {
 			c_in_line := clamp(caret_full_pos, ln.start, ln.end)
-			cw := (c_in_line > ln.start) ? measure_text(full[ln.start:c_in_line], pt, .Regular) : 0.0
+			cw := (c_in_line > ln.start) ? composer_line_x_at(field, full, ln.start, c_in_line, pt) : 0.0
 			caret_x = min(r.x + r.w - 2.0, r.x + cw + (c_in_line > ln.start ? 0.5 : 0.0))
 			caret_y = ly + (line_h - caret_h) * 0.5
 		}
@@ -1051,7 +1055,10 @@ draw_ff_input_message :: proc(
 
 	// Optional Attachment Preview Strip at top of composer (thumbnails for images, crisp pills for files)
 	att_offset: f32 = 0.0
-	if field == &g_app.composer_field do att_offset = composer_quotes_draw(dl, box, th, mx, my, blocked) // Reply / Quote cards
+	if field == &g_app.composer_field {
+		att_offset = composer_quotes_draw(dl, box, th, mx, my, blocked) // Reply / Quote cards
+		att_offset += composer_paste_chips_draw(dl, box, att_offset, th, mx, my, blocked) // Large paste chips
+	}
 	if out_att_hit != nil do out_att_hit^ = {}
 	if len(attachments) > 0 {
 		ax := box.x + 14.0
@@ -1109,7 +1116,7 @@ draw_ff_input_message :: proc(
 	// Single right-hand button inside the box: Send (idle), Stop (running + empty), or
 	// Steer/Queue (running + draft). Keeping one slot means drafts never rewrap when a turn starts or ends.
 	_ = out_followup_hit
-	has_text := field.len > 0 || field.marked_len > 0 || len(attachments) > 0
+	has_text := field.len > 0 || field.marked_len > 0 || len(attachments) > 0 || (field == &g_app.composer_field && g_paste_chips.n > 0)
 	send_r = g.send
 	left_edge_x := send_r.x
 	text_x := box.x + composer_text_inset_l(btn_h)

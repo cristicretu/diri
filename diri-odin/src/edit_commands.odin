@@ -21,6 +21,7 @@ Edit_Cmd :: enum u8 {
 	Copy,
 	Cut,
 	Paste,
+	Paste_Inline, // ⌘⇧V (Ctrl+Shift+V): bypasses large-paste auto-chipping in composer
 	Select_All,
 	Undo,
 	Redo,
@@ -77,7 +78,7 @@ edit_cmd_from_key :: proc(key: Key_Code, mods: u32) -> Edit_Cmd {
 	#partial switch key {
 	case .C: if !shift do return .Copy
 	case .X: if !shift do return .Cut
-	case .V: return .Paste // ⌘⇧V (paste and match style) is plain paste here: every field is plain text
+	case .V: return shift ? .Paste_Inline : .Paste // ⌘⇧V pastes raw text inline (bypasses auto-chip)
 	case .A: if !shift do return .Select_All
 	case .Z: return shift ? .Redo : .Undo
 	}
@@ -341,7 +342,7 @@ edit_field_apply :: proc(f: ^Text_Field, cmd: Edit_Cmd, allow_newlines: bool, h:
 		diri_os_clipboard_set(raw_data(sel), i32(len(sel)))
 		_ = field_delete_selection(f)
 		return true, true
-	case .Paste:
+	case .Paste, .Paste_Inline:
 		buf := make([]u8, max(FIELD_CAP, len(f.ext)), context.temp_allocator)
 		n := int(diri_os_clipboard_get(raw_data(buf), i32(len(buf))))
 		if n <= 0 do return true, false
@@ -399,7 +400,7 @@ composer_index_at_point :: proc(f: ^Text_Field, r: Rect, x, y: f32) -> int {
 	txt := field_str(f)
 	if len(txt) == 0 do return 0
 	lines := make([dynamic]Composer_Wrapped_Line, 0, 16, context.temp_allocator)
-	composer_wrap_lines(txt, composer_wrap_w(r.w), COMPOSER_FONT_PT, &lines)
+	composer_wrap_lines_for_field(f, txt, composer_wrap_w(r.w), COMPOSER_FONT_PT, &lines)
 	li := clamp(int((y - r.y + f.scroll_y) / COMPOSER_LINE_H), 0, len(lines) - 1)
 	ln := lines[li]
 	if y < r.y - f.scroll_y do return 0
@@ -410,7 +411,7 @@ composer_index_at_point :: proc(f: ^Text_Field, r: Rect, x, y: f32) -> int {
 	for i < ln.end {
 		n := i + 1
 		for n < ln.end && (txt[n] & 0xC0) == 0x80 do n += 1
-		w := measure_text(txt[ln.start:n], COMPOSER_FONT_PT, .Regular)
+		w := composer_line_x_at(f, txt, ln.start, n, COMPOSER_FONT_PT)
 		if lx < (prev_w + w) * 0.5 do return i
 		prev_w = w
 		i = n
@@ -574,7 +575,7 @@ edit_dispatch :: proc(app: ^App_State, cmd: Edit_Cmd, env: Edit_Env) -> (res: Ed
 		case .Copy, .Cut:
 			_ = term_copy_selection(ts)
 			res.handled = true
-		case .Paste:
+		case .Paste, .Paste_Inline:
 			_ = term_paste_clipboard(ts)
 			res.handled = true
 		case .Select_All:
@@ -589,7 +590,7 @@ edit_dispatch :: proc(app: ^App_State, cmd: Edit_Cmd, env: Edit_Env) -> (res: Ed
 		#partial switch cmd {
 		case .Copy:       note_forward_key(app, ed, .C, env.note_vp)
 		case .Cut:        note_forward_key(app, ed, .X, env.note_vp)
-		case .Paste:      note_forward_key(app, ed, .V, env.note_vp)
+		case .Paste, .Paste_Inline: note_forward_key(app, ed, .V, env.note_vp)
 		case .Select_All: note_forward_key(app, ed, .A, env.note_vp)
 		case .Undo, .Redo:
 			// Block edits (delete, duplicate, move, indent, table changes) undo as one step each;
@@ -657,7 +658,7 @@ edit_dispatch :: proc(app: ^App_State, cmd: Edit_Cmd, env: Edit_Env) -> (res: Ed
 			}
 			return
 		case .Paste:
-			// Finder files and screenshots on the pasteboard become attachments, text is inserted.
+			// Finder files and screenshots on the pasteboard become attachments, large text becomes a chip.
 			save_dir := fmt.tprintf("%s/pasted-images", diri_data_dir(context.temp_allocator))
 			fbuf: [4096]u8
 			fn := diri_os_clipboard_extract_files(strings.clone_to_cstring(save_dir, context.temp_allocator), raw_data(fbuf[:]), i32(len(fbuf)))
@@ -666,14 +667,19 @@ edit_dispatch :: proc(app: ^App_State, cmd: Edit_Cmd, env: Edit_Env) -> (res: Ed
 				res.handled = true
 				return
 			}
-			if f == &app.composer_field && composer_paste_as_file(app) {
+			if f == &app.composer_field && composer_paste_as_file(app, false) {
 				app.beh.focused_id = ID_COMPOSER_INPUT
 				res.handled = true
 				return
 			}
+		case .Paste_Inline:
+			// ⌘⇧V / Ctrl+Shift+V: bypasses large-paste auto-chipping and inserts raw text inline.
 		case .Undo, .Redo:
 			ok, _ := edit_field_apply(f, cmd, allow_nl, h, now)
-			if ok do mention_popup_sync(&app.mention_popup, field_str(f), field_cursor(f))
+			if ok {
+				composer_context_prune(field_str(f))
+				mention_popup_sync(&app.mention_popup, field_str(f), field_cursor(f))
+			}
 			res.handled = ok // nothing to undo: the legacy handler reopens the last closed tab
 			return
 		}
@@ -687,6 +693,7 @@ edit_dispatch :: proc(app: ^App_State, cmd: Edit_Cmd, env: Edit_Env) -> (res: Ed
 		if surface == .Cmd_Palette do res.cmd_field_changed = true
 		if surface == .Composer {
 			app.beh.focused_id = ID_COMPOSER_INPUT
+			composer_context_prune(field_str(f))
 			mention_popup_sync(&app.mention_popup, field_str(f), field_cursor(f))
 		}
 	}
