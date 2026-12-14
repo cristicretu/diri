@@ -29,7 +29,7 @@ Everything in `assets/app/` is the real Mac and iPhone app showing made-up proje
 
 ## Share video
 
-`assets/share.mp4` plays when someone shares diri.sh in Messages, Slack or Discord (`og:video`); X shows `assets/social-card.jpg`. `npm run og:video` draws it again from `og/video/` with headless Chrome and `ffmpeg`. The page there takes its colours and parts from `style.css` and its landscape from `scene.js`, so run it after changing the top of the home page. `render(t)` in `video.js` draws any moment, the timings are at its top, and anything that has to start over does so behind the phone, so the loop has no jump. To watch it, run `npm run dev` and open http://localhost:4177/og/video/?play in dark mode.
+`assets/share.mp4` plays when someone shares diri.sh in Messages, Slack or Discord (`og:video`); X shows `assets/social-card.jpg` (`npm run og:home` redraws it from `index.html`). `npm run og:video` draws the video again from `og/video/` with headless Chrome and `ffmpeg`. The build fingerprints `social-card.jpg`, `share.mp4` and `og/*.jpg` so social caches pick up updates immediately. The page there takes its colours and parts from `style.css` and its landscape from `scene.js`, so run it after changing the top of the home page. `render(t)` in `video.js` draws any moment, the timings are at its top, and anything that has to start over does so behind the phone, so the loop has no jump. To watch it, run `npm run dev` and open http://localhost:4177/og/video/?play in dark mode.
 
 ## Downloads
 
