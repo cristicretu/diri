@@ -267,6 +267,10 @@ test_agent_defaults_and_sched_effort_ui_frames :: proc(t: ^testing.T) {
 	}
 	if !testing.expect(t, diri_os_headless_init(2.0, 1.0), "Metal headless") do return
 
+	// Opening the model picker re-detects ACP agents and can publish a new model bank; put the
+	// fixture bank back so tests that read it afterwards (effort_tests.odin) see the fixtures.
+	saved_bank := models_bank_published()
+	defer models_bank_publish(saved_bank)
 	cat := model_catalog_slice()
 	saved_eff := make([]Effort_Set, len(cat), context.temp_allocator)
 	for &m, i in cat {
