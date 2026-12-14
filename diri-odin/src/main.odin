@@ -4007,7 +4007,12 @@ measure_chat_messages :: proc(live: ^Store_Thread, from, to: int, col_w: f32, sm
 				is_last := (mi == len(live.messages) - 1)
 				is_open := msg_steps_is_open(m, live.running && is_last)
 				wsm := sub_slot(subagent_msg_key(live.id, mi), false)
-				wa := Work_Log_Args{running = live.running && is_last, expanded = is_open}
+				wa := Work_Log_Args{
+					running = live.running && is_last, expanded = is_open,
+					thread_id = live.id, msg_idx = mi, cwd = live.cwd,
+					open_steps = wsm != nil ? wsm.open_steps[:] : nil,
+					src_map = wsm != nil ? wsm.parent_src[:] : nil,
+				}
 				sh, _, _ := measure_work_log(psteps, pmetas, rw, wa, g_app.size_tier, wsm != nil ? wsm.open_groups[:] : nil) // work_log.odin
 				cy += sh + 10.0
 				if is_last do last_had_steps = true
@@ -4465,7 +4470,10 @@ app_frame :: proc "c" (
 		ap_h := composer_approval_card_height(g_app.client.state.pending_approvals[:], active_live.id, g_app.events_view.editing_appr_n > 0, comp_r.w, g_app.size_tier == .Compact)
 		chat_above_pad = (qt_h > 0 ? qt_h + 6.0 : 0.0) + (ap_h > 0 ? ap_h + 8.0 : 0.0)
 		chat_above_pad += ask_dock_pad(&g_app, comp_r.w) // ask_ui.odin
-		if active_si < 0 do chat_above_pad += sub_dock_pad(active_live) // subagent_dock.odin
+		if active_si < 0 {
+			chat_above_pad += sub_dock_pad(active_live) // subagent_dock.odin
+			chat_above_pad += todo_dock_pad(active_live) // agent_events_ui.odin
+		}
 	}
 	model_notice := gemini_banner(active_live, comp_r, chat_above_pad, g_app.locale)
 	chat_above_pad += model_notice.pad
@@ -5799,6 +5807,8 @@ app_frame :: proc "c" (
 			if g_app.beh.overlay_count == 0 && !active_no_composer && perm_ui_mouse_down(&g_app, ev.x, ev.y, is_home) do continue // approvals_ui.odin
 			if g_app.beh.overlay_count == 0 && !active_no_composer && prompt_stash_mouse_down(&g_app, ev.x, ev.y) do continue // prompt_stash.odin
 			if g_app.beh.overlay_count == 0 && !is_home && sub_dock_mouse_down(app_active_store_thread(&g_app), ev.x, ev.y) do continue // subagent_dock.odin
+			if g_app.beh.overlay_count == 0 && !is_home && todo_dock_mouse_down(app_active_store_thread(&g_app), ev.x, ev.y) do continue // agent_events_ui.odin
+			if g_app.beh.overlay_count == 0 && !is_home && plan_card_mouse_down(&g_app, ev.x, ev.y) do continue // agent_events_ui.odin
 			if g_app.beh.overlay_count == 0 do sbsel_pointer_down(&g_app, &sg, sb_interactive, ev.x, ev.y, ev.mods) // sidebar_select.odin: a click outside clears
 			if !is_home && msg_actions_mouse_down(&g_app, ev.x, ev.y) do continue // message hover actions
 			if !is_home && send_instant_mouse_down(&g_app, ev.x, ev.y) do continue // Try again on a session that didn't start
@@ -6487,7 +6497,11 @@ app_frame :: proc "c" (
 						}
 					}
 				}
-				if !handled_chat && work_log_handle_click(ev.x, ev.y) { // work_log.odin: a folded group
+				if !handled_chat && tool_drawer_handle_click(&g_app, ev.x, ev.y) { // tool_inspector.odin: Copy/Open/Changes
+					chat_follow_hold(&g_app)
+					handled_chat = true
+				}
+				if !handled_chat && work_log_handle_click(ev.x, ev.y) { // work_log.odin: a folded group or inspectable step
 					chat_follow_hold(&g_app)
 					handled_chat = true
 				}
@@ -6743,6 +6757,7 @@ app_frame :: proc "c" (
 		if !is_home do ap_card_pad += ask_dock_pad(&g_app, comp_r.w) // ask_ui.odin
 		if !is_home do ap_card_pad += gemini_banner(active_live, comp_r, 0, g_app.locale).pad
 		if !is_home do ap_card_pad += sub_dock_pad(active_live) // subagent_dock.odin
+		if !is_home do ap_card_pad += todo_dock_pad(active_live) // agent_events_ui.odin
 		chat_vp = Rect{sheet.x, sheet.y + hdr_h + 1, sheet.w, max(0, comp_r.y - (q_tray_pad + ap_card_pad) - (sheet.y + hdr_h + 1) - 12)}
 		term_vp = Rect{sheet.x, sheet.y + hdr_h + 1, sheet.w, max(0, sheet.h - hdr_h - 1)}
 		if term_vp.w >= 40 && term_vp.h >= 30 do g_app.last_term_vp = term_vp
@@ -7428,7 +7443,7 @@ app_frame :: proc "c" (
 				a := &g_app.agents[g_app.active_agent]
 				q_tray_h := (active_live != nil) ? composer_queue_tray_height(len(active_live.queued)) : 0.0
 				ap_card_h := (active_live != nil) ? composer_approval_card_height(g_app.client.state.pending_approvals[:], active_live.id, g_app.events_view.editing_appr_n > 0, comp_r.w, g_app.size_tier == .Compact) : 0.0
-				extra_above_comp := (q_tray_h > 0 ? q_tray_h + 6.0 : 0.0) + (ap_card_h > 0 ? ap_card_h + 8.0 : 0.0) + ask_dock_pad(&g_app, comp_r.w) + sub_dock_pad(active_live)
+				extra_above_comp := (q_tray_h > 0 ? q_tray_h + 6.0 : 0.0) + (ap_card_h > 0 ? ap_card_h + 8.0 : 0.0) + ask_dock_pad(&g_app, comp_r.w) + sub_dock_pad(active_live) + todo_dock_pad(active_live)
 				stack_top := comp_r.y - extra_above_comp - gemini_banner(active_live, comp_r, 0, g_app.locale).pad
 				chat_vp = Rect{sheet.x, sheet.y + hdr_h + 1, sheet.w, max(0, stack_top - (sheet.y + hdr_h + 1) - 12)}
 				chat_draw_vp, chat_q0, vp_old, fade_old, chat_blur := composer_blur_chat_push(&dl, chat_vp, sheet.y + sheet.h, canvas_live_is_small())
@@ -7576,6 +7591,8 @@ app_frame :: proc "c" (
 									worked_secs = m.worked_secs, running = is_live_run, expanded = is_open, scroll_y = m.steps_scroll_y,
 									live_label = act_lbl, live_meta = act_meta, show_loader = r_head == .Continue,
 									locale = g_app.locale, still = g_marks_still,
+									thread_id = active_live.id, msg_idx = mi, cwd = active_live.cwd,
+									open_steps = wl_sm.open_steps[:], src_map = wl_sm.parent_src[:],
 								}
 								sh, wl_content_h, _ := measure_work_log(psteps, pmetas, rw, wl_args, g_app.size_tier, wl_sm.open_groups[:])
 								steps_sa := is_open ? steps_list_follow(&m, active_live.id, mi, wl_content_h, is_live_run) : nil
@@ -7658,6 +7675,7 @@ app_frame :: proc "c" (
 							}
 						}
 					}
+					cy += plan_card_draw(&dl, active_live, col_x + g_app.reply_inset, cy, col_w - g_app.reply_inset, sm, &th, mx, my, blocked, g_app.elapsed_sec) // agent_events_ui.odin
 					cy += limit_draw_banner(&dl, &g_app, active_live, col_x, cy, col_w, &th, mx, my) // usage_limit.odin
 					if len(active_live.last_error) > 0 && !gemini_failed_404(active_live) {
 						er := Rect{col_x, cy, col_w, 34.0}
@@ -7795,12 +7813,15 @@ app_frame :: proc "c" (
 					gemini_banner_draw(&dl, gemini_banner(active_live, comp_r, notice_below, g_app.locale), &th, mx, my, blocked)
 				}
 				if active_si < 0 {
+					sub_p := sub_dock_pad(active_live)
 					if sub_dock_draw(&dl, active_live, comp_r, comp_r.y - stack - SUB_DOCK_GAP, chat_vp.y + 8, cur_model.provider, &th, mx, my, blocked) do anim = true // subagent_dock.odin
+					if todo_dock_draw(&dl, active_live, comp_r, stack + sub_p, &th, g_app.size_tier, mx, my, blocked) do anim = true // agent_events_ui.odin
 				}
 			} else {
 				g_app.events_view.approval_hit = {approval_idx = -1}
 				g_ask_ui.hit = {}
 				g_perm_ui.card_hit = {}
+				ae_ui_reset_hits()
 			}
 
 			// Polished InputMessage Composer (`maJBA`) with attachments, Voice Mic/TTS, Model Switcher, Queue/Steer & Stop button
@@ -8904,6 +8925,9 @@ main :: proc() {
 		}
 		if os.args[i] == "--render-feature-tips" && i + 1 < len(os.args) { // feature_tips_render.odin
 			os.exit(feature_tips_render_main(os.args[i + 1:]))
+		}
+		if os.args[i] == "--render-tool-ui" && i + 1 < len(os.args) { // tool_ui_render.odin
+			os.exit(tool_ui_render_main(os.args[i + 1:]))
 		}
 		if os.args[i] == "--render-soft-mask" && i + 1 < len(os.args) { // stream_soft_mask_render.odin
 			os.exit(stream_soft_mask_render_main(os.args[i + 1:]))

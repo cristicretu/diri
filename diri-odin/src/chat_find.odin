@@ -238,6 +238,17 @@ find_plain_md :: proc(src: string, allocator := context.temp_allocator) -> strin
 		case .Visual:
 			vd := visual_parse_lines(doc.code_lines[blk.line_start:blk.line_start + blk.line_count], blk.fence_open, context.temp_allocator)
 			if len(vd.title) > 0 do strings.write_string(&sb, vd.title)
+		case .Mermaid:
+			for l, i in doc.code_lines[blk.line_start:blk.line_start + blk.line_count] {
+				if i > 0 do strings.write_byte(&sb, '\n')
+				strings.write_string(&sb, l)
+			}
+		case .Details:
+			if len(blk.lang) > 0 do strings.write_string(&sb, blk.lang)
+			if len(blk.url) > 0 {
+				if len(blk.lang) > 0 do strings.write_byte(&sb, '\n')
+				strings.write_string(&sb, find_plain_md(blk.url))
+			}
 		case .Math_Block, .Image, .Thematic_Break:
 		}
 		if strings.builder_len(sb) > start do strings.write_byte(&sb, '\n')
