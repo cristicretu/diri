@@ -356,6 +356,14 @@ msg_rail_md_spans :: proc(src: string, allocator := context.temp_allocator) -> [
 			lbl := len(vd.title) > 0 ? vd.title : "Visual"
 			push_sep(&out, &prev_ws, &total_bytes)
 			push_span(&out, &prev_ws, &total_bytes, strings.clone(lbl, allocator), {}, allocator)
+		case .Mermaid:
+			push_sep(&out, &prev_ws, &total_bytes)
+			push_span(&out, &prev_ws, &total_bytes, "Diagram", {}, allocator)
+		case .Details:
+			if len(blk.lang) > 0 {
+				push_sep(&out, &prev_ws, &total_bytes)
+				push_span(&out, &prev_ws, &total_bytes, blk.lang, {}, allocator)
+			}
 		case .Image:
 			if len(blk.lang) > 0 {
 				push_sep(&out, &prev_ws, &total_bytes)

@@ -52,11 +52,13 @@ Acp_Phase :: enum u8 {
 
 Acp_Tool :: struct {
 	id, kind, title, detail, path: string,
-	new_file: bool,
-	failed:   bool,
-	open:     bool,   // running
-	denied:   bool,   // the permission was refused (by the person, the mode, or the agent's check)
-	mcp_server, mcp_tool: string, // agy's call_mcp_tool: which server and tool it calls
+	old_text, new_text, output:    string,
+	line_start:                    i32,
+	new_file:                      bool,
+	failed:                        bool,
+	open:                          bool,   // running
+	denied:                        bool,   // the permission was refused (by the person, the mode, or the agent's check)
+	mcp_server, mcp_tool:          string, // agy's call_mcp_tool: which server and tool it calls
 }
 
 Acp_Perm_Option :: struct {
@@ -123,6 +125,7 @@ acp_now_ms :: proc() -> i64 {
 @(private = "file")
 acp_tool_destroy :: proc(t: ^Acp_Tool) {
 	delete(t.id); delete(t.kind); delete(t.title); delete(t.detail); delete(t.path)
+	delete(t.old_text); delete(t.new_text); delete(t.output)
 	delete(t.mcp_server); delete(t.mcp_tool)
 	t^ = {}
 }
@@ -839,16 +842,33 @@ acp_tool_merge :: proc(t: ^Acp_Tool, o: json.Object) {
 		}
 	}
 	if locs, ok := acp_arr(o, "locations"); ok && len(locs) > 0 {
-		if lo, is_o := locs[0].(json.Object); is_o do acp_set(&t.path, json_obj_str(lo, "path", ""))
+		if lo, is_o := locs[0].(json.Object); is_o {
+			acp_set(&t.path, json_obj_str(lo, "path", ""))
+			if ln := json_obj_int(lo, "line", 0); ln > 0 do t.line_start = i32(ln)
+		}
+	}
+	if out_s, ok := o["rawOutput"].(json.String); ok && len(out_s) > 0 {
+		cleaned, _, _, _ := tool_output_clean(out_s, context.temp_allocator)
+		acp_set(&t.output, cleaned)
 	}
 	if content, ok := acp_arr(o, "content"); ok {
 		for cv in content {
 			co, is_o := cv.(json.Object)
-			if !is_o || json_obj_str(co, "type", "") != "diff" do continue
-			acp_set(&t.path, json_obj_str(co, "path", ""))
-			old_v, has_old := co["oldText"]
-			_, is_null := old_v.(json.Null)
-			t.new_file = !has_old || is_null
+			if !is_o do continue
+			ct := json_obj_str(co, "type", "")
+			if ct == "diff" {
+				acp_set(&t.path, json_obj_str(co, "path", ""))
+				old_v, has_old := co["oldText"]
+				_, is_null := old_v.(json.Null)
+				t.new_file = !has_old || is_null
+				if os_s, is_s := old_v.(json.String); is_s do acp_set(&t.old_text, os_s)
+				if ns_s := json_obj_str(co, "newText", ""); len(ns_s) > 0 do acp_set(&t.new_text, ns_s)
+			} else if ct == "content" || ct == "text" {
+				if txt := acp_text_of(co); len(txt) > 0 {
+					cleaned, _, _, _ := tool_output_clean(txt, context.temp_allocator)
+					acp_set(&t.output, cleaned)
+				}
+			}
 		}
 	}
 }
@@ -1014,7 +1034,36 @@ acp_on_update :: proc(d: ^Daemon, job: ^Daemon_Job, upd: json.Object, line: stri
 		if r.provider == .Gemini && strings.contains(t.title, "invoke_subagent") do r.spawned = true
 		job.had_tool_steps = true
 		if len(msg.text) > 0 do daemon_demote_text_into_steps(d, th, job, msg)
-		daemon_record_or_upgrade_tool_step(d, th, job, msg, Stream_Tool_Use{id = id, label = acp_tool_label(t), meta = {kind = acp_kind_step_kind(t.kind)}})
+		tmeta := Step_Meta{kind = acp_kind_step_kind(t.kind)}
+		if t.denied do tmeta.status = .Denied
+		else if t.failed do tmeta.status = .Failed
+		else if t.open do tmeta.status = .Running
+		else do tmeta.status = .Done
+		if tmeta.kind == .Edit && (len(t.old_text) > 0 || len(t.new_text) > 0) {
+			a, dd := wl_edit_counts(t.old_text, t.new_text)
+			tmeta.add, tmeta.del = i32(a), i32(dd)
+		}
+		tdet := Tool_Detail{
+			tool_id    = t.id,
+			tool_name  = len(t.mcp_tool) > 0 ? t.mcp_tool : t.kind,
+			kind       = tmeta.kind,
+			status     = tmeta.status,
+			command    = t.detail,
+			file_path  = t.path,
+			line_start = t.line_start,
+			old_text   = t.old_text,
+			new_text   = t.new_text,
+			output     = t.output,
+			add        = tmeta.add,
+			del        = tmeta.del,
+		}
+		daemon_record_or_upgrade_tool_step(d, th, job, msg, Stream_Tool_Use{
+			id         = id,
+			label      = acp_tool_label(t),
+			meta       = tmeta,
+			detail     = tdet,
+			has_detail = tool_detail_has_body(tdet),
+		})
 
 	case "plan":
 		agent_events_ingest_daemon(d, th.id, .Acp, line) // todos card (agent_events.odin)

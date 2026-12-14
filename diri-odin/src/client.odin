@@ -489,6 +489,12 @@ daemon_client_apply_line :: proc(c: ^Daemon_Client, line: string) -> bool {
 			return true
 		}
 
+	case "tool_detail":
+		if tool_detail_ingest_wire(obj) {
+			c.dirty_version += 1
+			return true
+		}
+
 	case "sched_state":
 		return sched_client_apply(obj) // schedules_ui.odin
 	case "wtc_state": // worktree_cleanup_ui.odin

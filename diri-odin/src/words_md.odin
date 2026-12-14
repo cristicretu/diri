@@ -33,6 +33,8 @@ Words_Block_Kind :: enum u8 {
 	Math_Block,
 	Footnote_Def,
 	Visual,
+	Mermaid,
+	Details,
 }
 
 Words_Align :: enum u8 {
@@ -1152,6 +1154,7 @@ words_parse :: proc(raw_src: string, streaming: bool = false, allocator := conte
 				// Fenced ```latex / ```math / ```tex blocks render as real 2D Math_Block!
 				is_math_fence := (lang == "latex" || lang == "math" || lang == "tex")
 				is_visual_fence := (lang == "visual" || lang == "diri-visual")
+				is_mermaid_fence := (lang == "mermaid")
 				if is_math_fence {
 					msb: strings.Builder
 					strings.builder_init(&msb, allocator)
@@ -1167,6 +1170,14 @@ words_parse :: proc(raw_src: string, streaming: bool = false, allocator := conte
 				} else if is_visual_fence {
 					append(&doc.blocks, Words_Block{
 						kind       = .Visual,
+						lang       = lang,
+						fence_open = !closed,
+						line_start = l0,
+						line_count = len(doc.code_lines) - l0,
+					})
+				} else if is_mermaid_fence {
+					append(&doc.blocks, Words_Block{
+						kind       = .Mermaid,
 						lang       = lang,
 						fence_open = !closed,
 						line_start = l0,
@@ -1221,6 +1232,47 @@ words_parse :: proc(raw_src: string, streaming: bool = false, allocator := conte
 				li += 1
 			}
 			append(&doc.blocks, Words_Block{kind = .Math_Block, lang = "latex", url = strings.to_string(msb)})
+			continue
+		}
+
+		// 1b-det. Collapsible HTML `<details><summary>...</summary>...</details>` block
+		if len(trimmed) >= 8 && trimmed[0] == '<' && (trimmed[1] == 'd' || trimmed[1] == 'D') &&
+		   strings.has_prefix(strings.to_lower(trimmed, context.temp_allocator), "<details") && strings.index_byte(trimmed, '>') >= 0 {
+			flush_para(&doc, &para_sb, allocator)
+			summary_txt := "Details"
+			default_open := strings.contains(strings.to_lower(trimmed, context.temp_allocator), "open")
+			body_sb := strings.builder_make(allocator)
+			// Check if <summary>...</summary> appears on the same line or subsequent lines.
+			li += 1
+			for li < len(lines) {
+				lt := strings.trim_space(lines[li])
+				low_lt := strings.to_lower(lt, context.temp_allocator)
+				if strings.has_prefix(low_lt, "</details") {
+					li += 1
+					break
+				}
+				if strings.has_prefix(low_lt, "<summary") {
+					if gt := strings.index_byte(lt, '>'); gt >= 0 {
+						rest_s := lt[gt + 1:]
+						if end_s := strings.index(strings.to_lower(rest_s, context.temp_allocator), "</summary"); end_s >= 0 {
+							if s := strings.trim_space(rest_s[:end_s]); len(s) > 0 do summary_txt = strings.clone(s, allocator)
+						} else if s := strings.trim_space(rest_s); len(s) > 0 {
+							summary_txt = strings.clone(s, allocator)
+						}
+					}
+					li += 1
+					continue
+				}
+				if strings.builder_len(body_sb) > 0 do strings.write_byte(&body_sb, '\n')
+				strings.write_string(&body_sb, lines[li])
+				li += 1
+			}
+			append(&doc.blocks, Words_Block{
+				kind       = .Details,
+				lang       = summary_txt,
+				url        = strings.trim_space(strings.to_string(body_sb)),
+				fence_open = default_open,
+			})
 			continue
 		}
 
@@ -1960,6 +2012,39 @@ words_layout_or_draw_whole :: proc(
 			clines := doc.code_lines[blk.line_start:blk.line_start + blk.line_count]
 			y += visual_layout_or_draw(dl, clines, blk.fence_open, x, y, w, sm, th, copied, copy_lbl, copied_lbl, mx, my, blocked, wi, sel, wide, first && bi == 0)
 
+		case .Mermaid:
+			clines := doc.code_lines[blk.line_start:blk.line_start + blk.line_count]
+			y += mermaid_layout_or_draw(dl, clines, blk.fence_open, x, y, w, sm, th, copied, copy_lbl, copied_lbl, mx, my, blocked, wi)
+
+		case .Details:
+			det_lines := [2]string{blk.lang, blk.url}
+			dkey := visual_block_key(det_lines[:]) ~ 0x44455441494C53
+			toggled := visual_show_source_get(dkey)
+			is_open := blk.fence_open ? !toggled : toggled
+			hdr_h: f32 = 28.0
+			cap_pt := max(12.0, sm.body_pt - 1.0)
+			if dl != nil {
+				hr := Rect{x, y, w, hdr_h}
+				hov := !blocked && rect_contains(hr, mx, my)
+				if hov do draw_rect(dl, hr, th.hover_fill, 6.0)
+				draw_ui_icon(dl, is_open ? .Chevron_Down : .Chevron_Right, x + 8.0, y + hdr_h * 0.5, 11.0, hov ? th.text : th.text_muted)
+				draw_text_ellipsized(dl, blk.lang, x + 22.0, Rect{x + 22.0, y, max(40.0, w - 26.0), hdr_h}, max(40.0, w - 26.0), cap_pt, hov || is_open ? th.text : th.text_secondary, .Medium)
+				visual_record_toggle_hit(dl, hr, dkey)
+			}
+			y += hdr_h + 2.0
+			if is_open && len(blk.url) > 0 {
+				body_x := x + 16.0
+				body_w := max(80.0, w - 16.0)
+				by0 := y
+				bh := words_layout_or_draw_metal(dl, blk.url, false, body_x, y + 4.0, body_w, sm, th, copied, copy_lbl, copied_lbl, mx, my, blocked, wi, sel, wide)
+				if dl != nil {
+					draw_rect(dl, Rect{x + 6.0, by0 + 2.0, 2.0, max(12.0, bh)}, th.border, 1.0)
+				}
+				y += bh + 8.0
+			} else {
+				y += 4.0
+			}
+
 		case .Math_Block:
 			mpt: f32 = 18.5
 			mw, masc, mdesc, mroot := words_math_measure(blk.url, mpt)
@@ -2312,6 +2397,10 @@ words_append_ansi_lines :: proc(raw_src: string, streaming: bool, max_cols: int,
 		case .Visual:
 			clines := doc.code_lines[blk.line_start:blk.line_start + blk.line_count]
 			visual_append_ansi_lines(clines, blk.fence_open, max_cols, out_lines, allocator)
+		case .Mermaid:
+			append(out_lines, "  \x1b[2m[Mermaid diagram]\x1b[0m")
+		case .Details:
+			append(out_lines, fmt.tprintf("  \x1b[1m▸ %s\x1b[0m", blk.lang))
 		}
 	}
 }

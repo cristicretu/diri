@@ -7,9 +7,20 @@ import "core:testing"
 import "core:unicode/utf8"
 
 Stream_Tool_Use :: struct {
-	id:    string,
-	label: string,
-	meta:  Step_Meta, // its kind (work_log.odin); Unknown = read from the label
+	id:         string,
+	label:      string,
+	meta:       Step_Meta,   // its kind/status (work_log.odin); Unknown = read from the label
+	detail:     Tool_Detail, // structured args/path/diff/output (tool_details.odin)
+	has_detail: bool,
+}
+
+Stream_Tool_Result :: struct {
+	tool_id:   string,
+	output:    string,
+	truncated: bool,
+	is_error:  bool,
+	exit_code: i32,
+	has_exit:  bool,
 }
 
 Stream_Event :: struct {
@@ -19,8 +30,11 @@ Stream_Event :: struct {
 	final_result_text:  string,
 	step_label:         string,
 	step_meta:          Step_Meta, // step_label's kind; Unknown = read from the label
+	thinking_text:      string,    // full reasoning / extended thinking text when emitted
 	tool_uses:          [8]Stream_Tool_Use,
 	tool_use_count:     int,
+	tool_results:       [8]Stream_Tool_Result,
+	tool_result_count:  int,
 	has_tool_use:       bool,
 	duration_ms:        i64,
 	error_text:         string,
@@ -55,7 +69,6 @@ short_rel_path :: proc(path: string) -> string {
 	return p[last + 1:]
 }
 
-@(private = "file")
 clip_step_text :: proc(s: string, max_len: int) -> string {
 	tr := strings.trim_space(s)
 	if nl := strings.index_byte(tr, '\n'); nl >= 0 {
@@ -162,6 +175,127 @@ format_claude_tool_step :: proc(
 	if srv, tool, ok := mcp_split_claude_name(name); ok do return mcp_tool_display(srv, tool, allocator)
 
 	return fmt.aprintf("Using %s", name, allocator = allocator)
+}
+
+// Formats a JSON object cleanly (compact or indented) for MCP / generic tool detail display.
+@(private = "file")
+tool_marshal_obj :: proc(obj: json.Object, allocator := context.temp_allocator) -> string {
+	if len(obj) == 0 do return ""
+	opt := json.Marshal_Options{pretty = true, use_spaces = true, spaces = 2}
+	if b, err := json.marshal(obj, opt, allocator); err == nil {
+		s := string(b)
+		if len(s) > TOOL_DETAIL_MAX_CMD {
+			k := TOOL_DETAIL_MAX_CMD
+			for k > 0 && (s[k] & 0xC0) == 0x80 do k -= 1
+			return s[:k]
+		}
+		return s
+	}
+	return ""
+}
+
+// Extracts rich structured detail from a Claude tool_use block.
+claude_tool_detail :: proc(
+	name, id: string,
+	input: json.Object,
+	has_input: bool,
+	meta: Step_Meta,
+	allocator := context.temp_allocator,
+) -> (d: Tool_Detail, ok: bool) {
+	if len(name) == 0 do return {}, false
+	d.tool_id = strings.clone(id, allocator)
+	d.tool_name = strings.clone(name, allocator)
+	d.kind = meta.kind
+	d.status = .Running
+	d.add = meta.add
+	d.del = meta.del
+	if !has_input do return d, true
+	switch name {
+	case "Bash":
+		if cmd := json_obj_str(input, "command", ""); len(cmd) > 0 {
+			d.command = strings.clone(cmd, allocator)
+		}
+	case "Read", "NotebookRead":
+		if fp := json_obj_str(input, "file_path", ""); len(fp) > 0 {
+			d.file_path = strings.clone(fp, allocator)
+		}
+		off := json_obj_int(input, "offset", 0)
+		lim := json_obj_int(input, "limit", 0)
+		if off > 0 {
+			d.line_start = i32(off)
+			if lim > 0 do d.line_end = i32(off + lim - 1)
+		} else if lim > 0 {
+			d.line_start = 1
+			d.line_end = i32(lim)
+		}
+	case "Edit":
+		if fp := json_obj_str(input, "file_path", ""); len(fp) > 0 {
+			d.file_path = strings.clone(fp, allocator)
+		}
+		if s := json_obj_str(input, "old_string", ""); len(s) > 0 do d.old_text = strings.clone(s, allocator)
+		if s := json_obj_str(input, "new_string", ""); len(s) > 0 do d.new_text = strings.clone(s, allocator)
+	case "MultiEdit":
+		if fp := json_obj_str(input, "file_path", ""); len(fp) > 0 {
+			d.file_path = strings.clone(fp, allocator)
+		}
+		if ev, has_e := input["edits"].(json.Array); has_e {
+			sb := strings.builder_make(allocator)
+			for e, ei in ev {
+				eo := e.(json.Object) or_continue
+				if ei > 0 do strings.write_string(&sb, "@@ edit @@\n")
+				for ln in tool_build_diff_lines(json_obj_str(eo, "old_string", ""), json_obj_str(eo, "new_string", ""), "", context.temp_allocator) {
+					switch ln.kind {
+					case .Context: strings.write_byte(&sb, ' ')
+					case .Add:     strings.write_byte(&sb, '+')
+					case .Del:     strings.write_byte(&sb, '-')
+					case .Hunk:
+					}
+					strings.write_string(&sb, ln.text)
+					strings.write_byte(&sb, '\n')
+				}
+			}
+			d.diff_text = strings.to_string(sb)
+		}
+	case "Write":
+		if fp := json_obj_str(input, "file_path", ""); len(fp) > 0 {
+			d.file_path = strings.clone(fp, allocator)
+		}
+		if s := json_obj_str(input, "content", ""); len(s) > 0 do d.new_text = strings.clone(s, allocator)
+	case "Grep":
+		if s := json_obj_str(input, "pattern", ""); len(s) > 0 do d.pattern = strings.clone(s, allocator)
+		if s := json_obj_str(input, "path", ""); len(s) > 0 do d.file_path = strings.clone(s, allocator)
+	case "Glob", "LS":
+		if s := json_obj_str(input, "pattern", ""); len(s) > 0 do d.pattern = strings.clone(s, allocator)
+		if s := json_obj_str(input, "path", ""); len(s) > 0 do d.file_path = strings.clone(s, allocator)
+	case "WebFetch":
+		if s := json_obj_str(input, "url", ""); len(s) > 0 do d.url = strings.clone(s, allocator)
+		if s := json_obj_str(input, "prompt", ""); len(s) > 0 do d.command = strings.clone(s, allocator)
+	case "WebSearch":
+		if s := json_obj_str(input, "query", ""); len(s) > 0 do d.pattern = strings.clone(s, allocator)
+	case:
+		d.command = tool_marshal_obj(input, allocator)
+	}
+	return d, true
+}
+
+@(private = "file")
+claude_tool_result_text :: proc(v: json.Value, allocator := context.temp_allocator) -> string {
+	#partial switch x in v {
+	case json.String:
+		return strings.clone(x, allocator)
+	case json.Array:
+		sb := strings.builder_make(allocator)
+		for it in x {
+			o, is_o := it.(json.Object)
+			if !is_o do continue
+			if json_obj_str(o, "type", "") == "text" {
+				if strings.builder_len(sb) > 0 do strings.write_byte(&sb, '\n')
+				strings.write_string(&sb, json_obj_str(o, "text", ""))
+			}
+		}
+		return strings.to_string(sb)
+	}
+	return ""
 }
 
 // Returns the saved native session ID for `provider` on `t`, if any.
@@ -561,6 +695,10 @@ parse_provider_stream_line :: proc(
 									ct := json_obj_str(cobj, "type", "")
 									if ct == "text" {
 										strings.write_string(&sb, json_obj_str(cobj, "text", ""))
+									} else if ct == "thinking" {
+										if thk := strings.trim_space(json_obj_str(cobj, "thinking", "")); len(thk) > 0 {
+											ev.thinking_text = strings.clone(thk, allocator)
+										}
 									} else if ct == "tool_use" {
 										tname := json_obj_str(cobj, "name", "")
 										tid := json_obj_str(cobj, "id", "")
@@ -578,10 +716,15 @@ parse_provider_stream_line :: proc(
 											ev.has_tool_use = true
 											if len(ev.step_label) == 0 do ev.step_label = lbl
 											if ev.tool_use_count < len(ev.tool_uses) {
+												tmeta := claude_tool_step_meta(tname, in_obj, has_in)
+												tmeta.status = .Running
+												tdet, has_det := claude_tool_detail(tname, tid, in_obj, has_in, tmeta, allocator)
 												ev.tool_uses[ev.tool_use_count] = Stream_Tool_Use{
-													id    = strings.clone(tid, allocator),
-													label = lbl,
-													meta  = claude_tool_step_meta(tname, in_obj, has_in),
+													id         = strings.clone(tid, allocator),
+													label      = lbl,
+													meta       = tmeta,
+													detail     = tdet,
+													has_detail = has_det,
 												}
 												ev.tool_use_count += 1
 											}
@@ -591,6 +734,34 @@ parse_provider_stream_line :: proc(
 							}
 							if strings.builder_len(sb) > 0 {
 								ev.fallback_full_text = strings.to_string(sb)
+							}
+						}
+					}
+				}
+			}
+		case "user":
+			if mv, has_m := obj["message"]; has_m {
+				if mobj, is_mo := mv.(json.Object); is_mo {
+					if cv, has_c := mobj["content"]; has_c {
+						if carr, is_ca := cv.(json.Array); is_ca {
+							for item in carr {
+								cobj, is_co := item.(json.Object)
+								if !is_co || json_obj_str(cobj, "type", "") != "tool_result" do continue
+								tid := json_obj_str(cobj, "tool_use_id", "")
+								if len(tid) == 0 || ev.tool_result_count >= len(ev.tool_results) do continue
+								raw_out := ""
+								if rv, has_r := cobj["content"]; has_r do raw_out = claude_tool_result_text(rv, context.temp_allocator)
+								cleaned, trunc, ec, has_ec := tool_output_clean(raw_out, allocator)
+								is_err := json_obj_bool(cobj, "is_error", false)
+								ev.tool_results[ev.tool_result_count] = Stream_Tool_Result{
+									tool_id   = strings.clone(tid, allocator),
+									output    = cleaned,
+									truncated = trunc,
+									is_error  = is_err,
+									exit_code = ec,
+									has_exit  = has_ec,
+								}
+								ev.tool_result_count += 1
 							}
 						}
 					}
@@ -631,17 +802,44 @@ parse_provider_stream_line :: proc(
 							ev.step_meta = {kind = .Narration}
 						}
 					} else if it == "command_execution" {
-						cmd := clip_step_text(json_obj_str(iobj, "command", "command"), 64)
+						raw_cmd := json_obj_str(iobj, "command", "command")
+						cmd := clip_step_text(raw_cmd, 64)
 						lbl := fmt.aprintf("Run %s", cmd, allocator = allocator)
+						raw_out := json_obj_str(iobj, "aggregated_output", "")
+						cleaned, trunc, _, _ := tool_output_clean(raw_out, allocator)
+						has_ec := "exit_code" in iobj
+						ec := i32(json_obj_int(iobj, "exit_code", 0))
+						st := Step_Status.Done
+						if (has_ec && ec != 0) || json_obj_str(iobj, "status", "") == "failed" do st = .Failed
 						ev.has_tool_use = true
 						ev.step_label = lbl
-						ev.tool_uses[0] = Stream_Tool_Use{label = lbl, meta = {kind = .Command}}
+						ev.tool_uses[0] = Stream_Tool_Use{
+							id    = strings.clone(json_obj_str(iobj, "id", ""), allocator),
+							label = lbl,
+							meta  = {kind = .Command, status = st, exit_code = ec, has_exit = has_ec},
+							detail = Tool_Detail{
+								tool_id          = strings.clone(json_obj_str(iobj, "id", ""), allocator),
+								tool_name        = strings.clone("Bash", allocator),
+								kind             = .Command,
+								status           = st,
+								command          = strings.clone(raw_cmd, allocator),
+								output           = cleaned,
+								output_truncated = trunc,
+								exit_code        = ec,
+								has_exit         = has_ec,
+							},
+							has_detail = true,
+						}
 						ev.tool_use_count = 1
 					} else if it == "file_change" {
 						lbl := strings.clone("Edited files", allocator)
 						ev.has_tool_use = true
 						ev.step_label = lbl
-						ev.tool_uses[0] = Stream_Tool_Use{label = lbl}
+						ev.tool_uses[0] = Stream_Tool_Use{
+							id    = strings.clone(json_obj_str(iobj, "id", ""), allocator),
+							label = lbl,
+							meta  = {kind = .Edit, status = .Done},
+						}
 						ev.tool_use_count = 1
 					}
 				}
@@ -687,7 +885,35 @@ parse_provider_stream_line :: proc(
 						}
 					}
 				}
-			case "result":
+			case "user":
+			if mv, has_m := obj["message"]; has_m {
+				if mobj, is_mo := mv.(json.Object); is_mo {
+					if cv, has_c := mobj["content"]; has_c {
+						if carr, is_ca := cv.(json.Array); is_ca {
+							for item in carr {
+								cobj, is_co := item.(json.Object)
+								if !is_co || json_obj_str(cobj, "type", "") != "tool_result" do continue
+								tid := json_obj_str(cobj, "tool_use_id", "")
+								if len(tid) == 0 || ev.tool_result_count >= len(ev.tool_results) do continue
+								raw_out := ""
+								if rv, has_r := cobj["content"]; has_r do raw_out = claude_tool_result_text(rv, context.temp_allocator)
+								cleaned, trunc, ec, has_ec := tool_output_clean(raw_out, allocator)
+								is_err := json_obj_bool(cobj, "is_error", false)
+								ev.tool_results[ev.tool_result_count] = Stream_Tool_Result{
+									tool_id   = strings.clone(tid, allocator),
+									output    = cleaned,
+									truncated = trunc,
+									is_error  = is_err,
+									exit_code = ec,
+									has_exit  = has_ec,
+								}
+								ev.tool_result_count += 1
+							}
+						}
+					}
+				}
+			}
+		case "result":
 				ev.is_done = true
 				if rv, has_r := obj["result"]; has_r {
 					if robj, is_ro := rv.(json.Object); is_ro {
@@ -731,6 +957,34 @@ parse_provider_stream_line :: proc(
 			ev.step_meta = {kind = .Other}
 		case "error":
 			ev.error_text = strings.clone(json_obj_str(obj, "message", "Gemini error"), allocator)
+		case "user":
+			if mv, has_m := obj["message"]; has_m {
+				if mobj, is_mo := mv.(json.Object); is_mo {
+					if cv, has_c := mobj["content"]; has_c {
+						if carr, is_ca := cv.(json.Array); is_ca {
+							for item in carr {
+								cobj, is_co := item.(json.Object)
+								if !is_co || json_obj_str(cobj, "type", "") != "tool_result" do continue
+								tid := json_obj_str(cobj, "tool_use_id", "")
+								if len(tid) == 0 || ev.tool_result_count >= len(ev.tool_results) do continue
+								raw_out := ""
+								if rv, has_r := cobj["content"]; has_r do raw_out = claude_tool_result_text(rv, context.temp_allocator)
+								cleaned, trunc, ec, has_ec := tool_output_clean(raw_out, allocator)
+								is_err := json_obj_bool(cobj, "is_error", false)
+								ev.tool_results[ev.tool_result_count] = Stream_Tool_Result{
+									tool_id   = strings.clone(tid, allocator),
+									output    = cleaned,
+									truncated = trunc,
+									is_error  = is_err,
+									exit_code = ec,
+									has_exit  = has_ec,
+								}
+								ev.tool_result_count += 1
+							}
+						}
+					}
+				}
+			}
 		case "result":
 			ev.is_done = true
 			if json_obj_str(obj, "status", "") == "error" {

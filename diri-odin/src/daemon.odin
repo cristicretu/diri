@@ -437,6 +437,7 @@ daemon_broadcast_open_tool_tab :: proc(d: ^Daemon, kind, url, note_id, title, sp
 }
 
 daemon_broadcast_done :: proc(d: ^Daemon, t: ^Store_Thread, msg_idx: int) {
+	tool_detail_flush_thread(t.id) // persist tool sidecar details at turn end (tool_details.odin)
 	wsecs := 0
 	if msg_idx >= 0 && msg_idx < len(t.messages) {
 		wsecs = t.messages[msg_idx].worked_secs
@@ -1984,6 +1985,13 @@ daemon_record_or_upgrade_tool_step :: proc(d: ^Daemon, th: ^Store_Thread, job: ^
 						msg_step_meta_set(msg, ref.step_idx, tu.meta)
 						daemon_broadcast_replace_step(d, th.id, job.msg_idx, ref.step_idx, tu.label, tu.meta)
 					}
+					if tu.has_detail {
+						det := tu.detail
+						det.msg_idx = job.msg_idx
+						det.step_idx = ref.step_idx
+						tool_detail_upsert(th.id, det, false)
+						daemon_broadcast_tool_detail(d, th.id, det)
+					}
 				}
 				return
 			}
@@ -1998,6 +2006,13 @@ daemon_record_or_upgrade_tool_step :: proc(d: ^Daemon, th: ^Store_Thread, job: ^
 	append(&msg.steps, strings.clone(tu.label))
 	msg_step_meta_set(msg, sidx, tu.meta)
 	daemon_broadcast_step(d, th.id, job.msg_idx, tu.label, tu.meta)
+	if tu.has_detail {
+		det := tu.detail
+		det.msg_idx = job.msg_idx
+		det.step_idx = sidx
+		tool_detail_upsert(th.id, det, false)
+		daemon_broadcast_tool_detail(d, th.id, det)
+	}
 	if len(tu.id) > 0 && job.tool_step_count < len(job.tool_steps) {
 		ref := &job.tool_steps[job.tool_step_count]
 		n := min(len(tu.id), len(ref.id_buf))
@@ -2005,6 +2020,44 @@ daemon_record_or_upgrade_tool_step :: proc(d: ^Daemon, th: ^Store_Thread, job: ^
 		ref.id_len = n
 		ref.step_idx = sidx
 		job.tool_step_count += 1
+	}
+}
+
+daemon_apply_tool_result :: proc(d: ^Daemon, th: ^Store_Thread, job: ^Daemon_Job, msg: ^Store_Message, res: Stream_Tool_Result) {
+	if len(res.tool_id) == 0 do return
+	sidx := -1
+	for i in 0 ..< job.tool_step_count {
+		ref := &job.tool_steps[i]
+		if ref.id_len == len(res.tool_id) && string(ref.id_buf[:ref.id_len]) == res.tool_id {
+			sidx = ref.step_idx
+			break
+		}
+	}
+	if sidx < 0 || sidx >= len(msg.steps) do return
+	meta := step_meta_at(msg.steps[:], msg.step_meta[:], sidx)
+	st := res.is_error ? Step_Status.Failed : Step_Status.Done
+	if res.has_exit && res.exit_code != 0 do st = .Failed
+	meta.status = st
+	if res.has_exit {
+		meta.exit_code = res.exit_code
+		meta.has_exit = true
+	}
+	msg_step_meta_set(msg, sidx, meta)
+	daemon_broadcast_replace_step(d, th.id, job.msg_idx, sidx, msg.steps[sidx], meta)
+	det := Tool_Detail{
+		msg_idx          = job.msg_idx,
+		step_idx         = sidx,
+		tool_id          = res.tool_id,
+		kind             = meta.kind,
+		status           = st,
+		output           = res.output,
+		output_truncated = res.truncated,
+		exit_code        = res.exit_code,
+		has_exit         = res.has_exit,
+	}
+	tool_detail_upsert(th.id, det, false)
+	if merged, ok := tool_detail_get(th.id, job.msg_idx, sidx); ok {
+		daemon_broadcast_tool_detail(d, th.id, merged)
 	}
 }
 
@@ -2060,6 +2113,26 @@ daemon_process_job_line :: proc(d: ^Daemon, job: ^Daemon_Job, raw_line: string) 
 		job.need_para_break = true
 	}
 
+	if len(ev.thinking_text) > 0 && !ev.subagent_only {
+		sidx := len(msg.steps)
+		first_line := clip_step_text(ev.thinking_text, 88)
+		if len(first_line) == 0 do first_line = "Thought"
+		tmeta := Step_Meta{kind = .Thinking, status = .Done}
+		if msg_step_append(msg, first_line, tmeta) {
+			daemon_broadcast_step(d, th.id, job.msg_idx, first_line, tmeta)
+			det := Tool_Detail{
+				msg_idx   = job.msg_idx,
+				step_idx  = sidx,
+				tool_name = "Thinking",
+				kind      = .Thinking,
+				status    = .Done,
+				output    = ev.thinking_text,
+			}
+			tool_detail_upsert(th.id, det, false)
+			daemon_broadcast_tool_detail(d, th.id, det)
+		}
+	}
+
 	// Tool activity detected: fold any pre-tool narration cleanly into `steps` and record/upgrade every tool step!
 	if ev.has_tool_use || ev.tool_use_count > 0 {
 		job.had_tool_steps = true
@@ -2080,6 +2153,10 @@ daemon_process_job_line :: proc(d: ^Daemon, job: ^Daemon_Job, raw_line: string) 
 		meta := ev.step_meta
 		if meta.kind == .Unknown do meta.kind = step_kind_guess(ev.step_label)
 		if msg_step_append(msg, ev.step_label, meta) do daemon_broadcast_step(d, th.id, job.msg_idx, ev.step_label, meta)
+	}
+
+	for ri in 0 ..< ev.tool_result_count {
+		daemon_apply_tool_result(d, th, job, msg, ev.tool_results[ri])
 	}
 
 	if len(ev.subagent_result) > 0 do daemon_apply_subagent_result(d, th, job, ev.subagent_result) // subagents.odin
