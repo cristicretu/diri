@@ -10,8 +10,10 @@ package diri
 // streamed live from the daemon as additive `{"ev":"tool_detail", ...}` frames.
 
 import "base:runtime"
+import "core:encoding/base64"
 import "core:encoding/json"
 import "core:fmt"
+import "core:hash"
 import "core:os"
 import "core:path/filepath"
 import "core:strconv"
@@ -21,6 +23,8 @@ import "core:sync"
 TOOL_DETAIL_MAX_OUTPUT   :: 32 * 1024
 TOOL_DETAIL_MAX_TEXT     :: 16 * 1024
 TOOL_DETAIL_MAX_CMD      :: 8 * 1024
+TOOL_DETAIL_MAX_IMAGES   :: 6
+TOOL_DETAIL_MAX_IMG_B64  :: 4 * 1024 * 1024
 TOOL_DETAIL_MAX_PER_FILE :: 256
 TOOL_DETAIL_WIRE_CAP     :: 64 * 1024
 
@@ -54,6 +58,7 @@ Tool_Detail :: struct {
 	has_exit:         bool,
 	add, del:         i32,
 	duration_ms:      i64,
+	images:           [dynamic]string, // local paths to tool-returned images/screenshots
 }
 
 Thread_Tool_Details :: struct {
@@ -98,7 +103,32 @@ tool_detail_free :: proc(d: ^Tool_Detail, allocator := context.allocator) {
 	delete(d.new_text, allocator)
 	delete(d.diff_text, allocator)
 	delete(d.output, allocator)
+	for img in d.images do delete(img, allocator)
+	delete(d.images)
 	d^ = {}
+}
+
+// Decodes a base64 image from a tool_result and caches it under `<data_dir>/tool-images/<hash>.<ext>`.
+tool_save_base64_image :: proc(media_type, b64: string, allocator := context.temp_allocator) -> string {
+	if len(b64) == 0 || len(b64) > TOOL_DETAIL_MAX_IMG_B64 do return ""
+	ext := "png"
+	low := strings.to_lower(media_type, context.temp_allocator)
+	switch {
+	case strings.contains(low, "jpeg") || strings.contains(low, "jpg"): ext = "jpg"
+	case strings.contains(low, "webp"): ext = "webp"
+	case strings.contains(low, "gif"):  ext = "gif"
+	}
+	decoded, derr := base64.decode(b64, allocator = context.temp_allocator)
+	if derr != nil || len(decoded) < 16 do return ""
+	dir := fmt.tprintf("%s/tool-images", diri_data_dir(context.temp_allocator))
+	if len(g_tool_details_dir_override) > 0 do dir = fmt.tprintf("%s/images", g_tool_details_dir_override)
+	if !os.exists(dir) do _ = os.make_directory(dir)
+	h := hash.fnv64a(decoded)
+	path := fmt.aprintf("%s/ti-%016x.%s", dir, h, ext, allocator = allocator)
+	if !os.exists(path) {
+		if os.write_entire_file(path, decoded) != nil do return ""
+	}
+	return path
 }
 
 @(private = "file")
@@ -338,6 +368,14 @@ td_write_detail_json :: proc(sb: ^strings.Builder, d: ^Tool_Detail) {
 	if d.add > 0 { fmt.sbprintf(sb, `,"add":%d`, d.add) }
 	if d.del > 0 { fmt.sbprintf(sb, `,"del":%d`, d.del) }
 	if d.duration_ms > 0 { fmt.sbprintf(sb, `,"dur":%d`, d.duration_ms) }
+	if len(d.images) > 0 {
+		strings.write_string(sb, `,"imgs":[`)
+		for img, ii in d.images {
+			if ii > 0 do strings.write_byte(sb, ',')
+			json_write_str(sb, img)
+		}
+		strings.write_byte(sb, ']')
+	}
 	strings.write_byte(sb, '}')
 }
 
@@ -368,6 +406,17 @@ td_parse_detail_obj :: proc(o: json.Object, allocator := context.allocator) -> T
 	d.add = i32(json_obj_int(o, "add", 0))
 	d.del = i32(json_obj_int(o, "del", 0))
 	d.duration_ms = json_obj_i64(o, "dur", 0)
+	if iv, has_i := o["imgs"]; has_i {
+		if arr, is_a := iv.(json.Array); is_a && len(arr) > 0 {
+			d.images = make([dynamic]string, 0, min(len(arr), TOOL_DETAIL_MAX_IMAGES), allocator)
+			for x in arr {
+				if len(d.images) >= TOOL_DETAIL_MAX_IMAGES do break
+				if s, is_s := x.(json.String); is_s && len(s) > 0 {
+					append(&d.images, strings.clone(s, allocator))
+				}
+			}
+		}
+	}
 	return d
 }
 
@@ -487,6 +536,15 @@ td_merge_into :: proc(dst: ^Tool_Detail, src: Tool_Detail, allocator: runtime.Al
 	if src.add > 0 do dst.add = src.add
 	if src.del > 0 do dst.del = src.del
 	if src.duration_ms > 0 do dst.duration_ms = src.duration_ms
+	if len(src.images) > 0 {
+		if dst.images == nil do dst.images = make([dynamic]string, 0, min(len(src.images), TOOL_DETAIL_MAX_IMAGES), allocator)
+		for img in src.images {
+			if len(img) == 0 || len(dst.images) >= TOOL_DETAIL_MAX_IMAGES do break
+			dup := false
+			for ex in dst.images do if ex == img { dup = true; break }
+			if !dup do append(&dst.images, strings.clone(img, allocator))
+		}
+	}
 }
 
 // Inserts or merges a tool detail record for (thread_id, d.msg_idx, d.step_idx).
@@ -590,6 +648,11 @@ tool_detail_flush_thread :: proc(thread_id: string) {
 @(private = "file")
 td_clone_temp :: proc(src: Tool_Detail) -> Tool_Detail {
 	a := context.temp_allocator
+	imgs: [dynamic]string
+	if len(src.images) > 0 {
+		imgs = make([dynamic]string, 0, len(src.images), a)
+		for p in src.images do append(&imgs, strings.clone(p, a))
+	}
 	return Tool_Detail{
 		msg_idx          = src.msg_idx,
 		step_idx         = src.step_idx,
@@ -613,6 +676,7 @@ td_clone_temp :: proc(src: Tool_Detail) -> Tool_Detail {
 		add              = src.add,
 		del              = src.del,
 		duration_ms      = src.duration_ms,
+		images           = imgs,
 	}
 }
 
@@ -636,7 +700,7 @@ tool_detail_get :: proc(thread_id: string, msg_idx, step_idx: int) -> (Tool_Deta
 tool_detail_has_body :: proc(d: Tool_Detail) -> bool {
 	return len(d.command) > 0 || len(d.output) > 0 || len(d.old_text) > 0 ||
 		len(d.new_text) > 0 || len(d.diff_text) > 0 || len(d.file_path) > 0 ||
-		len(d.pattern) > 0 || len(d.url) > 0 || d.has_exit
+		len(d.pattern) > 0 || len(d.url) > 0 || len(d.images) > 0 || d.has_exit
 }
 
 tool_details_rev :: proc() -> u64 {

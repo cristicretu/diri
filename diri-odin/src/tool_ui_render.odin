@@ -7,11 +7,14 @@ import "core:strings"
 
 // `diri-odin --render-tool-ui OUT [1x]`:
 // Renders dark & light full-app Retina screenshots of the structured tool inspector,
-// live todo checklist, proposed plan card, native Mermaid diagrams, and <details> blocks.
+// live todo checklist, proposed plan card, native Mermaid diagrams, <details> blocks,
+// interleaved markdown narration, live-streaming scrollable drawers, and inline tool images.
 //   01-tools-inspector-dark.png
 //   02-tools-inspector-light.png
 //   03-todos-plan-mermaid-dark.png
 //   04-todos-plan-mermaid-light.png
+//   05-live-interleaved-images-dark.png
+//   06-live-interleaved-images-light.png
 
 @(private = "file")
 Tur :: struct {
@@ -169,6 +172,81 @@ tur_seed_threads :: proc(cwd: string) {
 	}
 	agent_events_apply("t-plan-mermaid", evs[:])
 
+	// ── Thread 2: Interleaved rich markdown, inline tool screenshot & live streaming Bash ──
+	t2 := Store_Thread{
+		id          = strings.clone("t-live-interleaved"),
+		title       = strings.clone("Live streaming tools, interleaved notes & screenshots"),
+		group_idx   = 0,
+		model_id    = strings.clone("claude-sonnet-4-6"),
+		cwd         = strings.clone(cwd),
+		running     = true,
+		updated_at  = 1_800_000_300,
+	}
+	append(&t2.messages, Store_Message{
+		from_user = true,
+		text      = strings.clone("Inspect the rendered tool capture, summarize the layout check, and run the full Odin test suite."),
+	})
+	m2 := Store_Message{
+		from_user          = false,
+		model_id           = strings.clone("claude-sonnet-4-6"),
+		started_at         = 1_800_000_260,
+		steps_user_toggled = true,
+		steps_expanded     = true,
+		text               = strings.clone(""),
+	}
+	append(&m2.steps,
+		strings.clone("Read capture/01-tools-inspector-dark.png"),
+		strings.clone("Checked the dark-mode screenshot before running the test suite."),
+		strings.clone("Run odin test src -o:minimal"),
+	)
+	append(&m2.step_meta,
+		Step_Meta{kind = .Read, status = .Done},
+		Step_Meta{kind = .Narration},
+		Step_Meta{kind = .Command, status = .Running},
+	)
+	append(&t2.messages, m2)
+	append(&st.threads, t2)
+
+	shot_path := fmt.tprintf("%s/01-tools-inspector-dark.png", tur.out)
+	imgs2 := make([dynamic]string, 0, 1, context.temp_allocator)
+	append(&imgs2, shot_path)
+	tool_detail_upsert("t-live-interleaved", Tool_Detail{
+		msg_idx   = 1,
+		step_idx  = 0,
+		tool_name = "Read",
+		kind      = .Read,
+		status    = .Done,
+		file_path = shot_path,
+		output    = "PNG 2560x1720 · captured dark theme inspector",
+		images    = imgs2,
+	}, false)
+	tool_detail_upsert("t-live-interleaved", Tool_Detail{
+		msg_idx   = 1,
+		step_idx  = 1,
+		tool_name = "Narration",
+		kind      = .Narration,
+		status    = .Done,
+		output    = "Checked the dark-mode screenshot in `src/tool_inspector.odin` before running the suite:\n\n- Inline diff gutters align with the file header and **Changes** jumps directly to `src/subagents.odin`.\n- Running commands now stay visible in the log with an auto-following scroll viewport.",
+	}, false)
+	sb2 := strings.builder_make(context.temp_allocator)
+	for i in 1 ..= 26 {
+		fmt.sbprintf(&sb2, "[%02d/26] PASS diri.test_tool_drawer_case_%02d (0.%dms)\n", i, i, (i % 7) + 1)
+	}
+	strings.write_string(&sb2, "[27/32] Running diri.test_live_running_step_stays_visible_and_drawer_scrolls ...")
+	tool_detail_upsert("t-live-interleaved", Tool_Detail{
+		msg_idx   = 1,
+		step_idx  = 2,
+		tool_name = "Bash",
+		kind      = .Command,
+		status    = .Running,
+		command   = "odin test src -o:minimal -minimum-os-version:14.0",
+		output    = strings.to_string(sb2),
+	}, false)
+	sm2 := sub_slot(subagent_msg_key("t-live-interleaved", 1), true)
+	clear(&sm2.open_steps)
+	append(&sm2.open_steps, 0, 2)
+	sm2.rev += 1
+
 	g_app.client.has_state = true
 	sync_app_from_daemon(&g_app)
 }
@@ -224,6 +302,17 @@ tool_ui_render_main :: proc(args: []string) -> int {
 	g_app.dark_mode = false
 	for _ in 0 ..< 4 do tur_frame(nil, 1.0 / 60.0)
 	tur_png("04-todos-plan-mermaid-light")
+
+	// 5 & 6: Interleaved rich markdown, inline tool screenshot & live streaming scrollable Bash (Dark + Light)
+	if g_app.agent_count > 2 do select_agent(&g_app, 2)
+	g_app.dark_mode = true
+	g_app.chat_scroll.offset = 0
+	for _ in 0 ..< 8 do tur_frame(nil, 1.0 / 60.0)
+	tur_png("05-live-interleaved-images-dark")
+
+	g_app.dark_mode = false
+	for _ in 0 ..< 5 do tur_frame(nil, 1.0 / 60.0)
+	tur_png("06-live-interleaved-images-light")
 
 	return 0
 }

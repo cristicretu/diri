@@ -325,7 +325,7 @@ wl_spec :: proc(tier: Size_Tier) -> Wl_Spec {
 WL_HEAD_H :: f32(26) // the "Worked for …" line, same box as before
 WL_HEAD_GAP :: f32(4)
 WL_MAX_LIST_H :: f32(312)
-WL_MAX_LIST_OPEN_H :: f32(560) // more room when a tool inspector drawer is open
+WL_MAX_LIST_OPEN_H :: f32(640) // more room when a tool inspector drawer or rich narration is open
 WL_ICON_GUTTER :: f32(18)
 
 wl_is_foldable :: proc(k: Step_Kind) -> bool {
@@ -335,10 +335,10 @@ wl_is_foldable :: proc(k: Step_Kind) -> bool {
 	return false
 }
 
-// Never fold failed, denied, edit, or thinking steps into a quiet group summary.
+// Never fold running, failed, denied, edit, or thinking steps into a quiet group summary.
 wl_is_foldable_step :: proc(label: string, m: Step_Meta) -> bool {
 	if !wl_is_foldable(m.kind) do return false
-	if m.status == .Failed || m.status == .Denied do return false
+	if m.status == .Running || m.status == .Failed || m.status == .Denied do return false
 	if strings.has_prefix(label, "Failed: ") || strings.has_prefix(label, "Denied: ") do return false
 	return true
 }
@@ -455,16 +455,22 @@ wl_group_open :: proc(open: []int, first: int) -> bool {
 	return false
 }
 
-// Height of the list for `items` (no header), including any open tool inspector drawers.
+// Height of the list for `items` (no header), including rich narration blocks and open tool drawers.
 work_log_content_h :: proc(items: []Wl_Item, steps: []string, w: f32, sp: Wl_Spec, open: []int, a: Work_Log_Args = {}) -> f32 {
 	h: f32 = 0
 	prev_sentence := false
+	nar_sm := Size_Metrics{body_pt = sp.s_pt, code_pt = max(11.0, sp.s_pt - 1.5), cap_pt = sp.a_pt}
+	dummy_th: Theme
 	for it, k in items {
 		switch it.kind {
 		case .Sentence:
 			if k > 0 do h += sp.gap_block
-			lines: [8]string
-			h += f32(wl_wrap(steps[it.first], w, sp.s_pt, &lines)) * sp.s_lh
+			if rich, ok := wl_narration_rich(a, it.first); ok {
+				h += words_layout_or_draw_metal(nil, rich, false, 0, 0, w, nar_sm, &dummy_th, false, "", "", -1, -1, true)
+			} else {
+				lines: [8]string
+				h += f32(wl_wrap(steps[it.first], w, sp.s_pt, &lines)) * sp.s_lh
+			}
 			prev_sentence = true
 			continue
 		case .Action, .Group:
@@ -568,6 +574,24 @@ wl_step_detail :: proc(a: Work_Log_Args, idx: int) -> (Tool_Detail, bool) {
 	return d, true
 }
 
+wl_narration_rich :: proc(a: Work_Log_Args, idx: int) -> (string, bool) {
+	if len(a.thread_id) == 0 || a.msg_idx < 0 do return "", false
+	real := wl_step_real_idx(a, idx)
+	d, ok := tool_detail_get(a.thread_id, a.msg_idx, real)
+	if !ok || d.kind != .Narration || len(d.output) == 0 do return "", false
+	return d.output, true
+}
+
+wl_has_rich_narration :: proc(items: []Wl_Item, a: Work_Log_Args) -> bool {
+	if len(a.thread_id) == 0 || a.msg_idx < 0 do return false
+	for it in items {
+		if it.kind == .Sentence {
+			if _, ok := wl_narration_rich(a, it.first); ok do return true
+		}
+	}
+	return false
+}
+
 // Single-weight per-kind icon, then "Edited " muted, "src/" muted, "main.odin" in primary ink,
 // "+12 −3" or "exit 1", and a quiet disclosure chevron when inspectable.
 @(private = "file")
@@ -583,9 +607,11 @@ wl_draw_action :: proc(dl: ^Draw_List, label: string, m: Step_Meta, x, top, max_
 		draw_rect(dl, Rect{x - 3, top, max_w + 3, sp.a_lh}, th.hover_fill, 4.0)
 	}
 
+	is_running := m.status == .Running
+	show_chev := inspectable && (hov || expanded || is_running)
 	icon, is_err := wl_step_icon(m, label)
 	_, red := wl_counts_colors(th)
-	icon_col := is_err ? red : (hov || expanded ? th.text_secondary : th.text_muted)
+	icon_col := is_err ? red : (is_running ? th.status_active : (hov || expanded ? th.text_secondary : th.text_muted))
 	draw_ui_icon(dl, icon, x + 6, mid_y, 11.5, icon_col)
 
 	tx := x + WL_ICON_GUTTER
@@ -607,7 +633,7 @@ wl_draw_action :: proc(dl: ^Draw_List, label: string, m: Step_Meta, x, top, max_
 			tx += 8.0
 			tx += draw_text(dl, ex_txt, tx, bl, sp.a_pt - 0.5, red, .Mono)
 		}
-		if inspectable && (hov || expanded) {
+		if show_chev {
 			draw_ui_icon(dl, expanded ? .Chevron_Down : .Chevron_Right, tx + 9, mid_y, 10, hov ? th.text : th.text_muted)
 		}
 		return
@@ -619,7 +645,7 @@ wl_draw_action :: proc(dl: ^Draw_List, label: string, m: Step_Meta, x, top, max_
 		if sp_i <= 0 do break
 		verb, path := l[:sp_i + 1], l[sp_i + 1:]
 		if strings.index_byte(path, ' ') >= 0 && m.kind == .Read do break // "Read file", a title
-		tx += draw_text(dl, verb, tx, bl, sp.a_pt, hov ? th.text_secondary : th.text_muted)
+		tx += draw_text(dl, verb, tx, bl, sp.a_pt, hov || is_running ? th.text_secondary : th.text_muted)
 		dir, base := "", path
 		if i := strings.last_index_byte(path, '/'); i >= 0 do dir, base = path[:i + 1], path[i + 1:]
 		tx += draw_text(dl, dir, tx, bl, sp.a_pt, th.text_muted)
@@ -631,7 +657,7 @@ wl_draw_action :: proc(dl: ^Draw_List, label: string, m: Step_Meta, x, top, max_
 			if m.add > 0 do tx += draw_text(dl, fmt.tprintf("+%d", m.add), tx, bl, cpt, green) + 4
 			if m.del > 0 do tx += draw_text(dl, fmt.tprintf("−%d", m.del), tx, bl, cpt, red_c)
 		}
-		if inspectable && (hov || expanded) {
+		if show_chev {
 			draw_ui_icon(dl, expanded ? .Chevron_Down : .Chevron_Right, tx + 9, mid_y, 10, hov ? th.text : th.text_muted)
 		}
 		return
@@ -646,9 +672,9 @@ wl_draw_action :: proc(dl: ^Draw_List, label: string, m: Step_Meta, x, top, max_
 	}
 
 	lw := min(measure_text(l, sp.a_pt), avail_w)
-	draw_text_ellipsized(dl, l, tx, Rect{tx, top, lw + 1, sp.a_lh}, lw + 1, sp.a_pt, hov || expanded ? th.text_secondary : th.text_muted)
+	draw_text_ellipsized(dl, l, tx, Rect{tx, top, lw + 1, sp.a_lh}, lw + 1, sp.a_pt, hov || expanded || is_running ? th.text_secondary : th.text_muted)
 	tx += lw
-	if inspectable && (hov || expanded) {
+	if show_chev {
 		draw_ui_icon(dl, expanded ? .Chevron_Down : .Chevron_Right, tx + 9, mid_y, 10, hov ? th.text : th.text_muted)
 	}
 }
@@ -723,10 +749,21 @@ work_log_list_steps :: proc(steps: []string, running: bool) -> []string {
 	return steps
 }
 
+// Keeps the step in flight visible in the list when it has a live Tool_Detail (so the user
+// can expand and watch streaming output) or is already expanded; otherwise the header carries it.
+work_log_list_steps_for :: proc(steps: []string, metas: []Step_Meta, a: Work_Log_Args) -> []string {
+	if !a.running || len(steps) == 0 do return steps
+	last := len(steps) - 1
+	if wl_step_is_open(a.open_steps, last) do return steps
+	if _, ok := wl_step_detail(a, last); ok do return steps
+	if last < len(metas) && metas[last].status == .Running && len(a.thread_id) > 0 && a.msg_idx >= 0 do return steps
+	return steps[:last]
+}
+
 // Total height for the reply (header + open list), and whether the list is shown at all.
 // T3 Code's rule: fold only when folding hides real content, so a one-line log stays open.
 measure_work_log :: proc(steps: []string, metas: []Step_Meta, w: f32, a: Work_Log_Args, tier: Size_Tier, open: []int) -> (total_h, content_h: f32, foldable: bool) {
-	list := work_log_list_steps(steps, a.running)
+	list := work_log_list_steps_for(steps, metas, a)
 	if len(list) == 0 do return WL_HEAD_H, 0, false
 	sp := wl_spec(tier)
 	items := make([dynamic]Wl_Item, context.temp_allocator)
@@ -735,7 +772,7 @@ measure_work_log :: proc(steps: []string, metas: []Step_Meta, w: f32, a: Work_Lo
 	foldable = content_h > sp.a_lh * 2 + sp.gap_item
 	shown := !foldable || a.expanded
 	if !shown do return WL_HEAD_H, content_h, foldable
-	max_h := len(a.open_steps) > 0 ? WL_MAX_LIST_OPEN_H : WL_MAX_LIST_H
+	max_h := (len(a.open_steps) > 0 || wl_has_rich_narration(items[:], a)) ? WL_MAX_LIST_OPEN_H : WL_MAX_LIST_H
 	return WL_HEAD_H + WL_HEAD_GAP + min(content_h, max_h), content_h, foldable
 }
 
@@ -765,7 +802,7 @@ draw_work_log :: proc(
 	a_eff := a
 	if len(a_eff.open_steps) == 0 && sm != nil do a_eff.open_steps = sm.open_steps[:]
 	if len(a_eff.src_map) == 0 && sm != nil && len(sm.parent_src) > 0 do a_eff.src_map = sm.parent_src[:]
-	list := work_log_list_steps(steps, a_eff.running)
+	list := work_log_list_steps_for(steps, metas, a_eff)
 	items := make([dynamic]Wl_Item, context.temp_allocator)
 	work_log_build(list, metas, &items)
 	tw := wl_text_w(r.w, items[:], sp)
@@ -832,7 +869,7 @@ draw_work_log :: proc(
 	if !shown do return
 
 	// ── The list, in a bounded scroll viewport for long runs.
-	max_h := len(a_eff.open_steps) > 0 ? WL_MAX_LIST_OPEN_H : WL_MAX_LIST_H
+	max_h := (len(a_eff.open_steps) > 0 || wl_has_rich_narration(items[:], a_eff)) ? WL_MAX_LIST_OPEN_H : WL_MAX_LIST_H
 	vis_h := min(content_h, max_h)
 	out.max_scroll_y = max(0, content_h - vis_h)
 	sy := clamp(a_eff.scroll_y, 0, out.max_scroll_y)
@@ -880,17 +917,24 @@ draw_work_log :: proc(
 	y := out.list_r.y - sy
 	prev_sentence := false
 	sbuf: [160]u8
+	nar_sm := Size_Metrics{body_pt = sp.s_pt, code_pt = max(11.0, sp.s_pt - 1.5), cap_pt = sp.a_pt}
+	nar_th := th^
+	nar_th.text = th.text_secondary
 	for it, k in items {
 		switch it.kind {
 		case .Sentence:
 			if k > 0 do y += sp.gap_block
-			lines: [8]string
-			n := wl_wrap(list[it.first], tw, sp.s_pt, &lines)
-			for ln in lines[:n] {
-				if y + sp.s_lh >= out.list_r.y - 4 && y <= out.list_r.y + out.list_r.h + 4 {
-					draw_text(dl, ln, r.x, y + sp.s_lh * 0.5 + sp.s_pt * 0.35, sp.s_pt, th.text_secondary)
+			if rich, ok := wl_narration_rich(a_eff, it.first); ok {
+				y += words_layout_or_draw_metal(dl, rich, false, r.x, y, tw, nar_sm, &nar_th, false, tr(a.locale, .Copy_Code), tr(a.locale, .Copied_Code), mx, my, blocked || !rect_contains(out.list_r, mx, my))
+			} else {
+				lines: [8]string
+				n := wl_wrap(list[it.first], tw, sp.s_pt, &lines)
+				for ln in lines[:n] {
+					if y + sp.s_lh >= out.list_r.y - 4 && y <= out.list_r.y + out.list_r.h + 4 {
+						draw_text(dl, ln, r.x, y + sp.s_lh * 0.5 + sp.s_pt * 0.35, sp.s_pt, th.text_secondary)
+					}
+					y += sp.s_lh
 				}
-				y += sp.s_lh
 			}
 			prev_sentence = true
 			continue

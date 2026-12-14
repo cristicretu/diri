@@ -21,6 +21,7 @@ Stream_Tool_Result :: struct {
 	is_error:  bool,
 	exit_code: i32,
 	has_exit:  bool,
+	images:    [dynamic]string, // tool-returned screenshots / images
 }
 
 Stream_Event :: struct {
@@ -218,6 +219,10 @@ claude_tool_detail :: proc(
 	case "Read", "NotebookRead":
 		if fp := json_obj_str(input, "file_path", ""); len(fp) > 0 {
 			d.file_path = strings.clone(fp, allocator)
+			if attachment_is_image(fp) {
+				d.images = make([dynamic]string, 0, 1, allocator)
+				append(&d.images, strings.clone(fp, allocator))
+			}
 		}
 		off := json_obj_int(input, "offset", 0)
 		lim := json_obj_int(input, "limit", 0)
@@ -279,23 +284,33 @@ claude_tool_detail :: proc(
 }
 
 @(private = "file")
-claude_tool_result_text :: proc(v: json.Value, allocator := context.temp_allocator) -> string {
+claude_tool_result_extract :: proc(v: json.Value, allocator := context.temp_allocator) -> (text: string, images: [dynamic]string) {
 	#partial switch x in v {
 	case json.String:
-		return strings.clone(x, allocator)
+		return strings.clone(x, allocator), nil
 	case json.Array:
 		sb := strings.builder_make(allocator)
 		for it in x {
 			o, is_o := it.(json.Object)
 			if !is_o do continue
-			if json_obj_str(o, "type", "") == "text" {
+			ct := json_obj_str(o, "type", "")
+			if ct == "text" {
 				if strings.builder_len(sb) > 0 do strings.write_byte(&sb, '\n')
 				strings.write_string(&sb, json_obj_str(o, "text", ""))
+			} else if ct == "image" && len(images) < TOOL_DETAIL_MAX_IMAGES {
+				if sv, has_s := o["source"]; has_s {
+					if so, is_so := sv.(json.Object); is_so && json_obj_str(so, "type", "") == "base64" {
+						if p := tool_save_base64_image(json_obj_str(so, "media_type", "image/png"), json_obj_str(so, "data", ""), allocator); len(p) > 0 {
+							if images == nil do images = make([dynamic]string, 0, 2, allocator)
+							append(&images, p)
+						}
+					}
+				}
 			}
 		}
-		return strings.to_string(sb)
+		return strings.to_string(sb), images
 	}
-	return ""
+	return "", nil
 }
 
 // Returns the saved native session ID for `provider` on `t`, if any.
@@ -750,7 +765,8 @@ parse_provider_stream_line :: proc(
 								tid := json_obj_str(cobj, "tool_use_id", "")
 								if len(tid) == 0 || ev.tool_result_count >= len(ev.tool_results) do continue
 								raw_out := ""
-								if rv, has_r := cobj["content"]; has_r do raw_out = claude_tool_result_text(rv, context.temp_allocator)
+								res_imgs: [dynamic]string
+								if rv, has_r := cobj["content"]; has_r do raw_out, res_imgs = claude_tool_result_extract(rv, allocator)
 								cleaned, trunc, ec, has_ec := tool_output_clean(raw_out, allocator)
 								is_err := json_obj_bool(cobj, "is_error", false)
 								ev.tool_results[ev.tool_result_count] = Stream_Tool_Result{
@@ -760,6 +776,7 @@ parse_provider_stream_line :: proc(
 									is_error  = is_err,
 									exit_code = ec,
 									has_exit  = has_ec,
+									images    = res_imgs,
 								}
 								ev.tool_result_count += 1
 							}
@@ -896,7 +913,8 @@ parse_provider_stream_line :: proc(
 								tid := json_obj_str(cobj, "tool_use_id", "")
 								if len(tid) == 0 || ev.tool_result_count >= len(ev.tool_results) do continue
 								raw_out := ""
-								if rv, has_r := cobj["content"]; has_r do raw_out = claude_tool_result_text(rv, context.temp_allocator)
+								res_imgs: [dynamic]string
+								if rv, has_r := cobj["content"]; has_r do raw_out, res_imgs = claude_tool_result_extract(rv, allocator)
 								cleaned, trunc, ec, has_ec := tool_output_clean(raw_out, allocator)
 								is_err := json_obj_bool(cobj, "is_error", false)
 								ev.tool_results[ev.tool_result_count] = Stream_Tool_Result{
@@ -906,6 +924,7 @@ parse_provider_stream_line :: proc(
 									is_error  = is_err,
 									exit_code = ec,
 									has_exit  = has_ec,
+									images    = res_imgs,
 								}
 								ev.tool_result_count += 1
 							}
@@ -968,7 +987,8 @@ parse_provider_stream_line :: proc(
 								tid := json_obj_str(cobj, "tool_use_id", "")
 								if len(tid) == 0 || ev.tool_result_count >= len(ev.tool_results) do continue
 								raw_out := ""
-								if rv, has_r := cobj["content"]; has_r do raw_out = claude_tool_result_text(rv, context.temp_allocator)
+								res_imgs: [dynamic]string
+								if rv, has_r := cobj["content"]; has_r do raw_out, res_imgs = claude_tool_result_extract(rv, allocator)
 								cleaned, trunc, ec, has_ec := tool_output_clean(raw_out, allocator)
 								is_err := json_obj_bool(cobj, "is_error", false)
 								ev.tool_results[ev.tool_result_count] = Stream_Tool_Result{
@@ -978,6 +998,7 @@ parse_provider_stream_line :: proc(
 									is_error  = is_err,
 									exit_code = ec,
 									has_exit  = has_ec,
+									images    = res_imgs,
 								}
 								ev.tool_result_count += 1
 							}

@@ -89,6 +89,9 @@ Diff_View :: struct {
 	layout:     Diff_Layout,
 	mode:       Diff_Mode,
 	res:        ^Diff_Result,
+	// Pending file jump (tool_inspector.odin "Changes" button -> scroll directly to file)
+	jump_path:     [512]u8,
+	jump_path_len: int,
 	// The Changes list as a tree (files_tree.odin)
 	ctree:        Ftree,
 	ctree_serial: u64,
@@ -261,6 +264,40 @@ diff_view_open :: proc(app: ^App_State, cwd: string, prefer_branch: bool) {
 	}
 	app.active_agent = find_agent_idx_by_id(app, src_id)
 	if !split_add_session(app, di, .Right) do select_agent(app, di)
+}
+
+// Opens the Changes pane and scrolls directly to `file_path` (relative or absolute).
+diff_view_open_changes_file :: proc(app: ^App_State, cwd, file_path: string) {
+	diff_view_open(app, cwd, false)
+	if len(file_path) == 0 do return
+	rel := td_rel_path(file_path, strings.trim_right(strings.trim_space(cwd), "/"))
+	n := min(len(rel), len(g_dv.jump_path))
+	copy(g_dv.jump_path[:n], rel[:n])
+	g_dv.jump_path_len = n
+	g_dv.mode = .Changes
+	dv_apply_pending_jump(&g_dv)
+}
+
+@(private = "file")
+dv_apply_pending_jump :: proc(v: ^Diff_View) {
+	if v.jump_path_len <= 0 || v.res == nil || len(v.res.patch.files) == 0 || len(v.file_row) == 0 do return
+	target := string(v.jump_path[:v.jump_path_len])
+	files := v.res.patch.files[:]
+	best := -1
+	for fi in 0 ..< len(files) {
+		fp := len(files[fi].new_path) > 0 ? files[fi].new_path : files[fi].old_path
+		if fp == target {
+			best = fi
+			break
+		}
+		if best < 0 && (strings.has_suffix(fp, target) || strings.has_suffix(target, fp)) {
+			best = fi
+		}
+	}
+	if best >= 0 {
+		dv_jump_to_file(v, best)
+		v.jump_path_len = 0
+	}
 }
 
 // Prefetch for the focused thread, so opening Changes paints at once. Mirrors ws_prefetch_tick:
@@ -559,6 +596,7 @@ diff_view_build_rows :: proc(v: ^Diff_View, width: f32) {
 	append(&v.row_y, y)
 	v.scroll.content_h = y
 	diff_view_sel_rows(v)
+	dv_apply_pending_jump(v)
 }
 
 // "@@ -1,3 +1,4 @@ fn main" -> "fn main"
