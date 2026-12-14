@@ -2,8 +2,10 @@ package diri
 
 import "core:fmt"
 import "core:math"
+import "core:mem"
 import "core:strings"
 import "core:testing"
+import "core:unicode/utf8"
 
 // ── Native Metal Message Scroller + Codex-Inspired Preview Rail ──────────────
 // Faithful native Metal port of:
@@ -27,6 +29,8 @@ MSG_RAIL_STEP :: f32(14.0)
 MSG_RAIL_STEP_MIN :: f32(6.0)
 MSG_PREVIEW_TITLE_LIMIT :: 56
 MSG_PREVIEW_DESC_LIMIT :: 88
+MSG_RAIL_PARSE_LIMIT :: 2048
+MSG_RAIL_SPAN_BUDGET :: 256
 MSG_FOLLOW_THRESHOLD :: f32(32.0) // about one and a half body lines: within this of the end, the chat follows new output (chat_follow.odin)
 
 Msg_Rail_Item :: struct {
@@ -106,32 +110,6 @@ msg_scroller_begin_frame :: proc(ms: ^Message_Scroller_State) {
 	clear(&ms.items)
 }
 
-// Collapses consecutive whitespace/newlines into single spaces for crisp preview lines.
-@(private = "file")
-collapse_whitespace_into :: proc(src: string, dst: []u8) -> int {
-	out_n := 0
-	prev_ws := true
-	for i := 0; i < len(src) && out_n < len(dst); i += 1 {
-		b := src[i]
-		is_ws := (b == ' ' || b == '\t' || b == '\n' || b == '\r')
-		if is_ws {
-			if !prev_ws {
-				dst[out_n] = ' '
-				out_n += 1
-				prev_ws = true
-			}
-		} else {
-			dst[out_n] = b
-			out_n += 1
-			prev_ws = false
-		}
-	}
-	for out_n > 0 && dst[out_n - 1] == ' ' {
-		out_n -= 1
-	}
-	return out_n
-}
-
 // Smart UTF-8 & word-boundary truncation matching beui.dev `truncateMessageText`
 msg_scroller_truncate :: proc(clean: string, limit: int, out_buf: []u8) -> int {
 	if len(clean) == 0 || len(out_buf) == 0 do return 0
@@ -173,30 +151,727 @@ msg_scroller_record_item :: proc(ms: ^Message_Scroller_State, msg_idx: int, y_do
 	append(&ms.items, Msg_Rail_Item{msg_idx = msg_idx, y_doc = y_doc, h_doc = h_doc, text = text, reply = reply})
 }
 
-// The prompt (cut at a word) over the start of its reply; with no reply yet, over the rest of
-// a long prompt.
-msg_rail_preview :: proc(it: ^Msg_Rail_Item) -> (p: Msg_Rail_Preview) {
-	clean_buf, reply_buf: [512]u8
-	clean := string(clean_buf[:collapse_whitespace_into(it.text, clean_buf[:])])
-	reply := string(reply_buf[:collapse_whitespace_into(it.reply, reply_buf[:])])
-	if len(clean) == 0 do clean = "Message"
-	p.label_len = msg_scroller_truncate(clean, MSG_PREVIEW_TITLE_LIMIT, p.label_buf[:])
-	if len(reply) > 0 {
-		p.desc_len = msg_scroller_truncate(reply, MSG_PREVIEW_DESC_LIMIT, p.desc_buf[:])
-	} else if len(clean) > MSG_PREVIEW_TITLE_LIMIT {
-		cut := MSG_PREVIEW_TITLE_LIMIT
-		for cut > 0 && (clean[cut] & 0xC0) == 0x80 do cut -= 1
-		min_b := (MSG_PREVIEW_TITLE_LIMIT * 65) / 100
-		for k := cut - 1; k >= min_b; k -= 1 {
-			if clean[k] == ' ' {
-				cut = k + 1
+// Collapses runs of ASCII whitespace in `src` into single spaces, returning a temp-allocated slice
+// only when collapsing actually changes the string.
+@(private = "file")
+msg_rail_collapse_span_text :: proc(src: string, prev_ws: bool, is_code: bool, allocator: mem.Allocator) -> string {
+	if len(src) == 0 do return ""
+	if is_code {
+		trimmed := strings.trim_space(src)
+		if len(trimmed) == 0 do return ""
+		needs_fix := false
+		for i := 0; i < len(trimmed); i += 1 {
+			b := trimmed[i]
+			if b == '\t' || b == '\n' || b == '\r' || (b == ' ' && i + 1 < len(trimmed) && trimmed[i + 1] == ' ') {
+				needs_fix = true
 				break
 			}
 		}
-		rem := strings.trim_left_space(clean[cut:])
-		if len(rem) > 0 do p.desc_len = msg_scroller_truncate(rem, MSG_PREVIEW_DESC_LIMIT, p.desc_buf[:])
+		if !needs_fix do return trimmed
+		sb := strings.builder_make_len_cap(0, len(trimmed), allocator)
+		ws := false
+		for i := 0; i < len(trimmed); i += 1 {
+			b := trimmed[i]
+			if b == ' ' || b == '\t' || b == '\n' || b == '\r' {
+				if !ws {
+					strings.write_byte(&sb, ' ')
+					ws = true
+				}
+			} else {
+				strings.write_byte(&sb, b)
+				ws = false
+			}
+		}
+		return strings.to_string(sb)
+	}
+
+	needs_fix := false
+	ws := prev_ws
+	for i := 0; i < len(src); i += 1 {
+		b := src[i]
+		if b == '\t' || b == '\n' || b == '\r' {
+			needs_fix = true
+			break
+		}
+		if b == ' ' {
+			if ws {
+				needs_fix = true
+				break
+			}
+			ws = true
+		} else {
+			ws = false
+		}
+	}
+	if !needs_fix do return src
+
+	sb := strings.builder_make_len_cap(0, len(src), allocator)
+	ws = prev_ws
+	for i := 0; i < len(src); i += 1 {
+		b := src[i]
+		if b == ' ' || b == '\t' || b == '\n' || b == '\r' {
+			if !ws {
+				strings.write_byte(&sb, ' ')
+				ws = true
+			}
+		} else {
+			strings.write_byte(&sb, b)
+			ws = false
+		}
+	}
+	return strings.to_string(sb)
+}
+
+// Parses Markdown into single-line-collapsed inline spans for the preview rail card.
+// Block structure (#, -, >, fences, tables, links) is parsed first so raw syntax never leaks.
+msg_rail_md_spans :: proc(src: string, allocator := context.temp_allocator) -> []Words_Span {
+	if len(src) == 0 do return nil
+	prefix := src
+	truncated := false
+	if len(prefix) > MSG_RAIL_PARSE_LIMIT {
+		cut := MSG_RAIL_PARSE_LIMIT
+		for cut > 0 && (prefix[cut] & 0xC0) == 0x80 do cut -= 1
+		prefix = prefix[:cut]
+		truncated = true
+	}
+
+	doc := words_parse(prefix, truncated, allocator)
+	out := make([dynamic]Words_Span, 0, 16, allocator)
+	prev_ws := true
+	total_bytes := 0
+
+	push_span :: proc(
+		out: ^[dynamic]Words_Span,
+		prev_ws: ^bool,
+		total_bytes: ^int,
+		txt: string,
+		flags: Words_Inline_Flags,
+		allocator: mem.Allocator,
+	) {
+		if len(txt) == 0 || total_bytes^ >= MSG_RAIL_SPAN_BUDGET do return
+		is_code := (.Code in flags) || (.Kbd in flags)
+		clean := msg_rail_collapse_span_text(txt, prev_ws^, is_code, allocator)
+		if len(clean) == 0 do return
+		if is_code {
+			append(out, Words_Span{text = clean, flags = flags})
+			prev_ws^ = false
+			total_bytes^ += len(clean)
+			return
+		}
+		if clean == " " {
+			append(out, Words_Span{text = " "})
+			prev_ws^ = true
+			total_bytes^ += 1
+			return
+		}
+		append(out, Words_Span{text = clean, flags = flags})
+		prev_ws^ = (clean[len(clean) - 1] == ' ')
+		total_bytes^ += len(clean)
+	}
+
+	push_sep :: proc(out: ^[dynamic]Words_Span, prev_ws: ^bool, total_bytes: ^int) {
+		if len(out^) > 0 && !prev_ws^ && total_bytes^ < MSG_RAIL_SPAN_BUDGET {
+			append(out, Words_Span{text = " "})
+			prev_ws^ = true
+			total_bytes^ += 1
+		}
+	}
+
+	push_spans :: proc(
+		out: ^[dynamic]Words_Span,
+		prev_ws: ^bool,
+		total_bytes: ^int,
+		spans: []Words_Span,
+		add_flags: Words_Inline_Flags,
+		allocator: mem.Allocator,
+	) {
+		for sp in spans {
+			if total_bytes^ >= MSG_RAIL_SPAN_BUDGET do break
+			flags := sp.flags + add_flags
+			txt := sp.text
+			if .Math in flags {
+				msb := strings.builder_make(allocator)
+				math_to_plain(math_parse(txt, allocator), &msb)
+				if strings.builder_len(msb) > 0 do txt = strings.to_string(msb)
+				flags = (flags - {.Math}) + {.Italic}
+			} else if .Footnote in flags {
+				txt = fmt.aprintf("[%s]", txt, allocator = allocator)
+			}
+			push_span(out, prev_ws, total_bytes, txt, flags, allocator)
+		}
+	}
+
+	for &blk in doc.blocks {
+		if total_bytes >= MSG_RAIL_SPAN_BUDGET do break
+		switch blk.kind {
+		case .Paragraph, .Blockquote, .Footnote_Def:
+			spans := doc.spans[blk.span_start:blk.span_start + blk.span_count]
+			if len(spans) > 0 {
+				push_sep(&out, &prev_ws, &total_bytes)
+				push_spans(&out, &prev_ws, &total_bytes, spans, {}, allocator)
+			}
+		case .Heading:
+			spans := doc.spans[blk.span_start:blk.span_start + blk.span_count]
+			if len(spans) > 0 {
+				push_sep(&out, &prev_ws, &total_bytes)
+				push_spans(&out, &prev_ws, &total_bytes, spans, {.Bold}, allocator)
+			}
+		case .List_Item:
+			spans := doc.spans[blk.span_start:blk.span_start + blk.span_count]
+			if len(spans) > 0 {
+				push_sep(&out, &prev_ws, &total_bytes)
+				if blk.ordered {
+					push_span(&out, &prev_ws, &total_bytes, fmt.aprintf("%d. ", blk.order_num, allocator = allocator), {}, allocator)
+				} else {
+					push_span(&out, &prev_ws, &total_bytes, "• ", {}, allocator)
+				}
+				push_spans(&out, &prev_ws, &total_bytes, spans, {}, allocator)
+			}
+		case .Code_Fence:
+			csb := strings.builder_make(allocator)
+			for ci in 0 ..< blk.line_count {
+				ln := strings.trim_space(doc.code_lines[blk.line_start + ci])
+				if len(ln) == 0 do continue
+				if strings.builder_len(csb) > 0 do strings.write_byte(&csb, ' ')
+				strings.write_string(&csb, ln)
+				if strings.builder_len(csb) >= MSG_RAIL_SPAN_BUDGET - total_bytes do break
+			}
+			if strings.builder_len(csb) > 0 {
+				push_sep(&out, &prev_ws, &total_bytes)
+				push_span(&out, &prev_ws, &total_bytes, strings.to_string(csb), {.Code}, allocator)
+			}
+		case .Table:
+			for ci in 0 ..< blk.table_cols * blk.table_rows {
+				if total_bytes >= MSG_RAIL_SPAN_BUDGET do break
+				k := blk.cell_start + ci
+				if k >= len(doc.table_cell_spans) do break
+				r := doc.table_cell_spans[k]
+				if r.count > 0 {
+					push_sep(&out, &prev_ws, &total_bytes)
+					push_spans(&out, &prev_ws, &total_bytes, doc.spans[r.start:r.start + r.count], {}, allocator)
+				}
+			}
+		case .Image:
+			if len(blk.lang) > 0 {
+				push_sep(&out, &prev_ws, &total_bytes)
+				push_span(&out, &prev_ws, &total_bytes, blk.lang, {}, allocator)
+			}
+		case .Math_Block:
+			msb := strings.builder_make(allocator)
+			math_to_plain(math_parse(blk.url, allocator), &msb)
+			mtxt := strings.builder_len(msb) > 0 ? strings.to_string(msb) : blk.url
+			if len(mtxt) > 0 {
+				push_sep(&out, &prev_ws, &total_bytes)
+				push_span(&out, &prev_ws, &total_bytes, mtxt, {.Italic}, allocator)
+			}
+		case .Thematic_Break:
+		}
+	}
+
+	for len(out) > 0 {
+		last := &out[len(out) - 1]
+		if .Code in last.flags || .Kbd in last.flags do break
+		trimmed := strings.trim_right(last.text, " ")
+		if len(trimmed) == 0 {
+			pop(&out)
+		} else {
+			last.text = trimmed
+			break
+		}
+	}
+	return out[:]
+}
+
+@(private = "file")
+msg_rail_spans_tail :: proc(spans: []Words_Span, limit: int, allocator: mem.Allocator) -> []Words_Span {
+	total := 0
+	for sp in spans do total += len(sp.text)
+	if total <= limit do return nil
+
+	// Find a word boundary between 65% and 100% of `limit` across the flattened visible text.
+	min_b := (limit * 65) / 100
+	cut := limit
+	off := 0
+	for sp in spans {
+		sp_end := off + len(sp.text)
+		if sp_end > limit {
+			in_sp := limit - off
+			for in_sp > 0 && (sp.text[in_sp] & 0xC0) == 0x80 do in_sp -= 1
+			cut = off + in_sp
+			if (.Code in sp.flags || .Kbd in sp.flags) && off >= min_b {
+				cut = off
+			}
+			break
+		}
+		off = sp_end
+	}
+	best_space := -1
+	off = 0
+	for sp in spans {
+		is_code := (.Code in sp.flags) || (.Kbd in sp.flags)
+		if !is_code {
+			for i := 0; i < len(sp.text); i += 1 {
+				pos := off + i
+				if pos >= cut do break
+				if pos >= min_b && sp.text[i] == ' ' do best_space = pos + 1
+			}
+		}
+		off += len(sp.text)
+		if off >= cut do break
+	}
+	if best_space > 0 do cut = best_space
+
+	tail := make([dynamic]Words_Span, 0, len(spans), allocator)
+	off = 0
+	trimming := true
+	for sp in spans {
+		sp_end := off + len(sp.text)
+		if sp_end <= cut {
+			off = sp_end
+			continue
+		}
+		s := sp.text
+		if off < cut do s = s[cut - off:]
+		off = sp_end
+		if trimming {
+			if .Code in sp.flags || .Kbd in sp.flags {
+				trimming = false
+			} else {
+				s = strings.trim_left(s, " ")
+				if len(s) == 0 do continue
+				trimming = false
+			}
+		}
+		append(&tail, Words_Span{text = s, flags = sp.flags})
+	}
+	return tail[:]
+}
+
+// Inline Markdown spans for the hover card's title and description.
+// With no reply yet, a long prompt spills its remainder into `desc`.
+msg_rail_item_spans :: proc(it: ^Msg_Rail_Item, allocator := context.temp_allocator) -> (title, desc: []Words_Span) {
+	title = msg_rail_md_spans(it.text, allocator)
+	if len(title) == 0 {
+		fb := make([]Words_Span, 1, allocator)
+		fb[0] = Words_Span{text = "Message"}
+		title = fb
+	}
+	desc = msg_rail_md_spans(it.reply, allocator)
+	if len(desc) == 0 {
+		desc = msg_rail_spans_tail(title, MSG_PREVIEW_TITLE_LIMIT, allocator)
 	}
 	return
+}
+
+// The prompt (cut at a word) over the start of its reply; with no reply yet, over the rest of
+// a long prompt.
+msg_rail_preview :: proc(it: ^Msg_Rail_Item) -> (p: Msg_Rail_Preview) {
+	title_spans, desc_spans := msg_rail_item_spans(it, context.temp_allocator)
+	join_into :: proc(spans: []Words_Span, dst: []u8) -> string {
+		n := 0
+		for sp in spans {
+			if n >= len(dst) do break
+			k := min(len(sp.text), len(dst) - n)
+			copy(dst[n:n + k], sp.text[:k])
+			n += k
+		}
+		return string(dst[:n])
+	}
+	clean_buf, desc_buf: [512]u8
+	clean := join_into(title_spans, clean_buf[:])
+	desc := join_into(desc_spans, desc_buf[:])
+	p.label_len = msg_scroller_truncate(clean, MSG_PREVIEW_TITLE_LIMIT, p.label_buf[:])
+	if len(desc) > 0 {
+		p.desc_len = msg_scroller_truncate(desc, MSG_PREVIEW_DESC_LIMIT, p.desc_buf[:])
+	}
+	return
+}
+
+@(private = "file")
+Msg_Rail_Tok_Kind :: enum u8 {
+	Word,
+	Space,
+	Code,
+}
+
+@(private = "file")
+Msg_Rail_Tok :: struct {
+	kind:   Msg_Rail_Tok_Kind,
+	text:   string,
+	flags:  Words_Inline_Flags,
+	style:  Font_Style,
+	pt:     f32,
+	col:    Color,
+	w:      f32,
+	pill_w: f32,
+	pad_x:  f32,
+	gap_l:  f32,
+}
+
+@(private = "file")
+msg_rail_span_style :: proc(
+	flags: Words_Inline_Flags,
+	size_pt: f32,
+	base_style: Font_Style,
+	base_col: Color,
+	th: ^Theme,
+	alpha: f32,
+) -> (style: Font_Style, pt: f32, col: Color) {
+	is_code := (.Code in flags) || (.Kbd in flags)
+	is_bold := .Bold in flags
+	is_ital := .Italic in flags
+	is_link := .Link in flags
+
+	if is_code {
+		style = .Mono
+		pt = max(9.5, size_pt - 1.0)
+	} else {
+		pt = size_pt
+		if is_bold && is_ital {
+			style = .Bold_Italic
+		} else if is_bold {
+			style = (base_style == .Medium || base_style == .Semibold || base_style == .Bold) ? .Bold : .Semibold
+		} else if is_ital {
+			style = .Italic
+		} else {
+			style = base_style
+		}
+	}
+
+	col = base_col
+	if is_link {
+		col = theme_tok(th, .Link)
+		col[3] *= alpha
+	} else if (is_bold || is_code) && base_style == .Regular {
+		col = th.text_secondary
+		col[3] *= alpha
+	}
+	return
+}
+
+@(private = "file")
+msg_rail_fit_prefix :: proc(s: string, avail_w, size_pt: f32, style: Font_Style) -> int {
+	if len(s) == 0 || avail_w <= 0 do return 0
+	if measure_text(s, size_pt, style) <= avail_w do return len(s)
+	best := 0
+	lo, hi := 0, len(s)
+	for lo < hi {
+		mid := (lo + hi + 1) / 2
+		for mid > 0 && mid < len(s) && (s[mid] & 0xC0) == 0x80 do mid -= 1
+		if mid <= lo {
+			_, sz := utf8.decode_rune_in_string(s[lo:])
+			mid = lo + max(1, sz)
+			if mid > hi do break
+		}
+		if measure_text(s[:mid], size_pt, style) <= avail_w {
+			lo = mid
+			best = mid
+		} else {
+			hi = mid - 1
+			for hi > lo && hi < len(s) && (s[hi] & 0xC0) == 0x80 do hi -= 1
+		}
+	}
+	return best
+}
+
+// Draws (or measures when `dl == nil`) inline Markdown spans into at most `max_lines` wrapped
+// rows inside (x, y, max_w), keeping punctuation attached to adjacent inline code/bold spans and
+// placing a clean trailing "…" when content overflows.
+draw_msg_rail_spans :: proc(
+	dl: ^Draw_List,
+	spans: []Words_Span,
+	x, y, max_w, size_pt, line_h: f32,
+	max_lines: int,
+	base_style: Font_Style,
+	base_col: Color,
+	th: ^Theme,
+	alpha: f32,
+) -> (lines_used: int, truncated: bool) {
+	if len(spans) == 0 || max_w <= 0 || max_lines <= 0 do return 0, false
+
+	toks := make([dynamic]Msg_Rail_Tok, 0, 32, context.temp_allocator)
+	for sp in spans {
+		if len(sp.text) == 0 do continue
+		style, pt, col := msg_rail_span_style(sp.flags, size_pt, base_style, base_col, th, alpha)
+		if .Code in sp.flags || .Kbd in sp.flags {
+			pad_x: f32 = 3.0
+			tw := measure_text(sp.text, pt, .Mono)
+			pw := tw + pad_x * 2.0
+			append(&toks, Msg_Rail_Tok{
+				kind   = .Code,
+				text   = sp.text,
+				flags  = sp.flags,
+				style  = .Mono,
+				pt     = pt,
+				col    = col,
+				w      = pw,
+				pill_w = pw,
+				pad_x  = pad_x,
+			})
+			continue
+		}
+		rem := sp.text
+		for len(rem) > 0 {
+			end := 0
+			is_ws := rem[0] == ' '
+			if is_ws {
+				for end < len(rem) && rem[end] == ' ' do end += 1
+			} else {
+				for end < len(rem) && rem[end] != ' ' do end += 1
+			}
+			part := rem[:end]
+			rem = rem[end:]
+			append(&toks, Msg_Rail_Tok{
+				kind  = is_ws ? .Space : .Word,
+				text  = part,
+				flags = is_ws ? {} : sp.flags,
+				style = is_ws ? base_style : style,
+				pt    = is_ws ? size_pt : pt,
+				col   = col,
+				w     = measure_text(part, is_ws ? size_pt : pt, is_ws ? base_style : style),
+			})
+		}
+	}
+	if len(toks) == 0 do return 0, false
+
+	// Give inline code pills a hairline gap against adjacent parens/brackets, while keeping
+	// trailing punctuation (.,;:!?) tight so it never reads like a stray space.
+	is_tight_punct :: proc(s: string) -> bool {
+		if len(s) == 0 do return false
+		switch s[0] {
+		case '.', ',', ';', ':', '!', '?':
+			return true
+		}
+		return false
+	}
+	for i in 0 ..< len(toks) {
+		if toks[i].kind != .Code do continue
+		gl: f32 = (i > 0 && toks[i - 1].kind != .Space) ? 0.5 : 0.0
+		gr: f32 = (i + 1 < len(toks) && toks[i + 1].kind != .Space && !is_tight_punct(toks[i + 1].text)) ? 0.5 : 0.0
+		toks[i].gap_l = gl
+		toks[i].w = gl + toks[i].pill_w + gr
+	}
+
+	// Keep list bullets ("•") attached to the word after them so a bullet never strands at line end.
+	cluster_end :: proc(toks: []Msg_Rail_Tok, start: int) -> int {
+		ce := start
+		for ce < len(toks) && toks[ce].kind != .Space do ce += 1
+		if ce == start + 1 && toks[start].kind == .Word && toks[start].text == "•" && ce + 1 < len(toks) && toks[ce].kind == .Space {
+			ce += 1
+			for ce < len(toks) && toks[ce].kind != .Space do ce += 1
+		}
+		return ce
+	}
+
+	old_clip: Rect
+	if dl != nil {
+		old_clip = clip_push(dl, Rect{x, y, max_w, f32(max_lines) * line_h})
+	}
+	defer if dl != nil {
+		dl.clip = old_clip
+	}
+
+	draw_tok :: proc(dl: ^Draw_List, tk: Msg_Rail_Tok, tx, ly, line_h, right_limit: f32, th: ^Theme, alpha: f32) {
+		if dl == nil || tk.kind == .Space do return
+		if tk.kind == .Code {
+			pill_h := min(line_h - 1.5, tk.pt + 3.5)
+			pill_y := ly + math.round((line_h - pill_h) * 0.5)
+			pw := min(tk.pill_w, max(0.0, right_limit - (tx + tk.gap_l)))
+			pill_r := Rect{tx + tk.gap_l, pill_y, pw, pill_h}
+			pill_bg := Color{th.text[0], th.text[1], th.text[2], (th.dark ? f32(0.11) : f32(0.065)) * alpha}
+			draw_rect(dl, pill_r, pill_bg, 3.5)
+			inner := max(0.0, pw - tk.pad_x * 2.0)
+			if pw < tk.pill_w - 0.5 {
+				draw_text_ellipsized(dl, tk.text, pill_r.x + tk.pad_x, pill_r, inner, tk.pt, tk.col, .Mono)
+			} else {
+				draw_text_centered_y(dl, tk.text, pill_r.x + tk.pad_x, pill_r, tk.pt, tk.col, .Mono)
+			}
+			return
+		}
+		avail := max(0.0, right_limit - tx)
+		draw_text_centered_y(dl, tk.text, tx, Rect{tx, ly, avail, line_h}, tk.pt, tk.col, tk.style)
+		if .Strike in tk.flags {
+			scol := tk.col
+			scol[3] *= 0.72
+			draw_rect(dl, Rect{tx, ly + line_h * 0.54, min(tk.w, avail), 1.0}, scol)
+		}
+	}
+
+	ti := 0
+	right_limit := x + max_w
+
+	// 1. Non-final lines: pack whole space-delimited clusters so punctuation stays attached to spans.
+	for line in 0 ..< max_lines - 1 {
+		for ti < len(toks) && toks[ti].kind == .Space do ti += 1
+		if ti >= len(toks) do return lines_used, false
+		lines_used = line + 1
+		ly := y + f32(line) * line_h
+		cx: f32 = 0
+
+		for ti < len(toks) {
+			if toks[ti].kind == .Space {
+				ce := cluster_end(toks[:], ti + 1)
+				if ce == ti + 1 {
+					ti = ce
+					break
+				}
+				cw := toks[ti].w
+				for k in ti + 1 ..< ce do cw += toks[k].w
+				if cx + cw <= max_w {
+					cx += toks[ti].w
+					for k in ti + 1 ..< ce {
+						draw_tok(dl, toks[k], x + cx, ly, line_h, right_limit, th, alpha)
+						cx += toks[k].w
+					}
+					ti = ce
+				} else {
+					ti += 1
+					break
+				}
+			} else {
+				ce := cluster_end(toks[:], ti)
+				cw: f32 = 0
+				for k in ti ..< ce do cw += toks[k].w
+				if cx + cw <= max_w {
+					for k in ti ..< ce {
+						tk := toks[k]
+						if cx == 0 && tk.kind == .Code && tk.gap_l > 0 {
+							tk.w -= tk.gap_l
+							tk.gap_l = 0
+						}
+						draw_tok(dl, tk, x + cx, ly, line_h, right_limit, th, alpha)
+						cx += tk.w
+					}
+					ti = ce
+				} else {
+					// Single cluster wider than `max_w` at line start: place fitting tokens or split the word.
+					for ti < ce {
+						tk := &toks[ti]
+						if cx == 0 && tk.kind == .Code && tk.gap_l > 0 {
+							tk.w -= tk.gap_l
+							tk.gap_l = 0
+						}
+						if cx + tk.w <= max_w {
+							draw_tok(dl, tk^, x + cx, ly, line_h, right_limit, th, alpha)
+							cx += tk.w
+							ti += 1
+						} else if cx == 0 {
+							if tk.kind == .Code {
+								draw_tok(dl, tk^, x, ly, line_h, right_limit, th, alpha)
+								ti += 1
+							} else {
+								cut := msg_rail_fit_prefix(tk.text, max_w, tk.pt, tk.style)
+								if cut == 0 {
+									_, sz := utf8.decode_rune_in_string(tk.text)
+									cut = max(1, sz)
+								}
+								part := tk^
+								part.text = tk.text[:cut]
+								part.w = measure_text(part.text, part.pt, part.style)
+								draw_tok(dl, part, x, ly, line_h, right_limit, th, alpha)
+								tk.text = tk.text[cut:]
+								tk.w = measure_text(tk.text, tk.pt, tk.style)
+								if len(tk.text) == 0 do ti += 1
+							}
+							break
+						} else {
+							break
+						}
+					}
+					break
+				}
+			}
+		}
+	}
+
+	// 2. Final line: draw verbatim if all remaining tokens fit; otherwise reserve room for "…".
+	for ti < len(toks) && toks[ti].kind == .Space do ti += 1
+	if ti >= len(toks) do return lines_used, false
+
+	end_ti := len(toks)
+	for end_ti > ti && toks[end_ti - 1].kind == .Space do end_ti -= 1
+	if end_ti <= ti do return lines_used, false
+
+	lines_used = max_lines
+	ly := y + f32(max_lines - 1) * line_h
+
+	if toks[ti].kind == .Code && toks[ti].gap_l > 0 {
+		toks[ti].w -= toks[ti].gap_l
+		toks[ti].gap_l = 0
+	}
+
+	rem_total: f32 = 0
+	for k in ti ..< end_ti do rem_total += toks[k].w
+
+	if rem_total <= max_w {
+		cx: f32 = 0
+		for k in ti ..< end_ti {
+			draw_tok(dl, toks[k], x + cx, ly, line_h, right_limit, th, alpha)
+			cx += toks[k].w
+		}
+		return lines_used, false
+	}
+
+	ell :: "…"
+	ell_w := measure_text(ell, size_pt, base_style)
+	avail := max(0.0, max_w - ell_w)
+	cx: f32 = 0
+	last_non_ws_x: f32 = 0
+	drew_ell := false
+
+	for k in ti ..< end_ti {
+		tk := toks[k]
+		if tk.kind == .Space {
+			if cx + tk.w <= avail {
+				cx += tk.w
+				continue
+			}
+			break
+		}
+		if cx + tk.w <= avail {
+			draw_tok(dl, tk, x + cx, ly, line_h, right_limit, th, alpha)
+			cx += tk.w
+			last_non_ws_x = cx
+			continue
+		}
+		if tk.kind == .Code {
+			code_ell_w := measure_text(ell, tk.pt, .Mono)
+			inner_budget := max_w - cx - tk.gap_l - tk.pad_x * 2.0 - code_ell_w
+			if inner_budget >= 14.0 || last_non_ws_x == 0 {
+				cut := msg_rail_fit_prefix(tk.text, max(0.0, inner_budget), tk.pt, .Mono)
+				if cut > 0 {
+					pref := tk.text[:cut]
+					pw := min(max_w - cx - tk.gap_l, measure_text(pref, tk.pt, .Mono) + code_ell_w + tk.pad_x * 2.0)
+					if dl != nil {
+						pill_h := min(line_h - 1.5, tk.pt + 3.5)
+						pill_y := ly + math.round((line_h - pill_h) * 0.5)
+						pill_r := Rect{x + cx + tk.gap_l, pill_y, pw, pill_h}
+						pill_bg := Color{th.text[0], th.text[1], th.text[2], (th.dark ? f32(0.11) : f32(0.065)) * alpha}
+						draw_rect(dl, pill_r, pill_bg, 3.5)
+						w1 := draw_text_centered_y(dl, pref, pill_r.x + tk.pad_x, pill_r, tk.pt, tk.col, .Mono)
+						draw_text_centered_y(dl, ell, pill_r.x + tk.pad_x + w1, pill_r, tk.pt, tk.col, .Mono)
+					}
+					drew_ell = true
+				}
+			}
+			break
+		}
+		rem_w := max(0.0, avail - cx)
+		cut := msg_rail_fit_prefix(tk.text, rem_w, tk.pt, tk.style)
+		if cut > 0 {
+			part := tk
+			part.text = tk.text[:cut]
+			part.w = measure_text(part.text, part.pt, part.style)
+			draw_tok(dl, part, x + cx, ly, line_h, right_limit, th, alpha)
+			last_non_ws_x = cx + part.w
+		}
+		break
+	}
+
+	if !drew_ell && dl != nil {
+		draw_text_centered_y(dl, ell, x + last_non_ws_x, Rect{x, ly, max_w, line_h}, size_pt, base_col, base_style)
+	}
+	return lines_used, true
 }
 
 // Ticks for `n` prompts in a rail `avail_h` tall.
@@ -482,9 +1157,9 @@ draw_message_scroller_overlay :: proc(
 		card_alpha := clamp(ms.card_vis_sp.value, 0.0, 1.0) * rail_alpha
 		show_idx := (ms.hovered_idx >= 0) ? ms.hovered_idx : ms.last_hovered_idx
 		if card_alpha > 0.01 && show_idx >= 0 && show_idx < len(ms.items) {
-			pv := msg_rail_preview(&ms.items[show_idx])
+			title_spans, desc_spans := msg_rail_item_spans(&ms.items[show_idx], context.temp_allocator)
 			card_w := min(f32(260.0), max(160.0, vp.w - 64.0))
-			has_desc := pv.desc_len > 0
+			has_desc := len(desc_spans) > 0
 			card_h: f32 = has_desc ? 78.0 : 36.0
 
 			tick_cy := ms.tick_y0 + (f32(msg_rail_mark_of_item(show_idx, n_items, ms.mark_count)) + 0.5) * ms.tick_step
@@ -518,7 +1193,6 @@ draw_message_scroller_overlay :: proc(
 			idx_str := fmt.bprintf(idx_buf[:], "%d / %d", show_idx + 1, len(ms.items))
 			idx_w := measure_text(idx_str, 10.5, .Mono)
 
-			title_str := string(pv.label_buf[:pv.label_len])
 			title_col := th.text
 			title_col[3] *= card_alpha
 			idx_col := th.text_muted
@@ -527,26 +1201,13 @@ draw_message_scroller_overlay :: proc(
 			inner_x := card_r.x + 12.0
 			inner_w := max(40.0, card_r.w - 24.0)
 			title_w := max(40.0, inner_w - idx_w - 10.0)
-			top_row := Rect{inner_x, card_r.y + 10.0, title_w, 16.0}
-			draw_text_ellipsized(dl, title_str, inner_x, top_row, title_w, 12.0, title_col, .Medium)
+			_, _ = draw_msg_rail_spans(dl, title_spans, inner_x, card_r.y + 10.0, title_w, 12.0, 16.0, 1, .Medium, title_col, th, card_alpha)
 			draw_text_right(dl, idx_str, Rect{inner_x, card_r.y + 10.0, inner_w, 16.0}, 0.0, 10.5, idx_col, .Mono)
 
 			if has_desc {
-				desc_str := string(pv.desc_buf[:pv.desc_len])
 				desc_col := th.text_muted
 				desc_col[3] *= card_alpha
-				lines: [2]Wrapped_Line
-				nl := wrap_text_lines(desc_str, inner_w, 11.5, .Regular, lines[:])
-				dy := card_r.y + 32.0
-				for li in 0 ..< nl {
-					seg := desc_str[lines[li].start:lines[li].end]
-					if li == 1 && lines[li].end < len(desc_str) {
-						draw_text_ellipsized(dl, seg, inner_x, Rect{inner_x, dy, inner_w, 16.0}, inner_w, 11.5, desc_col, .Regular)
-					} else {
-						draw_text_centered_y(dl, seg, inner_x, Rect{inner_x, dy, inner_w, 16.0}, 11.5, desc_col, .Regular)
-					}
-					dy += 16.0
-				}
+				_, _ = draw_msg_rail_spans(dl, desc_spans, inner_x, card_r.y + 32.0, inner_w, 11.5, 16.0, 2, .Regular, desc_col, th, card_alpha)
 			}
 		}
 	} else {
