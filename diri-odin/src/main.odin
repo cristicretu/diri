@@ -8882,6 +8882,7 @@ on_after_first_frame :: proc "c" (_: rawptr) {
 		g_bg_launchers_in_flight = true
 		diri_os_dispatch_async_bg(bg_launchers_work, bg_launchers_done, nil)
 	}
+	shell_env_prewarm()
 	trigger_bg_usage_scan()
 	models_refresh_maybe()
 	// While the welcome is open its Done brings Diri 1.0 over (if ticked); unticked stays off.

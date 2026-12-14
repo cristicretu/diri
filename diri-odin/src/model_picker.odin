@@ -75,6 +75,7 @@ g_picker := Model_Picker{at = -1, hover_k = -1}
 
 model_picker_open_reset :: proc(app: ^App_State) {
 	if models_reload_acp() do app.assistant_mode = model_index_by_id(model_selected_id()) // acp_catalog.odin
+	models_refresh_maybe() // retries missing CLIs on background thread (rate-limited by MODEL_RETRY_SECS)
 	model_picker_open(model_catalog_slice(), model_selected_id())
 }
 
