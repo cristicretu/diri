@@ -498,6 +498,68 @@ test_live_claude_speaks_after_stdin_closed :: proc(t: ^testing.T) {
 	testing.expect_value(t, len(th.messages), 3)
 }
 
+// After stdin closed, a wakeup turn that runs long foreground tools (> LIVE_CLOSE_GRACE_MS of
+// silence) stays one message until `result` arrives, instead of fracturing into empty stubs.
+@(test)
+test_live_claude_long_tool_after_stdin_closed :: proc(t: ^testing.T) {
+	defer free_all(context.temp_allocator)
+	l: Live_Test
+	_, _ = live_test_begin(&l)
+	defer live_test_end(&l)
+	d := &l.d
+	feed(&l, replay("m-one"))
+	started, ended := AGENT_STARTED, AGENT_ENDED
+	feed(&l, ..started[:])
+	feed(&l, says("Watching the build."), TURN_OVER)
+	feed(&l, ..ended[:])
+	live_tick(d, &d.jobs[0])
+	d.jobs[0].live.idle_ms -= LIVE_IDLE_CLOSE_MS + 1
+	live_tick(d, &d.jobs[0])
+	testing.expect(t, d.jobs[0].stdin_fd <= 0, "stdin closed while idle")
+
+	// Wakeup turn runs two foreground tools with long silence between stdout lines.
+	feed(&l, `{"type":"assistant","message":{"content":[{"type":"tool_use","id":"toolu_1","name":"Bash","input":{"command":"bash build.sh"}}]},"parent_tool_use_id":null}`)
+	live_tick(d, &d.jobs[0])
+	testing.expect(t, !d.jobs[0].live.turn_ended && d.jobs[0].live.closed_ms == 0, "grace must not arm mid-turn")
+	d.jobs[0].live.closed_ms = live_now_ms() - LIVE_CLOSE_GRACE_MS - 10_000
+	live_tick(d, &d.jobs[0])
+	th := &d.state.threads[0]
+	testing.expect(t, th.running && !d.jobs[0].live.idle, "long tool did not settle mid-turn")
+	testing.expect_value(t, len(th.messages), 3)
+
+	feed(&l,
+		`{"type":"user","message":{"role":"user","content":[{"tool_use_id":"toolu_1","type":"tool_result","content":[{"type":"text","text":"ok"}]}]},"parent_tool_use_id":null}`,
+		`{"type":"assistant","message":{"content":[{"type":"tool_use","id":"toolu_2","name":"Bash","input":{"command":"node check.js"}}]},"parent_tool_use_id":null}`,
+	)
+	live_tick(d, &d.jobs[0])
+	testing.expect_value(t, len(d.state.threads[0].messages), 3)
+
+	feed(&l,
+		`{"type":"user","message":{"role":"user","content":[{"tool_use_id":"toolu_2","type":"tool_result","content":[{"type":"text","text":"ok"}]}]},"parent_tool_use_id":null}`,
+		says("Fixed and pushed."),
+	)
+	testing.expect_value(t, len(d.state.threads[0].messages), 3)
+	testing.expect_value(t, d.state.threads[0].messages[2].text, "Fixed and pushed.")
+
+	// Launching another background task during this after-close turn settles right on TURN_OVER.
+	feed(&l, `{"type":"system","subtype":"background_tasks_changed","tasks":[{"task_id":"b2","task_type":"local_bash"}]}`, TURN_OVER)
+	th = &d.state.threads[0]
+	testing.expect(t, !th.running && d.jobs[0].live.idle, "settled immediately when background work continues")
+	testing.expect_value(t, len(th.messages), 3)
+	testing.expect_value(t, th.messages[2].text, "Fixed and pushed.")
+
+	// If a turn ends with l.bg == 0 (grace armed) and another wakeup speaks before the grace
+	// expires, the previous reply settles cleanly before opening the new one.
+	feed(&l, `{"type":"system","subtype":"background_tasks_changed","tasks":[]}`, says("First."), TURN_OVER)
+	testing.expect(t, d.jobs[0].live.turn_ended && d.state.threads[0].running)
+	feed(&l, says("Second."))
+	th = &d.state.threads[0]
+	testing.expect_value(t, len(th.messages), 5)
+	testing.expect_value(t, th.messages[3].text, "First.")
+	testing.expect_value(t, th.messages[4].text, "Second.")
+	testing.expect(t, !d.jobs[0].live.turn_ended && th.running)
+}
+
 // odin test ... -define:LIVE_PNG_OUT=<dir> -define:ODIN_TEST_NAMES=diri.test_live_claude_split_reply_png
 @(test)
 test_live_claude_split_reply_png :: proc(t: ^testing.T) {
@@ -525,6 +587,95 @@ test_live_claude_split_reply_png :: proc(t: ^testing.T) {
 	bg := th.surfaces[0]
 	bg[3] = 1
 	path := fmt.tprintf("%s/split-reply.png", LIVE_PNG_OUT)
+	testing.expect(t, diri_os_headless_render_png(strings.clone_to_cstring(path, context.temp_allocator), dl.count, W, H, &bg[0]), path)
+}
+
+// Visual check: a multi-message same-author run shows one logo at the top and one hover action row
+// at the bottom (even when hovering an earlier reply in the run).
+// odin test ... -define:LIVE_PNG_OUT=<dir> -define:ODIN_TEST_NAMES=diri.test_reply_run_actions_png
+@(test)
+test_reply_run_actions_png :: proc(t: ^testing.T) {
+	when LIVE_PNG_OUT == "" do return
+	defer free_all(context.temp_allocator)
+	W, H :: f32(700), f32(520)
+	testing.expect(t, diri_os_headless_init(2.0, 1.0), "Metal headless")
+	os.make_directory(LIVE_PNG_OUT)
+
+	now := diri_now_unix()
+	th_data := Store_Thread{id = "t-run-shot", model_id = "claude-opus-5-5"}
+	defer {
+		for &m in th_data.messages do delete(m.steps)
+		delete(th_data.messages)
+	}
+	s1 := make([dynamic]string); append(&s1, "Read App.swift", "Run swift test", "Run git push")
+	s2 := make([dynamic]string); append(&s2, "Run gh pr checks", "Read review.md", "Run git commit")
+	s3 := make([dynamic]string); append(&s3, "Run gh pr checks", "Run swift test", "Run git push")
+	append(&th_data.messages,
+		Store_Message{from_user = true, model_id = "claude-opus-5-5", text = "Fix the review findings and wait for CI."},
+		Store_Message{model_id = "claude-opus-5-5", text = "Pushed. The notes agent is still running.", steps = s1, started_at = now - 600, worked_secs = 23},
+		Store_Message{model_id = "claude-opus-5-5", text = "I'll report back once the reviewer has scored the new commit.", steps = s2, started_at = now - 300, worked_secs = 1057},
+		Store_Message{model_id = "claude-opus-5-5", text = "I've fixed the second round's 3 findings, pushed them as `22e4f3f`, and asked for another re-review.", steps = s3, started_at = now - 60, worked_secs = 98},
+	)
+
+	qcap: i32
+	quads := diri_os_headless_quad_buf(&qcap)
+	dl := Draw_List{quads = quads, cap = qcap, clip = Rect{0, 0, W, H}}
+	th := theme_build(.Neutral, false, false)
+	draw_rect(&dl, Rect{0, 0, W, H}, th.surfaces[0], 0)
+	sm := size_metrics(.Default)
+	col_x, col_w, inset := f32(54), W - 88, f32(0)
+	rx, rw := col_x + inset, col_w - inset
+	vp := Rect{0, 0, W, H}
+	// Hover over the middle assistant message (mi == 2) — actions should appear ONLY once at the bottom of the run (mi == 3).
+	mx, my := rx + 80, f32(215)
+	g_msg_act.hov_mi = 3
+	g_msg_act.alpha = 1
+	msg_actions_begin()
+	cy: f32 = 24
+	run_y_start: f32 = 0
+	in_run := false
+	for &m, mi in th_data.messages {
+		msg_y_start := cy
+		if m.from_user {
+			in_run = false
+			_, bh, lh, used_w := chat_user_block_h(&m, col_w, sm.body_pt)
+			bw, dx := user_bubble_fit(used_w, 14, USER_BUBBLE_R, user_bubble_max_w(col_w))
+			br := Rect{col_x + col_w - bw, cy, bw, bh}
+			draw_surface(&dl, br, 2, USER_BUBBLE_R, &th, 0)
+			_, _ = user_text_layout(&dl, m.text, br.x + dx, br.y + 9, max(60, user_bubble_max_w(col_w) - 28), sm.body_pt, lh, th.text, &th)
+			cy += bh + USER_TURN_GAP
+			continue
+		}
+		r_head := reply_head_kind(th_data.messages[:], mi, th_data.model_id)
+		r_ends := reply_run_ends(th_data.messages[:], mi, th_data.id, th_data.model_id, -1)
+		if !in_run || r_head != .Continue {
+			run_y_start = msg_y_start
+			in_run = true
+		}
+		mspec := model_spec_by_id(m.model_id)
+		cy = draw_reply_head(&dl, r_head, cy, col_x, col_w, mspec.label, .EN, &th)
+		if r_head != .Continue do draw_reply_logo(&dl, mspec, msg_timestamp(th_data.messages[:], mi), rx, cy, false, 0, &th, true)
+		cy += reply_content_pad(&m, len(m.steps) > 0)
+		if len(m.steps) > 0 {
+			wa := Work_Log_Args{worked_secs = m.worked_secs, still = true}
+			sh, _, _ := measure_work_log(m.steps[:], nil, rw, wa, .Default, nil)
+			_ = draw_work_log(&dl, Rect{rx, cy, rw, sh}, m.steps[:], nil, wa, nil, 0, 0, &th, .Default, -1, -1, true)
+			cy += sh + 10.0
+		}
+		if len(m.text) > 0 {
+			cy += words_layout_or_draw_metal(&dl, m.text, false, rx, cy, rw, sm, &th, false, "", "", -1, -1, true) + 8.0
+		}
+		cy += reply_meta_h(!r_ends)
+		if r_ends {
+			msg_actions_assistant_row(&dl, &g_app, &th_data, mi, Rect{rx, run_y_start, rw, cy - run_y_start}, cy - REPLY_META_H, rx, rw, vp, &th, mx, my, false)
+		}
+	}
+	// Exactly one action bar (5 buttons + 1 timestamp = 6 hits), all belonging to mi == 3.
+	testing.expect_value(t, g_msg_act.hit_count, 6)
+	for i in 0 ..< g_msg_act.hit_count do testing.expect_value(t, g_msg_act.hits[i].mi, 3)
+	bg := th.surfaces[0]
+	bg[3] = 1
+	path := fmt.tprintf("%s/reply-run-actions.png", LIVE_PNG_OUT)
 	testing.expect(t, diri_os_headless_render_png(strings.clone_to_cstring(path, context.temp_allocator), dl.count, W, H, &bg[0]), path)
 }
 

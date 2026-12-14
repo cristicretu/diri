@@ -136,13 +136,13 @@ msg_timestamp :: proc(msgs: []Store_Message, mi: int) -> i64 {
 }
 
 // Which actions a message offers right now.
-msg_actions_for :: proc(m: ^Store_Message, mi, count: int, running, streaming_this, git_ok: bool, out: ^[8]Msg_Action) -> int {
+msg_actions_for :: proc(m: ^Store_Message, mi, count: int, running, streaming_this, git_ok: bool, out: ^[8]Msg_Action, has_text_override := false) -> int {
 	n := 0
 	add :: proc(out: ^[8]Msg_Action, n: ^int, a: Msg_Action) {
 		out[n^] = a
 		n^ += 1
 	}
-	has_text := len(strings.trim_space(m.text)) > 0
+	has_text := m.from_user ? len(strings.trim_space(m.text)) > 0 : (has_text_override || len(reply_visible_text(m)) > 0)
 	if m.from_user {
 		if !running && git_ok do add(out, &n, .Revert)
 		if !running && len(m.text) < 4000 do add(out, &n, .Edit)
@@ -365,19 +365,28 @@ msg_actions_user_row :: proc(dl: ^Draw_List, app: ^App_State, live: ^Store_Threa
 	_ = draw_time(dl, msg_timestamp(live.messages[:], mi), x - 6, row.y, MSG_ACT_BTN, alpha, th, mi)
 }
 
+// Register a right-click hit box without drawing a hover action row (used for continuation
+// replies in a multi-message same-author run so right-clicking anywhere targets the run).
+msg_actions_register_row :: proc(r: Rect, mi: int, from_user: bool) {
+	a := &g_msg_act
+	if a.row_count < len(a.rows) {
+		a.rows[a.row_count] = {r, mi, from_user}
+		a.row_count += 1
+	}
+}
+
 // Under a settled reply, left-aligned in its reserved row (Fluid Functionalism ChatMessage):
 // actions, then "Model · time" so replies without a logo still say who wrote them.
 msg_actions_assistant_row :: proc(dl: ^Draw_List, app: ^App_State, live: ^Store_Thread, mi: int, block: Rect, row_y: f32, col_x, col_w: f32, vp: Rect, th: ^Theme, mx, my: f32, blocked: bool) {
 	a := &g_msg_act
 	m := &live.messages[mi]
-	if a.row_count < len(a.rows) {
-		a.rows[a.row_count] = {block, mi, false}
-		a.row_count += 1
-	}
-	streaming := live.running && mi == len(live.messages) - 1
+	msg_actions_register_row(block, mi, false)
+	grp_live := group_live_idx(live)
+	streaming := (live.running && mi == grp_live) || m.mention.pending
 	if streaming do return
 	acts: [8]Msg_Action
-	n := msg_actions_for(m, mi, len(live.messages), thread_working(live), streaming, a.git_ok, &acts)
+	has_text := reply_run_has_text(live.messages[:], mi, live.id, live.model_id, grp_live)
+	n := msg_actions_for(m, mi, len(live.messages), thread_working(live), streaming, a.git_ok, &acts, has_text)
 	row := Rect{col_x - 6, row_y, col_w * 0.6, MSG_ACT_BTN}
 	alpha := row_alpha(mi, block, row, live.id, mx, my, blocked)
 	if alpha <= 0.01 do return
@@ -596,7 +605,8 @@ msg_actions_run :: proc(app: ^App_State, act: Msg_Action, mi: int) {
 	switch act {
 	case .None, .Time, .Edit_Cancel, .Sel_Quote, .Sel_Copy, .Sel_Read:
 	case .Copy:
-		clip_set(m.from_user ? prompt_strip_side(m.text) : m.text) // side_panes.odin
+		txt := m.from_user ? prompt_strip_side(m.text) : reply_run_text(st.messages[:], mi, st.id, st.model_id, group_live_idx(st)) // side_panes.odin, msg_header.odin
+		clip_set(txt)
 		a.copied_mi = mi
 		a.copied_t = 1.4
 	case .Edit:
@@ -636,10 +646,12 @@ msg_actions_run :: proc(app: ^App_State, act: Msg_Action, mi: int) {
 		a.confirm_t = 0
 		_ = daemon_client_branch_thread(&app.client, st.id, .Rewind, mi, restore_files = true)
 	case .Reply:
-		_ = composer_quote_add(m.text, model_spec_by_id(len(m.model_id) > 0 ? m.model_id : st.model_id).label, false) // composer_quotes.odin
+		txt := reply_run_text(st.messages[:], mi, st.id, st.model_id, group_live_idx(st))
+		_ = composer_quote_add(txt, model_spec_by_id(len(m.model_id) > 0 ? m.model_id : st.model_id).label, false) // composer_quotes.odin
 		app.beh.focused_id = ID_COMPOSER_INPUT
 	case .Read_Aloud:
-		cvoice_toggle_read_aloud(app, st.id, mi, m.text)
+		txt := reply_run_text(st.messages[:], mi, st.id, st.model_id, group_live_idx(st))
+		cvoice_toggle_read_aloud(app, st.id, mi, txt)
 	}
 }
 
@@ -676,8 +688,11 @@ msg_actions_row_at :: proc(app: ^App_State, x, y: f32) -> int {
 msg_actions_ctx_entries :: proc(app: ^App_State, mi: int, out: ^[8]Msg_Action) -> int {
 	st := app_active_store_thread(app)
 	if st == nil || mi < 0 || mi >= len(st.messages) do return 0
-	streaming := st.running && mi == len(st.messages) - 1
-	n := msg_actions_for(&st.messages[mi], mi, len(st.messages), thread_working(st), streaming, g_msg_act.git_ok, out)
+	grp_live := group_live_idx(st)
+	m := &st.messages[mi]
+	streaming := (st.running && mi == grp_live) || m.mention.pending
+	has_text := !m.from_user && reply_run_has_text(st.messages[:], mi, st.id, st.model_id, grp_live)
+	n := msg_actions_for(m, mi, len(st.messages), thread_working(st), streaming, g_msg_act.git_ok, out, has_text)
 	if n > 1 && out[0] == .Revert {
 		copy(out[0:n - 1], out[1:n])
 		out[n - 1] = .Revert
@@ -745,6 +760,10 @@ test_msg_actions_availability :: proc(t: ^testing.T) {
 	n = msg_actions_for(&r, 1, 2, true, true, true, &out)
 	testing.expect_value(t, n, 1)
 	testing.expect_value(t, out[0], Msg_Action.Copy)
+	// Internal (Steered) marker is not copyable prose, unless an earlier reply in the run has text.
+	st := Store_Message{from_user = false, text = STEERED_TEXT}
+	testing.expect_value(t, msg_actions_for(&st, 1, 2, false, false, true, &out), 2) // Retry + Fork only
+	testing.expect_value(t, msg_actions_for(&st, 1, 2, false, false, true, &out, true), 5)
 }
 
 @(test)

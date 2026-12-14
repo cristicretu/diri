@@ -2,6 +2,7 @@ package diri
 
 import "core:fmt"
 import "core:math"
+import "core:strings"
 import "core:testing"
 
 // ── Reply author gutter + sent-message attachments ──────────────────────────
@@ -103,6 +104,82 @@ reply_meta_h :: #force_inline proc(live: bool) -> f32 {
 // Height-cache key salt: the head changes the block height without changing the message.
 reply_head_key :: #force_inline proc(key: u64, k: Reply_Head) -> u64 {
 	return (key ~ (u64(k) + 1) * 0x9E3779B97F4A7C15) | 1
+}
+
+// Height-cache key salt: only the last reply of a run reserves the hover action row.
+reply_meta_key :: #force_inline proc(key: u64, has_meta: bool) -> u64 {
+	return has_meta ? key : (key ~ 0x517CC1B727220A95) | 1
+}
+
+// True when assistant message `mi` ends its same-author run: no visible continuation reply follows it.
+reply_run_ends :: proc(msgs: []Store_Message, mi: int, thread_id, thread_model: string, live_idx := -1) -> bool {
+	if mi < 0 || mi >= len(msgs) || msgs[mi].from_user do return true
+	if group_is_block(&msgs[mi]) do return true
+	for j := mi + 1; j < len(msgs); j += 1 {
+		if reply_steered_away(&msgs[j], j == live_idx, thread_id, j) do continue
+		if msgs[j].from_user do return true
+		return reply_head_kind(msgs, j, thread_model) != .Continue
+	}
+	return true
+}
+
+// Inclusive [first, last] bounds of the same-author reply run containing assistant message `mi`.
+reply_run_bounds :: proc(msgs: []Store_Message, mi: int, thread_id, thread_model: string, live_idx := -1) -> (first, last: int) {
+	if mi < 0 || mi >= len(msgs) || msgs[mi].from_user do return mi, mi
+	first, last = mi, mi
+	if group_is_block(&msgs[mi]) do return
+	for j := mi; j > 0; j -= 1 {
+		if reply_head_kind(msgs, j, thread_model) != .Continue do break
+		prev := -1
+		for k := j - 1; k >= 0; k -= 1 {
+			if reply_steered_away(&msgs[k], k == live_idx, thread_id, k) do continue
+			prev = k
+			break
+		}
+		if prev < 0 || msgs[prev].from_user || group_is_block(&msgs[prev]) do break
+		first = prev
+		j = prev + 1
+	}
+	for j := mi + 1; j < len(msgs); j += 1 {
+		if reply_steered_away(&msgs[j], j == live_idx, thread_id, j) do continue
+		if msgs[j].from_user || reply_head_kind(msgs, j, thread_model) != .Continue do break
+		last = j
+	}
+	return
+}
+
+// Visible prose of one message: hides the internal `(Steered)` marker on replies.
+reply_visible_text :: proc(m: ^Store_Message) -> string {
+	if m.from_user do return m.text
+	if m.text == STEERED_TEXT do return ""
+	return strings.trim_space(m.text)
+}
+
+// Visible prose across the whole same-author reply run containing `mi`, joined with blank lines.
+reply_run_text :: proc(msgs: []Store_Message, mi: int, thread_id, thread_model: string, live_idx := -1, allocator := context.temp_allocator) -> string {
+	if mi < 0 || mi >= len(msgs) do return ""
+	if msgs[mi].from_user do return msgs[mi].text
+	first, last := reply_run_bounds(msgs, mi, thread_id, thread_model, live_idx)
+	sb := strings.builder_make(allocator)
+	for j := first; j <= last; j += 1 {
+		if reply_steered_away(&msgs[j], j == live_idx, thread_id, j) do continue
+		t := reply_visible_text(&msgs[j])
+		if len(t) == 0 do continue
+		if strings.builder_len(sb) > 0 do strings.write_string(&sb, "\n\n")
+		strings.write_string(&sb, t)
+	}
+	return strings.to_string(sb)
+}
+
+reply_run_has_text :: proc(msgs: []Store_Message, mi: int, thread_id, thread_model: string, live_idx := -1) -> bool {
+	if mi < 0 || mi >= len(msgs) do return false
+	if msgs[mi].from_user do return len(strings.trim_space(msgs[mi].text)) > 0
+	first, last := reply_run_bounds(msgs, mi, thread_id, thread_model, live_idx)
+	for j := first; j <= last; j += 1 {
+		if reply_steered_away(&msgs[j], j == live_idx, thread_id, j) do continue
+		if len(reply_visible_text(&msgs[j])) > 0 do return true
+	}
+	return false
 }
 
 @(private = "file")
@@ -346,6 +423,47 @@ test_reply_head_runs_and_switches :: proc(t: ^testing.T) {
 	testing.expect(t, reply_head_h(.Switch) == reply_head_h(.First) + REPLY_SWITCH_H)
 	// Head is part of the height-cache key.
 	testing.expect(t, reply_head_key(42, .First) != reply_head_key(42, .Switch))
+	testing.expect(t, reply_meta_key(42, true) != reply_meta_key(42, false))
+}
+
+@(test)
+test_reply_run_ends_and_text :: proc(t: ^testing.T) {
+	defer free_all(context.temp_allocator)
+	steps1 := make([dynamic]string, context.temp_allocator)
+	append(&steps1, "Run build.sh")
+	msgs := []Store_Message{
+		{from_user = true, model_id = "claude-opus-5-5", text = "fix it"},
+		{model_id = "claude-opus-5-5", text = "Pushed. Waiting on CI."},
+		{model_id = "claude-opus-5-5", text = ""},
+		{model_id = "claude-opus-5-5", text = "All checks pass."},
+		{model_id = "claude-opus-5-5", text = STEERED_TEXT, steps = steps1}, // steered with work stays visible
+		{model_id = "claude-opus-5-5", text = STEERED_TEXT},                 // bare steered: hidden
+		{model_id = "gpt-6.2-sol", text = "Second opinion."},
+		{model_id = "gpt-6.2-sol", text = "Tagged reply.", mention = {is_cross_agent = true, child_thread_id = "t-kid"}},
+		{from_user = true, model_id = "claude-opus-5-5", text = "thanks"},
+	}
+	// Run 1..4: only 4 ends the Claude run (5 is hidden, 6 switches model).
+	testing.expect(t, !reply_run_ends(msgs, 1, "t-run", "claude-opus-5-5"))
+	testing.expect(t, !reply_run_ends(msgs, 2, "t-run", "claude-opus-5-5"))
+	testing.expect(t, !reply_run_ends(msgs, 3, "t-run", "claude-opus-5-5"))
+	testing.expect(t, reply_run_ends(msgs, 4, "t-run", "claude-opus-5-5"))
+	// Model switch & tagged block each end their own run.
+	testing.expect(t, reply_run_ends(msgs, 6, "t-run", "claude-opus-5-5"))
+	testing.expect(t, reply_run_ends(msgs, 7, "t-run", "claude-opus-5-5"))
+
+	f1, l1 := reply_run_bounds(msgs, 1, "t-run", "claude-opus-5-5")
+	f4, l4 := reply_run_bounds(msgs, 4, "t-run", "claude-opus-5-5")
+	testing.expect(t, f1 == 1 && l1 == 4 && f4 == 1 && l4 == 4)
+	testing.expect_value(t, reply_run_text(msgs, 4, "t-run", "claude-opus-5-5"), "Pushed. Waiting on CI.\n\nAll checks pass.")
+	testing.expect(t, reply_run_has_text(msgs, 4, "t-run", "claude-opus-5-5"))
+
+	// Standalone steered reply with steps only has no visible prose.
+	only_steered := []Store_Message{
+		{from_user = true, text = "go"},
+		{model_id = "claude-opus-5-5", text = STEERED_TEXT, steps = steps1},
+	}
+	testing.expect(t, !reply_run_has_text(only_steered, 1, "t-s", "claude-opus-5-5"))
+	testing.expect_value(t, reply_run_text(only_steered, 1, "t-s", "claude-opus-5-5"), "")
 }
 
 @(test)

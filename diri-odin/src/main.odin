@@ -3921,6 +3921,7 @@ compute_settings_geom :: proc(app: ^App_State, width, height: f32) -> Settings_G
 // Height of messages[from:to], with the same spacing the chat draws them in.
 measure_chat_messages :: proc(live: ^Store_Thread, from, to: int, col_w: f32, sm: Size_Metrics, th: ^Theme, in_split: bool, reply_inset: f32) -> (cy: f32, last_had_steps: bool) {
 	rw := col_w - reply_inset // reply content width
+	grp_live := group_live_idx(live)
 	for mi in from ..< min(to, len(live.messages)) {
 		m := &live.messages[mi]
 		if reply_steered_away(m, live.running && mi == len(live.messages) - 1, live.id, mi) do continue // msg_header.odin
@@ -3957,7 +3958,10 @@ measure_chat_messages :: proc(live: ^Store_Thread, from, to: int, col_w: f32, sm
 				cy += words_layout_or_draw_metal(nil, m.text, is_streaming_msg, 0, cy, rw, sm, th, false, "", "", 0, 0, true) + 8.0
 			}
 			cy += ask_answered_rows(nil, m, 0, cy, rw, th, .EN) // ask_ui.odin
-			if !in_split do cy += reply_meta_h(r_live)
+			if !in_split {
+				r_ends := reply_run_ends(live.messages[:], mi, live.id, live.model_id, grp_live)
+				cy += reply_meta_h(r_live || !r_ends)
+			}
 		}
 	}
 	return
@@ -7277,6 +7281,8 @@ app_frame :: proc "c" (
 					grp_live := group_live_idx(active_live) // main agent's streaming reply; tagged agents have their own blocks (group_chat.odin)
 					grp_inline := grp_live >= 0 && grp_live != len(active_live.messages) - 1
 					msg_from := chat_from(active_live) // chat_open.odin
+					run_y_start: f32 = 0
+					in_reply_run := false
 					for &m, mi in active_live.messages {
 						if mi < msg_from do continue
 						if reply_steered_away(&m, mi == grp_live, active_live.id, mi) do continue // msg_header.odin
@@ -7291,7 +7297,14 @@ app_frame :: proc "c" (
 						m_key := chat_msg_height_key(&m, col_w - g_app.reply_inset, sm.body_pt, m_live, len(m.steps) > 0 && msg_steps_is_open(&m, m_live))
 						m_key = group_height_salt(m_key, &g_app, &m, grp_inline && m_live)
 						r_head := m.from_user ? Reply_Head.First : reply_head_kind(active_live.messages[:], mi, active_live.model_id) // msg_header.odin
-						if !m.from_user do m_key = reply_head_key(m_key, r_head)
+						r_ends := m.from_user ? true : reply_run_ends(active_live.messages[:], mi, active_live.id, active_live.model_id, grp_live)
+						if m.from_user {
+							in_reply_run = false
+						} else if !in_reply_run || r_head != .Continue {
+							run_y_start = msg_y_start
+							in_reply_run = true
+						}
+						if !m.from_user do m_key = reply_meta_key(reply_head_key(m_key, r_head), r_ends)
 						m_key = subagents_height_key(m_key, active_live.id, mi) // subagents.odin
 						if ce, ok := chat_height_cache_get(&g_app.chat_h_cache, mi, m_key); ok && chat_block_offscreen(cy, ce.total_h, chat_vp) {
 							doc_y := msg_y_start + g_app.chat_scroll.offset - chat_vp.y
@@ -7424,8 +7437,13 @@ app_frame :: proc "c" (
 								idle_label_tick_seconds() // idle_ticks.odin: "Thinking · 4s" moves once a second
 							}
 							cy += ask_answered_rows(&dl, &m, rx, cy, rw, &th, g_app.locale) // ask_ui.odin
-							cy += reply_meta_h(r_live) // reserved hover row: actions, model, time (msg_header.odin)
-							msg_actions_assistant_row(&dl, &g_app, active_live, mi, Rect{rx, msg_y_start, rw, cy - msg_y_start}, cy - REPLY_META_H, rx, rw, chat_vp, &th, mx, my, blocked)
+							cy += reply_meta_h(r_live || !r_ends) // reserved hover row only on the last reply of a run (msg_header.odin)
+							if r_ends {
+								msg_actions_assistant_row(&dl, &g_app, active_live, mi, Rect{rx, run_y_start, rw, cy - run_y_start}, cy - REPLY_META_H, rx, rw, chat_vp, &th, mx, my, blocked)
+							} else {
+								_, end_mi := reply_run_bounds(active_live.messages[:], mi, active_live.id, active_live.model_id, grp_live)
+								msg_actions_register_row(Rect{rx, msg_y_start, rw, cy - msg_y_start}, end_mi, false)
+							}
 						}
 					}
 					if active_live.running && !last_had_steps && !grp_inline {
