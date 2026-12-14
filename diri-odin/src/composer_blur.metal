@@ -1,0 +1,189 @@
+// Progressive bottom blur behind the floating chat composer (composer_blur.odin, composer_blur_bridge.m).
+//
+// Only the bottom strip of a scrolled chat pane is captured into a small 1x-logical premultiplied
+// texture (transparent where no message drew, so it blends seamlessly over the translucent window
+// sheet without ever painting a mismatched opaque band). A 2x tent downsample and a separable
+// 17-texel Gaussian (9 bilinear fetches per axis) produce a smooth frosted blur on a tiny half-res
+// texture (~1 MB total VRAM), then cblur_comp_fs crossfades progressively from sharp chat into
+// frosted blur and fades smoothly into the sheet background down to the bottom edge.
+#include <metal_stdlib>
+using namespace metal;
+
+struct CBlurDownU {
+    float2 src_texel; // 1 / (src_w, src_h)
+    float2 uv_scale;  // used_src_size / alloc_src_size
+};
+
+struct CBlurAxisU {
+    float2 step;     // (1/w, 0) for H, (0, 1/h) for V
+    float2 uv_max;   // used_size / alloc_size (clamp taps to valid region)
+    float  scale;    // blur spread multiplier (1.0 = default)
+    float  pad_;
+};
+
+// Matches CBlurCompU in composer_blur_bridge.m: 4-byte float members only, logical points.
+struct CBlurCompU {
+    float vp_w, vp_h;
+    float draw_x, draw_y, draw_w, draw_h;         // screen rect (y: blur_top .. pane_bottom)
+    float strip_x, strip_y, strip_w, strip_h;     // capture rect in tex_a (y: blur_top - overscan ..)
+    float sheet_x, sheet_y, sheet_w, sheet_h;     // sheet bounds for bottom rounded-corner clip
+    float tex_a_w, tex_a_h;                       // allocated tex_a size in logical points
+    float tex_h_w, tex_h_h;                       // allocated tex_half size in logical points (*2)
+    float sheet_radius;
+    float stack_y0;      // top of floating bottom stack (ask/approval/queue or composer)
+    float box_y0;        // top of composer box
+    float box_y1;        // bottom of composer box
+    float crossfade_h;   // overlap height where sharp chat fades out and blur fades in
+    float fade_box_top;  // blurred chat alpha at box_y0
+    float fade_box_bot;  // blurred chat alpha at box_y1
+    float dark_mode;
+};
+
+struct PassOut {
+    float4 position [[position]];
+    float2 uv;
+};
+
+// Full-region triangle strip for offscreen passes (downsample, H blur, V blur).
+vertex PassOut cblur_pass_vs(uint vid [[vertex_id]]) {
+    float2 c = float2(vid & 1, vid >> 1);
+    PassOut o;
+    o.position = float4(c.x * 2.0 - 1.0, 1.0 - c.y * 2.0, 0.0, 1.0);
+    o.uv = c;
+    return o;
+}
+
+constexpr sampler cblur_smp(filter::linear, address::clamp_to_zero);
+
+// 2x tent/box downsample (4 bilinear fetches = smooth 4x4 pre-filter, kills 1px text shimmer).
+fragment float4 cblur_down_fs(
+    PassOut in [[stage_in]],
+    constant CBlurDownU &u [[buffer(0)]],
+    texture2d<float> src [[texture(0)]]
+) {
+    float2 uv = in.uv * u.uv_scale;
+    float2 o = u.src_texel * 0.5;
+    float4 c = src.sample(cblur_smp, uv + float2(-o.x, -o.y))
+             + src.sample(cblur_smp, uv + float2( o.x, -o.y))
+             + src.sample(cblur_smp, uv + float2(-o.x,  o.y))
+             + src.sample(cblur_smp, uv + float2( o.x,  o.y));
+    return c * 0.25;
+}
+
+// Exact 17-texel Gaussian (sigma = 3.6 texels on 0.5x-logical = ~7.2pt + 2x prefilter) collapsed
+// into 9 bilinear fetches (zero gaps, zero ghosting on thin text strokes).
+constant float G_W0 = 0.112831;
+constant float G_W[4] = { 0.205258, 0.140593, 0.071145, 0.026588 };
+constant float G_O[4] = { 1.471098, 3.432891, 5.395452, 7.359261 };
+
+fragment float4 cblur_axis_fs(
+    PassOut in [[stage_in]],
+    constant CBlurAxisU &u [[buffer(0)]],
+    texture2d<float> src [[texture(0)]]
+) {
+    float2 uv = in.uv * u.uv_max;
+    float4 acc = src.sample(cblur_smp, uv) * G_W0;
+    float2 d = u.step * u.scale;
+    for (int i = 0; i < 4; i++) {
+        float2 off = d * G_O[i];
+        acc += (src.sample(cblur_smp, uv + off) + src.sample(cblur_smp, uv - off)) * G_W[i];
+    }
+    return acc;
+}
+
+struct CompOut {
+    float4 position [[position]];
+    float2 screen_pos;
+};
+
+vertex CompOut cblur_comp_vs(uint vid [[vertex_id]], constant CBlurCompU &u [[buffer(0)]]) {
+    float2 c = float2(vid & 1, vid >> 1);
+    float2 pos = float2(u.draw_x, u.draw_y) + c * float2(u.draw_w, u.draw_h);
+    CompOut o;
+    o.position = float4((pos.x / u.vp_w) * 2.0 - 1.0, 1.0 - (pos.y / u.vp_h) * 2.0, 0.0, 1.0);
+    o.screen_pos = pos;
+    return o;
+}
+
+static inline float cblur_sd_rbox(float2 p, float2 b, float r) {
+    float rr = min(r, min(b.x, b.y));
+    float2 q = abs(p) - b + float2(rr);
+    return min(max(q.x, q.y), 0.0) + length(max(q, 0.0)) - rr;
+}
+
+static inline float cblur_dither(float2 p) {
+    return fract(52.9829189 * fract(dot(p, float2(0.06711056, 0.00583715)))) - 0.5;
+}
+
+// Progressive blur + vertical gradient fade composited in-place inside the main render pass.
+fragment float4 cblur_comp_fs(
+    CompOut in [[stage_in]],
+    constant CBlurCompU &u [[buffer(0)]],
+    texture2d<float> tex_a [[texture(0)]],
+    texture2d<float> tex_h [[texture(1)]]
+) {
+    float2 p = in.screen_pos;
+
+    // Respect the sheet's rounded bottom corners so blurred chat never pokes outside.
+    float cov = 1.0;
+    if (u.sheet_radius > 0.0 && u.sheet_w > 0.0 && u.sheet_h > 0.0) {
+        float2 ssz = float2(u.sheet_w, u.sheet_h);
+        float2 sc = float2(u.sheet_x, u.sheet_y) + ssz * 0.5;
+        float d = cblur_sd_rbox(p - sc, ssz * 0.5, u.sheet_radius);
+        cov = 1.0 - smoothstep(-0.5, 0.5, d);
+        if (cov < 0.002) discard_fragment();
+    }
+
+    float y = p.y;
+    float blur_top = u.draw_y;
+    float pane_bot = u.draw_y + u.draw_h;
+
+    float2 rel = p - float2(u.strip_x, u.strip_y);
+    float2 th_sz = max(float2(u.tex_h_w, u.tex_h_h), float2(1.0));
+    float2 uv_h = rel / th_sz;
+    float4 deep = tex_h.sample(cblur_smp, uv_h);
+
+    // Progressive transition: from gentle medium blur right at blur_top into deep frosted blur
+    // right as content meets the composer stack. Below the ramp we skip tex_a taps completely.
+    float prog_end = max(blur_top + u.crossfade_h, u.stack_y0 + 4.0);
+    float prog = smoothstep(blur_top, prog_end, y);
+    float4 col = deep;
+    if (prog < 0.995) {
+        float2 ta_sz = max(float2(u.tex_a_w, u.tex_a_h), float2(1.0));
+        float2 uv_a = rel / ta_sz;
+        float2 r = float2(1.8, 1.8) / ta_sz;
+        float4 med = (tex_a.sample(cblur_smp, uv_a) * 2.0
+                    + tex_a.sample(cblur_smp, uv_a + float2( r.x,  r.y))
+                    + tex_a.sample(cblur_smp, uv_a + float2(-r.x,  r.y))
+                    + tex_a.sample(cblur_smp, uv_a + float2( r.x, -r.y))
+                    + tex_a.sample(cblur_smp, uv_a + float2(-r.x, -r.y))) * (1.0 / 6.0);
+        col = mix(med, deep, prog);
+    }
+
+    // Smooth crossfade-in over the top transition band (leads sharp fade-out slightly to avoid dip).
+    float enter = u.crossfade_h > 0.5 ? smoothstep(0.0, u.crossfade_h, (y - blur_top) * 1.4) : 1.0;
+
+    // Smooth vertical gradient fade into the background sheet:
+    //   blur_top .. box_y0 : 1.0 -> fade_box_top (gentle mist approaching composer)
+    //   box_y0   .. box_y1 : fade_box_top -> fade_box_bot (soft presence behind/around glass box)
+    //   box_y1   .. bottom : fade_box_bot -> 0.0 (peeks under composer, melts cleanly across footer)
+    float vfade;
+    if (y <= u.box_y0) {
+        float t = saturate((y - blur_top) / max(u.box_y0 - blur_top, 1.0));
+        vfade = mix(1.0, u.fade_box_top, t * t * (3.0 - 2.0 * t));
+    } else if (y <= u.box_y1) {
+        float t = saturate((y - u.box_y0) / max(u.box_y1 - u.box_y0, 1.0));
+        vfade = mix(u.fade_box_top, u.fade_box_bot, t);
+    } else {
+        float end_y = max(u.box_y1 + 10.0, pane_bot - 4.0);
+        float t = saturate((y - u.box_y1) / max(end_y - u.box_y1, 1.0));
+        float ease = 1.0 - t;
+        vfade = u.fade_box_bot * (ease * sqrt(ease)); // smooth lingering peek under pill, 0 at edge
+    }
+
+    float k = enter * vfade * cov;
+    col *= k;
+    if (col.a < 0.0015) discard_fragment();
+    col.rgb = max(col.rgb + cblur_dither(in.position.xy) / 255.0 * step(0.004, col.a), 0.0);
+    return col;
+}

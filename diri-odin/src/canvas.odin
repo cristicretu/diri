@@ -1561,6 +1561,7 @@ canvas_place_live :: proc(dl: ^Draw_List, q0: i32, app: ^App_State) {
 		probe_content(dl.quads[q0:dl.count], vp, vp, 1, int(c.tiles[t].agent))
 		return // the session itself
 	}
+	composer_blur_frame_begin() // transformed tile: drop screen-space composer blur strips
 	src := dl.quads[q0:dl.count]
 	bars := make([dynamic]Quad, 0, ta < 0.999 ? len(src) / 4 + 16 : 0, context.temp_allocator)
 	if ta < 0.999 do canvas_lines_from_glyphs(src, &bars, true)

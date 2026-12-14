@@ -26,6 +26,8 @@ struct Uniforms {
     float2 viewport;
     float scale;
     float dissolve_n; // rows dissolving this frame; 0 = one compare per vertex
+    float2 origin;    // logical-point offset for offscreen strip renders (0,0 on main target)
+    float2 sharp_fade; // (y_start, ramp_h): main-pass sharp-chat cutoff into bottom blur (<= 0 = off)
     float4 ember;     // the colour at the dissolve's front, straight alpha
     Dissolve dissolve[DIRI_DISSOLVE_MAX];
 };
@@ -49,6 +51,7 @@ struct VSOut {
     float4 dis_rect [[flat]]; // archive dissolve: the row (z = 0: none)
     float4 dis_p [[flat]];    // progress, seed, unused, unused
     float4 dis_ember [[flat]];
+    float2 sharp_fade [[flat]]; // composer blur sharp-chat cutoff: (y_start, ramp_h)
 };
 
 // Analytical SDF for a rounded box (Inigo Quilez)
@@ -421,8 +424,8 @@ vertex VSOut diri_vs(
     float2 center = float2(q.x + q.w * 0.5, q.y + q.h * 0.5);
 
     float2 ndc;
-    ndc.x = (pos.x / u.viewport.x) * 2.0 - 1.0;
-    ndc.y = 1.0 - (pos.y / u.viewport.y) * 2.0;
+    ndc.x = ((pos.x - u.origin.x) / u.viewport.x) * 2.0 - 1.0;
+    ndc.y = 1.0 - ((pos.y - u.origin.y) / u.viewport.y) * 2.0;
 
     VSOut out;
     out.position = float4(ndc, 0.0, 1.0);
@@ -444,6 +447,7 @@ vertex VSOut diri_vs(
     out.dis_rect = float4(0.0);
     out.dis_p = float4(0.0);
     out.dis_ember = float4(0.0);
+    out.sharp_fade = u.sharp_fade;
     if (u.dissolve_n > 0.5) {
         float fi = float(iid);
         for (int k = 0; k < DIRI_DISSOLVE_MAX && float(k) < u.dissolve_n; k++) {
@@ -960,6 +964,11 @@ fragment float4 diri_fs(
         float t0 = saturate((y - in.fade.x) / in.fade.z);
         float t1 = saturate((in.fade.y - y) / in.fade.z);
         c *= (1.0 - in.fade_k.x * (1.0 - t0)) * (1.0 - in.fade_k.y * (1.0 - t1));
+    }
+    if (in.sharp_fade.y > 0.0) {
+        float sf = saturate((in.sharp_fade.x + in.sharp_fade.y - in.screen_pos.y) / in.sharp_fade.y);
+        if (sf <= 0.001) discard_fragment();
+        c *= sf;
     }
     if (in.dis_rect.z > 0.0) {
         c = dis_mask(c, in.screen_pos, in.dis_rect, in.dis_p.x, in.dis_p.y, in.dis_ember, in.kind < 0.5);
