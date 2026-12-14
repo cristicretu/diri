@@ -208,6 +208,7 @@ Store_Thread :: struct {
 	last_provider:           string,
 	claude_sid:              string,
 	codex_sid:               string,
+	suggestion:              string, // client only, for the last completed reply
 	gemini_sid:              string,
 	running:                 bool,
 	pinned:                  bool,
@@ -323,6 +324,7 @@ store_thread_destroy :: proc(t: ^Store_Thread) {
 	delete(t.last_provider)
 	delete(t.claude_sid)
 	delete(t.codex_sid)
+	delete(t.suggestion)
 	delete(t.gemini_sid)
 	delete(t.last_error)
 	delete(t.event_route_id)

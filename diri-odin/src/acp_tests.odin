@@ -465,3 +465,33 @@ test_acp_available_commands :: proc(t: ^testing.T) {
 	testing.expect(t, e != nil && e.from_agent && len(e.items) == 2, "list kept")
 	if e != nil && len(e.items) == 2 do testing.expect_value(t, e.items[1].hint, "<target>")
 }
+
+@(test)
+test_acp_prompt_suggestions :: proc(t: ^testing.T) {
+	defer free_all(context.temp_allocator)
+	dir, log := acp_test_setup("suggestions")
+	defer os.remove_all(dir)
+	acp_test_lock_dirs(dir)
+	defer acp_test_unlock_dirs()
+	d: Daemon
+	acp_test_daemon(&d, "acp:opencode")
+	defer acp_test_cleanup(&d)
+	c := Daemon_Client{fd = -1}
+	peer := ac_connect(&c)
+	if !testing.expect(t, peer >= 0) do return
+	defer daemon_client_destroy(&c)
+	defer ac_disconnect(&c, peer)
+	append(&d.clients, Daemon_Client_Conn{fd = peer})
+	defer delete(d.clients)
+
+	for scenario in ([]string{"suggest", "withdraw"}) {
+		acp_test_turn(t, &d, scenario)
+		if !testing.expect(t, acp_test_pump(&d, nil, 10000)) do return
+		testing.expect(t, strings.contains(acp_test_read(log), "promptSuggestions"))
+		_ = daemon_client_poll(&c)
+		if !testing.expect_value(t, len(c.state.threads), 1) do return
+		th := &c.state.threads[0]
+		testing.expect_value(t, th.suggestion, scenario == "suggest" ? "Run the tests" : "")
+		testing.expect_value(t, th.messages[len(th.messages)-1].text, "Ready.")
+	}
+}

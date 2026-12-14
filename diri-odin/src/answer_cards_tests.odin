@@ -156,6 +156,26 @@ test_answer_cards_keys_frames :: proc(t: ^testing.T) {
 	if !testing.expect_value(t, app_active_thread_id(&g_app), "s-a") do return
 	_ = ac_drain(peer)
 
+	// A completed Codex turn offers an editable draft. The next state restores the card fixture.
+	_ = daemon_client_apply_line(&g_app.client, `{"ev":"state","state":{"threads":[{"id":"s-a","group_idx":0,"title":"Gmail triage","model_id":"codex","messages":[{"from_user":true,"text":"Summarise my unread mail"},{"text":"You have three urgent messages and five newsletters."}]}]}}`)
+	model_select_id(&g_app, "codex")
+	hint := `{"ev":"prompt_suggestion","thread_id":"s-a","msg_idx":1,"text":"Show only the urgent messages"}`
+	testing.expect(t, daemon_client_apply_line(&g_app.client, hint))
+	sc_settle()
+	sc_shot("00-suggestion")
+	sc_key(.Tab)
+	testing.expect_value(t, ac_composer(), "Show only the urgent messages")
+	field_clear(&g_app.composer_field)
+	testing.expect(t, daemon_client_apply_line(&g_app.client, hint))
+	ac_type("draft")
+	sc_key(.Tab)
+	testing.expect_value(t, ac_composer(), "draft")
+	field_clear(&g_app.composer_field)
+	sc_key(.Escape)
+	testing.expect_value(t, app_active_store_thread(&g_app).suggestion, "")
+	testing.expect_value(t, ac_composer(), "")
+
+	model_select_id(&g_app, "claude-opus-5-5")
 	// 1. The reported card: "1" with an empty composer answers option 1, and nothing is typed.
 	ac_push(peer, home, "r-1", AC_GMAIL, "")
 	sc_shot("01-single-dark")

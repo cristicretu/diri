@@ -282,6 +282,9 @@ daemon_client_apply_line :: proc(c: ^Daemon_Client, line: string) -> bool {
 			}
 		}
 
+	case "prompt_suggestion":
+		return prompt_suggestion_receive(c, obj)
+
 	case "done":
 		tid := json_obj_str(obj, "thread_id", "")
 		midx := json_obj_int(obj, "msg_idx", -1)

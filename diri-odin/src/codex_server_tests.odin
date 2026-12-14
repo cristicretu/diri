@@ -399,3 +399,40 @@ test_codex_server_skill_command :: proc(t: ^testing.T) {
 	testing.expect(t, cxt_pump(&d, nil), "second turn ends")
 	testing.expect_value(t, d.state.threads[0].messages[3].text, "Got: /nope src") // not a skill: plain text
 }
+
+@(test)
+test_codex_prompt_suggestion :: proc(t: ^testing.T) {
+	defer free_all(context.temp_allocator)
+	dir, log := cxt_setup("suggestion")
+	defer os.remove_all(dir)
+	acp_test_lock_dirs(dir)
+	defer acp_test_unlock_dirs()
+	d: Daemon
+	cxt_daemon(&d, dir, .Auto_Edit)
+	defer cxt_cleanup(&d)
+	c := Daemon_Client{fd = -1}
+	peer := ac_connect(&c)
+	if !testing.expect(t, peer >= 0) do return
+	defer daemon_client_destroy(&c)
+	defer ac_disconnect(&c, peer)
+	append(&d.clients, Daemon_Client_Conn{fd = peer})
+	defer delete(d.clients)
+	cxt_turn(t, &d, dir, "check the build")
+	live_begin(&d.jobs[0], "one", model_spec_by_id("codex"))
+	if !testing.expect(t, cxt_pump(&d, nil, 10000)) do return
+	testing.expect(t, strings.contains(cxt_read(log), "thread/sample"))
+	_ = daemon_client_poll(&c)
+	if !testing.expect_value(t, len(c.state.threads), 1) do return
+	th := &c.state.threads[0]
+	testing.expect(t, !th.running && len(th.last_error) == 0)
+	testing.expect_value(t, th.suggestion, "Run the tests")
+	testing.expect_value(t, len(th.messages), 2)
+	testing.expect(t, !daemon_client_apply_line(&c, `{"ev":"prompt_suggestion","thread_id":"t-cx","msg_idx":0,"text":"stale"}`))
+	testing.expect_value(t, th.suggestion, "Run the tests")
+}
+
+@(test)
+test_prompt_suggestion_filter :: proc(t: ^testing.T) {
+	for s in ([]string{"", "…", " - ", "one\ntwo", "/clear", "x\ty"}) do testing.expect_value(t, prompt_suggestion_text(s), "")
+	testing.expect_value(t, prompt_suggestion_text("  続けて  "), "続けて")
+}
