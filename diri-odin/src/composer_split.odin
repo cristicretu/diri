@@ -3,7 +3,7 @@ package diri
 // The composer's shape: a box for writing and, under it, a quiet row of settings and tools.
 //
 //   ┌──────────────────────────────────────────────────┐
-//   │  draft text …                            [⇣] [■] │  ← box (comp_r.h - COMPOSER_META_TOTAL)
+//   │  draft text …                                [■] │  ← box (comp_r.h - COMPOSER_META_TOTAL)
 //   └──────────────────────────────────────────────────┘
 //    ✦ Model ▾   Permissions ▾   [schedule]  ── 18% + 🎤 ← meta row
 //
@@ -70,10 +70,9 @@ composer_text_inset_l :: proc(btn_h: f32) -> f32 {
 	return COMPOSER_TEXT_PAD_L
 }
 
-// Room the right-hand buttons inside the box take, from the box's right edge: Send/Stop, plus
-// Queue/Steer when it shows. The last draw's real figure wins; this is the first guess.
+// Room the right-hand button inside the box takes, from the box's right edge: Send, Stop, or
+// Queue/Steer all share the one slot, so the draft's width never shifts when a turn starts or ends.
 composer_text_inset_r :: proc(btn_h: f32) -> f32 {
-	if g_composer_footer.right_inset > 0 do return g_composer_footer.right_inset
 	return COMPOSER_PAD + btn_h + COMPOSER_TEXT_GAP
 }
 
