@@ -87,7 +87,7 @@ Cua_Rec_Modal :: struct {
 	sidebar_r:    Rect,
 	seg_hits:     [64]Cua_Rec_Modal_Hit,
 	seg_n:        int,
-	item_hits:    [128]Cua_Rec_Modal_Hit,
+	item_hits:    [256]Cua_Rec_Modal_Hit,
 	item_n:       int,
 }
 
@@ -99,7 +99,6 @@ g_cua_rec_modal: Cua_Rec_Modal
 
 // ── Manifest Loading & Caching ───────────────────────────────────────────────
 
-@(private = "file")
 cua_rec_free_manifest :: proc(m: ^Cua_Rec_Manifest) {
 	delete(m.id)
 	delete(m.title)
@@ -292,9 +291,17 @@ cua_rec_draw_inline_card :: proc(
 	title := len(alt) > 0 ? alt : "Session recording"
 	if m != nil && m.valid && len(m.title) > 0 do title = m.title
 
-	// Header row: small play dot + title on left, pass/fail + duration on right.
+	// Header row: status dot + title on left, pass/fail + duration on right.
 	hdr_r := Rect{x, y, card_w, hdr_h}
-	draw_rect(dl, Rect{x + 12, y + 12, 10, 10}, rgba_hex(0x22C55E), 3.0)
+	dot_col := th.text_muted
+	if m != nil && m.valid {
+		if m.failed > 0 {
+			dot_col = rgba_hex(0xEF4444)
+		} else if m.passed > 0 {
+			dot_col = rgba_hex(0x22C55E)
+		}
+	}
+	draw_rect(dl, Rect{x + 12, y + 13, 8, 8}, dot_col, 4.0)
 	right_txt := ""
 	right_col := th.text_muted
 	if m != nil && m.valid {
@@ -473,19 +480,54 @@ cua_rec_modal_click :: proc(app: ^App_State, mx, my: f32) -> bool {
 		diri_os_video_seek_ms(u.cur_ms)
 		return true
 	}
-	// Sidebar chapter / check clicks.
-	for i in 0 ..< u.item_n {
-		if rect_contains(u.item_hits[i].r, mx, my) {
-			u.cur_ms = u.item_hits[i].seek_ms
-			diri_os_video_seek_ms(u.cur_ms)
-			if !u.playing do diri_os_video_set_playing(true)
-			return true
+	// Sidebar chapter / check clicks (clipped to the visible sidebar viewport).
+	if rect_contains(u.sidebar_r, mx, my) {
+		for i in 0 ..< u.item_n {
+			if rect_contains(u.item_hits[i].r, mx, my) {
+				u.cur_ms = u.item_hits[i].seek_ms
+				diri_os_video_seek_ms(u.cur_ms)
+				if !u.playing do diri_os_video_set_playing(true)
+				return true
+			}
 		}
 	}
 	return rect_contains(u.dlg_r, mx, my)
 }
 
 // ── Modal Drawing ────────────────────────────────────────────────────────────
+
+// Wraps and draws arbitrarily long sidebar text (beyond draw_text_wrapped's 32-line
+// stack cap) and returns the exact rendered height so following items never overlap.
+cua_rec_draw_wrapped_text :: proc(
+	dl: ^Draw_List,
+	text: string,
+	x, y, max_w, size_pt, line_h: f32,
+	color: Color,
+	style: Font_Style = .Regular,
+) -> (lines_drawn: int, height: f32) {
+	if len(text) == 0 || max_w <= 0 do return 0, 0
+	t := text_lf(text)
+	stack_buf: [64]Wrapped_Line
+	lines := stack_buf[:]
+	n := wrap_text_lines(t, max_w, size_pt, style, lines)
+	for n == len(lines) && len(lines) < 512 {
+		if lines[n - 1].end >= len(t) do break
+		lines = make([]Wrapped_Line, len(lines) * 2, context.temp_allocator)
+		n = wrap_text_lines(t, max_w, size_pt, style, lines)
+	}
+	if n == 0 do return 0, 0
+	total_h := f32(n) * line_h
+	if dl != nil {
+		old := clip_push(dl, Rect{x, y, max_w, total_h + 4})
+		defer dl.clip = old
+		for i in 0 ..< n {
+			ln := lines[i]
+			baseline := y + f32(i) * line_h + line_h * 0.5 + size_pt * 0.35
+			draw_text(dl, t[ln.start:ln.end], x, baseline, size_pt, color, style)
+		}
+	}
+	return n, total_h
+}
 
 cua_rec_modal_draw :: proc(
 	dl: ^Draw_List,
@@ -506,7 +548,9 @@ cua_rec_modal_draw :: proc(
 	if diri_os_video_poll(&t_ms, &d_ms, &vw, &vh, &playing) {
 		anim = true
 	}
-	u.cur_ms = t_ms
+	if d_ms > 0 || t_ms > 0 || playing {
+		u.cur_ms = t_ms
+	}
 	if d_ms > 0 do u.dur_ms = d_ms
 	else if u.dur_ms <= 0 do u.dur_ms = m.duration_ms
 	if vw > 0 && vh > 0 {
@@ -523,12 +567,12 @@ cua_rec_modal_draw :: proc(
 		}
 	}
 
-	// Backdrop dim scrim + elevated modal card.
+	// Backdrop dim scrim + opaque elevated modal card (level 5 matches all other dialogs).
 	draw_rect(dl, Rect{0, 0, win_w, win_h}, Color{0, 0, 0, th.dark ? 0.56 : 0.36})
 	dlg := cua_rec_modal_rect(win_w, win_h)
 	u.dlg_r = dlg
 	pr := rect_scale_center(dlg, sc)
-	draw_surface(dl, pr, 2, 14.0, th, 2)
+	draw_surface(dl, pr, 5, 16.0, th, 3)
 	old_clip := clip_push(dl, pr)
 	defer dl.clip = old_clip
 
@@ -571,7 +615,7 @@ cua_rec_modal_draw :: proc(
 			draw_image_rect(dl, vr, u0, v0, u1, v1, 8.0)
 		}
 	}
-	if u.vid_w > 0 && u.vid_h > 0 {
+	if vw > 0 && vh > 0 {
 		draw_video_rect(dl, vr, 8.0)
 	}
 
@@ -587,11 +631,11 @@ cua_rec_modal_draw :: proc(
 		// Show matching check pill if playhead is within [-250ms, +3200ms] of a check.
 		for &ck in ch.checks {
 			if u.cur_ms >= ck.at_ms - 250.0 && u.cur_ms <= ck.at_ms + 3200.0 {
-				icon := ck.status == "failed" ? "✕" : "✓"
+				icon := ck.status == "failed" ? "✕" : (ck.status == "passed" ? "✓" : "•")
 				ct := fmt.tprintf("%s  %s", icon, ck.label)
 				cw := min(vr.w - 40.0, measure_text(ct, 11.5, .Regular) + 26.0)
 				cr := Rect{vr.x + (vr.w - cw) * 0.5, pill_r.y + pill_r.h + 6.0, cw, 25.0}
-				icol := ck.status == "failed" ? rgba_hex(0xF87171) : rgba_hex(0x4ADE80)
+				icol := ck.status == "failed" ? rgba_hex(0xF87171) : (ck.status == "passed" ? rgba_hex(0x4ADE80) : Color{0.75, 0.77, 0.82, 1.0})
 				draw_rect(dl, cr, Color{0.08, 0.09, 0.11, 0.86}, 12.5, Color{icol[0], icol[1], icol[2], 0.35}, 1.0)
 				draw_text_ellipsized(dl, ct, cr.x + 12, cr, cr.w - 24, 11.5, Color{0.96, 0.97, 0.98, 1.0}, .Regular)
 				break
@@ -610,8 +654,10 @@ cua_rec_modal_draw :: proc(
 		avail := max(10.0, u.scrub_r.w - f32(max(0, n - 1)) * gap)
 		sx := u.scrub_r.x
 		for &ch, ci in m.chapters {
+			rem := u.scrub_r.x + u.scrub_r.w - sx
+			if rem <= 0 do break
 			frac := clamp(f32((ch.end_ms - ch.start_ms) / u.dur_ms), 0.02, 1.0)
-			sw := (ci == n - 1) ? max(6.0, u.scrub_r.x + u.scrub_r.w - sx) : max(6.0, avail * frac)
+			sw := (ci == n - 1) ? rem : min(rem, max(6.0, avail * frac))
 			sr := Rect{sx, scrub_y, sw, 6.0}
 			hit_sr := Rect{sx, scrub_y - 6, sw, 18.0}
 			shov := is_top && rect_contains(hit_sr, mx, my)
@@ -633,7 +679,7 @@ cua_rec_modal_draw :: proc(
 			// Played portion within this chapter segment.
 			if u.cur_ms > ch.start_ms {
 				p := clamp(f32((u.cur_ms - ch.start_ms) / max(1.0, ch.end_ms - ch.start_ms)), 0.0, 1.0)
-				draw_rect(dl, Rect{sr.x, bar_y, max(bar_h, sr.w * p), bar_h}, fill_col, bar_h * 0.5)
+				draw_rect(dl, Rect{sr.x, bar_y, min(sr.w, max(bar_h, sr.w * p)), bar_h}, fill_col, bar_h * 0.5)
 			}
 			if u.seg_n < len(u.seg_hits) {
 				u.seg_hits[u.seg_n] = Cua_Rec_Modal_Hit{r = hit_sr, seek_ms = ch.start_ms, chap_idx = ci}
@@ -650,7 +696,14 @@ cua_rec_modal_draw :: proc(
 	// Playhead thumb.
 	prog := u.dur_ms > 0 ? clamp(f32(u.cur_ms / u.dur_ms), 0.0, 1.0) : 0.0
 	tx := u.scrub_r.x + u.scrub_r.w * prog
-	draw_rect(dl, Rect{tx - 6, scrub_y - 3, 12, 12}, Color{1, 1, 1, 1}, 6.0, rgba_hex(0x22C55E), 2.0)
+	thumb_ring := th.border_strong
+	if active_ch >= 0 && active_ch < len(m.chapters) {
+		switch m.chapters[active_ch].status {
+		case "failed": thumb_ring = rgba_hex(0xEF4444)
+		case "passed": thumb_ring = rgba_hex(0x22C55E)
+		}
+	}
+	draw_rect(dl, Rect{tx - 6, scrub_y - 3, 12, 12}, Color{1, 1, 1, 1}, 6.0, thumb_ring, 2.0)
 
 	// Hover tooltip above timeline segment.
 	if hov_seg >= 0 && hov_seg < len(m.chapters) {
@@ -725,23 +778,27 @@ cua_rec_modal_draw :: proc(
 	start_sy := sy
 
 	// Passed / failed headline.
-	draw_rect(dl, Rect{sx, sy + 5, 6, 6}, rgba_hex(0x22C55E), 3.0)
-	p_lbl := fmt.tprintf("%d passed", m.passed)
-	draw_text_ellipsized(dl, p_lbl, sx + 11, Rect{sx + 11, sy, 90, 16}, 90, 12.0, rgba_hex(0x22C55E), .Medium)
-	px2 := sx + 11 + measure_text(p_lbl, 12.0, .Medium) + 12.0
-	draw_rect(dl, Rect{px2, sy + 5, 6, 6}, m.failed > 0 ? rgba_hex(0xEF4444) : th.text_muted, 3.0)
-	f_lbl := fmt.tprintf("%d failed", m.failed)
-	draw_text_ellipsized(dl, f_lbl, px2 + 11, Rect{px2 + 11, sy, 90, 16}, 90, 12.0, m.failed > 0 ? rgba_hex(0xEF4444) : th.text_muted, .Medium)
-	sy += 24.0
+	if m.passed > 0 || m.failed > 0 {
+		draw_rect(dl, Rect{sx, sy + 5, 6, 6}, rgba_hex(0x22C55E), 3.0)
+		p_lbl := fmt.tprintf("%d passed", m.passed)
+		p_max := max(40.0, sw - 11.0)
+		draw_text_ellipsized(dl, p_lbl, sx + 11, Rect{sx + 11, sy, p_max, 16}, p_max, 12.0, rgba_hex(0x22C55E), .Medium)
+		px2 := sx + 11 + measure_text(p_lbl, 12.0, .Medium) + 12.0
+		f_max := max(40.0, sx + sw - (px2 + 11))
+		draw_rect(dl, Rect{px2, sy + 5, 6, 6}, m.failed > 0 ? rgba_hex(0xEF4444) : th.text_muted, 3.0)
+		f_lbl := fmt.tprintf("%d failed", m.failed)
+		draw_text_ellipsized(dl, f_lbl, px2 + 11, Rect{px2 + 11, sy, f_max, 16}, f_max, 12.0, m.failed > 0 ? rgba_hex(0xEF4444) : th.text_muted, .Medium)
+		sy += 24.0
+	}
 
 	if len(m.summary) > 0 {
-		lines, _ := measure_text_wrapped(m.summary, sw, 12.0, 16.5)
-		sh_sum := f32(min(lines, 6)) * 16.5
-		_ = draw_text_wrapped(dl, m.summary, sx, sy, sw, 12.0, 16.5, th.text_secondary)
+		_, sh_sum := cua_rec_draw_wrapped_text(dl, m.summary, sx, sy, sw, 12.0, 16.5, th.text_secondary)
 		sy += sh_sum + 12.0
 	}
-	draw_rect(dl, Rect{sx, sy, sw, 1}, th.border)
-	sy += 10.0
+	if m.passed > 0 || m.failed > 0 || len(m.summary) > 0 {
+		draw_rect(dl, Rect{sx, sy, sw, 1}, th.border)
+		sy += 10.0
+	}
 
 	u.item_n = 0
 	for &ch, ci in m.chapters {
@@ -755,8 +812,13 @@ cua_rec_modal_draw :: proc(
 			draw_rect(dl, ch_r, th.hover_fill, 7.0)
 		}
 		icol := ch.status == "failed" ? rgba_hex(0xEF4444) : (ch.status == "passed" ? rgba_hex(0x22C55E) : th.text_muted)
-		ig := ch.status == "failed" ? "✕" : (ch.status == "passed" ? "✓" : "•")
-		draw_text_center(dl, ig, Rect{sx - 2, sy, 16, 28}, 11.5, icol, .Medium)
+		if ch.status == "failed" {
+			draw_ui_icon(dl, .X_Close, sx + 5, sy + 14, 10.5, icol)
+		} else if ch.status == "passed" {
+			draw_ui_icon(dl, .Check, sx + 5, sy + 14, 11.5, icol)
+		} else {
+			draw_rect(dl, Rect{sx + 2, sy + 11, 6, 6}, icol, 3.0)
+		}
 		ts_s := cua_rec_fmt_ms(ch.start_ms)
 		ts_w := measure_text(ts_s, 11.0, .Regular) + 6.0
 		draw_text_ellipsized(dl, ch.title, sx + 16, ch_r, max(40.0, sw - 18 - ts_w), 12.5, is_act ? th.text : th.text_secondary, is_act ? .Medium : .Regular)
@@ -784,8 +846,9 @@ cua_rec_modal_draw :: proc(
 		sy += 4.0
 	}
 
-	content_h := sy - start_sy + 24.0
+	content_h := sy - start_sy + 28.0
 	u.sidebar_max = max(0.0, content_h - body_h)
+	u.sidebar_scroll = clamp(u.sidebar_scroll, 0.0, u.sidebar_max)
 	return anim
 }
 
