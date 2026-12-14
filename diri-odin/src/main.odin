@@ -7583,6 +7583,8 @@ app_frame :: proc "c" (
 			// Polished InputMessage Composer (`maJBA`) with attachments, Voice Mic/TTS, Model Switcher, Queue/Steer & Stop button
 			ph := is_home ? tr(g_app.locale, .Composer_Placeholder) : (comp.busy ? (comp.mode == .Steer ? "Steer..." : "Queue follow-up...") : tr(g_app.locale, .Reply_Placeholder))
 			if !is_home do if aph, ok := ask_ui_placeholder(&g_app); ok do ph = aph // ask_ui.odin
+			// Home has no turn to queue behind: no Queue/Steer button, and no room kept for one.
+			if is_home do g_app.composer_followup_hit.followup_r = {}
 			_, c_att_r, drawn_mode_r, c_send_r := draw_ff_input_message(
 				&dl, comp_r, &g_app.composer_field, ph, model_trigger_label(cur_model), cur_model.logo_id, comp.stop,
 				!blocked && g_app.beh.focused_id == ID_COMPOSER_INPUT,
@@ -7591,7 +7593,7 @@ app_frame :: proc "c" (
 				&th, g_app.size_tier, mx, my, blocked, out_ime_rect,
 				g_app.composer_attachments[:], &g_app.composer_att_hit,
 				&g_app.voice, &g_app.composer_voice_hit,
-				comp.mode, qcnt, &g_app.composer_followup_hit, comp.no_steer,
+				comp.mode, qcnt, is_home ? nil : &g_app.composer_followup_hit, comp.no_steer,
 			)
 			tips_composer(&g_app, c_att_r, drawn_mode_r, c_send_r, comp, blocked)
 			composer_footer_draw(&dl, &g_app, drawn_mode_r, comp_r, active_live, is_home, cur_model.provider, &th, mx, my, blocked) // composer_footer.odin

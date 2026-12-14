@@ -1111,13 +1111,16 @@ draw_ff_input_message :: proc(
 	if out_followup_hit != nil {
 		out_followup_hit.followup_r = {}
 	}
-	if is_running && out_followup_hit != nil && has_text {
+	if out_followup_hit != nil {
 		// Round icon button beside Stop: what Enter does with the draft (⌘-click does the other).
+		// Its room is kept while it is hidden, so a turn starting or ending doesn't rewrap the draft.
 		f_r := Rect{left_edge_x - 6.0 - btn_h, by, btn_h, btn_h}
-		out_followup_hit.followup_r = f_r
-		f_hov := !blocked && rect_contains(f_r, mx, my)
-		draw_rect(dl, f_r, f_hov ? th.active_fill : th.hover_fill, btn_h * 0.5)
-		draw_ui_icon(dl, followup_mode == .Steer ? .Corner_Up_Right : .List_Plus, f_r.x + btn_h * 0.5, f_r.y + btn_h * 0.5, 15.0, f_hov ? th.text : th.text_secondary)
+		if is_running && has_text {
+			out_followup_hit.followup_r = f_r
+			f_hov := !blocked && rect_contains(f_r, mx, my)
+			draw_rect(dl, f_r, f_hov ? th.active_fill : th.hover_fill, btn_h * 0.5)
+			draw_ui_icon(dl, followup_mode == .Steer ? .Corner_Up_Right : .List_Plus, f_r.x + btn_h * 0.5, f_r.y + btn_h * 0.5, 15.0, f_hov ? th.text : th.text_secondary)
+		}
 		left_edge_x = f_r.x
 	}
 	if field == &g_app.composer_field {
