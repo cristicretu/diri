@@ -146,3 +146,62 @@ test_sidebar_swipe_frames :: proc(t: ^testing.T) {
 	sc_settle(10)
 	testing.expect(t, !sbg_settled_now(&g_app, e), "no phase, no swipe")
 }
+
+// Swipe right on a read terminal agent: not opened since launch (no screen yet), then opened, typed
+// into after its turn ended (Done -> Idle) and left. Both are markable, and the mark holds until the
+// row is visited or the agent works again. A shell is markable only while its last command is done.
+@(test)
+test_sb_swipe_mark_unread_terminal :: proc(t: ^testing.T) {
+	app := new(App_State)
+	defer free(app)
+	app.active_agent = -1
+	app.agent_count = 1
+	a := &app.agents[0]
+	a^ = Agent_Thread{kind = .Terminal, term_slot = -1, browser_slot = -1, note_slot = -1, group = -1, term_agent = .Claude}
+	a.id_len = copy(a.id_buf[:], "dt0123456789abcdef")
+
+	_, right := sb_swipe_acts(app, 0, .Active)
+	testing.expect_value(t, right, Sb_Swipe_Act.Mark_Unread)
+	sb_swipe_run(app, 0, right)
+	testing.expect(t, a.has_reply, "a row not opened since launch is marked unread")
+	_, right = sb_swipe_acts(app, 0, .Active)
+	testing.expect_value(t, right, Sb_Swipe_Act.Mark_Read)
+	sb_swipe_run(app, 0, right)
+	testing.expect(t, !a.has_reply && !a.status_forced_unread, "and back to read")
+
+	ts := term_session_create(80, 24)
+	defer term_session_destroy(ts)
+	app.terms[0] = ts
+	a.term_slot = 0
+	ts.launch_agent, ts.agent_kind = .Claude, .Claude
+	ts.status = .Done
+	term_reducer_on_user_input(ts) // typed into after the turn ended
+	testing.expect_value(t, ts.status, Term_Status.Idle)
+	_ = term_poll_row(app, 0, ts)
+	testing.expect(t, !a.has_reply)
+	_, right = sb_swipe_acts(app, 0, .Active)
+	testing.expect_value(t, right, Sb_Swipe_Act.Mark_Unread)
+	sb_swipe_run(app, 0, right)
+	for _ in 0 ..< 3 do _ = term_poll_row(app, 0, ts)
+	testing.expect(t, a.has_reply, "the mark survives later frames")
+	testing.expect_value(t, resolve_agent_status(a), Thread_Status.Completed)
+
+	mark_agent_seen(app, 0) // opened
+	_ = term_poll_row(app, 0, ts)
+	testing.expect(t, !a.has_reply, "visiting reads it")
+
+	sb_swipe_run(app, 0, .Mark_Unread)
+	ts.status = .Working
+	_ = term_poll_row(app, 0, ts)
+	ts.status = .Idle
+	_ = term_poll_row(app, 0, ts)
+	testing.expect(t, !a.has_reply, "a new turn drops the mark")
+
+	app.active_agent = 0
+	testing.expect(t, !status_can_mark_unread(app, 0), "not the row on screen")
+	app.active_agent = -1
+	a.term_agent, ts.launch_agent, ts.agent_kind = .Shell, .Shell, .Shell
+	testing.expect(t, !status_can_mark_unread(app, 0), "an idle shell has nothing to mark")
+	ts.status = .Done
+	testing.expect(t, status_can_mark_unread(app, 0), "a shell whose command finished does")
+}

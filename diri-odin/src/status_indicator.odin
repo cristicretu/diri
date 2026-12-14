@@ -344,8 +344,12 @@ status_can_mark_unread :: proc(app: ^App_State, idx: int) -> bool {
 	case .Chat:
 		return a.status_completed_at > 0
 	case .Terminal:
+		// An agent's turn ends at its prompt whether or not the row was opened or typed into since;
+		// a shell has finished something only while its last command is done.
+		if a.needs_attention || is_agent_visible(app, idx) do return false
+		if a.term_agent != .Shell do return true
 		ts := app_term_for_agent(app, idx)
-		return ts != nil && ts.status == .Done && !is_agent_visible(app, idx)
+		return ts != nil && ts.status == .Done
 	case .Browser, .Note, .Diff:
 	}
 	return false
@@ -354,8 +358,9 @@ status_can_mark_unread :: proc(app: ^App_State, idx: int) -> bool {
 status_mark_unread :: proc(app: ^App_State, idx: int) {
 	if !status_can_mark_unread(app, idx) do return
 	a := &app.agents[idx]
-	if a.kind == .Terminal {
+	if a.kind == .Terminal { // held by status_forced_unread until the next visit or turn (term_poll_row)
 		a.seen_term_done = false
+		a.status_forced_unread = true
 		a.has_reply = true
 		return
 	}

@@ -173,6 +173,7 @@ fam_app_row :: proc(app: ^App_State, i: int, o: json.Object) {
 	a.needs_attention = st == "needs_input"
 	if a.is_thinking || a.needs_attention {
 		a.seen_term_done = false
+		a.status_forced_unread = false
 		a.has_reply = false
 	} else if was && st == "done" {
 		a.has_reply = !is_agent_visible(app, i)

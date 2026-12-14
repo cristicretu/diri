@@ -1415,6 +1415,7 @@ mark_agent_seen :: proc(app: ^App_State, idx: int) {
 		status_mark_viewed(app, idx)
 	} else if a.kind == .Terminal {
 		a.seen_term_done = true
+		a.status_forced_unread = false
 		if ts := app_term_for_agent(app, idx); ts != nil {
 			ts.has_unread_notify = false
 		}
@@ -2232,6 +2233,7 @@ term_poll_row :: proc(app: ^App_State, ai: int, ts: ^Term_Session) -> (got_outpu
 	a.needs_attention = (ts.status == .Needs_Attention)
 	if ts.status == .Working {
 		a.seen_term_done = false
+		a.status_forced_unread = false
 		a.has_reply = false
 	} else if ts.status == .Done {
 		if is_agent_visible(app, ai) {
@@ -2241,7 +2243,8 @@ term_poll_row :: proc(app: ^App_State, ai: int, ts: ^Term_Session) -> (got_outpu
 			a.has_reply = !a.seen_term_done
 		}
 	} else {
-		a.has_reply = false
+		if ts.status == .Needs_Attention do a.status_forced_unread = false
+		a.has_reply = a.status_forced_unread // marked unread (status_mark_unread)
 	}
 	if fam_app_note_turn(a, ts) && ts.remote do remote_row_touched(app, a) // term_family_app.odin
 	term_names_sync_row(app, ai, a, ts) // program-aware label + icon (terminal_names.odin)
