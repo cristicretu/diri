@@ -1578,12 +1578,12 @@ term_feed :: proc(ts: ^Term_Session, data: []u8, now_sec: f32 = 0) {
 				continue
 			}
 		}
-		// Printable ASCII runs bypass the per-byte state machine (terminal_ascii_run.odin).
+		// Printable ASCII + CRLF runs bypass the per-byte state machine (terminal_ascii_run.odin).
 		if b >= 0x20 && b < 0x7F && ts.parse_state == .Ground && ts.utf8_need == 0 {
-			j := i + term_ascii_printable_len(data[i:])
-			term_put_ascii_run(ts, data[i - 1:j])
-			i = j
-			continue
+			if consumed := term_put_ascii_lines(ts, data[i - 1:]); consumed > 0 {
+				i += consumed - 1
+				continue
+			}
 		}
 		// OSC and DCS/APC bodies (inline images, long titles): skip or copy up to the terminator
 		// in one step instead of a state-machine turn per byte.

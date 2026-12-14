@@ -225,11 +225,51 @@ static float current_rss_mb(void) {
 typedef struct {
     uint32_t key;
     CTFontRef font;
+    CFDictionaryRef attrs;
+    bool is_color;
 } FontCacheEntry;
 
 static FontCacheEntry g_font_cache[128];
 static int g_font_cache_count = 0;
 static char g_term_font[256] = {0};
+
+static CFDictionaryRef make_font_attrs(CTFontRef font) {
+    if (!font) return NULL;
+    // Use NSFontAttributeName so macOS applies SF Pro's exact optical tracking & ligatures.
+    const void *keys[1] = { (__bridge const void *)NSFontAttributeName };
+    const void *vals[1] = { (const void *)font };
+    return CFDictionaryCreate(
+        kCFAllocatorDefault, keys, vals, 1,
+        &kCFTypeDictionaryKeyCallBacks, &kCFTypeDictionaryValueCallBacks
+    );
+}
+
+static _Thread_local CTFontRef g_color_font_cache_f[8];
+static _Thread_local bool      g_color_font_cache_v[8];
+static _Thread_local uint32_t  g_color_font_cache_n = 0;
+static _Atomic uint32_t        g_color_font_cache_gen = 1;
+static _Thread_local uint32_t  g_color_font_cache_local_gen = 0;
+
+static void font_color_cache_clear(void) {
+    atomic_fetch_add_explicit(&g_color_font_cache_gen, 1, memory_order_release);
+}
+
+static inline bool font_is_color_cached(CTFontRef font) {
+    uint32_t gen = atomic_load_explicit(&g_color_font_cache_gen, memory_order_acquire);
+    if (g_color_font_cache_local_gen != gen) {
+        g_color_font_cache_n = 0;
+        g_color_font_cache_local_gen = gen;
+    }
+    uint32_t n = g_color_font_cache_n;
+    for (uint32_t i = 0; i < n; i++) {
+        if (g_color_font_cache_f[i] == font) return g_color_font_cache_v[i];
+    }
+    bool is_color = (CTFontGetSymbolicTraits(font) & kCTFontTraitColorGlyphs) != 0;
+    uint32_t slot = (n < 8) ? g_color_font_cache_n++ : (uint32_t)(((uintptr_t)font >> 4) & 7u);
+    g_color_font_cache_f[slot] = font;
+    g_color_font_cache_v[slot] = is_color;
+    return is_color;
+}
 
 static CTFontDescriptorRef g_stix_math_desc = NULL;
 static CTFontDescriptorRef g_stix_ital_desc = NULL;
@@ -294,11 +334,11 @@ static CTFontRef resolve_terminal_ct_font(float size_pt) {
     return sys ? (__bridge_retained CTFontRef)sys : make_ui_ct_font(size_pt, 0);
 }
 
-static CTFontRef get_cached_ct_font(float size_pt, int32_t style) {
+static const FontCacheEntry *get_cached_font_entry(float size_pt, int32_t style) {
     uint32_t sz_q = (uint32_t)(size_pt * 4.0f + 0.5f);
     uint32_t key = (sz_q << 4) | (uint32_t)(style & 0xF);
     for (int i = 0; i < g_font_cache_count; i++) {
-        if (g_font_cache[i].key == key) return g_font_cache[i].font;
+        if (g_font_cache[i].key == key) return &g_font_cache[i];
     }
     if ((style == 6 || style == 7) && !g_stix_probed) {
         g_stix_probed = true;
@@ -326,13 +366,26 @@ static CTFontRef get_cached_ct_font(float size_pt, int32_t style) {
         }
         ref = nf ? (__bridge_retained CTFontRef)nf : make_ui_ct_font(size_pt, style);
     }
+    CFDictionaryRef attrs = make_font_attrs(ref);
+    bool is_color = ref ? ((CTFontGetSymbolicTraits(ref) & kCTFontTraitColorGlyphs) != 0) : false;
     if (g_font_cache_count < 128) {
-        g_font_cache[g_font_cache_count++] = (FontCacheEntry){ .key = key, .font = ref };
+        g_font_cache[g_font_cache_count] = (FontCacheEntry){ .key = key, .font = ref, .attrs = attrs, .is_color = is_color };
+        return &g_font_cache[g_font_cache_count++];
     }
-    return ref;
+    static FontCacheEntry overflow_entry;
+    if (overflow_entry.attrs) CFRelease(overflow_entry.attrs);
+    if (overflow_entry.font) CFRelease(overflow_entry.font);
+    overflow_entry = (FontCacheEntry){ .key = key, .font = ref, .attrs = attrs, .is_color = is_color };
+    return &overflow_entry;
+}
+
+static CTFontRef get_cached_ct_font(float size_pt, int32_t style) {
+    return get_cached_font_entry(size_pt, style)->font;
 }
 
 static uint32_t g_atlas_gen = 1;
+static _Atomic uint32_t g_shape_pool_used = 0;
+static _Atomic uint32_t g_shape_pool_gen = 1;
 static float g_ui_zoom = 1.0f;
 static float g_target_ui_zoom = 1.0f;
 static void position_traffic_lights(NSWindow *win);
@@ -396,6 +449,8 @@ static void atlas_init_empty(void) {
     g_atlas_row_h = 0;
     g_atlas_count = 0;
     g_atlas_gen++;
+    atomic_store_explicit(&g_shape_pool_used, 0, memory_order_relaxed);
+    atomic_fetch_add_explicit(&g_shape_pool_gen, 1, memory_order_release);
 }
 
 static void atlas_reset(void) {
@@ -461,10 +516,49 @@ static void img_atlas_make_room(int32_t pw, int32_t ph) {
     diri_os_request_render(); // this frame may already hold the old coordinates
 }
 
+// Persistent 128x128 RGB bitmap context + scratch buffers for zero-malloc glyph rasterization.
+// Thread-local so parallel tests never corrupt each other while the main UI thread keeps one context.
+#define GLYPH_CTX_DIM 128
+static _Thread_local CGContextRef g_glyph_ctx = NULL;
+static _Thread_local uint32_t    *g_glyph_ctx_buf = NULL;
+static _Thread_local uint8_t     *g_glyph_r8_buf = NULL;
+static _Thread_local float        g_glyph_ctx_scale = 0.0f;
+static _Thread_local uint32_t    *g_glyph_big_rgba = NULL;
+static _Thread_local uint8_t     *g_glyph_big_r8 = NULL;
+static _Thread_local size_t       g_glyph_big_cap = 0;
+static _Thread_local uint8_t     *g_glyph_color_buf = NULL;
+static _Thread_local size_t       g_glyph_color_cap = 0;
+
+static bool ensure_glyph_ctx(float sc) {
+    if (!g_rgb_cs) g_rgb_cs = CGColorSpaceCreateDeviceRGB();
+    if (g_glyph_ctx && fabsf(g_glyph_ctx_scale - sc) < 0.0001f) return true;
+    if (g_glyph_ctx) { CGContextRelease(g_glyph_ctx); g_glyph_ctx = NULL; }
+    if (!g_glyph_ctx_buf) g_glyph_ctx_buf = malloc((size_t)GLYPH_CTX_DIM * GLYPH_CTX_DIM * sizeof(uint32_t));
+    if (!g_glyph_r8_buf)  g_glyph_r8_buf  = malloc((size_t)GLYPH_CTX_DIM * GLYPH_CTX_DIM);
+    if (!g_glyph_ctx_buf || !g_glyph_r8_buf) return false;
+    g_glyph_ctx = CGBitmapContextCreate(
+        g_glyph_ctx_buf, (size_t)GLYPH_CTX_DIM, (size_t)GLYPH_CTX_DIM, 8, (size_t)GLYPH_CTX_DIM * 4,
+        g_rgb_cs, (CGBitmapInfo)(kCGImageAlphaPremultipliedFirst | kCGBitmapByteOrder32Host)
+    );
+    if (!g_glyph_ctx) return false;
+    CGContextSetAllowsAntialiasing(g_glyph_ctx, true);
+    CGContextSetShouldAntialias(g_glyph_ctx, true);
+    CGContextSetAllowsFontSmoothing(g_glyph_ctx, true);
+    CGContextSetShouldSmoothFonts(g_glyph_ctx, true);
+    CGContextSetAllowsFontSubpixelPositioning(g_glyph_ctx, true);
+    CGContextSetShouldSubpixelPositionFonts(g_glyph_ctx, true);
+    CGContextSetAllowsFontSubpixelQuantization(g_glyph_ctx, false);
+    CGContextSetShouldSubpixelQuantizeFonts(g_glyph_ctx, false);
+    CGContextSetRGBFillColor(g_glyph_ctx, 0.0, 0.0, 0.0, 1.0);
+    CGContextScaleCTM(g_glyph_ctx, sc, sc);
+    g_glyph_ctx_scale = sc;
+    return true;
+}
+
 static DiriGlyph rasterize_glyph(CTFontRef font, CGGlyph glyph, float size_pt, int32_t subpx_phase) {
     DiriGlyph empty = {0};
     if (!g_atlas_tex || glyph == 0) return empty;
-    bool is_color = (CTFontGetSymbolicTraits(font) & kCTFontTraitColorGlyphs) != 0;
+    bool is_color = font_is_color_cached(font);
     uint32_t phase = is_color ? 0u : (uint32_t)(subpx_phase & 3);
     uint32_t font_hash = (uint32_t)((uintptr_t)font >> 4) & 0x3FFFFFFF;
     uint32_t sz_q = (uint32_t)(size_pt * 4.0f + 0.5f) & 0x3FFF;
@@ -511,8 +605,13 @@ static DiriGlyph rasterize_glyph(CTFontRef font, CGGlyph glyph, float size_pt, i
             ensure_img_atlas();
             if (g_img_tex) {
                 img_atlas_make_room(px_w, px_h);
-                uint8_t *rgba_bytes = calloc(npix * 4, 1);
+                if (npix * 4 > g_glyph_color_cap) {
+                    uint8_t *nb = realloc(g_glyph_color_buf, npix * 4);
+                    if (nb) { g_glyph_color_buf = nb; g_glyph_color_cap = npix * 4; }
+                }
+                uint8_t *rgba_bytes = (npix * 4 <= g_glyph_color_cap) ? g_glyph_color_buf : NULL;
                 if (rgba_bytes) {
+                    memset(rgba_bytes, 0, npix * 4);
                     CGContextRef ctx = CGBitmapContextCreate(
                         rgba_bytes, (size_t)px_w, (size_t)px_h, 8, (size_t)px_w * 4,
                         g_rgb_cs, (CGBitmapInfo)(kCGImageAlphaPremultipliedLast | kCGBitmapByteOrder32Big)
@@ -543,7 +642,6 @@ static DiriGlyph rasterize_glyph(CTFontRef font, CGGlyph glyph, float size_pt, i
                                  mipmapLevel:0
                                    withBytes:rgba_bytes
                                  bytesPerRow:(NSUInteger)(px_w * 4)];
-                    free(rgba_bytes);
                 }
 
                 // Negative u0 sentinel (`< -0.5f`) flags full-color RGBA emoji in `g_img_tex` without ABI changes!
@@ -572,45 +670,81 @@ static DiriGlyph rasterize_glyph(CTFontRef font, CGGlyph glyph, float size_pt, i
             // True Apple macOS CoreGraphics text rendering:
             // Black ink on white RGB surface with Font Smoothing + Subpixel Positioning enabled!
             // (CoreGraphics only engages macOS optical stem smoothing on RGB contexts, never DeviceGray.)
-            uint32_t *rgba = malloc(npix * sizeof(uint32_t));
-            uint8_t *r8 = malloc(npix);
-            if (rgba && r8) {
-                memset(rgba, 0xFF, npix * sizeof(uint32_t)); // Solid white background
-                CGContextRef ctx = CGBitmapContextCreate(
-                    rgba, (size_t)px_w, (size_t)px_h, 8, (size_t)px_w * 4,
-                    g_rgb_cs, (CGBitmapInfo)(kCGImageAlphaPremultipliedFirst | kCGBitmapByteOrder32Host)
+            double subpx_shift = ((double)phase * 0.25) / (double)sc;
+            if (px_w <= GLYPH_CTX_DIM && px_h <= GLYPH_CTX_DIM && ensure_glyph_ctx(sc)) {
+                memset(g_glyph_ctx_buf, 0xFF, (size_t)px_h * (size_t)GLYPH_CTX_DIM * sizeof(uint32_t));
+                CGPoint pt = CGPointMake(
+                    (-(double)min_x) / (double)sc + subpx_shift,
+                    ((double)(GLYPH_CTX_DIM - px_h) - (double)min_y) / (double)sc
                 );
-                if (ctx) {
-                    CGContextSetAllowsAntialiasing(ctx, true);
-                    CGContextSetShouldAntialias(ctx, true);
-                    CGContextSetAllowsFontSmoothing(ctx, true);
-                    CGContextSetShouldSmoothFonts(ctx, true);
-                    CGContextSetAllowsFontSubpixelPositioning(ctx, true);
-                    CGContextSetShouldSubpixelPositionFonts(ctx, true);
-                    CGContextSetAllowsFontSubpixelQuantization(ctx, false);
-                    CGContextSetShouldSubpixelQuantizeFonts(ctx, false);
-                    CGContextSetRGBFillColor(ctx, 0.0, 0.0, 0.0, 1.0);
-                    CGContextScaleCTM(ctx, sc, sc);
-                    double subpx_shift = ((double)phase * 0.25) / (double)sc;
-                    CGPoint pt = CGPointMake((-(double)min_x) / sc + subpx_shift, (-(double)min_y) / sc);
-                    CTFontDrawGlyphs(font, &glyph, &pt, 1, ctx);
-                    CGContextRelease(ctx);
-                }
-                for (size_t p = 0; p < npix; p++) {
-                    uint32_t px = rgba[p];
-                    uint32_t r = (px >> 16) & 0xFF;
-                    uint32_t g = (px >> 8) & 0xFF;
-                    uint32_t b = px & 0xFF;
-                    uint32_t lum = (77 * r + 150 * g + 29 * b) >> 8;
-                    r8[p] = (uint8_t)(255 - lum);
+                CTFontDrawGlyphs(font, &glyph, &pt, 1, g_glyph_ctx);
+                for (int32_t y = 0; y < px_h; y++) {
+                    const uint32_t * __restrict src = g_glyph_ctx_buf + (size_t)y * (size_t)GLYPH_CTX_DIM;
+                    uint8_t * __restrict dst = g_glyph_r8_buf + (size_t)y * (size_t)px_w;
+                    for (int32_t x = 0; x < px_w; x++) {
+                        uint32_t px = src[x];
+                        if (px == 0xFFFFFFFFu) {
+                            dst[x] = 0;
+                        } else {
+                            uint32_t r = (px >> 16) & 0xFF;
+                            uint32_t g = (px >> 8) & 0xFF;
+                            uint32_t b = px & 0xFF;
+                            uint32_t lum = (77u * r + 150u * g + 29u * b) >> 8;
+                            dst[x] = (uint8_t)(255u - lum);
+                        }
+                    }
                 }
                 [g_atlas_tex replaceRegion:MTLRegionMake2D((NSUInteger)g_atlas_x, (NSUInteger)g_atlas_y, (NSUInteger)px_w, (NSUInteger)px_h)
                                mipmapLevel:0
-                                 withBytes:r8
+                                 withBytes:g_glyph_r8_buf
                                bytesPerRow:(NSUInteger)px_w];
+            } else {
+                if (npix > g_glyph_big_cap) {
+                    uint32_t *nrgba = realloc(g_glyph_big_rgba, npix * sizeof(uint32_t));
+                    uint8_t *nr8 = realloc(g_glyph_big_r8, npix);
+                    if (nrgba) g_glyph_big_rgba = nrgba;
+                    if (nr8) g_glyph_big_r8 = nr8;
+                    if (nrgba && nr8) g_glyph_big_cap = npix;
+                }
+                if (g_glyph_big_rgba && g_glyph_big_r8 && npix <= g_glyph_big_cap) {
+                    memset(g_glyph_big_rgba, 0xFF, npix * sizeof(uint32_t));
+                    CGContextRef ctx = CGBitmapContextCreate(
+                        g_glyph_big_rgba, (size_t)px_w, (size_t)px_h, 8, (size_t)px_w * 4,
+                        g_rgb_cs, (CGBitmapInfo)(kCGImageAlphaPremultipliedFirst | kCGBitmapByteOrder32Host)
+                    );
+                    if (ctx) {
+                        CGContextSetAllowsAntialiasing(ctx, true);
+                        CGContextSetShouldAntialias(ctx, true);
+                        CGContextSetAllowsFontSmoothing(ctx, true);
+                        CGContextSetShouldSmoothFonts(ctx, true);
+                        CGContextSetAllowsFontSubpixelPositioning(ctx, true);
+                        CGContextSetShouldSubpixelPositionFonts(ctx, true);
+                        CGContextSetAllowsFontSubpixelQuantization(ctx, false);
+                        CGContextSetShouldSubpixelQuantizeFonts(ctx, false);
+                        CGContextSetRGBFillColor(ctx, 0.0, 0.0, 0.0, 1.0);
+                        CGContextScaleCTM(ctx, sc, sc);
+                        CGPoint pt = CGPointMake((-(double)min_x) / sc + subpx_shift, (-(double)min_y) / sc);
+                        CTFontDrawGlyphs(font, &glyph, &pt, 1, ctx);
+                        CGContextRelease(ctx);
+                    }
+                    for (size_t p = 0; p < npix; p++) {
+                        uint32_t px = g_glyph_big_rgba[p];
+                        if (px == 0xFFFFFFFFu) {
+                            g_glyph_big_r8[p] = 0;
+                        } else {
+                            uint32_t r = (px >> 16) & 0xFF;
+                            uint32_t g = (px >> 8) & 0xFF;
+                            uint32_t b = px & 0xFF;
+                            uint32_t lum = (77u * r + 150u * g + 29u * b) >> 8;
+                            g_glyph_big_r8[p] = (uint8_t)(255u - lum);
+                        }
+                    }
+                    [g_atlas_tex replaceRegion:MTLRegionMake2D((NSUInteger)g_atlas_x, (NSUInteger)g_atlas_y, (NSUInteger)px_w, (NSUInteger)px_h)
+                                   mipmapLevel:0
+                                     withBytes:g_glyph_big_r8
+                                   bytesPerRow:(NSUInteger)px_w];
+                }
             }
-            free(rgba);
-            free(r8);
 
             out.u0 = (float)g_atlas_x / (float)ATLAS_SIZE;
             out.v0 = (float)g_atlas_y / (float)ATLAS_SIZE;
@@ -672,13 +806,16 @@ static const MonoAsciiCache *get_mono_ascii_cache(float size_pt, int32_t style) 
     return c;
 }
 
-#define SHAPE_CACHE_CAP 1024 // 4 KB each; a word pushed out comes back from the run cache below in about 1 us
+#define SHAPE_CACHE_CAP 1024
 #define SHAPE_CACHE_MAX_BYTES 128
 #define SHAPE_CACHE_MAX_GLYPHS 128
+#define SHAPE_GLYPH_POOL_CAP 32768 // 1 MB linear pool, demand-paged (vs 4.35 MB scattered inline arrays)
 
 typedef struct {
     uint64_t hash;
     uint32_t atlas_gen;
+    uint32_t pool_gen;
+    uint32_t glyph_off;
     uint32_t size_q;
     int32_t  font_style;
     int32_t  utf8_len;
@@ -686,10 +823,10 @@ typedef struct {
     int32_t  glyph_count;
     bool     has_glyphs;
     char     utf8[SHAPE_CACHE_MAX_BYTES];
-    DiriShapedGlyph glyphs[SHAPE_CACHE_MAX_GLYPHS];
 } ShapeCacheEntry;
 
 static ShapeCacheEntry g_shape_cache[SHAPE_CACHE_CAP];
+static DiriShapedGlyph g_shape_glyph_pool[SHAPE_GLYPH_POOL_CAP];
 
 // Widths alone. Wrapping a chat measures thousands of different words but draws only the visible
 // few hundred, and measuring through the shaped-line cache made each chat push out the last one's:
@@ -757,19 +894,10 @@ static int32_t run_cache_get(uint64_t h, int32_t len, const float **x, const CGG
     return -1;
 }
 
-static void run_cache_put(uint64_t h, int32_t len, CTLineRef line, CTFontRef font) {
+static void run_cache_put_arrays(uint64_t h, int32_t len, const CGGlyph *ids, const CGPoint *pos, CFIndex n) {
+    if (n <= 0 || n > RUN_MAX_GLYPHS) return;
     const float *x; const CGGlyph *g;
     if (run_cache_get(h, len, &x, &g) >= 0) return;
-    CFArrayRef runs = CTLineGetGlyphRuns(line);
-    if (CFArrayGetCount(runs) != 1) return;
-    CTRunRef run = (CTRunRef)CFArrayGetValueAtIndex(runs, 0);
-    CFIndex n = CTRunGetGlyphCount(run);
-    if (n <= 0 || n > RUN_MAX_GLYPHS) return;
-    CTFontRef f = CFDictionaryGetValue(CTRunGetAttributes(run), kCTFontAttributeName);
-    if (f && f != font && !CFEqual(f, font)) return;
-    CGPoint pos[RUN_MAX_GLYPHS]; CGGlyph ids[RUN_MAX_GLYPHS];
-    CTRunGetPositions(run, CFRangeMake(0, n), pos);
-    CTRunGetGlyphs(run, CFRangeMake(0, n), ids);
     for (CFIndex i = 0; i < n; i++) if (pos[i].y != 0) return;
     uint32_t need = (uint32_t)n + ((uint32_t)n + 1) / 2;
     if (atomic_load_explicit(&g_run_pool_used, memory_order_relaxed) + need > RUN_POOL_BYTES / 4) return;
@@ -783,6 +911,22 @@ static void run_cache_put(uint64_t h, int32_t len, CTLineRef line, CTFontRef fon
     for (uint32_t i = 0; i < CACHE_WAYS; i++) if (atomic_load_explicit(&g_run_cache[base + i].val, memory_order_relaxed) == 0) { slot = i; break; }
     atomic_store_explicit(&g_run_cache[base + slot].key, h ^ v, memory_order_relaxed);
     atomic_store_explicit(&g_run_cache[base + slot].val, v, memory_order_release);
+}
+
+static void run_cache_put(uint64_t h, int32_t len, CTLineRef line, CTFontRef font) {
+    const float *x; const CGGlyph *g;
+    if (run_cache_get(h, len, &x, &g) >= 0) return;
+    CFArrayRef runs = CTLineGetGlyphRuns(line);
+    if (CFArrayGetCount(runs) != 1) return;
+    CTRunRef run = (CTRunRef)CFArrayGetValueAtIndex(runs, 0);
+    CFIndex n = CTRunGetGlyphCount(run);
+    if (n <= 0 || n > RUN_MAX_GLYPHS) return;
+    CTFontRef f = CFDictionaryGetValue(CTRunGetAttributes(run), kCTFontAttributeName);
+    if (f && f != font && !CFEqual(f, font)) return;
+    CGPoint pos[RUN_MAX_GLYPHS]; CGGlyph ids[RUN_MAX_GLYPHS];
+    CTRunGetPositions(run, CFRangeMake(0, n), pos);
+    CTRunGetGlyphs(run, CFRangeMake(0, n), ids);
+    run_cache_put_arrays(h, len, ids, pos, n);
 }
 
 // Glyphs the worker's words need (shape, size and quarter-pixel step), drawn into the atlas between
@@ -868,7 +1012,20 @@ static void shape_entry_fill(ShapeCacheEntry *e, const char *utf8, int32_t utf8_
     e->has_glyphs = count >= 0;
     e->glyph_count = count >= 0 ? count : 0;
     e->atlas_gen = count >= 0 ? g_atlas_gen : 0;
-    if (count > 0) memcpy(e->glyphs, glyphs, sizeof(DiriShapedGlyph) * (size_t)count);
+    if (count > 0) {
+        uint32_t off = atomic_fetch_add_explicit(&g_shape_pool_used, (uint32_t)count, memory_order_relaxed);
+        if (off + (uint32_t)count > SHAPE_GLYPH_POOL_CAP) {
+            atomic_store_explicit(&g_shape_pool_used, (uint32_t)count, memory_order_relaxed);
+            atomic_fetch_add_explicit(&g_shape_pool_gen, 1, memory_order_release);
+            off = 0;
+        }
+        e->glyph_off = off;
+        e->pool_gen = atomic_load_explicit(&g_shape_pool_gen, memory_order_acquire);
+        memcpy(&g_shape_glyph_pool[off], glyphs, sizeof(DiriShapedGlyph) * (size_t)count);
+    } else {
+        e->glyph_off = 0;
+        e->pool_gen = atomic_load_explicit(&g_shape_pool_gen, memory_order_acquire);
+    }
 }
 
 int32_t diri_os_shape_text(
@@ -949,10 +1106,11 @@ int32_t diri_os_shape_text(
                     if (out_width) *out_width = e->width;
                     return 0;
                 }
-                if (e->has_glyphs && e->atlas_gen == g_atlas_gen) {
+                if (e->has_glyphs && e->atlas_gen == g_atlas_gen &&
+                    e->pool_gen == atomic_load_explicit(&g_shape_pool_gen, memory_order_acquire)) {
                     if (out_width) *out_width = e->width;
                     int32_t n = e->glyph_count < max_glyphs ? e->glyph_count : max_glyphs;
-                    if (n > 0) memcpy(out_glyphs, e->glyphs, sizeof(DiriShapedGlyph) * (size_t)n);
+                    if (n > 0) memcpy(out_glyphs, &g_shape_glyph_pool[e->glyph_off], sizeof(DiriShapedGlyph) * (size_t)n);
                     return n;
                 }
                 slot_e = e;
@@ -982,67 +1140,83 @@ int32_t diri_os_shape_text(
         }
     }
 
-    @autoreleasepool {
-        NSString *str = [[NSString alloc] initWithBytes:utf8 length:(NSUInteger)utf8_len encoding:NSUTF8StringEncoding];
-        if (!str || str.length == 0) return 0;
-        CTFontRef base_font = get_cached_ct_font(size_pt, font_style);
-        // Use NSFontAttributeName so macOS applies SF Pro's exact optical tracking & ligatures!
-        NSDictionary *attrs = @{ NSFontAttributeName: (__bridge NSFont *)base_font };
-        NSAttributedString *attr = [[NSAttributedString alloc] initWithString:str attributes:attrs];
-        CTLineRef line = CTLineCreateWithAttributedString((__bridge CFAttributedStringRef)attr);
-        if (!line) return 0;
+    // Zero-ObjC CoreFoundation shaping: reuses cached CFDictionaryRef per font and wraps utf8 without copying.
+    const FontCacheEntry *fe = get_cached_font_entry(size_pt, font_style);
+    CTFontRef base_font = fe->font;
+    CFDictionaryRef base_attrs = fe->attrs;
+    if (!base_font || !base_attrs) return 0;
 
-        double line_w = CTLineGetTypographicBounds(line, NULL, NULL, NULL);
-        if (out_width) *out_width = (float)line_w;
-        if (can_cache && use_word_cache) { width_cache_put(sh, utf8_len, (float)line_w); run_cache_put(sh, utf8_len, line, base_font); }
-        if (can_cache && (!out_glyphs || max_glyphs <= 0)) {
-            if (!use_word_cache && slot_e) shape_entry_fill(slot_e, utf8, utf8_len, sh, sz_q, font_style, (float)line_w, NULL, -1);
-            CFRelease(line);
-            return 0;
-        }
+    CFStringRef cf_str = CFStringCreateWithBytesNoCopy(
+        kCFAllocatorDefault, (const UInt8 *)utf8, (CFIndex)utf8_len,
+        kCFStringEncodingUTF8, false, kCFAllocatorNull
+    );
+    if (!cf_str) return 0;
+    if (CFStringGetLength(cf_str) == 0) { CFRelease(cf_str); return 0; }
+    CFAttributedStringRef cf_attr = CFAttributedStringCreate(kCFAllocatorDefault, cf_str, base_attrs);
+    if (!cf_attr) { CFRelease(cf_str); return 0; }
+    CTLineRef line = CTLineCreateWithAttributedString(cf_attr);
+    CFRelease(cf_attr);
+    if (!line) { CFRelease(cf_str); return 0; }
 
-        uint32_t gen_before = g_atlas_gen;
-        int32_t count = 0;
-        bool truncated = false;
-        if (out_glyphs && max_glyphs > 0) {
-            CFArrayRef runs = CTLineGetGlyphRuns(line);
-            CFIndex run_count = CFArrayGetCount(runs);
-            for (CFIndex ri = 0; ri < run_count; ri++) {
-                CTRunRef run = (CTRunRef)CFArrayGetValueAtIndex(runs, ri);
-                CFIndex g_count = CTRunGetGlyphCount(run);
-                if (g_count <= 0) continue;
-                NSDictionary *run_attrs = (__bridge NSDictionary *)CTRunGetAttributes(run);
-                CTFontRef run_font = (__bridge CTFontRef)run_attrs[(id)kCTFontAttributeName];
-                if (!run_font) run_font = base_font;
+    double line_w = CTLineGetTypographicBounds(line, NULL, NULL, NULL);
+    if (out_width) *out_width = (float)line_w;
+    bool want_glyphs = (out_glyphs && max_glyphs > 0);
+    if (can_cache && use_word_cache) {
+        width_cache_put(sh, utf8_len, (float)line_w);
+        if (!want_glyphs) run_cache_put(sh, utf8_len, line, base_font);
+    }
+    if (can_cache && !want_glyphs) {
+        if (!use_word_cache && slot_e) shape_entry_fill(slot_e, utf8, utf8_len, sh, sz_q, font_style, (float)line_w, NULL, -1);
+        CFRelease(line);
+        CFRelease(cf_str);
+        return 0;
+    }
 
-                CGGlyph stack_glyphs[128];
-                CGPoint stack_pos[128];
-                CGGlyph *g_ptr = (g_count <= 128) ? stack_glyphs : malloc(sizeof(CGGlyph) * (size_t)g_count);
-                CGPoint *p_ptr = (g_count <= 128) ? stack_pos : malloc(sizeof(CGPoint) * (size_t)g_count);
-                CTRunGetGlyphs(run, CFRangeMake(0, g_count), g_ptr);
-                CTRunGetPositions(run, CFRangeMake(0, g_count), p_ptr);
+    uint32_t gen_before = g_atlas_gen;
+    int32_t count = 0;
+    bool truncated = false;
+    if (want_glyphs) {
+        CFArrayRef runs = CTLineGetGlyphRuns(line);
+        CFIndex run_count = CFArrayGetCount(runs);
+        for (CFIndex ri = 0; ri < run_count; ri++) {
+            CTRunRef run = (CTRunRef)CFArrayGetValueAtIndex(runs, ri);
+            CFIndex g_count = CTRunGetGlyphCount(run);
+            if (g_count <= 0) continue;
+            CTFontRef run_font = (CTFontRef)CFDictionaryGetValue(CTRunGetAttributes(run), kCTFontAttributeName);
+            if (!run_font) run_font = base_font;
 
-                for (CFIndex gi = 0; gi < g_count; gi++) {
-                    if (count >= max_glyphs) {
-                        truncated = true;
-                        break;
-                    }
-                    if (shaped_glyph(run_font, g_ptr[gi], (float)p_ptr[gi].x, (float)p_ptr[gi].y, size_pt, &out_glyphs[count])) count++;
+            CGGlyph stack_glyphs[128];
+            CGPoint stack_pos[128];
+            CGGlyph *g_ptr = (g_count <= 128) ? stack_glyphs : malloc(sizeof(CGGlyph) * (size_t)g_count);
+            CGPoint *p_ptr = (g_count <= 128) ? stack_pos : malloc(sizeof(CGPoint) * (size_t)g_count);
+            CTRunGetGlyphs(run, CFRangeMake(0, g_count), g_ptr);
+            CTRunGetPositions(run, CFRangeMake(0, g_count), p_ptr);
+
+            if (can_cache && use_word_cache && run_count == 1 && (run_font == base_font || CFEqual(run_font, base_font))) {
+                run_cache_put_arrays(sh, utf8_len, g_ptr, p_ptr, g_count);
+            }
+
+            for (CFIndex gi = 0; gi < g_count; gi++) {
+                if (count >= max_glyphs) {
+                    truncated = true;
+                    break;
                 }
-                if (g_count > 128) {
-                    free(g_ptr);
-                    free(p_ptr);
-                }
+                if (shaped_glyph(run_font, g_ptr[gi], (float)p_ptr[gi].x, (float)p_ptr[gi].y, size_pt, &out_glyphs[count])) count++;
+            }
+            if (g_count > 128) {
+                free(g_ptr);
+                free(p_ptr);
             }
         }
-        CFRelease(line);
-
-        if (can_cache && slot_e) {
-            bool keep = g_atlas_tex != nil && !truncated && count <= SHAPE_CACHE_MAX_GLYPHS && g_atlas_gen == gen_before;
-            shape_entry_fill(slot_e, utf8, utf8_len, sh, sz_q, font_style, (float)line_w, out_glyphs, keep ? count : -1);
-        }
-        return count;
     }
+    CFRelease(line);
+    CFRelease(cf_str);
+
+    if (can_cache && slot_e) {
+        bool keep = g_atlas_tex != nil && !truncated && count <= SHAPE_CACHE_MAX_GLYPHS && g_atlas_gen == gen_before;
+        shape_entry_fill(slot_e, utf8, utf8_len, sh, sz_q, font_style, (float)line_w, out_glyphs, keep ? count : -1);
+    }
+    return count;
 }
 
 // Measures one word into the width cache from a background thread (width_warm.odin). UI styles only.
@@ -1053,31 +1227,47 @@ bool diri_os_width_warm(const char *utf8, int32_t len, float size_pt, int32_t st
     const float *rx; const CGGlyph *rg;
     bool measured = width_cache_get(h, len, NULL);
     if (measured && (!glyphs || run_cache_get(h, len, &rx, &rg) >= 0)) return false;
-    static _Thread_local struct { float size; int32_t style; CTFontRef font; } fonts[8];
+    static _Thread_local struct { float size; int32_t style; CTFontRef font; CFDictionaryRef attrs; } fonts[8];
     static _Thread_local int next = 0;
     CTFontRef font = NULL;
-    for (int i = 0; i < 8 && !font; i++) if (fonts[i].font && fonts[i].size == size_pt && fonts[i].style == style) font = fonts[i].font;
+    CFDictionaryRef attrs = NULL;
+    for (int i = 0; i < 8 && !font; i++) {
+        if (fonts[i].font && fonts[i].size == size_pt && fonts[i].style == style) {
+            font = fonts[i].font;
+            attrs = fonts[i].attrs;
+        }
+    }
     if (!font) {
         // The same quarter-point size the cached fonts use is not needed: a key is an exact size.
-        font = make_ui_ct_font(size_pt, style);
+        @autoreleasepool {
+            font = make_ui_ct_font(size_pt, style);
+            attrs = make_font_attrs(font);
+        }
+        if (fonts[next].attrs) CFRelease(fonts[next].attrs);
         if (fonts[next].font) CFRelease(fonts[next].font);
-        fonts[next].size = size_pt; fonts[next].style = style; fonts[next].font = font;
+        fonts[next].size = size_pt; fonts[next].style = style; fonts[next].font = font; fonts[next].attrs = attrs;
         next = (next + 1) & 7;
     }
-    @autoreleasepool {
-        NSString *str = [[NSString alloc] initWithBytes:utf8 length:(NSUInteger)len encoding:NSUTF8StringEncoding];
-        if (!str || str.length == 0) return false;
-        NSAttributedString *attr = [[NSAttributedString alloc] initWithString:str attributes:@{ NSFontAttributeName: (__bridge NSFont *)font }];
-        CTLineRef line = CTLineCreateWithAttributedString((__bridge CFAttributedStringRef)attr);
-        if (!line) return false;
-        if (!measured) width_cache_put(h, len, (float)CTLineGetTypographicBounds(line, NULL, NULL, NULL));
-        if (glyphs) {
-            run_cache_put(h, len, line, font);
-            int32_t n = run_cache_get(h, len, &rx, &rg);
-            if (n > 0) glyphs_ahead_add(rx, rg, n, size_pt, style);
-        }
-        CFRelease(line);
+    if (!font || !attrs) return false;
+    CFStringRef cf_str = CFStringCreateWithBytesNoCopy(
+        kCFAllocatorDefault, (const UInt8 *)utf8, (CFIndex)len,
+        kCFStringEncodingUTF8, false, kCFAllocatorNull
+    );
+    if (!cf_str) return false;
+    if (CFStringGetLength(cf_str) == 0) { CFRelease(cf_str); return false; }
+    CFAttributedStringRef cf_attr = CFAttributedStringCreate(kCFAllocatorDefault, cf_str, attrs);
+    if (!cf_attr) { CFRelease(cf_str); return false; }
+    CTLineRef line = CTLineCreateWithAttributedString(cf_attr);
+    CFRelease(cf_attr);
+    if (!line) { CFRelease(cf_str); return false; }
+    if (!measured) width_cache_put(h, len, (float)CTLineGetTypographicBounds(line, NULL, NULL, NULL));
+    if (glyphs) {
+        run_cache_put(h, len, line, font);
+        int32_t n = run_cache_get(h, len, &rx, &rg);
+        if (n > 0) glyphs_ahead_add(rx, rg, n, size_pt, style);
     }
+    CFRelease(line);
+    CFRelease(cf_str);
     return true;
 }
 
@@ -1151,12 +1341,14 @@ void diri_os_set_terminal_font(const char *family) {
     int out = 0;
     for (int i = 0; i < g_font_cache_count; i++) {
         if ((g_font_cache[i].key & 0xF) == 10) {
+            if (g_font_cache[i].attrs) CFRelease(g_font_cache[i].attrs);
             if (g_font_cache[i].font) CFRelease(g_font_cache[i].font);
             continue;
         }
         g_font_cache[out++] = g_font_cache[i];
     }
     g_font_cache_count = out;
+    font_color_cache_clear();
     for (int i = 0; i < 8; i++) {
         if (g_mono_ascii[i].style == 10) {
             g_mono_ascii[i].valid = false;
