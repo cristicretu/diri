@@ -558,6 +558,10 @@ models_bank_with_live_acp_keep :: proc(old: ^Model_Bank) -> ^Model_Bank {
 	return model_bank_build(&per, status, old.fetched_at, runtime.heap_allocator())
 }
 
+// Tests that run whole app frames swap the bank (the picker re-detects ACP agents) and put it back.
+models_bank_published :: proc() -> ^Model_Bank {return sync.atomic_load(&g_model_bank)}
+models_bank_publish :: proc(b: ^Model_Bank) {sync.atomic_store(&g_model_bank, b)}
+
 models_ensure_catalog :: proc() {
 	_ = models_bank()
 }
