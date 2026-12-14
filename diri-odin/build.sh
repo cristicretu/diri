@@ -123,7 +123,7 @@ for a in ${archs}; do
         "-target:$(odin_arch "${a}")" \
         -minimum-os-version:14.0 \
         -out:"${slice}" \
-        -extra-linker-flags:"-framework Cocoa -framework Metal -framework QuartzCore -framework CoreText -framework CoreGraphics -framework WebKit -framework Speech -framework AVFoundation -framework CoreMedia -framework CoreVideo -framework ImageIO -lsqlite3"
+        -extra-linker-flags:"-framework Cocoa -framework Metal -framework QuartzCore -framework CoreText -framework CoreGraphics -framework ImageIO -lsqlite3"
     # Crash symbols, kept by UUID and stripped from what ships.
     if [[ "${release_build}" -eq 1 ]]; then scripts/dsym.sh "${slice}"; fi
     slices+=("${slice}")
