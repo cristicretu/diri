@@ -4,6 +4,7 @@ import "core:encoding/json"
 import "core:fmt"
 import "core:os"
 import "core:strings"
+import "core:sync"
 import "core:testing"
 import "core:time"
 
@@ -230,4 +231,60 @@ test_gemini_acp_modes_allow_plan_full :: proc(t: ^testing.T) {
 		testing.expect(t, strings.contains(wire, `ARGV ["acp", "--dangerously-skip-permissions"]`))
 		testing.expectf(t, !strings.contains(wire, `"session/set_mode"`), "Full sets no mode: %s", wire)
 	}
+}
+
+@(test)
+test_gemini_acp_model_404 :: proc(t: ^testing.T) {
+	defer free_all(context.temp_allocator)
+	for sid in ([5]string{"404-early", "404-recover", "404-repeat", "404-text", "404-cancel"}) {
+		dir, log, agy := gem_test_setup(sid)
+		defer os.remove_all(dir)
+		acp_test_lock_dirs(dir)
+		defer acp_test_unlock_dirs()
+		d: Daemon
+		gem_test_daemon(&d, .Full, sid)
+		defer gem_test_cleanup(&d)
+		gem_test_turn(t, &d, agy, "check the file")
+		testing.expect(t, gem_test_pump(&d, nil), sid)
+		th := &d.state.threads[0]
+		wire := gem_test_read(log)
+		retry := sid != "404-early" && sid != "404-cancel"
+		testing.expect(t, !th.gemini_retrying)
+		testing.expect_value(t, strings.count(wire, `"method":"session/prompt"`), retry ? 2 : 1)
+		testing.expect_value(t, strings.count(wire, `"text":"continue"`), retry ? 1 : 0)
+		testing.expect_value(t, th.gemini_sid, sid)
+		testing.expect_value(t, len(th.messages), 2)
+		if sid == "404-recover" || sid == "404-text" {
+			testing.expect_value(t, th.last_error, "")
+			testing.expect_value(t, th.messages[1].text, sid == "404-text" ? "Checking.\n\nFinished." : "Finished.")
+		} else {
+			testing.expect(t, gemini_model_missing(th.last_error), sid)
+		}
+	}
+}
+
+@(test)
+test_gemini_model_banner :: proc(t: ^testing.T) {
+	defer free_all(context.temp_allocator)
+	sync.mutex_lock(&g_dterm_test_mu)
+	defer sync.mutex_unlock(&g_dterm_test_mu)
+	th := new(Store_Thread, context.temp_allocator)
+	append(&th.messages, Store_Message{model_id = "gemini-4-neon-high"})
+	defer delete(th.messages)
+	comp := Rect{10, 400, 270, 80}
+	th.running, th.gemini_retrying = true, true
+	pending := gemini_banner(th, comp, 36, .EN)
+	testing.expect(t, pending.pad > 0 && pending.change.w == 0)
+	th.gemini_retrying = false
+	testing.expect_value(t, gemini_banner(th, comp, 0, .EN).pad, f32(0))
+	th.running = false
+	th.last_error = "NOT_FOUND (code 404): Requested entity was not found."
+	for loc in Locale {
+		b := gemini_banner(th, comp, 36, loc)
+		testing.expect(t, b.card.y + b.card.h == comp.y - 36 - 8)
+		testing.expect(t, b.change.w > 0 && b.change.x + b.change.w <= comp.x + comp.w)
+	}
+	th.messages[0].model_id = "claude-opus-5-5"
+	testing.expect(t, !gemini_failed_404(th))
+	testing.expect(t, !gemini_model_missing("HTTP 404 file not found"))
 }

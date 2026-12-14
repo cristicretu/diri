@@ -709,6 +709,7 @@ daemon_append_turn :: proc(d: ^Daemon, th: ^Store_Thread, spec: Model_Spec, prom
 	}
 	delete(th.last_error)
 	th.last_error = ""
+	th.gemini_retrying = false
 	limit_on_launch(th) // usage_limit.odin
 	auto_resume_on_launch(th) // auto_resume.odin
 	now := diri_now_unix()

@@ -12,10 +12,13 @@ LONG_DRAFT :: "Rename the queue tray rows so they match the sidebar, then check 
 @(private = "file")
 draw_composer :: proc(dl: ^Draw_List, r: Rect, th: ^Theme, running, focused: bool, live: ^Store_Thread) -> (input_r, attach_r, mode_r, send_r: Rect) {
 	app := &g_app
-	spec := model_spec_by_id("claude-opus-5-5")
+	gem := live != nil && live.model_id == "gemini-4-neon-high"
+	spec := model_spec_by_id(gem ? "gemini-4-neon-high" : "claude-opus-5-5")
+	label := gem ? "Gemini 4 Neon" : "Claude Opus 5.5"
+	if gem do gemini_banner_draw(dl, gemini_banner(live, r, 0, .EN), th, -1, -1, false)
 	ime: [4]f32
-	ph := running ? "Queue follow-up..." : "Ask anything"
-	input_r, attach_r, mode_r, send_r = draw_ff_input_message(dl, r, &app.composer_field, ph, "Claude Opus 5.5", spec.logo_id, running, focused, false, 1, th, .Default, -1e6, -1e6, false, &ime, nil, nil, &app.voice, &app.composer_voice_hit, .Queue, 0, &app.composer_followup_hit, false)
+	ph := running ? "Queue follow-up..." : (gem ? "Message..." : "Ask anything")
+	input_r, attach_r, mode_r, send_r = draw_ff_input_message(dl, r, &app.composer_field, ph, label, spec.logo_id, running, focused, false, 1, th, .Default, -1e6, -1e6, false, &ime, nil, nil, &app.voice, &app.composer_voice_hit, .Queue, 0, &app.composer_followup_hit, false)
 	composer_footer_draw(dl, app, mode_r, r, live, false, spec.provider, th, -1e6, -1e6, false)
 	return
 }
@@ -157,6 +160,19 @@ test_composer_split_png :: proc(t: ^testing.T) {
 		shot(t, follow, true, dark, live, 0, fmt.tprintf("%s/running-draft-%s.png", COMPOSER_PNG_OUT, theme))
 		shot(t, "", false, dark, live, 0, fmt.tprintf("%s/idle-empty-%s.png", COMPOSER_PNG_OUT, theme))
 		shot(t, LONG_DRAFT, false, dark, live, 0, fmt.tprintf("%s/idle-long-%s.png", COMPOSER_PNG_OUT, theme))
+	}
+
+	gem := new(Store_Thread, context.temp_allocator)
+	gem.gemini_retrying = true
+	gem.model_id = "gemini-4-neon-high"
+	append(&gem.messages, Store_Message{model_id = gem.model_id})
+	defer delete(gem.messages)
+	for dark in ([2]bool{true, false}) {
+		theme := dark ? "dark" : "light"
+		gem.running, gem.last_error = true, ""
+		shot(t, "", true, dark, gem, 0, fmt.tprintf("%s/continuing-%s.png", COMPOSER_PNG_OUT, theme))
+		gem.running, gem.last_error = false, "NOT_FOUND (code 404): Requested entity was not found."
+		shot(t, "", false, dark, gem, 0, fmt.tprintf("%s/unavailable-%s.png", COMPOSER_PNG_OUT, theme))
 	}
 
 	// Dictating: ✓ and the level track out of the mic, ✕ over "+", the draft keeps the row.
