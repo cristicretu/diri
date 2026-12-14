@@ -269,15 +269,18 @@ test_diri1_rest_prefs_layout_and_titles :: proc(t: ^testing.T) {
 	testing.expect(t, app.groups[2].collapsed) // /w/b
 	testing.expect(t, project_collapse_saved("/w/b")) // saved like a click, so it survives a relaunch
 	testing.expect_value(t, g_d1r_test_font_pt, f32(17))
+	testing.expect_value(t, string(g_d1r_test_font_family_buf[:g_d1r_test_font_family_len]), "Iosevka")
 	// Changed in Odin afterwards, then the import runs again: nothing is undone.
 	app.theme_preset = .Nord
 	app.sidebar_width = 250
 	app.groups[2].collapsed = false
 	project_collapse_note(app, 2)
 	g_d1r_test_font_pt = 15
+	g_d1r_test_font_family_len = copy(g_d1r_test_font_family_buf[:], "Menlo")
 	testing.expect_value(t, diri1_rest_apply(app, &m, &p, collapsed[:], order[:]), 0)
 	testing.expect(t, app.theme_preset == .Nord && app.sidebar_width == 250 && !app.groups[2].collapsed)
 	testing.expect(t, !project_collapse_saved("/w/b") && g_d1r_test_font_pt == 15)
+	testing.expect_value(t, string(g_d1r_test_font_family_buf[:g_d1r_test_font_family_len]), "Menlo")
 
 	// Titles: a restored row of conversation conv-1 gets 1.0's title and keeps it over the
 	// terminal's own; a row renamed in Odin after that keeps the new name.

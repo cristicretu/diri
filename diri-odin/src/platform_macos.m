@@ -224,6 +224,7 @@ typedef struct {
 
 static FontCacheEntry g_font_cache[128];
 static int g_font_cache_count = 0;
+static char g_term_font[256] = {0};
 
 static CTFontDescriptorRef g_stix_math_desc = NULL;
 static CTFontDescriptorRef g_stix_ital_desc = NULL;
@@ -257,6 +258,37 @@ static CTFontRef make_ui_ct_font(float size_pt, int32_t style) { // styles 0, 1,
     return (__bridge_retained CTFontRef)nf;
 }
 
+static CTFontRef resolve_terminal_ct_font(float size_pt) {
+    if (g_term_font[0] != '\0') {
+        NSString *name = [NSString stringWithUTF8String:g_term_font];
+        if (name.length > 0 &&
+            [name caseInsensitiveCompare:@"SF Mono"] != NSOrderedSame &&
+            [name caseInsensitiveCompare:@"System"] != NSOrderedSame) {
+            NSFont *nf = [[NSFontManager sharedFontManager] fontWithFamily:name traits:0 weight:5 size:size_pt];
+            if (!nf) nf = [NSFont fontWithName:name size:size_pt];
+            if (nf) return (__bridge_retained CTFontRef)nf;
+            NSDictionary *attrs = @{ (id)kCTFontFamilyNameAttribute: name };
+            CTFontDescriptorRef desc = CTFontDescriptorCreateWithAttributes((__bridge CFDictionaryRef)attrs);
+            if (desc) {
+                CFArrayRef matched = CTFontDescriptorCreateMatchingFontDescriptors(desc, NULL);
+                if (matched && CFArrayGetCount(matched) > 0) {
+                    CTFontDescriptorRef best = (CTFontDescriptorRef)CFArrayGetValueAtIndex(matched, 0);
+                    CTFontRef ct = CTFontCreateWithFontDescriptor(best, (CGFloat)size_pt, NULL);
+                    CFRelease(matched);
+                    CFRelease(desc);
+                    if (ct) return ct;
+                }
+                if (matched) CFRelease(matched);
+                CFRelease(desc);
+            }
+        }
+    }
+    NSFont *sys = [NSFont monospacedSystemFontOfSize:size_pt weight:NSFontWeightRegular];
+    if (!sys) sys = [NSFont fontWithName:@"Menlo" size:size_pt];
+    if (!sys) sys = [NSFont userFixedPitchFontOfSize:size_pt];
+    return sys ? (__bridge_retained CTFontRef)sys : make_ui_ct_font(size_pt, 0);
+}
+
 static CTFontRef get_cached_ct_font(float size_pt, int32_t style) {
     uint32_t sz_q = (uint32_t)(size_pt * 4.0f + 0.5f);
     uint32_t key = (sz_q << 4) | (uint32_t)(style & 0xF);
@@ -272,7 +304,9 @@ static CTFontRef get_cached_ct_font(float size_pt, int32_t style) {
     }
 
     CTFontRef ref = NULL;
-    if (style == 6 && g_stix_math_desc) {
+    if (style == 10) {
+        ref = resolve_terminal_ct_font(size_pt);
+    } else if (style == 6 && g_stix_math_desc) {
         ref = CTFontCreateWithFontDescriptor(g_stix_math_desc, (CGFloat)size_pt, NULL);
     } else if (style == 7 && g_stix_ital_desc) {
         ref = CTFontCreateWithFontDescriptor(g_stix_ital_desc, (CGFloat)size_pt, NULL);
@@ -543,30 +577,32 @@ static DiriGlyph rasterize_glyph(CTFontRef font, CGGlyph glyph, float size_pt, i
 
 typedef struct {
     float size_pt;
+    int32_t style;
     float advance;
     CTFontRef font;
     CGGlyph glyphs[95]; // Printable ASCII 0x20..0x7E
     bool valid;
 } MonoAsciiCache;
 
-static MonoAsciiCache g_mono_ascii[4];
+static MonoAsciiCache g_mono_ascii[8];
 
-static const MonoAsciiCache *get_mono_ascii_cache(float size_pt) {
-    for (int i = 0; i < 4; i++) {
-        if (g_mono_ascii[i].valid && fabsf(g_mono_ascii[i].size_pt - size_pt) < 0.05f) {
+static const MonoAsciiCache *get_mono_ascii_cache(float size_pt, int32_t style) {
+    for (int i = 0; i < 8; i++) {
+        if (g_mono_ascii[i].valid && g_mono_ascii[i].style == style && fabsf(g_mono_ascii[i].size_pt - size_pt) < 0.05f) {
             return &g_mono_ascii[i];
         }
     }
     int slot = 0;
-    for (int i = 0; i < 4; i++) {
+    for (int i = 0; i < 8; i++) {
         if (!g_mono_ascii[i].valid) { slot = i; break; }
     }
-    CTFontRef f = get_cached_ct_font(size_pt, 3);
+    CTFontRef f = get_cached_ct_font(size_pt, style);
     if (!f) return NULL;
     UniChar chars[95];
     for (int i = 0; i < 95; i++) chars[i] = (UniChar)(32 + i);
     MonoAsciiCache *c = &g_mono_ascii[slot];
     c->size_pt = size_pt;
+    c->style = style;
     c->font = f;
     CTFontGetGlyphsForCharacters(f, chars, c->glyphs, 95);
     CGSize adv = {0, 0};
@@ -789,15 +825,21 @@ int32_t diri_os_shape_text(
     if (!utf8 || utf8_len <= 0) return 0;
 
     // Ultra-fast zero-ObjC Mono ASCII path for 120Hz terminal rendering (200x faster than CTLine!)
-    if (font_style == 3) {
+    if (font_style == 3 || font_style == 10) {
         bool all_ascii = true;
         for (int32_t i = 0; i < utf8_len; i++) {
             unsigned char b = (unsigned char)utf8[i];
             if (b < 0x20 || b > 0x7E) { all_ascii = false; break; }
         }
         if (all_ascii) {
-            const MonoAsciiCache *mc = get_mono_ascii_cache(size_pt);
+            const MonoAsciiCache *mc = get_mono_ascii_cache(size_pt, font_style);
             if (mc) {
+                for (int32_t i = 0; i < utf8_len; i++) {
+                    unsigned char b = (unsigned char)utf8[i];
+                    if (b != ' ' && mc->glyphs[b - 32] == 0) { all_ascii = false; break; }
+                }
+            }
+            if (mc && all_ascii) {
                 float adv = mc->advance;
                 if (out_width) *out_width = adv * (float)utf8_len;
                 if (!out_glyphs || max_glyphs <= 0) return 0;
@@ -830,12 +872,13 @@ int32_t diri_os_shape_text(
 
     // Shaped-line cache for UI/Chat CoreText runs -> 0 CTLine allocations on steady/scroll/hover frames!
     bool can_cache = (utf8_len <= SHAPE_CACHE_MAX_BYTES) && (g_atlas_tex != nil || !out_glyphs);
+    bool use_word_cache = (font_style != 10); // terminal font can change at runtime; never poison disk width cache
     uint32_t sz_q = (uint32_t)(size_pt * 8.0f + 0.5f);
     uint64_t sh = 0;
     ShapeCacheEntry *slot_e = NULL;
     if (can_cache) {
         sh = shape_hash_key(utf8, utf8_len, sz_q, font_style);
-        if ((!out_glyphs || max_glyphs <= 0) && width_cache_get(sh, utf8_len, out_width)) return 0;
+        if (use_word_cache && (!out_glyphs || max_glyphs <= 0) && width_cache_get(sh, utf8_len, out_width)) return 0;
         uint32_t base = (uint32_t)sh & (SHAPE_CACHE_CAP - 1);
         ShapeCacheEntry *empty_slot = NULL;
         ShapeCacheEntry *width_only_slot = NULL;
@@ -866,7 +909,7 @@ int32_t diri_os_shape_text(
         }
     }
 
-    if (can_cache && slot_e && out_glyphs && max_glyphs > 0) {
+    if (can_cache && use_word_cache && slot_e && out_glyphs && max_glyphs > 0) {
         const float *rx; const CGGlyph *rg; float w;
         int32_t n = run_cache_get(sh, utf8_len, &rx, &rg);
         if (n >= 0 && n <= max_glyphs && width_cache_get(sh, utf8_len, &w)) {
@@ -892,8 +935,12 @@ int32_t diri_os_shape_text(
 
         double line_w = CTLineGetTypographicBounds(line, NULL, NULL, NULL);
         if (out_width) *out_width = (float)line_w;
-        if (can_cache) { width_cache_put(sh, utf8_len, (float)line_w); run_cache_put(sh, utf8_len, line, base_font); }
-        if (can_cache && (!out_glyphs || max_glyphs <= 0)) { CFRelease(line); return 0; }
+        if (can_cache && use_word_cache) { width_cache_put(sh, utf8_len, (float)line_w); run_cache_put(sh, utf8_len, line, base_font); }
+        if (can_cache && (!out_glyphs || max_glyphs <= 0)) {
+            if (!use_word_cache && slot_e) shape_entry_fill(slot_e, utf8, utf8_len, sh, sz_q, font_style, (float)line_w, NULL, -1);
+            CFRelease(line);
+            return 0;
+        }
 
         uint32_t gen_before = g_atlas_gen;
         int32_t count = 0;
@@ -1033,6 +1080,133 @@ bool diri_os_widths_save(const char *path, int32_t min_new) {
 float diri_os_line_height(float size_pt, int32_t font_style) {
     CTFontRef font = get_cached_ct_font(size_pt, font_style);
     return (float)(CTFontGetAscent(font) + CTFontGetDescent(font) + CTFontGetLeading(font));
+}
+
+void diri_os_set_terminal_font(const char *family) {
+    char next[256] = {0};
+    if (family && family[0]) {
+        strlcpy(next, family, sizeof(next));
+    }
+    if (strcmp(g_term_font, next) == 0) return;
+    strlcpy(g_term_font, next, sizeof(g_term_font));
+    int out = 0;
+    for (int i = 0; i < g_font_cache_count; i++) {
+        if ((g_font_cache[i].key & 0xF) == 10) {
+            if (g_font_cache[i].font) CFRelease(g_font_cache[i].font);
+            continue;
+        }
+        g_font_cache[out++] = g_font_cache[i];
+    }
+    g_font_cache_count = out;
+    for (int i = 0; i < 8; i++) {
+        if (g_mono_ascii[i].style == 10) {
+            g_mono_ascii[i].valid = false;
+            g_mono_ascii[i].font = NULL;
+        }
+    }
+    for (int i = 0; i < SHAPE_CACHE_CAP; i++) {
+        if (g_shape_cache[i].font_style == 10) g_shape_cache[i].hash = 0;
+    }
+    if (g_atlas_tex) atlas_reset();
+    diri_os_request_render();
+}
+
+static bool mac_font_name_looks_terminal(NSString *fam) {
+    static NSArray<NSString *> *hints = nil;
+    static dispatch_once_t once;
+    dispatch_once(&once, ^{
+        hints = @[
+            @"Mono", @"NF", @"Nerd", @"Powerline", @"Meslo", @"Hack", @"Iosevka", @"Fira",
+            @"Code", @"Console", @"Term", @"Fixed", @"Courier", @"Cascadia", @"Caskaydia",
+            @"Berkeley", @"Pragmata", @"Inconsolata", @"Input", @"Maple", @"Victor",
+            @"Commit", @"Geist", @"JetBrains", @"Zed", @"Lilex", @"Blex", @"Sauce", @"Menlo", @"Monaco"
+        ];
+    });
+    for (NSString *h in hints) {
+        if ([fam rangeOfString:h options:NSCaseInsensitiveSearch].location != NSNotFound) return true;
+    }
+    return false;
+}
+
+static bool mac_desc_is_ascii_fixed(CTFontDescriptorRef desc) {
+    CTFontRef ct = CTFontCreateWithFontDescriptor(desc, 14.0, NULL);
+    if (!ct) return false;
+    UniChar chars[4] = { 'i', 'M', 'l', 'W' };
+    CGGlyph glyphs[4] = {0};
+    CGSize advs[4] = {{0, 0}};
+    bool ok = false;
+    if (CTFontGetGlyphsForCharacters(ct, chars, glyphs, 4) &&
+        glyphs[0] && glyphs[1] && glyphs[2] && glyphs[3]) {
+        CTFontGetAdvancesForGlyphs(ct, kCTFontOrientationHorizontal, glyphs, advs, 4);
+        ok = advs[1].width > 1.0 &&
+             fabs(advs[0].width - advs[1].width) < 0.08 &&
+             fabs(advs[2].width - advs[3].width) < 0.08;
+    }
+    CFRelease(ct);
+    return ok;
+}
+
+int32_t diri_os_list_fonts(char *out_buf, int32_t cap) {
+    if (!out_buf || cap <= 1) return 0;
+    @autoreleasepool {
+        CTFontCollectionRef coll = CTFontCollectionCreateFromAvailableFonts(NULL);
+        if (!coll) { out_buf[0] = '\0'; return 0; }
+        CFArrayRef descs = CTFontCollectionCreateMatchingFontDescriptors(coll);
+        CFRelease(coll);
+        if (!descs) { out_buf[0] = '\0'; return 0; }
+
+        NSMutableDictionary<NSString *, NSNumber *> *isMono = [NSMutableDictionary dictionaryWithCapacity:256];
+        NSMutableDictionary<NSString *, id> *sampleDesc = [NSMutableDictionary dictionaryWithCapacity:256];
+        CFIndex n = CFArrayGetCount(descs);
+        for (CFIndex i = 0; i < n; i++) {
+            CTFontDescriptorRef d = (CTFontDescriptorRef)CFArrayGetValueAtIndex(descs, i);
+            CFStringRef cfFam = CTFontDescriptorCopyAttribute(d, kCTFontFamilyNameAttribute);
+            if (!cfFam) continue;
+            NSString *fam = (__bridge_transfer NSString *)cfFam;
+            if (fam.length == 0 || [fam hasPrefix:@"."]) continue;
+            bool mono = false;
+            CFDictionaryRef traits = CTFontDescriptorCopyAttribute(d, kCTFontTraitsAttribute);
+            if (traits) {
+                CFNumberRef sym = CFDictionaryGetValue(traits, kCTFontSymbolicTrait);
+                uint32_t mask = 0;
+                if (sym && CFNumberGetValue(sym, kCFNumberSInt32Type, &mask)) {
+                    mono = (mask & kCTFontTraitMonoSpace) != 0;
+                }
+                CFRelease(traits);
+            }
+            NSNumber *prev = isMono[fam];
+            if (!prev) {
+                isMono[fam] = @(mono);
+                if (!mono) sampleDesc[fam] = (__bridge id)d;
+            } else if (mono && !prev.boolValue) {
+                isMono[fam] = @YES;
+                [sampleDesc removeObjectForKey:fam];
+            }
+        }
+        // Catch Nerd Fonts / Powerline fonts whose OpenType isFixedPitch is 0 due to wide icon glyphs.
+        for (NSString *fam in sampleDesc) {
+            if (!mac_font_name_looks_terminal(fam)) continue;
+            CTFontDescriptorRef d = (__bridge CTFontDescriptorRef)sampleDesc[fam];
+            if (mac_desc_is_ascii_fixed(d)) isMono[fam] = @YES;
+        }
+        CFRelease(descs);
+
+        NSArray<NSString *> *sorted = [[isMono allKeys] sortedArrayUsingSelector:@selector(localizedCaseInsensitiveCompare:)];
+        int32_t pos = 0;
+        for (NSString *fam in sorted) {
+            const char *u = [fam UTF8String];
+            if (!u || !u[0]) continue;
+            int32_t ulen = (int32_t)strlen(u);
+            if (pos + 2 + ulen + 1 >= cap) break;
+            out_buf[pos++] = isMono[fam].boolValue ? 'M' : 'P';
+            out_buf[pos++] = '\t';
+            memcpy(out_buf + pos, u, (size_t)ulen);
+            pos += ulen;
+            out_buf[pos++] = '\n';
+        }
+        out_buf[pos] = '\0';
+        return pos;
+    }
 }
 
 void diri_os_get_metrics(DiriMetrics *out) {

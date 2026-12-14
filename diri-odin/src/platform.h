@@ -290,7 +290,7 @@ void diri_os_glyphs_ahead(void);
 int32_t diri_os_widths_load(const char *path);
 bool diri_os_widths_save(const char *path, int32_t min_new);
 void diri_os_run(const char *title, int32_t width, int32_t height, DiriFrameFn frame_fn);
-// font_style: 0=UI Regular, 1=UI Medium, 2=UI Semibold, 3=Mono Tabular
+// font_style: 0=UI Regular, 1=UI Medium, 2=UI Semibold, 3=Mono Tabular, ..., 10=Terminal
 int32_t diri_os_shape_text(
     const char *utf8,
     int32_t utf8_len,
@@ -301,6 +301,10 @@ int32_t diri_os_shape_text(
     float *out_width
 );
 float diri_os_line_height(float size_pt, int32_t font_style);
+// Sets the custom terminal font family (UTF-8; empty or NULL restores system monospace).
+void diri_os_set_terminal_font(const char *family);
+// Writes installed font families as "M\t<Family>\n" (monospace/terminal) or "P\t<Family>\n" (other).
+int32_t diri_os_list_fonts(char *out_buf, int32_t cap);
 void diri_os_get_metrics(DiriMetrics *out);
 void diri_os_set_cursor(int32_t cursor_kind); // 0=arrow, 1=pointer, 2=ibeam, 3=ew-resize
 int32_t diri_os_device_name(char *out_buf, int32_t buf_cap);

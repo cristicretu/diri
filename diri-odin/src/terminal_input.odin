@@ -63,10 +63,10 @@ term_compute_viewport_metrics :: proc(vp: Rect) -> Term_Viewport_Metrics {
 	pad_x: f32 = 14.0
 	pad_y: f32 = 10.0
 	font_pt: f32 = g_term_font_pt // term_font.odin
-	raw_w := measure_text("M", font_pt, .Mono)
+	raw_w := measure_text("M", font_pt, .Terminal)
 	if raw_w < 5.0 do raw_w = 8.4
 	cell_w := max(6.0, raw_w)
-	raw_h := diri_os_line_height(font_pt, i32(Font_Style.Mono))
+	raw_h := diri_os_line_height(font_pt, i32(Font_Style.Terminal))
 	if raw_h < 10.0 do raw_h = 15.0
 	cell_h := max(14.0, math.round(raw_h + 2.0))
 	cols := max(16, int(math.floor((vp.w - pad_x * 2.0) / cell_w)))

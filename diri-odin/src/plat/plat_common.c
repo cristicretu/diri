@@ -217,11 +217,13 @@ typedef struct {
 
 static Line g_lines[LINE_CAP];
 static plat_mutex g_text_mu = PLAT_MUTEX_INIT;
+static uint32_t g_term_font_gen = 1;
 
 static uint64_t line_hash(const char *s, int32_t len, float pt, int32_t style) {
     uint64_t h = 14695981039346656037ULL;
     h = (h ^ (uint64_t)(uint32_t)(pt * 8.0f + 0.5f)) * 1099511628211ULL;
     h = (h ^ (uint64_t)(uint32_t)style) * 1099511628211ULL;
+    if (style == 10) h = (h ^ (uint64_t)g_term_font_gen) * 1099511628211ULL;
     for (int32_t i = 0; i < len; i++) h = (h ^ (uint8_t)s[i]) * 1099511628211ULL;
     return h ? h : 1;
 }
@@ -292,6 +294,21 @@ bool diri_os_width_warm(const char *s, int32_t len, float pt, int32_t style, boo
 }
 
 float diri_os_line_height(float pt, int32_t style) { return txt_line_height(pt, style); }
+
+void diri_os_set_terminal_font(const char *family) {
+    plat_lock(&g_text_mu);
+    bool changed = txt_set_terminal_font(family);
+    if (changed) {
+        g_term_font_gen++;
+        atlas_reset();
+    }
+    plat_unlock(&g_text_mu);
+    if (changed) diri_os_request_render();
+}
+
+int32_t diri_os_list_fonts(char *out_buf, int32_t cap) {
+    return txt_list_fonts(out_buf, cap);
+}
 // Shaping here costs microseconds a word, so nothing is drawn ahead or kept on disk.
 void diri_os_glyphs_ahead(void) {}
 int32_t diri_os_widths_load(const char *path) { (void)path; return 0; }
