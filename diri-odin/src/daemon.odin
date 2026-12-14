@@ -2814,7 +2814,11 @@ daemon_run :: proc(sock_path, state_path: string) -> int {
 	}
 	if is_owner_daemon do phone_boot(&d) // phone_net.odin: the iPhone app's API, when it is on
 	defer phone_stop()
-	if is_owner_daemon do mcpx_boot(diri_data_dir(context.temp_allocator)) // mcpx_service.odin: shared MCP servers
+	if is_owner_daemon {
+		mcpx_boot(diri_data_dir(context.temp_allocator), sock_path) // mcpx_service.odin: shared MCP + built-in /mcp/_diri
+	} else if slash := strings.last_index_byte(sock_path, '/'); slash > 0 {
+		mcpx_boot(sock_path[:slash], sock_path) // isolated per-daemon HTTP MCP for bench/private daemons
+	}
 	defer mcpx_shutdown()
 	dterm_catch_sigterm()
 	daemon_launchd_sweep(sock_path) // daemon_launchd.odin: finished jobs of earlier daemons

@@ -401,10 +401,12 @@ static uint32_t g_atlas_gen = 1;
 static _Atomic uint32_t g_shape_pool_used = 0;
 static _Atomic uint32_t g_shape_pool_gen = 1;
 
-// ── Disk cache helpers: MTLBinaryArchive PSO cache + mmap glyph atlas cache ──
-#define ATLAS_CACHE_MAGIC "DIRIATL1"
+// ── Disk cache helpers: MTLBinaryArchive PSO cache + mmap glyph/run atlas cache ──
+#define ATLAS_CACHE_MAGIC "DIRIATL2"
 #define ATLAS_CACHE_MAX_ENTRIES 1024
 #define ATLAS_CACHE_MAX_ROWS 512
+#define ATLAS_RUN_CACHE_MAX 512
+#define ATLAS_RUN_POOL_MAX_U32 16384 // 64 KB cap for persisted Frame-0 shaped runs
 
 typedef struct {
     char     magic[8];
@@ -416,6 +418,8 @@ typedef struct {
     int32_t  atlas_y;
     int32_t  atlas_row_h;
     uint32_t entry_count;
+    uint32_t run_count;
+    uint32_t run_pool_u32;
 } AtlasCacheHead;
 
 typedef struct {
@@ -428,12 +432,28 @@ typedef struct {
     DiriGlyph glyph;
 } AtlasCacheEntry;
 
+typedef struct {
+    uint64_t hash;
+    uint64_t val; // exact RunCacheEntry val: (pool_u32_offset + 1) << 32 | len << 8 | glyphs
+    float    width;
+    uint32_t pad;
+} AtlasRunMeta;
+
 static AtlasCacheEntry  g_atlas_meta[ATLAS_CACHE_MAX_ENTRIES];
 static _Atomic uint32_t g_atlas_meta_n = 0;
+static AtlasRunMeta     g_atlas_runs[ATLAS_RUN_CACHE_MAX];
+static _Atomic uint32_t g_atlas_runs_n = 0;
+static _Atomic uint32_t g_atlas_runs_pool_u32 = 0;
 static bool            g_atlas_cache_dirty = false;
 static bool            g_atlas_volatile = false;
 static bool            g_img_volatile = false;
 static dispatch_group_t g_pso_save_group = nil;
+
+static void width_cache_put(uint64_t h, int32_t len, float width);
+static bool width_cache_get(uint64_t h, int32_t len, float *out);
+static void run_cache_insert_raw(uint64_t h, uint64_t v);
+static bool run_cache_restore_pool(const uint32_t *src, uint32_t count_u32);
+static void run_cache_copy_pool(uint32_t *dst, uint32_t count_u32);
 
 static bool diri_ensure_cache_dir(char *out, size_t cap) {
     const char *home = getenv("HOME");
@@ -571,7 +591,7 @@ static bool atlas_load_cache(void) {
     if (!g_atlas_tex) return false;
     char dir[PATH_MAX], path[PATH_MAX];
     if (!diri_ensure_cache_dir(dir, sizeof(dir))) return false;
-    int pn = snprintf(path, sizeof(path), "%s/glyph-atlas-v1.bin", dir);
+    int pn = snprintf(path, sizeof(path), "%s/glyph-atlas-v2.bin", dir);
     if (pn <= 0 || (size_t)pn >= sizeof(path)) return false;
 
     int fd = open(path, O_RDONLY);
@@ -593,19 +613,25 @@ static bool atlas_load_cache(void) {
         && (hd.atlas_size == ATLAS_SIZE)
         && (hd.used_rows > 0 && hd.used_rows <= ATLAS_CACHE_MAX_ROWS)
         && (hd.entry_count > 0 && hd.entry_count <= ATLAS_CACHE_MAX_ENTRIES)
+        && (hd.run_count <= ATLAS_RUN_CACHE_MAX)
+        && (hd.run_pool_u32 <= ATLAS_RUN_POOL_MAX_U32)
         && (hd.atlas_x >= 1 && hd.atlas_x < ATLAS_SIZE)
         && (hd.atlas_y >= 1 && hd.atlas_y < (int32_t)hd.used_rows)
         && (hd.atlas_row_h >= 0 && hd.atlas_y + hd.atlas_row_h <= (int32_t)hd.used_rows);
 
     size_t entries_bytes = (size_t)hd.entry_count * sizeof(AtlasCacheEntry);
     size_t pixels_bytes = (size_t)hd.used_rows * (size_t)ATLAS_SIZE;
-    if (!valid || fsz != sizeof(AtlasCacheHead) + entries_bytes + pixels_bytes) {
+    size_t runs_bytes = (size_t)hd.run_count * sizeof(AtlasRunMeta);
+    size_t pool_bytes = (size_t)hd.run_pool_u32 * sizeof(uint32_t);
+    if (!valid || fsz != sizeof(AtlasCacheHead) + entries_bytes + pixels_bytes + runs_bytes + pool_bytes) {
         munmap((void *)base, fsz);
         return false;
     }
 
     const AtlasCacheEntry *entries = (const AtlasCacheEntry *)(base + sizeof(AtlasCacheHead));
     const uint8_t *pixels = base + sizeof(AtlasCacheHead) + entries_bytes;
+    const AtlasRunMeta *runs = (const AtlasRunMeta *)(pixels + pixels_bytes);
+    const uint32_t *pool = (const uint32_t *)((const uint8_t *)runs + runs_bytes);
 
     [g_atlas_tex replaceRegion:MTLRegionMake2D(0, 0, ATLAS_SIZE, hd.used_rows)
                    mipmapLevel:0
@@ -646,6 +672,24 @@ static bool atlas_load_cache(void) {
         }
         g_atlas_meta[i] = e;
     }
+
+    // Restore persisted Frame-0 shaped runs & widths so Frame 0 skips cold CoreText shaping.
+    if (hd.run_count > 0 && hd.run_pool_u32 > 0 && run_cache_restore_pool(pool, hd.run_pool_u32)) {
+        for (uint32_t i = 0; i < hd.run_count; i++) {
+            AtlasRunMeta r = runs[i];
+            uint32_t at = (uint32_t)((r.val >> 32) - 1u);
+            uint32_t gn = (uint32_t)(r.val & 0xFFu);
+            uint32_t need = gn + (gn + 1u) / 2u;
+            int32_t ulen = (int32_t)((r.val >> 8) & 0xFFFFu);
+            if (r.hash == 0 || gn == 0 || gn > 128u || at + need > hd.run_pool_u32) continue;
+            run_cache_insert_raw(r.hash, r.val);
+            if (r.width > 0.0f) width_cache_put(r.hash, ulen, r.width);
+            g_atlas_runs[i] = r;
+        }
+        atomic_store_explicit(&g_atlas_runs_n, hd.run_count, memory_order_release);
+        atomic_store_explicit(&g_atlas_runs_pool_u32, hd.run_pool_u32, memory_order_release);
+    }
+
     atomic_store_explicit(&g_atlas_meta_n, hd.entry_count, memory_order_release);
     g_atlas_x = hd.atlas_x;
     g_atlas_y = hd.atlas_y;
@@ -664,13 +708,20 @@ static void atlas_save_cache(void) {
     if (used_rows <= 0 || used_rows > ATLAS_CACHE_MAX_ROWS) return;
     char dir[PATH_MAX], path[PATH_MAX], tmp[PATH_MAX];
     if (!diri_ensure_cache_dir(dir, sizeof(dir))) return;
-    int pn = snprintf(path, sizeof(path), "%s/glyph-atlas-v1.bin", dir);
-    int tn = snprintf(tmp, sizeof(tmp), "%s/glyph-atlas-v1.tmp.%d", dir, (int)getpid());
+    int pn = snprintf(path, sizeof(path), "%s/glyph-atlas-v2.bin", dir);
+    int tn = snprintf(tmp, sizeof(tmp), "%s/glyph-atlas-v2.tmp.%d", dir, (int)getpid());
     if (pn <= 0 || (size_t)pn >= sizeof(path) || tn <= 0 || (size_t)tn >= sizeof(tmp)) return;
+
+    uint32_t run_n = atomic_load_explicit(&g_atlas_runs_n, memory_order_acquire);
+    if (run_n > ATLAS_RUN_CACHE_MAX) run_n = ATLAS_RUN_CACHE_MAX;
+    uint32_t pool_u32 = atomic_load_explicit(&g_atlas_runs_pool_u32, memory_order_acquire);
+    if (pool_u32 > ATLAS_RUN_POOL_MAX_U32) { run_n = 0; pool_u32 = 0; }
 
     size_t entries_bytes = (size_t)meta_n * sizeof(AtlasCacheEntry);
     size_t pixels_bytes = (size_t)used_rows * (size_t)ATLAS_SIZE;
-    size_t total = sizeof(AtlasCacheHead) + entries_bytes + pixels_bytes;
+    size_t runs_bytes = (size_t)run_n * sizeof(AtlasRunMeta);
+    size_t pool_bytes = (size_t)pool_u32 * sizeof(uint32_t);
+    size_t total = sizeof(AtlasCacheHead) + entries_bytes + pixels_bytes + runs_bytes + pool_bytes;
     uint8_t *buf = malloc(total);
     if (!buf) return;
 
@@ -685,13 +736,19 @@ static void atlas_save_cache(void) {
     hd.atlas_y = g_atlas_y;
     hd.atlas_row_h = g_atlas_row_h;
     hd.entry_count = meta_n;
+    hd.run_count = run_n;
+    hd.run_pool_u32 = pool_u32;
 
-    memcpy(buf, &hd, sizeof(hd));
-    memcpy(buf + sizeof(hd), g_atlas_meta, entries_bytes);
-    [g_atlas_tex getBytes:buf + sizeof(hd) + entries_bytes
+    uint8_t *p = buf;
+    memcpy(p, &hd, sizeof(hd)); p += sizeof(hd);
+    memcpy(p, g_atlas_meta, entries_bytes); p += entries_bytes;
+    [g_atlas_tex getBytes:p
               bytesPerRow:ATLAS_SIZE
                fromRegion:MTLRegionMake2D(0, 0, ATLAS_SIZE, (NSUInteger)used_rows)
               mipmapLevel:0];
+    p += pixels_bytes;
+    if (runs_bytes > 0) { memcpy(p, g_atlas_runs, runs_bytes); p += runs_bytes; }
+    if (pool_bytes > 0) { run_cache_copy_pool((uint32_t *)p, pool_u32); }
 
     int fd = open(tmp, O_WRONLY | O_CREAT | O_TRUNC, 0600);
     if (fd >= 0) {
@@ -1218,6 +1275,28 @@ static int32_t run_cache_get(uint64_t h, int32_t len, const float **x, const CGG
     return -1;
 }
 
+static void run_cache_insert_raw(uint64_t h, uint64_t v) {
+    uint32_t base = (uint32_t)(h >> 32) & (RUN_CACHE_CAP - CACHE_WAYS), slot = (uint32_t)(h >> 20) & (CACHE_WAYS - 1);
+    for (uint32_t i = 0; i < CACHE_WAYS; i++) if (atomic_load_explicit(&g_run_cache[base + i].val, memory_order_relaxed) == 0) { slot = i; break; }
+    atomic_store_explicit(&g_run_cache[base + slot].key, h ^ v, memory_order_relaxed);
+    atomic_store_explicit(&g_run_cache[base + slot].val, v, memory_order_release);
+}
+
+static bool run_cache_restore_pool(const uint32_t *src, uint32_t count_u32) {
+    if (!src || count_u32 == 0 || count_u32 > RUN_POOL_BYTES / 4) return false;
+    uint32_t expected = 0;
+    if (!atomic_compare_exchange_strong_explicit(&g_run_pool_used, &expected, count_u32, memory_order_acq_rel, memory_order_relaxed)) {
+        return false; // pool already populated
+    }
+    memcpy(g_run_pool, src, (size_t)count_u32 * sizeof(uint32_t));
+    return true;
+}
+
+static void run_cache_copy_pool(uint32_t *dst, uint32_t count_u32) {
+    if (!dst || count_u32 == 0 || count_u32 > RUN_POOL_BYTES / 4) return;
+    memcpy(dst, g_run_pool, (size_t)count_u32 * sizeof(uint32_t));
+}
+
 static void run_cache_put_arrays(uint64_t h, int32_t len, const CGGlyph *ids, const CGPoint *pos, CFIndex n) {
     if (n <= 0 || n > RUN_MAX_GLYPHS) return;
     const float *x; const CGGlyph *g;
@@ -1231,10 +1310,23 @@ static void run_cache_put_arrays(uint64_t h, int32_t len, const CGGlyph *ids, co
     for (CFIndex i = 0; i < n; i++) px[i] = (float)pos[i].x;
     memcpy(px + n, ids, sizeof(CGGlyph) * (size_t)n);
     uint64_t v = (uint64_t)(at + 1) << 32 | (uint64_t)(uint32_t)len << 8 | (uint64_t)n;
-    uint32_t base = (uint32_t)(h >> 32) & (RUN_CACHE_CAP - CACHE_WAYS), slot = (uint32_t)(h >> 20) & (CACHE_WAYS - 1);
-    for (uint32_t i = 0; i < CACHE_WAYS; i++) if (atomic_load_explicit(&g_run_cache[base + i].val, memory_order_relaxed) == 0) { slot = i; break; }
-    atomic_store_explicit(&g_run_cache[base + slot].key, h ^ v, memory_order_relaxed);
-    atomic_store_explicit(&g_run_cache[base + slot].val, v, memory_order_release);
+    run_cache_insert_raw(h, v);
+    // Record early runs into the startup mmap cache (capped at ATLAS_RUN_CACHE_MAX & 64 KB pool).
+    if (at + need <= ATLAS_RUN_POOL_MAX_U32) {
+        uint32_t ridx = atomic_fetch_add_explicit(&g_atlas_runs_n, 1, memory_order_relaxed);
+        if (ridx < ATLAS_RUN_CACHE_MAX) {
+            float w = 0.0f;
+            (void)width_cache_get(h, len, &w);
+            g_atlas_runs[ridx] = (AtlasRunMeta){ .hash = h, .val = v, .width = w, .pad = 0 };
+            uint32_t end_u32 = at + need;
+            uint32_t cur_max = atomic_load_explicit(&g_atlas_runs_pool_u32, memory_order_relaxed);
+            while (end_u32 > cur_max && !atomic_compare_exchange_weak_explicit(
+                &g_atlas_runs_pool_u32, &cur_max, end_u32, memory_order_release, memory_order_relaxed)) {}
+            g_atlas_cache_dirty = true;
+        } else {
+            atomic_store_explicit(&g_atlas_runs_n, ATLAS_RUN_CACHE_MAX, memory_order_relaxed);
+        }
+    }
 }
 
 static void run_cache_put(uint64_t h, int32_t len, CTLineRef line, CTFontRef font) {
