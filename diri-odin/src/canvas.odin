@@ -1886,7 +1886,8 @@ mini_msg :: proc(dl: ^Draw_List, live: ^Store_Thread, mi: int, col_x, col_w, ins
 	if len(m.text) > 0 && m.text != STEERED_TEXT {
 		cy += words_layout_or_draw_metal(dl, m.text, streaming, rx, cy, rw, sm, th, false, "", "", -1e6, -1e6, true) + 8.0
 	}
-	cy += reply_meta_h(streaming)
+	r_ends := reply_run_ends(live.messages[:], mi, live.id, live.model_id, -1)
+	cy += reply_meta_h(streaming || !r_ends)
 	return cy - y
 }
 
