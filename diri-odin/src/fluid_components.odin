@@ -1209,6 +1209,9 @@ draw_ff_input_message :: proc(
 		draw_rect(dl, sr, s_bg, sr.h * 0.5)
 		sq: f32 = 9.0
 		draw_rect(dl, Rect{send_r.x + (btn_h - sq) * 0.5, send_r.y + (btn_h - sq) * 0.5, sq, sq}, surface_color(th, level), 2.0)
+	} else if has_text && field == &g_app.composer_field && sched_composer_is_armed(&g_app) {
+		draw_rect(dl, sr, th.primary_bg, sr.h * 0.5)
+		draw_ui_icon(dl, .Clock, send_r.x + btn_h * 0.5, send_r.y + btn_h * 0.5, 15.0, th.primary_fg)
 	} else if is_running && has_text {
 		draw_rect(dl, sr, th.primary_bg, sr.h * 0.5)
 		draw_ui_icon(dl, followup_mode == .Steer ? .Corner_Up_Right : .List_Plus, send_r.x + btn_h * 0.5, send_r.y + btn_h * 0.5, 15.0, th.primary_fg)
