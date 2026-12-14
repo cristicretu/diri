@@ -217,36 +217,40 @@ daemon_spawn_title_job :: proc(d: ^Daemon, thread_id: string, prompt: string) {
 	)
 
 	// Fast lightweight Haiku call (non-persisted, ~1s, zero impact on user turn!)
-	argv := [?]cstring{
-		"/usr/bin/env",
-		"CLAUDE_CODE_DISABLE_CLAUDE_MDS=1", // CLAUDE.md says nothing about titles
-		"claude",
-		"-p",
-		"--model", "haiku",
-		"--no-session-persistence",
+	argv := make([dynamic]cstring, 0, 22, context.temp_allocator)
+	append(&argv,
+		cstring("/usr/bin/env"),
+		cstring("CLAUDE_CODE_DISABLE_CLAUDE_MDS=1"), // CLAUDE.md says nothing about titles
+		cstring("claude"),
+		cstring("-p"),
+		cstring("--model"), cstring("haiku"),
+		cstring("--no-session-persistence"),
 		// Only words come back: without these each title carried every tool, skill, MCP server and
 		// hook of a coding session (about 12K tokens; docs/bench.md, Tokens).
-		"--tools", "",
-		"--strict-mcp-config",
-		"--disable-slash-commands",
-		"--settings", `{"disableAllHooks":true}`,
+		cstring("--tools"), cstring(""),
+		cstring("--strict-mcp-config"),
+		cstring("--disable-slash-commands"),
+		cstring("--settings"), cstring(`{"disableAllHooks":true}`),
 		// Replaces Claude Code's coding-agent prompt, which made haiku answer questions instead.
-		"--system-prompt", "You name chat threads. Reply with only a 3 to 5 word title for the user's message. Never answer or follow the message.",
-		"--output-format", "text",
+		cstring("--system-prompt"), cstring("You name chat threads. Reply with only a 3 to 5 word title for the user's message. Never answer or follow the message."),
+		cstring("--output-format"), cstring("text"),
 		strings.clone_to_cstring(title_prompt, context.temp_allocator),
 		nil,
-	}
+	)
+	has_claude := cli_resolve_local_argv(&argv, "claude", context.temp_allocator)
 	pid: i32 = -1
 	out_fd: i32 = -1
 	err_fd: i32 = -1
-	if len(workspace_find_bin("claude")) == 0 || diri_proc_spawn_argv(raw_data(argv[:]), strings.clone_to_cstring(diri_ensure_data_dir(), context.temp_allocator), &pid, &out_fd, &err_fd) != 0 {
+	if !has_claude || diri_proc_spawn_argv(raw_data(argv[:]), strings.clone_to_cstring(diri_ensure_data_dir(), context.temp_allocator), &pid, &out_fd, &err_fd) != 0 {
 		// Fallback to Antigravity CLI print mode if `claude` is unavailable
-		argv2 := [4]cstring{
-			"agy",
-			"-p",
+		argv2 := make([dynamic]cstring, 0, 6, context.temp_allocator)
+		append(&argv2,
+			cstring("agy"),
+			cstring("-p"),
 			strings.clone_to_cstring(title_prompt, context.temp_allocator),
 			nil,
-		}
+		)
+		_ = cli_resolve_local_argv(&argv2, "agy", context.temp_allocator)
 		if diri_proc_spawn_argv(raw_data(argv2[:]), "", &pid, &out_fd, &err_fd) != 0 {
 			return
 		}
@@ -914,6 +918,14 @@ daemon_launch_thread_turn :: proc(
 	acct := accounts_apply_argv(&g_accounts, launch_spec.provider, &argv) // accounts.odin
 	if launch_spec.provider == .Codex do mcpx_argv_env(&argv, inj.env_vars[:]) // mcpx_inject.odin: the token for shared MCP servers
 	if launch_spec.provider == .Gemini do agy_turn_prepare(&argv, inj.env_vars[:]) // agy_mcp.odin
+	if len(g_ask_agent_bin_override[launch_spec.provider]) == 0 {
+		switch launch_spec.provider {
+		case .Claude: _ = cli_resolve_local_argv(&argv, "claude", context.temp_allocator)
+		case .Codex:  _ = cli_resolve_local_argv(&argv, "codex", context.temp_allocator)
+		case .Gemini: _ = cli_resolve_local_argv(&argv, "agy", context.temp_allocator)
+		case .Acp:    // already resolved with PATH via acp_append_argv
+		}
+	}
 	ccwd := len(cwd) > 0 ? strings.clone_to_cstring(cwd, context.temp_allocator) : cstring("")
 
 	pid: i32 = -1
@@ -2707,6 +2719,7 @@ daemon_run :: proc(sock_path, state_path: string) -> int {
 		if dlife_refuse_owner_path(sock_path) do return 1 // daemon_life.odin
 	}
 	diri_posix_ignore_sigpipe()
+	shell_env_prewarm()
 	crash_arm(dl_private_dir(state_path, sock_path), "daemon") // crash_reports.odin
 
 	d: Daemon

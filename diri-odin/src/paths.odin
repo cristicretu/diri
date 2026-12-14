@@ -105,14 +105,9 @@ bin_in_dir :: proc(dir, name: string) -> string {
 }
 
 // PATH for a program in `bin_dir`: its own folder first (a script finds the node it was installed with),
-// then the places programs go that an app started from the desktop doesn't have on its PATH.
+// then the user's login-shell PATH and fallback install locations.
 path_env_for :: proc(bin_dir: string, allocator := context.temp_allocator) -> string {
-	path := os.get_env("PATH", context.temp_allocator)
-	when ODIN_OS == .Windows {
-		return fmt.aprintf("PATH=%s;%s", bin_dir, path, allocator = allocator)
-	} else {
-		return fmt.aprintf("PATH=%s:%s/.local/bin:/opt/homebrew/bin:/usr/local/bin:/usr/bin:/bin:%s", bin_dir, os.get_env("HOME", context.temp_allocator), path, allocator = allocator)
-	}
+	return fmt.aprintf("PATH=%s", cli_composed_path(bin_dir, false, context.temp_allocator), allocator = allocator)
 }
 
 // The person's shell, as a terminal starts it.

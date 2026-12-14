@@ -548,25 +548,8 @@ scan_pi_sessions :: proc(res: ^Discovery_Result, home: string) {
 }
 
 check_binary_installed :: proc(bin: string, home: string) -> bool {
-	dirs := [8]string{
-		"/opt/homebrew/bin",
-		"/usr/local/bin",
-		"/usr/bin",
-		fmt.tprintf("%s/.local/bin", home),
-		fmt.tprintf("%s/.npm-global/bin", home),
-		fmt.tprintf("%s/.bun/bin", home),
-		fmt.tprintf("%s/.volta/bin", home),
-		fmt.tprintf("%s/.cargo/bin", home),
-	}
-	for dir in dirs {
-		if len(bin_in_dir(dir, bin)) > 0 do return true
-	}
-	if path_env, ok := os.lookup_env("PATH", context.temp_allocator); ok {
-		for seg in strings.split_iterator(&path_env, PATH_SEP) {
-			if len(bin_in_dir(seg, bin)) > 0 do return true
-		}
-	}
-	return false
+	_ = home
+	return len(cli_find_bin(bin, wait_shell = true)) > 0
 }
 
 // Instant zero-I/O initialization so Frame 0 can render Onboarding cleanly before background disk scan finishes!

@@ -400,24 +400,10 @@ workspace_find_app_bundle :: proc(app: string) -> string {
 	return ""
 }
 
-// Full path of a CLI. A GUI app started from Finder has a minimal PATH, so search the usual
-// install dirs too; a bare name would silently fail to spawn.
+// Full path of a CLI. A GUI app started from Finder has a minimal PATH, so search the user's
+// login-shell PATH, npm/Node-manager dirs, and standard install dirs too (shell_env.odin).
 workspace_find_bin :: proc(bin: string) -> string {
-	if len(bin) == 0 do return ""
-	home := os.get_env("HOME", context.temp_allocator)
-	dirs := [7]string{
-		"/opt/homebrew/bin", "/usr/local/bin", "/usr/bin", "/bin",
-		fmt.tprintf("%s/.local/bin", home), fmt.tprintf("%s/.bun/bin", home), fmt.tprintf("%s/.cargo/bin", home),
-	}
-	for dir in dirs {
-		if p := bin_in_dir(dir, bin); len(p) > 0 do return p
-	}
-	if path_env, ok := os.lookup_env("PATH", context.temp_allocator); ok {
-		for seg in strings.split_iterator(&path_env, PATH_SEP) {
-			if p := bin_in_dir(seg, bin); len(p) > 0 do return p
-		}
-	}
-	return ""
+	return cli_find_bin(bin, wait_shell = false)
 }
 
 // workspace_find_bin for callers that ask every frame (main thread only). A miss probes every
