@@ -2279,8 +2279,10 @@ static void encode_quads(id<MTLCommandBuffer> cb, id<MTLTexture> target, MTLClea
                            baseInstance:(NSUInteger)q0];
                 }
                 diri_cblur_draw_composite(enc, bi, logical_w, logical_h);
-                bind_quad_pipeline(enc, quad_buf, &uniforms, vtex);
                 cursor = q1;
+                if (cursor < quad_count || bi + 1 < blur_n) {
+                    bind_quad_pipeline(enc, quad_buf, &uniforms, vtex);
+                }
             }
             if (quad_count > cursor) {
                 [enc drawPrimitives:MTLPrimitiveTypeTriangleStrip
@@ -2505,9 +2507,24 @@ void diri_os_lens_prepare(void) { diri_lens_prepare(g_device); }
 }
 
 // Scroll, pointer or drag event: like requestFrame, and hold the full display rate while the
-// stream continues so a running ambient animation never paces it.
+// stream continues so a running ambient animation never paces it. When waking from an idle
+// paused display link, render immediately so the first frame hits the very next scanout.
 - (void)requestInputFrame {
-    _last_input_ms = now_ms();
+    double now = now_ms();
+    _last_input_ms = now;
+    if (![self isOffScreen] && !_input_render_pending && g_frame_depth == 0) {
+        int32_t disp = [self displayFps];
+        BOOL running = _link != nil && !_link.paused;
+        if (diri_pacing_wake_immediate(running, disp, now - _last_frame_ms)) {
+            [self ensureLink];
+            [self applyLinkRate:disp];
+            _link.paused = NO;
+            _needs_frame = YES;
+            _data_frame = NO;
+            [self renderPendingInput];
+            return;
+        }
+    }
     [self requestFrame];
 }
 

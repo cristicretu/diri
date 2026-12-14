@@ -153,6 +153,7 @@ int32_t diri_pacing_link_fps(bool needs_frame, bool want_anim, int32_t anim_fps,
 int32_t diri_pacing_on_tick(bool needs_frame, bool want_anim, int32_t anim_fps, int32_t display_fps, double ms_since_frame);
 bool diri_pacing_drain(double wait_ms, double work_ms, double vsync_ms, double ms_since_drain);
 double diri_pacing_input_delay_ms(int32_t link_fps, bool link_running, int32_t display_fps, double ms_since_frame);
+bool diri_pacing_wake_immediate(bool link_running, int32_t display_fps, double ms_since_frame);
 
 /* Pacing + cost of the last rendered frame. Layout mirrored by Frame_Stats in perf_recorder.odin. */
 typedef struct {

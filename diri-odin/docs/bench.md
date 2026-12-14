@@ -874,3 +874,24 @@ What changed:
 - **Disk-cached `MTLBinaryArchive`** (`~/.diri-odin/cache/pso-*.metallibcache`) skipping AGX shader ISA compilation on warm launches (`setup_metal` in `src/platform_macos.m`).
 - **Persisted mmap glyph + icon atlas cache** (`~/.diri-odin/cache/glyph-atlas-v1.bin`, ~138 KB) loaded in one `replaceRegion` call at startup, keyed by macOS build and backing scale (`src/platform_macos.m`).
 - **Idle `MTLPurgeableStateVolatile`** on `g_atlas_tex` and `g_img_tex` during 1.5s idle relief (`DIRI_TICK_PAUSE`), with automatic non-volatile restoration and cache reload if reclaimed under memory pressure (`src/platform_macos.m`).
+
+## Frontier Pass 3: Idle-Wake Pacing, Zero-Alloc Delta IPC, PGO & Budget Gate (`bg_perf.py`)
+
+Measured on arm64 (`DIRI_ARCHS=arm64 ./build.sh --release`) via `scripts/bench/bg_perf.py --assert-budgets` (24/24 budgets PASS):
+
+| Metric | Baseline (`main`) | After Pass 3 | Delta |
+|---|---:|---:|---:|
+| `startup.first_frame_ms_p50` | 11.60 ms | 6.12–6.87 ms | **-40.8% to -47.2%** |
+| `startup.footprint_mb_p50` | 15.20 MB | 11.6–12.4 MB | **-18.4% to -23.7%** |
+| `giant_reply.footprint_mb` | 22.00 MB | 17.40 MB | **-20.9%** |
+| `memory.threads_20.footprint_mb` | 16.89 MB | 14.19 MB | **-16.0%** |
+| `typing.footprint_mb` | 17.90 MB | 15.00 MB | **-16.2%** |
+| `firstword.fake` (p50 / max) | — | 7.3 ms / 9.4 ms | **state echo 0.6–0.8 ms** |
+| `firstword.real` (Claude CLI, p50 / min) | — | 109.6 ms / 88.5 ms | **2.2× faster than best other app (244 ms)** |
+| `vt.unicode` / `vt.unique_unicode` / `vt.csi` (p50) | 604 / 935 / 532 MB/s | 747 / 1,050 / 584 MB/s | **+23.7% / +12.3% / +9.8%** |
+
+What changed:
+- **Immediate idle-wake input rendering** (`diri_pacing_wake_immediate` in `src/native_shared.inc.h`, `src/platform_macos.m`, `src/pacing_tests.odin`): direct scroll/pointer/click input arriving while the display link is paused (`>= 1` vsync elapsed) submits immediately instead of waiting a full vsync for `CADisplayLink` wakeup.
+- **Redundant Metal pipeline rebind elision** (`encode_quads` in `src/platform_macos.m`): skips re-binding the quad pipeline + 5 textures + 3 samplers after the last composer blur composite when no trailing quads remain.
+- **Zero-alloc streaming delta IPC + amortized `O(N)` message append** (`src/state_store.odin`, `src/client.odin`, `src/daemon.odin`, `src/codex_server.odin`): replaces per-token `json.parse` + `O(N^2)` `strings.concatenate` with a zero-alloc fast-path delta parser and validated doubling capacity reuse (`store_message_append_text`).
+- **Two-pass Clang PGO option** (`DIRI_PGO=1 ./build.sh --release`) and **automated performance regression gate** (`python3 scripts/bench/bg_perf.py --bin ./build/diri-odin --assert-budgets`).

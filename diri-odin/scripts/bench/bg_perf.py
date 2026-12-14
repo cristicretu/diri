@@ -328,6 +328,61 @@ def diff_results(before_path, after_path):
         print(f"{k:<45} {bv:>10.2f} {av:>10.2f} {pct:>+10.1f}%")
 
 
+# Calibrated frontier performance budgets (arm64 --release) for `--assert-budgets`.
+# Each entry is (op, threshold): "<=" means lower is better, ">=" means higher is better.
+DEFAULT_BUDGETS = {
+    "startup.first_frame_ms_p50": ("<=", 11.0),
+    "startup.footprint_mb_p50": ("<=", 15.5),
+    "long_msgs.open_first_frame_p50_ms": ("<=", 4.5),
+    "long_msgs.scroll_p95_ms": ("<=", 0.50),
+    "long_msgs.scroll_over_8ms": ("<=", 0.0),
+    "long_msgs.footprint_mb": ("<=", 28.0),
+    "giant_reply.open_first_frame_p50_ms": ("<=", 0.50),
+    "giant_reply.scroll_p95_ms": ("<=", 0.40),
+    "giant_reply.scroll_over_8ms": ("<=", 0.0),
+    "giant_reply.footprint_mb": ("<=", 21.0),
+    "typing.key_frame_p95_ms": ("<=", 0.50),
+    "typing.stream_frame_p99_ms": ("<=", 0.50),
+    "typing.footprint_mb": ("<=", 18.0),
+    "idle.frames_wanting_more": ("<=", 0.0),
+    "memory.threads_5.footprint_mb": ("<=", 16.0),
+    "memory.threads_20.footprint_mb": ("<=", 17.0),
+    "vt.ascii.mb_s_p50": (">=", 1100.0),
+    "vt.unicode.mb_s_p50": (">=", 650.0),
+    "vt.unique_unicode.mb_s_p50": (">=", 950.0),
+    "vt.csi.mb_s_p50": (">=", 500.0),
+    "vt.images.mb_s_p50": (">=", 20000.0),
+    "vt.long_escape_codes.mb_s_p50": (">=", 3500.0),
+    "firstword.fake.first_word_p50_ms": ("<=", 20.0),
+    "firstword.real.first_word_p50_ms": ("<=", 220.0),
+}
+
+
+def check_budgets(results, budgets_path=None):
+    budgets = dict(DEFAULT_BUDGETS)
+    if budgets_path:
+        custom = json.load(open(budgets_path))
+        for k, v in custom.items():
+            budgets[k] = (v[0], float(v[1]))
+    flat = flatten(results)
+    failures = []
+    checked = 0
+    print(f"\n{'Budget Metric':<45} {'Actual':>10} {'Limit':>12} {'Status':>8}")
+    print("-" * 79)
+    for k, (op, limit) in sorted(budgets.items()):
+        if k not in flat:
+            continue
+        checked += 1
+        val = float(flat[k])
+        ok = (val <= limit) if op == "<=" else (val >= limit)
+        status = "PASS" if ok else "FAIL"
+        print(f"{k:<45} {val:>10.2f} {op + ' ' + f'{limit:.2f}':>12} {status:>8}")
+        if not ok:
+            failures.append((k, val, op, limit))
+    print(f"\nBudget check: {checked - len(failures)}/{checked} passed")
+    return len(failures) == 0
+
+
 def main():
     ap = argparse.ArgumentParser()
     ap.add_argument("--bin", help="Path to diri-odin binary (e.g. ./build/diri-odin)")
@@ -339,13 +394,18 @@ def main():
     )
     ap.add_argument("--out", help="Write JSON results to path")
     ap.add_argument("--diff", nargs=2, metavar=("BEFORE", "AFTER"), help="Compare two JSON outputs")
+    ap.add_argument("--assert-budgets", action="store_true", help="Fail non-zero if any measured metric breaches its budget")
+    ap.add_argument("--budgets", help="Optional JSON file overriding DEFAULT_BUDGETS ({metric: [op, limit]})")
     a = ap.parse_args()
     if a.diff:
         diff_results(a.diff[0], a.diff[1])
         return
     if not a.bin:
         ap.error("--bin is required unless --diff is used")
-    run_suite(a)
+    results = run_suite(a)
+    if a.assert_budgets:
+        if not check_budgets(results, a.budgets):
+            sys.exit(1)
 
 
 if __name__ == "__main__":

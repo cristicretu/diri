@@ -36,6 +36,15 @@ double diri_pacing_input_delay_ms(int32_t link_fps, bool link_running, int32_t d
     return vsync - ms_since_frame;
 }
 
+// Direct interactive user input arriving while the display link is paused (idle, empty GPU queue):
+// submit immediately if at least one full vsync has elapsed since the previous frame, avoiding a
+// 1-vsync wake wait before CADisplayLink ticks.
+bool diri_pacing_wake_immediate(bool link_running, int32_t display_fps, double ms_since_frame) {
+    if (link_running) return false;
+    double vsync = 1000.0 / (double)(display_fps > 0 ? display_fps : 60);
+    return ms_since_frame >= vsync;
+}
+
 bool diri_pacing_drain(double wait_ms, double work_ms, double vsync_ms, double ms_since_drain) {
     // A frame that waited for a drawable found the queue full: an earlier frame ran late and every
     // one since has been blocked here and shown a refresh later than it could be. That lasts until
