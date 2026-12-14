@@ -897,8 +897,13 @@ draw_ff_multiline_input :: proc(
 
 	content_h := f32(len(lines)) * line_h
 	max_scroll := max(0.0, content_h - r.h)
+	// Follow the caret only when it moved or the text changed, so the wheel can scroll away from it.
+	caret_moved := caret_full_pos != field.shown_caret || len(full) != field.shown_len
+	field.shown_caret, field.shown_len = caret_full_pos, len(full)
 	if field.stick_bottom || max_scroll <= 0 {
 		field.scroll_y = max_scroll
+	} else if !caret_moved {
+		field.scroll_y = clamp(field.scroll_y, 0.0, max_scroll)
 	} else {
 		// Keep active caret line smoothly inside the visible composer viewport!
 		caret_top := f32(caret_line_idx) * line_h
