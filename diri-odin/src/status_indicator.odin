@@ -295,7 +295,14 @@ ui_view_save :: proc(app: ^App_State) {
 status_sync_chat :: proc(app: ^App_State, a: ^Agent_Thread, dt: ^Store_Thread, viewed: bool, first_boot: bool) -> (changed: bool) {
 	id := dt.id
 	working := thread_working(dt)
-	has_reply_text := len(dt.messages) >= 2 && !dt.messages[len(dt.messages) - 1].from_user
+	// A message the agent read mid-turn (live_turns.odin) comes after the reply that answers it.
+	has_reply_text := false
+	for i := len(dt.messages) - 1; i >= max(dt.load_from, dt.blank, 1); i -= 1 {
+		if !dt.messages[i].from_user {
+			has_reply_text = true
+			break
+		}
+	}
 	a.status_connecting = !working && len(dt.queued) > 0
 	a.status_failed_at = (!working && len(dt.last_error) > 0) ? dt.updated_at : 0
 	a.status_completed_at = (!working && len(dt.last_error) == 0 && has_reply_text) ? dt.updated_at : 0
@@ -525,6 +532,13 @@ test_thread_status_mark_failed_chat_unread :: proc(t: ^testing.T) {
 	_ = status_sync_chat(app, a, &dt, true, false)
 	testing.expect_value(t, resolve_thread_status(app, 0), Thread_Status.Idle)
 	testing.expect(t, !app.ui_view.entries["t1"].forced_unread)
+
+	// A message the agent read mid-turn follows the reply that answers it: still a finished reply.
+	dt.last_error = ""
+	append(&dt.messages, Store_Message{from_user = false}, Store_Message{from_user = true})
+	_ = status_sync_chat(app, a, &dt, false, false)
+	testing.expect(t, a.status_completed_at > 0 && status_can_mark_unread(app, 0), "a steered turn has a reply")
+	resize(&dt.messages, 1)
 
 	// Nothing to read: a lone message with no reply and no error.
 	dt.last_error = ""
