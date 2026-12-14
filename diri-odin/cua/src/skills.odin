@@ -1261,6 +1261,30 @@ skills_locate_app :: proc(ctx: ^Mcp_Context, bundle_id, app_name: string, alloca
 	}
 	if ctx.reg.mock_only do return {}, false
 
+	// Fast path: if ctx.last_surface is already an open win:/mirror: matching this app, use O(1) lookup.
+	if lp := surface_id_prefix(ctx.last_surface); lp == "mirror" || lp == "win" {
+		if colon := strings.index_byte(ctx.last_surface, ':'); colon > 0 {
+			if wid := u32(strconv.parse_int(ctx.last_surface[colon + 1:]) or_else 0); wid > 0 {
+				w: Cua_Window_Info
+				if cua_hal_get_window_info(wid, &w) && w.w >= 20 && w.h >= 20 {
+					wbid := cstr_buf_to_string(w.bundle_id[:])
+					wapp := cstr_buf_to_string(w.app_name[:])
+					if strings.equal_fold(wbid, bundle_id) || (len(app_name) > 0 && strings.equal_fold(wapp, app_name)) {
+						_, _, ver, _ := skills_bundle_info_for_pid(w.pid, allocator)
+						return Skill_Target{
+							surface     = fmt.aprintf("%s:%d", w.is_iphone_mirror ? "mirror" : "win", w.window_id, allocator = allocator),
+							pid         = w.pid,
+							window_id   = w.window_id,
+							app_name    = strings.clone(wapp, allocator),
+							bundle_id   = strings.clone(bundle_id, allocator),
+							app_version = ver,
+						}, true
+					}
+				}
+			}
+		}
+	}
+
 	wins: [128]Cua_Window_Info
 	wn := int(cua_hal_list_windows(&wins[0], i32(len(wins))))
 	best := -1
@@ -1279,7 +1303,7 @@ skills_locate_app :: proc(ctx: ^Mcp_Context, bundle_id, app_name: string, alloca
 	w := wins[best]
 	_, _, ver, _ := skills_bundle_info_for_pid(w.pid, allocator)
 	return Skill_Target{
-		surface     = fmt.aprintf("win:%d", w.window_id, allocator = allocator),
+		surface     = fmt.aprintf("%s:%d", w.is_iphone_mirror ? "mirror" : "win", w.window_id, allocator = allocator),
 		pid         = w.pid,
 		window_id   = w.window_id,
 		app_name    = strings.clone(cstr_buf_to_string(w.app_name[:]), allocator),
@@ -1571,10 +1595,20 @@ skills_observe_tool_call :: proc(ctx: ^Mcp_Context, tool_name: string, args: jso
 				write_json_string(&sb, key)
 			}
 			if mods := jint(aobj, "mods", 0); mods > 0 do fmt.sbprintf(&sb, `,"mods":%d`, mods)
+			if jbool(aobj, "optional", false) do strings.write_string(&sb, `,"optional":true`)
 			if op == "scroll" {
 				fmt.sbprintf(&sb, `,"dx":%.0f,"dy":%.0f`, jf32(aobj, "dx", 0), jf32(aobj, "dy", 360))
 			}
-			if is_pixel {
+			if op == "scroll_to" {
+				if ms := jint(aobj, "max_scrolls", 0); ms > 0 {
+					fmt.sbprintf(&sb, `,"max_scrolls":%d`, ms)
+				}
+			}
+			_, has_px := aobj["px"]
+			_, has_py := aobj["py"]
+			if has_px && has_py {
+				fmt.sbprintf(&sb, `,"px":%.4f,"py":%.4f`, jf32(aobj, "px", 0.5), jf32(aobj, "py", 0.5))
+			} else if is_pixel {
 				fmt.sbprintf(&sb, `,"x":%.4f,"y":%.4f,"pixel":true`, jf32(aobj, "x", 0.5), jf32(aobj, "y", 0.5))
 			}
 			if len(l.home_title) > 0 && len(l.cur_title) > 0 && l.cur_title != l.home_title {
@@ -1741,14 +1775,18 @@ skills_step_to_action :: proc(so: json.Object, allocator := context.temp_allocat
 
 	switch op {
 	case "click", "double_click", "right_click":
+		_, has_px := src["px"]
+		_, has_py := src["py"]
+		is_phone := has_px || has_py || strings.equal_fold(jstr(src, "coord_space"), "phone")
 		return Act_Click{
-			x      = jf32(src, "x", 0.5),
-			y      = jf32(src, "y", 0.5),
-			double = op == "double_click" || jbool(src, "double", false),
-			right  = op == "right_click" || jbool(src, "right", false),
-			role   = strings.clone(role, allocator),
-			name   = strings.clone(name, allocator),
-			nth    = nth,
+			x            = is_phone ? jf32(src, "px", jf32(src, "x", 0.5)) : jf32(src, "x", 0.5),
+			y            = is_phone ? jf32(src, "py", jf32(src, "y", 0.5)) : jf32(src, "y", 0.5),
+			phone_coords = is_phone,
+			double       = op == "double_click" || jbool(src, "double", false),
+			right        = op == "right_click" || jbool(src, "right", false),
+			role         = strings.clone(role, allocator),
+			name         = strings.clone(name, allocator),
+			nth          = nth,
 		}, true, ""
 	case "fill", "type":
 		txt := skills_json_scalar_str(src, "text", "", context.temp_allocator)
@@ -1775,7 +1813,7 @@ skills_step_to_action :: proc(so: json.Object, allocator := context.temp_allocat
 		}, true, ""
 	case "key", "press":
 		k := jstr(src, "key", "Enter")
-		mods := u8(max(0, jint(src, "mods", 0)))
+		mods := parse_mods_value(src)
 		if kv, has_keys := src["keys"]; has_keys {
 			if karr, ok_k := kv.(json.Array); ok_k {
 				for ke in karr {
@@ -1798,7 +1836,10 @@ skills_step_to_action :: proc(so: json.Object, allocator := context.temp_allocat
 			dy = jf32(src, "dy", 360),
 		}, true, ""
 	case "scroll_to":
-		return Act_Scroll_To{}, true, ""
+		return Act_Scroll_To{
+			name        = strings.clone(jstr(src, "name", jstr(src, "text")), allocator),
+			max_scrolls = max(0, jint(src, "max_scrolls", 5)),
+		}, true, ""
 	case "drag":
 		return Act_Drag{
 			x0          = jf32(src, "x0", 0.3),
@@ -1812,12 +1853,18 @@ skills_step_to_action :: proc(so: json.Object, allocator := context.temp_allocat
 			to_name     = strings.clone(jstr(src, "to_name"), allocator),
 		}, true, ""
 	case "swipe":
+		_, has_px0 := src["px0"]
+		_, has_py0 := src["py0"]
+		_, has_px1 := src["px1"]
+		_, has_py1 := src["py1"]
+		pcoords := (has_px0 && has_py0 && has_px1 && has_py1) || jstr(src, "coord_space") == "phone"
 		return Act_Swipe{
-			x0          = jf32(src, "x0", 0.5),
-			y0          = jf32(src, "y0", 0.75),
-			x1          = jf32(src, "x1", 0.5),
-			y1          = jf32(src, "y1", 0.25),
-			duration_ms = u16(max(20, jint(src, "duration_ms", 180))),
+			x0           = pcoords && has_px0 ? jf32(src, "px0", 0.5) : jf32(src, "x0", 0.5),
+			y0           = pcoords && has_py0 ? jf32(src, "py0", 0.75) : jf32(src, "y0", 0.75),
+			x1           = pcoords && has_px1 ? jf32(src, "px1", 0.5) : jf32(src, "x1", 0.5),
+			y1           = pcoords && has_py1 ? jf32(src, "py1", 0.25) : jf32(src, "y1", 0.25),
+			phone_coords = pcoords,
+			duration_ms  = u16(max(20, jint(src, "duration_ms", 180))),
 		}, true, ""
 	case "menu":
 		p := jstr(src, "path", jstr(src, "text"))
@@ -1855,7 +1902,7 @@ skills_step_to_action :: proc(so: json.Object, allocator := context.temp_allocat
 	case "wait":
 		wt := jstr(src, "text")
 		return Act_Wait_Idle{
-			timeout_ms = u16(clamp(jint(src, "duration_ms", len(wt) > 0 ? 5000 : 120), 10, 60_000)),
+			timeout_ms = u16(clamp(jint(src, "ms", jint(src, "duration_ms", len(wt) > 0 ? 5000 : 120)), 10, 60_000)),
 			text       = strings.clone(wt, allocator),
 		}, true, ""
 	case "goto":
@@ -2004,9 +2051,17 @@ skills_run_once :: proc(
 			return false, Skill_Failure{part = "step", index = i, phase = "act", code = "invalid_step", message = aerr}
 		}
 		if has_act {
-			if len(batch) == 0 do batch_start = i
-			append(&batch, act)
-			append(&batch_json, skills_marshal_value(sub, context.temp_allocator))
+			if jbool(so, "optional", false) {
+				// Optional skill step (e.g. dismiss popups or check a button that may not exist):
+				// flush preceding required steps, then run isolated and ignore failures cleanly.
+				if bok, bfail := flush_batch(ctx, surface, agent, &batch, &batch_json, batch_start, false); !bok do return false, bfail
+				opt_batch := [1]Action{act}
+				_ = session_act_batch(ctx.reg, ctx.sm, surface, agent, opt_batch[:], false, context.temp_allocator)
+			} else {
+				if len(batch) == 0 do batch_start = i
+				append(&batch, act)
+				append(&batch_json, skills_marshal_value(sub, context.temp_allocator))
+			}
 		}
 
 		if has_ex {

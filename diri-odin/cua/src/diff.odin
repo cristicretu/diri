@@ -152,8 +152,24 @@ snapshot_find_ref :: proc(snap: ^Ui_Snapshot, ref: u16) -> (^Ui_Node, bool) {
 }
 
 // Semantic selector resolution (stolen from agent-desktop/cua-driver): lets agents act on
-// `{role:"button", name:"Save"}` directly without extra round trips!
+// `{role:"button", name:"Save"}` or OR-alternatives `{name:"Mensajes|Message"}` directly!
 snapshot_find_semantic :: proc(snap: ^Ui_Snapshot, role_str, name_str: string, nth := 0) -> (^Ui_Node, bool) {
+	if snap == nil do return nil, false
+	if strings.index_byte(name_str, '|') >= 0 {
+		for alt in strings.split(name_str, "|", context.temp_allocator) {
+			a := strings.trim_space(alt)
+			if len(a) == 0 do continue
+			if n, ok := snapshot_find_semantic_single(snap, role_str, a, nth); ok {
+				return n, true
+			}
+		}
+		return nil, false
+	}
+	return snapshot_find_semantic_single(snap, role_str, name_str, nth)
+}
+
+@(private = "file")
+snapshot_find_semantic_single :: proc(snap: ^Ui_Snapshot, role_str, name_str: string, nth := 0) -> (^Ui_Node, bool) {
 	if snap == nil do return nil, false
 	want_role, has_role := parse_role_filter(role_str)
 	want_name := strings.to_lower(strings.trim_space(name_str), context.temp_allocator)

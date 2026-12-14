@@ -1,12 +1,16 @@
 package diri
 
+import "core:math"
+import "core:os"
+import "core:strings"
 import "core:testing"
 import "core:time"
 
 // Settings > Notifications: the master switch, "Only when Diri is in the background", the
-// macOS permission (only when it is not on), one sound per event with a preview, and the
-// existing "Read replies aloud". Drawn as its own page so the sound picker can list every
-// system sound instead of the shared six-option select.
+// macOS permission (only when it is not on), one sound per event with an audio-reactive
+// preview, and the existing "Read replies aloud". The sound picker lists Diri's synthesized
+// voices first, separated by a hairline rule from macOS system sounds, and scrolls cleanly
+// inside the Settings dialog.
 
 Notify_Str :: enum {
 	Show,
@@ -79,21 +83,29 @@ notify_str :: proc(loc: Locale, s: Notify_Str) -> string {
 }
 
 NOTIFY_PICK_ROW_H :: f32(28.0)
-NOTIFY_PICK_W :: f32(172.0)
+NOTIFY_PICK_DIV_H :: f32(9.0) // hairline divider between synthesized voices and macOS sounds
+NOTIFY_PICK_PAD   :: f32(6.0)
+NOTIFY_PICK_MAX_H :: f32(385.0) // exact fit for 13 rows + divider + padding (no half-clipped row at scroll 0)
+NOTIFY_PICK_W     :: f32(172.0)
 
 Notify_Settings_View :: struct {
-	master_r:  Rect,
-	bg_r:      Rect,
-	perm_btn:  Rect,
-	speak_r:   Rect,
-	play_r:    [NOTIFY_EVENT_COUNT]Rect,
-	pick_r:    [NOTIFY_EVENT_COUNT]Rect,
-	play_t:    [NOTIFY_EVENT_COUNT]f32, // > 0 while that preview plays
-	menu_open: int, // event whose picker is open, -1 = none
-	menu_r:    Rect,
-	menu_hov:  int,
-	last_draw: time.Tick, // a gap since the last frame means the page was just opened
-	auth:      Notify_Auth, // read once per frame while the page is shown
+	master_r:     Rect,
+	bg_r:         Rect,
+	perm_btn:     Rect,
+	speak_r:      Rect,
+	play_r:       [NOTIFY_EVENT_COUNT]Rect,
+	pick_r:       [NOTIFY_EVENT_COUNT]Rect,
+	play_t:       [NOTIFY_EVENT_COUNT]f32, // > 0 while that preview plays
+	play_dur:     [NOTIFY_EVENT_COUNT]f32, // total duration of current preview
+	play_env:     [NOTIFY_EVENT_COUNT][NOTIFY_ENV_BINS]f32, // real normalized RMS envelope
+	preview_walk: int, // steps through harmonic walk on repeated Finished previews
+	preview_seq:  u32,
+	menu_open:    int, // event whose picker is open, -1 = none
+	menu_r:       Rect,
+	menu_scroll:  f32,
+	menu_hov:     int,
+	last_draw:    time.Tick, // a gap since the last frame means the page was just opened
+	auth:         Notify_Auth, // read once per frame while the page is shown
 }
 
 g_notify_settings := Notify_Settings_View{menu_open = -1}
@@ -111,12 +123,50 @@ notify_perm_line :: proc(master: bool, auth: Notify_Auth) -> (text: Notify_Str, 
 	return
 }
 
+// Content y-offset of item i (0 = None, 1..NOTIFY_SYNTH_COUNT = Diri voices, rest = macOS).
+notify_menu_item_y :: proc(i: int) -> f32 {
+	y := f32(i) * NOTIFY_PICK_ROW_H
+	if i > NOTIFY_SYNTH_COUNT do y += NOTIFY_PICK_DIV_H
+	return y
+}
+
+notify_menu_content_h :: proc() -> f32 {
+	return f32(len(NOTIFY_SOUND_NAMES) + 1) * NOTIFY_PICK_ROW_H + NOTIFY_PICK_DIV_H
+}
+
+notify_menu_max_scroll :: proc(menu_r: Rect) -> f32 {
+	inner_h := max(f32(0), menu_r.h - NOTIFY_PICK_PAD * 2)
+	return max(f32(0), notify_menu_content_h() - inner_h)
+}
+
 notify_menu_rect :: proc(trigger: Rect, dlg: Rect) -> Rect {
-	h := f32(len(NOTIFY_SOUND_NAMES) + 1) * NOTIFY_PICK_ROW_H + 12
+	total := notify_menu_content_h() + NOTIFY_PICK_PAD * 2
+	h := min(total, min(NOTIFY_PICK_MAX_H, max(f32(120), dlg.h - 24)))
 	y := trigger.y + trigger.h + 4
 	y = min(y, dlg.y + dlg.h - h - 12)
 	y = max(y, dlg.y + 12)
 	return Rect{trigger.x, y, trigger.w, h}
+}
+
+// Hit-tests a y coordinate inside the scrolled picker content. Returns -1 on the divider or out of range.
+notify_menu_hit_item :: proc(rel_y: f32) -> int {
+	if rel_y < 0 do return -1
+	div_y := f32(NOTIFY_SYNTH_COUNT + 1) * NOTIFY_PICK_ROW_H
+	if rel_y >= div_y && rel_y < div_y + NOTIFY_PICK_DIV_H do return -1
+	adj := rel_y >= div_y + NOTIFY_PICK_DIV_H ? (rel_y - NOTIFY_PICK_DIV_H) : rel_y
+	i := int(adj / NOTIFY_PICK_ROW_H)
+	if i < 0 || i > len(NOTIFY_SOUND_NAMES) do return -1
+	return i
+}
+
+notify_preview_level :: proc(v: ^Notify_Settings_View, k: int) -> f32 {
+	if k < 0 || k >= NOTIFY_EVENT_COUNT || v.play_t[k] <= 0 || v.play_dur[k] <= 0 do return 0
+	frac := clamp(1.0 - v.play_t[k] / v.play_dur[k], 0.0, 0.9999)
+	pos := frac * f32(NOTIFY_ENV_BINS - 1)
+	i0 := int(pos)
+	i1 := min(NOTIFY_ENV_BINS - 1, i0 + 1)
+	t := pos - f32(i0)
+	return v.play_env[k][i0] * (1 - t) + v.play_env[k][i1] * t
 }
 
 notify_settings_draw :: proc(app: ^App_State, dl: ^Draw_List, pane, dlg: Rect, th: ^Theme, mx, my: f32, live: bool, dt: f32) -> (anim: bool) {
@@ -125,6 +175,7 @@ notify_settings_draw :: proc(app: ^App_State, dl: ^Draw_List, pane, dlg: Rect, t
 	if v.last_draw._nsec == 0 || time.duration_seconds(time.tick_since(v.last_draw)) > 0.5 {
 		diri_os_notify_refresh_status() // a change in System Settings shows up when the page opens
 		v.menu_open = -1
+		v.menu_scroll = 0
 	}
 	v.last_draw = time.tick_now()
 	v.auth = alert_bridge(&g_alerts).auth()
@@ -196,10 +247,24 @@ notify_settings_draw :: proc(app: ^App_State, dl: ^Draw_List, pane, dlg: Rect, t
 				v.play_t[k] = max(0, v.play_t[k] - dt)
 				anim = true
 			}
+			lvl := notify_preview_level(v, k)
 			hov := hit_live && rect_contains(bt, mx, my)
-			if v.play_t[k] > 0 do draw_rect(dl, bt, th.active_fill, bt.h * 0.5)
-			else if hov do draw_rect(dl, bt, th.hover_fill, bt.h * 0.5)
-			draw_ui_icon(dl, .Volume_Max, bt.x + bt.w * 0.5, bt.y + bt.h * 0.5, 13.5, hov || v.play_t[k] > 0 ? th.text : th.text_muted)
+			if v.play_t[k] > 0 {
+				// Audio-reactive hairline ring driven by the real synthesized RMS envelope.
+				if lvl > 0.04 {
+					pad := 1.0 + lvl * 3.8
+					ring_r := Rect{bt.x - pad, bt.y - pad, bt.w + pad * 2, bt.h + pad * 2}
+					ring_col := Color{th.text[0], th.text[1], th.text[2], lvl * 0.34}
+					draw_rect(dl, ring_r, Color{0, 0, 0, 0}, ring_r.h * 0.5, ring_col, 1.0)
+				}
+				fill := th.active_fill
+				fill[3] *= 0.65 + 0.35 * lvl
+				draw_rect(dl, bt, fill, bt.h * 0.5)
+			} else if hov {
+				draw_rect(dl, bt, th.hover_fill, bt.h * 0.5)
+			}
+			icon_sz := f32(13.5) + lvl * 1.2
+			draw_ui_icon(dl, .Volume_Max, bt.x + bt.w * 0.5, bt.y + bt.h * 0.5, icon_sz, hov || v.play_t[k] > 0 ? th.text : th.text_muted)
 			tip(bt, notify_str(loc, .Play), "", 60 + k, !hit_live)
 		}
 		y += 46
@@ -217,29 +282,126 @@ notify_settings_draw :: proc(app: ^App_State, dl: ^Draw_List, pane, dlg: Rect, t
 	if menu {
 		k := v.menu_open
 		v.menu_r = notify_menu_rect(v.pick_r[k], dlg)
+		max_s := notify_menu_max_scroll(v.menu_r)
+		v.menu_scroll = clamp(v.menu_scroll, 0, max_s)
 		draw_surface(dl, v.menu_r, 4, 14.0, th, 2)
+
+		inner := Rect{v.menu_r.x + 2, v.menu_r.y + NOTIFY_PICK_PAD, v.menu_r.w - 4, v.menu_r.h - NOTIFY_PICK_PAD * 2}
+		old_clip := clip_push(dl, inner)
+		defer dl.clip = old_clip
+
+		in_inner := live && rect_contains(inner, mx, my)
 		v.menu_hov = -1
+		base_y := v.menu_r.y + NOTIFY_PICK_PAD - v.menu_scroll
 		for i in 0 ..= len(NOTIFY_SOUND_NAMES) {
-			ir := Rect{v.menu_r.x + 6, v.menu_r.y + 6 + f32(i) * NOTIFY_PICK_ROW_H, v.menu_r.w - 12, NOTIFY_PICK_ROW_H - 2}
-			hov := live && rect_contains(ir, mx, my)
-			if hov {
-				v.menu_hov = i
-				draw_rect(dl, ir, th.hover_fill, ir.h * 0.5)
+			iy := base_y + notify_menu_item_y(i)
+			ir := Rect{v.menu_r.x + 6, iy, v.menu_r.w - 14, NOTIFY_PICK_ROW_H - 2}
+			if ir.y + ir.h >= inner.y && ir.y <= inner.y + inner.h {
+				hov := in_inner && rect_contains(ir, mx, my)
+				if hov {
+					v.menu_hov = i
+					draw_rect(dl, ir, th.hover_fill, ir.h * 0.5)
+				}
+				sel := int(app.notify.sounds[k]) == i
+				lbl := i == 0 ? notify_str(loc, .None) : NOTIFY_SOUND_NAMES[i - 1]
+				draw_text_ellipsized(dl, lbl, ir.x + 12, ir, max(0, ir.w - 34), 13.0, sel || hov ? th.text : th.text_secondary, .Regular)
+				if sel do draw_text_right(dl, "✓", ir, 12, 12.0, th.text_secondary, .Regular)
 			}
-			sel := int(app.notify.sounds[k]) == i
-			lbl := i == 0 ? notify_str(loc, .None) : NOTIFY_SOUND_NAMES[i - 1]
-			draw_text_ellipsized(dl, lbl, ir.x + 12, ir, max(0, ir.w - 34), 13.0, sel || hov ? th.text : th.text_secondary, .Regular)
-			if sel do draw_text_right(dl, "✓", ir, 12, 12.0, th.text_secondary, .Regular)
+		}
+
+		// Hairline divider between Diri synthesized voices and macOS system sounds.
+		div_y := base_y + f32(NOTIFY_SYNTH_COUNT + 1) * NOTIFY_PICK_ROW_H + 4
+		if div_y >= inner.y && div_y <= inner.y + inner.h {
+			draw_rect(dl, Rect{v.menu_r.x + 12, div_y, v.menu_r.w - 24, 1}, th.border)
+		}
+
+		// Subtle scroll thumb when the list overflows the menu height.
+		if max_s > 0.5 {
+			content_h := notify_menu_content_h()
+			thumb_h := max(f32(24), inner.h * (inner.h / content_h))
+			thumb_y := inner.y + (v.menu_scroll / max_s) * (inner.h - thumb_h)
+			thumb_col := Color{th.text_muted[0], th.text_muted[1], th.text_muted[2], 0.35}
+			draw_rect(dl, Rect{v.menu_r.x + v.menu_r.w - 6, thumb_y, 3, thumb_h}, thumb_col, 1.5)
 		}
 	}
 	return
 }
 
+@(private = "file")
+notify_slot_kind :: proc(k: int) -> Alert_Kind {
+	switch k {
+	case 0: return .Finished
+	case 1: return .Failed
+	case 2: return .Needs_Input
+	}
+	return .Finished
+}
+
 notify_settings_play :: proc(app: ^App_State, k: int) {
-	name := notify_sound_name(app.notify.sounds[k])
+	if k < 0 || k >= NOTIFY_EVENT_COUNT do return
+	choice := app.notify.sounds[k]
+	name := notify_sound_name(choice)
 	if len(name) == 0 do return
-	alert_bridge(&g_alerts).play(name)
-	g_notify_settings.play_t[k] = NOTIFY_PREVIEW_SECS
+	v := &g_notify_settings
+	kind := notify_slot_kind(k)
+	br := alert_bridge(&g_alerts)
+
+	if voice, is_synth := notify_sound_voice(choice); is_synth {
+		v.preview_seq += 1
+		seed := v.preview_seq * 2654435761 ~ u32(k + 1) * 1013904223
+		if seed == 0 do seed = 1
+		walk := 0
+		if kind == .Finished {
+			walk = v.preview_walk
+			v.preview_walk = (v.preview_walk + 1) % 4
+		}
+		pcm, dur := notify_synth_render({
+			voice     = voice,
+			kind      = kind,
+			run_secs  = 45,
+			walk_step = walk,
+			seed      = seed,
+		}, context.temp_allocator)
+		notify_synth_envelope(pcm, v.play_env[k][:])
+		v.play_dur[k] = max(dur, 0.35)
+		v.play_t[k] = v.play_dur[k]
+
+		// Play the exact synthesized buffer directly on the OS bridge; route through fake bridges in tests.
+		if br.play_cue == notify_os_play_cue {
+			if len(pcm) >= 2 {
+				_ = diri_os_alert_pcm_play(raw_data(pcm), i32(len(pcm) / 2), NOTIFY_SYNTH_RATE, 1.0)
+			}
+		} else {
+			notify_bridge_play_cue(br, {
+				name      = name,
+				kind      = kind,
+				run_secs  = 45,
+				walk_step = walk,
+				seed      = seed,
+			})
+		}
+		return
+	}
+
+	// macOS system sound: smooth fallback decay curve for the preview ring.
+	notify_bridge_play_cue(br, {name = name, kind = kind})
+	for i in 0 ..< NOTIFY_ENV_BINS {
+		t := f32(i) / f32(NOTIFY_ENV_BINS - 1)
+		v.play_env[k][i] = math.exp(-t * 3.8)
+	}
+	v.play_dur[k] = NOTIFY_PREVIEW_SECS
+	v.play_t[k] = NOTIFY_PREVIEW_SECS
+}
+
+// Scrolls the open sound picker; returns true when consumed.
+notify_settings_scroll :: proc(app: ^App_State, x, y, dy: f32) -> bool {
+	if app.settings_tab != 4 do return false
+	v := &g_notify_settings
+	if v.menu_open < 0 do return false
+	if rect_contains(v.menu_r, x, y) {
+		v.menu_scroll = clamp(v.menu_scroll - dy, 0, notify_menu_max_scroll(v.menu_r))
+	}
+	return true
 }
 
 notify_settings_click :: proc(app: ^App_State, x, y: f32) -> bool {
@@ -247,15 +409,17 @@ notify_settings_click :: proc(app: ^App_State, x, y: f32) -> bool {
 	if v.menu_open >= 0 {
 		k := v.menu_open
 		if rect_contains(v.menu_r, x, y) {
-			i := int((y - v.menu_r.y - 6) / NOTIFY_PICK_ROW_H)
-			if i >= 0 && i <= len(NOTIFY_SOUND_NAMES) {
+			rel_y := y - (v.menu_r.y + NOTIFY_PICK_PAD) + v.menu_scroll
+			if i := notify_menu_hit_item(rel_y); i >= 0 {
 				app.notify.sounds[k] = u8(i)
 				v.menu_open = -1
+				v.menu_scroll = 0
 				notify_settings_play(app, k)
 				persist_prefs_to_daemon(app)
 			}
 		} else {
 			v.menu_open = -1
+			v.menu_scroll = 0
 		}
 		return true // a click outside only closes the picker
 	}
@@ -281,11 +445,15 @@ notify_settings_click :: proc(app: ^App_State, x, y: f32) -> bool {
 	}
 	for k in 0 ..< NOTIFY_EVENT_COUNT {
 		if v.play_r[k].w > 0 && rect_contains(v.play_r[k], x, y) {
-			if v.play_t[k] <= 0 do notify_settings_play(app, k)
+			notify_settings_play(app, k)
 			return true
 		}
 		if rect_contains(v.pick_r[k], x, y) {
 			v.menu_open = k
+			// Scroll the picker so the currently selected choice is visible.
+			sel := int(app.notify.sounds[k])
+			sel_y := notify_menu_item_y(sel)
+			v.menu_scroll = max(f32(0), sel_y - NOTIFY_PICK_ROW_H * 4)
 			return true
 		}
 	}
@@ -296,6 +464,7 @@ notify_settings_click :: proc(app: ^App_State, x, y: f32) -> bool {
 notify_settings_escape :: proc(app: ^App_State) -> bool {
 	if app.settings_tab != 4 || g_notify_settings.menu_open < 0 do return false
 	g_notify_settings.menu_open = -1
+	g_notify_settings.menu_scroll = 0
 	return true
 }
 
@@ -321,5 +490,90 @@ test_notify_menu_stays_inside_dialog :: proc(t: ^testing.T) {
 	r := notify_menu_rect(Rect{700, 500, 172, 34}, dlg)
 	testing.expect(t, r.y + r.h <= dlg.y + dlg.h - 12)
 	testing.expect(t, r.y >= dlg.y + 12)
-	testing.expect_value(t, r.h, f32(15) * NOTIFY_PICK_ROW_H + 12)
+	testing.expect_value(t, r.h, NOTIFY_PICK_MAX_H)
+	testing.expect(t, notify_menu_max_scroll(r) > 0, "menu scrolls to reach macOS system sounds")
+	// Divider gap returns -1; items before and after map cleanly.
+	testing.expect_value(t, notify_menu_hit_item(4), 0) // None
+	testing.expect_value(t, notify_menu_hit_item(NOTIFY_PICK_ROW_H + 4), 1) // Diri Glass
+	div_y := f32(NOTIFY_SYNTH_COUNT + 1) * NOTIFY_PICK_ROW_H
+	testing.expect_value(t, notify_menu_hit_item(div_y + 2), -1) // divider
+	testing.expect_value(t, notify_menu_hit_item(div_y + NOTIFY_PICK_DIV_H + 4), NOTIFY_SYNTH_COUNT + 1) // Basso
+}
+
+@(test)
+test_notify_picker_and_preview_interaction :: proc(t: ^testing.T) {
+	when !HAS_SOUNDS do return
+	saved := g_notify_settings
+	defer g_notify_settings = saved
+	defer free_all(context.temp_allocator)
+	if !testing.expect(t, diri_os_headless_init(2.0, 1.0), "Metal headless") do return
+
+	app := new(App_State)
+	defer free(app)
+	app.dark_mode = true
+	app.alerts_on = true
+	app.notify.sounds = NOTIFY_DEFAULT_SOUNDS
+	app.settings_tab = 4
+	th := theme_dark()
+
+	cap_q: i32
+	quads := diri_os_headless_quad_buf(&cap_q)
+	w, h := f32(960), f32(656)
+	dlg := Rect{0, 0, w, h}
+	pane := Rect{210, 0, w - 210, h}
+	bg := th.surfaces[1]
+	bg[3] = 1
+
+	draw_one :: proc(app: ^App_State, quads: [^]Quad, cap_q: i32, pane, dlg: Rect, th: ^Theme, mx, my, dt: f32) -> (qc: i32, anim: bool) {
+		dl := Draw_List{quads = quads, cap = cap_q}
+		draw_rect(&dl, dlg, th.surfaces[1], 14)
+		anim = notify_settings_draw(app, &dl, pane, dlg, th, mx, my, true, dt)
+		return dl.count, anim
+	}
+
+	g_notify_settings = Notify_Settings_View{menu_open = -1}
+	_, _ = draw_one(app, quads, cap_q, pane, dlg, &th, 0, 0, 1.0 / 60)
+
+	// Click Finished preview button: populates real RMS envelope and animates.
+	pb := g_notify_settings.play_r[0]
+	testing.expect(t, pb.w > 0, "play button laid out")
+	testing.expect(t, notify_settings_click(app, pb.x + pb.w * 0.5, pb.y + pb.h * 0.5))
+	testing.expect(t, g_notify_settings.play_t[0] > 0.3, "preview timer armed from synth duration")
+	_, anim := draw_one(app, quads, cap_q, pane, dlg, &th, pb.x + 2, pb.y + 2, 0.08)
+	testing.expect(t, anim, "preview animates while playing")
+	testing.expect(t, notify_preview_level(&g_notify_settings, 0) > 0.05, "live RMS envelope drives ring")
+
+	// Open the Needs you sound picker, scroll slightly, verify menu geometry and Esc close.
+	pk := g_notify_settings.pick_r[2]
+	testing.expect(t, notify_settings_click(app, pk.x + 20, pk.y + 10))
+	testing.expect_value(t, g_notify_settings.menu_open, 2)
+	qc, _ := draw_one(app, quads, cap_q, pane, dlg, &th, pk.x + 20, g_notify_settings.menu_r.y + 42, 0.016)
+	testing.expect(t, notify_settings_scroll(app, g_notify_settings.menu_r.x + 20, g_notify_settings.menu_r.y + 20, -60))
+	testing.expect(t, g_notify_settings.menu_scroll > 0, "wheel scrolls the sound picker")
+	// Reset scroll to top so the snapshot shows Diri voices + divider + top macOS sounds.
+	g_notify_settings.menu_scroll = 0
+	qc, _ = draw_one(app, quads, cap_q, pane, dlg, &th, pk.x + 20, g_notify_settings.menu_r.y + 42, 0.016)
+	if png, has_png := os_lookup_env_t("DIRI_SETTINGS_PNG"); has_png {
+		_ = diri_os_headless_render_png(fmt_cstr_t(png, "/notify-picker-dark.png"), qc, w, h, &bg[0])
+		th_l := theme_light()
+		bg_l := th_l.surfaces[1]
+		bg_l[3] = 1
+		app.dark_mode = false
+		qc_l, _ := draw_one(app, quads, cap_q, pane, dlg, &th_l, pk.x + 20, g_notify_settings.menu_r.y + 42, 0.0)
+		_ = diri_os_headless_render_png(fmt_cstr_t(png, "/notify-picker-light.png"), qc_l, w, h, &bg_l[0])
+	}
+	testing.expect(t, notify_settings_escape(app), "Esc closes the picker")
+	testing.expect_value(t, g_notify_settings.menu_open, -1)
+}
+
+@(private = "file")
+os_lookup_env_t :: proc(key: string) -> (string, bool) {
+	v, ok := os.lookup_env(key, context.temp_allocator)
+	return v, ok
+}
+
+@(private = "file")
+fmt_cstr_t :: proc(a, b: string) -> cstring {
+	s := strings.concatenate({a, b}, context.temp_allocator)
+	return strings.clone_to_cstring(s, context.temp_allocator)
 }

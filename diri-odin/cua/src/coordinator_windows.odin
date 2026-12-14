@@ -284,3 +284,8 @@ coord_browser_has_other_clients :: proc(profile_dir: string) -> bool {
 	}
 	return false
 }
+
+coord_wait_stdin_ready :: proc(timeout_ms: i32) -> i32 {
+	_ = timeout_ms
+	return 1
+}

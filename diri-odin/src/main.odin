@@ -5072,6 +5072,9 @@ app_frame :: proc "c" (
 				_ = events_view_handle_scroll(&g_app.events_view, ev.x, ev.y, ev.dy)
 				continue
 			}
+			if top, has_top := behavior_top_overlay(&g_app.beh); has_top && top.id == ID_SETTINGS_DIALOG && notify_settings_scroll(&g_app, ev.x, ev.y, ev.dy) {
+				continue
+			}
 			if top, has_top := behavior_top_overlay(&g_app.beh); has_top && top.id == ID_SETTINGS_DIALOG && settings_tab_scrolls(g_app.settings_tab) {
 				g_vp := settings_general_vp(set_g.pane_r)
 				if rect_contains(g_vp, ev.x, ev.y) {

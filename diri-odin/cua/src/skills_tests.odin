@@ -347,6 +347,53 @@ test_passive_repetition_auto_detect_and_save :: proc(t: ^testing.T) {
 }
 
 @(test)
+test_skills_auto_detect_varying_click_target_outreach :: proc(t: ^testing.T) {
+	reg: Surface_Registry
+	sm: Session_Manager
+	eng: Skill_Engine
+	ctx, root := skills_test_setup("outreach", &reg, &sm, &eng)
+	defer {
+		delete(ctx.last_surface)
+		skills_destroy(&eng)
+		session_manager_destroy(&sm)
+		registry_destroy(&reg)
+		skills_rm_rf(root)
+	}
+
+	// Add two creator buttons alongside the existing message/Save controls so varying
+	// click targets (creator handles) + varying DM text are auto-detected together.
+	tt_nodes := [5]Ui_Node{
+		{role = .Button,     label = "creator_alice", bounds = {0.1, 0.1, 0.3, 0.05}, flags = {.Enabled}, native_id = 1},
+		{role = .Button,     label = "creator_bob",   bounds = {0.1, 0.2, 0.3, 0.05}, flags = {.Enabled}, native_id = 2},
+		{role = .Button,     label = "creator_carol", bounds = {0.1, 0.3, 0.3, 0.05}, flags = {.Enabled}, native_id = 3},
+		{role = .Button,     label = "Mensajes",      bounds = {0.5, 0.3, 0.2, 0.05}, flags = {.Enabled}, native_id = 4},
+		{role = .Text_Field, label = "Mensaje",       bounds = {0.1, 0.8, 0.7, 0.05}, flags = {.Enabled, .Editable}, native_id = 5},
+	}
+	registry_add_mock(&reg, "mock:tiktok", .Mock_Surface, "Device Hub", "com.apple.dt.Devices", tt_nodes[:])
+
+	// Run 2 outreach drafts with different creator click targets and different messages.
+	p1, e1 := skills_test_call(&ctx, "cua_act", `{"surface":"mock:tiktok","actions":[{"op":"click","name":"creator_alice"},{"op":"click","name":"Mensajes"},{"op":"type","name":"Mensaje","text":"Hey Alice!"}]}`)
+	testing.expect(t, !e1, p1)
+	p2, e2 := skills_test_call(&ctx, "cua_act", `{"surface":"mock:tiktok","actions":[{"op":"click","name":"creator_bob"},{"op":"click","name":"Mensajes"},{"op":"type","name":"Mensaje","text":"Hey Bob!"}]}`)
+	testing.expect(t, !e2, p2)
+	testing.expect(t, strings.contains(p2, "skill_detected"), p2)
+
+	det, derr := skills_test_call(&ctx, "cua_skills", `{"action":"detected"}`)
+	testing.expect(t, !derr, det)
+	testing.expect(t, strings.contains(det, `"name":"target"`), det)
+	testing.expect(t, strings.contains(det, `"name":"mensaje"`), det)
+
+	sv, serr := skills_test_call(&ctx, "cua_skills", `{"action":"save_detected","name":"tiktok_outreach","verify":"none"}`)
+	testing.expect(t, !serr, sv)
+	testing.expect(t, strings.contains(sv, `"saved":true`), sv)
+
+	// Zero-LLM replay on creator_carol!
+	rp, rerr := skills_test_call(&ctx, "cua_skills", `{"action":"run","app":"com.apple.dt.Devices","skill":"tiktok_outreach","args":{"target":"creator_carol","mensaje":"Hey Carol!"}}`)
+	testing.expect(t, !rerr, rp)
+	testing.expect(t, strings.contains(rp, `"ok":true`), rp)
+}
+
+@(test)
 test_passive_diff_inline_ref_resolution :: proc(t: ^testing.T) {
 	eng: Skill_Engine
 	defer skills_auto_destroy(&eng)
@@ -379,4 +426,48 @@ test_self_healing_semantic_match :: proc(t: ^testing.T) {
 
 	n2, ok2 := snapshot_find_semantic(&snap, "button", "Create Issue", 0)
 	testing.expect(t, ok2 && n2 != nil && n2.ref == 2, "Create Issue should self-heal to Submit Issue")
+}
+
+@(test)
+test_skills_optional_step_and_phone_coords :: proc(t: ^testing.T) {
+	reg: Surface_Registry
+	sm: Session_Manager
+	eng: Skill_Engine
+	ctx, root := skills_test_setup("optional_phone", &reg, &sm, &eng)
+	defer {
+		delete(ctx.last_surface)
+		skills_destroy(&eng)
+		session_manager_destroy(&sm)
+		registry_destroy(&reg)
+		skills_rm_rf(root)
+	}
+
+	nodes := [3]Ui_Node{
+		{role = .Button,     label = "creator_es", bounds = {0.1, 0.2, 0.3, 0.05}, flags = {.Enabled}, native_id = 1},
+		{role = .Button,     label = "Mensajes",   bounds = {0.5, 0.3, 0.2, 0.05}, flags = {.Enabled}, native_id = 2},
+		{role = .Text_Field, label = "Mensaje",    bounds = {0.1, 0.8, 0.7, 0.05}, flags = {.Enabled, .Editable}, native_id = 3},
+	}
+	registry_add_mock(&reg, "mock:tt_opt", .Mock_Surface, "Device Hub", "com.apple.dt.Devices", nodes[:])
+
+	// Save a skill using phone-relative px/py, scroll_to(name), and an optional popup dismissal.
+	save_req := `{"action":"save","verify":"none","skill":{` +
+		`"name":"dm_creator_es",` +
+		`"goal":"Draft Spanish DM with optional popup dismiss",` +
+		`"app":{"bundle_id":"com.apple.dt.Devices","name":"Device Hub"},` +
+		`"params":[{"name":"creator","type":"string"},{"name":"message","type":"string"}],` +
+		`"steps":[` +
+			`{"op":"click","name":"Dismiss Upsell","optional":true},` +
+			`{"op":"click","name":"{creator}"},` +
+			`{"op":"click","px":0.55,"py":0.32},` +
+			`{"op":"type","name":"Mensaje","text":"{message}"}` +
+		`]` +
+	`}}`
+	sp, serr := skills_test_call(&ctx, "cua_skills", save_req)
+	testing.expect(t, !serr, sp)
+	testing.expect(t, strings.contains(sp, `"saved":true`), sp)
+
+	// Replaying must silently skip the absent optional popup and succeed!
+	rp, rerr := skills_test_call(&ctx, "cua_skills", `{"action":"run","app":"com.apple.dt.Devices","skill":"dm_creator_es","args":{"creator":"creator_es","message":"¡Hola! ¿Te interesa una colaboración?"}}`)
+	testing.expect(t, !rerr, rp)
+	testing.expect(t, strings.contains(rp, `"ok":true`), rp)
 }
