@@ -129,8 +129,9 @@ Diff_View :: struct {
 	code_x:     f32, // unified: x where code starts; split: left half code x
 	half_w:     f32,
 	gutter_w:   f32,
-	tab_r:      [3]Rect,
+	tab_r:      [4]Rect,
 	layout_r:   [2]Rect,
+	find_btn_r: Rect,
 	refresh_r:  Rect,
 	send_r:     Rect,
 	edit_ok_r:  Rect,
@@ -152,15 +153,28 @@ g_dv: Diff_View
 diff_view_cwd :: proc() -> string { return string(g_dv.cwd[:g_dv.cwd_len]) }
 diff_view_tid :: proc() -> string { return string(g_dv.tid[:g_dv.tid_len]) }
 
+diff_view_has_active_text_field :: proc() -> bool {
+	if g_dv.mode == .Files do return false
+	return g_dv.editing || (g_df.open && g_df.focused) || g_dga.mode != .None
+}
+
+diff_view_active_text_field :: proc() -> (f: ^Text_Field, ctx_key: i64, allow_newlines: bool) {
+	if g_dga.mode != .None do return &g_dga.input, -5, false
+	if g_df.open && g_df.focused do return &g_df.field, -4, false
+	return &g_dv.edit_field, -3, true
+}
+
 diff_view_shows :: proc(r: ^Diff_Result) -> bool {
 	return r != nil && g_dv.res == r
 }
 
 // Cache hook: a result for some key was (re)loaded.
 diff_view_on_result :: proc(old, r: ^Diff_Result) {
+	if g_dv.scope == .Commits do return
 	if g_dv.res != nil && g_dv.res == old {
 		g_dv.res = r
 		g_dv.dirty = true
+		diff_find_invalidate(&g_df)
 		return
 	}
 	if g_dv.res == nil && r.scope == g_dv.scope && r.cwd == diff_view_cwd() && r.tid == diff_key_tid(r.scope, diff_view_tid()) {
@@ -168,6 +182,7 @@ diff_view_on_result :: proc(old, r: ^Diff_Result) {
 		g_dv.dirty = true
 		g_dv.scroll.offset = 0
 		g_dv.list.offset = 0
+		diff_find_invalidate(&g_df)
 	}
 }
 
@@ -178,18 +193,28 @@ diff_view_retarget :: proc(cwd, tid: string, scope: Diff_Scope) {
 	ws_set(g_dv.tid[:], &g_dv.tid_len, tid)
 	g_dv.scope = scope
 	if !same {
-		g_dv.res = diff_cache_get(cwd, tid, scope)
+		if scope == .Commits {
+			g_dv.res = string(g_dc.cwd[:g_dc.cwd_len]) == cwd ? g_dc.res : nil
+		} else {
+			g_dv.res = diff_cache_get(cwd, tid, scope)
+		}
 		g_dv.scroll.offset = 0
 		g_dv.list.offset = 0
 		g_dv.hscroll = 0
 		g_dv.sel = {}
 		g_dv.editing = false
 		g_dv.dirty = true
+		diff_find_invalidate(&g_df)
 		kb: [192]u8
 		diff_comments_load(&g_diff_comments, diff_comments_key(tid, cwd, kb[:]))
 		if g_dv.mode == .Files do fv_index_request(cwd)
 	}
-	diff_request(cwd, tid, scope, urgent = true)
+	if scope == .Commits {
+		diff_commits_request(cwd)
+	} else {
+		diff_request(cwd, tid, scope, urgent = true)
+	}
+	diff_git_status_request(cwd)
 }
 
 diff_view_set_scope :: proc(scope: Diff_Scope) {
@@ -281,7 +306,12 @@ diff_view_track_source :: proc(app: ^App_State) {
 	running := false
 	if st := app_store_thread_for_agent(app, si); st != nil do running = thread_working(st)
 	if g_dv.src_running && !running {
-		diff_request(diff_view_cwd(), diff_view_tid(), g_dv.scope, urgent = true)
+		if g_dv.scope == .Commits {
+			diff_commits_request(diff_view_cwd())
+		} else {
+			diff_request(diff_view_cwd(), diff_view_tid(), g_dv.scope, urgent = true)
+		}
+		diff_git_status_request(diff_view_cwd())
 		if g_dv.mode == .Files do fv_after_files_changed()
 	}
 	g_dv.src_running = running
@@ -856,19 +886,19 @@ diff_view_draw_header :: proc(dl: ^Draw_List, th: ^Theme, right, y, h, mx, my: f
 		v.tab_r = {}
 		return right
 	}
-	tabs := [3]string{"Last turn", "Uncommitted", "Branch"}
+	tabs := [4]string{"Last turn", "Uncommitted", "Branch", "Commits"}
 	pad: f32 = 3
-	ws: [3]f32
+	ws: [4]f32
 	total: f32 = pad * 2
-	for i in 0 ..< 3 {
-		ws[i] = measure_text(tabs[i], 12.0, .Regular) + 18
+	for i in 0 ..< 4 {
+		ws[i] = measure_text(tabs[i], 12.0, .Regular) + 16
 		total += ws[i]
 	}
 	ch: f32 = 26
 	r := Rect{right - total, y + (h - ch) * 0.5, total, ch}
 	draw_rect(dl, r, th.hover_fill, ch * 0.5, th.border, 1.0)
 	x := r.x + pad
-	for i in 0 ..< 3 {
+	for i in 0 ..< 4 {
 		tr := Rect{x, r.y + pad, ws[i], ch - pad * 2}
 		v.tab_r[i] = tr
 		sel := Diff_Scope(i) == v.scope
@@ -1016,7 +1046,12 @@ diff_view_draw :: proc(dl: ^Draw_List, th: ^Theme, app: ^App_State, pane: Rect, 
 	defer dl.clip = old_clip
 
 	// Pick up a result that landed for the current key.
-	if v.res == nil && v.cwd_len > 0 {
+	if v.scope == .Commits {
+		if v.res == nil && g_dc.res != nil && g_dc.res.cwd == diff_view_cwd() {
+			v.res = g_dc.res
+			v.dirty = true
+		}
+	} else if v.res == nil && v.cwd_len > 0 {
 		if r := diff_cache_get(diff_view_cwd(), diff_view_tid(), v.scope); r != nil {
 			v.res = r
 			v.dirty = true
@@ -1024,29 +1059,36 @@ diff_view_draw :: proc(dl: ^Draw_List, th: ^Theme, app: ^App_State, pane: Rect, 
 	}
 	v.mode_r = {}
 	if v.mode == .Files {
-		v.list_r, v.body_r, v.refresh_r, v.send_r, v.plus_r = {}, {}, {}, {}, {}
+		v.list_r, v.body_r, v.refresh_r, v.find_btn_r, v.send_r, v.plus_r = {}, {}, {}, {}, {}, {}
 		v.layout_r = {}
+		g_dc.list_r, g_dc.bar_prev_r, g_dc.bar_next_r = {}, {}, {}
+		g_dga.bar_r = {}
 		return dv_draw_files(dl, th, app, pane, mx, my, focused, blocked, dt, out_ime_rect)
 	}
 	fv_clear_geometry()
-	loading := v.cwd_len > 0 && diff_is_loading(diff_view_cwd(), diff_view_tid(), v.scope)
+	loading := v.cwd_len > 0 && (v.scope == .Commits ? diff_commits_loading() : diff_is_loading(diff_view_cwd(), diff_view_tid(), v.scope))
 	nfiles := v.res != nil && len(v.res.err) == 0 ? len(v.res.patch.files) : 0
 
 	// Side list (when there is room), full height with the mode tabs on top.
 	list_w: f32 = pane.w >= 720 ? clamp(math.floor(pane.w * 0.26), 210, 300) : 0
 	right := Rect{pane.x + list_w + (list_w > 0 ? 1 : 0), pane.y, pane.w - list_w - (list_w > 0 ? 1 : 0), pane.h}
 	v.list_r = {}
+	g_dc.list_r, g_dc.bar_prev_r, g_dc.bar_next_r = {}, {}, {}
 	if list_w > 0 {
 		sr := Rect{pane.x, pane.y, list_w, pane.h}
 		draw_rect(dl, Rect{sr.x + sr.w, sr.y, 1, sr.h}, th.border)
 		_ = dv_draw_mode_tabs(dl, th, v, Rect{sr.x, sr.y, sr.w, DIFF_TOOLBAR_H}, mx, my, blocked, nfiles)
 		draw_rect(dl, Rect{sr.x, sr.y + DIFF_TOOLBAR_H - 1, sr.w, 1}, th.border)
+		if v.scope == .Commits {
+			lr := Rect{pane.x, pane.y + DIFF_TOOLBAR_H + 4, list_w, max(0, pane.h - DIFF_TOOLBAR_H - 10)}
+			anim |= diff_commits_draw_list(dl, th, lr, mx, my, blocked, dt)
+		}
 	}
 
 	// Toolbar
 	tb := Rect{right.x, right.y, right.w, DIFF_TOOLBAR_H}
 	draw_rect(dl, Rect{tb.x, tb.y + tb.h - 1, tb.w, 1}, th.border)
-	// Right side: refresh, layout switch, send comments.
+	// Right side: refresh, find, layout switch, send comments.
 	rx := right.x + right.w - 12
 	v.refresh_r = Rect{rx - 26, tb.y + (tb.h - 26) * 0.5, 26, 26}
 	rx -= 26
@@ -1058,6 +1100,15 @@ diff_view_draw :: proc(dl: ^Draw_List, th: ^Theme, app: ^App_State, pane: Rect, 
 		if hov do draw_rect(dl, v.refresh_r, th.hover_fill, 7)
 		draw_ui_icon(dl, .Refresh_Cw_01, v.refresh_r.x + 13, v.refresh_r.y + 13, 13, hov ? th.text : th.text_muted)
 		tip_hov(hov, v.refresh_r, tip_tr(.Tip_Refresh))
+	}
+	rx -= 4
+	v.find_btn_r = Rect{rx - 26, tb.y + (tb.h - 26) * 0.5, 26, 26}
+	rx -= 26
+	{
+		fhov := !blocked && rect_contains(v.find_btn_r, mx, my)
+		if g_df.open || fhov do draw_rect(dl, v.find_btn_r, g_df.open ? th.active_fill : th.hover_fill, 7)
+		draw_ui_icon(dl, .Search_Md, v.find_btn_r.x + 13, v.find_btn_r.y + 13, 13, g_df.open || fhov ? th.text : th.text_muted)
+		tip_hov(fhov, v.find_btn_r, tip_tr(.Tip_Diff_Find), "⌘F")
 	}
 	rx -= 8
 	lbls := [2]string{"Unified", "Split"}
@@ -1106,23 +1157,40 @@ diff_view_draw :: proc(dl: ^Draw_List, th: ^Theme, app: ^App_State, pane: Rect, 
 	}
 	dl.clip = lold_tb
 
-	content := Rect{right.x, right.y + DIFF_TOOLBAR_H, right.w, max(0, right.h - DIFF_TOOLBAR_H)}
+	git_h := diff_git_bar_height(diff_view_tid())
+	git_r := Rect{right.x, right.y + right.h - git_h, right.w, git_h}
+	content_y := right.y + DIFF_TOOLBAR_H
+	if v.scope == .Commits && list_w == 0 && g_dc.log != nil && len(g_dc.log.commits) > 0 {
+		cb_r := Rect{right.x, content_y, right.w, DIFF_COMMIT_BAR_H}
+		diff_commits_draw_narrow_bar(dl, th, cb_r, mx, my, blocked)
+		content_y += DIFF_COMMIT_BAR_H
+	}
+	content := Rect{right.x, content_y, right.w, max(0, right.y + right.h - git_h - content_y)}
 	if v.res == nil {
-		draw_text_center(dl, v.cwd_len == 0 ? "No work tree" : "Loading…", content, 12.5, th.text_muted)
+		msg := v.cwd_len == 0 ? "No work tree" : "Loading…"
+		if v.scope == .Commits && g_dc.log != nil && !diff_commits_loading() {
+			msg = len(g_dc.log.err) > 0 ? g_dc.log.err : (len(g_dc.log.commits) == 0 ? "No commits yet" : "Select a commit")
+		}
+		draw_text_center(dl, msg, content, 12.5, th.text_muted)
+		if git_h > 0 do anim |= diff_git_draw_bar(dl, th, app, git_r, diff_view_tid(), mx, my, focused, blocked, out_ime_rect)
+		else do g_dga.bar_r = {}
 		return anim
 	}
 	if len(v.res.err) > 0 || len(v.res.patch.files) == 0 {
 		draw_text_center(dl, len(v.res.err) > 0 ? v.res.err : "No changes", content, 12.5, th.text_muted)
+		if git_h > 0 do anim |= diff_git_draw_bar(dl, th, app, git_r, diff_view_tid(), mx, my, focused, blocked, out_ime_rect)
+		else do g_dga.bar_r = {}
 		return anim
 	}
 
 	body := content
 	if v.dirty || abs(v.built_w - body.w) > 0.5 do diff_view_build_rows(v, body.w)
 	v.body_r = body
+	diff_find_refresh(&g_df, v)
 	p := &v.res.patch
 	first_vis := diff_first_visible_row(v.row_y[:], v.scroll.offset)
 	cur_file := len(v.rows) > 0 ? int(v.rows[first_vis].file) : 0
-	if list_w > 0 {
+	if list_w > 0 && v.scope != .Commits {
 		lr := Rect{pane.x, pane.y + DIFF_TOOLBAR_H + 4, list_w, pane.h - DIFF_TOOLBAR_H - 10}
 		v.list_r = lr
 		dv_ctree_refresh(v)
@@ -1240,6 +1308,7 @@ diff_view_draw :: proc(dl: ^Draw_List, th: ^Theme, app: ^App_State, pane: Rect, 
 				draw_text_ellipsized(dl, "No newline at end of file", code_x, r, code_w, 11.0, th.text_muted, .Regular)
 			} else {
 				if len(sign) > 0 do draw_text(dl, sign, body.x + gutter + 2, y + rh * 0.5 + DIFF_CODE_PT * 0.35, DIFF_CODE_PT, sign_col, .Mono)
+				if g_df.open do diff_find_draw_line_hits(dl, &g_df, row.a, ln.text, code_x, y, code_w, rh, v.hscroll, mw)
 				toks, words := dv_line_spans(p, ln)
 				dv_draw_code(dl, th, &dc, ln.text, toks, words, word_bg, code_x, y, code_w, rh, v.hscroll, mw, th.text)
 			}
@@ -1287,6 +1356,7 @@ diff_view_draw :: proc(dl: ^Draw_List, th: ^Theme, app: ^App_State, pane: Rect, 
 				if in_sel && u8(side) == v.sel.side do draw_rect(dl, hr, dc.sel_bg)
 				dv_draw_num(dl, side == 0 ? ln.old_no : ln.new_no, hx + 8 + nw, y, rh, th.text_muted)
 				if len(sign) > 0 do draw_text(dl, sign, hx + gutter + 2, y + rh * 0.5 + DIFF_CODE_PT * 0.35, DIFF_CODE_PT, sign_col, .Mono)
+				if g_df.open do diff_find_draw_line_hits(dl, &g_df, li, ln.text, hx + gutter + sign_w, y, half - gutter - sign_w - 8, rh, v.hscroll, mw)
 				toks, words := dv_line_spans(p, ln)
 				dv_draw_code(dl, th, &dc, ln.text, toks, words, word_bg, hx + gutter + sign_w, y, half - gutter - sign_w - 8, rh, v.hscroll, mw, th.text)
 			}
@@ -1363,7 +1433,10 @@ diff_view_draw :: proc(dl: ^Draw_List, th: ^Theme, app: ^App_State, pane: Rect, 
 	if p.truncated {
 		draw_text_right(dl, "Diff cut off at 16 MB", Rect{body.x, body.y + body.h - 22, body.w, 20}, 24, 11.0, th.text_muted)
 	}
+	if g_df.open do diff_find_draw_bar(dl, th, app, &g_df, body, mx, my, focused, blocked, out_ime_rect)
 	anim |= draw_overlay_scrollbar(dl, body, &v.scroll, mx, my, th, dt)
+	if git_h > 0 do anim |= diff_git_draw_bar(dl, th, app, git_r, diff_view_tid(), mx, my, focused, blocked, out_ime_rect)
+	else do g_dga.bar_r = {}
 	return anim
 }
 
@@ -1476,7 +1549,9 @@ diff_view_event :: proc(app: ^App_State, ev: Event) -> bool {
 	#partial switch ev.kind {
 	case .Scroll:
 		if !in_pane do return false
-		if rect_contains(v.list_r, ev.x, ev.y) {
+		if v.scope == .Commits && g_dc.list_r.w > 0 && rect_contains(g_dc.list_r, ev.x, ev.y) {
+			scroll_area_wheel(&g_dc.scroll, ev.dy, g_dc.list_r.h)
+		} else if rect_contains(v.list_r, ev.x, ev.y) {
 			scroll_area_wheel(&v.list, ev.dy, v.list_r.h)
 		} else {
 			scroll_area_wheel(&v.scroll, ev.dy, v.body_r.h)
@@ -1497,10 +1572,26 @@ diff_view_event :: proc(app: ^App_State, ev: Event) -> bool {
 		if !focused {
 			diff_view_focus(app, di)
 		}
+		if diff_git_mouse_down(diff_view_cwd(), diff_view_tid(), ev.x, ev.y) {
+			g_df.focused = false
+			return true
+		}
+		if diff_find_mouse_down(&g_df, v, ev.x, ev.y) do return true
 		if scroll_area_pointer_down(&v.scroll, v.body_r, ev.x, ev.y) do return true
 		if v.list_r.w > 0 && scroll_area_pointer_down(&v.list, v.list_r, ev.x, ev.y) do return true
+		if v.scope == .Commits && g_dc.list_r.w > 0 && scroll_area_pointer_down(&g_dc.scroll, g_dc.list_r, ev.x, ev.y) do return true
 		if rect_contains(v.refresh_r, ev.x, ev.y) {
-			diff_request(diff_view_cwd(), diff_view_tid(), v.scope, urgent = true)
+			if v.scope == .Commits {
+				diff_commits_request(diff_view_cwd())
+			} else {
+				diff_request(diff_view_cwd(), diff_view_tid(), v.scope, urgent = true)
+			}
+			diff_git_status_request(diff_view_cwd())
+			return true
+		}
+		if v.find_btn_r.w > 0 && rect_contains(v.find_btn_r, ev.x, ev.y) {
+			if g_df.open do diff_find_close(&g_df)
+			else do diff_find_open(&g_df, v)
 			return true
 		}
 		for r, i in v.layout_r {
@@ -1516,7 +1607,12 @@ diff_view_event :: proc(app: ^App_State, ev: Event) -> bool {
 			dv_send_comments(app, v)
 			return true
 		}
+		if v.scope == .Commits {
+			if diff_commits_click_list(ev.x, ev.y) do return true
+			if diff_commits_click_narrow_bar(ev.x, ev.y) do return true
+		}
 		if v.res == nil do return true
+		g_df.focused = false
 		if v.list_r.w > 0 && rect_contains(v.list_r, ev.x, ev.y) {
 			i := int((ev.y - v.list_r.y + v.list.offset) / FV_ROW_H)
 			if i >= 0 && i < len(v.crows) {
@@ -1637,6 +1733,10 @@ diff_view_event :: proc(app: ^App_State, ev: Event) -> bool {
 			_ = scroll_area_pointer_move(&v.list, v.list_r, ev.y)
 			return true
 		}
+		if g_dc.scroll.dragging {
+			_ = scroll_area_pointer_move(&g_dc.scroll, g_dc.list_r, ev.y)
+			return true
+		}
 		if v.sel.dragging && app.mouse_down {
 			y := clamp(ev.y, v.body_r.y + 1, v.body_r.y + v.body_r.h - 1)
 			x := v.layout == .Split ? (v.sel.side == DIFF_SIDE_OLD ? v.body_r.x + 4 : v.body_r.x + v.half_w + 4) : ev.x
@@ -1651,25 +1751,33 @@ diff_view_event :: proc(app: ^App_State, ev: Event) -> bool {
 		return false
 
 	case .Mouse_Up:
-		was := v.sel.dragging || v.scroll.dragging || v.list.dragging
+		was := v.sel.dragging || v.scroll.dragging || v.list.dragging || g_dc.scroll.dragging
 		v.sel.dragging = false
 		scroll_area_pointer_up(&v.scroll)
 		scroll_area_pointer_up(&v.list)
+		scroll_area_pointer_up(&g_dc.scroll)
 		return was
 
 	case .Key_Down, .Text, .IME_Marked:
 		if !focused do return false
 		cmd := (ev.mods & MOD_CMD) != 0
+		shift := (ev.mods & MOD_SHIFT) != 0
+		if g_dga.mode != .None {
+			return diff_git_handle_key(diff_view_cwd(), diff_view_tid(), ev)
+		}
+		if g_df.open && g_df.focused {
+			return diff_find_handle_key(&g_df, v, ev)
+		}
 		if v.editing {
 			if ev.kind == .Key_Down && ev.key == .Escape {
 				dv_cancel_comment(v)
 				return true
 			}
-			if ev.kind == .Key_Down && ev.key == .Enter && (ev.mods & MOD_SHIFT) == 0 && v.edit_field.marked_len == 0 {
+			if ev.kind == .Key_Down && ev.key == .Enter && !shift && v.edit_field.marked_len == 0 {
 				dv_commit_comment(v)
 				return true
 			}
-			if ev.kind == .Key_Down && ev.key == .Enter && (ev.mods & MOD_SHIFT) != 0 {
+			if ev.kind == .Key_Down && ev.key == .Enter && shift {
 				_ = field_append_text(&v.edit_field, "\n", true)
 				return true
 			}
@@ -1677,11 +1785,30 @@ diff_view_event :: proc(app: ^App_State, ev: Event) -> bool {
 			_ = field_handle_event(&v.edit_field, ev)
 			return true
 		}
-		if cmd do return false
+		if cmd {
+			if ev.kind == .Key_Down && (ev.mods & (MOD_CTRL | MOD_ALT)) == 0 {
+				#partial switch ev.key {
+				case .F:
+					if !shift {
+						diff_find_open(&g_df, v)
+						return true
+					}
+				case .G:
+					if !g_df.open do diff_find_open(&g_df, v)
+					diff_find_go(&g_df, v, shift ? -1 : 1)
+					return true
+				}
+			}
+			return false
+		}
 		if ev.kind == .Key_Down {
 			#partial switch ev.key {
 			case .Escape:
-				v.sel.active = false
+				if g_df.open {
+					diff_find_close(&g_df)
+				} else {
+					v.sel.active = false
+				}
 			case .Enter:
 				if v.sel.active do dv_begin_comment(v)
 			case .Down:
