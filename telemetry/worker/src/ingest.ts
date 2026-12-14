@@ -40,6 +40,7 @@ export interface BatchHeader {
   install: string;
   support_id: string;
   name: string | null;
+  name_given: boolean;
   app_version: string | null;
   build: string | null;
   channel: string | null;
@@ -109,7 +110,9 @@ export function parseHeader(line: string): BatchHeader {
   return {
     install,
     support_id: supportId,
-    name: boundedString(h.name, "name", 64),
+    name: boundedString(h.name, "name", 64) || null,
+    // A header without `name` (an Odin crash report) keeps the stored one; null or "" clears it.
+    name_given: h.name !== undefined,
     app_version: boundedString(h.app_version, "app_version", 64),
     build: boundedString(h.build, "build", 64),
     channel: boundedString(h.channel, "channel", 32),
@@ -492,7 +495,7 @@ export async function handleIngest(request: Request, env: Env, now = Date.now())
       `INSERT INTO installs (install, support_id, name, app_version, build, channel, os, os_version, arch, first_seen, last_seen)
        VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?10)
        ON CONFLICT (install) DO UPDATE SET
-         support_id = excluded.support_id, name = excluded.name, app_version = excluded.app_version,
+         support_id = excluded.support_id, name = CASE WHEN ?11 THEN excluded.name ELSE installs.name END, app_version = excluded.app_version,
          build = excluded.build, channel = excluded.channel, os = excluded.os,
          os_version = excluded.os_version, arch = excluded.arch,
          last_seen = max(installs.last_seen, excluded.last_seen)`,
@@ -507,6 +510,7 @@ export async function handleIngest(request: Request, env: Env, now = Date.now())
       header.os_version,
       header.arch,
       now,
+      header.name_given ? 1 : 0,
     ),
     env.DB.prepare(
       `INSERT INTO batches (install, r2_key, received_at, sent_at, t_min, t_max, procs, lines, bad_lines, bytes, raw_bytes, app_version)
