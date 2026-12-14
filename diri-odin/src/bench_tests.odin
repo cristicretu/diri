@@ -12,7 +12,7 @@ import "core:testing"
 test_mcp_error_reply_is_valid_json :: proc(t: ^testing.T) {
 	defer free_all(context.temp_allocator)
 	srv := Mcp_Server{sock_path = "/tmp/unused.sock", caller_session_id = "t-root"}
-	for method in ([]string{"resources/list", "prompts/list", "resources/templates/list"}) {
+	for method in ([]string{"prompts/list", "resources/templates/list"}) {
 		line := strings.concatenate({`{"jsonrpc":"2.0","id":7,"method":"`, method, `"}`}, context.temp_allocator)
 		reply, has := mcp_handle_jsonrpc_line(&srv, line)
 		defer delete(reply)

@@ -32,7 +32,7 @@ PICKER_KNOB_S   :: 0.16
 PICKER_BUBBLE_S :: 0.08
 PICKER_BUBBLE_DELAY :: 0.1
 
-Picker_Row_Kind :: enum u8 {Model, Note, Sub, Back, Update} // Update: codex_update.odin
+Picker_Row_Kind :: enum u8 {Model, Note, Sub, Back, Update, Cli_Default} // Update: codex_update.odin; Cli_Default: agent_defaults.odin
 
 Picker_Row :: struct {
 	kind: Picker_Row_Kind,
@@ -65,6 +65,11 @@ Model_Picker :: struct {
 	hover_in:  f32, // seconds the pointer has been over the track
 	bubble:    Spring,
 	mx, my:    f32,
+	// Scoped mode (e.g. schedule editor): local model & effort, never mutating ~/.diri-odin/effort.json
+	scoped:       bool,
+	sel_id_buf:   [160]u8,
+	sel_id_len:   int,
+	local_effort: Effort_Level,
 }
 g_picker := Model_Picker{at = -1, hover_k = -1}
 
@@ -86,6 +91,39 @@ model_picker_open :: proc(cat: []Model_Spec, sel_id: string) {
 	picker_highlight_selected(cat, sel_id)
 }
 
+// Opens the picker with its own local selection and effort (for schedules, without mutating the composer).
+model_picker_open_scoped :: proc(cat: []Model_Spec, sel_id: string, effort: Effort_Level) {
+	model_picker_open(cat, sel_id)
+	p := &g_picker
+	p.scoped = true
+	p.sel_id_len = copy(p.sel_id_buf[:], sel_id)
+	p.local_effort = effort
+}
+
+model_picker_scoped_effort :: proc() -> Effort_Level {
+	return g_picker.local_effort
+}
+
+@(private = "file")
+picker_sel_id :: proc() -> string {
+	return g_picker.scoped ? string(g_picker.sel_id_buf[:g_picker.sel_id_len]) : model_selected_id()
+}
+
+@(private = "file")
+picker_cur_effort :: proc(spec: Model_Spec) -> Effort_Level {
+	if g_picker.scoped do return effort_clamp(spec, g_picker.local_effort)
+	return effort_for_spec(spec)
+}
+
+@(private = "file")
+picker_apply_effort :: proc(spec: Model_Spec, e: Effort_Level) {
+	if g_picker.scoped {
+		g_picker.local_effort = e
+	} else {
+		effort_select(spec.provider, e)
+	}
+}
+
 @(private = "file")
 picker_highlight_selected :: proc(cat: []Model_Spec, sel_id: string) {
 	p := &g_picker
@@ -95,6 +133,7 @@ picker_highlight_selected :: proc(cat: []Model_Spec, sel_id: string) {
 		if p.at >= 0 do break
 		if r.kind == .Model && cat[r.mi].id == sel_id do p.at = k
 		if r.kind == .Sub && cat[r.mi].id == base && r.sub.id == sub do p.at = k
+		if r.kind == .Cli_Default && model_cli_default_id(r.prov) == sel_id do p.at = k
 	}
 	if p.at < 0 do p.at = picker_next(cat, -1, 1)
 	p.reveal = true
@@ -274,12 +313,21 @@ picker_rows_for :: proc(cat: []Model_Spec, q_in: string, agent: string) -> []Pic
 	if len(q) > 0 {
 		// Searching: one ranked list across every provider and the agents' own models.
 		hits := make([dynamic]Picker_Row, 0, len(cat) + 16, context.temp_allocator)
+		has_prov: [Agent_Provider]bool
 		for m, i in cat {
+			has_prov[m.provider] = true
 			if sc, mask := picker_score(q, m.label, provider_name(m.provider), m.id); sc > 0 do append(&hits, Picker_Row{kind = .Model, mi = i, mask = mask, score = sc})
 			if m.provider != .Acp do continue
 			for s in acp_models_for(m.id) {
 				name, from := acp_model_name(s)
 				if sc, mask := picker_score(q, name, m.label, from, s.id); sc > 0 do append(&hits, Picker_Row{kind = .Sub, mi = i, sub = s, mask = mask, score = sc})
+			}
+		}
+		for prov in ([3]Agent_Provider{.Claude, .Codex, .Gemini}) {
+			if !has_prov[prov] do continue
+			ds := model_cli_default_spec(prov)
+			if sc, mask := picker_score(q, ds.label, provider_name(prov), "default", "cli", ds.id); sc > 0 {
+				append(&hits, Picker_Row{kind = .Cli_Default, prov = prov, mask = mask, score = sc})
 			}
 		}
 		// "sonnet hi" on the way to "sonnet high": the half-typed level doesn't empty the list.
@@ -316,6 +364,7 @@ picker_rows_for :: proc(cat: []Model_Spec, q_in: string, agent: string) -> []Pic
 		}
 		// A newer Codex is out: its models may be missing until it's updated.
 		if prov == .Codex && codex_update_row_shown() do picker_push(&out, {kind = .Update, prov = prov}, &y)
+		if has && prov != .Acp do picker_push(&out, {kind = .Cli_Default, prov = prov}, &y)
 	}
 	return out[:]
 }
@@ -378,12 +427,17 @@ picker_rows_test :: proc(cat: []Model_Spec) -> []int {
 @(private = "file")
 picker_footer :: proc(cat: []Model_Spec, efforts: bool) -> (spec: Model_Spec, steps: int, opts: [16]Effort_Level, toggle: bool) {
 	if !efforts do return
-	i := model_index_by_id(model_selected_id())
-	if i < 0 || i >= len(cat) do return
-	spec = cat[i]
+	sel := picker_sel_id()
+	if i := model_index_by_id(sel); i >= 0 && i < len(cat) {
+		spec = cat[i]
+	} else if prov, ok := model_cli_default_provider(sel); ok {
+		spec = model_cli_default_spec(prov)
+	} else {
+		return
+	}
 	steps = effort_options(spec, &opts)
 	if steps < 2 do steps = 0 // one level isn't a choice
-	toggle = spec.provider == .Claude
+	toggle = !g_picker.scoped && spec.provider == .Claude
 	return
 }
 
@@ -464,7 +518,7 @@ picker_frac_at :: proc(track: Rect, x: f32) -> f32 {
 
 @(private = "file")
 picker_cur_step :: proc(spec: Model_Spec, opts: [16]Effort_Level, n: int) -> int {
-	cur := effort_for_spec(spec)
+	cur := picker_cur_effort(spec)
 	if cur == .Default do cur = spec.default_effort
 	for k in 0 ..< n do if opts[k] == cur do return k
 	return 0
@@ -509,8 +563,9 @@ picker_leave_agent :: proc(cat: []Model_Spec) {
 @(private = "file")
 picker_pick :: proc(cat: []Model_Spec, r: Picker_Row) -> string {
 	switch r.kind {
-	case .Model: return cat[r.mi].id
-	case .Sub:   return strings.concatenate({cat[r.mi].id, "/", r.sub.id}, context.temp_allocator)
+	case .Model:       return cat[r.mi].id
+	case .Sub:         return strings.concatenate({cat[r.mi].id, "/", r.sub.id}, context.temp_allocator)
+	case .Cli_Default: return model_cli_default_id(r.prov)
 	case .Note, .Back, .Update:
 	}
 	return ""
@@ -527,8 +582,9 @@ picker_typed_level :: proc(m: Model_Spec) -> (Effort_Level, bool) {
 // A pick; a typed level comes with it.
 @(private = "file")
 picker_take :: proc(cat: []Model_Spec, r: Picker_Row, efforts: bool) -> string {
-	if efforts && r.kind == .Model {
-		if lv, ok := picker_typed_level(cat[r.mi]); ok do effort_select(cat[r.mi].provider, lv)
+	if efforts && (r.kind == .Model || r.kind == .Cli_Default) {
+		spec := r.kind == .Model ? cat[r.mi] : model_cli_default_spec(r.prov)
+		if lv, ok := picker_typed_level(spec); ok do picker_apply_effort(spec, lv)
 	}
 	return picker_pick(cat, r)
 }
@@ -538,7 +594,7 @@ picker_step_effort :: proc(cat: []Model_Spec, efforts: bool, d: int) -> bool {
 	spec, steps, opts, _ := picker_footer(cat, efforts)
 	if steps == 0 do return false
 	k := clamp(picker_cur_step(spec, opts, steps) + d, 0, steps - 1)
-	effort_select(spec.provider, opts[k])
+	picker_apply_effort(spec, opts[k])
 	return true
 }
 
@@ -553,7 +609,7 @@ model_picker_hover :: proc(popup: Rect, cat: []Model_Spec, x, y: f32, efforts :=
 		t := picker_frac_at(track, x)
 		p.knob = spring_init(t)
 		k := int(t * f32(steps - 1) + 0.5)
-		if opts[k] != opts[picker_cur_step(spec, opts, steps)] do effort_select(spec.provider, opts[k])
+		if opts[k] != opts[picker_cur_step(spec, opts, steps)] do picker_apply_effort(spec, opts[k])
 		return
 	}
 	p.hover_k = -1
@@ -579,7 +635,7 @@ model_picker_click :: proc(popup: Rect, cat: []Model_Spec, x, y: f32, efforts :=
 	if picker_slider_hit(track, x, y) {
 		spec, steps, opts, _ := picker_footer(cat, efforts)
 		k := int(picker_frac_at(track, x) * f32(steps - 1) + 0.5)
-		effort_select(spec.provider, opts[k])
+		picker_apply_effort(spec, opts[k])
 		p.pressed = true
 		p.knob.target = picker_frac_at(track, x)
 		return "", true
@@ -859,7 +915,29 @@ draw_picker_row :: proc(dl: ^Draw_List, rr: Rect, cat: []Model_Spec, r: Picker_R
 		if lv, ok := picker_typed_level(m); ok && efforts {
 			tag, strong = effort_label(lv), true
 		} else if hot && efforts && m.efforts != {} {
-			if e := effort_for_spec(m); e != .Default do tag = effort_label(e)
+			if e := picker_cur_effort(m); e != .Default do tag = effort_label(e)
+		}
+		if len(tag) > 0 {
+			tw := measure_text(tag, pt - 1.5, .Regular)
+			draw_text_ellipsized(dl, tag, right - tw, rr, tw, pt - 1.5, strong ? th.text : th.text_muted, .Regular)
+			right -= tw + 10
+		}
+		draw_picker_name(dl, m.label, r.mask, lx, rr, max(0, right - lx), pt, hot || chosen ? th.text : th.text_secondary, th)
+	case .Cli_Default:
+		m := model_cli_default_spec(r.prov)
+		chosen := m.id == sel_id
+		logo := model_logo_for_provider(r.prov)
+		if logo >= 0 do draw_agent_logo(dl, logo, rr.x + 17, cy, 13.0, hot || chosen ? agent_logo_tint(logo, th) : th.text_muted)
+		if chosen {
+			draw_check_icon(dl, right - 3, cy, th.text_secondary)
+			right -= 20
+		}
+		tag := ""
+		strong := false
+		if lv, ok := picker_typed_level(m); ok && efforts {
+			tag, strong = effort_label(lv), true
+		} else if hot && efforts && m.efforts != {} {
+			if e := picker_cur_effort(m); e != .Default do tag = effort_label(e)
 		}
 		if len(tag) > 0 {
 			tw := measure_text(tag, pt - 1.5, .Regular)

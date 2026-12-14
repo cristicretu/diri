@@ -1652,6 +1652,7 @@ mini_key :: proc(app: ^App_State, th: ^Theme, sm: Size_Metrics, ai: int, vp: Rec
 	h := theme_fp(th)
 	h = fnv1(h, u64(transmute(u32)vp.w) << 32 | u64(transmute(u32)vp.h))
 	h = fnv1(h, u64(transmute(u32)sm.body_pt) << 32 | u64(transmute(u32)g_term_font_pt))
+	h = fnv1(h, u64(g_term_font_gen))
 	h = fnv1(h, u64(a.kind) << 8 | u64(i64(a.group) + 1) << 16)
 	h = fnv1(h, id_hash(agent_title(a, app.locale)))
 	switch a.kind {
@@ -1862,7 +1863,9 @@ mini_msg :: proc(dl: ^Draw_List, live: ^Store_Thread, mi: int, col_x, col_w, ins
 			br := Rect{col_x + col_w - bw, y + att_h, bw, bh}
 			draw_surface(dl, br, 2, USER_BUBBLE_R, th, 0)
 			old := clip_push(dl, br)
-			_, _ = user_text_layout(dl, user_bubble_body(m.text), br.x + text_dx, br.y + 9, max(60.0, max_bw - 28.0), sm.body_pt, lh, th.text, th)
+			ictx := inline_ctx_set(inline_ctx_make(th, m.attachments[:])) // images in place (inline_images.odin)
+			_, _ = user_text_layout(dl, user_bubble_body(user_msg_display_text(m)), br.x + text_dx, br.y + 9, max(60.0, max_bw - 28.0), sm.body_pt, lh, th.text, th)
+			inline_ctx_restore(ictx)
 			dl.clip = old
 		}
 		return att_h + bh + USER_TURN_GAP

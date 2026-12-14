@@ -2170,7 +2170,7 @@ draw_terminal_pane :: proc(
 				span := (x + 1 < nc && row_cells[x + 1].wide_cont) ? 2 : 1
 				cb := term_cell_bounds(ox, oy, cell_w, cell_h, x, vis_y, span)
 				enc, enc_n := utf8.encode_rune(c.ch)
-				draw_text_centered_y(dl, string(enc[:enc_n]), ox + f32(x) * cell_w, Rect{cb.x0, cb.y0, cb.x1 - cb.x0, cb.y1 - cb.y0}, font_pt, fg_col, .Mono)
+				draw_text_centered_y(dl, string(enc[:enc_n]), ox + f32(x) * cell_w, Rect{cb.x0, cb.y0, cb.x1 - cb.x0, cb.y1 - cb.y0}, font_pt, fg_col, .Terminal)
 				if (ca.flags & TERM_FLAG_UNDERLINE) != 0 {
 					sty := (ca.ul_style != .None) ? ca.ul_style : Term_Underline_Style.Single
 					term_draw_underline(dl, cb.x0, cb.x1, cb.y1, sty, ul_col)
@@ -2204,12 +2204,18 @@ draw_terminal_pane :: proc(
 				rb := term_cell_bounds(ox, oy, cell_w, cell_h, start_x, vis_y, x - start_x)
 				text_x := ox + f32(start_x) * cell_w
 				run_str := string(run_buf[:run_len])
-				box := Rect{rb.x0, rb.y0, max(cell_w, rb.x1 - rb.x0), rb.y1 - rb.y0}
-				draw_text_centered_y(dl, run_str, text_x, box, font_pt, fg_col, .Mono)
+				box_w := max(cell_w, rb.x1 - rb.x0)
+				// Allow wide Nerd Font / Powerline PUA glyphs to extend into a following blank cell
+				// (matching Terminal.app, Ghostty, and iTerm2 for non-Mono Nerd Fonts like MesloLGS NF).
+				if x - start_x == 1 && c.ch >= 0xE000 && x < nc && (row_cells[x].ch == ' ' || row_cells[x].ch == 0) {
+					box_w = min(max(box_w, vp.x + vp.w - rb.x0), cell_w * 2.0)
+				}
+				box := Rect{rb.x0, rb.y0, box_w, rb.y1 - rb.y0}
+				draw_text_centered_y(dl, run_str, text_x, box, font_pt, fg_col, .Terminal)
 				if (ca.flags & TERM_FLAG_BOLD) != 0 {
 					// Crisp +0.5pt Retina weight reinforcement (zero column width drift!)
 					bcol := fg_col; bcol[3] *= 0.45
-					draw_text_centered_y(dl, run_str, text_x + 0.5, box, font_pt, bcol, .Mono)
+					draw_text_centered_y(dl, run_str, text_x + 0.5, box, font_pt, bcol, .Terminal)
 				}
 				if (ca.flags & TERM_FLAG_UNDERLINE) != 0 {
 					sty := (ca.ul_style != .None) ? ca.ul_style : Term_Underline_Style.Single
@@ -2251,7 +2257,7 @@ draw_terminal_pane :: proc(
 							_ = term_draw_geometric_glyph(dl, cur_c.ch, cb, default_bg)
 						} else {
 							enc, enc_n := utf8.encode_rune(cur_c.ch)
-							draw_text_centered_y(dl, string(enc[:enc_n]), ox + f32(cx_col) * cell_w, cr, font_pt, default_bg, .Mono)
+							draw_text_centered_y(dl, string(enc[:enc_n]), ox + f32(cx_col) * cell_w, cr, font_pt, default_bg, .Terminal)
 						}
 					}
 				} else {

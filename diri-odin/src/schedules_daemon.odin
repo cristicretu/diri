@@ -84,6 +84,8 @@ Schedule :: struct {
 	name:       string,
 	prompt:     string,
 	model_id:   string,
+	effort:     Effort_Level,
+	extra_args: string,
 	cwd:        string,
 	group_idx:  int,
 	host:       string,
@@ -201,6 +203,7 @@ schedule_destroy :: proc(s: ^Schedule) {
 	delete(s.name)
 	delete(s.prompt)
 	delete(s.model_id)
+	delete(s.extra_args)
 	delete(s.cwd)
 	delete(s.host)
 	delete(s.remote_cwd)
@@ -328,6 +331,14 @@ sched_write_fields :: proc(sb: ^strings.Builder, s: ^Schedule) {
 	json_write_str(sb, s.prompt)
 	strings.write_string(sb, `,"model_id":`)
 	json_write_str(sb, s.model_id)
+	if s.effort != .Default {
+		strings.write_string(sb, `,"effort":`)
+		json_write_str(sb, effort_wire(s.effort))
+	}
+	if len(s.extra_args) > 0 {
+		strings.write_string(sb, `,"extra_args":`)
+		json_write_str(sb, s.extra_args)
+	}
 	strings.write_string(sb, `,"cwd":`)
 	json_write_str(sb, s.cwd)
 	fmt.sbprintf(sb, `,"group_idx":%d`, s.group_idx)
@@ -355,6 +366,7 @@ sched_from_obj :: proc(o: json.Object) -> Schedule {
 		name       = strings.clone(json_obj_str(o, "name", "")),
 		prompt     = strings.clone(json_obj_str(o, "prompt", "")),
 		model_id   = strings.clone(json_obj_str(o, "model_id", "")),
+		extra_args = strings.clone(json_obj_str(o, "extra_args", "")),
 		cwd        = strings.clone(json_obj_str(o, "cwd", "")),
 		group_idx  = json_obj_int(o, "group_idx", -1),
 		host       = strings.clone(json_obj_str(o, "host", "")),
@@ -367,6 +379,7 @@ sched_from_obj :: proc(o: json.Object) -> Schedule {
 		note       = strings.clone(json_obj_str(o, "note", "")),
 		d1_taken   = json_obj_bool(o, "d1_taken", false),
 	}
+	s.effort, _ = effort_parse(json_obj_str(o, "effort", ""))
 	if rv, ok := o["rule"]; ok {
 		if ro, is_o := rv.(json.Object); is_o do s.rule = sched_rule_from_obj(ro)
 	}
@@ -706,6 +719,7 @@ sched_fire :: proc(d: ^Daemon, si: int, due, now: i64, why: Sched_Why, missed: i
 	e := &d.schedules
 	s := &e.list[si]
 	spec := model_spec_by_id(s.model_id)
+	spec.effort = effort_clamp(spec, s.effort)
 	tidx := sched_continue_thread(d, s, spec) // before this run joins the list
 	run := sched_new_run(e, s, due, now, .Running, why, missed)
 
@@ -717,6 +731,7 @@ sched_fire :: proc(d: ^Daemon, si: int, due, now: i64, why: Sched_Why, missed: i
 			title          = strings.clone(s.name),
 			cwd            = strings.clone(s.cwd),
 			model_id       = strings.clone(spec.id),
+			extra_args     = strings.clone(s.extra_args),
 			updated_at     = now,
 			event_route_id = fmt.aprintf("%s%s", SCHED_ROUTE_PREFIX, s.id),
 		}
@@ -730,6 +745,10 @@ sched_fire :: proc(d: ^Daemon, si: int, due, now: i64, why: Sched_Why, missed: i
 	}
 	th := &d.state.threads[tidx]
 	th.archived = false
+	if th.extra_args != s.extra_args {
+		delete(th.extra_args)
+		th.extra_args = strings.clone(s.extra_args)
+	}
 	run.tid = strings.clone(th.id)
 	turns := 0
 	for &r in s.runs do if r.tid == th.id do turns += 1
@@ -1105,6 +1124,17 @@ sched_op_upsert :: proc(d: ^Daemon, obj: json.Object) -> string {
 		if spec, matched := mention_resolve_model(model); matched do model = spec.id
 	}
 	if len(model) == 0 do model = len(d.state.prefs.default_model) > 0 ? d.state.prefs.default_model : DEFAULT_MODEL_ID
+	eff := prev != nil ? prev.effort : .Default
+	if _, has_eff := o["effort"]; has_eff {
+		e_val, ok_e := effort_parse_or_default(json_obj_str(o, "effort", ""))
+		if !ok_e do return sched_reply(false, "Unknown effort level (use default, none, minimal, low, medium, high, xhigh, max, or ultra)")
+		eff = e_val
+	}
+	extra_args := prev != nil ? prev.extra_args : ""
+	if ea, has_ea, ea_err := agent_extra_args_from_json(o, "extra_args", context.temp_allocator); has_ea {
+		if len(ea_err) > 0 do return sched_reply(false, ea_err)
+		extra_args = ea
+	}
 	cwd := pick(o, "cwd", prev != nil ? prev.cwd : "", caller != nil ? caller.cwd : "")
 	host := pick(o, "host", prev != nil ? prev.host : "", caller != nil ? caller.host : "")
 	if host == "local" || host == "This Mac" do host = ""
@@ -1123,6 +1153,8 @@ sched_op_upsert :: proc(d: ^Daemon, obj: json.Object) -> string {
 		name       = strings.clone(name),
 		prompt     = strings.clone(prompt),
 		model_id   = strings.clone(model),
+		effort     = eff,
+		extra_args = strings.clone(extra_args),
 		cwd        = strings.clone(cwd),
 		group_idx  = group,
 		host       = strings.clone(host),
@@ -1160,6 +1192,16 @@ sched_op_upsert :: proc(d: ^Daemon, obj: json.Object) -> string {
 	json_write_str(&sb, sp.id)
 	strings.write_string(&sb, `,"name":`)
 	json_write_str(&sb, sp.name)
+	strings.write_string(&sb, `,"model_id":`)
+	json_write_str(&sb, sp.model_id)
+	if sp.effort != .Default {
+		strings.write_string(&sb, `,"effort":`)
+		json_write_str(&sb, effort_wire(sp.effort))
+	}
+	if len(sp.extra_args) > 0 {
+		strings.write_string(&sb, `,"extra_args":`)
+		json_write_str(&sb, sp.extra_args)
+	}
 	strings.write_string(&sb, `,"label":`)
 	json_write_str(&sb, sched_rule_label(sp.rule, e.zone))
 	nb: [48]u8

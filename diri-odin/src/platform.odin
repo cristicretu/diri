@@ -113,6 +113,7 @@ Font_Style :: enum i32 {
 	Math_Italic = 7,
 	Bold        = 8,
 	Tabular     = 9,
+	Terminal    = 10,
 }
 
 Cursor_Kind :: enum i32 {
@@ -256,6 +257,8 @@ when NATIVE_PLATFORM {
 		diri_os_run        :: proc(title: cstring, width, height: i32, frame_fn: Frame_Fn) ---
 		diri_os_shape_text :: proc(utf8: rawptr, utf8_len: i32, size_pt: f32, font_style: i32, out_glyphs: [^]Shaped_Glyph, max_glyphs: i32, out_width: ^f32) -> i32 ---
 		diri_os_line_height :: proc(size_pt: f32, font_style: i32) -> f32 ---
+		diri_os_set_terminal_font :: proc(family: cstring) ---
+		diri_os_list_fonts :: proc(out_buf: [^]u8, cap: i32) -> i32 ---
 		diri_os_get_metrics :: proc(out: ^Metrics) ---
 		diri_os_set_cursor  :: proc(cursor_kind: i32) ---
 		diri_os_device_name :: proc(out_buf: [^]u8, buf_cap: i32) -> i32 ---
@@ -345,6 +348,7 @@ when NATIVE_PLATFORM {
 		diri_os_move_to_applications    :: proc(err_buf: [^]u8, cap: i32) -> bool ---
 		diri_os_play_sound              :: proc(name: cstring) ---
 		diri_os_play_alert_sound        :: proc() ---
+		diri_os_alert_pcm_play          :: proc(samples: [^]f32, frames: i32, rate: f64, volume: f32) -> bool ---
 		diri_os_set_dock_badge          :: proc(count: i32) ---
 		diri_os_app_is_active           :: proc() -> bool ---
 		diri_os_window_is_shown         :: proc() -> bool ---
@@ -413,6 +417,9 @@ when NATIVE_PLATFORM {
 		diri_os_browser_get_state       :: proc(slot: i32, out_state: ^Browser_Native_State) -> bool ---
 		diri_os_browser_read_page       :: proc(slot: i32) -> bool --- // side_panes.odin: selection + visible text, async
 		diri_os_browser_page_poll       :: proc(slot: i32, out_buf: [^]u8, cap: i32) -> i32 --- // -1 while reading
+		diri_os_browser_picker_start    :: proc(slot, mode: i32, save_dir: cstring) -> bool --- // 1=element, 2=region
+		diri_os_browser_picker_stop     :: proc(slot: i32) ---
+		diri_os_browser_picker_poll     :: proc(slot: i32, out_buf: [^]u8, cap: i32) -> i32 --- // -1 while pending
 
 		// Native macOS Voice Bridge (AVSpeechSynthesizer TTS + SFSpeechRecognizer STT)
 		diri_os_tts_speak               :: proc(utf8: cstring, rate: f32) ---
@@ -450,6 +457,7 @@ when NATIVE_PLATFORM {
 		diri_proc_spawn_argv_stdin :: proc(argv: [^]cstring, cwd: cstring, out_pid, out_stdin_fd, out_stdout_fd, out_stderr_fd: ^i32) -> i32 ---
 		diri_proc_wait_nonblock    :: proc(pid: i32, out_exit_code: ^i32) -> i32 ---
 		diri_proc_kill_group       :: proc(pid: i32) ---
+		diri_proc_stop_owned       :: proc(pid: i32) -> i32 ---
 		diri_atomic_write_file     :: proc(path: cstring, data: [^]u8, len: i32) -> i32 ---
 		diri_unlink_file           :: proc(path: cstring) ---
 		diri_now_unix              :: proc() -> i64 ---
@@ -695,6 +703,7 @@ draw_elevated_surface :: proc(dl: ^Draw_List, r: Rect, fill: Color, radius: f32,
 
 measure_text :: proc(text: string, size_pt: f32, style: Font_Style = .Regular) -> f32 {
 	if len(text) == 0 do return 0
+	if inline_has_tok(text) do return inline_measure(text, size_pt, style) // an image in the text (inline_images.odin)
 	w: f32 = 0
 	diri_os_shape_text(raw_data(text), i32(len(text)), size_pt, i32(style), nil, 0, &w)
 	return w
@@ -711,6 +720,7 @@ draw_text :: proc(
 	if len(text) == 0 do return 0
 	// Outside the clip nothing of it shows: only the width matters, which needs no glyphs.
 	if c := dl.clip; c.w < 0 || c.h < 0 || (c.w > 0 && c.h > 0 && (baseline_y - size_pt * 2 > c.y + c.h || baseline_y + size_pt < c.y)) do return measure_text(text, size_pt, style)
+	if inline_has_tok(text) do return inline_draw(dl, text, x, baseline_y, size_pt, color, style) // inline_images.odin
 	glyphs: [256]Shaped_Glyph = --- // 8 KB: clearing it cost more than a cached word
 	w: f32 = 0
 	n := diri_os_shape_text(raw_data(text), i32(len(text)), size_pt, i32(style), raw_data(glyphs[:]), len(glyphs), &w)

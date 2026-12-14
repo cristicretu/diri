@@ -19,6 +19,7 @@ Ed_Focus :: enum u8 {
 	Prompt,
 	Project,
 	Agent,
+	Arguments,
 	Repeat,
 	Days,
 	Every,
@@ -65,18 +66,22 @@ Sched_Ed :: struct {
 
 	name:       Text_Field,
 	prompt:     Text_Field,
+	args_f:     Text_Field,
 	every_f:    Text_Field,
 	date_f:     Text_Field,
 	time_f:     Text_Field,
 	group:      int,
 	model:      [160]u8,
 	model_len:  int,
+	effort:     Effort_Level,
 	sub_pick:   string, // the agent's own model being taken (frame memory)
 	tm:         Ed_Time,
 
 	was_name:   string,
 	was_prompt: string,
 	was_model:  string,
+	was_effort: Effort_Level,
+	was_args:   string,
 	was_cwd:    string,
 	was_host:   string,
 	was_group:  int,
@@ -159,17 +164,20 @@ sched_ed_begin :: proc(app: ^App_State, s: ^Sched_C) {
 		al := virtual.arena_allocator(&e.arena)
 		gen, arena := e.gen + 1, e.arena
 		now := diri_now_unix()
-		// Not `e^ = {}` with a literal: five text fields are a lot of stack.
-		e.name.len, e.prompt.len, e.every_f.len, e.date_f.len, e.time_f.len = 0, 0, 0, 0, 0
+		// Not `e^ = {}` with a literal: six text fields are a lot of stack.
+		e.name.len, e.prompt.len, e.args_f.len, e.every_f.len, e.date_f.len, e.time_f.len = 0, 0, 0, 0, 0, 0
 		e.arena, e.gen = arena, gen
 		e.open, e.confirm, e.has_err, e.keys, e.pop, e.drag = true, false, false, false, .None, .None
-		e.was_name, e.was_prompt, e.was_host, e.was_cwd = "", "", "", ""
+		e.was_name, e.was_prompt, e.was_args, e.was_host, e.was_cwd = "", "", "", "", ""
+		e.was_effort = .Default
 		e.paused = false
 		if s != nil {
 			e.id_len = set_buf(e.id[:], s.id)
 			e.was_name = strings.clone(s.name, al)
 			e.was_prompt = strings.clone(s.prompt, al)
 			e.was_model = strings.clone(s.model_id, al)
+			e.was_effort = s.effort
+			e.was_args = strings.clone(s.extra_args, al)
 			e.was_cwd = strings.clone(s.cwd, al)
 			e.was_host = strings.clone(s.host, al)
 			e.was_group = s.group_idx
@@ -177,14 +185,18 @@ sched_ed_begin :: proc(app: ^App_State, s: ^Sched_C) {
 			e.paused = s.paused
 		} else {
 			e.id_len = 0
-			e.was_model = strings.clone(model_current(app).id, al)
+			cur_spec := model_current(app)
+			e.was_model = strings.clone(cur_spec.id, al)
+			e.was_effort = effort_for_spec(cur_spec)
 			e.was_group = g_sched_ui.from_group >= 0 && g_sched_ui.from_group < app.group_count ? g_sched_ui.from_group : -1
 			e.rule = Sched_Rule{kind = .Weekly, days = SCHED_EVERY_DAY, minute = 9 * 60}
 		}
 		e.prompt.ext = make([]u8, max(64 << 10, len(e.was_prompt) * 2), al)
 		put_field(&e.name, e.was_name)
 		put_field(&e.prompt, e.was_prompt)
+		put_field(&e.args_f, e.was_args)
 		e.model_len = set_buf(e.model[:], e.was_model)
+		e.effort = e.was_effort
 		e.group = e.was_group
 		e.tm = sched_ed_time_of(e.rule, now, SCHED_LOCAL_ZONE)
 		e.was_tm = e.tm
@@ -213,7 +225,8 @@ sched_ed_dirty :: proc() -> bool {
 	e := &g_sched_ed
 	if !e.open do return false
 	return field_str(&e.name) != e.was_name || field_str(&e.prompt) != e.was_prompt || e.tm != e.was_tm ||
-		e.group != e.was_group || string(e.model[:e.model_len]) != e.was_model
+		e.group != e.was_group || string(e.model[:e.model_len]) != e.was_model ||
+		e.effort != e.was_effort || strings.trim_space(field_str(&e.args_f)) != e.was_args
 }
 
 // The page went away: an untouched form is dropped, a changed one waits.
@@ -221,7 +234,7 @@ sched_ed_leave :: proc() {
 	e := &g_sched_ed
 	if !e.open do return
 	e.pop, e.drag, e.confirm, e.projects = .None, .None, false, false
-	e.name.marked_len, e.prompt.marked_len = 0, 0
+	e.name.marked_len, e.prompt.marked_len, e.args_f.marked_len = 0, 0, 0
 	if !sched_ed_dirty() do e.open = false
 }
 
@@ -294,8 +307,9 @@ typed_error :: proc(loc: Locale) -> (Sched_Str, bool) {
 sched_ed_line :: proc(app: ^App_State, rule: Sched_Rule, id: string, create: bool) -> string {
 	e := &g_sched_ed
 	name, prompt, model := field_str(&e.name), field_str(&e.prompt), string(e.model[:e.model_len])
+	extra_args := strings.trim_space(field_str(&e.args_f))
 	cwd := ed_cwd(app)
-	if create do return sched_create_line(id, name, prompt, rule, model, cwd, e.group)
+	if create do return sched_create_line(id, name, prompt, rule, model, cwd, e.group, effort = e.effort, extra_args = extra_args)
 	sb := strings.builder_make(context.temp_allocator)
 	strings.write_string(&sb, `{"op":"sched_upsert","schedule":{"id":`)
 	json_write_str(&sb, id)
@@ -304,6 +318,8 @@ sched_ed_line :: proc(app: ^App_State, rule: Sched_Rule, id: string, create: boo
 	if prompt != e.was_prompt {strings.write_string(&sb, `,"prompt":`); json_write_str(&sb, prompt); n += 1}
 	if rule != e.rule {strings.write_string(&sb, `,"rule":`); sched_write_rule(&sb, rule); n += 1}
 	if model != e.was_model {strings.write_string(&sb, `,"model_id":`); json_write_str(&sb, model); n += 1}
+	if e.effort != e.was_effort {strings.write_string(&sb, `,"effort":`); json_write_str(&sb, effort_wire(e.effort)); n += 1}
+	if extra_args != e.was_args {strings.write_string(&sb, `,"extra_args":`); json_write_str(&sb, extra_args); n += 1}
 	if e.group != e.was_group {
 		fmt.sbprintf(&sb, `,"group_idx":%d,"cwd":`, e.group)
 		json_write_str(&sb, cwd)
@@ -374,6 +390,8 @@ sched_ed_save :: proc(app: ^App_State) -> bool {
 		name := strings.trim_space(field_str(&e.name))
 		s.name = strings.clone(len(name) > 0 ? name : clean_provisional_title(s.prompt), al)
 		s.model_id = strings.clone(string(e.model[:e.model_len]), al)
+		s.effort = e.effort
+		s.extra_args = strings.clone(strings.trim_space(field_str(&e.args_f)), al)
 		if create || e.group != e.was_group {
 			s.cwd = strings.clone(ed_cwd(app), al)
 			s.host = ""
@@ -393,18 +411,19 @@ sched_ed_save :: proc(app: ^App_State) -> bool {
 // ── Focus and popups ────────────────────────────────────────────────────────
 
 sched_ed_is_text :: proc(f: Ed_Focus) -> bool {
-	return f == .Name || f == .Prompt || f == .Every || f == .Date || f == .Time
+	return f == .Name || f == .Prompt || f == .Arguments || f == .Every || f == .Date || f == .Time
 }
 
 @(private = "file")
 field_for :: proc(f: Ed_Focus) -> ^Text_Field {
 	e := &g_sched_ed
 	#partial switch f {
-	case .Name:   return &e.name
-	case .Prompt: return &e.prompt
-	case .Every:  return &e.every_f
-	case .Date:   return &e.date_f
-	case .Time:   return &e.time_f
+	case .Name:      return &e.name
+	case .Prompt:    return &e.prompt
+	case .Arguments: return &e.args_f
+	case .Every:     return &e.every_f
+	case .Date:      return &e.date_f
+	case .Time:      return &e.time_f
 	}
 	return nil
 }
@@ -481,7 +500,7 @@ pop_open :: proc(app: ^App_State, p: Ed_Pop) {
 	case .Model:
 		_ = models_reload_acp()
 		e.roving = model_row_by_id(string(e.model[:e.model_len]))
-		model_picker_open(model_catalog_slice(), string(e.model[:e.model_len]))
+		model_picker_open_scoped(model_catalog_slice(), string(e.model[:e.model_len]), e.effort)
 	}
 }
 
@@ -557,6 +576,7 @@ pop_take :: proc(app: ^App_State) {
 		cat := model_catalog_slice()
 		if len(e.sub_pick) > 0 do e.model_len = set_buf(e.model[:], e.sub_pick)
 		else if e.roving >= 0 && e.roving < len(cat) do e.model_len = set_buf(e.model[:], cat[e.roving].id)
+		e.effort = effort_clamp(model_spec_by_id(string(e.model[:e.model_len])), model_picker_scoped_effort())
 		e.sub_pick = ""
 	}
 	e.has_err = false
@@ -599,7 +619,7 @@ sched_ed_text :: proc(app: ^App_State, ev_in: Event) {
 	ev := ev_in
 	e := &g_sched_ed
 	if e.pop == .Model {
-		_, used := model_picker_event(e.pop_r, model_catalog_slice(), ev, false)
+		_, used := model_picker_event(e.pop_r, model_catalog_slice(), ev, true)
 		if used || ev.kind != .Text || string(ev.text[:ev.text_len]) != " " do return
 	}
 	if ev.kind == .Text && string(ev.text[:ev.text_len]) == " " && field_for(e.focus) == nil {
@@ -669,7 +689,8 @@ sched_ed_key :: proc(app: ^App_State, ev: Event) -> bool {
 		else do _ = ff_list_key(&e.list, ev.key, e.pop_r.h)
 		return true
 	case .Model:
-		if pick, used := model_picker_event(e.pop_r, model_catalog_slice(), ev, false); used {
+		if pick, used := model_picker_event(e.pop_r, model_catalog_slice(), ev, true); used {
+			e.effort = effort_clamp(model_spec_by_id(string(e.model[:e.model_len])), model_picker_scoped_effort())
 			if len(pick) > 0 {
 				e.sub_pick = pick
 				pop_take(app)
@@ -793,7 +814,7 @@ toggle_day :: proc(d: int) {
 sched_ed_wheel :: proc(ev: Event) -> bool {
 	e := &g_sched_ed
 	if e.pop == .None || !rect_contains(e.pop_r, ev.x, ev.y) do return false
-	if e.pop == .Model do model_picker_wheel(e.pop_r, model_catalog_slice(), ev.dy, false)
+	if e.pop == .Model do model_picker_wheel(e.pop_r, model_catalog_slice(), ev.dy, true)
 	if e.pop == .Time || e.pop == .Repeat do e.list.scroll = clamp(e.list.scroll - ev.dy, 0, ff_list_max_scroll(&e.list, e.pop_r.h))
 	return true
 }
@@ -822,13 +843,17 @@ sched_ed_move :: proc(app: ^App_State, ev: Event) {
 			e.pop_nav = true
 		}
 	case .Model:
-		model_picker_hover(e.pop_r, model_catalog_slice(), ev.x, ev.y, false)
+		model_picker_hover(e.pop_r, model_catalog_slice(), ev.x, ev.y, true)
+		e.effort = effort_clamp(model_spec_by_id(string(e.model[:e.model_len])), model_picker_scoped_effort())
 	case .Date:
 		if rect_contains(e.pop_r, ev.x, ev.y) do e.cal.keys = false
 	}
 }
 
-sched_ed_up :: proc() {g_sched_ed.drag = .None}
+sched_ed_up :: proc() {
+	g_sched_ed.drag = .None
+	model_picker_release()
+}
 
 // A press while a popup is open, or one that places the caret. True when nothing else should see it.
 sched_ed_press :: proc(app: ^App_State, ev: Event) -> bool {
@@ -846,9 +871,11 @@ sched_ed_press :: proc(app: ^App_State, ev: Event) -> bool {
 			case .Date:
 				if ff_cal_press(&e.cal, e.pop_r, ev.x, ev.y) do pop_take(app)
 			case .Model:
-				if pick, _ := model_picker_click(e.pop_r, model_catalog_slice(), ev.x, ev.y, false); len(pick) > 0 {
+				if pick, _ := model_picker_click(e.pop_r, model_catalog_slice(), ev.x, ev.y, true); len(pick) > 0 {
 					e.sub_pick = pick
 					pop_take(app)
+				} else {
+					e.effort = effort_clamp(model_spec_by_id(string(e.model[:e.model_len])), model_picker_scoped_effort())
 				}
 			}
 			diri_os_request_render()
@@ -958,9 +985,9 @@ sched_ed_draw :: proc(dl: ^Draw_List, app: ^App_State, x, y0, w: f32, vp: Rect, 
 
 	// Where, who and when
 	ROW :: f32(50)
-	rows: [8]struct {f: Ed_Focus, k: Sched_Str}
+	rows: [9]struct {f: Ed_Focus, k: Sched_Str}
 	n := 0
-	for r in ([?]struct {f: Ed_Focus, k: Sched_Str}{{.Project, .Project}, {.Agent, .Agent}, {.Repeat, .Repeat}, {.Days, .Days}, {.Every, .Every}, {.Date, .Date}, {.Time, .Time}}) {
+	for r in ([?]struct {f: Ed_Focus, k: Sched_Str}{{.Project, .Project}, {.Agent, .Agent}, {.Arguments, .Arguments}, {.Repeat, .Repeat}, {.Days, .Days}, {.Every, .Every}, {.Date, .Date}, {.Time, .Time}}) {
 		if !shows(r.f) do continue
 		rows[n] = r
 		n += 1
@@ -979,7 +1006,9 @@ sched_ed_draw :: proc(dl: ^Draw_List, app: ^App_State, x, y0, w: f32, vp: Rect, 
 			select_draw(dl, .Project, c, sched_project_words(app, e.group, ed_cwd(app), e.group == e.was_group ? e.was_host : ""), e.projects, live, mx, my, th)
 		case .Agent:
 			spec := model_spec_by_id(string(e.model[:e.model_len]))
-			select_draw(dl, .Agent, c, sched_agent_words(string(e.model[:e.model_len])), e.pop == .Model, live, mx, my, th, spec.logo_id)
+			select_draw(dl, .Agent, c, sched_agent_words(string(e.model[:e.model_len]), e.effort), e.pop == .Model, live, mx, my, th, spec.logo_id)
+		case .Arguments:
+			typed_draw(dl, .Arguments, c, kb, live, mx, my, th, &ime, sched_tr(loc, .Arguments_Hint))
 		case .Repeat:
 			select_draw(dl, .Repeat, c, repeat_label(e.tm.repeat), e.pop == .Repeat, live, mx, my, th)
 		case .Days:
@@ -1069,14 +1098,14 @@ select_draw :: proc(dl: ^Draw_List, f: Ed_Focus, r: Rect, label: string, open, l
 }
 
 @(private = "file")
-typed_draw :: proc(dl: ^Draw_List, f: Ed_Focus, r: Rect, kb, live: bool, mx, my: f32, th: ^Theme, ime: ^[4]f32) {
+typed_draw :: proc(dl: ^Draw_List, f: Ed_Focus, r: Rect, kb, live: bool, mx, my: f32, th: ^Theme, ime: ^[4]f32, hint := "") {
 	e := &g_sched_ed
 	e.ctl[f] = r
 	sched_hit(.Field, r, int(f))
 	on := e.focus == f && kb
 	ff_field_box(dl, r, on, live && rect_contains(r, mx, my), th)
 	icon: f32 = f == .Date || f == .Time ? 24 : 0
-	e.text_x[f] = ff_line_draw(dl, Rect{r.x + 12, r.y, r.w - 24 - icon, r.h}, field_for(f), "", on, th, ime)
+	e.text_x[f] = ff_line_draw(dl, Rect{r.x + 12, r.y, r.w - 24 - icon, r.h}, field_for(f), hint, on, th, ime)
 	if icon > 0 do draw_ui_icon(dl, f == .Date ? .Calendar : .Clock, r.x + r.w - 18, r.y + r.h * 0.5, 14, th.text_muted)
 }
 
@@ -1102,7 +1131,7 @@ sched_ed_popup_draw :: proc(dl: ^Draw_List, app: ^App_State, sheet: Rect, th: ^T
 		w, h = ff_cal_size(e.cal.cell)
 	case .Model:
 		trig = e.ctl[.Agent]
-		w, h = model_picker_size(model_catalog_slice(), false) // how hard it thinks isn't the schedule's: one setting per agent
+		w, h = model_picker_size(model_catalog_slice(), true)
 	}
 	h = min(h, sheet.h - 16)
 	// Right edges line up with the control; the popup stays inside the page, above it if need be.
@@ -1120,7 +1149,7 @@ sched_ed_popup_draw :: proc(dl: ^Draw_List, app: ^App_State, sheet: Rect, th: ^T
 	case .Date:   anim |= ff_cal_draw(dl, &e.cal, r, loc, mx, my, true, th, dt)
 	case .Model:
 		old := clip_push(dl, r)
-		anim |= draw_model_picker(dl, r, model_catalog_slice(), string(e.model[:e.model_len]), mx, my, th, 13, dt, false)
+		anim |= draw_model_picker(dl, r, model_catalog_slice(), string(e.model[:e.model_len]), mx, my, th, 13, dt, true)
 		dl.clip = old
 	}
 	return

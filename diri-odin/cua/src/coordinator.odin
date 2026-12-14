@@ -315,3 +315,16 @@ coord_browser_has_other_clients :: proc(profile_dir: string) -> bool {
 	}
 	return false
 }
+
+// Waits up to `timeout_ms` for stdin to become readable (returns 1 if ready/EOF, 0 on timeout).
+// Used by `mcp_run_stdio` to periodically reap idle surface leases while awaiting the next tool call.
+coord_wait_stdin_ready :: proc(timeout_ms: i32) -> i32 {
+	pfd := posix.pollfd{
+		fd     = posix.STDIN_FILENO,
+		events = {.IN},
+	}
+	rc := posix.poll(&pfd, 1, c.int(timeout_ms))
+	if rc > 0 do return 1
+	if rc == 0 do return 0
+	return 1 // on EINTR/error, let caller proceed to read/handle
+}

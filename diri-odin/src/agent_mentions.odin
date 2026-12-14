@@ -264,11 +264,11 @@ mention_resolve_model :: proc(raw_query: string) -> (spec: Model_Spec, ok: bool)
 	if len(q) == 0 do return {}, false
 
 	if id, known := acp_model_resolve(q); known do return model_spec_by_id(id), true // "opencode/some-model"
+	low := strings.to_lower(q, context.temp_allocator)
+	if p, is_def := model_cli_default_provider(low); is_def do return model_cli_default_spec(p), true
 
 	cat := mention_catalog_slice()
 	if len(cat) == 0 do return {}, false
-
-	low := strings.to_lower(q, context.temp_allocator)
 
 	// 1. Exact ID, label, or short match (case-insensitive)
 	for m in cat {
@@ -284,6 +284,7 @@ mention_resolve_model :: proc(raw_query: string) -> (spec: Model_Spec, ok: bool)
 	case "fast", "quick", "flash", "cua-fast":
 		return mention_find_fast_in_catalog(cat)
 	case "claude", "anthropic", "claude-code":
+		if dm := agent_defaults_model(.Claude); len(dm) > 0 do return model_spec_by_id(dm), true
 		return mention_find_in_catalog(cat, .Claude)
 	case "opus":
 		return mention_find_in_catalog(cat, .Claude, "opus")
@@ -294,6 +295,7 @@ mention_resolve_model :: proc(raw_query: string) -> (spec: Model_Spec, ok: bool)
 	case "fable":
 		return mention_find_in_catalog(cat, .Claude, "fable")
 	case "codex", "gpt", "openai":
+		if dm := agent_defaults_model(.Codex); len(dm) > 0 do return model_spec_by_id(dm), true
 		return mention_find_in_catalog(cat, .Codex)
 	case "astra":
 		return mention_find_in_catalog(cat, .Codex, "astra")
@@ -302,6 +304,7 @@ mention_resolve_model :: proc(raw_query: string) -> (spec: Model_Spec, ok: bool)
 	case "terra":
 		return mention_find_in_catalog(cat, .Codex, "terra")
 	case "gemini", "agy", "antigravity", "google":
+		if dm := agent_defaults_model(.Gemini); len(dm) > 0 do return model_spec_by_id(dm), true
 		return mention_find_in_catalog(cat, .Gemini)
 	case "neon":
 		return mention_find_in_catalog(cat, .Gemini, "neon")

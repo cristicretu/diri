@@ -78,6 +78,9 @@ void diri_os_focus_return(void) {}
 int32_t diri_os_browser_obscure(int32_t s) { (void)s; return -1; }
 bool diri_os_browser_read_page(int32_t s) { (void)s; return false; } // no web view: title and address only
 int32_t diri_os_browser_page_poll(int32_t s, char *out, int32_t cap) { (void)s; (void)out; (void)cap; return -1; }
+bool diri_os_browser_picker_start(int32_t s, int32_t mode, const char *save_dir) { (void)s; (void)mode; (void)save_dir; return false; }
+void diri_os_browser_picker_stop(int32_t s) { (void)s; }
+int32_t diri_os_browser_picker_poll(int32_t s, char *out, int32_t cap) { (void)s; (void)out; (void)cap; return -1; }
 int32_t diri_os_favicon_request(int32_t s, const char *key) { (void)s; (void)key; return -1; }
 int32_t diri_os_favicon_poll(int32_t r) { (void)r; return -1; }
 int32_t diri_os_favicon_key(const char *url, char *out, int32_t cap) { (void)url; return put("", out, cap); }
@@ -132,6 +135,7 @@ int32_t diri_os_bundle_location_kind(void) { return 0; }
 bool diri_os_move_to_applications(char *err_buf, int32_t cap) { put("", err_buf, cap); return false; }
 void diri_os_play_sound(const char *name) { (void)name; }
 void diri_os_play_alert_sound(void) {}
+bool diri_os_alert_pcm_play(const float *s, int32_t n, double rate, float vol) { (void)s; (void)n; (void)rate; (void)vol; return false; }
 void diri_os_set_dock_badge(int32_t n) { (void)n; }
 void diri_os_request_attention(void) {} // no Dock to bounce; the notice above is the signal
 void diri_os_menu_set_key(int32_t key, uint32_t mods, const char *equiv, uint32_t equiv_mods, bool as_made) { (void)key; (void)mods; (void)equiv; (void)equiv_mods; (void)as_made; }

@@ -366,12 +366,14 @@ detail_draw :: proc(dl: ^Draw_List, app: ^App_State, si: int, x, y0, w: f32, vp:
 
 	// When, where and who
 	ROW :: f32(42)
-	keys: [4]Sched_Str = {.When, .Next_Run, .Project, .Agent}
-	vals: [4]string = {
+	has_args := len(s.extra_args) > 0
+	keys: [5]Sched_Str = {.When, .Next_Run, .Project, .Agent, .Arguments}
+	vals: [5]string = {
 		sched_rule_words(s.rule, now, SCHED_LOCAL_ZONE, loc),
 		s.next_due > 0 ? sched_cap(sched_when_words(s.next_due, now, SCHED_LOCAL_ZONE, loc)) : sched_tr(loc, .None),
 		sched_project_words(app, s.group_idx, s.cwd, s.host),
-		sched_agent_words(s.model_id),
+		sched_agent_words(s.model_id, s.effort),
+		s.extra_args,
 	}
 	msg, help := "", ""
 	busy := false
@@ -382,11 +384,12 @@ detail_draw :: proc(dl: ^Draw_List, app: ^App_State, si: int, x, y0, w: f32, vp:
 	msg_lines: [8]Wrapped_Line
 	msg_n := len(msg) > 0 ? wrap_text_lines(msg, msg_w, 12.5, .Regular, msg_lines[:]) : 0
 	wake_h := HAS_WAKE ? ROW + (msg_n > 0 ? f32(msg_n) * 18 + 10 : 0) : 0
-	rows := s.paused ? 3 : 4
+	rows := (s.paused ? 3 : 4) + (has_args ? 1 : 0)
 	card := Rect{x, y, w, f32(rows) * ROW + wake_h}
 	ff_card(dl, card, th)
 	for k, i in keys {
 		if k == .Next_Run && s.paused do continue
+		if k == .Arguments && !has_args do continue
 		r := Rect{x, y, w, ROW}
 		if i > 0 do ff_card_divider(dl, card, y, nil, th)
 		kw := measure_text(sched_tr(loc, k), 13, .Regular)

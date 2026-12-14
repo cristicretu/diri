@@ -197,7 +197,7 @@ thread_set_provider_sid :: proc(t: ^Store_Thread, provider: Agent_Provider, sid:
 	}
 }
 
-// The prompt plus a list of attached file paths, so every agent can open them. Store_Message.text
+// The prompt plus a numbered list of attached file paths, so every agent can open them. Store_Message.text
 // keeps the clean prompt. Temp-allocated when anything is added.
 prompt_with_attachments :: proc(user_prompt: string, attachments: []string) -> string {
 	if len(attachments) == 0 do return user_prompt
@@ -207,10 +207,11 @@ prompt_with_attachments :: proc(user_prompt: string, attachments: []string) -> s
 		strings.write_string(&ab, user_prompt)
 		strings.write_string(&ab, "\n\n")
 	}
+	// Numbered, so "[Image N]" in the prompt names the Nth file (inline_images.odin).
 	strings.write_string(&ab, "[Attached files]\n")
-	for p in attachments {
+	for p, i in attachments {
 		if len(p) == 0 do continue
-		fmt.sbprintf(&ab, "- %s\n", p)
+		fmt.sbprintf(&ab, "%d. %s\n", i + 1, p)
 	}
 	return strings.trim_right(strings.to_string(ab), "\n")
 	}
@@ -365,8 +366,10 @@ build_provider_argv :: proc(
 		append(&argv, cstring("stream-json"))
 		append(&argv, cstring("--verbose"))
 		append(&argv, cstring("--include-partial-messages"))
-		append(&argv, cstring("--model"))
-		append(&argv, strings.clone_to_cstring(spec.id, allocator))
+		if len(spec.id) > 0 && !model_is_cli_default(spec.id) {
+			append(&argv, cstring("--model"))
+			append(&argv, strings.clone_to_cstring(spec.id, allocator))
+		}
 		if spec.effort != .Default {
 			append(&argv, cstring("--effort"))
 			append(&argv, strings.clone_to_cstring(effort_wire(spec.effort), allocator))
@@ -401,7 +404,7 @@ build_provider_argv :: proc(
 		if len(sid) > 0 {
 			append(&argv, cstring("resume"))
 			append(&argv, strings.clone_to_cstring(sid, allocator))
-			if len(spec.id) > 0 && spec.id != "codex" {
+			if len(spec.id) > 0 && !model_is_cli_default(spec.id) {
 				append(&argv, cstring("-m"))
 				append(&argv, strings.clone_to_cstring(spec.id, allocator))
 			}
@@ -424,7 +427,7 @@ build_provider_argv :: proc(
 			append(&argv, cstring("--"))
 			append(&argv, strings.clone_to_cstring(prompt, allocator))
 		} else {
-			if len(spec.id) > 0 && spec.id != "codex" {
+			if len(spec.id) > 0 && !model_is_cli_default(spec.id) {
 				append(&argv, cstring("-m"))
 				append(&argv, strings.clone_to_cstring(spec.id, allocator))
 			}
@@ -453,8 +456,10 @@ build_provider_argv :: proc(
 		append(&argv, cstring("agy"))
 		append(&argv, cstring("--output-format"))
 		append(&argv, cstring("stream-json"))
-		append(&argv, cstring("--model"))
-		append(&argv, strings.clone_to_cstring(model_effort_variant_id(spec, spec.effort), allocator))
+		if len(spec.id) > 0 && !model_is_cli_default(spec.id) {
+			append(&argv, cstring("--model"))
+			append(&argv, strings.clone_to_cstring(model_effort_variant_id(spec, spec.effort), allocator))
+		}
 		if len(sid) > 0 {
 			append(&argv, cstring("--resume"))
 			append(&argv, strings.clone_to_cstring(sid, allocator))
@@ -468,6 +473,9 @@ build_provider_argv :: proc(
 		append(&argv, strings.clone_to_cstring(prompt, allocator))
 	case .Acp:
 		acp_append_argv(&argv, spec.id, allocator) // acp_catalog.odin; the prompt goes over JSON-RPC
+		for ea in extra_args {
+			if len(ea) > 0 do append(&argv, strings.clone_to_cstring(ea, allocator))
+		}
 	}
 	append(&argv, nil)
 	return argv

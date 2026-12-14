@@ -290,7 +290,7 @@ void diri_os_glyphs_ahead(void);
 int32_t diri_os_widths_load(const char *path);
 bool diri_os_widths_save(const char *path, int32_t min_new);
 void diri_os_run(const char *title, int32_t width, int32_t height, DiriFrameFn frame_fn);
-// font_style: 0=UI Regular, 1=UI Medium, 2=UI Semibold, 3=Mono Tabular
+// font_style: 0=UI Regular, 1=UI Medium, 2=UI Semibold, 3=Mono Tabular, ..., 10=Terminal
 int32_t diri_os_shape_text(
     const char *utf8,
     int32_t utf8_len,
@@ -301,6 +301,10 @@ int32_t diri_os_shape_text(
     float *out_width
 );
 float diri_os_line_height(float size_pt, int32_t font_style);
+// Sets the custom terminal font family (UTF-8; empty or NULL restores system monospace).
+void diri_os_set_terminal_font(const char *family);
+// Writes installed font families as "M\t<Family>\n" (monospace/terminal) or "P\t<Family>\n" (other).
+int32_t diri_os_list_fonts(char *out_buf, int32_t cap);
 void diri_os_get_metrics(DiriMetrics *out);
 void diri_os_set_cursor(int32_t cursor_kind); // 0=arrow, 1=pointer, 2=ibeam, 3=ew-resize
 int32_t diri_os_device_name(char *out_buf, int32_t buf_cap);
@@ -409,6 +413,7 @@ int32_t diri_os_bundle_location_kind(void);
 bool diri_os_move_to_applications(char *err_buf, int32_t cap);
 void diri_os_play_sound(const char *name); /* a /System/Library/Sounds name, at alert volume */
 void diri_os_play_alert_sound(void);
+bool diri_os_alert_pcm_play(const float *samples, int32_t frames, double rate, float volume); /* synthesized alert PCM, at alert volume */
 void diri_os_set_dock_badge(int32_t count);
 bool diri_os_app_is_active(void);
 bool diri_os_window_is_shown(void);   /* on screen: not hidden, not minimised */
@@ -512,6 +517,10 @@ void    diri_os_browser_hide_all_except(int32_t active_slot_a, int32_t active_sl
 bool    diri_os_browser_get_state(int32_t slot, DiriBrowserState *out_state);
 bool    diri_os_browser_read_page(int32_t slot);
 int32_t diri_os_browser_page_poll(int32_t slot, char *out, int32_t cap);
+bool    diri_os_browser_picker_start(int32_t slot, int32_t mode, const char *save_dir);
+void    diri_os_browser_picker_stop(int32_t slot);
+int32_t diri_os_browser_picker_poll(int32_t slot, char *out_json, int32_t cap);
+int32_t diri_proc_stop_owned(int32_t pid);
 
 // Native macOS Voice Bridge: AVSpeechSynthesizer TTS + SFSpeechRecognizer / AVAudioEngine STT (src/voice_bridge.m)
 void    diri_os_tts_speak(const char *utf8, float rate);

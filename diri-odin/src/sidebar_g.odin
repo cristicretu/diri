@@ -123,6 +123,7 @@ Sidebar_G_State :: struct {
 	wake_req_at:   i64,
 	win_h:         f32,
 	order:         Sbo_State, // sidebar_order.odin: rows as dragged so far
+	tree:          Sbg_Tree_State, // sidebar_tree.odin: collapsed parent rows
 	logo:          [MAX_AGENTS]i8, // chat rows: the thread's provider logo id, -1 = unknown (rebuild only)
 }
 

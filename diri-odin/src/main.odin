@@ -29,6 +29,7 @@ ID_CHECKOUT_MENU        :: Widget_Id(119)
 ID_WORKSPACE_POPOVER    :: Widget_Id(120)
 ID_RECORDING_MODAL      :: Widget_Id(121)
 ID_CUA_ONBOARDING_MODAL :: Widget_Id(122)
+ID_BROWSER_VIEWPORT_MENU :: Widget_Id(123)
 
 Sidebar_Side :: enum {
 	Left,
@@ -54,6 +55,7 @@ Settings_Select_Kind :: enum {
 	Open_At_Login, // login_items.odin
 	Confirm_Close, // sidebar_close.odin
 	Screensaver, // screensaver.odin
+	Terminal_Font, // term_font_picker.odin
 	Feature_Tips, // feature_tips.odin
 }
 
@@ -724,6 +726,7 @@ app_build_prefs_snapshot :: proc(app: ^App_State) -> Store_Prefs {
 		screensaver_off       = g_ss.off,
 		working_mark          = g_mark_pattern,
 		term_font_pt          = g_term_font_pt == TERM_FONT_DEFAULT_PT ? 0 : g_term_font_pt,
+		term_font_family      = term_font_family(),
 	}
 }
 
@@ -794,6 +797,7 @@ sync_app_from_daemon :: proc(app: ^App_State) {
 		app.sbc.confirm = st.prefs.confirm_close
 		g_ss.off = st.prefs.screensaver_off
 		term_font_set(st.prefs.term_font_pt) // term_font.odin
+		term_font_set_family(st.prefs.term_font_family)
 		g_mark_pattern = st.prefs.working_mark
 		if !app.onboarding_completed && onboarding_is_fresh(st) && !d1_auto_first_run(app) do welcome_open(app, false) // diri1_auto.odin
 	}
@@ -1805,21 +1809,26 @@ create_browser_session :: proc(app: ^App_State, group_idx: int = -2, initial_url
 	return idx
 }
 
-browser_apply_toolbar_action :: proc(app: ^App_State, bt: ^Browser_Tab_State, act: Browser_Toolbar_Action) {
+browser_apply_toolbar_action :: proc(app: ^App_State, bt: ^Browser_Tab_State, act: Browser_Toolbar_Action, win_w: f32 = 1280.0, win_h: f32 = 800.0) {
 	if bt == nil || act == .None do return
 	switch act {
 	case .None:
 	case .Back:
+		browser_picker_stop(bt)
 		if bt.native_slot >= 0 do diri_os_browser_go_back(bt.native_slot)
 	case .Forward:
+		browser_picker_stop(bt)
 		if bt.native_slot >= 0 do diri_os_browser_go_forward(bt.native_slot)
 	case .Reload:
+		browser_picker_stop(bt)
 		browser_reload(bt) // browser_newtab.odin
 	case .Stop:
 		if bt.native_slot >= 0 do diri_os_browser_stop(bt.native_slot)
 	case .Focus_Url:
+		browser_picker_stop(bt)
 		browser_tab_begin_url_edit(bt)
 	case .Navigate_Url:
+		browser_picker_stop(bt)
 		nbuf: [512]u8
 		norm := normalize_browser_url(field_str(&bt.url_field), nbuf[:])
 		if len(norm) > 0 {
@@ -1831,6 +1840,17 @@ browser_apply_toolbar_action :: proc(app: ^App_State, bt: ^Browser_Tab_State, ac
 			bt.editing_url = false
 			browser_navigate(bt, norm) // browser_newtab.odin
 		}
+	case .Pick_Element:
+		browser_picker_toggle(bt, .Element)
+	case .Annotate_Region:
+		browser_picker_toggle(bt, .Region)
+	case .Open_Viewport_Menu:
+		browser_picker_stop(bt)
+		browser_vp_menu_open(app, bt, app.browser_tb_geom.vp_r, win_w, win_h)
+	case .Rotate_Viewport:
+		if bt.vp_preset != .Fill {
+			bt.vp_landscape = !bt.vp_landscape
+		}
 	case .Open_External:
 		u := browser_tab_url(bt)
 		if len(u) > 0 {
@@ -1839,10 +1859,18 @@ browser_apply_toolbar_action :: proc(app: ^App_State, bt: ^Browser_Tab_State, ac
 		}
 	case .Open_Suggestion:
 		browser_open_suggestion(bt) // browser_newtab.odin
+	case .Stop_Server:
+		if bt.sug_sel >= 0 && bt.sug_sel < bt.sug_count {
+			pid := bt.sug[bt.sug_sel].pid
+			if pid > 1 {
+				_ = browser_stop_dev_server(pid, browser_tab_project(bt))
+			}
+		}
 	}
 }
 
-composer_add_attachment :: proc(app: ^App_State, path: string) -> bool {
+// `place`: an image also goes in the text at the caret (inline_images.odin).
+composer_add_attachment :: proc(app: ^App_State, path: string, place := true) -> bool {
 	if app == nil || len(path) == 0 || len(app.composer_attachments) >= 8 do return false
 	p := strings.trim_space(path)
 	if len(p) == 0 || p == "/" do return false
@@ -1853,6 +1881,7 @@ composer_add_attachment :: proc(app: ^App_State, path: string) -> bool {
 		if ex == p do return false
 	}
 	append(&app.composer_attachments, strings.clone(p))
+	if place && att_is_image_path(p) do _ = composer_inline_insert(app, p)
 	return true
 }
 
@@ -1860,12 +1889,15 @@ composer_remove_attachment :: proc(app: ^App_State, idx: int) {
 	if app == nil || idx < 0 || idx >= len(app.composer_attachments) do return
 	delete(app.composer_attachments[idx])
 	ordered_remove(&app.composer_attachments, idx)
+	composer_inline_sync(app) // its place in the text goes too
 }
 
 composer_clear_attachments :: proc(app: ^App_State) {
 	if app == nil do return
+	had := len(app.composer_attachments) > 0
 	for p in app.composer_attachments do delete(p)
 	clear(&app.composer_attachments)
+	if app == &g_app || had do composer_inline_reset()
 }
 
 composer_attach_files_from_blob :: proc(app: ^App_State, blob: string) -> int {
@@ -2382,13 +2414,8 @@ edit_queued_message_in_composer :: proc(app: ^App_State, thread_id: string, qidx
 	prompt_copy := strings.clone(prompt_strip_side(q.prompt), context.temp_allocator) // side_panes.odin: sent again if still current
 
 	// Load queued prompt + attachments back into composer cleanly!
-	field_clear(&app.composer_field)
-	_ = field_append_text(&app.composer_field, prompt_copy, true)
+	composer_load_prompt(app, prompt_copy, q.attachments[:]) // "[Image N]" back in place (inline_images.odin)
 	composer_quotes_absorb(app) // leading blockquotes back to quote cards (composer_quotes.odin)
-	composer_clear_attachments(app)
-	for att in q.attachments {
-		_ = composer_add_attachment(app, att)
-	}
 	if app.client.connected && len(qid) > 0 {
 		daemon_client_remove_queued(&app.client, thread_id, qid)
 	}
@@ -2396,7 +2423,13 @@ edit_queued_message_in_composer :: proc(app: ^App_State, thread_id: string, qidx
 	return true
 }
 
-submit_prompt :: proc(app: ^App_State, prompt_in: string, open_in_split: bool = false, followup_override: string = "auto") {
+submit_prompt :: proc(app: ^App_State, prompt_in_raw: string, open_in_split: bool = false, followup_override: string = "auto") {
+	prompt_in_raw := prompt_in_raw
+	fb := field_bytes(&app.composer_field)
+	from_box := len(prompt_in_raw) > 0 && len(fb) > 0 && raw_data(prompt_in_raw) == raw_data(fb)
+	composer_inline_sync(app)
+	if from_box do prompt_in_raw = field_str(&app.composer_field) // the sync may have tidied the box's text in place
+	prompt_in := composer_inline_export(app, prompt_in_raw) // images in the text become "[Image N]" (inline_images.odin)
 	if ask_ui_intercept_submit(app, prompt_in) do return // answers an open agent question (ask_ui.odin)
 	if sched_intercept_submit(app, prompt_in) do return // makes a schedule (schedules_ui.odin)
 	prompt := composer_quotes_compose(prompt_in) // Reply / Quote cards lead as blockquotes (composer_quotes.odin)
@@ -3417,6 +3450,8 @@ settings_select_options :: proc(kind: Settings_Select_Kind, loc: Locale, out: ^[
 		out[0] = tr(loc, .Val_On)
 		out[1] = tr(loc, .Val_Off)
 		return 2, g_ss.off ? 1 : 0
+	case .Terminal_Font:
+		return 0, 0 // custom searchable picker (term_font_picker.odin)
 	case .Feature_Tips:
 		out[0] = tr(loc, .Val_On)
 		out[1] = tr(loc, .Val_Off)
@@ -3467,6 +3502,8 @@ apply_settings_select :: proc(app: ^App_State, kind: Settings_Select_Kind, idx: 
 		app.sbc.confirm = idx == 0
 	case .Screensaver:
 		g_ss.off = idx != 0
+	case .Terminal_Font:
+		return // handled by term_font_picker.odin
 	case .Feature_Tips:
 		feature_tips_set_enabled(idx == 0)
 		return // tips.json, not daemon prefs
@@ -3924,7 +3961,8 @@ compute_settings_geom :: proc(app: ^App_State, width, height: f32) -> Settings_G
 		sg.row_kinds[4] = .Working_Mark
 		sg.row_kinds[5] = .Sidebar_Side
 		sg.row_kinds[6] = .Screensaver
-		sg.row_count = 7
+		sg.row_kinds[7] = .Terminal_Font
+		sg.row_count = 8
 	case 2:
 		sg.row_count = 0 // Usage Graphs dashboard
 	case 3:
@@ -3963,8 +4001,9 @@ measure_chat_messages :: proc(live: ^Store_Thread, from, to: int, col_w: f32, sm
 				cy += u_att_h + u_bub_h + USER_TURN_GAP
 				continue
 			}
-			_, u_bub_h, _, _ := split_user_bubble_size(m.text, col_w, sm.body_pt) // msg_header.odin
-			cy += u_bub_h + 14.0
+			u_att_h := user_att_block_h(m.attachments[:], min(col_w * 0.80, 420.0), len(strings.trim_space(m.text)) > 0)
+			_, u_bub_h, _, _ := split_user_bubble_size(user_msg_display_text(m), col_w, sm.body_pt) // msg_header.odin
+			cy += u_att_h + u_bub_h + 14.0
 		} else {
 			r_live := live.running && mi == len(live.messages) - 1
 			if !in_split do cy += chat_reply_pre_h(m, reply_head_kind(live.messages[:], mi, live.model_id), len(m.steps) > 0) // msg_header.odin
@@ -4176,6 +4215,7 @@ app_frame :: proc "c" (
 	}
 
 	browser_links_tick(&g_app) // session_rename.odin
+	browser_polish_tick(&g_app) // browser_polish.odin
 
 	// Debounced auto-save + live external reload for all open Notion-style Block Notes!
 	for ai in 0 ..< g_app.agent_count {
@@ -4375,6 +4415,13 @@ app_frame :: proc "c" (
 	remote_palette_layout_input(&g_app, cmd_r, &cmd_input_r)
 
 	set_g := compute_settings_geom(&g_app, width, height)
+	tfp_trig: Rect
+	if g_app.settings_tab == 1 {
+		for ri in 0 ..< set_g.row_count {
+			if set_g.row_kinds[ri] == .Terminal_Font { tfp_trig = set_g.row_sel_r[ri]; break }
+		}
+	}
+	tfp_frame(&g_app, tfp_trig, width, height) // term_font_picker.odin
 	sel_opts: [6]string
 	sel_opt_count, sel_cur_idx := settings_select_options(g_app.settings_select, g_app.locale, &sel_opts)
 	set_sel_popup_r := anchor_popup(g_app.settings_select_r, max(152.0, g_app.settings_select_r.w), f32(max(1, sel_opt_count)) * 32 + 12, width, height)
@@ -4757,6 +4804,8 @@ app_frame :: proc "c" (
 					}
 				case ID_PROJECT_TARGET_MENU:
 					pp_hover(&g_app, ev.x, ev.y)
+				case ID_TERM_FONT_MENU:
+					tfp_hover(&g_app, ev.x, ev.y)
 				case ID_CHECKOUT_MENU:
 					for i in 0 ..< checkout_item_count {
 						ir := ckm_item_rect(checkout_popup_r, &ckm, i)
@@ -4765,6 +4814,8 @@ app_frame :: proc "c" (
 							break
 						}
 					}
+				case ID_BROWSER_VIEWPORT_MENU:
+					browser_vp_menu_hover(&g_app, ev.x, ev.y)
 				}
 			}
 
@@ -5032,6 +5083,9 @@ app_frame :: proc "c" (
 				_ = events_view_handle_scroll(&g_app.events_view, ev.x, ev.y, ev.dy)
 				continue
 			}
+			if top, has_top := behavior_top_overlay(&g_app.beh); has_top && top.id == ID_SETTINGS_DIALOG && notify_settings_scroll(&g_app, ev.x, ev.y, ev.dy) {
+				continue
+			}
 			if top, has_top := behavior_top_overlay(&g_app.beh); has_top && top.id == ID_SETTINGS_DIALOG && settings_tab_scrolls(g_app.settings_tab) {
 				g_vp := settings_general_vp(set_g.pane_r)
 				if rect_contains(g_vp, ev.x, ev.y) {
@@ -5051,6 +5105,10 @@ app_frame :: proc "c" (
 			}
 			if top, has_top := behavior_top_overlay(&g_app.beh); has_top && top.id == ID_PROJECT_TARGET_MENU {
 				pp_wheel(&g_app, ev.x, ev.y, ev.dy)
+				continue
+			}
+			if top, has_top := behavior_top_overlay(&g_app.beh); has_top && top.id == ID_TERM_FONT_MENU {
+				tfp_wheel(&g_app, ev.x, ev.y, ev.dy)
 				continue
 			}
 			if top, has_top := behavior_top_overlay(&g_app.beh); has_top && top.id == ID_SBG_MENU {
@@ -5193,6 +5251,8 @@ app_frame :: proc "c" (
 			if mcpx_settings_key(&g_app, ev) do continue // mcpx_settings.odin
 			if ev.key == .Escape && mcpx_settings_escape(&g_app) do continue
 			if ev.key == .Escape && g_app.settings_tab == 0 && behavior_is_open(&g_app.beh, ID_SETTINGS_DIALOG) && wtc_settings_escape() do continue // worktree_cleanup_ui.odin
+			if agent_defaults_settings_key(&g_app, ev) do continue // agent_defaults_ui.odin
+			if ev.key == .Escape && agent_defaults_settings_escape(&g_app) do continue // agent_defaults_ui.odin
 			if ev.key == .Escape && settings_general_escape(&g_app) do continue // settings_simple.odin
 			if perm_menu_handle_key(&g_app, ev) do continue // approvals_ui.odin
 			if prompt_stash_handle_key(&g_app, ev, g_app.beh.overlay_count == 0 && !active_is_term && !active_is_note && !active_is_browser) do continue // prompt_stash.odin
@@ -5419,7 +5479,9 @@ app_frame :: proc "c" (
 							} else if g_app.beh.focused_id == ID_ASK_OTHER_INPUT && g_app.beh.overlay_count == 0 {
 								dst_f = &g_app.ask_q.other_field
 							}
-							_ = field_append_text(dst_f, string(pbuf[:pn]), dst_f == &g_app.composer_field)
+							pasted := string(pbuf[:pn])
+							if dst_f == &g_app.composer_field do pasted = composer_inline_paste(pasted) // inline_images.odin
+							_ = field_append_text(dst_f, pasted, dst_f == &g_app.composer_field)
 							if dst_f == &g_app.cmd_field {
 								cmd_count = build_command_entries(&g_app, field_str(&g_app.cmd_field), &cmd_entries)
 								behavior_set_roving_count(&g_app.beh, ID_CMD_MENU, i32(cmd_count))
@@ -5453,10 +5515,12 @@ app_frame :: proc "c" (
 				if dst_f.len > 0 {
 					sel_f := field_selected_text(dst_f)
 					if len(sel_f) > 0 {
+						if dst_f == &g_app.composer_field do sel_f = composer_inline_copy(sel_f) // inline_images.odin
 						diri_os_clipboard_set(raw_data(sel_f), i32(len(sel_f)))
 						_ = field_delete_selection(dst_f)
 					} else {
 						ct := field_str(dst_f)
+						if dst_f == &g_app.composer_field do ct = composer_inline_copy(ct)
 						diri_os_clipboard_set(raw_data(ct), i32(len(ct)))
 						field_clear(dst_f)
 					}
@@ -5465,7 +5529,7 @@ app_frame :: proc "c" (
 						behavior_set_roving_count(&g_app.beh, ID_CMD_MENU, i32(cmd_count))
 					}
 				} else {
-					sel_txt := words_extract_selected_text(&g_app.words_wi, &g_app.words_sel, context.temp_allocator)
+					sel_txt := inline_runes_to_text(words_extract_selected_text(&g_app.words_wi, &g_app.words_sel, context.temp_allocator)) // "[Image N]" (inline_images.odin)
 					if len(sel_txt) > 0 {
 						diri_os_clipboard_set(raw_data(sel_txt), i32(len(sel_txt)))
 					}
@@ -5485,12 +5549,12 @@ app_frame :: proc "c" (
 					}
 					continue
 				}
-				sel_txt := words_extract_selected_text(&g_app.words_wi, &g_app.words_sel, context.temp_allocator)
+				sel_txt := inline_runes_to_text(words_extract_selected_text(&g_app.words_wi, &g_app.words_sel, context.temp_allocator)) // "[Image N]" (inline_images.odin)
 				if len(sel_txt) > 0 {
 					diri_os_clipboard_set(raw_data(sel_txt), i32(len(sel_txt)))
 				} else if g_app.beh.focused_id == ID_COMPOSER_INPUT && g_app.composer_field.len > 0 {
 					sel_f := field_selected_text(&g_app.composer_field)
-					ct := len(sel_f) > 0 ? sel_f : field_str(&g_app.composer_field)
+					ct := composer_inline_copy(len(sel_f) > 0 ? sel_f : field_str(&g_app.composer_field)) // inline_images.odin
 					diri_os_clipboard_set(raw_data(ct), i32(len(ct)))
 				}
 				continue
@@ -5530,8 +5594,10 @@ app_frame :: proc "c" (
 			}
 			dlg_ring := [?]Widget_Id{ID_SETTINGS_CLOSE}
 			pp_sync(&g_app)
+			tfp_sync(&g_app)
 			outcome, oid, idx := behavior_key_down(&g_app.beh, ev.key, ev.mods, dlg_ring[:])
 			if outcome == .Roving_Moved && oid == ID_PROJECT_TARGET_MENU do pp_follow(int(idx))
+			if outcome == .Roving_Moved && oid == ID_TERM_FONT_MENU do tfp_follow(int(idx))
 			if outcome == .Roving_Moved && oid == ID_SBG_MENU do sbg_menu_follow(&g_app, int(idx))
 			if outcome == .Roving_Confirmed {
 				want_split := (ev.mods & MOD_SHIFT) != 0
@@ -5553,13 +5619,18 @@ app_frame :: proc "c" (
 					execute_launcher_item(&g_app, lg.more_items[idx], g_app.new_chat_group, want_split)
 				} else if oid == ID_PROJECT_TARGET_MENU {
 					pp_confirm(&g_app, int(idx))
+				} else if oid == ID_TERM_FONT_MENU {
+					tfp_confirm(&g_app, int(idx))
 				} else if oid == ID_CHECKOUT_MENU && idx >= 0 && int(idx) < checkout_item_count {
 					if ckm_execute(&g_app, &ckm, int(idx)) do ckm_open(&g_app, lg.checkout_pill_r, width, height, false)
+				} else if oid == ID_BROWSER_VIEWPORT_MENU {
+					browser_vp_menu_apply_row(&g_app, int(idx))
 				}
 				continue
 			}
 			if outcome != .None do continue
 			if pp_field_event(&g_app, ev) do continue // project_picker.odin
+			if tfp_field_event(&g_app, ev) do continue // term_font_picker.odin
 
 			if g_app.beh.focused_id == ID_CMD_INPUT && behavior_is_open(&g_app.beh, ID_CMD_MENU) {
 				if field_handle_event(&g_app.cmd_field, ev) {
@@ -5677,7 +5748,9 @@ app_frame :: proc "c" (
 			g_app.sbsel.focus = false // typed text goes to the composer; the sidebar keys let go
 			if settings_events_text(&g_app, ev) do continue
 			if mcpx_settings_text(&g_app, ev) do continue // mcpx_settings.odin
+			if agent_defaults_settings_text(&g_app, ev) do continue // agent_defaults_ui.odin
 			if pp_field_event(&g_app, ev) do continue // project_picker.odin
+			if tfp_field_event(&g_app, ev) do continue // term_font_picker.odin
 			if top, has_top := behavior_top_overlay(&g_app.beh); has_top && top.id == ID_MODE_MENU {
 				_, _ = model_picker_event(mode_popup_r, model_cat, ev)
 				continue
@@ -5819,6 +5892,8 @@ app_frame :: proc "c" (
 					}
 				case ID_PROJECT_TARGET_MENU:
 					pp_click(&g_app, ev.x, ev.y)
+				case ID_TERM_FONT_MENU:
+					tfp_click(&g_app, ev.x, ev.y)
 				case ID_CHECKOUT_MENU:
 					for i in 0 ..< checkout_item_count {
 						ir := ckm_item_rect(checkout_popup_r, &ckm, i)
@@ -5833,6 +5908,12 @@ app_frame :: proc "c" (
 						behavior_dismiss_top(&g_app.beh) // the trigger toggles the popover closed
 					} else if ws_pop_click(&g_app, &ws_pop, ws_popup_r, ws_arts[:ws_vis_arts], ev.x, ev.y, ev.mods) { // ws_popover.odin
 						behavior_dismiss_top(&g_app.beh)
+					}
+				case ID_BROWSER_VIEWPORT_MENU:
+					if rect_contains(g_browser_vp_menu.anchor_r, ev.x, ev.y) {
+						behavior_dismiss_top(&g_app.beh)
+					} else {
+						_ = browser_vp_menu_click(&g_app, ev.x, ev.y)
 					}
 				case ID_SETTINGS_SELECT_MENU:
 					for i in 0 ..< sel_opt_count {
@@ -5877,6 +5958,7 @@ app_frame :: proc "c" (
 					} else if g_app.settings_tab == SETTINGS_TAB_KEYBOARD && keys_settings_click(&g_app, ev.x, ev.y) { // keys_settings.odin
 					} else if g_app.settings_tab == 0 && g_set_gen.sub == .Always_Allowed && perm_settings_click(&g_app, ev.x, ev.y) { // approvals_ui.odin
 					} else if g_app.settings_tab == 0 && g_set_gen.sub == .Worktrees && wtc_settings_click(&g_app, ev.x, ev.y) { // worktree_cleanup_ui.odin
+					} else if g_app.settings_tab == 0 && g_set_gen.sub == .Agents && agent_defaults_settings_click(&g_app, ev.x, ev.y) { // agent_defaults_ui.odin
 					} else if g_app.settings_tab == 4 && (notify_settings_click(&g_app, ev.x, ev.y) || settings_preview_click(g_app.locale, g_app.voice.tts_rate, ev.x, ev.y)) {
 						// Played the completion sound / a voice sample.
 					} else if g_app.settings_tab == 2 && usage_view_handle_click(&g_app.usage_view, ev.x, ev.y) {
@@ -5902,6 +5984,10 @@ app_frame :: proc "c" (
 							}
 							if rk == .Working_Mark {
 								if mark_tiles_click(&g_app, rr, ev.x, ev.y) { clicked_sel = true; break }
+								continue
+							}
+							if rk == .Terminal_Font {
+								if tfp_row_click(&g_app, rr, ev.x, ev.y, width, height) { clicked_sel = true; break }
 								continue
 							}
 							if rk != .None && settings_kind_is_switch(rk) && rect_contains(rr, ev.x, ev.y) {
@@ -6326,7 +6412,7 @@ app_frame :: proc "c" (
 				if bt := app_browser_for_agent(&g_app, g_app.active_agent); bt != nil {
 					bact := browser_toolbar_hit_test(g_app.browser_tb_geom, bt, ev.x, ev.y)
 					if bact != .None {
-						browser_apply_toolbar_action(&g_app, bt, bact)
+						browser_apply_toolbar_action(&g_app, bt, bact, width, height)
 					} else {
 						bt.editing_url = false
 					}
@@ -6723,6 +6809,7 @@ app_frame :: proc "c" (
 	mx, my := g_app.mouse_x, g_app.mouse_y
 	overlay_covered := modal_above_overlays()
 	blocked := g_app.beh.overlay_count > 0 || overlay_covered
+	sent_inline_frame(mx, my, blocked) // inline_images.odin: hover link between sent anchors and thumbnails
 
 	// Fluid Hover: Sidebar (pinned OR peeked!) + Dia Split Hover Popover detection
 	sb_hit_r: Rect
@@ -6887,6 +6974,8 @@ app_frame :: proc "c" (
 		cursor = .IBeam
 	} else if !overlay_covered && behavior_is_open(&g_app.beh, ID_CMD_MENU) && rect_contains(cmd_input_r, mx, my) {
 		cursor = .IBeam
+	} else if !overlay_covered && behavior_is_open(&g_app.beh, ID_TERM_FONT_MENU) && rect_contains(tfp_field_rect(), mx, my) {
+		cursor = .IBeam
 	} else if !blocked && !active_no_composer && (rect_contains(Rect{comp_g.box.x + composer_text_inset_l(comp_g.btn_h), comp_g.box.y + COMPOSER_PAD, max(0, comp_g.box.w - composer_text_inset_l(comp_g.btn_h) - composer_text_inset_r(comp_g.btn_h)), max(0, comp_g.box.h - COMPOSER_PAD * 2)}, mx, my) || (ask_hit.other_rect.w >= 96 && rect_contains(ask_hit.other_rect, mx, my))) {
 		cursor = .IBeam
 	} else if !blocked && active_is_note && rect_contains(term_vp, mx, my) && g_app.note_cursor != .Arrow {
@@ -6923,6 +7012,13 @@ app_frame :: proc "c" (
 	if !blocked && cursor == .Arrow && zoom_hovering_thumb(mx, my) do cursor = .Pointer // attachment_zoom.odin
 	if !blocked && cursor == .Arrow && update_note_back_hover(mx, my) do cursor = .Pointer // update_ready.odin: "Updated" opens What's New
 	if !blocked && cursor == .Arrow && feature_tips_hover_pointer(mx, my) do cursor = .Pointer // feature_tips.odin
+	if !blocked && active_is_browser && rect_contains(term_vp, mx, my) {
+		if bt := app_browser_for_agent(&g_app, g_app.active_agent); bt != nil {
+			if bc := browser_toolbar_cursor(g_app.browser_tb_geom, bt, mx, my); bc != .Arrow {
+				cursor = bc
+			}
+		}
+	}
 	if wk, on := whats_new_cursor(mx, my); on do cursor = wk // whats_new.odin
 	if ck, on := canvas_cursor(mx, my); on && !blocked do cursor = ck // canvas.odin
 	diri_os_set_cursor(i32(cursor))
@@ -7003,14 +7099,14 @@ app_frame :: proc "c" (
 					b_geom, b_anim := draw_browser_toolbar(&dl, p_br_vp, bt, is_foc && !blocked, &th, g_app.size_tier, mx, my, blocked, dt, out_ime_rect)
 					anim |= b_anim
 					if is_foc do g_app.browser_tb_geom = b_geom
-					page_r := seam_page_rect(b_geom.webview_r, sheet) // clear of the dividers (seams.odin)
-					if bt != nil && bt.native_slot >= 0 && browser_tab_shows_page(bt) && !browser_obscured && b_geom.webview_r.w > 16.0 && b_geom.webview_r.h > 16.0 {
+					page_r := (bt != nil && bt.vp_preset != .Fill) ? b_geom.page_r : seam_page_rect(b_geom.webview_r, sheet) // clear of the dividers (seams.odin)
+					if bt != nil && bt.native_slot >= 0 && browser_tab_shows_page(bt) && !browser_obscured && page_r.w > 16.0 && page_r.h > 16.0 {
 						diri_os_browser_set_frame(bt.native_slot, page_r.x, page_r.y, page_r.w, page_r.h, true)
 						if vis_browser_n < 4 {
 							vis_browser_slots[vis_browser_n] = bt.native_slot
 							vis_browser_n += 1
 						}
-					} else if bt != nil && browser_tab_shows_page(bt) && browser_obscured && b_geom.webview_r.w > 16.0 && b_geom.webview_r.h > 16.0 {
+					} else if bt != nil && browser_tab_shows_page(bt) && browser_obscured && page_r.w > 16.0 && page_r.h > 16.0 {
 						browser_present_obscured(&dl, bt.native_slot, page_r, &vis_browser_slots, &vis_browser_n)
 					}
 					continue
@@ -7077,13 +7173,22 @@ app_frame :: proc "c" (
 						defer chat_height_cache_put(p_cache, mi, m_key, cy - m_y, cy - m_y)
 						defer if is_foc do chat_find_note_runs(mi, &g_app.words_wi, f_run0, f_seg0)
 						if m.from_user {
-							bw, bh, wrap_w, text_dx := split_user_bubble_size(m.text, p_col_w, sm.body_pt) // msg_header.odin
+							u_zoom := ZOOM_KEY_CHAT | u64(pi + 1) << 40 | u64(mi) << 8
+							u_ref_mask := m.att_refs >= ATT_REFS_V1 ? inline_ref_mask(m.text, m.attachments[:]) : 0
+							split_max_bw := min(p_col_w * 0.80, 420.0)
+							u_att_h := user_att_block_h(m.attachments[:], split_max_bw, len(strings.trim_space(m.text)) > 0)
+							_ = draw_user_attachments(&dl, m.attachments[:], p_col_x + p_col_w, cy, split_max_bw, &th, u_zoom, u_ref_mask)
+							cy += u_att_h
+							u_disp := user_msg_display_text(&m) // images in place (inline_images.odin)
+							bw, bh, wrap_w, text_dx := split_user_bubble_size(u_disp, p_col_w, sm.body_pt) // msg_header.odin
 							br := Rect{p_col_x + p_col_w - bw, cy, bw, bh}
 							draw_surface(&dl, br, 2, SPLIT_BUBBLE_R, &th, 0)
 							tx, ty := br.x + text_dx, br.y + SPLIT_BUBBLE_PAD_Y
 							uq_h := user_bubble_draw_quotes(&dl, m.text, tx, ty, wrap_w, &th, wi_ptr, sel_ptr) // composer_quotes.odin
 							u_clip := clip_push(&dl, br) // nothing draws outside the bubble
-							_, u_txt_h := user_text_layout(&dl, user_bubble_body(m.text), tx, ty + uq_h, wrap_w, sm.body_pt, SPLIT_BUBBLE_LH, th.text, &th, wi_ptr, sel_ptr) // bubble_text.odin
+							u_ictx := inline_ctx_set(inline_ctx_make(&th, m.attachments[:], u_zoom))
+							_, u_txt_h := user_text_layout(&dl, user_bubble_body(u_disp), tx, ty + uq_h, wrap_w, sm.body_pt, SPLIT_BUBBLE_LH, th.text, &th, wi_ptr, sel_ptr) // bubble_text.odin
+							inline_ctx_restore(u_ictx)
 							side_caption_draw(&dl, m.text, tx, ty + uq_h + u_txt_h, wrap_w, sm.body_pt, &th) // side_panes.odin
 							dl.clip = u_clip
 							cy += bh + 14.0
@@ -7261,14 +7366,15 @@ app_frame :: proc "c" (
 				b_geom, b_anim := draw_browser_toolbar(&dl, term_vp, bt, !blocked, &th, g_app.size_tier, mx, my, blocked, dt, out_ime_rect)
 				anim |= b_anim
 				g_app.browser_tb_geom = b_geom
-				if bt != nil && bt.native_slot >= 0 && browser_tab_shows_page(bt) && !browser_obscured && b_geom.webview_r.w > 16.0 && b_geom.webview_r.h > 16.0 {
-					diri_os_browser_set_frame(bt.native_slot, b_geom.webview_r.x, b_geom.webview_r.y, b_geom.webview_r.w, b_geom.webview_r.h, true)
+				page_r := b_geom.page_r
+				if bt != nil && bt.native_slot >= 0 && browser_tab_shows_page(bt) && !browser_obscured && page_r.w > 16.0 && page_r.h > 16.0 {
+					diri_os_browser_set_frame(bt.native_slot, page_r.x, page_r.y, page_r.w, page_r.h, true)
 					if vis_browser_n < 4 {
 						vis_browser_slots[vis_browser_n] = bt.native_slot
 						vis_browser_n += 1
 					}
-				} else if bt != nil && browser_tab_shows_page(bt) && browser_obscured && b_geom.webview_r.w > 16.0 && b_geom.webview_r.h > 16.0 {
-					browser_present_obscured(&dl, bt.native_slot, b_geom.webview_r, &vis_browser_slots, &vis_browser_n)
+				} else if bt != nil && browser_tab_shows_page(bt) && browser_obscured && page_r.w > 16.0 && page_r.h > 16.0 {
+					browser_present_obscured(&dl, bt.native_slot, page_r, &vis_browser_slots, &vis_browser_n)
 				}
 			} else if active_is_note {
 				if ed := app_note_for_agent(&g_app, g_app.active_agent); ed != nil {
@@ -7410,7 +7516,8 @@ app_frame :: proc "c" (
 							has_m := strings.index_byte(m.text, '@') >= 0
 							// Attachments: thumbnails + file chips in a row above the bubble (msg_header.odin)
 							att_h, u_bub_h, lh, used_w := chat_user_block_h(&m, col_w, sm.body_pt)
-							att_r := draw_user_attachments(&dl, m.attachments[:], col_x + col_w, cy, max_bw, &th, ZOOM_KEY_CHAT | u64(mi) << 8)
+							u_ref_mask := m.att_refs >= ATT_REFS_V1 ? inline_ref_mask(m.text, m.attachments[:]) : 0
+							att_r := draw_user_attachments(&dl, m.attachments[:], col_x + col_w, cy, max_bw, &th, ZOOM_KEY_CHAT | u64(mi) << 8, u_ref_mask)
 							cy += att_h
 							bw, text_dx := user_bubble_fit(used_w, 14.0, USER_BUBBLE_R, max_bw) // msg_header.odin
 							bh := u_bub_h
@@ -7418,14 +7525,16 @@ app_frame :: proc "c" (
 							tx := br.x + text_dx
 							if bh <= 0 do br = Rect{att_r.x, att_r.y, att_r.w, att_r.h} // attachments only: the row is the message
 							// The prompt sent from the home is still on its way here (home_send.odin).
-							carried := bh > 0 && len(user_bubble_body(m.text)) == len(m.text) && home_send_take_bubble(active_live.id, mi, user_bubble_body(m.text), br, tx, br.y + 9, max(60.0, max_bw - 28.0), sm.body_pt, lh)
+							carried := bh > 0 && len(user_bubble_body(m.text)) == len(m.text) && home_send_take_bubble(active_live.id, mi, user_bubble_body(m.text), br, tx, br.y + 9, max(60.0, max_bw - 28.0), sm.body_pt, lh, user_msg_display_text(&m), m.attachments[:])
 							if bh > 0 && !carried do draw_surface(&dl, br, 2, USER_BUBBLE_R, &th, 0)
 							if bh > 0 && !carried {
 								uq_h := user_bubble_draw_quotes(&dl, m.text, tx, br.y + 9, max(40, br.w - 28), &th, &g_app.words_wi, &g_app.words_sel) // composer_quotes.odin
-								u_body := user_bubble_body(m.text)
+								u_body := user_bubble_body(user_msg_display_text(&m)) // images in place (inline_images.odin)
 								_ = has_m
 								u_clip := clip_push(&dl, br) // nothing draws outside the bubble
+								u_ictx := inline_ctx_set(inline_ctx_make(&th, m.attachments[:], ZOOM_KEY_CHAT | u64(mi) << 8))
 								_, u_txt_h := user_text_layout(&dl, u_body, tx, br.y + 9 + uq_h, max(60.0, max_bw - 28.0), sm.body_pt, lh, th.text, &th, &g_app.words_wi, &g_app.words_sel) // measured width (bubble_text.odin)
+								inline_ctx_restore(u_ictx)
 								side_caption_draw(&dl, m.text, tx, br.y + 9 + uq_h + u_txt_h, max(40, br.w - 28), sm.body_pt, &th) // side_panes.odin
 								dl.clip = u_clip
 							}
@@ -8023,7 +8132,8 @@ app_frame :: proc "c" (
 					sr := set_g.row_sel_r[ri]
 					by := row_base + f32(ri) * pitch
 					rt, rtip := settings_row_label(&g_app, rk)
-					text_max := max(60.0, (sr.x - 16) - px)
+					right_edge := rk == .Terminal_Font ? (sr.x - TFP_STEPPER_GAP - TFP_STEPPER_W) : sr.x
+					text_max := max(60.0, (right_edge - 16) - px)
 					t_r := Rect{px, by + 7, min(text_max, measure_text(rt, 13.5, .Regular) + 4), 20}
 					draw_text_ellipsized(&dl, rt, px, t_r, text_max, 13.5, th.text, .Regular)
 					if len(rtip) > 0 do tip(t_r, rtip, "", ri, !is_top)
@@ -8037,6 +8147,8 @@ app_frame :: proc "c" (
 						theme_swatches_draw(&dl, &g_app, sr, &th, mx, my, is_top) // theme_editor.odin
 					} else if rk == .Working_Mark {
 						mark_tiles_draw(&dl, &g_app, sr, &th, mx, my, is_top) // mark_patterns.odin
+					} else if rk == .Terminal_Font {
+						tfp_row_draw(&dl, &g_app, sr, &th, mx, my, is_top) // term_font_picker.odin
 					} else {
 						r_open := behavior_is_open(&g_app.beh, ID_SETTINGS_SELECT_MENU) && g_app.settings_select == rk
 						draw_ff_select_trigger(&dl, sr, settings_row_value(&g_app, rk), r_open, s_hov, false, &th)
@@ -8051,6 +8163,7 @@ app_frame :: proc "c" (
 					case .None:           end = settings_general_extras_draw(&dl, &g_app, px, row_base + f32(set_g.row_count) * pitch, pw, &th, mx, my, is_top)
 					case .Always_Allowed: end = perm_settings_draw(&dl, &g_app, px, row_base, pw, &th, mx, my, is_top) // approvals_ui.odin
 					case .Worktrees:      end = wtc_settings_draw(&dl, &g_app, px, row_base, pw, g_vp, &th, mx, my, is_top) // worktree_cleanup_ui.odin
+					case .Agents:         end = agent_defaults_settings_draw(&dl, &g_app, px, row_base, pw, g_vp, &th, mx, my, is_top) // agent_defaults_ui.odin
 					}
 					dl.fade = rows_fade
 					dl.clip = rows_clip
@@ -8155,6 +8268,8 @@ app_frame :: proc "c" (
 
 		case ID_PROJECT_TARGET_MENU:
 			pp_draw(&dl, &g_app, &th, int(ov.roving_index), sc, out_ime_rect) // project_picker.odin
+		case ID_TERM_FONT_MENU:
+			tfp_draw(&dl, &g_app, &th, int(ov.roving_index), sc, out_ime_rect) // term_font_picker.odin
 
 		case ID_USAGE_POPOVER:
 			pr := rect_scale_center(usage_popup_r, sc)
@@ -8213,6 +8328,9 @@ app_frame :: proc "c" (
 
 			ws_pop_draw(&dl, &g_app, &ws_pop, ws_popup_r, ws_arts[:ws_vis_arts], &th, mx, my) // ws_popover.odin
 			dl.clip = old
+
+		case ID_BROWSER_VIEWPORT_MENU:
+			browser_vp_menu_draw(&dl, &g_app, int(ov.roving_index), sc, &th)
 		}
 	}
 	g_tip.mx, g_tip.my = raw_mx, raw_my
@@ -8861,6 +8979,15 @@ main :: proc() {
 		}
 		if os.args[i] == "--mcp-proxy" { // mcpx_inject.odin: an agent's stdio bridge to shared MCP servers
 			os.exit(mcpx_bridge_main(i + 1 < len(os.args) ? os.args[i + 1] : ""))
+		}
+		if os.args[i] == "--agent-defaults" { // agent_cli.odin
+			os.exit(agent_defaults_cli_main(os.args[i + 1:]))
+		}
+		if os.args[i] == "--schedule" { // agent_cli.odin
+			os.exit(schedule_cli_main(os.args[i + 1:]))
+		}
+		if os.args[i] == "--open-session" { // agent_cli.odin
+			os.exit(open_session_cli_main(os.args[i + 1:]))
 		}
 		if os.args[i] == "--handoff-caps" { // daemon_handoff.odin
 			daemon_handoff_print_caps()

@@ -853,7 +853,10 @@ fam_request :: proc(o: json.Object) -> string {
 		if len(prompt) > 0 && agent == .Shell do return fam_err("a plain terminal can't take a prompt; open an agent instead")
 		buf: [24]u8
 		nid := dterm_new_id(buf[:])
-		t, why := dterm_int_create(nid, agent, json_obj_str(o, "cwd", ""), json_obj_str(o, "meta", ""))
+		t_model := json_obj_str(o, "model_id", "")
+		t_eff, _ := effort_parse(json_obj_str(o, "effort", ""))
+		t_extra := json_obj_str(o, "extra_args", "")
+		t, why := dterm_int_create(nid, agent, json_obj_str(o, "cwd", ""), json_obj_str(o, "meta", ""), model_id = t_model, effort = t_eff, extra_args = t_extra)
 		if t == nil do return fam_err(why)
 		t.fam.opened = true
 		t.fam.parent = strings.clone(json_obj_str(o, "parent", ""))

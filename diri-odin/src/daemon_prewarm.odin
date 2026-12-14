@@ -24,6 +24,7 @@ Daemon_Prewarm :: struct {
 	effort:     Effort_Level,
 	perm:       Perm_Mode,
 	cwd:        string,
+	extra_key:  string,
 	acct:       string,
 	pid:        i32,
 	stdin_fd:   i32,
@@ -45,14 +46,15 @@ prewarm_clear :: proc(d: ^Daemon) {
 	delete(pw.tid)
 	delete(pw.model_id)
 	delete(pw.cwd)
+	delete(pw.extra_key)
 	delete(pw.acct)
 	delete(pw.out_buf)
 	pw^ = {pid = -1, stdin_fd = -1, stdout_fd = -1, stderr_fd = -1}
 }
 
-prewarm_matches :: proc(pw: ^Daemon_Prewarm, tid, model_id: string, effort: Effort_Level, perm: Perm_Mode, cwd: string) -> bool {
+prewarm_matches :: proc(pw: ^Daemon_Prewarm, tid, model_id: string, effort: Effort_Level, perm: Perm_Mode, cwd, extra_key: string) -> bool {
 	if !pw.active || pw.pid <= 0 || pw.stdin_fd < 0 do return false
-	return pw.tid == tid && pw.model_id == model_id && pw.effort == effort && pw.perm == perm && pw.cwd == cwd
+	return pw.tid == tid && pw.model_id == model_id && pw.effort == effort && pw.perm == perm && pw.cwd == cwd && pw.extra_key == extra_key
 }
 
 daemon_handle_prewarm :: proc(d: ^Daemon, obj: json.Object) {
@@ -65,6 +67,9 @@ daemon_handle_prewarm :: proc(d: ^Daemon, obj: json.Object) {
 	spec := model_spec_by_id(model_id)
 	if spec.provider != .Claude do return
 	if e, ok_e := effort_parse(json_obj_str(obj, "effort", "")); ok_e do spec.effort = effort_clamp(spec, e)
+	launch_spec := model_resolve_for_launch(spec)
+	agent_defaults_reload()
+	extra_key := agent_defaults_effective_extra_key(.Claude, "")
 
 	group_idx := json_obj_int(obj, "group_idx", 0)
 	req_cwd := json_obj_str(obj, "cwd", "")
@@ -78,7 +83,7 @@ daemon_handle_prewarm :: proc(d: ^Daemon, obj: json.Object) {
 	now := diri_now_unix()
 
 	// Already warm for this exact draft and still alive: refresh TTL.
-	if prewarm_matches(&d.prewarm, tid, spec.id, spec.effort, perm, cwd) {
+	if prewarm_matches(&d.prewarm, tid, launch_spec.id, launch_spec.effort, perm, cwd, extra_key) {
 		ec: i32 = 0
 		if diri_proc_wait_nonblock(d.prewarm.pid, &ec) == 0 {
 			d.prewarm.touched_at = now
@@ -94,10 +99,10 @@ daemon_handle_prewarm :: proc(d: ^Daemon, obj: json.Object) {
 		true,
 		context.temp_allocator,
 	)
-	extra := make([dynamic]string, 0, len(inj.extra_args) + 2, context.temp_allocator)
+	extra := make([dynamic]string, 0, len(inj.extra_args) + 6, context.temp_allocator)
 	for ea in inj.extra_args do append(&extra, ea)
 	if bin_path, found := computer_use_discover_binary("", context.temp_allocator); found && len(bin_path) > 0 {
-		fast_exec := model_is_fast_executor(spec.id, spec.effort)
+		fast_exec := model_is_fast_executor(launch_spec.id, launch_spec.effort)
 		if cua_json, ok_j := computer_use_mcp_config_json(bin_path, .Claude, "", "", context.temp_allocator); ok_j {
 			cua_json = cua_mcp_config_for_thread(cua_json, tid, d.sock_path, "", fast_worker = fast_exec)
 			if written, ok := mcp_write_config_file_atomic(
@@ -111,8 +116,9 @@ daemon_handle_prewarm :: proc(d: ^Daemon, obj: json.Object) {
 			}
 		}
 	}
+	agent_extra_args_append(&extra, .Claude, "", context.temp_allocator)
 
-	argv := build_provider_argv(spec, "", "", context.temp_allocator, nil, extra[:], true, perm, false)
+	argv := build_provider_argv(launch_spec, "", "", context.temp_allocator, nil, extra[:], true, perm, false)
 	ask_apply_bin_override(.Claude, argv)
 	acct := accounts_apply_argv(&g_accounts, .Claude, &argv)
 	ccwd := len(cwd) > 0 ? strings.clone_to_cstring(cwd, context.temp_allocator) : cstring("")
@@ -142,10 +148,11 @@ daemon_handle_prewarm :: proc(d: ^Daemon, obj: json.Object) {
 	d.prewarm = Daemon_Prewarm{
 		active     = true,
 		tid        = strings.clone(tid),
-		model_id   = strings.clone(spec.id),
-		effort     = spec.effort,
+		model_id   = strings.clone(launch_spec.id),
+		effort     = launch_spec.effort,
 		perm       = perm,
 		cwd        = strings.clone(cwd),
+		extra_key  = strings.clone(extra_key),
 		acct       = strings.clone(acct),
 		pid        = pid,
 		stdin_fd   = in_fd,
@@ -192,9 +199,9 @@ prewarm_tick :: proc(d: ^Daemon) {
 }
 
 // Hands over the warm process to daemon_launch_thread_turn when it matches this new Claude turn.
-prewarm_take :: proc(d: ^Daemon, tid: string, spec: Model_Spec, perm: Perm_Mode, cwd: string) -> (pid, in_fd, out_fd, err_fd: i32, acct: string, out_buf: [dynamic]u8, ok: bool) {
+prewarm_take :: proc(d: ^Daemon, tid: string, spec: Model_Spec, perm: Perm_Mode, cwd, extra_key: string) -> (pid, in_fd, out_fd, err_fd: i32, acct: string, out_buf: [dynamic]u8, ok: bool) {
 	pw := &d.prewarm
-	if !prewarm_matches(pw, tid, spec.id, spec.effort, perm, cwd) do return -1, -1, -1, -1, "", nil, false
+	if !prewarm_matches(pw, tid, spec.id, spec.effort, perm, cwd, extra_key) do return -1, -1, -1, -1, "", nil, false
 	ec: i32 = 0
 	if diri_proc_wait_nonblock(pw.pid, &ec) != 0 {
 		pw.pid = -1
@@ -210,6 +217,7 @@ prewarm_take :: proc(d: ^Daemon, tid: string, spec: Model_Spec, perm: Perm_Mode,
 	delete(pw.tid)
 	delete(pw.model_id)
 	delete(pw.cwd)
+	delete(pw.extra_key)
 	delete(pw.acct)
 	pw^ = {pid = -1, stdin_fd = -1, stdout_fd = -1, stderr_fd = -1}
 	return pid, in_fd, out_fd, err_fd, acct, out_buf, true
@@ -272,19 +280,21 @@ home_prewarm_tick :: proc(app: ^App_State, on_home: bool) {
 test_prewarm_matches_and_ttl :: proc(t: ^testing.T) {
 	defer free_all(context.temp_allocator)
 	pw := Daemon_Prewarm{
-		active   = true,
-		tid      = "t-123-c1",
-		model_id = "claude-opus-5-5",
-		effort   = .High,
-		perm     = .Full,
-		cwd      = "/tmp/repo",
-		pid      = 99999,
-		stdin_fd = 10,
+		active    = true,
+		tid       = "t-123-c1",
+		model_id  = "claude-opus-5-5",
+		effort    = .High,
+		perm      = .Full,
+		cwd       = "/tmp/repo",
+		extra_key = "--verbose",
+		pid       = 99999,
+		stdin_fd  = 10,
 	}
-	testing.expect(t, prewarm_matches(&pw, "t-123-c1", "claude-opus-5-5", .High, .Full, "/tmp/repo"))
-	testing.expect(t, !prewarm_matches(&pw, "t-123-c2", "claude-opus-5-5", .High, .Full, "/tmp/repo"))
-	testing.expect(t, !prewarm_matches(&pw, "t-123-c1", "claude-sonnet-5-5", .High, .Full, "/tmp/repo"))
-	testing.expect(t, !prewarm_matches(&pw, "t-123-c1", "claude-opus-5-5", .Medium, .Full, "/tmp/repo"))
-	testing.expect(t, !prewarm_matches(&pw, "t-123-c1", "claude-opus-5-5", .High, .Ask, "/tmp/repo"))
-	testing.expect(t, !prewarm_matches(&pw, "t-123-c1", "claude-opus-5-5", .High, .Full, "/tmp/other"))
+	testing.expect(t, prewarm_matches(&pw, "t-123-c1", "claude-opus-5-5", .High, .Full, "/tmp/repo", "--verbose"))
+	testing.expect(t, !prewarm_matches(&pw, "t-123-c2", "claude-opus-5-5", .High, .Full, "/tmp/repo", "--verbose"))
+	testing.expect(t, !prewarm_matches(&pw, "t-123-c1", "claude-sonnet-5-5", .High, .Full, "/tmp/repo", "--verbose"))
+	testing.expect(t, !prewarm_matches(&pw, "t-123-c1", "claude-opus-5-5", .Medium, .Full, "/tmp/repo", "--verbose"))
+	testing.expect(t, !prewarm_matches(&pw, "t-123-c1", "claude-opus-5-5", .High, .Ask, "/tmp/repo", "--verbose"))
+	testing.expect(t, !prewarm_matches(&pw, "t-123-c1", "claude-opus-5-5", .High, .Full, "/tmp/other", "--verbose"))
+	testing.expect(t, !prewarm_matches(&pw, "t-123-c1", "claude-opus-5-5", .High, .Full, "/tmp/repo", ""))
 }

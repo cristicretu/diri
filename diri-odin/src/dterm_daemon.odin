@@ -1208,7 +1208,7 @@ dterm_int_end :: proc(t: ^Dterm) {dt_end(t)}
 dterm_int_wake :: proc() {dt_wake()}
 
 // A terminal started without the app: it runs at once, and the app attaches when its tab is shown.
-dterm_int_create :: proc(id: string, agent: Tui_Agent_Kind, cwd, meta: string, cols := 96, rows := 30) -> (t: ^Dterm, why: string) {
+dterm_int_create :: proc(id: string, agent: Tui_Agent_Kind, cwd, meta: string, cols := 96, rows := 30, model_id := "", effort: Effort_Level = .Default, extra_args := "") -> (t: ^Dterm, why: string) {
 	if len(g_dterm.terms) >= DTERM_MAX do return nil, fmt.tprintf("%d terminals are already open", DTERM_MAX)
 	t = new(Dterm)
 	t.id = strings.clone(id)
@@ -1219,6 +1219,7 @@ dterm_int_create :: proc(id: string, agent: Tui_Agent_Kind, cwd, meta: string, c
 	t.created = diri_now_unix()
 	t.conn = -1
 	t.ts = term_session_create(cols, rows)
+	term_inject_set_launch_opts(t.ts, model_id, effort, extra_args)
 	if !dt_spawn(t, cwd) {
 		term_session_destroy(t.ts)
 		t.ts = nil

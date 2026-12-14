@@ -25,9 +25,10 @@ import "core:strings"
 // conversation, so a later run never undoes a change made in Odin.
 
 D1_Marker :: struct {
-	prefs:   bool,
-	layout:  bool,
-	window:  bool,
+	prefs:       bool,
+	font_family: bool, // 1.0's terminalFontFamily brought over once (also for 2.0.5 upgraders)
+	layout:      bool,
+	window:      bool,
 	notes_rule: int, // which rule the notes came over by (diri1_notes.odin)
 	applied: map[string]string, // row key -> title Odin gave it (heap)
 	seen:    map[string]string, // hosts ("h:<id>") and notes ("n:<file>") brought over (diri1_auto.odin)
@@ -57,6 +58,8 @@ D1_Rest :: struct {
 
 g_d1r: D1_Rest
 g_d1r_test_font_pt: f32
+g_d1r_test_font_family_buf: [256]u8
+g_d1r_test_font_family_len: int
 
 // ── Marker ───────────────────────────────────────────────────────────────────
 
@@ -71,6 +74,7 @@ diri1_marker_parse :: proc(data: []u8) -> (m: D1_Marker) {
 	o, ok := v.(json.Object)
 	if !ok do return
 	m.prefs = json_obj_bool(o, "prefs", false)
+	m.font_family = json_obj_bool(o, "font_family", false)
 	m.layout = json_obj_bool(o, "layout", false)
 	m.window = json_obj_bool(o, "window", false)
 	m.notes_rule = json_obj_int(o, "notes", 0)
@@ -87,7 +91,9 @@ diri1_marker_parse :: proc(data: []u8) -> (m: D1_Marker) {
 
 diri1_marker_json :: proc(m: ^D1_Marker, allocator := context.temp_allocator) -> string {
 	sb := strings.builder_make(allocator)
-	fmt.sbprintf(&sb, "{{\"version\":1,\"prefs\":%v,\"layout\":%v,\"window\":%v,\"notes\":%d,\"titles\":{{", m.prefs, m.layout, m.window, m.notes_rule)
+	fmt.sbprintf(&sb, "{{\"version\":1,\"prefs\":%v,\"layout\":%v,\"window\":%v,\"notes\":%d", m.prefs, m.layout, m.window, m.notes_rule)
+	if m.font_family do strings.write_string(&sb, ",\"font_family\":true")
+	strings.write_string(&sb, ",\"titles\":{")
 	first := true
 	for k, v in m.applied {
 		if !first do strings.write_byte(&sb, ',')
@@ -379,8 +385,23 @@ diri1_rest_apply :: proc(app: ^App_State, m: ^D1_Marker, p: ^Diri1_Prefs, collap
 			}
 			n += 1
 		}
-		if n > 0 && app.client.connected do persist_prefs_to_daemon(app)
 	}
+	if !m.font_family && p.found {
+		m.font_family = true
+		if p.has_font_family {
+			fam := string(p.font_family_buf[:p.font_family_len])
+			when ODIN_TEST {
+				g_d1r_test_font_family_len = copy(g_d1r_test_font_family_buf[:], fam)
+				n += 1
+			} else {
+				if len(term_font_family()) == 0 {
+					term_font_set_family(fam)
+					n += 1
+				}
+			}
+		}
+	}
+	if n > 0 && app.client.connected do persist_prefs_to_daemon(app)
 	if !m.layout && p.found {
 		m.layout = true
 		for c in collapsed {

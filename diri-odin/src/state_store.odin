@@ -77,6 +77,7 @@ Store_Prefs :: struct {
 	notify_sounds:         string, // "Glass,Basso,Ping": finished, failed, needs input; "" name = none
 	working_mark:          Mark_Pattern, // how working marks move (mark_patterns.odin)
 	term_font_pt:          f32,    // terminal text size (term_font.odin); 0 = the default
+	term_font_family:      string, // custom terminal font family (term_font.odin); "" = system monospace
 	screensaver_off:       bool,   // Settings › Appearance › Screensaver turned off (screensaver.odin)
 	prompt_suggestions:    bool,   // Opt-in follow-up predictions for Claude (off by default: adds a full-context turn)
 }
@@ -94,6 +95,7 @@ Store_Message :: struct {
 	steps:              [dynamic]string,
 	step_meta:          [dynamic]Step_Meta, // each step's kind, parallel to steps, may be shorter (work_log.odin)
 	attachments:        [dynamic]string,
+	att_refs:           int, // ATT_REFS_V1: "[Image N]" in text is attachment N, drawn in place (inline_images.odin); 0 = text as typed
 	started_at:         i64,
 	worked_secs:        int,
 	mention:            Message_Mention_Info,
@@ -113,6 +115,7 @@ Queued_Message :: struct {
 	attachments: [dynamic]string,
 	queued_at:   i64,
 	effort:      Effort_Level,
+	extra_args:  string,
 	jid:         string, // journal id of the prompt (thread_journal.odin)
 	by:          string, // session that queued it; "" = the person (term_family.odin)
 }
@@ -120,6 +123,7 @@ Queued_Message :: struct {
 queued_message_destroy :: proc(q: ^Queued_Message) {
 	delete(q.jid)
 	delete(q.by)
+	delete(q.extra_args)
 	delete(q.id)
 	delete(q.prompt)
 	delete(q.model_id)
@@ -206,6 +210,7 @@ Store_Thread :: struct {
 	title:                   string,
 	cwd:                     string,
 	model_id:                string,
+	extra_args:              string, // optional per-session/per-schedule CLI launch arguments
 	last_provider:           string,
 	claude_sid:              string,
 	codex_sid:               string,
@@ -299,6 +304,8 @@ store_prefs_destroy :: proc(p: ^Store_Prefs) {
 	p.theme_id = ""
 	delete(p.notify_sounds)
 	p.notify_sounds = ""
+	delete(p.term_font_family)
+	p.term_font_family = ""
 }
 
 store_message_destroy :: proc(m: ^Store_Message) {
@@ -322,6 +329,7 @@ store_thread_destroy :: proc(t: ^Store_Thread) {
 	delete(t.title)
 	delete(t.cwd)
 	delete(t.model_id)
+	delete(t.extra_args)
 	delete(t.last_provider)
 	delete(t.claude_sid)
 	delete(t.codex_sid)
@@ -501,6 +509,10 @@ json_write_prefs :: proc(sb: ^strings.Builder, p: ^Store_Prefs) {
 	}
 	if p.working_mark != .Wave do fmt.sbprintf(sb, ",\"working_mark\":\"%s\"", MARK_ID[p.working_mark])
 	if p.term_font_pt > 0 do fmt.sbprintf(sb, ",\"term_font_pt\":%.1f", p.term_font_pt)
+	if len(p.term_font_family) > 0 {
+		strings.write_string(sb, ",\"term_font_family\":")
+		json_write_str(sb, p.term_font_family)
+	}
 	strings.write_byte(sb, '}')
 }
 
@@ -530,6 +542,7 @@ store_message_write_json :: proc(sb: ^strings.Builder, m: ^Store_Message) {
 		}
 		strings.write_byte(sb, ']')
 	}
+	if m.att_refs > 0 do fmt.sbprintf(sb, ",\"att_refs\":%d", m.att_refs)
 	if m.started_at > 0 {
 		fmt.sbprintf(sb, ",\"started_at\":%d", m.started_at)
 	}
@@ -587,6 +600,10 @@ store_state_write_json :: proc(sb: ^strings.Builder, s: ^Store_State, include_ru
 		json_write_str(sb, t.cwd)
 		strings.write_string(sb, ",\"model_id\":")
 		json_write_str(sb, len(t.model_id) > 0 ? t.model_id : DEFAULT_MODEL_ID)
+		if len(t.extra_args) > 0 {
+			strings.write_string(sb, ",\"extra_args\":")
+			json_write_str(sb, t.extra_args)
+		}
 		strings.write_string(sb, ",\"last_provider\":")
 		json_write_str(sb, t.last_provider)
 		strings.write_string(sb, ",\"claude_sid\":")
@@ -690,6 +707,10 @@ store_state_write_json :: proc(sb: ^strings.Builder, s: ^Store_State, include_ru
 				if q.effort != .Default {
 					strings.write_string(sb, ",\"effort\":")
 					json_write_str(sb, effort_wire(q.effort))
+				}
+				if len(q.extra_args) > 0 {
+					strings.write_string(sb, ",\"extra_args\":")
+					json_write_str(sb, q.extra_args)
 				}
 				if q.queued_at > 0 {
 					fmt.sbprintf(sb, ",\"queued_at\":%d", q.queued_at)
@@ -827,6 +848,11 @@ store_prefs_from_json :: proc(obj: json.Object, p: ^Store_Prefs) {
 	}
 	p.working_mark = mark_pattern_from_id(json_obj_str(obj, "working_mark", ""))
 	p.term_font_pt = term_font_clamp(json_obj_f32(obj, "term_font_pt", 0))
+	tf := term_font_normalize_family(json_obj_str(obj, "term_font_family", ""))
+	if tf != p.term_font_family {
+		delete(p.term_font_family)
+		p.term_font_family = strings.clone(tf)
+	}
 }
 
 store_message_from_json :: proc(mobj: json.Object) -> Store_Message {
@@ -836,6 +862,7 @@ store_message_from_json :: proc(mobj: json.Object) -> Store_Message {
 		text        = strings.clone(json_obj_str(mobj, "text", "")),
 		started_at  = json_obj_i64(mobj, "started_at", 0),
 		worked_secs = json_obj_int(mobj, "worked_secs", 0),
+		att_refs    = json_obj_int(mobj, "att_refs", 0),
 		jid         = strings.clone(json_obj_str(mobj, "jid", "")),
 	}
 	if sv, sok := mobj["steps"]; sok {
@@ -902,6 +929,7 @@ store_state_parse_obj :: proc(root: json.Object, out: ^Store_State) -> bool {
 						title         = strings.clone(json_obj_str(tobj, "title", "")),
 						cwd           = strings.clone(json_obj_str(tobj, "cwd", "")),
 						model_id      = strings.clone(json_obj_str(tobj, "model_id", DEFAULT_MODEL_ID)),
+						extra_args    = strings.clone(json_obj_str(tobj, "extra_args", "")),
 						last_provider = strings.clone(json_obj_str(tobj, "last_provider", "")),
 						claude_sid    = strings.clone(json_obj_str(tobj, "claude_sid", "")),
 						codex_sid     = strings.clone(json_obj_str(tobj, "codex_sid", "")),
@@ -958,8 +986,9 @@ store_state_parse_obj :: proc(root: json.Object, out: ^Store_State) -> bool {
 										id        = strings.clone(json_obj_str(qobj, "id", "")),
 										prompt    = strings.clone(json_obj_str(qobj, "prompt", "")),
 										model_id  = strings.clone(json_obj_str(qobj, "model_id", "")),
-										cwd       = strings.clone(json_obj_str(qobj, "cwd", "")),
-										queued_at = json_obj_i64(qobj, "queued_at", 0),
+										cwd        = strings.clone(json_obj_str(qobj, "cwd", "")),
+										extra_args = strings.clone(json_obj_str(qobj, "extra_args", "")),
+										queued_at  = json_obj_i64(qobj, "queued_at", 0),
 										jid       = strings.clone(json_obj_str(qobj, "jid", "")),
 										by        = strings.clone(json_obj_str(qobj, "by", "")),
 									}

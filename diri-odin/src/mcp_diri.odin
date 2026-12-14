@@ -735,6 +735,14 @@ mcp_tool_open_session :: proc(srv: ^Mcp_Server, args: json.Object, allocator: me
 	if proj := path_expand_home(strings.trim_space(json_obj_str(args, "project", ""))); len(cwd) == 0 && strings.has_prefix(proj, "/") do cwd = proj
 	title := strings.trim_space(json_obj_str(args, "title", ""))
 	prompt := strings.trim_space(json_obj_str(args, "prompt", ""))
+	req_effort_raw := strings.trim_space(json_obj_str(args, "effort", ""))
+	req_effort_lvl, ok_eff := effort_parse_or_default(req_effort_raw)
+	if len(req_effort_raw) > 0 && !ok_eff {
+		return strings.clone("Unknown effort level (use default, none, minimal, low, medium, high, xhigh, max, or ultra)", allocator), true
+	}
+	req_effort := effort_wire(req_effort_lvl)
+	req_extra, _, ea_err := agent_extra_args_from_json(args, "extra_args", context.temp_allocator)
+	if len(ea_err) > 0 do return strings.clone(ea_err, allocator), true
 	url := strings.trim_space(json_obj_str(args, "url", ""))
 	note_id := strings.trim_space(json_obj_str(args, "note_id", ""))
 	split_dir := strings.to_lower(strings.trim_space(json_obj_str(args, "split", "none")), context.temp_allocator)
@@ -819,6 +827,14 @@ mcp_tool_open_session :: proc(srv: ^Mcp_Server, args: json.Object, allocator: me
 	json_write_str(&op_sb, kind)
 	strings.write_string(&op_sb, ",\"model_id\":")
 	json_write_str(&op_sb, spec.id)
+	if len(req_effort) > 0 {
+		strings.write_string(&op_sb, ",\"effort\":")
+		json_write_str(&op_sb, req_effort)
+	}
+	if len(req_extra) > 0 {
+		strings.write_string(&op_sb, ",\"extra_args\":")
+		json_write_str(&op_sb, req_extra)
+	}
 	fmt.sbprintf(&op_sb, ",\"group_idx\":%d,\"project_from_cwd\":%v,\"cwd\":", gidx, gidx < 0 && len(host) == 0)
 	json_write_str(&op_sb, cwd)
 	strings.write_string(&op_sb, ",\"title\":")
@@ -860,6 +876,14 @@ mcp_tool_open_session :: proc(srv: ^Mcp_Server, args: json.Object, allocator: me
 		json_write_str(&send_sb, spec.id)
 		strings.write_string(&send_sb, ",\"prompt\":")
 		json_write_str(&send_sb, prompt)
+		if len(req_effort) > 0 {
+			strings.write_string(&send_sb, ",\"effort\":")
+			json_write_str(&send_sb, req_effort)
+		}
+		if len(req_extra) > 0 {
+			strings.write_string(&send_sb, ",\"extra_args\":")
+			json_write_str(&send_sb, req_extra)
+		}
 		strings.write_string(&send_sb, ",\"cwd\":")
 		json_write_str(&send_sb, cwd)
 		remote_chat_target_write(&send_sb, Remote_Chat_Target{host = host})
@@ -879,6 +903,14 @@ mcp_tool_open_session :: proc(srv: ^Mcp_Server, args: json.Object, allocator: me
 	json_write_str(&out, kind)
 	strings.write_string(&out, ",\"model_id\":")
 	json_write_str(&out, spec.id)
+	if len(req_effort) > 0 {
+		strings.write_string(&out, ",\"effort\":")
+		json_write_str(&out, req_effort)
+	}
+	if len(req_extra) > 0 {
+		strings.write_string(&out, ",\"extra_args\":")
+		json_write_str(&out, req_extra)
+	}
 	strings.write_string(&out, ",\"parent_session_id\":")
 	json_write_str(&out, parent_sid)
 	strings.write_string(&out, ",\"split\":")
@@ -943,6 +975,14 @@ mcp_tool_split_pane :: proc(srv: ^Mcp_Server, args: json.Object, allocator: mem.
 	raw_model := strings.trim_space(json_obj_str(args, "model_id", ""))
 	cwd := strings.trim_space(json_obj_str(args, "cwd", ""))
 	prompt := strings.trim_space(json_obj_str(args, "prompt", ""))
+	req_effort_raw := strings.trim_space(json_obj_str(args, "effort", ""))
+	req_effort_lvl, ok_eff := effort_parse_or_default(req_effort_raw)
+	if len(req_effort_raw) > 0 && !ok_eff {
+		return strings.clone("Unknown effort level (use default, none, minimal, low, medium, high, xhigh, max, or ultra)", allocator), true
+	}
+	req_effort := effort_wire(req_effort_lvl)
+	req_extra, _, ea_err := agent_extra_args_from_json(args, "extra_args", context.temp_allocator)
+	if len(ea_err) > 0 do return strings.clone(ea_err, allocator), true
 
 	resolved_model := ""
 	if len(raw_model) > 0 {
@@ -965,6 +1005,14 @@ mcp_tool_split_pane :: proc(srv: ^Mcp_Server, args: json.Object, allocator: mem.
 	json_write_str(&op_sb, kind)
 	strings.write_string(&op_sb, ",\"model_id\":")
 	json_write_str(&op_sb, resolved_model)
+	if len(req_effort) > 0 {
+		strings.write_string(&op_sb, ",\"effort\":")
+		json_write_str(&op_sb, req_effort)
+	}
+	if len(req_extra) > 0 {
+		strings.write_string(&op_sb, ",\"extra_args\":")
+		json_write_str(&op_sb, req_extra)
+	}
 	strings.write_string(&op_sb, ",\"cwd\":")
 	json_write_str(&op_sb, cwd)
 	strings.write_string(&op_sb, ",\"prompt\":")
@@ -1027,6 +1075,14 @@ mcp_tool_send_message :: proc(srv: ^Mcp_Server, args: json.Object, allocator: me
 
 	post_to_parent := json_obj_bool(args, "post_to_parent", false)
 	reply_preview := strings.trim_space(json_obj_str(args, "reply_to_preview", ""))
+	req_effort_raw := strings.trim_space(json_obj_str(args, "effort", ""))
+	req_effort_lvl, ok_eff := effort_parse_or_default(req_effort_raw)
+	if len(req_effort_raw) > 0 && !ok_eff {
+		return strings.clone("Unknown effort level (use default, none, minimal, low, medium, high, xhigh, max, or ultra)", allocator), true
+	}
+	req_effort := effort_wire(req_effort_lvl)
+	req_extra, has_extra, ea_err := agent_extra_args_from_json(args, "extra_args", context.temp_allocator)
+	if len(ea_err) > 0 do return strings.clone(ea_err, allocator), true
 
 	op_sb: strings.Builder
 	strings.builder_init(&op_sb, context.temp_allocator)
@@ -1034,6 +1090,14 @@ mcp_tool_send_message :: proc(srv: ^Mcp_Server, args: json.Object, allocator: me
 	json_write_str(&op_sb, sid)
 	fmt.sbprintf(&op_sb, ",\"group_idx\":%d,\"model_id\":", th.group_idx)
 	json_write_str(&op_sb, model_id)
+	if len(req_effort) > 0 {
+		strings.write_string(&op_sb, ",\"effort\":")
+		json_write_str(&op_sb, req_effort)
+	}
+	if has_extra {
+		strings.write_string(&op_sb, ",\"extra_args\":")
+		json_write_str(&op_sb, req_extra)
+	}
 	strings.write_string(&op_sb, ",\"prompt\":")
 	json_write_str(&op_sb, prompt)
 	strings.write_string(&op_sb, ",\"cwd\":")
@@ -1087,10 +1151,17 @@ mcp_tool_tag_agent :: proc(srv: ^Mcp_Server, args: json.Object, allocator: mem.A
 	}
 	should_wait := json_obj_bool(args, "wait", false)
 	timeout_s := json_obj_f32(args, "timeout_s", 180.0)
-	req_effort := strings.to_lower(strings.trim_space(json_obj_str(args, "effort", "")), context.temp_allocator)
-	if len(req_effort) == 0 && target_spec.effort == .Low {
+	req_effort_raw := strings.trim_space(json_obj_str(args, "effort", ""))
+	req_effort_lvl, ok_eff := effort_parse_or_default(req_effort_raw)
+	if len(req_effort_raw) > 0 && !ok_eff {
+		return strings.clone("Unknown effort level (use default, none, minimal, low, medium, high, xhigh, max, or ultra)", allocator), true
+	}
+	req_effort := effort_wire(req_effort_lvl)
+	if len(req_effort_raw) == 0 && target_spec.effort == .Low {
 		req_effort = "low"
 	}
+	req_extra, has_extra, ea_err := agent_extra_args_from_json(args, "extra_args", context.temp_allocator)
+	if len(ea_err) > 0 do return strings.clone(ea_err, allocator), true
 
 	// Look up sender model for iMessage-style reply attribution
 	sender_model := ""
@@ -1142,6 +1213,10 @@ mcp_tool_tag_agent :: proc(srv: ^Mcp_Server, args: json.Object, allocator: mem.A
 	if len(req_effort) > 0 {
 		strings.write_string(&op_sb, ",\"effort\":")
 		json_write_str(&op_sb, req_effort)
+	}
+	if has_extra {
+		strings.write_string(&op_sb, ",\"extra_args\":")
+		json_write_str(&op_sb, req_extra)
 	}
 	strings.write_byte(&op_sb, '}')
 
@@ -2165,6 +2240,8 @@ mcp_dispatch_tool :: proc(
 		return mcp_tool_list_schedules(srv, args, allocator)
 	case "diri_delete_schedule", "delete_schedule":
 		return mcp_tool_delete_schedule(srv, args, allocator)
+	case "diri_agent_defaults":
+		return mcp_tool_agent_defaults(srv, args, allocator)
 	}
 	return fmt.aprintf("Unknown Diri MCP tool: %s", tool_name, allocator = allocator), true
 }
@@ -2248,13 +2325,13 @@ mcp_build_initialize_result_json :: proc(client_version: string, allocator := co
 mcp_build_tools_list_json :: proc(allocator := context.allocator) -> string {
 	TOOLS_JSON :: `{"tools":[` +
 		`{"name":"diri_list_sessions","description":"List projects and their chats and terminals: parents, models, folders, running or not.","inputSchema":{"type":"object","properties":{"include_archived":{"type":"boolean"},"running_only":{"type":"boolean"},"project":{"type":"string","description":"Project name or path substring."},"parent_session_id":{"type":"string","description":"Only direct children of this session."}}}},` +
-		`{"name":"diri_open_session","description":"Open a chat, terminal agent, browser or note tab, with an optional first prompt, worktree, host or split pane.","inputSchema":{"type":"object","properties":{"kind":{"type":"string","enum":["chat","claude","codex","gemini","agy","pi","opencode","cursor","amp","terminal","shell","browser","note"],"description":"Default: chat."},"url":{"type":"string","description":"For browser."},"note_id":{"type":"string","description":"For note."},"model_id":{"type":"string","description":"Model ID or @alias: @Opus, @Codex, @Neon. For a model inside another agent: agent/model, e.g. opencode/big-pickle, devin/swe-2, cursor/gpt-6."},"cwd":{"type":"string"},"project":{"type":"string","description":"Project name or root path."},"group_idx":{"type":"integer","description":"Sidebar project index."},"title":{"type":"string"},"prompt":{"type":"string","description":"Sent at once."},"parent_session_id":{"type":"string","description":"Nest under this session."},"worktree":{"type":"boolean","description":"Work in a new git worktree."},"branch":{"type":"string","description":"Worktree branch."},"base":{"type":"string","description":"Worktree starting ref."},"split":{"type":"string","enum":["none","left","right","bottom"]},"host":{"type":"string","description":"Run the chat on this host (a name from diri_list_hosts) in its checkout of the project. Chat kind only; the agent uses that host's own login."}}}},` +
+		`{"name":"diri_open_session","description":"Open a chat, terminal agent, browser or note tab, with optional prompt, worktree, host or split.","inputSchema":{"type":"object","properties":{"kind":{"type":"string","enum":["chat","claude","codex","gemini","agy","pi","opencode","cursor","amp","terminal","shell","browser","note"]},"url":{"type":"string"},"note_id":{"type":"string"},"model_id":{"type":"string","description":"Model ID, @alias, <agent>:default, or agent/model."},"effort":{"type":"string"},"extra_args":{"description":"Extra CLI flags."},"cwd":{"type":"string"},"project":{"type":"string"},"group_idx":{"type":"integer"},"title":{"type":"string"},"prompt":{"type":"string"},"parent_session_id":{"type":"string"},"worktree":{"type":"boolean"},"branch":{"type":"string"},"base":{"type":"string"},"split":{"type":"string","enum":["none","left","right","bottom"]},"host":{"type":"string","description":"SSH host from diri_list_hosts (chat only)."}}}},` +
 		`{"name":"diri_list_hosts","description":"List connected SSH hosts and how many chats run on each.","inputSchema":{"type":"object","properties":{}}},` +
-		`{"name":"diri_open_sessions","description":"Open several chats at once, nested under this one. Pass sessions, or count with shared arguments. Prompt = its own, then the shared one (or at {shared}); {n} = 1-based index.","inputSchema":{"type":"object","properties":{"sessions":{"type":"array","items":{"type":"object"},"description":"diri_open_session arguments per chat; shared ones fill gaps."},"count":{"type":"integer","description":"Without sessions: how many (max 20)."},"host":{"type":"string","description":"From diri_list_hosts."},"model_id":{"type":"string","description":"Model ID or @alias."},"prompt":{"type":"string"},"title":{"type":"string"},"cwd":{"type":"string","description":"Folder on this Mac."},"parent_session_id":{"type":"string","description":"Default: the calling session."}}}},` +
-		`{"name":"diri_close_session","description":"Stop and close a session. Not the calling one.","inputSchema":{"type":"object","properties":{"session_id":{"type":"string"},"force":{"type":"boolean","description":"Close it even while it runs."}},"required":["session_id"]}},` +
-		`{"name":"diri_split_pane","description":"Show a session, or a new one, in a pane beside the current one.","inputSchema":{"type":"object","properties":{"direction":{"type":"string","enum":["left","right","bottom"]},"session_id":{"type":"string","description":"Existing session to show."},"target_session_id":{"type":"string","description":"Session to split beside. Default: the calling session."},"kind":{"type":"string","enum":["chat","claude","codex","gemini","agy","pi","opencode","cursor","amp","terminal","shell"],"description":"New session to open without session_id."},"model_id":{"type":"string","description":"For the new session."},"cwd":{"type":"string","description":"For the new session."},"prompt":{"type":"string","description":"For the new session."}},"required":["direction"]}},` +
-		`{"name":"diri_send_message","description":"Send a prompt to an existing session.","inputSchema":{"type":"object","properties":{"session_id":{"type":"string"},"prompt":{"type":"string"},"model_id":{"type":"string","description":"Model ID or @alias for this turn."},"post_to_parent":{"type":"boolean","description":"Post the reply into the parent chat."},"reply_to_preview":{"type":"string","description":"Short quote shown above the reply."}},"required":["session_id","prompt"]}},` +
-		`{"name":"diri_tag_agent","description":"Ask another model (@Fast, @Claude, @Opus, @Haiku, @Codex, @Gemini, @Neon): opens a child session, posts its reply in the parent chat, and can wait for it. Use @Fast for quick UI clicking/browsing subtasks.","inputSchema":{"type":"object","properties":{"agent":{"type":"string","description":"Agent or model, e.g. @Fast, @Haiku, @Codex."},"prompt":{"type":"string"},"effort":{"type":"string","enum":["low","medium","high"],"description":"Optional reasoning effort (default: low for @Fast)."},"parent_session_id":{"type":"string","description":"Default: the calling session."},"cwd":{"type":"string"},"split":{"type":"string","enum":["none","left","right","bottom"]},"wait":{"type":"boolean","description":"Wait and return the reply."},"timeout_s":{"type":"number","description":"With wait (default 180)."}},"required":["agent","prompt"]}},` +
+		`{"name":"diri_open_sessions","description":"Open several chats nested under this one. Pass sessions or count + shared args ({shared}, {n}).","inputSchema":{"type":"object","properties":{"sessions":{"type":"array","items":{"type":"object"}},"count":{"type":"integer"},"host":{"type":"string"},"model_id":{"type":"string"},"effort":{"type":"string"},"extra_args":{},"prompt":{"type":"string"},"title":{"type":"string"},"cwd":{"type":"string"},"parent_session_id":{"type":"string"}}}},` +
+		`{"name":"diri_close_session","description":"Stop and close a session. Not the calling one.","inputSchema":{"type":"object","properties":{"session_id":{"type":"string"},"force":{"type":"boolean"}},"required":["session_id"]}},` +
+		`{"name":"diri_split_pane","description":"Show an existing or new session in a split pane.","inputSchema":{"type":"object","properties":{"direction":{"type":"string","enum":["left","right","bottom"]},"session_id":{"type":"string"},"target_session_id":{"type":"string"},"kind":{"type":"string","enum":["chat","claude","codex","gemini","agy","pi","opencode","cursor","amp","terminal","shell"]},"model_id":{"type":"string"},"effort":{"type":"string"},"extra_args":{},"cwd":{"type":"string"},"prompt":{"type":"string"}},"required":["direction"]}},` +
+		`{"name":"diri_send_message","description":"Send a prompt to an existing session.","inputSchema":{"type":"object","properties":{"session_id":{"type":"string"},"prompt":{"type":"string"},"model_id":{"type":"string"},"effort":{"type":"string"},"extra_args":{},"post_to_parent":{"type":"boolean"},"reply_to_preview":{"type":"string"}},"required":["session_id","prompt"]}},` +
+		`{"name":"diri_tag_agent","description":"Ask another model (@Fast, @Claude, @Opus, @Haiku, @Codex, @Gemini, @Neon): opens a child session and posts its reply in the parent chat.","inputSchema":{"type":"object","properties":{"agent":{"type":"string"},"prompt":{"type":"string"},"effort":{"type":"string"},"extra_args":{},"parent_session_id":{"type":"string"},"cwd":{"type":"string"},"split":{"type":"string","enum":["none","left","right","bottom"]},"wait":{"type":"boolean"},"timeout_s":{"type":"number"}},"required":["agent","prompt"]}},` +
 		`{"name":"diri_read_session","description":"Read a session's latest messages, status and final reply.","inputSchema":{"type":"object","properties":{"session_id":{"type":"string"},"last_n":{"type":"integer","description":"Messages to return (default 10)."},"include_steps":{"type":"boolean","description":"Include tool steps."},"max_chars":{"type":"integer","description":"Default 16000."}},"required":["session_id"]}},` +
 		`{"name":"diri_wait_for_session","description":"Wait until a session finishes its turn, then return its final reply.","inputSchema":{"type":"object","properties":{"session_id":{"type":"string"},"timeout_s":{"type":"number","description":"Default 300."},"poll_ms":{"type":"integer","description":"Default 120."}},"required":["session_id"]}},` +
 		`{"name":"diri_whoami","description":"The calling session (ID, parent, children) and what the split panes beside it show. Call when the user says 'this' or 'here'.","inputSchema":{"type":"object","properties":{}}},` +
@@ -2275,6 +2352,7 @@ mcp_build_tools_list_json :: proc(allocator := context.allocator) -> string {
 		`,` + SCHED_MCP_TOOLS_JSON + // schedules_mcp.odin
 		`,` + EVENTS_MCP_TOOLS_JSON + // events_mcp.odin
 		`,` + FAM_MCP_TOOLS_JSON + // term_family.odin
+		`,{"name":"diri_agent_defaults","description":"Get or set per-agent default model, effort, and CLI args.","inputSchema":{"type":"object","properties":{"agent":{"type":"string","enum":["claude","codex","gemini"]},"default_model":{"type":"string"},"effort":{"type":"string"},"extra_args":{}}}}` +
 		`]}`
 	return strings.clone(TOOLS_JSON, allocator)
 }

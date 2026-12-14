@@ -576,7 +576,7 @@ msg_actions_run :: proc(app: ^App_State, act: Msg_Action, mi: int) {
 	a := &g_msg_act
 	st := app_active_store_thread(app)
 	if act == .Sel_Quote || act == .Sel_Copy || act == .Sel_Read {
-		txt := words_extract_selected_text(&app.words_wi, &app.words_sel, context.temp_allocator)
+		txt := inline_runes_to_text(words_extract_selected_text(&app.words_wi, &app.words_sel, context.temp_allocator)) // "[Image N]" (inline_images.odin)
 		if len(txt) == 0 do return
 		switch act {
 		case .Sel_Quote:

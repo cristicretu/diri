@@ -449,7 +449,6 @@ test_fam_sidebar_png :: proc(t: ^testing.T) {
 	os.make_directory(FAM_PNG_OUT)
 	for shot in ([]string{"nested", "collapsed", "parent-settled"}) {
 		for dark in ([2]bool{true, false}) {
-			g_sbg_tree = {}
 			app := fam_app_make()
 			defer fam_app_free(app)
 			now := diri_now_unix()
@@ -483,5 +482,4 @@ test_fam_sidebar_png :: proc(t: ^testing.T) {
 			testing.expectf(t, diri_os_headless_render_png(strings.clone_to_cstring(path, context.temp_allocator), dl.count, W, H, &bg[0]), "render %s", path)
 		}
 	}
-	g_sbg_tree = {}
 }

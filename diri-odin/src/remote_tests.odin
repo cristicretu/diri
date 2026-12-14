@@ -556,16 +556,12 @@ test_remote_project_identity_merges_across_machines :: proc(t: ^testing.T) {
 
 @(test)
 test_remote_sidebar_children_nest_and_collapse :: proc(t: ^testing.T) {
-	sync.mutex_lock(&g_dterm_test_mu) // g_sbg_tree is app-wide: other tests' sidebars read what this collapses
-	defer sync.mutex_unlock(&g_dterm_test_mu)
 	app := new(App_State)
 	defer free(app)
 	defer {
 		for k in app.ui_view.entries do delete(k, runtime.heap_allocator())
 		delete(app.ui_view.entries)
 	}
-	g_sbg_tree = {}
-	defer g_sbg_tree = {}
 	app.locale = .EN
 	app.group_count = 1
 	copy(app.groups[0].name_buf[:], "diri"); app.groups[0].name_len = 4
@@ -612,6 +608,83 @@ test_remote_sidebar_children_nest_and_collapse :: proc(t: ^testing.T) {
 	sbg_tree_toggle(app, 0)
 	sbg_rebuild(app, now)
 	testing.expect_value(t, c.count, 12)
+}
+
+@(test)
+test_sidebar_tree_collapse_persists_across_relaunch :: proc(t: ^testing.T) {
+	defer free_all(context.temp_allocator)
+	now := i64(2_000_000_000)
+	setup :: proc(now: i64) -> ^App_State {
+		app := new(App_State)
+		app.locale = .EN
+		app.group_count = 1
+		copy(app.groups[0].name_buf[:], "diri"); app.groups[0].name_len = 4
+		mk :: proc(app: ^App_State, i: int, kind: Session_Kind, id, parent: string, ts: i64) {
+			app.agents[i] = Agent_Thread{kind = kind, group = 0, term_slot = -1, browser_slot = -1, note_slot = -1, sort_ts = ts}
+			a := &app.agents[i]
+			a.id_len = copy(a.id_buf[:], id)
+			a.parent_id_len = copy(a.parent_id_buf[:], parent)
+			a.title_len = copy(a.title_buf[:], id)
+		}
+		mk(app, 0, .Chat, "t-parent", "", now - 100)
+		mk(app, 1, .Chat, "t-kid-1", "t-parent", now - 50)
+		mk(app, 2, .Chat, "t-kid-2", "t-parent", now - 40)
+		mk(app, 3, .Chat, "t-solo", "", now - 10)
+		app.agent_count = 4
+		app.active_agent = 3
+		return app
+	}
+
+	a := setup(now)
+	defer free(a)
+	sbg_rebuild(a, now)
+	testing.expect_value(t, a.sbg.count, 4)
+
+	sig0 := layout_signature(a)
+	sbg_tree_toggle(a, 0)
+	testing.expect(t, layout_signature(a) != sig0, "toggling parent changes layout signature")
+	sbg_rebuild(a, now)
+	testing.expect_value(t, a.sbg.count, 2)
+
+	sb := strings.builder_make(context.temp_allocator)
+	layout_serialize(a, &sb)
+	saved := strings.to_string(sb)
+	testing.expect(t, strings.contains(saved, `"collapsed_trees":["t-parent"]`), "collapsed parent serialized")
+
+	// Relaunch into a fresh App_State: parent stays collapsed and children stay hidden.
+	b := setup(now)
+	defer free(b)
+	layout_restore_from_bytes(b, transmute([]u8)saved)
+	testing.expect(t, b.sbg.dirty, "restore marks sidebar dirty")
+	sbg_rebuild(b, now)
+	testing.expect_value(t, b.sbg.count, 2)
+	testing.expect(t, sbg_tree_is_collapsed(b, 0))
+	testing.expect(t, sbg_tree_has_kids(b, 0))
+
+	// A late-arriving parent (e.g. daemon terminal added after layout restore) also stays collapsed.
+	c := new(App_State)
+	defer free(c)
+	c.locale = .EN
+	c.group_count = 1
+	copy(c.groups[0].name_buf[:], "diri"); c.groups[0].name_len = 4
+	layout_restore_from_bytes(c, transmute([]u8)string(`{"version":1,"sidebar_open":true,"splits":[],"active":{"home":""},"collapsed_trees":["dt0123456789abcdef","dt0123456789abcdef","",123,null]}`))
+	testing.expect_value(t, c.sbg.tree.count, 1)
+	c.agents[0] = Agent_Thread{kind = .Terminal, group = 0, term_slot = -1, browser_slot = -1, note_slot = -1, sort_ts = now - 10}
+	c.agents[0].id_len = copy(c.agents[0].id_buf[:], "dt0123456789abcdef")
+	c.agents[1] = Agent_Thread{kind = .Terminal, group = 0, term_slot = -1, browser_slot = -1, note_slot = -1, sort_ts = now - 5}
+	c.agents[1].id_len = copy(c.agents[1].id_buf[:], "dtfedcba9876543210")
+	c.agents[1].parent_id_len = copy(c.agents[1].parent_id_buf[:], "dt0123456789abcdef")
+	c.agent_count = 2
+	c.active_agent = -1
+	sbg_rebuild(c, now)
+	testing.expect_value(t, c.sbg.count, 1)
+	testing.expect(t, sbg_tree_is_collapsed(c, 0))
+
+	// Expanding removes it from layout.json so the next launch opens it expanded.
+	sbg_tree_toggle(b, 0)
+	sb2 := strings.builder_make(context.temp_allocator)
+	layout_serialize(b, &sb2)
+	testing.expect(t, !strings.contains(strings.to_string(sb2), "collapsed_trees"), "expanded parent omitted")
 }
 
 // ── Foreground program from the host, clone lookup, checkout menu ────────────

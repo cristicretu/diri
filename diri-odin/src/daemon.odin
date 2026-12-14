@@ -29,6 +29,7 @@ Daemon_Job :: struct {
 	msg_idx:         int,
 	provider:        Agent_Provider,
 	model_id:        string,
+	extra_args:      string, // effective extra_args key the process was started with (agent_defaults.odin)
 	pid:             i32,
 	stdout_fd:       i32,
 	stderr_fd:       i32,
@@ -264,6 +265,7 @@ daemon_job_destroy :: proc(j: ^Daemon_Job) {
 	if j.stderr_fd >= 0 do diri_fd_close(j.stderr_fd)
 	delete(j.thread_id)
 	delete(j.model_id)
+	delete(j.extra_args)
 	delete(j.out_buf)
 	delete(j.err_buf)
 	delete(j.remote_host)
@@ -541,13 +543,14 @@ daemon_enqueue_message :: proc(
 	d.next_seq += 1
 	qid := fmt.aprintf("q-%d-%d", diri_now_unix(), d.next_seq)
 	qm := Queued_Message{
-		id        = qid,
-		prompt    = strings.clone(prompt),
-		model_id  = strings.clone(spec.id),
-		cwd       = strings.clone(req_cwd),
-		queued_at = diri_now_unix(),
-		effort    = spec.effort,
-		by        = strings.clone(by),
+		id         = qid,
+		prompt     = strings.clone(prompt),
+		model_id   = strings.clone(spec.id),
+		cwd        = strings.clone(req_cwd),
+		queued_at  = diri_now_unix(),
+		effort     = spec.effort,
+		extra_args = strings.clone(th.extra_args),
+		by         = strings.clone(by),
 	}
 	for att in attachments {
 		if len(att) > 0 do append(&qm.attachments, strings.clone(att))
@@ -581,6 +584,10 @@ daemon_pop_and_launch_queued :: proc(d: ^Daemon, tidx: int, qidx: int, is_steer:
 
 	spec := model_spec_by_id(len(th.queued[qidx].model_id) > 0 ? th.queued[qidx].model_id : (len(th.model_id) > 0 ? th.model_id : DEFAULT_MODEL_ID))
 	spec.effort = effort_clamp(spec, th.queued[qidx].effort)
+	if len(th.queued[qidx].extra_args) > 0 && th.extra_args != th.queued[qidx].extra_args {
+		delete(th.extra_args)
+		th.extra_args = strings.clone(th.queued[qidx].extra_args)
+	}
 	cwd_tmp := strings.clone(len(th.queued[qidx].cwd) > 0 ? th.queued[qidx].cwd : th.cwd, context.temp_allocator)
 	if live_choose(d, th, spec, cwd_tmp, is_steer) == .Queue do return false
 
@@ -736,6 +743,7 @@ daemon_append_turn :: proc(d: ^Daemon, th: ^Store_Thread, spec: Model_Spec, prom
 		for att in attachments {
 			if len(att) > 0 do append(&user_msg.attachments, strings.clone(att))
 		}
+		if len(user_msg.attachments) > 0 do user_msg.att_refs = ATT_REFS_V1 // inline_images.odin
 		append(&th.messages, user_msg)
 		prompt_at = len(th.messages) - 1
 	}
@@ -817,16 +825,23 @@ daemon_launch_thread_turn :: proc(
 	// Snapshot the work tree before the agent touches it (background, never blocks this loop).
 	checkpoint_turn_begin(th.id, cwd, checkpoint_thread_turn_count(th))
 
-	// Fast path: adopt a standby pre-warmed Claude stream-json process when this new local turn matches!
-	sid := thread_provider_sid(th, spec.provider)
+	// Resolve CLI-default inheritance and per-agent extra args once so both the prewarm fast path
+	// and normal spawn path use identical launch_spec, sid, perm, and extra_key.
+	launch_spec := model_resolve_for_launch(spec)
+	agent_defaults_reload()
+	extra_key := agent_defaults_effective_extra_key(launch_spec.provider, th.extra_args)
+	sid := thread_provider_sid(th, launch_spec.provider)
 	perm := perm_mode_resolved(perm_mode_for_thread(&d.state, th))
-	if spec.provider == .Claude && len(sid) == 0 && len(attachments) == 0 && !th.code_mode {
-		if pw_pid, pw_in, pw_out, pw_err, pw_acct, pw_buf, pw_ok := prewarm_take(d, th.id, spec, perm, cwd); pw_ok {
+
+	// Fast path: adopt a standby pre-warmed Claude stream-json process when this new local turn matches!
+	if launch_spec.provider == .Claude && len(sid) == 0 && len(attachments) == 0 && !th.code_mode {
+		if pw_pid, pw_in, pw_out, pw_err, pw_acct, pw_buf, pw_ok := prewarm_take(d, th.id, launch_spec, perm, cwd, extra_key); pw_ok {
 			append(&d.jobs, Daemon_Job{
 				thread_id  = strings.clone(th.id),
 				msg_idx    = msg_idx,
-				provider   = spec.provider,
-				model_id   = strings.clone(spec.id),
+				provider   = launch_spec.provider,
+				model_id   = strings.clone(launch_spec.id),
+				extra_args = strings.clone(extra_key),
 				pid        = pw_pid,
 				stdout_fd  = pw_out,
 				stderr_fd  = pw_err,
@@ -835,10 +850,10 @@ daemon_launch_thread_turn :: proc(
 				stdin_fd   = pw_in,
 			})
 			job := &d.jobs[len(d.jobs) - 1]
-			live_begin(job, turn_key, spec)
+			live_begin(job, turn_key, launch_spec)
 			limit_job_set_account(&job.limit, pw_acct)
-			cua_turn_begin(job, spec.effort)
-			job.live.suggest = prompt_suggestion_enabled(d, th, spec.provider)
+			cua_turn_begin(job, launch_spec.effort)
+			job.live.suggest = prompt_suggestion_enabled(d, th, launch_spec.provider)
 			// `initialize` was already sent during prewarm; send the user message immediately!
 			_ = ask_job_send_prompt(job, effective_prompt, turn_key)
 			return
@@ -886,15 +901,19 @@ daemon_launch_thread_turn :: proc(
 	}
 
 	// Spawn real local subscription CLI via direct argv (ZERO shell concatenation!)
+	user_extra := make([dynamic]string, 0, 8, context.temp_allocator)
+	agent_extra_args_append(&user_extra, launch_spec.provider, th.extra_args, context.temp_allocator)
+	for ua in user_extra do append(&extra, ua)
+
 	// Claude reads the prompt from stdin so it can also receive AskUserQuestion answers (ask_user.odin).
-	stdin_prompt := spec.provider == .Claude || spec.provider == .Acp || spec.provider == .Gemini || spec.provider == .Codex // Gemini: `agy acp` (gemini_acp.odin); Codex: app-server (codex_server.odin)
-	argv := build_provider_argv(spec, sid, effective_prompt, context.temp_allocator, attachments, extra[:], stdin_prompt, perm, th.code_mode)
-	if spec.provider == .Gemini do argv = gemini_acp_argv(attachments, perm_mode_for_thread(&d.state, th))
-	if spec.provider == .Codex do argv = codex_server_argv(extra[:], perm_mode_for_thread(&d.state, th))
-	ask_apply_bin_override(spec.provider, argv)
-	acct := accounts_apply_argv(&g_accounts, spec.provider, &argv) // accounts.odin
-	if spec.provider == .Codex do mcpx_argv_env(&argv, inj.env_vars[:]) // mcpx_inject.odin: the token for shared MCP servers
-	if spec.provider == .Gemini do agy_turn_prepare(&argv, inj.env_vars[:]) // agy_mcp.odin
+	stdin_prompt := launch_spec.provider == .Claude || launch_spec.provider == .Acp || launch_spec.provider == .Gemini || launch_spec.provider == .Codex // Gemini: `agy acp` (gemini_acp.odin); Codex: app-server (codex_server.odin)
+	argv := build_provider_argv(launch_spec, sid, effective_prompt, context.temp_allocator, attachments, extra[:], stdin_prompt, perm, th.code_mode)
+	if launch_spec.provider == .Gemini do argv = gemini_acp_argv(attachments, perm_mode_for_thread(&d.state, th), user_extra[:])
+	if launch_spec.provider == .Codex do argv = codex_server_argv(extra[:], perm_mode_for_thread(&d.state, th))
+	ask_apply_bin_override(launch_spec.provider, argv)
+	acct := accounts_apply_argv(&g_accounts, launch_spec.provider, &argv) // accounts.odin
+	if launch_spec.provider == .Codex do mcpx_argv_env(&argv, inj.env_vars[:]) // mcpx_inject.odin: the token for shared MCP servers
+	if launch_spec.provider == .Gemini do agy_turn_prepare(&argv, inj.env_vars[:]) // agy_mcp.odin
 	ccwd := len(cwd) > 0 ? strings.clone_to_cstring(cwd, context.temp_allocator) : cstring("")
 
 	pid: i32 = -1
@@ -904,7 +923,7 @@ daemon_launch_thread_turn :: proc(
 	spawn_rc := stdin_prompt ? diri_proc_spawn_argv_stdin(raw_data(argv), ccwd, &pid, &in_fd, &out_fd, &err_fd) : diri_proc_spawn_argv(raw_data(argv), ccwd, &pid, &out_fd, &err_fd)
 	if spawn_rc != 0 {
 		th.running = false
-		th.last_error = strings.clone(len(cwd) > 0 && !os.exists(cwd) ? fmt.tprintf("This session's folder no longer exists: %s", cwd) : fmt.tprintf("Failed to launch %s CLI", spec.label)) // a worktree cleaned up (worktree_cleanup.odin)
+		th.last_error = strings.clone(len(cwd) > 0 && !os.exists(cwd) ? fmt.tprintf("This session's folder no longer exists: %s", cwd) : fmt.tprintf("Failed to launch %s CLI", launch_spec.label)) // a worktree cleaned up (worktree_cleanup.odin)
 		_ = group_settle_child_turn(&d.state, th.id, "", 0, th.last_error) // group_chat.odin
 		th = &d.state.threads[store_find_thread(&d.state, th.id)]
 		if len(th.parent_id) > 0 do group_relay_check(&d.state, th.parent_id)
@@ -917,28 +936,29 @@ daemon_launch_thread_turn :: proc(
 	append(&d.jobs, Daemon_Job{
 		thread_id  = strings.clone(th.id),
 		msg_idx    = msg_idx,
-		provider   = spec.provider,
-		model_id   = strings.clone(spec.id),
+		provider   = launch_spec.provider,
+		model_id   = strings.clone(launch_spec.id),
+		extra_args = strings.clone(extra_key),
 		pid        = pid,
 		stdout_fd  = out_fd,
 		stderr_fd  = err_fd,
 		started_at = now,
 		stdin_fd   = in_fd,
 	})
-	live_begin(&d.jobs[len(d.jobs) - 1], turn_key, spec) // live_turns.odin
+	live_begin(&d.jobs[len(d.jobs) - 1], turn_key, launch_spec) // live_turns.odin
 	limit_job_set_account(&d.jobs[len(d.jobs) - 1].limit, acct)
-	cua_turn_begin(&d.jobs[len(d.jobs) - 1], spec.effort) // cua_trace.odin
-	if spec.provider == .Acp || spec.provider == .Gemini {
+	cua_turn_begin(&d.jobs[len(d.jobs) - 1], launch_spec.effort) // cua_trace.odin
+	if launch_spec.provider == .Acp || launch_spec.provider == .Gemini {
 		acp_job_begin(d, &d.jobs[len(d.jobs) - 1], effective_prompt, acp_fresh, cwd)
-		if spec.provider == .Gemini do gemini_acp_job_setup(&d.jobs[len(d.jobs) - 1], spec, perm_mode_for_thread(&d.state, th)) // gemini_acp.odin
-	} else if spec.provider == .Codex {
-		codex_server_job_begin(d, &d.jobs[len(d.jobs) - 1], spec, effective_prompt, acp_fresh, cwd, attachments, perm_mode_for_thread(&d.state, th))
+		if launch_spec.provider == .Gemini do gemini_acp_job_setup(&d.jobs[len(d.jobs) - 1], launch_spec, perm_mode_for_thread(&d.state, th)) // gemini_acp.odin
+	} else if launch_spec.provider == .Codex {
+		codex_server_job_begin(d, &d.jobs[len(d.jobs) - 1], launch_spec, effective_prompt, acp_fresh, cwd, attachments, perm_mode_for_thread(&d.state, th))
 	} else if stdin_prompt {
 		job := &d.jobs[len(d.jobs) - 1]
-		job.live.suggest = spec.provider == .Claude && prompt_suggestion_enabled(d, th, spec.provider)
+		job.live.suggest = launch_spec.provider == .Claude && prompt_suggestion_enabled(d, th, launch_spec.provider)
 		if job.live.suggest do _ = live_claude_ask_commands(job)
 		_ = ask_job_send_prompt(job, effective_prompt, turn_key)
-		if spec.provider == .Claude && !job.live.suggest do _ = live_claude_ask_commands(job)
+		if launch_spec.provider == .Claude && !job.live.suggest do _ = live_claude_ask_commands(job)
 	}
 }
 
@@ -953,13 +973,19 @@ daemon_launch_remote_turn :: proc(d: ^Daemon, th: ^Store_Thread, spec: Model_Spe
 		daemon_broadcast_state(d)
 		return
 	}
-	sid := thread_provider_sid(th, spec.provider)
+	launch_spec := model_resolve_for_launch(spec)
+	agent_defaults_reload()
+	sid := thread_provider_sid(th, launch_spec.provider)
 	// Claude takes the prompt on stdin so AskUserQuestion can be answered (ask_user.odin).
-	stdin_prompt := spec.provider == .Claude
-	remote_extra := remote_chat_cua_extra_args(th.host, spec.provider, th.title, model_is_fast_executor(spec.id, spec.effort), context.temp_allocator)
-	argv := remote_chat_argv(build_provider_argv(spec, sid, prompt, context.temp_allocator, nil, remote_extra, stdin_prompt, perm_mode_resolved(perm_mode_for_thread(&d.state, th)), th.code_mode)[:])
+	stdin_prompt := launch_spec.provider == .Claude
+	remote_extra_cua := remote_chat_cua_extra_args(th.host, launch_spec.provider, th.title, model_is_fast_executor(launch_spec.id, launch_spec.effort), context.temp_allocator)
+	remote_extra := make([dynamic]string, 0, len(remote_extra_cua) + 8, context.temp_allocator)
+	for ea in remote_extra_cua do append(&remote_extra, ea)
+	agent_extra_args_append(&remote_extra, launch_spec.provider, th.extra_args, context.temp_allocator)
+	extra_key := agent_defaults_effective_extra_key(launch_spec.provider, th.extra_args)
+	argv := remote_chat_argv(build_provider_argv(launch_spec, sid, prompt, context.temp_allocator, nil, remote_extra[:], stdin_prompt, perm_mode_resolved(perm_mode_for_thread(&d.state, th)), th.code_mode)[:])
 	rsid := remote_new_sid()
-	fd, ok := remote_chat_start(th.host, rsid, provider_name(spec.provider), th.title, argv, th.remote_cwd, th.origin, stdin_prompt)
+	fd, ok := remote_chat_start(th.host, rsid, provider_name(launch_spec.provider), th.title, argv, th.remote_cwd, th.origin, stdin_prompt)
 	if !ok {
 		delete(rsid)
 		th.running = false
@@ -972,8 +998,9 @@ daemon_launch_remote_turn :: proc(d: ^Daemon, th: ^Store_Thread, spec: Model_Spe
 	append(&d.jobs, Daemon_Job{
 		thread_id   = strings.clone(th.id),
 		msg_idx     = msg_idx,
-		provider    = spec.provider,
-		model_id    = strings.clone(spec.id),
+		provider    = launch_spec.provider,
+		model_id    = strings.clone(launch_spec.id),
+		extra_args  = strings.clone(extra_key),
 		pid         = -1,
 		stdout_fd   = i32(fd),
 		stderr_fd   = -1,
@@ -983,7 +1010,7 @@ daemon_launch_remote_turn :: proc(d: ^Daemon, th: ^Store_Thread, spec: Model_Spe
 		stdin_fd    = stdin_prompt ? i32(remote_chat_dup(fd)) : -1,
 	})
 	turn_key := turn_prompt_key(th, msg_idx)
-	live_begin(&d.jobs[len(d.jobs) - 1], turn_key, spec) // live_turns.odin
+	live_begin(&d.jobs[len(d.jobs) - 1], turn_key, launch_spec) // live_turns.odin
 	if stdin_prompt do _ = ask_job_send_prompt(&d.jobs[len(d.jobs) - 1], prompt, turn_key)
 }
 
@@ -1018,6 +1045,7 @@ daemon_handle_send :: proc(d: ^Daemon, obj: json.Object) {
 	}
 	spec := model_spec_by_id(model_id)
 	if e, ok_e := effort_parse(json_obj_str(obj, "effort", "")); ok_e do spec.effort = effort_clamp(spec, e)
+	req_extra, has_req_extra, _ := agent_extra_args_from_json(obj, "extra_args", context.temp_allocator)
 	req_cwd := json_obj_str(obj, "cwd", "")
 	req_mode := strings.to_lower(strings.trim_space(json_obj_str(obj, "mode", "auto")), context.temp_allocator)
 	by := json_obj_str(obj, "sender_session_id", "") // an agent's diri_send_message
@@ -1038,6 +1066,7 @@ daemon_handle_send :: proc(d: ^Daemon, obj: json.Object) {
 			title      = prov_title,
 			cwd        = strings.clone(req_cwd),
 			model_id   = strings.clone(spec.id),
+			extra_args = has_req_extra ? strings.clone(req_extra) : "",
 			updated_at = diri_now_unix(),
 		}
 		remote_chat_thread_target(&th, obj, nil)
@@ -1047,6 +1076,10 @@ daemon_handle_send :: proc(d: ^Daemon, obj: json.Object) {
 		tidx = 0
 	} else {
 		th := &d.state.threads[tidx]
+		if has_req_extra && th.extra_args != req_extra {
+			delete(th.extra_args)
+			th.extra_args = strings.clone(req_extra)
+		}
 		// Opened empty (from a phone): still called after its model, so the first message names it.
 		if len(th.messages) == 0 && len(prompt) > 0 && !th.named && th.title == model_spec_by_id(th.model_id).short {
 			is_new_thread = true
@@ -1526,6 +1559,8 @@ daemon_handle_client_line :: proc(d: ^Daemon, client_fd: i32, line: string) {
 		} else {
 			spec = model_spec_by_id(len(d.state.prefs.default_model) > 0 ? d.state.prefs.default_model : DEFAULT_MODEL_ID)
 		}
+		if e, ok_e := effort_parse(json_obj_str(obj, "effort", "")); ok_e do spec.effort = effort_clamp(spec, e)
+		open_extra, _, _ := agent_extra_args_from_json(obj, "extra_args", context.temp_allocator)
 		d.next_seq += 1
 		new_id := fmt.aprintf("t-%d-%d", diri_now_unix(), d.next_seq)
 		named := len(title) > 0 // a title it was given stays
@@ -1547,6 +1582,7 @@ daemon_handle_client_line :: proc(d: ^Daemon, client_fd: i32, line: string) {
 			named      = named,
 			cwd        = strings.clone(cwd),
 			model_id   = strings.clone(spec.id),
+			extra_args = strings.clone(open_extra),
 			updated_at = diri_now_unix(),
 		}
 		{
@@ -1857,6 +1893,8 @@ daemon_handle_client_line :: proc(d: ^Daemon, client_fd: i32, line: string) {
 		daemon_send_line(client_fd, events_mcp_handle_op(d, op, obj))
 	case "sched_state", "sched_upsert", "sched_delete", "sched_set", "sched_run_now", "sched_seen", "sched_import": // schedules_daemon.odin
 		daemon_sched_op(d, client_fd, op, obj)
+	case "agent_defaults_get", "agent_defaults_set": // agent_defaults.odin
+		daemon_send_line(client_fd, agent_defaults_daemon_handle_op(op, obj))
 	case "accounts_get", "accounts_refresh", "accounts_rotate", "accounts_use", "accounts_add", "accounts_remove": // accounts.odin
 		_ = accounts_daemon_handle_op(d, client_fd, op, obj)
 
