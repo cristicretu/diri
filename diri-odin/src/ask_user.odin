@@ -566,7 +566,7 @@ ask_daemon_handle_op :: proc(d: ^Daemon, op: string, obj: json.Object) -> bool {
 	json_write_str(&sb, th.cwd)
 	strings.write_string(&sb, `,"sender_session_id":`) // an answer carries on the turn that asked
 	json_write_str(&sb, th.turn_by)
-	strings.write_byte(&sb, '}')
+	strings.write_string(&sb, `,"ask_answer":true}`) // the person's answer, not a message from turn_by
 	daemon_handle_client_line(d, -1, strings.to_string(sb))
 	daemon_save_state(d)
 	daemon_broadcast_state(d)

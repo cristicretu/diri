@@ -23,6 +23,18 @@ import "core:strings"
 //   - Stop in a conversation stops every agent typing in it (main and tagged);
 //   - on daemon start, blocks left pending by a crash settle from the child thread.
 
+// reply_to_sender of what a session sent its parent's agent: a report (diri_report_to_parent) or a
+// message (diri_send_message). Both are agent_only.
+GROUP_FROM_REPORT :: "Delegated task"
+GROUP_FROM_MESSAGE :: "Message"
+
+// Posted for the parent's agent, not drawn: everything a session it opened sends up, unless the
+// session was tagged. Reports from before agent_only existed are recognised by their sender label.
+group_agent_only :: #force_inline proc(m: ^Store_Message) -> bool {
+	if m.from_user || !m.mention.is_cross_agent do return false
+	return m.mention.agent_only || m.mention.reply_to_sender == GROUP_FROM_REPORT
+}
+
 // A reply posted into a parent thread on behalf of a tagged (child) agent.
 group_is_block :: #force_inline proc(m: ^Store_Message) -> bool {
 	return !m.from_user && m.mention.is_cross_agent && len(m.mention.child_thread_id) > 0
@@ -181,8 +193,9 @@ group_task_from :: proc(th: ^Store_Thread, by: string) {
 	th.task_by = strings.clone(by)
 }
 
-// `from`'s reply, posted in `to` (a chat or a terminal) for its agent.
-group_relay_post :: proc(d: ^Daemon, to, from, from_model, text: string, kind: Fam_Message_Kind) {
+// `from`'s reply, posted in `to` (a chat or a terminal) for its agent. `agent_only`: not drawn in
+// `to`'s chat (a child writing to its parent; see group_agent_only).
+group_relay_post :: proc(d: ^Daemon, to, from, from_model, text: string, kind: Fam_Message_Kind, agent_only := false) {
 	if fam_post(d, to, from, text, kind) do return // a terminal: typed in when its agent is idle
 	ti := store_find_thread(&d.state, to)
 	if ti < 0 do return
@@ -192,10 +205,12 @@ group_relay_post :: proc(d: ^Daemon, to, from, from_model, text: string, kind: F
 		text      = strings.clone(text),
 		mention   = Message_Mention_Info{
 			sender_model_id  = strings.clone(from_model),
+			reply_to_sender  = strings.clone(kind == .Message ? GROUP_FROM_MESSAGE : ""),
 			child_thread_id  = strings.clone(from),
 			parent_thread_id = strings.clone(to),
 			is_cross_agent   = true,
 			relay            = true,
+			agent_only       = agent_only,
 		},
 	})
 	d.state.threads[ti].updated_at = diri_now_unix()
@@ -233,7 +248,10 @@ group_relay_text :: proc(s: ^Store_State, tidx: int, allocator := context.temp_a
 			for end > 0 && (txt[end] & 0xC0) == 0x80 do end -= 1
 			txt = txt[:end]
 		}
-		strings.write_string(&sb, fam_frame_message(cid == th.parent_id ? .Reply : .Finished, title, cid, txt))
+		kind := Fam_Message_Kind.Finished
+		if cid == th.parent_id do kind = .Reply
+		else if m.mention.reply_to_sender == GROUP_FROM_REPORT || m.mention.reply_to_sender == GROUP_FROM_MESSAGE do kind = .Message // sent mid-task, not its last word
+		strings.write_string(&sb, fam_frame_message(kind, title, cid, txt))
 		if cut do strings.write_string(&sb, "\n(Cut short here: diri_read_session has the rest.)")
 	}
 	return n > 0 ? strings.to_string(sb) : ""

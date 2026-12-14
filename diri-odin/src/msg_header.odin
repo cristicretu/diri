@@ -67,7 +67,7 @@ reply_head_for :: proc(before: []Store_Message, model, thread_model: string) -> 
 	saw_prompt := false
 	for j := len(before) - 1; j >= 0; j -= 1 {
 		p := &before[j]
-		if reply_bare_steered(p) do continue // not drawn, so it can't head the next reply
+		if reply_bare_steered(p) || group_agent_only(p) do continue // not drawn, so it can't head the next reply
 		if p.from_user {
 			saw_prompt = true
 			continue
@@ -435,8 +435,10 @@ reply_bare_steered :: proc(m: ^Store_Message) -> bool {
 	return len(m.steps) == 0 && len(m.asked) == 0 && !m.mention.pending && !m.mention.failed
 }
 
-// Such a reply is not drawn, unless it is live or has subagents under it.
+// Such a reply is not drawn, unless it is live or has subagents under it. Nor is anything a
+// session posted only for this chat's agent (group_agent_only).
 reply_steered_away :: proc(m: ^Store_Message, live: bool, thread_id: string, mi: int) -> bool {
+	if group_agent_only(m) do return true // for the agent, not the person (group_chat.odin)
 	if live || !reply_bare_steered(m) do return false
 	return len(subagents_parent_steps(m, thread_id, mi)) == 0
 }
