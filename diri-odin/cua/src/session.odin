@@ -318,6 +318,7 @@ session_act_batch :: proc(
 
 	is_mirror := surface_id_prefix(surface_id) == "mirror"
 	last_was_wait := false
+	last_committed_fresh := false
 	last_was_home := false
 	for act, idx in actions {
 		snap := session_curr_snapshot(s)
@@ -327,8 +328,10 @@ session_act_batch :: proc(
 			break
 		}
 		report.executed += 1
-		_, is_wait := act.(Act_Wait_Idle)
+		w_act, is_wait := act.(Act_Wait_Idle)
+		st_act, is_scroll_to := act.(Act_Scroll_To)
 		last_was_wait = is_wait
+		last_committed_fresh = is_mirror && ((is_wait && len(w_act.text) > 0) || (is_scroll_to && len(st_act.name) > 0))
 		is_home := false
 		if ca, ok_c := act.(Act_Click); ok_c {
 			if strings.equal_fold(ca.name, "Home") {
@@ -384,13 +387,26 @@ session_act_batch :: proc(
 		time.sleep((last_was_home ? 240 : 110) * time.Millisecond)
 	}
 
-	// Final compact diff after the batch settles
-	diff_text, dstats, oerr := registry_observe_with_stats(reg, sm, surface_id, agent_id, .Diff, MAX_NODES, allocator)
-	if is_mirror && report.executed > 0 && !last_was_wait && len(oerr) == 0 &&
-	   dstats.added == 0 && dstats.removed == 0 && dstats.changed == 0 {
-		time.sleep(140 * time.Millisecond)
-		delete(diff_text, allocator)
+	// Final compact diff (or freshly committed snapshot tree when wait(text)/scroll_to(name)
+	// already committed the newly loaded screen — avoids a redundant OCR pass AND prevents
+	// returning "no changes" instead of the newly arrived profile/screen text).
+	diff_text: string
+	dstats: Ui_Diff_Stats
+	oerr: string
+	if last_committed_fresh && len(report.error_msg) == 0 {
+		if curr := session_curr_snapshot(s); curr != nil {
+			diff_text = format_snapshot_tree(curr, allocator)
+			dstats.added = len(curr.nodes)
+		}
+	}
+	if len(diff_text) == 0 {
 		diff_text, dstats, oerr = registry_observe_with_stats(reg, sm, surface_id, agent_id, .Diff, MAX_NODES, allocator)
+		if is_mirror && report.executed > 0 && !last_was_wait && len(oerr) == 0 &&
+		   dstats.added == 0 && dstats.removed == 0 && dstats.changed == 0 {
+			time.sleep(140 * time.Millisecond)
+			delete(diff_text, allocator)
+			diff_text, dstats, oerr = registry_observe_with_stats(reg, sm, surface_id, agent_id, .Diff, MAX_NODES, allocator)
+		}
 	}
 	if len(oerr) > 0 && len(report.error_msg) == 0 {
 		report.error_msg = strings.clone(oerr, allocator)
