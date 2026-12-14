@@ -729,6 +729,16 @@ static void draw_cg_ui_icon(CGContextRef ctx, int32_t icon_id, CGFloat s) {
             draw_svg_stroke_paths(ctx, s, p, 2, 2.0);
             break;
         }
+        case 90: { // Grid01 (@untitledui/icons): Canvas overview toggle in sidebar header
+            static const char *const p[] = {
+                "M4.5 3h4A1.5 1.5 0 0 1 10 4.5v4A1.5 1.5 0 0 1 8.5 10h-4A1.5 1.5 0 0 1 3 8.5v-4A1.5 1.5 0 0 1 4.5 3Z",
+                "M15.5 3h4A1.5 1.5 0 0 1 21 4.5v4A1.5 1.5 0 0 1 19.5 10h-4A1.5 1.5 0 0 1 14 8.5v-4A1.5 1.5 0 0 1 15.5 3Z",
+                "M4.5 14h4A1.5 1.5 0 0 1 10 15.5v4A1.5 1.5 0 0 1 8.5 21h-4A1.5 1.5 0 0 1 3 19.5v-4A1.5 1.5 0 0 1 4.5 14Z",
+                "M15.5 14h4A1.5 1.5 0 0 1 21 15.5v4A1.5 1.5 0 0 1 19.5 21h-4A1.5 1.5 0 0 1 14 19.5v-4A1.5 1.5 0 0 1 15.5 14Z"
+            };
+            draw_svg_stroke_paths(ctx, s, p, 4, sw);
+            break;
+        }
         case 88: { // Windows' close button: ten pixels corner to corner, one pixel thick
             static const char *const p[] = { "M1 1 23 23M23 1 1 23" };
             draw_svg_stroke_paths(ctx, s, p, 1, 2.2);

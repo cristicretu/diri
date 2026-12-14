@@ -2060,5 +2060,21 @@ canvas_apply_pending :: proc(app: ^App_State, fr: Canvas_Frame) {
 	canvas_key(app, k, fr)
 }
 
+// Toggles the canvas plane from the sidebar header button: lands smoothly on the active tile when
+// open, or opens to the remembered zoom (or all sessions) when closed.
+canvas_toggle :: proc(app: ^App_State, fr: Canvas_Frame) {
+	c := &g_canvas
+	if c.open {
+		t := sel_tile(app)
+		if t >= 0 do canvas_land_on(app, t)
+		else do canvas_close()
+		return
+	}
+	if !canvas_can_open(app) do return
+	sched_page_close()
+	feature_tips_mark_used(.Pinch_Canvas)
+	canvas_key(app, .Remembered, fr)
+}
+
 // The tile under a screen point, or -1 (bench, tests).
 canvas_hit :: proc(sx, sy: f32) -> int {return g_canvas.open ? tile_at(sx, sy) : -1}
