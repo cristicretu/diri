@@ -7093,7 +7093,7 @@ app_frame :: proc "c" (
 				dl.fade = fade_old
 				dl.clip = vp_old
 				p_stack_top := p_vp.y + p_vp.h + COMPOSER_FLOAT_GAP_SPLIT
-				composer_blur_chat_end(&dl, p_blur, p_q0, cy, p_vp, p_comp, sheet_drawn_rect(sheet, width, height), 14.0, pr.y + pr.h, p_stack_top, g_app.size_tier, th.dark, COMPOSER_BLUR_LEAD_SPLIT)
+				composer_blur_chat_end(&dl, p_blur, p_q0, cy, p_vp, p_comp, sheet_drawn_rect(sheet, width, height), 14.0, pr.y + pr.h, p_stack_top, g_app.size_tier, &th, COMPOSER_BLUR_LEAD_SPLIT)
 				if p_live != nil && is_foc && chat_find_targets(p_live) do chat_find_bar_draw(&dl, &g_app, p_vp, &th)
 				anim |= draw_overlay_scrollbar(&dl, p_vp, p_scroll, mx, my, &th, dt)
 				mx, my = p_mx, p_my // the pane's composer below takes the real pointer
@@ -7577,7 +7577,7 @@ app_frame :: proc "c" (
 				}
 				dl.fade = fade_old
 				chat_blur_vp := Rect{chat_sheet.x, chat_vp.y, chat_sheet.w, chat_vp.h}
-				composer_blur_chat_end(&dl, chat_blur, chat_q0, cy, chat_blur_vp, comp_r, sheet_drawn_rect(sheet, width, height), 14.0, sheet.y + sheet.h, stack_top, g_app.size_tier, th.dark)
+				composer_blur_chat_end(&dl, chat_blur, chat_q0, cy, chat_blur_vp, comp_r, sheet_drawn_rect(sheet, width, height), 14.0, sheet.y + sheet.h, stack_top, g_app.size_tier, &th)
 				if active_live != nil do msg_actions_selection_bar(&dl, &g_app, chat_vp, &th, mx, my, blocked)
 				dl.clip = vp_old
 				if active_live != nil && chat_find_targets(active_live) do chat_find_bar_draw(&dl, &g_app, chat_vp, &th)

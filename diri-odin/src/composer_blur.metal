@@ -34,8 +34,7 @@ struct CBlurCompU {
     float box_y0;        // top of composer box
     float box_y1;        // bottom of composer box
     float crossfade_h;   // overlap height where sharp chat fades out and blur fades in
-    float fade_box_top;  // blurred chat alpha at box_y0
-    float fade_box_bot;  // blurred chat alpha at box_y1
+    float bg_r, bg_g, bg_b; // effective sheet color for the progressive color-gradient blend
     float dark_mode;
 };
 
@@ -70,11 +69,12 @@ fragment float4 cblur_down_fs(
     return c * 0.25;
 }
 
-// Exact 17-texel Gaussian (sigma = 3.6 texels on 0.5x-logical = ~7.2pt + 2x prefilter) collapsed
-// into 9 bilinear fetches (zero gaps, zero ghosting on thin text strokes).
-constant float G_W0 = 0.112831;
-constant float G_W[4] = { 0.205258, 0.140593, 0.071145, 0.026588 };
-constant float G_O[4] = { 1.471098, 3.432891, 5.395452, 7.359261 };
+// Smooth 11-texel Gaussian (sigma = 2.0 texels on 0.5x-logical = ~4.2pt + 2x prefilter)
+// collapsed into 7 bilinear fetches: soft, legible progressive blur like Granola/iOS without
+// obliterating content into featureless fog.
+constant float G_W0 = 0.199471;
+constant float G_W[3] = { 0.297461, 0.088229, 0.014574 };
+constant float G_O[3] = { 1.407484, 3.310676, 5.219420 };
 
 fragment float4 cblur_axis_fs(
     PassOut in [[stage_in]],
@@ -84,7 +84,7 @@ fragment float4 cblur_axis_fs(
     float2 uv = in.uv * u.uv_max;
     float4 acc = src.sample(cblur_smp, uv) * G_W0;
     float2 d = u.step * u.scale;
-    for (int i = 0; i < 4; i++) {
+    for (int i = 0; i < 3; i++) {
         float2 off = d * G_O[i];
         acc += (src.sample(cblur_smp, uv + off) + src.sample(cblur_smp, uv - off)) * G_W[i];
     }
@@ -139,51 +139,61 @@ fragment float4 cblur_comp_fs(
     float pane_bot = u.draw_y + u.draw_h;
 
     float2 rel = p - float2(u.strip_x, u.strip_y);
+    float2 ta_sz = max(float2(u.tex_a_w, u.tex_a_h), float2(1.0));
     float2 th_sz = max(float2(u.tex_h_w, u.tex_h_h), float2(1.0));
+    float2 uv_a = rel / ta_sz;
     float2 uv_h = rel / th_sz;
-    float4 deep = tex_h.sample(cblur_smp, uv_h);
 
-    // Progressive transition: from gentle medium blur right at blur_top into deep frosted blur
-    // right as content meets the composer stack. Below the ramp we skip tex_a taps completely.
-    float prog_end = max(blur_top + u.crossfade_h, u.stack_y0 + 4.0);
-    float prog = smoothstep(blur_top, prog_end, y);
+    // True progressive blur across the whole bottom dock:
+    //   blur_top .. box_y0  : sharp -> light 1.2pt blur -> gentle 2.5pt blur
+    //   box_y0   .. pane_bot: smoothly reaches ~4.5pt creamy blur under the composer & footer
+    float prog_span = max(pane_bot - blur_top, 1.0);
+    float py = saturate((y - blur_top) / prog_span);
+    float prog = smoothstep(0.0, 0.72, py);
+
+    float4 deep = tex_h.sample(cblur_smp, uv_h);
     float4 col = deep;
     if (prog < 0.995) {
-        float2 ta_sz = max(float2(u.tex_a_w, u.tex_a_h), float2(1.0));
-        float2 uv_a = rel / ta_sz;
-        float2 r = float2(1.8, 1.8) / ta_sz;
-        float4 med = (tex_a.sample(cblur_smp, uv_a) * 2.0
-                    + tex_a.sample(cblur_smp, uv_a + float2( r.x,  r.y))
-                    + tex_a.sample(cblur_smp, uv_a + float2(-r.x,  r.y))
-                    + tex_a.sample(cblur_smp, uv_a + float2( r.x, -r.y))
-                    + tex_a.sample(cblur_smp, uv_a + float2(-r.x, -r.y))) * (1.0 / 6.0);
-        col = mix(med, deep, prog);
+        // Light blur from tex_a whose radius itself grows smoothly with py.
+        float r_pt = mix(0.65, 1.85, saturate(py * 2.2));
+        float2 r = float2(r_pt, r_pt) / ta_sz;
+        float4 light = (tex_a.sample(cblur_smp, uv_a) * 2.0
+                      + tex_a.sample(cblur_smp, uv_a + float2( r.x,  r.y))
+                      + tex_a.sample(cblur_smp, uv_a + float2(-r.x,  r.y))
+                      + tex_a.sample(cblur_smp, uv_a + float2( r.x, -r.y))
+                      + tex_a.sample(cblur_smp, uv_a + float2(-r.x, -r.y))) * (1.0 / 6.0);
+        col = mix(light, deep, prog);
     }
 
     // Smooth crossfade-in over the top transition band (leads sharp fade-out slightly to avoid dip).
     float enter = u.crossfade_h > 0.5 ? smoothstep(0.0, u.crossfade_h, (y - blur_top) * 1.4) : 1.0;
+    col *= enter;
 
-    // Smooth vertical gradient fade into the background sheet:
-    //   blur_top .. box_y0 : 1.0 -> fade_box_top (gentle mist approaching composer)
-    //   box_y0   .. box_y1 : fade_box_top -> fade_box_bot (soft presence behind/around glass box)
-    //   box_y1   .. bottom : fade_box_bot -> 0.0 (peeks under composer, melts cleanly across footer)
-    float vfade;
+    // Progressive color-gradient blend with the sheet background color:
+    //   blur_top .. box_y0  : 0.00 -> 0.28 (subtle atmospheric mist right above the composer)
+    //   box_y0   .. box_y1  : 0.28 -> 0.62 (smooth color progression behind the solid composer)
+    //   box_y1   .. bottom  : 0.62 -> 0.96 (blurred content peeks under the pill, then melts into bg)
+    float scrim_a;
     if (y <= u.box_y0) {
         float t = saturate((y - blur_top) / max(u.box_y0 - blur_top, 1.0));
-        vfade = mix(1.0, u.fade_box_top, t * t * (3.0 - 2.0 * t));
+        scrim_a = 0.28 * (t * t * (3.0 - 2.0 * t));
     } else if (y <= u.box_y1) {
         float t = saturate((y - u.box_y0) / max(u.box_y1 - u.box_y0, 1.0));
-        vfade = mix(u.fade_box_top, u.fade_box_bot, t);
+        scrim_a = mix(0.28, 0.62, t);
     } else {
-        float end_y = max(u.box_y1 + 10.0, pane_bot - 4.0);
-        float t = saturate((y - u.box_y1) / max(end_y - u.box_y1, 1.0));
-        float ease = 1.0 - t;
-        vfade = u.fade_box_bot * (ease * sqrt(ease)); // smooth lingering peek under pill, 0 at edge
+        float t = saturate((y - u.box_y1) / max(pane_bot - u.box_y1, 1.0));
+        scrim_a = mix(0.62, 0.96, t * t * (3.0 - 2.0 * t));
     }
 
-    float k = enter * vfade * cov;
-    col *= k;
-    if (col.a < 0.0015) discard_fragment();
-    col.rgb = max(col.rgb + cblur_dither(in.position.xy) / 255.0 * step(0.004, col.a), 0.0);
-    return col;
+    // Composite the background color gradient over the blurred chat (premultiplied source-over).
+    // Empty sheet stays seamless because bg_rgb matches the sheet's effective color.
+    float3 bg = float3(u.bg_r, u.bg_g, u.bg_b);
+    float4 out_col;
+    out_col.rgb = bg * scrim_a + col.rgb * (1.0 - scrim_a);
+    out_col.a   = scrim_a      + col.a   * (1.0 - scrim_a);
+    out_col *= cov;
+
+    if (out_col.a < 0.0015) discard_fragment();
+    out_col.rgb = max(out_col.rgb + cblur_dither(in.position.xy) / 255.0 * step(0.004, out_col.a), 0.0);
+    return out_col;
 }

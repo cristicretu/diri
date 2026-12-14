@@ -18,8 +18,7 @@ typedef struct {
     float   box_y0;         // top of composer box
     float   box_y1;         // bottom of composer box
     float   crossfade_h;    // overlap height where sharp chat fades out
-    float   fade_box_top;   // blurred chat alpha at box_y0
-    float   fade_box_bot;   // blurred chat alpha at box_y1
+    float   bg_rgb[3];      // effective sheet color for the progressive color-gradient blend
     float   blur_scale;     // Gaussian spread multiplier (1.0 = default)
     float   dark_mode;
 } DiriComposerBlurRegion;

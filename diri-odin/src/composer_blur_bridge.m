@@ -52,8 +52,7 @@ typedef struct {
     float box_y0;
     float box_y1;
     float crossfade_h;
-    float fade_box_top;
-    float fade_box_bot;
+    float bg_rgb[3];
     float dark_mode;
 } CBlurCompU;
 
@@ -287,54 +286,50 @@ bool diri_cblur_encode_prepasses(
 
         float bscale = r->blur_scale > 0.05f ? r->blur_scale : 1.0f;
 
-        // Pass 3 & 4 (two quick iterations on tiny 0.5x strip = creamy ~11pt frosted Gaussian, ~0.04ms).
-        for (int iter = 0; iter < 2; iter++) {
-            float sc_i = iter == 0 ? bscale : bscale * 0.72f;
-            // Horizontal 17-texel Gaussian (tex_h -> tex_scratch).
-            {
-                MTLRenderPassDescriptor *rp = [MTLRenderPassDescriptor renderPassDescriptor];
-                rp.colorAttachments[0].texture = ts;
-                rp.colorAttachments[0].loadAction = MTLLoadActionClear;
-                rp.colorAttachments[0].storeAction = MTLStoreActionStore;
-                rp.colorAttachments[0].clearColor = MTLClearColorMake(0, 0, 0, 0);
-                id<MTLRenderCommandEncoder> enc = [cb renderCommandEncoderWithDescriptor:rp];
-                MTLViewport vp = { 0, 0, (double)hw, (double)hh, 0.0, 1.0 };
-                [enc setViewport:vp];
+        // Pass 3: Horizontal 11-texel Gaussian (tex_h -> tex_scratch).
+        {
+            MTLRenderPassDescriptor *rp = [MTLRenderPassDescriptor renderPassDescriptor];
+            rp.colorAttachments[0].texture = ts;
+            rp.colorAttachments[0].loadAction = MTLLoadActionClear;
+            rp.colorAttachments[0].storeAction = MTLStoreActionStore;
+            rp.colorAttachments[0].clearColor = MTLClearColorMake(0, 0, 0, 0);
+            id<MTLRenderCommandEncoder> enc = [cb renderCommandEncoderWithDescriptor:rp];
+            MTLViewport vp = { 0, 0, (double)hw, (double)hh, 0.0, 1.0 };
+            [enc setViewport:vp];
 
-                CBlurAxisU au = {
-                    .step   = { 1.0f / (float)th.width, 0.0f },
-                    .uv_max = { (float)hw / (float)th.width, (float)hh / (float)th.height },
-                    .scale  = sc_i,
-                };
-                [enc setRenderPipelineState:g_pipe_axis];
-                [enc setFragmentBytes:&au length:sizeof(au) atIndex:0];
-                [enc setFragmentTexture:th atIndex:0];
-                [enc drawPrimitives:MTLPrimitiveTypeTriangleStrip vertexStart:0 vertexCount:4];
-                [enc endEncoding];
-            }
+            CBlurAxisU au = {
+                .step   = { 1.0f / (float)th.width, 0.0f },
+                .uv_max = { (float)hw / (float)th.width, (float)hh / (float)th.height },
+                .scale  = bscale,
+            };
+            [enc setRenderPipelineState:g_pipe_axis];
+            [enc setFragmentBytes:&au length:sizeof(au) atIndex:0];
+            [enc setFragmentTexture:th atIndex:0];
+            [enc drawPrimitives:MTLPrimitiveTypeTriangleStrip vertexStart:0 vertexCount:4];
+            [enc endEncoding];
+        }
 
-            // Vertical 17-texel Gaussian (tex_scratch -> tex_h).
-            {
-                MTLRenderPassDescriptor *rp = [MTLRenderPassDescriptor renderPassDescriptor];
-                rp.colorAttachments[0].texture = th;
-                rp.colorAttachments[0].loadAction = MTLLoadActionClear;
-                rp.colorAttachments[0].storeAction = MTLStoreActionStore;
-                rp.colorAttachments[0].clearColor = MTLClearColorMake(0, 0, 0, 0);
-                id<MTLRenderCommandEncoder> enc = [cb renderCommandEncoderWithDescriptor:rp];
-                MTLViewport vp = { 0, 0, (double)hw, (double)hh, 0.0, 1.0 };
-                [enc setViewport:vp];
+        // Pass 4: Vertical 11-texel Gaussian (tex_scratch -> tex_h).
+        {
+            MTLRenderPassDescriptor *rp = [MTLRenderPassDescriptor renderPassDescriptor];
+            rp.colorAttachments[0].texture = th;
+            rp.colorAttachments[0].loadAction = MTLLoadActionClear;
+            rp.colorAttachments[0].storeAction = MTLStoreActionStore;
+            rp.colorAttachments[0].clearColor = MTLClearColorMake(0, 0, 0, 0);
+            id<MTLRenderCommandEncoder> enc = [cb renderCommandEncoderWithDescriptor:rp];
+            MTLViewport vp = { 0, 0, (double)hw, (double)hh, 0.0, 1.0 };
+            [enc setViewport:vp];
 
-                CBlurAxisU au = {
-                    .step   = { 0.0f, 1.0f / (float)ts.height },
-                    .uv_max = { (float)hw / (float)ts.width, (float)hh / (float)ts.height },
-                    .scale  = sc_i,
-                };
-                [enc setRenderPipelineState:g_pipe_axis];
-                [enc setFragmentBytes:&au length:sizeof(au) atIndex:0];
-                [enc setFragmentTexture:ts atIndex:0];
-                [enc drawPrimitives:MTLPrimitiveTypeTriangleStrip vertexStart:0 vertexCount:4];
-                [enc endEncoding];
-            }
+            CBlurAxisU au = {
+                .step   = { 0.0f, 1.0f / (float)ts.height },
+                .uv_max = { (float)hw / (float)ts.width, (float)hh / (float)ts.height },
+                .scale  = bscale,
+            };
+            [enc setRenderPipelineState:g_pipe_axis];
+            [enc setFragmentBytes:&au length:sizeof(au) atIndex:0];
+            [enc setFragmentTexture:ts atIndex:0];
+            [enc drawPrimitives:MTLPrimitiveTypeTriangleStrip vertexStart:0 vertexCount:4];
+            [enc endEncoding];
         }
     }
     return true;
@@ -359,8 +354,7 @@ void diri_cblur_draw_composite(id<MTLRenderCommandEncoder> enc, int32_t idx, flo
         .box_y0       = r->box_y0,
         .box_y1       = r->box_y1,
         .crossfade_h  = r->crossfade_h,
-        .fade_box_top = r->fade_box_top,
-        .fade_box_bot = r->fade_box_bot,
+        .bg_rgb       = { r->bg_rgb[0], r->bg_rgb[1], r->bg_rgb[2] },
         .dark_mode    = r->dark_mode,
     };
 

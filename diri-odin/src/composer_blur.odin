@@ -13,13 +13,11 @@ import "core:testing"
 // no region is registered, no blur prepasses run, and unused strip textures are released automatically.
 
 COMPOSER_BLUR_MAX          :: 4
-COMPOSER_BLUR_OVERSCAN     :: f32(32.0) // capture above blur_top so vertical Gaussian taps never clip
-COMPOSER_BLUR_LEAD         :: f32(18.0) // blur begins tightly above stack_top so the line above stays crisp
-COMPOSER_BLUR_LEAD_SPLIT   :: f32(14.0)
-COMPOSER_BLUR_CROSSFADE    :: f32(10.0) // overlap where 2x sharp fades out and progressive blur enters
-COMPOSER_BLUR_FADE_BOX_TOP :: f32(0.76) // blurred chat alpha at top of composer box
-COMPOSER_BLUR_FADE_BOX_BOT :: f32(0.52) // blurred chat alpha at bottom of composer box (eases to 0 over footer)
-COMPOSER_BLUR_SCALE        :: f32(1.0)  // Gaussian spread multiplier (2-iter ~= 10pt sigma / CSS blur(20px))
+COMPOSER_BLUR_OVERSCAN     :: f32(24.0) // capture above blur_top so vertical Gaussian taps never clip
+COMPOSER_BLUR_LEAD         :: f32(20.0) // starts tightly above the composer so the line above stays crisp
+COMPOSER_BLUR_LEAD_SPLIT   :: f32(15.0)
+COMPOSER_BLUR_CROSSFADE    :: f32(10.0) // overlap where 2x sharp fades out and light blur enters
+COMPOSER_BLUR_SCALE        :: f32(0.95) // subtle ~4pt progressive blur (legible cadence, not fog)
 
 // Matches DiriComposerBlurRegion in composer_blur_bridge.h: 4-byte members only, logical points.
 Composer_Blur_Region :: struct {
@@ -33,8 +31,7 @@ Composer_Blur_Region :: struct {
 	box_y0:       f32,
 	box_y1:       f32,
 	crossfade_h:  f32,
-	fade_box_top: f32,
-	fade_box_bot: f32,
+	bg_rgb:       [3]f32,
 	blur_scale:   f32,
 	dark_mode:    f32,
 }
@@ -81,30 +78,32 @@ composer_blur_enabled :: proc(canvas_on: bool = false) -> bool {
 	}
 }
 
-// Translucent frosted composer card fill when floating over a blurred chat stream; solid fallback
-// otherwise (non-Metal platforms, canvas, or before-comparison renders).
-composer_box_fill :: proc(th: ^Theme, frosted: bool) -> Color {
+// Solid composer card surface: keeps typing crisp and opaque while floating above the
+// progressively blurred and color-faded conversation backdrop.
+composer_box_fill :: proc(th: ^Theme, solid_over_blur: bool) -> Color {
 	level := th.dark ? 2 : 3
 	base := surface_color(th, level)
-	if !frosted do return base
-	if th.dark {
-		// Smoked frosted glass so blurred content softly breathes behind the pill.
-		c := mix_rgb(base, surface_color(th, 3), 0.36, 1.0)
-		c[3] = 0.60
-		return c
-	}
-	base[3] = 0.66
+	if !solid_over_blur do return base
+	base[3] = 1.0
 	return base
 }
 
-composer_box_border :: proc(th: ^Theme, focused, frosted: bool) -> Color {
-	if !frosted {
-		return focused ? (th.dark ? Color{1, 1, 1, 0.13} : Color{0, 0, 0, 0.12}) : th.border
+composer_box_border :: proc(th: ^Theme, focused, solid_over_blur: bool) -> Color {
+	_ = solid_over_blur
+	return focused ? (th.dark ? Color{1, 1, 1, 0.13} : Color{0, 0, 0, 0.12}) : th.border
+}
+
+// Effective sheet background RGB (sheet surface[1] composited over frame surface[0]) so the
+// progressive blur's color gradient blends seamlessly into the sheet in every theme.
+composer_blur_bg_rgb :: proc(th: ^Theme) -> [3]f32 {
+	s0 := surface_color(th, 0)
+	s1 := surface_color(th, 1)
+	a := clamp(s1[3], 0.0, 1.0)
+	return {
+		s1[0] * a + s0[0] * (1.0 - a),
+		s1[1] * a + s0[1] * (1.0 - a),
+		s1[2] * a + s0[2] * (1.0 - a),
 	}
-	if th.dark {
-		return focused ? Color{1, 1, 1, 0.14} : Color{1, 1, 1, 0.095}
-	}
-	return focused ? Color{0, 0, 0, 0.10} : Color{0, 0, 0, 0.07}
 }
 
 // Begins a chat message list draw pass. When composer blur is active, messages clip all the way to
@@ -147,7 +146,7 @@ composer_blur_region_make :: proc(
 	vp, comp_r, sheet_r: Rect,
 	sheet_radius, pane_bottom, stack_top: f32,
 	tier: Size_Tier,
-	dark: bool,
+	th: ^Theme,
 	lead: f32 = COMPOSER_BLUR_LEAD,
 ) -> (
 	reg: Composer_Blur_Region,
@@ -178,10 +177,9 @@ composer_blur_region_make :: proc(
 		box_y0       = comp_r.y,
 		box_y1       = comp_r.y + box_h,
 		crossfade_h  = cross_h,
-		fade_box_top = COMPOSER_BLUR_FADE_BOX_TOP,
-		fade_box_bot = COMPOSER_BLUR_FADE_BOX_BOT,
+		bg_rgb       = composer_blur_bg_rgb(th),
 		blur_scale   = COMPOSER_BLUR_SCALE,
-		dark_mode    = dark ? 1.0 : 0.0,
+		dark_mode    = th.dark ? 1.0 : 0.0,
 	}
 	return reg, true
 }
@@ -195,11 +193,11 @@ composer_blur_chat_end :: proc(
 	vp, comp_r, sheet_r: Rect,
 	sheet_radius, pane_bottom, stack_top: f32,
 	tier: Size_Tier,
-	dark: bool,
+	th: ^Theme,
 	lead: f32 = COMPOSER_BLUR_LEAD,
 ) {
 	if !using_blur || g_composer_blur_count >= COMPOSER_BLUR_MAX do return
-	reg, ok := composer_blur_region_make(q0, dl.count, content_bottom_y, vp, comp_r, sheet_r, sheet_radius, pane_bottom, stack_top, tier, dark, lead)
+	reg, ok := composer_blur_region_make(q0, dl.count, content_bottom_y, vp, comp_r, sheet_r, sheet_radius, pane_bottom, stack_top, tier, th, lead)
 	if !ok do return
 	g_composer_blur_regions[g_composer_blur_count] = reg
 	g_composer_blur_count += 1
@@ -221,23 +219,25 @@ composer_blur_covers_rect :: proc(r: Rect) -> bool {
 
 @(test)
 test_composer_blur_skips_when_content_clears_stack :: proc(t: ^testing.T) {
+	dark := theme_dark()
+	light := theme_light()
 	sheet := Rect{0, 0, 1000, 800}
 	comp_r := Rect{200, 662, 600, 120} // box + meta, 18pt bottom margin
 	vp := Rect{0, 53, 1000, comp_r.y - 53 - COMPOSER_FLOAT_GAP}
 	stack_top := comp_r.y
 
 	// At max scroll, last message sits 24pt above vp bottom = 36pt above stack_top,
-	// cleanly above blur_top (stack_top - 32): zero GPU blur work.
+	// cleanly above blur_top (stack_top - COMPOSER_BLUR_LEAD): zero GPU blur work.
 	last_bottom_at_max := vp.y + vp.h - 24
-	_, ok_max := composer_blur_region_make(10, 120, last_bottom_at_max, vp, comp_r, sheet, 14, sheet.h, stack_top, .Default, true)
+	_, ok_max := composer_blur_region_make(10, 120, last_bottom_at_max, vp, comp_r, sheet, 14, sheet.h, stack_top, .Default, &dark)
 	testing.expect(t, !ok_max, "at max scroll no blur region should be registered")
 
 	// Empty / short thread also skips blur.
-	_, ok_short := composer_blur_region_make(10, 40, 260, vp, comp_r, sheet, 14, sheet.h, stack_top, .Default, false)
+	_, ok_short := composer_blur_region_make(10, 40, 260, vp, comp_r, sheet, 14, sheet.h, stack_top, .Default, &light)
 	testing.expect(t, !ok_short, "short chat above blur_top skips blur")
 
 	// Scrolled up so messages extend behind the composer: registers a tightly bounded strip region.
-	reg, ok_scrolled := composer_blur_region_make(10, 240, 920, vp, comp_r, sheet, 14, sheet.h, stack_top, .Default, true)
+	reg, ok_scrolled := composer_blur_region_make(10, 240, 920, vp, comp_r, sheet, 14, sheet.h, stack_top, .Default, &dark)
 	testing.expect(t, ok_scrolled, "scrolled chat registers blur strip")
 	testing.expect_value(t, reg.q0, i32(10))
 	testing.expect_value(t, reg.q1, i32(240))
@@ -253,10 +253,11 @@ test_composer_blur_skips_when_content_clears_stack :: proc(t: ^testing.T) {
 test_composer_blur_covers_rect_guards_ca_marks :: proc(t: ^testing.T) {
 	composer_blur_frame_begin()
 	defer composer_blur_frame_begin()
+	dark := theme_dark()
 	sheet := Rect{0, 0, 1000, 800}
 	comp_r := Rect{200, 662, 600, 120}
 	vp := Rect{0, 53, 1000, comp_r.y - 53 - COMPOSER_FLOAT_GAP}
-	reg, ok := composer_blur_region_make(10, 80, 900, vp, comp_r, sheet, 14, sheet.h, comp_r.y, .Default, true)
+	reg, ok := composer_blur_region_make(10, 80, 900, vp, comp_r, sheet, 14, sheet.h, comp_r.y, .Default, &dark)
 	testing.expect(t, ok)
 	g_composer_blur_regions[0] = reg
 	g_composer_blur_count = 1
@@ -267,13 +268,11 @@ test_composer_blur_covers_rect_guards_ca_marks :: proc(t: ^testing.T) {
 }
 
 @(test)
-test_composer_box_fill_frosted_vs_solid :: proc(t: ^testing.T) {
+test_composer_box_fill_stays_solid_over_blur :: proc(t: ^testing.T) {
 	dark := theme_dark()
 	light := theme_light()
 	df := composer_box_fill(&dark, true)
-	ds := composer_box_fill(&dark, false)
 	lf := composer_box_fill(&light, true)
-	ls := composer_box_fill(&light, false)
-	testing.expect(t, df[3] < ds[3] && df[3] >= 0.55 && df[3] <= 0.78, "dark frosted composer is translucent yet legible")
-	testing.expect(t, lf[3] < ls[3] && lf[3] >= 0.60 && lf[3] <= 0.80, "light frosted composer is translucent yet legible")
+	testing.expect_value(t, df[3], f32(1.0))
+	testing.expect_value(t, lf[3], f32(1.0))
 }
