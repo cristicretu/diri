@@ -5684,6 +5684,12 @@ app_frame :: proc "c" (
 
 			// 1. Active overlays (LIFO stack: nested select dropdown -> Settings dialog -> CommandMenu -> Mode menu)
 			if top, has_top := behavior_top_overlay(&g_app.beh); has_top {
+				// behavior_pointer_down leaves a click on a menu's own button to the menu: the button
+				// toggles it closed.
+				if top.kind != .Modal && top.trigger_bounds.w > 0 && rect_contains(top.trigger_bounds, ev.x, ev.y) && !rect_contains(top.bounds, ev.x, ev.y) {
+					behavior_dismiss_top(&g_app.beh)
+					continue
+				}
 				switch top.id {
 				case ID_CMD_MENU:
 					if rect_contains(cmd_input_r, ev.x, ev.y) {
