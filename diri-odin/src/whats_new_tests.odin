@@ -1,9 +1,11 @@
 package diri
 
+import "base:runtime"
 import "core:fmt"
 import "core:mem/virtual"
 import "core:os"
 import "core:strings"
+import "core:sync"
 import "core:testing"
 import "core:time"
 
@@ -242,4 +244,128 @@ test_whats_new_gif_frames_and_dates :: proc(t: ^testing.T) {
 	testing.expect_value(t, wn_date_label(.ES, "2026-12-13"), "13 de diciembre de 2026")
 	testing.expect_value(t, wn_date_label(.ZH, "2026-12-03"), "2026年12月3日")
 	testing.expect_value(t, wn_date_label(.EN, ""), "")
+}
+
+@(test)
+test_whats_new_blocks_hover_underneath :: proc(t: ^testing.T) {
+	sync.mutex_lock(&g_dterm_test_mu)
+	defer sync.mutex_unlock(&g_dterm_test_mu)
+	defer free_all(context.temp_allocator)
+	context.allocator = runtime.default_allocator()
+	saved_home := test_home_save()
+	defer test_home_restore(saved_home)
+	home := fmt.aprintf("%s/../build/test-homes/whats-new-hover-%d", #directory, os.get_pid())
+	wl_remove_tree(home)
+	_ = os.make_directory_all(fmt.tprintf("%s/.diri-odin", home))
+	defer {wl_remove_tree(home); delete(home)}
+
+	png, has_png := os.lookup_env("DIRI_WHATS_NEW_HOVER_PNG", context.allocator)
+	defer if has_png do delete(png)
+	saved_wn := g_wn
+	saved_no_fetch := g_wn_no_fetch
+	saved_clock := g_wn_clock
+	diri_os_wake_owner_only(true)
+	os.set_env("HOME", home)
+	defer {
+		diri_os_wake_owner_only(false)
+		whats_new_close()
+		g_wn = saved_wn
+		g_wn_no_fetch = saved_no_fetch
+		g_wn_clock = saved_clock
+		for g_app.beh.overlay_count > 0 do behavior_dismiss_top(&g_app.beh)
+		g_app.settings_tab = 0
+		g_app.settings_scroll.offset = 0
+	}
+	if !testing.expect(t, diri_os_headless_init(2.0, 1.0), "Metal headless") do return
+
+	F :: struct {
+		quads: [^]Quad,
+		cap:   i32,
+		qc:    i32,
+		bg:    [4]f32,
+		w, h:  f32,
+	}
+	frame :: proc(f: ^F, events: ..Event) -> bool {
+		dark: bool
+		ime: [4]f32
+		diri_os_headless_frame_tick()
+		return app_frame(raw_data(events), i32(len(events)), f.w, f.h, 1.0 / 60, f.quads, f.cap, &f.qc, &f.bg, &dark, &ime)
+	}
+	move_to :: proc(f: ^F, x, y: f32) {
+		_ = frame(f, Event{kind = .Mouse_Move, x = x, y = y})
+		_ = frame(f)
+	}
+
+	f := F{w = 1280, h = 800}
+	f.quads = diri_os_headless_quad_buf(&f.cap)
+	app_init()
+	g_app.onboarding.active = false
+	g_app.dark_mode = true
+	g_app.sidebar_open = true
+	g_app.sidebar_open_sp = spring_init(1.0)
+	g_wn = {}
+	g_wn_no_fetch = true
+	g_wn_clock = 0
+
+	// Open Settings and then open What's New on top of it (the Settings > General flow).
+	_ = behavior_open_overlay(&g_app.beh, Overlay_Layer{id = ID_SETTINGS_DIALOG, kind = .Modal})
+	g_app.settings_tab = 0
+	g_app.settings_scroll.content_h = 2000 // force Settings General scrollbar visible
+	_ = frame(&f)
+	set_g := compute_settings_geom(&g_app, f.w, f.h)
+	g_vp := settings_general_vp(set_g.pane_r)
+
+	// Baseline: with only Settings open, hovering Settings' nav rail lights it up and close offers a tooltip.
+	nav1 := set_g.nav_rects[1]
+	move_to(&f, nav1.x + nav1.w * 0.5, nav1.y + nav1.h * 0.5)
+	for _ in 0 ..< 20 do _ = frame(&f)
+	testing.expect(t, g_app.settings_nav_hover.active, "Settings nav hover works before What's New opens")
+	if has_png {
+		bg := f.bg; bg[3] = 1
+		_ = diri_os_headless_render_png(fmt.ctprintf("%s/01-settings-hover.png", png), f.qc, f.w, f.h, &bg[0])
+	}
+	move_to(&f, set_g.close_r.x + set_g.close_r.w * 0.5, set_g.close_r.y + set_g.close_r.h * 0.5)
+	testing.expect(t, g_tip.cand_id != 0, "Settings close button offers tooltip when on top")
+
+	// Open What's New over Settings.
+	whats_new_open(&g_app, keep_overlays = true)
+	g_wn.reduce = true
+	g_wn.scale = spring_init(1)
+	_ = frame(&f)
+	testing.expect(t, whats_new_is_open() && behavior_is_open(&g_app.beh, ID_SETTINGS_DIALOG))
+
+	// Hovering over Settings' nav rail behind What's New must NOT activate settings_nav_hover.
+	move_to(&f, nav1.x + nav1.w * 0.5, nav1.y + nav1.h * 0.5)
+	for _ in 0 ..< 25 do _ = frame(&f)
+	testing.expect(t, !g_app.settings_nav_hover.active, "Settings nav hover must not activate under What's New")
+	testing.expect_value(t, g_tip.cand_id, u64(0))
+	if has_png {
+		bg := f.bg; bg[3] = 1
+		_ = diri_os_headless_render_png(fmt.ctprintf("%s/02-whats-new-over-settings-no-hover.png", png), f.qc, f.w, f.h, &bg[0])
+	}
+
+	// Hovering over Settings' close button behind What's New must NOT offer Settings' tooltip.
+	move_to(&f, set_g.close_r.x + set_g.close_r.w * 0.5, set_g.close_r.y + set_g.close_r.h * 0.5)
+	testing.expect_value(t, g_tip.cand_id, u64(0))
+
+	// Hovering over Settings' scrollbar track behind What's New must NOT wake the scrollbar hover.
+	move_to(&f, g_vp.x + g_vp.w - 4.0, g_vp.y + 40.0)
+	testing.expect_value(t, g_app.settings_scroll.hover_t.target, f32(0))
+
+	// Hovering over the sidebar toggle / list behind What's New must NOT wake sidebar hover or tooltips.
+	move_to(&f, 100.0, 200.0)
+	testing.expect(t, !g_app.sb_hover.active, "Sidebar hover must not activate under What's New")
+	testing.expect_value(t, g_tip.cand_id, u64(0))
+
+	// What's New's own Esc button must still hover and offer its tooltip.
+	esc := g_wn.close_r
+	move_to(&f, esc.x + esc.w * 0.5, esc.y + esc.h * 0.5)
+	testing.expect(t, g_tip.cand_id != 0, "What's New close pill still offers its tooltip")
+	ck, on := whats_new_cursor(esc.x + esc.w * 0.5, esc.y + esc.h * 0.5)
+	testing.expect(t, on && ck == .Pointer, "What's New close pill still shows pointer cursor")
+
+	// Closing What's New restores Settings hover immediately.
+	whats_new_close()
+	move_to(&f, nav1.x + nav1.w * 0.5, nav1.y + nav1.h * 0.5)
+	testing.expect(t, g_app.settings_nav_hover.active, "Settings nav hover resumes after closing What's New")
 }

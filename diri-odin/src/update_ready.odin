@@ -359,13 +359,14 @@ update_note_frame :: proc(app: ^App_State, sidebar_w, dt: f32) -> (anim: bool) {
 	key := diri_os_window_is_key()
 	was := n.phase
 	if diri_os_updater_take_restart() do un_act(n, .Restart, now)
+	free := app.beh.overlay_count == 0 && !modal_above_overlays()
 	wake, install := un_step(n, Un_In {
 		staged  = staged,
 		ask     = ask,
 		now     = now,
-		key     = key && place && app.beh.overlay_count == 0,
+		key     = key && place && free,
 		clear   = !app.mouse_down && !app.sb_drag.active && !app.resizing_sidebar && !rect_contains(under, mx, my),
-		hover   = n.grow.value > 0.5 && rect_contains(under, mx, my),
+		hover   = free && n.grow.value > 0.5 && rect_contains(under, mx, my),
 		settled = app.client.connected && app.layout_store.restored && app.client.terms_version > 0,
 		alive   = un_sessions_alive(app),
 	})

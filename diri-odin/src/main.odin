@@ -2241,8 +2241,14 @@ sidebar_peek_grace_rect :: proc(peek_r, sb_toggle_r: Rect) -> Rect {
 	return Rect{peek_r.x - 14.0, top, peek_r.w + 28.0, bottom - top}
 }
 
+// A modal sheet drawn above `g_app.beh.overlays` covers both the workspace and any open overlay
+// (for example What's New opened over Settings). Hover and tooltips underneath must stay quiet.
+modal_above_overlays :: proc() -> bool {
+	return history_is_open() || zoom_is_open() || whats_new_is_open() || ring_is_open() || theme_editor_is_open() || mcpx_ask_open()
+}
+
 sidebar_peek_update_pointer :: proc(app: ^App_State, x, y, width: f32, peek_r, sb_toggle_r: Rect) {
-	if app.sidebar_open || app.beh.overlay_count > 0 || rename_active() {
+	if app.sidebar_open || app.beh.overlay_count > 0 || modal_above_overlays() || rename_active() {
 		app.sidebar_toggle_hov_at = 0
 		return
 	}
@@ -2287,7 +2293,7 @@ sidebar_peek_update_pointer :: proc(app: ^App_State, x, y, width: f32, peek_r, s
 }
 
 sidebar_peek_tick :: proc(app: ^App_State, sb_toggle_r: Rect) {
-	if app.sidebar_open || app.sidebar_peeking || app.sidebar_peek_suppress || app.beh.overlay_count > 0 || rename_active() || app.mouse_down || app.sidebar_open_sp.value > 0.05 {
+	if app.sidebar_open || app.sidebar_peeking || app.sidebar_peek_suppress || app.beh.overlay_count > 0 || modal_above_overlays() || rename_active() || app.mouse_down || app.sidebar_open_sp.value > 0.05 {
 		app.sidebar_toggle_hov_at = 0
 		return
 	}
@@ -6691,7 +6697,8 @@ app_frame :: proc "c" (
 	}
 
 	mx, my := g_app.mouse_x, g_app.mouse_y
-	blocked := g_app.beh.overlay_count > 0 || history_is_open() || zoom_is_open() || whats_new_is_open() || ring_is_open()
+	overlay_covered := modal_above_overlays()
+	blocked := g_app.beh.overlay_count > 0 || overlay_covered
 
 	// Fluid Hover: Sidebar (pinned OR peeked!) + Dia Split Hover Popover detection
 	sb_hit_r: Rect
@@ -6723,12 +6730,14 @@ app_frame :: proc "c" (
 	set_g = compute_settings_geom(&g_app, width, height)
 	snav_r: Rect
 	snav_on := false
-	if top, has_top := behavior_top_overlay(&g_app.beh); has_top && top.id == ID_SETTINGS_DIALOG {
-		for ni in 0 ..< SETTINGS_TAB_COUNT {
-			if rect_contains(set_g.nav_rects[ni], mx, my) {
-				snav_r = set_g.nav_rects[ni]
-				snav_on = true
-				break
+	if !overlay_covered {
+		if top, has_top := behavior_top_overlay(&g_app.beh); has_top && top.id == ID_SETTINGS_DIALOG {
+			for ni in 0 ..< SETTINGS_TAB_COUNT {
+				if rect_contains(set_g.nav_rects[ni], mx, my) {
+					snav_r = set_g.nav_rects[ni]
+					snav_on = true
+					break
+				}
 			}
 		}
 	}
@@ -6851,7 +6860,7 @@ app_frame :: proc "c" (
 		cursor = .Pointer
 	} else if g_app.words_sel.dragging || chat_text_hov || term_hov {
 		cursor = .IBeam
-	} else if behavior_is_open(&g_app.beh, ID_CMD_MENU) && rect_contains(cmd_input_r, mx, my) {
+	} else if !overlay_covered && behavior_is_open(&g_app.beh, ID_CMD_MENU) && rect_contains(cmd_input_r, mx, my) {
 		cursor = .IBeam
 	} else if !blocked && !active_no_composer && (rect_contains(Rect{comp_g.box.x + composer_text_inset_l(comp_g.btn_h), comp_g.box.y + COMPOSER_PAD, max(0, comp_g.box.w - composer_text_inset_l(comp_g.btn_h) - composer_text_inset_r(comp_g.btn_h)), max(0, comp_g.box.h - COMPOSER_PAD * 2)}, mx, my) || (ask_hit.other_rect.w >= 96 && rect_contains(ask_hit.other_rect, mx, my))) {
 		cursor = .IBeam
@@ -6899,6 +6908,11 @@ app_frame :: proc "c" (
 	browser_obscured := blocked || wave_covers() || (!g_app.sidebar_open && g_app.peek_sp.value > 0.02) || g_app.sb_drag.active || g_app.drag_hover_active || g_app.mention_popup.open
 
 	perf_lap(.Anim)
+	raw_mx, raw_my := mx, my
+	if blocked {
+		mx, my = -1e6, -1e6
+		g_tip.mx, g_tip.my = -1e6, -1e6
+	}
 	// ── 1. Pinned Frosted Sidebar (slides smoothly without squishing!) ───────
 	if lay.sidebar_clip_r.w > 1.0 {
 		old := clip_push(&dl, lay.sidebar_clip_r)
@@ -7751,6 +7765,8 @@ app_frame :: proc "c" (
 	if !blocked {
 	}
 	anim |= row_card_frame(&dl, &g_app, active_sg, &th, mx, my, blocked, width, height, dt) // row_card.odin
+	mx, my = raw_mx, raw_my
+	g_tip.mx, g_tip.my = raw_mx, raw_my
 	if (g_app.sb_drag.active || g_app.sb_drag.settling) && g_app.sb_drag.kind == .Agent && (g_app.sb_drag.detached || g_app.split_vis.morph_sp.value > 0.02) {
 		anim |= draw_mini_tab_preview_card(
 			&dl, g_app.sb_drag.src_idx, mx, my,
@@ -7764,8 +7780,11 @@ app_frame :: proc "c" (
 	// ── 5. Active Overlay Stack (CommandMenu, 2-Pane Settings, Nested Selects) ─
 	for oi in 0 ..< g_app.beh.overlay_count {
 		ov := g_app.beh.overlays[oi]
-		is_top := (oi == g_app.beh.overlay_count - 1)
-		sc := is_top ? g_app.overlay_scale.value : f32(1.0)
+		top_in_stack := (oi == g_app.beh.overlay_count - 1)
+		is_top := !overlay_covered && top_in_stack
+		sc := top_in_stack ? g_app.overlay_scale.value : f32(1.0)
+		mx, my := is_top ? raw_mx : f32(-1e6), is_top ? raw_my : f32(-1e6)
+		g_tip.mx, g_tip.my = mx, my
 
 		switch ov.id {
 		case ID_MODE_MENU:
@@ -7784,7 +7803,7 @@ app_frame :: proc "c" (
 			esc_r := Rect{cmd_r.x + cmd_r.w - 42, cmd_r.y + 15, 30, 22}
 			draw_rect(&dl, esc_r, th.hover_fill, 11.0, th.border, 1.0)
 			draw_text_center(&dl, "Esc", esc_r, 10.5, th.text_muted, .Regular)
-			tip(esc_r, tr(g_app.locale, .Tip_Close), "Esc")
+			tip(esc_r, tr(g_app.locale, .Tip_Close), "Esc", 0, !is_top)
 			draw_rect(&dl, Rect{cmd_r.x, cmd_r.y + 50, cmd_r.w, 1}, th.border)
 
 			if cmd_count == 0 {
@@ -8052,7 +8071,7 @@ app_frame :: proc "c" (
 			dl.clip = old
 
 		case ID_CLOSE_CONFIRM:
-			sbc_confirm_draw(&dl, &g_app, &th, ov.bounds, width, height, sc, mx, my, sbc_confirm_on_top(&g_app))
+			sbc_confirm_draw(&dl, &g_app, &th, ov.bounds, width, height, sc, mx, my, is_top && sbc_confirm_on_top(&g_app))
 
 		case ID_SBG_MENU:
 			sbg_menu_draw(&dl, &g_app, &th, ov.roving_index, sc)
@@ -8165,8 +8184,9 @@ app_frame :: proc "c" (
 			dl.clip = old
 		}
 	}
+	g_tip.mx, g_tip.my = raw_mx, raw_my
 	// The model picker fades out after it closes.
-	if !behavior_is_open(&g_app.beh, ID_MODE_MENU) do anim |= model_picker_draw_popup(&dl, mode_popup_r, mode_btn_r, model_cat, model_selected_id(), mx, my, &th, sm.body_pt - 1.0, dt, false)
+	if !behavior_is_open(&g_app.beh, ID_MODE_MENU) do anim |= model_picker_draw_popup(&dl, mode_popup_r, mode_btn_r, model_cat, model_selected_id(), blocked ? f32(-1e6) : raw_mx, blocked ? f32(-1e6) : raw_my, &th, sm.body_pt - 1.0, dt, false)
 
 	anim |= rename_frame_end(&g_app, out_ime_rect) // session_rename.odin
 	anim |= chat_find_frame_end(&g_app, out_ime_rect) // chat_find.odin
