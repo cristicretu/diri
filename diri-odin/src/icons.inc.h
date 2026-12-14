@@ -729,7 +729,17 @@ static void draw_cg_ui_icon(CGContextRef ctx, int32_t icon_id, CGFloat s) {
             draw_svg_stroke_paths(ctx, s, p, 2, 2.0);
             break;
         }
-        case 90: { // SquareMousePointer (lucide geometry): Pick element in browser
+        case 90: { // Grid01 (@untitledui/icons): Canvas overview toggle in sidebar header
+            static const char *const p[] = {
+                "M4.5 3h4A1.5 1.5 0 0 1 10 4.5v4A1.5 1.5 0 0 1 8.5 10h-4A1.5 1.5 0 0 1 3 8.5v-4A1.5 1.5 0 0 1 4.5 3Z",
+                "M15.5 3h4A1.5 1.5 0 0 1 21 4.5v4A1.5 1.5 0 0 1 19.5 10h-4A1.5 1.5 0 0 1 14 8.5v-4A1.5 1.5 0 0 1 15.5 3Z",
+                "M4.5 14h4A1.5 1.5 0 0 1 10 15.5v4A1.5 1.5 0 0 1 8.5 21h-4A1.5 1.5 0 0 1 3 19.5v-4A1.5 1.5 0 0 1 4.5 14Z",
+                "M15.5 14h4A1.5 1.5 0 0 1 21 15.5v4A1.5 1.5 0 0 1 19.5 21h-4A1.5 1.5 0 0 1 14 19.5v-4A1.5 1.5 0 0 1 15.5 14Z"
+            };
+            draw_svg_stroke_paths(ctx, s, p, 4, sw);
+            break;
+        }
+        case 91: { // SquareMousePointer (lucide geometry): Pick element in browser
             static const char *const p[] = {
                 "M12.034 12.681a.498.498 0 0 1 .647-.647l9 3.5a.5.5 0 0 1-.033.943l-3.444 1.068a1 1 0 0 0-.66.66l-1.067 3.443a.5.5 0 0 1-.943.033z",
                 "M21 11V5a2 2 0 0 0-2-2H5a2 2 0 0 0-2 2v14a2 2 0 0 0 2 2h6"
@@ -737,7 +747,7 @@ static void draw_cg_ui_icon(CGContextRef ctx, int32_t icon_id, CGFloat s) {
             draw_svg_stroke_paths(ctx, s, p, 2, 1.9);
             break;
         }
-        case 91: { // Scan (lucide geometry): Annotate region in browser
+        case 92: { // Scan (lucide geometry): Annotate region in browser
             static const char *const p[] = {
                 "M3 7V5a2 2 0 0 1 2-2h2",
                 "M17 3h2a2 2 0 0 1 2 2v2",
@@ -749,7 +759,7 @@ static void draw_cg_ui_icon(CGContextRef ctx, int32_t icon_id, CGFloat s) {
             draw_svg_stroke_paths(ctx, s, p, 6, 1.9);
             break;
         }
-        case 92: { // Monitor (lucide geometry): Fill viewport
+        case 93: { // Monitor (lucide geometry): Fill viewport
             static const char *const p[] = {
                 "M4 3h16a2 2 0 0 1 2 2v10a2 2 0 0 1-2 2H4a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2z",
                 "M8 21h8",
@@ -758,7 +768,7 @@ static void draw_cg_ui_icon(CGContextRef ctx, int32_t icon_id, CGFloat s) {
             draw_svg_stroke_paths(ctx, s, p, 3, 1.9);
             break;
         }
-        case 93: { // Smartphone (lucide geometry): Mobile viewport
+        case 94: { // Smartphone (lucide geometry): Mobile viewport
             static const char *const p[] = {
                 "M7 2h10a2 2 0 0 1 2 2v16a2 2 0 0 1-2 2H7a2 2 0 0 1-2-2V4a2 2 0 0 1 2-2z",
                 "M12 18h.01"
@@ -766,7 +776,7 @@ static void draw_cg_ui_icon(CGContextRef ctx, int32_t icon_id, CGFloat s) {
             draw_svg_stroke_paths(ctx, s, p, 2, 1.9);
             break;
         }
-        case 94: { // Tablet (lucide geometry): Tablet viewport
+        case 95: { // Tablet (lucide geometry): Tablet viewport
             static const char *const p[] = {
                 "M6 2h12a2 2 0 0 1 2 2v16a2 2 0 0 1-2 2H6a2 2 0 0 1-2-2V4a2 2 0 0 1 2-2z",
                 "M12 18h.01"
@@ -774,7 +784,7 @@ static void draw_cg_ui_icon(CGContextRef ctx, int32_t icon_id, CGFloat s) {
             draw_svg_stroke_paths(ctx, s, p, 2, 1.9);
             break;
         }
-        case 95: { // RotateCw (lucide geometry): Rotate viewport orientation
+        case 96: { // RotateCw (lucide geometry): Rotate viewport orientation
             static const char *const p[] = {
                 "M21 12a9 9 0 1 1-9-9c2.52 0 4.93 1 6.74 2.74L21 8",
                 "M21 3v5h-5"
@@ -782,7 +792,7 @@ static void draw_cg_ui_icon(CGContextRef ctx, int32_t icon_id, CGFloat s) {
             draw_svg_stroke_paths(ctx, s, p, 2, 1.9);
             break;
         }
-        case 96: { // PictureInPicture2 (lucide geometry): Float preview over chat
+        case 97: { // PictureInPicture2 (lucide geometry): Float preview over chat
             static const char *const p[] = {
                 "M21 9V6a2 2 0 0 0-2-2H4a2 2 0 0 0-2 2v10c0 1.1.9 2 2 2h4",
                 "M14 13h6a2 2 0 0 1 2 2v4a2 2 0 0 1-2 2h-6a2 2 0 0 1-2-2v-4a2 2 0 0 1 2-2z"
@@ -790,7 +800,7 @@ static void draw_cg_ui_icon(CGContextRef ctx, int32_t icon_id, CGFloat s) {
             draw_svg_stroke_paths(ctx, s, p, 2, 1.9);
             break;
         }
-        case 97: { // Square (lucide geometry): Stop running dev server
+        case 98: { // Square (lucide geometry): Stop running dev server
             static const char *const p[] = {
                 "M6 6h12a1 1 0 0 1 1 1v10a1 1 0 0 1-1 1H6a1 1 0 0 1-1-1V7a1 1 0 0 1 1-1z"
             };

@@ -971,13 +971,13 @@ whats_new_event :: proc(app: ^App_State, ev: Event) -> bool {
 			return true
 		}
 		if g_wn.page_r.w > 0 && rect_contains(g_wn.page_r, ev.x, ev.y) {
-			diri_os_open_url(strings.clone_to_cstring(wn_page_url(string(g_wn.want[:g_wn.want_len])), context.temp_allocator))
+			open_clicked_link(wn_page_url(string(g_wn.want[:g_wn.want_len])), ev.mods)
 			return true
 		}
 		if rect_contains(g_wn.vp, ev.x, ev.y) {
 			for lk in g_wn_wi.links[:g_wn_wi.link_count] {
 				if rect_contains(lk.r, ev.x, ev.y) && (strings.has_prefix(lk.url, "https://") || strings.has_prefix(lk.url, "http://")) {
-					diri_os_open_url(strings.clone_to_cstring(lk.url, context.temp_allocator))
+					open_clicked_link(lk.url, ev.mods)
 					break
 				}
 			}

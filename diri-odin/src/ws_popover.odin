@@ -322,7 +322,7 @@ ws_pop_draw :: proc(dl: ^Draw_List, app: ^App_State, p: ^Ws_Pop, pr: Rect, arts:
 }
 
 // Returns true when the click landed on an action (the caller dismisses the popover).
-ws_pop_click :: proc(app: ^App_State, p: ^Ws_Pop, pr: Rect, arts: []Captured_Artifact, x, y: f32) -> bool {
+ws_pop_click :: proc(app: ^App_State, p: ^Ws_Pop, pr: Rect, arts: []Captured_Artifact, x, y: f32, mods: u32) -> bool {
 	wi := &app.ws_inspect
 	if p.plan.editor && rect_contains(p.ed_r, x, y) {
 		workspace_open_in_editor(string(wi.editor_app_buf[:wi.editor_app_len]), string(wi.editor_id_buf[:wi.editor_id_len]), p.cwd)
@@ -341,12 +341,12 @@ ws_pop_click :: proc(app: ^App_State, p: ^Ws_Pop, pr: Rect, arts: []Captured_Art
 		pr_h, cr_h, _ := ws_git_rows(wi)
 		ry := p.git_y + WS_ROW_H
 		if pr_h > 0 && rect_contains(Rect{pr.x + 8, ry, pr.w - 16, 46}, x, y) && wi.pr_url_len > 0 {
-			diri_os_open_url(strings.clone_to_cstring(string(wi.pr_url_buf[:wi.pr_url_len]), context.temp_allocator))
+			open_clicked_link(string(wi.pr_url_buf[:wi.pr_url_len]), mods)
 			return true
 		}
 		ry += pr_h
 		if cr_h > 0 && rect_contains(Rect{pr.x + 8, ry, pr.w - 16, 28}, x, y) {
-			diri_os_open_url(strings.clone_to_cstring(string(wi.compare_url_buf[:wi.compare_url_len]), context.temp_allocator))
+			open_clicked_link(string(wi.compare_url_buf[:wi.compare_url_len]), mods)
 			return true
 		}
 		if rect_contains(Rect{pr.x + 8, ry + cr_h, pr.w - 16, 28}, x, y) && !wi.pr_only {
@@ -369,7 +369,7 @@ ws_pop_click :: proc(app: ^App_State, p: ^Ws_Pop, pr: Rect, arts: []Captured_Art
 				_ = split_add_session(app, bidx, .Right)
 			}
 		} else {
-			diri_os_open_url(strings.clone_to_cstring(u, context.temp_allocator))
+			open_clicked_link(u, mods)
 		}
 		return true
 	}

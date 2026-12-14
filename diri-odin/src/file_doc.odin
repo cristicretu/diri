@@ -134,7 +134,6 @@ file_is_image_path :: proc(path: string) -> bool {
 	return false
 }
 
-@(private = "file")
 fd_looks_binary :: proc(data: []u8) -> bool {
 	n := min(len(data), 8000)
 	for i in 0 ..< n do if data[i] == 0 do return true

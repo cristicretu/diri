@@ -1,0 +1,729 @@
+package diri
+
+// One-click Commit / Push / Open PR actions for the Changes pane.
+//
+// Strict anti-slop: the footer bar only renders when at least one action applies right now (or an
+// action is in flight / reporting an error). No disabled placeholder buttons, no "(0)" counts.
+// Every git/gh command runs off the main thread via argv arrays (never a shell).
+
+import "base:runtime"
+import "core:encoding/json"
+import "core:fmt"
+import "core:os"
+import "core:strconv"
+import "core:strings"
+
+DIFF_GIT_BAR_H :: f32(38)
+
+Diff_Git_Status :: struct {
+	cwd:            string,
+	is_repo:        bool,
+	detached:       bool,
+	branch:         string,
+	upstream:       string,
+	has_remote:     bool,
+	is_default:     bool,
+	has_base:       bool,
+	has_commits:    bool,
+	dirty_count:    int,
+	ahead_upstream: int,
+	ahead_base:     int,
+	has_open_pr:    bool,
+	pr_number:      int,
+	pr_url:         string,
+	has_gh:         bool,
+	loaded:         bool,
+}
+
+Diff_Git_Actions :: struct {
+	show_commit:  bool,
+	show_push:    bool,
+	push_set_up:  bool,
+	show_open_pr: bool,
+	show_pr_link: bool,
+}
+
+Diff_Git_Input_Mode :: enum u8 {
+	None,
+	Commit,
+	Open_PR,
+}
+
+Diff_Git_Op :: enum u8 {
+	None,
+	Commit,
+	Push,
+	Open_PR,
+}
+
+Diff_Git_UI :: struct {
+	cwd:          [1024]u8,
+	cwd_len:      int,
+	status:       Diff_Git_Status,
+	mode:         Diff_Git_Input_Mode,
+	input:        Text_Field,
+	input_store:  [512]u8,
+	ime:          [4]f32,
+	busy_op:      Diff_Git_Op,
+	err_buf:      [256]u8,
+	err_len:      int,
+	// Geometry of last drawn footer bar
+	bar_r:        Rect,
+	input_r:      Rect,
+	commit_r:     Rect,
+	push_r:       Rect,
+	pr_r:         Rect,
+	pr_link_r:    Rect,
+	submit_r:     Rect,
+	cancel_r:     Rect,
+	err_close_r:  Rect,
+}
+
+g_dga: Diff_Git_UI
+
+// ── Pure helpers (tested) ───────────────────────────────────────────────────
+
+diff_git_status_free :: proc(s: ^Diff_Git_Status) {
+	a := runtime.heap_allocator()
+	delete(s.cwd, a)
+	delete(s.branch, a)
+	delete(s.upstream, a)
+	delete(s.pr_url, a)
+	s^ = {}
+}
+
+// Derives which actions apply right now from repository + PR state.
+diff_git_derive_actions :: proc(s: Diff_Git_Status) -> Diff_Git_Actions {
+	if !s.loaded || !s.is_repo do return {}
+	a: Diff_Git_Actions
+	a.show_commit = s.dirty_count > 0
+	needs_initial_push := len(s.upstream) == 0 && (s.ahead_base > 0 || (!s.has_base && s.has_commits))
+	a.show_push = !s.detached && len(s.branch) > 0 && s.has_remote && (s.ahead_upstream > 0 || needs_initial_push)
+	a.push_set_up = len(s.upstream) == 0
+	a.show_open_pr = !s.detached && len(s.branch) > 0 && !s.is_default && s.has_remote && s.has_gh && !s.has_open_pr && len(s.upstream) > 0 && s.ahead_upstream == 0 && s.ahead_base > 0
+	a.show_pr_link = s.has_open_pr && len(s.pr_url) > 0
+	return a
+}
+
+// Parses `git status --porcelain=2 --branch` output into branch, upstream, ahead count and dirty file count.
+diff_git_parse_porcelain_v2 :: proc(out: string) -> (branch, upstream: string, detached: bool, ahead_upstream, dirty_count: int) {
+	rest := out
+	for line in strings.split_lines_iterator(&rest) {
+		if len(line) == 0 do continue
+		switch {
+		case strings.has_prefix(line, "# branch.head "):
+			head := strings.trim_space(line[len("# branch.head "):])
+			if head == "(detached)" || head == "(unknown)" {
+				detached = true
+			} else {
+				branch = head
+			}
+		case strings.has_prefix(line, "# branch.upstream "):
+			upstream = strings.trim_space(line[len("# branch.upstream "):])
+		case strings.has_prefix(line, "# branch.ab "):
+			ab := strings.trim_space(line[len("# branch.ab "):])
+			sp := strings.index_byte(ab, ' ')
+			a_tok := sp >= 0 ? ab[:sp] : ab
+			if strings.has_prefix(a_tok, "+") {
+				ahead_upstream, _ = strconv.parse_int(a_tok[1:])
+			}
+		case strings.has_prefix(line, "# "):
+		case:
+			dirty_count += 1
+		}
+	}
+	return
+}
+
+// Argv array builders (never concatenate shell strings).
+diff_git_stage_all_argv :: proc(git: string, allocator := context.temp_allocator) -> []string {
+	out := make([]string, 3, allocator)
+	out[0], out[1], out[2] = git, "add", "-A"
+	return out
+}
+
+diff_git_commit_argv :: proc(git, message: string, allocator := context.temp_allocator) -> []string {
+	out := make([]string, 4, allocator)
+	out[0], out[1], out[2], out[3] = git, "commit", "-m", message
+	return out
+}
+
+diff_git_push_argv :: proc(git, branch: string, set_upstream: bool, allocator := context.temp_allocator) -> []string {
+	if set_upstream && len(branch) > 0 {
+		out := make([]string, 5, allocator)
+		out[0], out[1], out[2], out[3], out[4] = git, "push", "-u", "origin", branch
+		return out
+	}
+	out := make([]string, 2, allocator)
+	out[0], out[1] = git, "push"
+	return out
+}
+
+diff_git_open_pr_argv :: proc(gh, title, body: string, allocator := context.temp_allocator) -> []string {
+	t := strings.trim_space(title)
+	if len(t) == 0 {
+		out := make([]string, 4, allocator)
+		out[0], out[1], out[2], out[3] = gh, "pr", "create", "--fill"
+		return out
+	}
+	out := make([]string, 7, allocator)
+	out[0], out[1], out[2], out[3], out[4], out[5], out[6] = gh, "pr", "create", "--title", t, "--body", strings.trim_space(body)
+	return out
+}
+
+// Extracts `https://github.com/<owner>/<repo>/pull/<n>` and `<n>` from `gh pr create` output.
+diff_git_extract_pr_url :: proc(out: string) -> (url: string, number: int) {
+	rest := out
+	for line in strings.split_lines_iterator(&rest) {
+		s := strings.trim_space(line)
+		idx := strings.index(s, "github.com/")
+		if idx < 0 do continue
+		pidx := strings.index(s[idx:], "/pull/")
+		if pidx < 0 do continue
+		after := s[idx + pidx + len("/pull/"):]
+		nend := 0
+		for nend < len(after) && after[nend] >= '0' && after[nend] <= '9' do nend += 1
+		if nend == 0 do continue
+		num, ok := strconv.parse_int(after[:nend])
+		if !ok || num <= 0 do continue
+		start := idx
+		if strings.has_prefix(s[:idx], "https://") do start = idx - len("https://")
+		else if strings.has_prefix(s[:idx], "http://") do start = idx - len("http://")
+		end := idx + pidx + len("/pull/") + nend
+		return s[start:end], num
+	}
+	return "", 0
+}
+
+// Picks the first useful line from stderr/stdout for inline error feedback.
+diff_git_first_error_line :: proc(stderr_txt, stdout_txt: string) -> string {
+	for src in ([2]string{stderr_txt, stdout_txt}) {
+		rest := src
+		for line in strings.split_lines_iterator(&rest) {
+			t := strings.trim_space(line)
+			if len(t) == 0 do continue
+			return t
+		}
+	}
+	return ""
+}
+
+// ── Background status probe ─────────────────────────────────────────────────
+
+@(private = "file") g_dga_st_busy:  bool
+@(private = "file") g_dga_st_again: bool
+@(private = "file") g_dga_st_cwd:   string
+@(private = "file") g_dga_st_out:   Diff_Git_Status
+
+diff_git_probe_bg :: proc(cwd: string, a: runtime.Allocator) -> Diff_Git_Status {
+	s := Diff_Git_Status{cwd = strings.clone(cwd, a), loaded = true}
+	if len(cwd) == 0 || !os.is_dir(cwd) do return s
+	git := workspace_find_bin("git")
+	if len(git) == 0 do return s
+
+	st_out, ok := ws_run(cwd, {git, "status", "--porcelain=2", "--branch", "--untracked-files=normal"})
+	if !ok do return s
+	s.is_repo = true
+	br, up, det, ahead_up, dirty := diff_git_parse_porcelain_v2(st_out)
+	s.branch = strings.clone(br, a)
+	s.upstream = strings.clone(up, a)
+	s.detached = det
+	s.ahead_upstream = ahead_up
+	s.dirty_count = dirty
+
+	_, s.has_commits = ws_run(cwd, {git, "rev-parse", "--verify", "--quiet", "HEAD"})
+	_, s.has_remote = ws_run(cwd, {git, "remote", "get-url", "origin"})
+
+	if base, bok := diff_resolve_base(cwd); bok && len(base) > 0 {
+		s.has_base = true
+		base_short := base
+		if sl := strings.index_byte(base, '/'); sl >= 0 do base_short = base[sl + 1:]
+		s.is_default = len(br) > 0 && br == base_short
+		if s.has_commits {
+			if cnt, cok := ws_run(cwd, {git, "rev-list", "--count", fmt.tprintf("%s..HEAD", base)}); cok {
+				s.ahead_base, _ = strconv.parse_int(cnt)
+			}
+		}
+	}
+
+	gh := workspace_find_bin("gh")
+	s.has_gh = len(gh) > 0
+	if s.has_gh && !s.detached && len(br) > 0 && !s.is_default && len(up) > 0 {
+		if js, jok := ws_run(cwd, {gh, "pr", "view", "--json", "number,url,state"}); jok && len(js) > 2 {
+			if val, jerr := json.parse(transmute([]u8)js, allocator = context.temp_allocator); jerr == .None {
+				if obj, is_o := val.(json.Object); is_o {
+					st := strings.to_upper(json_obj_str(obj, "state", ""), context.temp_allocator)
+					if st == "OPEN" || st == "DRAFT" {
+						s.has_open_pr = true
+						s.pr_number = json_obj_int(obj, "number", 0)
+						s.pr_url = strings.clone(json_obj_str(obj, "url", ""), a)
+					}
+				}
+			}
+		}
+	}
+	return s
+}
+
+diff_git_status_request :: proc(cwd: string) {
+	if len(cwd) == 0 do return
+	changed := string(g_dga.cwd[:g_dga.cwd_len]) != cwd
+	ws_set(g_dga.cwd[:], &g_dga.cwd_len, cwd)
+	if changed {
+		diff_git_status_free(&g_dga.status)
+		g_dga.mode = .None
+		g_dga.err_len = 0
+		field_clear(&g_dga.input)
+	}
+	if g_dga_st_busy {
+		g_dga_st_again = true
+		return
+	}
+	h := runtime.heap_allocator()
+	delete(g_dga_st_cwd, h)
+	g_dga_st_cwd = strings.clone(cwd, h)
+	g_dga_st_busy = true
+	g_dga_st_again = false
+	diri_os_dispatch_async_bg(dga_st_work, dga_st_done, nil)
+}
+
+@(private = "file")
+dga_st_work :: proc "c" (_: rawptr) {
+	context = runtime.default_context()
+	defer free_all(context.temp_allocator)
+	g_dga_st_out = diff_git_probe_bg(g_dga_st_cwd, runtime.heap_allocator())
+}
+
+@(private = "file")
+dga_st_done :: proc "c" (_: rawptr) {
+	context = runtime.default_context()
+	defer free_all(context.temp_allocator)
+	g_dga_st_busy = false
+	want := string(g_dga.cwd[:g_dga.cwd_len])
+	if g_dga_st_cwd == want {
+		diff_git_status_free(&g_dga.status)
+		g_dga.status = g_dga_st_out
+		g_dga_st_out = {}
+	} else {
+		diff_git_status_free(&g_dga_st_out)
+	}
+	if g_dga_st_again || g_dga_st_cwd != want do diff_git_status_request(want)
+	diri_os_request_render()
+}
+
+// Synchronous status load for tests.
+diff_git_status_load_now :: proc(cwd: string) {
+	ws_set(g_dga.cwd[:], &g_dga.cwd_len, cwd)
+	diff_git_status_free(&g_dga.status)
+	g_dga.status = diff_git_probe_bg(cwd, runtime.heap_allocator())
+}
+
+// Combines probed git status with live pr_tracking.odin state for the active thread.
+diff_git_effective_status :: proc(tid: string) -> Diff_Git_Status {
+	s := g_dga.status
+	if !s.loaded || !s.is_repo || s.has_open_pr || len(s.branch) == 0 do return s
+	if r := prt_find(tid); r != nil {
+		for i in 0 ..< r.pr_count {
+			p := &r.prs[i]
+			if !prt_pr_is_active(p) do continue
+			head := prt_str(p.head_buf[:], p.head_len)
+			if len(head) == 0 || head == s.branch {
+				s.has_open_pr = true
+				s.pr_number = p.number
+				s.pr_url = prt_pr_url(p)
+				break
+			}
+		}
+	}
+	return s
+}
+
+// ── Background git/gh action execution ──────────────────────────────────────
+
+@(private = "file")
+Dga_Action_Job :: struct {
+	op:           Diff_Git_Op,
+	cwd:          string,
+	tid:          string,
+	arg1:         string, // commit message, branch, or PR title
+	set_upstream: bool,
+	ok:           bool,
+	err:          string,
+	pr_url:       string,
+	pr_num:       int,
+}
+
+@(private = "file") g_dga_job: Dga_Action_Job
+
+@(private = "file")
+dga_exec :: proc(cwd: string, argv: []string) -> (ok: bool, stdout_txt, stderr_txt: string) {
+	st, out_b, err_b, err := proc_exec(os.Process_Desc{working_dir = cwd, command = argv}, context.temp_allocator)
+	stdout_txt = string(out_b)
+	stderr_txt = string(err_b)
+	ok = err == nil && st.exited && st.exit_code == 0
+	return
+}
+
+@(private = "file")
+dga_action_work :: proc "c" (_: rawptr) {
+	context = runtime.default_context()
+	defer free_all(context.temp_allocator)
+	j := &g_dga_job
+	h := runtime.heap_allocator()
+	j.ok = false
+	switch j.op {
+	case .Commit:
+		git := workspace_find_bin("git")
+		if len(git) == 0 {
+			j.err = strings.clone("git not found", h)
+			return
+		}
+		if aok, aout, aerr := dga_exec(j.cwd, diff_git_stage_all_argv(git)); !aok {
+			msg := diff_git_first_error_line(aerr, aout)
+			j.err = strings.clone(len(msg) > 0 ? msg : "Could not stage changes", h)
+			return
+		}
+		if cok, cout, cerr := dga_exec(j.cwd, diff_git_commit_argv(git, j.arg1)); !cok {
+			msg := diff_git_first_error_line(cerr, cout)
+			j.err = strings.clone(len(msg) > 0 ? msg : "Commit failed", h)
+			return
+		}
+		j.ok = true
+	case .Push:
+		git := workspace_find_bin("git")
+		if len(git) == 0 {
+			j.err = strings.clone("git not found", h)
+			return
+		}
+		if pok, pout, perr := dga_exec(j.cwd, diff_git_push_argv(git, j.arg1, j.set_upstream)); !pok {
+			msg := diff_git_first_error_line(perr, pout)
+			j.err = strings.clone(len(msg) > 0 ? msg : "Push failed", h)
+			return
+		}
+		j.ok = true
+	case .Open_PR:
+		gh := workspace_find_bin("gh")
+		if len(gh) == 0 {
+			j.err = strings.clone("gh not found", h)
+			return
+		}
+		if gok, gout, gerr := dga_exec(j.cwd, diff_git_open_pr_argv(gh, j.arg1, "")); !gok {
+			msg := diff_git_first_error_line(gerr, gout)
+			j.err = strings.clone(len(msg) > 0 ? msg : "Could not open pull request", h)
+			return
+		} else {
+			u, num := diff_git_extract_pr_url(gout)
+			if len(u) > 0 {
+				j.pr_url = strings.clone(u, h)
+				j.pr_num = num
+			}
+			j.ok = true
+		}
+	case .None:
+	}
+}
+
+@(private = "file")
+dga_action_done :: proc "c" (_: rawptr) {
+	context = runtime.default_context()
+	defer free_all(context.temp_allocator)
+	j := &g_dga_job
+	h := runtime.heap_allocator()
+	op := j.op
+	cwd := strings.clone(j.cwd, context.temp_allocator)
+	tid := strings.clone(j.tid, context.temp_allocator)
+	ok := j.ok
+	err_msg := strings.clone(j.err, context.temp_allocator)
+	pr_url := strings.clone(j.pr_url, context.temp_allocator)
+	pr_num := j.pr_num
+
+	delete(j.cwd, h)
+	delete(j.tid, h)
+	delete(j.arg1, h)
+	delete(j.err, h)
+	delete(j.pr_url, h)
+	j^ = {}
+	g_dga.busy_op = .None
+
+	if !ok {
+		ws_set(g_dga.err_buf[:], &g_dga.err_len, len(err_msg) > 0 ? err_msg : "Action failed")
+		diri_os_request_render()
+		return
+	}
+
+	g_dga.err_len = 0
+	g_dga.mode = .None
+	field_clear(&g_dga.input)
+
+	// Refresh PR tracking immediately when a PR was created.
+	if op == .Open_PR {
+		if len(pr_url) > 0 {
+			delete(g_dga.status.pr_url, h)
+			g_dga.status.has_open_pr = true
+			g_dga.status.pr_number = pr_num
+			g_dga.status.pr_url = strings.clone(pr_url, h)
+			if len(tid) > 0 {
+				if r := prt_find(tid); r != nil {
+					p := Prt_PR{number = pr_num, created = true}
+					ws_set(p.url_buf[:], &p.url_len, pr_url)
+					ws_set(p.state_buf[:], &p.state_len, "OPEN")
+					ws_set(p.head_buf[:], &p.head_len, g_dga.status.branch)
+					prt_add_pr(&r.prs, &r.pr_count, p)
+					prt_order_prs(r.prs[:r.pr_count])
+					r.polled_at = 0 // schedule background poll to fill full checks/title
+					g_prt_gen += 1
+					g_prt_dirty = true
+				}
+			}
+			g_ws_pf_agent_len = 0
+		}
+	}
+
+	diff_git_status_request(cwd)
+	if op == .Commit {
+		diff_request(cwd, tid, .Uncommitted, urgent = true)
+		diff_request(cwd, tid, .Branch, urgent = true)
+		if g_dc.cwd_len > 0 && string(g_dc.cwd[:g_dc.cwd_len]) == cwd {
+			diff_commits_request(cwd)
+		}
+		if g_fv.idx_cwd_len > 0 && string(g_fv.idx_cwd[:g_fv.idx_cwd_len]) == cwd {
+			fv_index_request(cwd)
+		}
+	}
+	diri_os_request_render()
+}
+
+@(private = "file")
+dga_start :: proc(op: Diff_Git_Op, cwd, tid, arg1: string, set_upstream := false) {
+	if g_dga.busy_op != .None || len(cwd) == 0 do return
+	h := runtime.heap_allocator()
+	g_dga.busy_op = op
+	g_dga.err_len = 0
+	g_dga_job = Dga_Action_Job{
+		op           = op,
+		cwd          = strings.clone(cwd, h),
+		tid          = strings.clone(tid, h),
+		arg1         = strings.clone(arg1, h),
+		set_upstream = set_upstream,
+	}
+	diri_os_dispatch_async_bg(dga_action_work, dga_action_done, nil)
+}
+
+diff_git_open_input :: proc(mode: Diff_Git_Input_Mode) {
+	g_df.focused = false
+	g_dga.mode = mode
+	g_dga.err_len = 0
+	g_dga.input.ext = g_dga.input_store[:]
+	field_clear(&g_dga.input)
+}
+
+diff_git_cancel_input :: proc() {
+	g_dga.mode = .None
+	field_clear(&g_dga.input)
+}
+
+diff_git_submit_input :: proc(cwd, tid: string) {
+	txt := strings.trim_space(field_str(&g_dga.input))
+	switch g_dga.mode {
+	case .Commit:
+		if len(txt) == 0 do return
+		dga_start(.Commit, cwd, tid, txt)
+	case .Open_PR:
+		dga_start(.Open_PR, cwd, tid, txt)
+	case .None:
+	}
+}
+
+// ── Footer bar layout, draw & events ────────────────────────────────────────
+
+diff_git_bar_height :: proc(tid: string) -> f32 {
+	if g_dga.busy_op != .None || g_dga.err_len > 0 || g_dga.mode != .None do return DIFF_GIT_BAR_H
+	s := diff_git_effective_status(tid)
+	a := diff_git_derive_actions(s)
+	if a.show_commit || a.show_push || a.show_open_pr || a.show_pr_link do return DIFF_GIT_BAR_H
+	return 0
+}
+
+diff_git_draw_bar :: proc(dl: ^Draw_List, th: ^Theme, app: ^App_State, r: Rect, tid: string, mx, my: f32, focused, blocked: bool, out_ime: ^[4]f32) -> (anim: bool) {
+	g_dga.bar_r, g_dga.input_r, g_dga.commit_r, g_dga.push_r, g_dga.pr_r, g_dga.pr_link_r = {}, {}, {}, {}, {}, {}
+	g_dga.submit_r, g_dga.cancel_r, g_dga.err_close_r = {}, {}, {}
+	if r.h <= 0 || r.w < 120 do return false
+	g_dga.bar_r = r
+
+	draw_rect(dl, Rect{r.x, r.y, r.w, 1}, th.border)
+	cy := r.y + r.h * 0.5
+
+	// Inline Commit or Open PR input mode.
+	if g_dga.mode != .None && g_dga.busy_op == .None {
+		is_commit := g_dga.mode == .Commit
+		submit_lbl := is_commit ? "Commit" : "Create PR"
+		sw := measure_text(submit_lbl, 12.0, .Regular) + 22
+		cw := measure_text("Cancel", 12.0, .Regular) + 20
+		bh := f32(26)
+		by := cy - bh * 0.5
+		g_dga.submit_r = Rect{r.x + r.w - 12 - sw, by, sw, bh}
+		g_dga.cancel_r = Rect{g_dga.submit_r.x - 6 - cw, by, cw, bh}
+
+		can_submit := !is_commit || len(strings.trim_space(field_str(&g_dga.input))) > 0
+		sh := !blocked && rect_contains(g_dga.submit_r, mx, my)
+		sbg := can_submit ? (sh ? Color{th.primary_bg[0], th.primary_bg[1], th.primary_bg[2], 0.9} : th.primary_bg) : th.hover_fill
+		draw_rect(dl, g_dga.submit_r, sbg, 13)
+		draw_text_center(dl, submit_lbl, g_dga.submit_r, 12.0, can_submit ? th.primary_fg : th.text_muted, .Regular)
+
+		ch := !blocked && rect_contains(g_dga.cancel_r, mx, my)
+		if ch do draw_rect(dl, g_dga.cancel_r, th.hover_fill, 13)
+		draw_text_center(dl, "Cancel", g_dga.cancel_r, 12.0, ch ? th.text : th.text_secondary, .Regular)
+
+		in_r := Rect{r.x + 12, by, max(40, g_dga.cancel_r.x - 8 - (r.x + 12)), bh}
+		g_dga.input_r = in_r
+		draw_rect(dl, in_r, th.hover_fill, 6, focused ? th.border_strong : th.border, 1)
+		ph := is_commit ? "Commit message" : "PR title (blank to fill from commits)"
+		_ = ff_line_draw(dl, Rect{in_r.x + 8, in_r.y, max(10, in_r.w - 16), in_r.h}, &g_dga.input, ph, focused && !blocked, th, &g_dga.ime, 12.5)
+		if focused && !blocked && out_ime != nil do out_ime^ = g_dga.ime
+		return false
+	}
+
+	// Busy state.
+	if g_dga.busy_op != .None {
+		draw_matrix_loader(dl, r.x + 20, cy, app.elapsed_sec, th.text_muted)
+		lbl := "Working…"
+		#partial switch g_dga.busy_op {
+		case .Commit:  lbl = "Committing…"
+		case .Push:    lbl = "Pushing…"
+		case .Open_PR: lbl = "Opening PR…"
+		}
+		draw_text_ellipsized(dl, lbl, r.x + 34, r, r.w - 48, 12.0, th.text_secondary, .Regular)
+		return true
+	}
+
+	s := diff_git_effective_status(tid)
+	a := diff_git_derive_actions(s)
+
+	// Right-aligned action buttons (only those that apply right now).
+	rx := r.x + r.w - 12
+	bh := f32(26)
+	by := cy - bh * 0.5
+
+	if a.show_pr_link {
+		pb: [32]u8
+		lbl := s.pr_number > 0 ? fmt.bprintf(pb[:], "PR #%d", s.pr_number) : "Open PR"
+		w := measure_text(lbl, 12.0, .Regular) + 34
+		g_dga.pr_link_r = Rect{rx - w, by, w, bh}
+		hov := !blocked && rect_contains(g_dga.pr_link_r, mx, my)
+		draw_rect(dl, g_dga.pr_link_r, hov ? th.active_fill : th.hover_fill, 13, th.border, 1)
+		draw_text_centered_y(dl, lbl, g_dga.pr_link_r.x + 11, g_dga.pr_link_r, 12.0, hov ? th.text : th.text_secondary, .Regular)
+		draw_ui_icon(dl, .Link_External_01, g_dga.pr_link_r.x + g_dga.pr_link_r.w - 13, cy, 11.5, hov ? th.text : th.text_muted)
+		rx = g_dga.pr_link_r.x - 6
+	}
+
+	if a.show_open_pr {
+		lbl := "Open PR"
+		w := measure_text(lbl, 12.0, .Regular) + 22
+		g_dga.pr_r = Rect{rx - w, by, w, bh}
+		hov := !blocked && rect_contains(g_dga.pr_r, mx, my)
+		draw_rect(dl, g_dga.pr_r, hov ? Color{th.primary_bg[0], th.primary_bg[1], th.primary_bg[2], 0.9} : th.primary_bg, 13)
+		draw_text_center(dl, lbl, g_dga.pr_r, 12.0, th.primary_fg, .Regular)
+		rx = g_dga.pr_r.x - 6
+	}
+
+	if a.show_push {
+		pb: [32]u8
+		lbl := s.ahead_upstream > 0 ? fmt.bprintf(pb[:], "Push ↑%d", s.ahead_upstream) : "Push"
+		w := measure_text(lbl, 12.0, .Regular) + 22
+		g_dga.push_r = Rect{rx - w, by, w, bh}
+		hov := !blocked && rect_contains(g_dga.push_r, mx, my)
+		primary := !a.show_commit && !a.show_open_pr
+		if primary {
+			draw_rect(dl, g_dga.push_r, hov ? Color{th.primary_bg[0], th.primary_bg[1], th.primary_bg[2], 0.9} : th.primary_bg, 13)
+			draw_text_center(dl, lbl, g_dga.push_r, 12.0, th.primary_fg, .Regular)
+		} else {
+			draw_rect(dl, g_dga.push_r, hov ? th.active_fill : th.hover_fill, 13, th.border, 1)
+			draw_text_center(dl, lbl, g_dga.push_r, 12.0, hov ? th.text : th.text_secondary, .Regular)
+		}
+		rx = g_dga.push_r.x - 6
+	}
+
+	if a.show_commit {
+		lbl := "Commit"
+		w := measure_text(lbl, 12.0, .Regular) + 22
+		g_dga.commit_r = Rect{rx - w, by, w, bh}
+		hov := !blocked && rect_contains(g_dga.commit_r, mx, my)
+		draw_rect(dl, g_dga.commit_r, hov ? Color{th.primary_bg[0], th.primary_bg[1], th.primary_bg[2], 0.9} : th.primary_bg, 13)
+		draw_text_center(dl, lbl, g_dga.commit_r, 12.0, th.primary_fg, .Regular)
+		rx = g_dga.commit_r.x - 6
+	}
+
+	// Left side: error feedback (dismissible), else quiet branch name.
+	lx := r.x + 14
+	avail := max(0, rx - lx - 8)
+	if g_dga.err_len > 0 && avail > 30 {
+		err_txt := string(g_dga.err_buf[:g_dga.err_len])
+		g_dga.err_close_r = Rect{rx - 22, cy - 10, 20, 20}
+		xh := !blocked && rect_contains(g_dga.err_close_r, mx, my)
+		if xh do draw_rect(dl, g_dga.err_close_r, th.hover_fill, 6)
+		draw_close_icon(dl, g_dga.err_close_r.x + 10, cy, xh ? th.text : th.text_muted)
+		er := Rect{lx, r.y, max(0, g_dga.err_close_r.x - 6 - lx), r.h}
+		draw_text_ellipsized(dl, err_txt, lx, er, er.w, 12.0, rgba_hex(0xEF4444), .Regular)
+		tip(er, err_txt, "", 9400, blocked)
+	} else if len(s.branch) > 0 && avail > 40 {
+		draw_ui_icon(dl, .Git_Branch_02, lx + 6, cy, 12.0, th.text_muted)
+		draw_text_ellipsized(dl, s.branch, lx + 18, r, max(0, avail - 18), 12.0, th.text_muted, .Regular)
+	}
+	return false
+}
+
+diff_git_mouse_down :: proc(cwd, tid: string, x, y: f32) -> bool {
+	if g_dga.bar_r.w <= 0 || !rect_contains(g_dga.bar_r, x, y) do return false
+	if g_dga.mode != .None {
+		switch {
+		case rect_contains(g_dga.submit_r, x, y):
+			diff_git_submit_input(cwd, tid)
+		case rect_contains(g_dga.cancel_r, x, y):
+			diff_git_cancel_input()
+		}
+		return true
+	}
+	if g_dga.err_close_r.w > 0 && rect_contains(g_dga.err_close_r, x, y) {
+		g_dga.err_len = 0
+		return true
+	}
+	if g_dga.commit_r.w > 0 && rect_contains(g_dga.commit_r, x, y) {
+		diff_git_open_input(.Commit)
+		return true
+	}
+	if g_dga.push_r.w > 0 && rect_contains(g_dga.push_r, x, y) {
+		s := diff_git_effective_status(tid)
+		a := diff_git_derive_actions(s)
+		if a.show_push do dga_start(.Push, cwd, tid, s.branch, a.push_set_up)
+		return true
+	}
+	if g_dga.pr_r.w > 0 && rect_contains(g_dga.pr_r, x, y) {
+		diff_git_open_input(.Open_PR)
+		return true
+	}
+	if g_dga.pr_link_r.w > 0 && rect_contains(g_dga.pr_link_r, x, y) {
+		s := diff_git_effective_status(tid)
+		if len(s.pr_url) > 0 {
+			diri_os_open_url(strings.clone_to_cstring(s.pr_url, context.temp_allocator))
+		}
+		return true
+	}
+	return true
+}
+
+diff_git_handle_key :: proc(cwd, tid: string, ev: Event) -> bool {
+	if g_dga.mode == .None || g_dga.busy_op != .None do return false
+	if ev.kind == .Key_Down {
+		if (ev.mods & MOD_CMD) != 0 do return false // ⌘C/⌘V/⌘X/⌘A/⌘Z go through edit_commands.odin
+		#partial switch ev.key {
+		case .Escape:
+			diff_git_cancel_input()
+			return true
+		case .Enter:
+			diff_git_submit_input(cwd, tid)
+			return true
+		}
+	}
+	_ = field_handle_event(&g_dga.input, ev)
+	return true
+}

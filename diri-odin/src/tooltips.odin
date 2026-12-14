@@ -270,7 +270,7 @@ tips_composer :: proc(app: ^App_State, attach_r, mode_r, send_r: Rect, comp: Com
 // Tooltip text in the app's locale, for code where `tr` is shadowed by a local.
 tip_tr :: proc(id: Str_Id) -> string {return tr(g_app.locale, id)}
 
-DIFF_SCOPE_TIPS := [3]Str_Id{.Tip_Diff_Turn, .Tip_Diff_Uncommitted, .Tip_Diff_Branch}
+DIFF_SCOPE_TIPS := [4]Str_Id{.Tip_Diff_Turn, .Tip_Diff_Uncommitted, .Tip_Diff_Branch, .Tip_Diff_Commits}
 
 // Browser tab toolbar.
 tips_browser :: proc(geom: Browser_Toolbar_Geom, loading, blocked: bool) {

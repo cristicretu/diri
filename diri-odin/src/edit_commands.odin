@@ -115,7 +115,7 @@ edit_facts :: proc(app: ^App_State, env: Edit_Env) -> Edit_Focus_Facts {
 	}
 	if app.active_agent >= 0 && app.active_agent < app.agent_count && app.agents[app.active_agent].kind == .Diff {
 		f.is_diff = true
-		f.diff_editing = g_dv.editing
+		f.diff_editing = diff_view_has_active_text_field()
 	}
 	return f
 }
@@ -376,7 +376,7 @@ edit_surface_field :: proc(app: ^App_State, surface: Edit_Surface) -> (f: ^Text_
 	case .Browser_URL:
 		if bt := app_browser_for_agent(app, app.active_agent); bt != nil do return &bt.url_field, 0, false
 	case .Diff_Comment:
-		return &g_dv.edit_field, -3, true
+		return diff_view_active_text_field()
 	case .Note:
 		if ed := app_note_for_agent(app, app.active_agent); ed != nil {
 			if ed.editing_title do return &ed.title_field, -2, false

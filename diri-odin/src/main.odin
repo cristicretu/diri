@@ -376,6 +376,7 @@ App_State :: struct {
 	sidebar_peeking:       bool,         // Hover-to-peek floating sidebar when closed!
 	sidebar_peek_suppress: bool,         // Closing via toggle suppresses peek until pointer leaves toggle/edge
 	sidebar_toggle_hov_at: f32,          // elapsed_sec when pointer entered sb_toggle_r while closed (0 = none)
+	nav_hist:           Sidebar_Nav_History, // sidebar_nav.odin: session visit history + header press state
 	archived_expanded:  bool,         // Collapsible "Archived" section at bottom of sidebar
 	size_tier:          Size_Tier,    // Default (36pt) or Compact (28pt)
 	assistant_mode:     int,          // 0 = Auto, 1 = Fast, 2 = Deep
@@ -563,6 +564,7 @@ app_init :: proc() {
 	g_app.notify = Notify_Prefs{sounds = NOTIFY_DEFAULT_SOUNDS}
 	g_app.active_agent = -1
 	g_app.prev_active_agent = -1
+	sidebar_nav_reset(&g_app.nav_hist)
 	g_app.steps_expanded = true
 	g_app.sidebar_open_sp = spring_init(1.0)
 	g_app.sidebar_side_sp = spring_init(0.0)
@@ -1265,15 +1267,17 @@ resolve_launch_cwd :: proc(app: ^App_State, gidx: int) -> string {
 execute_checkout_menu_choice :: proc(app: ^App_State, idx: int) {
 	if idx == 0 {
 		app.checkout.mode = .Local
-		if cur := checkout_current_branch(&app.checkout); len(cur) > 0 {
-			checkout_set_selected_branch(&app.checkout, cur)
-		}
+		checkout_set_selected_branch(&app.checkout, checkout_current_branch(&app.checkout), false)
 	} else if idx == 1 {
+		was_local := app.checkout.mode == .Local
 		app.checkout.mode = .New_Worktree
+		if was_local || !app.checkout.selected_explicit {
+			checkout_set_selected_branch(&app.checkout, checkout_default_worktree_base(&app.checkout), false)
+		}
 	} else if idx >= 2 && idx - 2 < app.checkout.branch_count {
 		br := checkout_branch_at(&app.checkout, idx - 2)
 		if len(br) > 0 {
-			checkout_set_selected_branch(&app.checkout, br)
+			checkout_set_selected_branch(&app.checkout, br, true)
 			// Selecting a non-current branch switches to New Worktree so local dirty checkout stays untouched!
 			if br != checkout_current_branch(&app.checkout) {
 				app.checkout.mode = .New_Worktree
@@ -1461,6 +1465,7 @@ select_agent :: proc(app: ^App_State, idx: int) {
 	app.sidebar_peeking = false
 	app.peek_sp.target = 0
 	app.beh.focused_id = ID_COMPOSER_INPUT
+	sidebar_nav_sync(app)
 }
 
 focus_split_pane :: proc(app: ^App_State, si, pi: int) {
@@ -1510,6 +1515,7 @@ focus_split_pane :: proc(app: ^App_State, si, pi: int) {
 	}
 	app.words_sel = {}
 	app.beh.focused_id = ID_COMPOSER_INPUT
+	sidebar_nav_sync(app)
 }
 
 // ── Live Interactive Terminal Pane Helpers (PTY + TUI Agents + OSC!) ─────────
@@ -4029,7 +4035,7 @@ measure_chat_content_height :: proc(
 				}
 			}
 		}
-		if !in_split && len(live.last_error) > 0 do cy += 44.0
+		if !in_split && len(live.last_error) > 0 && !gemini_failed_404(live) do cy += 44.0
 		if !in_split do cy += limit_banner_h(live) // usage_limit.odin
 	} else if a != nil {
 		for mi in 0 ..< a.msg_count {
@@ -4304,6 +4310,8 @@ app_frame :: proc "c" (
 	hdr_cy := toolbar_row_center_y()
 	hdr_h := toolbar_row_height(hdr_cy) // window_chrome.odin: same row the sidebar's Search shares
 	sb_toggle_r := Rect{sheet.x + lay.sheet_hdr_x, hdr_cy - 14.0, 28, 28}
+	sidebar_nav_sync(&g_app)
+	sb_nav_r := sidebar_nav_layout(lay, sb_toggle_r, g_app.sidebar_side, hdr_cy) // sidebar_nav.odin
 
 	active_tid := (!is_home && !active_no_composer) ? string(g_app.agents[g_app.active_agent].id_buf[:g_app.agents[g_app.active_agent].id_len]) : ""
 	chat_sheet, comp_pane_r, comp_pane_vis := cua_computer_split_sheet(sheet, active_si < 0 ? active_tid : "")
@@ -4432,6 +4440,8 @@ app_frame :: proc "c" (
 		chat_above_pad += ask_dock_pad(&g_app, comp_r.w) // ask_ui.odin
 		if active_si < 0 do chat_above_pad += sub_dock_pad(active_live) // subagent_dock.odin
 	}
+	model_notice := gemini_banner(active_live, comp_r, chat_above_pad, g_app.locale)
+	chat_above_pad += model_notice.pad
 	chat_vp := Rect{sheet.x, sheet.y + hdr_h + 1, sheet.w, max(0, comp_r.y - chat_above_pad - (sheet.y + hdr_h + 1) - 12)}
 	term_vp := Rect{sheet.x, sheet.y + hdr_h + 1, sheet.w, max(0, sheet.h - hdr_h - 1)}
 	if active_si >= 0 {
@@ -4774,6 +4784,7 @@ app_frame :: proc "c" (
 
 		case .Mouse_Up:
 			g_app.mouse_down = false
+			sidebar_nav_mouse_up(&g_app)
 			model_picker_release()
 			update_note_mouse_up(&g_app, ev.x, ev.y) // update_ready.odin
 			if feature_tips_mouse_up(&g_app, width, height, ev.x, ev.y) do continue // feature_tips.odin
@@ -5834,7 +5845,7 @@ app_frame :: proc "c" (
 				case ID_WORKSPACE_POPOVER:
 					if rect_contains(ws_btn_r, ev.x, ev.y) {
 						behavior_dismiss_top(&g_app.beh) // the trigger toggles the popover closed
-					} else if ws_pop_click(&g_app, &ws_pop, ws_popup_r, ws_arts[:ws_vis_arts], ev.x, ev.y) { // ws_popover.odin
+					} else if ws_pop_click(&g_app, &ws_pop, ws_popup_r, ws_arts[:ws_vis_arts], ev.x, ev.y, ev.mods) { // ws_popover.odin
 						behavior_dismiss_top(&g_app.beh)
 					}
 				case ID_BROWSER_VIEWPORT_MENU:
@@ -6116,6 +6127,11 @@ app_frame :: proc "c" (
 				continue
 			}
 
+			// Sidebar top bar: Back / Forward visit history and Canvas toggle (sidebar_nav.odin)
+			if sidebar_nav_mouse_down(&g_app, sb_nav_r, cfr, ev.x, ev.y) {
+				continue
+			}
+
 			// Empty top titlebar strip inside the sidebar (beside the window's buttons and sidebar toggle)
 			if g_app.sidebar_open && rect_contains(lay.sidebar_clip_r, ev.x, ev.y) && ev.y < lay.sb_top_y {
 				diri_os_begin_titlebar_drag()
@@ -6220,7 +6236,7 @@ app_frame :: proc "c" (
 					_ = composer_attach_files_from_blob(&g_app, string(fbuf[:fn]))
 				}
 				g_app.beh.focused_id = ID_COMPOSER_INPUT
-			} else if !active_no_composer && rect_contains(mode_btn_r, ev.x, ev.y) {
+			} else if !active_no_composer && (rect_contains(mode_btn_r, ev.x, ev.y) || (model_notice.change.w > 0 && rect_contains(model_notice.change, ev.x, ev.y))) {
 				if behavior_open_overlay(&g_app.beh, Overlay_Layer{
 					id = ID_MODE_MENU, kind = .Dropdown,
 					bounds = mode_popup_r, trigger_bounds = mode_btn_r,
@@ -6374,12 +6390,14 @@ app_frame :: proc "c" (
 						break
 					}
 				}
-				// 2. Clickable Markdown links & image previews (opens via macOS NSWorkspace!)
+				// 2. Markdown images open like attachments. Modified clicks still follow the link.
 				if !handled_chat {
 					for li in 0 ..< g_app.words_wi.link_count {
 						lk := g_app.words_wi.links[li]
 						if rect_contains(lk.r, ev.x, ev.y) {
-							if cua_rec_is_url(lk.url) {
+							if lk.image.w > 0 && ev.mods == 0 {
+								zoom_open_image(lk.url, ZOOM_KEY_MARKDOWN | u64(li), lk.image, false, 10)
+							} else if cua_rec_is_url(lk.url) {
 								_ = cua_rec_modal_open(&g_app, cua_rec_id_from_url(lk.url), width, height)
 							} else if file_link_is_local(lk.url) {
 								// A file in the project opens in the Files pane at its line (file_links.odin);
@@ -6389,8 +6407,7 @@ app_frame :: proc "c" (
 									diri_os_open_url(strings.clone_to_cstring(lk.url, context.temp_allocator))
 								}
 							} else {
-								curl := strings.clone_to_cstring(lk.url, context.temp_allocator)
-								diri_os_open_url(curl)
+								open_clicked_link(lk.url, ev.mods)
 							}
 							handled_chat = true
 							break
@@ -6628,6 +6645,8 @@ app_frame :: proc "c" (
 		g_app.split_vis.split_btn_r = split_btn_r
 		col_x = comp_r.x
 		col_w = comp_r.w
+		notice_pad := gemini_banner(active_live, comp_r, 0, g_app.locale).pad
+		g_app.split_vis.pane_vp_rects[sp.focused].h = max(0, g_app.split_vis.pane_vp_rects[sp.focused].h - notice_pad)
 		if active_live != nil && len(active_live.queued) > 0 {
 			foc_q_pad := composer_queue_tray_height(len(active_live.queued)) + 6.0
 			g_app.split_vis.pane_vp_rects[sp.focused].h = max(0, g_app.split_vis.pane_vp_rects[sp.focused].h - foc_q_pad)
@@ -6667,6 +6686,7 @@ app_frame :: proc "c" (
 		ap_card_pad := (active_live != nil) ? composer_approval_card_height(g_app.client.state.pending_approvals[:], active_live.id, g_app.events_view.editing_appr_n > 0, comp_r.w, g_app.size_tier == .Compact) : 0.0
 		if ap_card_pad > 0 do ap_card_pad += 8.0
 		if !is_home do ap_card_pad += ask_dock_pad(&g_app, comp_r.w) // ask_ui.odin
+		if !is_home do ap_card_pad += gemini_banner(active_live, comp_r, 0, g_app.locale).pad
 		if !is_home do ap_card_pad += sub_dock_pad(active_live) // subagent_dock.odin
 		chat_vp = Rect{sheet.x, sheet.y + hdr_h + 1, sheet.w, max(0, comp_r.y - (q_tray_pad + ap_card_pad) - (sheet.y + hdr_h + 1) - 12)}
 		term_vp = Rect{sheet.x, sheet.y + hdr_h + 1, sheet.w, max(0, sheet.h - hdr_h - 1)}
@@ -6795,8 +6815,11 @@ app_frame :: proc "c" (
 
 	// Tooltips (tooltips.odin): controls offer theirs while drawing; these use last frame's rects.
 	sb_toggle_r = Rect{sheet.x + lay.sheet_hdr_x, hdr_cy - 14.0, 28, 28}
+	sidebar_nav_sync(&g_app)
+	sb_nav_r = sidebar_nav_layout(lay, sb_toggle_r, g_app.sidebar_side, hdr_cy)
 	tip_frame_begin(mx, my)
 	tip(sb_toggle_r, tr(g_app.locale, .Tip_Sidebar), keys_symbols(.Sidebar_Toggle), 0, blocked || g_app.resizing_sidebar || g_app.sb_drag.active || g_app.sidebar_peeking)
+	sidebar_nav_offer_tips(&g_app, sb_nav_r, blocked)
 	g_app.tooltip.active = false
 	limits_ctx_meter_tooltip(&g_app.tooltip, mx, my, blocked)
 	sched_on := sched_page_active(&g_app) // sched_page.odin: the page is all the main pane shows
@@ -6880,7 +6903,7 @@ app_frame :: proc "c" (
 		cursor = .IBeam
 	} else if !blocked && active_is_note && rect_contains(term_vp, mx, my) && g_app.note_cursor != .Arrow {
 		cursor = g_app.note_cursor
-	} else if !blocked && (chat_link_hov || sb_hit || aq_hit_on || rect_contains(sb_toggle_r, mx, my) || (!is_home && ws_btn_on && rect_contains(ws_btn_r, mx, my)) || rect_contains(g_app.split_vis.split_btn_r, mx, my) || (!active_no_composer && (rect_contains(mode_btn_r, mx, my) || rect_contains(send_btn_r, mx, my) || (!dict_active(&g_cvoice.dict) && rect_contains(attach_btn_r, mx, my)) || (g_app.composer_voice_hit.mic_r.w > 0 && rect_contains(g_app.composer_voice_hit.mic_r, mx, my)) || (g_app.composer_voice_hit.cancel_r.w > 0 && rect_contains(g_app.composer_voice_hit.cancel_r, mx, my)) || (g_app.composer_voice_hit.done_r.w > 0 && rect_contains(g_app.composer_voice_hit.done_r, mx, my)) || (g_app.composer_voice_hit.settings_r.w > 0 && rect_contains(g_app.composer_voice_hit.settings_r, mx, my)) || (g_app.composer_followup_hit.followup_r.w > 0 && rect_contains(g_app.composer_followup_hit.followup_r, mx, my)) || (g_app.composer_followup_hit.tray_r.w > 0 && rect_contains(g_app.composer_followup_hit.tray_r, mx, my)))) || (sb_visible && (rect_contains(active_sg.settings_r, mx, my) || rect_contains(active_sg.usage_r, mx, my)))) {
+	} else if !blocked && (chat_link_hov || sb_hit || aq_hit_on || rect_contains(sb_toggle_r, mx, my) || sidebar_nav_hovered_enabled(&g_app, sb_nav_r, mx, my, blocked) || (!is_home && ws_btn_on && rect_contains(ws_btn_r, mx, my)) || rect_contains(g_app.split_vis.split_btn_r, mx, my) || (!active_no_composer && ((model_notice.change.w > 0 && rect_contains(model_notice.change, mx, my)) || rect_contains(mode_btn_r, mx, my) || rect_contains(send_btn_r, mx, my) || (!dict_active(&g_cvoice.dict) && rect_contains(attach_btn_r, mx, my)) || (g_app.composer_voice_hit.mic_r.w > 0 && rect_contains(g_app.composer_voice_hit.mic_r, mx, my)) || (g_app.composer_voice_hit.cancel_r.w > 0 && rect_contains(g_app.composer_voice_hit.cancel_r, mx, my)) || (g_app.composer_voice_hit.done_r.w > 0 && rect_contains(g_app.composer_voice_hit.done_r, mx, my)) || (g_app.composer_voice_hit.settings_r.w > 0 && rect_contains(g_app.composer_voice_hit.settings_r, mx, my)) || (g_app.composer_followup_hit.followup_r.w > 0 && rect_contains(g_app.composer_followup_hit.followup_r, mx, my)) || (g_app.composer_followup_hit.tray_r.w > 0 && rect_contains(g_app.composer_followup_hit.tray_r, mx, my)))) || (sb_visible && (rect_contains(active_sg.settings_r, mx, my) || rect_contains(active_sg.usage_r, mx, my)))) {
 		cursor = .Pointer
 	} else if !blocked && sb_visible && !g_app.sb_drag.active && rect_contains(active_sg.list_vp_r, mx, my) {
 		for grp in 0 ..< active_sg.group_count {
@@ -6937,6 +6960,7 @@ app_frame :: proc "c" (
 		anim |= sb_fa
 		ambient_anim |= sb_aa
 		dl.clip = old
+		sidebar_nav_draw(&dl, &g_app, sb_nav_r, &th, mx, my, blocked)
 	}
 
 	perf_lap(.Sidebar)
@@ -6957,14 +6981,6 @@ app_frame :: proc "c" (
 		draw_surface(&dl, sheet_drawn_rect(sheet, width, height), 1, 14.0, &th, 0)
 		old := clip_push(&dl, sheet)
 		defer dl.clip = old
-
-		// The toggle sits in the window's corner row, over the sidebar when it is open (toolbar.odin).
-		t_hov := !blocked && !g_app.resizing_sidebar && !g_app.sb_drag.active && rect_contains(sb_toggle_r, mx, my)
-		sheet_clip := dl.clip
-		dl.clip = old
-		if t_hov do draw_rect(&dl, sb_toggle_r, th.hover_fill, 7.0)
-		draw_sidebar_icon(&dl, sb_toggle_r.x + 14, sb_toggle_r.y + 14, t_hov ? th.text : th.text_muted, g_app.sidebar_side == .Right)
-		dl.clip = sheet_clip
 
 		if active_si >= 0 {
 			// ── Dia Multi-Pane Split Workspace (right / below tree of panes, split_panes.odin) ────
@@ -7332,7 +7348,7 @@ app_frame :: proc "c" (
 				q_tray_h := (active_live != nil) ? composer_queue_tray_height(len(active_live.queued)) : 0.0
 				ap_card_h := (active_live != nil) ? composer_approval_card_height(g_app.client.state.pending_approvals[:], active_live.id, g_app.events_view.editing_appr_n > 0, comp_r.w, g_app.size_tier == .Compact) : 0.0
 				extra_above_comp := (q_tray_h > 0 ? q_tray_h + 6.0 : 0.0) + (ap_card_h > 0 ? ap_card_h + 8.0 : 0.0) + ask_dock_pad(&g_app, comp_r.w) + sub_dock_pad(active_live)
-				stack_top := comp_r.y - extra_above_comp
+				stack_top := comp_r.y - extra_above_comp - gemini_banner(active_live, comp_r, 0, g_app.locale).pad
 				chat_vp = Rect{sheet.x, sheet.y + hdr_h + 1, sheet.w, max(0, stack_top - (sheet.y + hdr_h + 1) - 12)}
 				chat_draw_vp, chat_q0, vp_old, fade_old, chat_blur := composer_blur_chat_push(&dl, chat_vp, sheet.y + sheet.h, canvas_live_is_small())
 				toolbar_top_fade(&dl, g_app.chat_scroll.offset) // toolbar.odin: no rule under the header
@@ -7559,7 +7575,7 @@ app_frame :: proc "c" (
 						}
 					}
 					cy += limit_draw_banner(&dl, &g_app, active_live, col_x, cy, col_w, &th, mx, my) // usage_limit.odin
-					if len(active_live.last_error) > 0 {
+					if len(active_live.last_error) > 0 && !gemini_failed_404(active_live) {
 						er := Rect{col_x, cy, col_w, 34.0}
 						draw_rect(&dl, er, th.hover_fill, 10.0, th.border, 1.0)
 						draw_status_circle(&dl, er.x + 14.0, er.y + 17.0, true, Color{0.92, 0.34, 0.34, 1.0})
@@ -7689,8 +7705,12 @@ app_frame :: proc "c" (
 				ask_ap_h := composer_approval_card_height(g_app.client.state.pending_approvals[:], active_live.id, g_app.events_view.editing_appr_n > 0, comp_r.w, g_app.size_tier == .Compact)
 				ask_below := (q_tray_h_draw > 0 ? q_tray_h_draw + 6.0 : 0.0) + (ask_ap_h > 0 ? ask_ap_h + 8.0 : 0.0)
 				if draw_ask_card(&dl, &g_app, comp_r, ask_below, &th, mx, my, blocked, dt) do anim = true // ask_ui.odin
+				stack := ask_below + ask_dock_pad(&g_app, comp_r.w)
+				if active_live.gemini_retrying || len(active_live.last_error) > 0 {
+					notice_below := stack + (active_si < 0 ? sub_dock_pad(active_live) : 0)
+					gemini_banner_draw(&dl, gemini_banner(active_live, comp_r, notice_below, g_app.locale), &th, mx, my, blocked)
+				}
 				if active_si < 0 {
-					stack := ask_below + ask_dock_pad(&g_app, comp_r.w)
 					if sub_dock_draw(&dl, active_live, comp_r, comp_r.y - stack - SUB_DOCK_GAP, chat_vp.y + 8, cur_model.provider, &th, mx, my, blocked) do anim = true // subagent_dock.odin
 				}
 			} else {
@@ -7746,6 +7766,13 @@ app_frame :: proc "c" (
 		}
 		canvas_draw_over(&dl, &g_app, &th, blocked)
 		anim |= canvas_still_moving() // canvas_menu.odin: a tile that left during this frame's layout fades from the next
+	}
+
+	// The sidebar toggle stays pinned in the window's corner row over the sidebar or sheet (and over Canvas).
+	{
+		t_hov := !blocked && !g_app.resizing_sidebar && !g_app.sb_drag.active && rect_contains(sb_toggle_r, mx, my)
+		if t_hov do draw_rect(&dl, sb_toggle_r, th.hover_fill, 7.0)
+		draw_sidebar_icon(&dl, sb_toggle_r.x + 14, sb_toggle_r.y + 14, t_hov ? th.text : th.text_muted, g_app.sidebar_side == .Right)
 	}
 
 	perf_lap(.Sheet)

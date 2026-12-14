@@ -86,6 +86,7 @@ WORDS_MAX_RUNS  :: 2048
 WORDS_MAX_SEGS  :: 256
 
 Words_Link_Hit :: struct {
+	image: Rect, // full thumbnail bounds for zoom. r is clipped to the chat viewport.
 	r:   Rect,
 	url: string,
 }
@@ -166,11 +167,12 @@ words_arena_intern :: proc(wi: ^Words_Interact, s: string) -> string {
 	return out
 }
 
-words_record_link :: proc(wi: ^Words_Interact, r: Rect, url: string) {
+words_record_link :: proc(wi: ^Words_Interact, r: Rect, url: string, image := false) {
 	if wi == nil || len(url) == 0 || wi.link_count >= WORDS_MAX_LINKS do return
 	vis := rect_intersect(r, wi.clip_vp)
 	if vis.w <= 0 || vis.h <= 0 do return
-	wi.links[wi.link_count] = Words_Link_Hit{r = vis, url = words_arena_intern(wi, url)}
+	if image && len(url) > len(wi.arena) - wi.arena_len do return
+	wi.links[wi.link_count] = Words_Link_Hit{r = vis, url = words_arena_intern(wi, url), image = image ? r : Rect{}}
 	wi.link_count += 1
 }
 
@@ -1974,8 +1976,14 @@ words_layout_or_draw_whole :: proc(
 				dh := max(36.0, nat_h * sc)
 				ir := Rect{x, y, dw, dh}
 				if dl != nil {
-					draw_image_rect(dl, ir, u0, v0, u1, v1, 10.0, th.border, 1.0, 1.0)
-					words_record_link(wi, ir, blk.url)
+					// Keep the link for middle-click. Lift only the clicked copy of the image.
+					lifted := wi == &g_app.words_wi && g_zoom.active && g_zoom.key == (ZOOM_KEY_MARKDOWN | u64(wi.link_count)) && g_zoom.path == blk.url
+					if lifted {
+						g_zoom.src = ir
+					} else {
+						draw_image_rect(dl, ir, u0, v0, u1, v1, 10.0, th.border, 1.0, 1.0)
+					}
+					words_record_link(wi, ir, blk.url, image = true)
 					if len(blk.lang) > 0 {
 						draw_text_ellipsized(dl, blk.lang, x, Rect{x, y + dh + 4.0, w, 16.0}, w, 11.5, th.text_muted, .Regular)
 					}

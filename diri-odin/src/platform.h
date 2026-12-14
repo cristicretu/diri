@@ -365,6 +365,9 @@ int32_t diri_os_fd_write(int32_t fd, const uint8_t *buf, int32_t len);
 void diri_os_fd_watches_rearm(void);
 void diri_os_set_anim_fps(int32_t fps);
 void diri_os_open_url(const char *url);
+#ifdef __APPLE__
+void diri_os_open_url_background(const char *url);
+#endif
 void diri_os_clipboard_use_private(bool on);
 bool diri_os_clipboard_has_content(void);
 void diri_os_popup_edit_menu(float x, float y, int32_t flags);
