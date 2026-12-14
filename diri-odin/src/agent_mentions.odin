@@ -629,7 +629,7 @@ mention_popup_close :: proc(st: ^Mention_Popup_State) {
 	st.candidate_count = 0
 	st.selected = 0
 	st.open_sp.target = 0.0
-	st.hover.opacity.target = 0.0
+	st.hover = {}
 }
 
 mention_popup_sync :: proc(st: ^Mention_Popup_State, text: string, cursor_byte: int) {

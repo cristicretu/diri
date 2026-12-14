@@ -239,7 +239,7 @@ composer_paste_chips_click :: proc(app: ^App_State, x, y: f32) -> bool {
 @(private = "file")
 paste_chip_width :: proc(c: ^Composer_Paste_Chip, max_w: f32) -> f32 {
 	tw := measure_text(paste_chip_label(c), 11.5, .Regular)
-	return clamp(tw + 58.0, 120.0, max(120.0, max_w))
+	return clamp(tw + 68.0, 120.0, max(120.0, max_w))
 }
 
 composer_paste_chips_area_h :: proc(comp_w: f32) -> f32 {
@@ -287,7 +287,7 @@ composer_paste_chips_draw :: proc(dl: ^Draw_List, box: Rect, y_off: f32, th: ^Th
 		draw_rect(dl, pr, fill, 9.0, th.border, 1.0)
 		mid_y := pr.y + pr.h * 0.5
 		draw_ui_icon(dl, .File_06, pr.x + 13.0, mid_y, 12.0, th.text_muted)
-		draw_text_ellipsized(dl, paste_chip_label(c), pr.x + 24.0, pr, max(20.0, pr.w - 60.0), 11.5, th.text_secondary, .Regular)
+		draw_text_ellipsized(dl, paste_chip_label(c), pr.x + 24.0, pr, max(20.0, pr.w - 62.0), 11.5, th.text_secondary, .Regular)
 
 		// Chevron indicates collapsible preview.
 		draw_chevron_down(dl, pr.x + pr.w - 29.0, mid_y, p_hov ? th.text : th.text_muted, expanded)

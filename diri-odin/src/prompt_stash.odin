@@ -568,7 +568,7 @@ prompt_stash_draw_popover :: proc(dl: ^Draw_List, app: ^App_State, comp_r: Rect,
 
 	anchor_x := g_stash.btn_r.w > 0 ? (g_stash.btn_r.x + g_stash.btn_r.w - pop_w) : (comp_r.x + comp_r.w - pop_w)
 	anchor_x = clamp(anchor_x, comp_r.x, comp_r.x + max(0, comp_r.w - pop_w))
-	anchor_y := g_stash.btn_r.w > 0 ? (g_stash.btn_r.y - pop_h - 8.0) : (comp_r.y - pop_h - 8.0)
+	anchor_y := comp_r.y - pop_h - 8.0
 	sr := rect_scale_center(Rect{anchor_x, anchor_y, pop_w, pop_h}, 0.96 + 0.04 * alpha)
 	g_stash.popover_r = sr
 
