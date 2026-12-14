@@ -309,6 +309,8 @@ test_history_resume_plan_and_argv :: proc(t: ^testing.T) {
 
 @(test)
 test_history_unarchive_and_resume_in_terminal :: proc(t: ^testing.T) {
+	test_app_wide_lock() // g_hist is the app's ⌘Y palette: while it is open, app_frame in other tests sends clicks to it
+	defer test_app_wide_unlock()
 	sync.mutex_lock(&g_hist_test_mu)
 	defer sync.mutex_unlock(&g_hist_test_mu)
 	defer free_all(context.temp_allocator)
@@ -377,6 +379,8 @@ hist_test_stage_job :: proc(entries: [][2]string, ts_base: i64) {
 
 @(test)
 test_history_reload_preserves_selection_without_uaf :: proc(t: ^testing.T) {
+	test_app_wide_lock() // g_hist is the app's ⌘Y palette: while it is open, app_frame in other tests sends clicks to it
+	defer test_app_wide_unlock()
 	sync.mutex_lock(&g_hist_test_mu)
 	defer sync.mutex_unlock(&g_hist_test_mu)
 	defer free_all(context.temp_allocator)
