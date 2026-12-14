@@ -313,9 +313,6 @@ cx_thread_params :: proc(r: ^Codex_Run, resume: bool) -> string {
 		json_write_str(&sb, r.model)
 		strings.write_byte(&sb, ',')
 	}
-	strings.write_string(&sb, `"developerInstructions":`)
-	json_write_str(&sb, VISUAL_AGENT_PROMPT)
-	strings.write_byte(&sb, ',')
 	fmt.sbprintf(&sb, `"approvalPolicy":"%s","approvalsReviewer":"user","sandbox":"%s"}}`, approval, sandbox)
 	return strings.to_string(sb)
 }

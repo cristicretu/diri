@@ -283,50 +283,41 @@ test_visual_layout_bars_flow_cycles_and_contrast :: proc(t: ^testing.T) {
 test_visual_prompt_compact_and_wired :: proc(t: ^testing.T) {
 	defer free_all(context.temp_allocator)
 
-	// 1. Prompt hint stays super compact (< 900 bytes) and teaches core tags + restraint
+	// 1. Guide stays compact (< 900 bytes) and teaches core tags + restraint
 	p := visual_prompt_text()
-	testing.expectf(t, len(p) > 200 && len(p) < VISUAL_PROMPT_MAX_BYTES, "prompt size %d bytes must be < %d", len(p), VISUAL_PROMPT_MAX_BYTES)
-	testing.expect(t, !strings.contains(p, "\n"), "visual prompt must be single-line for clean CLI argv")
+	testing.expectf(t, len(p) > 200 && len(p) < VISUAL_PROMPT_MAX_BYTES, "guide size %d bytes must be < %d", len(p), VISUAL_PROMPT_MAX_BYTES)
 	for must in ([?]string{"```visual", "<card", "<metrics>", "<bars", "<line", "<spark", "<progress", "<kv>", "<steps>", "<flow>", "<compare", "<callout"}) {
-		testing.expectf(t, strings.contains(p, must), "visual prompt mentions %s", must)
+		testing.expectf(t, strings.contains(p, must), "visual guide mentions %s", must)
 	}
 
-	// 2. Claude argv includes --append-system-prompt with visual instructions
+	// 2. Zero provider system/developer prompt injection (preserves KV prompt caches & user config)
 	cl := model_spec_by_id("claude-opus-5-5")
 	cl_argv := build_provider_argv(cl, "", "hi", context.temp_allocator, nil, nil, true)
-	found_cl := false
-	for i in 0 ..< len(cl_argv) - 1 {
-		if cl_argv[i] != nil && cl_argv[i + 1] != nil &&
-		   string(cl_argv[i]) == "--append-system-prompt" &&
-		   strings.contains(string(cl_argv[i + 1]), "```visual") {
-			found_cl = true
-			break
-		}
+	for a in cl_argv {
+		if a != nil do testing.expect(t, string(a) != "--append-system-prompt", "Claude must not inject --append-system-prompt")
 	}
-	testing.expect(t, found_cl, "Claude argv injects visual prompt via --append-system-prompt")
-
-	// 3. Codex exec argv includes -c developer_instructions=...
 	cx := model_spec_by_id("codex")
 	cx_argv := build_provider_argv(cx, "", "hi", context.temp_allocator)
-	found_cx := false
-	for i in 0 ..< len(cx_argv) - 1 {
-		if cx_argv[i] != nil && cx_argv[i + 1] != nil &&
-		   string(cx_argv[i]) == "-c" &&
-		   strings.has_prefix(string(cx_argv[i + 1]), "developer_instructions=") &&
-		   strings.contains(string(cx_argv[i + 1]), "```visual") {
-			found_cx = true
-			break
-		}
+	for a in cx_argv {
+		if a != nil do testing.expect(t, !strings.has_prefix(string(a), "developer_instructions="), "Codex must not clobber developer_instructions")
 	}
-	testing.expect(t, found_cx, "Codex argv injects visual prompt via developer_instructions")
 
-	// 4. MCP initialize instructions remain compact (< 480 bytes) and mention ```visual
+	// 3. Exposed via cache-stable MCP prefix + on-demand `diri://visual-guide` MCP resource
+	//    (zero extra tokens added to `tools/list`, preserving Diri's <4600-token prefix budget).
 	init_json := mcp_build_initialize_result_json("2025-06-18", context.temp_allocator)
 	v, err := json.parse(transmute([]u8)init_json, allocator = context.temp_allocator)
 	testing.expect_value(t, err, json.Error.None)
 	instr := json_obj_str(v.(json.Object), "instructions", "")
 	testing.expect(t, strings.contains(instr, "```visual"), "MCP instructions mention ```visual")
+	testing.expect(t, strings.contains(instr, "diri://visual-guide"), "MCP instructions reference diri://visual-guide")
 	testing.expectf(t, len(instr) < 480, "MCP instructions compact (%d < 480)", len(instr))
+
+	srv: Mcp_Server
+	list_reply, has_list := mcp_handle_jsonrpc_line(&srv, `{"jsonrpc":"2.0","id":6,"method":"resources/list"}`, context.temp_allocator)
+	testing.expect(t, has_list && strings.contains(list_reply, "diri://visual-guide"), "resources/list exposes diri://visual-guide")
+
+	read_reply, has_read := mcp_handle_jsonrpc_line(&srv, `{"jsonrpc":"2.0","id":7,"method":"resources/read","params":{"uri":"diri://visual-guide"}}`, context.temp_allocator)
+	testing.expect(t, has_read && strings.contains(read_reply, "```visual") && strings.contains(read_reply, "<metrics>"), "resources/read returns full visual syntax on demand")
 }
 
 // ── Headless Metal Visual Screenshot Harness (`--render-visual OUT`) ─────────

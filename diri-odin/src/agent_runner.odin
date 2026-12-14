@@ -377,8 +377,6 @@ build_provider_argv :: proc(
 		}
 		append(&argv, cstring("--disallowedTools"))
 		append(&argv, cstring(CLAUDE_CHAT_NO_TOOLS))
-		append(&argv, cstring("--append-system-prompt"))
-		append(&argv, cstring(VISUAL_AGENT_PROMPT))
 		append_unique_attachment_dirs(&argv, attachments, allocator)
 		for ea in extra_args {
 			if len(ea) > 0 do append(&argv, strings.clone_to_cstring(ea, allocator))
@@ -414,8 +412,6 @@ build_provider_argv :: proc(
 			for ea in extra_args {
 				if len(ea) > 0 do append(&argv, strings.clone_to_cstring(ea, allocator))
 			}
-			append(&argv, cstring("-c"))
-			append(&argv, strings.clone_to_cstring(visual_prompt_codex_toml_arg(allocator), allocator))
 			for p in attachments {
 				if attachment_is_image(p) {
 					append(&argv, cstring("-i"))
@@ -439,8 +435,6 @@ build_provider_argv :: proc(
 			for ea in extra_args {
 				if len(ea) > 0 do append(&argv, strings.clone_to_cstring(ea, allocator))
 			}
-			append(&argv, cstring("-c"))
-			append(&argv, strings.clone_to_cstring(visual_prompt_codex_toml_arg(allocator), allocator))
 			for p in attachments {
 				if attachment_is_image(p) {
 					append(&argv, cstring("-i"))

@@ -366,9 +366,7 @@ acp_session_params :: proc(r: ^Acp_Run, thread_id: string, sid: string) -> strin
 	json_write_str(&sb, len(r.cwd) > 0 ? r.cwd : "/")
 	strings.write_string(&sb, `,"mcpServers":`)
 	strings.write_string(&sb, acp_mcp_servers(r, thread_id))
-	strings.write_string(&sb, `,"_meta":{"systemPrompt":`)
-	json_write_str(&sb, VISUAL_AGENT_PROMPT)
-	strings.write_string(&sb, `}}`)
+	strings.write_byte(&sb, '}')
 	return strings.to_string(sb)
 }
 
