@@ -3556,9 +3556,18 @@ static bool cua_hal_post_drag_internal(int32_t pid, uint32_t window_id, float x0
 
     for (int i = 1; i <= steps; i++) {
         float t = (float)i / (float)steps;
-        // Swipes use accelerating flick curve (t^1.35) so iOS receives real release velocity
-        // for TikTok FYP paging, inertial scroll, and left-edge back swipes; drags use MinJerk.
-        float e = is_swipe ? powf(t, 1.35f) : (t * t * t * (10.0f + t * (-15.0f + 6.0f * t)));
+        // Flick swipes (is_swipe=true) accelerate (t^1.35) so iOS receives release velocity
+        // for TikTok FYP paging & edge swipes; non-inertia list drags decelerate smoothly
+        // (cubic ease-out on mirror, MinJerk on desktop) so UIScrollView stops dead still.
+        float e;
+        if (is_swipe) {
+            e = powf(t, 1.35f);
+        } else if (is_mirror) {
+            float inv = 1.0f - t;
+            e = 1.0f - inv * inv * inv;
+        } else {
+            e = t * t * t * (10.0f + t * (-15.0f + 6.0f * t));
+        }
         double wx = wx0 + (wx1 - wx0) * e;
         double wy = wy0 + (wy1 - wy0) * e;
         CGPoint p = CGPointMake(bounds.origin.x + wx, bounds.origin.y + wy);
@@ -3573,7 +3582,9 @@ static bool cua_hal_post_drag_internal(int32_t pid, uint32_t window_id, float x0
     }
 
     if (!is_swipe) {
-        usleep(is_mirror ? (5 * 1000) : (8 * 1000));
+        // Hold briefly at the final drag point on mirrored iOS so UIScrollView sees 0 px/s
+        // release velocity and stops cleanly without momentum overshoot.
+        usleep(is_mirror ? (75 * 1000) : (8 * 1000));
     }
     CGEventRef up = CGEventCreateMouseEvent(NULL, kCGEventLeftMouseUp, p1, kCGMouseButtonLeft);
     if (up) {
@@ -3595,6 +3606,10 @@ bool cua_hal_post_drag(int32_t pid, uint32_t window_id, float x0, float y0, floa
 
 bool cua_hal_post_swipe(int32_t pid, uint32_t window_id, float x0, float y0, float x1, float y1, uint16_t duration_ms) {
     return cua_hal_post_drag_internal(pid, window_id, x0, y0, x1, y1, duration_ms, 0, true);
+}
+
+bool cua_hal_post_swipe_ex(int32_t pid, uint32_t window_id, float x0, float y0, float x1, float y1, uint16_t duration_ms, bool inertia) {
+    return cua_hal_post_drag_internal(pid, window_id, x0, y0, x1, y1, duration_ms, 0, inertia);
 }
 
 int32_t cua_hal_clipboard_read(uint8_t **out_text, uint8_t **out_html, int32_t *out_html_len) {

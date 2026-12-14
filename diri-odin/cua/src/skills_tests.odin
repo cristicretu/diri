@@ -471,3 +471,61 @@ test_skills_optional_step_and_phone_coords :: proc(t: ^testing.T) {
 	testing.expect(t, !rerr, rp)
 	testing.expect(t, strings.contains(rp, `"ok":true`), rp)
 }
+
+@(test)
+test_skills_collect_fallback_and_recover :: proc(t: ^testing.T) {
+	reg: Surface_Registry
+	sm: Session_Manager
+	eng: Skill_Engine
+	ctx, root := skills_test_setup("collect_fb_rec", &reg, &sm, &eng)
+	defer {
+		delete(ctx.last_surface)
+		skills_destroy(&eng)
+		session_manager_destroy(&sm)
+		registry_destroy(&reg)
+		skills_rm_rf(root)
+	}
+
+	nodes := [4]Ui_Node{
+		{role = .Button,     label = "creator_one",  bounds = {0.1, 0.2, 0.3, 0.05}, flags = {.Enabled}, native_id = 1},
+		{role = .Button,     label = "creator_two",  bounds = {0.1, 0.3, 0.3, 0.05}, flags = {.Enabled}, native_id = 2},
+		{role = .Button,     label = "Bio: Beauty & Tech UGC", bounds = {0.1, 0.4, 0.7, 0.05}, flags = {.Enabled}, native_id = 3},
+		{role = .Text_Field, label = "DraftComposer", bounds = {0.1, 0.8, 0.7, 0.05}, flags = {.Enabled, .Editable}, native_id = 4},
+	}
+	registry_add_mock(&reg, "mock:tt_cfr", .Mock_Surface, "Device Hub", "com.apple.dt.Devices", nodes[:])
+
+	// 1. Collect + fallback + recover in one skill definition.
+	save_req := `{"action":"save","verify":"none","skill":{` +
+		`"name":"harvest_and_draft",` +
+		`"goal":"Collect bio and draft DM with pre-filled composer fallback",` +
+		`"app":{"bundle_id":"com.apple.dt.Devices","name":"Device Hub"},` +
+		`"params":[{"name":"creator","type":"string"},{"name":"message","type":"string"}],` +
+		`"steps":[` +
+			`{"op":"click","name":"{creator}"},` +
+			`{"op":"collect","max_chars":200},` +
+			`{"op":"click","name":"Mensaje...","fallback":[{"op":"click","name":"DraftComposer"},{"op":"type","name":"DraftComposer","text":"{message}"}]}` +
+		`],` +
+		`"recover":[{"op":"click","name":"creator_one","until":"creator_one"}]` +
+	`}}`
+	sp, serr := skills_test_call(&ctx, "cua_skills", save_req)
+	testing.expect(t, !serr, sp)
+	testing.expect(t, strings.contains(sp, `"saved":true`), sp)
+
+	// 2. Batch run with one missing creator (triggers recover) + one valid creator (triggers fallback + collect).
+	rp, rerr := skills_test_call(&ctx, "cua_skills", `{"action":"run","app":"com.apple.dt.Devices","skill":"harvest_and_draft","continue_on_error":true,"args_list":[{"creator":"missing_creator","message":"Skip"},{"creator":"creator_two","message":"Hey Two!"}]}`)
+	testing.expect(t, !rerr, rp)
+	testing.expect(t, strings.contains(rp, `"item":0,"ok":false`), rp)
+	testing.expect(t, strings.contains(rp, `"item":1,"ok":true`), rp)
+	testing.expect(t, strings.contains(rp, `Bio: Beauty & Tech UGC`), rp)
+	testing.expect_value(t, reg.mocks[len(reg.mocks) - 1].nodes[3].value, "Hey Two!")
+}
+
+@(test)
+test_swipe_no_inertia_parsing :: proc(t: ^testing.T) {
+	v, err := json.parse_string(`[{"op":"swipe","px0":0.5,"py0":0.75,"px1":0.5,"py1":0.25,"inertia":false}]`, allocator = context.temp_allocator)
+	testing.expect(t, err == .None)
+	acts := mcp_parse_actions_array(v.(json.Array), context.temp_allocator)
+	testing.expect_value(t, len(acts), 1)
+	sw, is_sw := acts[0].(Act_Swipe)
+	testing.expect(t, is_sw && sw.phone_coords && sw.no_inertia && sw.duration_ms == 260)
+}

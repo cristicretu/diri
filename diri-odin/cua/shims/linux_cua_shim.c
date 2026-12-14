@@ -1790,6 +1790,11 @@ bool cua_hal_post_swipe(int32_t pid, uint32_t window_id, float x0, float y0, flo
     return cua_hal_post_drag(pid, window_id, x0, y0, x1, y1, duration_ms);
 }
 
+bool cua_hal_post_swipe_ex(int32_t pid, uint32_t window_id, float x0, float y0, float x1, float y1, uint16_t duration_ms, bool inertia) {
+    (void)inertia;
+    return cua_hal_post_drag(pid, window_id, x0, y0, x1, y1, duration_ms);
+}
+
 // ── Browser Discovery (System + Snap/Flatpak + Playwright/Puppeteer Cache) ───
 
 static bool scan_playwright_dir(const char *root, char *out, int32_t cap) {
