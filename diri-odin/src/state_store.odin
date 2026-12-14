@@ -114,6 +114,7 @@ Queued_Message :: struct {
 	attachments: [dynamic]string,
 	queued_at:   i64,
 	effort:      Effort_Level,
+	extra_args:  string,
 	jid:         string, // journal id of the prompt (thread_journal.odin)
 	by:          string, // session that queued it; "" = the person (term_family.odin)
 }
@@ -121,6 +122,7 @@ Queued_Message :: struct {
 queued_message_destroy :: proc(q: ^Queued_Message) {
 	delete(q.jid)
 	delete(q.by)
+	delete(q.extra_args)
 	delete(q.id)
 	delete(q.prompt)
 	delete(q.model_id)
@@ -207,6 +209,7 @@ Store_Thread :: struct {
 	title:                   string,
 	cwd:                     string,
 	model_id:                string,
+	extra_args:              string, // optional per-session/per-schedule CLI launch arguments
 	last_provider:           string,
 	claude_sid:              string,
 	codex_sid:               string,
@@ -325,6 +328,7 @@ store_thread_destroy :: proc(t: ^Store_Thread) {
 	delete(t.title)
 	delete(t.cwd)
 	delete(t.model_id)
+	delete(t.extra_args)
 	delete(t.last_provider)
 	delete(t.claude_sid)
 	delete(t.codex_sid)
@@ -594,6 +598,10 @@ store_state_write_json :: proc(sb: ^strings.Builder, s: ^Store_State, include_ru
 		json_write_str(sb, t.cwd)
 		strings.write_string(sb, ",\"model_id\":")
 		json_write_str(sb, len(t.model_id) > 0 ? t.model_id : DEFAULT_MODEL_ID)
+		if len(t.extra_args) > 0 {
+			strings.write_string(sb, ",\"extra_args\":")
+			json_write_str(sb, t.extra_args)
+		}
 		strings.write_string(sb, ",\"last_provider\":")
 		json_write_str(sb, t.last_provider)
 		strings.write_string(sb, ",\"claude_sid\":")
@@ -697,6 +705,10 @@ store_state_write_json :: proc(sb: ^strings.Builder, s: ^Store_State, include_ru
 				if q.effort != .Default {
 					strings.write_string(sb, ",\"effort\":")
 					json_write_str(sb, effort_wire(q.effort))
+				}
+				if len(q.extra_args) > 0 {
+					strings.write_string(sb, ",\"extra_args\":")
+					json_write_str(sb, q.extra_args)
 				}
 				if q.queued_at > 0 {
 					fmt.sbprintf(sb, ",\"queued_at\":%d", q.queued_at)
@@ -914,6 +926,7 @@ store_state_parse_obj :: proc(root: json.Object, out: ^Store_State) -> bool {
 						title         = strings.clone(json_obj_str(tobj, "title", "")),
 						cwd           = strings.clone(json_obj_str(tobj, "cwd", "")),
 						model_id      = strings.clone(json_obj_str(tobj, "model_id", DEFAULT_MODEL_ID)),
+						extra_args    = strings.clone(json_obj_str(tobj, "extra_args", "")),
 						last_provider = strings.clone(json_obj_str(tobj, "last_provider", "")),
 						claude_sid    = strings.clone(json_obj_str(tobj, "claude_sid", "")),
 						codex_sid     = strings.clone(json_obj_str(tobj, "codex_sid", "")),
@@ -970,8 +983,9 @@ store_state_parse_obj :: proc(root: json.Object, out: ^Store_State) -> bool {
 										id        = strings.clone(json_obj_str(qobj, "id", "")),
 										prompt    = strings.clone(json_obj_str(qobj, "prompt", "")),
 										model_id  = strings.clone(json_obj_str(qobj, "model_id", "")),
-										cwd       = strings.clone(json_obj_str(qobj, "cwd", "")),
-										queued_at = json_obj_i64(qobj, "queued_at", 0),
+										cwd        = strings.clone(json_obj_str(qobj, "cwd", "")),
+										extra_args = strings.clone(json_obj_str(qobj, "extra_args", "")),
+										queued_at  = json_obj_i64(qobj, "queued_at", 0),
 										jid       = strings.clone(json_obj_str(qobj, "jid", "")),
 										by        = strings.clone(json_obj_str(qobj, "by", "")),
 									}

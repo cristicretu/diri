@@ -26,8 +26,29 @@ Term_Inject_State :: struct {
 	injected: bool,   // the running process was started with the extra arguments
 	plain:    bool,   // start the next one without them
 	typed:    bool,   // input reached the running process
-	resume:   [256]u8, // resume id of the running process (terminals the app runs itself)
+	resume:     [256]u8, // resume id of the running process (terminals the app runs itself)
 	resume_len: int,
+	model_buf:  [128]u8, // optional per-session model override (agent_defaults.odin)
+	model_len:  int,
+	effort:     Effort_Level,
+	extra_buf:  [512]u8, // optional per-session extra CLI launch arguments
+	extra_len:  int,
+}
+
+term_inject_set_launch_opts :: proc(ts: ^Term_Session, model_id: string, effort: Effort_Level, extra_args: string) {
+	ts.inj.model_len = copy(ts.inj.model_buf[:], strings.trim_space(model_id))
+	ts.inj.effort = effort
+	ts.inj.extra_len = copy(ts.inj.extra_buf[:], strings.trim_space(extra_args))
+}
+
+@(private = "file")
+term_tui_provider :: proc(agent: Tui_Agent_Kind) -> (Agent_Provider, bool) {
+	#partial switch agent {
+	case .Claude:               return .Claude, true
+	case .Codex:                return .Codex, true
+	case .Gemini, .Antigravity: return .Gemini, true
+	}
+	return .Claude, false
 }
 
 term_inject_id :: proc(ts: ^Term_Session) -> string {return string(ts.inj.id_buf[:ts.inj.id_len])}
@@ -68,6 +89,48 @@ term_inject_argv :: proc(ts: ^Term_Session, agent: Tui_Agent_Kind, argv: []cstri
 	for e in inj.env_vars do append(&out, fmt.ctprintf("%s=%s", e.key, e.value))
 	for a in argv do if a != nil do append(&out, a)
 	for a in inj.extra_args do if len(a) > 0 do append(&out, strings.clone_to_cstring(a, context.temp_allocator))
+
+	// Apply per-agent Settings defaults and per-session model / effort / extra CLI arguments.
+	if prov, has_prov := term_tui_provider(agent); has_prov {
+		agent_defaults_reload()
+		req_model := string(ts.inj.model_buf[:ts.inj.model_len])
+		eff_model := ""
+		if len(req_model) > 0 {
+			if !model_is_cli_default(req_model) {
+				eff_model = req_model
+			} else if _, is_def := model_cli_default_provider(req_model); is_def {
+				eff_model = agent_defaults_model(prov, context.temp_allocator)
+			}
+		} else {
+			eff_model = agent_defaults_model(prov, context.temp_allocator)
+		}
+		if len(eff_model) > 0 && !model_is_cli_default(eff_model) {
+			#partial switch agent {
+			case .Claude, .Antigravity, .Gemini:
+				append(&out, cstring("--model"), strings.clone_to_cstring(eff_model, context.temp_allocator))
+			case .Codex:
+				append(&out, cstring("-m"), strings.clone_to_cstring(eff_model, context.temp_allocator))
+			}
+		}
+		eff := ts.inj.effort
+		if eff != .Default {
+			#partial switch agent {
+			case .Claude:
+				append(&out, cstring("--effort"), strings.clone_to_cstring(effort_wire(eff), context.temp_allocator))
+			case .Codex:
+				append(&out, cstring("-c"), strings.clone_to_cstring(fmt.tprintf(`model_reasoning_effort="%s"`, effort_wire(eff)), context.temp_allocator))
+			}
+		}
+		user_extra := make([dynamic]string, 0, 8, context.temp_allocator)
+		agent_extra_args_append(&user_extra, prov, string(ts.inj.extra_buf[:ts.inj.extra_len]), context.temp_allocator)
+		for ua in user_extra {
+			if len(ua) > 0 do append(&out, strings.clone_to_cstring(ua, context.temp_allocator))
+		}
+	} else if ts.inj.extra_len > 0 {
+		for tok in command_split(string(ts.inj.extra_buf[:ts.inj.extra_len]), context.temp_allocator) {
+			if len(tok) > 0 do append(&out, strings.clone_to_cstring(tok, context.temp_allocator))
+		}
+	}
 
 	if bin_path, found := computer_use_discover_binary("", context.temp_allocator); found && len(bin_path) > 0 {
 		#partial switch agent {

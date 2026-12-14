@@ -48,8 +48,8 @@ gemini_acp_mode :: proc(m: Perm_Mode) -> string {
 
 // `agy acp` argv (nil-terminated, temp-allocated). Attachment folders are added to the workspace
 // so agy can read the files, as `--add-dir` did for `agy -p`.
-gemini_acp_argv :: proc(attachments: []string, perm: Perm_Mode, allocator := context.temp_allocator) -> [dynamic]cstring {
-	argv := make([dynamic]cstring, 0, 8, allocator)
+gemini_acp_argv :: proc(attachments: []string, perm: Perm_Mode, extra_args: []string = nil, allocator := context.temp_allocator) -> [dynamic]cstring {
+	argv := make([dynamic]cstring, 0, 8 + len(extra_args), allocator)
 	append(&argv, cstring("agy"), cstring("acp"))
 	seen := make([dynamic]string, 0, 4, context.temp_allocator)
 	outer: for p in attachments {
@@ -59,6 +59,9 @@ gemini_acp_argv :: proc(attachments: []string, perm: Perm_Mode, allocator := con
 		for s in seen do if s == dir do continue outer
 		append(&seen, dir)
 		append(&argv, cstring("--add-dir"), strings.clone_to_cstring(dir, allocator))
+	}
+	for ea in extra_args {
+		if len(ea) > 0 do append(&argv, strings.clone_to_cstring(ea, allocator))
 	}
 	if perm_mode_effective(.Gemini, perm) == .Full do append(&argv, cstring("--dangerously-skip-permissions"))
 	append(&argv, nil)
@@ -72,7 +75,7 @@ gemini_acp_job_setup :: proc(job: ^Daemon_Job, spec: Model_Spec, perm: Perm_Mode
 	r.provider = .Gemini
 	delete(r.set_model)
 	delete(r.set_mode)
-	r.set_model = strings.clone(model_effort_variant_id(spec, spec.effort))
+	r.set_model = model_is_cli_default(spec.id) ? "" : strings.clone(model_effort_variant_id(spec, spec.effort))
 	r.set_mode = strings.clone(gemini_acp_mode(perm))
 }
 

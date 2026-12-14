@@ -199,7 +199,11 @@ live_same_agent :: proc(way: Steer_Way, from, to: Model_Spec, main_busy: bool) -
 	if from.provider != to.provider do return false
 	switch way {
 	case .None:         return false
-	case .Claude_Stdin: return true
+	case .Claude_Stdin:
+		// Returning to CLI default model or effort starts fresh so earlier --model / --effort flags don't stick.
+		if from.id != to.id && model_is_cli_default(to.id) do return false
+		if from.effort != .Default && to.effort == .Default do return false
+		return true
 	case .Codex_Turn:   return !main_busy || from.id == to.id
 	case .Acp_Prompt:   return from.id == to.id && from.effort == to.effort
 	}
@@ -210,9 +214,11 @@ live_takes_input :: proc(th: ^Store_Thread, job: ^Daemon_Job, spec: Model_Spec, 
 	l := &job.live
 	if l.way == .None || !l.ready || job.stdin_fd <= 0 || job.exited || job.drain_only || job.stopped_by_user || job.limit.hit do return false
 	if len(cwd) > 0 && len(th.cwd) > 0 && cwd != th.cwd do return false
+	launch_spec := model_resolve_for_launch(spec)
+	if job.extra_args != agent_defaults_effective_extra_key(launch_spec.provider, th.extra_args) do return false
 	from := model_spec_by_id(job.model_id)
 	from.effort = l.effort
-	if !live_same_agent(l.way, from, spec, live_main_busy(job)) do return false
+	if !live_same_agent(l.way, from, launch_spec, live_main_busy(job)) do return false
 	switch l.way {
 	case .None:         return false
 	case .Claude_Stdin: return true
@@ -355,13 +361,14 @@ live_send :: proc(d: ^Daemon, tidx: int, spec: Model_Spec, prompt, cwd: string, 
 		d.journal.pending_jid = journal_new_jid()
 	}
 
-	m := Live_Msg{model = strings.clone(spec.id), effort = spec.effort}
+	launch_spec := model_resolve_for_launch(spec)
+	m := Live_Msg{model = strings.clone(launch_spec.id), effort = launch_spec.effort}
 	sent := false
 	switch l.way {
 	case .None:
 	case .Claude_Stdin:
 		m.key = strings.clone(d.journal.pending_jid)
-		sent = live_claude_write(job, spec, cli, m.key)
+		sent = live_claude_write(job, launch_spec, cli, m.key)
 	case .Codex_Turn:
 		m.text = strings.clone(cli)
 		m.images = codex_server_images(atts)

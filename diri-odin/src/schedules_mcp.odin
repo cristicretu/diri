@@ -9,9 +9,9 @@ import "core:strings"
 // composer does (schedules_daemon.odin owns them). Arguments pass through to the daemon's
 // sched_* ops; the calling session supplies the project, model and host it leaves out.
 
-SCHED_MCP_TOOLS_JSON :: `{"name":"diri_schedule_agent","description":"Run an agent at a set time or on repeat. Diri owns the schedule: it outlives this session and fires with the app closed. The first run opens a session in cwd, later runs continue it; a new one opens only if it was closed or the agent, host or cwd changed. Runs can't see this conversation, so the prompt must stand alone: goal, repo, what to produce, where the result goes. Give one of when, cron, in_minutes or at_ms. A run missed by sleep or with Diri closed fires once within 12 hours; a run due while the last one still works is skipped. Pass schedule_id to edit: only the fields you pass change. Confirm with the returned label and next time.","inputSchema":{"type":"object","properties":{"prompt":{"type":"string"},"when":{"type":"string","description":"In words, local time: every weekday at 9:00, every 2 hours, tomorrow at 8:00, in 30 minutes."},"cron":{"type":"string","description":"M H * * DOW or */N * * * *, local time."},"in_minutes":{"type":"number"},"at_ms":{"type":"number","description":"Epoch ms."},"name":{"type":"string","description":"Shown in the sidebar."},"cwd":{"type":"string","description":"Default: this session's."},"model_id":{"type":"string","description":"Model ID or @alias (default: this session's)."},"host":{"type":"string","description":"From diri_list_hosts (default: this session's)."},"wake_mac":{"type":"boolean","description":"Wake a sleeping Mac 2 minutes early."},"paused":{"type":"boolean"},"schedule_id":{"type":"string","description":"Edit this one."}}}},` +
-	`{"name":"diri_list_schedules","description":"List schedules: time in words, next run, paused, wakes the Mac (wake_ok), and recent runs with state, result and session_id.","inputSchema":{"type":"object","properties":{}}},` +
-	`{"name":"diri_delete_schedule","description":"Delete a schedule. Sessions it opened stay.","inputSchema":{"type":"object","properties":{"schedule_id":{"type":"string","description":"From diri_list_schedules."}},"required":["schedule_id"]}}`
+SCHED_MCP_TOOLS_JSON :: `{"name":"diri_schedule_agent","description":"Schedule an agent run (one-shot or repeating; fires with the app closed). First run opens a session in cwd; later runs continue it unless closed or agent/host/cwd changed. Prompt must stand alone. Give when, cron, in_minutes, or at_ms. Pass schedule_id to edit only given fields.","inputSchema":{"type":"object","properties":{"prompt":{"type":"string"},"when":{"type":"string","description":"Local time, e.g. every weekday at 9:00, every 2 hours, in 30 minutes."},"cron":{"type":"string","description":"M H * * DOW or */N * * * *, local time."},"in_minutes":{"type":"number"},"at_ms":{"type":"number"},"name":{"type":"string"},"cwd":{"type":"string"},"model_id":{"type":"string","description":"Model ID, @alias, or <agent>:default."},"effort":{"type":"string","description":"default|none|minimal|low|medium|high|xhigh|max|ultra"},"extra_args":{"description":"Extra CLI flags (string or array)."},"host":{"type":"string"},"wake_mac":{"type":"boolean"},"paused":{"type":"boolean"},"schedule_id":{"type":"string"}}}},` +
+	`{"name":"diri_list_schedules","description":"List schedules: cadence, next run, paused, wake_ok, and recent runs.","inputSchema":{"type":"object","properties":{}}},` +
+	`{"name":"diri_delete_schedule","description":"Delete a schedule; its sessions stay.","inputSchema":{"type":"object","properties":{"schedule_id":{"type":"string"}},"required":["schedule_id"]}}`
 
 // One sched_* op to the daemon (or the in-process one in tests); returns the reply line.
 sched_mcp_call :: proc(srv: ^Mcp_Server, op_json: string, allocator: mem.Allocator) -> (string, bool) {
@@ -70,11 +70,16 @@ mcp_tool_schedule_agent :: proc(srv: ^Mcp_Server, args: json.Object, allocator: 
 	for k, v in args {
 		key := k == "schedule_id" ? "id" : k
 		switch key {
-		case "prompt", "when", "cron", "name", "cwd", "model_id", "host", "id":
+		case "prompt", "when", "cron", "name", "cwd", "model_id", "effort", "host", "id":
 			if s, ok := v.(json.String); ok {
 				fmt.sbprintf(&sb, `,"%s":`, key)
 				json_write_str(&sb, s)
 			}
+		case "extra_args":
+			ea, _, ea_err := agent_extra_args_from_json(args, k, context.temp_allocator)
+			if len(ea_err) > 0 do return strings.clone(ea_err, allocator), true
+			strings.write_string(&sb, `,"extra_args":`)
+			json_write_str(&sb, ea)
 		case "in_minutes", "at_ms":
 			#partial switch n in v {
 			case json.Integer: fmt.sbprintf(&sb, `,"%s":%d`, key, n)

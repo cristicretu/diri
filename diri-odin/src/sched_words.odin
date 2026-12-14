@@ -27,6 +27,8 @@ Sched_Str :: enum u8 {
 	Next_Run,
 	Project,
 	Agent,
+	Arguments,
+	Arguments_Hint,
 	None,
 	No_Project,
 	Wake,
@@ -92,6 +94,7 @@ SCHED_STRINGS := [Locale][Sched_Str]string {
 		.Delete_Ask = "Delete this schedule?", .Cancel = "Cancel",
 		.Show_All = "Show all", .Show_Less = "Show less",
 		.When = "When", .Next_Run = "Next run", .Project = "Project", .Agent = "Agent",
+		.Arguments = "Arguments", .Arguments_Hint = "Optional CLI flags",
 		.None = "None", .No_Project = "No project",
 		.Wake = "Wake the Mac for each run",
 		.Runs = "Recent runs", .No_Runs = "It hasn't run yet.",
@@ -123,6 +126,7 @@ SCHED_STRINGS := [Locale][Sched_Str]string {
 		.Delete_Ask = "¿Eliminar esta tarea?", .Cancel = "Cancelar",
 		.Show_All = "Mostrar todo", .Show_Less = "Mostrar menos",
 		.When = "Cuándo", .Next_Run = "Próxima ejecución", .Project = "Proyecto", .Agent = "Agente",
+		.Arguments = "Argumentos", .Arguments_Hint = "Opciones CLI opcionales",
 		.None = "Ninguna", .No_Project = "Sin proyecto",
 		.Wake = "Despertar el Mac para cada ejecución",
 		.Runs = "Ejecuciones recientes", .No_Runs = "Aún no se ha ejecutado.",
@@ -154,6 +158,7 @@ SCHED_STRINGS := [Locale][Sched_Str]string {
 		.Delete_Ask = "删除此定时任务？", .Cancel = "取消",
 		.Show_All = "显示全部", .Show_Less = "收起",
 		.When = "时间", .Next_Run = "下次运行", .Project = "项目", .Agent = "智能体",
+		.Arguments = "参数", .Arguments_Hint = "可选 CLI 参数",
 		.None = "无", .No_Project = "无项目",
 		.Wake = "每次运行时唤醒 Mac",
 		.Runs = "最近运行", .No_Runs = "尚未运行。",
@@ -354,14 +359,16 @@ sched_project_words :: proc(app: ^App_State, group: int, cwd, host: string) -> s
 	return len(host) > 0 ? sched_trf(app.locale, .On_Host, proj, host) : proj
 }
 
-sched_agent_words :: proc(model_id: string) -> string {
+sched_agent_words :: proc(model_id: string, effort: Effort_Level = .Default) -> string {
 	spec := model_spec_by_id(model_id)
 	name := ""
 	#partial switch spec.provider {
-	case .Claude: name = "Claude Code"
-	case .Codex:  name = "Codex"
-	case .Gemini: name = "Gemini"
+	case .Claude: name = strings.has_prefix(spec.label, "Claude") ? "" : "Claude Code"
+	case .Codex:  name = strings.has_prefix(spec.label, "Codex") ? "" : "Codex"
+	case .Gemini: name = strings.has_prefix(spec.label, "Gemini") ? "" : "Gemini"
 	}
-	if len(name) == 0 || strings.has_prefix(spec.label, name) do return spec.label
-	return fmt.tprintf("%s, %s", name, spec.label)
+	base := len(name) == 0 ? spec.label : fmt.tprintf("%s, %s", name, spec.label)
+	eff := effort_clamp(spec, effort)
+	if eff == .Default || eff == spec.default_effort do return base
+	return fmt.tprintf("%s · %s", base, effort_label(eff))
 }
