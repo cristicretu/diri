@@ -162,116 +162,6 @@ test_browser_picker_attaches_chip_and_crop_to_composer :: proc(t: ^testing.T) {
 }
 
 @(test)
-test_browser_float_layout_visibility_and_transitions :: proc(t: ^testing.T) {
-	// 1. Layout clamping inside standard and tight chat bounds.
-	chat := Rect{250, 44, 900, 620}
-	g := browser_float_compute_geom(chat, 420, 320, false)
-	testing.expect_value(t, g.card_r.w, f32(420))
-	testing.expect_value(t, g.card_r.h, f32(320))
-	testing.expect_value(t, g.card_r.x + g.card_r.w, chat.x + chat.w - BROWSER_FLOAT_MARGIN_R)
-	testing.expect_value(t, g.card_r.y + g.card_r.h, chat.y + chat.h - BROWSER_FLOAT_MARGIN_B)
-	testing.expect(t, g.webview_r.y == g.bar_r.y + g.bar_r.h + 1.0, "webview starts below top bar")
-	testing.expect(t, g.webview_r.h > 250.0, "webview fills remaining card height")
-	testing.expect(t, g.pick_r.x + g.pick_r.w < g.dock_r.x, "pick does not overlap dock")
-	testing.expect(t, g.dock_r.x + g.dock_r.w < g.collapse_r.x, "dock does not overlap collapse")
-	testing.expect(t, g.collapse_r.x + g.collapse_r.w < g.close_r.x, "collapse does not overlap close")
-
-	// Collapsed pill has no webview rect.
-	gc := browser_float_compute_geom(chat, 420, 320, true)
-	testing.expect_value(t, gc.card_r.h, BROWSER_FLOAT_BAR_H)
-	testing.expect_value(t, gc.webview_r.w, f32(0))
-	testing.expect_value(t, gc.webview_r.h, f32(0))
-
-	// Tight chat bounds clamp card cleanly inside bounds.
-	tight := Rect{20, 40, 300, 230}
-	gt := browser_float_compute_geom(tight, 600, 500, false)
-	testing.expect(t, gt.card_r.x >= tight.x, "tight float stays inside left edge")
-	testing.expect(t, gt.card_r.y >= tight.y, "tight float stays inside top edge")
-	testing.expect(t, gt.card_r.x + gt.card_r.w <= tight.x + tight.w, "tight float stays inside right edge")
-	testing.expect(t, gt.card_r.y + gt.card_r.h <= tight.y + tight.h, "tight float stays inside bottom edge")
-
-	// 2. Visibility gating behind overlays, wrong chat, home, split, canvas, collapsed.
-	fl := Browser_Float_State{active = true, width = 420, height = 320}
-	browser_float_set_ids(&fl, "browser-1", "chat-1")
-
-	sc, sw := browser_float_should_show(&fl, "chat-1", true, -1, false, false, false, false)
-	testing.expect(t, sc && sw, "visible on hosting chat with no overlays")
-
-	// Behind modal / ⌘K palette / dropdown (browser_obscured == true): chrome stays, live WKWebView hides!
-	sc, sw = browser_float_should_show(&fl, "chat-1", true, -1, false, false, false, true)
-	testing.expect(t, sc && !sw, "WKWebView hidden when obscured by modal/palette")
-
-	// Collapsed: chrome pill visible, WKWebView hidden.
-	fl.collapsed = true
-	sc, sw = browser_float_should_show(&fl, "chat-1", true, -1, false, false, false, false)
-	testing.expect(t, sc && !sw, "WKWebView hidden when collapsed")
-	fl.collapsed = false
-
-	// Switched to another chat: completely hidden.
-	sc, sw = browser_float_should_show(&fl, "chat-2", true, -1, false, false, false, false)
-	testing.expect(t, !sc && !sw, "hidden on other chats")
-
-	// Home, split view, schedules, canvas, non-chat: completely hidden.
-	sc, sw = browser_float_should_show(&fl, "chat-1", true, -1, true, false, false, false)
-	testing.expect(t, !sc && !sw, "hidden on Home")
-	sc, sw = browser_float_should_show(&fl, "chat-1", true, 0, false, false, false, false)
-	testing.expect(t, !sc && !sw, "hidden when in split view")
-	sc, sw = browser_float_should_show(&fl, "chat-1", true, -1, false, true, false, false)
-	testing.expect(t, !sc && !sw, "hidden on Schedules")
-	sc, sw = browser_float_should_show(&fl, "chat-1", true, -1, false, false, true, false)
-	testing.expect(t, !sc && !sw, "hidden on Canvas")
-	sc, sw = browser_float_should_show(&fl, "chat-1", false, -1, false, false, false, false)
-	testing.expect(t, !sc && !sw, "hidden on non-chat session")
-
-	// 3. Dock <-> Float state transitions on an App_State.
-	saved_fl := g_browser_float
-	defer g_browser_float = saved_fl
-	g_browser_float = {}
-
-	app := new(App_State)
-	defer free(app)
-	app.agent_count = 2
-	app.agents[0] = Agent_Thread{kind = .Chat, group = 0, term_slot = -1, browser_slot = -1, note_slot = -1}
-	app.agents[0].id_len = copy(app.agents[0].id_buf[:], "chat-host")
-	app.agents[1] = Agent_Thread{kind = .Browser, group = 0, term_slot = -1, browser_slot = 0, note_slot = -1}
-	app.agents[1].id_len = copy(app.agents[1].id_buf[:], "browser-1")
-	app.browser_used[0] = true
-	browser_tab_init(&app.browsers[0], "http://localhost:3000")
-	app.active_agent = 1
-	app.prev_active_agent = 0
-
-	// Toggle float from standalone browser tab -> selects host chat & activates float.
-	testing.expect(t, browser_float_toggle_from_tab(app, 1))
-	testing.expect(t, g_browser_float.active)
-	testing.expect_value(t, browser_float_browser_id(&g_browser_float), "browser-1")
-	testing.expect_value(t, browser_float_host_id(&g_browser_float), "chat-host")
-	testing.expect_value(t, app.active_agent, 0)
-
-	// Collapse -> Expand.
-	browser_float_toggle_collapse(&g_browser_float)
-	testing.expect(t, g_browser_float.collapsed)
-	browser_float_toggle_collapse(&g_browser_float)
-	testing.expect(t, !g_browser_float.collapsed)
-
-	// Dock -> disables float and creates a 2-pane split with host chat + browser.
-	testing.expect(t, browser_float_dock(app))
-	testing.expect(t, !g_browser_float.active)
-	si, _ := find_split_for_agent(app, 1)
-	testing.expect(t, si >= 0, "docked browser joins split beside hosting chat")
-	testing.expect_value(t, app.splits[si].pane_count, 2)
-
-	// Float again from inside the split -> removes browser from split and floats over host chat.
-	testing.expect(t, browser_float_toggle_from_tab(app, 1))
-	testing.expect(t, g_browser_float.active)
-	si2, _ := find_split_for_agent(app, 1)
-	testing.expect(t, si2 < 0, "floated browser leaves split pane")
-
-	// Close -> clears active float state.
-	browser_float_close(&g_browser_float)
-	testing.expect(t, !g_browser_float.active)
-}
-
-@(test)
 test_browser_dev_server_stop_safety_guard :: proc(t: ^testing.T) {
 	// 1. Pure safety guard rejects invalid, init, self, and foreign-UID PIDs.
 	testing.expect(t, !browser_stop_pid_allowed(-5, 500, 501, 501), "negative PID rejected")
@@ -349,8 +239,7 @@ test_browser_toolbar_polish_controls :: proc(t: ^testing.T) {
 	testing.expect(t, g.pick_r.x + g.pick_r.w < g.region_r.x, "pick left of region")
 	testing.expect(t, g.region_r.x + g.region_r.w < g.vp_r.x, "region left of viewport")
 	testing.expect(t, g.vp_r.x + g.vp_r.w < g.rotate_r.x, "viewport left of rotate")
-	testing.expect(t, g.rotate_r.x + g.rotate_r.w < g.float_r.x, "rotate left of float")
-	testing.expect(t, g.float_r.x + g.float_r.w < g.ext_r.x, "float left of external")
+	testing.expect(t, g.rotate_r.x + g.rotate_r.w < g.ext_r.x, "rotate left of external")
 
 	bt: Browser_Tab_State
 	browser_tab_init(&bt, "http://localhost:3000")
@@ -359,7 +248,6 @@ test_browser_toolbar_polish_controls :: proc(t: ^testing.T) {
 	testing.expect_value(t, browser_toolbar_hit_test(g, &bt, g.region_r.x + 10, g.region_r.y + 10), Browser_Toolbar_Action.Annotate_Region)
 	testing.expect_value(t, browser_toolbar_hit_test(g, &bt, g.vp_r.x + 10, g.vp_r.y + 10), Browser_Toolbar_Action.Open_Viewport_Menu)
 	testing.expect_value(t, browser_toolbar_hit_test(g, &bt, g.rotate_r.x + 10, g.rotate_r.y + 10), Browser_Toolbar_Action.Rotate_Viewport)
-	testing.expect_value(t, browser_toolbar_hit_test(g, &bt, g.float_r.x + 10, g.float_r.y + 10), Browser_Toolbar_Action.Float_Preview)
 
 	// On empty new-tab page, Pick and Region do nothing.
 	bt_empty: Browser_Tab_State
@@ -417,7 +305,6 @@ test_browser_polish_png :: proc(t: ^testing.T) {
 
 	saved_app := new(App_State)
 	saved_app^ = g_app
-	saved_fl := g_browser_float
 	saved_vp := g_browser_vp_menu
 	saved_bsug := g_bsug
 	defer {
@@ -425,7 +312,6 @@ test_browser_polish_png :: proc(t: ^testing.T) {
 		composer_clear_attachments(&g_app)
 		g_app = saved_app^
 		free(saved_app)
-		g_browser_float = saved_fl
 		g_browser_vp_menu = saved_vp
 		g_bsug = saved_bsug
 	}
@@ -545,67 +431,7 @@ test_browser_polish_png :: proc(t: ^testing.T) {
 			composer_clear_attachments(&g_app)
 		}
 
-		// 3. Floating preview over chat (expanded + collapsed)
-		for collapsed in ([2]bool{false, true}) {
-			W, H :: f32(1040), f32(620)
-			g_app.agent_count = 2
-			g_app.agents[0] = Agent_Thread{kind = .Chat, group = 0, term_slot = -1, browser_slot = -1, note_slot = -1}
-			g_app.agents[0].id_len = copy(g_app.agents[0].id_buf[:], "chat-demo")
-			g_app.agents[1] = Agent_Thread{kind = .Browser, group = 0, term_slot = -1, browser_slot = 0, note_slot = -1}
-			g_app.agents[1].id_len = copy(g_app.agents[1].id_buf[:], "browser-demo")
-			g_app.browser_used[0] = true
-			browser_tab_init(&g_app.browsers[0], "http://localhost:3000/settings")
-			g_app.browsers[0].title_len = copy(g_app.browsers[0].title_buf[:], "localhost:3000/settings")
-			g_app.browsers[0].native_slot = -1 // draw mock content cleanly inside card
-
-			g_browser_float = Browser_Float_State{
-				active    = true,
-				collapsed = collapsed,
-				width     = 420,
-				height    = 320,
-			}
-			browser_float_set_ids(&g_browser_float, "browser-demo", "chat-demo")
-
-			dl := Draw_List{quads = quads, cap = qcap, clip = Rect{0, 0, W, H}}
-			draw_rect(&dl, Rect{0, 0, W, H}, bg, 0)
-			sheet := Rect{16, 16, W - 32, H - 32}
-			draw_surface(&dl, sheet, 1, 14.0, &th, 0)
-
-			// Chat conversation + composer behind the floating preview
-			col_x := sheet.x + 88.0
-			col_w := min(680.0, sheet.w - 176.0)
-			ub := Rect{col_x + col_w - 340, sheet.y + 36, 340, 42}
-			draw_surface(&dl, ub, 2, 16.0, &th, 0)
-			draw_text_centered_y(&dl, "Update the settings form and preview it.", ub.x + 14, ub, sm.body_pt, th.text, .Regular)
-
-			draw_text(&dl, "Updated the notification row spacing and primary button alignment.", col_x, sheet.y + 114, sm.body_pt, th.text, .Regular)
-			draw_text(&dl, "Opened a floating preview of localhost:3000/settings so you can inspect it", col_x, sheet.y + 138, sm.body_pt, th.text_secondary, .Regular)
-			draw_text(&dl, "without leaving the thread.", col_x, sheet.y + 160, sm.body_pt, th.text_secondary, .Regular)
-
-			field_clear(&g_app.composer_field)
-			comp_h := composer_desired_height(&g_app.composer_field, col_w, false, 0)
-			comp_r := Rect{col_x, sheet.y + sheet.h - comp_h - 18.0, col_w, comp_h}
-			ime: [4]f32
-			_, _, _, _ = draw_ff_input_message(&dl, comp_r, &g_app.composer_field, "Reply...", "Claude Opus 4", 0, false, false, false, 1.0, &th, .Default, -1, -1, false, &ime)
-
-			chat_bounds := Rect{sheet.x, sheet.y + 20.0, sheet.w, comp_r.y - (sheet.y + 20.0) - 8.0}
-			vis_slots := [4]i32{-1, -1, -1, -1}
-			vis_n := 0
-			// Hover top-left resize handle when expanded to show the subtle corner grip
-			g_preview := browser_float_compute_geom(chat_bounds, 420, 320, collapsed)
-			hmx := collapsed ? f32(-1) : (g_preview.resize_r.x + 6.0)
-			hmy := collapsed ? f32(-1) : (g_preview.resize_r.y + 6.0)
-			browser_float_draw(&dl, &g_app, chat_bounds, "chat-demo", true, -1, false, false, false, false, false, &th, sm, hmx, hmy, &vis_slots, &vis_n)
-			if !collapsed {
-				bp_draw_mock_page(&dl, g_browser_float.geom.webview_r, &th, true, 10.0)
-			}
-
-			suffix := collapsed ? "collapsed" : "expanded"
-			path := fmt.tprintf("%s/browser-float-%s-%s.png", BROWSER_POLISH_PNG_OUT, suffix, tv.name)
-			testing.expect(t, diri_os_headless_render_png(strings.clone_to_cstring(path, context.temp_allocator), dl.count, W, H, &bg[0]), path)
-		}
-
-		// 4. Browser new-tab detected local dev servers with hover Stop button
+		// 3. Browser new-tab detected local dev servers with hover Stop button
 		{
 			W, H :: f32(880), f32(460)
 			g_bsug = {}

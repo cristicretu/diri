@@ -1083,8 +1083,7 @@ UI_Icon :: enum i32 {
 	Viewport_Mobile = 94,
 	Viewport_Tablet = 95,
 	Rotate_Cw       = 96,
-	Float_Preview   = 97,
-	Stop_Square     = 98,
+	Stop_Square     = 97,
 }
 
 draw_ui_icon :: proc(dl: ^Draw_List, icon: UI_Icon, cx, cy, size_pt: f32, color: Color) {

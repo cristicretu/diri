@@ -792,15 +792,7 @@ static void draw_cg_ui_icon(CGContextRef ctx, int32_t icon_id, CGFloat s) {
             draw_svg_stroke_paths(ctx, s, p, 2, 1.9);
             break;
         }
-        case 97: { // PictureInPicture2 (lucide geometry): Float preview over chat
-            static const char *const p[] = {
-                "M21 9V6a2 2 0 0 0-2-2H4a2 2 0 0 0-2 2v10c0 1.1.9 2 2 2h4",
-                "M14 13h6a2 2 0 0 1 2 2v4a2 2 0 0 1-2 2h-6a2 2 0 0 1-2-2v-4a2 2 0 0 1 2-2z"
-            };
-            draw_svg_stroke_paths(ctx, s, p, 2, 1.9);
-            break;
-        }
-        case 98: { // Square (lucide geometry): Stop running dev server
+        case 97: { // Square (lucide geometry): Stop running dev server
             static const char *const p[] = {
                 "M6 6h12a1 1 0 0 1 1 1v10a1 1 0 0 1-1 1H6a1 1 0 0 1-1-1V7a1 1 0 0 1 1-1z"
             };

@@ -281,7 +281,6 @@ tips_browser :: proc(geom: Browser_Toolbar_Geom, loading, blocked: bool) {
 	if geom.region_r.w > 0 do tip(geom.region_r, "Annotate region", "", 411, blocked)
 	if geom.vp_r.w > 0 do tip(geom.vp_r, "Viewport", "", 412, blocked)
 	if geom.rotate_r.w > 0 do tip(geom.rotate_r, "Rotate viewport", "", 413, blocked)
-	if geom.float_r.w > 0 do tip(geom.float_r, "Float preview", "", 414, blocked)
 	tip(geom.ext_r, tip_tr(.Tip_Open_External), "", 0, blocked)
 }
 

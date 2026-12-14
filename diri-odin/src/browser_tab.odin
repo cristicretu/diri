@@ -358,7 +358,6 @@ Browser_Toolbar_Geom :: struct {
 	region_r:  Rect,
 	vp_r:      Rect,
 	rotate_r:  Rect,
-	float_r:   Rect,
 	ext_r:     Rect,
 	webview_r: Rect,
 	page_r:    Rect, // active viewport frame inside webview_r (Fill == webview_r; Mobile/Tablet centered)
@@ -376,7 +375,6 @@ Browser_Toolbar_Action :: enum {
 	Annotate_Region,
 	Open_Viewport_Menu,
 	Rotate_Viewport,
-	Float_Preview,
 	Open_External,
 	Open_Suggestion, // bt.sug[bt.sug_sel] on the new-tab page (browser_newtab.odin)
 	Stop_Server,     // stop bt.sug[bt.sug_sel].pid on the new-tab page (browser_newtab.odin)
@@ -414,7 +412,6 @@ compute_browser_toolbar_geom :: proc(pane_vp: Rect, tier: Size_Tier = .Default, 
 		return Rect{cand, btn_y, btn_sz, btn_sz}
 	}
 
-	g.float_r = alloc_right(&rx, x, min_url_w, btn_sz, btn_gap, btn_y)
 	if show_rotate {
 		g.rotate_r = alloc_right(&rx, x, min_url_w, btn_sz, btn_gap, btn_y)
 	}
@@ -471,9 +468,6 @@ browser_toolbar_hit_test :: proc(g: Browser_Toolbar_Geom, bt: ^Browser_Tab_State
 		if bt == nil || bt.vp_preset == .Fill do return .None
 		return .Rotate_Viewport
 	}
-	if g.float_r.w > 0 && rect_contains(g.float_r, mx, my) {
-		return .Float_Preview
-	}
 	if rect_contains(g.ext_r, mx, my) {
 		if empty do return .None
 		return .Open_External
@@ -490,8 +484,7 @@ browser_toolbar_cursor :: proc(g: Browser_Toolbar_Geom, bt: ^Browser_Tab_State, 
 	if (g.pick_r.w > 0 && rect_contains(g.pick_r, mx, my)) ||
 	   (g.region_r.w > 0 && rect_contains(g.region_r, mx, my)) ||
 	   (g.vp_r.w > 0 && rect_contains(g.vp_r, mx, my)) ||
-	   (g.rotate_r.w > 0 && rect_contains(g.rotate_r, mx, my)) ||
-	   (g.float_r.w > 0 && rect_contains(g.float_r, mx, my)) {
+	   (g.rotate_r.w > 0 && rect_contains(g.rotate_r, mx, my)) {
 		return .Pointer
 	}
 	return .Arrow
@@ -745,13 +738,12 @@ draw_browser_toolbar :: proc(
 		}
 	}
 
-	// Right controls: Pick element, Annotate region, Viewport preset (+ Rotate), Float preview, Open external
+	// Right controls: Pick element, Annotate region, Viewport preset (+ Rotate), Open external
 	has_page := bt != nil && browser_tab_shows_page(bt)
 	pick_hov := !blocked && geom.pick_r.w > 0 && rect_contains(geom.pick_r, mx, my)
 	reg_hov := !blocked && geom.region_r.w > 0 && rect_contains(geom.region_r, mx, my)
 	vp_hov := !blocked && geom.vp_r.w > 0 && rect_contains(geom.vp_r, mx, my)
 	rot_hov := !blocked && geom.rotate_r.w > 0 && rect_contains(geom.rotate_r, mx, my)
-	flt_hov := !blocked && geom.float_r.w > 0 && rect_contains(geom.float_r, mx, my)
 
 	draw_browser_nav_btn(dl, geom.pick_r, i32(UI_Icon.Pick_Element), has_page, pick_hov, th, 13.0, bt != nil && bt.pick_mode == .Element)
 	draw_browser_nav_btn(dl, geom.region_r, i32(UI_Icon.Annotate_Region), has_page, reg_hov, th, 13.0, bt != nil && bt.pick_mode == .Region)
@@ -760,7 +752,6 @@ draw_browser_toolbar :: proc(
 	if geom.rotate_r.w > 0 {
 		draw_browser_nav_btn(dl, geom.rotate_r, i32(UI_Icon.Rotate_Cw), show_rotate, rot_hov, th, 12.5, bt != nil && bt.vp_landscape)
 	}
-	draw_browser_nav_btn(dl, geom.float_r, i32(UI_Icon.Float_Preview), true, flt_hov, th, 13.0)
 	draw_browser_nav_btn(dl, geom.ext_r, BROWSER_ICON_EXTERNAL, len(cur_url) > 0, ext_hov, th, 13.0)
 
 	// Backdrop under the page (no white flash while loading), framed viewport, plus new-tab / error pages.

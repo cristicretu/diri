@@ -1836,11 +1836,6 @@ browser_apply_toolbar_action :: proc(app: ^App_State, bt: ^Browser_Tab_State, ac
 		if bt.vp_preset != .Fill {
 			bt.vp_landscape = !bt.vp_landscape
 		}
-	case .Float_Preview:
-		browser_picker_stop(bt)
-		if bidx := browser_agent_index_for_tab(app, bt); bidx >= 0 {
-			_ = browser_float_toggle_from_tab(app, bidx)
-		}
 	case .Open_External:
 		u := browser_tab_url(bt)
 		if len(u) > 0 {
@@ -1960,12 +1955,7 @@ app_sync_pending_daemon_split :: proc(app: ^App_State) {
 			new_idx = create_note_session(app, gidx, nid, len(title) > 0 ? title : "Untitled note", true)
 		}
 		resolved_anc := find_agent_idx_by_id(app, anc_id)
-		if new_idx >= 0 && kind == "browser" && split_s == "float" {
-			host_idx := (resolved_anc >= 0 && resolved_anc != new_idx && app.agents[resolved_anc].kind == .Chat) ? resolved_anc : browser_float_pick_host_chat(app, new_idx)
-			if host_idx >= 0 {
-				_ = browser_float_open(app, new_idx, host_idx)
-			}
-		} else if new_idx >= 0 && len(split_s) > 0 && split_s != "none" && resolved_anc >= 0 && resolved_anc != new_idx {
+		if new_idx >= 0 && len(split_s) > 0 && split_s != "none" && resolved_anc >= 0 && resolved_anc != new_idx {
 			app.active_agent = resolved_anc
 			side: Split_Drop_Side = (split_s == "left") ? .Left : .Right
 			_ = split_add_session(app, new_idx, side)
@@ -4699,9 +4689,6 @@ app_frame :: proc "c" (
 				}
 			}
 
-			if browser_float_mouse_move(chat_vp, ev.x, ev.y) {
-				continue
-			}
 			if g_app.msg_scroller.scrubbing && !is_home && !active_no_composer {
 				_ = msg_scroller_handle_event(&g_app.msg_scroller, ev, chat_vp, &g_app.chat_scroll, &g_app.auto_scroll_chat, g_app.beh.overlay_count > 0)
 				continue
@@ -4902,7 +4889,6 @@ app_frame :: proc "c" (
 				g_app.resizing_sidebar = false
 				persist_prefs_to_daemon(&g_app)
 			}
-			_ = browser_float_mouse_up(&g_browser_float)
 			g_app.split_vis.resizing_div = -1
 			g_app.msg_scroller.scrubbing = false
 			scroll_area_pointer_up(&g_app.sidebar_scroll)
@@ -6202,9 +6188,6 @@ app_frame :: proc "c" (
 				}
 				if handled_split_hdr do continue
 			}
-			if !is_home && !active_no_composer && active_si < 0 && browser_float_mouse_down(&g_app, ev.x, ev.y) {
-				continue
-			}
 			if !is_home && !active_no_composer && active_si < 0 && cua_computer_click(&g_app, active_tid, ev.x, ev.y) {
 				continue
 			}
@@ -6942,7 +6925,6 @@ app_frame :: proc "c" (
 			}
 		}
 	}
-	if fc, fon := browser_float_cursor(&g_browser_float, mx, my, blocked); fon do cursor = fc
 	if wk, on := whats_new_cursor(mx, my); on do cursor = wk // whats_new.odin
 	if ck, on := canvas_cursor(mx, my); on && !blocked do cursor = ck // canvas.odin
 	diri_os_set_cursor(i32(cursor))
@@ -7745,12 +7727,6 @@ app_frame :: proc "c" (
 				comp_vp := Rect{comp_pane_r.x, sheet.y + hdr_h + 1.0, comp_pane_r.w, max(0, sheet.h - hdr_h - 1.0)}
 				anim |= cua_computer_draw_pane(&dl, &th, active_tid, comp_vp, mx, my, blocked)
 			}
-			// Floating browser preview over hosting chat (browser_polish.odin)
-			browser_float_draw(
-				&dl, &g_app, chat_vp, active_tid, !is_home && !active_no_composer,
-				active_si, is_home, sched_on, canvas_on, blocked, browser_obscured,
-				&th, sm, mx, my, &vis_browser_slots, &vis_browser_n,
-			)
 			}
 		}
 	}
