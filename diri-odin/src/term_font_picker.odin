@@ -8,7 +8,7 @@ import "core:strings"
 // When the search box is empty the list shows System followed by installed monospace and Nerd Fonts;
 // typing searches every installed font family so custom fonts without isFixedPitch are always reachable.
 
-ID_TERM_FONT_MENU   :: Widget_Id(123)
+ID_TERM_FONT_MENU   :: Widget_Id(124)
 ID_TERM_FONT_FILTER :: Widget_Id(192)
 
 TFP_W          :: f32(280)
