@@ -13,7 +13,7 @@ import "core:time"
 PASTE_MAX            :: 16 << 20
 PASTE_CHIP_THRESHOLD :: 32 * 1024 // 32 KiB (32,768 bytes)
 PASTE_CHIP_CAP       :: 8
-PASTE_CHIP_H         :: f32(28.0)
+PASTE_CHIP_H         :: f32(24.0) // Fluid Functionalism ComboboxChip h-6
 PASTE_CHIP_GAP       :: f32(6.0)
 PASTE_PREVIEW_H      :: f32(112.0)
 PASTE_PREVIEW_BYTES  :: 2048
@@ -238,8 +238,8 @@ composer_paste_chips_click :: proc(app: ^App_State, x, y: f32) -> bool {
 
 @(private = "file")
 paste_chip_width :: proc(c: ^Composer_Paste_Chip, max_w: f32) -> f32 {
-	tw := measure_text(paste_chip_label(c), 11.5, .Regular)
-	return clamp(tw + 68.0, 120.0, max(120.0, max_w))
+	tw := measure_text(paste_chip_label(c), 12.0, .Regular)
+	return clamp(tw + 74.0, 124.0, max(124.0, max_w))
 }
 
 composer_paste_chips_area_h :: proc(comp_w: f32) -> f32 {
@@ -282,22 +282,27 @@ composer_paste_chips_draw :: proc(dl: ^Draw_List, box: Rect, y_off: f32, th: ^Th
 		pr := Rect{ax, ay, pw, PASTE_CHIP_H}
 		g_paste_chips.pill_r[i] = pr
 		expanded := g_paste_chips.open1 == i + 1
+		// Concentric circular × remove button (size-5 = 20pt inside h-6 = 24pt pill, pr-0.5 = 2pt inset).
+		btn_d := PASTE_CHIP_H - 4.0
+		xr := Rect{pr.x + pr.w - 2.0 - btn_d, pr.y + 2.0, btn_d, btn_d}
+		g_paste_chips.x_r[i] = xr
 		p_hov := !blocked && rect_contains(pr, mx, my)
-		fill := expanded ? th.active_fill : (p_hov ? th.hover_fill : th.surfaces[1])
-		draw_rect(dl, pr, fill, 9.0, th.border, 1.0)
+		x_hov := !blocked && rect_contains(xr, mx, my)
+		// Fluid Functionalism ComboboxChip (preset=bb1CK): borderless soft bg-hover full capsule.
+		base_fill := th.dark ? Color{1, 1, 1, 0.085} : Color{0, 0, 0, 0.058}
+		hov_fill := th.dark ? Color{1, 1, 1, 0.12} : Color{0, 0, 0, 0.085}
+		fill := expanded ? th.active_fill : (p_hov && !x_hov ? hov_fill : base_fill)
+		draw_rect(dl, pr, fill, PASTE_CHIP_H * 0.5)
 		mid_y := pr.y + pr.h * 0.5
-		draw_ui_icon(dl, .File_06, pr.x + 13.0, mid_y, 12.0, th.text_muted)
-		draw_text_ellipsized(dl, paste_chip_label(c), pr.x + 24.0, pr, max(20.0, pr.w - 62.0), 11.5, th.text_secondary, .Regular)
+		draw_ui_icon(dl, .File_06, pr.x + 15.0, mid_y, 11.5, th.text_muted)
+		draw_text_ellipsized(dl, paste_chip_label(c), pr.x + 26.0, pr, max(20.0, pr.w - 68.0), 12.0, th.text, .Regular)
 
 		// Chevron indicates collapsible preview.
-		draw_chevron_down(dl, pr.x + pr.w - 29.0, mid_y, p_hov ? th.text : th.text_muted, expanded)
+		draw_chevron_down(dl, xr.x - 10.0, mid_y, p_hov && !x_hov ? th.text : th.text_muted, expanded)
 
 		// Close × button.
-		xr := Rect{pr.x + pr.w - 20.0, pr.y + (pr.h - 16.0) * 0.5, 16.0, 16.0}
-		g_paste_chips.x_r[i] = xr
-		x_hov := !blocked && rect_contains(xr, mx, my)
-		if x_hov do draw_rect(dl, xr, th.hover_fill, 8.0)
-		draw_ui_icon(dl, .X_Close, xr.x + 8.0, xr.y + 8.0, 9.0, x_hov ? th.text : th.text_muted)
+		if x_hov do draw_rect(dl, xr, th.active_fill, btn_d * 0.5)
+		draw_ui_icon(dl, .X_Close, xr.x + btn_d * 0.5, xr.y + btn_d * 0.5, 9.5, x_hov ? th.text : th.text_muted)
 
 		ax += pw + PASTE_CHIP_GAP
 	}

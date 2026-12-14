@@ -400,7 +400,7 @@ composer_index_at_point :: proc(f: ^Text_Field, r: Rect, x, y: f32) -> int {
 	txt := field_str(f)
 	if len(txt) == 0 do return 0
 	lines := make([dynamic]Composer_Wrapped_Line, 0, 16, context.temp_allocator)
-	composer_wrap_lines(txt, composer_wrap_w(r.w), COMPOSER_FONT_PT, &lines)
+	composer_wrap_lines_for_field(f, txt, composer_wrap_w(r.w), COMPOSER_FONT_PT, &lines)
 	li := clamp(int((y - r.y + f.scroll_y) / COMPOSER_LINE_H), 0, len(lines) - 1)
 	ln := lines[li]
 	if y < r.y - f.scroll_y do return 0
@@ -411,7 +411,7 @@ composer_index_at_point :: proc(f: ^Text_Field, r: Rect, x, y: f32) -> int {
 	for i < ln.end {
 		n := i + 1
 		for n < ln.end && (txt[n] & 0xC0) == 0x80 do n += 1
-		w := measure_text(txt[ln.start:n], COMPOSER_FONT_PT, .Regular)
+		w := composer_line_x_at(f, txt, ln.start, n, COMPOSER_FONT_PT)
 		if lx < (prev_w + w) * 0.5 do return i
 		prev_w = w
 		i = n

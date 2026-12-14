@@ -3,6 +3,7 @@ package diri
 import "base:runtime"
 import "core:os"
 import "core:strings"
+import "core:unicode/utf8"
 
 // ── Inline @mention tokens: agents and files ─────────────────────────────────
 // A mention is stored as plain text ("@Neon", "@src/main.odin"), so copy, paste, undo and the
@@ -30,7 +31,13 @@ Mention_Token :: struct {
 	model:      Model_Spec, // .Agent only
 }
 
-MENTION_PILL_PAD_X :: f32(3.0)
+MENTION_PILL_PAD_X    :: f32(3.0)
+MENTION_PILL_GAP_X    :: f32(2.0) // outer breathing room before/after an inline pill
+MENTION_PILL_PAD_L    :: f32(8.0) // Fluid ComboboxChip pl-2
+MENTION_PILL_PAD_R    :: f32(9.5) // symmetric right pad when no × button (sent bubbles)
+MENTION_PILL_ICON_GAP :: f32(5.0) // space between leading icon and caption text
+MENTION_PILL_X_GAP    :: f32(3.0) // space between caption text and trailing circular ×
+MENTION_PILL_X_INSET  :: f32(2.0) // concentric inset for circular × inside capsule (pr-0.5)
 
 @(private = "file")
 mt_boundary_before :: proc(b: u8) -> bool {
@@ -342,50 +349,312 @@ composer_mention_token_click :: proc(app: ^App_State, x, y: f32) -> bool {
 	return false
 }
 
-// ── Pill drawing ─────────────────────────────────────────────────────────────
+// ── Pill drawing (Fluid Functionalism ComboboxChips pill preset: borderless bg-hover capsule) ─
+
+mention_pill_font_pt :: proc(body_pt: f32) -> f32 {
+	return max(11.5, body_pt - 2.5)
+}
+
+mention_pill_height :: proc(line_h, body_pt: f32) -> f32 {
+	if line_h > 0 do return min(line_h - 1.0, max(21.0, body_pt + 7.0))
+	return max(22.0, body_pt + 7.0)
+}
+
+// Human-friendly caption label inside a pill (threads drop slug hyphens; PRs keep "#123").
+mention_pill_display_text :: proc(full: string, t: Mention_Token, allocator := context.temp_allocator) -> string {
+	s := clamp(t.start, 0, len(full))
+	e := clamp(t.end, s, len(full))
+	if e <= s do return ""
+	raw := full[s:e]
+	switch t.kind {
+	case .PR:
+		return raw // "#1290"
+	case .Thread:
+		if chip := composer_context_find_token(raw); chip != nil && len(chip.label) > 0 {
+			// Keep inline chips scannable: up to ~28 bytes on a word boundary.
+			lbl := chip.label
+			if len(lbl) <= 28 do return lbl
+			cut := utf8_prefix_len(lbl, 27)
+			if sp := strings.last_index_byte(lbl[:cut], ' '); sp >= 12 do cut = sp
+			return strings.concatenate({lbl[:cut], "…"}, allocator)
+		}
+		body := len(raw) > 1 ? raw[1:] : raw
+		if strings.index_byte(body, '-') >= 0 {
+			out, _ := strings.replace_all(body, "-", " ", allocator)
+			return out
+		}
+		return body
+	case .Project:
+		if chip := composer_context_find_token(raw); chip != nil && len(chip.label) > 0 {
+			return chip.label
+		}
+		return len(raw) > 1 ? raw[1:] : raw
+	case .File, .Agent:
+		return len(raw) > 1 ? raw[1:] : raw
+	}
+	return len(raw) > 1 ? raw[1:] : raw
+}
+
+Mention_Pill_Metrics :: struct {
+	pill_w:  f32, // capsule width (excluding outer MENTION_PILL_GAP_X on each side)
+	advance: f32, // total inline advance = pill_w + MENTION_PILL_GAP_X * 2
+	h:       f32, // capsule height
+	chip_pt: f32, // Fluid caption font size
+	icon_sz: f32, // leading icon size
+	btn_d:   f32, // concentric circular × button diameter (0 when with_close == false)
+	text_w:  f32, // measured caption label width
+}
+
+mention_pill_measure :: proc(full: string, t: Mention_Token, body_pt: f32, style: Font_Style, with_close: bool, line_h: f32 = 0) -> Mention_Pill_Metrics {
+	chip_pt := mention_pill_font_pt(body_pt)
+	h := mention_pill_height(line_h, body_pt)
+	icon_sz := clamp(chip_pt * 0.92, 11.0, 12.5)
+	lbl := mention_pill_display_text(full, t, context.temp_allocator)
+	tw := measure_text(lbl, chip_pt, style)
+	btn_d := with_close ? max(16.0, h - MENTION_PILL_X_INSET * 2.0) : f32(0)
+	right_w := with_close ? (MENTION_PILL_X_GAP + btn_d + MENTION_PILL_X_INSET) : MENTION_PILL_PAD_R
+	pill_w := MENTION_PILL_PAD_L + icon_sz + MENTION_PILL_ICON_GAP + tw + right_w
+	return Mention_Pill_Metrics{
+		pill_w  = pill_w,
+		advance = pill_w + MENTION_PILL_GAP_X * 2.0,
+		h       = h,
+		chip_pt = chip_pt,
+		icon_sz = icon_sz,
+		btn_d   = btn_d,
+		text_w  = tw,
+	}
+}
+
+// Visual x-offset from the start of wrapped line [ls, le) to byte index `pos`, using true
+// Fluid pill widths for committed inline tokens in the composer. Zero overhead when no tokens.
+composer_line_x_at :: proc(f: ^Text_Field, full: string, ls, pos: int, pt: f32) -> f32 {
+	if pos <= ls do return 0
+	if f != &g_app.composer_field || f.marked_len > 0 || len(full) != f.len {
+		return measure_text(full[ls:pos], pt, .Regular)
+	}
+	toks := composer_mention_tokens(f)
+	if len(toks) == 0 do return measure_text(full[ls:pos], pt, .Regular)
+	x: f32 = 0
+	p := ls
+	for t in toks {
+		if t.end <= ls do continue
+		if t.start >= pos do break
+		if t.start > p {
+			x += measure_text(full[p:t.start], pt, .Regular)
+		}
+		m := mention_pill_measure(full, t, pt, .Regular, true, COMPOSER_LINE_H)
+		if pos >= t.end {
+			x += m.advance
+			p = t.end
+		} else {
+			// Caret/query inside token (should snap out, but interpolate cleanly just in case).
+			frac := f32(pos - t.start) / f32(max(1, t.end - t.start))
+			return x + m.advance * frac
+		}
+	}
+	if pos > p do x += measure_text(full[p:pos], pt, .Regular)
+	return x
+}
+
+// Wraps composer text while respecting true visual widths of inline Fluid pill tokens (never
+// splitting a pill across lines). Falls back directly to `composer_wrap_lines` when there are
+// no committed mention tokens.
+composer_wrap_lines_for_field :: proc(f: ^Text_Field, full: string, max_w, pt: f32, out: ^[dynamic]Composer_Wrapped_Line) {
+	if f != &g_app.composer_field || f.marked_len > 0 || len(full) != f.len {
+		composer_wrap_lines(full, max_w, pt, out)
+		return
+	}
+	toks := composer_mention_tokens(f)
+	if len(toks) == 0 {
+		composer_wrap_lines(full, max_w, pt, out)
+		return
+	}
+	clear(out)
+	if len(full) == 0 {
+		append(out, Composer_Wrapped_Line{0, 0})
+		return
+	}
+	avail := max(40.0, max_w)
+	n := len(full)
+	ti := 0
+	pos := 0
+	for pos <= n {
+		nl := pos
+		for nl < n && full[nl] != '\n' do nl += 1
+		if pos == nl {
+			append(out, Composer_Wrapped_Line{pos, pos})
+		} else {
+			cur := pos
+			for cur < nl {
+				for ti < len(toks) && toks[ti].end <= cur do ti += 1
+				line_x: f32 = 0
+				p := cur
+				last_sp := -1
+				k := ti
+				for p < nl {
+					// Keep committed token atomic on one line.
+					if k < len(toks) && toks[k].start == p && toks[k].end <= nl {
+						m := mention_pill_measure(full, toks[k], pt, .Regular, true, COMPOSER_LINE_H)
+						if line_x > 0 && line_x + m.advance > avail {
+							break
+						}
+						line_x += m.advance
+						p = toks[k].end
+						k += 1
+						continue
+					}
+					if full[p] == ' ' || full[p] == '\t' {
+						sw := measure_text(full[p:p + 1], pt, .Regular)
+						if line_x > 0 && line_x + sw > avail {
+							break
+						}
+						last_sp = p
+						line_x += sw
+						p += 1
+						continue
+					}
+					// Plain run up to next whitespace or next token start.
+					e := p + 1
+					for e < nl && full[e] != ' ' && full[e] != '\t' {
+						if k < len(toks) && e == toks[k].start do break
+						e += 1
+					}
+					rw := measure_text(full[p:e], pt, .Regular)
+					if line_x + rw <= avail {
+						line_x += rw
+						p = e
+						continue
+					}
+					if last_sp >= cur {
+						break
+					}
+					// Single word wider than avail: fit prefix by runes.
+					fit, _ := text_fit_prefix(full[p:e], max(1.0, avail - line_x), pt, .Regular)
+					if fit <= 0 && line_x == 0 {
+						_, step := utf8.decode_rune_in_string(full[p:e])
+						fit = max(1, step)
+					}
+					p += fit
+					break
+				}
+				if p >= nl {
+					append(out, Composer_Wrapped_Line{cur, nl})
+					cur = nl
+					break
+				}
+				if last_sp > cur {
+					append(out, Composer_Wrapped_Line{cur, last_sp})
+					cur = last_sp + 1
+				} else {
+					if p == cur {
+						if k < len(toks) && toks[k].start == cur && toks[k].end <= nl {
+							p = toks[k].end
+						} else {
+							_, step := utf8.decode_rune_in_string(full[cur:nl])
+							p = cur + max(1, step)
+						}
+					}
+					append(out, Composer_Wrapped_Line{cur, p})
+					cur = p
+				}
+			}
+		}
+		if nl < n {
+			pos = nl + 1
+			if pos == n {
+				append(out, Composer_Wrapped_Line{pos, pos})
+				break
+			}
+		} else {
+			break
+		}
+	}
+}
 
 @(private = "file")
-mt_pill_colors :: proc(t: Mention_Token, th: ^Theme) -> (bg, border, icon: Color) {
+mt_pill_colors :: proc(t: Mention_Token, th: ^Theme, hovered := false) -> (bg, icon: Color) {
 	if t.kind != .Agent {
-		bg = th.dark ? Color{1, 1, 1, 0.07} : Color{0, 0, 0, 0.05}
-		border = th.dark ? Color{1, 1, 1, 0.10} : Color{0, 0, 0, 0.08}
-		icon = th.text_secondary
+		// Fluid Functionalism ComboboxChip: borderless soft bg-hover capsule (no 1px border).
+		if th.dark {
+			bg = hovered ? Color{1, 1, 1, 0.12} : Color{1, 1, 1, 0.085}
+		} else {
+			bg = hovered ? Color{0, 0, 0, 0.085} : Color{0, 0, 0, 0.058}
+		}
+		icon = th.text_muted
 		return
 	}
-	b, bd, _, lc := mention_pill_colors(t.model.logo_id, th)
-	b[3] *= 0.75
-	bd[3] *= 0.6
-	return b, bd, lc
+	b, _, _, lc := mention_pill_colors(t.model.logo_id, th)
+	b[3] *= hovered ? 1.05 : 0.80
+	return b, lc
 }
 
-// The pill behind a token spanning [x0, x1] of a line whose box is `line_box`. Height stays
-// inside the line box; padding goes outward. `with_icon` draws the logo in the "@"/"#" slot.
-draw_mention_pill :: proc(dl: ^Draw_List, t: Mention_Token, x0, x1, at_w: f32, line_box: Rect, pt: f32, th: ^Theme, with_icon: bool, round_l := true, round_r := true, show_close := false) {
-	h := min(line_box.h - 2.0, pt + 6.0)
-	cy := line_box.y + line_box.h * 0.5 + pt * 0.03 // the optical centre draw_text_centered_y uses for x-height
-	r := Rect{x0 - MENTION_PILL_PAD_X, cy - h * 0.5, (x1 - x0) + MENTION_PILL_PAD_X * 2.0, h}
-	if !round_l { r.x += MENTION_PILL_PAD_X; r.w -= MENTION_PILL_PAD_X }
-	if !round_r do r.w -= MENTION_PILL_PAD_X
-	bg, bd, ic := mt_pill_colors(t, th)
-	draw_rect(dl, r, bg, min(6.0, h * 0.5), bd, 1.0)
-	if !with_icon do return
-	isz := min(at_w, pt * 0.8)
-	icx := x0 + at_w * 0.5
-	if show_close {
-		draw_ui_icon(dl, .X_Close, icx, cy, isz * 0.9, th.text)
-		return
+// Draws one complete Fluid Functionalism capsule pill (`preset=bb1CK`: rounded-full, borderless
+// bg-hover fill, leading muted icon + breathing room, caption label, and optional concentric
+// circular × remove button on the right endcap).
+draw_fluid_mention_chip :: proc(
+	dl: ^Draw_List,
+	full: string,
+	t: Mention_Token,
+	slot_x: f32,
+	line_box: Rect,
+	body_pt: f32,
+	text_col: Color,
+	style: Font_Style,
+	th: ^Theme,
+	with_close: bool,
+	mx: f32 = -1e9,
+	my: f32 = -1e9,
+	gap_l: f32 = MENTION_PILL_GAP_X,
+) -> (pill_r, x_r: Rect) {
+	m := mention_pill_measure(full, t, body_pt, style, with_close, line_box.h)
+	cy := line_box.y + line_box.h * 0.5 + body_pt * 0.02
+	pill_r = Rect{slot_x + gap_l, cy - m.h * 0.5, m.pill_w, m.h}
+	rad := m.h * 0.5
+
+	if with_close {
+		x_r = Rect{
+			pill_r.x + pill_r.w - MENTION_PILL_X_INSET - m.btn_d,
+			pill_r.y + (pill_r.h - m.btn_d) * 0.5,
+			m.btn_d,
+			m.btn_d,
+		}
 	}
+	pill_hov := with_close && rect_contains(pill_r, mx, my)
+	x_hov := with_close && rect_contains(x_r, mx, my)
+
+	bg, ic := mt_pill_colors(t, th, pill_hov && !x_hov)
+	draw_rect(dl, pill_r, bg, rad)
+
+	// Leading icon with clean Fluid pl-2 left inset.
+	icx := pill_r.x + MENTION_PILL_PAD_L + m.icon_sz * 0.5
 	switch t.kind {
-	case .File:    draw_ui_icon(dl, .File_06, icx, cy, isz, ic)
-	case .Thread:  draw_ui_icon(dl, .Message_Chat_Circle, icx, cy, isz, ic)
-	case .Project: draw_ui_icon(dl, .Folder, icx, cy, isz, ic)
-	case .PR:      draw_ui_icon(dl, .Git_Branch_02, icx, cy, isz, ic)
-	case .Agent:   draw_agent_logo(dl, t.model.logo_id, icx, cy, isz, ic)
+	case .File:    draw_ui_icon(dl, .File_06, icx, cy, m.icon_sz, ic)
+	case .Thread:  draw_ui_icon(dl, .Message_Chat_Circle, icx, cy, m.icon_sz, ic)
+	case .Project: draw_ui_icon(dl, .Folder, icx, cy, m.icon_sz, ic)
+	case .PR:      draw_ui_icon(dl, .Git_Branch_02, icx, cy, m.icon_sz, ic)
+	case .Agent:   draw_agent_logo(dl, t.model.logo_id, icx, cy, m.icon_sz, ic)
 	}
+
+	// Caption label (stepped down from body text, matching Fluid ComboboxChip).
+	lbl := mention_pill_display_text(full, t, context.temp_allocator)
+	lbl_x := pill_r.x + MENTION_PILL_PAD_L + m.icon_sz + MENTION_PILL_ICON_GAP
+	if len(lbl) > 0 {
+		draw_text_centered_y(dl, lbl, lbl_x, pill_r, m.chip_pt, text_col, style)
+	}
+
+	// Trailing concentric circular × remove button (exact Fluid preset=bb1CK ChipRemove).
+	if with_close {
+		if x_hov {
+			draw_rect(dl, x_r, th.active_fill, m.btn_d * 0.5)
+		}
+		x_col := x_hov ? th.text : th.text_muted
+		draw_ui_icon(dl, .X_Close, x_r.x + x_r.w * 0.5, x_r.y + x_r.h * 0.5, 9.5, x_col)
+	}
+	return pill_r, x_r
 }
 
-// Draws one composer line [ls, le) of `full` with any tokens as pills. Returns false (and
-// draws nothing) when the line has no tokens, so the caller draws it the plain way.
+// Draws one composer line [ls, le) of `full` with any tokens as Fluid pill chips. Returns false
+// (and draws nothing) when the line has no tokens, so the caller draws it the plain way.
 composer_draw_line_with_mentions :: proc(dl: ^Draw_List, f: ^Text_Field, full: string, ls, le: int, x: f32, line_box: Rect, pt: f32, col: Color, th: ^Theme) -> bool {
 	if f != &g_app.composer_field || f.marked_len > 0 do return false
 	toks := composer_mention_tokens(f)
@@ -395,45 +664,27 @@ composer_draw_line_with_mentions :: proc(dl: ^Draw_List, f: ^Text_Field, full: s
 		if t.end > ls && t.start < le { any = true; break }
 	}
 	if !any do return false
-	at_w := measure_text("@", pt, .Regular)
-	hash_w := measure_text("#", pt, .Regular)
-	xat :: proc(full: string, ls, p: int, x, pt: f32) -> f32 {
-		return p > ls ? x + measure_text(full[ls:p], pt, .Regular) : x
-	}
-	// Pills first, then the text over them. The input clips at its text edge; a pill's outward
-	// padding may sit in the composer's margin.
-	old_clip := dl.clip
-	if old_clip.w > 0 do dl.clip = Rect{old_clip.x - MENTION_PILL_PAD_X - 1.0, old_clip.y, old_clip.w + MENTION_PILL_PAD_X * 2.0 + 2.0, old_clip.h}
-	defer dl.clip = old_clip
 	mx, my := g_app.mouse_x, g_app.mouse_y
-	for t in toks {
-		if t.end <= ls || t.start >= le do continue
-		s := max(t.start, ls)
-		e := min(t.end, le)
-		px0 := xat(full, ls, s, x, pt)
-		px1 := xat(full, ls, e, x, pt)
-		pw := t.kind == .PR ? hash_w : at_w
-		h := min(line_box.h - 2.0, pt + 6.0)
-		cy := line_box.y + line_box.h * 0.5 + pt * 0.03
-		pill_r := Rect{px0 - MENTION_PILL_PAD_X, cy - h * 0.5, (px1 - px0) + MENTION_PILL_PAD_X * 2.0, h}
-		x_r := Rect{px0 - MENTION_PILL_PAD_X, pill_r.y, pw + MENTION_PILL_PAD_X * 2.0, h}
-		hov := t.start >= ls && rect_contains(pill_r, mx, my)
-		if t.start >= ls && g_mt_hit_n < MT_HIT_CAP {
-			g_mt_hits[g_mt_hit_n] = Mt_Token_Hit{start = t.start, end = t.end, pill_r = pill_r, x_r = x_r}
-			g_mt_hit_n += 1
-		}
-		draw_mention_pill(dl, t, px0, px1, pw, line_box, pt, th, t.start >= ls, t.start >= ls, t.end <= le, hov)
-	}
+	cur_x := x
 	p := ls
 	for t in toks {
 		if t.end <= ls || t.start >= le do continue
-		if t.start > p do draw_text_centered_y(dl, full[p:t.start], xat(full, ls, p, x, pt), line_box, pt, col, .Regular)
-		body := max(t.start + (t.start >= ls ? 1 : 0), ls) // the "@" / "#" is drawn as the icon
-		e := min(t.end, le)
-		if e > body do draw_text_centered_y(dl, full[body:e], xat(full, ls, body, x, pt), line_box, pt, col, .Regular)
-		p = e
+		if t.start > p {
+			seg := full[p:t.start]
+			cur_x += draw_text_centered_y(dl, seg, cur_x, line_box, pt, col, .Regular)
+		}
+		m := mention_pill_measure(full, t, pt, .Regular, true, line_box.h)
+		pill_r, x_r := draw_fluid_mention_chip(dl, full, t, cur_x, line_box, pt, col, .Regular, th, true, mx, my)
+		if g_mt_hit_n < MT_HIT_CAP {
+			g_mt_hits[g_mt_hit_n] = Mt_Token_Hit{start = t.start, end = t.end, pill_r = pill_r, x_r = x_r}
+			g_mt_hit_n += 1
+		}
+		cur_x += m.advance
+		p = min(t.end, le)
 	}
-	if p < le do draw_text_centered_y(dl, full[p:le], xat(full, ls, p, x, pt), line_box, pt, col, .Regular)
+	if p < le {
+		draw_text_centered_y(dl, full[p:le], cur_x, line_box, pt, col, .Regular)
+	}
 	return true
 }
 
@@ -495,7 +746,11 @@ mention_flow_layout :: proc(text: string, toks: []Mention_Token, max_w, pt: f32,
 		for p < j && np < len(pieces) - 1 {
 			if k < len(toks) && toks[k].start == p && toks[k].end <= j {
 				t := toks[k]
-				pieces[np] = Piece{t.start, t.end, k, measure_text(text[t.start:t.end], pt, style) + MENTION_PILL_PAD_X * 2.0}
+				m := mention_pill_measure(text, t, pt, style, false)
+				// Flush with left edge when a bubble/line opens with a pill; symmetric outer gap mid-line.
+				lead := (x == 0 && np == 0) ? f32(0) : MENTION_PILL_GAP_X
+				trail := (t.end < n && text[t.end] != '\n') ? MENTION_PILL_GAP_X : f32(0)
+				pieces[np] = Piece{t.start, t.end, k, m.pill_w + lead + trail}
 				np += 1
 				p = t.end
 				k += 1
@@ -554,27 +809,18 @@ mention_flow_layout :: proc(text: string, toks: []Mention_Token, max_w, pt: f32,
 	return min(used_w, max_w), line + 1
 }
 
-// Draws a laid-out text with token pills at (x, y); line `k` has its box at y + k*line_h.
+// Draws a laid-out text with Fluid capsule pills at (x, y); line `k` has its box at y + k*line_h.
 draw_mention_flow :: proc(dl: ^Draw_List, text: string, toks: []Mention_Token, items: []Mention_Flow_Item, x, y, line_h, pt: f32, col: Color, style: Font_Style, th: ^Theme) {
-	at_w := measure_text("@", pt, style)
-	hash_w := measure_text("#", pt, style)
 	for it in items {
-		if it.tok < 0 do continue
-		box := Rect{x, y + f32(it.line) * line_h, 0, line_h}
-		x0 := x + it.x + MENTION_PILL_PAD_X
-		pw := toks[it.tok].kind == .PR ? hash_w : at_w
-		draw_mention_pill(dl, toks[it.tok], x0, x0 + it.w - MENTION_PILL_PAD_X * 2.0, pw, box, pt, th, true)
-	}
-	for it in items {
-		box := Rect{x + it.x - 1.0, y + f32(it.line) * line_h, it.w + 2.0, line_h}
-		baseline := box.y + line_h * 0.5 + pt * 0.35
-		if it.tok < 0 {
-			if text[it.start] != ' ' && text[it.start] != '\t' do draw_text(dl, text[it.start:it.end], x + it.x, baseline, pt, col, style)
+		box := Rect{x + it.x, y + f32(it.line) * line_h, it.w, line_h}
+		if it.tok >= 0 {
+			lead := it.x <= 0.5 ? f32(0) : MENTION_PILL_GAP_X
+			draw_fluid_mention_chip(dl, text, toks[it.tok], x + it.x, box, pt, col, style, th, false, -1e9, -1e9, lead)
 			continue
 		}
-		pw := toks[it.tok].kind == .PR ? hash_w : at_w
-		body := it.start + 1
-		if it.end > body do draw_text(dl, text[body:it.end], x + it.x + MENTION_PILL_PAD_X + pw, baseline, pt, col, style)
+		if text[it.start] != ' ' && text[it.start] != '\t' {
+			draw_text_centered_y(dl, text[it.start:it.end], x + it.x, box, pt, col, style)
+		}
 	}
 }
 
