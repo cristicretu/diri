@@ -20,6 +20,12 @@ CHAT_PANE_COL_MIN    :: f32(160)
 CHAT_PANE_COL_MARGIN :: f32(18)
 REPLY_INSET          :: f32(26)  // logo slot inside the column: REPLY_GUTTER_DX + half the logo
 REPLY_GUTTER_FIT     :: f32(44)  // lane margin the hanging logo needs (slot + breathing room)
+CHAT_TABLE_EDGE      :: f32(48)  // a wide table may reach this close to the lane's right edge (clear of the prompt rail)
+
+// The room a reply's wide table may take in a lane (words_table_scroll.odin).
+chat_table_room :: proc(lane: Rect) -> Words_Wide {
+	return {left = lane.x + CHAT_COL_MARGIN, right = lane.x + lane.w - CHAT_TABLE_EDGE}
+}
 
 // Centred column of at most `max_w` in a lane, keeping `margin` on both sides.
 chat_lane_column :: proc(lane_x, lane_w, max_w, min_w, margin: f32) -> (col_x, col_w: f32) {
