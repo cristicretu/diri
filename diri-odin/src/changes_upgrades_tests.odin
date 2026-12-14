@@ -375,6 +375,8 @@ test_changes_upgrades_headless_render :: proc(t: ^testing.T) {
 		g_fv.idx_cwd_len = 0
 		g_fv.match_idx = nil
 		g_fv.quote_open = false
+		for k in g_dv.collapsed do delete(k)
+		clear(&g_dv.collapsed)
 		g_dv.mode = .Changes
 		g_dv.scope = .Uncommitted
 		g_dv.cwd_len = 0
@@ -438,6 +440,19 @@ test_changes_upgrades_headless_render :: proc(t: ^testing.T) {
 		_ = diri_os_headless_render_png(p, qc^, 1840, 860, &b[0])
 	}
 
+	// Helper to capture both dark and light themes for a given state.
+	shot_pair :: proc(png, stem: string, quads: [^]Quad, qcap: i32, qc: ^i32, bg: ^[4]f32) {
+		if len(png) == 0 do return
+		nb: [128]u8
+		for _ in 0 ..< 4 do step(quads, qcap, qc, bg)
+		shot(png, fmt.bprintf(nb[:], "%s-dark", stem), quads, qcap, qc, bg)
+		toggle_dark_mode(&g_app)
+		for _ in 0 ..< 8 do step(quads, qcap, qc, bg)
+		shot(png, fmt.bprintf(nb[:], "%s-light", stem), quads, qcap, qc, bg)
+		toggle_dark_mode(&g_app)
+		for _ in 0 ..< 4 do step(quads, qcap, qc, bg)
+	}
+
 	for _ in 0 ..< 12 do step(quads, qcap, &qc, &bg)
 
 	// Open Changes pane, load uncommitted diff & git status synchronously.
@@ -454,36 +469,51 @@ test_changes_upgrades_headless_render :: proc(t: ^testing.T) {
 		diff_cache_install(r)
 	}
 	diff_git_status_load_now(repo)
+	// Simulate an existing remote so Push shows alongside Commit in the action bar.
+	g_dga.status.has_remote = true
 	for _ in 0 ..< 8 do step(quads, qcap, &qc, &bg)
 
-	// 1. Diff Find with ⌘F.
+	// 1. Diff Find with ⌘F + auto-unfold of a collapsed file.
+	g_dv.collapsed[strings.clone("src/util.odin")] = true
+	g_dv.dirty = true
+	for _ in 0 ..< 2 do step(quads, qcap, &qc, &bg)
+	testing.expect(t, g_dv.collapsed["src/util.odin"], "util.odin starts collapsed")
+
 	ev_f := [1]Event{{kind = .Key_Down, key = .F, mods = MOD_CMD}}
 	step(quads, qcap, &qc, &bg, ev_f[:])
 	testing.expect(t, g_df.open && g_df.focused, "⌘F opens diff find bar")
 	ev_t := Event{kind = .Text, text_len = 6}
 	copy(ev_t.text[:], "helper")
 	step(quads, qcap, &qc, &bg, []Event{ev_t})
-	for _ in 0 ..< 4 do step(quads, qcap, &qc, &bg)
+	// Press Enter to step into the second match inside the collapsed file (auto-unfolds it).
+	ev_enter := [1]Event{{kind = .Key_Down, key = .Enter}}
+	step(quads, qcap, &qc, &bg, ev_enter[:])
 	testing.expect(t, len(g_df.hits) >= 2, "diff find matches across files")
-	shot(png, "01-diff-find-and-commit-bar", quads, qcap, &qc, &bg)
+	testing.expect(t, !g_dv.collapsed["src/util.odin"], "Enter on match inside collapsed file unfolds it")
+	shot_pair(png, "01-diff-find", quads, qcap, &qc, &bg)
 
 	// 2. Inline Commit input.
 	diff_find_close(&g_df)
 	diff_git_open_input(.Commit)
 	_ = field_append_text(&g_dga.input, "feat: wire helper in main", false)
-	for _ in 0 ..< 4 do step(quads, qcap, &qc, &bg)
-	shot(png, "02-git-commit-inline", quads, qcap, &qc, &bg)
+	shot_pair(png, "02-git-commit", quads, qcap, &qc, &bg)
 	diff_git_cancel_input()
 
-	// 3. Commits scope.
+	// 3. Commits scope + pushed feature branch showing Open PR in footer bar.
 	diff_view_set_scope(.Commits)
 	diff_commits_load_now(repo)
+	g_dga.status.dirty_count = 0
+	g_dga.status.upstream = strings.clone("origin/feat/changes-ui", runtime.heap_allocator())
+	g_dga.status.ahead_upstream = 0
+	g_dga.status.ahead_base = 1
+	g_dga.status.has_gh = true
+	g_dga.status.has_open_pr = false
 	for _ in 0 ..< 6 do step(quads, qcap, &qc, &bg)
 	testing.expect(t, g_dc.log != nil && len(g_dc.log.commits) == 2, "commits loaded")
 	testing.expect(t, g_dv.res != nil && len(g_dv.res.patch.files) == 1, "selected commit diff shown")
-	shot(png, "03-commits-view", quads, qcap, &qc, &bg)
+	shot_pair(png, "03-commits-and-open-pr", quads, qcap, &qc, &bg)
 
-	// 4. Files mode + Quote to prompt.
+	// 4. Files mode + Quote bar + quoted card in composer.
 	diff_view_set_mode(&g_app, .Files)
 	fv_index_load_now(repo)
 	fv_open("src/app.odin", sync = true)
@@ -492,10 +522,8 @@ test_changes_upgrades_headless_render :: proc(t: ^testing.T) {
 	g_fv.doc.cur = Fd_Pos{5, 0}
 	fv_quote_begin()
 	_ = field_append_text(&g_fv.quote_field, "Check this helper call", false)
-	for _ in 0 ..< 4 do step(quads, qcap, &qc, &bg)
-	shot(png, "04-files-quote-bar", quads, qcap, &qc, &bg)
+	shot_pair(png, "04-files-quote-bar", quads, qcap, &qc, &bg)
 	fv_quote_commit(&g_app)
-	for _ in 0 ..< 4 do step(quads, qcap, &qc, &bg)
 	testing.expect_value(t, g_cq.n, 1)
-	shot(png, "05-composer-quoted-file", quads, qcap, &qc, &bg)
+	shot_pair(png, "05-composer-quoted-file", quads, qcap, &qc, &bg)
 }
