@@ -5803,7 +5803,7 @@ app_frame :: proc "c" (
 				case ID_WORKSPACE_POPOVER:
 					if rect_contains(ws_btn_r, ev.x, ev.y) {
 						behavior_dismiss_top(&g_app.beh) // the trigger toggles the popover closed
-					} else if ws_pop_click(&g_app, &ws_pop, ws_popup_r, ws_arts[:ws_vis_arts], ev.x, ev.y) { // ws_popover.odin
+					} else if ws_pop_click(&g_app, &ws_pop, ws_popup_r, ws_arts[:ws_vis_arts], ev.x, ev.y, ev.mods) { // ws_popover.odin
 						behavior_dismiss_top(&g_app.beh)
 					}
 				case ID_SETTINGS_SELECT_MENU:
@@ -6356,8 +6356,7 @@ app_frame :: proc "c" (
 									diri_os_open_url(strings.clone_to_cstring(lk.url, context.temp_allocator))
 								}
 							} else {
-								curl := strings.clone_to_cstring(lk.url, context.temp_allocator)
-								diri_os_open_url(curl)
+								open_clicked_link(lk.url, ev.mods)
 							}
 							handled_chat = true
 							break

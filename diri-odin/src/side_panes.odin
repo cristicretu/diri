@@ -152,6 +152,7 @@ side_scope_word :: proc(s: Diff_Scope) -> string {
 	case .Turn:        return "last turn"
 	case .Uncommitted: return "uncommitted"
 	case .Branch:      return "branch"
+	case .Commits:     return "commits"
 	}
 	return ""
 }

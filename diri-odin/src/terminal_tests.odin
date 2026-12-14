@@ -563,3 +563,10 @@ test_resize_preservation_tabs_irm_and_scrollback_selection :: proc(t: ^testing.T
 	testing.expect_value(t, ts.primary.cells[3].ch, '0')
 	testing.expect_value(t, ts.primary.cells[5 * ts.primary.cols + 0].ch, 'P')
 }
+
+@(test)
+test_command_click_link_focus :: proc(t: ^testing.T) {
+	testing.expect(t, !link_opens_in_background(0))
+	testing.expect(t, !link_opens_in_background(MOD_CTRL))
+	testing.expect(t, link_opens_in_background(MOD_CMD) == (ODIN_OS == .Darwin))
+}

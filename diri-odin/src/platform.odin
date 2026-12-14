@@ -1,6 +1,7 @@
 package diri
 
 import "core:c"
+import "core:strings"
 import "core:unicode/utf8"
 
 Quad :: struct {
@@ -227,8 +228,29 @@ PLATFORM_LIB :: "platform_windows.lib" when ODIN_OS == .Windows else "platform_l
 // other systems lack (src/plat/plat_compat.c), next to what it shares with libc.
 SYSTEM_LIB :: "system:System" when ODIN_OS == .Darwin else PLATFORM_LIB
 
+// Use the modifiers captured at click time, even if Command is released before the frame runs.
+link_opens_in_background :: proc(mods: u32) -> bool {
+	return ODIN_OS == .Darwin && (mods & MOD_CMD) != 0
+}
+
+open_clicked_link :: proc(url: string, mods: u32) {
+	c_url := strings.clone_to_cstring(url, context.temp_allocator)
+	when ODIN_OS == .Darwin {
+		if link_opens_in_background(mods) {
+			diri_os_open_url_background(c_url)
+			return
+		}
+	}
+	diri_os_open_url(c_url)
+}
+
 when NATIVE_PLATFORM {
 	foreign import platform_lib { PLATFORM_LIB }
+	when ODIN_OS == .Darwin {
+		foreign platform_lib {
+			diri_os_open_url_background :: proc "c" (url: cstring) ---
+		}
+	}
 	@(default_calling_convention = "c")
 	foreign platform_lib {
 		diri_os_run        :: proc(title: cstring, width, height: i32, frame_fn: Frame_Fn) ---
