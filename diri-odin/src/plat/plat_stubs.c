@@ -135,6 +135,7 @@ int32_t diri_os_bundle_location_kind(void) { return 0; }
 bool diri_os_move_to_applications(char *err_buf, int32_t cap) { put("", err_buf, cap); return false; }
 void diri_os_play_sound(const char *name) { (void)name; }
 void diri_os_play_alert_sound(void) {}
+bool diri_os_alert_pcm_play(const float *s, int32_t n, double rate, float vol) { (void)s; (void)n; (void)rate; (void)vol; return false; }
 void diri_os_set_dock_badge(int32_t n) { (void)n; }
 void diri_os_request_attention(void) {} // no Dock to bounce; the notice above is the signal
 void diri_os_menu_set_key(int32_t key, uint32_t mods, const char *equiv, uint32_t equiv_mods, bool as_made) { (void)key; (void)mods; (void)equiv; (void)equiv_mods; (void)as_made; }

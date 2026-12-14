@@ -66,13 +66,31 @@ Notify_Auth :: enum i8 {
 	Ephemeral      = 4,
 }
 
-// The three sounds, in /System/Library/Sounds. Picked to be told apart without looking:
-// Glass rings bright and high (done), Basso is a low dull thud (failed), Ping sits between
-// with a clean attack (asks for you).
-NOTIFY_SOUND_NAMES := [?]string{"Basso", "Blow", "Bottle", "Frog", "Funk", "Glass", "Hero", "Morse", "Ping", "Pop", "Purr", "Sosumi", "Submarine", "Tink"}
+// Synthesized voices (notify_synth.odin) come first, followed by macOS /System/Library/Sounds.
+// Defaults use Diri Glass for all three events: warm mid-register cadence (Finished),
+// crisp high double-tap (Needs you), and a low damped drop (Failed).
+NOTIFY_SYNTH_COUNT :: 6
+NOTIFY_SOUND_NAMES := [?]string{
+	// Synthesized in Diri (notify_synth.odin)
+	"Diri Glass", "Rosewood", "Pebble", "Harp", "Celesta", "Felt",
+	// macOS /System/Library/Sounds
+	"Basso", "Blow", "Bottle", "Frog", "Funk", "Glass", "Hero", "Morse", "Ping", "Pop", "Purr", "Sosumi", "Submarine", "Tink",
+}
 NOTIFY_EVENT_COUNT :: 3
 // Sound choice: 0 = none, else 1 + index into NOTIFY_SOUND_NAMES.
-NOTIFY_DEFAULT_SOUNDS :: [NOTIFY_EVENT_COUNT]u8{6, 1, 9} // Glass, Basso, Ping
+NOTIFY_DEFAULT_SOUNDS :: [NOTIFY_EVENT_COUNT]u8{1, 1, 1} // Diri Glass
+
+notify_sound_voice :: proc(choice: u8) -> (Notify_Voice, bool) {
+	if choice == 0 || int(choice) > NOTIFY_SYNTH_COUNT do return .Diri_Glass, false
+	return Notify_Voice(choice - 1), true
+}
+
+notify_sound_voice_by_name :: proc(name: string) -> (Notify_Voice, bool) {
+	for i in 0 ..< NOTIFY_SYNTH_COUNT {
+		if NOTIFY_SOUND_NAMES[i] == name do return Notify_Voice(i), true
+	}
+	return .Diri_Glass, false
+}
 
 Notify_Prefs :: struct {
 	bg_only: bool,
@@ -252,10 +270,21 @@ utf8_prefix_len :: proc(s: string, cap: int) -> int {
 
 // ── Platform seam (faked in tests) ───────────────────────────────────────────────────────────
 
+Alert_Sound_Cue :: struct {
+	name:        string,
+	kind:        Alert_Kind,
+	run_secs:    f32, // how long the session ran (0 when unknown)
+	pan:         f32, // -0.35..+0.35 from split-pane position
+	walk_step:   int, // harmonic walk step for consecutive finishes
+	burst_count: int, // >= 2 adds a soft companion harmonic note
+	seed:        u32, // micro-drift seed (0 = deterministic)
+}
+
 Notify_Bridge :: struct {
 	post:         proc(ident, thread_id, title, body: string),
 	remove:       proc(ident: string),
 	play:         proc(name: string),
+	play_cue:     proc(cue: Alert_Sound_Cue),
 	request_auth: proc(),
 	auth:         proc() -> Notify_Auth,
 	sound_off:    proc() -> bool, // the user turned off sounds for Diri in System Settings
@@ -271,12 +300,41 @@ os_cstr :: proc(s: string) -> cstring {
 	return strings.clone_to_cstring(s, context.temp_allocator)
 }
 
+notify_os_play_cue :: proc(cue: Alert_Sound_Cue) {
+	if len(cue.name) == 0 do return
+	if voice, ok := notify_sound_voice_by_name(cue.name); ok {
+		pcm, _ := notify_synth_render({
+			voice       = voice,
+			kind        = cue.kind != .None ? cue.kind : .Finished,
+			run_secs    = cue.run_secs,
+			pan         = cue.pan,
+			walk_step   = cue.walk_step,
+			burst_count = cue.burst_count,
+			seed        = cue.seed,
+		}, context.temp_allocator)
+		if len(pcm) >= 2 {
+			_ = diri_os_alert_pcm_play(raw_data(pcm), i32(len(pcm) / 2), NOTIFY_SYNTH_RATE, 1.0)
+		}
+		return
+	}
+	diri_os_play_sound(os_cstr(cue.name))
+}
+
+notify_bridge_play_cue :: proc(br: ^Notify_Bridge, cue: Alert_Sound_Cue) {
+	if br.play_cue != nil {
+		br.play_cue(cue)
+	} else if br.play != nil {
+		br.play(cue.name)
+	}
+}
+
 NOTIFY_OS_BRIDGE :: Notify_Bridge{
 	post = proc(ident, thread_id, title, body: string) {
 		diri_os_notify_post(os_cstr(ident), os_cstr(thread_id), os_cstr(title), os_cstr(body))
 	},
 	remove = proc(ident: string) { diri_os_notify_remove(os_cstr(ident)) },
 	play = proc(name: string) { diri_os_play_sound(os_cstr(name)) },
+	play_cue = notify_os_play_cue,
 	request_auth = proc() { diri_os_notify_request_auth() },
 	auth = proc() -> Notify_Auth {
 		s := diri_os_notify_auth_status()
@@ -294,17 +352,20 @@ NOTIFY_OS_BRIDGE :: Notify_Bridge{
 // ── Tracker ──────────────────────────────────────────────────────────────────────────────────
 
 Alert_Tracker :: struct {
-	slots:      [MAX_AGENTS]Alert_Slot, // aligned with app.agents by index
-	count:      int,
-	scratch:    [MAX_AGENTS]Alert_Slot,
-	badge:      i32, // last value sent to the dock
-	os_ready:   bool,
-	any_unread: bool,
-	bursts:     [NOTIFY_EVENT_COUNT]Notify_Burst,
-	gate:       Notify_Sound_Gate,
-	bridge:     Notify_Bridge,
-	has_bridge: bool,
-	clock0:     time.Tick,
+	slots:        [MAX_AGENTS]Alert_Slot, // aligned with app.agents by index
+	count:        int,
+	scratch:      [MAX_AGENTS]Alert_Slot,
+	badge:        i32, // last value sent to the dock
+	os_ready:     bool,
+	any_unread:   bool,
+	bursts:       [NOTIFY_EVENT_COUNT]Notify_Burst,
+	gate:         Notify_Sound_Gate,
+	walk_step:    int, // harmonic walk across consecutive Finished chimes
+	last_walk_at: f64,
+	play_seq:     u32, // monotonic counter for organic micro-drift seeds
+	bridge:       Notify_Bridge,
+	has_bridge:   bool,
+	clock0:       time.Tick,
 }
 
 g_alerts: Alert_Tracker
@@ -364,6 +425,7 @@ alert_tracker_step :: proc(tr: ^Alert_Tracker, ids: []string, obs: []Alert_Obs, 
 				ns.running = obs[i].running
 				ns.answering = obs[i].answering
 				ns.attention = obs[i].attention
+				if obs[i].running do ns.run_from = now
 			}
 		}
 		for i in 0 ..< n do tr.slots[i] = tr.scratch[i]
@@ -534,6 +596,8 @@ alerts_tick :: proc(app: ^App_State) {
 		window_key := br.window_key()
 		auth := br.auth()
 		best := Alert_Kind.None
+		best_idx := -1
+		finished_sounds := 0
 		for i in 0 ..< n {
 			kind := fires[i]
 			if kind == .None do continue
@@ -551,11 +615,20 @@ alerts_tick :: proc(app: ^App_State) {
 			}, kind)
 			if d.post do tr.slots[i].unread = true
 			alert_deliver(tr, br, app.locale, kind, d, now, ids[i], agent_title(a, app.locale))
-			if d.sound && notify_sound_priority(kind) > notify_sound_priority(best) do best = kind
+			if d.sound {
+				if kind == .Finished do finished_sounds += 1
+				if notify_sound_priority(kind) > notify_sound_priority(best) {
+					best = kind
+					best_idx = i
+				}
+			}
 		}
 		if best != .None {
 			name := notify_sound_name(app.notify.sounds[notify_event_slot(best)])
-			if len(name) > 0 && !br.sound_off() && notify_sound_gate_allow(&tr.gate, best, now) do br.play(name)
+			if len(name) > 0 && !br.sound_off() && notify_sound_gate_allow(&tr.gate, best, now) {
+				cue := alert_build_sound_cue(tr, app, name, best, best_idx, finished_sounds, now)
+				notify_bridge_play_cue(br, cue)
+			}
 		}
 	}
 
@@ -582,6 +655,75 @@ alerts_tick :: proc(app: ^App_State) {
 	if want != tr.badge {
 		tr.badge = want
 		br.set_badge(want)
+	}
+}
+
+// Subtle stereo pan (-0.32..+0.32) for sessions in a horizontal split; 0 otherwise.
+agent_stereo_pan :: proc(app: ^App_State, idx: int) -> f32 {
+	if app == nil || idx < 0 || idx >= app.agent_count do return 0
+	si, pi := find_split_for_agent(app, idx)
+	if si < 0 do return 0
+	sp := &app.splits[si]
+	if sp.pane_count < 2 do return 0
+
+	// When this split is laid out in split_vis, use real pane centers so top/bottom stacks stay centered.
+	active_si, _ := find_split_for_agent(app, app.active_agent)
+	if active_si == si && app.split_vis.pane_rects[pi].w > 0 {
+		min_cx := f32(1e9)
+		max_cx := f32(-1e9)
+		for k in 0 ..< sp.pane_count {
+			r := app.split_vis.pane_rects[k]
+			if r.w <= 0 do continue
+			cx := r.x + r.w * 0.5
+			if cx < min_cx do min_cx = cx
+			if cx > max_cx do max_cx = cx
+		}
+		if max_cx - min_cx > 1.0 {
+			r := app.split_vis.pane_rects[pi]
+			cx := r.x + r.w * 0.5
+			norm := ((cx - min_cx) / (max_cx - min_cx)) * 2.0 - 1.0
+			return clamp(norm * 0.32, -0.32, 0.32)
+		}
+		return 0
+	}
+	return -0.32 + 0.64 * f32(pi) / f32(sp.pane_count - 1)
+}
+
+// Harmonic walk resets back to the home voicing after 5 minutes of quiet.
+NOTIFY_WALK_RESET_SECS :: 300.0
+
+alert_build_sound_cue :: proc(tr: ^Alert_Tracker, app: ^App_State, name: string, kind: Alert_Kind, agent_idx, finished_sounds: int, now: f64) -> Alert_Sound_Cue {
+	run_secs: f32
+	if agent_idx >= 0 && agent_idx < tr.count {
+		rf := tr.slots[agent_idx].run_from
+		if rf > 0 && now > rf do run_secs = f32(now - rf)
+	}
+	walk_step := 0
+	burst_count := 1
+	if kind == .Finished {
+		if tr.last_walk_at > 0 && now - tr.last_walk_at < NOTIFY_WALK_RESET_SECS {
+			tr.walk_step = (tr.walk_step + 1) % 4
+		} else {
+			tr.walk_step = 0
+		}
+		tr.last_walk_at = now
+		walk_step = tr.walk_step
+		burst_count = max(1, finished_sounds)
+		if tr.bursts[0].count >= 2 && now - tr.bursts[0].last <= NOTIFY_BURST_SECS {
+			burst_count = max(burst_count, tr.bursts[0].count)
+		}
+	}
+	tr.play_seq += 1
+	seed := (tr.play_seq * 2654435761) ~ u32(now * 1000.0)
+	if seed == 0 do seed = 1
+	return Alert_Sound_Cue{
+		name        = name,
+		kind        = kind,
+		run_secs    = run_secs,
+		pan         = agent_stereo_pan(app, agent_idx),
+		walk_step   = walk_step,
+		burst_count = burst_count,
+		seed        = seed,
 	}
 }
 
@@ -777,16 +919,55 @@ test_notify_sound_gate :: proc(t: ^testing.T) {
 @(test)
 test_notify_sound_prefs_roundtrip :: proc(t: ^testing.T) {
 	d := NOTIFY_DEFAULT_SOUNDS
-	testing.expect_value(t, notify_sound_name(d[0]), "Glass")
-	testing.expect_value(t, notify_sound_name(d[1]), "Basso")
-	testing.expect_value(t, notify_sound_name(d[2]), "Ping")
-	testing.expect_value(t, notify_sounds_encode(d), "Glass,Basso,Ping")
-	testing.expect_value(t, notify_sounds_decode("Glass,Basso,Ping", true), d)
-	testing.expect_value(t, notify_sounds_decode("Tink,,Ping", true), [3]u8{14, 0, 9})
+	testing.expect_value(t, notify_sound_name(d[0]), "Diri Glass")
+	testing.expect_value(t, notify_sound_name(d[1]), "Diri Glass")
+	testing.expect_value(t, notify_sound_name(d[2]), "Diri Glass")
+	testing.expect_value(t, notify_sounds_encode(d), "Diri Glass,Diri Glass,Diri Glass")
+	testing.expect_value(t, notify_sounds_decode("Diri Glass,Diri Glass,Diri Glass", true), d)
+	// Existing saved macOS system sounds stay valid by name.
+	legacy := notify_sounds_decode("Glass,Basso,Ping", true)
+	testing.expect_value(t, notify_sound_name(legacy[0]), "Glass")
+	testing.expect_value(t, notify_sound_name(legacy[1]), "Basso")
+	testing.expect_value(t, notify_sound_name(legacy[2]), "Ping")
+	testing.expect_value(t, notify_sounds_encode(legacy), "Glass,Basso,Ping")
+	// Synthesized voices + empty ("None") + system sounds mix cleanly.
+	mixed := notify_sounds_decode("Rosewood,,Ping", true)
+	testing.expect_value(t, notify_sound_name(mixed[0]), "Rosewood")
+	testing.expect_value(t, notify_sound_name(mixed[1]), "")
+	testing.expect_value(t, notify_sound_name(mixed[2]), "Ping")
 	testing.expect_value(t, notify_sounds_decode("", true), d)
-	testing.expect_value(t, notify_sounds_decode("", false), [3]u8{}, ) // old "Completion sound: Off"
-	testing.expect_value(t, notify_sounds_decode("Nope,../x,Ping", true), [3]u8{0, 0, 9})
+	testing.expect_value(t, notify_sounds_decode("", false), [3]u8{}) // old "Completion sound: Off"
+	bad := notify_sounds_decode("Nope,../x,Ping", true)
+	testing.expect_value(t, bad[0], u8(0))
+	testing.expect_value(t, bad[1], u8(0))
+	testing.expect_value(t, notify_sound_name(bad[2]), "Ping")
 	free_all(context.temp_allocator)
+}
+
+@(test)
+test_alert_adaptive_sound_cue :: proc(t: ^testing.T) {
+	tr := new(Alert_Tracker)
+	defer free(tr)
+	tr.count = 2
+	tr.slots[0].run_from = 10.0
+	tr.slots[1].run_from = 50.0
+
+	c1 := alert_build_sound_cue(tr, nil, "Diri Glass", .Finished, 0, 1, 130.0)
+	testing.expect_value(t, c1.run_secs, f32(120.0))
+	testing.expect_value(t, c1.walk_step, 0)
+	testing.expect_value(t, c1.burst_count, 1)
+	testing.expect(t, c1.seed != 0, "non-zero drift seed")
+
+	// Second completion within 5 min steps the harmonic walk forward; 2 finishing triggers burst chord.
+	c2 := alert_build_sound_cue(tr, nil, "Diri Glass", .Finished, 1, 2, 160.0)
+	testing.expect_value(t, c2.run_secs, f32(110.0))
+	testing.expect_value(t, c2.walk_step, 1)
+	testing.expect_value(t, c2.burst_count, 2)
+	testing.expect(t, c2.seed != c1.seed, "each play gets a fresh seed")
+
+	// After 5+ minutes of quiet, harmonic walk returns home to step 0.
+	c3 := alert_build_sound_cue(tr, nil, "Diri Glass", .Finished, 0, 1, 500.0)
+	testing.expect_value(t, c3.walk_step, 0)
 }
 
 // ── Fake bridge: the whole tick against a recording center ──
@@ -893,6 +1074,7 @@ test_notify_os_bridge_headless_is_inert :: proc(t: ^testing.T) {
 	br.remove("diri-thread-x")
 	br.request_auth()
 	br.play("Glass")
+	notify_bridge_play_cue(&br, {name = "Diri Glass", kind = .Finished, run_secs = 45, seed = 7})
 	diri_os_notify_refresh_status()
 	testing.expect_value(t, br.auth(), Notify_Auth.Unavailable)
 	free_all(context.temp_allocator)
