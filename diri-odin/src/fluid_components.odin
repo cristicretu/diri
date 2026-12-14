@@ -982,6 +982,16 @@ draw_ff_multiline_input :: proc(
 			}
 		}
 
+		// A selected image is tinted like selected text, over the picture (inline_images.odin).
+		if has_sel && len(marked) == 0 && focused && visible && inline_has_tok(seg) {
+			baseline := line_box.y + line_h * 0.5 + pt * 0.35
+			for p := max(ln.start, sel_lo); p < min(ln.end, sel_hi); p += 1 {
+				if _, ok := inline_tok_at(full, p); !ok do continue
+				tx := r.x + (p > ln.start ? measure_text(full[ln.start:p], pt, .Regular) : 0.0)
+				draw_rect(dl, inline_tok_rect(tx, baseline, pt), sel_col, INLINE_TOK_R)
+			}
+		}
+
 		if li == caret_line_idx {
 			c_in_line := clamp(caret_full_pos, ln.start, ln.end)
 			cw := (c_in_line > ln.start) ? composer_line_x_at(field, full, ln.start, c_in_line, pt) : 0.0
@@ -1049,7 +1059,12 @@ draw_ff_input_message :: proc(
 	if field == &g_app.composer_field {
 		goal_beam_frame(field) // goal_beam.odin: a draft that contains "/goal"
 		goal_beam_draw(dl, box, rad, .Md, th)
+		// Images in the text (inline_images.odin): in step with the list, drawn with this theme.
+		composer_inline_sync(&g_app)
+		composer_inline_frame(mx, my, blocked)
 	}
+	old_ictx := inline_ctx_set(inline_ctx_make(th))
+	defer inline_ctx_restore(old_ictx)
 	// While its height animates, everything inside stays inside.
 	box_clip := clip_push(dl, box)
 
@@ -1076,7 +1091,12 @@ draw_ff_input_message :: proc(
 			pill_w: f32 = is_img ? 40.0 : clamp(measure_text(base, 11.5, .Regular) + 46.0, 72.0, 168.0)
 			if ax + pill_w > max_x do break
 			pr := Rect{ax, ay, pill_w, 36.0}
+			// An image with a place in the text lights up with it: pointer on either one.
+			ikey := field == &g_app.composer_field && is_img ? composer_inline_key_for(p) : -1
+			if ikey >= 0 && !blocked && rect_contains(pr, mx, my) do g_cinline.hover_key = ikey
+			linked := ikey >= 0 && ikey == g_cinline.hover_key
 			draw_rect(dl, pr, th.surfaces[1], 10.0, th.border, 1.0)
+			if linked do draw_rect(dl, rect_inset(pr, -2.0), Color{0, 0, 0, 0}, 12.0, th.focus_ring, 1.5)
 
 			// Remove 'x' badge
 			rem_r := is_img ? Rect{pr.x + pr.w - 13.0, pr.y - 3.0, 16.0, 16.0} : Rect{pr.x + pr.w - 20.0, pr.y + 10.0, 16.0, 16.0}

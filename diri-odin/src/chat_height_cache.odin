@@ -54,6 +54,7 @@ chat_msg_height_key :: proc(m: ^Store_Message, col_w, body_pt: f32, live_run, st
 	h = mix(h, step_meta_hash(m.step_meta[:])) // a kind arriving regroups the work log (work_log.odin)
 	if n := len(m.steps); n > 0 do h = mix(h, text_hash(m.steps[n - 1])) // a step's label upgraded in place
 	h = mix(h, u64(len(m.attachments)))
+	h = mix(h, u64(m.att_refs)) // images drawn in the text (inline_images.odin)
 	h = mix(h, u64(len(m.mention.reply_to_sender)))
 	h = mix(h, m.mention.is_cross_agent ? 1 : 0)
 	h = mix(h, m.from_user ? 2 : 3)

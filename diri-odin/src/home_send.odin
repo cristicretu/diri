@@ -69,6 +69,7 @@ Home_Send :: struct {
 	// The landing spot, found while the conversation is drawn this frame.
 	found:       bool,
 	text:        string,
+	atts:        []string, // the message's, for images drawn in its text (inline_images.odin)
 	br:          Rect, // the bubble
 	tx, ty:      f32, // its text origin
 	max_w:       f32,
@@ -174,13 +175,15 @@ home_send_playing :: proc() -> bool { return g_hs.on }
 
 // The chat loop asks before drawing a user bubble: the first message of the session being
 // carried over (or the follow-up just sent) is drawn by the move instead, until it lands.
-home_send_take_bubble :: proc(thread_id: string, mi: int, text: string, br: Rect, tx, ty, max_w, pt, lh: f32) -> bool {
+// `shown`: the text as the bubble draws it (images in place), when it differs from `text`.
+home_send_take_bubble :: proc(thread_id: string, mi: int, text: string, br: Rect, tx, ty, max_w, pt, lh: f32, shown := "", atts: []string = nil) -> bool {
 	if !g_hs.on || g_hs.t >= (g_hs.reduce ? HS_REDUCED_DUR : HS_DUR) || thread_id != string(g_hs.tid_buf[:g_hs.tid_len]) do return false
 	if g_hs.follow {
 		if mi < g_hs.want_from || text != g_hs.prompt do return false
 	} else if mi != 0 do return false
 	g_hs.found = true
-	g_hs.text = text
+	g_hs.text = len(shown) > 0 ? shown : text
+	g_hs.atts = atts
 	g_hs.br = br
 	g_hs.tx, g_hs.ty = tx, ty
 	g_hs.max_w = max_w
@@ -277,7 +280,9 @@ home_send_draw :: proc(dl: ^Draw_List, th: ^Theme, dt: f32) -> bool {
 	n0 := dl.count
 	ink := th.text
 	ink[3] *= alpha
+	ictx := inline_ctx_set(inline_ctx_make(th, g_hs.atts))
 	user_text_layout(dl, g_hs.text, g_hs.tx, g_hs.ty, g_hs.max_w, g_hs.pt, g_hs.lh, ink, th)
+	inline_ctx_restore(ictx)
 	dl.clip = old_clip
 	streak := math.hypot(smear.x, smear.y) > 0.05
 	split := clamp(math.hypot(smear.x, smear.y) / HS_SPLIT_AT, 0, 1)

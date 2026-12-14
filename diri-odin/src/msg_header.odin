@@ -508,7 +508,7 @@ chat_user_block_h :: proc(m: ^Store_Message, col_w, body_pt: f32) -> (att_h, bub
 	att_h = user_att_block_h(m.attachments[:], max_bw, has_text)
 	lh = 20.0 // mention pills sit inside the line box; they never change line height
 	if has_text {
-		used_w, th_h := user_bubble_measure(m.text, max(60.0, max_bw - 28.0), body_pt, lh, .Regular)
+		used_w, th_h := user_bubble_measure(user_msg_display_text(m), max(60.0, max_bw - 28.0), body_pt, lh, .Regular) // images in place (inline_images.odin)
 		bubble_h = th_h + 18.0
 		text_w = used_w
 	}

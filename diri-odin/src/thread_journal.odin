@@ -157,6 +157,7 @@ Journal_User_Rec :: struct {
 	tid, jid:           string,
 	text, model:        string,
 	attachments:        []string,
+	att_refs:           int, // Store_Message.att_refs
 	group_path:         string,
 	group_idx:          int,
 	cwd, parent:        string,
@@ -199,6 +200,7 @@ journal_user_line :: proc(r: Journal_User_Rec, allocator := context.temp_allocat
 		}
 		strings.write_byte(&sb, ']')
 	}
+	if r.att_refs > 0 do fmt.sbprintf(&sb, ",\"ar\":%d", r.att_refs)
 	jw_kv(&sb, "text", r.text, true)
 	strings.write_byte(&sb, '}')
 	return strings.to_string(sb)
@@ -277,7 +279,7 @@ journal_gui_record_send :: proc(c: ^Daemon_Client, jid, thread_id: string, group
 	}
 	line := journal_user_line({
 		tid = thread_id, jid = jid, text = prompt, model = model_id, attachments = attachments,
-		group_path = gpath, group_idx = group_idx, cwd = cwd, parent = parent,
+		att_refs = len(attachments) > 0 ? ATT_REFS_V1 : 0, group_path = gpath, group_idx = group_idx, cwd = cwd, parent = parent,
 		host = remote.host, rcwd = remote.remote_cwd, origin = remote.origin, ts = diri_now_unix(),
 	})
 	// write(2) now (survives any crash of either process); fsync off the main thread.
@@ -426,7 +428,7 @@ journal_daemon_turn_begin :: proc(d: ^Daemon, th: ^Store_Thread, user_idx, asst_
 	if th.group_idx >= 0 && th.group_idx < len(d.state.groups) do gpath = d.state.groups[th.group_idx].path
 	line := journal_user_line({
 		tid = th.id, jid = jid, text = um.text, model = th.model_id, attachments = um.attachments[:],
-		group_path = gpath, group_idx = th.group_idx, cwd = th.cwd, parent = th.parent_id,
+		att_refs = um.att_refs, group_path = gpath, group_idx = th.group_idx, cwd = th.cwd, parent = th.parent_id,
 		host = th.host, rcwd = th.remote_cwd, origin = th.origin, turn = true, ts = diri_now_unix(),
 		from = um.from_user ? "" : um.mention.child_thread_id,
 	})
@@ -472,7 +474,7 @@ journal_daemon_queued :: proc(d: ^Daemon, th: ^Store_Thread, q: ^Queued_Message)
 	if th.group_idx >= 0 && th.group_idx < len(d.state.groups) do gpath = d.state.groups[th.group_idx].path
 	line := journal_user_line({
 		tid = th.id, jid = jid, text = q.prompt, model = q.model_id, attachments = q.attachments[:],
-		group_path = gpath, group_idx = th.group_idx, cwd = len(q.cwd) > 0 ? q.cwd : th.cwd, parent = th.parent_id,
+		att_refs = len(q.attachments) > 0 ? ATT_REFS_V1 : 0, group_path = gpath, group_idx = th.group_idx, cwd = len(q.cwd) > 0 ? q.cwd : th.cwd, parent = th.parent_id,
 		host = th.host, rcwd = th.remote_cwd, origin = th.origin, ts = diri_now_unix(),
 	})
 	_ = journal_append(j.threads_fd, line, .Fsync, &j.stats)
@@ -689,6 +691,7 @@ Jr_Msg :: struct {
 	steps:       [dynamic]string,
 	metas:       [dynamic]Step_Meta, // the steps' kinds, may be shorter
 	atts:        []string,
+	att_refs:    int,
 	model:       string,
 	ts:          i64,
 	ended:       bool,
@@ -823,6 +826,7 @@ jr_apply_record :: proc(jr: ^Journal_Replay, obj: json.Object) {
 				for a, i in av do atts[i] = strings.clone(json_val_str(a), jr.alloc)
 				m.atts = atts
 			}
+			m.att_refs = json_obj_int(obj, "ar", 0)
 		}
 		if turn {
 			ajid := fmt.tprintf("%s.a", jid)
@@ -980,6 +984,7 @@ jr_store_msg :: proc(m: ^Jr_Msg) -> Store_Message {
 	for s in m.steps do append(&sm.steps, strings.clone(s))
 	for x in m.metas do append(&sm.step_meta, x)
 	for a in m.atts do append(&sm.attachments, strings.clone(a))
+	sm.att_refs = m.att_refs
 	if len(m.from) > 0 {
 		sm.mention = Message_Mention_Info{is_cross_agent = true, child_thread_id = strings.clone(m.from)}
 	}
