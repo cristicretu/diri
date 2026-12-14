@@ -3614,7 +3614,7 @@ void diri_os_fd_watches_rearm(void) {
     }
 }
 
-void diri_os_open_url(const char *url) {
+static void open_url(const char *url, bool background) {
     if (!url || !url[0]) return;
     @autoreleasepool {
         NSString *s = [NSString stringWithUTF8String:url];
@@ -3625,11 +3625,19 @@ void diri_os_open_url(const char *url) {
         } else if ([s hasPrefix:@"/"]) {
             u = [NSURL fileURLWithPath:s];
         }
-        if (u) {
+        if (!u) return;
+        if (background && !u.isFileURL) {
+            NSWorkspaceOpenConfiguration *config = [NSWorkspaceOpenConfiguration configuration];
+            config.activates = NO;
+            [[NSWorkspace sharedWorkspace] openURL:u configuration:config completionHandler:nil];
+        } else {
             [[NSWorkspace sharedWorkspace] openURL:u];
         }
     }
 }
+
+void diri_os_open_url(const char *url) { open_url(url, false); }
+void diri_os_open_url_background(const char *url) { open_url(url, true); }
 
 // Every pasteboard read/write goes through diri_pb(). Tests swap in a private, uniquely named
 // pasteboard so they never touch the user's general pasteboard.
