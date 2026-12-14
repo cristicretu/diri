@@ -1075,6 +1075,7 @@ UI_Icon :: enum i32 {
 	Mouse_Pointer = 87, // Settings › Computer use
 	Window_Close  = 88, // window_chrome.odin: Windows' thin close cross
 	Keyboard      = 89, // Settings › Keyboard
+	Grid_01       = 90, // sidebar_nav.odin: Canvas overview toggle
 }
 
 draw_ui_icon :: proc(dl: ^Draw_List, icon: UI_Icon, cx, cy, size_pt: f32, color: Color) {
