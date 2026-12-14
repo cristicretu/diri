@@ -2236,7 +2236,7 @@ term_poll_row :: proc(app: ^App_State, ai: int, ts: ^Term_Session) -> (got_outpu
 		a.status_forced_unread = false
 		a.has_reply = false
 	} else if ts.status == .Done {
-		if is_agent_visible(app, ai) {
+		if is_agent_visible(app, ai) && !a.status_forced_unread {
 			a.seen_term_done = true
 			a.has_reply = false
 		} else {

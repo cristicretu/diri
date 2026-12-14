@@ -164,6 +164,7 @@ test_sb_swipe_mark_unread_terminal :: proc(t: ^testing.T) {
 	testing.expect_value(t, right, Sb_Swipe_Act.Mark_Unread)
 	sb_swipe_run(app, 0, right)
 	testing.expect(t, a.has_reply, "a row not opened since launch is marked unread")
+	testing.expect_value(t, resolve_agent_status(a), Thread_Status.Completed) // the sidebar dot, no screen needed
 	_, right = sb_swipe_acts(app, 0, .Active)
 	testing.expect_value(t, right, Sb_Swipe_Act.Mark_Read)
 	sb_swipe_run(app, 0, right)
@@ -197,8 +198,23 @@ test_sb_swipe_mark_unread_terminal :: proc(t: ^testing.T) {
 	_ = term_poll_row(app, 0, ts)
 	testing.expect(t, !a.has_reply, "a new turn drops the mark")
 
+	// The row on screen, its turn just ended: the mark holds while it stays on screen, typed into or
+	// not, and goes when the row is opened again.
+	ts.status = .Done
 	app.active_agent = 0
-	testing.expect(t, !status_can_mark_unread(app, 0), "not the row on screen")
+	_ = term_poll_row(app, 0, ts)
+	testing.expect(t, !a.has_reply && a.seen_term_done, "on screen, a finished turn is read")
+	_, right = sb_swipe_acts(app, 0, .Active)
+	testing.expect_value(t, right, Sb_Swipe_Act.Mark_Unread)
+	sb_swipe_run(app, 0, right)
+	for _ in 0 ..< 3 do _ = term_poll_row(app, 0, ts)
+	testing.expect(t, a.has_reply, "the mark holds on screen")
+	term_reducer_on_user_input(ts)
+	_ = term_poll_row(app, 0, ts)
+	testing.expect(t, a.has_reply, "typing does not read it")
+	mark_agent_seen(app, 0) // what select_agent and focus_split_pane do for it
+	_ = term_poll_row(app, 0, ts)
+	testing.expect(t, !a.has_reply && !a.status_forced_unread, "opening it again does")
 	app.active_agent = -1
 	a.term_agent, ts.launch_agent, ts.agent_kind = .Shell, .Shell, .Shell
 	testing.expect(t, !status_can_mark_unread(app, 0), "an idle shell has nothing to mark")
