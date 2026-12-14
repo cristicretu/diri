@@ -336,6 +336,29 @@ mcp_run_script :: proc(
 		// Orchestration directives.
 		switch op {
 		case "open":
+			if surface_id_prefix(cur_surface) == "mirror" {
+				app_q := strings.trim_space(jstr(aobj, "app"))
+				url_q := strings.trim_space(jstr(aobj, "url", jstr(aobj, "target")))
+				target_u := len(app_q) > 0 ? fmt.tprintf("app:%s", app_q) : url_q
+				if len(target_u) > 0 {
+					one := [1]Action{Act_Goto{url = target_u}}
+					rep := session_act_batch(ctx.reg, ctx.sm, cur_surface, agent, one[:], false, context.temp_allocator)
+					if len(rep.error_msg) > 0 {
+						if is_opt {
+							skipped_opt += 1
+						} else {
+							failed_step = i + 1
+							err_msg = fmt.tprintf("step %d (open): %s", failed_step, rep.error_msg)
+							break
+						}
+					} else {
+						if len(rep.diff_text) > 0 do last_diff = rep.diff_text
+						executed += 1
+					}
+					i += 1
+					continue
+				}
+			}
 			open_args := make(json.Object, 8, context.temp_allocator)
 			if u := jstr(aobj, "url", jstr(aobj, "path", jstr(aobj, "target"))); len(u) > 0 do open_args["url"] = json.String(u)
 			if a := jstr(aobj, "app"); len(a) > 0 do open_args["app"] = json.String(a)

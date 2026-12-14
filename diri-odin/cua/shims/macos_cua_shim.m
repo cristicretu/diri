@@ -2592,6 +2592,138 @@ static bool cua_find_uniform_canvas_content_rect(CGImageRef img, CGRect *out_rec
     return true;
 }
 
+// Lightweight (<0.5ms) visual control grounding on a tightly trimmed mirrored iPhone frame:
+// 1. Detects unlabeled top nav-bar icons (left back/close, right Search/More) when no OCR text sits there.
+// 2. Detects bottom rounded chat/DM/search input composer pills (empty OR pre-filled) and emits a
+//    clickable CUA_ROLE_TEXT_FIELD ("Composer") so agents can target `role:"input"` without raw coords.
+static void cua_append_mirror_visual_controls(
+    CGImageRef phone_img,
+    float cx, float cy, float cw, float ch,
+    CuaRawNode *out, int32_t *io_count, int32_t cap
+) {
+    if (!phone_img || !out || !io_count || *io_count >= cap) return;
+    size_t iw = CGImageGetWidth(phone_img);
+    size_t ih = CGImageGetHeight(phone_img);
+    if (iw < 120 || ih < 220 || ih < iw) return; // portrait phone frame only
+
+    const size_t pw = 96, ph = 192;
+    uint8_t buf[96 * 192 * 4];
+    CGColorSpaceRef cs = CGColorSpaceCreateDeviceRGB();
+    CGContextRef ctx = CGBitmapContextCreate(
+        buf, pw, ph, 8, pw * 4, cs,
+        (CGBitmapInfo)(kCGBitmapByteOrder32Big | kCGImageAlphaPremultipliedLast)
+    );
+    CGColorSpaceRelease(cs);
+    if (!ctx) return;
+    CGContextSetInterpolationQuality(ctx, kCGInterpolationLow);
+    CGContextDrawImage(ctx, CGRectMake(0, 0, (CGFloat)pw, (CGFloat)ph), phone_img);
+    CGContextRelease(ctx);
+
+    int32_t ocr_n = *io_count;
+    // 1. Top nav-bar unlabeled icons (inset past the rounded black iPhone bezel:
+    //    y in 0.092..0.145, left x in 0.080..0.175, right x in 0.820..0.925).
+    struct { float x0, x1; const char *label; } nav_slots[2] = {
+        { 0.080f, 0.148f, "top-left icon" },
+        { 0.820f, 0.925f, "top-right icon" },
+    };
+    const float nav_y0 = 0.092f, nav_y1 = 0.145f;
+    for (int s = 0; s < 2 && *io_count < cap; s++) {
+        float wx0 = cx + nav_slots[s].x0 * cw, wx1 = cx + nav_slots[s].x1 * cw;
+        float wy0 = cy + nav_y0 * ch, wy1 = cy + nav_y1 * ch;
+        bool has_ocr = false;
+        for (int32_t i = 0; i < ocr_n; i++) {
+            float nx0 = out[i].x, nx1 = out[i].x + out[i].w;
+            float ny0 = out[i].y, ny1 = out[i].y + out[i].h;
+            if (nx1 > wx0 && nx0 < wx1 && ny1 > wy0 && ny0 < wy1) {
+                has_ocr = true;
+                break;
+            }
+        }
+        if (has_ocr) continue;
+        size_t bgx = (s == 0) ? (size_t)(0.21f * pw) : (size_t)(0.77f * pw);
+        size_t bgy = (size_t)(0.118f * ph);
+        const uint8_t *bgp = buf + (bgy * pw + bgx) * 4;
+        int br = bgp[0], bg = bgp[1], bb = bgp[2];
+
+        size_t px0 = (size_t)(nav_slots[s].x0 * pw), px1 = (size_t)(nav_slots[s].x1 * pw);
+        size_t py0 = (size_t)(nav_y0 * ph), py1 = (size_t)(nav_y1 * ph);
+        int total = 0, ink = 0;
+        double sum_x = 0.0, sum_y = 0.0;
+        for (size_t y = py0; y < py1; y++) {
+            const uint8_t *row = buf + y * pw * 4;
+            for (size_t x = px0; x < px1; x++) {
+                const uint8_t *p = row + x * 4;
+                total++;
+                int diff = abs((int)p[0] - br) + abs((int)p[1] - bg) + abs((int)p[2] - bb);
+                if (diff > 75) {
+                    ink++;
+                    sum_x += (double)x;
+                    sum_y += (double)y;
+                }
+            }
+        }
+        if (total > 0 && ink * 200 >= total * 3 && ink * 100 <= total * 55) {
+            float icx = (float)((sum_x / (double)ink) / (double)pw);
+            float icy = (float)((sum_y / (double)ink) / (double)ph);
+            CuaRawNode *n = &out[(*io_count)++];
+            memset(n, 0, sizeof(*n));
+            n->role = CUA_ROLE_BUTTON;
+            n->flags = CUA_FLAG_ENABLED | CUA_FLAG_OCR_DERIVED;
+            n->x = cx + fmaxf(0.06f, icx - 0.040f) * cw;
+            n->y = cy + fmaxf(0.08f, icy - 0.022f) * ch;
+            n->w = 0.08f * cw;
+            n->h = 0.044f * ch;
+            copy_lit(n->label, sizeof(n->label), nav_slots[s].label);
+        }
+    }
+
+    // 2. Bottom input composer pill (y in 0.80..0.955, x in 0.10..0.78):
+    // Detects subtle rounded pill containers (e.g. #F1F1F2 on white or #2C2C2E on black)
+    // whether empty ("Mensaje...") or pre-filled with multi-line draft text.
+    if (*io_count < cap) {
+        const uint8_t *pbg = buf + ((size_t)(0.72f * ph) * pw + (size_t)(0.50f * pw)) * 4;
+        int pr = pbg[0], pg = pbg[1], pb = pbg[2];
+        size_t bx0 = (size_t)(0.12f * pw), bx1 = (size_t)(0.74f * pw);
+        size_t by0 = (size_t)(0.81f * ph), by1 = (size_t)(0.945f * ph);
+        size_t first_row = ph, last_row = 0;
+        int pill_rows = 0;
+        for (size_t y = by0; y < by1; y++) {
+            const uint8_t *row = buf + y * pw * 4;
+            int hit = 0, span = (int)(bx1 - bx0);
+            for (size_t x = bx0; x < bx1; x++) {
+                const uint8_t *p = row + x * 4;
+                int d = abs((int)p[0] - pr) + abs((int)p[1] - pg) + abs((int)p[2] - pb);
+                if (d >= 14) hit++;
+            }
+            if (span > 0 && hit * 100 >= span * 55) {
+                if (first_row == ph) first_row = y;
+                last_row = y;
+                pill_rows++;
+            }
+        }
+        if (pill_rows >= 6 && last_row > first_row + 5 && (last_row - first_row) <= 32) {
+            size_t mid_y = (first_row + last_row) / 2;
+            const uint8_t *lg = buf + (mid_y * pw + (size_t)(0.078f * pw)) * 4;
+            const uint8_t *rg = buf + (mid_y * pw + (size_t)(0.922f * pw)) * 4;
+            int ld = abs((int)lg[0] - pr) + abs((int)lg[1] - pg) + abs((int)lg[2] - pb);
+            int rd = abs((int)rg[0] - pr) + abs((int)rg[1] - pg) + abs((int)rg[2] - pb);
+            if (ld <= 28 && rd <= 28) {
+                float py_top = (float)first_row / (float)ph;
+                float py_h = (float)(last_row - first_row + 1) / (float)ph;
+                CuaRawNode *n = &out[(*io_count)++];
+                memset(n, 0, sizeof(*n));
+                n->role = CUA_ROLE_TEXT_FIELD;
+                n->flags = CUA_FLAG_ENABLED | CUA_FLAG_EDITABLE | CUA_FLAG_OCR_DERIVED;
+                n->x = cx + 0.10f * cw;
+                n->y = cy + py_top * ch;
+                n->w = 0.68f * cw;
+                n->h = py_h * ch;
+                copy_lit(n->label, sizeof(n->label), "Composer");
+            }
+        }
+    }
+}
+
 static int32_t cua_ocr_cgimage_region_ex(
     uint32_t window_id,
     CGImageRef img,
@@ -2691,6 +2823,9 @@ static int32_t cua_ocr_cgimage_region_ex(
         VNImageRequestHandler *handler = [[VNImageRequestHandler alloc] initWithCGImage:work_img options:@{}];
         NSError *err = nil;
         [handler performRequests:@[req] error:&err];
+        if (window_id != 0 && do_crop && count < cap) {
+            cua_append_mirror_visual_controls(work_img, cx, cy, cw, ch, out, &count, cap);
+        }
         if (owned_trim) CGImageRelease(owned_trim);
         if (owned_crop) CGImageRelease(owned_crop);
 
@@ -2744,6 +2879,66 @@ int32_t cua_hal_capture_window_ocr_region_fast(
     int32_t count = cua_ocr_cgimage_region_ex(window_id, captured, crop_x, crop_y, crop_w, crop_h, true, out, cap);
     CGImageRelease(captured);
     return count;
+}
+
+uint64_t cua_hal_window_frame_hash(
+    uint32_t window_id,
+    float crop_x,
+    float crop_y,
+    float crop_w,
+    float crop_h
+) {
+    if (window_id == 0) return 0;
+    @autoreleasepool {
+        CGImageRef img = cua_sl_capture_window_hw(window_id);
+        if (!img) return 0;
+        size_t full_w = CGImageGetWidth(img);
+        size_t full_h = CGImageGetHeight(img);
+        CGImageRef work_img = img;
+        CGImageRef owned_crop = NULL;
+        float cx = fmaxf(0.0f, fminf(0.95f, crop_x));
+        float cy = fmaxf(0.0f, fminf(0.95f, crop_y));
+        float cw = (crop_w > 0.05f) ? fminf(crop_w, 1.0f - cx) : (1.0f - cx);
+        float ch = (crop_h > 0.05f) ? fminf(crop_h, 1.0f - cy) : (1.0f - cy);
+        if ((cx > 0.001f || cy > 0.001f || cw < 0.999f || ch < 0.999f) && full_w > 32 && full_h > 32) {
+            CGRect r = CGRectMake(
+                floor((double)full_w * cx),
+                floor((double)full_h * cy),
+                fmax(16.0, floor((double)full_w * cw)),
+                fmax(16.0, floor((double)full_h * ch))
+            );
+            owned_crop = CGImageCreateWithImageInRect(img, r);
+            if (owned_crop) work_img = owned_crop;
+        }
+        uint8_t buf[32 * 32 * 4];
+        CGColorSpaceRef cs = CGColorSpaceCreateDeviceRGB();
+        CGContextRef ctx = CGBitmapContextCreate(
+            buf, 32, 32, 8, 32 * 4, cs,
+            (CGBitmapInfo)(kCGBitmapByteOrder32Big | kCGImageAlphaPremultipliedLast)
+        );
+        CGColorSpaceRelease(cs);
+        if (!ctx) {
+            if (owned_crop) CGImageRelease(owned_crop);
+            CGImageRelease(img);
+            return 0;
+        }
+        CGContextSetInterpolationQuality(ctx, kCGInterpolationLow);
+        CGContextDrawImage(ctx, CGRectMake(0, 0, 32, 32), work_img);
+        CGContextRelease(ctx);
+        if (owned_crop) CGImageRelease(owned_crop);
+        CGImageRelease(img);
+
+        uint64_t h = 14695981039346656037ULL;
+        for (int y = 4; y < 32; y++) {
+            const uint8_t *row = buf + y * 32 * 4;
+            for (int x = 0; x < 32; x++) {
+                const uint8_t *p = row + x * 4;
+                uint64_t q = ((uint64_t)(p[0] >> 3) << 10) | ((uint64_t)(p[1] >> 3) << 5) | (uint64_t)(p[2] >> 3);
+                h = (h ^ q) * 1099511628211ULL;
+            }
+        }
+        return h ? h : 1ULL;
+    }
 }
 
 int32_t cua_hal_capture_window_ocr(

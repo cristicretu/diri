@@ -985,8 +985,8 @@ skills_is_allowed_op :: proc(op: string) -> bool {
 	switch op {
 	// Odin CUA ops:
 	case "click", "fill", "type", "key", "press", "scroll", "swipe", "drag", "hover",
-	     "clear", "select", "scroll_to", "menu", "wait", "goto", "back", "upload", "dialog",
-	     "collect", "read":
+	     "clear", "select", "scroll_to", "menu", "wait", "goto", "back", "home", "open",
+	     "upload", "dialog", "collect", "read":
 		return true
 	// Old Diri run_steps tools (backward compatibility):
 	case "double_click", "right_click", "set_value", "set_state", "clear_value",
@@ -1922,6 +1922,13 @@ skills_step_to_action :: proc(so: json.Object, allocator := context.temp_allocat
 		return Act_Goto{url = strings.clone(jstr(src, "url", jstr(src, "text")), allocator)}, true, ""
 	case "back":
 		return Act_Goto{url = "back"}, true, ""
+	case "home":
+		return Act_Goto{url = "home"}, true, ""
+	case "open":
+		if app := strings.trim_space(jstr(src, "app")); len(app) > 0 {
+			return Act_Goto{url = fmt.aprintf("app:%s", app, allocator = allocator)}, true, ""
+		}
+		return Act_Goto{url = strings.clone(jstr(src, "url", jstr(src, "text")), allocator)}, true, ""
 	}
 	return {}, false, fmt.aprintf("unsupported step op %q", op, allocator = allocator)
 }
@@ -2018,9 +2025,19 @@ skills_run_once :: proc(
 	collected_out: ^string = nil,
 ) -> (ok: bool, fail: Skill_Failure) {
 	is_browser := ext_is_surface(surface) || surface_id_prefix(surface) == "tab"
+	is_mirror := surface_id_prefix(surface) == "mirror"
 	// Desktop surfaces need a fresh AX snapshot for semantic selector resolution; browser tabs
-	// resolve selectors live in the DOM (with 1500 ms modal auto-wait), skipping a redundant observe!
-	if !is_browser {
+	// resolve selectors live in the DOM, and mirrored iPhone batches reuse a fresh (<2s) snapshot
+	// committed by the previous item's wait(text) — saving ~140ms per item!
+	need_pre_observe := !is_browser
+	if is_mirror {
+		if sess := session_find_by_surface(ctx.sm, surface); sess != nil && sess.seq > 0 {
+			if time.diff(sess.last_snap_at, time.now()) < 2 * time.Second {
+				need_pre_observe = false
+			}
+		}
+	}
+	if need_pre_observe {
 		_, oerr := registry_observe(ctx.reg, ctx.sm, surface, agent, .Tree, 120, context.temp_allocator, "", false)
 		if len(oerr) > 0 {
 			return false, Skill_Failure{part = "precondition", index = 0, code = "observe_failed", message = oerr}
@@ -2065,6 +2082,7 @@ skills_run_once :: proc(
 		batch_json: ^[dynamic]string,
 		start_idx: int,
 		fast_batch: bool,
+		skip_observe := false,
 	) -> (ok: bool, fail: Skill_Failure) {
 		if len(batch) == 0 do return true, {}
 		n := len(batch)
@@ -2108,7 +2126,7 @@ skills_run_once :: proc(
 			}
 			return true, {}
 		}
-		rep := session_act_batch(ctx.reg, ctx.sm, surface, agent, batch[:], false, context.temp_allocator)
+		rep := session_act_batch(ctx.reg, ctx.sm, surface, agent, batch[:], false, context.temp_allocator, skip_observe)
 		clear(batch)
 		clear(batch_json)
 		if len(rep.error_msg) > 0 || rep.executed < n {
@@ -2143,7 +2161,7 @@ skills_run_once :: proc(
 
 		op_lc := strings.to_lower(strings.trim_space(jstr(so, "op")), context.temp_allocator)
 		if op_lc == "collect" || op_lc == "read" {
-			if bok, bfail := flush_batch(ctx, surface, agent, &batch, &batch_json, batch_start, false); !bok do return false, bfail
+			if bok, bfail := flush_batch(ctx, surface, agent, &batch, &batch_json, batch_start, false, true); !bok do return false, bfail
 			if collected_out != nil {
 				txt := skills_collect_snapshot_text(ctx, surface, agent, jbool(so, "refresh", false), jint(so, "max_chars", 640), context.temp_allocator)
 				if len(txt) > 0 {
@@ -2172,16 +2190,16 @@ skills_run_once :: proc(
 			if jbool(so, "optional", false) {
 				// Optional skill step (e.g. dismiss popups or check a button that may not exist):
 				// flush preceding required steps, then run isolated and ignore failures cleanly.
-				if bok, bfail := flush_batch(ctx, surface, agent, &batch, &batch_json, batch_start, false); !bok do return false, bfail
+				if bok, bfail := flush_batch(ctx, surface, agent, &batch, &batch_json, batch_start, false, true); !bok do return false, bfail
 				opt_batch := [1]Action{act}
-				_ = session_act_batch(ctx.reg, ctx.sm, surface, agent, opt_batch[:], false, context.temp_allocator)
+				_ = session_act_batch(ctx.reg, ctx.sm, surface, agent, opt_batch[:], false, context.temp_allocator, true)
 			} else if has_fb {
 				// Step with explicit `fallback` (single action object OR array of actions, e.g.
 				// click "Mensaje..." falling back to phone-relative px/py + Cmd+A + Backspace
 				// when a creator already has an older unsent draft).
-				if bok, bfail := flush_batch(ctx, surface, agent, &batch, &batch_json, batch_start, false); !bok do return false, bfail
+				if bok, bfail := flush_batch(ctx, surface, agent, &batch, &batch_json, batch_start, false, true); !bok do return false, bfail
 				pri_batch := [1]Action{act}
-				pri_rep := session_act_batch(ctx.reg, ctx.sm, surface, agent, pri_batch[:], false, context.temp_allocator)
+				pri_rep := session_act_batch(ctx.reg, ctx.sm, surface, agent, pri_batch[:], false, context.temp_allocator, true)
 				if len(pri_rep.error_msg) > 0 || pri_rep.executed == 0 {
 					fb_acts := make([dynamic]Action, 0, 4, context.temp_allocator)
 					switch fb in fb_val {
@@ -2200,7 +2218,7 @@ skills_run_once :: proc(
 					if len(fb_acts) == 0 {
 						return false, Skill_Failure{part = "step", index = i, phase = "act", code = "action_failed", message = len(pri_rep.error_msg) > 0 ? pri_rep.error_msg : "action failed"}
 					}
-					fb_rep := session_act_batch(ctx.reg, ctx.sm, surface, agent, fb_acts[:], false, context.temp_allocator)
+					fb_rep := session_act_batch(ctx.reg, ctx.sm, surface, agent, fb_acts[:], false, context.temp_allocator, true)
 					if len(fb_rep.error_msg) > 0 || fb_rep.executed < len(fb_acts) {
 						return false, Skill_Failure{part = "step", index = i, phase = "act", code = "action_failed", message = len(fb_rep.error_msg) > 0 ? fb_rep.error_msg : "fallback action failed"}
 					}
@@ -2220,7 +2238,7 @@ skills_run_once :: proc(
 			}
 		}
 	}
-	if bok, bfail := flush_batch(ctx, surface, agent, &batch, &batch_json, batch_start, fast_batch); !bok do return false, bfail
+	if bok, bfail := flush_batch(ctx, surface, agent, &batch, &batch_json, batch_start, fast_batch, fast_batch && is_mirror); !bok do return false, bfail
 
 	// 3. Postconditions (Full reach only)
 	if reach == .Full && len(sk.postconditions_json) > 0 {

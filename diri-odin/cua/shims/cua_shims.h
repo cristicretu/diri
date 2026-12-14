@@ -242,6 +242,9 @@ int32_t cua_hal_capture_window_ocr_region_fast(
 );
 // Asynchronously warms the Vision ANE model once per process (zero-blocking).
 void cua_hal_warm_ocr_async(void);
+// Ultra-fast (<0.3ms) pixel fingerprint of a cropped window region (ignoring top status bar)
+// so wait(text) polling skips redundant Vision OCR when the mirrored video frame is unchanged.
+uint64_t cua_hal_window_frame_hash(uint32_t window_id, float crop_x, float crop_y, float crop_w, float crop_h);
 
 // Captures a single window as a resized JPEG (optional Set-of-Marks boxes). Caller frees with cua_hal_free_bytes.
 int32_t cua_hal_capture_window_jpeg(

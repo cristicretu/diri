@@ -522,10 +522,35 @@ test_skills_collect_fallback_and_recover :: proc(t: ^testing.T) {
 
 @(test)
 test_swipe_no_inertia_parsing :: proc(t: ^testing.T) {
-	v, err := json.parse_string(`[{"op":"swipe","px0":0.5,"py0":0.75,"px1":0.5,"py1":0.25,"inertia":false}]`, allocator = context.temp_allocator)
+	v, err := json.parse_string(`[{"op":"swipe","px0":0.5,"py0":0.75,"px1":0.5,"py1":0.25,"inertia":false},{"op":"home"}]`, allocator = context.temp_allocator)
 	testing.expect(t, err == .None)
 	acts := mcp_parse_actions_array(v.(json.Array), context.temp_allocator)
-	testing.expect_value(t, len(acts), 1)
+	testing.expect_value(t, len(acts), 2)
 	sw, is_sw := acts[0].(Act_Swipe)
 	testing.expect(t, is_sw && sw.phone_coords && sw.no_inertia && sw.duration_ms == 260)
+	gt, is_gt := acts[1].(Act_Goto)
+	testing.expect(t, is_gt && gt.url == "home")
+}
+
+@(test)
+test_mirror_soft_keyboard_filter :: proc(t: ^testing.T) {
+	nodes := [?]Ui_Node{
+		{role = .Button,     label = "Search",   bounds = {0.1, 0.10, 0.3, 0.04}, flags = {.Enabled, .Ocr_Derived}},
+		{role = .Text_Field, label = "Composer", bounds = {0.1, 0.56, 0.7, 0.05}, flags = {.Enabled, .Editable, .Ocr_Derived}},
+		{role = .Button,     label = "q",        bounds = {0.02, 0.68, 0.08, 0.04}, flags = {.Enabled, .Ocr_Derived}},
+		{role = .Button,     label = "w",        bounds = {0.12, 0.68, 0.08, 0.04}, flags = {.Enabled, .Ocr_Derived}},
+		{role = .Button,     label = "e",        bounds = {0.22, 0.68, 0.08, 0.04}, flags = {.Enabled, .Ocr_Derived}},
+		{role = .Button,     label = "r",        bounds = {0.32, 0.68, 0.08, 0.04}, flags = {.Enabled, .Ocr_Derived}},
+		{role = .Button,     label = "t",        bounds = {0.42, 0.68, 0.08, 0.04}, flags = {.Enabled, .Ocr_Derived}},
+		{role = .Button,     label = "y",        bounds = {0.52, 0.68, 0.08, 0.04}, flags = {.Enabled, .Ocr_Derived}},
+		{role = .Button,     label = "u",        bounds = {0.62, 0.68, 0.08, 0.04}, flags = {.Enabled, .Ocr_Derived}},
+		{role = .Button,     label = "i",        bounds = {0.72, 0.68, 0.08, 0.04}, flags = {.Enabled, .Ocr_Derived}},
+		{role = .Button,     label = "o",        bounds = {0.82, 0.68, 0.08, 0.04}, flags = {.Enabled, .Ocr_Derived}},
+		{role = .Button,     label = "p",        bounds = {0.92, 0.68, 0.08, 0.04}, flags = {.Enabled, .Ocr_Derived}},
+		{role = .Button,     label = "espacio",  bounds = {0.30, 0.90, 0.40, 0.04}, flags = {.Enabled, .Ocr_Derived}},
+	}
+	filtered := mirror_filter_soft_keyboard(nodes[:], context.temp_allocator)
+	testing.expect_value(t, len(filtered), 2)
+	testing.expect_value(t, filtered[0].label, "Search")
+	testing.expect_value(t, filtered[1].label, "Composer")
 }
