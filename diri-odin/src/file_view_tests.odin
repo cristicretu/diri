@@ -16,6 +16,11 @@ FVT_W :: f32(1840)
 FVT_H :: f32(860)
 
 @(private = "file")
+g_fvt_ext_buf: []u8
+@(private = "file")
+g_fvt_ext_len: ^int
+
+@(private = "file")
 g_fvt: struct {
 	quads: [^]Quad,
 	qcap:  i32,
@@ -129,6 +134,8 @@ fvt_repo :: proc(home: string) -> string {
 	fixed, _ := strings.replace_all(FVT_PARSER, "rows - 1", "rows", context.temp_allocator)
 	w(repo, "src/parser.odin", fixed)
 	w(repo, "src/cells/width.odin", "package table\n\n// Display width of a cell (tabs count 4).\ncell_width :: proc(s: string) -> int {\n\tn := 0\n\tfor c in s do n += c == '\\t' ? 4 : 1\n\treturn n\n}\n")
+	w(repo, "assets/demo.html", "<!doctype html>\n<html><body><h1>Preview</h1></body></html>\n")
+	_ = os.write_entire_file(fmt.tprintf("%s/assets/demo.mp4", repo), []u8{0, 0, 0, 0x18, 'f', 't', 'y', 'p', 'i', 's', 'o', 'm'})
 	icon, _ := os.read_entire_file(fmt.tprintf("%s/../assets/icon.png", #directory), context.temp_allocator)
 	_ = os.write_entire_file(fmt.tprintf("%s/assets/logo.png", repo), icon)
 	_ = os.write_entire_file(fmt.tprintf("%s/assets/table.bin", repo), []u8{0x7F, 'E', 'L', 'F', 2, 1, 1, 0, 0, 0, 0, 0, 0, 0, 0, 0, 3, 0, 0x3E, 0, 1, 0, 0, 0, 'h', 'e', 'l', 'l', 'o', 0, 0xFF, 0xFE})
@@ -292,6 +299,71 @@ test_files_pane_through_app_frame :: proc(t: ^testing.T) {
 	fvt_settle(3)
 	testing.expect_value(t, g_fv.doc.kind, File_Doc_Kind.Bytes)
 	fvt_shot("files-binary-dark")
+
+	// HTML and video files open externally on click instead of replacing the right pane;
+	// Option-clicking an HTML file still opens its source in the editor.
+	fv_open("src/parser.odin", 9)
+	fv_reveal("assets/demo.mp4")
+	fvt_settle(3)
+	{
+		ext_buf: [1024]u8
+		ext_len := 0
+		g_fvt_ext_buf = ext_buf[:]
+		g_fvt_ext_len = &ext_len
+		prev_hook := file_open_external_hook
+		file_open_external_hook = proc(abs_path: string) {
+			g_fvt_ext_len^ = copy(g_fvt_ext_buf, abs_path)
+		}
+		defer {
+			file_open_external_hook = prev_hook
+			g_fvt_ext_buf = nil
+			g_fvt_ext_len = nil
+		}
+
+		find_row_y :: proc(path: string) -> (f32, bool) {
+			x := g_fv.idx
+			if x == nil do return 0, false
+			for r, i in g_fv.rows {
+				if x.tree.nodes[r.node].path == path {
+					return g_fv.tree_r.y + 4 + f32(i) * FV_ROW_H - g_fv.tree_scroll.offset + FV_ROW_H * 0.5, true
+				}
+			}
+			return 0, false
+		}
+
+		if ry, ok := find_row_y("assets/demo.mp4"); testing.expect(t, ok, "demo.mp4 row visible") {
+			rx := g_fv.tree_r.x + g_fv.tree_r.w * 0.5
+			fvt_frame([]Event{{kind = .Mouse_Move, x = rx, y = ry}})
+			fvt_shot("files-external-hover-dark")
+			ext_len = 0
+			fvt_click(rx, ry)
+			testing.expect(t, strings.has_suffix(string(ext_buf[:ext_len]), "/assets/demo.mp4"), "clicking mp4 launches externally")
+			testing.expect_value(t, g_fv.doc.rel, "src/parser.odin")
+		}
+		if ry, ok := find_row_y("assets/demo.html"); testing.expect(t, ok, "demo.html row visible") {
+			rx := g_fv.tree_r.x + g_fv.tree_r.w * 0.5
+			ext_len = 0
+			fvt_click(rx, ry)
+			testing.expect(t, strings.has_suffix(string(ext_buf[:ext_len]), "/assets/demo.html"), "clicking html launches externally")
+			testing.expect_value(t, g_fv.doc.rel, "src/parser.odin")
+
+			ext_len = 0
+			fvt_click(rx, ry, MOD_ALT)
+			testing.expect_value(t, ext_len, 0)
+			testing.expect_value(t, g_fv.doc.rel, "assets/demo.html")
+			testing.expect_value(t, g_fv.doc.kind, File_Doc_Kind.Text)
+			fvt_shot("files-html-alt-editor-dark")
+
+			// Light theme hover cue on an external-opening HTML row.
+			fv_open("src/parser.odin", 9)
+			toggle_dark_mode(&g_app)
+			fvt_settle(10)
+			fvt_frame([]Event{{kind = .Mouse_Move, x = rx, y = ry}})
+			fvt_shot("files-external-hover-light")
+			toggle_dark_mode(&g_app)
+			fvt_settle(4)
+		}
+	}
 
 	// Changes as a tree, with counts.
 	fv_open("src/parser.odin", 9)
