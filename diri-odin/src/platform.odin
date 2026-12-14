@@ -702,6 +702,7 @@ draw_elevated_surface :: proc(dl: ^Draw_List, r: Rect, fill: Color, radius: f32,
 
 measure_text :: proc(text: string, size_pt: f32, style: Font_Style = .Regular) -> f32 {
 	if len(text) == 0 do return 0
+	if inline_has_tok(text) do return inline_measure(text, size_pt, style) // an image in the text (inline_images.odin)
 	w: f32 = 0
 	diri_os_shape_text(raw_data(text), i32(len(text)), size_pt, i32(style), nil, 0, &w)
 	return w
@@ -718,6 +719,7 @@ draw_text :: proc(
 	if len(text) == 0 do return 0
 	// Outside the clip nothing of it shows: only the width matters, which needs no glyphs.
 	if c := dl.clip; c.w < 0 || c.h < 0 || (c.w > 0 && c.h > 0 && (baseline_y - size_pt * 2 > c.y + c.h || baseline_y + size_pt < c.y)) do return measure_text(text, size_pt, style)
+	if inline_has_tok(text) do return inline_draw(dl, text, x, baseline_y, size_pt, color, style) // inline_images.odin
 	glyphs: [256]Shaped_Glyph = --- // 8 KB: clearing it cost more than a cached word
 	w: f32 = 0
 	n := diri_os_shape_text(raw_data(text), i32(len(text)), size_pt, i32(style), raw_data(glyphs[:]), len(glyphs), &w)

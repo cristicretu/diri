@@ -94,6 +94,7 @@ Store_Message :: struct {
 	steps:              [dynamic]string,
 	step_meta:          [dynamic]Step_Meta, // each step's kind, parallel to steps, may be shorter (work_log.odin)
 	attachments:        [dynamic]string,
+	att_refs:           int, // ATT_REFS_V1: "[Image N]" in text is attachment N, drawn in place (inline_images.odin); 0 = text as typed
 	started_at:         i64,
 	worked_secs:        int,
 	mention:            Message_Mention_Info,
@@ -535,6 +536,7 @@ store_message_write_json :: proc(sb: ^strings.Builder, m: ^Store_Message) {
 		}
 		strings.write_byte(sb, ']')
 	}
+	if m.att_refs > 0 do fmt.sbprintf(sb, ",\"att_refs\":%d", m.att_refs)
 	if m.started_at > 0 {
 		fmt.sbprintf(sb, ",\"started_at\":%d", m.started_at)
 	}
@@ -845,6 +847,7 @@ store_message_from_json :: proc(mobj: json.Object) -> Store_Message {
 		text        = strings.clone(json_obj_str(mobj, "text", "")),
 		started_at  = json_obj_i64(mobj, "started_at", 0),
 		worked_secs = json_obj_int(mobj, "worked_secs", 0),
+		att_refs    = json_obj_int(mobj, "att_refs", 0),
 		jid         = strings.clone(json_obj_str(mobj, "jid", "")),
 	}
 	if sv, sok := mobj["steps"]; sok {

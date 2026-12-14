@@ -1859,7 +1859,8 @@ browser_apply_toolbar_action :: proc(app: ^App_State, bt: ^Browser_Tab_State, ac
 	}
 }
 
-composer_add_attachment :: proc(app: ^App_State, path: string) -> bool {
+// `place`: an image also goes in the text at the caret (inline_images.odin).
+composer_add_attachment :: proc(app: ^App_State, path: string, place := true) -> bool {
 	if app == nil || len(path) == 0 || len(app.composer_attachments) >= 8 do return false
 	p := strings.trim_space(path)
 	if len(p) == 0 || p == "/" do return false
@@ -1870,6 +1871,7 @@ composer_add_attachment :: proc(app: ^App_State, path: string) -> bool {
 		if ex == p do return false
 	}
 	append(&app.composer_attachments, strings.clone(p))
+	if place && att_is_image_path(p) do _ = composer_inline_insert(app, p)
 	return true
 }
 
@@ -1877,12 +1879,15 @@ composer_remove_attachment :: proc(app: ^App_State, idx: int) {
 	if app == nil || idx < 0 || idx >= len(app.composer_attachments) do return
 	delete(app.composer_attachments[idx])
 	ordered_remove(&app.composer_attachments, idx)
+	composer_inline_sync(app) // its place in the text goes too
 }
 
 composer_clear_attachments :: proc(app: ^App_State) {
 	if app == nil do return
+	had := len(app.composer_attachments) > 0
 	for p in app.composer_attachments do delete(p)
 	clear(&app.composer_attachments)
+	if app == &g_app || had do composer_inline_reset()
 }
 
 composer_attach_files_from_blob :: proc(app: ^App_State, blob: string) -> int {
@@ -2399,13 +2404,8 @@ edit_queued_message_in_composer :: proc(app: ^App_State, thread_id: string, qidx
 	prompt_copy := strings.clone(prompt_strip_side(q.prompt), context.temp_allocator) // side_panes.odin: sent again if still current
 
 	// Load queued prompt + attachments back into composer cleanly!
-	field_clear(&app.composer_field)
-	_ = field_append_text(&app.composer_field, prompt_copy, true)
+	composer_load_prompt(app, prompt_copy, q.attachments[:]) // "[Image N]" back in place (inline_images.odin)
 	composer_quotes_absorb(app) // leading blockquotes back to quote cards (composer_quotes.odin)
-	composer_clear_attachments(app)
-	for att in q.attachments {
-		_ = composer_add_attachment(app, att)
-	}
 	if app.client.connected && len(qid) > 0 {
 		daemon_client_remove_queued(&app.client, thread_id, qid)
 	}
@@ -2413,7 +2413,13 @@ edit_queued_message_in_composer :: proc(app: ^App_State, thread_id: string, qidx
 	return true
 }
 
-submit_prompt :: proc(app: ^App_State, prompt_in: string, open_in_split: bool = false, followup_override: string = "auto") {
+submit_prompt :: proc(app: ^App_State, prompt_in_raw: string, open_in_split: bool = false, followup_override: string = "auto") {
+	prompt_in_raw := prompt_in_raw
+	fb := field_bytes(&app.composer_field)
+	from_box := len(prompt_in_raw) > 0 && len(fb) > 0 && raw_data(prompt_in_raw) == raw_data(fb)
+	composer_inline_sync(app)
+	if from_box do prompt_in_raw = field_str(&app.composer_field) // the sync may have tidied the box's text in place
+	prompt_in := composer_inline_export(app, prompt_in_raw) // images in the text become "[Image N]" (inline_images.odin)
 	if ask_ui_intercept_submit(app, prompt_in) do return // answers an open agent question (ask_ui.odin)
 	if sched_intercept_submit(app, prompt_in) do return // makes a schedule (schedules_ui.odin)
 	prompt := composer_quotes_compose(prompt_in) // Reply / Quote cards lead as blockquotes (composer_quotes.odin)
@@ -3984,8 +3990,9 @@ measure_chat_messages :: proc(live: ^Store_Thread, from, to: int, col_w: f32, sm
 				cy += u_att_h + u_bub_h + USER_TURN_GAP
 				continue
 			}
-			_, u_bub_h, _, _ := split_user_bubble_size(m.text, col_w, sm.body_pt) // msg_header.odin
-			cy += u_bub_h + 14.0
+			u_att_h := user_att_block_h(m.attachments[:], min(col_w * 0.80, 420.0), len(strings.trim_space(m.text)) > 0)
+			_, u_bub_h, _, _ := split_user_bubble_size(user_msg_display_text(m), col_w, sm.body_pt) // msg_header.odin
+			cy += u_att_h + u_bub_h + 14.0
 		} else {
 			r_live := live.running && mi == len(live.messages) - 1
 			if !in_split do cy += chat_reply_pre_h(m, reply_head_kind(live.messages[:], mi, live.model_id), len(m.steps) > 0) // msg_header.odin
@@ -5456,7 +5463,9 @@ app_frame :: proc "c" (
 							} else if g_app.beh.focused_id == ID_ASK_OTHER_INPUT && g_app.beh.overlay_count == 0 {
 								dst_f = &g_app.ask_q.other_field
 							}
-							_ = field_append_text(dst_f, string(pbuf[:pn]), dst_f == &g_app.composer_field)
+							pasted := string(pbuf[:pn])
+							if dst_f == &g_app.composer_field do pasted = composer_inline_paste(pasted) // inline_images.odin
+							_ = field_append_text(dst_f, pasted, dst_f == &g_app.composer_field)
 							if dst_f == &g_app.cmd_field {
 								cmd_count = build_command_entries(&g_app, field_str(&g_app.cmd_field), &cmd_entries)
 								behavior_set_roving_count(&g_app.beh, ID_CMD_MENU, i32(cmd_count))
@@ -5490,10 +5499,12 @@ app_frame :: proc "c" (
 				if dst_f.len > 0 {
 					sel_f := field_selected_text(dst_f)
 					if len(sel_f) > 0 {
+						if dst_f == &g_app.composer_field do sel_f = composer_inline_copy(sel_f) // inline_images.odin
 						diri_os_clipboard_set(raw_data(sel_f), i32(len(sel_f)))
 						_ = field_delete_selection(dst_f)
 					} else {
 						ct := field_str(dst_f)
+						if dst_f == &g_app.composer_field do ct = composer_inline_copy(ct)
 						diri_os_clipboard_set(raw_data(ct), i32(len(ct)))
 						field_clear(dst_f)
 					}
@@ -5502,7 +5513,7 @@ app_frame :: proc "c" (
 						behavior_set_roving_count(&g_app.beh, ID_CMD_MENU, i32(cmd_count))
 					}
 				} else {
-					sel_txt := words_extract_selected_text(&g_app.words_wi, &g_app.words_sel, context.temp_allocator)
+					sel_txt := inline_runes_to_text(words_extract_selected_text(&g_app.words_wi, &g_app.words_sel, context.temp_allocator)) // "[Image N]" (inline_images.odin)
 					if len(sel_txt) > 0 {
 						diri_os_clipboard_set(raw_data(sel_txt), i32(len(sel_txt)))
 					}
@@ -5522,12 +5533,12 @@ app_frame :: proc "c" (
 					}
 					continue
 				}
-				sel_txt := words_extract_selected_text(&g_app.words_wi, &g_app.words_sel, context.temp_allocator)
+				sel_txt := inline_runes_to_text(words_extract_selected_text(&g_app.words_wi, &g_app.words_sel, context.temp_allocator)) // "[Image N]" (inline_images.odin)
 				if len(sel_txt) > 0 {
 					diri_os_clipboard_set(raw_data(sel_txt), i32(len(sel_txt)))
 				} else if g_app.beh.focused_id == ID_COMPOSER_INPUT && g_app.composer_field.len > 0 {
 					sel_f := field_selected_text(&g_app.composer_field)
-					ct := len(sel_f) > 0 ? sel_f : field_str(&g_app.composer_field)
+					ct := composer_inline_copy(len(sel_f) > 0 ? sel_f : field_str(&g_app.composer_field)) // inline_images.odin
 					diri_os_clipboard_set(raw_data(ct), i32(len(ct)))
 				}
 				continue
@@ -6780,6 +6791,7 @@ app_frame :: proc "c" (
 	mx, my := g_app.mouse_x, g_app.mouse_y
 	overlay_covered := modal_above_overlays()
 	blocked := g_app.beh.overlay_count > 0 || overlay_covered
+	sent_inline_frame(mx, my, blocked) // inline_images.odin: hover link between sent anchors and thumbnails
 
 	// Fluid Hover: Sidebar (pinned OR peeked!) + Dia Split Hover Popover detection
 	sb_hit_r: Rect
@@ -7142,13 +7154,22 @@ app_frame :: proc "c" (
 						defer chat_height_cache_put(p_cache, mi, m_key, cy - m_y, cy - m_y)
 						defer if is_foc do chat_find_note_runs(mi, &g_app.words_wi, f_run0, f_seg0)
 						if m.from_user {
-							bw, bh, wrap_w, text_dx := split_user_bubble_size(m.text, p_col_w, sm.body_pt) // msg_header.odin
+							u_zoom := ZOOM_KEY_CHAT | u64(pi + 1) << 40 | u64(mi) << 8
+							u_ref_mask := m.att_refs >= ATT_REFS_V1 ? inline_ref_mask(m.text, m.attachments[:]) : 0
+							split_max_bw := min(p_col_w * 0.80, 420.0)
+							u_att_h := user_att_block_h(m.attachments[:], split_max_bw, len(strings.trim_space(m.text)) > 0)
+							_ = draw_user_attachments(&dl, m.attachments[:], p_col_x + p_col_w, cy, split_max_bw, &th, u_zoom, u_ref_mask)
+							cy += u_att_h
+							u_disp := user_msg_display_text(&m) // images in place (inline_images.odin)
+							bw, bh, wrap_w, text_dx := split_user_bubble_size(u_disp, p_col_w, sm.body_pt) // msg_header.odin
 							br := Rect{p_col_x + p_col_w - bw, cy, bw, bh}
 							draw_surface(&dl, br, 2, SPLIT_BUBBLE_R, &th, 0)
 							tx, ty := br.x + text_dx, br.y + SPLIT_BUBBLE_PAD_Y
 							uq_h := user_bubble_draw_quotes(&dl, m.text, tx, ty, wrap_w, &th, wi_ptr, sel_ptr) // composer_quotes.odin
 							u_clip := clip_push(&dl, br) // nothing draws outside the bubble
-							_, u_txt_h := user_text_layout(&dl, user_bubble_body(m.text), tx, ty + uq_h, wrap_w, sm.body_pt, SPLIT_BUBBLE_LH, th.text, &th, wi_ptr, sel_ptr) // bubble_text.odin
+							u_ictx := inline_ctx_set(inline_ctx_make(&th, m.attachments[:], u_zoom))
+							_, u_txt_h := user_text_layout(&dl, user_bubble_body(u_disp), tx, ty + uq_h, wrap_w, sm.body_pt, SPLIT_BUBBLE_LH, th.text, &th, wi_ptr, sel_ptr) // bubble_text.odin
+							inline_ctx_restore(u_ictx)
 							side_caption_draw(&dl, m.text, tx, ty + uq_h + u_txt_h, wrap_w, sm.body_pt, &th) // side_panes.odin
 							dl.clip = u_clip
 							cy += bh + 14.0
@@ -7476,7 +7497,8 @@ app_frame :: proc "c" (
 							has_m := strings.index_byte(m.text, '@') >= 0
 							// Attachments: thumbnails + file chips in a row above the bubble (msg_header.odin)
 							att_h, u_bub_h, lh, used_w := chat_user_block_h(&m, col_w, sm.body_pt)
-							att_r := draw_user_attachments(&dl, m.attachments[:], col_x + col_w, cy, max_bw, &th, ZOOM_KEY_CHAT | u64(mi) << 8)
+							u_ref_mask := m.att_refs >= ATT_REFS_V1 ? inline_ref_mask(m.text, m.attachments[:]) : 0
+							att_r := draw_user_attachments(&dl, m.attachments[:], col_x + col_w, cy, max_bw, &th, ZOOM_KEY_CHAT | u64(mi) << 8, u_ref_mask)
 							cy += att_h
 							bw, text_dx := user_bubble_fit(used_w, 14.0, USER_BUBBLE_R, max_bw) // msg_header.odin
 							bh := u_bub_h
@@ -7484,14 +7506,16 @@ app_frame :: proc "c" (
 							tx := br.x + text_dx
 							if bh <= 0 do br = Rect{att_r.x, att_r.y, att_r.w, att_r.h} // attachments only: the row is the message
 							// The prompt sent from the home is still on its way here (home_send.odin).
-							carried := bh > 0 && len(user_bubble_body(m.text)) == len(m.text) && home_send_take_bubble(active_live.id, mi, user_bubble_body(m.text), br, tx, br.y + 9, max(60.0, max_bw - 28.0), sm.body_pt, lh)
+							carried := bh > 0 && len(user_bubble_body(m.text)) == len(m.text) && home_send_take_bubble(active_live.id, mi, user_bubble_body(m.text), br, tx, br.y + 9, max(60.0, max_bw - 28.0), sm.body_pt, lh, user_msg_display_text(&m), m.attachments[:])
 							if bh > 0 && !carried do draw_surface(&dl, br, 2, USER_BUBBLE_R, &th, 0)
 							if bh > 0 && !carried {
 								uq_h := user_bubble_draw_quotes(&dl, m.text, tx, br.y + 9, max(40, br.w - 28), &th, &g_app.words_wi, &g_app.words_sel) // composer_quotes.odin
-								u_body := user_bubble_body(m.text)
+								u_body := user_bubble_body(user_msg_display_text(&m)) // images in place (inline_images.odin)
 								_ = has_m
 								u_clip := clip_push(&dl, br) // nothing draws outside the bubble
+								u_ictx := inline_ctx_set(inline_ctx_make(&th, m.attachments[:], ZOOM_KEY_CHAT | u64(mi) << 8))
 								_, u_txt_h := user_text_layout(&dl, u_body, tx, br.y + 9 + uq_h, max(60.0, max_bw - 28.0), sm.body_pt, lh, th.text, &th, &g_app.words_wi, &g_app.words_sel) // measured width (bubble_text.odin)
+								inline_ctx_restore(u_ictx)
 								side_caption_draw(&dl, m.text, tx, br.y + 9 + uq_h + u_txt_h, max(40, br.w - 28), sm.body_pt, &th) // side_panes.odin
 								dl.clip = u_clip
 							}
