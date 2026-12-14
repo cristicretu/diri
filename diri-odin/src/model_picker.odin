@@ -455,12 +455,12 @@ picker_footer_h :: proc(cat: []Model_Spec, efforts: bool) -> f32 {
 model_picker_size :: proc(cat: []Model_Spec, efforts := true) -> (w, h: f32) {
 	list := picker_content_h(picker_rows_for(cat, "", ""))
 	for m in cat do if m.provider == .Acp do list = max(list, f32(1 + len(acp_models_for(m.id))) * PICKER_ROW)
-	return PICKER_W, PICKER_PAD * 2 + PICKER_SEARCH_H + min(list, PICKER_MAX_LIST) + picker_footer_h(cat, efforts)
+	return PICKER_W, PICKER_PAD * 3 + PICKER_SEARCH_H + min(list, PICKER_MAX_LIST) + picker_footer_h(cat, efforts)
 }
 
 @(private = "file")
 picker_list_vp :: proc(popup: Rect, cat: []Model_Spec, efforts: bool) -> Rect {
-	top := popup.y + PICKER_PAD + PICKER_SEARCH_H
+	top := popup.y + PICKER_PAD + PICKER_SEARCH_H + PICKER_PAD
 	return Rect{popup.x, top, popup.w, max(0, popup.y + popup.h - PICKER_PAD - picker_footer_h(cat, efforts) - top)}
 }
 
