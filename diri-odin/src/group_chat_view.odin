@@ -98,7 +98,7 @@ group_register_name_hit :: proc(app: ^App_State, m: ^Store_Message, x, content_y
 	app.reply_hit_count += 1
 }
 
-// True when `pth` shows a pending block for `child_id` (its "•••" lives there, not at the end).
+// True when `pth` has a pending reply block for `child_id` (a tagged child currently replying in `pth`).
 group_has_pending :: proc(pth: ^Store_Thread, child_id: string) -> bool {
 	for i := len(pth.messages) - 1; i >= 0; i -= 1 {
 		m := &pth.messages[i]
