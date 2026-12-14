@@ -64,7 +64,9 @@ group_draw_block_body :: proc(dl: ^Draw_List, app: ^App_State, m: ^Store_Message
 	if !m.mention.pending do return 0, false
 	txt, step := group_block_live_text(group_block_child(app, m))
 	if len(txt) > 0 {
-		return words_layout_or_draw_metal(dl, txt, true, x, y, w, sm, th, false, "", "", mx, my, blocked) + 8.0, false
+		sm_q0 := dl.count
+		bh := words_layout_or_draw_metal(dl, txt, true, x, y, w, sm, th, false, "", "", mx, my, blocked) + 8.0
+		return bh, stream_mask_apply(dl, sm_q0, m.mention.child_thread_id, -1, len(txt), true)
 	}
 	group_draw_typing(dl, x, y, w, step, app.elapsed_sec, pt, th)
 	return REPLY_THINK_H + 6.0, false // the dots run in Core Animation

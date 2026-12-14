@@ -73,10 +73,24 @@ flat VARY vec4 v_uv_bounds;
 STATIC float2 corner_at(float4 rect, float4 shape, float2 c) {
     bool beam = shape.w > 12.5 && shape.w < 13.5; // padded by its glow like a shadow
     bool seg = shape.w > 21.5 && shape.w < 22.5; // a piece of a line, padded like a rect
+    bool soft_mask = shape.w > 24.5 && shape.w < 25.5; // streaming Soft Mask glyph
+    if (soft_mask) {
+        float2 base = floor(rect.xy * scale + 0.502) / scale;
+        float pad = shape.z > 0.05 ? ceil(shape.z * 1.15) : 0.0;
+        return base - pad + c * (rect.zw + pad * 2.0);
+    }
     if (((shape.w > 0.5 && shape.w < 1.5) || shape.w > 2.5) && !beam && !seg)
         return floor(rect.xy * scale + 0.502) / scale + c * rect.zw;
     float pad = (shape.w > 1.5 && !seg) ? shape.z * 2.5 + 2.0 : 1.0;
     return rect.xy - pad + c * (rect.zw + pad * 2.0);
+}
+STATIC float2 uv_at(float4 rect, float4 shape, float4 uvq, float2 c) {
+    if (shape.w > 24.5 && shape.w < 25.5) {
+        float pad = shape.z > 0.05 ? ceil(shape.z * 1.15) : 0.0;
+        float2 duv = (uvq.zw - uvq.xy) / max(rect.zw, float2(1e-3, 1e-3));
+        return lerp(uvq.xy - pad * duv, uvq.zw + pad * duv, c);
+    }
+    return lerp(uvq.xy, uvq.zw, c);
 }
 #ifdef HLSL
 V vs_main(Quad q) {
@@ -85,7 +99,7 @@ V vs_main(Quad q) {
     V o;
     o.pos = float4(p.x / viewport.x * 2.0 - 1.0, 1.0 - p.y / viewport.y * 2.0, 0.0, 1.0);
     o.at = float4(p - q.rect.xy - q.rect.zw * 0.5, p);
-    o.uv = float4(lerp(q.uv.xy, q.uv.zw, c), q.rect.zw * 0.5);
+    o.uv = float4(uv_at(q.rect, q.shape, q.uv, c), q.rect.zw * 0.5);
     o.color = q.color; o.border = q.border; o.shape = q.shape; o.clip = q.clip; o.fade = q.fade;
     o.uv_bounds = float4(min(q.uv.xy, q.uv.zw), max(q.uv.xy, q.uv.zw));
     return o;
@@ -96,7 +110,7 @@ void main() {
     vec2 p = corner_at(a_rect, a_shape, c);
     gl_Position = vec4(p.x / viewport.x * 2.0 - 1.0, 1.0 - p.y / viewport.y * 2.0, 0.0, 1.0);
     v_at = vec4(p - a_rect.xy - a_rect.zw * 0.5, p);
-    v_uv = vec4(mix(a_uv.xy, a_uv.zw, c), a_rect.zw * 0.5);
+    v_uv = vec4(uv_at(a_rect, a_shape, a_uv, c), a_rect.zw * 0.5);
     v_color = a_color; v_border = a_border; v_shape = a_shape; v_clip = a_clip; v_fade = a_fade;
     v_uv_bounds = vec4(min(a_uv.xy, a_uv.zw), max(a_uv.xy, a_uv.zw));
 }
@@ -510,6 +524,39 @@ STATIC float4 shade(float2 local, float2 screen, float2 uv, float2 half_size, fl
         }
         float a2 = color.a * sc;
         return float4(color.rgb * a2, a2);
+    }
+    if (kind > 24.5 && kind < 25.5) { // streaming Soft Mask glyph (stream_soft_mask.odin)
+        float dist_behind = border.x - screen.x;
+        if (dist_behind <= 0.0) return none;
+        float p = saturate(dist_behind / max(border.y, 1.0));
+        float u = 1.0 - p;
+        float opacity = 1.0 - u * u * u;
+        float blur_pt = shape.z * pow(u, 2.8);
+        float2 lo = uv_bounds.xy, hi = uv_bounds.zw;
+        float g = 0.0;
+        if (blur_pt > 0.04) {
+            float2 r = float2(blur_pt, blur_pt) * ((hi - lo) / max(half_size * 2.0, float2(1e-3, 1e-3)));
+            float2 ri = r * 0.52, rd = r * 0.72;
+            float2 p0 = uv;
+            g += (p0.x >= lo.x && p0.x <= hi.x && p0.y >= lo.y && p0.y <= hi.y) ? TEX(atlas, p0).r * 0.20 : 0.0;
+            float2 o1 = uv + float2( ri.x, 0.0); g += (o1.x >= lo.x && o1.x <= hi.x && o1.y >= lo.y && o1.y <= hi.y) ? TEX(atlas, o1).r * 0.11 : 0.0;
+            float2 o2 = uv + float2(-ri.x, 0.0); g += (o2.x >= lo.x && o2.x <= hi.x && o2.y >= lo.y && o2.y <= hi.y) ? TEX(atlas, o2).r * 0.11 : 0.0;
+            float2 o3 = uv + float2(0.0,  ri.y); g += (o3.x >= lo.x && o3.x <= hi.x && o3.y >= lo.y && o3.y <= hi.y) ? TEX(atlas, o3).r * 0.11 : 0.0;
+            float2 o4 = uv + float2(0.0, -ri.y); g += (o4.x >= lo.x && o4.x <= hi.x && o4.y >= lo.y && o4.y <= hi.y) ? TEX(atlas, o4).r * 0.11 : 0.0;
+            float2 o5 = uv + float2( r.x,  0.0); g += (o5.x >= lo.x && o5.x <= hi.x && o5.y >= lo.y && o5.y <= hi.y) ? TEX(atlas, o5).r * 0.05 : 0.0;
+            float2 o6 = uv + float2(-r.x,  0.0); g += (o6.x >= lo.x && o6.x <= hi.x && o6.y >= lo.y && o6.y <= hi.y) ? TEX(atlas, o6).r * 0.05 : 0.0;
+            float2 o7 = uv + float2(0.0,   r.y); g += (o7.x >= lo.x && o7.x <= hi.x && o7.y >= lo.y && o7.y <= hi.y) ? TEX(atlas, o7).r * 0.05 : 0.0;
+            float2 o8 = uv + float2(0.0,  -r.y); g += (o8.x >= lo.x && o8.x <= hi.x && o8.y >= lo.y && o8.y <= hi.y) ? TEX(atlas, o8).r * 0.05 : 0.0;
+            float2 o9 = uv + float2( rd.x,  rd.y); g += (o9.x >= lo.x && o9.x <= hi.x && o9.y >= lo.y && o9.y <= hi.y) ? TEX(atlas, o9).r * 0.04 : 0.0;
+            float2 o10 = uv + float2(-rd.x,  rd.y); g += (o10.x >= lo.x && o10.x <= hi.x && o10.y >= lo.y && o10.y <= hi.y) ? TEX(atlas, o10).r * 0.04 : 0.0;
+            float2 o11 = uv + float2( rd.x, -rd.y); g += (o11.x >= lo.x && o11.x <= hi.x && o11.y >= lo.y && o11.y <= hi.y) ? TEX(atlas, o11).r * 0.04 : 0.0;
+            float2 o12 = uv + float2(-rd.x, -rd.y); g += (o12.x >= lo.x && o12.x <= hi.x && o12.y >= lo.y && o12.y <= hi.y) ? TEX(atlas, o12).r * 0.04 : 0.0;
+        } else if (uv.x >= lo.x && uv.x <= hi.x && uv.y >= lo.y && uv.y <= hi.y) {
+            g = TEX(atlas, uv).r;
+        }
+        float lum = dot(color.rgb, float3(0.2126, 0.7152, 0.0722));
+        float a = (g <= 0.0 ? 0.0 : pow(g, lerp(1.0, 0.80, smoothstep(0.20, 0.82, lum)))) * color.a * opacity;
+        return float4(color.rgb * a, a);
     }
     if (kind > 22.5 && kind < 23.5) return face_shade(local, half_size, color, uv, border, shape.z);
     if (kind > 10.5) { // film grain
