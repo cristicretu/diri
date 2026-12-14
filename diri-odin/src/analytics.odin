@@ -767,9 +767,9 @@ test_analytics_batch_golden :: proc(t: ^testing.T) {
 		testing.expect(t, !strings.contains(line, "/"), line)
 	}
 	// With a name (1.0's rule), the header carries it as 1.0's did.
-	meta.name = "hamad"
+	meta.name = "alex"
 	named := analytics_build_batch(&s, meta, t0 + 600_000, test_session_id, context.temp_allocator)
-	testing.expect(t, strings.has_prefix(named, `{"v":1,"type":"batch","install":"0a40e747-fa0c-4e9a-b755-c195ab079cda","support_id":"D-190EEHZT","name":"hamad","app":"odin",`), named)
+	testing.expect(t, strings.has_prefix(named, `{"v":1,"type":"batch","install":"0a40e747-fa0c-4e9a-b755-c195ab079cda","support_id":"D-190EEHZT","name":"alex","app":"odin",`), named)
 	meta.name, meta.name_cleared = "", true
 	cleared := analytics_build_batch(&s, meta, t0 + 600_000, test_session_id, context.temp_allocator)
 	testing.expect(t, strings.contains(cleared, `"support_id":"D-190EEHZT","name":null,"app":"odin",`), cleared)

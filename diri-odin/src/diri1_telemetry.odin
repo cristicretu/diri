@@ -199,8 +199,8 @@ test_diri1_share_choice_is_kept :: proc(t: ^testing.T) {
 
 @(test)
 test_diri1_identity_carries_over :: proc(t: ^testing.T) {
-	name, set, ok := diri1_name_parse(transmute([]u8)string(`{"upload":true,"name":"hamad"}`))
-	testing.expect(t, ok && set && name == "hamad")
+	name, set, ok := diri1_name_parse(transmute([]u8)string(`{"upload":true,"name":"alex"}`))
+	testing.expect(t, ok && set && name == "alex")
 	name, set, ok = diri1_name_parse(transmute([]u8)string(`{"upload":true,"name":null}`))
 	testing.expect(t, ok && !set)
 	name, set, ok = diri1_name_parse(transmute([]u8)string(`{"upload":true}`))
