@@ -320,6 +320,7 @@ Diff_Scope :: enum u8 {
 	Turn,
 	Uncommitted,
 	Branch,
+	Commits,
 }
 
 DIFF_GIT_DIFF_ARGS :: [?]string{
@@ -385,6 +386,8 @@ diff_resolve_range :: proc(cwd, thread_id: string, scope: Diff_Scope) -> (from, 
 		mb, mok := cp_git(cwd, {"merge-base", "HEAD", base})
 		if !mok || len(mb) == 0 do return "", "", "", "No merge-base with the base branch"
 		return mb, "", fmt.tprintf("vs %s", base), ""
+	case .Commits:
+		return "", "", "Commits", "Select a commit"
 	}
 	return "", "", "", "Unknown scope"
 }
@@ -731,7 +734,7 @@ diff_is_loading :: proc(cwd, tid: string, scope: Diff_Scope) -> bool {
 // Queues a load. `urgent` puts it ahead of prefetches. A request already queued is not repeated;
 // one already running is queued again only when `urgent` (the work tree may have changed since).
 diff_request :: proc(cwd, tid: string, scope: Diff_Scope, urgent := false) {
-	if len(cwd) == 0 do return
+	if len(cwd) == 0 || scope == .Commits do return
 	for r, i in g_diff_queue {
 		if diff_req_matches(r, cwd, tid, scope) {
 			if urgent && i > 0 {

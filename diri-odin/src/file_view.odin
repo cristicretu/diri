@@ -36,6 +36,7 @@ Fv_Focus :: enum u8 {
 	Editor,
 	Filter,
 	Find,
+	Quote,
 }
 
 // Every file under the Files root, as a tree with git status. Built on the background queue.
@@ -122,6 +123,24 @@ Files_View :: struct {
 	find_prev_r:  Rect,
 	find_next_r:  Rect,
 	find_close_r: Rect,
+	tb_find_r:    Rect,
+	tb_quote_r:   Rect,
+	gutter_q_r:   Rect,
+	gutter_q_ln:  i32,
+	// Quote lines into active session's composer
+	quote_open:     bool,
+	quote_field:    Text_Field,
+	quote_store:    [512]u8,
+	quote_rel:      [512]u8,
+	quote_rel_len:  int,
+	quote_lo:       i32, // 1-based inclusive
+	quote_hi:       i32,
+	quote_code:     [dynamic]u8,
+	quote_r:        Rect,
+	quote_field_r:  Rect,
+	quote_ok_r:     Rect,
+	quote_cancel_r: Rect,
+	ime_quote:      [4]f32,
 	code_x:       f32,
 	mw:           f32,
 	ime_filter:   [4]f32,
@@ -384,6 +403,8 @@ fv_show_doc :: proc(d: ^File_Doc) {
 		g_fv.disk_changed = false
 		g_fv.marks_key = 0
 		g_fv.marked_len = 0
+		g_fv.quote_open = false
+		if g_fv.focus == .Quote do g_fv.focus = .Editor
 	}
 	g_fv.tree_only = false
 	if d.kind == .Text do g_fv.focus = .Editor
@@ -764,11 +785,12 @@ fv_draw_side :: proc(dl: ^Draw_List, th: ^Theme, app: ^App_State, r: Rect, mx, m
 	return
 }
 
-// The file toolbar: path, unsaved dot; on the right Save (while edited) and Open in default app.
+// The file toolbar: path, unsaved dot; on the right Quote (when selected), Save (while edited),
+// Find and Open in default app.
 fv_draw_toolbar :: proc(dl: ^Draw_List, th: ^Theme, tb: Rect, mx, my: f32, blocked, narrow: bool) {
 	v := &g_fv
 	d := v.doc
-	v.save_r, v.open_r, v.path_r = {}, {}, {}
+	v.save_r, v.open_r, v.path_r, v.tb_find_r, v.tb_quote_r = {}, {}, {}, {}, {}
 	rel := d != nil ? d.rel : string(v.want_rel[:v.want_rel_len])
 	if len(rel) == 0 && !narrow do return
 	rx := tb.x + tb.w - 10
@@ -778,7 +800,15 @@ fv_draw_toolbar :: proc(dl: ^Draw_List, th: ^Theme, tb: Rect, mx, my: f32, block
 		if hov do draw_rect(dl, v.open_r, th.hover_fill, 7)
 		draw_ui_icon(dl, .Link_External_01, v.open_r.x + 13, v.open_r.y + 13, 13, hov ? th.text : th.text_muted)
 		tip_hov(hov, v.open_r, tip_tr(.Tip_Open_Default_App))
-		rx = v.open_r.x - 6
+		rx = v.open_r.x - 4
+		if d.kind == .Text {
+			v.tb_find_r = Rect{rx - 26, tb.y + (tb.h - 26) * 0.5, 26, 26}
+			fh := !blocked && rect_contains(v.tb_find_r, mx, my)
+			if v.find_open || fh do draw_rect(dl, v.tb_find_r, v.find_open ? th.active_fill : th.hover_fill, 7)
+			draw_ui_icon(dl, .Search_Md, v.tb_find_r.x + 13, v.tb_find_r.y + 13, 13, v.find_open || fh ? th.text : th.text_muted)
+			tip_hov(fh, v.tb_find_r, tip_tr(.Tip_Diff_Find), "⌘F")
+			rx = v.tb_find_r.x - 6
+		}
 		if fd_dirty(d) {
 			w := measure_text("Save", 12, .Regular) + 22
 			v.save_r = Rect{rx - w, tb.y + (tb.h - 26) * 0.5, w, 26}
@@ -787,6 +817,18 @@ fv_draw_toolbar :: proc(dl: ^Draw_List, th: ^Theme, tb: Rect, mx, my: f32, block
 			draw_text_center(dl, "Save", v.save_r, 12, th.primary_fg, .Regular)
 			tip_hov(sh, v.save_r, "", key_label("⌘S"))
 			rx = v.save_r.x - 8
+		}
+		if d.kind == .Text {
+			if _, _, has_sel := fd_sel(d); has_sel {
+				w := measure_text("Quote", 12, .Regular) + 34
+				v.tb_quote_r = Rect{rx - w, tb.y + (tb.h - 26) * 0.5, w, 26}
+				qh := !blocked && rect_contains(v.tb_quote_r, mx, my)
+				draw_rect(dl, v.tb_quote_r, qh ? th.active_fill : th.hover_fill, 13, th.border, 1)
+				draw_ui_icon(dl, .Text_Quote, v.tb_quote_r.x + 13, v.tb_quote_r.y + 13, 12, qh ? th.text : th.text_secondary)
+				draw_text_centered_y(dl, "Quote", v.tb_quote_r.x + 24, v.tb_quote_r, 12, qh ? th.text : th.text_secondary, .Regular)
+				tip_hov(qh, v.tb_quote_r, tip_tr(.Tip_Quote_Lines), "⇧⌘L")
+				rx = v.tb_quote_r.x - 8
+			}
 		}
 	}
 	// Path: folders muted, the name bright; in a narrow pane it toggles the tree.
@@ -909,7 +951,8 @@ fv_draw_hex :: proc(dl: ^Draw_List, th: ^Theme, d: ^File_Doc, r: Rect, mx, my: f
 	mw := measure_text("0", DIFF_CODE_PT, .Mono)
 	old := clip_push(dl, r)
 	sb: [32]u8
-	head := fmt.tprintf("Binary file, %s", fv_size_label(d.size, sb[:]))
+	is_bin := fd_looks_binary(d.text)
+	head := fmt.tprintf(is_bin ? "Binary file, %s" : "File too large to edit, %s", fv_size_label(d.size, sb[:]))
 	if i64(n) < d.size do head = fmt.tprintf("%s (first %s shown)", head, fv_size_label(i64(n), sb[:]))
 	draw_text_ellipsized(dl, head, r.x + 16, Rect{r.x, r.y + 6 - v.scroll.offset, r.w, 22}, r.w - 32, 11.5, th.text_muted)
 	top := r.y + 30 + FV_TEXT_PAD
@@ -963,7 +1006,7 @@ fv_draw_editor :: proc(dl: ^Draw_List, th: ^Theme, app: ^App_State, d: ^File_Doc
 	nw := measure_text("0", DIFF_NUM_PT, .Mono)
 	v.mw = mw
 	digits := max(3, len(fmt.tprintf("%d", n)))
-	gutter := f32(digits) * nw + 30
+	gutter := f32(digits) * nw + 36
 	code_x := r.x + gutter
 	v.code_x = code_x
 	code_w := max(0, r.w - gutter - 10)
@@ -1012,7 +1055,7 @@ fv_draw_editor :: proc(dl: ^Draw_List, th: ^Theme, app: ^App_State, d: ^File_Doc
 		}
 		nb: [16]u8
 		ns := fmt.bprintf(nb[:], "%d", li + 1)
-		draw_text(dl, ns, r.x + gutter - 14 - f32(len(ns)) * nw, y + FV_LINE_H * 0.5 + DIFF_NUM_PT * 0.35, DIFF_NUM_PT, is_cur ? th.text_secondary : th.text_muted, .Mono)
+		draw_text(dl, ns, r.x + gutter - 22 - f32(len(ns)) * nw, y + FV_LINE_H * 0.5 + DIFF_NUM_PT * 0.35, DIFF_NUM_PT, is_cur ? th.text_secondary : th.text_muted, .Mono)
 		// Code.
 		clear(&toks)
 		if len(s) <= FV_TOKENIZE_MAX do _ = syn_tokenize_line(d.lang, s, d.states[li], &toks)
@@ -1034,10 +1077,213 @@ fv_draw_editor :: proc(dl: ^Draw_List, th: ^Theme, app: ^App_State, d: ^File_Doc
 		if cx >= code_x - 1 && caret_visible(cx, cy + 2, 2, FV_LINE_H - 4) do draw_rect(dl, Rect{cx, cy + 2, 2, FV_LINE_H - 4}, th.text, 1)
 		if out_ime_rect != nil do out_ime_rect^ = {cx, cy + 2, 2, FV_LINE_H - 4}
 	}
+	// Gutter quote affordance on selection end or hovered line.
+	v.gutter_q_r = {}
+	v.gutter_q_ln = -1
+	if !v.quote_open && !v.dragging && !blocked {
+		ql_line: i32 = -1
+		if has_sel {
+			ql_line = (hi.col == 0 && hi.line > lo.line) ? hi.line - 1 : hi.line
+		} else if rect_contains(r, mx, my) && !(v.find_open && rect_contains(v.find_r, mx, my)) {
+			hl := i32(math.floor((my - r.y - FV_TEXT_PAD + v.scroll.offset) / FV_LINE_H))
+			if hl >= first && hl < last do ql_line = hl
+		}
+		if ql_line >= first && ql_line < last {
+			qy := fv_line_y(r, ql_line, v.scroll.offset)
+			v.gutter_q_r = Rect{code_x - 18, qy + 2, 16, 16}
+			v.gutter_q_ln = ql_line
+			qh := rect_contains(v.gutter_q_r, mx, my)
+			if qh || has_sel {
+				draw_rect(dl, v.gutter_q_r, qh ? th.primary_bg : Color{dc.sel_bg[0], dc.sel_bg[1], dc.sel_bg[2], 0.9}, 4)
+				draw_plus_icon(dl, v.gutter_q_r.x + 8, v.gutter_q_r.y + 8, qh ? th.primary_fg : th.text, 3.6)
+				tip_hov(qh, v.gutter_q_r, tip_tr(.Tip_Quote_Lines), "⇧⌘L")
+			}
+		}
+	}
 	dl.clip = old
 	if v.find_open do fv_draw_find_bar(dl, th, app, r, mx, my, focused, blocked, out_ime_rect)
+	if v.quote_open do fv_draw_quote_bar(dl, th, app, r, mx, my, focused, blocked, out_ime_rect)
 	anim |= draw_overlay_scrollbar(dl, r, &v.scroll, mx, my, th, dt)
 	return
+}
+
+// ── File guard & quote-to-prompt helpers ────────────────────────────────────
+
+// Clean notice for binary or oversized (> limit) files; "" when safe to view as text.
+file_view_guard_notice :: proc(data: []u8, size: i64, limit: i64 = DIFF_FILE_MAX_BYTES, allocator := context.temp_allocator) -> string {
+	sb: [32]u8
+	if fd_looks_binary(data) {
+		return fmt.aprintf("Binary file (%s)", fv_size_label(size, sb[:]), allocator = allocator)
+	}
+	if size > limit {
+		return fmt.aprintf("File too large (%s)", fv_size_label(size, sb[:]), allocator = allocator)
+	}
+	return ""
+}
+
+file_quote_fence_lang :: proc(path: string) -> string {
+	switch syn_lang_for_path(path) {
+	case .Odin:     return "odin"
+	case .Rust:     return "rust"
+	case .Go:       return "go"
+	case .JS:
+		if strings.has_suffix(path, ".ts") || strings.has_suffix(path, ".tsx") do return "ts"
+		return "js"
+	case .Swift:    return "swift"
+	case .Zig:      return "zig"
+	case .Python:   return "python"
+	case .Shell:    return "sh"
+	case .Ruby:     return "ruby"
+	case .Lua:      return "lua"
+	case .SQL:      return "sql"
+	case .Json:     return "json"
+	case .Css:      return "css"
+	case .Html:     return "html"
+	case .Markdown: return "md"
+	case .C:        return "c"
+	case .Config, .None:
+		return ""
+	}
+	return ""
+}
+
+// Formats a workspace file line-range quote for composer_quote_add.
+// `loc` is "path:12" or "path:12-18"; `quote_md` is the fenced code block (displayed cleanly under
+// "Quoting <loc>" without repeating the location), while `prefix` carries "`path:12-18`" into the
+// serialized prompt sent to the agent.
+file_quote_format :: proc(rel_path: string, line_start, line_end: i32, code: string, allocator := context.temp_allocator) -> (loc, quote_md: string) {
+	lo, hi := min(line_start, line_end), max(line_start, line_end)
+	if lo <= 0 do lo = 1
+	if hi < lo do hi = lo
+	if lo == hi {
+		loc = fmt.aprintf("%s:%d", rel_path, lo, allocator = allocator)
+	} else {
+		loc = fmt.aprintf("%s:%d-%d", rel_path, lo, hi, allocator = allocator)
+	}
+	trimmed := strings.trim_right(code, "\r\n")
+	fence := strings.contains(trimmed, "```") ? "````" : "```"
+	lang := file_quote_fence_lang(rel_path)
+	quote_md = fmt.aprintf("%s%s\n%s\n%s", fence, lang, trimmed, fence, allocator = allocator)
+	return
+}
+
+// Extracts the 1-based line range and text for quoting: current selection if any, else `fallback_line` (0-based).
+file_quote_selection_lines :: proc(d: ^File_Doc, fallback_line: i32 = -1, allocator := context.temp_allocator) -> (line_start, line_end: i32, code: string, ok: bool) {
+	if d == nil || d.kind != .Text || fd_line_count(d) == 0 do return 0, 0, "", false
+	lo, hi, has := fd_sel(d)
+	if has {
+		end_ln := hi.line
+		if hi.col == 0 && hi.line > lo.line do end_ln = hi.line - 1
+		if lo.line == end_ln && hi.line == lo.line {
+			return lo.line + 1, end_ln + 1, fd_text_range(d, lo, hi, allocator), true
+		}
+		sb := strings.builder_make(allocator)
+		for l in lo.line ..= end_ln {
+			if l > lo.line do strings.write_byte(&sb, '\n')
+			strings.write_string(&sb, fd_line(d, l))
+		}
+		return lo.line + 1, end_ln + 1, strings.to_string(sb), true
+	}
+	ln := fallback_line >= 0 ? clamp(fallback_line, 0, fd_line_count(d) - 1) : clamp(d.cur.line, 0, fd_line_count(d) - 1)
+	return ln + 1, ln + 1, strings.clone(fd_line(d, ln), allocator), true
+}
+
+// Drops a file line-range quote + optional note into the active session's composer and focuses it.
+fv_send_quote_to_composer :: proc(app: ^App_State, rel_path: string, line_start, line_end: i32, code, note: string) -> bool {
+	if len(rel_path) == 0 || len(strings.trim_space(code)) == 0 do return false
+	loc, md := file_quote_format(rel_path, line_start, line_end, code, context.temp_allocator)
+	prefix := fmt.tprintf("`%s`", loc)
+	if !composer_quote_add(md, loc, true, prefix) do return false
+	if src := find_agent_idx_by_id(app, diff_view_tid()); src >= 0 {
+		if si, pi := find_split_for_agent(app, src); si >= 0 {
+			focus_split_pane(app, si, pi)
+		} else {
+			select_agent(app, src)
+		}
+	}
+	trimmed_note := strings.trim_space(note)
+	if len(trimmed_note) > 0 {
+		f := &app.composer_field
+		if f.len > 0 && f.buf[f.len - 1] != '\n' do _ = field_append_text(f, "\n", true)
+		_ = field_append_text(f, trimmed_note, true)
+	}
+	app.beh.focused_id = ID_COMPOSER_INPUT
+	return true
+}
+
+fv_quote_begin :: proc(fallback_line: i32 = -1) {
+	v := &g_fv
+	d := v.doc
+	if d == nil || d.kind != .Text do return
+	lo, hi, code, ok := file_quote_selection_lines(d, fallback_line, context.temp_allocator)
+	if !ok do return
+	ws_set(v.quote_rel[:], &v.quote_rel_len, d.rel)
+	v.quote_lo, v.quote_hi = lo, hi
+	if v.quote_code == nil do v.quote_code = make([dynamic]u8, 0, len(code), runtime.heap_allocator())
+	clear(&v.quote_code)
+	append(&v.quote_code, ..transmute([]u8)code)
+	v.quote_field.ext = v.quote_store[:]
+	field_clear(&v.quote_field)
+	v.quote_open = true
+	v.focus = .Quote
+}
+
+fv_quote_cancel :: proc() {
+	v := &g_fv
+	v.quote_open = false
+	field_clear(&v.quote_field)
+	if v.focus == .Quote do v.focus = .Editor
+}
+
+fv_quote_commit :: proc(app: ^App_State) {
+	v := &g_fv
+	if !v.quote_open do return
+	rel := string(v.quote_rel[:v.quote_rel_len])
+	code := string(v.quote_code[:])
+	note := field_str(&v.quote_field)
+	_ = fv_send_quote_to_composer(app, rel, v.quote_lo, v.quote_hi, code, note)
+	v.quote_open = false
+	field_clear(&v.quote_field)
+	v.focus = .Editor
+}
+
+@(private = "file")
+fv_draw_quote_bar :: proc(dl: ^Draw_List, th: ^Theme, app: ^App_State, vp: Rect, mx, my: f32, focused, blocked: bool, out_ime: ^[4]f32) {
+	v := &g_fv
+	w := min(f32(460), vp.w - 24)
+	if w < 220 || vp.h < 90 {
+		v.quote_r = {}
+		return
+	}
+	h := f32(76)
+	// Anchor cleanly below the quoted line, clamped inside the viewport.
+	y_want := fv_line_y(vp, v.quote_hi, v.scroll.offset) + 6
+	y := clamp(y_want, vp.y + 10, max(vp.y + 10, vp.y + vp.h - h - 12))
+	r := Rect{vp.x + min(f32(60), max(12, vp.w - w - 12)), y, w, h}
+	v.quote_r = r
+	draw_surface(dl, r, 3, 9.0, th, 2)
+
+	loc, _ := file_quote_format(string(v.quote_rel[:v.quote_rel_len]), v.quote_lo, v.quote_hi, "", context.temp_allocator)
+	draw_text_ellipsized(dl, loc, r.x + 12, Rect{r.x, r.y + 6, r.w - 24, 18}, r.w - 24, 11.5, th.text_muted, .Mono)
+
+	bh := f32(26)
+	by := r.y + r.h - bh - 10
+	ok_w := measure_text("Quote to prompt", 12.0, .Regular) + 22
+	ca_w := measure_text("Cancel", 12.0, .Regular) + 18
+	v.quote_ok_r = Rect{r.x + r.w - 10 - ok_w, by, ok_w, bh}
+	v.quote_cancel_r = Rect{v.quote_ok_r.x - 6 - ca_w, by, ca_w, bh}
+	oh := !blocked && rect_contains(v.quote_ok_r, mx, my)
+	draw_rect(dl, v.quote_ok_r, oh ? Color{th.primary_bg[0], th.primary_bg[1], th.primary_bg[2], 0.9} : th.primary_bg, 13)
+	draw_text_center(dl, "Quote to prompt", v.quote_ok_r, 12.0, th.primary_fg, .Regular)
+	ch := !blocked && rect_contains(v.quote_cancel_r, mx, my)
+	if ch do draw_rect(dl, v.quote_cancel_r, th.hover_fill, 13)
+	draw_text_center(dl, "Cancel", v.quote_cancel_r, 12.0, ch ? th.text : th.text_secondary, .Regular)
+
+	v.quote_field_r = Rect{r.x + 10, by, max(40, v.quote_cancel_r.x - 8 - (r.x + 10)), bh}
+	on := focused && v.focus == .Quote && !blocked
+	draw_rect(dl, v.quote_field_r, th.hover_fill, 6, on ? th.border_strong : th.border, 1)
+	_ = ff_line_draw(dl, Rect{v.quote_field_r.x + 8, v.quote_field_r.y, max(10, v.quote_field_r.w - 16), v.quote_field_r.h}, &v.quote_field, "Optional note", on, th, &v.ime_quote, 12.5)
+	if on && out_ime != nil do out_ime^ = v.ime_quote
 }
 
 // ── Find in file ─────────────────────────────────────────────────────────────
@@ -1431,11 +1677,16 @@ fv_cmd_key :: proc(app: ^App_State, ev: Event) -> bool {
 	now := f64(app.elapsed_sec)
 	shift := (ev.mods & MOD_SHIFT) != 0
 	text_doc := d != nil && d.kind == .Text
-	in_field := v.focus == .Filter || v.focus == .Find
+	in_field := v.focus == .Filter || v.focus == .Find || v.focus == .Quote
 	#partial switch ev.key {
 	case .S:
 		if text_doc do _ = fv_save()
 		return true
+	case .L:
+		if shift && text_doc {
+			fv_quote_begin()
+			return true
+		}
 	case .F:
 		if shift do return false
 		if text_doc {
@@ -1452,7 +1703,7 @@ fv_cmd_key :: proc(app: ^App_State, ev: Event) -> bool {
 		return true
 	}
 	if in_field {
-		f := v.focus == .Filter ? &v.filter : &v.find
+		f := v.focus == .Filter ? &v.filter : (v.focus == .Find ? &v.find : &v.quote_field)
 		if cmd := edit_cmd_from_key(ev.key, ev.mods); cmd != .None {
 			_, _ = edit_field_apply(f, cmd, false, nil, 0)
 			return true
@@ -1600,6 +1851,15 @@ fv_event :: proc(app: ^App_State, ev: Event, focused: bool) -> bool {
 		return false
 
 	case .Mouse_Down:
+		if v.tb_quote_r.w > 0 && rect_contains(v.tb_quote_r, ev.x, ev.y) {
+			fv_quote_begin()
+			return true
+		}
+		if v.tb_find_r.w > 0 && rect_contains(v.tb_find_r, ev.x, ev.y) {
+			if v.find_open do fv_find_close()
+			else do fv_find_open(app)
+			return true
+		}
 		if v.save_r.w > 0 && rect_contains(v.save_r, ev.x, ev.y) {
 			_ = fv_save()
 			return true
@@ -1626,6 +1886,17 @@ fv_event :: proc(app: ^App_State, ev: Event, focused: bool) -> bool {
 			return true
 		}
 		if !in_body do return false
+		if v.quote_open && rect_contains(v.quote_r, ev.x, ev.y) {
+			switch {
+			case rect_contains(v.quote_ok_r, ev.x, ev.y):
+				fv_quote_commit(app)
+			case rect_contains(v.quote_cancel_r, ev.x, ev.y):
+				fv_quote_cancel()
+			case:
+				v.focus = .Quote
+			}
+			return true
+		}
 		if v.find_open && rect_contains(v.find_r, ev.x, ev.y) {
 			switch {
 			case rect_contains(v.find_close_r, ev.x, ev.y):
@@ -1660,7 +1931,12 @@ fv_event :: proc(app: ^App_State, ev: Event, focused: bool) -> bool {
 			return true
 		}
 		if scroll_area_pointer_down(&v.scroll, v.text_r, ev.x, ev.y) do return true
+		if v.gutter_q_r.w > 0 && rect_contains(v.gutter_q_r, ev.x, ev.y) {
+			fv_quote_begin(v.gutter_q_ln)
+			return true
+		}
 		if !rect_contains(v.text_r, ev.x, ev.y) do return true
+		if v.quote_open do fv_quote_cancel()
 		v.focus = .Editor
 		p := fv_pos_at(ev.x, ev.y)
 		clicks := max(1, int(ev.key))
@@ -1746,6 +2022,21 @@ fv_event :: proc(app: ^App_State, ev: Event, focused: bool) -> bool {
 			}
 			_ = field_handle_event(&v.find, ev)
 			return true
+		case .Quote:
+			if ev.kind == .Key_Down {
+				#partial switch ev.key {
+				case .Escape:
+					fv_quote_cancel()
+					return true
+				case .Enter:
+					if v.quote_field.marked_len == 0 {
+						fv_quote_commit(app)
+						return true
+					}
+				}
+			}
+			_ = field_handle_event(&v.quote_field, ev)
+			return true
 		case .Tree:
 			if ev.kind == .Key_Down {
 				if fv_tree_key(ev) do return true
@@ -1794,9 +2085,11 @@ fv_ibeam_at :: proc(x, y: f32) -> bool {
 	v := &g_fv
 	if rect_contains(v.filter_r, x, y) do return true
 	if v.find_open && rect_contains(v.find_field_r, x, y) do return true
+	if v.quote_open && rect_contains(v.quote_field_r, x, y) do return true
 	d := v.doc
 	if d == nil || d.kind != .Text || !rect_contains(v.text_r, x, y) do return false
 	if v.find_open && rect_contains(v.find_r, x, y) do return false
+	if v.quote_open && rect_contains(v.quote_r, x, y) do return false
 	return x >= v.code_x - 4
 }
 
@@ -1804,7 +2097,7 @@ fv_ibeam_at :: proc(x, y: f32) -> bool {
 fv_clear_geometry :: proc() {
 	v := &g_fv
 	v.side_r, v.filter_r, v.tree_r, v.body_r, v.text_r, v.path_r, v.save_r, v.open_r = {}, {}, {}, {}, {}, {}, {}, {}
-	v.reload_r, v.notice_x_r, v.find_r = {}, {}, {}
+	v.reload_r, v.notice_x_r, v.find_r, v.tb_find_r, v.tb_quote_r, v.gutter_q_r, v.quote_r = {}, {}, {}, {}, {}, {}, {}
 }
 
 // ── Tests ────────────────────────────────────────────────────────────────────
@@ -1845,10 +2138,14 @@ test_files_index_and_open :: proc(t: ^testing.T) {
 	testing.expect(t, found, "src/deep/er is one row")
 }
 
-// The pointer is over the Files editor or one of its fields (main.odin picks the I-beam).
+// The pointer is over an editable text surface in the Changes/Files pane (main.odin picks the I-beam).
 diff_view_ibeam_at :: proc(app: ^App_State, x, y: f32) -> bool {
-	if g_dv.mode != .Files || app.beh.overlay_count > 0 do return false
+	if app.beh.overlay_count > 0 do return false
 	di := diff_agent_idx(app)
 	if di < 0 || !is_agent_visible(app, di) do return false
-	return fv_ibeam_at(x, y)
+	if g_dv.mode == .Files do return fv_ibeam_at(x, y)
+	if g_df.open && rect_contains(g_df.field_r, x, y) do return true
+	if g_dga.mode != .None && rect_contains(g_dga.input_r, x, y) do return true
+	if g_dv.editing && rect_contains(g_dv.edit_in_r, x, y) do return true
+	return false
 }
