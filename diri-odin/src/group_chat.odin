@@ -342,6 +342,7 @@ daemon_tag_agent_op :: proc(d: ^Daemon, client_fd: i32, obj: json.Object) {
 
 	req_effort_s := strings.to_lower(strings.trim_space(json_obj_str(obj, "effort", "")), context.temp_allocator)
 	req_effort, has_req_effort := effort_parse(req_effort_s)
+	req_extra, has_req_extra, _ := agent_extra_args_from_json(obj, "extra_args", context.temp_allocator)
 
 	// Targets, deduplicated, in mention order.
 	specs := make([dynamic]Model_Spec, 0, 4, context.temp_allocator)
@@ -430,10 +431,14 @@ daemon_tag_agent_op :: proc(d: ^Daemon, client_fd: i32, obj: json.Object) {
 				title      = fmt.aprintf("%s · %s", handle, clean_provisional_title(preview_owned, context.temp_allocator)),
 				cwd        = strings.clone(req_cwd),
 				model_id   = strings.clone(spec.id),
+				extra_args = has_req_extra ? strings.clone(req_extra) : "",
 				updated_at = diri_now_unix(),
 			})
 			cidx = ins
 			pidx = store_find_thread(&d.state, parent_id_owned)
+		} else if has_req_extra && d.state.threads[cidx].extra_args != req_extra {
+			delete(d.state.threads[cidx].extra_args)
+			d.state.threads[cidx].extra_args = strings.clone(req_extra)
 		}
 		child_id := strings.clone(d.state.threads[cidx].id, context.temp_allocator)
 		if !main_too && len(launches) == 0 do result_sid = child_id

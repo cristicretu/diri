@@ -631,6 +631,7 @@ model_intern :: proc(id: string) -> string {
 // label is the raw ID (never another model's name). Empty means DEFAULT_MODEL_ID.
 model_spec_by_id :: proc(id_in: string) -> Model_Spec {
 	id := len(id_in) > 0 ? id_in : DEFAULT_MODEL_ID
+	if p, is_def := model_cli_default_provider(id); is_def do return model_cli_default_spec(p)
 	b := models_bank()
 	for i in 0 ..< b.count {
 		if b.specs[i].id == id do return b.specs[i]

@@ -34,8 +34,9 @@ Sched_C_Run :: struct {
 }
 
 Sched_C :: struct {
-	id, name, prompt, model_id, cwd, host, label: string,
-	group_idx:                                    int,
+	id, name, prompt, model_id, extra_args, cwd, host, label: string,
+	effort:                                                   Effort_Level,
+	group_idx:                                                int,
 	rule:                                         Sched_Rule,
 	paused, wake_mac:                             bool,
 	next_due:                                     i64,
@@ -99,6 +100,8 @@ sched_client_apply :: proc(obj: json.Object) -> bool {
 		s.name = strings.clone(json_obj_str(o, "name", ""), al)
 		s.prompt = strings.clone(json_obj_str(o, "prompt", ""), al)
 		s.model_id = strings.clone(json_obj_str(o, "model_id", ""), al)
+		s.effort, _ = effort_parse(json_obj_str(o, "effort", ""))
+		s.extra_args = strings.clone(json_obj_str(o, "extra_args", ""), al)
 		s.cwd = strings.clone(json_obj_str(o, "cwd", ""), al)
 		s.host = strings.clone(json_obj_str(o, "host", ""), al)
 		s.label = strings.clone(json_obj_str(o, "label", ""), al)
@@ -319,7 +322,8 @@ sched_intercept_submit :: proc(app: ^App_State, prompt_in: string) -> bool {
 	if len(strings.trim_space(task)) == 0 do return false
 
 	id := sched_new_id()
-	if !sched_client_send(app, sched_create_line(id, name, task, det.rule, model, cwd, gidx, host, remote_cwd, origin)) do return true // the words stay
+	eff := effort_for_spec(model_spec_by_id(model))
+	if !sched_client_send(app, sched_create_line(id, name, task, det.rule, model, cwd, gidx, host, remote_cwd, origin, eff)) do return true // the words stay
 	field_clear(&app.composer_field)
 	sched_page_open(app, .Detail, id)
 	u.wait_until = app.elapsed_sec + 10 // the list doesn't have it yet
@@ -328,7 +332,7 @@ sched_intercept_submit :: proc(app: ^App_State, prompt_in: string) -> bool {
 
 sched_new_id :: proc() -> string {return fmt.tprintf("s%d-c%d", diri_now_unix(), rand.uint32() % 1_000_000)}
 
-sched_create_line :: proc(id, name, prompt: string, rule: Sched_Rule, model, cwd: string, group: int, host := "", remote_cwd := "", origin := "") -> string {
+sched_create_line :: proc(id, name, prompt: string, rule: Sched_Rule, model, cwd: string, group: int, host := "", remote_cwd := "", origin := "", effort: Effort_Level = .Default, extra_args := "") -> string {
 	sb := strings.builder_make(context.temp_allocator)
 	str :: proc(sb: ^strings.Builder, key, v: string) {
 		fmt.sbprintf(sb, `,"%s":`, key)
@@ -341,6 +345,8 @@ sched_create_line :: proc(id, name, prompt: string, rule: Sched_Rule, model, cwd
 	sched_write_rule(&sb, rule)
 	if len(strings.trim_space(name)) > 0 do str(&sb, "name", name)
 	str(&sb, "model_id", model)
+	if effort != .Default do str(&sb, "effort", effort_wire(effort))
+	if len(strings.trim_space(extra_args)) > 0 do str(&sb, "extra_args", strings.trim_space(extra_args))
 	str(&sb, "cwd", cwd)
 	fmt.sbprintf(&sb, `,"group_idx":%d`, group)
 	if len(host) > 0 {

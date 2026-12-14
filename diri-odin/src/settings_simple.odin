@@ -254,11 +254,12 @@ test_general_rows_move_with_the_scroll :: proc(t: ^testing.T) {
 // one row each that opens its own view in the same pane (title gets a back arrow, Esc returns).
 // About was a page with one line, so the version and update button close out General instead.
 
-Settings_Sub :: enum u8 {None, Always_Allowed, Worktrees}
+Settings_Sub :: enum u8 {None, Always_Allowed, Worktrees, Agents}
 
 Settings_General_UI :: struct {
 	sub:       Settings_Sub,
 	back_r:    Rect,
+	agents_r:  Rect,
 	allowed_r: Rect,
 	wtc_r:     Rect,
 	whats_new_r: Rect,
@@ -271,6 +272,7 @@ settings_sub_title :: proc(sub: Settings_Sub) -> string {
 	case .None:           return ""
 	case .Always_Allowed: return "Always allowed"
 	case .Worktrees:      return "Worktree cleanup"
+	case .Agents:         return "Agents"
 	}
 	return ""
 }
@@ -278,6 +280,7 @@ settings_sub_title :: proc(sub: Settings_Sub) -> string {
 settings_open_sub :: proc(app: ^App_State, sub: Settings_Sub) {
 	g_set_gen.sub = sub
 	app.settings_scroll.offset = 0
+	if sub == .Agents do agent_defaults_ui_sync()
 }
 
 // A view only lives while General is the open page.
@@ -304,7 +307,7 @@ settings_title_draw :: proc(dl: ^Draw_List, title: string, px, y, w: f32, th: ^T
 // Under General's rows: a row for each view that has something in it, then the version.
 settings_general_extras_draw :: proc(dl: ^Draw_List, app: ^App_State, px, y, pw: f32, th: ^Theme, mx, my: f32, live: bool) -> (end: f32) {
 	u := &g_set_gen
-	u.allowed_r, u.wtc_r, u.whats_new_r = {}, {}, {}
+	u.agents_r, u.allowed_r, u.wtc_r, u.whats_new_r = {}, {}, {}, {}
 	pitch := SETTINGS_GENERAL_PITCH
 	cy := y
 	link :: proc(dl: ^Draw_List, label, value, tip_s: string, px, cy, pw: f32, th: ^Theme, mx, my: f32, live: bool, tip_id: int) -> Rect {
@@ -319,6 +322,8 @@ settings_general_extras_draw :: proc(dl: ^Draw_List, app: ^App_State, px, y, pw:
 		if len(value) > 0 do draw_text_right(dl, value, Rect{px, cy, pw - 22, 34}, 0, 13.0, th.text_muted, .Regular)
 		return r
 	}
+	u.agents_r = link(dl, "Agents", "", "Default model, reasoning effort, and CLI arguments per agent", px, cy, pw, th, mx, my, live, 9504)
+	cy += pitch
 	if n := len(app.client.state.approval_rules); n > 0 {
 		u.allowed_r = link(dl, "Always allowed", fmt.tprintf("%d", n), "", px, cy, pw, th, mx, my, live, 9501)
 		cy += pitch
@@ -349,6 +354,8 @@ settings_general_click :: proc(app: ^App_State, vp: Rect, x, y: f32) -> bool {
 	}
 	if !rect_contains(vp, x, y) do return false // scrolled under the title
 	switch {
+	case u.agents_r.w > 0 && rect_contains(u.agents_r, x, y):
+		settings_open_sub(app, .Agents)
 	case u.allowed_r.w > 0 && rect_contains(u.allowed_r, x, y):
 		settings_open_sub(app, .Always_Allowed)
 	case u.wtc_r.w > 0 && rect_contains(u.wtc_r, x, y):

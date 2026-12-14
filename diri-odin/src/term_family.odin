@@ -131,10 +131,14 @@ fam_open_terminal_op :: proc(d: ^Daemon, client_fd: i32, obj: json.Object) -> bo
 	strings.write_string(&meta, `,"title":`)
 	json_write_str(&meta, title)
 	fmt.sbprintf(&meta, `,"named":%v,"ts":%d}`, len(title) > 0, diri_now_unix()) // the title it was given stays
+	mid := strings.trim_space(json_obj_str(obj, "model_id", ""))
+	eff := strings.trim_space(json_obj_str(obj, "effort", ""))
+	extra, _, _ := agent_extra_args_from_json(obj, "extra_args", context.temp_allocator)
 	sb := strings.builder_make(context.temp_allocator)
 	strings.write_string(&sb, `{"op":"term_open","agent":`)
 	json_write_str(&sb, fmt.tprint(agent))
-	for kv in ([][2]string{{"cwd", cwd}, {"parent", parent}, {"prompt", prompt}, {"meta", strings.to_string(meta)}}) {
+	for kv in ([][2]string{{"cwd", cwd}, {"parent", parent}, {"prompt", prompt}, {"meta", strings.to_string(meta)}, {"model_id", mid}, {"effort", eff}, {"extra_args", extra}}) {
+		if len(kv[1]) == 0 && (kv[0] == "model_id" || kv[0] == "effort" || kv[0] == "extra_args") do continue
 		fmt.sbprintf(&sb, `,"%s":`, kv[0])
 		json_write_str(&sb, kv[1])
 	}

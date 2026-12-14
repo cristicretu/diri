@@ -366,8 +366,10 @@ build_provider_argv :: proc(
 		append(&argv, cstring("stream-json"))
 		append(&argv, cstring("--verbose"))
 		append(&argv, cstring("--include-partial-messages"))
-		append(&argv, cstring("--model"))
-		append(&argv, strings.clone_to_cstring(spec.id, allocator))
+		if len(spec.id) > 0 && !model_is_cli_default(spec.id) {
+			append(&argv, cstring("--model"))
+			append(&argv, strings.clone_to_cstring(spec.id, allocator))
+		}
 		if spec.effort != .Default {
 			append(&argv, cstring("--effort"))
 			append(&argv, strings.clone_to_cstring(effort_wire(spec.effort), allocator))
@@ -402,7 +404,7 @@ build_provider_argv :: proc(
 		if len(sid) > 0 {
 			append(&argv, cstring("resume"))
 			append(&argv, strings.clone_to_cstring(sid, allocator))
-			if len(spec.id) > 0 && spec.id != "codex" {
+			if len(spec.id) > 0 && !model_is_cli_default(spec.id) {
 				append(&argv, cstring("-m"))
 				append(&argv, strings.clone_to_cstring(spec.id, allocator))
 			}
@@ -425,7 +427,7 @@ build_provider_argv :: proc(
 			append(&argv, cstring("--"))
 			append(&argv, strings.clone_to_cstring(prompt, allocator))
 		} else {
-			if len(spec.id) > 0 && spec.id != "codex" {
+			if len(spec.id) > 0 && !model_is_cli_default(spec.id) {
 				append(&argv, cstring("-m"))
 				append(&argv, strings.clone_to_cstring(spec.id, allocator))
 			}
@@ -454,8 +456,10 @@ build_provider_argv :: proc(
 		append(&argv, cstring("agy"))
 		append(&argv, cstring("--output-format"))
 		append(&argv, cstring("stream-json"))
-		append(&argv, cstring("--model"))
-		append(&argv, strings.clone_to_cstring(model_effort_variant_id(spec, spec.effort), allocator))
+		if len(spec.id) > 0 && !model_is_cli_default(spec.id) {
+			append(&argv, cstring("--model"))
+			append(&argv, strings.clone_to_cstring(model_effort_variant_id(spec, spec.effort), allocator))
+		}
 		if len(sid) > 0 {
 			append(&argv, cstring("--resume"))
 			append(&argv, strings.clone_to_cstring(sid, allocator))
@@ -469,6 +473,9 @@ build_provider_argv :: proc(
 		append(&argv, strings.clone_to_cstring(prompt, allocator))
 	case .Acp:
 		acp_append_argv(&argv, spec.id, allocator) // acp_catalog.odin; the prompt goes over JSON-RPC
+		for ea in extra_args {
+			if len(ea) > 0 do append(&argv, strings.clone_to_cstring(ea, allocator))
+		}
 	}
 	append(&argv, nil)
 	return argv

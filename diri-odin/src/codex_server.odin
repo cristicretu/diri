@@ -283,7 +283,7 @@ codex_server_job_begin :: proc(d: ^Daemon, job: ^Daemon_Job, spec: Model_Spec, p
 	r.cwd = strings.clone(cwd)
 	r.prompt = strings.clone(prompt)
 	r.fresh_prompt = strings.clone(len(fresh_prompt) > 0 ? fresh_prompt : prompt)
-	if len(spec.id) > 0 && spec.id != "codex" do r.model = strings.clone(spec.id)
+	if len(spec.id) > 0 && !model_is_cli_default(spec.id) do r.model = strings.clone(spec.id)
 	if spec.effort != .Default do r.effort = strings.clone(effort_wire(spec.effort))
 	r.mode = perm_mode_effective(.Codex, mode)
 	r.images = codex_server_images(attachments)
@@ -416,7 +416,7 @@ codex_server_live_send :: proc(job: ^Daemon_Job, m: ^Live_Msg, busy: bool) -> bo
 @(private = "file")
 cx_live_start :: proc(job: ^Daemon_Job, m: ^Live_Msg) -> bool {
 	cx_set(&m.key, "start")
-	cx_set(&job.codex.model, m.model == "codex" ? "" : m.model)
+	cx_set(&job.codex.model, model_is_cli_default(m.model) ? "" : m.model)
 	cx_set(&job.codex.effort, effort_wire(m.effort))
 	return cx_send_input(job, "turn/start", m.text, m.images)
 }
