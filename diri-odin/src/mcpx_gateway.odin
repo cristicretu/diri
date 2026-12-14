@@ -241,6 +241,32 @@ local_request :: proc(r: ^Phone_Request) -> bool {
 	return ok_host && (len(origin) == 0 || origin == "null")
 }
 
+// Returns the in-daemon Streamable HTTP endpoint for Diri's built-in tools (`POST /mcp/_diri`)
+// when this daemon's gateway is listening for `sock_path`. Eliminates per-thread `--mcp` child processes.
+mcpx_diri_http_endpoint :: proc(sock_path, session_id: string, allocator := context.temp_allocator) -> (url, token: string, ok: bool) {
+	s := &g_mcpx
+	if !s.loaded || len(s.diri_sock) == 0 || s.diri_sock != sock_path do return "", "", false
+	port := sync.atomic_load(&s.gw.port)
+	if port <= 0 do return "", "", false
+	url = fmt.aprintf("http://127.0.0.1:%d/mcp/_diri", port, allocator = allocator)
+	tok := mcpx_session_token(&s.key, len(session_id) > 0 ? session_id : "diri")
+	token = strings.clone(tok, allocator)
+	return url, token, true
+}
+
+@(private = "file")
+mcpx_diri_builtin_rpc :: proc(session, body: string) -> (status: int, reply: string) {
+	context.allocator = runtime.heap_allocator()
+	srv := Mcp_Server{
+		sock_path         = g_mcpx.diri_sock,
+		caller_session_id = session == "diri" ? "" : session,
+		cancelled         = &g_mcpx.gw.stopping,
+	}
+	res, has_reply := mcp_handle_jsonrpc_line(&srv, body, context.temp_allocator)
+	if !has_reply do return 202, ""
+	return 200, res
+}
+
 @(private = "file")
 route :: proc(r: ^Phone_Request) -> Reply {
 	if r.seg_count == 2 && r.segs[0] == "oauth" && r.segs[1] == "callback" && r.method == .Get {
@@ -259,6 +285,11 @@ route :: proc(r: ^Phone_Request) -> Reply {
 	session, ok := mcpx_check_token(&g_mcpx.key, strings.trim_space(auth[len("Bearer "):]))
 	if !ok do return {status = 401, extra = "WWW-Authenticate: Bearer\r\n"}
 	slug := r.seg_count == 2 ? r.segs[1] : ""
+	if slug == "_diri" && len(g_mcpx.diri_sock) > 0 {
+		status, body := mcpx_diri_builtin_rpc(session, string(r.body))
+		if status == 202 do return {status = 202}
+		return {status = status, body = body}
+	}
 	status, body := mcpx_rpc(session, slug, string(r.body))
 	if status == 202 do return {status = 202}
 	return {status = status, body = body}

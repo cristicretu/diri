@@ -358,8 +358,35 @@ DEFAULT_BUDGETS = {
 }
 
 
-def check_budgets(results, budgets_path=None):
+# Relaxed multipliers for shared virtualized CI runners (`--ci`): preserves exact 0-drop/0-wake
+# invariants and tight RAM caps while giving timing/throughput headroom for noisy VMs.
+CI_BUDGET_OVERRIDES = {
+    "startup.first_frame_ms_p50": ("<=", 25.0),
+    "startup.footprint_mb_p50": ("<=", 20.0),
+    "long_msgs.open_first_frame_p50_ms": ("<=", 10.0),
+    "long_msgs.scroll_p95_ms": ("<=", 1.50),
+    "long_msgs.footprint_mb": ("<=", 32.0),
+    "giant_reply.open_first_frame_p50_ms": ("<=", 1.50),
+    "giant_reply.scroll_p95_ms": ("<=", 1.20),
+    "giant_reply.footprint_mb": ("<=", 26.0),
+    "typing.key_frame_p95_ms": ("<=", 1.50),
+    "typing.stream_frame_p99_ms": ("<=", 1.50),
+    "typing.footprint_mb": ("<=", 22.0),
+    "memory.threads_5.footprint_mb": ("<=", 20.0),
+    "memory.threads_20.footprint_mb": ("<=", 22.0),
+    "vt.ascii.mb_s_p50": (">=", 650.0),
+    "vt.unicode.mb_s_p50": (">=", 400.0),
+    "vt.unique_unicode.mb_s_p50": (">=", 550.0),
+    "vt.csi.mb_s_p50": (">=", 300.0),
+    "vt.images.mb_s_p50": (">=", 12000.0),
+    "vt.long_escape_codes.mb_s_p50": (">=", 2000.0),
+}
+
+
+def check_budgets(results, budgets_path=None, ci=False):
     budgets = dict(DEFAULT_BUDGETS)
+    if ci:
+        budgets.update(CI_BUDGET_OVERRIDES)
     if budgets_path:
         custom = json.load(open(budgets_path))
         for k, v in custom.items():
@@ -395,6 +422,7 @@ def main():
     ap.add_argument("--out", help="Write JSON results to path")
     ap.add_argument("--diff", nargs=2, metavar=("BEFORE", "AFTER"), help="Compare two JSON outputs")
     ap.add_argument("--assert-budgets", action="store_true", help="Fail non-zero if any measured metric breaches its budget")
+    ap.add_argument("--ci", action="store_true", help="Use virtualized CI-runner budget overrides with --assert-budgets")
     ap.add_argument("--budgets", help="Optional JSON file overriding DEFAULT_BUDGETS ({metric: [op, limit]})")
     a = ap.parse_args()
     if a.diff:
@@ -404,7 +432,7 @@ def main():
         ap.error("--bin is required unless --diff is used")
     results = run_suite(a)
     if a.assert_budgets:
-        if not check_budgets(results, a.budgets):
+        if not check_budgets(results, a.budgets, ci=a.ci):
             sys.exit(1)
 
 

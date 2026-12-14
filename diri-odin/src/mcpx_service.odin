@@ -40,6 +40,7 @@ Mcpx_Service :: struct {
 	mu:        sync.Mutex,
 	loaded:    bool,
 	dir:       string, // heap: where the files live (never re-read from HOME on another thread)
+	diri_sock: string, // heap: daemon UDS path served over HTTP at POST /mcp/_diri (empty when disabled)
 	cfg:       Mcpx_Config,
 	secrets:   Mcpx_Secrets,
 	ups:       [dynamic]^Mcpx_Up, // kept for the daemon's life: a server removed just stops
@@ -57,18 +58,19 @@ g_mcpx: Mcpx_Service
 
 // ── Boot ─────────────────────────────────────────────────────────────────────
 
-// Daemon loop. Reads the list; starts the gateway when there is something to serve.
-mcpx_boot :: proc(dir: string) {
+// Daemon loop. Reads the list; starts the gateway when there is something to serve (shared servers or built-in /mcp/_diri).
+mcpx_boot :: proc(dir: string, sock_path := "") {
 	context.allocator = runtime.heap_allocator() // shared with other threads: one allocator for all of it
 	s := &g_mcpx
 	if s.loaded do return
 	s.dir = strings.clone(dir)
+	if len(sock_path) > 0 do s.diri_sock = strings.clone(sock_path)
 	s.main_r, s.main_w = mcpx_pipe()
 	_ = mcpx_config_load(dir, &s.cfg)
 	mcpx_secrets_load(dir, &s.secrets)
 	mcpx_key_load(dir, &s.key, true)
 	s.loaded = true
-	if len(s.cfg.servers) > 0 do _ = mcpx_gateway_start()
+	if len(s.cfg.servers) > 0 || len(s.diri_sock) > 0 do _ = mcpx_gateway_start()
 }
 
 mcpx_shutdown :: proc() {
@@ -90,8 +92,9 @@ mcpx_shutdown :: proc() {
 	diri_fd_close(s.main_r)
 	diri_fd_close(s.main_w)
 	delete(s.dir)
+	delete(s.diri_sock)
 	// The upstream records stay: a reader thread may still hold one.
-	s.cfg, s.secrets, s.flows, s.activity, s.open_url, s.notice, s.dir = {}, {}, nil, nil, "", "", ""
+	s.cfg, s.secrets, s.flows, s.activity, s.open_url, s.notice, s.dir, s.diri_sock = {}, {}, nil, nil, "", "", "", ""
 	s.main_r, s.main_w = -1, -1
 	s.loaded = false
 }

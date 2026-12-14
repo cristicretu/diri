@@ -895,3 +895,23 @@ What changed:
 - **Redundant Metal pipeline rebind elision** (`encode_quads` in `src/platform_macos.m`): skips re-binding the quad pipeline + 5 textures + 3 samplers after the last composer blur composite when no trailing quads remain.
 - **Zero-alloc streaming delta IPC + amortized `O(N)` message append** (`src/state_store.odin`, `src/client.odin`, `src/daemon.odin`, `src/codex_server.odin`): replaces per-token `json.parse` + `O(N^2)` `strings.concatenate` with a zero-alloc fast-path delta parser and validated doubling capacity reuse (`store_message_append_text`).
 - **Two-pass Clang PGO option** (`DIRI_PGO=1 ./build.sh --release`) and **automated performance regression gate** (`python3 scripts/bench/bg_perf.py --bin ./build/diri-odin --assert-budgets`).
+
+## Frontier Pass 4: Persisted Frame-0 Shaped Runs, Daemon HTTP MCP, CI Gate & Zombie Fix
+
+Measured on arm64 (`DIRI_ARCHS=arm64 ./build.sh --release`) via `scripts/bench/bg_perf.py --assert-budgets`, `scripts/bench/tools_check.py`, `scripts/bench/tokens.py`, and `scripts/bench/weight.py`:
+
+| Metric | Before (Pass 3) | After Pass 4 | Delta |
+|---|---:|---:|---:|
+| Warm `startup.first_frame_ms` (shared cache) | 5.2–6.9 ms | **2.79–3.29 ms** | **~2× faster (-50%)** |
+| Warm `startup.ready_ms` / `footprint_mb` | 43.6 ms / 12.2 MB | **33.2–36.0 ms / 10.8–11.8 MB** | **-24% / -11%** |
+| `diri-odin --mcp` child processes (5 live Claude agents) | 5 processes | **0 processes** (`POST /mcp/_diri`) | **-5 processes** |
+| `weight.py` A7 (daemon + 5 streaming Claude agents, no window) | 266 MB | **228 MB** (daemon `5.6 MB`, 0 `diri mcp`) | **-38 MB (-14.3%)** |
+| `tools_check.py` (real Claude CLI over HTTP MCP) | 50/50 tools, 13/13 calls | **50/50 tools, 13/13 calls, 0 `--mcp` children** | **0 regressions** |
+| `tokens.py` B1 (real Claude CLI) | 12,503 tokens (`mcp-tools: 0`) | **12,500 tokens (`mcp-tools: 0`)** | **0 regressions** |
+| `bg_perf.py --assert-budgets` / `--ci` | 24/24 local only | **24/24 local + 22/22 CI gate** | **enforced on PRs** |
+
+What changed:
+- **Persisted Frame-0 shaped runs + widths (`DIRIATL2`)** (`src/platform_macos.m`): upgraded the mmap glyph atlas cache (`glyph-atlas-v2.bin`, ~160 KB) to persist up to 512 early CoreText shaped runs (`g_atlas_runs` + bounded `g_run_pool` slice) and `g_width_cache` entries alongside the glyph pixels, eliminating cold CoreText shaping on warm launches.
+- **Daemon-hosted loopback Streamable HTTP MCP (`POST /mcp/_diri`)** (`src/mcpx_service.odin`, `src/mcpx_gateway.odin`, `src/daemon.odin`, `src/mcp_diri.odin`, `src/mcpx_tests.odin`): serves Diri's built-in MCP tools directly from the daemon's existing Bearer-authenticated loopback HTTP gateway so Claude Code and OpenCode no longer spawn a per-thread `diri-odin --mcp` child process (with automatic fallback to stdio `--mcp` when the gateway is unavailable).
+- **CI performance budget gate** (`scripts/bench/bg_perf.py`, `.github/workflows/odin-platforms.yml`): added `--ci` calibrated thresholds for virtualized `macos-15` runners and wired `bg_perf.py --assert-budgets --ci` into the `macos` workflow job.
+- **Reaped schedule `caffeinate` zombies** (`src/schedules_daemon.odin`): added `sched_stop_awake` to kill, `waitpid(..., WNOHANG)`, and register lingering PIDs in `g_daemon_out.reap_pids`, fixing a 30-minute `<defunct>` zombie accumulation on long-running daemons.

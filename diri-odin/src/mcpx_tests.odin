@@ -451,10 +451,16 @@ test_mcpx_inject_formats :: proc(t: ^testing.T) {
 	_ = os.remove_all(dir)
 }
 
+// Serialise tests that boot the process-wide g_mcpx singleton.
+@(private = "file")
+g_mcpx_test_mu: sync.Mutex
+
 // The whole path: the gateway, every transport, sessions, sign-in for two workspaces of one
 // server, refresh, the compact pair, idle stop. One test: g_mcpx is the daemon's only one.
 @(test)
 test_mcpx_end_to_end :: proc(t: ^testing.T) {
+	sync.mutex_lock(&g_mcpx_test_mu)
+	defer sync.mutex_unlock(&g_mcpx_test_mu)
 	defer free_all(context.temp_allocator)
 	dir := scratch("e2e")
 	defer delete(dir)
@@ -857,4 +863,88 @@ test_mcpx_ask_notify_bridge :: proc(t: ^testing.T) {
 	title, _ := mcpx_ask_notify_text(.EN, mcpx_ask_agent_name(app, ""), &off)
 	testing.expect_value(t, title, "An agent wants to remove an MCP server")
 	for loc in Locale do for s in MCPX_NOTIFY_STRINGS[loc] do testing.expect(t, len(s) > 0)
+}
+
+@(test)
+test_mcpx_diri_builtin_http_endpoint :: proc(t: ^testing.T) {
+	sync.mutex_lock(&g_mcpx_test_mu)
+	defer sync.mutex_unlock(&g_mcpx_test_mu)
+	defer free_all(context.temp_allocator)
+
+	dir := scratch("diri-http")
+	defer {
+		_ = os.remove_all(dir)
+		delete(dir)
+	}
+	sock := fmt.tprintf("%s/diri.sock", dir)
+
+	mcpx_boot(dir, sock)
+	defer mcpx_shutdown()
+
+	// Endpoint is advertised only for the matching daemon socket.
+	url, tok, ok := mcpx_diri_http_endpoint(sock, "t-http-1")
+	testing.expect(t, ok, "expected built-in HTTP MCP endpoint to be active")
+	testing.expect(t, strings.has_suffix(url, "/mcp/_diri"), url)
+	testing.expect(t, len(tok) > 0, "expected bearer token")
+
+	_, _, other_ok := mcpx_diri_http_endpoint("/tmp/some-other-daemon.sock", "t-http-1")
+	testing.expect(t, !other_ok, "must not route mismatched daemon sockets")
+
+	auth := strings.concatenate({"Authorization: Bearer ", tok}, context.temp_allocator)
+	hello := `{"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":"2025-06-18","capabilities":{},"clientInfo":{"name":"t","version":"1"}}}`
+
+	// Auth and browser Origin checks apply to /mcp/_diri too.
+	r0 := mcpx_http("POST", url, {"Content-Type: application/json"}, hello, 10)
+	testing.expect_value(t, r0.status, 401)
+	mcpx_http_resp_destroy(&r0)
+
+	r1 := mcpx_http("POST", url, {"Content-Type: application/json", "Origin: https://evil.example", auth}, hello, 10)
+	testing.expect_value(t, r1.status, 403)
+	mcpx_http_resp_destroy(&r1)
+
+	// Valid initialize returns Diri MCP serverInfo.
+	r2 := mcpx_http("POST", url, {"Content-Type: application/json", "Accept: application/json, text/event-stream", auth}, hello, 10)
+	testing.expect_value(t, r2.status, 200)
+	testing.expect(t, strings.contains(r2.body, `"serverInfo":{"name":"diri"`), r2.body)
+	mcpx_http_resp_destroy(&r2)
+
+	// tools/list returns Diri's built-in tools without spawning a diri-odin --mcp child.
+	r3 := mcpx_http("POST", url, {"Content-Type: application/json", auth}, `{"jsonrpc":"2.0","id":2,"method":"tools/list","params":{}}`, 10)
+	testing.expect_value(t, r3.status, 200)
+	testing.expect(t, strings.contains(r3.body, `"diri_list_sessions"`), r3.body)
+	testing.expect(t, strings.contains(r3.body, `"diri_open_session"`), r3.body)
+	mcpx_http_resp_destroy(&r3)
+
+	// JSON-RPC notifications return 202 Accepted with empty body.
+	r4 := mcpx_http("POST", url, {"Content-Type: application/json", auth}, `{"jsonrpc":"2.0","method":"notifications/initialized"}`, 10)
+	testing.expect_value(t, r4.status, 202)
+	mcpx_http_resp_destroy(&r4)
+
+	// Claude and OpenCode injection emit Streamable HTTP config instead of stdio --mcp.
+	spec := Mcp_Inject_Spec{
+		session_id = "t-http-1",
+		sock_path  = sock,
+		exe_path   = "/bin/echo",
+		inject_dir = dir,
+	}
+	cl := mcp_inject_env_and_args(.Claude, spec, true)
+	defer mcp_inject_result_destroy(&cl)
+	cl_bytes, cl_ok := os.read_entire_file_from_path(cl.config_path, context.temp_allocator)
+	testing.expect(t, cl_ok == nil, "claude mcp config should exist")
+	testing.expect(t, strings.contains(string(cl_bytes), `"type":"http"`), string(cl_bytes))
+	testing.expect(t, strings.contains(string(cl_bytes), "/mcp/_diri"), string(cl_bytes))
+	testing.expect(t, !strings.contains(string(cl_bytes), `"--mcp"`), string(cl_bytes))
+
+	oc := mcp_inject_env_and_args(.OpenCode, spec, true)
+	defer mcp_inject_result_destroy(&oc)
+	oc_val := ""
+	for e in oc.env_vars {
+		if e.key == "OPENCODE_CONFIG_CONTENT" {
+			oc_val = e.value
+			break
+		}
+	}
+	testing.expect(t, strings.contains(oc_val, `"type":"remote"`), oc_val)
+	testing.expect(t, strings.contains(oc_val, "/mcp/_diri"), oc_val)
+	testing.expect(t, !strings.contains(oc_val, `"--mcp"`), oc_val)
 }

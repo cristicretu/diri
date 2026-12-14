@@ -218,7 +218,7 @@ sched_engine_destroy :: proc(e: ^Sched_Engine) {
 	if e.fd > 0 do posix.close(posix.FD(e.fd))
 	e.fd = -1
 	for &s in e.list {
-		for &r in s.runs do if r.awake_pid > 0 do diri_proc_kill_group(r.awake_pid)
+		for &r in s.runs do sched_stop_awake(&r.awake_pid)
 		schedule_destroy(&s)
 	}
 	delete(e.list)
@@ -861,10 +861,7 @@ sched_check_finished :: proc(d: ^Daemon, now: i64) {
 				}
 				r.result = sched_result_line(th)
 			}
-			if r.awake_pid > 0 {
-				diri_proc_kill_group(r.awake_pid)
-				r.awake_pid = 0
-			}
+			sched_stop_awake(&r.awake_pid)
 			sched_journal_finish(e, &s, &r)
 			e.dirty = true
 		}
@@ -1028,6 +1025,18 @@ sched_keep_awake :: proc() -> i32 {
 	if ofd >= 0 do diri_fd_close(ofd)
 	if efd >= 0 do diri_fd_close(efd)
 	return pid
+}
+
+// Kill and reap caffeinate without leaving <defunct> zombies in the daemon process table.
+sched_stop_awake :: proc(pid_ptr: ^i32) {
+	if pid_ptr == nil || pid_ptr^ <= 0 do return
+	pid := pid_ptr^
+	pid_ptr^ = 0
+	diri_proc_kill_group(pid)
+	code: i32
+	if diri_proc_wait_nonblock(pid, &code) == 0 && g_daemon_out != nil {
+		append(&g_daemon_out.reap_pids, pid)
+	}
 }
 
 // ── Ops (app and MCP) ───────────────────────────────────────────────────────
@@ -1224,7 +1233,7 @@ sched_handle_op :: proc(d: ^Daemon, op: string, obj: json.Object) -> string {
 	case "sched_delete":
 		i := sched_find(e, id)
 		if i < 0 do return sched_reply(false, "No schedule with that id")
-		for &r in e.list[i].runs do if r.awake_pid > 0 do diri_proc_kill_group(r.awake_pid)
+		for &r in e.list[i].runs do sched_stop_awake(&r.awake_pid)
 		schedule_destroy(&e.list[i])
 		ordered_remove(&e.list, i)
 		sb := strings.builder_make(context.temp_allocator)

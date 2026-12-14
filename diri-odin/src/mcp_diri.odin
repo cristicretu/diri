@@ -172,6 +172,32 @@ mcp_toml_quote :: proc(s: string, allocator := context.temp_allocator) -> string
 }
 
 // Builds the `--mcp-config` JSON for Claude / Agy / Pi (`mcpServers.diri`).
+// Builds Claude Code `--mcp-config` JSON using the daemon's loopback Streamable HTTP endpoint
+// (`POST /mcp/_diri`) so each Claude thread doesn't spawn its own `diri-odin --mcp` child process.
+mcp_build_claude_http_config_json :: proc(url, token: string, allocator := context.allocator) -> string {
+	sb: strings.Builder
+	strings.builder_init(&sb, allocator)
+	strings.write_string(&sb, `{"mcpServers":{"diri":{"type":"http","url":`)
+	json_write_str(&sb, url)
+	strings.write_string(&sb, `,"headers":{"Authorization":`)
+	json_write_str(&sb, strings.concatenate({"Bearer ", token}, context.temp_allocator))
+	strings.write_string(&sb, "}}}}")
+	return strings.to_string(sb)
+}
+
+// Builds OpenCode `OPENCODE_CONFIG_CONTENT` JSON using the daemon's loopback Streamable HTTP endpoint.
+mcp_build_opencode_http_config_json :: proc(url, token: string, allocator := context.allocator) -> string {
+	sb: strings.Builder
+	strings.builder_init(&sb, allocator)
+	strings.write_string(&sb, `{"mcp":{"diri":{"type":"remote","enabled":true,"url":`)
+	json_write_str(&sb, url)
+	strings.write_string(&sb, `,"headers":{"Authorization":`)
+	json_write_str(&sb, strings.concatenate({"Bearer ", token}, context.temp_allocator))
+	strings.write_string(&sb, "}}}}")
+	return strings.to_string(sb)
+}
+
+// Builds Claude Code `--mcp-config` JSON for stdio fallback (`diri-odin --mcp`).
 mcp_build_claude_config_json :: proc(
 	exe_path: string,
 	sock_path: string,
@@ -338,7 +364,12 @@ mcp_inject_env_and_args :: proc(
 
 	switch target {
 	case .Claude:
-		cfg_json := mcp_build_claude_config_json(exe, sock, spec.session_id, context.temp_allocator)
+		cfg_json: string
+		if http_url, http_tok, ok_http := mcpx_diri_http_endpoint(sock, spec.session_id, context.temp_allocator); ok_http {
+			cfg_json = mcp_build_claude_http_config_json(http_url, http_tok, context.temp_allocator)
+		} else {
+			cfg_json = mcp_build_claude_config_json(exe, sock, spec.session_id, context.temp_allocator)
+		}
 		if has_plan do cfg_json = mcpx_splice(cfg_json, mcpx_claude_entries(&plan))
 		fname := fmt.tprintf("claude-mcp%s.json", suffix)
 		cfg_path := ""
@@ -402,7 +433,12 @@ mcp_inject_env_and_args :: proc(
 		}
 
 	case .OpenCode:
-		oc_json := mcp_build_opencode_config_json(exe, sock, spec.session_id, allocator)
+		oc_json: string
+		if http_url, http_tok, ok_http := mcpx_diri_http_endpoint(sock, spec.session_id, context.temp_allocator); ok_http {
+			oc_json = mcp_build_opencode_http_config_json(http_url, http_tok, allocator)
+		} else {
+			oc_json = mcp_build_opencode_config_json(exe, sock, spec.session_id, allocator)
+		}
 		if has_plan {
 			spliced := mcpx_splice(oc_json, mcpx_opencode_entries(&plan), allocator)
 			delete(oc_json, allocator)
