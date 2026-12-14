@@ -6,6 +6,9 @@ import "core:os"
 import "core:strings"
 import "core:sync"
 import "core:testing"
+import "core:time"
+import "core:encoding/json"
+import "../sysport/posix"
 
 // Images placed in the text: editing in the message box, what the agent reads, how a sent message
 // draws, and measure == draw. test_inline_images_render goes through the real app_frame
@@ -474,5 +477,291 @@ test_inline_measure_equals_draw :: proc(t: ^testing.T) {
 		for q in dl2.quads[:dl2.count] {
 			if q.kind == 0 && q.w > 0 do testing.expectf(t, q.x + q.w <= wrap_w + 0.5, "nothing past the wrap width at %v (%v)", wrap_w, q.x + q.w)
 		}
+	}
+}
+
+// ── Removing an image, end to end ────────────────────────────────────────────
+//
+// For each way an image leaves a draft (× on its strip thumbnail, Backspace or Delete at its
+// token, undo then redo of that) and for undoing a removal: the draft text, the attachment list
+// and the drawn strip agree; then the real submit goes over a pipe into a real Daemon, whose fake
+// `claude` records what the agent was given. Checked: the send line, the daemon's stored message,
+// the GUI's echo of it, and the agent's prompt ("[Image N]" and the numbered list).
+
+@(private = "file")
+II_FAKE_CLAUDE :: `#!/bin/bash
+{ printf 'ARGV'; printf ' %s' "$@"; echo; } >> "@D@/agent.txt"
+read -r first
+printf 'STDIN %s\n' "$first" >> "@D@/agent.txt"
+echo '@@END@@' >> "@D@/agent.txt"
+echo '{"type":"system","subtype":"init","session_id":"sess-ii"}'
+echo '{"type":"result","subtype":"success","is_error":false,"result":"ok","session_id":"sess-ii"}'
+`
+
+Ii_Removal :: enum {
+	None,          // nothing removed: the baseline
+	Strip_X,       // × on the strip thumbnail (the click calls composer_remove_attachment)
+	Backspace,     // caret after the token
+	Delete,        // caret before the token; submitted with no frame in between
+	Undo,          // Backspace, then ⌘Z: it comes back
+	Undo_Redo,     // Backspace, ⌘Z, ⌘⇧Z: gone again
+}
+
+// What the agent was given for send `n` (argv and the first stdin line), JSON escapes undone.
+@(private = "file")
+ii_agent_input :: proc(path: string, n: int) -> string {
+	start := time.tick_now()
+	for time.duration_milliseconds(time.tick_since(start)) < 10_000 {
+		data, err := os.read_entire_file_from_path(path, context.temp_allocator)
+		if err == nil {
+			runs := strings.split(string(data), "@@END@@\n", context.temp_allocator)
+			if len(runs) > n + 1 || (len(runs) == n + 1 && strings.has_suffix(string(data), "@@END@@\n")) {
+				r := runs[n]
+				r, _ = strings.replace_all(r, `\n`, "\n", context.temp_allocator)
+				r, _ = strings.replace_all(r, `\/`, "/", context.temp_allocator)
+				return r
+			}
+		}
+		time.sleep(5 * time.Millisecond)
+	}
+	return ""
+}
+
+@(private = "file")
+ii_tokens :: proc(s: string) -> (keys: [dynamic]int) {
+	keys = make([dynamic]int, 0, 4, context.temp_allocator)
+	for i := 0; i < len(s); i += 1 {
+		if k, ok := inline_tok_at(s, i); ok {
+			append(&keys, k)
+			i += 3
+		}
+	}
+	return
+}
+
+@(test)
+test_inline_removed_image_is_gone_end_to_end :: proc(t: ^testing.T) {
+	sync.mutex_lock(&g_dterm_test_mu) // g_cinline and the agent bin override are app-wide
+	defer sync.mutex_unlock(&g_dterm_test_mu)
+	defer free_all(context.temp_allocator)
+	context.allocator = runtime.default_allocator()
+	dir, derr := os.make_directory_temp("", "diri-inline-e2e-*", context.allocator)
+	if derr != nil do return
+	defer {os.remove_all(dir); delete(dir)}
+	img_a := fmt.aprintf("%s/a.png", dir)
+	img_b := fmt.aprintf("%s/b.png", dir)
+	img_c := fmt.aprintf("%s/c.png", dir)
+	defer {delete(img_a); delete(img_b); delete(img_c)}
+	for p in ([3]string{img_a, img_b, img_c}) do _ = os.write_entire_file(p, []u8{1, 2, 3})
+	script := fmt.tprintf("%s/claude", dir)
+	body, _ := strings.replace_all(II_FAKE_CLAUDE, "@D@", dir, context.temp_allocator)
+	_ = os.write_entire_file(script, body)
+	_ = os.chmod(script, os.Permissions_Read_All + os.Permissions_Execute_All + {.Write_User})
+	g_ask_agent_bin_override[.Claude] = fmt.aprintf("%s", script)
+	defer {delete(g_ask_agent_bin_override[.Claude]); g_ask_agent_bin_override[.Claude] = ""}
+	headless := diri_os_headless_init(2.0, 1.0)
+	qcap: i32
+	quads := headless ? diri_os_headless_quad_buf(&qcap) : nil
+
+	app := new(App_State)
+	defer free(app)
+	app.locale = .EN
+	app.notes_hydrated = true
+	app.active_agent = -1
+	app.prev_active_agent = -1
+	app.split_vis.resizing_div = -1
+	defer daemon_client_destroy(&app.client)
+	defer composer_clear_attachments(app)
+	defer delete(app.composer_attachments)
+	daemon_client_init(&app.client, "", "", "")
+	fds: [2]posix.FD
+	testing.expect(t, posix.pipe(&fds) == .OK)
+	defer posix.close(fds[0])
+	app.client.fd = i32(fds[1])
+	app.client.connected = true
+	_ = posix.fcntl(fds[0], .SETFL, posix.fcntl(fds[0], .GETFL) | posix.O_NONBLOCK)
+	_ = daemon_client_apply_line(&app.client, fmt.tprintf(`{{"ev":"state","state":{{"version":1,"prefs":{{"onboarding_completed":true}},"groups":[{{"name":"proj","path":"%s"}}],"threads":[]}}}}`, dir))
+	sync_app_from_daemon(app)
+
+	d: Daemon
+	d.listen_fd = -1
+	d.state_path = fmt.aprintf("%s/state.json", dir)
+	store_state_init(&d.state)
+	append(&d.state.groups, Store_Group{name = strings.clone("proj"), path = strings.clone(dir)})
+	defer {
+		for &j in d.jobs {
+			if j.pid > 0 && !j.exited do diri_proc_kill_group(j.pid)
+			daemon_job_destroy(&j)
+		}
+		delete(d.jobs)
+		delete(d.reap_pids)
+		for &tj in d.title_jobs do daemon_title_job_destroy(&tj)
+		delete(d.title_jobs)
+		for &u in d.closed_undo do store_thread_destroy(&u.thread)
+		delete(d.closed_undo)
+		store_state_destroy(&d.state)
+		delete(d.state_path)
+	}
+
+	read_send :: proc(fd: posix.FD) -> string {
+		buf: [65536]u8
+		acc := strings.builder_make(context.temp_allocator)
+		for {
+			n := posix.read(fd, raw_data(buf[:]), len(buf))
+			if n <= 0 do break
+			strings.write_bytes(&acc, buf[:n])
+		}
+		for ln in strings.split_lines(strings.to_string(acc), context.temp_allocator) do if strings.contains(ln, `"op":"send"`) do return ln
+		return ""
+	}
+	pump :: proc(d: ^Daemon) {
+		start := time.tick_now()
+		for len(d.jobs) > 0 && time.duration_milliseconds(time.tick_since(start)) < 20_000 {
+			ji := 0
+			for ji < len(d.jobs) {
+				daemon_drain_job_pipes(d, &d.jobs[ji])
+				if !d.jobs[ji].exited {
+					ec: i32 = 0
+					if diri_proc_wait_nonblock(d.jobs[ji].pid, &ec) != 0 {
+						d.jobs[ji].exited = true
+						d.jobs[ji].exit_code = ec
+						daemon_drain_job_pipes(d, &d.jobs[ji])
+					}
+				}
+				if d.jobs[ji].exited && d.jobs[ji].stdout_fd < 0 {
+					_ = daemon_finish_job(d, &d.jobs[ji])
+					daemon_job_destroy(&d.jobs[ji])
+					ordered_remove(&d.jobs, ji)
+				} else {
+					ji += 1
+				}
+			}
+			time.sleep(5 * time.Millisecond)
+		}
+	}
+
+	th := theme_dark()
+	for mode, run in Ii_Removal {
+		tag := fmt.tprintf("%v", mode)
+		f := &app.composer_field
+		start_new_chat_home(app, 0)
+		composer_clear_attachments(app)
+		field_clear(f)
+		h := field_history_for(f, 0x2E2E + i64(run))
+		now := f32(run) * 100
+		step :: proc(h: ^Field_History, now: ^f32) {now^ += 10; field_history_sync(h, now^)} // the app syncs before every event
+
+		// "look A here, B there and C last", each image pasted at the caret.
+		_ = field_append_text(f, "look ", true)
+		step(h, &now)
+		testing.expect(t, composer_add_attachment(app, img_a))
+		step(h, &now)
+		_ = field_append_text(f, " here, ", true)
+		step(h, &now)
+		testing.expect(t, composer_add_attachment(app, img_b))
+		step(h, &now)
+		_ = field_append_text(f, " there and ", true)
+		step(h, &now)
+		testing.expect(t, composer_add_attachment(app, img_c))
+		step(h, &now)
+		_ = field_append_text(f, " last", true)
+		step(h, &now)
+		composer_inline_sync(app)
+		b_at := strings.index(field_str(f), " there") - 4 // B's token sits right before " there"
+
+		switch mode {
+		case .None:
+		case .Strip_X:
+			composer_remove_attachment(app, 1) // strip order is text order: B is second
+		case .Backspace, .Undo, .Undo_Redo:
+			field_move_cursor(f, b_at + 4, false)
+			step(h, &now)
+			_ = field_handle_event(f, Event{kind = .Key_Down, key = .Backspace})
+			composer_inline_sync(app) // the next frame
+			step(h, &now)
+			if mode != .Backspace {
+				testing.expect(t, field_history_undo(h, now + 1), tag)
+				composer_inline_sync(app)
+				step(h, &now)
+			}
+			if mode == .Undo_Redo {
+				testing.expect(t, field_history_redo(h, now + 1), tag)
+				composer_inline_sync(app)
+				step(h, &now)
+			}
+		case .Delete:
+			field_move_cursor(f, b_at, false)
+			_ = field_handle_event(f, Event{kind = .Key_Down, key = .Delete}) // then Enter in the same batch: no frame to sync
+		}
+		removed := mode != .None && mode != .Undo
+		want := removed ? []string{img_a, img_c} : []string{img_a, img_b, img_c}
+
+		// 1. The draft: tokens, the list and the drawn strip line up (token N = attachment N = strip N).
+		if mode != .Delete {
+			toks := ii_tokens(field_str(f))
+			testing.expectf(t, len(toks) == len(want), "%s: %d tokens in the text", tag, len(toks))
+			testing.expectf(t, len(app.composer_attachments) == len(want), "%s: %d attachments", tag, len(app.composer_attachments))
+			for p, i in want {
+				if i < len(app.composer_attachments) do testing.expectf(t, app.composer_attachments[i] == p, "%s: attachment %d is %s", tag, i + 1, app.composer_attachments[i])
+				if i < len(toks) do testing.expectf(t, inline_tok_path(toks[i]) == p, "%s: token %d shows %s", tag, i + 1, inline_tok_path(toks[i]))
+			}
+			if removed do testing.expectf(t, composer_inline_key_for(img_b) < 0, "%s: B has no place left", tag)
+			if headless {
+				dl := Draw_List{quads = quads, cap = qcap}
+				hit: Composer_Attachment_Hit
+				ime: [4]f32
+				g_cinline.hit_n = 0
+				ctx := inline_ctx_set(inline_ctx_make(&th))
+				_, _, _, _ = draw_ff_input_message(&dl, Rect{0, 0, 900, 160}, f, "", "Claude Opus 5.5", 0, false, true, false, 1, &th, .Default, -1, -1, false, &ime, app.composer_attachments[:], &hit)
+				inline_ctx_restore(ctx)
+				testing.expectf(t, hit.count == len(want), "%s: strip draws %d thumbnails", tag, hit.count)
+				testing.expectf(t, g_cinline.hit_n == len(want), "%s: text draws %d images", tag, g_cinline.hit_n)
+				g_cinline.hit_n = 0
+			}
+		}
+
+		// 2. Submit for real: the send line the daemon gets.
+		submit_prompt(app, field_str(f))
+		testing.expectf(t, len(app.composer_attachments) == 0 && f.len == 0, "%s: the box empties", tag)
+		line := read_send(fds[0])
+		if !testing.expectf(t, len(line) > 0, "%s: a send went out", tag) do continue
+		v, jerr := json.parse(transmute([]u8)line, allocator = context.temp_allocator)
+		if !testing.expect(t, jerr == nil, tag) do continue
+		obj := v.(json.Object)
+		prompt := json_obj_str(obj, "prompt", "")
+		atts := daemon_extract_attachments(obj)
+		want_prompt := removed ? "look [Image 1] here,  there and [Image 2] last" : "look [Image 1] here, [Image 2] there and [Image 3] last"
+		testing.expectf(t, prompt == want_prompt, "%s: prompt %q", tag, prompt)
+		testing.expectf(t, len(atts) == len(want), "%s: %d attachments sent", tag, len(atts))
+		for p, i in want do if i < len(atts) do testing.expectf(t, atts[i] == p, "%s: sent attachment %d is %s", tag, i + 1, atts[i])
+		for a in atts do if removed do testing.expectf(t, a != img_b, "%s: B is not sent", tag)
+
+		// 3. The daemon's stored message, and the GUI's copy from its echo.
+		daemon_handle_client_line(&d, -1, line)
+		live := app_active_store_thread(app)
+		tid := live != nil ? strings.clone(live.id, context.temp_allocator) : ""
+		ti := store_find_thread(&d.state, tid)
+		if !testing.expectf(t, ti >= 0, "%s: the daemon has the chat", tag) do continue
+		um := &d.state.threads[ti].messages[0]
+		testing.expectf(t, um.from_user && um.text == want_prompt && um.att_refs == ATT_REFS_V1, "%s: stored %q (%d)", tag, um.text, um.att_refs)
+		testing.expectf(t, len(um.attachments) == len(want), "%s: %d stored attachments", tag, len(um.attachments))
+		for p, i in want do if i < len(um.attachments) do testing.expectf(t, um.attachments[i] == p, "%s: stored attachment %d", tag, i + 1)
+		_ = daemon_client_apply_line(&app.client, daemon_build_state_event(&d))
+		sync_app_from_daemon(app)
+		if ci := store_find_thread(&app.client.state, tid); testing.expectf(t, ci >= 0, "%s: echo", tag) {
+			gm := &app.client.state.threads[ci].messages[0]
+			disp := user_msg_display_text(gm)
+			toks := ii_tokens(disp)
+			testing.expectf(t, len(toks) == len(want), "%s: the bubble draws %d images", tag, len(toks))
+			for k, i in toks do testing.expectf(t, k == i + 1 && i < len(gm.attachments) && gm.attachments[i] == want[i], "%s: bubble image %d is attachment %d", tag, i + 1, k)
+		}
+
+		// 4. What the agent was given.
+		pump(&d)
+		got := ii_agent_input(fmt.tprintf("%s/agent.txt", dir), run)
+		want_full := prompt_with_attachments(want_prompt, want)
+		testing.expectf(t, strings.contains(got, want_full), "%s: the agent reads %q", tag, got)
+		testing.expectf(t, removed != strings.contains(got, img_b), "%s: B in the agent's input: %v", tag, strings.contains(got, img_b))
+		if removed do testing.expectf(t, !strings.contains(got, "[Image 3]") && !strings.contains(got, "3. "), "%s: nothing numbered 3", tag)
 	}
 }
