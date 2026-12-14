@@ -533,7 +533,7 @@ draw_browser_page_state :: proc(dl: ^Draw_List, bt: ^Browser_Tab_State, r: Rect,
 			stop_w: f32 = 0.0
 			if show_stop {
 				lbl := "Stop"
-				sw := measure_text(lbl, sm.micro_pt, .Regular) + 24.0
+				sw := measure_text(lbl, sm.micro_pt, .Regular) + 26.0
 				sr := Rect{rr.x + rr.w - sw - 6.0, rr.y + (rr.h - 22.0) * 0.5, sw, 22.0}
 				bt.sug_stop_rects[i] = sr
 				shov := rect_contains(sr, mx, my)
@@ -541,8 +541,8 @@ draw_browser_page_state :: proc(dl: ^Draw_List, bt: ^Browser_Tab_State, r: Rect,
 				sbdr := shov ? th.border_strong : th.border
 				draw_rect(dl, sr, sfill, 6.0, sbdr, 1.0)
 				scol := shov ? th.text : th.text_secondary
-				draw_ui_icon(dl, .Stop_Square, sr.x + 10.0, sr.y + sr.h * 0.5, 9.5, scol)
-				draw_text_centered_y(dl, lbl, sr.x + 18.0, sr, sm.micro_pt, scol, .Regular)
+				draw_ui_icon(dl, .Stop_Square, sr.x + 11.0, sr.y + sr.h * 0.5, 10.5, scol)
+				draw_text_centered_y(dl, lbl, sr.x + 20.0, sr, sm.micro_pt, scol, .Regular)
 				tip(sr, "Stop server", "", 420 + i, blocked)
 				stop_w = sw + 14.0
 			}

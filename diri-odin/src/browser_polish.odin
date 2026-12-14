@@ -50,12 +50,13 @@ browser_compute_viewport_rect :: proc(
 	}
 	tw, th := browser_viewport_dims(preset, landscape)
 	pad := min(f32(16.0), min(avail.w, avail.h) * 0.06)
+	pad_b := (avail.h >= 240.0) ? max(pad, f32(28.0)) : pad
 	max_w := max(1.0, avail.w - pad * 2.0)
-	max_h := max(1.0, avail.h - pad * 2.0)
+	max_h := max(1.0, avail.h - pad - pad_b)
 	w := min(tw, max_w)
 	h := min(th, max_h)
 	x := math.round(avail.x + (avail.w - w) * 0.5)
-	y := math.round(avail.y + (avail.h - h) * 0.5)
+	y := math.round(avail.y + pad + (max_h - h) * 0.5)
 	return Rect{x, y, math.round(w), math.round(h)}, tw, th, true
 }
 
@@ -217,7 +218,7 @@ browser_vp_menu_draw :: proc(dl: ^Draw_List, app: ^App_State, roving: int, sc: f
 
 		ic := (rov || checked) ? th.text : th.text_muted
 		draw_ui_icon(dl, icon, ir.x + 15.0, ir.y + 14.0, 13.0, ic)
-		right_pad: f32 = checked ? 26.0 : 10.0
+		right_pad: f32 = 26.0 // reserve fixed checkmark gutter so every dimension column aligns cleanly
 		dim_w := len(dim_s) > 0 ? measure_text(dim_s, 11.0, .Tabular) + 8.0 : 0.0
 		draw_text_ellipsized(dl, label, ir.x + 30.0, ir, max(20.0, ir.w - 36.0 - right_pad - dim_w), 12.5, (rov || checked) ? th.text : th.text_secondary, .Regular)
 		if len(dim_s) > 0 {
@@ -387,21 +388,26 @@ browser_format_picker_quote :: proc(
 		fmt.sbprintf(&sb, " (%d×%d at %d, %d)", p.w, p.h, p.x, p.y)
 	}
 	if len(p.url) > 0 {
-		fmt.sbprintf(&sb, "\nURL: %s", browser_sanitize_inline(p.url, 240))
+		fmt.sbprintf(&sb, " · URL: %s", browser_sanitize_inline(p.url, 240))
 	}
 	txt := browser_sanitize_inline(p.text, BROWSER_PICK_TEXT_MAX)
 	if len(txt) > 0 {
-		fmt.sbprintf(&sb, "\nText: \"%s\"", txt)
+		fmt.sbprintf(&sb, "\n\nText: \"%s\"", txt)
 	}
 	note := browser_sanitize_inline(p.note, BROWSER_PICK_NOTE_MAX)
 	if len(note) > 0 {
-		fmt.sbprintf(&sb, "\nNote: %s", note)
+		fmt.sbprintf(&sb, "\n\nNote: %s", note)
 	}
 	html_raw := strings.trim_space(p.html)
 	if len(html_raw) > 0 {
-		safe_html, _ := strings.replace_all(html_raw, "```", "'''", context.temp_allocator)
-		clipped_html := browser_truncate_utf8(safe_html, BROWSER_PICK_HTML_MAX)
-		fmt.sbprintf(&sb, "\n```html\n%s\n```", clipped_html)
+		is_short_inline := len(html_raw) <= 120 && strings.index_byte(html_raw, '\n') < 0 && strings.index_byte(html_raw, '`') < 0
+		if is_short_inline {
+			fmt.sbprintf(&sb, "\n\n`%s`", html_raw)
+		} else {
+			safe_html, _ := strings.replace_all(html_raw, "```", "'''", context.temp_allocator)
+			clipped_html := browser_truncate_utf8(safe_html, BROWSER_PICK_HTML_MAX)
+			fmt.sbprintf(&sb, "\n\n```html\n%s\n```", clipped_html)
+		}
 	}
 	return strings.to_string(sb), source_label
 }
@@ -761,11 +767,11 @@ browser_float_draw :: proc(
 	// Top bar
 	if !g_browser_float.collapsed {
 		draw_rect(dl, Rect{g.bar_r.x, g.bar_r.y + g.bar_r.h, g.bar_r.w, 1.0}, th.border)
-		// Subtle top-left resize grip corner indicator on hover/resize
+		// Subtle top-left resize grip tucked cleanly inside the 12pt rounded corner on hover/resize
 		rz_hov := !blocked && (g_browser_float.resizing || rect_contains(g.resize_r, mx, my))
 		if rz_hov {
-			draw_rect(dl, Rect{g.card_r.x + 4.0, g.card_r.y + 4.0, 6.0, 2.0}, th.text_muted, 1.0)
-			draw_rect(dl, Rect{g.card_r.x + 4.0, g.card_r.y + 4.0, 2.0, 6.0}, th.text_muted, 1.0)
+			draw_rect(dl, Rect{g.card_r.x + 6.0, g.card_r.y + 6.0, 5.0, 1.5}, th.text_muted, 0.75)
+			draw_rect(dl, Rect{g.card_r.x + 6.0, g.card_r.y + 6.0, 1.5, 5.0}, th.text_muted, 0.75)
 		}
 	}
 
@@ -808,7 +814,8 @@ browser_float_draw :: proc(
 
 	// WebView content area (when expanded)
 	if !g_browser_float.collapsed && g.webview_r.w > 8.0 && g.webview_r.h > 8.0 {
-		draw_rect(dl, g.webview_r, surface_color(th, 1), 0)
+		draw_rect(dl, g.webview_r, surface_color(th, 1), 10.0)
+		draw_rect(dl, Rect{g.webview_r.x, g.webview_r.y, g.webview_r.w, min(10.0, g.webview_r.h)}, surface_color(th, 1), 0)
 		if !browser_tab_shows_page(bt) {
 			draw_browser_page_state(dl, bt, g.webview_r, th, sm, mx, my, blocked)
 		} else if show_wv && bt.native_slot >= 0 {
