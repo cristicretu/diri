@@ -1,0 +1,766 @@
+package diri
+
+import "base:runtime"
+import "core:encoding/json"
+import "core:fmt"
+import "core:os"
+import "core:strings"
+
+// ── Prompt stash ─────────────────────────────────────────────────────────────
+//
+// Saves an unfinished composer draft (typed text, reply/quote cards, large pasted-text chips,
+// and inline @thread/@project/#PR context chips) so the user can switch thoughts and restore
+// it later. Persisted in ~/.diri-odin/prompt-stash.json (app-side; never daemon state.json).
+//
+// UI stays quiet: nothing renders in the composer footer when both the draft and stash are empty,
+// and a count never shows "(0)".
+
+STASH_CAP          :: 20
+STASH_POPOVER_ROWS :: 8
+
+STASH_SHORTCUT_LABEL :: "⇧⌘S" when ODIN_OS == .Darwin else "Ctrl+Shift+S"
+
+Stash_Quote :: struct {
+	text:      string,
+	who:       string,
+	selection: bool,
+}
+
+Stash_Context :: struct {
+	kind:        Context_Chip_Kind,
+	token:       string,
+	label:       string,
+	session_id:  string,
+	folder_path: string,
+	pr_number:   int,
+	pr_title:    string,
+	pr_branch:   string,
+	pr_url:      string,
+	pr_state:    string,
+}
+
+Prompt_Stash_Entry :: struct {
+	id:         string,
+	created_at: i64,
+	text:       string,
+	quotes:     [dynamic]Stash_Quote,
+	pastes:     [dynamic]string,
+	contexts:   [dynamic]Stash_Context,
+}
+
+Prompt_Stash_State :: struct {
+	entries:       [dynamic]Prompt_Stash_Entry,
+	loaded:        bool,
+	seq:           u64,
+	// Footer & popover UI state
+	open:          bool,
+	selected:      int,
+	btn_r:         Rect,
+	popover_r:     Rect,
+	stash_now_r:   Rect,
+	row_rects:     [STASH_POPOVER_ROWS]Rect,
+	del_rects:     [STASH_POPOVER_ROWS]Rect,
+	row_entry_idx: [STASH_POPOVER_ROWS]int,
+	row_count:     int,
+	open_sp:       Spring,
+	hover:         Fluid_Hover,
+}
+
+g_stash: Prompt_Stash_State
+
+// ── Lifecycle & helpers ──────────────────────────────────────────────────────
+
+@(private = "file")
+stash_entry_free :: proc(e: ^Prompt_Stash_Entry) {
+	h := runtime.heap_allocator()
+	delete(e.id, h)
+	delete(e.text, h)
+	for &q in e.quotes {
+		delete(q.text, h)
+		delete(q.who, h)
+	}
+	delete(e.quotes)
+	for p in e.pastes do delete(p, h)
+	delete(e.pastes)
+	for &c in e.contexts {
+		delete(c.token, h)
+		delete(c.label, h)
+		delete(c.session_id, h)
+		delete(c.folder_path, h)
+		delete(c.pr_title, h)
+		delete(c.pr_branch, h)
+		delete(c.pr_url, h)
+		delete(c.pr_state, h)
+	}
+	delete(e.contexts)
+	e^ = {}
+}
+
+prompt_stash_clear_memory :: proc() {
+	for &e in g_stash.entries do stash_entry_free(&e)
+	delete(g_stash.entries)
+	g_stash.entries = nil
+	g_stash.open = false
+	g_stash.selected = 0
+	g_stash.row_count = 0
+	g_stash.btn_r = {}
+	g_stash.popover_r = {}
+	g_stash.open_sp.target = 0
+}
+
+// Resets loaded flag + memory for isolated scratch-HOME tests.
+prompt_stash_reset_for_tests :: proc() {
+	prompt_stash_clear_memory()
+	g_stash.loaded = false
+	g_stash.seq = 0
+}
+
+prompt_stash_file_path :: proc(allocator := context.temp_allocator) -> string {
+	return fmt.aprintf("%s/prompt-stash.json", diri_data_dir(context.temp_allocator), allocator = allocator)
+}
+
+prompt_stash_ensure_loaded :: proc() {
+	if g_stash.loaded do return
+	g_stash.loaded = true
+	path := prompt_stash_file_path()
+	raw, err := os.read_entire_file_from_path(path, context.temp_allocator)
+	if err != nil || len(raw) == 0 do return
+	prompt_stash_parse(string(raw), &g_stash.entries)
+}
+
+prompt_stash_count :: proc() -> int {
+	prompt_stash_ensure_loaded()
+	return len(g_stash.entries)
+}
+
+composer_has_stashable_draft :: proc(app: ^App_State) -> bool {
+	if app == nil do return false
+	if len(strings.trim_space(field_str(&app.composer_field))) > 0 do return true
+	if g_cq.n > 0 || g_paste_chips.n > 0 || g_ctx_chips.n > 0 do return true
+	return false
+}
+
+// ── JSON serialization (pure; tested) ────────────────────────────────────────
+
+prompt_stash_serialize :: proc(entries: []Prompt_Stash_Entry, allocator := context.temp_allocator) -> string {
+	sb := strings.builder_make(0, 1024, allocator)
+	strings.write_string(&sb, `{"version":1,"entries":[`)
+	for &e, ei in entries {
+		if ei > 0 do strings.write_byte(&sb, ',')
+		strings.write_string(&sb, `{"id":`)
+		json_write_str(&sb, e.id)
+		fmt.sbprintf(&sb, `,"created_at":%d,"text":`, e.created_at)
+		json_write_str(&sb, e.text)
+		if len(e.quotes) > 0 {
+			strings.write_string(&sb, `,"quotes":[`)
+			for &q, qi in e.quotes {
+				if qi > 0 do strings.write_byte(&sb, ',')
+				strings.write_string(&sb, `{"text":`)
+				json_write_str(&sb, q.text)
+				strings.write_string(&sb, `,"who":`)
+				json_write_str(&sb, q.who)
+				strings.write_string(&sb, q.selection ? `,"selection":true}` : `,"selection":false}`)
+			}
+			strings.write_byte(&sb, ']')
+		}
+		if len(e.pastes) > 0 {
+			strings.write_string(&sb, `,"pastes":[`)
+			for p, pi in e.pastes {
+				if pi > 0 do strings.write_byte(&sb, ',')
+				json_write_str(&sb, p)
+			}
+			strings.write_byte(&sb, ']')
+		}
+		if len(e.contexts) > 0 {
+			strings.write_string(&sb, `,"contexts":[`)
+			for &c, ci in e.contexts {
+				if ci > 0 do strings.write_byte(&sb, ',')
+				k := "thread"
+				switch c.kind {
+				case .Thread:  k = "thread"
+				case .Project: k = "project"
+				case .PR:      k = "pr"
+				}
+				strings.write_string(&sb, `{"kind":`)
+				json_write_str(&sb, k)
+				strings.write_string(&sb, `,"token":`)
+				json_write_str(&sb, c.token)
+				strings.write_string(&sb, `,"label":`)
+				json_write_str(&sb, c.label)
+				if len(c.session_id) > 0 {
+					strings.write_string(&sb, `,"session_id":`)
+					json_write_str(&sb, c.session_id)
+				}
+				if len(c.folder_path) > 0 {
+					strings.write_string(&sb, `,"folder_path":`)
+					json_write_str(&sb, c.folder_path)
+				}
+				if c.pr_number > 0 {
+					fmt.sbprintf(&sb, `,"pr_number":%d`, c.pr_number)
+				}
+				if len(c.pr_title) > 0 {
+					strings.write_string(&sb, `,"pr_title":`)
+					json_write_str(&sb, c.pr_title)
+				}
+				if len(c.pr_branch) > 0 {
+					strings.write_string(&sb, `,"pr_branch":`)
+					json_write_str(&sb, c.pr_branch)
+				}
+				if len(c.pr_url) > 0 {
+					strings.write_string(&sb, `,"pr_url":`)
+					json_write_str(&sb, c.pr_url)
+				}
+				if len(c.pr_state) > 0 {
+					strings.write_string(&sb, `,"pr_state":`)
+					json_write_str(&sb, c.pr_state)
+				}
+				strings.write_byte(&sb, '}')
+			}
+			strings.write_byte(&sb, ']')
+		}
+		strings.write_byte(&sb, '}')
+	}
+	strings.write_string(&sb, "]}")
+	return strings.to_string(sb)
+}
+
+prompt_stash_parse :: proc(raw: string, out: ^[dynamic]Prompt_Stash_Entry) {
+	if len(raw) == 0 do return
+	h := runtime.heap_allocator()
+	if out^ == nil do out^ = make([dynamic]Prompt_Stash_Entry, 0, 8, h)
+	val, err := json.parse(transmute([]u8)raw, allocator = context.temp_allocator)
+	if err != .None do return
+	root, is_o := val.(json.Object)
+	if !is_o do return
+	arr, has_arr := root["entries"].(json.Array)
+	if !has_arr do return
+
+	for item in arr {
+		if len(out^) >= STASH_CAP do break
+		o, ok := item.(json.Object)
+		if !ok do continue
+		e := Prompt_Stash_Entry{
+			id         = strings.clone(json_obj_str(o, "id", ""), h),
+			created_at = i64(json_obj_int(o, "created_at", 0)),
+			text       = strings.clone(json_obj_str(o, "text", ""), h),
+			quotes     = make([dynamic]Stash_Quote, 0, 0, h),
+			pastes     = make([dynamic]string, 0, 0, h),
+			contexts   = make([dynamic]Stash_Context, 0, 0, h),
+		}
+		if qa, qok := o["quotes"].(json.Array); qok {
+			for qv in qa {
+				qo, is_qo := qv.(json.Object)
+				if !is_qo do continue
+				append(&e.quotes, Stash_Quote{
+					text      = strings.clone(json_obj_str(qo, "text", ""), h),
+					who       = strings.clone(json_obj_str(qo, "who", ""), h),
+					selection = json_obj_bool(qo, "selection", false),
+				})
+			}
+		}
+		if pa, pok := o["pastes"].(json.Array); pok {
+			for pv in pa {
+				ps, is_ps := pv.(json.String)
+				if !is_ps || len(ps) == 0 do continue
+				append(&e.pastes, strings.clone(ps, h))
+			}
+		}
+		if ca, cok := o["contexts"].(json.Array); cok {
+			for cv in ca {
+				co, is_co := cv.(json.Object)
+				if !is_co do continue
+				ks := json_obj_str(co, "kind", "thread")
+				k := Context_Chip_Kind.Thread
+				if ks == "project" do k = .Project
+				else if ks == "pr" do k = .PR
+				tok := json_obj_str(co, "token", "")
+				if len(tok) == 0 do continue
+				append(&e.contexts, Stash_Context{
+					kind        = k,
+					token       = strings.clone(tok, h),
+					label       = strings.clone(json_obj_str(co, "label", ""), h),
+					session_id  = strings.clone(json_obj_str(co, "session_id", ""), h),
+					folder_path = strings.clone(json_obj_str(co, "folder_path", ""), h),
+					pr_number   = json_obj_int(co, "pr_number", 0),
+					pr_title    = strings.clone(json_obj_str(co, "pr_title", ""), h),
+					pr_branch   = strings.clone(json_obj_str(co, "pr_branch", ""), h),
+					pr_url      = strings.clone(json_obj_str(co, "pr_url", ""), h),
+					pr_state    = strings.clone(json_obj_str(co, "pr_state", ""), h),
+				})
+			}
+		}
+		if len(strings.trim_space(e.text)) == 0 && len(e.quotes) == 0 && len(e.pastes) == 0 && len(e.contexts) == 0 {
+			stash_entry_free(&e)
+			continue
+		}
+		append(out, e)
+	}
+}
+
+@(private = "file")
+prompt_stash_persist :: proc() {
+	dir := diri_data_dir(context.temp_allocator)
+	if !os.exists(dir) do _ = os.make_directory(dir, {.Read_User, .Write_User, .Execute_User})
+	path := prompt_stash_file_path()
+	tmp := fmt.tprintf("%s.tmp", path)
+	data := prompt_stash_serialize(g_stash.entries[:], context.temp_allocator)
+	if os.write_entire_file(tmp, data, {.Read_User, .Write_User}) == nil {
+		_ = os.rename(tmp, path)
+	}
+}
+
+// ── Save / Restore / Delete ──────────────────────────────────────────────────
+
+@(private = "file")
+stash_capture_composer :: proc(app: ^App_State) -> (entry: Prompt_Stash_Entry, ok: bool) {
+	if !composer_has_stashable_draft(app) do return {}, false
+	h := runtime.heap_allocator()
+	txt := field_str(&app.composer_field)
+	g_stash.seq += 1
+	now := diri_now_unix()
+	entry = Prompt_Stash_Entry{
+		id         = fmt.aprintf("st-%d-%d", now, g_stash.seq, allocator = h),
+		created_at = now,
+		text       = strings.clone(txt, h),
+		quotes     = make([dynamic]Stash_Quote, 0, g_cq.n, h),
+		pastes     = make([dynamic]string, 0, g_paste_chips.n, h),
+		contexts   = make([dynamic]Stash_Context, 0, g_ctx_chips.n, h),
+	}
+	for i in 0 ..< g_cq.n {
+		q := &g_cq.q[i]
+		append(&entry.quotes, Stash_Quote{
+			text      = strings.clone(q.text, h),
+			who       = strings.clone(q.who, h),
+			selection = q.selection,
+		})
+	}
+	for i in 0 ..< g_paste_chips.n {
+		append(&entry.pastes, strings.clone(g_paste_chips.chips[i].text, h))
+	}
+	for i in 0 ..< g_ctx_chips.n {
+		c := &g_ctx_chips.chips[i]
+		if len(txt) > 0 && !strings.contains(txt, c.token) do continue
+		append(&entry.contexts, Stash_Context{
+			kind        = c.kind,
+			token       = strings.clone(c.token, h),
+			label       = strings.clone(c.label, h),
+			session_id  = strings.clone(c.session_id, h),
+			folder_path = strings.clone(c.folder_path, h),
+			pr_number   = c.pr_number,
+			pr_title    = strings.clone(c.pr_title, h),
+			pr_branch   = strings.clone(c.pr_branch, h),
+			pr_url      = strings.clone(c.pr_url, h),
+			pr_state    = strings.clone(c.pr_state, h),
+		})
+	}
+	return entry, true
+}
+
+@(private = "file")
+stash_push_front :: proc(entry: Prompt_Stash_Entry) {
+	if g_stash.entries == nil do g_stash.entries = make([dynamic]Prompt_Stash_Entry, 0, 8, runtime.heap_allocator())
+	for len(g_stash.entries) >= STASH_CAP {
+		last := pop(&g_stash.entries)
+		stash_entry_free(&last)
+	}
+	inject_at(&g_stash.entries, 0, entry)
+}
+
+// Stashes the current composer draft (text + quotes + pasted chips + context chips) and clears it.
+prompt_stash_save :: proc(app: ^App_State) -> bool {
+	prompt_stash_ensure_loaded()
+	entry, ok := stash_capture_composer(app)
+	if !ok do return false
+	stash_push_front(entry)
+	field_clear(&app.composer_field)
+	composer_quotes_clear()
+	composer_paste_clear()
+	composer_context_clear()
+	mention_popup_close(&app.mention_popup)
+	g_stash.open = false
+	g_stash.open_sp.target = 0
+	prompt_stash_persist()
+	app.beh.focused_id = ID_COMPOSER_INPUT
+	return true
+}
+
+// Restores stashed entry `idx` into the composer. If the composer currently holds an unsaved draft,
+// that draft is stashed first so nothing is lost.
+prompt_stash_restore :: proc(app: ^App_State, idx: int) -> bool {
+	prompt_stash_ensure_loaded()
+	if app == nil || idx < 0 || idx >= len(g_stash.entries) do return false
+
+	// Take the target entry out first so its index doesn't shift if we preserve the current draft.
+	target := g_stash.entries[idx]
+	ordered_remove(&g_stash.entries, idx)
+
+	if prev, has_prev := stash_capture_composer(app); has_prev {
+		stash_push_front(prev)
+	}
+
+	field_clear(&app.composer_field)
+	composer_quotes_clear()
+	composer_paste_clear()
+	composer_context_clear()
+	mention_popup_close(&app.mention_popup)
+
+	for &c in target.contexts {
+		composer_context_add(Context_Chip{
+			kind        = c.kind,
+			token       = c.token,
+			label       = c.label,
+			session_id  = c.session_id,
+			folder_path = c.folder_path,
+			pr_number   = c.pr_number,
+			pr_title    = c.pr_title,
+			pr_branch   = c.pr_branch,
+			pr_url      = c.pr_url,
+			pr_state    = c.pr_state,
+		})
+	}
+	for &q in target.quotes {
+		_ = composer_quote_add(q.text, q.who, q.selection)
+	}
+	for p in target.pastes {
+		_ = composer_paste_chip_add(p)
+	}
+	if len(target.text) > 0 {
+		_ = field_append_text(&app.composer_field, target.text, true)
+	}
+	stash_entry_free(&target)
+
+	g_stash.open = false
+	g_stash.open_sp.target = 0
+	prompt_stash_persist()
+	app.beh.focused_id = ID_COMPOSER_INPUT
+	return true
+}
+
+prompt_stash_delete :: proc(idx: int) -> bool {
+	prompt_stash_ensure_loaded()
+	if idx < 0 || idx >= len(g_stash.entries) do return false
+	e := g_stash.entries[idx]
+	ordered_remove(&g_stash.entries, idx)
+	stash_entry_free(&e)
+	if len(g_stash.entries) == 0 {
+		g_stash.open = false
+		g_stash.open_sp.target = 0
+	} else {
+		g_stash.selected = clamp(g_stash.selected, 0, len(g_stash.entries) - 1)
+	}
+	prompt_stash_persist()
+	return true
+}
+
+prompt_stash_close :: proc() {
+	g_stash.open = false
+	g_stash.open_sp.target = 0
+	g_stash.hover.opacity.target = 0
+}
+
+// ── Preview labels (plain sentence-case, anti-slop) ──────────────────────────
+
+prompt_stash_entry_preview :: proc(e: ^Prompt_Stash_Entry, allocator := context.temp_allocator) -> string {
+	s := strings.trim_space(e.text)
+	if len(s) > 0 {
+		if nl := strings.index_byte(s, '\n'); nl >= 0 do s = strings.trim_space(s[:nl])
+		if len(s) > 0 do return strings.clone(s, allocator)
+	}
+	if len(e.pastes) > 0 {
+		p := e.pastes[0]
+		return paste_format_label(len(p), paste_count_lines(p), allocator)
+	}
+	if len(e.quotes) > 0 {
+		qs := strings.trim_space(e.quotes[0].text)
+		if nl := strings.index_byte(qs, '\n'); nl >= 0 do qs = strings.trim_space(qs[:nl])
+		if len(qs) > 0 do return strings.clone(qs, allocator)
+	}
+	if len(e.contexts) > 0 do return strings.clone(e.contexts[0].label, allocator)
+	return strings.clone("Draft", allocator)
+}
+
+@(private = "file")
+stash_entry_meta :: proc(e: ^Prompt_Stash_Entry, now: i64, allocator := context.temp_allocator) -> string {
+	parts: [3]string
+	np := 0
+	if len(e.pastes) > 0 {
+		parts[np] = len(e.pastes) == 1 ? "1 paste" : fmt.tprintf("%d pastes", len(e.pastes))
+		np += 1
+	}
+	if len(e.quotes) > 0 {
+		parts[np] = len(e.quotes) == 1 ? "1 quote" : fmt.tprintf("%d quotes", len(e.quotes))
+		np += 1
+	}
+	if np == 0 && e.created_at > 0 && now >= e.created_at {
+		dt := now - e.created_at
+		if dt < 60 {
+			parts[np] = "now"
+		} else if dt < 3600 {
+			parts[np] = fmt.tprintf("%dm", dt / 60)
+		} else if dt < 86400 {
+			parts[np] = fmt.tprintf("%dh", dt / 3600)
+		} else {
+			parts[np] = fmt.tprintf("%dd", dt / 86400)
+		}
+		np += 1
+	}
+	if np == 0 do return ""
+	if np == 1 do return strings.clone(parts[0], allocator)
+	return fmt.aprintf("%s · %s", parts[0], parts[1], allocator = allocator)
+}
+
+// ── Footer button & compact popover ──────────────────────────────────────────
+
+// Width needed in the composer footer (0 when nothing to stash and nothing stashed).
+prompt_stash_footer_w :: proc(app: ^App_State) -> f32 {
+	cnt := prompt_stash_count()
+	has_draft := composer_has_stashable_draft(app)
+	if cnt == 0 && !has_draft do return 0
+	if cnt == 0 do return COMPOSER_META_H // single quiet icon button
+	num_s := fmt.tprintf("%d", cnt)
+	return 26.0 + measure_text(num_s, 11.5, .Tabular) + 8.0
+}
+
+prompt_stash_footer_draw :: proc(dl: ^Draw_List, app: ^App_State, r: Rect, th: ^Theme, mx, my: f32, blocked: bool) {
+	g_stash.btn_r = {}
+	if r.w <= 0 || r.h <= 0 do return
+	cnt := prompt_stash_count()
+	has_draft := composer_has_stashable_draft(app)
+	if cnt == 0 && !has_draft do return
+	g_stash.btn_r = r
+	hov := !blocked && rect_contains(r, mx, my)
+	if hov || g_stash.open do draw_rect(dl, r, g_stash.open ? th.active_fill : th.hover_fill, r.h * 0.5)
+	col := (hov || g_stash.open) ? th.text : th.text_secondary
+	mid_y := r.y + r.h * 0.5
+	if cnt == 0 {
+		draw_ui_icon(dl, .Archive, r.x + r.w * 0.5, mid_y, 13.0, col)
+		tip_hov(hov, r, tr(app.locale, .Stash_Draft), STASH_SHORTCUT_LABEL, 901)
+	} else {
+		draw_ui_icon(dl, .Archive, r.x + 13.0, mid_y, 12.5, col)
+		num_s := fmt.tprintf("%d", cnt)
+		draw_text_centered_y(dl, num_s, r.x + 23.0, r, 11.5, col, .Tabular)
+		tip_hov(hov && !g_stash.open, r, tr(app.locale, .Tip_Stashed_Prompts), STASH_SHORTCUT_LABEL, 902)
+	}
+}
+
+prompt_stash_draw_popover :: proc(dl: ^Draw_List, app: ^App_State, comp_r: Rect, th: ^Theme, mx, my, dt: f32) -> (anim: bool) {
+	prompt_stash_ensure_loaded()
+	if g_stash.open && len(g_stash.entries) == 0 && !composer_has_stashable_draft(app) {
+		prompt_stash_close()
+	}
+	g_stash.open_sp.target = g_stash.open ? 1.0 : 0.0
+	anim = spring_step(&g_stash.open_sp, dt, 0.14)
+	alpha := clamp(g_stash.open_sp.value, 0.0, 1.0)
+	g_stash.row_count = 0
+	g_stash.stash_now_r = {}
+	if alpha < 0.02 {
+		g_stash.popover_r = {}
+		return anim
+	}
+
+	has_draft := composer_has_stashable_draft(app)
+	vis_n := min(len(g_stash.entries), STASH_POPOVER_ROWS)
+	row_h: f32 = 32.0
+	pad: f32 = 6.0
+	top_h: f32 = has_draft ? (row_h + 7.0) : 0.0
+	pop_w := clamp(comp_r.w * 0.62, 260.0, 380.0)
+	pop_h := pad * 2.0 + top_h + f32(vis_n) * row_h
+
+	anchor_x := g_stash.btn_r.w > 0 ? (g_stash.btn_r.x + g_stash.btn_r.w - pop_w) : (comp_r.x + comp_r.w - pop_w)
+	anchor_x = clamp(anchor_x, comp_r.x, comp_r.x + max(0, comp_r.w - pop_w))
+	anchor_y := g_stash.btn_r.w > 0 ? (g_stash.btn_r.y - pop_h - 8.0) : (comp_r.y - pop_h - 8.0)
+	sr := rect_scale_center(Rect{anchor_x, anchor_y, pop_w, pop_h}, 0.96 + 0.04 * alpha)
+	g_stash.popover_r = sr
+
+	sh_a := (th.dark ? f32(0.46) : f32(0.12)) * alpha
+	draw_shadow(dl, sr, 12.0, 22.0, 8.0, Color{0, 0, 0, sh_a})
+	bg := surface_color(th, 4); bg[3] *= alpha
+	bdr := th.border_strong; bdr[3] *= alpha
+	draw_rect(dl, sr, bg, 12.0, bdr, 1.0)
+	old := clip_push(dl, sr)
+	defer dl.clip = old
+
+	y := sr.y + pad
+	hov_r: Rect
+	has_hov := false
+	if has_draft {
+		ar := Rect{sr.x + pad, y, sr.w - pad * 2.0, row_h}
+		g_stash.stash_now_r = ar
+		if rect_contains(ar, mx, my) {
+			hov_r = ar
+			has_hov = true
+		}
+		y += row_h + 7.0
+	}
+	for i in 0 ..< vis_n {
+		ir := Rect{sr.x + pad, y, sr.w - pad * 2.0, row_h}
+		g_stash.row_rects[i] = ir
+		g_stash.del_rects[i] = Rect{ir.x + ir.w - 24.0, ir.y + (ir.h - 20.0) * 0.5, 20.0, 20.0}
+		g_stash.row_entry_idx[i] = i
+		g_stash.row_count += 1
+		if rect_contains(ir, mx, my) {
+			hov_r = ir
+			has_hov = true
+		}
+		y += row_h
+	}
+	if !has_hov && g_stash.selected >= 0 && g_stash.selected < vis_n {
+		hov_r = g_stash.row_rects[g_stash.selected]
+		has_hov = true
+	}
+	fluid_hover_target(&g_stash.hover, hov_r, has_hov)
+	anim |= fluid_hover_step(&g_stash.hover, dt)
+	hc := th.active_fill; hc[3] *= alpha
+	draw_fluid_hover(dl, &g_stash.hover, hc, 8.0)
+
+	tcol := th.text; tcol[3] *= alpha
+	scol := th.text_muted; scol[3] *= alpha
+	icol := th.text_secondary; icol[3] *= alpha
+
+	if has_draft {
+		ar := g_stash.stash_now_r
+		mid := ar.y + ar.h * 0.5
+		draw_ui_icon(dl, .Archive, ar.x + 15.0, mid, 12.5, icol)
+		sc_w := measure_text(STASH_SHORTCUT_LABEL, 11.0, .Regular)
+		draw_text_ellipsized(dl, tr(app.locale, .Stash_Current), ar.x + 30.0, ar, max(40.0, ar.w - 42.0 - sc_w), 12.5, tcol, .Medium)
+		draw_text_centered_y(dl, STASH_SHORTCUT_LABEL, ar.x + ar.w - 10.0 - sc_w, ar, 11.0, scol, .Regular)
+		div := th.border; div[3] *= alpha
+		draw_rect(dl, Rect{sr.x + 10.0, ar.y + ar.h + 3.0, sr.w - 20.0, 1.0}, div)
+	}
+
+	now := diri_now_unix()
+	for i in 0 ..< g_stash.row_count {
+		ir := g_stash.row_rects[i]
+		dr := g_stash.del_rects[i]
+		e := &g_stash.entries[g_stash.row_entry_idx[i]]
+		row_hov := rect_contains(ir, mx, my)
+		prev := prompt_stash_entry_preview(e)
+		if row_hov {
+			draw_text_ellipsized(dl, prev, ir.x + 10.0, ir, max(40.0, ir.w - 38.0), 12.5, tcol, .Regular)
+			dh := rect_contains(dr, mx, my)
+			if dh do draw_rect(dl, dr, th.hover_fill, 6.0)
+			draw_ui_icon(dl, .X_Close, dr.x + dr.w * 0.5, dr.y + dr.h * 0.5, 10.0, dh ? tcol : scol)
+		} else {
+			meta := stash_entry_meta(e, now)
+			mw := len(meta) > 0 ? min(measure_text(meta, 11.0, .Regular), ir.w * 0.32) : 0
+			draw_text_ellipsized(dl, prev, ir.x + 10.0, ir, max(40.0, ir.w - 20.0 - (mw > 0 ? mw + 8.0 : 0.0)), 12.5, tcol, .Regular)
+			if mw > 0 do draw_text_ellipsized(dl, meta, ir.x + ir.w - 10.0 - mw, ir, mw + 1.0, 11.0, scol, .Regular)
+		}
+	}
+	return anim
+}
+
+// Handles clicks on the stash footer button or open stash popover.
+prompt_stash_mouse_down :: proc(app: ^App_State, x, y: f32) -> bool {
+	if g_stash.open {
+		if rect_contains(g_stash.popover_r, x, y) {
+			if g_stash.stash_now_r.w > 0 && rect_contains(g_stash.stash_now_r, x, y) {
+				_ = prompt_stash_save(app)
+				return true
+			}
+			for i in 0 ..< g_stash.row_count {
+				if rect_contains(g_stash.del_rects[i], x, y) {
+					_ = prompt_stash_delete(g_stash.row_entry_idx[i])
+					return true
+				}
+				if rect_contains(g_stash.row_rects[i], x, y) {
+					_ = prompt_stash_restore(app, g_stash.row_entry_idx[i])
+					return true
+				}
+			}
+			return true
+		}
+		if g_stash.btn_r.w > 0 && rect_contains(g_stash.btn_r, x, y) {
+			prompt_stash_close()
+			return true
+		}
+		prompt_stash_close()
+		return false
+	}
+	if g_stash.btn_r.w > 0 && rect_contains(g_stash.btn_r, x, y) {
+		cnt := prompt_stash_count()
+		if cnt == 0 {
+			_ = prompt_stash_save(app)
+		} else {
+			g_stash.open = true
+			g_stash.selected = 0
+			g_stash.open_sp.target = 1.0
+		}
+		return true
+	}
+	return false
+}
+
+// Handles keyboard navigation when the stash popover is open, plus ⌘⇧S / Ctrl+Shift+S shortcut.
+prompt_stash_handle_key :: proc(app: ^App_State, ev: Event, composer_active: bool) -> bool {
+	if ev.kind != .Key_Down do return false
+	if g_stash.open {
+		#partial switch ev.key {
+		case .Escape:
+			prompt_stash_close()
+			return true
+		case .Up:
+			if g_stash.row_count > 0 do g_stash.selected = (g_stash.selected + g_stash.row_count - 1) % g_stash.row_count
+			return true
+		case .Down:
+			if g_stash.row_count > 0 do g_stash.selected = (g_stash.selected + 1) % g_stash.row_count
+			return true
+		case .Enter, .Tab:
+			if g_stash.selected >= 0 && g_stash.selected < g_stash.row_count {
+				return prompt_stash_restore(app, g_stash.row_entry_idx[g_stash.selected])
+			}
+			prompt_stash_close()
+			return true
+		}
+		return false
+	}
+	if composer_active && ev.key == .S && (ev.mods & MOD_CMD) != 0 && (ev.mods & MOD_SHIFT) != 0 && (ev.mods & (MOD_CTRL | MOD_ALT)) == 0 {
+		if composer_has_stashable_draft(app) {
+			return prompt_stash_save(app)
+		}
+		if prompt_stash_count() > 0 {
+			g_stash.open = true
+			g_stash.selected = 0
+			g_stash.open_sp.target = 1.0
+			return true
+		}
+	}
+	return false
+}
+
+// ── Command palette integration ──────────────────────────────────────────────
+
+prompt_stash_cmd_append :: proc(app: ^App_State, query: string, out: ^[48]Cmd_Entry, n_in: int) -> int {
+	n := n_in
+	if composer_has_stashable_draft(app) {
+		lbl := tr(app.locale, .Stash_Draft)
+		if contains_ci(lbl, query) && n < len(out) {
+			out[n] = Cmd_Entry{kind = .Stash_Draft, agent_idx = -1, label = lbl, shortcut = STASH_SHORTCUT_LABEL}
+			n += 1
+		}
+	}
+	if prompt_stash_count() > 0 {
+		lbl := tr(app.locale, .Stash_Restore)
+		if contains_ci(lbl, query) && n < len(out) {
+			out[n] = Cmd_Entry{kind = .Restore_Stash, agent_idx = -1, label = lbl}
+			n += 1
+		}
+	}
+	return n
+}
+
+prompt_stash_cmd_execute :: proc(app: ^App_State, kind: Cmd_Item_Kind) {
+	#partial switch kind {
+	case .Stash_Draft:
+		_ = prompt_stash_save(app)
+	case .Restore_Stash:
+		cnt := prompt_stash_count()
+		if cnt == 1 {
+			_ = prompt_stash_restore(app, 0)
+		} else if cnt > 1 {
+			g_stash.open = true
+			g_stash.selected = 0
+			g_stash.open_sp.target = 1.0
+		}
+	}
+}

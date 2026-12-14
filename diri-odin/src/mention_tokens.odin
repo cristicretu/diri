@@ -19,6 +19,9 @@ import "core:strings"
 Mention_Kind :: enum u8 {
 	Agent,
 	File,
+	Thread,
+	Project,
+	PR,
 }
 
 Mention_Token :: struct {
@@ -88,14 +91,37 @@ mention_tokens_parse :: proc(text: string, out: ^[dynamic]Mention_Token) {
 		}
 		if in_fence { i += 1; continue }
 		if text[i] == '`' { in_code = !in_code; i += 1; continue }
-		if in_code || text[i] != '@' { i += 1; continue }
+		if in_code || (text[i] != '@' && text[i] != '#') { i += 1; continue }
 		if i > 0 && !mt_boundary_before(text[i - 1]) { i += 1; continue }
+
+		if text[i] == '#' {
+			j := i + 1
+			for j < n && text[j] >= '0' && text[j] <= '9' do j += 1
+			if j > i + 1 && (j >= n || !mt_agent_byte(text[j])) {
+				if chip := composer_context_find_token(text[i:j]); chip != nil && chip.kind == .PR {
+					append(out, Mention_Token{start = i, end = j, kind = .PR})
+					i = j
+					continue
+				}
+			}
+			i += 1
+			continue
+		}
 
 		// Longest path-shaped run, minus trailing sentence punctuation.
 		j := i + 1
 		for j < n && mt_path_byte(text[j]) do j += 1
 		for j > i + 1 && (text[j - 1] == '.' || text[j - 1] == ':' || text[j - 1] == '!' || text[j - 1] == '?') do j -= 1
 		raw := text[i + 1:j]
+
+		// Registered @thread / @project context chip token.
+		if chip := composer_context_find_token(text[i:j]); chip != nil {
+			if chip.kind == .Thread || chip.kind == .Project {
+				append(out, Mention_Token{start = i, end = j, kind = chip.kind == .Thread ? .Thread : .Project})
+				i = j
+				continue
+			}
+		}
 
 		if mention_looks_like_file(raw) {
 			if spec, ok := mention_resolve_model(raw); !ok || !strings.equal_fold(spec.id, raw) {
@@ -109,6 +135,11 @@ mention_tokens_parse :: proc(text: string, out: ^[dynamic]Mention_Token) {
 		for k < n && mt_agent_byte(text[k]) do k += 1
 		for k > i + 1 && (text[k - 1] == '.' || text[k - 1] == '-' || text[k - 1] == '_') do k -= 1
 		if k > i + 1 && (k >= n || text[k] != '/') {
+			if chip := composer_context_find_token(text[i:k]); chip != nil && (chip.kind == .Thread || chip.kind == .Project) {
+				append(out, Mention_Token{start = i, end = k, kind = chip.kind == .Thread ? .Thread : .Project})
+				i = k
+				continue
+			}
 			if spec, ok := mention_resolve_model(text[i + 1:k]); ok {
 				append(out, Mention_Token{start = i, end = k, kind = .Agent, model = spec})
 				i = k
@@ -123,10 +154,11 @@ mention_tokens_parse :: proc(text: string, out: ^[dynamic]Mention_Token) {
 
 @(private = "file")
 Mt_Cache_Entry :: struct {
-	hash: u64,
-	n:    int,
-	toks: [dynamic]Mention_Token,
-	used: u64,
+	hash:    u64,
+	n:       int,
+	ctx_gen: u64,
+	toks:    [dynamic]Mention_Token,
+	used:    u64,
 }
 
 @(private = "file")
@@ -144,12 +176,13 @@ mt_hash :: proc(s: string) -> u64 {
 // Tokens for `text`, parsed once per distinct text. The slice is valid until the next call
 // that misses the cache 8 times over; callers use it within the frame.
 mention_tokens_cached :: proc(text: string) -> []Mention_Token {
-	if len(text) == 0 || strings.index_byte(text, '@') < 0 do return nil
+	if len(text) == 0 || (strings.index_byte(text, '@') < 0 && strings.index_byte(text, '#') < 0) do return nil
 	h := mt_hash(text)
+	cgen := g_ctx_chips.gen
 	g_mt_seq += 1
 	oldest := 0
 	for &e, i in g_mt_cache {
-		if e.hash == h && e.n == len(text) {
+		if e.hash == h && e.n == len(text) && e.ctx_gen == cgen {
 			e.used = g_mt_seq
 			return e.toks[:]
 		}
@@ -161,6 +194,7 @@ mention_tokens_cached :: proc(text: string) -> []Mention_Token {
 	mention_tokens_parse(text, &e.toks)
 	e.hash = h
 	e.n = len(text)
+	e.ctx_gen = cgen
 	e.used = g_mt_seq
 	return e.toks[:]
 }
@@ -264,14 +298,55 @@ composer_mentions_before :: proc(f: ^Text_Field, ev: Event) -> (consumed: bool, 
 }
 
 composer_mentions_after :: proc(f: ^Text_Field, prev: int) {
+	if f == &g_app.composer_field do composer_context_prune(field_str(f))
 	mention_tokens_snap(f, prev, composer_mention_tokens(f))
+}
+
+// ── Per-frame inline token click-× hit boxes (composer only) ─────────────────
+
+MT_HIT_CAP :: 32
+
+Mt_Token_Hit :: struct {
+	start, end: int,
+	pill_r:     Rect,
+	x_r:        Rect,
+}
+
+g_mt_hits:   [MT_HIT_CAP]Mt_Token_Hit
+g_mt_hit_n:  int
+
+composer_mention_hits_reset :: proc() {
+	g_mt_hit_n = 0
+}
+
+// Click on an inline token's × slot removes the token (and one trailing space) atomically.
+composer_mention_token_click :: proc(app: ^App_State, x, y: f32) -> bool {
+	if app == nil do return false
+	for i in 0 ..< g_mt_hit_n {
+		h := g_mt_hits[i]
+		if rect_contains(h.x_r, x, y) {
+			f := &app.composer_field
+			s := clamp(h.start, 0, f.len)
+			e := clamp(h.end, s, f.len)
+			if e < f.len && f.buf[e] == ' ' do e += 1
+			if e > s {
+				field_sync_cursor(f)
+				_ = field_delete_range(f, s, e)
+				composer_context_prune(field_str(f))
+				mention_popup_sync(&app.mention_popup, field_str(f), field_cursor(f))
+				app.beh.focused_id = ID_COMPOSER_INPUT
+				return true
+			}
+		}
+	}
+	return false
 }
 
 // ── Pill drawing ─────────────────────────────────────────────────────────────
 
 @(private = "file")
 mt_pill_colors :: proc(t: Mention_Token, th: ^Theme) -> (bg, border, icon: Color) {
-	if t.kind == .File {
+	if t.kind != .Agent {
 		bg = th.dark ? Color{1, 1, 1, 0.07} : Color{0, 0, 0, 0.05}
 		border = th.dark ? Color{1, 1, 1, 0.10} : Color{0, 0, 0, 0.08}
 		icon = th.text_secondary
@@ -284,8 +359,8 @@ mt_pill_colors :: proc(t: Mention_Token, th: ^Theme) -> (bg, border, icon: Color
 }
 
 // The pill behind a token spanning [x0, x1] of a line whose box is `line_box`. Height stays
-// inside the line box; padding goes outward. `with_icon` draws the logo in the "@" slot.
-draw_mention_pill :: proc(dl: ^Draw_List, t: Mention_Token, x0, x1, at_w: f32, line_box: Rect, pt: f32, th: ^Theme, with_icon: bool, round_l := true, round_r := true) {
+// inside the line box; padding goes outward. `with_icon` draws the logo in the "@"/"#" slot.
+draw_mention_pill :: proc(dl: ^Draw_List, t: Mention_Token, x0, x1, at_w: f32, line_box: Rect, pt: f32, th: ^Theme, with_icon: bool, round_l := true, round_r := true, show_close := false) {
 	h := min(line_box.h - 2.0, pt + 6.0)
 	cy := line_box.y + line_box.h * 0.5 + pt * 0.03 // the optical centre draw_text_centered_y uses for x-height
 	r := Rect{x0 - MENTION_PILL_PAD_X, cy - h * 0.5, (x1 - x0) + MENTION_PILL_PAD_X * 2.0, h}
@@ -296,10 +371,16 @@ draw_mention_pill :: proc(dl: ^Draw_List, t: Mention_Token, x0, x1, at_w: f32, l
 	if !with_icon do return
 	isz := min(at_w, pt * 0.8)
 	icx := x0 + at_w * 0.5
-	if t.kind == .File {
-		draw_ui_icon(dl, .File_06, icx, cy, isz, ic)
-	} else {
-		draw_agent_logo(dl, t.model.logo_id, icx, cy, isz, ic)
+	if show_close {
+		draw_ui_icon(dl, .X_Close, icx, cy, isz * 0.9, th.text)
+		return
+	}
+	switch t.kind {
+	case .File:    draw_ui_icon(dl, .File_06, icx, cy, isz, ic)
+	case .Thread:  draw_ui_icon(dl, .Message_Chat_Circle, icx, cy, isz, ic)
+	case .Project: draw_ui_icon(dl, .Folder, icx, cy, isz, ic)
+	case .PR:      draw_ui_icon(dl, .Git_Branch_02, icx, cy, isz, ic)
+	case .Agent:   draw_agent_logo(dl, t.model.logo_id, icx, cy, isz, ic)
 	}
 }
 
@@ -315,6 +396,7 @@ composer_draw_line_with_mentions :: proc(dl: ^Draw_List, f: ^Text_Field, full: s
 	}
 	if !any do return false
 	at_w := measure_text("@", pt, .Regular)
+	hash_w := measure_text("#", pt, .Regular)
 	xat :: proc(full: string, ls, p: int, x, pt: f32) -> f32 {
 		return p > ls ? x + measure_text(full[ls:p], pt, .Regular) : x
 	}
@@ -323,17 +405,30 @@ composer_draw_line_with_mentions :: proc(dl: ^Draw_List, f: ^Text_Field, full: s
 	old_clip := dl.clip
 	if old_clip.w > 0 do dl.clip = Rect{old_clip.x - MENTION_PILL_PAD_X - 1.0, old_clip.y, old_clip.w + MENTION_PILL_PAD_X * 2.0 + 2.0, old_clip.h}
 	defer dl.clip = old_clip
+	mx, my := g_app.mouse_x, g_app.mouse_y
 	for t in toks {
 		if t.end <= ls || t.start >= le do continue
 		s := max(t.start, ls)
 		e := min(t.end, le)
-		draw_mention_pill(dl, t, xat(full, ls, s, x, pt), xat(full, ls, e, x, pt), at_w, line_box, pt, th, t.start >= ls, t.start >= ls, t.end <= le)
+		px0 := xat(full, ls, s, x, pt)
+		px1 := xat(full, ls, e, x, pt)
+		pw := t.kind == .PR ? hash_w : at_w
+		h := min(line_box.h - 2.0, pt + 6.0)
+		cy := line_box.y + line_box.h * 0.5 + pt * 0.03
+		pill_r := Rect{px0 - MENTION_PILL_PAD_X, cy - h * 0.5, (px1 - px0) + MENTION_PILL_PAD_X * 2.0, h}
+		x_r := Rect{px0 - MENTION_PILL_PAD_X, pill_r.y, pw + MENTION_PILL_PAD_X * 2.0, h}
+		hov := t.start >= ls && rect_contains(pill_r, mx, my)
+		if t.start >= ls && g_mt_hit_n < MT_HIT_CAP {
+			g_mt_hits[g_mt_hit_n] = Mt_Token_Hit{start = t.start, end = t.end, pill_r = pill_r, x_r = x_r}
+			g_mt_hit_n += 1
+		}
+		draw_mention_pill(dl, t, px0, px1, pw, line_box, pt, th, t.start >= ls, t.start >= ls, t.end <= le, hov)
 	}
 	p := ls
 	for t in toks {
 		if t.end <= ls || t.start >= le do continue
 		if t.start > p do draw_text_centered_y(dl, full[p:t.start], xat(full, ls, p, x, pt), line_box, pt, col, .Regular)
-		body := max(t.start + (t.start >= ls ? 1 : 0), ls) // the "@" is drawn as the icon
+		body := max(t.start + (t.start >= ls ? 1 : 0), ls) // the "@" / "#" is drawn as the icon
 		e := min(t.end, le)
 		if e > body do draw_text_centered_y(dl, full[body:e], xat(full, ls, body, x, pt), line_box, pt, col, .Regular)
 		p = e
@@ -462,11 +557,13 @@ mention_flow_layout :: proc(text: string, toks: []Mention_Token, max_w, pt: f32,
 // Draws a laid-out text with token pills at (x, y); line `k` has its box at y + k*line_h.
 draw_mention_flow :: proc(dl: ^Draw_List, text: string, toks: []Mention_Token, items: []Mention_Flow_Item, x, y, line_h, pt: f32, col: Color, style: Font_Style, th: ^Theme) {
 	at_w := measure_text("@", pt, style)
+	hash_w := measure_text("#", pt, style)
 	for it in items {
 		if it.tok < 0 do continue
 		box := Rect{x, y + f32(it.line) * line_h, 0, line_h}
 		x0 := x + it.x + MENTION_PILL_PAD_X
-		draw_mention_pill(dl, toks[it.tok], x0, x0 + it.w - MENTION_PILL_PAD_X * 2.0, at_w, box, pt, th, true)
+		pw := toks[it.tok].kind == .PR ? hash_w : at_w
+		draw_mention_pill(dl, toks[it.tok], x0, x0 + it.w - MENTION_PILL_PAD_X * 2.0, pw, box, pt, th, true)
 	}
 	for it in items {
 		box := Rect{x + it.x - 1.0, y + f32(it.line) * line_h, it.w + 2.0, line_h}
@@ -475,8 +572,9 @@ draw_mention_flow :: proc(dl: ^Draw_List, text: string, toks: []Mention_Token, i
 			if text[it.start] != ' ' && text[it.start] != '\t' do draw_text(dl, text[it.start:it.end], x + it.x, baseline, pt, col, style)
 			continue
 		}
+		pw := toks[it.tok].kind == .PR ? hash_w : at_w
 		body := it.start + 1
-		if it.end > body do draw_text(dl, text[body:it.end], x + it.x + MENTION_PILL_PAD_X + at_w, baseline, pt, col, style)
+		if it.end > body do draw_text(dl, text[body:it.end], x + it.x + MENTION_PILL_PAD_X + pw, baseline, pt, col, style)
 	}
 }
 

@@ -387,11 +387,22 @@ SIDE_CAPTION_LH  :: f32(18)
 
 side_caption_pt :: proc(body_pt: f32) -> f32 {return max(10, body_pt - 2)}
 
+@(private = "file")
+side_all_caption_lines :: proc(text: string, allocator := context.temp_allocator) -> []string {
+	no_side, side := prompt_split_side(text)
+	_, pasted := prompt_split_pasted(no_side, context.temp_allocator)
+	if len(side) == 0 && len(pasted) == 0 do return nil
+	out := make([dynamic]string, 0, len(pasted) + SIDE_CAPTION_MAX, allocator)
+	for lbl in pasted do append(&out, lbl)
+	if len(side) > 0 {
+		for l in side_caption_lines(side, context.temp_allocator) do append(&out, l)
+	}
+	return out[:]
+}
+
 // Height and width the caption adds to a bubble (0 without a block).
 side_caption_measure :: proc(text: string, max_w, body_pt: f32) -> (w, h: f32) {
-	_, block := prompt_split_side(text)
-	if len(block) == 0 do return 0, 0
-	lines := side_caption_lines(block)
+	lines := side_all_caption_lines(text)
 	if len(lines) == 0 do return 0, 0
 	pt := side_caption_pt(body_pt)
 	for l in lines do w = max(w, min(max_w, measure_text(l, pt)))
@@ -400,11 +411,11 @@ side_caption_measure :: proc(text: string, max_w, body_pt: f32) -> (w, h: f32) {
 
 // Draws the caption lines at (x, y), muted, one line each.
 side_caption_draw :: proc(dl: ^Draw_List, text: string, x, y, w, body_pt: f32, th: ^Theme) {
-	_, block := prompt_split_side(text)
-	if len(block) == 0 do return
+	lines := side_all_caption_lines(text)
+	if len(lines) == 0 do return
 	pt := side_caption_pt(body_pt)
 	cy := y + SIDE_CAPTION_GAP
-	for l in side_caption_lines(block) {
+	for l in lines {
 		draw_text_ellipsized(dl, l, x, Rect{x, cy, w, SIDE_CAPTION_LH}, w, pt, th.text_muted)
 		cy += SIDE_CAPTION_LH
 	}

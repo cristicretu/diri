@@ -125,6 +125,11 @@ composer_footer_draw :: proc(dl: ^Draw_List, app: ^App_State, mode_r, comp_r: Re
 	if meta_right <= mode_r.x + mode_r.w || meta_right > comp_r.x + comp_r.w {
 		meta_right = comp_r.x + comp_r.w - 8
 	}
+	stash_r: Rect
+	if sw := prompt_stash_footer_w(app); sw > 0 && meta_right - sw - FOOTER_GAP > mode_r.x + mode_r.w + PERM_CTRL_ICON_W + 16 {
+		stash_r = Rect{meta_right - sw, mode_r.y, sw, mode_r.h}
+		meta_right = stash_r.x - FOOTER_GAP
+	}
 	in_ := Footer_In{
 		left        = mode_r.x + mode_r.w + FOOTER_GAP,
 		right       = meta_right,
@@ -140,6 +145,7 @@ composer_footer_draw :: proc(dl: ^Draw_List, app: ^App_State, mode_r, comp_r: Re
 		in_.chip_short_w = sched_chip_w(chip_short)
 	}
 	out := composer_footer_layout(in_)
+	prompt_stash_footer_draw(dl, app, stash_r, th, mx, my, blocked)
 	draw_context_meter(dl, out.meter, meter_t, th)
 	perm_ui_draw_control(dl, app, out.perm, out.perm_mode == .Icon, live, prov, th, mx, my, blocked)
 	sched_draw_chip(dl, out.chip, out.chip_mode == .Full ? chip_full : chip_short, out.chip_mode == .Compact, th, mx, my, blocked)

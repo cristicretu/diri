@@ -116,7 +116,7 @@ clean_provisional_title :: proc(prompt: string, allocator := context.temp_alloca
 	saw_pr := false
 	saw_url := false
 
-	rest := strings.trim_space(prompt_strip_side(prompt)) // side_panes.odin
+	rest := strings.trim_space(prompt_strip_context(prompt_strip_pasted(prompt_strip_side(prompt))))
 	i := 0
 	prev_sp := true
 	for i < len(rest) && strings.builder_len(sb) < 56 {
@@ -804,7 +804,7 @@ daemon_launch_thread_turn :: proc(
 
 	// Spawn async background LLM title rename (renames sidebar & header automatically!)
 	if title_due(th, is_new_thread) {
-		daemon_spawn_title_job(d, th.id, prompt_strip_side(prompt)) // side_panes.odin: the title is about the typed text
+		daemon_spawn_title_job(d, th.id, prompt_strip_context(prompt_strip_pasted(prompt_strip_side(prompt))))
 	}
 
 	if len(th.host) > 0 {

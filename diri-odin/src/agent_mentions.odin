@@ -21,8 +21,17 @@ import "core:unicode/utf8"
 //     * Indented child-session sidebar tree elbow indicator
 // ═════════════════════════════════════════════════════════════════════════════
 
-MAX_MENTION_CANDIDATES :: 12
-MENTION_POPUP_MAX      :: 64 // rows the popup can hold: agents and files use the first 12, commands all
+MAX_MENTION_CANDIDATES :: 16
+MENTION_POPUP_MAX      :: 64 // rows the popup can hold: @/# pickers use up to 16, commands all
+
+Mention_Candidate_Kind :: enum u8 {
+	Agent,
+	Thread,
+	Project,
+	File,
+	PR,
+	Command,
+}
 
 Parsed_Mention :: struct {
 	start:     int,        // Byte offset of '@' in source string
@@ -39,6 +48,7 @@ Mention_Text_Run :: struct {
 }
 
 Mention_Candidate :: struct {
+	kind:             Mention_Candidate_Kind,
 	model:            Model_Spec,
 	handle_buf:       [64]u8,
 	handle_len:       int,
@@ -51,6 +61,15 @@ Mention_Candidate :: struct {
 	is_command:       bool, // an agent's command or skill: "/name" in handle_buf (slash_menu.odin)
 	path_buf:         [240]u8,
 	path_len:         int,
+	id_buf:           [64]u8, // .Thread session ID
+	id_len:           int,
+	pr_number:        int,    // .PR
+	pr_branch_buf:    [96]u8,
+	pr_branch_len:    int,
+	pr_url_buf:       [256]u8,
+	pr_url_len:       int,
+	pr_state_buf:     [16]u8,
+	pr_state_len:     int,
 }
 
 Mention_Popup_State :: struct {
@@ -513,6 +532,9 @@ mention_score_match :: proc(query_low, handle_no_at, id, label, prov: string) ->
 	if strings.contains(h_low, query_low) do return 250
 	if strings.contains(lbl_low, query_low) || strings.contains(id_low, query_low) do return 200
 	if strings.contains(p_low, query_low) do return 150
+	if s, ok := folder_fuzzy(query_low, handle_no_at); ok do return 100 + min(s, 45)
+	if s, ok := folder_fuzzy(query_low, label); ok do return 80 + min(s, 45)
+	if s, ok := folder_fuzzy(query_low, id); ok do return 70 + min(s, 45)
 	return 0
 }
 
@@ -612,17 +634,35 @@ mention_popup_close :: proc(st: ^Mention_Popup_State) {
 
 mention_popup_sync :: proc(st: ^Mention_Popup_State, text: string, cursor_byte: int) {
 	if slash_popup_sync(st, text, cursor_byte) do return // "/" starting a word: the agent's commands (slash_menu.odin)
+	if pr_picker_popup_sync(st, text, cursor_byte) do return // "#" starting a word: project PRs (composer_context.odin)
 	q, trig, active := mention_query_at_cursor(text, cursor_byte)
 	if !active {
 		mention_popup_close(st)
 		return
 	}
-	cnt := mention_build_candidates(q, st.candidates[:MAX_MENTION_CANDIDATES])
-	cnt = mention_add_file_candidates(q, mention_project_root(), st.candidates[:MAX_MENTION_CANDIDATES], cnt) // mention_picker.odin
+	agents_all: [MAX_MENTION_CANDIDATES]Mention_Candidate
+	n_agents := mention_build_candidates(q, agents_all[:])
+	others: [MAX_MENTION_CANDIDATES]Mention_Candidate
+	n_other := 0
+	n_other = mention_add_thread_candidates(&g_app, q, others[:], n_other)
+	n_other = mention_add_project_candidates(&g_app, q, others[:], n_other)
+	n_other = mention_add_file_candidates(q, mention_project_root(), others[:], n_other) // mention_picker.odin
+	keep_agents := n_other > 0 ? min(n_agents, MENTION_AGENTS_WITH_FILES) : n_agents
+	cnt := 0
+	for i in 0 ..< keep_agents {
+		st.candidates[cnt] = agents_all[i]
+		cnt += 1
+	}
+	for i in 0 ..< n_other {
+		if cnt >= MAX_MENTION_CANDIDATES do break
+		st.candidates[cnt] = others[i]
+		cnt += 1
+	}
 	if cnt == 0 {
 		mention_popup_close(st)
 		return
 	}
+	if !st.open || string(st.query_buf[:st.query_len]) != q || st.trigger_start != trig do st.selected = 0
 	st.open = true
 	st.trigger_start = trig
 	st.trigger_end = clamp(cursor_byte, trig, len(text))
@@ -647,7 +687,7 @@ mention_apply_completion_str :: proc(
 	sb: strings.Builder
 	strings.builder_init(&sb, allocator)
 	strings.write_string(&sb, text[:s0])
-	if !strings.has_prefix(handle, "@") {
+	if !strings.has_prefix(handle, "@") && !strings.has_prefix(handle, "#") {
 		strings.write_byte(&sb, '@')
 	}
 	strings.write_string(&sb, handle)
@@ -665,10 +705,26 @@ mention_apply_completion :: proc(f: ^Text_Field, st: ^Mention_Popup_State, candi
 	idx := candidate_idx >= 0 ? candidate_idx : st.selected
 	if idx < 0 || idx >= st.candidate_count do return false
 
-	if st.candidates[idx].is_command do return slash_apply_completion(f, st, idx) // slash_menu.odin
-	handle := mention_candidate_handle(&st.candidates[idx])
-	if st.candidates[idx].is_file {
-		handle = mention_candidate_file_handle(&st.candidates[idx])
+	c := &st.candidates[idx]
+	if c.is_command || c.kind == .Command do return slash_apply_completion(f, st, idx) // slash_menu.odin
+	handle := mention_candidate_handle(c)
+	#partial switch c.kind {
+	case .File:
+		handle = mention_candidate_file_handle(c)
+	case .Thread:
+		handle = composer_context_attach_thread(string(c.id_buf[:c.id_len]), mention_candidate_handle(c))
+	case .Project:
+		handle = composer_context_attach_project(mention_candidate_handle(c), string(c.path_buf[:c.path_len]))
+	case .PR:
+		handle = composer_context_attach_pr(
+			c.pr_number,
+			mention_candidate_subtitle(c),
+			string(c.pr_branch_buf[:c.pr_branch_len]),
+			string(c.pr_url_buf[:c.pr_url_len]),
+			string(c.pr_state_buf[:c.pr_state_len]),
+		)
+	case:
+		if c.is_file do handle = mention_candidate_file_handle(c)
 	}
 	cur := field_str(f)
 	s0 := clamp(st.trigger_start, 0, len(cur))
@@ -677,7 +733,7 @@ mention_apply_completion :: proc(f: ^Text_Field, st: ^Mention_Popup_State, candi
 	n := min(len(replaced), len(f.buf))
 	copy(f.buf[:n], replaced[:n])
 	f.len = n
-	at_len := strings.has_prefix(handle, "@") ? 0 : 1
+	at_len := (strings.has_prefix(handle, "@") || strings.has_prefix(handle, "#")) ? 0 : 1
 	new_cur := min(n, s0 + at_len + len(handle) + 1)
 	f.cursor = new_cur
 	f.cursor_active = true

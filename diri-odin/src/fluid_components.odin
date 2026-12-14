@@ -812,7 +812,10 @@ draw_composer_queue_tray :: proc(
 composer_desired_height :: proc(field: ^Text_Field, col_w: f32, is_home: bool, att_count: int = 0) -> f32 {
 	_ = is_home
 	att_h: f32 = att_count > 0 ? COMPOSER_ATT_STRIP_H : 0.0
-	if field == &g_app.composer_field do att_h += composer_quotes_area_h(col_w) // composer_quotes.odin
+	if field == &g_app.composer_field {
+		att_h += composer_quotes_area_h(col_w) // composer_quotes.odin
+		att_h += composer_paste_chips_area_h(col_w) // composer_paste.odin
+	}
 	// composer_split.odin: one line when empty so the prompt and button row share a centerline.
 	btn_h := composer_btn_h(g_app.size_tier)
 	n_lines := 1
@@ -849,6 +852,7 @@ draw_ff_multiline_input :: proc(
 	out_ime_rect: ^[4]f32,
 ) {
 	edit_register_text_hit(field, r) // pointer caret placement & selection (edit_commands.odin)
+	if field == &g_app.composer_field do composer_mention_hits_reset() // inline token × hit rects (mention_tokens.odin)
 	txt := field_str(field)
 	marked := field_marked(field)
 	pt := COMPOSER_FONT_PT
@@ -1053,7 +1057,10 @@ draw_ff_input_message :: proc(
 
 	// Optional Attachment Preview Strip at top of composer (thumbnails for images, crisp pills for files)
 	att_offset: f32 = 0.0
-	if field == &g_app.composer_field do att_offset = composer_quotes_draw(dl, box, th, mx, my, blocked) // Reply / Quote cards
+	if field == &g_app.composer_field {
+		att_offset = composer_quotes_draw(dl, box, th, mx, my, blocked) // Reply / Quote cards
+		att_offset += composer_paste_chips_draw(dl, box, att_offset, th, mx, my, blocked) // Large paste chips
+	}
 	if out_att_hit != nil do out_att_hit^ = {}
 	if len(attachments) > 0 {
 		ax := box.x + 14.0
@@ -1109,7 +1116,7 @@ draw_ff_input_message :: proc(
 	}
 
 	// Right-hand buttons inside the box: only Send/Stop (plus Queue/Steer while running with a draft).
-	has_text := field.len > 0 || field.marked_len > 0 || len(attachments) > 0
+	has_text := field.len > 0 || field.marked_len > 0 || len(attachments) > 0 || (field == &g_app.composer_field && g_paste_chips.n > 0)
 	send_r = g.send
 	left_edge_x := send_r.x
 	text_x := box.x + composer_text_inset_l(btn_h)
