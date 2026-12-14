@@ -64,6 +64,7 @@ layout_signature :: proc(app: ^App_State) -> u64 {
 	fnv_mix(&h, u64(app.new_chat_group + 2))
 	fnv_mix(&h, app.sidebar_open ? 1 : 0)
 	fnv_mix(&h, u64(app.home_drafts.rev))
+	fnv_mix(&h, sbg_tree_saved_sig(app)) // sidebar_tree.odin: collapsed parent rows
 	fnv_mix(&h, canvas_saved_sig()) // canvas.odin: where the canvas was last left
 	for si in 0 ..< MAX_SPLITS {
 		sp := &app.splits[si]
@@ -243,6 +244,7 @@ layout_serialize :: proc(app: ^App_State, sb: ^strings.Builder) {
 		strings.write_byte(sb, '}')
 	}
 	home_draft_write_json(app, sb) // home_drafts.odin: ,"drafts":[...] when any
+	sbg_tree_write_json(app, sb) // sidebar_tree.odin: ,"collapsed_trees":[...] when any
 	canvas_write_json(app, sb) // canvas.odin: the overview last left and where each tile is
 	strings.write_string(sb, "}\n")
 }
@@ -490,6 +492,7 @@ layout_restore_from_bytes :: proc(app: ^App_State, data: []u8) {
 	}
 
 	home_draft_read_json(app, root) // before the ⌘T restore below enters its draft
+	sbg_tree_read_json(app, root) // sidebar_tree.odin: collapsed parent rows
 	if co, is_obj := root["canvas"].(json.Object); is_obj { // canvas.odin
 		canvas_read_json(co)
 	}
