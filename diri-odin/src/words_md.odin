@@ -32,6 +32,7 @@ Words_Block_Kind :: enum u8 {
 	Image,
 	Math_Block,
 	Footnote_Def,
+	Visual,
 }
 
 Words_Align :: enum u8 {
@@ -1148,6 +1149,7 @@ words_parse :: proc(raw_src: string, streaming: bool = false, allocator := conte
 				}
 				// Fenced ```latex / ```math / ```tex blocks render as real 2D Math_Block!
 				is_math_fence := (lang == "latex" || lang == "math" || lang == "tex")
+				is_visual_fence := (lang == "visual" || lang == "diri-visual")
 				if is_math_fence {
 					msb: strings.Builder
 					strings.builder_init(&msb, allocator)
@@ -1159,6 +1161,14 @@ words_parse :: proc(raw_src: string, streaming: bool = false, allocator := conte
 						kind = .Math_Block,
 						lang = lang,
 						url  = strings.to_string(msb),
+					})
+				} else if is_visual_fence {
+					append(&doc.blocks, Words_Block{
+						kind       = .Visual,
+						lang       = lang,
+						fence_open = !closed,
+						line_start = l0,
+						line_count = len(doc.code_lines) - l0,
 					})
 				} else {
 					append(&doc.blocks, Words_Block{
@@ -1933,6 +1943,10 @@ words_layout_or_draw_whole :: proc(
 			}
 			y += cb_h + 12.0
 
+		case .Visual:
+			clines := doc.code_lines[blk.line_start:blk.line_start + blk.line_count]
+			y += visual_layout_or_draw(dl, clines, blk.fence_open, x, y, w, sm, th, copied, copy_lbl, copied_lbl, mx, my, blocked, wi, sel, wide, first && bi == 0)
+
 		case .Math_Block:
 			mpt: f32 = 18.5
 			mw, masc, mdesc, mroot := words_math_measure(blk.url, mpt)
@@ -2276,6 +2290,9 @@ words_append_ansi_lines :: proc(raw_src: string, streaming: bool, max_cols: int,
 		case .Footnote_Def:
 			spans := doc.spans[blk.span_start:blk.span_start + blk.span_count]
 			append(out_lines, fmt.tprintf("  \x1b[2m[%s] %s\x1b[0m", blk.lang, words_spans_to_ansi(spans, allocator)))
+		case .Visual:
+			clines := doc.code_lines[blk.line_start:blk.line_start + blk.line_count]
+			visual_append_ansi_lines(clines, blk.fence_open, max_cols, out_lines, allocator)
 		}
 	}
 }

@@ -2229,7 +2229,7 @@ mcp_build_initialize_result_json :: proc(client_version: string, allocator := co
 	ver := len(client_version) > 0 ? client_version : MCP_PROTOCOL_DEFAULT
 	// In the model's context on every turn of every session: keep it short and the same bytes each
 	// time. Codex shows only the first 250 characters, so the abilities come first.
-	instructions := "Diri is the app you are running in. These tools open, read, message, wait for and close its agent sessions and terminals, @tag another model (diri_tag_agent), run agents later or on repeat (diri_schedule_agent), start one when something happens in Slack, GitHub or another app (diri_create_route), open browser tabs, edit notes and see what the user has open beside you (diri_whoami). Use them without asking when the user wants any of this."
+	instructions := "Diri is the app you are running in. These tools manage its sessions and terminals, @tag models (diri_tag_agent), schedule runs (diri_schedule_agent), trigger on Slack/GitHub events (diri_create_route), open browsers, edit notes and inspect open panes (diri_whoami). Use them when asked. For charts, KPIs, comparisons, timelines or flows, emit a ```visual fence."
 
 	sb: strings.Builder
 	strings.builder_init(&sb, allocator)
