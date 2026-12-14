@@ -107,7 +107,7 @@ words_layout_or_draw_metal :: proc(
 		pos = end
 		key := u64(0) // 0 = don't keep: an image's height changes when it loads, the live tail always does
 		if !(streaming && last) && !strings.contains(src, "![") {
-			seed := u64(transmute(u32)w) ~ u64(transmute(u32)sm.body_pt) << 20 ~ u64(transmute(u32)sm.code_pt) << 32 ~ (first ? 1 << 63 : 0)
+			seed := u64(transmute(u32)w) ~ u64(transmute(u32)sm.body_pt) << 20 ~ u64(transmute(u32)sm.code_pt) << 32 ~ (first ? 1 << 63 : 0) ~ (visual_state_rev() << 7)
 			key = xxhash.XXH3_64_with_seed(transmute([]u8)src, xxhash.XXH64_hash(seed)) | 1
 		}
 		e := &g_words_seg_h[key % WORDS_SEG_SLOTS]

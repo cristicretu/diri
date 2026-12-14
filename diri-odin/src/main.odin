@@ -6323,8 +6323,13 @@ app_frame :: proc "c" (
 					continue
 				}
 				handled_chat := false
+				// 0. Inline visual card Source/Visual toggle buttons (visual_render.odin)
+				if visual_handle_click(ev.x, ev.y) {
+					handled_chat = true
+				}
 				// 1. Code block / LaTeX block Copy buttons (copies directly to macOS clipboard!)
 				for ci in 0 ..< g_app.words_wi.copy_count {
+					if handled_chat do break
 					cp := g_app.words_wi.copies[ci]
 					if rect_contains(cp.r, ev.x, ev.y) {
 						if len(cp.text) > 0 {
@@ -6795,6 +6800,9 @@ app_frame :: proc "c" (
 		for ci in 0 ..< g_app.words_wi.copy_count {
 			if rect_contains(g_app.words_wi.copies[ci].r, mx, my) { chat_link_hov = true; break }
 		}
+		if !chat_link_hov && visual_is_hovered(mx, my) {
+			chat_link_hov = true
+		}
 		if !chat_link_hov {
 			for li in 0 ..< g_app.words_wi.link_count {
 				if rect_contains(g_app.words_wi.links[li].r, mx, my) { chat_link_hov = true; break }
@@ -6806,6 +6814,7 @@ app_frame :: proc "c" (
 			}
 		}
 	}
+	visual_frame_begin(min(dt_in, 0.05)) // visual_render.odin: resets toggle hits & advances streaming reveal
 	term_hov := false
 	if !blocked && !is_home {
 		if active_si >= 0 {
@@ -8210,6 +8219,7 @@ app_frame :: proc "c" (
 	anim |= ad_frame_end(&g_app, &th) // archive_dissolve.odin: crumbling rows' masks, before marks pick a layer
 	composer_blur_frame_end() // composer_blur.odin: publish scrolled chat blur strips before CA mark hosting
 	anim |= stream_mask_frame_end() // stream_soft_mask.odin: 120 Hz while any streaming feather settles, 0 Hz at rest
+	anim |= visual_frame_end() // visual_render.odin: 120 Hz while streaming inline visuals glide in, 0 Hz at rest
 	ambient_anim |= ca_marks_finish(&dl, anim) // ca_marks.odin: working marks Core Animation can't run
 	out_quad_count^ = dl.count
 	update_wave_frame_end(&g_app, out_quad_count, width, height) // update_wave.odin: the empty window, then the wave
@@ -8749,6 +8759,9 @@ main :: proc() {
 		}
 		if os.args[i] == "--render-wide-table" && i + 1 < len(os.args) { // wide_table_render.odin
 			os.exit(wide_table_render_main(os.args[i + 1:]))
+		}
+		if os.args[i] == "--render-visual" && i + 1 < len(os.args) { // visual_tests.odin
+			os.exit(visual_render_main(os.args[i + 1:]))
 		}
 		when ODIN_OS == .Darwin {
 			if os.args[i] == "--render-home-send" && i + 1 < len(os.args) { // home_send_render.odin
