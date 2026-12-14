@@ -5707,8 +5707,9 @@ app_frame :: proc "c" (
 					}
 				}
 				if ev.key == .Enter {
-					// ⌘⇧Enter: promote oldest queued message to Steer immediately without touching current draft!
-					if (ev.mods & MOD_CMD) != 0 && (ev.mods & MOD_SHIFT) != 0 {
+					has_draft := g_app.composer_field.len > 0 || len(g_app.composer_attachments) > 0 || g_paste_chips.n > 0
+					// ⌘⇧Enter, or ⌘Enter with nothing typed: steer the oldest queued message now, leaving any draft alone.
+					if (ev.mods & MOD_CMD) != 0 && ((ev.mods & MOD_SHIFT) != 0 || !has_draft) {
 						if active_live != nil && len(active_live.queued) > 0 && g_app.client.connected {
 							daemon_client_steer_queued(&g_app.client, active_live.id, "")
 							chat_follow_on_send(&g_app, active_live.id, len(active_live.messages))
@@ -6469,7 +6470,7 @@ app_frame :: proc "c" (
 								// A file in the project opens in the Files pane at its line (file_links.odin);
 								// anything else local still goes to the default app.
 								link_cwd, _ := prt_thread_location(&g_app)
-								if !file_link_open(&g_app, lk.url, link_cwd) && !strings.has_prefix(lk.url, FILE_LINK_SCHEME) {
+								if !file_link_open(&g_app, lk.url, link_cwd, .Open_Url) && !strings.has_prefix(lk.url, FILE_LINK_SCHEME) {
 									diri_os_open_url(strings.clone_to_cstring(lk.url, context.temp_allocator))
 								}
 							} else {
@@ -7200,7 +7201,7 @@ app_frame :: proc "c" (
 							if len(m.text) > 0 && m.text != STEERED_TEXT {
 								sm_q0 := dl.count
 								cy += words_layout_or_draw_metal(&dl, m.text, m_live, p_col_x, cy, p_col_w, sm, &th, g_app.code_copied, tr(g_app.locale, .Copy_Code), tr(g_app.locale, .Copied_Code), mx, my, blocked || !is_foc, wi_ptr, sel_ptr, chat_table_room(p_vp)) + 8.0
-								stream_mask_apply(&dl, sm_q0, p_live.id, mi, len(m.text), m_live)
+								stream_mask_apply(&dl, sm_q0, p_live.id, mi, len(m.text), m_live, text_bottom = cy - 8.0)
 							}
 							cy += ask_answered_rows(&dl, &m, p_col_x, cy, p_col_w, &th, g_app.locale) // ask_ui.odin
 						}
@@ -7614,7 +7615,7 @@ app_frame :: proc "c" (
 							if len(m.text) > 0 && m.text != STEERED_TEXT {
 								sm_q0 := dl.count
 								cy += words_layout_or_draw_metal(&dl, m.text, is_live_run, rx, cy, rw, sm, &th, g_app.code_copied, tr(g_app.locale, .Copy_Code), tr(g_app.locale, .Copied_Code), mx, my, blocked, &g_app.words_wi, &g_app.words_sel, chat_table_room(chat_vp)) + 8.0
-								stream_mask_apply(&dl, sm_q0, active_live.id, mi, len(m.text), is_live_run)
+								stream_mask_apply(&dl, sm_q0, active_live.id, mi, len(m.text), is_live_run, text_bottom = cy - 8.0)
 							}
 							if gb_h, gb_anim := group_draw_block_body(&dl, &g_app, &m, rx, cy, rw, sm, &th, mx, my, blocked); gb_h > 0 {
 								cy += gb_h // a tagged agent's streaming text, its "•••", or why it couldn't reply
@@ -8389,7 +8390,7 @@ app_frame :: proc "c" (
 	composer_blur_frame_end() // composer_blur.odin: publish scrolled chat blur strips before CA mark hosting
 	anim |= stream_mask_frame_end() // stream_soft_mask.odin: 120 Hz while any streaming feather settles, 0 Hz at rest
 	anim |= visual_frame_end() // visual_render.odin: 120 Hz while streaming inline visuals glide in, 0 Hz at rest
-	ambient_anim |= ca_marks_finish(&dl, anim) // ca_marks.odin: working marks Core Animation can't run
+	marks_anim := ca_marks_finish(&dl, anim) // ca_marks.odin: working marks Core Animation can't run
 	out_quad_count^ = dl.count
 	update_wave_frame_end(&g_app, out_quad_count, width, height) // update_wave.odin: the empty window, then the wave
 	perf_lap(.Overlays)
@@ -8410,8 +8411,17 @@ app_frame :: proc "c" (
 		diri_os_set_anim_fps(120)
 		return true
 	}
+	if marks_anim {
+		// Working marks and looping sprites drawn by frames (covered, or no Core Animation: Windows
+		// and Linux). A mark steps 36 times a cycle of 1.2 s or more, so 30 frames a second show
+		// every step; at the display's rate a working agent redrew the whole window 120 times a second.
+		diri_os_set_anim_fps(MARKS_FRAME_FPS)
+		return true
+	}
 	return false
 }
+
+MARKS_FRAME_FPS :: 30
 
 // ── Post-Frame-0 Background Startup Workers (Half-a-Bounce Cold Start!) ──────
 

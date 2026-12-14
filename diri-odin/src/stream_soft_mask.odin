@@ -16,6 +16,8 @@ import "core:math"
 //   - Settled glyphs stay ordinary kind 1 (100% native CoreGraphics, zero cost).
 //   - Switching to an already-populated reply starts settled (never replays).
 //   - Tracking lag from the tail makes it immune to top-segment scroll culling.
+//   - A tail clipped below the view (scrolled up, or behind the composer) grows out of sight:
+//     the frontier never moves back over visible text for it (no flashing above the composer).
 //   - Reduce Motion collapses optical blur to 0 pt (gentle opacity feather only).
 //   - Once every active reply settles (or pauses past SM_STALE_FLUSH_S), returns
 //     false so the window drops cleanly back to 0 Hz.
@@ -49,6 +51,7 @@ SM_Slot :: struct {
 	lag_pt:        f32, // distance behind total_stream_x (>0 unrevealed, <= -SM_MASK_W settled)
 	stale_s:       f32,
 	settled:       bool,
+	tail_hidden:   bool, // the reply's end was below the clip last frame
 }
 
 @(private = "file")
@@ -154,6 +157,7 @@ stream_mask_apply :: proc(
 	text_len: int,
 	is_live: bool,
 	force_lag_pt: f32 = -1e9, // >= -SM_MASK_W: deterministic override for visual renders
+	text_bottom: f32 = -1e9, // where the reply's text ends on screen; below the clip = tail out of sight
 ) -> bool {
 	if !stream_mask_enabled() || dl == nil || dl.count <= q0 || text_len <= 0 do return false
 
@@ -228,6 +232,11 @@ stream_mask_apply :: proc(
 		lines[li].stream_end = total_stream_x
 	}
 
+	// Glyphs below the clip are never emitted, so growth there leaves total_stream_x unchanged.
+	// Estimating it from bytes (as for top culling) would pull the frontier back over the visible
+	// lines on every packet and hide them again: the visible text flashes until the reply ends.
+	tail_hidden := text_bottom > -1e8 && dl.clip.w > 0 && dl.clip.h > 0 && text_bottom > dl.clip.y + dl.clip.h + 0.5
+
 	lag_pt: f32
 	if force_lag_pt > -1e8 {
 		lag_pt = force_lag_pt
@@ -237,7 +246,8 @@ stream_mask_apply :: proc(
 			slot.last_seen_gen = g_sm.gen
 			slot.last_text_len = text_len
 			slot.last_total_x = total_stream_x
-			if text_len > SM_INIT_MAX_LEN {
+			slot.tail_hidden = tail_hidden
+			if text_len > SM_INIT_MAX_LEN || tail_hidden {
 				// Switching into an already-populated live reply: start settled, no replay.
 				slot.lag_pt = -SM_MASK_W - 4.0
 				slot.settled = true
@@ -249,12 +259,30 @@ stream_mask_apply :: proc(
 			slot.settled = false
 		} else {
 			slot.last_seen_gen = g_sm.gen
-			if text_len > slot.last_text_len {
+			was_hidden := slot.tail_hidden
+			slot.tail_hidden = tail_hidden
+			if text_len < slot.last_text_len {
+				// Message replaced/shrunk: snap clean.
+				slot.last_text_len = text_len
+				slot.last_total_x = total_stream_x
+				slot.lag_pt = -SM_MASK_W - 4.0
+				slot.settled = true
+				return false
+			} else if tail_hidden {
+				// The new text is below the clip: nothing on screen to reveal yet. Its bytes are
+				// counted once the tail is back in view (a line that wrapped out of sight for the
+				// frame before the follow pin still glides in).
+			} else if text_len > slot.last_text_len {
 				added_bytes := text_len - slot.last_text_len
 				added_pt := total_stream_x - slot.last_total_x
+				byte_pt := f32(added_bytes) * 7.6
 				if added_pt <= 0 {
 					// Top segments were culled above the viewport; estimate delta cleanly.
-					added_pt = f32(added_bytes) * 7.6
+					added_pt = byte_pt
+				} else if was_hidden {
+					// The tail came back into view: lines scrolled in with it were already
+					// there, only the bytes since it was last seen are new.
+					added_pt = min(added_pt, byte_pt)
 				}
 				if slot.settled {
 					slot.lag_pt = min(added_pt, SM_MAX_LAG_PT)
@@ -265,13 +293,6 @@ stream_mask_apply :: proc(
 				slot.last_total_x = total_stream_x
 				slot.stale_s = 0
 				slot.settled = false
-			} else if text_len < slot.last_text_len {
-				// Message replaced/shrunk: snap clean.
-				slot.last_text_len = text_len
-				slot.last_total_x = total_stream_x
-				slot.lag_pt = -SM_MASK_W - 4.0
-				slot.settled = true
-				return false
 			} else {
 				slot.last_total_x = total_stream_x
 				slot.stale_s += g_sm.dt
@@ -280,7 +301,8 @@ stream_mask_apply :: proc(
 
 		if slot.settled do return false
 
-		flushing := !is_live || slot.stale_s >= SM_STALE_FLUSH
+		// Out of sight, a reveal already under way finishes over what is visible and rests.
+		flushing := !is_live || slot.stale_s >= SM_STALE_FLUSH || tail_hidden
 		target_lag := flushing ? (-SM_MASK_W - 4.0) : f32(0.0)
 		gap := slot.lag_pt - target_lag
 		if gap > 0.05 {

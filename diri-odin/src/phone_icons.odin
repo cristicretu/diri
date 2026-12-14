@@ -76,7 +76,7 @@ phone_project_icon :: proc(r: ^Phone_Request, res: ^Phone_Response) {
 		return
 	}
 	defer delete(q.root)
-	if len(q.root) == 0 && strings.has_prefix(id, "/") && phone_row_root_known(id) do q.root = strings.clone(id)
+	if len(q.root) == 0 && path_abs(id) && phone_row_root_known(id) do q.root = strings.clone(id)
 	if len(q.root) == 0 {
 		phone_error(res, 404, "no such project")
 		return

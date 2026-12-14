@@ -242,3 +242,123 @@ test_stream_soft_mask_pause_flushes_cleanly :: proc(t: ^testing.T) {
 	}
 	testing.expect(t, flushed, "paused live reply flushes cleanly to 100% and 0 Hz")
 }
+
+// A reply streaming on below the clip (scrolled up, or its end behind the composer): its glyphs
+// there are culled, so the frontier must not be pulled back over the lines still on screen.
+// Before, each packet hid the visible tail lines again and they glided back in: the text just
+// above the composer flashed until the reply finished.
+@(private = "file")
+sm_stream_past_clip :: proc(pass_bottom: bool) -> (rises, last_unrevealed: int, hidden_frames: int) {
+	th := theme_dark()
+	sm := size_metrics(.Default)
+	quads := make([]Quad, 8192)
+	defer delete(quads)
+	sb: [dynamic]u8
+	defer delete(sb)
+	words := [?]string{"The", "session", "cookie", "was", "expiring", "before", "the", "callback", "finished,", "so", "the", "redirect", "fell", "back", "to", "the", "root", "path."}
+	clip := Rect{0, 0, 600, 140}
+	prev := -1
+	for f in 0 ..< 400 {
+		if f % 2 == 0 { // a word every other frame (~30 ms at 60 Hz)
+			if len(sb) > 0 do append(&sb, ' ')
+			append(&sb, words[(f / 2) % len(words)])
+		}
+		txt := string(sb[:])
+		stream_mask_frame_begin(1.0 / 60.0)
+		dl := Draw_List{quads = raw_data(quads), cap = i32(len(quads)), clip = clip}
+		h := words_layout_or_draw_metal(&dl, txt, true, 20, 12, 560, sm, &th, false, "", "", -1e6, -1e6, true)
+		if pass_bottom {
+			_ = stream_mask_apply(&dl, 0, "t-sm-clip", 0, len(txt), true, text_bottom = 12 + h)
+		} else {
+			_ = stream_mask_apply(&dl, 0, "t-sm-clip", 0, len(txt), true)
+		}
+		_ = stream_mask_frame_end()
+		if 12 + h <= clip.y + clip.h + 30 do continue // the tail is (nearly) on screen: the glide is wanted
+		hidden_frames += 1
+		// Glyphs on screen not shown in full: hidden ahead of the frontier, or inside its feather.
+		unrevealed := 0
+		for q in dl.quads[:dl.count] {
+			if q.kind == 25 || ((q.kind > 0.5 && q.kind < 1.5) && q.a <= 0.001) do unrevealed += 1
+		}
+		if prev >= 0 && unrevealed > prev do rises += 1
+		prev = unrevealed
+		last_unrevealed = unrevealed
+	}
+	return
+}
+
+@(test)
+test_stream_soft_mask_tail_below_clip_does_not_flash :: proc(t: ^testing.T) {
+	sync.mutex_guard(&g_sm_test_mu)
+	saved_tested := g_stream_mask_tested
+	saved_off := g_stream_mask_off
+	saved_rf := g_stream_mask_reduce_fixed
+	saved_r := g_stream_mask_reduce
+	defer {
+		g_stream_mask_tested = saved_tested
+		g_stream_mask_off = saved_off
+		g_stream_mask_reduce_fixed = saved_rf
+		g_stream_mask_reduce = saved_r
+		stream_mask_reset()
+	}
+	if !testing.expect(t, diri_os_headless_init(2.0, 1.0), "headless") do return
+	g_stream_mask_tested = true
+	g_stream_mask_off = false
+	g_stream_mask_reduce_fixed = true
+	g_stream_mask_reduce = false
+	stream_mask_reset()
+
+	rises, last, frames := sm_stream_past_clip(true)
+	testing.expect(t, frames > 100, "the reply streams on below the clip for a while")
+	testing.expectf(t, rises == 0, "visible lines were hidden again %d times while the tail was out of sight", rises)
+	testing.expectf(t, last == 0, "%d glyphs on screen still not shown in full", last)
+}
+
+// While following, a new line can sit below the clip for the one frame before the view is pinned
+// to the end. It still glides in on the next frame instead of popping in whole.
+@(test)
+test_stream_soft_mask_line_below_clip_for_a_frame_still_glides :: proc(t: ^testing.T) {
+	sync.mutex_guard(&g_sm_test_mu)
+	saved_tested := g_stream_mask_tested
+	saved_off := g_stream_mask_off
+	defer {
+		g_stream_mask_tested = saved_tested
+		g_stream_mask_off = saved_off
+		stream_mask_reset()
+	}
+	g_stream_mask_tested = true
+	g_stream_mask_off = false
+	stream_mask_reset()
+
+	buf := make([]Quad, 256)
+	defer delete(buf)
+	clip := Rect{0, 0, 600, 140}
+	// One settled line on screen.
+	for i in 0 ..< 60 {
+		stream_mask_frame_begin(1.0 / 60.0)
+		dl := Draw_List{quads = raw_data(buf), cap = i32(len(buf)), clip = clip}
+		sm_make_test_line(&dl, 0, 100, 40)
+		_ = stream_mask_apply(&dl, 0, "t-sm-pin", 0, 40, true, text_bottom = 116)
+		_ = stream_mask_frame_end()
+		_ = i
+	}
+	// A second line arrives below the clip (its glyphs culled), then the pin brings it into view.
+	stream_mask_frame_begin(1.0 / 60.0)
+	dl := Draw_List{quads = raw_data(buf), cap = i32(len(buf)), clip = clip}
+	sm_make_test_line(&dl, 0, 100, 40)
+	_ = stream_mask_apply(&dl, 0, "t-sm-pin", 0, 70, true, text_bottom = 160)
+	_ = stream_mask_frame_end()
+	for i in 0 ..< dl.count do testing.expect(t, dl.quads[i].kind == 1 && dl.quads[i].a == 1, "the line on screen is untouched")
+
+	stream_mask_frame_begin(1.0 / 60.0)
+	dl.count = 0
+	sm_make_test_line(&dl, 0, 100, 40)
+	sm_make_test_line(&dl, 0, 122, 30)
+	active := stream_mask_apply(&dl, 0, "t-sm-pin", 0, 70, true, text_bottom = 138)
+	_ = stream_mask_frame_end()
+	testing.expect(t, active, "the new line glides in")
+	for i in 0 ..< 40 do testing.expect(t, dl.quads[i].a == 1, "the first line stays shown")
+	unrevealed := 0
+	for i in 40 ..< dl.count do if dl.quads[i].kind == 25 || dl.quads[i].a == 0 do unrevealed += 1
+	testing.expect(t, unrevealed > 0, "the new line is revealed by the frontier, not all at once")
+}

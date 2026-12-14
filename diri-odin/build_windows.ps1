@@ -6,7 +6,8 @@ $ErrorActionPreference = "Stop"
 Set-Location $PSScriptRoot
 $out = "build\windows"
 New-Item -ItemType Directory -Force $out | Out-Null
-function Run { param([string]$exe) & $exe @args; if ($LASTEXITCODE -ne 0) { throw "$exe failed ($LASTEXITCODE)" } }
+# Warnings on stderr are not failures: Windows PowerShell 5.1 would stop on them under "Stop".
+function Run { param([string]$exe) $ErrorActionPreference = "Continue"; & $exe @args 2>&1 | ForEach-Object { "$_" }; if ($LASTEXITCODE -ne 0) { throw "$exe failed ($LASTEXITCODE)" } }
 
 $sdk = Get-ChildItem "${env:ProgramFiles(x86)}\Windows Kits\10\bin\10.*\x64\fxc.exe" | Sort-Object FullName | Select-Object -Last 1 -ExpandProperty DirectoryName
 $clang = (Get-Command clang -ErrorAction SilentlyContinue).Source
@@ -21,9 +22,11 @@ foreach ($s in @("vs", "ps")) {
 }
 Run "$sdk\rc.exe" /nologo /fo "$out\diri.res" windows\diri.rc
 
+# The version strings go in a header: Windows PowerShell 5.1 drops quotes inside native arguments.
+Set-Content "$out\diri_build.h" -Encoding ascii "#define DIRI_VERSION `"$version`"`n#define DIRI_BUILD `"$tag`"`n#define DIRI_BUILD_LABEL `"$label`""
 $stb = Join-Path (odin root) "vendor\stb\src"
 $flags = @("--target=x86_64-pc-windows-msvc", "-O2", "-Wall", "-Wextra", "-Wno-unused-function", "-Wno-missing-braces", "-Wno-missing-field-initializers",
-    "-Dstrdup=_strdup", "-D_CRT_SECURE_NO_WARNINGS", "-D_CRT_NONSTDC_NO_WARNINGS", "-I$out", "-I$stb", "-DDIRI_VERSION=`"$version`"", "-DDIRI_BUILD=`"$tag`"", "-DDIRI_BUILD_LABEL=`"$label`"")
+    "-Dstrdup=_strdup", "-D_CRT_SECURE_NO_WARNINGS", "-D_CRT_NONSTDC_NO_WARNINGS", "-I$out", "-I$stb", "-include", "$out\diri_build.h")
 if ($Trace) { $flags += @("-g", "-gcodeview", "-DDIRI_CRASH_TRACE") }
 $objs = @()
 foreach ($f in "plat\plat_common.c", "plat\plat_icons.c", "plat\plat_events.c", "plat\plat_stubs.c", "plat\plat_win32.c", "plat\posix_win32.c", "plat\plat_text_dw.cpp", "plat\plat_d3d.cpp", "daemon_win32.c") {
@@ -36,6 +39,7 @@ Run $ar /nologo "/out:src\platform_windows.lib" @objs
 
 $libs = "d3d11.lib dxgi.lib dwrite.lib dwmapi.lib imm32.lib ole32.lib oleaut32.lib uuid.lib shell32.lib user32.lib gdi32.lib ws2_32.lib winhttp.lib advapi32.lib psapi.lib userenv.lib /STACK:8388608 /OPT:REF /OPT:ICF" # the stack macOS and Linux give the main thread
 if ($Test) {
+    $ErrorActionPreference = "Continue" # the compiler's warnings go to stderr; the exit codes decide
     $first = ((python scripts/platform/run_tests.py - windows names) -split ",")[0..29] -join "," # odin starts the program itself; the rest run it again
     odin test src -o:minimal -define:ODIN_TEST_FANCY=false "-define:ODIN_TEST_NAMES=$first" "-define:DIRI_BUILD_TAG=$tag" "-out:$out\diri-tests.exe" "-extra-linker-flags:$libs" -keep-executable
     "odin test: exit $LASTEXITCODE"

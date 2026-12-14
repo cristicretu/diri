@@ -23,7 +23,9 @@ static ID3D11ShaderResourceView *g_srv[2];
 static HWND g_hwnd;
 static int32_t g_w, g_h, g_off_w, g_off_h;
 static HANDLE g_ready;
+static bool g_slot; // g_ready was taken for the next Present: the swap chain has room for one frame
 extern "C" { double g_gfx_min_frame_ms; } // a hidden window's frames aren't held back by the screen
+extern "C" double g_plat_frame_wait_ms;    // plat_common.c: how long this frame waited for the screen
 
 template <class T> static void drop(T *&p) { if (p) { p->Release(); p = NULL; } }
 
@@ -102,6 +104,7 @@ static void device_drop(void) {
     for (int i = 0; i < 2; i++) { drop(g_tex[i]); drop(g_srv[i]); }
     drop(g_ctx); drop(g_dev);
     if (g_ready) { CloseHandle(g_ready); g_ready = NULL; }
+    g_slot = false;
     g_w = g_h = g_off_w = g_off_h = 0;
 }
 
@@ -131,6 +134,7 @@ static bool chain_make(void) {
         f->MakeWindowAssociation(g_hwnd, DXGI_MWA_NO_ALT_ENTER | DXGI_MWA_NO_WINDOW_CHANGES);
         g_chain->SetMaximumFrameLatency(1); // a key's letter is on the next refresh, not the one after
         g_ready = g_chain->GetFrameLatencyWaitableObject();
+        g_slot = false;
         g_w = (int32_t)s.Width;
         g_h = (int32_t)s.Height;
     }
@@ -139,6 +143,18 @@ static bool chain_make(void) {
 }
 
 extern "C" bool gfx_attach(void *window) { g_hwnd = *(HWND *)window; return chain_make(); }
+
+// The window's loop waits for the swap chain's room together with its messages, so typing and
+// clicks are taken while the screen catches up; gfx_frame waits only when called outside it.
+// Each signal of g_ready is taken once (g_slot) and spent by one Present.
+extern "C" void *gfx_wait_handle(void) { return g_chain && g_ready && !g_slot ? g_ready : NULL; }
+extern "C" void gfx_took_slot(void) { g_slot = true; } // the loop's wait took g_ready
+extern "C" bool gfx_slot_ready(void) { // without waiting
+    if (g_slot || !g_chain || !g_ready) return true;
+    if (WaitForSingleObjectEx(g_ready, 0, FALSE) == WAIT_OBJECT_0) g_slot = true;
+    return g_slot;
+}
+extern "C" void gfx_slot_give_up(void) { g_slot = true; } // it never came: present anyway, as a timed out wait did
 
 extern "C" void gfx_upload(int32_t tex, int32_t x, int32_t y, int32_t w, int32_t h, const void *px) {
     if (!g_ctx || !g_tex[tex]) return;
@@ -168,7 +184,15 @@ static void draw(ID3D11RenderTargetView *to, const DiriQuad *q, int32_t n, float
 
 extern "C" void gfx_frame(const DiriQuad *q, int32_t n, float lw, float lh, float scale, const float bg[4], int32_t pw, int32_t ph) {
     if (!g_chain) return;
-    if (g_ready) WaitForSingleObjectEx(g_ready, 100, FALSE);
+    if (g_ready && !g_slot) { // drawn from inside a message (a resize, a press): wait here, briefly
+        LARGE_INTEGER f, a, b;
+        QueryPerformanceFrequency(&f);
+        QueryPerformanceCounter(&a);
+        WaitForSingleObjectEx(g_ready, 50, FALSE);
+        QueryPerformanceCounter(&b);
+        g_plat_frame_wait_ms += (double)(b.QuadPart - a.QuadPart) * 1000.0 / (double)f.QuadPart;
+        g_slot = true; // taken, or given up on as before
+    }
     if (pw != g_w || ph != g_h) {
         g_ctx->OMSetRenderTargets(0, NULL, NULL);
         drop(g_rtv);
@@ -183,6 +207,7 @@ extern "C" void gfx_frame(const DiriQuad *q, int32_t n, float lw, float lh, floa
         if (!g_rtv) return;
     }
     draw(g_rtv, q, n, lw, lh, scale, bg, pw, ph);
+    g_slot = false; // this Present spends it
     HRESULT r = g_chain->Present(1, 0);
     g_gfx_min_frame_ms = r == DXGI_STATUS_OCCLUDED ? 200 : 0;
     if (r == DXGI_ERROR_DEVICE_REMOVED || r == DXGI_ERROR_DEVICE_RESET) { // the driver was updated, or the card went away

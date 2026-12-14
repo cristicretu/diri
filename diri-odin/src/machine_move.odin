@@ -819,7 +819,7 @@ move_daemon_thread :: proc(d: ^Daemon, obj: json.Object) {
 	ti := store_find_thread(&d.state, json_obj_str(obj, "thread_id", ""))
 	host := strings.trim_space(json_obj_str(obj, "host", ""))
 	cwd := json_obj_str(obj, "cwd", "")
-	if ti < 0 || len(cwd) == 0 || cwd[0] != '/' do return
+	if ti < 0 || !path_abs(cwd) do return
 	if len(host) > 0 && !remote_valid_target(host) do return
 	th := &d.state.threads[ti]
 	tid := strings.clone(th.id, context.temp_allocator)

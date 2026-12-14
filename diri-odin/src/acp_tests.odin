@@ -495,3 +495,24 @@ test_acp_prompt_suggestions :: proc(t: ^testing.T) {
 		testing.expect_value(t, th.messages[len(th.messages)-1].text, "Ready.")
 	}
 }
+
+@(test)
+test_acp_agent_by_path :: proc(t: ^testing.T) {
+	defer free_all(context.temp_allocator)
+	wd, _ := os.get_working_directory(context.temp_allocator)
+	dir := fmt.tprintf("%s/build/acp-by-path-%d", path_clean(wd), os.get_pid())
+	_ = os.make_directory_all(dir)
+	defer os.remove_all(dir)
+	bin := fmt.tprintf("%s/my-agent%s", dir, ".cmd" when ODIN_OS == .Windows else "")
+	_ = os.write_entire_file(bin, transmute([]u8)string("x\n"))
+	when ODIN_OS != .Windows do _ = os.chmod(bin, {.Read_User, .Write_User, .Execute_User})
+	m := Acp_Agent_Manifest{bins = {bin}}
+	testing.expect_value(t, acp_find_agent_bin(&m, nil), bin)
+	when ODIN_OS == .Windows {
+		back, _ := strings.replace_all(bin, "/", `\`, context.temp_allocator)
+		m.bins = {back}
+		testing.expect_value(t, acp_find_agent_bin(&m, nil), back)
+	}
+	m.bins = {"relative/my-agent"}
+	testing.expect_value(t, acp_find_agent_bin(&m, nil), "")
+}

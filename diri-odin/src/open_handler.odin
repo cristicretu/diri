@@ -179,7 +179,7 @@ open_plan :: proc(link: string, facts: Open_Facts) -> (p: Open_Plan, name: strin
 	case "ssh":
 		user, host, port, e := oh_endpoint(link)
 		if e != .None do return {}, "", e
-		p.argv = oh_argv("/usr/bin/ssh", len(user) > 0 ? "-l" : "", user, len(port) > 0 ? "-p" : "", port, "--", host)
+		p.argv = oh_argv(SSH_BIN, len(user) > 0 ? "-l" : "", user, len(port) > 0 ? "-p" : "", port, "--", host)
 		p.title = len(user) > 0 ? fmt.tprintf("ssh %s@%s", user, host) : fmt.tprintf("ssh %s", host)
 	case "telnet":
 		user, host, port, e := oh_endpoint(link)
@@ -363,7 +363,9 @@ test_open_links_become_argv_and_hostile_ones_are_refused :: proc(t: ^testing.T) 
 	for c in ok {
 		p, _, err := open_plan(c[0], facts)
 		testing.expect_value(t, err, Open_Err.None)
-		testing.expect_value(t, strings.join(p.argv, "|", context.temp_allocator), c[1])
+		want := c[1]
+		if strings.has_prefix(want, "/usr/bin/ssh|") do want = strings.concatenate({SSH_BIN, want[len("/usr/bin/ssh"):]}, context.temp_allocator)
+		testing.expect_value(t, strings.join(p.argv, "|", context.temp_allocator), want)
 	}
 	p, _, err := open_plan("file:/t/a;rm -rf.sh", facts)
 	testing.expect_value(t, err, Open_Err.None)
