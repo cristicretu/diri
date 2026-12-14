@@ -132,3 +132,33 @@ test_short_scrollback_rows_read_as_full_width :: proc(t: ^testing.T) {
 	term_session_resize(ts, 10, 6)
 	testing.expect_value(t, ts.primary.cells[2].ch, ' ')
 }
+
+@(test)
+test_ascii_lines_fused_csi_matches_byte_by_byte :: proc(t: ^testing.T) {
+	a := term_session_create(24, 6)
+	b := term_session_create(24, 6)
+	defer term_session_destroy(a)
+	defer term_session_destroy(b)
+	stream :=
+		"hello world 0123456789\r\n" +
+		"\x1b[38;5;208;1m+func\x1b[0m \x1b[32mhandle\x1b[m(\x1b[36mx\x1b[0m)\x1b[K\r\n" +
+		"中文wide\r" + "abc\x1b[K\r\n" +
+		"\x1b[2;3H\x1b[48;2;10;20;30mXY\x1b[0m\x1b[1;1H\x1b[2Kdone\r\n" +
+		"line5-0123456789ABCDEF\r\nline6-scrolls-one\r\nline7-scrolls-two\r\n"
+	raw := transmute([]u8)stream
+	term_feed(a, raw)
+	for i in 0 ..< len(raw) {
+		term_feed(b, raw[i:i + 1])
+	}
+	sa, sb := term_active_screen(a), term_active_screen(b)
+	testing.expect_value(t, sa.cur_x, sb.cur_x)
+	testing.expect_value(t, sa.cur_y, sb.cur_y)
+	testing.expect_value(t, sa.wrap_next, sb.wrap_next)
+	testing.expect_value(t, len(a.sb_lines), len(b.sb_lines))
+	for k in 0 ..< len(sa.cells) {
+		if sa.cells[k] != sb.cells[k] {
+			testing.expectf(t, false, "cell %d differs: %v vs %v", k, sa.cells[k], sb.cells[k])
+			break
+		}
+	}
+}

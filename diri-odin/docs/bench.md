@@ -830,3 +830,26 @@ HOME=/tmp/bench-home ../diri-odin/build/diri-odin --bench vt --dir /tmp/vt
 PERF.md. Both sides use a 120x80 screen, payloads repeated to at least 64 MiB and 64 KiB reads.
 Odin keeps 2,000 to 2,255 rows of history, 1.0 up to 150,000 rows in 4 MiB, so Odin does less
 history work per byte.
+
+## Frontier Pass 1: VT Parser & Text Pipeline (`bg_perf.py`)
+
+Measured on arm64 (`DIRI_ARCHS=arm64 ./build.sh --release`) via `scripts/bench/bg_perf.py` against `origin/main` (`ef95391bf`):
+
+| Metric | Before | After | Delta |
+|---|---|---|---|
+| `vt.unicode` (MB/s, p50) | 604 | 760 | **+25.8%** |
+| `vt.unique_unicode` (MB/s, p50) | 935 | 1,109 | **+18.6%** |
+| `vt.csi` (MB/s, p50) | 532 | 593 | **+11.5%** |
+| `vt.long_escape_codes` (MB/s, p50) | 4,098 | 4,395 | **+7.2%** |
+| `vt.images` (MB/s, p50) | 25,424 | 26,807 | **+5.4%** |
+| `giant_reply.footprint_mb` | 22.0 | 17.8 | **-19.1%** |
+| `long_msgs.footprint_mb` | 27.3 | 23.3 | **-14.7%** |
+| `typing.footprint_mb` | 17.9 | 15.6 | **-12.8%** |
+| `memory.threads_20.footprint_mb` | 16.89 | 15.08 | **-10.7%** |
+| `startup.footprint_mb_p50` | 15.2 | 14.0 | **-7.9%** |
+| `long_msgs.open_first_frame_p50_ms` | 3.09 | 2.82 | **-8.7%** |
+| `long_msgs.scroll_p95_ms` | 0.22 | 0.18 | **-16.4%** |
+
+What changed:
+- **Direct 1-byte Unicode width LUT** (`src/terminal_glyphs.odin`) and **multi-line SIMD ASCII + inline CSI + tight 3-byte UTF-8 runs** (`src/terminal_ascii_run.odin`, `src/terminal_emu.odin`).
+- **Zero-ObjC CoreFoundation shaping** with per-font cached `CFDictionaryRef` (`NSFontAttributeName`), single-pass `CTRunGetGlyphs`/`CTRunGetPositions`, **thread-local reusable 128×128 `CGBitmapContextRef`** in `rasterize_glyph`, and **compact demand-paged glyph pool** replacing 4.35 MB of scattered inline `ShapeCacheEntry.glyphs` (`src/platform_macos.m`).
