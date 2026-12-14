@@ -6,6 +6,7 @@ import "core:mem"
 import "core:os"
 import "core:strconv"
 import "core:strings"
+import "core:time"
 
 // ═════════════════════════════════════════════════════════════════════════════
 // UNIFIED MCP JSON-RPC 2.0 SERVER (`diri-cua mcp`)
@@ -961,6 +962,13 @@ mcp_run_stdio :: proc(ctx: ^Mcp_Context) {
 	tmp: [4096]u8
 
 	for {
+		if ctx != nil && ctx.sm != nil && session_active_count(ctx.sm) > 0 {
+			if coord_wait_stdin_ready(5000) == 0 {
+				skip := (ctx.rec != nil && ctx.rec.active) ? ctx.rec.surface : ""
+				_ = session_release_idle(ctx.sm, 90 * time.Second, skip)
+				continue
+			}
+		}
 		n, rerr := os.read(os.stdin, tmp[:])
 		if n > 0 {
 			append(&buf, ..tmp[:n])

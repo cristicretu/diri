@@ -286,6 +286,66 @@ test_v2_iphone_homescreen_icon_tap_lift :: proc(t: ^testing.T) {
 	// Search pill itself (y >= 0.74) stays untouched.
 	y_search := iphone_mirror_adjust_tap_y(&snap, "Device Hub", &nodes[3], 0.615, 0.774)
 	testing.expect_value(t, y_search, f32(0.774))
+
+	// Regression: TikTok profile with "Google"/"Gemini" video caption near y=0.75 must NOT
+	// false-positive as Home Screen Search pill and lift "Mensajes" or "Aceptar".
+	tiktok_profile: Ui_Snapshot
+	tp_nodes := [?]Ui_Node{
+		{role = .Button, flags = {.Enabled, .Ocr_Derived}, bounds = {0.62, 0.378, 0.055, 0.016}, label = "Mensajes"},
+		{role = .Button, flags = {.Enabled, .Ocr_Derived}, bounds = {0.59, 0.596, 0.048, 0.016}, label = "Aceptar"},
+		{role = .Button, flags = {.Enabled, .Ocr_Derived}, bounds = {0.60, 0.752, 0.045, 0.015}, label = "Google"},
+		{role = .Button, flags = {.Enabled, .Ocr_Derived}, bounds = {0.60, 0.768, 0.045, 0.015}, label = "Gemini"},
+	}
+	tiktok_profile.nodes = tp_nodes[:]
+	testing.expect_value(t, iphone_mirror_adjust_tap_y(&tiktok_profile, "Device Hub", &tp_nodes[0], 0.648, 0.386), f32(0.386))
+	testing.expect_value(t, iphone_mirror_adjust_tap_y(&tiktok_profile, "Device Hub", &tp_nodes[1], 0.614, 0.604), f32(0.604))
+
+	// Regression: TikTok DM composer "Mensaje..." at y=0.738 must never self-match or lift.
+	tiktok_dm: Ui_Snapshot
+	dm_nodes := [?]Ui_Node{
+		{role = .Button, flags = {.Enabled, .Ocr_Derived}, bounds = {0.54, 0.270, 0.14, 0.018}, label = "Carina | UK UGC CREATOR"},
+		{role = .Button, flags = {.Enabled, .Ocr_Derived}, bounds = {0.52, 0.738, 0.05, 0.015}, label = "Mensaje..."},
+	}
+	tiktok_dm.nodes = dm_nodes[:]
+	testing.expect_value(t, iphone_mirror_adjust_tap_y(&tiktok_dm, "Device Hub", &dm_nodes[1], 0.545, 0.745), f32(0.745))
+
+	// Positive: localized Home Screen Search pills are recognized accurately.
+	testing.expect(t, iphone_is_homescreen_search_pill_label("Q Search"))
+	testing.expect(t, iphone_is_homescreen_search_pill_label("Q Búsqueda"))
+	testing.expect(t, iphone_is_homescreen_search_pill_label("Buscar"))
+	testing.expect(t, iphone_is_homescreen_search_pill_label("Rechercher"))
+	testing.expect(t, !iphone_is_homescreen_search_pill_label("Google"))
+	testing.expect(t, !iphone_is_homescreen_search_pill_label("Mensaje..."))
+	testing.expect(t, !iphone_is_homescreen_search_pill_label("916 seguidores"))
+
+	// Semantic OR-alternatives (`Mensajes|Message|Say hi`) match cleanly across locales.
+	n_msg, ok_msg := snapshot_find_semantic(&tiktok_profile, "", "Message|Mensajes|Say hi")
+	testing.expect(t, ok_msg && n_msg != nil && n_msg.label == "Mensajes")
+	n_dm, ok_dm := snapshot_find_semantic(&tiktok_dm, "", "Send a message|Mensaje")
+	testing.expect(t, ok_dm && n_dm != nil && n_dm.label == "Mensaje...")
+}
+
+@(test)
+test_v2_session_idle_lease_release :: proc(t: ^testing.T) {
+	sm: Session_Manager
+	session_manager_init(&sm, false)
+	defer session_manager_destroy(&sm)
+
+	s1, err1 := session_acquire(&sm, "mock:idle-phone", "agent-0")
+	testing.expect_value(t, err1, "")
+	s2, err2 := session_acquire(&sm, "mock:rec-phone", "agent-0")
+	testing.expect_value(t, err2, "")
+	testing.expect_value(t, session_active_count(&sm), 2)
+
+	// Force both to look stale (2 minutes idle), but protect s2 via skip_surface.
+	s1.last_used_at = time.time_add(time.now(), -120 * time.Second)
+	s2.last_used_at = time.time_add(time.now(), -120 * time.Second)
+
+	n := session_release_idle(&sm, 90 * time.Second, "mock:rec-phone")
+	testing.expect_value(t, n, 1)
+	testing.expect_value(t, session_active_count(&sm), 1)
+	testing.expect(t, session_find_by_surface(&sm, "mock:idle-phone") == nil)
+	testing.expect(t, session_find_by_surface(&sm, "mock:rec-phone") != nil)
 }
 
 @(test)
