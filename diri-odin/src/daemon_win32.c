@@ -252,6 +252,7 @@ int32_t diri_proc_spawn_argv_stdin(const char *const *argv, const char *cwd, int
 
 int32_t diri_proc_wait_nonblock(int32_t pid, int32_t *code) { return pid <= 0 ? -1 : win_proc_wait(pid, 0, code); }
 void diri_proc_kill_group(int32_t pid) { if (pid > 0) win_proc_kill_tree(pid); }
+int32_t diri_proc_stop_owned(int32_t pid) { (void)pid; return 0; }
 
 // ── Terminals ────────────────────────────────────────────────────────────────
 

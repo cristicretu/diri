@@ -32,6 +32,7 @@ Browser_Suggestion :: struct {
 	detail_len: int,
 	kind:       Browser_Sug_Kind,
 	port:       int,
+	pid:        i32,
 }
 
 browser_sug_url :: proc(s: ^Browser_Suggestion) -> string {return string(s.url[:s.url_len])}
@@ -330,6 +331,7 @@ browser_scan_running :: proc(project: string, out: []Browser_Suggestion) -> int 
 		s.detail_len = dn
 		s.kind = .Running
 		s.port = listen[i].port
+		s.pid = i32(listen[i].pid)
 		n += 1
 	}
 	slice.sort_by(out[:n], proc(a, b: Browser_Suggestion) -> bool {return a.port < b.port})
@@ -425,7 +427,7 @@ browser_tab_collect_suggestions :: proc(bt: ^Browser_Tab_State, query: string) {
 	c := &g_bsug
 	bt.sug_count = 0
 	q := strings.trim_space(query)
-	add :: proc(bt: ^Browser_Tab_State, url, detail: string, kind: Browser_Sug_Kind, q: string) {
+	add :: proc(bt: ^Browser_Tab_State, url, detail: string, kind: Browser_Sug_Kind, pid: i32, q: string) {
 		if bt.sug_count >= BROWSER_SUG_MAX || len(url) == 0 do return
 		if len(q) > 0 && !contains_ci(url, q) do return
 		for i in 0 ..< bt.sug_count {
@@ -440,10 +442,11 @@ browser_tab_collect_suggestions :: proc(bt: ^Browser_Tab_State, query: string) {
 		copy(s.detail[:dn], detail[:dn])
 		s.detail_len = dn
 		s.kind = kind
+		s.pid = pid
 		bt.sug_count += 1
 	}
-	for i in 0 ..< c.running_n do add(bt, browser_sug_url(&c.running[i]), browser_sug_detail(&c.running[i]), .Running, q)
-	for i in 0 ..< c.recent_n do add(bt, string(c.recent[i][:c.recent_len[i]]), "", .Recent, q)
+	for i in 0 ..< c.running_n do add(bt, browser_sug_url(&c.running[i]), browser_sug_detail(&c.running[i]), .Running, c.running[i].pid, q)
+	for i in 0 ..< c.recent_n do add(bt, string(c.recent[i][:c.recent_len[i]]), "", .Recent, 0, q)
 	if bt.sug_sel >= bt.sug_count do bt.sug_sel = bt.sug_count - 1
 }
 
@@ -491,7 +494,10 @@ browser_error_message :: proc(err, url: string, buf: []u8) -> (title, detail: st
 
 draw_browser_page_state :: proc(dl: ^Draw_List, bt: ^Browser_Tab_State, r: Rect, th: ^Theme, sm: Size_Metrics, mx, my: f32, blocked: bool) {
 	bt.retry_r = {}
-	for i in 0 ..< BROWSER_SUG_MAX do bt.sug_rects[i] = {}
+	for i in 0 ..< BROWSER_SUG_MAX {
+		bt.sug_rects[i] = {}
+		bt.sug_stop_rects[i] = {}
+	}
 
 	if bt.url_len == 0 {
 		bt_proj := browser_tab_project(bt)
@@ -522,9 +528,27 @@ draw_browser_page_state :: proc(dl: ^Draw_List, bt: ^Browser_Tab_State, r: Rect,
 			}
 			draw_browser_icon(dl, rr.x + 16.0, rr.y + rr.h * 0.5, th.text_muted, 12.5)
 			det := browser_sug_detail(s)
-			det_w := len(det) > 0 ? measure_text(det, sm.cap_pt, .Regular) + 12.0 : 0.0
-			draw_text_ellipsized(dl, browser_url_display_compact(browser_sug_url(s)), rr.x + 32.0, rr, max(40.0, rr.w - 44.0 - det_w), sm.body_pt, th.text, .Regular)
-			if len(det) > 0 do draw_text_right(dl, det, rr, 10.0, sm.cap_pt, th.text_muted, .Regular)
+			can_stop := s.kind == .Running && s.pid > 1
+			show_stop := can_stop && hov
+			stop_w: f32 = 0.0
+			if show_stop {
+				lbl := "Stop"
+				sw := measure_text(lbl, sm.micro_pt, .Regular) + 24.0
+				sr := Rect{rr.x + rr.w - sw - 6.0, rr.y + (rr.h - 22.0) * 0.5, sw, 22.0}
+				bt.sug_stop_rects[i] = sr
+				shov := rect_contains(sr, mx, my)
+				sfill := shov ? th.active_fill : surface_color(th, 2)
+				sbdr := shov ? th.border_strong : th.border
+				draw_rect(dl, sr, sfill, 6.0, sbdr, 1.0)
+				scol := shov ? th.text : th.text_secondary
+				draw_ui_icon(dl, .Stop_Square, sr.x + 10.0, sr.y + sr.h * 0.5, 9.5, scol)
+				draw_text_centered_y(dl, lbl, sr.x + 18.0, sr, sm.micro_pt, scol, .Regular)
+				tip(sr, "Stop server", "", 420 + i, blocked)
+				stop_w = sw + 14.0
+			}
+			det_w := (!show_stop && len(det) > 0) ? measure_text(det, sm.cap_pt, .Regular) + 12.0 : 0.0
+			draw_text_ellipsized(dl, browser_url_display_compact(browser_sug_url(s)), rr.x + 32.0, rr, max(40.0, rr.w - 44.0 - det_w - stop_w), sm.body_pt, th.text, .Regular)
+			if !show_stop && len(det) > 0 do draw_text_right(dl, det, rr, 10.0, sm.cap_pt, th.text_muted, .Regular)
 			y += row_h
 		}
 		return
@@ -563,6 +587,10 @@ browser_page_hit_test :: proc(g: Browser_Toolbar_Geom, bt: ^Browser_Tab_State, m
 	if bt.retry_r.w > 0 && rect_contains(bt.retry_r, mx, my) do return .Reload
 	if bt.url_len == 0 {
 		for i in 0 ..< bt.sug_count {
+			if bt.sug_stop_rects[i].w > 0 && rect_contains(bt.sug_stop_rects[i], mx, my) {
+				bt.sug_sel = i
+				return .Stop_Server
+			}
 			if bt.sug_rects[i].w > 0 && rect_contains(bt.sug_rects[i], mx, my) {
 				bt.sug_sel = i
 				return .Open_Suggestion

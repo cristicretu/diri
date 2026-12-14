@@ -1552,7 +1552,10 @@ mcp_tool_open_browser :: proc(srv: ^Mcp_Server, args: json.Object, allocator: me
 	// No URL: the tab opens on the new-tab page (browser_newtab.odin), never a guessed port.
 	title := strings.trim_space(json_obj_str(args, "title", ""))
 	split_dir := strings.to_lower(strings.trim_space(json_obj_str(args, "split", "right")), context.temp_allocator)
-	if split_dir != "left" && split_dir != "right" && split_dir != "bottom" && split_dir != "none" {
+	if json_obj_bool(args, "float", false) {
+		split_dir = "float"
+	}
+	if split_dir != "left" && split_dir != "right" && split_dir != "bottom" && split_dir != "float" && split_dir != "none" {
 		split_dir = "right"
 	}
 	target_sid := strings.trim_space(json_obj_str(args, "target_session_id", srv.caller_session_id))
@@ -2260,7 +2263,7 @@ mcp_build_tools_list_json :: proc(allocator := context.allocator) -> string {
 		`{"name":"diri_whoami","description":"The calling session (ID, parent, children) and what the split panes beside it show. Call when the user says 'this' or 'here'.","inputSchema":{"type":"object","properties":{}}},` +
 		`{"name":"diri_list_children","description":"List the sessions nested under this one.","inputSchema":{"type":"object","properties":{"parent_session_id":{"type":"string","description":"Default: the calling session."},"include_archived":{"type":"boolean"}}}},` +
 		`{"name":"diri_report_to_parent","description":"Post an update, result, blocker or failure in the parent chat.","inputSchema":{"type":"object","properties":{"summary":{"type":"string"},"status":{"type":"string","enum":["update","done","blocked","failed"],"description":"Default: done."},"details":{"type":"string"},"parent_session_id":{"type":"string"}},"required":["summary"]}},` +
-		`{"name":"diri_open_browser","description":"Open a live browser tab in Diri, in a split pane or on its own.","inputSchema":{"type":"object","properties":{"url":{"type":"string"},"split":{"type":"string","enum":["right","left","bottom","none"],"description":"Default: right."},"title":{"type":"string"},"target_session_id":{"type":"string","description":"Session to split beside. Default: the calling session."}},"required":["url"]}},` +
+		`{"name":"diri_open_browser","description":"Open a browser tab (split, float over chat, or standalone).","inputSchema":{"type":"object","properties":{"url":{"type":"string"},"split":{"type":"string","enum":["right","left","bottom","float","none"],"description":"Default: right."},"title":{"type":"string"},"target_session_id":{"type":"string","description":"Host session. Default: caller."}},"required":["url"]}},` +
 		`{"name":"diri_notes_list","description":"List notes: IDs, titles, projects, last editor.","inputSchema":{"type":"object","properties":{"project_path":{"type":"string","description":"Filter by project path or title."}}}},` +
 		`{"name":"diri_notes_read","description":"Read a note as blocks (with block IDs) and Markdown.","inputSchema":{"type":"object","properties":{"note_id":{"type":"string"}},"required":["note_id"]}},` +
 		`{"name":"diri_notes_create","description":"Create a note from Markdown or typed blocks, and show it beside the user. Block types: paragraph, heading_1..3, bulleted_list, numbered_list, todo_item, toggle, quote, callout, code_block, divider, table, math_equation.","inputSchema":{"type":"object","properties":{"title":{"type":"string"},"icon":{"type":"string","description":"Emoji or icon name."},"project_path":{"type":"string"},"markdown":{"type":"string"},"blocks":{"type":"array","description":"[{type, text, detail, lang, icon, checked, indent}]"},"open_in_split":{"type":"string","enum":["right","left","bottom","tab","none"],"description":"Default: right."}},"required":["title"]}},` +

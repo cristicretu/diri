@@ -572,6 +572,29 @@ void diri_proc_kill_group(int32_t pid) {
     kill((pid_t)pid, SIGTERM);
 }
 
+// Sends SIGTERM to a single local process only when it is owned by the current user,
+// strictly refusing PID <= 1 and Diri's own PID. Returns 1 on success, 0 otherwise.
+int32_t diri_proc_stop_owned(int32_t pid) {
+    if (pid <= 1) return 0;
+    pid_t self = getpid();
+    if ((pid_t)pid == self) return 0;
+    uid_t my_uid = getuid();
+#ifdef __APPLE__
+    struct proc_bsdinfo info;
+    memset(&info, 0, sizeof(info));
+    int got = proc_pidinfo((int)pid, PROC_PIDTBSDINFO, 0, &info, (int)sizeof(info));
+    if (got != (int)sizeof(info)) return 0;
+    if (info.pbi_uid != my_uid) return 0;
+#else
+    char pbuf[64];
+    snprintf(pbuf, sizeof(pbuf), "/proc/%d", (int)pid);
+    struct stat st;
+    if (stat(pbuf, &st) != 0) return 0;
+    if (st.st_uid != my_uid) return 0;
+#endif
+    return (kill((pid_t)pid, SIGTERM) == 0) ? 1 : 0;
+}
+
 // Atomic write (0600 + fsync + rename) so state.json is NEVER half-written even on power loss!
 int32_t diri_atomic_write_file(const char *path, const uint8_t *data, int32_t len) {
     if (!path || !path[0]) return -1;
