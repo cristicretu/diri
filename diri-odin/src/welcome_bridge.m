@@ -3,7 +3,27 @@
 // welcome_sounds.odin; this only hands the samples to AVAudioEngine.
 #import <Cocoa/Cocoa.h>
 #import <AVFoundation/AVFoundation.h>
+#include <dlfcn.h>
 #include <stdbool.h>
+
+static void *welcome_avfoundation_handle(void) {
+    static void *h = NULL;
+    static dispatch_once_t once;
+    dispatch_once(&once, ^{
+        h = dlopen("/System/Library/Frameworks/AVFoundation.framework/AVFoundation", RTLD_LAZY | RTLD_GLOBAL);
+        (void)dlopen("/System/Library/Frameworks/AVFAudio.framework/AVFAudio", RTLD_LAZY | RTLD_GLOBAL);
+    });
+    return h;
+}
+
+static NSString *welcome_av_cfg_change_name(void) {
+    void *h = welcome_avfoundation_handle();
+    if (h) {
+        NSString * const *sym = (NSString * const *)dlsym(RTLD_DEFAULT, "AVAudioEngineConfigurationChangeNotification");
+        if (sym && *sym) return *sym;
+    }
+    return @"AVAudioEngineConfigurationChangeNotification";
+}
 
 void diri_os_request_render(void);
 bool diri_os_alerts_live(void);
@@ -33,9 +53,14 @@ static AVAudioPlayerNode *g_player;
 
 // `samples` is interleaved stereo float32. Copied, so the caller may free it afterwards.
 bool diri_os_audio_play(const float *samples, int frames, double rate, float volume) {
-    if (frames <= 0) return false;
-    AVAudioFormat *fmt = [[AVAudioFormat alloc] initStandardFormatWithSampleRate:rate channels:2];
-    AVAudioPCMBuffer *buf = [[AVAudioPCMBuffer alloc] initWithPCMFormat:fmt frameCapacity:(AVAudioFrameCount)frames];
+    if (frames <= 0 || !welcome_avfoundation_handle()) return false;
+    Class cls_fmt = NSClassFromString(@"AVAudioFormat");
+    Class cls_buf = NSClassFromString(@"AVAudioPCMBuffer");
+    Class cls_eng = NSClassFromString(@"AVAudioEngine");
+    Class cls_ply = NSClassFromString(@"AVAudioPlayerNode");
+    if (!cls_fmt || !cls_buf || !cls_eng || !cls_ply) return false;
+    AVAudioFormat *fmt = [[cls_fmt alloc] initStandardFormatWithSampleRate:rate channels:2];
+    AVAudioPCMBuffer *buf = [[cls_buf alloc] initWithPCMFormat:fmt frameCapacity:(AVAudioFrameCount)frames];
     if (!buf) return false;
     buf.frameLength = (AVAudioFrameCount)frames;
     float *l = buf.floatChannelData[0];
@@ -44,8 +69,8 @@ bool diri_os_audio_play(const float *samples, int frames, double rate, float vol
         l[i] = samples[i * 2];
         r[i] = samples[i * 2 + 1];
     }
-    g_engine = [[AVAudioEngine alloc] init];
-    g_player = [[AVAudioPlayerNode alloc] init];
+    g_engine = [[cls_eng alloc] init];
+    g_player = [[cls_ply alloc] init];
     [g_engine attachNode:g_player];
     [g_engine connect:g_player to:g_engine.mainMixerNode format:fmt];
     g_engine.mainMixerNode.outputVolume = volume;
@@ -79,12 +104,17 @@ static AVAudioFormat *g_sfx_fmt;
 static int g_sfx_next;
 
 bool diri_os_sfx_play(const float *samples, int frames, double rate, float volume) {
-    if (frames <= 0) return false;
+    if (frames <= 0 || !welcome_avfoundation_handle()) return false;
+    Class cls_fmt = NSClassFromString(@"AVAudioFormat");
+    Class cls_buf = NSClassFromString(@"AVAudioPCMBuffer");
+    Class cls_eng = NSClassFromString(@"AVAudioEngine");
+    Class cls_ply = NSClassFromString(@"AVAudioPlayerNode");
+    if (!cls_fmt || !cls_buf || !cls_eng || !cls_ply) return false;
     if (!g_sfx) {
-        g_sfx_fmt = [[AVAudioFormat alloc] initStandardFormatWithSampleRate:rate channels:2];
-        g_sfx = [[AVAudioEngine alloc] init];
+        g_sfx_fmt = [[cls_fmt alloc] initStandardFormatWithSampleRate:rate channels:2];
+        g_sfx = [[cls_eng alloc] init];
         for (int i = 0; i < 4; i++) {
-            g_sfx_players[i] = [[AVAudioPlayerNode alloc] init];
+            g_sfx_players[i] = [[cls_ply alloc] init];
             [g_sfx attachNode:g_sfx_players[i]];
             [g_sfx connect:g_sfx_players[i] to:g_sfx.mainMixerNode format:g_sfx_fmt];
         }
@@ -94,7 +124,7 @@ bool diri_os_sfx_play(const float *samples, int frames, double rate, float volum
             return false;
         }
     }
-    AVAudioPCMBuffer *buf = [[AVAudioPCMBuffer alloc] initWithPCMFormat:g_sfx_fmt frameCapacity:(AVAudioFrameCount)frames];
+    AVAudioPCMBuffer *buf = [[cls_buf alloc] initWithPCMFormat:g_sfx_fmt frameCapacity:(AVAudioFrameCount)frames];
     if (!buf) return false;
     buf.frameLength = (AVAudioFrameCount)frames;
     float *l = buf.floatChannelData[0];
@@ -148,6 +178,12 @@ static float diri_os_system_alert_volume(void) {
 
 bool diri_os_alert_pcm_play(const float *samples, int32_t frames, double rate, float volume) {
     if (!diri_os_alerts_live() || !samples || frames <= 0 || volume <= 0.0f) return false;
+    if (!welcome_avfoundation_handle()) return false;
+    Class cls_fmt = NSClassFromString(@"AVAudioFormat");
+    Class cls_buf = NSClassFromString(@"AVAudioPCMBuffer");
+    Class cls_eng = NSClassFromString(@"AVAudioEngine");
+    Class cls_ply = NSClassFromString(@"AVAudioPlayerNode");
+    if (!cls_fmt || !cls_buf || !cls_eng || !cls_ply) return false;
     float gain = volume * diri_os_system_alert_volume();
     if (gain <= 0.001f) return false;
 
@@ -155,15 +191,15 @@ bool diri_os_alert_pcm_play(const float *samples, int32_t frames, double rate, f
         diri_alert_audio_reset();
     }
     if (!g_alert_engine) {
-        g_alert_fmt = [[AVAudioFormat alloc] initStandardFormatWithSampleRate:rate channels:2];
-        g_alert_engine = [[AVAudioEngine alloc] init];
+        g_alert_fmt = [[cls_fmt alloc] initStandardFormatWithSampleRate:rate channels:2];
+        g_alert_engine = [[cls_eng alloc] init];
         for (int i = 0; i < 2; i++) {
-            g_alert_players[i] = [[AVAudioPlayerNode alloc] init];
+            g_alert_players[i] = [[cls_ply alloc] init];
             [g_alert_engine attachNode:g_alert_players[i]];
             [g_alert_engine connect:g_alert_players[i] to:g_alert_engine.mainMixerNode format:g_alert_fmt];
         }
         g_alert_cfg_observer = [[NSNotificationCenter defaultCenter]
-            addObserverForName:AVAudioEngineConfigurationChangeNotification
+            addObserverForName:welcome_av_cfg_change_name()
                         object:g_alert_engine
                          queue:[NSOperationQueue mainQueue]
                     usingBlock:^(NSNotification *n) {
@@ -179,7 +215,7 @@ bool diri_os_alert_pcm_play(const float *samples, int32_t frames, double rate, f
         }
     }
 
-    AVAudioPCMBuffer *buf = [[AVAudioPCMBuffer alloc] initWithPCMFormat:g_alert_fmt frameCapacity:(AVAudioFrameCount)frames];
+    AVAudioPCMBuffer *buf = [[cls_buf alloc] initWithPCMFormat:g_alert_fmt frameCapacity:(AVAudioFrameCount)frames];
     if (!buf) return false;
     buf.frameLength = (AVAudioFrameCount)frames;
     float *l = buf.floatChannelData[0];

@@ -853,3 +853,24 @@ Measured on arm64 (`DIRI_ARCHS=arm64 ./build.sh --release`) via `scripts/bench/b
 What changed:
 - **Direct 1-byte Unicode width LUT** (`src/terminal_glyphs.odin`) and **multi-line SIMD ASCII + inline CSI + tight 3-byte UTF-8 runs** (`src/terminal_ascii_run.odin`, `src/terminal_emu.odin`).
 - **Zero-ObjC CoreFoundation shaping** with per-font cached `CFDictionaryRef` (`NSFontAttributeName`), single-pass `CTRunGetGlyphs`/`CTRunGetPositions`, **thread-local reusable 128×128 `CGBitmapContextRef`** in `rasterize_glyph`, and **compact demand-paged glyph pool** replacing 4.35 MB of scattered inline `ShapeCacheEntry.glyphs` (`src/platform_macos.m`).
+
+## Frontier Pass 2: Startup, Lazy Frameworks & Metal Caching (`bg_perf.py`)
+
+Measured on arm64 (`DIRI_ARCHS=arm64 ./build.sh --release`) back-to-back against the installed eager-linked app and `origin/main` (`ef95391bf`):
+
+| Metric | Before (`main`) | After Pass 2 | Delta |
+|---|---:|---:|---:|
+| `startup.first_frame_ms_p50` (`bg_perf.py`) | 11.60 ms | 7.07 ms (5.2–6.0 ms warm) | **-39.1%** |
+| `startup.footprint_mb_p50` | 15.20 MB | 12.40 MB (12.2 MB warm) | **-18.4%** |
+| `memory.threads_20.footprint_mb` | 16.89 MB | 13.99 MB | **-17.2%** |
+| `memory.threads_5.footprint_mb` | 15.36 MB | 13.16 MB | **-14.3%** |
+| `giant_reply.footprint_mb` | 22.00 MB | 17.50 MB | **-20.5%** |
+| `typing.footprint_mb` | 17.90 MB | 15.10 MB | **-15.6%** |
+| Wall-clock exec-to-ready vs installed eager app | 75.05 ms | 58.04 ms | **-22.7% (-17.0 ms)** |
+| Back-to-back `ready_ms` / `footprint_mb` vs installed | 66.98 ms / 33.8 MB | 43.63 ms / 12.2 MB | **-34.9% / -63.9%** |
+
+What changed:
+- **Lazy `dlopen()` for 6 heavy Apple frameworks** (`WebKit`, `Speech`, `AVFoundation`, `AVFAudio`, `CoreMedia`, `CoreVideo`) across `browser_bridge.m`, `voice_bridge.m`, `video_bridge.m`, `welcome_bridge.m`, `build.sh`, `window_app.sh`, and CI. Verified removed from `otool -L build/diri-odin` — cuts dyld load time and footprint for the GUI app as well as `--daemon`, `--mcp`, and `--mcp-proxy` subprocesses.
+- **Disk-cached `MTLBinaryArchive`** (`~/.diri-odin/cache/pso-*.metallibcache`) skipping AGX shader ISA compilation on warm launches (`setup_metal` in `src/platform_macos.m`).
+- **Persisted mmap glyph + icon atlas cache** (`~/.diri-odin/cache/glyph-atlas-v1.bin`, ~138 KB) loaded in one `replaceRegion` call at startup, keyed by macOS build and backing scale (`src/platform_macos.m`).
+- **Idle `MTLPurgeableStateVolatile`** on `g_atlas_tex` and `g_img_tex` during 1.5s idle relief (`DIRI_TICK_PAUSE`), with automatic non-volatile restoration and cache reload if reclaimed under memory pressure (`src/platform_macos.m`).
