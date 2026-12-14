@@ -47,7 +47,7 @@ platform_keys_map :: proc(events: []Event, in_terminal: bool) {
 		case .Key_Down:
 			if ev.key == .Tab do continue
 			alt, shift := ev.mods & MOD_ALT != 0, ev.mods & MOD_SHIFT != 0
-			if alt && ev.key == .Unknown do continue // AltGr where it comes as a key
+			if alt && ev.key == .Unknown && ev.text_len == 0 do continue // AltGr where it comes as a key without an ASCII key name
 			if in_terminal {
 				#partial switch ev.key {
 				case .Num_0, .Num_1 ..= .Num_9, .Comma, .Equal, .Minus: // no program listens for these
@@ -148,6 +148,10 @@ key_label_chord :: proc(b: ^strings.Builder, key: string, mods: u32, in_terminal
 		for extra in ([4]u32{0, MOD_SHIFT, MOD_ALT, MOD_ALT | MOD_SHIFT}) {
 			try := mods &~ MOD_CMD | MOD_CTRL | extra
 			ev := [1]Event{{kind = .Key_Down, key = code, mods = try}}
+			if code == .Unknown && len(key) == 1 && key[0] >= 0x21 && key[0] <= 0x7E {
+				ev[0].text[0] = key[0]
+				ev[0].text_len = 1
+			}
 			platform_keys_map(ev[:], true)
 			if ev[0].mods == mods {have = try; break}
 		}
@@ -245,9 +249,16 @@ test_platform_keys_map :: proc(t: ^testing.T) {
 	up := [1]Event{{kind = .Key_Up, key = .T, mods = MOD_CTRL}}
 	platform_keys_map(up[:], true)
 	testing.expect_value(t, up[0].mods, MOD_CMD)
-	// AltGr types characters; where it arrives as Ctrl+Alt it has no key.
+	// AltGr types characters; where it arrives as Ctrl+Alt it has no key or ASCII key name.
 	testing.expect_value(t, one(.Unknown, MOD_CTRL | MOD_ALT, false), K{.Unknown, MOD_CTRL | MOD_ALT})
 	testing.expect_value(t, one(.Unknown, MOD_CTRL | MOD_ALT, true), K{.Unknown, MOD_CTRL | MOD_ALT})
+	// Letters without a Key_Code (O, Y, E...) arrive with ev.text[0] set: Ctrl+Alt and Ctrl+Alt+Shift still map.
+	o_out := [1]Event{{kind = .Key_Down, key = .Unknown, mods = MOD_CTRL | MOD_ALT, text = {0 = 'o'}, text_len = 1}}
+	platform_keys_map(o_out[:], false)
+	testing.expect_value(t, o_out[0].mods, MOD_CMD | MOD_ALT)
+	o_term := [1]Event{{kind = .Key_Down, key = .Unknown, mods = MOD_CTRL | MOD_ALT | MOD_SHIFT, text = {0 = 'o'}, text_len = 1}}
+	platform_keys_map(o_term[:], true)
+	testing.expect_value(t, o_term[0].mods, MOD_CMD | MOD_SHIFT)
 }
 
 @(test)
@@ -268,6 +279,8 @@ test_key_label_other :: proc(t: ^testing.T) {
 	testing.expect_value(t, key_label_other("⌘B", true), "Ctrl+Shift+B")
 	testing.expect_value(t, key_label_other("⌘R", true), "Ctrl+Shift+R")
 	testing.expect_value(t, key_label_other("⌘O", true), "Ctrl+Shift+O") // a letter with no code of its own
+	testing.expect_value(t, key_label_other("⌘⇧O", true), "Ctrl+Alt+Shift+O")
+	testing.expect_value(t, key_label_other("⌘⌥O", false), "Ctrl+Alt+O")
 	testing.expect_value(t, key_label_other("⌘,", true), "Ctrl+,")
 	testing.expect_value(t, key_label_other("⌘1–9 · ⌘[ ]", true), "Ctrl+1–9 · Ctrl+Shift+[ ]")
 	testing.expect_value(t, key_label_other("⌘T / ⌘N", true), "Ctrl+T / Ctrl+N")

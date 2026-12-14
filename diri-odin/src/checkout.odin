@@ -31,7 +31,7 @@ MAX_CHECKOUT_BRANCHES :: 10
 
 Checkout_State :: struct {
 	mode:                Checkout_Mode,
-	loaded_path_buf:     [256]u8,
+	loaded_path_buf:     [1024]u8,
 	loaded_path_len:     int,
 	is_git_repo:         bool,
 	current_branch_buf:  [96]u8,
@@ -56,7 +56,7 @@ Checkout_State :: struct {
 	refine_mode:          Checkout_Mode,
 	// git's last branch order (checkout_for_each_ref's output, heap) for the repository at
 	// order_path: a sync orders the branches it reads from .git by it until git answers again.
-	order_path_buf:       [256]u8,
+	order_path_buf:       [1024]u8,
 	order_path_len:       int,
 	order_refs:           string,
 }
@@ -112,7 +112,7 @@ checkout_is_safe_branch_name :: proc(br: string) -> bool {
 }
 
 checkout_resolve_git_dirs :: proc(repo_path: string, allocator := context.temp_allocator) -> (git_dir: string, common_dir: string, ok: bool) {
-	clean := strings.trim_right(strings.trim_space(repo_path), "/")
+	clean := strings.trim_right(path_clean(strings.trim_space(repo_path)), "/")
 	if len(clean) == 0 do return "", "", false
 
 	dot_git := fmt.tprintf("%s/.git", clean)
@@ -128,7 +128,7 @@ checkout_resolve_git_dirs :: proc(repo_path: string, allocator := context.temp_a
 		if rerr != nil || len(raw) == 0 do return "", "", false
 		line := strings.trim_space(string(raw))
 		if !strings.has_prefix(line, "gitdir:") do return "", "", false
-		gd := strings.trim_space(line[len("gitdir:"):])
+		gd := path_own(strings.trim_space(line[len("gitdir:"):]))
 		if len(gd) == 0 do return "", "", false
 		if !path_abs(gd) {
 			gd = fmt.tprintf("%s/%s", clean, gd)
@@ -139,12 +139,13 @@ checkout_resolve_git_dirs :: proc(repo_path: string, allocator := context.temp_a
 		cd := gd
 		cd_file := fmt.tprintf("%s/commondir", gd)
 		if craw, cerr := os.read_entire_file_from_path(cd_file, context.temp_allocator); cerr == nil && len(craw) > 0 {
-			rel := strings.trim_space(string(craw))
+			rel := path_own(strings.trim_space(string(craw)))
 			if len(rel) > 0 {
 				if path_abs(rel) {
 					cd = strings.trim_right(rel, "/")
 				} else {
 					// Normalize `<gd>/../..` relative paths
+					unc := strings.has_prefix(gd, "//")
 					parts := make([dynamic]string, 0, 16, context.temp_allocator)
 					gd_it := gd // split_iterator consumes its string; gd is returned below
 					for seg in strings.split_iterator(&gd_it, "/") {
@@ -161,8 +162,9 @@ checkout_resolve_git_dirs :: proc(repo_path: string, allocator := context.temp_a
 					}
 					sb: strings.Builder
 					strings.builder_init(&sb, context.temp_allocator)
+					if unc do strings.write_byte(&sb, '/')
 					for p, i in parts {
-						if i > 0 || ODIN_OS != .Windows || path_drive_len(p) != 2 do strings.write_byte(&sb, '/') // "C:/x", not "/C:/x"
+						if i > 0 || unc || ODIN_OS != .Windows || path_drive_len(p) != 2 do strings.write_byte(&sb, '/') // "C:/x", not "/C:/x"
 						strings.write_string(&sb, p)
 					}
 					cd = strings.to_string(sb)
@@ -267,7 +269,7 @@ checkout_sync_for_path_now :: proc(c: ^Checkout_State, repo_path: string, force 
 @(private = "file")
 checkout_sync_impl :: proc(c: ^Checkout_State, repo_path: string, force, git_now: bool) {
 	if c == nil do return
-	clean := strings.trim_right(strings.trim_space(repo_path), "/")
+	clean := strings.trim_right(path_clean(strings.trim_space(repo_path)), "/")
 	loaded := (c.loaded_path_len > 0) ? string(c.loaded_path_buf[:c.loaded_path_len]) : ""
 	same_repo := clean == loaded
 	if same_repo && !force do return
@@ -553,7 +555,7 @@ checkout_refine_done :: proc "c" (p: rawptr) {
 			return
 		}
 	}
-	if j.gen != c.refine_gen || !j.ok || loaded != j.path do return
+	if j.gen != c.refine_gen || !j.ok || loaded != j.path[:min(len(j.path), len(c.loaded_path_buf))] do return
 	if checkout_refine_land(c, j.path, j.refs, behavior_is_open(&g_app.beh, ID_CHECKOUT_MENU)) do diri_os_request_render()
 }
 
@@ -615,7 +617,7 @@ checkout_pill_label :: proc(c: ^Checkout_State, loc: Locale, out_buf: []u8) -> s
 
 // Thread-safe direct-exec git worktree creator (safe to run on GCD background queue — zero main-thread beachball!)
 checkout_create_worktree_direct :: proc(repo_path, base_branch: string, seq: int, allocator := context.allocator, branch := "") -> (string, bool) {
-	clean := strings.trim_right(strings.trim_space(repo_path), "/")
+	clean := strings.trim_right(path_clean(strings.trim_space(repo_path)), "/")
 	if len(clean) == 0 do return "", false
 
 	base_br := base_branch

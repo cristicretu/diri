@@ -485,10 +485,11 @@ static int frame_px(void) { // the resize border, which is outside what one sees
     return GetSystemMetricsForDpi(SM_CYSIZEFRAME, dpi) + GetSystemMetricsForDpi(SM_CXPADDEDBORDER, dpi);
 }
 static void client_size(int32_t *w, int32_t *h) { RECT r = {0}; GetClientRect(g_hwnd, &r); *w = r.right; *h = r.bottom; }
+static double g_slot_since; // win_run: waiting for the swap chain's slot; cleared whenever a frame is drawn
 static void draw_now(void) {
     int32_t w, h;
     client_size(&w, &h);
-    if (g_open && !IsIconic(g_hwnd)) plat_render(w, h);
+    if (g_open && !IsIconic(g_hwnd)) { g_slot_since = 0; plat_render(w, h); }
 }
 static void dark_frame(void) {
     static int last = -1;
@@ -500,7 +501,7 @@ static void dark_frame(void) {
     DwmSetWindowAttribute(g_hwnd, 34 /* DWMWA_BORDER_COLOR */, &edge, sizeof edge);
 }
 
-static bool g_press_drag, g_left_down; // g_left_down: the app has a press and no release yet
+static bool g_press_drag, g_left_down, g_ctrl_alt_consumed; // g_left_down: press without release; g_ctrl_alt_consumed: key_down took a Ctrl+Alt chord
 static POINT g_press, g_mid;
 
 static void mouse_at(int32_t kind, LPARAM lp, int32_t key) {
@@ -617,7 +618,7 @@ static LRESULT CALLBACK proc(HWND hwnd, UINT m, WPARAM wp, LPARAM lp) {
     case WM_TIMER: modal_tick(); return 0;
     case WM_ENTERIDLE: modal_tick(); return 0;
     case WM_SETFOCUS: g_focused = true; g_gfx_min_frame_ms = 0; plat_set_key(true); return 0;
-    case WM_KILLFOCUS: g_focused = false; g_press_drag = false; shortcuts_released(); left_released(); plat_set_key(false); return 0;
+    case WM_KILLFOCUS: g_focused = false; g_press_drag = false; g_ctrl_alt_consumed = false; shortcuts_released(); left_released(); plat_set_key(false); return 0;
     case WM_CAPTURECHANGED: if ((HWND)lp != hwnd) left_released(); return 0; // taken by another window, or a system drag
     case WM_SETTINGCHANGE:
         if (lp && wcscmp((const wchar_t *)lp, L"ImmersiveColorSet") == 0) { read_dark(); diri_os_request_render(); }
@@ -709,11 +710,14 @@ static LRESULT CALLBACK proc(HWND hwnd, UINT m, WPARAM wp, LPARAM lp) {
         return 0;
     }
 
-    case WM_KEYDOWN: case WM_SYSKEYDOWN:
+    case WM_KEYDOWN: case WM_SYSKEYDOWN: {
+        g_ctrl_alt_consumed = false;
         if (m == WM_SYSKEYDOWN && (wp == VK_SPACE || wp == VK_F4)) break; // the window menu, close
         if (wp == VK_PROCESSKEY || wp == VK_PACKET) return 0;
-        key_down(wp, lp, (lp & (1 << 30)) != 0); // bit 30: the key was already down, so this is a repeat
+        bool consumed = key_down(wp, lp, (lp & (1 << 30)) != 0); // bit 30: the key was already down, so this is a repeat
+        g_ctrl_alt_consumed = consumed && (mods_now() & 6) == 6;
         return 0;
+    }
     case WM_KEYUP: case WM_SYSKEYUP: {
         if (wp == VK_CONTROL || wp == VK_MENU || wp == VK_SHIFT || !g_shortcut_down[wp & 0xFF]) break;
         g_shortcut_down[wp & 0xFF] = false;
@@ -724,7 +728,12 @@ static LRESULT CALLBACK proc(HWND hwnd, UINT m, WPARAM wp, LPARAM lp) {
         if (m == WM_SYSKEYUP) break; // Alt's release still goes on to Windows
         return 0;
     }
-    case WM_CHAR: if (!down(VK_CONTROL) || down(VK_MENU)) type_char((wchar_t)wp); return 0; // with Ctrl+Alt: an AltGr character (key_down)
+    case WM_CHAR: {
+        bool block = down(VK_CONTROL) && (!down(VK_MENU) || g_ctrl_alt_consumed);
+        g_ctrl_alt_consumed = false;
+        if (!block) type_char((wchar_t)wp); // with Ctrl+Alt: an AltGr character not taken by key_down
+        return 0;
+    }
     case WM_SYSCHAR: if (wp == ' ') break; return 0;
     case WM_SYSCOMMAND: if ((wp & 0xFFF0) == SC_KEYMENU && lp == 0) return 0; break; // Alt alone opens nothing
     case WM_IME_SETCONTEXT: return DefWindowProcW(hwnd, m, wp, lp & ~(LPARAM)ISC_SHOWUICOMPOSITIONWINDOW);
@@ -794,7 +803,8 @@ void win_run(const char *title, int32_t w, int32_t h) {
     // wait lasted 47 ms and a due frame sat a tick late. Without it (before Windows 10 1803) the
     // timeouts below are used as they are.
     HANDLE timer = CreateWaitableTimerExW(NULL, NULL, CREATE_WAITABLE_TIMER_HIGH_RESOLUTION, TIMER_ALL_ACCESS);
-    double last = 0, save_at = 0, slot_since = 0;
+    double last = 0, save_at = 0;
+    g_slot_since = 0;
     RECT seen = {0};
     while (!g_quit) {
         MSG msg;
@@ -814,15 +824,15 @@ void win_run(const char *title, int32_t w, int32_t h) {
         // A frame is due, but the screen hasn't taken the last one: wait for its room with the
         // messages, not inside gfx_frame where typing and clicks would queue behind it.
         HANDLE slot = NULL;
-        if (!due) slot_since = 0;
+        if (!due) g_slot_since = 0;
         else if (!gfx_slot_ready()) {
-            if (!slot_since) slot_since = now;
-            if (now - slot_since >= 100) gfx_slot_give_up(); // it never came (covered, a driver hiccup): draw as before
-            else { slot = gfx_wait_handle(); due = slot == NULL; wait = 100 - (now - slot_since); }
+            if (!g_slot_since) g_slot_since = now;
+            if (now - g_slot_since >= 100) gfx_slot_give_up(); // it never came (covered, a driver hiccup): draw as before
+            else { slot = gfx_wait_handle(); due = slot == NULL; wait = 100 - (now - g_slot_since); }
         }
         if (due) {
-            if (slot_since) g_plat_frame_wait_ms += now - slot_since;
-            slot_since = 0;
+            if (g_slot_since) g_plat_frame_wait_ms += now - g_slot_since;
+            g_slot_since = 0;
             last = now;
             draw_now();
             dark_frame();
@@ -837,7 +847,9 @@ void win_run(const char *title, int32_t w, int32_t h) {
         DWORD count = 1;
         if (slot) on[count++] = slot;
         if (timer && wait > 0) {
-            LARGE_INTEGER due_in = {.QuadPart = -(LONGLONG)(wait * 10000.0)}; // relative, in 100 ns
+            LONGLONG ticks = (LONGLONG)(wait * 10000.0); // relative, in 100 ns
+            if (ticks < 1) ticks = 1;
+            LARGE_INTEGER due_in = {.QuadPart = -ticks};
             if (SetWaitableTimerEx(timer, &due_in, 0, NULL, NULL, NULL, 0)) on[count++] = timer;
         }
         DWORD r = MsgWaitForMultipleObjectsEx(count, on, wait < 0 ? INFINITE : (DWORD)ceil(wait), QS_ALLINPUT, MWMO_INPUTAVAILABLE);

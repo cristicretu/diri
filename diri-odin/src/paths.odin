@@ -91,8 +91,10 @@ path_own :: proc(p: string) -> string {
 bin_in_dir :: proc(dir, name: string) -> string {
 	if len(dir) == 0 do return ""
 	when ODIN_OS == .Windows {
+		d := strings.trim_right(path_own(strings.trim(strings.trim_space(dir), `"`)), "/")
+		if len(d) == 0 do return ""
 		for ext in ([3]string{".exe", ".cmd", ".bat"}) {
-			p := fmt.tprintf("%s/%s%s", strings.trim_right(path_own(dir), "/"), name, ext)
+			p := fmt.tprintf("%s/%s%s", d, name, ext)
 			if os.is_file(p) do return p
 		}
 		return ""
@@ -145,6 +147,7 @@ test_paths :: proc(t: ^testing.T) {
 		testing.expect_value(t, path_clean(`\\server\share\x`), "//server/share/x")
 		testing.expect_value(t, path_clean("C:/Users/x"), "C:/Users/x")
 		testing.expect(t, strings.has_suffix(bin_in_dir("C:/Windows/System32", "cmd"), "cmd.exe"))
+		testing.expect(t, strings.has_suffix(bin_in_dir(`"C:\Windows\System32"`, "cmd"), "cmd.exe"))
 	} else {
 		testing.expect(t, !path_abs("C:/Users/x") && !path_abs(`\\server\share`))
 		testing.expect_value(t, path_clean("/a//b"), "/a//b")

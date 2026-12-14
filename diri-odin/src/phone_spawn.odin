@@ -340,7 +340,7 @@ phone_spawn :: proc(r: ^Phone_Request, res: ^Phone_Response) {
 	if len(q.host) == 0 {
 		cwd = phone_expand_home(cwd)
 		if len(cwd) == 0 || !path_abs(cwd) || !os.is_dir(cwd) {
-			phone_error(res, 400, "that folder isn't on your Mac")
+			phone_error(res, 400, "that folder isn't on this Mac" when ODIN_OS == .Darwin else "that folder isn't on this computer")
 			return
 		}
 		if len(cwd) > 1 do cwd = strings.trim_right(cwd, "/")

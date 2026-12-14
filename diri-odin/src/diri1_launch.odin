@@ -475,7 +475,7 @@ d1_launch :: proc(ts: ^Term_Session, agent: Tui_Agent_Kind, cwd, resume, meta: s
 	for a in p.argv do append(&argv, strings.clone_to_cstring(a, context.temp_allocator))
 	append(&argv, nil)
 	pid, mfd: i32 = -1, -1
-	term_pty_keep_screen()
+	term_pty_keep_screen(ts)
 	if diri_pty_spawn(raw_data(argv[:]), strings.clone_to_cstring(p.cwd, context.temp_allocator), i32(ts.primary.cols), i32(ts.primary.rows), &pid, &mfd) != 0 do return st, true, false
 	ts.pid, ts.master_fd = pid, mfd
 	if !ts.headless do diri_os_watch_extra_fd(mfd)

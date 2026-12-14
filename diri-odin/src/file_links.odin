@@ -166,7 +166,8 @@ file_ref_url :: proc(tok: string, code: bool) -> string {
 // Whether a link URL from Markdown points at a local file rather than a web page.
 file_link_is_local :: proc(url: string) -> bool {
 	if strings.has_prefix(url, FILE_LINK_SCHEME) || strings.has_prefix(url, "file://") do return true
-	if strings.contains(url, "://") || strings.has_prefix(url, "mailto:") || strings.has_prefix(url, "#") do return false
+	drive := path_drive_len(url) == 2 && len(url) > 2 && (url[2] == '/' || url[2] == '\\')
+	if (!drive && strings.contains(url, "://")) || strings.has_prefix(url, "mailto:") || strings.has_prefix(url, "#") do return false
 	if strings.has_prefix(url, "www.") do return false
 	_, ok := file_ref_parse(url, true)
 	return ok
@@ -393,6 +394,7 @@ Fl_Stage :: enum u8 {
 
 @(private = "file")
 Fl_Job :: struct {
+	app:         ^App_State,
 	gen:         u64,
 	stage:       Fl_Stage,
 	// Inputs, heap copies (the click's strings live in the frame's temp memory).
@@ -437,6 +439,7 @@ fl_busy_set :: proc(url, base: string) {
 fl_job_new :: proc(app: ^App_State, url, base: string, ref: File_Ref, fallback: File_Link_Fallback, mods: u32) -> ^Fl_Job {
 	// Heap throughout: the job crosses threads and outlives the frame.
 	j := new(Fl_Job, runtime.heap_allocator())
+	j.app = app
 	fl_set(&j.url, url)
 	fl_set(&j.base, base)
 	fl_set(&j.path, ref.path)
@@ -525,7 +528,7 @@ fl_job_done :: proc "c" (p: rawptr) {
 		return
 	}
 	g_fl.busy = false
-	fl_job_land(&g_app, j)
+	fl_job_land(j.app != nil ? j.app : &g_app, j)
 	fl_job_free(j)
 	diri_os_request_render()
 }
@@ -651,7 +654,7 @@ test_file_ref_parse :: proc(t: ^testing.T) {
 		}
 		testing.expect(t, file_link_is_local(`C:\x\y.ts:3`), "drive path is local")
 	}
-	testing.expect(t, file_link_is_local("src/a.ts#L3") && file_link_is_local("diri-file:a.m:2"), "local links")
+	testing.expect(t, file_link_is_local("src/a.ts#L3") && file_link_is_local("diri-file:a.m:2") && file_link_is_local("C://x//y.ts:4"), "local links")
 	testing.expect(t, !file_link_is_local("https://diri.sh") && !file_link_is_local("#heading"), "web links")
 }
 

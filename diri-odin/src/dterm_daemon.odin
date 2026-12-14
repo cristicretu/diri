@@ -440,6 +440,7 @@ dt_spawn :: proc(t: ^Dterm, cwd: string) -> bool {
 			ok = term_session_spawn(ts, .Shell, cwd)
 			if ok {
 				t.agent = .Shell
+				t.runs_agent = false
 				delete(t.resume)
 				t.resume = ""
 				g_dterm.index_dirty = true

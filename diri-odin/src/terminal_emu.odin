@@ -508,7 +508,7 @@ term_session_spawn :: proc(ts: ^Term_Session, agent: Tui_Agent_Kind, cwd: string
 	pid, mfd: i32 = -1, -1
 	ts.inj.resume_len = 0
 	full := term_inject_argv(ts, agent, argv[:]) // term_inject.odin: Diri tools, computer use, this terminal's id
-	term_pty_keep_screen()
+	term_pty_keep_screen(ts)
 	if diri_pty_spawn(raw_data(full), ccwd, i32(ts.primary.cols), i32(ts.primary.rows), &pid, &mfd) != 0 {
 		return false
 	}
@@ -537,7 +537,7 @@ term_session_spawn_with_resume :: proc(ts: ^Term_Session, agent: Tui_Agent_Kind,
 	pid, mfd: i32 = -1, -1
 	ts.inj.resume_len = copy(ts.inj.resume[:], resume_id)
 	full := term_inject_argv(ts, agent, argv_buf[:argc]) // term_inject.odin
-	term_pty_keep_screen()
+	term_pty_keep_screen(ts)
 	if diri_pty_spawn(raw_data(full), ccwd, i32(ts.primary.cols), i32(ts.primary.rows), &pid, &mfd) != 0 {
 		return false
 	}
@@ -1901,11 +1901,15 @@ when ODIN_OS == .Windows {
 	}
 }
 
-// The next spawn on this thread keeps what is on screen. A Windows console clears it when it starts,
-// which would wipe an agent's last output and the line saying why a shell took its place; the
-// terminal here answers the console's question about where its cursor is. Elsewhere a PTY never clears.
-term_pty_keep_screen :: proc() {
-	when ODIN_OS == .Windows do diri_pty_keep_screen_once()
+// The next spawn on this thread keeps what is on screen when there is already output to preserve
+// (an agent's last output, a note saying why a shell took its place, restored scrollback). A fresh
+// empty pane skips PSEUDOCONSOLE_INHERIT_CURSOR so ConPTY doesn't wait on an initial ESC[6n] reply.
+term_pty_keep_screen :: proc(ts: ^Term_Session) {
+	when ODIN_OS == .Windows {
+		if ts != nil && (ts.primary.cur_y > 0 || ts.primary.cur_x > 0 || len(ts.sb_lines) > 0) {
+			diri_pty_keep_screen_once()
+		}
+	}
 }
 
 // One plain line for an agent that ended as soon as it started, so the shell that takes its place
