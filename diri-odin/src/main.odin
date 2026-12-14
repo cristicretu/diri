@@ -5595,6 +5595,7 @@ app_frame :: proc "c" (
 						continue
 					}
 				}
+				if !comp.stop && cur_model.provider == .Codex && prompt_suggestion_key(&g_app, active_live, ev) do continue
 				// Esc stops the turn, like the round Stop button. Popups, menus, question cards and
 				// an IME composition take Esc first (above).
 				if ev.key == .Escape && ev.mods == 0 && comp.stop && !is_home && g_app.composer_field.marked_len == 0 {
@@ -7661,8 +7662,10 @@ app_frame :: proc "c" (
 
 			// Polished InputMessage Composer (`maJBA`) with attachments, Voice Mic/TTS, Model Switcher, Queue/Steer & Stop button
 			ph := is_home ? tr(g_app.locale, .Composer_Placeholder) : (comp.busy ? (comp.mode == .Steer ? "Steer..." : "Queue follow-up...") : tr(g_app.locale, .Reply_Placeholder))
+			show_suggestion := !is_home && !blocked && !comp.stop && cur_model.provider == .Codex && prompt_suggestion_visible(&g_app, active_live)
+			if show_suggestion do ph = ""
 			if !is_home do if aph, ok := ask_ui_placeholder(&g_app); ok do ph = aph // ask_ui.odin
-			_, c_att_r, drawn_mode_r, c_send_r := draw_ff_input_message(
+			input_r, c_att_r, drawn_mode_r, c_send_r := draw_ff_input_message(
 				&dl, comp_r, &g_app.composer_field, ph, model_trigger_label(cur_model), cur_model.logo_id, comp.stop,
 				!blocked && g_app.beh.focused_id == ID_COMPOSER_INPUT,
 				behavior_is_open(&g_app.beh, ID_MODE_MENU),
@@ -7672,6 +7675,7 @@ app_frame :: proc "c" (
 				&g_app.voice, &g_app.composer_voice_hit,
 				comp.mode, qcnt, &g_app.composer_followup_hit, comp.no_steer, !is_home && composer_blur_enabled(canvas_live_is_small()),
 			)
+			if show_suggestion do prompt_suggestion_draw(&dl, input_r, active_live.suggestion, &th)
 			tips_composer(&g_app, c_att_r, drawn_mode_r, c_send_r, comp, blocked)
 			composer_footer_draw(&dl, &g_app, drawn_mode_r, comp_r, active_live, is_home, cur_model.provider, &th, mx, my, blocked) // composer_footer.odin
 			home_send_mark_hi(&dl, is_home && active_si < 0)

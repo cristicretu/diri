@@ -9,7 +9,7 @@ package diri
 // resident while a chat is idle and Stop, steering, queueing, the daemon handoff and app quit work
 // as for the other drivers:
 //   initialize -> initialized -> thread/resume (saved id, exec ids too) | thread/start
-//   -> turn/start -> notifications -> turn/completed -> close stdin (kill after a grace period).
+//   -> turn/start -> notifications -> turn/completed -> optional thread/sample -> close stdin (kill after a grace period).
 // A saved thread Codex no longer has gets a new thread with the recent turns (build_effective_prompt).
 //
 // Modes (approvals.odin) become the thread's approval policy and sandbox:
@@ -112,6 +112,8 @@ Codex_Run :: struct {
 	turn_open:     bool, // a turn runs on the main thread
 	steer_ids:     [dynamic]int, // turn/steer requests waiting for an answer (live_turns.odin)
 	resend_at_ms:  i64, // a steer the ended turn never read goes out as a new turn then
+	sample_id:     int, // optional thread/sample while the finished turn is idle
+	sample_until:  i64,
 	skills_id:     int, // skills/list request, for the "/" menu (agent_commands.odin)
 }
 
@@ -288,7 +290,7 @@ codex_server_job_begin :: proc(d: ^Daemon, job: ^Daemon_Job, spec: Model_Spec, p
 	if tidx := store_find_thread(&d.state, job.thread_id); tidx >= 0 do r.load_sid = strings.clone(d.state.threads[tidx].codex_sid)
 	// Output deltas are for terminals; the thread shows commands as steps.
 	r.init_id = cx_request(job, "initialize", fmt.tprintf(
-		`{{"clientInfo":{{"name":"diri","title":"Diri","version":"%s"}},"capabilities":{{"optOutNotificationMethods":["item/commandExecution/outputDelta","item/fileChange/outputDelta","command/exec/outputDelta","process/outputDelta","item/reasoning/textDelta","remoteControl/status/changed"]}}}}`,
+		`{{"clientInfo":{{"name":"diri","title":"Diri","version":"%s"}},"capabilities":{{"experimentalApi":true,"optOutNotificationMethods":["item/commandExecution/outputDelta","item/fileChange/outputDelta","command/exec/outputDelta","process/outputDelta","item/reasoning/textDelta","remoteControl/status/changed"]}}}}`,
 		len(DIRI_BUILD_TAG) > 0 ? DIRI_BUILD_TAG : "dev",
 	))
 }
@@ -389,6 +391,7 @@ cx_send_input :: proc(job: ^Daemon_Job, method, text, images: string) -> bool {
 	} else {
 		r.phase = .Turn
 		r.turn_open = true
+		r.sample_id = 0 // a new turn supersedes any prediction
 		r.turn_req_id = id
 	}
 	return true
@@ -503,6 +506,22 @@ cx_on_response :: proc(d: ^Daemon, job: ^Daemon_Job, id: int, obj: json.Object) 
 	eo, is_err := cx_obj(obj, "error")
 	res, _ := cx_obj(obj, "result")
 	switch {
+	case r.sample_id > 0 && id == r.sample_id:
+		r.sample_id = 0
+		if !job.live.idle || r.phase != .Turn do return
+		if !is_err && !job.stopped_by_user && cx_now_ms() < r.sample_until {
+			s := prompt_suggestion_text(json_obj_str(res, "text", ""))
+			if len(s) > 0 {
+				sb := strings.builder_make(context.temp_allocator)
+				strings.write_string(&sb, `{"ev":"prompt_suggestion","thread_id":`)
+				json_write_str(&sb, job.thread_id)
+				fmt.sbprintf(&sb, `,"msg_idx":%d,"text":`, job.msg_idx)
+				json_write_str(&sb, s)
+				strings.write_byte(&sb, '}')
+				for &c in d.clients do _ = daemon_send_line(c.fd, strings.to_string(sb))
+			}
+		}
+		if len(job.live.children) == 0 do cx_close(job)
 	case r.skills_id > 0 && id == r.skills_id:
 		r.skills_id = 0
 		if !is_err do cmd_codex_skills(d, job, res) // agent_commands.odin
@@ -1010,6 +1029,8 @@ cx_on_notification :: proc(d: ^Daemon, job: ^Daemon_Job, method: string, params:
 		case len(job.live.children) > 0:
 			if tidx := store_find_thread(&d.state, job.thread_id); tidx >= 0 do cx_raise_async_question(&d.state.threads[tidx], job)
 			live_settle(d, job, true) // live_turns.odin: its subagents run on
+		case json_obj_str(t, "status", "") == "completed" && cx_sample_next(d, job, json_obj_str(t, "id", "")):
+			live_settle(d, job, true) // release the composer immediately
 		case:
 			cx_close(job)
 		}
@@ -1025,6 +1046,30 @@ cx_on_notification :: proc(d: ^Daemon, job: ^Daemon_Job, method: string, params:
 			return
 		}
 	}
+}
+
+// Only predict for an interactive, successful local reply. Older servers can reject
+// thread/sample without changing the outcome of the user's turn.
+@(private = "file")
+cx_sample_next :: proc(d: ^Daemon, job: ^Daemon_Job, turn: string) -> bool {
+	r := job.codex
+	if len(d.clients) == 0 || job.live.way != .Codex_Turn || job.live.idle || len(turn) == 0 || len(r.thread_id) == 0 || r.denied || len(r.ask_id) > 0 do return false
+	i := store_find_thread(&d.state, job.thread_id)
+	if i < 0 do return false
+	th := &d.state.threads[i]
+	if len(th.event_route_id) > 0 || len(th.turn_by) > 0 do return false
+	if len(th.parent_id) > 0 || th.closed_bg || len(th.queued) > 0 || len(th.pending_ask.id) > 0 || len(th.tool_approvals) > 0 do return false
+	if job.msg_idx < 0 || job.msg_idx != len(th.messages)-1 || len(strings.trim_space(th.messages[job.msg_idx].text)) == 0 do return false
+
+	sb := strings.builder_make(context.temp_allocator)
+	strings.write_string(&sb, `{"threadId":`)
+	json_write_str(&sb, r.thread_id)
+	strings.write_string(&sb, `,"expectedTurnId":`)
+	json_write_str(&sb, turn)
+	strings.write_string(&sb, `,"effort":"low","prompt":"Write only the user's most likely next message in their language and style, under 20 words. Use no tools. Return empty text if the next step is unclear."}`)
+	r.sample_id = cx_request(job, "thread/sample", strings.to_string(sb))
+	r.sample_until = cx_now_ms() + 5000
+	return job.stdin_fd > 0
 }
 
 // ── Approvals (approval_hook.odin) ───────────────────────────────────────────
@@ -1292,6 +1337,10 @@ codex_server_job_tick :: proc(d: ^Daemon, job: ^Daemon_Job) {
 	r := job.codex
 	if r == nil || job.exited || job.pid <= 0 || r.killed do return
 	now := cx_now_ms()
+	if r.sample_id > 0 && now >= r.sample_until {
+		r.sample_id = 0
+		if job.live.idle && len(job.live.children) == 0 do cx_close(job)
+	}
 	if r.resend_at_ms > 0 && now >= r.resend_at_ms && r.phase == .Turn && !r.turn_open {
 		if live_unread(job) > 0 do cx_resend_unread(job)
 		else do r.resend_at_ms = 0

@@ -230,7 +230,9 @@ test_live_handoff_roundtrip :: proc(t: ^testing.T) {
 live_test_begin_as :: proc(l: ^Live_Test, model: string) -> ^Daemon_Job {
 	_, job := live_test_begin(l)
 	spec := model_spec_by_id(model)
-	l.d.state.threads[0].model_id = strings.clone(model) // the old one goes with live_test_end's strings
+	delete(l.d.state.threads[0].model_id)
+	delete(job.model_id)
+	l.d.state.threads[0].model_id = strings.clone(model)
 	job.provider = spec.provider
 	job.model_id = strings.clone(model)
 	job.live.way = steer_way(spec.provider, model, false)
@@ -906,4 +908,26 @@ test_open_sessions_prompt_keeps_the_shared_brief :: proc(t: ^testing.T) {
 	testing.expect_value(t, mcp_open_sessions_prompt("", "Do the work."), "Do the work.")
 	testing.expect_value(t, mcp_open_sessions_prompt("Only mine", ""), "Only mine")
 	testing.expect_value(t, mcp_open_sessions_prompt("A {shared} B {shared}", "x"), "A x B x")
+}
+
+@(test)
+test_live_codex_send_during_sample :: proc(t: ^testing.T) {
+	defer free_all(context.temp_allocator)
+	l: Live_Test
+	job := live_test_begin_as(&l, "gpt-6.2-sol")
+	defer live_test_end(&l)
+	append(&l.d.clients, Daemon_Client_Conn{fd = -1})
+	defer delete(l.d.clients)
+	job.codex = new(Codex_Run)
+	r := job.codex
+	r.phase, r.thread_id, r.next_id, r.thought_step, r.turn_open = .Turn, strings.clone("main"), 10, -1, true
+	feed(&l,
+		`{"method":"item/agentMessage/delta","params":{"threadId":"main","itemId":"i","delta":"Done."}}`,
+		`{"method":"turn/completed","params":{"threadId":"main","turn":{"id":"t1","status":"completed"}}}`,
+	)
+	testing.expect(t, job.live.idle && r.sample_id == 11)
+	testing.expect(t, strings.contains(live_test_written(&l), "thread/sample"))
+	testing.expect_value(t, daemon_submit(&l.d, 0, model_spec_by_id("gpt-6.2-sol"), "two", "", nil), Send_Choice.Live)
+	feed(&l, `{"id":11,"result":{"text":"stale"}}`)
+	testing.expect(t, r.sample_id == 0 && r.turn_open && job.stdin_fd > 0 && !job.live.idle)
 }

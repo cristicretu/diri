@@ -231,6 +231,10 @@ def handle(m):
         cwd = (p.get("cwds") or ["/tmp"])[0]
         send({"id": mid, "result": {"data": [{"cwd": cwd, "errors": [], "skills": [
             {"name": "tidy", "description": "Tidy up imports", "path": cwd + "/.codex/skills/tidy/SKILL.md", "scope": "repo", "enabled": True}]}]}})
+    elif method == "thread/sample":
+        assert p["threadId"] == state["thread"] and p["expectedTurnId"] == turn_id()
+        assert p["effort"] == "low" and p["prompt"]
+        send({"id": mid, "result": {"text": " Run the tests "}})
     elif method == "turn/start":
         text = p["input"][0]["text"]
         skills = [i["name"] for i in p["input"][1:] if i.get("type") == "skill"]
