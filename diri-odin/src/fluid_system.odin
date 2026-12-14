@@ -586,6 +586,8 @@ Text_Field :: struct {
 	select_all:    bool,
 	scroll_y:      f32,
 	stick_bottom:  bool,
+	shown_caret:   int, // caret and text length the view last followed: a wheel scroll holds until one changes
+	shown_len:     int,
 }
 
 field_bytes :: proc(f: ^Text_Field) -> []u8 {
