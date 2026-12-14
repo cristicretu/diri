@@ -1,6 +1,7 @@
 // Diri: installed in an agent tab's own page world before its scripts run (see background.js,
 // "Page timers in background tabs"). Tracks short timers, fetches, and recent console/network errors.
 (() => {
+  if (window.__diriSkip) return void delete window.__diriSkip;
   if (window.__diriT) return;
   const st = window.setTimeout, ct = window.clearTimeout;
   const T = (window.__diriT = { q: new Map(), f: 0, reqs: new Map(), rid: 0, loaded: 0, logs: [], st, ct });
