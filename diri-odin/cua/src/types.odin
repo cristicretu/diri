@@ -188,6 +188,7 @@ Act_Click :: struct {
 	sref:         string, // browser ref ("e12")
 	role:         string, // optional semantic fallback: role ("button", "link", ...)
 	name:         string, // optional semantic fallback: label substring ("Save")
+	prompt:       string, // optional visual target prompt for Apple Silicon Reflex sidecar
 	nth:          int,    // 0-based match index for semantic fallback
 }
 

@@ -305,6 +305,7 @@ session_act_batch :: proc(
 ) -> Batch_Report {
 	t0 := time.now()
 	report: Batch_Report
+	defer reflex_sidecar_session_close()
 
 	s, lerr := session_acquire(sm, surface_id, agent_id)
 	if lerr != "" {
