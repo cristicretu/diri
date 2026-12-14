@@ -35,6 +35,11 @@ Cstr :: enum {
 	Guided_Title,
 	Guided_Why,
 	Guided_Btn,
+	Reflex,
+	Reflex_Why,
+	Install,
+	Installing,
+	Ready,
 }
 
 @(private = "file")
@@ -49,6 +54,8 @@ cstr :: proc(loc: Locale, s: Cstr) -> string {
 		.Load = "Load the Diri extension in %s", .Your_Browser = "your browser",
 		.Open_Again = "Open again", .Connected = "Connected",
 		.Guided_Title = "Guided setup", .Guided_Why = "Choose browser access, Mac app access, or both", .Guided_Btn = "Start setup",
+		.Reflex = "Reflex", .Reflex_Why = "Lets agents target icons and canvases on screen",
+		.Install = "Install", .Installing = "Installing…", .Ready = "Ready",
 	}
 	es := [Cstr]string{
 		.Helper = "No instalado",
@@ -60,6 +67,8 @@ cstr :: proc(loc: Locale, s: Cstr) -> string {
 		.Load = "Carga la extensión de Diri en %s", .Your_Browser = "tu navegador",
 		.Open_Again = "Abrir de nuevo", .Connected = "Conectado",
 		.Guided_Title = "Configuración guiada", .Guided_Why = "Elige acceso al navegador, a las apps del Mac o a ambos", .Guided_Btn = "Iniciar",
+		.Reflex = "Reflex", .Reflex_Why = "Permite a los agentes apuntar a iconos y lienzos en pantalla",
+		.Install = "Instalar", .Installing = "Instalando…", .Ready = "Listo",
 	}
 	zh := [Cstr]string{
 		.Helper = "未安装",
@@ -71,6 +80,8 @@ cstr :: proc(loc: Locale, s: Cstr) -> string {
 		.Load = "在 %s 中加载 Diri 扩展", .Your_Browser = "浏览器",
 		.Open_Again = "再次打开", .Connected = "已连接",
 		.Guided_Title = "向导设置", .Guided_Why = "选择允许智能体使用浏览器、Mac 应用或两者", .Guided_Btn = "开始设置",
+		.Reflex = "Reflex", .Reflex_Why = "让智能体直接定位屏幕上的图标和画布",
+		.Install = "安装", .Installing = "正在安装…", .Ready = "就绪",
 	}
 	switch loc {
 	case .EN: return en[s]
@@ -85,10 +96,38 @@ Cua_Settings_View :: struct {
 	looking:    bool,
 	looked_at:  time.Tick,
 	last_draw:  time.Tick,
-	install_r, guided_r, ax_r, sr_r, browser_r: Rect,
+	install_r, guided_r, ax_r, sr_r, browser_r, reflex_r: Rect,
 }
 
 g_cua_set: Cua_Settings_View
+g_reflex_set: Reflex_Sidecar_State
+@(private = "file") g_bg_reflex_res: Reflex_Sidecar_State
+
+@(private = "file")
+bg_reflex_install_work :: proc "c" (_: rawptr) {
+	context = runtime.default_context()
+	defer free_all(context.temp_allocator)
+	g_bg_reflex_res = g_reflex_set
+	_ = reflex_sidecar_install_all_blocking(&g_bg_reflex_res)
+}
+
+@(private = "file")
+bg_reflex_install_done :: proc "c" (_: rawptr) {
+	context = runtime.default_context()
+	g_reflex_set = g_bg_reflex_res
+	g_reflex_set.install_in_flight = false
+	diri_os_request_render()
+}
+
+trigger_bg_reflex_install :: proc() {
+	if !reflex_sidecar_supported() do return
+	if g_reflex_set.install_in_flight do return
+	if g_reflex_set.status == .Ready && g_reflex_set.model_installed do return
+	g_reflex_set.install_in_flight = true
+	g_reflex_set.status = .Downloading
+	g_reflex_set.download_progress = 0.05
+	diri_os_dispatch_async_bg(bg_reflex_install_work, bg_reflex_install_done, nil)
+}
 
 // ── What macOS allows ────────────────────────────────────────────────────────
 
@@ -154,6 +193,27 @@ browser_row :: proc(s: ^Bext_State, loc: Locale) -> (line, value, button: string
 }
 
 @(private = "file")
+reflex_row :: proc(s: ^Reflex_Sidecar_State, loc: Locale) -> (line, value, button: string, is_error: bool) {
+	line = cstr(loc, .Reflex_Why)
+	if s.install_in_flight || s.status == .Downloading {
+		return line, cstr(loc, .Installing), "", false
+	}
+	switch s.status {
+	case .Downloading:
+		return line, cstr(loc, .Installing), "", false
+	case .Ready:
+		if s.model_installed do return line, cstr(loc, .Ready), "", false
+		return line, "", cstr(loc, .Install), false
+	case .Error:
+		err := reflex_sidecar_error(s)
+		return len(err) > 0 ? err : line, "", tr(loc, .Cu_Try_Again), true
+	case .Not_Installed, .Unsupported:
+		return line, "", cstr(loc, .Install), false
+	}
+	return
+}
+
+@(private = "file")
 row :: proc(dl: ^Draw_List, x, y, w: f32, title, line, value, button: string, line_col: Color, th: ^Theme, mx, my: f32, live: bool) -> (btn: Rect) {
 	right := w
 	if len(button) > 0 {
@@ -178,7 +238,7 @@ cua_settings_draw :: proc(app: ^App_State, dl: ^Draw_List, pane: Rect, th: ^Them
 	live := live && rect_contains(vp, mx, my) // not what is scrolled under the title
 	x, w := pane.x + 28, max(f32(260), pane.w - 56)
 	y := pane.y + 72 - sa.offset
-	v.install_r, v.guided_r, v.ax_r, v.sr_r, v.browser_r = {}, {}, {}, {}, {}
+	v.install_r, v.guided_r, v.ax_r, v.sr_r, v.browser_r, v.reflex_r = {}, {}, {}, {}, {}, {}
 
 	if button := settings_cua_action(app); len(button) > 0 {
 		line, col := tr(loc, .Tip_Computer_Use), th.text_muted
@@ -228,6 +288,13 @@ cua_settings_draw :: proc(app: ^App_State, dl: ^Draw_List, pane: Rect, th: ^Them
 	y += CUA_SET_PITCH
 	value, button = state(loc, v.sr)
 	v.sr_r = row(dl, x, y, w, cstr(loc, .Sr), cstr(loc, .Sr_Why), value, button, th.text_muted, th, mx, my, live)
+	if reflex_sidecar_supported() {
+		if opened do reflex_sidecar_refresh_local(&g_reflex_set)
+		line_at(dl, x, y, w, th)
+		y += CUA_SET_PITCH
+		rline, rvalue, rbutton, rbad := reflex_row(&g_reflex_set, loc)
+		v.reflex_r = row(dl, x, y, w, cstr(loc, .Reflex), rline, rvalue, rbutton, rbad ? rgba_hex(0xEF4444) : th.text_muted, th, mx, my, live && !g_reflex_set.install_in_flight)
+	}
 	y += CUA_SET_PITCH
 
 	end := cua_skills_settings_draw(dl, x, y, w, loc, th, mx, my, live) // cua_skills_ui.odin
@@ -252,6 +319,7 @@ cua_settings_click :: proc(x, y: f32) -> bool {
 	case hit(v.ax_r, x, y):      diri_os_allow_computer_use(0)
 	case hit(v.sr_r, x, y):      diri_os_allow_computer_use(1)
 	case hit(v.browser_r, x, y): cua_onboarding_open(&g_app, .Browser_Only, w, h)
+	case hit(v.reflex_r, x, y):  trigger_bg_reflex_install()
 	case:                        return cua_skills_settings_click(x, y)
 	}
 	return true
@@ -284,4 +352,29 @@ test_cua_settings_browser_row :: proc(t: ^testing.T) {
 	bext_apply_setup(&s, `{"ok":false,"error":"no supported browser found"}`)
 	line, _, button, bad = browser_row(&s, .EN)
 	testing.expect(t, line == "No supported browser found" && button == "Try again" && bad)
+}
+
+@(test)
+test_cua_settings_reflex_row :: proc(t: ^testing.T) {
+	s: Reflex_Sidecar_State
+	reflex_sidecar_init(&s)
+	why := cstr(.EN, .Reflex_Why)
+	line, value, button, bad := reflex_row(&s, .EN)
+	testing.expect(t, line == why && value == "" && button == "Install" && !bad)
+
+	s.status = .Downloading
+	s.install_in_flight = true
+	_, value, button, bad = reflex_row(&s, .EN)
+	testing.expect(t, value == "Installing…" && button == "" && !bad)
+
+	s.install_in_flight = false
+	s.status = .Ready
+	s.model_installed = true
+	_, value, button, bad = reflex_row(&s, .EN)
+	testing.expect(t, value == "Ready" && button == "" && !bad)
+
+	s.status = .Error
+	s.error_len = copy(s.error_buf[:], "Download failed.")
+	line, value, button, bad = reflex_row(&s, .EN)
+	testing.expect(t, line == "Download failed." && button == "Try again" && bad)
 }

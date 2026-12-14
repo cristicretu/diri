@@ -791,9 +791,42 @@ registry_exec_action :: proc(
 	switch a in act {
 	case Act_Click:
 		mkind = .Click
-		if a.ref > 0 || len(a.role) > 0 || len(a.name) > 0 {
+		if len(a.prompt) > 0 && (info.kind == .Desktop_Window || info.kind == .Iphone_Mirror) {
+			if rx, ry, rok := reflex_sidecar_locate(info.window_id, info.pid, a.prompt); rok {
+				tx, ty = rx, ry
+				mlabel = a.prompt
+			} else if a.ref > 0 || len(a.role) > 0 || len(a.name) > 0 {
+				n, rerr := resolve_target_node(snap, a.ref, a.role, a.name, a.nth)
+				if len(rerr) > 0 do return false, rerr
+				target_node = n
+				tx, ty = rect_center(n.bounds)
+				trect = n.bounds
+				mlabel = n.label
+			} else {
+				return false, "visual prompt target not found (install Reflex in Settings > Computer use on Apple Silicon)"
+			}
+		} else if a.ref > 0 || len(a.role) > 0 || len(a.name) > 0 {
 			n, rerr := resolve_target_node(snap, a.ref, a.role, a.name, a.nth)
-			if len(rerr) > 0 do return false, rerr
+			if len(rerr) > 0 {
+				// Optional Apple Silicon Reflex fallback when AX/OCR snapshot misses a pixel-only
+				// label or icon: try live 120 Hz Vision ANE OCR first, then CoreML ANE grounding.
+				// Zero effect on Windows, Linux, Intel Mac, or Apple Silicon Macs without diri-reflex.
+				if a.ref == 0 && len(a.name) > 0 && (info.kind == .Desktop_Window || info.kind == .Iphone_Mirror) {
+					if rx, ry, rok := reflex_sidecar_ocr_locate(info.window_id, info.pid, a.name); rok {
+						tx, ty = rx, ry
+						mlabel = a.name
+						break
+					}
+					if len(a.role) == 0 {
+						if rx, ry, rok := reflex_sidecar_locate(info.window_id, info.pid, a.name); rok {
+							tx, ty = rx, ry
+							mlabel = a.name
+							break
+						}
+					}
+				}
+				return false, rerr
+			}
 			target_node = n
 			tx, ty = rect_center(n.bounds)
 			trect = n.bounds
@@ -807,7 +840,21 @@ registry_exec_action :: proc(
 		mkind = .Fill
 		if a.ref > 0 || len(a.role) > 0 || len(a.name) > 0 {
 			n, rerr := resolve_target_node(snap, a.ref, a.role, a.name, a.nth)
-			if len(rerr) > 0 do return false, rerr
+			if len(rerr) > 0 {
+				if a.ref == 0 && len(a.name) > 0 && (info.kind == .Desktop_Window || info.kind == .Iphone_Mirror) {
+					if rx, ry, rok := reflex_sidecar_ocr_locate(info.window_id, info.pid, a.name); rok {
+						tx, ty = rx, ry
+						mlabel = a.name
+						break
+					}
+					if rx, ry, rok := reflex_sidecar_locate(info.window_id, info.pid, a.name); rok {
+						tx, ty = rx, ry
+						mlabel = a.name
+						break
+					}
+				}
+				return false, rerr
+			}
 			target_node = n
 			tx, ty = rect_center(n.bounds)
 			trect = n.bounds
@@ -964,13 +1011,16 @@ registry_exec_action :: proc(
 				cx, cy, cw, ch, chrome := iphone_mirror_resolve_layout(info, .Tree, context.temp_allocator)
 				last_hash: u64 = 0
 				polls := 0
+				use_reflex_wait := reflex_sidecar_ready_for_wait() && reflex_sidecar_session_open(info.window_id, info.pid)
 				for int(time.duration_milliseconds(time.tick_since(start))) < limit {
-					fh := cua_hal_window_frame_hash(info.window_id, cx, cy, cw, ch)
-					if polls > 0 && fh != 0 && fh == last_hash {
-						time.sleep(25 * time.Millisecond)
-						continue
+					if !use_reflex_wait {
+						fh := cua_hal_window_frame_hash(info.window_id, cx, cy, cw, ch)
+						if polls > 0 && fh != 0 && fh == last_hash {
+							time.sleep(25 * time.Millisecond)
+							continue
+						}
+						last_hash = fh
 					}
-					last_hash = fh
 					polls += 1
 					ocr_buf: [MAX_NODES]Cua_Raw_Node
 					ocr_cnt := cua_hal_capture_window_ocr_region_fast(info.window_id, 2200, 2000, cx, cy, cw, ch, &ocr_buf[0], MAX_NODES)
@@ -999,10 +1049,17 @@ registry_exec_action :: proc(
 						mirror_commit_ocr_nodes(sess, info, filtered, chrome)
 						return true, ""
 					}
-					time.sleep(25 * time.Millisecond)
+					if use_reflex_wait {
+						rem := limit - int(time.duration_milliseconds(time.tick_since(start)))
+						if rem <= 0 do break
+						_, _ = reflex_sidecar_wait_change(info.window_id, info.pid, cx, cy, cw, ch, 0.015, min(rem, 350))
+					} else {
+						time.sleep(25 * time.Millisecond)
+					}
 				}
 				return false, fmt.tprintf("%q did not appear within %d ms", a.text, limit)
 			}
+			use_desk_reflex := info.kind == .Desktop_Window && reflex_sidecar_ready_for_wait() && reflex_sidecar_session_open(info.window_id, info.pid)
 			for int(time.duration_milliseconds(time.tick_since(start))) < limit {
 				txt, oerr := registry_observe(reg, sm, sess.surface_id, sess.agent_id, .Tree, MAX_NODES, context.temp_allocator)
 				if len(oerr) == 0 {
@@ -1014,7 +1071,13 @@ registry_exec_action :: proc(
 						}
 					}
 				}
-				time.sleep(60 * time.Millisecond)
+				if use_desk_reflex {
+					rem := limit - int(time.duration_milliseconds(time.tick_since(start)))
+					if rem <= 0 do break
+					_, _ = reflex_sidecar_wait_change(info.window_id, info.pid, 0, 0, 1, 1, 0.012, min(rem, 250))
+				} else {
+					time.sleep(60 * time.Millisecond)
+				}
 			}
 			return false, fmt.tprintf("%q did not appear within %d ms", a.text, limit)
 		}
@@ -1587,7 +1650,7 @@ desktop_exec_action :: proc(info: Surface_Info, snap: ^Ui_Snapshot, act: Action,
 			}
 		}
 		// Fallback: click target -> Cmd+A + Backspace (replace, never blindly append!) -> typed text.
-		if !phys_keys || target_node != nil {
+		if !phys_keys || target_node != nil || len(a.name) > 0 {
 			_ = cua_hal_post_mouse_ex(info.pid, info.window_id, tx, ty, false, false, info.is_chromium, nil, 0)
 			if phys_keys do time.sleep(120 * time.Millisecond)
 		}
