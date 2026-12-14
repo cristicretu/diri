@@ -1261,6 +1261,30 @@ skills_locate_app :: proc(ctx: ^Mcp_Context, bundle_id, app_name: string, alloca
 	}
 	if ctx.reg.mock_only do return {}, false
 
+	// Fast path: if ctx.last_surface is already an open win:/mirror: matching this app, use O(1) lookup.
+	if lp := surface_id_prefix(ctx.last_surface); lp == "mirror" || lp == "win" {
+		if colon := strings.index_byte(ctx.last_surface, ':'); colon > 0 {
+			if wid := u32(strconv.parse_int(ctx.last_surface[colon + 1:]) or_else 0); wid > 0 {
+				w: Cua_Window_Info
+				if cua_hal_get_window_info(wid, &w) && w.w >= 20 && w.h >= 20 {
+					wbid := cstr_buf_to_string(w.bundle_id[:])
+					wapp := cstr_buf_to_string(w.app_name[:])
+					if strings.equal_fold(wbid, bundle_id) || (len(app_name) > 0 && strings.equal_fold(wapp, app_name)) {
+						_, _, ver, _ := skills_bundle_info_for_pid(w.pid, allocator)
+						return Skill_Target{
+							surface     = fmt.aprintf("%s:%d", w.is_iphone_mirror ? "mirror" : "win", w.window_id, allocator = allocator),
+							pid         = w.pid,
+							window_id   = w.window_id,
+							app_name    = strings.clone(wapp, allocator),
+							bundle_id   = strings.clone(bundle_id, allocator),
+							app_version = ver,
+						}, true
+					}
+				}
+			}
+		}
+	}
+
 	wins: [128]Cua_Window_Info
 	wn := int(cua_hal_list_windows(&wins[0], i32(len(wins))))
 	best := -1
@@ -1279,7 +1303,7 @@ skills_locate_app :: proc(ctx: ^Mcp_Context, bundle_id, app_name: string, alloca
 	w := wins[best]
 	_, _, ver, _ := skills_bundle_info_for_pid(w.pid, allocator)
 	return Skill_Target{
-		surface     = fmt.aprintf("win:%d", w.window_id, allocator = allocator),
+		surface     = fmt.aprintf("%s:%d", w.is_iphone_mirror ? "mirror" : "win", w.window_id, allocator = allocator),
 		pid         = w.pid,
 		window_id   = w.window_id,
 		app_name    = strings.clone(cstr_buf_to_string(w.app_name[:]), allocator),
@@ -1775,7 +1799,7 @@ skills_step_to_action :: proc(so: json.Object, allocator := context.temp_allocat
 		}, true, ""
 	case "key", "press":
 		k := jstr(src, "key", "Enter")
-		mods := u8(max(0, jint(src, "mods", 0)))
+		mods := parse_mods_value(src)
 		if kv, has_keys := src["keys"]; has_keys {
 			if karr, ok_k := kv.(json.Array); ok_k {
 				for ke in karr {
@@ -1855,7 +1879,7 @@ skills_step_to_action :: proc(so: json.Object, allocator := context.temp_allocat
 	case "wait":
 		wt := jstr(src, "text")
 		return Act_Wait_Idle{
-			timeout_ms = u16(clamp(jint(src, "duration_ms", len(wt) > 0 ? 5000 : 120), 10, 60_000)),
+			timeout_ms = u16(clamp(jint(src, "ms", jint(src, "duration_ms", len(wt) > 0 ? 5000 : 120)), 10, 60_000)),
 			text       = strings.clone(wt, allocator),
 		}, true, ""
 	case "goto":

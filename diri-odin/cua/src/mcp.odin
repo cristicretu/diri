@@ -158,10 +158,8 @@ parse_mod_token :: proc(tok: string) -> u8 {
 	return 0
 }
 
-@(private = "file")
-parse_key_and_mods :: proc(aobj: json.Object, allocator := context.temp_allocator) -> (key: string, mods: u8) {
-	raw_key := jstr(aobj, "key", "Enter")
-	mods = u8(max(0, jint(aobj, "mods", 0)))
+parse_mods_value :: proc(aobj: json.Object) -> u8 {
+	mods := u8(max(0, jint(aobj, "mods", 0)))
 	if mv, ok := aobj["mods"]; ok {
 		#partial switch m in mv {
 		case json.Array:
@@ -176,6 +174,13 @@ parse_key_and_mods :: proc(aobj: json.Object, allocator := context.temp_allocato
 			}
 		}
 	}
+	return mods
+}
+
+@(private = "file")
+parse_key_and_mods :: proc(aobj: json.Object, allocator := context.temp_allocator) -> (key: string, mods: u8) {
+	raw_key := jstr(aobj, "key", "Enter")
+	mods = parse_mods_value(aobj)
 	if strings.contains(raw_key, "+") && len(raw_key) > 1 {
 		parts := strings.split(raw_key, "+", context.temp_allocator)
 		if len(parts) >= 2 {

@@ -41,6 +41,7 @@ Skill_Auto_Step :: struct {
 	to_role:   string,
 	to_name:   string,
 	literal:   string,
+	wait_ms:   int,
 	sig:       string,
 }
 
@@ -169,15 +170,14 @@ skills_surface_app_ref :: proc(ctx: ^Mcp_Context, surface: string, allocator := 
 		}
 		return Skill_App_Ref{bundle_id = strings.clone("web.browser", allocator), name = strings.clone("browser", allocator)}, true
 	}
-	// 3. Desktop window (`win:<wid>`)
-	if surface_id_prefix(surface) == "win" && !ctx.reg.mock_only {
-		wid := u32(strconv.parse_int(surface[4:]) or_else 0)
+	// 3. Desktop window (`win:<wid>`) or mirrored phone (`mirror:<wid>`, e.g. Device Hub / iPhone Mirroring)
+	pref := surface_id_prefix(surface)
+	if (pref == "win" || pref == "mirror") && !ctx.reg.mock_only {
+		colon := strings.index_byte(surface, ':')
+		wid := colon > 0 ? u32(strconv.parse_int(surface[colon + 1:]) or_else 0) : 0
 		if wid > 0 {
-			wins: [128]Cua_Window_Info
-			wn := int(cua_hal_list_windows(&wins[0], i32(len(wins))))
-			for i := 0; i < wn; i += 1 {
-				w := wins[i]
-				if w.window_id != wid do continue
+			w: Cua_Window_Info
+			if cua_hal_get_window_info(wid, &w) {
 				wbid := cstr_buf_to_string(w.bundle_id[:])
 				wapp := cstr_buf_to_string(w.app_name[:])
 				if len(wbid) > 0 && skills_valid_bundle_id(wbid) {
@@ -411,16 +411,17 @@ skills_slugify_param :: proc(label: string, fallback_idx: int, used: ^map[string
 }
 
 @(private = "file")
-skills_auto_step_to_json :: proc(sb: ^strings.Builder, st: ^Skill_Auto_Step, text_override: string) {
+skills_auto_step_to_json :: proc(sb: ^strings.Builder, st: ^Skill_Auto_Step, text_override: string, name_override := "") {
 	strings.write_string(sb, `{"op":`)
 	write_json_string(sb, st.op)
 	if len(st.role) > 0 {
 		strings.write_string(sb, `,"role":`)
 		write_json_string(sb, st.role)
 	}
-	if len(st.name) > 0 {
+	eff_name := len(name_override) > 0 ? name_override : st.name
+	if len(eff_name) > 0 {
 		strings.write_string(sb, `,"name":`)
-		write_json_string(sb, st.name)
+		write_json_string(sb, eff_name)
 	}
 	if st.nth > 0 do fmt.sbprintf(sb, `,"nth":%d`, st.nth)
 	if len(st.mode) > 0 {
@@ -435,6 +436,9 @@ skills_auto_step_to_json :: proc(sb: ^strings.Builder, st: ^Skill_Auto_Step, tex
 			strings.write_string(sb, `,"text":`)
 		}
 		write_json_string(sb, val)
+	}
+	if st.op == "wait" && st.wait_ms > 0 {
+		fmt.sbprintf(sb, `,"ms":%d`, st.wait_ms)
 	}
 	if len(st.key) > 0 {
 		strings.write_string(sb, `,"key":`)
@@ -461,8 +465,21 @@ skills_auto_step_to_json :: proc(sb: ^strings.Builder, st: ^Skill_Auto_Step, tex
 		write_json_string(sb, st.to_name)
 	}
 	strings.write_string(sb, `,"intent":`)
-	write_json_string(sb, skills_default_intent(st.op, st.role, st.name, st.key, val))
+	write_json_string(sb, skills_default_intent(st.op, st.role, eff_name, st.key, val))
 	strings.write_byte(sb, '}')
+}
+
+@(private = "file")
+skills_steps_structurally_align :: proc(a, b: ^Skill_Auto_Step) -> (exact: bool, flex_click: bool) {
+	if a.sig == b.sig do return true, false
+	// Allow a parameterized click target (e.g. clicking different TikTok creator handles in
+	// a repeated outreach flow) when role/modifiers/click flags match and both have labels.
+	if a.op == "click" && b.op == "click" && len(a.name) > 0 && len(b.name) > 0 &&
+	   a.nth == 0 && b.nth == 0 && a.double == b.double && a.right == b.right &&
+	   strings.equal_fold(a.role, b.role) {
+		return false, true
+	}
+	return false, false
 }
 
 // Scans the recent action log for the current app/web-origin and detects repeated
@@ -497,13 +514,22 @@ skills_auto_detect_repetition :: proc(eng: ^Skill_Engine, app: Skill_App_Ref, su
 			for gap := 0; gap <= 4 && cursor - gap >= 0; gap += 1 {
 				pos := cursor - gap
 				ok := true
+				exact_anchors := 0
+				flex_clicks := 0
 				for j := 0; j < l; j += 1 {
-					if eng.auto_log[idxs[pos + j]].sig != eng.auto_log[idxs[tail_start + j]].sig {
+					ex, fc := skills_steps_structurally_align(&eng.auto_log[idxs[pos + j]], &eng.auto_log[idxs[tail_start + j]])
+					if ex {
+						if eng.auto_log[idxs[tail_start + j]].op != "wait" do exact_anchors += 1
+					} else if fc {
+						flex_clicks += 1
+					} else {
 						ok = false
 						break
 					}
 				}
-				if ok {
+				// Require >=2 non-wait fixed anchor steps whenever any click target varies so
+				// unrelated click sequences never falsely merge into a skill.
+				if ok && (flex_clicks == 0 || (exact_anchors >= 2 && flex_clicks <= 2)) {
 					matched_at = pos
 					break
 				}
@@ -521,9 +547,11 @@ skills_auto_detect_repetition :: proc(eng: ^Skill_Engine, app: Skill_App_Ref, su
 	}
 	if best_len < 3 || len(best_occs) < 2 do return ""
 
-	// Identify which steps varied across occurrences (auto-parameterize them!).
+	// Identify which steps varied across occurrences (auto-parameterize both varying
+	// text inputs AND varying click target names like creator handles!).
 	used_names := make(map[string]bool, 16, context.temp_allocator)
 	param_for_step := make([]string, best_len, context.temp_allocator)
+	param_is_name := make([]bool, best_len, context.temp_allocator)
 	params := make([dynamic]Skill_Param, 0, 8)
 	varying_count := 0
 
@@ -531,24 +559,45 @@ skills_auto_detect_repetition :: proc(eng: ^Skill_Engine, app: Skill_App_Ref, su
 	for j := 0; j < best_len; j += 1 {
 		st_latest := &eng.auto_log[idxs[latest_start + j]]
 		is_input_op := st_latest.op == "fill" || st_latest.op == "type" || st_latest.op == "select"
-		if !is_input_op do continue
-		varied := false
-		for k := 1; k < len(best_occs); k += 1 {
-			st_prev := &eng.auto_log[idxs[best_occs[k] + j]]
-			if st_prev.literal != st_latest.literal {
-				varied = true
-				break
+		if is_input_op {
+			varied := false
+			for k := 1; k < len(best_occs); k += 1 {
+				st_prev := &eng.auto_log[idxs[best_occs[k] + j]]
+				if st_prev.literal != st_latest.literal {
+					varied = true
+					break
+				}
 			}
-		}
-		if varied {
-			pname := skills_slugify_param(st_latest.name, varying_count, &used_names, context.allocator)
-			param_for_step[j] = pname
-			varying_count += 1
-			append(&params, Skill_Param{
-				name        = pname,
-				kind        = .String,
-				description = fmt.aprintf("Value for %s", len(st_latest.name) > 0 ? st_latest.name : st_latest.op),
-			})
+			if varied {
+				pname := skills_slugify_param(len(st_latest.name) > 0 ? st_latest.name : "message", varying_count, &used_names, context.allocator)
+				param_for_step[j] = pname
+				varying_count += 1
+				append(&params, Skill_Param{
+					name        = pname,
+					kind        = .String,
+					description = fmt.aprintf("Value for %s", len(st_latest.name) > 0 ? st_latest.name : st_latest.op),
+				})
+			}
+		} else if st_latest.op == "click" && len(st_latest.name) > 0 {
+			varied_name := false
+			for k := 1; k < len(best_occs); k += 1 {
+				st_prev := &eng.auto_log[idxs[best_occs[k] + j]]
+				if !strings.equal_fold(st_prev.name, st_latest.name) {
+					varied_name = true
+					break
+				}
+			}
+			if varied_name {
+				pname := skills_slugify_param("target", varying_count, &used_names, context.allocator)
+				param_for_step[j] = pname
+				param_is_name[j] = true
+				varying_count += 1
+				append(&params, Skill_Param{
+					name        = pname,
+					kind        = .String,
+					description = strings.clone("Target element or item label to click"),
+				})
+			}
 		}
 	}
 	if varying_count == 0 && best_len < 4 {
@@ -573,17 +622,27 @@ skills_auto_detect_repetition :: proc(eng: ^Skill_Engine, app: Skill_App_Ref, su
 			strings.write_byte(&psb, ';')
 			strings.write_byte(&ssb, ',')
 		}
-		strings.write_string(&psb, st.sig)
-		override := ""
+		if param_is_name[j] {
+			strings.write_string(&psb, "click|*")
+		} else {
+			strings.write_string(&psb, st.sig)
+		}
+		text_override := ""
+		name_override := ""
 		if len(param_for_step[j]) > 0 {
-			override = fmt.tprintf("{{%s}}", param_for_step[j])
+			placeholder := fmt.tprintf("{{%s}}", param_for_step[j])
+			if param_is_name[j] {
+				name_override = placeholder
+			} else {
+				text_override = placeholder
+			}
 			if ec > 0 do strings.write_byte(&esb, ',')
 			ec += 1
 			write_json_string(&esb, param_for_step[j])
 			strings.write_byte(&esb, ':')
-			write_json_string(&esb, st.literal)
+			write_json_string(&esb, param_is_name[j] ? st.name : st.literal)
 		}
-		skills_auto_step_to_json(&ssb, st, override)
+		skills_auto_step_to_json(&ssb, st, text_override, name_override)
 	}
 	strings.write_byte(&ssb, ']')
 	strings.write_byte(&esb, '}')
@@ -691,13 +750,15 @@ skills_auto_observe :: proc(ctx: ^Mcp_Context, tool_name: string, args: json.Obj
 		surface := mcp_resolve_surface_arg(ctx, args)
 		app_ref, aok := skills_surface_app_ref(ctx, surface, context.temp_allocator)
 		if !aok do return ""
+		is_mirror := surface_id_prefix(surface) == "mirror"
 
 		recorded_any := false
 		for item in arr {
 			aobj, ok_o := item.(json.Object)
 			if !ok_o do continue
 			op := strings.to_lower(jstr(aobj, "op"), context.temp_allocator)
-			if len(op) == 0 || op == "wait" do continue
+			if len(op) == 0 do continue
+			if op == "wait" && !is_mirror do continue
 			if op == "key" || op == "press" {
 				kl := strings.to_lower(strings.trim_space(jstr(aobj, "key")), context.temp_allocator)
 				if kl == "arrowleft" || kl == "arrowright" || kl == "arrowup" || kl == "arrowdown" || kl == "left" || kl == "right" || kl == "up" || kl == "down" || kl == "home" || kl == "end" || kl == "pageup" || kl == "pagedown" || kl == "escape" || kl == "esc" {
@@ -710,7 +771,8 @@ skills_auto_observe :: proc(ctx: ^Mcp_Context, tool_name: string, args: json.Obj
 			nth := max(0, jint(aobj, "nth", 0))
 			mode := jstr(aobj, "mode")
 			key := jstr(aobj, "key")
-			mods := max(0, jint(aobj, "mods", 0))
+			mods := int(parse_mods_value(aobj))
+			wait_ms := op == "wait" ? max(0, jint(aobj, "ms", jint(aobj, "duration_ms", 0))) : 0
 			literal := op == "menu" ? jstr(aobj, "path", jstr(aobj, "text")) : jstr(aobj, "text")
 			from_role := jstr(aobj, "from_role")
 			from_name := jstr(aobj, "from_name")
@@ -729,7 +791,7 @@ skills_auto_observe :: proc(ctx: ^Mcp_Context, tool_name: string, args: json.Obj
 			sig_role := strings.to_lower(strings.trim_space(role), context.temp_allocator)
 			if sig_role == "input" || sig_role == "textfield" || sig_role == "textarea" do sig_role = "textbox"
 			if sig_role == "btn" do sig_role = "button"
-			sig := fmt.aprintf(
+			sig := op == "wait" ? fmt.aprintf("wait|%s|%d", strings.to_lower(strings.trim_space(literal), context.temp_allocator), wait_ms > 0 ? 1 : 0) : fmt.aprintf(
 				"%s|%s|%s|%d|%s|%s|%d|%s|%s",
 				op, sig_role, strings.to_lower(strings.trim_space(name), context.temp_allocator),
 				nth, strings.to_lower(strings.trim_space(mode), context.temp_allocator),
@@ -761,6 +823,7 @@ skills_auto_observe :: proc(ctx: ^Mcp_Context, tool_name: string, args: json.Obj
 				to_role   = strings.clone(to_role),
 				to_name   = strings.clone(to_name),
 				literal   = strings.clone(literal),
+				wait_ms   = wait_ms,
 				sig       = sig,
 			})
 			recorded_any = true

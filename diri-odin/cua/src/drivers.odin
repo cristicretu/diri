@@ -1475,21 +1475,60 @@ desktop_exec_action :: proc(info: Surface_Info, snap: ^Ui_Snapshot, act: Action,
 
 	case Act_Goto:
 		if info.kind == .Iphone_Mirror && strings.equal_fold(strings.trim_space(a.url), "back") {
-			// Crisp iOS left-edge swipe back anchored inside the mirrored phone's left bezel.
-			phone_left: f32 = strings.equal_fold(info.app_or_url, "Device Hub") ? 0.492 : 0.03
+			// 1. If OCR detected an explicit top-left "<" / "Back" / "Atrás" nav button, tap it directly (30ms, zero carousel/keyboard conflicts).
 			if snap != nil {
+				best_back: ^Ui_Node = nil
+				status_node: ^Ui_Node = nil
 				min_x: f32 = 1.0
+				max_x: f32 = 0.0
+				min_y: f32 = 1.0
+				max_y: f32 = 0.0
 				ocr_n := 0
-				for n in snap.nodes {
-					if !(.Ocr_Derived in n.flags) || n.bounds.w <= 0 do continue
+				for i in 0 ..< len(snap.nodes) {
+					n := &snap.nodes[i]
+					if !(.Ocr_Derived in n.flags) || n.bounds.w <= 0 || n.bounds.h <= 0 do continue
 					min_x = min(min_x, n.bounds.x)
+					max_x = max(max_x, n.bounds.x + n.bounds.w)
+					min_y = min(min_y, n.bounds.y)
+					max_y = max(max_y, n.bounds.y + n.bounds.h)
 					ocr_n += 1
+					lbl := strings.trim_space(n.label)
+					if status_node == nil && n.bounds.y < 0.28 && strings.index_byte(lbl, ':') > 0 && len(lbl) <= 12 {
+						status_node = n
+					}
+					if n.bounds.y < 0.34 && (lbl == "<" || lbl == "‹" || lbl == "←" || strings.equal_fold(lbl, "Back") || strings.equal_fold(lbl, "Atrás")) {
+						if best_back == nil || n.bounds.x < best_back.bounds.x {
+							best_back = n
+						}
+					}
 				}
-				if ocr_n >= 2 && min_x > 0.02 && min_x < 0.80 {
-					phone_left = max(f32(0.01), min_x - 0.014)
+				if best_back != nil {
+					bx := best_back.bounds.x + best_back.bounds.w * 0.5
+					by := best_back.bounds.y + best_back.bounds.h * 0.5
+					ok_t := cua_hal_post_mouse_ex(info.pid, info.window_id, bx, by, false, false, false, nil, 0)
+					return ok_t, ok_t ? "" : "back tap failed", "skylight_back_tap", false
+				}
+				// 2. Universal iOS top-left nav-bar back chevron position anchored strictly from the
+				// status bar row (clock left -> battery right), so it never shifts with page content.
+				if status_node != nil && ocr_n >= 2 {
+					sb_right := max_x
+					for i in 0 ..< len(snap.nodes) {
+						n := &snap.nodes[i]
+						if !(.Ocr_Derived in n.flags) || n.bounds.w <= 0 do continue
+						if abs(n.bounds.y - status_node.bounds.y) < 0.025 && n.bounds.x > status_node.bounds.x + 0.10 {
+							sb_right = max(sb_right, n.bounds.x + n.bounds.w)
+						}
+					}
+					sb_w := max(sb_right - status_node.bounds.x, f32(0.16))
+					bx := clamp(status_node.bounds.x - sb_w * 0.055, f32(0.02), f32(0.95))
+					by := clamp(status_node.bounds.y + sb_w * 0.215, f32(0.04), f32(0.36))
+					ok_t := cua_hal_post_mouse_ex(info.pid, info.window_id, bx, by, false, false, false, nil, 0)
+					return ok_t, ok_t ? "" : "back nav tap failed", "skylight_back_nav_tap", false
 				}
 			}
-			ok_b := cua_hal_post_swipe(info.pid, info.window_id, phone_left, 0.50, min(f32(0.95), phone_left + 0.20), 0.50, 110)
+			// 3. Fallback left-edge swipe when no status bar is visible (e.g. full-screen landscape media).
+			phone_left: f32 = strings.equal_fold(info.app_or_url, "Device Hub") ? 0.455 : 0.02
+			ok_b := cua_hal_post_swipe(info.pid, info.window_id, phone_left, 0.50, min(f32(0.95), phone_left + 0.25), 0.50, 120)
 			return ok_b, ok_b ? "" : "edge-swipe back failed", "skylight_edge_back", false
 		}
 		return false, "goto is not supported on desktop surfaces", "", false

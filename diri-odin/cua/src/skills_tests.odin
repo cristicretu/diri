@@ -347,6 +347,53 @@ test_passive_repetition_auto_detect_and_save :: proc(t: ^testing.T) {
 }
 
 @(test)
+test_skills_auto_detect_varying_click_target_outreach :: proc(t: ^testing.T) {
+	reg: Surface_Registry
+	sm: Session_Manager
+	eng: Skill_Engine
+	ctx, root := skills_test_setup("outreach", &reg, &sm, &eng)
+	defer {
+		delete(ctx.last_surface)
+		skills_destroy(&eng)
+		session_manager_destroy(&sm)
+		registry_destroy(&reg)
+		skills_rm_rf(root)
+	}
+
+	// Add two creator buttons alongside the existing message/Save controls so varying
+	// click targets (creator handles) + varying DM text are auto-detected together.
+	tt_nodes := [5]Ui_Node{
+		{role = .Button,     label = "creator_alice", bounds = {0.1, 0.1, 0.3, 0.05}, flags = {.Enabled}, native_id = 1},
+		{role = .Button,     label = "creator_bob",   bounds = {0.1, 0.2, 0.3, 0.05}, flags = {.Enabled}, native_id = 2},
+		{role = .Button,     label = "creator_carol", bounds = {0.1, 0.3, 0.3, 0.05}, flags = {.Enabled}, native_id = 3},
+		{role = .Button,     label = "Mensajes",      bounds = {0.5, 0.3, 0.2, 0.05}, flags = {.Enabled}, native_id = 4},
+		{role = .Text_Field, label = "Mensaje",       bounds = {0.1, 0.8, 0.7, 0.05}, flags = {.Enabled, .Editable}, native_id = 5},
+	}
+	registry_add_mock(&reg, "mock:tiktok", .Mock_Surface, "Device Hub", "com.apple.dt.Devices", tt_nodes[:])
+
+	// Run 2 outreach drafts with different creator click targets and different messages.
+	p1, e1 := skills_test_call(&ctx, "cua_act", `{"surface":"mock:tiktok","actions":[{"op":"click","name":"creator_alice"},{"op":"click","name":"Mensajes"},{"op":"type","name":"Mensaje","text":"Hey Alice!"}]}`)
+	testing.expect(t, !e1, p1)
+	p2, e2 := skills_test_call(&ctx, "cua_act", `{"surface":"mock:tiktok","actions":[{"op":"click","name":"creator_bob"},{"op":"click","name":"Mensajes"},{"op":"type","name":"Mensaje","text":"Hey Bob!"}]}`)
+	testing.expect(t, !e2, p2)
+	testing.expect(t, strings.contains(p2, "skill_detected"), p2)
+
+	det, derr := skills_test_call(&ctx, "cua_skills", `{"action":"detected"}`)
+	testing.expect(t, !derr, det)
+	testing.expect(t, strings.contains(det, `"name":"target"`), det)
+	testing.expect(t, strings.contains(det, `"name":"mensaje"`), det)
+
+	sv, serr := skills_test_call(&ctx, "cua_skills", `{"action":"save_detected","name":"tiktok_outreach","verify":"none"}`)
+	testing.expect(t, !serr, sv)
+	testing.expect(t, strings.contains(sv, `"saved":true`), sv)
+
+	// Zero-LLM replay on creator_carol!
+	rp, rerr := skills_test_call(&ctx, "cua_skills", `{"action":"run","app":"com.apple.dt.Devices","skill":"tiktok_outreach","args":{"target":"creator_carol","mensaje":"Hey Carol!"}}`)
+	testing.expect(t, !rerr, rp)
+	testing.expect(t, strings.contains(rp, `"ok":true`), rp)
+}
+
+@(test)
 test_passive_diff_inline_ref_resolution :: proc(t: ^testing.T) {
 	eng: Skill_Engine
 	defer skills_auto_destroy(&eng)
