@@ -141,9 +141,7 @@ ft_rest_phase :: proc(id: Feature_Tip_Id) -> f32 {
 }
 
 ft_actionable :: proc(id: Feature_Tip_Id) -> bool {
-	#partial switch id {
-	case .Sidebar_Swipe: return false // trackpad gesture; card teaches without a surprise click
-	}
+	_ = id
 	return true
 }
 
@@ -538,23 +536,24 @@ feature_tips_mouse_down :: proc(app: ^App_State, x, y: f32) -> bool {
 	return true
 }
 
-feature_tips_mouse_up :: proc(app: ^App_State, win_w, win_h, x, y: f32) {
+feature_tips_mouse_up :: proc(app: ^App_State, win_w, win_h, x, y: f32) -> bool {
 	f := &g_ftips
-	if f.press == .None do return
+	if f.press == .None do return false
 	was := f.press
 	f.press = .None
 	f.press_sp.target = 0
-	if ft_hit(x, y) != was do return
+	if ft_hit(x, y) != was do return true
 	switch was {
 	case .None:
 	case .Close:
 		ft_dismiss(f)
 	case .Card:
-		if !f.has_active || !ft_actionable(f.active) do return
+		if !f.has_active || !ft_actionable(f.active) do return true
 		id := f.active
 		feature_tips_mark_used(id)
 		ft_run_action(app, id, win_w, win_h)
 	}
+	return true
 }
 
 @(private = "file")
@@ -572,7 +571,7 @@ ft_run_action :: proc(app: ^App_State, id: Feature_Tip_Id, win_w, win_h: f32) {
 			g_ring.sticky = true
 		}
 	case .Sidebar_Swipe:
-		// Gesture-only; handled by dismiss.
+		sb_swipe_preview(app)
 	case .Scheduled:
 		sched_page_open(app, .List, "")
 	case .Computer_Use:

@@ -4728,7 +4728,7 @@ app_frame :: proc "c" (
 			g_app.mouse_down = false
 			model_picker_release()
 			update_note_mouse_up(&g_app, ev.x, ev.y) // update_ready.odin
-			feature_tips_mouse_up(&g_app, width, height, ev.x, ev.y) // feature_tips.odin
+			if feature_tips_mouse_up(&g_app, width, height, ev.x, ev.y) do continue // feature_tips.odin
 			g_app.words_sel.dragging = false
 			if active_is_term {
 				if ts := app_term_for_agent(&g_app, g_app.active_agent); ts != nil {

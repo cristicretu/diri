@@ -53,8 +53,9 @@ Sb_Swipe :: struct {
 	stop_r:    f32,
 	armed:     bool,         // at a stop: letting go runs the action
 	off:       Spring,       // drawn offset: follows raw while swiping, springs home after
-	shown_idx: int,          // row the offset belongs to while it springs home (-1 = none)
-	ate:       bool,         // this gesture was a swipe: swallow its momentum too
+	shown_idx:    int,          // row the offset belongs to while it springs home (-1 = none)
+	ate:          bool,         // this gesture was a swipe: swallow its momentum too
+	preview_hold: f32,          // > 0 while a clicked tip nudges a row to demonstrate the swipe
 }
 
 // ── Pure decisions (sidebar_swipe_tests.odin) ───────────────────────────────
@@ -165,7 +166,7 @@ sb_swipe_event :: proc(app: ^App_State, sg: ^Sidebar_Geom, ev: Event, list_ok: b
 	case .Momentum:
 		return s.ate
 	case .Began:
-		s.mode, s.idx, s.acc_x, s.acc_y, s.raw, s.ate, s.armed = .Scrolling, -1, 0, 0, 0, false, false
+		s.mode, s.idx, s.acc_x, s.acc_y, s.raw, s.ate, s.armed, s.preview_hold = .Scrolling, -1, 0, 0, 0, false, false, 0
 		if !list_ok || !rect_contains(sg.list_vp_r, ev.x, ev.y) || app.sb_drag.active do return false
 		for ri in 0 ..< sg.row_count {
 			row := sg.rows[ri]
@@ -224,11 +225,43 @@ sb_swipe_reduce_motion :: proc() -> bool {
 	}
 }
 
-// Springs a released row home. Returns true while it moves.
+// Demonstrates the swipe on the active (or first) sidebar row without changing session state:
+// slides left to reveal "Settle", holds briefly, then springs home.
+sb_swipe_preview :: proc(app: ^App_State) {
+	idx := (app.active_agent >= 0 && app.active_agent < app.agent_count) ? app.active_agent : (app.agent_count > 0 ? 0 : -1)
+	if idx < 0 do return
+	if !app.sidebar_open {
+		app.sidebar_open = true
+		app.sidebar_open_sp.target = 1.0
+	}
+	if sb_swipe_reduce_motion() do return
+	s := &app.sb_swipe
+	row_w := max(f32(140.0), app.sidebar_width - 24.0)
+	s.mode = .Idle
+	s.idx = idx
+	s.shown_idx = idx
+	s.left, s.right = .Settle, .Mark_Unread
+	s.stop_l = sb_swipe_stop_for(app, s.left, row_w)
+	s.stop_r = sb_swipe_stop_for(app, s.right, row_w)
+	s.off = spring_init(0)
+	s.off.target = -s.stop_l
+	s.preview_hold = 0.72
+}
+
+// Springs a released row home (and returns a previewed row after its beat). Returns true while it moves.
 sb_swipe_tick :: proc(app: ^App_State, dt: f32) -> bool {
 	s := &app.sb_swipe
 	if s.mode == .Swiping do return false
 	if s.shown_idx < 0 do return false
+	if s.preview_hold > 0 {
+		s.preview_hold -= clamp(dt, 0, 0.05)
+		_ = spring_step(&s.off, dt, 0.20)
+		if s.preview_hold <= 0 {
+			s.preview_hold = 0
+			s.off.target = 0
+		}
+		return true
+	}
 	if !spring_step(&s.off, dt, 0.18) {
 		s.shown_idx = -1
 		return false

@@ -212,7 +212,7 @@ test_feature_tips_dismiss_and_persistence_roundtrip :: proc(t: ^testing.T) {
 	cx := g_ftips.close_r.x + g_ftips.close_r.w * 0.5
 	cy := g_ftips.close_r.y + g_ftips.close_r.h * 0.5
 	testing.expect(t, feature_tips_mouse_down(app, cx, cy), "close button accepts press")
-	feature_tips_mouse_up(app, 1280, 800, cx, cy)
+	testing.expect(t, feature_tips_mouse_up(app, 1280, 800, cx, cy), "close button handles release")
 	testing.expect(t, !g_ftips.has_active, "close dismisses tip")
 	testing.expect(t, .Computer_Use in g_ftips.dismissed, "recorded as dismissed")
 
@@ -261,4 +261,62 @@ test_feature_tips_clears_composer_and_sits_in_corner :: proc(t: ^testing.T) {
 	wide_card, _ := ft_card_rect(wide_sheet, 44, comp_wide, .EN, .Pinch_Canvas)
 	testing.expect(t, wide_card.x >= comp_wide.x + comp_wide.w + 10, "sits in right gutter without touching composer")
 	testing.expect(t, wide_card.y + wide_card.h == wide_sheet.y + wide_sheet.h - FT_EDGE_Y, "anchors to bottom-right corner on wide sheet")
+}
+
+@(test)
+test_feature_tips_click_runs_action :: proc(t: ^testing.T) {
+	st, sc, su, sr := ft_test_reset()
+	defer ft_test_restore(st, sc, su, sr)
+
+	app := new(App_State)
+	defer free(app)
+	app.locale = .EN
+	app.agent_count = 4
+	app.active_agent = 0
+	app.sidebar_open = true
+	app.sidebar_width = 244
+	sheet := Rect{244, 0, 1036, 800}
+
+	click_card :: proc(t: ^testing.T, app: ^App_State, sheet: Rect, id: Feature_Tip_Id) {
+		g_ftips = Feature_Tips{last_active_agent = -1}
+		feature_tips_show(&g_ftips, id, g_ftips_unix, false)
+		g_ftips.vis = spring_init(1.0)
+		_ = feature_tips_frame(app, sheet, 44, {}, 100, 400, true, 1.0 / 60.0)
+		cx := g_ftips.card_r.x + 80
+		cy := g_ftips.card_r.y + 30
+		testing.expect(t, feature_tips_hover_pointer(cx, cy), "card is clickable")
+		testing.expect(t, feature_tips_mouse_down(app, cx, cy), "card accepts press")
+		testing.expect(t, feature_tips_mouse_up(app, 1280, 800, cx, cy), "card handles release")
+		testing.expect(t, !g_ftips.has_active && id in g_ftips.used, "clicking retires tip as used")
+	}
+
+	// 1. Pinch_Canvas -> opens Canvas and zooms out
+	saved_canvas := g_canvas
+	defer g_canvas = saved_canvas
+	g_canvas = {}
+	click_card(t, app, sheet, .Pinch_Canvas)
+	fr := Canvas_Frame{vp = sheet, area = sheet, hdr_h = 44, hdr_cy = 22}
+	canvas_apply_pending(app, fr)
+	testing.expect(t, canvas_is_open(), "Pinch_Canvas click opens Canvas")
+	canvas_close()
+
+	// 2. Sidebar_Swipe -> previews a live swipe on the active row, then springs cleanly home
+	click_card(t, app, sheet, .Sidebar_Swipe)
+	testing.expect(t, app.sb_swipe.shown_idx == 0 && app.sb_swipe.off.target < -10, "Sidebar_Swipe click previews swipe on active row")
+	for _ in 0 ..< 120 do _ = sb_swipe_tick(app, 1.0 / 60.0)
+	testing.expect(t, app.sb_swipe.shown_idx == -1, "previewed row springs home cleanly")
+
+	// 3. Scheduled -> opens Scheduled page
+	saved_sched := g_sched_ui
+	defer g_sched_ui = saved_sched
+	g_sched_ui = {}
+	click_card(t, app, sheet, .Scheduled)
+	testing.expect(t, g_sched_ui.page == .List, "Scheduled click opens Scheduled page")
+
+	// 4. Launch_Ring -> opens sticky launch ring
+	saved_ring := g_ring
+	defer g_ring = saved_ring
+	g_ring = Ring_Press{hovered = -1, chosen = -1}
+	click_card(t, app, sheet, .Launch_Ring)
+	testing.expect(t, g_ring.phase == .Open && g_ring.sticky, "Launch_Ring click opens sticky radial ring")
 }
