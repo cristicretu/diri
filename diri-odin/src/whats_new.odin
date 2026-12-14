@@ -863,7 +863,8 @@ whats_new_draw :: proc(dl: ^Draw_List, app: ^App_State, th: ^Theme, width, heigh
 	}
 	wn_clamp()
 	loc := app.locale
-	mx, my := app.mouse_x, app.mouse_y
+	covered := zoom_is_open() || mcpx_ask_open()
+	mx, my := covered ? f32(-1e6) : app.mouse_x, covered ? f32(-1e6) : app.mouse_y
 
 	draw_rect(dl, Rect{0, 0, width, height}, th.backdrop)
 	pr := rect_scale_center(panel, g_wn.scale.value)
@@ -877,7 +878,7 @@ whats_new_draw :: proc(dl: ^Draw_List, app: ^App_State, th: ^Theme, width, heigh
 	chov := rect_contains(g_wn.close_r, mx, my)
 	draw_rect(dl, g_wn.close_r, chov ? th.active_fill : th.hover_fill, 11.0, th.border, 1.0)
 	draw_text_center(dl, "Esc", g_wn.close_r, 10.5, chov ? th.text : th.text_muted, .Regular)
-	tip(g_wn.close_r, tr(loc, .Tip_Close), "Esc")
+	tip(g_wn.close_r, tr(loc, .Tip_Close), "Esc", 0, covered)
 	draw_rect(dl, Rect{panel.x, vp.y - 1, panel.w, 1}, th.border)
 
 	words_interact_reset(&g_wn_wi, g_wn.scroll, vp)
@@ -913,7 +914,7 @@ whats_new_draw :: proc(dl: ^Draw_List, app: ^App_State, th: ^Theme, width, heigh
 
 whats_new_cursor :: proc(x, y: f32) -> (Cursor_Kind, bool) {
 	if !g_wn.open do return .Arrow, false
-	if zoom_is_open() do return .Arrow, true
+	if zoom_is_open() || mcpx_ask_open() do return .Arrow, true
 	if rect_contains(g_wn.close_r, x, y) || (g_wn.page_r.w > 0 && rect_contains(g_wn.page_r, x, y)) do return .Pointer, true
 	if rect_contains(g_wn.vp, x, y) {
 		for lk in g_wn_wi.links[:g_wn_wi.link_count] do if rect_contains(lk.r, x, y) do return .Pointer, true

@@ -919,7 +919,7 @@ canvas_tick :: proc(app: ^App_State, dt: f32) -> (anim: bool) {
 		focus: [MAX_AGENTS]i32
 		nf := 0
 		hov := -1
-		if app.beh.overlay_count == 0 && !c.panning && c.drag_tile < 0 && c.drag_isle == 0 && !c.lasso && rect_contains(c.fr.area, app.mouse_x, app.mouse_y) {
+		if app.beh.overlay_count == 0 && !modal_above_overlays() && !c.panning && c.drag_tile < 0 && c.drag_isle == 0 && !c.lasso && rect_contains(c.fr.area, app.mouse_x, app.mouse_y) {
 			hov = tile_at(app.mouse_x, app.mouse_y)
 		}
 		if hov >= 0 {
