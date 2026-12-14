@@ -134,6 +134,29 @@ What changed in PR #1311:
   `src/idle_ticks.odin` coalesces slow relative-age wakes to a shared 60 s boundary;
   `bg_usage_done` and `bg_ws_inspect_done` request a redraw only when visible values changed.
 
+### Pass 2 (background harness, 2026-12-14)
+
+`scripts/bench/bg_perf.py` runs completely in the background without stealing focus, mouse,
+keyboard, or clipboard (using `--bench`, `firstword.sh`, synthetic VT payloads, and optional
+`Diri Bench.app --no-front`). Before (`6cefcabc9`) vs after on M4 Max:
+
+| Metric | Before | After | Delta |
+|---|---:|---:|---:|
+| `giant_reply` (1× 2,000-line reply, A11 shape) first frame | 0.73 ms | **0.16 ms** | **-78.1%** |
+| `giant_reply` warm open / cold open | 10.29 / 20.50 ms | **3.18 / 15.23 ms** | **-69.1% / -25.7%** |
+| `giant_reply` scroll p50 / p95 / max | 0.44 / 0.51 / 0.57 ms | **0.14 / 0.19 / 0.23 ms** | **-67.4% / -62.5% / -58.6%** |
+| VT `csi` throughput | 291 MB/s | **527 MB/s** | **+81.1%** |
+| VT `unicode` / `unique_unicode` throughput | 584 / 861 MB/s | **629 / 931 MB/s** | **+7.7% / +8.1%** |
+| `typing` stream frame p95 (5 streams) | 0.16 ms | **0.13 ms** | **-14.7%** |
+| `startup` first frame / ready | 13.07 / 47.39 ms | **11.14 / 43.15 ms** | **-14.8% / -8.9%** |
+| `long_msgs` footprint | 28.8 MB | **26.8 MB** | **-2.0 MB** |
+
+What changed:
+- **Markdown vertical clip culling & segment plan cache** (`src/words_md.odin`, `src/words_segments.odin`): skips shaping/drawing off-screen lines inside giant paragraphs and code fences, and caches segment cut offsets + content hashes across scroll/reopen frames.
+- **VT parser fast CSI & UTF-8 text runs** (`src/terminal_ascii_run.odin`, `src/terminal_emu.odin`): single-pass integer CSI fast path (`m`, `H`, `f`, `A`–`G`, `d`, `K`) without `csi_buf` copies or 1.9 KB `CSI_Param` arrays, plus hoisted row pointers and inline `\r`/`\n` in `term_put_text_run`.
+- **RAM & idle GPU** (`src/usage_pricing.odin`, `src/platform_macos.m`, `src/main.odin`, `src/notes_closed.odin`, `src/diri1_notes.odin`): reads the 5.6 MB `litellm-prices.json` via `bg_page_allocator()` so `munmap` frees it immediately (eliminating the stranded 5.5 MB `Malloc Large (empty)` region), releases `composer_blur` Metal textures on idle pause, and lazy-allocates `App_State.notes[16]` (~2.1 MB).
+- **Pre-warm prompt ordering & idle usage scan** (`src/daemon.odin`, `src/idle_ticks.odin`, `src/main.odin`): writes the prompt to a pre-warmed Claude process before `state.json` disk persistence, avoids per-line `job.out_buf` shifting, skips slow sidebar age GPU wakes while unfocused, and gates 60 s `usage_today` rescans on dirty state or active runs.
+
 ## ADEMark scorecard
 
 Measured again 2026-12-11 against ADEMark's 2nd edition (run `control-2026-12-03T22-39-59Z`, an M5 Pro
@@ -753,6 +776,10 @@ python3 scripts/bench/weight.py --work /tmp/weight --arena <arena>
 scripts/bench/window_app.sh /tmp/win
 python3 scripts/bench/window.py --app "/tmp/win/Diri Bench.app" --work /tmp/wr --arena <arena> --front
 python3 scripts/bench/window.py --app "/tmp/win/Diri Bench.app" --work /tmp/wr --arena <arena> --front --cases tour --state /path/to/state.json
+
+# Zero-focus background perf suite (never steals focus, mouse, keyboard, or clipboard):
+python3 scripts/bench/bg_perf.py --bin ./build/diri-odin --work /tmp/diri-bg-perf --out /tmp/before.json
+python3 scripts/bench/bg_perf.py --diff /tmp/before.json /tmp/after.json
 
 # On-screen ADEMark Track A (requires a checkout of zqkra/ademark with bench/native/bin/ademark-native
 # granted Accessibility + Screen Recording; never touches ~/.diri-odin or /Applications/diri.app):

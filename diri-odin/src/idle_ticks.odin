@@ -42,7 +42,9 @@ idle_ticks_frame_end :: proc() {
 	now_s := now_ms / 1000
 	// Coalesce slow relative-age labels (sidebar "1m", "2m", ...) onto a shared minute boundary
 	// so N idle threads wake the renderer at most once per minute instead of N staggered times.
+	// When unfocused, skip slow age wakes entirely — the window repaints on focus/exposure.
 	if t > now_s + 2 {
+		if !diri_os_window_is_key() do return
 		t = ((t + 59) / 60) * 60
 	}
 	// A few ms past the boundary so the frame reads the new second.

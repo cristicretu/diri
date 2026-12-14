@@ -394,8 +394,8 @@ d1_notes_apply :: proc(app: ^App_State, list: ^[dynamic]D1_Auto_Note) {
 			a.term_group_path_len = set_buf(a.term_group_path_buf[:], n.project)
 			a.parent_id_len = set_buf(a.parent_id_buf[:], n.parent)
 			a.group = -1
-			if a.note_slot >= 0 && a.note_slot < MAX_NOTE_SESSIONS && app.note_used[a.note_slot] && !app.notes[a.note_slot].dirty {
-				note_editor_open(&app.notes[a.note_slot], n.id)
+			if a.note_slot >= 0 && a.note_slot < MAX_NOTE_SESSIONS && app.note_used[a.note_slot] && app.notes[a.note_slot] != nil && !app.notes[a.note_slot].dirty {
+				note_editor_open(app.notes[a.note_slot], n.id)
 			}
 		}
 		if n.closed {

@@ -808,33 +808,15 @@ daemon_launch_thread_turn :: proc(
 	turn_key := turn_prompt_key(th, msg_idx)
 	cwd := daemon_thread_cwd(d, th, req_cwd)
 
-	// Persist immediately and notify all connected GUI/TUI clients
-	daemon_save_state(d)
-	daemon_broadcast_state(d)
-
-	// Spawn async background LLM title rename (renames sidebar & header automatically!)
-	if title_due(th, is_new_thread) {
-		daemon_spawn_title_job(d, th.id, prompt_strip_context(prompt_strip_pasted(prompt_strip_side(prompt))))
-	}
-
-	if len(th.host) > 0 {
-		daemon_launch_remote_turn(d, th, spec, effective_prompt, msg_idx, now)
-		return
-	}
-
-	// Snapshot the work tree before the agent touches it (background, never blocks this loop).
-	checkpoint_turn_begin(th.id, cwd, checkpoint_thread_turn_count(th))
-
-	// Resolve CLI-default inheritance and per-agent extra args once so both the prewarm fast path
-	// and normal spawn path use identical launch_spec, sid, perm, and extra_key.
+	// Fast path: if a standby pre-warmed Claude stream-json process matches this new local turn,
+	// adopt it and write the prompt to stdin BEFORE state.json disk write / broadcast so the API
+	// request is already in flight while persistence and checkpoints run.
 	launch_spec := model_resolve_for_launch(spec)
 	agent_defaults_reload()
 	extra_key := agent_defaults_effective_extra_key(launch_spec.provider, th.extra_args)
 	sid := thread_provider_sid(th, launch_spec.provider)
 	perm := perm_mode_resolved(perm_mode_for_thread(&d.state, th))
-
-	// Fast path: adopt a standby pre-warmed Claude stream-json process when this new local turn matches!
-	if launch_spec.provider == .Claude && len(sid) == 0 && len(attachments) == 0 && !th.code_mode {
+	if len(th.host) == 0 && launch_spec.provider == .Claude && len(sid) == 0 && len(attachments) == 0 && !th.code_mode {
 		if pw_pid, pw_in, pw_out, pw_err, pw_acct, pw_buf, pw_ok := prewarm_take(d, th.id, launch_spec, perm, cwd, extra_key); pw_ok {
 			append(&d.jobs, Daemon_Job{
 				thread_id  = strings.clone(th.id),
@@ -856,9 +838,33 @@ daemon_launch_thread_turn :: proc(
 			job.live.suggest = prompt_suggestion_enabled(d, th, launch_spec.provider)
 			// `initialize` was already sent during prewarm; send the user message immediately!
 			_ = ask_job_send_prompt(job, effective_prompt, turn_key)
+
+			daemon_save_state(d)
+			daemon_broadcast_state(d)
+			if title_due(th, is_new_thread) {
+				daemon_spawn_title_job(d, th.id, prompt_strip_context(prompt_strip_pasted(prompt_strip_side(prompt))))
+			}
+			checkpoint_turn_begin(th.id, cwd, checkpoint_thread_turn_count(th))
 			return
 		}
 	}
+
+	// Persist immediately and notify all connected GUI/TUI clients
+	daemon_save_state(d)
+	daemon_broadcast_state(d)
+
+	// Spawn async background LLM title rename (renames sidebar & header automatically!)
+	if title_due(th, is_new_thread) {
+		daemon_spawn_title_job(d, th.id, prompt_strip_context(prompt_strip_pasted(prompt_strip_side(prompt))))
+	}
+
+	if len(th.host) > 0 {
+		daemon_launch_remote_turn(d, th, spec, effective_prompt, msg_idx, now)
+		return
+	}
+
+	// Snapshot the work tree before the agent touches it (background, never blocks this loop).
+	checkpoint_turn_begin(th.id, cwd, checkpoint_thread_turn_count(th))
 
 	// Inject Diri MCP + optional Computer Use MCP args seamlessly!
 	inj := mcp_inject_env_and_args(
@@ -2108,21 +2114,22 @@ daemon_drain_job_pipes :: proc(d: ^Daemon, job: ^Daemon_Job) {
 		for {
 			n := diri_fd_read_nonblock(job.stdout_fd, raw_data(tmp[:]), i32(len(tmp)))
 			if n > 0 {
+				scan := len(job.out_buf)
 				append(&job.out_buf, ..tmp[:n])
+				start := 0
 				for {
-					nl := -1
-					for b, bi in job.out_buf {
-						if b == '\n' {
-							nl = bi
-							break
-						}
-					}
-					if nl < 0 do break
-					line := string(job.out_buf[:nl])
+					rel := strings.index_byte(string(job.out_buf[scan:]), '\n')
+					if rel < 0 do break
+					nl := scan + rel
+					line := string(job.out_buf[start:nl])
 					daemon_process_job_line(d, job, line)
-					if nl + 1 < len(job.out_buf) {
-						copy(job.out_buf[:], job.out_buf[nl + 1:])
-						resize(&job.out_buf, len(job.out_buf) - (nl + 1))
+					start = nl + 1
+					scan = start
+				}
+				if start > 0 {
+					if start < len(job.out_buf) {
+						copy(job.out_buf[:], job.out_buf[start:])
+						resize(&job.out_buf, len(job.out_buf) - start)
 					} else {
 						clear(&job.out_buf)
 					}
