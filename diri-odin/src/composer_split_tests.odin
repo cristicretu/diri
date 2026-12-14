@@ -255,7 +255,7 @@ test_composer_single_button_stable_wrap_and_tips :: proc(t: ^testing.T) {
 		g_tip.mx, g_tip.my = send_r.x + 16, send_r.y + 16
 		tips_composer(&g_app, Rect{}, Rect{}, send_r, comp, false)
 		testing.expect_value(t, g_tip.cand_lbl, want_lbl)
-		testing.expect_value(t, g_tip.cand_sc, want_sc)
+		testing.expect_value(t, g_tip.cand_sc, key_label(want_sc))
 	}
 	check_tip(t, "", Composer_Send{busy = true, stop = true, mode = .Queue}, tr(g_app.locale, .Tip_Stop), "Esc", send_r)
 	check_tip(t, "follow up", Composer_Send{busy = true, stop = true, mode = .Queue}, tr(g_app.locale, .Tip_Queue), "↵", send_r)
