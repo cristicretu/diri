@@ -35,6 +35,7 @@ Agent_Session :: struct {
 	focus_note:    string, // set when an app came to the front during the running batch (heap)
 	vision_mode:   bool,   // sticky when cua_observe(mode:"vision") was requested on a desktop window
 	last_used_at:  time.Time,
+	last_snap_at:  time.Time,
 }
 
 Session_Manager :: struct {
@@ -213,7 +214,9 @@ session_commit_snapshot :: proc(
 	a := mem.arena_allocator(&s.arenas[next_idx])
 
 	s.seq += 1
-	s.last_used_at = time.now()
+	now := time.now()
+	s.last_used_at = now
+	s.last_snap_at = now
 	dst := &s.snaps[next_idx]
 	dst^ = Ui_Snapshot{
 		seq        = s.seq,
@@ -298,9 +301,11 @@ session_act_batch :: proc(
 	actions: []Action,
 	stop_on_change := false,
 	allocator := context.allocator,
+	skip_final_observe := false,
 ) -> Batch_Report {
 	t0 := time.now()
 	report: Batch_Report
+	defer reflex_sidecar_session_close()
 
 	s, lerr := session_acquire(sm, surface_id, agent_id)
 	if lerr != "" {
@@ -318,6 +323,7 @@ session_act_batch :: proc(
 
 	is_mirror := surface_id_prefix(surface_id) == "mirror"
 	last_was_wait := false
+	last_committed_fresh := false
 	last_was_home := false
 	for act, idx in actions {
 		snap := session_curr_snapshot(s)
@@ -327,8 +333,10 @@ session_act_batch :: proc(
 			break
 		}
 		report.executed += 1
-		_, is_wait := act.(Act_Wait_Idle)
+		w_act, is_wait := act.(Act_Wait_Idle)
+		st_act, is_scroll_to := act.(Act_Scroll_To)
 		last_was_wait = is_wait
+		last_committed_fresh = is_mirror && ((is_wait && len(w_act.text) > 0) || (is_scroll_to && len(st_act.name) > 0))
 		is_home := false
 		if ca, ok_c := act.(Act_Click); ok_c {
 			if strings.equal_fold(ca.name, "Home") {
@@ -354,10 +362,10 @@ session_act_batch :: proc(
 			next_act := actions[idx + 1]
 			_, next_is_wait := next_act.(Act_Wait_Idle)
 			_, prev_is_key := act.(Act_Key)
-			// Refresh snapshot after a timed wait if the following step uses a semantic `name:` lookup
-			// so multi-screen TikTok scripts (click "Mensajes|Message" -> wait -> click "Mensaje" -> type)
-			// resolve against the newly rendered screen in ONE batch call.
-			if is_wait {
+			// Refresh snapshot after a TIMED wait (wait(ms)) if the following step uses a semantic
+			// `name:` lookup. Skip when `last_committed_fresh` is true (wait(text) / scroll_to(name)
+			// already committed the freshly matched screen — saves ~140ms per wait!).
+			if is_wait && !last_committed_fresh {
 				next_needs_snap := false
 				switch na in next_act {
 				case Act_Click: next_needs_snap = len(na.name) > 0 && na.ref == 0
@@ -370,11 +378,21 @@ session_act_batch :: proc(
 				if next_needs_snap {
 					_, _ = registry_observe(reg, sm, surface_id, agent_id, .Tree, MAX_NODES, context.temp_allocator)
 				}
-			} else if !next_is_wait && !prev_is_key {
+			} else if !is_wait && !next_is_wait && !prev_is_key {
 				// Give iOS / Continuity a brief beat to process touch animations between steps.
 				time.sleep((is_home ? 280 : 55) * time.Millisecond)
 			}
 		}
+	}
+
+	if skip_final_observe && len(report.error_msg) == 0 {
+		if len(s.focus_note) > 0 {
+			report.foreground = strings.clone(s.focus_note, allocator)
+			delete(s.focus_note)
+			s.focus_note = ""
+		}
+		report.elapsed_ms = time.duration_milliseconds(time.since(t0))
+		return report
 	}
 
 	// Let mirrored iPhone video streams deliver the post-action frame before OCR diffing.
@@ -384,13 +402,26 @@ session_act_batch :: proc(
 		time.sleep((last_was_home ? 240 : 110) * time.Millisecond)
 	}
 
-	// Final compact diff after the batch settles
-	diff_text, dstats, oerr := registry_observe_with_stats(reg, sm, surface_id, agent_id, .Diff, MAX_NODES, allocator)
-	if is_mirror && report.executed > 0 && !last_was_wait && len(oerr) == 0 &&
-	   dstats.added == 0 && dstats.removed == 0 && dstats.changed == 0 {
-		time.sleep(140 * time.Millisecond)
-		delete(diff_text, allocator)
+	// Final compact diff (or freshly committed snapshot tree when wait(text)/scroll_to(name)
+	// already committed the newly loaded screen — avoids a redundant OCR pass AND prevents
+	// returning "no changes" instead of the newly arrived profile/screen text).
+	diff_text: string
+	dstats: Ui_Diff_Stats
+	oerr: string
+	if last_committed_fresh && len(report.error_msg) == 0 {
+		if curr := session_curr_snapshot(s); curr != nil {
+			diff_text = format_snapshot_tree(curr, allocator)
+			dstats.added = len(curr.nodes)
+		}
+	}
+	if len(diff_text) == 0 {
 		diff_text, dstats, oerr = registry_observe_with_stats(reg, sm, surface_id, agent_id, .Diff, MAX_NODES, allocator)
+		if is_mirror && report.executed > 0 && !last_was_wait && len(oerr) == 0 &&
+		   dstats.added == 0 && dstats.removed == 0 && dstats.changed == 0 {
+			time.sleep(140 * time.Millisecond)
+			delete(diff_text, allocator)
+			diff_text, dstats, oerr = registry_observe_with_stats(reg, sm, surface_id, agent_id, .Diff, MAX_NODES, allocator)
+		}
 	}
 	if len(oerr) > 0 && len(report.error_msg) == 0 {
 		report.error_msg = strings.clone(oerr, allocator)

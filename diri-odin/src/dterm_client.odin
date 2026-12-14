@@ -9,6 +9,7 @@ package diri
 // When the connection drops (daemon upgrade or restart) the pane reconnects and takes a fresh
 // snapshot; it never ends the terminal. Closing a row ends it; quitting the app doesn't.
 
+import "core:crypto"
 import "core:encoding/json"
 import "core:fmt"
 import "core:os"
@@ -30,10 +31,7 @@ dterm_client_set_daemon_sock :: proc(daemon_sock: string) {
 
 dterm_new_id :: proc(buf: []u8) -> string {
 	b: [8]u8
-	if f, err := os.open("/dev/urandom"); err == nil {
-		_, _ = os.read(f, b[:])
-		os.close(f)
-	}
+	crypto.rand_bytes(b[:]) // the system's random source; Windows has no /dev/urandom
 	return fmt.bprintf(buf, "dt%02x%02x%02x%02x%02x%02x%02x%02x", b[0], b[1], b[2], b[3], b[4], b[5], b[6], b[7])
 }
 

@@ -1391,6 +1391,29 @@ int32_t cua_hal_capture_window_ocr(uint32_t window_id, int32_t max_w, int32_t ma
     return cua_hal_capture_window_ocr_region(window_id, max_w, max_h, 0.0f, 0.0f, 1.0f, 1.0f, out, cap);
 }
 
+int32_t cua_hal_capture_window_ocr_region_fast(uint32_t window_id, int32_t max_w, int32_t max_h, float crop_x, float crop_y, float crop_w, float crop_h, CuaRawNode *out, int32_t cap) {
+    return cua_hal_capture_window_ocr_region(window_id, max_w, max_h, crop_x, crop_y, crop_w, crop_h, out, cap);
+}
+
+int32_t cua_hal_capture_window_jpeg_region(
+    uint32_t window_id, int32_t max_dim, int32_t quality,
+    float crop_x, float crop_y, float crop_w, float crop_h, bool trim_canvas,
+    const CuaSomBox *som_boxes, int32_t som_count, uint8_t **out_bytes, int32_t *out_w, int32_t *out_h
+) {
+    (void)crop_x; (void)crop_y; (void)crop_w; (void)crop_h; (void)trim_canvas;
+    return cua_hal_capture_window_jpeg(window_id, max_dim, quality, som_boxes, som_count, out_bytes, out_w, out_h);
+}
+
+bool cua_hal_get_mirror_phone_rect(uint32_t window_id, float *out_x, float *out_y, float *out_w, float *out_h) {
+    (void)window_id; (void)out_x; (void)out_y; (void)out_w; (void)out_h;
+    return false;
+}
+
+uint64_t cua_hal_window_frame_hash(uint32_t window_id, float crop_x, float crop_y, float crop_w, float crop_h) {
+    (void)window_id; (void)crop_x; (void)crop_y; (void)crop_w; (void)crop_h;
+    return 0;
+}
+
 void cua_hal_warm_ocr_async(void) {}
 
 void cua_hal_free_bytes(uint8_t *ptr) {
@@ -1769,6 +1792,11 @@ bool cua_hal_post_drag_ex(int32_t pid, uint32_t window_id, float x0, float y0, f
 }
 
 bool cua_hal_post_swipe(int32_t pid, uint32_t window_id, float x0, float y0, float x1, float y1, uint16_t duration_ms) {
+    return cua_hal_post_drag(pid, window_id, x0, y0, x1, y1, duration_ms);
+}
+
+bool cua_hal_post_swipe_ex(int32_t pid, uint32_t window_id, float x0, float y0, float x1, float y1, uint16_t duration_ms, bool inertia) {
+    (void)inertia;
     return cua_hal_post_drag(pid, window_id, x0, y0, x1, y1, duration_ms);
 }
 

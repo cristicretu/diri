@@ -56,3 +56,36 @@ test_session_project_by_folder :: proc(t: ^testing.T) {
 	daemon_handle_client_line(&d, -1, fmt.tprintf(`{{"op":"open_session","kind":"chat","group_idx":-1,"project_from_cwd":true,"cwd":"%s/GitHub/pfa","title":"pfa-dashboard"}}`, root))
 	testing.expect(t, d.state.threads[0].group_idx == pfa && d.state.threads[0].named && d.state.threads[0].title == "pfa-dashboard")
 }
+
+@(test)
+test_session_project_windows_paths :: proc(t: ^testing.T) {
+	when ODIN_OS == .Windows {
+		defer free_all(context.temp_allocator)
+		context.allocator = context.temp_allocator
+		home := "C:/Users/alex"
+		testing.expect(t, project_holds("C:/Users/alex/w", `C:\Users\alex\w\api`, home))
+		testing.expect(t, project_holds("C://Users//alex//w", "c:/users/alex/w/api", home), "doubled slashes and case")
+		testing.expect(t, !project_holds("C:/Users/alex/w", "C:/Users/alex/web", home))
+		testing.expect(t, !project_holds(`C:\Users\alex`, "C:/Users/alex/w", home))
+
+		wd, _ := os.get_working_directory(context.temp_allocator)
+		root := fmt.tprintf("%s/build/session-project-%d", path_clean(wd), os.get_pid())
+		defer wl_remove_tree(root)
+		_ = os.make_directory_all(fmt.tprintf("%s/GitHub/pfa/.git", root))
+		_ = os.make_directory_all(fmt.tprintf("%s/GitHub/pfa/src", root))
+		d: Daemon
+		d.listen_fd = -1
+		store_state_init(&d.state)
+		n0 := len(d.state.groups)
+		back, _ := strings.replace_all(fmt.tprintf("%s/GitHub/pfa/src", root), "/", `\`, context.temp_allocator)
+		pfa := session_project_for(&d, back)
+		if !testing.expect_value(t, pfa, n0) do return
+		testing.expect(t, path_same(d.state.groups[pfa].path, fmt.tprintf("%s/GitHub/pfa", root)), "the repo, spelled with forward slashes")
+		doubled, _ := strings.replace_all(fmt.tprintf("%s/GitHub/pfa", root), "/", "//", context.temp_allocator)
+		testing.expect_value(t, session_project_for(&d, doubled), pfa)
+		testing.expect_value(t, len(d.state.groups), n0 + 1)
+		if tmp := os.get_env("TEMP", context.temp_allocator); path_abs(tmp) {
+			testing.expect_value(t, session_project_for(&d, tmp), -1)
+		}
+	}
+}

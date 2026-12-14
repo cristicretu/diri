@@ -146,8 +146,12 @@ foreign cua_shims {
 
 	cua_hal_capture_window_ocr        :: proc(window_id: u32, max_w, max_h: i32, out: ^Cua_Raw_Node, cap: i32) -> i32 ---
 	cua_hal_capture_window_ocr_region :: proc(window_id: u32, max_w, max_h: i32, crop_x, crop_y, crop_w, crop_h: f32, out: ^Cua_Raw_Node, cap: i32) -> i32 ---
+	cua_hal_capture_window_ocr_region_fast :: proc(window_id: u32, max_w, max_h: i32, crop_x, crop_y, crop_w, crop_h: f32, out: ^Cua_Raw_Node, cap: i32) -> i32 ---
 	cua_hal_warm_ocr_async            :: proc() ---
+	cua_hal_window_frame_hash         :: proc(window_id: u32, crop_x, crop_y, crop_w, crop_h: f32) -> u64 ---
 	cua_hal_capture_window_jpeg    :: proc(window_id: u32, max_dim, quality: i32, som_boxes: [^]Cua_Som_Box, som_count: i32, out_bytes: ^[^]u8, out_w, out_h: ^i32) -> i32 ---
+	cua_hal_capture_window_jpeg_region :: proc(window_id: u32, max_dim, quality: i32, crop_x, crop_y, crop_w, crop_h: f32, trim_canvas: bool, som_boxes: [^]Cua_Som_Box, som_count: i32, out_bytes: ^[^]u8, out_w, out_h: ^i32) -> i32 ---
+	cua_hal_get_mirror_phone_rect  :: proc(window_id: u32, out_x, out_y, out_w, out_h: ^f32) -> bool ---
 	cua_hal_free_bytes             :: proc(ptr: [^]u8) ---
 	cua_hal_clipboard_read         :: proc(out_text: ^[^]u8, out_html: ^[^]u8, out_html_len: ^i32) -> i32 ---
 	cua_hal_clipboard_write        :: proc(utf8_text: cstring) -> bool ---
@@ -164,6 +168,7 @@ foreign cua_shims {
 	cua_hal_post_text              :: proc(pid: i32, utf8_text: cstring) -> bool ---
 	cua_hal_post_text_ex           :: proc(pid: i32, window_id: u32, utf8_text: cstring, physical_keycode_only: bool, method_out: [^]u8, method_cap: i32) -> bool ---
 	cua_hal_post_swipe             :: proc(pid: i32, window_id: u32, x0, y0, x1, y1: f32, duration_ms: u16) -> bool ---
+	cua_hal_post_swipe_ex          :: proc(pid: i32, window_id: u32, x0, y0, x1, y1: f32, duration_ms: u16, inertia: bool) -> bool ---
 	cua_hal_post_drag              :: proc(pid: i32, window_id: u32, x0, y0, x1, y1: f32, duration_ms: u16) -> bool ---
 	cua_hal_post_drag_ex           :: proc(pid: i32, window_id: u32, x0, y0, x1, y1: f32, duration_ms: u16, mods: u32) -> bool ---
 
@@ -572,7 +577,14 @@ registry_capture_screenshot :: proc(
 				}
 			}
 		}
-		n = cua_hal_capture_window_jpeg(info.window_id, i32(max_dim), 68, som_n > 0 ? &som_boxes[0] : nil, som_n, &raw_ptr, &w, &h)
+		if info.kind == .Iphone_Mirror {
+			// Crop Device Hub / iPhone Mirroring screenshots tightly to the phone bezel (stripping
+			// sidebar + dark canvas padding) for sharper creator profile/post inspection in fewer tokens.
+			cx, cy, cw, ch, _ := iphone_mirror_resolve_layout(info, .Tree, context.temp_allocator)
+			n = cua_hal_capture_window_jpeg_region(info.window_id, i32(max_dim), 72, cx, cy, cw, ch, true, som_n > 0 ? &som_boxes[0] : nil, som_n, &raw_ptr, &w, &h)
+		} else {
+			n = cua_hal_capture_window_jpeg(info.window_id, i32(max_dim), 68, som_n > 0 ? &som_boxes[0] : nil, som_n, &raw_ptr, &w, &h)
+		}
 	} else {
 		return "", "", "screenshot is not supported for this surface"
 	}
@@ -665,7 +677,7 @@ registry_observe_with_stats :: proc(
 		// Device Hub's empty dark canvas margin before Vision OCR so small bio handles/emails
 		// read crisply while keeping the OCR bitmap compact and fast.
 		ocr_cnt := cua_hal_capture_window_ocr_region(info.window_id, 2200, 2000, cx, cy, cw, ch, &ocr_buf[0], MAX_NODES)
-		ocr_nodes := raw_nodes_to_ui(ocr_buf[:ocr_cnt], context.temp_allocator)
+		ocr_nodes := mirror_filter_soft_keyboard(raw_nodes_to_ui(ocr_buf[:ocr_cnt], context.temp_allocator), context.temp_allocator)
 		if len(chrome) > 0 && mode != .Vision {
 			trace_delivery("mirror_hybrid_ocr", false)
 			merged := make([dynamic]Ui_Node, 0, min(len(ocr_nodes) + len(chrome), MAX_NODES), context.temp_allocator)
@@ -779,13 +791,48 @@ registry_exec_action :: proc(
 	switch a in act {
 	case Act_Click:
 		mkind = .Click
-		if a.ref > 0 || len(a.role) > 0 || len(a.name) > 0 {
+		if len(a.prompt) > 0 && (info.kind == .Desktop_Window || info.kind == .Iphone_Mirror) {
+			if rx, ry, rok := reflex_sidecar_locate(info.window_id, info.pid, a.prompt); rok {
+				tx, ty = rx, ry
+				mlabel = a.prompt
+			} else if a.ref > 0 || len(a.role) > 0 || len(a.name) > 0 {
+				n, rerr := resolve_target_node(snap, a.ref, a.role, a.name, a.nth)
+				if len(rerr) > 0 do return false, rerr
+				target_node = n
+				tx, ty = rect_center(n.bounds)
+				trect = n.bounds
+				mlabel = n.label
+			} else {
+				return false, "visual prompt target not found (install Reflex in Settings > Computer use on Apple Silicon)"
+			}
+		} else if a.ref > 0 || len(a.role) > 0 || len(a.name) > 0 {
 			n, rerr := resolve_target_node(snap, a.ref, a.role, a.name, a.nth)
-			if len(rerr) > 0 do return false, rerr
+			if len(rerr) > 0 {
+				// Optional Apple Silicon Reflex fallback when AX/OCR snapshot misses a pixel-only
+				// label or icon: try live 120 Hz Vision ANE OCR first, then CoreML ANE grounding.
+				// Zero effect on Windows, Linux, Intel Mac, or Apple Silicon Macs without diri-reflex.
+				if a.ref == 0 && len(a.name) > 0 && (info.kind == .Desktop_Window || info.kind == .Iphone_Mirror) {
+					if rx, ry, rok := reflex_sidecar_ocr_locate(info.window_id, info.pid, a.name); rok {
+						tx, ty = rx, ry
+						mlabel = a.name
+						break
+					}
+					if len(a.role) == 0 {
+						if rx, ry, rok := reflex_sidecar_locate(info.window_id, info.pid, a.name); rok {
+							tx, ty = rx, ry
+							mlabel = a.name
+							break
+						}
+					}
+				}
+				return false, rerr
+			}
 			target_node = n
 			tx, ty = rect_center(n.bounds)
 			trect = n.bounds
 			mlabel = n.label
+		} else if info.kind == .Iphone_Mirror && a.phone_coords {
+			tx, ty = iphone_mirror_map_phone_point(info, a.x, a.y)
 		} else {
 			tx, ty = a.x, a.y
 		}
@@ -793,7 +840,21 @@ registry_exec_action :: proc(
 		mkind = .Fill
 		if a.ref > 0 || len(a.role) > 0 || len(a.name) > 0 {
 			n, rerr := resolve_target_node(snap, a.ref, a.role, a.name, a.nth)
-			if len(rerr) > 0 do return false, rerr
+			if len(rerr) > 0 {
+				if a.ref == 0 && len(a.name) > 0 && (info.kind == .Desktop_Window || info.kind == .Iphone_Mirror) {
+					if rx, ry, rok := reflex_sidecar_ocr_locate(info.window_id, info.pid, a.name); rok {
+						tx, ty = rx, ry
+						mlabel = a.name
+						break
+					}
+					if rx, ry, rok := reflex_sidecar_locate(info.window_id, info.pid, a.name); rok {
+						tx, ty = rx, ry
+						mlabel = a.name
+						break
+					}
+				}
+				return false, rerr
+			}
 			target_node = n
 			tx, ty = rect_center(n.bounds)
 			trect = n.bounds
@@ -842,6 +903,67 @@ registry_exec_action :: proc(
 		}
 	case Act_Scroll_To:
 		mkind = .Scroll
+		if info.kind == .Iphone_Mirror && len(a.name) > 0 {
+			// Auto-scroll mirrored iPhone lists (e.g. TikTok Usuarios) until `name` (or | alternatives)
+			// appears in OCR so 50-creator skill batches work smoothly across scrolled pages.
+			if snap != nil {
+				if _, ok_now := snapshot_find_semantic(snap, "", a.name, 0); ok_now {
+					return true, ""
+				}
+			}
+			cx, cy, cw, ch, chrome := iphone_mirror_resolve_layout(info, .Tree, context.temp_allocator)
+			// Before scrolling away, verify the current screen once with Accurate OCR in case
+			// the previous Fast OCR snapshot misread a glyph (e.g. "1" vs "l" in a handle) or
+			// captured right before a row settled. Zero cost when Fast OCR already matched above!
+			{
+				acc_buf: [MAX_NODES]Cua_Raw_Node
+				acc_cnt := cua_hal_capture_window_ocr_region(info.window_id, 2200, 2000, cx, cy, cw, ch, &acc_buf[0], MAX_NODES)
+				if acc_cnt > 0 {
+					filtered := mirror_filter_soft_keyboard(raw_nodes_to_ui(acc_buf[:acc_cnt], context.temp_allocator), context.temp_allocator)
+					tmp_snap: Ui_Snapshot
+					tmp_snap.nodes = filtered
+					if _, found_now := snapshot_find_semantic(&tmp_snap, "", a.name, 0); found_now {
+						mirror_commit_ocr_nodes(sess, info, filtered, chrome)
+						return true, ""
+					}
+				}
+			}
+			max_tries := a.max_scrolls > 0 ? min(a.max_scrolls, 12) : 5
+			use_reflex_scroll_ocr := reflex_sidecar_ready_for_wait() && reflex_sidecar_session_open(info.window_id, info.pid)
+			for _ in 0 ..< max_tries {
+				x0, y0, x1, y1 := iphone_mirror_scroll_coords(snap, info.app_or_url, nil, 0, 0, 0, 420)
+				_ = cua_hal_post_swipe_ex(info.pid, info.window_id, x0, y0, x1, y1, 240, false)
+				time.sleep(200 * time.Millisecond)
+				raw_ui: []Ui_Node
+				got_ui := false
+				if use_reflex_scroll_ocr {
+					if rnodes, rok := reflex_sidecar_ocr_nodes(info.window_id, info.pid, cx, cy, cw, ch, false, MAX_NODES, context.temp_allocator); rok {
+						raw_ui = rnodes
+						got_ui = len(rnodes) > 0
+					} else {
+						use_reflex_scroll_ocr = false
+					}
+				}
+				if !got_ui {
+					ocr_buf: [MAX_NODES]Cua_Raw_Node
+					ocr_cnt := cua_hal_capture_window_ocr_region_fast(info.window_id, 2200, 2000, cx, cy, cw, ch, &ocr_buf[0], MAX_NODES)
+					if ocr_cnt > 0 {
+						raw_ui = raw_nodes_to_ui(ocr_buf[:ocr_cnt], context.temp_allocator)
+						got_ui = true
+					}
+				}
+				if got_ui {
+					filtered := mirror_filter_soft_keyboard(raw_ui, context.temp_allocator)
+					tmp_snap: Ui_Snapshot
+					tmp_snap.nodes = filtered
+					if _, found_n := snapshot_find_semantic(&tmp_snap, "", a.name, 0); found_n {
+						mirror_commit_ocr_nodes(sess, info, filtered, chrome)
+						return true, ""
+					}
+				}
+			}
+			return false, fmt.tprintf("%q not found after %d scrolls", a.name, max_tries)
+		}
 		if a.ref > 0 {
 			if n, nok := snapshot_find_ref(snap, a.ref); nok {
 				target_node = n
@@ -853,32 +975,84 @@ registry_exec_action :: proc(
 		}
 	case Act_Swipe:
 		mkind = .Swipe
-		tx, ty = a.x1, a.y1
+		sa := a
+		if info.kind == .Iphone_Mirror && sa.phone_coords {
+			sa.x0, sa.y0 = iphone_mirror_map_phone_point(info, sa.x0, sa.y0)
+			sa.x1, sa.y1 = iphone_mirror_map_phone_point(info, sa.x1, sa.y1)
+			sa.phone_coords = false
+			resolved_act = sa
+		}
+		tx, ty = sa.x1, sa.y1
 	case Act_Drag:
 		mkind = .Drag
 		da := a
 		vw := info.viewport_w > 1 ? info.viewport_w : f32(1280)
 		vh := info.viewport_h > 1 ? info.viewport_h : f32(800)
-		if da.from_ref > 0 || len(da.from_name) > 0 || len(da.from_role) > 0 {
+		if len(da.from_prompt) > 0 && (info.kind == .Desktop_Window || info.kind == .Iphone_Mirror) {
+			if rx, ry, rok := reflex_sidecar_locate(info.window_id, info.pid, da.from_prompt); rok {
+				da.x0, da.y0 = rx, ry
+			} else {
+				return false, "visual drag source not found (install Reflex in Settings > Computer use on Apple Silicon)"
+			}
+		} else if da.from_ref > 0 || len(da.from_name) > 0 || len(da.from_role) > 0 {
 			n0, e0 := resolve_target_node(snap, da.from_ref, da.from_role, da.from_name, 0)
-			if len(e0) > 0 do return false, e0
-			cx, cy := rect_center(n0.bounds)
-			ix := min(f32(4.0) / vw, n0.bounds.w * 0.25)
-			iy := min(f32(4.0) / vh, n0.bounds.h * 0.25)
-			switch strings.to_lower(strings.trim_space(da.from_edge), context.temp_allocator) {
-			case "top":    da.x0, da.y0 = cx, n0.bounds.y + iy
-			case "bottom": da.x0, da.y0 = cx, n0.bounds.y + n0.bounds.h - iy
-			case "left":   da.x0, da.y0 = n0.bounds.x + ix, cy
-			case "right":  da.x0, da.y0 = n0.bounds.x + n0.bounds.w - ix, cy
-			case:          da.x0, da.y0 = cx, cy
+			if len(e0) > 0 {
+				resolved_vis := false
+				if da.from_ref == 0 && len(da.from_name) > 0 && (info.kind == .Desktop_Window || info.kind == .Iphone_Mirror) {
+					if rx, ry, rok := reflex_sidecar_ocr_locate(info.window_id, info.pid, da.from_name); rok {
+						da.x0, da.y0 = rx, ry
+						resolved_vis = true
+					} else if len(da.from_role) == 0 {
+						if ax, ay, aok := reflex_sidecar_locate(info.window_id, info.pid, da.from_name); aok {
+							da.x0, da.y0 = ax, ay
+							resolved_vis = true
+						}
+					}
+				}
+				if !resolved_vis do return false, e0
+			} else {
+				cx, cy := rect_center(n0.bounds)
+				ix := min(f32(4.0) / vw, n0.bounds.w * 0.25)
+				iy := min(f32(4.0) / vh, n0.bounds.h * 0.25)
+				switch strings.to_lower(strings.trim_space(da.from_edge), context.temp_allocator) {
+				case "top":    da.x0, da.y0 = cx, n0.bounds.y + iy
+				case "bottom": da.x0, da.y0 = cx, n0.bounds.y + n0.bounds.h - iy
+				case "left":   da.x0, da.y0 = n0.bounds.x + ix, cy
+				case "right":  da.x0, da.y0 = n0.bounds.x + n0.bounds.w - ix, cy
+				case:          da.x0, da.y0 = cx, cy
+				}
 			}
 		}
-		if da.to_ref > 0 || len(da.to_name) > 0 || len(da.to_role) > 0 {
+		if len(da.to_prompt) > 0 && (info.kind == .Desktop_Window || info.kind == .Iphone_Mirror) {
+			if rx, ry, rok := reflex_sidecar_locate(info.window_id, info.pid, da.to_prompt); rok {
+				da.x1, da.y1 = rx, ry
+				mlabel = da.to_prompt
+			} else {
+				return false, "visual drag destination not found (install Reflex in Settings > Computer use on Apple Silicon)"
+			}
+		} else if da.to_ref > 0 || len(da.to_name) > 0 || len(da.to_role) > 0 {
 			n1, e1 := resolve_target_node(snap, da.to_ref, da.to_role, da.to_name, 0)
-			if len(e1) > 0 do return false, e1
-			da.x1, da.y1 = rect_center(n1.bounds)
-			trect = n1.bounds
-			mlabel = n1.label
+			if len(e1) > 0 {
+				resolved_vis := false
+				if da.to_ref == 0 && len(da.to_name) > 0 && (info.kind == .Desktop_Window || info.kind == .Iphone_Mirror) {
+					if rx, ry, rok := reflex_sidecar_ocr_locate(info.window_id, info.pid, da.to_name); rok {
+						da.x1, da.y1 = rx, ry
+						mlabel = da.to_name
+						resolved_vis = true
+					} else if len(da.to_role) == 0 {
+						if ax, ay, aok := reflex_sidecar_locate(info.window_id, info.pid, da.to_name); aok {
+							da.x1, da.y1 = ax, ay
+							mlabel = da.to_name
+							resolved_vis = true
+						}
+					}
+				}
+				if !resolved_vis do return false, e1
+			} else {
+				da.x1, da.y1 = rect_center(n1.bounds)
+				trect = n1.bounds
+				mlabel = n1.label
+			}
 		} else if da.has_delta {
 			da.x1 = clamp(da.x0 + da.dx / vw, f32(0.0), f32(1.0))
 			da.y1 = clamp(da.y0 + da.dy / vh, f32(0.0), f32(1.0))
@@ -892,6 +1066,100 @@ registry_exec_action :: proc(
 			alts := strings.split(a.text, "|", context.temp_allocator)
 			limit := a.timeout_ms > 80 ? int(a.timeout_ms) : 5000
 			start := time.tick_now()
+			if info.kind == .Iphone_Mirror {
+				// Fast Vision OCR polling (~25-35ms) with <0.3ms pixel-delta fast-skip on unchanged
+				// frames. Once matched, commit the matched OCR nodes + chrome directly (skipping a
+				// redundant 140ms Accurate re-OCR!).
+				cx, cy, cw, ch, chrome := iphone_mirror_resolve_layout(info, .Tree, context.temp_allocator)
+				last_hash: u64 = 0
+				polls := 0
+				use_reflex_wait := reflex_sidecar_ready_for_wait() && reflex_sidecar_session_open(info.window_id, info.pid)
+				use_reflex_ocr := use_reflex_wait
+				for int(time.duration_milliseconds(time.tick_since(start))) < limit {
+					if !use_reflex_wait {
+						fh := cua_hal_window_frame_hash(info.window_id, cx, cy, cw, ch)
+						if polls > 0 && fh != 0 && fh == last_hash {
+							time.sleep(25 * time.Millisecond)
+							continue
+						}
+						last_hash = fh
+					}
+					polls += 1
+					raw_ui: []Ui_Node
+					got_reflex_nodes := false
+					if use_reflex_ocr {
+						if rnodes, rok := reflex_sidecar_ocr_nodes(info.window_id, info.pid, cx, cy, cw, ch, false, MAX_NODES, context.temp_allocator); rok {
+							raw_ui = rnodes
+							got_reflex_nodes = true
+						} else {
+							// Gracefully downgrade if daemon is v0.1.0 (no reflex.ocr_nodes RPC).
+							use_reflex_ocr = false
+						}
+					}
+					ocr_buf: [MAX_NODES]Cua_Raw_Node
+					ocr_cnt: i32 = 0
+					if !got_reflex_nodes {
+						ocr_cnt = cua_hal_capture_window_ocr_region_fast(info.window_id, 2200, 2000, cx, cy, cw, ch, &ocr_buf[0], MAX_NODES)
+					}
+					matched := false
+					if got_reflex_nodes {
+						for nd in raw_ui {
+							low_lbl := strings.to_lower(nd.label, context.temp_allocator)
+							for alt in alts {
+								w := strings.to_lower(strings.trim_space(alt), context.temp_allocator)
+								if len(w) > 0 && strings.contains(low_lbl, w) {
+									matched = true
+									break
+								}
+							}
+							if matched do break
+						}
+					} else {
+						for i in 0 ..< int(ocr_cnt) {
+							low_lbl := strings.to_lower(cstr_buf_to_string(ocr_buf[i].label[:]), context.temp_allocator)
+							for alt in alts {
+								w := strings.to_lower(strings.trim_space(alt), context.temp_allocator)
+								if len(w) > 0 && strings.contains(low_lbl, w) {
+									matched = true
+									break
+								}
+							}
+							if matched do break
+						}
+					}
+					if matched {
+						// When the text just appeared during an iOS UINavigationController push/pop
+						// transition (polls > 1), wait one brief 120ms beat and re-capture Fast OCR (~20-30ms)
+						// so buttons & visual Composer/nav icons are at their final resting coordinates.
+						if polls > 1 {
+							time.sleep(120 * time.Millisecond)
+							if got_reflex_nodes {
+								if snodes, sok := reflex_sidecar_ocr_nodes(info.window_id, info.pid, cx, cy, cw, ch, false, MAX_NODES, context.temp_allocator); sok && len(snodes) > 0 {
+									raw_ui = snodes
+								}
+							} else {
+								settled_cnt := cua_hal_capture_window_ocr_region_fast(info.window_id, 2200, 2000, cx, cy, cw, ch, &ocr_buf[0], MAX_NODES)
+								if settled_cnt > 0 do ocr_cnt = settled_cnt
+							}
+						}
+						if !got_reflex_nodes {
+							raw_ui = raw_nodes_to_ui(ocr_buf[:ocr_cnt], context.temp_allocator)
+						}
+						filtered := mirror_filter_soft_keyboard(raw_ui, context.temp_allocator)
+						mirror_commit_ocr_nodes(sess, info, filtered, chrome)
+						return true, ""
+					}
+					if use_reflex_wait {
+						rem := limit - int(time.duration_milliseconds(time.tick_since(start)))
+						if rem <= 0 do break
+						_, _ = reflex_sidecar_wait_change(info.window_id, info.pid, cx, cy, cw, ch, 0.015, min(rem, 350))
+					} else {
+						time.sleep(25 * time.Millisecond)
+					}
+				}
+				return false, fmt.tprintf("%q did not appear within %d ms", a.text, limit)
+			}
+			use_desk_reflex := info.kind == .Desktop_Window && reflex_sidecar_ready_for_wait() && reflex_sidecar_session_open(info.window_id, info.pid)
 			for int(time.duration_milliseconds(time.tick_since(start))) < limit {
 				txt, oerr := registry_observe(reg, sm, sess.surface_id, sess.agent_id, .Tree, MAX_NODES, context.temp_allocator)
 				if len(oerr) == 0 {
@@ -903,17 +1171,29 @@ registry_exec_action :: proc(
 						}
 					}
 				}
-				time.sleep(60 * time.Millisecond)
+				if use_desk_reflex {
+					rem := limit - int(time.duration_milliseconds(time.tick_since(start)))
+					if rem <= 0 do break
+					_, _ = reflex_sidecar_wait_change(info.window_id, info.pid, 0, 0, 1, 1, 0.012, min(rem, 250))
+				} else {
+					time.sleep(60 * time.Millisecond)
+				}
 			}
 			return false, fmt.tprintf("%q did not appear within %d ms", a.text, limit)
 		}
 		time.sleep(time.Duration(min(int(a.timeout_ms), 10_000)) * time.Millisecond)
 		return true, ""
 	case Act_Goto:
-		if info.kind == .Iphone_Mirror && strings.equal_fold(strings.trim_space(a.url), "back") {
-			mkind = .Drag
+		if info.kind == .Iphone_Mirror {
+			u := strings.trim_space(a.url)
+			if strings.equal_fold(u, "back") || strings.equal_fold(u, "home") ||
+			   strings.has_prefix(u, "app:") || strings.has_prefix(u, "http://") || strings.has_prefix(u, "https://") {
+				mkind = .Move
+			} else {
+				return false, "on iPhone Mirroring, goto supports \"back\", \"home\", \"app:<Name>\", or http(s):// URLs"
+			}
 		} else if info.kind != .Browser_Tab {
-			return false, "goto works in browser tabs (or op:\"back\" on iPhone Mirroring)"
+			return false, "goto works in browser tabs (or back/home/app:/url on iPhone Mirroring)"
 		}
 	case Act_Upload:
 		if info.kind != .Browser_Tab && info.kind != .Desktop_Window && info.kind != .Mock_Surface do return false, "upload applies to browser tabs and desktop file dialogs"
@@ -1040,7 +1320,11 @@ iphone_mirror_resolve_layout :: proc(
 			same_size := abs(e.vw - info.viewport_w) < 2.0 && abs(e.vh - info.viewport_h) < 2.0
 			if same_size {
 				stale_idx = i
-				if time.diff(e.cached_at, now) < 60 * time.Second {
+				// Keep a verified sidebar-cropped layout sticky for 5 minutes while window
+				// geometry stays unchanged so transient/partial AX walks on mostly-white iOS
+				// screens never leak Device Hub's left sidebar into OCR.
+				ttl := e.cx > 0.05 ? 300 * time.Second : 60 * time.Second
+				if time.diff(e.cached_at, now) < ttl {
 					return e.cx, e.cy, e.cw, e.ch, mode == .Vision ? nil : mirror_layout_copy_chrome(e, allocator)
 				}
 			}
@@ -1062,6 +1346,7 @@ iphone_mirror_resolve_layout :: proc(
 	if len(ax_nodes) == 0 && mode != .Vision {
 		if stale_idx >= 0 {
 			e := &g_mirror_layout_cache[stale_idx]
+			e.cached_at = now
 			return e.cx, e.cy, e.cw, e.ch, mirror_layout_copy_chrome(e, allocator)
 		}
 		if strings.equal_fold(info.app_or_url, "Device Hub") && info.viewport_w > info.viewport_h * 0.85 {
@@ -1071,6 +1356,16 @@ iphone_mirror_resolve_layout :: proc(
 	}
 
 	cx, cy, cw, ch, kept := iphone_mirror_canvas_and_chrome(info.app_or_url, ax_nodes, allocator)
+	// Never downgrade a previously valid sidebar-cropped Device Hub layout to full-window on a
+	// partial AX refresh, and enforce the conservative sidebar crop on wide Device Hub windows.
+	if strings.equal_fold(info.app_or_url, "Device Hub") && info.viewport_w > info.viewport_h * 0.85 && cx < 0.05 && cw > 0.95 {
+		if stale_idx >= 0 && g_mirror_layout_cache[stale_idx].cx > 0.05 {
+			e := &g_mirror_layout_cache[stale_idx]
+			e.cached_at = now
+			return e.cx, e.cy, e.cw, e.ch, mode == .Vision ? nil : mirror_layout_copy_chrome(e, allocator)
+		}
+		cx, cy, cw, ch = 0.225, 0.062, 0.775, 0.883
+	}
 	if len(ax_nodes) > 0 && info.window_id != 0 {
 		slot := stale_idx
 		if slot < 0 {
@@ -1101,6 +1396,61 @@ iphone_mirror_resolve_layout :: proc(
 		}
 	}
 	return cx, cy, cw, ch, kept
+}
+
+// Strips iOS on-screen QWERTY soft-keyboard keycaps when visible in the bottom ~38% of a
+// mirrored iPhone frame (>=10 single-letter OCR boxes in y >= 0.62) so snapshots stay clean
+// and semantic clicks never accidentally hit a keyboard key.
+mirror_filter_soft_keyboard :: proc(nodes: []Ui_Node, allocator := context.temp_allocator) -> []Ui_Node {
+	if len(nodes) < 12 do return nodes
+	single_cnt := 0
+	kb_top: f32 = 1.0
+	for n in nodes {
+		if !(.Ocr_Derived in n.flags) || n.role == .Text_Field do continue
+		if n.bounds.y < 0.62 do continue
+		lbl := strings.trim_space(n.label)
+		if len(lbl) == 1 && ((lbl[0] >= 'a' && lbl[0] <= 'z') || (lbl[0] >= 'A' && lbl[0] <= 'Z')) {
+			single_cnt += 1
+			if n.bounds.y < kb_top do kb_top = n.bounds.y
+		}
+	}
+	if single_cnt < 10 do return nodes
+	cutoff := kb_top - 0.015
+	out := make([dynamic]Ui_Node, 0, len(nodes), allocator)
+	for n in nodes {
+		if (.Ocr_Derived in n.flags) && n.role != .Text_Field && n.bounds.y >= cutoff {
+			continue
+		}
+		append(&out, n)
+	}
+	return out[:]
+}
+
+@(private = "file")
+mirror_commit_ocr_nodes :: proc(sess: ^Agent_Session, info: Surface_Info, ocr_nodes: []Ui_Node, chrome: []Ui_Node) {
+	if len(chrome) > 0 {
+		merged := make([dynamic]Ui_Node, 0, min(len(ocr_nodes) + len(chrome), MAX_NODES), context.temp_allocator)
+		for n in ocr_nodes do append(&merged, n)
+		for n in chrome {
+			if len(merged) >= MAX_NODES do break
+			append(&merged, n)
+		}
+		_, _ = session_commit_snapshot(sess, info.kind, info.title, info.app_or_url, merged[:], MAX_NODES)
+	} else {
+		_, _ = session_commit_snapshot(sess, info.kind, info.title, info.app_or_url, ocr_nodes, MAX_NODES)
+	}
+}
+
+// Maps phone-relative 0..1 coordinates (px, py) into full Device Hub / iPhone Mirroring window
+// coordinates using the cached tight phone bezel rect so unlabeled icon taps survive zoom & resize.
+iphone_mirror_map_phone_point :: proc(info: Surface_Info, px, py: f32) -> (wx, wy: f32) {
+	rx, ry, rw, rh: f32
+	if !cua_hal_get_mirror_phone_rect(info.window_id, &rx, &ry, &rw, &rh) {
+		cx, cy, cw, ch, _ := iphone_mirror_resolve_layout(info, .Tree, context.temp_allocator)
+		rx, ry, rw, rh = cx, cy, cw, ch
+	}
+	return clamp(rx + clamp(px, f32(0.0), f32(1.0)) * rw, f32(0.01), f32(0.99)),
+	       clamp(ry + clamp(py, f32(0.0), f32(1.0)) * rh, f32(0.01), f32(0.99))
 }
 
 // Extracts the mirrored phone canvas crop rectangle (stripping Device Hub's sidebar and
@@ -1400,7 +1750,7 @@ desktop_exec_action :: proc(info: Surface_Info, snap: ^Ui_Snapshot, act: Action,
 			}
 		}
 		// Fallback: click target -> Cmd+A + Backspace (replace, never blindly append!) -> typed text.
-		if !phys_keys || target_node != nil {
+		if !phys_keys || target_node != nil || len(a.name) > 0 {
 			_ = cua_hal_post_mouse_ex(info.pid, info.window_id, tx, ty, false, false, info.is_chromium, nil, 0)
 			if phys_keys do time.sleep(120 * time.Millisecond)
 		}
@@ -1408,12 +1758,21 @@ desktop_exec_action :: proc(info: Surface_Info, snap: ^Ui_Snapshot, act: Action,
 		if phys_keys do time.sleep(18 * time.Millisecond)
 		_ = cua_hal_post_key_named(info.pid, info.window_id, "Backspace", 0, phys_keys, nil, 0)
 		if phys_keys do time.sleep(18 * time.Millisecond)
-		ok_t := len(a.text) == 0 ? true : cua_hal_post_text_ex(info.pid, info.window_id, strings.clone_to_cstring(a.text, context.temp_allocator), phys_keys, &mbuf[0], i32(len(mbuf)))
+		ok_t := true
+		used_paste := false
+		if len(a.text) > 0 {
+			ctext := strings.clone_to_cstring(a.text, context.temp_allocator)
+			if a.paste && cua_hal_paste_text(info.pid, info.window_id, ctext, phys_keys) {
+				used_paste = true
+			} else {
+				ok_t = cua_hal_post_text_ex(info.pid, info.window_id, ctext, phys_keys, &mbuf[0], i32(len(mbuf)))
+			}
+		}
 		if a.submit {
 			if phys_keys do time.sleep(20 * time.Millisecond)
 			_ = cua_hal_post_key_named(info.pid, info.window_id, "Enter", 0, phys_keys, nil, 0)
 		}
-		return ok_t, ok_t ? "" : "background typing failed", strings.clone(cstr_buf_to_string(mbuf[:]), context.temp_allocator), false
+		return ok_t, ok_t ? "" : "background typing failed", used_paste ? "clipboard_paste" : strings.clone(cstr_buf_to_string(mbuf[:]), context.temp_allocator), false
 
 	case Act_Clear:
 		if target_node != nil && !(.Ocr_Derived in target_node.flags) && target_node.native_id > 0 {
@@ -1448,7 +1807,7 @@ desktop_exec_action :: proc(info: Surface_Info, snap: ^Ui_Snapshot, act: Action,
 	case Act_Scroll:
 		if info.kind == .Iphone_Mirror {
 			x0, y0, x1, y1 := iphone_mirror_scroll_coords(snap, info.app_or_url, target_node, tx, ty, a.dx, a.dy)
-			ok_s := cua_hal_post_swipe(info.pid, info.window_id, x0, y0, x1, y1, 130)
+			ok_s := cua_hal_post_swipe_ex(info.pid, info.window_id, x0, y0, x1, y1, 240, false)
 			return ok_s, ok_s ? "" : "touch scroll failed", "skylight_touch_scroll", false
 		}
 		nid := target_node != nil ? target_node.native_id : 0
@@ -1466,37 +1825,45 @@ desktop_exec_action :: proc(info: Surface_Info, snap: ^Ui_Snapshot, act: Action,
 		return rc == CUA_ACT_OK_VERIFIED || rc == CUA_ACT_OK_UNVERIFIED, "", "skylight_hover", false
 
 	case Act_Swipe:
-		ok_s := cua_hal_post_swipe(info.pid, info.window_id, a.x0, a.y0, a.x1, a.y1, a.duration_ms)
-		return ok_s, ok_s ? "" : "swipe failed", "skylight_swipe", false
+		ok_s := cua_hal_post_swipe_ex(info.pid, info.window_id, a.x0, a.y0, a.x1, a.y1, a.duration_ms, !a.no_inertia)
+		return ok_s, ok_s ? "" : "swipe failed", a.no_inertia ? "skylight_swipe_no_inertia" : "skylight_swipe", false
 
 	case Act_Drag:
 		ok_d := cua_hal_post_drag_ex(info.pid, info.window_id, a.x0, a.y0, a.x1, a.y1, a.duration_ms, u32(a.mods))
 		return ok_d, ok_d ? "" : "drag failed", "skylight_drag", false
 
 	case Act_Goto:
+		if info.kind == .Iphone_Mirror {
+			u := strings.trim_space(a.url)
+			if strings.equal_fold(u, "home") {
+				ok_h := cua_hal_post_key_named(info.pid, info.window_id, "h", 8 /* Cmd+H */, true, nil, 0)
+				return ok_h, ok_h ? "" : "iOS home shortcut failed", "skylight_ios_home", false
+			}
+			if strings.has_prefix(u, "app:") || strings.has_prefix(u, "http://") || strings.has_prefix(u, "https://") {
+				query := strings.has_prefix(u, "app:") ? strings.trim_space(u[4:]) : u
+				if len(query) == 0 do return false, "empty app/url target for iOS Spotlight launch", "", false
+				if !cua_hal_post_key_named(info.pid, info.window_id, "Space", 8 /* Cmd+Space */, true, nil, 0) {
+					return false, "iOS Spotlight shortcut failed", "", false
+				}
+				time.sleep(280 * time.Millisecond)
+				_ = cua_hal_post_text_ex(info.pid, info.window_id, strings.clone_to_cstring(query, context.temp_allocator), true, nil, 0)
+				time.sleep(160 * time.Millisecond)
+				ok_e := cua_hal_post_key_named(info.pid, info.window_id, "Enter", 0, true, nil, 0)
+				time.sleep(380 * time.Millisecond)
+				return ok_e, ok_e ? "" : "iOS Spotlight launch failed", "skylight_ios_spotlight_open", false
+			}
+		}
 		if info.kind == .Iphone_Mirror && strings.equal_fold(strings.trim_space(a.url), "back") {
 			// 1. If OCR detected an explicit top-left "<" / "Back" / "Atrás" nav button, tap it directly (30ms, zero carousel/keyboard conflicts).
 			if snap != nil {
 				best_back: ^Ui_Node = nil
-				status_node: ^Ui_Node = nil
-				min_x: f32 = 1.0
-				max_x: f32 = 0.0
-				min_y: f32 = 1.0
-				max_y: f32 = 0.0
-				ocr_n := 0
 				for i in 0 ..< len(snap.nodes) {
 					n := &snap.nodes[i]
 					if !(.Ocr_Derived in n.flags) || n.bounds.w <= 0 || n.bounds.h <= 0 do continue
-					min_x = min(min_x, n.bounds.x)
-					max_x = max(max_x, n.bounds.x + n.bounds.w)
-					min_y = min(min_y, n.bounds.y)
-					max_y = max(max_y, n.bounds.y + n.bounds.h)
-					ocr_n += 1
 					lbl := strings.trim_space(n.label)
-					if status_node == nil && n.bounds.y < 0.28 && strings.index_byte(lbl, ':') > 0 && len(lbl) <= 12 {
-						status_node = n
-					}
-					if n.bounds.y < 0.34 && (lbl == "<" || lbl == "‹" || lbl == "←" || strings.equal_fold(lbl, "Back") || strings.equal_fold(lbl, "Atrás")) {
+					if n.bounds.y < 0.34 && (lbl == "<" || lbl == "‹" || lbl == "←" ||
+					   strings.equal_fold(lbl, "Back") || strings.equal_fold(lbl, "Atrás") ||
+					   strings.equal_fold(lbl, "top-left icon")) {
 						if best_back == nil || n.bounds.x < best_back.bounds.x {
 							best_back = n
 						}
@@ -1508,28 +1875,12 @@ desktop_exec_action :: proc(info: Surface_Info, snap: ^Ui_Snapshot, act: Action,
 					ok_t := cua_hal_post_mouse_ex(info.pid, info.window_id, bx, by, false, false, false, nil, 0)
 					return ok_t, ok_t ? "" : "back tap failed", "skylight_back_tap", false
 				}
-				// 2. Universal iOS top-left nav-bar back chevron position anchored strictly from the
-				// status bar row (clock left -> battery right), so it never shifts with page content.
-				if status_node != nil && ocr_n >= 2 {
-					sb_right := max_x
-					for i in 0 ..< len(snap.nodes) {
-						n := &snap.nodes[i]
-						if !(.Ocr_Derived in n.flags) || n.bounds.w <= 0 do continue
-						if abs(n.bounds.y - status_node.bounds.y) < 0.025 && n.bounds.x > status_node.bounds.x + 0.10 {
-							sb_right = max(sb_right, n.bounds.x + n.bounds.w)
-						}
-					}
-					sb_w := max(sb_right - status_node.bounds.x, f32(0.16))
-					bx := clamp(status_node.bounds.x - sb_w * 0.055, f32(0.02), f32(0.95))
-					by := clamp(status_node.bounds.y + sb_w * 0.215, f32(0.04), f32(0.36))
-					ok_t := cua_hal_post_mouse_ex(info.pid, info.window_id, bx, by, false, false, false, nil, 0)
-					return ok_t, ok_t ? "" : "back nav tap failed", "skylight_back_nav_tap", false
-				}
 			}
-			// 3. Fallback left-edge swipe when no status bar is visible (e.g. full-screen landscape media).
-			phone_left: f32 = strings.equal_fold(info.app_or_url, "Device Hub") ? 0.455 : 0.02
-			ok_b := cua_hal_post_swipe(info.pid, info.window_id, phone_left, 0.50, min(f32(0.95), phone_left + 0.25), 0.50, 120)
-			return ok_b, ok_b ? "" : "edge-swipe back failed", "skylight_edge_back", false
+			// 2. Phone-relative top-left nav-bar back button fallback (always hits the iOS `<`
+			// chevron cleanly inside the cached phone bezel without ever triggering a horizontal tab/carousel swipe).
+			bx, by := iphone_mirror_map_phone_point(info, 0.112, 0.118)
+			ok_b := cua_hal_post_mouse_ex(info.pid, info.window_id, bx, by, false, false, false, nil, 0)
+			return ok_b, ok_b ? "" : "phone-relative back tap failed", "skylight_back_phone_tap", false
 		}
 		return false, "goto is not supported on desktop surfaces", "", false
 

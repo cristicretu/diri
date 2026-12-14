@@ -280,8 +280,8 @@ evr_resolve_project :: proc(d: ^Daemon, raw: string) -> (group: int, cwd: string
 	expanded := q
 	if strings.has_prefix(q, "~/") do expanded = fmt.tprintf("%s/%s", os.get_env("HOME", context.temp_allocator), q[2:])
 	if path_abs(expanded) && os.is_dir(expanded) {
-		clean := strings.trim_right(expanded, "/")
-		for &g, gi in d.state.groups do if clean == g.path || strings.has_prefix(clean, fmt.tprintf("%s/", g.path)) do return gi, clean, ""
+		clean := strings.trim_right(path_clean(expanded), "/")
+		for &g, gi in d.state.groups do if project_holds(g.path, clean, "") do return gi, clean, ""
 		return -1, clean, ""
 	}
 	// "anaralabs/anara": a project whose path ends that way.

@@ -107,7 +107,7 @@ test_model_picker_frames :: proc(t: ^testing.T) {
 
 	// Hover a row, then the track: the bubble previews the level under the pointer.
 	p := popup()
-	move(p.x + 80, p.y + PICKER_PAD + PICKER_SEARCH_H + PICKER_ROW * 1.5)
+	move(p.x + 80, p.y + PICKER_PAD + PICKER_SEARCH_H + PICKER_PAD + PICKER_ROW * 1.5)
 	sc_shot("02-row-hover")
 	gif := 0
 	g :: proc(n: ^int) {sc_shot(fmt.tprintf("g-%03d", n^)); n^ += 1}

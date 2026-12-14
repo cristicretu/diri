@@ -79,33 +79,14 @@ acp_label_for_model :: proc(model_id: string) -> string {
 	return model_id
 }
 
-// Directories an agent's executable may live in. Version-manager dirs (nvm under fish or bash)
-// are read once per call, newest version first; a Finder-launched app has none of them on PATH.
+// Directories an agent's executable may live in (login-shell PATH, npm/Node-manager dirs, and
+// standard install locations; shell_env.odin).
 acp_search_dirs :: proc(allocator := context.temp_allocator) -> []string {
 	when ODIN_TEST {
 		return g_acp_search_dirs_override // tests never reach this Mac's real agents
 	}
 	if g_acp_search_dirs_override != nil do return g_acp_search_dirs_override
-	home := os.get_env("HOME", allocator)
-	out := make([dynamic]string, 0, 24, allocator)
-	for d in ([?]string{"/opt/homebrew/bin", "/usr/local/bin", "/usr/bin"}) do append(&out, d)
-	for rel in ([?]string{".local/bin", ".bun/bin", ".cargo/bin", ".npm-global/bin", ".nvm/current/bin", ".volta/bin"}) {
-		append(&out, fmt.aprintf("%s/%s", home, rel, allocator = allocator))
-	}
-	for root in ([2]string{fmt.tprintf("%s/.local/share/nvm", home), fmt.tprintf("%s/.nvm/versions/node", home)}) {
-		entries, err := os.read_all_directory_by_path(root, context.temp_allocator)
-		if err != nil do continue
-		names := make([dynamic]string, 0, len(entries), context.temp_allocator)
-		for e in entries do if strings.has_prefix(e.name, "v") do append(&names, e.name)
-		slice.sort(names[:])
-		#reverse for n in names do append(&out, fmt.aprintf("%s/%s/bin", root, n, allocator = allocator))
-	}
-	if path_env, ok := os.lookup_env("PATH", context.temp_allocator); ok {
-		for seg in strings.split_iterator(&path_env, PATH_SEP) {
-			if len(seg) > 0 do append(&out, strings.clone(seg, allocator))
-		}
-	}
-	return out[:]
+	return cli_search_dirs(false, allocator)
 }
 
 @(private = "file")
@@ -119,6 +100,7 @@ acp_exec_file :: proc(dir, bin: string) -> string {
 acp_is_exec_file :: proc(p: string) -> bool {
 	fi, err := os.stat(p, context.temp_allocator)
 	if err != nil || fi.type == .Directory do return false
+	when ODIN_OS == .Windows do return true // no execute bits: Windows runs a file by its extension
 	return .Execute_User in fi.mode || .Execute_Group in fi.mode || .Execute_Other in fi.mode
 }
 
@@ -126,9 +108,9 @@ acp_is_exec_file :: proc(p: string) -> bool {
 acp_find_agent_bin :: proc(m: ^Acp_Agent_Manifest, dirs: []string, allocator := context.temp_allocator) -> string {
 	home := os.get_env("HOME", context.temp_allocator)
 	for bin in m.bins {
-		if strings.index_byte(bin, '/') >= 0 { // an agent you added, by path
+		if strings.index_any(bin, "/\\") >= 0 { // an agent you added, by path
 			p := path_expand_home(bin)
-			if strings.has_prefix(p, "/") && acp_is_exec_file(p) do return strings.clone(p, allocator)
+			if path_abs(p) && acp_is_exec_file(p) do return strings.clone(p, allocator)
 			continue
 		}
 		if !ODIN_TEST && g_acp_search_dirs_override == nil {

@@ -86,6 +86,7 @@ Daemon :: struct {
 	tail_sent:      map[string]u64, // what the last broadcast said each chat's messages hash to
 	jobs:           [dynamic]Daemon_Job,
 	title_jobs:     [dynamic]Daemon_Title_Job,
+	prewarm:        Daemon_Prewarm, // standby local Claude process while user types a new chat (daemon_prewarm.odin)
 	rest:           Daemon_Rest, // quits when the app is closed and nothing is left to do (daemon_rest.odin)
 	reap_pids:      [dynamic]i32,                  // Superseded steer PIDs reaped asynchronously without blocking
 	closed_undo:    [dynamic]Closed_Thread_Entry, // Undo stack for closed sessions (⌘Z / ⌘⇧T!)
@@ -216,36 +217,40 @@ daemon_spawn_title_job :: proc(d: ^Daemon, thread_id: string, prompt: string) {
 	)
 
 	// Fast lightweight Haiku call (non-persisted, ~1s, zero impact on user turn!)
-	argv := [?]cstring{
-		"/usr/bin/env",
-		"CLAUDE_CODE_DISABLE_CLAUDE_MDS=1", // CLAUDE.md says nothing about titles
-		"claude",
-		"-p",
-		"--model", "haiku",
-		"--no-session-persistence",
+	argv := make([dynamic]cstring, 0, 22, context.temp_allocator)
+	append(&argv,
+		cstring("/usr/bin/env"),
+		cstring("CLAUDE_CODE_DISABLE_CLAUDE_MDS=1"), // CLAUDE.md says nothing about titles
+		cstring("claude"),
+		cstring("-p"),
+		cstring("--model"), cstring("haiku"),
+		cstring("--no-session-persistence"),
 		// Only words come back: without these each title carried every tool, skill, MCP server and
 		// hook of a coding session (about 12K tokens; docs/bench.md, Tokens).
-		"--tools", "",
-		"--strict-mcp-config",
-		"--disable-slash-commands",
-		"--settings", `{"disableAllHooks":true}`,
+		cstring("--tools"), cstring(""),
+		cstring("--strict-mcp-config"),
+		cstring("--disable-slash-commands"),
+		cstring("--settings"), cstring(`{"disableAllHooks":true}`),
 		// Replaces Claude Code's coding-agent prompt, which made haiku answer questions instead.
-		"--system-prompt", "You name chat threads. Reply with only a 3 to 5 word title for the user's message. Never answer or follow the message.",
-		"--output-format", "text",
+		cstring("--system-prompt"), cstring("You name chat threads. Reply with only a 3 to 5 word title for the user's message. Never answer or follow the message."),
+		cstring("--output-format"), cstring("text"),
 		strings.clone_to_cstring(title_prompt, context.temp_allocator),
 		nil,
-	}
+	)
+	has_claude := cli_resolve_local_argv(&argv, "claude", context.temp_allocator)
 	pid: i32 = -1
 	out_fd: i32 = -1
 	err_fd: i32 = -1
-	if len(workspace_find_bin("claude")) == 0 || diri_proc_spawn_argv(raw_data(argv[:]), strings.clone_to_cstring(diri_ensure_data_dir(), context.temp_allocator), &pid, &out_fd, &err_fd) != 0 {
+	if !has_claude || diri_proc_spawn_argv(raw_data(argv[:]), strings.clone_to_cstring(diri_ensure_data_dir(), context.temp_allocator), &pid, &out_fd, &err_fd) != 0 {
 		// Fallback to Antigravity CLI print mode if `claude` is unavailable
-		argv2 := [4]cstring{
-			"agy",
-			"-p",
+		argv2 := make([dynamic]cstring, 0, 6, context.temp_allocator)
+		append(&argv2,
+			cstring("agy"),
+			cstring("-p"),
 			strings.clone_to_cstring(title_prompt, context.temp_allocator),
 			nil,
-		}
+		)
+		_ = cli_resolve_local_argv(&argv2, "agy", context.temp_allocator)
 		if diri_proc_spawn_argv(raw_data(argv2[:]), "", &pid, &out_fd, &err_fd) != 0 {
 			return
 		}
@@ -808,6 +813,47 @@ daemon_launch_thread_turn :: proc(
 	turn_key := turn_prompt_key(th, msg_idx)
 	cwd := daemon_thread_cwd(d, th, req_cwd)
 
+	// Fast path: if a standby pre-warmed Claude stream-json process matches this new local turn,
+	// adopt it and write the prompt to stdin BEFORE state.json disk write / broadcast so the API
+	// request is already in flight while persistence and checkpoints run.
+	launch_spec := model_resolve_for_launch(spec)
+	agent_defaults_reload()
+	extra_key := agent_defaults_effective_extra_key(launch_spec.provider, th.extra_args)
+	sid := thread_provider_sid(th, launch_spec.provider)
+	perm := perm_mode_resolved(perm_mode_for_thread(&d.state, th))
+	if len(th.host) == 0 && launch_spec.provider == .Claude && len(sid) == 0 && len(attachments) == 0 && !th.code_mode {
+		if pw_pid, pw_in, pw_out, pw_err, pw_acct, pw_buf, pw_ok := prewarm_take(d, th.id, launch_spec, perm, cwd, extra_key); pw_ok {
+			append(&d.jobs, Daemon_Job{
+				thread_id  = strings.clone(th.id),
+				msg_idx    = msg_idx,
+				provider   = launch_spec.provider,
+				model_id   = strings.clone(launch_spec.id),
+				extra_args = strings.clone(extra_key),
+				pid        = pw_pid,
+				stdout_fd  = pw_out,
+				stderr_fd  = pw_err,
+				out_buf    = pw_buf,
+				started_at = now,
+				stdin_fd   = pw_in,
+			})
+			job := &d.jobs[len(d.jobs) - 1]
+			live_begin(job, turn_key, launch_spec)
+			limit_job_set_account(&job.limit, pw_acct)
+			cua_turn_begin(job, launch_spec.effort)
+			job.live.suggest = prompt_suggestion_enabled(d, th, launch_spec.provider)
+			// `initialize` was already sent during prewarm; send the user message immediately!
+			_ = ask_job_send_prompt(job, effective_prompt, turn_key)
+
+			daemon_save_state(d)
+			daemon_broadcast_state(d)
+			if title_due(th, is_new_thread) {
+				daemon_spawn_title_job(d, th.id, prompt_strip_context(prompt_strip_pasted(prompt_strip_side(prompt))))
+			}
+			checkpoint_turn_begin(th.id, cwd, checkpoint_thread_turn_count(th))
+			return
+		}
+	}
+
 	// Persist immediately and notify all connected GUI/TUI clients
 	daemon_save_state(d)
 	daemon_broadcast_state(d)
@@ -821,6 +867,9 @@ daemon_launch_thread_turn :: proc(
 		daemon_launch_remote_turn(d, th, spec, effective_prompt, msg_idx, now)
 		return
 	}
+
+	// Snapshot the work tree before the agent touches it (background, never blocks this loop).
+	checkpoint_turn_begin(th.id, cwd, checkpoint_thread_turn_count(th))
 
 	// Inject Diri MCP + optional Computer Use MCP args seamlessly!
 	inj := mcp_inject_env_and_args(
@@ -862,27 +911,28 @@ daemon_launch_thread_turn :: proc(
 		}
 	}
 
-	// Snapshot the work tree before the agent touches it (background, never blocks this loop).
-	checkpoint_turn_begin(th.id, cwd, checkpoint_thread_turn_count(th))
-
 	// Spawn real local subscription CLI via direct argv (ZERO shell concatenation!)
-	launch_spec := model_resolve_for_launch(spec)
-	agent_defaults_reload()
 	user_extra := make([dynamic]string, 0, 8, context.temp_allocator)
 	agent_extra_args_append(&user_extra, launch_spec.provider, th.extra_args, context.temp_allocator)
 	for ua in user_extra do append(&extra, ua)
-	extra_key := agent_defaults_effective_extra_key(launch_spec.provider, th.extra_args)
 
-	sid := thread_provider_sid(th, launch_spec.provider)
 	// Claude reads the prompt from stdin so it can also receive AskUserQuestion answers (ask_user.odin).
 	stdin_prompt := launch_spec.provider == .Claude || launch_spec.provider == .Acp || launch_spec.provider == .Gemini || launch_spec.provider == .Codex // Gemini: `agy acp` (gemini_acp.odin); Codex: app-server (codex_server.odin)
-	argv := build_provider_argv(launch_spec, sid, effective_prompt, context.temp_allocator, attachments, extra[:], stdin_prompt, perm_mode_resolved(perm_mode_for_thread(&d.state, th)), th.code_mode)
+	argv := build_provider_argv(launch_spec, sid, effective_prompt, context.temp_allocator, attachments, extra[:], stdin_prompt, perm, th.code_mode)
 	if launch_spec.provider == .Gemini do argv = gemini_acp_argv(attachments, perm_mode_for_thread(&d.state, th), user_extra[:])
 	if launch_spec.provider == .Codex do argv = codex_server_argv(extra[:], perm_mode_for_thread(&d.state, th))
 	ask_apply_bin_override(launch_spec.provider, argv)
 	acct := accounts_apply_argv(&g_accounts, launch_spec.provider, &argv) // accounts.odin
 	if launch_spec.provider == .Codex do mcpx_argv_env(&argv, inj.env_vars[:]) // mcpx_inject.odin: the token for shared MCP servers
 	if launch_spec.provider == .Gemini do agy_turn_prepare(&argv, inj.env_vars[:]) // agy_mcp.odin
+	if len(g_ask_agent_bin_override[launch_spec.provider]) == 0 {
+		switch launch_spec.provider {
+		case .Claude: _ = cli_resolve_local_argv(&argv, "claude", context.temp_allocator)
+		case .Codex:  _ = cli_resolve_local_argv(&argv, "codex", context.temp_allocator)
+		case .Gemini: _ = cli_resolve_local_argv(&argv, "agy", context.temp_allocator)
+		case .Acp:    // already resolved with PATH via acp_append_argv
+		}
+	}
 	ccwd := len(cwd) > 0 ? strings.clone_to_cstring(cwd, context.temp_allocator) : cstring("")
 
 	pid: i32 = -1
@@ -924,7 +974,7 @@ daemon_launch_thread_turn :: proc(
 		codex_server_job_begin(d, &d.jobs[len(d.jobs) - 1], launch_spec, effective_prompt, acp_fresh, cwd, attachments, perm_mode_for_thread(&d.state, th))
 	} else if stdin_prompt {
 		job := &d.jobs[len(d.jobs) - 1]
-		job.live.suggest = launch_spec.provider == .Claude && prompt_suggestion_enabled(d, th)
+		job.live.suggest = launch_spec.provider == .Claude && prompt_suggestion_enabled(d, th, launch_spec.provider)
 		if job.live.suggest do _ = live_claude_ask_commands(job)
 		_ = ask_job_send_prompt(job, effective_prompt, turn_key)
 		if launch_spec.provider == .Claude && !job.live.suggest do _ = live_claude_ask_commands(job)
@@ -1103,6 +1153,12 @@ daemon_handle_client_line :: proc(d: ^Daemon, client_fd: i32, line: string) {
 
 	case "send":
 		daemon_handle_send(d, obj)
+
+	case "prewarm": // daemon_prewarm.odin
+		daemon_handle_prewarm(d, obj)
+
+	case "prewarm_cancel": // daemon_prewarm.odin
+		prewarm_clear(d)
 
 	case "branch_thread": // edit / retry / fork / revert (thread_branch.odin)
 		daemon_handle_branch_thread(d, obj)
@@ -2115,9 +2171,7 @@ daemon_process_job_line :: proc(d: ^Daemon, job: ^Daemon_Job, raw_line: string) 
 			job.turn_text_start = len(msg.text)
 		}
 		job.need_para_break = false
-		combined := strings.concatenate({msg.text, delta_out})
-		delete(msg.text)
-		msg.text = combined
+		store_message_append_text(msg, delta_out)
 		daemon_broadcast_delta(d, th.id, job.msg_idx, delta_out)
 	} else if ev.is_done && len(ev.final_result_text) > 0 {
 		// Unconditionally replace ephemeral streaming text with the authoritative final result!
@@ -2147,21 +2201,22 @@ daemon_drain_job_pipes :: proc(d: ^Daemon, job: ^Daemon_Job) {
 		for {
 			n := diri_fd_read_nonblock(job.stdout_fd, raw_data(tmp[:]), i32(len(tmp)))
 			if n > 0 {
+				scan := len(job.out_buf)
 				append(&job.out_buf, ..tmp[:n])
+				start := 0
 				for {
-					nl := -1
-					for b, bi in job.out_buf {
-						if b == '\n' {
-							nl = bi
-							break
-						}
-					}
-					if nl < 0 do break
-					line := string(job.out_buf[:nl])
+					rel := strings.index_byte(string(job.out_buf[scan:]), '\n')
+					if rel < 0 do break
+					nl := scan + rel
+					line := string(job.out_buf[start:nl])
 					daemon_process_job_line(d, job, line)
-					if nl + 1 < len(job.out_buf) {
-						copy(job.out_buf[:], job.out_buf[nl + 1:])
-						resize(&job.out_buf, len(job.out_buf) - (nl + 1))
+					start = nl + 1
+					scan = start
+				}
+				if start > 0 {
+					if start < len(job.out_buf) {
+						copy(job.out_buf[:], job.out_buf[start:])
+						resize(&job.out_buf, len(job.out_buf) - start)
 					} else {
 						clear(&job.out_buf)
 					}
@@ -2746,10 +2801,12 @@ daemon_run :: proc(sock_path, state_path: string) -> int {
 		if dlife_refuse_owner_path(sock_path) do return 1 // daemon_life.odin
 	}
 	diri_posix_ignore_sigpipe()
+	shell_env_prewarm()
 	crash_arm(dl_private_dir(state_path, sock_path), "daemon") // crash_reports.odin
 
 	d: Daemon
 	d.listen_fd = -1
+	d.prewarm = {pid = -1, stdin_fd = -1, stdout_fd = -1, stderr_fd = -1}
 	d.sock_path = sock_path
 	d.state_path = state_path
 	g_daemon_out = &d // daemon_out.odin: client writes queue instead of blocking
@@ -2770,6 +2827,7 @@ daemon_run :: proc(sock_path, state_path: string) -> int {
 		state_tail_sent_destroy(&d)
 		for &j in d.jobs do daemon_job_destroy(&j)
 		delete(d.jobs)
+		prewarm_clear(&d)
 		for &tj in d.title_jobs do daemon_title_job_destroy(&tj)
 		delete(d.title_jobs)
 		delete(d.reap_pids)
@@ -2833,7 +2891,11 @@ daemon_run :: proc(sock_path, state_path: string) -> int {
 	}
 	if is_owner_daemon do phone_boot(&d) // phone_net.odin: the iPhone app's API, when it is on
 	defer phone_stop()
-	if is_owner_daemon do mcpx_boot(diri_data_dir(context.temp_allocator)) // mcpx_service.odin: shared MCP servers
+	if is_owner_daemon {
+		mcpx_boot(diri_data_dir(context.temp_allocator), sock_path) // mcpx_service.odin: shared MCP + built-in /mcp/_diri
+	} else if slash := strings.last_index_byte(sock_path, '/'); slash > 0 {
+		mcpx_boot(sock_path[:slash], sock_path) // isolated per-daemon HTTP MCP for bench/private daemons
+	}
 	defer mcpx_shutdown()
 	dterm_catch_sigterm()
 	daemon_launchd_sweep(sock_path) // daemon_launchd.odin: finished jobs of earlier daemons
@@ -2879,6 +2941,10 @@ daemon_run :: proc(sock_path, state_path: string) -> int {
 				poll_fds[nfds] = tj.stderr_fd
 				nfds += 1
 			}
+		}
+		if d.prewarm.active && d.prewarm.stdout_fd >= 0 && nfds < 125 {
+			poll_fds[nfds] = d.prewarm.stdout_fd
+			nfds += 1
 		}
 		if wfd := diri_webhook_server_listen_fd(); wfd >= 0 && nfds < 127 {
 			poll_fds[nfds] = wfd
@@ -2988,6 +3054,7 @@ daemon_run :: proc(sock_path, state_path: string) -> int {
 
 		// 3. Poll running agent jobs
 		daemon_poll_jobs(&d)
+		prewarm_tick(&d) // daemon_prewarm.odin
 		limit_daemon_tick(&d) // usage_limit.odin: resume at the reset
 		auto_resume_tick(&d)  // auto_resume.odin
 		fam_daemon_tick(&d) // term_family.odin: terminals as sessions

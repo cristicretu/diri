@@ -65,8 +65,8 @@ group_draw_block_body :: proc(dl: ^Draw_List, app: ^App_State, m: ^Store_Message
 	txt, step := group_block_live_text(group_block_child(app, m))
 	if len(txt) > 0 {
 		sm_q0 := dl.count
-		bh := words_layout_or_draw_metal(dl, txt, true, x, y, w, sm, th, false, "", "", mx, my, blocked) + 8.0
-		return bh, stream_mask_apply(dl, sm_q0, m.mention.child_thread_id, -1, len(txt), true)
+		text_h := words_layout_or_draw_metal(dl, txt, true, x, y, w, sm, th, false, "", "", mx, my, blocked)
+		return text_h + 8.0, stream_mask_apply(dl, sm_q0, m.mention.child_thread_id, -1, len(txt), true, text_bottom = y + text_h)
 	}
 	group_draw_typing(dl, x, y, w, step, app.elapsed_sec, pt, th)
 	return REPLY_THINK_H + 6.0, false // the dots run in Core Animation
@@ -98,7 +98,7 @@ group_register_name_hit :: proc(app: ^App_State, m: ^Store_Message, x, content_y
 	app.reply_hit_count += 1
 }
 
-// True when `pth` shows a pending block for `child_id` (its "•••" lives there, not at the end).
+// True when `pth` has a pending reply block for `child_id` (a tagged child currently replying in `pth`).
 group_has_pending :: proc(pth: ^Store_Thread, child_id: string) -> bool {
 	for i := len(pth.messages) - 1; i >= 0; i -= 1 {
 		m := &pth.messages[i]

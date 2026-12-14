@@ -41,6 +41,7 @@ extern int32_t diri_posix_mkdir_0700(const char *path);
 extern int32_t diri_atomic_write_file(const char *path, const uint8_t *data, int32_t len);
 
 #define MAX_QUADS 16384
+#define QUAD_BUF_COUNT 3
 #define MAX_EVENTS 128
 #define ATLAS_SIZE 2048
 #define IMG_ATLAS_SIZE 4096
@@ -67,7 +68,11 @@ typedef struct {
 static id<MTLDevice> g_device = nil;
 static id<MTLCommandQueue> g_queue = nil;
 static id<MTLRenderPipelineState> g_pipeline = nil;
-static id<MTLBuffer> g_quad_buf = nil;
+static id<MTLBuffer> g_quad_bufs[QUAD_BUF_COUNT];
+static dispatch_semaphore_t g_quad_sem = nil;
+static _Atomic uint32_t g_quad_free_mask = 0;
+static os_unfair_lock g_inflight_lock = OS_UNFAIR_LOCK_INIT;
+static id<MTLCommandBuffer> g_inflight_cb[QUAD_BUF_COUNT];
 static id<MTLTexture> g_atlas_tex = nil;
 static id<MTLSamplerState> g_sampler = nil;
 static id<MTLTexture> g_img_tex = nil;
@@ -220,11 +225,52 @@ static float current_rss_mb(void) {
 typedef struct {
     uint32_t key;
     CTFontRef font;
+    CFDictionaryRef attrs;
+    bool is_color;
 } FontCacheEntry;
 
 static FontCacheEntry g_font_cache[128];
-static int g_font_cache_count = 0;
+static _Atomic int g_font_cache_count = 0;
+static os_unfair_lock g_font_cache_lock = OS_UNFAIR_LOCK_INIT;
 static char g_term_font[256] = {0};
+
+static CFDictionaryRef make_font_attrs(CTFontRef font) {
+    if (!font) return NULL;
+    // Use NSFontAttributeName so macOS applies SF Pro's exact optical tracking & ligatures.
+    const void *keys[1] = { (__bridge const void *)NSFontAttributeName };
+    const void *vals[1] = { (const void *)font };
+    return CFDictionaryCreate(
+        kCFAllocatorDefault, keys, vals, 1,
+        &kCFTypeDictionaryKeyCallBacks, &kCFTypeDictionaryValueCallBacks
+    );
+}
+
+static _Thread_local CTFontRef g_color_font_cache_f[8];
+static _Thread_local bool      g_color_font_cache_v[8];
+static _Thread_local uint32_t  g_color_font_cache_n = 0;
+static _Atomic uint32_t        g_color_font_cache_gen = 1;
+static _Thread_local uint32_t  g_color_font_cache_local_gen = 0;
+
+static void font_color_cache_clear(void) {
+    atomic_fetch_add_explicit(&g_color_font_cache_gen, 1, memory_order_release);
+}
+
+static inline bool font_is_color_cached(CTFontRef font) {
+    uint32_t gen = atomic_load_explicit(&g_color_font_cache_gen, memory_order_acquire);
+    if (g_color_font_cache_local_gen != gen) {
+        g_color_font_cache_n = 0;
+        g_color_font_cache_local_gen = gen;
+    }
+    uint32_t n = g_color_font_cache_n;
+    for (uint32_t i = 0; i < n; i++) {
+        if (g_color_font_cache_f[i] == font) return g_color_font_cache_v[i];
+    }
+    bool is_color = (CTFontGetSymbolicTraits(font) & kCTFontTraitColorGlyphs) != 0;
+    uint32_t slot = (n < 8) ? g_color_font_cache_n++ : (uint32_t)(((uintptr_t)font >> 4) & 7u);
+    g_color_font_cache_f[slot] = font;
+    g_color_font_cache_v[slot] = is_color;
+    return is_color;
+}
 
 static CTFontDescriptorRef g_stix_math_desc = NULL;
 static CTFontDescriptorRef g_stix_ital_desc = NULL;
@@ -289,11 +335,21 @@ static CTFontRef resolve_terminal_ct_font(float size_pt) {
     return sys ? (__bridge_retained CTFontRef)sys : make_ui_ct_font(size_pt, 0);
 }
 
-static CTFontRef get_cached_ct_font(float size_pt, int32_t style) {
+static const FontCacheEntry *get_cached_font_entry(float size_pt, int32_t style) {
     uint32_t sz_q = (uint32_t)(size_pt * 4.0f + 0.5f);
     uint32_t key = (sz_q << 4) | (uint32_t)(style & 0xF);
-    for (int i = 0; i < g_font_cache_count; i++) {
-        if (g_font_cache[i].key == key) return g_font_cache[i].font;
+    int cnt = atomic_load_explicit(&g_font_cache_count, memory_order_acquire);
+    for (int i = 0; i < cnt; i++) {
+        if (g_font_cache[i].key == key) return &g_font_cache[i];
+    }
+    os_unfair_lock_lock(&g_font_cache_lock);
+    cnt = atomic_load_explicit(&g_font_cache_count, memory_order_relaxed);
+    for (int i = 0; i < cnt; i++) {
+        if (g_font_cache[i].key == key) {
+            const FontCacheEntry *hit = &g_font_cache[i];
+            os_unfair_lock_unlock(&g_font_cache_lock);
+            return hit;
+        }
     }
     if ((style == 6 || style == 7) && !g_stix_probed) {
         g_stix_probed = true;
@@ -321,16 +377,202 @@ static CTFontRef get_cached_ct_font(float size_pt, int32_t style) {
         }
         ref = nf ? (__bridge_retained CTFontRef)nf : make_ui_ct_font(size_pt, style);
     }
-    if (g_font_cache_count < 128) {
-        g_font_cache[g_font_cache_count++] = (FontCacheEntry){ .key = key, .font = ref };
+    CFDictionaryRef attrs = make_font_attrs(ref);
+    bool is_color = ref ? ((CTFontGetSymbolicTraits(ref) & kCTFontTraitColorGlyphs) != 0) : false;
+    const FontCacheEntry *res = NULL;
+    if (cnt < 128) {
+        g_font_cache[cnt] = (FontCacheEntry){ .key = key, .font = ref, .attrs = attrs, .is_color = is_color };
+        atomic_store_explicit(&g_font_cache_count, cnt + 1, memory_order_release);
+        res = &g_font_cache[cnt];
+    } else {
+        static FontCacheEntry overflow_entry;
+        overflow_entry = (FontCacheEntry){ .key = key, .font = ref, .attrs = attrs, .is_color = is_color };
+        res = &overflow_entry;
     }
-    return ref;
+    os_unfair_lock_unlock(&g_font_cache_lock);
+    return res;
+}
+
+static CTFontRef get_cached_ct_font(float size_pt, int32_t style) {
+    return get_cached_font_entry(size_pt, style)->font;
 }
 
 static uint32_t g_atlas_gen = 1;
+static _Atomic uint32_t g_shape_pool_used = 0;
+static _Atomic uint32_t g_shape_pool_gen = 1;
+
+// ── Disk cache helpers: MTLBinaryArchive PSO cache + mmap glyph/run atlas cache ──
+#define ATLAS_CACHE_MAGIC "DIRIATL2"
+#define ATLAS_CACHE_MAX_ENTRIES 1024
+#define ATLAS_CACHE_MAX_ROWS 512
+#define ATLAS_RUN_CACHE_MAX 512
+#define ATLAS_RUN_POOL_MAX_U32 16384 // 64 KB cap for persisted Frame-0 shaped runs
+
+typedef struct {
+    char     magic[8];
+    char     os[48];
+    float    backing_scale;
+    uint32_t atlas_size;
+    uint32_t used_rows;
+    int32_t  atlas_x;
+    int32_t  atlas_y;
+    int32_t  atlas_row_h;
+    uint32_t entry_count;
+    uint32_t run_count;
+    uint32_t run_pool_u32;
+} AtlasCacheHead;
+
+typedef struct {
+    uint64_t raw_key;  // non-zero when font_key == 0xFFFFFFFFu (logo/icon deterministic keys)
+    uint32_t font_key; // (sz_q << 4) | (style & 0xF) from FontCacheEntry, or 0xFFFFFFFFu for raw_key
+    uint16_t glyph_id;
+    uint8_t  phase;
+    uint8_t  pad;
+    float    size_pt;
+    DiriGlyph glyph;
+} AtlasCacheEntry;
+
+typedef struct {
+    uint64_t hash;
+    uint64_t val; // exact RunCacheEntry val: (pool_u32_offset + 1) << 32 | len << 8 | glyphs
+    float    width;
+    uint32_t pad;
+} AtlasRunMeta;
+
+static AtlasCacheEntry  g_atlas_meta[ATLAS_CACHE_MAX_ENTRIES];
+static _Atomic uint32_t g_atlas_meta_n = 0;
+static AtlasRunMeta     g_atlas_runs[ATLAS_RUN_CACHE_MAX];
+static _Atomic uint32_t g_atlas_runs_n = 0;
+static _Atomic uint32_t g_atlas_runs_pool_u32 = 0;
+static bool            g_atlas_cache_dirty = false;
+static bool            g_atlas_volatile = false;
+static bool            g_img_volatile = false;
+static dispatch_group_t g_pso_save_group = nil;
+
+static void width_cache_put(uint64_t h, int32_t len, float width);
+static bool width_cache_get(uint64_t h, int32_t len, float *out);
+static void run_cache_insert_raw(uint64_t h, uint64_t v);
+static bool run_cache_restore_pool(const uint32_t *src, uint32_t count_u32);
+static void run_cache_copy_pool(uint32_t *dst, uint32_t count_u32);
+
+static bool diri_ensure_cache_dir(char *out, size_t cap) {
+    const char *home = getenv("HOME");
+    if (!home || !home[0]) return false;
+    char root[PATH_MAX];
+    int rn = snprintf(root, sizeof(root), "%s/.diri-odin", home);
+    if (rn <= 0 || (size_t)rn >= sizeof(root)) return false;
+    (void)diri_posix_mkdir_0700(root);
+    int cn = snprintf(out, cap, "%s/cache", root);
+    if (cn <= 0 || (size_t)cn >= cap) return false;
+    (void)diri_posix_mkdir_0700(out);
+    return true;
+}
+
+static void diri_os_version_str(char out[48]) {
+    memset(out, 0, 48);
+    size_t n = 47;
+    sysctlbyname("kern.osversion", out, &n, NULL, 0);
+}
+
+static uint32_t font_cache_key_for_font(CTFontRef font) {
+    int cnt = atomic_load_explicit(&g_font_cache_count, memory_order_acquire);
+    for (int i = 0; i < cnt; i++) {
+        if (g_font_cache[i].font == font) {
+            if ((g_font_cache[i].key & 0xF) == 10) return 0; // terminal font is user-configurable
+            return g_font_cache[i].key;
+        }
+    }
+    return 0;
+}
+
+static void atlas_meta_record_font(CTFontRef font, CGGlyph glyph, uint8_t phase, float size_pt, DiriGlyph out) {
+    if (g_atlas_y + g_atlas_row_h + 2 > ATLAS_CACHE_MAX_ROWS) return;
+    uint32_t fk = font_cache_key_for_font(font);
+    if (fk == 0) return;
+    uint32_t idx = atomic_fetch_add_explicit(&g_atlas_meta_n, 1, memory_order_relaxed);
+    if (idx >= ATLAS_CACHE_MAX_ENTRIES) {
+        atomic_store_explicit(&g_atlas_meta_n, ATLAS_CACHE_MAX_ENTRIES, memory_order_relaxed);
+        return;
+    }
+    g_atlas_meta[idx] = (AtlasCacheEntry){
+        .raw_key = 0, .font_key = fk, .glyph_id = (uint16_t)glyph, .phase = phase, .size_pt = size_pt, .glyph = out,
+    };
+    g_atlas_cache_dirty = true;
+}
+
+static void atlas_meta_record_raw(uint64_t key, DiriGlyph out) {
+    if (g_atlas_y + g_atlas_row_h + 2 > ATLAS_CACHE_MAX_ROWS) return;
+    uint32_t idx = atomic_fetch_add_explicit(&g_atlas_meta_n, 1, memory_order_relaxed);
+    if (idx >= ATLAS_CACHE_MAX_ENTRIES) {
+        atomic_store_explicit(&g_atlas_meta_n, ATLAS_CACHE_MAX_ENTRIES, memory_order_relaxed);
+        return;
+    }
+    g_atlas_meta[idx] = (AtlasCacheEntry){
+        .raw_key = key, .font_key = 0xFFFFFFFFu, .glyph = out,
+    };
+    g_atlas_cache_dirty = true;
+}
+
+static bool atlas_load_cache(void);
+static void atlas_save_cache(void);
+static void atlas_reset(void);
+static void atlas_ensure_nonvolatile(void);
+static void img_atlas_ensure_nonvolatile(void);
 static float g_ui_zoom = 1.0f;
 static float g_target_ui_zoom = 1.0f;
 static void position_traffic_lights(NSWindow *win);
+
+// Acquires an idle shared quad buffer slot; blocks only if all QUAD_BUF_COUNT frames are still on GPU.
+static int32_t quad_buf_acquire(void) {
+    if (!g_quad_sem) return -1;
+    dispatch_semaphore_wait(g_quad_sem, DISPATCH_TIME_FOREVER);
+    for (;;) {
+        uint32_t mask = atomic_load_explicit(&g_quad_free_mask, memory_order_acquire);
+        if (mask == 0) continue;
+        int32_t slot = __builtin_ctz(mask);
+        if (atomic_compare_exchange_weak_explicit(
+                &g_quad_free_mask, &mask, mask & ~(1u << slot),
+                memory_order_acq_rel, memory_order_acquire)) {
+            return slot;
+        }
+    }
+}
+
+static void quad_buf_release(int32_t slot) {
+    if (slot < 0 || slot >= QUAD_BUF_COUNT || !g_quad_sem) return;
+    atomic_fetch_or_explicit(&g_quad_free_mask, 1u << slot, memory_order_release);
+    dispatch_semaphore_signal(g_quad_sem);
+}
+
+static void quad_buf_track_cb(int32_t slot, id<MTLCommandBuffer> cb) {
+    if (slot < 0 || slot >= QUAD_BUF_COUNT) return;
+    os_unfair_lock_lock(&g_inflight_lock);
+    g_inflight_cb[slot] = cb;
+    os_unfair_lock_unlock(&g_inflight_lock);
+}
+
+static void quad_buf_finish_cb(int32_t slot, id<MTLCommandBuffer> done) {
+    if (slot >= 0 && slot < QUAD_BUF_COUNT) {
+        os_unfair_lock_lock(&g_inflight_lock);
+        if (g_inflight_cb[slot] == done) g_inflight_cb[slot] = nil;
+        os_unfair_lock_unlock(&g_inflight_lock);
+    }
+    quad_buf_release(slot);
+}
+
+// Drains committed frames before wiping or wrapping a shared atlas texture in place.
+static void drain_gpu_in_flight(void) {
+    id<MTLCommandBuffer> pending[QUAD_BUF_COUNT];
+    int n = 0;
+    os_unfair_lock_lock(&g_inflight_lock);
+    for (int i = 0; i < QUAD_BUF_COUNT; i++) {
+        if (g_inflight_cb[i]) pending[n++] = g_inflight_cb[i];
+    }
+    os_unfair_lock_unlock(&g_inflight_lock);
+    for (int i = 0; i < n; i++) {
+        [pending[i] waitUntilCompleted];
+    }
+}
 
 static void atlas_init_empty(void) {
     memset(g_glyphs, 0, sizeof(g_glyphs));
@@ -338,10 +580,256 @@ static void atlas_init_empty(void) {
     g_atlas_y = 1;
     g_atlas_row_h = 0;
     g_atlas_count = 0;
+    atomic_store_explicit(&g_atlas_meta_n, 0, memory_order_relaxed);
+    g_atlas_cache_dirty = false;
     g_atlas_gen++;
+    atomic_store_explicit(&g_shape_pool_used, 0, memory_order_relaxed);
+    atomic_fetch_add_explicit(&g_shape_pool_gen, 1, memory_order_release);
+}
+
+static bool atlas_load_cache(void) {
+    if (!g_atlas_tex) return false;
+    char dir[PATH_MAX], path[PATH_MAX];
+    if (!diri_ensure_cache_dir(dir, sizeof(dir))) return false;
+    int pn = snprintf(path, sizeof(path), "%s/glyph-atlas-v2.bin", dir);
+    if (pn <= 0 || (size_t)pn >= sizeof(path)) return false;
+
+    int fd = open(path, O_RDONLY);
+    if (fd < 0) return false;
+    struct stat st;
+    if (fstat(fd, &st) != 0 || st.st_size < (off_t)sizeof(AtlasCacheHead)) { close(fd); return false; }
+    size_t fsz = (size_t)st.st_size;
+    const uint8_t *base = mmap(NULL, fsz, PROT_READ, MAP_PRIVATE, fd, 0);
+    close(fd);
+    if (base == MAP_FAILED) return false;
+
+    AtlasCacheHead hd;
+    memcpy(&hd, base, sizeof(hd));
+    char cur_os[48];
+    diri_os_version_str(cur_os);
+    bool valid = (memcmp(hd.magic, ATLAS_CACHE_MAGIC, 8) == 0)
+        && (memcmp(hd.os, cur_os, sizeof(cur_os)) == 0)
+        && (fabsf(hd.backing_scale - g_backing_scale) < 0.001f)
+        && (hd.atlas_size == ATLAS_SIZE)
+        && (hd.used_rows > 0 && hd.used_rows <= ATLAS_CACHE_MAX_ROWS)
+        && (hd.entry_count > 0 && hd.entry_count <= ATLAS_CACHE_MAX_ENTRIES)
+        && (hd.run_count <= ATLAS_RUN_CACHE_MAX)
+        && (hd.run_pool_u32 <= ATLAS_RUN_POOL_MAX_U32)
+        && (hd.atlas_x >= 1 && hd.atlas_x < ATLAS_SIZE)
+        && (hd.atlas_y >= 1 && hd.atlas_y < (int32_t)hd.used_rows)
+        && (hd.atlas_row_h >= 0 && hd.atlas_y + hd.atlas_row_h <= (int32_t)hd.used_rows);
+
+    size_t entries_bytes = (size_t)hd.entry_count * sizeof(AtlasCacheEntry);
+    size_t pixels_bytes = (size_t)hd.used_rows * (size_t)ATLAS_SIZE;
+    size_t runs_bytes = (size_t)hd.run_count * sizeof(AtlasRunMeta);
+    size_t pool_bytes = (size_t)hd.run_pool_u32 * sizeof(uint32_t);
+    if (!valid || fsz != sizeof(AtlasCacheHead) + entries_bytes + pixels_bytes + runs_bytes + pool_bytes) {
+        munmap((void *)base, fsz);
+        return false;
+    }
+
+    const AtlasCacheEntry *entries = (const AtlasCacheEntry *)(base + sizeof(AtlasCacheHead));
+    const uint8_t *pixels = base + sizeof(AtlasCacheHead) + entries_bytes;
+    const AtlasRunMeta *runs = (const AtlasRunMeta *)(pixels + pixels_bytes);
+    const uint32_t *pool = (const uint32_t *)((const uint8_t *)runs + runs_bytes);
+
+    [g_atlas_tex replaceRegion:MTLRegionMake2D(0, 0, ATLAS_SIZE, hd.used_rows)
+                   mipmapLevel:0
+                     withBytes:pixels
+                   bytesPerRow:ATLAS_SIZE];
+
+    uint32_t last_fk = 0;
+    CTFontRef last_font = NULL;
+    uint32_t loaded = 0;
+    for (uint32_t i = 0; i < hd.entry_count; i++) {
+        AtlasCacheEntry e = entries[i];
+        uint64_t key = 0;
+        if (e.font_key == 0xFFFFFFFFu) {
+            key = e.raw_key;
+        } else {
+            CTFontRef f = (e.font_key == last_fk && last_font)
+                ? last_font
+                : get_cached_ct_font(e.size_pt, (int32_t)(e.font_key & 0xF));
+            if (!f) continue;
+            last_fk = e.font_key;
+            last_font = f;
+            uint32_t font_hash = (uint32_t)((uintptr_t)f >> 4) & 0x3FFFFFFF;
+            uint32_t sz_q = (uint32_t)(e.size_pt * 4.0f + 0.5f) & 0x3FFF;
+            key = ((uint64_t)font_hash << 34) | ((uint64_t)e.glyph_id << 18) | ((uint64_t)sz_q << 4) | (uint64_t)(e.phase & 3u);
+        }
+        if (key == 0) continue;
+        uint32_t slot = (uint32_t)((key * 11400714819323198485ULL) >> (64 - GLYPH_TABLE_BITS)) & (GLYPH_TABLE_CAP - 1);
+        for (int p = 0; p < 64; p++) {
+            uint32_t idx = (slot + (uint32_t)p) & (GLYPH_TABLE_CAP - 1);
+            if (!g_glyphs[idx].occupied || g_glyphs[idx].key == key) {
+                if (!g_glyphs[idx].occupied) loaded++;
+                g_glyphs[idx].key = key;
+                g_glyphs[idx].glyph = e.glyph;
+                g_glyphs[idx].last_used = g_frame_serial;
+                g_glyphs[idx].occupied = true;
+                break;
+            }
+        }
+        g_atlas_meta[i] = e;
+    }
+
+    // Restore persisted Frame-0 shaped runs & widths so Frame 0 skips cold CoreText shaping.
+    if (hd.run_count > 0 && hd.run_pool_u32 > 0 && run_cache_restore_pool(pool, hd.run_pool_u32)) {
+        for (uint32_t i = 0; i < hd.run_count; i++) {
+            AtlasRunMeta r = runs[i];
+            uint32_t at = (uint32_t)((r.val >> 32) - 1u);
+            uint32_t gn = (uint32_t)(r.val & 0xFFu);
+            uint32_t need = gn + (gn + 1u) / 2u;
+            int32_t ulen = (int32_t)((r.val >> 8) & 0xFFFFu);
+            if (r.hash == 0 || gn == 0 || gn > 128u || at + need > hd.run_pool_u32) continue;
+            run_cache_insert_raw(r.hash, r.val);
+            if (r.width > 0.0f) width_cache_put(r.hash, ulen, r.width);
+            g_atlas_runs[i] = r;
+        }
+        atomic_store_explicit(&g_atlas_runs_n, hd.run_count, memory_order_release);
+        atomic_store_explicit(&g_atlas_runs_pool_u32, hd.run_pool_u32, memory_order_release);
+    }
+
+    atomic_store_explicit(&g_atlas_meta_n, hd.entry_count, memory_order_release);
+    g_atlas_x = hd.atlas_x;
+    g_atlas_y = hd.atlas_y;
+    g_atlas_row_h = hd.atlas_row_h;
+    g_atlas_count = loaded;
+    g_atlas_cache_dirty = false;
+    munmap((void *)base, fsz);
+    return loaded > 0;
+}
+
+static void atlas_save_cache(void) {
+    uint32_t meta_n = atomic_load_explicit(&g_atlas_meta_n, memory_order_acquire);
+    if (meta_n > ATLAS_CACHE_MAX_ENTRIES) meta_n = ATLAS_CACHE_MAX_ENTRIES;
+    if (!g_atlas_tex || !g_atlas_cache_dirty || meta_n < 32 || g_atlas_volatile) return;
+    int32_t used_rows = g_atlas_y + g_atlas_row_h + 2;
+    if (used_rows <= 0 || used_rows > ATLAS_CACHE_MAX_ROWS) return;
+    char dir[PATH_MAX], path[PATH_MAX], tmp[PATH_MAX];
+    if (!diri_ensure_cache_dir(dir, sizeof(dir))) return;
+    int pn = snprintf(path, sizeof(path), "%s/glyph-atlas-v2.bin", dir);
+    int tn = snprintf(tmp, sizeof(tmp), "%s/glyph-atlas-v2.tmp.%d", dir, (int)getpid());
+    if (pn <= 0 || (size_t)pn >= sizeof(path) || tn <= 0 || (size_t)tn >= sizeof(tmp)) return;
+
+    uint32_t run_n = atomic_load_explicit(&g_atlas_runs_n, memory_order_acquire);
+    if (run_n > ATLAS_RUN_CACHE_MAX) run_n = ATLAS_RUN_CACHE_MAX;
+    uint32_t pool_u32 = atomic_load_explicit(&g_atlas_runs_pool_u32, memory_order_acquire);
+    if (pool_u32 > ATLAS_RUN_POOL_MAX_U32) { run_n = 0; pool_u32 = 0; }
+
+    size_t entries_bytes = (size_t)meta_n * sizeof(AtlasCacheEntry);
+    size_t pixels_bytes = (size_t)used_rows * (size_t)ATLAS_SIZE;
+    size_t runs_bytes = (size_t)run_n * sizeof(AtlasRunMeta);
+    size_t pool_bytes = (size_t)pool_u32 * sizeof(uint32_t);
+    size_t total = sizeof(AtlasCacheHead) + entries_bytes + pixels_bytes + runs_bytes + pool_bytes;
+    uint8_t *buf = malloc(total);
+    if (!buf) return;
+
+    AtlasCacheHead hd;
+    memset(&hd, 0, sizeof(hd));
+    memcpy(hd.magic, ATLAS_CACHE_MAGIC, 8);
+    diri_os_version_str(hd.os);
+    hd.backing_scale = g_backing_scale;
+    hd.atlas_size = ATLAS_SIZE;
+    hd.used_rows = (uint32_t)used_rows;
+    hd.atlas_x = g_atlas_x;
+    hd.atlas_y = g_atlas_y;
+    hd.atlas_row_h = g_atlas_row_h;
+    hd.entry_count = meta_n;
+    hd.run_count = run_n;
+    hd.run_pool_u32 = pool_u32;
+
+    uint8_t *p = buf;
+    memcpy(p, &hd, sizeof(hd)); p += sizeof(hd);
+    memcpy(p, g_atlas_meta, entries_bytes); p += entries_bytes;
+    [g_atlas_tex getBytes:p
+              bytesPerRow:ATLAS_SIZE
+               fromRegion:MTLRegionMake2D(0, 0, ATLAS_SIZE, (NSUInteger)used_rows)
+              mipmapLevel:0];
+    p += pixels_bytes;
+    if (runs_bytes > 0) { memcpy(p, g_atlas_runs, runs_bytes); p += runs_bytes; }
+    if (pool_bytes > 0) { run_cache_copy_pool((uint32_t *)p, pool_u32); }
+
+    int fd = open(tmp, O_WRONLY | O_CREAT | O_TRUNC, 0600);
+    if (fd >= 0) {
+        ssize_t w = write(fd, buf, total);
+        close(fd);
+        if (w == (ssize_t)total && rename(tmp, path) == 0) {
+            g_atlas_cache_dirty = false;
+        } else {
+            unlink(tmp);
+        }
+    }
+    free(buf);
+}
+
+static void atlas_save_cache_atexit(void) {
+    atlas_save_cache();
+    if (g_pso_save_group) {
+        dispatch_group_wait(g_pso_save_group, dispatch_time(DISPATCH_TIME_NOW, 200 * NSEC_PER_MSEC));
+    }
+}
+
+static void atlas_ensure_nonvolatile(void) {
+    if (!g_atlas_volatile || !g_atlas_tex) return;
+    g_atlas_volatile = false;
+    MTLPurgeableState st = [g_atlas_tex setPurgeableState:MTLPurgeableStateNonVolatile];
+    if (st == MTLPurgeableStateEmpty) {
+        atlas_init_empty();
+        if (!atlas_load_cache()) {
+            uint8_t *zeros = calloc(ATLAS_SIZE * ATLAS_SIZE, 1);
+            if (zeros) {
+                [g_atlas_tex replaceRegion:MTLRegionMake2D(0, 0, ATLAS_SIZE, ATLAS_SIZE)
+                               mipmapLevel:0 withBytes:zeros bytesPerRow:ATLAS_SIZE];
+                free(zeros);
+            }
+        }
+    }
+}
+
+static void img_atlas_ensure_nonvolatile(void) {
+    if (!g_img_volatile || !g_img_tex) return;
+    g_img_volatile = false;
+    MTLPurgeableState st = [g_img_tex setPurgeableState:MTLPurgeableStateNonVolatile];
+    if (st == MTLPurgeableStateEmpty) {
+        g_img_atlas_x = 1;
+        g_img_atlas_y = 1;
+        g_img_atlas_row_h = 0;
+        for (int i = 0; i < MAX_CACHED_IMAGES; i++) {
+            if (g_img_cache[i].state == 2) memset(&g_img_cache[i], 0, sizeof g_img_cache[i]);
+        }
+        if (g_atlas_tex) {
+            atlas_ensure_nonvolatile();
+            atlas_reset();
+        }
+    }
+}
+
+static void metal_mark_atlases_volatile_if_idle(void) {
+    bool inflight = false;
+    os_unfair_lock_lock(&g_inflight_lock);
+    for (int i = 0; i < QUAD_BUF_COUNT; i++) {
+        if (g_inflight_cb[i]) { inflight = true; break; }
+    }
+    os_unfair_lock_unlock(&g_inflight_lock);
+    if (inflight) return;
+    atlas_save_cache();
+    if (g_atlas_tex && !g_atlas_volatile) {
+        [g_atlas_tex setPurgeableState:MTLPurgeableStateVolatile];
+        g_atlas_volatile = true;
+    }
+    if (g_img_tex && !g_img_volatile) {
+        [g_img_tex setPurgeableState:MTLPurgeableStateVolatile];
+        g_img_volatile = true;
+    }
 }
 
 static void atlas_reset(void) {
+    drain_gpu_in_flight();
+    if (g_atlas_volatile && g_atlas_tex) {
+        g_atlas_volatile = false;
+        [g_atlas_tex setPurgeableState:MTLPurgeableStateNonVolatile];
+    }
     atlas_init_empty();
     uint8_t *zeros = calloc(ATLAS_SIZE * ATLAS_SIZE, 1);
     if (zeros) {
@@ -369,6 +857,7 @@ static MTLStorageMode cpu_texture_mode(void) {
 }
 
 static void ensure_img_atlas(void) {
+    img_atlas_ensure_nonvolatile();
     if (g_img_tex || !g_device) return;
     MTLTextureDescriptor *itd = [MTLTextureDescriptor texture2DDescriptorWithPixelFormat:MTLPixelFormatRGBA8Unorm
                                                                                    width:IMG_ATLAS_SIZE
@@ -386,12 +875,14 @@ static CGColorSpaceRef g_rgb_cs = NULL;
 // forgotten and read again when next drawn. Keeping the old coordinates showed a pasted screenshot
 // where a project icon used to be. Loading slots keep going: they are placed after this.
 static void img_atlas_make_room(int32_t pw, int32_t ph) {
+    img_atlas_ensure_nonvolatile();
     if (g_img_atlas_x + pw + 2 >= IMG_ATLAS_SIZE) {
         g_img_atlas_x = 1;
         g_img_atlas_y += g_img_atlas_row_h + 2;
         g_img_atlas_row_h = 0;
     }
     if (g_img_atlas_y + ph + 2 < IMG_ATLAS_SIZE) return;
+    drain_gpu_in_flight();
     g_img_atlas_x = 1;
     g_img_atlas_y = 1;
     g_img_atlas_row_h = 0;
@@ -402,10 +893,50 @@ static void img_atlas_make_room(int32_t pw, int32_t ph) {
     diri_os_request_render(); // this frame may already hold the old coordinates
 }
 
+// Persistent 128x128 RGB bitmap context + scratch buffers for zero-malloc glyph rasterization.
+// Thread-local so parallel tests never corrupt each other while the main UI thread keeps one context.
+#define GLYPH_CTX_DIM 128
+static _Thread_local CGContextRef g_glyph_ctx = NULL;
+static _Thread_local uint32_t    *g_glyph_ctx_buf = NULL;
+static _Thread_local uint8_t     *g_glyph_r8_buf = NULL;
+static _Thread_local float        g_glyph_ctx_scale = 0.0f;
+static _Thread_local uint32_t    *g_glyph_big_rgba = NULL;
+static _Thread_local uint8_t     *g_glyph_big_r8 = NULL;
+static _Thread_local size_t       g_glyph_big_cap = 0;
+static _Thread_local uint8_t     *g_glyph_color_buf = NULL;
+static _Thread_local size_t       g_glyph_color_cap = 0;
+
+static bool ensure_glyph_ctx(float sc) {
+    if (!g_rgb_cs) g_rgb_cs = CGColorSpaceCreateDeviceRGB();
+    if (g_glyph_ctx && fabsf(g_glyph_ctx_scale - sc) < 0.0001f) return true;
+    if (g_glyph_ctx) { CGContextRelease(g_glyph_ctx); g_glyph_ctx = NULL; }
+    if (!g_glyph_ctx_buf) g_glyph_ctx_buf = malloc((size_t)GLYPH_CTX_DIM * GLYPH_CTX_DIM * sizeof(uint32_t));
+    if (!g_glyph_r8_buf)  g_glyph_r8_buf  = malloc((size_t)GLYPH_CTX_DIM * GLYPH_CTX_DIM);
+    if (!g_glyph_ctx_buf || !g_glyph_r8_buf) return false;
+    g_glyph_ctx = CGBitmapContextCreate(
+        g_glyph_ctx_buf, (size_t)GLYPH_CTX_DIM, (size_t)GLYPH_CTX_DIM, 8, (size_t)GLYPH_CTX_DIM * 4,
+        g_rgb_cs, (CGBitmapInfo)(kCGImageAlphaPremultipliedFirst | kCGBitmapByteOrder32Host)
+    );
+    if (!g_glyph_ctx) return false;
+    CGContextSetAllowsAntialiasing(g_glyph_ctx, true);
+    CGContextSetShouldAntialias(g_glyph_ctx, true);
+    CGContextSetAllowsFontSmoothing(g_glyph_ctx, true);
+    CGContextSetShouldSmoothFonts(g_glyph_ctx, true);
+    CGContextSetAllowsFontSubpixelPositioning(g_glyph_ctx, true);
+    CGContextSetShouldSubpixelPositionFonts(g_glyph_ctx, true);
+    CGContextSetAllowsFontSubpixelQuantization(g_glyph_ctx, false);
+    CGContextSetShouldSubpixelQuantizeFonts(g_glyph_ctx, false);
+    CGContextSetRGBFillColor(g_glyph_ctx, 0.0, 0.0, 0.0, 1.0);
+    CGContextScaleCTM(g_glyph_ctx, sc, sc);
+    g_glyph_ctx_scale = sc;
+    return true;
+}
+
 static DiriGlyph rasterize_glyph(CTFontRef font, CGGlyph glyph, float size_pt, int32_t subpx_phase) {
     DiriGlyph empty = {0};
     if (!g_atlas_tex || glyph == 0) return empty;
-    bool is_color = (CTFontGetSymbolicTraits(font) & kCTFontTraitColorGlyphs) != 0;
+    atlas_ensure_nonvolatile();
+    bool is_color = font_is_color_cached(font);
     uint32_t phase = is_color ? 0u : (uint32_t)(subpx_phase & 3);
     uint32_t font_hash = (uint32_t)((uintptr_t)font >> 4) & 0x3FFFFFFF;
     uint32_t sz_q = (uint32_t)(size_pt * 4.0f + 0.5f) & 0x3FFF;
@@ -452,8 +983,13 @@ static DiriGlyph rasterize_glyph(CTFontRef font, CGGlyph glyph, float size_pt, i
             ensure_img_atlas();
             if (g_img_tex) {
                 img_atlas_make_room(px_w, px_h);
-                uint8_t *rgba_bytes = calloc(npix * 4, 1);
+                if (npix * 4 > g_glyph_color_cap) {
+                    uint8_t *nb = realloc(g_glyph_color_buf, npix * 4);
+                    if (nb) { g_glyph_color_buf = nb; g_glyph_color_cap = npix * 4; }
+                }
+                uint8_t *rgba_bytes = (npix * 4 <= g_glyph_color_cap) ? g_glyph_color_buf : NULL;
                 if (rgba_bytes) {
+                    memset(rgba_bytes, 0, npix * 4);
                     CGContextRef ctx = CGBitmapContextCreate(
                         rgba_bytes, (size_t)px_w, (size_t)px_h, 8, (size_t)px_w * 4,
                         g_rgb_cs, (CGBitmapInfo)(kCGImageAlphaPremultipliedLast | kCGBitmapByteOrder32Big)
@@ -484,7 +1020,6 @@ static DiriGlyph rasterize_glyph(CTFontRef font, CGGlyph glyph, float size_pt, i
                                  mipmapLevel:0
                                    withBytes:rgba_bytes
                                  bytesPerRow:(NSUInteger)(px_w * 4)];
-                    free(rgba_bytes);
                 }
 
                 // Negative u0 sentinel (`< -0.5f`) flags full-color RGBA emoji in `g_img_tex` without ABI changes!
@@ -513,45 +1048,81 @@ static DiriGlyph rasterize_glyph(CTFontRef font, CGGlyph glyph, float size_pt, i
             // True Apple macOS CoreGraphics text rendering:
             // Black ink on white RGB surface with Font Smoothing + Subpixel Positioning enabled!
             // (CoreGraphics only engages macOS optical stem smoothing on RGB contexts, never DeviceGray.)
-            uint32_t *rgba = malloc(npix * sizeof(uint32_t));
-            uint8_t *r8 = malloc(npix);
-            if (rgba && r8) {
-                memset(rgba, 0xFF, npix * sizeof(uint32_t)); // Solid white background
-                CGContextRef ctx = CGBitmapContextCreate(
-                    rgba, (size_t)px_w, (size_t)px_h, 8, (size_t)px_w * 4,
-                    g_rgb_cs, (CGBitmapInfo)(kCGImageAlphaPremultipliedFirst | kCGBitmapByteOrder32Host)
+            double subpx_shift = ((double)phase * 0.25) / (double)sc;
+            if (px_w <= GLYPH_CTX_DIM && px_h <= GLYPH_CTX_DIM && ensure_glyph_ctx(sc)) {
+                memset(g_glyph_ctx_buf, 0xFF, (size_t)px_h * (size_t)GLYPH_CTX_DIM * sizeof(uint32_t));
+                CGPoint pt = CGPointMake(
+                    (-(double)min_x) / (double)sc + subpx_shift,
+                    ((double)(GLYPH_CTX_DIM - px_h) - (double)min_y) / (double)sc
                 );
-                if (ctx) {
-                    CGContextSetAllowsAntialiasing(ctx, true);
-                    CGContextSetShouldAntialias(ctx, true);
-                    CGContextSetAllowsFontSmoothing(ctx, true);
-                    CGContextSetShouldSmoothFonts(ctx, true);
-                    CGContextSetAllowsFontSubpixelPositioning(ctx, true);
-                    CGContextSetShouldSubpixelPositionFonts(ctx, true);
-                    CGContextSetAllowsFontSubpixelQuantization(ctx, false);
-                    CGContextSetShouldSubpixelQuantizeFonts(ctx, false);
-                    CGContextSetRGBFillColor(ctx, 0.0, 0.0, 0.0, 1.0);
-                    CGContextScaleCTM(ctx, sc, sc);
-                    double subpx_shift = ((double)phase * 0.25) / (double)sc;
-                    CGPoint pt = CGPointMake((-(double)min_x) / sc + subpx_shift, (-(double)min_y) / sc);
-                    CTFontDrawGlyphs(font, &glyph, &pt, 1, ctx);
-                    CGContextRelease(ctx);
-                }
-                for (size_t p = 0; p < npix; p++) {
-                    uint32_t px = rgba[p];
-                    uint32_t r = (px >> 16) & 0xFF;
-                    uint32_t g = (px >> 8) & 0xFF;
-                    uint32_t b = px & 0xFF;
-                    uint32_t lum = (77 * r + 150 * g + 29 * b) >> 8;
-                    r8[p] = (uint8_t)(255 - lum);
+                CTFontDrawGlyphs(font, &glyph, &pt, 1, g_glyph_ctx);
+                for (int32_t y = 0; y < px_h; y++) {
+                    const uint32_t * __restrict src = g_glyph_ctx_buf + (size_t)y * (size_t)GLYPH_CTX_DIM;
+                    uint8_t * __restrict dst = g_glyph_r8_buf + (size_t)y * (size_t)px_w;
+                    for (int32_t x = 0; x < px_w; x++) {
+                        uint32_t px = src[x];
+                        if (px == 0xFFFFFFFFu) {
+                            dst[x] = 0;
+                        } else {
+                            uint32_t r = (px >> 16) & 0xFF;
+                            uint32_t g = (px >> 8) & 0xFF;
+                            uint32_t b = px & 0xFF;
+                            uint32_t lum = (77u * r + 150u * g + 29u * b) >> 8;
+                            dst[x] = (uint8_t)(255u - lum);
+                        }
+                    }
                 }
                 [g_atlas_tex replaceRegion:MTLRegionMake2D((NSUInteger)g_atlas_x, (NSUInteger)g_atlas_y, (NSUInteger)px_w, (NSUInteger)px_h)
                                mipmapLevel:0
-                                 withBytes:r8
+                                 withBytes:g_glyph_r8_buf
                                bytesPerRow:(NSUInteger)px_w];
+            } else {
+                if (npix > g_glyph_big_cap) {
+                    uint32_t *nrgba = realloc(g_glyph_big_rgba, npix * sizeof(uint32_t));
+                    uint8_t *nr8 = realloc(g_glyph_big_r8, npix);
+                    if (nrgba) g_glyph_big_rgba = nrgba;
+                    if (nr8) g_glyph_big_r8 = nr8;
+                    if (nrgba && nr8) g_glyph_big_cap = npix;
+                }
+                if (g_glyph_big_rgba && g_glyph_big_r8 && npix <= g_glyph_big_cap) {
+                    memset(g_glyph_big_rgba, 0xFF, npix * sizeof(uint32_t));
+                    CGContextRef ctx = CGBitmapContextCreate(
+                        g_glyph_big_rgba, (size_t)px_w, (size_t)px_h, 8, (size_t)px_w * 4,
+                        g_rgb_cs, (CGBitmapInfo)(kCGImageAlphaPremultipliedFirst | kCGBitmapByteOrder32Host)
+                    );
+                    if (ctx) {
+                        CGContextSetAllowsAntialiasing(ctx, true);
+                        CGContextSetShouldAntialias(ctx, true);
+                        CGContextSetAllowsFontSmoothing(ctx, true);
+                        CGContextSetShouldSmoothFonts(ctx, true);
+                        CGContextSetAllowsFontSubpixelPositioning(ctx, true);
+                        CGContextSetShouldSubpixelPositionFonts(ctx, true);
+                        CGContextSetAllowsFontSubpixelQuantization(ctx, false);
+                        CGContextSetShouldSubpixelQuantizeFonts(ctx, false);
+                        CGContextSetRGBFillColor(ctx, 0.0, 0.0, 0.0, 1.0);
+                        CGContextScaleCTM(ctx, sc, sc);
+                        CGPoint pt = CGPointMake((-(double)min_x) / sc + subpx_shift, (-(double)min_y) / sc);
+                        CTFontDrawGlyphs(font, &glyph, &pt, 1, ctx);
+                        CGContextRelease(ctx);
+                    }
+                    for (size_t p = 0; p < npix; p++) {
+                        uint32_t px = g_glyph_big_rgba[p];
+                        if (px == 0xFFFFFFFFu) {
+                            g_glyph_big_r8[p] = 0;
+                        } else {
+                            uint32_t r = (px >> 16) & 0xFF;
+                            uint32_t g = (px >> 8) & 0xFF;
+                            uint32_t b = px & 0xFF;
+                            uint32_t lum = (77u * r + 150u * g + 29u * b) >> 8;
+                            g_glyph_big_r8[p] = (uint8_t)(255u - lum);
+                        }
+                    }
+                    [g_atlas_tex replaceRegion:MTLRegionMake2D((NSUInteger)g_atlas_x, (NSUInteger)g_atlas_y, (NSUInteger)px_w, (NSUInteger)px_h)
+                                   mipmapLevel:0
+                                     withBytes:g_glyph_big_r8
+                                   bytesPerRow:(NSUInteger)px_w];
+                }
             }
-            free(rgba);
-            free(r8);
 
             out.u0 = (float)g_atlas_x / (float)ATLAS_SIZE;
             out.v0 = (float)g_atlas_y / (float)ATLAS_SIZE;
@@ -572,6 +1143,9 @@ static DiriGlyph rasterize_glyph(CTFontRef font, CGGlyph glyph, float size_pt, i
     g_glyphs[slot].last_used = g_frame_serial;
     g_glyphs[slot].occupied = true;
     g_atlas_count++;
+    if (!is_color && out.w > 0 && out.h > 0) {
+        atlas_meta_record_font(font, glyph, (uint8_t)phase, size_pt, out);
+    }
     return out;
 }
 
@@ -613,13 +1187,16 @@ static const MonoAsciiCache *get_mono_ascii_cache(float size_pt, int32_t style) 
     return c;
 }
 
-#define SHAPE_CACHE_CAP 1024 // 4 KB each; a word pushed out comes back from the run cache below in about 1 us
+#define SHAPE_CACHE_CAP 1024
 #define SHAPE_CACHE_MAX_BYTES 128
 #define SHAPE_CACHE_MAX_GLYPHS 128
+#define SHAPE_GLYPH_POOL_CAP 32768 // 1 MB linear pool, demand-paged (vs 4.35 MB scattered inline arrays)
 
 typedef struct {
     uint64_t hash;
     uint32_t atlas_gen;
+    uint32_t pool_gen;
+    uint32_t glyph_off;
     uint32_t size_q;
     int32_t  font_style;
     int32_t  utf8_len;
@@ -627,10 +1204,10 @@ typedef struct {
     int32_t  glyph_count;
     bool     has_glyphs;
     char     utf8[SHAPE_CACHE_MAX_BYTES];
-    DiriShapedGlyph glyphs[SHAPE_CACHE_MAX_GLYPHS];
 } ShapeCacheEntry;
 
 static ShapeCacheEntry g_shape_cache[SHAPE_CACHE_CAP];
+static DiriShapedGlyph g_shape_glyph_pool[SHAPE_GLYPH_POOL_CAP];
 
 // Widths alone. Wrapping a chat measures thousands of different words but draws only the visible
 // few hundred, and measuring through the shaped-line cache made each chat push out the last one's:
@@ -698,6 +1275,60 @@ static int32_t run_cache_get(uint64_t h, int32_t len, const float **x, const CGG
     return -1;
 }
 
+static void run_cache_insert_raw(uint64_t h, uint64_t v) {
+    uint32_t base = (uint32_t)(h >> 32) & (RUN_CACHE_CAP - CACHE_WAYS), slot = (uint32_t)(h >> 20) & (CACHE_WAYS - 1);
+    for (uint32_t i = 0; i < CACHE_WAYS; i++) if (atomic_load_explicit(&g_run_cache[base + i].val, memory_order_relaxed) == 0) { slot = i; break; }
+    atomic_store_explicit(&g_run_cache[base + slot].key, h ^ v, memory_order_relaxed);
+    atomic_store_explicit(&g_run_cache[base + slot].val, v, memory_order_release);
+}
+
+static bool run_cache_restore_pool(const uint32_t *src, uint32_t count_u32) {
+    if (!src || count_u32 == 0 || count_u32 > RUN_POOL_BYTES / 4) return false;
+    uint32_t expected = 0;
+    if (!atomic_compare_exchange_strong_explicit(&g_run_pool_used, &expected, count_u32, memory_order_acq_rel, memory_order_relaxed)) {
+        return false; // pool already populated
+    }
+    memcpy(g_run_pool, src, (size_t)count_u32 * sizeof(uint32_t));
+    return true;
+}
+
+static void run_cache_copy_pool(uint32_t *dst, uint32_t count_u32) {
+    if (!dst || count_u32 == 0 || count_u32 > RUN_POOL_BYTES / 4) return;
+    memcpy(dst, g_run_pool, (size_t)count_u32 * sizeof(uint32_t));
+}
+
+static void run_cache_put_arrays(uint64_t h, int32_t len, const CGGlyph *ids, const CGPoint *pos, CFIndex n) {
+    if (n <= 0 || n > RUN_MAX_GLYPHS) return;
+    const float *x; const CGGlyph *g;
+    if (run_cache_get(h, len, &x, &g) >= 0) return;
+    for (CFIndex i = 0; i < n; i++) if (pos[i].y != 0) return;
+    uint32_t need = (uint32_t)n + ((uint32_t)n + 1) / 2;
+    if (atomic_load_explicit(&g_run_pool_used, memory_order_relaxed) + need > RUN_POOL_BYTES / 4) return;
+    uint32_t at = atomic_fetch_add_explicit(&g_run_pool_used, need, memory_order_relaxed);
+    if (at + need > RUN_POOL_BYTES / 4) return;
+    float *px = (float *)&g_run_pool[at];
+    for (CFIndex i = 0; i < n; i++) px[i] = (float)pos[i].x;
+    memcpy(px + n, ids, sizeof(CGGlyph) * (size_t)n);
+    uint64_t v = (uint64_t)(at + 1) << 32 | (uint64_t)(uint32_t)len << 8 | (uint64_t)n;
+    run_cache_insert_raw(h, v);
+    // Record early runs into the startup mmap cache (capped at ATLAS_RUN_CACHE_MAX & 64 KB pool).
+    if (at + need <= ATLAS_RUN_POOL_MAX_U32) {
+        uint32_t ridx = atomic_fetch_add_explicit(&g_atlas_runs_n, 1, memory_order_relaxed);
+        if (ridx < ATLAS_RUN_CACHE_MAX) {
+            float w = 0.0f;
+            (void)width_cache_get(h, len, &w);
+            g_atlas_runs[ridx] = (AtlasRunMeta){ .hash = h, .val = v, .width = w, .pad = 0 };
+            uint32_t end_u32 = at + need;
+            uint32_t cur_max = atomic_load_explicit(&g_atlas_runs_pool_u32, memory_order_relaxed);
+            while (end_u32 > cur_max && !atomic_compare_exchange_weak_explicit(
+                &g_atlas_runs_pool_u32, &cur_max, end_u32, memory_order_release, memory_order_relaxed)) {}
+            g_atlas_cache_dirty = true;
+        } else {
+            atomic_store_explicit(&g_atlas_runs_n, ATLAS_RUN_CACHE_MAX, memory_order_relaxed);
+        }
+    }
+}
+
 static void run_cache_put(uint64_t h, int32_t len, CTLineRef line, CTFontRef font) {
     const float *x; const CGGlyph *g;
     if (run_cache_get(h, len, &x, &g) >= 0) return;
@@ -711,19 +1342,7 @@ static void run_cache_put(uint64_t h, int32_t len, CTLineRef line, CTFontRef fon
     CGPoint pos[RUN_MAX_GLYPHS]; CGGlyph ids[RUN_MAX_GLYPHS];
     CTRunGetPositions(run, CFRangeMake(0, n), pos);
     CTRunGetGlyphs(run, CFRangeMake(0, n), ids);
-    for (CFIndex i = 0; i < n; i++) if (pos[i].y != 0) return;
-    uint32_t need = (uint32_t)n + ((uint32_t)n + 1) / 2;
-    if (atomic_load_explicit(&g_run_pool_used, memory_order_relaxed) + need > RUN_POOL_BYTES / 4) return;
-    uint32_t at = atomic_fetch_add_explicit(&g_run_pool_used, need, memory_order_relaxed);
-    if (at + need > RUN_POOL_BYTES / 4) return;
-    float *px = (float *)&g_run_pool[at];
-    for (CFIndex i = 0; i < n; i++) px[i] = (float)pos[i].x;
-    memcpy(px + n, ids, sizeof(CGGlyph) * (size_t)n);
-    uint64_t v = (uint64_t)(at + 1) << 32 | (uint64_t)(uint32_t)len << 8 | (uint64_t)n;
-    uint32_t base = (uint32_t)(h >> 32) & (RUN_CACHE_CAP - CACHE_WAYS), slot = (uint32_t)(h >> 20) & (CACHE_WAYS - 1);
-    for (uint32_t i = 0; i < CACHE_WAYS; i++) if (atomic_load_explicit(&g_run_cache[base + i].val, memory_order_relaxed) == 0) { slot = i; break; }
-    atomic_store_explicit(&g_run_cache[base + slot].key, h ^ v, memory_order_relaxed);
-    atomic_store_explicit(&g_run_cache[base + slot].val, v, memory_order_release);
+    run_cache_put_arrays(h, len, ids, pos, n);
 }
 
 // Glyphs the worker's words need (shape, size and quarter-pixel step), drawn into the atlas between
@@ -809,7 +1428,20 @@ static void shape_entry_fill(ShapeCacheEntry *e, const char *utf8, int32_t utf8_
     e->has_glyphs = count >= 0;
     e->glyph_count = count >= 0 ? count : 0;
     e->atlas_gen = count >= 0 ? g_atlas_gen : 0;
-    if (count > 0) memcpy(e->glyphs, glyphs, sizeof(DiriShapedGlyph) * (size_t)count);
+    if (count > 0) {
+        uint32_t off = atomic_fetch_add_explicit(&g_shape_pool_used, (uint32_t)count, memory_order_relaxed);
+        if (off + (uint32_t)count > SHAPE_GLYPH_POOL_CAP) {
+            atomic_store_explicit(&g_shape_pool_used, (uint32_t)count, memory_order_relaxed);
+            atomic_fetch_add_explicit(&g_shape_pool_gen, 1, memory_order_release);
+            off = 0;
+        }
+        e->glyph_off = off;
+        e->pool_gen = atomic_load_explicit(&g_shape_pool_gen, memory_order_acquire);
+        memcpy(&g_shape_glyph_pool[off], glyphs, sizeof(DiriShapedGlyph) * (size_t)count);
+    } else {
+        e->glyph_off = 0;
+        e->pool_gen = atomic_load_explicit(&g_shape_pool_gen, memory_order_acquire);
+    }
 }
 
 int32_t diri_os_shape_text(
@@ -890,10 +1522,11 @@ int32_t diri_os_shape_text(
                     if (out_width) *out_width = e->width;
                     return 0;
                 }
-                if (e->has_glyphs && e->atlas_gen == g_atlas_gen) {
+                if (e->has_glyphs && e->atlas_gen == g_atlas_gen &&
+                    e->pool_gen == atomic_load_explicit(&g_shape_pool_gen, memory_order_acquire)) {
                     if (out_width) *out_width = e->width;
                     int32_t n = e->glyph_count < max_glyphs ? e->glyph_count : max_glyphs;
-                    if (n > 0) memcpy(out_glyphs, e->glyphs, sizeof(DiriShapedGlyph) * (size_t)n);
+                    if (n > 0) memcpy(out_glyphs, &g_shape_glyph_pool[e->glyph_off], sizeof(DiriShapedGlyph) * (size_t)n);
                     return n;
                 }
                 slot_e = e;
@@ -923,67 +1556,83 @@ int32_t diri_os_shape_text(
         }
     }
 
-    @autoreleasepool {
-        NSString *str = [[NSString alloc] initWithBytes:utf8 length:(NSUInteger)utf8_len encoding:NSUTF8StringEncoding];
-        if (!str || str.length == 0) return 0;
-        CTFontRef base_font = get_cached_ct_font(size_pt, font_style);
-        // Use NSFontAttributeName so macOS applies SF Pro's exact optical tracking & ligatures!
-        NSDictionary *attrs = @{ NSFontAttributeName: (__bridge NSFont *)base_font };
-        NSAttributedString *attr = [[NSAttributedString alloc] initWithString:str attributes:attrs];
-        CTLineRef line = CTLineCreateWithAttributedString((__bridge CFAttributedStringRef)attr);
-        if (!line) return 0;
+    // Zero-ObjC CoreFoundation shaping: reuses cached CFDictionaryRef per font and wraps utf8 without copying.
+    const FontCacheEntry *fe = get_cached_font_entry(size_pt, font_style);
+    CTFontRef base_font = fe->font;
+    CFDictionaryRef base_attrs = fe->attrs;
+    if (!base_font || !base_attrs) return 0;
 
-        double line_w = CTLineGetTypographicBounds(line, NULL, NULL, NULL);
-        if (out_width) *out_width = (float)line_w;
-        if (can_cache && use_word_cache) { width_cache_put(sh, utf8_len, (float)line_w); run_cache_put(sh, utf8_len, line, base_font); }
-        if (can_cache && (!out_glyphs || max_glyphs <= 0)) {
-            if (!use_word_cache && slot_e) shape_entry_fill(slot_e, utf8, utf8_len, sh, sz_q, font_style, (float)line_w, NULL, -1);
-            CFRelease(line);
-            return 0;
-        }
+    CFStringRef cf_str = CFStringCreateWithBytesNoCopy(
+        kCFAllocatorDefault, (const UInt8 *)utf8, (CFIndex)utf8_len,
+        kCFStringEncodingUTF8, false, kCFAllocatorNull
+    );
+    if (!cf_str) return 0;
+    if (CFStringGetLength(cf_str) == 0) { CFRelease(cf_str); return 0; }
+    CFAttributedStringRef cf_attr = CFAttributedStringCreate(kCFAllocatorDefault, cf_str, base_attrs);
+    if (!cf_attr) { CFRelease(cf_str); return 0; }
+    CTLineRef line = CTLineCreateWithAttributedString(cf_attr);
+    CFRelease(cf_attr);
+    if (!line) { CFRelease(cf_str); return 0; }
 
-        uint32_t gen_before = g_atlas_gen;
-        int32_t count = 0;
-        bool truncated = false;
-        if (out_glyphs && max_glyphs > 0) {
-            CFArrayRef runs = CTLineGetGlyphRuns(line);
-            CFIndex run_count = CFArrayGetCount(runs);
-            for (CFIndex ri = 0; ri < run_count; ri++) {
-                CTRunRef run = (CTRunRef)CFArrayGetValueAtIndex(runs, ri);
-                CFIndex g_count = CTRunGetGlyphCount(run);
-                if (g_count <= 0) continue;
-                NSDictionary *run_attrs = (__bridge NSDictionary *)CTRunGetAttributes(run);
-                CTFontRef run_font = (__bridge CTFontRef)run_attrs[(id)kCTFontAttributeName];
-                if (!run_font) run_font = base_font;
+    double line_w = CTLineGetTypographicBounds(line, NULL, NULL, NULL);
+    if (out_width) *out_width = (float)line_w;
+    bool want_glyphs = (out_glyphs && max_glyphs > 0);
+    if (can_cache && use_word_cache) {
+        width_cache_put(sh, utf8_len, (float)line_w);
+        if (!want_glyphs) run_cache_put(sh, utf8_len, line, base_font);
+    }
+    if (can_cache && !want_glyphs) {
+        if (!use_word_cache && slot_e) shape_entry_fill(slot_e, utf8, utf8_len, sh, sz_q, font_style, (float)line_w, NULL, -1);
+        CFRelease(line);
+        CFRelease(cf_str);
+        return 0;
+    }
 
-                CGGlyph stack_glyphs[128];
-                CGPoint stack_pos[128];
-                CGGlyph *g_ptr = (g_count <= 128) ? stack_glyphs : malloc(sizeof(CGGlyph) * (size_t)g_count);
-                CGPoint *p_ptr = (g_count <= 128) ? stack_pos : malloc(sizeof(CGPoint) * (size_t)g_count);
-                CTRunGetGlyphs(run, CFRangeMake(0, g_count), g_ptr);
-                CTRunGetPositions(run, CFRangeMake(0, g_count), p_ptr);
+    uint32_t gen_before = g_atlas_gen;
+    int32_t count = 0;
+    bool truncated = false;
+    if (want_glyphs) {
+        CFArrayRef runs = CTLineGetGlyphRuns(line);
+        CFIndex run_count = CFArrayGetCount(runs);
+        for (CFIndex ri = 0; ri < run_count; ri++) {
+            CTRunRef run = (CTRunRef)CFArrayGetValueAtIndex(runs, ri);
+            CFIndex g_count = CTRunGetGlyphCount(run);
+            if (g_count <= 0) continue;
+            CTFontRef run_font = (CTFontRef)CFDictionaryGetValue(CTRunGetAttributes(run), kCTFontAttributeName);
+            if (!run_font) run_font = base_font;
 
-                for (CFIndex gi = 0; gi < g_count; gi++) {
-                    if (count >= max_glyphs) {
-                        truncated = true;
-                        break;
-                    }
-                    if (shaped_glyph(run_font, g_ptr[gi], (float)p_ptr[gi].x, (float)p_ptr[gi].y, size_pt, &out_glyphs[count])) count++;
+            CGGlyph stack_glyphs[128];
+            CGPoint stack_pos[128];
+            CGGlyph *g_ptr = (g_count <= 128) ? stack_glyphs : malloc(sizeof(CGGlyph) * (size_t)g_count);
+            CGPoint *p_ptr = (g_count <= 128) ? stack_pos : malloc(sizeof(CGPoint) * (size_t)g_count);
+            CTRunGetGlyphs(run, CFRangeMake(0, g_count), g_ptr);
+            CTRunGetPositions(run, CFRangeMake(0, g_count), p_ptr);
+
+            if (can_cache && use_word_cache && run_count == 1 && (run_font == base_font || CFEqual(run_font, base_font))) {
+                run_cache_put_arrays(sh, utf8_len, g_ptr, p_ptr, g_count);
+            }
+
+            for (CFIndex gi = 0; gi < g_count; gi++) {
+                if (count >= max_glyphs) {
+                    truncated = true;
+                    break;
                 }
-                if (g_count > 128) {
-                    free(g_ptr);
-                    free(p_ptr);
-                }
+                if (shaped_glyph(run_font, g_ptr[gi], (float)p_ptr[gi].x, (float)p_ptr[gi].y, size_pt, &out_glyphs[count])) count++;
+            }
+            if (g_count > 128) {
+                free(g_ptr);
+                free(p_ptr);
             }
         }
-        CFRelease(line);
-
-        if (can_cache && slot_e) {
-            bool keep = g_atlas_tex != nil && !truncated && count <= SHAPE_CACHE_MAX_GLYPHS && g_atlas_gen == gen_before;
-            shape_entry_fill(slot_e, utf8, utf8_len, sh, sz_q, font_style, (float)line_w, out_glyphs, keep ? count : -1);
-        }
-        return count;
     }
+    CFRelease(line);
+    CFRelease(cf_str);
+
+    if (can_cache && slot_e) {
+        bool keep = g_atlas_tex != nil && !truncated && count <= SHAPE_CACHE_MAX_GLYPHS && g_atlas_gen == gen_before;
+        shape_entry_fill(slot_e, utf8, utf8_len, sh, sz_q, font_style, (float)line_w, out_glyphs, keep ? count : -1);
+    }
+    return count;
 }
 
 // Measures one word into the width cache from a background thread (width_warm.odin). UI styles only.
@@ -994,31 +1643,47 @@ bool diri_os_width_warm(const char *utf8, int32_t len, float size_pt, int32_t st
     const float *rx; const CGGlyph *rg;
     bool measured = width_cache_get(h, len, NULL);
     if (measured && (!glyphs || run_cache_get(h, len, &rx, &rg) >= 0)) return false;
-    static _Thread_local struct { float size; int32_t style; CTFontRef font; } fonts[8];
+    static _Thread_local struct { float size; int32_t style; CTFontRef font; CFDictionaryRef attrs; } fonts[8];
     static _Thread_local int next = 0;
     CTFontRef font = NULL;
-    for (int i = 0; i < 8 && !font; i++) if (fonts[i].font && fonts[i].size == size_pt && fonts[i].style == style) font = fonts[i].font;
+    CFDictionaryRef attrs = NULL;
+    for (int i = 0; i < 8 && !font; i++) {
+        if (fonts[i].font && fonts[i].size == size_pt && fonts[i].style == style) {
+            font = fonts[i].font;
+            attrs = fonts[i].attrs;
+        }
+    }
     if (!font) {
         // The same quarter-point size the cached fonts use is not needed: a key is an exact size.
-        font = make_ui_ct_font(size_pt, style);
+        @autoreleasepool {
+            font = make_ui_ct_font(size_pt, style);
+            attrs = make_font_attrs(font);
+        }
+        if (fonts[next].attrs) CFRelease(fonts[next].attrs);
         if (fonts[next].font) CFRelease(fonts[next].font);
-        fonts[next].size = size_pt; fonts[next].style = style; fonts[next].font = font;
+        fonts[next].size = size_pt; fonts[next].style = style; fonts[next].font = font; fonts[next].attrs = attrs;
         next = (next + 1) & 7;
     }
-    @autoreleasepool {
-        NSString *str = [[NSString alloc] initWithBytes:utf8 length:(NSUInteger)len encoding:NSUTF8StringEncoding];
-        if (!str || str.length == 0) return false;
-        NSAttributedString *attr = [[NSAttributedString alloc] initWithString:str attributes:@{ NSFontAttributeName: (__bridge NSFont *)font }];
-        CTLineRef line = CTLineCreateWithAttributedString((__bridge CFAttributedStringRef)attr);
-        if (!line) return false;
-        if (!measured) width_cache_put(h, len, (float)CTLineGetTypographicBounds(line, NULL, NULL, NULL));
-        if (glyphs) {
-            run_cache_put(h, len, line, font);
-            int32_t n = run_cache_get(h, len, &rx, &rg);
-            if (n > 0) glyphs_ahead_add(rx, rg, n, size_pt, style);
-        }
-        CFRelease(line);
+    if (!font || !attrs) return false;
+    CFStringRef cf_str = CFStringCreateWithBytesNoCopy(
+        kCFAllocatorDefault, (const UInt8 *)utf8, (CFIndex)len,
+        kCFStringEncodingUTF8, false, kCFAllocatorNull
+    );
+    if (!cf_str) return false;
+    if (CFStringGetLength(cf_str) == 0) { CFRelease(cf_str); return false; }
+    CFAttributedStringRef cf_attr = CFAttributedStringCreate(kCFAllocatorDefault, cf_str, attrs);
+    if (!cf_attr) { CFRelease(cf_str); return false; }
+    CTLineRef line = CTLineCreateWithAttributedString(cf_attr);
+    CFRelease(cf_attr);
+    if (!line) { CFRelease(cf_str); return false; }
+    if (!measured) width_cache_put(h, len, (float)CTLineGetTypographicBounds(line, NULL, NULL, NULL));
+    if (glyphs) {
+        run_cache_put(h, len, line, font);
+        int32_t n = run_cache_get(h, len, &rx, &rg);
+        if (n > 0) glyphs_ahead_add(rx, rg, n, size_pt, style);
     }
+    CFRelease(line);
+    CFRelease(cf_str);
     return true;
 }
 
@@ -1089,15 +1754,20 @@ void diri_os_set_terminal_font(const char *family) {
     }
     if (strcmp(g_term_font, next) == 0) return;
     strlcpy(g_term_font, next, sizeof(g_term_font));
+    os_unfair_lock_lock(&g_font_cache_lock);
+    int cnt = atomic_load_explicit(&g_font_cache_count, memory_order_relaxed);
     int out = 0;
-    for (int i = 0; i < g_font_cache_count; i++) {
+    for (int i = 0; i < cnt; i++) {
         if ((g_font_cache[i].key & 0xF) == 10) {
+            if (g_font_cache[i].attrs) CFRelease(g_font_cache[i].attrs);
             if (g_font_cache[i].font) CFRelease(g_font_cache[i].font);
             continue;
         }
         g_font_cache[out++] = g_font_cache[i];
     }
-    g_font_cache_count = out;
+    atomic_store_explicit(&g_font_cache_count, out, memory_order_release);
+    os_unfair_lock_unlock(&g_font_cache_lock);
+    font_color_cache_clear();
     for (int i = 0; i < 8; i++) {
         if (g_mono_ascii[i].style == 10) {
             g_mono_ascii[i].valid = false;
@@ -1254,6 +1924,7 @@ int32_t diri_os_device_name(char *out_buf, int32_t buf_cap) {
 
 bool diri_os_agent_logo(int32_t logo_id, float size_pt, DiriGlyph *out_glyph) {
     if (!out_glyph || !g_atlas_tex || size_pt < 4.0f) return false;
+    atlas_ensure_nonvolatile();
     uint32_t sz_q = (uint32_t)(size_pt * 4.0f + 0.5f) & 0x3FFF;
     // Special reserved high-bit namespace so logo keys never collide with font glyphs
     uint64_t key = (0x7FFFFFFFULL << 34) | ((uint64_t)(logo_id & 0xFF) << 18) | ((uint64_t)sz_q << 4) | 3ULL;
@@ -1332,12 +2003,14 @@ bool diri_os_agent_logo(int32_t logo_id, float size_pt, DiriGlyph *out_glyph) {
     g_glyphs[slot].last_used = g_frame_serial;
     g_glyphs[slot].occupied = true;
     g_atlas_count++;
+    atlas_meta_record_raw(key, out);
     *out_glyph = out;
     return true;
 }
 
 bool diri_os_ui_icon(int32_t icon_id, float size_pt, DiriGlyph *out_glyph) {
     if (!out_glyph || !g_atlas_tex || size_pt < 4.0f) return false;
+    atlas_ensure_nonvolatile();
     uint32_t sz_q = (uint32_t)(size_pt * 4.0f + 0.5f) & 0x3FFF;
     // Distinct namespace (tag = 5) so Untitled UI icons never collide with fonts or brand logos
     uint64_t key = (0x7FFFFFFFULL << 34) | ((uint64_t)(icon_id & 0xFF) << 18) | ((uint64_t)sz_q << 4) | 5ULL;
@@ -1416,6 +2089,7 @@ bool diri_os_ui_icon(int32_t icon_id, float size_pt, DiriGlyph *out_glyph) {
     g_glyphs[slot].last_used = g_frame_serial;
     g_glyphs[slot].occupied = true;
     g_atlas_count++;
+    atlas_meta_record_raw(key, out);
     *out_glyph = out;
     return true;
 }
@@ -1627,9 +2301,9 @@ static DiriUniforms diri_uniforms(float logical_w, float logical_h, float sc) {
     return u;
 }
 
-static void bind_quad_pipeline(id<MTLRenderCommandEncoder> enc, const DiriUniforms *uniforms, id<MTLTexture> vtex) {
+static void bind_quad_pipeline(id<MTLRenderCommandEncoder> enc, id<MTLBuffer> quad_buf, const DiriUniforms *uniforms, id<MTLTexture> vtex) {
     [enc setRenderPipelineState:g_pipeline];
-    [enc setVertexBuffer:g_quad_buf offset:0 atIndex:0];
+    [enc setVertexBuffer:quad_buf offset:0 atIndex:0];
     [enc setVertexBytes:uniforms length:sizeof(*uniforms) atIndex:1];
     [enc setFragmentTexture:g_atlas_tex atIndex:0];
     [enc setFragmentSamplerState:g_sampler atIndex:0];
@@ -1642,7 +2316,7 @@ static void bind_quad_pipeline(id<MTLRenderCommandEncoder> enc, const DiriUnifor
 }
 
 // The app's quads into `target`, then whatever `over` adds in the same pass.
-static void encode_quads(id<MTLCommandBuffer> cb, id<MTLTexture> target, MTLClearColor clear, int32_t quad_count, float logical_w, float logical_h, float sc, void (^over)(id<MTLRenderCommandEncoder>)) {
+static void encode_quads(id<MTLCommandBuffer> cb, id<MTLTexture> target, MTLClearColor clear, id<MTLBuffer> quad_buf, int32_t quad_count, float logical_w, float logical_h, float sc, void (^over)(id<MTLRenderCommandEncoder>)) {
     id<MTLTexture> vtex = diri_os_video_texture();
     id<MTLTexture> img_tex = g_img_tex ? g_img_tex : g_img_placeholder_tex;
     id<MTLTexture> snap_tex = g_snap_tex ? g_snap_tex : g_img_placeholder_tex;
@@ -1655,7 +2329,7 @@ static void encode_quads(id<MTLCommandBuffer> cb, id<MTLTexture> target, MTLClea
     // main swapchain stays single-pass and framebufferOnly = YES.
     int32_t blur_n = 0;
     if (quad_count > 0 && diri_cblur_count() > 0) {
-        if (diri_cblur_encode_prepasses(cb, g_device, g_pipeline, g_quad_buf,
+        if (diri_cblur_encode_prepasses(cb, g_device, g_pipeline, quad_buf,
                                         g_atlas_tex, g_sampler, img_tex, g_img_sampler,
                                         snap_tex, vid_tex, zoom_tex, zoom_samp, sc)) {
             blur_n = diri_cblur_count();
@@ -1670,7 +2344,7 @@ static void encode_quads(id<MTLCommandBuffer> cb, id<MTLTexture> target, MTLClea
     id<MTLRenderCommandEncoder> enc = [cb renderCommandEncoderWithDescriptor:rp];
     if (quad_count > 0) {
         DiriUniforms uniforms = diri_uniforms(logical_w, logical_h, sc);
-        bind_quad_pipeline(enc, &uniforms, vtex);
+        bind_quad_pipeline(enc, quad_buf, &uniforms, vtex);
         if (blur_n <= 0) {
             [enc drawPrimitives:MTLPrimitiveTypeTriangleStrip vertexStart:0 vertexCount:4 instanceCount:(NSUInteger)quad_count];
         } else {
@@ -1697,8 +2371,10 @@ static void encode_quads(id<MTLCommandBuffer> cb, id<MTLTexture> target, MTLClea
                            baseInstance:(NSUInteger)q0];
                 }
                 diri_cblur_draw_composite(enc, bi, logical_w, logical_h);
-                bind_quad_pipeline(enc, &uniforms, vtex);
                 cursor = q1;
+                if (cursor < quad_count || bi + 1 < blur_n) {
+                    bind_quad_pipeline(enc, quad_buf, &uniforms, vtex);
+                }
             }
             if (quad_count > cursor) {
                 [enc drawPrimitives:MTLPrimitiveTypeTriangleStrip
@@ -1714,32 +2390,32 @@ static void encode_quads(id<MTLCommandBuffer> cb, id<MTLTexture> target, MTLClea
 
 // One frame of the window. Straight to `target`, unless the welcome's closing wave is out
 // (wave_bridge.m): it keeps the welcome's last frame, then draws the app through a picture.
-static void encode_frame(id<MTLCommandBuffer> cb, id<MTLTexture> target, MTLClearColor clear, int32_t quad_count, float logical_w, float logical_h, float sc) {
+static void encode_frame(id<MTLCommandBuffer> cb, id<MTLTexture> target, MTLClearColor clear, id<MTLBuffer> quad_buf, int32_t quad_count, float logical_w, float logical_h, float sc) {
     if (diri_wave_mode() == DIRI_WAVE_OFF) {
         // A file drag's lens (drop_lens_bridge.m): the app into a picture, the lens draws the window.
         id<MTLTexture> lens = diri_lens_picture(g_device, target.width, target.height);
         if (lens) {
-            encode_quads(cb, lens, clear, quad_count, logical_w, logical_h, sc, nil);
+            encode_quads(cb, lens, clear, quad_buf, quad_count, logical_w, logical_h, sc, nil);
             NSUInteger LW = target.width, LH = target.height;
-            encode_quads(cb, target, MTLClearColorMake(0, 0, 0, 0), 0, logical_w, logical_h, sc, ^(id<MTLRenderCommandEncoder> enc) { diri_lens_draw(enc, LW, LH, logical_w); });
+            encode_quads(cb, target, MTLClearColorMake(0, 0, 0, 0), quad_buf, 0, logical_w, logical_h, sc, ^(id<MTLRenderCommandEncoder> enc) { diri_lens_draw(enc, LW, LH, logical_w); });
             return;
         }
-        encode_quads(cb, target, clear, quad_count, logical_w, logical_h, sc, nil);
+        encode_quads(cb, target, clear, quad_buf, quad_count, logical_w, logical_h, sc, nil);
         return;
     }
     NSUInteger W = target.width, H = target.height;
     id<MTLTexture> picture = diri_wave_picture(g_device, W, H);
     if (picture) {
-        encode_quads(cb, picture, clear, quad_count, logical_w, logical_h, sc, nil);
+        encode_quads(cb, picture, clear, quad_buf, quad_count, logical_w, logical_h, sc, nil);
         diri_wave_picture_done(cb);
     }
     int mode = diri_wave_mode(); // taking the picture can end the wave
     if (mode == DIRI_WAVE_PICTURES) {
-        encode_quads(cb, target, MTLClearColorMake(0, 0, 0, 0), 0, logical_w, logical_h, sc, ^(id<MTLRenderCommandEncoder> enc) { diri_wave_draw(g_device, enc, W, H); });
+        encode_quads(cb, target, MTLClearColorMake(0, 0, 0, 0), quad_buf, 0, logical_w, logical_h, sc, ^(id<MTLRenderCommandEncoder> enc) { diri_wave_draw(g_device, enc, W, H); });
     } else if (mode == DIRI_WAVE_COLOUR) {
-        encode_quads(cb, target, clear, quad_count, logical_w, logical_h, sc, ^(id<MTLRenderCommandEncoder> enc) { diri_wave_draw(g_device, enc, W, H); });
+        encode_quads(cb, target, clear, quad_buf, quad_count, logical_w, logical_h, sc, ^(id<MTLRenderCommandEncoder> enc) { diri_wave_draw(g_device, enc, W, H); });
     } else {
-        encode_quads(cb, target, clear, quad_count, logical_w, logical_h, sc, nil);
+        encode_quads(cb, target, clear, quad_buf, quad_count, logical_w, logical_h, sc, nil);
     }
     diri_wave_frame_done();
 }
@@ -1771,6 +2447,8 @@ void diri_os_lens_prepare(void) { diri_lens_prepare(g_device); }
     int32_t _display_fps;      // screen's maximum refresh rate (120 on ProMotion)
     BOOL _input_render_pending; // a direct input render is scheduled for the next vsync slot
     BOOL _data_frame;          // the pending frame is for streamed data or a timer, not for input
+    BOOL _idle_relief_pending; // debounced malloc_zone_pressure_relief when the display link pauses
+    double _last_relief_ms;
 }
 - (void)renderNow:(double)input_start_ms;
 - (void)renderPendingInput;
@@ -1921,9 +2599,24 @@ void diri_os_lens_prepare(void) { diri_lens_prepare(g_device); }
 }
 
 // Scroll, pointer or drag event: like requestFrame, and hold the full display rate while the
-// stream continues so a running ambient animation never paces it.
+// stream continues so a running ambient animation never paces it. When waking from an idle
+// paused display link, render immediately so the first frame hits the very next scanout.
 - (void)requestInputFrame {
-    _last_input_ms = now_ms();
+    double now = now_ms();
+    _last_input_ms = now;
+    if (![self isOffScreen] && !_input_render_pending && g_frame_depth == 0) {
+        int32_t disp = [self displayFps];
+        BOOL running = _link != nil && !_link.paused;
+        if (diri_pacing_wake_immediate(running, disp, now - _last_frame_ms)) {
+            [self ensureLink];
+            [self applyLinkRate:disp];
+            _link.paused = NO;
+            _needs_frame = YES;
+            _data_frame = NO;
+            [self renderPendingInput];
+            return;
+        }
+    }
     [self requestFrame];
 }
 
@@ -1993,10 +2686,13 @@ void diri_os_lens_prepare(void) { diri_lens_prepare(g_device); }
     float bg[4] = {0};
     bool dark = g_dark_chrome;
     if (g_frame_depth > 0) return;
+    int32_t quad_slot = quad_buf_acquire();
+    if (quad_slot < 0) return;
     g_frame_depth++;
     (void)g_frame_fn(_events, _ev_count, (float)sz.width / g_ui_zoom, (float)sz.height / g_ui_zoom, dt,
-                     (DiriQuad *)[g_quad_buf contents], MAX_QUADS, &quad_count, bg, &dark, g_ime_rect);
+                     (DiriQuad *)[g_quad_bufs[quad_slot] contents], MAX_QUADS, &quad_count, bg, &dark, g_ime_rect);
     g_frame_depth--;
+    quad_buf_release(quad_slot);
     _ev_count = 0;
 }
 
@@ -2006,6 +2702,23 @@ void diri_os_lens_prepare(void) { diri_lens_prepare(g_device); }
     int32_t tick = diri_pacing_on_tick(_needs_frame, _anim_on, g_anim_fps, [self displayFps], t - _last_frame_ms);
     if (tick == DIRI_TICK_PAUSE) {
         l.paused = YES; // 0 Hz when idle
+        if (!_idle_relief_pending && (t - _last_relief_ms) > 5000.0) {
+            _idle_relief_pending = YES;
+            __weak DiriMetalView *weakSelf = self;
+            dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(1.5 * NSEC_PER_SEC)), dispatch_get_main_queue(), ^{
+                DiriMetalView *s = weakSelf;
+                if (!s) return;
+                s->_idle_relief_pending = NO;
+                if (s->_link && s->_link.paused && !s->_needs_frame && !s->_anim_on) {
+                    s->_last_relief_ms = now_ms();
+                    diri_os_composer_blur_release();
+                    metal_mark_atlases_volatile_if_idle();
+                    dispatch_async(dispatch_get_global_queue(QOS_CLASS_UTILITY, 0), ^{
+                        malloc_zone_pressure_relief(NULL, 0);
+                    });
+                }
+            });
+        }
         return;
     }
     if (tick == DIRI_TICK_SKIP) {
@@ -2441,6 +3154,8 @@ static void wb_start(void);
     @autoreleasepool {
     if (!g_frame_fn || !self.window) return;
     if (g_frame_depth > 0) { _needs_frame = YES; return; } // re-entered from a modal inside app_frame
+    atlas_ensure_nonvolatile();
+    img_atlas_ensure_nonvolatile();
     if (fabsf(g_target_ui_zoom - g_ui_zoom) > 0.001f) {
         g_ui_zoom = g_target_ui_zoom;
         if (self.window) position_traffic_lights(self.window);
@@ -2475,8 +3190,12 @@ static void wb_start(void);
     float logical_w = (float)sz.width / g_ui_zoom;
     float logical_h = (float)sz.height / g_ui_zoom;
 
-    // Zero-copy write directly into Apple Silicon unified MTLBuffer!
-    DiriQuad *quads = (DiriQuad *)[g_quad_buf contents];
+    // Zero-copy write into an idle slot of the Apple Silicon unified MTLBuffer ring,
+    // so the CPU never overwrites quads that an in-flight GPU frame is still reading.
+    int32_t quad_slot = quad_buf_acquire();
+    if (quad_slot < 0) return;
+    id<MTLBuffer> quad_buf = g_quad_bufs[quad_slot];
+    DiriQuad *quads = (DiriQuad *)[quad_buf contents];
     int32_t quad_count = 0;
     float bg[4] = {0.98f, 0.98f, 0.98f, 1.0f};
     bool dark = false;
@@ -2512,18 +3231,20 @@ static void wb_start(void);
         double t_dw0 = now_ms();
         id<CAMetalDrawable> drawable = [_layer nextDrawable];
         t_drawable_wait = now_ms() - t_dw0;
-        if (drawable) {
+        id<MTLCommandBuffer> cb = drawable ? [g_queue commandBuffer] : nil;
+        if (drawable && cb) {
             // Premultiplied clear color so subtle frosted glass composites cleanly over NSVisualEffectView!
             MTLClearColor clear = MTLClearColorMake(bg[0] * bg[3], bg[1] * bg[3], bg[2] * bg[3], bg[3]);
-            id<MTLCommandBuffer> cb = [g_queue commandBuffer];
-            encode_frame(cb, drawable.texture, clear, quad_count, logical_w, logical_h, sc);
+            encode_frame(cb, drawable.texture, clear, quad_buf, quad_count, logical_w, logical_h, sc);
 #ifdef DIRI_WINDOW_BENCH
             wb_frame_present(drawable, wb_i);
 #endif
             [cb presentDrawable:drawable];
+            quad_buf_track_cb(quad_slot, cb);
             [cb addCompletedHandler:^(id<MTLCommandBuffer> done) {
                 double g = (done.GPUEndTime - done.GPUStartTime) * 1000.0;
                 if (g >= 0.0 && g < 1000.0) g_last_gpu_ms = (float)g;
+                quad_buf_finish_cb(quad_slot, done);
             }];
             [cb commit];
 
@@ -2546,6 +3267,8 @@ static void wb_start(void);
                     });
                 }
             }
+        } else {
+            quad_buf_release(quad_slot);
         }
     }
 
@@ -2631,7 +3354,119 @@ void diri_os_headless_images_async(void) { g_headless_images_inline = false; }
 
 DiriQuad *diri_os_headless_quad_buf(int32_t *out_cap) {
     if (out_cap) *out_cap = MAX_QUADS;
-    return g_quad_buf ? (DiriQuad *)[g_quad_buf contents] : NULL;
+    return g_quad_bufs[0] ? (DiriQuad *)[g_quad_bufs[0] contents] : NULL;
+}
+
+int32_t diri_os_headless_quad_ring_count(void) { return QUAD_BUF_COUNT; }
+
+int32_t diri_os_headless_quad_acquire(DiriQuad **out_quads, int32_t *out_cap) {
+    int32_t slot = quad_buf_acquire();
+    if (slot < 0) return -1;
+    if (out_quads) *out_quads = (DiriQuad *)[g_quad_bufs[slot] contents];
+    if (out_cap) *out_cap = MAX_QUADS;
+    return slot;
+}
+
+void diri_os_headless_quad_release(int32_t slot) { quad_buf_release(slot); }
+
+void diri_os_headless_atlas_reset(void) {
+    if (g_atlas_tex) atlas_reset();
+}
+
+typedef struct {
+    void *tex; // CFBridgingRetain(id<MTLTexture>)
+    void *cb;  // CFBridgingRetain(id<MTLCommandBuffer>)
+    NSUInteger w, h;
+} DiriHeadlessAsync;
+
+// Submits a frame from `slot` without waiting for GPU completion, releasing `slot` in Metal's
+// completion handler just like renderNow:. Used by tests to overlap CPU writes with GPU reads.
+void *diri_os_headless_submit_async(int32_t slot, int32_t quad_count, float logical_w, float logical_h, const float *bg) {
+    if (!g_device || slot < 0 || slot >= QUAD_BUF_COUNT || logical_w < 1 || logical_h < 1) {
+        quad_buf_release(slot);
+        return NULL;
+    }
+    @autoreleasepool {
+        float sc = g_backing_scale;
+        NSUInteger W = (NSUInteger)lround(logical_w * sc), H = (NSUInteger)lround(logical_h * sc);
+        MTLTextureDescriptor *td = [MTLTextureDescriptor texture2DDescriptorWithPixelFormat:MTLPixelFormatBGRA8Unorm width:W height:H mipmapped:NO];
+        td.usage = MTLTextureUsageRenderTarget | MTLTextureUsageShaderRead;
+        td.storageMode = cpu_texture_mode();
+        id<MTLTexture> tex = [g_device newTextureWithDescriptor:td];
+        id<MTLCommandBuffer> cb = tex ? [g_queue commandBuffer] : nil;
+        if (!tex || !cb) {
+            quad_buf_release(slot);
+            return NULL;
+        }
+        float a = bg ? bg[3] : 1.0f;
+        float r = bg ? bg[0] : 0.1f, g = bg ? bg[1] : 0.1f, b = bg ? bg[2] : 0.1f;
+        MTLClearColor clear = MTLClearColorMake(r * a + 0.08 * (1 - a), g * a + 0.08 * (1 - a), b * a + 0.09 * (1 - a), 1.0);
+        encode_frame(cb, tex, clear, g_quad_bufs[slot], quad_count, logical_w, logical_h, sc);
+        if (td.storageMode == MTLStorageModeManaged) {
+            id<MTLBlitCommandEncoder> be = [cb blitCommandEncoder];
+            [be synchronizeResource:tex];
+            [be endEncoding];
+        }
+        quad_buf_track_cb(slot, cb);
+        [cb addCompletedHandler:^(id<MTLCommandBuffer> done) {
+            quad_buf_finish_cb(slot, done);
+        }];
+        [cb commit];
+        DiriHeadlessAsync *h = calloc(1, sizeof(*h));
+        h->tex = (void *)CFBridgingRetain(tex);
+        h->cb = (void *)CFBridgingRetain(cb);
+        h->w = W;
+        h->h = H;
+        return h;
+    }
+}
+
+bool diri_os_headless_async_finish(void *handle, uint8_t *out_bgra, int32_t out_cap_bytes, int32_t *out_w, int32_t *out_h, const char *png_path) {
+    if (!handle) return false;
+    DiriHeadlessAsync *h = (DiriHeadlessAsync *)handle;
+    @autoreleasepool {
+        id<MTLTexture> tex = CFBridgingRelease(h->tex);
+        id<MTLCommandBuffer> cb = CFBridgingRelease(h->cb);
+        NSUInteger W = h->w, H = h->h;
+        free(h);
+        [cb waitUntilCompleted];
+        if (out_w) *out_w = (int32_t)W;
+        if (out_h) *out_h = (int32_t)H;
+        size_t row = W * 4;
+        size_t bytes = row * H;
+        uint8_t *px = NULL;
+        bool allocated = false;
+        if (out_bgra && (size_t)out_cap_bytes >= bytes) {
+            px = out_bgra;
+        } else {
+            px = malloc(bytes);
+            allocated = true;
+        }
+        if (!px) return false;
+        [tex getBytes:px bytesPerRow:row fromRegion:MTLRegionMake2D(0, 0, W, H) mipmapLevel:0];
+        bool ok = true;
+        if (png_path && png_path[0] != '\0') {
+            CGColorSpaceRef cs = CGColorSpaceCreateWithName(kCGColorSpaceSRGB);
+            CGContextRef ctx = CGBitmapContextCreate(px, W, H, 8, row, cs, kCGImageAlphaPremultipliedFirst | kCGBitmapByteOrder32Little);
+            CGImageRef img = ctx ? CGBitmapContextCreateImage(ctx) : NULL;
+            ok = false;
+            if (img) {
+                CFURLRef url = CFURLCreateFromFileSystemRepresentation(NULL, (const UInt8 *)png_path, (CFIndex)strlen(png_path), false);
+                CGImageDestinationRef dst = url ? CGImageDestinationCreateWithURL(url, CFSTR("public.png"), 1, NULL) : NULL;
+                if (dst) {
+                    CGImageDestinationAddImage(dst, img, NULL);
+                    ok = CGImageDestinationFinalize(dst);
+                    CFRelease(dst);
+                }
+                if (url) CFRelease(url);
+                CGImageRelease(img);
+            }
+            if (ctx) CGContextRelease(ctx);
+            CGColorSpaceRelease(cs);
+        }
+        if (allocated) free(px);
+        return ok;
+    }
 }
 
 void diri_os_headless_frame_tick(void) { g_frame_serial++; }
@@ -2670,7 +3505,7 @@ double diri_os_headless_gpu_ms(int32_t quad_count, float logical_w, float logica
             }
             DiriUniforms uniforms = diri_uniforms(logical_w, logical_h, sc);
             [enc setRenderPipelineState:g_pipeline];
-            [enc setVertexBuffer:g_quad_buf offset:0 atIndex:0];
+            [enc setVertexBuffer:g_quad_bufs[0] offset:0 atIndex:0];
             [enc setVertexBytes:&uniforms length:sizeof(uniforms) atIndex:1];
             [enc setFragmentTexture:g_atlas_tex atIndex:0];
             [enc setFragmentSamplerState:g_sampler atIndex:0];
@@ -2708,7 +3543,7 @@ double diri_os_headless_frame_gpu_ms(int32_t quad_count, float logical_w, float 
             tex = [g_device newTextureWithDescriptor:td];
         }
         id<MTLCommandBuffer> cb = [g_queue commandBuffer];
-        encode_frame(cb, tex, MTLClearColorMake(bg[0] * bg[3], bg[1] * bg[3], bg[2] * bg[3], bg[3]), quad_count, logical_w, logical_h, sc);
+        encode_frame(cb, tex, MTLClearColorMake(bg[0] * bg[3], bg[1] * bg[3], bg[2] * bg[3], bg[3]), g_quad_bufs[0], quad_count, logical_w, logical_h, sc);
         [cb commit];
         [cb waitUntilCompleted];
         return (cb.GPUEndTime - cb.GPUStartTime) * 1000.0;
@@ -2735,7 +3570,7 @@ bool diri_os_headless_render_png(const char *path, int32_t quad_count, float log
         MTLClearColor clear = MTLClearColorMake(r * a + 0.08 * (1 - a), g * a + 0.08 * (1 - a), b * a + 0.09 * (1 - a), 1.0);
         if (g_headless_glass) clear = MTLClearColorMake(r * a, g * a, b * a, a);
         id<MTLCommandBuffer> cb = [g_queue commandBuffer];
-        encode_frame(cb, tex, clear, quad_count, logical_w, logical_h, sc);
+        encode_frame(cb, tex, clear, g_quad_bufs[0], quad_count, logical_w, logical_h, sc);
         if (td.storageMode == MTLStorageModeManaged) { // bring the GPU's pixels back for getBytes
             id<MTLBlitCommandEncoder> be = [cb blitCommandEncoder];
             [be synchronizeResource:tex];
@@ -2801,9 +3636,70 @@ static void setup_metal(void) {
     pd.colorAttachments[0].sourceAlphaBlendFactor = MTLBlendFactorOne;
     pd.colorAttachments[0].destinationAlphaBlendFactor = MTLBlendFactorOneMinusSourceAlpha;
 
+    // Disk-cached MTLBinaryArchive skips AGX shader ISA compilation on warm launches.
+    char pso_path[PATH_MAX] = {0};
+    bool pso_loaded = false;
+    if ([g_device respondsToSelector:@selector(newBinaryArchiveWithDescriptor:error:)]) {
+        char dir[PATH_MAX];
+        if (diri_ensure_cache_dir(dir, sizeof(dir))) {
+            uint64_t h = 14695981039346656037ULL;
+            for (unsigned int i = 0; i < DIRI_SHADER_METALLIB_LEN; i++) {
+                h ^= DIRI_SHADER_METALLIB[i];
+                h *= 1099511628211ULL;
+            }
+            uint64_t reg = g_device.registryID;
+            h ^= reg; h *= 1099511628211ULL;
+            char osv[48]; diri_os_version_str(osv);
+            for (int i = 0; osv[i]; i++) { h ^= (uint8_t)osv[i]; h *= 1099511628211ULL; }
+            snprintf(pso_path, sizeof(pso_path), "%s/pso-%016llx.metallibcache", dir, (unsigned long long)h);
+            if (access(pso_path, R_OK) == 0) {
+                MTLBinaryArchiveDescriptor *bad = [[MTLBinaryArchiveDescriptor alloc] init];
+                bad.url = [NSURL fileURLWithPath:[NSString stringWithUTF8String:pso_path]];
+                NSError *aerr = nil;
+                id<MTLBinaryArchive> arch = [g_device newBinaryArchiveWithDescriptor:bad error:&aerr];
+                if (arch) {
+                    pd.binaryArchives = @[ arch ];
+                    pso_loaded = true;
+                }
+            }
+        }
+    }
+
     g_pipeline = [g_device newRenderPipelineStateWithDescriptor:pd error:&err];
-    g_quad_buf = [g_device newBufferWithLength:(sizeof(DiriQuad) * MAX_QUADS)
-                                       options:MTLResourceStorageModeShared];
+    if (!g_pipeline && pso_loaded) {
+        pd.binaryArchives = nil;
+        pso_loaded = false;
+        g_pipeline = [g_device newRenderPipelineStateWithDescriptor:pd error:&err];
+    }
+    if (!pso_loaded && pso_path[0] && g_pipeline &&
+        [g_device respondsToSelector:@selector(newBinaryArchiveWithDescriptor:error:)]) {
+        NSString *dst_str = [NSString stringWithUTF8String:pso_path];
+        NSString *tmp_str = [NSString stringWithFormat:@"%s.tmp.%d", pso_path, (int)getpid()];
+        id<MTLDevice> dev = g_device;
+        MTLRenderPipelineDescriptor *pd_copy = [pd copy];
+        if (!g_pso_save_group) g_pso_save_group = dispatch_group_create();
+        dispatch_group_async(g_pso_save_group, dispatch_get_global_queue(QOS_CLASS_UTILITY, 0), ^{
+            @autoreleasepool {
+                MTLBinaryArchiveDescriptor *bad = [[MTLBinaryArchiveDescriptor alloc] init];
+                NSError *aerr = nil;
+                id<MTLBinaryArchive> arch = [dev newBinaryArchiveWithDescriptor:bad error:&aerr];
+                if (arch && [arch addRenderPipelineFunctionsWithDescriptor:pd_copy error:&aerr]) {
+                    NSURL *tmp_url = [NSURL fileURLWithPath:tmp_str];
+                    if ([arch serializeToURL:tmp_url error:&aerr]) {
+                        rename(tmp_str.UTF8String, dst_str.UTF8String);
+                    } else {
+                        unlink(tmp_str.UTF8String);
+                    }
+                }
+            }
+        });
+    }
+    for (int i = 0; i < QUAD_BUF_COUNT; i++) {
+        g_quad_bufs[i] = [g_device newBufferWithLength:(sizeof(DiriQuad) * MAX_QUADS)
+                                               options:MTLResourceStorageModeShared];
+    }
+    g_quad_sem = dispatch_semaphore_create(QUAD_BUF_COUNT);
+    atomic_store_explicit(&g_quad_free_mask, (1u << QUAD_BUF_COUNT) - 1u, memory_order_release);
 
     MTLTextureDescriptor *td = [MTLTextureDescriptor texture2DDescriptorWithPixelFormat:MTLPixelFormatR8Unorm
                                                                                   width:ATLAS_SIZE
@@ -2813,6 +3709,9 @@ static void setup_metal(void) {
     td.storageMode = cpu_texture_mode();
     g_atlas_tex = [g_device newTextureWithDescriptor:td];
     atlas_init_empty();
+    (void)atlas_load_cache();
+    static dispatch_once_t atlas_atexit_once;
+    dispatch_once(&atlas_atexit_once, ^{ atexit(atlas_save_cache_atexit); });
 
     MTLSamplerDescriptor *sd = [[MTLSamplerDescriptor alloc] init];
     sd.minFilter = MTLSamplerMinMagFilterNearest;
@@ -4853,6 +5752,7 @@ static void show_and_focus_main_window(void) {
     if (g_main_window) {
         save_window_frame_now(g_main_window);
     }
+    atlas_save_cache();
     if (g_will_quit_fn) g_will_quit_fn(NULL);
 }
 
@@ -5419,6 +6319,12 @@ void diri_os_run(const char *title, int32_t width, int32_t height, DiriFrameFn f
         setup_menu(ns_title);
         diri_os_updater_init();
         g_t_menu_ms = elapsed_since_start_ms();
+
+        // Reclaim cached Malloc Large pages from startup temp_allocator arenas (~45 MB) once boot settles.
+        dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(3.5 * NSEC_PER_SEC)),
+                       dispatch_get_global_queue(QOS_CLASS_UTILITY, 0), ^{
+            malloc_zone_pressure_relief(NULL, 0);
+        });
 
         if (saved_fullscreen && !g_bench_startup) {
             dispatch_async(dispatch_get_main_queue(), ^{

@@ -17,6 +17,7 @@ import "base:runtime"
 import "core:encoding/json"
 import "core:fmt"
 import "core:os"
+import "core:path/filepath"
 import "core:strings"
 import "core:sync"
 import "core:time"
@@ -558,6 +559,10 @@ models_bank_with_live_acp_keep :: proc(old: ^Model_Bank) -> ^Model_Bank {
 	return model_bank_build(&per, status, old.fetched_at, runtime.heap_allocator())
 }
 
+// Tests that run whole app frames swap the bank (the picker re-detects ACP agents) and put it back.
+models_bank_published :: proc() -> ^Model_Bank {return sync.atomic_load(&g_model_bank)}
+models_bank_publish :: proc(b: ^Model_Bank) {sync.atomic_store(&g_model_bank, b)}
+
 models_ensure_catalog :: proc() {
 	_ = models_bank()
 }
@@ -681,10 +686,11 @@ model_current :: proc(app: ^App_State) -> Model_Spec {
 
 // ── Background refresh ──────────────────────────────────────────────────────
 
-// Runs `cmd` with `stdin_text` on stdin; returns stdout. Kills it after `timeout`.
+// Runs `cmd` with `stdin_text` on stdin and composed child PATH; returns stdout. Kills it after `timeout`.
 @(private = "file")
-models_run_capture :: proc(cmd: []string, stdin_text: string, cwd: string, timeout: time.Duration) -> (string, bool) {
-	out, _, ok := run_capture_timed(cmd, stdin_text, cwd, nil, timeout)
+models_run_capture :: proc(cmd: []string, stdin_text: string, cwd: string, bin_dir: string, timeout: time.Duration) -> (string, bool) {
+	env := cli_probe_env(bin_dir, wait_shell = true, allocator = context.temp_allocator)
+	out, _, ok := run_capture_timed(cmd, stdin_text, cwd, env, timeout)
 	return out, ok
 }
 
@@ -723,15 +729,14 @@ run_capture_timed :: proc(cmd: []string, stdin_text: string, cwd: string, env: [
 
 CLAUDE_INIT_REQUEST :: `{"type":"control_request","request_id":"diri-models","request":{"subtype":"initialize"}}` + "\n"
 
-@(private = "file")
 models_probe_claude :: proc(out: ^[dynamic]Model_Entry) -> Model_Provider_Status {
-	bin := workspace_find_bin("claude")
+	bin := cli_find_bin("claude", wait_shell = true)
 	if len(bin) == 0 do return .Unavailable
 	// No hooks, MCP servers or session file: this only asks the CLI which models it offers.
 	text, ok := models_run_capture(
 		{bin, "-p", "--no-session-persistence", "--strict-mcp-config", "--settings", `{"disableAllHooks":true}`,
 		 "--input-format", "stream-json", "--output-format", "stream-json", "--verbose"},
-		CLAUDE_INIT_REQUEST, diri_ensure_data_dir(), MODEL_PROBE_TIMEOUT,
+		CLAUDE_INIT_REQUEST, diri_ensure_data_dir(), filepath.dir(bin), MODEL_PROBE_TIMEOUT,
 	)
 	if !ok do return .Empty
 	return models_parse_claude_init(text, out, context.temp_allocator) ? .Ok : .Empty
@@ -741,15 +746,15 @@ models_probe_claude :: proc(out: ^[dynamic]Model_Entry) -> Model_Provider_Status
 models_probe_codex :: proc(out: ^[dynamic]Model_Entry) -> Model_Provider_Status {
 	home := os.get_env("HOME", context.temp_allocator)
 	data, err := os.read_entire_file_from_path(fmt.tprintf("%s/.codex/models_cache.json", home), context.temp_allocator)
-	if err != nil do return len(workspace_find_bin("codex")) > 0 ? .Empty : .Unavailable
+	if err != nil do return len(cli_find_bin("codex", wait_shell = true)) > 0 ? .Empty : .Unavailable
 	return models_parse_codex_cache(string(data), out, context.temp_allocator) ? .Ok : .Empty
 }
 
 @(private = "file")
 models_probe_agy :: proc(out: ^[dynamic]Model_Entry) -> Model_Provider_Status {
-	bin := workspace_find_bin("agy")
+	bin := cli_find_bin("agy", wait_shell = true)
 	if len(bin) == 0 do return .Unavailable
-	text, ok := models_run_capture({bin, "models"}, "", diri_ensure_data_dir(), MODEL_PROBE_TIMEOUT)
+	text, ok := models_run_capture({bin, "models"}, "", diri_ensure_data_dir(), filepath.dir(bin), MODEL_PROBE_TIMEOUT)
 	if !ok do return .Empty
 	return models_parse_agy_list(text, out, context.temp_allocator) ? .Ok : .Empty
 }
@@ -768,7 +773,7 @@ models_refresh_work :: proc "c" (_: rawptr) {
 	status[.Acp] = acp_catalog_probe(&per[.Acp]) // acp_catalog.odin: stats only
 	if m, has := acp_manifest_by_id("opencode"); has {
 		if bin := acp_find_agent_bin(m, acp_search_dirs()); len(bin) > 0 {
-			if text, ok := models_run_capture({bin, "models"}, "", diri_ensure_data_dir(), MODEL_PROBE_TIMEOUT); ok do acp_models_keep_lines(m.id, text)
+			if text, ok := models_run_capture({bin, "models"}, "", diri_ensure_data_dir(), filepath.dir(bin), MODEL_PROBE_TIMEOUT); ok do acp_models_keep_lines(m.id, text)
 		}
 	}
 	for p in Agent_Provider {
@@ -803,9 +808,18 @@ models_refresh_done :: proc "c" (_: rawptr) {
 	diri_os_request_render()
 }
 
-// Starts a background refresh when the cache is older than its TTL, at most one at a time and not
-// more often than MODEL_RETRY_SECS. `force` (a CLI just changed) skips both waits, running right
-// after a refresh already under way. Main thread only; never blocks.
+models_bank_has_missing_primary :: proc(b: ^Model_Bank) -> bool {
+	if b == nil do return true
+	for p in ([3]Agent_Provider{.Claude, .Codex, .Gemini}) {
+		if b.status[p] != .Ok do return true
+	}
+	return false
+}
+
+// Starts a background refresh when the cache is older than its TTL (or a primary provider was
+// missing on the last cached probe), at most one at a time and not more often than
+// MODEL_RETRY_SECS. `force` (a CLI just changed) skips both waits, running right after a refresh
+// already under way. Main thread only; never blocks.
 models_refresh_maybe :: proc(force := false) {
 	when ODIN_TEST {
 		return
@@ -818,7 +832,7 @@ models_refresh_maybe :: proc(force := false) {
 	now := time.to_unix_seconds(time.now())
 	if !force && now - g_model_refresh_last_attempt < MODEL_RETRY_SECS do return
 	b := models_bank()
-	if !force && b.fetched_at > 0 && now >= b.fetched_at && now - b.fetched_at < MODEL_CACHE_TTL_SECS do return
+	if !force && !models_bank_has_missing_primary(b) && b.fetched_at > 0 && now >= b.fetched_at && now - b.fetched_at < MODEL_CACHE_TTL_SECS do return
 	g_model_refresh_last_attempt = now
 	g_model_refresh_in_flight = true
 	diri_os_dispatch_async_bg(models_refresh_work, models_refresh_done, nil)

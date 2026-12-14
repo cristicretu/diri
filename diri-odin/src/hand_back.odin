@@ -99,7 +99,7 @@ hb_id :: proc(b: ^Hb, id: string) -> string {
 hb_add :: proc(b: ^Hb, own_id: string, s_in: Hb_Session) {
 	s := s_in
 	if s.kind == "generic" do return // a command, not a conversation: 1.0 could only open a shell
-	if len(s.cwd) == 0 || s.cwd[0] != '/' do return
+	if !path_abs(s.cwd) do return
 	if h, ok := d1_hash_of_term(own_id); ok {
 		if r := d1_row_find(&b.rows, h); r != nil {
 			if len(r.host) > 0 || len(r.launch.bad_host) > 0 do return // it stayed 1.0's, on its machine
@@ -117,7 +117,7 @@ hb_add :: proc(b: ^Hb, own_id: string, s_in: Hb_Session) {
 		if b.convs[key] do return // the same conversation in two rows is one session
 		b.convs[key] = true
 	}
-	if s.project == s.cwd || (len(s.project) > 0 && s.project[0] != '/') do s.project = ""
+	if s.project == s.cwd || (len(s.project) > 0 && !path_abs(s.project)) do s.project = ""
 	s.parent = hb_id(b, s.parent)
 	if e, ok := b.view[own_id].(json.Object); ok && json_obj_i64(e, "settled_at", 0) > 0 do s.archived = true
 	b.seen[s.id] = true

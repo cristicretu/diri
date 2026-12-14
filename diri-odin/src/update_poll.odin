@@ -110,24 +110,19 @@ update_poll_init :: proc(p: ^Update_Poll) {
 }
 
 // Once per frame. One compare until an ask is due.
+// Never schedules a GPU render wake just to poll the edge endpoint: runs on natural frames or
+// activation so an idle window stays at 0 frames/s and lets the GPU driver release its pool.
 update_poll_tick :: proc(elapsed_sec: f32) {
 	when ODIN_TEST do return
 	p := &g_update_poll
 	if !p.inited do update_poll_init(p)
-	if !p.allowed || p.in_flight do return
-	if elapsed_sec < UPDATE_POLL_FIRST_S {
-		diri_os_request_render_after(f64(UPDATE_POLL_FIRST_S - elapsed_sec) * 1000 + 50)
-		return
-	}
+	if !p.allowed || p.in_flight || elapsed_sec < UPDATE_POLL_FIRST_S do return
+	if !update_poll_auto_on() do return // turned off, or Sparkle not loaded yet
 	active := diri_os_app_is_active()
 	edge := active && !p.was_active
 	p.was_active = active
 	now := diri_now_unix()
-	if !update_poll_due(p.last_unix, now, edge) {
-		diri_os_request_render_after(f64(p.last_unix + UPDATE_POLL_EVERY_S - now) * 1000 + 50)
-		return
-	}
-	if !update_poll_auto_on() do return // turned off, or Sparkle not loaded yet
+	if !update_poll_due(p.last_unix, now, edge) do return
 	p.last_unix = now
 	p.in_flight = true
 	diri_os_dispatch_async_bg(update_poll_work, update_poll_done, nil)

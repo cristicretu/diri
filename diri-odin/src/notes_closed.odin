@@ -176,15 +176,14 @@ note_on_close :: proc(app: ^App_State, idx: int) -> (discarded: bool) {
 	nid := a.note_id_len > 0 ? strings.clone(string(a.note_id_buf[:a.note_id_len]), context.temp_allocator) : ""
 	if len(nid) == 0 do return false
 	title := a.title_len > 0 ? string(a.title_buf[:a.title_len]) : NOTE_UNTITLED
-	if a.note_slot >= 0 && a.note_slot < MAX_NOTE_SESSIONS && app.note_used[a.note_slot] {
-		ed := &app.notes[a.note_slot]
+	if a.note_slot >= 0 && a.note_slot < MAX_NOTE_SESSIONS && app.note_used[a.note_slot] && app.notes[a.note_slot] != nil {
+		ed := app.notes[a.note_slot]
 		if ed.loaded {
 			note_commit_active_field(ed)
 			title = ed.doc.title
 			if note_doc_is_blank(&ed.doc) {
 				ed.dirty = false // nothing to save: the file goes to the trash
-				note_editor_destroy(ed)
-				app.note_used[a.note_slot] = false
+				app_note_slot_release(app, a.note_slot)
 				a.note_slot = -1
 				_ = note_move_to_trash(nid, g_notes_closed.dir)
 				notes_closed_forget(&g_notes_closed, nid)
@@ -211,8 +210,8 @@ notes_discard_blank_on_leave :: proc(app: ^App_State) {
 	if idx < 0 || app.agents[idx].kind != .Note do return
 	if si, _ := find_split_for_agent(app, idx); si >= 0 do return
 	a := &app.agents[idx]
-	if a.note_slot < 0 || a.note_slot >= MAX_NOTE_SESSIONS || !app.note_used[a.note_slot] do return
-	ed := &app.notes[a.note_slot]
+	if a.note_slot < 0 || a.note_slot >= MAX_NOTE_SESSIONS || !app.note_used[a.note_slot] || app.notes[a.note_slot] == nil do return
+	ed := app.notes[a.note_slot]
 	if !ed.loaded do return
 	note_commit_active_field(ed)
 	if !note_doc_is_blank(&ed.doc) do return

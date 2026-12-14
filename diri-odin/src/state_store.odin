@@ -79,6 +79,7 @@ Store_Prefs :: struct {
 	term_font_pt:          f32,    // terminal text size (term_font.odin); 0 = the default
 	term_font_family:      string, // custom terminal font family (term_font.odin); "" = system monospace
 	screensaver_off:       bool,   // Settings › Appearance › Screensaver turned off (screensaver.odin)
+	prompt_suggestions:    bool,   // Opt-in follow-up predictions for Claude (off by default: adds a full-context turn)
 }
 
 Store_Group :: struct {
@@ -104,6 +105,38 @@ Store_Message :: struct {
 	steps_scroll_y:     f32,
 	asked:              [dynamic]Message_Ask_Answer, // answered agent questions (ask_user.odin)
 	jid:                string, // journal id (thread_journal.odin); "" for messages older than the journal
+	// Runtime-only amortized append state for streaming deltas (turns O(N^2) concat into O(N)).
+	stream_buf_ptr:     rawptr,
+	stream_buf_len:     int,
+	stream_buf_cap:     int,
+}
+
+// Appends `delta` onto `m.text` in amortized O(1) time without leaking or breaking callers that
+// replace `m.text` directly: capacity is reused only when `raw_data(m.text)` and `len(m.text)`
+// match the last buffer we allocated.
+store_message_append_text :: proc(m: ^Store_Message, delta: string) {
+	if m == nil || len(delta) == 0 do return
+	cur_len := len(m.text)
+	new_len := cur_len + len(delta)
+	if m.stream_buf_ptr != nil &&
+	   raw_data(m.text) == m.stream_buf_ptr &&
+	   cur_len == m.stream_buf_len &&
+	   new_len <= m.stream_buf_cap {
+		dst := ([^]u8)(m.stream_buf_ptr)
+		copy(dst[cur_len:new_len], delta)
+		m.text = string(dst[:new_len])
+		m.stream_buf_len = new_len
+		return
+	}
+	new_cap := max(256, max(m.stream_buf_cap * 2, new_len))
+	buf := make([]u8, new_cap)
+	if cur_len > 0 do copy(buf[:cur_len], m.text)
+	copy(buf[cur_len:new_len], delta)
+	delete(m.text)
+	m.text = string(buf[:new_len])
+	m.stream_buf_ptr = raw_data(buf)
+	m.stream_buf_len = new_len
+	m.stream_buf_cap = new_cap
 }
 
 Queued_Message :: struct {
@@ -496,6 +529,7 @@ json_write_prefs :: proc(sb: ^strings.Builder, p: ^Store_Prefs) {
 	if p.start_in_terminal do strings.write_string(sb, ",\"start_in_terminal\":true")
 	if p.confirm_close do strings.write_string(sb, ",\"confirm_close\":true")
 	if p.screensaver_off do strings.write_string(sb, ",\"screensaver_off\":true")
+	if p.prompt_suggestions do strings.write_string(sb, ",\"prompt_suggestions\":true")
 	if len(p.theme_id) > 0 {
 		strings.write_string(sb, ",\"theme_id\":")
 		json_write_str(sb, p.theme_id)
@@ -807,6 +841,7 @@ store_prefs_from_json :: proc(obj: json.Object, p: ^Store_Prefs) {
 	p.start_in_terminal = json_obj_bool(obj, "start_in_terminal", p.start_in_terminal)
 	p.confirm_close = json_obj_bool(obj, "confirm_close", p.confirm_close)
 	p.screensaver_off = json_obj_bool(obj, "screensaver_off", p.screensaver_off)
+	p.prompt_suggestions = json_obj_bool(obj, "prompt_suggestions", p.prompt_suggestions)
 	p.dark_mode = json_obj_bool(obj, "dark_mode", p.dark_mode)
 	p.theme_preset = clamp(json_obj_int(obj, "theme_preset", p.theme_preset), 0, 5)
 	p.tint_surfaces = json_obj_bool(obj, "tint_surfaces", p.tint_surfaces)
@@ -907,7 +942,7 @@ store_state_parse_obj :: proc(root: json.Object, out: ^Store_State) -> bool {
 				if gobj, is_o := item.(json.Object); is_o {
 					append(&out.groups, Store_Group{
 						name = strings.clone(json_obj_str(gobj, "name", "")),
-						path = strings.clone(json_obj_str(gobj, "path", "")),
+						path = strings.clone(path_clean(json_obj_str(gobj, "path", ""))), // older builds stored "C://Users//x"
 					})
 				}
 			}

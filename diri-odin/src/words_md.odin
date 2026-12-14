@@ -1505,6 +1505,9 @@ words_layout_or_draw_spans :: proc(
 	}
 
 	sel_slot = reserve_sel_slot(dl, can_sel)
+	has_vclip := dl != nil && !can_sel && dl.clip.w > 0 && dl.clip.h > 0
+	clip_y0: f32 = has_vclip ? dl.clip.y - 4.0 : 0.0
+	clip_y1: f32 = has_vclip ? dl.clip.y + dl.clip.h + 4.0 : 0.0
 
 	for sp in spans {
 		is_code := .Code in sp.flags
@@ -1544,7 +1547,7 @@ words_layout_or_draw_spans :: proc(
 				line_count += 1
 				sel_slot = reserve_sel_slot(dl, can_sel)
 			}
-			if dl != nil {
+			if dl != nil && (!has_vclip || (cy + line_h >= clip_y0 && cy <= clip_y1)) {
 				kh := max(typeset ? 16.0 : 18.0, line_h - 2.0)
 				ky := cy + (line_h - kh) * 0.5 - 0.5
 				kr := Rect{cx, ky, pw, kh}
@@ -1589,7 +1592,7 @@ words_layout_or_draw_spans :: proc(
 				line_count += 1
 				sel_slot = reserve_sel_slot(dl, can_sel)
 			}
-			if dl != nil {
+			if dl != nil && (!has_vclip || (cy + line_h >= clip_y0 && cy <= clip_y1)) {
 				mr := Rect{cx, cy, pw, line_h}
 				if can_sel {
 					if _, _, hx0, hx1, hit := words_run_selection_slice(mr, cy + (wi != nil ? wi.scroll_off : 0), sp.text, mpt, .Italic, sel); hit {
@@ -1626,7 +1629,7 @@ words_layout_or_draw_spans :: proc(
 				line_count += 1
 				sel_slot = reserve_sel_slot(dl, can_sel)
 			}
-			if dl != nil {
+			if dl != nil && (!has_vclip || (cy + line_h >= clip_y0 && cy <= clip_y1)) {
 				fr := Rect{cx + 1.0, cy + 1.0, pw, 13.0}
 				draw_rect(dl, fr, th.hover_fill, 6.5, th.border, 1.0)
 				fn_col := theme_tok(th, .Link)
@@ -1651,7 +1654,7 @@ words_layout_or_draw_spans :: proc(
 				line_count += 1
 				sel_slot = reserve_sel_slot(dl, can_sel)
 			}
-			if dl != nil {
+			if dl != nil && (!has_vclip || (cy + line_h >= clip_y0 && cy <= clip_y1)) {
 				pill_h := typeset ? min(line_h - 2.0, fpt + max(2.0, math.round(fpt * 0.2))) : max(17.0, line_h - 3.0)
 				pill_y := cy + math.round((line_h - pill_h) * 0.5)
 				pill_r := Rect{cx, pill_y, pw, pill_h}
@@ -1727,7 +1730,7 @@ words_layout_or_draw_spans :: proc(
 				line_count += 1
 				sel_slot = reserve_sel_slot(dl, can_sel)
 			}
-			if dl != nil {
+			if dl != nil && (!has_vclip || (cy + line_h >= clip_y0 && cy <= clip_y1)) {
 				avail := max(0, x + max_w - cx)
 				tr_r := Rect{cx, cy, min(tw + 2.0, avail), line_h}
 				if can_sel {
@@ -1910,9 +1913,13 @@ draw_words_code_block :: proc(
 	}
 
 	cy := r.y + hdr_h + 10.0
+	clh := code_pt + 6.0
+	has_clip := old.w > 0 && old.h > 0
 	for line in lines {
-		draw_syntax_code_line(dl, line, r.x + 14, cy, max(0, r.w - 28), th, code_pt)
-		cy += code_pt + 6.0
+		if !has_clip || (cy + clh >= old.y - 4.0 && cy <= old.y + old.h + 4.0) {
+			draw_syntax_code_line(dl, line, r.x + 14, cy, max(0, r.w - 28), th, code_pt)
+		}
+		cy += clh
 	}
 	return copy_btn_r
 }
@@ -1945,6 +1952,8 @@ words_layout_or_draw_whole :: proc(
 	if len(raw_src) == 0 do return 0
 	doc := words_parse(raw_src, streaming, context.temp_allocator, bubble != nil)
 	sel_col := theme_tok(th, .Selection)
+	_, _, _, _, whole_sel := words_selection_bounds(sel)
+	blk_cull := dl != nil && !whole_sel && dl.clip.w > 0 && dl.clip.h > 0
 	uw: f32 // widest line of the block just laid out
 	bw_out: ^f32 = bubble != nil ? &uw : nil
 
@@ -1977,7 +1986,7 @@ words_layout_or_draw_whole :: proc(
 			cpt: f32 = sm.code_pt > 0 ? sm.code_pt : 12.0 // 0 = default size
 			clh := cpt + 6.0
 			cb_h := 34.0 + 18.0 + f32(max(1, len(clines))) * clh
-			if dl != nil {
+			if dl != nil && (!blk_cull || (y + cb_h >= dl.clip.y - 4.0 && y <= dl.clip.y + dl.clip.h + 4.0)) {
 				cbtn := draw_words_code_block(dl, Rect{x, y, w, cb_h}, blk.lang, clines, blk.fence_open, copied, copy_lbl, copied_lbl, th, mx, my, blocked, cpt)
 				// Record copy payload + selectable code lines
 				csb: strings.Builder
@@ -1986,11 +1995,13 @@ words_layout_or_draw_whole :: proc(
 				for cl, cli in clines {
 					if cli > 0 do strings.write_byte(&csb, '\n')
 					strings.write_string(&csb, cl)
-					lr := Rect{x + 14.0, cy_line, max(0, w - 28.0), clh}
-					if _, _, hx0, hx1, hit := words_run_selection_slice(lr, cy_line + (wi != nil ? wi.scroll_off : 0), cl, cpt, .Mono, sel); hit {
-						draw_rect(dl, Rect{hx0, cy_line, max(2.0, hx1 - hx0), clh}, sel_col, 1.5)
+					if !blk_cull || (cy_line + clh >= dl.clip.y - 4.0 && cy_line <= dl.clip.y + dl.clip.h + 4.0) {
+						lr := Rect{x + 14.0, cy_line, max(0, w - 28.0), clh}
+						if _, _, hx0, hx1, hit := words_run_selection_slice(lr, cy_line + (wi != nil ? wi.scroll_off : 0), cl, cpt, .Mono, sel); hit {
+							draw_rect(dl, Rect{hx0, cy_line, max(2.0, hx1 - hx0), clh}, sel_col, 1.5)
+						}
+						words_record_run(wi, lr, cl, cpt, .Mono)
 					}
-					words_record_run(wi, lr, cl, cpt, .Mono)
 					cy_line += clh
 				}
 				words_record_copy(wi, cbtn, strings.to_string(csb))

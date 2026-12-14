@@ -180,14 +180,16 @@ Observe_Mode :: enum u8 {
 // ── Atomic Action Batch Types ────────────────────────────────────────────────
 
 Act_Click :: struct {
-	ref:    u16, // >0 resolves via snapshot node; 0 uses semantic or raw (x, y)
-	x, y:   f32,
-	double: bool,
-	right:  bool,
-	sref:   string, // browser ref ("e12")
-	role:   string, // optional semantic fallback: role ("button", "link", ...)
-	name:   string, // optional semantic fallback: label substring ("Save")
-	nth:    int,    // 0-based match index for semantic fallback
+	ref:          u16, // >0 resolves via snapshot node; 0 uses semantic or raw (x, y)
+	x, y:         f32,
+	phone_coords: bool, // true when (x, y) are 0..1 inside the mirrored phone bezel (px/py)
+	double:       bool,
+	right:        bool,
+	sref:         string, // browser ref ("e12")
+	role:         string, // optional semantic fallback: role ("button", "link", ...)
+	name:         string, // optional semantic fallback: label substring ("Save")
+	prompt:       string, // optional visual target prompt for Apple Silicon Reflex sidecar
+	nth:          int,    // 0-based match index for semantic fallback
 }
 
 Fill_Mode :: enum u8 {
@@ -211,6 +213,7 @@ Act_Fill :: struct {
 	ref:         u16,
 	text:        string,
 	submit:      bool,
+	paste:       bool, // opt-in clipboard paste fast-path (~20ms) with clipboard restore & HID fallback
 	mode:        Fill_Mode,
 	sref:        string,
 	role:        string,
@@ -231,9 +234,11 @@ Act_Scroll :: struct {
 }
 
 Act_Swipe :: struct {
-	x0, y0:      f32,
-	x1, y1:      f32,
-	duration_ms: u16,
+	x0, y0:       f32,
+	x1, y1:       f32,
+	phone_coords: bool,
+	no_inertia:   bool, // true => ease-out + pre-up dwell so scrollable lists stop dead still
+	duration_ms:  u16,
 }
 
 Act_Drag :: struct {
@@ -253,11 +258,13 @@ Act_Drag :: struct {
 	from_sref:   string,
 	from_role:   string,
 	from_name:   string,
+	from_prompt: string, // optional visual source prompt for Apple Silicon Reflex sidecar
 	from_edge:   string,
 	to_ref:      u16,
 	to_sref:     string,
 	to_role:     string,
 	to_name:     string,
+	to_prompt:   string, // optional visual destination prompt for Apple Silicon Reflex sidecar
 }
 
 Act_Hover :: struct {
@@ -285,8 +292,10 @@ Act_Select :: struct {
 }
 
 Act_Scroll_To :: struct {
-	ref:  u16,
-	sref: string,
+	ref:         u16,
+	sref:        string,
+	name:        string, // on mirror: auto-scroll list until this label (or | alternatives) appears
+	max_scrolls: int,
 }
 
 Act_Menu :: struct {

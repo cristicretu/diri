@@ -135,6 +135,7 @@ Skill_Record :: struct {
 	has_pixel_steps:     bool,
 	preconditions_json:  string, // JSON array string (or "")
 	postconditions_json: string, // JSON array string (or "")
+	recover_json:        string, // Optional JSON array of recovery steps run between failed batch items
 	destructive:         bool,
 	app_version:         string,
 	status:              Skill_Status,
@@ -547,6 +548,11 @@ skills_parse_skill_obj :: proc(obj: json.Object, allocator := context.temp_alloc
 			sk.postconditions_json = skills_marshal_value(pv, allocator)
 		}
 	}
+	if rv, has_rec := obj["recover"]; has_rec {
+		if rarr, ok_rec := rv.(json.Array); ok_rec && len(rarr) > 0 {
+			sk.recover_json = skills_marshal_value(rv, allocator)
+		}
+	}
 	sk.destructive = jbool(obj, "destructive", false)
 	sk.app_version = strings.clone(jstr(obj, "app_version"), allocator)
 	sk.status = skill_status_parse(jstr(obj, "status", "unverified"))
@@ -625,6 +631,10 @@ skills_write_skill_json :: proc(sb: ^strings.Builder, sk: ^Skill_Record) {
 	if len(sk.postconditions_json) > 0 {
 		strings.write_string(sb, ",\n  \"postconditions\": ")
 		strings.write_string(sb, sk.postconditions_json)
+	}
+	if len(sk.recover_json) > 0 {
+		strings.write_string(sb, ",\n  \"recover\": ")
+		strings.write_string(sb, sk.recover_json)
 	}
 	strings.write_string(sb, ",\n  \"destructive\": ")
 	strings.write_string(sb, sk.destructive ? "true" : "false")
@@ -975,7 +985,8 @@ skills_is_allowed_op :: proc(op: string) -> bool {
 	switch op {
 	// Odin CUA ops:
 	case "click", "fill", "type", "key", "press", "scroll", "swipe", "drag", "hover",
-	     "clear", "select", "scroll_to", "menu", "wait", "goto", "back", "upload", "dialog":
+	     "clear", "select", "scroll_to", "menu", "wait", "goto", "back", "home", "open",
+	     "upload", "dialog", "collect", "read":
 		return true
 	// Old Diri run_steps tools (backward compatibility):
 	case "double_click", "right_click", "set_value", "set_state", "clear_value",
@@ -1595,10 +1606,20 @@ skills_observe_tool_call :: proc(ctx: ^Mcp_Context, tool_name: string, args: jso
 				write_json_string(&sb, key)
 			}
 			if mods := jint(aobj, "mods", 0); mods > 0 do fmt.sbprintf(&sb, `,"mods":%d`, mods)
+			if jbool(aobj, "optional", false) do strings.write_string(&sb, `,"optional":true`)
 			if op == "scroll" {
 				fmt.sbprintf(&sb, `,"dx":%.0f,"dy":%.0f`, jf32(aobj, "dx", 0), jf32(aobj, "dy", 360))
 			}
-			if is_pixel {
+			if op == "scroll_to" {
+				if ms := jint(aobj, "max_scrolls", 0); ms > 0 {
+					fmt.sbprintf(&sb, `,"max_scrolls":%d`, ms)
+				}
+			}
+			_, has_px := aobj["px"]
+			_, has_py := aobj["py"]
+			if has_px && has_py {
+				fmt.sbprintf(&sb, `,"px":%.4f,"py":%.4f`, jf32(aobj, "px", 0.5), jf32(aobj, "py", 0.5))
+			} else if is_pixel {
 				fmt.sbprintf(&sb, `,"x":%.4f,"y":%.4f,"pixel":true`, jf32(aobj, "x", 0.5), jf32(aobj, "y", 0.5))
 			}
 			if len(l.home_title) > 0 && len(l.cur_title) > 0 && l.cur_title != l.home_title {
@@ -1765,14 +1786,18 @@ skills_step_to_action :: proc(so: json.Object, allocator := context.temp_allocat
 
 	switch op {
 	case "click", "double_click", "right_click":
+		_, has_px := src["px"]
+		_, has_py := src["py"]
+		is_phone := has_px || has_py || strings.equal_fold(jstr(src, "coord_space"), "phone")
 		return Act_Click{
-			x      = jf32(src, "x", 0.5),
-			y      = jf32(src, "y", 0.5),
-			double = op == "double_click" || jbool(src, "double", false),
-			right  = op == "right_click" || jbool(src, "right", false),
-			role   = strings.clone(role, allocator),
-			name   = strings.clone(name, allocator),
-			nth    = nth,
+			x            = is_phone ? jf32(src, "px", jf32(src, "x", 0.5)) : jf32(src, "x", 0.5),
+			y            = is_phone ? jf32(src, "py", jf32(src, "y", 0.5)) : jf32(src, "y", 0.5),
+			phone_coords = is_phone,
+			double       = op == "double_click" || jbool(src, "double", false),
+			right        = op == "right_click" || jbool(src, "right", false),
+			role         = strings.clone(role, allocator),
+			name         = strings.clone(name, allocator),
+			nth          = nth,
 		}, true, ""
 	case "fill", "type":
 		txt := skills_json_scalar_str(src, "text", "", context.temp_allocator)
@@ -1822,7 +1847,10 @@ skills_step_to_action :: proc(so: json.Object, allocator := context.temp_allocat
 			dy = jf32(src, "dy", 360),
 		}, true, ""
 	case "scroll_to":
-		return Act_Scroll_To{}, true, ""
+		return Act_Scroll_To{
+			name        = strings.clone(jstr(src, "name", jstr(src, "text")), allocator),
+			max_scrolls = max(0, jint(src, "max_scrolls", 5)),
+		}, true, ""
 	case "drag":
 		return Act_Drag{
 			x0          = jf32(src, "x0", 0.3),
@@ -1836,12 +1864,20 @@ skills_step_to_action :: proc(so: json.Object, allocator := context.temp_allocat
 			to_name     = strings.clone(jstr(src, "to_name"), allocator),
 		}, true, ""
 	case "swipe":
+		_, has_px0 := src["px0"]
+		_, has_py0 := src["py0"]
+		_, has_px1 := src["px1"]
+		_, has_py1 := src["py1"]
+		pcoords := (has_px0 && has_py0 && has_px1 && has_py1) || jstr(src, "coord_space") == "phone"
+		no_in := !jbool(src, "inertia", true)
 		return Act_Swipe{
-			x0          = jf32(src, "x0", 0.5),
-			y0          = jf32(src, "y0", 0.75),
-			x1          = jf32(src, "x1", 0.5),
-			y1          = jf32(src, "y1", 0.25),
-			duration_ms = u16(max(20, jint(src, "duration_ms", 180))),
+			x0           = pcoords && has_px0 ? jf32(src, "px0", 0.5) : jf32(src, "x0", 0.5),
+			y0           = pcoords && has_py0 ? jf32(src, "py0", 0.75) : jf32(src, "y0", 0.75),
+			x1           = pcoords && has_px1 ? jf32(src, "px1", 0.5) : jf32(src, "x1", 0.5),
+			y1           = pcoords && has_py1 ? jf32(src, "py1", 0.25) : jf32(src, "y1", 0.25),
+			phone_coords = pcoords,
+			no_inertia   = no_in,
+			duration_ms  = u16(max(20, jint(src, "duration_ms", no_in ? 260 : 180))),
 		}, true, ""
 	case "menu":
 		p := jstr(src, "path", jstr(src, "text"))
@@ -1886,8 +1922,96 @@ skills_step_to_action :: proc(so: json.Object, allocator := context.temp_allocat
 		return Act_Goto{url = strings.clone(jstr(src, "url", jstr(src, "text")), allocator)}, true, ""
 	case "back":
 		return Act_Goto{url = "back"}, true, ""
+	case "home":
+		return Act_Goto{url = "home"}, true, ""
+	case "open":
+		if app := strings.trim_space(jstr(src, "app")); len(app) > 0 {
+			return Act_Goto{url = fmt.aprintf("app:%s", app, allocator = allocator)}, true, ""
+		}
+		return Act_Goto{url = strings.clone(jstr(src, "url", jstr(src, "text")), allocator)}, true, ""
 	}
 	return {}, false, fmt.aprintf("unsupported step op %q", op, allocator = allocator)
+}
+
+// Extracts compact non-chrome text from the current surface snapshot for `collect`/`read` steps
+// inside zero-LLM skill batches (e.g. harvesting 10-20 creator bios in one tool call).
+@(private = "file")
+skills_collect_snapshot_text :: proc(
+	ctx: ^Mcp_Context,
+	surface, agent: string,
+	refresh: bool,
+	max_chars: int,
+	allocator := context.temp_allocator,
+) -> string {
+	cap_n := max_chars > 0 ? clamp(max_chars, 64, 4096) : 640
+	if ext_is_surface(surface) {
+		txt, _, err := ext_observe(surface, "snapshot", "", cap_n, allocator, false, 0)
+		if len(err) == 0 do return txt
+		return ""
+	}
+	if surface_id_prefix(surface) == "tab" {
+		txt, _, err := ab_observe(surface, "snapshot", "", cap_n, allocator, false, 0)
+		if len(err) == 0 do return txt
+		return ""
+	}
+	sess := session_find_by_surface(ctx.sm, surface)
+	snap := sess != nil ? session_curr_snapshot(sess) : nil
+	if refresh || snap == nil || len(snap.nodes) == 0 {
+		_, _ = registry_observe(ctx.reg, ctx.sm, surface, agent, .Tree, MAX_NODES, context.temp_allocator)
+		sess = session_find_by_surface(ctx.sm, surface)
+		snap = sess != nil ? session_curr_snapshot(sess) : nil
+	}
+	if snap == nil do return ""
+
+	is_mirror := surface_id_prefix(surface) == "mirror"
+	sb := strings.builder_make(allocator)
+	for n in snap.nodes {
+		lbl := strings.trim_space(n.label)
+		if len(lbl) == 0 do continue
+		if is_mirror {
+			if strings.equal_fold(lbl, "Home") || strings.equal_fold(lbl, "Rotate Left") || strings.equal_fold(lbl, "App Switcher") do continue
+			if n.bounds.y < 0.08 && len(lbl) <= 10 do continue
+		}
+		if strings.builder_len(sb) > 0 {
+			if strings.builder_len(sb) + 3 + len(lbl) > cap_n do break
+			strings.write_string(&sb, " | ")
+		} else if len(lbl) > cap_n {
+			strings.write_string(&sb, lbl[:cap_n])
+			break
+		}
+		strings.write_string(&sb, lbl)
+	}
+	return strings.to_string(sb)
+}
+
+// Runs a skill's optional `recover` sequence after a failed batch item so one bad profile
+// (e.g. DMs disabled or private account) never strands the rest of a 50-item batch.
+@(private = "file")
+skills_run_recover :: proc(ctx: ^Mcp_Context, sk: ^Skill_Record, args: json.Object, surface, agent: string) {
+	if len(sk.recover_json) == 0 do return
+	rv, rerr := json.parse(transmute([]u8)sk.recover_json, allocator = context.temp_allocator)
+	if rerr != .None do return
+	rarr, ok_r := rv.(json.Array)
+	if !ok_r do return
+	for item in rarr {
+		sub := skills_substitute_value(item, args, context.temp_allocator)
+		ro, is_o := sub.(json.Object)
+		if !is_o do continue
+		if until := strings.trim_space(jstr(ro, "until")); len(until) > 0 {
+			if sess := session_find_by_surface(ctx.sm, surface); sess != nil {
+				if snap := session_curr_snapshot(sess); snap != nil {
+					if _, matched := snapshot_find_semantic(snap, "", until, 0); matched {
+						return
+					}
+				}
+			}
+		}
+		act, has_act, aerr := skills_step_to_action(ro, context.temp_allocator)
+		if len(aerr) == 0 && has_act {
+			one := [1]Action{act}
+			_ = session_act_batch(ctx.reg, ctx.sm, surface, agent, one[:], false, context.temp_allocator)
+		}
+	}
 }
 
 skills_run_once :: proc(
@@ -1898,11 +2022,22 @@ skills_run_once :: proc(
 	surface: string,
 	agent: string,
 	fast_batch := false,
+	collected_out: ^string = nil,
 ) -> (ok: bool, fail: Skill_Failure) {
 	is_browser := ext_is_surface(surface) || surface_id_prefix(surface) == "tab"
+	is_mirror := surface_id_prefix(surface) == "mirror"
 	// Desktop surfaces need a fresh AX snapshot for semantic selector resolution; browser tabs
-	// resolve selectors live in the DOM (with 1500 ms modal auto-wait), skipping a redundant observe!
-	if !is_browser {
+	// resolve selectors live in the DOM, and mirrored iPhone batches reuse a fresh (<2s) snapshot
+	// committed by the previous item's wait(text) — saving ~140ms per item!
+	need_pre_observe := !is_browser
+	if is_mirror {
+		if sess := session_find_by_surface(ctx.sm, surface); sess != nil && sess.seq > 0 {
+			if time.diff(sess.last_snap_at, time.now()) < 2 * time.Second {
+				need_pre_observe = false
+			}
+		}
+	}
+	if need_pre_observe {
 		_, oerr := registry_observe(ctx.reg, ctx.sm, surface, agent, .Tree, 120, context.temp_allocator, "", false)
 		if len(oerr) > 0 {
 			return false, Skill_Failure{part = "precondition", index = 0, code = "observe_failed", message = oerr}
@@ -1947,6 +2082,7 @@ skills_run_once :: proc(
 		batch_json: ^[dynamic]string,
 		start_idx: int,
 		fast_batch: bool,
+		skip_observe := false,
 	) -> (ok: bool, fail: Skill_Failure) {
 		if len(batch) == 0 do return true, {}
 		n := len(batch)
@@ -1990,7 +2126,7 @@ skills_run_once :: proc(
 			}
 			return true, {}
 		}
-		rep := session_act_batch(ctx.reg, ctx.sm, surface, agent, batch[:], false, context.temp_allocator)
+		rep := session_act_batch(ctx.reg, ctx.sm, surface, agent, batch[:], false, context.temp_allocator, skip_observe)
 		clear(batch)
 		clear(batch_json)
 		if len(rep.error_msg) > 0 || rep.executed < n {
@@ -2023,14 +2159,75 @@ skills_run_once :: proc(
 			}
 		}
 
+		op_lc := strings.to_lower(strings.trim_space(jstr(so, "op")), context.temp_allocator)
+		if op_lc == "collect" || op_lc == "read" {
+			if bok, bfail := flush_batch(ctx, surface, agent, &batch, &batch_json, batch_start, false, true); !bok do return false, bfail
+			if collected_out != nil {
+				txt := skills_collect_snapshot_text(ctx, surface, agent, jbool(so, "refresh", false), jint(so, "max_chars", 640), context.temp_allocator)
+				if len(txt) > 0 {
+					if len(collected_out^) > 0 {
+						collected_out^ = fmt.tprintf("%s\n%s", collected_out^, txt)
+					} else {
+						collected_out^ = txt
+					}
+				}
+			}
+			if has_ex {
+				cok, tree, cerr := skills_eval_checks_val(ctx, surface, agent, ex, jint(so, "timeout_ms", 1500))
+				if !cok {
+					return false, Skill_Failure{part = "step", index = i, phase = "expect", code = "expect_failed", message = cerr, window_tree = tree}
+				}
+			}
+			continue
+		}
+
 		act, has_act, aerr := skills_step_to_action(so, context.temp_allocator)
 		if len(aerr) > 0 {
 			return false, Skill_Failure{part = "step", index = i, phase = "act", code = "invalid_step", message = aerr}
 		}
 		if has_act {
-			if len(batch) == 0 do batch_start = i
-			append(&batch, act)
-			append(&batch_json, skills_marshal_value(sub, context.temp_allocator))
+			fb_val, has_fb := so["fallback"]
+			if jbool(so, "optional", false) {
+				// Optional skill step (e.g. dismiss popups or check a button that may not exist):
+				// flush preceding required steps, then run isolated and ignore failures cleanly.
+				if bok, bfail := flush_batch(ctx, surface, agent, &batch, &batch_json, batch_start, false, true); !bok do return false, bfail
+				opt_batch := [1]Action{act}
+				_ = session_act_batch(ctx.reg, ctx.sm, surface, agent, opt_batch[:], false, context.temp_allocator, true)
+			} else if has_fb {
+				// Step with explicit `fallback` (single action object OR array of actions, e.g.
+				// click "Mensaje..." falling back to phone-relative px/py + Cmd+A + Backspace
+				// when a creator already has an older unsent draft).
+				if bok, bfail := flush_batch(ctx, surface, agent, &batch, &batch_json, batch_start, false, true); !bok do return false, bfail
+				pri_batch := [1]Action{act}
+				pri_rep := session_act_batch(ctx.reg, ctx.sm, surface, agent, pri_batch[:], false, context.temp_allocator, true)
+				if len(pri_rep.error_msg) > 0 || pri_rep.executed == 0 {
+					fb_acts := make([dynamic]Action, 0, 4, context.temp_allocator)
+					switch fb in fb_val {
+					case json.Object:
+						fa, fhas, ferr := skills_step_to_action(fb, context.temp_allocator)
+						if len(ferr) == 0 && fhas do append(&fb_acts, fa)
+					case json.Array:
+						for fe in fb {
+							if fo, is_fo := fe.(json.Object); is_fo {
+								fa, fhas, ferr := skills_step_to_action(fo, context.temp_allocator)
+								if len(ferr) == 0 && fhas do append(&fb_acts, fa)
+							}
+						}
+					case json.Null, json.Integer, json.Float, json.Boolean, json.String:
+					}
+					if len(fb_acts) == 0 {
+						return false, Skill_Failure{part = "step", index = i, phase = "act", code = "action_failed", message = len(pri_rep.error_msg) > 0 ? pri_rep.error_msg : "action failed"}
+					}
+					fb_rep := session_act_batch(ctx.reg, ctx.sm, surface, agent, fb_acts[:], false, context.temp_allocator, true)
+					if len(fb_rep.error_msg) > 0 || fb_rep.executed < len(fb_acts) {
+						return false, Skill_Failure{part = "step", index = i, phase = "act", code = "action_failed", message = len(fb_rep.error_msg) > 0 ? fb_rep.error_msg : "fallback action failed"}
+					}
+				}
+			} else {
+				if len(batch) == 0 do batch_start = i
+				append(&batch, act)
+				append(&batch_json, skills_marshal_value(sub, context.temp_allocator))
+			}
 		}
 
 		if has_ex {
@@ -2041,7 +2238,7 @@ skills_run_once :: proc(
 			}
 		}
 	}
-	if bok, bfail := flush_batch(ctx, surface, agent, &batch, &batch_json, batch_start, fast_batch); !bok do return false, bfail
+	if bok, bfail := flush_batch(ctx, surface, agent, &batch, &batch_json, batch_start, fast_batch, fast_batch && is_mirror); !bok do return false, bfail
 
 	// 3. Postconditions (Full reach only)
 	if reach == .Full && len(sk.postconditions_json) > 0 {
@@ -2165,6 +2362,10 @@ skills_failure_report_json :: proc(
 	if len(sk.postconditions_json) > 0 {
 		strings.write_string(&sb, `,"postconditions":`)
 		strings.write_string(&sb, sk.postconditions_json)
+	}
+	if len(sk.recover_json) > 0 {
+		strings.write_string(&sb, `,"recover":`)
+		strings.write_string(&sb, sk.recover_json)
 	}
 	strings.write_string(&sb, `,"destructive":`)
 	strings.write_string(&sb, sk.destructive ? "true" : "false")
@@ -2509,6 +2710,10 @@ skills_action_save :: proc(ctx: ^Mcp_Context, args: json.Object, agent: string, 
 	if pv, has_post := sk_o["postconditions"]; has_post {
 		if a, ok_a := pv.(json.Array); ok_a do post_arr = a
 	}
+	rec_arr: json.Array
+	if rv, has_rec := sk_o["recover"]; has_rec {
+		if a, ok_a := rv.(json.Array); ok_a do rec_arr = a
+	}
 
 	has_pixel, cerr := skills_compile_draft(params[:], steps_arr, pre_arr, post_arr, context.temp_allocator)
 	if len(cerr) > 0 {
@@ -2553,6 +2758,7 @@ skills_action_save :: proc(ctx: ^Mcp_Context, args: json.Object, agent: string, 
 		has_pixel_steps     = has_pixel,
 		preconditions_json  = len(pre_arr) > 0 ? skills_marshal_value(sk_o["preconditions"], context.temp_allocator) : "",
 		postconditions_json = len(post_arr) > 0 ? skills_marshal_value(sk_o["postconditions"], context.temp_allocator) : "",
+		recover_json        = len(rec_arr) > 0 ? skills_marshal_value(sk_o["recover"], context.temp_allocator) : "",
 		destructive         = destructive,
 		status              = .Unverified,
 		saved_at            = skills_now_ms(),
@@ -2702,6 +2908,7 @@ skills_action_run :: proc(ctx: ^Mcp_Context, args: json.Object, agent: string, a
 		failed:      string,
 		failed_step: int,
 		err_msg:     string,
+		collected:   string,
 	}
 	results := make([dynamic]Item_Result, 0, len(checked), context.temp_allocator)
 	not_run := make([dynamic]int, 0, 4, context.temp_allocator)
@@ -2715,7 +2922,8 @@ skills_action_run :: proc(ctx: ^Mcp_Context, args: json.Object, agent: string, a
 		}
 		t0 := time.tick_now()
 		fast_item := (idx < len(checked) - 1) && len(sk.postconditions_json) == 0
-		rok, rfail := skills_run_once(ctx, &sk, item, .Full, target.surface, agent, fast_item)
+		collected := ""
+		rok, rfail := skills_run_once(ctx, &sk, item, .Full, target.surface, agent, fast_item, &collected)
 		ms := u64(time.duration_milliseconds(time.tick_since(t0)))
 
 		now := skills_now_ms()
@@ -2749,12 +2957,15 @@ skills_action_run :: proc(ctx: ^Mcp_Context, args: json.Object, agent: string, a
 		})
 
 		if rok {
-			append(&results, Item_Result{item = idx, ok = true, duration_ms = ms})
+			append(&results, Item_Result{item = idx, ok = true, duration_ms = ms, collected = collected})
 		} else {
-			append(&results, Item_Result{item = idx, ok = false, duration_ms = ms, failed = rfail.part, failed_step = rfail.index, err_msg = rfail.message})
+			append(&results, Item_Result{item = idx, ok = false, duration_ms = ms, failed = rfail.part, failed_step = rfail.index, err_msg = rfail.message, collected = collected})
 			if !has_first_fail {
 				has_first_fail = true
 				first_fail_json = skills_failure_report_json(ctx, &sk, rfail, target.surface, agent, false, drift_msg, ms, context.temp_allocator)
+			}
+			if continue_on_error && idx + 1 < len(checked) && len(sk.recover_json) > 0 {
+				skills_run_recover(ctx, &sk, item, target.surface, agent)
 			}
 		}
 	}
@@ -2767,6 +2978,10 @@ skills_action_run :: proc(ctx: ^Mcp_Context, args: json.Object, agent: string, a
 		fmt.sbprintf(&sb, `,"version":%d,"status":`, sk.version)
 		write_json_string(&sb, skill_status_str(sk.status))
 		fmt.sbprintf(&sb, `,"duration_ms":%d`, results[0].duration_ms)
+		if len(results[0].collected) > 0 {
+			strings.write_string(&sb, `,"collected":`)
+			write_json_string(&sb, results[0].collected)
+		}
 		if len(drift_msg) > 0 {
 			strings.write_string(&sb, `,"drift":`)
 			write_json_string(&sb, drift_msg)
@@ -2785,6 +3000,10 @@ skills_action_run :: proc(ctx: ^Mcp_Context, args: json.Object, agent: string, a
 	for r, i in results {
 		if i > 0 do strings.write_byte(&sb, ',')
 		fmt.sbprintf(&sb, `{{"item":%d,"ok":%s,"duration_ms":%d`, r.item, r.ok ? "true" : "false", r.duration_ms)
+		if len(r.collected) > 0 {
+			strings.write_string(&sb, `,"collected":`)
+			write_json_string(&sb, r.collected)
+		}
 		if !r.ok {
 			strings.write_string(&sb, `,"failed":`)
 			write_json_string(&sb, r.failed)

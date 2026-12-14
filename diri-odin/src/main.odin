@@ -384,6 +384,10 @@ App_State :: struct {
 	size_tier:          Size_Tier,    // Default (36pt) or Compact (28pt)
 	assistant_mode:     int,          // 0 = Auto, 1 = Fast, 2 = Deep
 	new_chat_group:     int,
+	home_prewarm_tid:   [64]u8,  // standby Claude thread id for active Home draft (daemon_prewarm.odin)
+	home_prewarm_tlen:  int,
+	home_prewarm_key:   [256]u8, // model|effort|perm|cwd already pre-warmed
+	home_prewarm_klen:  int,
 
 	// Settings dialog state (2-pane Fluid Functionalism Settings!)
 	settings_scroll:    Scroll_Area, // the page shown, when it can outgrow the dialog (settings_simple.odin)
@@ -484,8 +488,8 @@ App_State :: struct {
 	next_browser_seq:       int,
 	browser_tb_geom:        Browser_Toolbar_Geom,
 
-	// Notion-grade Block Notes tabs (single & Dia split-pane + live Agent MCP sync!)
-	notes:                  [MAX_NOTE_SESSIONS]Note_Editor_State,
+	// Notion-grade Block Notes tabs (lazy heap-allocated on open; ~132 KB each).
+	notes:                  [MAX_NOTE_SESSIONS]^Note_Editor_State,
 	note_used:              [MAX_NOTE_SESSIONS]bool,
 	next_note_seq:          int,
 	note_cursor:            Cursor_Kind,
@@ -549,9 +553,16 @@ App_State :: struct {
 }
 
 g_app: App_State
+g_app_inited: bool
 
 app_init :: proc() {
-	runtime.mem_zero(&g_app, size_of(g_app)) // field by field: a whole App_State literal would be built on the stack first
+	// First call runs against fresh OS zero-filled .bss pages; skipping mem_zero avoids faulting
+	// ~15 MB of unused slots (agents[1024], notes[16], browsers[16]) into dirty physical RAM.
+	if g_app_inited {
+		destroy_all_notes(&g_app)
+		runtime.mem_zero(&g_app, size_of(g_app)) // field by field: a whole App_State literal would be built on the stack first
+	}
+	g_app_inited = true
 	g_app.locale = .EN
 	g_app.dark_mode = true
 	g_app.theme_preset = .Neutral
@@ -1571,12 +1582,26 @@ destroy_all_browsers :: proc(app: ^App_State) {
 
 // ── Notion-Grade Block Notes Session Helpers ─────────────────────────────────
 
+app_note_slot_ensure :: proc(app: ^App_State, slot: int) -> ^Note_Editor_State {
+	if app.notes[slot] == nil do app.notes[slot] = new(Note_Editor_State)
+	return app.notes[slot]
+}
+
+app_note_slot_release :: proc(app: ^App_State, slot: int) {
+	if app.notes[slot] != nil {
+		note_editor_destroy(app.notes[slot])
+		free(app.notes[slot])
+		app.notes[slot] = nil
+	}
+	app.note_used[slot] = false
+}
+
 app_note_for_agent :: proc(app: ^App_State, idx: int) -> ^Note_Editor_State {
 	if app == nil || idx < 0 || idx >= app.agent_count do return nil
 	a := &app.agents[idx]
 	if a.kind != .Note do return nil
-	if a.note_slot >= 0 && a.note_slot < MAX_NOTE_SESSIONS && app.note_used[a.note_slot] {
-		return &app.notes[a.note_slot]
+	if a.note_slot >= 0 && a.note_slot < MAX_NOTE_SESSIONS && app.note_used[a.note_slot] && app.notes[a.note_slot] != nil {
+		return app.notes[a.note_slot]
 	}
 	// Lazy-open disk note into a live editor slot on first access
 	slot := -1
@@ -1597,18 +1622,18 @@ app_note_for_agent :: proc(app: ^App_State, idx: int) -> ^Note_Editor_State {
 	}
 	proj := a.term_group_path_len > 0 ? string(a.term_group_path_buf[:a.term_group_path_len]) : ""
 	tfb := a.title_len > 0 ? string(a.title_buf[:a.title_len]) : "Untitled note"
-	note_editor_open(&app.notes[slot], nid, tfb, proj)
+	ed := app_note_slot_ensure(app, slot)
+	note_editor_open(ed, nid, tfb, proj)
 	app.note_used[slot] = true
 	a.note_slot = slot
-	return &app.notes[slot]
+	return ed
 }
 
 destroy_all_notes :: proc(app: ^App_State) {
 	if app == nil do return
 	for i in 0 ..< MAX_NOTE_SESSIONS {
-		if app.note_used[i] {
-			note_editor_destroy(&app.notes[i])
-			app.note_used[i] = false
+		if app.note_used[i] || app.notes[i] != nil {
+			app_note_slot_release(app, i)
 		}
 	}
 }
@@ -1689,15 +1714,16 @@ create_note_session :: proc(app: ^App_State, group_idx: int = -2, note_id: strin
 
 	disp_title := len(title_fallback) > 0 ? title_fallback : "Untitled note"
 	if slot >= 0 {
-		note_editor_open(&app.notes[slot], eff_nid, disp_title, proj)
+		ed := app_note_slot_ensure(app, slot)
+		note_editor_open(ed, eff_nid, disp_title, proj)
 		app.note_used[slot] = true
-		if len(app.notes[slot].doc.title) > 0 {
-			disp_title = app.notes[slot].doc.title
+		if len(ed.doc.title) > 0 {
+			disp_title = ed.doc.title
 		}
-		if app.notes[slot].doc.updated_at > a.sort_ts {
-			a.sort_ts = app.notes[slot].doc.updated_at
+		if ed.doc.updated_at > a.sort_ts {
+			a.sort_ts = ed.doc.updated_at
 		}
-		a.parent_id_len = set_buf(a.parent_id_buf[:], app.notes[slot].doc.parent)
+		a.parent_id_len = set_buf(a.parent_id_buf[:], ed.doc.parent)
 		d1_notes_place(app)
 	}
 	tn := min(len(disp_title), len(a.title_buf))
@@ -2466,7 +2492,8 @@ submit_prompt :: proc(app: ^App_State, prompt_in_raw: string, open_in_split: boo
 		mentions := mention_extract_targets(prompt_in, context.temp_allocator) // typed text only, not quotes
 		new_tid := ""
 		if len(tid) == 0 && len(mentions) == 0 {
-			new_tid = send_instant_start(app, gidx, mid, prompt, cwd, app.composer_attachments[:], effort_for_spec(model_spec_by_id(mid)), open_in_split, false, remote_chat_target_new(app))
+			pw_tid := home_prewarm_take_tid(app)
+			new_tid = send_instant_start(app, gidx, mid, prompt, cwd, app.composer_attachments[:], effort_for_spec(model_spec_by_id(mid)), open_in_split, false, remote_chat_target_new(app), pw_tid)
 			if !open_in_split do home_send_start(new_tid) // home_send.odin
 		} else if len(tid) == 0 {
 			app.pending_select_newest = true
@@ -2569,8 +2596,7 @@ close_session_at :: proc(app: ^App_State, idx: int, record_undo: bool = true) {
 				app.browsers[evicted.browser_slot] = {}
 				app.browser_used[evicted.browser_slot] = false
 			} else if evicted.kind == .Note && evicted.note_slot >= 0 && evicted.note_slot < MAX_NOTE_SESSIONS && app.note_used[evicted.note_slot] {
-				note_editor_destroy(&app.notes[evicted.note_slot])
-				app.note_used[evicted.note_slot] = false
+				app_note_slot_release(app, evicted.note_slot)
 			}
 			for i in 0 ..< MAX_UNDO_CLOSED - 1 {
 				app.undo_closed[i] = app.undo_closed[i + 1]
@@ -4053,13 +4079,6 @@ measure_chat_content_height :: proc(
 			if lm == nil || lm.from_user do cy += reply_head_h(reply_head_for(live.messages[:], live.model_id, live.model_id))
 			cy += REPLY_THINK_H + 6.0
 		}
-		if !in_split && app != nil && app.client.has_state {
-			for &ct in app.client.state.threads {
-				if ct.parent_id == live.id && ct.running && !group_has_pending(live, ct.id) {
-					cy += 60.0
-				}
-			}
-		}
 		if !in_split && len(live.last_error) > 0 && !gemini_failed_404(live) do cy += 44.0
 		if !in_split do cy += limit_banner_h(live) // usage_limit.odin
 	} else if a != nil {
@@ -4215,8 +4234,8 @@ app_frame :: proc "c" (
 	for ai in 0 ..< g_app.agent_count {
 		if g_app.agents[ai].kind != .Note do continue
 		slot := g_app.agents[ai].note_slot
-		if slot < 0 || slot >= MAX_NOTE_SESSIONS || !g_app.note_used[slot] do continue
-		ed := &g_app.notes[slot]
+		if slot < 0 || slot >= MAX_NOTE_SESSIONS || !g_app.note_used[slot] || g_app.notes[slot] == nil do continue
+		ed := g_app.notes[slot]
 		note_editor_sync_disk(ed, g_app.elapsed_sec)
 		note_sync_sort_ts(&g_app.agents[ai], ed) // notes_sidebar.odin
 		if len(ed.doc.title) > 0 {
@@ -4259,8 +4278,8 @@ app_frame :: proc "c" (
 		}
 	}
 
-	// Periodic background refresh of today's multi-agent usage (~every 60s, streaming 64 KiB reader!)
-	// Never kick off a scan on a frame with active scroll/pointer events so waking from idle never hiccups!
+	// Periodic background refresh of today's multi-agent usage (streaming 64 KiB reader).
+	// Skip the 60s scan while idle and unchanged; fall back to a 10m floor to catch external CLIs.
 	frame_has_scroll := false
 	for ei in 0 ..< event_count {
 		if events[ei].kind == .Scroll {
@@ -4268,8 +4287,20 @@ app_frame :: proc "c" (
 			break
 		}
 	}
-	if !frame_has_scroll && g_app.usage_today.scanned && (g_app.elapsed_sec - g_app.usage_today.last_scan_sec) >= 60.0 {
-		trigger_bg_usage_scan()
+	if !frame_has_scroll && g_app.usage_today.scanned {
+		usage_age := g_app.elapsed_sec - g_app.usage_today.last_scan_sec
+		usage_dirty := g_app.client.dirty_version != g_bg_usage_scanned_ver
+		usage_visible := g_app.beh.overlay_count > 0 && (g_app.beh.overlays[g_app.beh.overlay_count - 1].id == ID_USAGE_POPOVER || (g_app.beh.overlays[g_app.beh.overlay_count - 1].id == ID_SETTINGS_DIALOG && g_app.settings_tab == 5))
+		any_running := false
+		for &th in g_app.client.state.threads {
+			if th.running {
+				any_running = true
+				break
+			}
+		}
+		if (usage_age >= 60.0 && (usage_dirty || any_running || usage_visible)) || usage_age >= 600.0 {
+			trigger_bg_usage_scan()
+		}
 	}
 
 	perf_lap(.Poll)
@@ -5704,8 +5735,9 @@ app_frame :: proc "c" (
 					}
 				}
 				if ev.key == .Enter {
-					// ⌘⇧Enter: promote oldest queued message to Steer immediately without touching current draft!
-					if (ev.mods & MOD_CMD) != 0 && (ev.mods & MOD_SHIFT) != 0 {
+					has_draft := g_app.composer_field.len > 0 || len(g_app.composer_attachments) > 0 || g_paste_chips.n > 0
+					// ⌘⇧Enter, or ⌘Enter with nothing typed: steer the oldest queued message now, leaving any draft alone.
+					if (ev.mods & MOD_CMD) != 0 && ((ev.mods & MOD_SHIFT) != 0 || !has_draft) {
 						if active_live != nil && len(active_live.queued) > 0 && g_app.client.connected {
 							daemon_client_steer_queued(&g_app.client, active_live.id, "")
 							chat_follow_on_send(&g_app, active_live.id, len(active_live.messages))
@@ -6468,7 +6500,7 @@ app_frame :: proc "c" (
 								// A file in the project opens in the Files pane at its line (file_links.odin);
 								// anything else local still goes to the default app.
 								link_cwd, _ := prt_thread_location(&g_app)
-								if !file_link_open(&g_app, lk.url, link_cwd) && !strings.has_prefix(lk.url, FILE_LINK_SCHEME) {
+								if !file_link_open(&g_app, lk.url, link_cwd, .Open_Url) && !strings.has_prefix(lk.url, FILE_LINK_SCHEME) {
 									diri_os_open_url(strings.clone_to_cstring(lk.url, context.temp_allocator))
 								}
 							} else {
@@ -6900,6 +6932,7 @@ app_frame :: proc "c" (
 	launchpad_split_tooltip(&g_app, &lg, is_home && active_si < 0 && !sched_on, blocked)
 	msg_actions_tooltip(&g_app.tooltip, &g_app, mx, my, blocked)
 	if g_app.tooltip.active do tip_hov(true, g_app.tooltip.anchor, g_app.tooltip.text)
+	home_prewarm_tick(&g_app, is_home && active_si < 0 && !sched_on) // daemon_prewarm.odin
 
 	// ── Draw Frame into Unified Zero-Copy Metal Buffer ───────────────────────
 	dl := Draw_List{quads = out_quads, cap = max_quads}
@@ -7203,7 +7236,7 @@ app_frame :: proc "c" (
 							if len(m.text) > 0 && m.text != STEERED_TEXT {
 								sm_q0 := dl.count
 								cy += words_layout_or_draw_metal(&dl, m.text, m_live, p_col_x, cy, p_col_w, sm, &th, g_app.code_copied, tr(g_app.locale, .Copy_Code), tr(g_app.locale, .Copied_Code), mx, my, blocked || !is_foc, wi_ptr, sel_ptr, chat_table_room(p_vp)) + 8.0
-								stream_mask_apply(&dl, sm_q0, p_live.id, mi, len(m.text), m_live)
+								stream_mask_apply(&dl, sm_q0, p_live.id, mi, len(m.text), m_live, text_bottom = cy - 8.0)
 							}
 							cy += ask_answered_rows(&dl, &m, p_col_x, cy, p_col_w, &th, g_app.locale) // ask_ui.odin
 						}
@@ -7619,7 +7652,7 @@ app_frame :: proc "c" (
 							if len(m.text) > 0 && m.text != STEERED_TEXT {
 								sm_q0 := dl.count
 								cy += words_layout_or_draw_metal(&dl, m.text, is_live_run, rx, cy, rw, sm, &th, g_app.code_copied, tr(g_app.locale, .Copy_Code), tr(g_app.locale, .Copied_Code), mx, my, blocked, &g_app.words_wi, &g_app.words_sel, chat_table_room(chat_vp)) + 8.0
-								stream_mask_apply(&dl, sm_q0, active_live.id, mi, len(m.text), is_live_run)
+								stream_mask_apply(&dl, sm_q0, active_live.id, mi, len(m.text), is_live_run, text_bottom = cy - 8.0)
 							}
 							if gb_h, gb_anim := group_draw_block_body(&dl, &g_app, &m, rx, cy, rw, sm, &th, mx, my, blocked); gb_h > 0 {
 								cy += gb_h // a tagged agent's streaming text, its "•••", or why it couldn't reply
@@ -7649,31 +7682,6 @@ app_frame :: proc "c" (
 						}
 						cy += draw_reply_thinking_row(&dl, &g_app, g_app.active_agent, model_spec_by_id(active_live.model_id), col_x + g_app.reply_inset, cy, col_w - g_app.reply_inset, pend, &th, blocked)
 						idle_label_tick_seconds() // idle_ticks.odin; the breathing logo runs in Core Animation
-					}
-					// Live iMessage-style `● ● ●` typing bubbles for any actively running `@mentioned` child agents!
-					if g_app.client.has_state {
-						for &ct in g_app.client.state.threads {
-							if ct.parent_id == active_live.id && ct.running && !group_has_pending(active_live, ct.id) {
-								cspec := model_spec_by_id(ct.model_id)
-								cur_step := ""
-								if len(ct.messages) > 0 {
-									lm := &ct.messages[len(ct.messages) - 1]
-									if !lm.from_user && len(lm.steps) > 0 {
-										cur_step = lm.steps[len(lm.steps) - 1]
-									}
-								}
-								tb_r, tb_h := draw_agent_typing_bubble(&dl, col_x, cy, col_w, cspec, cur_step, g_app.elapsed_sec, &th, mx, my, blocked)
-								if g_app.reply_hit_count < len(g_app.reply_hits) {
-									rh := &g_app.reply_hits[g_app.reply_hit_count]
-									rh^ = Reply_Bar_Hit{r = tb_r}
-									cn := min(len(ct.id), len(rh.child_tid_buf))
-									copy(rh.child_tid_buf[:cn], ct.id[:cn])
-									rh.child_tid_len = cn
-									g_app.reply_hit_count += 1
-								}
-								cy += tb_h
-							}
-						}
 					}
 					cy += plan_card_draw(&dl, active_live, col_x + g_app.reply_inset, cy, col_w - g_app.reply_inset, sm, &th, mx, my, blocked, g_app.elapsed_sec) // agent_events_ui.odin
 					cy += limit_draw_banner(&dl, &g_app, active_live, col_x, cy, col_w, &th, mx, my) // usage_limit.odin
@@ -8398,7 +8406,7 @@ app_frame :: proc "c" (
 	composer_blur_frame_end() // composer_blur.odin: publish scrolled chat blur strips before CA mark hosting
 	anim |= stream_mask_frame_end() // stream_soft_mask.odin: 120 Hz while any streaming feather settles, 0 Hz at rest
 	anim |= visual_frame_end() // visual_render.odin: 120 Hz while streaming inline visuals glide in, 0 Hz at rest
-	ambient_anim |= ca_marks_finish(&dl, anim) // ca_marks.odin: working marks Core Animation can't run
+	marks_anim := ca_marks_finish(&dl, anim) // ca_marks.odin: working marks Core Animation can't run
 	out_quad_count^ = dl.count
 	update_wave_frame_end(&g_app, out_quad_count, width, height) // update_wave.odin: the empty window, then the wave
 	perf_lap(.Overlays)
@@ -8419,8 +8427,17 @@ app_frame :: proc "c" (
 		diri_os_set_anim_fps(120)
 		return true
 	}
+	if marks_anim {
+		// Working marks and looping sprites drawn by frames (covered, or no Core Animation: Windows
+		// and Linux). A mark steps 36 times a cycle of 1.2 s or more, so 30 frames a second show
+		// every step; at the display's rate a working agent redrew the whole window 120 times a second.
+		diri_os_set_anim_fps(MARKS_FRAME_FPS)
+		return true
+	}
 	return false
 }
+
+MARKS_FRAME_FPS :: 30
 
 // ── Post-Frame-0 Background Startup Workers (Half-a-Bounce Cold Start!) ──────
 
@@ -8508,6 +8525,7 @@ bg_daemon_spawn_done :: proc "c" (_: rawptr) {
 
 g_bg_usage_result:        Usage_Today_Summary
 g_bg_usage_in_flight:     bool
+g_bg_usage_scanned_ver:   u64
 g_bg_diri1_scan:          Diri1_Migration_Scan
 g_bg_diri1_in_flight:     bool
 
@@ -8523,9 +8541,15 @@ bg_usage_done :: proc "c" (_: rawptr) {
 	context = runtime.default_context()
 	defer free_all(context.temp_allocator)
 	g_bg_usage_in_flight = false
+	g_bg_usage_scanned_ver = g_app.client.dirty_version
+	prev_lbl := string(g_app.usage_today.label_buf[:g_app.usage_today.label_len])
+	next_lbl := string(g_bg_usage_result.label_buf[:g_bg_usage_result.label_len])
+	changed := !g_app.usage_today.scanned || prev_lbl != next_lbl ||
+		g_app.usage_today.total != g_bg_usage_result.total ||
+		g_app.usage_today.model_count != g_bg_usage_result.model_count
 	g_app.usage_today = g_bg_usage_result
 	g_app.usage_today.last_scan_sec = g_app.elapsed_sec
-	diri_os_request_render()
+	if changed do diri_os_request_render()
 }
 
 trigger_bg_usage_scan :: proc() {
@@ -8761,8 +8785,22 @@ bg_ws_inspect_done :: proc "c" (_: rawptr) {
 	key := string(g_bg_ws_key[:g_bg_ws_key_len])
 	ws_cache_put(key, &g_bg_ws_result)
 	// The user may have moved to another thread while this ran: only show it if it is still theirs.
-	if key == string(g_ws_inspect_key[:g_ws_inspect_key_len]) do g_app.ws_inspect = g_bg_ws_result
-	diri_os_request_render()
+	if key == string(g_ws_inspect_key[:g_ws_inspect_key_len]) {
+		prev := g_app.ws_inspect
+		changed := prev.is_git_repo != g_bg_ws_result.is_git_repo ||
+			prev.additions != g_bg_ws_result.additions ||
+			prev.deletions != g_bg_ws_result.deletions ||
+			prev.changed_files != g_bg_ws_result.changed_files ||
+			prev.has_pr != g_bg_ws_result.has_pr ||
+			prev.pr_number != g_bg_ws_result.pr_number ||
+			prev.pr_checks_failed != g_bg_ws_result.pr_checks_failed ||
+			prev.pr_checks_passed != g_bg_ws_result.pr_checks_passed ||
+			prev.pr_checks_pend != g_bg_ws_result.pr_checks_pend ||
+			string(prev.branch_buf[:prev.branch_len]) != string(g_bg_ws_result.branch_buf[:g_bg_ws_result.branch_len]) ||
+			behavior_is_open(&g_app.beh, ID_WORKSPACE_POPOVER)
+		g_app.ws_inspect = g_bg_ws_result
+		if changed do diri_os_request_render()
+	}
 }
 
 trigger_bg_ws_inspect :: proc(cwd: string, thread_pr: string = "", force: bool = false) {
@@ -8872,6 +8910,7 @@ on_after_first_frame :: proc "c" (_: rawptr) {
 		g_bg_launchers_in_flight = true
 		diri_os_dispatch_async_bg(bg_launchers_work, bg_launchers_done, nil)
 	}
+	shell_env_prewarm()
 	trigger_bg_usage_scan()
 	models_refresh_maybe()
 	// While the welcome is open its Done brings Diri 1.0 over (if ticked); unticked stays off.

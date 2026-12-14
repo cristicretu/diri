@@ -218,18 +218,32 @@ d1_is_exec :: proc(p: string) -> bool {
 
 // Where a pane's own PATH finds `bin` (the same folders diri_pty_spawn puts first).
 d1_find_bin :: proc(bin, home: string) -> string {
-	if strings.contains(bin, "/") do return d1_is_exec(bin) ? bin : ""
-	for d in ([3]string{fmt.tprintf("%s/.local/bin", home), "/opt/homebrew/bin", "/usr/local/bin"}) {
-		p := fmt.tprintf("%s/%s", d, bin)
-		if d1_is_exec(p) do return p
+	when ODIN_OS == .Windows {
+		// No execute bit to look at, and the file has an extension: claude.exe from its installer,
+		// claude.cmd from npm. PATH already starts with the folders agents install to (posix_win32.c).
+		if b := path_own(bin); strings.contains(b, "/") {
+			if os.is_file(b) do return b
+			k := strings.last_index_byte(b, '/')
+			return bin_in_dir(b[:k], b[k + 1:])
+		}
+		if p := bin_in_dir(fmt.tprintf("%s/.local/bin", home), bin); len(p) > 0 do return p
+		path := os.get_env("PATH", context.temp_allocator)
+		for d in strings.split_iterator(&path, PATH_SEP) do if p := bin_in_dir(d, bin); len(p) > 0 do return p
+		return ""
+	} else {
+		if strings.contains(bin, "/") do return d1_is_exec(bin) ? bin : ""
+		for d in ([3]string{fmt.tprintf("%s/.local/bin", home), "/opt/homebrew/bin", "/usr/local/bin"}) {
+			p := fmt.tprintf("%s/%s", d, bin)
+			if d1_is_exec(p) do return p
+		}
+		path := os.get_env("PATH", context.temp_allocator)
+		for d in strings.split_iterator(&path, ":") {
+			if len(d) == 0 || d[0] != '/' do continue
+			p := fmt.tprintf("%s/%s", strings.trim_right(d, "/"), bin)
+			if d1_is_exec(p) do return p
+		}
+		return ""
 	}
-	path := os.get_env("PATH", context.temp_allocator)
-	for d in strings.split_iterator(&path, ":") {
-		if len(d) == 0 || d[0] != '/' do continue
-		p := fmt.tprintf("%s/%s", strings.trim_right(d, "/"), bin)
-		if d1_is_exec(p) do return p
-	}
-	return ""
 }
 
 d1_expand_home :: proc(p, home: string) -> string {
@@ -276,6 +290,7 @@ D1_SH :: `n=$1; m=$2; b=$3; shift 3; [ -n "$n" ] && printf '%s\n\n' "$n"; comman
 
 // Shells whose `-l -i -c 'exec …'` is what 1.0 ran agents through.
 d1_login_shell_ok :: proc(sh: string) -> bool {
+	when ODIN_OS == .Windows do return false // Git for Windows sets SHELL; agents start directly here
 	base := sh[strings.last_index_byte(sh, '/') + 1:]
 	return slice.contains([]string{"sh", "bash", "zsh", "fish", "dash", "ksh"}, base) && d1_is_exec(sh)
 }
@@ -387,7 +402,7 @@ d1_launch_plan :: proc(agent: Tui_Agent_Kind, resume, cwd, project: string, l: ^
 	if len(fresh_note) > 0 && has_d1 {
 		p.note = fmt.tprintf("Diri 1.0 did not record which %s conversation this was, so this is a new one.", fresh_note)
 	}
-	missing := fmt.tprintf("%s is not installed on this Mac. Once it is, run: %s", bin, by_hand(bin, env[:], cmd[:]))
+	missing := fmt.tprintf("%s is not installed on this %s. Once it is, run: %s", bin, "Mac" when ODIN_OS == .Darwin else "computer", by_hand(bin, env[:], cmd[:]))
 	append(&cmd, ..mcp)
 	if d1_login_shell_ok(shell) {
 		inner := make([dynamic]string, 0, 64, context.temp_allocator)
@@ -460,6 +475,7 @@ d1_launch :: proc(ts: ^Term_Session, agent: Tui_Agent_Kind, cwd, resume, meta: s
 	for a in p.argv do append(&argv, strings.clone_to_cstring(a, context.temp_allocator))
 	append(&argv, nil)
 	pid, mfd: i32 = -1, -1
+	term_pty_keep_screen(ts)
 	if diri_pty_spawn(raw_data(argv[:]), strings.clone_to_cstring(p.cwd, context.temp_allocator), i32(ts.primary.cols), i32(ts.primary.rows), &pid, &mfd) != 0 do return st, true, false
 	ts.pid, ts.master_fd = pid, mfd
 	if !ts.headless do diri_os_watch_extra_fd(mfd)

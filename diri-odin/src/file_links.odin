@@ -2,6 +2,7 @@ package diri
 
 // Links to files in chats and terminals: `src/app.ts:42`, `Foo.m:23:5`, `README.md`,
 // `/abs/path.c:7`, `~/x.md`, `src/app.ts#L42`, file:// URLs and Markdown links to relative paths.
+// On Windows also `C:\x\app.ts:42:7` and `C:/x/app.ts`, the way agents there print them.
 // Clicking one opens the file in the Files pane at that line (terminals: ⌘-click, like URLs).
 //
 // Detection is a pure byte scan (it runs on words being drawn); a bare name with no folder counts
@@ -9,6 +10,7 @@ package diri
 // on click: the session's folder, then the repository top, then a unique file of that name in the
 // repository.
 
+import "base:runtime"
 import "core:fmt"
 import "core:os"
 import "core:strconv"
@@ -70,6 +72,9 @@ file_ref_parse :: proc(s_in: string, code: bool) -> (ref: File_Ref, ok: bool) {
 	if strings.has_prefix(s, "file://") {
 		s = s[len("file://"):]
 		if len(s) == 0 || s[0] != '/' do return
+		if path_drive_len(s[1:]) == 2 do s = s[1:] // file:///C:/x
+	} else if path_drive_len(s) == 2 && len(s) > 2 && (s[2] == '/' || s[2] == '\\') {
+		// A drive, not a URL scheme ("C://x" has "://").
 	} else if strings.contains(s, "://") || strings.has_prefix(s, "mailto:") || strings.has_prefix(s, "@") {
 		return
 	}
@@ -125,6 +130,7 @@ file_ref_parse :: proc(s_in: string, code: bool) -> (ref: File_Ref, ok: bool) {
 		}
 	}
 	if len(s) == 0 do return
+	s = path_own(s) // Windows separators
 	for i in 0 ..< len(s) do if !fl_path_byte(s[i]) do return
 	if strings.has_suffix(s, "/") do return
 	sl := strings.last_index_byte(s, '/')
@@ -160,7 +166,8 @@ file_ref_url :: proc(tok: string, code: bool) -> string {
 // Whether a link URL from Markdown points at a local file rather than a web page.
 file_link_is_local :: proc(url: string) -> bool {
 	if strings.has_prefix(url, FILE_LINK_SCHEME) || strings.has_prefix(url, "file://") do return true
-	if strings.contains(url, "://") || strings.has_prefix(url, "mailto:") || strings.has_prefix(url, "#") do return false
+	drive := path_drive_len(url) == 2 && len(url) > 2 && (url[2] == '/' || url[2] == '\\')
+	if (!drive && strings.contains(url, "://")) || strings.has_prefix(url, "mailto:") || strings.has_prefix(url, "#") do return false
 	if strings.has_prefix(url, "www.") do return false
 	_, ok := file_ref_parse(url, true)
 	return ok
@@ -176,40 +183,103 @@ fl_is_file :: proc(p: string) -> bool {
 
 // Absolute path of `path` seen from `base` (a folder): ~ expands, relative paths try `base`, then
 // the repository top, then a unique file in the repository ending with the path. "" when none.
+// Runs git and reads the Files index, so main thread only and never on a click: clicks go through
+// file_link_open, which does the same steps on a background thread.
 file_ref_resolve :: proc(path, base: string) -> string {
-	p := path
+	r := fl_resolve_direct(path, base)
+	if len(r.abs) > 0 || len(r.root) == 0 do return r.abs
+	paths, loaded := fl_index_paths(r.root)
+	if !loaded && r.has_top do paths = fl_ls_files(r.root)
+	return fl_unique_suffix(r.root, paths, r.p)
+}
+
+// Whether a word ⌘-clicked in a terminal is worth looking for, decided on the click: a word that
+// isn't is the program's click (mouse reporting, a selection). It is when the prose rule would link
+// it (a folder in it, or a line number: "src/x.ts", "Foo.m:23") or when it names a file right there
+// ("README.md" in a listing). Stats only, no git: "v1.2" and "foo.bar" stay the program's.
+file_ref_term_word :: proc(word, base: string) -> bool {
+	ref, ok := file_ref_parse(word, true)
+	if !ok do return false
+	if _, prose := file_ref_parse(word, false); prose do return true
+	p := path_own(ref.path)
+	if strings.has_prefix(p, "~/") do return fl_is_file(fmt.tprintf("%s/%s", os.get_env("HOME", context.temp_allocator), p[2:]))
+	if path_abs(p) do return fl_is_file(p)
+	for strings.has_prefix(p, "./") do p = p[2:]
+	b := strings.trim_right(path_own(base), "/")
+	return len(b) > 0 && fl_is_file(fmt.tprintf("%s/%s", b, p))
+}
+
+// What resolution finds without the repository's file list: `abs`, or else where to look for a
+// unique file ending with `p` (`root`, "" = nowhere). Stats and `git rev-parse` only, so it is
+// safe on any thread.
+@(private = "file")
+Fl_Direct :: struct {
+	abs, root, p: string,
+	has_top:      bool, // `root` is a repository top (else the session's folder)
+}
+
+@(private = "file")
+fl_resolve_direct :: proc(path, base: string) -> (r: Fl_Direct) {
+	p := path_own(path)
 	if strings.has_prefix(p, "~/") {
 		home := os.get_env("HOME", context.temp_allocator)
-		return fl_is_file(fmt.tprintf("%s/%s", home, p[2:])) ? fmt.tprintf("%s/%s", home, p[2:]) : ""
+		if fl_is_file(fmt.tprintf("%s/%s", home, p[2:])) do r.abs = fmt.tprintf("%s/%s", home, p[2:])
+		return
+	}
+	if path_abs(p) && p[0] != '/' { // "C:/x" on Windows: never joined onto base
+		if fl_is_file(p) do r.abs = p
+		return
 	}
 	if strings.has_prefix(p, "/") {
-		if fl_is_file(p) do return p
+		if fl_is_file(p) {
+			r.abs = p
+			return
+		}
 		// "/src/x.ts" in a chat often means the repository's src.
 		p = p[1:]
 	}
 	for strings.has_prefix(p, "./") do p = p[2:]
-	b := strings.trim_right(base, "/")
-	if len(b) > 0 && fl_is_file(fmt.tprintf("%s/%s", b, p)) do return fmt.tprintf("%s/%s", b, p)
+	b := strings.trim_right(path_own(base), "/")
+	if len(b) > 0 && fl_is_file(fmt.tprintf("%s/%s", b, p)) {
+		r.abs = fmt.tprintf("%s/%s", b, p)
+		return
+	}
 	top := ""
 	if len(b) > 0 {
 		if t, ok := cp_git(b, {"rev-parse", "--show-toplevel"}); ok do top = t
 	}
-	if len(top) > 0 && fl_is_file(fmt.tprintf("%s/%s", top, p)) do return fmt.tprintf("%s/%s", top, p)
+	if len(top) > 0 && fl_is_file(fmt.tprintf("%s/%s", top, p)) {
+		r.abs = fmt.tprintf("%s/%s", top, p)
+		return
+	}
 	// "a/x" / "b/x" from diff headers.
 	if (strings.has_prefix(p, "a/") || strings.has_prefix(p, "b/")) && len(top) > 0 && fl_is_file(fmt.tprintf("%s/%s", top, p[2:])) {
-		return fmt.tprintf("%s/%s", top, p[2:])
+		r.abs = fmt.tprintf("%s/%s", top, p[2:])
+		return
 	}
-	// A unique file in the repository whose path ends with it.
-	root := len(top) > 0 ? top : b
-	if len(root) == 0 do return ""
-	paths: []string
-	if g_fv.idx != nil && g_fv.idx.root == root {
-		paths = g_fv.idx.paths[:]
-	} else if len(top) > 0 {
-		out, _ := cp_git(top, {"ls-files", "-z", "--cached", "--others", "--exclude-standard"})
-		paths = strings.split(out, "\x00", context.temp_allocator)
-	}
-	return fl_unique_suffix(root, paths, p)
+	r.root = len(top) > 0 ? top : b
+	r.p = p
+	r.has_top = len(top) > 0
+	return
+}
+
+// The Files index's paths when it shows `root`. Main thread only (the index is swapped there).
+@(private = "file")
+fl_index_paths :: proc(root: string) -> (paths: []string, ok: bool) {
+	if x := g_fl_test_index; x != nil do return x.root == root ? x.paths[:] : nil, x.root == root
+	if g_fv.idx != nil && g_fv.idx.root == root do return g_fv.idx.paths[:], true
+	return nil, false
+}
+
+// Tests: stands in for the Files index on this thread (g_fv is shared by tests running in parallel).
+@(thread_local, private = "file")
+g_fl_test_index: ^Files_Index
+
+// Every file git knows in the repository at `top` (tracked and untracked, not ignored).
+@(private = "file")
+fl_ls_files :: proc(top: string) -> []string {
+	out, _ := cp_git(top, {"ls-files", "-z", "--cached", "--others", "--exclude-standard"})
+	return strings.split(out, "\x00", context.temp_allocator)
 }
 
 @(private = "file")
@@ -241,31 +311,261 @@ file_open_external :: proc(abs_path: string) -> bool {
 	return true
 }
 
+// What a click does when its link turns out not to be a file.
+File_Link_Fallback :: enum u8 {
+	None,         // nothing (a word in a terminal)
+	Open_Url,     // the URL goes to the system, unless it is a diri-file: link (a Markdown link)
+	Clicked_Link, // open_clicked_link with the click's modifiers (a terminal's file:// link)
+}
+
 // Opens a link target ("diri-file:x:12", "file:///a/b", or a relative path) from a session whose
-// folder is `base`. Returns false when nothing could be found.
-file_link_open :: proc(app: ^App_State, url, base: string) -> bool {
-	s := url
-	if strings.has_prefix(s, FILE_LINK_SCHEME) do s = s[len(FILE_LINK_SCHEME):]
-	ref, ok := file_ref_parse(s, true)
+// folder is `base`. Returns false when it is not a file reference at all. Finding the file runs
+// git (slow to start on Windows), so it happens on a background thread and the file opens when it
+// is found; when it is not, `fallback` runs.
+file_link_open :: proc(app: ^App_State, url, base: string, fallback := File_Link_Fallback.None, mods: u32 = 0) -> bool {
+	ref, ok := fl_link_ref(url)
+	if !ok do return false
+	// The same link clicked again while it is being looked for: one search is enough.
+	if g_fl.busy && g_fl.busy_url == url && g_fl.busy_base == base do return true
+	g_fl.gen += 1
+	j := fl_job_new(app, url, base, ref, fallback, mods)
+	j.gen = g_fl.gen
+	fl_busy_set(url, base)
+	fl_dispatch(j)
+	return true
+}
+
+// file_link_open on this thread (tests). Returns false when nothing could be found.
+file_link_open_now :: proc(app: ^App_State, url, base: string) -> bool {
+	ref, ok := fl_link_ref(url)
 	if !ok do return false
 	abs := file_ref_resolve(ref.path, base)
 	if len(abs) == 0 do return false
-	if file_opens_externally(abs, ref.line) {
-		return file_open_external(abs)
-	}
-	// The Files root: the repository holding the file, else its folder. git gives the folder's place
-	// in the repository directly, so symlinked or "..'d" paths still come out relative.
+	if file_opens_externally(abs, ref.line) do return file_open_external(abs)
+	root, rel := fl_files_root(abs)
+	return fl_open_in_files(app, root, rel, ref.line, ref.col)
+}
+
+@(private = "file")
+fl_link_ref :: proc(url: string) -> (File_Ref, bool) {
+	s := url
+	if strings.has_prefix(s, FILE_LINK_SCHEME) do s = s[len(FILE_LINK_SCHEME):]
+	return file_ref_parse(s, true)
+}
+
+// The Files root for `abs`: the repository holding the file, else its folder, and the file's path
+// under it. git gives the folder's place in the repository directly, so symlinked or "..'d" paths
+// still come out relative. Safe on any thread.
+@(private = "file")
+fl_files_root :: proc(abs: string) -> (root, rel: string) {
 	sl := strings.last_index_byte(abs, '/')
 	dir, name := abs[:max(1, sl)], abs[sl + 1:]
-	root, rel := dir, name
+	if sl == 2 && path_drive_len(abs) == 2 do dir = abs[:3] // "C:/", not the drive's current folder
+	root, rel = dir, name
 	if out, gok := cp_git(dir, {"rev-parse", "--show-toplevel", "--show-prefix"}); gok && len(out) > 0 {
 		lines := strings.split(out, "\n", context.temp_allocator)
 		root = strings.trim_right(lines[0], "\r")
 		prefix := len(lines) > 1 ? strings.trim_space(lines[1]) : ""
 		rel = strings.concatenate({prefix, name}, context.temp_allocator)
 	}
-	return diff_view_open_file(app, root, strings.concatenate({root, "/", rel}, context.temp_allocator), ref.line, ref.col)
+	return
 }
+
+@(private = "file")
+fl_open_in_files :: proc(app: ^App_State, root, rel: string, line, col: i32) -> bool {
+	return diff_view_open_file(app, root, strings.concatenate({root, "/", rel}, context.temp_allocator), line, col)
+}
+
+// ── Background resolution ────────────────────────────────────────────────────
+// One job per click, through up to two background steps:
+//   .Resolve  stats and `git rev-parse` (fl_resolve_direct); if that finds nothing, the main thread
+//             searches the Files index when it shows the repository, else
+//   .List     `git ls-files` and the search, on the background thread;
+//   .Root     (after an index search) the Files root of what was found.
+// The Files root is worked out on the background thread at the end of each step that finds the file.
+// A newer click supersedes it: its result is dropped when it lands (gen).
+
+@(private = "file")
+Fl_Stage :: enum u8 {
+	Resolve,
+	List,
+	Root,
+}
+
+@(private = "file")
+Fl_Job :: struct {
+	app:         ^App_State,
+	gen:         u64,
+	stage:       Fl_Stage,
+	// Inputs, heap copies (the click's strings live in the frame's temp memory).
+	url, base:   string,
+	path:        string,
+	line, col:   i32,
+	fallback:    File_Link_Fallback,
+	mods:        u32,
+	agent:       [64]u8, // the session clicked in: the Files pane opens only while it is in front
+	agent_len:   int,
+	// Results, heap.
+	abs:         string,
+	search_root: string,
+	search_p:    string,
+	has_top:     bool,
+	root, rel:   string, // Files root and the path under it (not for files that open externally)
+}
+
+@(private = "file")
+g_fl: struct {
+	gen:       u64,
+	busy:      bool, // the newest job has not landed
+	busy_url:  string, // heap
+	busy_base: string, // heap
+}
+
+@(private = "file")
+fl_set :: proc(dst: ^string, s: string) {
+	h := runtime.heap_allocator()
+	delete(dst^, h)
+	dst^ = strings.clone(s, h)
+}
+
+@(private = "file")
+fl_busy_set :: proc(url, base: string) {
+	g_fl.busy = true
+	fl_set(&g_fl.busy_url, url)
+	fl_set(&g_fl.busy_base, base)
+}
+
+@(private = "file")
+fl_job_new :: proc(app: ^App_State, url, base: string, ref: File_Ref, fallback: File_Link_Fallback, mods: u32) -> ^Fl_Job {
+	// Heap throughout: the job crosses threads and outlives the frame.
+	j := new(Fl_Job, runtime.heap_allocator())
+	j.app = app
+	fl_set(&j.url, url)
+	fl_set(&j.base, base)
+	fl_set(&j.path, ref.path)
+	j.line, j.col = ref.line, ref.col
+	j.fallback, j.mods = fallback, mods
+	if app != nil && app.active_agent >= 0 && app.active_agent < app.agent_count {
+		j.agent_len = copy(j.agent[:], agent_id(&app.agents[app.active_agent]))
+	}
+	return j
+}
+
+@(private = "file")
+fl_job_free :: proc(j: ^Fl_Job) {
+	h := runtime.heap_allocator()
+	for s in ([]string{j.url, j.base, j.path, j.abs, j.search_root, j.search_p, j.root, j.rel}) do delete(s, h)
+	free(j, h)
+}
+
+// One background step. Touches only the job.
+@(private = "file")
+fl_job_step :: proc(j: ^Fl_Job) {
+	switch j.stage {
+	case .Resolve:
+		r := fl_resolve_direct(j.path, j.base)
+		fl_set(&j.abs, r.abs)
+		fl_set(&j.search_root, r.root)
+		fl_set(&j.search_p, r.p)
+		j.has_top = r.has_top
+	case .List:
+		paths := j.has_top ? fl_ls_files(j.search_root) : nil
+		fl_set(&j.abs, fl_unique_suffix(j.search_root, paths, j.search_p))
+	case .Root:
+	}
+	if len(j.abs) > 0 && !file_opens_externally(j.abs, j.line) {
+		root, rel := fl_files_root(j.abs)
+		fl_set(&j.root, root)
+		fl_set(&j.rel, rel)
+	}
+}
+
+// After a step, on the main thread: true when another background step is needed (j.stage set).
+@(private = "file")
+fl_job_next :: proc(j: ^Fl_Job) -> bool {
+	if j.stage != .Resolve || len(j.abs) > 0 || len(j.search_root) == 0 do return false
+	if paths, loaded := fl_index_paths(j.search_root); loaded {
+		fl_set(&j.abs, fl_unique_suffix(j.search_root, paths, j.search_p))
+		if len(j.abs) == 0 || file_opens_externally(j.abs, j.line) do return false
+		j.stage = .Root
+		return true
+	}
+	if !j.has_top do return false // not a repository: nothing to list
+	j.stage = .List
+	return true
+}
+
+// Tests run the search on their own thread: they don't run the main queue the result lands on.
+g_fl_inline: bool
+
+fl_dispatch :: proc(j: ^Fl_Job) {
+	if g_fl_inline {
+		fl_job_work(j)
+		fl_job_done(j)
+		return
+	}
+	diri_os_dispatch_async_bg(fl_job_work, fl_job_done, j)
+}
+
+@(private = "file")
+fl_job_work :: proc "c" (p: rawptr) {
+	context = runtime.default_context()
+	defer free_all(context.temp_allocator)
+	fl_job_step((^Fl_Job)(p))
+}
+
+@(private = "file")
+fl_job_done :: proc "c" (p: rawptr) {
+	context = runtime.default_context()
+	defer free_all(context.temp_allocator)
+	j := (^Fl_Job)(p)
+	if j.gen != g_fl.gen { // a newer click took over
+		fl_job_free(j)
+		return
+	}
+	if fl_job_next(j) {
+		fl_dispatch(j)
+		return
+	}
+	g_fl.busy = false
+	fl_job_land(j.app != nil ? j.app : &g_app, j)
+	fl_job_free(j)
+	diri_os_request_render()
+}
+
+@(private = "file")
+fl_job_land :: proc(app: ^App_State, j: ^Fl_Job) {
+	if len(j.abs) == 0 {
+		switch j.fallback {
+		case .None:
+		case .Open_Url:
+			if !strings.has_prefix(j.url, FILE_LINK_SCHEME) do diri_os_open_url(strings.clone_to_cstring(j.url, context.temp_allocator))
+		case .Clicked_Link:
+			open_clicked_link(j.url, j.mods)
+		}
+		return
+	}
+	if file_opens_externally(j.abs, j.line) {
+		_ = file_open_external(j.abs)
+		return
+	}
+	// Another session came to the front (or this one closed) while the file was looked for.
+	src := app.active_agent
+	if src < 0 || src >= app.agent_count || agent_id(&app.agents[src]) != string(j.agent[:j.agent_len]) do return
+	_ = fl_open_in_files(app, j.root, j.rel, j.line, j.col)
+}
+
+// The background resolution run on this thread, step by step as the app runs it (tests).
+fl_resolve_stepped_for_test :: proc(path, base: string) -> (abs, root, rel: string) {
+	j := fl_job_new(nil, "", base, File_Ref{path = path}, .None, 0)
+	defer fl_job_free(j)
+	fl_job_step(j)
+	for fl_job_next(j) do fl_job_step(j)
+	return strings.clone(j.abs, context.temp_allocator), strings.clone(j.root, context.temp_allocator), strings.clone(j.rel, context.temp_allocator)
+}
+
+// fl_files_root for tests.
+fl_files_root_for_test :: proc(abs: string) -> (root, rel: string) {return fl_files_root(abs)}
 
 // Opens the Files pane on `root` with `abs` showing at `line`.
 diff_view_open_file :: proc(app: ^App_State, root, abs: string, line, col: i32) -> bool {
@@ -323,6 +623,9 @@ test_file_ref_parse :: proc(t: ^testing.T) {
 		{"12:30", false, false, "", 0, 0},
 		{"src/main.odin(379:48)", false, true, "src/main.odin", 379, 48},
 		{"Foo.cs(12,3):", false, true, "Foo.cs", 12, 3},
+		{"C:/x/y.ts:12", false, true, "C:/x/y.ts", 12, 0},
+		{"file:///C:/x/a.txt", false, true, "C:/x/a.txt", 0, 0},
+		{"C://x//y.ts:4", false, true, "C://x//y.ts", 4, 0},
 	}
 	for c in cases {
 		r, ok := file_ref_parse(c.s, c.code)
@@ -332,7 +635,26 @@ test_file_ref_parse :: proc(t: ^testing.T) {
 		testing.expect_value(t, r.line, c.line)
 		testing.expect_value(t, r.col, c.col)
 	}
-	testing.expect(t, file_link_is_local("src/a.ts#L3") && file_link_is_local("diri-file:a.m:2"), "local links")
+	when ODIN_OS == .Windows {
+		// Claude Code on Windows prints backslash paths.
+		win := []Case{
+			{`C:\x\y.ts:12:3`, false, true, "C:/x/y.ts", 12, 3},
+			{`C:\x\y.ts`, false, true, "C:/x/y.ts", 0, 0},
+			{`(C:\Users\a\src\app.ts:42),`, false, true, "C:/Users/a/src/app.ts", 42, 0},
+			{`src\app.ts:7`, false, true, "src/app.ts", 7, 0},
+			{`C:\x\`, true, false, "", 0, 0},
+		}
+		for c in win {
+			r, ok := file_ref_parse(c.s, c.code)
+			testing.expectf(t, ok == c.ok, "%q ok=%v", c.s, ok)
+			if !ok || !c.ok do continue
+			testing.expect_value(t, r.path, c.path)
+			testing.expect_value(t, r.line, c.line)
+			testing.expect_value(t, r.col, c.col)
+		}
+		testing.expect(t, file_link_is_local(`C:\x\y.ts:3`), "drive path is local")
+	}
+	testing.expect(t, file_link_is_local("src/a.ts#L3") && file_link_is_local("diri-file:a.m:2") && file_link_is_local("C://x//y.ts:4"), "local links")
 	testing.expect(t, !file_link_is_local("https://diri.sh") && !file_link_is_local("#heading"), "web links")
 }
 
@@ -353,6 +675,71 @@ test_file_ref_resolve :: proc(t: ^testing.T) {
 	testing.expect(t, strings.has_suffix(file_ref_resolve("thing.m", repo), "/pkg/sub/thing.m"), "unique name")
 	testing.expect(t, strings.has_suffix(file_ref_resolve("./b/pkg/sub/thing.m", repo), "/pkg/sub/thing.m"), "diff b/ prefix")
 	testing.expect_value(t, file_ref_resolve("nope.m", repo), "")
+	// A terminal ⌘-click claims a word only when it is plausibly a file.
+	testing.expect(t, file_ref_term_word("a.txt", repo), "a file in the folder")
+	testing.expect(t, file_ref_term_word("./a.txt", repo), "./ and a file in the folder")
+	testing.expect(t, file_ref_term_word("sub/thing.m", sub), "a folder in it")
+	testing.expect(t, file_ref_term_word("thing.m:3", repo), "a line number")
+	testing.expect(t, file_ref_term_word(fmt.tprintf("%s/pkg/sub/thing.m", repo), "/"), "absolute")
+	testing.expect(t, !file_ref_term_word("thing.m", repo), "a bare name that isn't in the folder")
+	testing.expect(t, !file_ref_term_word("foo.bar", repo), "foo.bar")
+	testing.expect(t, !file_ref_term_word("console.log", repo), "console.log")
+	testing.expect(t, !file_ref_term_word("v1.2", repo), "v1.2")
+	testing.expect(t, !file_ref_term_word("hello", repo), "a word")
+	abs := fmt.tprintf("%s/pkg/sub/thing.m", repo)
+	testing.expect_value(t, path_clean(file_ref_resolve(abs, sub)), path_clean(abs))
+	fl_test_stepped_matches_sync(t, repo, sub, abs)
+	when ODIN_OS == .Windows {
+		back, _ := strings.replace_all(abs, "/", `\`, context.temp_allocator)
+		testing.expect(t, path_same(file_ref_resolve(back, sub), path_clean(abs)), "backslash absolute path")
+		back_base, _ := strings.replace_all(sub, "/", `\`, context.temp_allocator)
+		testing.expect(t, path_same(file_ref_resolve(`sub\thing.m`, back_base), path_clean(abs)), "backslash relative path and base")
+		// An absolute path that isn't there is not looked for under the session's folder.
+		_ = os.write_entire_file(fmt.tprintf("%s/pkg/gone.m", repo), transmute([]u8)string("x\n"))
+		testing.expect_value(t, file_ref_resolve("C:/no-such-dir/pkg/gone.m", repo), "")
+	}
+}
+
+// The background steps a click runs (file_link_open) find what file_ref_resolve finds, and the
+// Files root file_link_open_now would open, with and without a Files index for the repository.
+@(private = "file")
+fl_test_stepped_matches_sync :: proc(t: ^testing.T, repo, sub, abs: string) {
+	Case :: struct {
+		path, base: string,
+	}
+	cases := []Case{
+		{"sub/thing.m", sub}, // base
+		{"a.txt", sub}, // repository top
+		{"thing.m", repo}, // unique name: git ls-files, or the index
+		{"./b/pkg/sub/thing.m", repo},
+		{"/pkg/sub/thing.m", repo},
+		{"nope.m", repo},
+		{abs, sub},
+		{"cinema.html", repo}, // opens externally: no Files root
+		{"thing.m", ""},
+	}
+	_ = os.write_entire_file(fmt.tprintf("%s/pkg/cinema.html", repo), transmute([]u8)string("<p>\n"))
+	top, _ := cp_git(repo, {"rev-parse", "--show-toplevel"})
+	idx := Files_Index{root = top}
+	defer delete(idx.paths)
+	append(&idx.paths, "a.txt", "pkg/sub/thing.m", "pkg/cinema.html")
+	for with_index in ([]bool{false, true}) {
+		g_fl_test_index = with_index ? &idx : nil
+		defer g_fl_test_index = nil
+		for c in cases {
+			want := file_ref_resolve(c.path, c.base)
+			abs_got, root, rel := fl_resolve_stepped_for_test(c.path, c.base)
+			testing.expectf(t, abs_got == want, "%q from %q (index %v): %q, want %q", c.path, c.base, with_index, abs_got, want)
+			if len(want) == 0 || file_opens_externally(want) {
+				testing.expectf(t, len(root) == 0 && len(rel) == 0, "%q: no Files root (%q %q)", c.path, root, rel)
+				continue
+			}
+			wroot, wrel := fl_files_root_for_test(want)
+			testing.expect_value(t, root, wroot)
+			testing.expect_value(t, rel, wrel)
+		}
+	}
+	testing.expect(t, len(file_ref_resolve("cinema.html", repo)) > 0, "the html file is found")
 }
 
 @(private = "file")
@@ -402,15 +789,15 @@ test_file_opens_externally :: proc(t: ^testing.T) {
 	app := new(App_State)
 	defer free(app)
 	g_fl_test_ext_len = 0
-	testing.expect(t, file_link_open(app, "diri-file:cinema_studio.html", repo), "html link opens externally")
+	testing.expect(t, file_link_open_now(app, "diri-file:cinema_studio.html", repo), "html link opens externally")
 	testing.expect(t, strings.has_suffix(string(g_fl_test_ext_opened[:g_fl_test_ext_len]), "/v2/cinema_studio.html"), "html path sent to default app")
 
 	g_fl_test_ext_len = 0
-	testing.expect(t, file_link_open(app, "diri-file:diri-launch-x.mp4", repo), "mp4 link opens externally")
+	testing.expect(t, file_link_open_now(app, "diri-file:diri-launch-x.mp4", repo), "mp4 link opens externally")
 	testing.expect(t, strings.has_suffix(string(g_fl_test_ext_opened[:g_fl_test_ext_len]), "/out/diri-launch-x.mp4"), "mp4 path sent to default app")
 
 	// Explicit line number in HTML does not launch externally (attempts Files pane instead).
 	g_fl_test_ext_len = 0
-	_ = file_link_open(app, "diri-file:cinema_studio.html:2", repo)
+	_ = file_link_open_now(app, "diri-file:cinema_studio.html:2", repo)
 	testing.expect_value(t, g_fl_test_ext_len, 0)
 }

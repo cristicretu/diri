@@ -229,8 +229,22 @@ int32_t cua_hal_capture_window_ocr_region(
     CuaRawNode *out,
     int32_t cap
 );
+int32_t cua_hal_capture_window_ocr_region_fast(
+    uint32_t window_id,
+    int32_t max_w,
+    int32_t max_h,
+    float crop_x,
+    float crop_y,
+    float crop_w,
+    float crop_h,
+    CuaRawNode *out,
+    int32_t cap
+);
 // Asynchronously warms the Vision ANE model once per process (zero-blocking).
 void cua_hal_warm_ocr_async(void);
+// Ultra-fast (<0.3ms) pixel fingerprint of a cropped window region (ignoring top status bar)
+// so wait(text) polling skips redundant Vision OCR when the mirrored video frame is unchanged.
+uint64_t cua_hal_window_frame_hash(uint32_t window_id, float crop_x, float crop_y, float crop_w, float crop_h);
 
 // Captures a single window as a resized JPEG (optional Set-of-Marks boxes). Caller frees with cua_hal_free_bytes.
 int32_t cua_hal_capture_window_jpeg(
@@ -243,6 +257,25 @@ int32_t cua_hal_capture_window_jpeg(
     int32_t *out_w,
     int32_t *out_h
 );
+// Captures a cropped region of `window_id` (optionally auto-trimming uniform Device Hub canvas margins
+// around a mirrored phone bezel) as JPEG, remapping `som_boxes` from full-window 0..1 into crop space.
+int32_t cua_hal_capture_window_jpeg_region(
+    uint32_t window_id,
+    int32_t max_dim,
+    int32_t quality,
+    float crop_x,
+    float crop_y,
+    float crop_w,
+    float crop_h,
+    bool trim_canvas,
+    const CuaSomBox *som_boxes,
+    int32_t som_count,
+    uint8_t **out_bytes,
+    int32_t *out_w,
+    int32_t *out_h
+);
+// Returns the last auto-detected tight phone bezel rectangle (0..1 full-window coords) for `window_id`.
+bool cua_hal_get_mirror_phone_rect(uint32_t window_id, float *out_x, float *out_y, float *out_w, float *out_h);
 void cua_hal_free_bytes(uint8_t *ptr);
 
 // Reads UTF-8 plain text and optional HTML from the macOS pasteboard. Caller frees non-NULL buffers with cua_hal_free_bytes.
@@ -266,6 +299,8 @@ bool cua_hal_post_key_named(int32_t pid, uint32_t window_id, const char *key_nam
 bool cua_hal_post_text(int32_t pid, const char *utf8_text);
 bool cua_hal_post_text_ex(int32_t pid, uint32_t window_id, const char *utf8_text, bool physical_keycode_only, char *method_out, int32_t method_cap);
 bool cua_hal_post_swipe(int32_t pid, uint32_t window_id, float x0, float y0, float x1, float y1, uint16_t duration_ms);
+// Swipe with explicit inertia control: inertia=true flicks (FYP/edge back), inertia=false eases to zero velocity + pre-up dwell for dead-stop list scrolling.
+bool cua_hal_post_swipe_ex(int32_t pid, uint32_t window_id, float x0, float y0, float x1, float y1, uint16_t duration_ms, bool inertia);
 bool cua_hal_post_drag(int32_t pid, uint32_t window_id, float x0, float y0, float x1, float y1, uint16_t duration_ms);
 bool cua_hal_post_drag_ex(int32_t pid, uint32_t window_id, float x0, float y0, float x1, float y1, uint16_t duration_ms, uint32_t mods);
 

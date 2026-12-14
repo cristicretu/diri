@@ -165,10 +165,107 @@ daemon_client_connect_or_spawn :: proc(c: ^Daemon_Client) -> bool {
 	return true
 }
 
+// Fast zero-alloc parser for canonical daemon streaming deltas:
+//   {"ev":"delta","thread_id":"<id>","msg_idx":<int>,"text":"<str>"}
+// Returns ok=false on any unexpected shape or \uXXXX escape so the caller falls back to json.parse.
+@(private = "file")
+daemon_try_parse_fast_delta :: proc(s: string) -> (tid: string, midx: int, txt: string, ok: bool) {
+	PREFIX :: `{"ev":"delta","thread_id":"`
+	if !strings.has_prefix(s, PREFIX) do return "", -1, "", false
+	i := len(PREFIX)
+	tid_start := i
+	for i < len(s) && s[i] != '"' {
+		if s[i] == '\\' do return "", -1, "", false
+		i += 1
+	}
+	if i >= len(s) do return "", -1, "", false
+	tid = s[tid_start:i]
+	i += 1 // closing '"'
+	MIDX_KEY :: `,"msg_idx":`
+	if !strings.has_prefix(s[i:], MIDX_KEY) do return "", -1, "", false
+	i += len(MIDX_KEY)
+	if i >= len(s) || s[i] < '0' || s[i] > '9' do return "", -1, "", false
+	idx := 0
+	for i < len(s) && s[i] >= '0' && s[i] <= '9' {
+		idx = idx * 10 + int(s[i] - '0')
+		if idx > 1_000_000 do return "", -1, "", false
+		i += 1
+	}
+	TEXT_KEY :: `,"text":"`
+	if !strings.has_prefix(s[i:], TEXT_KEY) do return "", -1, "", false
+	i += len(TEXT_KEY)
+	txt_start := i
+	has_escape := false
+	for i < len(s) {
+		c := s[i]
+		if c == '"' do break
+		if c == '\\' {
+			has_escape = true
+			if i + 1 >= len(s) || s[i + 1] == 'u' do return "", -1, "", false
+			i += 2
+			continue
+		}
+		if c < 0x20 do return "", -1, "", false
+		i += 1
+	}
+	if i + 2 != len(s) || s[i] != '"' || s[i + 1] != '}' do return "", -1, "", false
+	raw_txt := s[txt_start:i]
+	if !has_escape {
+		return tid, idx, raw_txt, true
+	}
+	buf := make([]u8, len(raw_txt), context.temp_allocator)
+	w := 0
+	j := 0
+	for j < len(raw_txt) {
+		c := raw_txt[j]
+		if c == '\\' && j + 1 < len(raw_txt) {
+			j += 1
+			switch raw_txt[j] {
+			case '"':  buf[w] = '"';  w += 1
+			case '\\': buf[w] = '\\'; w += 1
+			case '/':  buf[w] = '/';  w += 1
+			case 'n':  buf[w] = '\n'; w += 1
+			case 'r':  buf[w] = '\r'; w += 1
+			case 't':  buf[w] = '\t'; w += 1
+			case 'b':  buf[w] = '\b'; w += 1
+			case 'f':  buf[w] = '\f'; w += 1
+			case:      return "", -1, "", false
+			}
+		} else {
+			buf[w] = c
+			w += 1
+		}
+		j += 1
+	}
+	return tid, idx, string(buf[:w]), true
+}
+
+@(private = "file")
+daemon_client_apply_delta :: proc(c: ^Daemon_Client, tid: string, midx: int, txt: string) -> bool {
+	if ti := store_find_thread(&c.state, tid); ti >= 0 {
+		th := &c.state.threads[ti]
+		if midx >= 0 && midx < len(th.messages) {
+			store_message_append_text(&th.messages[midx], txt)
+			if c.streamed_thread_id != tid {
+				delete(c.streamed_thread_id)
+				c.streamed_thread_id = strings.clone(tid)
+			}
+			c.dirty_version += 1
+			c.last_line_delta = true
+			return true
+		}
+	}
+	return false
+}
+
 daemon_client_apply_line :: proc(c: ^Daemon_Client, line: string) -> bool {
 	c.last_line_delta = false
 	trimmed := strings.trim_space(line)
 	if len(trimmed) < 2 do return false
+
+	if tid, midx, txt, fast_ok := daemon_try_parse_fast_delta(trimmed); fast_ok {
+		return daemon_client_apply_delta(c, tid, midx, txt)
+	}
 
 	val, err := json.parse(transmute([]u8)trimmed)
 	if err != .None do return false
@@ -212,20 +309,7 @@ daemon_client_apply_line :: proc(c: ^Daemon_Client, line: string) -> bool {
 		tid := json_obj_str(obj, "thread_id", "")
 		midx := json_obj_int(obj, "msg_idx", -1)
 		txt := json_obj_str(obj, "text", "")
-		if ti := store_find_thread(&c.state, tid); ti >= 0 {
-			th := &c.state.threads[ti]
-			if midx >= 0 && midx < len(th.messages) {
-				m := &th.messages[midx]
-				combined := strings.concatenate({m.text, txt})
-				delete(m.text)
-				m.text = combined
-				delete(c.streamed_thread_id)
-				c.streamed_thread_id = strings.clone(tid)
-				c.dirty_version += 1
-				c.last_line_delta = true
-				return true
-			}
-		}
+		if daemon_client_apply_delta(c, tid, midx, txt) do return true
 
 	case "replace_text":
 		tid := json_obj_str(obj, "thread_id", "")
@@ -495,6 +579,32 @@ daemon_client_wait_initial_state :: proc(c: ^Daemon_Client, timeout_ms: int = 80
 		elapsed += 10
 	}
 	return c.has_state
+}
+
+daemon_client_prewarm :: proc(c: ^Daemon_Client, thread_id: string, group_idx: int, model_id, cwd: string, effort: Effort_Level, perm: Perm_Mode) -> bool {
+	if !c.connected || len(thread_id) == 0 do return false
+	sb := strings.builder_make(context.temp_allocator)
+	strings.write_string(&sb, `{"op":"prewarm","thread_id":`)
+	json_write_str(&sb, thread_id)
+	fmt.sbprintf(&sb, `,"group_idx":%d,"model_id":`, group_idx)
+	json_write_str(&sb, model_id)
+	strings.write_string(&sb, `,"cwd":`)
+	json_write_str(&sb, cwd)
+	if effort != .Default {
+		strings.write_string(&sb, `,"effort":`)
+		json_write_str(&sb, effort_wire(effort))
+	}
+	if perm != .Unset {
+		strings.write_string(&sb, `,"perm_mode":`)
+		json_write_str(&sb, perm_mode_wire(perm))
+	}
+	strings.write_byte(&sb, '}')
+	return daemon_client_write_line(c, strings.to_string(sb))
+}
+
+daemon_client_prewarm_cancel :: proc(c: ^Daemon_Client) -> bool {
+	if !c.connected do return false
+	return daemon_client_write_line(c, `{"op":"prewarm_cancel"}`)
 }
 
 daemon_client_send_prompt :: proc(c: ^Daemon_Client, thread_id: string, group_idx: int, model_id, prompt, cwd: string, attachments: []string = nil, mode: string = "auto", effort: Effort_Level = .Default, remote: Remote_Chat_Target = {}, msg_id: string = "") -> bool {
