@@ -155,7 +155,7 @@ fragment float4 cblur_comp_fs(
     float4 col = deep;
     if (prog < 0.995) {
         // Light blur from tex_a whose radius itself grows smoothly with py.
-        float r_pt = mix(0.65, 1.85, saturate(py * 2.2));
+        float r_pt = mix(0.55, 1.55, saturate(py * 2.2));
         float2 r = float2(r_pt, r_pt) / ta_sz;
         float4 light = (tex_a.sample(cblur_smp, uv_a) * 2.0
                       + tex_a.sample(cblur_smp, uv_a + float2( r.x,  r.y))
@@ -169,20 +169,20 @@ fragment float4 cblur_comp_fs(
     float enter = u.crossfade_h > 0.5 ? smoothstep(0.0, u.crossfade_h, (y - blur_top) * 1.4) : 1.0;
     col *= enter;
 
-    // Progressive color-gradient blend with the sheet background color:
-    //   blur_top .. box_y0  : 0.00 -> 0.28 (subtle atmospheric mist right above the composer)
-    //   box_y0   .. box_y1  : 0.28 -> 0.62 (smooth color progression behind the solid composer)
-    //   box_y1   .. bottom  : 0.62 -> 0.96 (blurred content peeks under the pill, then melts into bg)
+    // Progressive color-gradient blend with the sheet background color (leans toward color over blur):
+    //   blur_top .. box_y0  : 0.00 -> 0.42 (smooth background color wash approaching the composer)
+    //   box_y0   .. box_y1  : 0.42 -> 0.78 (calm, richer sheet tint behind the solid composer)
+    //   box_y1   .. bottom  : 0.78 -> 0.98 (whisper-soft peek under the pill, melts cleanly into bg)
     float scrim_a;
     if (y <= u.box_y0) {
         float t = saturate((y - blur_top) / max(u.box_y0 - blur_top, 1.0));
-        scrim_a = 0.28 * (t * t * (3.0 - 2.0 * t));
+        scrim_a = 0.42 * (t * t * (3.0 - 2.0 * t));
     } else if (y <= u.box_y1) {
         float t = saturate((y - u.box_y0) / max(u.box_y1 - u.box_y0, 1.0));
-        scrim_a = mix(0.28, 0.62, t);
+        scrim_a = mix(0.42, 0.78, t);
     } else {
         float t = saturate((y - u.box_y1) / max(pane_bot - u.box_y1, 1.0));
-        scrim_a = mix(0.62, 0.96, t * t * (3.0 - 2.0 * t));
+        scrim_a = mix(0.78, 0.98, t * t * (3.0 - 2.0 * t));
     }
 
     // Composite the background color gradient over the blurred chat (premultiplied source-over).

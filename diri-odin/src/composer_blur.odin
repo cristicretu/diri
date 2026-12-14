@@ -17,7 +17,7 @@ COMPOSER_BLUR_OVERSCAN     :: f32(24.0) // capture above blur_top so vertical Ga
 COMPOSER_BLUR_LEAD         :: f32(20.0) // starts tightly above the composer so the line above stays crisp
 COMPOSER_BLUR_LEAD_SPLIT   :: f32(15.0)
 COMPOSER_BLUR_CROSSFADE    :: f32(10.0) // overlap where 2x sharp fades out and light blur enters
-COMPOSER_BLUR_SCALE        :: f32(0.95) // subtle ~4pt progressive blur (legible cadence, not fog)
+COMPOSER_BLUR_SCALE        :: f32(0.80) // subtle ~3.5pt progressive blur paired with sheet-color wash
 
 // Matches DiriComposerBlurRegion in composer_blur_bridge.h: 4-byte members only, logical points.
 Composer_Blur_Region :: struct {
