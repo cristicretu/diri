@@ -6,6 +6,7 @@
 #include <stdbool.h>
 
 void diri_os_request_render(void);
+bool diri_os_alerts_live(void);
 
 // Read every frame (working marks), so it is kept and refreshed when the setting changes; the change
 // also asks for a frame, since a window whose marks run in Core Animation draws none on its own.
@@ -107,6 +108,106 @@ bool diri_os_sfx_play(const float *samples, int frames, double rate, float volum
     [p stop];
     p.volume = volume;
     [p scheduleBuffer:buf completionHandler:nil];
+    [p play];
+    return true;
+}
+
+// Synthesized agent notification alerts (notify_synth.odin): scales by macOS System Alert
+// Volume, handles audio-route changes (e.g. AirPods), and stops AVAudioEngine 1.5s after the
+// last chime finishes so Core Audio never holds Bluetooth/media channels awake between alerts.
+static AVAudioEngine *g_alert_engine;
+static AVAudioPlayerNode *g_alert_players[2];
+static AVAudioFormat *g_alert_fmt;
+static id g_alert_cfg_observer;
+static int g_alert_next;
+static uint64_t g_alert_gen;
+
+static void diri_alert_audio_reset(void) {
+    if (g_alert_cfg_observer) {
+        [[NSNotificationCenter defaultCenter] removeObserver:g_alert_cfg_observer];
+        g_alert_cfg_observer = nil;
+    }
+    for (int i = 0; i < 2; i++) {
+        if (g_alert_players[i]) [g_alert_players[i] stop];
+        g_alert_players[i] = nil;
+    }
+    if (g_alert_engine) [g_alert_engine stop];
+    g_alert_engine = nil;
+    g_alert_fmt = nil;
+}
+
+static float diri_os_system_alert_volume(void) {
+    NSDictionary *glob = [[NSUserDefaults standardUserDefaults] persistentDomainForName:NSGlobalDomain];
+    id v = glob[@"com.apple.sound.beep.volume"];
+    if (![v respondsToSelector:@selector(floatValue)]) return 1.0f;
+    float f = [v floatValue];
+    if (f < 0.0f) return 0.0f;
+    if (f > 1.0f) return 1.0f;
+    return f;
+}
+
+bool diri_os_alert_pcm_play(const float *samples, int32_t frames, double rate, float volume) {
+    if (!diri_os_alerts_live() || !samples || frames <= 0 || volume <= 0.0f) return false;
+    float gain = volume * diri_os_system_alert_volume();
+    if (gain <= 0.001f) return false;
+
+    if (g_alert_engine && (!g_alert_fmt || g_alert_fmt.sampleRate != rate)) {
+        diri_alert_audio_reset();
+    }
+    if (!g_alert_engine) {
+        g_alert_fmt = [[AVAudioFormat alloc] initStandardFormatWithSampleRate:rate channels:2];
+        g_alert_engine = [[AVAudioEngine alloc] init];
+        for (int i = 0; i < 2; i++) {
+            g_alert_players[i] = [[AVAudioPlayerNode alloc] init];
+            [g_alert_engine attachNode:g_alert_players[i]];
+            [g_alert_engine connect:g_alert_players[i] to:g_alert_engine.mainMixerNode format:g_alert_fmt];
+        }
+        g_alert_cfg_observer = [[NSNotificationCenter defaultCenter]
+            addObserverForName:AVAudioEngineConfigurationChangeNotification
+                        object:g_alert_engine
+                         queue:[NSOperationQueue mainQueue]
+                    usingBlock:^(NSNotification *n) {
+                        (void)n;
+                        diri_alert_audio_reset();
+                    }];
+    }
+    if (!g_alert_engine.isRunning) {
+        NSError *err = nil;
+        if (![g_alert_engine startAndReturnError:&err]) {
+            diri_alert_audio_reset();
+            return false;
+        }
+    }
+
+    AVAudioPCMBuffer *buf = [[AVAudioPCMBuffer alloc] initWithPCMFormat:g_alert_fmt frameCapacity:(AVAudioFrameCount)frames];
+    if (!buf) return false;
+    buf.frameLength = (AVAudioFrameCount)frames;
+    float *l = buf.floatChannelData[0];
+    float *r = buf.floatChannelData[1];
+    for (int32_t i = 0; i < frames; i++) {
+        l[i] = samples[i * 2];
+        r[i] = samples[i * 2 + 1];
+    }
+
+    AVAudioPlayerNode *p = g_alert_players[g_alert_next];
+    g_alert_next = (g_alert_next + 1) % 2;
+    [p stop];
+    p.volume = gain;
+
+    uint64_t my_gen = ++g_alert_gen;
+    [p scheduleBuffer:buf
+        completionCallbackType:AVAudioPlayerNodeCompletionDataPlayedBack
+             completionHandler:^(AVAudioPlayerNodeCompletionCallbackType type) {
+                 (void)type;
+                 dispatch_async(dispatch_get_main_queue(), ^{
+                     if (g_alert_gen != my_gen) return;
+                     dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(1.5 * NSEC_PER_SEC)), dispatch_get_main_queue(), ^{
+                         if (g_alert_engine && g_alert_gen == my_gen) {
+                             [g_alert_engine stop];
+                         }
+                     });
+                 });
+             }];
     [p play];
     return true;
 }

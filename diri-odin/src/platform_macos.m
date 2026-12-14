@@ -5452,6 +5452,10 @@ static BOOL diri_alerts_live(void) {
     return NSApp != nil && g_main_window != nil;
 }
 
+bool diri_os_alerts_live(void) {
+    return diri_alerts_live();
+}
+
 static id diri_notify_center(void) {
     if (!diri_alerts_live()) return nil;
     NSBundle *mb = [NSBundle mainBundle];

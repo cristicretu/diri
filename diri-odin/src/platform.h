@@ -413,6 +413,7 @@ int32_t diri_os_bundle_location_kind(void);
 bool diri_os_move_to_applications(char *err_buf, int32_t cap);
 void diri_os_play_sound(const char *name); /* a /System/Library/Sounds name, at alert volume */
 void diri_os_play_alert_sound(void);
+bool diri_os_alert_pcm_play(const float *samples, int32_t frames, double rate, float volume); /* synthesized alert PCM, at alert volume */
 void diri_os_set_dock_badge(int32_t count);
 bool diri_os_app_is_active(void);
 bool diri_os_window_is_shown(void);   /* on screen: not hidden, not minimised */
