@@ -2370,7 +2370,11 @@ edit_queued_message_in_composer :: proc(app: ^App_State, thread_id: string, qidx
 }
 
 submit_prompt :: proc(app: ^App_State, prompt_in_raw: string, open_in_split: bool = false, followup_override: string = "auto") {
+	prompt_in_raw := prompt_in_raw
+	fb := field_bytes(&app.composer_field)
+	from_box := len(prompt_in_raw) > 0 && len(fb) > 0 && raw_data(prompt_in_raw) == raw_data(fb)
 	composer_inline_sync(app)
+	if from_box do prompt_in_raw = field_str(&app.composer_field) // the sync may have tidied the box's text in place
 	prompt_in := composer_inline_export(app, prompt_in_raw) // images in the text become "[Image N]" (inline_images.odin)
 	if ask_ui_intercept_submit(app, prompt_in) do return // answers an open agent question (ask_ui.odin)
 	if sched_intercept_submit(app, prompt_in) do return // makes a schedule (schedules_ui.odin)

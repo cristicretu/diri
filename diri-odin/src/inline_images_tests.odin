@@ -294,7 +294,7 @@ test_inline_tokens_edit_like_one_character :: proc(t: ^testing.T) {
 	field_move_cursor(f, len("see ") + 4, false)
 	ii_key(.Backspace)
 	field_history_sync(h, 10)
-	testing.expect_value(t, field_str(f)[:len("see  and ")], "see  and ")
+	testing.expect_value(t, field_str(f)[:len("see and ")], "see and ") // one space stays where the image was
 	testing.expect_value(t, len(g_app.composer_attachments), 2)
 	testing.expect(t, g_app.composer_attachments[0] == b, "the other image leads now")
 	testing.expect(t, field_history_undo(h, 20))
@@ -641,8 +641,34 @@ test_inline_removed_image_is_gone_end_to_end :: proc(t: ^testing.T) {
 	}
 
 	th := theme_dark()
-	for mode, run in Ii_Removal {
-		tag := fmt.tprintf("%v", mode)
+	paths := [3]string{img_a, img_b, img_c}
+	path_of :: proc(paths: [3]string, letter: u8) -> string { return paths[letter - 'A'] }
+	STD :: "look {A} here, {B} there and {C} last"
+	STD_SENT :: "look [Image 1] here, [Image 2] there and [Image 3] last"
+	STD_GONE :: "look [Image 1] here, there and [Image 2] last" // one space where B was
+	cases := [?]struct {
+		draft:  string, // {A} {B} {C}: an image pasted at the caret there
+		remove: u8,
+		mode:   Ii_Removal,
+		sent:   string, // the prompt that goes out
+		keep:   string, // the images sent, in order
+	}{
+		{STD, 'B', .None, STD_SENT, "ABC"},
+		{STD, 'B', .Strip_X, STD_GONE, "AC"},
+		{STD, 'B', .Backspace, STD_GONE, "AC"},
+		{STD, 'B', .Delete, STD_GONE, "AC"},
+		{STD, 'B', .Undo, STD_SENT, "ABC"},
+		{STD, 'B', .Undo_Redo, STD_GONE, "AC"},
+		// Start of a line, end of a line (the newline stays), before a comma, and a double space
+		// the person typed elsewhere that must stay.
+		{"{A} look here, {B} there", 'A', .Backspace, "look here, [Image 1] there", "B"},
+		{"look at {B}\nthen {A}", 'B', .Delete, "look at\nthen [Image 1]", "A"},
+		{"look at {A}, then {B} there", 'A', .Strip_X, "look at, then [Image 1] there", "B"},
+		{"keep  this {A} and  that {B}", 'A', .Backspace, "keep  this and  that [Image 1]", "B"},
+	}
+	for c, run in cases {
+		mode := c.mode
+		tag := fmt.tprintf("%v %q", mode, c.draft)
 		f := &app.composer_field
 		start_new_chat_home(app, 0)
 		composer_clear_attachments(app)
@@ -651,37 +677,47 @@ test_inline_removed_image_is_gone_end_to_end :: proc(t: ^testing.T) {
 		now := f32(run) * 100
 		step :: proc(h: ^Field_History, now: ^f32) {now^ += 10; field_history_sync(h, now^)} // the app syncs before every event
 
-		// "look A here, B there and C last", each image pasted at the caret.
-		_ = field_append_text(f, "look ", true)
-		step(h, &now)
-		testing.expect(t, composer_add_attachment(app, img_a))
-		step(h, &now)
-		_ = field_append_text(f, " here, ", true)
-		step(h, &now)
-		testing.expect(t, composer_add_attachment(app, img_b))
-		step(h, &now)
-		_ = field_append_text(f, " there and ", true)
-		step(h, &now)
-		testing.expect(t, composer_add_attachment(app, img_c))
-		step(h, &now)
-		_ = field_append_text(f, " last", true)
+		// Typed, with each image pasted at the caret.
+		rest := c.draft
+		for len(rest) > 0 {
+			k := strings.index(rest, "{")
+			if k < 0 || k + 2 >= len(rest) {
+				_ = field_append_text(f, rest, true)
+				break
+			}
+			if k > 0 do _ = field_append_text(f, rest[:k], true)
+			step(h, &now)
+			testing.expect(t, composer_add_attachment(app, path_of(paths, rest[k + 1])), tag)
+			step(h, &now)
+			rest = rest[k + 3:]
+		}
 		step(h, &now)
 		composer_inline_sync(app)
-		b_at := strings.index(field_str(f), " there") - 4 // B's token sits right before " there"
+		before := strings.clone(field_str(f), context.temp_allocator)
+		gone := path_of(paths, c.remove)
+		tok_at := -1
+		for i := 0; i < len(before); i += 1 {
+			if k, ok := inline_tok_at(before, i); ok && inline_tok_path(k) == gone do tok_at = i
+		}
+		testing.expect(t, tok_at >= 0, tag)
 
+		caret_before := 0
 		switch mode {
 		case .None:
 		case .Strip_X:
-			composer_remove_attachment(app, 1) // strip order is text order: B is second
+			for a, i in app.composer_attachments do if a == gone { composer_remove_attachment(app, i); break }
 		case .Backspace, .Undo, .Undo_Redo:
-			field_move_cursor(f, b_at + 4, false)
+			field_move_cursor(f, tok_at + 4, false)
 			step(h, &now)
+			caret_before = f.cursor
 			_ = field_handle_event(f, Event{kind = .Key_Down, key = .Backspace})
 			composer_inline_sync(app) // the next frame
 			step(h, &now)
 			if mode != .Backspace {
 				testing.expect(t, field_history_undo(h, now + 1), tag)
 				composer_inline_sync(app)
+				testing.expectf(t, field_str(f) == before, "%s: undo gives back the exact text", tag)
+				testing.expectf(t, f.cursor == caret_before, "%s: and the caret (%d, want %d)", tag, f.cursor, caret_before)
 				step(h, &now)
 			}
 			if mode == .Undo_Redo {
@@ -690,11 +726,12 @@ test_inline_removed_image_is_gone_end_to_end :: proc(t: ^testing.T) {
 				step(h, &now)
 			}
 		case .Delete:
-			field_move_cursor(f, b_at, false)
+			field_move_cursor(f, tok_at, false)
 			_ = field_handle_event(f, Event{kind = .Key_Down, key = .Delete}) // then Enter in the same batch: no frame to sync
 		}
 		removed := mode != .None && mode != .Undo
-		want := removed ? []string{img_a, img_c} : []string{img_a, img_b, img_c}
+		want := make([dynamic]string, 0, 3, context.temp_allocator)
+		for i in 0 ..< len(c.keep) do append(&want, path_of(paths, c.keep[i]))
 
 		// 1. The draft: tokens, the list and the drawn strip line up (token N = attachment N = strip N).
 		if mode != .Delete {
@@ -705,7 +742,7 @@ test_inline_removed_image_is_gone_end_to_end :: proc(t: ^testing.T) {
 				if i < len(app.composer_attachments) do testing.expectf(t, app.composer_attachments[i] == p, "%s: attachment %d is %s", tag, i + 1, app.composer_attachments[i])
 				if i < len(toks) do testing.expectf(t, inline_tok_path(toks[i]) == p, "%s: token %d shows %s", tag, i + 1, inline_tok_path(toks[i]))
 			}
-			if removed do testing.expectf(t, composer_inline_key_for(img_b) < 0, "%s: B has no place left", tag)
+			if removed do testing.expectf(t, composer_inline_key_for(gone) < 0, "%s: the removed image has no place left", tag)
 			if headless {
 				dl := Draw_List{quads = quads, cap = qcap}
 				hit: Composer_Attachment_Hit
@@ -730,11 +767,11 @@ test_inline_removed_image_is_gone_end_to_end :: proc(t: ^testing.T) {
 		obj := v.(json.Object)
 		prompt := json_obj_str(obj, "prompt", "")
 		atts := daemon_extract_attachments(obj)
-		want_prompt := removed ? "look [Image 1] here,  there and [Image 2] last" : "look [Image 1] here, [Image 2] there and [Image 3] last"
+		want_prompt := c.sent
 		testing.expectf(t, prompt == want_prompt, "%s: prompt %q", tag, prompt)
 		testing.expectf(t, len(atts) == len(want), "%s: %d attachments sent", tag, len(atts))
 		for p, i in want do if i < len(atts) do testing.expectf(t, atts[i] == p, "%s: sent attachment %d is %s", tag, i + 1, atts[i])
-		for a in atts do if removed do testing.expectf(t, a != img_b, "%s: B is not sent", tag)
+		for a in atts do if removed do testing.expectf(t, a != gone, "%s: the removed image is not sent", tag)
 
 		// 3. The daemon's stored message, and the GUI's copy from its echo.
 		daemon_handle_client_line(&d, -1, line)
@@ -759,9 +796,101 @@ test_inline_removed_image_is_gone_end_to_end :: proc(t: ^testing.T) {
 		// 4. What the agent was given.
 		pump(&d)
 		got := ii_agent_input(fmt.tprintf("%s/agent.txt", dir), run)
-		want_full := prompt_with_attachments(want_prompt, want)
+		want_full := prompt_with_attachments(want_prompt, want[:])
 		testing.expectf(t, strings.contains(got, want_full), "%s: the agent reads %q", tag, got)
-		testing.expectf(t, removed != strings.contains(got, img_b), "%s: B in the agent's input: %v", tag, strings.contains(got, img_b))
-		if removed do testing.expectf(t, !strings.contains(got, "[Image 3]") && !strings.contains(got, "3. "), "%s: nothing numbered 3", tag)
+		testing.expectf(t, removed != strings.contains(got, gone), "%s: the removed image in the agent's input: %v", tag, strings.contains(got, gone))
+		if removed {
+			n := len(want) + 1
+			testing.expectf(t, !strings.contains(got, fmt.tprintf("[Image %d]", n)) && !strings.contains(got, fmt.tprintf("\n%d. ", n)), "%s: nothing numbered %d", tag, n)
+		}
+	}
+}
+
+// Every way an image leaves the text keeps one space where it was, and undo gives back the exact
+// text (spaces included) with the caret where it was.
+@(test)
+test_inline_removal_keeps_single_spaces :: proc(t: ^testing.T) {
+	sync.mutex_lock(&g_dterm_test_mu)
+	defer sync.mutex_unlock(&g_dterm_test_mu)
+	context.allocator = runtime.default_allocator()
+	dir, derr := os.make_directory_temp("", "diri-inline-*", context.temp_allocator)
+	if derr != nil do return
+	defer os.remove_all(dir)
+	paths := [3]string{fmt.tprintf("%s/a.png", dir), fmt.tprintf("%s/b.png", dir), fmt.tprintf("%s/c.png", dir)}
+	for p in paths do _ = os.write_entire_file(p, []u8{1, 2, 3})
+	ii_reset_composer()
+	defer ii_reset_composer()
+	f := &g_app.composer_field
+
+	How :: enum {Backspace, Delete, Strip_X, Select_Delete, Word_Back, Cut}
+	drafts := [?]struct {
+		draft:  string,
+		remove: u8,
+		after:  string, // as it would be sent
+		caret:  string, // the caret sits right before this ("" = the end)
+	}{
+		{"look {A} here, {B} there and {C} last", 'B', "look [Image 1] here, there and [Image 2] last", "there and"},
+		{"{A} look here, {B} there", 'A', "look here, [Image 1] there", "look here"},
+		{"look at {B}\nthen {A}", 'B', "look at\nthen [Image 1]", "\nthen"},
+		{"look at {A}, then {B} there", 'A', "look at, then [Image 1] there", ", then"},
+		{"keep  this {A} and  that {B}", 'A', "keep  this and  that [Image 1]", "and  that"},
+		{"two  spaces {A}  kept", 'A', "two  spaces  kept", " kept"}, // only one of the spaces at the image goes
+	}
+	for d, di in drafts {
+		for how in How {
+			tag := fmt.tprintf("%v %q", how, d.draft)
+			ii_reset_composer()
+			h := field_history_for(f, 0x7171 + i64(di) * 10 + i64(how))
+			now := f32(0)
+			rest := d.draft
+			for len(rest) > 0 {
+				k := strings.index(rest, "{")
+				if k < 0 { ii_type(rest); break }
+				if k > 0 do ii_type(rest[:k])
+				_ = composer_add_attachment(&g_app, paths[rest[k + 1] - 'A'])
+				rest = rest[k + 3:]
+			}
+			composer_inline_sync(&g_app)
+			gone := paths[d.remove - 'A']
+			at := -1
+			s := field_str(f)
+			for i := 0; i < len(s); i += 1 do if k, ok := inline_tok_at(s, i); ok && inline_tok_path(k) == gone do at = i
+			before := strings.clone(s, context.temp_allocator)
+			field_move_cursor(f, how == .Delete ? at : at + 4, false)
+			if how == .Select_Delete || how == .Cut do field_move_cursor(f, at, true) // the image alone, selected
+			caret := f.cursor
+			now += 10
+			field_history_sync(h, now)
+			switch how {
+			case .Backspace, .Select_Delete:
+				_ = field_handle_event(f, Event{kind = .Key_Down, key = .Backspace})
+			case .Delete:
+				_ = field_handle_event(f, Event{kind = .Key_Down, key = .Delete})
+			case .Word_Back:
+				_ = field_handle_event(f, Event{kind = .Key_Down, key = .Backspace, mods = MOD_ALT})
+			case .Cut:
+				_ = composer_inline_copy(field_selected_text(f))
+				_ = field_delete_selection(f)
+			case .Strip_X:
+				for a, i in g_app.composer_attachments do if a == gone { composer_remove_attachment(&g_app, i); break }
+			}
+			composer_inline_sync(&g_app)
+			now += 10
+			field_history_sync(h, now)
+			got := composer_inline_export(&g_app, field_str(f))
+			testing.expectf(t, got == d.after, "%s: %q", tag, got)
+			if how != .Strip_X { // × leaves the caret where it was typing
+				want_caret := len(d.caret) > 0 ? strings.index(field_str(f), d.caret) : f.len
+				testing.expectf(t, f.cursor == want_caret, "%s: caret %d, want %d", tag, f.cursor, want_caret)
+			}
+			testing.expect(t, field_history_undo(h, now + 1), tag)
+			composer_inline_sync(&g_app)
+			testing.expectf(t, field_str(f) == before, "%s: undo gives back %q", tag, composer_inline_export(&g_app, field_str(f)))
+			if how != .Strip_X do testing.expectf(t, f.cursor == caret, "%s: undo caret %d, want %d", tag, f.cursor, caret)
+			testing.expectf(t, composer_inline_key_for(gone) >= 0, "%s: undo puts the image back", tag)
+			testing.expect(t, field_history_redo(h, now + 2), tag)
+			composer_inline_sync(&g_app)
+			testing.expectf(t, composer_inline_export(&g_app, field_str(f)) == d.after, "%s: redo", tag)
+		}
 	}
 }

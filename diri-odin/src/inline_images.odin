@@ -301,6 +301,7 @@ Composer_Inline :: struct {
 	prev_n:     int,
 	clip_plain: string, // the last copy out of the box, as it went to the clipboard
 	clip_rich:  string, // and with its tokens
+	last:       [dynamic]u8, // the text as the last sync left it: a deletion since then is found against it
 }
 
 g_cinline: Composer_Inline
@@ -348,6 +349,59 @@ composer_inline_reset :: proc() {
 	g_cinline.hover_key = -1
 	g_cinline.hit_n = 0
 	g_cinline.prev_n = 0
+	clear(&g_cinline.last)
+}
+
+// The text as it is now is the reference for the next sync: an undo or redo, or a prompt loaded
+// back, put it there whole and it is kept exactly as it is.
+composer_inline_baseline :: proc(f: ^Text_Field) {
+	if g_cinline.last == nil do g_cinline.last = make([dynamic]u8, 0, 256, ci_alloc())
+	clear(&g_cinline.last)
+	append(&g_cinline.last, ..field_bytes(f)[:f.len])
+}
+
+@(private = "file")
+ci_tok_count :: proc(s: string) -> int {
+	n := 0
+	for i := 0; i < len(s); i += 1 {
+		if _, ok := inline_tok_at(s, i); ok {
+			n += 1
+			i += 3
+		}
+	}
+	return n
+}
+
+@(private = "file")
+ci_closes :: proc(b: u8) -> bool {
+	switch b {
+	case ',', '.', '!', '?', ':', ';', ')':
+		return true
+	}
+	return false
+}
+
+// An image just left the text at byte `at`, where the text on either side now meets. The spaces
+// that were around it should not stay doubled: of a space on each side one goes, and a space left
+// before closing punctuation or at the start or end of a line goes too. Only the bytes right at
+// `at` are looked at, so spaces typed elsewhere and newlines stay.
+inline_tidy_gap :: proc(f: ^Text_Field, at: int) {
+	s := field_str(f)
+	if at < 0 || at > len(s) do return
+	l := at > 0 ? s[at - 1] : '\n' // the start of the text is the start of a line
+	r := at < len(s) ? s[at] : '\n'
+	if l == ' ' && r == ' ' {
+		field_cut_bytes(f, at, 1)
+		s = field_str(f)
+		r = at < len(s) ? s[at] : '\n'
+	}
+	if l == ' ' {
+		ll := at >= 2 ? s[at - 2] : '\n'
+		if r == '\n' || ci_closes(r) || ll == '\n' do field_cut_bytes(f, at - 1, 1)
+	} else if r == ' ' {
+		rr := at + 1 < len(s) ? s[at + 1] : '\n'
+		if l == '\n' || rr == '\n' || ci_closes(rr) do field_cut_bytes(f, at, 1)
+	}
 }
 
 // Puts `path` (already in the attachment list) in the text at the caret. False when there is no
@@ -386,7 +440,20 @@ field_cut_bytes :: proc(f: ^Text_Field, p, n: int) {
 // Images with a place come first in the list, in text order, so "[Image N]" counts the same way.
 composer_inline_sync :: proc(app: ^App_State) {
 	f := &app.composer_field
+	defer composer_inline_baseline(f)
 	s := field_str(f)
+	// An edit since the last sync that only took text out, and took an image with it (Backspace,
+	// Delete, a word or selection deleted, cut): the two sides meet at the first byte that differs.
+	if prev := string(g_cinline.last[:]); len(s) < len(prev) && ci_tok_count(s) < ci_tok_count(prev) {
+		p := 0
+		for p < len(s) && s[p] == prev[p] do p += 1
+		q := 0
+		for q < len(s) - p && s[len(s) - 1 - q] == prev[len(prev) - 1 - q] do q += 1
+		if p + q == len(s) {
+			inline_tidy_gap(f, p)
+			s = field_str(f)
+		}
+	}
 	if len(g_cinline.entries) == 0 && !inline_has_tok(s) do return
 	seen := make([dynamic]int, 0, 8, context.temp_allocator)
 	strip := make([dynamic]int, 0, 2, context.temp_allocator)
@@ -433,7 +500,10 @@ composer_inline_sync :: proc(app: ^App_State) {
 			ordered_remove(&app.composer_attachments, ai)
 		}
 	}
-	#reverse for at in strip do field_cut_bytes(f, at, 4)
+	#reverse for at in strip {
+		field_cut_bytes(f, at, 4)
+		inline_tidy_gap(f, at)
+	}
 
 	// Placed images first, in the order they appear.
 	n := len(app.composer_attachments)
@@ -573,4 +643,5 @@ composer_load_prompt :: proc(app: ^App_State, prompt: string, atts: []string) {
 		text = strings.to_string(sb)
 	}
 	_ = field_append_text(f, text, true)
+	composer_inline_baseline(f)
 }
