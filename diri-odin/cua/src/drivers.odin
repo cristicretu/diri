@@ -167,6 +167,7 @@ foreign cua_shims {
 	cua_hal_post_text              :: proc(pid: i32, utf8_text: cstring) -> bool ---
 	cua_hal_post_text_ex           :: proc(pid: i32, window_id: u32, utf8_text: cstring, physical_keycode_only: bool, method_out: [^]u8, method_cap: i32) -> bool ---
 	cua_hal_post_swipe             :: proc(pid: i32, window_id: u32, x0, y0, x1, y1: f32, duration_ms: u16) -> bool ---
+	cua_hal_post_swipe_ex          :: proc(pid: i32, window_id: u32, x0, y0, x1, y1: f32, duration_ms: u16, inertia: bool) -> bool ---
 	cua_hal_post_drag              :: proc(pid: i32, window_id: u32, x0, y0, x1, y1: f32, duration_ms: u16) -> bool ---
 	cua_hal_post_drag_ex           :: proc(pid: i32, window_id: u32, x0, y0, x1, y1: f32, duration_ms: u16, mods: u32) -> bool ---
 
@@ -866,8 +867,8 @@ registry_exec_action :: proc(
 			max_tries := a.max_scrolls > 0 ? min(a.max_scrolls, 12) : 5
 			for _ in 0 ..< max_tries {
 				x0, y0, x1, y1 := iphone_mirror_scroll_coords(snap, info.app_or_url, nil, 0, 0, 0, 420)
-				_ = cua_hal_post_swipe(info.pid, info.window_id, x0, y0, x1, y1, 130)
-				time.sleep(260 * time.Millisecond)
+				_ = cua_hal_post_swipe_ex(info.pid, info.window_id, x0, y0, x1, y1, 240, false)
+				time.sleep(200 * time.Millisecond)
 				ocr_buf: [MAX_NODES]Cua_Raw_Node
 				ocr_cnt := cua_hal_capture_window_ocr_region_fast(info.window_id, 2200, 2000, cx, cy, cw, ch, &ocr_buf[0], MAX_NODES)
 				if ocr_cnt > 0 {
@@ -1112,7 +1113,11 @@ iphone_mirror_resolve_layout :: proc(
 			same_size := abs(e.vw - info.viewport_w) < 2.0 && abs(e.vh - info.viewport_h) < 2.0
 			if same_size {
 				stale_idx = i
-				if time.diff(e.cached_at, now) < 60 * time.Second {
+				// Keep a verified sidebar-cropped layout sticky for 5 minutes while window
+				// geometry stays unchanged so transient/partial AX walks on mostly-white iOS
+				// screens never leak Device Hub's left sidebar into OCR.
+				ttl := e.cx > 0.05 ? 300 * time.Second : 60 * time.Second
+				if time.diff(e.cached_at, now) < ttl {
 					return e.cx, e.cy, e.cw, e.ch, mode == .Vision ? nil : mirror_layout_copy_chrome(e, allocator)
 				}
 			}
@@ -1134,6 +1139,7 @@ iphone_mirror_resolve_layout :: proc(
 	if len(ax_nodes) == 0 && mode != .Vision {
 		if stale_idx >= 0 {
 			e := &g_mirror_layout_cache[stale_idx]
+			e.cached_at = now
 			return e.cx, e.cy, e.cw, e.ch, mirror_layout_copy_chrome(e, allocator)
 		}
 		if strings.equal_fold(info.app_or_url, "Device Hub") && info.viewport_w > info.viewport_h * 0.85 {
@@ -1143,6 +1149,16 @@ iphone_mirror_resolve_layout :: proc(
 	}
 
 	cx, cy, cw, ch, kept := iphone_mirror_canvas_and_chrome(info.app_or_url, ax_nodes, allocator)
+	// Never downgrade a previously valid sidebar-cropped Device Hub layout to full-window on a
+	// partial AX refresh, and enforce the conservative sidebar crop on wide Device Hub windows.
+	if strings.equal_fold(info.app_or_url, "Device Hub") && info.viewport_w > info.viewport_h * 0.85 && cx < 0.05 && cw > 0.95 {
+		if stale_idx >= 0 && g_mirror_layout_cache[stale_idx].cx > 0.05 {
+			e := &g_mirror_layout_cache[stale_idx]
+			e.cached_at = now
+			return e.cx, e.cy, e.cw, e.ch, mode == .Vision ? nil : mirror_layout_copy_chrome(e, allocator)
+		}
+		cx, cy, cw, ch = 0.225, 0.062, 0.775, 0.883
+	}
 	if len(ax_nodes) > 0 && info.window_id != 0 {
 		slot := stale_idx
 		if slot < 0 {
@@ -1532,7 +1548,7 @@ desktop_exec_action :: proc(info: Surface_Info, snap: ^Ui_Snapshot, act: Action,
 	case Act_Scroll:
 		if info.kind == .Iphone_Mirror {
 			x0, y0, x1, y1 := iphone_mirror_scroll_coords(snap, info.app_or_url, target_node, tx, ty, a.dx, a.dy)
-			ok_s := cua_hal_post_swipe(info.pid, info.window_id, x0, y0, x1, y1, 130)
+			ok_s := cua_hal_post_swipe_ex(info.pid, info.window_id, x0, y0, x1, y1, 240, false)
 			return ok_s, ok_s ? "" : "touch scroll failed", "skylight_touch_scroll", false
 		}
 		nid := target_node != nil ? target_node.native_id : 0
@@ -1550,8 +1566,8 @@ desktop_exec_action :: proc(info: Surface_Info, snap: ^Ui_Snapshot, act: Action,
 		return rc == CUA_ACT_OK_VERIFIED || rc == CUA_ACT_OK_UNVERIFIED, "", "skylight_hover", false
 
 	case Act_Swipe:
-		ok_s := cua_hal_post_swipe(info.pid, info.window_id, a.x0, a.y0, a.x1, a.y1, a.duration_ms)
-		return ok_s, ok_s ? "" : "swipe failed", "skylight_swipe", false
+		ok_s := cua_hal_post_swipe_ex(info.pid, info.window_id, a.x0, a.y0, a.x1, a.y1, a.duration_ms, !a.no_inertia)
+		return ok_s, ok_s ? "" : "swipe failed", a.no_inertia ? "skylight_swipe_no_inertia" : "skylight_swipe", false
 
 	case Act_Drag:
 		ok_d := cua_hal_post_drag_ex(info.pid, info.window_id, a.x0, a.y0, a.x1, a.y1, a.duration_ms, u32(a.mods))

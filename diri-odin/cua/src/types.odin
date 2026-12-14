@@ -235,6 +235,7 @@ Act_Swipe :: struct {
 	x0, y0:       f32,
 	x1, y1:       f32,
 	phone_coords: bool,
+	no_inertia:   bool, // true => ease-out + pre-up dwell so scrollable lists stop dead still
 	duration_ms:  u16,
 }
 
