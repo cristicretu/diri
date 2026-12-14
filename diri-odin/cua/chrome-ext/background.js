@@ -880,13 +880,22 @@ function pageCursor(sel, nx, ny, tint, who, click, modeOrTyping, role, name, nth
       // round the edge and swell it. Transforms and opacity only; no layout, no pointer events.
       '.rim{position:fixed;inset:0;overflow:hidden;opacity:0;box-shadow:inset 0 0 0 1px var(--h),inset 0 0 26px 0 var(--g)}' +
       '.rim::before{content:"";position:absolute;inset:0;box-shadow:inset 1px 1px 0 0 rgba(255,72,96,.16),inset -1px -1px 0 0 rgba(72,140,255,.16)}' +
+      // Each lump is drawn once per edge, lying along it, and slides past the corners off-screen,
+      // so a lump at a corner lights the end of one edge and the start of the next, as native.
+      // Each edge's copies are clipped at the corner diagonals so they never stack there.
+      '.rim b{position:absolute;inset:0}' +
+      '.rim b:nth-child(1){clip-path:polygon(0 0,100% 0,calc(100% - 40px) 40px,40px 40px)}' +
+      '.rim b:nth-child(2){clip-path:polygon(100% 0,100% 100%,calc(100% - 40px) calc(100% - 40px),calc(100% - 40px) 40px)}' +
+      '.rim b:nth-child(3){clip-path:polygon(0 100%,100% 100%,calc(100% - 40px) calc(100% - 40px),40px calc(100% - 40px))}' +
+      '.rim b:nth-child(4){clip-path:polygon(0 0,0 100%,40px calc(100% - 40px),40px 40px)}' +
       '.rim i{position:absolute;top:0;left:0;width:var(--w);height:70px;margin:-35px 0 0 calc(var(--w) / -2);border-radius:50%;' +
-      'background:radial-gradient(closest-side,var(--l) 0%,var(--l0) 100%);offset-path:inset(0);offset-rotate:auto;will-change:offset-distance}' +
-      '.rim i:nth-child(1){--w:420px;--l:var(--c0)}.rim i:nth-child(2){--w:300px;--l:var(--c1)}.rim i:nth-child(3){--w:520px;--l:var(--c2)}' +
-      '.rim i:nth-child(4){--w:260px;--l:var(--c0)}.rim i:nth-child(5){--w:360px;--l:var(--c1)}' +
+      'background:radial-gradient(closest-side,var(--l) 0%,var(--l0) 100%);will-change:transform,opacity}' +
+      '.rim b:nth-child(even) i{width:70px;height:var(--w);margin:calc(var(--w) / -2) 0 0 -35px}' +
+      '.rim i:nth-child(1){--l:var(--c0)}.rim i:nth-child(2){--l:var(--c1)}.rim i:nth-child(3){--l:var(--c2)}' +
+      '.rim i:nth-child(4){--l:var(--c0)}.rim i:nth-child(5){--l:var(--c1)}' +
       '</style>' +
       '<div class="wrap">' +
-      '<div class="rim"><i></i><i></i><i></i><i></i><i></i></div>' +
+      '<div class="rim">' + '<b><i></i><i></i><i></i><i></i><i></i></b>'.repeat(4) + '</div>' +
       '<div class="box"></div>' +
       '<svg class="arc"><path fill="none" stroke-width="1.5" stroke-linecap="round" opacity="0"/></svg>' +
       '<div class="r"></div>' +
@@ -934,13 +943,38 @@ function pageCursor(sel, nx, ny, tint, who, click, modeOrTyping, role, name, nth
       if (!rim.__on) { // arrives once per hold, then stays until the agent lets go
         rim.__on = true;
         rim.animate([{ opacity: 0 }, { opacity: 1 }], { duration: reduce ? 200 : 600, easing: 'cubic-bezier(.22,1,.36,1)', fill: 'forwards' });
-        rim.__lumps = [...rim.querySelectorAll('i')].map((el, i) => {
-          const dur = [64000, 52000, 78000, 58000, 70000][i], back = i % 2 === 1;
-          const a = el.animate([{ offsetDistance: '0%' }, { offsetDistance: '100%' }], { duration: dur, iterations: Infinity, direction: back ? 'reverse' : 'normal' });
+        // A lump goes round clockwise from the top-left corner. The copy on each edge follows it
+        // along that edge and on past both corners, and is hidden only while wholly off-screen.
+        const track = (side, half) => {
+          const W = innerWidth, H = innerHeight, P = 2 * (W + H);
+          const [s0, L, at] = [[0, W, (u) => [u, 0]], [W, H, (u) => [W, u]], [W + H, W, (u) => [W - u, H]], [2 * W + H, H, (u) => [0, H - u]]][side];
+          const X = Math.max(0, Math.min(half, (P - L) / 2 - 1)), span = L + 2 * X, enter = (((s0 - X) % P) + P) % P;
+          const key = (g, before) => {
+            let s = (((g * P - enter) % P) + P) % P;
+            if (before && s < 1e-6) s = P;
+            const shown = before ? s <= span + 1e-6 : s < span - 1e-6;
+            const [x, y] = at(shown ? s - X : L + X);
+            return { offset: g, transform: `translate(${x}px,${y}px)`, opacity: shown ? 1 : 0 };
+          };
+          const out = [];
+          for (const g of [0, enter / P, ((enter + span) % P) / P, 1].sort((a, b) => a - b)) {
+            if (g > 0) out.push(key(g, true));
+            if (g < 1) out.push(key(g, false));
+          }
+          return out;
+        };
+        const widths = [420, 300, 520, 260, 360];
+        rim.__lumps = [...rim.querySelectorAll('i')].map((el, n) => {
+          const side = n / 5 | 0, i = n % 5, dur = [64000, 52000, 78000, 58000, 70000][i], back = i % 2 === 1;
+          el.style.setProperty('--w', widths[i] + 'px');
+          const a = el.animate(track(side, widths[i] / 2), { duration: dur, iterations: Infinity, direction: back ? 'reverse' : 'normal' });
           a.currentTime = dur * ((i * 0.618 + (who || '').length * 0.137) % 1); // where each starts, per agent
+          a.__track = () => a.effect.setKeyframes(track(side, widths[i] / 2));
           if (reduce) a.pause();
           return a;
         });
+        const fit = () => (rim.isConnected ? rim.__lumps.forEach((a) => a.__track()) : removeEventListener('resize', fit));
+        addEventListener('resize', fit);
       }
       // Moves while the agent acts; after 8 s without an action it rests where it is.
       if (!reduce) {
