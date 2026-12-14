@@ -16,7 +16,7 @@ import "core:unicode/utf8"
 // The routes. The shapes the shipped app decodes are Diri 1.0's (diri-web/src/api.rs, terminal.rs);
 // everything under "features" in /api/health was added for Odin and older apps never ask for it.
 
-PHONE_FEATURES :: `["messages","approvals","ask","stop","sendOnce","models","projects","diffFiles","settle","upload","rowDetail","notes","projectIcons","chatModel","preview"]`
+PHONE_FEATURES :: `["messages","approvals","ask","stop","sendOnce","models","projects","diffFiles","settle","upload","rowDetail","notes","projectIcons","chatModel","preview","todos","plan","toolDetails"]`
 
 phone_body_limit :: proc(r: ^Phone_Request) -> int {
 	if r.method == .Post && r.seg_count == 2 && r.segs[0] == "api" && r.segs[1] == "upload" do return PHONE_UPLOAD_MAX
@@ -102,7 +102,7 @@ phone_route :: proc(c: ^Phone_Conn, r: ^Phone_Request, res: ^Phone_Response) {
 		case "diff":       if get {diff(res, id, surface); return}
 		case "changes":    if get {phone_changes(r, res, id, surface); return}
 		case "messages":   if get && surface == .Chat {phone_messages(r, res, id); return}
-		case "approval", "answer", "stop", "unqueue":
+		case "approval", "answer", "stop", "unqueue", "plan":
 			if post && surface == .Chat {
 				chat_op(r, res, id, s[3])
 				return
@@ -1216,6 +1216,16 @@ chat_op :: proc(r: ^Phone_Request, res: ^Phone_Response, id, what: string) {
 	case "unqueue":
 		q.op, q.item = .Unqueue, json_obj_str(o, "messageId", "")
 		gone = "already sent"
+	case "plan":
+		act := json_obj_str(o, "action", "")
+		switch act {
+		case "approve": q.op = .Plan_Approve
+		case "dismiss": q.op = .Plan_Dismiss
+		case:
+			phone_error(res, 400, "action must be approve or dismiss")
+			return
+		}
+		gone = "no pending plan"
 	}
 	if !phone_on_main(&q, phone_chat_do) {
 		phone_unavailable(res)
