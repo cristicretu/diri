@@ -38,6 +38,7 @@ Cstr :: enum {
 	Reflex,
 	Reflex_Why,
 	Install,
+	Update,
 	Installing,
 	Ready,
 }
@@ -55,7 +56,7 @@ cstr :: proc(loc: Locale, s: Cstr) -> string {
 		.Open_Again = "Open again", .Connected = "Connected",
 		.Guided_Title = "Guided setup", .Guided_Why = "Choose browser access, Mac app access, or both", .Guided_Btn = "Start setup",
 		.Reflex = "Reflex", .Reflex_Why = "Lets agents target icons and canvases on screen",
-		.Install = "Install", .Installing = "Installing…", .Ready = "Ready",
+		.Install = "Install", .Update = "Update", .Installing = "Installing…", .Ready = "Ready",
 	}
 	es := [Cstr]string{
 		.Helper = "No instalado",
@@ -68,7 +69,7 @@ cstr :: proc(loc: Locale, s: Cstr) -> string {
 		.Open_Again = "Abrir de nuevo", .Connected = "Conectado",
 		.Guided_Title = "Configuración guiada", .Guided_Why = "Elige acceso al navegador, a las apps del Mac o a ambos", .Guided_Btn = "Iniciar",
 		.Reflex = "Reflex", .Reflex_Why = "Permite a los agentes apuntar a iconos y lienzos en pantalla",
-		.Install = "Instalar", .Installing = "Instalando…", .Ready = "Listo",
+		.Install = "Instalar", .Update = "Actualizar", .Installing = "Instalando…", .Ready = "Listo",
 	}
 	zh := [Cstr]string{
 		.Helper = "未安装",
@@ -81,7 +82,7 @@ cstr :: proc(loc: Locale, s: Cstr) -> string {
 		.Open_Again = "再次打开", .Connected = "已连接",
 		.Guided_Title = "向导设置", .Guided_Why = "选择允许智能体使用浏览器、Mac 应用或两者", .Guided_Btn = "开始设置",
 		.Reflex = "Reflex", .Reflex_Why = "让智能体直接定位屏幕上的图标和画布",
-		.Install = "安装", .Installing = "正在安装…", .Ready = "就绪",
+		.Install = "安装", .Update = "更新", .Installing = "正在安装…", .Ready = "就绪",
 	}
 	switch loc {
 	case .EN: return en[s]
@@ -102,13 +103,20 @@ Cua_Settings_View :: struct {
 g_cua_set: Cua_Settings_View
 g_reflex_set: Reflex_Sidecar_State
 @(private = "file") g_bg_reflex_res: Reflex_Sidecar_State
+@(private = "file") g_bg_reflex_probe: Reflex_Sidecar_State
+@(private = "file") g_reflex_probing: bool
+
+@(private = "file")
+bg_reflex_progress_tick :: proc() {
+	diri_os_request_render()
+}
 
 @(private = "file")
 bg_reflex_install_work :: proc "c" (_: rawptr) {
 	context = runtime.default_context()
 	defer free_all(context.temp_allocator)
 	g_bg_reflex_res = g_reflex_set
-	_ = reflex_sidecar_install_all_blocking(&g_bg_reflex_res)
+	_ = reflex_sidecar_install_all_blocking(&g_bg_reflex_res, bg_reflex_progress_tick)
 }
 
 @(private = "file")
@@ -119,13 +127,31 @@ bg_reflex_install_done :: proc "c" (_: rawptr) {
 	diri_os_request_render()
 }
 
+@(private = "file")
+bg_reflex_probe_work :: proc "c" (_: rawptr) {
+	context = runtime.default_context()
+	defer free_all(context.temp_allocator)
+	reflex_sidecar_probe_outdated(&g_bg_reflex_probe)
+}
+
+@(private = "file")
+bg_reflex_probe_done :: proc "c" (_: rawptr) {
+	context = runtime.default_context()
+	g_reflex_probing = false
+	if !g_reflex_set.install_in_flight && g_reflex_set.status == .Ready {
+		g_reflex_set.version_len = copy(g_reflex_set.version_buf[:], g_bg_reflex_probe.version_buf[:g_bg_reflex_probe.version_len])
+		g_reflex_set.outdated = g_bg_reflex_probe.outdated
+	}
+	diri_os_request_render()
+}
+
 trigger_bg_reflex_install :: proc() {
 	if !reflex_sidecar_supported() do return
 	if g_reflex_set.install_in_flight do return
-	if g_reflex_set.status == .Ready && g_reflex_set.model_installed do return
+	if g_reflex_set.status == .Ready && g_reflex_set.model_installed && !g_reflex_set.outdated do return
 	g_reflex_set.install_in_flight = true
 	g_reflex_set.status = .Downloading
-	g_reflex_set.download_progress = 0.05
+	g_reflex_set.download_progress = 0.03
 	diri_os_dispatch_async_bg(bg_reflex_install_work, bg_reflex_install_done, nil)
 }
 
@@ -196,13 +222,23 @@ browser_row :: proc(s: ^Bext_State, loc: Locale) -> (line, value, button: string
 reflex_row :: proc(s: ^Reflex_Sidecar_State, loc: Locale) -> (line, value, button: string, is_error: bool) {
 	line = cstr(loc, .Reflex_Why)
 	if s.install_in_flight || s.status == .Downloading {
+		pct := reflex_sidecar_live_progress_pct()
+		if pct <= 0 && s.download_progress > 0 {
+			pct = int(s.download_progress * 100.0 + 0.5)
+		}
+		if pct > 0 && pct < 100 {
+			return line, fmt.tprintf("%s %d%%", cstr(loc, .Installing), pct), "", false
+		}
 		return line, cstr(loc, .Installing), "", false
 	}
 	switch s.status {
 	case .Downloading:
 		return line, cstr(loc, .Installing), "", false
 	case .Ready:
-		if s.model_installed do return line, cstr(loc, .Ready), "", false
+		if s.model_installed {
+			if s.outdated do return line, "", cstr(loc, .Update), false
+			return line, cstr(loc, .Ready), "", false
+		}
 		return line, "", cstr(loc, .Install), false
 	case .Error:
 		err := reflex_sidecar_error(s)
@@ -289,7 +325,14 @@ cua_settings_draw :: proc(app: ^App_State, dl: ^Draw_List, pane: Rect, th: ^Them
 	value, button = state(loc, v.sr)
 	v.sr_r = row(dl, x, y, w, cstr(loc, .Sr), cstr(loc, .Sr_Why), value, button, th.text_muted, th, mx, my, live)
 	if reflex_sidecar_supported() {
-		if opened do reflex_sidecar_refresh_local(&g_reflex_set)
+		if opened {
+			reflex_sidecar_refresh_local(&g_reflex_set)
+			if g_reflex_set.status == .Ready && !g_reflex_probing && !g_reflex_set.install_in_flight {
+				g_reflex_probing = true
+				g_bg_reflex_probe = g_reflex_set
+				diri_os_dispatch_async_bg(bg_reflex_probe_work, bg_reflex_probe_done, nil)
+			}
+		}
 		line_at(dl, x, y, w, th)
 		y += CUA_SET_PITCH
 		rline, rvalue, rbutton, rbad := reflex_row(&g_reflex_set, loc)
@@ -364,14 +407,25 @@ test_cua_settings_reflex_row :: proc(t: ^testing.T) {
 
 	s.status = .Downloading
 	s.install_in_flight = true
+	s.download_progress = 0
 	_, value, button, bad = reflex_row(&s, .EN)
 	testing.expect(t, value == "Installing…" && button == "" && !bad)
 
+	s.download_progress = 0.42
+	_, value, button, bad = reflex_row(&s, .EN)
+	testing.expect(t, value == "Installing… 42%" && button == "" && !bad)
+
 	s.install_in_flight = false
+	s.download_progress = 0
 	s.status = .Ready
 	s.model_installed = true
+	s.outdated = false
 	_, value, button, bad = reflex_row(&s, .EN)
 	testing.expect(t, value == "Ready" && button == "" && !bad)
+
+	s.outdated = true
+	_, value, button, bad = reflex_row(&s, .EN)
+	testing.expect(t, value == "" && button == "Update" && !bad)
 
 	s.status = .Error
 	s.error_len = copy(s.error_buf[:], "Download failed.")

@@ -303,3 +303,60 @@ reflex_sidecar_wait_change :: proc(
 		return jf32(res, "wait_ms", 0), true
 	}
 }
+
+// Captures OCR nodes directly from the daemon's live 120 Hz SCStream CVPixelBuffer
+// (zero CGWindowList screenshot copy!). Returns `(nodes, true)` when supported by
+// `diri-reflex >= 0.2.0`, or `(nil, false)` to fall back cleanly to local capture.
+reflex_sidecar_ocr_nodes :: proc(
+	window_id: u32,
+	pid: i32,
+	rx: f32 = 0,
+	ry: f32 = 0,
+	rw: f32 = 1,
+	rh: f32 = 1,
+	accurate := false,
+	max_nodes: int = 192,
+	allocator := context.temp_allocator,
+) -> ([]Ui_Node, bool) {
+	when !(ODIN_OS == .Darwin && ODIN_ARCH == .arm64) {
+		return nil, false
+	} else {
+		if window_id == 0 do return nil, false
+		if !reflex_sidecar_session_open(window_id, pid) do return nil, false
+
+		params := fmt.tprintf(
+			`{{"roi":[%.4f,%.4f,%.4f,%.4f],"accurate":%s,"max_nodes":%d}}`,
+			rx, ry, rw, rh, accurate ? "true" : "false", clamp(max_nodes, 1, 256),
+		)
+		resp, rok := reflex_sidecar_rpc_call("reflex.ocr_nodes", params, context.temp_allocator)
+		if !rok {
+			g_reflex_session_wid = 0
+			return nil, false
+		}
+		res, pok := reflex_parse_result_obj(resp)
+		if !pok || !jbool(res, "ok", false) do return nil, false
+		nv, has_nodes := res["nodes"]
+		if !has_nodes do return nil, false
+		arr, is_arr := nv.(json.Array)
+		if !is_arr do return nil, false
+
+		out := make([dynamic]Ui_Node, 0, len(arr), allocator)
+		for item in arr {
+			obj, ook := item.(json.Object)
+			if !ook do continue
+			lbl := jstr(obj, "label")
+			if len(lbl) == 0 do continue
+			x := jf32(obj, "x", 0)
+			y := jf32(obj, "y", 0)
+			w := jf32(obj, "w", 0)
+			h := jf32(obj, "h", 0)
+			append(&out, Ui_Node{
+				role   = .Button,
+				label  = strings.clone(lbl, allocator),
+				bounds = Rect{x = x, y = y, w = w, h = h},
+				flags  = {.Enabled, .Ocr_Derived},
+			})
+		}
+		return out[:], true
+	}
+}
