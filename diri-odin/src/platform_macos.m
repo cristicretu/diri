@@ -4160,6 +4160,26 @@ static void zoom_upload(DecodedImage im) {
     g_zoom_state = 2;
 }
 
+static NSURLRequest *image_request(NSURL *nsurl) {
+    NSMutableURLRequest *req = [NSMutableURLRequest requestWithURL:nsurl
+                                                       cachePolicy:NSURLRequestUseProtocolCachePolicy
+                                                   timeoutInterval:6.0];
+    [req setValue:@"Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) Diri/2.0" forHTTPHeaderField:@"User-Agent"];
+    [req setValue:@"image/png,image/jpeg,image/webp,image/gif,image/svg+xml,*/*;q=0.8" forHTTPHeaderField:@"Accept"];
+    return req;
+}
+
+// An inline image already loaded. Use the original bytes if cached, otherwise
+// keep the atlas copy. Opening a preview never sends another HTTP request.
+static NSData *zoom_image_data(NSString *source) {
+    if ([source hasPrefix:@"https://"] || [source hasPrefix:@"http://"]) {
+        NSURL *url = [NSURL URLWithString:source];
+        return url ? [[NSURLCache sharedURLCache] cachedResponseForRequest:image_request(url)].data : nil;
+    }
+    NSString *path = [source hasPrefix:@"file://"] ? [[NSURL URLWithString:source] path] : source;
+    return path ? [NSData dataWithContentsOfFile:path] : nil;
+}
+
 // 1 = ready (sizes out), 0 = loading, -1 = unavailable. NULL or "" releases the texture.
 int32_t diri_os_zoom_image(const char *path, float *out_w, float *out_h) {
     if (!path || !path[0]) {
@@ -4181,16 +4201,15 @@ int32_t diri_os_zoom_image(const char *path, float *out_w, float *out_h) {
     g_zoom_state = 1;
     uint32_t gen = ++g_zoom_gen;
     NSString *ps = [NSString stringWithUTF8String:path];
-    NSString *fpath = [ps hasPrefix:@"file://"] ? [[NSURL URLWithString:ps] path] : ps;
     NSScreen *scr = NSScreen.mainScreen;
     CGFloat max_side = scr ? fmax(scr.frame.size.width, scr.frame.size.height) * scr.backingScaleFactor : 4096.0;
     max_side = fmin(fmax(max_side, 1024.0), 4096.0);
     if (g_headless_images_inline) {
-        zoom_upload(decode_image_max(fpath ? [NSData dataWithContentsOfFile:fpath] : nil, max_side));
+        zoom_upload(decode_image_max(zoom_image_data(ps), max_side));
         return diri_os_zoom_image(path, out_w, out_h);
     }
     dispatch_async(dispatch_get_global_queue(QOS_CLASS_USER_INITIATED, 0), ^{
-        DecodedImage im = decode_image_max(fpath ? [NSData dataWithContentsOfFile:fpath] : nil, max_side);
+        DecodedImage im = decode_image_max(zoom_image_data(ps), max_side);
         dispatch_async(dispatch_get_main_queue(), ^{
             if (gen != g_zoom_gen) { free(im.rgba); return; } // closed or replaced meanwhile
             zoom_upload(im);
@@ -4240,11 +4259,7 @@ int32_t diri_os_image_slot(
     if ([url_str hasPrefix:@"http://"] || [url_str hasPrefix:@"https://"]) {
         NSURL *nsurl = [NSURL URLWithString:url_str];
         if (!nsurl) { g_img_cache[slot].state = -1; return -1; }
-        NSMutableURLRequest *req = [NSMutableURLRequest requestWithURL:nsurl
-                                                           cachePolicy:NSURLRequestUseProtocolCachePolicy
-                                                       timeoutInterval:6.0];
-        [req setValue:@"Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) Diri/2.0" forHTTPHeaderField:@"User-Agent"];
-        [req setValue:@"image/png,image/jpeg,image/webp,image/gif,image/svg+xml,*/*;q=0.8" forHTTPHeaderField:@"Accept"];
+        NSURLRequest *req = image_request(nsurl);
         NSURLSessionDataTask *task = [[NSURLSession sharedSession] dataTaskWithRequest:req completionHandler:^(NSData *data, NSURLResponse *resp, NSError *err) {
             (void)resp;
             bool svg = !err && data_is_svg(data);

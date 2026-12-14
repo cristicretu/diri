@@ -6338,12 +6338,14 @@ app_frame :: proc "c" (
 						break
 					}
 				}
-				// 2. Clickable Markdown links & image previews (opens via macOS NSWorkspace!)
+				// 2. Markdown images open like attachments. Modified clicks still follow the link.
 				if !handled_chat {
 					for li in 0 ..< g_app.words_wi.link_count {
 						lk := g_app.words_wi.links[li]
 						if rect_contains(lk.r, ev.x, ev.y) {
-							if cua_rec_is_url(lk.url) {
+							if lk.image.w > 0 && ev.mods == 0 {
+								zoom_open_image(lk.url, ZOOM_KEY_MARKDOWN | u64(li), lk.image, false, 10)
+							} else if cua_rec_is_url(lk.url) {
 								_ = cua_rec_modal_open(&g_app, cua_rec_id_from_url(lk.url), width, height)
 							} else if file_link_is_local(lk.url) {
 								// A file in the project opens in the Files pane at its line (file_links.odin);

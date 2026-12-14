@@ -25,6 +25,7 @@ ZOOM_MAX_THUMBS :: 32
 ZOOM_KEY_COMPOSER :: u64(1) << 60
 ZOOM_KEY_CHAT :: u64(2) << 60
 ZOOM_KEY_WHATS_NEW :: u64(3) << 60 // whats_new.odin
+ZOOM_KEY_MARKDOWN :: u64(4) << 60
 ZOOM_KEY_KIND :: u64(15) << 60
 ZOOM_MARGIN :: f32(40)
 ZOOM_RADIUS :: f32(8)
@@ -99,18 +100,22 @@ zoom_thumb_at :: proc(x, y: f32) -> ^Zoom_Thumb {
 }
 
 zoom_open :: proc(t: ^Zoom_Thumb) {
-	if g_zoom.path != zoom_thumb_path(t) {
+	zoom_open_image(zoom_thumb_path(t), t.key, t.r, t.cover, t.radius)
+}
+
+zoom_open_image :: proc(path: string, key: u64, r: Rect, cover: bool, radius: f32) {
+	if g_zoom.path != path {
 		delete(g_zoom.path)
-		g_zoom.path = strings.clone(zoom_thumb_path(t))
+		g_zoom.path = strings.clone(path)
 		g_zoom.hires = spring_init(0)
 	}
-	g_zoom.key = t.key
+	g_zoom.key = key
 	if !g_zoom.active {
 		g_zoom.t = spring_init(0)
 		g_zoom.reduce = false
 		when !ODIN_TEST { g_zoom.reduce = diri_os_reduce_motion() }
 	}
-	g_zoom.src, g_zoom.src_cover, g_zoom.src_radius = t.r, t.cover, t.radius
+	g_zoom.src, g_zoom.src_cover, g_zoom.src_radius = r, cover, radius
 	g_zoom.open = true
 	g_zoom.active = true
 	g_zoom.t.target = 1
