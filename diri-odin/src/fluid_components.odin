@@ -735,12 +735,13 @@ draw_composer_queue_tray :: proc(
 			draw_rect(dl, row_r, th.hover_fill, 8.0)
 		}
 
-		// Right-side quiet controls: [Steer] [Edit (hover)] [×]
+		// Right-side quiet controls: [Steer] [Edit (hover)] [×]. Edit's slot is kept when it is hidden:
+		// were Steer to move left as the pointer enters the row, the click would land on Edit.
 		rem_r := Rect{row_r.x + row_r.w - 24.0, row_r.y + 4.0, 22.0, 22.0}
 		edit_r := Rect{rem_r.x - 24.0, row_r.y + 4.0, 22.0, 22.0}
 		steer_lbl := comp.busy ? "Steer" : "Send"
 		steer_w := comp.no_steer ? 0 : measure_text(steer_lbl, 11.5, .Regular) + 14.0 // not offered when it could only wait
-		steer_r := Rect{(rhov ? edit_r.x : rem_r.x) - 4.0 - steer_w, row_r.y + 4.0, steer_w, 22.0}
+		steer_r := Rect{edit_r.x - 4.0 - steer_w, row_r.y + 4.0, steer_w, 22.0}
 
 		shov := !blocked && rect_contains(steer_r, mx, my)
 		ehov := rhov && rect_contains(edit_r, mx, my)

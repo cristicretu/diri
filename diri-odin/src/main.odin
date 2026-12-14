@@ -5693,8 +5693,9 @@ app_frame :: proc "c" (
 					}
 				}
 				if ev.key == .Enter {
-					// ⌘⇧Enter: promote oldest queued message to Steer immediately without touching current draft!
-					if (ev.mods & MOD_CMD) != 0 && (ev.mods & MOD_SHIFT) != 0 {
+					has_draft := g_app.composer_field.len > 0 || len(g_app.composer_attachments) > 0 || g_paste_chips.n > 0
+					// ⌘⇧Enter, or ⌘Enter with nothing typed: steer the oldest queued message now, leaving any draft alone.
+					if (ev.mods & MOD_CMD) != 0 && ((ev.mods & MOD_SHIFT) != 0 || !has_draft) {
 						if active_live != nil && len(active_live.queued) > 0 && g_app.client.connected {
 							daemon_client_steer_queued(&g_app.client, active_live.id, "")
 							chat_follow_on_send(&g_app, active_live.id, len(active_live.messages))

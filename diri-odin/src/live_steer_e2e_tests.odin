@@ -2,6 +2,7 @@ package diri
 
 import "base:runtime"
 import "core:fmt"
+import "core:log"
 import "core:os"
 import "core:strings"
 import "core:sync"
@@ -55,6 +56,108 @@ while True:
         m = None
 `
 
+// The keys and clicks that steer, through the real app_frame, as the platform sends them: off macOS
+// ⌘ is Ctrl (platform_keys.odin). What the app asks of the daemon is read from its socket.
+@(test)
+test_steer_keys_and_clicks_through_app_frame :: proc(t: ^testing.T) {
+	sync.mutex_lock(&g_dterm_test_mu) // swaps HOME and app-wide state
+	defer sync.mutex_unlock(&g_dterm_test_mu)
+	defer free_all(context.temp_allocator)
+	context.allocator = runtime.default_allocator()
+	saved := test_home_save()
+	defer test_home_restore(saved)
+	home := fmt.aprintf("%s/../build/test-homes/steer-%d", #directory, os.get_pid())
+	wl_remove_tree(home)
+	_ = os.make_directory_all(fmt.tprintf("%s/.diri-odin", home))
+	defer {wl_remove_tree(home); delete(home)}
+	diri_os_wake_owner_only(true)
+	os.set_env("HOME", home)
+	peer: i32 = -1
+	d: Daemon
+	store_state_init(&d.state)
+	defer {
+		diri_os_wake_owner_only(false)
+		ac_disconnect(&g_app.client, peer)
+		field_clear(&g_app.composer_field)
+		store_state_destroy(&g_app.client.state)
+		g_app.client.state = {}
+		g_app.client.has_state = false
+		store_state_destroy(&d.state)
+		state_tail_sent_destroy(&d)
+	}
+	if !testing.expect(t, diri_os_headless_init(2.0, 1.0), "headless renderer") do return
+
+	d.state.prefs.onboarding_completed = true
+	append(&d.state.groups, Store_Group{name = strings.clone("parser"), path = strings.clone(home)})
+	th := Store_Thread{id = strings.clone("t-steer"), title = strings.clone("Steer"), cwd = strings.clone(home), model_id = strings.clone("claude-opus-5-5"), last_provider = strings.clone("claude"), updated_at = 1, running = true}
+	append(&th.messages, Store_Message{from_user = true, model_id = strings.clone("claude-opus-5-5"), text = strings.clone("Count to a thousand")})
+	append(&th.messages, Store_Message{model_id = strings.clone("claude-opus-5-5"), text = strings.clone("one two three")})
+	append(&th.queued, Queued_Message{id = strings.clone("q-1"), prompt = strings.clone("then update the changelog"), model_id = strings.clone("claude-opus-5-5"), queued_at = 1})
+	append(&d.state.threads, th)
+	app_init()
+	g_app.ui_view.path = ""
+	_ = daemon_client_apply_line(&g_app.client, daemon_build_state_event(&d, tail = &State_Tail{}))
+	sync_app_from_daemon(&g_app)
+	g_app.onboarding.active = false
+	select_agent(&g_app, find_agent_idx_by_id(&g_app, "t-steer"))
+	live := &g_app.client.state.threads[store_find_thread(&g_app.client.state, "t-steer")]
+	live.live_ok, live.steer_ok, live.live_from = true, true, 1 // what the daemon says of a Claude turn that takes input
+	peer = ac_connect(&g_app.client) // answer_cards_tests.odin
+	if !testing.expect(t, peer >= 0, "socketpair") do return
+
+	frame :: proc(events: []Event = nil) {
+		qcap, qc: i32
+		quads := diri_os_headless_quad_buf(&qcap)
+		bg, ime: [4]f32
+		dark: bool
+		diri_os_headless_frame_tick()
+		_ = app_frame(raw_data(events), i32(len(events)), 1300, 800, 1.0 / 60, quads, qcap, &qc, &bg, &dark, &ime)
+	}
+	key :: proc(k: Key_Code, mods: u32) {
+		ev := [1]Event{{kind = .Key_Down, key = k, mods = mods}}
+		frame(ev[:])
+		frame()
+	}
+	CMD :: MOD_CMD when ODIN_OS == .Darwin else MOD_CTRL // the key a person holds for ⌘
+	for _ in 0 ..< 20 do frame()
+	_ = ac_drain(peer)
+
+	// The queued message's Steer button, clicked where it was drawn before the pointer reached the
+	// row: it must not move out from under the pointer (Edit, which takes the message out of the
+	// queue, was there once the row was hovered).
+	fh := &g_app.composer_followup_hit
+	if !testing.expectf(t, fh.row_count == 1 && fh.rows[0].steer_r.w > 0, "the queued message shows Steer (%d rows)", fh.row_count) do return
+	r := fh.rows[0].steer_r
+	x, y := r.x + r.w * 0.75, r.y + r.h * 0.5
+	mv := [1]Event{{kind = .Mouse_Move, x = x, y = y}}
+	frame(mv[:])
+	testing.expect_value(t, fh.rows[0].steer_r, r)
+	dn := [1]Event{{kind = .Mouse_Down, x = x, y = y, key = Key_Code(1)}}
+	frame(dn[:])
+	up := [1]Event{{kind = .Mouse_Up, x = x, y = y}}
+	frame(up[:])
+	w := ac_drain(peer)
+	testing.expectf(t, strings.contains(w, `"op":"steer_queued","thread_id":"t-steer","queue_id":"q-1"`) && !strings.contains(w, "remove_queued"), "the Steer button steers the queued message: %q", w)
+
+	// ⌘↩ with a draft steers the draft.
+	g_app.beh.focused_id = ID_COMPOSER_INPUT
+	_ = field_append_text(&g_app.composer_field, "and the tests", true)
+	key(.Enter, CMD)
+	w = ac_drain(peer)
+	testing.expectf(t, strings.contains(w, `"op":"send"`) && strings.contains(w, `"mode":"steer"`) && strings.contains(w, "and the tests"), "⌘↩ steers the draft: %q", w)
+	testing.expect_value(t, g_app.composer_field.len, 0)
+
+	// ⌘⇧↩ steers the oldest queued message.
+	key(.Enter, CMD | MOD_SHIFT)
+	w = ac_drain(peer)
+	testing.expectf(t, strings.contains(w, `"op":"steer_queued","thread_id":"t-steer"`), "⌘⇧↩ steers the queued message: %q", w)
+
+	// ⌘↩ with nothing typed steers the oldest queued message too.
+	key(.Enter, CMD)
+	w = ac_drain(peer)
+	testing.expectf(t, strings.contains(w, `"op":"steer_queued","thread_id":"t-steer"`), "⌘↩ with an empty draft steers the queued message: %q", w)
+}
+
 @(test)
 test_live_claude_steer_real_process :: proc(t: ^testing.T) {
 	sync.mutex_lock(&g_dterm_test_mu) // the agent bin override is app-wide
@@ -64,14 +167,19 @@ test_live_claude_steer_real_process :: proc(t: ^testing.T) {
 	dir, derr := os.make_directory_temp("", "diri-steer-e2e-*", context.allocator)
 	if derr != nil do return
 	defer {os.remove_all(dir); delete(dir)}
+	python := workspace_find_bin("python" when ODIN_OS == .Windows else "python3")
+	if len(python) == 0 {
+		log.warn("no Python on PATH: the stand-in agent can't run")
+		return
+	}
 	py := fmt.tprintf("%s/claude.py", dir)
 	_ = os.write_entire_file(py, transmute([]u8)string(STEER_AGENT))
 	when ODIN_OS == .Windows {
 		script := fmt.tprintf("%s/claude.cmd", dir)
-		_ = os.write_entire_file(script, transmute([]u8)fmt.tprintf("@python \"%s\" %%*\r\n", py))
+		_ = os.write_entire_file(script, transmute([]u8)fmt.tprintf("@\"%s\" \"%s\" %%*\r\n", python, py))
 	} else {
 		script := fmt.tprintf("%s/claude", dir)
-		_ = os.write_entire_file(script, transmute([]u8)fmt.tprintf("#!/bin/sh\nexec python3 \"%s\" \"$@\"\n", py))
+		_ = os.write_entire_file(script, transmute([]u8)fmt.tprintf("#!/bin/sh\nexec \"%s\" \"%s\" \"$@\"\n", python, py))
 		_ = os.chmod(script, os.Permissions_Read_All + os.Permissions_Execute_All + {.Write_User})
 	}
 	g_ask_agent_bin_override[.Claude] = strings.clone(script)
