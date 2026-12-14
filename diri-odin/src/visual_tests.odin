@@ -367,7 +367,7 @@ visual_render_main :: proc(args: []string) -> int {
 		if string(a.id_buf[:a.id_len]) == "t-vis-1" do select_agent(&g_app, i)
 	}
 
-	render_snap :: proc(quads: [^]Quad, cap: i32, out, name: string, w, h: f32, dark_mode: bool, evs: []Event = nil) {
+	render_snap :: proc(quads: [^]Quad, cap: i32, out, name: string, w, h: f32, dark_mode: bool, evs: []Event = nil, settle_frames := 20) {
 		g_app.dark_mode = dark_mode
 		qc: i32
 		bg: [4]f32
@@ -375,7 +375,7 @@ visual_render_main :: proc(args: []string) -> int {
 		ime: [4]f32
 		diri_os_headless_frame_tick()
 		_ = app_frame(raw_data(evs), i32(len(evs)), w, h, 1.0 / 60, quads, cap, &qc, &bg, &dark, &ime)
-		for _ in 0 ..< 20 {
+		for _ in 0 ..< settle_frames {
 			diri_os_headless_frame_tick()
 			_ = app_frame(nil, 0, w, h, 1.0 / 60, quads, cap, &qc, &bg, &dark, &ime)
 		}
@@ -385,10 +385,76 @@ visual_render_main :: proc(args: []string) -> int {
 		}
 	}
 
-	render_snap(quads, cap, out, "dark", 1040, 1380, true)
-	render_snap(quads, cap, out, "light", 1040, 1380, false)
-	// Hover over the line chart in dark mode to verify crosshair + tooltip readout + card actions!
-	render_snap(quads, cap, out, "hover", 1040, 1380, true, {Event{kind = .Mouse_Move, x = 640, y = 470}})
+	// 1. Full rich visual card in Dark & Light themes (fits user prompt + full card + closing line cleanly)
+	render_snap(quads, cap, out, "dark", 1040, 1460, true)
+	render_snap(quads, cap, out, "light", 1040, 1460, false)
+
+	// 2. Interactive hover state (line chart crosshair + floating tooltip readout + quiet Source/Copy buttons)
+	render_snap(quads, cap, out, "hover_dark", 1040, 1460, true, {Event{kind = .Mouse_Move, x = 640, y = 525}})
+	render_snap(quads, cap, out, "hover_light", 1040, 1460, false, {Event{kind = .Mouse_Move, x = 640, y = 525}})
+
+	// 3. Source toggle state (flip to raw markup showing the "Visual" button + "Copy")
+	clines := strings.split_lines(SAMPLE_VISUAL_MARKUP, context.temp_allocator)
+	vkey := visual_block_key(clines)
+	visual_show_source_toggle(vkey)
+	render_snap(quads, cap, out, "source_dark", 1040, 1080, true, {Event{kind = .Mouse_Move, x = 640, y = 260}})
+	render_snap(quads, cap, out, "source_light", 1040, 1080, false, {Event{kind = .Mouse_Move, x = 640, y = 260}})
+	visual_show_source_toggle(vkey) // restore Visual mode
+
+	// 4. Mid-turn streaming state (fence still open + trailing half-typed `<bar label="Composite" val` buffered silently!)
+	tidx := store_find_thread(&g_app.client.state, "t-vis-1")
+	if tidx >= 0 {
+		th := &g_app.client.state.threads[tidx]
+		orig := th.messages[1].text
+		th.running = true
+
+		// Mid-stream snapshot: metrics + 3 bars + partial 4th bar (zero raw `<bar` flash!)
+		sample_str := SAMPLE_VISUAL_MARKUP
+		mid_cut := strings.index(sample_str, `label="Composite"`)
+		if mid_cut > 0 {
+			partial := fmt.aprintf("Here is the profile from the latest build.\n\n```visual\n%slabel=\"Compo", sample_str[:mid_cut])
+			th.messages[1].text = partial
+			sync_app_from_daemon(&g_app)
+			render_snap(quads, cap, out, "stream_dark", 1040, 820, true, {Event{kind = .Mouse_Move, x = -10, y = -10}}, 8)
+			render_snap(quads, cap, out, "stream_light", 1040, 820, false, {Event{kind = .Mouse_Move, x = -10, y = -10}}, 8)
+			delete(partial)
+		}
+
+		// Multi-frame streaming progression for GIF capture (zero-flicker token-by-token build-up)
+		if slice.contains(args, "gif") {
+			cuts := [?]string{
+				`tone="good" />`,
+				`</metrics>`,
+				`label="Text shaping"`,
+				`</bars>`,
+				`</line>`,
+				`</steps>`,
+				`</flow>`,
+				`</compare>`,
+				`</card>`,
+			}
+			fi := 0
+			for marker in cuts {
+				pos := strings.index(sample_str, marker)
+				if pos < 0 do continue
+				end := pos + len(marker)
+				// Also include a half-typed trailing token on intermediate frames to prove zero raw flash!
+				is_last := (marker == `</card>`)
+				frag := is_last ? VISUAL_DEMO_REPLY : fmt.aprintf("Here is the profile from the latest build.\n\n```visual\n%s\n<bar lab", sample_str[:end])
+				th.messages[1].text = frag
+				th.running = !is_last
+				sync_app_from_daemon(&g_app)
+				nb: [32]u8
+				fname := fmt.bprintf(nb[:], "stream_f%02d", fi)
+				render_snap(quads, cap, out, fname, 1040, 1460, true, {Event{kind = .Mouse_Move, x = -10, y = -10}}, 6)
+				if !is_last do delete(frag)
+				fi += 1
+			}
+		}
+
+		th.messages[1].text = orig
+		th.running = false
+	}
 	return 0
 }
 
