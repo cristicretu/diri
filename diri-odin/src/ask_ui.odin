@@ -423,7 +423,8 @@ ask_answered_rows :: proc(dl: ^Draw_List, m: ^Store_Message, x, y, w: f32, th: ^
 	cy := y
 	for &a in m.asked {
 		row := Rect{x, cy, w, ASK_ROW_H}
-		draw_ui_icon(dl, a.denied ? .X_Close : .Check, x + 6.0, cy + ASK_ROW_H * 0.5, 11.0, th.text_muted)
+		_, red := wl_counts_colors(th)
+		draw_ui_icon(dl, a.denied ? .X_Close : .Check, x + 6.0, cy + ASK_ROW_H * 0.5, 11.0, a.denied ? red : th.text_muted)
 		label := len(a.header) > 0 ? a.header : a.question
 		lw := min(measure_text(label, 12.0, .Regular), w * 0.45)
 		draw_text_ellipsized(dl, label, x + 18.0, row, lw, 12.0, th.text_muted, .Regular)

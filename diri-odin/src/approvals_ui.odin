@@ -14,12 +14,13 @@ import "core:strings"
 
 Perm_UI :: struct {
 	// Approval card (qa9aa state + last frame's hit rects)
-	card_hit:    FF_Ask_Hit,
-	card_anim:   FF_Ask_Anim,
-	bound_buf:   [96]u8, // id currently bound to card_anim
-	bound_len:   int,
-	sent_buf:    [96]u8, // id of the request already answered, hidden until the state catches up
-	sent_len:    int,
+	card_hit:         FF_Ask_Hit,
+	card_anim:        FF_Ask_Anim,
+	preview_expanded: bool,
+	bound_buf:        [96]u8, // id currently bound to card_anim
+	bound_len:        int,
+	sent_buf:         [96]u8, // id of the request already answered, hidden until the state catches up
+	sent_len:         int,
 	// Mode control + menu
 	ctrl_r:      Rect,
 	menu_open:   bool,
@@ -57,6 +58,7 @@ approval_ui_bind :: proc(u: ^Perm_UI, a: ^Tool_Approval) {
 	if a == nil do return
 	if u.bound_len == len(a.id) && string(u.bound_buf[:u.bound_len]) == a.id do return
 	ff_ask_anim_reset(&u.card_anim)
+	u.preview_expanded = false
 	u.bound_len = copy(u.bound_buf[:], a.id)
 }
 
@@ -85,16 +87,56 @@ approval_ui_build_spec :: proc(live: ^Store_Thread, a: ^Tool_Approval, compact: 
 		header = fmt.tprintf("Approval %d of %d", pos, len(live.tool_approvals))
 	}
 
+	// Build rich syntax-highlighted preview when available.
+	pkind := FF_Ask_Preview_Kind.None
+	ptext := ""
+	plang := Syn_Lang.None
+	pprefix := ""
+	detail := a.detail
+	detail_mono := a.tool == "Bash"
+
+	if approval_is_edit_tool(a.tool) && len(a.preview) > 0 {
+		pkind = .Diff
+		ptext = a.preview
+		plang = syn_lang_for_path(a.preview_path)
+		if live != nil && len(live.cwd) > 0 && strings.has_prefix(detail, live.cwd) {
+			rest := detail[len(live.cwd):]
+			if len(rest) > 0 && rest[0] == '/' do detail = rest[1:]
+		}
+		detail_mono = false
+	} else if a.tool == "Bash" {
+		cmd := len(a.preview) > 0 ? a.preview : a.detail
+		if len(cmd) > 0 {
+			pkind = .Code
+			ptext = cmd
+			plang = .Shell
+			pprefix = "$ "
+			detail = ""
+			detail_mono = false
+		}
+	} else if len(a.preview) > 0 && (a.preview[0] == '{' || a.preview[0] == '[') {
+		pkind = .Code
+		ptext = a.preview
+		plang = .Json
+		detail = ""
+		detail_mono = false
+	}
+
 	return FF_Ask_Spec{
-		header      = header,
-		title       = a.title,
-		detail      = a.detail,
-		detail_mono = a.tool == "Bash",
-		detail_max  = APPR_MAX_DETAIL_LINES,
-		note        = a.reason,
-		note_max    = APPR_MAX_REASON_LINES,
-		options     = opts_buf[:n],
-		compact     = compact,
+		header           = header,
+		title            = a.title,
+		detail           = detail,
+		detail_mono      = detail_mono,
+		detail_max       = APPR_MAX_DETAIL_LINES,
+		preview_kind     = pkind,
+		preview_text     = ptext,
+		preview_lang     = plang,
+		preview_prefix   = pprefix,
+		preview_expanded = g_perm_ui.preview_expanded,
+		note             = a.reason,
+		note_max         = APPR_MAX_REASON_LINES,
+		options          = opts_buf[:n],
+		compact          = compact,
 	}
 }
 
@@ -170,6 +212,10 @@ approval_ui_click :: proc(app: ^App_State, mx, my: f32) -> bool {
 	if u.card_hit.card_r.w <= 0 || !rect_contains(u.card_hit.card_r, mx, my) do return false
 	_, a := approval_ui_pending(app)
 	if a == nil do return true
+	if u.card_hit.preview_toggle_r.w > 0 && rect_contains(u.card_hit.preview_toggle_r, mx, my) {
+		u.preview_expanded = !u.preview_expanded
+		return true
+	}
 	for i in 0 ..< u.card_hit.opt_n {
 		if rect_contains(u.card_hit.opt_r[i], mx, my) {
 			_ = approval_ui_pick(app, a, i)
