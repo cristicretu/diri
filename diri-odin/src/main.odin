@@ -3920,7 +3920,7 @@ measure_chat_messages :: proc(live: ^Store_Thread, from, to: int, col_w: f32, sm
 				cy += u_att_h + u_bub_h + USER_TURN_GAP
 				continue
 			}
-			_, u_bub_h, _ := split_user_bubble_size(m.text, col_w, sm.body_pt) // msg_header.odin
+			_, u_bub_h, _, _ := split_user_bubble_size(m.text, col_w, sm.body_pt) // msg_header.odin
 			cy += u_bub_h + 14.0
 		} else {
 			r_live := live.running && mi == len(live.messages) - 1
@@ -6986,10 +6986,10 @@ app_frame :: proc "c" (
 						defer chat_height_cache_put(p_cache, mi, m_key, cy - m_y, cy - m_y)
 						defer if is_foc do chat_find_note_runs(mi, &g_app.words_wi, f_run0, f_seg0)
 						if m.from_user {
-							bw, bh, wrap_w := split_user_bubble_size(m.text, p_col_w, sm.body_pt) // msg_header.odin
+							bw, bh, wrap_w, text_dx := split_user_bubble_size(m.text, p_col_w, sm.body_pt) // msg_header.odin
 							br := Rect{p_col_x + p_col_w - bw, cy, bw, bh}
-							draw_surface(&dl, br, 2, 14.0, &th, 0)
-							tx, ty := br.x + SPLIT_BUBBLE_PAD_X, br.y + SPLIT_BUBBLE_PAD_Y
+							draw_surface(&dl, br, 2, SPLIT_BUBBLE_R, &th, 0)
+							tx, ty := br.x + text_dx, br.y + SPLIT_BUBBLE_PAD_Y
 							uq_h := user_bubble_draw_quotes(&dl, m.text, tx, ty, wrap_w, &th, wi_ptr, sel_ptr) // composer_quotes.odin
 							u_clip := clip_push(&dl, br) // nothing draws outside the bubble
 							_, u_txt_h := user_text_layout(&dl, user_bubble_body(m.text), tx, ty + uq_h, wrap_w, sm.body_pt, SPLIT_BUBBLE_LH, th.text, &th, wi_ptr, sel_ptr) // bubble_text.odin
@@ -7300,20 +7300,21 @@ app_frame :: proc "c" (
 							att_h, u_bub_h, lh, used_w := chat_user_block_h(&m, col_w, sm.body_pt)
 							att_r := draw_user_attachments(&dl, m.attachments[:], col_x + col_w, cy, max_bw, &th, ZOOM_KEY_CHAT | u64(mi) << 8)
 							cy += att_h
-							bw := min(max_bw, max(used_w + 28.0, 56.0))
+							bw, text_dx := user_bubble_fit(used_w, 14.0, USER_BUBBLE_R, max_bw) // msg_header.odin
 							bh := u_bub_h
 							br := Rect{col_x + col_w - bw, cy, bw, bh}
+							tx := br.x + text_dx
 							if bh <= 0 do br = Rect{att_r.x, att_r.y, att_r.w, att_r.h} // attachments only: the row is the message
 							// The prompt sent from the home is still on its way here (home_send.odin).
-							carried := bh > 0 && len(user_bubble_body(m.text)) == len(m.text) && home_send_take_bubble(active_live.id, mi, user_bubble_body(m.text), br, br.x + 14, br.y + 9, max(60.0, max_bw - 28.0), sm.body_pt, lh)
+							carried := bh > 0 && len(user_bubble_body(m.text)) == len(m.text) && home_send_take_bubble(active_live.id, mi, user_bubble_body(m.text), br, tx, br.y + 9, max(60.0, max_bw - 28.0), sm.body_pt, lh)
 							if bh > 0 && !carried do draw_surface(&dl, br, 2, USER_BUBBLE_R, &th, 0)
 							if bh > 0 && !carried {
-								uq_h := user_bubble_draw_quotes(&dl, m.text, br.x + 14, br.y + 9, max(40, br.w - 28), &th, &g_app.words_wi, &g_app.words_sel) // composer_quotes.odin
+								uq_h := user_bubble_draw_quotes(&dl, m.text, tx, br.y + 9, max(40, br.w - 28), &th, &g_app.words_wi, &g_app.words_sel) // composer_quotes.odin
 								u_body := user_bubble_body(m.text)
 								_ = has_m
 								u_clip := clip_push(&dl, br) // nothing draws outside the bubble
-								_, u_txt_h := user_text_layout(&dl, u_body, br.x + 14, br.y + 9 + uq_h, max(60.0, max_bw - 28.0), sm.body_pt, lh, th.text, &th, &g_app.words_wi, &g_app.words_sel) // measured width (bubble_text.odin)
-								side_caption_draw(&dl, m.text, br.x + 14, br.y + 9 + uq_h + u_txt_h, max(40, br.w - 28), sm.body_pt, &th) // side_panes.odin
+								_, u_txt_h := user_text_layout(&dl, u_body, tx, br.y + 9 + uq_h, max(60.0, max_bw - 28.0), sm.body_pt, lh, th.text, &th, &g_app.words_wi, &g_app.words_sel) // measured width (bubble_text.odin)
+								side_caption_draw(&dl, m.text, tx, br.y + 9 + uq_h + u_txt_h, max(40, br.w - 28), sm.body_pt, &th) // side_panes.odin
 								dl.clip = u_clip
 							}
 							cy += bh + USER_TURN_GAP

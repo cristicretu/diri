@@ -397,17 +397,27 @@ chat_user_block_h :: proc(m: ^Store_Message, col_w, body_pt: f32) -> (att_h, bub
 	return
 }
 
+// A sent bubble's width and where its text starts. It hugs the text with `pad_x` either side,
+// and is never narrower than its two rounded ends; a text narrower than that (one letter) sits
+// in the middle, so both sides stay equal.
+user_bubble_fit :: proc(used_w, pad_x, radius, max_bw: f32) -> (bw, text_dx: f32) {
+	bw = min(max_bw, max(used_w + 2 * pad_x, 2 * radius))
+	return bw, max(pad_x, (bw - used_w) * 0.5)
+}
+
 // A sent bubble in a split pane: narrower and tighter than the chat's, laid out by the same
 // user_bubble_measure / user_text_layout pair at `wrap_w`, so the text fits its bubble.
 SPLIT_BUBBLE_PAD_X :: f32(12.0)
 SPLIT_BUBBLE_PAD_Y :: f32(8.0)
 SPLIT_BUBBLE_LH :: f32(20.0)
+SPLIT_BUBBLE_R :: f32(14.0)
 
-split_user_bubble_size :: proc(text: string, col_w, body_pt: f32) -> (bw, bh, wrap_w: f32) {
+split_user_bubble_size :: proc(text: string, col_w, body_pt: f32) -> (bw, bh, wrap_w, text_dx: f32) {
 	max_bw := min(col_w * 0.80, 420.0)
 	wrap_w = max(60.0, max_bw - 2 * SPLIT_BUBBLE_PAD_X)
 	used_w, th_h := user_bubble_measure(text, wrap_w, body_pt, SPLIT_BUBBLE_LH, .Regular)
-	return min(max_bw, used_w + 2 * SPLIT_BUBBLE_PAD_X), th_h + 2 * SPLIT_BUBBLE_PAD_Y, wrap_w
+	bw, text_dx = user_bubble_fit(used_w, SPLIT_BUBBLE_PAD_X, SPLIT_BUBBLE_R, max_bw)
+	return bw, th_h + 2 * SPLIT_BUBBLE_PAD_Y, wrap_w, text_dx
 }
 
 // Space above a reply's content: its head plus the pad that puts the first line on the logo.
