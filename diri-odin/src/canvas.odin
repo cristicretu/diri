@@ -502,7 +502,7 @@ canvas_layout_ensure :: proc(app: ^App_State, vp: Rect) {
 			if cur_group < 0 || int(cur_group) >= app.group_count do cur_group = -1
 		}
 		#partial switch it.section {
-		case .Ungrouped, .Pinned, .Active:
+		case .Ungrouped, .Pinned, .Active, .Thread_Group:
 		case:
 			continue
 		}

@@ -197,6 +197,21 @@ Frame_Fn :: #type proc "c" (
 	out_ime_rect: ^[4]f32,
 ) -> bool
 
+Popout_Frame_Fn :: #type proc "c" (
+	win_id: i32,
+	events: [^]Event,
+	event_count: i32,
+	width, height, dt: f32,
+	out_quads: [^]Quad,
+	max_quads: i32,
+	out_quad_count: ^i32,
+	out_bg_rgba: ^[4]f32,
+	out_dark_chrome: ^bool,
+	out_ime_rect: ^[4]f32,
+) -> bool
+
+Popout_Close_Fn :: #type proc "c" (win_id: i32)
+
 // The native half of the app, behind the calls below: platform_macos.m and the *_bridge.m files on
 // macOS, src/plat/ (with daemon_posix.c or daemon_win32.c) on Linux and Windows.
 // What only macOS has so far. Elsewhere the control isn't drawn (src/plat/plat_stubs.c is the list).
@@ -480,6 +495,18 @@ when NATIVE_PLATFORM {
 		diri_phone_route_drain   :: proc(fd: i32) -> i32 ---
 		diri_phone_raise_nofile  :: proc(want: i32) ---
 		diri_os_qr_modules       :: proc(text: [^]u8, len: i32, out: [^]u8, cap: i32) -> i32 ---
+
+		// Pop-out thread windows (platform_macos.m on macOS; stubs in plat/plat_stubs.c elsewhere)
+		diri_os_supports_popout            :: proc() -> bool ---
+		diri_os_popout_set_callbacks       :: proc(frame_fn: Popout_Frame_Fn, close_fn: Popout_Close_Fn) ---
+		diri_os_popout_open                :: proc(title: cstring, width, height: i32) -> i32 ---
+		diri_os_popout_close               :: proc(win_id: i32) ---
+		diri_os_popout_focus               :: proc(win_id: i32) ---
+		diri_os_popout_set_title           :: proc(win_id: i32, title: cstring) ---
+		diri_os_popout_request_render      :: proc(win_id: i32) ---
+		diri_os_popout_request_render_all  :: proc() ---
+		diri_os_popout_close_all           :: proc() ---
+		diri_os_popout_begin_titlebar_drag :: proc(win_id: i32) ---
 	}
 }
 

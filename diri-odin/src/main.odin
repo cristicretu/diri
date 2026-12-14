@@ -231,9 +231,10 @@ Ctx_Target_Kind :: enum {
 	None,
 	Agent,
 	Group,
-	Message, // transcript message (message_actions.odin); target_idx = message index
-	Island,  // canvas_menu.odin: a project's island on the canvas; target_idx = its group (-1: no project)
-	Split,   // toolbar's split button (toolbar.odin); target_idx = the split
+	Thread_Group, // cross-project thread group header (thread_groups.odin); target_idx = index in thread_groups
+	Message,      // transcript message (message_actions.odin); target_idx = message index
+	Island,       // canvas_menu.odin: a project's island on the canvas; target_idx = its group (-1: no project)
+	Split,        // toolbar's split button (toolbar.odin); target_idx = the split
 }
 
 Ctx_Action :: enum {
@@ -266,9 +267,15 @@ Ctx_Action :: enum {
 	Collapse_Island,    // canvas_menu.odin
 	Unsplit_All,        // split menu: keep only the focused pane
 	Swap_Panes,         // split menu: two panes trade places
+	Tg_Add_To_Group,    // thread_groups.odin: open group picker for session
+	Tg_Remove_From_Group,
+	Tg_Pin_Group,       // thread_groups.odin: header context menu
+	Tg_Rename_Group,
+	Tg_Ungroup,
+	Popout_Session,     // popout.odin: pop out / return to main window
 }
 
-CTX_MENU_MAX :: 12
+CTX_MENU_MAX :: 16
 
 Ctx_Menu_Item :: struct {
 	action:      Ctx_Action,
@@ -344,6 +351,15 @@ Cmd_Item_Kind :: enum {
 	Move_Session,     // machine_move.odin: search_idx = the machine
 	Show_Canvas,      // canvas.odin
 	Canvas_Action,    // canvas_menu.odin: a menu item for the tiles selected on the canvas; search_idx = the Ctx_Action, agent_idx = its arg
+	Tg_New_Group,     // thread_groups.odin
+	Tg_Add_Session,
+	Tg_Remove_Session,
+	Tg_Pin_Group,
+	Tg_Rename_Group,
+	Tg_Ungroup,
+	Tg_Palette_Item,
+	Popout_Open,      // popout.odin
+	Popout_Return,
 }
 
 Cmd_Entry :: struct {
@@ -2498,6 +2514,7 @@ submit_prompt :: proc(app: ^App_State, prompt_in: string, open_in_split: bool = 
 
 close_session_at :: proc(app: ^App_State, idx: int, record_undo: bool = true) {
 	if idx < 0 || idx >= app.agent_count do return
+	popout_on_agent_deleted(agent_id(&app.agents[idx]))
 	if remote_on_close(app, idx) && record_undo { // remote.odin: ends it on the host; no undo for it
 		close_session_at(app, idx, false)
 		return
@@ -2971,6 +2988,8 @@ build_ctx_menu_items :: proc(app: ^App_State, out: ^[CTX_MENU_MAX]Ctx_Menu_Item)
 		return msg_actions_ctx_items(app, out)
 	case .Island:
 		return canvas_island_ctx_items(app, out) // canvas_menu.odin
+	case .Thread_Group:
+		return tg_ctx_header_items(app, app.ctx_menu.target_idx, out) // thread_groups.odin
 	case .Split:
 		si := app.ctx_menu.target_idx
 		if si < 0 || si >= MAX_SPLITS || !app.splits[si].active do return 0
@@ -3005,6 +3024,21 @@ build_ctx_menu_items :: proc(app: ^App_State, out: ^[CTX_MENU_MAX]Ctx_Menu_Item)
 		}
 		// Time-sorted folders have no manual order: Snooze / Settle take Move up / down's place.
 		sbg_ctx_items(app, idx, out, &n)
+		if len(agent_id(a)) > 0 {
+			if n < len(out) {
+				out[n] = Ctx_Menu_Item{.Tg_Add_To_Group, "Add to group…", false, 0}
+				n += 1
+			}
+			if tg_for_agent(app, idx) >= 0 && n < len(out) {
+				out[n] = Ctx_Menu_Item{.Tg_Remove_From_Group, "Remove from group", false, 0}
+				n += 1
+			}
+			if popout_can_pop_agent(app, idx) && n < len(out) {
+				pop_lbl := popout_is_agent_open(app, idx) ? "Return to main window" : "Pop out into window"
+				out[n] = Ctx_Menu_Item{.Popout_Session, pop_lbl, false, 0}
+				n += 1
+			}
+		}
 		move_ctx_items(app, idx, out[:], &n) // machine_move.odin
 		if si, _ := find_split_for_agent(app, idx); si >= 0 {
 			out[n] = Ctx_Menu_Item{.Unsplit_Pane, tr(app.locale, .Ctx_Unsplit_Pane), false, 0}
@@ -3140,11 +3174,33 @@ execute_ctx_action :: proc(app: ^App_State, act: Ctx_Action, arg := 0) {
 			remove_project_group(app, app.ctx_menu.target_idx)
 		}
 	case .Settle_Done, .Collapse_Island: // islands only, above
+	case .Tg_Add_To_Group:
+		if app.ctx_menu.target_kind == .Agent {
+			x, y := app.ctx_menu.pos_x, app.ctx_menu.pos_y
+			tg_open_add_menu(app, app.ctx_menu.target_idx, Rect{x, y - 2, 1, 1})
+		}
+	case .Tg_Remove_From_Group:
+		if app.ctx_menu.target_kind == .Agent {
+			_ = tg_remove_session(app, app.ctx_menu.target_idx)
+		}
+	case .Tg_Pin_Group, .Tg_Rename_Group, .Tg_Ungroup:
+		if app.ctx_menu.target_kind == .Thread_Group {
+			tg_ctx_header_run(app, act, app.ctx_menu.target_idx)
+		}
+	case .Popout_Session:
+		if app.ctx_menu.target_kind == .Agent {
+			if popout_is_agent_open(app, app.ctx_menu.target_idx) {
+				_ = popout_return_agent(app, app.ctx_menu.target_idx, true)
+			} else {
+				_ = popout_open_agent(app, app.ctx_menu.target_idx)
+			}
+		}
 	}
 	app.ctx_menu.target_kind = .None
 }
 
 build_command_entries :: proc(app: ^App_State, query: string, out: ^[48]Cmd_Entry) -> int {
+	if tg_palette_active(app) do return tg_palette_entries(app, query, out)
 	if agents_page_active(app) do return agents_page_entries(app, query, out)
 	if remote_palette_active(app) do return remote_palette_entries(app, query, out)
 	if folder_palette_active(app) do return folder_palette_entries(app, query, out)
@@ -3184,6 +3240,8 @@ build_command_entries :: proc(app: ^App_State, query: string, out: ^[48]Cmd_Entr
 	n = remote_cmd_append(app, query, out, n)
 	n = move_cmd_append(app, query, out, n) // machine_move.odin
 	n = agents_cmd_append(app, query, out, n)
+	n = tg_cmd_append(app, query, out, n) // thread_groups.odin
+	n = popout_cmd_append(app, query, out, n) // popout.odin
 	n = sched_cmd_append(app, query, out, n)
 	n = canvas_cmd_append(app, query, out, n) // canvas_menu.odin
 	if lbl := tr(app.locale, .Update_Restart); update_staged() && contains_ci(lbl, query) && n < len(out) {
@@ -3306,6 +3364,12 @@ execute_command :: proc(app: ^App_State, entry: Cmd_Entry, dlg_r, settings_r: Re
 		canvas_request(.Remembered) // canvas.odin
 	case .Canvas_Action:
 		canvas_cmd_execute(app, Ctx_Action(entry.search_idx), entry.agent_idx) // canvas_menu.odin
+	case .Tg_New_Group, .Tg_Add_Session, .Tg_Remove_Session, .Tg_Pin_Group, .Tg_Rename_Group, .Tg_Ungroup:
+		_ = tg_cmd_execute_root(app, entry)
+	case .Tg_Palette_Item:
+		_ = tg_palette_execute(app, entry)
+	case .Popout_Open, .Popout_Return:
+		popout_cmd_execute(app, entry)
 	}
 }
 
@@ -3711,10 +3775,10 @@ draw_sidebar_contents :: proc(
 		}
 		fast_anim |= sbd_step(app, sg, mx, my, dt) // sidebar_drop_settle.odin
 
-		// 1. Scope row, project folder headers, "Show more" rows and shelf headers (sidebar_g.odin)
+		// 1. Scope row, thread group headers, project folder headers, "Show more" rows and shelf headers (sidebar_g.odin)
 		vp_top := sg.list_vp_r.y - 4.0
 		vp_bot := sg.list_vp_r.y + sg.list_vp_r.h + 4.0
-		sbg_draw_chrome(dl, sg, app, th, sm, mx, my, blocked, is_floating, vp_top, vp_bot)
+		ambient_anim |= sbg_draw_chrome(dl, sg, app, th, sm, mx, my, blocked, is_floating, vp_top, vp_bot)
 
 		// 2. Non-dragged rows (gliding smoothly out of the way in real time like Dia!)
 		for ri in 0 ..< sg.row_count {
@@ -4263,7 +4327,7 @@ app_frame :: proc "c" (
 	ws_prefetch_tick(is_home)
 	diff_prefetch_tick(&g_app, is_home)
 	prt_tick(&g_app, is_home)
-	active_no_composer := active_is_term || active_is_browser || active_is_note || active_is_diff
+	active_no_composer := active_is_term || active_is_browser || active_is_note || active_is_diff || (!is_home && popout_is_agent_open(&g_app, g_app.active_agent))
 	active_si := split_active_index(&g_app) // split_panes.odin: also the split whose ⌘D draft is focused
 
 	hdr_cy := toolbar_row_center_y()
@@ -4840,7 +4904,9 @@ app_frame :: proc "c" (
 					} else if split_drag_click(&g_app) {
 						// split_drag.odin: focused the grabbed pane
 					} else if g_app.sb_drag.kind == .Agent {
-						select_agent(&g_app, g_app.sb_drag.src_idx)
+						if !popout_handle_sidebar_click(&g_app, g_app.sb_drag.src_idx) {
+							select_agent(&g_app, g_app.sb_drag.src_idx)
+						}
 					} else if g_app.sb_drag.kind == .Group {
 						toggle_project_collapsed(&g_app, g_app.sb_drag.src_idx)
 					}
@@ -4905,6 +4971,20 @@ app_frame :: proc "c" (
 						}
 						opened_ctx = true
 						break
+					}
+				}
+				if !opened_ctx {
+					for tgi in 0 ..< tg_count(&g_app) {
+						if sg.sbg.tg_vis[tgi] && rect_contains(sg.sbg.tg_hdr_r[tgi], ev.x, ev.y) {
+							g_app.ctx_menu = Ctx_Menu_State{
+								target_kind = .Thread_Group,
+								target_idx  = tgi,
+								pos_x       = ev.x,
+								pos_y       = ev.y,
+							}
+							opened_ctx = true
+							break
+						}
 					}
 				}
 				if !opened_ctx {
@@ -5476,7 +5556,7 @@ app_frame :: proc "c" (
 				}
 			}
 
-			if agents_page_key(&g_app, ev) || folder_palette_handle_key(&g_app, ev) || remote_palette_handle_key(&g_app, ev) {
+			if tg_palette_key(&g_app, ev) || agents_page_key(&g_app, ev) || folder_palette_handle_key(&g_app, ev) || remote_palette_handle_key(&g_app, ev) {
 				cmd_count = build_command_entries(&g_app, field_str(&g_app.cmd_field), &cmd_entries)
 				behavior_set_roving_count(&g_app.beh, ID_CMD_MENU, i32(cmd_count))
 				continue
@@ -6159,6 +6239,8 @@ app_frame :: proc "c" (
 						break
 					}
 				}
+			} else if popout_main_placeholder_click(&g_app, ev.x, ev.y) {
+				// popout.odin: Bring back here / Focus window
 			} else if !active_no_composer && cvoice_click(&g_app, &g_app.composer_voice_hit, ev.x, ev.y) {
 				// before "+": while dictating, "+" is hidden under the dictation controls (composer_voice.odin)
 			} else if !active_no_composer && !dict_active(&g_cvoice.dict) && rect_contains(attach_btn_r, ev.x, ev.y) {
@@ -7192,7 +7274,9 @@ app_frame :: proc "c" (
 			lg = compute_launchpad_geom(&g_app, col_x, col_w, home_top_y, comp_r.y + comp_r.h)
 			if active_si >= 0 do col_x, col_w, home_top_y, comp_h, comp_r, lg = split_draft_home_layout(&g_app, active_si, hdr_h)
 
-			if active_is_browser {
+			if !is_home && popout_is_agent_open(&g_app, g_app.active_agent) {
+				popout_draw_main_placeholder(&dl, &g_app, term_vp, g_app.active_agent, &th, sm, mx, my, blocked)
+			} else if active_is_browser {
 				bt := app_browser_for_agent(&g_app, g_app.active_agent)
 				b_geom, b_anim := draw_browser_toolbar(&dl, term_vp, bt, !blocked, &th, g_app.size_tier, mx, my, blocked, dt, out_ime_rect)
 				anim |= b_anim
@@ -7781,6 +7865,10 @@ app_frame :: proc "c" (
 						remote_palette_draw_row(&dl, &g_app, e, ir, sel, &th)
 						continue
 					}
+					if e.kind == .Tg_Palette_Item {
+						tg_palette_draw_row(&dl, &g_app, e, ir, sel, &th)
+						continue
+					}
 					if e.kind == .Select_Agent {
 						ag := &g_app.agents[e.agent_idx]
 						if ag_st := resolve_agent_status(ag); ag_st != .Idle {
@@ -7801,6 +7889,10 @@ app_frame :: proc "c" (
 						draw_ui_icon(&dl, .Folder, ir.x + 16, ir.y + 16, 13.0, sel ? th.text : th.text_muted)
 					} else if e.kind == .Connect_Host {
 						draw_ui_icon(&dl, .Server, ir.x + 16, ir.y + 16, 13.0, sel ? th.text : th.text_muted)
+					} else if e.kind == .Popout_Open || e.kind == .Popout_Return {
+						draw_ui_icon(&dl, .Link_External_01, ir.x + 16, ir.y + 16, 13.0, sel ? th.text : th.text_muted)
+					} else if e.kind == .Tg_New_Group || e.kind == .Tg_Add_Session || e.kind == .Tg_Remove_Session || e.kind == .Tg_Pin_Group || e.kind == .Tg_Rename_Group || e.kind == .Tg_Ungroup {
+						draw_ui_icon(&dl, e.kind == .Tg_Pin_Group ? .Pin_02 : .Columns_02, ir.x + 16, ir.y + 16, 13.0, sel ? th.text : th.text_muted)
 					} else if e.kind == .Launch_Tui {
 						lid := tui_agent_logo_id(e.tui_agent)
 						if lid >= 0 {

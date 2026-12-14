@@ -577,6 +577,10 @@ remote_on_close :: proc(app: ^App_State, idx: int) -> bool {
 }
 
 // Sidebar machine filter (sbg_rebuild): false hides the row.
+remote_scope_active :: proc() -> bool {
+	return g_remote.scope_machine != 0
+}
+
 remote_scope_admits :: proc(a: ^Agent_Thread) -> bool {
 	m := g_remote.scope_machine
 	if m == 0 do return true

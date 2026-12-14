@@ -657,6 +657,79 @@ daemon_client_set_thread_group :: proc(c: ^Daemon_Client, thread_id: string, gro
 	return daemon_client_write_line(c, strings.to_string(sb))
 }
 
+daemon_client_create_thread_group :: proc(c: ^Daemon_Client, id, name: string, pinned := false, initial_thread_id := "") -> bool {
+	sb: strings.Builder
+	strings.builder_init(&sb, context.temp_allocator)
+	strings.write_string(&sb, "{\"op\":\"create_thread_group\",\"id\":")
+	json_write_str(&sb, id)
+	strings.write_string(&sb, ",\"name\":")
+	json_write_str(&sb, name)
+	if pinned do strings.write_string(&sb, ",\"pinned\":true")
+	if len(initial_thread_id) > 0 {
+		strings.write_string(&sb, ",\"thread_id\":")
+		json_write_str(&sb, initial_thread_id)
+	}
+	strings.write_byte(&sb, '}')
+	return daemon_client_write_line(c, strings.to_string(sb))
+}
+
+daemon_client_add_to_thread_group :: proc(c: ^Daemon_Client, group_id, thread_id: string) -> bool {
+	sb: strings.Builder
+	strings.builder_init(&sb, context.temp_allocator)
+	strings.write_string(&sb, "{\"op\":\"add_to_thread_group\",\"group_id\":")
+	json_write_str(&sb, group_id)
+	strings.write_string(&sb, ",\"thread_id\":")
+	json_write_str(&sb, thread_id)
+	strings.write_byte(&sb, '}')
+	return daemon_client_write_line(c, strings.to_string(sb))
+}
+
+daemon_client_remove_from_thread_group :: proc(c: ^Daemon_Client, thread_id: string, group_id := "") -> bool {
+	sb: strings.Builder
+	strings.builder_init(&sb, context.temp_allocator)
+	strings.write_string(&sb, "{\"op\":\"remove_from_thread_group\",\"thread_id\":")
+	json_write_str(&sb, thread_id)
+	if len(group_id) > 0 {
+		strings.write_string(&sb, ",\"group_id\":")
+		json_write_str(&sb, group_id)
+	}
+	strings.write_byte(&sb, '}')
+	return daemon_client_write_line(c, strings.to_string(sb))
+}
+
+daemon_client_rename_thread_group :: proc(c: ^Daemon_Client, group_id, name: string) -> bool {
+	sb: strings.Builder
+	strings.builder_init(&sb, context.temp_allocator)
+	strings.write_string(&sb, "{\"op\":\"rename_thread_group\",\"group_id\":")
+	json_write_str(&sb, group_id)
+	strings.write_string(&sb, ",\"name\":")
+	json_write_str(&sb, name)
+	strings.write_byte(&sb, '}')
+	return daemon_client_write_line(c, strings.to_string(sb))
+}
+
+daemon_client_set_thread_group_flags :: proc(c: ^Daemon_Client, group_id: string, pinned, collapsed: bool) -> bool {
+	sb: strings.Builder
+	strings.builder_init(&sb, context.temp_allocator)
+	strings.write_string(&sb, "{\"op\":\"set_thread_group_flags\",\"group_id\":")
+	json_write_str(&sb, group_id)
+	strings.write_string(&sb, ",\"pinned\":")
+	strings.write_string(&sb, pinned ? "true" : "false")
+	strings.write_string(&sb, ",\"collapsed\":")
+	strings.write_string(&sb, collapsed ? "true" : "false")
+	strings.write_byte(&sb, '}')
+	return daemon_client_write_line(c, strings.to_string(sb))
+}
+
+daemon_client_delete_thread_group :: proc(c: ^Daemon_Client, group_id: string) -> bool {
+	sb: strings.Builder
+	strings.builder_init(&sb, context.temp_allocator)
+	strings.write_string(&sb, "{\"op\":\"delete_thread_group\",\"group_id\":")
+	json_write_str(&sb, group_id)
+	strings.write_byte(&sb, '}')
+	return daemon_client_write_line(c, strings.to_string(sb))
+}
+
 daemon_client_set_thread_flags :: proc(c: ^Daemon_Client, thread_id: string, pinned, archived: bool) -> bool {
 	sb: strings.Builder
 	strings.builder_init(&sb, context.temp_allocator)

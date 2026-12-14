@@ -27,10 +27,11 @@ SBG_INDEFINITE      :: i64(253402300799) // 9999-12-31T23:59:59Z: snoozed until 
 ID_SBG_MENU         :: Widget_Id(161)
 
 Sbg_Section :: enum u8 {
-	Hidden,    // outside the project scope
-	Ungrouped, // no project
+	Hidden,       // outside the project scope
+	Thread_Group, // cross-project named thread groups (thread_groups.odin)
+	Ungrouped,    // no project
 	Pinned,
-	Active,    // project folders
+	Active,       // project folders
 	Snoozed,
 	Settled,
 	Archived,
@@ -70,6 +71,7 @@ Sbg_Menu_Kind :: enum u8 {
 	None,
 	Snooze,
 	Scope,
+	Thread_Group_Picker, // thread_groups.odin: Add to group menu
 }
 
 Sbg_Menu :: struct {
@@ -94,6 +96,9 @@ Sidebar_G_State :: struct {
 	sec_top:       [Sbg_Section]i32, // top-level threads (children ride with their parent)
 	grp_start:     [MAX_GROUPS]i32,
 	grp_len:       [MAX_GROUPS]i32,
+	tg_idx:        [MAX_AGENTS]i16, // -1 = not in a cross-project thread group
+	tg_start:      [MAX_THREAD_GROUPS]i32,
+	tg_len:        [MAX_THREAD_GROUPS]i32,
 	section:       [MAX_AGENTS]Sbg_Section,
 	parent:        [MAX_AGENTS]i16,
 	sort_key:      [MAX_AGENTS]i64, // latest user message (send) time, newest first
@@ -131,6 +136,9 @@ Sbg_Row_Meta :: struct {
 	depth:     u8,
 	last:      bool,
 	in_folder: bool,
+	in_tg:     bool, // true when listed underneath a cross-project thread group
+	tg_last:   bool, // last member row in that thread group (connector line ends at midpoint)
+	tg_spans:  bool, // group spans multiple projects or remote hosts (draw small project/host hint)
 }
 
 Sbg_Dot :: enum u8 {
@@ -155,6 +163,12 @@ Sbg_Geom :: struct {
 	meta:           [192]Sbg_Row_Meta,
 	act_r:          [192][2]Rect, // hover actions: [0] snooze / wake / un-settle, [1] settle
 	sched_r:        Rect, // sched_button.odin: clock left of the filter button, only with schedules
+	// Cross-project thread groups (thread_groups.odin)
+	tg_hdr_r:       [MAX_THREAD_GROUPS]Rect,
+	tg_vis:         [MAX_THREAD_GROUPS]bool,
+	tg_hidden:      [MAX_THREAD_GROUPS]i32,
+	tg_rollup:      [MAX_THREAD_GROUPS]Tg_Rollup_Status,
+	tg_spans:       [MAX_THREAD_GROUPS]bool,
 }
 
 // ── Pure rules (unit tested) ────────────────────────────────────────────────
@@ -442,6 +456,17 @@ sbg_fingerprint_struct :: proc(app: ^App_State) -> u64 {
 		for k in 0 ..< a.parent_id_len do h = fnv(h, u64(a.parent_id_buf[k]))
 		h = fnv(h, u64(i64(a.group) + 1) | u64(a.pinned) << 40 | u64(a.archived) << 41)
 	}
+	tgn := tg_count(app)
+	h = fnv(h, u64(tgn))
+	for gi in 0 ..< tgn {
+		tg := &app.client.state.thread_groups[gi]
+		h = fnv(h, u64(len(tg.id)) | u64(len(tg.name)) << 16 | u64(tg.pinned) << 32 | u64(tg.collapsed) << 33 | u64(len(tg.thread_ids)) << 40)
+		for k in 0 ..< min(len(tg.name), 16) do h = fnv(h, u64(tg.name[k]))
+		for tid in tg.thread_ids {
+			h = fnv(h, u64(len(tid)))
+			for k in 0 ..< min(len(tid), 12) do h = fnv(h, u64(tid[k]))
+		}
+	}
 	return h
 }
 
@@ -544,6 +569,7 @@ sbg_rebuild :: proc(app: ^App_State, now: i64) {
 		a := &app.agents[i]
 		c.sort_key[i] = a.sort_ts
 		c.parent[i] = -1
+		c.tg_idx[i] = -1
 		c.woke[i] = false
 		c.snoozed_until[i] = 0
 		c.settled_at[i] = 0
@@ -596,6 +622,9 @@ sbg_rebuild :: proc(app: ^App_State, now: i64) {
 			sec = .Snoozed
 		} else if settled {
 			sec = .Settled
+		} else if tgi := store_thread_group_for_thread(&app.client.state, id); tgi >= 0 && tgi < MAX_THREAD_GROUPS {
+			sec = .Thread_Group
+			c.tg_idx[i] = i16(tgi)
 		} else if a.pinned {
 			sec = .Pinned
 		} else if a.group < 0 || a.group >= app.group_count {
@@ -648,6 +677,9 @@ sbg_rebuild :: proc(app: ^App_State, now: i64) {
 			if c.parent[i] >= 0 || c.section[i] != sec do continue
 			k := Sbg_Key{idx = i32(i)}
 			#partial switch sec {
+			case .Thread_Group:
+				k.a = i64(max(0, int(c.tg_idx[i])))
+				k.b = -c.sort_key[i]
 			case .Ungrouped, .Pinned, .Active:
 				// New rows on top, then the ones placed by hand (sidebar_order.odin).
 				k.b = sec == .Pinned ? i64(i) : -c.sort_key[i]
@@ -674,6 +706,20 @@ sbg_rebuild :: proc(app: ^App_State, now: i64) {
 	for g in 0 ..< MAX_GROUPS {
 		c.grp_start[g] = 0
 		c.grp_len[g] = 0
+	}
+	for tgi in 0 ..< MAX_THREAD_GROUPS {
+		c.tg_start[tgi] = 0
+		c.tg_len[tgi] = 0
+	}
+	t0 := int(c.sec_start[.Thread_Group])
+	cur_tg := -1
+	for k in t0 ..< t0 + int(c.sec_len[.Thread_Group]) {
+		if c.items[k].depth == 0 {
+			cur_tg = int(c.tg_idx[c.items[k].idx])
+			if cur_tg < 0 || cur_tg >= MAX_THREAD_GROUPS do cur_tg = -1
+			else if c.tg_len[cur_tg] == 0 do c.tg_start[cur_tg] = i32(k)
+		}
+		if cur_tg >= 0 do c.tg_len[cur_tg] += 1
 	}
 	s0 := int(c.sec_start[.Active])
 	g := -1
@@ -967,7 +1013,6 @@ sbg_menu_follow :: proc(app: ^App_State, i: int) {
 	m.scroll = clamp(m.scroll, 0, sbg_menu_scroll_max(m))
 }
 
-@(private = "file")
 sbg_open_menu :: proc(app: ^App_State, anchor: Rect, w: f32, count: int, align_right: bool, animate := true) {
 	m := &app.sbg.menu
 	h := f32(min(count, SBG_MENU_MAX_ROWS)) * SBG_MENU_ROW + 10
@@ -1053,6 +1098,8 @@ sbg_menu_confirm :: proc(app: ^App_State, i: int, animate: bool) {
 		} else {
 			sbg_set_scope(app, i - 1)
 		}
+	case .Thread_Group_Picker:
+		tg_menu_confirm(app, i) // thread_groups.odin
 	}
 	m.kind = .None
 }
@@ -1126,6 +1173,8 @@ sbg_menu_draw :: proc(dl: ^Draw_List, app: ^App_State, th: ^Theme, roving: i32, 
 			}
 			draw_text_ellipsized(dl, lbl, tx, ir, max(0, ir.x + ir.w - 28 - tx), 12.5, (on || rov) ? th.text : th.text_secondary, .Regular)
 			if on do draw_ui_icon(dl, .Check, ir.x + ir.w - 14, ir.y + ir.h * 0.5, 11.5, th.text_secondary)
+		case .Thread_Group_Picker:
+			tg_menu_draw_item(dl, app, i, ir, rov, th) // thread_groups.odin
 		}
 	}
 }
@@ -1160,7 +1209,7 @@ sbg_layout :: proc(app: ^App_State, sg: ^Sidebar_Geom, inner_x, inner_w, y_in, t
 
 	emitted_split: [MAX_SPLITS]bool
 	scroll := app.sidebar_scroll.offset
-	emit :: proc(app: ^App_State, sg: ^Sidebar_Geom, emitted: ^[MAX_SPLITS]bool, it: Sbg_Item, in_folder: bool, x, w: f32, y: ^f32, row_h, row_step, top_y, scroll: f32) {
+	emit :: proc(app: ^App_State, sg: ^Sidebar_Geom, emitted: ^[MAX_SPLITS]bool, it: Sbg_Item, in_folder: bool, x, w: f32, y: ^f32, row_h, row_step, top_y, scroll: f32, in_tg := false, tg_last := false, tg_spans := false) {
 		idx := int(it.idx)
 		rr := Rect{x, y^, w, row_h}
 		si, _ := find_split_for_agent(app, idx)
@@ -1186,7 +1235,7 @@ sbg_layout :: proc(app: ^App_State, sg: ^Sidebar_Geom, inner_x, inner_w, y_in, t
 			sg.rows[ri] = Sidebar_Hit_Row{.Agent, idx, -1, rr}
 		}
 		sg.row_close_r[ri] = {}
-		sg.sbg.meta[ri] = Sbg_Row_Meta{section = it.section, depth = it.depth, last = it.last, in_folder = in_folder}
+		sg.sbg.meta[ri] = Sbg_Row_Meta{section = it.section, depth = it.depth, last = it.last, in_folder = in_folder, in_tg = in_tg, tg_last = tg_last, tg_spans = tg_spans}
 		sg.sbg.act_r[ri] = {}
 		if si < 0 {
 			sbg_row_actions(app, idx, it.section, rr, &sg.sbg.act_r[ri])
@@ -1195,6 +1244,58 @@ sbg_layout :: proc(app: ^App_State, sg: ^Sidebar_Geom, inner_x, inner_w, y_in, t
 		sg.row_count += 1
 		y^ += row_step
 	}
+
+	// Reset cross-project thread group geometry slots.
+	for tgi in 0 ..< MAX_THREAD_GROUPS {
+		g.tg_hdr_r[tgi] = {}
+		g.tg_vis[tgi] = false
+		g.tg_hidden[tgi] = 0
+		g.tg_rollup[tgi] = .Idle
+		g.tg_spans[tgi] = false
+	}
+
+	emit_thread_groups :: proc(
+		app: ^App_State,
+		sg: ^Sidebar_Geom,
+		emitted_split: ^[MAX_SPLITS]bool,
+		want_pinned: bool,
+		inner_x, inner_w: f32,
+		y: ^f32,
+		row_h, row_step, top_y, scroll: f32,
+		prev_block: ^bool,
+	) {
+		c := &app.sbg
+		g := &sg.sbg
+		tgn := tg_count(app)
+		for tgi in 0 ..< tgn {
+			tg := &app.client.state.thread_groups[tgi]
+			if tg.pinned != want_pinned do continue
+			gl := int(c.tg_len[tgi])
+			// Under an active project/host scope filter, hide thread groups with no matching members.
+			if (c.scope > 0 || remote_scope_active()) && gl == 0 do continue
+			y^ += prev_block^ ? SBG_PROJECT_GAP - SBG_FOLDER_GAP_IN : 6
+			prev_block^ = true
+			g.tg_vis[tgi] = true
+			g.tg_hdr_r[tgi] = Rect{inner_x, y^, inner_w, SBG_FOLDER_H}
+			y^ += SBG_FOLDER_H + SBG_FOLDER_GAP_IN
+			spans := tg_group_spans_multiple_projects(app, tgi)
+			g.tg_spans[tgi] = spans
+			if tg.collapsed {
+				rollup, active_cnt := tg_compute_rollup(app, tgi)
+				g.tg_rollup[tgi] = rollup
+				g.tg_hidden[tgi] = i32(active_cnt)
+			} else if gl > 0 {
+				t0 := int(c.tg_start[tgi])
+				for k in t0 ..< t0 + gl {
+					emit(app, sg, emitted_split, c.items[k], true, inner_x, inner_w, y, row_h, row_step, top_y, scroll, true, k == t0 + gl - 1, spans)
+				}
+			}
+		}
+	}
+
+	prev_folder := false
+	// Pinned cross-project thread groups stay at the very top of the sidebar.
+	emit_thread_groups(app, sg, &emitted_split, true, inner_x, inner_w, &y, row_h, row_step, top_y, scroll, &prev_folder)
 
 	// No-project rows (after the no-project draft, home_drafts.odin), then pinned rows.
 	if ny := home_draft_emit_row(app, sg, -1, false, inner_x, inner_w, y, row_h, row_step); ny != y {
@@ -1209,9 +1310,11 @@ sbg_layout :: proc(app: ^App_State, sg: ^Sidebar_Geom, inner_x, inner_w, y_in, t
 		if sl > 0 do y += 6
 	}
 
+	// Unpinned cross-project thread groups appear right above project folders.
+	emit_thread_groups(app, sg, &emitted_split, false, inner_x, inner_w, &y, row_h, row_step, top_y, scroll, &prev_folder)
+
 	// Project folders: active threads by your latest message, first 6 shown.
 	sg.group_count = min(app.group_count, MAX_GROUPS)
-	prev_folder := false
 	for grp in 0 ..< sg.group_count {
 		g.folder_vis[grp] = false
 		g.folder_hidden[grp] = 0
@@ -1348,7 +1451,7 @@ sbg_row_actions :: proc(app: ^App_State, idx: int, sec: Sbg_Section, r: Rect, ou
 	#partial switch sec {
 	case .Snoozed, .Settled:
 		out[0] = r1
-	case .Ungrouped, .Pinned, .Active:
+	case .Ungrouped, .Pinned, .Active, .Thread_Group:
 		if sbg_can_snooze(resolve_agent_status(&app.agents[idx])) do out[0] = r0
 		out[1] = r1
 	}
@@ -1393,6 +1496,13 @@ sbg_handle_click :: proc(app: ^App_State, sg: ^Sidebar_Geom, x, y: f32) -> bool 
 	}
 	if sched_button_click(app, g.sched_r, x, y) do return true // sched_button.odin
 	if project_style_header_click(app, sg, x, y) do return true // project_style.odin: tile -> icon picker
+	for tgi in 0 ..< tg_count(app) {
+		if g.tg_vis[tgi] && rect_contains(g.tg_hdr_r[tgi], x, y) {
+			gid := app.client.state.thread_groups[tgi].id
+			_ = tg_toggle_collapsed(app, gid)
+			return true
+		}
+	}
 	if sbg_tree_handle_click(app, sg, x, y) do return true // sidebar_tree.odin
 	for ri in 0 ..< sg.row_count {
 		row := sg.rows[ri]
@@ -1478,8 +1588,8 @@ sbg_failed_color :: proc(th: ^Theme) -> Color {
 	return th.dark ? rgba_hex(0xF87171) : rgba_hex(0xDC2626)
 }
 
-// Project filter button, folder headers, "Show more" rows and shelf headers.
-sbg_draw_chrome :: proc(dl: ^Draw_List, sg: ^Sidebar_Geom, app: ^App_State, th: ^Theme, sm: Size_Metrics, mx, my: f32, blocked, is_floating: bool, vp_top, vp_bot: f32) {
+// Project filter button, thread group headers, folder headers, "Show more" rows and shelf headers.
+sbg_draw_chrome :: proc(dl: ^Draw_List, sg: ^Sidebar_Geom, app: ^App_State, th: ^Theme, sm: Size_Metrics, mx, my: f32, blocked, is_floating: bool, vp_top, vp_bot: f32) -> (anim: bool) {
 	g := &sg.sbg
 	c := &app.sbg
 	hov_ok := !blocked && !is_floating
@@ -1502,6 +1612,14 @@ sbg_draw_chrome :: proc(dl: ^Draw_List, sg: ^Sidebar_Geom, app: ^App_State, th: 
 		tip(r, tr(app.locale, .Sbg_Tip_Filter_Project), "", 0, !hov_ok || menu_open)
 	}
 	if visible(g.sched_r, vp_top, vp_bot) do sched_button_draw(dl, app, g.sched_r, th, mx, my, hov_ok) // sched_button.odin
+
+	// Cross-project thread group headers (thread_groups.odin)
+	for tgi in 0 ..< tg_count(app) {
+		if !g.tg_vis[tgi] do continue
+		hr := g.tg_hdr_r[tgi]
+		if !visible(hr, vp_top, vp_bot) do continue
+		anim |= tg_draw_header(dl, sg, app, tgi, hr, th, sm, mx, my, hov_ok && rect_contains(hr, mx, my))
+	}
 
 	// Folder headers
 	for grp in 0 ..< sg.group_count {
@@ -1562,6 +1680,7 @@ sbg_draw_chrome :: proc(dl: ^Draw_List, sg: ^Sidebar_Geom, app: ^App_State, th: 
 		draw_ui_icon(dl, .Chevron_Down, r.x + 16, r.y + r.h * 0.5, 11.0, col)
 		draw_text_ellipsized(dl, fmt.bprintf(buf[:], tr(app.locale, .Sbg_Show_More), g.settled_more_n), r.x + 32, r, max(0, r.w - 40), lbl_pt - 0.5, col, .Regular)
 	}
+	return
 }
 
 // Folder header: tile, project name, folder dot, hidden count when collapsed, '+' on hover, chevron.
@@ -1818,10 +1937,20 @@ sbg_draw_row :: proc(dl: ^Draw_List, r: Rect, idx: int, m: Sbg_Row_Meta, acts: [
 	}
 
 	// Left slot: project tile outside folders, the session kind icon for non-chat rows inside them.
-	tx := r.x + 32
+	// Member rows under a cross-project thread group draw a crisp subtle connector line along the left rail.
+	tg_indent: f32 = 0
+	if m.in_tg {
+		rail_x := r.x + 15.5
+		lc := emph ? th.border_strong : th.border
+		lc[3] = clamp(lc[3] * 1.25, 0.14, 0.45)
+		draw_rect(dl, Rect{rail_x, r.y - 1, 1, m.tg_last ? (r.h * 0.5 + 1) : (r.h + 2)}, lc, 0.5)
+		draw_rect(dl, Rect{rail_x, mid, 6, 1}, lc, 0.5)
+		tg_indent = 12
+	}
+	tx := r.x + 32 + tg_indent
 	if m.depth > 0 {
 		// Child thread: tree elbow under the parent's title.
-		ex := r.x + 32 + 5 + f32(m.depth - 1) * 14
+		ex := r.x + 32 + tg_indent + 5 + f32(m.depth - 1) * 14
 		lc := emph ? th.border_strong : th.border
 		lc[3] = clamp(lc[3] * 1.3, 0.14, 0.55)
 		draw_rect(dl, Rect{ex, r.y - 1, 1, m.last ? (r.h * 0.5 + 1) : (r.h + 2)}, lc, 0.5)
@@ -1829,12 +1958,12 @@ sbg_draw_row :: proc(dl: ^Draw_List, r: Rect, idx: int, m: Sbg_Row_Meta, acts: [
 		tx = ex + 12
 	}
 	icon_col := emph ? th.text : th.text_muted
-	if sbg_tree_draw_toggle(dl, app, idx, r, m.depth, hov, emph, th) {
+	if sbg_tree_draw_toggle(dl, app, idx, Rect{r.x + tg_indent, r.y, r.w - tg_indent, r.h}, m.depth, hov, emph, th) {
 		// sidebar_tree.odin: collapse chevron in the icon slot
 	} else if !m.in_folder && m.depth == 0 && a.kind == .Chat && a.group >= 0 && a.group < app.group_count && m.section != .Ungrouped {
-		sbg_draw_tile(dl, app, a.group, r.x + 16, mid, th, (hov || emph) ? 1.0 : 0.45)
+		sbg_draw_tile(dl, app, a.group, r.x + 16 + tg_indent, mid, th, (hov || emph) ? 1.0 : 0.45)
 	} else if m.depth == 0 {
-		icx := r.x + 16
+		icx := r.x + 16 + tg_indent
 		#partial switch a.kind {
 		case .Chat:
 			// Same glyph column as TUI agent rows: the thread's provider logo, else a quiet chat glyph.
@@ -1933,6 +2062,27 @@ sbg_draw_row :: proc(dl: ^Draw_List, r: Rect, idx: int, m: Sbg_Row_Meta, acts: [
 	}
 
 	slot_w += remote_row_badge(dl, app, idx, r, r.x + r.w - 12 - slot_w, th, sm, hov) // remote.odin: server glyph + link trouble
+	if !show_acts && popout_is_agent_open(app, idx) {
+		pcol := th.text_muted
+		pcol[3] *= 0.70
+		draw_ui_icon(dl, .Link_External_01, r.x + r.w - 12 - slot_w - 7, mid, 11.0, pcol)
+		slot_w += 16
+	}
+	// Quiet project/host hint when a thread group spans multiple projects or remote machines.
+	if m.in_tg && m.tg_spans && !show_acts {
+		hbuf: [64]u8
+		if hint := tg_member_hint(app, idx, hbuf[:]); len(hint) > 0 {
+			hpt := sm.cap_pt - 1.0
+			hw := min(measure_text(hint, hpt, .Regular), 74.0)
+			if (r.x + r.w - 12 - slot_w - hw - 10) - tx >= 52 {
+				hx := r.x + r.w - 12 - slot_w - hw
+				hcol := th.text_muted
+				hcol[3] *= 0.72
+				draw_text_ellipsized(dl, hint, hx, r, hw + 1, hpt, hcol, .Regular)
+				slot_w += hw + 8
+			}
+		}
+	}
 	// Title: bright when it has news (unread, woke, failed, a question), receded otherwise.
 	unread := kind == .Done || kind == .Woke || kind == .Failed || kind == .Input || kind == .Approval
 	tcol := th.text

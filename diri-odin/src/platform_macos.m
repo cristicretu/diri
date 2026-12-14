@@ -1453,9 +1453,9 @@ static DiriUniforms diri_uniforms(float logical_w, float logical_h, float sc) {
     return u;
 }
 
-static void bind_quad_pipeline(id<MTLRenderCommandEncoder> enc, const DiriUniforms *uniforms, id<MTLTexture> vtex) {
+static void bind_quad_pipeline_buf(id<MTLRenderCommandEncoder> enc, id<MTLBuffer> qbuf, const DiriUniforms *uniforms, id<MTLTexture> vtex) {
     [enc setRenderPipelineState:g_pipeline];
-    [enc setVertexBuffer:g_quad_buf offset:0 atIndex:0];
+    [enc setVertexBuffer:qbuf offset:0 atIndex:0];
     [enc setVertexBytes:uniforms length:sizeof(*uniforms) atIndex:1];
     [enc setFragmentTexture:g_atlas_tex atIndex:0];
     [enc setFragmentSamplerState:g_sampler atIndex:0];
@@ -1465,6 +1465,25 @@ static void bind_quad_pipeline(id<MTLRenderCommandEncoder> enc, const DiriUnifor
     [enc setFragmentSamplerState:g_img_sampler atIndex:1];
     [enc setFragmentTexture:(g_zoom_tex ? g_zoom_tex : g_img_placeholder_tex) atIndex:4];
     [enc setFragmentSamplerState:(g_zoom_sampler ? g_zoom_sampler : g_img_sampler) atIndex:2];
+}
+
+static void bind_quad_pipeline(id<MTLRenderCommandEncoder> enc, const DiriUniforms *uniforms, id<MTLTexture> vtex) {
+    bind_quad_pipeline_buf(enc, g_quad_buf, uniforms, vtex);
+}
+
+static void encode_popout_frame(id<MTLCommandBuffer> cb, id<MTLTexture> target, MTLClearColor clear, id<MTLBuffer> qbuf, int32_t quad_count, float logical_w, float logical_h, float sc) {
+    MTLRenderPassDescriptor *rp = [MTLRenderPassDescriptor renderPassDescriptor];
+    rp.colorAttachments[0].texture = target;
+    rp.colorAttachments[0].loadAction = MTLLoadActionClear;
+    rp.colorAttachments[0].storeAction = MTLStoreActionStore;
+    rp.colorAttachments[0].clearColor = clear;
+    id<MTLRenderCommandEncoder> enc = [cb renderCommandEncoderWithDescriptor:rp];
+    if (quad_count > 0 && qbuf) {
+        DiriUniforms uniforms = {{logical_w, logical_h}, sc, 0.0f, {0, 0}, {0, 0}, {0, 0, 0, 0}, {{0}}};
+        bind_quad_pipeline_buf(enc, qbuf, &uniforms, nil);
+        [enc drawPrimitives:MTLPrimitiveTypeTriangleStrip vertexStart:0 vertexCount:4 instanceCount:(NSUInteger)quad_count];
+    }
+    [enc endEncoding];
 }
 
 // The app's quads into `target`, then whatever `over` adds in the same pass.
@@ -3070,6 +3089,7 @@ void diri_os_request_render(void) {
         DiriMetalView *v = g_active_view;
         if (v) [v requestDataFrame];
         else if (g_hl_live) hl_wake(0);
+        diri_os_popout_request_render_all();
     });
 }
 
@@ -4653,17 +4673,23 @@ static void show_and_focus_main_window(void) {
 
 - (void)applicationWillTerminate:(NSNotification *)notification {
     (void)notification;
+    diri_os_popout_close_all();
     if (g_main_window) {
         save_window_frame_now(g_main_window);
     }
     if (g_will_quit_fn) g_will_quit_fn(NULL);
 }
 
+static bool popout_close_key_window_if_match(void);
+
 - (void)menuDispatchKey:(NSMenuItem *)sender {
     NSInteger tag = sender.tag;
     int32_t key = (int32_t)(tag & 0xFFFF);
     uint32_t mods = (uint32_t)((tag >> 16) & 0xFFFF);
     uint32_t from_menu = key == DIRI_KEY_MENU_WELCOME || key == DIRI_KEY_MENU_WHATS_NEW ? 0 : 0x100; // MOD_MENU: keybindings.odin maps it to the command's key now
+    if (key == DIRI_KEY_W && popout_close_key_window_if_match()) {
+        return;
+    }
     if (key == DIRI_KEY_W && (!g_main_window || !g_main_window.isVisible)) {
         return;
     }
@@ -4906,6 +4932,7 @@ static void setup_menu(NSString *app_name) {
     save_window_frame_now(w);
 }
 - (void)windowWillClose:(NSNotification *)n {
+    diri_os_popout_close_all();
     diri_os_wave_drop();
     save_window_frame_now((NSWindow *)n.object);
 }
@@ -5708,6 +5735,612 @@ void diri_os_end_watch_stop(int64_t watch) {
 void diri_os_haptic(int32_t pattern) {
     [[NSHapticFeedbackManager defaultPerformer] performFeedbackPattern:(NSHapticFeedbackPattern)pattern
                                                        performanceTime:NSHapticFeedbackPerformanceTimeDrawCompleted];
+}
+
+// ── Pop-out thread windows (macOS native NSWindow + CAMetalLayer) ────────────
+
+#define POPOUT_MAX_WINDOWS 8
+#define POPOUT_MAX_QUADS   16384
+
+static DiriPopoutFrameFn g_popout_frame_fn = NULL;
+static DiriPopoutCloseFn g_popout_close_fn = NULL;
+static int32_t g_popout_next_id = 1;
+
+@interface DiriPopoutView : NSView <NSTextInputClient> {
+@public
+    int32_t _win_id;
+    CAMetalLayer *_layer;
+    id<MTLBuffer> _quad_buf;
+    NSVisualEffectView *_vev;
+    DiriEvent _events[MAX_EVENTS];
+    int32_t _ev_count;
+    NSString *_marked_text;
+    BOOL _handled_ime_text;
+    float _ime_rect[4];
+    bool _dark_chrome;
+    double _last_frame_ms;
+    bool _titlebar_drag_candidate;
+    bool _render_scheduled;
+    bool _anim_scheduled;
+    bool _closing_from_app;
+}
+- (void)renderNow;
+- (void)requestFrame;
+- (void)pushEvent:(DiriEvent)ev;
+@end
+
+typedef struct {
+    int32_t win_id;
+    __strong NSWindow *window;
+    __strong DiriPopoutView *view;
+    __strong id<NSWindowDelegate> delegate;
+} DiriPopoutSlot;
+
+static DiriPopoutSlot g_popouts[POPOUT_MAX_WINDOWS];
+
+static int popout_find_slot(int32_t win_id) {
+    if (win_id <= 0) return -1;
+    for (int i = 0; i < POPOUT_MAX_WINDOWS; i++) {
+        if (g_popouts[i].win_id == win_id) return i;
+    }
+    return -1;
+}
+
+static bool popout_close_key_window_if_match(void) {
+    NSWindow *kw = [NSApp keyWindow];
+    if (!kw) return false;
+    for (int i = 0; i < POPOUT_MAX_WINDOWS; i++) {
+        if (g_popouts[i].win_id > 0 && g_popouts[i].window == kw) {
+            [kw performClose:nil];
+            return true;
+        }
+    }
+    return false;
+}
+
+@implementation DiriPopoutView
+
++ (Class)layerClass { return [CAMetalLayer class]; }
+
+- (instancetype)initWithFrame:(NSRect)frame winId:(int32_t)win_id vev:(NSVisualEffectView *)vev {
+    self = [super initWithFrame:frame];
+    if (self) {
+        _win_id = win_id;
+        _vev = vev;
+        self.wantsLayer = YES;
+        _layer = [CAMetalLayer layer];
+        _layer.device = g_device;
+        _layer.pixelFormat = MTLPixelFormatBGRA8Unorm;
+        _layer.opaque = NO;
+        _layer.framebufferOnly = YES;
+        _layer.maximumDrawableCount = 2;
+        _layer.displaySyncEnabled = YES;
+        self.layer = _layer;
+        if (g_device) {
+            _quad_buf = [g_device newBufferWithLength:(sizeof(DiriQuad) * POPOUT_MAX_QUADS)
+                                              options:MTLResourceStorageModeShared];
+        }
+        _last_frame_ms = now_ms();
+        _marked_text = @"";
+        _dark_chrome = g_dark_chrome;
+        NSTrackingArea *ta = [[NSTrackingArea alloc]
+            initWithRect:NSZeroRect
+                 options:(NSTrackingMouseMoved | NSTrackingMouseEnteredAndExited | NSTrackingActiveInKeyWindow | NSTrackingInVisibleRect)
+                   owner:self
+                userInfo:nil];
+        [self addTrackingArea:ta];
+    }
+    return self;
+}
+
+- (BOOL)isFlipped { return YES; }
+- (BOOL)acceptsFirstResponder { return YES; }
+- (BOOL)canBecomeKeyView { return YES; }
+
+- (NSPoint)localPt:(NSEvent *)e {
+    NSPoint p = [self convertPoint:e.locationInWindow fromView:nil];
+    return NSMakePoint(p.x / g_ui_zoom, p.y / g_ui_zoom);
+}
+
+- (void)pushEvent:(DiriEvent)ev {
+    if (_ev_count < MAX_EVENTS) {
+        _events[_ev_count++] = ev;
+    }
+}
+
+- (void)requestFrame {
+    if (_render_scheduled || _win_id <= 0) return;
+    _render_scheduled = true;
+    __weak DiriPopoutView *weakSelf = self;
+    dispatch_async(dispatch_get_main_queue(), ^{
+        DiriPopoutView *strongSelf = weakSelf;
+        if (!strongSelf) return;
+        strongSelf->_render_scheduled = false;
+        [strongSelf renderNow];
+    });
+}
+
+- (void)scheduleAnimTick {
+    if (_anim_scheduled || _win_id <= 0) return;
+    _anim_scheduled = true;
+    __weak DiriPopoutView *weakSelf = self;
+    dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(16 * NSEC_PER_MSEC)), dispatch_get_main_queue(), ^{
+        DiriPopoutView *strongSelf = weakSelf;
+        if (!strongSelf) return;
+        strongSelf->_anim_scheduled = false;
+        if (strongSelf->_win_id > 0 && strongSelf.window && strongSelf.window.isVisible) {
+            [strongSelf renderNow];
+        }
+    });
+}
+
+- (void)dispatchSyntheticKey:(int32_t)key mods:(uint32_t)mods {
+    DiriEvent ev = { .kind = DIRI_EV_KEY_DOWN, .key = key, .mods = mods };
+    [self pushEvent:ev];
+    [self renderNow];
+}
+
+- (void)cut:(id)sender { (void)sender; [self dispatchSyntheticKey:DIRI_KEY_X mods:8]; }
+- (void)copy:(id)sender { (void)sender; [self dispatchSyntheticKey:DIRI_KEY_C mods:8]; }
+- (void)paste:(id)sender { (void)sender; [self dispatchSyntheticKey:DIRI_KEY_V mods:8]; }
+- (void)selectAll:(id)sender { (void)sender; [self dispatchSyntheticKey:DIRI_KEY_A mods:8]; }
+- (void)undo:(id)sender { (void)sender; [self dispatchSyntheticKey:DIRI_KEY_Z mods:8]; }
+- (void)redo:(id)sender { (void)sender; [self dispatchSyntheticKey:DIRI_KEY_Z mods:(8 | 1)]; }
+
+- (void)mouseMoved:(NSEvent *)e {
+    NSPoint p = [self localPt:e];
+    DiriEvent ev = { .kind = DIRI_EV_MOUSE_MOVE, .x = (float)p.x, .y = (float)p.y, .mods = translate_mods(e.modifierFlags) };
+    [self pushEvent:ev];
+    [self requestFrame];
+}
+
+- (void)mouseDragged:(NSEvent *)e {
+    NSPoint p = [self localPt:e];
+    DiriEvent ev = { .kind = DIRI_EV_MOUSE_MOVE, .x = (float)p.x, .y = (float)p.y, .mods = translate_mods(e.modifierFlags) };
+    [self pushEvent:ev];
+    [self renderNow];
+}
+
+- (void)mouseDown:(NSEvent *)e {
+    [self.window makeFirstResponder:self];
+    NSPoint p = [self localPt:e];
+    uint32_t mods = translate_mods(e.modifierFlags);
+    int32_t kind = (mods & 2) ? DIRI_EV_RIGHT_MOUSE_DOWN : DIRI_EV_MOUSE_DOWN;
+    DiriEvent ev = { .kind = kind, .x = (float)p.x, .y = (float)p.y, .key = (int32_t)e.clickCount, .mods = mods };
+    _titlebar_drag_candidate = false;
+    [self pushEvent:ev];
+    [self renderNow];
+
+    if (kind == DIRI_EV_MOUSE_DOWN && _titlebar_drag_candidate) {
+        _titlebar_drag_candidate = false;
+        if (e.clickCount == 2) {
+            perform_titlebar_double_click(self.window);
+        } else if (e.clickCount == 1) {
+            [self.window performWindowDragWithEvent:e];
+            DiriEvent up_ev = { .kind = DIRI_EV_MOUSE_UP, .x = (float)p.x, .y = (float)p.y, .mods = mods };
+            [self pushEvent:up_ev];
+            [self renderNow];
+        }
+    }
+}
+
+- (void)mouseUp:(NSEvent *)e {
+    NSPoint p = [self localPt:e];
+    DiriEvent ev = { .kind = DIRI_EV_MOUSE_UP, .x = (float)p.x, .y = (float)p.y, .mods = translate_mods(e.modifierFlags) };
+    [self pushEvent:ev];
+    [self renderNow];
+}
+
+- (void)rightMouseDown:(NSEvent *)e {
+    [self.window makeFirstResponder:self];
+    NSPoint p = [self localPt:e];
+    DiriEvent ev = { .kind = DIRI_EV_RIGHT_MOUSE_DOWN, .x = (float)p.x, .y = (float)p.y, .key = (int32_t)e.clickCount, .mods = translate_mods(e.modifierFlags) };
+    [self pushEvent:ev];
+    [self renderNow];
+}
+
+- (void)scrollWheel:(NSEvent *)e {
+    NSPoint p = [self localPt:e];
+    float dx = (float)e.scrollingDeltaX;
+    float dy = (float)e.scrollingDeltaY;
+    if (!e.hasPreciseScrollingDeltas) {
+        dx *= 14.0f;
+        dy *= 14.0f;
+    } else {
+        dx /= g_ui_zoom;
+        dy /= g_ui_zoom;
+    }
+    int32_t phase = DIRI_SCROLL_PHASE_NONE;
+    if (e.momentumPhase != NSEventPhaseNone) phase = DIRI_SCROLL_PHASE_MOMENTUM;
+    else if (e.phase == NSEventPhaseBegan) phase = DIRI_SCROLL_PHASE_BEGAN;
+    else if (e.phase == NSEventPhaseChanged) phase = DIRI_SCROLL_PHASE_CHANGED;
+    else if (e.phase == NSEventPhaseEnded) phase = DIRI_SCROLL_PHASE_ENDED;
+    else if (e.phase == NSEventPhaseCancelled) phase = DIRI_SCROLL_PHASE_CANCELLED;
+    DiriEvent ev = {
+        .kind = DIRI_EV_SCROLL,
+        .x = (float)p.x, .y = (float)p.y,
+        .dx = dx, .dy = dy,
+        .key = e.hasPreciseScrollingDeltas ? 1 : 0,
+        .mods = translate_mods(e.modifierFlags),
+        .phase = phase,
+    };
+    [self pushEvent:ev];
+    [self renderNow];
+}
+
+- (BOOL)performKeyEquivalent:(NSEvent *)e {
+    if (e.window != self.window) return NO;
+    uint32_t mods = translate_mods(e.modifierFlags);
+    int32_t key = translate_key(e.keyCode);
+    if ((mods & 8) && !(mods & (1 | 2 | 4)) && key == DIRI_KEY_W) {
+        [self.window performClose:nil];
+        return YES;
+    }
+    NSString *ch = e.charactersIgnoringModifiers;
+    uint32_t c = (ch.length == 1) ? (uint32_t)[ch characterAtIndex:0] : 0;
+    if (diri_key_equivalent_route(key, mods, c, false) == 1) {
+        [self keyDown:e];
+        return YES;
+    }
+    return [super performKeyEquivalent:e];
+}
+
+- (void)keyDown:(NSEvent *)e {
+    uint32_t mods = translate_mods(e.modifierFlags);
+    int32_t key = translate_key(e.keyCode);
+    BOOL has_cmd_or_ctrl = (mods & (2 | 8)) != 0;
+    BOOL is_control_key =
+        key == DIRI_KEY_ESCAPE || key == DIRI_KEY_ENTER || key == DIRI_KEY_TAB ||
+        key == DIRI_KEY_BACKSPACE || key == DIRI_KEY_DELETE ||
+        key == DIRI_KEY_LEFT || key == DIRI_KEY_RIGHT ||
+        key == DIRI_KEY_UP || key == DIRI_KEY_DOWN ||
+        key == DIRI_KEY_HOME || key == DIRI_KEY_END ||
+        key == DIRI_KEY_PAGE_UP || key == DIRI_KEY_PAGE_DOWN;
+
+    _handled_ime_text = NO;
+    BOOL route_to_ime = !has_cmd_or_ctrl && (_marked_text.length > 0 || !is_control_key);
+    if (route_to_ime) {
+        [self interpretKeyEvents:@[e]];
+    }
+    if (!_handled_ime_text) {
+        if (is_control_key || has_cmd_or_ctrl) {
+            DiriEvent ev = { .kind = DIRI_EV_KEY_DOWN, .key = key, .mods = mods, .phase = key_phase_of(e) };
+            NSString *raw_chars = e.charactersIgnoringModifiers;
+            if (raw_chars.length > 0) {
+                const char *u = [raw_chars UTF8String];
+                if (u) {
+                    size_t n = strlen(u);
+                    if (n > sizeof(ev.text) - 1) n = sizeof(ev.text) - 1;
+                    memcpy(ev.text, u, n);
+                    ev.text_len = (int32_t)n;
+                }
+            }
+            [self pushEvent:ev];
+        } else if (e.characters.length > 0) {
+            const char *utf8 = [e.characters UTF8String];
+            if (utf8 && (unsigned char)utf8[0] >= 0x20) {
+                DiriEvent ev = { .kind = DIRI_EV_TEXT, .mods = mods };
+                size_t n = strlen(utf8);
+                if (n > sizeof(ev.text) - 1) n = sizeof(ev.text) - 1;
+                memcpy(ev.text, utf8, n);
+                ev.text_len = (int32_t)n;
+                [self pushEvent:ev];
+            }
+        }
+    }
+    [self renderNow];
+}
+
+// ── NSTextInputClient ──
+- (void)insertText:(id)string replacementRange:(NSRange)replacementRange {
+    (void)replacementRange;
+    NSString *s = [string isKindOfClass:[NSAttributedString class]] ? [(NSAttributedString *)string string] : (NSString *)string;
+    _marked_text = @"";
+    if (s.length > 0) {
+        const char *utf8 = [s UTF8String];
+        DiriEvent ev = { .kind = DIRI_EV_TEXT };
+        size_t n = strlen(utf8);
+        if (n > sizeof(ev.text) - 1) n = sizeof(ev.text) - 1;
+        memcpy(ev.text, utf8, n);
+        ev.text_len = (int32_t)n;
+        [self pushEvent:ev];
+        _handled_ime_text = YES;
+    }
+}
+
+- (void)setMarkedText:(id)string selectedRange:(NSRange)selectedRange replacementRange:(NSRange)replacementRange {
+    (void)selectedRange; (void)replacementRange;
+    NSString *s = [string isKindOfClass:[NSAttributedString class]] ? [(NSAttributedString *)string string] : (NSString *)string;
+    _marked_text = s ? [s copy] : @"";
+    const char *utf8 = [_marked_text UTF8String];
+    DiriEvent ev = { .kind = DIRI_EV_IME_MARKED };
+    if (utf8) {
+        size_t n = strlen(utf8);
+        if (n > sizeof(ev.text) - 1) n = sizeof(ev.text) - 1;
+        memcpy(ev.text, utf8, n);
+        ev.text_len = (int32_t)n;
+    }
+    [self pushEvent:ev];
+    _handled_ime_text = YES;
+}
+
+- (void)unmarkText {
+    _marked_text = @"";
+    DiriEvent ev = { .kind = DIRI_EV_IME_MARKED };
+    [self pushEvent:ev];
+}
+
+- (NSRange)selectedRange { return NSMakeRange(0, 0); }
+- (NSRange)markedRange { return _marked_text.length > 0 ? NSMakeRange(0, _marked_text.length) : NSMakeRange(NSNotFound, 0); }
+- (BOOL)hasMarkedText { return _marked_text.length > 0; }
+- (NSAttributedString *)attributedSubstringForProposedRange:(NSRange)range actualRange:(NSRangePointer)actualRange { (void)range; (void)actualRange; return nil; }
+- (NSArray<NSAttributedStringKey> *)validAttributesForMarkedText { return @[]; }
+- (NSRect)firstRectForCharacterRange:(NSRange)range actualRange:(NSRangePointer)actualRange {
+    (void)range; (void)actualRange;
+    if (!self.window) return NSZeroRect;
+    NSRect local = NSMakeRect(_ime_rect[0] * g_ui_zoom, _ime_rect[1] * g_ui_zoom,
+                              fmaxf(1.0f, _ime_rect[2] * g_ui_zoom), fmaxf(16.0f, _ime_rect[3] * g_ui_zoom));
+    NSRect win_r = [self convertRect:local toView:nil];
+    return [self.window convertRectToScreen:win_r];
+}
+- (NSUInteger)characterIndexForPoint:(NSPoint)point { (void)point; return 0; }
+- (void)doCommandBySelector:(SEL)selector { (void)selector; }
+
+- (void)renderNow {
+    @autoreleasepool {
+        if (!g_popout_frame_fn || !self.window || _win_id <= 0 || !_quad_buf || !g_queue) return;
+        if (g_frame_depth > 0) { [self requestFrame]; return; }
+        double t_start = now_ms();
+        float dt = (float)((t_start - _last_frame_ms) / 1000.0);
+        if (dt < 0.0f || dt > 0.25f) dt = 1.0f / 60.0f;
+        else if (dt > 0.08f) dt = 0.08f;
+        _last_frame_ms = t_start;
+
+        float base_sc = (float)(self.window.backingScaleFactor > 0 ? self.window.backingScaleFactor : 2.0);
+        float sc = base_sc * g_ui_zoom;
+        set_backing_scale(sc);
+        NSSize sz = self.bounds.size;
+        if (sz.width < 1 || sz.height < 1) return;
+        CGSize want_drawable = CGSizeMake(round(sz.width * base_sc), round(sz.height * base_sc));
+        if (_layer.contentsScale != base_sc) _layer.contentsScale = base_sc;
+        if (_layer.drawableSize.width != want_drawable.width || _layer.drawableSize.height != want_drawable.height) {
+            _layer.drawableSize = want_drawable;
+        }
+        float logical_w = (float)sz.width / g_ui_zoom;
+        float logical_h = (float)sz.height / g_ui_zoom;
+
+        DiriQuad *quads = (DiriQuad *)[_quad_buf contents];
+        int32_t quad_count = 0;
+        float bg[4] = {0.10f, 0.10f, 0.11f, 1.0f};
+        bool dark = _dark_chrome;
+
+        g_frame_depth++;
+        bool want_anim = g_popout_frame_fn(
+            _win_id, _events, _ev_count,
+            logical_w, logical_h, dt,
+            quads, POPOUT_MAX_QUADS, &quad_count,
+            bg, &dark, _ime_rect
+        );
+        g_frame_depth--;
+        _ev_count = 0;
+
+        if (_win_id <= 0 || !self.window) return; // closed inside callback
+
+        if (dark != _dark_chrome) {
+            _dark_chrome = dark;
+            self.window.appearance = [NSAppearance appearanceNamed:(dark ? NSAppearanceNameDarkAqua : NSAppearanceNameAqua)];
+            if (_vev) _vev.material = dark ? NSVisualEffectMaterialHUDWindow : NSVisualEffectMaterialSidebar;
+        }
+
+        id<CAMetalDrawable> drawable = [_layer nextDrawable];
+        if (drawable) {
+            MTLClearColor clear = MTLClearColorMake(bg[0] * bg[3], bg[1] * bg[3], bg[2] * bg[3], bg[3]);
+            id<MTLCommandBuffer> cb = [g_queue commandBuffer];
+            encode_popout_frame(cb, drawable.texture, clear, _quad_buf, quad_count, logical_w, logical_h, sc);
+            [cb presentDrawable:drawable];
+            [cb commit];
+        }
+        if (want_anim) [self scheduleAnimTick];
+    }
+}
+
+@end
+
+@interface DiriPopoutWindowDelegate : NSObject <NSWindowDelegate> {
+@public
+    int32_t _win_id;
+}
+@end
+
+@implementation DiriPopoutWindowDelegate
+
+- (void)windowDidResize:(NSNotification *)n {
+    NSWindow *w = (NSWindow *)n.object;
+    position_traffic_lights(w);
+    int slot = popout_find_slot(_win_id);
+    if (slot >= 0 && g_popouts[slot].view) [g_popouts[slot].view requestFrame];
+}
+
+- (void)windowDidEndLiveResize:(NSNotification *)n {
+    position_traffic_lights((NSWindow *)n.object);
+}
+
+- (void)windowDidBecomeKey:(NSNotification *)n {
+    position_traffic_lights((NSWindow *)n.object);
+    int slot = popout_find_slot(_win_id);
+    if (slot >= 0 && g_popouts[slot].view) [g_popouts[slot].view requestFrame];
+}
+
+- (void)windowDidResignKey:(NSNotification *)n {
+    (void)n;
+    int slot = popout_find_slot(_win_id);
+    if (slot >= 0 && g_popouts[slot].view) [g_popouts[slot].view requestFrame];
+}
+
+- (void)windowDidChangeBackingProperties:(NSNotification *)n {
+    (void)n;
+    int slot = popout_find_slot(_win_id);
+    if (slot >= 0 && g_popouts[slot].view) [g_popouts[slot].view requestFrame];
+}
+
+- (void)windowWillClose:(NSNotification *)n {
+    (void)n;
+    int32_t wid = _win_id;
+    int slot = popout_find_slot(wid);
+    bool from_app = false;
+    if (slot >= 0) {
+        if (g_popouts[slot].view) {
+            from_app = g_popouts[slot].view->_closing_from_app;
+            g_popouts[slot].view->_win_id = 0;
+        }
+        g_popouts[slot].win_id = 0;
+        g_popouts[slot].window = nil;
+        g_popouts[slot].view = nil;
+        g_popouts[slot].delegate = nil;
+    }
+    if (!from_app && g_popout_close_fn && wid > 0) {
+        g_popout_close_fn(wid);
+        diri_os_request_render();
+    }
+}
+
+@end
+
+bool diri_os_supports_popout(void) {
+    return true;
+}
+
+void diri_os_popout_set_callbacks(DiriPopoutFrameFn frame_fn, DiriPopoutCloseFn close_fn) {
+    g_popout_frame_fn = frame_fn;
+    g_popout_close_fn = close_fn;
+}
+
+int32_t diri_os_popout_open(const char *title, int32_t width, int32_t height) {
+    if (!g_device || !g_queue || !g_pipeline) return -1;
+    int free_slot = -1;
+    for (int i = 0; i < POPOUT_MAX_WINDOWS; i++) {
+        if (g_popouts[i].win_id == 0) { free_slot = i; break; }
+    }
+    if (free_slot < 0) return -1;
+    int32_t wid = g_popout_next_id++;
+    if (width < 420) width = 820;
+    if (height < 320) height = 680;
+
+    @autoreleasepool {
+        NSWindowStyleMask mask = NSWindowStyleMaskTitled | NSWindowStyleMaskClosable |
+                                 NSWindowStyleMaskMiniaturizable | NSWindowStyleMaskResizable |
+                                 NSWindowStyleMaskFullSizeContentView;
+        NSWindow *win = [[NSWindow alloc] initWithContentRect:NSMakeRect(0, 0, width, height)
+                                                    styleMask:mask
+                                                      backing:NSBackingStoreBuffered
+                                                        defer:NO];
+        win.title = [NSString stringWithUTF8String:(title && title[0] ? title : "Diri")];
+        win.titlebarAppearsTransparent = YES;
+        win.titleVisibility = NSWindowTitleHidden;
+        win.opaque = NO;
+        win.backgroundColor = [NSColor colorWithSRGBRed:0.0 green:0.0 blue:0.0 alpha:0.0001];
+        win.minSize = NSMakeSize(420.0, 320.0);
+        win.releasedWhenClosed = NO;
+        win.appearance = [NSAppearance appearanceNamed:(g_dark_chrome ? NSAppearanceNameDarkAqua : NSAppearanceNameAqua)];
+
+        // Cascade cleanly offset from main window so the pop-out is immediately distinguishable.
+        if (g_main_window) {
+            NSRect mf = g_main_window.frame;
+            CGFloat off = 32.0 * (CGFloat)(free_slot + 1);
+            NSRect f = NSMakeRect(mf.origin.x + off, mf.origin.y + fmax(0.0, mf.size.height - (CGFloat)height - off), (CGFloat)width, (CGFloat)height);
+            DiriScreenRect clamped = clamp_frame_to_active_screens((DiriScreenRect){(float)f.origin.x, (float)f.origin.y, (float)f.size.width, (float)f.size.height});
+            [win setFrame:NSMakeRect(clamped.x, clamped.y, clamped.w, clamped.h) display:NO];
+        } else {
+            [win center];
+        }
+
+        NSRect bounds = win.contentLayoutRect;
+        if (bounds.size.width < 1 || bounds.size.height < 1) bounds = NSMakeRect(0, 0, width, height);
+        NSVisualEffectView *vev = [[NSVisualEffectView alloc] initWithFrame:bounds];
+        vev.blendingMode = NSVisualEffectBlendingModeBehindWindow;
+        vev.material = g_dark_chrome ? NSVisualEffectMaterialHUDWindow : NSVisualEffectMaterialSidebar;
+        vev.state = NSVisualEffectStateActive;
+        vev.emphasized = NO;
+        vev.autoresizingMask = NSViewWidthSizable | NSViewHeightSizable;
+        win.contentView = vev;
+
+        DiriPopoutView *view = [[DiriPopoutView alloc] initWithFrame:vev.bounds winId:wid vev:vev];
+        view.autoresizingMask = NSViewWidthSizable | NSViewHeightSizable;
+        [vev addSubview:view];
+
+        DiriPopoutWindowDelegate *del = [[DiriPopoutWindowDelegate alloc] init];
+        del->_win_id = wid;
+        win.delegate = del;
+
+        g_popouts[free_slot].win_id = wid;
+        g_popouts[free_slot].window = win;
+        g_popouts[free_slot].view = view;
+        g_popouts[free_slot].delegate = del;
+
+        [win makeKeyAndOrderFront:nil];
+        position_traffic_lights(win);
+        [win makeFirstResponder:view];
+        [view requestFrame];
+    }
+    return wid;
+}
+
+void diri_os_popout_close(int32_t win_id) {
+    int slot = popout_find_slot(win_id);
+    if (slot < 0) return;
+    NSWindow *win = g_popouts[slot].window;
+    if (g_popouts[slot].view) g_popouts[slot].view->_closing_from_app = true;
+    if (win) [win close];
+}
+
+void diri_os_popout_focus(int32_t win_id) {
+    int slot = popout_find_slot(win_id);
+    if (slot < 0) return;
+    NSWindow *win = g_popouts[slot].window;
+    DiriPopoutView *view = g_popouts[slot].view;
+    if (win) {
+        if (win.isMiniaturized) [win deminiaturize:nil];
+        [win makeKeyAndOrderFront:nil];
+        if (view) {
+            [win makeFirstResponder:view];
+            [view requestFrame];
+        }
+    }
+}
+
+void diri_os_popout_set_title(int32_t win_id, const char *title) {
+    int slot = popout_find_slot(win_id);
+    if (slot < 0 || !g_popouts[slot].window) return;
+    g_popouts[slot].window.title = [NSString stringWithUTF8String:(title && title[0] ? title : "Diri")];
+}
+
+void diri_os_popout_request_render(int32_t win_id) {
+    int slot = popout_find_slot(win_id);
+    if (slot < 0 || !g_popouts[slot].view) return;
+    [g_popouts[slot].view requestFrame];
+}
+
+void diri_os_popout_request_render_all(void) {
+    for (int i = 0; i < POPOUT_MAX_WINDOWS; i++) {
+        if (g_popouts[i].win_id > 0 && g_popouts[i].view) {
+            [g_popouts[i].view requestFrame];
+        }
+    }
+}
+
+void diri_os_popout_close_all(void) {
+    for (int i = 0; i < POPOUT_MAX_WINDOWS; i++) {
+        if (g_popouts[i].win_id > 0) {
+            diri_os_popout_close(g_popouts[i].win_id);
+        }
+    }
+}
+
+void diri_os_popout_begin_titlebar_drag(int32_t win_id) {
+    int slot = popout_find_slot(win_id);
+    if (slot >= 0 && g_popouts[slot].view) {
+        g_popouts[slot].view->_titlebar_drag_candidate = true;
+    }
 }
 
 #ifdef DIRI_WINDOW_BENCH

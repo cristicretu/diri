@@ -184,3 +184,15 @@ int32_t diri_os_zoom_image(const char *path, float *w, float *h) { (void)path; (
 // Animated images (whats_new.odin): Linux and Windows show the first frame.
 int32_t diri_os_image_frames(const char *path, float *delays, int32_t cap) { (void)path; (void)delays; (void)cap; return 1; }
 int32_t diri_os_image_show_frame(const char *path, int32_t idx) { (void)path; (void)idx; return 0; }
+
+// Pop-out thread windows: supported on macOS only; stubs hide the action cleanly elsewhere.
+bool diri_os_supports_popout(void) { return false; }
+void diri_os_popout_set_callbacks(DiriPopoutFrameFn frame_fn, DiriPopoutCloseFn close_fn) { (void)frame_fn; (void)close_fn; }
+int32_t diri_os_popout_open(const char *title, int32_t width, int32_t height) { (void)title; (void)width; (void)height; return -1; }
+void diri_os_popout_close(int32_t win_id) { (void)win_id; }
+void diri_os_popout_focus(int32_t win_id) { (void)win_id; }
+void diri_os_popout_set_title(int32_t win_id, const char *title) { (void)win_id; (void)title; }
+void diri_os_popout_request_render(int32_t win_id) { (void)win_id; }
+void diri_os_popout_request_render_all(void) {}
+void diri_os_popout_close_all(void) {}
+void diri_os_popout_begin_titlebar_drag(int32_t win_id) { (void)win_id; }

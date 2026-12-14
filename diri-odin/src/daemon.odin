@@ -1308,6 +1308,76 @@ daemon_handle_client_line :: proc(d: ^Daemon, client_fd: i32, line: string) {
 			daemon_broadcast_state(d)
 		}
 
+	case "create_thread_group":
+		name := strings.trim_space(json_obj_str(obj, "name", ""))
+		req_id := strings.trim_space(json_obj_str(obj, "id", ""))
+		init_tid := strings.trim_space(json_obj_str(obj, "thread_id", ""))
+		pinned := json_obj_bool(obj, "pinned", false)
+		if len(name) > 0 && len(d.state.thread_groups) < MAX_THREAD_GROUPS {
+			d.next_seq += 1
+			gid := len(req_id) > 0 ? req_id : fmt.tprintf("tg-%d-%d", diri_now_unix(), d.next_seq)
+			if store_thread_group_create(&d.state, gid, name, pinned, init_tid) >= 0 {
+				daemon_save_state(d)
+				daemon_broadcast_state(d)
+			}
+		}
+
+	case "add_to_thread_group":
+		gid := strings.trim_space(json_obj_str(obj, "group_id", ""))
+		tid := strings.trim_space(json_obj_str(obj, "thread_id", ""))
+		if store_thread_group_add_member(&d.state, gid, tid) {
+			daemon_save_state(d)
+			daemon_broadcast_state(d)
+		}
+
+	case "remove_from_thread_group":
+		gid := strings.trim_space(json_obj_str(obj, "group_id", ""))
+		tid := strings.trim_space(json_obj_str(obj, "thread_id", ""))
+		if store_thread_group_remove_member(&d.state, tid, gid) {
+			daemon_save_state(d)
+			daemon_broadcast_state(d)
+		}
+
+	case "rename_thread_group":
+		gid := strings.trim_space(json_obj_str(obj, "group_id", ""))
+		name := strings.trim_space(json_obj_str(obj, "name", ""))
+		if store_thread_group_rename(&d.state, gid, name) {
+			daemon_save_state(d)
+			daemon_broadcast_state(d)
+		}
+
+	case "set_thread_group_flags":
+		gid := strings.trim_space(json_obj_str(obj, "group_id", ""))
+		if gi := store_find_thread_group(&d.state, gid); gi >= 0 {
+			tg := &d.state.thread_groups[gi]
+			changed := false
+			if _, has_p := obj["pinned"]; has_p {
+				np := json_obj_bool(obj, "pinned", tg.pinned)
+				if np != tg.pinned {
+					tg.pinned = np
+					changed = true
+				}
+			}
+			if _, has_c := obj["collapsed"]; has_c {
+				nc := json_obj_bool(obj, "collapsed", tg.collapsed)
+				if nc != tg.collapsed {
+					tg.collapsed = nc
+					changed = true
+				}
+			}
+			if changed {
+				daemon_save_state(d)
+				daemon_broadcast_state(d)
+			}
+		}
+
+	case "delete_thread_group":
+		gid := strings.trim_space(json_obj_str(obj, "group_id", ""))
+		if store_thread_group_delete(&d.state, gid) {
+			daemon_save_state(d)
+			daemon_broadcast_state(d)
+		}
+
 	case "reorder_group":
 		from_idx := json_obj_int(obj, "from_idx", -1)
 		to_idx := json_obj_int(obj, "to_idx", -1)

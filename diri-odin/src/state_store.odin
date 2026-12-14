@@ -86,6 +86,24 @@ Store_Group :: struct {
 	perm_mode: Perm_Mode, // default for new chats in this project (approvals.odin)
 }
 
+MAX_THREAD_GROUPS :: 32
+
+Store_Thread_Group :: struct {
+	id:         string,
+	name:       string,
+	pinned:     bool,
+	collapsed:  bool,
+	thread_ids: [dynamic]string,
+}
+
+store_thread_group_destroy :: proc(tg: ^Store_Thread_Group) {
+	delete(tg.id)
+	delete(tg.name)
+	for tid in tg.thread_ids do delete(tid)
+	delete(tg.thread_ids)
+	tg^ = {}
+}
+
 Store_Message :: struct {
 	from_user:          bool,
 	model_id:           string,
@@ -264,6 +282,7 @@ Store_State :: struct {
 	prefs:             Store_Prefs,
 	groups:            [dynamic]Store_Group,
 	threads:           [dynamic]Store_Thread,
+	thread_groups:     [dynamic]Store_Thread_Group,
 	pending_approvals: [dynamic]Pending_Approval,
 	approval_rules:    [dynamic]Approval_Rule, // "Allow always" per project (approvals.odin)
 	perm_default:      Perm_Mode,              // Settings > New chats start in; Unset = PERM_MODE_DEFAULT (approvals.odin)
@@ -362,6 +381,10 @@ store_state_destroy :: proc(s: ^Store_State) {
 		store_thread_destroy(&t)
 	}
 	delete(s.threads)
+	for &tg in s.thread_groups {
+		store_thread_group_destroy(&tg)
+	}
+	delete(s.thread_groups)
 	for &pa in s.pending_approvals {
 		pending_approval_destroy(&pa)
 	}
@@ -390,6 +413,91 @@ store_find_thread :: proc(s: ^Store_State, thread_id: string) -> int {
 		if t.id == thread_id do return idx
 	}
 	return -1
+}
+
+store_find_thread_group :: proc(s: ^Store_State, group_id: string) -> int {
+	if len(group_id) == 0 do return -1
+	for &tg, idx in s.thread_groups {
+		if tg.id == group_id do return idx
+	}
+	return -1
+}
+
+store_thread_group_for_thread :: proc(s: ^Store_State, thread_id: string) -> int {
+	if len(thread_id) == 0 do return -1
+	for &tg, gi in s.thread_groups {
+		for tid in tg.thread_ids {
+			if tid == thread_id do return gi
+		}
+	}
+	return -1
+}
+
+store_thread_group_remove_member :: proc(s: ^Store_State, thread_id: string, group_id: string = "") -> bool {
+	if len(thread_id) == 0 do return false
+	changed := false
+	for &tg in s.thread_groups {
+		if len(group_id) > 0 && tg.id != group_id do continue
+		for i := 0; i < len(tg.thread_ids); {
+			if tg.thread_ids[i] == thread_id {
+				delete(tg.thread_ids[i])
+				ordered_remove(&tg.thread_ids, i)
+				changed = true
+			} else {
+				i += 1
+			}
+		}
+	}
+	return changed
+}
+
+store_thread_group_add_member :: proc(s: ^Store_State, group_id, thread_id: string) -> bool {
+	if len(group_id) == 0 || len(thread_id) == 0 do return false
+	gi := store_find_thread_group(s, group_id)
+	if gi < 0 do return false
+	// Check if already in this group
+	for tid in s.thread_groups[gi].thread_ids {
+		if tid == thread_id do return false
+	}
+	// A session belongs to at most one cross-project thread group at a time.
+	_ = store_thread_group_remove_member(s, thread_id)
+	append(&s.thread_groups[gi].thread_ids, strings.clone(thread_id))
+	return true
+}
+
+store_thread_group_create :: proc(s: ^Store_State, id, name: string, pinned := false, initial_thread_id := "") -> int {
+	trimmed := strings.trim_space(name)
+	if len(trimmed) == 0 || len(id) == 0 || len(s.thread_groups) >= MAX_THREAD_GROUPS do return -1
+	if existing := store_find_thread_group(s, id); existing >= 0 do return existing
+	tg := Store_Thread_Group{
+		id     = strings.clone(id),
+		name   = strings.clone(trimmed),
+		pinned = pinned,
+	}
+	append(&s.thread_groups, tg)
+	idx := len(s.thread_groups) - 1
+	if len(initial_thread_id) > 0 {
+		_ = store_thread_group_add_member(s, id, initial_thread_id)
+	}
+	return idx
+}
+
+store_thread_group_rename :: proc(s: ^Store_State, group_id, new_name: string) -> bool {
+	trimmed := strings.trim_space(new_name)
+	if len(trimmed) == 0 do return false
+	gi := store_find_thread_group(s, group_id)
+	if gi < 0 || s.thread_groups[gi].name == trimmed do return false
+	delete(s.thread_groups[gi].name)
+	s.thread_groups[gi].name = strings.clone(trimmed)
+	return true
+}
+
+store_thread_group_delete :: proc(s: ^Store_State, group_id: string) -> bool {
+	gi := store_find_thread_group(s, group_id)
+	if gi < 0 do return false
+	store_thread_group_destroy(&s.thread_groups[gi])
+	ordered_remove(&s.thread_groups, gi)
+	return true
 }
 
 // ── Isolated Storage Paths (~/.diri-odin/) ───────────────────────────────────
@@ -703,6 +811,25 @@ store_state_write_json :: proc(sb: ^strings.Builder, s: ^Store_State, include_ru
 		strings.write_byte(sb, '}')
 	}
 	strings.write_string(sb, "]")
+	if len(s.thread_groups) > 0 {
+		strings.write_string(sb, ",\"thread_groups\":[")
+		for &tg, tgi in s.thread_groups {
+			if tgi > 0 do strings.write_byte(sb, ',')
+			strings.write_string(sb, "{\"id\":")
+			json_write_str(sb, tg.id)
+			strings.write_string(sb, ",\"name\":")
+			json_write_str(sb, tg.name)
+			if tg.pinned do strings.write_string(sb, ",\"pinned\":true")
+			if tg.collapsed do strings.write_string(sb, ",\"collapsed\":true")
+			strings.write_string(sb, ",\"thread_ids\":[")
+			for tid, ti in tg.thread_ids {
+				if ti > 0 do strings.write_byte(sb, ',')
+				json_write_str(sb, tid)
+			}
+			strings.write_string(sb, "]}")
+		}
+		strings.write_byte(sb, ']')
+	}
 	if len(s.pending_approvals) > 0 {
 		strings.write_string(sb, ",\"pending_approvals\":[")
 		for &pa, pi in s.pending_approvals {
@@ -975,6 +1102,43 @@ store_state_parse_obj :: proc(root: json.Object, out: ^Store_State) -> bool {
 						}
 					}
 					append(&out.threads, th)
+				}
+			}
+		}
+	}
+
+	if tgv, ok := root["thread_groups"]; ok {
+		if tgarr, is_a := tgv.(json.Array); is_a {
+			for item in tgarr {
+				if len(out.thread_groups) >= MAX_THREAD_GROUPS do break
+				if tgo, is_o := item.(json.Object); is_o {
+					id := strings.trim_space(json_obj_str(tgo, "id", ""))
+					name := strings.trim_space(json_obj_str(tgo, "name", ""))
+					if len(id) == 0 || len(name) == 0 do continue
+					if store_find_thread_group(out, id) >= 0 do continue
+					tg := Store_Thread_Group{
+						id        = strings.clone(id),
+						name      = strings.clone(name),
+						pinned    = json_obj_bool(tgo, "pinned", false),
+						collapsed = json_obj_bool(tgo, "collapsed", false),
+					}
+					if tids_v, has_tids := tgo["thread_ids"]; has_tids {
+						if tids_a, is_ta := tids_v.(json.Array); is_ta {
+							for tv_item in tids_a {
+								if ts, is_ts := tv_item.(json.String); is_ts && len(ts) > 0 {
+									dup := false
+									for existing in tg.thread_ids {
+										if existing == ts {
+											dup = true
+											break
+										}
+									}
+									if !dup do append(&tg.thread_ids, strings.clone(ts))
+								}
+							}
+						}
+					}
+					append(&out.thread_groups, tg)
 				}
 			}
 		}

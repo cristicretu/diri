@@ -581,4 +581,32 @@ void diri_os_quit(void); /* asks the app to quit, as its menu does */
 int32_t diri_os_main_bundle(char *out_path, int32_t cap);
 bool    diri_os_other_copy(const char *bundle_id, const char *exe_name, int32_t action);
 
+/* Pop-out thread windows (macOS native NSWindow + CAMetalLayer; stubs in plat/plat_stubs.c). */
+typedef bool (*DiriPopoutFrameFn)(
+    int32_t win_id,
+    const DiriEvent *events,
+    int32_t event_count,
+    float width,
+    float height,
+    float dt,
+    DiriQuad *out_quads,
+    int32_t max_quads,
+    int32_t *out_quad_count,
+    float *out_bg_rgba,
+    bool *out_dark_chrome,
+    float *out_ime_rect
+);
+typedef void (*DiriPopoutCloseFn)(int32_t win_id);
+
+bool    diri_os_supports_popout(void);
+void    diri_os_popout_set_callbacks(DiriPopoutFrameFn frame_fn, DiriPopoutCloseFn close_fn);
+int32_t diri_os_popout_open(const char *title, int32_t width, int32_t height);
+void    diri_os_popout_close(int32_t win_id);
+void    diri_os_popout_focus(int32_t win_id);
+void    diri_os_popout_set_title(int32_t win_id, const char *title);
+void    diri_os_popout_request_render(int32_t win_id);
+void    diri_os_popout_request_render_all(void);
+void    diri_os_popout_close_all(void);
+void    diri_os_popout_begin_titlebar_drag(int32_t win_id);
+
 #endif
