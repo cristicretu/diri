@@ -5780,7 +5780,9 @@ app_frame :: proc "c" (
 						behavior_dismiss_top(&g_app.beh)
 					}
 				case ID_USAGE_POPOVER:
-					if g_app.usage_view.open_full_r.w > 0 && rect_contains(g_app.usage_view.open_full_r, ev.x, ev.y) {
+					if rect_contains(sg.usage_r, ev.x, ev.y) {
+						behavior_dismiss_top(&g_app.beh) // the trigger toggles the popover closed
+					} else if g_app.usage_view.open_full_r.w > 0 && rect_contains(g_app.usage_view.open_full_r, ev.x, ev.y) {
 						behavior_dismiss_top(&g_app.beh)
 						g_app.settings_tab = 2
 						set_g = compute_settings_geom(&g_app, width, height)
