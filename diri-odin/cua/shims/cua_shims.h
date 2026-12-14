@@ -229,6 +229,17 @@ int32_t cua_hal_capture_window_ocr_region(
     CuaRawNode *out,
     int32_t cap
 );
+int32_t cua_hal_capture_window_ocr_region_fast(
+    uint32_t window_id,
+    int32_t max_w,
+    int32_t max_h,
+    float crop_x,
+    float crop_y,
+    float crop_w,
+    float crop_h,
+    CuaRawNode *out,
+    int32_t cap
+);
 // Asynchronously warms the Vision ANE model once per process (zero-blocking).
 void cua_hal_warm_ocr_async(void);
 
@@ -243,6 +254,25 @@ int32_t cua_hal_capture_window_jpeg(
     int32_t *out_w,
     int32_t *out_h
 );
+// Captures a cropped region of `window_id` (optionally auto-trimming uniform Device Hub canvas margins
+// around a mirrored phone bezel) as JPEG, remapping `som_boxes` from full-window 0..1 into crop space.
+int32_t cua_hal_capture_window_jpeg_region(
+    uint32_t window_id,
+    int32_t max_dim,
+    int32_t quality,
+    float crop_x,
+    float crop_y,
+    float crop_w,
+    float crop_h,
+    bool trim_canvas,
+    const CuaSomBox *som_boxes,
+    int32_t som_count,
+    uint8_t **out_bytes,
+    int32_t *out_w,
+    int32_t *out_h
+);
+// Returns the last auto-detected tight phone bezel rectangle (0..1 full-window coords) for `window_id`.
+bool cua_hal_get_mirror_phone_rect(uint32_t window_id, float *out_x, float *out_y, float *out_w, float *out_h);
 void cua_hal_free_bytes(uint8_t *ptr);
 
 // Reads UTF-8 plain text and optional HTML from the macOS pasteboard. Caller frees non-NULL buffers with cua_hal_free_bytes.

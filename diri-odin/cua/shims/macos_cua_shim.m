@@ -2285,6 +2285,52 @@ int32_t cua_encode_cgimage_jpeg(
     }
 }
 
+typedef struct {
+    uint32_t wid;
+    float    x, y, w, h;
+} CuaPhoneRectSlot;
+
+static pthread_mutex_t g_phone_rect_mu = PTHREAD_MUTEX_INITIALIZER;
+static CuaPhoneRectSlot g_phone_rect_cache[8];
+
+static void cua_phone_rect_put(uint32_t wid, float x, float y, float w, float h) {
+    if (wid == 0 || w < 0.08f || h < 0.15f) return;
+    pthread_mutex_lock(&g_phone_rect_mu);
+    int slot = 0;
+    for (int i = 0; i < 8; i++) {
+        if (g_phone_rect_cache[i].wid == wid || g_phone_rect_cache[i].wid == 0) {
+            slot = i;
+            break;
+        }
+    }
+    g_phone_rect_cache[slot].wid = wid;
+    g_phone_rect_cache[slot].x = x;
+    g_phone_rect_cache[slot].y = y;
+    g_phone_rect_cache[slot].w = w;
+    g_phone_rect_cache[slot].h = h;
+    pthread_mutex_unlock(&g_phone_rect_mu);
+}
+
+bool cua_hal_get_mirror_phone_rect(uint32_t window_id, float *out_x, float *out_y, float *out_w, float *out_h) {
+    if (window_id == 0) return false;
+    bool ok = false;
+    pthread_mutex_lock(&g_phone_rect_mu);
+    for (int i = 0; i < 8; i++) {
+        if (g_phone_rect_cache[i].wid == window_id && g_phone_rect_cache[i].w > 0.08f && g_phone_rect_cache[i].h > 0.15f) {
+            if (out_x) *out_x = g_phone_rect_cache[i].x;
+            if (out_y) *out_y = g_phone_rect_cache[i].y;
+            if (out_w) *out_w = g_phone_rect_cache[i].w;
+            if (out_h) *out_h = g_phone_rect_cache[i].h;
+            ok = true;
+            break;
+        }
+    }
+    pthread_mutex_unlock(&g_phone_rect_mu);
+    return ok;
+}
+
+static bool cua_find_uniform_canvas_content_rect(CGImageRef img, CGRect *out_rect);
+
 int32_t cua_hal_capture_window_jpeg(
     uint32_t window_id,
     int32_t max_dim,
@@ -2301,6 +2347,106 @@ int32_t cua_hal_capture_window_jpeg(
     int32_t n = cua_encode_cgimage_jpeg(img, dim, quality, som_boxes, som_count, out_bytes, out_w, out_h);
     CGImageRelease(img);
     return n;
+}
+
+int32_t cua_hal_capture_window_jpeg_region(
+    uint32_t window_id,
+    int32_t max_dim,
+    int32_t quality,
+    float crop_x,
+    float crop_y,
+    float crop_w,
+    float crop_h,
+    bool trim_canvas,
+    const CuaSomBox *som_boxes,
+    int32_t som_count,
+    uint8_t **out_bytes,
+    int32_t *out_w,
+    int32_t *out_h
+) {
+    int32_t dim = (max_dim > 64) ? max_dim : 1280;
+    CGImageRef img = cua_capture_window_cgimage(window_id, 2200, 2000);
+    if (!img) return 0;
+    @autoreleasepool {
+        float cx = fmaxf(0.0f, fminf(0.95f, crop_x));
+        float cy = fmaxf(0.0f, fminf(0.95f, crop_y));
+        float cw = (crop_w > 0.05f) ? fminf(crop_w, 1.0f - cx) : (1.0f - cx);
+        float ch = (crop_h > 0.05f) ? fminf(crop_h, 1.0f - cy) : (1.0f - cy);
+
+        CGImageRef work_img = img;
+        CGImageRef owned_crop = NULL;
+        CGImageRef owned_trim = NULL;
+        size_t full_w = CGImageGetWidth(img);
+        size_t full_h = CGImageGetHeight(img);
+        bool do_crop = (cx > 0.001f || cy > 0.001f || cw < 0.999f || ch < 0.999f);
+        if (do_crop && full_w > 32 && full_h > 32) {
+            CGRect r = CGRectMake(
+                floor((double)full_w * cx),
+                floor((double)full_h * cy),
+                fmax(16.0, floor((double)full_w * cw)),
+                fmax(16.0, floor((double)full_h * ch))
+            );
+            owned_crop = CGImageCreateWithImageInRect(img, r);
+            if (owned_crop) {
+                work_img = owned_crop;
+                cx = (float)(r.origin.x / (double)full_w);
+                cy = (float)(r.origin.y / (double)full_h);
+                cw = (float)(r.size.width / (double)full_w);
+                ch = (float)(r.size.height / (double)full_h);
+            } else {
+                cx = 0.0f; cy = 0.0f; cw = 1.0f; ch = 1.0f;
+            }
+        } else {
+            cx = 0.0f; cy = 0.0f; cw = 1.0f; ch = 1.0f;
+        }
+
+        if (trim_canvas) {
+            CGRect trim_r = CGRectZero;
+            if (cua_find_uniform_canvas_content_rect(work_img, &trim_r)) {
+                size_t ww = CGImageGetWidth(work_img);
+                size_t wh = CGImageGetHeight(work_img);
+                owned_trim = CGImageCreateWithImageInRect(work_img, trim_r);
+                if (owned_trim && ww > 0 && wh > 0) {
+                    cx = cx + (float)(trim_r.origin.x / (double)ww) * cw;
+                    cy = cy + (float)(trim_r.origin.y / (double)wh) * ch;
+                    cw = (float)(trim_r.size.width / (double)ww) * cw;
+                    ch = (float)(trim_r.size.height / (double)wh) * ch;
+                    work_img = owned_trim;
+                    cua_phone_rect_put(window_id, cx, cy, cw, ch);
+                }
+            }
+        }
+
+        // Remap Set-of-Marks boxes from full-window 0..1 coordinates into the cropped phone frame.
+        CuaSomBox remapped[128];
+        int32_t rcount = 0;
+        if (som_boxes && som_count > 0 && cw > 0.01f && ch > 0.01f) {
+            for (int32_t i = 0; i < som_count && rcount < 128; i++) {
+                CuaSomBox b = som_boxes[i];
+                float bx = (b.x - cx) / cw;
+                float by = (b.y - cy) / ch;
+                float bw = b.w / cw;
+                float bh = b.h / ch;
+                if (bx + bw <= 0.0f || by + bh <= 0.0f || bx >= 1.0f || by >= 1.0f) continue;
+                remapped[rcount].x = fmaxf(0.0f, bx);
+                remapped[rcount].y = fmaxf(0.0f, by);
+                remapped[rcount].w = fminf(1.0f - remapped[rcount].x, bw);
+                remapped[rcount].h = fminf(1.0f - remapped[rcount].y, bh);
+                remapped[rcount].ref = b.ref;
+                rcount++;
+            }
+        }
+
+        int32_t n = cua_encode_cgimage_jpeg(
+            work_img, dim, quality,
+            rcount > 0 ? remapped : NULL, rcount,
+            out_bytes, out_w, out_h
+        );
+        if (owned_trim) CGImageRelease(owned_trim);
+        if (owned_crop) CGImageRelease(owned_crop);
+        CGImageRelease(img);
+        return n;
+    }
 }
 
 void cua_hal_free_bytes(uint8_t *ptr) {
@@ -2446,12 +2592,14 @@ static bool cua_find_uniform_canvas_content_rect(CGImageRef img, CGRect *out_rec
     return true;
 }
 
-static int32_t cua_ocr_cgimage_region(
+static int32_t cua_ocr_cgimage_region_ex(
+    uint32_t window_id,
     CGImageRef img,
     float crop_x,
     float crop_y,
     float crop_w,
     float crop_h,
+    bool fast_level,
     CuaRawNode *out,
     int32_t cap
 ) {
@@ -2502,6 +2650,7 @@ static int32_t cua_ocr_cgimage_region(
                 cw = (float)(trim_r.size.width / (double)ww) * cw;
                 ch = (float)(trim_r.size.height / (double)wh) * ch;
                 work_img = owned_trim;
+                if (window_id != 0) cua_phone_rect_put(window_id, cx, cy, cw, ch);
             }
         }
 
@@ -2531,7 +2680,7 @@ static int32_t cua_ocr_cgimage_region(
         // disabling language correction/auto-detect + pruning tiny (<1.1% height) background
         // video watermarks + reusing one shared VNSession keeps Vision ANE fast & sharp.
         size_t pixels = CGImageGetWidth(work_img) * CGImageGetHeight(work_img);
-        req.recognitionLevel = (pixels <= 1400 * 1400) ? VNRequestTextRecognitionLevelAccurate : VNRequestTextRecognitionLevelFast;
+        req.recognitionLevel = (fast_level || pixels > 1400 * 1400) ? VNRequestTextRecognitionLevelFast : VNRequestTextRecognitionLevelAccurate;
         req.usesLanguageCorrection = NO;
         req.automaticallyDetectsLanguage = NO;
         req.minimumTextHeight = 0.011f;
@@ -2556,7 +2705,7 @@ static int32_t cua_ocr_cgimage_region(
 }
 
 int32_t cua_ocr_cgimage(CGImageRef img, CuaRawNode *out, int32_t cap) {
-    return cua_ocr_cgimage_region(img, 0.0f, 0.0f, 1.0f, 1.0f, out, cap);
+    return cua_ocr_cgimage_region_ex(0, img, 0.0f, 0.0f, 1.0f, 1.0f, false, out, cap);
 }
 
 int32_t cua_hal_capture_window_ocr_region(
@@ -2573,7 +2722,26 @@ int32_t cua_hal_capture_window_ocr_region(
     if (!out || cap <= 0 || window_id == 0) return 0;
     CGImageRef captured = cua_capture_window_cgimage(window_id, max_w, max_h);
     if (!captured) return 0;
-    int32_t count = cua_ocr_cgimage_region(captured, crop_x, crop_y, crop_w, crop_h, out, cap);
+    int32_t count = cua_ocr_cgimage_region_ex(window_id, captured, crop_x, crop_y, crop_w, crop_h, false, out, cap);
+    CGImageRelease(captured);
+    return count;
+}
+
+int32_t cua_hal_capture_window_ocr_region_fast(
+    uint32_t window_id,
+    int32_t max_w,
+    int32_t max_h,
+    float crop_x,
+    float crop_y,
+    float crop_w,
+    float crop_h,
+    CuaRawNode *out,
+    int32_t cap
+) {
+    if (!out || cap <= 0 || window_id == 0) return 0;
+    CGImageRef captured = cua_capture_window_cgimage(window_id, max_w, max_h);
+    if (!captured) return 0;
+    int32_t count = cua_ocr_cgimage_region_ex(window_id, captured, crop_x, crop_y, crop_w, crop_h, true, out, cap);
     CGImageRelease(captured);
     return count;
 }
@@ -3009,6 +3177,129 @@ static void flush_unicode_chunk(int32_t pid, const UniChar *chunk, NSUInteger *c
     *chunk_n = 0;
 }
 
+// Types Spanish/French/German/Portuguese/Italian/Nordic accented letters and symbols on
+// mirrored iOS hardware keyboards via Apple US Option dead-keys (Option+e/n/`/i/u + base letter)
+// or direct Option combos (¡ ¿ ç ß € £ « » ø å æ œ), falling back to diacritic-folded ASCII for
+// other Latin letters (e.g. ă→a, ș→s, ț→t, ł→l) so multilingual DMs never drop letters.
+static bool cua_post_mirror_multilingual_char(int32_t pid, unichar ch) {
+    // 1. Direct Option(+Shift) combos (dead_kc == 0xFFFF means single Option combo)
+    uint16_t direct_kc = 0xFFFF;
+    uint32_t direct_mods = 4; // Option
+    switch (ch) {
+        case 0x00A1: direct_kc = 18; direct_mods = 4; break; // ¡ Option+1
+        case 0x00BF: direct_kc = 44; direct_mods = 5; break; // ¿ Option+Shift+/
+        case 0x00E7: direct_kc = 8;  direct_mods = 4; break; // ç Option+c
+        case 0x00C7: direct_kc = 8;  direct_mods = 5; break; // Ç Option+Shift+c
+        case 0x00DF: direct_kc = 1;  direct_mods = 4; break; // ß Option+s
+        case 0x20AC: direct_kc = 19; direct_mods = 5; break; // € Option+Shift+2
+        case 0x00A3: direct_kc = 20; direct_mods = 4; break; // £ Option+3
+        case 0x00A5: direct_kc = 16; direct_mods = 4; break; // ¥ Option+y
+        case 0x00AB: direct_kc = 42; direct_mods = 4; break; // « Option+backslash
+        case 0x00BB: direct_kc = 42; direct_mods = 5; break; // » Option+Shift+backslash
+        case 0x00F8: direct_kc = 31; direct_mods = 4; break; // ø Option+o
+        case 0x00D8: direct_kc = 31; direct_mods = 5; break; // Ø Option+Shift+o
+        case 0x00E5: direct_kc = 0;  direct_mods = 4; break; // å Option+a
+        case 0x00C5: direct_kc = 0;  direct_mods = 5; break; // Å Option+Shift+a
+        case 0x00E6: direct_kc = 39; direct_mods = 4; break; // æ Option+'
+        case 0x00C6: direct_kc = 39; direct_mods = 5; break; // Æ Option+Shift+'
+        case 0x0153: direct_kc = 12; direct_mods = 4; break; // œ Option+q
+        case 0x0152: direct_kc = 12; direct_mods = 5; break; // Œ Option+Shift+q
+        default: break;
+    }
+    if (direct_kc != 0xFFFF) {
+        cua_hal_post_key_internal(pid, direct_kc, direct_mods, true);
+        usleep(4000);
+        return true;
+    }
+
+    // 2. Apple US Option dead-keys: Acute(e=14), Grave(`=50), Tilde(n=45), Circumflex(i=34), Umlaut(u=32)
+    uint16_t dead_kc = 0xFFFF;
+    unichar base_ch = 0;
+    switch (ch) {
+        // Acute: Option+e
+        case 0x00E1: dead_kc = 14; base_ch = 'a'; break; // á
+        case 0x00C1: dead_kc = 14; base_ch = 'A'; break; // Á
+        case 0x00E9: dead_kc = 14; base_ch = 'e'; break; // é
+        case 0x00C9: dead_kc = 14; base_ch = 'E'; break; // É
+        case 0x00ED: dead_kc = 14; base_ch = 'i'; break; // í
+        case 0x00CD: dead_kc = 14; base_ch = 'I'; break; // Í
+        case 0x00F3: dead_kc = 14; base_ch = 'o'; break; // ó
+        case 0x00D3: dead_kc = 14; base_ch = 'O'; break; // Ó
+        case 0x00FA: dead_kc = 14; base_ch = 'u'; break; // ú
+        case 0x00DA: dead_kc = 14; base_ch = 'U'; break; // Ú
+        // Grave: Option+`
+        case 0x00E0: dead_kc = 50; base_ch = 'a'; break; // à
+        case 0x00C0: dead_kc = 50; base_ch = 'A'; break; // À
+        case 0x00E8: dead_kc = 50; base_ch = 'e'; break; // è
+        case 0x00C8: dead_kc = 50; base_ch = 'E'; break; // È
+        case 0x00EC: dead_kc = 50; base_ch = 'i'; break; // ì
+        case 0x00CC: dead_kc = 50; base_ch = 'I'; break; // Ì
+        case 0x00F2: dead_kc = 50; base_ch = 'o'; break; // ò
+        case 0x00D2: dead_kc = 50; base_ch = 'O'; break; // Ò
+        case 0x00F9: dead_kc = 50; base_ch = 'u'; break; // ù
+        case 0x00D9: dead_kc = 50; base_ch = 'U'; break; // Ù
+        // Tilde: Option+n
+        case 0x00F1: dead_kc = 45; base_ch = 'n'; break; // ñ
+        case 0x00D1: dead_kc = 45; base_ch = 'N'; break; // Ñ
+        case 0x00E3: dead_kc = 45; base_ch = 'a'; break; // ã
+        case 0x00C3: dead_kc = 45; base_ch = 'A'; break; // Ã
+        case 0x00F5: dead_kc = 45; base_ch = 'o'; break; // õ
+        case 0x00D5: dead_kc = 45; base_ch = 'O'; break; // Õ
+        // Circumflex: Option+i
+        case 0x00E2: dead_kc = 34; base_ch = 'a'; break; // â
+        case 0x00C2: dead_kc = 34; base_ch = 'A'; break; // Â
+        case 0x00EA: dead_kc = 34; base_ch = 'e'; break; // ê
+        case 0x00CA: dead_kc = 34; base_ch = 'E'; break; // Ê
+        case 0x00EE: dead_kc = 34; base_ch = 'i'; break; // î
+        case 0x00CE: dead_kc = 34; base_ch = 'I'; break; // Î
+        case 0x00F4: dead_kc = 34; base_ch = 'o'; break; // ô
+        case 0x00D4: dead_kc = 34; base_ch = 'O'; break; // Ô
+        case 0x00FB: dead_kc = 34; base_ch = 'u'; break; // û
+        case 0x00DB: dead_kc = 34; base_ch = 'U'; break; // Û
+        // Umlaut / Diaeresis: Option+u
+        case 0x00E4: dead_kc = 32; base_ch = 'a'; break; // ä
+        case 0x00C4: dead_kc = 32; base_ch = 'A'; break; // Ä
+        case 0x00EB: dead_kc = 32; base_ch = 'e'; break; // ë
+        case 0x00CB: dead_kc = 32; base_ch = 'E'; break; // Ë
+        case 0x00EF: dead_kc = 32; base_ch = 'i'; break; // ï
+        case 0x00CF: dead_kc = 32; base_ch = 'I'; break; // Ï
+        case 0x00F6: dead_kc = 32; base_ch = 'o'; break; // ö
+        case 0x00D6: dead_kc = 32; base_ch = 'O'; break; // Ö
+        case 0x00FC: dead_kc = 32; base_ch = 'u'; break; // ü
+        case 0x00DC: dead_kc = 32; base_ch = 'U'; break; // Ü
+        case 0x00FF: dead_kc = 32; base_ch = 'y'; break; // ÿ
+        default: break;
+    }
+    if (dead_kc != 0xFFFF && base_ch != 0) {
+        uint16_t bkc = 0; bool bsh = false;
+        if (lookup_us_keycode_for_char(base_ch, &bkc, &bsh)) {
+            cua_hal_post_key_internal(pid, dead_kc, 4 /* Option */, true);
+            usleep(4500);
+            cua_hal_post_key_internal(pid, bkc, bsh ? 1 : 0, true);
+            usleep(3500);
+            return true;
+        }
+    }
+
+    // 3. Fallback for other Latin diacritics without US Option dead-keys (e.g. ă→a, ș→s, ț→t, ł→l):
+    // fold diacritics to ASCII base letter so words stay legible instead of dropping characters.
+    NSString *one = [NSString stringWithCharacters:&ch length:1];
+    NSString *folded = [one stringByFoldingWithOptions:NSDiacriticInsensitiveSearch locale:[NSLocale localeWithLocaleIdentifier:@"en_US"]];
+    if (folded.length == 1) {
+        unichar fc = [folded characterAtIndex:0];
+        if (fc == 0x0142) fc = 'l'; // ł
+        else if (fc == 0x0141) fc = 'L'; // Ł
+        else if (fc == 0x0131) fc = 'i'; // ı
+        uint16_t fkc = 0; bool fsh = false;
+        if (lookup_us_keycode_for_char(fc, &fkc, &fsh)) {
+            cua_hal_post_key_internal(pid, fkc, fsh ? 1 : 0, true);
+            usleep(3000);
+            return true;
+        }
+    }
+    return false;
+}
+
 // Batched Unicode typing (up to 16 UTF-16 units/event) OR physical US keycode synthesis
 // (required for iPhone Mirroring com.apple.ScreenContinuity & Screen Sharing / iOS Simulator).
 bool cua_hal_post_text_ex(
@@ -3132,9 +3423,19 @@ bool cua_hal_post_text_ex(
                         shift_held = false;
                         usleep(1000);
                     }
-                    // On Device Hub / iPhone Mirroring, keycode=0 is kVK_ANSI_A (types literal 'a'
-                    // and ignores Unicode payloads), so never post keycode=0 to mirror HID.
-                    if (is_mirror) continue;
+                    // On Device Hub / iPhone Mirroring, synthesize accented European letters/symbols
+                    // via Apple hardware Option dead-keys (á é í ó ú ñ ¿ ¡ ç ß ö ü ...) or Latin fold;
+                    // never post keycode=0 (which iOS HID translates as literal 'a').
+                    if (is_mirror) {
+                        if (cua_post_mirror_multilingual_char(pid, ch)) {
+                            burst_chars += 2;
+                            if (burst_chars >= 20) {
+                                burst_chars = 0;
+                                usleep(24 * 1000);
+                            }
+                        }
+                        continue;
+                    }
                     // Non-ASCII fallback for macOS desktop apps: Unicode event.
                     UniChar u = ch;
                     CGEventRef down = CGEventCreateKeyboardEvent(NULL, 0, true);
@@ -3153,6 +3454,12 @@ bool cua_hal_post_text_ex(
             }
             if (shift_held) {
                 cua_post_modifier_flags_changed(pid, 56 /* kVK_Shift */, 0, false, true);
+            }
+            // Give Device Hub / mirrored iOS a brief tail drain so the final characters
+            // (especially multi-key Option dead-key accents) land on screen before any
+            // immediate post-action OCR diff or inline screenshot runs.
+            if (is_mirror && len > 0) {
+                usleep(len > 40 ? 120 * 1000 : 40 * 1000);
             }
             copy_lit(method_out, method_cap, "skylight_text_physical");
             return true;

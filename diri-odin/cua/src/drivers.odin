@@ -146,8 +146,11 @@ foreign cua_shims {
 
 	cua_hal_capture_window_ocr        :: proc(window_id: u32, max_w, max_h: i32, out: ^Cua_Raw_Node, cap: i32) -> i32 ---
 	cua_hal_capture_window_ocr_region :: proc(window_id: u32, max_w, max_h: i32, crop_x, crop_y, crop_w, crop_h: f32, out: ^Cua_Raw_Node, cap: i32) -> i32 ---
+	cua_hal_capture_window_ocr_region_fast :: proc(window_id: u32, max_w, max_h: i32, crop_x, crop_y, crop_w, crop_h: f32, out: ^Cua_Raw_Node, cap: i32) -> i32 ---
 	cua_hal_warm_ocr_async            :: proc() ---
 	cua_hal_capture_window_jpeg    :: proc(window_id: u32, max_dim, quality: i32, som_boxes: [^]Cua_Som_Box, som_count: i32, out_bytes: ^[^]u8, out_w, out_h: ^i32) -> i32 ---
+	cua_hal_capture_window_jpeg_region :: proc(window_id: u32, max_dim, quality: i32, crop_x, crop_y, crop_w, crop_h: f32, trim_canvas: bool, som_boxes: [^]Cua_Som_Box, som_count: i32, out_bytes: ^[^]u8, out_w, out_h: ^i32) -> i32 ---
+	cua_hal_get_mirror_phone_rect  :: proc(window_id: u32, out_x, out_y, out_w, out_h: ^f32) -> bool ---
 	cua_hal_free_bytes             :: proc(ptr: [^]u8) ---
 	cua_hal_clipboard_read         :: proc(out_text: ^[^]u8, out_html: ^[^]u8, out_html_len: ^i32) -> i32 ---
 	cua_hal_clipboard_write        :: proc(utf8_text: cstring) -> bool ---
@@ -572,7 +575,14 @@ registry_capture_screenshot :: proc(
 				}
 			}
 		}
-		n = cua_hal_capture_window_jpeg(info.window_id, i32(max_dim), 68, som_n > 0 ? &som_boxes[0] : nil, som_n, &raw_ptr, &w, &h)
+		if info.kind == .Iphone_Mirror {
+			// Crop Device Hub / iPhone Mirroring screenshots tightly to the phone bezel (stripping
+			// sidebar + dark canvas padding) for sharper creator profile/post inspection in fewer tokens.
+			cx, cy, cw, ch, _ := iphone_mirror_resolve_layout(info, .Tree, context.temp_allocator)
+			n = cua_hal_capture_window_jpeg_region(info.window_id, i32(max_dim), 72, cx, cy, cw, ch, true, som_n > 0 ? &som_boxes[0] : nil, som_n, &raw_ptr, &w, &h)
+		} else {
+			n = cua_hal_capture_window_jpeg(info.window_id, i32(max_dim), 68, som_n > 0 ? &som_boxes[0] : nil, som_n, &raw_ptr, &w, &h)
+		}
 	} else {
 		return "", "", "screenshot is not supported for this surface"
 	}
@@ -786,6 +796,8 @@ registry_exec_action :: proc(
 			tx, ty = rect_center(n.bounds)
 			trect = n.bounds
 			mlabel = n.label
+		} else if info.kind == .Iphone_Mirror && a.phone_coords {
+			tx, ty = iphone_mirror_map_phone_point(info, a.x, a.y)
 		} else {
 			tx, ty = a.x, a.y
 		}
@@ -842,6 +854,33 @@ registry_exec_action :: proc(
 		}
 	case Act_Scroll_To:
 		mkind = .Scroll
+		if info.kind == .Iphone_Mirror && len(a.name) > 0 {
+			// Auto-scroll mirrored iPhone lists (e.g. TikTok Usuarios) until `name` (or | alternatives)
+			// appears in OCR so 50-creator skill batches work smoothly across scrolled pages.
+			if snap != nil {
+				if _, ok_now := snapshot_find_semantic(snap, "", a.name, 0); ok_now {
+					return true, ""
+				}
+			}
+			cx, cy, cw, ch, _ := iphone_mirror_resolve_layout(info, .Tree, context.temp_allocator)
+			max_tries := a.max_scrolls > 0 ? min(a.max_scrolls, 12) : 5
+			for _ in 0 ..< max_tries {
+				x0, y0, x1, y1 := iphone_mirror_scroll_coords(snap, info.app_or_url, nil, 0, 0, 0, 420)
+				_ = cua_hal_post_swipe(info.pid, info.window_id, x0, y0, x1, y1, 130)
+				time.sleep(260 * time.Millisecond)
+				ocr_buf: [MAX_NODES]Cua_Raw_Node
+				ocr_cnt := cua_hal_capture_window_ocr_region_fast(info.window_id, 2200, 2000, cx, cy, cw, ch, &ocr_buf[0], MAX_NODES)
+				if ocr_cnt > 0 {
+					tmp_snap: Ui_Snapshot
+					tmp_snap.nodes = raw_nodes_to_ui(ocr_buf[:ocr_cnt], context.temp_allocator)
+					if _, found_n := snapshot_find_semantic(&tmp_snap, "", a.name, 0); found_n {
+						_, _ = registry_observe(reg, sm, sess.surface_id, sess.agent_id, .Tree, MAX_NODES, context.temp_allocator)
+						return true, ""
+					}
+				}
+			}
+			return false, fmt.tprintf("%q not found after %d scrolls", a.name, max_tries)
+		}
 		if a.ref > 0 {
 			if n, nok := snapshot_find_ref(snap, a.ref); nok {
 				target_node = n
@@ -853,7 +892,14 @@ registry_exec_action :: proc(
 		}
 	case Act_Swipe:
 		mkind = .Swipe
-		tx, ty = a.x1, a.y1
+		sa := a
+		if info.kind == .Iphone_Mirror && sa.phone_coords {
+			sa.x0, sa.y0 = iphone_mirror_map_phone_point(info, sa.x0, sa.y0)
+			sa.x1, sa.y1 = iphone_mirror_map_phone_point(info, sa.x1, sa.y1)
+			sa.phone_coords = false
+			resolved_act = sa
+		}
+		tx, ty = sa.x1, sa.y1
 	case Act_Drag:
 		mkind = .Drag
 		da := a
@@ -892,6 +938,32 @@ registry_exec_action :: proc(
 			alts := strings.split(a.text, "|", context.temp_allocator)
 			limit := a.timeout_ms > 80 ? int(a.timeout_ms) : 5000
 			start := time.tick_now()
+			if info.kind == .Iphone_Mirror {
+				// Fast Vision OCR polling (~25-35ms/poll) until matched, then commit one crisp Accurate snapshot.
+				cx, cy, cw, ch, _ := iphone_mirror_resolve_layout(info, .Tree, context.temp_allocator)
+				for int(time.duration_milliseconds(time.tick_since(start))) < limit {
+					ocr_buf: [MAX_NODES]Cua_Raw_Node
+					ocr_cnt := cua_hal_capture_window_ocr_region_fast(info.window_id, 2200, 2000, cx, cy, cw, ch, &ocr_buf[0], MAX_NODES)
+					matched := false
+					for i in 0 ..< int(ocr_cnt) {
+						low_lbl := strings.to_lower(cstr_buf_to_string(ocr_buf[i].label[:]), context.temp_allocator)
+						for alt in alts {
+							w := strings.to_lower(strings.trim_space(alt), context.temp_allocator)
+							if len(w) > 0 && strings.contains(low_lbl, w) {
+								matched = true
+								break
+							}
+						}
+						if matched do break
+					}
+					if matched {
+						_, _ = registry_observe(reg, sm, sess.surface_id, sess.agent_id, .Tree, MAX_NODES, context.temp_allocator)
+						return true, ""
+					}
+					time.sleep(50 * time.Millisecond)
+				}
+				return false, fmt.tprintf("%q did not appear within %d ms", a.text, limit)
+			}
 			for int(time.duration_milliseconds(time.tick_since(start))) < limit {
 				txt, oerr := registry_observe(reg, sm, sess.surface_id, sess.agent_id, .Tree, MAX_NODES, context.temp_allocator)
 				if len(oerr) == 0 {
@@ -1101,6 +1173,18 @@ iphone_mirror_resolve_layout :: proc(
 		}
 	}
 	return cx, cy, cw, ch, kept
+}
+
+// Maps phone-relative 0..1 coordinates (px, py) into full Device Hub / iPhone Mirroring window
+// coordinates using the cached tight phone bezel rect so unlabeled icon taps survive zoom & resize.
+iphone_mirror_map_phone_point :: proc(info: Surface_Info, px, py: f32) -> (wx, wy: f32) {
+	rx, ry, rw, rh: f32
+	if !cua_hal_get_mirror_phone_rect(info.window_id, &rx, &ry, &rw, &rh) {
+		cx, cy, cw, ch, _ := iphone_mirror_resolve_layout(info, .Tree, context.temp_allocator)
+		rx, ry, rw, rh = cx, cy, cw, ch
+	}
+	return clamp(rx + clamp(px, f32(0.0), f32(1.0)) * rw, f32(0.01), f32(0.99)),
+	       clamp(ry + clamp(py, f32(0.0), f32(1.0)) * rh, f32(0.01), f32(0.99))
 }
 
 // Extracts the mirrored phone canvas crop rectangle (stripping Device Hub's sidebar and

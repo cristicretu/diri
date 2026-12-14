@@ -427,3 +427,47 @@ test_self_healing_semantic_match :: proc(t: ^testing.T) {
 	n2, ok2 := snapshot_find_semantic(&snap, "button", "Create Issue", 0)
 	testing.expect(t, ok2 && n2 != nil && n2.ref == 2, "Create Issue should self-heal to Submit Issue")
 }
+
+@(test)
+test_skills_optional_step_and_phone_coords :: proc(t: ^testing.T) {
+	reg: Surface_Registry
+	sm: Session_Manager
+	eng: Skill_Engine
+	ctx, root := skills_test_setup("optional_phone", &reg, &sm, &eng)
+	defer {
+		delete(ctx.last_surface)
+		skills_destroy(&eng)
+		session_manager_destroy(&sm)
+		registry_destroy(&reg)
+		skills_rm_rf(root)
+	}
+
+	nodes := [3]Ui_Node{
+		{role = .Button,     label = "creator_es", bounds = {0.1, 0.2, 0.3, 0.05}, flags = {.Enabled}, native_id = 1},
+		{role = .Button,     label = "Mensajes",   bounds = {0.5, 0.3, 0.2, 0.05}, flags = {.Enabled}, native_id = 2},
+		{role = .Text_Field, label = "Mensaje",    bounds = {0.1, 0.8, 0.7, 0.05}, flags = {.Enabled, .Editable}, native_id = 3},
+	}
+	registry_add_mock(&reg, "mock:tt_opt", .Mock_Surface, "Device Hub", "com.apple.dt.Devices", nodes[:])
+
+	// Save a skill using phone-relative px/py, scroll_to(name), and an optional popup dismissal.
+	save_req := `{"action":"save","verify":"none","skill":{` +
+		`"name":"dm_creator_es",` +
+		`"goal":"Draft Spanish DM with optional popup dismiss",` +
+		`"app":{"bundle_id":"com.apple.dt.Devices","name":"Device Hub"},` +
+		`"params":[{"name":"creator","type":"string"},{"name":"message","type":"string"}],` +
+		`"steps":[` +
+			`{"op":"click","name":"Dismiss Upsell","optional":true},` +
+			`{"op":"click","name":"{creator}"},` +
+			`{"op":"click","px":0.55,"py":0.32},` +
+			`{"op":"type","name":"Mensaje","text":"{message}"}` +
+		`]` +
+	`}}`
+	sp, serr := skills_test_call(&ctx, "cua_skills", save_req)
+	testing.expect(t, !serr, sp)
+	testing.expect(t, strings.contains(sp, `"saved":true`), sp)
+
+	// Replaying must silently skip the absent optional popup and succeed!
+	rp, rerr := skills_test_call(&ctx, "cua_skills", `{"action":"run","app":"com.apple.dt.Devices","skill":"dm_creator_es","args":{"creator":"creator_es","message":"¡Hola! ¿Te interesa una colaboración?"}}`)
+	testing.expect(t, !rerr, rp)
+	testing.expect(t, strings.contains(rp, `"ok":true`), rp)
+}
