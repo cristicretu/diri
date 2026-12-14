@@ -57,14 +57,30 @@ test_full_image_atlas_does_not_reuse_old_spots :: proc(t: ^testing.T) {
 	_ = os.make_directory_all(dir)
 	defer os.remove_all(dir)
 
+	shot := fmt.tprintf("%s/shot.bmp", dir)
+	iat_bmp(shot, 1200, 900) // fits under the 1280 x 960 cap in the atlas
+
+	// Earlier tests leave the atlas half full. An icon right of the third column or under the
+	// fourth row is never covered by a screenshot, so start the icon next to one in the corner.
+	at_corner := false
+	for i in 0 ..< 40 {
+		p := fmt.tprintf("%s/lead-%d.bmp", dir, i)
+		_ = os.write_entire_file(p, os.read_entire_file_from_path(shot, context.temp_allocator) or_else nil)
+		uv, ok := iat_slot(p)
+		if !testing.expectf(t, ok, "lead screenshot %d loads", i) do return
+		if uv[0] < 0.001 && uv[1] < 0.001 {
+			at_corner = true
+			break
+		}
+	}
+	if !testing.expect(t, at_corner, "a screenshot lands in the top-left corner") do return
+
 	icon := fmt.tprintf("%s/icon.bmp", dir)
 	iat_bmp(icon, 32, 32)
 	icon_uv, icon_ok := iat_slot(icon)
 	if !testing.expect(t, icon_ok, "icon loads") do return
 
 	// Screenshots until one lands on the icon's spot (the 4096 atlas holds 12 of them).
-	shot := fmt.tprintf("%s/shot.bmp", dir)
-	iat_bmp(shot, 1200, 900) // fits under the 1280 x 960 cap in the atlas
 	on_icon := ""
 	on_icon_uv: [4]f32
 	for i in 0 ..< 40 {

@@ -93,6 +93,7 @@ words_layout_or_draw_metal :: proc(
 	blocked: bool,
 	wi: ^Words_Interact = nil,
 	sel: ^Words_Selection = nil,
+	wide: Words_Wide = {}, // words_table_scroll.odin: room a wide table may take past `w`
 ) -> f32 {
 	_, _, _, _, selecting := words_selection_bounds(sel)
 	culled := dl != nil && !selecting && dl.clip.w > 0 && dl.clip.h > 0
@@ -119,7 +120,7 @@ words_layout_or_draw_metal :: proc(
 			wi.segs[wi.seg_count] = Words_Seg_Mark{run = wi.run_count, pos = src_pos}
 			wi.seg_count += 1
 		}
-		h := words_layout_or_draw_whole(dl, src, streaming && last, x, y, w, sm, th, copied, copy_lbl, copied_lbl, mx, my, blocked, wi, sel, first)
+		h := words_layout_or_draw_whole(dl, src, streaming && last, x, y, w, sm, th, copied, copy_lbl, copied_lbl, mx, my, blocked, wi, sel, first, nil, wide)
 		if key != 0 do e^ = {key, h}
 		y += h
 	}
@@ -174,6 +175,6 @@ test_words_segments_match_whole_layout :: proc(t: ^testing.T) {
 }
 
 @(private = "file")
-words_layout_or_draw_whole_plain :: proc(dl: ^Draw_List, raw_src: string, streaming: bool, x, start_y, w: f32, sm: Size_Metrics, th: ^Theme, copied: bool, copy_lbl, copied_lbl: string, mx, my: f32, blocked: bool, wi: ^Words_Interact, sel: ^Words_Selection) -> f32 {
-	return words_layout_or_draw_whole(dl, raw_src, streaming, x, start_y, w, sm, th, copied, copy_lbl, copied_lbl, mx, my, blocked, wi, sel)
+words_layout_or_draw_whole_plain :: proc(dl: ^Draw_List, raw_src: string, streaming: bool, x, start_y, w: f32, sm: Size_Metrics, th: ^Theme, copied: bool, copy_lbl, copied_lbl: string, mx, my: f32, blocked: bool, wi: ^Words_Interact, sel: ^Words_Selection, wide: Words_Wide = {}) -> f32 {
+	return words_layout_or_draw_whole(dl, raw_src, streaming, x, start_y, w, sm, th, copied, copy_lbl, copied_lbl, mx, my, blocked, wi, sel, true, nil, wide)
 }

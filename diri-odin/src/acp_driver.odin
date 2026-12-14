@@ -97,6 +97,7 @@ Acp_Run :: struct {
 	mcp_exe:        string, // Diri MCP server offered in session/new|load ("" = none)
 	mcp_sock:       string,
 	mcp_cua:        string, // cua binary offered as diri-computer-use ("" = not installed)
+	mcp_shared:     string, // `,{…}` entries for Diri's shared MCP servers (mcpx_acp_entries); not handed off, it holds a token
 	provider:       Agent_Provider, // .Acp, or .Gemini for `agy acp` (gemini_acp.odin)
 	set_model:      string, // sent as session/set_model before the prompt ("" = none)
 	model_way:      Acp_Model_Way,
@@ -140,7 +141,7 @@ acp_run_free :: proc(j: ^Daemon_Job) {
 	if r == nil do return
 	delete(r.agent); delete(r.cwd); delete(r.session_id); delete(r.load_sid)
 	delete(r.prompt); delete(r.fresh_prompt); delete(r.stop_reason); delete(r.error)
-	delete(r.mcp_exe); delete(r.mcp_sock); delete(r.mcp_cua)
+	delete(r.mcp_exe); delete(r.mcp_sock); delete(r.mcp_cua); delete(r.mcp_shared)
 	delete(r.set_model); delete(r.model_option); delete(r.set_mode); delete(r.says)
 	delete(r.thought)
 	for &t in r.tools do acp_tool_destroy(&t)
@@ -259,7 +260,6 @@ acp_arr :: proc(o: json.Object, key: string) -> (json.Array, bool) {
 	return r, ok
 }
 
-@(private = "file")
 acp_mcp_servers :: proc(r: ^Acp_Run, thread_id: string) -> string {
 	if len(r.mcp_exe) == 0 || len(r.mcp_sock) == 0 do return "[]"
 	sb: strings.Builder
@@ -311,6 +311,7 @@ acp_mcp_servers :: proc(r: ^Acp_Run, thread_id: string) -> string {
 		}
 		strings.write_string(&sb, "]}")
 	}
+	strings.write_string(&sb, r.mcp_shared) // Linear, Sentry, … when the person shares them in Settings > MCP
 	strings.write_byte(&sb, ']')
 	return strings.to_string(sb)
 }
@@ -342,6 +343,8 @@ acp_job_begin :: proc(d: ^Daemon, job: ^Daemon_Job, prompt, fresh_prompt, cwd: s
 		r.mcp_exe = strings.clone(mcp_resolve_exe_path(""))
 		r.mcp_sock = strings.clone(d.sock_path)
 		if cua, found := computer_use_discover_binary("", context.temp_allocator); found do r.mcp_cua = strings.clone(cua)
+		// Diri's shared servers, the way every other agent gets them (mcpx_inject.odin).
+		if plan, has := mcpx_inject_plan(job.thread_id); has && len(r.mcp_exe) > 0 do r.mcp_shared = strings.clone(mcpx_acp_entries(&plan, r.mcp_exe))
 	}
 	r.init_id = acp_request(job, "initialize", fmt.tprintf(
 		`{{"protocolVersion":%d,"clientCapabilities":{{"fs":{{"readTextFile":false,"writeTextFile":false}},"terminal":false}},"clientInfo":{{"name":"diri","title":"Diri","version":"%s"}}}}`,

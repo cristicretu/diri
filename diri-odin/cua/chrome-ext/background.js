@@ -421,28 +421,21 @@ function pageSnapshot() {
   return document.title + '\n' + location.href + '\n' + out.join('\n');
 }
 
-// Temporary Set-of-Marks @ref overlay for browser screenshots (removed right after capture).
-function pageAnnotate(show) {
-  const prev = document.getElementById('__diri_som');
-  if (!show) { if (prev) prev.remove(); return { count: 0 }; }
-  if (prev) prev.remove();
+// Set-of-Marks @ref boxes for browser screenshots: tags each visible interactive element and
+// returns its viewport box. Nothing is drawn in the page (a tab the person is looking at would
+// flash); the worker draws the marks onto the captured image (drawMarks).
+function pageMarks() {
   const INTER = 'a[href],button,input:not([type=hidden]),select,textarea,summary,[role=button],[role=link],[role=tab],[role=checkbox],[role=radio],[role=menuitem],[role=option],[role=switch],[role=combobox],[role=textbox],[role=searchbox],[role=gridcell],[role=columnheader],[contenteditable=""],[contenteditable=true]';
+  const old = document.getElementById('__diri_som');
+  if (old) old.remove(); // left by an older extension
   let n = window.__diriRefN || 0;
-  const host = document.createElement('div');
-  host.id = '__diri_som';
-  host.setAttribute('aria-hidden', 'true');
-  host.style.cssText = 'position:fixed;inset:0;pointer-events:none;z-index:2147483646;';
-  const sh = host.attachShadow({ mode: 'closed' });
-  const style = document.createElement('style');
-  style.textContent = '.b{position:fixed;border:1.5px solid #e11d48;border-radius:3px;box-sizing:border-box}.t{position:fixed;background:#e11d48;color:#fff;font:700 10px/1.2 -apple-system,system-ui,monospace;padding:1px 4px;border-radius:3px;white-space:nowrap;box-shadow:0 1px 2px rgba(0,0,0,.35)}';
-  sh.appendChild(style);
-  let count = 0;
+  const marks = [];
   const mark = (root, ox, oy) => {
-    if (!root || count >= 120) return;
+    if (!root || marks.length >= 120) return;
     const list = root.querySelectorAll ? root.querySelectorAll(INTER) : [];
     for (const el of list) {
-      if (count >= 120) break;
-      if (el.id === '__diri_cursor' || el.id === '__diri_som') continue;
+      if (marks.length >= 120) break;
+      if (el.id === '__diri_cursor') continue;
       if (el.checkVisibility && !el.checkVisibility({ checkOpacity: true, checkVisibilityCSS: true })) continue;
       const r = el.getBoundingClientRect();
       if (r.width < 6 || r.height < 6) continue;
@@ -450,19 +443,10 @@ function pageAnnotate(show) {
       if (x + r.width < 0 || y + r.height < 0 || x > innerWidth || y > innerHeight) continue;
       let id = el.getAttribute('data-diri-ref');
       if (!id) { id = 'e' + (++n); el.setAttribute('data-diri-ref', id); }
-      const box = document.createElement('div');
-      box.className = 'b';
-      box.style.cssText = `left:${Math.round(x)}px;top:${Math.round(y)}px;width:${Math.round(r.width)}px;height:${Math.round(r.height)}px;`;
-      const tag = document.createElement('div');
-      tag.className = 't';
-      tag.textContent = '@' + id;
-      tag.style.cssText = `left:${Math.max(0, Math.round(x))}px;top:${Math.max(0, Math.round(y - 14))}px;`;
-      sh.appendChild(box);
-      sh.appendChild(tag);
-      count++;
+      marks.push({ id, x: Math.round(x), y: Math.round(y), w: Math.round(r.width), h: Math.round(r.height) });
     }
     for (const el of (root.querySelectorAll ? root.querySelectorAll('*') : [])) {
-      if (count >= 120) break;
+      if (marks.length >= 120) break;
       if (el.shadowRoot) mark(el.shadowRoot, ox, oy);
       if (el.tagName === 'IFRAME') {
         try {
@@ -476,8 +460,62 @@ function pageAnnotate(show) {
   };
   mark(document, 0, 0);
   window.__diriRefN = n;
-  document.documentElement.appendChild(host);
-  return { count };
+  return { marks };
+}
+
+// Draws Set-of-Marks boxes and @ref labels in CSS pixels (the caller sets the transform), the
+// way the old in-page overlay looked.
+function drawMarks(ctx, marks) {
+  ctx.font = '700 10px -apple-system, system-ui, monospace';
+  ctx.textBaseline = 'middle';
+  for (const m of marks) {
+    ctx.strokeStyle = '#e11d48';
+    ctx.lineWidth = 1.5;
+    ctx.beginPath();
+    ctx.roundRect(m.x + 0.75, m.y + 0.75, Math.max(0, m.w - 1.5), Math.max(0, m.h - 1.5), 3);
+    ctx.stroke();
+  }
+  for (const m of marks) {
+    const label = '@' + m.id;
+    const lx = Math.max(0, m.x), ly = Math.max(0, m.y - 14);
+    const lw = ctx.measureText(label).width + 8;
+    ctx.save();
+    ctx.shadowColor = 'rgba(0,0,0,.35)';
+    ctx.shadowBlur = 2;
+    ctx.shadowOffsetY = 1;
+    ctx.fillStyle = '#e11d48';
+    ctx.beginPath();
+    ctx.roundRect(lx, ly, lw, 14, 3);
+    ctx.fill();
+    ctx.restore();
+    ctx.fillStyle = '#fff';
+    ctx.fillText(label, lx + 4, ly + 7.5);
+  }
+}
+
+// Scales a full-size capture down to the size the model gets (and draws the marks) here in the
+// worker, so the page itself never redraws at another scale.
+async function shrinkShot(b64, scale, cssW, marks) {
+  const bin = atob(b64);
+  const bytes = new Uint8Array(bin.length);
+  for (let i = 0; i < bin.length; i++) bytes[i] = bin.charCodeAt(i);
+  const bmp = await createImageBitmap(new Blob([bytes], { type: 'image/jpeg' }));
+  const w = Math.max(1, Math.round(bmp.width * scale));
+  const h = Math.max(1, Math.round(bmp.height * scale));
+  const canvas = new OffscreenCanvas(w, h);
+  const ctx = canvas.getContext('2d');
+  ctx.imageSmoothingQuality = 'high';
+  ctx.drawImage(bmp, 0, 0, w, h);
+  bmp.close();
+  if (marks && marks.length) {
+    const k = w / Math.max(cssW, 1);
+    ctx.setTransform(k, 0, 0, k, 0, 0);
+    drawMarks(ctx, marks);
+  }
+  const out = new Uint8Array(await (await canvas.convertToBlob({ type: 'image/jpeg', quality: 0.6 })).arrayBuffer());
+  let s = '';
+  for (let i = 0; i < out.length; i += 0x8000) s += String.fromCharCode.apply(null, out.subarray(i, i + 0x8000));
+  return { data: btoa(s), w, h };
 }
 
 // How long the DOM has been quiet, and whether the document finished loading.
@@ -928,13 +966,22 @@ function pageCursor(sel, nx, ny, tint, who, click, modeOrTyping, role, name, nth
       // round the edge and swell it. Transforms and opacity only; no layout, no pointer events.
       '.rim{position:fixed;inset:0;overflow:hidden;opacity:0;box-shadow:inset 0 0 0 1px var(--h),inset 0 0 26px 0 var(--g)}' +
       '.rim::before{content:"";position:absolute;inset:0;box-shadow:inset 1px 1px 0 0 rgba(255,72,96,.16),inset -1px -1px 0 0 rgba(72,140,255,.16)}' +
+      // Each lump is drawn once per edge, lying along it, and slides past the corners off-screen,
+      // so a lump at a corner lights the end of one edge and the start of the next, as native.
+      // Each edge's copies are clipped at the corner diagonals so they never stack there.
+      '.rim b{position:absolute;inset:0}' +
+      '.rim b:nth-child(1){clip-path:polygon(0 0,100% 0,calc(100% - 40px) 40px,40px 40px)}' +
+      '.rim b:nth-child(2){clip-path:polygon(100% 0,100% 100%,calc(100% - 40px) calc(100% - 40px),calc(100% - 40px) 40px)}' +
+      '.rim b:nth-child(3){clip-path:polygon(0 100%,100% 100%,calc(100% - 40px) calc(100% - 40px),40px calc(100% - 40px))}' +
+      '.rim b:nth-child(4){clip-path:polygon(0 0,0 100%,40px calc(100% - 40px),40px 40px)}' +
       '.rim i{position:absolute;top:0;left:0;width:var(--w);height:70px;margin:-35px 0 0 calc(var(--w) / -2);border-radius:50%;' +
-      'background:radial-gradient(closest-side,var(--l) 0%,var(--l0) 100%);offset-path:inset(0);offset-rotate:auto;will-change:offset-distance}' +
-      '.rim i:nth-child(1){--w:420px;--l:var(--c0)}.rim i:nth-child(2){--w:300px;--l:var(--c1)}.rim i:nth-child(3){--w:520px;--l:var(--c2)}' +
-      '.rim i:nth-child(4){--w:260px;--l:var(--c0)}.rim i:nth-child(5){--w:360px;--l:var(--c1)}' +
+      'background:radial-gradient(closest-side,var(--l) 0%,var(--l0) 100%);will-change:transform,opacity}' +
+      '.rim b:nth-child(even) i{width:70px;height:var(--w);margin:calc(var(--w) / -2) 0 0 -35px}' +
+      '.rim i:nth-child(1){--l:var(--c0)}.rim i:nth-child(2){--l:var(--c1)}.rim i:nth-child(3){--l:var(--c2)}' +
+      '.rim i:nth-child(4){--l:var(--c0)}.rim i:nth-child(5){--l:var(--c1)}' +
       '</style>' +
       '<div class="wrap">' +
-      '<div class="rim"><i></i><i></i><i></i><i></i><i></i></div>' +
+      '<div class="rim">' + '<b><i></i><i></i><i></i><i></i><i></i></b>'.repeat(4) + '</div>' +
       '<div class="box"></div>' +
       '<svg class="arc"><path fill="none" stroke-width="1.5" stroke-linecap="round" opacity="0"/></svg>' +
       '<div class="r"></div>' +
@@ -982,13 +1029,38 @@ function pageCursor(sel, nx, ny, tint, who, click, modeOrTyping, role, name, nth
       if (!rim.__on) { // arrives once per hold, then stays until the agent lets go
         rim.__on = true;
         rim.animate([{ opacity: 0 }, { opacity: 1 }], { duration: reduce ? 200 : 600, easing: 'cubic-bezier(.22,1,.36,1)', fill: 'forwards' });
-        rim.__lumps = [...rim.querySelectorAll('i')].map((el, i) => {
-          const dur = [64000, 52000, 78000, 58000, 70000][i], back = i % 2 === 1;
-          const a = el.animate([{ offsetDistance: '0%' }, { offsetDistance: '100%' }], { duration: dur, iterations: Infinity, direction: back ? 'reverse' : 'normal' });
+        // A lump goes round clockwise from the top-left corner. The copy on each edge follows it
+        // along that edge and on past both corners, and is hidden only while wholly off-screen.
+        const track = (side, half) => {
+          const W = innerWidth, H = innerHeight, P = 2 * (W + H);
+          const [s0, L, at] = [[0, W, (u) => [u, 0]], [W, H, (u) => [W, u]], [W + H, W, (u) => [W - u, H]], [2 * W + H, H, (u) => [0, H - u]]][side];
+          const X = Math.max(0, Math.min(half, (P - L) / 2 - 1)), span = L + 2 * X, enter = (((s0 - X) % P) + P) % P;
+          const key = (g, before) => {
+            let s = (((g * P - enter) % P) + P) % P;
+            if (before && s < 1e-6) s = P;
+            const shown = before ? s <= span + 1e-6 : s < span - 1e-6;
+            const [x, y] = at(shown ? s - X : L + X);
+            return { offset: g, transform: `translate(${x}px,${y}px)`, opacity: shown ? 1 : 0 };
+          };
+          const out = [];
+          for (const g of [0, enter / P, ((enter + span) % P) / P, 1].sort((a, b) => a - b)) {
+            if (g > 0) out.push(key(g, true));
+            if (g < 1) out.push(key(g, false));
+          }
+          return out;
+        };
+        const widths = [420, 300, 520, 260, 360];
+        rim.__lumps = [...rim.querySelectorAll('i')].map((el, n) => {
+          const side = n / 5 | 0, i = n % 5, dur = [64000, 52000, 78000, 58000, 70000][i], back = i % 2 === 1;
+          el.style.setProperty('--w', widths[i] + 'px');
+          const a = el.animate(track(side, widths[i] / 2), { duration: dur, iterations: Infinity, direction: back ? 'reverse' : 'normal' });
           a.currentTime = dur * ((i * 0.618 + (who || '').length * 0.137) % 1); // where each starts, per agent
+          a.__track = () => a.effect.setKeyframes(track(side, widths[i] / 2));
           if (reduce) a.pause();
           return a;
         });
+        const fit = () => (rim.isConnected ? rim.__lumps.forEach((a) => a.__track()) : removeEventListener('resize', fit));
+        addEventListener('resize', fit);
       }
       // Moves while the agent acts; after 8 s without an action it rests where it is.
       if (!reduce) {
@@ -3340,21 +3412,25 @@ const OPS = {
     const tab = await usableTab(msg);
     const annotate = !!msg.annotate;
     try {
-      if (annotate) await run(tab.id, pageAnnotate, [true]).catch(() => {});
+      const marks = annotate ? ((await run(tab.id, pageMarks).catch(() => null)) || {}).marks || [] : null;
       await attach(tab.id);
       const m = await cdp(tab.id, "Page.getLayoutMetrics");
       const vw = m.cssVisualViewport.clientWidth;
-      const vh = m.cssVisualViewport.clientHeight;
       const scale = Math.min(1, 800 / Math.max(vw, 1));
+      // Capture at the page's own size: a clip with scale < 1 makes Chromium redraw the visible
+      // page at that scale, so a tab the person is looking at shrinks into its top-left corner.
       const shot = await timed(tab.id, "shot", () => withTimeout(
-        cdp(tab.id, "Page.captureScreenshot", { format: "jpeg", quality: 60, clip: { x: 0, y: 0, width: vw, height: vh, scale } }),
+        cdp(tab.id, "Page.captureScreenshot", { format: "jpeg", quality: 90 }),
         3000,
         null,
       ));
       if (!shot) throw fail("no_screenshot", "the browser did not draw this background tab; read its text instead");
-      return { tab: tab.id, data: shot.data, w: Math.round(vw * scale), h: Math.round(vh * scale), annotated: annotate };
+      const img = await shrinkShot(shot.data, scale, vw, marks);
+      // The capture is the viewport as drawn, which can be shorter than the layout metrics
+      // said (the debugger bar takes space as it attaches); report the size of the image.
+      const w = Math.round(vw * scale);
+      return { tab: tab.id, data: img.data, w, h: Math.round(w * img.h / img.w), annotated: annotate };
     } finally {
-      if (annotate) await run(tab.id, pageAnnotate, [false]).catch(() => {});
       scheduleDetach(tab.id);
     }
   },

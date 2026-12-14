@@ -1023,7 +1023,26 @@ daemon_handle_send :: proc(d: ^Daemon, obj: json.Object) {
 		}
 	}
 
+	// A session writing to the agent that opened it: that agent gets it like a reply, after its
+	// turn, and the person's chat and follow-up queue don't show it as if they had typed it.
+	if !is_new_thread && len(by) > 0 && len(atts) == 0 && !json_obj_bool(obj, "ask_answer", false) && daemon_child_of(d, by, d.state.threads[tidx].id) {
+		to := strings.clone(d.state.threads[tidx].id, context.temp_allocator)
+		from_model := fam_sender_model(by)
+		if ci := store_find_thread(&d.state, by); ci >= 0 do from_model = d.state.threads[ci].model_id
+		group_relay_post(d, to, by, strings.clone(from_model, context.temp_allocator), prompt, .Message, agent_only = true)
+		daemon_save_state(d)
+		daemon_broadcast_state(d)
+		return
+	}
 	_ = daemon_submit(d, tidx, spec, prompt, req_cwd, atts, send_wants_steer(d, req_mode), is_new_thread, by)
+}
+
+// `child` (a chat or a terminal) was opened by `parent`.
+daemon_child_of :: proc(d: ^Daemon, child, parent: string) -> bool {
+	if len(child) == 0 || child == parent do return false
+	if ci := store_find_thread(&d.state, child); ci >= 0 do return d.state.threads[ci].parent_id == parent
+	if r, ok := fam_row(child); ok do return r.parent == parent
+	return false
 }
 
 daemon_handle_client_line :: proc(d: ^Daemon, client_fd: i32, line: string) {
@@ -1559,9 +1578,10 @@ daemon_handle_client_line :: proc(d: ^Daemon, client_fd: i32, line: string) {
 					model_id  = strings.clone(sender_mid),
 					text      = strings.clone(text),
 					mention   = Message_Mention_Info{
-						relay            = true, // a report is for the parent's agent (group_chat.odin)
+						relay            = true, // a report is for the parent's agent, not the person (group_chat.odin)
+						agent_only       = true,
 						sender_model_id  = strings.clone(sender_mid),
-						reply_to_sender  = strings.clone("Delegated task"),
+						reply_to_sender  = strings.clone(GROUP_FROM_REPORT),
 						child_thread_id  = strings.clone(child_id),
 						parent_thread_id = strings.clone(parent_id),
 						is_cross_agent   = true,
@@ -2080,7 +2100,9 @@ daemon_deliver_to_parent :: proc(d: ^Daemon, job: ^Daemon_Job) -> ^Store_Thread 
 		tidx = store_find_thread(&d.state, job.thread_id)
 		th = &d.state.threads[tidx]
 		msg = &th.messages[job.msg_idx]
-	} else if relay, failed := daemon_child_reply_kind(th, job, msg); len(th.parent_id) > 0 && !job.stopped_by_user && (len(strings.trim_space(msg.text)) > 0 || (relay && failed)) {
+	} else if relay, failed := daemon_child_reply_kind(th, job, msg); relay && !job.stopped_by_user && (len(strings.trim_space(msg.text)) > 0 || failed) {
+		// Untagged: only the parent's agent asked, so only it gets the reply. Nothing is drawn in the
+		// person's chat, and a turn the person ran in the child's own chat isn't sent up at all.
 		parent_id_copy := strings.clone(th.parent_id, context.temp_allocator)
 		child_id_copy := strings.clone(th.id, context.temp_allocator)
 		child_mid_copy := strings.clone(th.model_id, context.temp_allocator)
@@ -2104,7 +2126,7 @@ daemon_deliver_to_parent :: proc(d: ^Daemon, job: ^Daemon_Job) -> ^Store_Thread 
 			// Use the actual sender of the tagged prompt (You vs @Model)
 			if len(pth.messages) > 0 {
 				pm := &pth.messages[len(pth.messages) - 1]
-				if pm.mention.is_cross_agent && len(pm.mention.reply_to_sender) > 0 {
+				if pm.mention.is_cross_agent && len(pm.mention.reply_to_sender) > 0 && !group_agent_only(pm) {
 					reply_sender = pm.mention.reply_to_sender
 				}
 			}
@@ -2121,6 +2143,7 @@ daemon_deliver_to_parent :: proc(d: ^Daemon, job: ^Daemon_Job) -> ^Store_Thread 
 					parent_thread_id = strings.clone(parent_id_copy),
 					is_cross_agent   = true,
 					relay            = relay, // daemon_relay_pump (group_chat.odin)
+					agent_only       = true,
 					failed           = failed,
 					error_text       = strings.clone(err_txt),
 				},

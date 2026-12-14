@@ -65,9 +65,11 @@ mcp_tool_list_hosts :: proc(srv: ^Mcp_Server, args: json.Object, allocator: mem.
 }
 
 // Several chats at once. Either `sessions` (an array of diri_open_session arguments) or
-// `count` copies of the shared arguments; shared arguments (host, model_id, prompt, cwd,
-// parent_session_id, ...) fill whatever an item leaves out. `{n}` in a prompt or title is the
-// 1-based index.
+// `count` copies of the shared arguments; shared arguments (host, model_id, cwd,
+// parent_session_id, ...) fill whatever an item leaves out. The prompt is the exception: an
+// item's own prompt and the shared one are both sent, the item's first, or the shared one where
+// the item writes `{shared}` (a shared brief plus one task each). `{n}` in a prompt or title is
+// the 1-based index.
 mcp_tool_open_sessions :: proc(srv: ^Mcp_Server, args: json.Object, allocator: mem.Allocator) -> (string, bool) {
 	items: [dynamic]json.Object
 	items.allocator = context.temp_allocator
@@ -100,6 +102,7 @@ mcp_tool_open_sessions :: proc(srv: ^Mcp_Server, args: json.Object, allocator: m
 		merged := make(json.Object, context.temp_allocator)
 		for k, v in args do if k != "sessions" && k != "count" do merged[k] = v
 		for k, v in it do merged[k] = v
+		if p := mcp_open_sessions_prompt(json_obj_str(it, "prompt", ""), json_obj_str(args, "prompt", "")); len(p) > 0 do merged["prompt"] = json.String(p)
 		for key in ([]string{"prompt", "title"}) {
 			if s, ok := merged[key].(json.String); ok && strings.contains(s, "{n}") {
 				r, _ := strings.replace_all(s, "{n}", fmt.tprint(i + 1), context.temp_allocator)
@@ -119,4 +122,16 @@ mcp_tool_open_sessions :: proc(srv: ^Mcp_Server, args: json.Object, allocator: m
 	}
 	fmt.sbprintf(&sb, `],"opened":%d,"failed":%d}`, len(items) - failed, failed)
 	return strings.to_string(sb), failed == len(items)
+}
+
+// One session's prompt: its own and the shared one (see mcp_tool_open_sessions).
+mcp_open_sessions_prompt :: proc(own, shared: string) -> string {
+	own_t, shared_t := strings.trim_space(own), strings.trim_space(shared)
+	if strings.contains(own_t, "{shared}") {
+		r, _ := strings.replace_all(own_t, "{shared}", shared_t, context.temp_allocator)
+		return strings.trim_space(r)
+	}
+	if len(own_t) == 0 do return shared_t
+	if len(shared_t) == 0 do return own_t
+	return strings.concatenate({own_t, "\n\n", shared_t}, context.temp_allocator)
 }

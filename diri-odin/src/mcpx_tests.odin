@@ -317,6 +317,8 @@ test_mcpx_imports_read_only :: proc(t: ^testing.T) {
 // What each agent gets at launch, from the list, the gateway's port and its key.
 @(test)
 test_mcpx_inject_formats :: proc(t: ^testing.T) {
+	test_app_wide_lock() // HOME and g_test_data_dir are process-wide; other tests point them elsewhere
+	defer test_app_wide_unlock()
 	defer free_all(context.temp_allocator)
 	dir := scratch("inject")
 	defer delete(dir)
@@ -356,6 +358,26 @@ test_mcpx_inject_formats :: proc(t: ^testing.T) {
 	testing.expect_value(t, json_obj_str(a["headers"].(json.Object), "Authorization"), strings.concatenate({"Bearer ", want_tok}, context.temp_allocator))
 	testing.expect_value(t, file_mode(cl.config_path), 0o600)
 	for x in cl.extra_args do testing.expect(t, !strings.contains(x, want_tok) && x != "--strict-mcp-config")
+
+	// ACP (Gemini/agy chats): stdio bridges in session/new mcpServers, token in their env, not argv.
+	if plan, has := mcpx_inject_plan("t-1", dir); testing.expect(t, has) {
+		r := Acp_Run{mcp_exe = "/opt/diri-odin", mcp_sock = "/tmp/d.sock", mcp_shared = mcpx_acp_entries(&plan, "/opt/diri-odin")}
+		av, aerr := json.parse(transmute([]u8)acp_mcp_servers(&r, "t-1"), allocator = context.temp_allocator)
+		testing.expect(t, aerr == .None)
+		arr := av.(json.Array)
+		testing.expect_value(t, len(arr), 3) // diri + both Slack workspaces
+		if len(arr) == 3 {
+			e := arr[1].(json.Object)
+			testing.expect_value(t, json_obj_str(e, "name"), "slack-team-a")
+			testing.expect_value(t, json_obj_str(e, "command"), "/opt/diri-odin")
+			args := e["args"].(json.Array)
+			testing.expect_value(t, string(args[1].(json.String)), "slack-team-a")
+			for x in args do testing.expect(t, !strings.contains(string(x.(json.String)), want_tok))
+			env := e["env"].(json.Array)[0].(json.Object)
+			testing.expect_value(t, json_obj_str(env, "name"), MCPX_TOKEN_ENV)
+			testing.expect_value(t, json_obj_str(env, "value"), want_tok)
+		}
+	}
 
 	// Codex: -c url + bearer_token_env_var; the token in the environment, never in argv.
 	cx := mcp_inject_env_and_args(.Codex, spec, true)

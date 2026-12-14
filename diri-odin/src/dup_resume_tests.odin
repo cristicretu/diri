@@ -250,6 +250,8 @@ dr_row :: proc(app: ^App_State, id, resume, dt: string, ts: i64) -> int {
 // stays; the pane offers to close the other running copy. Nothing is ended by the migration.
 @(test)
 test_dup_reconcile_collapses_rows :: proc(t: ^testing.T) {
+	test_app_wide_lock() // g_dterm_sock is the app's daemon socket; the dterm tests attach through it
+	defer test_app_wide_unlock()
 	sync.mutex_lock(&g_dup_test_mu)
 	defer sync.mutex_unlock(&g_dup_test_mu)
 	app := dr_app()
@@ -259,6 +261,8 @@ test_dup_reconcile_collapses_rows :: proc(t: ^testing.T) {
 	b := dr_row(app, "term-2", id, "dtefa1e53cb32e4a9a", 1796755903)
 	c := dr_row(app, "d1-14", id, "", 1796761000)
 	u := dr_row(app, "term-3", "4bc4334d-15bd-44a8-a296-ef7f28bc033d", "dtf862afe1b1e24855", 1796670647)
+	saved_sock := g_dterm_sock
+	defer g_dterm_sock = saved_sock
 	g_dterm_sock = "" // no daemon: running copies come from the reply below
 	dup_resume_reconcile(app)
 	shown := 0

@@ -9,6 +9,7 @@ package diri
 //   Codex        -c mcp_servers.<slug>.url=… and bearer_token_env_var (the token stays out of
 //                argv, which other users can read); enabled=false for its own servers when asked
 //   OpenCode     remote entries in OPENCODE_CONFIG_CONTENT (an environment variable)
+//   ACP agents   stdio entries in session/new|load mcpServers (Gemini/agy chats, acp_driver.odin)
 //   others       stdio entries running `diri-odin --mcp-proxy <slug>` in the file they read
 //
 // The token names the agent's session (mcpx_session_token). An agent whose daemon serves no
@@ -91,6 +92,24 @@ mcpx_claude_entries :: proc(p: ^Mcpx_Plan, stdio_exe := "", allocator := context
 			json_write_str(&sb, strings.concatenate({"Bearer ", p.token}, context.temp_allocator))
 			strings.write_string(&sb, "}}")
 		}
+	}
+	return strings.to_string(sb)
+}
+
+// `,{…}` entries for an ACP session/new|load `mcpServers` array (Gemini/agy and other ACP agents):
+// stdio bridges, since ACP only promises stdio, with the token in their environment.
+mcpx_acp_entries :: proc(p: ^Mcpx_Plan, exe: string, allocator := context.temp_allocator) -> string {
+	sb := strings.builder_make(allocator)
+	for s in p.servers {
+		strings.write_string(&sb, `,{"name":`)
+		json_write_str(&sb, s.slug)
+		strings.write_string(&sb, `,"command":`)
+		json_write_str(&sb, exe)
+		strings.write_string(&sb, `,"args":["--mcp-proxy",`)
+		json_write_str(&sb, p.compact ? "" : s.slug)
+		strings.write_string(&sb, `],"env":[{"name":"` + MCPX_TOKEN_ENV + `","value":`)
+		json_write_str(&sb, p.token)
+		strings.write_string(&sb, "}]}")
 	}
 	return strings.to_string(sb)
 }

@@ -450,6 +450,8 @@ test_quotes_clip_closes_fence :: proc(t: ^testing.T) {
 
 @(test)
 test_composer_quotes_state :: proc(t: ^testing.T) {
+	test_app_wide_lock() // g_cq adds to every composer's height, in other tests too (composer_split_tests.odin)
+	defer test_app_wide_unlock()
 	composer_quotes_clear()
 	defer composer_quotes_clear()
 	testing.expect(t, composer_quote_add("| a | b |\n|---|---|\n| 1 | 2 |", "Opus", false))

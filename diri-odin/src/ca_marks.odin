@@ -166,6 +166,7 @@ quad_fade :: proc(q: ^Quad) -> [4]f32 {return {q.fade_y0, q.fade_y1, q.fade_size
 // behind a dialog. A layer sits above that dimming, so its colour is dimmed instead, which looks the
 // same: dim(mark over page) = dim(mark) over dim(page).
 ca_uncovered :: proc(dl: ^Draw_List, r: Rect, from: i32, col: ^Color) -> bool {
+	if composer_blur_covers_rect(r) do return false
 	// Anything drawn later over its square (a menu, a card, a drag ghost) covers it.
 	for qi in from ..< dl.count {
 		o := dl.quads[qi]

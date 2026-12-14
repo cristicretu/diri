@@ -86,6 +86,7 @@ Live :: struct {
 	ready:     bool, // the agent has shown it supports the way in
 	idle:      bool, // main turn over, background work goes on
 	fresh:     bool, // the reply at job.msg_idx is finished: what comes next is a new message
+	turn_ended: bool, // Claude: `result` arrived after stdin closed; settle after LIVE_CLOSE_GRACE_MS if process lingers
 	drain:     bool, // the turn just ended: the next queued message may go
 	want_bg:   bool, // Claude: move foreground tools to the background as they appear
 	bg:        int,  // background tasks running (Claude)
@@ -391,6 +392,8 @@ live_point_at :: proc(d: ^Daemon, th: ^Store_Thread, job: ^Daemon_Job, idx: int)
 	job.started_at = now
 	th.messages[idx].started_at = now
 	job.live.fresh = false
+	job.live.turn_ended = false
+	job.live.closed_ms = 0
 	live_empty_message(&th.messages[idx])
 	codex_server_new_turn(job)
 	acp_new_turn(job)
@@ -468,12 +471,15 @@ live_take_all :: proc(d: ^Daemon, job: ^Daemon_Job) {
 // person sent meanwhile that it has not read yet.
 live_on_output :: proc(d: ^Daemon, job: ^Daemon_Job) {
 	l := &job.live
-	if !l.idle && !l.fresh do return
+	if !l.idle && !l.fresh && !l.turn_ended do return
+	if l.turn_ended do live_settle(d, job, true)
 	tidx := store_find_thread(&d.state, job.thread_id)
 	if tidx < 0 do return
 	th := &d.state.threads[tidx]
 	l.idle = false
 	l.idle_ms = 0
+	l.turn_ended = false
+	l.closed_ms = 0
 	th.running = true
 	if l.fresh {
 		at, mi := len(th.messages), len(l.msgs)
@@ -510,6 +516,8 @@ live_settle :: proc(d: ^Daemon, job: ^Daemon_Job, next_is_new: bool) {
 	l := &job.live
 	if l.idle do return
 	l.idle = true
+	l.turn_ended = false
+	l.closed_ms = 0
 	tidx := store_find_thread(&d.state, job.thread_id)
 	if tidx < 0 do return
 	th := &d.state.threads[tidx]
@@ -579,8 +587,8 @@ live_tick :: proc(d: ^Daemon, job: ^Daemon_Job) {
 		for &m in l.msgs do m.replay = false
 		if l.fresh && !l.idle && live_unread(job) == 0 do live_settle(d, job, true)
 	}
-	if l.way == .Claude_Stdin && job.stdin_fd <= 0 && !l.idle {
-		// Told to end and still there: the turn is over, whatever it is waiting for.
+	if l.way == .Claude_Stdin && job.stdin_fd <= 0 && !l.idle && l.turn_ended {
+		// Told to end after a turn and still there: settle after the grace.
 		if l.closed_ms == 0 do l.closed_ms = now
 		if now - l.closed_ms > LIVE_CLOSE_GRACE_MS do live_settle(d, job, true)
 	}
@@ -754,10 +762,13 @@ live_claude_turn_over :: proc(d: ^Daemon, job: ^Daemon_Job) {
 	case live_unread(job) > 0: // goes straight on to it
 		if tidx := store_find_thread(&d.state, job.thread_id); tidx >= 0 do live_leave_message(d, &d.state.threads[tidx], job)
 		l.fresh = true
-	case job.stdin_fd > 0:
+	case job.stdin_fd > 0 || l.bg > 0:
 		live_settle(d, job, true)
 	case l.fresh: // ended without another word
 		live_settle(d, job, true)
+	case: // stdin closed after this turn: wait briefly for the process to exit, then settle
+		l.turn_ended = true
+		l.closed_ms = 0
 	}
 }
 
@@ -766,8 +777,8 @@ live_claude_turn_over :: proc(d: ^Daemon, job: ^Daemon_Job) {
 live_handoff_write :: proc(sb: ^strings.Builder, job: ^Daemon_Job) {
 	l := &job.live
 	if l.way == .None && len(l.msgs) == 0 do return
-	fmt.sbprintf(sb, `,"live":{{"way":%d,"ready":%v,"idle":%v,"fresh":%v,"drain":%v,"want_bg":%v,"bg":%d,"saw_sub":%v,"effort":%d,"seq":%d,"msgs":`,
-		int(l.way), l.ready, l.idle, l.fresh, l.drain, l.want_bg, l.bg, l.saw_sub, int(l.effort), l.seq)
+	fmt.sbprintf(sb, `,"live":{{"way":%d,"ready":%v,"idle":%v,"fresh":%v,"turn_ended":%v,"drain":%v,"want_bg":%v,"bg":%d,"saw_sub":%v,"effort":%d,"seq":%d,"msgs":`,
+		int(l.way), l.ready, l.idle, l.fresh, l.turn_ended, l.drain, l.want_bg, l.bg, l.saw_sub, int(l.effort), l.seq)
 	live_write_msgs(sb, job)
 	list :: proc(sb: ^strings.Builder, name: string, set: []string) {
 		fmt.sbprintf(sb, `,"%s":[`, name)
@@ -842,6 +853,7 @@ live_handoff_read :: proc(o: json.Object, job: ^Daemon_Job) {
 	l.ready = json_obj_bool(a, "ready", false)
 	l.idle = json_obj_bool(a, "idle", false)
 	l.fresh = json_obj_bool(a, "fresh", false)
+	l.turn_ended = json_obj_bool(a, "turn_ended", false)
 	l.drain = json_obj_bool(a, "drain", false)
 	l.want_bg = json_obj_bool(a, "want_bg", false)
 	l.saw_sub = json_obj_bool(a, "saw_sub", false)

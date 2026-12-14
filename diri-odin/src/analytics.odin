@@ -9,13 +9,15 @@ import "core:strings"
 import si "core:sys/info"
 import "core:testing"
 import "core:time"
+import "../sysport/posix"
 
-// ── Anonymous usage analytics ────────────────────────────────────────────────
+// ── Usage analytics ─────────────────────────────────────────────────────────
 // The usage half of Diri 1.0's telemetry (diri/TELEMETRY.md, "Upload" and "Activation"),
 // sent to the same Worker in the same wire format so its install, session and funnel
-// tables count Odin too. Only counts leave the Mac: a random install id, active days,
-// sessions started per kind and agent, the 1.0 activation milestones, app/OS version and
-// CPU architecture. Never prompts, output, file paths, project or host names.
+// tables count Odin too. What leaves the Mac: an install id (1.0's where 1.0 was used, else
+// random), the name 1.0 sends (the one set in its Settings, else the login name), active
+// days, sessions started per kind and agent, the 1.0 activation milestones, app/OS version
+// and CPU architecture. Never prompts, output, file paths, project or host names.
 //
 // One batch a day at most (retries every few hours while the Worker is unreachable),
 // built on the main thread from a fixed-size store and POSTed off it. Release builds
@@ -115,6 +117,8 @@ Analytics_Meta :: struct {
 	build:       string,
 	os_version:  string,
 	arch:        string,
+	name:        string, // "" = none (diri1_telemetry.odin: 1.0's name rule)
+	name_cleared: bool, // cleared in 1.0's Settings: send null so the Worker forgets it
 }
 
 Analytics_State :: struct {
@@ -425,6 +429,12 @@ analytics_build_batch :: proc(
 	json_write_str(&out, install)
 	strings.write_string(&out, ",\"support_id\":")
 	json_write_str(&out, analytics_support_id(install, sbuf[:]))
+	if len(meta.name) > 0 {
+		strings.write_string(&out, ",\"name\":")
+		json_write_str(&out, meta.name)
+	} else if meta.name_cleared {
+		strings.write_string(&out, ",\"name\":null")
+	}
 	strings.write_string(&out, ",\"app\":\"odin\",\"app_version\":")
 	json_write_str(&out, meta.app_version)
 	strings.write_string(&out, ",\"build\":")
@@ -583,7 +593,11 @@ analytics_start :: proc(app_version, build: string) {
 		a.loaded = true
 		a.writable = true
 	}
-	_ = diri1_share_apply(&a.store, diri1_share_read(diri1_support_dir_default())) // diri1_telemetry.odin: off in Diri 1.0 stays off
+	d1 := diri1_support_dir_default()
+	if id := diri1_install_read(d1); len(id) == 36 && id != string(a.store.install[:]) {
+		copy(a.store.install[:], id) // keep 1.0's row, Support ID and name in the Worker
+	}
+	_ = diri1_share_apply(&a.store, diri1_share_read(d1)) // diri1_telemetry.odin: off in Diri 1.0 stays off
 	if a.live do analytics_note_launch(&a.store, now)
 	analytics_save()
 }
@@ -638,11 +652,24 @@ analytics_tick :: proc(elapsed_sec: f32) {
 	a.last_attempt_ms = now
 	a.sent = a.store
 	meta := Analytics_Meta{app_version = a.app_version, build = a.build, os_version = analytics_os_version(), arch = analytics_arch()}
+	meta.name, meta.name_cleared = analytics_name()
 	a.send_body = analytics_build_batch(&a.store, meta, now, analytics_random_session_id)
 	a.send_url = strings.clone_to_cstring(fmt.tprintf("%s/v1/ingest", strings.trim_right(a.endpoint, "/")))
 	a.send_headers = strings.clone_to_cstring(fmt.tprintf("Content-Type: application/x-ndjson\nX-Diri-Install: %s", string(a.store.install[:])))
 	a.in_flight = true
 	diri_os_dispatch_async_bg(analytics_send_work, analytics_send_done, nil)
+}
+
+// Read at every send, as 1.0 does, so a name changed or cleared in 1.0 is followed.
+analytics_name :: proc() -> (name: string, cleared: bool) {
+	set_name, set, ok := diri1_name_read(diri1_support_dir_default())
+	if !ok do return "", false
+	login := ""
+	if !set {
+		if pw := posix.getpwuid(posix.getuid()); pw != nil && pw.pw_name != nil do login = string(pw.pw_name)
+	}
+	name = analytics_effective_name(set_name, set, login)
+	return name, set && len(name) == 0
 }
 
 analytics_arch :: proc() -> string {
@@ -739,6 +766,13 @@ test_analytics_batch_golden :: proc(t: ^testing.T) {
 		testing.expect(t, err == .None, line)
 		testing.expect(t, !strings.contains(line, "/"), line)
 	}
+	// With a name (1.0's rule), the header carries it as 1.0's did.
+	meta.name = "alex"
+	named := analytics_build_batch(&s, meta, t0 + 600_000, test_session_id, context.temp_allocator)
+	testing.expect(t, strings.has_prefix(named, `{"v":1,"type":"batch","install":"0a40e747-fa0c-4e9a-b755-c195ab079cda","support_id":"D-190EEHZT","name":"alex","app":"odin",`), named)
+	meta.name, meta.name_cleared = "", true
+	cleared := analytics_build_batch(&s, meta, t0 + 600_000, test_session_id, context.temp_allocator)
+	testing.expect(t, strings.contains(cleared, `"support_id":"D-190EEHZT","name":null,"app":"odin",`), cleared)
 }
 
 @(test)

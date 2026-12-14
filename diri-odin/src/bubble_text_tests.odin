@@ -56,7 +56,7 @@ test_bubble_height_equals_drawn_text :: proc(t: ^testing.T) {
 		lines := int(drawn_h / lh)
 		testing.expectf(t, lines >= 25, "width %v: %d lines (newlines kept)", col_w, lines)
 		if wi == 0 do testing.expectf(t, lines > 32, "narrow width wraps past the old 32-line buffer: %d", lines)
-		bw := min(max_bw, max(used_w + 28.0, 56.0))
+		bw, _ := user_bubble_fit(used_w, 14.0, USER_BUBBLE_R, max_bw)
 		lo, hi, right: f32 = 1e9, -1e9, -1e9
 		for q in quads[:dl.count] {
 			if q.w <= 0 || q.h <= 0 do continue
@@ -68,6 +68,45 @@ test_bubble_height_equals_drawn_text :: proc(t: ^testing.T) {
 		testing.expectf(t, lo >= 0 && hi <= bub_h, "width %v: glyphs span %v..%v, bubble 0..%v", col_w, lo, hi, bub_h)
 		testing.expectf(t, hi > bub_h - 9 - lh, "width %v: last line %v sits in the last row of %v", col_w, hi, bub_h)
 		testing.expectf(t, right <= bw, "width %v: glyphs reach %v, bubble %v wide", col_w, right, bw)
+	}
+}
+
+// A short sent message ("ok") used to sit in a 56pt bubble with its text pinned 14pt from the
+// left, so the right side was much wider. Now the bubble hugs the text in the chat and in a
+// split, and the drawn glyphs have the same room on both sides.
+@(test)
+test_short_bubble_padding_is_even :: proc(t: ^testing.T) {
+	sync.mutex_lock(&g_dterm_test_mu)
+	defer sync.mutex_unlock(&g_dterm_test_mu)
+	defer free_all(context.temp_allocator)
+	if !diri_os_headless_init(2.0, 1.0) do return
+	th := theme_build(.Neutral, true, false)
+	quads := make([]Quad, 4096)
+	defer delete(quads)
+	pt: f32 = 14.0
+	col_w: f32 = 700
+	for text in ([?]string{"k", "ok", "yes", "Thanks", "run `make`", "@Codex ok", "Can you also check the signup page?"}) {
+		m := Store_Message{from_user = true, text = text}
+		_, _, lh, used_w := chat_user_block_h(&m, col_w, pt)
+		bw, dx := user_bubble_fit(used_w, 14.0, USER_BUBBLE_R, user_bubble_max_w(col_w))
+		sbw, _, wrap_w, sdx := split_user_bubble_size(text, col_w, pt)
+		for side in 0 ..< 2 {
+			w, x := side == 0 ? bw : sbw, side == 0 ? dx : sdx
+			pad := side == 0 ? f32(14.0) : SPLIT_BUBBLE_PAD_X
+			r := side == 0 ? USER_BUBBLE_R : SPLIT_BUBBLE_R
+			testing.expectf(t, w >= 2 * r, "%q: %v wide, narrower than its rounded ends", text, w)
+			testing.expectf(t, abs(x - (w - x - used_w)) < 0.01, "%q (%s): text starts %v in, ends %v from the right", text, side == 0 ? "chat" : "split", x, w - x - used_w)
+			if used_w + 2 * pad >= 2 * r do testing.expectf(t, w == used_w + 2 * pad, "%q: bubble %v hugs text %v", text, w, used_w)
+			dl := Draw_List{quads = raw_data(quads), cap = i32(len(quads))}
+			_, _ = user_text_layout(&dl, text, x, 0, side == 0 ? max(60.0, user_bubble_max_w(col_w) - 28.0) : wrap_w, pt, side == 0 ? lh : SPLIT_BUBBLE_LH, th.text, &th)
+			lo, hi: f32 = 1e9, -1e9
+			for q in quads[:dl.count] {
+				if q.w <= 0 || q.h <= 0 do continue
+				lo = min(lo, q.x)
+				hi = max(hi, q.x + q.w)
+			}
+			testing.expectf(t, dl.count > 0 && abs(lo - (w - hi)) <= 3.0, "%q (%s): %v left of the glyphs, %v right", text, side == 0 ? "chat" : "split", lo, w - hi)
+		}
 	}
 }
 
@@ -88,7 +127,7 @@ test_split_bubble_height_equals_drawn_text :: proc(t: ^testing.T) {
 		first_h: f32 = -1
 		widths := [?]f32{300, 520, 900, 300} // the last one is a resize back to the first width
 		for col_w, wi in widths {
-			bw, bh, wrap_w := split_user_bubble_size(text, col_w, pt)
+			bw, bh, wrap_w, _ := split_user_bubble_size(text, col_w, pt)
 			if wi == 0 do first_h = bh
 			if wi == len(widths) - 1 do testing.expect_value(t, bh, first_h)
 			dl := Draw_List{quads = raw_data(quads), cap = i32(len(quads))}

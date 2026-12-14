@@ -54,6 +54,7 @@ Settings_Select_Kind :: enum {
 	Open_At_Login, // login_items.odin
 	Confirm_Close, // sidebar_close.odin
 	Screensaver, // screensaver.odin
+	Feature_Tips, // feature_tips.odin
 }
 
 Message :: struct {
@@ -2006,6 +2007,7 @@ terminal_open_here :: proc(app: ^App_State, split: bool) -> int {
 		_ = split_draft_fill(app, draft, idx)
 	} else if split {
 		_ = split_show_beside(app, find_agent_idx_by_id(app, anchor_id), idx)
+		feature_tips_mark_used(.Split_Shell)
 	}
 	return idx
 }
@@ -3383,6 +3385,10 @@ settings_select_options :: proc(kind: Settings_Select_Kind, loc: Locale, out: ^[
 		out[0] = tr(loc, .Val_On)
 		out[1] = tr(loc, .Val_Off)
 		return 2, g_ss.off ? 1 : 0
+	case .Feature_Tips:
+		out[0] = tr(loc, .Val_On)
+		out[1] = tr(loc, .Val_Off)
+		return 2, feature_tips_enabled() ? 0 : 1
 	}
 	return 0, 0
 }
@@ -3429,6 +3435,9 @@ apply_settings_select :: proc(app: ^App_State, kind: Settings_Select_Kind, idx: 
 		app.sbc.confirm = idx == 0
 	case .Screensaver:
 		g_ss.off = idx != 0
+	case .Feature_Tips:
+		feature_tips_set_enabled(idx == 0)
+		return // tips.json, not daemon prefs
 	}
 	persist_prefs_to_daemon(app)
 }
@@ -3865,7 +3874,8 @@ compute_settings_geom :: proc(app: ^App_State, width, height: f32) -> Settings_G
 		sg.row_kinds[2] = .Followup_Mode
 		sg.row_kinds[3] = .New_Chat_Perm
 		sg.row_kinds[4] = .Confirm_Close
-		sg.row_count = 5
+		sg.row_kinds[5] = .Feature_Tips
+		sg.row_count = 6
 		when HAS_CRASHES {
 			sg.row_kinds[sg.row_count] = .Share_Usage
 			sg.row_count += 1
@@ -3911,6 +3921,7 @@ compute_settings_geom :: proc(app: ^App_State, width, height: f32) -> Settings_G
 // Height of messages[from:to], with the same spacing the chat draws them in.
 measure_chat_messages :: proc(live: ^Store_Thread, from, to: int, col_w: f32, sm: Size_Metrics, th: ^Theme, in_split: bool, reply_inset: f32) -> (cy: f32, last_had_steps: bool) {
 	rw := col_w - reply_inset // reply content width
+	grp_live := group_live_idx(live)
 	for mi in from ..< min(to, len(live.messages)) {
 		m := &live.messages[mi]
 		if reply_steered_away(m, live.running && mi == len(live.messages) - 1, live.id, mi) do continue // msg_header.odin
@@ -3920,7 +3931,7 @@ measure_chat_messages :: proc(live: ^Store_Thread, from, to: int, col_w: f32, sm
 				cy += u_att_h + u_bub_h + USER_TURN_GAP
 				continue
 			}
-			_, u_bub_h, _ := split_user_bubble_size(m.text, col_w, sm.body_pt) // msg_header.odin
+			_, u_bub_h, _, _ := split_user_bubble_size(m.text, col_w, sm.body_pt) // msg_header.odin
 			cy += u_bub_h + 14.0
 		} else {
 			r_live := live.running && mi == len(live.messages) - 1
@@ -3947,7 +3958,10 @@ measure_chat_messages :: proc(live: ^Store_Thread, from, to: int, col_w: f32, sm
 				cy += words_layout_or_draw_metal(nil, m.text, is_streaming_msg, 0, cy, rw, sm, th, false, "", "", 0, 0, true) + 8.0
 			}
 			cy += ask_answered_rows(nil, m, 0, cy, rw, th, .EN) // ask_ui.odin
-			if !in_split do cy += reply_meta_h(r_live)
+			if !in_split {
+				r_ends := reply_run_ends(live.messages[:], mi, live.id, live.model_id, grp_live)
+				cy += reply_meta_h(r_live || !r_ends)
+			}
 		}
 	}
 	return
@@ -4027,6 +4041,7 @@ app_frame :: proc "c" (
 	context = runtime.default_context()
 	defer free_all(context.temp_allocator)
 	ca_marks_frame_begin() // ca_marks.odin
+	composer_blur_frame_begin() // composer_blur.odin
 	ad_frame_begin(&g_app, min(dt_in, 0.05)) // archive_dissolve.odin: one compare unless a row is crumbling
 	perf_frame_begin(events, event_count)
 	g_app.win_w = width
@@ -4204,6 +4219,7 @@ app_frame :: proc "c" (
 			diri_os_browser_hide_all() // a replay opens over the app, web pages included
 			anim := welcome_frame(&dl, events[:event_count], width, height, dt)
 			chrome_draw(&dl, &th, width) // window_chrome.odin
+			composer_blur_frame_end()
 			anim |= ca_marks_finish(&dl, anim)
 			out_quad_count^ = dl.count
 			perf_lap(.Sheet)
@@ -4219,6 +4235,7 @@ app_frame :: proc "c" (
 		dl := Draw_List{quads = out_quads, cap = max_quads}
 		diri_os_browser_hide_all()
 		_ = ss_draw(&dl, width, height, dt)
+		composer_blur_frame_end()
 		_ = ca_marks_finish(&dl, true) // no working marks over the black
 		out_quad_count^ = dl.count
 		perf_frame_end(&g_app, width, height, dl.count)
@@ -4718,6 +4735,7 @@ app_frame :: proc "c" (
 			g_app.mouse_down = false
 			model_picker_release()
 			update_note_mouse_up(&g_app, ev.x, ev.y) // update_ready.odin
+			if feature_tips_mouse_up(&g_app, width, height, ev.x, ev.y) do continue // feature_tips.odin
 			g_app.words_sel.dragging = false
 			if active_is_term {
 				if ts := app_term_for_agent(&g_app, g_app.active_agent); ts != nil {
@@ -5001,6 +5019,7 @@ app_frame :: proc "c" (
 				sbg_menu_wheel(&g_app, ev.x, ev.y, ev.dy)
 				continue
 			}
+			if g_app.beh.overlay_count == 0 && words_tables_wheel(ev) do continue // words_table_scroll.odin: sideways over a wide table
 			if g_app.beh.overlay_count == 0 && sub_dock_scroll(ev.x, ev.y, ev.dy) do continue // subagent_dock.odin
 			if g_app.beh.overlay_count == 0 {
 				// 1. Scroll inside expanded ThinkingSteps 312px bounded rail if hovered!
@@ -5022,8 +5041,8 @@ app_frame :: proc "c" (
 					}
 				}
 				if scrolled_steps do continue
-				comp_in_r := Rect{comp_r.x + 18, comp_r.y + 15, max(40, comp_r.w - 36), max(26, comp_r.h - 62)}
-				comp_max_sy := (!active_no_composer) ? composer_max_scroll_y(&g_app.composer_field, comp_in_r) : 0.0
+				// The draft scrolls within the text rect it was last drawn in, as far as drawing lets it.
+				comp_max_sy := (!active_no_composer) ? composer_max_scroll_y(&g_app.composer_field, g_composer_footer.text_r) : 0.0
 				if !active_no_composer && comp_max_sy > 0.5 && rect_contains(comp_r, ev.x, ev.y) {
 					g_app.composer_field.scroll_y = clamp(g_app.composer_field.scroll_y - ev.dy, 0.0, comp_max_sy)
 					g_app.composer_field.stick_bottom = (g_app.composer_field.scroll_y >= comp_max_sy - 2.0)
@@ -5103,6 +5122,7 @@ app_frame :: proc "c" (
 			}
 
 		case .Key_Down:
+			feature_tips_note_key(&g_app) // feature_tips.odin
 			if sbc_confirm_key(&g_app, ev) do continue // sidebar_close.odin
 			keys_ctx := keys_app_ctx(&g_app) // keybindings.odin
 			// Commands checked before open menus and fields see the key (⌘↑ ⌘↓ ⌘R).
@@ -5684,6 +5704,12 @@ app_frame :: proc "c" (
 
 			// 1. Active overlays (LIFO stack: nested select dropdown -> Settings dialog -> CommandMenu -> Mode menu)
 			if top, has_top := behavior_top_overlay(&g_app.beh); has_top {
+				// behavior_pointer_down leaves a click on a menu's own button to the menu: the button
+				// toggles it closed.
+				if top.kind != .Modal && top.trigger_bounds.w > 0 && rect_contains(top.trigger_bounds, ev.x, ev.y) && !rect_contains(top.bounds, ev.x, ev.y) {
+					behavior_dismiss_top(&g_app.beh)
+					continue
+				}
 				switch top.id {
 				case ID_CMD_MENU:
 					if rect_contains(cmd_input_r, ev.x, ev.y) {
@@ -5876,6 +5902,7 @@ app_frame :: proc "c" (
 			}
 
 			if update_note_mouse_down(&g_app, sb_interactive, ev.x, ev.y) do continue // update_ready.odin
+			if feature_tips_mouse_down(&g_app, ev.x, ev.y) do continue // feature_tips.odin
 
 			// 2. Sidebar drag-resize seam check first when pinned open!
 			if g_app.sidebar_open && rect_contains(lay.resize_seam_r, ev.x, ev.y) {
@@ -6727,6 +6754,7 @@ app_frame :: proc "c" (
 	// ── Draw Frame into Unified Zero-Copy Metal Buffer ───────────────────────
 	dl := Draw_List{quads = out_quads, cap = max_quads}
 	home_send_frame_begin() // home_send.odin
+	words_tables_frame_begin() // words_table_scroll.odin
 	theme_grain_draw(&dl, &th, width, height) // under everything: the window background's grain
 	seam_hov := !blocked && g_app.sidebar_open && rect_contains(lay.resize_seam_r, mx, my)
 	split_seam_hov := -1
@@ -6830,6 +6858,7 @@ app_frame :: proc "c" (
 	}
 	if !blocked && cursor == .Arrow && zoom_hovering_thumb(mx, my) do cursor = .Pointer // attachment_zoom.odin
 	if !blocked && cursor == .Arrow && update_note_back_hover(mx, my) do cursor = .Pointer // update_ready.odin: "Updated" opens What's New
+	if !blocked && cursor == .Arrow && feature_tips_hover_pointer(mx, my) do cursor = .Pointer // feature_tips.odin
 	if wk, on := whats_new_cursor(mx, my); on do cursor = wk // whats_new.odin
 	if ck, on := canvas_cursor(mx, my); on && !blocked do cursor = ck // canvas.odin
 	diri_os_set_cursor(i32(cursor))
@@ -6956,7 +6985,7 @@ app_frame :: proc "c" (
 				p_col_x := p_comp.x
 				p_col_w := p_comp.w
 
-				vp_old, fade_old := chat_float_push(&dl, p_vp, COMPOSER_FLOAT_GAP_SPLIT, COMPOSER_FLOAT_FADE_SPLIT)
+				p_draw_vp, p_q0, vp_old, fade_old, p_blur := composer_blur_chat_push(&dl, p_vp, pr.y + pr.h, canvas_live_is_small(), COMPOSER_FLOAT_GAP_SPLIT, COMPOSER_FLOAT_FADE_SPLIT)
 				toolbar_top_fade(&dl, p_scroll.offset) // toolbar.odin: no rule under the header
 				p_mx, p_my := mx, my
 				mx, my := chat_float_mouse(p_vp, mx, my)
@@ -6978,7 +7007,7 @@ app_frame :: proc "c" (
 						m_key := chat_msg_height_key(&m, p_col_w, sm.body_pt, m_live, false)
 						m_y := cy
 						if is_foc do chat_find_note_msg(mi, m_y + p_scroll.offset - p_vp.y)
-						if ce, ok := chat_height_cache_get(p_cache, mi, m_key); ok && chat_block_offscreen(cy, ce.total_h, p_vp) {
+						if ce, ok := chat_height_cache_get(p_cache, mi, m_key); ok && chat_block_offscreen(cy, ce.total_h, p_draw_vp) {
 							cy += ce.total_h
 							continue
 						}
@@ -6986,10 +7015,10 @@ app_frame :: proc "c" (
 						defer chat_height_cache_put(p_cache, mi, m_key, cy - m_y, cy - m_y)
 						defer if is_foc do chat_find_note_runs(mi, &g_app.words_wi, f_run0, f_seg0)
 						if m.from_user {
-							bw, bh, wrap_w := split_user_bubble_size(m.text, p_col_w, sm.body_pt) // msg_header.odin
+							bw, bh, wrap_w, text_dx := split_user_bubble_size(m.text, p_col_w, sm.body_pt) // msg_header.odin
 							br := Rect{p_col_x + p_col_w - bw, cy, bw, bh}
-							draw_surface(&dl, br, 2, 14.0, &th, 0)
-							tx, ty := br.x + SPLIT_BUBBLE_PAD_X, br.y + SPLIT_BUBBLE_PAD_Y
+							draw_surface(&dl, br, 2, SPLIT_BUBBLE_R, &th, 0)
+							tx, ty := br.x + text_dx, br.y + SPLIT_BUBBLE_PAD_Y
 							uq_h := user_bubble_draw_quotes(&dl, m.text, tx, ty, wrap_w, &th, wi_ptr, sel_ptr) // composer_quotes.odin
 							u_clip := clip_push(&dl, br) // nothing draws outside the bubble
 							_, u_txt_h := user_text_layout(&dl, user_bubble_body(m.text), tx, ty + uq_h, wrap_w, sm.body_pt, SPLIT_BUBBLE_LH, th.text, &th, wi_ptr, sel_ptr) // bubble_text.odin
@@ -7002,7 +7031,7 @@ app_frame :: proc "c" (
 							draw_text_ellipsized(&dl, mspec.label, p_col_x + 20.0, Rect{p_col_x + 20.0, cy, max(20, p_col_w - 20.0), 16.0}, max(20, p_col_w - 20.0), 11.5, th.text_muted, .Regular)
 							cy += 20.0
 							if len(m.text) > 0 && m.text != STEERED_TEXT {
-								cy += words_layout_or_draw_metal(&dl, m.text, m_live, p_col_x, cy, p_col_w, sm, &th, g_app.code_copied, tr(g_app.locale, .Copy_Code), tr(g_app.locale, .Copied_Code), mx, my, blocked || !is_foc, wi_ptr, sel_ptr) + 8.0
+								cy += words_layout_or_draw_metal(&dl, m.text, m_live, p_col_x, cy, p_col_w, sm, &th, g_app.code_copied, tr(g_app.locale, .Copy_Code), tr(g_app.locale, .Copied_Code), mx, my, blocked || !is_foc, wi_ptr, sel_ptr, chat_table_room(p_vp)) + 8.0
 							}
 							cy += ask_answered_rows(&dl, &m, p_col_x, cy, p_col_w, &th, g_app.locale) // ask_ui.odin
 						}
@@ -7067,6 +7096,8 @@ app_frame :: proc "c" (
 				}
 				dl.fade = fade_old
 				dl.clip = vp_old
+				p_stack_top := p_vp.y + p_vp.h + COMPOSER_FLOAT_GAP_SPLIT
+				composer_blur_chat_end(&dl, p_blur, p_q0, cy, p_vp, p_comp, sheet_drawn_rect(sheet, width, height), 14.0, pr.y + pr.h, p_stack_top, g_app.size_tier, &th, COMPOSER_BLUR_LEAD_SPLIT)
 				if p_live != nil && is_foc && chat_find_targets(p_live) do chat_find_bar_draw(&dl, &g_app, p_vp, &th)
 				anim |= draw_overlay_scrollbar(&dl, p_vp, p_scroll, mx, my, &th, dt)
 				mx, my = p_mx, p_my // the pane's composer below takes the real pointer
@@ -7089,11 +7120,15 @@ app_frame :: proc "c" (
 						&th, g_app.size_tier, mx, my, blocked, out_ime_rect,
 						g_app.composer_attachments[:], &g_app.composer_att_hit,
 						&g_app.voice, &g_app.composer_voice_hit,
-						comp.mode, p_qcnt, &g_app.composer_followup_hit, comp.no_steer,
+						comp.mode, p_qcnt, &g_app.composer_followup_hit, comp.no_steer, p_blur,
 					)
 					tips_composer(&g_app, pc_att_r, pc_mode_r, pc_send_r, comp, blocked)
 				} else {
-					draw_surface(&dl, p_comp, 2, 18.0, &th, 0)
+					if p_blur {
+						draw_rect(&dl, p_comp, composer_box_fill(&th, true), 18.0, composer_box_border(&th, false, true), 1.0)
+					} else {
+						draw_surface(&dl, p_comp, 2, 18.0, &th, 0)
+					}
 					draw_text_ellipsized(&dl, tr(g_app.locale, .Reply_Placeholder), p_comp.x + 16.0, Rect{p_comp.x + 16.0, p_comp.y + 12.0, max(20, p_comp.w - 32.0), 24.0}, max(20, p_comp.w - 32.0), sm.body_pt - 0.5, th.text_muted, .Regular)
 					pm := model_spec_by_id(p_live != nil ? p_live.model_id : "")
 					draw_agent_logo(&dl, pm.logo_id, p_comp.x + 22.0, p_comp.y + p_comp.h - 24.0, 12.0, agent_logo_tint(pm.logo_id, &th))
@@ -7233,8 +7268,9 @@ app_frame :: proc "c" (
 				q_tray_h := (active_live != nil) ? composer_queue_tray_height(len(active_live.queued)) : 0.0
 				ap_card_h := (active_live != nil) ? composer_approval_card_height(g_app.client.state.pending_approvals[:], active_live.id, g_app.events_view.editing_appr_n > 0, comp_r.w, g_app.size_tier == .Compact) : 0.0
 				extra_above_comp := (q_tray_h > 0 ? q_tray_h + 6.0 : 0.0) + (ap_card_h > 0 ? ap_card_h + 8.0 : 0.0) + ask_dock_pad(&g_app, comp_r.w) + sub_dock_pad(active_live)
-				chat_vp = Rect{sheet.x, sheet.y + hdr_h + 1, sheet.w, max(0, comp_r.y - extra_above_comp - (sheet.y + hdr_h + 1) - 12)}
-				vp_old, fade_old := chat_float_push(&dl, chat_vp) // composer_float.odin: text runs on behind the stack
+				stack_top := comp_r.y - extra_above_comp
+				chat_vp = Rect{sheet.x, sheet.y + hdr_h + 1, sheet.w, max(0, stack_top - (sheet.y + hdr_h + 1) - 12)}
+				chat_draw_vp, chat_q0, vp_old, fade_old, chat_blur := composer_blur_chat_push(&dl, chat_vp, sheet.y + sheet.h, canvas_live_is_small())
 				toolbar_top_fade(&dl, g_app.chat_scroll.offset) // toolbar.odin: no rule under the header
 				mx, my := chat_float_mouse(chat_vp, mx, my)
 				cy := chat_vp.y + 18.0 + chat_find_room(active_live, &g_app.chat_scroll, &g_app.words_sel) - g_app.chat_scroll.offset // chat_find.odin
@@ -7255,6 +7291,8 @@ app_frame :: proc "c" (
 					grp_live := group_live_idx(active_live) // main agent's streaming reply; tagged agents have their own blocks (group_chat.odin)
 					grp_inline := grp_live >= 0 && grp_live != len(active_live.messages) - 1
 					msg_from := chat_from(active_live) // chat_open.odin
+					run_y_start: f32 = 0
+					in_reply_run := false
 					for &m, mi in active_live.messages {
 						if mi < msg_from do continue
 						if reply_steered_away(&m, mi == grp_live, active_live.id, mi) do continue // msg_header.odin
@@ -7269,9 +7307,16 @@ app_frame :: proc "c" (
 						m_key := chat_msg_height_key(&m, col_w - g_app.reply_inset, sm.body_pt, m_live, len(m.steps) > 0 && msg_steps_is_open(&m, m_live))
 						m_key = group_height_salt(m_key, &g_app, &m, grp_inline && m_live)
 						r_head := m.from_user ? Reply_Head.First : reply_head_kind(active_live.messages[:], mi, active_live.model_id) // msg_header.odin
-						if !m.from_user do m_key = reply_head_key(m_key, r_head)
+						r_ends := m.from_user ? true : reply_run_ends(active_live.messages[:], mi, active_live.id, active_live.model_id, grp_live)
+						if m.from_user {
+							in_reply_run = false
+						} else if !in_reply_run || r_head != .Continue {
+							run_y_start = msg_y_start
+							in_reply_run = true
+						}
+						if !m.from_user do m_key = reply_meta_key(reply_head_key(m_key, r_head), r_ends)
 						m_key = subagents_height_key(m_key, active_live.id, mi) // subagents.odin
-						if ce, ok := chat_height_cache_get(&g_app.chat_h_cache, mi, m_key); ok && chat_block_offscreen(cy, ce.total_h, chat_vp) {
+						if ce, ok := chat_height_cache_get(&g_app.chat_h_cache, mi, m_key); ok && chat_block_offscreen(cy, ce.total_h, chat_draw_vp) {
 							doc_y := msg_y_start + g_app.chat_scroll.offset - chat_vp.y
 							if m.from_user {
 								last_user_y_doc = doc_y
@@ -7300,20 +7345,21 @@ app_frame :: proc "c" (
 							att_h, u_bub_h, lh, used_w := chat_user_block_h(&m, col_w, sm.body_pt)
 							att_r := draw_user_attachments(&dl, m.attachments[:], col_x + col_w, cy, max_bw, &th, ZOOM_KEY_CHAT | u64(mi) << 8)
 							cy += att_h
-							bw := min(max_bw, max(used_w + 28.0, 56.0))
+							bw, text_dx := user_bubble_fit(used_w, 14.0, USER_BUBBLE_R, max_bw) // msg_header.odin
 							bh := u_bub_h
 							br := Rect{col_x + col_w - bw, cy, bw, bh}
+							tx := br.x + text_dx
 							if bh <= 0 do br = Rect{att_r.x, att_r.y, att_r.w, att_r.h} // attachments only: the row is the message
 							// The prompt sent from the home is still on its way here (home_send.odin).
-							carried := bh > 0 && len(user_bubble_body(m.text)) == len(m.text) && home_send_take_bubble(active_live.id, mi, user_bubble_body(m.text), br, br.x + 14, br.y + 9, max(60.0, max_bw - 28.0), sm.body_pt, lh)
+							carried := bh > 0 && len(user_bubble_body(m.text)) == len(m.text) && home_send_take_bubble(active_live.id, mi, user_bubble_body(m.text), br, tx, br.y + 9, max(60.0, max_bw - 28.0), sm.body_pt, lh)
 							if bh > 0 && !carried do draw_surface(&dl, br, 2, USER_BUBBLE_R, &th, 0)
 							if bh > 0 && !carried {
-								uq_h := user_bubble_draw_quotes(&dl, m.text, br.x + 14, br.y + 9, max(40, br.w - 28), &th, &g_app.words_wi, &g_app.words_sel) // composer_quotes.odin
+								uq_h := user_bubble_draw_quotes(&dl, m.text, tx, br.y + 9, max(40, br.w - 28), &th, &g_app.words_wi, &g_app.words_sel) // composer_quotes.odin
 								u_body := user_bubble_body(m.text)
 								_ = has_m
 								u_clip := clip_push(&dl, br) // nothing draws outside the bubble
-								_, u_txt_h := user_text_layout(&dl, u_body, br.x + 14, br.y + 9 + uq_h, max(60.0, max_bw - 28.0), sm.body_pt, lh, th.text, &th, &g_app.words_wi, &g_app.words_sel) // measured width (bubble_text.odin)
-								side_caption_draw(&dl, m.text, br.x + 14, br.y + 9 + uq_h + u_txt_h, max(40, br.w - 28), sm.body_pt, &th) // side_panes.odin
+								_, u_txt_h := user_text_layout(&dl, u_body, tx, br.y + 9 + uq_h, max(60.0, max_bw - 28.0), sm.body_pt, lh, th.text, &th, &g_app.words_wi, &g_app.words_sel) // measured width (bubble_text.odin)
+								side_caption_draw(&dl, m.text, tx, br.y + 9 + uq_h + u_txt_h, max(40, br.w - 28), sm.body_pt, &th) // side_panes.odin
 								dl.clip = u_clip
 							}
 							cy += bh + USER_TURN_GAP
@@ -7390,7 +7436,7 @@ app_frame :: proc "c" (
 								if sa_anim do ambient_anim = true
 							}
 							if len(m.text) > 0 && m.text != STEERED_TEXT {
-								cy += words_layout_or_draw_metal(&dl, m.text, is_live_run, rx, cy, rw, sm, &th, g_app.code_copied, tr(g_app.locale, .Copy_Code), tr(g_app.locale, .Copied_Code), mx, my, blocked, &g_app.words_wi, &g_app.words_sel) + 8.0
+								cy += words_layout_or_draw_metal(&dl, m.text, is_live_run, rx, cy, rw, sm, &th, g_app.code_copied, tr(g_app.locale, .Copy_Code), tr(g_app.locale, .Copied_Code), mx, my, blocked, &g_app.words_wi, &g_app.words_sel, chat_table_room(chat_vp)) + 8.0
 							}
 							if gb_h, gb_anim := group_draw_block_body(&dl, &g_app, &m, rx, cy, rw, sm, &th, mx, my, blocked); gb_h > 0 {
 								cy += gb_h // a tagged agent's streaming text, its "•••", or why it couldn't reply
@@ -7401,8 +7447,13 @@ app_frame :: proc "c" (
 								idle_label_tick_seconds() // idle_ticks.odin: "Thinking · 4s" moves once a second
 							}
 							cy += ask_answered_rows(&dl, &m, rx, cy, rw, &th, g_app.locale) // ask_ui.odin
-							cy += reply_meta_h(r_live) // reserved hover row: actions, model, time (msg_header.odin)
-							msg_actions_assistant_row(&dl, &g_app, active_live, mi, Rect{rx, msg_y_start, rw, cy - msg_y_start}, cy - REPLY_META_H, rx, rw, chat_vp, &th, mx, my, blocked)
+							cy += reply_meta_h(r_live || !r_ends) // reserved hover row only on the last reply of a run (msg_header.odin)
+							if r_ends {
+								msg_actions_assistant_row(&dl, &g_app, active_live, mi, Rect{rx, run_y_start, rw, cy - run_y_start}, cy - REPLY_META_H, rx, rw, chat_vp, &th, mx, my, blocked)
+							} else {
+								_, end_mi := reply_run_bounds(active_live.messages[:], mi, active_live.id, active_live.model_id, grp_live)
+								msg_actions_register_row(Rect{rx, msg_y_start, rw, cy - msg_y_start}, end_mi, false)
+							}
 						}
 					}
 					if active_live.running && !last_had_steps && !grp_inline {
@@ -7543,6 +7594,8 @@ app_frame :: proc "c" (
 					}
 				}
 				dl.fade = fade_old
+				chat_blur_vp := Rect{chat_sheet.x, chat_vp.y, chat_sheet.w, chat_vp.h}
+				composer_blur_chat_end(&dl, chat_blur, chat_q0, cy, chat_blur_vp, comp_r, sheet_drawn_rect(sheet, width, height), 14.0, sheet.y + sheet.h, stack_top, g_app.size_tier, &th)
 				if active_live != nil do msg_actions_selection_bar(&dl, &g_app, chat_vp, &th, mx, my, blocked)
 				dl.clip = vp_old
 				if active_live != nil && chat_find_targets(active_live) do chat_find_bar_draw(&dl, &g_app, chat_vp, &th)
@@ -7591,7 +7644,7 @@ app_frame :: proc "c" (
 				&th, g_app.size_tier, mx, my, blocked, out_ime_rect,
 				g_app.composer_attachments[:], &g_app.composer_att_hit,
 				&g_app.voice, &g_app.composer_voice_hit,
-				comp.mode, qcnt, &g_app.composer_followup_hit, comp.no_steer,
+				comp.mode, qcnt, &g_app.composer_followup_hit, comp.no_steer, !is_home && composer_blur_enabled(canvas_live_is_small()),
 			)
 			tips_composer(&g_app, c_att_r, drawn_mode_r, c_send_r, comp, blocked)
 			composer_footer_draw(&dl, &g_app, drawn_mode_r, comp_r, active_live, is_home, cur_model.provider, &th, mx, my, blocked) // composer_footer.odin
@@ -7626,6 +7679,9 @@ app_frame :: proc "c" (
 	perf_lap(.Sheet)
 	if !canvas_on do anim |= sched_page_draw(&dl, &g_app, sheet, sheet.y + hdr_h, &th, mx, my, blocked, dt, out_ime_rect) // sched_page.odin
 	update_note_toolbar_draw(&dl, &g_app, &th, mx, my, blocked) // update_ready.odin: sidebar hidden
+	ft_can_show := !blocked && !canvas_on && !sched_page_active(&g_app) && !update_note_up() && g_un.phase == .None && vis_browser_n == 0 && !g_app.onboarding.active && !g_ss.on && !chat_find_is_open()
+	anim |= feature_tips_frame(&g_app, sheet, hdr_h, comp_r, mx, my, ft_can_show, dt) // feature_tips.odin
+	feature_tips_draw(&dl, &g_app, &th, mx, my, !ft_can_show) // feature_tips.odin
 	anim |= home_send_draw(&dl, &th, dt) // home_send.odin: the prompt carried into its conversation
 	anim |= drop_frame(&dl, &g_app, &th, sheet, hdr_h, comp_r, active_si, dt) // drop_overlay.odin
 
@@ -8120,6 +8176,7 @@ app_frame :: proc "c" (
 	anim |= state_edge_frame_end() // state_edge.odin: a finishing run, or the next step of the working dots
 	if layout_store_tick(&g_app) do diri_os_request_render_after(f64(max(0, LAYOUT_SAVE_INTERVAL - (g_app.elapsed_sec - g_app.layout_store.last_write))) * 1000.0 + 1.0) // debounced layout.json save: one later frame writes it
 	anim |= ad_frame_end(&g_app, &th) // archive_dissolve.odin: crumbling rows' masks, before marks pick a layer
+	composer_blur_frame_end() // composer_blur.odin: publish scrolled chat blur strips before CA mark hosting
 	ambient_anim |= ca_marks_finish(&dl, anim) // ca_marks.odin: working marks Core Animation can't run
 	out_quad_count^ = dl.count
 	update_wave_frame_end(&g_app, out_quad_count, width, height) // update_wave.odin: the empty window, then the wave
@@ -8645,8 +8702,17 @@ main :: proc() {
 		if os.args[i] == "--render-archive-dissolve" && i + 1 < len(os.args) { // archive_dissolve_render.odin
 			os.exit(archive_dissolve_render_main(os.args[i + 1:]))
 		}
+		if os.args[i] == "--render-feature-tips" && i + 1 < len(os.args) { // feature_tips_render.odin
+			os.exit(feature_tips_render_main(os.args[i + 1:]))
+		}
 		if os.args[i] == "--render-drop-lens" && i + 1 < len(os.args) { // drop_lens_render.odin
 			os.exit(drop_lens_render_main(os.args[i + 1:]))
+		}
+		if os.args[i] == "--render-composer-blur" && i + 1 < len(os.args) { // composer_blur_render.odin
+			os.exit(composer_blur_render_main(os.args[i + 1:]))
+		}
+		if os.args[i] == "--render-wide-table" && i + 1 < len(os.args) { // wide_table_render.odin
+			os.exit(wide_table_render_main(os.args[i + 1:]))
 		}
 		when ODIN_OS == .Darwin {
 			if os.args[i] == "--render-home-send" && i + 1 < len(os.args) { // home_send_render.odin
@@ -8758,6 +8824,7 @@ main :: proc() {
 	g_app.d1_rows.path = d1_rows_default_path()
 	themes_store_init(themes_default_path()) // ~/.diri-odin/themes.json
 	update_note_init() // update_ready.odin: are we back from "Restart"?
+	feature_tips_init() // feature_tips.odin: load used/dismissed tips
 	project_collapse_load() // project_collapse.odin: which projects are collapsed
 	diri1_rest_seed_window() // diri1_import_rest.odin: Diri 1.0's window frame, once, before the window opens
 	defer destroy_all_terminals(&g_app)

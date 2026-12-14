@@ -834,7 +834,7 @@ composer_max_scroll_y :: proc(field: ^Text_Field, input_r: Rect) -> f32 {
 	marked := field_marked(field)
 	full := (len(marked) > 0) ? fmt.tprintf("%s%s", txt, marked) : txt
 	lines := make([dynamic]Composer_Wrapped_Line, 0, 16, context.temp_allocator)
-	composer_wrap_lines(full, max(40.0, input_r.w - 4.0), COMPOSER_FONT_PT, &lines)
+	composer_wrap_lines(full, composer_wrap_w(input_r.w), COMPOSER_FONT_PT, &lines)
 	content_h := f32(max(1, len(lines))) * COMPOSER_LINE_H
 	return max(0.0, content_h - input_r.h)
 }
@@ -878,7 +878,7 @@ draw_ff_multiline_input :: proc(
 	mark_end := cur_pos + len(marked)
 	full := (len(marked) > 0) ? fmt.tprintf("%s%s%s", txt[:cur_pos], marked, txt[cur_pos:]) : txt
 	lines := make([dynamic]Composer_Wrapped_Line, 0, 16, context.temp_allocator)
-	avail_w := max(40.0, r.w - 4.0)
+	avail_w := composer_wrap_w(r.w)
 	composer_wrap_lines(full, avail_w, pt, &lines)
 
 	// Locate exact line index for the live caret (`mark_end` in `full`)
@@ -897,8 +897,13 @@ draw_ff_multiline_input :: proc(
 
 	content_h := f32(len(lines)) * line_h
 	max_scroll := max(0.0, content_h - r.h)
+	// Follow the caret only when it moved or the text changed, so the wheel can scroll away from it.
+	caret_moved := caret_full_pos != field.shown_caret || len(full) != field.shown_len
+	field.shown_caret, field.shown_len = caret_full_pos, len(full)
 	if field.stick_bottom || max_scroll <= 0 {
 		field.scroll_y = max_scroll
+	} else if !caret_moved {
+		field.scroll_y = clamp(field.scroll_y, 0.0, max_scroll)
 	} else {
 		// Keep active caret line smoothly inside the visible composer viewport!
 		caret_top := f32(caret_line_idx) * line_h
@@ -1022,6 +1027,7 @@ draw_ff_input_message :: proc(
 	queued_count: int = 0,
 	out_followup_hit: ^Composer_Followup_Hit = nil,
 	no_steer: bool = false,
+	solid_over_blur: bool = false,
 ) -> (input_r, attach_r, mode_r, send_r: Rect) {
 	// composer_split.odin: the box for writing, and the settings row under it
 	g := composer_geom(r, tier, measure_text(mode_label, 12.5, .Regular))
@@ -1031,13 +1037,13 @@ draw_ff_input_message :: proc(
 	level := th.dark ? 2 : 3
 	rad := COMPOSER_RADIUS
 	if th.dark {
-		draw_shadow(dl, box, rad, 10.0, 2.0, Color{0, 0, 0, 0.12})
+		draw_shadow(dl, box, rad, 10.0, 2.0, Color{0, 0, 0, 0.14})
 	} else {
 		draw_shadow(dl, box, rad, 14.0, 3.0, Color{0, 0, 0, 0.045})
 		draw_shadow(dl, box, rad, 3.0, 1.0, Color{0, 0, 0, 0.025})
 	}
-	border := focused ? (th.dark ? Color{1, 1, 1, 0.13} : Color{0, 0, 0, 0.12}) : th.border
-	draw_rect(dl, box, surface_color(th, level), rad, border, 1.0)
+	border := composer_box_border(th, focused, solid_over_blur)
+	draw_rect(dl, box, composer_box_fill(th, solid_over_blur), rad, border, 1.0)
 	if field == &g_app.composer_field {
 		goal_beam_frame(field) // goal_beam.odin: a draft that contains "/goal"
 		goal_beam_draw(dl, box, rad, .Md, th)
@@ -1134,6 +1140,7 @@ draw_ff_input_message :: proc(
 		text_h = max(text_h, text_h + g_composer_h.target_h - r.h)
 	}
 	input_r = Rect{text_x, text_y, max(40, left_edge_x - COMPOSER_TEXT_GAP - text_x), max(COMPOSER_LINE_H, text_h)}
+	if field == &g_app.composer_field do g_composer_footer.text_r = input_r
 	if text_h > vis_h + 0.5 {
 		// Growing: the line on its way in rises out of a soft edge rather than from under the border.
 		vis := Rect{input_r.x, text_y, input_r.w, box.y + box.h - 4.0 - text_y}

@@ -723,6 +723,7 @@ canvas_open_here :: proc(app: ^App_State, fr: Canvas_Frame) -> bool {
 		select_tile(app, 0)
 	}
 	c.lz_raw = math.ln(c.cam.z)
+	feature_tips_mark_used(.Pinch_Canvas)
 	return true
 }
 
@@ -1560,6 +1561,7 @@ canvas_place_live :: proc(dl: ^Draw_List, q0: i32, app: ^App_State) {
 		probe_content(dl.quads[q0:dl.count], vp, vp, 1, int(c.tiles[t].agent))
 		return // the session itself
 	}
+	composer_blur_frame_begin() // transformed tile: drop screen-space composer blur strips
 	src := dl.quads[q0:dl.count]
 	bars := make([dynamic]Quad, 0, ta < 0.999 ? len(src) / 4 + 16 : 0, context.temp_allocator)
 	if ta < 0.999 do canvas_lines_from_glyphs(src, &bars, true)
@@ -1856,11 +1858,11 @@ mini_msg :: proc(dl: ^Draw_List, live: ^Store_Thread, mi: int, col_x, col_w, ins
 		max_bw := user_bubble_max_w(col_w)
 		att_h, bh, lh, used_w := chat_user_block_h(m, col_w, sm.body_pt)
 		if dl != nil && bh > 0 {
-			bw := min(max_bw, max(used_w + 28.0, 56.0))
+			bw, text_dx := user_bubble_fit(used_w, 14.0, USER_BUBBLE_R, max_bw) // msg_header.odin
 			br := Rect{col_x + col_w - bw, y + att_h, bw, bh}
 			draw_surface(dl, br, 2, USER_BUBBLE_R, th, 0)
 			old := clip_push(dl, br)
-			_, _ = user_text_layout(dl, user_bubble_body(m.text), br.x + 14, br.y + 9, max(60.0, max_bw - 28.0), sm.body_pt, lh, th.text, th)
+			_, _ = user_text_layout(dl, user_bubble_body(m.text), br.x + text_dx, br.y + 9, max(60.0, max_bw - 28.0), sm.body_pt, lh, th.text, th)
 			dl.clip = old
 		}
 		return att_h + bh + USER_TURN_GAP
@@ -1885,7 +1887,8 @@ mini_msg :: proc(dl: ^Draw_List, live: ^Store_Thread, mi: int, col_x, col_w, ins
 	if len(m.text) > 0 && m.text != STEERED_TEXT {
 		cy += words_layout_or_draw_metal(dl, m.text, streaming, rx, cy, rw, sm, th, false, "", "", -1e6, -1e6, true) + 8.0
 	}
-	cy += reply_meta_h(streaming)
+	r_ends := reply_run_ends(live.messages[:], mi, live.id, live.model_id, -1)
+	cy += reply_meta_h(streaming || !r_ends)
 	return cy - y
 }
 

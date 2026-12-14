@@ -498,6 +498,68 @@ test_live_claude_speaks_after_stdin_closed :: proc(t: ^testing.T) {
 	testing.expect_value(t, len(th.messages), 3)
 }
 
+// After stdin closed, a wakeup turn that runs long foreground tools (> LIVE_CLOSE_GRACE_MS of
+// silence) stays one message until `result` arrives, instead of fracturing into empty stubs.
+@(test)
+test_live_claude_long_tool_after_stdin_closed :: proc(t: ^testing.T) {
+	defer free_all(context.temp_allocator)
+	l: Live_Test
+	_, _ = live_test_begin(&l)
+	defer live_test_end(&l)
+	d := &l.d
+	feed(&l, replay("m-one"))
+	started, ended := AGENT_STARTED, AGENT_ENDED
+	feed(&l, ..started[:])
+	feed(&l, says("Watching the build."), TURN_OVER)
+	feed(&l, ..ended[:])
+	live_tick(d, &d.jobs[0])
+	d.jobs[0].live.idle_ms -= LIVE_IDLE_CLOSE_MS + 1
+	live_tick(d, &d.jobs[0])
+	testing.expect(t, d.jobs[0].stdin_fd <= 0, "stdin closed while idle")
+
+	// Wakeup turn runs two foreground tools with long silence between stdout lines.
+	feed(&l, `{"type":"assistant","message":{"content":[{"type":"tool_use","id":"toolu_1","name":"Bash","input":{"command":"bash build.sh"}}]},"parent_tool_use_id":null}`)
+	live_tick(d, &d.jobs[0])
+	testing.expect(t, !d.jobs[0].live.turn_ended && d.jobs[0].live.closed_ms == 0, "grace must not arm mid-turn")
+	d.jobs[0].live.closed_ms = live_now_ms() - LIVE_CLOSE_GRACE_MS - 10_000
+	live_tick(d, &d.jobs[0])
+	th := &d.state.threads[0]
+	testing.expect(t, th.running && !d.jobs[0].live.idle, "long tool did not settle mid-turn")
+	testing.expect_value(t, len(th.messages), 3)
+
+	feed(&l,
+		`{"type":"user","message":{"role":"user","content":[{"tool_use_id":"toolu_1","type":"tool_result","content":[{"type":"text","text":"ok"}]}]},"parent_tool_use_id":null}`,
+		`{"type":"assistant","message":{"content":[{"type":"tool_use","id":"toolu_2","name":"Bash","input":{"command":"node check.js"}}]},"parent_tool_use_id":null}`,
+	)
+	live_tick(d, &d.jobs[0])
+	testing.expect_value(t, len(d.state.threads[0].messages), 3)
+
+	feed(&l,
+		`{"type":"user","message":{"role":"user","content":[{"tool_use_id":"toolu_2","type":"tool_result","content":[{"type":"text","text":"ok"}]}]},"parent_tool_use_id":null}`,
+		says("Fixed and pushed."),
+	)
+	testing.expect_value(t, len(d.state.threads[0].messages), 3)
+	testing.expect_value(t, d.state.threads[0].messages[2].text, "Fixed and pushed.")
+
+	// Launching another background task during this after-close turn settles right on TURN_OVER.
+	feed(&l, `{"type":"system","subtype":"background_tasks_changed","tasks":[{"task_id":"b2","task_type":"local_bash"}]}`, TURN_OVER)
+	th = &d.state.threads[0]
+	testing.expect(t, !th.running && d.jobs[0].live.idle, "settled immediately when background work continues")
+	testing.expect_value(t, len(th.messages), 3)
+	testing.expect_value(t, th.messages[2].text, "Fixed and pushed.")
+
+	// If a turn ends with l.bg == 0 (grace armed) and another wakeup speaks before the grace
+	// expires, the previous reply settles cleanly before opening the new one.
+	feed(&l, `{"type":"system","subtype":"background_tasks_changed","tasks":[]}`, says("First."), TURN_OVER)
+	testing.expect(t, d.jobs[0].live.turn_ended && d.state.threads[0].running)
+	feed(&l, says("Second."))
+	th = &d.state.threads[0]
+	testing.expect_value(t, len(th.messages), 5)
+	testing.expect_value(t, th.messages[3].text, "First.")
+	testing.expect_value(t, th.messages[4].text, "Second.")
+	testing.expect(t, !d.jobs[0].live.turn_ended && th.running)
+}
+
 // odin test ... -define:LIVE_PNG_OUT=<dir> -define:ODIN_TEST_NAMES=diri.test_live_claude_split_reply_png
 @(test)
 test_live_claude_split_reply_png :: proc(t: ^testing.T) {
@@ -525,6 +587,95 @@ test_live_claude_split_reply_png :: proc(t: ^testing.T) {
 	bg := th.surfaces[0]
 	bg[3] = 1
 	path := fmt.tprintf("%s/split-reply.png", LIVE_PNG_OUT)
+	testing.expect(t, diri_os_headless_render_png(strings.clone_to_cstring(path, context.temp_allocator), dl.count, W, H, &bg[0]), path)
+}
+
+// Visual check: a multi-message same-author run shows one logo at the top and one hover action row
+// at the bottom (even when hovering an earlier reply in the run).
+// odin test ... -define:LIVE_PNG_OUT=<dir> -define:ODIN_TEST_NAMES=diri.test_reply_run_actions_png
+@(test)
+test_reply_run_actions_png :: proc(t: ^testing.T) {
+	when LIVE_PNG_OUT == "" do return
+	defer free_all(context.temp_allocator)
+	W, H :: f32(700), f32(520)
+	testing.expect(t, diri_os_headless_init(2.0, 1.0), "Metal headless")
+	os.make_directory(LIVE_PNG_OUT)
+
+	now := diri_now_unix()
+	th_data := Store_Thread{id = "t-run-shot", model_id = "claude-opus-5-5"}
+	defer {
+		for &m in th_data.messages do delete(m.steps)
+		delete(th_data.messages)
+	}
+	s1 := make([dynamic]string); append(&s1, "Read App.swift", "Run swift test", "Run git push")
+	s2 := make([dynamic]string); append(&s2, "Run gh pr checks", "Read review.md", "Run git commit")
+	s3 := make([dynamic]string); append(&s3, "Run gh pr checks", "Run swift test", "Run git push")
+	append(&th_data.messages,
+		Store_Message{from_user = true, model_id = "claude-opus-5-5", text = "Fix the review findings and wait for CI."},
+		Store_Message{model_id = "claude-opus-5-5", text = "Pushed. The notes agent is still running.", steps = s1, started_at = now - 600, worked_secs = 23},
+		Store_Message{model_id = "claude-opus-5-5", text = "I'll report back once the reviewer has scored the new commit.", steps = s2, started_at = now - 300, worked_secs = 1057},
+		Store_Message{model_id = "claude-opus-5-5", text = "I've fixed the second round's 3 findings, pushed them as `22e4f3f`, and asked for another re-review.", steps = s3, started_at = now - 60, worked_secs = 98},
+	)
+
+	qcap: i32
+	quads := diri_os_headless_quad_buf(&qcap)
+	dl := Draw_List{quads = quads, cap = qcap, clip = Rect{0, 0, W, H}}
+	th := theme_build(.Neutral, false, false)
+	draw_rect(&dl, Rect{0, 0, W, H}, th.surfaces[0], 0)
+	sm := size_metrics(.Default)
+	col_x, col_w, inset := f32(54), W - 88, f32(0)
+	rx, rw := col_x + inset, col_w - inset
+	vp := Rect{0, 0, W, H}
+	// Hover over the middle assistant message (mi == 2) — actions should appear ONLY once at the bottom of the run (mi == 3).
+	mx, my := rx + 80, f32(215)
+	g_msg_act.hov_mi = 3
+	g_msg_act.alpha = 1
+	msg_actions_begin()
+	cy: f32 = 24
+	run_y_start: f32 = 0
+	in_run := false
+	for &m, mi in th_data.messages {
+		msg_y_start := cy
+		if m.from_user {
+			in_run = false
+			_, bh, lh, used_w := chat_user_block_h(&m, col_w, sm.body_pt)
+			bw, dx := user_bubble_fit(used_w, 14, USER_BUBBLE_R, user_bubble_max_w(col_w))
+			br := Rect{col_x + col_w - bw, cy, bw, bh}
+			draw_surface(&dl, br, 2, USER_BUBBLE_R, &th, 0)
+			_, _ = user_text_layout(&dl, m.text, br.x + dx, br.y + 9, max(60, user_bubble_max_w(col_w) - 28), sm.body_pt, lh, th.text, &th)
+			cy += bh + USER_TURN_GAP
+			continue
+		}
+		r_head := reply_head_kind(th_data.messages[:], mi, th_data.model_id)
+		r_ends := reply_run_ends(th_data.messages[:], mi, th_data.id, th_data.model_id, -1)
+		if !in_run || r_head != .Continue {
+			run_y_start = msg_y_start
+			in_run = true
+		}
+		mspec := model_spec_by_id(m.model_id)
+		cy = draw_reply_head(&dl, r_head, cy, col_x, col_w, mspec.label, .EN, &th)
+		if r_head != .Continue do draw_reply_logo(&dl, mspec, msg_timestamp(th_data.messages[:], mi), rx, cy, false, 0, &th, true)
+		cy += reply_content_pad(&m, len(m.steps) > 0)
+		if len(m.steps) > 0 {
+			wa := Work_Log_Args{worked_secs = m.worked_secs, still = true}
+			sh, _, _ := measure_work_log(m.steps[:], nil, rw, wa, .Default, nil)
+			_ = draw_work_log(&dl, Rect{rx, cy, rw, sh}, m.steps[:], nil, wa, nil, 0, 0, &th, .Default, -1, -1, true)
+			cy += sh + 10.0
+		}
+		if len(m.text) > 0 {
+			cy += words_layout_or_draw_metal(&dl, m.text, false, rx, cy, rw, sm, &th, false, "", "", -1, -1, true) + 8.0
+		}
+		cy += reply_meta_h(!r_ends)
+		if r_ends {
+			msg_actions_assistant_row(&dl, &g_app, &th_data, mi, Rect{rx, run_y_start, rw, cy - run_y_start}, cy - REPLY_META_H, rx, rw, vp, &th, mx, my, false)
+		}
+	}
+	// Exactly one action bar (5 buttons + 1 timestamp = 6 hits), all belonging to mi == 3.
+	testing.expect_value(t, g_msg_act.hit_count, 6)
+	for i in 0 ..< g_msg_act.hit_count do testing.expect_value(t, g_msg_act.hits[i].mi, 3)
+	bg := th.surfaces[0]
+	bg[3] = 1
+	path := fmt.tprintf("%s/reply-run-actions.png", LIVE_PNG_OUT)
 	testing.expect(t, diri_os_headless_render_png(strings.clone_to_cstring(path, context.temp_allocator), dl.count, W, H, &bg[0]), path)
 }
 
@@ -581,6 +732,8 @@ test_live_child_reply_reaches_parent_at_turn_end :: proc(t: ^testing.T) {
 	if len(p.messages) == 1 {
 		testing.expect_value(t, p.messages[0].text, "Found it.")
 		testing.expect(t, p.messages[0].mention.relay, "the parent's agent gets it with its next turn")
+		testing.expect(t, group_agent_only(&p.messages[0]), "it wasn't tagged: not drawn in the person's chat")
+		testing.expect(t, reply_steered_away(&p.messages[0], false, "t-parent", 0), "the chat skips it")
 		testing.expect_value(t, p.messages[0].mention.child_thread_id, "t-live")
 	}
 
@@ -683,4 +836,74 @@ test_relay_after_the_persons_queue :: proc(t: ^testing.T) {
 	post_relay(d, "Ready.")
 	testing.expect(t, !daemon_relay_turn(d, 0), "the queue first")
 	testing.expect(t, d.state.threads[0].messages[len(d.state.threads[0].messages) - 1].mention.relay, "still owed")
+}
+
+// A session the agent opened writes to it (diri_send_message) mid-turn: it waits for the turn like
+// a reply. It is not a queued follow-up with Steer, not a message in the person's name, and not
+// drawn in the chat.
+@(test)
+test_child_message_to_parent_is_a_relay_not_a_queued_prompt :: proc(t: ^testing.T) {
+	defer free_all(context.temp_allocator)
+	l: Live_Test
+	_, _ = live_test_begin(&l)
+	defer live_test_end(&l)
+	d := &l.d
+	append(&d.state.threads, Store_Thread{id = strings.clone("t-kid"), title = strings.clone("PRD-1 fix"), parent_id = strings.clone("t-live"), model_id = strings.clone("gemini-4-neon-high"), group_idx = -1})
+	feed(&l, replay("m-one"))
+	started := AGENT_STARTED
+	feed(&l, ..started[:]) // subagents keep the process up past the turn
+
+	daemon_handle_client_line(d, -1, `{"op":"send","thread_id":"t-live","prompt":"Blocked: need the ticket text.","mode":"queue","sender_session_id":"t-kid"}`)
+	th := &d.state.threads[store_find_thread(&d.state, "t-live")]
+	testing.expect_value(t, len(th.queued), 0)
+	testing.expect_value(t, len(th.messages), 3)
+	m := &th.messages[len(th.messages) - 1]
+	testing.expect(t, !m.from_user, "not in the person's name")
+	testing.expect(t, m.mention.relay && group_agent_only(m), "for the agent only")
+	testing.expect_value(t, m.mention.child_thread_id, "t-kid")
+	daemon_relay_pump(d)
+	testing.expect_value(t, live_test_written(&l), "") // mid-turn: nothing interrupts it
+
+	feed(&l, says("Started."), TURN_OVER)
+	daemon_relay_pump(d)
+	w := live_test_written(&l)
+	testing.expect(t, strings.contains(w, "Blocked: need the ticket text.") && strings.contains(w, `Message from \"PRD-1 fix\" (Diri session t-kid)`), w)
+}
+
+// The person's answer to a question goes in as theirs, even when the turn that asked was a child's.
+@(test)
+test_ask_answer_is_not_routed_as_a_child_message :: proc(t: ^testing.T) {
+	defer free_all(context.temp_allocator)
+	l: Live_Test
+	_, _ = live_test_begin(&l)
+	defer live_test_end(&l)
+	d := &l.d
+	append(&d.state.threads, Store_Thread{id = strings.clone("t-kid"), parent_id = strings.clone("t-live"), group_idx = -1})
+	feed(&l, replay("m-one"))
+	daemon_handle_client_line(d, -1, `{"op":"send","thread_id":"t-live","prompt":"B","mode":"queue","sender_session_id":"t-kid","ask_answer":true}`)
+	th := &d.state.threads[store_find_thread(&d.state, "t-live")]
+	for &m in th.messages do testing.expect(t, !group_agent_only(&m), "the answer is the person's")
+}
+
+// Reports from before agent_only existed are recognised by their label; tagged blocks still draw.
+@(test)
+test_agent_only_covers_old_reports_not_tag_blocks :: proc(t: ^testing.T) {
+	old_report := Store_Message{text = "(blocked) need X", mention = Message_Mention_Info{is_cross_agent = true, relay = true, reply_to_sender = GROUP_FROM_REPORT, child_thread_id = "t-kid"}}
+	testing.expect(t, group_agent_only(&old_report), "an old report is not drawn")
+	block := Store_Message{text = "Looks fine.", mention = Message_Mention_Info{is_cross_agent = true, reply_to_sender = "You", child_thread_id = "t-neon"}}
+	testing.expect(t, !group_agent_only(&block), "a tagged agent's reply is drawn")
+	testing.expect(t, !reply_steered_away(&block, false, "t-p", 1), "and the chat keeps it")
+	mine := Store_Message{from_user = true, text = "hi"}
+	testing.expect(t, !group_agent_only(&mine))
+}
+
+// diri_open_sessions: a shared brief plus one task each.
+@(test)
+test_open_sessions_prompt_keeps_the_shared_brief :: proc(t: ^testing.T) {
+	defer free_all(context.temp_allocator)
+	testing.expect_value(t, mcp_open_sessions_prompt("TICKET: PRD-1\n\n{shared}", "Do the work."), "TICKET: PRD-1\n\nDo the work.")
+	testing.expect_value(t, mcp_open_sessions_prompt("TICKET: PRD-1", "Do the work."), "TICKET: PRD-1\n\nDo the work.")
+	testing.expect_value(t, mcp_open_sessions_prompt("", "Do the work."), "Do the work.")
+	testing.expect_value(t, mcp_open_sessions_prompt("Only mine", ""), "Only mine")
+	testing.expect_value(t, mcp_open_sessions_prompt("A {shared} B {shared}", "x"), "A x B x")
 }
