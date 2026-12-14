@@ -41,6 +41,7 @@ extern int32_t diri_posix_mkdir_0700(const char *path);
 extern int32_t diri_atomic_write_file(const char *path, const uint8_t *data, int32_t len);
 
 #define MAX_QUADS 16384
+#define QUAD_BUF_COUNT 3
 #define MAX_EVENTS 128
 #define ATLAS_SIZE 2048
 #define IMG_ATLAS_SIZE 4096
@@ -67,7 +68,11 @@ typedef struct {
 static id<MTLDevice> g_device = nil;
 static id<MTLCommandQueue> g_queue = nil;
 static id<MTLRenderPipelineState> g_pipeline = nil;
-static id<MTLBuffer> g_quad_buf = nil;
+static id<MTLBuffer> g_quad_bufs[QUAD_BUF_COUNT];
+static dispatch_semaphore_t g_quad_sem = nil;
+static _Atomic uint32_t g_quad_free_mask = 0;
+static os_unfair_lock g_inflight_lock = OS_UNFAIR_LOCK_INIT;
+static id<MTLCommandBuffer> g_inflight_cb[QUAD_BUF_COUNT];
 static id<MTLTexture> g_atlas_tex = nil;
 static id<MTLSamplerState> g_sampler = nil;
 static id<MTLTexture> g_img_tex = nil;
@@ -332,6 +337,58 @@ static float g_ui_zoom = 1.0f;
 static float g_target_ui_zoom = 1.0f;
 static void position_traffic_lights(NSWindow *win);
 
+// Acquires an idle shared quad buffer slot; blocks only if all QUAD_BUF_COUNT frames are still on GPU.
+static int32_t quad_buf_acquire(void) {
+    if (!g_quad_sem) return -1;
+    dispatch_semaphore_wait(g_quad_sem, DISPATCH_TIME_FOREVER);
+    for (;;) {
+        uint32_t mask = atomic_load_explicit(&g_quad_free_mask, memory_order_acquire);
+        if (mask == 0) continue;
+        int32_t slot = __builtin_ctz(mask);
+        if (atomic_compare_exchange_weak_explicit(
+                &g_quad_free_mask, &mask, mask & ~(1u << slot),
+                memory_order_acq_rel, memory_order_acquire)) {
+            return slot;
+        }
+    }
+}
+
+static void quad_buf_release(int32_t slot) {
+    if (slot < 0 || slot >= QUAD_BUF_COUNT || !g_quad_sem) return;
+    atomic_fetch_or_explicit(&g_quad_free_mask, 1u << slot, memory_order_release);
+    dispatch_semaphore_signal(g_quad_sem);
+}
+
+static void quad_buf_track_cb(int32_t slot, id<MTLCommandBuffer> cb) {
+    if (slot < 0 || slot >= QUAD_BUF_COUNT) return;
+    os_unfair_lock_lock(&g_inflight_lock);
+    g_inflight_cb[slot] = cb;
+    os_unfair_lock_unlock(&g_inflight_lock);
+}
+
+static void quad_buf_finish_cb(int32_t slot, id<MTLCommandBuffer> done) {
+    if (slot >= 0 && slot < QUAD_BUF_COUNT) {
+        os_unfair_lock_lock(&g_inflight_lock);
+        if (g_inflight_cb[slot] == done) g_inflight_cb[slot] = nil;
+        os_unfair_lock_unlock(&g_inflight_lock);
+    }
+    quad_buf_release(slot);
+}
+
+// Drains committed frames before wiping or wrapping a shared atlas texture in place.
+static void drain_gpu_in_flight(void) {
+    id<MTLCommandBuffer> pending[QUAD_BUF_COUNT];
+    int n = 0;
+    os_unfair_lock_lock(&g_inflight_lock);
+    for (int i = 0; i < QUAD_BUF_COUNT; i++) {
+        if (g_inflight_cb[i]) pending[n++] = g_inflight_cb[i];
+    }
+    os_unfair_lock_unlock(&g_inflight_lock);
+    for (int i = 0; i < n; i++) {
+        [pending[i] waitUntilCompleted];
+    }
+}
+
 static void atlas_init_empty(void) {
     memset(g_glyphs, 0, sizeof(g_glyphs));
     g_atlas_x = 1;
@@ -342,6 +399,7 @@ static void atlas_init_empty(void) {
 }
 
 static void atlas_reset(void) {
+    drain_gpu_in_flight();
     atlas_init_empty();
     uint8_t *zeros = calloc(ATLAS_SIZE * ATLAS_SIZE, 1);
     if (zeros) {
@@ -392,6 +450,7 @@ static void img_atlas_make_room(int32_t pw, int32_t ph) {
         g_img_atlas_row_h = 0;
     }
     if (g_img_atlas_y + ph + 2 < IMG_ATLAS_SIZE) return;
+    drain_gpu_in_flight();
     g_img_atlas_x = 1;
     g_img_atlas_y = 1;
     g_img_atlas_row_h = 0;
@@ -1627,9 +1686,9 @@ static DiriUniforms diri_uniforms(float logical_w, float logical_h, float sc) {
     return u;
 }
 
-static void bind_quad_pipeline(id<MTLRenderCommandEncoder> enc, const DiriUniforms *uniforms, id<MTLTexture> vtex) {
+static void bind_quad_pipeline(id<MTLRenderCommandEncoder> enc, id<MTLBuffer> quad_buf, const DiriUniforms *uniforms, id<MTLTexture> vtex) {
     [enc setRenderPipelineState:g_pipeline];
-    [enc setVertexBuffer:g_quad_buf offset:0 atIndex:0];
+    [enc setVertexBuffer:quad_buf offset:0 atIndex:0];
     [enc setVertexBytes:uniforms length:sizeof(*uniforms) atIndex:1];
     [enc setFragmentTexture:g_atlas_tex atIndex:0];
     [enc setFragmentSamplerState:g_sampler atIndex:0];
@@ -1642,7 +1701,7 @@ static void bind_quad_pipeline(id<MTLRenderCommandEncoder> enc, const DiriUnifor
 }
 
 // The app's quads into `target`, then whatever `over` adds in the same pass.
-static void encode_quads(id<MTLCommandBuffer> cb, id<MTLTexture> target, MTLClearColor clear, int32_t quad_count, float logical_w, float logical_h, float sc, void (^over)(id<MTLRenderCommandEncoder>)) {
+static void encode_quads(id<MTLCommandBuffer> cb, id<MTLTexture> target, MTLClearColor clear, id<MTLBuffer> quad_buf, int32_t quad_count, float logical_w, float logical_h, float sc, void (^over)(id<MTLRenderCommandEncoder>)) {
     id<MTLTexture> vtex = diri_os_video_texture();
     id<MTLTexture> img_tex = g_img_tex ? g_img_tex : g_img_placeholder_tex;
     id<MTLTexture> snap_tex = g_snap_tex ? g_snap_tex : g_img_placeholder_tex;
@@ -1655,7 +1714,7 @@ static void encode_quads(id<MTLCommandBuffer> cb, id<MTLTexture> target, MTLClea
     // main swapchain stays single-pass and framebufferOnly = YES.
     int32_t blur_n = 0;
     if (quad_count > 0 && diri_cblur_count() > 0) {
-        if (diri_cblur_encode_prepasses(cb, g_device, g_pipeline, g_quad_buf,
+        if (diri_cblur_encode_prepasses(cb, g_device, g_pipeline, quad_buf,
                                         g_atlas_tex, g_sampler, img_tex, g_img_sampler,
                                         snap_tex, vid_tex, zoom_tex, zoom_samp, sc)) {
             blur_n = diri_cblur_count();
@@ -1670,7 +1729,7 @@ static void encode_quads(id<MTLCommandBuffer> cb, id<MTLTexture> target, MTLClea
     id<MTLRenderCommandEncoder> enc = [cb renderCommandEncoderWithDescriptor:rp];
     if (quad_count > 0) {
         DiriUniforms uniforms = diri_uniforms(logical_w, logical_h, sc);
-        bind_quad_pipeline(enc, &uniforms, vtex);
+        bind_quad_pipeline(enc, quad_buf, &uniforms, vtex);
         if (blur_n <= 0) {
             [enc drawPrimitives:MTLPrimitiveTypeTriangleStrip vertexStart:0 vertexCount:4 instanceCount:(NSUInteger)quad_count];
         } else {
@@ -1697,7 +1756,7 @@ static void encode_quads(id<MTLCommandBuffer> cb, id<MTLTexture> target, MTLClea
                            baseInstance:(NSUInteger)q0];
                 }
                 diri_cblur_draw_composite(enc, bi, logical_w, logical_h);
-                bind_quad_pipeline(enc, &uniforms, vtex);
+                bind_quad_pipeline(enc, quad_buf, &uniforms, vtex);
                 cursor = q1;
             }
             if (quad_count > cursor) {
@@ -1714,32 +1773,32 @@ static void encode_quads(id<MTLCommandBuffer> cb, id<MTLTexture> target, MTLClea
 
 // One frame of the window. Straight to `target`, unless the welcome's closing wave is out
 // (wave_bridge.m): it keeps the welcome's last frame, then draws the app through a picture.
-static void encode_frame(id<MTLCommandBuffer> cb, id<MTLTexture> target, MTLClearColor clear, int32_t quad_count, float logical_w, float logical_h, float sc) {
+static void encode_frame(id<MTLCommandBuffer> cb, id<MTLTexture> target, MTLClearColor clear, id<MTLBuffer> quad_buf, int32_t quad_count, float logical_w, float logical_h, float sc) {
     if (diri_wave_mode() == DIRI_WAVE_OFF) {
         // A file drag's lens (drop_lens_bridge.m): the app into a picture, the lens draws the window.
         id<MTLTexture> lens = diri_lens_picture(g_device, target.width, target.height);
         if (lens) {
-            encode_quads(cb, lens, clear, quad_count, logical_w, logical_h, sc, nil);
+            encode_quads(cb, lens, clear, quad_buf, quad_count, logical_w, logical_h, sc, nil);
             NSUInteger LW = target.width, LH = target.height;
-            encode_quads(cb, target, MTLClearColorMake(0, 0, 0, 0), 0, logical_w, logical_h, sc, ^(id<MTLRenderCommandEncoder> enc) { diri_lens_draw(enc, LW, LH, logical_w); });
+            encode_quads(cb, target, MTLClearColorMake(0, 0, 0, 0), quad_buf, 0, logical_w, logical_h, sc, ^(id<MTLRenderCommandEncoder> enc) { diri_lens_draw(enc, LW, LH, logical_w); });
             return;
         }
-        encode_quads(cb, target, clear, quad_count, logical_w, logical_h, sc, nil);
+        encode_quads(cb, target, clear, quad_buf, quad_count, logical_w, logical_h, sc, nil);
         return;
     }
     NSUInteger W = target.width, H = target.height;
     id<MTLTexture> picture = diri_wave_picture(g_device, W, H);
     if (picture) {
-        encode_quads(cb, picture, clear, quad_count, logical_w, logical_h, sc, nil);
+        encode_quads(cb, picture, clear, quad_buf, quad_count, logical_w, logical_h, sc, nil);
         diri_wave_picture_done(cb);
     }
     int mode = diri_wave_mode(); // taking the picture can end the wave
     if (mode == DIRI_WAVE_PICTURES) {
-        encode_quads(cb, target, MTLClearColorMake(0, 0, 0, 0), 0, logical_w, logical_h, sc, ^(id<MTLRenderCommandEncoder> enc) { diri_wave_draw(g_device, enc, W, H); });
+        encode_quads(cb, target, MTLClearColorMake(0, 0, 0, 0), quad_buf, 0, logical_w, logical_h, sc, ^(id<MTLRenderCommandEncoder> enc) { diri_wave_draw(g_device, enc, W, H); });
     } else if (mode == DIRI_WAVE_COLOUR) {
-        encode_quads(cb, target, clear, quad_count, logical_w, logical_h, sc, ^(id<MTLRenderCommandEncoder> enc) { diri_wave_draw(g_device, enc, W, H); });
+        encode_quads(cb, target, clear, quad_buf, quad_count, logical_w, logical_h, sc, ^(id<MTLRenderCommandEncoder> enc) { diri_wave_draw(g_device, enc, W, H); });
     } else {
-        encode_quads(cb, target, clear, quad_count, logical_w, logical_h, sc, nil);
+        encode_quads(cb, target, clear, quad_buf, quad_count, logical_w, logical_h, sc, nil);
     }
     diri_wave_frame_done();
 }
@@ -1993,10 +2052,13 @@ void diri_os_lens_prepare(void) { diri_lens_prepare(g_device); }
     float bg[4] = {0};
     bool dark = g_dark_chrome;
     if (g_frame_depth > 0) return;
+    int32_t quad_slot = quad_buf_acquire();
+    if (quad_slot < 0) return;
     g_frame_depth++;
     (void)g_frame_fn(_events, _ev_count, (float)sz.width / g_ui_zoom, (float)sz.height / g_ui_zoom, dt,
-                     (DiriQuad *)[g_quad_buf contents], MAX_QUADS, &quad_count, bg, &dark, g_ime_rect);
+                     (DiriQuad *)[g_quad_bufs[quad_slot] contents], MAX_QUADS, &quad_count, bg, &dark, g_ime_rect);
     g_frame_depth--;
+    quad_buf_release(quad_slot);
     _ev_count = 0;
 }
 
@@ -2475,8 +2537,12 @@ static void wb_start(void);
     float logical_w = (float)sz.width / g_ui_zoom;
     float logical_h = (float)sz.height / g_ui_zoom;
 
-    // Zero-copy write directly into Apple Silicon unified MTLBuffer!
-    DiriQuad *quads = (DiriQuad *)[g_quad_buf contents];
+    // Zero-copy write into an idle slot of the Apple Silicon unified MTLBuffer ring,
+    // so the CPU never overwrites quads that an in-flight GPU frame is still reading.
+    int32_t quad_slot = quad_buf_acquire();
+    if (quad_slot < 0) return;
+    id<MTLBuffer> quad_buf = g_quad_bufs[quad_slot];
+    DiriQuad *quads = (DiriQuad *)[quad_buf contents];
     int32_t quad_count = 0;
     float bg[4] = {0.98f, 0.98f, 0.98f, 1.0f};
     bool dark = false;
@@ -2512,18 +2578,20 @@ static void wb_start(void);
         double t_dw0 = now_ms();
         id<CAMetalDrawable> drawable = [_layer nextDrawable];
         t_drawable_wait = now_ms() - t_dw0;
-        if (drawable) {
+        id<MTLCommandBuffer> cb = drawable ? [g_queue commandBuffer] : nil;
+        if (drawable && cb) {
             // Premultiplied clear color so subtle frosted glass composites cleanly over NSVisualEffectView!
             MTLClearColor clear = MTLClearColorMake(bg[0] * bg[3], bg[1] * bg[3], bg[2] * bg[3], bg[3]);
-            id<MTLCommandBuffer> cb = [g_queue commandBuffer];
-            encode_frame(cb, drawable.texture, clear, quad_count, logical_w, logical_h, sc);
+            encode_frame(cb, drawable.texture, clear, quad_buf, quad_count, logical_w, logical_h, sc);
 #ifdef DIRI_WINDOW_BENCH
             wb_frame_present(drawable, wb_i);
 #endif
             [cb presentDrawable:drawable];
+            quad_buf_track_cb(quad_slot, cb);
             [cb addCompletedHandler:^(id<MTLCommandBuffer> done) {
                 double g = (done.GPUEndTime - done.GPUStartTime) * 1000.0;
                 if (g >= 0.0 && g < 1000.0) g_last_gpu_ms = (float)g;
+                quad_buf_finish_cb(quad_slot, done);
             }];
             [cb commit];
 
@@ -2546,6 +2614,8 @@ static void wb_start(void);
                     });
                 }
             }
+        } else {
+            quad_buf_release(quad_slot);
         }
     }
 
@@ -2631,7 +2701,119 @@ void diri_os_headless_images_async(void) { g_headless_images_inline = false; }
 
 DiriQuad *diri_os_headless_quad_buf(int32_t *out_cap) {
     if (out_cap) *out_cap = MAX_QUADS;
-    return g_quad_buf ? (DiriQuad *)[g_quad_buf contents] : NULL;
+    return g_quad_bufs[0] ? (DiriQuad *)[g_quad_bufs[0] contents] : NULL;
+}
+
+int32_t diri_os_headless_quad_ring_count(void) { return QUAD_BUF_COUNT; }
+
+int32_t diri_os_headless_quad_acquire(DiriQuad **out_quads, int32_t *out_cap) {
+    int32_t slot = quad_buf_acquire();
+    if (slot < 0) return -1;
+    if (out_quads) *out_quads = (DiriQuad *)[g_quad_bufs[slot] contents];
+    if (out_cap) *out_cap = MAX_QUADS;
+    return slot;
+}
+
+void diri_os_headless_quad_release(int32_t slot) { quad_buf_release(slot); }
+
+void diri_os_headless_atlas_reset(void) {
+    if (g_atlas_tex) atlas_reset();
+}
+
+typedef struct {
+    void *tex; // CFBridgingRetain(id<MTLTexture>)
+    void *cb;  // CFBridgingRetain(id<MTLCommandBuffer>)
+    NSUInteger w, h;
+} DiriHeadlessAsync;
+
+// Submits a frame from `slot` without waiting for GPU completion, releasing `slot` in Metal's
+// completion handler just like renderNow:. Used by tests to overlap CPU writes with GPU reads.
+void *diri_os_headless_submit_async(int32_t slot, int32_t quad_count, float logical_w, float logical_h, const float *bg) {
+    if (!g_device || slot < 0 || slot >= QUAD_BUF_COUNT || logical_w < 1 || logical_h < 1) {
+        quad_buf_release(slot);
+        return NULL;
+    }
+    @autoreleasepool {
+        float sc = g_backing_scale;
+        NSUInteger W = (NSUInteger)lround(logical_w * sc), H = (NSUInteger)lround(logical_h * sc);
+        MTLTextureDescriptor *td = [MTLTextureDescriptor texture2DDescriptorWithPixelFormat:MTLPixelFormatBGRA8Unorm width:W height:H mipmapped:NO];
+        td.usage = MTLTextureUsageRenderTarget | MTLTextureUsageShaderRead;
+        td.storageMode = cpu_texture_mode();
+        id<MTLTexture> tex = [g_device newTextureWithDescriptor:td];
+        id<MTLCommandBuffer> cb = tex ? [g_queue commandBuffer] : nil;
+        if (!tex || !cb) {
+            quad_buf_release(slot);
+            return NULL;
+        }
+        float a = bg ? bg[3] : 1.0f;
+        float r = bg ? bg[0] : 0.1f, g = bg ? bg[1] : 0.1f, b = bg ? bg[2] : 0.1f;
+        MTLClearColor clear = MTLClearColorMake(r * a + 0.08 * (1 - a), g * a + 0.08 * (1 - a), b * a + 0.09 * (1 - a), 1.0);
+        encode_frame(cb, tex, clear, g_quad_bufs[slot], quad_count, logical_w, logical_h, sc);
+        if (td.storageMode == MTLStorageModeManaged) {
+            id<MTLBlitCommandEncoder> be = [cb blitCommandEncoder];
+            [be synchronizeResource:tex];
+            [be endEncoding];
+        }
+        quad_buf_track_cb(slot, cb);
+        [cb addCompletedHandler:^(id<MTLCommandBuffer> done) {
+            quad_buf_finish_cb(slot, done);
+        }];
+        [cb commit];
+        DiriHeadlessAsync *h = calloc(1, sizeof(*h));
+        h->tex = (void *)CFBridgingRetain(tex);
+        h->cb = (void *)CFBridgingRetain(cb);
+        h->w = W;
+        h->h = H;
+        return h;
+    }
+}
+
+bool diri_os_headless_async_finish(void *handle, uint8_t *out_bgra, int32_t out_cap_bytes, int32_t *out_w, int32_t *out_h, const char *png_path) {
+    if (!handle) return false;
+    DiriHeadlessAsync *h = (DiriHeadlessAsync *)handle;
+    @autoreleasepool {
+        id<MTLTexture> tex = CFBridgingRelease(h->tex);
+        id<MTLCommandBuffer> cb = CFBridgingRelease(h->cb);
+        NSUInteger W = h->w, H = h->h;
+        free(h);
+        [cb waitUntilCompleted];
+        if (out_w) *out_w = (int32_t)W;
+        if (out_h) *out_h = (int32_t)H;
+        size_t row = W * 4;
+        size_t bytes = row * H;
+        uint8_t *px = NULL;
+        bool allocated = false;
+        if (out_bgra && (size_t)out_cap_bytes >= bytes) {
+            px = out_bgra;
+        } else {
+            px = malloc(bytes);
+            allocated = true;
+        }
+        if (!px) return false;
+        [tex getBytes:px bytesPerRow:row fromRegion:MTLRegionMake2D(0, 0, W, H) mipmapLevel:0];
+        bool ok = true;
+        if (png_path && png_path[0] != '\0') {
+            CGColorSpaceRef cs = CGColorSpaceCreateWithName(kCGColorSpaceSRGB);
+            CGContextRef ctx = CGBitmapContextCreate(px, W, H, 8, row, cs, kCGImageAlphaPremultipliedFirst | kCGBitmapByteOrder32Little);
+            CGImageRef img = ctx ? CGBitmapContextCreateImage(ctx) : NULL;
+            ok = false;
+            if (img) {
+                CFURLRef url = CFURLCreateFromFileSystemRepresentation(NULL, (const UInt8 *)png_path, (CFIndex)strlen(png_path), false);
+                CGImageDestinationRef dst = url ? CGImageDestinationCreateWithURL(url, CFSTR("public.png"), 1, NULL) : NULL;
+                if (dst) {
+                    CGImageDestinationAddImage(dst, img, NULL);
+                    ok = CGImageDestinationFinalize(dst);
+                    CFRelease(dst);
+                }
+                if (url) CFRelease(url);
+                CGImageRelease(img);
+            }
+            if (ctx) CGContextRelease(ctx);
+            CGColorSpaceRelease(cs);
+        }
+        if (allocated) free(px);
+        return ok;
+    }
 }
 
 void diri_os_headless_frame_tick(void) { g_frame_serial++; }
@@ -2670,7 +2852,7 @@ double diri_os_headless_gpu_ms(int32_t quad_count, float logical_w, float logica
             }
             DiriUniforms uniforms = diri_uniforms(logical_w, logical_h, sc);
             [enc setRenderPipelineState:g_pipeline];
-            [enc setVertexBuffer:g_quad_buf offset:0 atIndex:0];
+            [enc setVertexBuffer:g_quad_bufs[0] offset:0 atIndex:0];
             [enc setVertexBytes:&uniforms length:sizeof(uniforms) atIndex:1];
             [enc setFragmentTexture:g_atlas_tex atIndex:0];
             [enc setFragmentSamplerState:g_sampler atIndex:0];
@@ -2708,7 +2890,7 @@ double diri_os_headless_frame_gpu_ms(int32_t quad_count, float logical_w, float 
             tex = [g_device newTextureWithDescriptor:td];
         }
         id<MTLCommandBuffer> cb = [g_queue commandBuffer];
-        encode_frame(cb, tex, MTLClearColorMake(bg[0] * bg[3], bg[1] * bg[3], bg[2] * bg[3], bg[3]), quad_count, logical_w, logical_h, sc);
+        encode_frame(cb, tex, MTLClearColorMake(bg[0] * bg[3], bg[1] * bg[3], bg[2] * bg[3], bg[3]), g_quad_bufs[0], quad_count, logical_w, logical_h, sc);
         [cb commit];
         [cb waitUntilCompleted];
         return (cb.GPUEndTime - cb.GPUStartTime) * 1000.0;
@@ -2735,7 +2917,7 @@ bool diri_os_headless_render_png(const char *path, int32_t quad_count, float log
         MTLClearColor clear = MTLClearColorMake(r * a + 0.08 * (1 - a), g * a + 0.08 * (1 - a), b * a + 0.09 * (1 - a), 1.0);
         if (g_headless_glass) clear = MTLClearColorMake(r * a, g * a, b * a, a);
         id<MTLCommandBuffer> cb = [g_queue commandBuffer];
-        encode_frame(cb, tex, clear, quad_count, logical_w, logical_h, sc);
+        encode_frame(cb, tex, clear, g_quad_bufs[0], quad_count, logical_w, logical_h, sc);
         if (td.storageMode == MTLStorageModeManaged) { // bring the GPU's pixels back for getBytes
             id<MTLBlitCommandEncoder> be = [cb blitCommandEncoder];
             [be synchronizeResource:tex];
@@ -2802,8 +2984,12 @@ static void setup_metal(void) {
     pd.colorAttachments[0].destinationAlphaBlendFactor = MTLBlendFactorOneMinusSourceAlpha;
 
     g_pipeline = [g_device newRenderPipelineStateWithDescriptor:pd error:&err];
-    g_quad_buf = [g_device newBufferWithLength:(sizeof(DiriQuad) * MAX_QUADS)
-                                       options:MTLResourceStorageModeShared];
+    for (int i = 0; i < QUAD_BUF_COUNT; i++) {
+        g_quad_bufs[i] = [g_device newBufferWithLength:(sizeof(DiriQuad) * MAX_QUADS)
+                                               options:MTLResourceStorageModeShared];
+    }
+    g_quad_sem = dispatch_semaphore_create(QUAD_BUF_COUNT);
+    atomic_store_explicit(&g_quad_free_mask, (1u << QUAD_BUF_COUNT) - 1u, memory_order_release);
 
     MTLTextureDescriptor *td = [MTLTextureDescriptor texture2DDescriptorWithPixelFormat:MTLPixelFormatR8Unorm
                                                                                   width:ATLAS_SIZE
