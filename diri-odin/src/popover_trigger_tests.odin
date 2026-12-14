@@ -148,3 +148,76 @@ test_menu_buttons_toggle_their_menus :: proc(t: ^testing.T) {
 	lg = pt_launchpad()
 	pt_check(t, "more-launchers", ID_MORE_LAUNCHERS_MENU, lg.more_btn_r, 1000, 120)
 }
+
+@(test)
+test_checkout_menu_worktree_picks_default_branch :: proc(t: ^testing.T) {
+	sync.mutex_lock(&g_dterm_test_mu)
+	defer sync.mutex_unlock(&g_dterm_test_mu)
+	defer free_all(context.temp_allocator)
+	context.allocator = runtime.default_allocator()
+	saved := test_home_save()
+	defer test_home_restore(saved)
+	home := fmt.aprintf("%s/../build/test-homes/checkout-menu-%d", #directory, os.get_pid())
+	wl_remove_tree(home)
+	_ = os.make_directory_all(fmt.tprintf("%s/.diri-odin", home))
+	_ = os.make_directory_all(fmt.tprintf("%s/parser/.git/refs/heads/polish", home))
+	_ = os.make_directory_all(fmt.tprintf("%s/parser/.git/refs/remotes/origin", home))
+	_ = os.write_entire_file(fmt.tprintf("%s/parser/.git/HEAD", home), transmute([]u8)string("ref: refs/heads/polish/conversation-history\n"))
+	_ = os.write_entire_file(fmt.tprintf("%s/parser/.git/refs/heads/polish/conversation-history", home), transmute([]u8)string("cafebabe\n"))
+	_ = os.write_entire_file(fmt.tprintf("%s/parser/.git/refs/remotes/origin/HEAD", home), transmute([]u8)string("ref: refs/remotes/origin/main\n"))
+	packed := "# pack-refs\n"
+	for i in 0 ..< 75 {
+		packed = fmt.tprintf("%s1111111111111111111111111111111111111111 refs/heads/a-branch-%02d\n", packed, i)
+	}
+	packed = fmt.tprintf("%s2222222222222222222222222222222222222222 refs/heads/main\n", packed)
+	_ = os.write_entire_file(fmt.tprintf("%s/parser/.git/packed-refs", home), transmute([]u8)packed)
+	defer {wl_remove_tree(home); delete(home)}
+
+	png, has_png := os.lookup_env("DIRI_SIDEBAR_PNG", context.allocator)
+	g_sc.png = has_png ? png : ""
+	defer if has_png do delete(png)
+	diri_os_wake_owner_only(true)
+	os.set_env("HOME", home)
+	defer {
+		diri_os_wake_owner_only(false)
+		for g_app.beh.overlay_count > 0 do behavior_dismiss_top(&g_app.beh)
+		store_state_destroy(&g_app.client.state)
+		g_app.client.state = {}
+		g_app.client.has_state = false
+		for k in g_app.ui_view.entries do delete(k, runtime.heap_allocator())
+		delete(g_app.ui_view.entries)
+		g_app.ui_view = {}
+	}
+	if !testing.expect(t, diri_os_headless_init(2.0, 1.0), "Metal headless") do return
+	g_sc.quads = diri_os_headless_quad_buf(&g_sc.qcap)
+	if !sc_reset(t, home) do return
+
+	start_new_chat_home(&g_app, 0)
+	sc_settle()
+	lg := pt_launchpad()
+	if !testing.expect(t, lg.has_checkout, "home shows checkout pill") do return
+
+	// Open the menu, click New worktree, then reopen to inspect the rendered menu.
+	pt_click(lg.checkout_pill_r.x + lg.checkout_pill_r.w * 0.5, lg.checkout_pill_r.y + lg.checkout_pill_r.h * 0.5)
+	if !testing.expect(t, behavior_is_open(&g_app.beh, ID_CHECKOUT_MENU), "checkout menu opened") do return
+	sc_shot("checkout-01-local")
+
+	popup, ckm := ckm_popup_rect(&g_app, lg.checkout_pill_r, PT_W, PT_H)
+	wt_row := -1
+	for r, i in ckm.rows[:ckm.count] {
+		if r.kind == .Checkout && r.idx == 1 {
+			wt_row = i
+			break
+		}
+	}
+	if !testing.expect(t, wt_row >= 0, "New worktree row present") do return
+	ir := ckm_item_rect(popup, &ckm, wt_row)
+	pt_click(ir.x + ir.w * 0.5, ir.y + ir.h * 0.5)
+	testing.expect_value(t, g_app.checkout.mode, Checkout_Mode.New_Worktree)
+	testing.expect_value(t, checkout_selected_branch(&g_app.checkout), "main")
+
+	lg = pt_launchpad()
+	pt_click(lg.checkout_pill_r.x + lg.checkout_pill_r.w * 0.5, lg.checkout_pill_r.y + lg.checkout_pill_r.h * 0.5)
+	if !testing.expect(t, behavior_is_open(&g_app.beh, ID_CHECKOUT_MENU), "checkout menu reopened") do return
+	sc_shot("checkout-02-worktree-main")
+}

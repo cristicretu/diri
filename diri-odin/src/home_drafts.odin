@@ -164,9 +164,15 @@ hd_apply :: proc(app: ^App_State, i: int) {
 	composer_quotes_absorb(app)
 	if d.model_len > 0 do model_select_id(app, string(d.model_buf[:d.model_len]))
 	if p := hd_group_path(app, d.group); len(p) > 0 {
-		checkout_sync_for_path(&app.checkout, p)
 		app.checkout.mode = d.worktree ? .New_Worktree : .Local
-		if d.branch_len > 0 do checkout_set_selected_branch(&app.checkout, string(d.branch_buf[:d.branch_len]))
+		checkout_sync_for_path(&app.checkout, p)
+		if d.branch_len > 0 {
+			checkout_set_selected_branch(&app.checkout, string(d.branch_buf[:d.branch_len]), d.worktree)
+		} else if d.worktree {
+			checkout_set_selected_branch(&app.checkout, checkout_default_worktree_base(&app.checkout), false)
+		} else {
+			checkout_set_selected_branch(&app.checkout, checkout_current_branch(&app.checkout), false)
+		}
 	}
 }
 
