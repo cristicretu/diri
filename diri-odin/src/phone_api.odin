@@ -1,6 +1,7 @@
 package diri
 
 import "core:encoding/base64"
+import "core:crypto"
 import "core:encoding/json"
 import "core:fmt"
 import "core:hash"
@@ -1293,13 +1294,7 @@ phone_upload :: proc(r: ^Phone_Request, res: ^Phone_Response) {
 	dir := upload_dir()
 	_ = diri_posix_mkdir_0700(strings.clone_to_cstring(dir, context.temp_allocator))
 	b: [16]u8
-	fd := posix.open("/dev/urandom", {})
-	n := fd >= 0 ? posix.read(fd, &b[0], len(b)) : 0
-	if fd >= 0 do posix.close(fd)
-	if n != len(b) {
-		phone_error(res, 500, "couldn't save the picture")
-		return
-	}
+	crypto.rand_bytes(b[:]) // the system's random source; Windows has no /dev/urandom
 	id := fmt.tprintf("%016x%016x.%s", (^u64)(&b[0])^, (^u64)(&b[8])^, ext)
 	if diri_atomic_write_file(strings.clone_to_cstring(fmt.tprintf("%s/%s", dir, id), context.temp_allocator), raw_data(r.body), i32(len(r.body))) != 0 {
 		phone_error(res, 500, "couldn't save the picture")

@@ -653,7 +653,7 @@ mcp_resolve_group_idx :: proc(snap: ^Mcp_State_Snapshot, args: json.Object, cwd:
 	proj := strings.trim_space(json_obj_str(args, "project", ""))
 	if len(proj) > 0 {
 		for g, gi in snap.state.groups {
-			if strings.equal_fold(g.name, proj) || strings.trim_right(g.path, "/") == strings.trim_right(proj, "/") do return gi
+			if strings.equal_fold(g.name, proj) || path_same(strings.trim_right(path_clean(g.path), "/"), strings.trim_right(path_clean(proj), "/")) do return gi
 		}
 		for g, gi in snap.state.groups do if contains_ci(g.name, proj) do return gi
 	}
@@ -732,7 +732,7 @@ mcp_tool_open_session :: proc(srv: ^Mcp_Server, args: json.Object, allocator: me
 	}
 
 	cwd := path_expand_home(strings.trim_space(json_obj_str(args, "cwd", "")))
-	if proj := path_expand_home(strings.trim_space(json_obj_str(args, "project", ""))); len(cwd) == 0 && strings.has_prefix(proj, "/") do cwd = proj
+	if proj := path_expand_home(strings.trim_space(json_obj_str(args, "project", ""))); len(cwd) == 0 && path_abs(proj) do cwd = proj
 	title := strings.trim_space(json_obj_str(args, "title", ""))
 	prompt := strings.trim_space(json_obj_str(args, "prompt", ""))
 	req_effort_raw := strings.trim_space(json_obj_str(args, "effort", ""))

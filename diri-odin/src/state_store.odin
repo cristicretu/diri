@@ -907,7 +907,7 @@ store_state_parse_obj :: proc(root: json.Object, out: ^Store_State) -> bool {
 				if gobj, is_o := item.(json.Object); is_o {
 					append(&out.groups, Store_Group{
 						name = strings.clone(json_obj_str(gobj, "name", "")),
-						path = strings.clone(json_obj_str(gobj, "path", "")),
+						path = strings.clone(path_clean(json_obj_str(gobj, "path", ""))), // older builds stored "C://Users//x"
 					})
 				}
 			}

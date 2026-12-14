@@ -621,6 +621,12 @@ static bool g_dirty = true, g_want_anim, g_key = true, g_shown = true, g_dark, g
 static double g_last_frame_ms, g_render_at, g_pump_at, g_first_frame_ms = -1;
 static float g_ime[4] = {0, 0, 2, 16};
 static int32_t g_anim_fps = 60, g_cursor;
+int32_t g_plat_display_hz = 60;  // the window's screen (plat_win32.c reads it; Linux keeps 60)
+double g_plat_frame_wait_ms;     // waited for the screen before this frame could go: the loop's wait and gfx_frame's
+extern double g_gfx_min_frame_ms; // plat_d3d.cpp, plat_gl.c: what one frame must last when the screen doesn't pace them
+// Below this an animation is paced by the loop's timer (the working mark's 30); at it and above,
+// every turn of the loop draws and the screen's swap paces it, whatever the screen's rate.
+#define PLAT_TIMER_FPS 60
 static DiriFrameStats g_stats;
 static DiriMetrics g_metrics;
 static DiriVoidFn g_first_cb, g_quit_fn;
@@ -714,6 +720,9 @@ bool plat_render(int32_t pw, int32_t ph) {
     if (g_in_frame) { g_dirty = true; return false; }
     if (g_zoom != g_zoom_next) { g_zoom = g_zoom_next; rescale(); }
     double t0 = plat_now_ms(), prev = g_stats.t_start_ms;
+    bool was_anim = g_want_anim && g_shown;
+    int32_t was_fps = g_anim_fps, hz = g_plat_display_hz > 0 ? g_plat_display_hz : 60;
+    double waited_before = g_plat_frame_wait_ms; // in the loop, before this frame started
     float lw = (float)pw / g_scale, lh = (float)ph / g_scale;
     float bg[4] = {0.98f, 0.98f, 0.98f, 1};
     int32_t count = 0;
@@ -724,10 +733,25 @@ bool plat_render(int32_t pw, int32_t ph) {
     float back = g_dark ? 0.08f : 0.94f;
     float clear[4] = {bg[0] * bg[3] + back * (1 - bg[3]), bg[1] * bg[3] + back * (1 - bg[3]), bg[2] * bg[3] + back * (1 - bg[3]), 1};
     gfx_frame(g_quads, count, lw, lh, g_scale, clear, pw, ph);
-    double t2 = plat_now_ms();
+    double t2 = plat_now_ms(), wait = g_plat_frame_wait_ms, waited_in = wait - waited_before;
+    g_plat_frame_wait_ms = 0;
+    // As platform_macos.m: an animation the timer paces (the working mark drawn by frames) is
+    // judged against its own period, not the refresh.
+    float budget = 1000.0f / (float)hz, interval = prev > 0 ? (float)(t0 - prev) : 0;
+    float period = was_anim && was_fps < PLAT_TIMER_FPS && was_fps > 0 ? 1000.0f / (float)was_fps : budget;
+    // Only an interval the animation itself set counts: not one after a frame drawn while the
+    // window was hidden or covered (its frames are held back on purpose, g_gfx_min_frame_ms), nor
+    // one in which the animation changed pace.
+    static bool held_last = true;
+    static int32_t fps_last;
+    bool steady = was_anim && !held_last && fps_last == was_fps;
+    held_last = !g_shown || g_gfx_min_frame_ms > budget; // gfx_frame's Present has just said
+    fps_last = was_fps;
+    int32_t missed = steady && interval > period * 1.5f ? (int32_t)(interval / period + 0.5f) - 1 : 0;
     g_stats = (DiriFrameStats){
-        .serial = g_serial, .t_start_ms = t0, .interval_ms = prev > 0 ? (float)(t0 - prev) : 0, .budget_ms = 1000.0f / 60.0f,
-        .cpu_ms = (float)(t2 - t0), .app_ms = (float)(t1 - t0), .encode_ms = (float)(t2 - t1), .display_hz = 60, .quads = (uint32_t)count,
+        .serial = g_serial, .t_start_ms = t0, .interval_ms = interval, .budget_ms = budget,
+        .cpu_ms = (float)(t2 - t0 + waited_before), .app_ms = (float)(t1 - t0), .drawable_wait_ms = (float)wait, .encode_ms = (float)(t2 - t1 - waited_in),
+        .missed = missed, .continuous = was_anim ? 1 : 0, .display_hz = hz, .quads = (uint32_t)count,
     };
     g_metrics.frame_ms = g_stats.cpu_ms;
     g_metrics.quad_count = (uint32_t)count;
@@ -762,7 +786,7 @@ bool plat_tick(double *wait_ms) {
     double wait = -1;
     if (g_want_anim && g_shown) {
         double left = g_last_frame_ms + 1000.0 / (g_anim_fps > 0 ? g_anim_fps : 60) - now - 0.5;
-        if (g_anim_fps >= 60 || left <= 0) due = true;
+        if (g_anim_fps >= PLAT_TIMER_FPS || left <= 0) due = true; // every turn: the screen's swap paces it
         else wait = left;
     }
     if (g_render_at && (wait < 0 || g_render_at - now < wait)) wait = g_render_at - now;

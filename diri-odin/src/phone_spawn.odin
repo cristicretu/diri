@@ -231,7 +231,7 @@ phone_directories :: proc(r: ^Phone_Request, res: ^Phone_Response) {
 		}
 	} else {
 		full = phone_expand_home(path)
-		if full[0] != '/' {
+		if !path_abs(full) {
 			phone_error(res, 400, "that isn't a folder path")
 			return
 		}
@@ -339,7 +339,7 @@ phone_spawn :: proc(r: ^Phone_Request, res: ^Phone_Response) {
 	worktree := json_obj_bool(o, "worktree", false)
 	if len(q.host) == 0 {
 		cwd = phone_expand_home(cwd)
-		if len(cwd) == 0 || cwd[0] != '/' || !os.is_dir(cwd) {
+		if len(cwd) == 0 || !path_abs(cwd) || !os.is_dir(cwd) {
 			phone_error(res, 400, "that folder isn't on your Mac")
 			return
 		}

@@ -119,6 +119,7 @@ acp_exec_file :: proc(dir, bin: string) -> string {
 acp_is_exec_file :: proc(p: string) -> bool {
 	fi, err := os.stat(p, context.temp_allocator)
 	if err != nil || fi.type == .Directory do return false
+	when ODIN_OS == .Windows do return true // no execute bits: Windows runs a file by its extension
 	return .Execute_User in fi.mode || .Execute_Group in fi.mode || .Execute_Other in fi.mode
 }
 
@@ -126,9 +127,9 @@ acp_is_exec_file :: proc(p: string) -> bool {
 acp_find_agent_bin :: proc(m: ^Acp_Agent_Manifest, dirs: []string, allocator := context.temp_allocator) -> string {
 	home := os.get_env("HOME", context.temp_allocator)
 	for bin in m.bins {
-		if strings.index_byte(bin, '/') >= 0 { // an agent you added, by path
+		if strings.index_any(bin, "/\\") >= 0 { // an agent you added, by path
 			p := path_expand_home(bin)
-			if strings.has_prefix(p, "/") && acp_is_exec_file(p) do return strings.clone(p, allocator)
+			if path_abs(p) && acp_is_exec_file(p) do return strings.clone(p, allocator)
 			continue
 		}
 		if !ODIN_TEST && g_acp_search_dirs_override == nil {

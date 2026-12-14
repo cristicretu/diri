@@ -366,7 +366,7 @@ fd_job_done :: proc "c" (_: rawptr) {
 // ── Opening files ────────────────────────────────────────────────────────────
 
 fv_abs_path :: proc(rel: string) -> string {
-	if strings.has_prefix(rel, "/") do return rel
+	if path_abs(rel) do return rel
 	root := fv_root()
 	if len(root) == 0 && g_dv.cwd_len > 0 {
 		// The index has not landed yet: paths are relative to the repository top.

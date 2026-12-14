@@ -6455,7 +6455,7 @@ app_frame :: proc "c" (
 								// A file in the project opens in the Files pane at its line (file_links.odin);
 								// anything else local still goes to the default app.
 								link_cwd, _ := prt_thread_location(&g_app)
-								if !file_link_open(&g_app, lk.url, link_cwd) && !strings.has_prefix(lk.url, FILE_LINK_SCHEME) {
+								if !file_link_open(&g_app, lk.url, link_cwd, .Open_Url) && !strings.has_prefix(lk.url, FILE_LINK_SCHEME) {
 									diri_os_open_url(strings.clone_to_cstring(lk.url, context.temp_allocator))
 								}
 							} else {
@@ -8374,7 +8374,7 @@ app_frame :: proc "c" (
 	composer_blur_frame_end() // composer_blur.odin: publish scrolled chat blur strips before CA mark hosting
 	anim |= stream_mask_frame_end() // stream_soft_mask.odin: 120 Hz while any streaming feather settles, 0 Hz at rest
 	anim |= visual_frame_end() // visual_render.odin: 120 Hz while streaming inline visuals glide in, 0 Hz at rest
-	ambient_anim |= ca_marks_finish(&dl, anim) // ca_marks.odin: working marks Core Animation can't run
+	marks_anim := ca_marks_finish(&dl, anim) // ca_marks.odin: working marks Core Animation can't run
 	out_quad_count^ = dl.count
 	update_wave_frame_end(&g_app, out_quad_count, width, height) // update_wave.odin: the empty window, then the wave
 	perf_lap(.Overlays)
@@ -8395,8 +8395,17 @@ app_frame :: proc "c" (
 		diri_os_set_anim_fps(120)
 		return true
 	}
+	if marks_anim {
+		// Working marks and looping sprites drawn by frames (covered, or no Core Animation: Windows
+		// and Linux). A mark steps 36 times a cycle of 1.2 s or more, so 30 frames a second show
+		// every step; at the display's rate a working agent redrew the whole window 120 times a second.
+		diri_os_set_anim_fps(MARKS_FRAME_FPS)
+		return true
+	}
 	return false
 }
+
+MARKS_FRAME_FPS :: 30
 
 // ── Post-Frame-0 Background Startup Workers (Half-a-Bounce Cold Start!) ──────
 

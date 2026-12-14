@@ -7,6 +7,7 @@ import "core:os"
 import "core:strconv"
 import "core:strings"
 import "core:testing"
+import "core:time"
 
 // ═════════════════════════════════════════════════════════════════════════════
 // WORKSPACE INSPECTOR + DIRI 1.0 CAPTURED LINKS & ARTIFACTS
@@ -419,6 +420,55 @@ workspace_find_bin :: proc(bin: string) -> string {
 	return ""
 }
 
+// workspace_find_bin for callers that ask every frame (main thread only). A miss probes every
+// PATH folder (three names each on Windows), so the answer is kept for WS_BIN_CACHE_SECS: a CLI
+// installed meanwhile turns up within that.
+WS_BIN_CACHE_SECS :: 10
+
+@(private = "file")
+Ws_Bin_Cached :: struct {
+	name:     [32]u8,
+	name_len: int,
+	path:     [1024]u8,
+	path_len: int,
+	at:       time.Tick,
+	used:     bool,
+}
+
+@(private = "file")
+g_ws_bin_cache: [4]Ws_Bin_Cached
+
+workspace_find_bin_cached :: proc(bin: string) -> string {
+	if len(bin) == 0 || len(bin) > len(g_ws_bin_cache[0].name) do return workspace_find_bin(bin)
+	now := time.tick_now()
+	slot := -1
+	for &e, i in g_ws_bin_cache {
+		if e.used && string(e.name[:e.name_len]) == bin {
+			if time.duration_seconds(time.tick_diff(e.at, now)) < WS_BIN_CACHE_SECS {
+				return strings.clone(string(e.path[:e.path_len]), context.temp_allocator)
+			}
+			slot = i
+			break
+		}
+		if slot < 0 && !e.used do slot = i
+	}
+	if slot < 0 { // full: the oldest goes
+		slot = 0
+		for e, i in g_ws_bin_cache do if time.tick_diff(e.at, g_ws_bin_cache[slot].at) > 0 do slot = i
+	}
+	p := workspace_find_bin(bin)
+	e := &g_ws_bin_cache[slot]
+	if len(p) > len(e.path) {
+		e.used = false
+		return p
+	}
+	e.name_len = copy(e.name[:], bin)
+	e.path_len = copy(e.path[:], p)
+	e.at = now
+	e.used = true
+	return p
+}
+
 workspace_editor_installed :: proc(e: Editor_Spec) -> bool {
 	if len(workspace_find_app_bundle(e.app)) > 0 do return true
 	bin := workspace_find_bin(e.cli)
@@ -811,7 +861,7 @@ pr_meta_state :: proc(m: ^PR_Meta) -> string { return string(m.state_buf[:m.stat
 
 // Queue PR URLs that have no metadata yet; starts one background batch at a time.
 pr_meta_request :: proc(arts: []Captured_Artifact) {
-	if g_pr_bg_in_flight || len(workspace_find_bin("gh")) == 0 do return
+	if g_pr_bg_in_flight || len(workspace_find_bin_cached("gh")) == 0 do return // runs every frame the popover is open
 	g_pr_bg_job_count = 0
 	for &a in arts {
 		if a.kind != .Pull_Request do continue
@@ -877,6 +927,18 @@ workspace_open_in_finder :: proc(cwd: string) {
 }
 
 // ── Automated Workspace & Diri 1.0 Artifact Capture Proofs ─────────────────────
+
+// The per-frame lookup answers what the full search does, and from memory the second time.
+@(test)
+test_workspace_find_bin_cached :: proc(t: ^testing.T) {
+	for name in ([]string{"git", "diri-no-such-cli"}) {
+		want := workspace_find_bin(name)
+		testing.expect_value(t, workspace_find_bin_cached(name), want)
+		t0 := time.tick_now()
+		testing.expect_value(t, workspace_find_bin_cached(name), want)
+		testing.expectf(t, time.duration_milliseconds(time.tick_since(t0)) < 1, "%s cached", name)
+	}
+}
 
 @(test)
 test_workspace_artifacts_and_git_shortstat :: proc(t: ^testing.T) {

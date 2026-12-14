@@ -158,7 +158,7 @@ phone_note_new :: proc(o: json.Object, res: ^Phone_Response) {
 	if len(once) == 0 do id = fmt.tprintf("note-%d-%d", diri_now_unix(), time.tick_now()._nsec)
 	q: New_Note
 	if cwd := strings.trim_space(json_obj_str(o, "cwd", "")); len(cwd) > 0 do q.dir = strings.trim_right(phone_expand_home(cwd), "/")
-	if len(q.dir) > 0 && q.dir[0] == '/' && os.is_dir(q.dir) {
+	if path_abs(q.dir) && os.is_dir(q.dir) {
 		reached := phone_on_main(&q, proc(d: ^Daemon, q: ^New_Note) {
 			if gi := phone_ensure_group(d, q.dir); gi >= 0 do q.project = strings.clone(d.state.groups[gi].path)
 		})

@@ -1,5 +1,6 @@
 package diri
 
+import "base:runtime"
 import "core:fmt"
 import "core:os"
 import "core:slice"
@@ -44,6 +45,20 @@ Checkout_State :: struct {
 	branch_lens:         [MAX_CHECKOUT_BRANCHES]int,
 	branch_count:        int,
 	next_wt_seq:         int,
+	// The last sync, for the branch order git fills in afterwards (checkout_refine_*).
+	refine_gen:           u64,
+	refine_prev_buf:      [96]u8, // the explicit choice the sync kept
+	refine_prev_len:      int,
+	refine_prev_explicit: bool,
+	refine_sel_buf:       [96]u8, // the selection it left
+	refine_sel_len:       int,
+	refine_sel_explicit:  bool,
+	refine_mode:          Checkout_Mode,
+	// git's last branch order (checkout_for_each_ref's output, heap) for the repository at
+	// order_path: a sync orders the branches it reads from .git by it until git answers again.
+	order_path_buf:       [256]u8,
+	order_path_len:       int,
+	order_refs:           string,
 }
 
 checkout_current_branch :: proc(c: ^Checkout_State) -> string {
@@ -146,8 +161,8 @@ checkout_resolve_git_dirs :: proc(repo_path: string, allocator := context.temp_a
 					}
 					sb: strings.Builder
 					strings.builder_init(&sb, context.temp_allocator)
-					for p in parts {
-						strings.write_byte(&sb, '/')
+					for p, i in parts {
+						if i > 0 || ODIN_OS != .Windows || path_drive_len(p) != 2 do strings.write_byte(&sb, '/') // "C:/x", not "/C:/x"
 						strings.write_string(&sb, p)
 					}
 					cd = strings.to_string(sb)
@@ -236,7 +251,21 @@ checkout_resolve_default_branch :: proc(common_dir: string, origin_head_target: 
 
 // Reads HEAD, default branch, and local branches ordered by priority:
 // current -> default -> most recently committed (tie-broken alphabetically).
+// Everything here comes from files under .git at once, with the branches in name order; when git
+// can order them by recency (a real repository), `git for-each-ref` runs on a background thread
+// and the list is redone when it lands (checkout_refine_*). Starting git here held up the frame
+// that showed the pill, 100+ ms on Windows.
 checkout_sync_for_path :: proc(c: ^Checkout_State, repo_path: string, force := false) {
+	checkout_sync_impl(c, repo_path, force, false)
+}
+
+// checkout_sync_for_path with git run on this thread, so the recency order is there on return.
+checkout_sync_for_path_now :: proc(c: ^Checkout_State, repo_path: string, force := false) {
+	checkout_sync_impl(c, repo_path, force, true)
+}
+
+@(private = "file")
+checkout_sync_impl :: proc(c: ^Checkout_State, repo_path: string, force, git_now: bool) {
 	if c == nil do return
 	clean := strings.trim_right(strings.trim_space(repo_path), "/")
 	loaded := (c.loaded_path_len > 0) ? string(c.loaded_path_buf[:c.loaded_path_len]) : ""
@@ -255,6 +284,63 @@ checkout_sync_for_path :: proc(c: ^Checkout_State, repo_path: string, force := f
 
 	c.loaded_path_len = min(len(clean), len(c.loaded_path_buf))
 	if c.loaded_path_len > 0 do copy(c.loaded_path_buf[:c.loaded_path_len], clean[:c.loaded_path_len])
+	c.refine_gen += 1 // a refinement still running for an earlier sync is dropped when it lands
+
+	refs, refs_ok := "", false
+	common_dir, wants_git := checkout_git_common_dir(clean)
+	if wants_git && git_now do refs, refs_ok = checkout_for_each_ref(common_dir, context.temp_allocator)
+	order := ""
+	if c.order_path_len > 0 && string(c.order_path_buf[:c.order_path_len]) == clean do order = c.order_refs
+	checkout_load(c, clean, prev_selected, prev_explicit, refs, refs_ok, order)
+	if !wants_git || git_now do return
+
+	// What the refinement needs to redo this sync, and the selection it left, so a choice made
+	// meanwhile is kept.
+	c.refine_prev_len = copy(c.refine_prev_buf[:], prev_selected)
+	c.refine_prev_explicit = prev_explicit
+	c.refine_sel_len = copy(c.refine_sel_buf[:], c.selected_branch_buf[:c.selected_branch_len])
+	c.refine_sel_explicit = c.selected_explicit
+	c.refine_mode = c.mode
+	checkout_refine_request(c, clean, common_dir)
+}
+
+// The repository's common git dir, and whether git can list its refs (a real repository rather
+// than a bare-bones .git without objects).
+@(private = "file")
+checkout_git_common_dir :: proc(clean: string) -> (common_dir: string, ok: bool) {
+	if len(clean) == 0 do return "", false
+	_, cd, rok := checkout_resolve_git_dirs(clean, context.temp_allocator)
+	if !rok || !os.exists(fmt.tprintf("%s/objects", cd)) do return "", false
+	return cd, true
+}
+
+// Local branches (most recently committed first, then by name) and origin/HEAD's symref. Safe on
+// any thread.
+@(private = "file")
+checkout_for_each_ref :: proc(common_dir: string, allocator := context.allocator) -> (out: string, ok: bool) {
+	state, stdout, _, err := proc_exec(
+		os.Process_Desc{
+			command = {
+				"git", "--git-dir", common_dir,
+				"for-each-ref",
+				"--sort=refname",
+				"--sort=-committerdate",
+				"--format=%(refname)%09%(symref)",
+				"refs/heads",
+				"refs/remotes/origin/HEAD",
+			},
+		},
+		context.temp_allocator,
+	)
+	if err != nil || !state.exited || state.exit_code != 0 do return "", false
+	return strings.clone(string(stdout), allocator), true
+}
+
+// Fills `c` for the repository at `clean` (loaded_path already set). `refs`: checkout_for_each_ref's
+// output when `refs_ok`; else the branches come from the files under .git, in `order` (an earlier
+// checkout_for_each_ref output) as far as it knows them and by name after.
+@(private = "file")
+checkout_load :: proc(c: ^Checkout_State, clean, prev_selected: string, prev_explicit: bool, refs: string, refs_ok: bool, order := "") {
 	c.is_git_repo = false
 	c.current_branch_len = 0
 	c.default_branch_len = 0
@@ -291,51 +377,30 @@ checkout_sync_for_path :: proc(c: ^Checkout_State, repo_path: string, force := f
 	ordered_brs := make([dynamic]string, 0, 64, context.temp_allocator)
 	local_set := make(map[string]bool, 64, context.temp_allocator)
 	origin_head_target := ""
-	used_git := false
 
-	objects_dir := fmt.tprintf("%s/objects", common_dir)
-	if os.exists(objects_dir) {
-		state, stdout, _, err := proc_exec(
-			os.Process_Desc{
-				command = {
-					"git", "--git-dir", common_dir,
-					"for-each-ref",
-					"--sort=refname",
-					"--sort=-committerdate",
-					"--format=%(refname)%09%(symref)",
-					"refs/heads",
-					"refs/remotes/origin/HEAD",
-				},
-			},
-			context.temp_allocator,
-		)
-		if err == nil && state.exited && state.exit_code == 0 {
-			used_git = true
-			rest := string(stdout)
-			for line in strings.split_lines_iterator(&rest) {
-				if len(line) == 0 do continue
-				tab := strings.index_byte(line, '\t')
-				ref := (tab >= 0) ? line[:tab] : line
-				sym := (tab >= 0 && tab + 1 < len(line)) ? line[tab + 1:] : ""
-				if ref == "refs/remotes/origin/HEAD" {
-					if len(sym) > 0 {
-						origin_head_target = checkout_parse_remote_head_symref(sym, "origin")
-					}
-					continue
+	if refs_ok {
+		rest := refs
+		for line in strings.split_lines_iterator(&rest) {
+			if len(line) == 0 do continue
+			tab := strings.index_byte(line, '\t')
+			ref := (tab >= 0) ? line[:tab] : line
+			sym := (tab >= 0 && tab + 1 < len(line)) ? line[tab + 1:] : ""
+			if ref == "refs/remotes/origin/HEAD" {
+				if len(sym) > 0 {
+					origin_head_target = checkout_parse_remote_head_symref(sym, "origin")
 				}
-				if len(sym) > 0 do continue
-				if strings.has_prefix(ref, "refs/heads/") {
-					bname := ref[len("refs/heads/"):]
-					if len(bname) > 0 && !local_set[bname] {
-						local_set[bname] = true
-						append(&ordered_brs, bname)
-					}
+				continue
+			}
+			if len(sym) > 0 do continue
+			if strings.has_prefix(ref, "refs/heads/") {
+				bname := ref[len("refs/heads/"):]
+				if len(bname) > 0 && !local_set[bname] {
+					local_set[bname] = true
+					append(&ordered_brs, bname)
 				}
 			}
 		}
-	}
-
-	if !used_git {
+	} else {
 		heads_dir := fmt.tprintf("%s/refs/heads", common_dir)
 		if os.exists(heads_dir) {
 			checkout_scan_refs_heads(heads_dir, "", 0, &ordered_brs, &local_set)
@@ -358,6 +423,24 @@ checkout_sync_for_path :: proc(c: ^Checkout_State, repo_path: string, force := f
 			}
 		}
 		slice.sort(ordered_brs[:])
+		if len(order) > 0 {
+			by_order := make([dynamic]string, 0, len(ordered_brs), context.temp_allocator)
+			placed := make(map[string]bool, len(ordered_brs), context.temp_allocator)
+			rest := order
+			for line in strings.split_lines_iterator(&rest) {
+				tab := strings.index_byte(line, '\t')
+				ref := (tab >= 0) ? line[:tab] : line
+				if tab >= 0 && tab + 1 < len(line) do continue // a symref
+				if !strings.has_prefix(ref, "refs/heads/") do continue
+				bname := ref[len("refs/heads/"):]
+				if local_set[bname] && !placed[bname] {
+					placed[bname] = true
+					append(&by_order, bname)
+				}
+			}
+			for br in ordered_brs do if !placed[br] do append(&by_order, br) // new since git's answer
+			ordered_brs = by_order
+		}
 	}
 
 	// 3. Resolve the repository's default branch.
@@ -399,6 +482,124 @@ checkout_sync_for_path :: proc(c: ^Checkout_State, repo_path: string, force := f
 	} else {
 		checkout_set_selected_branch(c, cur_br, false)
 	}
+}
+
+// ── Recency order in the background ──────────────────────────────────────────
+// One `git for-each-ref` at a time. A sync while one runs (another project, or a refresh when the
+// menu opens) bumps refine_gen, so the running one is dropped when it lands and the newest sync's
+// repository is asked instead. Only the app's own Checkout_State is refined: a scratch one (tests)
+// could be gone by then.
+
+@(private = "file")
+Checkout_Refine_Job :: struct {
+	c:          ^Checkout_State,
+	gen:        u64,
+	path:       string, // heap
+	common_dir: string, // heap
+	refs:       string, // heap
+	ok:         bool,
+}
+
+@(private = "file")
+g_ck_refine: struct {
+	busy:  bool,
+	again: bool, // a sync came in while busy: refine its repository when the running one lands
+}
+
+@(private = "file")
+checkout_refine_request :: proc(c: ^Checkout_State, clean, common_dir: string) {
+	if c != &g_app.checkout do return
+	if g_ck_refine.busy {
+		g_ck_refine.again = true
+		return
+	}
+	h := runtime.heap_allocator()
+	j := new(Checkout_Refine_Job, h)
+	j.c, j.gen = c, c.refine_gen
+	j.path = strings.clone(clean, h)
+	j.common_dir = strings.clone(common_dir, h)
+	g_ck_refine.busy = true
+	diri_os_dispatch_async_bg(checkout_refine_work, checkout_refine_done, j)
+}
+
+@(private = "file")
+checkout_refine_work :: proc "c" (p: rawptr) {
+	context = runtime.default_context()
+	defer free_all(context.temp_allocator)
+	j := (^Checkout_Refine_Job)(p)
+	j.refs, j.ok = checkout_for_each_ref(j.common_dir, runtime.heap_allocator())
+}
+
+@(private = "file")
+checkout_refine_done :: proc "c" (p: rawptr) {
+	context = runtime.default_context()
+	defer free_all(context.temp_allocator)
+	j := (^Checkout_Refine_Job)(p)
+	h := runtime.heap_allocator()
+	defer {
+		delete(j.path, h)
+		delete(j.common_dir, h)
+		delete(j.refs, h)
+		free(j, h)
+	}
+	g_ck_refine.busy = false
+	c := j.c
+	loaded := string(c.loaded_path_buf[:c.loaded_path_len])
+	if g_ck_refine.again {
+		g_ck_refine.again = false
+		if j.gen != c.refine_gen {
+			path := strings.clone(loaded, context.temp_allocator)
+			if cd, ok := checkout_git_common_dir(path); ok do checkout_refine_request(c, path, cd)
+			return
+		}
+	}
+	if j.gen != c.refine_gen || !j.ok || loaded != j.path do return
+	if checkout_refine_land(c, j.path, j.refs, behavior_is_open(&g_app.beh, ID_CHECKOUT_MENU)) do diri_os_request_render()
+}
+
+// git's branch order has come for the last sync of `c`. It is kept for the next sync; while the
+// menu is open the list stays as shown, since a click picks by row (execute_checkout_menu_choice),
+// and the order shows the next time it opens. True when the list was redone.
+checkout_refine_land :: proc(c: ^Checkout_State, path, refs: string, menu_open: bool) -> bool {
+	h := runtime.heap_allocator()
+	delete(c.order_refs, h)
+	c.order_refs = strings.clone(refs, h)
+	c.order_path_len = copy(c.order_path_buf[:], path)
+	if menu_open do return false
+	checkout_refine_apply(c, path, refs)
+	return true
+}
+
+// Forgets git's last branch order (tests: the state goes away).
+checkout_order_free :: proc(c: ^Checkout_State) {
+	delete(c.order_refs, runtime.heap_allocator())
+	c.order_refs, c.order_path_len = "", 0
+}
+
+// Redoes the last sync of `c` with git's branch order. A selection changed since that sync (a pick
+// in the menu, a draft's branch, the mode) stays as it is.
+@(private = "file")
+checkout_refine_apply :: proc(c: ^Checkout_State, path, refs: string) {
+	sel := string(c.selected_branch_buf[:c.selected_branch_len])
+	if c.mode == c.refine_mode && c.selected_explicit == c.refine_sel_explicit && sel == string(c.refine_sel_buf[:c.refine_sel_len]) {
+		prev_buf := c.refine_prev_buf
+		checkout_load(c, path, string(prev_buf[:c.refine_prev_len]), c.refine_prev_explicit, refs, true)
+		return
+	}
+	keep_buf, keep_len, keep_explicit := c.selected_branch_buf, c.selected_branch_len, c.selected_explicit
+	checkout_load(c, path, string(keep_buf[:keep_len]), keep_explicit, refs, true)
+	c.selected_branch_buf, c.selected_branch_len, c.selected_explicit = keep_buf, keep_len, keep_explicit
+}
+
+// The background refinement of `c`'s last sync, run on this thread (tests).
+checkout_refine_now_for_test :: proc(c: ^Checkout_State, menu_open := false) -> bool {
+	path := strings.clone(string(c.loaded_path_buf[:c.loaded_path_len]), context.temp_allocator)
+	cd, ok := checkout_git_common_dir(path)
+	if !ok do return false
+	refs, rok := checkout_for_each_ref(cd, context.temp_allocator)
+	if !rok do return false
+	checkout_refine_land(c, path, refs, menu_open)
+	return true
 }
 
 checkout_pill_label :: proc(c: ^Checkout_State, loc: Locale, out_buf: []u8) -> string {
@@ -529,6 +730,8 @@ test_checkout_worktree_named_branch :: proc(t: ^testing.T) {
 		_ = os.remove_all(path)
 	}
 	testing.expect(t, os.is_dir(path))
+	_, common, rok := checkout_resolve_git_dirs(path)
+	testing.expectf(t, rok && os.is_dir(fmt.tprintf("%s/refs/heads", common)), "a worktree's common dir is the repository's .git (%q)", common)
 	testing.expect(t, run("git", "-C", path, "rev-parse", "--verify", "--quiet", "refs/heads/neon/prd-1-fix"), "on the named branch")
 	_, bad := checkout_create_worktree_direct(tmp, "main", 8, context.temp_allocator, "bad name;rm")
 	testing.expect(t, !bad, "an unsafe branch name is refused")
@@ -585,7 +788,8 @@ test_checkout_many_packed_refs_and_worktree_default :: proc(t: ^testing.T) {
 @(test)
 test_checkout_recency_sort_and_origin_head :: proc(t: ^testing.T) {
 	defer free_all(context.temp_allocator)
-	tmp := fmt.tprintf("/tmp/diri-checkout-recency-%d", time.to_unix_nanoseconds(time.now()))
+	// TMPDIR, not "/tmp": Git for Windows reads a drive-less --git-dir as nothing at all.
+	tmp := fmt.tprintf("%s/diri-checkout-recency-%d", path_own(os.get_env("TMPDIR", context.temp_allocator)), time.to_unix_nanoseconds(time.now()))
 	defer _ = os.remove_all(tmp)
 
 	run :: proc(cwd: string, date: string, args: ..string) -> bool {
@@ -594,7 +798,10 @@ test_checkout_recency_sort_and_origin_head :: proc(t: ^testing.T) {
 		for a in args do append(&cmd, a)
 		desc := os.Process_Desc{command = cmd[:]}
 		if len(date) > 0 {
-			env := make([dynamic]string, 0, 4, context.temp_allocator)
+			// The whole environment plus the dates: git on Windows needs SYSTEMROOT and the like.
+			base, _ := os.environ(context.temp_allocator)
+			env := make([dynamic]string, 0, len(base) + 8, context.temp_allocator)
+			for kv in base do if !strings.has_prefix(kv, "GIT_AUTHOR_") && !strings.has_prefix(kv, "GIT_COMMITTER_") do append(&env, kv)
 			append(&env, fmt.tprintf("GIT_AUTHOR_DATE=%s", date))
 			append(&env, fmt.tprintf("GIT_COMMITTER_DATE=%s", date))
 			append(&env, "GIT_AUTHOR_NAME=t", "GIT_AUTHOR_EMAIL=t@t", "GIT_COMMITTER_NAME=t", "GIT_COMMITTER_EMAIL=t@t")
@@ -624,7 +831,7 @@ test_checkout_recency_sort_and_origin_head :: proc(t: ^testing.T) {
 
 	app := new(App_State)
 	defer free(app)
-	checkout_sync_for_path(&app.checkout, tmp)
+	checkout_sync_for_path_now(&app.checkout, tmp)
 	testing.expect_value(t, checkout_current_branch(&app.checkout), "alpha")
 	testing.expect_value(t, checkout_default_branch(&app.checkout), "trunk")
 	testing.expect_value(t, app.checkout.branch_count, 4)
@@ -640,13 +847,64 @@ test_checkout_recency_sort_and_origin_head :: proc(t: ^testing.T) {
 	// Picking zeta explicitly persists across a forced refresh (menu reopen).
 	execute_checkout_menu_choice(app, 4) // idx 2 + 2 = zeta
 	testing.expect_value(t, checkout_selected_branch(&app.checkout), "zeta")
-	checkout_sync_for_path(&app.checkout, tmp, true)
+	checkout_sync_for_path_now(&app.checkout, tmp, true)
 	testing.expect_value(t, checkout_selected_branch(&app.checkout), "zeta")
 
 	// External git checkout updates HEAD on forced refresh.
 	if !testing.expect(t, run(tmp, "", "checkout", "-q", "beta")) do return
-	checkout_sync_for_path(&app.checkout, tmp, true)
+	checkout_sync_for_path_now(&app.checkout, tmp, true)
 	testing.expect_value(t, checkout_current_branch(&app.checkout), "beta")
 	testing.expect_value(t, checkout_branch_at(&app.checkout, 0), "beta")
 	testing.expect_value(t, checkout_branch_at(&app.checkout, 1), "trunk")
+
+	// The pill's sync reads .git at once (branches by name), and git's order lands afterwards:
+	// together they end where the blocking sync does.
+	want := new(App_State)
+	defer free(want)
+	checkout_sync_for_path_now(&want.checkout, tmp)
+	got := new(App_State)
+	defer free(got)
+	defer checkout_order_free(&got.checkout)
+	checkout_sync_for_path(&got.checkout, tmp)
+	testing.expect_value(t, checkout_current_branch(&got.checkout), "beta")
+	testing.expect_value(t, checkout_default_branch(&got.checkout), "trunk")
+	testing.expect_value(t, checkout_branch_at(&got.checkout, 2), "alpha") // name order for now
+	testing.expect(t, checkout_refine_now_for_test(&got.checkout), "refined")
+	testing.expect_value(t, got.checkout.branch_count, want.checkout.branch_count)
+	for i in 0 ..< want.checkout.branch_count do testing.expect_value(t, checkout_branch_at(&got.checkout, i), checkout_branch_at(&want.checkout, i))
+	testing.expect_value(t, checkout_branch_at(&got.checkout, 2), "zeta")
+	testing.expect_value(t, checkout_selected_branch(&got.checkout), checkout_selected_branch(&want.checkout))
+	testing.expect_value(t, checkout_default_branch(&got.checkout), checkout_default_branch(&want.checkout))
+
+	// A branch picked while git ran stays picked.
+	got.checkout.mode = .New_Worktree
+	checkout_sync_for_path(&got.checkout, tmp, true)
+	testing.expect_value(t, checkout_selected_branch(&got.checkout), "trunk")
+	checkout_set_selected_branch(&got.checkout, "alpha", true)
+	testing.expect(t, checkout_refine_now_for_test(&got.checkout), "refined")
+	testing.expect_value(t, checkout_selected_branch(&got.checkout), "alpha")
+	testing.expect(t, got.checkout.selected_explicit, "still explicit")
+	testing.expect_value(t, checkout_branch_at(&got.checkout, 2), "alpha") // the explicit pick follows current and default
+	testing.expect_value(t, checkout_branch_at(&got.checkout, 3), "zeta")
+
+	// git's order landing while the menu is open leaves the rows as shown, so a click picks the
+	// branch it is on; the next open shows git's order at once.
+	open := new(App_State)
+	defer free(open)
+	defer checkout_order_free(&open.checkout)
+	checkout_sync_for_path(&open.checkout, tmp)
+	testing.expect_value(t, checkout_branch_at(&open.checkout, 2), "alpha") // name order
+	testing.expect(t, checkout_refine_now_for_test(&open.checkout, true), "landed")
+	testing.expect_value(t, checkout_branch_at(&open.checkout, 2), "alpha")
+	testing.expect_value(t, checkout_branch_at(&open.checkout, 3), "zeta")
+	execute_checkout_menu_choice(open, 4) // the third row
+	testing.expect_value(t, checkout_selected_branch(&open.checkout), "alpha")
+	again := new(App_State)
+	defer free(again)
+	defer checkout_order_free(&again.checkout)
+	checkout_sync_for_path(&again.checkout, tmp)
+	testing.expect(t, checkout_refine_now_for_test(&again.checkout, true), "landed")
+	checkout_sync_for_path(&again.checkout, tmp, true) // the menu opens again
+	for i in 0 ..< want.checkout.branch_count do testing.expect_value(t, checkout_branch_at(&again.checkout, i), checkout_branch_at(&want.checkout, i))
+	testing.expect_value(t, checkout_branch_at(&again.checkout, 2), "zeta")
 }

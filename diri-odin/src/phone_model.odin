@@ -531,7 +531,7 @@ phone_list_project :: proc(l: ^Phone_List, id, name, root: string, host := "") {
 // A row's project. Terminals, notes, sessions on hosts and Diri 1.0's rows can sit in a folder that is
 // no project of the Mac's; the phone still needs its name, and its icon when it is on this Mac.
 phone_list_saw_project :: proc(l: ^Phone_List, project, host: string) {
-	if !strings.has_prefix(project, "/") || project in l.listed do return
+	if !path_abs(project) || project in l.listed do return
 	if l.unlisted == nil do l.unlisted = make(map[string]string, 16, l.al)
 	if project in l.unlisted do return
 	l.unlisted[strings.clone(project, l.al)] = strings.clone(host, l.al)
