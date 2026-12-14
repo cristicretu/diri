@@ -78,6 +78,20 @@ describe("ingest", () => {
     expect(span).toEqual({ first_t: T0, last_t: T0 + 5000 });
   });
 
+  it("keeps the name when a header leaves it out, and clears it on null", async () => {
+    const install = newInstall();
+    const nameOf = async () =>
+      (await env.DB.prepare("SELECT name FROM installs WHERE install = ?1").bind(install).first<{ name: string | null }>())!.name;
+    expect((await ingest(install, [rec(T0, "health", "info", {})])).status).toBe(202);
+    const { name: _, ...nameless } = header(install, { channel: "odin", app_version: "2.0.6" });
+    expect((await ingest(install, [rec(T0 + 1, "health", "info", {})], { header: nameless })).status).toBe(202);
+    expect(await nameOf()).toBe("alex");
+    expect((await ingest(install, [rec(T0 + 2, "health", "info", {})], { header: header(install, { name: null }) })).status).toBe(202);
+    expect(await nameOf()).toBeNull();
+    expect((await ingest(install, [rec(T0 + 3, "health", "info", {})], { header: header(install, { name: "" }) })).status).toBe(202);
+    expect(await nameOf()).toBeNull();
+  });
+
   it("counts malformed records without rejecting the batch", async () => {
     const install = newInstall();
     const res = await ingest(install, [

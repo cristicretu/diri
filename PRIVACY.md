@@ -55,8 +55,11 @@ Diri Odin (the app in `diri-odin/`) does not keep the flight recorder above. It
 sends only usage counts, to the same Cloudflare Worker, so the project knows how
 many people use it and how much:
 
-**What is sent:** a random install id (generated once, not derived from the
-Mac's hardware) and the Support ID derived from it; the app version and build,
+**What is sent:** an install id and the Support ID derived from it (Diri
+1.0's install id if 1.0 was used on this Mac, otherwise a random id generated
+once, not derived from the Mac's hardware); a name, by the same rule as Diri
+1.0 (the name set in 1.0's diagnostics settings, nothing if it was cleared
+there, otherwise your macOS login name); the app version and build,
 macOS version and CPU architecture; each day the app was opened and how many
 times; how many sessions were started, by kind (chat or terminal) and agent
 (for example Claude Code, Codex, a plain shell), each with a fresh random id
@@ -64,8 +67,7 @@ that is linked to nothing on your Mac; and the same once-only milestones as
 above (first launch, first and second agent session, a launch on a later day).
 
 **What is never sent:** prompts, replies, terminal output, code, file names or
-paths, project or repository names, host names, your login name, or anything
-you type. The Worker uses your IP address only for rate limiting and does not
+paths, project or repository names, host names, or anything you type. The Worker uses your IP address only for rate limiting and does not
 store it.
 
 **When:** at most one upload a day (the first one shortly after the first
@@ -73,7 +75,7 @@ launch), retried every few hours if the service is unreachable. Uploads run in
 the background and never wait on the interface. Counts waiting to be sent are
 kept in `~/.diri-odin/analytics.json`.
 
-**Your controls:** Settings › General › *Share anonymous usage* (on by default).
+**Your controls:** Settings › General › *Share usage and crash reports* (on by default).
 Turning it off stops sending and discards counts not yet sent. Setting
 `DO_NOT_TRACK=1` or `DIRI_TELEMETRY=0` in Diri Odin's environment turns it off
 entirely. Development builds send nothing unless `DIRI_TELEMETRY=1` is set.

@@ -64,6 +64,68 @@ diri1_share_parse :: proc(data: []u8) -> Diri1_Share {
 	return is_bool && bool(on) ? .On : .Off
 }
 
+// 1.0's name rule (identity.rs effective_name): the name set in its Settings, none when it was
+// cleared, or the login name when it was never set. Odin has no name field, so the same rule
+// holds where 1.0 was never used. ok=false: the settings file is unreadable, so send no name.
+diri1_name_read :: proc(d1_dir: string) -> (name: string, set: bool, ok: bool) {
+	if len(d1_dir) == 0 do return "", false, true
+	data, err := os.read_entire_file_from_path(fmt.tprintf("%s/telemetry/config.json", d1_dir), context.temp_allocator)
+	if err != nil do return "", false, true
+	return diri1_name_parse(data)
+}
+
+diri1_name_parse :: proc(data: []u8) -> (name: string, set: bool, ok: bool) {
+	body := strings.trim_space(string(data))
+	if len(body) > 64 * 1024 || !diri1_json_one_object(body) do return "", false, false
+	v, err := json.parse(transmute([]u8)body, .JSON, allocator = context.temp_allocator)
+	if err != .None do return "", false, false
+	o, is_obj := v.(json.Object)
+	if !is_obj do return "", false, false
+	#partial switch n in o["name"] {
+	case json.String: return string(n), true, true
+	case nil, json.Null: return "", false, true
+	}
+	return "", false, false
+}
+
+// The name to send: bounded to 64 characters, control characters dropped, "" for none.
+analytics_effective_name :: proc(set_name: string, set: bool, login: string, allocator := context.temp_allocator) -> string {
+	src := set ? set_name : login
+	b := strings.builder_make(allocator)
+	n := 0
+	for r in src {
+		if n == 64 do break
+		if r < 0x20 || (r >= 0x7f && r < 0xa0) do continue
+		strings.write_rune(&b, r)
+		n += 1
+	}
+	return strings.trim_space(strings.to_string(b))
+}
+
+// 1.0's install id (<1.0 folder>/telemetry/install.json), so an install that moved to Odin keeps
+// its row, Support ID and name in the Worker. "" when absent or not a lowercase UUID.
+diri1_install_read :: proc(d1_dir: string) -> string {
+	if len(d1_dir) == 0 do return ""
+	data, err := os.read_entire_file_from_path(fmt.tprintf("%s/telemetry/install.json", d1_dir), context.temp_allocator)
+	if err != nil || len(data) > 4096 do return ""
+	return diri1_install_parse(data)
+}
+
+diri1_install_parse :: proc(data: []u8) -> string {
+	v, err := json.parse(data, .JSON, allocator = context.temp_allocator)
+	if err != .None do return ""
+	o, is_obj := v.(json.Object)
+	if !is_obj do return ""
+	id, is_str := o["install_id"].(json.String)
+	if !is_str || len(id) != 36 do return ""
+	for c, i in transmute([]u8)string(id) {
+		dash := i == 8 || i == 13 || i == 18 || i == 23
+		if dash != (c == '-') do return ""
+		if !dash && !((c >= '0' && c <= '9') || (c >= 'a' && c <= 'f')) do return ""
+	}
+	return string(id)
+}
+
 // One object and nothing after it (core:encoding/json stops at the first value's end).
 diri1_json_one_object :: proc(body: string) -> bool {
 	depth, in_str, esc := 0, false, false
@@ -133,4 +195,28 @@ test_diri1_share_choice_is_kept :: proc(t: ^testing.T) {
 	testing.expect(t, !diri1_share_apply(&r, .On) && !r.share)
 	testing.expect(t, analytics_decode_store(transmute([]u8)old_on, &r) && !r.share_chosen)
 	testing.expect(t, diri1_share_apply(&r, .Off) && !r.share)
+}
+
+@(test)
+test_diri1_identity_carries_over :: proc(t: ^testing.T) {
+	name, set, ok := diri1_name_parse(transmute([]u8)string(`{"upload":true,"name":"hamad"}`))
+	testing.expect(t, ok && set && name == "hamad")
+	name, set, ok = diri1_name_parse(transmute([]u8)string(`{"upload":true,"name":null}`))
+	testing.expect(t, ok && !set)
+	name, set, ok = diri1_name_parse(transmute([]u8)string(`{"upload":true}`))
+	testing.expect(t, ok && !set)
+	_, _, ok = diri1_name_parse(transmute([]u8)string(`{"upload":true,"name":3}`))
+	testing.expect(t, !ok)
+	_, _, ok = diri1_name_parse(transmute([]u8)string(`{`))
+	testing.expect(t, !ok)
+	// Never set: the login name. Cleared: none. Bounded and without control characters.
+	testing.expect_value(t, analytics_effective_name("", false, "jdoe"), "jdoe")
+	testing.expect_value(t, analytics_effective_name("", true, "jdoe"), "")
+	testing.expect_value(t, analytics_effective_name("  a\nb\x1b ", true, "jdoe"), "ab")
+	testing.expect_value(t, len(analytics_effective_name(strings.repeat("é", 80, context.temp_allocator), true, "")), 128)
+
+	testing.expect_value(t, diri1_install_parse(transmute([]u8)string(`{"install_id":"ca47b9a6-bb73-8ad3-a91f-0e516e151900","created_ms":1}`)), "ca47b9a6-bb73-8ad3-a91f-0e516e151900")
+	for bad in ([?]string{`{}`, `{"install_id":"CA47B9A6-BB73-8AD3-A91F-0E516E151900"}`, `{"install_id":"ca47b9a6/bb73-8ad3-a91f-0e516e151900"}`, `{"install_id":"../../../../../../../../../../../../x"}`, `{"install_id":7}`, `[]`}) {
+		testing.expectf(t, diri1_install_parse(transmute([]u8)bad) == "", "%q", bad)
+	}
 }
