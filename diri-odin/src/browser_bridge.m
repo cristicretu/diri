@@ -58,6 +58,9 @@ bool diri_os_browser_get_state(int32_t slot, DiriBrowserState *out_state);
 int32_t diri_os_browser_obscure(int32_t slot);
 bool diri_os_browser_read_page(int32_t slot);
 int32_t diri_os_browser_page_poll(int32_t slot, char *out, int32_t cap);
+bool diri_os_browser_picker_start(int32_t slot, int32_t mode, const char *save_dir);
+void diri_os_browser_picker_stop(int32_t slot);
+int32_t diri_os_browser_picker_poll(int32_t slot, char *out_json, int32_t cap);
 
 static void *kDiriBrowserKVOContext = &kDiriBrowserKVOContext;
 
@@ -145,12 +148,14 @@ static NSString *normalize_browser_url_ns(const char *raw_cstr) {
 }
 
 @class DiriBrowserDelegate;
+@class DiriPickerScriptHandler;
 
 typedef struct {
     bool active;
     bool observing;
     WKWebView *web_view;
     DiriBrowserDelegate *delegate;
+    DiriPickerScriptHandler *picker_handler;
     DiriBrowserState state;
     char requested_url[512];
     // Overlay snapshot: 0 = live view, 1 = snapshot pending, 2 = snapshot drawn by Metal, -1 = none
@@ -161,6 +166,11 @@ typedef struct {
     // What the page shows (side_panes.odin): 0 = not asked, 1 = reading, 2 = page_json ready
     int32_t page_state;
     NSString *page_json;
+    // Element picker & region annotation: 0 = idle, 1 = active/capturing, 2 = picker_json ready
+    int32_t picker_state;
+    uint32_t picker_gen;
+    NSString *picker_json;
+    NSString *picker_save_dir;
 } BrowserSlot;
 
 static BrowserSlot g_browser_slots[MAX_BROWSER_SESSIONS];
@@ -409,6 +419,20 @@ int32_t diri_os_browser_take_link(char *out, int32_t cap) {
 
 @end
 
+static void browser_picker_handle_message(int32_t slot, id body);
+
+@interface DiriPickerScriptHandler : NSObject <WKScriptMessageHandler>
+@property (nonatomic, assign) int32_t slotIndex;
+@end
+
+@implementation DiriPickerScriptHandler
+- (void)userContentController:(WKUserContentController *)userContentController
+      didReceiveScriptMessage:(WKScriptMessage *)message {
+    (void)userContentController;
+    browser_picker_handle_message(self.slotIndex, message.body);
+}
+@end
+
 static NSArray<NSString *> *browser_kvo_keys(void) {
     return @[@"title", @"URL", @"loading", @"estimatedProgress", @"canGoBack", @"canGoForward"];
 }
@@ -427,6 +451,9 @@ int32_t diri_os_browser_create(const char *initial_url) {
         WKWebViewConfiguration *cfg = [[WKWebViewConfiguration alloc] init];
         cfg.websiteDataStore = [WKWebsiteDataStore defaultDataStore];
         cfg.defaultWebpagePreferences.allowsContentJavaScript = YES;
+        DiriPickerScriptHandler *ph = [[DiriPickerScriptHandler alloc] init];
+        ph.slotIndex = slot;
+        [cfg.userContentController addScriptMessageHandler:ph name:@"diriPicker"];
         @try {
             [cfg.preferences setValue:@YES forKey:@"developerExtrasEnabled"];
         } @catch (NSException *ex) {
@@ -462,9 +489,14 @@ int32_t diri_os_browser_create(const char *initial_url) {
         bs->requested_url[0] = '\0';
         bs->web_view = wv;
         bs->delegate = del;
+        bs->picker_handler = ph;
         bs->active = true;
         bs->page_state = 0;
         bs->page_json = nil;
+        bs->picker_state = 0;
+        bs->picker_gen = 0;
+        bs->picker_json = nil;
+        bs->picker_save_dir = nil;
 
         for (NSString *key in browser_kvo_keys()) {
             [wv addObserver:del forKeyPath:key options:NSKeyValueObservingOptionNew context:kDiriBrowserKVOContext];
@@ -512,12 +544,18 @@ void diri_os_browser_destroy(int32_t slot) {
             }
             wv.navigationDelegate = nil;
             wv.UIDelegate = nil;
+            [wv.configuration.userContentController removeScriptMessageHandlerForName:@"diriPicker"];
             [wv stopLoading];
             [wv removeFromSuperview];
         }
         bs->observing = false;
         bs->web_view = nil;
         bs->delegate = nil;
+        bs->picker_handler = nil;
+        bs->picker_state = 0;
+        bs->picker_gen++;
+        bs->picker_json = nil;
+        bs->picker_save_dir = nil;
         memset(&bs->state, 0, sizeof(bs->state));
         bs->requested_url[0] = '\0';
     }
@@ -1183,4 +1221,318 @@ int32_t diri_os_favicon_poll(int32_t req) {
     }
     atomic_store(&g_favicon_reqs[req], FAV_FREE);
     return out;
+}
+
+// ── Element Picker & Region Annotation (browser_polish.odin) ─────────────────
+// Lightweight self-cleaning Shadow DOM overlays injected into WKWebView:
+//   mode 1: Element picker (hover outline + tag/class label, click captures DOM metadata + crop)
+//   mode 2: Region annotation (drag rect + optional one-line note popover, Attach crops PNG)
+// Esc cancels either mode and removes every injected node and event listener.
+
+static NSString *const kDiriPickerStopJS =
+    @"(function(){if(typeof window.__diriPickerCleanup==='function'){window.__diriPickerCleanup();}})()";
+
+static NSString *const kDiriElementPickerJS =
+    @"(function(){"
+     "if(typeof window.__diriPickerCleanup==='function')window.__diriPickerCleanup();"
+     "var host=document.createElement('div');"
+     "host.id='__diri_picker_host';"
+     "host.style.cssText='position:fixed;inset:0;pointer-events:none;z-index:2147483647;margin:0;padding:0;';"
+     "var shadow=host.attachShadow({mode:'open'});"
+     "var box=document.createElement('div');"
+     "box.style.cssText='position:fixed;display:none;pointer-events:none;box-sizing:border-box;border:1.5px solid #3B82F6;background:rgba(59,130,246,0.08);border-radius:3px;';"
+     "var lbl=document.createElement('div');"
+     "lbl.style.cssText='position:fixed;display:none;pointer-events:none;font:500 11px/1.3 -apple-system,BlinkMacSystemFont,ui-monospace,SFMono-Regular,monospace;background:#18181B;color:#FAFAFA;padding:2px 6px;border-radius:4px;white-space:nowrap;max-width:340px;overflow:hidden;text-overflow:ellipsis;box-shadow:0 2px 8px rgba(0,0,0,0.22);';"
+     "shadow.appendChild(box);shadow.appendChild(lbl);"
+     "(document.documentElement||document.body).appendChild(host);"
+     "var cur=null;"
+     "function cssEsc(s){return (window.CSS&&CSS.escape)?CSS.escape(s):String(s).replace(/([^a-zA-Z0-9_-])/g,'\\\\$1');}"
+     "function shortTag(el){"
+       "if(!el||!el.tagName)return '';"
+       "var t=el.tagName.toLowerCase();"
+       "if(el.id)return t+'#'+el.id;"
+       "var cs=(typeof el.className==='string'?el.className.trim().split(/\\s+/):[]).filter(Boolean).slice(0,2);"
+       "return cs.length?t+'.'+cs.join('.'):t;"
+     "}"
+     "function buildSel(el){"
+       "if(!el||el.nodeType!==1)return '';"
+       "if(el.id){var idSel='#'+cssEsc(el.id);try{if(document.querySelectorAll(idSel).length===1)return idSel;}catch(e){}}"
+       "var parts=[];var node=el;var depth=0;"
+       "while(node&&node.nodeType===1&&depth<4){"
+         "var t=node.tagName.toLowerCase();"
+         "if(t==='html'||t==='body'){parts.unshift(t);break;}"
+         "if(node.id){parts.unshift('#'+cssEsc(node.id));break;}"
+         "var part=t;"
+         "var cs=(typeof node.className==='string'?node.className.trim().split(/\\s+/):[]).filter(Boolean).slice(0,2);"
+         "if(cs.length)part+='.'+cs.map(cssEsc).join('.');"
+         "var parent=node.parentElement;"
+         "if(parent){var same=0,idx=0;for(var i=0;i<parent.children.length;i++){if(parent.children[i].tagName===node.tagName){same++;if(parent.children[i]===node)idx=same;}}if(same>1)part+=':nth-of-type('+idx+')';}"
+         "parts.unshift(part);node=parent;depth++;"
+       "}"
+       "return parts.join(' > ');"
+     "}"
+     "function cleanup(){"
+       "document.removeEventListener('mousemove',onMove,true);"
+       "document.removeEventListener('click',onClick,true);"
+       "document.removeEventListener('keydown',onKey,true);"
+       "if(host&&host.parentNode)host.parentNode.removeChild(host);"
+       "delete window.__diriPickerCleanup;"
+     "}"
+     "window.__diriPickerCleanup=cleanup;"
+     "function onMove(e){"
+       "var el=document.elementFromPoint(e.clientX,e.clientY);"
+       "if(!el||el===host||host.contains(el))return;"
+       "cur=el;var r=el.getBoundingClientRect();"
+       "box.style.display='block';box.style.left=r.left+'px';box.style.top=r.top+'px';box.style.width=r.width+'px';box.style.height=r.height+'px';"
+       "lbl.textContent=shortTag(el)+'  '+Math.round(r.width)+'\\u00D7'+Math.round(r.height);"
+       "lbl.style.display='block';"
+       "var ly=r.top-24;if(ly<6)ly=Math.min(window.innerHeight-26,r.bottom+6);"
+       "var lx=Math.max(6,Math.min(window.innerWidth-220,r.left));"
+       "lbl.style.left=lx+'px';lbl.style.top=ly+'px';"
+     "}"
+     "function onClick(e){"
+       "e.preventDefault();e.stopPropagation();e.stopImmediatePropagation();"
+       "var el=cur||document.elementFromPoint(e.clientX,e.clientY);"
+       "if(!el||el===host){cleanup();window.webkit.messageHandlers.diriPicker.postMessage({cancelled:true});return;}"
+       "var r=el.getBoundingClientRect();"
+       "var acc=(el.getAttribute('aria-label')||el.getAttribute('alt')||el.getAttribute('title')||el.innerText||el.textContent||'').replace(/\\s+/g,' ').trim().slice(0,280);"
+       "var html=(el.outerHTML||'').replace(/\\s+/g,' ').trim().slice(0,640);"
+       "var payload={kind:'element',url:String(window.location.href||''),selector:buildSel(el),tag:el.tagName.toLowerCase(),text:acc,html:html,rect:{x:Math.round(r.left),y:Math.round(r.top),w:Math.round(r.width),h:Math.round(r.height)}};"
+       "cleanup();"
+       "window.webkit.messageHandlers.diriPicker.postMessage(payload);"
+     "}"
+     "function onKey(e){"
+       "if(e.key==='Escape'){e.preventDefault();e.stopPropagation();cleanup();window.webkit.messageHandlers.diriPicker.postMessage({cancelled:true});}"
+     "}"
+     "document.addEventListener('mousemove',onMove,true);"
+     "document.addEventListener('click',onClick,true);"
+     "document.addEventListener('keydown',onKey,true);"
+     "})()";
+
+static NSString *const kDiriRegionPickerJS =
+    @"(function(){"
+     "if(typeof window.__diriPickerCleanup==='function')window.__diriPickerCleanup();"
+     "var host=document.createElement('div');"
+     "host.id='__diri_picker_host';"
+     "host.style.cssText='position:fixed;inset:0;z-index:2147483647;margin:0;padding:0;cursor:crosshair;user-select:none;-webkit-user-select:none;';"
+     "var shadow=host.attachShadow({mode:'open'});"
+     "var dark=window.matchMedia&&window.matchMedia('(prefers-color-scheme: dark)').matches;"
+     "var scrim=document.createElement('div');"
+     "scrim.style.cssText='position:fixed;inset:0;background:rgba(0,0,0,0.12);';"
+     "var sel=document.createElement('div');"
+     "sel.style.cssText='position:fixed;display:none;box-sizing:border-box;border:1.5px solid #3B82F6;background:transparent;border-radius:3px;box-shadow:0 0 0 9999px rgba(0,0,0,0.22);pointer-events:none;';"
+     "var dim=document.createElement('div');"
+     "dim.style.cssText='position:fixed;display:none;pointer-events:none;font:500 11px/1.3 -apple-system,BlinkMacSystemFont,ui-monospace,SFMono-Regular,monospace;background:#18181B;color:#FAFAFA;padding:2px 6px;border-radius:4px;';"
+     "var bar=document.createElement('div');"
+     "bar.style.cssText='position:fixed;display:none;align-items:center;gap:6px;padding:6px 8px;border-radius:10px;border:1px solid '+(dark?'rgba(255,255,255,0.14)':'rgba(0,0,0,0.12)')+';background:'+(dark?'#1F1F22':'#FFFFFF')+';box-shadow:0 8px 24px rgba(0,0,0,'+(dark?'0.42':'0.14')+');font-family:-apple-system,BlinkMacSystemFont,sans-serif;';"
+     "var inp=document.createElement('input');"
+     "inp.type='text';inp.placeholder='Add a note (optional)';"
+     "inp.style.cssText='width:200px;height:26px;padding:0 8px;border-radius:6px;border:1px solid '+(dark?'rgba(255,255,255,0.12)':'rgba(0,0,0,0.12)')+';background:'+(dark?'#161618':'#F7F7F9')+';color:'+(dark?'#FAFAFA':'#111111')+';font:400 12px -apple-system,BlinkMacSystemFont,sans-serif;outline:none;';"
+     "var okBtn=document.createElement('button');"
+     "okBtn.type='button';okBtn.textContent='Attach';"
+     "okBtn.style.cssText='height:26px;padding:0 10px;border:none;border-radius:6px;background:'+(dark?'#FAFAFA':'#171717')+';color:'+(dark?'#111111':'#FFFFFF')+';font:500 12px -apple-system,BlinkMacSystemFont,sans-serif;cursor:pointer;';"
+     "var cancelBtn=document.createElement('button');"
+     "cancelBtn.type='button';cancelBtn.textContent='Cancel';"
+     "cancelBtn.style.cssText='height:26px;padding:0 8px;border:none;border-radius:6px;background:transparent;color:'+(dark?'#A1A1AA':'#52525B')+';font:400 12px -apple-system,BlinkMacSystemFont,sans-serif;cursor:pointer;';"
+     "bar.appendChild(inp);bar.appendChild(okBtn);bar.appendChild(cancelBtn);"
+     "shadow.appendChild(scrim);shadow.appendChild(sel);shadow.appendChild(dim);shadow.appendChild(bar);"
+     "(document.documentElement||document.body).appendChild(host);"
+     "var dragging=false,locked=false,sx=0,sy=0,rx=0,ry=0,rw=0,rh=0;"
+     "function cleanup(){"
+       "document.removeEventListener('keydown',onKey,true);"
+       "window.removeEventListener('mouseup',onUp,true);"
+       "if(host&&host.parentNode)host.parentNode.removeChild(host);"
+       "delete window.__diriPickerCleanup;"
+     "}"
+     "window.__diriPickerCleanup=cleanup;"
+     "function updateBox(cx,cy){"
+       "rx=Math.min(sx,cx);ry=Math.min(sy,cy);rw=Math.abs(cx-sx);rh=Math.abs(cy-sy);"
+       "scrim.style.background='transparent';"
+       "sel.style.display='block';sel.style.left=rx+'px';sel.style.top=ry+'px';sel.style.width=rw+'px';sel.style.height=rh+'px';"
+       "dim.textContent=Math.round(rw)+' \\u00D7 '+Math.round(rh);"
+       "dim.style.display='block';dim.style.left=Math.max(6,rx)+'px';dim.style.top=Math.max(6,ry-24)+'px';"
+     "}"
+     "function submit(){"
+       "var note=(inp.value||'').trim().slice(0,280);"
+       "var payload={kind:'region',url:String(window.location.href||''),note:note,rect:{x:Math.round(rx),y:Math.round(ry),w:Math.round(rw),h:Math.round(rh)}};"
+       "cleanup();"
+       "window.webkit.messageHandlers.diriPicker.postMessage(payload);"
+     "}"
+     "function cancel(){"
+       "cleanup();"
+       "window.webkit.messageHandlers.diriPicker.postMessage({cancelled:true});"
+     "}"
+     "function onUp(e){"
+       "if(!dragging)return;dragging=false;updateBox(e.clientX,e.clientY);"
+       "if(rw<8||rh<8){sel.style.display='none';dim.style.display='none';scrim.style.background='rgba(0,0,0,0.12)';return;}"
+       "locked=true;host.style.cursor='default';"
+       "bar.style.display='flex';"
+       "var bw=336,bh=40;"
+       "var bx=Math.max(8,Math.min(window.innerWidth-bw-8,rx));"
+       "var by=ry+rh+8;if(by+bh>window.innerHeight-8)by=Math.max(8,ry-bh-8);"
+       "bar.style.left=bx+'px';bar.style.top=by+'px';"
+       "setTimeout(function(){inp.focus();},0);"
+     "}"
+     "scrim.addEventListener('mousedown',function(e){"
+       "if(locked)return;e.preventDefault();dragging=true;sx=e.clientX;sy=e.clientY;updateBox(sx,sy);"
+     "});"
+     "scrim.addEventListener('mousemove',function(e){"
+       "if(!dragging)return;e.preventDefault();updateBox(e.clientX,e.clientY);"
+     "});"
+     "window.addEventListener('mouseup',onUp,true);"
+     "okBtn.addEventListener('click',function(e){e.preventDefault();e.stopPropagation();submit();});"
+     "cancelBtn.addEventListener('click',function(e){e.preventDefault();e.stopPropagation();cancel();});"
+     "inp.addEventListener('keydown',function(e){if(e.key==='Enter'){e.preventDefault();submit();}else if(e.key==='Escape'){e.preventDefault();cancel();}});"
+     "function onKey(e){if(e.key==='Escape'){e.preventDefault();e.stopPropagation();cancel();}}"
+     "document.addEventListener('keydown',onKey,true);"
+     "})()";
+
+static NSString *browser_save_snapshot_png(NSImage *img, NSString *save_dir, NSString *prefix) {
+    if (!img || !save_dir || save_dir.length == 0) return nil;
+    CGImageRef cg = [img CGImageForProposedRect:NULL context:nil hints:nil];
+    if (!cg) return nil;
+    [[NSFileManager defaultManager] createDirectoryAtPath:save_dir
+                              withIntermediateDirectories:YES
+                                               attributes:@{NSFilePosixPermissions: @(0700)}
+                                                    error:nil];
+    NSString *name = [NSString stringWithFormat:@"%@-%lld-%u.png",
+                      prefix ?: @"diri-browser", (long long)time(NULL), arc4random()];
+    NSString *path = [save_dir stringByAppendingPathComponent:name];
+    NSString *tmp = [path stringByAppendingFormat:@".%u.tmp", arc4random()];
+    bool ok = false;
+    CGImageDestinationRef dst = CGImageDestinationCreateWithURL((__bridge CFURLRef)[NSURL fileURLWithPath:tmp],
+                                                                CFSTR("public.png"), 1, NULL);
+    if (dst) {
+        CGImageDestinationAddImage(dst, cg, NULL);
+        ok = CGImageDestinationFinalize(dst);
+        CFRelease(dst);
+    }
+    if (ok) ok = (rename(tmp.fileSystemRepresentation, path.fileSystemRepresentation) == 0);
+    if (!ok) {
+        unlink(tmp.fileSystemRepresentation);
+        return nil;
+    }
+    return path;
+}
+
+static void browser_picker_finish_dict(int32_t slot, uint32_t gen, NSDictionary *dict) {
+    if (slot < 0 || slot >= MAX_BROWSER_SESSIONS || !g_browser_slots[slot].active) return;
+    BrowserSlot *bs = &g_browser_slots[slot];
+    if (bs->picker_gen != gen) return;
+    NSData *data = [NSJSONSerialization dataWithJSONObject:dict options:0 error:nil];
+    bs->picker_json = data ? [[NSString alloc] initWithData:data encoding:NSUTF8StringEncoding] : @"";
+    bs->picker_state = 2;
+    diri_os_request_render();
+}
+
+static void browser_picker_handle_message(int32_t slot, id body) {
+    if (slot < 0 || slot >= MAX_BROWSER_SESSIONS || !g_browser_slots[slot].active) return;
+    BrowserSlot *bs = &g_browser_slots[slot];
+    if (![body isKindOfClass:[NSDictionary class]]) return;
+    NSDictionary *dict = (NSDictionary *)body;
+    uint32_t gen = bs->picker_gen;
+    if ([dict[@"cancelled"] boolValue]) {
+        browser_picker_finish_dict(slot, gen, @{@"cancelled": @YES});
+        return;
+    }
+
+    WKWebView *wv = bs->web_view;
+    NSString *save_dir = bs->picker_save_dir;
+    NSMutableDictionary *mut = [dict mutableCopy];
+    NSDictionary *rdict = [dict[@"rect"] isKindOfClass:[NSDictionary class]] ? dict[@"rect"] : nil;
+    NSString *kind = [dict[@"kind"] isKindOfClass:[NSString class]] ? dict[@"kind"] : @"element";
+    if (!wv || !save_dir || save_dir.length == 0 || !rdict) {
+        browser_picker_finish_dict(slot, gen, mut);
+        return;
+    }
+
+    CGFloat mag = (wv.magnification > 0.1) ? wv.magnification : 1.0;
+    CGFloat rx = [rdict[@"x"] doubleValue] * mag;
+    CGFloat ry = [rdict[@"y"] doubleValue] * mag;
+    CGFloat rw = [rdict[@"w"] doubleValue] * mag;
+    CGFloat rh = [rdict[@"h"] doubleValue] * mag;
+    CGRect bounds = wv.bounds;
+    CGRect crop = CGRectIntersection(CGRectMake(rx, ry, rw, rh), bounds);
+    if (CGRectIsEmpty(crop) || crop.size.width < 2.0 || crop.size.height < 2.0) {
+        crop = bounds;
+    }
+
+    // Wait one short frame so the removed overlay paints clean before taking the snapshot crop.
+    dispatch_after(dispatch_time(DISPATCH_TIME_NOW, 32 * NSEC_PER_MSEC), dispatch_get_main_queue(), ^{
+        if (slot < 0 || slot >= MAX_BROWSER_SESSIONS || !g_browser_slots[slot].active) return;
+        BrowserSlot *b = &g_browser_slots[slot];
+        if (b->picker_gen != gen || b->web_view != wv) return;
+        WKSnapshotConfiguration *cfg = [[WKSnapshotConfiguration alloc] init];
+        cfg.rect = crop;
+        cfg.afterScreenUpdates = YES;
+        [wv takeSnapshotWithConfiguration:cfg completionHandler:^(NSImage *img, NSError *err) {
+            (void)err;
+            if (img) {
+                NSString *prefix = [kind isEqualToString:@"region"] ? @"diri-region" : @"diri-element";
+                NSString *saved = browser_save_snapshot_png(img, save_dir, prefix);
+                if (saved.length > 0) {
+                    mut[@"image_path"] = saved;
+                }
+            }
+            browser_picker_finish_dict(slot, gen, mut);
+        }];
+    });
+}
+
+bool diri_os_browser_picker_start(int32_t slot, int32_t mode, const char *save_dir) {
+    if (slot < 0 || slot >= MAX_BROWSER_SESSIONS || !g_browser_slots[slot].active) return false;
+    @autoreleasepool {
+        BrowserSlot *bs = &g_browser_slots[slot];
+        WKWebView *wv = bs->web_view;
+        if (!wv || (mode != 1 && mode != 2)) return false;
+
+        bs->picker_gen++;
+        bs->picker_state = 1;
+        bs->picker_json = nil;
+        bs->picker_save_dir = (save_dir && save_dir[0]) ? [NSString stringWithUTF8String:save_dir] : nil;
+
+        NSView *host = diri_os_get_metal_view();
+        if (host && host.window && !wv.hidden) {
+            [host.window makeFirstResponder:wv];
+        }
+        NSString *js = (mode == 1) ? kDiriElementPickerJS : kDiriRegionPickerJS;
+        uint32_t gen = bs->picker_gen;
+        [wv evaluateJavaScript:js completionHandler:^(id result, NSError *error) {
+            (void)result;
+            if (error) {
+                browser_picker_finish_dict(slot, gen, @{@"cancelled": @YES});
+            }
+        }];
+        return true;
+    }
+}
+
+void diri_os_browser_picker_stop(int32_t slot) {
+    if (slot < 0 || slot >= MAX_BROWSER_SESSIONS || !g_browser_slots[slot].active) return;
+    @autoreleasepool {
+        BrowserSlot *bs = &g_browser_slots[slot];
+        bs->picker_gen++;
+        bs->picker_state = 0;
+        bs->picker_json = nil;
+        if (bs->web_view) {
+            [bs->web_view evaluateJavaScript:kDiriPickerStopJS completionHandler:nil];
+        }
+    }
+}
+
+int32_t diri_os_browser_picker_poll(int32_t slot, char *out_json, int32_t cap) {
+    if (slot < 0 || slot >= MAX_BROWSER_SESSIONS || !g_browser_slots[slot].active) return -1;
+    BrowserSlot *bs = &g_browser_slots[slot];
+    if (bs->picker_state != 2) return -1;
+    const char *u = bs->picker_json.UTF8String;
+    if (!u) u = "";
+    int32_t n = (int32_t)strlen(u);
+    if (out_json && cap > 0) {
+        int32_t c = n < cap ? n : cap;
+        memcpy(out_json, u, (size_t)c);
+        n = c;
+    }
+    bs->picker_state = 0;
+    bs->picker_json = nil;
+    return n;
 }

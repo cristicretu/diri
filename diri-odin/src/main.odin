@@ -29,6 +29,7 @@ ID_CHECKOUT_MENU        :: Widget_Id(119)
 ID_WORKSPACE_POPOVER    :: Widget_Id(120)
 ID_RECORDING_MODAL      :: Widget_Id(121)
 ID_CUA_ONBOARDING_MODAL :: Widget_Id(122)
+ID_BROWSER_VIEWPORT_MENU :: Widget_Id(123)
 
 Sidebar_Side :: enum {
 	Left,
@@ -1795,21 +1796,26 @@ create_browser_session :: proc(app: ^App_State, group_idx: int = -2, initial_url
 	return idx
 }
 
-browser_apply_toolbar_action :: proc(app: ^App_State, bt: ^Browser_Tab_State, act: Browser_Toolbar_Action) {
+browser_apply_toolbar_action :: proc(app: ^App_State, bt: ^Browser_Tab_State, act: Browser_Toolbar_Action, win_w: f32 = 1280.0, win_h: f32 = 800.0) {
 	if bt == nil || act == .None do return
 	switch act {
 	case .None:
 	case .Back:
+		browser_picker_stop(bt)
 		if bt.native_slot >= 0 do diri_os_browser_go_back(bt.native_slot)
 	case .Forward:
+		browser_picker_stop(bt)
 		if bt.native_slot >= 0 do diri_os_browser_go_forward(bt.native_slot)
 	case .Reload:
+		browser_picker_stop(bt)
 		browser_reload(bt) // browser_newtab.odin
 	case .Stop:
 		if bt.native_slot >= 0 do diri_os_browser_stop(bt.native_slot)
 	case .Focus_Url:
+		browser_picker_stop(bt)
 		browser_tab_begin_url_edit(bt)
 	case .Navigate_Url:
+		browser_picker_stop(bt)
 		nbuf: [512]u8
 		norm := normalize_browser_url(field_str(&bt.url_field), nbuf[:])
 		if len(norm) > 0 {
@@ -1821,6 +1827,17 @@ browser_apply_toolbar_action :: proc(app: ^App_State, bt: ^Browser_Tab_State, ac
 			bt.editing_url = false
 			browser_navigate(bt, norm) // browser_newtab.odin
 		}
+	case .Pick_Element:
+		browser_picker_toggle(bt, .Element)
+	case .Annotate_Region:
+		browser_picker_toggle(bt, .Region)
+	case .Open_Viewport_Menu:
+		browser_picker_stop(bt)
+		browser_vp_menu_open(app, bt, app.browser_tb_geom.vp_r, win_w, win_h)
+	case .Rotate_Viewport:
+		if bt.vp_preset != .Fill {
+			bt.vp_landscape = !bt.vp_landscape
+		}
 	case .Open_External:
 		u := browser_tab_url(bt)
 		if len(u) > 0 {
@@ -1829,6 +1846,13 @@ browser_apply_toolbar_action :: proc(app: ^App_State, bt: ^Browser_Tab_State, ac
 		}
 	case .Open_Suggestion:
 		browser_open_suggestion(bt) // browser_newtab.odin
+	case .Stop_Server:
+		if bt.sug_sel >= 0 && bt.sug_sel < bt.sug_count {
+			pid := bt.sug[bt.sug_sel].pid
+			if pid > 1 {
+				_ = browser_stop_dev_server(pid, browser_tab_project(bt))
+			}
+		}
 	}
 }
 
@@ -4165,6 +4189,7 @@ app_frame :: proc "c" (
 	}
 
 	browser_links_tick(&g_app) // session_rename.odin
+	browser_polish_tick(&g_app) // browser_polish.odin
 
 	// Debounced auto-save + live external reload for all open Notion-style Block Notes!
 	for ai in 0 ..< g_app.agent_count {
@@ -4754,6 +4779,8 @@ app_frame :: proc "c" (
 							break
 						}
 					}
+				case ID_BROWSER_VIEWPORT_MENU:
+					browser_vp_menu_hover(&g_app, ev.x, ev.y)
 				}
 			}
 
@@ -5544,6 +5571,8 @@ app_frame :: proc "c" (
 					pp_confirm(&g_app, int(idx))
 				} else if oid == ID_CHECKOUT_MENU && idx >= 0 && int(idx) < checkout_item_count {
 					if ckm_execute(&g_app, &ckm, int(idx)) do ckm_open(&g_app, lg.checkout_pill_r, width, height, false)
+				} else if oid == ID_BROWSER_VIEWPORT_MENU {
+					browser_vp_menu_apply_row(&g_app, int(idx))
 				}
 				continue
 			}
@@ -5822,6 +5851,12 @@ app_frame :: proc "c" (
 						behavior_dismiss_top(&g_app.beh) // the trigger toggles the popover closed
 					} else if ws_pop_click(&g_app, &ws_pop, ws_popup_r, ws_arts[:ws_vis_arts], ev.x, ev.y, ev.mods) { // ws_popover.odin
 						behavior_dismiss_top(&g_app.beh)
+					}
+				case ID_BROWSER_VIEWPORT_MENU:
+					if rect_contains(g_browser_vp_menu.anchor_r, ev.x, ev.y) {
+						behavior_dismiss_top(&g_app.beh)
+					} else {
+						_ = browser_vp_menu_click(&g_app, ev.x, ev.y)
 					}
 				case ID_SETTINGS_SELECT_MENU:
 					for i in 0 ..< sel_opt_count {
@@ -6315,7 +6350,7 @@ app_frame :: proc "c" (
 				if bt := app_browser_for_agent(&g_app, g_app.active_agent); bt != nil {
 					bact := browser_toolbar_hit_test(g_app.browser_tb_geom, bt, ev.x, ev.y)
 					if bact != .None {
-						browser_apply_toolbar_action(&g_app, bt, bact)
+						browser_apply_toolbar_action(&g_app, bt, bact, width, height)
 					} else {
 						bt.editing_url = false
 					}
@@ -6911,6 +6946,13 @@ app_frame :: proc "c" (
 	if !blocked && cursor == .Arrow && zoom_hovering_thumb(mx, my) do cursor = .Pointer // attachment_zoom.odin
 	if !blocked && cursor == .Arrow && update_note_back_hover(mx, my) do cursor = .Pointer // update_ready.odin: "Updated" opens What's New
 	if !blocked && cursor == .Arrow && feature_tips_hover_pointer(mx, my) do cursor = .Pointer // feature_tips.odin
+	if !blocked && active_is_browser && rect_contains(term_vp, mx, my) {
+		if bt := app_browser_for_agent(&g_app, g_app.active_agent); bt != nil {
+			if bc := browser_toolbar_cursor(g_app.browser_tb_geom, bt, mx, my); bc != .Arrow {
+				cursor = bc
+			}
+		}
+	}
 	if wk, on := whats_new_cursor(mx, my); on do cursor = wk // whats_new.odin
 	if ck, on := canvas_cursor(mx, my); on && !blocked do cursor = ck // canvas.odin
 	diri_os_set_cursor(i32(cursor))
@@ -6991,14 +7033,14 @@ app_frame :: proc "c" (
 					b_geom, b_anim := draw_browser_toolbar(&dl, p_br_vp, bt, is_foc && !blocked, &th, g_app.size_tier, mx, my, blocked, dt, out_ime_rect)
 					anim |= b_anim
 					if is_foc do g_app.browser_tb_geom = b_geom
-					page_r := seam_page_rect(b_geom.webview_r, sheet) // clear of the dividers (seams.odin)
-					if bt != nil && bt.native_slot >= 0 && browser_tab_shows_page(bt) && !browser_obscured && b_geom.webview_r.w > 16.0 && b_geom.webview_r.h > 16.0 {
+					page_r := (bt != nil && bt.vp_preset != .Fill) ? b_geom.page_r : seam_page_rect(b_geom.webview_r, sheet) // clear of the dividers (seams.odin)
+					if bt != nil && bt.native_slot >= 0 && browser_tab_shows_page(bt) && !browser_obscured && page_r.w > 16.0 && page_r.h > 16.0 {
 						diri_os_browser_set_frame(bt.native_slot, page_r.x, page_r.y, page_r.w, page_r.h, true)
 						if vis_browser_n < 4 {
 							vis_browser_slots[vis_browser_n] = bt.native_slot
 							vis_browser_n += 1
 						}
-					} else if bt != nil && browser_tab_shows_page(bt) && browser_obscured && b_geom.webview_r.w > 16.0 && b_geom.webview_r.h > 16.0 {
+					} else if bt != nil && browser_tab_shows_page(bt) && browser_obscured && page_r.w > 16.0 && page_r.h > 16.0 {
 						browser_present_obscured(&dl, bt.native_slot, page_r, &vis_browser_slots, &vis_browser_n)
 					}
 					continue
@@ -7249,14 +7291,15 @@ app_frame :: proc "c" (
 				b_geom, b_anim := draw_browser_toolbar(&dl, term_vp, bt, !blocked, &th, g_app.size_tier, mx, my, blocked, dt, out_ime_rect)
 				anim |= b_anim
 				g_app.browser_tb_geom = b_geom
-				if bt != nil && bt.native_slot >= 0 && browser_tab_shows_page(bt) && !browser_obscured && b_geom.webview_r.w > 16.0 && b_geom.webview_r.h > 16.0 {
-					diri_os_browser_set_frame(bt.native_slot, b_geom.webview_r.x, b_geom.webview_r.y, b_geom.webview_r.w, b_geom.webview_r.h, true)
+				page_r := b_geom.page_r
+				if bt != nil && bt.native_slot >= 0 && browser_tab_shows_page(bt) && !browser_obscured && page_r.w > 16.0 && page_r.h > 16.0 {
+					diri_os_browser_set_frame(bt.native_slot, page_r.x, page_r.y, page_r.w, page_r.h, true)
 					if vis_browser_n < 4 {
 						vis_browser_slots[vis_browser_n] = bt.native_slot
 						vis_browser_n += 1
 					}
-				} else if bt != nil && browser_tab_shows_page(bt) && browser_obscured && b_geom.webview_r.w > 16.0 && b_geom.webview_r.h > 16.0 {
-					browser_present_obscured(&dl, bt.native_slot, b_geom.webview_r, &vis_browser_slots, &vis_browser_n)
+				} else if bt != nil && browser_tab_shows_page(bt) && browser_obscured && page_r.w > 16.0 && page_r.h > 16.0 {
+					browser_present_obscured(&dl, bt.native_slot, page_r, &vis_browser_slots, &vis_browser_n)
 				}
 			} else if active_is_note {
 				if ed := app_note_for_agent(&g_app, g_app.active_agent); ed != nil {
@@ -8201,6 +8244,9 @@ app_frame :: proc "c" (
 
 			ws_pop_draw(&dl, &g_app, &ws_pop, ws_popup_r, ws_arts[:ws_vis_arts], &th, mx, my) // ws_popover.odin
 			dl.clip = old
+
+		case ID_BROWSER_VIEWPORT_MENU:
+			browser_vp_menu_draw(&dl, &g_app, int(ov.roving_index), sc, &th)
 		}
 	}
 	g_tip.mx, g_tip.my = raw_mx, raw_my

@@ -55,8 +55,13 @@ Browser_Tab_State :: struct {
 	sug:            [BROWSER_SUG_MAX]Browser_Suggestion, // what the empty page lists this frame
 	sug_count:      int,
 	sug_rects:      [BROWSER_SUG_MAX]Rect,
+	sug_stop_rects: [BROWSER_SUG_MAX]Rect,
 	sug_sel:        int, // keyboard selection in `sug`, -1 = none
 	retry_r:        Rect,
+	// Browser panel polish (browser_polish.odin)
+	vp_preset:      Browser_Viewport_Preset,
+	vp_landscape:   bool,
+	pick_mode:      Browser_Pick_Mode,
 }
 
 browser_cstr_len :: proc(buf: []u8) -> int {
@@ -131,6 +136,7 @@ browser_tab_sync_native :: proc(bt: ^Browser_Tab_State, ns: ^Browser_Native_Stat
 		n := min(new_url_len, len(bt.url_buf))
 		copy(bt.url_buf[:n], ns.url[:n])
 		bt.url_len = n
+		bt.pick_mode = .None
 		changed = true
 		if !bt.editing_url {
 			field_clear(&bt.url_field)
@@ -348,8 +354,13 @@ Browser_Toolbar_Geom :: struct {
 	fwd_r:     Rect,
 	reload_r:  Rect,
 	url_r:     Rect,
+	pick_r:    Rect,
+	region_r:  Rect,
+	vp_r:      Rect,
+	rotate_r:  Rect,
 	ext_r:     Rect,
 	webview_r: Rect,
+	page_r:    Rect, // active viewport frame inside webview_r (Fill == webview_r; Mobile/Tablet centered)
 }
 
 Browser_Toolbar_Action :: enum {
@@ -360,11 +371,16 @@ Browser_Toolbar_Action :: enum {
 	Stop,
 	Focus_Url,
 	Navigate_Url,
+	Pick_Element,
+	Annotate_Region,
+	Open_Viewport_Menu,
+	Rotate_Viewport,
 	Open_External,
 	Open_Suggestion, // bt.sug[bt.sug_sel] on the new-tab page (browser_newtab.odin)
+	Stop_Server,     // stop bt.sug[bt.sug_sel].pid on the new-tab page (browser_newtab.odin)
 }
 
-compute_browser_toolbar_geom :: proc(pane_vp: Rect, tier: Size_Tier = .Default) -> Browser_Toolbar_Geom {
+compute_browser_toolbar_geom :: proc(pane_vp: Rect, tier: Size_Tier = .Default, show_rotate: bool = false) -> Browser_Toolbar_Geom {
 	g: Browser_Toolbar_Geom
 	bar_h: f32 = (tier == .Compact) ? 34.0 : 38.0
 	btn_sz: f32 = (tier == .Compact) ? 24.0 : 26.0
@@ -384,10 +400,26 @@ compute_browser_toolbar_geom :: proc(pane_vp: Rect, tier: Size_Tier = .Default) 
 	g.reload_r = Rect{x, btn_y, btn_sz, btn_sz}
 	x += btn_sz + 8.0
 
-	ext_x := max(x + 48.0, g.bar_r.x + g.bar_r.w - pad_x - btn_sz)
-	g.ext_r = Rect{ext_x, btn_y, btn_sz, btn_sz}
+	// Allocate right-side controls right-to-left while keeping a usable URL pill (>= 48pt).
+	min_url_w: f32 = 48.0
+	rx := max(x + min_url_w + 8.0, g.bar_r.x + g.bar_r.w - pad_x - btn_sz)
+	g.ext_r = Rect{rx, btn_y, btn_sz, btn_sz}
 
-	url_w := max(40.0, ext_x - 8.0 - x)
+	alloc_right :: proc(rx: ^f32, left_x, min_url_w, btn_sz, btn_gap, btn_y: f32) -> Rect {
+		cand := rx^ - btn_gap - btn_sz
+		if cand - 8.0 - left_x < min_url_w do return {}
+		rx^ = cand
+		return Rect{cand, btn_y, btn_sz, btn_sz}
+	}
+
+	if show_rotate {
+		g.rotate_r = alloc_right(&rx, x, min_url_w, btn_sz, btn_gap, btn_y)
+	}
+	g.vp_r = alloc_right(&rx, x, min_url_w, btn_sz, btn_gap, btn_y)
+	g.region_r = alloc_right(&rx, x, min_url_w, btn_sz, btn_gap, btn_y)
+	g.pick_r = alloc_right(&rx, x, min_url_w, btn_sz, btn_gap, btn_y)
+
+	url_w := max(40.0, rx - 8.0 - x)
 	g.url_r = Rect{x, url_y, url_w, url_h}
 
 	wv_y := pane_vp.y + g.bar_r.h + 1.0
@@ -397,12 +429,14 @@ compute_browser_toolbar_geom :: proc(pane_vp: Rect, tier: Size_Tier = .Default) 
 		w = max(0, pane_vp.w),
 		h = max(0, (pane_vp.y + pane_vp.h) - wv_y),
 	}
+	g.page_r = g.webview_r
 	return g
 }
 
 browser_toolbar_hit_test :: proc(g: Browser_Toolbar_Geom, bt: ^Browser_Tab_State, mx, my: f32) -> Browser_Toolbar_Action {
 	if !rect_contains(g.bar_r, mx, my) do return browser_page_hit_test(g, bt, mx, my) // browser_newtab.odin
 	empty := bt != nil && bt.url_len == 0
+	has_page := bt != nil && browser_tab_shows_page(bt)
 	if rect_contains(g.back_r, mx, my) {
 		if bt != nil && !bt.can_go_back do return .None
 		return .Back
@@ -419,6 +453,21 @@ browser_toolbar_hit_test :: proc(g: Browser_Toolbar_Geom, bt: ^Browser_Tab_State
 	if rect_contains(g.url_r, mx, my) {
 		return .Focus_Url
 	}
+	if g.pick_r.w > 0 && rect_contains(g.pick_r, mx, my) {
+		if !has_page do return .None
+		return .Pick_Element
+	}
+	if g.region_r.w > 0 && rect_contains(g.region_r, mx, my) {
+		if !has_page do return .None
+		return .Annotate_Region
+	}
+	if g.vp_r.w > 0 && rect_contains(g.vp_r, mx, my) {
+		return .Open_Viewport_Menu
+	}
+	if g.rotate_r.w > 0 && rect_contains(g.rotate_r, mx, my) {
+		if bt == nil || bt.vp_preset == .Fill do return .None
+		return .Rotate_Viewport
+	}
 	if rect_contains(g.ext_r, mx, my) {
 		if empty do return .None
 		return .Open_External
@@ -432,6 +481,12 @@ browser_toolbar_cursor :: proc(g: Browser_Toolbar_Geom, bt: ^Browser_Tab_State, 
 	if rect_contains(g.back_r, mx, my) && (bt == nil || bt.can_go_back) do return .Pointer
 	if rect_contains(g.fwd_r, mx, my) && (bt == nil || bt.can_go_forward) do return .Pointer
 	if rect_contains(g.reload_r, mx, my) || rect_contains(g.ext_r, mx, my) do return .Pointer
+	if (g.pick_r.w > 0 && rect_contains(g.pick_r, mx, my)) ||
+	   (g.region_r.w > 0 && rect_contains(g.region_r, mx, my)) ||
+	   (g.vp_r.w > 0 && rect_contains(g.vp_r, mx, my)) ||
+	   (g.rotate_r.w > 0 && rect_contains(g.rotate_r, mx, my)) {
+		return .Pointer
+	}
 	return .Arrow
 }
 
@@ -523,14 +578,18 @@ draw_browser_nav_btn :: proc(
 	enabled, hovered: bool,
 	th: ^Theme,
 	icon_sz: f32 = 13.5,
+	active: bool = false,
 ) {
-	if enabled && hovered {
+	if r.w <= 0 || r.h <= 0 do return
+	if enabled && active {
+		draw_rect(dl, r, th.active_fill, r.h * 0.5)
+	} else if enabled && hovered {
 		draw_rect(dl, r, th.hover_fill, r.h * 0.5)
 	}
 	col := th.text_muted
 	if !enabled {
 		col[3] *= 0.36
-	} else if hovered {
+	} else if active || hovered {
 		col = th.text
 	} else {
 		col = th.text_secondary
@@ -539,8 +598,9 @@ draw_browser_nav_btn :: proc(
 }
 
 // Draws the sleek minimal Fluid Functionalism Browser toolbar (Back, Forward, Reload/Stop,
-// editable URL pill with animated loading progress bar, Open External button) plus a dark-safe
-// backdrop / error card inside `webview_r`.
+// editable URL pill with animated loading progress bar, Pick element, Annotate region,
+// Viewport presets + Rotate, Float preview, Open External) plus a dark-safe backdrop /
+// framed viewport / new-tab / error card inside `webview_r`.
 draw_browser_toolbar :: proc(
 	dl: ^Draw_List,
 	pane_vp: Rect,
@@ -553,7 +613,8 @@ draw_browser_toolbar :: proc(
 	dt: f32,
 	out_ime_rect: ^[4]f32 = nil,
 ) -> (geom: Browser_Toolbar_Geom, want_anim: bool) {
-	geom = compute_browser_toolbar_geom(pane_vp, tier)
+	show_rotate := bt != nil && bt.vp_preset != .Fill
+	geom = compute_browser_toolbar_geom(pane_vp, tier, show_rotate)
 	sm := size_metrics(tier)
 
 	old_clip := clip_push(dl, pane_vp)
@@ -677,12 +738,36 @@ draw_browser_toolbar :: proc(
 		}
 	}
 
-	// Right button: Open in external macOS default browser
+	// Right controls: Pick element, Annotate region, Viewport preset (+ Rotate), Open external
+	has_page := bt != nil && browser_tab_shows_page(bt)
+	pick_hov := !blocked && geom.pick_r.w > 0 && rect_contains(geom.pick_r, mx, my)
+	reg_hov := !blocked && geom.region_r.w > 0 && rect_contains(geom.region_r, mx, my)
+	vp_hov := !blocked && geom.vp_r.w > 0 && rect_contains(geom.vp_r, mx, my)
+	rot_hov := !blocked && geom.rotate_r.w > 0 && rect_contains(geom.rotate_r, mx, my)
+
+	draw_browser_nav_btn(dl, geom.pick_r, i32(UI_Icon.Pick_Element), has_page, pick_hov, th, 13.0, bt != nil && bt.pick_mode == .Element)
+	draw_browser_nav_btn(dl, geom.region_r, i32(UI_Icon.Annotate_Region), has_page, reg_hov, th, 13.0, bt != nil && bt.pick_mode == .Region)
+	vp_icon := bt != nil ? browser_viewport_icon(bt.vp_preset) : UI_Icon.Viewport_Fill
+	draw_browser_nav_btn(dl, geom.vp_r, i32(vp_icon), true, vp_hov, th, 13.0, bt != nil && bt.vp_preset != .Fill)
+	if geom.rotate_r.w > 0 {
+		draw_browser_nav_btn(dl, geom.rotate_r, i32(UI_Icon.Rotate_Cw), show_rotate, rot_hov, th, 12.5, bt != nil && bt.vp_landscape)
+	}
 	draw_browser_nav_btn(dl, geom.ext_r, BROWSER_ICON_EXTERNAL, len(cur_url) > 0, ext_hov, th, 13.0)
 
-	// Backdrop under the page (no white flash while loading), plus the new-tab and error pages.
+	// Backdrop under the page (no white flash while loading), framed viewport, plus new-tab / error pages.
 	if geom.webview_r.w > 1 && geom.webview_r.h > 1 {
-		draw_rect(dl, geom.webview_r, surface_color(th, 1), 0)
+		if bt != nil && browser_tab_shows_page(bt) && bt.vp_preset != .Fill {
+			page_r, _, _, framed := browser_compute_viewport_rect(geom.webview_r, bt.vp_preset, bt.vp_landscape)
+			geom.page_r = page_r
+			if framed {
+				browser_draw_viewport_frame(dl, geom.webview_r, page_r, bt.vp_preset, bt.vp_landscape, th, sm)
+			} else {
+				draw_rect(dl, geom.webview_r, surface_color(th, 1), 0)
+			}
+		} else {
+			geom.page_r = geom.webview_r
+			draw_rect(dl, geom.webview_r, surface_color(th, 1), 0)
+		}
 		if bt != nil do draw_browser_page_state(dl, bt, geom.webview_r, th, sm, mx, my, blocked) // browser_newtab.odin
 	}
 

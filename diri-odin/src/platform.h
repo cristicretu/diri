@@ -512,6 +512,10 @@ void    diri_os_browser_hide_all_except(int32_t active_slot_a, int32_t active_sl
 bool    diri_os_browser_get_state(int32_t slot, DiriBrowserState *out_state);
 bool    diri_os_browser_read_page(int32_t slot);
 int32_t diri_os_browser_page_poll(int32_t slot, char *out, int32_t cap);
+bool    diri_os_browser_picker_start(int32_t slot, int32_t mode, const char *save_dir);
+void    diri_os_browser_picker_stop(int32_t slot);
+int32_t diri_os_browser_picker_poll(int32_t slot, char *out_json, int32_t cap);
+int32_t diri_proc_stop_owned(int32_t pid);
 
 // Native macOS Voice Bridge: AVSpeechSynthesizer TTS + SFSpeechRecognizer / AVAudioEngine STT (src/voice_bridge.m)
 void    diri_os_tts_speak(const char *utf8, float rate);

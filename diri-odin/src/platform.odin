@@ -413,6 +413,9 @@ when NATIVE_PLATFORM {
 		diri_os_browser_get_state       :: proc(slot: i32, out_state: ^Browser_Native_State) -> bool ---
 		diri_os_browser_read_page       :: proc(slot: i32) -> bool --- // side_panes.odin: selection + visible text, async
 		diri_os_browser_page_poll       :: proc(slot: i32, out_buf: [^]u8, cap: i32) -> i32 --- // -1 while reading
+		diri_os_browser_picker_start    :: proc(slot, mode: i32, save_dir: cstring) -> bool --- // 1=element, 2=region
+		diri_os_browser_picker_stop     :: proc(slot: i32) ---
+		diri_os_browser_picker_poll     :: proc(slot: i32, out_buf: [^]u8, cap: i32) -> i32 --- // -1 while pending
 
 		// Native macOS Voice Bridge (AVSpeechSynthesizer TTS + SFSpeechRecognizer STT)
 		diri_os_tts_speak               :: proc(utf8: cstring, rate: f32) ---
@@ -450,6 +453,7 @@ when NATIVE_PLATFORM {
 		diri_proc_spawn_argv_stdin :: proc(argv: [^]cstring, cwd: cstring, out_pid, out_stdin_fd, out_stdout_fd, out_stderr_fd: ^i32) -> i32 ---
 		diri_proc_wait_nonblock    :: proc(pid: i32, out_exit_code: ^i32) -> i32 ---
 		diri_proc_kill_group       :: proc(pid: i32) ---
+		diri_proc_stop_owned       :: proc(pid: i32) -> i32 ---
 		diri_atomic_write_file     :: proc(path: cstring, data: [^]u8, len: i32) -> i32 ---
 		diri_unlink_file           :: proc(path: cstring) ---
 		diri_now_unix              :: proc() -> i64 ---

@@ -279,6 +279,10 @@ tips_browser :: proc(geom: Browser_Toolbar_Geom, loading, blocked: bool) {
 	tip(geom.back_r, tip_tr(.Tip_Back), "", 0, blocked)
 	tip(geom.fwd_r, tip_tr(.Tip_Forward), "", 0, blocked)
 	tip(geom.reload_r, tip_tr(loading ? .Tip_Stop_Loading : .Tip_Reload), "", 0, blocked)
+	if geom.pick_r.w > 0 do tip(geom.pick_r, "Pick element", "", 410, blocked)
+	if geom.region_r.w > 0 do tip(geom.region_r, "Annotate region", "", 411, blocked)
+	if geom.vp_r.w > 0 do tip(geom.vp_r, "Viewport", "", 412, blocked)
+	if geom.rotate_r.w > 0 do tip(geom.rotate_r, "Rotate viewport", "", 413, blocked)
 	tip(geom.ext_r, tip_tr(.Tip_Open_External), "", 0, blocked)
 }
 
