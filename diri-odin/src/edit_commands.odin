@@ -399,7 +399,7 @@ composer_index_at_point :: proc(f: ^Text_Field, r: Rect, x, y: f32) -> int {
 	txt := field_str(f)
 	if len(txt) == 0 do return 0
 	lines := make([dynamic]Composer_Wrapped_Line, 0, 16, context.temp_allocator)
-	composer_wrap_lines(txt, max(40.0, r.w - 4.0), COMPOSER_FONT_PT, &lines)
+	composer_wrap_lines(txt, composer_wrap_w(r.w), COMPOSER_FONT_PT, &lines)
 	li := clamp(int((y - r.y + f.scroll_y) / COMPOSER_LINE_H), 0, len(lines) - 1)
 	ln := lines[li]
 	if y < r.y - f.scroll_y do return 0

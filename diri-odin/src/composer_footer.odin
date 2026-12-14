@@ -20,6 +20,7 @@ Composer_Footer_State :: struct {
 	right_inset:  f32,  // room the box's right-hand buttons took in the last draw, from its right edge
 	meta_right_x: f32,  // left edge of the meta row's right-hand tools (+ / mic / dictation)
 	attach_r:     Rect, // last drawn "+" rect on the meta row
+	text_r:       Rect, // last drawn draft text rect: the wheel scrolls the draft within it
 }
 
 g_composer_footer: Composer_Footer_State

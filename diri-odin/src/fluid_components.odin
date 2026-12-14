@@ -834,7 +834,7 @@ composer_max_scroll_y :: proc(field: ^Text_Field, input_r: Rect) -> f32 {
 	marked := field_marked(field)
 	full := (len(marked) > 0) ? fmt.tprintf("%s%s", txt, marked) : txt
 	lines := make([dynamic]Composer_Wrapped_Line, 0, 16, context.temp_allocator)
-	composer_wrap_lines(full, max(40.0, input_r.w - 4.0), COMPOSER_FONT_PT, &lines)
+	composer_wrap_lines(full, composer_wrap_w(input_r.w), COMPOSER_FONT_PT, &lines)
 	content_h := f32(max(1, len(lines))) * COMPOSER_LINE_H
 	return max(0.0, content_h - input_r.h)
 }
@@ -878,7 +878,7 @@ draw_ff_multiline_input :: proc(
 	mark_end := cur_pos + len(marked)
 	full := (len(marked) > 0) ? fmt.tprintf("%s%s%s", txt[:cur_pos], marked, txt[cur_pos:]) : txt
 	lines := make([dynamic]Composer_Wrapped_Line, 0, 16, context.temp_allocator)
-	avail_w := max(40.0, r.w - 4.0)
+	avail_w := composer_wrap_w(r.w)
 	composer_wrap_lines(full, avail_w, pt, &lines)
 
 	// Locate exact line index for the live caret (`mark_end` in `full`)
@@ -1134,6 +1134,7 @@ draw_ff_input_message :: proc(
 		text_h = max(text_h, text_h + g_composer_h.target_h - r.h)
 	}
 	input_r = Rect{text_x, text_y, max(40, left_edge_x - COMPOSER_TEXT_GAP - text_x), max(COMPOSER_LINE_H, text_h)}
+	if field == &g_app.composer_field do g_composer_footer.text_r = input_r
 	if text_h > vis_h + 0.5 {
 		// Growing: the line on its way in rises out of a soft edge rather than from under the border.
 		vis := Rect{input_r.x, text_y, input_r.w, box.y + box.h - 4.0 - text_y}

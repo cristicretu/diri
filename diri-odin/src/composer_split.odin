@@ -77,10 +77,16 @@ composer_text_inset_r :: proc(btn_h: f32) -> f32 {
 	return COMPOSER_PAD + btn_h + COMPOSER_TEXT_GAP
 }
 
+// Width the draft wraps at in a composer `col_w` wide: the box sizes itself with this, so it must
+// match what draw_ff_multiline_input wraps at in the text rect it is given.
 composer_text_w :: proc(col_w: f32) -> f32 {
 	btn_h := composer_btn_h(g_app.size_tier)
-	return max(40.0, col_w - composer_text_inset_l(btn_h) - composer_text_inset_r(btn_h))
+	return composer_wrap_w(max(40.0, col_w - composer_text_inset_l(btn_h) - composer_text_inset_r(btn_h)))
 }
+
+// Width the draft wraps at inside a text rect `rect_w` wide, keeping room for the caret after the
+// last glyph. Measuring, drawing and hit-testing the draft all wrap at this.
+composer_wrap_w :: proc(rect_w: f32) -> f32 {return max(40.0, rect_w - 4.0)}
 
 // ── Height spring ────────────────────────────────────────────────────────────
 
