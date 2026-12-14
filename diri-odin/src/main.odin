@@ -384,6 +384,10 @@ App_State :: struct {
 	size_tier:          Size_Tier,    // Default (36pt) or Compact (28pt)
 	assistant_mode:     int,          // 0 = Auto, 1 = Fast, 2 = Deep
 	new_chat_group:     int,
+	home_prewarm_tid:   [64]u8,  // standby Claude thread id for active Home draft (daemon_prewarm.odin)
+	home_prewarm_tlen:  int,
+	home_prewarm_key:   [256]u8, // model|effort|perm|cwd already pre-warmed
+	home_prewarm_klen:  int,
 
 	// Settings dialog state (2-pane Fluid Functionalism Settings!)
 	settings_scroll:    Scroll_Area, // the page shown, when it can outgrow the dialog (settings_simple.odin)
@@ -549,9 +553,15 @@ App_State :: struct {
 }
 
 g_app: App_State
+g_app_inited: bool
 
 app_init :: proc() {
-	runtime.mem_zero(&g_app, size_of(g_app)) // field by field: a whole App_State literal would be built on the stack first
+	// First call runs against fresh OS zero-filled .bss pages; skipping mem_zero avoids faulting
+	// ~15 MB of unused slots (agents[1024], notes[16], browsers[16]) into dirty physical RAM.
+	if g_app_inited {
+		runtime.mem_zero(&g_app, size_of(g_app)) // field by field: a whole App_State literal would be built on the stack first
+	}
+	g_app_inited = true
 	g_app.locale = .EN
 	g_app.dark_mode = true
 	g_app.theme_preset = .Neutral
@@ -2466,7 +2476,8 @@ submit_prompt :: proc(app: ^App_State, prompt_in_raw: string, open_in_split: boo
 		mentions := mention_extract_targets(prompt_in, context.temp_allocator) // typed text only, not quotes
 		new_tid := ""
 		if len(tid) == 0 && len(mentions) == 0 {
-			new_tid = send_instant_start(app, gidx, mid, prompt, cwd, app.composer_attachments[:], effort_for_spec(model_spec_by_id(mid)), open_in_split, false, remote_chat_target_new(app))
+			pw_tid := home_prewarm_take_tid(app)
+			new_tid = send_instant_start(app, gidx, mid, prompt, cwd, app.composer_attachments[:], effort_for_spec(model_spec_by_id(mid)), open_in_split, false, remote_chat_target_new(app), pw_tid)
 			if !open_in_split do home_send_start(new_tid) // home_send.odin
 		} else if len(tid) == 0 {
 			app.pending_select_newest = true
@@ -6885,6 +6896,7 @@ app_frame :: proc "c" (
 	launchpad_split_tooltip(&g_app, &lg, is_home && active_si < 0 && !sched_on, blocked)
 	msg_actions_tooltip(&g_app.tooltip, &g_app, mx, my, blocked)
 	if g_app.tooltip.active do tip_hov(true, g_app.tooltip.anchor, g_app.tooltip.text)
+	home_prewarm_tick(&g_app, is_home && active_si < 0 && !sched_on) // daemon_prewarm.odin
 
 	// ── Draw Frame into Unified Zero-Copy Metal Buffer ───────────────────────
 	dl := Draw_List{quads = out_quads, cap = max_quads}
@@ -8502,9 +8514,14 @@ bg_usage_done :: proc "c" (_: rawptr) {
 	context = runtime.default_context()
 	defer free_all(context.temp_allocator)
 	g_bg_usage_in_flight = false
+	prev_lbl := string(g_app.usage_today.label_buf[:g_app.usage_today.label_len])
+	next_lbl := string(g_bg_usage_result.label_buf[:g_bg_usage_result.label_len])
+	changed := !g_app.usage_today.scanned || prev_lbl != next_lbl ||
+		g_app.usage_today.total != g_bg_usage_result.total ||
+		g_app.usage_today.model_count != g_bg_usage_result.model_count
 	g_app.usage_today = g_bg_usage_result
 	g_app.usage_today.last_scan_sec = g_app.elapsed_sec
-	diri_os_request_render()
+	if changed do diri_os_request_render()
 }
 
 trigger_bg_usage_scan :: proc() {
@@ -8740,8 +8757,22 @@ bg_ws_inspect_done :: proc "c" (_: rawptr) {
 	key := string(g_bg_ws_key[:g_bg_ws_key_len])
 	ws_cache_put(key, &g_bg_ws_result)
 	// The user may have moved to another thread while this ran: only show it if it is still theirs.
-	if key == string(g_ws_inspect_key[:g_ws_inspect_key_len]) do g_app.ws_inspect = g_bg_ws_result
-	diri_os_request_render()
+	if key == string(g_ws_inspect_key[:g_ws_inspect_key_len]) {
+		prev := g_app.ws_inspect
+		changed := prev.is_git_repo != g_bg_ws_result.is_git_repo ||
+			prev.additions != g_bg_ws_result.additions ||
+			prev.deletions != g_bg_ws_result.deletions ||
+			prev.changed_files != g_bg_ws_result.changed_files ||
+			prev.has_pr != g_bg_ws_result.has_pr ||
+			prev.pr_number != g_bg_ws_result.pr_number ||
+			prev.pr_checks_failed != g_bg_ws_result.pr_checks_failed ||
+			prev.pr_checks_passed != g_bg_ws_result.pr_checks_passed ||
+			prev.pr_checks_pend != g_bg_ws_result.pr_checks_pend ||
+			string(prev.branch_buf[:prev.branch_len]) != string(g_bg_ws_result.branch_buf[:g_bg_ws_result.branch_len]) ||
+			behavior_is_open(&g_app.beh, ID_WORKSPACE_POPOVER)
+		g_app.ws_inspect = g_bg_ws_result
+		if changed do diri_os_request_render()
+	}
 }
 
 trigger_bg_ws_inspect :: proc(cwd: string, thread_pr: string = "", force: bool = false) {

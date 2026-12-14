@@ -491,6 +491,32 @@ daemon_client_wait_initial_state :: proc(c: ^Daemon_Client, timeout_ms: int = 80
 	return c.has_state
 }
 
+daemon_client_prewarm :: proc(c: ^Daemon_Client, thread_id: string, group_idx: int, model_id, cwd: string, effort: Effort_Level, perm: Perm_Mode) -> bool {
+	if !c.connected || len(thread_id) == 0 do return false
+	sb := strings.builder_make(context.temp_allocator)
+	strings.write_string(&sb, `{"op":"prewarm","thread_id":`)
+	json_write_str(&sb, thread_id)
+	fmt.sbprintf(&sb, `,"group_idx":%d,"model_id":`, group_idx)
+	json_write_str(&sb, model_id)
+	strings.write_string(&sb, `,"cwd":`)
+	json_write_str(&sb, cwd)
+	if effort != .Default {
+		strings.write_string(&sb, `,"effort":`)
+		json_write_str(&sb, effort_wire(effort))
+	}
+	if perm != .Unset {
+		strings.write_string(&sb, `,"perm_mode":`)
+		json_write_str(&sb, perm_mode_wire(perm))
+	}
+	strings.write_byte(&sb, '}')
+	return daemon_client_write_line(c, strings.to_string(sb))
+}
+
+daemon_client_prewarm_cancel :: proc(c: ^Daemon_Client) -> bool {
+	if !c.connected do return false
+	return daemon_client_write_line(c, `{"op":"prewarm_cancel"}`)
+}
+
 daemon_client_send_prompt :: proc(c: ^Daemon_Client, thread_id: string, group_idx: int, model_id, prompt, cwd: string, attachments: []string = nil, mode: string = "auto", effort: Effort_Level = .Default, remote: Remote_Chat_Target = {}, msg_id: string = "") -> bool {
 	if len(thread_id) == 0 do analytics_record_chat(model_id) // a new chat session (analytics.odin)
 	// The prompt is on disk before it leaves the app (thread_journal.odin). A caller passing

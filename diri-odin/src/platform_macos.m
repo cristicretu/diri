@@ -1771,6 +1771,8 @@ void diri_os_lens_prepare(void) { diri_lens_prepare(g_device); }
     int32_t _display_fps;      // screen's maximum refresh rate (120 on ProMotion)
     BOOL _input_render_pending; // a direct input render is scheduled for the next vsync slot
     BOOL _data_frame;          // the pending frame is for streamed data or a timer, not for input
+    BOOL _idle_relief_pending; // debounced malloc_zone_pressure_relief when the display link pauses
+    double _last_relief_ms;
 }
 - (void)renderNow:(double)input_start_ms;
 - (void)renderPendingInput;
@@ -2006,6 +2008,21 @@ void diri_os_lens_prepare(void) { diri_lens_prepare(g_device); }
     int32_t tick = diri_pacing_on_tick(_needs_frame, _anim_on, g_anim_fps, [self displayFps], t - _last_frame_ms);
     if (tick == DIRI_TICK_PAUSE) {
         l.paused = YES; // 0 Hz when idle
+        if (!_idle_relief_pending && (t - _last_relief_ms) > 5000.0) {
+            _idle_relief_pending = YES;
+            __weak DiriMetalView *weakSelf = self;
+            dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(1.5 * NSEC_PER_SEC)), dispatch_get_main_queue(), ^{
+                DiriMetalView *s = weakSelf;
+                if (!s) return;
+                s->_idle_relief_pending = NO;
+                if (s->_link && s->_link.paused && !s->_needs_frame && !s->_anim_on) {
+                    s->_last_relief_ms = now_ms();
+                    dispatch_async(dispatch_get_global_queue(QOS_CLASS_UTILITY, 0), ^{
+                        malloc_zone_pressure_relief(NULL, 0);
+                    });
+                }
+            });
+        }
         return;
     }
     if (tick == DIRI_TICK_SKIP) {
@@ -5419,6 +5436,12 @@ void diri_os_run(const char *title, int32_t width, int32_t height, DiriFrameFn f
         setup_menu(ns_title);
         diri_os_updater_init();
         g_t_menu_ms = elapsed_since_start_ms();
+
+        // Reclaim cached Malloc Large pages from startup temp_allocator arenas (~45 MB) once boot settles.
+        dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(3.5 * NSEC_PER_SEC)),
+                       dispatch_get_global_queue(QOS_CLASS_UTILITY, 0), ^{
+            malloc_zone_pressure_relief(NULL, 0);
+        });
 
         if (saved_fullscreen && !g_bench_startup) {
             dispatch_async(dispatch_get_main_queue(), ^{

@@ -89,6 +89,51 @@ Headless, `--bench`, on a copy of the owner's state (28 chats), before and after
 
 Small states use a fixed 4-7 MB more than before, for the caches that make this possible.
 
+## On-screen ADEMark run (2026-12-14)
+
+`scripts/bench/ademark_screen.mjs` and `scripts/bench/ademark_replay.mjs` drive a separate signed
+copy of Diri Odin (`com.dirijor.diri.bench`, own `HOME`, own socket and state) through
+`zqkra/ademark`'s `ademark-native` screen-capture binary and `bench/replay/sessions/*.jsonl`
+fixtures (80 tok/s, 0 ms TTFB), plus `scripts/bench/tokens.py` for B1/B3. Measured on an Apple
+M4 Max (macOS 27.0.1, Claude Code 2.1.346). Unlike an official ADEMark run on a dedicated user,
+A1 ran without `sudo purge` and on M4 Max rather than an M5 Pro cloud Mac.
+
+| Test | Shipped 2.0.7 | After PR #1311 | ADEMark v2 #1 | Notes |
+|---|---|---|---|---|
+| A1 cold start, no `purge` (s) | 0.55 | - | 1.50 (Bare CLI 0.77) | `ademark-native echo`, 5 reps |
+| A2 relaunch (s) | 0.54 | - | 0.57 (Bare CLI 0.33) | same |
+| A3 new thread (ms) | 143 | - | 166 | `cmd+n` to probe glyph on screen |
+| A4 first word, headless (ms) | 305.3 | **121.5** | - | `scripts/bench/firstword.sh`, real Claude CLI |
+| A4 first word, on-screen (ms) | 534.7 (`before=427`) | **238.3** (`before=95.1`) | 244 (Orca) | 6 reps, Home draft pre-warm + `CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC=1` |
+| A5 at rest, 1600×1000 A/B (MB) | 181.8 GUI / 200.9 app+daemon | **114.5 GUI / 138.0 app+daemon** | 119 | -67.3 MB GUI (`__DATA` 25→11 MB, `Malloc Large` 38→5.5 MB); isolated 5-thread daemon is 4.6 MB (119.1 MB combined at 1600×1000 Retina) |
+| A6 idle CPU, Diri-only A/B (%) | 0.277 (0.416 incl. XPC) | **0.144** (0.236 incl. XPC) | 0.16 | macOS 27 attaches ~26 MB / ~0.09 % system XPC helpers (`SafariPlatformSupport`, `ThemeWidgetControlViewService`, `SetStoreUpdateService`) |
+| A7 five streams, p95 (MB) | 664 (396 app + 269 agents) | 686 (432 app + 256 agents) | 824 | 5 verified Claude 2.1.346 replay streams |
+| A8 typing lag p95 (ms) | 42.2 (p50 27.4) | - | 45.4 | 0 frame gaps >50 ms across 1,782 frames while 5 streams ran |
+| A9 ghost weight at 25 s (MB) | 0.00 | - | 0.00 | daemon exits after 20 s idle |
+| A10 per extra thread (MB) | 0.73 | - | 2.6 (Diri 1.0) | 5 vs 20 seeded threads |
+| A11 long thread open (ms) | 77.4 (0 scroll gaps >33 ms) | - | 59 | 2,000-line reply, `cmd+1` to `THREAD-END` |
+| B1 hello tokens (`tokens.py`, chars/4) | 13,217 | **13,218** | - | same-CLI SDK 14,110, Bare 14,170 |
+| B3 real prompt tokens (`tokens.py`, chars/4) | 55,930 (4 reqs) | **41,415 (3 reqs)** | - | -14,515 (-26 %); same-CLI SDK 43,658, Bare 45,720 |
+
+What changed in PR #1311:
+
+- **Claude prompt suggestions opt-in (`B3`)**: `Store_Prefs.prompt_suggestions` (default `false`)
+  gates `.Claude` follow-up suggestions (`src/prompt_suggestion.odin`, `src/daemon.odin`),
+  removing the extra full-context `[SUGGESTION MODE]` turn (+14.5 K tokens) and 5 s process linger
+  on every prompt. Codex and ACP suggestions stay on.
+- **First-word latency (`A4`)**: `src/daemon_posix.c` sets
+  `CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC=1` and `DISABLE_AUTOUPDATER=1` (when unset) on `claude`
+  spawn, and `src/daemon_prewarm.odin` pre-warms one local Claude `stream-json` process (running
+  `initialize` and MCP setup only, zero model calls) while the user types in an empty Home draft.
+  Cancelled immediately on clear, disconnect, or 15 s TTL.
+- **Physical RAM (`A5`)**: `-define:DEFAULT_TEMP_ALLOCATOR_BACKING_SIZE=262144` in `build.sh`,
+  `build_linux.sh`, and `build_windows.ps1` cuts stranded `Malloc Large` worker arenas from 38 MB
+  to 5.5 MB; `app_init()` skips zeroing fresh `.bss` on first launch (`__DATA` 25 MB to 11 MB);
+  `src/platform_macos.m` runs debounced `malloc_zone_pressure_relief` after idle pause.
+- **Idle CPU (`A6`)**: `src/update_poll.odin` no longer schedules GPU wake timers while idle;
+  `src/idle_ticks.odin` coalesces slow relative-age wakes to a shared 60 s boundary;
+  `bg_usage_done` and `bg_ws_inspect_done` request a redraw only when visible values changed.
+
 ## ADEMark scorecard
 
 Measured again 2026-12-11 against ADEMark's 2nd edition (run `control-2026-12-03T22-39-59Z`, an M5 Pro
@@ -708,6 +753,12 @@ python3 scripts/bench/weight.py --work /tmp/weight --arena <arena>
 scripts/bench/window_app.sh /tmp/win
 python3 scripts/bench/window.py --app "/tmp/win/Diri Bench.app" --work /tmp/wr --arena <arena> --front
 python3 scripts/bench/window.py --app "/tmp/win/Diri Bench.app" --work /tmp/wr --arena <arena> --front --cases tour --state /path/to/state.json
+
+# On-screen ADEMark Track A (requires a checkout of zqkra/ademark with bench/native/bin/ademark-native
+# granted Accessibility + Screen Recording; never touches ~/.diri-odin or /Applications/diri.app):
+node scripts/bench/ademark_screen.mjs --app "build/Diri Odin.app" --ademark-dir /path/to/ademark --work /tmp/diri-ademark --tests quick
+node scripts/bench/ademark_screen.mjs --app "build/Diri Odin.app" --ademark-dir /path/to/ademark --work /tmp/diri-ademark --tests all
+node scripts/bench/ademark_screen.mjs --app "build/Diri Odin.app" --ademark-dir /path/to/ademark --work /tmp/diri-ademark --compare "/Applications/diri.app"
 
 # Single cases:
 python3 scripts/bench/make_states.py /tmp/states /tmp/arena

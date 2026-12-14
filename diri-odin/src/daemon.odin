@@ -86,6 +86,7 @@ Daemon :: struct {
 	tail_sent:      map[string]u64, // what the last broadcast said each chat's messages hash to
 	jobs:           [dynamic]Daemon_Job,
 	title_jobs:     [dynamic]Daemon_Title_Job,
+	prewarm:        Daemon_Prewarm, // standby local Claude process while user types a new chat (daemon_prewarm.odin)
 	rest:           Daemon_Rest, // quits when the app is closed and nothing is left to do (daemon_rest.odin)
 	reap_pids:      [dynamic]i32,                  // Superseded steer PIDs reaped asynchronously without blocking
 	closed_undo:    [dynamic]Closed_Thread_Entry, // Undo stack for closed sessions (⌘Z / ⌘⇧T!)
@@ -821,6 +822,44 @@ daemon_launch_thread_turn :: proc(
 		return
 	}
 
+	// Snapshot the work tree before the agent touches it (background, never blocks this loop).
+	checkpoint_turn_begin(th.id, cwd, checkpoint_thread_turn_count(th))
+
+	// Resolve CLI-default inheritance and per-agent extra args once so both the prewarm fast path
+	// and normal spawn path use identical launch_spec, sid, perm, and extra_key.
+	launch_spec := model_resolve_for_launch(spec)
+	agent_defaults_reload()
+	extra_key := agent_defaults_effective_extra_key(launch_spec.provider, th.extra_args)
+	sid := thread_provider_sid(th, launch_spec.provider)
+	perm := perm_mode_resolved(perm_mode_for_thread(&d.state, th))
+
+	// Fast path: adopt a standby pre-warmed Claude stream-json process when this new local turn matches!
+	if launch_spec.provider == .Claude && len(sid) == 0 && len(attachments) == 0 && !th.code_mode {
+		if pw_pid, pw_in, pw_out, pw_err, pw_acct, pw_buf, pw_ok := prewarm_take(d, th.id, launch_spec, perm, cwd, extra_key); pw_ok {
+			append(&d.jobs, Daemon_Job{
+				thread_id  = strings.clone(th.id),
+				msg_idx    = msg_idx,
+				provider   = launch_spec.provider,
+				model_id   = strings.clone(launch_spec.id),
+				extra_args = strings.clone(extra_key),
+				pid        = pw_pid,
+				stdout_fd  = pw_out,
+				stderr_fd  = pw_err,
+				out_buf    = pw_buf,
+				started_at = now,
+				stdin_fd   = pw_in,
+			})
+			job := &d.jobs[len(d.jobs) - 1]
+			live_begin(job, turn_key, launch_spec)
+			limit_job_set_account(&job.limit, pw_acct)
+			cua_turn_begin(job, launch_spec.effort)
+			job.live.suggest = prompt_suggestion_enabled(d, th, launch_spec.provider)
+			// `initialize` was already sent during prewarm; send the user message immediately!
+			_ = ask_job_send_prompt(job, effective_prompt, turn_key)
+			return
+		}
+	}
+
 	// Inject Diri MCP + optional Computer Use MCP args seamlessly!
 	inj := mcp_inject_env_and_args(
 		mcp_target_from_provider(spec.provider),
@@ -861,21 +900,14 @@ daemon_launch_thread_turn :: proc(
 		}
 	}
 
-	// Snapshot the work tree before the agent touches it (background, never blocks this loop).
-	checkpoint_turn_begin(th.id, cwd, checkpoint_thread_turn_count(th))
-
 	// Spawn real local subscription CLI via direct argv (ZERO shell concatenation!)
-	launch_spec := model_resolve_for_launch(spec)
-	agent_defaults_reload()
 	user_extra := make([dynamic]string, 0, 8, context.temp_allocator)
 	agent_extra_args_append(&user_extra, launch_spec.provider, th.extra_args, context.temp_allocator)
 	for ua in user_extra do append(&extra, ua)
-	extra_key := agent_defaults_effective_extra_key(launch_spec.provider, th.extra_args)
 
-	sid := thread_provider_sid(th, launch_spec.provider)
 	// Claude reads the prompt from stdin so it can also receive AskUserQuestion answers (ask_user.odin).
 	stdin_prompt := launch_spec.provider == .Claude || launch_spec.provider == .Acp || launch_spec.provider == .Gemini || launch_spec.provider == .Codex // Gemini: `agy acp` (gemini_acp.odin); Codex: app-server (codex_server.odin)
-	argv := build_provider_argv(launch_spec, sid, effective_prompt, context.temp_allocator, attachments, extra[:], stdin_prompt, perm_mode_resolved(perm_mode_for_thread(&d.state, th)), th.code_mode)
+	argv := build_provider_argv(launch_spec, sid, effective_prompt, context.temp_allocator, attachments, extra[:], stdin_prompt, perm, th.code_mode)
 	if launch_spec.provider == .Gemini do argv = gemini_acp_argv(attachments, perm_mode_for_thread(&d.state, th), user_extra[:])
 	if launch_spec.provider == .Codex do argv = codex_server_argv(extra[:], perm_mode_for_thread(&d.state, th))
 	ask_apply_bin_override(launch_spec.provider, argv)
@@ -923,7 +955,7 @@ daemon_launch_thread_turn :: proc(
 		codex_server_job_begin(d, &d.jobs[len(d.jobs) - 1], launch_spec, effective_prompt, acp_fresh, cwd, attachments, perm_mode_for_thread(&d.state, th))
 	} else if stdin_prompt {
 		job := &d.jobs[len(d.jobs) - 1]
-		job.live.suggest = launch_spec.provider == .Claude && prompt_suggestion_enabled(d, th)
+		job.live.suggest = launch_spec.provider == .Claude && prompt_suggestion_enabled(d, th, launch_spec.provider)
 		if job.live.suggest do _ = live_claude_ask_commands(job)
 		_ = ask_job_send_prompt(job, effective_prompt, turn_key)
 		if launch_spec.provider == .Claude && !job.live.suggest do _ = live_claude_ask_commands(job)
@@ -1102,6 +1134,12 @@ daemon_handle_client_line :: proc(d: ^Daemon, client_fd: i32, line: string) {
 
 	case "send":
 		daemon_handle_send(d, obj)
+
+	case "prewarm": // daemon_prewarm.odin
+		daemon_handle_prewarm(d, obj)
+
+	case "prewarm_cancel": // daemon_prewarm.odin
+		prewarm_clear(d)
 
 	case "branch_thread": // edit / retry / fork / revert (thread_branch.odin)
 		daemon_handle_branch_thread(d, obj)
@@ -2673,6 +2711,7 @@ daemon_run :: proc(sock_path, state_path: string) -> int {
 
 	d: Daemon
 	d.listen_fd = -1
+	d.prewarm = {pid = -1, stdin_fd = -1, stdout_fd = -1, stderr_fd = -1}
 	d.sock_path = sock_path
 	d.state_path = state_path
 	g_daemon_out = &d // daemon_out.odin: client writes queue instead of blocking
@@ -2693,6 +2732,7 @@ daemon_run :: proc(sock_path, state_path: string) -> int {
 		state_tail_sent_destroy(&d)
 		for &j in d.jobs do daemon_job_destroy(&j)
 		delete(d.jobs)
+		prewarm_clear(&d)
 		for &tj in d.title_jobs do daemon_title_job_destroy(&tj)
 		delete(d.title_jobs)
 		delete(d.reap_pids)
@@ -2803,6 +2843,10 @@ daemon_run :: proc(sock_path, state_path: string) -> int {
 				nfds += 1
 			}
 		}
+		if d.prewarm.active && d.prewarm.stdout_fd >= 0 && nfds < 125 {
+			poll_fds[nfds] = d.prewarm.stdout_fd
+			nfds += 1
+		}
 		if wfd := diri_webhook_server_listen_fd(); wfd >= 0 && nfds < 127 {
 			poll_fds[nfds] = wfd
 			nfds += 1
@@ -2911,6 +2955,7 @@ daemon_run :: proc(sock_path, state_path: string) -> int {
 
 		// 3. Poll running agent jobs
 		daemon_poll_jobs(&d)
+		prewarm_tick(&d) // daemon_prewarm.odin
 		limit_daemon_tick(&d) // usage_limit.odin: resume at the reset
 		auto_resume_tick(&d)  // auto_resume.odin
 		fam_daemon_tick(&d) // term_family.odin: terminals as sessions
