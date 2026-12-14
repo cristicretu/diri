@@ -4074,13 +4074,6 @@ measure_chat_content_height :: proc(
 			if lm == nil || lm.from_user do cy += reply_head_h(reply_head_for(live.messages[:], live.model_id, live.model_id))
 			cy += REPLY_THINK_H + 6.0
 		}
-		if !in_split && app != nil && app.client.has_state {
-			for &ct in app.client.state.threads {
-				if ct.parent_id == live.id && ct.running && !group_has_pending(live, ct.id) {
-					cy += 60.0
-				}
-			}
-		}
 		if !in_split && len(live.last_error) > 0 && !gemini_failed_404(live) do cy += 44.0
 		if !in_split do cy += limit_banner_h(live) // usage_limit.odin
 	} else if a != nil {
@@ -7672,31 +7665,6 @@ app_frame :: proc "c" (
 						}
 						cy += draw_reply_thinking_row(&dl, &g_app, g_app.active_agent, model_spec_by_id(active_live.model_id), col_x + g_app.reply_inset, cy, col_w - g_app.reply_inset, pend, &th, blocked)
 						idle_label_tick_seconds() // idle_ticks.odin; the breathing logo runs in Core Animation
-					}
-					// Live iMessage-style `● ● ●` typing bubbles for any actively running `@mentioned` child agents!
-					if g_app.client.has_state {
-						for &ct in g_app.client.state.threads {
-							if ct.parent_id == active_live.id && ct.running && !group_has_pending(active_live, ct.id) {
-								cspec := model_spec_by_id(ct.model_id)
-								cur_step := ""
-								if len(ct.messages) > 0 {
-									lm := &ct.messages[len(ct.messages) - 1]
-									if !lm.from_user && len(lm.steps) > 0 {
-										cur_step = lm.steps[len(lm.steps) - 1]
-									}
-								}
-								tb_r, tb_h := draw_agent_typing_bubble(&dl, col_x, cy, col_w, cspec, cur_step, g_app.elapsed_sec, &th, mx, my, blocked)
-								if g_app.reply_hit_count < len(g_app.reply_hits) {
-									rh := &g_app.reply_hits[g_app.reply_hit_count]
-									rh^ = Reply_Bar_Hit{r = tb_r}
-									cn := min(len(ct.id), len(rh.child_tid_buf))
-									copy(rh.child_tid_buf[:cn], ct.id[:cn])
-									rh.child_tid_len = cn
-									g_app.reply_hit_count += 1
-								}
-								cy += tb_h
-							}
-						}
 					}
 					cy += limit_draw_banner(&dl, &g_app, active_live, col_x, cy, col_w, &th, mx, my) // usage_limit.odin
 					if len(active_live.last_error) > 0 && !gemini_failed_404(active_live) {
