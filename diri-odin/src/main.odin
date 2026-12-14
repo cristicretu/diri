@@ -5022,8 +5022,8 @@ app_frame :: proc "c" (
 					}
 				}
 				if scrolled_steps do continue
-				comp_in_r := Rect{comp_r.x + 18, comp_r.y + 15, max(40, comp_r.w - 36), max(26, comp_r.h - 62)}
-				comp_max_sy := (!active_no_composer) ? composer_max_scroll_y(&g_app.composer_field, comp_in_r) : 0.0
+				// The draft scrolls within the text rect it was last drawn in, as far as drawing lets it.
+				comp_max_sy := (!active_no_composer) ? composer_max_scroll_y(&g_app.composer_field, g_composer_footer.text_r) : 0.0
 				if !active_no_composer && comp_max_sy > 0.5 && rect_contains(comp_r, ev.x, ev.y) {
 					g_app.composer_field.scroll_y = clamp(g_app.composer_field.scroll_y - ev.dy, 0.0, comp_max_sy)
 					g_app.composer_field.stick_bottom = (g_app.composer_field.scroll_y >= comp_max_sy - 2.0)

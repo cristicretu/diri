@@ -1134,6 +1134,7 @@ draw_ff_input_message :: proc(
 		text_h = max(text_h, text_h + g_composer_h.target_h - r.h)
 	}
 	input_r = Rect{text_x, text_y, max(40, left_edge_x - COMPOSER_TEXT_GAP - text_x), max(COMPOSER_LINE_H, text_h)}
+	if field == &g_app.composer_field do g_composer_footer.text_r = input_r
 	if text_h > vis_h + 0.5 {
 		// Growing: the line on its way in rises out of a soft edge rather than from under the border.
 		vis := Rect{input_r.x, text_y, input_r.w, box.y + box.h - 4.0 - text_y}

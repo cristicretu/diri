@@ -122,6 +122,37 @@ cw_type_and_check :: proc(t: ^testing.T, where_: string, s: string, paste := fal
 	return most
 }
 
+// A draft taller than the box: the wheel scrolls it a step at a time from the top to exactly the
+// bottom drawing allows, with no jump at the end, and once there the draft follows new lines.
+@(private = "file")
+cw_wheel_check :: proc(t: ^testing.T, where_: string) {
+	field_clear(&g_app.composer_field)
+	_ = field_append_text(&g_app.composer_field, "1\n2\n3\n4\n5\n6\n7\n8\n9\n10\n11\n12", true)
+	// The caret on line 6 stays in view at any scroll, so drawing leaves the wheel's scroll alone.
+	field_move_cursor(&g_app.composer_field, strings.index(field_str(&g_app.composer_field), "6"), false)
+	cw_settle(4)
+	tr := g_composer_footer.text_r
+	want := 12 * COMPOSER_LINE_H - tr.h
+	if !testing.expectf(t, tr.h > 0 && want > 0, "%s: the draft is taller than the box (%v)", where_, tr) do return
+	wheel :: proc(r: Rect, dy: f32) {
+		ev := [1]Event{{kind = .Scroll, x = r.x + r.w * 0.5, y = r.y + r.h * 0.5, dy = dy}}
+		cw_frame(ev[:])
+	}
+	wheel(tr, 1e4)
+	testing.expectf(t, g_app.composer_field.scroll_y == 0, "%s: wheel up reaches the top (%.1f)", where_, g_app.composer_field.scroll_y)
+	prev := f32(0)
+	for n := 0; n < 200 && g_app.composer_field.scroll_y < want; n += 1 {
+		wheel(g_composer_footer.text_r, -5)
+		sy := g_app.composer_field.scroll_y
+		if !testing.expectf(t, sy - prev <= 5.01, "%s: the draft jumped from %.1f to %.1f (bottom %.1f)", where_, prev, sy, want) do break
+		prev = sy
+	}
+	testing.expectf(t, abs(g_app.composer_field.scroll_y - want) < 0.01, "%s: wheel down stops at %.1f, the bottom is %.1f", where_, g_app.composer_field.scroll_y, want)
+	testing.expectf(t, g_app.composer_field.stick_bottom, "%s: at the bottom the draft follows new lines", where_)
+	field_clear(&g_app.composer_field)
+	cw_settle(4)
+}
+
 @(private = "file")
 cw_state_json :: proc(home: string) -> string {
 	b := strings.builder_make(context.temp_allocator)
@@ -189,6 +220,7 @@ test_composer_grows_as_it_wraps :: proc(t: ^testing.T) {
 		testing.expectf(t, cw_type_and_check(t, fmt.bprintf(buf[:], "%s-word", where_), WRAP_LONG_WORD) >= 2, "%s: the long word breaks", where_)
 		testing.expect_value(t, cw_type_and_check(t, fmt.bprintf(buf[:], "%s-newlines", where_), "one\ntwo\nthree"), 3)
 		testing.expectf(t, cw_type_and_check(t, fmt.bprintf(buf[:], "%s-paste", where_), WRAP_PROSE, true) >= 3, "%s: pasted", where_)
+		cw_wheel_check(t, where_)
 		field_clear(&g_app.composer_field)
 		cw_settle(4)
 	}
