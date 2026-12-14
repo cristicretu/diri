@@ -5001,6 +5001,7 @@ app_frame :: proc "c" (
 				sbg_menu_wheel(&g_app, ev.x, ev.y, ev.dy)
 				continue
 			}
+			if g_app.beh.overlay_count == 0 && words_tables_wheel(ev) do continue // words_table_scroll.odin: sideways over a wide table
 			if g_app.beh.overlay_count == 0 && sub_dock_scroll(ev.x, ev.y, ev.dy) do continue // subagent_dock.odin
 			if g_app.beh.overlay_count == 0 {
 				// 1. Scroll inside expanded ThinkingSteps 312px bounded rail if hovered!
@@ -6733,6 +6734,7 @@ app_frame :: proc "c" (
 	// ── Draw Frame into Unified Zero-Copy Metal Buffer ───────────────────────
 	dl := Draw_List{quads = out_quads, cap = max_quads}
 	home_send_frame_begin() // home_send.odin
+	words_tables_frame_begin() // words_table_scroll.odin
 	theme_grain_draw(&dl, &th, width, height) // under everything: the window background's grain
 	seam_hov := !blocked && g_app.sidebar_open && rect_contains(lay.resize_seam_r, mx, my)
 	split_seam_hov := -1
@@ -7008,7 +7010,7 @@ app_frame :: proc "c" (
 							draw_text_ellipsized(&dl, mspec.label, p_col_x + 20.0, Rect{p_col_x + 20.0, cy, max(20, p_col_w - 20.0), 16.0}, max(20, p_col_w - 20.0), 11.5, th.text_muted, .Regular)
 							cy += 20.0
 							if len(m.text) > 0 && m.text != STEERED_TEXT {
-								cy += words_layout_or_draw_metal(&dl, m.text, m_live, p_col_x, cy, p_col_w, sm, &th, g_app.code_copied, tr(g_app.locale, .Copy_Code), tr(g_app.locale, .Copied_Code), mx, my, blocked || !is_foc, wi_ptr, sel_ptr) + 8.0
+								cy += words_layout_or_draw_metal(&dl, m.text, m_live, p_col_x, cy, p_col_w, sm, &th, g_app.code_copied, tr(g_app.locale, .Copy_Code), tr(g_app.locale, .Copied_Code), mx, my, blocked || !is_foc, wi_ptr, sel_ptr, chat_table_room(p_vp)) + 8.0
 							}
 							cy += ask_answered_rows(&dl, &m, p_col_x, cy, p_col_w, &th, g_app.locale) // ask_ui.odin
 						}
@@ -7397,7 +7399,7 @@ app_frame :: proc "c" (
 								if sa_anim do ambient_anim = true
 							}
 							if len(m.text) > 0 && m.text != STEERED_TEXT {
-								cy += words_layout_or_draw_metal(&dl, m.text, is_live_run, rx, cy, rw, sm, &th, g_app.code_copied, tr(g_app.locale, .Copy_Code), tr(g_app.locale, .Copied_Code), mx, my, blocked, &g_app.words_wi, &g_app.words_sel) + 8.0
+								cy += words_layout_or_draw_metal(&dl, m.text, is_live_run, rx, cy, rw, sm, &th, g_app.code_copied, tr(g_app.locale, .Copy_Code), tr(g_app.locale, .Copied_Code), mx, my, blocked, &g_app.words_wi, &g_app.words_sel, chat_table_room(chat_vp)) + 8.0
 							}
 							if gb_h, gb_anim := group_draw_block_body(&dl, &g_app, &m, rx, cy, rw, sm, &th, mx, my, blocked); gb_h > 0 {
 								cy += gb_h // a tagged agent's streaming text, its "•••", or why it couldn't reply
@@ -8654,6 +8656,9 @@ main :: proc() {
 		}
 		if os.args[i] == "--render-drop-lens" && i + 1 < len(os.args) { // drop_lens_render.odin
 			os.exit(drop_lens_render_main(os.args[i + 1:]))
+		}
+		if os.args[i] == "--render-wide-table" && i + 1 < len(os.args) { // wide_table_render.odin
+			os.exit(wide_table_render_main(os.args[i + 1:]))
 		}
 		when ODIN_OS == .Darwin {
 			if os.args[i] == "--render-home-send" && i + 1 < len(os.args) { // home_send_render.odin

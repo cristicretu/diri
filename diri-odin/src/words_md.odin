@@ -184,6 +184,8 @@ words_record_copy :: proc(wi: ^Words_Interact, r: Rect, txt: string) {
 
 words_record_run :: proc(wi: ^Words_Interact, r: Rect, txt: string, size_pt: f32, style: Font_Style) {
 	if wi == nil || len(txt) == 0 || wi.run_count >= WORDS_MAX_RUNS do return
+	vp := wi.clip_vp
+	if vp.w > 0 && (r.x >= vp.x + vp.w || r.x + r.w <= vp.x) do return // scrolled out of a wide table
 	wi.runs[wi.run_count] = Words_Text_Run{
 		r       = r,
 		y_doc   = r.y + wi.scroll_off,
@@ -1874,6 +1876,7 @@ words_layout_or_draw_whole :: proc(
 	sel: ^Words_Selection = nil,
 	first := true, // false: a later piece of a longer text (words_segments.odin)
 	bubble: ^Words_Bubble = nil,
+	wide: Words_Wide = {}, // words_table_scroll.odin: room a table wider than `w` may take before it scrolls
 ) -> f32 {
 	if len(raw_src) == 0 do return 0
 	doc := words_parse(raw_src, streaming, context.temp_allocator, bubble != nil)
@@ -2060,12 +2063,16 @@ words_layout_or_draw_whole :: proc(
 			pad_x: f32 = 12.0
 			pad_y: f32 = 8.0
 
-			// 1. Smart proportional column widths (so short columns like "Effort" don't starve wide description columns!)
+			// 1. Column widths come from the content alone: each column asks for its longest line,
+			// capped so a long description wraps instead of running on. A table that fits the
+			// column stretches to fill it; a wider one keeps those widths and may reach past the
+			// column (into `wide`) and then scroll sideways. Its height never depends on how
+			// much room it gets, so measured and drawn heights stay equal.
 			col_ws := make([]f32, cols, context.temp_allocator)
 			col_xs := make([]f32, cols, context.temp_allocator)
+			total_w: f32 = 0.0
 			{
-				desired := make([]f32, cols, context.temp_allocator)
-				total_des: f32 = 0.0
+				cap_w := clamp(w * 0.5, 220.0, 340.0)
 				for c_i in 0 ..< cols {
 					max_cw: f32 = 48.0
 					for r_i in 0 ..< rows {
@@ -2083,29 +2090,30 @@ words_layout_or_draw_whole :: proc(
 						} else if ci < len(doc.table_cells) {
 							cw_est = measure_text(doc.table_cells[ci], cell_pt, st)
 						}
-						// Sub-linear cap so one huge cell doesn't crush sibling columns
-						capped := min(cw_est + pad_x * 2.0, max(120.0, w * 0.44))
-						if capped > max_cw do max_cw = capped
+						max_cw = max(max_cw, min(math.ceil(cw_est) + pad_x * 2.0 + 2.0, cap_w))
 					}
-					desired[c_i] = max_cw
-					total_des += max_cw
+					col_ws[c_i] = max_cw
+					total_w += max_cw
 				}
-				min_cw := min(w / f32(cols), max(56.0, w * 0.11))
-				cur_x := x
+				if total_w < w {
+					scale := w / total_w
+					for &cw in col_ws do cw *= scale
+					total_w = w
+				}
+			}
+			tbl_x, vis_w := words_table_place(x, w, total_w, wide, first && bi == 0)
+			over := max(0, total_w - vis_w)
+			tbl_key: u64 = 0
+			scroll_x: f32 = 0.0
+			if over > 0.5 {
+				tbl_key = words_table_key(&doc, &blk)
+				scroll_x = clamp(words_table_scroll_get(tbl_key), 0, over)
+			}
+			{
+				cur_x := tbl_x - scroll_x
 				for c_i in 0 ..< cols {
-					frac := (total_des > 0.1) ? (desired[c_i] / total_des) : (1.0 / f32(cols))
-					col_ws[c_i] = max(min_cw, w * frac)
-				}
-				// Normalize exact sum to `w`
-				sum_w: f32 = 0.0
-				for cw in col_ws do sum_w += cw
-				if sum_w > 0.1 {
-					scale := w / sum_w
-					for c_i in 0 ..< cols {
-						col_ws[c_i] *= scale
-						col_xs[c_i] = cur_x
-						cur_x += col_ws[c_i]
-					}
+					col_xs[c_i] = cur_x
+					cur_x += col_ws[c_i]
 				}
 			}
 
@@ -2136,10 +2144,16 @@ words_layout_or_draw_whole :: proc(
 
 			// 3. Draw rounded table surface, header tint, crisp grid hairlines, and rich inline spans!
 			if dl != nil {
-				tr := Rect{x, y, w, tbl_h}
+				tr := Rect{tbl_x, y, vis_w, tbl_h}
 				draw_surface(dl, tr, 2, 10.0, th, 0)
 				old := clip_push(dl, tr)
-				draw_rect(dl, Rect{x, y, w, row_hs[0]}, th.hover_fill)
+				// Links and selectable text scrolled out of the table can't be hit.
+				old_vp: Rect
+				if wi != nil {
+					old_vp = wi.clip_vp
+					if old_vp.w > 0 && old_vp.h > 0 do wi.clip_vp = rect_intersect(old_vp, tr)
+				}
+				draw_rect(dl, Rect{tbl_x, y, vis_w, row_hs[0]}, th.hover_fill)
 				// Vertical column dividers spanning full table height
 				for c_i in 1 ..< cols {
 					draw_rect(dl, Rect{col_xs[c_i], y, 1.0, tbl_h}, th.border)
@@ -2148,11 +2162,12 @@ words_layout_or_draw_whole :: proc(
 				for r_i in 0 ..< rows {
 					rh := row_hs[r_i]
 					if r_i > 0 {
-						draw_rect(dl, Rect{x, ry, w, 1.0}, th.border)
+						draw_rect(dl, Rect{tbl_x, ry, vis_w, 1.0}, th.border)
 					}
 					st := (r_i == 0) ? Font_Style.Semibold : Font_Style.Regular
 					cl := (r_i == 0) ? th.text : th.text_secondary
 					for c_i in 0 ..< cols {
+						if col_xs[c_i] >= tbl_x + vis_w || col_xs[c_i] + col_ws[c_i] <= tbl_x do continue // scrolled out
 						ci := blk.cell_start + r_i * cols + c_i
 						inner_x := col_xs[c_i] + pad_x
 						inner_w := max(20.0, col_ws[c_i] - pad_x * 2.0)
@@ -2166,7 +2181,18 @@ words_layout_or_draw_whole :: proc(
 					}
 					ry += rh
 				}
+				if wi != nil do wi.clip_vp = old_vp
 				dl.clip = old
+				if over > 0.5 {
+					// Sideways wheel target, and where the table sits in its own width while the pointer is on it.
+					words_table_record_hit(dl, tr, tbl_key, over)
+					if !blocked && rect_contains(tr, mx, my) {
+						tw := max(24.0, (vis_w - 8.0) * vis_w / total_w)
+						thumb_x := tbl_x + 4.0 + (scroll_x / over) * (vis_w - 8.0 - tw)
+						sb_col := th.dark ? Color{1, 1, 1, 0.22} : Color{0, 0, 0, 0.18}
+						draw_rect(dl, Rect{thumb_x, y + tbl_h - 6.0, tw, 3.0}, sb_col, 1.5)
+					}
+				}
 			}
 			y += tbl_h + 12.0
 		}
