@@ -69,7 +69,7 @@ Run odin build src $opt "-target:$odinTarget" "-out:$outExe" "-extra-linker-flag
 $extOut = "..\build\cua\browser-extension"
 if (Test-Path $extOut) { Remove-Item -Recurse -Force $extOut }
 New-Item -ItemType Directory -Force $extOut | Out-Null
-Copy-Item chrome-ext\manifest.json, chrome-ext\background.js, chrome-ext\timers.js $extOut\
+Copy-Item chrome-ext\manifest.json, chrome-ext\background.js, chrome-ext\timers.js, chrome-ext\timers-gate.js $extOut\
 Copy-Item -Recurse chrome-ext\icons $extOut\icons
 
 $item = Get-Item $outExe

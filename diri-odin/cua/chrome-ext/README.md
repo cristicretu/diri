@@ -26,6 +26,12 @@ extension (1.4.0 or later) is asked to reload once per profile and version.
 - Never cookies, passwords or history. Page contents are never logged.
 - `<all_urls>` host access is needed because `scripting.executeScript` on a tab the agent
   opened is not a user gesture, so `activeTab` does not cover it.
+- Page timers are hooked from the first line of each page in agent tabs, so a page that
+  renders from a short timer is read after it renders. While agents have tabs open, a session
+  rule adds `Server-Timing: diri-agent` to pages loaded in those tabs
+  (`declarativeNetRequestWithHostAccess`, no extra permission prompt), and a small script runs
+  at the start of every page and returns at once unless the page carries that mark. With no
+  agent tabs neither exists.
 - `debugger` is attached only for steps marked `trusted` and for screenshots, then detached;
   while attached the browser shows its "is debugging this browser" bar.
 

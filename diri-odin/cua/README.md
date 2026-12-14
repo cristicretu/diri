@@ -53,7 +53,7 @@ While an agent holds a window, a light runs along that window's edge in the agen
 
 ## Web pages
 
-`cua_open` with a URL opens a background tab in the person's Chromium browser when the Diri extension is connected (only agent-owned tabs receive the lightweight cursor/timer hooks; user tabs are never touched), or in a shared headless Chromium with its own profile otherwise. The browser is shared across parallel agents via `flock` refcounting and closes when the last agent exits with no pages left.
+`cua_open` with a URL opens a background tab in the person's Chromium browser when the Diri extension is connected (only agent-owned tabs receive the lightweight cursor/timer hooks; in the person's own tabs the timer check returns before touching the page), or in a shared headless Chromium with its own profile otherwise. The browser is shared across parallel agents via `flock` refcounting and closes when the last agent exits with no pages left.
 
 Benchmarks (isolated local fixtures on `127.0.0.1` + offscreen AppKit fixture, never touching live browsers):
 

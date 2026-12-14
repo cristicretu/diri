@@ -47,8 +47,56 @@ async function state() {
   return st;
 }
 
-function save() {
+async function save() {
+  await markAgentTabs(st);
   return chrome.storage.session.set({ diri: st });
+}
+
+// Page timers from the first line of every document in an agent tab (see "Page timers in
+// background tabs"). Injecting per tab after a navigation starts races the page's own inline
+// scripts, so while agents own tabs:
+//   - a session rule adds "Server-Timing: diri-agent" to documents loaded in those tab ids
+//     (and only those), and
+//   - timers-gate.js + timers.js are registered at document_start in the page world. The gate
+//     reads the mark from the document's own navigation entry, synchronously, and in any other
+//     tab timers.js returns before touching the page.
+// With no agent tabs neither the rule nor the scripts exist. Both are cleared with the browser
+// session, like the ownership they mirror. Documents without the mark (file:, about:blank, pages
+// a site's service worker serves) still get timers.js from watchTab, as before.
+const MARK_RULE = 1;
+const EARLY_SCRIPT = "diri-timers";
+let marked = null; // sorted tab ids the rule and scripts were last set up for
+let marking = Promise.resolve(); // one update at a time, each from the ownership current then
+
+function markAgentTabs(s) {
+  marking = marking.then(() => markNow(s));
+  return marking;
+}
+
+async function markNow(s) {
+  const tabIds = Object.keys(s.owned).map(Number).sort((a, b) => a - b);
+  const key = tabIds.join(",");
+  if (key === marked) return;
+  try {
+    await chrome.declarativeNetRequest.updateSessionRules({
+      removeRuleIds: [MARK_RULE],
+      addRules: tabIds.length ? [{
+        id: MARK_RULE,
+        action: { type: "modifyHeaders", responseHeaders: [{ header: "Server-Timing", operation: "append", value: "diri-agent" }] },
+        condition: { tabIds, resourceTypes: ["main_frame", "sub_frame"] },
+      }] : [],
+    });
+    const have = (await chrome.scripting.getRegisteredContentScripts({ ids: [EARLY_SCRIPT] })).length > 0;
+    if (tabIds.length && !have) {
+      await chrome.scripting.registerContentScripts([{
+        id: EARLY_SCRIPT, js: ["timers-gate.js", "timers.js"], matches: ["<all_urls>"], allFrames: true,
+        runAt: "document_start", world: "MAIN", persistAcrossSessions: false,
+      }]);
+    } else if (!tabIds.length && have) {
+      await chrome.scripting.unregisterContentScripts({ ids: [EARLY_SCRIPT] });
+    }
+    marked = key;
+  } catch {}
 }
 
 function owns(s, lane, tabId) {
@@ -2188,9 +2236,8 @@ async function settleRaw(tabId, capMs, quietMs) {
   }
 }
 
-// Per-tab timer injection ONLY for the owned agent tab: never registers a host-wide
-// content script, so the user's own tabs on Gmail/GitHub are NEVER touched and parallel
-// agents on the same origin never collide.
+// Per-tab timer injection for documents markAgentTabs does not reach (no mark, or an approved
+// tab of the person's). Only this tab; timers.js does nothing where it already ran.
 async function watchTab(tabId) {
   const inject = () => {
     chrome.scripting.executeScript({ target: { tabId }, files: ["timers.js"], world: "MAIN" }).catch(() => {});
@@ -3520,6 +3567,7 @@ chrome.tabs.onCreated.addListener(async (newTab) => {
   const lane = s.owned[newTab.openerTabId];
   if (!lane) return;
   s.owned[newTab.id] = lane;
+  await markAgentTabs(s);
   const list = spawnedBy.get(newTab.openerTabId);
   if (list && !list.includes(newTab.id)) list.push(newTab.id);
   try {
@@ -3617,3 +3665,5 @@ function connect() {
 chrome.runtime.onStartup.addListener(connect);
 chrome.runtime.onInstalled.addListener(connect);
 connect();
+// Match the early timers to the tabs agents own now (none after an update or reload).
+state().then(markAgentTabs);
