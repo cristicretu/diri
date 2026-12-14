@@ -44,5 +44,5 @@ if ($Test) {
 }
 $opt = if ($Release) { @("-o:speed", "-define:DIRI_RELEASE=true") } else { @("-o:minimal", "-define:DIRI_RELEASE=false") }
 if ($Trace) { $opt = @("-o:minimal", "-debug", "-define:DIRI_RELEASE=true") }
-Run odin build src @opt "-define:DIRI_BUILD_TAG=$tag" "-out:$out\diri-odin.exe" "-subsystem:windows" "-resource:$out\diri.res" "-extra-linker-flags:$libs"
+Run odin build src @opt "-define:DIRI_BUILD_TAG=$tag" "-define:DEFAULT_TEMP_ALLOCATOR_BACKING_SIZE=262144" "-out:$out\diri-odin.exe" "-subsystem:windows" "-resource:$out\diri.res" "-extra-linker-flags:$libs"
 Get-Item "$out\diri-odin.exe" | Format-Table Name, Length

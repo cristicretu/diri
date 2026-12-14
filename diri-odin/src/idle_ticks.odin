@@ -39,6 +39,12 @@ idle_ticks_frame_end :: proc() {
 	g_idle_next_change = 0
 	if t <= 0 do return
 	now_ms := time.to_unix_nanoseconds(time.now()) / 1_000_000
+	now_s := now_ms / 1000
+	// Coalesce slow relative-age labels (sidebar "1m", "2m", ...) onto a shared minute boundary
+	// so N idle threads wake the renderer at most once per minute instead of N staggered times.
+	if t > now_s + 2 {
+		t = ((t + 59) / 60) * 60
+	}
 	// A few ms past the boundary so the frame reads the new second.
 	diri_os_request_render_after(max(1.0, f64(t * 1000 - now_ms) + 5.0))
 }

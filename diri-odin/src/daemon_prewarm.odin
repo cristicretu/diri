@@ -1,0 +1,290 @@
+package diri
+
+// Standby pre-warm for local Claude stream-json turns.
+//
+// When the user starts typing in an empty new-chat composer, the GUI asks the daemon to pre-spawn
+// one local `claude -p --input-format stream-json` process for that draft's thread ID, model,
+// effort, permission mode, and cwd, and sends the `initialize` control request immediately so CLI
+// boot and MCP handshakes finish while the user types or pastes. No model request is sent until
+// Enter. If the draft is cleared, cancelled, the client disconnects, or PREWARM_TTL_SEC elapses,
+// the standby process is killed immediately so idle memory stays zero.
+
+import "core:encoding/json"
+import "core:fmt"
+import "core:strings"
+import "core:testing"
+
+PREWARM_TTL_SEC :: i64(15)
+PREWARM_MAX_BUF :: 256 * 1024
+
+Daemon_Prewarm :: struct {
+	active:     bool,
+	tid:        string,
+	model_id:   string,
+	effort:     Effort_Level,
+	perm:       Perm_Mode,
+	cwd:        string,
+	acct:       string,
+	pid:        i32,
+	stdin_fd:   i32,
+	stdout_fd:  i32,
+	stderr_fd:  i32,
+	out_buf:    [dynamic]u8,
+	touched_at: i64,
+}
+
+prewarm_clear :: proc(d: ^Daemon) {
+	pw := &d.prewarm
+	if pw.pid > 0 {
+		diri_proc_kill_group(pw.pid)
+		append(&d.reap_pids, pw.pid)
+	}
+	if pw.stdin_fd >= 0 do diri_fd_close(pw.stdin_fd)
+	if pw.stdout_fd >= 0 do diri_fd_close(pw.stdout_fd)
+	if pw.stderr_fd >= 0 do diri_fd_close(pw.stderr_fd)
+	delete(pw.tid)
+	delete(pw.model_id)
+	delete(pw.cwd)
+	delete(pw.acct)
+	delete(pw.out_buf)
+	pw^ = {pid = -1, stdin_fd = -1, stdout_fd = -1, stderr_fd = -1}
+}
+
+prewarm_matches :: proc(pw: ^Daemon_Prewarm, tid, model_id: string, effort: Effort_Level, perm: Perm_Mode, cwd: string) -> bool {
+	if !pw.active || pw.pid <= 0 || pw.stdin_fd < 0 do return false
+	return pw.tid == tid && pw.model_id == model_id && pw.effort == effort && pw.perm == perm && pw.cwd == cwd
+}
+
+daemon_handle_prewarm :: proc(d: ^Daemon, obj: json.Object) {
+	tid := json_obj_str(obj, "thread_id", "")
+	if !thread_id_is_client_proposed(tid) do return
+	model_id := json_obj_str(obj, "model_id", "")
+	if len(model_id) == 0 {
+		model_id = len(d.state.prefs.default_model) > 0 ? d.state.prefs.default_model : DEFAULT_MODEL_ID
+	}
+	spec := model_spec_by_id(model_id)
+	if spec.provider != .Claude do return
+	if e, ok_e := effort_parse(json_obj_str(obj, "effort", "")); ok_e do spec.effort = effort_clamp(spec, e)
+
+	group_idx := json_obj_int(obj, "group_idx", 0)
+	req_cwd := json_obj_str(obj, "cwd", "")
+	cwd := req_cwd
+	if len(cwd) == 0 && group_idx >= 0 && group_idx < len(d.state.groups) {
+		cwd = d.state.groups[group_idx].path
+	}
+	perm_in := perm_mode_parse(json_obj_str(obj, "perm_mode", ""))
+	tmp_th := Store_Thread{group_idx = group_idx, perm_mode = perm_in}
+	perm := perm_mode_resolved(perm_mode_for_thread(&d.state, &tmp_th))
+	now := diri_now_unix()
+
+	// Already warm for this exact draft and still alive: refresh TTL.
+	if prewarm_matches(&d.prewarm, tid, spec.id, spec.effort, perm, cwd) {
+		ec: i32 = 0
+		if diri_proc_wait_nonblock(d.prewarm.pid, &ec) == 0 {
+			d.prewarm.touched_at = now
+			return
+		}
+	}
+	prewarm_clear(d)
+
+	// Build identical MCP configs & argv as daemon_launch_thread_turn for this draft tid.
+	inj := mcp_inject_env_and_args(
+		mcp_target_from_provider(.Claude),
+		Mcp_Inject_Spec{sock_path = d.sock_path, session_id = tid},
+		true,
+		context.temp_allocator,
+	)
+	extra := make([dynamic]string, 0, len(inj.extra_args) + 2, context.temp_allocator)
+	for ea in inj.extra_args do append(&extra, ea)
+	if bin_path, found := computer_use_discover_binary("", context.temp_allocator); found && len(bin_path) > 0 {
+		fast_exec := model_is_fast_executor(spec.id, spec.effort)
+		if cua_json, ok_j := computer_use_mcp_config_json(bin_path, .Claude, "", "", context.temp_allocator); ok_j {
+			cua_json = cua_mcp_config_for_thread(cua_json, tid, d.sock_path, "", fast_worker = fast_exec)
+			if written, ok := mcp_write_config_file_atomic(
+				mcp_default_inject_dir(context.temp_allocator),
+				cua_mcp_config_name(tid),
+				cua_json,
+				context.temp_allocator,
+			); ok {
+				append(&extra, "--mcp-config")
+				append(&extra, written)
+			}
+		}
+	}
+
+	argv := build_provider_argv(spec, "", "", context.temp_allocator, nil, extra[:], true, perm, false)
+	ask_apply_bin_override(.Claude, argv)
+	acct := accounts_apply_argv(&g_accounts, .Claude, &argv)
+	ccwd := len(cwd) > 0 ? strings.clone_to_cstring(cwd, context.temp_allocator) : cstring("")
+
+	pid: i32 = -1
+	in_fd: i32 = -1
+	out_fd: i32 = -1
+	err_fd: i32 = -1
+	if diri_proc_spawn_argv_stdin(raw_data(argv), ccwd, &pid, &in_fd, &out_fd, &err_fd) != 0 {
+		return
+	}
+
+	// Kick off Claude stream-json initialize + MCP handshake right now while user types.
+	init_line := `{"type":"control_request","request_id":"diri-init","request":{"subtype":"initialize"}}`
+	if d.state.prefs.prompt_suggestions {
+		init_line = `{"type":"control_request","request_id":"diri-init","request":{"subtype":"initialize","promptSuggestions":true}}`
+	}
+	if !daemon_send_line(in_fd, init_line) {
+		diri_proc_kill_group(pid)
+		append(&d.reap_pids, pid)
+		diri_fd_close(in_fd)
+		diri_fd_close(out_fd)
+		diri_fd_close(err_fd)
+		return
+	}
+
+	d.prewarm = Daemon_Prewarm{
+		active     = true,
+		tid        = strings.clone(tid),
+		model_id   = strings.clone(spec.id),
+		effort     = spec.effort,
+		perm       = perm,
+		cwd        = strings.clone(cwd),
+		acct       = strings.clone(acct),
+		pid        = pid,
+		stdin_fd   = in_fd,
+		stdout_fd  = out_fd,
+		stderr_fd  = err_fd,
+		touched_at = now,
+	}
+}
+
+prewarm_tick :: proc(d: ^Daemon) {
+	pw := &d.prewarm
+	if !pw.active do return
+	if len(d.clients) == 0 || diri_now_unix() - pw.touched_at >= PREWARM_TTL_SEC {
+		prewarm_clear(d)
+		return
+	}
+	rx: [4096]u8
+	if pw.stdout_fd >= 0 {
+		for {
+			n := diri_fd_read_nonblock(pw.stdout_fd, raw_data(rx[:]), i32(len(rx)))
+			if n > 0 {
+				if len(pw.out_buf) + int(n) <= PREWARM_MAX_BUF {
+					append(&pw.out_buf, ..rx[:n])
+				}
+			} else if n < 0 {
+				prewarm_clear(d)
+				return
+			} else {
+				break
+			}
+		}
+	}
+	if pw.stderr_fd >= 0 {
+		for {
+			n := diri_fd_read_nonblock(pw.stderr_fd, raw_data(rx[:]), i32(len(rx)))
+			if n <= 0 do break
+		}
+	}
+	ec: i32 = 0
+	if diri_proc_wait_nonblock(pw.pid, &ec) != 0 {
+		pw.pid = -1 // already reaped
+		prewarm_clear(d)
+	}
+}
+
+// Hands over the warm process to daemon_launch_thread_turn when it matches this new Claude turn.
+prewarm_take :: proc(d: ^Daemon, tid: string, spec: Model_Spec, perm: Perm_Mode, cwd: string) -> (pid, in_fd, out_fd, err_fd: i32, acct: string, out_buf: [dynamic]u8, ok: bool) {
+	pw := &d.prewarm
+	if !prewarm_matches(pw, tid, spec.id, spec.effort, perm, cwd) do return -1, -1, -1, -1, "", nil, false
+	ec: i32 = 0
+	if diri_proc_wait_nonblock(pw.pid, &ec) != 0 {
+		pw.pid = -1
+		prewarm_clear(d)
+		return -1, -1, -1, -1, "", nil, false
+	}
+	pid = pw.pid
+	in_fd = pw.stdin_fd
+	out_fd = pw.stdout_fd
+	err_fd = pw.stderr_fd
+	acct = strings.clone(pw.acct, context.temp_allocator)
+	out_buf = pw.out_buf
+	delete(pw.tid)
+	delete(pw.model_id)
+	delete(pw.cwd)
+	delete(pw.acct)
+	pw^ = {pid = -1, stdin_fd = -1, stdout_fd = -1, stderr_fd = -1}
+	return pid, in_fd, out_fd, err_fd, acct, out_buf, true
+}
+
+// ── GUI side: pre-warm while the user types or pastes on the Home screen ─────
+
+home_prewarm_cancel :: proc(app: ^App_State) {
+	if app.home_prewarm_tlen > 0 || app.home_prewarm_klen > 0 {
+		app.home_prewarm_tlen = 0
+		app.home_prewarm_klen = 0
+		_ = daemon_client_prewarm_cancel(&app.client)
+	}
+}
+
+home_prewarm_take_tid :: proc(app: ^App_State) -> string {
+	if app.home_prewarm_tlen <= 0 do return ""
+	tid := strings.clone(string(app.home_prewarm_tid[:app.home_prewarm_tlen]), context.temp_allocator)
+	app.home_prewarm_tlen = 0
+	app.home_prewarm_klen = 0
+	return tid
+}
+
+home_prewarm_tick :: proc(app: ^App_State, on_home: bool) {
+	if !on_home || !app.client.connected || app.composer_field.len == 0 || len(app.composer_attachments) > 0 || g_code_mode_draft || g_remote.machine != 0 {
+		home_prewarm_cancel(app)
+		return
+	}
+	spec := model_current(app)
+	if spec.provider != .Claude {
+		home_prewarm_cancel(app)
+		return
+	}
+	gidx := app.new_chat_group
+	cwd := ""
+	if gidx >= 0 && gidx < app.group_count && app.groups[gidx].path_len > 0 {
+		cwd = string(app.groups[gidx].path_buf[:app.groups[gidx].path_len])
+	}
+	if len(cwd) > 0 && app.checkout.mode == .New_Worktree && app.checkout.is_git_repo {
+		home_prewarm_cancel(app)
+		return
+	}
+	eff := effort_for_spec(spec)
+	perm := g_perm_ui.draft
+	key := fmt.tprintf("%s|%d|%d|%d|%s", spec.id, int(eff), int(perm), gidx, cwd)
+	if app.home_prewarm_tlen > 0 && key == string(app.home_prewarm_key[:app.home_prewarm_klen]) {
+		return
+	}
+	tid := send_instant_new_id(context.temp_allocator)
+	tn := min(len(tid), len(app.home_prewarm_tid))
+	copy(app.home_prewarm_tid[:tn], tid[:tn])
+	app.home_prewarm_tlen = tn
+	kn := min(len(key), len(app.home_prewarm_key))
+	copy(app.home_prewarm_key[:kn], key[:kn])
+	app.home_prewarm_klen = kn
+	_ = daemon_client_prewarm(&app.client, tid, gidx, spec.id, cwd, eff, perm)
+}
+
+@(test)
+test_prewarm_matches_and_ttl :: proc(t: ^testing.T) {
+	defer free_all(context.temp_allocator)
+	pw := Daemon_Prewarm{
+		active   = true,
+		tid      = "t-123-c1",
+		model_id = "claude-opus-5-5",
+		effort   = .High,
+		perm     = .Full,
+		cwd      = "/tmp/repo",
+		pid      = 99999,
+		stdin_fd = 10,
+	}
+	testing.expect(t, prewarm_matches(&pw, "t-123-c1", "claude-opus-5-5", .High, .Full, "/tmp/repo"))
+	testing.expect(t, !prewarm_matches(&pw, "t-123-c2", "claude-opus-5-5", .High, .Full, "/tmp/repo"))
+	testing.expect(t, !prewarm_matches(&pw, "t-123-c1", "claude-sonnet-5-5", .High, .Full, "/tmp/repo"))
+	testing.expect(t, !prewarm_matches(&pw, "t-123-c1", "claude-opus-5-5", .Medium, .Full, "/tmp/repo"))
+	testing.expect(t, !prewarm_matches(&pw, "t-123-c1", "claude-opus-5-5", .High, .Ask, "/tmp/repo"))
+	testing.expect(t, !prewarm_matches(&pw, "t-123-c1", "claude-opus-5-5", .High, .Full, "/tmp/other"))
+}

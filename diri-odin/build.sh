@@ -119,7 +119,7 @@ slices=()
 for a in ${archs}; do
     slice="build/bin/${a}/diri-odin"
     mkdir -p "build/bin/${a}"
-    odin build src "${opt_flag}" ${debug_flag:+"${debug_flag}"} "${release_define}" "-define:DIRI_BUILD_TAG=${build_tag}" \
+    odin build src "${opt_flag}" ${debug_flag:+"${debug_flag}"} "${release_define}" "-define:DIRI_BUILD_TAG=${build_tag}" "-define:DEFAULT_TEMP_ALLOCATOR_BACKING_SIZE=262144" \
         "-target:$(odin_arch "${a}")" \
         -minimum-os-version:14.0 \
         -out:"${slice}" \

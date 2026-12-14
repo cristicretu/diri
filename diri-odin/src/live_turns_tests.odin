@@ -946,7 +946,10 @@ test_live_claude_prompt_suggestion :: proc(t: ^testing.T) {
 	append(&l.d.clients, Daemon_Client_Conn{fd = peer})
 	defer delete(l.d.clients)
 
-	job.live.suggest = prompt_suggestion_enabled(&l.d, th)
+	// Claude prompt suggestions are off by default so turns don't pay an extra full-context request.
+	testing.expect(t, !prompt_suggestion_enabled(&l.d, th, .Claude))
+	l.d.state.prefs.prompt_suggestions = true
+	job.live.suggest = prompt_suggestion_enabled(&l.d, th, .Claude)
 	testing.expect(t, live_claude_ask_commands(job))
 	testing.expect(t, strings.contains(live_test_written(&l), `"promptSuggestions":true`))
 	hint :: `{"type":"prompt_suggestion","suggestion":"Review the diff","session_id":"s-1"}`

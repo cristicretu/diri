@@ -499,6 +499,29 @@ static int32_t proc_spawn_impl(
                  home, home, home, cur_path ? cur_path : "");
         setenv("PATH", new_path, 1);
 
+        // Skip Claude Code's background update/telemetry startup probes on headless turns (~220 ms faster first token).
+        const char *bin_arg = argv[0];
+        if (bin_arg && strcmp(bin_arg, "/usr/bin/env") == 0) {
+            for (int ai = 1; argv[ai]; ai++) {
+                if (strchr(argv[ai], '=') == NULL) {
+                    bin_arg = argv[ai];
+                    break;
+                }
+            }
+        }
+        if (bin_arg) {
+            const char *base = strrchr(bin_arg, '/');
+            base = base ? base + 1 : bin_arg;
+            if (strcmp(base, "claude") == 0) {
+                if (!getenv("CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC")) {
+                    setenv("CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC", "1", 0);
+                }
+                if (!getenv("DISABLE_AUTOUPDATER")) {
+                    setenv("DISABLE_AUTOUPDATER", "1", 0);
+                }
+            }
+        }
+
         execvp(argv[0], (char *const *)argv);
         fprintf(stderr, "execvp(%s) failed: %s\n", argv[0], strerror(errno));
         _exit(127);

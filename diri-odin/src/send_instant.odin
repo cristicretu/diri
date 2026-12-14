@@ -197,10 +197,10 @@ si_dispatch :: proc(c: ^Daemon_Client, p: ^Provisional_Send) {
 
 // Registers the send and puts its thread in the store. `defer_send` waits for send_instant_ready
 // (new worktree); otherwise the prompt goes out now.
-send_instant_begin :: proc(c: ^Daemon_Client, group: int, model_id, prompt, cwd: string, attachments: []string, effort: Effort_Level, defer_send: bool, remote: Remote_Chat_Target = {}) -> string {
+send_instant_begin :: proc(c: ^Daemon_Client, group: int, model_id, prompt, cwd: string, attachments: []string, effort: Effort_Level, defer_send: bool, remote: Remote_Chat_Target = {}, tid_override: string = "") -> string {
 	p := Provisional_Send{
 		remote       = {strings.clone(remote.host), strings.clone(remote.remote_cwd), strings.clone(remote.origin)},
-		id           = send_instant_new_id(),
+		id           = thread_id_is_client_proposed(tid_override) ? strings.clone(tid_override) : send_instant_new_id(),
 		group        = group,
 		model_id     = strings.clone(model_id),
 		prompt       = strings.clone(prompt),
@@ -299,14 +299,14 @@ send_instant_before_sync :: proc(app: ^App_State) {
 // ── GUI entry (submit_prompt) ───────────────────────────────────────────────
 
 // Creates the session and shows it now: the row where the draft was, the prompt, the thinking state.
-send_instant_start :: proc(app: ^App_State, group: int, model_id, prompt, cwd: string, attachments: []string, effort: Effort_Level, open_in_split, defer_send: bool, remote: Remote_Chat_Target = {}) -> string {
+send_instant_start :: proc(app: ^App_State, group: int, model_id, prompt, cwd: string, attachments: []string, effort: Effort_Level, open_in_split, defer_send: bool, remote: Remote_Chat_Target = {}, tid_override: string = "") -> string {
 	anc_id := ""
 	if open_in_split && app.prev_active_agent >= 0 && app.prev_active_agent < app.agent_count {
 		anc_id = strings.clone(agent_id(&app.agents[app.prev_active_agent]), context.temp_allocator)
 	}
 	app.pending_select_newest = false
 	app.pending_split_anc_len = 0
-	id := send_instant_begin(&app.client, group, model_id, prompt, cwd, attachments, effort, defer_send, remote)
+	id := send_instant_begin(&app.client, group, model_id, prompt, cwd, attachments, effort, defer_send, remote, tid_override)
 	sync_app_from_daemon(app)
 	app.daemon_sync_ver = app.client.roster_version
 	app.daemon_stream_ver = app.client.dirty_version
