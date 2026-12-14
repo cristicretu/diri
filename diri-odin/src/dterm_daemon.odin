@@ -23,6 +23,7 @@ package diri
 // the app first shows it.
 
 import "base:runtime"
+import "core:crypto"
 import "core:encoding/json"
 import "core:fmt"
 import "core:os"
@@ -367,10 +368,7 @@ dt_mark_restored :: proc(t: ^Dterm) {
 
 dterm_new_uuid :: proc(allocator := context.allocator) -> string {
 	b: [16]u8
-	if f, err := os.open("/dev/urandom"); err == nil {
-		_, _ = os.read(f, b[:])
-		os.close(f)
-	}
+	crypto.rand_bytes(b[:]) // the system's random source; Windows has no /dev/urandom
 	b[6] = (b[6] & 0x0f) | 0x40
 	b[8] = (b[8] & 0x3f) | 0x80
 	return fmt.aprintf("%02x%02x%02x%02x-%02x%02x-%02x%02x-%02x%02x-%02x%02x%02x%02x%02x%02x",
@@ -435,6 +433,17 @@ dt_spawn :: proc(t: ^Dterm, cwd: string) -> bool {
 			}
 			ok = term_session_spawn(ts, t.agent, cwd)
 			ts.spawn_session_id = ""
+		}
+		if !ok && t.agent != .Shell && t.agent != .Generic && len(t.ts.open_argv) == 0 {
+			// It's installed but wouldn't start: a shell where it was to run, saying so, not no tab at all.
+			term_feed(ts, transmute([]u8)fmt.tprintf("\x1b[2mCouldn't start %s.\x1b[0m\r\n", tui_agent_display_name(t.agent)))
+			ok = term_session_spawn(ts, .Shell, cwd)
+			if ok {
+				t.agent = .Shell
+				delete(t.resume)
+				t.resume = ""
+				g_dterm.index_dirty = true
+			}
 		}
 		if !ok do return false
 	}
@@ -541,12 +550,14 @@ dt_flush_input :: proc(t: ^Dterm) {
 }
 
 @(private = "file")
-dt_resize :: proc(t: ^Dterm, cols, rows: int) {
+dt_resize :: proc(t: ^Dterm, want_cols, want_rows: int) {
 	if t.d1 != nil {
-		d1h_resize(t, cols, rows)
+		d1h_resize(t, want_cols, want_rows)
 		return
 	}
-	if cols < 10 || rows < 4 || cols > 1000 || rows > 1000 do return
+	// The app resizes its copy only on the ack and never repeats a request (dterm_client_request_resize),
+	// so every request gets one: a size out of range is clamped to the nearest the daemon keeps.
+	cols, rows := clamp(want_cols, 10, 1000), clamp(want_rows, 4, 1000)
 	ts := t.ts
 	if cols != ts.primary.cols || rows != ts.primary.rows {
 		// The same resize the app does, so both screens reflow identically.
@@ -954,10 +965,10 @@ dt_send_open_frame :: proc(t: ^Dterm, frame_at: ^int) {
 }
 
 // A login shell where the agent ran. False when none could start.
-dt_agent_to_shell :: proc(t: ^Dterm) -> bool {
+dt_agent_to_shell :: proc(t: ^Dterm, note := "") -> bool {
 	if len(g_dterm_test_argv) > 0 do return false
 	t.ts.headless = true
-	if !term_fallback_to_shell(t.ts) do return false
+	if !term_fallback_to_shell(t.ts, note) do return false
 	t.agent = .Shell
 	t.runs_agent = false
 	t.running = true
@@ -991,7 +1002,7 @@ dt_child_ended :: proc(t: ^Dterm) {
 			dt_send_snapshot(t)
 			return
 		}
-		if dt_agent_to_shell(t) do return
+		if dt_agent_to_shell(t, term_agent_quit_note(t.agent, code, term_end_now() - ts.end.spawn_s)) do return
 	}
 	t.running = false
 	t.exited = true

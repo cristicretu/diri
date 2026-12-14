@@ -508,6 +508,7 @@ term_session_spawn :: proc(ts: ^Term_Session, agent: Tui_Agent_Kind, cwd: string
 	pid, mfd: i32 = -1, -1
 	ts.inj.resume_len = 0
 	full := term_inject_argv(ts, agent, argv[:]) // term_inject.odin: Diri tools, computer use, this terminal's id
+	term_pty_keep_screen()
 	if diri_pty_spawn(raw_data(full), ccwd, i32(ts.primary.cols), i32(ts.primary.rows), &pid, &mfd) != 0 {
 		return false
 	}
@@ -536,6 +537,7 @@ term_session_spawn_with_resume :: proc(ts: ^Term_Session, agent: Tui_Agent_Kind,
 	pid, mfd: i32 = -1, -1
 	ts.inj.resume_len = copy(ts.inj.resume[:], resume_id)
 	full := term_inject_argv(ts, agent, argv_buf[:argc]) // term_inject.odin
+	term_pty_keep_screen()
 	if diri_pty_spawn(raw_data(full), ccwd, i32(ts.primary.cols), i32(ts.primary.rows), &pid, &mfd) != 0 {
 		return false
 	}
@@ -1314,7 +1316,9 @@ term_dispatch_csi :: proc(ts: ^Term_Session, final: u8, now_sec: f32) {
 		} else if p0 == 6 {
 			buf: [32]u8
 			resp := fmt.bprintf(buf[:], "\x1b[%d;%dR", sc.cur_y + 1, sc.cur_x + 1)
+			typed := ts.inj.typed // an answer, not typing: a Windows console asks this as it starts (term_pty_keep_screen)
 			term_write_str(ts, resp)
+			ts.inj.typed = typed
 		}
 	case 'c': // DA1
 		term_write_str(ts, "\x1b[?62;22c")
@@ -1865,7 +1869,8 @@ term_reset_for_new_process :: proc(ts: ^Term_Session) {
 
 // Seamlessly transition an exited TUI agent pane back into a live interactive login shell
 // in the same working directory while preserving the agent's final output above the prompt!
-term_fallback_to_shell :: proc(ts: ^Term_Session) -> bool {
+// `note`, when given, is a dim line between what ran before and the shell's prompt.
+term_fallback_to_shell :: proc(ts: ^Term_Session, note := "") -> bool {
 	if ts == nil do return false
 	if ts.master_fd >= 0 {
 		if !ts.headless do diri_os_unwatch_extra_fd(ts.master_fd)
@@ -1879,12 +1884,38 @@ term_fallback_to_shell :: proc(ts: ^Term_Session) -> bool {
 	}
 
 	term_reset_for_new_process(ts)
+	if len(note) > 0 do term_feed(ts, transmute([]u8)fmt.tprintf("\x1b[2m%s\x1b[0m\r\n", note))
 
 	cwd := term_osc_cwd(ts)
 	if len(cwd) == 0 && ts.launch_cwd_len > 0 {
 		cwd = string(ts.launch_cwd_buf[:ts.launch_cwd_len])
 	}
 	return term_session_spawn(ts, .Shell, cwd)
+}
+
+when ODIN_OS == .Windows {
+	foreign import pty_lib { PLATFORM_LIB }
+	@(default_calling_convention = "c")
+	foreign pty_lib {
+		diri_pty_keep_screen_once :: proc() --- // daemon_win32.c
+	}
+}
+
+// The next spawn on this thread keeps what is on screen. A Windows console clears it when it starts,
+// which would wipe an agent's last output and the line saying why a shell took its place; the
+// terminal here answers the console's question about where its cursor is. Elsewhere a PTY never clears.
+term_pty_keep_screen :: proc() {
+	when ODIN_OS == .Windows do diri_pty_keep_screen_once()
+}
+
+// One plain line for an agent that ended as soon as it started, so the shell that takes its place
+// isn't mistaken for it. "" when it ran for a while: quitting an agent needs no explanation.
+term_agent_quit_note :: proc(agent: Tui_Agent_Kind, code: i32, lived_s: f64) -> string {
+	if agent == .Shell || agent == .Generic || lived_s >= TERM_INJECT_QUICK_S do return ""
+	name := tui_agent_display_name(agent)
+	if code == 0 do return fmt.tprintf("%s closed right after it started.", name)
+	if code < 0 do return fmt.tprintf("%s closed right after it started (exit code 0x%X).", name, u32(code)) // a Windows status
+	return fmt.tprintf("%s closed right after it started (exit code %d).", name, code)
 }
 
 // Non-blocking PTY drain + exit check + sync timeout + Diri 1.0 status reduction
@@ -1933,7 +1964,8 @@ term_session_poll :: proc(ts: ^Term_Session, now_sec: f32) -> bool {
 	// When a TUI agent (Claude, Codex, Pi, etc.) exits (e.g. /exit or self-update),
 	// drop straight back to an interactive login shell instead of a dead "Process exited" pane!
 	if ts.exited && ts.launch_agent != .Shell && ts.launch_agent != .Generic && !ts.remote && !ts.dterm && !ts.headless {
-		if term_inject_retry_in_app(ts) || term_fallback_to_shell(ts) { // term_inject.odin
+		note := term_agent_quit_note(ts.launch_agent, ts.exit_code, term_end_now() - ts.end.spawn_s)
+		if term_inject_retry_in_app(ts) || term_fallback_to_shell(ts, note) { // term_inject.odin
 			got_data = true
 		}
 	}
