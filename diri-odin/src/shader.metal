@@ -401,7 +401,9 @@ vertex VSOut diri_vs(
     bool beam = q.kind > 12.5 && q.kind < 13.5; // Kind 13: padded by its glow like a shadow
     bool streak = q.kind > 14.5 && q.kind < 15.5;
     bool seg = q.kind > 21.5 && q.kind < 22.5; // Kind 22: a piece of a line, padded like a rect
-    float2 uv0 = float2(q.u0, q.v0), uv1 = float2(q.u1, q.v1);
+    bool soft_mask = q.kind > 24.5 && q.kind < 25.5; // Kind 25: streaming Soft Mask glyph
+    float2 orig_uv0 = float2(q.u0, q.v0), orig_uv1 = float2(q.u1, q.v1);
+    float2 uv0 = orig_uv0, uv1 = orig_uv1;
     if (streak) {
         // Kind 15: the glyph grown to hold its smear behind it and a little lead ahead, not
         // snapped (it is moving); uv runs on past the glyph's own at the same rate.
@@ -411,8 +413,20 @@ vertex VSOut diri_vs(
         float2 hi = o + sz + max(max(-s, s * 0.15), float2(0.0)) + 1.0;
         pos = mix(lo, hi, c);
         float2 duv = (uv1 - uv0) / max(sz, float2(1e-3));
-        uv0 = float2(q.u0, q.v0) + (lo - o) * duv;
-        uv1 = float2(q.u0, q.v0) + (hi - o) * duv;
+        uv0 = orig_uv0 + (lo - o) * duv;
+        uv1 = orig_uv0 + (hi - o) * duv;
+    } else if (soft_mask) {
+        // Kind 25: Retina-snapped identically to Kind 1 so settled pixels match bit-for-bit,
+        // expanded symmetrically by blur_pad so the 13-tap optical blur never clips at glyph edges.
+        float2 base = floor(float2(q.x, q.y) * u.scale + 0.502) / u.scale;
+        float2 sz = float2(q.w, q.h);
+        float pad = q.shadow_blur > 0.05 ? ceil(q.shadow_blur * 1.15) : 0.0;
+        float2 lo = base - float2(pad);
+        float2 hi = base + sz + float2(pad);
+        pos = mix(lo, hi, c);
+        float2 duv = (uv1 - uv0) / max(sz, float2(1e-3));
+        uv0 = orig_uv0 - float2(pad) * duv;
+        uv1 = orig_uv1 + float2(pad) * duv;
     } else if (((q.kind > 0.5 && q.kind < 1.5) || q.kind > 2.5) && !beam && !seg) {
         // A hair past the half pixel, so letters of one word never round to different sides of it.
         float2 base = floor(float2(q.x, q.y) * u.scale + 0.502) / u.scale;
@@ -433,7 +447,7 @@ vertex VSOut diri_vs(
     out.half_size = float2(q.w * 0.5, q.h * 0.5);
     out.screen_pos = pos;
     out.uv = mix(uv0, uv1, c);
-    out.uv_bounds = float4(min(uv0, uv1), max(uv0, uv1));
+    out.uv_bounds = float4(min(orig_uv0, orig_uv1), max(orig_uv0, orig_uv1));
     out.color = float4(q.r, q.g, q.b, q.a);
     out.border_color = streak ? float4(q.u0, q.v0, q.u1, q.v1) : float4(q.border_r, q.border_g, q.border_b, q.border_a);
     out.clip_rect = float4(q.clip_x, q.clip_y, q.clip_w, q.clip_h);
@@ -463,11 +477,37 @@ vertex VSOut diri_vs(
     return out;
 }
 
-// Glyph coverage at uv, nothing outside the glyph's own box in the atlas (kind 15).
+// Glyph coverage at uv, nothing outside the glyph's own box in the atlas (kinds 15 & 25).
 static inline float streak_cov(texture2d<float> atlas, sampler samp, float2 uv, float4 box) {
     float2 lo = min(box.xy, box.zw), hi = max(box.xy, box.zw);
     if (any(uv < lo) || any(uv > hi)) return 0.0;
     return atlas.sample(samp, uv).r;
+}
+
+// Tile-clamped 13-tap smooth optical Gaussian blur for Kind 25 (streaming Soft Mask).
+static inline float soft_mask_blur(
+    texture2d<float> atlas,
+    sampler samp,
+    float2 uv,
+    float4 box,
+    float2 r_uv
+) {
+    float2 ri = r_uv * 0.52;
+    float2 rd = r_uv * 0.72;
+    float sum = streak_cov(atlas, samp, uv, box) * 0.20;
+    sum += (streak_cov(atlas, samp, uv + float2( ri.x, 0.0), box) +
+            streak_cov(atlas, samp, uv + float2(-ri.x, 0.0), box) +
+            streak_cov(atlas, samp, uv + float2(0.0,  ri.y), box) +
+            streak_cov(atlas, samp, uv + float2(0.0, -ri.y), box)) * 0.11;
+    sum += (streak_cov(atlas, samp, uv + float2( r_uv.x, 0.0), box) +
+            streak_cov(atlas, samp, uv + float2(-r_uv.x, 0.0), box) +
+            streak_cov(atlas, samp, uv + float2(0.0,  r_uv.y), box) +
+            streak_cov(atlas, samp, uv + float2(0.0, -r_uv.y), box)) * 0.05;
+    sum += (streak_cov(atlas, samp, uv + float2( rd.x,  rd.y), box) +
+            streak_cov(atlas, samp, uv + float2(-rd.x,  rd.y), box) +
+            streak_cov(atlas, samp, uv + float2( rd.x, -rd.y), box) +
+            streak_cov(atlas, samp, uv + float2(-rd.x, -rd.y), box)) * 0.04;
+    return sum;
 }
 
 // ── Archive dissolve (archive_dissolve.odin) ────────────────────────────────
@@ -836,6 +876,33 @@ static inline float4 diri_shade(
         if (a < 0.002) discard_fragment();
         float3 pm = rgb * rim * (1.0 - line) + hc * line;
         return float4(pm, a);
+    }
+
+    // Kind 25: Streaming Soft Mask glyph (stream_soft_mask.odin). Continuous 120Hz gradient
+    // feather + decoupled 13-tap optical blur (clears ahead of opacity so text never feels foggy).
+    // border_color.r = line head X (pt), border_color.g = mask width (pt), shadow_blur = max blur (pt).
+    if (in.kind > 24.5 && in.kind < 25.5) {
+        float dist_behind = in.border_color.r - in.screen_pos.x;
+        if (dist_behind <= 0.0) discard_fragment();
+        float mask_w = max(in.border_color.g, 1.0);
+        float p = saturate(dist_behind / mask_w);
+        float u = 1.0 - p;
+        float opacity = 1.0 - u * u * u;
+        float blur_pt = in.shadow_blur * pow(u, 2.8);
+        float4 box = in.uv_bounds;
+        float cov;
+        if (blur_pt > 0.04) {
+            float2 duv = (box.zw - box.xy) / max(in.half_size * 2.0, float2(1e-3));
+            cov = soft_mask_blur(atlas, img_samp, in.uv, box, float2(blur_pt) * duv);
+        } else {
+            cov = streak_cov(atlas, samp, in.uv, box);
+        }
+        if (cov < 0.002) discard_fragment();
+        float lum = dot(in.color.rgb, float3(0.2126, 0.7152, 0.0722));
+        float gamma = mix(1.0, 0.80, smoothstep(0.20, 0.82, lum));
+        float a = pow(cov, gamma) * in.color.a * opacity;
+        if (a < 0.002) discard_fragment();
+        return float4(in.color.rgb * a, a);
     }
 
     // Kind 24: an alpha mask from the image atlas, tinted with color (the screensaver's mark).
