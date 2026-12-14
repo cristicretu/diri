@@ -13,6 +13,7 @@ import "core:fmt"
 import "core:os"
 import "core:strconv"
 import "core:strings"
+import "core:sync"
 import "core:testing"
 
 FILE_LINK_SCHEME :: "diri-file:"
@@ -224,6 +225,22 @@ fl_unique_suffix :: proc(root: string, paths: []string, p: string) -> string {
 	return fmt.tprintf("%s/%s", root, hit)
 }
 
+// Test seam: intercepts external file launches so unit tests never spawn desktop apps.
+file_open_external_hook: proc(abs_path: string)
+
+// Opens a local file in the OS default app (browser for HTML, media player for video, etc.).
+// Passes the raw absolute path rather than a hand-concatenated file:// string so spaces and
+// special characters resolve cleanly on macOS, Linux, and Windows.
+file_open_external :: proc(abs_path: string) -> bool {
+	if len(abs_path) == 0 do return false
+	if file_open_external_hook != nil {
+		file_open_external_hook(abs_path)
+		return true
+	}
+	diri_os_open_url(strings.clone_to_cstring(abs_path, context.temp_allocator))
+	return true
+}
+
 // Opens a link target ("diri-file:x:12", "file:///a/b", or a relative path) from a session whose
 // folder is `base`. Returns false when nothing could be found.
 file_link_open :: proc(app: ^App_State, url, base: string) -> bool {
@@ -233,6 +250,9 @@ file_link_open :: proc(app: ^App_State, url, base: string) -> bool {
 	if !ok do return false
 	abs := file_ref_resolve(ref.path, base)
 	if len(abs) == 0 do return false
+	if file_opens_externally(abs, ref.line) {
+		return file_open_external(abs)
+	}
 	// The Files root: the repository holding the file, else its folder. git gives the folder's place
 	// in the repository directly, so symlinked or "..'d" paths still come out relative.
 	sl := strings.last_index_byte(abs, '/')
@@ -333,4 +353,64 @@ test_file_ref_resolve :: proc(t: ^testing.T) {
 	testing.expect(t, strings.has_suffix(file_ref_resolve("thing.m", repo), "/pkg/sub/thing.m"), "unique name")
 	testing.expect(t, strings.has_suffix(file_ref_resolve("./b/pkg/sub/thing.m", repo), "/pkg/sub/thing.m"), "diff b/ prefix")
 	testing.expect_value(t, file_ref_resolve("nope.m", repo), "")
+}
+
+@(private = "file")
+g_fl_test_ext_opened: [1024]u8
+@(private = "file")
+g_fl_test_ext_len: int
+
+@(private = "file")
+fl_test_capture_external :: proc(abs_path: string) {
+	g_fl_test_ext_len = copy(g_fl_test_ext_opened[:], abs_path)
+}
+
+@(test)
+test_file_opens_externally :: proc(t: ^testing.T) {
+	testing.expect(t, file_opens_externally("cinema_studio.html"), "html opens externally")
+	testing.expect(t, file_opens_externally("launch-video/v2/index.HTM"), "uppercase htm opens externally")
+	testing.expect(t, !file_opens_externally("cinema_studio.html", 42), "html with line opens in editor")
+	testing.expect(t, file_opens_externally("launch-video/out/diri-launch-x.mp4"), "mp4 opens externally")
+	testing.expect(t, file_opens_externally("clips/demo.MOV", 1), "video always opens externally")
+	testing.expect(t, file_opens_externally("a\\b\\demo.webm"), "windows separator video")
+	testing.expect(t, !file_opens_externally("src/app.ts"), "TypeScript .ts stays in editor")
+	testing.expect(t, !file_opens_externally("src/main.odin"), "code stays in editor")
+	testing.expect(t, !file_opens_externally("assets/logo.png"), "image stays in preview")
+	testing.expect(t, !file_opens_externally(".html"), "dotfile without basename does not match")
+	testing.expect(t, !file_opens_externally("a.html/readme.txt"), "dir named .html does not match")
+
+	repo := cp_test_make_repo("ext-links")
+	if len(repo) == 0 {
+		testing.expect(t, false, "git repo setup failed")
+		return
+	}
+	defer os.remove_all(repo)
+	_ = os.make_directory_all(fmt.tprintf("%s/v2", repo))
+	_ = os.make_directory_all(fmt.tprintf("%s/out", repo))
+	_ = os.write_entire_file(fmt.tprintf("%s/v2/cinema_studio.html", repo), transmute([]u8)string("<!doctype html>\n<h1>hi</h1>\n"))
+	_ = os.write_entire_file(fmt.tprintf("%s/out/diri-launch-x.mp4", repo), []u8{0, 0, 0, 0x18, 'f', 't', 'y', 'p'})
+
+	sync.mutex_lock(&g_dterm_test_mu) // swaps file_open_external_hook
+	defer sync.mutex_unlock(&g_dterm_test_mu)
+	prev_hook := file_open_external_hook
+	file_open_external_hook = fl_test_capture_external
+	defer {
+		file_open_external_hook = prev_hook
+		g_fl_test_ext_len = 0
+	}
+
+	app := new(App_State)
+	defer free(app)
+	g_fl_test_ext_len = 0
+	testing.expect(t, file_link_open(app, "diri-file:cinema_studio.html", repo), "html link opens externally")
+	testing.expect(t, strings.has_suffix(string(g_fl_test_ext_opened[:g_fl_test_ext_len]), "/v2/cinema_studio.html"), "html path sent to default app")
+
+	g_fl_test_ext_len = 0
+	testing.expect(t, file_link_open(app, "diri-file:diri-launch-x.mp4", repo), "mp4 link opens externally")
+	testing.expect(t, strings.has_suffix(string(g_fl_test_ext_opened[:g_fl_test_ext_len]), "/out/diri-launch-x.mp4"), "mp4 path sent to default app")
+
+	// Explicit line number in HTML does not launch externally (attempts Files pane instead).
+	g_fl_test_ext_len = 0
+	_ = file_link_open(app, "diri-file:cinema_studio.html:2", repo)
+	testing.expect_value(t, g_fl_test_ext_len, 0)
 }

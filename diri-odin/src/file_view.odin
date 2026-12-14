@@ -664,7 +664,7 @@ fv_status_color :: proc(th: ^Theme, s: u8) -> Color {
 
 // One tree row: guides, chevron or file glyph, name, and the right lane (counts, status letter or
 // a folder's change dot).
-fv_draw_tree_row :: proc(dl: ^Draw_List, th: ^Theme, r: Rect, depth: i32, name, hint: string, is_dir, open: bool, status: u8, add, del: i32, dot, selected, hovered, guides: bool) {
+fv_draw_tree_row :: proc(dl: ^Draw_List, th: ^Theme, r: Rect, depth: i32, name, hint: string, is_dir, open: bool, status: u8, add, del: i32, dot, selected, hovered, guides: bool, external := false) {
 	rr := Rect{r.x + 6, r.y + 1, r.w - 12, r.h - 2}
 	if selected {
 		draw_rect(dl, rr, th.active_fill, 6)
@@ -682,7 +682,9 @@ fv_draw_tree_row :: proc(dl: ^Draw_List, th: ^Theme, r: Rect, depth: i32, name, 
 	if is_dir {
 		draw_ui_icon(dl, open ? .Chevron_Down : .Chevron_Right, ix + 6, cy, 11, hovered ? th.text : th.text_muted)
 	} else {
-		draw_ui_icon(dl, .File_06, ix + 6, cy, 11.5, status != 0 ? col : th.text_muted)
+		icon := external && hovered ? UI_Icon.Link_External_01 : UI_Icon.File_06
+		icol := status != 0 ? col : (external && hovered ? th.text_secondary : th.text_muted)
+		draw_ui_icon(dl, icon, ix + 6, cy, 11.5, icol)
 	}
 	// Right lane.
 	right := rr.x + rr.w - 8
@@ -756,7 +758,7 @@ fv_draw_side :: proc(dl: ^Draw_List, th: ^Theme, app: ^App_State, r: Rect, mx, m
 			if sl := strings.last_index_byte(p, '/'); sl >= 0 do name, dir = p[sl + 1:], p[:sl]
 			c := v.counts[p]
 			fv_draw_tree_row(dl, th, rr, 0, name, dir, false, false, x.status[pi], c[0], c[1], false,
-				i == v.tree_cur || p == open_rel, hov_tree && rect_contains(rr, mx, my), false)
+				i == v.tree_cur || p == open_rel, hov_tree && rect_contains(rr, mx, my), false, file_opens_externally(p))
 		}
 	} else {
 		fv_rows_refresh()
@@ -776,7 +778,7 @@ fv_draw_side :: proc(dl: ^Draw_List, th: ^Theme, app: ^App_State, r: Rect, mx, m
 			}
 			sel := (focused && v.focus == .Tree && i == v.tree_cur) || (!is_dir && n.path == open_rel)
 			fv_draw_tree_row(dl, th, rr, row.depth, row.name, "", is_dir, is_dir && v.expanded[n.path], st, c[0], c[1],
-				is_dir && x.changed[row.node], sel, hov_tree && rect_contains(rr, mx, my), hov_tree)
+				is_dir && x.changed[row.node], sel, hov_tree && rect_contains(rr, mx, my), hov_tree, !is_dir && file_opens_externally(n.path))
 		}
 		if len(v.rows) == 0 do draw_text_center(dl, "No files", Rect{tr.x, tr.y, tr.w, 60}, 12, th.text_muted)
 	}
@@ -1749,24 +1751,44 @@ fv_cmd_key :: proc(app: ^App_State, ev: Event) -> bool {
 	return false
 }
 
-// Opens what the tree row `i` points at (file) or toggles it (folder).
+fv_try_open_external_abs :: proc(path: string) -> bool {
+	if !file_opens_externally(path) do return false
+	info, err := os.stat(path, context.temp_allocator)
+	if err != nil || info.type != .Regular do return false
+	return file_open_external(path)
+}
+
 @(private = "file")
-fv_activate_row :: proc(i: int) {
+fv_try_open_external :: proc(rel: string) -> bool {
+	if !file_opens_externally(rel) do return false
+	return fv_try_open_external_abs(fv_abs_path(rel))
+}
+
+// Opens what the tree row `i` points at (file) or toggles it (folder).
+// Local HTML pages and videos open in the default app unless `force_editor` (Option-click).
+@(private = "file")
+fv_activate_row :: proc(i: int, force_editor := false) -> (opened_external: bool) {
 	v := &g_fv
 	x := v.idx
-	if x == nil do return
+	if x == nil do return false
 	if fv_filtering() {
-		if i >= 0 && i < len(v.matches) do fv_open(x.paths[v.matches[i]])
-		return
+		if i >= 0 && i < len(v.matches) {
+			rel := x.paths[v.matches[i]]
+			if !force_editor && fv_try_open_external(rel) do return true
+			fv_open(rel)
+		}
+		return false
 	}
-	if i < 0 || i >= len(v.rows) do return
+	if i < 0 || i >= len(v.rows) do return false
 	n := &x.tree.nodes[v.rows[i].node]
 	v.tree_cur = i
 	if n.entry < 0 {
 		fv_toggle_dir(n.path)
 	} else {
+		if !force_editor && fv_try_open_external(n.path) do return true
 		fv_open(n.path)
 	}
+	return false
 }
 
 @(private = "file")
@@ -1800,8 +1822,8 @@ fv_tree_key :: proc(ev: Event) -> bool {
 	case .Page_Down:
 		move(v.tree_cur + int(v.tree_r.h / FV_ROW_H))
 	case .Enter, .Space:
-		fv_activate_row(v.tree_cur)
-		if v.focus == .Filter && v.doc != nil && v.doc.kind == .Text do v.focus = .Editor
+		ext := fv_activate_row(v.tree_cur, (ev.mods & MOD_ALT) != 0)
+		if !ext && v.focus == .Filter && v.doc != nil && v.doc.kind == .Text do v.focus = .Editor
 	case .Right, .Left:
 		if filtering || v.tree_cur >= len(v.rows) do return false
 		row := v.rows[v.tree_cur]
@@ -1865,7 +1887,7 @@ fv_event :: proc(app: ^App_State, ev: Event, focused: bool) -> bool {
 			return true
 		}
 		if v.open_r.w > 0 && rect_contains(v.open_r, ev.x, ev.y) && v.doc != nil {
-			diri_os_open_url(strings.clone_to_cstring(strings.concatenate({"file://", v.doc.path}, context.temp_allocator), context.temp_allocator))
+			_ = file_open_external(v.doc.path)
 			return true
 		}
 		if v.path_r.w > 0 && rect_contains(v.path_r, ev.x, ev.y) && v.side_r.w == 0 {
@@ -1881,7 +1903,7 @@ fv_event :: proc(app: ^App_State, ev: Event, focused: bool) -> bool {
 			if !rect_contains(v.tree_r, ev.x, ev.y) do return true
 			i := int((ev.y - v.tree_r.y - 4 + v.tree_scroll.offset) / FV_ROW_H)
 			if v.focus != .Filter do v.focus = .Tree
-			fv_activate_row(i)
+			_ = fv_activate_row(i, (ev.mods & MOD_ALT) != 0)
 			if fv_filtering() do v.tree_cur = i
 			return true
 		}
