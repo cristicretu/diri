@@ -18,8 +18,10 @@ package diri
 import "core:encoding/json"
 import "core:strings"
 
-MAX_HOME_DRAFTS :: 33 // unsent texts kept at once, one per project (72 KB each, only touched when used)
+MAX_HOME_DRAFTS :: 33 // unsent texts kept at once, one per project (only touched when used)
 HOME_DRAFT_TEXT :: FIELD_CAP + 8192 // typed text plus quotes as markdown (composer_quotes.odin)
+HOME_DRAFT_MAX_ATTS :: 8
+HOME_DRAFT_ATT_CAP :: 1024
 
 Home_Draft :: struct {
 	used:       bool,
@@ -29,6 +31,9 @@ Home_Draft :: struct {
 	path_len:   int,
 	text_buf:   [HOME_DRAFT_TEXT]u8,
 	text_len:   int,
+	att_buf:    [HOME_DRAFT_MAX_ATTS][HOME_DRAFT_ATT_CAP]u8,
+	att_len:    [HOME_DRAFT_MAX_ATTS]int,
+	att_count:  int,
 	model_buf:  [96]u8,
 	model_len:  int,
 	worktree:   bool,
@@ -127,14 +132,37 @@ home_draft_remove :: proc(app: ^App_State, i: int) {
 
 // ── Composer <-> draft ──────────────────────────────────────────────────────
 
-// Copies the composer, model and checkout choice into draft `i` (only what changed).
+// Copies the composer, attachments, model and checkout choice into draft `i` (only what changed).
+// Inline image tokens are exported to "[Image N]" so raw PUA runes never leak into labels or JSON.
 @(private = "file")
 hd_store :: proc(app: ^App_State, i: int) {
 	d := &app.home_drafts.d[i]
-	txt := composer_quotes_compose(field_str(&app.composer_field)) // no copy without quotes
+	raw := field_str(&app.composer_field)
+	if inline_has_tok(raw) || len(app.composer_attachments) > 0 {
+		composer_inline_sync(app)
+		raw = field_str(&app.composer_field)
+	}
+	txt := composer_quotes_compose(composer_inline_export(app, raw)) // no copy without tokens or quotes
 	if len(txt) > HOME_DRAFT_TEXT do txt = txt[:HOME_DRAFT_TEXT]
 	if txt != hd_text(d) {
 		d.text_len = copy(d.text_buf[:], txt)
+		app.home_drafts.rev += 1
+	}
+	n_att := min(len(app.composer_attachments), HOME_DRAFT_MAX_ATTS)
+	att_changed := n_att != d.att_count
+	if !att_changed {
+		for k in 0 ..< n_att {
+			if app.composer_attachments[k] != string(d.att_buf[k][:d.att_len[k]]) {
+				att_changed = true
+				break
+			}
+		}
+	}
+	if att_changed {
+		d.att_count = n_att
+		for k in 0 ..< n_att {
+			ws_set(d.att_buf[k][:], &d.att_len[k], app.composer_attachments[k])
+		}
 		app.home_drafts.rev += 1
 	}
 	mid := model_selected_id()
@@ -155,13 +183,21 @@ hd_store :: proc(app: ^App_State, i: int) {
 	}
 }
 
-// Loads draft `i` into the composer, model picker and checkout pill.
+// Loads draft `i` into the composer, attachments, model picker and checkout pill.
 @(private = "file")
 hd_apply :: proc(app: ^App_State, i: int) {
 	d := &app.home_drafts.d[i]
-	field_clear(&app.composer_field)
-	if d.text_len > 0 do _ = field_append_text(&app.composer_field, hd_text(d), true)
-	composer_quotes_absorb(app)
+	if d.att_count > 0 || len(app.composer_attachments) > 0 {
+		atts: [HOME_DRAFT_MAX_ATTS]string
+		for k in 0 ..< d.att_count do atts[k] = string(d.att_buf[k][:d.att_len[k]])
+		composer_load_prompt(app, hd_text(d), atts[:d.att_count])
+		composer_quotes_absorb(app)
+		composer_inline_baseline(&app.composer_field)
+	} else {
+		field_clear(&app.composer_field)
+		if d.text_len > 0 do _ = field_append_text(&app.composer_field, hd_text(d), true)
+		composer_quotes_absorb(app)
+	}
 	if d.model_len > 0 do model_select_id(app, string(d.model_buf[:d.model_len]))
 	if p := hd_group_path(app, d.group); len(p) > 0 {
 		app.checkout.mode = d.worktree ? .New_Worktree : .Local
@@ -193,13 +229,13 @@ hd_rehome :: proc(app: ^App_State, i: int) {
 	g := app.new_chat_group
 	other := home_draft_find(app, g)
 	d := &app.home_drafts.d[i]
-	if other < 0 || app.home_drafts.d[other].text_len == 0 {
+	if other < 0 || (app.home_drafts.d[other].text_len == 0 && app.home_drafts.d[other].att_count == 0) {
 		if other >= 0 do home_draft_remove(app, other)
 		hd_set_group(app, d, g)
 		app.home_drafts.rev += 1
 		return
 	}
-	if d.text_len == 0 && app.composer_field.len == 0 do home_draft_remove(app, i)
+	if d.text_len == 0 && d.att_count == 0 && app.composer_field.len == 0 && len(app.composer_attachments) == 0 do home_draft_remove(app, i)
 	app.home_drafts.cur1 = other + 1
 	hd_apply(app, other)
 }
@@ -223,7 +259,7 @@ home_draft_frame_sync :: proc(app: ^App_State) {
 		d = &app.home_drafts.d[i]
 	}
 	if d.pending {
-		if app.composer_field.len == 0 do return // sent: keep showing what was sent until it lands
+		if app.composer_field.len == 0 && len(app.composer_attachments) == 0 do return // sent: keep showing what was sent until it lands
 		d.pending = false
 	}
 	hd_store(app, i)
@@ -232,7 +268,10 @@ home_draft_frame_sync :: proc(app: ^App_State) {
 // start_new_chat_home, before it changes anything: keep what the current draft holds.
 home_draft_stash :: proc(app: ^App_State) {
 	hd_reap(app)
-	defer composer_quotes_clear() // the caller clears the composer text next
+	defer {
+		composer_quotes_clear() // the caller clears the composer text next
+		composer_clear_attachments(app)
+	}
 	if !hd_on_home(app) do return
 	if i := hd_current(app); i >= 0 && !app.home_drafts.d[i].pending do hd_store(app, i)
 }
@@ -246,6 +285,7 @@ home_draft_leave :: proc(app: ^App_State) {
 	app.home_drafts.cur1 = 0
 	field_clear(&app.composer_field)
 	composer_quotes_clear()
+	composer_clear_attachments(app)
 }
 
 // start_new_chat_home, after new_chat_group is resolved: enter this project's single draft.
@@ -300,7 +340,7 @@ home_draft_select :: proc(app: ^App_State, i: int) {
 home_draft_discard :: proc(app: ^App_State, i: int) {
 	if i < 0 || i >= MAX_HOME_DRAFTS || !app.home_drafts.d[i].used do return
 	shown := home_draft_selected(app, i)
-	if len(strings.trim_space(hd_text(&app.home_drafts.d[i]))) > 0 {
+	if len(strings.trim_space(hd_text(&app.home_drafts.d[i]))) > 0 || app.home_drafts.d[i].att_count > 0 {
 		app.home_drafts.gone = app.home_drafts.d[i]
 		app.home_drafts.gone_c0 = app.undo_closed_count
 	}
@@ -308,6 +348,7 @@ home_draft_discard :: proc(app: ^App_State, i: int) {
 	if !shown do return
 	field_clear(&app.composer_field)
 	composer_quotes_clear()
+	composer_clear_attachments(app)
 	next := sbc_next(app, nil) // sidebar_close.odin
 	sbc_land(app, &next)
 }
@@ -321,10 +362,13 @@ home_draft_undo :: proc(app: ^App_State) -> bool {
 	h.gone.used = false
 	if !hd_resolve(app, &back) do return false
 	home_draft_stash(app)
-	if hd_on_home(app) do field_clear(&app.composer_field)
+	if hd_on_home(app) {
+		field_clear(&app.composer_field)
+		composer_clear_attachments(app)
+	}
 	h.cur1 = 0
 	i := home_draft_find(app, back.group)
-	if i >= 0 && h.d[i].text_len > 0 do return false
+	if i >= 0 && (h.d[i].text_len > 0 || h.d[i].att_count > 0) do return false
 	if i < 0 do i = hd_alloc(app, back.group)
 	if i < 0 do return false
 	back.pending = false
@@ -363,7 +407,7 @@ home_draft_emit_row :: proc(app: ^App_State, sg: ^Sidebar_Geom, grp: int, collap
 // Draft row label: the composer's first line, else "Untitled".
 home_draft_label :: proc(app: ^App_State, i: int) -> string {
 	d := &app.home_drafts.d[i]
-	s := strings.trim_space(user_bubble_body(hd_text(d))) // typed text, not its quotes
+	s := strings.trim_space(inline_runes_to_text(user_bubble_body(hd_text(d)))) // typed text, never raw PUA runes
 	if nl := strings.index_byte(s, '\n'); nl >= 0 do s = strings.trim_space(s[:nl])
 	return len(s) > 0 ? s : tr(app.locale, .Draft_Untitled)
 }
@@ -387,7 +431,7 @@ home_draft_draw_row :: proc(dl: ^Draw_List, sg: ^Sidebar_Geom, ri: int, app: ^Ap
 	logo_col := agent_logo_tint(lid, th)
 	logo_col[3] *= 0.45
 	draw_agent_logo(dl, lid, rr.x + 16, mid, 12.5, logo_col)
-	typed := d.text_len > 0
+	typed := d.text_len > 0 || d.att_count > 0
 	tcol := typed ? th.text : th.text_muted
 	slot_w: f32 = hov ? 36 : 14 + measure_text(tr(app.locale, .Draft_Label), sm.cap_pt - 1.0, .Regular) + 10
 	tx := rr.x + 32
@@ -433,6 +477,14 @@ home_draft_write_json :: proc(app: ^App_State, sb: ^strings.Builder) {
 		strings.write_string(sb, d.worktree ? `,"wt":true` : `,"wt":false`)
 		strings.write_string(sb, `,"branch":`)
 		json_write_str(sb, string(d.branch_buf[:d.branch_len]))
+		if d.att_count > 0 {
+			strings.write_string(sb, `,"attachments":[`)
+			for k in 0 ..< d.att_count {
+				if k > 0 do strings.write_byte(sb, ',')
+				json_write_str(sb, string(d.att_buf[k][:d.att_len[k]]))
+			}
+			strings.write_byte(sb, ']')
+		}
 		strings.write_byte(sb, '}')
 	}
 	if n > 0 do strings.write_byte(sb, ']')
@@ -464,5 +516,14 @@ home_draft_read_json :: proc(app: ^App_State, root: json.Object) {
 		ws_set(d.model_buf[:], &d.model_len, json_obj_str(o, "model", ""))
 		d.worktree = json_obj_bool(o, "wt", false)
 		ws_set(d.branch_buf[:], &d.branch_len, json_obj_str(o, "branch", ""))
+		if atts, aok := o["attachments"].(json.Array); aok {
+			for av in atts {
+				if d.att_count >= HOME_DRAFT_MAX_ATTS do break
+				if ap := json_val_str(av); len(ap) > 0 {
+					ws_set(d.att_buf[d.att_count][:], &d.att_len[d.att_count], ap)
+					d.att_count += 1
+				}
+			}
+		}
 	}
 }

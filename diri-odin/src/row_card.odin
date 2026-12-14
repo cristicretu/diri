@@ -495,7 +495,7 @@ rc_facts_for_draft :: proc(app: ^App_State, i: int) -> (f: Rc_Facts) {
 	f.branch = string(d.branch_buf[:d.branch_len])
 	f.new_worktree = d.worktree
 	// The rest of the draft after the line used as its title.
-	body := strings.trim_space(user_bubble_body(hd_text(d)))
+	body := strings.trim_space(inline_runes_to_text(user_bubble_body(hd_text(d))))
 	if nl := strings.index_byte(body, '\n'); nl >= 0 do f.preview = strings.trim_space(body[nl + 1:])
 	return
 }
@@ -562,7 +562,10 @@ rc_fingerprint :: proc(app: ^App_State, kind: Sidebar_Item_Kind, idx, split: int
 	case .Agent:
 		one(&h, app, idx)
 	case .Draft:
-		if idx >= 0 && idx < MAX_HOME_DRAFTS do mix(&h, u64(app.home_drafts.d[idx].text_len))
+		if idx >= 0 && idx < MAX_HOME_DRAFTS {
+			mix(&h, u64(app.home_drafts.d[idx].text_len))
+			mix(&h, u64(app.home_drafts.d[idx].att_count))
+		}
 	case .Search, .New_Chat:
 	}
 	mix(&h, u64(app.locale))

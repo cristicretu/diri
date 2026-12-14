@@ -3,17 +3,19 @@ package diri
 import "base:runtime"
 import "core:strings"
 
-// ── Inline images: a picture sits where it was put in the text ───────────────
+// ── Inline images: quiet numeric footnote anchors paired with numbered thumbnails ─
 //
-// An image pasted, dropped or picked while writing shows as a small thumbnail at the caret, in the
-// flow of the text, and the sent message keeps it there. The agent reads "[Image N]" at that spot,
-// with N the image's number in the attached files list (prompt_with_attachments).
+// An image pasted, dropped or picked while writing keeps one visual copy in the attachment strip
+// (or sent attachment row) with a corner index badge ("1", "2", ...), and places a compact numeric
+// footnote anchor in the flow of the text at the caret. Hovering either the anchor or its
+// thumbnail highlights both and dims siblings; clicking a sent anchor or thumbnail opens zoom.
+// The agent reads "[Image N]" at that spot, matching the Nth entry in [Attached files].
 //
-// In memory the thumbnail is one character: a private-use rune (U+10FE00 + key) that measure_text
-// gives a fixed advance and draw_text draws as the picture. Wrapping, caret x, hit-testing,
+// In memory the anchor is one character: a private-use rune (U+10FE00 + key) that measure_text
+// gives a constant advance and draw_text draws as the anchor chip. Wrapping, caret x, hit-testing,
 // selection, bubble sizing and drawing all go through measure_text / draw_text, so they share one
-// layout and the thumbnail counts in every width and height. The caret steps over it, Backspace
-// takes it, undo brings it back.
+// layout and renumbering never shifts line wraps. The caret steps over it, Backspace takes it,
+// undo brings it back.
 //
 // Keys 0x80..0xFF are the message box's: one per image, stable while the draft lives, so cut,
 // paste, undo and redo carry the image with its character (g_cinline). Keys 1..0x7F are a sent
@@ -26,7 +28,7 @@ import "core:strings"
 
 INLINE_TOK_BASE :: u32(0x10FE00) // Supplementary Private Use Area-B
 INLINE_TOK_COMPOSER :: 0x80
-INLINE_TOK_R :: f32(4.0)
+INLINE_TOK_R :: f32(5.0)
 ATT_REFS_V1 :: 1 // Store_Message.att_refs: "[Image N]" in the text is attachment N, shown in place
 
 inline_tok_bytes :: proc(key: int) -> [4]u8 {
@@ -53,22 +55,59 @@ inline_has_tok :: proc(s: string) -> bool {
 	return false
 }
 
-// About the text's line height, square.
-inline_tok_side :: proc(pt: f32) -> f32 {
+// Compact rounded footnote chip (~18pt tall x 20pt wide at 15pt text), constant across digits so
+// measure_text / draw_text share one width and renumbering never rewraps lines.
+inline_tok_h :: proc(pt: f32) -> f32 {
 	return f32(int(pt * 1.2 + 0.5))
 }
 
-// Advance: the square plus a hairline of room on each side, like a glyph's bearings.
-inline_tok_adv :: proc(pt: f32) -> f32 {
-	return inline_tok_side(pt) + 4.0
+inline_tok_w :: proc(pt: f32) -> f32 {
+	return inline_tok_h(pt) + 2.0
 }
 
-// The thumbnail of a token whose advance starts at x, on the line whose baseline is `baseline`:
-// centred on the line box (draw_text_centered_y puts the baseline pt * 0.35 under its middle).
+// Advance: the chip plus a hairline of room on each side, like a glyph's bearings.
+inline_tok_adv :: proc(pt: f32) -> f32 {
+	return inline_tok_w(pt) + 4.0
+}
+
+// The anchor chip whose advance starts at x, on the line whose baseline is `baseline`:
+// optically centred on the line box (draw_text_centered_y puts the baseline pt * 0.35 under its middle).
 inline_tok_rect :: proc(x, baseline, pt: f32) -> Rect {
-	s := inline_tok_side(pt)
+	w := inline_tok_w(pt)
+	h := inline_tok_h(pt)
 	snap :: proc(v: f32) -> f32 { return f32(int(v * 2.0 + 0.5)) * 0.5 }
-	return Rect{snap(x + 2.0), snap(baseline - pt * 0.35 - s * 0.5), s, s}
+	return Rect{snap(x + 2.0), snap(baseline - pt * 0.35 - h * 0.5), w, h}
+}
+
+// Format a small positive integer into `buf` without allocating.
+inline_digits :: proc(buf: []u8, n: int) -> string {
+	if n <= 0 || len(buf) == 0 do return ""
+	v := n
+	end := len(buf)
+	for v > 0 && end > 0 {
+		end -= 1
+		buf[end] = u8('0' + v % 10)
+		v /= 10
+	}
+	return string(buf[end:])
+}
+
+// Small top-left corner index badge ("1", "2", ...) over a numbered image thumbnail.
+inline_draw_thumb_badge :: proc(dl: ^Draw_List, thumb: Rect, idx: int, compact: bool, alpha: f32 = 1.0) {
+	if idx <= 0 do return
+	nb: [8]u8
+	lbl := inline_digits(nb[:], idx)
+	inset: f32 = compact ? 3.0 : 5.0
+	bh: f32 = compact ? 15.0 : 17.0
+	pt: f32 = compact ? 10.0 : 10.5
+	rad: f32 = compact ? 4.0 : 5.0
+	nw := measure_text(lbl, pt, .Semibold)
+	bw := max(bh, nw + 8.0)
+	br := Rect{thumb.x + inset, thumb.y + inset, bw, bh}
+	bg := Color{0.07, 0.07, 0.08, 0.84 * alpha}
+	fg := Color{0.96, 0.96, 0.97, alpha}
+	draw_rect(dl, br, bg, rad)
+	draw_text_centered_y(dl, lbl, br.x + (br.w - nw) * 0.5, br, pt, fg, .Semibold)
 }
 
 // measure_text for text holding tokens (platform.odin): the runs between them, plus their advances.
@@ -116,21 +155,93 @@ inline_draw :: proc(dl: ^Draw_List, text: string, x, baseline_y, size_pt: f32, c
 	return w
 }
 
+// ── Bidirectional hover linking for sent messages ────────────────────────────
+
+SENT_INLINE_MAX_HITS :: 64
+
+Sent_Inline_Hit :: struct {
+	r:       Rect,
+	msg_key: u64,
+	idx:     int, // 1-based attachment index
+}
+
+Sent_Inline_Hover :: struct {
+	cur:       [SENT_INLINE_MAX_HITS]Sent_Inline_Hit,
+	cur_n:     int,
+	prev:      [SENT_INLINE_MAX_HITS]Sent_Inline_Hit,
+	prev_n:    int,
+	hover_msg: u64, // zoom_key of the hovered sent message, or 0
+	hover_idx: int, // 1-based index of the hovered anchor or thumbnail, or 0
+}
+
+g_sinline: Sent_Inline_Hover
+
+// Once per frame before chat / split panes draw: last frame's sent anchors and thumbnails become
+// this frame's hover targets so both sides light up in the same frame.
+sent_inline_frame :: proc(mx, my: f32, blocked: bool) {
+	g_sinline.prev = g_sinline.cur
+	g_sinline.prev_n = g_sinline.cur_n
+	g_sinline.cur_n = 0
+	g_sinline.hover_msg = 0
+	g_sinline.hover_idx = 0
+	if blocked do return
+	for i := g_sinline.prev_n - 1; i >= 0; i -= 1 {
+		h := g_sinline.prev[i]
+		if rect_contains(h.r, mx, my) {
+			g_sinline.hover_msg = h.msg_key
+			g_sinline.hover_idx = h.idx
+			return
+		}
+	}
+}
+
+sent_inline_record :: proc(dl: ^Draw_List, r: Rect, msg_key: u64, idx: int) {
+	if msg_key == 0 || idx <= 0 || g_sinline.cur_n >= len(g_sinline.cur) do return
+	vis := r
+	if dl.clip.w < 0 || dl.clip.h < 0 {
+		return
+	} else if dl.clip.w > 0 && dl.clip.h > 0 {
+		vis = rect_intersect(r, dl.clip)
+		if vis.w <= 0 || vis.h <= 0 do return
+	}
+	g_sinline.cur[g_sinline.cur_n] = Sent_Inline_Hit{r = vis, msg_key = msg_key, idx = idx}
+	g_sinline.cur_n += 1
+}
+
+sent_inline_is_linked :: proc(msg_key: u64, idx: int) -> bool {
+	return msg_key != 0 && idx > 0 && g_sinline.hover_msg == msg_key && g_sinline.hover_idx == idx
+}
+
+sent_inline_is_dimmed :: proc(msg_key: u64, idx: int, placed_count: int) -> bool {
+	return placed_count > 1 && msg_key != 0 && g_sinline.hover_msg == msg_key && g_sinline.hover_idx > 0 && g_sinline.hover_idx != idx
+}
+
 // ── What a token shows ───────────────────────────────────────────────────────
 
 // Set around drawing a sent message: its attachments (for keys 1..0x7F), the zoom key of the
 // message (attachment_zoom.odin) and the theme's colours. Restore the returned value after.
 Inline_Ctx :: struct {
-	atts:      []string,
-	zoom_key:  u64,
-	themed:    bool,
-	fill:      Color,
-	border:    Color,
-	border_hi: Color, // ring of a token linked to the pointer
+	atts:       []string,
+	zoom_key:   u64,
+	themed:     bool,
+	fill:       Color, // default chip fill (th.hover_fill)
+	border:     Color, // default chip border (th.border)
+	num_col:    Color, // default numeral (th.text_secondary)
+	hi_fill:    Color, // linked/hovered chip fill (th.primary_bg)
+	hi_num_col: Color, // linked/hovered numeral (th.primary_fg)
 }
 
 inline_ctx_make :: proc(th: ^Theme, atts: []string = nil, zoom_key: u64 = 0) -> Inline_Ctx {
-	return Inline_Ctx{atts = atts, zoom_key = zoom_key, themed = true, fill = th.surfaces[2], border = th.border, border_hi = th.focus_ring}
+	return Inline_Ctx{
+		atts       = atts,
+		zoom_key   = zoom_key,
+		themed     = true,
+		fill       = th.hover_fill,
+		border     = th.border,
+		num_col    = th.text_secondary,
+		hi_fill    = th.primary_bg,
+		hi_num_col = th.primary_fg,
+	}
 }
 
 @(private = "file")
@@ -156,6 +267,11 @@ inline_tok_path :: proc(key: int) -> string {
 }
 
 @(private = "file")
+inline_scale_alpha :: proc(c: Color, a: f32) -> Color {
+	return Color{c[0], c[1], c[2], c[3] * a}
+}
+
+@(private = "file")
 inline_draw_token :: proc(dl: ^Draw_List, key: int, x, baseline, pt: f32, color: Color) {
 	r := inline_tok_rect(x, baseline, pt)
 	composer := key >= INLINE_TOK_COMPOSER
@@ -163,33 +279,67 @@ inline_draw_token :: proc(dl: ^Draw_List, key: int, x, baseline, pt: f32, color:
 		g_cinline.hits[g_cinline.hit_n] = Inline_Hit{r = r, key = key}
 		g_cinline.hit_n += 1
 	}
-	fill := Color{color[0], color[1], color[2], 0.08}
-	border := Color{color[0], color[1], color[2], 0.14}
-	if g_ictx.themed {
-		fill = g_ictx.fill
-		border = g_ictx.border
-	}
 	path := inline_tok_path(key)
-	draw_rect(dl, r, fill, INLINE_TOK_R)
-	lifted := false
-	if !composer && len(path) > 0 do lifted = zoom_thumb(dl, r, path, g_ictx.zoom_key | u64(0x40 + key), true, INLINE_TOK_R) // a click opens it (attachment_zoom.odin)
-	if !lifted && len(path) > 0 && len(path) < 1024 {
-		cbuf: [1024]u8
-		copy(cbuf[:], path)
-		cbuf[len(path)] = 0
-		iw, ih, u0, v0, u1, v1: f32
-		if diri_os_image_slot(cstring(&cbuf[0]), &iw, &ih, &u0, &v0, &u1, &v1) == 1 {
-			cu0, cv0, cu1, cv1 := cover_uv(iw, ih, u0, v0, u1, v1)
-			draw_image_rect(dl, r, cu0, cv0, cu1, cv1, INLINE_TOK_R, alpha = color[3])
+	// Sent inline anchors open attachment zoom on click and bidirectionally link with their
+	// thumbnail row only when the caller provided a non-zero zoom_key (never in canvas mini-cards
+	// or flying home-send bubbles).
+	if !composer && g_ictx.zoom_key != 0 {
+		sent_inline_record(dl, r, g_ictx.zoom_key, key)
+		if len(path) > 0 {
+			_ = zoom_thumb(dl, r, path, g_ictx.zoom_key | u64(0x40 + key), true, INLINE_TOK_R)
 		}
 	}
-	draw_rect(dl, r, Color{0, 0, 0, 0}, INLINE_TOK_R, border, 1.0)
-	if composer && g_ictx.themed && key == g_cinline.hover_key do draw_rect(dl, rect_inset(r, -2.0), Color{0, 0, 0, 0}, INLINE_TOK_R + 2.0, g_ictx.border_hi, 1.5)
+
+	num := composer ? (ci_att_index(&g_app, path) + 1) : key
+	linked := false
+	if g_ictx.themed {
+		linked = composer ? (key == g_cinline.hover_key) : sent_inline_is_linked(g_ictx.zoom_key, key)
+	}
+
+	a := color[3]
+	if linked {
+		draw_rect(dl, r, inline_scale_alpha(g_ictx.hi_fill, a), INLINE_TOK_R)
+	} else {
+		fill := g_ictx.themed ? g_ictx.fill : Color{color[0], color[1], color[2], 0.07}
+		border := g_ictx.themed ? g_ictx.border : Color{color[0], color[1], color[2], 0.12}
+		draw_rect(dl, r, inline_scale_alpha(fill, a), INLINE_TOK_R, inline_scale_alpha(border, a), 1.0)
+	}
+
+	if num > 0 {
+		nb: [8]u8
+		lbl := inline_digits(nb[:], num)
+		num_pt := max(9.5, pt * 0.77)
+		nw := measure_text(lbl, num_pt, .Semibold)
+		nx := r.x + (r.w - nw) * 0.5
+		ncol := linked ? g_ictx.hi_num_col : (g_ictx.themed ? g_ictx.num_col : Color{color[0], color[1], color[2], 0.72})
+		draw_text_centered_y(dl, lbl, nx, r, num_pt, inline_scale_alpha(ncol, a), .Semibold)
+	}
 }
 
 // ── Sent messages ────────────────────────────────────────────────────────────
 
-// The text a sent message is drawn from: "[Image N]" becomes attachment N's thumbnail when the
+// Bitmask of 0-based attachment indices (0..31) referenced as "[Image N]" in `text` and backed by
+// an image file in `atts`.
+inline_ref_mask :: proc(text: string, atts: []string) -> u32 {
+	if len(atts) == 0 || strings.index(text, "[Image ") < 0 do return 0
+	mask: u32 = 0
+	i := 0
+	for i < len(text) {
+		j := strings.index(text[i:], "[Image ")
+		if j < 0 do break
+		at := i + j
+		n, end := inline_ref_at(text, at)
+		if n >= 1 && n <= 32 && n < INLINE_TOK_COMPOSER && n <= len(atts) && att_is_image_path(atts[n - 1]) {
+			mask |= u32(1) << u32(n - 1)
+			i = end
+		} else {
+			i = at + 1
+		}
+	}
+	return mask
+}
+
+// The text a sent message is drawn from: "[Image N]" becomes attachment N's anchor when the
 // message was written with references and attachment N is an image. Anything else is unchanged.
 user_msg_display_text :: proc(m: ^Store_Message) -> string {
 	if m == nil do return ""

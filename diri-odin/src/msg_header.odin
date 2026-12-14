@@ -345,10 +345,19 @@ user_bubble_max_w :: #force_inline proc(col_w: f32) -> f32 {
 
 // Draws the attachment row with its top-right corner at (right_x, y). Returns the row rect.
 // zoom_key identifies the message for attachment_zoom.odin (the attachment's index is added).
-draw_user_attachments :: proc(dl: ^Draw_List, atts: []string, right_x, y, max_w: f32, th: ^Theme, zoom_key: u64 = 0) -> Rect {
+// ref_mask bits mark 0-based image attachments referenced inline by "[Image N]" (inline_images.odin):
+// those show a corner index badge ("1", "2", ...) and bidirectionally hover-link with the bubble.
+draw_user_attachments :: proc(dl: ^Draw_List, atts: []string, right_x, y, max_w: f32, th: ^Theme, zoom_key: u64 = 0, ref_mask: u32 = 0) -> Rect {
 	L := user_att_layout(atts, max_w)
 	if L.count == 0 do return {}
 	outline := th.dark ? Color{1, 1, 1, 0.10} : Color{0, 0, 0, 0.10}
+	placed_imgs := 0
+	if ref_mask != 0 {
+		for k in 0 ..< L.count {
+			it := L.items[k]
+			if it.is_img && it.idx < 32 && (ref_mask & (u32(1) << u32(it.idx))) != 0 do placed_imgs += 1
+		}
+	}
 	min_x := right_x
 	for k in 0 ..< L.count {
 		it := L.items[k]
@@ -356,21 +365,34 @@ draw_user_attachments :: proc(dl: ^Draw_List, atts: []string, right_x, y, max_w:
 		min_x = min(min_x, r.x)
 		p := atts[it.idx]
 		if it.is_img {
-			draw_rect(dl, r, th.surfaces[2], USER_THUMB_R)
+			placed := it.idx < 32 && (ref_mask & (u32(1) << u32(it.idx))) != 0
+			idx1 := it.idx + 1
+			if placed && zoom_key != 0 do sent_inline_record(dl, r, zoom_key, idx1)
+			linked := placed && zoom_key != 0 && sent_inline_is_linked(zoom_key, idx1)
+			dimmed := placed && zoom_key != 0 && sent_inline_is_dimmed(zoom_key, idx1, placed_imgs)
+			dr := r
+			if linked do dr.y -= 2.0
+			img_alpha: f32 = dimmed ? 0.48 : 1.0
+			draw_rect(dl, dr, th.surfaces[2], USER_THUMB_R)
 			cbuf: [1024]u8
-			lifted := zoom_thumb(dl, r, p, zoom_key | u64(it.idx), true, USER_THUMB_R) // attachment_zoom.odin: open, leaves its slot
+			lifted := zoom_thumb(dl, dr, p, zoom_key | u64(it.idx), true, USER_THUMB_R) // attachment_zoom.odin: open, leaves its slot
 			if !lifted && len(p) < len(cbuf) {
 				copy(cbuf[:], p)
 				cbuf[len(p)] = 0
 				iw, ih, u0, v0, u1, v1: f32
 				if diri_os_image_slot(cstring(&cbuf[0]), &iw, &ih, &u0, &v0, &u1, &v1) == 1 {
 					cu0, cv0, cu1, cv1 := cover_uv(iw, ih, u0, v0, u1, v1)
-					draw_image_rect(dl, r, cu0, cv0, cu1, cv1, USER_THUMB_R)
+					draw_image_rect(dl, dr, cu0, cv0, cu1, cv1, USER_THUMB_R, alpha = img_alpha)
 				} else {
-					draw_ui_icon(dl, .File_06, r.x + r.w * 0.5, r.y + r.h * 0.5, 16.0, th.text_muted)
+					ic := th.text_muted
+					ic[3] *= img_alpha
+					draw_ui_icon(dl, .File_06, dr.x + dr.w * 0.5, dr.y + dr.h * 0.5, 16.0, ic)
 				}
 			}
-			draw_rect(dl, r, Color{0, 0, 0, 0}, USER_THUMB_R, outline, 1.0)
+			bcol := linked ? th.border_strong : outline
+			draw_rect(dl, dr, Color{0, 0, 0, 0}, USER_THUMB_R, bcol, 1.0)
+			if linked do draw_rect(dl, rect_inset(dr, -2.0), Color{0, 0, 0, 0}, USER_THUMB_R + 2.0, th.focus_ring, 1.5)
+			if placed && !lifted do inline_draw_thumb_badge(dl, dr, idx1, false, dimmed ? 0.65 : 1.0)
 		} else {
 			draw_rect(dl, r, th.surfaces[2], 12.0, outline, 1.0)
 			draw_ui_icon(dl, .File_06, r.x + 15.0, r.y + r.h * 0.5, 12.5, th.text_muted)

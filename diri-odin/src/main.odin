@@ -1881,9 +1881,10 @@ composer_remove_attachment :: proc(app: ^App_State, idx: int) {
 
 composer_clear_attachments :: proc(app: ^App_State) {
 	if app == nil do return
+	had := len(app.composer_attachments) > 0
 	for p in app.composer_attachments do delete(p)
 	clear(&app.composer_attachments)
-	composer_inline_reset()
+	if app == &g_app || had do composer_inline_reset()
 }
 
 composer_attach_files_from_blob :: proc(app: ^App_State, blob: string) -> int {
@@ -3981,8 +3982,9 @@ measure_chat_messages :: proc(live: ^Store_Thread, from, to: int, col_w: f32, sm
 				cy += u_att_h + u_bub_h + USER_TURN_GAP
 				continue
 			}
+			u_att_h := user_att_block_h(m.attachments[:], min(col_w * 0.80, 420.0), len(strings.trim_space(m.text)) > 0)
 			_, u_bub_h, _, _ := split_user_bubble_size(user_msg_display_text(m), col_w, sm.body_pt) // msg_header.odin
-			cy += u_bub_h + 14.0
+			cy += u_att_h + u_bub_h + 14.0
 		} else {
 			r_live := live.running && mi == len(live.messages) - 1
 			if !in_split do cy += chat_reply_pre_h(m, reply_head_kind(live.messages[:], mi, live.model_id), len(m.steps) > 0) // msg_header.odin
@@ -6756,6 +6758,7 @@ app_frame :: proc "c" (
 	mx, my := g_app.mouse_x, g_app.mouse_y
 	overlay_covered := modal_above_overlays()
 	blocked := g_app.beh.overlay_count > 0 || overlay_covered
+	sent_inline_frame(mx, my, blocked) // inline_images.odin: hover link between sent anchors and thumbnails
 
 	// Fluid Hover: Sidebar (pinned OR peeked!) + Dia Split Hover Popover detection
 	sb_hit_r: Rect
@@ -7116,6 +7119,12 @@ app_frame :: proc "c" (
 						defer chat_height_cache_put(p_cache, mi, m_key, cy - m_y, cy - m_y)
 						defer if is_foc do chat_find_note_runs(mi, &g_app.words_wi, f_run0, f_seg0)
 						if m.from_user {
+							u_zoom := ZOOM_KEY_CHAT | u64(pi + 1) << 40 | u64(mi) << 8
+							u_ref_mask := m.att_refs >= ATT_REFS_V1 ? inline_ref_mask(m.text, m.attachments[:]) : 0
+							split_max_bw := min(p_col_w * 0.80, 420.0)
+							u_att_h := user_att_block_h(m.attachments[:], split_max_bw, len(strings.trim_space(m.text)) > 0)
+							_ = draw_user_attachments(&dl, m.attachments[:], p_col_x + p_col_w, cy, split_max_bw, &th, u_zoom, u_ref_mask)
+							cy += u_att_h
 							u_disp := user_msg_display_text(&m) // images in place (inline_images.odin)
 							bw, bh, wrap_w, text_dx := split_user_bubble_size(u_disp, p_col_w, sm.body_pt) // msg_header.odin
 							br := Rect{p_col_x + p_col_w - bw, cy, bw, bh}
@@ -7123,7 +7132,7 @@ app_frame :: proc "c" (
 							tx, ty := br.x + text_dx, br.y + SPLIT_BUBBLE_PAD_Y
 							uq_h := user_bubble_draw_quotes(&dl, m.text, tx, ty, wrap_w, &th, wi_ptr, sel_ptr) // composer_quotes.odin
 							u_clip := clip_push(&dl, br) // nothing draws outside the bubble
-							u_ictx := inline_ctx_set(inline_ctx_make(&th, m.attachments[:], ZOOM_KEY_CHAT | u64(pi + 1) << 40 | u64(mi) << 8))
+							u_ictx := inline_ctx_set(inline_ctx_make(&th, m.attachments[:], u_zoom))
 							_, u_txt_h := user_text_layout(&dl, user_bubble_body(u_disp), tx, ty + uq_h, wrap_w, sm.body_pt, SPLIT_BUBBLE_LH, th.text, &th, wi_ptr, sel_ptr) // bubble_text.odin
 							inline_ctx_restore(u_ictx)
 							side_caption_draw(&dl, m.text, tx, ty + uq_h + u_txt_h, wrap_w, sm.body_pt, &th) // side_panes.odin
@@ -7453,7 +7462,8 @@ app_frame :: proc "c" (
 							has_m := strings.index_byte(m.text, '@') >= 0
 							// Attachments: thumbnails + file chips in a row above the bubble (msg_header.odin)
 							att_h, u_bub_h, lh, used_w := chat_user_block_h(&m, col_w, sm.body_pt)
-							att_r := draw_user_attachments(&dl, m.attachments[:], col_x + col_w, cy, max_bw, &th, ZOOM_KEY_CHAT | u64(mi) << 8)
+							u_ref_mask := m.att_refs >= ATT_REFS_V1 ? inline_ref_mask(m.text, m.attachments[:]) : 0
+							att_r := draw_user_attachments(&dl, m.attachments[:], col_x + col_w, cy, max_bw, &th, ZOOM_KEY_CHAT | u64(mi) << 8, u_ref_mask)
 							cy += att_h
 							bw, text_dx := user_bubble_fit(used_w, 14.0, USER_BUBBLE_R, max_bw) // msg_header.odin
 							bh := u_bub_h

@@ -1081,6 +1081,31 @@ draw_ff_input_message :: proc(
 		att_offset += COMPOSER_ATT_STRIP_H
 		max_x := box.x + box.w - 14.0
 		vis_cnt := min(len(attachments), 8)
+		is_comp := field == &g_app.composer_field
+		// Pre-pass: count placed image thumbnails and pick up strip hover before drawing so
+		// sibling dimming and highlight are in sync on the same frame.
+		placed_imgs := 0
+		if is_comp {
+			pax := ax
+			for ai in 0 ..< vis_cnt {
+				p := attachments[ai]
+				base := p
+				if sl := strings.last_index_byte(p, '/'); sl >= 0 && sl + 1 < len(p) do base = p[sl + 1:]
+				is_img := attachment_is_image(p)
+				pw: f32 = is_img ? 44.0 : clamp(measure_text(base, 11.5, .Regular) + 46.0, 72.0, 168.0)
+				if pax + pw > max_x do break
+				if is_img {
+					if ikey := composer_inline_key_for(p); ikey >= 0 {
+						placed_imgs += 1
+						if !blocked && rect_contains(Rect{pax, ay, pw, 36.0}, mx, my) {
+							g_cinline.hover_key = ikey
+						}
+					}
+				}
+				pax += pw + 8.0
+			}
+		}
+		any_linked := is_comp && g_cinline.hover_key >= INLINE_TOK_COMPOSER && placed_imgs > 1
 		for ai in 0 ..< vis_cnt {
 			p := attachments[ai]
 			base := p
@@ -1088,14 +1113,16 @@ draw_ff_input_message :: proc(
 				base = p[sl + 1:]
 			}
 			is_img := attachment_is_image(p)
-			pill_w: f32 = is_img ? 40.0 : clamp(measure_text(base, 11.5, .Regular) + 46.0, 72.0, 168.0)
+			pill_w: f32 = is_img ? 44.0 : clamp(measure_text(base, 11.5, .Regular) + 46.0, 72.0, 168.0)
 			if ax + pill_w > max_x do break
 			pr := Rect{ax, ay, pill_w, 36.0}
 			// An image with a place in the text lights up with it: pointer on either one.
-			ikey := field == &g_app.composer_field && is_img ? composer_inline_key_for(p) : -1
-			if ikey >= 0 && !blocked && rect_contains(pr, mx, my) do g_cinline.hover_key = ikey
+			ikey := is_comp && is_img ? composer_inline_key_for(p) : -1
 			linked := ikey >= 0 && ikey == g_cinline.hover_key
-			draw_rect(dl, pr, th.surfaces[1], 10.0, th.border, 1.0)
+			dimmed := any_linked && !linked && ikey >= 0
+			if linked do pr.y -= 1.5
+			bcol := linked ? th.border_strong : th.border
+			draw_rect(dl, pr, th.surfaces[1], 10.0, bcol, 1.0)
 			if linked do draw_rect(dl, rect_inset(pr, -2.0), Color{0, 0, 0, 0}, 12.0, th.focus_ring, 1.5)
 
 			// Remove 'x' badge
@@ -1106,13 +1133,21 @@ draw_ff_input_message :: proc(
 				iw, ih, u0, v0, u1, v1: f32
 				cp := strings.clone_to_cstring(p, context.temp_allocator)
 				st := diri_os_image_slot(cp, &iw, &ih, &u0, &v0, &u1, &v1)
-				if field == &g_app.composer_field && zoom_thumb(dl, ir, p, ZOOM_KEY_COMPOSER | u64(ai), true, 9.0, rem_r) {
+				lifted := is_comp && zoom_thumb(dl, ir, p, ZOOM_KEY_COMPOSER | u64(ai), true, 9.0, rem_r)
+				img_alpha: f32 = dimmed ? 0.48 : 1.0
+				if lifted {
 					// attachment_zoom.odin: open full-window; its slot stays empty
 				} else if st == 1 {
 					cu0, cv0, cu1, cv1 := zoom_cover_uv_for(ir, iw, ih, u0, v0, u1, v1) // fill, not stretch
-					draw_image_rect(dl, ir, cu0, cv0, cu1, cv1, 9.0)
+					draw_image_rect(dl, ir, cu0, cv0, cu1, cv1, 9.0, alpha = img_alpha)
 				} else {
-					draw_ui_icon(dl, .File_06, pr.x + pr.w * 0.5, pr.y + pr.h * 0.5, 13.0, th.text_muted)
+					ic := th.text_muted
+					ic[3] *= img_alpha
+					draw_ui_icon(dl, .File_06, pr.x + pr.w * 0.5, pr.y + pr.h * 0.5, 13.0, ic)
+				}
+				// Corner index badge matching the inline numeric anchor in the text.
+				if ikey >= 0 && !lifted {
+					inline_draw_thumb_badge(dl, pr, ai + 1, true, dimmed ? 0.65 : 1.0)
 				}
 			} else {
 				draw_ui_icon(dl, .File_06, pr.x + 14.0, pr.y + 18.0, 12.5, th.text_muted)

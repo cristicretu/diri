@@ -185,7 +185,7 @@ test_inline_images_render :: proc(t: ^testing.T) {
 		toggle_dark_mode(&g_app)
 	}
 
-	// Pointer on a strip thumbnail: its token lights up.
+	// Pointer on a strip thumbnail: its token lights up and its sibling dims.
 	ii_reset_composer()
 	g_app.beh.focused_id = ID_COMPOSER_INPUT
 	ii_type("For example the header here ")
@@ -197,13 +197,17 @@ test_inline_images_render :: proc(t: ^testing.T) {
 	if g_app.composer_att_hit.count == 2 {
 		rr := g_app.composer_att_hit.remove_rects[0]
 		g_ii.mx, g_ii.my = rr.x - 14, rr.y + 24 // the first thumbnail, clear of its ×
-		ii_settle()
-		testing.expect(t, g_cinline.hover_key >= INLINE_TOK_COMPOSER, "hovering a strip thumbnail links it")
-		ii_shot("composer-hover-strip-dark")
+		for theme in ([2]string{"dark", "light"}) {
+			if theme == "light" do toggle_dark_mode(&g_app)
+			ii_settle()
+			testing.expect(t, g_cinline.hover_key >= INLINE_TOK_COMPOSER, "hovering a strip thumbnail links it")
+			ii_shot(fmt.tprintf("composer-hover-strip-%s", theme))
+		}
+		toggle_dark_mode(&g_app) // back to dark
 		g_ii.mx, g_ii.my = II_W * 0.5, 80
 	}
 
-	// The sent message: images where they were, in the chat.
+	// The sent message: numbered thumbnails above + quiet inline anchors in the bubble.
 	ii_reset_composer()
 	ii_settle()
 	ii_shot("sent-dark")
@@ -212,7 +216,26 @@ test_inline_images_render :: proc(t: ^testing.T) {
 	ii_shot("sent-light")
 	toggle_dark_mode(&g_app)
 
+	// Bidirectional hover linking on the sent message: hovering anchor 2 highlights thumbnail 2
+	// and dims thumbnail 1.
+	testing.expect(t, g_sinline.prev_n >= 4, "sent thumbnails and inline anchors recorded for hover linking")
+	if g_sinline.prev_n >= 4 {
+		// Find the second inline anchor (drawn after the two thumbnails).
+		anc := g_sinline.prev[g_sinline.prev_n - 1].r
+		for theme in ([2]string{"dark", "light"}) {
+			if theme == "light" do toggle_dark_mode(&g_app)
+			g_ii.mx, g_ii.my = anc.x + anc.w * 0.5, anc.y + anc.h * 0.5
+			ii_settle()
+			testing.expect_value(t, g_sinline.hover_idx, 2)
+			ii_shot(fmt.tprintf("sent-hover-%s", theme))
+		}
+		toggle_dark_mode(&g_app)
+		g_ii.mx, g_ii.my = II_W * 0.5, 80
+		ii_settle()
+	}
+
 	// The same message in a split pane.
+	g_ii.mx, g_ii.my = 10, 10 // keep pointer off the split thumbnails for a clean resting shot
 	layout_restore_from_bytes(&g_app, transmute([]u8)string(`{"version":1,"splits":[{"focused":1,"panes":[{"k":"chat","id":"t-inline"},{"k":"chat","id":"t-other"}],"tree":{"d":"row","r":0.5,"a":{"p":0},"b":{"p":1}}}]}`))
 	defer g_app.splits = {}
 	ii_settle(30)
@@ -893,4 +916,227 @@ test_inline_removal_keeps_single_spaces :: proc(t: ^testing.T) {
 			testing.expectf(t, composer_inline_export(&g_app, field_str(f)) == d.after, "%s: redo", tag)
 		}
 	}
+}
+
+// ── Review bug-fix regressions & Variant C sent hover linking ────────────────
+
+@(test)
+test_inline_home_draft_round_trip :: proc(t: ^testing.T) {
+	sync.mutex_lock(&g_dterm_test_mu)
+	defer sync.mutex_unlock(&g_dterm_test_mu)
+	defer free_all(context.temp_allocator)
+	context.allocator = runtime.default_allocator()
+
+	dir, derr := os.make_directory_temp("", "diri-inline-hd-*", context.temp_allocator)
+	if derr != nil do return
+	defer os.remove_all(dir)
+	a, b, notes := ii_files(t, dir)
+
+	app := new(App_State)
+	defer {
+		composer_clear_attachments(app)
+		delete(app.composer_attachments)
+		free(app)
+	}
+	app.locale = .EN
+	app.group_count = 2
+	for g in 0 ..< 2 {
+		app.groups[g] = Sidebar_Group{name_len = 1, path_len = 2}
+		app.groups[g].name_buf[0] = u8('A' + g)
+		copy(app.groups[g].path_buf[:], g == 0 ? "/a" : "/b")
+	}
+	app.agent_count = 2
+	for i in 0 ..< 2 {
+		app.agents[i] = Agent_Thread{group = i, id_len = 2, title_len = 2, term_slot = -1, browser_slot = -1, note_slot = -1, sort_ts = 100 - i64(i)}
+		app.agents[i].id_buf[0] = 't'
+		app.agents[i].id_buf[1] = u8('0' + i)
+		app.agents[i].title_buf[0] = 's'
+		app.agents[i].title_buf[1] = u8('0' + i)
+	}
+	app.notes_hydrated = true
+	app.active_agent = 0
+	app.prev_active_agent = -1
+	app.split_vis.resizing_div = -1
+	ws_set(app.launchers.mru_ids[0][:], &app.launchers.mru_lens[0], "gui:chat")
+	app.launchers.mru_count = 1
+
+	// Start Home draft on project A with two inline images + a plain file attachment.
+	start_new_chat_home(app, 0)
+	_ = field_append_text(&app.composer_field, "compare ", true)
+	testing.expect(t, composer_add_attachment(app, a))
+	_ = field_append_text(&app.composer_field, " with ", true)
+	testing.expect(t, composer_add_attachment(app, b))
+	testing.expect(t, composer_add_attachment(app, notes))
+	_ = field_append_text(&app.composer_field, "\nsecond line with ", true)
+	home_draft_frame_sync(app)
+
+	di := home_draft_find(app, 0)
+	testing.expect(t, di >= 0)
+	lbl := home_draft_label(app, di)
+	testing.expect(t, !inline_has_tok(lbl), "home_draft_label must never leak raw PUA tokens")
+	testing.expect_value(t, lbl, "compare [Image 1] with [Image 2]")
+
+	facts := rc_facts_for_draft(app, di)
+	testing.expect(t, !inline_has_tok(facts.title), "row_card draft title must never leak PUA tokens")
+	testing.expect(t, !inline_has_tok(facts.preview), "row_card draft preview must never leak PUA tokens")
+	testing.expect_value(t, facts.title, "compare [Image 1] with [Image 2]")
+	testing.expect_value(t, facts.preview, "second line with")
+
+	// Switch away to a session: composer text and attachments leave the session composer.
+	select_agent(app, 1)
+	testing.expect_value(t, app.composer_field.len, 0)
+	testing.expect_value(t, len(app.composer_attachments), 0)
+
+	// Switch to project B's brand-new draft: must NOT inherit project A's images.
+	start_new_chat_home(app, 1)
+	testing.expect_value(t, app.composer_field.len, 0)
+	testing.expect_value(t, len(app.composer_attachments), 0)
+
+	// Switch back to project A's draft: inline tokens and all attachments round-trip cleanly.
+	start_new_chat_home(app, 0)
+	composer_inline_sync(app)
+	testing.expect_value(t, len(app.composer_attachments), 3)
+	testing.expect_value(t, app.composer_attachments[0], a)
+	testing.expect_value(t, app.composer_attachments[1], b)
+	testing.expect_value(t, app.composer_attachments[2], notes)
+	testing.expect(t, inline_has_tok(field_str(&app.composer_field)), "inline anchors restored as tokens")
+	testing.expect_value(t, composer_inline_export(app, field_str(&app.composer_field)), "compare [Image 1] with [Image 2]\nsecond line with ")
+
+	// JSON persistence round-trip preserves attachments and exported text (no PUA bytes).
+	sb := strings.builder_make(context.temp_allocator)
+	strings.write_byte(&sb, '{')
+	strings.write_string(&sb, `"version":1`)
+	home_draft_write_json(app, &sb)
+	strings.write_byte(&sb, '}')
+	raw_json := strings.to_string(sb)
+	testing.expect(t, !inline_has_tok(raw_json), "layout.json draft must never write raw PUA tokens")
+	parsed, perr := json.parse(transmute([]u8)raw_json, allocator = context.temp_allocator)
+	testing.expect(t, perr == .None)
+	if root, ok := parsed.(json.Object); ok {
+		app.home_drafts = {}
+		home_draft_read_json(app, root)
+		di2 := home_draft_find(app, 0)
+		testing.expect(t, di2 >= 0)
+		testing.expect_value(t, app.home_drafts.d[di2].att_count, 3)
+		testing.expect_value(t, home_draft_label(app, di2), "compare [Image 1] with [Image 2]")
+	}
+}
+
+@(test)
+test_inline_selection_toolbar_exports_refs :: proc(t: ^testing.T) {
+	sync.mutex_lock(&g_dterm_test_mu)
+	defer sync.mutex_unlock(&g_dterm_test_mu)
+	defer free_all(context.temp_allocator)
+	context.allocator = runtime.default_allocator()
+
+	app := new(App_State)
+	defer free(app)
+	composer_quotes_clear()
+	defer composer_quotes_clear()
+
+	th := theme_dark()
+	m := Store_Message{from_user = true, att_refs = ATT_REFS_V1, text = "check [Image 1] please"}
+	append(&m.attachments, "/tmp/shot.png")
+	defer delete(m.attachments)
+	disp := user_msg_display_text(&m)
+	testing.expect(t, inline_has_tok(disp))
+
+	quads := make([]Quad, 256, context.temp_allocator)
+	dl := Draw_List{quads = raw_data(quads), cap = i32(len(quads))}
+	ictx := inline_ctx_set(inline_ctx_make(&th, m.attachments[:], ZOOM_KEY_CHAT | u64(1) << 8))
+	_, _ = user_text_layout(&dl, disp, 10, 10, 400, 14, 20, th.text, &th, &app.words_wi, &app.words_sel)
+	inline_ctx_restore(ictx)
+	testing.expect(t, app.words_wi.run_count > 0)
+
+	// Select across the entire line containing the inline anchor token.
+	app.words_sel = Words_Selection{active = true, ax = 0, ay = 10, fx = 500, fy = 28}
+	raw_sel := words_extract_selected_text(&app.words_wi, &app.words_sel, context.temp_allocator)
+	testing.expect(t, inline_has_tok(raw_sel), "selection spans the PUA token")
+
+	// Floating selection toolbar Quote must convert PUA runes to "[Image 1]".
+	msg_actions_run(app, .Sel_Quote, -1)
+	quoted := composer_quotes_compose("")
+	testing.expect(t, !inline_has_tok(quoted), "Sel_Quote must never leak raw PUA runes")
+	testing.expect(t, strings.contains(quoted, "[Image 1]"), "Sel_Quote exports [Image 1]")
+
+	// Floating selection toolbar Copy must also convert PUA runes to "[Image 1]".
+	app.words_sel = Words_Selection{active = true, ax = 0, ay = 10, fx = 500, fy = 28}
+	msg_actions_run(app, .Sel_Copy, -1)
+	cbuf: [256]u8
+	cn := int(diri_os_clipboard_get(raw_data(cbuf[:]), i32(len(cbuf))))
+	if cn > 0 {
+		copied := string(cbuf[:cn])
+		testing.expect(t, !inline_has_tok(copied), "Sel_Copy must never leak raw PUA runes")
+		testing.expect(t, strings.contains(copied, "[Image 1]"), "Sel_Copy exports [Image 1]")
+	}
+}
+
+@(test)
+test_inline_zoom_guard_skips_zero_key :: proc(t: ^testing.T) {
+	sync.mutex_lock(&g_dterm_test_mu)
+	defer sync.mutex_unlock(&g_dterm_test_mu)
+	defer free_all(context.temp_allocator)
+
+	th := theme_dark()
+	atts := make([]string, 1, context.temp_allocator)
+	atts[0] = "/tmp/example.png"
+	tok_text := fmt.tprintf("look %s here", ii_tok(1))
+	quads := make([]Quad, 256, context.temp_allocator)
+	dl := Draw_List{quads = raw_data(quads), cap = i32(len(quads))}
+
+	// zoom_key == 0 (canvas mini-cards, flying home-send bubble): never register zoom hitboxes or sent hover hits.
+	g_zoom.cur_n = 0
+	g_sinline.cur_n = 0
+	ctx0 := inline_ctx_set(inline_ctx_make(&th, atts[:], 0))
+	_ = draw_text(&dl, tok_text, 20, 40, 14.5, th.text, .Regular)
+	inline_ctx_restore(ctx0)
+	testing.expect_value(t, g_zoom.cur_n, 0)
+	testing.expect_value(t, g_sinline.cur_n, 0)
+
+	// Non-zero zoom_key (real chat / split pane): registers both zoom hitbox and sent hover target.
+	msg_key := ZOOM_KEY_CHAT | u64(3) << 8
+	ctx1 := inline_ctx_set(inline_ctx_make(&th, atts[:], msg_key))
+	_ = draw_text(&dl, tok_text, 20, 40, 14.5, th.text, .Regular)
+	inline_ctx_restore(ctx1)
+	testing.expect_value(t, g_zoom.cur_n, 1)
+	testing.expect_value(t, g_sinline.cur_n, 1)
+	testing.expect_value(t, g_zoom.cur[0].key, msg_key | u64(0x41))
+	g_zoom.cur_n = 0
+	g_sinline.cur_n = 0
+}
+
+@(test)
+test_inline_sent_hover_linking_and_ref_mask :: proc(t: ^testing.T) {
+	sync.mutex_lock(&g_dterm_test_mu)
+	defer sync.mutex_unlock(&g_dterm_test_mu)
+
+	atts := [3]string{"/a.png", "/b.jpg", "/notes.md"}
+	// Only placed images set bits; files and unreferenced images stay 0.
+	testing.expect_value(t, inline_ref_mask("plain text", atts[:]), u32(0))
+	testing.expect_value(t, inline_ref_mask("see [Image 1] and [Image 3]", atts[:]), u32(1))
+	testing.expect_value(t, inline_ref_mask("see [Image 2] then [Image 1]", atts[:]), u32(3))
+
+	// Bidirectional hover state across two messages: hovering msg A's anchor 2 links A:2, dims A:1, leaves B alone.
+	g_sinline = {}
+	dl := Draw_List{}
+	msg_a := ZOOM_KEY_CHAT | u64(1) << 8
+	msg_b := ZOOM_KEY_CHAT | u64(2) << 8
+	sent_inline_record(&dl, Rect{10, 10, 64, 64}, msg_a, 1)
+	sent_inline_record(&dl, Rect{82, 10, 64, 64}, msg_a, 2)
+	sent_inline_record(&dl, Rect{10, 120, 20, 18}, msg_a, 2)
+	sent_inline_record(&dl, Rect{10, 200, 64, 64}, msg_b, 1)
+
+	sent_inline_frame(20, 129, false) // over msg A's inline anchor 2
+	testing.expect(t, sent_inline_is_linked(msg_a, 2))
+	testing.expect(t, !sent_inline_is_linked(msg_a, 1))
+	testing.expect(t, sent_inline_is_dimmed(msg_a, 1, 2))
+	testing.expect(t, !sent_inline_is_dimmed(msg_a, 2, 2))
+	testing.expect(t, !sent_inline_is_linked(msg_b, 1))
+	testing.expect(t, !sent_inline_is_dimmed(msg_b, 1, 2))
+
+	// Blocked overlays clear hover linking.
+	sent_inline_record(&dl, Rect{10, 120, 20, 18}, msg_a, 2)
+	sent_inline_frame(20, 129, true)
+	testing.expect(t, !sent_inline_is_linked(msg_a, 2))
+	g_sinline = {}
 }
