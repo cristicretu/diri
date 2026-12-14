@@ -1717,6 +1717,11 @@ void    cua_hal_overlay_run_main_loop(void) {}
 void    cua_hal_overlay_quit_main_loop(void) {}
 bool    cua_hal_overlay_loop_running(void) { return false; }
 void    cua_hal_cursor_overlay(const CuaCursorOverlayEvent *ev) { (void)ev; }
+int32_t cua_hal_overlay_confirm_pill(uint32_t slot, uint32_t wid, float nx, float ny, float tx, float ty, float tw, float th, uint32_t rgba, const char *lbl, int32_t to_ms) {
+    (void)slot; (void)wid; (void)nx; (void)ny; (void)tx; (void)ty; (void)tw; (void)th; (void)rgba; (void)lbl; (void)to_ms;
+    return -1;
+}
+bool    cua_hal_overlay_render_confirm_png(const char *path, bool dark) { (void)path; (void)dark; return false; }
 int32_t cua_hal_overlay_window_count(void) { return 0; }
 int32_t cua_hal_overlay_describe_lane(uint32_t slot, char *out, int32_t cap) { (void)slot; copy_str(out, cap, ""); return 0; }
 bool    cua_hal_overlay_render_png(const char *path, bool dark, int32_t lanes, const uint32_t *rgba, const char *const *labels) {

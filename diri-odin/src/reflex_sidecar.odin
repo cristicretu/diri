@@ -25,7 +25,7 @@ import "core:time"
 // ═════════════════════════════════════════════════════════════════════════════
 
 REFLEX_BINARY_NAME         :: "diri-reflex"
-REFLEX_TESTED_VERSION      :: "0.2.0"
+REFLEX_TESTED_VERSION      :: "0.3.0"
 REFLEX_TEAM_ID             :: CUA_DRIVER_TEAM_ID // "A56RVNJ69X"
 REFLEX_SOCKET_NAME         :: "reflex.sock"
 REFLEX_MODEL_REL_DIR       :: "models/ane-grounder"
@@ -35,12 +35,12 @@ REFLEX_IDLE_UNLOAD_S       :: "300"
 // Pinned GitHub Releases ($0 forever) URLs & SHA-256 checksums for the signed &
 // notarized macOS Apple Silicon binary and W8A16 INT8 (vision + text) model pack.
 // Overridable via `DIRI_REFLEX_*` env vars for staging/local verification.
-REFLEX_ARCHIVE_URL         :: "https://github.com/cristicretu/diri-reflex-releases/releases/download/v0.2.0/diri-reflex-0.2.0-darwin-arm64.tar.gz"
-REFLEX_ARCHIVE_SHA256      :: "2765ad668d34ef9fb8857d03122dde220eb510272b327fc7878a8fc5867f742e"
-REFLEX_ARCHIVE_BYTES       :: i64(79_048)
-REFLEX_MODEL_URL           :: "https://github.com/cristicretu/diri-reflex-releases/releases/download/v0.2.0/diri-reflex-models-w8a16-v0.2.0.tar.gz"
-REFLEX_MODEL_SHA256        :: "159f3820fb143abf3c00028de7155b4556a51efd5a6ab9debf0ff1a95ff48b39"
-REFLEX_MODEL_BYTES         :: i64(183_158_906)
+REFLEX_ARCHIVE_URL         :: "https://github.com/cristicretu/diri-reflex-releases/releases/download/v0.3.0/diri-reflex-0.3.0-darwin-arm64.tar.gz"
+REFLEX_ARCHIVE_SHA256      :: "18baab437cffba701ca69e0936d975db0d178e4089e3f5bdca9bcf29736ee9cf"
+REFLEX_ARCHIVE_BYTES       :: i64(109_154)
+REFLEX_MODEL_URL           :: "https://github.com/cristicretu/diri-reflex-releases/releases/download/v0.3.0/diri-reflex-models-w8a16-v0.3.0.tar.gz"
+REFLEX_MODEL_SHA256        :: "4384b58bca7388f935e4797d691ae77fbb5b2a2e8d45bc04f67e02191af3f9ce"
+REFLEX_MODEL_BYTES         :: i64(183_159_031)
 
 @(private = "file")
 g_reflex_live_pct: i32 = 0
@@ -822,6 +822,39 @@ reflex_rpc_call :: proc(
 	if len(path) == 0 do return "", false
 	req := reflex_rpc_format_request(1, method, params_json, context.temp_allocator)
 	return reflex_rpc_exchange_unix(path, req, allocator)
+}
+
+@(private = "file")
+reflex_abort_rpc_worker :: proc(sock_path: string) {
+	defer delete(sock_path)
+	resp, _ := reflex_rpc_call("reflex.abort", `{"window_id":0}`, sock_path, context.temp_allocator)
+	_ = resp
+}
+
+// Signals an immediate mid-flight steering/stop abort to both any running `diri-cua`
+// batch (via atomic stamp file, checked in <1 µs between every step) and any live
+// `diri-reflex` sidecar session (via non-blocking `reflex.abort`, <1 ms wakeup).
+// Safe and zero-overhead on all platforms and when `diri-reflex` is not installed.
+reflex_sidecar_abort_for_thread :: proc(thread_id := "") {
+	base := diri_data_dir(context.temp_allocator)
+	if len(base) == 0 do return
+
+	stamp := fmt.tprintf("%d\n", time.to_unix_nanoseconds(time.now()))
+	global_path := fmt.tprintf("%s/cua-abort", base)
+	_ = os.write_entire_file(global_path, transmute([]u8)stamp)
+
+	tid := strings.trim_space(thread_id)
+	if len(tid) > 0 && !strings.contains_any(tid, "/\\..") {
+		tpath := fmt.tprintf("%s/cua-abort-%s", base, tid)
+		_ = os.write_entire_file(tpath, transmute([]u8)stamp)
+	}
+
+	when ODIN_OS == .Darwin && ODIN_ARCH == .arm64 {
+		sock := fmt.tprintf("%s/%s", base, REFLEX_SOCKET_NAME)
+		if os.exists(sock) {
+			_ = thread.create_and_start_with_poly_data(strings.clone(sock), reflex_abort_rpc_worker, self_cleanup = true)
+		}
+	}
 }
 
 reflex_sidecar_status_text :: proc(s: ^Reflex_Sidecar_State, buf: []u8) -> string {
