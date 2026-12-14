@@ -139,3 +139,10 @@ test_agy_print_mode_denial_is_visible :: proc(t: ^testing.T) {
 	ev3, _ := parse_provider_stream_line(.Gemini, result)
 	testing.expect_value(t, ev3.error_text, "Gemini wasn't allowed to use this tool.")
 }
+
+// Match agy's two model error formats, never an arbitrary 404 in tool output.
+gemini_model_missing :: proc(msg: string) -> bool {
+	detail := strings.trim_prefix(msg, "generating and executing: ")
+	return detail == "NOT_FOUND (code 404): Requested entity was not found." ||
+	       strings.has_prefix(detail, "Error 404, Message: Requested entity was not found., Status: NOT_FOUND")
+}

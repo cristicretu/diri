@@ -4001,7 +4001,7 @@ measure_chat_content_height :: proc(
 				}
 			}
 		}
-		if !in_split && len(live.last_error) > 0 do cy += 44.0
+		if !in_split && len(live.last_error) > 0 && !gemini_failed_404(live) do cy += 44.0
 		if !in_split do cy += limit_banner_h(live) // usage_limit.odin
 	} else if a != nil {
 		for mi in 0 ..< a.msg_count {
@@ -4405,6 +4405,8 @@ app_frame :: proc "c" (
 		chat_above_pad += ask_dock_pad(&g_app, comp_r.w) // ask_ui.odin
 		if active_si < 0 do chat_above_pad += sub_dock_pad(active_live) // subagent_dock.odin
 	}
+	model_notice := gemini_banner(active_live, comp_r, chat_above_pad, g_app.locale)
+	chat_above_pad += model_notice.pad
 	chat_vp := Rect{sheet.x, sheet.y + hdr_h + 1, sheet.w, max(0, comp_r.y - chat_above_pad - (sheet.y + hdr_h + 1) - 12)}
 	term_vp := Rect{sheet.x, sheet.y + hdr_h + 1, sheet.w, max(0, sheet.h - hdr_h - 1)}
 	if active_si >= 0 {
@@ -6182,7 +6184,7 @@ app_frame :: proc "c" (
 					_ = composer_attach_files_from_blob(&g_app, string(fbuf[:fn]))
 				}
 				g_app.beh.focused_id = ID_COMPOSER_INPUT
-			} else if !active_no_composer && rect_contains(mode_btn_r, ev.x, ev.y) {
+			} else if !active_no_composer && (rect_contains(mode_btn_r, ev.x, ev.y) || (model_notice.change.w > 0 && rect_contains(model_notice.change, ev.x, ev.y))) {
 				if behavior_open_overlay(&g_app.beh, Overlay_Layer{
 					id = ID_MODE_MENU, kind = .Dropdown,
 					bounds = mode_popup_r, trigger_bounds = mode_btn_r,
@@ -6590,6 +6592,8 @@ app_frame :: proc "c" (
 		g_app.split_vis.split_btn_r = split_btn_r
 		col_x = comp_r.x
 		col_w = comp_r.w
+		notice_pad := gemini_banner(active_live, comp_r, 0, g_app.locale).pad
+		g_app.split_vis.pane_vp_rects[sp.focused].h = max(0, g_app.split_vis.pane_vp_rects[sp.focused].h - notice_pad)
 		if active_live != nil && len(active_live.queued) > 0 {
 			foc_q_pad := composer_queue_tray_height(len(active_live.queued)) + 6.0
 			g_app.split_vis.pane_vp_rects[sp.focused].h = max(0, g_app.split_vis.pane_vp_rects[sp.focused].h - foc_q_pad)
@@ -6629,6 +6633,7 @@ app_frame :: proc "c" (
 		ap_card_pad := (active_live != nil) ? composer_approval_card_height(g_app.client.state.pending_approvals[:], active_live.id, g_app.events_view.editing_appr_n > 0, comp_r.w, g_app.size_tier == .Compact) : 0.0
 		if ap_card_pad > 0 do ap_card_pad += 8.0
 		if !is_home do ap_card_pad += ask_dock_pad(&g_app, comp_r.w) // ask_ui.odin
+		if !is_home do ap_card_pad += gemini_banner(active_live, comp_r, 0, g_app.locale).pad
 		if !is_home do ap_card_pad += sub_dock_pad(active_live) // subagent_dock.odin
 		chat_vp = Rect{sheet.x, sheet.y + hdr_h + 1, sheet.w, max(0, comp_r.y - (q_tray_pad + ap_card_pad) - (sheet.y + hdr_h + 1) - 12)}
 		term_vp = Rect{sheet.x, sheet.y + hdr_h + 1, sheet.w, max(0, sheet.h - hdr_h - 1)}
@@ -6845,7 +6850,7 @@ app_frame :: proc "c" (
 		cursor = .IBeam
 	} else if !blocked && active_is_note && rect_contains(term_vp, mx, my) && g_app.note_cursor != .Arrow {
 		cursor = g_app.note_cursor
-	} else if !blocked && (chat_link_hov || sb_hit || aq_hit_on || rect_contains(sb_toggle_r, mx, my) || sidebar_nav_hovered_enabled(&g_app, sb_nav_r, mx, my, blocked) || (!is_home && ws_btn_on && rect_contains(ws_btn_r, mx, my)) || rect_contains(g_app.split_vis.split_btn_r, mx, my) || (!active_no_composer && (rect_contains(mode_btn_r, mx, my) || rect_contains(send_btn_r, mx, my) || (!dict_active(&g_cvoice.dict) && rect_contains(attach_btn_r, mx, my)) || (g_app.composer_voice_hit.mic_r.w > 0 && rect_contains(g_app.composer_voice_hit.mic_r, mx, my)) || (g_app.composer_voice_hit.cancel_r.w > 0 && rect_contains(g_app.composer_voice_hit.cancel_r, mx, my)) || (g_app.composer_voice_hit.done_r.w > 0 && rect_contains(g_app.composer_voice_hit.done_r, mx, my)) || (g_app.composer_voice_hit.settings_r.w > 0 && rect_contains(g_app.composer_voice_hit.settings_r, mx, my)) || (g_app.composer_followup_hit.followup_r.w > 0 && rect_contains(g_app.composer_followup_hit.followup_r, mx, my)) || (g_app.composer_followup_hit.tray_r.w > 0 && rect_contains(g_app.composer_followup_hit.tray_r, mx, my)))) || (sb_visible && (rect_contains(active_sg.settings_r, mx, my) || rect_contains(active_sg.usage_r, mx, my)))) {
+	} else if !blocked && (chat_link_hov || sb_hit || aq_hit_on || rect_contains(sb_toggle_r, mx, my) || sidebar_nav_hovered_enabled(&g_app, sb_nav_r, mx, my, blocked) || (!is_home && ws_btn_on && rect_contains(ws_btn_r, mx, my)) || rect_contains(g_app.split_vis.split_btn_r, mx, my) || (!active_no_composer && ((model_notice.change.w > 0 && rect_contains(model_notice.change, mx, my)) || rect_contains(mode_btn_r, mx, my) || rect_contains(send_btn_r, mx, my) || (!dict_active(&g_cvoice.dict) && rect_contains(attach_btn_r, mx, my)) || (g_app.composer_voice_hit.mic_r.w > 0 && rect_contains(g_app.composer_voice_hit.mic_r, mx, my)) || (g_app.composer_voice_hit.cancel_r.w > 0 && rect_contains(g_app.composer_voice_hit.cancel_r, mx, my)) || (g_app.composer_voice_hit.done_r.w > 0 && rect_contains(g_app.composer_voice_hit.done_r, mx, my)) || (g_app.composer_voice_hit.settings_r.w > 0 && rect_contains(g_app.composer_voice_hit.settings_r, mx, my)) || (g_app.composer_followup_hit.followup_r.w > 0 && rect_contains(g_app.composer_followup_hit.followup_r, mx, my)) || (g_app.composer_followup_hit.tray_r.w > 0 && rect_contains(g_app.composer_followup_hit.tray_r, mx, my)))) || (sb_visible && (rect_contains(active_sg.settings_r, mx, my) || rect_contains(active_sg.usage_r, mx, my)))) {
 		cursor = .Pointer
 	} else if !blocked && sb_visible && !g_app.sb_drag.active && rect_contains(active_sg.list_vp_r, mx, my) {
 		for grp in 0 ..< active_sg.group_count {
@@ -7281,7 +7286,7 @@ app_frame :: proc "c" (
 				q_tray_h := (active_live != nil) ? composer_queue_tray_height(len(active_live.queued)) : 0.0
 				ap_card_h := (active_live != nil) ? composer_approval_card_height(g_app.client.state.pending_approvals[:], active_live.id, g_app.events_view.editing_appr_n > 0, comp_r.w, g_app.size_tier == .Compact) : 0.0
 				extra_above_comp := (q_tray_h > 0 ? q_tray_h + 6.0 : 0.0) + (ap_card_h > 0 ? ap_card_h + 8.0 : 0.0) + ask_dock_pad(&g_app, comp_r.w) + sub_dock_pad(active_live)
-				stack_top := comp_r.y - extra_above_comp
+				stack_top := comp_r.y - extra_above_comp - gemini_banner(active_live, comp_r, 0, g_app.locale).pad
 				chat_vp = Rect{sheet.x, sheet.y + hdr_h + 1, sheet.w, max(0, stack_top - (sheet.y + hdr_h + 1) - 12)}
 				chat_draw_vp, chat_q0, vp_old, fade_old, chat_blur := composer_blur_chat_push(&dl, chat_vp, sheet.y + sheet.h, canvas_live_is_small())
 				toolbar_top_fade(&dl, g_app.chat_scroll.offset) // toolbar.odin: no rule under the header
@@ -7508,7 +7513,7 @@ app_frame :: proc "c" (
 						}
 					}
 					cy += limit_draw_banner(&dl, &g_app, active_live, col_x, cy, col_w, &th, mx, my) // usage_limit.odin
-					if len(active_live.last_error) > 0 {
+					if len(active_live.last_error) > 0 && !gemini_failed_404(active_live) {
 						er := Rect{col_x, cy, col_w, 34.0}
 						draw_rect(&dl, er, th.hover_fill, 10.0, th.border, 1.0)
 						draw_status_circle(&dl, er.x + 14.0, er.y + 17.0, true, Color{0.92, 0.34, 0.34, 1.0})
@@ -7638,8 +7643,12 @@ app_frame :: proc "c" (
 				ask_ap_h := composer_approval_card_height(g_app.client.state.pending_approvals[:], active_live.id, g_app.events_view.editing_appr_n > 0, comp_r.w, g_app.size_tier == .Compact)
 				ask_below := (q_tray_h_draw > 0 ? q_tray_h_draw + 6.0 : 0.0) + (ask_ap_h > 0 ? ask_ap_h + 8.0 : 0.0)
 				if draw_ask_card(&dl, &g_app, comp_r, ask_below, &th, mx, my, blocked, dt) do anim = true // ask_ui.odin
+				stack := ask_below + ask_dock_pad(&g_app, comp_r.w)
+				if active_live.gemini_retrying || len(active_live.last_error) > 0 {
+					notice_below := stack + (active_si < 0 ? sub_dock_pad(active_live) : 0)
+					gemini_banner_draw(&dl, gemini_banner(active_live, comp_r, notice_below, g_app.locale), &th, mx, my, blocked)
+				}
 				if active_si < 0 {
-					stack := ask_below + ask_dock_pad(&g_app, comp_r.w)
 					if sub_dock_draw(&dl, active_live, comp_r, comp_r.y - stack - SUB_DOCK_GAP, chat_vp.y + 8, cur_model.provider, &th, mx, my, blocked) do anim = true // subagent_dock.odin
 				}
 			} else {

@@ -55,7 +55,7 @@ for line in sys.stdin:
     meth, mid = m.get("method"), m.get("id")
     p = m.get("params", {})
     if meth == "initialize":
-        send({"jsonrpc": "2.0", "id": mid, "result": {"protocolVersion": 1, "agentCapabilities": {"loadSession": True}}})
+        send({"jsonrpc": "2.0", "id": mid, "result": {"protocolVersion": 1, "agentInfo": {"version": "1.5.30"}, "agentCapabilities": {"loadSession": True}}})
     elif meth == "session/new":
         servers["agy-new-1"] = [s.get("name") for s in p.get("mcpServers", [])]
         send({"jsonrpc": "2.0", "id": mid, "result": {"sessionId": "agy-new-1"}})
@@ -69,6 +69,22 @@ for line in sys.stdin:
         send({"jsonrpc": "2.0", "id": mid, "result": {}})
     elif meth == "session/prompt":
         sid = p["sessionId"]
+        if sid.startswith("404-"):
+            text = p["prompt"][0]["text"]
+            if text == "continue" and sid in ("404-recover", "404-text"):
+                reply = "Finished."
+            else:
+                if sid == "404-text":
+                    update(sid, {"sessionUpdate": "agent_message_chunk", "content": {"type": "text", "text": "Checking."}})
+                elif sid != "404-early":
+                    tool(sid, "read", "in_progress")
+                    tool(sid, "read", "completed", {"rawOutput": "ok"})
+                reply = "\n\u26a0 NOT_FOUND (code 404): Requested entity was not found.\n"
+                if sid == "404-text":
+                    reply = "agent executor error: generating and executing: Error 404, Message: Requested entity was not found., Status: NOT_FOUND, Details: []"
+            update(sid, {"sessionUpdate": "agent_message_chunk", "content": {"type": "text", "text": reply}})
+            send({"jsonrpc": "2.0", "id": mid, "result": {"stopReason": "cancelled" if sid == "404-cancel" else "end_turn"}})
+            continue
         tid = "tc-1"
         if "diri-computer-use" not in servers.get(sid, []):
             update(sid, {"sessionUpdate": "agent_message_chunk", "content": {"type": "text", "text": "No tools loaded."}})
