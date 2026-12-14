@@ -308,6 +308,7 @@ field_history_undo :: proc(h: ^Field_History, now: f32) -> bool {
 	append(&h.redo, h.seen)
 	snap_restore(h.field, prev)
 	h.seen = prev
+	if h.field == &g_app.composer_field do composer_inline_baseline(h.field) // restored exactly, spaces too (inline_images.odin)
 	h.last_kind = 0
 	return true
 }
@@ -320,6 +321,7 @@ field_history_redo :: proc(h: ^Field_History, now: f32) -> bool {
 	append(&h.undo, h.seen)
 	snap_restore(h.field, next)
 	h.seen = next
+	if h.field == &g_app.composer_field do composer_inline_baseline(h.field) // restored exactly, spaces too (inline_images.odin)
 	h.last_kind = 0
 	return true
 }
