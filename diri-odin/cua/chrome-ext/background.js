@@ -373,28 +373,21 @@ function pageSnapshot() {
   return document.title + '\n' + location.href + '\n' + out.join('\n');
 }
 
-// Temporary Set-of-Marks @ref overlay for browser screenshots (removed right after capture).
-function pageAnnotate(show) {
-  const prev = document.getElementById('__diri_som');
-  if (!show) { if (prev) prev.remove(); return { count: 0 }; }
-  if (prev) prev.remove();
+// Set-of-Marks @ref boxes for browser screenshots: tags each visible interactive element and
+// returns its viewport box. Nothing is drawn in the page (a tab the person is looking at would
+// flash); the worker draws the marks onto the captured image (drawMarks).
+function pageMarks() {
   const INTER = 'a[href],button,input:not([type=hidden]),select,textarea,summary,[role=button],[role=link],[role=tab],[role=checkbox],[role=radio],[role=menuitem],[role=option],[role=switch],[role=combobox],[role=textbox],[role=searchbox],[role=gridcell],[role=columnheader],[contenteditable=""],[contenteditable=true]';
+  const old = document.getElementById('__diri_som');
+  if (old) old.remove(); // left by an older extension
   let n = window.__diriRefN || 0;
-  const host = document.createElement('div');
-  host.id = '__diri_som';
-  host.setAttribute('aria-hidden', 'true');
-  host.style.cssText = 'position:fixed;inset:0;pointer-events:none;z-index:2147483646;';
-  const sh = host.attachShadow({ mode: 'closed' });
-  const style = document.createElement('style');
-  style.textContent = '.b{position:fixed;border:1.5px solid #e11d48;border-radius:3px;box-sizing:border-box}.t{position:fixed;background:#e11d48;color:#fff;font:700 10px/1.2 -apple-system,system-ui,monospace;padding:1px 4px;border-radius:3px;white-space:nowrap;box-shadow:0 1px 2px rgba(0,0,0,.35)}';
-  sh.appendChild(style);
-  let count = 0;
+  const marks = [];
   const mark = (root, ox, oy) => {
-    if (!root || count >= 120) return;
+    if (!root || marks.length >= 120) return;
     const list = root.querySelectorAll ? root.querySelectorAll(INTER) : [];
     for (const el of list) {
-      if (count >= 120) break;
-      if (el.id === '__diri_cursor' || el.id === '__diri_som') continue;
+      if (marks.length >= 120) break;
+      if (el.id === '__diri_cursor') continue;
       if (el.checkVisibility && !el.checkVisibility({ checkOpacity: true, checkVisibilityCSS: true })) continue;
       const r = el.getBoundingClientRect();
       if (r.width < 6 || r.height < 6) continue;
@@ -402,19 +395,10 @@ function pageAnnotate(show) {
       if (x + r.width < 0 || y + r.height < 0 || x > innerWidth || y > innerHeight) continue;
       let id = el.getAttribute('data-diri-ref');
       if (!id) { id = 'e' + (++n); el.setAttribute('data-diri-ref', id); }
-      const box = document.createElement('div');
-      box.className = 'b';
-      box.style.cssText = `left:${Math.round(x)}px;top:${Math.round(y)}px;width:${Math.round(r.width)}px;height:${Math.round(r.height)}px;`;
-      const tag = document.createElement('div');
-      tag.className = 't';
-      tag.textContent = '@' + id;
-      tag.style.cssText = `left:${Math.max(0, Math.round(x))}px;top:${Math.max(0, Math.round(y - 14))}px;`;
-      sh.appendChild(box);
-      sh.appendChild(tag);
-      count++;
+      marks.push({ id, x: Math.round(x), y: Math.round(y), w: Math.round(r.width), h: Math.round(r.height) });
     }
     for (const el of (root.querySelectorAll ? root.querySelectorAll('*') : [])) {
-      if (count >= 120) break;
+      if (marks.length >= 120) break;
       if (el.shadowRoot) mark(el.shadowRoot, ox, oy);
       if (el.tagName === 'IFRAME') {
         try {
@@ -428,8 +412,62 @@ function pageAnnotate(show) {
   };
   mark(document, 0, 0);
   window.__diriRefN = n;
-  document.documentElement.appendChild(host);
-  return { count };
+  return { marks };
+}
+
+// Draws Set-of-Marks boxes and @ref labels in CSS pixels (the caller sets the transform), the
+// way the old in-page overlay looked.
+function drawMarks(ctx, marks) {
+  ctx.font = '700 10px -apple-system, system-ui, monospace';
+  ctx.textBaseline = 'middle';
+  for (const m of marks) {
+    ctx.strokeStyle = '#e11d48';
+    ctx.lineWidth = 1.5;
+    ctx.beginPath();
+    ctx.roundRect(m.x + 0.75, m.y + 0.75, Math.max(0, m.w - 1.5), Math.max(0, m.h - 1.5), 3);
+    ctx.stroke();
+  }
+  for (const m of marks) {
+    const label = '@' + m.id;
+    const lx = Math.max(0, m.x), ly = Math.max(0, m.y - 14);
+    const lw = ctx.measureText(label).width + 8;
+    ctx.save();
+    ctx.shadowColor = 'rgba(0,0,0,.35)';
+    ctx.shadowBlur = 2;
+    ctx.shadowOffsetY = 1;
+    ctx.fillStyle = '#e11d48';
+    ctx.beginPath();
+    ctx.roundRect(lx, ly, lw, 14, 3);
+    ctx.fill();
+    ctx.restore();
+    ctx.fillStyle = '#fff';
+    ctx.fillText(label, lx + 4, ly + 7.5);
+  }
+}
+
+// Scales a full-size capture down to the size the model gets (and draws the marks) here in the
+// worker, so the page itself never redraws at another scale.
+async function shrinkShot(b64, scale, cssW, marks) {
+  const bin = atob(b64);
+  const bytes = new Uint8Array(bin.length);
+  for (let i = 0; i < bin.length; i++) bytes[i] = bin.charCodeAt(i);
+  const bmp = await createImageBitmap(new Blob([bytes], { type: 'image/jpeg' }));
+  const w = Math.max(1, Math.round(bmp.width * scale));
+  const h = Math.max(1, Math.round(bmp.height * scale));
+  const canvas = new OffscreenCanvas(w, h);
+  const ctx = canvas.getContext('2d');
+  ctx.imageSmoothingQuality = 'high';
+  ctx.drawImage(bmp, 0, 0, w, h);
+  bmp.close();
+  if (marks && marks.length) {
+    const k = w / Math.max(cssW, 1);
+    ctx.setTransform(k, 0, 0, k, 0, 0);
+    drawMarks(ctx, marks);
+  }
+  const out = new Uint8Array(await (await canvas.convertToBlob({ type: 'image/jpeg', quality: 0.6 })).arrayBuffer());
+  let s = '';
+  for (let i = 0; i < out.length; i += 0x8000) s += String.fromCharCode.apply(null, out.subarray(i, i + 0x8000));
+  return { data: btoa(s), w, h };
 }
 
 // How long the DOM has been quiet, and whether the document finished loading.
@@ -3327,21 +3365,25 @@ const OPS = {
     const tab = await usableTab(msg);
     const annotate = !!msg.annotate;
     try {
-      if (annotate) await run(tab.id, pageAnnotate, [true]).catch(() => {});
+      const marks = annotate ? ((await run(tab.id, pageMarks).catch(() => null)) || {}).marks || [] : null;
       await attach(tab.id);
       const m = await cdp(tab.id, "Page.getLayoutMetrics");
       const vw = m.cssVisualViewport.clientWidth;
-      const vh = m.cssVisualViewport.clientHeight;
       const scale = Math.min(1, 800 / Math.max(vw, 1));
+      // Capture at the page's own size: a clip with scale < 1 makes Chromium redraw the visible
+      // page at that scale, so a tab the person is looking at shrinks into its top-left corner.
       const shot = await timed(tab.id, "shot", () => withTimeout(
-        cdp(tab.id, "Page.captureScreenshot", { format: "jpeg", quality: 60, clip: { x: 0, y: 0, width: vw, height: vh, scale } }),
+        cdp(tab.id, "Page.captureScreenshot", { format: "jpeg", quality: 90 }),
         3000,
         null,
       ));
       if (!shot) throw fail("no_screenshot", "the browser did not draw this background tab; read its text instead");
-      return { tab: tab.id, data: shot.data, w: Math.round(vw * scale), h: Math.round(vh * scale), annotated: annotate };
+      const img = await shrinkShot(shot.data, scale, vw, marks);
+      // The capture is the viewport as drawn, which can be shorter than the layout metrics
+      // said (the debugger bar takes space as it attaches); report the size of the image.
+      const w = Math.round(vw * scale);
+      return { tab: tab.id, data: img.data, w, h: Math.round(w * img.h / img.w), annotated: annotate };
     } finally {
-      if (annotate) await run(tab.id, pageAnnotate, [false]).catch(() => {});
       scheduleDetach(tab.id);
     }
   },
