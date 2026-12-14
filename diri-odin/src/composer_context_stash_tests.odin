@@ -527,7 +527,14 @@ test_context_chips_stash_png :: proc(t: ^testing.T) {
 			st.hover.opacity = spring_init(1.0)
 
 			path := fmt.tprintf("%s/mentions-%s.png", CONTEXT_CHIPS_PNG_OUT, dark ? "dark" : "light")
+			// Layout once to capture first chip's × hit box, then render with pointer hovering it
+			// so the screenshot shows BOTH the hover × replacing the icon AND an at-rest chip beside it.
 			render_scene(t, 720, 480, dark, live, spec, -100, -100, true, false, path)
+			if g_mt_hit_n > 0 {
+				hx := g_mt_hits[0].x_r.x + g_mt_hits[0].x_r.w * 0.5
+				hy := g_mt_hits[0].x_r.y + g_mt_hits[0].x_r.h * 0.5
+				render_scene(t, 720, 480, dark, live, spec, hx, hy, true, false, path)
+			}
 		}
 	}
 

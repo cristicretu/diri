@@ -412,8 +412,8 @@ mention_pill_measure :: proc(full: string, t: Mention_Token, body_pt: f32, style
 	lbl := mention_pill_display_text(full, t, context.temp_allocator)
 	tw := measure_text(lbl, chip_pt, style)
 	btn_d := with_close ? max(16.0, h - MENTION_PILL_X_INSET * 2.0) : f32(0)
-	right_w := with_close ? (MENTION_PILL_X_GAP + btn_d + MENTION_PILL_X_INSET) : MENTION_PILL_PAD_R
-	pill_w := MENTION_PILL_PAD_L + icon_sz + MENTION_PILL_ICON_GAP + tw + right_w
+	// Hover × replaces the leading icon in place, so every pill keeps clean symmetric padding.
+	pill_w := MENTION_PILL_PAD_L + icon_sz + MENTION_PILL_ICON_GAP + tw + MENTION_PILL_PAD_R
 	return Mention_Pill_Metrics{
 		pill_w  = pill_w,
 		advance = pill_w + MENTION_PILL_GAP_X * 2.0,
@@ -589,8 +589,8 @@ mt_pill_colors :: proc(t: Mention_Token, th: ^Theme, hovered := false) -> (bg, i
 }
 
 // Draws one complete Fluid Functionalism capsule pill (`preset=bb1CK`: rounded-full, borderless
-// bg-hover fill, leading muted icon + breathing room, caption label, and optional concentric
-// circular × remove button on the right endcap).
+// bg-hover fill, leading muted icon + breathing room, caption label; on hover in the composer
+// the leading icon swaps to a crisp concentric circular × remove button).
 draw_fluid_mention_chip :: proc(
 	dl: ^Draw_List,
 	full: string,
@@ -611,9 +611,10 @@ draw_fluid_mention_chip :: proc(
 	pill_r = Rect{slot_x + gap_l, cy - m.h * 0.5, m.pill_w, m.h}
 	rad := m.h * 0.5
 
+	icx := pill_r.x + MENTION_PILL_PAD_L + m.icon_sz * 0.5
 	if with_close {
 		x_r = Rect{
-			pill_r.x + pill_r.w - MENTION_PILL_X_INSET - m.btn_d,
+			max(pill_r.x + MENTION_PILL_X_INSET, icx - m.btn_d * 0.5),
 			pill_r.y + (pill_r.h - m.btn_d) * 0.5,
 			m.btn_d,
 			m.btn_d,
@@ -622,17 +623,24 @@ draw_fluid_mention_chip :: proc(
 	pill_hov := with_close && rect_contains(pill_r, mx, my)
 	x_hov := with_close && rect_contains(x_r, mx, my)
 
-	bg, ic := mt_pill_colors(t, th, pill_hov && !x_hov)
+	bg, ic := mt_pill_colors(t, th, pill_hov)
 	draw_rect(dl, pill_r, bg, rad)
 
-	// Leading icon with clean Fluid pl-2 left inset.
-	icx := pill_r.x + MENTION_PILL_PAD_L + m.icon_sz * 0.5
-	switch t.kind {
-	case .File:    draw_ui_icon(dl, .File_06, icx, cy, m.icon_sz, ic)
-	case .Thread:  draw_ui_icon(dl, .Message_Chat_Circle, icx, cy, m.icon_sz, ic)
-	case .Project: draw_ui_icon(dl, .Folder, icx, cy, m.icon_sz, ic)
-	case .PR:      draw_ui_icon(dl, .Git_Branch_02, icx, cy, m.icon_sz, ic)
-	case .Agent:   draw_agent_logo(dl, t.model.logo_id, icx, cy, m.icon_sz, ic)
+	// Leading icon at rest; replaced in-place by × on chip hover.
+	if pill_hov {
+		if x_hov {
+			draw_rect(dl, x_r, th.active_fill, m.btn_d * 0.5)
+		}
+		x_col := x_hov ? th.text : th.text_secondary
+		draw_ui_icon(dl, .X_Close, x_r.x + x_r.w * 0.5, x_r.y + x_r.h * 0.5, 9.5, x_col)
+	} else {
+		switch t.kind {
+		case .File:    draw_ui_icon(dl, .File_06, icx, cy, m.icon_sz, ic)
+		case .Thread:  draw_ui_icon(dl, .Message_Chat_Circle, icx, cy, m.icon_sz, ic)
+		case .Project: draw_ui_icon(dl, .Folder, icx, cy, m.icon_sz, ic)
+		case .PR:      draw_ui_icon(dl, .Git_Branch_02, icx, cy, m.icon_sz, ic)
+		case .Agent:   draw_agent_logo(dl, t.model.logo_id, icx, cy, m.icon_sz, ic)
+		}
 	}
 
 	// Caption label (stepped down from body text, matching Fluid ComboboxChip).
@@ -640,15 +648,6 @@ draw_fluid_mention_chip :: proc(
 	lbl_x := pill_r.x + MENTION_PILL_PAD_L + m.icon_sz + MENTION_PILL_ICON_GAP
 	if len(lbl) > 0 {
 		draw_text_centered_y(dl, lbl, lbl_x, pill_r, m.chip_pt, text_col, style)
-	}
-
-	// Trailing concentric circular × remove button (exact Fluid preset=bb1CK ChipRemove).
-	if with_close {
-		if x_hov {
-			draw_rect(dl, x_r, th.active_fill, m.btn_d * 0.5)
-		}
-		x_col := x_hov ? th.text : th.text_muted
-		draw_ui_icon(dl, .X_Close, x_r.x + x_r.w * 0.5, x_r.y + x_r.h * 0.5, 9.5, x_col)
 	}
 	return pill_r, x_r
 }
