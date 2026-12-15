@@ -25,7 +25,7 @@ Mcpx_Ui_Server :: struct {
 }
 
 Mcpx_Ui_Import :: struct {
-	from, name: string,
+	from, name, url, command: string,
 }
 
 // What the daemon last said ("mcpx" and "mcpx_imports" events). Strings live in `arena`, which
@@ -59,7 +59,7 @@ Mcpx_Page :: struct {
 	// "Add server" menu
 	add_open:    bool,
 	add_menu_r:  Rect,
-	add_item_r:  [8]Rect, // presets, then Other…
+	add_item_r:  [12]Rect, // presets, then Other…
 	add_items:   int,
 	// "Other…" form: 0 name, 1 URL or command, 2 key / environment; 3 is the row being renamed
 	form_open:   bool,
@@ -248,9 +248,11 @@ mcpx_client_apply :: proc(c: ^Daemon_Client, obj: json.Object) -> bool {
 				mcpx_client_send_id(c, "mcpx_check", n.id) // anything else: connect once, to count its tools
 			}
 		}
+		mcpx_palette_on_state(&g_app)
 		return true
 	case "mcpx_imports":
 		mcpx_ui_parse_imports(u, obj)
+		mcpx_palette_on_state(&g_app)
 		return true
 	case "mcpx_open":
 		if url := json_obj_str(obj, "url", ""); strings.has_prefix(url, "https://") || strings.has_prefix(url, "http://") {
@@ -305,7 +307,12 @@ mcpx_ui_parse_imports :: proc(u: ^Mcpx_Ui, obj: json.Object) {
 	for v in arr {
 		o, ok := v.(json.Object)
 		if !ok do continue
-		append(&u.imports, Mcpx_Ui_Import{from = strings.clone(json_obj_str(o, "from"), a), name = strings.clone(json_obj_str(o, "name"), a)})
+		append(&u.imports, Mcpx_Ui_Import{
+			from    = strings.clone(json_obj_str(o, "from"), a),
+			name    = strings.clone(json_obj_str(o, "name"), a),
+			url     = strings.clone(json_obj_str(o, "url"), a),
+			command = strings.clone(json_obj_str(o, "command"), a),
+		})
 	}
 }
 
@@ -313,14 +320,19 @@ mcpx_ui_parse_imports :: proc(u: ^Mcpx_Ui, obj: json.Object) {
 
 // A service that signs in in the browser and has no login yet.
 mcpx_ui_offers_sign_in :: proc(s: ^Mcpx_Ui_Server) -> bool {
-	if s.auth != "oauth" || s.signed_in do return false
-	return s.status == "sign_in" || len(s.preset) > 0
+	if s.auth == "headers" || s.signed_in do return false
+	if s.status == "sign_in" && len(s.url) > 0 do return true
+	return s.auth == "oauth" && len(s.preset) > 0
 }
 
 // What a row says under its name, and whether that is a problem.
 mcpx_ui_status_words :: proc(loc: Locale, s: ^Mcpx_Ui_Server, now: i64) -> (words: string, bad: bool) {
 	if !s.enabled do return mtr(loc, .Off), false
-	if s.status == "sign_in" || mcpx_ui_offers_sign_in(s) do return mtr(loc, .Needs_Sign_In), true
+	if s.status == "sign_in" || mcpx_ui_offers_sign_in(s) {
+		e := strings.trim_right(strings.trim_space(s.error), ".")
+		if len(e) > 0 && e != "Sign in again" do return e, true
+		return mtr(loc, .Needs_Sign_In), true
+	}
 	switch s.status {
 	case "failed":
 		e := strings.trim_right(strings.trim_space(s.error), ".")
@@ -406,8 +418,44 @@ mcpx_client_send_id :: proc(c: ^Daemon_Client, op, id: string) {
 	_ = daemon_client_write_line(c, strings.to_string(sb))
 }
 
-mcpx_client_get :: proc(c: ^Daemon_Client) {
+mcpx_client_get :: proc(c: ^Daemon_Client, cwd := "") {
+	if len(cwd) > 0 {
+		sb := strings.builder_make(context.temp_allocator)
+		strings.write_string(&sb, `{"op":"mcpx_get","cwd":`)
+		json_write_str(&sb, cwd)
+		strings.write_byte(&sb, '}')
+		_ = daemon_client_write_line(c, strings.to_string(sb))
+		return
+	}
 	_ = daemon_client_write_line(c, `{"op":"mcpx_get"}`)
+}
+
+mcpx_client_import_all :: proc(c: ^Daemon_Client, cwd := "") {
+	if len(cwd) > 0 {
+		sb := strings.builder_make(context.temp_allocator)
+		strings.write_string(&sb, `{"op":"mcpx_import","cwd":`)
+		json_write_str(&sb, cwd)
+		strings.write_byte(&sb, '}')
+		_ = daemon_client_write_line(c, strings.to_string(sb))
+	} else {
+		_ = daemon_client_write_line(c, `{"op":"mcpx_import"}`)
+	}
+}
+
+mcpx_client_import_one :: proc(c: ^Daemon_Client, name, from: string, cwd := "") {
+	sb := strings.builder_make(context.temp_allocator)
+	strings.write_string(&sb, `{"op":"mcpx_import_one","name":`)
+	json_write_str(&sb, name)
+	if len(from) > 0 {
+		strings.write_string(&sb, `,"from":`)
+		json_write_str(&sb, from)
+	}
+	if len(cwd) > 0 {
+		strings.write_string(&sb, `,"cwd":`)
+		json_write_str(&sb, cwd)
+	}
+	strings.write_byte(&sb, '}')
+	_ = daemon_client_write_line(c, strings.to_string(sb))
 }
 
 mcpx_client_add_preset :: proc(c: ^Daemon_Client, key: string) {
@@ -488,7 +536,7 @@ page_refresh :: proc(app: ^App_State) {
 	reopened := p.drawn_at == {} || time.duration_seconds(time.tick_diff(p.drawn_at, now)) > 1.5
 	p.drawn_at = now
 	if !reopened do return
-	mcpx_client_get(&app.client)
+	mcpx_client_get(&app.client, mcpx_active_cwd(app))
 	for &s in g_mcpx_ui.servers {
 		if s.enabled && len(s.url) > 0 && s.status == "idle" && s.tools == 0 && !mcpx_ui_offers_sign_in(&s) do mcpx_client_send_id(&app.client, "mcpx_check", s.id)
 	}
@@ -557,6 +605,11 @@ mcpx_settings_draw :: proc(dl: ^Draw_List, app: ^App_State, pane: Rect, th: ^The
 		draw_ff_button(dl, p.import_r, il, .Ghost, th, .Compact, live && rect_contains(p.import_r, mx, my), false, false)
 	}
 	y += p.add_r.h + 14
+
+	if len(u.notice) > 0 {
+		draw_text_ellipsized(dl, u.notice, px + 4, Rect{px + 4, y, pw - 8, 18}, pw - 8, 12.0, th.text_secondary, .Regular)
+		y += 24
+	}
 
 	if p.form_open do y = draw_form(dl, loc, px, y, min(pw, 440), th, mx, my, live)
 
@@ -629,11 +682,6 @@ mcpx_settings_draw :: proc(dl: ^Draw_List, app: ^App_State, pane: Rect, th: ^The
 		p.compact_r = switch_row(dl, mtr(loc, .Compact), mtr(loc, .Tip_Compact), u.compact, px + 14, y, pw - 14, th, mx, my, live, 7391)
 		y += 36
 	}
-	if len(u.notice) > 0 {
-		y += 6
-		draw_text_ellipsized(dl, u.notice, px + 14, Rect{px + 14, y, pw - 14, 18}, pw - 14, 12.0, th.text_secondary, .Regular)
-		y += 24
-	}
 
 	dl.fade = old_fade
 	dl.clip = old_clip
@@ -701,6 +749,10 @@ mcpx_settings_draw :: proc(dl: ^Draw_List, app: ^App_State, pane: Rect, th: ^The
 		p.menu_open = false
 	}
 	return
+}
+
+mcpx_settings_open_form :: proc(preset: string) {
+	form_reset(preset)
 }
 
 @(private = "file")
@@ -807,8 +859,8 @@ mcpx_settings_click :: proc(app: ^App_State, x, y: f32) -> bool {
 		return true
 	}
 	if hit(p.import_r, x, y) {
-		_ = daemon_client_write_line(c, `{"op":"mcpx_import"}`)
-		mcpx_client_get(c) // the import list shrinks
+		mcpx_client_import_all(c, mcpx_active_cwd(app))
+		mcpx_client_get(c, mcpx_active_cwd(app)) // the import list shrinks
 		return true
 	}
 	if p.form_open {
@@ -1010,7 +1062,7 @@ test_mcpx_settings_form :: proc(t: ^testing.T) {
 	mcpx_ui_parse(&u, v.(json.Object))
 	testing.expect(t, u.only_diri && !u.compact && len(u.servers) == 1)
 	testing.expect(t, u.servers[0].name == "Slack — Team A" && u.servers[0].tools == 23 && u.servers[0].last_used == 1_800_000_000)
-	imps := []Mcpx_Ui_Import{{"Claude Code", "a"}, {"Codex", "b"}, {"Claude Code", "c"}}
+	imps := []Mcpx_Ui_Import{{from = "Claude Code", name = "a"}, {from = "Codex", name = "b"}, {from = "Claude Code", name = "c"}}
 	testing.expect_value(t, mcpx_ui_import_label(.EN, imps), "Import 3 from Claude Code and Codex")
 	testing.expect_value(t, mcpx_ui_import_label(.EN, imps[1:2]), "Import 1 from Codex")
 }

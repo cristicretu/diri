@@ -7,14 +7,15 @@ connect to Diri, Diri keeps one connection per server and holds the credentials.
 
 | File | What it does |
 | --- | --- |
-| `src/mcpx_config.odin` | The list (`mcp-servers.json`), secrets (`mcp-secrets.json`), presets, slugs, import from Claude Code and Codex |
+| `src/mcpx_config.odin` | The list (`mcp-servers.json`), secrets (`mcp-secrets.json`), presets, slugs, import from Claude Code (including plugins & project configs), Codex, Cursor, OpenCode, Gemini / Antigravity and Claude Desktop |
 | `src/mcpx_service.odin` | Daemon state (`g_mcpx`), the `mcpx_*` ops, the state event for the app, session tokens |
 | `src/mcpx_gateway.odin` | The localhost HTTP endpoint agents talk to, and the OAuth callback |
-| `src/mcpx_upstream.odin` | One connection per server: Streamable HTTP, older HTTP+SSE, local stdio |
-| `src/mcpx_oauth.odin` | Sign-in: discovery, dynamic registration, PKCE, refresh |
+| `src/mcpx_upstream.odin` | One connection per server: Streamable HTTP, older HTTP+SSE, local stdio (with enriched PATH lookup) |
+| `src/mcpx_oauth.odin` | Sign-in: discovery, dynamic registration, pre-registered client + fixed loopback callback port (e.g. Slack), PKCE, refresh |
 | `src/mcpx_http.odin` | Streaming HTTP client (`diri_http_stream`: NSURLSession, WinHTTP, libcurl) and the SSE parser |
 | `src/mcpx_inject.odin` | What each agent gets at launch, and the `--mcp-proxy` stdio bridge |
 | `src/mcpx_settings.odin` | Settings > MCP servers |
+| `src/mcpx_palette.odin` | `/mcp` quick-connect palette in any chat composer |
 
 All files live in the Diri data folder. Every one is written `0600` through `diri_atomic_write_file`.
 The list holds no secrets. Header values, env values and tokens are only in `mcp-secrets.json`.
@@ -149,16 +150,17 @@ has two tools:
 
 This keeps an agent's context small no matter how many servers are listed.
 
-## Settings
+## `/mcp` quick-connect and Settings
 
-Settings > MCP servers has these parts:
-
-- Add server: Slack, Linear, Notion, GitHub (token), Sentry, or Other (a URL or a command).
-- One row per server, showing its state in words and an on/off switch. A server that needs a
-  sign-in gets a Sign in button.
-- A menu on each row with Rename, Sign out and Remove.
-- Two switches: "Only Diri's servers" and the compact mode.
-- An import link, shown when Claude Code or Codex have servers Diri lacks.
+- Typing `/mcp` (or `/mcp <query>`, `/mcp connect <name>`, `/mcp https://…`) in any chat composer
+  opens the MCP quick-connect palette without leaving the conversation. `/mcp` is always offered in
+  the composer's `/` menu for every agent.
+- From the palette you can sign in, toggle, retry, connect individual servers discovered in other
+  tools (Claude Code, Claude plugins, Codex, Cursor, OpenCode, Gemini / Antigravity, Claude
+  Desktop), connect presets (Slack, Linear, Notion, Figma, GitHub, Sentry, Vercel, PostHog), or
+  paste any URL or command to add and connect it immediately.
+- Settings > MCP servers holds the full list, row menu (Rename, Sign out, Remove), "Only Diri's
+  servers", and compact mode.
 
 Tool calls are recorded per session: server, tool, duration and outcome. The last 64 calls are
 part of the state event.

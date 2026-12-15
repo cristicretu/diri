@@ -211,6 +211,11 @@ mcpx_tool_op :: proc(d: ^Daemon, fd: i32, obj: json.Object) {
 				return
 			}
 			if len(name) == 0 do name = url_host(url)
+			if p, has := mcpx_preset_by_url(url); has {
+				auth = p.auth
+			} else {
+				auth = .OAuth // asks for sign-in only if the server responds 401
+			}
 		} else if len(command) > 0 {
 			if len(name) == 0 {
 				base := command[strings.last_index_byte(command, '/') + 1:]
@@ -235,6 +240,9 @@ mcpx_tool_op :: proc(d: ^Daemon, fd: i32, obj: json.Object) {
 		if len(url) > 0 {
 			strings.write_string(&sb, `,"url":`)
 			json_write_str(&sb, url)
+			if len(preset_key) == 0 {
+				fmt.sbprintf(&sb, `,"auth":"%s"`, mcpx_auth_name(auth))
+			}
 		} else {
 			strings.write_string(&sb, `,"command":`)
 			json_write_str(&sb, command)
@@ -267,9 +275,12 @@ mcpx_tool_op :: proc(d: ^Daemon, fd: i32, obj: json.Object) {
 		if action == "sign_in" {
 			id := strings.clone(srv.id, context.temp_allocator)
 			name := strings.clone(srv.name, context.temp_allocator)
-			auth, enabled := srv.auth, srv.enabled
+			auth, enabled, is_remote := srv.auth, srv.enabled, len(srv.url) > 0
 			sync.mutex_unlock(&s.mu)
-			if auth != .OAuth {
+			up_st := Mcpx_Status.Idle
+			if up := mcpx_up_find(id); up != nil do up_st, _, _ = mcpx_up_status(up)
+			can_oauth := auth == .OAuth || (auth == .None && is_remote && up_st == .Sign_In)
+			if !can_oauth {
 				reply(fd, fmt.tprintf("%s doesn't sign in through a browser. Its key or environment is set in Settings > MCP servers.", name), true)
 				return
 			}
@@ -280,6 +291,15 @@ mcpx_tool_op :: proc(d: ^Daemon, fd: i32, obj: json.Object) {
 			if !app_connected(d) {
 				reply(fd, "Diri's window isn't open, and the sign-in page opens from there. Ask the person to open Diri.", true)
 				return
+			}
+			_ = mcpx_gateway_start()
+			if auth == .None {
+				sync.mutex_lock(&s.mu)
+				if srv2 := mcpx_find(&s.cfg, id); srv2 != nil {
+					srv2.auth = .OAuth
+					_ = mcpx_config_save(s.dir, &s.cfg)
+				}
+				sync.mutex_unlock(&s.mu)
 			}
 			mcpx_oauth_begin_async(id)
 			reply(fd, fmt.tprintf("Opening the sign-in page for %s in the browser. The person finishes it there; diri_mcp_servers_list shows it as connected once it's done.", name))

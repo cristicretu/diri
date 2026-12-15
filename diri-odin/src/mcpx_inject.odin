@@ -150,14 +150,14 @@ mcpx_codex_args :: proc(p: ^Mcpx_Plan, out: ^[dynamic]string, allocator := conte
 		own = mcpx_codex_servers(string(data))
 	}
 	defer mcpx_imports_destroy(&own)
-	own_stdio :: proc(own: []Mcpx_Import, name: string) -> bool {
-		for m in own do if m.name == name && len(m.command) > 0 do return true
+	own_conflicts :: proc(own: []Mcpx_Import, name: string) -> bool {
+		for m in own do if m.name == name && (len(m.command) > 0 || len(m.headers) > 0 || len(m.env) > 0) do return true
 		return false
 	}
 	off := make([dynamic]string, context.temp_allocator)
 	for s in p.servers {
 		key := s.slug
-		if own_stdio(own[:], s.slug) {
+		if own_conflicts(own[:], s.slug) {
 			key = fmt.tprintf("diri-%s", s.slug)
 			append(&off, s.slug)
 		}
@@ -237,7 +237,18 @@ mcpx_bridge_main :: proc(slug: string) -> int {
 				if len(url) > 0 {
 					auth := strings.concatenate({"Authorization: Bearer ", tok}, context.temp_allocator)
 					r := mcpx_http("POST", url, {"Content-Type: application/json", "Accept: application/json, text/event-stream", auth}, line, 3600)
-					if r.status == 200 do reply = strings.clone(strings.trim_space(r.body), context.temp_allocator)
+					if r.status < 0 {
+						// Gateway may have restarted on a new port: re-read port and retry once.
+						mcpx_http_resp_destroy(&r)
+						delete(url)
+						url = ""
+						if port := mcpx_gateway_port(diri_data_dir(context.temp_allocator)); port > 0 {
+							url = len(slug) > 0 ? fmt.aprintf("http://127.0.0.1:%d/mcp/%s", port, slug) : fmt.aprintf("http://127.0.0.1:%d/mcp", port)
+							r = mcpx_http("POST", url, {"Content-Type: application/json", "Accept: application/json, text/event-stream", auth}, line, 3600)
+						}
+					}
+					trimmed := strings.trim_space(r.body)
+					if r.status == 200 || (len(trimmed) > 0 && trimmed[0] == '{') do reply = strings.clone(trimmed, context.temp_allocator)
 					mcpx_http_resp_destroy(&r)
 				}
 				if len(reply) == 0 && strings.contains(line, `"id"`) {

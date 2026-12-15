@@ -2326,7 +2326,7 @@ sidebar_peek_grace_rect :: proc(peek_r, sb_toggle_r: Rect) -> Rect {
 // A modal sheet drawn above `g_app.beh.overlays` covers both the workspace and any open overlay
 // (for example What's New opened over Settings). Hover and tooltips underneath must stay quiet.
 modal_above_overlays :: proc() -> bool {
-	return history_is_open() || zoom_is_open() || whats_new_is_open() || ring_is_open() || theme_editor_is_open() || mcpx_ask_open()
+	return history_is_open() || zoom_is_open() || whats_new_is_open() || ring_is_open() || theme_editor_is_open() || mcpx_ask_open() || mcpx_palette_is_open()
 }
 
 sidebar_peek_update_pointer :: proc(app: ^App_State, x, y, width: f32, peek_r, sb_toggle_r: Rect) {
@@ -2471,6 +2471,7 @@ submit_prompt :: proc(app: ^App_State, prompt_in_raw: string, open_in_split: boo
 	if from_box do prompt_in_raw = field_str(&app.composer_field) // the sync may have tidied the box's text in place
 	prompt_in := composer_inline_export(app, prompt_in_raw) // images in the text become "[Image N]" (inline_images.odin)
 	if ask_ui_intercept_submit(app, prompt_in) do return // answers an open agent question (ask_ui.odin)
+	if mcpx_intercept_submit(app, prompt_in) do return // /mcp quick-connect palette (mcpx_palette.odin)
 	if sched_intercept_submit(app, prompt_in) do return // makes a schedule (schedules_ui.odin)
 	prompt := composer_quotes_compose(prompt_in) // Reply / Quote cards lead as blockquotes (composer_quotes.odin)
 	prompt = composer_context_compose(prompt) // @thread / @project / #PR refs (composer_context.odin)
@@ -4657,6 +4658,7 @@ app_frame :: proc "c" (
 			continue
 		}
 		if mcpx_ask_event(&g_app, ev) do continue // mcpx_ask.odin: an agent's MCP server change waits for Allow / Deny
+		if mcpx_palette_event(&g_app, ev, width, height) do continue // mcpx_palette.odin: /mcp quick-connect palette
 		if keys_capture_event(&g_app, ev) do continue // keys_settings.odin: Settings › Keyboard is waiting for a key
 		if rename_event(&g_app, ev) do continue // session_rename.odin: the name being edited comes first
 		if zoom_event(&g_app, ev) do continue // attachment_zoom.odin: an image open full-window is modal
@@ -8420,6 +8422,7 @@ app_frame :: proc "c" (
 	anim |= theme_editor_draw(&dl, &g_app, &th, width, height, dt, out_ime_rect) // theme editor
 	anim |= zoom_frame(&dl, &th, width, height, dt) // attachment_zoom.odin: over everything
 	anim |= tip_frame_end(g_app.elapsed_sec, dt, g_app.mouse_down)
+	anim |= mcpx_palette_draw(&dl, &g_app, &th, width, height, mx, my, dt, out_ime_rect) // mcpx_palette.odin: /mcp quick-connect
 	_ = mcpx_ask_draw(&dl, &g_app, &th, width, height, mx, my) // mcpx_ask.odin: above everything else
 	draw_tip(&dl, width, height, &th)
 

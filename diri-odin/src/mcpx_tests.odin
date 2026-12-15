@@ -7,6 +7,7 @@ package diri
 import "base:runtime"
 import "core:encoding/json"
 import "core:fmt"
+import "core:mem/virtual"
 import "core:os"
 import "core:strings"
 import "core:sync"
@@ -727,7 +728,7 @@ test_mcpx_ask_words :: proc(t: ^testing.T) {
 	want := [?]string{"needs sign-in", "not connected yet (connects when first used)", "error: Couldn't reach mcp.sentry.dev.", "off"}
 	for w, i in want do testing.expect_value(t, json_obj_str(servers[i].(json.Object), "status"), w)
 	testing.expect(t, !strings.contains(out, "sekrit"), out)
-	testing.expect(t, strings.contains(out, `"presets":["slack","linear","notion","github","sentry"]`), out)
+	testing.expect(t, strings.contains(out, `"presets":["slack","linear","notion","figma","github","sentry","vercel","posthog"]`), out)
 	// The tool catalog is valid JSON with the three new tools.
 	cat := mcp_build_tools_list_json(context.temp_allocator)
 	cv, cerr := json.parse(transmute([]u8)cat, allocator = context.temp_allocator)
@@ -947,4 +948,175 @@ test_mcpx_diri_builtin_http_endpoint :: proc(t: ^testing.T) {
 	testing.expect(t, strings.contains(oc_val, `"type":"remote"`), oc_val)
 	testing.expect(t, strings.contains(oc_val, "/mcp/_diri"), oc_val)
 	testing.expect(t, !strings.contains(oc_val, `"--mcp"`), oc_val)
+}
+
+@(test)
+test_mcpx_multi_source_imports_and_dedup :: proc(t: ^testing.T) {
+	defer free_all(context.temp_allocator)
+	home := scratch("multi-imp")
+	defer delete(home)
+	defer os.remove_all(home)
+	_ = os.make_directory_all(fmt.tprintf("%s/.claude/plugins/slack", home))
+	_ = os.make_directory_all(fmt.tprintf("%s/.codex", home))
+	_ = os.make_directory_all(fmt.tprintf("%s/.cursor", home))
+	_ = os.make_directory_all(fmt.tprintf("%s/.config/opencode", home))
+	_ = os.make_directory_all(fmt.tprintf("%s/.gemini/antigravity", home))
+	_ = os.make_directory_all(fmt.tprintf("%s/proj", home))
+
+	// Claude Code user + project scope
+	_ = os.write_entire_file(fmt.tprintf("%s/.claude.json", home), fmt.tprintf(`{{"mcpServers":{{"mobbin":{{"type":"http","url":"https://api.mobbin.com/mcp"}},"uvx-a":{{"command":"uvx","args":["mcp-a"]}}}},"projects":{{"%s/proj":{{"mcpServers":{{"proj-db":{{"command":"npx","args":["-y","db-mcp"]}}}}}}}}}}`, home))
+	// Claude plugin with pre-registered OAuth client + callbackPort (like Slack)
+	_ = os.write_entire_file(fmt.tprintf("%s/.claude/settings.json", home), `{"enabledPlugins":{"slack@official":true,"off@official":false}}`)
+	_ = os.write_entire_file(fmt.tprintf("%s/.claude/plugins/installed_plugins.json", home), fmt.tprintf(`{{"version":2,"plugins":{{"slack@official":[{{"installPath":"%s/.claude/plugins/slack"}}]}}}}`, home))
+	_ = os.write_entire_file(fmt.tprintf("%s/.claude/plugins/slack/.mcp.json", home), `{"mcpServers":{"slack":{"type":"http","url":"https://mcp.slack.com/mcp","oauth":{"clientId":"1601185624273.8899143856786","callbackPort":3118}}}}`)
+	// Codex: duplicate mobbin + unusable relative bundle + disabled server + distinct server
+	_ = os.write_entire_file(fmt.tprintf("%s/.codex/config.toml", home), "[mcp_servers.mobbin]\nurl = \"https://api.mobbin.com/mcp/\"\n[mcp_servers.computer-use]\ncommand = \"./Codex Computer Use.app/Contents/MacOS/Sky\"\n[mcp_servers.turned_off]\nurl = \"https://off.example/mcp\"\nenabled = false\n[mcp_servers.openaiDocs]\nurl = \"https://developers.openai.com/mcp\"\n")
+	// Cursor
+	_ = os.write_entire_file(fmt.tprintf("%s/.cursor/mcp.json", home), `{"mcpServers":{"cursor-only":{"url":"https://cursor-only.example/mcp"}}}`)
+	// OpenCode (local array command + duplicate remote)
+	_ = os.write_entire_file(fmt.tprintf("%s/.config/opencode/opencode.json", home), `{"mcp":{"mobbin":{"type":"remote","url":"https://api.mobbin.com/mcp"},"oc-local":{"type":"local","command":["uvx","mcp-b","--flag"],"environment":{"K":"V"}}}}`)
+	// Gemini / Antigravity (`serverUrl`)
+	_ = os.write_entire_file(fmt.tprintf("%s/.gemini/antigravity/mcp_config.json", home), `{"mcpServers":{"paper":{"serverUrl":"http://127.0.0.1:29979/mcp"}}}`)
+
+	have: Mcpx_Config
+	defer mcpx_config_destroy(&have)
+	list: [dynamic]Mcpx_Import
+	defer mcpx_imports_destroy(&list)
+	mcpx_scan_imports(home, &have, &list, fmt.tprintf("%s/proj", home))
+
+	mobbin_count := 0
+	found_slack, found_proj, found_openai, found_cursor, found_oc, found_paper := false, false, false, false, false, false
+	for m in list {
+		if m.name == "mobbin" do mobbin_count += 1
+		testing.expect(t, m.name != "computer-use", "unusable relative binary must be skipped")
+		testing.expect(t, m.name != "turned_off", "disabled Codex server must be skipped")
+		if m.name == "slack" {
+			found_slack = true
+			testing.expect_value(t, m.from, "Claude plugin")
+			testing.expect_value(t, m.client_id, "1601185624273.8899143856786")
+			testing.expect_value(t, m.callback_port, 3118)
+		}
+		if m.name == "proj-db" do found_proj = true
+		if m.name == "openaiDocs" do found_openai = true
+		if m.name == "cursor-only" do found_cursor = true
+		if m.name == "oc-local" {
+			found_oc = true
+			testing.expect_value(t, m.command, "uvx")
+			testing.expect_value(t, len(m.args), 2)
+			testing.expect(t, len(m.env) == 1 && m.env[0].key == "K")
+		}
+		if m.name == "paper" {
+			found_paper = true
+			testing.expect_value(t, m.url, "http://127.0.0.1:29979/mcp")
+		}
+	}
+	testing.expect_value(t, mobbin_count, 1) // deduplicated across Claude, Codex (trailing slash), and OpenCode
+	testing.expect(t, found_slack && found_proj && found_openai && found_cursor && found_oc && found_paper)
+}
+
+@(test)
+test_mcpx_stdio_path_and_preset_oauth :: proc(t: ^testing.T) {
+	defer free_all(context.temp_allocator)
+	// Slack preset carries pre-registered client_id + callback_port 3118 (also matched by URL).
+	sl, ok := mcpx_preset("slack")
+	testing.expect(t, ok && len(sl.client_id) > 0 && sl.callback_port == 3118)
+	sl2, ok2 := mcpx_preset_by_url("https://mcp.slack.com/mcp/")
+	testing.expect(t, ok2 && sl2.key == "slack" && sl2.callback_port == 3118)
+
+	when ODIN_OS != .Windows {
+		home := scratch("path")
+		defer delete(home)
+		defer os.remove_all(home)
+		bin_dir := fmt.tprintf("%s/.local/bin", home)
+		_ = os.make_directory_all(bin_dir)
+		fake_uvx := fmt.tprintf("%s/fake-uvx-tool", bin_dir)
+		_ = os.write_entire_file(fake_uvx, "#!/bin/sh\nexit 0\n")
+		_ = os.chmod(fake_uvx, {.Read_User, .Write_User, .Execute_User})
+		resolved, full_path := mcpx_stdio_path_and_cmd("fake-uvx-tool", home, "/usr/bin:/bin")
+		testing.expect_value(t, resolved, fake_uvx)
+		testing.expect(t, strings.contains(full_path, "/opt/homebrew/bin") && strings.contains(full_path, bin_dir), full_path)
+	}
+}
+
+@(test)
+test_mcpx_fixed_port_oauth_flow :: proc(t: ^testing.T) {
+	sync.mutex_lock(&g_mcpx_test_mu)
+	defer sync.mutex_unlock(&g_mcpx_test_mu)
+	defer free_all(context.temp_allocator)
+	dir := scratch("fixed-cb")
+	defer delete(dir)
+	defer os.remove_all(dir)
+
+	// Pick a free loopback port, then close it so mcpx_cb_listen binds it cleanly.
+	probe_fd := diri_phone_listen(0x7F000001, 0)
+	if !testing.expect(t, probe_fd >= 0) do return
+	cb_port := int(diri_phone_local_port(probe_fd))
+	diri_fd_close(probe_fd)
+
+	// Fake server with NO registration_endpoint (just like Slack) and a pre-registered client_id + fixed callback port.
+	fixed_spec := fmt.tprintf("pre-reg-1|http://localhost:%d/callback", cb_port)
+	fake, ok := fake_start(t, dir, "--mode", "http", "--oauth", "--fixed-client", fixed_spec)
+	defer fake_stop(&fake)
+	if !testing.expect(t, ok, "fake fixed-client oauth server didn't start") do return
+
+	mcpx_boot(dir)
+	defer mcpx_shutdown()
+	d: Daemon
+	op(&d, fmt.tprintf(`{{"op":"mcpx_upsert","server":{{"name":"FixedSlack","url":"%s/mcp","auth":"oauth","client_id":"pre-reg-1","callback_port":%d}}}}`, fake.base, cb_port))
+	id := slug_id("fixedslack")
+	url, err := mcpx_oauth_begin(id)
+	testing.expect(t, len(err) == 0, err)
+	want_redir := fmt.tprintf("redirect_uri=http%%3A%%2F%%2Flocalhost%%3A%d%%2Fcallback", cb_port)
+	testing.expect(t, strings.contains(url, want_redir), url)
+	testing.expect(t, strings.contains(url, "client_id=pre-reg-1"), url)
+	r := mcpx_http("GET", url, nil, "", 20)
+	defer mcpx_http_resp_destroy(&r)
+	testing.expect(t, strings.contains(r.body, "Signed in"), r.body)
+	// Token works through the gateway immediately.
+	txt, bad := call("t-agent-1", "fixedslack", "whoami")
+	testing.expect(t, !bad && txt == "user-1", txt)
+}
+
+@(test)
+test_mcpx_slash_and_palette :: proc(t: ^testing.T) {
+	defer free_all(context.temp_allocator)
+	saved_pal := g_mcpx_pal
+	defer g_mcpx_pal = saved_pal
+	g_mcpx_pal = {}
+
+	// Slash menu always offers /mcp even when no agent commands are cached.
+	st: Mention_Popup_State
+	testing.expect(t, slash_popup_sync(&st, "/mc", 3))
+	testing.expect(t, st.open && st.candidate_count >= 1)
+	testing.expect_value(t, string(st.candidates[0].handle_buf[:st.candidates[0].handle_len]), "/mcp")
+
+	// Submit interception for /mcp variants.
+	app := new(App_State)
+	defer free(app)
+	testing.expect(t, !mcpx_intercept_submit(app, "hello world"))
+	testing.expect(t, !mcpx_intercept_submit(app, "/mcpxyz"))
+	testing.expect(t, mcpx_intercept_submit(app, "/mcp"))
+	testing.expect(t, mcpx_palette_is_open())
+	testing.expect_value(t, field_str(&g_mcpx_pal.field), "")
+	mcpx_palette_close(app)
+	testing.expect(t, !mcpx_palette_is_open())
+
+	testing.expect(t, mcpx_intercept_submit(app, "/mcp connect slack"))
+	testing.expect(t, mcpx_palette_is_open())
+	testing.expect_value(t, field_str(&g_mcpx_pal.field), "slack")
+	testing.expect_value(t, string(g_mcpx_pal.auto_signin[:g_mcpx_pal.auto_signin_n]), "slack")
+
+	// Palette row building: pasted URL shows Add row; status_words surfaces sign-in errors.
+	u: Mcpx_Ui
+	defer virtual.arena_destroy(&u.arena)
+	defer virtual.arena_destroy(&u.imp_arena)
+	field_clear(&g_mcpx_pal.field)
+	field_append_text(&g_mcpx_pal.field, "https://mcp.example.com/mcp")
+	mcpx_pal_build_rows(&g_mcpx_pal, &u)
+	testing.expect(t, g_mcpx_pal.row_count >= 1 && g_mcpx_pal.rows[0].kind == .Add_Raw)
+
+	srv := Mcpx_Ui_Server{enabled = true, auth = "oauth", preset = "slack", status = "sign_in", url = "https://mcp.slack.com/mcp", error = "Finish sign-in in your browser"}
+	words, bad := mcpx_ui_status_words(.EN, &srv, 1_800_000_000)
+	testing.expect(t, bad && words == "Finish sign-in in your browser", words)
+	mcpx_palette_close(app)
 }

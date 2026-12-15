@@ -77,6 +77,7 @@ mcpx_shutdown :: proc() {
 	context.allocator = runtime.heap_allocator() // shared with other threads: one allocator for all of it
 	s := &g_mcpx
 	if !s.loaded do return
+	mcpx_cb_stop()
 	mcpx_gateway_stop()
 	for up in s.ups do mcpx_up_reset(up)
 	sync.mutex_lock(&s.mu)
@@ -374,6 +375,12 @@ apply_fields :: proc(c: ^Mcpx_Config, srv: ^Mcpx_Server, o: json.Object) {
 	set(&srv.url, o, "url")
 	set(&srv.command, o, "command")
 	set(&srv.client_id, o, "client_id")
+	if v, ok := o["callback_port"]; ok {
+		#partial switch n in v {
+		case json.Integer: srv.callback_port = int(n)
+		case json.Float:   srv.callback_port = int(n)
+		}
+	}
 	set(&srv.scopes, o, "scopes")
 	if a, ok := o["args"].(json.Array); ok {
 		for x in srv.args do delete(x)
@@ -430,8 +437,9 @@ mcpx_daemon_handle_op :: proc(d: ^Daemon, client_fd: i32, op: string, obj: json.
 	reset_id := ""
 	switch op {
 	case "mcpx_get":
+		cwd := json_obj_str(obj, "cwd")
 		daemon_send_line(client_fd, mcpx_state_event())
-		daemon_send_line(client_fd, mcpx_imports_event())
+		daemon_send_line(client_fd, mcpx_imports_event(cwd))
 		return true
 
 	case "mcpx_upsert":
@@ -450,12 +458,21 @@ mcpx_daemon_handle_op :: proc(d: ^Daemon, client_fd: i32, op: string, obj: json.
 				n.name = strings.clone(p.name)
 				n.url = strings.clone(p.url)
 				n.auth = p.auth
+				if len(p.client_id) > 0 do n.client_id = strings.clone(p.client_id)
+				n.callback_port = p.callback_port
 			}
 			apply_fields(&s.cfg, &n, so)
 			if len(n.url) == 0 && len(n.command) == 0 {
 				mcpx_server_destroy(&n)
 				sync.mutex_unlock(&s.mu)
 				return true
+			}
+			// Match preset OAuth client if URL matches a known service without an explicit client ID.
+			if len(n.url) > 0 && len(n.client_id) == 0 {
+				if p, has := mcpx_preset_by_url(n.url); has {
+					if len(p.client_id) > 0 do n.client_id = strings.clone(p.client_id)
+					if n.callback_port == 0 do n.callback_port = p.callback_port
+				}
 			}
 			n.slug = mcpx_make_slug(&s.cfg, n.name, n.id)
 			append(&s.cfg.servers, n)
@@ -500,7 +517,17 @@ mcpx_daemon_handle_op :: proc(d: ^Daemon, client_fd: i32, op: string, obj: json.
 		sync.mutex_unlock(&s.mu)
 
 	case "mcpx_signin":
-		mcpx_oauth_begin_async(json_obj_str(obj, "id"))
+		id := json_obj_str(obj, "id")
+		// Ensure the gateway is listening so its callback port is ready, and upgrade remote
+		// servers whose auth was "none" to "oauth" when the user explicitly signs in.
+		_ = mcpx_gateway_start()
+		sync.mutex_lock(&s.mu)
+		if srv := mcpx_find(&s.cfg, id); srv != nil && len(srv.url) > 0 && srv.auth == .None {
+			srv.auth = .OAuth
+			save_cfg()
+		}
+		sync.mutex_unlock(&s.mu)
+		mcpx_oauth_begin_async(id)
 		return true
 
 	case "mcpx_signout":
@@ -516,7 +543,23 @@ mcpx_daemon_handle_op :: proc(d: ^Daemon, client_fd: i32, op: string, obj: json.
 		return true
 
 	case "mcpx_import":
-		mcpx_import_all()
+		mcpx_import_all(json_obj_str(obj, "cwd"))
+		if client_fd >= 0 do daemon_send_line(client_fd, mcpx_imports_event(json_obj_str(obj, "cwd")))
+
+	case "mcpx_import_one":
+		name := json_obj_str(obj, "name")
+		from := json_obj_str(obj, "from")
+		cwd := json_obj_str(obj, "cwd")
+		added_id, added_auth := mcpx_import_one(name, from, cwd)
+		if len(added_id) > 0 {
+			_ = mcpx_gateway_start()
+			if added_auth == .OAuth {
+				mcpx_oauth_begin_async(added_id)
+			} else {
+				mcpx_check_async(added_id)
+			}
+		}
+		if client_fd >= 0 do daemon_send_line(client_fd, mcpx_imports_event(cwd))
 	case:
 		return false
 	}
@@ -532,14 +575,14 @@ mcpx_daemon_handle_op :: proc(d: ^Daemon, client_fd: i32, op: string, obj: json.
 	return true
 }
 
-// Servers in the agents' own settings that could be brought over (names only).
-mcpx_imports_event :: proc() -> string {
+// Servers in the agents' own settings that could be brought over (no secrets).
+mcpx_imports_event :: proc(cwd := "") -> string {
 	context.allocator = runtime.heap_allocator() // shared with other threads: one allocator for all of it
 	s := &g_mcpx
 	list: [dynamic]Mcpx_Import
 	defer mcpx_imports_destroy(&list)
 	sync.mutex_lock(&s.mu)
-	mcpx_scan_imports(os.get_env("HOME", context.temp_allocator), &s.cfg, &list)
+	mcpx_scan_imports(os.get_env("HOME", context.temp_allocator), &s.cfg, &list, cwd)
 	sync.mutex_unlock(&s.mu)
 	sb := strings.builder_make(context.temp_allocator)
 	strings.write_string(&sb, `{"ev":"mcpx_imports","servers":[`)
@@ -549,42 +592,94 @@ mcpx_imports_event :: proc() -> string {
 		json_write_str(&sb, m.from)
 		strings.write_string(&sb, `,"name":`)
 		json_write_str(&sb, m.name)
+		if len(m.url) > 0 {
+			strings.write_string(&sb, `,"url":`)
+			json_write_str(&sb, m.url)
+		}
+		if len(m.command) > 0 {
+			strings.write_string(&sb, `,"command":`)
+			json_write_str(&sb, m.command)
+		}
 		strings.write_byte(&sb, '}')
 	}
 	strings.write_string(&sb, "]}")
 	return strings.to_string(sb)
 }
 
-// Copies every importable server in, turned on, with its headers or environment.
-mcpx_import_all :: proc() {
+@(private = "file")
+add_import_locked :: proc(s: ^Mcpx_Service, m: ^Mcpx_Import) -> (id: string, auth: Mcpx_Auth, ok: bool) {
+	if len(s.cfg.servers) >= MCPX_SERVERS_MAX do return "", .None, false
+	n := Mcpx_Server{
+		id            = mcpx_new_id(),
+		name          = strings.clone(m.name),
+		url           = strings.clone(m.url),
+		command       = strings.clone(m.command),
+		client_id     = strings.clone(m.client_id),
+		callback_port = m.callback_port,
+		enabled       = true,
+	}
+	for a in m.args do append(&n.args, strings.clone(a))
+	n.auth = len(m.headers) > 0 ? .Headers : (len(m.url) > 0 ? .OAuth : .None)
+	if len(n.url) > 0 {
+		if p, has := mcpx_preset_by_url(n.url); has {
+			n.preset = strings.clone(p.key)
+			if len(n.client_id) == 0 && len(p.client_id) > 0 do n.client_id = strings.clone(p.client_id)
+			if n.callback_port == 0 && p.callback_port > 0 do n.callback_port = p.callback_port
+		}
+	}
+	n.slug = mcpx_make_slug(&s.cfg, n.name, n.id)
+	if len(m.headers) > 0 || len(m.env) > 0 {
+		sec := mcpx_secret_for(&s.secrets, n.id, true)
+		for e in m.headers {
+			append(&sec.headers, Mcpx_Pair{strings.clone(e.key), strings.clone(e.value)})
+			append(&n.secret_keys, strings.clone(e.key))
+		}
+		for e in m.env {
+			append(&sec.env, Mcpx_Pair{strings.clone(e.key), strings.clone(e.value)})
+			append(&n.secret_keys, strings.clone(e.key))
+		}
+	}
+	id = strings.clone(n.id, context.temp_allocator)
+	auth = n.auth
+	append(&s.cfg.servers, n)
+	return id, auth, true
+}
+
+// Copies every importable server in, turned on, with its headers, OAuth client, or environment.
+mcpx_import_all :: proc(cwd := "") {
 	context.allocator = runtime.heap_allocator() // shared with other threads: one allocator for all of it
 	s := &g_mcpx
 	list: [dynamic]Mcpx_Import
 	defer mcpx_imports_destroy(&list)
 	sync.mutex_lock(&s.mu)
 	defer sync.mutex_unlock(&s.mu)
-	mcpx_scan_imports(os.get_env("HOME", context.temp_allocator), &s.cfg, &list)
+	mcpx_scan_imports(os.get_env("HOME", context.temp_allocator), &s.cfg, &list, cwd)
 	for &m in list {
-		if len(s.cfg.servers) >= MCPX_SERVERS_MAX do break
-		n := Mcpx_Server{id = mcpx_new_id(), name = strings.clone(m.name), url = strings.clone(m.url), command = strings.clone(m.command), enabled = true}
-		for a in m.args do append(&n.args, strings.clone(a))
-		n.auth = len(m.headers) > 0 ? .Headers : (len(m.url) > 0 ? .OAuth : .None)
-		n.slug = mcpx_make_slug(&s.cfg, n.name, n.id)
-		if len(m.headers) > 0 || len(m.env) > 0 {
-			sec := mcpx_secret_for(&s.secrets, n.id, true)
-			for e in m.headers {
-				append(&sec.headers, Mcpx_Pair{strings.clone(e.key), strings.clone(e.value)})
-				append(&n.secret_keys, strings.clone(e.key))
-			}
-			for e in m.env {
-				append(&sec.env, Mcpx_Pair{strings.clone(e.key), strings.clone(e.value)})
-				append(&n.secret_keys, strings.clone(e.key))
-			}
-		}
-		append(&s.cfg.servers, n)
+		if _, _, ok := add_import_locked(s, &m); !ok do break
 	}
 	save_cfg()
 	save_secrets()
+}
+
+// Imports one discovered server by name (and optional source).
+mcpx_import_one :: proc(name, from, cwd: string) -> (id: string, auth: Mcpx_Auth) {
+	context.allocator = runtime.heap_allocator()
+	s := &g_mcpx
+	list: [dynamic]Mcpx_Import
+	defer mcpx_imports_destroy(&list)
+	sync.mutex_lock(&s.mu)
+	defer sync.mutex_unlock(&s.mu)
+	mcpx_scan_imports(os.get_env("HOME", context.temp_allocator), &s.cfg, &list, cwd)
+	for &m in list {
+		if !strings.equal_fold(m.name, name) do continue
+		if len(from) > 0 && m.from != from do continue
+		added_id, added_auth, ok := add_import_locked(s, &m)
+		if !ok do return "", .None
+		save_cfg()
+		save_secrets()
+		return added_id, added_auth
+	}
+	return "", .None
 }
 
 @(private = "file")

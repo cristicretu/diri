@@ -273,7 +273,8 @@ route :: proc(r: ^Phone_Request) -> Reply {
 		code, _ := phone_query(r, "code")
 		state, _ := phone_query(r, "state")
 		oerr, _ := phone_query(r, "error")
-		page := mcpx_oauth_finish(state, code, oerr)
+		odesc, _ := phone_query(r, "error_description")
+		page := mcpx_oauth_finish(state, code, oerr, odesc)
 		return {status = 200, ctype = "text/html; charset=utf-8", body = page}
 	}
 	if r.seg_count < 1 || r.seg_count > 2 || r.segs[0] != "mcp" do return {status = 404}
@@ -332,7 +333,7 @@ lookup :: proc(slug: string) -> (id, name: string, ok: bool) {
 mcpx_err_text :: proc(name: string, e: Mcpx_Err, detail: string) -> string {
 	#partial switch e {
 	case .Sign_In:
-		return fmt.tprintf("%s needs a sign-in. Open Diri, Settings, MCP servers, and sign in to %s.%s%s", name, name, len(detail) > 0 ? " " : "", detail)
+		return fmt.tprintf("%s needs a sign-in. Run /mcp in Diri (or call diri_mcp_server_change with action \"sign_in\") to sign in to %s.%s%s", name, name, len(detail) > 0 ? " " : "", detail)
 	case .Off:
 		return fmt.tprintf("%s is turned off in Diri.", name)
 	}

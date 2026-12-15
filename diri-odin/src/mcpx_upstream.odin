@@ -143,6 +143,11 @@ set_status :: proc(up: ^Mcpx_Up, st: Mcpx_Status, err := "") {
 	if changed do mcpx_changed()
 }
 
+mcpx_up_set_status :: proc(up: ^Mcpx_Up, st: Mcpx_Status, err := "") {
+	if up == nil do return
+	set_status(up, st, err)
+}
+
 mcpx_up_status :: proc(up: ^Mcpx_Up) -> (st: Mcpx_Status, err: string, tools: int) {
 	sync.mutex_guard(&up.mu)
 	return up.status, strings.clone(up.err, context.temp_allocator), up.tool_count
@@ -676,6 +681,48 @@ stdio_thread :: proc(rd: ^Stdio_Reader) {
 	if mine do mcpx_up_reset(rd.up, true) // it exited: the next request starts it again
 }
 
+// Enriched PATH and executable lookup for local stdio servers: a Finder-launched app on macOS
+// starts with a minimal PATH (/usr/bin:/bin), missing Homebrew (/opt/homebrew/bin), uvx, npx, etc.
+mcpx_stdio_path_and_cmd :: proc(command, home, cur_path: string, allocator := context.temp_allocator) -> (resolved_cmd: string, full_path: string) {
+	when ODIN_OS == .Windows {
+		return strings.clone(command, allocator), strings.clone(cur_path, allocator)
+	}
+	dirs := make([dynamic]string, 0, 24, context.temp_allocator)
+	add_dir :: proc(dirs: ^[dynamic]string, d: string) {
+		if len(d) == 0 do return
+		for x in dirs do if x == d do return
+		append(dirs, d)
+	}
+	if len(home) > 0 {
+		for rel in ([?]string{".local/bin", ".bun/bin", ".cargo/bin", ".npm-global/bin", ".nvm/current/bin", ".volta/bin", ".asdf/shims", ".local/share/mise/shims"}) {
+			add_dir(&dirs, fmt.tprintf("%s/%s", home, rel))
+		}
+		for root in ([2]string{fmt.tprintf("%s/.local/share/nvm", home), fmt.tprintf("%s/.nvm/versions/node", home)}) {
+			if entries, err := os.read_all_directory_by_path(root, context.temp_allocator); err == nil {
+				for e in entries do if strings.has_prefix(e.name, "v") do add_dir(&dirs, fmt.tprintf("%s/%s/bin", root, e.name))
+			}
+		}
+	}
+	for d in ([?]string{"/opt/homebrew/bin", "/usr/local/bin", "/usr/bin", "/bin", "/usr/sbin", "/sbin"}) do add_dir(&dirs, d)
+	if len(cur_path) > 0 {
+		rem := cur_path
+		for seg in strings.split_iterator(&rem, PATH_SEP) do add_dir(&dirs, seg)
+	}
+	full_path = strings.join(dirs[:], PATH_SEP, allocator)
+	cmd := path_expand_home(command)
+	if strings.index_byte(cmd, '/') >= 0 {
+		return strings.clone(cmd, allocator), full_path
+	}
+	for d in dirs {
+		cand := fmt.tprintf("%s/%s", d, cmd)
+		fi, err := os.stat(cand, context.temp_allocator)
+		if err == nil && fi.type != .Directory && (.Execute_User in fi.mode || .Execute_Group in fi.mode || .Execute_Other in fi.mode) {
+			return strings.clone(cand, allocator), full_path
+		}
+	}
+	return strings.clone(cmd, allocator), full_path
+}
+
 @(private = "file")
 stdio_start :: proc(up: ^Mcpx_Up, srv: ^Mcpx_Server) -> (Mcpx_Err, string) {
 	in_r, in_w, e1 := os.pipe()
@@ -686,21 +733,27 @@ stdio_start :: proc(up: ^Mcpx_Up, srv: ^Mcpx_Server) -> (Mcpx_Err, string) {
 		os.close(in_w)
 		return .Connect, "Couldn't start the server."
 	}
+	home := os.get_env("HOME", context.temp_allocator)
+	cur_path := os.get_env("PATH", context.temp_allocator)
+	resolved_cmd, enriched_path := mcpx_stdio_path_and_cmd(srv.command, home, cur_path)
 	cmd := make([dynamic]string, 0, len(srv.args) + 1, context.temp_allocator)
-	append(&cmd, srv.command)
+	append(&cmd, resolved_cmd)
 	for a in srv.args do append(&cmd, a)
 	env, _ := os.environ(context.temp_allocator)
 	full := make([dynamic]string, 0, len(env) + 8, context.temp_allocator)
 	extra := mcpx_server_env(srv.id)
+	extra_has_path := false
+	for x in extra do if x.key == "PATH" do extra_has_path = true
 	for e in env {
 		skip := false
+		if !extra_has_path && strings.has_prefix(e, "PATH=") do skip = true
 		for x in extra do if strings.has_prefix(e, x.key) && len(e) > len(x.key) && e[len(x.key)] == '=' do skip = true
 		// Diri's own: a server started for everyone isn't any one session's.
 		for k in ([]string{"DIRI_SESSION_ID", "DIRIJOR_SESSION_ID", "DIRI_MCP_TOKEN"}) do if strings.has_prefix(e, k) && len(e) > len(k) && e[len(k)] == '=' do skip = true
 		if !skip do append(&full, e)
 	}
+	if !extra_has_path && len(enriched_path) > 0 do append(&full, fmt.tprintf("PATH=%s", enriched_path))
 	for x in extra do append(&full, fmt.tprintf("%s=%s", x.key, x.value))
-	home := os.get_env("HOME", context.temp_allocator)
 	p, err := proc_start(os.Process_Desc{command = cmd[:], env = full[:], stdin = in_r, stdout = out_w, working_dir = home})
 	os.close(in_r)
 	os.close(out_w)
