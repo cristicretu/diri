@@ -757,6 +757,17 @@ mod tests {
             ("idle", Some((ManifestState::Idle, "idle-composer"))),
             ("denied", Some((ManifestState::Idle, "idle-composer"))),
             ("ctrl_c_once", Some((ManifestState::Idle, "idle-composer"))),
+            // agy 1.5 with a background job (a dev server) running: the task
+            // tray sits under the composer and the footer counts the task.
+            // Idle once the turn ends, not working for as long as the job runs.
+            (
+                "background_task_idle",
+                Some((ManifestState::Idle, "idle-composer")),
+            ),
+            (
+                "background_task_working",
+                Some((ManifestState::Working, "working-spinner-verb")),
+            ),
             (
                 "working",
                 Some((ManifestState::Working, "working-spinner-verb")),

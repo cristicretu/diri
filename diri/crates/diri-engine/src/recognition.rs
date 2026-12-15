@@ -53,6 +53,12 @@ pub const CATALOG: &[RecognizedAgent] = &[
         aliases: &[Exact("aider-chat")],
     },
     RecognizedAgent {
+        id: "antigravity",
+        // The Homebrew cask's `agy` is a symlink to an executable named
+        // `antigravity`, which is the name its process carries (1.5.25).
+        aliases: &[Exact("antigravity")],
+    },
+    RecognizedAgent {
         id: "grok",
         aliases: &[Exact("grok-build")],
     },
@@ -214,6 +220,7 @@ mod tests {
         assert_eq!(recognize("kimi-cli", no_package), Some("kimi"));
         assert_eq!(recognize("aider-chat", no_package), Some("aider"));
         assert_eq!(recognize("muse-bin-1.4.2", no_package), Some("muse"));
+        assert_eq!(recognize("antigravity", no_package), Some("antigravity"));
     }
 
     #[test]
@@ -287,7 +294,15 @@ mod tests {
         let (engine, _) =
             crate::detect::ManifestEngine::load_dir(&crate::detect::bundled_manifest_dir())
                 .unwrap();
-        for id in ["aider", "grok", "kilo", "kimi", "kiro", "qoder"] {
+        for id in [
+            "aider",
+            "antigravity",
+            "grok",
+            "kilo",
+            "kimi",
+            "kiro",
+            "qoder",
+        ] {
             assert!(CATALOG.iter().any(|agent| agent.id == id), "{id}");
             assert!(engine.manifest(id).is_some(), "{id} has no manifest");
         }

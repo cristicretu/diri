@@ -2,7 +2,7 @@
   "_notice": "The working-spinner-verb and working-task-chip predicates are adapted from the herdr project (https://github.com/herdrdev/herdr, src/detect/manifests/*.toml), licensed Apache-2.0. Every other rule is Dirijor's own, built from screens the Antigravity CLI 1.2.17 draws (tests/fixtures/antigravity_screens, captured by tests/antigravity_real.rs); the agent capability block is Dirijor's own.",
   "schemaVersion": 2,
   "id": "antigravity",
-  "version": "2026.10.05.1",
+  "version": "2026.12.15.1",
   "statusModel": "full",
   "agent": {
     "id": "antigravity",
@@ -225,10 +225,11 @@
     },
     {
       "id": "idle-composer",
+      "_notice": "agy 1.5 draws its background-task tray (\u25cf ... running) between the composer and the footer, and the footer then reads '\u00b7 1 task(s) \u00b7 /tasks'. The footer's '? for shortcuts' is only drawn when no turn runs, so it outranks the task chip, and the region reaches past the tray to the composer.",
       "state": "idle",
-      "priority": 50,
+      "priority": 95,
       "region": "bottom_non_empty_lines",
-      "regionLines": 3,
+      "regionLines": 14,
       "when": {
         "all": [
           {
