@@ -40,6 +40,7 @@ final class ChatController: UIViewController, UIScrollViewDelegate {
     /// The Mac's models to switch to, `nil` until asked for; `picked` waits for the list to show it.
     private var models: [DiriClient.Model]?
     private var picked: String?
+    private var pickedEffort: String?
     private var quietUntil = Date.distantPast
     private lazy var voice = VoiceDriver(sessionID: sessionID, model: model, store: store)
 
@@ -225,7 +226,12 @@ final class ChatController: UIViewController, UIScrollViewDelegate {
             todoBar.isHidden = !nextShowTodos
             if !nextShowTodos { todoBar.collapse() }
         }
-        if picked != nil, picked == session?.model?.id { picked = nil }
+        if picked != nil, picked == session?.model?.id {
+            if pickedEffort == nil || pickedEffort == session?.model?.effort || (pickedEffort == "default" && session?.model?.effort == nil) {
+                picked = nil
+                pickedEffort = nil
+            }
+        }
         composer.setModel(session)
         composer.working = working
         composer.canStop = features.contains("stop")
@@ -405,31 +411,48 @@ final class ChatController: UIViewController, UIScrollViewDelegate {
 
     private func modelMenu() -> UIMenu {
         let current = picked ?? session?.model?.id
+        let activeModel = (models ?? []).first { $0.id == current }
+        let currentEffort = pickedEffort ?? session?.model?.effort ?? activeModel?.effort ?? activeModel?.defaultEffort
+        var children: [UIMenuElement] = []
+        if let activeModel, let efforts = activeModel.efforts, efforts.count > 1 {
+            children.append(UIMenu(title: "Reasoning effort", options: .displayInline, children: efforts.map { level in
+                let isSelected = (currentEffort ?? activeModel.defaultEffort ?? "medium") == level
+                return UIAction(title: DiriClient.Model.effortLabel(level), state: isSelected ? .on : .off) { [weak self] _ in
+                    self?.pick(activeModel, effort: level)
+                }
+            }))
+        }
         var order: [String] = []
         for item in models ?? [] where !order.contains(item.provider) { order.append(item.provider) }
-        return UIMenu(children: order.map { provider in
+        children.append(contentsOf: order.map { provider in
             UIMenu(options: .displayInline, children: (models ?? []).filter { $0.provider == provider }.map { item in
                 let logo = OdinLogo(kind: provider)
                 let image = logo.map { $0.image(15).withTintColor($0.tint, renderingMode: .alwaysOriginal) }
                 return UIAction(title: item.label, image: image, state: item.id == current ? .on : .off) { [weak self] _ in
-                    self?.pick(item)
+                    self?.pick(item, effort: nil)
                 }
             })
         })
+        return UIMenu(children: children)
     }
 
-    private func pick(_ item: DiriClient.Model) {
-        guard item.id != (picked ?? session?.model?.id) else { return }
+    private func pick(_ item: DiriClient.Model, effort: String?) {
+        let sameModel = item.id == (picked ?? session?.model?.id)
+        let sameEffort = effort == nil || effort == (pickedEffort ?? session?.model?.effort)
+        guard !(sameModel && sameEffort) else { return }
         Haptics.play(.pick)
         picked = item.id
-        composer.show(picked: item)
+        pickedEffort = effort
+        let shownEffort = effort.flatMap { $0 == item.defaultEffort ? "default" : $0 }
+        composer.show(picked: item, effort: shownEffort)
         Task { [weak self, model, sessionID] in
             do {
-                try await model.setModel(item.id, for: sessionID)
+                try await model.setModel(item.id, effort: effort, for: sessionID)
             } catch {
                 guard let self, picked == item.id else { return }
                 picked = nil
-                composer.show(picked: nil)
+                pickedEffort = nil
+                composer.show(picked: nil, effort: nil)
                 say(error)
             }
         }

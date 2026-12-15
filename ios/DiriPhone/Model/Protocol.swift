@@ -400,6 +400,7 @@ struct AgentAsk: Codable, Hashable, Sendable {
 struct ModelName: Codable, Hashable, Sendable {
     var id: String
     var label: String
+    var effort: String?
 }
 
 struct ChangeCount: Codable, Hashable, Sendable {

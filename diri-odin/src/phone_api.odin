@@ -657,7 +657,7 @@ chat_model :: proc(r: ^Phone_Request, res: ^Phone_Response, id: string, surface:
 		phone_error(res, 400, "only a chat has a model to change")
 		return
 	}
-	q := Phone_Chat_Do{tid = id, op = .Model, text = json_obj_str(o, "model", "")}
+	q := Phone_Chat_Do{tid = id, op = .Model, text = json_obj_str(o, "model", ""), effort = json_obj_str(o, "effort", "")}
 	if !phone_on_main(&q, phone_chat_do) {
 		phone_unavailable(res)
 		return

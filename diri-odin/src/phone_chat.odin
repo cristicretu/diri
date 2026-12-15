@@ -783,6 +783,7 @@ Phone_Chat_Do :: struct {
 	atts:     []string,
 	item:     string, // approval, question or queued message id
 	decision: string,
+	effort:   string, // Model: optional reasoning effort level
 	answers:  []string,
 	keys:     []string, // ledger entries written with it
 	// out
@@ -892,12 +893,27 @@ phone_chat_do :: proc(d: ^Daemon, q: ^Phone_Chat_Do) {
 		q.done = true
 	case .Model:
 		// One the Mac lists with its agent there, as its own picker offers, or the chat's own.
-		ok := len(q.text) > 0 && q.text == th.model_id
-		for &m in model_catalog_slice() do if m.id == q.text && model_provider_status(m.provider) != .Unavailable do ok = true
+		target := len(q.text) > 0 ? q.text : th.model_id
+		ok := len(target) > 0 && target == th.model_id
+		for &m in model_catalog_slice() do if m.id == target && model_provider_status(m.provider) != .Unavailable do ok = true
 		if !ok do return
-		sb := op_open("set_thread_model", q.tid)
-		op_str(&sb, "model_id", q.text)
-		op_run(d, &sb)
+		if len(q.text) > 0 && q.text != th.model_id {
+			sb := op_open("set_thread_model", q.tid)
+			op_str(&sb, "model_id", q.text)
+			op_run(d, &sb)
+		}
+		if len(q.effort) > 0 {
+			spec := model_spec_by_id(target)
+			if q.effort == "default" {
+				effort_select(spec.provider, .Default)
+			} else if e, ok_e := effort_parse(q.effort); ok_e {
+				effort_select(spec.provider, effort_clamp(spec, e))
+			} else {
+				return
+			}
+			phone_notify(.Chat, q.tid)
+			phone_notify(.Events)
+		}
 		q.done = true
 	case .Plan_Approve, .Plan_Dismiss:
 		ev := agent_events_for_thread(th.id)

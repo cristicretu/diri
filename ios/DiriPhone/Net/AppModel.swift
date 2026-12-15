@@ -725,8 +725,8 @@ final class AppModel {
         await refreshOwner(of: id)
     }
 
-    func setModel(_ modelID: String, for id: String) async throws {
-        try await requireClient(id).setModel(modelID, sessionID: id)
+    func setModel(_ modelID: String, effort: String? = nil, for id: String) async throws {
+        try await requireClient(id).setModel(modelID, effort: effort, sessionID: id)
         await refreshOwner(of: id)
     }
 

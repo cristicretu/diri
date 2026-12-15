@@ -139,6 +139,41 @@ final class ScreenshotTests: XCTestCase {
         app.terminate()
     }
 
+    func testCaptureEffortHostsAndWorktrees() {
+        var app = launch()
+        app.any("new-session").tap()
+        settle(1)
+        if app.buttons["Continue"].exists { app.buttons["Continue"].tap(); settle(0.6) }
+        app.staticTexts["What can I help with?"].firstMatch.tap()
+        settle(0.6)
+        save("new-with-worktree")
+        app.any("new-model").tap()
+        settle(0.8)
+        save("new-effort-menu")
+        app.buttons["High"].firstMatch.tap()
+        settle(0.6)
+        app.any("new-worktree").tap()
+        settle(0.8)
+        save("new-worktree-menu")
+        app.buttons.matching(NSPredicate(format: "label BEGINSWITH %@", "New worktree")).firstMatch.tap()
+        settle(0.6)
+        save("new-worktree-active")
+        app.any("new-project").tap()
+        settle(0.8)
+        save("new-hosts-menu")
+        app.buttons.matching(NSPredicate(format: "label BEGINSWITH %@", "build-box")).firstMatch.tap()
+        settle(0.6)
+        save("new-remote-host")
+        app.terminate()
+
+        app = launch("s_receipts")
+        settle(1)
+        app.any("chat-model").tap()
+        settle(0.8)
+        save("chat-effort-menu")
+        app.terminate()
+    }
+
     private func launch(_ session: String? = nil) -> XCUIApplication {
         let app = XCUIApplication()
         app.launchArguments = ["-endpoint", link] + (session.map { ["-session", $0] } ?? [])

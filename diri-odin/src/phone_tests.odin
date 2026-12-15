@@ -751,3 +751,73 @@ test_phone_messages_meta_stream :: proc(t: ^testing.T) {
 	testing.expect(t, strings.contains(frames4, `"plan":null`))
 	testing.expect(t, strings.contains(frames4, `"Inspect API"`))
 }
+
+@(test)
+test_phone_chat_model_effort :: proc(t: ^testing.T) {
+	sync.mutex_guard(&g_phone_test_mu)
+	dir := scratch("model-effort")
+	defer scratch_end(dir)
+	g_phone_data_dir = dir
+	prev_bank := models_bank_published()
+	per: [Agent_Provider][dynamic]Model_Entry
+	for p in Agent_Provider do per[p] = make([dynamic]Model_Entry, 0, 4, context.temp_allocator)
+	append(&per[.Claude], Model_Entry{
+		id      = "claude-opus-5-5",
+		label   = "Opus 5.5",
+		short   = "Opus",
+		provider = .Claude,
+		listed  = true,
+		efforts = {.Low, .Medium, .High, .Max},
+		default_effort = .Medium,
+	})
+	status: [Agent_Provider]Model_Provider_Status
+	test_bank := model_bank_build(&per, status, 1, context.temp_allocator)
+	models_bank_publish(test_bank)
+	effort_select(.Claude, .Default)
+	defer {
+		models_bank_publish(prev_bank)
+		effort_select(.Claude, .Default)
+		g_phone_data_dir = ""
+		phone_files_reset()
+	}
+
+	mid := "claude-opus-5-5"
+	d: Daemon
+	d.state_path = fmt.tprintf("%s/state.json", dir)
+	defer store_state_destroy(&d.state)
+	append(&d.state.groups, Store_Group{name = strings.clone("repo"), path = strings.clone(dir)})
+	append(&d.state.threads, Store_Thread{
+		id        = strings.clone("t-eff"),
+		title     = strings.clone("Effort test"),
+		model_id  = strings.clone(mid),
+		cwd       = strings.clone(dir),
+		group_idx = 0,
+	})
+
+	pump := test_pump_start(&d)
+	defer test_pump_stop(pump)
+
+	res := phone_test_dispatch("POST", "/api/session/t-eff/model", fmt.tprintf(`{{"model":"%s","effort":"high"}}`, mid))
+	defer delete(res.body)
+	testing.expect_value(t, res.status, 200)
+
+	mres := phone_test_dispatch("GET", "/api/models")
+	defer delete(mres.body)
+	testing.expect_value(t, mres.status, 200)
+	testing.expect(t, strings.contains(string(mres.body[:]), `"effort":"high"`))
+
+	// Invalid effort is rejected with 400.
+	bad := phone_test_dispatch("POST", "/api/session/t-eff/model", fmt.tprintf(`{{"model":"%s","effort":"bogus"}}`, mid))
+	defer delete(bad.body)
+	testing.expect_value(t, bad.status, 400)
+
+	// Resetting to default clears the override.
+	res2 := phone_test_dispatch("POST", "/api/session/t-eff/model", fmt.tprintf(`{{"model":"%s","effort":"default"}}`, mid))
+	defer delete(res2.body)
+	testing.expect_value(t, res2.status, 200)
+
+	mres2 := phone_test_dispatch("GET", "/api/models")
+	defer delete(mres2.body)
+	testing.expect_value(t, mres2.status, 200)
+	testing.expect(t, !strings.contains(string(mres2.body[:]), `"effort":`))
+}

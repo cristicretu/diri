@@ -325,6 +325,31 @@ final class DiriClientTests: XCTestCase {
         let body = try JSONSerialization.jsonObject(with: XCTUnwrap(StubProtocol.lastBody)) as? [String: String]
         XCTAssertEqual(body?["action"], "approve")
     }
+
+    func testSetModelIncludesEffortWhenProvided() async throws {
+        StubProtocol.respond(json: #"{"ok":true}"#)
+        try await client.setModel("claude-opus-5-5", effort: "high", sessionID: "t-1")
+        XCTAssertEqual(StubProtocol.lastRequest?.url?.path, "/api/session/t-1/model")
+        let body = try JSONSerialization.jsonObject(with: XCTUnwrap(StubProtocol.lastBody)) as? [String: String]
+        XCTAssertEqual(body?["model"], "claude-opus-5-5")
+        XCTAssertEqual(body?["effort"], "high")
+    }
+
+    func testSpawnIncludesEffortHostAndWorktree() async throws {
+        StubProtocol.respond(json: """
+        {"id":"s1","kind":{"claudeCode":{}},"cwd":"/r","projectID":"p","title":"T","status":{"idle":{}},"createdAt":1,"updatedAt":1,"pinned":false}
+        """)
+        _ = try await client.spawn(
+            kind: "claude-code", cwd: "/repo", prompt: "Fix it",
+            host: nil, worktree: true, branch: "feat/fix", base: "main",
+            start: .init(surface: "chat", model: "claude-opus-5-5", effort: "max", permission: "auto")
+        )
+        let body = try JSONSerialization.jsonObject(with: XCTUnwrap(StubProtocol.lastBody)) as? [String: Any]
+        XCTAssertEqual(body?["effort"] as? String, "max")
+        XCTAssertEqual(body?["worktree"] as? Bool, true)
+        XCTAssertEqual(body?["branch"] as? String, "feat/fix")
+        XCTAssertEqual(body?["base"] as? String, "main")
+    }
 }
 
 /// A `URLProtocol` that answers every request from a canned response and

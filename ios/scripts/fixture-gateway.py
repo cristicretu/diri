@@ -711,7 +711,10 @@ class Handler(BaseHTTPRequestHandler):
                 return {"agents": [{"kind": k, "binary": k, "path": f"/usr/local/bin/{k}"}
                                    for k in ("claude-code", "codex", "gemini", "shell")]}
             case ("GET", ["api", "hosts"]):
-                return {"hosts": [{"id": "h_box", "name": "build-box", "defaultCwd": "~"}]}
+                return {"hosts": [
+                    {"id": "h_box", "name": "build-box", "defaultCwd": "~/code/storefront"},
+                    {"id": "h_gpu", "name": "gpu-dev", "defaultCwd": "~/ml"},
+                ]}
             case ("GET", ["api", "directories"]):
                 return {"path": query.get("path", "~"), "parent": "/Users/sam", "truncated": False,
                         "entries": [{"name": p["name"], "path": p["root"]} for p in f.state["projects"]]}
@@ -723,10 +726,14 @@ class Handler(BaseHTTPRequestHandler):
                 return {"ok": True}
             case ("GET", ["api", "models"]) if new:
                 return {"default": "claude-opus-5-5", "models": [
-                    {"id": "claude-opus-5-5", "label": "Opus 5.5", "provider": "claude", "available": True},
-                    {"id": "claude-sonnet-5-5", "label": "Sonnet 5.5", "provider": "claude", "available": True},
-                    {"id": "gpt-5.6", "label": "GPT-5.6", "provider": "codex", "available": True},
-                    {"id": "gemini-3.5-pro", "label": "Gemini 3.5 Pro", "provider": "gemini", "available": True}]}
+                    {"id": "claude-opus-5-5", "label": "Opus 5.5", "provider": "claude", "available": True,
+                     "efforts": ["low", "medium", "high", "max"], "defaultEffort": "medium"},
+                    {"id": "claude-sonnet-5-5", "label": "Sonnet 5.5", "provider": "claude", "available": True,
+                     "efforts": ["low", "medium", "high"], "defaultEffort": "medium"},
+                    {"id": "gpt-5.6", "label": "GPT-5.6", "provider": "codex", "available": True,
+                     "efforts": ["low", "medium", "high", "xhigh"], "defaultEffort": "medium"},
+                    {"id": "gemini-3.5-pro", "label": "Gemini 3.5 Pro", "provider": "gemini", "available": True,
+                     "efforts": ["low", "medium", "high"], "defaultEffort": "medium"}]}
             case ("GET", ["api", "project", "icon"]) if new:
                 if query.get("id") != "p_store":
                     return {"error": "the project has no icon"}, 404
@@ -1053,7 +1060,10 @@ class Handler(BaseHTTPRequestHandler):
                     return {"error": "only a chat has a model to change"}, 400
                 if body.get("model") not in labels:
                     return {"error": "that model isn't available on your Mac"}, 400
-                s["model"] = {"id": body["model"], "label": labels[body["model"]]}
+                m = {"id": body["model"], "label": labels[body["model"]]}
+                if body.get("effort") and body.get("effort") != "default":
+                    m["effort"] = body["effort"]
+                s["model"] = m
                 f.row(sid)
                 return {"ok": True}
             case ("POST", ["settle"]):

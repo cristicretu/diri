@@ -445,6 +445,7 @@ list_chats :: proc(d: ^Daemon, l: ^Phone_List) {
 		strings.write_string(&sb, `,"model":{"id":`)
 		phone_json_str(&sb, th.model_id)
 		kv_str(&sb, "label", spec.label)
+		if eff := phone_effort(spec); eff != .Default do kv_str(&sb, "effort", effort_wire(eff))
 		strings.write_byte(&sb, '}')
 		if !chat_needs(&sb, &th) do strings.write_string(&sb, busy ? `,"status":{"working":{}}` : `,"status":{"idle":{}}`)
 		#reverse for &m in th.messages do if !m.from_user && len(m.text) > 0 {

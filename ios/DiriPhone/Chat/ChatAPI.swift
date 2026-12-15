@@ -251,8 +251,10 @@ extension DiriClient {
     }
 
     /// The chat's next message goes to this model, as the Mac's own picker sets it.
-    func setModel(_ modelID: String, sessionID: String) async throws {
-        _ = try await send(try request("/api/session/\(escape(sessionID))/model", method: "POST", body: ["model": modelID]))
+    func setModel(_ modelID: String, effort: String? = nil, sessionID: String) async throws {
+        var body: [String: Any] = ["model": modelID]
+        if let effort, !effort.isEmpty { body["effort"] = effort }
+        _ = try await send(try request("/api/session/\(escape(sessionID))/model", method: "POST", body: body))
     }
 
     func changedFiles(sessionID: String) async throws -> [FileChange] {
@@ -273,6 +275,21 @@ extension DiriClient {
         var provider: String
         var available: Bool?
         var efforts: [String]?
+        var defaultEffort: String?
+        var effort: String?
+
+        static func effortLabel(_ raw: String) -> String {
+            switch raw {
+            case "minimal": "Minimal"
+            case "low": "Low"
+            case "medium": "Medium"
+            case "high": "High"
+            case "xhigh": "Extra high"
+            case "max": "Max"
+            case "default": "Default"
+            default: raw.capitalized
+            }
+        }
     }
 
     struct ModelList: Decodable, Sendable {
