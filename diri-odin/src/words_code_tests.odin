@@ -1,6 +1,7 @@
 package diri
 
 import "core:strings"
+import "core:sync"
 import "core:testing"
 
 @(private = "file")
@@ -103,6 +104,7 @@ draws_glyphs :: proc(quads: []Quad) -> bool {
 
 @(test)
 test_code_diff_tints :: proc(t: ^testing.T) {
+	sync.mutex_guard(&g_dterm_test_mu) // drawing shares the glyph atlas with the tests that compare pixels
 	th := theme_dark()
 	quads := make([]Quad, 8000)
 	defer delete(quads)
@@ -121,6 +123,7 @@ test_code_diff_tints :: proc(t: ^testing.T) {
 
 @(test)
 test_code_scrolls_sideways :: proc(t: ^testing.T) {
+	sync.mutex_guard(&g_dterm_test_mu) // drawing shares the glyph atlas with the tests that compare pixels
 	th := theme_dark()
 	quads := make([]Quad, 8000)
 	defer delete(quads)
@@ -175,6 +178,7 @@ test_code_edge_fade :: proc(t: ^testing.T) {
 
 @(test)
 test_code_copied_is_one_block :: proc(t: ^testing.T) {
+	sync.mutex_guard(&g_dterm_test_mu) // drawing shares the glyph atlas with the tests that compare pixels
 	th := theme_dark()
 	quads := make([]Quad, 8000)
 	defer delete(quads)
@@ -199,6 +203,7 @@ test_code_copied_is_one_block :: proc(t: ^testing.T) {
 
 @(test)
 test_code_rows_start_mid_block :: proc(t: ^testing.T) {
+	sync.mutex_guard(&g_dterm_test_mu) // drawing shares the glyph atlas with the tests that compare pixels
 	// Scrolled into a long block: an open comment from far above still colours the rows on screen.
 	th := theme_dark()
 	quads := make([]Quad, 8000)
@@ -222,6 +227,7 @@ test_code_rows_start_mid_block :: proc(t: ^testing.T) {
 
 @(test)
 test_code_streams_like_whole :: proc(t: ^testing.T) {
+	sync.mutex_guard(&g_dterm_test_mu) // drawing shares the glyph atlas with the tests that compare pixels
 	// Grown line by line, then changed above the rows on screen: always as if read afresh.
 	th := theme_dark()
 	quads := make([]Quad, 8000)
