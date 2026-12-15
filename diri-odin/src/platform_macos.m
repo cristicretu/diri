@@ -233,6 +233,7 @@ static FontCacheEntry g_font_cache[128];
 static _Atomic int g_font_cache_count = 0;
 static os_unfair_lock g_font_cache_lock = OS_UNFAIR_LOCK_INIT;
 static char g_term_font[256] = {0};
+static char g_code_font[256] = {0};
 
 static CFDictionaryRef make_font_attrs(CTFontRef font) {
     if (!font) return NULL;
@@ -304,9 +305,9 @@ static CTFontRef make_ui_ct_font(float size_pt, int32_t style) { // styles 0, 1,
     return (__bridge_retained CTFontRef)nf;
 }
 
-static CTFontRef resolve_terminal_ct_font(float size_pt) {
-    if (g_term_font[0] != '\0') {
-        NSString *name = [NSString stringWithUTF8String:g_term_font];
+static CTFontRef resolve_mono_ct_font(const char *family, float size_pt) {
+    if (family && family[0] != '\0') {
+        NSString *name = [NSString stringWithUTF8String:family];
         if (name.length > 0 &&
             [name caseInsensitiveCompare:@"SF Mono"] != NSOrderedSame &&
             [name caseInsensitiveCompare:@"System"] != NSOrderedSame) {
@@ -361,17 +362,16 @@ static const FontCacheEntry *get_cached_font_entry(float size_pt, int32_t style)
 
     CTFontRef ref = NULL;
     if (style == 10) {
-        ref = resolve_terminal_ct_font(size_pt);
+        ref = resolve_mono_ct_font(g_term_font, size_pt);
+    } else if (style == 3) {
+        ref = resolve_mono_ct_font(g_code_font, size_pt);
     } else if (style == 6 && g_stix_math_desc) {
         ref = CTFontCreateWithFontDescriptor(g_stix_math_desc, (CGFloat)size_pt, NULL);
     } else if (style == 7 && g_stix_ital_desc) {
         ref = CTFontCreateWithFontDescriptor(g_stix_ital_desc, (CGFloat)size_pt, NULL);
     } else {
         NSFont *nf = nil;
-        if (style == 3) {
-            nf = [NSFont monospacedSystemFontOfSize:size_pt weight:NSFontWeightRegular];
-            if (!nf) nf = [NSFont fontWithName:@"Menlo" size:size_pt];
-        } else if (style == 6 || style == 7) {
+        if (style == 6 || style == 7) {
             nf = [NSFont fontWithName:(style == 7 ? @"TimesNewRomanPS-ItalicMT" : @"TimesNewRomanPSMT") size:size_pt];
             if (!nf) nf = [NSFont systemFontOfSize:size_pt weight:NSFontWeightRegular];
         }
@@ -1747,18 +1747,18 @@ float diri_os_line_height(float size_pt, int32_t font_style) {
     return (float)(CTFontGetAscent(font) + CTFontGetDescent(font) + CTFontGetLeading(font));
 }
 
-void diri_os_set_terminal_font(const char *family) {
+static void set_custom_mono_font(char *dst, size_t dst_cap, int32_t style, const char *family) {
     char next[256] = {0};
     if (family && family[0]) {
         strlcpy(next, family, sizeof(next));
     }
-    if (strcmp(g_term_font, next) == 0) return;
-    strlcpy(g_term_font, next, sizeof(g_term_font));
+    if (strcmp(dst, next) == 0) return;
+    strlcpy(dst, next, dst_cap);
     os_unfair_lock_lock(&g_font_cache_lock);
     int cnt = atomic_load_explicit(&g_font_cache_count, memory_order_relaxed);
     int out = 0;
     for (int i = 0; i < cnt; i++) {
-        if ((g_font_cache[i].key & 0xF) == 10) {
+        if ((g_font_cache[i].key & 0xF) == (uint32_t)(style & 0xF)) {
             if (g_font_cache[i].attrs) CFRelease(g_font_cache[i].attrs);
             if (g_font_cache[i].font) CFRelease(g_font_cache[i].font);
             continue;
@@ -1769,16 +1769,24 @@ void diri_os_set_terminal_font(const char *family) {
     os_unfair_lock_unlock(&g_font_cache_lock);
     font_color_cache_clear();
     for (int i = 0; i < 8; i++) {
-        if (g_mono_ascii[i].style == 10) {
+        if (g_mono_ascii[i].style == style) {
             g_mono_ascii[i].valid = false;
             g_mono_ascii[i].font = NULL;
         }
     }
     for (int i = 0; i < SHAPE_CACHE_CAP; i++) {
-        if (g_shape_cache[i].font_style == 10) g_shape_cache[i].hash = 0;
+        if (g_shape_cache[i].font_style == style) g_shape_cache[i].hash = 0;
     }
     if (g_atlas_tex) atlas_reset();
     diri_os_request_render();
+}
+
+void diri_os_set_terminal_font(const char *family) {
+    set_custom_mono_font(g_term_font, sizeof(g_term_font), 10, family);
+}
+
+void diri_os_set_code_font(const char *family) {
+    set_custom_mono_font(g_code_font, sizeof(g_code_font), 3, family);
 }
 
 static bool mac_font_name_looks_terminal(NSString *fam) {

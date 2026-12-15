@@ -45,6 +45,7 @@ static Style g_styles[16];
 static FT_Library g_ft;
 static int32_t g_emoji = -2; // -2: not looked for, -1: none
 static char g_term_font[256] = {0};
+static char g_code_font[256] = {0};
 static plat_mutex g_mu = PLAT_MUTEX_INIT; // FreeType faces belong to one thread at a time
 
 static int32_t face_add(FcPattern *p, int32_t style) {
@@ -94,6 +95,9 @@ static FcPattern *style_pattern(int32_t style) {
         // Custom terminal font: do not force FC_SPACING=FC_MONO because Nerd Fonts with wide
         // icons are tagged FC_DUAL or proportional and would otherwise be rejected by fontconfig.
         FcPatternAddString(p, FC_FAMILY, (const FcChar8 *)g_term_font);
+        FcPatternAddString(p, FC_FAMILY, (const FcChar8 *)"monospace");
+    } else if (style == 3 && g_code_font[0]) {
+        FcPatternAddString(p, FC_FAMILY, (const FcChar8 *)g_code_font);
         FcPatternAddString(p, FC_FAMILY, (const FcChar8 *)"monospace");
     } else if (style == 3 || style == 10) {
         FcPatternAddString(p, FC_FAMILY, (const FcChar8 *)"monospace");
@@ -310,18 +314,18 @@ float txt_line_height(float pt, int32_t style) {
     return h;
 }
 
-bool txt_set_terminal_font(const char *family) {
+static bool txt_set_style_font(char *dst, size_t dst_cap, int32_t style_idx, const char *family) {
     char next[256] = {0};
     if (family && family[0]) {
         snprintf(next, sizeof(next), "%s", family);
     }
     plat_lock(&g_mu);
-    if (strcmp(g_term_font, next) == 0) {
+    if (strcmp(dst, next) == 0) {
         plat_unlock(&g_mu);
         return false;
     }
-    snprintf(g_term_font, sizeof(g_term_font), "%s", next);
-    Style *s = &g_styles[10];
+    snprintf(dst, dst_cap, "%s", next);
+    Style *s = &g_styles[style_idx];
     if (s->rest) { FcFontSetDestroy(s->rest); s->rest = NULL; }
     free(s->rest_face);
     s->rest_face = NULL;
@@ -330,6 +334,14 @@ bool txt_set_terminal_font(const char *family) {
     s->miss_n = 0;
     plat_unlock(&g_mu);
     return true;
+}
+
+bool txt_set_terminal_font(const char *family) {
+    return txt_set_style_font(g_term_font, sizeof(g_term_font), 10, family);
+}
+
+bool txt_set_code_font(const char *family) {
+    return txt_set_style_font(g_code_font, sizeof(g_code_font), 3, family);
 }
 
 typedef struct { char *name; bool mono; } FtFontItem;

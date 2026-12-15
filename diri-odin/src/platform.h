@@ -304,6 +304,8 @@ int32_t diri_os_shape_text(
 float diri_os_line_height(float size_pt, int32_t font_style);
 // Sets the custom terminal font family (UTF-8; empty or NULL restores system monospace).
 void diri_os_set_terminal_font(const char *family);
+// Sets the custom code/diff monospace font family (UTF-8; empty or NULL restores system monospace).
+void diri_os_set_code_font(const char *family);
 // Writes installed font families as "M\t<Family>\n" (monospace/terminal) or "P\t<Family>\n" (other).
 int32_t diri_os_list_fonts(char *out_buf, int32_t cap);
 void diri_os_get_metrics(DiriMetrics *out);

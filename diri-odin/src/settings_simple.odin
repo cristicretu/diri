@@ -12,14 +12,15 @@ SETTINGS_ROW_PITCH :: f32(60.0)
 SETTINGS_GENERAL_PITCH :: f32(49.0)
 SETTINGS_GENERAL_GAP :: (SETTINGS_GENERAL_PITCH - 34.0) * 0.5 // from a row's control to the line under it
 
-// Where the rows start. General scrolls once its list is longer than the dialog.
+// Where the rows start. General and Appearance scroll once their list is longer than the dialog.
 settings_rows_y :: proc(app: ^App_State, pane: Rect) -> f32 {
-	return pane.y + 96 + settings_content_shift(app.settings_tab) - (app.settings_tab == 0 ? app.settings_scroll.offset : 0)
+	scrolls := app.settings_tab == 0 || app.settings_tab == 1
+	return pane.y + 96 + settings_content_shift(app.settings_tab) - (scrolls ? app.settings_scroll.offset : 0)
 }
 
-// Pages with a list that can outgrow the dialog: General (always allowed), Computer use (learned tasks),
+// Pages with a list that can outgrow the dialog: General, Appearance, Computer use (learned tasks),
 // Keyboard, MCP servers.
-settings_tab_scrolls :: proc(tab: int) -> bool {return tab == 0 || tab == SETTINGS_TAB_CUA || tab == SETTINGS_TAB_KEYBOARD || tab == SETTINGS_TAB_MCP}
+settings_tab_scrolls :: proc(tab: int) -> bool {return tab == 0 || tab == 1 || tab == SETTINGS_TAB_CUA || tab == SETTINGS_TAB_KEYBOARD || tab == SETTINGS_TAB_MCP}
 
 // The part of the pane those scroll in: all of it under the title.
 settings_general_vp :: proc(pane: Rect) -> Rect {
@@ -27,7 +28,7 @@ settings_general_vp :: proc(pane: Rect) -> Rect {
 }
 
 settings_row_pitch :: proc(tab: int) -> f32 {
-	return tab == 0 ? SETTINGS_GENERAL_PITCH : SETTINGS_ROW_PITCH
+	return (tab == 0 || tab == 1) ? SETTINGS_GENERAL_PITCH : SETTINGS_ROW_PITCH
 }
 
 settings_kind_is_switch :: proc(k: Settings_Select_Kind) -> bool {
@@ -50,7 +51,7 @@ settings_simplify_geom :: proc(sg: ^Settings_Geom) {
 
 // Switch options are [On, Off] (Sounds: [Subtle, Off]), so index 0 means on.
 settings_switch_is_on :: proc(app: ^App_State, k: Settings_Select_Kind) -> bool {
-	opts: [6]string
+	opts: [SETTINGS_SELECT_MAX]string
 	_, cur := settings_select_options(k, app.locale, &opts)
 	return cur == 0
 }
@@ -90,11 +91,14 @@ settings_row_label :: proc(app: ^App_State, k: Settings_Select_Kind) -> (title: 
 	case .Auto_Speak:   return tr(loc, .Auto_Speak_Label), ""
 	case .Share_Usage:  return tr(loc, .Share_Usage), tr(loc, .Tip_Share_Usage)
 	case .New_Session:  return tr(loc, .New_Session_Label), ""
+	case .Preferred_Editor: return preferred_editor_row_title(loc), ""
 	case .New_Chat_Perm: return "New chats start in", "Chats you set yourself keep their mode"
 	case .Open_At_Login: return login_row_title(loc), ""
 	case .Confirm_Close: return sbc_tr(loc, .Setting), ""
 	case .Screensaver:  return SS_SETTING[loc][0], SS_SETTING[loc][1]
 	case .Terminal_Font: return tfp_tr(loc, .Title), ""
+	case .Code_Font:    return tfp_tr(loc, .Code_Title), ""
+	case .Chat_Text_Size: return chat_text_size_row_title(loc), ""
 	case .Feature_Tips: return FT_SETTING[loc][0], FT_SETTING[loc][1]
 	}
 	return "", ""
@@ -102,7 +106,7 @@ settings_row_label :: proc(app: ^App_State, k: Settings_Select_Kind) -> (title: 
 
 // Current value shown on a select trigger.
 settings_row_value :: proc(app: ^App_State, k: Settings_Select_Kind) -> string {
-	opts: [6]string
+	opts: [SETTINGS_SELECT_MAX]string
 	n, cur := settings_select_options(k, app.locale, &opts)
 	if cur < 0 || cur >= n do return ""
 	return opts[cur]
@@ -246,6 +250,8 @@ test_general_rows_move_with_the_scroll :: proc(t: ^testing.T) {
 	testing.expect_value(t, down.row_sel_r[1].y, top.row_sel_r[1].y - 70)
 	testing.expect(t, !rect_contains(settings_general_vp(down.pane_r), down.row_sel_r[0].x + 4, down.row_sel_r[0].y + 4), "under the title: takes no clicks")
 	app.settings_tab = 1
+	testing.expect_value(t, compute_settings_geom(app, 1280, 800).row_sel_r[0].y, top.row_sel_r[0].y - 70)
+	app.settings_tab = 2
 	testing.expect_value(t, compute_settings_geom(app, 1280, 800).row_sel_r[0].y, top.row_sel_r[0].y)
 }
 
