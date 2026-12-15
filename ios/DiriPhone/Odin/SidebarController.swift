@@ -4,7 +4,15 @@ import UIKit
 /// shelf at the bottom, and the footer.
 @MainActor
 final class SidebarController: UIViewController, UICollectionViewDelegate {
-    enum Destination: Equatable { case session(String), new(project: String?), search, connect }
+    enum Destination: Equatable {
+        case session(String)
+        case new(project: String?)
+        case newFolder(path: String, project: String?)
+        case search
+        case folders
+        case history
+        case connect
+    }
 
     var onOpen: (Destination) -> Void = { _ in }
 
@@ -104,6 +112,7 @@ final class SidebarController: UIViewController, UICollectionViewDelegate {
     private func reload() {
         state.selected = model.selectedSessionID
         state.projectOrder = model.projectOrder
+        _ = model.liveFeatures
         let built = SidebarOutline.build(model.sessions, projects: model.projects, state: state)
         let before = items
         items = Dictionary(built.map { ($0.key, $0) }, uniquingKeysWith: { first, _ in first })
@@ -165,12 +174,17 @@ final class SidebarController: UIViewController, UICollectionViewDelegate {
     private func configure(_ cell: SidebarCell, _ item: SidebarOutline.Item) {
         cell.fixedHeight = height(item.key)
         let row = cell.row
-        row.reset(keepsFilter: item == .new)
+        row.reset(keepsFilter: item == .new, keepsHistory: item == .search)
         switch item {
         case .search:
             row.lead(OdinIcon.search.image(15), Odin.Ink.muted)
             row.title.text = "Search…"
-            row.accessibilityIdentifier = "sidebar-search"
+            if model.liveFeatures.contains("history") {
+                row.history { [weak self] in self?.onOpen(.history) }
+            } else {
+                row.clearHistory()
+                row.accessibilityIdentifier = "sidebar-search"
+            }
         case .new:
             row.lead(OdinIcon.plus.image(15), Odin.Ink.muted)
             row.title.text = "New"
@@ -451,6 +465,8 @@ final class SidebarRowView: UIView {
     private let arrow = UIImageView()
     /// Only the New row has one.
     private var filterButton: OdinButton?
+    /// Only the Search row has one, when the Mac supports session history.
+    private var historyButton: OdinButton?
     private let elbow = CAShapeLayer()
 
     var depth = 0
@@ -476,7 +492,7 @@ final class SidebarRowView: UIView {
 
     @available(*, unavailable) required init?(coder: NSCoder) { fatalError() }
 
-    func reset(keepsFilter: Bool = false) {
+    func reset(keepsFilter: Bool = false, keepsHistory: Bool = false) {
         depth = 0
         top = 0
         shelf = false
@@ -487,6 +503,10 @@ final class SidebarRowView: UIView {
         if !keepsFilter {
             filterButton?.removeFromSuperview()
             filterButton = nil
+        }
+        if !keepsHistory {
+            historyButton?.removeFromSuperview()
+            historyButton = nil
         }
         title.isAccessibilityElement = false
         title.text = nil
@@ -534,6 +554,27 @@ final class SidebarRowView: UIView {
         case .unread: Odin.Ink.running
         default: Odin.Ink.muted
         }
+    }
+
+    func history(onTap: @escaping () -> Void) {
+        let button = historyButton ?? OdinButton(.clock, 14, label: "Session history")
+        if historyButton == nil {
+            addSubview(button)
+            historyButton = button
+        }
+        button.onTap = onTap
+        button.accessibilityIdentifier = "sidebar-history"
+        button.tintColor = Odin.Ink.muted
+        isAccessibilityElement = false
+        title.isAccessibilityElement = true
+        title.accessibilityTraits = .button
+        title.accessibilityIdentifier = "sidebar-search"
+        accessibilityIdentifier = nil
+    }
+
+    func clearHistory() {
+        historyButton?.removeFromSuperview()
+        historyButton = nil
     }
 
     func filter(active: Bool, menu: @escaping () -> UIMenu) {
@@ -619,6 +660,7 @@ final class SidebarRowView: UIView {
         loader.center = CGPoint(x: right - Odin.pt(18), y: middle)
         let reach = Odin.pt(35)
         filterButton?.frame = CGRect(x: right - reach + Odin.pt(3), y: middle - reach / 2, width: reach, height: reach)
+        historyButton?.frame = CGRect(x: right - reach + Odin.pt(3), y: middle - reach / 2, width: reach, height: reach)
 
         var limit = right - Odin.pt(14)
         label.sizeToFit()
@@ -628,7 +670,7 @@ final class SidebarRowView: UIView {
             limit = label.frame.minX - Odin.pt(8)
         } else if !loader.isHidden || !dot.isHidden {
             limit = right - Odin.pt(30)
-        } else if !arrow.isHidden || filterButton != nil {
+        } else if !arrow.isHidden || filterButton != nil || historyButton != nil {
             limit = right - Odin.pt(32)
         }
         let start = shelf ? side + Odin.pt(12) : left + Odin.pt(32)

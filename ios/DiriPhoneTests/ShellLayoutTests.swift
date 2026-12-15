@@ -106,6 +106,22 @@ final class ShellLayoutTests: XCTestCase {
         XCTAssertEqual(titles, ["New session", "Search", "Previous session", "Next session", "Show sidebar"], "what holding ⌘ lists")
     }
 
+    func testHistoryAndFoldersPaletteKeyCommands() throws {
+        let model = AppModel(store: Store(), transport: FakeMac.configuration())
+        models.append(model)
+        let history = HistoryController(model: model)
+        let historyKeys = try XCTUnwrap(history.keyCommands)
+        XCTAssertTrue(historyKeys.contains { $0.input == UIKeyCommand.inputEscape })
+        XCTAssertTrue(historyKeys.contains { $0.input == "y" && $0.modifierFlags == .command })
+        XCTAssertTrue(historyKeys.contains { $0.input == "\r" && $0.modifierFlags == .alternate })
+
+        let folders = SearchController(model: model, mode: .folders)
+        let folderKeys = try XCTUnwrap(folders.keyCommands)
+        XCTAssertTrue(folderKeys.contains { $0.input == UIKeyCommand.inputEscape })
+        XCTAssertTrue(folderKeys.contains { $0.input == "p" && $0.modifierFlags == .command })
+        XCTAssertTrue(folderKeys.contains { $0.input == "k" && $0.modifierFlags == .command })
+    }
+
     // MARK: - Changing size
 
     private var models: [AppModel] = []

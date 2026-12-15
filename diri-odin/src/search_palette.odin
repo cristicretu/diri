@@ -819,21 +819,22 @@ daemon_client_resume_session :: proc(c: ^Daemon_Client, thread_id, provider, sid
 }
 
 // Creates a chat thread carrying the session's native id, so the next prompt runs
-// `claude --resume <sid>` / `codex exec resume <sid>`. Idempotent per thread id and sid.
-daemon_handle_resume_session :: proc(d: ^Daemon, obj: json.Object) {
-	tid := strings.trim_space(json_obj_str(obj, "thread_id", ""))
-	if len(tid) == 0 || len(tid) > 63 do return
-	provider := json_obj_str(obj, "provider", "claude")
-	sid := strings.trim_space(json_obj_str(obj, "sid", ""))
+// `claude --resume <sid>` / `codex exec resume <sid>`. Idempotent per thread id and sid;
+// returns the existing or created thread id (borrowed from d.state.threads), or "".
+daemon_resume_session_create :: proc(d: ^Daemon, tid_in, provider, sid_in, title_in, cwd, group_name, group_path: string, msgs: []Imported_Msg) -> string {
+	tid := strings.trim_space(tid_in)
+	if len(tid) == 0 || len(tid) > 63 do return ""
+	sid := strings.trim_space(sid_in)
 	for &th in d.state.threads {
-		if th.id == tid do return
-		if len(sid) > 0 && (th.claude_sid == sid || th.codex_sid == sid || th.gemini_sid == sid) do return
+		if th.closed_bg do continue
+		if th.id == tid do return th.id
+		if len(sid) > 0 && (th.claude_sid == sid || th.codex_sid == sid || th.gemini_sid == sid) do return th.id
 	}
 	prov: Agent_Provider = provider == "codex" ? .Codex : (provider == "gemini" ? .Gemini : .Claude)
 
 	// Project: merge by path like import_onboarding, so existing threads keep their group.
 	gidx := -1
-	gpath := strings.trim_right(json_obj_str(obj, "group_path", ""), "/")
+	gpath := strings.trim_right(group_path, "/")
 	if len(gpath) > 1 {
 		for &g, gi in d.state.groups {
 			if strings.trim_right(g.path, "/") == gpath {
@@ -842,7 +843,7 @@ daemon_handle_resume_session :: proc(d: ^Daemon, obj: json.Object) {
 			}
 		}
 		if gidx < 0 {
-			gname := json_obj_str(obj, "group_name", "")
+			gname := group_name
 			if len(gname) == 0 do gname = gpath[strings.last_index_byte(gpath, '/') + 1:]
 			append(&d.state.groups, Store_Group{name = strings.clone(gname), path = strings.clone(gpath)})
 			gidx = len(d.state.groups) - 1
@@ -863,14 +864,14 @@ daemon_handle_resume_session :: proc(d: ^Daemon, obj: json.Object) {
 		if len(model) == 0 do model = DEFAULT_MODEL_ID
 	}
 
-	title := strings.trim_space(json_obj_str(obj, "title", ""))
+	title := strings.trim_space(title_in)
 	if len(title) == 0 do title = prov == .Claude ? "Claude session" : (prov == .Gemini ? "Gemini session" : "Codex session")
 	th := Store_Thread{
 		id         = strings.clone(tid),
 		kind       = strings.clone("chat"),
 		group_idx  = gidx,
 		title      = strings.clone(title),
-		cwd        = strings.clone(json_obj_str(obj, "cwd", "")),
+		cwd        = strings.clone(cwd),
 		model_id   = strings.clone(model),
 		updated_at = diri_now_unix(),
 	}
@@ -884,6 +885,20 @@ daemon_handle_resume_session :: proc(d: ^Daemon, obj: json.Object) {
 			th.codex_sid = strings.clone(sid)
 		}
 	}
+	for m in msgs {
+		if len(m.text) == 0 do continue
+		sm := Store_Message{from_user = m.from_user, text = strings.clone(m.text)}
+		if !m.from_user do sm.model_id = strings.clone(model)
+		append(&th.messages, sm)
+	}
+	inject_at(&d.state.threads, 0, th)
+	daemon_save_state(d)
+	daemon_broadcast_state(d)
+	return d.state.threads[0].id
+}
+
+daemon_handle_resume_session :: proc(d: ^Daemon, obj: json.Object) {
+	msgs := make([dynamic]Imported_Msg, 0, 16, context.temp_allocator)
 	if mv, ok := obj["messages"]; ok {
 		if arr, is_a := mv.(json.Array); is_a {
 			for item in arr {
@@ -891,14 +906,19 @@ daemon_handle_resume_session :: proc(d: ^Daemon, obj: json.Object) {
 				if !is_o do continue
 				txt := json_obj_str(mo, "text", "")
 				if len(txt) == 0 do continue
-				fu := json_obj_bool(mo, "from_user", false)
-				sm := Store_Message{from_user = fu, text = strings.clone(txt)}
-				if !fu do sm.model_id = strings.clone(model)
-				append(&th.messages, sm)
+				append(&msgs, Imported_Msg{from_user = json_obj_bool(mo, "from_user", false), text = txt})
 			}
 		}
 	}
-	inject_at(&d.state.threads, 0, th)
-	daemon_save_state(d)
-	daemon_broadcast_state(d)
+	_ = daemon_resume_session_create(
+		d,
+		json_obj_str(obj, "thread_id", ""),
+		json_obj_str(obj, "provider", "claude"),
+		json_obj_str(obj, "sid", ""),
+		json_obj_str(obj, "title", ""),
+		json_obj_str(obj, "cwd", ""),
+		json_obj_str(obj, "group_name", ""),
+		json_obj_str(obj, "group_path", ""),
+		msgs[:],
+	)
 }

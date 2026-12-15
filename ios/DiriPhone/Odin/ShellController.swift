@@ -31,6 +31,7 @@ final class ShellController: UIViewController, UIGestureRecognizerDelegate {
     /// crosses from one to the other.
     private(set) var placedMode: ShellLayout.Mode?
     private var newProject: String?
+    private var newFolder: String?
     private var newCount = 0
     /// Diri 1.0 agents the person asked to see as their terminal.
     private var asTerminal: Set<String> = []
@@ -293,10 +294,19 @@ final class ShellController: UIViewController, UIGestureRecognizerDelegate {
             model.selectedSessionID = id
         case let .new(project):
             newProject = project
+            newFolder = nil
             newCount += 1
             model.selectedSessionID = nil
             sync()
-        case .search: showSearch(); return
+        case let .newFolder(path, project):
+            newProject = project
+            newFolder = path
+            newCount += 1
+            model.selectedSessionID = nil
+            sync()
+        case .search: showSearch(mode: .root); return
+        case .folders: showSearch(mode: .folders); return
+        case .history: showHistory(); return
         case .connect: showConnect(); return
         }
         if !wide { setOpen(false) }
@@ -330,7 +340,7 @@ final class ShellController: UIViewController, UIGestureRecognizerDelegate {
         let controller: UIViewController
         switch next {
         case .new:
-            let page = NewController(model: model, project: newProject)
+            let page = NewController(model: model, project: newProject, folder: newFolder)
             page.onStarted = { [weak self] in self?.model.selectedSessionID = $0.id }
             controller = page
         case let .session(id, terminal):
@@ -409,16 +419,36 @@ final class ShellController: UIViewController, UIGestureRecognizerDelegate {
         present(connect, animated: true)
     }
 
-    private func showSearch() {
-        let search = SearchController(model: model)
+    private func showSearch(mode: SearchController.Mode = .root) {
+        let search = SearchController(model: model, mode: mode)
         search.onOpen = { [weak self] destination in
-            self?.dismiss(animated: true)
-            self?.open(destination)
+            let needsModal: Bool = switch destination {
+            case .search, .folders, .history, .connect: true
+            case .session, .new, .newFolder: false
+            }
+            if needsModal {
+                self?.dismiss(animated: false) { self?.open(destination) }
+            } else {
+                self?.dismiss(animated: true)
+                self?.open(destination)
+            }
         }
         search.onClosed = { [weak self] in self?.takeKeys() }
         search.modalPresentationStyle = .overFullScreen
         search.modalTransitionStyle = .crossDissolve
         present(search, animated: true)
+    }
+
+    private func showHistory() {
+        let history = HistoryController(model: model)
+        history.onOpen = { [weak self] destination in
+            self?.dismiss(animated: true)
+            self?.open(destination)
+        }
+        history.onClosed = { [weak self] in self?.takeKeys() }
+        history.modalPresentationStyle = .overFullScreen
+        history.modalTransitionStyle = .crossDissolve
+        present(history, animated: true)
     }
 
     // MARK: - Keyboard
@@ -447,11 +477,15 @@ final class ShellController: UIViewController, UIGestureRecognizerDelegate {
             key("Next session", #selector(keyNext), "]", listed: false),
             key(isSidebarOut ? "Hide sidebar" : "Show sidebar", #selector(keySidebar), "b"),
         ]
+        if model.liveFeatures.contains("history") { keys.append(key("Session history", #selector(keyHistory), "y")) }
+        if model.liveFeatures.contains("folders") { keys.append(key("Open folder", #selector(keyFolders), "p")) }
         if canClose { keys.append(key("Close", #selector(keyClose), UIKeyCommand.inputEscape, [])) }
         return keys
     }
 
     @objc func keySearch() { command(.switcher) }
+    @objc func keyHistory() { command(.history) }
+    @objc func keyFolders() { command(.folders) }
     @objc func keyNew() { open(.new(project: nil)) }
     @objc func keyPrevious() { command(.previous) }
     @objc func keyNext() { command(.next) }
@@ -475,7 +509,11 @@ final class ShellController: UIViewController, UIGestureRecognizerDelegate {
 
     private func command(_ command: TerminalView.Command) {
         switch command {
-        case .switcher: showSearch()
+        case .switcher: showSearch(mode: .root)
+        case .history:
+            if model.liveFeatures.contains("history") { showHistory() }
+        case .folders:
+            if model.liveFeatures.contains("folders") { showSearch(mode: .folders) }
         case .previous: step(-1)
         case .next: step(1)
         case .dismissKeyboard: view.endEditing(true)

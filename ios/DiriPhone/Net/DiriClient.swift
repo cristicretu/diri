@@ -364,7 +364,7 @@ actor DiriClient {
         )))
     }
 
-    private func queryPath(_ path: String, _ values: [String: String?]) -> String {
+    func queryPath(_ path: String, _ values: [String: String?]) -> String {
         var components = URLComponents()
         components.path = path
         components.queryItems = values.sorted { $0.key < $1.key }.compactMap { key, value in

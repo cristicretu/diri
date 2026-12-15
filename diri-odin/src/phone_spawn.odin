@@ -407,6 +407,10 @@ spawned_before :: proc(once: string) -> string {
 	return ""
 }
 
+phone_spawned_row :: proc(res: ^Phone_Response, id: string) {
+	spawned(res, id)
+}
+
 @(private = "file")
 spawned :: proc(res: ^Phone_Response, id: string) {
 	arena: mem.Dynamic_Arena

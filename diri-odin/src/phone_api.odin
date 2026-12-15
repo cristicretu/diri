@@ -16,7 +16,7 @@ import "core:unicode/utf8"
 // The routes. The shapes the shipped app decodes are Diri 1.0's (diri-web/src/api.rs, terminal.rs);
 // everything under "features" in /api/health was added for Odin and older apps never ask for it.
 
-PHONE_FEATURES :: `["messages","approvals","ask","stop","sendOnce","models","projects","diffFiles","settle","upload","rowDetail","notes","projectIcons","chatModel","preview","todos","plan","toolDetails"]`
+PHONE_FEATURES :: `["messages","approvals","ask","stop","sendOnce","models","projects","diffFiles","settle","upload","rowDetail","notes","projectIcons","chatModel","preview","todos","plan","toolDetails","history","folders"]`
 
 phone_body_limit :: proc(r: ^Phone_Request) -> int {
 	if r.method == .Post && r.seg_count == 2 && r.segs[0] == "api" && r.segs[1] == "upload" do return PHONE_UPLOAD_MAX
@@ -48,8 +48,18 @@ phone_route :: proc(c: ^Phone_Conn, r: ^Phone_Request, res: ^Phone_Response) {
 		case "models":      if get {phone_models(r, res); return}
 		case "projects":    if get {phone_projects(res); return}
 		case "upload":      if post {phone_upload(r, res); return}
+		case "history":     if get {phone_history(r, res); return}
+		case "folders":     if get {phone_folders(r, res); return}
 		}
 		not_found(r, res)
+		return
+	}
+	if len(s) == 3 && s[1] == "history" && s[2] == "open" && post {
+		phone_history_open(r, res)
+		return
+	}
+	if len(s) == 3 && s[1] == "folders" && s[2] == "open" && post {
+		phone_folders_open(r, res)
 		return
 	}
 	if len(s) == 3 && s[1] == "sidebar" && s[2] == "move" && post {

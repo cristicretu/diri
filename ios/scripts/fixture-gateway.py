@@ -355,7 +355,7 @@ BUSY = "This conversation is running in another app on your Mac. Close it there 
 NO_FILES = "Diri on your Mac is missing its files for build-box. Install Diri again to fix it."
 
 FEATURES = ["messages", "approvals", "ask", "stop", "sendOnce", "models", "projects", "diffFiles", "settle", "upload", "rowDetail",
-            "notes", "projectIcons", "chatModel", "preview"]
+            "notes", "projectIcons", "chatModel", "preview", "history", "folders"]
 NEW_KEYS = {"surface", "model", "preview", "activity", "turnStartedAt", "changes", "settled", "error",
             "approval", "approvalCount", "ask"}
 
@@ -716,6 +716,14 @@ class Handler(BaseHTTPRequestHandler):
                 return lambda: self.picture(icon_png())
             case ("GET", ["api", "projects"]) if new:
                 return {"projects": f.state["projects"]}
+            case ("GET", ["api", "history"]) if new:
+                return self.history_list(query.get("q", ""))
+            case ("POST", ["api", "history", "open"]) if new:
+                return self.history_open(body)
+            case ("GET", ["api", "folders"]) if new:
+                return self.folders_list(query.get("q", ""))
+            case ("POST", ["api", "folders", "open"]) if new:
+                return self.folders_open(body)
             case ("POST", ["api", "upload"]) if new:
                 return {"id": f"up_{now()}", "url": "/api/upload/1"}
             case ("POST", ["api", "spawn"]):
@@ -726,6 +734,147 @@ class Handler(BaseHTTPRequestHandler):
                     return {"error": "no such session"}, 404
                 return self.session_route(method, s, rest, query, body)
         return missing
+
+    def history_list(self, q):
+        f = self.fixture
+        t = now()
+        items = [
+            {
+                "key": s["id"],
+                "kind": "terminal" if s.get("surface") == "terminal" else "chat",
+                "origin": "tui" if s.get("surface") == "terminal" else "gui",
+                "agent": "claude-code" if "claudeCode" in s.get("kind", {}) else "codex" if "codex" in s.get("kind", {}) else "gemini" if "gemini" in s.get("kind", {}) else "shell",
+                "section": "today",
+                "action": "unarchive" if s.get("settled") else "select",
+                "title": s["title"],
+                "project": s["cwd"].replace("/Users/sam", "~"),
+                "cwd": s["cwd"],
+                "ts": s["updatedAt"],
+                "archived": bool(s.get("settled")),
+                "closed": False,
+                "working": False,
+                "resumable": False,
+            }
+            for s in f.state["sessions"] if s.get("surface") != "note"
+        ]
+        items.append({
+            "key": "t-closed-deploy",
+            "kind": "chat",
+            "origin": "gui",
+            "agent": "claude-code",
+            "section": "yesterday",
+            "action": "reopen",
+            "title": "Rollback worker queues after timeout",
+            "project": "~/code/storefront",
+            "cwd": "/Users/sam/code/storefront",
+            "ts": t - 26 * 3600_000,
+            "archived": False,
+            "closed": True,
+            "working": False,
+            "resumable": False,
+        })
+        items.append({
+            "key": "sid-codex-older",
+            "sid": "sid-codex-older",
+            "kind": "transcript",
+            "origin": "tui",
+            "agent": "codex",
+            "section": "older",
+            "action": "resumeTerminal",
+            "altAction": "resumeChat",
+            "title": "Migrate billing webhooks to idempotent keys",
+            "project": "~/code/storefront",
+            "cwd": "/Users/sam/code/storefront",
+            "ts": t - 8 * 86400_000,
+            "archived": False,
+            "closed": False,
+            "working": False,
+            "resumable": True,
+        })
+        q = q.strip().lower()
+        if q:
+            matched = []
+            for it in items:
+                idx = it["title"].lower().find(q)
+                if idx >= 0 or q in it["project"].lower():
+                    c = dict(it, section="matches")
+                    if idx >= 0:
+                        c["highlights"] = [[idx, idx + len(q)]]
+                    matched.append(c)
+            items = matched
+        return {"items": items, "total": len(items)}
+
+    def history_open(self, body):
+        f = self.fixture
+        key = body.get("key", "")
+        s = f.session(key)
+        if s is not None:
+            s["settled"] = False
+            s.pop("archivedAt", None)
+            f.row(s["id"])
+            return f.public(s)
+        t = now()
+        sid = key if key.startswith("t-") else f"rs-{key}"
+        s = {
+            "id": sid,
+            "kind": {"claudeCode": {}},
+            "cwd": "/Users/sam/code/storefront",
+            "projectID": f.state["projects"][0]["id"],
+            "title": "Reopened session",
+            "status": {"idle": {}},
+            "createdAt": t,
+            "updatedAt": t,
+            "lastSeenAt": t,
+            "pinned": False,
+            "surface": "chat",
+            "model": {"id": "claude-opus-5-5", "label": "Opus 5.5"},
+        }
+        f.state["sessions"].insert(0, s)
+        f.state["messages"][sid] = []
+        f.row(sid)
+        return f.public(s)
+
+    def folders_list(self, q):
+        f = self.fixture
+        items = [
+            {
+                "name": p["name"],
+                "path": p["root"],
+                "displayPath": p["root"].replace("/Users/sam", "~"),
+                "section": "projects",
+                "git": True,
+                "projectID": p["id"],
+            }
+            for p in f.state["projects"]
+        ]
+        extras = [
+            {"name": "dirijor", "path": "/Users/sam/fun/dirijor", "displayPath": "~/fun/dirijor", "section": "recent", "git": True},
+            {"name": "sandbox", "path": "/Users/sam/notes/sandbox", "displayPath": "~/notes/sandbox", "section": "results", "git": False},
+        ]
+        q = q.strip().lower()
+        if not q:
+            return {"indexing": False, "items": items + [extras[0]]}
+        matched = []
+        for it in items + extras:
+            idx = it["name"].lower().find(q)
+            if idx >= 0 or q in it["displayPath"].lower():
+                c = dict(it, section="results")
+                if idx >= 0:
+                    c["highlights"] = [[idx, idx + len(q)]]
+                matched.append(c)
+        return {"indexing": False, "items": matched}
+
+    def folders_open(self, body):
+        f = self.fixture
+        path = (body.get("path") or "").rstrip("/")
+        if not path:
+            return {"error": "missing folder path"}, 400
+        name = path.rsplit("/", 1)[-1] or path
+        existing = next((p for p in f.state["projects"] if p["root"] == path), None)
+        if existing is None:
+            existing = {"id": path, "name": name, "root": path}
+            f.state["projects"].append(existing)
+        return {"path": path, "projectID": existing["id"], "name": existing["name"]}
 
     def spawn(self, body):
         f = self.fixture

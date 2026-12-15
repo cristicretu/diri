@@ -303,10 +303,12 @@ final class AppModel {
             probeQueued = false
             let list = gateways
             let probes = probeClients
-            let results = await GatewayProbe.probeAll(list, timeout: probeTimeout) { gateway in
+            let results = await GatewayProbe.probeAll(list, timeout: probeTimeout) { [weak self] gateway in
                 guard let client = probes[gateway.id] else { return .unreachable("Not configured") }
                 do {
                     let health = try await client.health()
+                    let found = Set(health.features ?? [])
+                    await MainActor.run { self?.features[gateway.id] = found }
                     return .reachable(host: health.host)
                 } catch DiriClient.Failure.unauthorized {
                     return .unauthorized
@@ -543,13 +545,17 @@ final class AppModel {
     }
 
     private func loadAgents() async {
-        guard let client = liveClient else { agents = []; return }
+        guard let live = liveGatewayID, let client = liveClient else { agents = []; return }
+        _ = await known(features: live)
         let result = (try? await client.agents()) ?? []
         guard liveClient === client, !Task.isCancelled else { return }
         agents = result
     }
 
     private var liveClient: DiriClient? { liveGatewayID.flatMap { clients[$0] } }
+
+    /// Features already reported by the live Mac, observable by views.
+    var liveFeatures: Set<String> { liveGatewayID.flatMap { features[$0] } ?? [] }
 
     /// The client for a session's own gateway — writes must reach the daemon
     /// that owns the session, whichever gateway is live.
@@ -617,6 +623,35 @@ final class AppModel {
     func directories(host: String?, path: String) async throws -> DiriClient.DirectoryListing {
         guard let client = liveClient else { throw DiriClient.Failure.daemonUnreachable("No paired computer answered.") }
         return try await client.directories(host: host, path: path)
+    }
+
+    func history(query: String = "", limit: Int = 200) async throws -> DiriClient.HistoryList {
+        guard let client = liveClient else { throw DiriClient.Failure.daemonUnreachable("No paired computer answered.") }
+        return try await client.history(query: query, limit: limit)
+    }
+
+    func openHistory(_ item: DiriClient.HistoryItem, mode: String = "default") async throws -> SessionRecord {
+        guard let client = liveClient, let live = liveGatewayID else {
+            throw DiriClient.Failure.daemonUnreachable("No paired computer answered.")
+        }
+        let record = try await client.openHistory(key: item.key, kind: item.kind, mode: mode)
+        sessionOwner[record.id] = live
+        await refresh(gateway: live)
+        return record
+    }
+
+    func folders(query: String = "", limit: Int = 40) async throws -> DiriClient.FolderList {
+        guard let client = liveClient else { throw DiriClient.Failure.daemonUnreachable("No paired computer answered.") }
+        return try await client.folders(query: query, limit: limit)
+    }
+
+    func openFolder(_ path: String) async throws -> DiriClient.OpenedFolder {
+        guard let client = liveClient, let live = liveGatewayID else {
+            throw DiriClient.Failure.daemonUnreachable("No paired computer answered.")
+        }
+        let opened = try await client.openFolder(path: path)
+        Task { await self.refresh(gateway: live) }
+        return opened
     }
 
     func session(_ id: String) -> SessionRecord? {
