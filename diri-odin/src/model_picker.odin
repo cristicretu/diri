@@ -437,8 +437,11 @@ picker_footer :: proc(cat: []Model_Spec, efforts: bool) -> (spec: Model_Spec, st
 	sel := picker_sel_id()
 	if i := model_index_by_id(sel); i >= 0 && i < len(cat) {
 		spec = cat[i]
+		if spec.provider == .Acp do spec.efforts = acp_model_efforts(spec.id)
 	} else if prov, ok := model_cli_default_provider(sel); ok {
 		spec = model_cli_default_spec(prov)
+	} else if strings.has_prefix(sel, ACP_MODEL_PREFIX) {
+		spec = model_spec_by_id(sel)
 	} else {
 		return
 	}
@@ -589,11 +592,22 @@ picker_typed_level :: proc(m: Model_Spec) -> (Effort_Level, bool) {
 // A pick; a typed level comes with it.
 @(private = "file")
 picker_take :: proc(cat: []Model_Spec, r: Picker_Row, efforts: bool) -> string {
-	if efforts && (r.kind == .Model || r.kind == .Cli_Default) {
-		spec := r.kind == .Model ? cat[r.mi] : model_cli_default_spec(r.prov)
+	pick := picker_pick(cat, r)
+	if efforts && (r.kind == .Model || r.kind == .Cli_Default || r.kind == .Sub) {
+		spec: Model_Spec
+		switch r.kind {
+		case .Model:
+			spec = cat[r.mi]
+			if spec.provider == .Acp do spec.efforts = acp_model_efforts(spec.id)
+		case .Cli_Default:
+			spec = model_cli_default_spec(r.prov)
+		case .Sub:
+			spec = model_spec_by_id(pick)
+		case .Note, .Back, .Update:
+		}
 		if lv, ok := picker_typed_level(spec); ok do picker_apply_effort(spec, lv)
 	}
-	return picker_pick(cat, r)
+	return pick
 }
 
 @(private = "file")
@@ -904,6 +918,7 @@ draw_picker_row :: proc(dl: ^Draw_List, rr: Rect, cat: []Model_Spec, r: Picker_R
 		draw_text_ellipsized(dl, cat[r.mi].label, lx, rr, right - lx, pt, th.text, .Medium)
 	case .Model:
 		m := cat[r.mi]
+		if m.provider == .Acp do m.efforts = acp_model_efforts(m.id)
 		chosen := m.id == sel_id || (m.id == base && len(cur_sub) > 0 && len(g_picker.agent) == 0)
 		logo := m.provider == .Acp ? m.logo_id : model_logo_for_provider(m.provider)
 		if logo >= 0 do draw_agent_logo(dl, logo, rr.x + 17, cy, 13.0, hot || chosen ? agent_logo_tint(logo, th) : th.text_muted)
@@ -963,6 +978,20 @@ draw_picker_row :: proc(dl: ^Draw_List, rr: Rect, cat: []Model_Spec, r: Picker_R
 		if chosen {
 			draw_check_icon(dl, right - 3, cy, th.text_secondary)
 			right -= 20
+		}
+		// Effort tag: typed level after the name, or the current level on the highlighted row.
+		sub_spec := Model_Spec{provider = .Acp, efforts = r.sub.efforts}
+		tag := ""
+		strong := false
+		if lv, ok := picker_typed_level(sub_spec); ok && efforts {
+			tag, strong = effort_label(lv), true
+		} else if hot && efforts && r.sub.efforts != {} {
+			if e := picker_cur_effort(sub_spec); e != .Default do tag = effort_label(e)
+		}
+		if len(tag) > 0 {
+			tw := measure_text(tag, pt - 1.5, .Regular)
+			draw_text_ellipsized(dl, tag, right - tw, rr, tw, pt - 1.5, strong ? th.text : th.text_muted, .Regular)
+			right -= tw + 10
 		}
 		// Who serves it, when that isn't the agent itself.
 		if len(from) > 0 && (!inside || !strings.equal_fold(from, cat[r.mi].label)) {

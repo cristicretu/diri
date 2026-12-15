@@ -415,7 +415,7 @@ test_acp_agent_model :: proc(t: ^testing.T) {
 	testing.expect_value(t, th.acp_agent, "acp:opencode") // the session is the agent's, whatever the model
 	wire := acp_test_read(log)
 	testing.expect(t, strings.contains(wire, `"method":"session/set_config_option","params":{"sessionId":"sess-1","value":"zen/second","configId":"mdl"}`), wire)
-	testing.expect(t, len(acp_models("opencode")) == 3 && acp_models("opencode")[1] == {"zen/second", "Zen/Second"}, "its list is kept")
+	testing.expect(t, len(acp_models("opencode")) == 3 && acp_models("opencode")[1].id == "zen/second" && acp_models("opencode")[1].name == "Zen/Second", "its list is kept")
 
 	// Another model of the same agent goes on in the same session.
 	set :: proc(th: ^Store_Thread, id: string) {

@@ -47,7 +47,8 @@ collect_live_chats :: proc(d: ^Daemon, q: ^Live_Hist) {
 		sid := th.claude_sid
 		if r.agent == .Codex && len(th.codex_sid) > 0 do sid = th.codex_sid
 		if r.agent == .Gemini && len(th.gemini_sid) > 0 do sid = th.gemini_sid
-		if len(sid) == 0 do sid = len(th.codex_sid) > 0 ? th.codex_sid : th.gemini_sid
+		if len(th.acp_sid) > 0 && (r.agent == .OpenCode || r.agent == .Generic || strings.has_prefix(th.model_id, ACP_MODEL_PREFIX)) do sid = th.acp_sid
+		if len(sid) == 0 do sid = len(th.codex_sid) > 0 ? th.codex_sid : (len(th.gemini_sid) > 0 ? th.gemini_sid : th.acp_sid)
 		r.sid = strings.clone(sid, q.al)
 		first := ""
 		for &m in th.messages[min(th.blank, len(th.messages)):] {
@@ -250,7 +251,7 @@ open_existing_or_journal :: proc(d: ^Daemon, q: ^Hist_Open_Live) {
 		rs_id := fmt.tprintf("rs-%s", search_safe_id(q.sid))
 		for &th in d.state.threads {
 			if th.closed_bg do continue
-			if th.id == rs_id || th.claude_sid == q.sid || th.codex_sid == q.sid || th.gemini_sid == q.sid {
+			if th.id == rs_id || th.claude_sid == q.sid || th.codex_sid == q.sid || th.gemini_sid == q.sid || th.acp_sid == q.sid {
 				if th.archived {
 					th.archived = false
 					daemon_save_state(d)
@@ -303,13 +304,13 @@ load_transcript_row :: proc(db: Sqlite3, sid: string, allocator := context.temp_
 	r.path = strings.clone(sq_col_str(st, 4), allocator)
 	r.ts = sq_col_i64(st, 5)
 	r.prompt = strings.clone(history_one_line(sq_col_str(st, 7), HIST_PROMPT_CLIP), allocator)
-	r.resumable = (r.source == SRC_CLAUDE || r.source == SRC_CODEX) && len(r.path) > 0 && os.exists(r.path)
+	r.resumable = (r.source == SRC_CLAUDE || r.source == SRC_CODEX || r.source == SRC_OPENCODE) && len(r.path) > 0 && os.exists(r.path)
 	o := sq_col_i64(st, 6)
 	if o >= 0 && o <= i64(max(Hist_Origin)) {
 		r.origin = Hist_Origin(o)
 	} else {
 		head := ""
-		if r.resumable {
+		if r.resumable && r.source != SRC_OPENCODE {
 			head_buf := make([]u8, 64 * 1024, context.temp_allocator)
 			head = read_file_head(r.path, head_buf)
 		}
@@ -320,7 +321,7 @@ load_transcript_row :: proc(db: Sqlite3, sid: string, allocator := context.temp_
 
 @(private = "file")
 Resume_Chat_Args :: struct {
-	tid, provider, sid, title, cwd, gname, gpath: string,
+	tid, provider, sid, title, cwd, gname, gpath, model: string,
 	msgs:   []Imported_Msg,
 	out_id: string, // heap
 }
@@ -462,14 +463,20 @@ phone_history_open :: proc(r: ^Phone_Request, res: ^Phone_Response) {
 	// Resume as chat thread.
 	msgs: [dynamic]Imported_Msg
 	cwd := row.cwd
+	model := ""
 	if row.resumable {
 		tcwd: string
-		msgs, tcwd = transcript_read_conversation(row.path, row.source)
+		if row.source == SRC_OPENCODE {
+			msgs, tcwd, model = opencode_read_conversation(row.path, row.sid)
+		} else {
+			msgs, tcwd = transcript_read_conversation(row.path, row.source, sid = row.sid)
+		}
 		if len(cwd) == 0 && len(tcwd) > 0 do cwd = strings.clone(tcwd, context.temp_allocator)
 		delete(tcwd)
 	} else {
 		msgs = search_db_session_prompts(db, row.sid)
 	}
+	defer delete(model)
 	defer {
 		for m in msgs do delete(m.text)
 		delete(msgs)
@@ -487,9 +494,9 @@ phone_history_open :: proc(r: ^Phone_Request, res: ^Phone_Response) {
 		nn := resolve_project_display_name(gpath, name_buf[:])
 		gname = strings.clone(string(name_buf[:nn]), context.temp_allocator)
 	}
-	provider := search_source_is_claude(row.source) ? "claude" : (row.source == SRC_GEMINI_HISTORY ? "gemini" : "codex")
+	provider := search_source_is_claude(row.source) ? "claude" : (row.source == SRC_GEMINI_HISTORY ? "gemini" : (row.source == SRC_OPENCODE ? "opencode" : "codex"))
 	sid := row.resumable ? row.sid : ""
-	if row.source == SRC_GEMINI_HISTORY && len(row.path) > 0 do sid = row.sid
+	if (row.source == SRC_GEMINI_HISTORY || row.source == SRC_OPENCODE) && len(row.path) > 0 do sid = row.sid
 	tid := fmt.tprintf("rs-%s", search_safe_id(row.sid))
 	title := history_one_line(history_row_title(&row), 160)
 
@@ -501,10 +508,11 @@ phone_history_open :: proc(r: ^Phone_Request, res: ^Phone_Response) {
 		cwd      = cwd,
 		gname    = gname,
 		gpath    = gpath,
+		model    = model,
 		msgs     = msgs[first:],
 	}
 	reached_chat := phone_on_main(&args, proc(d: ^Daemon, a: ^Resume_Chat_Args) {
-		created := daemon_resume_session_create(d, a.tid, a.provider, a.sid, a.title, a.cwd, a.gname, a.gpath, a.msgs)
+		created := daemon_resume_session_create(d, a.tid, a.provider, a.sid, a.title, a.cwd, a.gname, a.gpath, a.msgs, a.model)
 		if len(created) > 0 {
 			a.out_id = strings.clone(created)
 			phone_list_changed()
