@@ -85,6 +85,31 @@ final class ScreenshotTests: XCTestCase {
         }
     }
 
+    func testCaptureHistoryAndFolders() {
+        let app = launch()
+        save("sidebar-with-history")
+        app.any("sidebar-history").tap()
+        settle(1.5)
+        if app.buttons["Continue"].exists { app.buttons["Continue"].tap(); settle(1) }
+        save("history")
+        app.any("history-field").typeText("billing")
+        settle(1)
+        save("history-search")
+        app.any("history-close").tap()
+        settle(0.8)
+
+        app.any("sidebar-search").tap()
+        settle(1)
+        save("search-actions")
+        app.tables.cells.staticTexts["Open folder…"].firstMatch.tap()
+        settle(1)
+        save("folders")
+        app.any("search-field").typeText("dir")
+        settle(1)
+        save("folders-search")
+        app.terminate()
+    }
+
     private func launch(_ session: String? = nil) -> XCUIApplication {
         let app = XCUIApplication()
         app.launchArguments = ["-endpoint", link] + (session.map { ["-session", $0] } ?? [])

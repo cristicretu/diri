@@ -45,10 +45,11 @@ final class NewController: UIViewController {
         }
     }
 
-    init(model: AppModel, project id: String?) {
+    init(model: AppModel, project id: String?, folder path: String? = nil) {
         self.model = model
         super.init(nibName: nil, bundle: nil)
-        folder = id.flatMap { model.projects[$0]?.root }
+        folder = path ?? id.flatMap { model.projects[$0]?.root }
+        if let path { UserDefaults.standard.set(path, forKey: Keys.folder) }
         permission = UserDefaults.standard.string(forKey: Keys.permission).flatMap(Permission.init) ?? .auto
     }
 
@@ -209,9 +210,12 @@ final class NewController: UIViewController {
             let name = (path as NSString).lastPathComponent
             return UIAction(title: name, image: TileView.image(name, look(path), traits: traitCollection), state: path == folder ? .on : .off) { [weak self] _ in self?.use(path) }
         }
-        items.append(UIMenu(options: .displayInline, children: [
-            UIAction(title: "Open folder…", image: OdinIcon.folder.image(15)) { [weak self] _ in self?.browse() },
-        ]))
+        var folderActions: [UIAction] = []
+        if features.contains("folders") {
+            folderActions.append(UIAction(title: "Search folders…", image: OdinIcon.search.image(15)) { [weak self] _ in self?.searchFolders() })
+        }
+        folderActions.append(UIAction(title: "Open folder…", image: OdinIcon.folder.image(15)) { [weak self] _ in self?.browse() })
+        items.append(UIMenu(options: .displayInline, children: folderActions))
         return UIMenu(children: items)
     }
 
@@ -223,6 +227,17 @@ final class NewController: UIViewController {
         folder = path
         UserDefaults.standard.set(path, forKey: Keys.folder)
         showChoices()
+    }
+
+    private func searchFolders() {
+        let search = SearchController(model: model, mode: .folders)
+        search.onOpenFolder = { [weak self] opened in
+            self?.dismiss(animated: true)
+            self?.use(opened.path)
+        }
+        search.modalPresentationStyle = .overFullScreen
+        search.modalTransitionStyle = .crossDissolve
+        present(search, animated: true)
     }
 
     private func browse() {

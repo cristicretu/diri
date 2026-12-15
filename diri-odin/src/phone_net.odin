@@ -269,6 +269,7 @@ phone_stop :: proc() {
 	phone_logs_reset()
 	phone_watch_close()
 	phone_files_reset()
+	phone_folders_reset()
 	phone_awake_end()
 	phone_peers_forget()
 	sync.atomic_store(&s.started, false)

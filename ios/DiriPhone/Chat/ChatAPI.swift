@@ -198,4 +198,87 @@ extension DiriClient {
     func models() async throws -> ModelList {
         try decode(ModelList.self, from: try await send(try request("/api/models")))
     }
+
+    // MARK: - Session history (⌘Y)
+
+    struct HistoryItem: Decodable, Hashable, Sendable {
+        var key: String
+        var sid: String?
+        var kind: String
+        var origin: String
+        var agent: String
+        var section: String
+        var action: String
+        var altAction: String?
+        var title: String
+        var project: String?
+        var cwd: String?
+        var ts: Double
+        var archived: Bool
+        var closed: Bool
+        var working: Bool
+        var resumable: Bool
+        var highlights: [[Int]]?
+    }
+
+    struct HistoryList: Decodable, Sendable {
+        var items: [HistoryItem]
+        var total: Int
+    }
+
+    func history(query: String = "", limit: Int = 200) async throws -> HistoryList {
+        let trimmed = query.trimmingCharacters(in: .whitespacesAndNewlines)
+        let path = queryPath("/api/history", [
+            "q": trimmed.isEmpty ? nil : trimmed,
+            "limit": String(limit),
+        ])
+        return try decode(HistoryList.self, from: try await send(try request(path)))
+    }
+
+    func openHistory(key: String, kind: String, mode: String = "default") async throws -> SessionRecord {
+        let body: [String: Any] = ["key": key, "kind": kind, "mode": mode]
+        return try decode(
+            SessionRecord.self,
+            from: try await send(try request("/api/history/open", method: "POST", body: body))
+        )
+    }
+
+    // MARK: - Quick folders (⌘P)
+
+    struct FolderItem: Decodable, Hashable, Sendable {
+        var name: String
+        var path: String
+        var displayPath: String
+        var section: String
+        var git: Bool
+        var projectID: String?
+        var highlights: [[Int]]?
+    }
+
+    struct FolderList: Decodable, Sendable {
+        var indexing: Bool
+        var items: [FolderItem]
+    }
+
+    struct OpenedFolder: Decodable, Equatable, Sendable {
+        var path: String
+        var projectID: String?
+        var name: String
+    }
+
+    func folders(query: String = "", limit: Int = 40) async throws -> FolderList {
+        let trimmed = query.trimmingCharacters(in: .whitespacesAndNewlines)
+        let path = queryPath("/api/folders", [
+            "q": trimmed.isEmpty ? nil : trimmed,
+            "limit": String(limit),
+        ])
+        return try decode(FolderList.self, from: try await send(try request(path)))
+    }
+
+    func openFolder(path: String) async throws -> OpenedFolder {
+        try decode(
+            OpenedFolder.self,
+            from: try await send(try request("/api/folders/open", method: "POST", body: ["path": path]))
+        )
+    }
 }

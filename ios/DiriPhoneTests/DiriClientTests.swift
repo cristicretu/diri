@@ -190,6 +190,76 @@ final class DiriClientTests: XCTestCase {
         let url = try XCTUnwrap(StubProtocol.lastRequest?.url?.absoluteString)
         XCTAssertTrue(url.contains("a%20b"), "spaces must be escaped: \(url)")
     }
+
+    func testHistoryQueriesAndOpensSessions() async throws {
+        StubProtocol.respond(json: """
+        {"items":[{"key":"sid-1","sid":"sid-1","kind":"transcript","origin":"gui","agent":"claude-code",
+          "section":"inMessages","action":"resumeChat","altAction":"resumeTerminal","title":"Lantern parser",
+          "project":"~/fun/dirijor","cwd":"/Users/me/fun/dirijor","ts":1765780000000,
+          "archived":false,"closed":false,"working":false,"resumable":true,"highlights":[[0,7]]}],"total":1}
+        """)
+        let list = try await client.history(query: "lantern", limit: 50)
+        XCTAssertEqual(list.total, 1)
+        XCTAssertEqual(list.items.first?.key, "sid-1")
+        XCTAssertEqual(list.items.first?.altAction, "resumeTerminal")
+        XCTAssertEqual(list.items.first?.highlights, [[0, 7]])
+        let components = try XCTUnwrap(URLComponents(url: try XCTUnwrap(StubProtocol.lastRequest?.url), resolvingAgainstBaseURL: true))
+        XCTAssertEqual(components.path, "/api/history")
+        XCTAssertEqual(components.queryItems?.first { $0.name == "q" }?.value, "lantern")
+        XCTAssertEqual(components.queryItems?.first { $0.name == "limit" }?.value, "50")
+
+        StubProtocol.respond(json: """
+        {"id":"rs-sid-1","kind":{"claudeCode":{}},"cwd":"/Users/me/fun/dirijor","projectID":"/Users/me/fun/dirijor",
+         "title":"Lantern parser","surface":"chat","status":{"idle":{}},"pinned":false,"createdAt":1,"updatedAt":2}
+        """)
+        let opened = try await client.openHistory(key: "sid-1", kind: "transcript", mode: "chat")
+        XCTAssertEqual(opened.id, "rs-sid-1")
+        XCTAssertEqual(StubProtocol.lastRequest?.url?.path, "/api/history/open")
+        let body = try XCTUnwrap(JSONSerialization.jsonObject(with: try XCTUnwrap(StubProtocol.lastBody)) as? [String: Any])
+        XCTAssertEqual(body["key"] as? String, "sid-1")
+        XCTAssertEqual(body["kind"] as? String, "transcript")
+        XCTAssertEqual(body["mode"] as? String, "chat")
+    }
+
+    func testFoldersSearchesAndOpensPaths() async throws {
+        StubProtocol.respond(json: """
+        {"indexing":false,"items":[{"name":"dirijor","path":"/Users/me/fun/dirijor","displayPath":"~/fun/dirijor",
+          "section":"results","git":true,"projectID":"/Users/me/fun/dirijor","highlights":[[0,1],[2,3]]}]}
+        """)
+        let list = try await client.folders(query: "drj")
+        XCTAssertFalse(list.indexing)
+        XCTAssertEqual(list.items.count, 1)
+        XCTAssertEqual(list.items[0].name, "dirijor")
+        XCTAssertTrue(list.items[0].git)
+        let components = try XCTUnwrap(URLComponents(url: try XCTUnwrap(StubProtocol.lastRequest?.url), resolvingAgainstBaseURL: true))
+        XCTAssertEqual(components.path, "/api/folders")
+        XCTAssertEqual(components.queryItems?.first { $0.name == "q" }?.value, "drj")
+
+        StubProtocol.respond(json: #"{"path":"/Users/me/fun/dirijor","projectID":"/Users/me/fun/dirijor","name":"dirijor"}"#)
+        let opened = try await client.openFolder(path: "/Users/me/fun/dirijor")
+        XCTAssertEqual(opened, .init(path: "/Users/me/fun/dirijor", projectID: "/Users/me/fun/dirijor", name: "dirijor"))
+        XCTAssertEqual(StubProtocol.lastRequest?.url?.path, "/api/folders/open")
+        let body = try XCTUnwrap(JSONSerialization.jsonObject(with: try XCTUnwrap(StubProtocol.lastBody)) as? [String: Any])
+        XCTAssertEqual(body["path"] as? String, "/Users/me/fun/dirijor")
+    }
+
+    @MainActor
+    func testPaletteHighlightsHandleUTF8AndBadOffsetsSafely() {
+        let text = "café bar"
+        // "café" is 5 UTF-8 bytes ("c"=1, "a"=1, "f"=1, "é"=2), " bar" starts at byte 6.
+        let attributed = PaletteHighlight.attributed(
+            text,
+            font: Odin.font(13.5),
+            base: Odin.Ink.secondary,
+            accent: Odin.Ink.text,
+            ranges: [[0, 5], [3, 4], [99, 120]] // valid multi-byte, mid-character (ignored), out-of-bounds (ignored)
+        )
+        XCTAssertEqual(attributed.string, text)
+        var effective = NSRange()
+        let color = attributed.attribute(.foregroundColor, at: 0, effectiveRange: &effective) as? UIColor
+        XCTAssertEqual(color, Odin.Ink.text)
+        XCTAssertEqual(effective, NSRange(location: 0, length: 4))
+    }
 }
 
 /// A `URLProtocol` that answers every request from a canned response and
