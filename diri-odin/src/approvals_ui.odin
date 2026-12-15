@@ -477,7 +477,7 @@ perm_ui_write_send :: proc(sb: ^strings.Builder, c: ^Daemon_Client, thread_id: s
 
 @(rodata) PERM_DEFAULT_CHOICES := [3]Perm_Mode{.Full, .Auto, .Ask}
 
-perm_default_options :: proc(app: ^App_State, out: ^[6]string) -> (count: int, cur_idx: int) {
+perm_default_options :: proc(app: ^App_State, out: ^[SETTINGS_SELECT_MAX]string) -> (count: int, cur_idx: int) {
 	cur := perm_mode_resolved(app.client.state.perm_default)
 	cur_idx = -1
 	for m, i in PERM_DEFAULT_CHOICES {

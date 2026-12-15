@@ -55,6 +55,20 @@ size_metrics :: proc(tier: Size_Tier) -> Size_Metrics {
 	}
 }
 
+// Chat transcript metrics: applies the independent Chat text size preference without altering
+// sidebar, toolbar, or dialog chrome.
+size_metrics_chat :: proc(tier: Size_Tier, sz: Chat_Text_Size = g_chat_text_size) -> Size_Metrics {
+	sm := size_metrics(tier)
+	d := chat_text_size_delta(sz)
+	if d == 0 do return sm
+	sm.body_pt = max(10.5, sm.body_pt + d)
+	sm.cap_pt = max(9.5, sm.cap_pt + d * 0.75)
+	sm.micro_pt = max(9.0, sm.micro_pt + d * 0.5)
+	base_code: f32 = sm.code_pt > 0 ? sm.code_pt : 12.0
+	sm.code_pt = max(10.0, base_code + d)
+	return sm
+}
+
 Type_Role :: enum {
 	Display,  // 24 / 32
 	Title,    // 16 / 22

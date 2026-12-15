@@ -204,7 +204,10 @@ test_term_font_visual_png :: proc(t: ^testing.T) {
 
 	// Open the Terminal font picker popover.
 	sg := compute_settings_geom(&g_app, f.w, f.h)
-	trig := sg.row_sel_r[7]
+	trig: Rect
+	for ri in 0 ..< sg.row_count {
+		if sg.row_kinds[ri] == .Terminal_Font { trig = sg.row_sel_r[ri]; break }
+	}
 	_ = frame(&f, Event{kind = .Mouse_Down, x = trig.x + 20, y = trig.y + 15, key = Key_Code(1)})
 	_ = frame(&f, Event{kind = .Mouse_Up, x = trig.x + 20, y = trig.y + 15})
 	settle(&f)

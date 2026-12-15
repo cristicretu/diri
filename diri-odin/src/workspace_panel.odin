@@ -381,6 +381,7 @@ EDITOR_CATALOG := [?]Editor_Spec{
 	{"zed", "Zed", "Zed", ""}, // PATH `zed` is often OpenZFS's daemon: trust the bundle only
 	{"antigravity", "Antigravity", "Antigravity", "antigravity"},
 	{"windsurf", "Windsurf", "Windsurf", "windsurf"},
+	{"sublime", "Sublime Text", "Sublime Text", "subl"},
 	{"idea", "IntelliJ IDEA", "IntelliJ IDEA", "idea"},
 	{"webstorm", "WebStorm", "WebStorm", "webstorm"},
 	{"pycharm", "PyCharm", "PyCharm", "pycharm"},
@@ -480,8 +481,106 @@ workspace_remember_editor :: proc(id: string) {
 	_ = os.write_entire_file(workspace_last_editor_path(), transmute([]u8)id)
 }
 
-// Preferred editor: the last one used if still installed, else the first installed in catalog order.
+// Explicit preferred editor chosen in Settings › General ("" = Automatic).
+g_preferred_editor_buf: [64]u8
+g_preferred_editor_len: int
+// Parallel catalog indices for the currently listed Preferred_Editor select menu (0 = Automatic).
+g_pref_editor_ids:      [20]string
+g_pref_editor_count:    int
+
+preferred_editor_normalize :: proc(raw: string) -> string {
+	s := strings.trim_space(raw)
+	if len(s) == 0 || strings.equal_fold(s, "auto") || strings.equal_fold(s, "automatic") do return ""
+	for e in EDITOR_CATALOG {
+		if strings.equal_fold(e.id, s) do return e.id
+	}
+	return ""
+}
+
+preferred_editor_id :: proc() -> string {
+	return string(g_preferred_editor_buf[:g_preferred_editor_len])
+}
+
+preferred_editor_set :: proc(id: string) {
+	norm := preferred_editor_normalize(id)
+	g_preferred_editor_len = copy(g_preferred_editor_buf[:], norm)
+}
+
+preferred_editor_label_for_id :: proc(id: string) -> string {
+	for e in EDITOR_CATALOG {
+		if e.id == id do return e.label
+	}
+	return ""
+}
+
+preferred_editor_row_title :: proc(loc: Locale) -> string {
+	switch loc {
+	case .ES: return "Editor preferido"
+	case .ZH: return "首选编辑器"
+	case .EN: return "Preferred editor"
+	}
+	return "Preferred editor"
+}
+
+preferred_editor_auto_label :: proc(loc: Locale) -> string {
+	switch loc {
+	case .ES: return "Automático"
+	case .ZH: return "自动"
+	case .EN: return "Automatic"
+	}
+	return "Automatic"
+}
+
+preferred_editor_select_options :: proc(loc: Locale, out: ^[SETTINGS_SELECT_MAX]string) -> (count: int, cur_idx: int) {
+	cur := preferred_editor_id()
+	out[0] = preferred_editor_auto_label(loc)
+	g_pref_editor_ids[0] = ""
+	n := 1
+	cur_idx = 0
+	found_cur := len(cur) == 0
+	for e in EDITOR_CATALOG {
+		if n >= SETTINGS_SELECT_MAX do break
+		if !workspace_editor_installed(e) do continue
+		out[n] = e.label
+		g_pref_editor_ids[n] = e.id
+		if e.id == cur {
+			cur_idx = n
+			found_cur = true
+		}
+		n += 1
+	}
+	// Preserve a saved choice even if temporarily uninstalled so Settings doesn't silently clear it.
+	if !found_cur && n < SETTINGS_SELECT_MAX {
+		if lbl := preferred_editor_label_for_id(cur); len(lbl) > 0 {
+			out[n] = lbl
+			g_pref_editor_ids[n] = cur
+			cur_idx = n
+			n += 1
+		}
+	}
+	g_pref_editor_count = n
+	return n, cur_idx
+}
+
+preferred_editor_apply_index :: proc(idx: int) {
+	if idx < 0 || idx >= g_pref_editor_count do return
+	preferred_editor_set(g_pref_editor_ids[idx])
+}
+
+// Preferred editor: explicit Settings preference if installed, else the last one used, else the first installed in catalog order.
 workspace_detect_editor :: proc(out_label: []u8, out_app: []u8, out_id: []u8) -> (int, int, int) {
+	pref := preferred_editor_id()
+	if len(pref) > 0 {
+		for e in EDITOR_CATALOG {
+			if e.id == pref && workspace_editor_installed(e) {
+				lbl := fmt.tprintf("Open in %s", e.label)
+				ln := min(len(lbl), len(out_label)); copy(out_label[:ln], lbl[:ln])
+				an := min(len(e.app), len(out_app)); copy(out_app[:an], e.app[:an])
+				idn := min(len(e.id), len(out_id)); copy(out_id[:idn], e.id[:idn])
+				return ln, an, idn
+			}
+		}
+	}
 	last := ""
 	if raw, err := os.read_entire_file_from_path(workspace_last_editor_path(), context.temp_allocator); err == nil {
 		last = strings.trim_space(string(raw))

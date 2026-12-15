@@ -76,9 +76,12 @@ Store_Prefs :: struct {
 	notify_bg_only:        bool,   // alerts only while Diri is in the background (alerts.odin)
 	notify_sounds:         string, // "Glass,Basso,Ping": finished, failed, needs input; "" name = none
 	working_mark:          Mark_Pattern, // how working marks move (mark_patterns.odin)
-	term_font_pt:          f32,    // terminal text size (term_font.odin); 0 = the default
-	term_font_family:      string, // custom terminal font family (term_font.odin); "" = system monospace
-	screensaver_off:       bool,   // Settings › Appearance › Screensaver turned off (screensaver.odin)
+	term_font_pt:          f32,            // terminal text size (term_font.odin); 0 = the default
+	term_font_family:      string,         // custom terminal font family (term_font.odin); "" = system monospace
+	code_font_family:      string,         // custom code/diff monospace font family (term_font.odin); "" = system monospace
+	chat_text_size:        Chat_Text_Size, // independent chat transcript text size (term_font.odin)
+	preferred_editor:      string,         // explicit preferred editor id (workspace_panel.odin); "" = Automatic
+	screensaver_off:       bool,           // Settings › Appearance › Screensaver turned off (screensaver.odin)
 	prompt_suggestions:    bool,   // Opt-in follow-up predictions for Claude (off by default: adds a full-context turn)
 }
 
@@ -338,6 +341,10 @@ store_prefs_destroy :: proc(p: ^Store_Prefs) {
 	p.notify_sounds = ""
 	delete(p.term_font_family)
 	p.term_font_family = ""
+	delete(p.code_font_family)
+	p.code_font_family = ""
+	delete(p.preferred_editor)
+	p.preferred_editor = ""
 }
 
 store_message_destroy :: proc(m: ^Store_Message) {
@@ -544,6 +551,18 @@ json_write_prefs :: proc(sb: ^strings.Builder, p: ^Store_Prefs) {
 	if len(p.term_font_family) > 0 {
 		strings.write_string(sb, ",\"term_font_family\":")
 		json_write_str(sb, p.term_font_family)
+	}
+	if len(p.code_font_family) > 0 {
+		strings.write_string(sb, ",\"code_font_family\":")
+		json_write_str(sb, p.code_font_family)
+	}
+	if p.chat_text_size != .Default {
+		strings.write_string(sb, ",\"chat_text_size\":")
+		json_write_str(sb, chat_text_size_id(p.chat_text_size))
+	}
+	if len(p.preferred_editor) > 0 {
+		strings.write_string(sb, ",\"preferred_editor\":")
+		json_write_str(sb, p.preferred_editor)
 	}
 	strings.write_byte(sb, '}')
 }
@@ -884,6 +903,17 @@ store_prefs_from_json :: proc(obj: json.Object, p: ^Store_Prefs) {
 	if tf != p.term_font_family {
 		delete(p.term_font_family)
 		p.term_font_family = strings.clone(tf)
+	}
+	cf := term_font_normalize_family(json_obj_str(obj, "code_font_family", ""))
+	if cf != p.code_font_family {
+		delete(p.code_font_family)
+		p.code_font_family = strings.clone(cf)
+	}
+	p.chat_text_size = chat_text_size_from_id(json_obj_str(obj, "chat_text_size", ""))
+	pe := preferred_editor_normalize(json_obj_str(obj, "preferred_editor", ""))
+	if pe != p.preferred_editor {
+		delete(p.preferred_editor)
+		p.preferred_editor = strings.clone(pe)
 	}
 }
 

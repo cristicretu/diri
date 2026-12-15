@@ -121,7 +121,7 @@ words_layout_or_draw_metal :: proc(
 	culled := dl != nil && !selecting && dl.clip.w > 0 && dl.clip.h > 0
 	if g_words_seg_h == nil do g_words_seg_h = make([]Words_Seg_H, WORDS_SEG_SLOTS)
 
-	base_seed := u64(transmute(u32)w) ~ u64(transmute(u32)sm.body_pt) << 20 ~ u64(transmute(u32)sm.code_pt) << 32 ~ (visual_state_rev() << 7)
+	base_seed := u64(transmute(u32)w) ~ u64(transmute(u32)sm.body_pt) << 20 ~ u64(transmute(u32)sm.code_pt) << 32 ~ (visual_state_rev() << 7) ~ (u64(g_code_font_gen) << 44)
 
 	// Fast path for large non-streaming replies: reuse cached segment cuts + content hashes.
 	if !streaming && len(raw_src) >= WORDS_SEGMENT_MIN * 2 {
