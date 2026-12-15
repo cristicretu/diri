@@ -739,7 +739,9 @@ static void key_press(XKeyEvent *k) {
             if (plain >= 0x20 && plain < 0x7F) { e->text[0] = (char)plain; e->text_len = 1; }
             return;
         }
+        g_text_repeat = (phase & DIRI_KEY_PHASE_REPEAT) != 0;
         plat_text_event(buf, n);
+        g_text_repeat = false;
     }
 }
 

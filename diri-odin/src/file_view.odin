@@ -593,7 +593,9 @@ fv_save :: proc() -> bool {
 // The work tree changed under the view (a save, a run ended): refresh status and the diff.
 fv_after_files_changed :: proc() {
 	if g_fv.idx_cwd_len > 0 do fv_index_request(string(g_fv.idx_cwd[:g_fv.idx_cwd_len]))
-	if g_dv.cwd_len > 0 do diff_request(diff_view_cwd(), diff_view_tid(), .Uncommitted, urgent = true)
+	if g_dv.cwd_len == 0 do return
+	diff_request(diff_view_cwd(), diff_view_tid(), .Uncommitted, urgent = true)
+	if g_dv.filter != .All do diff_view_refresh()
 }
 
 // ── Decorations from the Uncommitted diff ───────────────────────────────────

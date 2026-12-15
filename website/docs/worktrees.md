@@ -21,8 +21,15 @@ Pick what to compare at the top of the pane:
 - **Split** puts old and new side by side. **Unified** shows one column.
 - Click a file's header to fold it.
 - Select lines and press <kbd>⌘</kbd><kbd>C</kbd> to copy them.
+- Press <kbd>]</kbd> or <kbd>[</kbd> for the next or previous file, and <kbd>J</kbd> or <kbd>K</kbd> for the next or previous change.
 
 Binary files and files over 1 MB are listed without their contents. Sessions on a remote host have no Changes pane.
+
+## Stage part of your changes
+
+In **Uncommitted**, each file has **Stage** and **Discard**. A file changed in several places has them for each place too. <kbd>S</kbd> stages the current file, and unstages it if it is already staged.
+
+Once something is staged, choose **Staged** to see exactly what the next commit will contain, or **Unstaged** to see what it will leave out. **Discard** under **Unstaged** keeps what you have staged.
 
 ## Comment on lines
 

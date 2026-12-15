@@ -8,6 +8,7 @@ package diri
 //   Turn         pre/<N> (else turn/<N-1>) .. turn/<N> for the thread's latest checkpointed turn
 //   Uncommitted  HEAD .. the work tree (tracked changes + untracked files read directly)
 //   Branch       merge-base(HEAD, base) .. the work tree
+// Uncommitted narrows to what is staged (HEAD .. index) or not (index .. work tree) with Diff_Filter.
 // Results are cached per (cwd, thread, scope) and prefetched when a thread is focused, so the pane
 // paints the last known diff immediately and swaps in the refreshed one when it lands. The view
 // lives in diff_view.odin.
@@ -323,6 +324,13 @@ Diff_Scope :: enum u8 {
 	Commits,
 }
 
+// Which part of Uncommitted to show. The other scopes are always .All.
+Diff_Filter :: enum u8 {
+	All,
+	Staged,
+	Unstaged,
+}
+
 DIFF_GIT_DIFF_ARGS :: [?]string{
 	"-c", "diff.relative=false", "-c", "diff.noprefix=false", "-c", "diff.mnemonicPrefix=false",
 	"-c", "diff.suppressBlankEmpty=false", "diff", "--no-color", "--no-ext-diff", "--no-textconv",
@@ -330,7 +338,8 @@ DIFF_GIT_DIFF_ARGS :: [?]string{
 }
 
 // `to` empty diffs `from` against the work tree (tracked files; untracked ones are added by
-// diff_untracked_patch).
+// diff_untracked_patch). The index is compared with `from` by {"--cached", from}, and with the work
+// tree by {"--ours", ""} (a conflicted file then reads as an ordinary diff, not a combined one).
 diff_git_patch :: proc(cwd, from, to: string) -> (string, bool) {
 	args := make([dynamic]string, 0, 24, context.temp_allocator)
 	base := DIFF_GIT_DIFF_ARGS
@@ -614,9 +623,19 @@ diff_enrich :: proc(p: ^Diff_Patch, contents: []string) {
 }
 
 // Loads, parses and enriches one scope's diff. Background only. Strings in `label`/`err` are temp.
-diff_load :: proc(cwd, tid: string, scope: Diff_Scope, allocator: runtime.Allocator) -> (p: Diff_Patch, label: string, err: string) {
+diff_load :: proc(cwd, tid: string, scope: Diff_Scope, allocator: runtime.Allocator, filter := Diff_Filter.All) -> (p: Diff_Patch, label: string, err: string) {
 	from, to, lbl, rerr := diff_resolve_range(cwd, tid, scope)
 	label = lbl
+	contents_rev := to
+	if scope == .Uncommitted && len(rerr) == 0 {
+		switch filter {
+		case .All:
+		case .Staged:
+			from, to, contents_rev, label = "--cached", from, ":0", "Staged" // ":0:<path>" is the index's copy
+		case .Unstaged:
+			from, label = "--ours", "Unstaged"
+		}
+	}
 	if len(rerr) > 0 do return {}, label, rerr
 	top, tok := cp_git(cwd, {"rev-parse", "--show-toplevel"})
 	if !tok || len(top) == 0 do return {}, label, "Not a git repository"
@@ -642,7 +661,7 @@ diff_load :: proc(cwd, tid: string, scope: Diff_Scope, allocator: runtime.Alloca
 	}
 	p = diff_parse_patch(text, allocator)
 	p.truncated = truncated
-	contents := diff_load_contents(&p, top, to)
+	contents := diff_load_contents(&p, top, contents_rev)
 	diff_enrich(&p, contents)
 	return p, label, ""
 }
@@ -655,6 +674,7 @@ Diff_Result :: struct {
 	cwd:       string, // heap
 	tid:       string, // heap; empty for scopes that do not depend on the thread
 	scope:     Diff_Scope,
+	filter:    Diff_Filter,
 	patch:     Diff_Patch,
 	label:     string, // heap
 	err:       string, // heap
@@ -670,6 +690,7 @@ Diff_Req :: struct {
 	cwd:   string, // heap
 	tid:   string,
 	scope: Diff_Scope,
+	filter: Diff_Filter,
 }
 
 @(private = "file") g_diff_cache:     [DIFF_CACHE_MAX]^Diff_Result
@@ -691,8 +712,8 @@ diff_key_tid :: proc(scope: Diff_Scope, tid: string) -> string {
 }
 
 @(private = "file")
-diff_req_matches :: proc(r: Diff_Req, cwd, tid: string, scope: Diff_Scope) -> bool {
-	return r.scope == scope && r.cwd == cwd && r.tid == diff_key_tid(scope, tid)
+diff_req_matches :: proc(r: Diff_Req, cwd, tid: string, scope: Diff_Scope, filter: Diff_Filter) -> bool {
+	return r.scope == scope && r.filter == filter && r.cwd == cwd && r.tid == diff_key_tid(scope, tid)
 }
 
 @(private = "file")
@@ -713,10 +734,10 @@ diff_result_free :: proc(r: ^Diff_Result) {
 	free(r, h)
 }
 
-diff_cache_get :: proc(cwd, tid: string, scope: Diff_Scope) -> ^Diff_Result {
+diff_cache_get :: proc(cwd, tid: string, scope: Diff_Scope, filter := Diff_Filter.All) -> ^Diff_Result {
 	ktid := diff_key_tid(scope, tid)
 	for r in g_diff_cache {
-		if r != nil && r.scope == scope && r.cwd == cwd && r.tid == ktid {
+		if r != nil && r.scope == scope && r.filter == filter && r.cwd == cwd && r.tid == ktid {
 			g_diff_use_seq += 1
 			r.used = g_diff_use_seq
 			return r
@@ -725,18 +746,18 @@ diff_cache_get :: proc(cwd, tid: string, scope: Diff_Scope) -> ^Diff_Result {
 	return nil
 }
 
-diff_is_loading :: proc(cwd, tid: string, scope: Diff_Scope) -> bool {
-	if g_diff_job_busy && diff_req_matches(g_diff_job, cwd, tid, scope) do return true
-	for r in g_diff_queue do if diff_req_matches(r, cwd, tid, scope) do return true
+diff_is_loading :: proc(cwd, tid: string, scope: Diff_Scope, filter := Diff_Filter.All) -> bool {
+	if g_diff_job_busy && diff_req_matches(g_diff_job, cwd, tid, scope, filter) do return true
+	for r in g_diff_queue do if diff_req_matches(r, cwd, tid, scope, filter) do return true
 	return false
 }
 
 // Queues a load. `urgent` puts it ahead of prefetches. A request already queued is not repeated;
 // one already running is queued again only when `urgent` (the work tree may have changed since).
-diff_request :: proc(cwd, tid: string, scope: Diff_Scope, urgent := false) {
+diff_request :: proc(cwd, tid: string, scope: Diff_Scope, urgent := false, filter := Diff_Filter.All) {
 	if len(cwd) == 0 || scope == .Commits do return
 	for r, i in g_diff_queue {
-		if diff_req_matches(r, cwd, tid, scope) {
+		if diff_req_matches(r, cwd, tid, scope, filter) {
 			if urgent && i > 0 {
 				moved := r
 				ordered_remove(&g_diff_queue, i)
@@ -745,10 +766,10 @@ diff_request :: proc(cwd, tid: string, scope: Diff_Scope, urgent := false) {
 			return
 		}
 	}
-	if g_diff_job_busy && diff_req_matches(g_diff_job, cwd, tid, scope) && !urgent do return
+	if g_diff_job_busy && diff_req_matches(g_diff_job, cwd, tid, scope, filter) && !urgent do return
 	if g_diff_queue == nil do g_diff_queue = make([dynamic]Diff_Req, 0, 8, diff_heap())
 	h := diff_heap()
-	req := Diff_Req{cwd = strings.clone(cwd, h), tid = strings.clone(diff_key_tid(scope, tid), h), scope = scope}
+	req := Diff_Req{cwd = strings.clone(cwd, h), tid = strings.clone(diff_key_tid(scope, tid), h), scope = scope, filter = filter}
 	if urgent do inject_at(&g_diff_queue, 0, req)
 	else do append(&g_diff_queue, req)
 	diff_queue_pump()
@@ -770,11 +791,12 @@ diff_job_work :: proc "c" (_: rawptr) {
 	defer free_all(context.temp_allocator)
 	h := diff_heap()
 	t0 := time.tick_now()
-	p, label, err := diff_load(g_diff_job.cwd, g_diff_job.tid, g_diff_job.scope, h)
+	p, label, err := diff_load(g_diff_job.cwd, g_diff_job.tid, g_diff_job.scope, h, g_diff_job.filter)
 	r := new(Diff_Result, h)
 	r.cwd = strings.clone(g_diff_job.cwd, h)
 	r.tid = strings.clone(g_diff_job.tid, h)
 	r.scope = g_diff_job.scope
+	r.filter = g_diff_job.filter
 	r.patch = p
 	r.label = strings.clone(label, h)
 	r.err = strings.clone(err, h)
@@ -806,7 +828,7 @@ diff_cache_install :: proc(r: ^Diff_Result) {
 	r.used = g_diff_use_seq
 	slot := -1
 	for c, i in g_diff_cache {
-		if c != nil && c.scope == r.scope && c.cwd == r.cwd && c.tid == r.tid {
+		if c != nil && c.scope == r.scope && c.filter == r.filter && c.cwd == r.cwd && c.tid == r.tid {
 			slot = i
 			break
 		}
