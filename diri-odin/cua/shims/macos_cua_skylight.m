@@ -39,6 +39,10 @@ typedef CGSSpaceID (*fn_SLSGetActiveSpace)(CGSConnectionID cid);
 typedef CFArrayRef (*fn_SLSCopyManagedDisplaySpaces)(CGSConnectionID cid);
 typedef CFArrayRef (*fn_SLSCopySpacesForWindows)(CGSConnectionID cid, uint32_t mask, CFArrayRef wids);
 typedef int32_t (*fn_SLSWindowIsOrderedIn)(CGSConnectionID cid, uint32_t wid, bool *out_ordered_in);
+typedef CFTypeRef (*fn_SLSWindowQueryWindows)(CGSConnectionID cid, CFArrayRef wids, int32_t count);
+typedef CFTypeRef (*fn_SLSWindowQueryResultCopyWindows)(CFTypeRef query);
+typedef bool (*fn_SLSWindowIteratorAdvance)(CFTypeRef it);
+typedef uint32_t (*fn_SLSWindowIteratorGetParentID)(CFTypeRef it);
 typedef CFArrayRef (*fn_SLSHWCaptureWindowList)(CGSConnectionID cid, const uint32_t *wids, uint32_t count, uint32_t opts);
 
 typedef AXError (*fn_AXUIElementGetWindow)(AXUIElementRef el, CGWindowID *out);
@@ -62,6 +66,10 @@ typedef struct {
     fn_SLSCopySpacesForWindows           copy_spaces_for_windows;
     fn_SLSWindowIsOrderedIn              window_is_ordered_in;
     fn_SLSHWCaptureWindowList            hw_capture_window_list;
+    fn_SLSWindowQueryWindows             query_windows;
+    fn_SLSWindowQueryResultCopyWindows   query_copy_windows;
+    fn_SLSWindowIteratorAdvance          iter_advance;
+    fn_SLSWindowIteratorGetParentID      iter_parent_id;
 
     fn_AXUIElementGetWindow              ax_get_window;
     fn_AXUIElementRemoteTokenCreate      ax_remote_token_create;
@@ -106,6 +114,10 @@ static void cua_sl_init(void) {
             g_sl.window_is_ordered_in    = (fn_SLSWindowIsOrderedIn)dlsym(sym_src, "CGSWindowIsOrderedIn");
         }
         g_sl.hw_capture_window_list = (fn_SLSHWCaptureWindowList)dlsym(sym_src, "SLSHWCaptureWindowList");
+        g_sl.query_windows          = (fn_SLSWindowQueryWindows)dlsym(sym_src, "SLSWindowQueryWindows");
+        g_sl.query_copy_windows     = (fn_SLSWindowQueryResultCopyWindows)dlsym(sym_src, "SLSWindowQueryResultCopyWindows");
+        g_sl.iter_advance           = (fn_SLSWindowIteratorAdvance)dlsym(sym_src, "SLSWindowIteratorAdvance");
+        g_sl.iter_parent_id         = (fn_SLSWindowIteratorGetParentID)dlsym(sym_src, "SLSWindowIteratorGetParentID");
 
         g_sl.ax_get_window               = (fn_AXUIElementGetWindow)dlsym(RTLD_DEFAULT, "_AXUIElementGetWindow");
         g_sl.ax_remote_token_create      = (fn_AXUIElementRemoteTokenCreate)dlsym(RTLD_DEFAULT, "_AXUIElementRemoteTokenCreate");
@@ -358,6 +370,29 @@ CGImageRef cua_sl_capture_window_hw(uint32_t wid) {
     }
     CFRelease(arr);
     return out;
+}
+
+// The window `wid` is attached to (a sheet's or popover's document window), or 0.
+uint32_t cua_sl_window_parent(uint32_t wid) {
+    cua_sl_init();
+    if (wid == 0 || !g_sl.main_cid || !g_sl.query_windows || !g_sl.query_copy_windows || !g_sl.iter_advance || !g_sl.iter_parent_id) return 0;
+    uint32_t parent = 0;
+    @autoreleasepool {
+        CFTypeRef q = g_sl.query_windows(g_sl.main_cid(), (__bridge CFArrayRef)@[@(wid)], 1);
+        CFTypeRef it = q ? g_sl.query_copy_windows(q) : NULL;
+        if (it && g_sl.iter_advance(it)) parent = g_sl.iter_parent_id(it);
+        if (it) CFRelease(it);
+        if (q) CFRelease(q);
+    }
+    return parent;
+}
+
+// False once a window is closed, hidden or minimized; true on any Space. Unknown counts as shown.
+bool cua_sl_window_shown(uint32_t wid) {
+    cua_sl_init();
+    if (!g_sl.main_cid || !g_sl.window_is_ordered_in) return true;
+    bool in = false;
+    return g_sl.window_is_ordered_in(g_sl.main_cid(), wid, &in) == 0 && in;
 }
 
 // ── AX Remote Token Helpers & Off-Space AX Window Recovery ───────────────────

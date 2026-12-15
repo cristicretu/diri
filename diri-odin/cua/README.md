@@ -15,6 +15,8 @@ odin test src -minimum-os-version:14.0 \
 
 The tests run `../build/cua/diri-cua selftest-cursor` and compile `tests/fixture_app.m`, so build first. Nothing they start appears on screen: the fixture is a Dock-less app with an offscreen window, and the cursor selftest uses an offscreen frame. Set `DIRI_CUA_PNG_DIR` to keep the cursor PNGs.
 
+`DIRI_CUA_TEST_RECORD=1 python3 tests/record_e2e.py` records a small Mac app and checks the video (motion, sheets, a replaced window). It is opt-in: its window opens on the desktop, behind every other window, and it needs Screen Recording, Accessibility and ffmpeg.
+
 ## Background by default
 
 No tool activates an app, raises a window, moves the person's physical mouse cursor, or switches tabs in the person's browser.

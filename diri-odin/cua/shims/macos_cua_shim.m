@@ -2153,6 +2153,11 @@ static CGImageRef cua_capture_window_cgimage(uint32_t window_id, int32_t max_w, 
     }
 }
 
+// For the recorder: one window's pixels as a +1 image with its alpha intact.
+CGImageRef cua_capture_window_image(uint32_t window_id, int32_t max_w, int32_t max_h) {
+    return cua_capture_window_cgimage(window_id, max_w, max_h);
+}
+
 // Encodes `img` (optionally downscaled + Set-of-Marks annotated) into a malloc'd JPEG buffer.
 int32_t cua_encode_cgimage_jpeg(
     CGImageRef img,
