@@ -278,6 +278,13 @@ struct SessionRecord: Codable, Identifiable, Hashable, Sendable {
     var approval: ApprovalRequest?
     var approvalCount: Int?
     var ask: AgentAsk?
+    var permMode: String?
+    var snoozedUntil: Double?
+
+    var isSnoozed: Bool {
+        guard let snoozedUntil else { return false }
+        return snoozedUntil > Date().timeIntervalSince1970 * 1000
+    }
 
     struct Hibernation: Codable, Hashable, Sendable {
         var reason: String?
@@ -378,6 +385,9 @@ struct ApprovalRequest: Codable, Hashable, Sendable {
     var reason: String?
     /// What "always" would cover; absent when no rule is possible.
     var ruleLabel: String?
+    /// Bounded unified diff (Edit/Write) or full command preview.
+    var preview: String?
+    var previewPath: String?
 }
 
 struct AgentAsk: Codable, Hashable, Sendable {
@@ -400,6 +410,7 @@ struct AgentAsk: Codable, Hashable, Sendable {
 struct ModelName: Codable, Hashable, Sendable {
     var id: String
     var label: String
+    var effort: String?
 }
 
 struct ChangeCount: Codable, Hashable, Sendable {

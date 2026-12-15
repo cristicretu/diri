@@ -172,26 +172,80 @@ write_step_detail :: proc(sb: ^strings.Builder, d: Tool_Detail) {
 @(private = "file")
 write_steps :: proc(sb: ^strings.Builder, tid: string, msg_idx: int, m: ^Store_Message, live: bool) {
 	strings.write_string(sb, `,"steps":[`)
+	has_sub := subagent_steps_have_records(m.steps[:])
 	n := 0
 	for s, i in m.steps {
 		label := s
+		sub_id, sub_type := "", ""
+		is_sub := false
 		switch subagent_record_kind(s) {
 		case 0:
 		case 'S':
 			f: [5]string
 			if subagent_fields(s, f[:]) != 5 do continue
-			label = f[4]
-		case: continue // what a subagent did inside its own run
+			sub_id, sub_type, label = f[0], f[3], f[4]
+			is_sub = true
+		case: continue // child & result records are aggregated onto their parent 'S' step
 		}
 		if n > 0 do strings.write_byte(sb, ',')
 		n += 1
 		failed := strings.has_prefix(label, "Failed: ")
 		if failed do label = label[len("Failed: "):]
+
+		sub_status, sub_dur, sub_report := "running", "", ""
+		sub_children: [dynamic]string
+		if is_sub && has_sub {
+			sub_children = make([dynamic]string, 0, 8, context.temp_allocator)
+			// Track nested subagent tool_ids that map back to this top-level subagent.
+			aliases := make([dynamic]string, 0, 4, context.temp_allocator)
+			append(&aliases, sub_id)
+			for t in m.steps {
+				switch subagent_record_kind(t) {
+				case 'C':
+					cf: [3]string
+					if subagent_fields(t, cf[:]) != 3 do continue
+					matched := false
+					for a in aliases do if a == cf[0] { matched = true; break }
+					if !matched do continue
+					if len(cf[1]) > 0 do append(&aliases, cf[1])
+					if len(sub_children) < 64 && len(cf[2]) > 0 do append(&sub_children, cf[2])
+				case 'R':
+					rf: [4]string
+					if subagent_fields(t, rf[:]) != 4 || rf[0] != sub_id do continue
+					sub_status, sub_dur, sub_report = rf[1], rf[2], rf[3]
+				}
+			}
+			if sub_status == "failed" do failed = true
+		}
+
 		strings.write_string(sb, `{"label":`)
 		phone_json_str(sb, phone_clip(label, 2000))
-		fmt.sbprintf(sb, `,"kind":"%s","running":%v,"failed":%v`, step_kind(label), live && len(m.text) == 0 && i == len(m.steps) - 1, failed)
+		step_running := is_sub ? (sub_status == "running" && live) : (live && len(m.text) == 0 && i == len(m.steps) - 1)
+		fmt.sbprintf(sb, `,"kind":"%s","running":%v,"failed":%v`, is_sub ? "subagent" : step_kind(label), step_running, failed)
 		if det, ok := tool_detail_get(tid, msg_idx, i); ok && tool_detail_has_body(det) {
 			write_step_detail(sb, det)
+		}
+		if is_sub {
+			strings.write_string(sb, `,"subagent":{"status":`)
+			phone_json_str(sb, sub_status)
+			if len(sub_type) > 0 {
+				strings.write_string(sb, `,"type":`)
+				phone_json_str(sb, sub_type)
+			}
+			if len(sub_dur) > 0 {
+				strings.write_string(sb, `,"durationMs":`)
+				phone_json_str(sb, sub_dur)
+			}
+			if len(sub_report) > 0 {
+				strings.write_string(sb, `,"report":`)
+				phone_json_str(sb, phone_clip(sub_report, 4096))
+			}
+			strings.write_string(sb, `,"steps":[`)
+			for ch, ci in sub_children {
+				if ci > 0 do strings.write_byte(sb, ',')
+				phone_json_str(sb, phone_clip(ch, 512))
+			}
+			strings.write_string(sb, "]}")
 		}
 		strings.write_byte(sb, '}')
 	}

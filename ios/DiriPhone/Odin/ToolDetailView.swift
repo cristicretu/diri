@@ -15,6 +15,7 @@ struct ToolDetailView: View {
         if let command = detail.command, !command.isEmpty { parts.append(command) }
         if let diff = detail.diff, !diff.isEmpty { parts.append(diff) }
         if let output = detail.output, !output.isEmpty { parts.append(output) }
+        if let report = step.subagent?.report, !report.isEmpty { parts.append(report) }
         return parts.isEmpty ? nil : parts.joined(separator: "\n\n")
     }
 
@@ -23,6 +24,9 @@ struct ToolDetailView: View {
             header
             ScrollView {
                 VStack(alignment: .leading, spacing: 0) {
+                    if let subagent = step.subagent {
+                        subagentSection(subagent)
+                    }
                     if hasMeta { metaBar }
                     if let command = detail.command, !command.isEmpty {
                         codeSection(title: "Command", text: command, surface: true)
@@ -149,6 +153,93 @@ struct ToolDetailView: View {
         }
         .padding(.vertical, 14)
         .overlay(alignment: .bottom) { Tokens.Ink.hairline.frame(height: 1) }
+    }
+
+    @ViewBuilder
+    private func subagentSection(_ sub: ChatMessage.Step.Subagent) -> some View {
+        HStack(spacing: 10) {
+            Text(sub.type.flatMap { $0.isEmpty ? nil : $0 } ?? "Subagent")
+                .font(Font(Odin.font(12.5, .medium)))
+                .foregroundStyle(Tokens.Ink.secondary)
+            if let duration = Self.formatDuration(sub.durationMs) {
+                Text(duration)
+                    .font(.caption.monospacedDigit())
+                    .foregroundStyle(Tokens.Ink.tertiary)
+            }
+            Spacer(minLength: 8)
+            Text(Self.statusLabel(sub.status))
+                .font(.caption.weight(.medium))
+                .foregroundStyle(Self.statusColor(sub.status))
+        }
+        .padding(.horizontal, 20)
+        .padding(.vertical, 12)
+        .overlay(alignment: .bottom) { Tokens.Ink.hairline.frame(height: 1) }
+
+        if let steps = sub.steps, !steps.isEmpty {
+            VStack(alignment: .leading, spacing: 8) {
+                Text("Steps")
+                    .font(.caption.weight(.medium))
+                    .foregroundStyle(Tokens.Ink.tertiary)
+                VStack(alignment: .leading, spacing: 6) {
+                    ForEach(Array(steps.enumerated()), id: \.offset) { _, line in
+                        HStack(alignment: .firstTextBaseline, spacing: 10) {
+                            Circle()
+                                .fill(Tokens.Ink.tertiary.opacity(0.65))
+                                .frame(width: 5, height: 5)
+                            Text(line)
+                                .font(Font(Odin.font(12.5)))
+                                .foregroundStyle(Tokens.Ink.secondary)
+                                .fixedSize(horizontal: false, vertical: true)
+                        }
+                    }
+                }
+            }
+            .padding(.horizontal, 20)
+            .padding(.vertical, 14)
+            .frame(maxWidth: .infinity, alignment: .leading)
+            .overlay(alignment: .bottom) { Tokens.Ink.hairline.frame(height: 1) }
+        }
+
+        if let report = sub.report, !report.isEmpty {
+            VStack(alignment: .leading, spacing: 8) {
+                Text("Report")
+                    .font(.caption.weight(.medium))
+                    .foregroundStyle(Tokens.Ink.tertiary)
+                Text(report)
+                    .font(Font(Odin.font(13.5)))
+                    .foregroundStyle(Tokens.Ink.primary)
+                    .textSelection(.enabled)
+                    .frame(maxWidth: .infinity, alignment: .leading)
+            }
+            .padding(.horizontal, 20)
+            .padding(.vertical, 14)
+            .frame(maxWidth: .infinity, alignment: .leading)
+            .overlay(alignment: .bottom) { Tokens.Ink.hairline.frame(height: 1) }
+        }
+    }
+
+    private static func statusLabel(_ status: String) -> String {
+        switch status {
+        case "running": "Running"
+        case "failed": "Failed"
+        default: "Completed"
+        }
+    }
+
+    private static func statusColor(_ status: String) -> Color {
+        switch status {
+        case "running": Color(uiColor: Odin.Ink.running)
+        case "failed": Tokens.Ink.removed
+        default: Tokens.Ink.tertiary
+        }
+    }
+
+    private static func formatDuration(_ raw: String?) -> String? {
+        guard let raw, let ms = Double(raw), ms > 0 else { return nil }
+        if ms < 1000 { return "\(Int(ms))ms" }
+        let sec = ms / 1000
+        if sec < 60 { return String(format: "%.1fs", sec) }
+        return SidebarOutline.worked(sec)
     }
 }
 

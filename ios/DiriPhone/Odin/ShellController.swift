@@ -307,6 +307,7 @@ final class ShellController: UIViewController, UIGestureRecognizerDelegate {
         case .search: showSearch(mode: .root); return
         case .folders: showSearch(mode: .folders); return
         case .history: showHistory(); return
+        case .usage: showUsage(); return
         case .connect: showConnect(); return
         }
         if !wide { setOpen(false) }
@@ -384,6 +385,33 @@ final class ShellController: UIViewController, UIGestureRecognizerDelegate {
 
     private func menu(_ session: SessionRecord) -> UIMenu {
         var parts: [UIMenuElement] = []
+        if case .session(_, terminal: false) = shown {
+            var chatActions: [UIMenuElement] = [
+                UIAction(title: "Find in chat", image: OdinIcon.search.image(14)) { [weak self] _ in
+                    (self?.content as? ChatController)?.openFind()
+                },
+            ]
+            if model.liveFeatures.contains("chatPermission"), session.surface == "chat" {
+                let current = session.permMode ?? "auto"
+                let modes: [(id: String, title: String)] = [
+                    ("full", "Full access"),
+                    ("auto", "Auto"),
+                    ("ask", "Ask first"),
+                    ("plan", "Plan"),
+                ]
+                let permMenu = UIMenu(title: "Permission", children: modes.map { mode in
+                    UIAction(title: mode.title, state: current == mode.id ? .on : .off) { [weak self] _ in
+                        guard let self, current != mode.id else { return }
+                        Haptics.play(.pick)
+                        Task {
+                            do { try await self.model.setPermission(mode.id, for: session.id) } catch { self.say(error) }
+                        }
+                    }
+                })
+                chatActions.append(permMenu)
+            }
+            parts.append(UIMenu(options: .displayInline, children: chatActions))
+        }
         if session.surface == nil, session.kind.id != AgentKind.shell.id, !session.isNote {
             let terminal = asTerminal.contains(session.id)
             parts.append(UIAction(title: terminal ? "Show as chat" : "Show terminal") { [weak self] _ in
@@ -393,11 +421,22 @@ final class ShellController: UIViewController, UIGestureRecognizerDelegate {
             })
         }
         if case .session(_, terminal: true) = shown, !session.isNote { parts.append(TerminalActions.menu(session.id, presenter: self)) }
-        parts.append(UIMenu(options: .displayInline, children: sidebar.rowMenu(session).children))
+        parts.append(UIMenu(options: .displayInline, children: sidebar.rowMenu(session, presenter: self).children))
         return UIMenu(children: parts)
     }
 
     // MARK: - Panels
+
+    private func showUsage() {
+        let usage = SheetHost(rootView: UsageView().environment(model))
+        usage.modalPresentationStyle = .pageSheet
+        if let presentation = usage.sheetPresentationController {
+            presentation.detents = [.large()]
+            presentation.prefersGrabberVisible = true
+        }
+        usage.onClosed = { [weak self] in self?.takeKeys() }
+        present(usage, animated: true)
+    }
 
     private func showChanges() {
         guard let id = model.selectedSessionID else { return }
@@ -423,7 +462,7 @@ final class ShellController: UIViewController, UIGestureRecognizerDelegate {
         let search = SearchController(model: model, mode: mode)
         search.onOpen = { [weak self] destination in
             let needsModal: Bool = switch destination {
-            case .search, .folders, .history, .connect: true
+            case .search, .folders, .history, .usage, .connect: true
             case .session, .new, .newFolder: false
             }
             if needsModal {
@@ -470,7 +509,7 @@ final class ShellController: UIViewController, UIGestureRecognizerDelegate {
             key("New session", #selector(keyNew), "n"),
             key("New session", #selector(keyNew), "t", listed: false),
             key("Search", #selector(keySearch), "k"),
-            key("Search", #selector(keySearch), "f", listed: false),
+            key("Search", #selector(keyFind), "f", listed: false),
             key("Previous session", #selector(keyPrevious), UIKeyCommand.inputUpArrow),
             key("Next session", #selector(keyNext), UIKeyCommand.inputDownArrow),
             key("Previous session", #selector(keyPrevious), "[", listed: false),
@@ -484,6 +523,13 @@ final class ShellController: UIViewController, UIGestureRecognizerDelegate {
     }
 
     @objc func keySearch() { command(.switcher) }
+    @objc func keyFind() {
+        if case .session(_, terminal: false) = shown, let chat = content as? ChatController {
+            chat.openFind()
+        } else {
+            command(.switcher)
+        }
+    }
     @objc func keyHistory() { command(.history) }
     @objc func keyFolders() { command(.folders) }
     @objc func keyNew() { open(.new(project: nil)) }
@@ -496,12 +542,15 @@ final class ShellController: UIViewController, UIGestureRecognizerDelegate {
     /// neither, Esc is left to the terminal and the fields.
     private var canClose: Bool {
         if let presented = presentedViewController { return !(presented is UIAlertController) && !presented.isBeingDismissed }
+        if (content as? ChatController)?.isFinding == true { return true }
         return !wide && progress > 0.5 && content != nil
     }
 
     @objc private func keyClose() {
         if let presented = presentedViewController {
             presented.dismiss(animated: true)
+        } else if let chat = content as? ChatController, chat.isFinding {
+            chat.closeFind()
         } else {
             setOpen(false)
         }

@@ -751,3 +751,156 @@ test_phone_messages_meta_stream :: proc(t: ^testing.T) {
 	testing.expect(t, strings.contains(frames4, `"plan":null`))
 	testing.expect(t, strings.contains(frames4, `"Inspect API"`))
 }
+
+@(test)
+test_phone_chat_model_effort :: proc(t: ^testing.T) {
+	sync.mutex_guard(&g_phone_test_mu)
+	dir := scratch("model-effort")
+	defer scratch_end(dir)
+	g_phone_data_dir = dir
+	prev_bank := models_bank_published()
+	per: [Agent_Provider][dynamic]Model_Entry
+	for p in Agent_Provider do per[p] = make([dynamic]Model_Entry, 0, 4, context.temp_allocator)
+	append(&per[.Claude], Model_Entry{
+		id      = "claude-opus-5-5",
+		label   = "Opus 5.5",
+		short   = "Opus",
+		provider = .Claude,
+		listed  = true,
+		efforts = {.Low, .Medium, .High, .Max},
+		default_effort = .Medium,
+	})
+	status: [Agent_Provider]Model_Provider_Status
+	test_bank := model_bank_build(&per, status, 1, context.temp_allocator)
+	models_bank_publish(test_bank)
+	effort_select(.Claude, .Default)
+	defer {
+		models_bank_publish(prev_bank)
+		effort_select(.Claude, .Default)
+		g_phone_data_dir = ""
+		phone_files_reset()
+	}
+
+	mid := "claude-opus-5-5"
+	d: Daemon
+	d.state_path = fmt.tprintf("%s/state.json", dir)
+	defer store_state_destroy(&d.state)
+	append(&d.state.groups, Store_Group{name = strings.clone("repo"), path = strings.clone(dir)})
+	append(&d.state.threads, Store_Thread{
+		id        = strings.clone("t-eff"),
+		title     = strings.clone("Effort test"),
+		model_id  = strings.clone(mid),
+		cwd       = strings.clone(dir),
+		group_idx = 0,
+	})
+
+	pump := test_pump_start(&d)
+	defer test_pump_stop(pump)
+
+	res := phone_test_dispatch("POST", "/api/session/t-eff/model", fmt.tprintf(`{{"model":"%s","effort":"high"}}`, mid))
+	defer delete(res.body)
+	testing.expect_value(t, res.status, 200)
+
+	mres := phone_test_dispatch("GET", "/api/models")
+	defer delete(mres.body)
+	testing.expect_value(t, mres.status, 200)
+	testing.expect(t, strings.contains(string(mres.body[:]), `"effort":"high"`))
+
+	// Invalid effort is rejected with 400.
+	bad := phone_test_dispatch("POST", "/api/session/t-eff/model", fmt.tprintf(`{{"model":"%s","effort":"bogus"}}`, mid))
+	defer delete(bad.body)
+	testing.expect_value(t, bad.status, 400)
+
+	// Resetting to default clears the override.
+	res2 := phone_test_dispatch("POST", "/api/session/t-eff/model", fmt.tprintf(`{{"model":"%s","effort":"default"}}`, mid))
+	defer delete(res2.body)
+	testing.expect_value(t, res2.status, 200)
+
+	mres2 := phone_test_dispatch("GET", "/api/models")
+	defer delete(mres2.body)
+	testing.expect_value(t, mres2.status, 200)
+	testing.expect(t, !strings.contains(string(mres2.body[:]), `"effort":`))
+}
+
+@(test)
+test_phone_triage_subagents_and_usage :: proc(t: ^testing.T) {
+	sync.mutex_guard(&g_phone_test_mu)
+	dir := scratch("triage-sub-usage")
+	defer scratch_end(dir)
+	g_phone_data_dir = dir
+	defer {
+		g_phone_data_dir = ""
+		phone_files_reset()
+		phone_logs_reset()
+	}
+
+	d: Daemon
+	d.state_path = fmt.tprintf("%s/state.json", dir)
+	defer store_state_destroy(&d.state)
+	append(&d.state.groups, Store_Group{name = strings.clone("repo"), path = strings.clone(dir)})
+	th := Store_Thread{
+		id        = strings.clone("t-tri"),
+		title     = strings.clone("Old title"),
+		model_id  = strings.clone(DEFAULT_MODEL_ID),
+		cwd       = strings.clone(dir),
+		group_idx = 0,
+	}
+	msg := Store_Message{jid = strings.clone("m1"), from_user = false, text = strings.clone("Delegated.")}
+	append(&msg.steps, strings.clone(subagent_make_record('S', {"sub-1", "100", "0", "Explore", "Inspect auth"}, context.temp_allocator)))
+	append(&msg.steps, strings.clone(subagent_make_record('C', {"sub-1", "", "Read auth.odin"}, context.temp_allocator)))
+	append(&msg.steps, strings.clone(subagent_make_record('R', {"sub-1", "done", "1420", "Auth looks solid."}, context.temp_allocator)))
+	append(&th.messages, msg)
+	append(&th.tool_approvals, Tool_Approval{
+		id           = strings.clone("ap-rich"),
+		tool         = strings.clone("Edit"),
+		title        = strings.clone("Edit auth.odin"),
+		detail       = strings.clone("+2 −1"),
+		preview      = strings.clone("-old\n+new"),
+		preview_path = strings.clone("src/auth.odin"),
+		created_at   = diri_now_unix(),
+	})
+	append(&d.state.threads, th)
+
+	// 1. Subagent steps & report serialize onto the parent 'S' step.
+	page_json, ok_page := phone_messages_page_json(&d, "t-tri")
+	testing.expect(t, ok_page)
+	testing.expect(t, strings.contains(page_json, `"kind":"subagent"`))
+	testing.expect(t, strings.contains(page_json, `"Read auth.odin"`))
+	testing.expect(t, strings.contains(page_json, `"Auth looks solid."`))
+
+	pump := test_pump_start(&d)
+	defer test_pump_stop(pump)
+
+	// 2. Sessions include rich approval preview + permMode.
+	sres := phone_test_dispatch("GET", "/api/sessions")
+	defer delete(sres.body)
+	testing.expect_value(t, sres.status, 200)
+	testing.expect(t, strings.contains(string(sres.body[:]), `"previewPath":"src/auth.odin"`))
+	testing.expect(t, strings.contains(string(sres.body[:]), `"permMode":"auto"`))
+
+	// 3. Pin, rename, permission mode, snooze, wake, unread endpoints.
+	for tc in ([?]struct{path, body: string}{
+		{"/api/session/t-tri/pin", `{"pinned":true}`},
+		{"/api/session/t-tri/rename", `{"title":"Renamed chat"}`},
+		{"/api/session/t-tri/permission", `{"mode":"ask"}`},
+		{"/api/session/t-tri/unread", `{}`},
+		{"/api/session/t-tri/snooze", fmt.tprintf(`{{"until":%d}}`, diri_now_unix() + 3600)},
+		{"/api/session/t-tri/snooze", `{"until":0}`},
+	}) {
+		r := phone_test_dispatch("POST", tc.path, tc.body)
+		defer delete(r.body)
+		testing.expect_value(t, r.status, 200)
+	}
+	testing.expect(t, d.state.threads[0].pinned)
+	testing.expect_value(t, d.state.threads[0].title, "Renamed chat")
+	testing.expect_value(t, d.state.threads[0].perm_mode, Perm_Mode.Ask)
+
+	// 4. Usage JSON serialization.
+	var_u: Usage_Today_Summary
+	today_idx := USAGE_HISTORY_DAYS - 1
+	var_u.days[today_idx].day_unix = diri_now_unix()
+	var_u.days[today_idx].by_provider[.Claude] = Usage_Bucket{input_tokens = 12000, output_tokens = 3000, cost_usd = 1.25, turns = 4}
+	uj := phone_usage_json(&var_u)
+	testing.expect(t, strings.contains(uj, `"costUsd":1.2500`))
+	testing.expect(t, strings.contains(uj, `"Claude Code"`))
+}

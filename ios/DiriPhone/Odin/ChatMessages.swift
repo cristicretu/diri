@@ -471,13 +471,14 @@ final class StepsView: UIView {
         }
         for (index, step) in steps.enumerated() {
             let row = rows[index], now = live && index == steps.count - 1
-            let inspectable = step.detail?.hasBody == true
+            let inspectable = step.isInspectable
             let icon: OdinIcon? = if step.failed == true { .alert } else {
                 switch step.kind {
                 case "edit": .edit
                 case "command": .terminal
                 case "read": .file
                 case "search": .search
+                case "subagent": .chat
                 default: nil
                 }
             }
@@ -503,6 +504,31 @@ final class StepsView: UIView {
                 }
                 row.diff.attributedText = text
                 row.diff.isHidden = false
+            } else if let sub = step.subagent {
+                let font = UIFont.monospacedDigitSystemFont(ofSize: 11 * Odin.scale, weight: .regular)
+                let count = sub.steps?.count ?? 0
+                let summary: String
+                let color: UIColor
+                if sub.status == "failed" {
+                    summary = "Failed"
+                    color = Odin.Ink.failed
+                } else if sub.status == "running" {
+                    summary = count > 0 ? "\(count) \(count == 1 ? "step" : "steps")" : "Running"
+                    color = Odin.Ink.running
+                } else if count > 0 {
+                    summary = count == 1 ? "1 step" : "\(count) steps"
+                    color = Odin.Ink.muted
+                } else {
+                    summary = ""
+                    color = Odin.Ink.muted
+                }
+                if summary.isEmpty {
+                    row.diff.attributedText = nil
+                    row.diff.isHidden = true
+                } else {
+                    row.diff.attributedText = NSAttributedString(string: summary, attributes: [.font: font, .foregroundColor: color])
+                    row.diff.isHidden = false
+                }
             } else {
                 row.diff.attributedText = nil
                 row.diff.isHidden = true

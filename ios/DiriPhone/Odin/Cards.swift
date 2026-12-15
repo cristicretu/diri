@@ -55,23 +55,50 @@ class CardView: UIView, Sized {
 final class ApprovalCard: CardView {
     private let title = UILabel(Odin.font(12, .medium), Odin.Ink.secondary), count = UILabel(Odin.font(12), Odin.Ink.muted)
     private let command = UITextView(), reason = UILabel(Odin.font(12.5), Odin.Ink.muted, lines: 0)
+    private let previewPath = UILabel(Odin.mono(11.5), Odin.Ink.muted)
+    private let previewBox = BorderedView()
+    private let previewText = UITextView()
     private let deny = CardView.pill("Deny", .plain), allow = CardView.pill("Allow once", .primary)
     private var always: OdinButton?
+    private let rawPreview: String?
 
     init(_ approval: ApprovalRequest, waiting: Int, onDecide: @escaping (ApprovalDecision) -> Void) {
+        self.rawPreview = approval.preview
         super.init(frame: .zero)
+        accessibilityIdentifier = "approval-card"
         title.text = approval.title
         count.text = waiting > 1 ? "1 of \(waiting)" : nil
         command.text = approval.detail
-        command.isHidden = approval.detail == nil
+        command.isHidden = approval.detail?.isEmpty != false
         command.font = Odin.mono(12.5)
         command.textColor = Odin.Ink.text
         command.backgroundColor = .clear
         command.isEditable = false
         command.textContainerInset = .zero
         command.textContainer.lineFragmentPadding = 0
+
+        let path = approval.previewPath?.trimmingCharacters(in: .whitespacesAndNewlines)
+        let showPath = path.map { !$0.isEmpty && $0 != approval.detail } ?? false
+        previewPath.text = showPath ? path : nil
+        previewPath.isHidden = !showPath
+        previewPath.lineBreakMode = .byTruncatingMiddle
+
+        let hasPreview = approval.preview?.isEmpty == false
+        previewBox.isHidden = !hasPreview
+        previewBox.backgroundColor = Odin.Ink.surface1
+        previewBox.layer.cornerRadius = Odin.pt(8)
+        previewText.backgroundColor = .clear
+        previewText.isEditable = false
+        previewText.textContainerInset = UIEdgeInsets(top: Odin.pt(8), left: Odin.pt(10), bottom: Odin.pt(8), right: Odin.pt(10))
+        previewText.textContainer.lineFragmentPadding = 0
+        previewText.accessibilityIdentifier = "approval-preview"
+        if let preview = approval.preview, !preview.isEmpty {
+            previewText.attributedText = Self.styledPreview(preview)
+        }
+        previewBox.addSubview(previewText)
+
         reason.text = approval.reason
-        reason.isHidden = approval.reason == nil
+        reason.isHidden = approval.reason?.isEmpty != false
         if let rule = approval.ruleLabel {
             // Odin sends the whole label, "Always allow pnpm test …".
             always = CardView.pill(rule.lowercased().hasPrefix("always") ? rule : "Always allow \(rule)", .outlined)
@@ -83,7 +110,48 @@ final class ApprovalCard: CardView {
         for (button, decision) in choices {
             button?.onTap = { [weak self] in self?.answered(decision == .deny ? .stop : .yes); onDecide(decision) }
         }
-        for view in [title, count, command, reason, deny, always, allow].compactMap({ $0 as UIView? }) { box.addSubview(view) }
+        for view in [title, count, command, previewPath, previewBox, reason, deny, always, allow].compactMap({ $0 as UIView? }) {
+            box.addSubview(view)
+        }
+    }
+
+    override func traitCollectionDidChange(_ previous: UITraitCollection?) {
+        super.traitCollectionDidChange(previous)
+        if let rawPreview, !rawPreview.isEmpty {
+            previewText.attributedText = Self.styledPreview(rawPreview)
+        }
+    }
+
+    private static func styledPreview(_ raw: String) -> NSAttributedString {
+        let lines = raw.components(separatedBy: "\n")
+        let looksLikeDiff = lines.contains {
+            $0.hasPrefix("+") || $0.hasPrefix("-") || $0.hasPrefix("@@")
+        }
+        let font = Odin.mono(11.5)
+        let out = NSMutableAttributedString()
+        let style = NSMutableParagraphStyle()
+        style.lineSpacing = Odin.pt(1.5)
+        for (index, line) in lines.enumerated() {
+            if index > 0 { out.append(NSAttributedString(string: "\n")) }
+            var attrs: [NSAttributedString.Key: Any] = [
+                .font: font,
+                .foregroundColor: Odin.Ink.text,
+                .paragraphStyle: style,
+            ]
+            if looksLikeDiff {
+                if line.hasPrefix("+") && !line.hasPrefix("+++") {
+                    attrs[.foregroundColor] = UIColor(Tokens.Ink.added)
+                    attrs[.backgroundColor] = UIColor(Tokens.Ink.added).withAlphaComponent(0.09)
+                } else if line.hasPrefix("-") && !line.hasPrefix("---") {
+                    attrs[.foregroundColor] = UIColor(Tokens.Ink.removed)
+                    attrs[.backgroundColor] = UIColor(Tokens.Ink.removed).withAlphaComponent(0.09)
+                } else if line.hasPrefix("@@") || line.hasPrefix("---") || line.hasPrefix("+++") {
+                    attrs[.foregroundColor] = Odin.Ink.muted
+                }
+            }
+            out.append(NSAttributedString(string: line, attributes: attrs))
+        }
+        return out
     }
 
     override fileprivate func arrange(_ width: CGFloat, apply: Bool) -> CGFloat {
@@ -99,10 +167,27 @@ final class ApprovalCard: CardView {
         if !command.isHidden {
             y += Odin.pt(6)
             let natural = ceil(command.sizeThatFits(CGSize(width: inner, height: .greatestFiniteMagnitude)).height)
-            let height = min(natural, Odin.pt(130))
+            let height = min(natural, Odin.pt(110))
             if apply {
                 command.frame = CGRect(x: side, y: y, width: inner, height: height)
                 command.isScrollEnabled = natural > height
+            }
+            y += height
+        }
+        if !previewPath.isHidden {
+            y += Odin.pt(6)
+            let pathLine = ceil(previewPath.font.lineHeight)
+            if apply { previewPath.frame = CGRect(x: side, y: y, width: inner, height: pathLine) }
+            y += pathLine
+        }
+        if !previewBox.isHidden {
+            y += Odin.pt(previewPath.isHidden ? 8 : 4)
+            let natural = ceil(previewText.sizeThatFits(CGSize(width: inner, height: .greatestFiniteMagnitude)).height)
+            let height = min(max(natural, Odin.pt(32)), Odin.pt(144))
+            if apply {
+                previewBox.frame = CGRect(x: side, y: y, width: inner, height: height)
+                previewText.frame = previewBox.bounds
+                previewText.isScrollEnabled = natural > height
             }
             y += height
         }
