@@ -1,5 +1,6 @@
 package diri
 
+import "base:runtime"
 import "core:encoding/json"
 import "core:fmt"
 import "core:os"
@@ -56,6 +57,7 @@ test_agent_events_persist_and_clear_plan :: proc(t: ^testing.T) {
 
 @(test)
 test_codex_and_acp_subagents_emit_records :: proc(t: ^testing.T) {
+	context.allocator = runtime.default_allocator() // g_subagents.msgs outlives this test
 	defer free_all(context.temp_allocator)
 	d: Daemon
 	d.listen_fd = -1

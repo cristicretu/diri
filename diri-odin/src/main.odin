@@ -4128,8 +4128,8 @@ measure_chat_content_height :: proc(
 			if lm == nil || lm.from_user do cy += reply_head_h(reply_head_for(live.messages[:], live.model_id, live.model_id))
 			cy += REPLY_THINK_H + 6.0
 		}
-		if !in_split && len(live.last_error) > 0 && !gemini_failed_404(live) do cy += 44.0
 		if !in_split do cy += limit_banner_h(live) // usage_limit.odin
+		cy += chat_error_h(app, live, col_w, sm.body_pt) // chat_error_card.odin
 	} else if a != nil {
 		for mi in 0 ..< a.msg_count {
 			m := &a.msgs[mi]
@@ -5895,7 +5895,7 @@ app_frame :: proc "c" (
 			if g_app.beh.overlay_count == 0 && !is_home && plan_card_mouse_down(&g_app, ev.x, ev.y) do continue // agent_events_ui.odin
 			if g_app.beh.overlay_count == 0 do sbsel_pointer_down(&g_app, &sg, sb_interactive, ev.x, ev.y, ev.mods) // sidebar_select.odin: a click outside clears
 			if !is_home && msg_actions_mouse_down(&g_app, ev.x, ev.y) do continue // message hover actions
-			if !is_home && send_instant_mouse_down(&g_app, ev.x, ev.y) do continue // Try again on a session that didn't start
+			if chat_error_mouse_down(&g_app, ev.x, ev.y, set_g.dlg_r, sg.settings_r) do continue // chat_error_card.odin: Retry, Copy, Dismiss...
 			if !is_home && limit_banner_mouse_down(&g_app, ev.x, ev.y) do continue // usage_limit.odin: Switch to <account>
 			if !is_home && dup_resume_mouse_down(&g_app, ev.x, ev.y) do continue // dup_resume.odin: Close the other copy
 
@@ -7145,6 +7145,7 @@ app_frame :: proc "c" (
 	canvas_on := canvas_is_open()
 	if canvas_on do canvas_draw(&dl, &g_app, &th, canvas_frame_make(sheet, lay.sidebar_clip_r, width, height, hdr_h, hdr_cy, toolbar_text_x(sheet.x, sb_toggle_r), sb_toggle_r), blocked)
 	live_q0 := dl.count
+	chat_error_frame_begin() // chat_error_card.odin
 	sheet_mx, sheet_my := mx, my
 	tip_mx, tip_my := g_tip.mx, g_tip.my
 	if canvas_live_is_small() {
@@ -7304,6 +7305,7 @@ app_frame :: proc "c" (
 						idle_label_tick_seconds() // the mark runs in Core Animation
 						cy += 34.0
 					}
+					cy += chat_error_draw(&dl, &g_app, p_live, p_col_x, cy, p_col_w, chat_sm.body_pt, p_vp, &th, mx, my, blocked) // chat_error_card.odin
 				} else {
 					for mi in 0 ..< pa.msg_count {
 						m := &pa.msgs[mi]
@@ -7744,14 +7746,7 @@ app_frame :: proc "c" (
 					}
 					cy += plan_card_draw(&dl, active_live, col_x + g_app.reply_inset, cy, col_w - g_app.reply_inset, chat_sm, &th, mx, my, blocked, g_app.elapsed_sec) // agent_events_ui.odin
 					cy += limit_draw_banner(&dl, &g_app, active_live, col_x, cy, col_w, &th, mx, my) // usage_limit.odin
-					if len(active_live.last_error) > 0 && !gemini_failed_404(active_live) {
-						er := Rect{col_x, cy, col_w, 34.0}
-						draw_rect(&dl, er, th.hover_fill, 10.0, th.border, 1.0)
-						draw_status_circle(&dl, er.x + 14.0, er.y + 17.0, true, Color{0.92, 0.34, 0.34, 1.0})
-						retry_w := send_instant_draw_retry(&dl, &g_app, er, &th, mx, my) // unconfirmed new session
-						draw_text_ellipsized(&dl, active_live.last_error, er.x + 26.0, er, max(40.0, er.w - 38.0 - retry_w), 12.5, th.text_secondary, .Regular)
-						cy += 44.0
-					}
+					cy += chat_error_draw(&dl, &g_app, active_live, col_x, cy, col_w, chat_sm.body_pt, chat_vp, &th, mx, my, blocked) // chat_error_card.odin
 				} else {
 					for mi in 0 ..< a.msg_count {
 						msg_y_start := cy
