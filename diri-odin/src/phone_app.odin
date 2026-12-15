@@ -71,6 +71,7 @@ phone_app_apply :: proc(app: ^App_State, o: json.Object) {
 		status_mark_viewed(app, idx)
 		if a := &app.agents[idx]; a.kind == .Terminal {
 			a.has_reply = false
+			a.status_forced_unread = false
 			if ts := app_term_for_agent(app, idx); ts != nil {
 				ts.has_unread_notify = false
 				if ts.status == .Done do ts.status = .Idle

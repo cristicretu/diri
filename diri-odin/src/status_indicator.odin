@@ -295,7 +295,14 @@ ui_view_save :: proc(app: ^App_State) {
 status_sync_chat :: proc(app: ^App_State, a: ^Agent_Thread, dt: ^Store_Thread, viewed: bool, first_boot: bool) -> (changed: bool) {
 	id := dt.id
 	working := thread_working(dt)
-	has_reply_text := len(dt.messages) >= 2 && !dt.messages[len(dt.messages) - 1].from_user
+	// A message the agent read mid-turn (live_turns.odin) comes after the reply that answers it.
+	has_reply_text := false
+	for i := len(dt.messages) - 1; i >= max(dt.load_from, dt.blank, 1); i -= 1 {
+		if !dt.messages[i].from_user {
+			has_reply_text = true
+			break
+		}
+	}
 	a.status_connecting = !working && len(dt.queued) > 0
 	a.status_failed_at = (!working && len(dt.last_error) > 0) ? dt.updated_at : 0
 	a.status_completed_at = (!working && len(dt.last_error) == 0 && has_reply_text) ? dt.updated_at : 0
@@ -307,6 +314,10 @@ status_sync_chat :: proc(app: ^App_State, a: ^Agent_Thread, dt: ^Store_Thread, v
 		v.last_viewed_at = first_boot ? max(dt.updated_at, 1) : 1
 		changed |= ui_view_put(&app.ui_view, id, v)
 	}
+	if working && v.forced_unread {
+		v.forced_unread = false
+		changed |= ui_view_put(&app.ui_view, id, v)
+	}
 	if viewed && !v.forced_unread && !working {
 		settled := max(a.status_completed_at, a.status_failed_at)
 		if settled > v.last_viewed_at {
@@ -316,7 +327,7 @@ status_sync_chat :: proc(app: ^App_State, a: ^Agent_Thread, dt: ^Store_Thread, v
 	}
 	a.last_viewed_at = v.last_viewed_at
 	a.status_forced_unread = v.forced_unread
-	a.has_reply = !working && ((v.forced_unread && a.status_completed_at > 0) || thread_completion_unread(a.status_completed_at, v.last_viewed_at))
+	a.has_reply = !working && ((v.forced_unread && max(a.status_completed_at, a.status_failed_at) > 0) || thread_completion_unread(a.status_completed_at, v.last_viewed_at))
 	return
 }
 
@@ -333,6 +344,7 @@ status_mark_viewed :: proc(app: ^App_State, idx: int) {
 	v.forced_unread = false
 	a.last_viewed_at = v.last_viewed_at
 	a.status_forced_unread = false
+	a.has_reply = false
 	if ui_view_put(&app.ui_view, id, v) do ui_view_save(app)
 }
 
@@ -341,11 +353,15 @@ status_can_mark_unread :: proc(app: ^App_State, idx: int) -> bool {
 	a := &app.agents[idx]
 	if a.is_thinking || a.has_reply do return false
 	switch a.kind {
-	case .Chat:
-		return a.status_completed_at > 0
+	case .Chat: // a reply, or an error not already showing as unseen
+		return a.status_completed_at > 0 || (a.status_failed_at > 0 && !thread_failure_unseen(a.status_failed_at, a.last_viewed_at))
 	case .Terminal:
+		// An agent's turn ends at its prompt whether or not the row was opened or typed into since;
+		// a shell has finished something only while its last command is done.
+		if a.needs_attention do return false
+		if a.term_agent != .Shell do return true
 		ts := app_term_for_agent(app, idx)
-		return ts != nil && ts.status == .Done && !is_agent_visible(app, idx)
+		return ts != nil && ts.status == .Done
 	case .Browser, .Note, .Diff:
 	}
 	return false
@@ -354,8 +370,9 @@ status_can_mark_unread :: proc(app: ^App_State, idx: int) -> bool {
 status_mark_unread :: proc(app: ^App_State, idx: int) {
 	if !status_can_mark_unread(app, idx) do return
 	a := &app.agents[idx]
-	if a.kind == .Terminal {
+	if a.kind == .Terminal { // held by status_forced_unread until the next visit or turn (term_poll_row)
 		a.seen_term_done = false
+		a.status_forced_unread = true
 		a.has_reply = true
 		return
 	}
@@ -479,4 +496,80 @@ test_thread_status_sync_and_mark_unread :: proc(t: ^testing.T) {
 	ov, ok := ui_view_get(&other, "t1")
 	testing.expect(t, ok)
 	testing.expect_value(t, ov.last_viewed_at, app.ui_view.entries["t1"].last_viewed_at)
+}
+
+// A chat whose last turn ended in an error (a daemon restart marks a cut-off turn so) can be marked
+// unread once the error was seen: it shows as failed until the next visit, then reads as before.
+@(test)
+test_thread_status_mark_failed_chat_unread :: proc(t: ^testing.T) {
+	app := new(App_State)
+	defer free(app)
+	defer {
+		for k in app.ui_view.entries do delete(k, runtime.heap_allocator())
+		delete(app.ui_view.entries)
+	}
+	app.active_agent = -1
+	app.agent_count = 1
+	a := &app.agents[0]
+	a^ = Agent_Thread{kind = .Chat, term_slot = -1, browser_slot = -1, note_slot = -1}
+	copy(a.id_buf[:], "t1"); a.id_len = 2
+	dt := Store_Thread{id = "t1", updated_at = 1000, last_error = JOURNAL_INTERRUPTED}
+	append(&dt.messages, Store_Message{from_user = true})
+	defer delete(dt.messages)
+
+	_ = status_sync_chat(app, a, &dt, false, false)
+	testing.expect_value(t, resolve_thread_status(app, 0), Thread_Status.Failed)
+	testing.expect(t, !status_can_mark_unread(app, 0), "an unseen error is unread already")
+	status_mark_viewed(app, 0)
+	_ = status_sync_chat(app, a, &dt, false, false)
+	testing.expect_value(t, resolve_thread_status(app, 0), Thread_Status.Idle)
+
+	_, right := sb_swipe_acts(app, 0, .Active)
+	testing.expect_value(t, right, Sb_Swipe_Act.Mark_Unread)
+	sb_swipe_run(app, 0, right)
+	for viewed in ([]bool{false, true}) {
+		_ = status_sync_chat(app, a, &dt, viewed, false)
+		testing.expect_value(t, resolve_thread_status(app, 0), Thread_Status.Failed)
+	}
+	_, right = sb_swipe_acts(app, 0, .Active)
+	testing.expect_value(t, right, Sb_Swipe_Act.Mark_Read)
+	mark_agent_seen(app, 0) // the next visit
+	_ = status_sync_chat(app, a, &dt, true, false)
+	testing.expect_value(t, resolve_thread_status(app, 0), Thread_Status.Idle)
+	testing.expect(t, !app.ui_view.entries["t1"].forced_unread)
+
+	// The phone's seen event arrives after the roster sync. Clear the dot immediately.
+	status_mark_unread(app, 0)
+	seen := make(json.Object, context.temp_allocator)
+	seen["action"] = "seen"
+	seen["id"] = "t1"
+	phone_app_apply(app, seen)
+	testing.expect_value(t, resolve_thread_status(app, 0), Thread_Status.Idle)
+	testing.expect(t, !app.ui_view.entries["t1"].forced_unread)
+
+	// A new turn replaces the manual mark even when the chat stays open.
+	_ = status_sync_chat(app, a, &dt, true, false)
+	status_mark_unread(app, 0)
+	dt.running = true
+	dt.last_error = ""
+	append(&dt.messages, Store_Message{from_user = true}, Store_Message{from_user = false})
+	testing.expect(t, status_sync_chat(app, a, &dt, true, false), "save the cleared mark")
+	testing.expect(t, !app.ui_view.entries["t1"].forced_unread)
+	dt.running = false
+	dt.updated_at = a.last_viewed_at + 1
+	_ = status_sync_chat(app, a, &dt, true, false)
+	testing.expect_value(t, resolve_thread_status(app, 0), Thread_Status.Idle)
+	resize(&dt.messages, 1)
+
+	// A message the agent read mid-turn follows the reply that answers it: still a finished reply.
+	dt.last_error = ""
+	append(&dt.messages, Store_Message{from_user = false}, Store_Message{from_user = true})
+	_ = status_sync_chat(app, a, &dt, false, false)
+	testing.expect(t, a.status_completed_at > 0 && status_can_mark_unread(app, 0), "a steered turn has a reply")
+	resize(&dt.messages, 1)
+
+	// Nothing to read: a lone message with no reply and no error.
+	dt.last_error = ""
+	_ = status_sync_chat(app, a, &dt, false, false)
+	testing.expect(t, !status_can_mark_unread(app, 0))
 }
