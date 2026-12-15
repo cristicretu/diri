@@ -22,7 +22,7 @@ precision highp int;
 #endif
 
 #ifdef HLSL
-cbuffer U : register(b0) { float2 viewport; float scale; float pad_; };
+cbuffer U : register(b0) { float2 viewport; float scale; float img_k; }; // img_k: image uvs are of a 4096 atlas; the texture starts smaller
 struct Quad {
     float4 rect : TEXCOORD0; float4 color : TEXCOORD1; float4 border : TEXCOORD2; float4 shape : TEXCOORD3;
     float4 uv : TEXCOORD4; float4 clip : TEXCOORD5; float4 fade : TEXCOORD6; uint vid : SV_VertexID;
@@ -39,9 +39,10 @@ struct V {
     nointerpolation float4 uv_bounds : TEXCOORD7;
 };
 #else
-uniform vec4 u_view; // width, height, scale
+uniform vec4 u_view; // width, height, scale, and img_k: image uvs are of a 4096 atlas; the texture starts smaller
 #define viewport u_view.xy
 #define scale u_view.z
+#define img_k u_view.w
 #ifdef VERTEX
 #define VARY out
 layout(location = 0) in vec4 a_rect;
@@ -578,7 +579,10 @@ STATIC float4 shade(float2 local, float2 screen, float2 uv, float2 half_size, fl
     }
     if (kind > 2.5) { // an image
         if (kind > 3.5) return none;
-        float2 atlas_sz = float2(4096.0, 4096.0);
+        float2 atlas_sz = float2(4096.0, 4096.0) / img_k;
+        uv = uv * img_k;
+        uv_fw = uv_fw * img_k;
+        uv_bounds = uv_bounds * img_k;
         float2 fp = uv_fw * atlas_sz;
         float4 tex;
         if (max(fp.x, fp.y) > 1.25) {

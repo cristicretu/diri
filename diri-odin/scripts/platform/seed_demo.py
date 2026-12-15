@@ -44,6 +44,7 @@ for line in sys.stdin:
         out(type="control_response", response={"subtype": "success", "request_id": m.get("request_id"), "response": {}})
     if m.get("type") != "user": continue
     out(**{**m, "isReplay": True, "parent_tool_use_id": None})
+    if "Take your time" in line: time.sleep(25) # working, with nothing to show for it yet
     say("The queue drains in order now, and a failed upload goes to the back of it instead of blocking the rest.")
     out(type="result", subtype="success", is_error=False, result="", session_id="demo")
 '''

@@ -20,6 +20,9 @@ static EGLSurface g_surf = EGL_NO_SURFACE;
 static EGLConfig g_cfg;
 static GLuint g_prog, g_vao, g_vbo, g_tex[2], g_fbo, g_rbo;
 static GLint g_u_view;
+static int32_t g_img_size;
+static bool g_has_age;
+static PFNEGLSWAPBUFFERSWITHDAMAGEKHRPROC g_swap_part;
 static int32_t g_fbo_w, g_fbo_h;
 static bool g_current;
 double g_gfx_min_frame_ms; // a software driver never waits for the screen, so the loop does
@@ -48,11 +51,43 @@ static GLuint shader(GLenum kind, const char *head) {
 static bool display_open(void) {
     int32_t platform = 0;
     void *native = plat_native_display(&platform);
+    txt_warm();
     PFNEGLGETPLATFORMDISPLAYEXTPROC get = (PFNEGLGETPLATFORMDISPLAYEXTPROC)(void *)eglGetProcAddress("eglGetPlatformDisplayEXT");
     if (!get) return false;
     g_dpy = native ? get((EGLenum)platform, native, NULL) : get(EGL_PLATFORM_SURFACELESS_MESA, EGL_DEFAULT_DISPLAY, NULL);
     EGLint major, minor;
     return g_dpy != EGL_NO_DISPLAY && eglInitialize(g_dpy, &major, &minor);
+}
+
+static GLuint texture(int i, GLsizei size) { // bound to its unit
+    GLuint t;
+    glGenTextures(1, &t);
+    glActiveTexture(GL_TEXTURE0 + (GLenum)i);
+    glBindTexture(GL_TEXTURE_2D, t);
+    glTexStorage2D(GL_TEXTURE_2D, 1, i ? GL_RGBA8 : GL_R8, size, size);
+    GLint f = i ? GL_LINEAR : GL_NEAREST;
+    glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, f);
+    glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, f);
+    glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_S, GL_CLAMP_TO_EDGE);
+    glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_T, GL_CLAMP_TO_EDGE);
+    return t;
+}
+
+bool gfx_images(int32_t size) {
+    if (!g_current) return false;
+    GLuint old = g_tex[1], from = 0;
+    g_tex[1] = texture(1, size);
+    if (old) {
+        glGenFramebuffers(1, &from);
+        glBindFramebuffer(GL_FRAMEBUFFER, from);
+        glFramebufferTexture2D(GL_FRAMEBUFFER, GL_COLOR_ATTACHMENT0, GL_TEXTURE_2D, old, 0);
+        glCopyTexSubImage2D(GL_TEXTURE_2D, 0, 0, 0, 0, 0, g_img_size, g_img_size);
+        glBindFramebuffer(GL_FRAMEBUFFER, 0);
+        glDeleteFramebuffers(1, &from);
+        glDeleteTextures(1, &old);
+    }
+    g_img_size = size;
+    return true;
 }
 
 bool gfx_init(void) {
@@ -108,18 +143,7 @@ bool gfx_init(void) {
     }
 
     glPixelStorei(GL_UNPACK_ALIGNMENT, 1);
-    glGenTextures(2, g_tex);
-    for (int i = 0; i < 2; i++) {
-        glActiveTexture(GL_TEXTURE0 + (GLenum)i);
-        glBindTexture(GL_TEXTURE_2D, g_tex[i]);
-        GLsizei sz = i ? PLAT_IMG_ATLAS : PLAT_ATLAS;
-        glTexStorage2D(GL_TEXTURE_2D, 1, i ? GL_RGBA8 : GL_R8, sz, sz);
-        GLint f = i ? GL_LINEAR : GL_NEAREST;
-        glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, f);
-        glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, f);
-        glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_S, GL_CLAMP_TO_EDGE);
-        glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_T, GL_CLAMP_TO_EDGE);
-    }
+    g_tex[0] = texture(0, PLAT_ATLAS); // the images' texture comes with the first image
     glEnable(GL_BLEND);
     glBlendFunc(GL_ONE, GL_ONE_MINUS_SRC_ALPHA);
     return true;
@@ -129,6 +153,10 @@ bool gfx_attach(void *window) {
     g_surf = eglCreateWindowSurface(g_dpy, g_cfg, *(EGLNativeWindowType *)window, NULL);
     if (g_surf == EGL_NO_SURFACE || !eglMakeCurrent(g_dpy, g_surf, g_surf, g_ctx)) return false;
     eglSwapInterval(g_dpy, 1);
+    const char *ext = eglQueryString(g_dpy, EGL_EXTENSIONS);
+    g_has_age = ext && strstr(ext, "EGL_EXT_buffer_age");
+    if (ext && strstr(ext, "EGL_KHR_swap_buffers_with_damage")) g_swap_part = (PFNEGLSWAPBUFFERSWITHDAMAGEKHRPROC)(void *)eglGetProcAddress("eglSwapBuffersWithDamageKHR");
+    else if (ext && strstr(ext, "EGL_EXT_swap_buffers_with_damage")) g_swap_part = (PFNEGLSWAPBUFFERSWITHDAMAGEKHRPROC)(void *)eglGetProcAddress("eglSwapBuffersWithDamageEXT");
     const char *name = (const char *)glGetString(GL_RENDERER);
     if (name && (strstr(name, "llvmpipe") || strstr(name, "softpipe"))) g_gfx_min_frame_ms = 16;
     return true;
@@ -147,15 +175,28 @@ static void draw(const DiriQuad *q, int32_t n, float lw, float lh, float scale, 
     glClearColor(bg[0], bg[1], bg[2], bg[3]);
     glClear(GL_COLOR_BUFFER_BIT);
     if (n <= 0) return;
-    glUniform4f(g_u_view, lw, lh, scale, 0);
+    glUniform4f(g_u_view, lw, lh, scale, g_img_size ? (float)PLAT_IMG_ATLAS / (float)g_img_size : 1);
     glBufferData(GL_ARRAY_BUFFER, (GLsizeiptr)sizeof(DiriQuad) * n, q, GL_STREAM_DRAW);
     glDrawArraysInstanced(GL_TRIANGLE_STRIP, 0, 4, n);
 }
 
-void gfx_frame(const DiriQuad *q, int32_t n, float lw, float lh, float scale, const float bg[4], int32_t pw, int32_t ph) {
+void gfx_frame(const DiriQuad *q, int32_t n, float lw, float lh, float scale, const float bg[4], int32_t pw, int32_t ph, const int32_t part[4]) {
+    static int64_t frame, whole; // whole: the last one that could differ anywhere
+    frame++;
+    if (!part) whole = frame;
     glBindFramebuffer(GL_FRAMEBUFFER, 0);
+    // The buffer holds the frame drawn `age` swaps ago. When only `part` has changed since, only
+    // `part` is drawn: a spinner costs its own pixels, not the window's.
+    EGLint age = 0;
+    bool few = part && g_has_age && eglQuerySurface(g_dpy, g_surf, EGL_BUFFER_AGE_EXT, &age) && age > 0 && frame - age >= whole;
+    if (few) {
+        glEnable(GL_SCISSOR_TEST);
+        glScissor(part[0], ph - part[1] - part[3], part[2], part[3]);
+    }
     draw(q, n, lw, lh, scale, bg, pw, ph);
-    eglSwapBuffers(g_dpy, g_surf);
+    if (few) glDisable(GL_SCISSOR_TEST);
+    EGLint rect[4] = {part ? part[0] : 0, part ? ph - part[1] - part[3] : 0, part ? part[2] : 0, part ? part[3] : 0};
+    if (!part || !g_swap_part || !g_swap_part(g_dpy, g_surf, rect, 1)) eglSwapBuffers(g_dpy, g_surf);
 }
 
 bool gfx_read(const DiriQuad *q, int32_t n, float lw, float lh, float scale, const float bg[4], int32_t pw, int32_t ph, uint8_t *rgba) {

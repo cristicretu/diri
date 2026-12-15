@@ -122,11 +122,25 @@ static FcPattern *style_pattern(int32_t style) {
     return p;
 }
 
+static void start(void) { if (!g_ft) { FcInit(); FT_Init_FreeType(&g_ft); } } // with the lock held
+
+static PLAT_THREAD_FN warm(void *arg) {
+    (void)arg;
+    plat_lock(&g_mu);
+    start();
+    plat_unlock(&g_mu);
+    return PLAT_THREAD_END;
+}
+void txt_warm(void) {
+    static bool asked;
+    if (!asked) { asked = true; plat_thread(warm, NULL); }
+}
+
 static Style *style_get(int32_t style) {
     if (style < 0 || style >= 11) style = 0;
     Style *s = &g_styles[style];
     if (s->ready) return s;
-    if (!g_ft) { FcInit(); FT_Init_FreeType(&g_ft); }
+    start();
     FcPattern *p = style_pattern(style);
     FcResult r;
     FcPattern *m = FcFontMatch(NULL, p, &r);
@@ -163,7 +177,7 @@ static int32_t face_for(int32_t style, uint32_t cp, uint32_t next) {
     bool emoji = next == 0xFE0F || (cp >= 0x1F1E6 && cp <= 0x1FAFF && next != 0xFE0E);
     if (emoji && has(emoji_face(), cp)) return g_emoji;
     if (has(s->first, cp)) return s->first;
-    if (has(emoji_face(), cp) && cp > 0x2000) return g_emoji;
+    if (cp > 0x2000 && has(emoji_face(), cp)) return g_emoji;
     for (int32_t i = 0; i < s->miss_n; i++) if (s->miss[i] == (int32_t)cp) return s->first;
     if (!s->rest) {
         FcPattern *p = style_pattern(style);
@@ -370,7 +384,7 @@ static bool ft_name_looks_terminal(const char *s) {
 int32_t txt_list_fonts(char *out_buf, int32_t cap) {
     if (!out_buf || cap <= 1) return 0;
     plat_lock(&g_mu);
-    if (!g_ft) { FcInit(); FT_Init_FreeType(&g_ft); }
+    start();
     FcPattern *pat = FcPatternCreate();
     FcPatternAddBool(pat, FC_SCALABLE, FcTrue);
     FcObjectSet *os = FcObjectSetBuild(FC_FAMILY, FC_SPACING, (char *)0);

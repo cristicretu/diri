@@ -192,6 +192,7 @@ bench_startup :: proc(state_path: string) -> int {
 		t^ = time.tick_now()
 		return ms
 	}
+	g_model_acp_later = true // as main does
 	app_init()
 	ui_view_enable(&g_app, "")
 	themes_store_init("")

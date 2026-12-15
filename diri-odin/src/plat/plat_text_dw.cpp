@@ -80,6 +80,17 @@ static Style *style_get(int32_t style) {
     return s;
 }
 
+static PLAT_THREAD_FN warm(void *) {
+    plat_lock(&g_mu);
+    style_get(0);
+    plat_unlock(&g_mu);
+    return PLAT_THREAD_END;
+}
+extern "C" void txt_warm(void) {
+    static bool asked;
+    if (!asked) { asked = true; plat_thread(warm, NULL); }
+}
+
 static bool same_face(IDWriteFontFace *a, IDWriteFontFace *b) {
     if (a == b) return true;
     if (a->GetIndex() != b->GetIndex() || a->GetSimulations() != b->GetSimulations() || a->GetGlyphCount() != b->GetGlyphCount()) return false;

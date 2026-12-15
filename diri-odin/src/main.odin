@@ -8475,9 +8475,9 @@ app_frame :: proc "c" (
 		return true
 	}
 	if marks_anim {
-		// Working marks and looping sprites drawn by frames (covered, or no Core Animation: Windows
-		// and Linux). A mark steps 36 times a cycle of 1.2 s or more, so 30 frames a second show
-		// every step; at the display's rate a working agent redrew the whole window 120 times a second.
+		// Working marks and looping sprites drawn by frames: something covers them. A mark steps 36
+		// times a cycle of 1.2 s or more, so 30 frames a second show every step; at the display's rate
+		// a working agent redrew the whole window 120 times a second.
 		diri_os_set_anim_fps(MARKS_FRAME_FPS)
 		return true
 	}
@@ -8959,6 +8959,7 @@ on_after_first_frame :: proc "c" (_: rawptr) {
 	}
 	shell_env_prewarm()
 	trigger_bg_usage_scan()
+	models_check_acp() // model_catalog.odin
 	models_refresh_maybe()
 	// While the welcome is open its Done brings Diri 1.0 over (if ticked); unticked stays off.
 	if !g_app.diri1_migrated_once && !g_app.onboarding.active && !wl_diri1_import_off() {
@@ -9142,6 +9143,7 @@ main :: proc() {
 	}
 
 	if odin_copies_yield(len(custom_sock) > 0) do return // odin_copies.odin: the cut-over build already runs
+	g_model_acp_later = true // model_catalog.odin: on_after_first_frame looks
 	crash_app_launch() // crash_reports.odin; also starts analytics.odin
 	app_init()
 	ui_view_enable(&g_app, ui_view_default_path())

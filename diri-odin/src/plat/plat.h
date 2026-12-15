@@ -29,6 +29,8 @@ typedef struct {
     uint8_t *px;       // malloc'd, the caller frees
 } PlatBitmap;
 
+// Opens the system's fonts on another thread, so they are ready when the device is. Once.
+void txt_warm(void);
 // Shapes one line. Returns the glyph count (never more than cap). Any thread.
 int32_t txt_shape(const char *utf8, int32_t len, float pt, int32_t style, PlatGlyph *out, int32_t cap, float *width);
 // phase: quarter pixels to the right.
@@ -42,7 +44,9 @@ int32_t txt_list_fonts(char *out_buf, int32_t cap);
 bool gfx_init(void);               // the device, without a window
 bool gfx_attach(void *window);     // draws into this window from now on
 void gfx_upload(int32_t tex, int32_t x, int32_t y, int32_t w, int32_t h, const void *px); // tex 0: coverage, 1: RGBA
-void gfx_frame(const DiriQuad *q, int32_t n, float lw, float lh, float scale, const float bg[4], int32_t pw, int32_t ph);
+bool gfx_images(int32_t size);     // the RGBA texture is size x size from now on, with what the smaller one held
+// part (pixels x y w h, from the top left): only that differs from the frame before; NULL: anything may.
+void gfx_frame(const DiriQuad *q, int32_t n, float lw, float lh, float scale, const float bg[4], int32_t pw, int32_t ph, const int32_t part[4]);
 bool gfx_read(const DiriQuad *q, int32_t n, float lw, float lh, float scale, const float bg[4], int32_t pw, int32_t ph, uint8_t *rgba);
 
 // ── Window ───────────────────────────────────────────────────────────────────

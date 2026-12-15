@@ -15,19 +15,48 @@
 
 static ID3D11Device *g_dev;
 static ID3D11DeviceContext *g_ctx;
+static ID3D11DeviceContext1 *g_ctx1; // clears a part of the window; NULL: it is always drawn whole
 static IDXGISwapChain2 *g_chain;
 static ID3D11RenderTargetView *g_rtv;
 static ID3D11Buffer *g_vbo, *g_cb;
 static ID3D11Texture2D *g_tex[2], *g_off, *g_off_read;
 static ID3D11ShaderResourceView *g_srv[2];
 static HWND g_hwnd;
-static int32_t g_w, g_h, g_off_w, g_off_h;
+static int32_t g_w, g_h, g_off_w, g_off_h, g_img_size;
+static int32_t g_shown; // frames on their way to the screen since the buffers were made, at most BUFFERS
+#define BUFFERS 2
 static HANDLE g_ready;
 static bool g_slot; // g_ready was taken for the next Present: the swap chain has room for one frame
 extern "C" { double g_gfx_min_frame_ms; } // a hidden window's frames aren't held back by the screen
 extern "C" double g_plat_frame_wait_ms;    // plat_common.c: how long this frame waited for the screen
 
 template <class T> static void drop(T *&p) { if (p) { p->Release(); p = NULL; } }
+
+static bool texture(int i, UINT size, ID3D11Texture2D **t, ID3D11ShaderResourceView **v) {
+    D3D11_TEXTURE2D_DESC d = {};
+    d.Width = d.Height = size;
+    d.MipLevels = d.ArraySize = 1;
+    d.Format = i ? DXGI_FORMAT_R8G8B8A8_UNORM : DXGI_FORMAT_R8_UNORM;
+    d.SampleDesc.Count = 1;
+    d.BindFlags = D3D11_BIND_SHADER_RESOURCE;
+    if (FAILED(g_dev->CreateTexture2D(&d, NULL, t))) return false;
+    if (SUCCEEDED(g_dev->CreateShaderResourceView(*t, NULL, v))) return true;
+    drop(*t);
+    return false;
+}
+
+extern "C" bool gfx_images(int32_t size) {
+    ID3D11Texture2D *t = NULL;
+    ID3D11ShaderResourceView *v = NULL;
+    if (!g_dev || !texture(1, (UINT)size, &t, &v)) return false;
+    if (g_tex[1]) g_ctx->CopySubresourceRegion(t, 0, 0, 0, 0, g_tex[1], 0, NULL);
+    drop(g_tex[1]); drop(g_srv[1]);
+    g_tex[1] = t;
+    g_srv[1] = v;
+    g_img_size = size;
+    g_ctx->PSSetShaderResources(0, 2, g_srv);
+    return true;
+}
 
 static bool device_make(void) {
     static const D3D_FEATURE_LEVEL levels[] = {D3D_FEATURE_LEVEL_11_1, D3D_FEATURE_LEVEL_11_0, D3D_FEATURE_LEVEL_10_0};
@@ -54,14 +83,8 @@ static bool device_make(void) {
     b.BindFlags = D3D11_BIND_CONSTANT_BUFFER;
     g_dev->CreateBuffer(&b, NULL, &g_cb);
 
+    if (!texture(0, PLAT_ATLAS, &g_tex[0], &g_srv[0])) return false; // the images' texture comes with the first image
     for (int i = 0; i < 2; i++) {
-        D3D11_TEXTURE2D_DESC t = {};
-        t.Width = t.Height = i ? PLAT_IMG_ATLAS : PLAT_ATLAS;
-        t.MipLevels = t.ArraySize = 1;
-        t.Format = i ? DXGI_FORMAT_R8G8B8A8_UNORM : DXGI_FORMAT_R8_UNORM;
-        t.SampleDesc.Count = 1;
-        t.BindFlags = D3D11_BIND_SHADER_RESOURCE;
-        if (FAILED(g_dev->CreateTexture2D(&t, NULL, &g_tex[i])) || FAILED(g_dev->CreateShaderResourceView(g_tex[i], NULL, &g_srv[i]))) return false;
         D3D11_SAMPLER_DESC s = {};
         s.Filter = i ? D3D11_FILTER_MIN_MAG_MIP_LINEAR : D3D11_FILTER_MIN_MAG_MIP_POINT;
         s.AddressU = s.AddressV = s.AddressW = D3D11_TEXTURE_ADDRESS_CLAMP;
@@ -80,6 +103,7 @@ static bool device_make(void) {
     rd.FillMode = D3D11_FILL_SOLID;
     rd.CullMode = D3D11_CULL_NONE;
     rd.DepthClipEnable = TRUE;
+    rd.ScissorEnable = TRUE;
     ID3D11RasterizerState *rs = NULL;
     g_dev->CreateRasterizerState(&rd, &rs);
 
@@ -95,6 +119,8 @@ static bool device_make(void) {
     g_ctx->OMSetBlendState(bs, NULL, 0xFFFFFFFF);
     g_ctx->RSSetState(rs);
     drop(vs); drop(ps); drop(lay); drop(bs); drop(rs);
+    D3D11_FEATURE_DATA_D3D11_OPTIONS o = {};
+    if (SUCCEEDED(g_dev->CheckFeatureSupport(D3D11_FEATURE_D3D11_OPTIONS, &o, sizeof o)) && o.ClearView) g_ctx->QueryInterface(__uuidof(ID3D11DeviceContext1), (void **)&g_ctx1);
     return true;
 }
 
@@ -102,13 +128,16 @@ static void device_drop(void) {
     if (g_ctx) g_ctx->ClearState();
     drop(g_rtv); drop(g_chain); drop(g_vbo); drop(g_cb); drop(g_off); drop(g_off_read);
     for (int i = 0; i < 2; i++) { drop(g_tex[i]); drop(g_srv[i]); }
-    drop(g_ctx); drop(g_dev);
+    drop(g_ctx1); drop(g_ctx); drop(g_dev);
     if (g_ready) { CloseHandle(g_ready); g_ready = NULL; }
     g_slot = false;
-    g_w = g_h = g_off_w = g_off_h = 0;
+    g_w = g_h = g_off_w = g_off_h = g_img_size = g_shown = 0;
 }
 
-extern "C" bool gfx_init(void) { return g_dev || device_make(); }
+extern "C" bool gfx_init(void) {
+    txt_warm();
+    return g_dev || device_make();
+}
 
 static bool chain_make(void) {
     IDXGIDevice *d = NULL;
@@ -123,9 +152,9 @@ static bool chain_make(void) {
     s.Format = DXGI_FORMAT_R8G8B8A8_UNORM;
     s.SampleDesc.Count = 1;
     s.BufferUsage = DXGI_USAGE_RENDER_TARGET_OUTPUT;
-    s.BufferCount = 2;
+    s.BufferCount = BUFFERS;
     s.Scaling = DXGI_SCALING_NONE;
-    s.SwapEffect = DXGI_SWAP_EFFECT_FLIP_DISCARD;
+    s.SwapEffect = DXGI_SWAP_EFFECT_FLIP_SEQUENTIAL; // keeps what a buffer held, so a spinner redraws only itself
     s.AlphaMode = DXGI_ALPHA_MODE_IGNORE;
     s.Flags = DXGI_SWAP_CHAIN_FLAG_FRAME_LATENCY_WAITABLE_OBJECT;
     bool ok = SUCCEEDED(g_dev->QueryInterface(__uuidof(IDXGIDevice), (void **)&d)) && SUCCEEDED(d->GetAdapter(&a)) && SUCCEEDED(a->GetParent(__uuidof(IDXGIFactory2), (void **)&f)) &&
@@ -135,6 +164,7 @@ static bool chain_make(void) {
         g_chain->SetMaximumFrameLatency(1); // a key's letter is on the next refresh, not the one after
         g_ready = g_chain->GetFrameLatencyWaitableObject();
         g_slot = false;
+        g_shown = 0;
         g_w = (int32_t)s.Width;
         g_h = (int32_t)s.Height;
     }
@@ -164,16 +194,20 @@ extern "C" void gfx_upload(int32_t tex, int32_t x, int32_t y, int32_t w, int32_t
     free(zero);
 }
 
-static void draw(ID3D11RenderTargetView *to, const DiriQuad *q, int32_t n, float lw, float lh, float scale, const float bg[4], int32_t pw, int32_t ph) {
+// part: only there, and the rest stays as it was (needs g_ctx1); NULL: everywhere.
+static void draw(ID3D11RenderTargetView *to, const DiriQuad *q, int32_t n, float lw, float lh, float scale, const float bg[4], int32_t pw, int32_t ph, const RECT *part) {
     D3D11_VIEWPORT v = {0, 0, (float)pw, (float)ph, 0, 1};
     g_ctx->OMSetRenderTargets(1, &to, NULL);
     g_ctx->RSSetViewports(1, &v);
-    g_ctx->ClearRenderTargetView(to, bg);
+    D3D11_RECT all = {0, 0, pw, ph};
+    g_ctx->RSSetScissorRects(1, part ? part : &all);
+    if (part) g_ctx1->ClearView(to, bg, part, 1);
+    else g_ctx->ClearRenderTargetView(to, bg);
     if (n <= 0) return;
     if (n > PLAT_MAX_QUADS) n = PLAT_MAX_QUADS;
     D3D11_MAPPED_SUBRESOURCE m;
     if (FAILED(g_ctx->Map(g_cb, 0, D3D11_MAP_WRITE_DISCARD, 0, &m))) return;
-    float u[4] = {lw, lh, scale, 0};
+    float u[4] = {lw, lh, scale, g_img_size ? (float)PLAT_IMG_ATLAS / (float)g_img_size : 1};
     memcpy(m.pData, u, sizeof u);
     g_ctx->Unmap(g_cb, 0);
     if (FAILED(g_ctx->Map(g_vbo, 0, D3D11_MAP_WRITE_DISCARD, 0, &m))) return;
@@ -182,8 +216,11 @@ static void draw(ID3D11RenderTargetView *to, const DiriQuad *q, int32_t n, float
     g_ctx->DrawInstanced(4, (UINT)n, 0, 0);
 }
 
-extern "C" void gfx_frame(const DiriQuad *q, int32_t n, float lw, float lh, float scale, const float bg[4], int32_t pw, int32_t ph) {
+extern "C" void gfx_frame(const DiriQuad *q, int32_t n, float lw, float lh, float scale, const float bg[4], int32_t pw, int32_t ph, const int32_t part[4]) {
+    static int64_t frame, whole; // whole: the last one that could differ anywhere
     if (!g_chain) return;
+    frame++;
+    if (!part) whole = frame;
     if (g_ready && !g_slot) { // drawn from inside a message (a resize, a press): wait here, briefly
         LARGE_INTEGER f, a, b;
         QueryPerformanceFrequency(&f);
@@ -199,16 +236,25 @@ extern "C" void gfx_frame(const DiriQuad *q, int32_t n, float lw, float lh, floa
         g_chain->ResizeBuffers(0, (UINT)pw, (UINT)ph, DXGI_FORMAT_UNKNOWN, DXGI_SWAP_CHAIN_FLAG_FRAME_LATENCY_WAITABLE_OBJECT);
         g_w = pw;
         g_h = ph;
+        g_shown = 0;
     }
     if (!g_rtv) {
         ID3D11Texture2D *back = NULL;
         if (SUCCEEDED(g_chain->GetBuffer(0, __uuidof(ID3D11Texture2D), (void **)&back))) g_dev->CreateRenderTargetView(back, NULL, &g_rtv);
         drop(back);
-        if (!g_rtv) return;
+        if (!g_rtv) { g_shown = 0; return; }
     }
-    draw(g_rtv, q, n, lw, lh, scale, bg, pw, ph);
+    // The buffer holds the frame drawn BUFFERS presents ago. When only `part` has changed since,
+    // only `part` is drawn: a spinner costs its own pixels, not the window's.
+    RECT box = {};
+    if (part) box = {part[0], part[1], part[0] + part[2], part[1] + part[3]};
+    bool few = part && g_ctx1 && g_shown >= BUFFERS && frame - BUFFERS >= whole;
+    draw(g_rtv, q, n, lw, lh, scale, bg, pw, ph, few ? &box : NULL);
     g_slot = false; // this Present spends it
-    HRESULT r = g_chain->Present(1, 0);
+    DXGI_PRESENT_PARAMETERS how = {};
+    if (part && g_shown > 0) { how.DirtyRectsCount = 1; how.pDirtyRects = &box; } // the desktop is put together again only there
+    HRESULT r = g_chain->Present1(1, 0, &how);
+    g_shown = r != S_OK ? 0 : g_shown < BUFFERS ? g_shown + 1 : BUFFERS; // covered or failed: the buffers may not have moved on
     g_gfx_min_frame_ms = r == DXGI_STATUS_OCCLUDED ? 200 : 0;
     if (r == DXGI_ERROR_DEVICE_REMOVED || r == DXGI_ERROR_DEVICE_RESET) { // the driver was updated, or the card went away
         device_drop();
@@ -237,7 +283,7 @@ extern "C" bool gfx_read(const DiriQuad *q, int32_t n, float lw, float lh, float
     }
     ID3D11RenderTargetView *rtv = NULL;
     if (!g_off || !g_off_read || FAILED(g_dev->CreateRenderTargetView(g_off, NULL, &rtv))) return false;
-    draw(rtv, q, n, lw, lh, scale, bg, pw, ph);
+    draw(rtv, q, n, lw, lh, scale, bg, pw, ph, NULL);
     drop(rtv);
     g_ctx->CopyResource(g_off_read, g_off);
     D3D11_MAPPED_SUBRESOURCE m;

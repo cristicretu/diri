@@ -15,6 +15,9 @@ import "core:testing"
 // renders nothing more for it, so a window whose only motion is working marks does zero frames.
 // Any loader that can't be hosted (covered by a menu or card, not just dimmed) is drawn and
 // animated by frames as before.
+//
+// Linux and Windows have no window server to run them: there the platform draws the app's last frame
+// again with the marks moved on, only where they are (src/plat/plat_common.c, "Loops").
 
 CA_MARKS_MAX :: 64
 

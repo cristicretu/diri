@@ -383,11 +383,36 @@ CI_BUDGET_OVERRIDES = {
     "vt.long_escape_codes.mb_s_p50": (">=", 1300.0),
 }
 
+# The Linux and Windows runners have no graphics card, so their driver draws in software: the first
+# frame and the footprint hold that driver too. Same headroom as above over what they measured.
+PLATFORM_CI_OVERRIDES = {
+    "linux": {
+        "startup.first_frame_ms_p50": ("<=", 45.0),
+        "startup.footprint_mb_p50": ("<=", 50.0),
+        "long_msgs.footprint_mb": ("<=", 56.0),
+        "giant_reply.footprint_mb": ("<=", 54.0),
+        "typing.footprint_mb": ("<=", 51.0),
+        "memory.threads_5.footprint_mb": ("<=", 51.0),
+        "memory.threads_20.footprint_mb": ("<=", 52.0),
+    },
+    "win32": {
+        "startup.first_frame_ms_p50": ("<=", 75.0),
+        "startup.footprint_mb_p50": ("<=", 43.0),
+        "long_msgs.open_first_frame_p50_ms": ("<=", 20.0),
+        "long_msgs.footprint_mb": ("<=", 45.0),
+        "giant_reply.footprint_mb": ("<=", 44.0),
+        "typing.footprint_mb": ("<=", 43.0),
+        "memory.threads_5.footprint_mb": ("<=", 43.0),
+        "memory.threads_20.footprint_mb": ("<=", 44.0),
+    },
+}
+
 
 def check_budgets(results, budgets_path=None, ci=False):
     budgets = dict(DEFAULT_BUDGETS)
     if ci:
         budgets.update(CI_BUDGET_OVERRIDES)
+        budgets.update(PLATFORM_CI_OVERRIDES.get(sys.platform, {}))
     if budgets_path:
         custom = json.load(open(budgets_path))
         for k, v in custom.items():

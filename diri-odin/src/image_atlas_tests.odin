@@ -46,10 +46,9 @@ iat_overlap :: proc(a, b: [4]f32) -> bool {
 // (the sidebar's project icons turned into pasted screenshots).
 @(test)
 test_full_image_atlas_does_not_reuse_old_spots :: proc(t: ^testing.T) {
-	when ODIN_OS != .Darwin do return
 	sync.mutex_lock(&g_dterm_test_mu) // the image atlas is app-wide
 	defer sync.mutex_unlock(&g_dterm_test_mu)
-	if !testing.expect(t, diri_os_headless_init(2.0, 1.0), "Metal headless") do return
+	if !testing.expect(t, diri_os_headless_init(2.0, 1.0), "headless graphics") do return
 
 	base := strings.trim_right(os.get_env("TMPDIR", context.temp_allocator), "/")
 	if len(base) == 0 do base = "/tmp"
@@ -107,10 +106,9 @@ test_full_image_atlas_does_not_reuse_old_spots :: proc(t: ^testing.T) {
 // them above that instead of capping them at 512 px and stretching them soft.
 @(test)
 test_image_atlas_keeps_retina_resolution :: proc(t: ^testing.T) {
-	when ODIN_OS != .Darwin do return
 	sync.mutex_lock(&g_dterm_test_mu)
 	defer sync.mutex_unlock(&g_dterm_test_mu)
-	if !testing.expect(t, diri_os_headless_init(2.0, 1.0), "Metal headless") do return
+	if !testing.expect(t, diri_os_headless_init(2.0, 1.0), "headless graphics") do return
 
 	base := strings.trim_right(os.get_env("TMPDIR", context.temp_allocator), "/")
 	if len(base) == 0 do base = "/tmp"
@@ -130,4 +128,56 @@ test_image_atlas_keeps_retina_resolution :: proc(t: ^testing.T) {
 	// 1440 x 928 scales to 1280 x 825 in the atlas: 2.5x the 512 px image's width.
 	ratio := (lu[2] - lu[0]) / (su[2] - su[0])
 	testing.expectf(t, ratio > 2.4 && ratio < 2.6, "expected ~2.5x atlas width for 1440px screenshot, got %v", ratio)
+}
+
+// The atlas starts small on Linux and Windows and gets a bigger texture when it fills. Pictures
+// already in it must look the same afterwards.
+@(test)
+test_growing_image_atlas_keeps_pictures :: proc(t: ^testing.T) {
+	sync.mutex_lock(&g_dterm_test_mu)
+	defer sync.mutex_unlock(&g_dterm_test_mu)
+	if !testing.expect(t, diri_os_headless_init(2.0, 1.0), "headless graphics") do return
+
+	base := strings.trim_right(os.get_env("TMPDIR", context.temp_allocator), "/")
+	if len(base) == 0 do base = "/tmp"
+	dir := fmt.tprintf("%s/diri-atlas-grow-%d-%d", base, os.get_pid(), time.tick_now()._nsec)
+	_ = os.make_directory_all(dir)
+	defer os.remove_all(dir)
+
+	icon := fmt.tprintf("%s/icon.bmp", dir)
+	iat_bmp(icon, 32, 32)
+	uv, ok := iat_slot(icon)
+	if !testing.expect(t, ok, "icon loads") do return
+
+	// Draws it and returns the PNG's bytes.
+	draw :: proc(t: ^testing.T, dir, name: string, uv: [4]f32) -> []u8 {
+		cap_: i32
+		q := diri_os_headless_quad_buf(&cap_)
+		if cap_ < 1 do return nil
+		q[0] = Quad{x = 8, y = 8, w = 32, h = 32, r = 1, g = 1, b = 1, a = 1, kind = 3, u0 = uv[0], v0 = uv[1], u1 = uv[2], v1 = uv[3]}
+		path := fmt.tprintf("%s/%s.png", dir, name)
+		bg := [4]f32{0, 0, 0, 1}
+		testing.expect(t, diri_os_headless_render_png(strings.clone_to_cstring(path, context.temp_allocator), 1, 48, 48, &bg[0]), path)
+		return os.read_entire_file_from_path(path, context.temp_allocator) or_else nil
+	}
+	before := draw(t, dir, "before", uv)
+	empty := draw(t, dir, "empty", {})
+	testing.expect(t, len(before) > 0 && string(before) != string(empty), "the icon is drawn")
+
+	// Wider than the first texture: a pasted screenshot is up to 1280.
+	wide := fmt.tprintf("%s/wide.bmp", dir)
+	iat_bmp(wide, 1200, 100)
+	wide_uv, wide_ok := iat_slot(wide)
+	testing.expect(t, wide_ok && string(draw(t, dir, "wide", wide_uv)) != string(empty), "a wide picture is drawn")
+
+	// 600 x 500 three times: more than the first 1024 x 1024 holds, far less than the whole atlas.
+	for i in 0 ..< 3 {
+		p := fmt.tprintf("%s/shot-%d.bmp", dir, i)
+		iat_bmp(p, 600, 500)
+		_, loaded := iat_slot(p)
+		testing.expectf(t, loaded, "picture %d loads", i)
+	}
+	again, still := iat_slot(icon)
+	if !still || again != uv do return // an atlas other tests had filled started over
+	testing.expect(t, string(draw(t, dir, "after", uv)) == string(before), "the icon looks the same in the bigger texture")
 }

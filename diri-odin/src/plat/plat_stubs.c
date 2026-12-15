@@ -100,7 +100,7 @@ int32_t diri_os_stt_last_error(char *out, int32_t cap) { return put("", out, cap
 void diri_os_voice_permission_status(bool *mic, bool *speech) { if (mic) *mic = false; if (speech) *speech = false; }
 void diri_os_voice_permission_states(int32_t *mic, int32_t *speech) { if (mic) *mic = 0; if (speech) *speech = 0; }
 
-// The welcome's sound and its closing wave, and marks drawn by the window server
+// The welcome's sound and its closing wave
 bool diri_os_audio_play(const float *s, int32_t n, double rate, float vol) { (void)s; (void)n; (void)rate; (void)vol; return false; }
 void diri_os_audio_set_volume(float v) { (void)v; }
 void diri_os_audio_stop(void) {}
@@ -111,12 +111,8 @@ void diri_os_wave_release(void) {}
 void diri_os_wave_drop(void) {}
 bool diri_os_wave_lost(void) { return true; }
 int32_t diri_os_wave_bytes(void) { return 0; }
-bool diri_os_marks_supported(void) { return false; }
-void diri_os_marks_set(const DiriMark *m, int32_t n) { (void)m; (void)n; }
 void diri_os_marks_test_attach(float w, float h) { (void)w; (void)h; }
 int32_t diri_os_marks_frames(float *r, uint64_t *k, int32_t cap, int32_t *b) { (void)r; (void)k; (void)cap; if (b) *b = 0; return 0; }
-void diri_os_sprites_set(const DiriSprite *s, int32_t n) { (void)s; (void)n; }
-int32_t diri_os_sprites_count(void) { return 0; }
 
 // Slack's socket, login items, the phone's QR code, screen readers, system sounds
 bool diri_slack_socket_start(const char *app, const char *bot) { (void)app; (void)bot; return false; }
