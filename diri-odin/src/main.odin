@@ -548,6 +548,7 @@ App_State :: struct {
 	win_w:                  f32, // this frame's
 	win_h:                  f32,
 	layout_store:           Layout_Store, // layout_store.odin: ~/.diri-odin/layout.json
+	thread_drafts:          Thread_Drafts, // thread_drafts.odin: each chat's unsent words
 	home_drafts:            Home_Drafts, // home_drafts.odin: one "New session" sidebar row per project
 	reply_inset:            f32, // chat_column.odin: reply indent when the author logo sits inside the column
 	sbc:                    Sidebar_Close_State, // sidebar_close.odin: where a close lands, ask first
@@ -583,6 +584,7 @@ app_init :: proc() {
 	g_app.notify = Notify_Prefs{sounds = NOTIFY_DEFAULT_SOUNDS}
 	g_app.active_agent = -1
 	g_app.prev_active_agent = -1
+	thread_drafts_destroy(&g_app)
 	sidebar_nav_reset(&g_app.nav_hist)
 	g_app.steps_expanded = true
 	g_app.sidebar_open_sp = spring_init(1.0)
@@ -1189,6 +1191,7 @@ start_new_session_default :: proc(app: ^App_State, group: int) {
 }
 
 start_new_chat_home :: proc(app: ^App_State, group: int = -2) {
+	thread_draft_leave(app) // thread_drafts.odin: the words stay with the chat being left
 	home_draft_stash(app) // home_drafts.odin: every new-session entry point lands here
 	save_current_scroll_positions(app)
 	app.split_home_draft = 0
@@ -1219,6 +1222,7 @@ start_new_chat_home :: proc(app: ^App_State, group: int = -2) {
 	field_clear(&app.composer_field)
 	app.beh.focused_id = ID_COMPOSER_INPUT
 	home_draft_enter(app) // this project's one draft: restore it, focus its ⌘D pane, or create it
+	thread_draft_bind(app)
 }
 
 toggle_project_collapsed :: proc(app: ^App_State, gidx: int) {
@@ -1435,6 +1439,7 @@ mark_agent_seen :: proc(app: ^App_State, idx: int) {
 
 select_agent :: proc(app: ^App_State, idx: int) {
 	if idx < 0 || idx >= app.agent_count do return
+	thread_draft_leave(app, td_key_agent(app, idx)) // thread_drafts.odin
 	home_draft_leave(app)
 	prev_si, _ := find_split_for_agent(app, app.active_agent)
 	new_si, new_pi := find_split_for_agent(app, idx)
@@ -1494,6 +1499,7 @@ select_agent :: proc(app: ^App_State, idx: int) {
 	app.sidebar_peeking = false
 	app.peek_sp.target = 0
 	app.beh.focused_id = ID_COMPOSER_INPUT
+	thread_draft_bind(app)
 	sidebar_nav_sync(app)
 }
 
@@ -1501,6 +1507,7 @@ focus_split_pane :: proc(app: ^App_State, si, pi: int) {
 	if si < 0 || si >= MAX_SPLITS || !app.splits[si].active do return
 	sp := &app.splits[si]
 	if pi < 0 || pi >= sp.pane_count do return
+	thread_draft_leave(app, split_is_draft(sp, pi) ? td_key_pane(sp.draft_serial[pi]) : td_key_agent(app, sp.panes[pi])) // thread_drafts.odin
 	home_draft_leave(app)
 	if split_is_draft(sp, pi) {
 		split_focus_draft(app, si, pi)
@@ -1544,6 +1551,7 @@ focus_split_pane :: proc(app: ^App_State, si, pi: int) {
 	}
 	app.words_sel = {}
 	app.beh.focused_id = ID_COMPOSER_INPUT
+	thread_draft_bind(app)
 	sidebar_nav_sync(app)
 }
 
@@ -2456,6 +2464,8 @@ edit_queued_message_in_composer :: proc(app: ^App_State, thread_id: string, qidx
 
 submit_prompt :: proc(app: ^App_State, prompt_in_raw: string, open_in_split: bool = false, followup_override: string = "auto") {
 	prompt_in_raw := prompt_in_raw
+	thread_draft_send_begin(app) // thread_drafts.odin
+	defer thread_draft_send_end(app)
 	fb := field_bytes(&app.composer_field)
 	from_box := len(prompt_in_raw) > 0 && len(fb) > 0 && raw_data(prompt_in_raw) == raw_data(fb)
 	composer_inline_sync(app)
@@ -2623,6 +2633,7 @@ close_session_at :: proc(app: ^App_State, idx: int, record_undo: bool = true) {
 		app.redo_closed_count = 0
 		dterm_client_mark_closed(app, &saved, true)
 	}
+	thread_draft_closed(app, td_key_agent(app, idx), record_undo) // thread_drafts.odin
 	if app.client.connected && app.agents[idx].kind == .Chat {
 		tid := agent_id(&app.agents[idx])
 		if len(tid) == 0 && app.client.has_state && idx < len(app.client.state.threads) {
@@ -2740,6 +2751,7 @@ redo_close_session :: proc(app: ^App_State) -> bool {
 	app.undo_closed[app.undo_closed_count] = Closed_Local_Entry{orig_idx = target, agent = saved}
 	app.undo_closed_count += 1
 	dterm_client_mark_closed(app, &saved, true)
+	thread_draft_closed(app, td_key_agent(app, target), true) // thread_drafts.odin
 
 	if app.client.connected && app.agents[target].kind == .Chat {
 		daemon_client_redo_close(&app.client)
@@ -2991,6 +3003,7 @@ close_all_sessions_in_project :: proc(app: ^App_State, gidx: int) -> int {
 	i := 0
 	for i < app.agent_count {
 		if app.agents[i].group == gidx && !app.agents[i].archived {
+			thread_draft_closed(app, td_key_agent(app, i), true) // thread_drafts.odin
 			if app.agents[i].kind == .Terminal && app.agents[i].term_slot >= 0 && app.agents[i].term_slot < MAX_TERM_SESSIONS && app.terms[app.agents[i].term_slot] != nil {
 				term_session_destroy(app.terms[app.agents[i].term_slot])
 				app.terms[app.agents[i].term_slot] = nil
@@ -3025,6 +3038,7 @@ remove_project_group :: proc(app: ^App_State, gidx: int) {
 	i := 0
 	for i < app.agent_count {
 		if app.agents[i].group == gidx {
+			thread_draft_closed(app, td_key_agent(app, i), false) // thread_drafts.odin
 			if app.agents[i].kind == .Terminal && app.agents[i].term_slot >= 0 && app.agents[i].term_slot < MAX_TERM_SESSIONS && app.terms[app.agents[i].term_slot] != nil {
 				term_session_destroy(app.terms[app.agents[i].term_slot])
 				app.terms[app.agents[i].term_slot] = nil
@@ -4383,6 +4397,7 @@ app_frame :: proc "c" (
 	lay := compute_shell_layout(width, height, g_app.sidebar_side, g_app.sidebar_width, g_app.sidebar_open ? 1.0 : 0.0, -1.0)
 	peek_r := compute_peek_card_rect(width, height, g_app.sidebar_side, lay.sidebar_full_w, 1.0)
 	sb_interactive := g_app.sidebar_open || g_app.sidebar_peeking
+	thread_draft_bind(&g_app) // thread_drafts.odin: the daemon sync may have changed the chat on screen
 	home_draft_frame_sync(&g_app)
 	sg := g_app.sidebar_open ? compute_sidebar_geom_in_box(&g_app, lay.sidebar_content_x, lay.sb_top_y, lay.sidebar_full_w, 0, height, lay.sidebar_clip_r) : compute_sidebar_geom_in_box(&g_app, peek_r.x, peek_r.y + 12, peek_r.w, peek_r.y, peek_r.h, peek_r)
 
@@ -6680,6 +6695,7 @@ app_frame :: proc "c" (
 	peek_r = compute_peek_card_rect(width, height, g_app.sidebar_side, lay.sidebar_full_w, g_app.peek_sp.value)
 
 	home_draft_frame_sync(&g_app)
+	thread_draft_bind(&g_app) // and so may an event
 	pinned_sg := compute_sidebar_geom_in_box(&g_app, lay.sidebar_content_x, lay.sb_top_y, lay.sidebar_full_w, 0, height, lay.sidebar_clip_r)
 	peek_sg := compute_sidebar_geom_in_box(&g_app, peek_r.x, peek_r.y + 12, peek_r.w, peek_r.y, peek_r.h, peek_r)
 	active_sg := g_app.sidebar_open ? &pinned_sg : &peek_sg
@@ -7379,7 +7395,8 @@ app_frame :: proc "c" (
 					} else {
 						draw_surface(&dl, p_comp, 2, 18.0, &th, 0)
 					}
-					draw_text_ellipsized(&dl, tr(g_app.locale, .Reply_Placeholder), p_comp.x + 16.0, Rect{p_comp.x + 16.0, p_comp.y + 12.0, max(20, p_comp.w - 32.0), 24.0}, max(20, p_comp.w - 32.0), sm.body_pt - 0.5, th.text_muted, .Regular)
+					p_unsent := thread_draft_preview(&g_app, td_key_agent(&g_app, ai)) // thread_drafts.odin
+					draw_text_ellipsized(&dl, len(p_unsent) > 0 ? p_unsent : tr(g_app.locale, .Reply_Placeholder), p_comp.x + 16.0, Rect{p_comp.x + 16.0, p_comp.y + 12.0, max(20, p_comp.w - 32.0), 24.0}, max(20, p_comp.w - 32.0), sm.body_pt - 0.5, len(p_unsent) > 0 ? th.text : th.text_muted, .Regular)
 					pm := model_spec_by_id(p_live != nil ? p_live.model_id : "")
 					draw_agent_logo(&dl, pm.logo_id, p_comp.x + 22.0, p_comp.y + p_comp.h - 24.0, 12.0, agent_logo_tint(pm.logo_id, &th))
 					draw_text_ellipsized(&dl, pm.label, p_comp.x + 34.0, Rect{p_comp.x + 34.0, p_comp.y + p_comp.h - 36.0, max(20, p_comp.w - 50.0), 24.0}, max(20, p_comp.w - 50.0), 12.0, th.text_muted, .Regular)
@@ -8449,6 +8466,7 @@ app_frame :: proc "c" (
 	anim |= breath_frame_end(g_app.elapsed_sec) // approval_breath.odin: the next breath, at 15 Hz
 	anim |= state_edge_frame_end() // state_edge.odin: a finishing run, or the next step of the working dots
 	if layout_store_tick(&g_app) do diri_os_request_render_after(f64(max(0, LAYOUT_SAVE_INTERVAL - (g_app.elapsed_sec - g_app.layout_store.last_write))) * 1000.0 + 1.0) // debounced layout.json save: one later frame writes it
+	if thread_drafts_tick(&g_app) do diri_os_request_render_after(f64(THREAD_DRAFT_SAVE_SEC) * 1000.0 + 1.0) // thread_drafts.odin: one later frame writes them
 	anim |= ad_frame_end(&g_app, &th) // archive_dissolve.odin: crumbling rows' masks, before marks pick a layer
 	composer_blur_frame_end() // composer_blur.odin: publish scrolled chat blur strips before CA mark hosting
 	anim |= stream_mask_frame_end() // stream_soft_mask.odin: 120 Hz while any streaming feather settles, 0 Hz at rest
@@ -9146,6 +9164,7 @@ main :: proc() {
 	app_init()
 	ui_view_enable(&g_app, ui_view_default_path())
 	g_app.layout_store.path = layout_default_path()
+	thread_drafts_init(&g_app, thread_drafts_default_path())
 	g_app.d1_rows.path = d1_rows_default_path()
 	themes_store_init(themes_default_path()) // ~/.diri-odin/themes.json
 	update_note_init() // update_ready.odin: are we back from "Restart"?

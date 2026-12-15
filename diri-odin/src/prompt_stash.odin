@@ -23,6 +23,7 @@ STASH_SHORTCUT_LABEL :: "⇧⌘S" when ODIN_OS == .Darwin else "Ctrl+Shift+S"
 Stash_Quote :: struct {
 	text:      string,
 	who:       string,
+	prefix:    string, // the line it leads with when sent (a diff comment's file:line)
 	selection: bool,
 }
 
@@ -70,7 +71,6 @@ g_stash: Prompt_Stash_State
 
 // ── Lifecycle & helpers ──────────────────────────────────────────────────────
 
-@(private = "file")
 stash_entry_free :: proc(e: ^Prompt_Stash_Entry) {
 	h := runtime.heap_allocator()
 	delete(e.id, h)
@@ -78,6 +78,7 @@ stash_entry_free :: proc(e: ^Prompt_Stash_Entry) {
 	for &q in e.quotes {
 		delete(q.text, h)
 		delete(q.who, h)
+		delete(q.prefix, h)
 	}
 	delete(e.quotes)
 	for p in e.pastes do delete(p, h)
@@ -142,6 +143,82 @@ composer_has_stashable_draft :: proc(app: ^App_State) -> bool {
 
 // ── JSON serialization (pure; tested) ────────────────────────────────────────
 
+// A draft's quotes, pasted text and context chips, as `,"quotes":[…],"pastes":[…],"contexts":[…]`
+// (each only when there is one). Shared with thread_drafts.odin.
+stash_parts_write :: proc(sb: ^strings.Builder, e: ^Prompt_Stash_Entry, pastes := true) {
+	if len(e.quotes) > 0 {
+		strings.write_string(sb, `,"quotes":[`)
+		for &q, qi in e.quotes {
+			if qi > 0 do strings.write_byte(sb, ',')
+			strings.write_string(sb, `{"text":`)
+			json_write_str(sb, q.text)
+			strings.write_string(sb, `,"who":`)
+			json_write_str(sb, q.who)
+			if len(q.prefix) > 0 {
+				strings.write_string(sb, `,"prefix":`)
+				json_write_str(sb, q.prefix)
+			}
+			strings.write_string(sb, q.selection ? `,"selection":true}` : `,"selection":false}`)
+		}
+		strings.write_byte(sb, ']')
+	}
+	if pastes && len(e.pastes) > 0 {
+		strings.write_string(sb, `,"pastes":[`)
+		for p, pi in e.pastes {
+			if pi > 0 do strings.write_byte(sb, ',')
+			json_write_str(sb, p)
+		}
+		strings.write_byte(sb, ']')
+	}
+	if len(e.contexts) > 0 {
+		strings.write_string(sb, `,"contexts":[`)
+		for &c, ci in e.contexts {
+			if ci > 0 do strings.write_byte(sb, ',')
+			k := "thread"
+			switch c.kind {
+			case .Thread:  k = "thread"
+			case .Project: k = "project"
+			case .PR:      k = "pr"
+			}
+			strings.write_string(sb, `{"kind":`)
+			json_write_str(sb, k)
+			strings.write_string(sb, `,"token":`)
+			json_write_str(sb, c.token)
+			strings.write_string(sb, `,"label":`)
+			json_write_str(sb, c.label)
+			if len(c.session_id) > 0 {
+				strings.write_string(sb, `,"session_id":`)
+				json_write_str(sb, c.session_id)
+			}
+			if len(c.folder_path) > 0 {
+				strings.write_string(sb, `,"folder_path":`)
+				json_write_str(sb, c.folder_path)
+			}
+			if c.pr_number > 0 {
+				fmt.sbprintf(sb, `,"pr_number":%d`, c.pr_number)
+			}
+			if len(c.pr_title) > 0 {
+				strings.write_string(sb, `,"pr_title":`)
+				json_write_str(sb, c.pr_title)
+			}
+			if len(c.pr_branch) > 0 {
+				strings.write_string(sb, `,"pr_branch":`)
+				json_write_str(sb, c.pr_branch)
+			}
+			if len(c.pr_url) > 0 {
+				strings.write_string(sb, `,"pr_url":`)
+				json_write_str(sb, c.pr_url)
+			}
+			if len(c.pr_state) > 0 {
+				strings.write_string(sb, `,"pr_state":`)
+				json_write_str(sb, c.pr_state)
+			}
+			strings.write_byte(sb, '}')
+		}
+		strings.write_byte(sb, ']')
+	}
+}
+
 prompt_stash_serialize :: proc(entries: []Prompt_Stash_Entry, allocator := context.temp_allocator) -> string {
 	sb := strings.builder_make(0, 1024, allocator)
 	strings.write_string(&sb, `{"version":1,"entries":[`)
@@ -151,77 +228,61 @@ prompt_stash_serialize :: proc(entries: []Prompt_Stash_Entry, allocator := conte
 		json_write_str(&sb, e.id)
 		fmt.sbprintf(&sb, `,"created_at":%d,"text":`, e.created_at)
 		json_write_str(&sb, e.text)
-		if len(e.quotes) > 0 {
-			strings.write_string(&sb, `,"quotes":[`)
-			for &q, qi in e.quotes {
-				if qi > 0 do strings.write_byte(&sb, ',')
-				strings.write_string(&sb, `{"text":`)
-				json_write_str(&sb, q.text)
-				strings.write_string(&sb, `,"who":`)
-				json_write_str(&sb, q.who)
-				strings.write_string(&sb, q.selection ? `,"selection":true}` : `,"selection":false}`)
-			}
-			strings.write_byte(&sb, ']')
-		}
-		if len(e.pastes) > 0 {
-			strings.write_string(&sb, `,"pastes":[`)
-			for p, pi in e.pastes {
-				if pi > 0 do strings.write_byte(&sb, ',')
-				json_write_str(&sb, p)
-			}
-			strings.write_byte(&sb, ']')
-		}
-		if len(e.contexts) > 0 {
-			strings.write_string(&sb, `,"contexts":[`)
-			for &c, ci in e.contexts {
-				if ci > 0 do strings.write_byte(&sb, ',')
-				k := "thread"
-				switch c.kind {
-				case .Thread:  k = "thread"
-				case .Project: k = "project"
-				case .PR:      k = "pr"
-				}
-				strings.write_string(&sb, `{"kind":`)
-				json_write_str(&sb, k)
-				strings.write_string(&sb, `,"token":`)
-				json_write_str(&sb, c.token)
-				strings.write_string(&sb, `,"label":`)
-				json_write_str(&sb, c.label)
-				if len(c.session_id) > 0 {
-					strings.write_string(&sb, `,"session_id":`)
-					json_write_str(&sb, c.session_id)
-				}
-				if len(c.folder_path) > 0 {
-					strings.write_string(&sb, `,"folder_path":`)
-					json_write_str(&sb, c.folder_path)
-				}
-				if c.pr_number > 0 {
-					fmt.sbprintf(&sb, `,"pr_number":%d`, c.pr_number)
-				}
-				if len(c.pr_title) > 0 {
-					strings.write_string(&sb, `,"pr_title":`)
-					json_write_str(&sb, c.pr_title)
-				}
-				if len(c.pr_branch) > 0 {
-					strings.write_string(&sb, `,"pr_branch":`)
-					json_write_str(&sb, c.pr_branch)
-				}
-				if len(c.pr_url) > 0 {
-					strings.write_string(&sb, `,"pr_url":`)
-					json_write_str(&sb, c.pr_url)
-				}
-				if len(c.pr_state) > 0 {
-					strings.write_string(&sb, `,"pr_state":`)
-					json_write_str(&sb, c.pr_state)
-				}
-				strings.write_byte(&sb, '}')
-			}
-			strings.write_byte(&sb, ']')
-		}
+		stash_parts_write(&sb, &e)
 		strings.write_byte(&sb, '}')
 	}
 	strings.write_string(&sb, "]}")
 	return strings.to_string(sb)
+}
+
+stash_parts_read :: proc(o: json.Object, e: ^Prompt_Stash_Entry) {
+	h := runtime.heap_allocator()
+	e.quotes = make([dynamic]Stash_Quote, 0, 0, h)
+	e.pastes = make([dynamic]string, 0, 0, h)
+	e.contexts = make([dynamic]Stash_Context, 0, 0, h)
+	if qa, qok := o["quotes"].(json.Array); qok {
+		for qv in qa {
+			qo, is_qo := qv.(json.Object)
+			if !is_qo do continue
+			append(&e.quotes, Stash_Quote{
+				text      = strings.clone(json_obj_str(qo, "text", ""), h),
+				prefix    = strings.clone(json_obj_str(qo, "prefix", ""), h),
+				who       = strings.clone(json_obj_str(qo, "who", ""), h),
+				selection = json_obj_bool(qo, "selection", false),
+			})
+		}
+	}
+	if pa, pok := o["pastes"].(json.Array); pok {
+		for pv in pa {
+			ps, is_ps := pv.(json.String)
+			if !is_ps || len(ps) == 0 do continue
+			append(&e.pastes, strings.clone(ps, h))
+		}
+	}
+	if ca, cok := o["contexts"].(json.Array); cok {
+		for cv in ca {
+			co, is_co := cv.(json.Object)
+			if !is_co do continue
+			ks := json_obj_str(co, "kind", "thread")
+			k := Context_Chip_Kind.Thread
+			if ks == "project" do k = .Project
+			else if ks == "pr" do k = .PR
+			tok := json_obj_str(co, "token", "")
+			if len(tok) == 0 do continue
+			append(&e.contexts, Stash_Context{
+				kind        = k,
+				token       = strings.clone(tok, h),
+				label       = strings.clone(json_obj_str(co, "label", ""), h),
+				session_id  = strings.clone(json_obj_str(co, "session_id", ""), h),
+				folder_path = strings.clone(json_obj_str(co, "folder_path", ""), h),
+				pr_number   = json_obj_int(co, "pr_number", 0),
+				pr_title    = strings.clone(json_obj_str(co, "pr_title", ""), h),
+				pr_branch   = strings.clone(json_obj_str(co, "pr_branch", ""), h),
+				pr_url      = strings.clone(json_obj_str(co, "pr_url", ""), h),
+				pr_state    = strings.clone(json_obj_str(co, "pr_state", ""), h),
+			})
+		}
+	}
 }
 
 prompt_stash_parse :: proc(raw: string, out: ^[dynamic]Prompt_Stash_Entry) {
@@ -243,52 +304,8 @@ prompt_stash_parse :: proc(raw: string, out: ^[dynamic]Prompt_Stash_Entry) {
 			id         = strings.clone(json_obj_str(o, "id", ""), h),
 			created_at = i64(json_obj_int(o, "created_at", 0)),
 			text       = strings.clone(json_obj_str(o, "text", ""), h),
-			quotes     = make([dynamic]Stash_Quote, 0, 0, h),
-			pastes     = make([dynamic]string, 0, 0, h),
-			contexts   = make([dynamic]Stash_Context, 0, 0, h),
 		}
-		if qa, qok := o["quotes"].(json.Array); qok {
-			for qv in qa {
-				qo, is_qo := qv.(json.Object)
-				if !is_qo do continue
-				append(&e.quotes, Stash_Quote{
-					text      = strings.clone(json_obj_str(qo, "text", ""), h),
-					who       = strings.clone(json_obj_str(qo, "who", ""), h),
-					selection = json_obj_bool(qo, "selection", false),
-				})
-			}
-		}
-		if pa, pok := o["pastes"].(json.Array); pok {
-			for pv in pa {
-				ps, is_ps := pv.(json.String)
-				if !is_ps || len(ps) == 0 do continue
-				append(&e.pastes, strings.clone(ps, h))
-			}
-		}
-		if ca, cok := o["contexts"].(json.Array); cok {
-			for cv in ca {
-				co, is_co := cv.(json.Object)
-				if !is_co do continue
-				ks := json_obj_str(co, "kind", "thread")
-				k := Context_Chip_Kind.Thread
-				if ks == "project" do k = .Project
-				else if ks == "pr" do k = .PR
-				tok := json_obj_str(co, "token", "")
-				if len(tok) == 0 do continue
-				append(&e.contexts, Stash_Context{
-					kind        = k,
-					token       = strings.clone(tok, h),
-					label       = strings.clone(json_obj_str(co, "label", ""), h),
-					session_id  = strings.clone(json_obj_str(co, "session_id", ""), h),
-					folder_path = strings.clone(json_obj_str(co, "folder_path", ""), h),
-					pr_number   = json_obj_int(co, "pr_number", 0),
-					pr_title    = strings.clone(json_obj_str(co, "pr_title", ""), h),
-					pr_branch   = strings.clone(json_obj_str(co, "pr_branch", ""), h),
-					pr_url      = strings.clone(json_obj_str(co, "pr_url", ""), h),
-					pr_state    = strings.clone(json_obj_str(co, "pr_state", ""), h),
-				})
-			}
-		}
+		stash_parts_read(o, &e)
 		if len(strings.trim_space(e.text)) == 0 && len(e.quotes) == 0 && len(e.pastes) == 0 && len(e.contexts) == 0 {
 			stash_entry_free(&e)
 			continue
@@ -311,36 +328,28 @@ prompt_stash_persist :: proc() {
 
 // ── Save / Restore / Delete ──────────────────────────────────────────────────
 
-@(private = "file")
-stash_capture_composer :: proc(app: ^App_State) -> (entry: Prompt_Stash_Entry, ok: bool) {
-	if !composer_has_stashable_draft(app) do return {}, false
+// Copies the composer's quotes, pasted text and context chips (those `txt` still names) into `e`.
+stash_parts_capture :: proc(e: ^Prompt_Stash_Entry, txt: string, quotes := true, pastes := true) {
 	h := runtime.heap_allocator()
-	txt := field_str(&app.composer_field)
-	g_stash.seq += 1
-	now := diri_now_unix()
-	entry = Prompt_Stash_Entry{
-		id         = fmt.aprintf("st-%d-%d", now, g_stash.seq, allocator = h),
-		created_at = now,
-		text       = strings.clone(txt, h),
-		quotes     = make([dynamic]Stash_Quote, 0, g_cq.n, h),
-		pastes     = make([dynamic]string, 0, g_paste_chips.n, h),
-		contexts   = make([dynamic]Stash_Context, 0, g_ctx_chips.n, h),
-	}
-	for i in 0 ..< g_cq.n {
+	e.quotes = make([dynamic]Stash_Quote, 0, g_cq.n, h)
+	e.pastes = make([dynamic]string, 0, g_paste_chips.n, h)
+	e.contexts = make([dynamic]Stash_Context, 0, g_ctx_chips.n, h)
+	if quotes do for i in 0 ..< g_cq.n {
 		q := &g_cq.q[i]
-		append(&entry.quotes, Stash_Quote{
+		append(&e.quotes, Stash_Quote{
 			text      = strings.clone(q.text, h),
 			who       = strings.clone(q.who, h),
+			prefix    = strings.clone(q.prefix, h),
 			selection = q.selection,
 		})
 	}
-	for i in 0 ..< g_paste_chips.n {
-		append(&entry.pastes, strings.clone(g_paste_chips.chips[i].text, h))
+	if pastes do for i in 0 ..< g_paste_chips.n {
+		append(&e.pastes, strings.clone(g_paste_chips.chips[i].text, h))
 	}
 	for i in 0 ..< g_ctx_chips.n {
 		c := &g_ctx_chips.chips[i]
 		if len(txt) > 0 && !strings.contains(txt, c.token) do continue
-		append(&entry.contexts, Stash_Context{
+		append(&e.contexts, Stash_Context{
 			kind        = c.kind,
 			token       = strings.clone(c.token, h),
 			label       = strings.clone(c.label, h),
@@ -353,6 +362,21 @@ stash_capture_composer :: proc(app: ^App_State) -> (entry: Prompt_Stash_Entry, o
 			pr_state    = strings.clone(c.pr_state, h),
 		})
 	}
+}
+
+@(private = "file")
+stash_capture_composer :: proc(app: ^App_State) -> (entry: Prompt_Stash_Entry, ok: bool) {
+	if !composer_has_stashable_draft(app) do return {}, false
+	h := runtime.heap_allocator()
+	txt := field_str(&app.composer_field)
+	g_stash.seq += 1
+	now := diri_now_unix()
+	entry = Prompt_Stash_Entry{
+		id         = fmt.aprintf("st-%d-%d", now, g_stash.seq, allocator = h),
+		created_at = now,
+		text       = strings.clone(txt, h),
+	}
+	stash_parts_capture(&entry, txt)
 	return entry, true
 }
 
@@ -384,6 +408,30 @@ prompt_stash_save :: proc(app: ^App_State) -> bool {
 	return true
 }
 
+// Puts `e`'s quotes, pasted text and context chips into the composer.
+stash_parts_apply :: proc(e: ^Prompt_Stash_Entry) {
+	for &c in e.contexts {
+		composer_context_add(Context_Chip{
+			kind        = c.kind,
+			token       = c.token,
+			label       = c.label,
+			session_id  = c.session_id,
+			folder_path = c.folder_path,
+			pr_number   = c.pr_number,
+			pr_title    = c.pr_title,
+			pr_branch   = c.pr_branch,
+			pr_url      = c.pr_url,
+			pr_state    = c.pr_state,
+		})
+	}
+	for &q in e.quotes {
+		_ = composer_quote_add(q.text, q.who, q.selection, q.prefix)
+	}
+	for p in e.pastes {
+		_ = composer_paste_chip_add(p)
+	}
+}
+
 // Restores stashed entry `idx` into the composer. If the composer currently holds an unsaved draft,
 // that draft is stashed first so nothing is lost.
 prompt_stash_restore :: proc(app: ^App_State, idx: int) -> bool {
@@ -404,26 +452,7 @@ prompt_stash_restore :: proc(app: ^App_State, idx: int) -> bool {
 	composer_context_clear()
 	mention_popup_close(&app.mention_popup)
 
-	for &c in target.contexts {
-		composer_context_add(Context_Chip{
-			kind        = c.kind,
-			token       = c.token,
-			label       = c.label,
-			session_id  = c.session_id,
-			folder_path = c.folder_path,
-			pr_number   = c.pr_number,
-			pr_title    = c.pr_title,
-			pr_branch   = c.pr_branch,
-			pr_url      = c.pr_url,
-			pr_state    = c.pr_state,
-		})
-	}
-	for &q in target.quotes {
-		_ = composer_quote_add(q.text, q.who, q.selection)
-	}
-	for p in target.pastes {
-		_ = composer_paste_chip_add(p)
-	}
+	stash_parts_apply(&target)
 	if len(target.text) > 0 {
 		_ = field_append_text(&app.composer_field, target.text, true)
 	}

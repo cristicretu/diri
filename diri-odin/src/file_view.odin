@@ -1197,7 +1197,6 @@ fv_send_quote_to_composer :: proc(app: ^App_State, rel_path: string, line_start,
 	if len(rel_path) == 0 || len(strings.trim_space(code)) == 0 do return false
 	loc, md := file_quote_format(rel_path, line_start, line_end, code, context.temp_allocator)
 	prefix := fmt.tprintf("`%s`", loc)
-	if !composer_quote_add(md, loc, true, prefix) do return false
 	if src := find_agent_idx_by_id(app, diff_view_tid()); src >= 0 {
 		if si, pi := find_split_for_agent(app, src); si >= 0 {
 			focus_split_pane(app, si, pi)
@@ -1205,6 +1204,7 @@ fv_send_quote_to_composer :: proc(app: ^App_State, rel_path: string, line_start,
 			select_agent(app, src)
 		}
 	}
+	if !composer_quote_add(md, loc, true, prefix) do return false // once its chat is shown: each has its own draft (thread_drafts.odin)
 	trimmed_note := strings.trim_space(note)
 	if len(trimmed_note) > 0 {
 		f := &app.composer_field

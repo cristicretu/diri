@@ -374,7 +374,7 @@ edit_field_apply :: proc(f: ^Text_Field, cmd: Edit_Cmd, allow_newlines: bool, h:
 // The field that receives typing on `surface`, and the history context it belongs to.
 edit_surface_field :: proc(app: ^App_State, surface: Edit_Surface) -> (f: ^Text_Field, ctx_key: i64, allow_newlines: bool) {
 	#partial switch surface {
-	case .Composer:      return &app.composer_field, i64(app.active_agent), true
+	case .Composer:      return &app.composer_field, thread_draft_undo_key(app), true
 	case .Cmd_Palette:   return &app.cmd_field, 0, false
 	case .Project_Filter: return &g_pp.field, 0, false
 	case .Schedule:      return sched_ed_focus_field()

@@ -257,7 +257,7 @@ test_sched_page_navigation :: proc(t: ^testing.T) {
 	sp_open()
 	sp_type("xyz")
 	sp_key(.Enter, MOD_CMD)
-	testing.expect_value(t, field_str(&g_app.composer_field), "half a thought")
+	testing.expect_value(t, g_app.composer_field.len, 0) // put away with its session (thread_drafts.odin)
 	// ⌘W leaves the page and closes nothing.
 	n := g_app.agent_count
 	sp_key(.W, MOD_CMD)

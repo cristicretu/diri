@@ -291,6 +291,7 @@ send_instant_before_sync :: proc(app: ^App_State) {
 			i += 1
 			continue
 		}
+		if len(p.real_id) > 0 do thread_draft_rename(app, td_key_make(p.id), td_key_make(p.real_id)) // thread_drafts.odin
 		if len(p.real_id) > 0 && app_active_thread_id(app) == p.id do app_set_active_thread_id(app, p.real_id)
 		si_destroy(p)
 		ordered_remove(&c.provisional, i)

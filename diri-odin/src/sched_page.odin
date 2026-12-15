@@ -122,6 +122,7 @@ page_enter :: proc(app: ^App_State) {
 		u.from = .Draft
 	}
 	save_current_scroll_positions(app)
+	thread_draft_leave(app) // thread_drafts.odin
 	home_draft_leave(app)
 	app.active_agent = -1
 	app.split_home_draft = 0
@@ -164,7 +165,8 @@ sched_page_leave :: proc(app: ^App_State) {
 	case .Split_Draft:
 		if si, pi := split_find_draft(app, u.from_draft); si >= 0 {
 			app.splits[si].focused = pi
-			app.split_home_draft = u.from_draft // its words are still in the composer
+			app.split_home_draft = u.from_draft
+			thread_draft_bind(app) // its words come back
 			app.beh.focused_id = ID_COMPOSER_INPUT
 		} else {
 			start_new_chat_home(app, u.from_group)
