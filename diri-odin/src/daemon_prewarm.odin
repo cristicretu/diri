@@ -121,7 +121,11 @@ daemon_handle_prewarm :: proc(d: ^Daemon, obj: json.Object) {
 	argv := build_provider_argv(launch_spec, "", "", context.temp_allocator, nil, extra[:], true, perm, false)
 	ask_apply_bin_override(.Claude, argv)
 	acct := accounts_apply_argv(&g_accounts, .Claude, &argv)
-	if len(g_ask_agent_bin_override[.Claude]) == 0 do _ = cli_resolve_local_argv(&argv, "claude", context.temp_allocator)
+	if len(g_ask_agent_bin_override[.Claude]) == 0 {
+		if !agent_defaults_apply_argv(.Claude, &argv, context.temp_allocator) {
+			_ = cli_resolve_local_argv(&argv, "claude", context.temp_allocator)
+		}
+	}
 	ccwd := len(cwd) > 0 ? strings.clone_to_cstring(cwd, context.temp_allocator) : cstring("")
 
 	pid: i32 = -1

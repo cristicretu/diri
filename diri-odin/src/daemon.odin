@@ -926,12 +926,16 @@ daemon_launch_thread_turn :: proc(
 	acct := accounts_apply_argv(&g_accounts, launch_spec.provider, &argv) // accounts.odin
 	if launch_spec.provider == .Codex do mcpx_argv_env(&argv, inj.env_vars[:]) // mcpx_inject.odin: the token for shared MCP servers
 	if launch_spec.provider == .Gemini do agy_turn_prepare(&argv, inj.env_vars[:]) // agy_mcp.odin
+	custom_bin := false
 	if len(g_ask_agent_bin_override[launch_spec.provider]) == 0 {
-		switch launch_spec.provider {
-		case .Claude: _ = cli_resolve_local_argv(&argv, "claude", context.temp_allocator)
-		case .Codex:  _ = cli_resolve_local_argv(&argv, "codex", context.temp_allocator)
-		case .Gemini: _ = cli_resolve_local_argv(&argv, "agy", context.temp_allocator)
-		case .Acp:    // already resolved with PATH via acp_append_argv
+		custom_bin = agent_defaults_apply_argv(launch_spec.provider, &argv, context.temp_allocator)
+		if !custom_bin {
+			switch launch_spec.provider {
+			case .Claude: _ = cli_resolve_local_argv(&argv, "claude", context.temp_allocator)
+			case .Codex:  _ = cli_resolve_local_argv(&argv, "codex", context.temp_allocator)
+			case .Gemini: _ = cli_resolve_local_argv(&argv, "agy", context.temp_allocator)
+			case .Acp:    // already resolved with PATH via acp_append_argv
+			}
 		}
 	}
 	ccwd := len(cwd) > 0 ? strings.clone_to_cstring(cwd, context.temp_allocator) : cstring("")
