@@ -209,10 +209,13 @@ def build_state(settled=0, laptop=False):
                 needsInput={"kind": "permission", "summary": "Claude needs your permission to use Bash",
                             "promptExcerpt": "pnpm db:migrate --env staging", "options": ["Yes", "Yes, always", "No"],
                             "riskHint": "neutral", "occurredAt": t - 2 * MINUTE},
-                surface="chat", model={"id": "claude-opus-5-5", "label": "Opus 5.5"},
+                surface="chat", model={"id": "claude-opus-5-5", "label": "Opus 5.5"}, permMode="ask",
                 approval={"id": "ap_1", "title": "Run a command", "detail": "pnpm db:migrate --env staging",
                           "reason": "Adds the addresses table so I can test the form against real rows.",
-                          "ruleLabel": "Always allow pnpm db:migrate …", "createdAt": t - 2 * MINUTE}, approvalCount=1,
+                          "ruleLabel": "Always allow pnpm db:migrate …",
+                          "previewPath": "prisma/migrations/20260418_addresses/migration.sql",
+                          "preview": "@@ -0,0 +1,6 @@\n+CREATE TABLE \"Address\" (\n+  \"id\" TEXT PRIMARY KEY,\n+  \"customerId\" TEXT NOT NULL,\n+  \"line1\" TEXT NOT NULL,\n+  \"isDefault\" BOOLEAN DEFAULT false\n+);",
+                          "createdAt": t - 2 * MINUTE}, approvalCount=1,
                 changes={"files": 6, "added": 214, "removed": 9}),
         session("s_palette", "p_site", "Dark mode for the reading view", kind="codex", status=waiting_question, age=9,
                 seen=False, gitBranch="dark-reading",
@@ -226,7 +229,7 @@ def build_state(settled=0, laptop=False):
                          {"label": "Only bright ones", "description": "Measure each photo when it is uploaded"},
                          {"label": "None", "description": "Leave photos as they are"}]}]}),
         session("s_receipts", "p_store", "Customers get two receipts", age=4, seen=False, gitBranch="one-receipt",
-                surface="chat", model={"id": "claude-opus-5-5", "label": "Opus 5.5"},
+                surface="chat", model={"id": "claude-opus-5-5", "label": "Opus 5.5"}, permMode="auto",
                 preview="The duplicate receipts came from the retry, not the webhook.",
                 changes={"files": 4, "added": 37, "removed": 10}),
         session("s_search", "p_tide", "Make search work offline", status={"working": {}}, age=0,
@@ -268,6 +271,17 @@ def build_state(settled=0, laptop=False):
                  step("Wrote src/receipts/check.ts", "edit", detail={"tool": "Write", "filePath": "src/receipts/check.ts", "add": 12, "del": 0, "diff": PATCH["src/receipts/check.ts"]}),
                  step("Edited src/receipts/send.test.ts", "edit", detail={"tool": "Edit", "filePath": "src/receipts/send.test.ts", "add": 7, "del": 0, "diff": PATCH["src/receipts/send.test.ts"]}),
                  step("Run pnpm test billing", "command", detail={"tool": "Bash", "command": "pnpm test billing", "exitCode": 0, "output": "PASS src/receipts/send.test.ts (48 tests)\nDuration 1.42s"}),
+                 step("Audit webhook retry callers", "subagent", subagent={
+                     "status": "done",
+                     "type": "Explore",
+                     "durationMs": "8400",
+                     "steps": [
+                         "Search sendReceipt across packages/billing",
+                         "Read src/webhooks/stripe.ts",
+                         "Check retry backoff in src/jobs/queue.ts",
+                     ],
+                     "report": "Found 3 callers of sendReceipt. Only the mail timeout path retries without an idempotency key; webhook retries already deduplicate by event.id.",
+                 }),
                  step("Edited README.md", "edit")]},
         ],
         "s_migrate": [
@@ -372,9 +386,10 @@ BUSY = "This conversation is running in another app on your Mac. Close it there 
 NO_FILES = "Diri on your Mac is missing its files for build-box. Install Diri again to fix it."
 
 FEATURES = ["messages", "approvals", "ask", "stop", "sendOnce", "models", "projects", "diffFiles", "settle", "upload", "rowDetail",
-            "notes", "projectIcons", "chatModel", "preview", "todos", "plan", "toolDetails", "history", "folders"]
+            "notes", "projectIcons", "chatModel", "preview", "todos", "plan", "toolDetails", "history", "folders",
+            "approvalPreview", "triage", "chatPermission", "subagents", "usage"]
 NEW_KEYS = {"surface", "model", "preview", "activity", "turnStartedAt", "changes", "settled", "error",
-            "approval", "approvalCount", "ask"}
+            "approval", "approvalCount", "ask", "permMode", "snoozedUntil"}
 
 
 class Fixture:
@@ -748,6 +763,8 @@ class Handler(BaseHTTPRequestHandler):
                 return self.folders_list(query.get("q", ""))
             case ("POST", ["api", "folders", "open"]) if new:
                 return self.folders_open(body)
+            case ("GET", ["api", "usage"]) if new:
+                return self.usage_summary()
             case ("POST", ["api", "upload"]) if new:
                 return {"id": f"up_{now()}", "url": "/api/upload/1"}
             case ("POST", ["api", "spawn"]):
@@ -899,6 +916,38 @@ class Handler(BaseHTTPRequestHandler):
             existing = {"id": path, "name": name, "root": path}
             f.state["projects"].append(existing)
         return {"path": path, "projectID": existing["id"], "name": existing["name"]}
+
+    def usage_summary(self):
+        day = int(time.time()) // 86400 * 86400
+        costs = [2.14, 4.82, 3.35, 6.18, 1.92, 5.44, 4.62]
+        tokens = [610_000, 1_420_000, 980_000, 1_890_000, 520_000, 1_640_000, 1_380_000]
+        turns = [18, 41, 29, 54, 15, 47, 36]
+        return {
+            "today": {
+                "costUsd": 4.62,
+                "inputTokens": 248_000,
+                "outputTokens": 42_500,
+                "cacheReadTokens": 1_010_000,
+                "cacheWriteTokens": 79_500,
+                "turns": 36,
+                "cacheSavingsUsd": 6.84,
+            },
+            "providers": [
+                {"id": "claude", "name": "Claude", "costUsd": 3.48, "tokens": 980_000, "turns": 24},
+                {"id": "codex", "name": "Codex", "costUsd": 0.92, "tokens": 310_000, "turns": 9},
+                {"id": "gemini", "name": "Gemini", "costUsd": 0.22, "tokens": 90_000, "turns": 3},
+            ],
+            "models": [
+                {"name": "claude-opus-4-6", "provider": "claude", "costUsd": 2.94, "tokens": 740_000, "turns": 17},
+                {"name": "gpt-5.4", "provider": "codex", "costUsd": 0.92, "tokens": 310_000, "turns": 9},
+                {"name": "claude-sonnet-4-6", "provider": "claude", "costUsd": 0.54, "tokens": 240_000, "turns": 7},
+                {"name": "gemini-3.5-pro", "provider": "gemini", "costUsd": 0.22, "tokens": 90_000, "turns": 3},
+            ],
+            "days": [
+                {"dayUnix": day - (6 - i) * 86400, "costUsd": costs[i], "tokens": tokens[i], "turns": turns[i]}
+                for i in range(7)
+            ],
+        }
 
     def spawn(self, body):
         f = self.fixture
@@ -1068,6 +1117,36 @@ class Handler(BaseHTTPRequestHandler):
                 return {"ok": True}
             case ("POST", ["settle"]):
                 s["settled"] = bool(body.get("settled", True))
+                f.row(sid)
+                return {"ok": True}
+            case ("POST", ["pin"]):
+                s["pinned"] = bool(body.get("pinned", False))
+                f.row(sid)
+                return {"ok": True}
+            case ("POST", ["rename"]):
+                title = (body.get("title") or "").strip()
+                if not title:
+                    return {"error": "title must not be empty"}, 400
+                s["title"] = title
+                f.row(sid)
+                return {"ok": True}
+            case ("POST", ["unread"]):
+                s["lastSeenAt"] = s["updatedAt"] - 1000
+                f.row(sid)
+                return {"ok": True}
+            case ("POST", ["snooze"]):
+                until = int(body.get("until") or 0)
+                if until <= 0:
+                    s.pop("snoozedUntil", None)
+                else:
+                    s["snoozedUntil"] = until * 1000
+                f.row(sid)
+                return {"ok": True}
+            case ("POST", ["permission"]):
+                mode = body.get("mode") or ""
+                if mode not in ("full", "auto", "ask", "plan"):
+                    return {"error": "mode must be full, auto, ask or plan"}, 400
+                s["permMode"] = mode
                 f.row(sid)
                 return {"ok": True}
             case ("GET", ["changes"]):

@@ -770,6 +770,9 @@ Phone_Chat_Op :: enum u8 {
 	Unqueue,
 	Close,
 	Model, // text: the model id
+	Pin, // decision: "1" | "0"
+	Rename, // text: new title
+	Permission, // text: perm_mode wire string
 	Plan_Approve,
 	Plan_Dismiss,
 }
@@ -933,6 +936,22 @@ phone_chat_do :: proc(d: ^Daemon, q: ^Phone_Chat_Do) {
 			op_run(d, &sb)
 		}
 		phone_notify(.Chat, q.tid)
+		q.done = true
+	case .Pin:
+		sb := op_open("set_thread_flags", q.tid)
+		fmt.sbprintf(&sb, `,"pinned":%v`, q.decision == "1")
+		op_run(d, &sb)
+		q.done = true
+	case .Rename:
+		sb := op_open("set_thread_flags", q.tid)
+		op_str(&sb, "title", q.text)
+		strings.write_string(&sb, `,"named":true`)
+		op_run(d, &sb)
+		q.done = true
+	case .Permission:
+		sb := op_open("set_perm_mode", q.tid)
+		op_str(&sb, "mode", q.text)
+		op_run(d, &sb)
 		q.done = true
 	}
 	for k in q.keys do phone_ledger_add(k)

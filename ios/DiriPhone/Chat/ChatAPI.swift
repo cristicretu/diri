@@ -63,11 +63,24 @@ struct ChatMessage: Codable, Hashable, Identifiable, Sendable {
             }
         }
 
+        struct Subagent: Codable, Hashable, Sendable {
+            var status: String
+            var type: String?
+            var durationMs: String?
+            var steps: [String]?
+            var report: String?
+        }
+
         var label: String
         var kind: String?
         var detail: Detail?
+        var subagent: Subagent?
         var running: Bool?
         var failed: Bool?
+
+        var isInspectable: Bool {
+            detail?.hasBody == true || subagent != nil
+        }
     }
 
     struct Asked: Codable, Hashable, Sendable {
@@ -248,6 +261,73 @@ extension DiriClient {
 
     func settle(sessionID: String, _ settled: Bool) async throws {
         _ = try await send(try request("/api/session/\(escape(sessionID))/settle", method: "POST", body: ["settled": settled]))
+    }
+
+    func pin(_ pinned: Bool, sessionID: String) async throws {
+        _ = try await send(try request("/api/session/\(escape(sessionID))/pin", method: "POST", body: ["pinned": pinned]))
+    }
+
+    func rename(_ title: String, sessionID: String) async throws {
+        _ = try await send(try request("/api/session/\(escape(sessionID))/rename", method: "POST", body: ["title": title]))
+    }
+
+    func markUnread(sessionID: String) async throws {
+        _ = try await send(try request("/api/session/\(escape(sessionID))/unread", method: "POST"))
+    }
+
+    func snooze(until unixSeconds: Int64, sessionID: String) async throws {
+        _ = try await send(try request("/api/session/\(escape(sessionID))/snooze", method: "POST", body: ["until": unixSeconds]))
+    }
+
+    func setPermission(_ mode: String, sessionID: String) async throws {
+        _ = try await send(try request("/api/session/\(escape(sessionID))/permission", method: "POST", body: ["mode": mode]))
+    }
+
+    struct UsageSummary: Decodable, Sendable {
+        struct Today: Decodable, Sendable {
+            var costUsd: Double
+            var inputTokens: Int64
+            var outputTokens: Int64
+            var cacheReadTokens: Int64
+            var cacheWriteTokens: Int64
+            var turns: Int
+            var cacheSavingsUsd: Double
+
+            var totalTokens: Int64 { inputTokens + outputTokens + cacheReadTokens + cacheWriteTokens }
+        }
+
+        struct Provider: Decodable, Identifiable, Sendable {
+            var id: String
+            var name: String
+            var costUsd: Double
+            var tokens: Int64
+            var turns: Int
+        }
+
+        struct ModelRow: Decodable, Identifiable, Sendable {
+            var name: String
+            var provider: String
+            var costUsd: Double
+            var tokens: Int64
+            var turns: Int
+            var id: String { "\(provider):\(name)" }
+        }
+
+        struct Day: Decodable, Sendable {
+            var dayUnix: Double
+            var costUsd: Double
+            var tokens: Int64
+            var turns: Int
+        }
+
+        var today: Today
+        var providers: [Provider]
+        var models: [ModelRow]
+        var days: [Day]
+    }
+
+    func usage() async throws -> UsageSummary {
+        try decode(UsageSummary.self, from: try await send(try request("/api/usage")))
     }
 
     /// The chat's next message goes to this model, as the Mac's own picker sets it.

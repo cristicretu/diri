@@ -78,6 +78,15 @@ phone_app_apply :: proc(app: ^App_State, o: json.Object) {
 			}
 			sbg_mark_dirty(app, false)
 		}
+	case "unread":
+		if idx >= 0 do status_mark_unread(app, idx)
+	case "snooze":
+		if idx >= 0 {
+			until := json_obj_i64(o, "until", 0)
+			if until > 0 do sbg_snooze(app, idx, until, true)
+		}
+	case "wake":
+		if idx >= 0 do sbg_wake(app, idx, true)
 	case "settle":
 		if idx >= 0 && !sbg_settled_now(app, idx) do sbg_settle(app, idx, true)
 	case "unsettle":

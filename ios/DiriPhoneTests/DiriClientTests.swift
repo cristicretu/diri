@@ -350,6 +350,85 @@ final class DiriClientTests: XCTestCase {
         XCTAssertEqual(body?["branch"] as? String, "feat/fix")
         XCTAssertEqual(body?["base"] as? String, "main")
     }
+
+    func testDecodesApprovalPreviewSubagentAndUsage() async throws {
+        let approvalJSON = """
+        {"id":"ap_1","title":"Edit file","detail":"src/a.ts","preview":"+line","previewPath":"src/a.ts","createdAt":1000}
+        """
+        let approval = try JSONDecoder().decode(ApprovalRequest.self, from: Data(approvalJSON.utf8))
+        XCTAssertEqual(approval.preview, "+line")
+        XCTAssertEqual(approval.previewPath, "src/a.ts")
+
+        let stepJSON = """
+        {"label":"Explore auth","kind":"subagent","subagent":{"status":"done","type":"Explore","durationMs":"4200","steps":["Read auth.ts"],"report":"All clear"}}
+        """
+        let step = try JSONDecoder().decode(ChatMessage.Step.self, from: Data(stepJSON.utf8))
+        XCTAssertTrue(step.isInspectable)
+        XCTAssertEqual(step.subagent?.type, "Explore")
+        XCTAssertEqual(step.subagent?.steps, ["Read auth.ts"])
+        XCTAssertEqual(step.subagent?.report, "All clear")
+
+        StubProtocol.respond(json: """
+        {"today":{"costUsd":3.2,"inputTokens":100,"outputTokens":50,"cacheReadTokens":200,"cacheWriteTokens":10,"turns":4,"cacheSavingsUsd":1.1},
+         "providers":[{"id":"claude","name":"Claude","costUsd":3.2,"tokens":360,"turns":4}],
+         "models":[{"name":"claude-opus-4-6","provider":"claude","costUsd":3.2,"tokens":360,"turns":4}],
+         "days":[{"dayUnix":1700000000,"costUsd":3.2,"tokens":360,"turns":4}]}
+        """)
+        let usage = try await client.usage()
+        XCTAssertEqual(StubProtocol.lastRequest?.url?.path, "/api/usage")
+        XCTAssertEqual(usage.today.totalTokens, 360)
+        XCTAssertEqual(usage.providers.first?.name, "Claude")
+        XCTAssertEqual(usage.models.first?.name, "claude-opus-4-6")
+    }
+
+    func testTriageAndPermissionEndpoints() async throws {
+        StubProtocol.respond(json: #"{"ok":true}"#)
+        try await client.pin(true, sessionID: "t-1")
+        XCTAssertEqual(StubProtocol.lastRequest?.url?.path, "/api/session/t-1/pin")
+        let pinBody = try JSONSerialization.jsonObject(with: XCTUnwrap(StubProtocol.lastBody)) as? [String: Bool]
+        XCTAssertEqual(pinBody?["pinned"], true)
+
+        try await client.rename("New title", sessionID: "t-1")
+        XCTAssertEqual(StubProtocol.lastRequest?.url?.path, "/api/session/t-1/rename")
+        let renameBody = try JSONSerialization.jsonObject(with: XCTUnwrap(StubProtocol.lastBody)) as? [String: String]
+        XCTAssertEqual(renameBody?["title"], "New title")
+
+        try await client.markUnread(sessionID: "t-1")
+        XCTAssertEqual(StubProtocol.lastRequest?.url?.path, "/api/session/t-1/unread")
+
+        try await client.snooze(until: 1_800_000_000, sessionID: "t-1")
+        XCTAssertEqual(StubProtocol.lastRequest?.url?.path, "/api/session/t-1/snooze")
+        let snoozeBody = try JSONSerialization.jsonObject(with: XCTUnwrap(StubProtocol.lastBody)) as? [String: Int64]
+        XCTAssertEqual(snoozeBody?["until"], 1_800_000_000)
+
+        try await client.setPermission("plan", sessionID: "t-1")
+        XCTAssertEqual(StubProtocol.lastRequest?.url?.path, "/api/session/t-1/permission")
+        let permBody = try JSONSerialization.jsonObject(with: XCTUnwrap(StubProtocol.lastBody)) as? [String: String]
+        XCTAssertEqual(permBody?["mode"], "plan")
+    }
+
+    func testSidebarOutlineSplitsSnoozedShelf() {
+        let now = Date(timeIntervalSince1970: 1_700_000_000)
+        var s = SessionRecord(
+            id: "s1", kind: .claudeCode, cwd: "/r", projectID: "p", title: "Snoozed chat",
+            status: .idle, createdAt: 1_699_990_000_000, updatedAt: 1_699_999_000_000,
+            pinned: false, surface: "chat", snoozedUntil: 1_700_003_600_000
+        )
+        let itemsClosed = SidebarOutline.build([s], projects: [:], state: .init(), now: now)
+        XCTAssertTrue(itemsClosed.contains(.snoozed(count: 1, open: false)))
+        XCTAssertFalse(itemsClosed.contains { if case .session = $0 { true } else { false } })
+
+        var openState = SidebarOutline.State()
+        openState.snoozedOpen = true
+        let itemsOpen = SidebarOutline.build([s], projects: [:], state: openState, now: now)
+        XCTAssertTrue(itemsOpen.contains(.snoozed(count: 1, open: true)))
+        XCTAssertTrue(itemsOpen.contains { if case let .session(row) = $0 { row.id == "s1" && row.snoozed } else { false } })
+
+        // Expired snooze returns to normal project list.
+        s.snoozedUntil = 1_699_999_999_000
+        let itemsExpired = SidebarOutline.build([s], projects: [:], state: .init(), now: now)
+        XCTAssertFalse(itemsExpired.contains { if case .snoozed = $0 { true } else { false } })
+    }
 }
 
 /// A `URLProtocol` that answers every request from a canned response and
