@@ -715,13 +715,48 @@ final class AppModel {
         await refreshOwner(of: id)
     }
 
+    func plan(_ action: String, sessionID: String) async throws {
+        defer { Task { await refreshOwner(of: sessionID) } }
+        try await requireClient(sessionID).plan(action, sessionID: sessionID)
+    }
+
     func settle(_ id: String, _ settled: Bool) async throws {
         try await requireClient(id).settle(sessionID: id, settled)
         await refreshOwner(of: id)
     }
 
-    func setModel(_ modelID: String, for id: String) async throws {
-        try await requireClient(id).setModel(modelID, sessionID: id)
+    func pin(_ id: String, _ pinned: Bool) async throws {
+        try await requireClient(id).pin(pinned, sessionID: id)
+        await refreshOwner(of: id)
+    }
+
+    func rename(_ id: String, title: String) async throws {
+        try await requireClient(id).rename(title, sessionID: id)
+        await refreshOwner(of: id)
+    }
+
+    func markUnread(_ id: String) async throws {
+        try await requireClient(id).markUnread(sessionID: id)
+        await refreshOwner(of: id)
+    }
+
+    func snooze(_ id: String, until unixSeconds: Int64) async throws {
+        try await requireClient(id).snooze(until: unixSeconds, sessionID: id)
+        await refreshOwner(of: id)
+    }
+
+    func setPermission(_ mode: String, for id: String) async throws {
+        try await requireClient(id).setPermission(mode, sessionID: id)
+        await refreshOwner(of: id)
+    }
+
+    func usage() async throws -> DiriClient.UsageSummary {
+        guard let client = liveClient else { throw DiriClient.Failure.daemonUnreachable("No paired computer answered.") }
+        return try await client.usage()
+    }
+
+    func setModel(_ modelID: String, effort: String? = nil, for id: String) async throws {
+        try await requireClient(id).setModel(modelID, effort: effort, sessionID: id)
         await refreshOwner(of: id)
     }
 

@@ -13,7 +13,15 @@ final class ChatController: UIViewController, UIScrollViewDelegate {
     private let follower = Follower()
     private let scroll = UIScrollView(), column = UIView()
     private let dock = UIView(), fade = FadeView(), jump = OdinButton(.arrowDown, 16, label: "Latest")
+    private let findBar = ChatFindBar()
+    private let findHighlight = UIView()
+    private(set) var isFinding = false
+    private var findQuery = ""
+    private var findMatches: [Int] = []
+    private var findIndex = 0
     private let composer: ComposerView
+    private let todoBar = TodoBar()
+    private var showTodos = false
     private var card: (key: String, view: CardView)?
     /// Every turn, measured; views exist only for those near the screen.
     private var rows: [Row] = []
@@ -38,6 +46,7 @@ final class ChatController: UIViewController, UIScrollViewDelegate {
     /// The Mac's models to switch to, `nil` until asked for; `picked` waits for the list to show it.
     private var models: [DiriClient.Model]?
     private var picked: String?
+    private var pickedEffort: String?
     private var quietUntil = Date.distantPast
     private lazy var voice = VoiceDriver(sessionID: sessionID, model: model, store: store)
 
@@ -63,6 +72,12 @@ final class ChatController: UIViewController, UIScrollViewDelegate {
         scroll.contentInsetAdjustmentBehavior = .never
         scroll.accessibilityIdentifier = "chat"
         scroll.addSubview(column)
+        findHighlight.backgroundColor = Odin.Ink.hover
+        findHighlight.layer.cornerRadius = Odin.pt(10)
+        findHighlight.layer.cornerCurve = .continuous
+        findHighlight.isHidden = true
+        findHighlight.isUserInteractionEnabled = false
+        column.addSubview(findHighlight)
         status.textAlignment = .center
         jump.fill = Odin.Ink.surface3
         jump.layer.shadowOpacity = 0.18
@@ -70,8 +85,15 @@ final class ChatController: UIViewController, UIScrollViewDelegate {
         jump.layer.shadowOffset = CGSize(width: 0, height: 2)
         jump.alpha = 0
         jump.onTap = { [weak self] in Haptics.play(.light); self?.toEnd(animated: true) }
-        for part in [scroll, status, fade, jump, dock] as [UIView] { view.addSubview(part) }
+        findBar.isHidden = true
+        findBar.onChange = { [weak self] query in self?.updateFind(query: query, jump: true) }
+        findBar.onStep = { [weak self] delta in self?.stepFind(delta) }
+        findBar.onClose = { [weak self] in self?.closeFind() }
+        for part in [scroll, status, fade, jump, dock, findBar] as [UIView] { view.addSubview(part) }
         dock.backgroundColor = Odin.Ink.surface1
+        todoBar.isHidden = true
+        todoBar.onResize = { [weak self] in self?.animateDock() }
+        dock.addSubview(todoBar)
         dock.addSubview(composer)
 
         composer.text = store.draft
@@ -142,6 +164,7 @@ final class ChatController: UIViewController, UIScrollViewDelegate {
         let session = session
         // Read here so the follower hears about every one of them.
         let entries = store.entries, outbox = store.outbox, phase = store.phase, features = store.features
+        let todos = store.todos, plan = store.plan
         if phase == .terminalOnly { onTerminalOnly(); return }
 
         switch phase {
@@ -207,11 +230,25 @@ final class ChatController: UIViewController, UIScrollViewDelegate {
         let before = scroll.contentSize.height - scroll.contentOffset.y
         rows = next
         lastSession = session
+        if isFinding { updateFind(query: findQuery, jump: false) }
 
         feel(session, outbox)
-        showCard(session)
+        showCard(session, plan: features.contains("plan") ? plan : nil)
         let working = session?.attention == .working
-        if picked != nil, picked == session?.model?.id { picked = nil }
+        let allTodosDone = !todos.isEmpty && todos.allSatisfy(\.isCompleted)
+        let nextShowTodos = features.contains("todos") && !todos.isEmpty && (working || !allTodosDone || todoBar.expanded)
+        todoBar.set(todos)
+        if nextShowTodos != showTodos {
+            showTodos = nextShowTodos
+            todoBar.isHidden = !nextShowTodos
+            if !nextShowTodos { todoBar.collapse() }
+        }
+        if picked != nil, picked == session?.model?.id {
+            if pickedEffort == nil || pickedEffort == session?.model?.effort || (pickedEffort == "default" && session?.model?.effort == nil) {
+                picked = nil
+                pickedEffort = nil
+            }
+        }
         composer.setModel(session)
         composer.working = working
         composer.canStop = features.contains("stop")
@@ -247,7 +284,7 @@ final class ChatController: UIViewController, UIScrollViewDelegate {
         refused = said
     }
 
-    private func showCard(_ session: SessionRecord?) {
+    private func showCard(_ session: SessionRecord?, plan: String?) {
         var wanted: (key: String, make: () -> CardView)?
         if let session, session.attention == .needsInput {
             if let approval = session.approval {
@@ -276,6 +313,16 @@ final class ChatController: UIViewController, UIScrollViewDelegate {
                 })
             }
         }
+        if wanted == nil, let plan, !plan.isEmpty {
+            wanted = ("plan:\(plan.count):\(plan.prefix(64))", { [weak self] in
+                PlanCard(
+                    plan,
+                    onExpand: { self?.presentPlanDetail(plan) },
+                    onApprove: { self?.decidePlan("approve") },
+                    onDismiss: { self?.decidePlan("dismiss") }
+                )
+            })
+        }
         guard wanted?.key != card?.key else { return }
         let old = card?.view
         if let wanted {
@@ -291,6 +338,153 @@ final class ChatController: UIViewController, UIScrollViewDelegate {
         view.setNeedsLayout()
         card?.view.alpha = 0
         Odin.animate(0.28, { self.card?.view.alpha = 1; old?.alpha = 0; self.view.layoutIfNeeded() }, done: { old?.removeFromSuperview() })
+    }
+
+    private func presentStepDetail(_ step: ChatMessage.Step) {
+        guard step.isInspectable else { return }
+        Haptics.play(.light)
+        let sheet = SheetHost(rootView: ToolDetailView(step: step))
+        sheet.modalPresentationStyle = .pageSheet
+        if let presentation = sheet.sheetPresentationController {
+            presentation.detents = [.medium(), .large()]
+            presentation.prefersGrabberVisible = true
+        }
+        present(sheet, animated: true)
+    }
+
+    // MARK: - Find in chat
+
+    func openFind() {
+        guard !isFinding else {
+            findBar.focus()
+            return
+        }
+        isFinding = true
+        findBar.isHidden = false
+        view.setNeedsLayout()
+        Odin.animate(0.2) { self.view.layoutIfNeeded() }
+        findBar.focus()
+        if !findQuery.isEmpty { updateFind(query: findQuery, jump: true) }
+    }
+
+    func closeFind() {
+        guard isFinding else { return }
+        isFinding = false
+        findQuery = ""
+        findMatches = []
+        findIndex = 0
+        findHighlight.isHidden = true
+        findBar.clear()
+        findBar.isHidden = true
+        view.endEditing(true)
+        view.setNeedsLayout()
+        Odin.animate(0.2) { self.view.layoutIfNeeded() }
+    }
+
+    private func updateFind(query: String, jump: Bool) {
+        findQuery = query
+        let needle = query.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !needle.isEmpty else {
+            findMatches = []
+            findIndex = 0
+            findBar.setStatus(current: 0, total: 0, hasQuery: false)
+            updateFindHighlight()
+            return
+        }
+        var matches: [Int] = []
+        for (index, row) in rows.enumerated() where rowMatches(row, needle: needle) {
+            matches.append(index)
+        }
+        findMatches = matches
+        if matches.isEmpty {
+            findIndex = 0
+        } else if jump {
+            findIndex = matches.count - 1
+        } else {
+            findIndex = min(findIndex, matches.count - 1)
+        }
+        findBar.setStatus(current: matches.isEmpty ? 0 : findIndex + 1, total: matches.count, hasQuery: true)
+        updateFindHighlight()
+        if jump, !matches.isEmpty { scrollToFindMatch(animated: true) }
+    }
+
+    private func stepFind(_ delta: Int) {
+        guard !findMatches.isEmpty else { return }
+        Haptics.play(.pick)
+        findIndex = (findIndex + delta + findMatches.count) % findMatches.count
+        findBar.setStatus(current: findIndex + 1, total: findMatches.count, hasQuery: true)
+        updateFindHighlight()
+        scrollToFindMatch(animated: true)
+    }
+
+    private func rowMatches(_ row: Row, needle: String) -> Bool {
+        switch row.kind {
+        case let .user(content, _, _):
+            return content.text.localizedCaseInsensitiveContains(needle)
+        case let .agent(entry, _, _, _):
+            if entry.message.text.localizedCaseInsensitiveContains(needle) { return true }
+            if let steps = entry.message.steps, steps.contains(where: { $0.label.localizedCaseInsensitiveContains(needle) }) {
+                return true
+            }
+            if let error = entry.message.error, error.localizedCaseInsensitiveContains(needle) { return true }
+            return false
+        }
+    }
+
+    private func updateFindHighlight() {
+        guard isFinding, !findMatches.isEmpty, findIndex < findMatches.count else {
+            findHighlight.isHidden = true
+            return
+        }
+        let row = rows[findMatches[findIndex]]
+        let padX = Odin.pt(8), padY = Odin.pt(6)
+        findHighlight.frame = CGRect(
+            x: columnFrame.minX - padX,
+            y: row.y - padY,
+            width: columnFrame.width + padX * 2,
+            height: row.height + padY * 2
+        )
+        findHighlight.isHidden = false
+        column.sendSubviewToBack(findHighlight)
+    }
+
+    private func scrollToFindMatch(animated: Bool) {
+        guard !findMatches.isEmpty, findIndex < findMatches.count else { return }
+        view.layoutIfNeeded()
+        let row = rows[findMatches[findIndex]]
+        atEnd = false
+        let topInset = scroll.contentInset.top
+        let desired = row.y - topInset - Odin.pt(18)
+        let minOffset = -topInset
+        let maxOffset = max(minOffset, scroll.contentSize.height + scroll.contentInset.bottom - scroll.bounds.height)
+        let clamped = min(max(minOffset, desired), maxOffset)
+        if animated {
+            Odin.animate(0.24) { self.scroll.contentOffset = CGPoint(x: 0, y: clamped) }
+        } else {
+            scroll.contentOffset = CGPoint(x: 0, y: clamped)
+        }
+        tile()
+    }
+
+    private func presentPlanDetail(_ plan: String) {
+        Haptics.play(.light)
+        let sheet = SheetHost(rootView: PlanDetailView(
+            plan: plan,
+            onApprove: { [weak self] in self?.decidePlan("approve") },
+            onDismissPlan: { [weak self] in self?.decidePlan("dismiss") }
+        ))
+        sheet.modalPresentationStyle = .pageSheet
+        if let presentation = sheet.sheetPresentationController {
+            presentation.detents = [.large()]
+            presentation.prefersGrabberVisible = true
+        }
+        present(sheet, animated: true)
+    }
+
+    private func decidePlan(_ action: String) {
+        Haptics.play(action == "approve" ? .yes : .light)
+        store.clearPlan()
+        attempt { try await $0.plan(action, sessionID: $1) }
     }
 
     private func picture(_ path: String) async -> UIImage? {
@@ -348,31 +542,48 @@ final class ChatController: UIViewController, UIScrollViewDelegate {
 
     private func modelMenu() -> UIMenu {
         let current = picked ?? session?.model?.id
+        let activeModel = (models ?? []).first { $0.id == current }
+        let currentEffort = pickedEffort ?? session?.model?.effort ?? activeModel?.effort ?? activeModel?.defaultEffort
+        var children: [UIMenuElement] = []
+        if let activeModel, let efforts = activeModel.efforts, efforts.count > 1 {
+            children.append(UIMenu(title: "Reasoning effort", options: .displayInline, children: efforts.map { level in
+                let isSelected = (currentEffort ?? activeModel.defaultEffort ?? "medium") == level
+                return UIAction(title: DiriClient.Model.effortLabel(level), state: isSelected ? .on : .off) { [weak self] _ in
+                    self?.pick(activeModel, effort: level)
+                }
+            }))
+        }
         var order: [String] = []
         for item in models ?? [] where !order.contains(item.provider) { order.append(item.provider) }
-        return UIMenu(children: order.map { provider in
+        children.append(contentsOf: order.map { provider in
             UIMenu(options: .displayInline, children: (models ?? []).filter { $0.provider == provider }.map { item in
                 let logo = OdinLogo(kind: provider)
                 let image = logo.map { $0.image(15).withTintColor($0.tint, renderingMode: .alwaysOriginal) }
                 return UIAction(title: item.label, image: image, state: item.id == current ? .on : .off) { [weak self] _ in
-                    self?.pick(item)
+                    self?.pick(item, effort: nil)
                 }
             })
         })
+        return UIMenu(children: children)
     }
 
-    private func pick(_ item: DiriClient.Model) {
-        guard item.id != (picked ?? session?.model?.id) else { return }
+    private func pick(_ item: DiriClient.Model, effort: String?) {
+        let sameModel = item.id == (picked ?? session?.model?.id)
+        let sameEffort = effort == nil || effort == (pickedEffort ?? session?.model?.effort)
+        guard !(sameModel && sameEffort) else { return }
         Haptics.play(.pick)
         picked = item.id
-        composer.show(picked: item)
+        pickedEffort = effort
+        let shownEffort = effort.flatMap { $0 == item.defaultEffort ? "default" : $0 }
+        composer.show(picked: item, effort: shownEffort)
         Task { [weak self, model, sessionID] in
             do {
-                try await model.setModel(item.id, for: sessionID)
+                try await model.setModel(item.id, effort: effort, for: sessionID)
             } catch {
                 guard let self, picked == item.id else { return }
                 picked = nil
-                composer.show(picked: nil)
+                pickedEffort = nil
+                composer.show(picked: nil, effort: nil)
                 say(error)
             }
         }
@@ -420,11 +631,17 @@ final class ChatController: UIViewController, UIScrollViewDelegate {
         // The composer keeps clear of the home bar, or sits on the keyboard.
         let bottom = keyboard > 0 ? keyboard + Odin.pt(8) : max(view.safeAreaInsets.bottom - 6, Odin.pt(12))
         var top: CGFloat = 0
+        if showTodos {
+            let inset = Odin.pt(6)
+            let todoHeight = todoBar.height(column - inset * 2)
+            todoBar.frame = CGRect(x: left + inset, y: top, width: column - inset * 2, height: todoHeight)
+            top += todoHeight + Odin.pt(6)
+        }
         if let card = card?.view {
             let inset = Odin.pt(6)
             let height = card.height(column - inset * 2)
-            card.frame = CGRect(x: left + inset, y: 0, width: column - inset * 2, height: height)
-            top = height + Odin.pt(6)
+            card.frame = CGRect(x: left + inset, y: top, width: column - inset * 2, height: height)
+            top += height + Odin.pt(6)
         }
         let height = composer.height(column)
         composer.frame = CGRect(x: left, y: top, width: column, height: height)
@@ -435,9 +652,12 @@ final class ChatController: UIViewController, UIScrollViewDelegate {
         jump.frame = CGRect(x: left + column / 2 - side / 2, y: dock.frame.minY - side - 10, width: side, height: side)
         status.frame = CGRect(x: left, y: 0, width: column, height: dock.frame.minY)
 
+        let findHeight: CGFloat = isFinding ? Odin.pt(40) : 0
+        findBar.frame = CGRect(x: 0, y: 0, width: view.bounds.width, height: findHeight)
+
         let wasAtEnd = atEnd
         scroll.frame = view.bounds
-        let insets = UIEdgeInsets(top: 0, left: 0, bottom: dockHeight, right: 0)
+        let insets = UIEdgeInsets(top: findHeight, left: 0, bottom: dockHeight, right: 0)
         if scroll.contentInset != insets {
             scroll.contentInset = insets
             scroll.verticalScrollIndicatorInsets = insets
@@ -456,6 +676,7 @@ final class ChatController: UIViewController, UIScrollViewDelegate {
         self.column.frame = CGRect(x: 0, y: 0, width: view.bounds.width, height: y)
         columnFrame = CGRect(x: left, y: 0, width: column, height: y)
         scroll.contentSize = self.column.bounds.size
+        updateFindHighlight()
         if wasAtEnd, !scroll.isDragging, !scroll.isDecelerating {
             toEnd(animated: false)
         } else if let anchor, anchor.index < rows.count {
@@ -560,6 +781,9 @@ final class ChatController: UIViewController, UIScrollViewDelegate {
                 turn.onToggle = { [weak self] open in
                     self?.opened[id] = open
                     self?.settle()
+                }
+                turn.onSelectStep = { [weak self] step in
+                    self?.presentStepDetail(step)
                 }
                 view = turn
             case let .user(content, run, remove):
@@ -705,5 +929,118 @@ struct ChatAnchor: Equatable {
         guard let index = rows.firstIndex(where: { $0.y + $0.height > top }) else { return nil }
         let row = rows[index]
         return ChatAnchor(index: index, fraction: row.height > 0 ? min(max((top - row.y) / row.height, 0), 1) : 0)
+    }
+}
+
+/// Hairline-separated bar at the top of a chat for in-transcript search.
+@MainActor
+private final class ChatFindBar: UIView, UITextFieldDelegate {
+    var onChange: (String) -> Void = { _ in }
+    var onStep: (Int) -> Void = { _ in }
+    var onClose: () -> Void = {}
+
+    private let icon = UIImageView(image: OdinIcon.search.image(14))
+    private let field = UITextField()
+    private let counter = UILabel()
+    private let prevButton = OdinButton(.chevronUp, 13, label: "Previous match")
+    private let nextButton = OdinButton(.chevronDown, 13, label: "Next match")
+    private let close = OdinButton(.close, 13, label: "Close find")
+    private let line = UIView()
+
+    override init(frame: CGRect) {
+        super.init(frame: frame)
+        backgroundColor = Odin.Ink.surface1
+        clipsToBounds = true
+        accessibilityIdentifier = "chat-find-bar"
+
+        icon.tintColor = Odin.Ink.muted
+        icon.contentMode = .center
+
+        field.delegate = self
+        field.font = Odin.font(13.5)
+        field.textColor = Odin.Ink.text
+        field.tintColor = Odin.Ink.text
+        field.attributedPlaceholder = NSAttributedString(string: "Find in chat", attributes: [.foregroundColor: Odin.Ink.muted])
+        field.autocorrectionType = .no
+        field.autocapitalizationType = .none
+        field.returnKeyType = .search
+        field.accessibilityIdentifier = "chat-find-field"
+        field.addTarget(self, action: #selector(edited), for: .editingChanged)
+
+        counter.font = UIFont.monospacedDigitSystemFont(ofSize: 11.5 * Odin.scale, weight: .regular)
+        counter.textColor = Odin.Ink.muted
+        counter.textAlignment = .right
+        counter.accessibilityIdentifier = "chat-find-count"
+
+        prevButton.tintColor = Odin.Ink.secondary
+        prevButton.isEnabled = false
+        prevButton.accessibilityIdentifier = "chat-find-prev"
+        prevButton.onTap = { [weak self] in self?.onStep(-1) }
+
+        nextButton.tintColor = Odin.Ink.secondary
+        nextButton.isEnabled = false
+        nextButton.accessibilityIdentifier = "chat-find-next"
+        nextButton.onTap = { [weak self] in self?.onStep(1) }
+
+        close.tintColor = Odin.Ink.secondary
+        close.accessibilityIdentifier = "chat-find-close"
+        close.onTap = { [weak self] in self?.onClose() }
+
+        line.backgroundColor = Odin.Ink.border
+
+        for view in [icon, field, counter, prevButton, nextButton, close, line] as [UIView] { addSubview(view) }
+    }
+
+    @available(*, unavailable) required init?(coder: NSCoder) { fatalError() }
+
+    func focus() { field.becomeFirstResponder() }
+
+    func clear() {
+        field.text = ""
+        setStatus(current: 0, total: 0, hasQuery: false)
+    }
+
+    func setStatus(current: Int, total: Int, hasQuery: Bool) {
+        if !hasQuery {
+            counter.text = nil
+        } else if total == 0 {
+            counter.text = "No matches"
+        } else {
+            counter.text = "\(current) of \(total)"
+        }
+        prevButton.isEnabled = total > 1
+        nextButton.isEnabled = total > 1
+        setNeedsLayout()
+    }
+
+    @objc private func edited() {
+        onChange(field.text ?? "")
+    }
+
+    func textFieldShouldReturn(_ textField: UITextField) -> Bool {
+        onStep(1)
+        return false
+    }
+
+    override func layoutSubviews() {
+        super.layoutSubviews()
+        let h = bounds.height, midY = h / 2
+        let side = Odin.pt(14), btn = Odin.pt(30)
+        line.frame = CGRect(x: 0, y: h - 1, width: bounds.width, height: 1)
+
+        close.frame = CGRect(x: bounds.width - Odin.pt(8) - btn, y: midY - btn / 2, width: btn, height: btn)
+        nextButton.frame = CGRect(x: close.frame.minX - btn, y: midY - btn / 2, width: btn, height: btn)
+        prevButton.frame = CGRect(x: nextButton.frame.minX - btn, y: midY - btn / 2, width: btn, height: btn)
+
+        counter.sizeToFit()
+        let countW = counter.text?.isEmpty == false ? ceil(counter.bounds.width) : 0
+        let countX = prevButton.frame.minX - Odin.pt(6) - countW
+        counter.frame = CGRect(x: countX, y: 0, width: countW, height: h)
+
+        let iconSide = Odin.pt(16)
+        icon.frame = CGRect(x: side, y: midY - iconSide / 2, width: iconSide, height: iconSide)
+        let fieldX = icon.frame.maxX + Odin.pt(8)
+        let fieldEnd = countW > 0 ? countX - Odin.pt(8) : prevButton.frame.minX - Odin.pt(6)
+        field.frame = CGRect(x: fieldX, y: 0, width: max(0, fieldEnd - fieldX), height: h)
     }
 }

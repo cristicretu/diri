@@ -123,7 +123,16 @@ phone_models :: proc(r: ^Phone_Request, res: ^Phone_Response) {
 				if j > 0 do strings.write_byte(&q.sb, ',')
 				phone_json_str(&q.sb, effort_wire(e))
 			}
-			strings.write_string(&q.sb, "]}")
+			strings.write_byte(&q.sb, ']')
+			if m.default_effort != .Default {
+				strings.write_string(&q.sb, `,"defaultEffort":`)
+				phone_json_str(&q.sb, effort_wire(m.default_effort))
+			}
+			if cur := phone_effort(m); cur != .Default {
+				strings.write_string(&q.sb, `,"effort":`)
+				phone_json_str(&q.sb, effort_wire(cur))
+			}
+			strings.write_byte(&q.sb, '}')
 		}
 		strings.write_string(&q.sb, `],"default":`)
 		phone_json_str(&q.sb, len(d.state.prefs.default_model) > 0 ? d.state.prefs.default_model : DEFAULT_MODEL_ID)

@@ -8,9 +8,11 @@ struct DiffLine: Hashable, Sendable {
     var number: Int?
 
     static func parse(_ patch: String) -> [DiffLine] {
+        let rawLines = patch.components(separatedBy: "\n")
+        let hasHunk = rawLines.contains { $0.hasPrefix("@@") }
         var lines: [DiffLine] = []
-        var old = 0, new = 0, inHunk = false
-        for raw in patch.components(separatedBy: "\n") {
+        var old = 0, new = 0, inHunk = !hasHunk
+        for raw in rawLines {
             if raw.hasPrefix("@@") {
                 let parts = raw.split(separator: " ")
                 func start(_ part: Substring) -> Int { Int(part.dropFirst().split(separator: ",").first ?? "") ?? 1 }
@@ -19,12 +21,15 @@ struct DiffLine: Hashable, Sendable {
                 inHunk = true
                 continue
             }
+            if !hasHunk && (raw.hasPrefix("diff --git ") || raw.hasPrefix("index ") || raw.hasPrefix("--- ") || raw.hasPrefix("+++ ")) {
+                continue
+            }
             guard inHunk, let mark = raw.first else { continue }
             let text = String(raw.dropFirst())
             switch mark {
-            case "+": lines.append(DiffLine(kind: .added, text: text, number: new)); new += 1
-            case "-": lines.append(DiffLine(kind: .removed, text: text, number: old)); old += 1
-            case " ": lines.append(DiffLine(kind: .context, text: text, number: new)); old += 1; new += 1
+            case "+": lines.append(DiffLine(kind: .added, text: text, number: hasHunk ? new : nil)); new += 1
+            case "-": lines.append(DiffLine(kind: .removed, text: text, number: hasHunk ? old : nil)); old += 1
+            case " ": lines.append(DiffLine(kind: .context, text: text, number: hasHunk ? new : nil)); old += 1; new += 1
             default: break
             }
         }
@@ -194,7 +199,7 @@ struct ChangesView: View {
 }
 
 /// Long lines wrap, hanging under their own start, so nothing scrolls sideways.
-private struct DiffLineView: View {
+struct DiffLineView: View {
     let line: DiffLine
 
     var body: some View {

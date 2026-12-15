@@ -51,6 +51,8 @@ struct SessionCommands: Commands {
             item("New session", #selector(ShellController.keyNew), "n")
             item("Search", #selector(ShellController.keySearch), "k")
             item("Find session", #selector(ShellController.keySearch), "f")
+            item("Session history", #selector(ShellController.keyHistory), "y")
+            item("Open folder", #selector(ShellController.keyFolders), "p")
             Divider()
             item("Previous session", #selector(ShellController.keyPrevious), .upArrow)
             item("Next session", #selector(ShellController.keyNext), .downArrow)

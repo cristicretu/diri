@@ -9,12 +9,19 @@ final class NewController: UIViewController {
 
     private let model: AppModel
     private let follower = Follower()
-    private let project = MenuButton(), heading = UILabel(Odin.font(21, .medium), Odin.Ink.text)
+    private let project = MenuButton(), worktreeButton = MenuButton(), heading = UILabel(Odin.font(21, .medium), Odin.Ink.text)
     private let composer = ComposerView(kind: .new)
     private let terminal = NewController.side(.terminal, "Terminal"), note = NewController.side(.file, "Notes")
     private var folder: String?
+    private var hosts: [DiriClient.Host] = []
+    private var selectedHost: DiriClient.Host?
+    private var remoteAgents: [DiriClient.AgentReadiness.Item]?
+    private var useWorktree = false
+    private var worktreeBranch: String?
+    private var worktreeBase: String?
     private var models: [DiriClient.Model] = []
     private var chosen: DiriClient.Model?
+    private var chosenEffort: String?
     private var permission = Permission.auto
     private var features: Set<String> = []
     private var keyboard: CGFloat = 0
@@ -22,7 +29,7 @@ final class NewController: UIViewController {
     private var startID = UUID().uuidString
 
     private enum Keys {
-        static let folder = "newTask.folder", model = "newTask.model", permission = "newTask.permission", draft = "newTask.draft"
+        static let folder = "newTask.folder", model = "newTask.model", effort = "newTask.effort", permission = "newTask.permission", draft = "newTask.draft"
     }
 
     enum Permission: String, CaseIterable {
@@ -68,12 +75,15 @@ final class NewController: UIViewController {
         composer.modelButton.opens { [weak self] in self?.modelMenu() ?? UIMenu() }
         composer.permissionButton.opens { [weak self] in self?.permissionMenu() ?? UIMenu() }
         project.opens { [weak self] in self?.projectMenu() ?? UIMenu() }
+        worktreeButton.opens { [weak self] in self?.worktreeMenu() ?? UIMenu() }
         view.backgroundColor = Odin.Ink.surface1
         heading.text = "What can I help with?"
         heading.textAlignment = .center
         heading.accessibilityTraits = .header
         project.accessibilityIdentifier = "new-project"
         project.layer.borderWidth = 1
+        worktreeButton.accessibilityIdentifier = "new-worktree"
+        worktreeButton.layer.borderWidth = 1
         terminal.accessibilityIdentifier = "new-terminal"
         note.accessibilityIdentifier = "new-note"
         terminal.showsMenuAsPrimaryAction = true
@@ -89,7 +99,7 @@ final class NewController: UIViewController {
         composer.onSend = { [weak self] _ in self?.start() }
         composer.presenter = self
         composer.upload = { [model] in try await model.upload($0, for: nil) }
-        for part in [project, heading, composer, terminal, note] as [UIView] { view.addSubview(part) }
+        for part in [project, worktreeButton, heading, composer, terminal, note] as [UIView] { view.addSubview(part) }
         let away = UITapGestureRecognizer(target: self, action: #selector(endTyping))
         away.cancelsTouchesInView = false
         away.delegate = self
@@ -108,6 +118,7 @@ final class NewController: UIViewController {
 
     private func paintBorders() {
         for button in [project, terminal, note] { button.layer.borderColor = Odin.Ink.border.resolvedColor(with: traitCollection).cgColor }
+        worktreeButton.layer.borderColor = (useWorktree ? Odin.Ink.borderStrong : Odin.Ink.border).resolvedColor(with: traitCollection).cgColor
     }
 
     // MARK: - Choices
@@ -124,12 +135,30 @@ final class NewController: UIViewController {
         showChoices()
         guard let live = model.liveGatewayID, loadedFrom != live else { return }
         loadedFrom = live
-        Task {
+        Task { @MainActor [weak self] in
+            guard let self else { return }
             features = await model.features()
-            models = features.contains("models") ? ((try? await model.models())?.models ?? []).filter { $0.available != false } : []
+            models = features.contains("models")
+                ? ((try? await model.models())?.models ?? []).filter { $0.available != false }
+                : []
+            hosts = (try? await model.hosts()) ?? []
             let saved = UserDefaults.standard.string(forKey: Keys.model)
             chosen = models.first { $0.id == saved } ?? models.first
+            reconcileEffort()
             showChoices()
+        }
+    }
+
+    private func reconcileEffort() {
+        guard let chosen, let efforts = chosen.efforts, efforts.count > 1 else {
+            chosenEffort = nil
+            return
+        }
+        if let current = chosenEffort, efforts.contains(current) { return }
+        if let saved = UserDefaults.standard.string(forKey: Keys.effort), efforts.contains(saved) {
+            chosenEffort = saved
+        } else {
+            chosenEffort = chosen.effort ?? chosen.defaultEffort ?? efforts.first
         }
     }
 
@@ -142,7 +171,12 @@ final class NewController: UIViewController {
         }
         if let chosen {
             let logo = OdinLogo(kind: chosen.provider)
-            composer.modelButton.set(chosen.label, image: logo?.image(14), tint: logo?.tint ?? Odin.Ink.muted)
+            let showEffort = chosenEffort.flatMap { level in
+                let isDefault = level == (chosen.defaultEffort ?? "medium") && (chosen.efforts?.count ?? 0) > 1
+                return (level != "default" && !isDefault) ? DiriClient.Model.effortLabel(level) : nil
+            }
+            let title = showEffort.map { "\(chosen.label) · \($0)" } ?? chosen.label
+            composer.modelButton.set(title, image: logo?.image(14), tint: logo?.tint ?? Odin.Ink.muted)
         }
         composer.modelButton.isHidden = chosen == nil
         composer.modelButton.accessibilityIdentifier = "new-model"
@@ -151,12 +185,26 @@ final class NewController: UIViewController {
         composer.permissionButton.set(permission.title)
         composer.permissionButton.accessibilityIdentifier = "new-permission"
         composer.canAttach = features.contains("upload")
-        let name = folder.map { ($0 as NSString).lastPathComponent }
-        if let name, let folder, case let look = look(folder), !look.isLetter {
-            project.set(name, image: TileView.image(name, look, side: Odin.pt(15), traits: traitCollection), tint: Odin.Ink.secondary)
+        if let host = selectedHost {
+            let folderTail = folder.map { $0 == "~" ? "~" : ($0 as NSString).lastPathComponent } ?? "~"
+            project.set("\(host.name) · \(folderTail)", image: OdinIcon.globe.image(13), tint: Odin.Ink.secondary)
         } else {
-            project.set(name ?? "Choose a folder", image: OdinIcon.folder.image(13))
+            let name = folder.map { ($0 as NSString).lastPathComponent }
+            if let name, let folder, case let look = look(folder), !look.isLetter {
+                project.set(name, image: TileView.image(name, look, side: Odin.pt(15), traits: traitCollection), tint: Odin.Ink.secondary)
+            } else {
+                project.set(name ?? "Choose a folder", image: OdinIcon.folder.image(13))
+            }
         }
+        worktreeButton.isHidden = selectedHost != nil || folder == nil
+        let wtTitle = if useWorktree {
+            worktreeBranch ?? "New worktree"
+        } else {
+            "Worktree"
+        }
+        worktreeButton.set(wtTitle, image: OdinIcon.branch.image(13), tint: useWorktree ? Odin.Ink.text : Odin.Ink.muted, chevron: true)
+        worktreeButton.fill = useWorktree ? Odin.Ink.hover : .clear
+        paintBorders()
         composer.setNeedsLayout()
         view.setNeedsLayout()
     }
@@ -172,25 +220,85 @@ final class NewController: UIViewController {
     }
 
     private func modelMenu() -> UIMenu {
+        var children: [UIMenuElement] = []
+        if let chosen, let efforts = chosen.efforts, efforts.count > 1 {
+            children.append(UIMenu(title: "Reasoning effort", options: .displayInline, children: efforts.map { level in
+                UIAction(title: DiriClient.Model.effortLabel(level), state: level == chosenEffort ? .on : .off) { [weak self] _ in
+                    self?.chosenEffort = level
+                    UserDefaults.standard.set(level, forKey: Keys.effort)
+                    self?.showChoices()
+                }
+            }))
+        }
         var order: [String] = []
         for item in models where !order.contains(item.provider) { order.append(item.provider) }
-        return UIMenu(children: order.map { provider in
+        children.append(contentsOf: order.map { provider in
             UIMenu(options: .displayInline, children: models.filter { $0.provider == provider }.map { item in
                 let logo = OdinLogo(kind: provider)
                 let image = logo.map { $0.image(15).withTintColor($0.tint, renderingMode: .alwaysOriginal) }
                 return UIAction(title: item.label, image: image, state: item == chosen ? .on : .off) { [weak self] _ in
                     self?.chosen = item
                     UserDefaults.standard.set(item.id, forKey: Keys.model)
+                    self?.reconcileEffort()
                     self?.showChoices()
                 }
             })
         })
+        return UIMenu(children: children)
+    }
+
+    private func worktreeMenu() -> UIMenu {
+        UIMenu(children: [
+            UIAction(title: "Current folder", subtitle: "Work directly in this directory", state: !useWorktree ? .on : .off) { [weak self] _ in
+                self?.useWorktree = false
+                self?.worktreeBranch = nil
+                self?.worktreeBase = nil
+                self?.showChoices()
+            },
+            UIAction(title: "New worktree", subtitle: "Start on an isolated git branch", state: useWorktree && worktreeBranch == nil ? .on : .off) { [weak self] _ in
+                self?.useWorktree = true
+                self?.worktreeBranch = nil
+                self?.worktreeBase = nil
+                self?.showChoices()
+            },
+            UIAction(title: "Custom branch…", subtitle: worktreeBranch, state: useWorktree && worktreeBranch != nil ? .on : .off) { [weak self] _ in
+                self?.promptWorktreeBranch()
+            },
+        ])
+    }
+
+    private func promptWorktreeBranch() {
+        let alert = UIAlertController(title: "New worktree", message: "Leave blank to generate a branch name from the base branch.", preferredStyle: .alert)
+        alert.addTextField { field in
+            field.placeholder = "Branch name (optional)"
+            field.text = self.worktreeBranch
+            field.autocorrectionType = .no
+            field.autocapitalizationType = .none
+        }
+        alert.addTextField { field in
+            field.placeholder = "Base branch (default: main)"
+            field.text = self.worktreeBase
+            field.autocorrectionType = .no
+            field.autocapitalizationType = .none
+        }
+        alert.addAction(UIAlertAction(title: "Cancel", style: .cancel))
+        alert.addAction(UIAlertAction(title: "Use worktree", style: .default) { [weak self] _ in
+            guard let self else { return }
+            let branch = alert.textFields?[0].text?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+            let base = alert.textFields?[1].text?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+            useWorktree = true
+            worktreeBranch = branch.isEmpty ? nil : branch
+            worktreeBase = base.isEmpty ? nil : base
+            showChoices()
+        })
+        present(alert, animated: true)
     }
 
     /// A plain terminal, or an agent in its own terminal app. Words already
     /// typed go to the agent as its first message.
     private func terminalMenu() -> UIMenu {
-        let agents = model.agents.filter { $0.kind.id != AgentKind.shell.id }.map { agent in
+        let available = selectedHost != nil ? (remoteAgents ?? model.agents) : model.agents
+        let agents = available.filter { $0.kind.id != AgentKind.shell.id }.map { agent in
             UIAction(title: agent.kind.terminalName, image: OdinLogo(kind: agent.kind.id)?.image(15)) { [weak self] _ in
                 guard let self else { return }
                 let words = composer.text.trimmingCharacters(in: .whitespacesAndNewlines)
@@ -204,19 +312,57 @@ final class NewController: UIViewController {
     }
 
     private func projectMenu() -> UIMenu {
-        var seen: Set<String> = []
-        let folders = (model.recentDirectories + model.liveProjects.compactMap(\.root)).filter { seen.insert($0).inserted }
-        var items: [UIMenuElement] = folders.prefix(12).map { path in
-            let name = (path as NSString).lastPathComponent
-            return UIAction(title: name, image: TileView.image(name, look(path), traits: traitCollection), state: path == folder ? .on : .off) { [weak self] _ in self?.use(path) }
+        var items: [UIMenuElement] = []
+        if selectedHost == nil {
+            var seen: Set<String> = []
+            let folders = (model.recentDirectories + model.liveProjects.compactMap(\.root)).filter { seen.insert($0).inserted }
+            items.append(contentsOf: folders.prefix(12).map { path in
+                let name = (path as NSString).lastPathComponent
+                return UIAction(title: name, image: TileView.image(name, look(path), traits: traitCollection), state: path == folder ? .on : .off) { [weak self] _ in self?.use(path) }
+            })
         }
         var folderActions: [UIAction] = []
-        if features.contains("folders") {
+        if selectedHost == nil, features.contains("folders") {
             folderActions.append(UIAction(title: "Search folders…", image: OdinIcon.search.image(15)) { [weak self] _ in self?.searchFolders() })
         }
         folderActions.append(UIAction(title: "Open folder…", image: OdinIcon.folder.image(15)) { [weak self] _ in self?.browse() })
         items.append(UIMenu(options: .displayInline, children: folderActions))
+        if !hosts.isEmpty {
+            let localTitle = model.host.isEmpty ? "This Mac" : model.host
+            var computerActions: [UIAction] = [
+                UIAction(title: localTitle, image: OdinIcon.folder.image(15), state: selectedHost == nil ? .on : .off) { [weak self] _ in
+                    self?.useHost(nil)
+                },
+            ]
+            computerActions.append(contentsOf: hosts.map { host in
+                UIAction(title: host.name, image: OdinIcon.globe.image(15), state: selectedHost?.id == host.id ? .on : .off) { [weak self] _ in
+                    self?.useHost(host)
+                }
+            })
+            items.append(UIMenu(title: "Computer", options: .displayInline, children: computerActions))
+        }
         return UIMenu(children: items)
+    }
+
+    private func useHost(_ host: DiriClient.Host?) {
+        guard selectedHost?.id != host?.id else { return }
+        selectedHost = host
+        remoteAgents = nil
+        if let host {
+            useWorktree = false
+            worktreeBranch = nil
+            worktreeBase = nil
+            folder = host.defaultCwd ?? "~"
+            Task { @MainActor [weak self, model] in
+                let loaded = try? await model.agents(host: host.name)
+                guard let self, self.selectedHost?.id == host.id else { return }
+                self.remoteAgents = loaded
+            }
+        } else {
+            let last = UserDefaults.standard.string(forKey: Keys.folder)
+            folder = last ?? model.recentDirectories.first ?? model.liveProjects.first?.root
+        }
+        showChoices()
     }
 
     private func look(_ path: String) -> ProjectLook {
@@ -225,7 +371,7 @@ final class NewController: UIViewController {
 
     private func use(_ path: String) {
         folder = path
-        UserDefaults.standard.set(path, forKey: Keys.folder)
+        if selectedHost == nil { UserDefaults.standard.set(path, forKey: Keys.folder) }
         showChoices()
     }
 
@@ -241,7 +387,7 @@ final class NewController: UIViewController {
     }
 
     private func browse() {
-        let picker = FolderPicker(host: nil, initialPath: folder ?? "~") { [weak self] in self?.use($0) }
+        let picker = FolderPicker(host: selectedHost?.name, initialPath: folder ?? selectedHost?.defaultCwd ?? "~") { [weak self] in self?.use($0) }
         present(SheetHost(rootView: picker.environment(model)), animated: true)
     }
 
@@ -254,6 +400,7 @@ final class NewController: UIViewController {
         if features.contains("models") {
             options.surface = "chat"
             options.model = chosen.id
+            options.effort = chosenEffort
             options.permission = permission.rawValue
             options.id = startID
             options.attachments = composer.takeAttachments()
@@ -264,8 +411,13 @@ final class NewController: UIViewController {
     private func start(kind: String, prompt: String? = nil, options: DiriClient.StartOptions? = nil) {
         guard let folder, !composer.busy else { return }
         view.endEditing(true)
+        let host = selectedHost?.name
+        let wt = host == nil && useWorktree
+        let branch = wt ? worktreeBranch : nil
+        let base = wt ? worktreeBase : nil
         begin {
-            try await self.model.spawn(kind: kind, cwd: folder, prompt: prompt,
+            try await self.model.spawn(kind: kind, cwd: folder, prompt: prompt, host: host,
+                                       worktree: wt, branch: branch, base: base,
                                        start: options ?? .init(surface: self.features.contains("models") ? "terminal" : nil))
         } done: {
             if prompt != nil { UserDefaults.standard.removeObject(forKey: Keys.draft) }
@@ -306,8 +458,18 @@ final class NewController: UIViewController {
         let total = chip + Odin.pt(14) + headHeight + Odin.pt(22) + field + Odin.pt(14) + side
         let room = view.bounds.height - max(keyboard, view.safeAreaInsets.bottom)
         var y = max(Odin.pt(10), (room - total) * (keyboard > 0 ? 0.5 : 0.42))
-        let chipWidth = min(project.fit, width)
-        project.frame = CGRect(x: middle - chipWidth / 2, y: y, width: chipWidth, height: chip)
+        let chipGap = Odin.pt(6)
+        if worktreeButton.isHidden {
+            let chipWidth = min(project.fit, width)
+            project.frame = CGRect(x: middle - chipWidth / 2, y: y, width: chipWidth, height: chip)
+        } else {
+            let wtWidth = min(worktreeButton.fit, width * 0.45)
+            let projWidth = min(project.fit, width - wtWidth - chipGap)
+            let rowWidth = projWidth + chipGap + wtWidth
+            let startX = middle - rowWidth / 2
+            project.frame = CGRect(x: startX, y: y, width: projWidth, height: chip)
+            worktreeButton.frame = CGRect(x: project.frame.maxX + chipGap, y: y, width: wtWidth, height: chip)
+        }
         y += chip + Odin.pt(14)
         heading.frame = CGRect(x: left, y: y, width: width, height: headHeight)
         y += headHeight + Odin.pt(22)

@@ -396,6 +396,7 @@ actor DiriClient {
     struct StartOptions: Sendable {
         var surface: String?
         var model: String?
+        var effort: String?
         var permission: String?
         var id: String?
         var attachments: [String] = []
@@ -407,6 +408,7 @@ actor DiriClient {
         var body: [String: Any] = ["kind": kind, "cwd": cwd]
         if let surface = start.surface { body["surface"] = surface }
         if let model = start.model { body["model"] = model }
+        if let effort = start.effort, !effort.isEmpty { body["effort"] = effort }
         if let permission = start.permission { body["permMode"] = permission }
         if let id = start.id { body["id"] = id }
         if !start.attachments.isEmpty { body["attachments"] = start.attachments }
