@@ -484,12 +484,21 @@ global_key :: proc(ev: Event) -> bool {
 sched_event :: proc(app: ^App_State, ev: Event) -> bool {
 	u := &g_sched_ui
 	if ev.kind == .Mouse_Down && app.beh.overlay_count == 0 {
-		// Composer chip ✕: send as a normal message instead.
+		// Composer schedule chip: opt-in toggle. Clicking unarmed arms scheduling on Return;
+		// clicking ✕ or the armed chip disarms it so Return sends normally again.
 		if u.chip_x_r.w > 0 && rect_contains(u.chip_x_r, ev.x, ev.y) {
-			u.dismissed = u.det_hash
+			sched_composer_disarm()
+			app.beh.focused_id = ID_COMPOSER_INPUT
+			diri_os_request_render()
 			return true
 		}
-		if u.chip_r.w > 0 && rect_contains(u.chip_r, ev.x, ev.y) do return true
+		if u.chip_r.w > 0 && rect_contains(u.chip_r, ev.x, ev.y) {
+			if u.armed do sched_composer_disarm()
+			else do sched_composer_arm(app)
+			app.beh.focused_id = ID_COMPOSER_INPUT
+			diri_os_request_render()
+			return true
+		}
 	}
 	if !sched_page_active(app) do return false
 	if app.beh.overlay_count > 0 {

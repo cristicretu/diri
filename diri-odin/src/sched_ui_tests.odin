@@ -12,6 +12,7 @@ Footer_Case :: struct {
 	model_w:               f32, // the model label's text width
 	meter_w, perm_w:       f32,
 	chip_full, chip_short: f32,
+	chip_compact:          f32, // 0 = FOOTER_CHIP_COMPACT_W
 }
 
 @(private = "file")
@@ -30,7 +31,7 @@ footer_at :: proc(c: Footer_Case, comp_w: f32) -> (attach, model, right: Rect, o
 	out = composer_footer_layout(Footer_In{
 		left = model.x + model.w + FOOTER_GAP, right = g.attach.x - FOOTER_GAP, y = g.meta.y, h = g.meta.h,
 		meter_w = c.meter_w, perm_w = c.perm_w, perm_icon_w = PERM_CTRL_ICON_W,
-		chip_full_w = c.chip_full, chip_short_w = c.chip_short, chip_h = 22,
+		chip_full_w = c.chip_full, chip_short_w = c.chip_short, chip_compact_w = c.chip_compact, chip_h = 22,
 	})
 	return
 }
@@ -38,11 +39,12 @@ footer_at :: proc(c: Footer_Case, comp_w: f32) -> (attach, model, right: Rect, o
 @(test)
 test_composer_footer_never_overlaps :: proc(t: ^testing.T) {
 	cases := []Footer_Case{
-		{"all chips", 150, 46, 90, 330, 230},
-		{"long schedule text", 150, 46, 90, 980, 760},
-		{"long model name", 620, 46, 90, 330, 230},
-		{"no chip", 150, 46, 90, 0, 0},
-		{"home, no meter", 150, 0, 90, 330, 230},
+		{"all chips", 150, 46, 90, 330, 230, 0},
+		{"unarmed opt-in chip", 150, 46, 90, 250, 88, SCHED_CHIP_COMPACT_OFF},
+		{"long schedule text", 150, 46, 90, 980, 760, 0},
+		{"long model name", 620, 46, 90, 330, 230, 0},
+		{"no chip", 150, 46, 90, 0, 0, 0},
+		{"home, no meter", 150, 0, 90, 330, 230, 0},
 	}
 	for c in cases {
 		for w := f32(300); w <= 1400; w += 3 {
@@ -59,7 +61,7 @@ test_composer_footer_never_overlaps :: proc(t: ^testing.T) {
 					}
 				}
 			}
-			if out.chip_mode == .Fit do testing.expectf(t, out.chip.w >= FOOTER_CHIP_MIN - 0.01, "%s at %.0f: chip too thin", c.name, w)
+			if out.chip_mode == .Fit do testing.expectf(t, out.chip.w >= min(FOOTER_CHIP_MIN, c.chip_short) - 0.01, "%s at %.0f: chip too thin", c.name, w)
 			// What Return does is always on screen when the words are a schedule.
 			if c.chip_full > 0 do testing.expectf(t, out.chip_mode != .Hidden, "%s at %.0f: chip hidden", c.name, w)
 		}
@@ -80,7 +82,7 @@ test_composer_footer_never_overlaps :: proc(t: ^testing.T) {
 	testing.expect_value(t, out.perm_mode, Footer_Perm.Full)
 
 	// A long schedule truncates while the permission label stays.
-	_, _, _, out = footer_at(cases[1], 760)
+	_, _, _, out = footer_at(cases[2], 760)
 	testing.expect_value(t, out.chip_mode, Footer_Chip.Fit)
 	testing.expect_value(t, out.perm_mode, Footer_Perm.Full)
 
@@ -94,7 +96,7 @@ test_composer_footer_never_overlaps :: proc(t: ^testing.T) {
 	testing.expect_value(t, model.w, full_model_w)
 
 	// A long model name ellipsizes and leaves the permission control room beside it.
-	_, model2, right2, out2 := footer_at(cases[2], 760)
+	_, model2, right2, out2 := footer_at(cases[3], 760)
 	testing.expect(t, model2.w < 620, "long name ellipsizes")
 	testing.expect(t, model2.w > 300, "and stays readable")
 	testing.expect(t, out2.perm_mode != .Hidden, "permissions still there")

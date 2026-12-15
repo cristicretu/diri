@@ -201,6 +201,7 @@ sp_begin :: proc(t: ^testing.T, name: string) -> (s: Sp_Saved, ok: bool) {
 @(private = "file")
 sp_end :: proc(s: Sp_Saved) {
 	g_sched_ed.open, g_sched_ed.pop, g_sched_ed.projects = false, .None, false
+	sched_composer_disarm()
 	sched_page_close()
 	for g_app.beh.overlay_count > 0 do behavior_dismiss_top(&g_app.beh)
 	g_app.client.connected = false
@@ -366,17 +367,135 @@ test_sched_messages_never_change_a_schedule :: proc(t: ^testing.T) {
 		g_sched_ed.open = false
 	}
 
-	// Saying a time still makes a new one, and only a new one.
+	// Saying a time is opt-in: Return sends normally until the user arms the chip.
 	start_new_chat_home(&g_app, 0)
 	sched_composer_set(&g_app, "every weekday at 9, check CI")
 	g_app.client.connected = true
+	testing.expect(t, !sched_intercept_submit(&g_app, "every weekday at 9, check CI"), "unarmed Return sends normally")
+	testing.expect_value(t, g_sched_ui.page, Sched_Page.None)
+	sched_composer_arm(&g_app)
 	testing.expect(t, sched_intercept_submit(&g_app, "every weekday at 9, check CI"))
 	g_app.client.connected = false
 	testing.expect(t, strings.contains(sp_sent(), `"new_id":`) && !strings.contains(sp_sent(), `"id":"s`), sp_sent())
 	testing.expect_value(t, g_app.composer_field.len, 0)
+	testing.expect(t, !g_sched_ui.armed, "disarmed after scheduling")
 	testing.expect_value(t, g_sched_ui.page, Sched_Page.Detail)
 	sp_settle(4)
 	testing.expect_value(t, g_sched_ui.page, Sched_Page.Detail) // before the daemon's list has it
+}
+
+// Composer scheduling is opt-in: typing "tonight" or a schedule phrase and pressing Return
+// sends a normal message instead of jumping to the Scheduled page. Clicking the footer chip
+// arms scheduling (and ⌘K "Schedule a task" pre-arms it).
+@(test)
+test_sched_composer_opt_in :: proc(t: ^testing.T) {
+	sync.mutex_lock(&g_dterm_test_mu)
+	defer sync.mutex_unlock(&g_dterm_test_mu)
+	defer free_all(context.temp_allocator)
+	context.allocator = runtime.default_allocator()
+	s, ok := sp_begin(t, "optin")
+	defer sp_end(s)
+	if !ok || !sp_reset(t) do return
+
+	// 1. In a chat, saying "tonight" offers a quiet opt-in chip; Return does NOT schedule or open Scheduled.
+	sp_click_row("s-a")
+	g_app.beh.focused_id = ID_COMPOSER_INPUT
+	sp_type("tonight")
+	sp_settle(4)
+	testing.expect(t, sched_composer_detect(&g_app) != nil, "tonight is detected as a time phrase")
+	testing.expect(t, !sched_composer_is_armed(&g_app), "unarmed by default")
+	testing.expect(t, g_sched_ui.chip_r.w > 0, "opt-in chip is drawn")
+	testing.expect_value(t, g_sched_ui.chip_x_r.w, f32(0)) // no ✕ when unarmed
+	g_sched_list.test_sent_count = 0
+	g_app.client.connected = true
+	testing.expect(t, !sched_intercept_submit(&g_app, "tonight"), "Enter sends tonight as a normal message")
+	g_app.client.connected = false
+	testing.expect_value(t, g_sched_list.test_sent_count, 0)
+	testing.expect_value(t, g_sched_ui.page, Sched_Page.None)
+
+	// 2. Clicking the chip arms it (✕ appears, focus stays in composer); clicking ✕ or the chip disarms it.
+	cr := g_sched_ui.chip_r
+	sp_click(cr.x + cr.w * 0.5, cr.y + cr.h * 0.5)
+	testing.expect(t, sched_composer_is_armed(&g_app), "clicking chip opts in")
+	testing.expect(t, g_sched_ui.chip_x_r.w > 0, "armed chip shows ✕")
+	testing.expect_value(t, g_app.beh.focused_id, ID_COMPOSER_INPUT)
+
+	xr := g_sched_ui.chip_x_r
+	sp_click(xr.x + xr.w * 0.5, xr.y + xr.h * 0.5)
+	testing.expect(t, !sched_composer_is_armed(&g_app), "clicking ✕ disarms")
+	testing.expect_value(t, g_sched_ui.chip_x_r.w, f32(0))
+	testing.expect_value(t, g_app.beh.focused_id, ID_COMPOSER_INPUT)
+
+	// Re-arm and click the chip body to disarm as well.
+	cr = g_sched_ui.chip_r
+	sp_click(cr.x + cr.w * 0.5, cr.y + cr.h * 0.5)
+	testing.expect(t, sched_composer_is_armed(&g_app))
+	cr = g_sched_ui.chip_r
+	sp_click(cr.x + 20, cr.y + cr.h * 0.5)
+	testing.expect(t, !sched_composer_is_armed(&g_app), "clicking armed chip body disarms")
+
+	// 3. Switching chats or clearing the composer automatically disarms.
+	cr = g_sched_ui.chip_r
+	sp_click(cr.x + cr.w * 0.5, cr.y + cr.h * 0.5)
+	testing.expect(t, sched_composer_is_armed(&g_app))
+	sp_click_row("s-b")
+	testing.expect(t, !sched_composer_is_armed(&g_app), "switching chats disarms")
+
+	start_new_chat_home(&g_app, 0)
+	sp_type("every weekday at 9, check CI")
+	sp_settle(4)
+	cr = g_sched_ui.chip_r
+	sp_click(cr.x + cr.w * 0.5, cr.y + cr.h * 0.5)
+	testing.expect(t, sched_composer_is_armed(&g_app))
+	field_clear(&g_app.composer_field)
+	sp_settle(2)
+	testing.expect(t, !g_sched_ui.armed, "clearing composer disarms")
+
+	// 4. ⌘K "Schedule a task" explicitly opts in: typing a task and submitting creates the schedule.
+	g_sched_list.test_sent_count = 0
+	sched_cmd_execute(&g_app, Cmd_Entry{kind = .Schedule, search_idx = 0})
+	testing.expect(t, g_sched_ui.armed, "Schedule a task pre-arms scheduling")
+	sp_type("check CI")
+	sp_settle(4)
+	testing.expect(t, sched_composer_is_armed(&g_app), "armed once task is typed")
+	g_app.client.connected = true
+	testing.expect(t, sched_intercept_submit(&g_app, field_str(&g_app.composer_field)), "armed Return creates schedule")
+	g_app.client.connected = false
+	testing.expect_value(t, g_sched_list.test_sent_count, 1)
+	testing.expect_value(t, g_sched_ui.page, Sched_Page.Detail)
+	testing.expect(t, !g_sched_ui.armed, "disarmed after creating schedule")
+
+	// 5. Visual frames (when DIRI_SCHED_PNG is set): dark & light, chat "tonight" unarmed + Home unarmed/armed.
+	if len(g_sp.png) > 0 {
+		for dark in ([2]bool{true, false}) {
+			tag := dark ? "dark" : "light"
+			if !sp_reset(t, dark, 1100, 740) do return
+			// Chat with "tonight" (opt-in unarmed)
+			sp_click_row("s-a")
+			if live := app_active_store_thread(&g_app); live != nil {
+				append(&live.messages, Store_Message{from_user = true, text = strings.clone("When should we cut the release?")})
+				append(&live.messages, Store_Message{from_user = false, text = strings.clone("Tests are green. Whenever you're ready.")})
+			}
+			g_app.beh.focused_id = ID_COMPOSER_INPUT
+			sp_type("tonight")
+			sp_frame(Event{kind = .Mouse_Move, x = 5, y = 5})
+			sp_settle()
+			sp_shot(fmt.tprintf("optin-chat-tonight-%s", tag))
+
+			// Home composer with time phrase: unarmed vs armed
+			start_new_chat_home(&g_app, 0)
+			sp_type("every weekday at 9, check CI and fix flakes")
+			sp_frame(Event{kind = .Mouse_Move, x = 5, y = 5})
+			sp_settle()
+			sp_shot(fmt.tprintf("optin-home-unarmed-%s", tag))
+
+			cr := g_sched_ui.chip_r
+			sp_click(cr.x + cr.w * 0.5, cr.y + cr.h * 0.5)
+			sp_frame(Event{kind = .Mouse_Move, x = 5, y = 5})
+			sp_settle()
+			sp_shot(fmt.tprintf("optin-home-armed-%s", tag))
+		}
+	}
 }
 
 @(test)

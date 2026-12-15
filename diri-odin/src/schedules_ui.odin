@@ -9,13 +9,13 @@ import "core:strings"
 
 // Scheduled tasks in the app:
 //
-// Create  The page's New (sched_editor.odin), or type the time into the composer: "every weekday
-//         at 9, check CI and fix flakes". A chip
-//         above the composer shows what Enter will do ("Every weekday at 9:00 · next tomorrow 9:00");
-//         the words stay editable in the composer, ✕ sends it as a normal message. In an open chat,
-//         "repeat this every morning" (or just "every morning") repeats that chat's task. ⌘K
-//         "Schedule a task" starts the same composer with "every weekday at 9:00, ". Agents use
-//         the diri_schedule_agent MCP tool.
+// Create  The page's New (sched_editor.odin), or type a time into the composer: "every weekday
+//         at 9, check CI and fix flakes". Scheduling from the composer is opt-in: Return always
+//         sends a normal message unless the user clicks the quiet schedule chip in the footer to
+//         arm it (or starts from ⌘K "Schedule a task"). While armed, the chip turns active with ✕
+//         to disarm and Return schedules the task. In an open chat, "repeat this every morning"
+//         (or a bare time like "tonight") offers to schedule that chat's task on click, without
+//         hijacking Return. Agents use the diri_schedule_agent MCP tool.
 // Live    A clock button beside the sidebar's filter button, only when there are schedules
 //         (sched_button.odin): the working mark while a run works, a red dot for an unread
 //         failure. Runs are normal chat rows in their project; opening one marks it read.
@@ -61,12 +61,13 @@ Sched_UI :: struct {
 	version:     u64,
 	using view:  Sched_View, // sched_page.odin
 
-	// Composer
+	// Composer (opt-in: Return sends normally unless armed via the chip or ⌘K "Schedule a task")
 	det_hash:    u64,
 	det:         Sched_Detect,
 	det_text:    [4096]u8,
 	det_len:     int,
-	dismissed:   u64,
+	armed:       bool,
+	armed_ctx:   u64,
 	chip_r:      Rect,
 	chip_x_r:    Rect,
 }
@@ -213,9 +214,40 @@ sched_composer_text :: proc(app: ^App_State) -> string {
 	return string(f.buf[:f.len])
 }
 
+// Which composer surface is active, so arming one draft never leaks into another chat or draft.
+@(private = "file")
+sched_composer_ctx :: proc(app: ^App_State) -> u64 {
+	if app.active_agent >= 0 && app.active_agent < app.agent_count {
+		return hash.fnv64a(transmute([]u8)agent_id(&app.agents[app.active_agent])) | 1
+	}
+	if app.split_home_draft != 0 do return (u64(app.split_home_draft) << 2) | 2
+	if hd := hd_current(app); hd >= 0 do return (u64(hd + 1) << 2) | 3
+	return 4
+}
+
+@(private = "file")
+sched_composer_sync_armed :: proc(app: ^App_State) {
+	u := &g_sched_ui
+	if !u.armed do return
+	if len(strings.trim_space(sched_composer_text(app))) == 0 || sched_composer_ctx(app) != u.armed_ctx {
+		u.armed = false
+	}
+}
+
+sched_composer_arm :: proc(app: ^App_State) {
+	u := &g_sched_ui
+	u.armed = true
+	u.armed_ctx = sched_composer_ctx(app)
+}
+
+sched_composer_disarm :: proc() {
+	g_sched_ui.armed = false
+}
+
 // Re-parse only when the text (or whether a chat is open) changed.
 sched_composer_detect :: proc(app: ^App_State) -> ^Sched_Detect {
 	u := &g_sched_ui
+	sched_composer_sync_armed(app)
 	text := sched_composer_text(app)
 	in_chat := app.active_agent >= 0 && app_active_store_thread(app) != nil
 	h := hash.fnv64a(transmute([]u8)text) ~ (in_chat ? 0x9e3779b97f4a7c15 : 0)
@@ -226,66 +258,109 @@ sched_composer_detect :: proc(app: ^App_State) -> ^Sched_Detect {
 		u.det_len = set_buf(u.det_text[:], u.det.task)
 		u.det.task = ""
 	}
-	if !u.det.ok || u.dismissed == h do return nil
+	if !u.det.ok do return nil
 	return &u.det
+}
+
+// True only when the user explicitly opted in to scheduling this draft and the words parse.
+sched_composer_is_armed :: proc(app: ^App_State) -> bool {
+	if g_sched_ui.page != .None do return false
+	return sched_composer_detect(app) != nil && g_sched_ui.armed
 }
 
 sched_det_task :: proc() -> string {return string(g_sched_ui.det_text[:g_sched_ui.det_len])}
 
-// The chip in the composer's bottom row: what Return will do with these words. `full` names the
-// next run too; `short` is only the cadence. Not ok when the words aren't a schedule.
-sched_chip_texts :: proc(app: ^App_State) -> (full, short: string, ok: bool) {
+// The chip in the composer's bottom row. Unarmed (default): a quiet opt-in offer ("Schedule · …")
+// while Return still sends normally. Armed (after click or ⌘K "Schedule a task"): shows what
+// Return will schedule ("Every weekday at 9:00 · next tomorrow 9:00") with ✕ to disarm.
+sched_chip_texts :: proc(app: ^App_State) -> (full, short: string, armed, ok: bool) {
 	if g_sched_ui.page != .None do return
 	det := sched_composer_detect(app)
 	if det == nil do return
+	armed = g_sched_ui.armed
 	now := diri_now_unix()
 	nb: [48]u8
 	label := sched_rule_label(det.rule, SCHED_LOCAL_ZONE)
-	next := sched_when_label(nb[:], sched_next_after(det.rule, now, SCHED_LOCAL_ZONE), now, SCHED_LOCAL_ZONE)
-	short = label
-	full = len(next) > 0 && det.rule.kind != .Once ? fmt.tprintf("%s · next %s", label, next) : label
-	if det.repeat_this {
-		short = fmt.tprintf("Repeat this chat · %s", label)
-		full = fmt.tprintf("Repeat this chat · %s", full)
+	if !armed {
+		if det.repeat_this {
+			verb := det.rule.kind == .Once ? "Schedule this chat" : "Repeat this chat"
+			short = verb
+			full = fmt.tprintf("%s · %s", verb, label)
+		} else {
+			short = "Schedule"
+			full = fmt.tprintf("Schedule · %s", label)
+		}
+		return full, short, false, true
 	}
-	return full, short, true
+	next := sched_when_label(nb[:], sched_next_after(det.rule, now, SCHED_LOCAL_ZONE), now, SCHED_LOCAL_ZONE)
+	next_s := len(next) > 0 && det.rule.kind != .Once ? fmt.tprintf("%s · next %s", label, next) : label
+	if det.repeat_this {
+		verb := det.rule.kind == .Once ? "Schedule this chat" : "Repeat this chat"
+		short = fmt.tprintf("%s · %s", verb, label)
+		full = fmt.tprintf("%s · %s", verb, next_s)
+	} else {
+		short = label
+		full = next_s
+	}
+	return full, short, true, true
 }
 
-SCHED_CHIP_PAD :: f32(56) // clock on the left, ✕ on the right
+SCHED_CHIP_PAD_OFF     :: f32(36) // clock on the left, clean right padding (no ✕)
+SCHED_CHIP_PAD_ON      :: f32(56) // clock on the left, ✕ on the right
+SCHED_CHIP_COMPACT_OFF :: f32(28) // clock icon only when unarmed and narrow
 
-sched_chip_w :: proc(text: string) -> f32 {return SCHED_CHIP_PAD + measure_text(text, 12.5, .Regular) + 2}
+sched_chip_w :: proc(text: string, armed: bool = true) -> f32 {
+	pad := armed ? SCHED_CHIP_PAD_ON : SCHED_CHIP_PAD_OFF
+	return pad + measure_text(text, 12.5, .Regular) + 2
+}
 
 // Draws the chip in the slot the composer footer gave it (composer_footer.odin). The text
 // ellipsizes when the slot is narrower than it.
-sched_draw_chip :: proc(dl: ^Draw_List, r: Rect, text: string, compact: bool, th: ^Theme, mx, my: f32, blocked: bool) {
+sched_draw_chip :: proc(dl: ^Draw_List, r: Rect, text, full_text: string, mode: Footer_Chip, armed: bool, th: ^Theme, mx, my: f32, blocked: bool) {
 	u := &g_sched_ui
 	u.chip_r = {}
 	u.chip_x_r = {}
-	if r.w <= 0 do return
+	if r.w <= 0 || mode == .Hidden do return
 	pt: f32 = 12.5
 	h := r.h
-	u.chip_r = r
-	draw_rect(dl, r, th.hover_fill, h * 0.5)
 	mid := r.y + h * 0.5
-	draw_ui_icon(dl, .Clock, r.x + 15, mid, 12.5, th.text_secondary)
-	if !compact do draw_text_ellipsized(dl, text, r.x + 28, r, max(0, r.w - 28 - 28), pt, th.text, .Regular)
-	xr := Rect{r.x + r.w - 24, r.y + (h - 20) * 0.5, 20, 20}
+	u.chip_r = r
+	ch := !blocked && rect_contains(r, mx, my)
+	if !armed {
+		fill := ch ? th.hover_fill : Color{0, 0, 0, 0}
+		border := ch ? th.border_strong : th.border
+		draw_rect(dl, r, fill, h * 0.5, border, 1.0)
+		if mode == .Compact {
+			draw_ui_icon(dl, .Clock, r.x + r.w * 0.5, mid, 12.5, ch ? th.text : th.text_secondary)
+		} else {
+			draw_ui_icon(dl, .Clock, r.x + 14, mid, 12.0, ch ? th.text : th.text_muted)
+			draw_text_ellipsized(dl, text, r.x + 25, r, max(0, r.w - 36), pt, ch ? th.text : th.text_secondary, .Regular)
+		}
+		what := mode == .Full ? "Schedule instead of sending" : full_text
+		tip_hov(ch, r, what, "", 90)
+		return
+	}
+	xr := Rect{r.x + r.w - 22, r.y + (h - 18) * 0.5, 18, 18}
 	u.chip_x_r = xr
 	xh := !blocked && rect_contains(xr, mx, my)
-	if xh do draw_rect(dl, xr, th.active_fill, 10)
-	draw_ui_icon(dl, .X_Close, xr.x + 10, xr.y + 10, 10.5, xh ? th.text : th.text_muted)
-	ch := !blocked && rect_contains(r, mx, my)
-	what := "Return schedules this"
-	if compact do what = fmt.tprintf("%s: %s", what, text)
+	bg := (ch && !xh) ? ff_alpha(th.primary_bg, 0.92) : th.primary_bg
+	draw_rect(dl, r, bg, h * 0.5)
+	draw_ui_icon(dl, .Clock, r.x + 15, mid, 12.5, th.primary_fg)
+	if mode != .Compact do draw_text_ellipsized(dl, text, r.x + 28, r, max(0, r.w - 28 - 28), pt, th.primary_fg, .Regular)
+	if xh do draw_rect(dl, xr, ff_alpha(th.primary_fg, 0.16), 9)
+	draw_ui_icon(dl, .X_Close, xr.x + 9, xr.y + 9, 10.0, xh ? th.primary_fg : ff_alpha(th.primary_fg, 0.72))
+	what := mode == .Full ? "Return schedules this" : fmt.tprintf("Return schedules this · %s", full_text)
 	tip_hov(ch && !xh, r, what, "", 90)
 	tip_hov(xh, xr, "Send now instead", "", 91)
 }
 
-// submit_prompt calls this first: Enter with a schedule chip makes a schedule. It never changes one
-// that exists; that is only the editor's (sched_editor.odin).
+// submit_prompt calls this first: Enter schedules ONLY when the user explicitly opted in (armed
+// the chip or came from ⌘K "Schedule a task"). It never changes an existing schedule; that is
+// only the editor's (sched_editor.odin).
 sched_intercept_submit :: proc(app: ^App_State, prompt_in: string) -> bool {
 	u := &g_sched_ui
 	if !app.client.connected do return false
+	if !sched_composer_is_armed(app) do return false
 	det := sched_composer_detect(app)
 	if det == nil || sched_composer_text(app) != prompt_in do return false
 	th := app_active_store_thread(app)
@@ -325,6 +400,7 @@ sched_intercept_submit :: proc(app: ^App_State, prompt_in: string) -> bool {
 	eff := effort_for_spec(model_spec_by_id(model))
 	if !sched_client_send(app, sched_create_line(id, name, task, det.rule, model, cwd, gidx, host, remote_cwd, origin, eff)) do return true // the words stay
 	field_clear(&app.composer_field)
+	sched_composer_disarm()
 	sched_page_open(app, .Detail, id)
 	u.wait_until = app.elapsed_sec + 10 // the list doesn't have it yet
 	return true
@@ -367,7 +443,7 @@ sched_composer_set :: proc(app: ^App_State, text: string) {
 	f.cursor = n
 	f.sel_anchor = -1
 	app.beh.focused_id = ID_COMPOSER_INPUT
-	g_sched_ui.dismissed = 0
+	sched_composer_disarm()
 }
 
 // ── ⌘K ──────────────────────────────────────────────────────────────────────
@@ -393,4 +469,5 @@ sched_cmd_execute :: proc(app: ^App_State, entry: Cmd_Entry) {
 	sched_page_close()
 	start_new_chat_home(app)
 	sched_composer_set(app, "every weekday at 9:00, ")
+	sched_composer_arm(app)
 }
