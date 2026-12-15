@@ -2442,6 +2442,7 @@ void diri_os_lens_prepare(void) { diri_lens_prepare(g_device); }
     double _last_frame_ms;
     NSString *_marked_text;
     BOOL _handled_ime_text;
+    BOOL _ime_passed_command; // the input method committed text and then asked for the key's own command
     BOOL _hidden_tick_pending; // window off screen: run app_frame without presenting
     double _last_input_ms;     // last scroll/pointer/drag event (holds the link at full rate)
     int32_t _display_fps;      // screen's maximum refresh rate (120 on ProMotion)
@@ -2455,6 +2456,7 @@ void diri_os_lens_prepare(void) { diri_lens_prepare(g_device); }
 - (void)dispatchSyntheticKey:(int32_t)key mods:(uint32_t)mods;
 - (void)dispatchSyntheticKey:(int32_t)key mods:(uint32_t)mods phase:(int32_t)phase;
 - (void)pushEvent:(DiriEvent)ev;
+- (void)commitComposition;
 @end
 
 @implementation DiriMetalView
@@ -2567,6 +2569,10 @@ void diri_os_lens_prepare(void) { diri_lens_prepare(g_device); }
 }
 
 - (BOOL)acceptsFirstResponder { return YES; }
+- (BOOL)resignFirstResponder {
+    [self commitComposition];
+    return [super resignFirstResponder];
+}
 - (BOOL)isFlipped { return YES; }
 
 - (void)pushEvent:(DiriEvent)ev {
@@ -2883,6 +2889,7 @@ static int32_t key_phase_of(NSEvent *e) {
 - (void)mouseDown:(NSEvent *)e {
     double t0 = now_ms();
     [self.window makeFirstResponder:self];
+    [self commitComposition];
     NSPoint p = [self localPt:e];
     uint32_t mods = translate_mods(e.modifierFlags);
     // Support macOS Ctrl+Click as right-click!
@@ -2909,6 +2916,7 @@ static int32_t key_phase_of(NSEvent *e) {
 - (void)rightMouseDown:(NSEvent *)e {
     double t0 = now_ms();
     [self.window makeFirstResponder:self];
+    [self commitComposition];
     NSPoint p = [self localPt:e];
     DiriEvent ev = { .kind = DIRI_EV_RIGHT_MOUSE_DOWN, .x = (float)p.x, .y = (float)p.y, .key = (int32_t)e.clickCount, .mods = translate_mods(e.modifierFlags) };
     [self pushEvent:ev];
@@ -2918,7 +2926,10 @@ static int32_t key_phase_of(NSEvent *e) {
 // Middle button: one event on release, only when it was pressed in the same place (as browsers do).
 static NSPoint g_middle_down;
 - (void)otherMouseDown:(NSEvent *)e {
-    if (e.buttonNumber == 2) g_middle_down = [self localPt:e];
+    if (e.buttonNumber == 2) {
+        [self commitComposition];
+        g_middle_down = [self localPt:e];
+    }
 }
 
 - (void)otherMouseUp:(NSEvent *)e {
@@ -3021,9 +3032,11 @@ static NSPoint g_middle_down;
     int32_t key = translate_key(e.keyCode);
     NSString *ch = e.charactersIgnoringModifiers;
     uint32_t c = (ch.length == 1) ? (uint32_t)[ch characterAtIndex:0] : 0;
+    BOOL web = [self webHasFocus];
+    if (!web && (mods & (2 | 8))) [self commitComposition]; // menu shortcuts (⌘V, ⌘W, ...) never reach keyDown:
     // Standard menu shortcuts (⌘C/⌘V/⌘X/⌘A/⌘Z/⌘K/⌘W/...) are left to NSMenu: the Edit items reach the
     // first responder (this view, or a focused WKWebView). See diri_key_equivalent_route.
-    if (diri_key_equivalent_route(key, mods, c, [self webHasFocus]) == 1) {
+    if (diri_key_equivalent_route(key, mods, c, web) == 1) {
         [self keyDown:e];
         return YES;
     }
@@ -3056,12 +3069,18 @@ static NSPoint g_middle_down;
     // When IME composition is active (e.g. Chinese Pinyin candidate bar), let IME handle non-Cmd keys first.
     // When idle, let IME handle all printable keys (including 'a', 'k', 'l', 'space'!) while routing
     // control/navigation keys and Cmd/Ctrl shortcuts directly to our app.
+    if (has_cmd_or_ctrl) [self commitComposition];
     _handled_ime_text = NO;
+    _ime_passed_command = NO;
     BOOL route_to_ime = !has_cmd_or_ctrl && (_marked_text.length > 0 || !is_control_key);
     if (route_to_ime) {
         [self interpretKeyEvents:@[e]];
     }
-    if (!_handled_ime_text) {
+    // Korean commits the syllable on Enter, Esc, Tab or an arrow and then passes the key on through
+    // doCommandBySelector:, so the key still has to reach the app after the committed text.
+    // Pinyin and kana consume Enter to commit and never pass it on.
+    BOOL send_key = !_handled_ime_text || (_ime_passed_command && _marked_text.length == 0 && is_control_key);
+    if (send_key) {
         if (is_control_key || has_cmd_or_ctrl) {
             DiriEvent ev = { .kind = DIRI_EV_KEY_DOWN, .key = key, .mods = mods, .phase = key_phase_of(e) };
             // Also include unshifted character for Ctrl+<letter> so terminal PTYs get every Ctrl+A..Z!
@@ -3122,6 +3141,18 @@ static NSPoint g_middle_down;
     _handled_ime_text = YES;
 }
 
+// A shortcut or a click acts on the text before it, so an unfinished composition is committed first.
+// Left alone it would land after the shortcut (한 then Ctrl+C: "한" on the next prompt) or in the tab
+// the click switched to.
+- (void)commitComposition {
+    if (_marked_text.length == 0) return;
+    NSString *s = _marked_text;
+    _marked_text = @"";
+    [self.inputContext discardMarkedText]; // the input method starts over instead of committing it again
+    [self insertText:s replacementRange:NSMakeRange(NSNotFound, 0)];
+    [self requestInputFrame];
+}
+
 - (void)unmarkText {
     _marked_text = @"";
     DiriEvent ev = { .kind = DIRI_EV_IME_MARKED, .text_len = 0 };
@@ -3134,7 +3165,9 @@ static NSPoint g_middle_down;
 - (NSAttributedString *)attributedSubstringForProposedRange:(NSRange)range actualRange:(NSRangePointer)actualRange { (void)range; (void)actualRange; return nil; }
 - (NSArray<NSAttributedStringKey> *)validAttributesForMarkedText { return @[]; }
 - (NSUInteger)characterIndexForPoint:(NSPoint)point { (void)point; return 0; }
-- (void)doCommandBySelector:(SEL)selector { (void)selector; }
+- (void)doCommandBySelector:(SEL)selector {
+    if (selector != @selector(noop:)) _ime_passed_command = YES;
+}
 
 - (NSRect)firstRectForCharacterRange:(NSRange)range actualRange:(NSRangePointer)actualRange {
     (void)range; (void)actualRange;
