@@ -533,3 +533,58 @@ test_reflex_moonshot_oss_seams :: proc(t: ^testing.T) {
 	_, _, rok := reflex_sidecar_rewind(123, 1)
 	testing.expect_value(t, rok, false)
 }
+
+@(test)
+test_spatial_annotate_and_yield_threshold :: proc(t: ^testing.T) {
+	// 1. Parse all spatial annotation ops (`box`, `arrow`, `ring`, `callout`, `clear_annotations`)
+	raw := `[
+		{"op":"annotate","kind":"box","x":0.2,"y":0.3,"w":0.4,"h":0.1,"step":1,"label":"Enable Reflex","detail":"Runs locally","color":"#2563EB","duration_ms":5000},
+		{"op":"annotate","kind":"arrow","from_x":0.4,"from_y":0.7,"x":0.6,"y":0.4,"step":2,"label":"Pick model"},
+		{"op":"annotate","kind":"ring","role":"button","name":"Apply","step":3,"label":"Save"},
+		{"op":"clear_annotations"}
+	]`
+	parsed, perr := json.parse_string(raw, .JSON, false, context.temp_allocator)
+	testing.expect(t, perr == .None, "annotate JSON must parse")
+	acts := mcp_parse_actions_array(parsed.(json.Array), context.temp_allocator)
+	testing.expect_value(t, len(acts), 4)
+
+	a0, ok0 := acts[0].(Act_Annotate)
+	testing.expect(t, ok0, "first action must be Act_Annotate")
+	testing.expect_value(t, a0.kind, "box")
+	testing.expect_value(t, a0.step, 1)
+	testing.expect_value(t, a0.label, "Enable Reflex")
+	testing.expect_value(t, a0.detail, "Runs locally")
+	testing.expect_value(t, a0.color, "#2563EB")
+	testing.expect_value(t, a0.duration_ms, 5000)
+
+	a1, ok1 := acts[1].(Act_Annotate)
+	testing.expect(t, ok1, "second action must be Act_Annotate arrow")
+	testing.expect_value(t, a1.kind, "arrow")
+	testing.expect_value(t, a1.has_from, true)
+	testing.expect_value(t, a1.step, 2)
+
+	a2, ok2 := acts[2].(Act_Annotate)
+	testing.expect(t, ok2, "third action must be Act_Annotate ring")
+	testing.expect_value(t, a2.kind, "ring")
+	testing.expect_value(t, a2.role, "button")
+	testing.expect_value(t, a2.name, "Apply")
+
+	a3, ok3 := acts[3].(Act_Annotate)
+	testing.expect(t, ok3, "fourth action must be Act_Annotate clear")
+	testing.expect_value(t, a3.clear, true)
+
+	// 2. Physical human-takeover displacement threshold:
+	// - Desk jitter (<14 pt net within 250 ms) must NOT trigger yield
+	// - Drift spread across >250 ms rolling window resets and does NOT trigger yield
+	// - Deliberate pointer movement (>=14 pt within 250 ms) MUST trigger yield
+	acc_dx: f32 = 0
+	acc_dy: f32 = 0
+	win_start: f64 = 0
+	testing.expect_value(t, cua_hal_yield_eval_motion(3.0, 2.0, &acc_dx, &acc_dy, &win_start, 10.00), false)
+	testing.expect_value(t, cua_hal_yield_eval_motion(-2.5, -1.5, &acc_dx, &acc_dy, &win_start, 10.08), false)
+	testing.expect_value(t, cua_hal_yield_eval_motion(8.0, 0.0, &acc_dx, &acc_dy, &win_start, 10.15), false)
+	// Window expired (>250ms later): accumulator resets, so 10pt alone shouldn't trigger
+	testing.expect_value(t, cua_hal_yield_eval_motion(10.0, 0.0, &acc_dx, &acc_dy, &win_start, 10.50), false)
+	// Deliberate swipe (+6pt more within 50ms -> 16pt >= 14pt): triggers yield!
+	testing.expect_value(t, cua_hal_yield_eval_motion(6.0, 0.0, &acc_dx, &acc_dy, &win_start, 10.55), true)
+}

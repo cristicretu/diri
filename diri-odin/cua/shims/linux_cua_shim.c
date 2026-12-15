@@ -1944,6 +1944,29 @@ int32_t cua_hal_overlay_confirm_pill(uint32_t slot, uint32_t wid, float nx, floa
     return -1;
 }
 bool    cua_hal_overlay_render_confirm_png(const char *path, bool dark) { (void)path; (void)dark; return false; }
+void    cua_hal_overlay_annotate(const CuaAnnotationEvent *ev) { (void)ev; }
+bool    cua_hal_overlay_render_annotations_png(const char *path, bool dark) { (void)path; (void)dark; return false; }
+uint64_t cua_hal_yield_monitor_arm(uint32_t target_wid, int32_t target_pid) { (void)target_wid; (void)target_pid; return 0; }
+void    cua_hal_yield_monitor_disarm(void) {}
+int32_t cua_hal_yield_monitor_check(uint64_t start_epoch) { (void)start_epoch; return CUA_YIELD_NONE; }
+bool    cua_hal_yield_eval_motion(float dx, float dy, float *acc_dx, float *acc_dy, double *win_start, double now_sec) {
+    if (!acc_dx || !acc_dy || !win_start) return false;
+    if (*win_start <= 0.0 || (now_sec - *win_start) > 0.25) {
+        *win_start = now_sec;
+        *acc_dx = 0.0f;
+        *acc_dy = 0.0f;
+    }
+    *acc_dx += dx;
+    *acc_dy += dy;
+    float d2 = (*acc_dx) * (*acc_dx) + (*acc_dy) * (*acc_dy);
+    if (d2 >= 196.0f) {
+        *acc_dx = 0.0f;
+        *acc_dy = 0.0f;
+        *win_start = now_sec;
+        return true;
+    }
+    return false;
+}
 int32_t cua_hal_overlay_window_count(void) { return 0; }
 int32_t cua_hal_overlay_describe_lane(uint32_t slot, char *out, int32_t cap) { (void)slot; copy_str(out, cap, ""); return 0; }
 bool    cua_hal_overlay_render_png(const char *path, bool dark, int32_t lanes, const uint32_t *rgba, const char *const *labels) {

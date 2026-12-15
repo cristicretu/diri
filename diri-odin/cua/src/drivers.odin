@@ -97,6 +97,22 @@ Cua_Cursor_Overlay_Event :: struct {
 	action_callout: [48]u8,
 }
 
+Cua_Annotation_Event :: struct {
+	agent_slot:   u32,
+	window_id:    u32,
+	kind:         i32,
+	rgba:         u32,
+	step:         i32,
+	duration_ms:  i32,
+	x, y, w, h:   f32,
+	from_x:       f32,
+	from_y:       f32,
+	has_from:     bool,
+	clear_others: bool,
+	label:        [96]u8,
+	detail:       [128]u8,
+}
+
 Cua_Som_Box :: struct {
 	x, y, w, h: f32,
 	ref:        u16,
@@ -174,8 +190,14 @@ foreign cua_shims {
 	cua_hal_post_drag_ex           :: proc(pid: i32, window_id: u32, x0, y0, x1, y1: f32, duration_ms: u16, mods: u32) -> bool ---
 
 	cua_hal_cursor_overlay             :: proc(ev: ^Cua_Cursor_Overlay_Event) ---
-	cua_hal_overlay_confirm_pill       :: proc(agent_slot: u32, window_id: u32, norm_x, norm_y, target_x, target_y, target_w, target_h: f32, rgba: u32, action_label: cstring, timeout_ms: i32) -> i32 ---
-	cua_hal_overlay_render_confirm_png :: proc(path: cstring, dark: bool) -> bool ---
+	cua_hal_overlay_confirm_pill            :: proc(agent_slot: u32, window_id: u32, norm_x, norm_y, target_x, target_y, target_w, target_h: f32, rgba: u32, action_label: cstring, timeout_ms: i32) -> i32 ---
+	cua_hal_overlay_render_confirm_png      :: proc(path: cstring, dark: bool) -> bool ---
+	cua_hal_overlay_annotate                :: proc(ev: ^Cua_Annotation_Event) ---
+	cua_hal_overlay_render_annotations_png  :: proc(path: cstring, dark: bool) -> bool ---
+	cua_hal_yield_monitor_arm               :: proc(target_wid: u32, target_pid: i32) -> u64 ---
+	cua_hal_yield_monitor_disarm            :: proc() ---
+	cua_hal_yield_monitor_check             :: proc(start_epoch: u64) -> i32 ---
+	cua_hal_yield_eval_motion               :: proc(dx, dy: f32, acc_dx, acc_dy: ^f32, win_start: ^f64, now_sec: f64) -> bool ---
 	cua_hal_gui_session_available  :: proc() -> bool ---
 	cua_hal_default_browser_path   :: proc(out: [^]u8, cap: i32) -> i32 ---
 	cua_hal_overlay_run_main_loop  :: proc() ---
@@ -1320,6 +1342,71 @@ registry_exec_action :: proc(
 			return true, ""
 		}
 		return false, "rewind failed (reflex sidecar unavailable or journal empty)"
+	case Act_Annotate:
+		if info.kind == .Mock_Surface do return true, ""
+		if info.kind != .Desktop_Window && info.kind != .Iphone_Mirror {
+			return false, "spatial annotations apply to desktop windows and mirrored devices"
+		}
+		if info.window_id == 0 do return false, "target window id missing"
+		ae: Cua_Annotation_Event
+		ae.agent_slot = sess.slot
+		ae.window_id = info.window_id
+		ae.rgba = parse_hex_rgba(a.color)
+		if ae.rgba == 0 do ae.rgba = sess.rgba
+		ae.step = i32(max(0, a.step))
+		ae.duration_ms = i32(a.duration_ms > 0 ? a.duration_ms : 4000)
+		ae.clear_others = a.clear_others
+		if a.clear || strings.equal_fold(a.kind, "clear") {
+			ae.kind = 4
+			cua_hal_overlay_annotate(&ae)
+			return true, ""
+		}
+		switch strings.to_lower(strings.trim_space(a.kind), context.temp_allocator) {
+		case "ring", "circle", "reticle": ae.kind = 1
+		case "arrow", "pointer":          ae.kind = 2
+		case "callout", "note", "card":   ae.kind = 3
+		case:                             ae.kind = 0 // "box"
+		}
+		if len(a.anchor) > 0 && len(a.relation) > 0 {
+			if rx, ry, rlbl, rok := reflex_sidecar_graph_query(info.window_id, info.pid, a.anchor, a.relation, a.target_kind, a.name); rok {
+				ae.x, ae.y = rx, ry
+				if len(a.label) == 0 && len(rlbl) > 0 {
+					copy(ae.label[:len(ae.label) - 1], rlbl)
+				}
+			} else {
+				return false, fmt.tprintf("spatial target (%s %q) not found", a.relation, a.anchor)
+			}
+		} else if len(a.prompt) > 0 {
+			if rx, ry, rbox, rok := reflex_sidecar_locate_box(info.window_id, info.pid, a.prompt); rok {
+				if rbox.w > 0.002 && rbox.h > 0.002 {
+					ae.x, ae.y, ae.w, ae.h = rbox.x, rbox.y, rbox.w, rbox.h
+				} else {
+					ae.x, ae.y = rx, ry
+				}
+			} else {
+				return false, "visual annotation target not found"
+			}
+		} else if a.ref > 0 || len(a.role) > 0 || len(a.name) > 0 {
+			n, rerr := resolve_target_node(snap, a.ref, a.role, a.name, a.nth)
+			if len(rerr) > 0 do return false, rerr
+			ae.x, ae.y, ae.w, ae.h = n.bounds.x, n.bounds.y, n.bounds.w, n.bounds.h
+		} else if a.has_xy {
+			ae.x, ae.y = clamp(a.x, f32(0), f32(1)), clamp(a.y, f32(0), f32(1))
+			if a.has_wh {
+				ae.w, ae.h = clamp(a.w, f32(0), f32(1)), clamp(a.h, f32(0), f32(1))
+			}
+		} else {
+			return false, "annotate requires a target (ref, role/name, prompt, anchor+relation, or x/y)"
+		}
+		if a.has_from {
+			ae.from_x = clamp(a.from_x, f32(0), f32(1))
+			ae.from_y = clamp(a.from_y, f32(0), f32(1))
+			ae.has_from = true
+		}
+		if len(a.label) > 0 do copy(ae.label[:len(ae.label) - 1], a.label)
+		if len(a.detail) > 0 do copy(ae.detail[:len(ae.detail) - 1], a.detail)
+		cua_hal_overlay_annotate(&ae)
+		return true, ""
 	}
 
 	ev := session_record_motion(sm, sess, mkind, tx, ty, trect, mlabel)
@@ -1404,7 +1491,7 @@ registry_exec_action :: proc(
 			return sim_err(cua_sim_swipe(cudid, 0.5, y0, 0.5, y1, 180))
 		case Act_Key:
 			return sim_err(cua_sim_type_text(cudid, strings.clone_to_cstring(a.key == "Enter" ? "\n" : a.key, context.temp_allocator)))
-		case Act_Hover, Act_Select, Act_Scroll_To, Act_Menu, Act_Wait_Idle, Act_Goto, Act_Upload, Act_Dialog, Act_Rewind:
+		case Act_Hover, Act_Select, Act_Scroll_To, Act_Menu, Act_Wait_Idle, Act_Goto, Act_Upload, Act_Dialog, Act_Rewind, Act_Annotate:
 			return true, ""
 		}
 
@@ -2112,10 +2199,32 @@ desktop_exec_action :: proc(info: Surface_Info, snap: ^Ui_Snapshot, act: Action,
 		_ = cua_hal_post_key_named(info.pid, info.window_id, "Enter", 0, phys_keys, nil, 0)
 		return true, "", "macos_file_sheet", false
 
-	case Act_Wait_Idle, Act_Dialog, Act_Rewind:
+	case Act_Wait_Idle, Act_Dialog, Act_Rewind, Act_Annotate:
 		return true, "", "", false
 	}
 	return false, "unsupported action", "", false
+}
+
+@(private = "file")
+parse_hex_rgba :: proc(s: string) -> u32 {
+	t := strings.trim_space(s)
+	if len(t) == 0 do return 0
+	if t[0] == '#' do t = t[1:]
+	if len(t) != 6 && len(t) != 8 do return 0
+	v: u32 = 0
+	for i := 0; i < len(t); i += 1 {
+		c := t[i]
+		d: u32
+		switch {
+		case c >= '0' && c <= '9': d = u32(c - '0')
+		case c >= 'a' && c <= 'f': d = u32(c - 'a' + 10)
+		case c >= 'A' && c <= 'F': d = u32(c - 'A' + 10)
+		case: return 0
+		}
+		v = (v << 4) | d
+	}
+	if len(t) == 6 do v = (v << 8) | 0xFF
+	return v
 }
 
 action_name :: proc(act: Action) -> string {
@@ -2136,6 +2245,7 @@ action_name :: proc(act: Action) -> string {
 	case Act_Upload:    return "upload"
 	case Act_Dialog:    return "dialog"
 	case Act_Rewind:    return "rewind"
+	case Act_Annotate:  return "annotate"
 	}
 	return "action"
 }
@@ -2198,7 +2308,7 @@ mock_exec_action :: proc(reg: ^Surface_Registry, surface_id: string, act: Action
 	case Act_Swipe, Act_Drag:
 		m.scroll_y += 120.0
 		return true, ""
-	case Act_Key, Act_Hover, Act_Select, Act_Scroll_To, Act_Menu, Act_Wait_Idle, Act_Goto, Act_Upload, Act_Dialog, Act_Rewind:
+	case Act_Key, Act_Hover, Act_Select, Act_Scroll_To, Act_Menu, Act_Wait_Idle, Act_Goto, Act_Upload, Act_Dialog, Act_Rewind, Act_Annotate:
 		return true, ""
 	}
 	return true, ""

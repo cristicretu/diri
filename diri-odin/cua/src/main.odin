@@ -141,6 +141,15 @@ main :: proc() {
 		}
 		fmt.eprintln("Usage: diri-cua render-confirm <light.png> <dark.png>")
 		os.exit(1)
+
+	case "render-annotations":
+		if len(args) >= 4 {
+			ok_l := cua_hal_overlay_render_annotations_png(strings.clone_to_cstring(args[2], context.temp_allocator), false)
+			ok_d := cua_hal_overlay_render_annotations_png(strings.clone_to_cstring(args[3], context.temp_allocator), true)
+			os.exit(ok_l && ok_d ? 0 : 1)
+		}
+		fmt.eprintln("Usage: diri-cua render-annotations <light.png> <dark.png>")
+		os.exit(1)
 	}
 
 	reg: Surface_Registry

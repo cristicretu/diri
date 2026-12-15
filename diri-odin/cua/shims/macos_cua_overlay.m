@@ -106,8 +106,10 @@ int32_t cua_hal_overlay_window_count(void) { return atomic_load(&g_window_count)
 @property (strong) CATextLayer  *pillText;
 @property (strong) CAShapeLayer *ripple;
 @property (strong) CAShapeLayer *outline;
+@property (strong) CAShapeLayer *outlineCorners;
 @property (strong) CALayer      *callout;
 @property (strong) CATextLayer  *calloutText;
+@property (strong) CALayer      *annotLayer; // persistent read-only spatial annotations (box, ring, arrow, callout)
 @property (strong) CuaRim       *rim;      // the light on the window's edge (nil without Metal)
 @property (assign) BOOL          leaving;  // fading out after the agent let go
 @property (assign) uint64_t      gen;
@@ -335,12 +337,20 @@ static void lane_build_layers(CuaLane *lane, CGFloat scale) {
     CALayer *canvas = [CALayer layer];
     canvas.anchorPoint = CGPointZero;
 
-    // Element outline: crisp highlight of the targeted control (1.75pt stroke + 8% tint fill), then fades.
+    // Element outline: crisp highlight of the targeted control + concentric L-corner brackets.
     CAShapeLayer *outline = [CAShapeLayer layer];
     outline.fillColor = NULL;
-    outline.lineWidth = 1.75;
+    outline.lineWidth = 1.5;
     outline.opacity = 0;
     [canvas addSublayer:outline];
+
+    CAShapeLayer *outlineCorners = [CAShapeLayer layer];
+    outlineCorners.fillColor = NULL;
+    outlineCorners.lineWidth = 2.25;
+    outlineCorners.lineCap = kCALineCapRound;
+    outlineCorners.lineJoin = kCALineJoinRound;
+    outlineCorners.opacity = 0;
+    [canvas addSublayer:outlineCorners];
 
     // Subtle action callout anchored just above the targeted control (only shown when motivated).
     CALayer *callout = [CALayer layer];
@@ -455,9 +465,14 @@ static void lane_build_layers(CuaLane *lane, CGFloat scale) {
     txt.truncationMode = kCATruncationEnd;
     [pill addSublayer:txt];
 
+    CALayer *annotLayer = [CALayer layer];
+    annotLayer.anchorPoint = CGPointZero;
+    [canvas addSublayer:annotLayer];
+
     [canvas addSublayer:cursor];
 
     lane.canvas = canvas;
+    lane.annotLayer = annotLayer;
     lane.trail = trail;
     lane.cursor = cursor;
     lane.pointer = ptr;
@@ -467,6 +482,7 @@ static void lane_build_layers(CuaLane *lane, CGFloat scale) {
     lane.pillText = txt;
     lane.ripple = ripple;
     lane.outline = outline;
+    lane.outlineCorners = outlineCorners;
     lane.callout = callout;
     lane.calloutText = calloutText;
 }
@@ -477,8 +493,9 @@ static void lane_set_style(CuaLane *lane, uint32_t rgba, const char *label) {
     lane.grab.fillColor = rgba_color(rgba, 1.0);
     lane.trail.strokeColor = rgba_color(rgba, 0.36);
     lane.ripple.strokeColor = rgba_color(rgba, 1.0);
-    lane.outline.strokeColor = rgba_color(rgba, 0.90);
-    lane.outline.fillColor = rgba_color(rgba, 0.08);
+    lane.outline.strokeColor = rgba_color(rgba, 0.86);
+    lane.outline.fillColor = rgba_color(rgba, 0.065);
+    lane.outlineCorners.strokeColor = rgba_color(rgba, 1.0);
     lane.pill.backgroundColor = rgba_color(rgba, 0.92);
     NSString *s = (label && label[0]) ? [NSString stringWithUTF8String:label] : nil;
     if (s.length > 0) {
@@ -646,6 +663,7 @@ static void lane_sync_target(uint32_t idx) {
         [CATransaction begin];
         [CATransaction setDisableActions:YES];
         lane.canvas.frame = lane.panel.contentView.layer.bounds;
+        lane.annotLayer.frame = lane.canvas.bounds;
         [CATransaction commit];
         [lane.rim layoutForSize:frame.size];
     }
@@ -767,6 +785,8 @@ static void lane_apply_morph(CuaLane *lane, int want_mode, double delay, bool re
     }
 }
 
+static CGPathRef create_corner_brackets_path(CGRect box, CGFloat r, CGFloat arm);
+
 static void lane_apply(CuaLane *lane, const CuaCursorOverlayEvent *ev, CGSize size, bool fresh, bool reduce_motion) {
     CGPoint dst = flip_pt(CGPointMake(ev->norm_x * size.width, ev->norm_y * size.height), size.height);
     int want_mode = (ev->kind == CUA_MOTION_FILL) ? 1 : ((ev->kind == CUA_MOTION_DRAG || ev->kind == CUA_MOTION_SWIPE) ? 2 : 0);
@@ -850,17 +870,27 @@ static void lane_apply(CuaLane *lane, const CuaCursorOverlayEvent *ev, CGSize si
         [lane.ripple addAnimation:g forKey:@"ripple"];
     }
 
+    [lane.outline removeAnimationForKey:@"outline"];
+    [lane.outlineCorners removeAnimationForKey:@"outlineCorners"];
+    [lane.callout removeAnimationForKey:@"calloutFade"];
     if (ev->target_w > 0.001f && ev->target_h > 0.001f) {
         CGRect r = flip_rect(CGRectMake(ev->target_x * size.width, ev->target_y * size.height,
                                         ev->target_w * size.width, ev->target_h * size.height), size.height);
-        CGRect box = CGRectInset(r, -2.5, -2.5);
-        CGPathRef rp = CGPathCreateWithRoundedRect(box, 5.5, 5.5, NULL);
+        CGRect box = CGRectInset(r, -3.0, -3.0);
+        CGFloat rad = fmax(5.5, fmin(9.0, fmin(box.size.width, box.size.height) * 0.24));
+        CGPathRef rp = CGPathCreateWithRoundedRect(box, rad, rad, NULL);
         lane.outline.path = rp;
         CGPathRelease(rp);
+        CGPathRef cp = create_corner_brackets_path(box, rad, 6.5);
+        lane.outlineCorners.path = cp;
+        CGPathRelease(cp);
+
+        // Snappy 420 ms fade (and instant snap on next step) so highlights keep up at 120 Hz.
         CABasicAnimation *fd = [CABasicAnimation animationWithKeyPath:@"opacity"];
-        fd.fromValue = @0.92; fd.toValue = @0; fd.duration = 0.85;
-        fd.timingFunction = [CAMediaTimingFunction functionWithName:kCAMediaTimingFunctionEaseIn];
+        fd.fromValue = @0.92; fd.toValue = @0; fd.duration = 0.42;
+        fd.timingFunction = [CAMediaTimingFunction functionWithName:kCAMediaTimingFunctionEaseOut];
         [lane.outline addAnimation:fd forKey:@"outline"];
+        [lane.outlineCorners addAnimation:fd forKey:@"outlineCorners"];
 
         if (ev->action_callout[0]) {
             NSString *cs = [NSString stringWithUTF8String:ev->action_callout];
@@ -869,21 +899,23 @@ static void lane_apply(CuaLane *lane, const CuaCursorOverlayEvent *ev, CGSize si
                 CGFloat cw = fmin(168.0, ceil([cs sizeWithAttributes:attrs].width) + 14.0);
                 CGFloat ch = 20.0;
                 CGFloat cx = fmax(6.0, fmin(size.width - cw - 6.0, box.origin.x));
-                CGFloat cy = CGRectGetMaxY(box) + 5.0; // above target in y-up space
-                if (cy + ch + 4.0 > size.height) cy = fmax(6.0, box.origin.y - ch - 5.0);
+                CGFloat cy = CGRectGetMaxY(box) + 6.0; // above target in y-up space
+                if (cy + ch + 4.0 > size.height) cy = fmax(6.0, box.origin.y - ch - 6.0);
                 lane.callout.frame = CGRectMake(cx, cy, cw, ch);
                 lane.calloutText.frame = CGRectMake(7.0, 2.5, cw - 14.0, 15.0);
                 lane.calloutText.string = cs;
                 lane.callout.hidden = NO;
                 CABasicAnimation *cfd = [CABasicAnimation animationWithKeyPath:@"opacity"];
-                cfd.fromValue = @0.96; cfd.toValue = @0; cfd.duration = 0.90;
-                cfd.timingFunction = [CAMediaTimingFunction functionWithName:kCAMediaTimingFunctionEaseIn];
+                cfd.fromValue = @0.95; cfd.toValue = @0; cfd.duration = 0.45;
+                cfd.timingFunction = [CAMediaTimingFunction functionWithName:kCAMediaTimingFunctionEaseOut];
                 [lane.callout addAnimation:cfd forKey:@"calloutFade"];
             }
         } else {
             lane.callout.hidden = YES;
         }
     } else {
+        lane.outline.opacity = 0;
+        lane.outlineCorners.opacity = 0;
         lane.callout.hidden = YES;
     }
     [CATransaction commit];
@@ -913,6 +945,7 @@ static void overlay_on_main(CuaCursorOverlayEvent ev) {
     [CATransaction begin];
     [CATransaction setDisableActions:YES];
     lane.canvas.frame = lane.panel.contentView.layer.bounds;
+    lane.annotLayer.frame = lane.canvas.bounds;
     lane_set_style(lane, ev.rgba, ev.agent_label);
     [CATransaction commit];
     lane.leaving = NO;
@@ -940,6 +973,17 @@ static void overlay_on_main(CuaCursorOverlayEvent ev) {
     }
 
     bool reduce = [[NSWorkspace sharedWorkspace] accessibilityDisplayShouldReduceMotion];
+    // Any real cursor action immediately retires lingering read-only annotations so nothing stale stays behind.
+    if (lane.annotLayer.sublayers.count > 0) {
+        NSArray<CALayer *> *stale = [lane.annotLayer.sublayers copy];
+        [CATransaction begin];
+        [CATransaction setAnimationDuration:0.12];
+        for (CALayer *s in stale) s.opacity = 0;
+        [CATransaction commit];
+        dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(0.14 * NSEC_PER_SEC)), dispatch_get_main_queue(), ^{
+            for (CALayer *s in stale) [s removeFromSuperlayer];
+        });
+    }
     lane_apply(lane, &ev, frame.size, fresh, reduce);
     [lane.rim actedAt:CGPointMake(ev.norm_x, ev.norm_y) reduceMotion:reduce];
     lane.gen += 1;
@@ -1262,6 +1306,904 @@ bool cua_hal_overlay_render_confirm_png(const char *path, bool dark) {
         CGContextRelease(c);
         return ok;
     }
+}
+
+// ── Design-Engineered Read-Only Spatial Annotations (box, ring, arrow, callout) ──
+
+static NSFont *annot_tabular_font(CGFloat size, NSFontWeight weight) {
+    NSFont *base = [NSFont systemFontOfSize:size weight:weight];
+    NSDictionary *feat = @{
+        NSFontFeatureTypeIdentifierKey: @(kNumberSpacingType),
+        NSFontFeatureSelectorIdentifierKey: @(kMonospacedNumbersSelector),
+    };
+    NSFontDescriptor *desc = [base.fontDescriptor fontDescriptorByAddingAttributes:@{
+        NSFontFeatureSettingsAttribute: @[feat],
+    }];
+    return [NSFont fontWithDescriptor:desc size:size] ?: base;
+}
+
+// Builds precision L-shaped architectural corner ticks concentric with `box` and corner radius `r`.
+static CGPathRef create_corner_brackets_path(CGRect box, CGFloat r, CGFloat arm) {
+    CGFloat minX = CGRectGetMinX(box), maxX = CGRectGetMaxX(box);
+    CGFloat minY = CGRectGetMinY(box), maxY = CGRectGetMaxY(box);
+    CGFloat rr = fmax(2.0, fmin(r, fmin(box.size.width, box.size.height) * 0.45));
+    CGFloat legX = fmax(2.0, fmin(arm, box.size.width * 0.28 - rr));
+    CGFloat legY = fmax(2.0, fmin(arm, box.size.height * 0.28 - rr));
+    if (legX < 1.5) legX = 1.5;
+    if (legY < 1.5) legY = 1.5;
+
+    CGMutablePathRef p = CGPathCreateMutable();
+    // Bottom-left (y-up)
+    CGPathMoveToPoint(p, NULL, minX, minY + rr + legY);
+    CGPathAddLineToPoint(p, NULL, minX, minY + rr);
+    CGPathAddArc(p, NULL, minX + rr, minY + rr, rr, M_PI, 1.5 * M_PI, false);
+    CGPathAddLineToPoint(p, NULL, minX + rr + legX, minY);
+    // Bottom-right
+    CGPathMoveToPoint(p, NULL, maxX - rr - legX, minY);
+    CGPathAddLineToPoint(p, NULL, maxX - rr, minY);
+    CGPathAddArc(p, NULL, maxX - rr, minY + rr, rr, 1.5 * M_PI, 0.0, false);
+    CGPathAddLineToPoint(p, NULL, maxX, minY + rr + legY);
+    // Top-right
+    CGPathMoveToPoint(p, NULL, maxX, maxY - rr - legY);
+    CGPathAddLineToPoint(p, NULL, maxX, maxY - rr);
+    CGPathAddArc(p, NULL, maxX - rr, maxY - rr, rr, 0.0, 0.5 * M_PI, false);
+    CGPathAddLineToPoint(p, NULL, maxX - rr - legX, maxY);
+    // Top-left
+    CGPathMoveToPoint(p, NULL, minX + rr + legX, maxY);
+    CGPathAddLineToPoint(p, NULL, minX + rr, maxY);
+    CGPathAddArc(p, NULL, minX + rr, maxY - rr, rr, 0.5 * M_PI, M_PI, false);
+    CGPathAddLineToPoint(p, NULL, minX, maxY - rr - legY);
+    return p;
+}
+
+// Builds a refined, design-engineered floating callout surface (y-up CoreAnimation coordinates).
+// Pure black/white optical hairlines, subtle elevation shadow, optional tabular step badge,
+// and clean 1-line title + optional 1-line muted detail — zero gradients, eyebrows, or emojis.
+static CALayer *build_callout_card_layer(
+    NSString *title,
+    NSString *detail,
+    int32_t step,
+    uint32_t accent,
+    bool dark,
+    CGFloat scale,
+    CGSize *out_size
+) {
+    bool hasDetail = detail.length > 0;
+    NSFont *titleFont = [NSFont systemFontOfSize:12.0 weight:NSFontWeightMedium];
+    NSFont *detailFont = [NSFont systemFontOfSize:10.75 weight:NSFontWeightRegular];
+    NSDictionary *tAttr = @{NSFontAttributeName: titleFont};
+    NSDictionary *dAttr = @{NSFontAttributeName: detailFont};
+
+    CGFloat tw = ceil([title sizeWithAttributes:tAttr].width);
+    CGFloat dw = hasDetail ? ceil([detail sizeWithAttributes:dAttr].width) : 0.0;
+    CGFloat textW = fmin(232.0, fmax(tw, dw));
+
+    CGFloat padL = step > 0 ? 8.0 : 10.0;
+    CGFloat padR = 11.0;
+    CGFloat leadW = step > 0 ? 17.0 : 6.0;
+    CGFloat leadGap = step > 0 ? 7.5 : 7.0;
+    CGFloat cardW = fmax(74.0, padL + leadW + leadGap + textW + padR);
+    CGFloat cardH = hasDetail ? 42.0 : 28.0;
+    CGFloat radius = hasDetail ? 9.5 : 8.5;
+
+    CALayer *card = [CALayer layer];
+    card.bounds = CGRectMake(0, 0, cardW, cardH);
+    card.anchorPoint = CGPointZero;
+    card.cornerRadius = radius;
+    card.cornerCurve = kCACornerCurveContinuous;
+    card.backgroundColor = dark ? rgba_color(0x18181BFF, 0.95) : rgba_color(0xFFFFFFFF, 0.97);
+    card.borderWidth = 0.75;
+    card.borderColor = dark ? rgba_color(0xFFFFFFFF, 0.14) : rgba_color(0x000000FF, 0.10);
+    card.shadowColor = CGColorGetConstantColor(kCGColorBlack);
+    card.shadowOpacity = dark ? 0.44f : 0.14f;
+    card.shadowRadius = dark ? 14.0 : 10.0;
+    card.shadowOffset = CGSizeMake(0, dark ? -4.0 : -3.0);
+
+    if (dark) {
+        CALayer *rim = [CALayer layer];
+        rim.frame = CGRectMake(radius * 0.7, cardH - 1.0, cardW - radius * 1.4, 0.75);
+        rim.backgroundColor = rgba_color(0xFFFFFFFF, 0.09);
+        [card addSublayer:rim];
+    }
+
+    if (step > 0) {
+        CGFloat badgeSz = 18.0;
+        CGFloat by = floor((cardH - badgeSz) * 0.5);
+        CALayer *badge = [CALayer layer];
+        badge.frame = CGRectMake(padL, by, badgeSz, badgeSz);
+        badge.cornerRadius = badgeSz * 0.5;
+        badge.backgroundColor = rgba_color(accent, 1.0);
+        [card addSublayer:badge];
+
+        CATextLayer *num = [CATextLayer layer];
+        NSString *ns = [NSString stringWithFormat:@"%d", step];
+        NSFont *nf = annot_tabular_font(10.5, NSFontWeightSemibold);
+        num.font = (__bridge CFTypeRef)nf;
+        num.fontSize = 10.5;
+        num.contentsScale = scale;
+        num.alignmentMode = kCAAlignmentCenter;
+        num.foregroundColor = CGColorGetConstantColor(kCGColorWhite);
+        num.string = ns;
+        num.frame = CGRectMake(0, 2.25, badgeSz, 13.5);
+        [badge addSublayer:num];
+    } else {
+        CGFloat dotSz = 6.0;
+        CGFloat dy = hasDetail ? (cardH - 13.5 - dotSz * 0.5) : floor((cardH - dotSz) * 0.5);
+        CALayer *dot = [CALayer layer];
+        dot.frame = CGRectMake(padL, dy, dotSz, dotSz);
+        dot.cornerRadius = dotSz * 0.5;
+        dot.backgroundColor = rgba_color(accent, 1.0);
+        [card addSublayer:dot];
+    }
+
+    CGFloat tx = padL + leadW + leadGap;
+    CATextLayer *tl = [CATextLayer layer];
+    tl.font = (__bridge CFTypeRef)titleFont;
+    tl.fontSize = 12.0;
+    tl.contentsScale = scale;
+    tl.foregroundColor = dark ? rgba_color(0xF4F4F6FF, 1.0) : rgba_color(0x111216FF, 1.0);
+    tl.truncationMode = kCATruncationEnd;
+    tl.string = title;
+    CGFloat ty = hasDetail ? (cardH - 22.0) : floor((cardH - 15.0) * 0.5) + 0.5;
+    tl.frame = CGRectMake(tx, ty, textW + 2.0, 15.5);
+    [card addSublayer:tl];
+
+    if (hasDetail) {
+        CATextLayer *dl = [CATextLayer layer];
+        dl.font = (__bridge CFTypeRef)detailFont;
+        dl.fontSize = 10.75;
+        dl.contentsScale = scale;
+        dl.foregroundColor = dark ? rgba_color(0x9A9CA6FF, 1.0) : rgba_color(0x63666FFF, 1.0);
+        dl.truncationMode = kCATruncationEnd;
+        dl.string = detail;
+        dl.frame = CGRectMake(tx, 6.5, textW + 2.0, 14.0);
+        [card addSublayer:dl];
+    }
+
+    if (out_size) *out_size = CGSizeMake(cardW, cardH);
+    return card;
+}
+
+static CALayer *build_annotation_layer(
+    const CuaAnnotationEvent *ev,
+    CGSize sz,
+    bool dark,
+    CGFloat scale,
+    bool animate,
+    bool reduce_motion
+) {
+    uint32_t accent = ev->rgba != 0 ? ev->rgba : (dark ? 0x4F8FFAFF : 0x2563EBFF);
+    CALayer *root = [CALayer layer];
+    root.anchorPoint = CGPointZero;
+    root.frame = CGRectMake(0, 0, sz.width, sz.height);
+
+    NSString *title = (ev->label[0]) ? [NSString stringWithUTF8String:ev->label] : @"";
+    NSString *detail = (ev->detail[0]) ? [NSString stringWithUTF8String:ev->detail] : @"";
+    CGColorRef contrastHalo = dark ? rgba_color(0x000000FF, 0.48) : rgba_color(0xFFFFFFFF, 0.78);
+    CAMediaTimingFunction *easeOut = [CAMediaTimingFunction functionWithControlPoints:0.20f :0.0f :0.0f :1.0f];
+    CAMediaTimingFunction *swiftOut = [CAMediaTimingFunction functionWithControlPoints:0.22f :1.0f :0.36f :1.0f];
+
+    bool hasBox = (ev->w > 0.002f && ev->h > 0.002f);
+    CGRect boxYUp = hasBox
+        ? flip_rect(CGRectMake(ev->x * sz.width, ev->y * sz.height, ev->w * sz.width, ev->h * sz.height), sz.height)
+        : CGRectZero;
+    CGPoint ptYUp = hasBox
+        ? CGPointMake(CGRectGetMidX(boxYUp), CGRectGetMidY(boxYUp))
+        : flip_pt(CGPointMake(ev->x * sz.width, ev->y * sz.height), sz.height);
+
+    CGRect anchorRect = hasBox ? boxYUp : CGRectMake(ptYUp.x - 14.0, ptYUp.y - 14.0, 28.0, 28.0);
+    bool calloutAtTail = false;
+    CGPoint tailPt = CGPointZero;
+    CGPoint tailAwayDir = CGPointMake(0, 1);
+
+    if (ev->kind == CUA_ANNOT_BOX) {
+        CGRect frame = hasBox ? CGRectInset(boxYUp, -3.5, -3.5) : CGRectMake(ptYUp.x - 24, ptYUp.y - 16, 48, 32);
+        CGFloat r = fmax(6.0, fmin(10.0, fmin(frame.size.width, frame.size.height) * 0.24));
+        CGPathRef bp = CGPathCreateWithRoundedRect(frame, r, r, NULL);
+
+        CAShapeLayer *halo = [CAShapeLayer layer];
+        halo.path = bp;
+        halo.fillColor = NULL;
+        halo.strokeColor = contrastHalo;
+        halo.lineWidth = 3.25;
+        [root addSublayer:halo];
+
+        CAShapeLayer *stroke = [CAShapeLayer layer];
+        stroke.path = bp;
+        stroke.fillColor = rgba_color(accent, dark ? 0.11 : 0.065);
+        stroke.strokeColor = rgba_color(accent, 0.88);
+        stroke.lineWidth = 1.5;
+        [root addSublayer:stroke];
+        CGPathRelease(bp);
+
+        CGPathRef corners = create_corner_brackets_path(frame, r, 7.5);
+        CAShapeLayer *ticks = [CAShapeLayer layer];
+        ticks.path = corners;
+        ticks.fillColor = NULL;
+        ticks.strokeColor = rgba_color(accent, 1.0);
+        ticks.lineWidth = 2.25;
+        ticks.lineCap = kCALineCapRound;
+        ticks.lineJoin = kCALineJoinRound;
+        [root addSublayer:ticks];
+        CGPathRelease(corners);
+
+        anchorRect = frame;
+
+        if (animate && !reduce_motion) {
+            CABasicAnimation *op = [CABasicAnimation animationWithKeyPath:@"opacity"];
+            op.fromValue = @0.0; op.toValue = @1.0; op.duration = 0.20; op.timingFunction = easeOut;
+            [root addAnimation:op forKey:@"annotBoxIn"];
+        }
+    } else if (ev->kind == CUA_ANNOT_RING) {
+        CGFloat rad = hasBox
+            ? fmax(16.0, fmin(42.0, hypot(boxYUp.size.width, boxYUp.size.height) * 0.42))
+            : 18.0;
+        CGRect innerR = CGRectMake(ptYUp.x - rad, ptYUp.y - rad, rad * 2.0, rad * 2.0);
+        CGRect outerR = CGRectInset(innerR, -5.0, -5.0);
+
+        CGPathRef opPath = CGPathCreateWithEllipseInRect(outerR, NULL);
+        CAShapeLayer *outerRing = [CAShapeLayer layer];
+        outerRing.path = opPath;
+        outerRing.fillColor = NULL;
+        outerRing.strokeColor = rgba_color(accent, dark ? 0.34 : 0.26);
+        outerRing.lineWidth = 1.0;
+        [root addSublayer:outerRing];
+        CGPathRelease(opPath);
+
+        CGPathRef ipPath = CGPathCreateWithEllipseInRect(innerR, NULL);
+        CAShapeLayer *halo = [CAShapeLayer layer];
+        halo.path = ipPath;
+        halo.fillColor = NULL;
+        halo.strokeColor = contrastHalo;
+        halo.lineWidth = 3.75;
+        [root addSublayer:halo];
+
+        CAShapeLayer *innerRing = [CAShapeLayer layer];
+        innerRing.path = ipPath;
+        innerRing.fillColor = rgba_color(accent, dark ? 0.08 : 0.045);
+        innerRing.strokeColor = rgba_color(accent, 0.96);
+        innerRing.lineWidth = 1.85;
+        [root addSublayer:innerRing];
+        CGPathRelease(ipPath);
+
+        anchorRect = outerR;
+
+        if (animate && !reduce_motion) {
+            CABasicAnimation *op = [CABasicAnimation animationWithKeyPath:@"opacity"];
+            op.fromValue = @0.0; op.toValue = @1.0; op.duration = 0.22; op.timingFunction = easeOut;
+            [root addAnimation:op forKey:@"annotRingIn"];
+        }
+    } else if (ev->kind == CUA_ANNOT_ARROW) {
+        CGPoint tip = ptYUp;
+        CGPoint start;
+        if (ev->has_from) {
+            start = flip_pt(CGPointMake(ev->from_x * sz.width, ev->from_y * sz.height), sz.height);
+        } else {
+            CGFloat dx = (tip.x > sz.width * 0.55) ? -72.0 : 72.0;
+            CGFloat dy = (tip.y > sz.height * 0.55) ? -48.0 : 48.0;
+            start = CGPointMake(fmax(24.0, fmin(sz.width - 24.0, tip.x + dx)),
+                                fmax(24.0, fmin(sz.height - 24.0, tip.y + dy)));
+        }
+
+        CGFloat rawDx = tip.x - start.x;
+        CGFloat rawDy = tip.y - start.y;
+        CGFloat rawLen = fmax(hypot(rawDx, rawDy), 1.0);
+        CGFloat trim = hasBox ? (fmin(boxYUp.size.width, boxYUp.size.height) * 0.42 + 6.0) : 7.0;
+        if (rawLen > trim + 16.0) {
+            tip.x -= (rawDx / rawLen) * trim;
+            tip.y -= (rawDy / rawLen) * trim;
+        }
+
+        CGFloat dx = tip.x - start.x, dy = tip.y - start.y;
+        CGFloat dist = fmax(hypot(dx, dy), 1.0);
+        CGFloat ux = dx / dist, uy = dy / dist;
+        CGFloat nx = -uy, ny = ux;
+        CGFloat bowSign = (ny >= -0.1) ? 1.0 : -1.0;
+        CGFloat bow = fmax(8.0, fmin(28.0, dist * 0.16)) * bowSign;
+        CGPoint ctrl = CGPointMake((start.x + tip.x) * 0.5 + nx * bow,
+                                   (start.y + tip.y) * 0.5 + ny * bow);
+
+        CGMutablePathRef shaft = CGPathCreateMutable();
+        CGPathMoveToPoint(shaft, NULL, start.x, start.y);
+        CGPathAddQuadCurveToPoint(shaft, NULL, ctrl.x, ctrl.y, tip.x, tip.y);
+
+        CGFloat tdx = tip.x - ctrl.x, tdy = tip.y - ctrl.y;
+        CGFloat tlen = fmax(hypot(tdx, tdy), 1e-4);
+        CGFloat tux = tdx / tlen, tuy = tdy / tlen;
+        CGFloat headLen = 9.0;
+        CGFloat ang = 0.50;
+        CGFloat ca = cos(ang), sa = sin(ang);
+        CGPoint wing1 = CGPointMake(tip.x - headLen * (tux * ca - tuy * sa),
+                                    tip.y - headLen * (tux * sa + tuy * ca));
+        CGPoint wing2 = CGPointMake(tip.x - headLen * (tux * ca + tuy * sa),
+                                    tip.y - headLen * (-tux * sa + tuy * ca));
+        CGMutablePathRef head = CGPathCreateMutable();
+        CGPathMoveToPoint(head, NULL, wing1.x, wing1.y);
+        CGPathAddLineToPoint(head, NULL, tip.x, tip.y);
+        CGPathAddLineToPoint(head, NULL, wing2.x, wing2.y);
+
+        CAShapeLayer *shaftHalo = [CAShapeLayer layer];
+        shaftHalo.path = shaft;
+        shaftHalo.fillColor = NULL;
+        shaftHalo.strokeColor = contrastHalo;
+        shaftHalo.lineWidth = 4.0;
+        shaftHalo.lineCap = kCALineCapRound;
+        [root addSublayer:shaftHalo];
+
+        CAShapeLayer *shaftLayer = [CAShapeLayer layer];
+        shaftLayer.path = shaft;
+        shaftLayer.fillColor = NULL;
+        shaftLayer.strokeColor = rgba_color(accent, 0.96);
+        shaftLayer.lineWidth = 2.0;
+        shaftLayer.lineCap = kCALineCapRound;
+        [root addSublayer:shaftLayer];
+
+        CAShapeLayer *headHalo = [CAShapeLayer layer];
+        headHalo.path = head;
+        headHalo.fillColor = NULL;
+        headHalo.strokeColor = contrastHalo;
+        headHalo.lineWidth = 4.0;
+        headHalo.lineCap = kCALineCapRound;
+        headHalo.lineJoin = kCALineJoinRound;
+        [root addSublayer:headHalo];
+
+        CAShapeLayer *headLayer = [CAShapeLayer layer];
+        headLayer.path = head;
+        headLayer.fillColor = NULL;
+        headLayer.strokeColor = rgba_color(accent, 1.0);
+        headLayer.lineWidth = 2.0;
+        headLayer.lineCap = kCALineCapRound;
+        headLayer.lineJoin = kCALineJoinRound;
+        [root addSublayer:headLayer];
+
+        CGPathRef tdot = CGPathCreateWithEllipseInRect(CGRectMake(start.x - 2.25, start.y - 2.25, 4.5, 4.5), NULL);
+        CAShapeLayer *tailDot = [CAShapeLayer layer];
+        tailDot.path = tdot;
+        tailDot.fillColor = rgba_color(accent, 1.0);
+        tailDot.strokeColor = contrastHalo;
+        tailDot.lineWidth = 1.25;
+        [root addSublayer:tailDot];
+        CGPathRelease(tdot);
+
+        CGPathRelease(shaft);
+        CGPathRelease(head);
+
+        calloutAtTail = true;
+        tailPt = start;
+        tailAwayDir = CGPointMake(-ux, -uy);
+
+        if (animate && !reduce_motion) {
+            CABasicAnimation *se = [CABasicAnimation animationWithKeyPath:@"strokeEnd"];
+            se.fromValue = @0.0; se.toValue = @1.0; se.duration = 0.24; se.timingFunction = swiftOut;
+            [shaftHalo addAnimation:se forKey:@"drawHalo"];
+            [shaftLayer addAnimation:se forKey:@"drawShaft"];
+            CABasicAnimation *ho = [CABasicAnimation animationWithKeyPath:@"opacity"];
+            ho.fromValue = @0.0; ho.toValue = @1.0; ho.beginTime = CACurrentMediaTime() + 0.12;
+            ho.duration = 0.14; ho.fillMode = kCAFillModeBackwards; ho.timingFunction = easeOut;
+            [headHalo addAnimation:ho forKey:@"headInH"];
+            [headLayer addAnimation:ho forKey:@"headIn"];
+        }
+    }
+
+    if (title.length > 0 || ev->kind == CUA_ANNOT_CALLOUT) {
+        NSString *effTitle = title.length > 0 ? title : @"Note";
+        CGSize cardSz = CGSizeZero;
+        CALayer *card = build_callout_card_layer(effTitle, detail, ev->step, accent, dark, scale, &cardSz);
+
+        CGFloat cx, cy;
+        if (calloutAtTail) {
+            if (fabs(tailAwayDir.x) >= fabs(tailAwayDir.y)) {
+                cx = (tailAwayDir.x < 0) ? (tailPt.x - cardSz.width - 5.0) : (tailPt.x + 5.0);
+                cy = tailPt.y - cardSz.height * 0.5;
+            } else {
+                cx = tailPt.x - cardSz.width * 0.5;
+                cy = (tailAwayDir.y > 0) ? (tailPt.y + 5.0) : (tailPt.y - cardSz.height - 5.0);
+            }
+        } else {
+            // Grid-aligned placement: snap flush-left on wide frames, center on compact controls.
+            if (anchorRect.size.width > cardSz.width * 1.15) {
+                cx = CGRectGetMinX(anchorRect);
+            } else {
+                cx = CGRectGetMidX(anchorRect) - cardSz.width * 0.5;
+            }
+            cy = CGRectGetMaxY(anchorRect) + 8.0;
+            if (cy + cardSz.height + 10.0 > sz.height) {
+                cy = CGRectGetMinY(anchorRect) - cardSz.height - 8.0;
+            }
+        }
+        cx = fmax(10.0, fmin(sz.width - cardSz.width - 10.0, cx));
+        cy = fmax(10.0, fmin(sz.height - cardSz.height - 10.0, cy));
+        card.position = CGPointMake(floor(cx), floor(cy));
+        [root addSublayer:card];
+
+        if (animate && !reduce_motion) {
+            CABasicAnimation *op = [CABasicAnimation animationWithKeyPath:@"opacity"];
+            op.fromValue = @0.0; op.toValue = @1.0; op.duration = 0.18; op.timingFunction = easeOut;
+            CABasicAnimation *ty = [CABasicAnimation animationWithKeyPath:@"position.y"];
+            ty.fromValue = @(floor(cy) - 4.0); ty.toValue = @(floor(cy)); ty.duration = 0.20; ty.timingFunction = swiftOut;
+            [card addAnimation:op forKey:@"cardOp"];
+            [card addAnimation:ty forKey:@"cardY"];
+        }
+    }
+
+    return root;
+}
+
+static void annotate_on_main(CuaAnnotationEvent ev) {
+    uint32_t idx = ev.agent_slot % CUA_LANES;
+    if (ev.kind == CUA_ANNOT_CLEAR) {
+        CuaLane *lane = g_lanes[idx];
+        if (!lane || !lane.annotLayer) return;
+        NSArray<CALayer *> *subs = [lane.annotLayer.sublayers copy];
+        [CATransaction begin];
+        [CATransaction setAnimationDuration:0.18];
+        for (CALayer *s in subs) s.opacity = 0;
+        [CATransaction commit];
+        dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(0.20 * NSEC_PER_SEC)), dispatch_get_main_queue(), ^{
+            for (CALayer *s in subs) [s removeFromSuperlayer];
+        });
+        return;
+    }
+
+    if (!ensure_accessory_app() || ev.window_id == 0) return;
+    CGRect frame = CGRectZero;
+    bool target_onscreen = false;
+    if (!target_window_state(ev.window_id, &frame, &target_onscreen)) return;
+    if (frame.size.width < 8 || frame.size.height < 8) return;
+
+    CuaLane *lane = g_lanes[idx];
+    if (!lane) {
+        lane = lane_create(frame, idx);
+        g_lanes[idx] = lane;
+    } else {
+        [lane.panel setFrame:cg_to_cocoa(frame) display:NO];
+    }
+
+    NSAppearanceName look = [NSApp.effectiveAppearance bestMatchFromAppearancesWithNames:@[NSAppearanceNameAqua, NSAppearanceNameDarkAqua]];
+    bool dark = [look isEqualToString:NSAppearanceNameDarkAqua];
+    CGFloat scale = lane.panel.backingScaleFactor > 0 ? lane.panel.backingScaleFactor : 2.0;
+    bool reduce = [[NSWorkspace sharedWorkspace] accessibilityDisplayShouldReduceMotion];
+
+    [CATransaction begin];
+    [CATransaction setDisableActions:YES];
+    lane.canvas.frame = lane.panel.contentView.layer.bounds;
+    lane.canvas.opacity = 1;
+    lane.annotLayer.frame = lane.canvas.bounds;
+    if (ev.clear_others) {
+        for (CALayer *s in [lane.annotLayer.sublayers copy]) [s removeFromSuperlayer];
+    } else if (lane.annotLayer.sublayers.count >= 8) {
+        [lane.annotLayer.sublayers.firstObject removeFromSuperlayer];
+    }
+    CALayer *item = build_annotation_layer(&ev, frame.size, dark, scale, true, reduce);
+    [lane.annotLayer addSublayer:item];
+    [CATransaction commit];
+
+    lane.leaving = NO;
+    lane.targetWid = ev.window_id;
+    lane.targetFrame = frame;
+    if (target_onscreen) {
+        [lane.panel orderWindow:NSWindowAbove relativeTo:(NSInteger)ev.window_id];
+        lane.shown = YES;
+    }
+    lane_start_tracking(lane, idx);
+    lane.gen += 1;
+    lane_schedule_hide(idx, lane.gen);
+
+    int32_t default_ttl = ev.step > 0 ? 3200 : 1800;
+    int32_t ttl = ev.duration_ms > 0 ? ev.duration_ms : default_ttl;
+    if (ttl < 300) ttl = 300;
+    if (ttl > 10000) ttl = 10000;
+    __weak CALayer *weakItem = item;
+    dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)ttl * NSEC_PER_MSEC), dispatch_get_main_queue(), ^{
+        CALayer *it = weakItem;
+        if (!it || !it.superlayer) return;
+        double fadeDur = reduce ? 0.08 : 0.24;
+        [CATransaction begin];
+        [CATransaction setAnimationDuration:fadeDur];
+        [CATransaction setAnimationTimingFunction:[CAMediaTimingFunction functionWithName:kCAMediaTimingFunctionEaseOut]];
+        it.opacity = 0;
+        [CATransaction commit];
+        dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)((fadeDur + 0.04) * NSEC_PER_SEC)), dispatch_get_main_queue(), ^{
+            [it removeFromSuperlayer];
+        });
+    });
+}
+
+void cua_hal_overlay_annotate(const CuaAnnotationEvent *ev) {
+    if (!ev || !atomic_load(&g_loop_running)) return;
+    CuaAnnotationEvent copy = *ev;
+    dispatch_async(dispatch_get_main_queue(), ^{
+        @autoreleasepool { annotate_on_main(copy); }
+    });
+}
+
+static void draw_settings_showcase_window(CGContextRef c, CGSize sz, bool dark) {
+    CGColorRef winBg   = dark ? rgba_color(0x1C1C1EFF, 1.0) : rgba_color(0xFBFBFBFF, 1.0);
+    CGColorRef sideBg  = dark ? rgba_color(0x232327FF, 1.0) : rgba_color(0xF3F3F6FF, 1.0);
+    CGColorRef sep     = dark ? rgba_color(0xFFFFFFFF, 0.10) : rgba_color(0x000000FF, 0.09);
+    CGColorRef cardBg  = dark ? rgba_color(0x26262BFF, 1.0) : rgba_color(0xFFFFFFFF, 1.0);
+    CGColorRef ctrlBg  = dark ? rgba_color(0x323238FF, 1.0) : rgba_color(0xF5F5F7FF, 1.0);
+    NSColor *fgPrimary = dark
+        ? [NSColor colorWithSRGBRed:0.95 green:0.95 blue:0.97 alpha:1.0]
+        : [NSColor colorWithSRGBRed:0.09 green:0.10 blue:0.13 alpha:1.0];
+    NSColor *fgMuted = dark
+        ? [NSColor colorWithSRGBRed:0.60 green:0.61 blue:0.66 alpha:1.0]
+        : [NSColor colorWithSRGBRed:0.43 green:0.45 blue:0.50 alpha:1.0];
+
+    CGContextSetFillColorWithColor(c, winBg);
+    CGContextFillRect(c, CGRectMake(0, 0, sz.width, sz.height));
+
+    CGFloat sideW = 186.0;
+    CGContextSetFillColorWithColor(c, sideBg);
+    CGContextFillRect(c, CGRectMake(0, 0, sideW, sz.height));
+    CGContextSetFillColorWithColor(c, sep);
+    CGContextFillRect(c, CGRectMake(sideW, 0, 1.0, sz.height));
+
+    uint32_t lights[3] = {0xFF5F57FF, 0xFEBC2EFF, 0x28C840FF};
+    for (int i = 0; i < 3; i++) {
+        CGContextSetFillColorWithColor(c, rgba_color(lights[i], 1.0));
+        CGContextFillEllipseInRect(c, CGRectMake(18 + i * 20, 18, 12, 12));
+    }
+
+    NSGraphicsContext *prevGC = [NSGraphicsContext currentContext];
+    NSGraphicsContext *ngc = [NSGraphicsContext graphicsContextWithCGContext:c flipped:YES];
+    [NSGraphicsContext setCurrentContext:ngc];
+
+    NSArray<NSString *> *nav = @[@"General", @"Computer use", @"Models", @"Shortcuts", @"Privacy"];
+    for (NSUInteger i = 0; i < nav.count; i++) {
+        CGFloat ny = 60.0 + i * 32.0;
+        if (i == 1) {
+            CGPathRef sel = CGPathCreateWithRoundedRect(CGRectMake(12, ny - 4, sideW - 24, 28), 7, 7, NULL);
+            CGContextSetFillColorWithColor(c, dark ? rgba_color(0xFFFFFFFF, 0.10) : rgba_color(0x000000FF, 0.065));
+            CGContextAddPath(c, sel);
+            CGContextFillPath(c);
+            CGPathRelease(sel);
+        }
+        NSDictionary *a = @{
+            NSFontAttributeName: [NSFont systemFontOfSize:13.0 weight:(i == 1 ? NSFontWeightMedium : NSFontWeightRegular)],
+            NSForegroundColorAttributeName: (i == 1 ? fgPrimary : fgMuted),
+        };
+        [nav[i] drawAtPoint:NSMakePoint(24, ny + 2) withAttributes:a];
+    }
+
+    CGFloat mx = sideW + 32.0;
+    CGFloat mw = sz.width - mx - 32.0;
+    [@"Computer use" drawAtPoint:NSMakePoint(mx, 26) withAttributes:@{
+        NSFontAttributeName: [NSFont systemFontOfSize:19.0 weight:NSFontWeightSemibold],
+        NSForegroundColorAttributeName: fgPrimary,
+    }];
+    [@"Control desktop windows and mirrored devices locally." drawAtPoint:NSMakePoint(mx, 52) withAttributes:@{
+        NSFontAttributeName: [NSFont systemFontOfSize:12.5 weight:NSFontWeightRegular],
+        NSForegroundColorAttributeName: fgMuted,
+    }];
+
+    CGRect grp = CGRectMake(mx, 134, mw, 214);
+    CGPathRef gp = CGPathCreateWithRoundedRect(grp, 10, 10, NULL);
+    CGContextSetFillColorWithColor(c, cardBg);
+    CGContextAddPath(c, gp);
+    CGContextFillPath(c);
+    CGContextSetStrokeColorWithColor(c, sep);
+    CGContextSetLineWidth(c, 1.0);
+    CGContextAddPath(c, gp);
+    CGContextStrokePath(c);
+    CGPathRelease(gp);
+
+    [@"Reflex sidecar" drawAtPoint:NSMakePoint(mx + 16, 152) withAttributes:@{
+        NSFontAttributeName: [NSFont systemFontOfSize:13.0 weight:NSFontWeightMedium],
+        NSForegroundColorAttributeName: fgPrimary,
+    }];
+    [@"Local Apple Neural Engine grounding and Metal motion detection" drawAtPoint:NSMakePoint(mx + 16, 172) withAttributes:@{
+        NSFontAttributeName: [NSFont systemFontOfSize:11.5 weight:NSFontWeightRegular],
+        NSForegroundColorAttributeName: fgMuted,
+    }];
+    CGRect tog = CGRectMake(CGRectGetMaxX(grp) - 56, 158, 40, 22);
+    CGPathRef tp = CGPathCreateWithRoundedRect(tog, 11, 11, NULL);
+    CGContextSetFillColorWithColor(c, rgba_color(0x34C759FF, 1.0));
+    CGContextAddPath(c, tp);
+    CGContextFillPath(c);
+    CGPathRelease(tp);
+    CGContextSetFillColorWithColor(c, CGColorGetConstantColor(kCGColorWhite));
+    CGContextFillEllipseInRect(c, CGRectMake(CGRectGetMaxX(tog) - 20, tog.origin.y + 2, 18, 18));
+
+    CGContextSetFillColorWithColor(c, sep);
+    CGContextFillRect(c, CGRectMake(mx + 16, 206, mw - 32, 1));
+
+    [@"Model pack" drawAtPoint:NSMakePoint(mx + 16, 224) withAttributes:@{
+        NSFontAttributeName: [NSFont systemFontOfSize:13.0 weight:NSFontWeightMedium],
+        NSForegroundColorAttributeName: fgPrimary,
+    }];
+    [@"Quantized weights stored locally under ~/.diri-odin" drawAtPoint:NSMakePoint(mx + 16, 244) withAttributes:@{
+        NSFontAttributeName: [NSFont systemFontOfSize:11.5 weight:NSFontWeightRegular],
+        NSForegroundColorAttributeName: fgMuted,
+    }];
+    CGRect dd = CGRectMake(CGRectGetMaxX(grp) - 166, 226, 150, 28);
+    CGPathRef dp = CGPathCreateWithRoundedRect(dd, 6.5, 6.5, NULL);
+    CGContextSetFillColorWithColor(c, ctrlBg);
+    CGContextAddPath(c, dp);
+    CGContextFillPath(c);
+    CGContextSetStrokeColorWithColor(c, sep);
+    CGContextSetLineWidth(c, 1.0);
+    CGContextAddPath(c, dp);
+    CGContextStrokePath(c);
+    CGPathRelease(dp);
+    [@"W8A16 (INT8 + 1-pass)" drawAtPoint:NSMakePoint(dd.origin.x + 10, dd.origin.y + 6.5) withAttributes:@{
+        NSFontAttributeName: [NSFont systemFontOfSize:11.5 weight:NSFontWeightMedium],
+        NSForegroundColorAttributeName: fgPrimary,
+    }];
+
+    CGContextSetFillColorWithColor(c, sep);
+    CGContextFillRect(c, CGRectMake(mx + 16, 278, mw - 32, 1));
+
+    [@"Yield on physical input" drawAtPoint:NSMakePoint(mx + 16, 296) withAttributes:@{
+        NSFontAttributeName: [NSFont systemFontOfSize:13.0 weight:NSFontWeightMedium],
+        NSForegroundColorAttributeName: fgPrimary,
+    }];
+    [@"Pause immediately if you click, press Escape, or take over the window" drawAtPoint:NSMakePoint(mx + 16, 316) withAttributes:@{
+        NSFontAttributeName: [NSFont systemFontOfSize:11.5 weight:NSFontWeightRegular],
+        NSForegroundColorAttributeName: fgMuted,
+    }];
+    CGRect tog2 = CGRectMake(CGRectGetMaxX(grp) - 56, 302, 40, 22);
+    CGPathRef tp2 = CGPathCreateWithRoundedRect(tog2, 11, 11, NULL);
+    CGContextSetFillColorWithColor(c, rgba_color(0x34C759FF, 1.0));
+    CGContextAddPath(c, tp2);
+    CGContextFillPath(c);
+    CGPathRelease(tp2);
+    CGContextSetFillColorWithColor(c, CGColorGetConstantColor(kCGColorWhite));
+    CGContextFillEllipseInRect(c, CGRectMake(CGRectGetMaxX(tog2) - 20, tog2.origin.y + 2, 18, 18));
+
+    CGRect applyBtn = CGRectMake(CGRectGetMaxX(grp) - 118, 412, 118, 32);
+    CGPathRef abp = CGPathCreateWithRoundedRect(applyBtn, 7.5, 7.5, NULL);
+    CGContextSetFillColorWithColor(c, dark ? rgba_color(0x2F2F36FF, 1.0) : rgba_color(0x18181BFF, 1.0));
+    CGContextAddPath(c, abp);
+    CGContextFillPath(c);
+    CGPathRelease(abp);
+    [@"Apply changes" drawAtPoint:NSMakePoint(applyBtn.origin.x + 17, applyBtn.origin.y + 8) withAttributes:@{
+        NSFontAttributeName: [NSFont systemFontOfSize:12.5 weight:NSFontWeightMedium],
+        NSForegroundColorAttributeName: [NSColor whiteColor],
+    }];
+
+    [NSGraphicsContext setCurrentContext:prevGC];
+}
+
+bool cua_hal_overlay_render_annotations_png(const char *path, bool dark) {
+    if (!path || !path[0]) return false;
+    @autoreleasepool {
+        const CGFloat scale = 2.0;
+        const CGSize sz = CGSizeMake(760, 480);
+        CGColorSpaceRef cs = CGColorSpaceCreateWithName(kCGColorSpaceSRGB);
+        CGContextRef c = CGBitmapContextCreate(NULL, (size_t)(sz.width * scale), (size_t)(sz.height * scale), 8, 0, cs,
+                                               (CGBitmapInfo)kCGImageAlphaPremultipliedLast);
+        CGColorSpaceRelease(cs);
+        if (!c) return false;
+        CGContextScaleCTM(c, scale, scale);
+
+        CGContextSaveGState(c);
+        CGContextTranslateCTM(c, 0, sz.height);
+        CGContextScaleCTM(c, 1, -1);
+        draw_settings_showcase_window(c, sz, dark);
+        CGContextRestoreGState(c);
+
+        uint32_t accent = dark ? 0x4F8FFAFF : 0x2563EBFF;
+
+        CuaAnnotationEvent a1;
+        memset(&a1, 0, sizeof(a1));
+        a1.kind = CUA_ANNOT_BOX;
+        a1.rgba = accent;
+        a1.step = 1;
+        a1.x = 228.0f / sz.width;
+        a1.y = 142.0f / sz.height;
+        a1.w = 490.0f / sz.width;
+        a1.h = 56.0f  / sz.height;
+        strlcpy(a1.label, "Turn on Reflex sidecar", sizeof(a1.label));
+        strlcpy(a1.detail, "Enables 6 ms local Apple Silicon grounding", sizeof(a1.detail));
+
+        CuaAnnotationEvent a2;
+        memset(&a2, 0, sizeof(a2));
+        a2.kind = CUA_ANNOT_ARROW;
+        a2.rgba = accent;
+        a2.step = 2;
+        a2.x = 562.0f / sz.width;
+        a2.y = 226.0f / sz.height;
+        a2.w = 150.0f / sz.width;
+        a2.h = 28.0f  / sz.height;
+        a2.has_from = true;
+        a2.from_x = 468.0f / sz.width;
+        a2.from_y = 418.0f / sz.height;
+        strlcpy(a2.label, "Choose W8A16 model pack", sizeof(a2.label));
+        strlcpy(a2.detail, "Includes 1-pass 32-target batch encoder", sizeof(a2.detail));
+
+        CuaAnnotationEvent a3;
+        memset(&a3, 0, sizeof(a3));
+        a3.kind = CUA_ANNOT_RING;
+        a3.rgba = accent;
+        a3.step = 3;
+        a3.x = 692.0f / sz.width;
+        a3.y = 313.0f / sz.height;
+        strlcpy(a3.label, "Yield on input", sizeof(a3.label));
+
+        [CATransaction begin];
+        [CATransaction setDisableActions:YES];
+        CALayer *host = [CALayer layer];
+        host.anchorPoint = CGPointZero;
+        host.frame = CGRectMake(0, 0, sz.width, sz.height);
+        [host addSublayer:build_annotation_layer(&a1, sz, dark, scale, false, true)];
+        [host addSublayer:build_annotation_layer(&a2, sz, dark, scale, false, true)];
+        [host addSublayer:build_annotation_layer(&a3, sz, dark, scale, false, true)];
+        [host renderInContext:c];
+        [CATransaction commit];
+
+        bool ok = false;
+        save_png(c, path, &ok);
+        CGContextRelease(c);
+        return ok;
+    }
+}
+
+// ── Target-Window Physical Human-Takeover / Yield Monitor ────────────────────
+
+static atomic_uint_fast32_t g_yield_target_wid = 0;
+static atomic_int_fast32_t  g_yield_target_pid = 0;
+static atomic_uint_fast64_t g_yield_epoch      = 0;
+static atomic_int           g_yield_reason     = CUA_YIELD_NONE;
+static id                   g_yield_mouse_mon  = nil;
+static id                   g_yield_key_mon    = nil;
+static float                g_yield_acc_dx     = 0.0f;
+static float                g_yield_acc_dy     = 0.0f;
+static double               g_yield_win_start  = 0.0;
+
+bool cua_hal_yield_eval_motion(float dx, float dy, float *acc_dx, float *acc_dy, double *win_start, double now_sec) {
+    if (!acc_dx || !acc_dy || !win_start) return false;
+    if (*win_start <= 0.0 || (now_sec - *win_start) > 0.25) {
+        *win_start = now_sec;
+        *acc_dx = 0.0f;
+        *acc_dy = 0.0f;
+    }
+    *acc_dx += dx;
+    *acc_dy += dy;
+    float d2 = (*acc_dx) * (*acc_dx) + (*acc_dy) * (*acc_dy);
+    if (d2 >= 196.0f) { // 14.0 pt deliberate displacement threshold (filters desk vibration/jitter)
+        *acc_dx = 0.0f;
+        *acc_dy = 0.0f;
+        *win_start = now_sec;
+        return true;
+    }
+    return false;
+}
+
+static bool event_is_synthetic(NSEvent *ev) {
+    CGEventRef cg = ev.CGEvent;
+    if (!cg) return false;
+    if (CGEventGetIntegerValueField(cg, kCGEventSourceUserData) == CUA_SYNTHETIC_EVENT_TAG) return true;
+    int64_t src_pid = CGEventGetIntegerValueField(cg, kCGEventSourceUnixProcessID);
+    if (src_pid != 0 && src_pid == (int64_t)getpid()) return true;
+    return false;
+}
+
+static bool is_our_overlay_window(uint32_t wid) {
+    if (wid == 0) return false;
+    for (int i = 0; i < CUA_LANES; i++) {
+        if (g_lanes[i] && g_lanes[i].panel && (uint32_t)g_lanes[i].panel.windowNumber == wid) return true;
+    }
+    return false;
+}
+
+static uint32_t topmost_window_at_cg_point(CGPoint cg_pt) {
+    CFArrayRef list = CGWindowListCopyWindowInfo(
+        kCGWindowListOptionOnScreenOnly | kCGWindowListExcludeDesktopElements,
+        kCGNullWindowID
+    );
+    if (!list) return 0;
+    uint32_t hit = 0;
+    CFIndex n = CFArrayGetCount(list);
+    for (CFIndex i = 0; i < n; i++) {
+        NSDictionary *info = (__bridge NSDictionary *)CFArrayGetValueAtIndex(list, i);
+        if ([info[(id)kCGWindowLayer] intValue] != 0) continue;
+        uint32_t wid = [info[(id)kCGWindowNumber] unsignedIntValue];
+        if (wid == 0 || is_our_overlay_window(wid)) continue;
+        CGRect b = CGRectZero;
+        NSDictionary *bd = info[(id)kCGWindowBounds];
+        if (bd && CGRectMakeWithDictionaryRepresentation((__bridge CFDictionaryRef)bd, &b)) {
+            if (CGRectContainsPoint(b, cg_pt)) {
+                hit = wid;
+                break;
+            }
+        }
+    }
+    CFRelease(list);
+    return hit;
+}
+
+static void yield_trigger(int reason) {
+    atomic_store(&g_yield_reason, reason);
+    atomic_fetch_add(&g_yield_epoch, 1);
+    g_yield_acc_dx = 0.0f;
+    g_yield_acc_dy = 0.0f;
+    g_yield_win_start = 0.0;
+}
+
+static void yield_install_monitors_on_main(void) {
+    if (g_yield_mouse_mon || g_yield_key_mon) return;
+    if (!ensure_accessory_app()) return;
+
+    NSEventMask mouseMask =
+        NSEventMaskLeftMouseDown | NSEventMaskRightMouseDown | NSEventMaskOtherMouseDown |
+        NSEventMaskLeftMouseDragged | NSEventMaskRightMouseDragged |
+        NSEventMaskMouseMoved | NSEventMaskScrollWheel;
+
+    g_yield_mouse_mon = [NSEvent addGlobalMonitorForEventsMatchingMask:mouseMask handler:^(NSEvent *ev) {
+        uint32_t twid = (uint32_t)atomic_load(&g_yield_target_wid);
+        if (twid == 0) return;
+        if (event_is_synthetic(ev)) {
+            g_yield_acc_dx = 0.0f;
+            g_yield_acc_dy = 0.0f;
+            return;
+        }
+        CGEventRef cg = ev.CGEvent;
+        if (!cg) return;
+        CGPoint pt = CGEventGetLocation(cg);
+        if (topmost_window_at_cg_point(pt) != twid) {
+            g_yield_acc_dx = 0.0f;
+            g_yield_acc_dy = 0.0f;
+            return;
+        }
+        NSEventType t = ev.type;
+        if (t == NSEventTypeLeftMouseDown || t == NSEventTypeRightMouseDown ||
+            t == NSEventTypeOtherMouseDown || t == NSEventTypeScrollWheel) {
+            yield_trigger(CUA_YIELD_TARGET_CLICK);
+            return;
+        }
+        if (cua_hal_yield_eval_motion((float)ev.deltaX, (float)ev.deltaY,
+                                      &g_yield_acc_dx, &g_yield_acc_dy,
+                                      &g_yield_win_start, CACurrentMediaTime())) {
+            yield_trigger(CUA_YIELD_TARGET_MOVE);
+        }
+    }];
+
+    g_yield_key_mon = [NSEvent addGlobalMonitorForEventsMatchingMask:NSEventMaskKeyDown handler:^(NSEvent *ev) {
+        uint32_t twid = (uint32_t)atomic_load(&g_yield_target_wid);
+        if (twid == 0) return;
+        if (event_is_synthetic(ev)) return;
+        if (ev.keyCode == 53) {
+            yield_trigger(CUA_YIELD_ESCAPE);
+            return;
+        }
+        int32_t tpid = (int32_t)atomic_load(&g_yield_target_pid);
+        if (tpid > 0 && cua_hal_frontmost_pid() == tpid) {
+            yield_trigger(CUA_YIELD_TARGET_KEY);
+        }
+    }];
+}
+
+uint64_t cua_hal_yield_monitor_arm(uint32_t target_wid, int32_t target_pid) {
+    if (getenv("DIRI_CUA_NO_YIELD")) return 0;
+    if (target_wid == 0 || !atomic_load(&g_loop_running)) return 0;
+    atomic_store(&g_yield_reason, CUA_YIELD_NONE);
+    atomic_store(&g_yield_target_pid, target_pid);
+    atomic_store(&g_yield_target_wid, target_wid);
+    uint64_t ep = atomic_load(&g_yield_epoch);
+    dispatch_async(dispatch_get_main_queue(), ^{
+        @autoreleasepool {
+            g_yield_acc_dx = 0.0f;
+            g_yield_acc_dy = 0.0f;
+            g_yield_win_start = 0.0;
+            yield_install_monitors_on_main();
+        }
+    });
+    return ep;
+}
+
+void cua_hal_yield_monitor_disarm(void) {
+    atomic_store(&g_yield_target_wid, 0);
+    atomic_store(&g_yield_target_pid, 0);
+}
+
+int32_t cua_hal_yield_monitor_check(uint64_t start_epoch) {
+    if (atomic_load(&g_yield_target_wid) == 0) return CUA_YIELD_NONE;
+    uint64_t cur = atomic_load(&g_yield_epoch);
+    if (cur > start_epoch) {
+        return atomic_load(&g_yield_reason);
+    }
+    return CUA_YIELD_NONE;
 }
 
 static void run_on_main_sync(dispatch_block_t b) {

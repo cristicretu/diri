@@ -321,7 +321,46 @@ int32_t cua_hal_overlay_confirm_pill(
     const char *action_label,
     int32_t timeout_ms
 );
+#define CUA_SYNTHETIC_EVENT_TAG ((int64_t)0x4449524943554131LL) // "DIRICUA1"
+
+enum {
+    CUA_ANNOT_BOX     = 0,
+    CUA_ANNOT_RING    = 1,
+    CUA_ANNOT_ARROW   = 2,
+    CUA_ANNOT_CALLOUT = 3,
+    CUA_ANNOT_CLEAR   = 4,
+};
+
+typedef struct {
+    uint32_t agent_slot;
+    uint32_t window_id;
+    int32_t  kind;             // CUA_ANNOT_*
+    uint32_t rgba;             // 0xRRGGBBAA accent (0 => default Diri accent)
+    int32_t  step;             // 0 => dot indicator, >0 => tabular-nums step badge (1, 2, 3...)
+    int32_t  duration_ms;      // auto-fade TTL (default 4000, max 15000)
+    float    x, y, w, h;       // normalized 0..1 target box or center (for ring/arrow tip/callout)
+    float    from_x, from_y;   // normalized 0..1 optional arrow origin
+    bool     has_from;
+    bool     clear_others;     // true => replace existing annotations on this lane
+    char     label[96];        // concise primary callout title (sentence case, no emojis/eyebrows)
+    char     detail[128];      // optional single-line secondary clarification
+} CuaAnnotationEvent;
+
+enum {
+    CUA_YIELD_NONE         = 0,
+    CUA_YIELD_ESCAPE       = 1,
+    CUA_YIELD_TARGET_CLICK = 2,
+    CUA_YIELD_TARGET_MOVE  = 3,
+    CUA_YIELD_TARGET_KEY   = 4,
+};
+
 bool    cua_hal_overlay_render_confirm_png(const char *path, bool dark);
+void    cua_hal_overlay_annotate(const CuaAnnotationEvent *ev);
+bool    cua_hal_overlay_render_annotations_png(const char *path, bool dark);
+uint64_t cua_hal_yield_monitor_arm(uint32_t target_wid, int32_t target_pid);
+void    cua_hal_yield_monitor_disarm(void);
+int32_t cua_hal_yield_monitor_check(uint64_t start_epoch);
+bool    cua_hal_yield_eval_motion(float dx, float dy, float *acc_dx, float *acc_dy, double *win_start, double now_sec);
 int32_t cua_hal_overlay_window_count(void);     // any thread; live lane windows
 int32_t cua_hal_overlay_describe_lane(uint32_t slot, char *out, int32_t cap);
 bool    cua_hal_overlay_render_png(const char *path, bool dark, int32_t lanes, const uint32_t *rgba, const char *const *labels);
