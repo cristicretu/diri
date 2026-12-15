@@ -94,6 +94,7 @@ Search_State :: struct {
 	resume_cwd:       string,
 	resume_gpath:     string,
 	resume_gname:     string,
+	resume_model:     string,
 }
 
 g_search: Search_State
@@ -375,7 +376,7 @@ search_sid_in_diri :: proc(app: ^App_State, sid: string) -> bool {
 	if len(sid) == 0 do return false
 	rs := fmt.tprintf("rs-%s", search_safe_id(sid))
 	for &th in app.client.state.threads {
-		if th.claude_sid == sid || th.codex_sid == sid || th.gemini_sid == sid || th.id == rs do return true
+		if th.claude_sid == sid || th.codex_sid == sid || th.gemini_sid == sid || th.acp_sid == sid || th.id == rs do return true
 	}
 	for i in 0 ..< app.agent_count {
 		a := &app.agents[i]
@@ -602,7 +603,7 @@ draw_search_cmd_row :: proc(dl: ^Draw_List, e: Cmd_Entry, ir: Rect, sel: bool, t
 	} else {
 		if e.search_idx < 0 || e.search_idx >= g_search.older_shown do return
 		h = &g_search.results.older[e.search_idx]
-		lid: i32 = search_source_is_claude(h.source) ? 0 : (h.source == SRC_GEMINI_HISTORY ? 3 : 1)
+		lid: i32 = search_source_is_claude(h.source) ? 0 : (h.source == SRC_GEMINI_HISTORY ? 3 : (h.source == SRC_OPENCODE ? 4 : 1))
 		draw_agent_logo(dl, lid, ir.x + 16, ir.y + 16, 12.5, agent_logo_tint(lid, th))
 	}
 	age_buf: [16]u8
@@ -695,7 +696,7 @@ search_find_pending_agent :: proc(app: ^App_State) -> int {
 	if ai := search_agent_index_by_id(app, tid); ai >= 0 do return ai
 	if len(sid) > 0 {
 		for &th in app.client.state.threads {
-			if th.claude_sid == sid || th.codex_sid == sid || th.gemini_sid == sid {
+			if th.claude_sid == sid || th.codex_sid == sid || th.gemini_sid == sid || th.acp_sid == sid {
 				return search_agent_index_by_id(app, th.id)
 			}
 		}
@@ -737,10 +738,18 @@ search_bg_resume_work :: proc "c" (_: rawptr) {
 	h := &g_search.resume_hit
 	cwd := hit_cwd(h)
 	if h.resumable {
-		msgs, tcwd := transcript_read_conversation(hit_path(h), h.source)
-		g_search.resume_msgs = msgs
-		if len(cwd) == 0 && len(tcwd) > 0 do cwd = strings.clone(tcwd, context.temp_allocator)
-		delete(tcwd)
+		if h.source == SRC_OPENCODE {
+			msgs, tcwd, tmod := opencode_read_conversation(hit_path(h), hit_key(h))
+			g_search.resume_msgs = msgs
+			if len(cwd) == 0 && len(tcwd) > 0 do cwd = strings.clone(tcwd, context.temp_allocator)
+			delete(tcwd)
+			g_search.resume_model = tmod
+		} else {
+			msgs, tcwd := transcript_read_conversation(hit_path(h), h.source, sid = hit_key(h))
+			g_search.resume_msgs = msgs
+			if len(cwd) == 0 && len(tcwd) > 0 do cwd = strings.clone(tcwd, context.temp_allocator)
+			delete(tcwd)
+		}
 	} else {
 		g_search.resume_msgs = search_db_session_prompts(g_search.reader, hit_key(h))
 	}
@@ -763,11 +772,14 @@ search_bg_resume_done :: proc "c" (_: rawptr) {
 	if h.source == SRC_GEMINI_HISTORY { // agy resumes by conversation id while its transcript exists
 		provider = "gemini"
 		if h.path_len > 0 do sid = hit_key(h)
+	} else if h.source == SRC_OPENCODE {
+		provider = "opencode"
+		if h.path_len > 0 do sid = hit_key(h)
 	}
 	title := hit_title(h)
 	tid := string(g_search.pending_open_tid[:g_search.pending_open_len])
 	if len(tid) > 0 {
-		_ = daemon_client_resume_session(&g_app.client, tid, provider, sid, title, g_search.resume_cwd, g_search.resume_gname, g_search.resume_gpath, g_search.resume_msgs[:])
+		_ = daemon_client_resume_session(&g_app.client, tid, provider, sid, title, g_search.resume_cwd, g_search.resume_gname, g_search.resume_gpath, g_search.resume_msgs[:], g_search.resume_model)
 		g_search.pending_open_until = g_app.elapsed_sec + 10.0
 	}
 	for m in g_search.resume_msgs do delete(m.text)
@@ -776,14 +788,15 @@ search_bg_resume_done :: proc "c" (_: rawptr) {
 	delete(g_search.resume_cwd)
 	delete(g_search.resume_gpath)
 	delete(g_search.resume_gname)
-	g_search.resume_cwd, g_search.resume_gpath, g_search.resume_gname = "", "", ""
+	delete(g_search.resume_model)
+	g_search.resume_cwd, g_search.resume_gpath, g_search.resume_gname, g_search.resume_model = "", "", "", ""
 	g_search.resume_in_flight = false
 	diri_os_request_render()
 }
 
 // ── Daemon protocol: {"op":"resume_session", ...} ─────────────────────────────
 
-daemon_client_resume_session :: proc(c: ^Daemon_Client, thread_id, provider, sid, title, cwd, group_name, group_path: string, msgs: []Imported_Msg) -> bool {
+daemon_client_resume_session :: proc(c: ^Daemon_Client, thread_id, provider, sid, title, cwd, group_name, group_path: string, msgs: []Imported_Msg, model := "") -> bool {
 	// Keep the newest turns within the payload cap.
 	first := len(msgs)
 	total := 0
@@ -807,6 +820,10 @@ daemon_client_resume_session :: proc(c: ^Daemon_Client, thread_id, provider, sid
 	json_write_str(&sb, group_name)
 	strings.write_string(&sb, ",\"group_path\":")
 	json_write_str(&sb, group_path)
+	if len(model) > 0 {
+		strings.write_string(&sb, ",\"model\":")
+		json_write_str(&sb, model)
+	}
 	strings.write_string(&sb, ",\"messages\":[")
 	for m, i in msgs[first:] {
 		if i > 0 do strings.write_byte(&sb, ',')
@@ -821,16 +838,16 @@ daemon_client_resume_session :: proc(c: ^Daemon_Client, thread_id, provider, sid
 // Creates a chat thread carrying the session's native id, so the next prompt runs
 // `claude --resume <sid>` / `codex exec resume <sid>`. Idempotent per thread id and sid;
 // returns the existing or created thread id (borrowed from d.state.threads), or "".
-daemon_resume_session_create :: proc(d: ^Daemon, tid_in, provider, sid_in, title_in, cwd, group_name, group_path: string, msgs: []Imported_Msg) -> string {
+daemon_resume_session_create :: proc(d: ^Daemon, tid_in, provider, sid_in, title_in, cwd, group_name, group_path: string, msgs: []Imported_Msg, model_in := "") -> string {
 	tid := strings.trim_space(tid_in)
 	if len(tid) == 0 || len(tid) > 63 do return ""
 	sid := strings.trim_space(sid_in)
 	for &th in d.state.threads {
 		if th.closed_bg do continue
 		if th.id == tid do return th.id
-		if len(sid) > 0 && (th.claude_sid == sid || th.codex_sid == sid || th.gemini_sid == sid) do return th.id
+		if len(sid) > 0 && (th.claude_sid == sid || th.codex_sid == sid || th.gemini_sid == sid || th.acp_sid == sid) do return th.id
 	}
-	prov: Agent_Provider = provider == "codex" ? .Codex : (provider == "gemini" ? .Gemini : .Claude)
+	prov: Agent_Provider = provider == "codex" ? .Codex : (provider == "gemini" ? .Gemini : (provider == "opencode" ? .Acp : .Claude))
 
 	// Project: merge by path like import_onboarding, so existing threads keep their group.
 	gidx := -1
@@ -850,22 +867,27 @@ daemon_resume_session_create :: proc(d: ^Daemon, tid_in, provider, sid_in, title
 		}
 	}
 
-	// Model: the default when it is this provider's, else this provider's first model.
+	// Model: the session's own model when provided (e.g. OpenCode), else default for this provider.
 	models_ensure_catalog()
-	model := d.state.prefs.default_model
-	if len(model) == 0 || model_spec_by_id(model).provider != prov {
-		model = ""
-		for m in model_catalog_slice() {
-			if m.provider == prov {
-				model = m.id
-				break
+	model := strings.trim_space(model_in)
+	if provider == "opencode" {
+		if len(model) == 0 || !strings.has_prefix(model, "acp:opencode") do model = "acp:opencode"
+	} else if len(model) == 0 || model_spec_by_id(model).provider != prov {
+		model = d.state.prefs.default_model
+		if len(model) == 0 || model_spec_by_id(model).provider != prov {
+			model = ""
+			for m in model_catalog_slice() {
+				if m.provider == prov {
+					model = m.id
+					break
+				}
 			}
+			if len(model) == 0 do model = DEFAULT_MODEL_ID
 		}
-		if len(model) == 0 do model = DEFAULT_MODEL_ID
 	}
 
 	title := strings.trim_space(title_in)
-	if len(title) == 0 do title = prov == .Claude ? "Claude session" : (prov == .Gemini ? "Gemini session" : "Codex session")
+	if len(title) == 0 do title = prov == .Claude ? "Claude session" : (prov == .Gemini ? "Gemini session" : (provider == "opencode" ? "OpenCode session" : "Codex session"))
 	th := Store_Thread{
 		id         = strings.clone(tid),
 		kind       = strings.clone("chat"),
@@ -881,6 +903,9 @@ daemon_resume_session_create :: proc(d: ^Daemon, tid_in, provider, sid_in, title
 			th.claude_sid = strings.clone(sid)
 		} else if prov == .Gemini {
 			th.gemini_sid = strings.clone(sid)
+		} else if provider == "opencode" {
+			th.acp_agent = strings.clone("acp:opencode")
+			th.acp_sid = strings.clone(sid)
 		} else {
 			th.codex_sid = strings.clone(sid)
 		}
@@ -920,5 +945,6 @@ daemon_handle_resume_session :: proc(d: ^Daemon, obj: json.Object) {
 		json_obj_str(obj, "group_name", ""),
 		json_obj_str(obj, "group_path", ""),
 		msgs[:],
+		json_obj_str(obj, "model", ""),
 	)
 }

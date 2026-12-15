@@ -17,13 +17,25 @@ LOG = os.environ.get("ACP_FAKE_LOG", "/dev/null")
 SID = "sess-1"
 # With $ACP_FAKE_MODELS it offers models; "broken/..." is listed but refused.
 MODELS = os.environ.get("ACP_FAKE_MODELS", "").split()
+# With $ACP_FAKE_EFFORTS it offers a thought_level configOption (like OpenCode) once a non-first model
+# is selected, or immediately if only one model is offered.
+EFFORTS = os.environ.get("ACP_FAKE_EFFORTS", "").split()
+CUR_MODEL = MODELS[0] if MODELS else ""
+CUR_EFFORT = EFFORTS[0] if EFFORTS else ""
 
 
 def offers():
-    if not MODELS:
+    if not MODELS and not EFFORTS:
         return {}
-    return {"configOptions": [{"id": "mdl", "category": "model", "type": "select", "currentValue": MODELS[0],
-                               "options": [{"value": m, "name": m.title()} for m in MODELS]}]}
+    opts = []
+    if MODELS:
+        opts.append({"id": "mdl", "category": "model", "type": "select", "currentValue": CUR_MODEL,
+                     "options": [{"value": m, "name": m.title()} for m in MODELS]})
+    if EFFORTS and (not MODELS or len(MODELS) == 1 or CUR_MODEL != MODELS[0]):
+        opts.append({"id": "effort", "name": "Effort", "category": "thought_level", "type": "select",
+                     "currentValue": CUR_EFFORT,
+                     "options": [{"value": e, "name": e.title()} for e in EFFORTS] + [{"value": "default", "name": "Default"}]})
+    return {"configOptions": opts}
 
 
 def log(line):
@@ -128,11 +140,24 @@ def main():
             text("user_message_chunk", "old question")
             text("agent_message_chunk", "OLD REPLAY")
             send({"jsonrpc": "2.0", "id": mid, "result": offers() or None})
-        elif method == "session/set_config_option" and MODELS:
-            if m["params"]["value"] not in MODELS or m["params"]["value"].startswith("broken/"):
-                send({"jsonrpc": "2.0", "id": mid, "error": {"code": -32602, "message": "model not found"}})
+        elif method == "session/set_config_option" and (MODELS or EFFORTS):
+            global CUR_MODEL, CUR_EFFORT
+            cid = m["params"].get("configId", "")
+            val = m["params"].get("value", "")
+            if cid == "effort" and EFFORTS:
+                if val not in EFFORTS and val != "default":
+                    send({"jsonrpc": "2.0", "id": mid, "error": {"code": -32602, "message": "effort not found"}})
+                else:
+                    CUR_EFFORT = val
+                    send({"jsonrpc": "2.0", "id": mid, "result": offers()})
+            elif MODELS:
+                if val not in MODELS or val.startswith("broken/"):
+                    send({"jsonrpc": "2.0", "id": mid, "error": {"code": -32602, "message": "model not found"}})
+                else:
+                    CUR_MODEL = val
+                    send({"jsonrpc": "2.0", "id": mid, "result": offers()})
             else:
-                send({"jsonrpc": "2.0", "id": mid, "result": offers()})
+                send({"jsonrpc": "2.0", "id": mid, "error": {"code": -32602, "message": "unknown configId"}})
         elif method == "session/prompt":
             scenario = m["params"]["prompt"][0]["text"]
             if scenario == "full":

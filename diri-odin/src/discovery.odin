@@ -589,6 +589,7 @@ run_local_discovery :: proc(res: ^Discovery_Result) {
 		scanned := 0
 		scan_codex_dir(res, codex_root, 0, head_buf[:], title_buf[:], &scanned)
 		scan_pi_sessions(res, home)
+		scan_opencode_sessions(res, home)
 	}
 
 	// 3. Sort discovered projects by most recently active first!

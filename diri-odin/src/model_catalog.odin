@@ -682,7 +682,11 @@ model_spec_by_id :: proc(id_in: string) -> Model_Spec {
 	if p, is_def := model_cli_default_provider(id); is_def do return model_cli_default_spec(p)
 	b := models_bank()
 	for i in 0 ..< b.count {
-		if b.specs[i].id == id do return b.specs[i]
+		if b.specs[i].id == id {
+			s := b.specs[i]
+			if s.provider == .Acp do s.efforts = acp_model_efforts(s.id)
+			return s
+		}
 	}
 	for i in 0 ..< b.count {
 		if model_is_dated_alias(id, b.specs[i].id) {
@@ -697,7 +701,7 @@ model_spec_by_id :: proc(id_in: string) -> Model_Spec {
 		// An ACP agent not installed right now still runs under its own name (acp_catalog.odin).
 		lbl := acp_label_for_model(raw)
 		if m := acp_model_label(raw); len(m) > 0 do lbl = m // acp_models.odin
-		return Model_Spec{id = raw, label = lbl, short = lbl, provider = p, logo_id = acp_logo_for_model(raw)}
+		return Model_Spec{id = raw, label = lbl, short = lbl, provider = p, logo_id = acp_logo_for_model(raw), efforts = acp_model_efforts(raw)}
 	}
 	return Model_Spec{id = raw, label = raw, short = raw, provider = p, logo_id = model_logo_for_provider(p)}
 }
@@ -722,7 +726,9 @@ model_current :: proc(app: ^App_State) -> Model_Spec {
 	cat := model_catalog_slice()
 	sel := model_selected_id()
 	if app.assistant_mode >= 0 && app.assistant_mode < len(cat) && cat[app.assistant_mode].id == sel {
-		return cat[app.assistant_mode]
+		s := cat[app.assistant_mode]
+		if s.provider == .Acp do s.efforts = acp_model_efforts(s.id)
+		return s
 	}
 	return model_spec_by_id(sel)
 }
@@ -816,7 +822,12 @@ models_refresh_work :: proc "c" (_: rawptr) {
 	status[.Acp] = acp_catalog_probe(&per[.Acp]) // acp_catalog.odin: stats only
 	if m, has := acp_manifest_by_id("opencode"); has {
 		if bin := acp_find_agent_bin(m, acp_search_dirs()); len(bin) > 0 {
-			if text, ok := models_run_capture({bin, "models"}, "", diri_ensure_data_dir(), filepath.dir(bin), MODEL_PROBE_TIMEOUT); ok do acp_models_keep_lines(m.id, text)
+			def_model := opencode_config_default_model(os.get_env("HOME", context.temp_allocator))
+			if text, ok := models_run_capture({bin, "models", "--verbose"}, "", diri_ensure_data_dir(), filepath.dir(bin), MODEL_PROBE_TIMEOUT); ok && len(text) > 0 {
+				acp_models_keep_opencode_verbose(m.id, text, def_model)
+			} else if text2, ok2 := models_run_capture({bin, "models"}, "", diri_ensure_data_dir(), filepath.dir(bin), MODEL_PROBE_TIMEOUT); ok2 {
+				acp_models_keep_lines(m.id, text2)
+			}
 		}
 	}
 	for p in Agent_Provider {
@@ -875,7 +886,8 @@ models_refresh_maybe :: proc(force := false) {
 	now := time.to_unix_seconds(time.now())
 	if !force && now - g_model_refresh_last_attempt < MODEL_RETRY_SECS do return
 	b := models_bank()
-	if !force && !models_bank_has_missing_primary(b) && b.fetched_at > 0 && now >= b.fetched_at && now - b.fetched_at < MODEL_CACHE_TTL_SECS do return
+	opencode_stale := model_index_by_id("acp:opencode") >= 0 && acp_models_needs_refresh("opencode")
+	if !force && !opencode_stale && !models_bank_has_missing_primary(b) && b.fetched_at > 0 && now >= b.fetched_at && now - b.fetched_at < MODEL_CACHE_TTL_SECS do return
 	g_model_refresh_last_attempt = now
 	g_model_refresh_in_flight = true
 	diri_os_dispatch_async_bg(models_refresh_work, models_refresh_done, nil)

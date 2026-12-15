@@ -46,8 +46,9 @@ Acp_Phase :: enum u8 {
 	New,     // session/new sent
 	Prompt,  // session/prompt sent: updates are the turn
 	Closing, // turn over, stdin closed
-	Set_Model, // session/set_model sent (Gemini, gemini_acp.odin)
-	Set_Mode,  // session/set_mode sent
+	Set_Model,  // session/set_model or session/set_config_option(model) sent
+	Set_Effort, // session/set_config_option(thought_level) sent
+	Set_Mode,   // session/set_mode sent
 }
 
 Acp_Tool :: struct {
@@ -110,6 +111,9 @@ Acp_Run :: struct {
 	set_model:      string, // sent as session/set_model before the prompt ("" = none)
 	model_way:      Acp_Model_Way,
 	model_option:   string, // .Config: the option set_model goes to
+	set_effort:     Effort_Level, // sent as session/set_config_option(thought_level) before the prompt (.Default = none)
+	effort_option:  string,       // configId reported by the agent for thought_level (e.g. "effort")
+	effort_avail:   Effort_Set,   // effort levels the agent reported for the active model
 	set_mode:       string, // sent as session/set_mode before the prompt ("" = none)
 	use_fresh:      bool,   // the prompt goes to a new session (fresh_prompt)
 	denied:         bool,   // a tool was refused this turn
@@ -151,7 +155,7 @@ acp_run_free :: proc(j: ^Daemon_Job) {
 	delete(r.agent); delete(r.cwd); delete(r.session_id); delete(r.load_sid)
 	delete(r.prompt); delete(r.fresh_prompt); delete(r.stop_reason); delete(r.error)
 	delete(r.mcp_exe); delete(r.mcp_sock); delete(r.mcp_cua); delete(r.mcp_shared)
-	delete(r.set_model); delete(r.model_option); delete(r.set_mode); delete(r.says)
+	delete(r.set_model); delete(r.model_option); delete(r.effort_option); delete(r.set_mode); delete(r.says)
 	delete(r.thought)
 	for &t in r.tools do acp_tool_destroy(&t)
 	delete(r.tools)
@@ -329,14 +333,17 @@ acp_mcp_servers :: proc(r: ^Acp_Run, thread_id: string) -> string {
 
 // Starts the handshake on a freshly spawned agent. `prompt` is the turn's prompt; `fresh_prompt`
 // (may be "") the one to use if the saved session cannot be loaded.
-acp_job_begin :: proc(d: ^Daemon, job: ^Daemon_Job, prompt, fresh_prompt, cwd: string) {
+acp_job_begin :: proc(d: ^Daemon, job: ^Daemon_Job, prompt, fresh_prompt, cwd: string, effort: Effort_Level = .Default) {
 	r := new(Acp_Run)
 	job.acp = r
 	r.thought_step = -1
 	r.provider = job.provider == .Gemini ? .Gemini : .Acp
 	agent, want := acp_model_split(job.model_id)
 	r.agent = strings.clone(agent)
-	if r.provider == .Acp do r.set_model = strings.clone(want)
+	if r.provider == .Acp {
+		r.set_model = strings.clone(want)
+		r.set_effort = effort
+	}
 	r.cwd = strings.clone(cwd)
 	r.prompt = strings.clone(prompt)
 	r.fresh_prompt = strings.clone(len(fresh_prompt) > 0 ? fresh_prompt : prompt)
@@ -483,6 +490,14 @@ acp_after_session :: proc(job: ^Daemon_Job) {
 		} else {
 			r.session_req_id = acp_request(job, "session/set_model", params(r, "modelId", r.set_model))
 		}
+	case r.phase < .Set_Effort && r.set_effort != .Default && len(r.effort_option) > 0 && r.set_effort in r.effort_avail:
+		r.phase = .Set_Effort
+		opt := fmt.tprintf(`%s,"configId":`, strings.trim_suffix(params(r, "value", effort_wire(r.set_effort)), "}"))
+		sb := strings.builder_make(context.temp_allocator)
+		strings.write_string(&sb, opt)
+		json_write_str(&sb, r.effort_option)
+		strings.write_byte(&sb, '}')
+		r.session_req_id = acp_request(job, "session/set_config_option", strings.to_string(sb))
 	case r.phase < .Set_Mode && len(r.set_mode) > 0:
 		r.phase = .Set_Mode
 		r.session_req_id = acp_request(job, "session/set_mode", params(r, "modeId", r.set_mode))
@@ -494,6 +509,19 @@ acp_after_session :: proc(job: ^Daemon_Job) {
 	}
 }
 
+@(private = "file")
+acp_take_effort :: proc(r: ^Acp_Run, res: json.Object, active_model: string, is_default: bool) {
+	if r.provider != .Acp do return
+	ec := acp_effort_choice(res)
+	delete(r.effort_option)
+	r.effort_option = strings.clone(ec.option)
+	r.effort_avail = ec.efforts
+	agent_id := strings.trim_prefix(r.agent, ACP_MODEL_PREFIX)
+	if len(active_model) > 0 || (is_default && ec.efforts != {}) {
+		acp_models_update_efforts(agent_id, active_model, ec.efforts, is_default = is_default)
+	}
+}
+
 // The session's answer names the models it can run. False: it can't run the one asked for.
 @(private = "file")
 acp_take_models :: proc(job: ^Daemon_Job, res: json.Object) -> bool {
@@ -501,6 +529,7 @@ acp_take_models :: proc(job: ^Daemon_Job, res: json.Object) -> bool {
 	if r.provider != .Acp do return true
 	c := acp_model_choice(res)
 	acp_models_keep(strings.trim_prefix(r.agent, ACP_MODEL_PREFIX), c.models[:])
+	acp_take_effort(r, res, c.current, is_default = r.use_fresh && len(r.set_model) == 0)
 	if len(r.set_model) == 0 do return true
 	if c.way == .None && r.use_fresh { // a session it loaded may simply not repeat them
 		acp_fail(job, fmt.tprintf("%s has no choice of models here. Pick %s on its own.", acp_agent_name(r), acp_agent_name(r)))
@@ -657,6 +686,11 @@ acp_on_response :: proc(d: ^Daemon, job: ^Daemon_Job, id: int, obj: json.Object)
 			acp_fail(job, fmt.tprintf("%s can't use %s: %s", acp_agent_name(r), r.set_model, acp_error_text(r, eo)))
 			return
 		}
+		// Switching model may expose that model's thought_level configOption (e.g. OpenCode).
+		acp_take_effort(r, res, r.set_model, is_default = false)
+		acp_after_session(job)
+	case id == r.session_req_id && r.phase == .Set_Effort:
+		// Non-fatal if an agent rejects an effort option; still send the prompt.
 		acp_after_session(job)
 	case id == r.session_req_id && r.phase == .Set_Mode:
 		if is_err {

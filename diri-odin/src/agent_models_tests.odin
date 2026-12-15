@@ -51,9 +51,9 @@ test_agent_models_frames :: proc(t: ^testing.T) {
 
 	// Goose and Factory Droid: agents no other test gives models.
 	list := make([dynamic]Acp_Model, context.temp_allocator)
-	append(&list, Acp_Model{"zen/big-pickle", "Zen/Big Pickle"}, Acp_Model{"zen/glm-5.3", "Zen/GLM-5.3"})
-	for i in 0 ..< 40 do append(&list, Acp_Model{fmt.tprintf("zen/model-%d", i), fmt.tprintf("Zen/Nemotron %d Ultra with a long name", i)})
-	append(&list, Acp_Model{"local/qwen", "My server/Qwen 4 Coder"})
+	append(&list, Acp_Model{id = "zen/big-pickle", name = "Zen/Big Pickle"}, Acp_Model{id = "zen/glm-5.3", name = "Zen/GLM-5.3"})
+	for i in 0 ..< 40 do append(&list, Acp_Model{id = fmt.tprintf("zen/model-%d", i), name = fmt.tprintf("Zen/Nemotron %d Ultra with a long name", i)})
+	append(&list, Acp_Model{id = "local/qwen", name = "My server/Qwen 4 Coder"})
 	acp_models_keep("goose", list[:])
 	if !sc_reset(t, home) do return
 	_ = models_reload_acp()
