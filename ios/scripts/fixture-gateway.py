@@ -260,10 +260,14 @@ def build_state(settled=0, laptop=False):
              "startedAt": t - 22 * MINUTE, "state": "done"},
             {"id": "m_2", "role": "agent", "model": "Opus 5.5", "text": REPLY, "startedAt": t - 22 * MINUTE,
              "workedSeconds": 754, "state": "done", "steps": [
-                 step("Search sendReceipt", "search"), step("Read src/receipts/send.ts", "read"),
-                 step("Read src/mail/provider.ts", "read"), step("Run pnpm test billing", "command"),
-                 step("Edited src/receipts/send.ts", "edit"), step("Wrote src/receipts/check.ts", "edit"),
-                 step("Edited src/receipts/send.test.ts", "edit"), step("Run pnpm test billing", "command"),
+                 step("Search sendReceipt", "search", detail={"tool": "Grep", "pattern": "sendReceipt", "output": "src/receipts/send.ts:14:export async function sendReceipt(order: Order) {\nsrc/receipts/send.test.ts:41:describe(\"sendReceipt\", () => {"}),
+                 step("Read src/receipts/send.ts", "read", detail={"tool": "Read", "filePath": "src/receipts/send.ts"}),
+                 step("Read src/mail/provider.ts", "read"),
+                 step("Run pnpm test billing", "command", failed=True, detail={"tool": "Bash", "command": "pnpm test billing", "exitCode": 1, "output": "FAIL src/receipts/send.test.ts\n  × sends one receipt when the provider is slow (12004 ms)\n    Expected length: 1\n    Received length: 2"}),
+                 step("Edited src/receipts/send.ts", "edit", detail={"tool": "Edit", "filePath": "src/receipts/send.ts", "add": 13, "del": 8, "diff": PATCH["src/receipts/send.ts"]}),
+                 step("Wrote src/receipts/check.ts", "edit", detail={"tool": "Write", "filePath": "src/receipts/check.ts", "add": 12, "del": 0, "diff": PATCH["src/receipts/check.ts"]}),
+                 step("Edited src/receipts/send.test.ts", "edit", detail={"tool": "Edit", "filePath": "src/receipts/send.test.ts", "add": 7, "del": 0, "diff": PATCH["src/receipts/send.test.ts"]}),
+                 step("Run pnpm test billing", "command", detail={"tool": "Bash", "command": "pnpm test billing", "exitCode": 0, "output": "PASS src/receipts/send.test.ts (48 tests)\nDuration 1.42s"}),
                  step("Edited README.md", "edit")]},
         ],
         "s_migrate": [
@@ -304,7 +308,20 @@ def build_state(settled=0, laptop=False):
             {"id": "m_1", "role": "user", "text": s["title"] + ".", "startedAt": s["updatedAt"] - 5 * MINUTE, "state": "done"},
             {"id": "m_2", "role": "agent", "model": (s.get("model") or {}).get("label"), "text": s.get("preview") or "Done.",
              "startedAt": s["updatedAt"] - 5 * MINUTE, "workedSeconds": 290, "state": "done", "steps": []}])
-    return {"projects": projects, "sessions": sessions, "messages": messages, "seq": 1, "sent": set(),
+    meta = {
+        "s_search": {
+            "todos": [
+                {"text": "Keep index footprint under 20 MB", "status": "completed"},
+                {"text": "Write incremental index updates on save", "status": "completed"},
+                {"text": "Verify offline query latency under load", "activeForm": "Running cargo test -p index", "status": "in_progress"},
+                {"text": "Add corruption fallback on launch", "status": "pending"},
+            ]
+        },
+        "s_tax": {
+            "plan": "# Round tax per line\n\nCompute tax on each line item in integer cents before summing the invoice total, so exported PDFs and Stripe charges always agree.\n\n1. Move rounding into `calcLineTax(cents, rateBps)` in `src/billing/tax.ts`.\n2. Update `sumInvoice` to total line subtotals and line taxes separately.\n3. Add a property test across 1,000 mixed-rate baskets.\n4. Update `InvoiceRow` formatting to show per-line tax.",
+        },
+    }
+    return {"projects": projects, "sessions": sessions, "messages": messages, "meta": meta, "seq": 1, "sent": set(),
             "notes": {"s_note": {"markdown": NOTE, "version": "v1"}}, "takesNotes": True}
 
 
@@ -321,7 +338,7 @@ def laptop_state():
     sessions = [session("l_bench", "p_lab", "Benchmark the parser on the laptop", 3),
                 session("l_store", "p_store", "Try checkout on Safari", 12)]
     messages = {s["id"]: [] for s in sessions}
-    return {"projects": projects, "sessions": sessions, "messages": messages, "seq": 1, "sent": set(),
+    return {"projects": projects, "sessions": sessions, "messages": messages, "meta": {}, "seq": 1, "sent": set(),
             "notes": {}, "takesNotes": True}
 
 
@@ -355,7 +372,7 @@ BUSY = "This conversation is running in another app on your Mac. Close it there 
 NO_FILES = "Diri on your Mac is missing its files for build-box. Install Diri again to fix it."
 
 FEATURES = ["messages", "approvals", "ask", "stop", "sendOnce", "models", "projects", "diffFiles", "settle", "upload", "rowDetail",
-            "notes", "projectIcons", "chatModel", "preview", "history", "folders"]
+            "notes", "projectIcons", "chatModel", "preview", "todos", "plan", "toolDetails", "history", "folders"]
 NEW_KEYS = {"surface", "model", "preview", "activity", "turnStartedAt", "changes", "settled", "error",
             "approval", "approvalCount", "ask"}
 
@@ -980,13 +997,32 @@ class Handler(BaseHTTPRequestHandler):
             return {"error": "no such endpoint"}, 404
         match (method, rest):
             case ("GET", ["messages"]):
+                meta = (f.state.get("meta") or {}).get(sid) or {}
+                extra = {}
+                if not query.get("before"):
+                    if meta.get("todos"):
+                        extra["todos"] = copy.deepcopy(meta["todos"])
+                    if meta.get("plan"):
+                        extra["plan"] = meta["plan"]
                 if not s.get("paged"):
-                    return {"messages": copy.deepcopy(log), "hasMore": False, "seq": f.state["seq"]}
+                    return {"messages": copy.deepcopy(log), "hasMore": False, "seq": f.state["seq"], **extra}
                 end = next((i for i, m in enumerate(log) if m["id"] == query.get("before")), len(log))
                 start = max(0, end - int(query.get("limit", 40)))
-                return {"messages": copy.deepcopy(log[start:end]), "hasMore": start > 0, "seq": f.state["seq"]}
+                return {"messages": copy.deepcopy(log[start:end]), "hasMore": start > 0, "seq": f.state["seq"], **extra}
             case ("GET", ["messages", "stream"]):
                 return lambda: self.sse([], sid=sid)
+            case ("POST", ["plan"]):
+                act = body.get("action")
+                if act not in ("approve", "dismiss"):
+                    return {"error": "action must be approve or dismiss"}, 400
+                meta = (f.state.get("meta") or {}).setdefault(sid, {})
+                if not meta.get("plan"):
+                    return {"error": "no pending plan"}, 409
+                meta.pop("plan", None)
+                f.publish("meta", {"todos": meta.get("todos") or [], "plan": None}, sid)
+                if act == "approve":
+                    f.agent_turn(sid, "Approved. I'm implementing the per-line tax rounding now.")
+                return {"ok": True}
             case ("POST", ["approval"]):
                 if (s.get("approval") or {}).get("id") != body.get("id"):
                     return {"error": "already answered"}, 409

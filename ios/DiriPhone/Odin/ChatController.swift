@@ -14,6 +14,8 @@ final class ChatController: UIViewController, UIScrollViewDelegate {
     private let scroll = UIScrollView(), column = UIView()
     private let dock = UIView(), fade = FadeView(), jump = OdinButton(.arrowDown, 16, label: "Latest")
     private let composer: ComposerView
+    private let todoBar = TodoBar()
+    private var showTodos = false
     private var card: (key: String, view: CardView)?
     /// Every turn, measured; views exist only for those near the screen.
     private var rows: [Row] = []
@@ -72,6 +74,9 @@ final class ChatController: UIViewController, UIScrollViewDelegate {
         jump.onTap = { [weak self] in Haptics.play(.light); self?.toEnd(animated: true) }
         for part in [scroll, status, fade, jump, dock] as [UIView] { view.addSubview(part) }
         dock.backgroundColor = Odin.Ink.surface1
+        todoBar.isHidden = true
+        todoBar.onResize = { [weak self] in self?.animateDock() }
+        dock.addSubview(todoBar)
         dock.addSubview(composer)
 
         composer.text = store.draft
@@ -142,6 +147,7 @@ final class ChatController: UIViewController, UIScrollViewDelegate {
         let session = session
         // Read here so the follower hears about every one of them.
         let entries = store.entries, outbox = store.outbox, phase = store.phase, features = store.features
+        let todos = store.todos, plan = store.plan
         if phase == .terminalOnly { onTerminalOnly(); return }
 
         switch phase {
@@ -209,8 +215,16 @@ final class ChatController: UIViewController, UIScrollViewDelegate {
         lastSession = session
 
         feel(session, outbox)
-        showCard(session)
+        showCard(session, plan: features.contains("plan") ? plan : nil)
         let working = session?.attention == .working
+        let allTodosDone = !todos.isEmpty && todos.allSatisfy(\.isCompleted)
+        let nextShowTodos = features.contains("todos") && !todos.isEmpty && (working || !allTodosDone || todoBar.expanded)
+        todoBar.set(todos)
+        if nextShowTodos != showTodos {
+            showTodos = nextShowTodos
+            todoBar.isHidden = !nextShowTodos
+            if !nextShowTodos { todoBar.collapse() }
+        }
         if picked != nil, picked == session?.model?.id { picked = nil }
         composer.setModel(session)
         composer.working = working
@@ -247,7 +261,7 @@ final class ChatController: UIViewController, UIScrollViewDelegate {
         refused = said
     }
 
-    private func showCard(_ session: SessionRecord?) {
+    private func showCard(_ session: SessionRecord?, plan: String?) {
         var wanted: (key: String, make: () -> CardView)?
         if let session, session.attention == .needsInput {
             if let approval = session.approval {
@@ -276,6 +290,16 @@ final class ChatController: UIViewController, UIScrollViewDelegate {
                 })
             }
         }
+        if wanted == nil, let plan, !plan.isEmpty {
+            wanted = ("plan:\(plan.count):\(plan.prefix(64))", { [weak self] in
+                PlanCard(
+                    plan,
+                    onExpand: { self?.presentPlanDetail(plan) },
+                    onApprove: { self?.decidePlan("approve") },
+                    onDismiss: { self?.decidePlan("dismiss") }
+                )
+            })
+        }
         guard wanted?.key != card?.key else { return }
         let old = card?.view
         if let wanted {
@@ -291,6 +315,39 @@ final class ChatController: UIViewController, UIScrollViewDelegate {
         view.setNeedsLayout()
         card?.view.alpha = 0
         Odin.animate(0.28, { self.card?.view.alpha = 1; old?.alpha = 0; self.view.layoutIfNeeded() }, done: { old?.removeFromSuperview() })
+    }
+
+    private func presentStepDetail(_ step: ChatMessage.Step) {
+        guard step.detail?.hasBody == true else { return }
+        Haptics.play(.light)
+        let sheet = SheetHost(rootView: ToolDetailView(step: step))
+        sheet.modalPresentationStyle = .pageSheet
+        if let presentation = sheet.sheetPresentationController {
+            presentation.detents = [.medium(), .large()]
+            presentation.prefersGrabberVisible = true
+        }
+        present(sheet, animated: true)
+    }
+
+    private func presentPlanDetail(_ plan: String) {
+        Haptics.play(.light)
+        let sheet = SheetHost(rootView: PlanDetailView(
+            plan: plan,
+            onApprove: { [weak self] in self?.decidePlan("approve") },
+            onDismissPlan: { [weak self] in self?.decidePlan("dismiss") }
+        ))
+        sheet.modalPresentationStyle = .pageSheet
+        if let presentation = sheet.sheetPresentationController {
+            presentation.detents = [.large()]
+            presentation.prefersGrabberVisible = true
+        }
+        present(sheet, animated: true)
+    }
+
+    private func decidePlan(_ action: String) {
+        Haptics.play(action == "approve" ? .yes : .light)
+        store.clearPlan()
+        attempt { try await $0.plan(action, sessionID: $1) }
     }
 
     private func picture(_ path: String) async -> UIImage? {
@@ -420,11 +477,17 @@ final class ChatController: UIViewController, UIScrollViewDelegate {
         // The composer keeps clear of the home bar, or sits on the keyboard.
         let bottom = keyboard > 0 ? keyboard + Odin.pt(8) : max(view.safeAreaInsets.bottom - 6, Odin.pt(12))
         var top: CGFloat = 0
+        if showTodos {
+            let inset = Odin.pt(6)
+            let todoHeight = todoBar.height(column - inset * 2)
+            todoBar.frame = CGRect(x: left + inset, y: top, width: column - inset * 2, height: todoHeight)
+            top += todoHeight + Odin.pt(6)
+        }
         if let card = card?.view {
             let inset = Odin.pt(6)
             let height = card.height(column - inset * 2)
-            card.frame = CGRect(x: left + inset, y: 0, width: column - inset * 2, height: height)
-            top = height + Odin.pt(6)
+            card.frame = CGRect(x: left + inset, y: top, width: column - inset * 2, height: height)
+            top += height + Odin.pt(6)
         }
         let height = composer.height(column)
         composer.frame = CGRect(x: left, y: top, width: column, height: height)
@@ -560,6 +623,9 @@ final class ChatController: UIViewController, UIScrollViewDelegate {
                 turn.onToggle = { [weak self] open in
                     self?.opened[id] = open
                     self?.settle()
+                }
+                turn.onSelectStep = { [weak self] step in
+                    self?.presentStepDetail(step)
                 }
                 view = turn
             case let .user(content, run, remove):

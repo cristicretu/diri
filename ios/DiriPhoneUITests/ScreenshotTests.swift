@@ -110,6 +110,35 @@ final class ScreenshotTests: XCTestCase {
         app.terminate()
     }
 
+    func testCaptureToolInspectorTodosAndPlan() {
+        var app = launch("s_receipts")
+        app.swipeDown()
+        settle(0.8)
+        app.any("turn-steps").tap()
+        settle(0.8)
+        save("steps-inspectable")
+        app.any("step-detail-4").tap()
+        settle(1)
+        save("tool-detail-diff")
+        app.terminate()
+
+        app = launch("s_search")
+        settle(1)
+        save("todos-collapsed")
+        app.any("todo-toggle").tap()
+        settle(0.8)
+        save("todos-expanded")
+        app.terminate()
+
+        app = launch("s_tax")
+        settle(1)
+        save("plan-card")
+        app.any("plan-expand").tap()
+        settle(1)
+        save("plan-sheet")
+        app.terminate()
+    }
+
     private func launch(_ session: String? = nil) -> XCUIApplication {
         let app = XCUIApplication()
         app.launchArguments = ["-endpoint", link] + (session.map { ["-session", $0] } ?? [])

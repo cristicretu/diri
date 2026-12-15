@@ -916,6 +916,7 @@ phone_chat_do :: proc(d: ^Daemon, q: ^Phone_Chat_Do) {
 			strings.write_string(&sb, `,"attachments":[]`)
 			op_run(d, &sb)
 		}
+		phone_notify(.Chat, q.tid)
 		q.done = true
 	}
 	for k in q.keys do phone_ledger_add(k)

@@ -715,6 +715,11 @@ final class AppModel {
         await refreshOwner(of: id)
     }
 
+    func plan(_ action: String, sessionID: String) async throws {
+        defer { Task { await refreshOwner(of: sessionID) } }
+        try await requireClient(sessionID).plan(action, sessionID: sessionID)
+    }
+
     func settle(_ id: String, _ settled: Bool) async throws {
         try await requireClient(id).settle(sessionID: id, settled)
         await refreshOwner(of: id)

@@ -693,3 +693,61 @@ test_phone_folders_search_and_open :: proc(t: ^testing.T) {
 	defer delete(bad.body)
 	testing.expect_value(t, bad.status, 404)
 }
+
+@(test)
+test_phone_messages_meta_stream :: proc(t: ^testing.T) {
+	sync.mutex_guard(&g_phone_test_mu)
+	dir := scratch("meta-stream")
+	defer scratch_end(dir)
+	tid := "t-meta-stream"
+	g_agent_events_dir_override = dir
+	defer {
+		g_agent_events_dir_override = ""
+		agent_events_clear_thread(tid)
+		phone_logs_reset()
+	}
+	agent_events_clear_thread(tid)
+
+	d: Daemon
+	defer store_state_destroy(&d.state)
+	th := Store_Thread{id = strings.clone(tid), title = strings.clone("Meta test")}
+	append(&th.messages, Store_Message{jid = strings.clone("m1"), from_user = false, text = strings.clone("Working on it")})
+	append(&d.state.threads, th)
+
+	// 1. Initial tail emits meta even when empty so client reconciles.
+	meta: u64 = 0
+	frames1, top1, ok1 := phone_messages_tail_for_test(&d, tid, 0, &meta)
+	testing.expect(t, ok1)
+	testing.expect(t, strings.contains(frames1, "event: meta\n"))
+	testing.expect(t, strings.contains(frames1, `"todos":[]`))
+	testing.expect(t, strings.contains(frames1, `"plan":null`))
+
+	// 2. Unchanged meta emits nothing on next tick.
+	frames2, _, ok2 := phone_messages_tail_for_test(&d, tid, top1, &meta)
+	testing.expect(t, ok2)
+	testing.expect_value(t, frames2, "")
+
+	// 3. Adding todos + plan emits a fresh event: meta frame.
+	todos := make([dynamic]Agent_Todo, 0, 2, context.temp_allocator)
+	append(&todos, Agent_Todo{text = "Inspect API", status = .Completed})
+	append(&todos, Agent_Todo{text = "Build sheet", active_form = "Building sheet", status = .In_Progress})
+	evs := [2]Agent_Event{
+		{kind = .Todos, todos = todos},
+		{kind = .Plan, tool_use_id = "tu-1", plan = "# Ship plan\n\n- Step one"},
+	}
+	agent_events_apply(tid, evs[:])
+
+	frames3, _, ok3 := phone_messages_tail_for_test(&d, tid, top1, &meta)
+	testing.expect(t, ok3)
+	testing.expect(t, strings.contains(frames3, "event: meta\n"))
+	testing.expect(t, strings.contains(frames3, `"activeForm":"Building sheet"`))
+	testing.expect(t, strings.contains(frames3, `"plan":"# Ship plan\n\n- Step one"`))
+
+	// 4. Clearing the plan emits event: meta with plan:null while preserving todos.
+	agent_events_clear_plan(tid)
+	frames4, _, ok4 := phone_messages_tail_for_test(&d, tid, top1, &meta)
+	testing.expect(t, ok4)
+	testing.expect(t, strings.contains(frames4, "event: meta\n"))
+	testing.expect(t, strings.contains(frames4, `"plan":null`))
+	testing.expect(t, strings.contains(frames4, `"Inspect API"`))
+}

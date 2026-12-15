@@ -260,6 +260,71 @@ final class DiriClientTests: XCTestCase {
         XCTAssertEqual(color, Odin.Ink.text)
         XCTAssertEqual(effective, NSRange(location: 0, length: 4))
     }
+
+    func testStepDetailDecodesObjectAndLegacyString() throws {
+        let json = """
+        {
+          "messages": [{
+            "id": "m1",
+            "role": "agent",
+            "text": "Fixed it.",
+            "steps": [
+              {
+                "label": "Edited Auth.swift",
+                "kind": "edit",
+                "detail": {
+                  "tool": "Edit",
+                  "filePath": "src/Auth.swift",
+                  "diff": "-old\\n+new",
+                  "add": 1,
+                  "del": 1
+                }
+              },
+              {
+                "label": "Run tests",
+                "kind": "command",
+                "detail": "legacy plain output"
+              }
+            ]
+          }],
+          "todos": [
+            {"text": "Write parser", "status": "completed"},
+            {"text": "Ship UI", "activeForm": "Shipping UI", "status": "in_progress"}
+          ],
+          "plan": "# Plan\\n\\n1. Ship it.",
+          "hasMore": false,
+          "seq": 42
+        }
+        """
+        let page = try JSONDecoder().decode(DiriClient.MessagePage.self, from: Data(json.utf8))
+        XCTAssertEqual(page.messages.count, 1)
+        let steps = try XCTUnwrap(page.messages[0].steps)
+        XCTAssertEqual(steps.count, 2)
+        XCTAssertEqual(steps[0].detail?.tool, "Edit")
+        XCTAssertEqual(steps[0].detail?.filePath, "src/Auth.swift")
+        XCTAssertEqual(steps[0].detail?.add, 1)
+        XCTAssertEqual(steps[0].detail?.del, 1)
+        XCTAssertEqual(steps[0].detail?.hasBody, true)
+        XCTAssertEqual(steps[1].detail?.output, "legacy plain output")
+        XCTAssertEqual(steps[1].detail?.hasBody, true)
+        XCTAssertEqual(page.todos?.count, 2)
+        XCTAssertEqual(page.todos?[1].displayLabel, "Shipping UI")
+        XCTAssertEqual(page.plan, "# Plan\n\n1. Ship it.")
+
+        // DiffLine.parse also handles headerless tool diffs.
+        let parsed = DiffLine.parse("-old\n+new\n same")
+        XCTAssertEqual(parsed.map(\.kind), [.removed, .added, .context])
+        XCTAssertEqual(parsed.map(\.text), ["old", "new", "same"])
+    }
+
+    func testPlanEndpointPostsAction() async throws {
+        StubProtocol.respond(json: #"{"ok":true}"#)
+        try await client.plan("approve", sessionID: "t-1")
+        XCTAssertEqual(StubProtocol.lastRequest?.httpMethod, "POST")
+        XCTAssertEqual(StubProtocol.lastRequest?.url?.path, "/api/session/t-1/plan")
+        let body = try JSONSerialization.jsonObject(with: XCTUnwrap(StubProtocol.lastBody)) as? [String: String]
+        XCTAssertEqual(body?["action"], "approve")
+    }
 }
 
 /// A `URLProtocol` that answers every request from a canned response and

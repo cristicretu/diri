@@ -33,6 +33,8 @@ final class ChatStore {
     private(set) var phase: Phase = .loading
     private(set) var entries: [Entry] = []
     private(set) var outbox: [Outgoing] = []
+    private(set) var todos: [ChatTodo] = []
+    private(set) var plan: String?
     private(set) var features: Set<String> = []
     private(set) var hasEarlier = false
     private var loadingEarlier = false
@@ -75,6 +77,8 @@ final class ChatStore {
                 let page = try await client.messages(sessionID: sessionID)
                 seq = page.seq ?? 0
                 hasEarlier = page.hasMore ?? false
+                todos = page.todos ?? []
+                plan = page.plan.flatMap { $0.isEmpty ? nil : $0 }
                 replace(page.messages)
             } else {
                 // A Diri 1.0 Mac: the plain transcript of the terminal agent.
@@ -123,9 +127,16 @@ final class ChatStore {
             entries.removeAll { $0.id == id }
         case .session:
             Task { await model.refreshOwner(of: sessionID) }
+        case let .meta(todos, plan):
+            self.todos = todos
+            self.plan = plan.flatMap { $0.isEmpty ? nil : $0 }
         case .reset:
             seq = 0
         }
+    }
+
+    func clearPlan() {
+        plan = nil
     }
 
     /// Drops outbox rows the Mac now shows as messages of its own.

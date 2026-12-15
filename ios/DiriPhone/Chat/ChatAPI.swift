@@ -3,9 +3,69 @@ import Foundation
 /// One turn of a chat.
 struct ChatMessage: Codable, Hashable, Identifiable, Sendable {
     struct Step: Codable, Hashable, Sendable {
+        struct Detail: Codable, Hashable, Sendable {
+            var tool: String?
+            var command: String?
+            var filePath: String?
+            var pattern: String?
+            var url: String?
+            var output: String?
+            var diff: String?
+            var exitCode: Int?
+            var add: Int?
+            var del: Int?
+
+            init(
+                tool: String? = nil, command: String? = nil, filePath: String? = nil,
+                pattern: String? = nil, url: String? = nil, output: String? = nil,
+                diff: String? = nil, exitCode: Int? = nil, add: Int? = nil, del: Int? = nil
+            ) {
+                self.tool = tool
+                self.command = command
+                self.filePath = filePath
+                self.pattern = pattern
+                self.url = url
+                self.output = output
+                self.diff = diff
+                self.exitCode = exitCode
+                self.add = add
+                self.del = del
+            }
+
+            private enum CodingKeys: String, CodingKey {
+                case tool, command, filePath, pattern, url, output, diff, exitCode, add, del
+            }
+
+            init(from decoder: Decoder) throws {
+                if let single = try? decoder.singleValueContainer(), let text = try? single.decode(String.self) {
+                    self.init(output: text)
+                    return
+                }
+                let c = try decoder.container(keyedBy: CodingKeys.self)
+                self.init(
+                    tool: try c.decodeIfPresent(String.self, forKey: .tool),
+                    command: try c.decodeIfPresent(String.self, forKey: .command),
+                    filePath: try c.decodeIfPresent(String.self, forKey: .filePath),
+                    pattern: try c.decodeIfPresent(String.self, forKey: .pattern),
+                    url: try c.decodeIfPresent(String.self, forKey: .url),
+                    output: try c.decodeIfPresent(String.self, forKey: .output),
+                    diff: try c.decodeIfPresent(String.self, forKey: .diff),
+                    exitCode: try c.decodeIfPresent(Int.self, forKey: .exitCode),
+                    add: try c.decodeIfPresent(Int.self, forKey: .add),
+                    del: try c.decodeIfPresent(Int.self, forKey: .del)
+                )
+            }
+
+            var hasBody: Bool {
+                !(command ?? "").isEmpty || !(output ?? "").isEmpty || !(diff ?? "").isEmpty
+                    || !(filePath ?? "").isEmpty || !(pattern ?? "").isEmpty || !(url ?? "").isEmpty
+                    || exitCode != nil
+            }
+        }
+
         var label: String
         var kind: String?
-        var detail: String?
+        var detail: Detail?
         var running: Bool?
         var failed: Bool?
     }
@@ -39,6 +99,19 @@ struct ChatMessage: Codable, Hashable, Identifiable, Sendable {
     var isStreaming: Bool { state == "streaming" }
 }
 
+struct ChatTodo: Codable, Hashable, Sendable {
+    var text: String
+    var activeForm: String?
+    var status: String
+
+    var isCompleted: Bool { status == "completed" }
+    var isInProgress: Bool { status == "in_progress" }
+    var displayLabel: String {
+        if isInProgress, let activeForm, !activeForm.isEmpty { return activeForm }
+        return text
+    }
+}
+
 struct FileChange: Codable, Hashable, Identifiable, Sendable {
     var path: String
     var oldPath: String?
@@ -55,6 +128,8 @@ enum ApprovalDecision: String, Sendable { case allow, always, deny }
 extension DiriClient {
     struct MessagePage: Decodable, Sendable {
         var messages: [ChatMessage]
+        var todos: [ChatTodo]?
+        var plan: String?
         var hasMore: Bool?
         var seq: UInt64?
     }
@@ -69,6 +144,7 @@ extension DiriClient {
         case message(ChatMessage)
         case removed(String)
         case session(SessionRecord)
+        case meta(todos: [ChatTodo], plan: String?)
         case reset
     }
 
@@ -96,6 +172,11 @@ extension DiriClient {
                             case "removed":
                                 struct Removed: Decodable { var id: String }
                                 if let value = try? decoder.decode(Removed.self, from: data) { continuation.yield(.removed(value.id)) }
+                            case "meta":
+                                struct Meta: Decodable { var todos: [ChatTodo]?; var plan: String? }
+                                if let value = try? decoder.decode(Meta.self, from: data) {
+                                    continuation.yield(.meta(todos: value.todos ?? [], plan: value.plan))
+                                }
                             case "reset":
                                 continuation.yield(.reset)
                             default: break
@@ -159,6 +240,10 @@ extension DiriClient {
 
     func stop(sessionID: String) async throws {
         _ = try await send(try request("/api/session/\(escape(sessionID))/stop", method: "POST"))
+    }
+
+    func plan(_ action: String, sessionID: String) async throws {
+        _ = try await send(try request("/api/session/\(escape(sessionID))/plan", method: "POST", body: ["action": action]))
     }
 
     func settle(sessionID: String, _ settled: Bool) async throws {

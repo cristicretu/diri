@@ -92,6 +92,13 @@ log_update :: proc(th: ^Store_Thread) -> (l: ^Phone_Log, top: u64) {
 		id := phone_msg_id(&m, i)
 		live[id] = true
 		h := phone_msg_hash(&m, th.running && i == n - 1)
+		if sn := len(m.steps); sn > 0 {
+			if det, ok := tool_detail_get(th.id, i, sn - 1); ok && tool_detail_has_body(det) {
+				dh := u64(len(det.output)) * 131 + u64(len(det.diff_text)) * 31 + u64(len(det.old_text)) + u64(len(det.new_text)) + u64(det.add) * 7 + u64(det.del) * 17
+				if det.has_exit do dh = dh * 257 + u64(det.exit_code) + 1
+				h = (h ~ dh) * 1099511628211
+			}
+		}
 		if i == n - 1 && len(th.last_error) > 0 do h += u64(len(th.last_error))
 		at = log_put(l, at, id, h)
 	}
@@ -291,6 +298,51 @@ phone_messages_page_json :: proc(d: ^Daemon, id: string, limit := 40, allocator 
 }
 
 @(private = "file")
+write_todos_json :: proc(sb: ^strings.Builder, todos: []Agent_Todo) {
+	strings.write_byte(sb, '[')
+	for &td, ti_idx in todos {
+		if ti_idx > 0 do strings.write_byte(sb, ',')
+		st_s := "pending"
+		switch td.status {
+		case .In_Progress: st_s = "in_progress"
+		case .Completed:   st_s = "completed"
+		case .Pending:
+		}
+		strings.write_string(sb, `{"text":`)
+		phone_json_str(sb, td.text)
+		if len(td.active_form) > 0 {
+			strings.write_string(sb, `,"activeForm":`)
+			phone_json_str(sb, td.active_form)
+		}
+		fmt.sbprintf(sb, `,"status":"%s"}`, st_s)
+	}
+	strings.write_byte(sb, ']')
+}
+
+@(private = "file")
+meta_sig :: proc(tid: string) -> u64 {
+	ev := agent_events_for_thread(tid)
+	if ev == nil || (len(ev.todos) == 0 && len(ev.plan) == 0) do return 1
+	h := u64(14695981039346656037)
+	h = (h ~ ev.version) * 1099511628211
+	h = (h ~ u64(len(ev.todos))) * 1099511628211
+	h = (h ~ u64(len(ev.plan))) * 1099511628211
+	return h <= 1 ? 2 : h
+}
+
+@(private = "file")
+write_meta_json :: proc(sb: ^strings.Builder, tid: string) {
+	ev := agent_events_for_thread(tid)
+	strings.write_string(sb, `{"todos":`)
+	if ev != nil && len(ev.todos) > 0 do write_todos_json(sb, ev.todos[:])
+	else do strings.write_string(sb, `[]`)
+	strings.write_string(sb, `,"plan":`)
+	if ev != nil && len(ev.plan) > 0 do phone_json_str(sb, phone_clip(ev.plan, 32 * 1024))
+	else do strings.write_string(sb, `null`)
+	strings.write_byte(sb, '}')
+}
+
+@(private = "file")
 page_copy :: proc(d: ^Daemon, q: ^Page) {
 	ti := store_find_thread(&d.state, q.id)
 	if ti < 0 do return
@@ -317,24 +369,8 @@ page_copy :: proc(d: ^Daemon, q: ^Page) {
 	if len(q.before) == 0 {
 		if ev := agent_events_for_thread(th.id); ev != nil {
 			if len(ev.todos) > 0 {
-				strings.write_string(&q.sb, `,"todos":[`)
-				for &td, ti_idx in ev.todos {
-					if ti_idx > 0 do strings.write_byte(&q.sb, ',')
-					st_s := "pending"
-					switch td.status {
-					case .In_Progress: st_s = "in_progress"
-					case .Completed:   st_s = "completed"
-					case .Pending:
-					}
-					strings.write_string(&q.sb, `{"text":`)
-					phone_json_str(&q.sb, td.text)
-					if len(td.active_form) > 0 {
-						strings.write_string(&q.sb, `,"activeForm":`)
-						phone_json_str(&q.sb, td.active_form)
-					}
-					fmt.sbprintf(&q.sb, `,"status":"%s"}`, st_s)
-				}
-				strings.write_byte(&q.sb, ']')
+				strings.write_string(&q.sb, `,"todos":`)
+				write_todos_json(&q.sb, ev.todos[:])
 			}
 			if len(ev.plan) > 0 {
 				strings.write_string(&q.sb, `,"plan":`)
@@ -356,11 +392,20 @@ seq_of :: proc(l: ^Phone_Log, id: string, at: int) -> u64 {
 Tail :: struct {
 	id:    string,
 	after: u64,
+	meta:  u64,
 	first: bool,
 	reset: bool,
 	found: bool,
 	top:   u64,
 	sb:    strings.Builder, // heap: whole SSE frames
+}
+
+// Direct synchronous SSE tail helper for unit tests.
+phone_messages_tail_for_test :: proc(d: ^Daemon, id: string, after: u64, meta: ^u64, first := false, allocator := context.temp_allocator) -> (frames: string, top: u64, found: bool) {
+	q := Tail{id = id, after = after, meta = meta^, first = first, sb = strings.builder_make(0, 1024, allocator)}
+	tail_copy(d, &q)
+	meta^ = q.meta
+	return strings.to_string(q.sb), q.top, q.found
 }
 
 // One frame per message above `after`, in conversation order.
@@ -397,6 +442,12 @@ tail_copy :: proc(d: ^Daemon, q: ^Tail) {
 		write_queued(&b, th, &m, s)
 		phone_sse_frame(&q.sb, "message", strings.to_string(b))
 	}
+	if sig := meta_sig(th.id); sig != q.meta {
+		q.meta = sig
+		b := strings.builder_make(context.temp_allocator)
+		write_meta_json(&b, th.id)
+		phone_sse_frame(&q.sb, "meta", strings.to_string(b))
+	}
 }
 
 phone_message_stream :: proc(c: ^Phone_Conn, r: ^Phone_Request, res: ^Phone_Response, id_in: string) {
@@ -419,11 +470,11 @@ phone_message_stream :: proc(c: ^Phone_Conn, r: ^Phone_Request, res: ^Phone_Resp
 	}
 	defer phone_sub_close(&sub)
 	if !phone_stream_begin(c, res) do return
-	row: u64
+	row, meta: u64
 	first := true
 	for {
 		free_all(context.temp_allocator)
-		q := Tail{id = id, after = after, first = first}
+		q := Tail{id = id, after = after, meta = meta, first = first}
 		q.sb = strings.builder_make()
 		defer strings.builder_destroy(&q.sb)
 		if !phone_on_main(&q, tail_copy) || !q.found do return
@@ -431,6 +482,7 @@ phone_message_stream :: proc(c: ^Phone_Conn, r: ^Phone_Request, res: ^Phone_Resp
 			_ = phone_send_all(c.fd, "event: reset\ndata: {}\n\n")
 			return
 		}
+		meta = q.meta
 		arena: mem.Dynamic_Arena
 		l, ok := phone_list_build(phone_arena_begin(&arena), id)
 		defer mem.dynamic_arena_destroy(&arena)
