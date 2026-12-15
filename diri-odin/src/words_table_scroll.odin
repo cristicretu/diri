@@ -3,7 +3,7 @@ package diri
 import "core:hash"
 import "core:testing"
 
-// ── Sideways scroll for Markdown tables ──────────────────────────────────────
+// ── Sideways scroll for Markdown tables and code blocks ──────────────────────────────────────
 // A table whose columns need more room than the reading column first reaches past it (into
 // `wide`, the room its lane leaves, words_md.odin) and then scrolls sideways under the pointer. Each drawn table
 // that overflows records a hit for the frame; a sideways wheel over it moves its offset.
@@ -33,6 +33,7 @@ Words_Table_Hit :: struct {
 	r:    Rect,
 	key:  u64,
 	over: f32,
+	selectable: bool, // its text can be selected: a selection in it moves with it
 }
 
 @(private = "file")
@@ -41,11 +42,11 @@ Words_Table_Slot :: struct {
 	x:   f32,
 }
 
-@(private = "file")
+@(private = "file", thread_local)
 g_tbl_slots: [WORDS_TABLE_SLOTS]Words_Table_Slot
-@(private = "file")
+@(private = "file", thread_local)
 g_tbl_hits: [WORDS_TABLE_SLOTS]Words_Table_Hit
-@(private = "file")
+@(private = "file", thread_local)
 g_tbl_hit_count: int
 
 // The header row and column count name a table.
@@ -74,25 +75,39 @@ words_tables_frame_begin :: proc() {
 	g_tbl_hit_count = 0
 }
 
-words_table_record_hit :: proc(dl: ^Draw_List, r: Rect, key: u64, over: f32) {
+words_table_record_hit :: proc(dl: ^Draw_List, r: Rect, key: u64, over: f32, selectable := false) {
 	if g_tbl_hit_count >= len(g_tbl_hits) do return
 	vis := r
 	if dl != nil && dl.clip.w > 0 && dl.clip.h > 0 do vis = rect_intersect(r, dl.clip)
 	if vis.w <= 0 || vis.h <= 0 do return
-	g_tbl_hits[g_tbl_hit_count] = {vis, key, over}
+	g_tbl_hits[g_tbl_hit_count] = {vis, key, over, selectable}
 	g_tbl_hit_count += 1
 }
 
 // A mostly-sideways wheel over an overflowing table scrolls it. Returns true when the
 // event belongs to a table (even at an edge, so the chat doesn't jump sideways gestures).
-words_tables_wheel :: proc(ev: Event) -> bool {
+words_tables_wheel :: proc(ev: Event, sel: ^Words_Selection = nil, scroll_off: f32 = 0) -> bool {
 	if abs(ev.dx) <= abs(ev.dy) do return false
 	for h in g_tbl_hits[:g_tbl_hit_count] {
 		if !rect_contains(h.r, ev.x, ev.y) do continue
-		words_table_scroll_set(h.key, clamp(words_table_scroll_get(h.key) - ev.dx, 0, h.over))
+		was := clamp(words_table_scroll_get(h.key), 0, h.over)
+		now := clamp(was - ev.dx, 0, h.over)
+		words_table_scroll_set(h.key, now)
+		if sel != nil && sel.active && h.selectable { // the same words stay selected
+			in_rows :: proc(y, off: f32, r: Rect) -> bool {return y - off >= r.y && y - off <= r.y + r.h}
+			if in_rows(sel.ay, scroll_off, h.r) do sel.ax -= now - was
+			if in_rows(sel.fy, scroll_off, h.r) do sel.fx -= now - was
+		}
 		return true
 	}
 	return false
+}
+
+// Where the block sits in its own width, while the pointer is on it.
+words_table_thumb :: proc(dl: ^Draw_List, r: Rect, scroll_x, over: f32, th: ^Theme) {
+	tw := max(24.0, (r.w - 8.0) * r.w / (r.w + over))
+	x := r.x + 4.0 + (scroll_x / over) * (r.w - 8.0 - tw)
+	draw_rect(dl, Rect{x, r.y + r.h - 6.0, tw, 3.0}, th.dark ? Color{1, 1, 1, 0.22} : Color{0, 0, 0, 0.18}, 1.5)
 }
 
 @(private = "file")

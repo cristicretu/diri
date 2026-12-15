@@ -189,7 +189,6 @@ tool_drawer_handle_click :: proc(app: ^App_State, x, y: f32) -> bool {
 
 // ── Syntax & color helpers ───────────────────────────────────────────────────
 
-@(private = "file")
 td_syn_color :: proc(th: ^Theme, k: Syn_Class, plain: Color) -> Color {
 	switch k {
 	case .Plain:               return plain

@@ -412,7 +412,6 @@ App_State :: struct {
 
 	// Component states
 	steps_expanded:     bool,
-	code_copied:        bool,
 	ask_q:              Ask_Questions_State,
 	sidebar_scroll:     Scroll_Area,
 	chat_scroll:        Scroll_Area,
@@ -1495,7 +1494,7 @@ select_agent :: proc(app: ^App_State, idx: int) {
 	if switched do msg_scroller_reset(&app.msg_scroller) // a chat newly shown: its rail and Jump to latest fade in
 	app.anchor_last_turn = false
 	app.pending_anchor_scroll = false
-	app.code_copied = false
+	g_copied_block = {} // words_code.odin
 	app.sidebar_peeking = false
 	app.peek_sp.target = 0
 	app.beh.focused_id = ID_COMPOSER_INPUT
@@ -5194,7 +5193,7 @@ app_frame :: proc "c" (
 				sbg_menu_wheel(&g_app, ev.x, ev.y, ev.dy)
 				continue
 			}
-			if g_app.beh.overlay_count == 0 && words_tables_wheel(ev) do continue // words_table_scroll.odin: sideways over a wide table
+			if g_app.beh.overlay_count == 0 && words_tables_wheel(ev, &g_app.words_sel, g_app.words_wi.scroll_off) do continue // words_table_scroll.odin: sideways over a wide table or code block
 			if g_app.beh.overlay_count == 0 && sub_dock_scroll(ev.x, ev.y, ev.dy) do continue // subagent_dock.odin
 			if g_app.beh.overlay_count == 0 && tool_drawer_wheel(ev.x, ev.y, ev.dy) do continue // tool_inspector.odin: scroll inside expanded tool drawer
 			if g_app.beh.overlay_count == 0 {
@@ -6538,7 +6537,7 @@ app_frame :: proc "c" (
 						if len(cp.text) > 0 {
 							diri_os_clipboard_set(raw_data(cp.text), i32(len(cp.text)))
 						}
-						g_app.code_copied = true
+						words_mark_copied(cp.key, cp.y_doc) // words_code.odin
 						handled_chat = true
 						break
 					}
@@ -6618,7 +6617,7 @@ app_frame :: proc "c" (
 					g_app.steps_expanded = !g_app.steps_expanded
 					handled_chat = true
 				} else if !handled_chat && code_copy_r.w > 0 && rect_contains(code_copy_r, ev.x, ev.y) {
-					g_app.code_copied = true
+					words_mark_copied(COPIED_DEMO_KEY, 0)
 					handled_chat = true
 				}
 				// 3. Single-click drag, double-click word, triple-click full line selection!
@@ -7294,7 +7293,7 @@ app_frame :: proc "c" (
 							cy += 20.0
 							if len(m.text) > 0 && m.text != STEERED_TEXT {
 								sm_q0 := dl.count
-								cy += words_layout_or_draw_metal(&dl, m.text, m_live, p_col_x, cy, p_col_w, chat_sm, &th, g_app.code_copied, tr(g_app.locale, .Copy_Code), tr(g_app.locale, .Copied_Code), mx, my, blocked || !is_foc, wi_ptr, sel_ptr, chat_table_room(p_vp)) + 8.0
+								cy += words_layout_or_draw_metal(&dl, m.text, m_live, p_col_x, cy, p_col_w, chat_sm, &th, false, tr(g_app.locale, .Copy_Code), tr(g_app.locale, .Copied_Code), mx, my, blocked || !is_foc, wi_ptr, sel_ptr, chat_table_room(p_vp)) + 8.0
 								stream_mask_apply(&dl, sm_q0, p_live.id, mi, len(m.text), m_live, text_bottom = cy - 8.0, rtl = words_doc_is_rtl(m.text))
 							}
 							cy += ask_answered_rows(&dl, &m, p_col_x, cy, p_col_w, &th, g_app.locale) // ask_ui.odin
@@ -7712,7 +7711,7 @@ app_frame :: proc "c" (
 							}
 							if len(m.text) > 0 && m.text != STEERED_TEXT {
 								sm_q0 := dl.count
-								cy += words_layout_or_draw_metal(&dl, m.text, is_live_run, rx, cy, rw, chat_sm, &th, g_app.code_copied, tr(g_app.locale, .Copy_Code), tr(g_app.locale, .Copied_Code), mx, my, blocked, &g_app.words_wi, &g_app.words_sel, chat_table_room(chat_vp)) + 8.0
+								cy += words_layout_or_draw_metal(&dl, m.text, is_live_run, rx, cy, rw, chat_sm, &th, false, tr(g_app.locale, .Copy_Code), tr(g_app.locale, .Copied_Code), mx, my, blocked, &g_app.words_wi, &g_app.words_sel, chat_table_room(chat_vp)) + 8.0
 								stream_mask_apply(&dl, sm_q0, active_live.id, mi, len(m.text), is_live_run, text_bottom = cy - 8.0, rtl = words_doc_is_rtl(m.text))
 							}
 							if gb_h, gb_anim := group_draw_block_body(&dl, &g_app, &m, rx, cy, rw, chat_sm, &th, mx, my, blocked); gb_h > 0 {
@@ -7779,7 +7778,7 @@ app_frame :: proc "c" (
 
 							if mi == 1 && a.has_demo_ui {
 								cb_h := measure_ff_code_block(code_lines[:])
-								draw_ff_code_block(&dl, Rect{col_x, cy, col_w, cb_h}, "itinerary.txt", code_lines[:], g_app.code_copied, tr(g_app.locale, .Copy_Code), tr(g_app.locale, .Copied_Code), &th, mx, my, blocked)
+								draw_ff_code_block(&dl, Rect{col_x, cy, col_w, cb_h}, "itinerary.txt", code_lines[:], copied_block_is(&g_copied_block, COPIED_DEMO_KEY, 0, g_app.elapsed_sec), tr(g_app.locale, .Copy_Code), tr(g_app.locale, .Copied_Code), &th, mx, my, blocked)
 								cy += cb_h + 16.0
 
 								aq_h := measure_ff_ask_questions(&g_app.ask_q)
@@ -9037,6 +9036,9 @@ main :: proc() {
 		}
 		if os.args[i] == "--render-composer-blur" && i + 1 < len(os.args) { // composer_blur_render.odin
 			os.exit(composer_blur_render_main(os.args[i + 1:]))
+		}
+		if os.args[i] == "--render-code-blocks" && i + 1 < len(os.args) { // code_block_render.odin
+			os.exit(code_block_render_main(os.args[i + 1:]))
 		}
 		if os.args[i] == "--render-wide-table" && i + 1 < len(os.args) { // wide_table_render.odin
 			os.exit(wide_table_render_main(os.args[i + 1:]))

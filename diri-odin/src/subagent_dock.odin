@@ -571,7 +571,7 @@ sub_sheet_draw_detail :: proc(dl: ^Draw_List, th: ^Store_Thread, it: Sub_Dock_It
 		}
 		rth := tm^
 		rth.text = tm.text_secondary
-		cy += words_layout_or_draw_metal(dl, r.report, false, bx, cy, inner_w, smx, &rth, g_app.code_copied, tr(g_app.locale, .Copy_Code), tr(g_app.locale, .Copied_Code), mx, my, blocked || !rect_contains(vp, mx, my), nil, nil)
+		cy += words_layout_or_draw_metal(dl, r.report, false, bx, cy, inner_w, smx, &rth, false, tr(g_app.locale, .Copy_Code), tr(g_app.locale, .Copied_Code), mx, my, blocked || !rect_contains(vp, mx, my), nil, nil)
 	} else if len(r.children) == 0 {
 		msg := it.st == .Running ? "Working…" : "No activity recorded."
 		draw_text(dl, msg, bx, cy + 12, smx.cap_pt, tm.text_muted)
@@ -697,7 +697,7 @@ sub_sheet_draw :: proc(dl: ^Draw_List, th: ^Store_Thread, comp_r: Rect, bottom, 
 				cy += 8
 				rth := tm^
 				rth.text = tm.text_secondary
-				cy += words_layout_or_draw_metal(dl, r.report, false, tx, cy, max(40, inner_w), smx, &rth, g_app.code_copied, tr(g_app.locale, .Copy_Code), tr(g_app.locale, .Copied_Code), mx, my, blocked, nil, nil)
+				cy += words_layout_or_draw_metal(dl, r.report, false, tx, cy, max(40, inner_w), smx, &rth, false, tr(g_app.locale, .Copy_Code), tr(g_app.locale, .Copied_Code), mx, my, blocked, nil, nil)
 			}
 		}
 		return rh
