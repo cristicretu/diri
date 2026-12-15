@@ -828,7 +828,14 @@ registry_exec_action :: proc(
 	switch a in act {
 	case Act_Click:
 		mkind = .Click
-		if len(a.prompt) > 0 && (info.kind == .Desktop_Window || info.kind == .Iphone_Mirror) {
+		if len(a.anchor) > 0 && len(a.relation) > 0 && (info.kind == .Desktop_Window || info.kind == .Iphone_Mirror) {
+			if rx, ry, rlbl, rok := reflex_sidecar_graph_query(info.window_id, info.pid, a.anchor, a.relation, a.target_kind, a.name); rok {
+				tx, ty = rx, ry
+				mlabel = len(a.callout) > 0 ? a.callout : (len(rlbl) > 0 ? rlbl : a.anchor)
+			} else {
+				return false, fmt.tprintf("spatial target (%s %q) not found", a.relation, a.anchor)
+			}
+		} else if len(a.prompt) > 0 && (info.kind == .Desktop_Window || info.kind == .Iphone_Mirror) {
 			if rx, ry, rbox, rok := reflex_sidecar_locate_box(info.window_id, info.pid, a.prompt); rok {
 				tx, ty = rx, ry
 				trect = rbox
@@ -1202,10 +1209,18 @@ registry_exec_action :: proc(
 					}
 					if matched {
 						// When the text just appeared during an iOS UINavigationController push/pop
-						// transition (polls > 1), wait one brief 120ms beat and re-capture Fast OCR (~20-30ms)
-						// so buttons & visual Composer/nav icons are at their final resting coordinates.
+						// transition (polls > 1), wait for exact visual settle via Reflex's <0.2 ms
+						// Metal tile-diff detector instead of a blind 120ms sleep, then re-capture Fast OCR.
 						if polls > 1 {
-							time.sleep(120 * time.Millisecond)
+							settled_via_reflex := false
+							if use_reflex_wait {
+								if _, _, sup := reflex_sidecar_wait_stable(info.window_id, info.pid, cx, cy, cw, ch, 65, 0.004, false, 450); sup {
+									settled_via_reflex = true
+								}
+							}
+							if !settled_via_reflex {
+								time.sleep(120 * time.Millisecond)
+							}
 							if got_reflex_nodes {
 								if snodes, sok := reflex_sidecar_ocr_nodes(info.window_id, info.pid, cx, cy, cw, ch, false, MAX_NODES, context.temp_allocator); sok && len(snodes) > 0 {
 									raw_ui = snodes
@@ -1265,6 +1280,13 @@ registry_exec_action :: proc(
 			}
 			return false, fmt.tprintf("%q did not appear within %d ms", a.text, limit)
 		}
+		if a.stable && (info.kind == .Desktop_Window || info.kind == .Iphone_Mirror) && reflex_sidecar_ready_for_wait() {
+			qms := a.quiet_ms > 0 ? int(a.quiet_ms) : 70
+			to := a.timeout_ms > 0 ? int(a.timeout_ms) : 2000
+			if _, settled, sup := reflex_sidecar_wait_stable(info.window_id, info.pid, 0, 0, 1, 1, qms, 0.004, a.wait_motion_first, to); sup {
+				return settled, settled ? "" : fmt.tprintf("window did not settle within %d ms", to)
+			}
+		}
 		time.sleep(time.Duration(min(int(a.timeout_ms), 10_000)) * time.Millisecond)
 		return true, ""
 	case Act_Goto:
@@ -1283,6 +1305,21 @@ registry_exec_action :: proc(
 		if info.kind != .Browser_Tab && info.kind != .Desktop_Window && info.kind != .Mock_Surface do return false, "upload applies to browser tabs and desktop file dialogs"
 	case Act_Dialog:
 		if info.kind != .Browser_Tab && info.kind != .Mock_Surface do return false, "dialog applies to browser tabs"
+	case Act_Rewind:
+		if info.kind == .Mock_Surface do return true, ""
+		if info.kind != .Desktop_Window && info.kind != .Iphone_Mirror {
+			return false, "checkpoint/rewind applies to desktop windows and mirrored devices"
+		}
+		if len(a.save_checkpoint) > 0 {
+			if reflex_sidecar_checkpoint(info.window_id, info.pid, a.save_checkpoint) {
+				return true, ""
+			}
+			return false, "reflex sidecar unavailable for checkpoint"
+		}
+		if _, _, rok := reflex_sidecar_rewind(info.window_id, a.steps, a.to_checkpoint, a.verify_visual); rok {
+			return true, ""
+		}
+		return false, "rewind failed (reflex sidecar unavailable or journal empty)"
 	}
 
 	ev := session_record_motion(sm, sess, mkind, tx, ty, trect, mlabel)
@@ -1367,7 +1404,7 @@ registry_exec_action :: proc(
 			return sim_err(cua_sim_swipe(cudid, 0.5, y0, 0.5, y1, 180))
 		case Act_Key:
 			return sim_err(cua_sim_type_text(cudid, strings.clone_to_cstring(a.key == "Enter" ? "\n" : a.key, context.temp_allocator)))
-		case Act_Hover, Act_Select, Act_Scroll_To, Act_Menu, Act_Wait_Idle, Act_Goto, Act_Upload, Act_Dialog:
+		case Act_Hover, Act_Select, Act_Scroll_To, Act_Menu, Act_Wait_Idle, Act_Goto, Act_Upload, Act_Dialog, Act_Rewind:
 			return true, ""
 		}
 
@@ -2075,7 +2112,7 @@ desktop_exec_action :: proc(info: Surface_Info, snap: ^Ui_Snapshot, act: Action,
 		_ = cua_hal_post_key_named(info.pid, info.window_id, "Enter", 0, phys_keys, nil, 0)
 		return true, "", "macos_file_sheet", false
 
-	case Act_Wait_Idle, Act_Dialog:
+	case Act_Wait_Idle, Act_Dialog, Act_Rewind:
 		return true, "", "", false
 	}
 	return false, "unsupported action", "", false
@@ -2098,6 +2135,7 @@ action_name :: proc(act: Action) -> string {
 	case Act_Goto:      return "goto"
 	case Act_Upload:    return "upload"
 	case Act_Dialog:    return "dialog"
+	case Act_Rewind:    return "rewind"
 	}
 	return "action"
 }
@@ -2160,7 +2198,7 @@ mock_exec_action :: proc(reg: ^Surface_Registry, surface_id: string, act: Action
 	case Act_Swipe, Act_Drag:
 		m.scroll_y += 120.0
 		return true, ""
-	case Act_Key, Act_Hover, Act_Select, Act_Scroll_To, Act_Menu, Act_Wait_Idle, Act_Goto, Act_Upload, Act_Dialog:
+	case Act_Key, Act_Hover, Act_Select, Act_Scroll_To, Act_Menu, Act_Wait_Idle, Act_Goto, Act_Upload, Act_Dialog, Act_Rewind:
 		return true, ""
 	}
 	return true, ""

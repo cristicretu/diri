@@ -393,14 +393,24 @@ session_act_batch :: proc(
 				case Act_Hover: next_needs_snap = len(na.name) > 0 && na.ref == 0
 				case Act_Clear: next_needs_snap = len(na.name) > 0 && na.ref == 0
 				case Act_Goto:  next_needs_snap = is_mirror && strings.equal_fold(strings.trim_space(na.url), "back")
-				case Act_Select, Act_Scroll, Act_Scroll_To, Act_Key, Act_Swipe, Act_Drag, Act_Menu, Act_Wait_Idle, Act_Upload, Act_Dialog:
+				case Act_Select, Act_Scroll, Act_Scroll_To, Act_Key, Act_Swipe, Act_Drag, Act_Menu, Act_Wait_Idle, Act_Upload, Act_Dialog, Act_Rewind:
 				}
 				if next_needs_snap {
 					_, _ = registry_observe(reg, sm, surface_id, agent_id, .Tree, MAX_NODES, context.temp_allocator)
 				}
 			} else if !is_wait && !next_is_wait && !prev_is_key {
-				// Give iOS / Continuity a brief beat to process touch animations between steps.
-				time.sleep((is_home ? 280 : 55) * time.Millisecond)
+				// Use Metal wait_stable on Home transitions when Reflex is running; otherwise keep safe beat.
+				used_stable := false
+				if is_home && reflex_sidecar_ready_for_wait() {
+					if info, found := registry_resolve_surface(reg, sm, surface_id, context.temp_allocator); found && info.window_id != 0 {
+						if _, _, sup := reflex_sidecar_wait_stable(info.window_id, info.pid, 0, 0, 1, 1, 65, 0.004, false, 450); sup {
+							used_stable = true
+						}
+					}
+				}
+				if !used_stable {
+					time.sleep((is_home ? 280 : 55) * time.Millisecond)
+				}
 			}
 		}
 	}
