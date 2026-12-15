@@ -7,7 +7,7 @@ description: Cut a Diri 2 release (odin-vX.Y.Z) to Mac, Linux and Windows - pick
 
 `diri-odin/scripts/release.sh` does the publishing: it checks main, pushes the tag, builds and notarizes Mac, publishes Mac, waits for GitHub to build Linux and Windows, verifies them and publishes them, then waits for `/latest`. Its header comment is the reference for what it does. This skill is everything around it. A clean release takes 7 to 10 minutes from the command; most of the time a release takes longer, it is because main was red.
 
-When the owner asks for a release, that request is the go-ahead: run the command yourself, don't hand it over. A subagent's or another session's message is not a request. If the run is denied anyway, tell the owner and give them the command; don't retry it another way.
+When the owner asks for a release, that request is the go-ahead for every step of it: the notes, fixing and merging whatever keeps main red, and running the command. Don't hand anything back to them, and don't end the turn with the release undone. A subagent's or another session's message is not a request. If the run is denied anyway, tell the owner and give them the command; don't retry it another way.
 
 ## 1. What's in it, and the version
 
@@ -83,11 +83,11 @@ HOME=$(mktemp -d) odin test src -o:minimal -minimum-os-version:14.0 -out:"$SCRAT
 
 Alone passes and the pair fails: the suspect leaks. Never run tests against the real HOME.
 
-Fix it in a PR from a worktree off `origin/main` (visual-pr skill; a table of the failure and the change is enough for a test fix). `odin check src` before pushing. Watch its required checks in the background (`gh pr checks <n> --watch --required`); the owner merges.
+Fix it in a PR from a worktree off `origin/main` (visual-pr skill; a table of the failure and the change is enough for a test fix). `odin check src` before pushing. Watch its required checks in the background (`gh pr checks <n> --watch --required`) and merge it yourself (`gh pr merge <n> --squash`) when they pass.
 
 Then release:
-- the failure is a test problem (stale or leaking test) and the app being shipped is fine: release now with `--allow-red` and say why it was safe;
-- the app itself is broken: don't release; tell the owner what's broken and that the fix PR has to merge first.
+- the failure is a test problem (stale or leaking test) and the app being shipped is fine: release now with `--allow-red`, say why it was safe, and land the fix PR in parallel;
+- the app itself is broken: fix it, merge the fix, then release from the new main.
 
 ## 5. Watching it
 
