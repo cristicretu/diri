@@ -3435,11 +3435,14 @@ const OPS = {
     }
   },
 
-  // Continuous compositor-driven screencast for smooth `cua_record` video capture (10–15 fps
-  // during live cursor glides, typing, and UI transitions with zero infobar flicker).
+  // Continuous compositor-driven screencast for smooth `cua_record` video capture (during live
+  // cursor glides, typing, and UI transitions with zero infobar flicker). Chrome does not draw a
+  // background tab, so without focus emulation the screencast gets no frames at all; it lasts
+  // until the debugger detaches.
   async screencast_start(msg) {
     const tab = await usableTab(msg);
     await attach(tab.id);
+    await cdp(tab.id, "Emulation.setFocusEmulationEnabled", { enabled: true });
     const fps = Math.max(4, Math.min(20, Number(msg.fps) || 12));
     const maxWidth = Math.max(320, Math.min(1920, Number(msg.width) || 1280));
     const maxHeight = Math.max(240, Math.min(1200, Number(msg.height) || 720));
@@ -3465,7 +3468,9 @@ const OPS = {
     const limit = Math.max(1, Math.min(24, Number(msg.max_frames) || 12));
     const frames = sc ? sc.frames.splice(0, limit) : [];
     const more = !!(sc && sc.frames.length > 0);
-    return { tab: tab.id, frames, more };
+    // on=false: the debugger detached (the person cancelled it, a lease ended) and took the
+    // screencast with it; the recorder starts it again.
+    return { tab: tab.id, frames, more, on: !!sc };
   },
 
   async screencast_stop(msg) {

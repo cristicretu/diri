@@ -44,8 +44,16 @@ Rec_Chapter :: struct {
 // 15-second frozen gaps while preserving real-time 12–15 fps motion during actions.
 REC_MAX_IDLE_GAP_MS :: 650
 
+// How often the background thread collects browser frames. The extension holds 240 of them, so
+// motion between two tool calls is lost if only tool calls collect.
+REC_DRAIN_EVERY_MS :: 700
+// A still page sends no frames; a tool call this long after the last one repeats it, so the
+// video holds the page for a moment.
+REC_HOLD_AFTER_MS :: 250
+
 Recorder_State :: struct {
 	mu:              sync.Mutex,
+	drain_mu:        sync.Mutex, // one screencast call at a time, so frames stay in order; taken before `mu`
 	root:            string,
 	active:          bool,
 	id:              string,
@@ -65,12 +73,13 @@ Recorder_State :: struct {
 	last_wall_ms:    i64,
 	video_pts_ms:    i64,
 	screencast_on:   bool,
+	last_jpeg:       []u8, // newest screencast frame
 	writer:          rawptr,
 	frames:          int,
 	cursor_x:        f32,
 	cursor_y:        f32,
 	chapters:        [dynamic]Rec_Chapter,
-	// Background desktop polling thread (only used for win:/mirror: surfaces).
+	// Background thread: captures win:/mirror: surfaces, collects screencast frames of browser tabs.
 	bg_stop:         bool,
 	bg_thread:       ^thread.Thread,
 }
@@ -102,6 +111,8 @@ recorder_clear_session :: proc(r: ^Recorder_State) {
 	delete(r.dir)
 	delete(r.video_path)
 	delete(r.poster_path)
+	delete(r.last_jpeg)
+	r.last_jpeg = nil
 	for &ch in r.chapters {
 		delete(ch.title)
 		delete(ch.status)
@@ -151,7 +162,7 @@ recorder_destroy :: proc(r: ^Recorder_State) {
 	if r == nil do return
 	recorder_stop_bg_thread(r)
 	if r.screencast_on && len(r.surface) > 0 && ext_is_surface(r.surface) {
-		_ = ext_screencast_drain(r.surface, true, context.temp_allocator)
+		_, _ = ext_screencast_drain(r.surface, true, context.temp_allocator)
 		r.screencast_on = false
 	}
 	if r.writer != nil {
@@ -203,9 +214,11 @@ recorder_current_video_ms :: proc(r: ^Recorder_State) -> i64 {
 
 @(private = "file")
 recorder_maybe_start_screencast :: proc(r: ^Recorder_State) {
-	if r == nil || !r.active || r.screencast_on || len(r.surface) == 0 do return
+	if r == nil || !r.active || len(r.surface) == 0 do return
 	if ext_is_surface(r.surface) {
-		target_fps := max(r.fps, i32(12))
+		sync.mutex_guard(&r.drain_mu)
+		if r.screencast_on do return
+		target_fps := max(r.fps, i32(20))
 		if ext_screencast_start(r.surface, r.width, r.height, target_fps) {
 			r.screencast_on = true
 		}
@@ -232,16 +245,17 @@ recorder_headless_step_cb :: proc(surface_id: string) {
 	}
 }
 
-@(private = "file")
 recorder_drain_ext_screencast :: proc(r: ^Recorder_State, stop: bool) -> int {
-	if r == nil || !r.screencast_on || r.writer == nil || !ext_is_surface(r.surface) do return 0
-	frames := ext_screencast_drain(r.surface, stop, context.temp_allocator)
-	if stop do r.screencast_on = false
+	if r == nil do return 0
+	sync.mutex_guard(&r.drain_mu)
+	if !r.screencast_on || r.writer == nil || !ext_is_surface(r.surface) do return 0
+	frames, on := ext_screencast_drain(r.surface, stop, context.temp_allocator)
+	r.screencast_on = on
 	if len(frames) == 0 do return 0
 	poster_c := len(r.poster_path) > 0 ? strings.clone_to_cstring(r.poster_path, context.temp_allocator) : nil
 	written := 0
-	sync.mutex_lock(&r.mu)
-	for f in frames {
+	sync.mutex_guard(&r.mu)
+	for f, i in frames {
 		raw, dec_err := base64.decode(f.data, allocator = context.temp_allocator)
 		if dec_err != nil || len(raw) == 0 do continue
 		rel_wall := f.ts_ms > 0 ? max(i64(0), f.ts_ms - i64(r.started_at)) : recorder_elapsed_ms(r)
@@ -250,9 +264,40 @@ recorder_drain_ext_screencast :: proc(r: ^Recorder_State, stop: bool) -> int {
 			r.frames += 1
 			written += 1
 		}
+		if i == len(frames) - 1 {
+			delete(r.last_jpeg)
+			r.last_jpeg = slice.clone(raw)
+		}
 	}
-	sync.mutex_unlock(&r.mu)
 	return written
+}
+
+// Repeats the newest screencast frame at the current time. False when there is none yet.
+@(private = "file")
+recorder_hold_frame :: proc(r: ^Recorder_State) -> bool {
+	sync.mutex_guard(&r.mu)
+	if len(r.last_jpeg) == 0 do return false
+	if recorder_elapsed_ms(r) - r.last_wall_ms < REC_HOLD_AFTER_MS do return true
+	if cua_rec_append_jpeg(r.writer, raw_data(r.last_jpeg), i32(len(r.last_jpeg)), recorder_video_pts_ms(r), -1, -1, false, nil) {
+		r.frames += 1
+	}
+	return true
+}
+
+// Points the recording at the surface the agent is on now, keeping what the old one still holds.
+@(private = "file")
+recorder_follow_surface :: proc(ctx: ^Mcp_Context) {
+	r := ctx.rec
+	if len(ctx.last_surface) == 0 || r.surface == ctx.last_surface do return
+	_ = recorder_drain_ext_screencast(r, true)
+	sync.mutex_guard(&r.drain_mu)
+	sync.mutex_guard(&r.mu)
+	delete(r.surface)
+	r.surface = strings.clone(ctx.last_surface)
+	r.window_id = recorder_resolve_window_id(ctx, r.surface)
+	r.screencast_on = false
+	delete(r.last_jpeg)
+	r.last_jpeg = nil
 }
 
 @(private = "file")
@@ -279,6 +324,8 @@ recorder_resolve_window_id :: proc(ctx: ^Mcp_Context, surface: string) -> u32 {
 
 @(private = "file")
 recorder_bg_worker :: proc(r: ^Recorder_State) {
+	defer ext_disconnect() // this thread's own connections to the browser
+	last_drain := time.tick_now()
 	interval := time.Duration(max(80, 1000 / max(1, int(r.fps)))) * time.Millisecond
 	for {
 		time.sleep(interval)
@@ -294,6 +341,10 @@ recorder_bg_worker :: proc(r: ^Recorder_State) {
 			}
 		}
 		sync.mutex_unlock(&r.mu)
+		if !stop && wid == 0 && time.tick_since(last_drain) >= REC_DRAIN_EVERY_MS * time.Millisecond {
+			_ = recorder_drain_ext_screencast(r, false)
+			last_drain = time.tick_now()
+		}
 		free_all(context.temp_allocator)
 		if stop do break
 	}
@@ -301,7 +352,7 @@ recorder_bg_worker :: proc(r: ^Recorder_State) {
 
 @(private = "file")
 recorder_maybe_start_bg :: proc(r: ^Recorder_State) {
-	if r.bg_thread != nil || r.window_id == 0 do return
+	if r.bg_thread != nil || (r.window_id == 0 && !ext_is_surface(r.surface)) do return
 	r.bg_stop = false
 	r.bg_thread = thread.create_and_start_with_poly_data(r, recorder_bg_worker)
 }
@@ -313,10 +364,7 @@ recorder_capture_frame :: proc(ctx: ^Mcp_Context, click_ring := false) {
 
 	// Auto-bind to last opened surface if recording started before cua_open.
 	if len(r.surface) == 0 && len(ctx.last_surface) > 0 {
-		sync.mutex_lock(&r.mu)
-		r.surface = strings.clone(ctx.last_surface)
-		r.window_id = recorder_resolve_window_id(ctx, r.surface)
-		sync.mutex_unlock(&r.mu)
+		recorder_follow_surface(ctx)
 		recorder_maybe_start_bg(r)
 		recorder_maybe_start_screencast(r)
 	}
@@ -362,15 +410,15 @@ recorder_capture_frame :: proc(ctx: ^Mcp_Context, click_ring := false) {
 		return
 	}
 
-	// 3. Browser tab (extension or headless CDP) -> drain continuous compositor screencast frames
-	// first (smooth 12–15 fps motion during acts), falling back to a single screenshot if idle.
+	// 3. Browser tab (extension or headless CDP) -> continuous compositor screencast frames,
+	// with a single screenshot only when the browser sends none.
 	if ext_is_surface(surface) || surface_id_prefix(surface) == "tab" {
 		if ext_is_surface(surface) {
-			recorder_maybe_start_screencast(r)
+			if recorder_drain_ext_screencast(r, false) > 0 do return
 			if r.screencast_on {
-				if recorder_drain_ext_screencast(r, false) > 0 {
-					return
-				}
+				if recorder_hold_frame(r) do return
+			} else {
+				recorder_maybe_start_screencast(r) // it ended with the debugger session
 			}
 		}
 		img_b64 := ""
@@ -423,24 +471,15 @@ recorder_observe_tool_call :: proc(ctx: ^Mcp_Context, tool_name: string, args: j
 
 	switch tool_name {
 	case "cua_open":
-		if len(ctx.last_surface) > 0 {
-			sync.mutex_lock(&r.mu)
-			if len(r.surface) == 0 || r.surface != ctx.last_surface {
-				if r.screencast_on && ext_is_surface(r.surface) {
-					_ = ext_screencast_drain(r.surface, true, context.temp_allocator)
-					r.screencast_on = false
-				}
-				delete(r.surface)
-				r.surface = strings.clone(ctx.last_surface)
-				r.window_id = recorder_resolve_window_id(ctx, r.surface)
-			}
-			sync.mutex_unlock(&r.mu)
-			recorder_maybe_start_bg(r)
-			recorder_maybe_start_screencast(r)
-		}
+		recorder_follow_surface(ctx)
+		recorder_maybe_start_bg(r)
+		recorder_maybe_start_screencast(r)
 		recorder_capture_frame(ctx, false)
 
 	case "cua_act":
+		// A script can open or switch to another tab or window.
+		recorder_follow_surface(ctx)
+		recorder_maybe_start_bg(r)
 		// Record cursor click highlight if actions contain click/fill/hover.
 		is_click := false
 		if av, has_a := args["actions"]; has_a {
@@ -632,11 +671,8 @@ recorder_dispatch :: proc(ctx: ^Mcp_Context, args: json.Object, allocator := con
 	case "stop":
 		if !r.active do return strings.clone("no active recording", allocator), true
 		summary := strings.trim_space(jstr(args, "summary"))
-		if r.screencast_on {
-			_ = recorder_drain_ext_screencast(r, true)
-		} else {
-			recorder_capture_frame(ctx, false)
-		}
+		recorder_capture_frame(ctx, false)
+		_ = recorder_drain_ext_screencast(r, true)
 		recorder_stop_bg_thread(r)
 
 		// All chapter/check timestamps already live on the compressed video_pts_ms timeline.
