@@ -174,6 +174,69 @@ final class ScreenshotTests: XCTestCase {
         app.terminate()
     }
 
+    func testCaptureApprovalsTriageSubagentsUsageFind() throws {
+        // 1. Rich approval card with inline diff preview.
+        var app = launch("s_migrate")
+        settle(1.2)
+        save("approval-preview")
+        app.terminate()
+
+        // 2. Header triage/permission menu, in-chat Find (with matched prose visible), subagent step detail.
+        app = launch("s_receipts")
+        settle(1.2)
+        let continuePrompt = app.buttons["Continue"].firstMatch
+        if continuePrompt.waitForExistence(timeout: 0.6) {
+            continuePrompt.tap()
+            settle(0.4)
+        }
+        if app.keyboards.count > 0 {
+            app.any("chat").swipeDown()
+            settle(0.5)
+        }
+
+        app.any("session-menu").tap()
+        settle(0.8)
+        save("session-menu-triage")
+        let findButton = app.buttons["Find in chat"].firstMatch
+        XCTAssertTrue(findButton.waitForExistence(timeout: 3))
+        findButton.tap()
+        settle(0.6)
+        let continueKey = app.buttons["Continue"].firstMatch
+        if continueKey.waitForExistence(timeout: 0.8) {
+            continueKey.tap()
+            settle(0.4)
+        }
+        let findField = app.textFields["chat-find-field"].firstMatch
+        XCTAssertTrue(findField.waitForExistence(timeout: 3))
+        findField.typeText("receipt")
+        settle(0.8)
+        save("chat-find")
+        app.any("chat-find-close").tap()
+        settle(0.6)
+
+        app.any("turn-steps").tap()
+        settle(0.8)
+        let subagentStep = app.any("step-detail-8")
+        XCTAssertTrue(subagentStep.waitForExistence(timeout: 3))
+        subagentStep.tap()
+        settle(0.9)
+        save("subagent-detail")
+        app.buttons["Close"].firstMatch.tap()
+        settle(0.7)
+
+        // 3. Usage dashboard sheet from sidebar settings.
+        app.any("show-sessions").tap()
+        settle(0.8)
+        app.any("settings").tap()
+        settle(0.7)
+        let usageAction = app.buttons["Usage"].firstMatch
+        XCTAssertTrue(usageAction.waitForExistence(timeout: 3))
+        usageAction.tap()
+        settle(1.0)
+        save("usage-sheet")
+        app.terminate()
+    }
+
     private func launch(_ session: String? = nil) -> XCUIApplication {
         let app = XCUIApplication()
         app.launchArguments = ["-endpoint", link] + (session.map { ["-session", $0] } ?? [])

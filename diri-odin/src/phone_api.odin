@@ -16,7 +16,7 @@ import "core:unicode/utf8"
 // The routes. The shapes the shipped app decodes are Diri 1.0's (diri-web/src/api.rs, terminal.rs);
 // everything under "features" in /api/health was added for Odin and older apps never ask for it.
 
-PHONE_FEATURES :: `["messages","approvals","ask","stop","sendOnce","models","projects","diffFiles","settle","upload","rowDetail","notes","projectIcons","chatModel","preview","todos","plan","toolDetails","history","folders"]`
+PHONE_FEATURES :: `["messages","approvals","approvalPreview","ask","stop","sendOnce","models","projects","diffFiles","settle","upload","rowDetail","notes","projectIcons","chatModel","chatPermission","preview","todos","plan","toolDetails","subagents","history","folders","triage","usage"]`
 
 phone_body_limit :: proc(r: ^Phone_Request) -> int {
 	if r.method == .Post && r.seg_count == 2 && r.segs[0] == "api" && r.segs[1] == "upload" do return PHONE_UPLOAD_MAX
@@ -50,6 +50,7 @@ phone_route :: proc(c: ^Phone_Conn, r: ^Phone_Request, res: ^Phone_Response) {
 		case "upload":      if post {phone_upload(r, res); return}
 		case "history":     if get {phone_history(r, res); return}
 		case "folders":     if get {phone_folders(r, res); return}
+		case "usage":       if get {phone_usage(res); return}
 		}
 		not_found(r, res)
 		return
@@ -98,7 +99,12 @@ phone_route :: proc(c: ^Phone_Conn, r: ^Phone_Request, res: ^Phone_Response) {
 		case "refit":      if post {refit(res, id, surface); return}
 		case "scroll":     if post {scroll(r, res, id, surface); return}
 		case "seen":       if post {mark(res, id, surface, .Seen); return}
+		case "unread":     if post {mark(res, id, surface, .Unread); return}
+		case "snooze":     if post {snooze_row(r, res, id, surface); return}
 		case "settle":     if post {settle(r, res, id, surface); return}
+		case "pin":        if post && surface == .Chat {chat_pin(r, res, id); return}
+		case "rename":     if post && surface == .Chat {chat_rename(r, res, id); return}
+		case "permission": if post && surface == .Chat {chat_permission(r, res, id); return}
 		case "kill":       if post {kill(res, id, surface); return}
 		case "note":
 			if surface != .Note {
@@ -842,18 +848,19 @@ Mark :: struct {
 	id:      string,
 	surface: Phone_Surface,
 	mark:    Phone_Mark,
+	until:   i64,
 	ok:      bool,
 }
 
 @(private = "file")
-mark :: proc(res: ^Phone_Response, id: string, surface: Phone_Surface, m: Phone_Mark) {
+mark :: proc(res: ^Phone_Response, id: string, surface: Phone_Surface, m: Phone_Mark, until: i64 = 0) {
 	if surface == .Term && m == .Seen {
 		q := Phone_Term_Req{id = id, seen = true}
 		if !strings.has_prefix(id, REMOTE_ID_PREFIX) do _ = phone_term_do(&q)
 	}
-	q := Mark{id = id, surface = surface, mark = m}
+	q := Mark{id = id, surface = surface, mark = m, until = until}
 	reached := phone_on_main(&q, proc(d: ^Daemon, q: ^Mark) {
-		q.ok = phone_mark_row(d, q.id, q.surface, q.mark)
+		q.ok = phone_mark_row(d, q.id, q.surface, q.mark, q.until)
 	})
 	if !reached {
 		phone_unavailable(res)
@@ -861,6 +868,69 @@ mark :: proc(res: ^Phone_Response, id: string, surface: Phone_Surface, m: Phone_
 	}
 	if q.ok do phone_ok(res)
 	else do phone_error(res, 500, "couldn't save that on your Mac")
+}
+
+@(private = "file")
+snooze_row :: proc(r: ^Phone_Request, res: ^Phone_Response, id: string, surface: Phone_Surface) {
+	o, ok := need_json(r, res)
+	if !ok do return
+	until := json_obj_i64(o, "until", 0)
+	if until <= 0 do mark(res, id, surface, .Wake, 0)
+	else do mark(res, id, surface, .Snooze, until)
+}
+
+@(private = "file")
+chat_pin :: proc(r: ^Phone_Request, res: ^Phone_Response, id: string) {
+	o, ok := need_json(r, res)
+	if !ok do return
+	on, has := o["pinned"].(json.Boolean)
+	if !has {
+		phone_error(res, 400, "missing pinned")
+		return
+	}
+	q := Phone_Chat_Do{tid = id, op = .Pin, decision = bool(on) ? "1" : "0"}
+	if !phone_on_main(&q, phone_chat_do) {
+		phone_unavailable(res)
+		return
+	}
+	if !q.found do phone_error(res, 404, "no such session")
+	else do phone_ok(res)
+}
+
+@(private = "file")
+chat_rename :: proc(r: ^Phone_Request, res: ^Phone_Response, id: string) {
+	o, ok := need_json(r, res)
+	if !ok do return
+	title := phone_clip(strings.trim_space(json_obj_str(o, "title", "")), 200)
+	if len(title) == 0 {
+		phone_error(res, 400, "title must not be empty")
+		return
+	}
+	q := Phone_Chat_Do{tid = id, op = .Rename, text = title}
+	if !phone_on_main(&q, phone_chat_do) {
+		phone_unavailable(res)
+		return
+	}
+	if !q.found do phone_error(res, 404, "no such session")
+	else do phone_ok(res)
+}
+
+@(private = "file")
+chat_permission :: proc(r: ^Phone_Request, res: ^Phone_Response, id: string) {
+	o, ok := need_json(r, res)
+	if !ok do return
+	mode := json_obj_str(o, "mode", "")
+	if perm_mode_parse(mode) == .Unset {
+		phone_error(res, 400, "mode must be full, auto, ask or plan")
+		return
+	}
+	q := Phone_Chat_Do{tid = id, op = .Permission, text = mode}
+	if !phone_on_main(&q, phone_chat_do) {
+		phone_unavailable(res)
+		return
+	}
+	if !q.found do phone_error(res, 404, "no such session")
+	else do phone_ok(res)
 }
 
 @(private = "file")

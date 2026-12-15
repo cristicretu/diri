@@ -397,6 +397,8 @@ chat_needs :: proc(sb: ^strings.Builder, th: ^Store_Thread) -> bool {
 		kv_str(sb, "detail", phone_clip(a.detail, 8000))
 		kv_str(sb, "reason", phone_clip(a.reason, 2000))
 		kv_str(sb, "ruleLabel", a.rule_label)
+		if len(a.preview) > 0 do kv_str(sb, "preview", phone_clip(a.preview, 8000))
+		if len(a.preview_path) > 0 do kv_str(sb, "previewPath", a.preview_path)
 		fmt.sbprintf(sb, `,"createdAt":%d},"approvalCount":%d`, a.created_at * 1000, len(th.tool_approvals))
 		return true
 	}
@@ -447,6 +449,8 @@ list_chats :: proc(d: ^Daemon, l: ^Phone_List) {
 		kv_str(&sb, "label", spec.label)
 		if eff := phone_effort(spec); eff != .Default do kv_str(&sb, "effort", effort_wire(eff))
 		strings.write_byte(&sb, '}')
+		kv_str(&sb, "permMode", perm_mode_wire(perm_mode_resolved(perm_mode_for_thread(&d.state, &th))))
+		if view.snoozed_until > now do fmt.sbprintf(&sb, `,"snoozedUntil":%d`, view.snoozed_until * 1000)
 		if !chat_needs(&sb, &th) do strings.write_string(&sb, busy ? `,"status":{"working":{}}` : `,"status":{"idle":{}}`)
 		#reverse for &m in th.messages do if !m.from_user && len(m.text) > 0 {
 			kv_str(&sb, "preview", phone_preview(m.text, 200))
@@ -821,15 +825,19 @@ phone_write_value :: proc(sb: ^strings.Builder, v: json.Value) {
 
 Phone_Mark :: enum u8 {
 	Seen,
+	Unread,
 	Settle,
 	Unsettle,
+	Snooze,
+	Wake,
 }
 
 // Main loop. `id` is the phone's id of the row.
-phone_mark_row :: proc(d: ^Daemon, id: string, surface: Phone_Surface, mark: Phone_Mark) -> bool {
+phone_mark_row :: proc(d: ^Daemon, id: string, surface: Phone_Surface, mark: Phone_Mark, until: i64 = 0) -> bool {
 	term := surface == .Term && !strings.has_prefix(id, REMOTE_ID_PREFIX)
-	names := [Phone_Mark]string{.Seen = "seen", .Settle = "settle", .Unsettle = "unsettle"}
-	if phone_tell_app(d, names[mark], term ? "dt" : "id", id) do return true
+	names := [Phone_Mark]string{.Seen = "seen", .Unread = "unread", .Settle = "settle", .Unsettle = "unsettle", .Snooze = "snooze", .Wake = "wake"}
+	extra := mark == .Snooze ? fmt.tprintf(`,"until":%d`, until) : ""
+	if phone_tell_app(d, names[mark], term ? "dt" : "id", id, extra) do return true
 	if mark == .Unsettle || mark == .Settle do if ti := store_find_thread(&d.state, id); ti >= 0 && mark == .Unsettle && d.state.threads[ti].archived {
 		d.state.threads[ti].archived = false
 		daemon_save_state(d)
@@ -855,6 +863,8 @@ phone_mark_row :: proc(d: ^Daemon, id: string, surface: Phone_Surface, mark: Pho
 	case .Seen:
 		e["last_viewed_at"] = json.Integer(now)
 		e["unread"] = json.Boolean(false)
+	case .Unread:
+		e["unread"] = json.Boolean(true)
 	case .Settle:
 		e["settled_at"] = json.Integer(now)
 		working := false
@@ -865,6 +875,16 @@ phone_mark_row :: proc(d: ^Daemon, id: string, surface: Phone_Surface, mark: Pho
 		e["settled_at"] = json.Integer(0)
 		e["settled_working"] = json.Boolean(false)
 		e["unsettled_at"] = json.Integer(now)
+	case .Snooze:
+		e["snoozed_until"] = json.Integer(until)
+		e["snoozed_at"] = json.Integer(now)
+		e["woke_at"] = json.Integer(0)
+		e["settled_at"] = json.Integer(0)
+		e["settled_working"] = json.Boolean(false)
+	case .Wake:
+		e["snoozed_until"] = json.Integer(0)
+		e["snoozed_at"] = json.Integer(0)
+		e["woke_at"] = json.Integer(0)
 	}
 	if _, ok := e["last_viewed_at"]; !ok do e["last_viewed_at"] = json.Integer(1)
 	threads[key] = e

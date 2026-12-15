@@ -11,6 +11,7 @@ final class SidebarController: UIViewController, UICollectionViewDelegate {
         case search
         case folders
         case history
+        case usage
         case connect
     }
 
@@ -153,7 +154,7 @@ final class SidebarController: UIViewController, UICollectionViewDelegate {
             let first = order.first { $0.hasPrefix("folder:") } == "folder:" + folder.id
             return Odin.pt(32) + Odin.pt(first ? 10 : 14) + gap
         case .more, .moreSettled: return Odin.pt(30)
-        case .settled: return Odin.pt(32)
+        case .snoozed, .settled: return Odin.pt(32)
         case .gap:
             // Settled sits at the bottom of a short list.
             let rest = order.filter { $0 != "gap" }.reduce(0) { $0 + height($1) }
@@ -211,9 +212,10 @@ final class SidebarController: UIViewController, UICollectionViewDelegate {
             } else {
                 let mark = session.mark(15)
                 row.lead(mark.image, mark.tint)
+                if entry.snoozed { row.icon.alpha = 0.55 }
             }
             row.title.text = session.displayTitle
-            row.title.textColor = chosen || entry.news ? Odin.Ink.text : entry.settled ? Odin.Ink.muted : Odin.Ink.secondary
+            row.title.textColor = chosen || entry.news ? Odin.Ink.text : (entry.settled || entry.snoozed) ? Odin.Ink.muted : Odin.Ink.secondary
             row.trailing(entry.trailing)
             row.selected = chosen
             row.faded = entry.trailing == .working && !chosen
@@ -228,6 +230,15 @@ final class SidebarController: UIViewController, UICollectionViewDelegate {
             row.title.font = Odin.font(Odin.caption)
             row.title.textColor = Odin.Ink.muted
             row.lead(OdinIcon.chevronDown.image(11), Odin.Ink.muted)
+        case let .snoozed(count, open):
+            row.title.text = "Snoozed"
+            row.title.font = Odin.font(13)
+            row.title.textColor = Odin.Ink.muted
+            row.shelf = true
+            row.count(count)
+            row.chevron(open: open)
+            row.accessibilityIdentifier = "snoozed"
+            row.accessibilityValue = open ? "Open" : "Closed"
         case let .settled(count, open):
             row.title.text = "Settled"
             row.title.font = Odin.font(13)
@@ -264,6 +275,10 @@ final class SidebarController: UIViewController, UICollectionViewDelegate {
         case let .more(project, _):
             Haptics.play(.pick)
             toggle(&state.expanded, project)
+            reload()
+        case .snoozed:
+            Haptics.play(.pick)
+            state.snoozedOpen.toggle()
             reload()
         case .settled:
             Haptics.play(.pick)
@@ -325,17 +340,86 @@ final class SidebarController: UIViewController, UICollectionViewDelegate {
     }
 
     /// The desktop's row menu, in its order and words.
-    func rowMenu(_ session: SessionRecord) -> UIMenu {
-        var actions: [UIAction] = []
+    func rowMenu(_ session: SessionRecord, presenter: UIViewController? = nil) -> UIMenu {
+        var elements: [UIMenuElement] = []
+        let target = presenter ?? self
         if session.surface == "chat", session.attention == .working || session.attention == .needsInput {
-            actions.append(UIAction(title: "Stop") { [weak self] _ in Haptics.play(.stop); self?.run { try await $0.stop(session.id) } })
+            elements.append(UIAction(title: "Stop") { [weak self] _ in Haptics.play(.stop); self?.run { try await $0.stop(session.id) } })
+        }
+        if model.liveFeatures.contains("triage") {
+            if session.surface == "chat" {
+                elements.append(UIAction(title: session.pinned ? "Unpin" : "Pin", image: OdinIcon.pin.image(14)) { [weak self] _ in
+                    Haptics.play(.pick)
+                    self?.run { try await $0.pin(session.id, !session.pinned) }
+                })
+                elements.append(UIAction(title: "Rename…", image: OdinIcon.edit.image(14)) { [weak self, weak target] _ in
+                    guard let self else { return }
+                    promptRename(session, on: target ?? self)
+                })
+            }
+            if session.surface != nil {
+                if session.isSnoozed {
+                    elements.append(UIAction(title: "Wake up", image: OdinIcon.alarm.image(14)) { [weak self] _ in
+                        Haptics.play(.light)
+                        self?.run { try await $0.snooze(session.id, until: 0) }
+                    })
+                } else if session.settled != true {
+                    let snoozeMenu = UIMenu(title: "Snooze", image: OdinIcon.alarm.image(14), children: [
+                        UIAction(title: "1 hour") { [weak self] _ in self?.snooze(session, secondsFromNow: 3600) },
+                        UIAction(title: "3 hours") { [weak self] _ in self?.snooze(session, secondsFromNow: 3 * 3600) },
+                        UIAction(title: "Tomorrow morning") { [weak self] _ in self?.snoozeUntilTomorrowMorning(session) },
+                    ])
+                    elements.append(snoozeMenu)
+                }
+                if session.attention != .doneUnseen, session.settled != true, !session.isSnoozed {
+                    elements.append(UIAction(title: "Mark unread") { [weak self] _ in
+                        Haptics.play(.light)
+                        self?.run { try await $0.markUnread(session.id) }
+                    })
+                }
+            }
         }
         if session.surface != nil {
             let settled = session.settled == true
-            actions.append(UIAction(title: settled ? "Move back to list" : "Settle") { [weak self] _ in self?.settle(session, !settled) })
+            elements.append(UIAction(title: settled ? "Move back to list" : "Settle") { [weak self] _ in self?.settle(session, !settled) })
         }
-        actions.append(UIAction(title: "Close session", attributes: .destructive) { [weak self] _ in self?.close(session) })
-        return UIMenu(children: actions)
+        elements.append(UIAction(title: "Close session", attributes: .destructive) { [weak self, weak target] _ in
+            self?.close(session, on: target ?? self)
+        })
+        return UIMenu(children: elements)
+    }
+
+    private func snooze(_ session: SessionRecord, secondsFromNow: Int64) {
+        Haptics.play(.light)
+        let until = Int64(Date().timeIntervalSince1970) + secondsFromNow
+        run { try await $0.snooze(session.id, until: until) }
+    }
+
+    private func snoozeUntilTomorrowMorning(_ session: SessionRecord) {
+        Haptics.play(.light)
+        let calendar = Calendar.current
+        let tomorrow = calendar.date(byAdding: .day, value: 1, to: Date()) ?? Date().addingTimeInterval(86400)
+        let morning = calendar.date(bySettingHour: 9, minute: 0, second: 0, of: tomorrow) ?? tomorrow
+        let until = Int64(morning.timeIntervalSince1970)
+        run { try await $0.snooze(session.id, until: until) }
+    }
+
+    private func promptRename(_ session: SessionRecord, on presenter: UIViewController) {
+        let alert = UIAlertController(title: "Rename session", message: nil, preferredStyle: .alert)
+        alert.addTextField { field in
+            field.text = session.displayTitle
+            field.placeholder = "Session title"
+            field.clearButtonMode = .whileEditing
+            field.autocapitalizationType = .sentences
+        }
+        alert.addAction(UIAlertAction(title: "Cancel", style: .cancel))
+        alert.addAction(UIAlertAction(title: "Save", style: .default) { [weak self, weak alert] _ in
+            let title = alert?.textFields?.first?.text?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+            guard !title.isEmpty, title != session.displayTitle else { return }
+            Haptics.play(.light)
+            self?.run { try await $0.rename(session.id, title: title) }
+        })
+        presenter.present(alert, animated: true)
     }
 
     private func settle(_ session: SessionRecord, _ settled: Bool) {
@@ -343,7 +427,7 @@ final class SidebarController: UIViewController, UICollectionViewDelegate {
         run { try await $0.settle(session.id, settled) }
     }
 
-    private func close(_ session: SessionRecord) {
+    private func close(_ session: SessionRecord, on presenter: UIViewController? = nil) {
         let busy = session.attention == .working || session.attention == .needsInput
         // Closing a note keeps it on the Mac; one only this phone has is gone.
         let only = model.notes.notes[session.id].map { $0.version == nil && !$0.isBlank } ?? false
@@ -361,7 +445,7 @@ final class SidebarController: UIViewController, UICollectionViewDelegate {
             : UIAlertController(title: "Close this session?", message: "It is still working and will be stopped.", preferredStyle: .alert)
         alert.addAction(UIAlertAction(title: "Cancel", style: .cancel))
         alert.addAction(UIAlertAction(title: only ? "Delete note" : "Close session", style: .destructive) { _ in close() })
-        present(alert, animated: true)
+        (presenter ?? self).present(alert, animated: true)
     }
 
     private func run(_ work: @escaping @MainActor (AppModel) async throws -> Void) {
@@ -399,6 +483,9 @@ final class SidebarController: UIViewController, UICollectionViewDelegate {
             let menu = UIMenu(title: gateway.name, children: actions)
             menu.subtitle = reachable ? "Connected" : "Can’t be reached"
             return menu
+        }
+        if model.liveFeatures.contains("usage") {
+            parts.append(UIAction(title: "Usage", image: OdinIcon.clock.image(14)) { [weak self] _ in self?.onOpen(.usage) })
         }
         parts.append(UIAction(title: "Connect a Mac…", image: OdinIcon.plus.image(14)) { [weak self] _ in self?.onOpen(.connect) })
         return UIMenu(children: parts)
