@@ -315,7 +315,12 @@ test_agent_defaults_and_sched_effort_ui_frames :: proc(t: ^testing.T) {
 
 	// 1. Settings › General › Agents (dark & light)
 	agent_defaults_set_model(.Claude, "claude-opus-5-5")
+	agent_defaults_set_binary_path(.Claude, "~/.local/bin/claude")
 	agent_defaults_set_extra_args(.Claude, "--max-turns 12")
+	agent_defaults_set_env_vars(.Claude, "ANTHROPIC_BASE_URL=https://proxy.internal")
+	agent_defaults_set_enabled(.Gemini, false)
+	agent_diag_set_test(.Claude, Agent_Diag{state = .Ready, path = "/Users/dev/.local/bin/claude", version = "2.1.48 (Claude Code)", custom = true})
+	agent_diag_set_test(.Codex, Agent_Diag{state = .Ready, path = "/opt/homebrew/bin/codex", version = "codex-cli 0.42.0"})
 	effort_select(.Claude, .High)
 	effort_select(.Codex, .Medium)
 
@@ -330,9 +335,9 @@ test_agent_defaults_and_sched_effort_ui_frames :: proc(t: ^testing.T) {
 	set_g := compute_settings_geom(&g_app, f.w, f.h)
 	px := set_g.pane_r.x + 28
 	pw := max(260.0, set_g.pane_r.w - 56)
-	ctl_w := min(f32(236), pw * 0.52)
+	ctl_w := min(f32(256), pw * 0.56)
 	row_base := settings_rows_y(&g_app, set_g.pane_r)
-	click(&f, px + pw - ctl_w * 0.5, row_base + 28 + 17)
+	click(&f, px + pw - ctl_w * 0.5, row_base + 50 + 17)
 	settle(&f, 10)
 	shot(&f, png, has_png, "01b-settings-agents-menu")
 	_ = frame(&f, Event{kind = .Key_Down, key = .Escape})
@@ -393,4 +398,68 @@ test_agent_defaults_and_sched_effort_ui_frames :: proc(t: ^testing.T) {
 	g_app.dark_mode = false
 	settle(&f, 10)
 	shot(&f, png, has_png, "07-sched-editor-picker-light")
+}
+
+@(test)
+test_agent_defaults_binary_env_enable_and_diag :: proc(t: ^testing.T) {
+	defer free_all(context.temp_allocator)
+	agent_defaults_reset_test()
+	defer agent_defaults_reset_test()
+
+	// 1. Env var parsing validates keys and preserves quoted values / last-wins.
+	pairs := agent_defaults_parse_env_vars(`ANTHROPIC_BASE_URL=https://proxy.example.com, 123BAD=nope CUSTOM_HDR="a b" CUSTOM_HDR=override`)
+	testing.expect_value(t, len(pairs), 2)
+	if len(pairs) == 2 {
+		testing.expect_value(t, pairs[0].key, "ANTHROPIC_BASE_URL")
+		testing.expect_value(t, pairs[0].value, "https://proxy.example.com")
+		testing.expect_value(t, pairs[1].key, "CUSTOM_HDR")
+		testing.expect_value(t, pairs[1].value, "override")
+	}
+
+	// 2. Custom binary_path + env_vars apply directly to argv via /usr/bin/env (zero shell).
+	agent_defaults_set_binary_path(.Claude, "/opt/custom/bin/claude")
+	agent_defaults_set_env_vars(.Claude, "ANTHROPIC_BASE_URL=https://gw.local API_TIMEOUT=30")
+	argv := build_provider_argv(model_spec_by_id("claude-opus-5-5"), "", "hi")
+	applied := agent_defaults_apply_argv(.Claude, &argv)
+	testing.expect(t, applied, "custom binary path applied")
+	testing.expect(t, len(argv) >= 5 && string(argv[0]) == "/usr/bin/env", "wrapped with /usr/bin/env")
+	has_bin, has_url, has_to := false, false, false
+	for a in argv {
+		if a == nil do continue
+		s := string(a)
+		if s == "/opt/custom/bin/claude" do has_bin = true
+		if s == "ANTHROPIC_BASE_URL=https://gw.local" do has_url = true
+		if s == "API_TIMEOUT=30" do has_to = true
+	}
+	testing.expect(t, has_bin, "custom executable placed in argv")
+	testing.expect(t, has_url, "env var 1 injected")
+	testing.expect(t, has_to, "env var 2 injected")
+
+	// 3. Snapshot JSON exposes env_var_keys only (never raw secret values!).
+	snap := agent_defaults_snapshot_json()
+	testing.expect(t, strings.contains(snap, `"binary_path":"/opt/custom/bin/claude"`), snap)
+	testing.expect(t, strings.contains(snap, `"ANTHROPIC_BASE_URL"`), snap)
+	testing.expect(t, !strings.contains(snap, "https://gw.local"), "snapshot must not leak env values")
+
+	// 4. Enable/disable hides built-in providers and ACP agents from model picker rows.
+	cat := [3]Model_Spec{
+		{id = "claude-opus-5-5", label = "Claude Opus", provider = .Claude},
+		{id = "gpt-5.4", label = "GPT-5.4", provider = .Codex},
+		{id = "acp:opencode", label = "OpenCode", provider = .Acp},
+	}
+	agent_defaults_set_enabled(.Codex, false)
+	agent_defaults_set_acp_enabled("acp:opencode", false)
+	rows := picker_rows_for(cat[:], "", "")
+	for r in rows {
+		if r.kind == .Model {
+			testing.expect(t, cat[r.mi].provider != .Codex, "disabled Codex hidden from picker")
+			testing.expect(t, cat[r.mi].id != "acp:opencode", "disabled ACP hidden from picker")
+		}
+	}
+
+	// 5. Diagnostic probe detects missing custom binary cleanly.
+	agent_defaults_set_binary_path(.Codex, "/nonexistent/path/to/codex-bin")
+	diag := agent_diag_probe_sync(.Codex)
+	testing.expect_value(t, diag.state, Agent_Diag_State.Custom_Missing)
+	testing.expect(t, diag.custom)
 }

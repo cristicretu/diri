@@ -293,7 +293,6 @@ picker_sub_by_id :: proc(agent, id: string) -> (Acp_Model, bool) {
 	return {}, false
 }
 
-@(private = "file")
 picker_rows_for :: proc(cat: []Model_Spec, q_in: string, agent: string) -> []Picker_Row {
 	out := make([dynamic]Picker_Row, 0, len(cat) + 8, context.temp_allocator)
 	y: f32 = 0
@@ -316,6 +315,8 @@ picker_rows_for :: proc(cat: []Model_Spec, q_in: string, agent: string) -> []Pic
 		hits := make([dynamic]Picker_Row, 0, len(cat) + 16, context.temp_allocator)
 		has_prov: [Agent_Provider]bool
 		for m, i in cat {
+			if m.provider != .Acp && !agent_defaults_enabled(m.provider) do continue
+			if m.provider == .Acp && !agent_defaults_acp_enabled(m.id) do continue
 			has_prov[m.provider] = true
 			if sc, mask := picker_score(q, m.label, provider_name(m.provider), m.id); sc > 0 do append(&hits, Picker_Row{kind = .Model, mi = i, mask = mask, score = sc})
 			if m.provider != .Acp do continue
@@ -325,7 +326,7 @@ picker_rows_for :: proc(cat: []Model_Spec, q_in: string, agent: string) -> []Pic
 			}
 		}
 		for prov in ([3]Agent_Provider{.Claude, .Codex, .Gemini}) {
-			if !has_prov[prov] do continue
+			if !has_prov[prov] || !agent_defaults_enabled(prov) do continue
 			ds := model_cli_default_spec(prov)
 			if sc, mask := picker_score(q, ds.label, provider_name(prov), "default", "cli", ds.id); sc > 0 {
 				append(&hits, Picker_Row{kind = .Cli_Default, prov = prov, mask = mask, score = sc})
@@ -344,6 +345,9 @@ picker_rows_for :: proc(cat: []Model_Spec, q_in: string, agent: string) -> []Pic
 		for id in rec[:n] {
 			base, sub := acp_model_split(id)
 			mi := model_index_by_id(base)
+			if mi < 0 do continue
+			if cat[mi].provider != .Acp && !agent_defaults_enabled(cat[mi].provider) do continue
+			if cat[mi].provider == .Acp && !agent_defaults_acp_enabled(cat[mi].id) do continue
 			if len(sub) == 0 {
 				picker_push(&out, {kind = .Model, mi = mi}, &y)
 			} else if s, ok := picker_sub_by_id(cat[mi].id, sub); ok {
@@ -352,10 +356,12 @@ picker_rows_for :: proc(cat: []Model_Spec, q_in: string, agent: string) -> []Pic
 		}
 	}
 	for prov in Agent_Provider {
+		if prov != .Acp && !agent_defaults_enabled(prov) do continue
 		first := true
 		has := false
 		for m, i in cat {
 			if m.provider != prov do continue
+			if prov == .Acp && !agent_defaults_acp_enabled(m.id) do continue
 			has = true
 			picker_push(&out, {kind = .Model, mi = i, gap = first}, &y)
 			first = false
