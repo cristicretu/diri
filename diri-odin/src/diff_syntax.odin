@@ -68,8 +68,12 @@ syn_lang_for_path :: proc(path: string) -> Syn_Lang {
 	}
 	dot := strings.last_index_byte(base, '.')
 	if dot < 0 do return .None
+	return syn_lang_for_ext(base[dot + 1:])
+}
+
+@(private = "file")
+syn_lang_for_ext :: proc(ext: string) -> Syn_Lang {
 	ext_buf: [16]u8
-	ext := base[dot + 1:]
 	if len(ext) > len(ext_buf) do return .None
 	for i in 0 ..< len(ext) {
 		c := ext[i]
@@ -112,6 +116,52 @@ syn_lang_for_path :: proc(path: string) -> Syn_Lang {
 		return .Markdown
 	}
 	return .None
+}
+
+// The language a code fence names: "ts", "TypeScript", "rust,ignore", "{.python}", a file path.
+syn_lang_from_fence :: proc(fence: string) -> Syn_Lang {
+	f := strings.trim(fence, "{}. \t")
+	if strings.index_byte(f, '.') > 0 || strings.index_byte(f, '/') >= 0 {
+		rest := f // "ts:src/a.ts", "12:40:src/a.ts", "src/a.ts:12"
+		for part in strings.split_iterator(&rest, ":") {
+			if l := syn_lang_for_path(part); l != .None do return l
+		}
+	}
+	if cut := strings.index_any(f, ",:;{=[("); cut >= 0 do f = f[:cut]
+	buf: [16]u8
+	if len(f) == 0 || len(f) > len(buf) do return .None
+	for i in 0 ..< len(f) {
+		c := f[i]
+		buf[i] = (c >= 'A' && c <= 'Z') ? c + 32 : c
+	}
+	name := string(buf[:len(f)])
+	switch name {
+	case "c++", "objc", "objective-c", "objectivec", "objcpp", "csharp", "c#", "kotlin", "solidity", "wgsl", "protobuf", "php", "groovy":
+		return .C
+	case "rust":
+		return .Rust
+	case "golang":
+		return .Go
+	case "javascript", "typescript", "javascriptreact", "typescriptreact", "node":
+		return .JS
+	case "python", "python3", "ipython", "r", "julia", "starlark":
+		return .Python
+	case "shell", "console", "terminal", "shell-session", "shellsession", "sh-session", "dockerfile", "docker", "makefile", "make", "cmake", "powershell", "ps1", "perl":
+		return .Shell
+	case "ruby", "elixir":
+		return .Ruby
+	case "postgres", "postgresql", "mysql", "sqlite", "plsql":
+		return .SQL
+	case "dotenv", "hcl", "terraform", "tf", "nix", "properties":
+		return .Config
+	case "ndjson", "jsonl":
+		return .Json
+	case "sass":
+		return .Css
+	case "xhtml":
+		return .Html
+	}
+	return syn_lang_for_ext(name)
 }
 
 @(private = "file")
@@ -497,7 +547,7 @@ syn_tokenize_line :: proc(lang: Syn_Lang, line: string, state_in: Syn_State, out
 		if syn_is_digit(c) || (c == '.' && syn_is_digit(nx)) {
 			if i == 0 || !syn_is_ident(line[i - 1]) {
 				j := i + 1
-				for j < n && (syn_is_ident(line[j]) || line[j] == '.') do j += 1
+				for j < n && (syn_is_ident(line[j]) || (line[j] == '.' && j + 1 < n && syn_is_digit(line[j + 1]))) do j += 1 // not 2.pow() or 0..n
 				syn_push(out, i, j, .Number)
 				i = j
 				continue

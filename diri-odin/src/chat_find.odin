@@ -836,7 +836,10 @@ chat_find_chat_end :: proc(dl: ^Draw_List, app: ^App_State, live: ^Store_Thread,
 					r := find_piece_rect(run, p)
 					draw_rect(dl, r, find_hit_color(th, is_cur), 3.0)
 					if p.b1 > p.b0 && strings.trim_space(run.text[p.b0:p.b1]) != "" {
-						draw_text_centered_y(dl, run.text[p.b0:p.b1], r.x + 1.0, run.r, run.size_pt, FIND_HIT_TEXT, run.style)
+						hit_x, _ := find_piece_span(run, p)
+						hit_clip := clip_push(dl, Rect{r.x, run.r.y, r.w, run.r.h})
+						draw_text_centered_y(dl, run.text[p.b0:p.b1], hit_x, run.r, run.size_pt, FIND_HIT_TEXT, run.style)
+						dl.clip = hit_clip
 					}
 					if is_cur && !cur_seen {
 						cur_r, cur_seen = r, true
@@ -869,8 +872,8 @@ chat_find_chat_end :: proc(dl: ^Draw_List, app: ^App_State, live: ^Store_Thread,
 	return
 }
 
-find_piece_rect :: proc(run: ^Words_Text_Run, p: Find_Piece) -> Rect {
-	x0, x1: f32
+@(private = "file")
+find_piece_span :: proc(run: ^Words_Text_Run, p: Find_Piece) -> (x0, x1: f32) {
 	if run.rtl {
 		x1 = run.r.x + run.r.w - (p.b0 > 0 ? measure_text(run.text[:p.b0], run.size_pt, run.style) : 0)
 		x0 = max(run.r.x, run.r.x + run.r.w - measure_text(run.text[:p.b1], run.size_pt, run.style))
@@ -878,7 +881,13 @@ find_piece_rect :: proc(run: ^Words_Text_Run, p: Find_Piece) -> Rect {
 		x0 = run.r.x + (p.b0 > 0 ? measure_text(run.text[:p.b0], run.size_pt, run.style) : 0)
 		x1 = run.r.x + measure_text(run.text[:p.b1], run.size_pt, run.style)
 	}
-	return Rect{x0 - 1.0, run.r.y + 1.0, max(2.0, x1 - x0 + 2.0), max(4.0, run.r.h - 2.0)}
+	return
+}
+
+find_piece_rect :: proc(run: ^Words_Text_Run, p: Find_Piece) -> Rect {
+	x0, x1 := find_piece_span(run, p)
+	r0, r1 := max(x0 - 1.0, run.vis_x0), min(max(x0 + 1.0, x1 + 1.0), run.vis_x1)
+	return Rect{r0, run.r.y + 1.0, max(0, r1 - r0), max(4.0, run.r.h - 2.0)} // 0 wide: scrolled out of its block
 }
 
 // The main chat: moves to the offset chat_find_chat_end asked for, as a search result does.

@@ -95,8 +95,10 @@ Words_Link_Hit :: struct {
 }
 
 Words_Copy_Hit :: struct {
-	r:    Rect,
-	text: string,
+	r:     Rect,
+	text:  string,
+	key:   u64, // the block, for its "Copied" (words_code.odin)
+	y_doc: f32,
 }
 
 Words_Text_Run :: struct {
@@ -107,6 +109,8 @@ Words_Text_Run :: struct {
 	style:    Font_Style,
 	rtl:      bool, // true when glyphs inside this run flow right-to-left
 	line_rtl: bool, // true when the containing line's base reading direction is RTL
+	vis_x0:   f32, // what shows of it: a wide table or code block hides the rest
+	vis_x1:   f32,
 }
 
 Words_Selection :: struct {
@@ -181,11 +185,11 @@ words_record_link :: proc(wi: ^Words_Interact, r: Rect, url: string, image := fa
 	wi.link_count += 1
 }
 
-words_record_copy :: proc(wi: ^Words_Interact, r: Rect, txt: string) {
+words_record_copy :: proc(wi: ^Words_Interact, r: Rect, txt: string, key: u64) {
 	if wi == nil || len(txt) == 0 || wi.copy_count >= WORDS_MAX_COPY do return
 	vis := rect_intersect(r, wi.clip_vp)
 	if vis.w <= 0 || vis.h <= 0 do return
-	wi.copies[wi.copy_count] = Words_Copy_Hit{r = vis, text = words_arena_intern(wi, txt)}
+	wi.copies[wi.copy_count] = Words_Copy_Hit{r = vis, text = words_arena_intern(wi, txt), key = key, y_doc = r.y + wi.scroll_off}
 	wi.copy_count += 1
 }
 
@@ -201,6 +205,8 @@ words_record_run :: proc(wi: ^Words_Interact, r: Rect, txt: string, size_pt: f32
 		style    = style,
 		rtl      = rtl,
 		line_rtl = line_rtl,
+		vis_x0   = vp.w > 0 ? vp.x : -1e9,
+		vis_x1   = vp.w > 0 ? vp.x + vp.w : 1e9,
 	}
 	wi.run_count += 1
 }
@@ -1840,108 +1846,7 @@ words_layout_or_draw_spans :: proc(
 	return f32(line_count) * line_h
 }
 
-// Fast single-pass syntax highlighter for fenced code blocks (inspired by @pierre/highlights)
-is_code_keyword :: proc(tok: string) -> bool {
-	switch tok {
-	case "fn", "func", "function", "proc", "def", "class", "struct", "enum", "union", "type", "interface",
-	     "const", "let", "var", "mut", "pub", "export", "import", "from", "package", "module", "return",
-	     "if", "else", "for", "while", "switch", "match", "case", "break", "continue", "defer", "async",
-	     "await", "try", "catch", "throw", "new", "nil", "null", "none", "None", "true", "false", "True",
-	     "False", "self", "this", "in", "as", "do", "where", "impl", "trait", "use", "mod", "static":
-		return true
-	}
-	return false
-}
-
-draw_syntax_code_line :: proc(dl: ^Draw_List, line: string, x, y, max_w: f32, th: ^Theme, pt: f32 = 12.0, lh: f32 = 0) {
-	if len(line) == 0 do return
-	row_h := lh > 0 ? lh : (pt + 6.0)
-	col_kw  := theme_tok(th, .Kw)
-	col_str := theme_tok(th, .Str)
-	col_num := theme_tok(th, .Num)
-	col_cmt := th.text_muted
-	col_typ := theme_tok(th, .Typ)
-	col_def := th.text_secondary
-
-	cx := x
-	limit := x + max_w
-	i := 0
-	for i < len(line) && cx < limit {
-		b := line[i]
-		// Line comments (`//`, `# `, `-- `)
-		if (b == '/' && i + 1 < len(line) && line[i + 1] == '/') ||
-		   (b == '#' && (i == 0 || line[i - 1] == ' ' || line[i - 1] == '\t')) ||
-		   (b == '-' && i + 1 < len(line) && line[i + 1] == '-' && (i + 2 == len(line) || line[i + 2] == ' ')) {
-			seg := line[i:]
-			draw_text_ellipsized(dl, seg, cx, Rect{cx, y, limit - cx, row_h}, limit - cx, pt, col_cmt, .Mono)
-			return
-		}
-		// String literals (`"..."`, `'...'`, `` `...` ``)
-		if b == '"' || b == '\'' || b == '`' {
-			q := b
-			j := i + 1
-			for j < len(line) {
-				if line[j] == '\\' && j + 1 < len(line) {
-					j += 2
-					continue
-				}
-				if line[j] == q {
-					j += 1
-					break
-				}
-				j += 1
-			}
-			seg := line[i:j]
-			tw := measure_text(seg, pt, .Mono)
-			draw_text_ellipsized(dl, seg, cx, Rect{cx, y, limit - cx, row_h}, limit - cx, pt, col_str, .Mono)
-			cx += tw
-			i = j
-			continue
-		}
-		// Numbers
-		if b >= '0' && b <= '9' && (i == 0 || !is_ascii_alnum(line[i - 1])) {
-			j := i
-			for j < len(line) && ((line[j] >= '0' && line[j] <= '9') || line[j] == '.' || line[j] == '_' || line[j] == 'x' || (line[j] >= 'a' && line[j] <= 'f') || (line[j] >= 'A' && line[j] <= 'F')) {
-				j += 1
-			}
-			seg := line[i:j]
-			tw := measure_text(seg, pt, .Mono)
-			draw_text_ellipsized(dl, seg, cx, Rect{cx, y, limit - cx, row_h}, limit - cx, pt, col_num, .Mono)
-			cx += tw
-			i = j
-			continue
-		}
-		// Identifiers / Keywords / Types
-		if (b >= 'a' && b <= 'z') || (b >= 'A' && b <= 'Z') || b == '_' {
-			j := i + 1
-			for j < len(line) && (is_ascii_alnum(line[j]) || line[j] == '_') do j += 1
-			seg := line[i:j]
-			c := col_def
-			if is_code_keyword(seg) do c = col_kw
-			else if seg[0] >= 'A' && seg[0] <= 'Z' && len(seg) > 1 do c = col_typ
-			tw := measure_text(seg, pt, .Mono)
-			draw_text_ellipsized(dl, seg, cx, Rect{cx, y, limit - cx, row_h}, limit - cx, pt, c, .Mono)
-			cx += tw
-			i = j
-			continue
-		}
-		// Punctuation / whitespace batch
-		j := i + 1
-		for j < len(line) {
-			nb := line[j]
-			if nb == '/' || nb == '#' || nb == '"' || nb == '\'' || nb == '`' || nb == '_' || is_ascii_alnum(nb) {
-				break
-			}
-			j += 1
-		}
-		seg := line[i:j]
-		tw := measure_text(seg, pt, .Mono)
-		draw_text_ellipsized(dl, seg, cx, Rect{cx, y, limit - cx, row_h}, limit - cx, pt, col_def, .Mono)
-		cx += tw
-		i = j
-	}
-}
-
+// A code block: header with its language and Copy, then the rows (words_code.odin).
 draw_words_code_block :: proc(
 	dl: ^Draw_List,
 	r: Rect,
@@ -1954,6 +1859,9 @@ draw_words_code_block :: proc(
 	mx, my: f32,
 	blocked: bool,
 	code_pt: f32 = 12.0,
+	wi: ^Words_Interact = nil,
+	sel: ^Words_Selection = nil,
+	nth: int = 0, // which block of the text: blocks that start alike scroll on their own
 ) -> (copy_btn_r: Rect) {
 	draw_surface(dl, r, 2, 12.0, th, 0)
 	old := clip_push(dl, r)
@@ -1967,7 +1875,8 @@ draw_words_code_block :: proc(
 	}
 	draw_text_ellipsized(dl, hdr_lbl, r.x + 14, Rect{r.x + 14, r.y, max(0, r.w - 108), hdr_h}, max(0, r.w - 108), 11.5, th.text_muted, .Mono)
 
-	lbl := copied ? copied_lbl : copy_lbl
+	key := visual_block_key(lines)
+	lbl := copied || words_is_copied(wi, key, r.y + 5) ? copied_lbl : copy_lbl
 	if len(lbl) > 0 { // no label: a read-only preview (composer quote)
 		bw := max(56.0, measure_text(lbl, 11.5, .Regular) + 20.0)
 		copy_btn_r = Rect{r.x + r.w - bw - 8, r.y + 5, bw, 24}
@@ -1975,15 +1884,10 @@ draw_words_code_block :: proc(
 		draw_ff_button(dl, copy_btn_r, lbl, .Ghost, th, .Compact, hov, false, false)
 	}
 
-	cy := r.y + hdr_h + 10.0
+	if wi != nil && copy_btn_r.w > 0 do words_record_copy(wi, copy_btn_r, strings.join(lines, "\n", context.temp_allocator), key)
+
 	clh := code_pt + 6.0
-	has_clip := old.w > 0 && old.h > 0
-	for line in lines {
-		if !has_clip || (cy + clh >= old.y - 4.0 && cy <= old.y + old.h + 4.0) {
-			draw_syntax_code_line(dl, line, r.x + 14, cy, max(0, r.w - 28), th, code_pt)
-		}
-		cy += clh
-	}
+	words_code_rows(dl, Rect{r.x, r.y + hdr_h + 10.0, r.w, f32(len(lines)) * clh}, lang, lines, code_pt, clh, th, mx, my, blocked, wi, sel, key ~ u64(nth) * 0x9E3779B97F4A7C15)
 	return copy_btn_r
 }
 
@@ -2056,24 +1960,7 @@ words_layout_or_draw_whole :: proc(
 			clh := cpt + 6.0
 			cb_h := 34.0 + 18.0 + f32(max(1, len(clines))) * clh
 			if dl != nil && (!blk_cull || (y + cb_h >= dl.clip.y - 4.0 && y <= dl.clip.y + dl.clip.h + 4.0)) {
-				cbtn := draw_words_code_block(dl, Rect{x, y, w, cb_h}, blk.lang, clines, blk.fence_open, copied, copy_lbl, copied_lbl, th, mx, my, blocked, cpt)
-				// Record copy payload + selectable code lines
-				csb: strings.Builder
-				strings.builder_init(&csb, context.temp_allocator)
-				cy_line := y + 34.0 + 10.0
-				for cl, cli in clines {
-					if cli > 0 do strings.write_byte(&csb, '\n')
-					strings.write_string(&csb, cl)
-					if !blk_cull || (cy_line + clh >= dl.clip.y - 4.0 && cy_line <= dl.clip.y + dl.clip.h + 4.0) {
-						lr := Rect{x + 14.0, cy_line, max(0, w - 28.0), clh}
-						if _, _, hx0, hx1, hit := words_run_selection_slice(lr, cy_line + (wi != nil ? wi.scroll_off : 0), cl, cpt, .Mono, sel); hit {
-							draw_rect(dl, Rect{hx0, cy_line, max(2.0, hx1 - hx0), clh}, sel_col, 1.5)
-						}
-						words_record_run(wi, lr, cl, cpt, .Mono)
-					}
-					cy_line += clh
-				}
-				words_record_copy(wi, cbtn, strings.to_string(csb))
+				draw_words_code_block(dl, Rect{x, y, w, cb_h}, blk.lang, clines, blk.fence_open, copied, copy_lbl, copied_lbl, th, mx, my, blocked, cpt, wi, sel, bi)
 			}
 			y += cb_h + 12.0
 
@@ -2136,12 +2023,13 @@ words_layout_or_draw_whole :: proc(
 				base_y := y + (box_h - (masc + mdesc)) * 0.5 + masc
 				math_draw_node(dl, mroot, mx_draw, base_y, mpt, th.text)
 				// Subtle Copy LaTeX button in top-right corner
-				lbl := copied ? copied_lbl : copy_lbl
+				mkey := visual_block_key({blk.url})
+				lbl := copied || words_is_copied(wi, mkey, y + 6.0) ? copied_lbl : copy_lbl
 				bw := max(48.0, measure_text(lbl, 11.0, .Regular) + 16.0)
 				cbtn := Rect{x + w - bw - 8.0, y + 6.0, bw, 22.0}
 				hov := !blocked && rect_contains(cbtn, mx, my)
 				draw_ff_button(dl, cbtn, lbl, .Ghost, th, .Compact, hov, false, false)
-				words_record_copy(wi, cbtn, blk.url)
+				words_record_copy(wi, cbtn, blk.url, mkey)
 				words_record_run(wi, Rect{mx_draw, y + 10.0, mw, box_h - 20.0}, blk.url, 13.0, .Regular)
 				dl.clip = old
 			}
@@ -2443,12 +2331,9 @@ words_layout_or_draw_whole :: proc(
 				dl.clip = old
 				if over > 0.5 {
 					// Sideways wheel target, and where the table sits in its own width while the pointer is on it.
-					words_table_record_hit(dl, tr, tbl_key, over)
+					words_table_record_hit(dl, tr, tbl_key, over, sel != nil && !tbl_rtl)
 					if !blocked && rect_contains(tr, mx, my) {
-						tw := max(24.0, (vis_w - 8.0) * vis_w / total_w)
-						thumb_x := tbl_rtl ? (tbl_x + vis_w - 4.0 - tw - (scroll_x / over) * (vis_w - 8.0 - tw)) : (tbl_x + 4.0 + (scroll_x / over) * (vis_w - 8.0 - tw))
-						sb_col := th.dark ? Color{1, 1, 1, 0.22} : Color{0, 0, 0, 0.18}
-						draw_rect(dl, Rect{thumb_x, y + tbl_h - 6.0, tw, 3.0}, sb_col, 1.5)
+						words_table_thumb(dl, tr, tbl_rtl ? over - scroll_x : scroll_x, over, th)
 					}
 				}
 			}

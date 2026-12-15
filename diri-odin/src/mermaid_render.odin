@@ -750,13 +750,13 @@ mermaid_layout_or_draw :: proc(
 			draw_text(dl, "mermaid", x + 12.0, hbl, cpt, th.text_muted, .Mono)
 			rx := x + w - 8.0
 			// Copy button
-			clbl := copied ? copied_lbl : copy_lbl
+			clbl := copied || words_is_copied(wi, key, y + 3.0) ? copied_lbl : copy_lbl
 			cw := max(44.0, measure_text(clbl, 11.0) + 14.0)
 			cbtn := Rect{rx - cw, y + 3.0, cw, 22.0}
 			chov := !blocked && rect_contains(cbtn, mx, my)
 			if chov do draw_rect(dl, cbtn, th.hover_fill, 5.0)
 			draw_text_center(dl, clbl, cbtn, 11.0, chov ? th.text : th.text_muted)
-			words_record_copy(wi, cbtn, src_text)
+			words_record_copy(wi, cbtn, src_text, key)
 			rx = cbtn.x - 4.0
 			if can_draw {
 				tlbl := "Diagram"
@@ -769,10 +769,7 @@ mermaid_layout_or_draw :: proc(
 			}
 			draw_rect(dl, Rect{x + 1, y + hdr_h, w - 2, 1}, th.border)
 			cy := y + hdr_h + 8.0
-			for ln in lines {
-				draw_text_ellipsized(dl, ln, x + 12.0, Rect{x + 12.0, cy, max(40.0, w - 24.0), clh}, max(40.0, w - 24.0), cpt, th.text_secondary, .Mono)
-				cy += clh
-			}
+			words_code_rows(dl, Rect{x, cy, w, f32(len(lines)) * clh}, "", lines, cpt, clh, th, mx, my, blocked, nil, nil, key)
 		}
 		return box_h + 12.0
 	}
@@ -799,13 +796,13 @@ mermaid_layout_or_draw :: proc(
 		// Quiet top-right Source & Copy controls on hover.
 		if !blocked && rect_contains(r, mx, my) {
 			rx := r.x + r.w - 8.0
-			clbl := copied ? copied_lbl : copy_lbl
+			clbl := copied || words_is_copied(wi, key, r.y + 6.0) ? copied_lbl : copy_lbl
 			cw := max(44.0, measure_text(clbl, 11.0) + 14.0)
 			cbtn := Rect{rx - cw, r.y + 6.0, cw, 22.0}
 			chov := rect_contains(cbtn, mx, my)
 			draw_rect(dl, cbtn, chov ? th.hover_fill : th.surfaces[2], 5.0, th.border, 1.0)
 			draw_text_center(dl, clbl, cbtn, 11.0, chov ? th.text : th.text_muted)
-			words_record_copy(wi, cbtn, src_text)
+			words_record_copy(wi, cbtn, src_text, key)
 
 			tlbl := "Source"
 			tw := measure_text(tlbl, 11.0) + 14.0

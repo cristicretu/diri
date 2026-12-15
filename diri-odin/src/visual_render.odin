@@ -1123,7 +1123,7 @@ visual_layout_or_draw :: proc(
 		cb_h := 34.0 + 18.0 + f32(max(1, len(lines))) * clh
 		if dl != nil {
 			r := Rect{x, y, w, cb_h}
-			cbtn := draw_words_code_block(dl, r, "visual", lines, fence_open, copied, copy_lbl, copied_lbl, th, mx, my, blocked, cpt)
+			cbtn := draw_words_code_block(dl, r, "visual", lines, fence_open, copied, copy_lbl, copied_lbl, th, mx, my, blocked, cpt, wi, sel)
 			// Add "Visual" toggle button directly left of Copy
 			v_lbl := "Visual"
 			vw := max(52.0, measure_text(v_lbl, 11.5, .Regular) + 18.0)
@@ -1132,19 +1132,6 @@ visual_layout_or_draw :: proc(
 			vhov := !blocked && rect_contains(vbtn, mx, my)
 			draw_ff_button(dl, vbtn, v_lbl, .Ghost, th, .Compact, vhov, false, false)
 			visual_record_toggle_hit(dl, vbtn, key)
-
-			// Copy payload & selectable source lines
-			csb: strings.Builder
-			strings.builder_init(&csb, context.temp_allocator)
-			cy_line := y + 34.0 + 10.0
-			for cl, cli in lines {
-				if cli > 0 do strings.write_byte(&csb, '\n')
-				strings.write_string(&csb, cl)
-				lr := Rect{x + 14.0, cy_line, max(0, w - 28.0), clh}
-				words_record_run(wi, lr, cl, cpt, .Mono)
-				cy_line += clh
-			}
-			words_record_copy(wi, cbtn, strings.to_string(csb))
 		}
 		return cb_h + 12.0
 	}
@@ -1244,7 +1231,7 @@ visual_layout_or_draw :: proc(
 
 	// Quiet top-right Source + Copy controls on card hover
 	if show_actions {
-		clbl := copied ? copied_lbl : copy_lbl
+		clbl := copied || words_is_copied(wi, key, y + 8.0) ? copied_lbl : copy_lbl
 		cw := max(48.0, measure_text(clbl, 11.0, .Regular) + 16.0)
 		slbl := "Source"
 		sw := max(52.0, measure_text(slbl, 11.0, .Regular) + 16.0)
@@ -1273,7 +1260,7 @@ visual_layout_or_draw :: proc(
 			if li > 0 do strings.write_byte(&raw_sb, '\n')
 			strings.write_string(&raw_sb, ln)
 		}
-		words_record_copy(wi, cbtn, strings.to_string(raw_sb))
+		words_record_copy(wi, cbtn, strings.to_string(raw_sb), key)
 	}
 
 	return card_h + 12.0
