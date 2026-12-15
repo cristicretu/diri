@@ -26,6 +26,7 @@ ZOOM_KEY_COMPOSER :: u64(1) << 60
 ZOOM_KEY_CHAT :: u64(2) << 60
 ZOOM_KEY_WHATS_NEW :: u64(3) << 60 // whats_new.odin
 ZOOM_KEY_MARKDOWN :: u64(4) << 60
+ZOOM_KEY_TOOL :: u64(5) << 60 // tool_inspector.odin
 ZOOM_KEY_KIND :: u64(15) << 60
 ZOOM_MARGIN :: f32(40)
 ZOOM_RADIUS :: f32(8)

@@ -844,7 +844,11 @@ cx_item_detail :: proc(it: ^Codex_Item, item: json.Object, meta: Step_Meta) -> (
 		}
 		return d, true
 	case "imageView":
-		if p := json_obj_str(item, "path", ""); len(p) > 0 do d.file_path = strings.clone(p, a)
+		if p := json_obj_str(item, "path", ""); len(p) > 0 {
+			d.file_path = strings.clone(p, a)
+			d.images = make([dynamic]string, 0, 1, a)
+			append(&d.images, strings.clone(p, a))
+		}
 		return d, true
 	}
 	return {}, false

@@ -266,3 +266,129 @@ test_mermaid_and_details_parsing :: proc(t: ^testing.T) {
 	testing.expect(t, has_mm, "mermaid fence parsed as .Mermaid block")
 	testing.expect(t, has_det, "details tag parsed as .Details block")
 }
+
+@(test)
+test_tool_image_base64_extract_and_sidecar_roundtrip :: proc(t: ^testing.T) {
+	td_base, _ := os.temp_dir(context.temp_allocator)
+	tmp_dir := fmt.tprintf("%s/diri-img-test-%d", strings.trim_right(td_base, "/"), diri_now_unix())
+	_ = os.make_directory(tmp_dir)
+	tid := "thread-img-rt"
+	defer {
+		g_tool_details_dir_override = ""
+		tool_details_clear_thread(tid)
+		os.remove_all(tmp_dir)
+	}
+	g_tool_details_dir_override = tmp_dir
+
+	// Valid 1x1 PNG encoded in base64 (67 bytes decoded).
+	png_b64 :: "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8z8BQDwAEhQGAhKmMIQAAAABJRU5ErkJggg=="
+	line := fmt.tprintf(`{{"type":"user","message":{{"content":[{{"type":"tool_result","tool_use_id":"tu-shot-1","content":[{{"type":"text","text":"Captured viewport"}},{{"type":"image","source":{{"type":"base64","media_type":"image/png","data":"%s"}}}}]}}]}}}}`, png_b64)
+	ev, ok := parse_provider_stream_line(.Claude, line)
+	testing.expect(t, ok, "image tool_result parsed")
+	testing.expect_value(t, ev.tool_result_count, 1)
+	testing.expect_value(t, ev.tool_results[0].output, "Captured viewport")
+	testing.expect_value(t, len(ev.tool_results[0].images), 1)
+	if len(ev.tool_results[0].images) == 1 {
+		img_path := ev.tool_results[0].images[0]
+		testing.expect(t, strings.has_suffix(img_path, ".png"), img_path)
+		testing.expect(t, os.exists(img_path), "decoded image written to disk")
+
+		// Sidecar persistence roundtrips `imgs`.
+		imgs := make([dynamic]string, 0, 1, context.temp_allocator)
+		append(&imgs, img_path)
+		tool_detail_upsert(tid, Tool_Detail{
+			msg_idx   = 0,
+			step_idx  = 0,
+			tool_id   = "tu-shot-1",
+			tool_name = "mcp__browser__screenshot",
+			kind      = .Other,
+			status    = .Done,
+			output    = "Captured viewport",
+			images    = imgs,
+		}, true)
+		tool_details_clear_thread(tid)
+		got, gok := tool_detail_get(tid, 0, 0)
+		testing.expect(t, gok, "reloaded image detail from sidecar")
+		testing.expect_value(t, len(got.images), 1)
+		if len(got.images) == 1 {
+			testing.expect_value(t, got.images[0], img_path)
+		}
+	}
+}
+
+@(test)
+test_interleaved_narration_preserves_full_markdown :: proc(t: ^testing.T) {
+	tid := "t-nar-md"
+	defer tool_details_clear_thread(tid)
+	d: Daemon
+	d.listen_fd = -1
+	th := Store_Thread{id = strings.clone(tid)}
+	defer store_thread_destroy(&th)
+	job := Daemon_Job{thread_id = tid, msg_idx = 1}
+	m: Store_Message
+	defer store_message_destroy(&m)
+	md := "Found two root causes in `src/work_log.odin`:\n\n- Running steps were clipped out of the work log list.\n- Mid-turn markdown was flattened into a single line.\n\nUpdating both now."
+	m.text = strings.clone(md)
+	daemon_demote_text_into_steps(&d, &th, &job, &m)
+	testing.expect_value(t, m.text, "")
+	testing.expect_value(t, len(m.steps), 1)
+	testing.expect_value(t, m.step_meta[0].kind, Step_Kind.Narration)
+
+	det, ok := tool_detail_get(tid, 1, 0)
+	testing.expect(t, ok, "full narration stored in Tool_Detail")
+	testing.expect_value(t, det.kind, Step_Kind.Narration)
+	testing.expect_value(t, det.output, md)
+
+	h_rich, _, _ := measure_work_log(m.steps[:], m.step_meta[:], 600, {expanded = true, thread_id = tid, msg_idx = 1}, .Default, nil)
+	h_plain, _, _ := measure_work_log(m.steps[:], m.step_meta[:], 600, {expanded = true}, .Default, nil)
+	testing.expect(t, h_rich > h_plain + 30.0, "rich interleaved markdown measures taller than flattened one-liner")
+}
+
+@(test)
+test_live_running_step_stays_visible_and_drawer_scrolls :: proc(t: ^testing.T) {
+	tid := "t-live-scroll"
+	defer tool_details_clear_thread(tid)
+
+	sb := strings.builder_make(context.temp_allocator)
+	for i in 1 ..= 30 {
+		fmt.sbprintf(&sb, "[%02d/30] Running test_case_%d ... ok\n", i, i)
+	}
+	tool_detail_upsert(tid, Tool_Detail{
+		msg_idx   = 0,
+		step_idx  = 1,
+		tool_id   = "tu-run-live",
+		tool_name = "Bash",
+		kind      = .Command,
+		status    = .Running,
+		command   = "odin test src",
+		output    = strings.to_string(sb),
+	}, false)
+
+	steps := [2]string{"Read src/work_log.odin", "Run odin test src"}
+	metas := [2]Step_Meta{{kind = .Read, status = .Done}, {kind = .Command, status = .Running}}
+	a := Work_Log_Args{running = true, expanded = true, thread_id = tid, msg_idx = 0}
+	vis := work_log_list_steps_for(steps[:], metas[:], a)
+	testing.expect_value(t, len(vis), 2)
+
+	// Running step must not be folded into a group with prior completed reads.
+	items := make([dynamic]Wl_Item, context.temp_allocator)
+	work_log_build(vis, metas[:], &items)
+	testing.expect_value(t, len(items), 2)
+	testing.expect_value(t, items[1].kind, Wl_Item_Kind.Action)
+
+	// Scroll slot clamps and releases stick_bottom when scrolling up, re-latches at bottom.
+	k: u64 = 0x5151_5151_5151_0001
+	slot := &g_tool_scrolls[k % TOOL_SCROLL_SLOTS]
+	slot^ = Tool_Drawer_Scroll{key = k, offset = 240, stick_bottom = true, seen_lines = 30}
+	g_tool_scroll_hits[0] = Tool_Drawer_Scroll_Hit{key = k, r = Rect{10, 10, 400, 160}, max_scroll = 240}
+	g_tool_scroll_hit_count = 1
+	defer g_tool_scroll_hit_count = 0
+
+	testing.expect(t, tool_drawer_wheel(100, 80, 32.0), "wheel up consumed by drawer")
+	testing.expect(t, slot.offset < 240, "scrolled up")
+	testing.expect(t, !slot.stick_bottom, "auto-follow paused on manual scroll up")
+
+	testing.expect(t, tool_drawer_wheel(100, 80, -300.0), "wheel down consumed by drawer")
+	testing.expect_value(t, slot.offset, f32(240))
+	testing.expect(t, slot.stick_bottom, "auto-follow resumed at bottom")
+}

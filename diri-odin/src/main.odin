@@ -5145,6 +5145,7 @@ app_frame :: proc "c" (
 			}
 			if g_app.beh.overlay_count == 0 && words_tables_wheel(ev) do continue // words_table_scroll.odin: sideways over a wide table
 			if g_app.beh.overlay_count == 0 && sub_dock_scroll(ev.x, ev.y, ev.dy) do continue // subagent_dock.odin
+			if g_app.beh.overlay_count == 0 && tool_drawer_wheel(ev.x, ev.y, ev.dy) do continue // tool_inspector.odin: scroll inside expanded tool drawer
 			if g_app.beh.overlay_count == 0 {
 				// 1. Scroll inside expanded ThinkingSteps 312px bounded rail if hovered!
 				scrolled_steps := false

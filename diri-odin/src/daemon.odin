@@ -1942,23 +1942,32 @@ daemon_handle_client_line :: proc(d: ^Daemon, client_fd: i32, line: string) {
 daemon_demote_text_into_steps :: proc(d: ^Daemon, th: ^Store_Thread, job: ^Daemon_Job, msg: ^Store_Message) {
 	tr := strings.trim_space(msg.text)
 	if len(tr) == 0 do return
-	rest := tr
-	for para in strings.split_iterator(&rest, "\n\n") {
-		p := strings.trim_space(para)
-		if len(p) == 0 do continue
-		// Keep single-line concise narration entries in the timeline rail
-		if nl := strings.index_byte(p, '\n'); nl >= 0 {
-			p = strings.trim_space(p[:nl])
-		}
-		if len(p) > 220 {
-			k := 220
-			for k > 0 && (p[k] & 0xC0) == 0x80 do k -= 1
-			p = p[:k]
-		}
-		if len(p) == 0 do continue
-		if msg_step_append(msg, p, {kind = .Narration}) do daemon_broadcast_step(d, th.id, job.msg_idx, p, {kind = .Narration})
+	// Preserve the full, unstripped markdown prose in a `.Narration` Tool_Detail so the work log
+	// renders rich interleaved markdown blocks in chronological order (headings, lists, code, links)
+	// while keeping a concise single-line summary in `msg.steps` for legacy/search compatibility.
+	first := tr
+	if nl := strings.index_byte(first, '\n'); nl >= 0 do first = strings.trim_space(first[:nl])
+	if len(first) > 220 {
+		k := 220
+		for k > 0 && (first[k] & 0xC0) == 0x80 do k -= 1
+		first = first[:k]
 	}
-	// Clear ephemeral pre-tool narration out of the final response body
+	if len(first) == 0 do first = "Note"
+	sidx := len(msg.steps)
+	if msg_step_append(msg, first, {kind = .Narration}) {
+		daemon_broadcast_step(d, th.id, job.msg_idx, first, {kind = .Narration})
+		det := Tool_Detail{
+			msg_idx   = job.msg_idx,
+			step_idx  = sidx,
+			tool_name = "Narration",
+			kind      = .Narration,
+			status    = .Done,
+			output    = tr,
+		}
+		tool_detail_upsert(th.id, det, false)
+		daemon_broadcast_tool_detail(d, th.id, det)
+	}
+	// Clear ephemeral pre-tool prose out of the final trailing reply slot
 	delete(msg.text)
 	msg.text = strings.clone("")
 	job.turn_text_start = 0
@@ -2054,6 +2063,7 @@ daemon_apply_tool_result :: proc(d: ^Daemon, th: ^Store_Thread, job: ^Daemon_Job
 		output_truncated = res.truncated,
 		exit_code        = res.exit_code,
 		has_exit         = res.has_exit,
+		images           = res.images,
 	}
 	tool_detail_upsert(th.id, det, false)
 	if merged, ok := tool_detail_get(th.id, job.msg_idx, sidx); ok {
