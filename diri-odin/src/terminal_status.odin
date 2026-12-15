@@ -282,6 +282,7 @@ term_update_agent_and_status :: proc(ts: ^Term_Session, now_sec: f32) {
 					ts.status = (r.turn_in_flight || ts.was_working) ? .Done : .Idle
 				}
 			}
+			r.screen_belief = .None
 		}
 	}
 
@@ -322,16 +323,14 @@ term_update_agent_and_status :: proc(ts: ^Term_Session, now_sec: f32) {
 		return
 	}
 
-	// 10. For Screen_Primary agents whose manifest has no explicit idle rule (e.g. OpenCode, Antigravity,
-	//     Copilot, Droid, Kilo, Kimi, Kiro, Qoder): if no working rule matched and output has been quiet
-	//     for TERM_QUIESCENCE_IDLE_SEC (or OSC 9;4;0 cleared), settle Working -> Done cleanly!
-	if ts.status == .Working {
-		if osc_progress_cleared || ts.osc133_state == .Done {
+	// 10. Screen_Primary agents whose manifest has no idle rule (OpenCode, Copilot, Droid, Kilo, Kimi,
+	//     Kiro, Qoder): once the screen no longer reads as working and output has been quiet for
+	//     TERM_QUIESCENCE_IDLE_SEC (or OSC 9;4;0 cleared), settle Working -> Done.
+	//     While the last scan still read working, silence settles nothing: the next scan would put
+	//     it back, and the row flipped between done and working at the scan rate.
+	if ts.status == .Working && r.screen_belief != .Working {
+		if osc_progress_cleared || ts.osc133_state == .Done || (now_sec - ts.last_output_sec) >= TERM_QUIESCENCE_IDLE_SEC {
 			term_reducer_commit_idle(ts, now_sec)
-		} else if r.screen_belief != .Working || (now_sec - ts.last_output_sec) >= TERM_QUIESCENCE_IDLE_SEC {
-			if (now_sec - ts.last_output_sec) >= TERM_QUIESCENCE_IDLE_SEC {
-				term_reducer_commit_idle(ts, now_sec)
-			}
 		}
 	}
 }

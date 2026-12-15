@@ -208,6 +208,67 @@ test_progress_left_by_an_earlier_program_does_not_flap_claude :: proc(t: ^testin
 	testing.expect_value(t, pi.status, Term_Status.Done)
 }
 
+// Screens drawn by agy 1.5.31. After its reply a command it left running keeps "· 1 task(s)" in the
+// footer while agy prints nothing. The chip read as work at each 200 ms scan and the silence as done
+// on the next frame, so the row flashed between the two until the command ended.
+@(test)
+test_antigravity_background_task_does_not_flap :: proc(t: ^testing.T) {
+	RULE :: "────────────────────────────────────────\r\n"
+	TURN :: "\x1b[2J\x1b[H> RUNCMD now\r\n○ Running (sleep 25) (ctrl+o to expand)\r\n⣻  Running command...\r\n" + RULE + ">\r\n" + RULE + "  ● [14:17:25] sleep 25 running\r\n" + RULE + "esc to cancel      Gemini 3.1 Pro · low · 1 task(s) · /tasks"
+	REPLIED :: "\x1b[2J\x1b[H> RUNCMD now\r\n○ Running (sleep 25) (ctrl+o to expand)\r\n\r\n  The tool ran.\r\n" + RULE + ">\r\n" + RULE + "  ● [14:17:25] sleep 25 running\r\n" + RULE + "? for shortcuts    Gemini 3.1 Pro · low · 1 task(s) · /tasks"
+	ASKS :: "\x1b[2J\x1b[H> RUNCMD now\r\n● Ran (sleep 25) (ctrl+o to expand)\r\n" + RULE + "Command\r\nRequesting permission for:\r\n   sleep 25\r\n\r\nRun this command?\r\n> 1. Yes, run command\r\n  2. Yes, and always allow in this conversation for commands that start with 'sleep'\r\n  4. No, cancel\r\n\r\n  ↑/↓ Navigate · tab Amend · ctrl+g edit/expand command\r\nesc to cancel      Gemini 3.1 Pro · low"
+
+	ts := term_session_create(110, 36, true)
+	defer term_session_destroy(ts)
+	ts.launch_agent = .Antigravity
+	flap_feed(ts, ASKS, 1.0)
+	testing.expect_value(t, ts.status, Term_Status.Needs_Attention)
+	flap_feed(ts, TURN, 2.0)
+	flap_feed(ts, TURN, 2.1)
+	testing.expect_value(t, ts.status, Term_Status.Working)
+	flap_feed(ts, REPLIED, 3.0)
+	testing.expect_value(t, flap_count(ts, 3.0), 1)
+	testing.expect_value(t, ts.status, Term_Status.Done)
+	// The command ends and agy speaks about it by itself.
+	flap_feed(ts, TURN, 14.0)
+	testing.expect_value(t, ts.status, Term_Status.Working)
+}
+
+// Any agent whose screen still says it is working while it prints nothing stays working.
+@(test)
+test_quiet_working_screen_does_not_flap :: proc(t: ^testing.T) {
+	ts := term_session_create(80, 24, true)
+	defer term_session_destroy(ts)
+	ts.launch_agent = .OpenCode
+	flap_feed(ts, "\x1b[2J\x1b[H~ Running tests\r\n\r\nesc to interrupt", 1.0)
+	testing.expect_value(t, ts.status, Term_Status.Working)
+	testing.expect_value(t, flap_count(ts, 1.0), 0)
+	testing.expect_value(t, ts.status, Term_Status.Working)
+	// Once the line is gone, silence settles it.
+	flap_feed(ts, "\x1b[2J\x1b[HAll tests pass.", 12.0)
+	testing.expect_value(t, flap_count(ts, 12.0), 1)
+	testing.expect_value(t, ts.status, Term_Status.Done)
+}
+
+@(private = "file")
+flap_feed :: proc(ts: ^Term_Session, s: string, now: f32) {
+	term_feed(ts, transmute([]u8)s, now)
+	term_update_agent_and_status(ts, now)
+	ts.dirty = false
+}
+
+// Status changes over 10 silent seconds, at a frame every 50 ms.
+@(private = "file")
+flap_count :: proc(ts: ^Term_Session, from: f32) -> (flips: int) {
+	prev := ts.status
+	for i in 0 ..< 200 {
+		term_update_agent_and_status(ts, from + f32(i + 1) * 0.05)
+		if ts.status != prev do flips += 1
+		prev = ts.status
+	}
+	return
+}
+
 @(test)
 test_multi_agent_manifest_recognition_and_status :: proc(t: ^testing.T) {
 	// 1. Codex: queued follow-up footer keeps Working even with Action Required OSC title!
