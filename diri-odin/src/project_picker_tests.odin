@@ -316,9 +316,13 @@ test_project_picker_filter :: proc(t: ^testing.T) {
 		pt_frame(pt_key(.Comma, MOD_CMD))
 		pt_settle()
 		sg := compute_settings_geom(&g_app, PT_W, PT_H)
-		testing.expect_value(t, sg.row_kinds[4], Settings_Select_Kind.Working_Mark)
+		wm_row := -1
+		for ri in 0 ..< sg.row_count {
+			if sg.row_kinds[ri] == .Working_Mark { wm_row = ri; break }
+		}
+		testing.expect(t, wm_row >= 0, "Appearance includes Working_Mark row")
 		want := dark ? Mark_Pattern.Ripple : Mark_Pattern.Snake
-		tile := mark_tile_rect(sg.row_sel_r[4], want)
+		tile := mark_tile_rect(sg.row_sel_r[wm_row], want)
 		pt_click(tile.x + 14, tile.y + 14)
 		testing.expect_value(t, g_mark_pattern, want)
 		p := app_build_prefs_snapshot(&g_app)
