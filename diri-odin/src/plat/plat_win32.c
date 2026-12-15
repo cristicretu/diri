@@ -731,7 +731,9 @@ static LRESULT CALLBACK proc(HWND hwnd, UINT m, WPARAM wp, LPARAM lp) {
     case WM_CHAR: {
         bool block = down(VK_CONTROL) && (!down(VK_MENU) || g_ctrl_alt_consumed);
         g_ctrl_alt_consumed = false;
+        g_text_repeat = (lp & (1L << 30)) != 0;
         if (!block) type_char((wchar_t)wp); // with Ctrl+Alt: an AltGr character not taken by key_down
+        g_text_repeat = false;
         return 0;
     }
     case WM_SYSCHAR: if (wp == ' ') break; return 0;

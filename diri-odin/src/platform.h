@@ -37,7 +37,7 @@ enum {
     DIRI_EV_KEY_UP = 16, /* a shortcut's key let go (it went down with Cmd or Ctrl): key and mods */
 };
 
-/* .phase on DIRI_EV_KEY_DOWN. 0: a key with no release to come (a menu item clicked, a synthetic key). */
+/* .phase on DIRI_EV_KEY_DOWN; DIRI_EV_TEXT carries only DIRI_KEY_PHASE_REPEAT. 0: a key with no release to come (a menu item clicked, a synthetic key). */
 enum {
     DIRI_KEY_PHASE_HELD = 1,   /* a real key press: a DIRI_EV_KEY_UP follows when it is let go */
     DIRI_KEY_PHASE_REPEAT = 2, /* the key repeating while held */

@@ -68,6 +68,7 @@ Diff_Git_Op :: enum u8 {
 	Unstage_File,
 	Discard_File,
 	Stage_Hunk,
+	Unstage_Hunk,
 	Discard_Hunk,
 }
 
@@ -429,6 +430,7 @@ dga_st_done :: proc "c" (_: rawptr) {
 		diff_git_status_free(&g_dga.status)
 		g_dga.status = g_dga_st_out
 		g_dga_st_out = {}
+		diff_view_on_git_status()
 	} else {
 		diff_git_status_free(&g_dga_st_out)
 	}
@@ -473,6 +475,7 @@ Dga_Action_Job :: struct {
 	arg1:         string, // commit message, branch, PR title, file path, or hunk patch
 	set_upstream: bool,
 	staged_only:  bool,   // Commit: commit index only when files are explicitly staged; Discard_Hunk: file is staged
+	keep_staged:  bool,   // Discard_File: go back to what is staged, not to the last commit
 	ok:           bool,
 	err:          string,
 	pr_url:       string,
@@ -589,6 +592,39 @@ diff_git_discard_file_sync :: proc(cwd, rel: string) -> (ok: bool, err_msg: stri
 	return true, ""
 }
 
+// Drops only what is not staged: a tracked file goes back to its staged content, an untracked one is
+// removed. Whatever is staged stays staged.
+diff_git_discard_unstaged_sync :: proc(cwd, rel: string) -> (ok: bool, err_msg: string) {
+	if !diff_git_safe_rel_path(rel) do return false, "Invalid file path"
+	git := workspace_find_bin("git")
+	if len(git) == 0 do return false, "git not found"
+	top := dga_repo_top(cwd, git)
+	if tracked, _, _ := dga_exec(top, {git, "--literal-pathspecs", "ls-files", "--error-unmatch", "--", rel}); !tracked {
+		return diff_git_discard_file_sync(cwd, rel)
+	}
+	if cok, cout, cerr := dga_exec(top, {git, "--literal-pathspecs", "checkout", "--", rel}); !cok {
+		msg := diff_git_first_error_line(cerr, cout)
+		return false, len(msg) > 0 ? msg : "Could not discard file"
+	}
+	return true, ""
+}
+
+// Takes one hunk of the staged diff (HEAD .. index) back out of the index. The work tree keeps it.
+diff_git_unstage_hunk_sync :: proc(cwd, patch_txt: string) -> (ok: bool, err_msg: string) {
+	if len(patch_txt) == 0 do return false, "Empty hunk patch"
+	git := workspace_find_bin("git")
+	if len(git) == 0 do return false, "git not found"
+	top := dga_repo_top(cwd, git)
+	tmp, tok := dga_write_temp_patch(patch_txt)
+	if !tok do return false, "Could not prepare patch"
+	defer os.remove(tmp)
+	if aok, aout, aerr := dga_exec(top, {git, "apply", "-R", "--cached", "--recount", "--", tmp}); !aok {
+		msg := diff_git_first_error_line(aerr, aout)
+		return false, len(msg) > 0 ? msg : "Could not unstage hunk"
+	}
+	return true, ""
+}
+
 diff_git_stage_hunk_sync :: proc(cwd, patch_txt: string) -> (ok: bool, err_msg: string) {
 	if len(patch_txt) == 0 do return false, "Empty hunk patch"
 	git := workspace_find_bin("git")
@@ -645,11 +681,16 @@ dga_action_work :: proc "c" (_: rawptr) {
 		j.ok = ok
 		if !ok do j.err = strings.clone(em, h)
 	case .Discard_File:
-		ok, em := diff_git_discard_file_sync(j.cwd, j.arg1)
+		discard := j.keep_staged ? diff_git_discard_unstaged_sync : diff_git_discard_file_sync
+		ok, em := discard(j.cwd, j.arg1)
 		j.ok = ok
 		if !ok do j.err = strings.clone(em, h)
 	case .Stage_Hunk:
 		ok, em := diff_git_stage_hunk_sync(j.cwd, j.arg1)
+		j.ok = ok
+		if !ok do j.err = strings.clone(em, h)
+	case .Unstage_Hunk:
+		ok, em := diff_git_unstage_hunk_sync(j.cwd, j.arg1)
 		j.ok = ok
 		if !ok do j.err = strings.clone(em, h)
 	case .Discard_Hunk:
@@ -747,9 +788,10 @@ dga_action_done :: proc "c" (_: rawptr) {
 	}
 
 	diff_git_status_request(cwd)
-	if op == .Commit || op == .Stage_File || op == .Unstage_File || op == .Discard_File || op == .Stage_Hunk || op == .Discard_Hunk {
+	if op == .Commit || op == .Stage_File || op == .Unstage_File || op == .Discard_File || op == .Stage_Hunk || op == .Unstage_Hunk || op == .Discard_Hunk {
 		diff_request(cwd, tid, .Uncommitted, urgent = true)
 		diff_request(cwd, tid, .Branch, urgent = true)
+		if g_dv.filter != .All && diff_view_cwd() == cwd do diff_view_refresh() // what is on screen first
 		if op == .Commit && g_dc.cwd_len > 0 && string(g_dc.cwd[:g_dc.cwd_len]) == cwd {
 			diff_commits_request(cwd)
 		}
@@ -761,7 +803,7 @@ dga_action_done :: proc "c" (_: rawptr) {
 }
 
 @(private = "file")
-dga_start :: proc(op: Diff_Git_Op, cwd, tid, arg1: string, set_upstream := false, staged_only := false) {
+dga_start :: proc(op: Diff_Git_Op, cwd, tid, arg1: string, set_upstream := false, staged_only := false, keep_staged := false) {
 	if g_dga.busy_op != .None || len(cwd) == 0 do return
 	h := runtime.heap_allocator()
 	g_dga.busy_op = op
@@ -773,6 +815,7 @@ dga_start :: proc(op: Diff_Git_Op, cwd, tid, arg1: string, set_upstream := false
 		arg1         = strings.clone(arg1, h),
 		set_upstream = set_upstream,
 		staged_only  = staged_only,
+		keep_staged  = keep_staged,
 	}
 	diri_os_dispatch_async_bg(dga_action_work, dga_action_done, nil)
 }
@@ -785,8 +828,8 @@ diff_git_unstage_file :: proc(cwd, tid, rel: string) {
 	dga_start(.Unstage_File, cwd, tid, rel)
 }
 
-diff_git_discard_file :: proc(cwd, tid, rel: string) {
-	dga_start(.Discard_File, cwd, tid, rel)
+diff_git_discard_file :: proc(cwd, tid, rel: string, keep_staged := false) {
+	dga_start(.Discard_File, cwd, tid, rel, keep_staged = keep_staged)
 }
 
 diff_git_stage_hunk :: proc(cwd, tid: string, patch: ^Diff_Patch, file_idx, hunk_idx: int) {
@@ -795,12 +838,20 @@ diff_git_stage_hunk :: proc(cwd, tid: string, patch: ^Diff_Patch, file_idx, hunk
 	dga_start(.Stage_Hunk, cwd, tid, txt)
 }
 
-diff_git_discard_hunk :: proc(cwd, tid: string, patch: ^Diff_Patch, file_idx, hunk_idx: int) {
+// `patch` is the staged diff.
+diff_git_unstage_hunk :: proc(cwd, tid: string, patch: ^Diff_Patch, file_idx, hunk_idx: int) {
+	txt := diff_build_hunk_patch(patch, file_idx, hunk_idx, context.temp_allocator)
+	if len(txt) == 0 do return
+	dga_start(.Unstage_Hunk, cwd, tid, txt)
+}
+
+// `unstaged`: `patch` is the index .. work tree diff, so the hunk is not in the index.
+diff_git_discard_hunk :: proc(cwd, tid: string, patch: ^Diff_Patch, file_idx, hunk_idx: int, unstaged := false) {
 	if patch == nil || file_idx < 0 || file_idx >= len(patch.files) do return
 	txt := diff_build_hunk_patch(patch, file_idx, hunk_idx, context.temp_allocator)
 	if len(txt) == 0 do return
 	st := diff_git_file_stage(diff_file_display_path(&patch.files[file_idx]))
-	dga_start(.Discard_Hunk, cwd, tid, txt, staged_only = (st == .Staged || st == .Partial))
+	dga_start(.Discard_Hunk, cwd, tid, txt, staged_only = !unstaged && (st == .Staged || st == .Partial))
 }
 
 diff_git_open_input :: proc(mode: Diff_Git_Input_Mode) {
@@ -886,7 +937,7 @@ diff_git_draw_bar :: proc(dl: ^Draw_List, th: ^Theme, app: ^App_State, r: Rect, 
 		case .Push:         lbl = "Pushing…"
 		case .Open_PR:      lbl = "Opening PR…"
 		case .Stage_File, .Stage_Hunk:     lbl = "Staging…"
-		case .Unstage_File:                lbl = "Unstaging…"
+		case .Unstage_File, .Unstage_Hunk: lbl = "Unstaging…"
 		case .Discard_File, .Discard_Hunk: lbl = "Discarding…"
 		}
 		draw_text_ellipsized(dl, lbl, r.x + 34, r, r.w - 48, 12.0, th.text_secondary, .Regular)

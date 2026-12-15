@@ -3106,7 +3106,7 @@ static NSPoint g_middle_down;
         } else if (e.characters.length > 0) {
             const char *utf8 = [e.characters UTF8String];
             if (utf8 && (unsigned char)utf8[0] >= 0x20) {
-                DiriEvent ev = { .kind = DIRI_EV_TEXT, .mods = mods };
+                DiriEvent ev = { .kind = DIRI_EV_TEXT, .mods = mods, .phase = e.isARepeat ? DIRI_KEY_PHASE_REPEAT : 0 };
                 size_t n = strlen(utf8);
                 if (n > sizeof(ev.text) - 1) n = sizeof(ev.text) - 1;
                 memcpy(ev.text, utf8, n);
@@ -3125,7 +3125,8 @@ static NSPoint g_middle_down;
     _marked_text = @"";
     if (s.length > 0) {
         const char *utf8 = [s UTF8String];
-        DiriEvent ev = { .kind = DIRI_EV_TEXT };
+        NSEvent *from = NSApp.currentEvent;
+        DiriEvent ev = { .kind = DIRI_EV_TEXT, .phase = from.type == NSEventTypeKeyDown && from.isARepeat ? DIRI_KEY_PHASE_REPEAT : 0 };
         size_t n = strlen(utf8);
         if (n > sizeof(ev.text) - 1) n = sizeof(ev.text) - 1;
         memcpy(ev.text, utf8, n);

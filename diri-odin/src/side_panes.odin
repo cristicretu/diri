@@ -150,7 +150,12 @@ side_clip :: proc(s: string, n: int) -> (string, bool) {
 side_scope_word :: proc(s: Diff_Scope) -> string {
 	switch s {
 	case .Turn:        return "last turn"
-	case .Uncommitted: return "uncommitted"
+	case .Uncommitted:
+		switch g_dv.filter {
+		case .All:      return "uncommitted"
+		case .Staged:   return "staged"
+		case .Unstaged: return "unstaged"
+		}
 	case .Branch:      return "branch"
 	case .Commits:     return "commits"
 	}
@@ -161,7 +166,7 @@ side_scope_word :: proc(s: Diff_Scope) -> string {
 side_changes_in_view :: proc() -> (path: string, sel_lo, sel_hi: i32) {
 	v := &g_dv
 	if v.res == nil || len(v.rows) == 0 || len(v.res.patch.files) == 0 do return
-	fi := v.sel.active ? int(v.sel.file) : int(v.rows[diff_first_visible_row(v.row_y[:], v.scroll.offset)].file)
+	fi := v.sel.active ? int(v.sel.file) : diff_nav_file(v)
 	if fi < 0 || fi >= len(v.res.patch.files) do return
 	f := &v.res.patch.files[fi]
 	path = len(f.new_path) > 0 && f.new_path != "/dev/null" ? f.new_path : f.old_path

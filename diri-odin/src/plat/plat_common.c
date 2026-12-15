@@ -693,6 +693,8 @@ DiriEvent *plat_event(int32_t kind) {
     return e;
 }
 
+bool g_text_repeat;
+
 void plat_text_event(const char *s, int32_t len) { // long text goes in pieces, never inside a character
     while (len > 0) {
         int32_t n = len < 63 ? len : 63;
@@ -700,6 +702,7 @@ void plat_text_event(const char *s, int32_t len) { // long text goes in pieces, 
         DiriEvent *e = plat_event(DIRI_EV_TEXT);
         memcpy(e->text, s, (size_t)n);
         e->text_len = n;
+        e->phase = g_text_repeat ? DIRI_KEY_PHASE_REPEAT : 0;
         s += n;
         len -= n;
     }
