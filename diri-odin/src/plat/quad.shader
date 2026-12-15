@@ -527,9 +527,9 @@ STATIC float4 shade(float2 local, float2 screen, float2 uv, float2 half_size, fl
         return float4(color.rgb * a2, a2);
     }
     if (kind > 24.5 && kind < 25.5) { // streaming Soft Mask glyph (stream_soft_mask.odin)
-        float dist_behind = border.x - screen.x;
+        float dist_behind = (border.y < 0.0) ? (screen.x - border.x) : (border.x - screen.x);
         if (dist_behind <= 0.0) return none;
-        float p = saturate(dist_behind / max(border.y, 1.0));
+        float p = saturate(dist_behind / max(abs(border.y), 1.0));
         float u = 1.0 - p;
         float opacity = 1.0 - u * u * u;
         float blur_pt = shape.z * pow(u, 2.8);

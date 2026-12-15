@@ -574,8 +574,36 @@ static void drain_gpu_in_flight(void) {
     }
 }
 
+#define FALLBACK_FONT_PIN_CAP 256
+static CTFontRef g_fallback_pins[FALLBACK_FONT_PIN_CAP];
+static uint32_t  g_fallback_pin_n = 0;
+
+// Pin CoreText fallback fonts (Arabic, Hebrew, CJK, Emoji, etc.) for the lifetime of the
+// glyph atlas so CFRelease(line) cannot free a CTFontRef and let malloc reuse its pointer
+// for another script's font (which would collide with font_hash in g_glyphs).
+static inline void fallback_font_pin(CTFontRef font) {
+    if (!font || font_cache_key_for_font(font) != 0) return;
+    for (uint32_t i = 0; i < g_fallback_pin_n; i++) {
+        if (g_fallback_pins[i] == font) return;
+    }
+    if (g_fallback_pin_n < FALLBACK_FONT_PIN_CAP) {
+        CFRetain(font);
+        g_fallback_pins[g_fallback_pin_n++] = font;
+    }
+}
+
+static void fallback_fonts_release(void) {
+    for (uint32_t i = 0; i < g_fallback_pin_n; i++) {
+        if (g_fallback_pins[i]) CFRelease(g_fallback_pins[i]);
+        g_fallback_pins[i] = NULL;
+    }
+    g_fallback_pin_n = 0;
+}
+
 static void atlas_init_empty(void) {
     memset(g_glyphs, 0, sizeof(g_glyphs));
+    fallback_fonts_release();
+    font_color_cache_clear();
     g_atlas_x = 1;
     g_atlas_y = 1;
     g_atlas_row_h = 0;
@@ -936,6 +964,7 @@ static DiriGlyph rasterize_glyph(CTFontRef font, CGGlyph glyph, float size_pt, i
     DiriGlyph empty = {0};
     if (!g_atlas_tex || glyph == 0) return empty;
     atlas_ensure_nonvolatile();
+    fallback_font_pin(font);
     bool is_color = font_is_color_cached(font);
     uint32_t phase = is_color ? 0u : (uint32_t)(subpx_phase & 3);
     uint32_t font_hash = (uint32_t)((uintptr_t)font >> 4) & 0x3FFFFFFF;

@@ -158,6 +158,7 @@ stream_mask_apply :: proc(
 	is_live: bool,
 	force_lag_pt: f32 = -1e9, // >= -SM_MASK_W: deterministic override for visual renders
 	text_bottom: f32 = -1e9, // where the reply's text ends on screen; below the clip = tail out of sight
+	rtl: bool = false,
 ) -> bool {
 	if !stream_mask_enabled() || dl == nil || dl.count <= q0 || text_len <= 0 do return false
 
@@ -333,6 +334,21 @@ stream_mask_apply :: proc(
 		li := glyph_line[i]
 		if li >= 0 {
 			l := lines[li]
+			if rtl {
+				line_head_x := l.right_x - (head_stream_x - l.stream_start)
+				if q.x >= line_head_x + SM_MASK_W {
+					continue
+				}
+				if q.x + q.w <= line_head_x {
+					q.a = 0
+					continue
+				}
+				q.kind = 25
+				q.border_r = line_head_x
+				q.border_g = -SM_MASK_W // negative mask width signals RTL sweep in shader
+				q.shadow_blur = blur_pt
+				continue
+			}
 			line_head_x := l.left_x + (head_stream_x - l.stream_start)
 			if q.x + q.w <= line_head_x - SM_MASK_W {
 				// Already settled: leave untouched as kind 1 (zero GPU overhead).
@@ -357,8 +373,14 @@ stream_mask_apply :: proc(
 			ym := q.y + q.h * 0.5
 			for &l in lines {
 				if abs(ym - l.y_mid) <= 9.0 {
-					line_head_x := l.left_x + (head_stream_x - l.stream_start)
-					dist := line_head_x - (q.x + q.w * 0.5)
+					dist: f32
+					if rtl {
+						line_head_x := l.right_x - (head_stream_x - l.stream_start)
+						dist = (q.x + q.w * 0.5) - line_head_x
+					} else {
+						line_head_x := l.left_x + (head_stream_x - l.stream_start)
+						dist = line_head_x - (q.x + q.w * 0.5)
+					}
 					if dist <= 0 {
 						q.a = 0
 					} else if dist < SM_MASK_W {

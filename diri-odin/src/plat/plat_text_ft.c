@@ -209,7 +209,23 @@ static uint32_t utf8_next(const char *s, int32_t len, int32_t *i) {
 }
 
 static bool joins(uint32_t cp) { // stays with the character before it
-    return cp == 0x200D || cp == 0xFE0F || cp == 0xFE0E || (cp >= 0x300 && cp <= 0x36F) || (cp >= 0x1F3FB && cp <= 0x1F3FF) || cp == 0x20E3 || (cp >= 0xE0020 && cp <= 0xE007F);
+    return cp == 0x200C || cp == 0x200D || cp == 0xFE0F || cp == 0xFE0E || (cp >= 0x300 && cp <= 0x36F) || (cp >= 0x1F3FB && cp <= 0x1F3FF) || cp == 0x20E3 || (cp >= 0xE0020 && cp <= 0xE007F);
+}
+
+static bool is_arabic_digit_run(const char *s, int32_t start, int32_t end) {
+    bool has_digit = false;
+    int32_t p = start;
+    while (p < end) {
+        uint32_t cp = utf8_next(s, end, &p);
+        if ((cp >= 0x0660 && cp <= 0x0669) || (cp >= 0x06F0 && cp <= 0x06F9)) {
+            has_digit = true;
+        } else if (cp == '.' || cp == ',' || cp == '/' || cp == ':' || cp == '-' || cp == 0x066B || cp == 0x066C) {
+            continue;
+        } else {
+            return false;
+        }
+    }
+    return has_digit;
 }
 
 int32_t txt_shape(const char *s, int32_t len, float pt, int32_t style, PlatGlyph *out, int32_t cap, float *width) {
@@ -243,6 +259,7 @@ int32_t txt_shape(const char *s, int32_t len, float pt, int32_t style, PlatGlyph
         hb_buffer_clear_contents(buf);
         hb_buffer_add_utf8(buf, s, len, (unsigned)start, i - start);
         hb_buffer_guess_segment_properties(buf);
+        if (is_arabic_digit_run(s, start, i)) hb_buffer_set_direction(buf, HB_DIRECTION_LTR);
         static const hb_feature_t tnum = { HB_TAG('t', 'n', 'u', 'm'), 1, 0, (unsigned)-1 };
         hb_shape(f->hb, buf, style == 9 ? &tnum : NULL, style == 9 ? 1 : 0);
         unsigned n;

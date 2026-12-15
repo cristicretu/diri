@@ -882,9 +882,9 @@ static inline float4 diri_shade(
     // feather + decoupled 13-tap optical blur (clears ahead of opacity so text never feels foggy).
     // border_color.r = line head X (pt), border_color.g = mask width (pt), shadow_blur = max blur (pt).
     if (in.kind > 24.5 && in.kind < 25.5) {
-        float dist_behind = in.border_color.r - in.screen_pos.x;
+        float dist_behind = (in.border_color.g < 0.0) ? (in.screen_pos.x - in.border_color.r) : (in.border_color.r - in.screen_pos.x);
         if (dist_behind <= 0.0) discard_fragment();
-        float mask_w = max(in.border_color.g, 1.0);
+        float mask_w = max(abs(in.border_color.g), 1.0);
         float p = saturate(dist_behind / mask_w);
         float u = 1.0 - p;
         float opacity = 1.0 - u * u * u;

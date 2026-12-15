@@ -121,7 +121,9 @@ words_layout_or_draw_metal :: proc(
 	culled := dl != nil && !selecting && dl.clip.w > 0 && dl.clip.h > 0
 	if g_words_seg_h == nil do g_words_seg_h = make([]Words_Seg_H, WORDS_SEG_SLOTS)
 
-	base_seed := u64(transmute(u32)w) ~ u64(transmute(u32)sm.body_pt) << 20 ~ u64(transmute(u32)sm.code_pt) << 32 ~ (visual_state_rev() << 7) ~ (u64(g_code_font_gen) << 44)
+	doc_rtl := words_doc_is_rtl(raw_src)
+	doc_rtl_i8: i8 = doc_rtl ? 1 : 0
+	base_seed := u64(transmute(u32)w) ~ u64(transmute(u32)sm.body_pt) << 20 ~ u64(transmute(u32)sm.code_pt) << 32 ~ (visual_state_rev() << 7) ~ (u64(g_code_font_gen) << 44) ~ (doc_rtl ? (u64(1) << 62) : 0)
 
 	// Fast path for large non-streaming replies: reuse cached segment cuts + content hashes.
 	if !streaming && len(raw_src) >= WORDS_SEGMENT_MIN * 2 {
@@ -187,7 +189,7 @@ words_layout_or_draw_metal :: proc(
 					wi.segs[wi.seg_count] = Words_Seg_Mark{run = wi.run_count, pos = pos}
 					wi.seg_count += 1
 				}
-				h := words_layout_or_draw_whole(seg_dl, raw_src[pos:end], false, x, y, w, sm, th, copied, copy_lbl, copied_lbl, mx, my, blocked, wi, sel, first, nil, wide)
+				h := words_layout_or_draw_whole(seg_dl, raw_src[pos:end], false, x, y, w, sm, th, copied, copy_lbl, copied_lbl, mx, my, blocked, wi, sel, first, nil, wide, doc_rtl_i8)
 				if key != 0 do e^ = {key, h}
 				y += h
 				pos = end
@@ -222,7 +224,7 @@ words_layout_or_draw_metal :: proc(
 			wi.segs[wi.seg_count] = Words_Seg_Mark{run = wi.run_count, pos = src_pos}
 			wi.seg_count += 1
 		}
-		h := words_layout_or_draw_whole(seg_dl, src, streaming && last, x, y, w, sm, th, copied, copy_lbl, copied_lbl, mx, my, blocked, wi, sel, first, nil, wide)
+		h := words_layout_or_draw_whole(seg_dl, src, streaming && last, x, y, w, sm, th, copied, copy_lbl, copied_lbl, mx, my, blocked, wi, sel, first, nil, wide, doc_rtl_i8)
 		if key != 0 do e^ = {key, h}
 		y += h
 	}
