@@ -7295,7 +7295,7 @@ app_frame :: proc "c" (
 							if len(m.text) > 0 && m.text != STEERED_TEXT {
 								sm_q0 := dl.count
 								cy += words_layout_or_draw_metal(&dl, m.text, m_live, p_col_x, cy, p_col_w, chat_sm, &th, g_app.code_copied, tr(g_app.locale, .Copy_Code), tr(g_app.locale, .Copied_Code), mx, my, blocked || !is_foc, wi_ptr, sel_ptr, chat_table_room(p_vp)) + 8.0
-								stream_mask_apply(&dl, sm_q0, p_live.id, mi, len(m.text), m_live, text_bottom = cy - 8.0)
+								stream_mask_apply(&dl, sm_q0, p_live.id, mi, len(m.text), m_live, text_bottom = cy - 8.0, rtl = words_doc_is_rtl(m.text))
 							}
 							cy += ask_answered_rows(&dl, &m, p_col_x, cy, p_col_w, &th, g_app.locale) // ask_ui.odin
 						}
@@ -7713,7 +7713,7 @@ app_frame :: proc "c" (
 							if len(m.text) > 0 && m.text != STEERED_TEXT {
 								sm_q0 := dl.count
 								cy += words_layout_or_draw_metal(&dl, m.text, is_live_run, rx, cy, rw, chat_sm, &th, g_app.code_copied, tr(g_app.locale, .Copy_Code), tr(g_app.locale, .Copied_Code), mx, my, blocked, &g_app.words_wi, &g_app.words_sel, chat_table_room(chat_vp)) + 8.0
-								stream_mask_apply(&dl, sm_q0, active_live.id, mi, len(m.text), is_live_run, text_bottom = cy - 8.0)
+								stream_mask_apply(&dl, sm_q0, active_live.id, mi, len(m.text), is_live_run, text_bottom = cy - 8.0, rtl = words_doc_is_rtl(m.text))
 							}
 							if gb_h, gb_anim := group_draw_block_body(&dl, &g_app, &m, rx, cy, rw, chat_sm, &th, mx, my, blocked); gb_h > 0 {
 								cy += gb_h // a tagged agent's streaming text, its "•••", or why it couldn't reply

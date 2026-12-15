@@ -869,10 +869,15 @@ chat_find_chat_end :: proc(dl: ^Draw_List, app: ^App_State, live: ^Store_Thread,
 	return
 }
 
-@(private = "file")
 find_piece_rect :: proc(run: ^Words_Text_Run, p: Find_Piece) -> Rect {
-	x0 := run.r.x + (p.b0 > 0 ? measure_text(run.text[:p.b0], run.size_pt, run.style) : 0)
-	x1 := run.r.x + measure_text(run.text[:p.b1], run.size_pt, run.style)
+	x0, x1: f32
+	if run.rtl {
+		x1 = run.r.x + run.r.w - (p.b0 > 0 ? measure_text(run.text[:p.b0], run.size_pt, run.style) : 0)
+		x0 = max(run.r.x, run.r.x + run.r.w - measure_text(run.text[:p.b1], run.size_pt, run.style))
+	} else {
+		x0 = run.r.x + (p.b0 > 0 ? measure_text(run.text[:p.b0], run.size_pt, run.style) : 0)
+		x1 = run.r.x + measure_text(run.text[:p.b1], run.size_pt, run.style)
+	}
 	return Rect{x0 - 1.0, run.r.y + 1.0, max(2.0, x1 - x0 + 2.0), max(4.0, run.r.h - 2.0)}
 }
 

@@ -66,7 +66,7 @@ group_draw_block_body :: proc(dl: ^Draw_List, app: ^App_State, m: ^Store_Message
 	if len(txt) > 0 {
 		sm_q0 := dl.count
 		text_h := words_layout_or_draw_metal(dl, txt, true, x, y, w, sm, th, false, "", "", mx, my, blocked)
-		return text_h + 8.0, stream_mask_apply(dl, sm_q0, m.mention.child_thread_id, -1, len(txt), true, text_bottom = y + text_h)
+		return text_h + 8.0, stream_mask_apply(dl, sm_q0, m.mention.child_thread_id, -1, len(txt), true, text_bottom = y + text_h, rtl = words_doc_is_rtl(txt))
 	}
 	group_draw_typing(dl, x, y, w, step, app.elapsed_sec, pt, th)
 	return REPLY_THINK_H + 6.0, false // the dots run in Core Animation
