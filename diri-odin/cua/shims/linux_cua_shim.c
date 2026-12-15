@@ -2113,8 +2113,14 @@ bool cua_rec_append_jpeg(void *handle, const uint8_t *jpeg_bytes, int32_t jpeg_l
     (void)handle; (void)jpeg_bytes; (void)jpeg_len; (void)pts_ms; (void)cursor_x; (void)cursor_y; (void)click_ring; (void)poster_path;
     return false;
 }
-bool cua_rec_append_window(void *handle, uint32_t window_id, int64_t pts_ms, float cursor_x, float cursor_y, bool click_ring, const char *poster_path) {
-    (void)handle; (void)window_id; (void)pts_ms; (void)cursor_x; (void)cursor_y; (void)click_ring; (void)poster_path;
+void *cua_rec_grab_window(void *handle, uint32_t window_id) { (void)handle; (void)window_id; return NULL; }
+void  cua_rec_free_grab(void *grab) { (void)grab; }
+bool  cua_rec_grab_changed(void *handle, void *grab, float cursor_x, float cursor_y, bool click_ring) {
+    (void)handle; (void)grab; (void)cursor_x; (void)cursor_y; (void)click_ring;
+    return false;
+}
+bool  cua_rec_append_grab(void *handle, void *grab, int64_t pts_ms, float cursor_x, float cursor_y, bool click_ring, const char *poster_path) {
+    (void)handle; (void)grab; (void)pts_ms; (void)cursor_x; (void)cursor_y; (void)click_ring; (void)poster_path;
     return false;
 }
 bool cua_rec_append_solid_frame(void *handle, uint32_t rgba, int64_t pts_ms, const char *poster_path) {

@@ -352,7 +352,10 @@ bool          cua_hal_resolve_installed_app(const char *query, char *bundle_id, 
 
 void *cua_rec_open(const char *mp4_path, int32_t width, int32_t height, int32_t fps);
 bool  cua_rec_append_jpeg(void *handle, const uint8_t *jpeg_bytes, int32_t jpeg_len, int64_t pts_ms, float cursor_x, float cursor_y, bool click_ring, const char *poster_path);
-bool  cua_rec_append_window(void *handle, uint32_t window_id, int64_t pts_ms, float cursor_x, float cursor_y, bool click_ring, const char *poster_path);
+void *cua_rec_grab_window(void *handle, uint32_t window_id);
+void  cua_rec_free_grab(void *grab);
+bool  cua_rec_grab_changed(void *handle, void *grab, float cursor_x, float cursor_y, bool click_ring);
+bool  cua_rec_append_grab(void *handle, void *grab, int64_t pts_ms, float cursor_x, float cursor_y, bool click_ring, const char *poster_path);
 bool  cua_rec_append_solid_frame(void *handle, uint32_t rgba, int64_t pts_ms, const char *poster_path);
 bool  cua_rec_close(void *handle, int64_t end_pts_ms);
 

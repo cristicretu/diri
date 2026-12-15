@@ -119,3 +119,18 @@ test_cua_record_dead_air_compression_and_realtime_motion :: proc(t: ^testing.T) 
 	// Subsequent motion frames resume 1:1 real-time smoothly.
 	testing.expect_value(t, recorder_video_pts_ms_at(&rec, 20_340), i64(160 + REC_MAX_IDLE_GAP_MS + 80))
 }
+
+@(test)
+test_recorder_cursor_glides_to_clicks :: proc(t: ^testing.T) {
+	r := Recorder_State{from_x = 0.2, from_y = 0.2, cursor_x = 0.8, cursor_y = 0.6, clicked = true}
+	at :: proc(r: ^Recorder_State, ms: int) -> (x, y: f32, ring: bool) {
+		r.moved = time.tick_add(time.tick_now(), -time.Duration(ms) * time.Millisecond)
+		return recorder_cursor_at(r)
+	}
+	x, _, ring := at(&r, REC_GLIDE_MS / 4)
+	testing.expect(t, x > 0.2 && x < 0.8 && !ring, "on its way, not clicked yet")
+	x, _, ring = at(&r, REC_GLIDE_MS + 50)
+	testing.expect(t, x == 0.8 && ring, "arrived, click marked")
+	x, _, ring = at(&r, REC_GLIDE_MS + REC_RING_MS + 50)
+	testing.expect(t, x == 0.8 && !ring, "the mark goes away")
+}

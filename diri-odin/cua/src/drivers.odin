@@ -197,7 +197,10 @@ foreign cua_shims {
 
 	cua_rec_open                   :: proc(mp4_path: cstring, width, height, fps: i32) -> rawptr ---
 	cua_rec_append_jpeg            :: proc(handle: rawptr, jpeg_bytes: [^]u8, jpeg_len: i32, pts_ms: i64, cursor_x, cursor_y: f32, click_ring: bool, poster_path: cstring) -> bool ---
-	cua_rec_append_window          :: proc(handle: rawptr, window_id: u32, pts_ms: i64, cursor_x, cursor_y: f32, click_ring: bool, poster_path: cstring) -> bool ---
+	cua_rec_grab_window            :: proc(handle: rawptr, window_id: u32) -> rawptr ---
+	cua_rec_free_grab              :: proc(grab: rawptr) ---
+	cua_rec_grab_changed           :: proc(handle, grab: rawptr, cursor_x, cursor_y: f32, click_ring: bool) -> bool ---
+	cua_rec_append_grab            :: proc(handle, grab: rawptr, pts_ms: i64, cursor_x, cursor_y: f32, click_ring: bool, poster_path: cstring) -> bool ---
 	cua_rec_append_solid_frame     :: proc(handle: rawptr, rgba: u32, pts_ms: i64, poster_path: cstring) -> bool ---
 	cua_rec_close                  :: proc(handle: rawptr, end_pts_ms: i64) -> bool ---
 
@@ -1283,6 +1286,7 @@ registry_exec_action :: proc(
 	}
 
 	ev := session_record_motion(sm, sess, mkind, tx, ty, trect, mlabel)
+	recorder_note_motion(ev)
 	emit_macos_overlay(sm, info, ev)
 
 	// Optional inline confirmation pill anchored directly beside irreversible actions (Send/Delete/Pay).
