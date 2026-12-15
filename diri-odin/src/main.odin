@@ -7169,7 +7169,7 @@ app_frame :: proc "c" (
 				if pa.kind == .Terminal {
 					p_term_vp := Rect{pr.x, pr.y + hdr_h + 1.0, pr.w, max(0, pr.h - hdr_h - 1.0)}
 					p_grid := dup_resume_pane(&dl, &g_app, ai, p_term_vp, &th) // dup_resume.odin
-					anim |= draw_terminal_pane(&dl, app_term_for_agent(&g_app, ai), p_grid, is_foc && !blocked, &th, g_app.elapsed_sec)
+					anim |= draw_terminal_pane(&dl, app_term_for_agent(&g_app, ai), p_grid, is_foc && !blocked, &th, g_app.elapsed_sec, is_foc ? out_ime_rect : nil)
 					continue
 				}
 
@@ -7422,7 +7422,7 @@ app_frame :: proc "c" (
 				anim |= diff_view_draw(&dl, &th, &g_app, term_vp, mx, my, true, blocked, dt, out_ime_rect)
 			} else if active_is_term {
 				t_grid := dup_resume_pane(&dl, &g_app, g_app.active_agent, term_vp, &th) // dup_resume.odin
-				anim |= draw_terminal_pane(&dl, app_term_for_agent(&g_app, g_app.active_agent), t_grid, !blocked, &th, g_app.elapsed_sec)
+				anim |= draw_terminal_pane(&dl, app_term_for_agent(&g_app, g_app.active_agent), t_grid, !blocked, &th, g_app.elapsed_sec, out_ime_rect)
 			} else {
 			home_send_mark_lo(&dl) // the home that fades when its prompt is sent, the conversation that comes in (home_send.odin)
 			if is_home {

@@ -131,6 +131,11 @@ Term_Session :: struct {
 	sb_lines:            [dynamic][dynamic]Term_Cell,
 	scroll_offset:       int, // 0 = live bottom, >0 = lines scrolled up into history
 
+	// Uncommitted IME composition (Korean 한, Pinyin ni hao, kana). Drawn at the cursor and never
+	// written to the PTY: only the committed text from the following .Text event reaches the shell.
+	ime_marked:          [64]u8,
+	ime_marked_len:      int,
+
 	// Active SGR pen
 	pen_fg:              u32,
 	pen_bg:              u32,
@@ -2025,6 +2030,7 @@ draw_terminal_pane :: proc(
 	focused: bool,
 	th: ^Theme,
 	elapsed_sec: f32,
+	out_ime_rect: ^[4]f32 = nil,
 ) -> bool {
 	if ts == nil || full_vp.w < 40 || full_vp.h < 30 do return false
 	vp := term_end_grid_rect(ts, full_vp) // term_end.odin: room for the ended / offline line
@@ -2314,6 +2320,23 @@ draw_terminal_pane :: proc(
 				draw_rect(dl, br, focused ? cur_col : th.text_muted, 1.0)
 			}
 		}
+	}
+
+	// IME composition: drawn over the cursor cell, underlined, until the input method commits it.
+	if focused && sb_off == 0 && !ts.exited {
+		cx_col := clamp(sc.cur_x, 0, sc.cols - 1)
+		cy_row := clamp(sc.cur_y, 0, sc.rows - 1)
+		cb := term_cell_bounds(ox, oy, cell_w, cell_h, cx_col, cy_row)
+		if ts.ime_marked_len > 0 {
+			marked := string(ts.ime_marked[:ts.ime_marked_len])
+			mw := max(measure_text(marked, font_pt, .Terminal), cb.x1 - cb.x0)
+			mr := Rect{cb.x0, cb.y0, mw, cb.y1 - cb.y0}
+			draw_rect(dl, mr, default_bg)
+			draw_text_centered_y(dl, marked, cb.x0, mr, font_pt, th.text, .Terminal)
+			draw_rect(dl, Rect{cb.x0, cb.y1 - 1.5, mw, 1.5}, th.text)
+		}
+		// The input method places its candidate window here.
+		if out_ime_rect != nil do out_ime_rect^ = {cb.x0, cb.y0, 2.0, cb.y1 - cb.y0}
 	}
 
 	// Scrollback pill indicator when user scrolled up into terminal history

@@ -2442,6 +2442,7 @@ void diri_os_lens_prepare(void) { diri_lens_prepare(g_device); }
     double _last_frame_ms;
     NSString *_marked_text;
     BOOL _handled_ime_text;
+    BOOL _ime_passed_command; // the input method committed text and then asked for the key's own command
     BOOL _hidden_tick_pending; // window off screen: run app_frame without presenting
     double _last_input_ms;     // last scroll/pointer/drag event (holds the link at full rate)
     int32_t _display_fps;      // screen's maximum refresh rate (120 on ProMotion)
@@ -3057,11 +3058,16 @@ static NSPoint g_middle_down;
     // When idle, let IME handle all printable keys (including 'a', 'k', 'l', 'space'!) while routing
     // control/navigation keys and Cmd/Ctrl shortcuts directly to our app.
     _handled_ime_text = NO;
+    _ime_passed_command = NO;
     BOOL route_to_ime = !has_cmd_or_ctrl && (_marked_text.length > 0 || !is_control_key);
     if (route_to_ime) {
         [self interpretKeyEvents:@[e]];
     }
-    if (!_handled_ime_text) {
+    // Korean commits the syllable on Enter, Esc, Tab or an arrow and then passes the key on through
+    // doCommandBySelector:, so the key still has to reach the app after the committed text.
+    // Pinyin and kana consume Enter to commit and never pass it on.
+    BOOL send_key = !_handled_ime_text || (_ime_passed_command && (is_control_key || has_cmd_or_ctrl));
+    if (send_key) {
         if (is_control_key || has_cmd_or_ctrl) {
             DiriEvent ev = { .kind = DIRI_EV_KEY_DOWN, .key = key, .mods = mods, .phase = key_phase_of(e) };
             // Also include unshifted character for Ctrl+<letter> so terminal PTYs get every Ctrl+A..Z!
@@ -3134,7 +3140,7 @@ static NSPoint g_middle_down;
 - (NSAttributedString *)attributedSubstringForProposedRange:(NSRange)range actualRange:(NSRangePointer)actualRange { (void)range; (void)actualRange; return nil; }
 - (NSArray<NSAttributedStringKey> *)validAttributesForMarkedText { return @[]; }
 - (NSUInteger)characterIndexForPoint:(NSPoint)point { (void)point; return 0; }
-- (void)doCommandBySelector:(SEL)selector { (void)selector; }
+- (void)doCommandBySelector:(SEL)selector { (void)selector; _ime_passed_command = YES; }
 
 - (NSRect)firstRectForCharacterRange:(NSRange)range actualRange:(NSRangePointer)actualRange {
     (void)range; (void)actualRange;

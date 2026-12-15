@@ -277,7 +277,17 @@ term_handle_key_event :: proc(ts: ^Term_Session, ev: Event) -> bool {
 // Public backwards-compatible text event handler (with Option/Alt ESC prefixing!)
 term_handle_text_event :: proc(ts: ^Term_Session, ev_in: Event) -> bool {
 	ev := ev_in
-	if ts == nil || ts.master_fd < 0 || ev.text_len <= 0 do return false
+	if ts == nil do return false
+	// A composition update only changes the preview at the cursor. Writing it would send every
+	// intermediate step to the shell (ㅎ, 하, 한 -> "ㅎ하한").
+	if ev.kind == .IME_Marked {
+		n := clamp(int(ev.text_len), 0, len(ts.ime_marked))
+		copy(ts.ime_marked[:n], ev.text[:n])
+		ts.ime_marked_len = n
+		return true
+	}
+	ts.ime_marked_len = 0
+	if ts.master_fd < 0 || ev.text_len <= 0 do return false
 	ts.scroll_offset = 0
 	term_reducer_on_user_input(ts)
 	term_clear_selection(ts)
