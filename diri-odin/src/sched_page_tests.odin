@@ -397,18 +397,18 @@ test_sched_composer_opt_in :: proc(t: ^testing.T) {
 	defer sp_end(s)
 	if !ok || !sp_reset(t) do return
 
-	// 1. In a chat, saying "tonight" offers a quiet opt-in chip; Return does NOT schedule or open Scheduled.
+	// 1. In a chat, saying "tomorrow at 9" offers a quiet opt-in chip; Return does NOT schedule or open Scheduled.
 	sp_click_row("s-a")
 	g_app.beh.focused_id = ID_COMPOSER_INPUT
-	sp_type("tonight")
+	sp_type("tomorrow at 9") // not "tonight": after 21:00 that time is over, and the test failed
 	sp_settle(4)
-	testing.expect(t, sched_composer_detect(&g_app) != nil, "tonight is detected as a time phrase")
+	testing.expect(t, sched_composer_detect(&g_app) != nil, "tomorrow at 9 is detected as a time phrase")
 	testing.expect(t, !sched_composer_is_armed(&g_app), "unarmed by default")
 	testing.expect(t, g_sched_ui.chip_r.w > 0, "opt-in chip is drawn")
 	testing.expect_value(t, g_sched_ui.chip_x_r.w, f32(0)) // no ✕ when unarmed
 	g_sched_list.test_sent_count = 0
 	g_app.client.connected = true
-	testing.expect(t, !sched_intercept_submit(&g_app, "tonight"), "Enter sends tonight as a normal message")
+	testing.expect(t, !sched_intercept_submit(&g_app, "tomorrow at 9"), "Enter sends tomorrow at 9 as a normal message")
 	g_app.client.connected = false
 	testing.expect_value(t, g_sched_list.test_sent_count, 0)
 	testing.expect_value(t, g_sched_ui.page, Sched_Page.None)
@@ -465,22 +465,22 @@ test_sched_composer_opt_in :: proc(t: ^testing.T) {
 	testing.expect_value(t, g_sched_ui.page, Sched_Page.Detail)
 	testing.expect(t, !g_sched_ui.armed, "disarmed after creating schedule")
 
-	// 5. Visual frames (when DIRI_SCHED_PNG is set): dark & light, chat "tonight" unarmed + Home unarmed/armed.
+	// 5. Visual frames (when DIRI_SCHED_PNG is set): dark & light, chat "tomorrow at 9" unarmed + Home unarmed/armed.
 	if len(g_sp.png) > 0 {
 		for dark in ([2]bool{true, false}) {
 			tag := dark ? "dark" : "light"
 			if !sp_reset(t, dark, 1100, 740) do return
-			// Chat with "tonight" (opt-in unarmed)
+			// Chat with "tomorrow at 9" (opt-in unarmed)
 			sp_click_row("s-a")
 			if live := app_active_store_thread(&g_app); live != nil {
 				append(&live.messages, Store_Message{from_user = true, text = strings.clone("When should we cut the release?")})
 				append(&live.messages, Store_Message{from_user = false, text = strings.clone("Tests are green. Whenever you're ready.")})
 			}
 			g_app.beh.focused_id = ID_COMPOSER_INPUT
-			sp_type("tonight")
+			sp_type("tomorrow at 9")
 			sp_frame(Event{kind = .Mouse_Move, x = 5, y = 5})
 			sp_settle()
-			sp_shot(fmt.tprintf("optin-chat-tonight-%s", tag))
+			sp_shot(fmt.tprintf("optin-chat-%s", tag))
 
 			// Home composer with time phrase: unarmed vs armed
 			start_new_chat_home(&g_app, 0)
