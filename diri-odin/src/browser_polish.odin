@@ -462,16 +462,9 @@ browser_agent_index_for_tab :: proc(app: ^App_State, bt: ^Browser_Tab_State) -> 
 browser_attach_picker_payload :: proc(app: ^App_State, bt: ^Browser_Tab_State, p: Browser_Picker_Payload) -> bool {
 	if app == nil || p.cancelled do return false
 	quote_md, who := browser_format_picker_quote(p)
-	added := false
-	if len(quote_md) > 0 {
-		added |= composer_quote_add(quote_md, who, true)
-	}
-	if len(p.image_path) > 0 {
-		added |= composer_add_attachment(app, p.image_path)
-	}
-	if !added do return false
+	if len(quote_md) == 0 && len(p.image_path) == 0 do return false
 
-	// Focus the sibling chat pane (if in a split) so the attached chip is immediately visible.
+	// Focus the sibling chat pane (if in a split) first: its composer is where the chip goes.
 	if b_idx := browser_agent_index_for_tab(app, bt); b_idx >= 0 {
 		if si, _ := find_split_for_agent(app, b_idx); si >= 0 {
 			sp := &app.splits[si]
@@ -484,6 +477,10 @@ browser_attach_picker_payload :: proc(app: ^App_State, bt: ^Browser_Tab_State, p
 			}
 		}
 	}
+	added := false
+	if len(quote_md) > 0 do added |= composer_quote_add(quote_md, who, true)
+	if len(p.image_path) > 0 do added |= composer_add_attachment(app, p.image_path)
+	if !added do return false
 	app.beh.focused_id = ID_COMPOSER_INPUT
 	return true
 }

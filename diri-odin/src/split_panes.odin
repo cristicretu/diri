@@ -65,6 +65,9 @@ split_focus_draft :: proc(app: ^App_State, si, pi: int) {
 	if si < 0 || si >= MAX_SPLITS || !app.splits[si].active do return
 	sp := &app.splits[si]
 	if !split_is_draft(sp, pi) do return
+	key := td_key_pane(sp.draft_serial[pi])
+	same := app.active_agent < 0 && app.split_home_draft == sp.draft_serial[pi]
+	thread_draft_leave(app, key) // thread_drafts.odin
 	prev_si := split_active_index(app)
 	save_current_scroll_positions(app)
 	if app.active_agent >= 0 && app.active_agent < app.agent_count do app.prev_active_agent = app.active_agent
@@ -83,8 +86,9 @@ split_focus_draft :: proc(app: ^App_State, si, pi: int) {
 	app.words_sel = {}
 	app.sidebar_peeking = false
 	app.peek_sp.target = 0
-	field_clear(&app.composer_field)
+	if !same do field_clear(&app.composer_field)
 	app.beh.focused_id = ID_COMPOSER_INPUT
+	thread_draft_bind(app)
 }
 
 // ⌘D (.Row) / ⇧⌘D (.Column): split the focused pane and open a new session beside / below it.
@@ -246,7 +250,8 @@ split_draw_draft_body :: proc(dl: ^Draw_List, app: ^App_State, sp: ^Split_Tab, p
 
 	ime: [4]f32
 	m := model_current(app)
-	_, _, _, _ = draw_ff_input_message(dl, comp_r, &g_draft_empty_field, tr(app.locale, .Composer_Placeholder), model_trigger_label(m), m.logo_id, false, false, false, 1.0, th, app.size_tier, -1, -1, true, &ime)
+	unsent := thread_draft_preview(app, td_key_pane(sp.draft_serial[pi])) // thread_drafts.odin
+	_, _, _, _ = draw_ff_input_message(dl, comp_r, &g_draft_empty_field, len(unsent) > 0 ? unsent : tr(app.locale, .Composer_Placeholder), model_trigger_label(m), m.logo_id, false, false, false, 1.0, th, app.size_tier, -1, -1, true, &ime)
 }
 
 // ── Drawing ──────────────────────────────────────────────────────────────────

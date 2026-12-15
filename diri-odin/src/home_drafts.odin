@@ -123,8 +123,10 @@ hd_alloc :: proc(app: ^App_State, g: int) -> int {
 	return -1
 }
 
-home_draft_remove :: proc(app: ^App_State, i: int) {
+home_draft_remove :: proc(app: ^App_State, i: int, undo := false) {
 	if i < 0 || i >= MAX_HOME_DRAFTS || !app.home_drafts.d[i].used do return
+	d := &app.home_drafts.d[i]
+	thread_draft_closed(app, td_key_home(string(d.path_buf[:d.path_len])), undo) // its pasted text and chips (thread_drafts.odin)
 	app.home_drafts.d[i] = {}
 	if app.home_drafts.cur1 == i + 1 do app.home_drafts.cur1 = 0
 	app.home_drafts.rev += 1
@@ -231,11 +233,13 @@ hd_rehome :: proc(app: ^App_State, i: int) {
 	d := &app.home_drafts.d[i]
 	if other < 0 || (app.home_drafts.d[other].text_len == 0 && app.home_drafts.d[other].att_count == 0) {
 		if other >= 0 do home_draft_remove(app, other)
+		was := td_key_home(string(d.path_buf[:d.path_len]))
 		hd_set_group(app, d, g)
+		thread_draft_rename(app, was, td_key_home(string(d.path_buf[:d.path_len]))) // thread_drafts.odin
 		app.home_drafts.rev += 1
 		return
 	}
-	if d.text_len == 0 && d.att_count == 0 && app.composer_field.len == 0 && len(app.composer_attachments) == 0 do home_draft_remove(app, i)
+	if d.text_len == 0 && d.att_count == 0 && app.composer_field.len == 0 && len(app.composer_attachments) == 0 && g_paste_chips.n == 0 do home_draft_remove(app, i)
 	app.home_drafts.cur1 = other + 1
 	hd_apply(app, other)
 }
@@ -280,7 +284,16 @@ home_draft_stash :: proc(app: ^App_State) {
 home_draft_leave :: proc(app: ^App_State) {
 	if !hd_on_home(app) do return
 	i := hd_current(app)
-	if i < 0 do return
+	if i < 0 {
+		// A home nobody opened (the last session on screen was closed): what was typed becomes its project's draft.
+		if len(strings.trim_space(field_str(&app.composer_field))) == 0 && len(app.composer_attachments) == 0 do return
+		if home_draft_find(app, app.new_chat_group) >= 0 { // which has one already: kept in the stash instead
+			if app == &g_app do _ = prompt_stash_save(app)
+			return
+		}
+		i = hd_alloc(app, app.new_chat_group)
+		if i < 0 do return
+	}
 	if !app.home_drafts.d[i].pending do hd_store(app, i)
 	app.home_drafts.cur1 = 0
 	field_clear(&app.composer_field)
@@ -344,7 +357,7 @@ home_draft_discard :: proc(app: ^App_State, i: int) {
 		app.home_drafts.gone = app.home_drafts.d[i]
 		app.home_drafts.gone_c0 = app.undo_closed_count
 	}
-	home_draft_remove(app, i)
+	home_draft_remove(app, i, undo = true)
 	if !shown do return
 	field_clear(&app.composer_field)
 	composer_quotes_clear()

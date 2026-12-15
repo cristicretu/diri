@@ -40,7 +40,11 @@ g_ww_glyphs: bool // also keep the glyphs of what width_warm_text measures
 width_warm_load :: proc() {
 	g_ww.path = strings.clone_to_cstring(strings.concatenate({diri_data_dir(context.temp_allocator), "/text-widths"}, context.temp_allocator))
 	_ = diri_os_widths_load(g_ww.path)
-	diri_os_set_will_quit_fn(proc "c" (_: rawptr) { _ = diri_os_widths_save(g_ww.path, 200) })
+	diri_os_set_will_quit_fn(proc "c" (_: rawptr) {
+		context = runtime.default_context()
+		thread_drafts_flush(&g_app) // thread_drafts.odin
+		_ = diri_os_widths_save(g_ww.path, 200)
+	})
 }
 
 // Once per frame: hands the next chat with unmeasured text to the worker. A chat that finishes in
