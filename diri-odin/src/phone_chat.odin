@@ -145,6 +145,8 @@ Phone_Chat_Snap :: struct {
 	approval:  Tool_Approval, // id "" = none
 	approvals: int,
 	ask:       Pending_Ask,
+	todos:     []Agent_Todo,
+	plan:      string,
 	fresh:     bool, // the pending item only just came up
 }
 
@@ -229,6 +231,21 @@ phone_chat_copy :: proc(d: ^Daemon, q: ^Phone_Chat_Snap) {
 		}
 	}
 	q.fresh = len(front) > 0 && phone_front_age(th.id) < PHONE_GUARD_MS
+	if ev := agent_events_for_thread(th.id); ev != nil {
+		if len(ev.todos) > 0 {
+			q.todos = make([]Agent_Todo, len(ev.todos), al)
+			for &td, ti_idx in ev.todos {
+				q.todos[ti_idx] = Agent_Todo{
+					text        = strings.clone(td.text, al),
+					active_form = strings.clone(td.active_form, al),
+					status      = td.status,
+				}
+			}
+		}
+		if len(ev.plan) > 0 {
+			q.plan = strings.clone(phone_clip(ev.plan, 2000), al)
+		}
+	}
 }
 
 // ── When the pending item last changed (daemon loop) ─────────────────────────
@@ -575,6 +592,18 @@ tail_draw :: proc(st: ^Phone_Chat_State, q: ^Phone_Chat_Snap, out: ^[dynamic]Pho
 		pen_flush(&p)
 		p.indent = 0
 	}
+	if len(q.todos) > 0 {
+		done, _, total, active := todo_dock_counts(q.todos)
+		if done < total || q.busy {
+			line := len(active) > 0 ? fmt.tprintf("Tasks %d/%d · %s", done, total, active) : fmt.tprintf("Tasks %d/%d", done, total)
+			pen_text(&p, phone_clip_runes(line, st.cols), PC_DIM)
+			pen_flush(&p)
+		}
+	}
+	if len(q.plan) > 0 && q.approvals == 0 && len(q.ask.id) == 0 {
+		pen_text(&p, phone_clip_runes(fmt.tprintf("Plan: %s", plan_card_title(q.plan)), st.cols), PC_CODE, PHONE_BOLD)
+		pen_flush(&p)
+	}
 	if len(q.err) > 0 {
 		pen_text(&p, phone_preview(q.err, st.cols * 3), PC_ERR)
 		pen_flush(&p)
@@ -741,6 +770,8 @@ Phone_Chat_Op :: enum u8 {
 	Unqueue,
 	Close,
 	Model, // text: the model id
+	Plan_Approve,
+	Plan_Dismiss,
 }
 
 Phone_Chat_Do :: struct {
@@ -867,6 +898,24 @@ phone_chat_do :: proc(d: ^Daemon, q: ^Phone_Chat_Do) {
 		sb := op_open("set_thread_model", q.tid)
 		op_str(&sb, "model_id", q.text)
 		op_run(d, &sb)
+		q.done = true
+	case .Plan_Approve, .Plan_Dismiss:
+		ev := agent_events_for_thread(th.id)
+		if ev == nil || len(ev.plan) == 0 do return
+		agent_events_clear_plan(th.id)
+		if q.op == .Plan_Approve {
+			spec := model_spec_by_id(th.model_id)
+			sb := op_open("send", q.tid)
+			fmt.sbprintf(&sb, `,"group_idx":%d`, th.group_idx)
+			op_str(&sb, "model_id", th.model_id)
+			op_str(&sb, "effort", effort_wire(phone_effort(spec)))
+			op_str(&sb, "cwd", th.cwd)
+			op_str(&sb, "prompt", "Approved. Proceed with the plan.")
+			op_str(&sb, "mode", "auto")
+			op_str(&sb, "msg_id", journal_new_jid(context.temp_allocator))
+			strings.write_string(&sb, `,"attachments":[]`)
+			op_run(d, &sb)
+		}
 		q.done = true
 	}
 	for k in q.keys do phone_ledger_add(k)

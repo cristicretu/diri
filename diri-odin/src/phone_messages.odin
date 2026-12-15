@@ -116,7 +116,54 @@ step_kind :: proc(s: string) -> string {
 }
 
 @(private = "file")
-write_steps :: proc(sb: ^strings.Builder, m: ^Store_Message, live: bool) {
+write_step_detail :: proc(sb: ^strings.Builder, d: Tool_Detail) {
+	strings.write_string(sb, `,"detail":{`)
+	first := true
+	wstr :: proc(sb: ^strings.Builder, first: ^bool, k, v: string, cap := 4096) {
+		if len(v) == 0 do return
+		if !first^ do strings.write_byte(sb, ',')
+		first^ = false
+		fmt.sbprintf(sb, `"%s":`, k)
+		phone_json_str(sb, phone_clip(v, cap))
+	}
+	wstr(sb, &first, "tool", d.tool_name, 128)
+	wstr(sb, &first, "command", d.command, 2000)
+	wstr(sb, &first, "filePath", d.file_path, 512)
+	wstr(sb, &first, "pattern", d.pattern, 512)
+	wstr(sb, &first, "url", d.url, 1024)
+	wstr(sb, &first, "output", d.output, 4096)
+	if len(d.diff_text) > 0 {
+		wstr(sb, &first, "diff", d.diff_text, 4096)
+	} else if len(d.old_text) > 0 || len(d.new_text) > 0 {
+		lines := tool_build_diff_lines(d.old_text, d.new_text, "", context.temp_allocator)
+		db := strings.builder_make(0, 512, context.temp_allocator)
+		for l, li in lines {
+			if li > 0 do strings.write_byte(&db, '\n')
+			switch l.kind {
+			case .Hunk:    strings.write_string(&db, l.text)
+			case .Context: strings.write_byte(&db, ' '); strings.write_string(&db, l.text)
+			case .Del:     strings.write_byte(&db, '-'); strings.write_string(&db, l.text)
+			case .Add:     strings.write_byte(&db, '+'); strings.write_string(&db, l.text)
+			}
+			if strings.builder_len(db) >= 4096 do break
+		}
+		wstr(sb, &first, "diff", strings.to_string(db), 4096)
+	}
+	if d.has_exit {
+		if !first do strings.write_byte(sb, ',')
+		first = false
+		fmt.sbprintf(sb, `"exitCode":%d`, d.exit_code)
+	}
+	if d.add > 0 || d.del > 0 {
+		if !first do strings.write_byte(sb, ',')
+		first = false
+		fmt.sbprintf(sb, `"add":%d,"del":%d`, d.add, d.del)
+	}
+	strings.write_byte(sb, '}')
+}
+
+@(private = "file")
+write_steps :: proc(sb: ^strings.Builder, tid: string, msg_idx: int, m: ^Store_Message, live: bool) {
 	strings.write_string(sb, `,"steps":[`)
 	n := 0
 	for s, i in m.steps {
@@ -135,7 +182,11 @@ write_steps :: proc(sb: ^strings.Builder, m: ^Store_Message, live: bool) {
 		if failed do label = label[len("Failed: "):]
 		strings.write_string(sb, `{"label":`)
 		phone_json_str(sb, phone_clip(label, 2000))
-		fmt.sbprintf(sb, `,"kind":"%s","running":%v,"failed":%v}`, step_kind(label), live && len(m.text) == 0 && i == len(m.steps) - 1, failed)
+		fmt.sbprintf(sb, `,"kind":"%s","running":%v,"failed":%v`, step_kind(label), live && len(m.text) == 0 && i == len(m.steps) - 1, failed)
+		if det, ok := tool_detail_get(tid, msg_idx, i); ok && tool_detail_has_body(det) {
+			write_step_detail(sb, det)
+		}
+		strings.write_byte(sb, '}')
 	}
 	strings.write_byte(sb, ']')
 }
@@ -168,7 +219,7 @@ write_message :: proc(sb: ^strings.Builder, th: ^Store_Thread, i: int, seq: u64)
 	if !m.from_user {
 		strings.write_string(sb, `,"model":`)
 		phone_json_str(sb, model_spec_by_id(len(m.model_id) > 0 ? m.model_id : th.model_id).label)
-		write_steps(sb, m, live)
+		write_steps(sb, th.id, i, m, live)
 	}
 	if len(m.asked) > 0 {
 		strings.write_string(sb, `,"asked":[`)
@@ -232,6 +283,13 @@ phone_messages :: proc(r: ^Phone_Request, res: ^Phone_Response, id: string) {
 	else do phone_ok(res, strings.to_string(q.sb))
 }
 
+// Direct synchronous page serializer for unit tests (without spinning up the HTTP server).
+phone_messages_page_json :: proc(d: ^Daemon, id: string, limit := 40, allocator := context.temp_allocator) -> (string, bool) {
+	q := Page{id = id, limit = limit, sb = strings.builder_make(0, 4096, allocator)}
+	page_copy(d, &q)
+	return strings.to_string(q.sb), q.found
+}
+
 @(private = "file")
 page_copy :: proc(d: ^Daemon, q: ^Page) {
 	ti := store_find_thread(&d.state, q.id)
@@ -255,7 +313,36 @@ page_copy :: proc(d: ^Daemon, q: ^Page) {
 		if i > 0 || hi > lo do strings.write_byte(&q.sb, ',')
 		write_queued(&q.sb, th, &m, seq_of(l, queued_id(&m), max(int)))
 	}
-	fmt.sbprintf(&q.sb, `],"hasMore":%v,"seq":%d}`, lo > 0, top)
+	strings.write_byte(&q.sb, ']')
+	if len(q.before) == 0 {
+		if ev := agent_events_for_thread(th.id); ev != nil {
+			if len(ev.todos) > 0 {
+				strings.write_string(&q.sb, `,"todos":[`)
+				for &td, ti_idx in ev.todos {
+					if ti_idx > 0 do strings.write_byte(&q.sb, ',')
+					st_s := "pending"
+					switch td.status {
+					case .In_Progress: st_s = "in_progress"
+					case .Completed:   st_s = "completed"
+					case .Pending:
+					}
+					strings.write_string(&q.sb, `{"text":`)
+					phone_json_str(&q.sb, td.text)
+					if len(td.active_form) > 0 {
+						strings.write_string(&q.sb, `,"activeForm":`)
+						phone_json_str(&q.sb, td.active_form)
+					}
+					fmt.sbprintf(&q.sb, `,"status":"%s"}`, st_s)
+				}
+				strings.write_byte(&q.sb, ']')
+			}
+			if len(ev.plan) > 0 {
+				strings.write_string(&q.sb, `,"plan":`)
+				phone_json_str(&q.sb, phone_clip(ev.plan, 32 * 1024))
+			}
+		}
+	}
+	fmt.sbprintf(&q.sb, `,"hasMore":%v,"seq":%d}`, lo > 0, top)
 }
 
 @(private = "file")

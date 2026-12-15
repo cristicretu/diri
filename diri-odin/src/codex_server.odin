@@ -114,7 +114,8 @@ Codex_Run :: struct {
 	resend_at_ms:  i64, // a steer the ended turn never read goes out as a new turn then
 	sample_id:     int, // optional thread/sample while the finished turn is idle
 	sample_until:  i64,
-	skills_id:     int, // skills/list request, for the "/" menu (agent_commands.odin)
+	skills_id:       int, // skills/list request, for the "/" menu (agent_commands.odin)
+	last_subagent:   string, // most recent collabAgentToolCall id for parentless subAgentActivity
 }
 
 @(private = "file")
@@ -141,7 +142,7 @@ codex_server_run_free :: proc(j: ^Daemon_Job) {
 	if r == nil do return
 	delete(r.thread_id); delete(r.turn_id); delete(r.load_sid); delete(r.cwd); delete(r.model)
 	delete(r.effort); delete(r.prompt); delete(r.fresh_prompt); delete(r.images); delete(r.error)
-	delete(r.thought_item); delete(r.thought); delete(r.ask_id); delete(r.ask_json)
+	delete(r.thought_item); delete(r.thought); delete(r.ask_id); delete(r.ask_json); delete(r.last_subagent)
 	for &it in r.items do cx_item_destroy(&it)
 	delete(r.items)
 	for &p in r.perms do cx_pending_destroy(&p)
@@ -986,7 +987,69 @@ cx_on_item :: proc(d: ^Daemon, job: ^Daemon_Job, params: json.Object, completed:
 	case "userMessage":
 		if !completed do _ = live_taken(d, job, "steer") // in the order they were sent
 		return
-	case "hookPrompt", "plan", "subAgentActivity", "functionCallOutput", "enteredReviewMode", "exitedReviewMode", "sleep":
+	case "hookPrompt", "plan", "functionCallOutput", "enteredReviewMode", "exitedReviewMode", "sleep":
+		return
+	case "subAgentActivity":
+		// Codex subagent live child step -> attach to the parent collabAgentToolCall row.
+		th, msg := cx_turn_msg(d, job)
+		if th == nil || msg == nil do return
+		pid := json_obj_str(item, "parentId", "")
+		if len(pid) == 0 do pid = json_obj_str(item, "callId", "")
+		if len(pid) == 0 do pid = json_obj_str(item, "collabCallId", "")
+		if len(pid) == 0 do pid = r.last_subagent
+		if len(pid) == 0 do return
+		lbl := json_obj_str(item, "summary", "")
+		if len(lbl) == 0 do lbl = json_obj_str(item, "title", "")
+		if len(lbl) == 0 do lbl = json_obj_str(item, "label", "")
+		if len(lbl) == 0 do lbl = json_obj_str(item, "action", "")
+		if len(lbl) == 0 do lbl = json_obj_str(item, "text", "")
+		lbl = strings.trim_space(lbl)
+		if len(lbl) == 0 do return
+		if nl := strings.index_byte(lbl, '\n'); nl >= 0 do lbl = strings.trim_space(lbl[:nl])
+		rec := subagent_make_record('C', {pid, "", lbl}, context.temp_allocator)
+		if msg_step_append(msg, rec, {}) {
+			daemon_broadcast_step(d, th.id, job.msg_idx, rec)
+		}
+		return
+	case "collabAgentToolCall":
+		th, msg := cx_turn_msg(d, job)
+		if th == nil || msg == nil do return
+		if r.thought_step >= 0 do cx_end_thought(r)
+		if len(msg.text) > 0 do daemon_demote_text_into_steps(d, th, job, msg)
+		job.had_tool_steps = true
+		if !completed {
+			cx_set(&r.last_subagent, id)
+			role := json_obj_str(item, "agent", "")
+			if len(role) == 0 do role = json_obj_str(item, "role", "")
+			if len(role) == 0 do role = json_obj_str(item, "agentType", "")
+			if len(role) == 0 do role = "codex"
+			desc := json_obj_str(item, "description", "")
+			if len(desc) == 0 do desc = json_obj_str(item, "prompt", "")
+			if len(desc) == 0 do desc = json_obj_str(item, "title", "")
+			if len(desc) == 0 do desc = "Subagent task"
+			desc = strings.trim_space(desc)
+			if nl := strings.index_byte(desc, '\n'); nl >= 0 do desc = strings.trim_space(desc[:nl])
+			if len(desc) > 160 do desc = desc[:160]
+			rec := subagent_make_record('S', {id, fmt.tprintf("%d", diri_now_unix()), "0", role, desc}, context.temp_allocator)
+			if msg_step_append(msg, rec, {}) {
+				daemon_broadcast_step(d, th.id, job.msg_idx, rec)
+			}
+		} else {
+			status := "done"
+			switch json_obj_str(item, "status", "") {
+			case "failed", "error": status = "failed"
+			case "declined", "cancelled", "stopped": status = "stopped"
+			}
+			dur := json_obj_i64(item, "durationMs", 0)
+			report := json_obj_str(item, "output", "")
+			if len(report) == 0 do report = json_obj_str(item, "result", "")
+			if len(report) == 0 do report = json_obj_str(item, "summary", "")
+			if len(report) == 0 do report = json_obj_str(item, "text", "")
+			rec := subagent_make_record('R', {id, status, fmt.tprintf("%d", dur), strings.trim_space(report)}, context.temp_allocator)
+			if msg_step_append(msg, rec, {}) {
+				daemon_broadcast_step(d, th.id, job.msg_idx, rec)
+			}
+		}
 		return
 	case "reasoning":
 		if completed && r.thought_item == id do cx_end_thought(r)

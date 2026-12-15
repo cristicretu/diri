@@ -59,6 +59,9 @@ Acp_Tool :: struct {
 	open:                          bool,   // running
 	denied:                        bool,   // the permission was refused (by the person, the mode, or the agent's check)
 	mcp_server, mcp_tool:          string, // agy's call_mcp_tool: which server and tool it calls
+	sub_launched:                  bool,   // emitted \x1eS subagent launch record
+	sub_settled:                   bool,   // emitted \x1eR subagent result record
+	sub_last_detail:               string, // last child activity emitted via \x1eC
 }
 
 Acp_Perm_Option :: struct {
@@ -126,7 +129,7 @@ acp_now_ms :: proc() -> i64 {
 acp_tool_destroy :: proc(t: ^Acp_Tool) {
 	delete(t.id); delete(t.kind); delete(t.title); delete(t.detail); delete(t.path)
 	delete(t.old_text); delete(t.new_text); delete(t.output)
-	delete(t.mcp_server); delete(t.mcp_tool)
+	delete(t.mcp_server); delete(t.mcp_tool); delete(t.sub_last_detail)
 	t^ = {}
 }
 
@@ -1031,9 +1034,50 @@ acp_on_update :: proc(d: ^Daemon, job: ^Daemon_Job, upd: json.Object, line: stri
 		if r.provider == .Gemini && kind == "tool_call" do gemini_model_replied(d, r, th)
 		t := acp_tool_find(r, id)
 		acp_tool_merge(t, upd)
-		if r.provider == .Gemini && strings.contains(t.title, "invoke_subagent") do r.spawned = true
+		is_sub := t.kind == "subagent" || t.mcp_tool == "invoke_subagent" || strings.contains(t.title, "invoke_subagent")
+		if r.provider == .Gemini && is_sub do r.spawned = true
 		job.had_tool_steps = true
 		if len(msg.text) > 0 do daemon_demote_text_into_steps(d, th, job, msg)
+		if is_sub {
+			if !t.sub_launched {
+				t.sub_launched = true
+				role := "subagent"
+				desc := t.title
+				if ri, has_ri := upd["rawInput"].(json.Object); has_ri {
+					if rr := json_obj_str(ri, "Role", ""); len(rr) > 0 do role = rr
+					else if rr2 := json_obj_str(ri, "role", ""); len(rr2) > 0 do role = rr2
+					else if rr3 := json_obj_str(ri, "TypeName", ""); len(rr3) > 0 do role = rr3
+					if dp := json_obj_str(ri, "Prompt", ""); len(dp) > 0 do desc = dp
+					else if dp2 := json_obj_str(ri, "prompt", ""); len(dp2) > 0 do desc = dp2
+					else if dp3 := json_obj_str(ri, "description", ""); len(dp3) > 0 do desc = dp3
+				}
+				desc = strings.trim_space(desc)
+				if nl := strings.index_byte(desc, '\n'); nl >= 0 do desc = strings.trim_space(desc[:nl])
+				if len(desc) > 160 do desc = desc[:160]
+				if len(desc) == 0 do desc = "Subagent task"
+				rec := subagent_make_record('S', {t.id, fmt.tprintf("%d", diri_now_unix()), "0", role, desc}, context.temp_allocator)
+				if msg_step_append(msg, rec, {}) {
+					daemon_broadcast_step(d, th.id, job.msg_idx, rec)
+				}
+			}
+			if t.open && len(t.detail) > 0 && t.detail != t.sub_last_detail {
+				delete(t.sub_last_detail)
+				t.sub_last_detail = strings.clone(t.detail)
+				rec := subagent_make_record('C', {t.id, "", t.detail}, context.temp_allocator)
+				if msg_step_append(msg, rec, {}) {
+					daemon_broadcast_step(d, th.id, job.msg_idx, rec)
+				}
+			}
+			if !t.open && !t.sub_settled {
+				t.sub_settled = true
+				status := t.denied ? "stopped" : (t.failed ? "failed" : "done")
+				rec := subagent_make_record('R', {t.id, status, "0", strings.trim_space(t.output)}, context.temp_allocator)
+				if msg_step_append(msg, rec, {}) {
+					daemon_broadcast_step(d, th.id, job.msg_idx, rec)
+				}
+			}
+			return
+		}
 		tmeta := Step_Meta{kind = acp_kind_step_kind(t.kind)}
 		if t.denied do tmeta.status = .Denied
 		else if t.failed do tmeta.status = .Failed
