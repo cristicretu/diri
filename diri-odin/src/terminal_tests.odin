@@ -1,6 +1,7 @@
 package diri
 
 import "core:fmt"
+import "core:strings"
 import "core:testing"
 
 // ── Comprehensive Diri 1.0 Terminal Parity Unit Tests ────────────────────────
@@ -206,6 +207,101 @@ test_progress_left_by_an_earlier_program_does_not_flap_claude :: proc(t: ^testin
 	testing.expect_value(t, pi.status, Term_Status.Working)
 	feed(pi, "\x1b]9;4;0\x07", 5.0)
 	testing.expect_value(t, pi.status, Term_Status.Done)
+}
+
+// Screens drawn by agy 1.5.31. After its reply a command it left running keeps "· 1 task(s)" in the
+// footer while agy prints nothing. The chip read as work at each 200 ms scan and the silence as done
+// on the next frame, so the row flashed between the two until the command ended.
+@(test)
+test_antigravity_background_task_does_not_flap :: proc(t: ^testing.T) {
+	RULE :: "────────────────────────────────────────\r\n"
+	TURN :: "\x1b[2J\x1b[H> RUNCMD now\r\n○ Running (sleep 25) (ctrl+o to expand)\r\n⣻  Running command...\r\n" + RULE + ">\r\n" + RULE + "  ● [14:17:25] sleep 25 running\r\n" + RULE + "esc to cancel      Gemini 3.1 Pro · low · 1 task(s) · /tasks"
+	REPLIED :: "\x1b[2J\x1b[H> RUNCMD now\r\n○ Running (sleep 25) (ctrl+o to expand)\r\n\r\n  The tool ran.\r\n" + RULE + ">\r\n" + RULE + "  ● [14:17:25] sleep 25 running\r\n" + RULE + "? for shortcuts    Gemini 3.1 Pro · low · 1 task(s) · /tasks"
+	ASKS :: "\x1b[2J\x1b[H> RUNCMD now\r\n● Ran (sleep 25) (ctrl+o to expand)\r\n" + RULE + "Command\r\nRequesting permission for:\r\n   sleep 25\r\n\r\nRun this command?\r\n> 1. Yes, run command\r\n  2. Yes, and always allow in this conversation for commands that start with 'sleep'\r\n  4. No, cancel\r\n\r\n  ↑/↓ Navigate · tab Amend · ctrl+g edit/expand command\r\nesc to cancel      Gemini 3.1 Pro · low"
+
+	ts := term_session_create(110, 36, true)
+	defer term_session_destroy(ts)
+	ts.launch_agent = .Antigravity
+	flap_feed(ts, ASKS, 1.0)
+	testing.expect_value(t, ts.status, Term_Status.Needs_Attention)
+	flap_feed(ts, TURN, 2.0)
+	flap_feed(ts, TURN, 2.1)
+	testing.expect_value(t, ts.status, Term_Status.Working)
+	flap_feed(ts, REPLIED, 3.0)
+	testing.expect_value(t, flap_count(ts, 3.0), 1)
+	testing.expect_value(t, ts.status, Term_Status.Done)
+	// The command ends and agy speaks about it by itself.
+	flap_feed(ts, TURN, 14.0)
+	testing.expect_value(t, ts.status, Term_Status.Working)
+}
+
+// Screens drawn by agy: 1.5.31, the background ones 1.5.25, and 1.2.17 for permission_file (newer
+// versions edit the workspace without asking), working, done and denied. Each is read in a new tab.
+@(test)
+test_antigravity_screens :: proc(t: ^testing.T) {
+	Case :: struct { name, screen, rule: string, state: Manifest_State }
+	cases := []Case{
+		{"permission_command", #load("testdata/antigravity_screens/permission_command.txt", string), "blocked-permission-request", .Blocked_Permission},
+		{"permission_file", #load("testdata/antigravity_screens/permission_file.txt", string), "blocked-permission-request", .Blocked_Permission},
+		{"question", #load("testdata/antigravity_screens/question.txt", string), "blocked-ask-question", .Blocked_Question},
+		{"trust", #load("testdata/antigravity_screens/trust.txt", string), "workspace-trust-dialog", .Blocked_Question},
+		{"login", #load("testdata/antigravity_screens/login.txt", string), "login-method-dialog", .Blocked_Question},
+		{"onboarding_color", #load("testdata/antigravity_screens/onboarding_color.txt", string), "onboarding-dialog", .Blocked_Question},
+		{"onboarding_terms", #load("testdata/antigravity_screens/onboarding_terms.txt", string), "onboarding-dialog", .Blocked_Question},
+		{"working", #load("testdata/antigravity_screens/working.txt", string), "working-spinner-verb", .Working},
+		{"background_task_working", #load("testdata/antigravity_screens/background_task_working.txt", string), "working-spinner-verb", .Working},
+		{"background_task_idle", #load("testdata/antigravity_screens/background_task_idle.txt", string), "idle-composer", .Idle},
+		{"done", #load("testdata/antigravity_screens/done.txt", string), "idle-composer", .Idle},
+		{"denied", #load("testdata/antigravity_screens/denied.txt", string), "idle-composer", .Idle},
+		{"ctrl_c_once", #load("testdata/antigravity_screens/ctrl_c_once.txt", string), "idle-composer", .Idle},
+		{"slash_menu", #load("testdata/antigravity_screens/slash_menu.txt", string), "", .None},
+	}
+	for c in cases {
+		lines := strings.split_lines(c.screen, context.temp_allocator)
+		obs, ok := term_evaluate_manifest(.Antigravity, lines, "", 0, false, 1)
+		testing.expectf(t, ok == (c.state != .None), "%s: matched %v", c.name, ok)
+		if !ok do continue
+		testing.expectf(t, obs.state == c.state && obs.matched_rule_id == c.rule, "%s: %v by %s", c.name, obs.state, obs.matched_rule_id)
+	}
+	// The same words in an answer ask for nothing.
+	quoted := []string{"  Select login method: is the first page. Do you trust the contents of this project?", "  Yes, I trust this folder", "────", ">", "────", "? for shortcuts"}
+	obs, _ := term_evaluate_manifest(.Antigravity, quoted, "", 0, false, 1)
+	testing.expect_value(t, obs.state, Manifest_State.Idle)
+}
+
+// Any agent whose screen still says it is working while it prints nothing stays working.
+@(test)
+test_quiet_working_screen_does_not_flap :: proc(t: ^testing.T) {
+	ts := term_session_create(80, 24, true)
+	defer term_session_destroy(ts)
+	ts.launch_agent = .OpenCode
+	flap_feed(ts, "\x1b[2J\x1b[H~ Running tests\r\n\r\nesc to interrupt", 1.0)
+	testing.expect_value(t, ts.status, Term_Status.Working)
+	testing.expect_value(t, flap_count(ts, 1.0), 0)
+	testing.expect_value(t, ts.status, Term_Status.Working)
+	// Once the line is gone, silence settles it.
+	flap_feed(ts, "\x1b[2J\x1b[HAll tests pass.", 12.0)
+	testing.expect_value(t, flap_count(ts, 12.0), 1)
+	testing.expect_value(t, ts.status, Term_Status.Done)
+}
+
+@(private = "file")
+flap_feed :: proc(ts: ^Term_Session, s: string, now: f32) {
+	term_feed(ts, transmute([]u8)s, now)
+	term_update_agent_and_status(ts, now)
+	ts.dirty = false
+}
+
+// Status changes over 10 silent seconds, at a frame every 50 ms.
+@(private = "file")
+flap_count :: proc(ts: ^Term_Session, from: f32) -> (flips: int) {
+	prev := ts.status
+	for i in 0 ..< 200 {
+		term_update_agent_and_status(ts, from + f32(i + 1) * 0.05)
+		if ts.status != prev do flips += 1
+		prev = ts.status
+	}
+	return
 }
 
 @(test)

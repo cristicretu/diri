@@ -1,0 +1,36 @@
+
+      ▄▀▀▄        Antigravity CLI 1.5.31
+     ▀▀▀▀▀▀       Gemini API key
+    ▀▀▀▀▀▀▀▀      Gemini 3.1 Pro (Low)
+   ▄▀▀    ▀▀▄     /tmp/project
+  ▄▀▀      ▀▀▄
+
+────────────────────────────────────────────────────────────
+> ASKQ now
+
+? Which flavour do you want?
+(skipped)
+
+  The tool ran. DONECMD
+
+────────────────────────────────────────────────────────────
+> WRITEFILE now
+
+● Edited 1 file (diri-e2e-notes.txt) (ctrl+o to expand)
+
+  The tool ran. DONECMD
+
+──────────────────────────────────────────────────────────────────────────────────────────────────────────────
+>
+──────────────────────────────────────────────────────────────────────────────────────────────────────────────
+press ctrl+c again to exit                                                                Gemini 3.1 Pro · low
+
+
+
+
+
+
+
+
+
+

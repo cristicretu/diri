@@ -1,0 +1,8 @@
+Accessing workspace:
+/tmp/project
+Do you trust the contents of this project?
+Antigravity CLI requires permission to read, edit, and execute files here.
+> Yes, I trust this folder
+  No, exit
+  ↑/↓ Navigate · enter Confirm
+                                                                                          Gemini 3.1 Pro · low
