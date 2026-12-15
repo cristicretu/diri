@@ -185,10 +185,12 @@ Act_Click :: struct {
 	phone_coords: bool, // true when (x, y) are 0..1 inside the mirrored phone bezel (px/py)
 	double:       bool,
 	right:        bool,
+	confirm:      bool, // true => show restrained inline confirmation pill anchored beside the target before clicking
 	sref:         string, // browser ref ("e12")
 	role:         string, // optional semantic fallback: role ("button", "link", ...)
 	name:         string, // optional semantic fallback: label substring ("Save")
 	prompt:       string, // optional visual target prompt for Apple Silicon Reflex sidecar
+	callout:      string, // optional brief action callout shown beside the target highlight
 	nth:          int,    // 0-based match index for semantic fallback
 }
 
@@ -305,6 +307,8 @@ Act_Menu :: struct {
 Act_Wait_Idle :: struct {
 	timeout_ms: u16,
 	text:       string, // wait until this text appears on the surface
+	prompt:     string, // optional visual prompt for zero-token Reflex visual watch
+	on_change:  bool,   // wait for any real pixel change via Metal tile-diff
 }
 
 Act_Goto :: struct {

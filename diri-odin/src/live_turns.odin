@@ -321,6 +321,9 @@ daemon_submit :: proc(
 	cli_prompt := cli_prompt
 	if prompt_at < 0 && len(cli_prompt) == 0 && group_relative(d, th, by) do cli_prompt = fam_frame_message(.Message, fam_session_title(d, by), by, prompt)
 	choice := live_choose(d, th, spec, cwd, steer)
+	if steer || choice == .Live {
+		reflex_sidecar_abort_for_thread(th.id)
+	}
 	turn_by := fam_turn_by(d, th, by, steer)
 	// Replies posted here for this agent go in front of what it is sent (group_chat.odin).
 	relayed := prompt_at >= 0 ? prompt : group_relay_prompt(&d.state, tidx, len(cli_prompt) > 0 ? cli_prompt : prompt)

@@ -114,6 +114,7 @@ typedef struct {
     float    target_x, target_y, target_w, target_h; // element rect, 0..1 within the target
     uint32_t rgba; // 0xRRGGBBAA
     char     agent_label[32];                    // "" = no label
+    char     action_callout[48];                 // "" = no callout tag
 } CuaCursorOverlayEvent;
 
 typedef struct {
@@ -311,6 +312,16 @@ void    cua_hal_overlay_run_main_loop(void);   // main thread only; returns afte
 void    cua_hal_overlay_quit_main_loop(void);  // any thread
 bool    cua_hal_overlay_loop_running(void);
 void    cua_hal_cursor_overlay(const CuaCursorOverlayEvent *ev);
+int32_t cua_hal_overlay_confirm_pill(
+    uint32_t agent_slot,
+    uint32_t window_id,
+    float norm_x, float norm_y,
+    float target_x, float target_y, float target_w, float target_h,
+    uint32_t rgba,
+    const char *action_label,
+    int32_t timeout_ms
+);
+bool    cua_hal_overlay_render_confirm_png(const char *path, bool dark);
 int32_t cua_hal_overlay_window_count(void);     // any thread; live lane windows
 int32_t cua_hal_overlay_describe_lane(uint32_t slot, char *out, int32_t cap);
 bool    cua_hal_overlay_render_png(const char *path, bool dark, int32_t lanes, const uint32_t *rgba, const char *const *labels);

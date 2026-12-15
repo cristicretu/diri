@@ -106,6 +106,8 @@ int32_t cua_hal_overlay_window_count(void) { return atomic_load(&g_window_count)
 @property (strong) CATextLayer  *pillText;
 @property (strong) CAShapeLayer *ripple;
 @property (strong) CAShapeLayer *outline;
+@property (strong) CALayer      *callout;
+@property (strong) CATextLayer  *calloutText;
 @property (strong) CuaRim       *rim;      // the light on the window's edge (nil without Metal)
 @property (assign) BOOL          leaving;  // fading out after the agent let go
 @property (assign) uint64_t      gen;
@@ -333,12 +335,34 @@ static void lane_build_layers(CuaLane *lane, CGFloat scale) {
     CALayer *canvas = [CALayer layer];
     canvas.anchorPoint = CGPointZero;
 
-    // Element outline: crisp highlight of the targeted control, then fades.
+    // Element outline: crisp highlight of the targeted control (1.75pt stroke + 8% tint fill), then fades.
     CAShapeLayer *outline = [CAShapeLayer layer];
     outline.fillColor = NULL;
-    outline.lineWidth = 1.5;
+    outline.lineWidth = 1.75;
     outline.opacity = 0;
     [canvas addSublayer:outline];
+
+    // Subtle action callout anchored just above the targeted control (only shown when motivated).
+    CALayer *callout = [CALayer layer];
+    callout.cornerRadius = 5.0;
+    callout.backgroundColor = rgba_color(0x18181BFF, 0.94);
+    callout.borderWidth = 0.75;
+    callout.borderColor = rgba_color(0xFFFFFFFF, 0.14);
+    callout.shadowColor = CGColorGetConstantColor(kCGColorBlack);
+    callout.shadowOpacity = 0.22f;
+    callout.shadowRadius = 6.0;
+    callout.shadowOffset = CGSizeMake(0, -2);
+    callout.opacity = 0;
+    callout.hidden = YES;
+    [canvas addSublayer:callout];
+
+    CATextLayer *calloutText = [CATextLayer layer];
+    calloutText.font = (__bridge CFTypeRef)[NSFont systemFontOfSize:11.0 weight:NSFontWeightMedium];
+    calloutText.fontSize = 11.0;
+    calloutText.contentsScale = scale;
+    calloutText.foregroundColor = CGColorGetConstantColor(kCGColorWhite);
+    calloutText.truncationMode = kCATruncationEnd;
+    [callout addSublayer:calloutText];
 
     // Subtle Bezier arc trail (motivating spatial continuity without neon glow slop).
     CAShapeLayer *trail = [CAShapeLayer layer];
@@ -443,6 +467,8 @@ static void lane_build_layers(CuaLane *lane, CGFloat scale) {
     lane.pillText = txt;
     lane.ripple = ripple;
     lane.outline = outline;
+    lane.callout = callout;
+    lane.calloutText = calloutText;
 }
 
 static void lane_set_style(CuaLane *lane, uint32_t rgba, const char *label) {
@@ -451,7 +477,8 @@ static void lane_set_style(CuaLane *lane, uint32_t rgba, const char *label) {
     lane.grab.fillColor = rgba_color(rgba, 1.0);
     lane.trail.strokeColor = rgba_color(rgba, 0.36);
     lane.ripple.strokeColor = rgba_color(rgba, 1.0);
-    lane.outline.strokeColor = rgba_color(rgba, 0.85);
+    lane.outline.strokeColor = rgba_color(rgba, 0.90);
+    lane.outline.fillColor = rgba_color(rgba, 0.08);
     lane.pill.backgroundColor = rgba_color(rgba, 0.92);
     NSString *s = (label && label[0]) ? [NSString stringWithUTF8String:label] : nil;
     if (s.length > 0) {
@@ -826,13 +853,38 @@ static void lane_apply(CuaLane *lane, const CuaCursorOverlayEvent *ev, CGSize si
     if (ev->target_w > 0.001f && ev->target_h > 0.001f) {
         CGRect r = flip_rect(CGRectMake(ev->target_x * size.width, ev->target_y * size.height,
                                         ev->target_w * size.width, ev->target_h * size.height), size.height);
-        CGPathRef rp = CGPathCreateWithRoundedRect(CGRectInset(r, -2, -2), 5, 5, NULL);
+        CGRect box = CGRectInset(r, -2.5, -2.5);
+        CGPathRef rp = CGPathCreateWithRoundedRect(box, 5.5, 5.5, NULL);
         lane.outline.path = rp;
         CGPathRelease(rp);
         CABasicAnimation *fd = [CABasicAnimation animationWithKeyPath:@"opacity"];
-        fd.fromValue = @0.75; fd.toValue = @0; fd.duration = 0.65;
+        fd.fromValue = @0.92; fd.toValue = @0; fd.duration = 0.85;
         fd.timingFunction = [CAMediaTimingFunction functionWithName:kCAMediaTimingFunctionEaseIn];
         [lane.outline addAnimation:fd forKey:@"outline"];
+
+        if (ev->action_callout[0]) {
+            NSString *cs = [NSString stringWithUTF8String:ev->action_callout];
+            if (cs.length > 0) {
+                NSDictionary *attrs = @{NSFontAttributeName: [NSFont systemFontOfSize:11.0 weight:NSFontWeightMedium]};
+                CGFloat cw = fmin(168.0, ceil([cs sizeWithAttributes:attrs].width) + 14.0);
+                CGFloat ch = 20.0;
+                CGFloat cx = fmax(6.0, fmin(size.width - cw - 6.0, box.origin.x));
+                CGFloat cy = CGRectGetMaxY(box) + 5.0; // above target in y-up space
+                if (cy + ch + 4.0 > size.height) cy = fmax(6.0, box.origin.y - ch - 5.0);
+                lane.callout.frame = CGRectMake(cx, cy, cw, ch);
+                lane.calloutText.frame = CGRectMake(7.0, 2.5, cw - 14.0, 15.0);
+                lane.calloutText.string = cs;
+                lane.callout.hidden = NO;
+                CABasicAnimation *cfd = [CABasicAnimation animationWithKeyPath:@"opacity"];
+                cfd.fromValue = @0.96; cfd.toValue = @0; cfd.duration = 0.90;
+                cfd.timingFunction = [CAMediaTimingFunction functionWithName:kCAMediaTimingFunctionEaseIn];
+                [lane.callout addAnimation:cfd forKey:@"calloutFade"];
+            }
+        } else {
+            lane.callout.hidden = YES;
+        }
+    } else {
+        lane.callout.hidden = YES;
     }
     [CATransaction commit];
 }
@@ -900,6 +952,316 @@ void cua_hal_cursor_overlay(const CuaCursorOverlayEvent *ev) {
     dispatch_async(dispatch_get_main_queue(), ^{
         @autoreleasepool { overlay_on_main(copy); }
     });
+}
+
+// ── Inline Confirmation Pill (Non-Activating, Zero Focus Steal) ──────────────
+
+@interface CuaConfirmPillView : NSView
+@property (nonatomic, copy)   NSString *actionTitle;
+@property (nonatomic, assign) uint32_t  accentRgba;
+@property (nonatomic, assign) BOOL      darkMode;
+@property (nonatomic, assign) CGRect    cancelRect;
+@property (nonatomic, assign) CGRect    allowRect;
+@property (nonatomic, assign) int       hoverBtn; // 0=none, 1=cancel, 2=allow
+@property (nonatomic, copy)   void (^onDecision)(int32_t decision);
+@end
+
+@implementation CuaConfirmPillView
+- (BOOL)isFlipped { return YES; }
+- (BOOL)acceptsFirstMouse:(NSEvent *)event { (void)event; return YES; }
+
+- (void)layoutButtons {
+    CGSize sz = self.bounds.size;
+    CGFloat btnH = 24.0;
+    CGFloat y = floor((sz.height - btnH) * 0.5);
+    CGFloat allowW = 54.0;
+    CGFloat cancelW = 58.0;
+    self.allowRect  = CGRectMake(sz.width - 8.0 - allowW, y, allowW, btnH);
+    self.cancelRect = CGRectMake(self.allowRect.origin.x - 6.0 - cancelW, y, cancelW, btnH);
+}
+
+- (void)updateTrackingAreas {
+    [super updateTrackingAreas];
+    for (NSTrackingArea *ta in self.trackingAreas) [self removeTrackingArea:ta];
+    NSTrackingArea *ta = [[NSTrackingArea alloc]
+        initWithRect:self.bounds
+             options:NSTrackingMouseMoved | NSTrackingMouseEnteredAndExited | NSTrackingActiveAlways
+               owner:self
+            userInfo:nil];
+    [self addTrackingArea:ta];
+}
+
+- (void)mouseMoved:(NSEvent *)event {
+    NSPoint p = [self convertPoint:event.locationInWindow fromView:nil];
+    int h = CGRectContainsPoint(self.allowRect, p) ? 2 : (CGRectContainsPoint(self.cancelRect, p) ? 1 : 0);
+    if (h != self.hoverBtn) { self.hoverBtn = h; [self setNeedsDisplay:YES]; }
+}
+
+- (void)mouseExited:(NSEvent *)event {
+    (void)event;
+    if (self.hoverBtn != 0) { self.hoverBtn = 0; [self setNeedsDisplay:YES]; }
+}
+
+- (void)mouseDown:(NSEvent *)event {
+    NSPoint p = [self convertPoint:event.locationInWindow fromView:nil];
+    if (CGRectContainsPoint(self.allowRect, p)) {
+        if (self.onDecision) self.onDecision(1);
+    } else if (CGRectContainsPoint(self.cancelRect, p)) {
+        if (self.onDecision) self.onDecision(0);
+    }
+}
+
+- (void)drawRect:(NSRect)dirtyRect {
+    (void)dirtyRect;
+    [self layoutButtons];
+    CGContextRef c = [[NSGraphicsContext currentContext] CGContext];
+    CGRect b = CGRectInset(self.bounds, 1.0, 1.0);
+    CGPathRef bgPath = CGPathCreateWithRoundedRect(b, 8.5, 8.5, NULL);
+    CGContextSetFillColorWithColor(c, self.darkMode ? rgba_color(0x18181BFF, 0.96) : rgba_color(0xFFFFFFFF, 0.97));
+    CGContextAddPath(c, bgPath);
+    CGContextFillPath(c);
+    CGContextSetStrokeColorWithColor(c, self.darkMode ? rgba_color(0xFFFFFFFF, 0.14) : rgba_color(0x000000FF, 0.12));
+    CGContextSetLineWidth(c, 1.0);
+    CGContextAddPath(c, bgPath);
+    CGContextStrokePath(c);
+    CGPathRelease(bgPath);
+
+    // Label on the left (plain sentence-case verb, zero emoji / eyebrow slop).
+    NSColor *fg = self.darkMode
+        ? [NSColor colorWithSRGBRed:0.96 green:0.96 blue:0.98 alpha:1.0]
+        : [NSColor colorWithSRGBRed:0.10 green:0.11 blue:0.14 alpha:1.0];
+    NSDictionary *lblAttr = @{
+        NSFontAttributeName: [NSFont systemFontOfSize:12.0 weight:NSFontWeightMedium],
+        NSForegroundColorAttributeName: fg,
+    };
+    CGFloat maxLblW = fmax(24.0, self.cancelRect.origin.x - 18.0);
+    NSString *title = self.actionTitle.length > 0 ? self.actionTitle : @"Confirm";
+    [title drawInRect:NSMakeRect(12.0, floor((self.bounds.size.height - 15.0) * 0.5), maxLblW, 16.0)
+       withAttributes:lblAttr];
+
+    // Cancel button (neutral hairline)
+    CGPathRef cp = CGPathCreateWithRoundedRect(self.cancelRect, 5.5, 5.5, NULL);
+    CGColorRef cancelBg = self.darkMode
+        ? rgba_color(0xFFFFFFFF, self.hoverBtn == 1 ? 0.14 : 0.08)
+        : rgba_color(0x000000FF, self.hoverBtn == 1 ? 0.10 : 0.05);
+    CGContextSetFillColorWithColor(c, cancelBg);
+    CGContextAddPath(c, cp);
+    CGContextFillPath(c);
+    CGPathRelease(cp);
+
+    NSDictionary *cAttr = @{
+        NSFontAttributeName: [NSFont systemFontOfSize:11.5 weight:NSFontWeightMedium],
+        NSForegroundColorAttributeName: self.darkMode
+            ? [NSColor colorWithSRGBRed:0.86 green:0.87 blue:0.90 alpha:1.0]
+            : [NSColor colorWithSRGBRed:0.24 green:0.26 blue:0.30 alpha:1.0],
+    };
+    NSSize csz = [@"Cancel" sizeWithAttributes:cAttr];
+    [@"Cancel" drawAtPoint:NSMakePoint(CGRectGetMidX(self.cancelRect) - csz.width * 0.5,
+                                       CGRectGetMidY(self.cancelRect) - csz.height * 0.5)
+            withAttributes:cAttr];
+
+    // Allow button (single deliberate agent accent tint, zero gradients)
+    CGPathRef ap = CGPathCreateWithRoundedRect(self.allowRect, 5.5, 5.5, NULL);
+    CGContextSetFillColorWithColor(c, rgba_color(self.accentRgba, self.hoverBtn == 2 ? 0.86 : 1.0));
+    CGContextAddPath(c, ap);
+    CGContextFillPath(c);
+    CGPathRelease(ap);
+
+    NSDictionary *aAttr = @{
+        NSFontAttributeName: [NSFont systemFontOfSize:11.5 weight:NSFontWeightSemibold],
+        NSForegroundColorAttributeName: [NSColor whiteColor],
+    };
+    NSSize asz = [@"Allow" sizeWithAttributes:aAttr];
+    [@"Allow" drawAtPoint:NSMakePoint(CGRectGetMidX(self.allowRect) - asz.width * 0.5,
+                                      CGRectGetMidY(self.allowRect) - asz.height * 0.5)
+           withAttributes:aAttr];
+}
+@end
+
+int32_t cua_hal_overlay_confirm_pill(
+    uint32_t agent_slot,
+    uint32_t window_id,
+    float norm_x, float norm_y,
+    float target_x, float target_y, float target_w, float target_h,
+    uint32_t rgba,
+    const char *action_label,
+    int32_t timeout_ms
+) {
+    if (!atomic_load(&g_loop_running) || window_id == 0) return -1;
+    CGRect win_frame = CGRectZero;
+    bool onscreen = false;
+    if (!target_window_state(window_id, &win_frame, &onscreen) || !onscreen) return -1;
+
+    NSString *title = (action_label && action_label[0])
+        ? [NSString stringWithUTF8String:action_label]
+        : @"Confirm action";
+    if (title.length > 26) title = [[title substringToIndex:25] stringByAppendingString:@"…"];
+
+    dispatch_semaphore_t sem = dispatch_semaphore_create(0);
+    __block int32_t decision = -1;
+    __block CuaLanePanel *pillPanel = nil;
+    uint32_t idx = agent_slot % CUA_LANES;
+
+    dispatch_async(dispatch_get_main_queue(), ^{
+        @autoreleasepool {
+            if (!ensure_accessory_app()) {
+                dispatch_semaphore_signal(sem);
+                return;
+            }
+            NSAppearanceName look = [NSApp.effectiveAppearance bestMatchFromAppearancesWithNames:@[NSAppearanceNameAqua, NSAppearanceNameDarkAqua]];
+            bool dark = [look isEqualToString:NSAppearanceNameDarkAqua];
+
+            // Keep steady target outline highlighted while awaiting user click.
+            CuaLane *lane = g_lanes[idx];
+            if (lane && target_w > 0.001f && target_h > 0.001f) {
+                CGSize sz = lane.panel.contentView.layer.bounds.size;
+                CGRect r = flip_rect(CGRectMake(target_x * sz.width, target_y * sz.height,
+                                                target_w * sz.width, target_h * sz.height), sz.height);
+                CGPathRef rp = CGPathCreateWithRoundedRect(CGRectInset(r, -2.5, -2.5), 5.5, 5.5, NULL);
+                [CATransaction begin];
+                [CATransaction setDisableActions:YES];
+                [lane.outline removeAnimationForKey:@"outline"];
+                lane.outline.path = rp;
+                lane.outline.opacity = 1.0f;
+                [CATransaction commit];
+                CGPathRelease(rp);
+            }
+
+            NSDictionary *attrs = @{NSFontAttributeName: [NSFont systemFontOfSize:12.0 weight:NSFontWeightMedium]};
+            CGFloat textW = ceil([title sizeWithAttributes:attrs].width);
+            CGFloat pw = fmax(204.0, fmin(280.0, textW + 148.0));
+            CGFloat ph = 36.0;
+
+            CGFloat anchorX = win_frame.origin.x + (target_w > 0.001f ? (target_x + target_w * 0.5) : norm_x) * win_frame.size.width;
+            CGFloat anchorTopY = win_frame.origin.y + (target_h > 0.001f ? target_y : norm_y) * win_frame.size.height;
+            CGFloat px = fmax(win_frame.origin.x + 8.0, fmin(CGRectGetMaxX(win_frame) - pw - 8.0, anchorX - pw * 0.5));
+            CGFloat py = anchorTopY - ph - 8.0;
+            if (py < win_frame.origin.y + 8.0) {
+                py = win_frame.origin.y + (target_h > 0.001f ? (target_y + target_h) : norm_y) * win_frame.size.height + 8.0;
+            }
+            CGRect cgPill = CGRectMake(px, py, pw, ph);
+
+            CuaLanePanel *p = [[CuaLanePanel alloc]
+                initWithContentRect:cg_to_cocoa(cgPill)
+                          styleMask:NSWindowStyleMaskBorderless | NSWindowStyleMaskNonactivatingPanel
+                            backing:NSBackingStoreBuffered
+                              defer:NO];
+            p.opaque = NO;
+            p.backgroundColor = [NSColor clearColor];
+            p.hasShadow = YES;
+            p.ignoresMouseEvents = NO;
+            p.level = NSNormalWindowLevel;
+            p.hidesOnDeactivate = NO;
+            p.releasedWhenClosed = NO;
+            p.floatingPanel = NO;
+            p.sharingType = NSWindowSharingNone;
+            p.excludedFromWindowsMenu = YES;
+            p.animationBehavior = NSWindowAnimationBehaviorNone;
+            p.collectionBehavior = NSWindowCollectionBehaviorCanJoinAllSpaces |
+                                   NSWindowCollectionBehaviorTransient |
+                                   NSWindowCollectionBehaviorIgnoresCycle;
+
+            CuaConfirmPillView *pv = [[CuaConfirmPillView alloc] initWithFrame:NSMakeRect(0, 0, pw, ph)];
+            pv.actionTitle = title;
+            pv.accentRgba = rgba;
+            pv.darkMode = dark;
+            pv.onDecision = ^(int32_t dec) {
+                if (decision == -1) {
+                    decision = dec;
+                    dispatch_semaphore_signal(sem);
+                }
+            };
+            p.contentView = pv;
+            [p orderWindow:NSWindowAbove relativeTo:(NSInteger)window_id];
+            pillPanel = p;
+        }
+    });
+
+    int64_t wait_ns = (int64_t)(timeout_ms > 0 ? timeout_ms : 30000) * NSEC_PER_MSEC;
+    (void)dispatch_semaphore_wait(sem, dispatch_time(DISPATCH_TIME_NOW, wait_ns));
+
+    dispatch_sync(dispatch_get_main_queue(), ^{
+        @autoreleasepool {
+            if (pillPanel) {
+                [pillPanel orderOut:nil];
+                [pillPanel close];
+                pillPanel = nil;
+            }
+            CuaLane *lane = g_lanes[idx];
+            if (lane) {
+                [CATransaction begin];
+                [CATransaction setAnimationDuration:0.2];
+                lane.outline.opacity = 0;
+                [CATransaction commit];
+            }
+        }
+    });
+    return decision;
+}
+
+static void draw_fixture_window(CGContextRef c, CGSize sz, bool dark);
+static void save_png(CGContextRef c, const char *path, bool *ok);
+
+bool cua_hal_overlay_render_confirm_png(const char *path, bool dark) {
+    if (!path || !path[0]) return false;
+    @autoreleasepool {
+        const CGFloat scale = 2.0;
+        const CGSize sz = CGSizeMake(560, 340);
+        CGColorSpaceRef cs = CGColorSpaceCreateWithName(kCGColorSpaceSRGB);
+        CGContextRef c = CGBitmapContextCreate(NULL, (size_t)(sz.width * scale), (size_t)(sz.height * scale), 8, 0, cs,
+                                               (CGBitmapInfo)kCGImageAlphaPremultipliedLast);
+        CGColorSpaceRelease(cs);
+        if (!c) return false;
+        CGContextScaleCTM(c, scale, scale);
+        CGContextSaveGState(c);
+        CGContextTranslateCTM(c, 0, sz.height);
+        CGContextScaleCTM(c, 1, -1);
+        draw_fixture_window(c, sz, dark);
+        CGContextRestoreGState(c);
+
+        // Render target outline + subtle callout + inline confirmation pill anchored above button (32, 250, 120, 30)
+        uint32_t accent = 0x2563EBFF;
+        [CATransaction begin];
+        [CATransaction setDisableActions:YES];
+        CuaLane *lane = [CuaLane new];
+        lane_build_layers(lane, scale);
+        lane.canvas.frame = CGRectMake(0, 0, sz.width, sz.height);
+        lane_set_style(lane, accent, "");
+        CGRect btnYUp = flip_rect(CGRectMake(32, 250, 120, 30), sz.height);
+        CGRect box = CGRectInset(btnYUp, -2.5, -2.5);
+        CGPathRef rp = CGPathCreateWithRoundedRect(box, 6.0, 6.0, NULL);
+        lane.outline.path = rp;
+        CGPathRelease(rp);
+        lane.outline.opacity = 1.0f;
+        lane.cursor.position = CGPointMake(92, sz.height - 265);
+        lane.cursor.opacity = 1.0f;
+        [lane.canvas renderInContext:c];
+        [CATransaction commit];
+
+        // Draw inline confirmation pill directly above the highlighted button (y-down space for NSView drawRect)
+        CGFloat pw = 228.0, ph = 36.0;
+        CGRect pillYDown = CGRectMake(32.0, 250.0 - ph - 10.0, pw, ph);
+        CuaConfirmPillView *pv = [[CuaConfirmPillView alloc] initWithFrame:NSMakeRect(0, 0, pw, ph)];
+        pv.actionTitle = @"Send email";
+        pv.accentRgba = accent;
+        pv.darkMode = dark;
+
+        NSGraphicsContext *prevGC = [NSGraphicsContext currentContext];
+        CGContextSaveGState(c);
+        CGContextTranslateCTM(c, pillYDown.origin.x, sz.height - pillYDown.origin.y);
+        CGContextScaleCTM(c, 1.0, -1.0);
+        CGContextSetShadowWithColor(c, CGSizeMake(0, 4), 14, rgba_color(0x000000FF, dark ? 0.45 : 0.20));
+        NSGraphicsContext *ngc = [NSGraphicsContext graphicsContextWithCGContext:c flipped:YES];
+        [NSGraphicsContext setCurrentContext:ngc];
+        [pv drawRect:pv.bounds];
+        [NSGraphicsContext setCurrentContext:prevGC];
+        CGContextRestoreGState(c);
+
+        bool ok = false;
+        save_png(c, path, &ok);
+        CGContextRelease(c);
+        return ok;
+    }
 }
 
 static void run_on_main_sync(dispatch_block_t b) {

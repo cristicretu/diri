@@ -132,6 +132,15 @@ main :: proc() {
 
 	case "render-rim":
 		os.exit(run_render_rim(os.args[2:]))
+
+	case "render-confirm":
+		if len(args) >= 4 {
+			ok_l := cua_hal_overlay_render_confirm_png(strings.clone_to_cstring(args[2], context.temp_allocator), false)
+			ok_d := cua_hal_overlay_render_confirm_png(strings.clone_to_cstring(args[3], context.temp_allocator), true)
+			os.exit(ok_l && ok_d ? 0 : 1)
+		}
+		fmt.eprintln("Usage: diri-cua render-confirm <light.png> <dark.png>")
+		os.exit(1)
 	}
 
 	reg: Surface_Registry

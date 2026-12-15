@@ -79,21 +79,22 @@ Cua_Sim_Info :: struct {
 }
 
 Cua_Cursor_Overlay_Event :: struct {
-	agent_slot:  u32,
-	kind:        u8,
-	window_id:   u32,
-	win_x:       f32,
-	win_y:       f32,
-	win_w:       f32,
-	win_h:       f32,
-	norm_x:      f32,
-	norm_y:      f32,
-	target_x:    f32,
-	target_y:    f32,
-	target_w:    f32,
-	target_h:    f32,
-	rgba:        u32,
-	agent_label: [32]u8,
+	agent_slot:     u32,
+	kind:           u8,
+	window_id:      u32,
+	win_x:          f32,
+	win_y:          f32,
+	win_w:          f32,
+	win_h:          f32,
+	norm_x:         f32,
+	norm_y:         f32,
+	target_x:       f32,
+	target_y:       f32,
+	target_w:       f32,
+	target_h:       f32,
+	rgba:           u32,
+	agent_label:    [32]u8,
+	action_callout: [48]u8,
 }
 
 Cua_Som_Box :: struct {
@@ -172,7 +173,9 @@ foreign cua_shims {
 	cua_hal_post_drag              :: proc(pid: i32, window_id: u32, x0, y0, x1, y1: f32, duration_ms: u16) -> bool ---
 	cua_hal_post_drag_ex           :: proc(pid: i32, window_id: u32, x0, y0, x1, y1: f32, duration_ms: u16, mods: u32) -> bool ---
 
-	cua_hal_cursor_overlay         :: proc(ev: ^Cua_Cursor_Overlay_Event) ---
+	cua_hal_cursor_overlay             :: proc(ev: ^Cua_Cursor_Overlay_Event) ---
+	cua_hal_overlay_confirm_pill       :: proc(agent_slot: u32, window_id: u32, norm_x, norm_y, target_x, target_y, target_w, target_h: f32, rgba: u32, action_label: cstring, timeout_ms: i32) -> i32 ---
+	cua_hal_overlay_render_confirm_png :: proc(path: cstring, dark: bool) -> bool ---
 	cua_hal_gui_session_available  :: proc() -> bool ---
 	cua_hal_default_browser_path   :: proc(out: [^]u8, cap: i32) -> i32 ---
 	cua_hal_overlay_run_main_loop  :: proc() ---
@@ -646,11 +649,26 @@ registry_observe_with_stats :: proc(
 		// Smart Hybrid AX + Vision ANE OCR: count non-chrome content nodes (ignoring titlebar
 		// Close/Minimize/Zoom buttons) so canvas/video/TikTok/game apps automatically get OCR!
 		if use_vision || count_content_nodes(ax_nodes) < 3 {
-			ocr_buf: [MAX_NODES]Cua_Raw_Node
-			ocr_cnt := cua_hal_capture_window_ocr(info.window_id, 1280, 900, &ocr_buf[0], MAX_NODES)
-			if ocr_cnt > 0 {
-				trace_delivery(len(ax_nodes) > 0 && !use_vision ? "hybrid_ax_ocr" : "vision_ocr", false)
-				ocr_nodes := raw_nodes_to_ui(ocr_buf[:ocr_cnt], context.temp_allocator)
+			ocr_nodes: []Ui_Node
+			got_ocr := false
+			used_reflex_delta := false
+			if reflex_sidecar_ready_for_wait() && info.window_id != 0 {
+				if dnodes, dok := reflex_sidecar_ocr_delta(info.window_id, info.pid, 0, 0, 1, 1, false, MAX_NODES, context.temp_allocator); dok && len(dnodes) > 0 {
+					ocr_nodes = dnodes
+					got_ocr = true
+					used_reflex_delta = true
+				}
+			}
+			if !got_ocr {
+				ocr_buf: [MAX_NODES]Cua_Raw_Node
+				ocr_cnt := cua_hal_capture_window_ocr(info.window_id, 1280, 900, &ocr_buf[0], MAX_NODES)
+				if ocr_cnt > 0 {
+					ocr_nodes = raw_nodes_to_ui(ocr_buf[:ocr_cnt], context.temp_allocator)
+					got_ocr = true
+				}
+			}
+			if got_ocr {
+				trace_delivery(used_reflex_delta ? "reflex_ocr_delta" : (len(ax_nodes) > 0 && !use_vision ? "hybrid_ax_ocr" : "vision_ocr"), false)
 				if use_vision || len(ax_nodes) == 0 {
 					raw_nodes = ocr_nodes
 				} else {
@@ -753,7 +771,23 @@ cursor_overlay_event :: proc(info: Surface_Info, ev: Motion_Event) -> Cua_Cursor
 		n := min(len(ev.agent_name), len(oe.agent_label) - 1)
 		if n > 0 do copy(oe.agent_label[:n], ev.agent_name[:n])
 	}
+	if len(ev.label) > 0 && (ev.target.w > 0.001 && ev.target.h > 0.001) {
+		n := min(len(ev.label), len(oe.action_callout) - 1)
+		if n > 0 do copy(oe.action_callout[:n], ev.label[:n])
+	}
 	return oe
+}
+
+is_irreversible_action_label :: proc(label: string) -> bool {
+	s := strings.to_lower(strings.trim_space(label), context.temp_allocator)
+	if len(s) == 0 do return false
+	switch s {
+	case "send", "send email", "send message", "delete", "delete permanently",
+	     "remove permanently", "pay", "pay now", "purchase", "place order",
+	     "submit payment", "confirm transfer", "publish":
+		return true
+	}
+	return false
 }
 
 @(private = "file")
@@ -792,16 +826,17 @@ registry_exec_action :: proc(
 	case Act_Click:
 		mkind = .Click
 		if len(a.prompt) > 0 && (info.kind == .Desktop_Window || info.kind == .Iphone_Mirror) {
-			if rx, ry, rok := reflex_sidecar_locate(info.window_id, info.pid, a.prompt); rok {
+			if rx, ry, rbox, rok := reflex_sidecar_locate_box(info.window_id, info.pid, a.prompt); rok {
 				tx, ty = rx, ry
-				mlabel = a.prompt
+				trect = rbox
+				mlabel = len(a.callout) > 0 ? a.callout : a.prompt
 			} else if a.ref > 0 || len(a.role) > 0 || len(a.name) > 0 {
 				n, rerr := resolve_target_node(snap, a.ref, a.role, a.name, a.nth)
 				if len(rerr) > 0 do return false, rerr
 				target_node = n
 				tx, ty = rect_center(n.bounds)
 				trect = n.bounds
-				mlabel = n.label
+				mlabel = len(a.callout) > 0 ? a.callout : n.label
 			} else {
 				return false, "visual prompt target not found (install Reflex in Settings > Computer use on Apple Silicon)"
 			}
@@ -812,15 +847,17 @@ registry_exec_action :: proc(
 				// label or icon: try live 120 Hz Vision ANE OCR first, then CoreML ANE grounding.
 				// Zero effect on Windows, Linux, Intel Mac, or Apple Silicon Macs without diri-reflex.
 				if a.ref == 0 && len(a.name) > 0 && (info.kind == .Desktop_Window || info.kind == .Iphone_Mirror) {
-					if rx, ry, rok := reflex_sidecar_ocr_locate(info.window_id, info.pid, a.name); rok {
+					if rx, ry, rbox, rok := reflex_sidecar_ocr_locate_box(info.window_id, info.pid, a.name); rok {
 						tx, ty = rx, ry
-						mlabel = a.name
+						trect = rbox
+						mlabel = len(a.callout) > 0 ? a.callout : a.name
 						break
 					}
 					if len(a.role) == 0 {
-						if rx, ry, rok := reflex_sidecar_locate(info.window_id, info.pid, a.name); rok {
+						if rx, ry, rbox, rok := reflex_sidecar_locate_box(info.window_id, info.pid, a.name); rok {
 							tx, ty = rx, ry
-							mlabel = a.name
+							trect = rbox
+							mlabel = len(a.callout) > 0 ? a.callout : a.name
 							break
 						}
 					}
@@ -830,11 +867,13 @@ registry_exec_action :: proc(
 			target_node = n
 			tx, ty = rect_center(n.bounds)
 			trect = n.bounds
-			mlabel = n.label
+			mlabel = len(a.callout) > 0 ? a.callout : n.label
 		} else if info.kind == .Iphone_Mirror && a.phone_coords {
 			tx, ty = iphone_mirror_map_phone_point(info, a.x, a.y)
+			if len(a.callout) > 0 do mlabel = a.callout
 		} else {
 			tx, ty = a.x, a.y
+			if len(a.callout) > 0 do mlabel = a.callout
 		}
 	case Act_Fill:
 		mkind = .Fill
@@ -842,13 +881,15 @@ registry_exec_action :: proc(
 			n, rerr := resolve_target_node(snap, a.ref, a.role, a.name, a.nth)
 			if len(rerr) > 0 {
 				if a.ref == 0 && len(a.name) > 0 && (info.kind == .Desktop_Window || info.kind == .Iphone_Mirror) {
-					if rx, ry, rok := reflex_sidecar_ocr_locate(info.window_id, info.pid, a.name); rok {
+					if rx, ry, rbox, rok := reflex_sidecar_ocr_locate_box(info.window_id, info.pid, a.name); rok {
 						tx, ty = rx, ry
+						trect = rbox
 						mlabel = a.name
 						break
 					}
-					if rx, ry, rok := reflex_sidecar_locate(info.window_id, info.pid, a.name); rok {
+					if rx, ry, rbox, rok := reflex_sidecar_locate_box(info.window_id, info.pid, a.name); rok {
 						tx, ty = rx, ry
+						trect = rbox
 						mlabel = a.name
 						break
 					}
@@ -859,6 +900,12 @@ registry_exec_action :: proc(
 			tx, ty = rect_center(n.bounds)
 			trect = n.bounds
 			mlabel = n.label
+		} else if len(a.select_text) > 0 && (info.kind == .Desktop_Window || info.kind == .Iphone_Mirror) {
+			if _, _, ex, ey, sbox, sok := reflex_sidecar_ocr_span(info.window_id, info.pid, a.select_text, 0, 0, 1, 1, a.nth); sok {
+				tx, ty = ex, ey
+				trect = sbox
+				mlabel = a.select_text
+			}
 		}
 	case Act_Hover:
 		mkind = .Move
@@ -937,7 +984,7 @@ registry_exec_action :: proc(
 				raw_ui: []Ui_Node
 				got_ui := false
 				if use_reflex_scroll_ocr {
-					if rnodes, rok := reflex_sidecar_ocr_nodes(info.window_id, info.pid, cx, cy, cw, ch, false, MAX_NODES, context.temp_allocator); rok {
+					if rnodes, rok := reflex_sidecar_ocr_delta(info.window_id, info.pid, cx, cy, cw, ch, false, MAX_NODES, context.temp_allocator); rok {
 						raw_ui = rnodes
 						got_ui = len(rnodes) > 0
 					} else {
@@ -1062,6 +1109,29 @@ registry_exec_action :: proc(
 	case Act_Key, Act_Menu:
 		mkind = .Move
 	case Act_Wait_Idle:
+		if a.on_change && (info.kind == .Desktop_Window || info.kind == .Iphone_Mirror) {
+			limit := a.timeout_ms > 80 ? int(a.timeout_ms) : 5000
+			if reflex_sidecar_ready_for_wait() {
+				trig, ab, sup, _, _ := reflex_sidecar_watch(info.window_id, info.pid, "change", "", "", 0, 0, 1, 1, 0.015, limit)
+				if sup {
+					if ab do return false, "interrupted by user steer"
+					if trig do return true, ""
+					return false, fmt.tprintf("no visual change within %d ms", limit)
+				}
+			}
+		}
+		if len(a.prompt) > 0 && (info.kind == .Desktop_Window || info.kind == .Iphone_Mirror) {
+			limit := a.timeout_ms > 80 ? int(a.timeout_ms) : 5000
+			if reflex_sidecar_ready_for_wait() {
+				trig, ab, sup, _, _ := reflex_sidecar_watch(info.window_id, info.pid, "visual", "", a.prompt, 0, 0, 1, 1, 0.015, limit)
+				if sup {
+					if ab do return false, "interrupted by user steer"
+					if trig do return true, ""
+					return false, fmt.tprintf("visual target %q did not appear within %d ms", a.prompt, limit)
+				}
+			}
+			return false, "visual watch requires Reflex (install in Settings > Computer use on Apple Silicon)"
+		}
 		if len(a.text) > 0 {
 			alts := strings.split(a.text, "|", context.temp_allocator)
 			limit := a.timeout_ms > 80 ? int(a.timeout_ms) : 5000
@@ -1160,6 +1230,17 @@ registry_exec_action :: proc(
 				return false, fmt.tprintf("%q did not appear within %d ms", a.text, limit)
 			}
 			use_desk_reflex := info.kind == .Desktop_Window && reflex_sidecar_ready_for_wait() && reflex_sidecar_session_open(info.window_id, info.pid)
+			if use_desk_reflex {
+				trig, ab, sup, _, _ := reflex_sidecar_watch(info.window_id, info.pid, "text_appear", a.text, "", 0, 0, 1, 1, 0.012, limit)
+				if sup {
+					if ab do return false, "interrupted by user steer"
+					if trig {
+						_, _ = registry_observe(reg, sm, sess.surface_id, sess.agent_id, .Tree, MAX_NODES, context.temp_allocator)
+						return true, ""
+					}
+					return false, fmt.tprintf("%q did not appear within %d ms", a.text, limit)
+				}
+			}
 			for int(time.duration_milliseconds(time.tick_since(start))) < limit {
 				txt, oerr := registry_observe(reg, sm, sess.surface_id, sess.agent_id, .Tree, MAX_NODES, context.temp_allocator)
 				if len(oerr) == 0 {
@@ -1203,6 +1284,28 @@ registry_exec_action :: proc(
 
 	ev := session_record_motion(sm, sess, mkind, tx, ty, trect, mlabel)
 	emit_macos_overlay(sm, info, ev)
+
+	// Optional inline confirmation pill anchored directly beside irreversible actions (Send/Delete/Pay).
+	if click_a, is_click := resolved_act.(Act_Click); is_click && (info.kind == .Desktop_Window || info.kind == .Iphone_Mirror) && info.window_id != 0 {
+		env_guard := os.get_env("DIRI_CUA_CONFIRM_IRREVERSIBLE", context.temp_allocator) == "1"
+		need_confirm := click_a.confirm || (env_guard && is_irreversible_action_label(mlabel))
+		if need_confirm && sm.overlay_on && cua_hal_overlay_loop_running() {
+			lbl := len(mlabel) > 0 ? mlabel : "Confirm click"
+			clbl := strings.clone_to_cstring(lbl, context.temp_allocator)
+			dec := cua_hal_overlay_confirm_pill(
+				ev.agent_slot, info.window_id,
+				clamp(ev.to_x, 0, 1), clamp(ev.to_y, 0, 1),
+				ev.target.x, ev.target.y, ev.target.w, ev.target.h,
+				ev.rgba, clbl, 30_000,
+			)
+			if dec == 0 {
+				return false, fmt.tprintf("cancelled by user before %q", lbl)
+			}
+			if dec < 0 && click_a.confirm {
+				return false, fmt.tprintf("confirmation timed out before %q", lbl)
+			}
+		}
+	}
 
 	switch info.kind {
 	case .Mock_Surface:
@@ -1653,25 +1756,45 @@ desktop_exec_action :: proc(info: Surface_Info, snap: ^Ui_Snapshot, act: Action,
 		return false, "background click failed", "", false
 
 	case Act_Fill:
-		if len(a.select_text) > 0 && target_node != nil && !(.Ocr_Derived in target_node.flags) && target_node.native_id > 0 {
-			rc := cua_hal_ax_select_text(
-				info.pid, info.window_id, target_node.native_id,
-				strings.clone_to_cstring(a.select_text, context.temp_allocator),
-				len(a.text) > 0 ? strings.clone_to_cstring(a.text, context.temp_allocator) : nil,
-				i32(a.nth), &mbuf[0], i32(len(mbuf)),
-			)
-			m := strings.clone(cstr_buf_to_string(mbuf[:]), context.temp_allocator)
-			switch rc {
-			case CUA_ACT_OK_VERIFIED:
-				if a.submit do _ = cua_hal_post_key_named(info.pid, info.window_id, "Enter", 0, phys_keys, nil, 0)
-				return true, "", m, true
-			case CUA_ACT_OK_UNVERIFIED:
-				if a.submit do _ = cua_hal_post_key_named(info.pid, info.window_id, "Enter", 0, phys_keys, nil, 0)
-				return true, "", m, false
-			case CUA_ACT_STALE_REF:      return false, "stale_ref: text field changed; observe again", "stale_ref", false
-			case CUA_ACT_POLICY_REFUSED: return false, "refused: field is protected", m, false
+		if len(a.select_text) > 0 {
+			if target_node != nil && !(.Ocr_Derived in target_node.flags) && target_node.native_id > 0 {
+				rc := cua_hal_ax_select_text(
+					info.pid, info.window_id, target_node.native_id,
+					strings.clone_to_cstring(a.select_text, context.temp_allocator),
+					len(a.text) > 0 ? strings.clone_to_cstring(a.text, context.temp_allocator) : nil,
+					i32(a.nth), &mbuf[0], i32(len(mbuf)),
+				)
+				m := strings.clone(cstr_buf_to_string(mbuf[:]), context.temp_allocator)
+				switch rc {
+				case CUA_ACT_OK_VERIFIED:
+					if a.submit do _ = cua_hal_post_key_named(info.pid, info.window_id, "Enter", 0, phys_keys, nil, 0)
+					return true, "", m, true
+				case CUA_ACT_OK_UNVERIFIED:
+					if a.submit do _ = cua_hal_post_key_named(info.pid, info.window_id, "Enter", 0, phys_keys, nil, 0)
+					return true, "", m, false
+				case CUA_ACT_STALE_REF:      return false, "stale_ref: text field changed; observe again", "stale_ref", false
+				case CUA_ACT_POLICY_REFUSED: return false, "refused: field is protected", m, false
+				}
 			}
-			return false, fmt.tprintf("select_text %q not found in field", a.select_text), "ax_select_text", false
+			// Visual phrase selection anywhere (Gmail, Docs, Figma, PDFs, Mail, Notes) via
+			// Reflex `ocr_span` (`VNRecognizedText.boundingBoxForRange:` on live 120 Hz SCStream).
+			if sx, sy, ex, ey, _, sok := reflex_sidecar_ocr_span(info.window_id, info.pid, a.select_text, 0, 0, 1, 1, a.nth); sok {
+				if cua_hal_post_drag_ex(info.pid, info.window_id, sx, sy, ex, ey, 45, 0) {
+					if len(a.text) > 0 {
+						time.sleep(18 * time.Millisecond)
+						ctext := strings.clone_to_cstring(a.text, context.temp_allocator)
+						if !(a.paste && cua_hal_paste_text(info.pid, info.window_id, ctext, phys_keys)) {
+							_ = cua_hal_post_text_ex(info.pid, info.window_id, ctext, phys_keys, nil, 0)
+						}
+					}
+					if a.submit {
+						time.sleep(18 * time.Millisecond)
+						_ = cua_hal_post_key_named(info.pid, info.window_id, "Enter", 0, phys_keys, nil, 0)
+					}
+					return true, "", "reflex_ocr_span", true
+				}
+			}
+			return false, fmt.tprintf("select_text %q not found", a.select_text), "select_text", false
 		}
 		if a.mode != .Replace {
 			// Insert / Start / End: try Accessibility AXSelectedText / AXSelectedTextRange first

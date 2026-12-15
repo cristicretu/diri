@@ -305,7 +305,19 @@ session_act_batch :: proc(
 ) -> Batch_Report {
 	t0 := time.now()
 	report: Batch_Report
-	defer reflex_sidecar_session_close()
+	batch_wid: u32 = 0
+	if info, ok_i := registry_resolve_surface(reg, sm, surface_id, context.temp_allocator); ok_i {
+		batch_wid = info.window_id
+	}
+	defer {
+		if batch_wid != 0 {
+			reflex_sidecar_session_close_wid(batch_wid)
+		} else {
+			reflex_sidecar_session_close()
+		}
+	}
+
+	abort_start := cua_abort_stamp_read()
 
 	s, lerr := session_acquire(sm, surface_id, agent_id)
 	if lerr != "" {
@@ -326,6 +338,14 @@ session_act_batch :: proc(
 	last_committed_fresh := false
 	last_was_home := false
 	for act, idx in actions {
+		// <1 µs mid-flight steering/abort check between every step so user interrupts
+		// halt cursor execution within 1 frame (~8 ms) and pivot immediately.
+		if cua_abort_stamp_triggered(abort_start) {
+			_ = reflex_sidecar_abort(batch_wid)
+			report.stopped_early = true
+			report.error_msg = strings.clone("interrupted by user steer", allocator)
+			break
+		}
 		snap := session_curr_snapshot(s)
 		ok, aerr := registry_exec_action(reg, sm, s, snap, act)
 		if !ok {

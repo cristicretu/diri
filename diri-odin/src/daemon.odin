@@ -476,6 +476,7 @@ daemon_find_job :: proc(d: ^Daemon, thread_id: string) -> int {
 }
 
 daemon_stop_thread :: proc(d: ^Daemon, thread_id: string) {
+	reflex_sidecar_abort_for_thread(thread_id)
 	ji := daemon_find_job(d, thread_id)
 	if ji >= 0 {
 		d.jobs[ji].stopped_by_user = true
