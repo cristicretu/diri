@@ -1,6 +1,9 @@
 package diri
 
+import "core:fmt"
+import "core:os"
 import "core:strings"
+import "core:sync"
 import "../sysport/posix"
 import "core:testing"
 
@@ -76,4 +79,96 @@ test_terminal_ime_cancelled_composition_clears_the_preview :: proc(t: ^testing.T
 	_ = term_handle_text_event(ts, ime_test_event(.IME_Marked, "")) // Backspace past the last jamo
 	testing.expect_value(t, ts.ime_marked_len, 0)
 	testing.expect_value(t, ime_test_drain(r), "")
+}
+
+@(test)
+test_terminal_ime_marked_snaps_scrollback_and_clears_selection :: proc(t: ^testing.T) {
+	ts := term_session_create(80, 24, true)
+	defer term_session_destroy(ts)
+	ts.scroll_offset = 5
+	ts.selection = Term_Selection{
+		active = true,
+		anchor = {row = 0, col = 0},
+		head   = {row = 0, col = 4},
+	}
+
+	// Clearing an empty composition must not jump the user out of scrollback.
+	_ = term_handle_text_event(ts, ime_test_event(.IME_Marked, ""))
+	testing.expect_value(t, ts.scroll_offset, 5)
+	testing.expect(t, ts.selection.active, "empty IME_Marked preserves selection")
+
+	// Starting a composition jumps back to the live bottom so the preview is visible.
+	_ = term_handle_text_event(ts, ime_test_event(.IME_Marked, "ㅎ"))
+	testing.expect_value(t, ts.scroll_offset, 0)
+	testing.expect(t, !ts.selection.active, "non-empty IME_Marked clears selection")
+}
+
+@(test)
+test_terminal_ime_key_and_paste_clear_stale_composition :: proc(t: ^testing.T) {
+	ts := term_session_create(80, 24, true)
+	defer term_session_destroy(ts)
+	r, w := ime_test_pipe()
+	ts.master_fd = w
+	defer {diri_fd_close(w); ts.master_fd = -1; diri_fd_close(r)}
+
+	_ = term_handle_text_event(ts, ime_test_event(.IME_Marked, "한"))
+	testing.expect_value(t, ts.ime_marked_len, len("한"))
+	_ = term_handle_key_event(ts, Event{kind = .Key_Down, key = .Enter})
+	testing.expect_value(t, ts.ime_marked_len, 0)
+	testing.expect_value(t, ime_test_drain(r), "\r")
+
+	_ = term_handle_text_event(ts, ime_test_event(.IME_Marked, "글"))
+	testing.expect_value(t, ts.ime_marked_len, len("글"))
+	_ = term_write_paste(ts, "abc")
+	testing.expect_value(t, ts.ime_marked_len, 0)
+	testing.expect_value(t, ime_test_drain(r), "abc")
+}
+
+@(test)
+test_terminal_ime_draw_clamps_right_edge_and_sets_ime_rect :: proc(t: ^testing.T) {
+	sync.mutex_lock(&g_dterm_test_mu)
+	defer sync.mutex_unlock(&g_dterm_test_mu)
+	defer free_all(context.temp_allocator)
+	if !testing.expect(t, diri_os_headless_init(2.0, 1.0), "headless init") do return
+	qcap: i32
+	quads := diri_os_headless_quad_buf(&qcap)
+
+	vp := Rect{0, 0, 640, 240}
+	m := term_compute_viewport_metrics(vp)
+	ts := term_session_create(m.cols, m.rows, true)
+	defer term_session_destroy(ts)
+	term_feed(ts, transmute([]u8)string("$ echo "))
+	_ = term_handle_text_event(ts, ime_test_event(.IME_Marked, "한"))
+
+	png, has_png := os.lookup_env("DIRI_IME_PNG", context.allocator)
+	defer if has_png do delete(png)
+	if has_png {
+		for dark in ([]bool{true, false}) {
+			th := dark ? theme_dark() : theme_light()
+			dl := Draw_List{quads = quads, cap = qcap, clip = vp}
+			bg := surface_color(&th, 1)
+			draw_rect(&dl, vp, bg)
+			ime_rect: [4]f32
+			_ = draw_terminal_pane(&dl, ts, vp, true, &th, 0, &ime_rect)
+			bg[3] = 1
+			cp := strings.clone_to_cstring(fmt.tprintf("%s/term-ime-%s.png", png, dark ? "dark" : "light"), context.temp_allocator)
+			_ = diri_os_headless_render_png(cp, dl.count, vp.w, vp.h, &bg[0])
+		}
+	}
+
+	// Move cursor to the last column and compose a wide string: the preview must shift left inside vp.
+	sc := term_render_screen(ts)
+	sc.cur_x = sc.cols - 1
+	sc.cur_y = 0
+	_ = term_handle_text_event(ts, ime_test_event(.IME_Marked, "한글입력"))
+
+	th := theme_dark()
+	dl := Draw_List{quads = quads, cap = qcap, clip = vp}
+	ime_rect: [4]f32
+	_ = draw_terminal_pane(&dl, ts, vp, true, &th, 0, &ime_rect)
+
+	cb := term_cell_bounds(m.ox, m.oy, m.cell_w, m.cell_h, sc.cols - 1, 0)
+	testing.expect(t, ime_rect[0] >= vp.x, "IME rect stays inside left edge")
+	testing.expect(t, ime_rect[0] < cb.x0, "wide composition at last column shifts left to avoid right-edge clipping")
+	testing.expect(t, ime_rect[3] > 0, "IME rect height is set")
 }

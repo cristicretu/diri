@@ -2569,6 +2569,10 @@ void diri_os_lens_prepare(void) { diri_lens_prepare(g_device); }
 }
 
 - (BOOL)acceptsFirstResponder { return YES; }
+- (BOOL)resignFirstResponder {
+    [self commitComposition];
+    return [super resignFirstResponder];
+}
 - (BOOL)isFlipped { return YES; }
 
 - (void)pushEvent:(DiriEvent)ev {
@@ -2922,8 +2926,10 @@ static int32_t key_phase_of(NSEvent *e) {
 // Middle button: one event on release, only when it was pressed in the same place (as browsers do).
 static NSPoint g_middle_down;
 - (void)otherMouseDown:(NSEvent *)e {
-    [self commitComposition];
-    if (e.buttonNumber == 2) g_middle_down = [self localPt:e];
+    if (e.buttonNumber == 2) {
+        [self commitComposition];
+        g_middle_down = [self localPt:e];
+    }
 }
 
 - (void)otherMouseUp:(NSEvent *)e {
@@ -3026,10 +3032,11 @@ static NSPoint g_middle_down;
     int32_t key = translate_key(e.keyCode);
     NSString *ch = e.charactersIgnoringModifiers;
     uint32_t c = (ch.length == 1) ? (uint32_t)[ch characterAtIndex:0] : 0;
-    if (mods & (2 | 8)) [self commitComposition]; // menu shortcuts (⌘V, ⌘W, ...) never reach keyDown:
+    BOOL web = [self webHasFocus];
+    if (!web && (mods & (2 | 8))) [self commitComposition]; // menu shortcuts (⌘V, ⌘W, ...) never reach keyDown:
     // Standard menu shortcuts (⌘C/⌘V/⌘X/⌘A/⌘Z/⌘K/⌘W/...) are left to NSMenu: the Edit items reach the
     // first responder (this view, or a focused WKWebView). See diri_key_equivalent_route.
-    if (diri_key_equivalent_route(key, mods, c, [self webHasFocus]) == 1) {
+    if (diri_key_equivalent_route(key, mods, c, web) == 1) {
         [self keyDown:e];
         return YES;
     }
@@ -3072,7 +3079,7 @@ static NSPoint g_middle_down;
     // Korean commits the syllable on Enter, Esc, Tab or an arrow and then passes the key on through
     // doCommandBySelector:, so the key still has to reach the app after the committed text.
     // Pinyin and kana consume Enter to commit and never pass it on.
-    BOOL send_key = !_handled_ime_text || (_ime_passed_command && (is_control_key || has_cmd_or_ctrl));
+    BOOL send_key = !_handled_ime_text || (_ime_passed_command && _marked_text.length == 0 && is_control_key);
     if (send_key) {
         if (is_control_key || has_cmd_or_ctrl) {
             DiriEvent ev = { .kind = DIRI_EV_KEY_DOWN, .key = key, .mods = mods, .phase = key_phase_of(e) };
@@ -3158,7 +3165,9 @@ static NSPoint g_middle_down;
 - (NSAttributedString *)attributedSubstringForProposedRange:(NSRange)range actualRange:(NSRangePointer)actualRange { (void)range; (void)actualRange; return nil; }
 - (NSArray<NSAttributedStringKey> *)validAttributesForMarkedText { return @[]; }
 - (NSUInteger)characterIndexForPoint:(NSPoint)point { (void)point; return 0; }
-- (void)doCommandBySelector:(SEL)selector { (void)selector; _ime_passed_command = YES; }
+- (void)doCommandBySelector:(SEL)selector {
+    if (selector != @selector(noop:)) _ime_passed_command = YES;
+}
 
 - (NSRect)firstRectForCharacterRange:(NSRange)range actualRange:(NSRangePointer)actualRange {
     (void)range; (void)actualRange;

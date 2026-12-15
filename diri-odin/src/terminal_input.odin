@@ -267,6 +267,7 @@ term_handle_key_event :: proc(ts: ^Term_Session, ev: Event) -> bool {
 	buf: [64]u8
 	seq := term_encode_key_event(ts, ev, buf[:])
 	if len(seq) > 0 {
+		ts.ime_marked_len = 0
 		term_clear_selection(ts)
 		term_write_bytes(ts, seq)
 		return true
@@ -281,9 +282,13 @@ term_handle_text_event :: proc(ts: ^Term_Session, ev_in: Event) -> bool {
 	// A composition update only changes the preview at the cursor. Writing it would send every
 	// intermediate step to the shell (ㅎ, 하, 한 -> "ㅎ하한").
 	if ev.kind == .IME_Marked {
-		n := clamp(int(ev.text_len), 0, len(ts.ime_marked))
+		n := clamp(int(ev.text_len), 0, min(len(ts.ime_marked), len(ev.text)))
 		copy(ts.ime_marked[:n], ev.text[:n])
 		ts.ime_marked_len = n
+		if n > 0 {
+			ts.scroll_offset = 0
+			term_clear_selection(ts)
+		}
 		return true
 	}
 	ts.ime_marked_len = 0
@@ -329,6 +334,7 @@ term_format_drop_paths :: proc(paths: []string, allocator := context.temp_alloca
 
 term_write_paste :: proc(ts: ^Term_Session, text: string, force_bracketed: bool = false) -> bool {
 	if ts == nil || ts.master_fd < 0 || len(text) == 0 do return false
+	ts.ime_marked_len = 0
 	ts.scroll_offset = 0
 	term_reducer_on_user_input(ts)
 	term_clear_selection(ts)

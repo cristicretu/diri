@@ -2283,7 +2283,8 @@ draw_terminal_pane :: proc(
 	}
 
 	// Pass 3: Live Cursor (DECSCUSR shapes: Block, Underline, Bar + steady/blinking + unfocused hollow!)
-	if ts.cursor_visible && sb_off == 0 && !ts.exited {
+	// Skip while an IME composition is drawn over the cursor so caret_visible doesn't schedule hidden blinks.
+	if ts.cursor_visible && sb_off == 0 && !ts.exited && !(focused && ts.ime_marked_len > 0) {
 		cx_col := clamp(sc.cur_x, 0, sc.cols - 1)
 		cy_row := clamp(sc.cur_y, 0, sc.rows - 1)
 		cb := term_cell_bounds(ox, oy, cell_w, cell_h, cx_col, cy_row)
@@ -2327,16 +2328,18 @@ draw_terminal_pane :: proc(
 		cx_col := clamp(sc.cur_x, 0, sc.cols - 1)
 		cy_row := clamp(sc.cur_y, 0, sc.rows - 1)
 		cb := term_cell_bounds(ox, oy, cell_w, cell_h, cx_col, cy_row)
+		ime_x := cb.x0
 		if ts.ime_marked_len > 0 {
 			marked := string(ts.ime_marked[:ts.ime_marked_len])
 			mw := max(measure_text(marked, font_pt, .Terminal), cb.x1 - cb.x0)
-			mr := Rect{cb.x0, cb.y0, mw, cb.y1 - cb.y0}
+			ime_x = max(vp.x, min(cb.x0, vp.x + vp.w - mw))
+			mr := Rect{ime_x, cb.y0, mw, cb.y1 - cb.y0}
 			draw_rect(dl, mr, default_bg)
-			draw_text_centered_y(dl, marked, cb.x0, mr, font_pt, th.text, .Terminal)
-			draw_rect(dl, Rect{cb.x0, cb.y1 - 1.5, mw, 1.5}, th.text)
+			draw_text_centered_y(dl, marked, ime_x, mr, font_pt, th.text, .Terminal)
+			draw_rect(dl, Rect{ime_x, cb.y1 - 1.5, mw, 1.5}, th.text)
 		}
 		// The input method places its candidate window here.
-		if out_ime_rect != nil do out_ime_rect^ = {cb.x0, cb.y0, 2.0, cb.y1 - cb.y0}
+		if out_ime_rect != nil do out_ime_rect^ = {ime_x, cb.y0, 2.0, cb.y1 - cb.y0}
 	}
 
 	// Scrollback pill indicator when user scrolled up into terminal history
