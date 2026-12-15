@@ -1428,7 +1428,8 @@ select_agent :: proc(app: ^App_State, idx: int) {
 	prev_si, _ := find_split_for_agent(app, app.active_agent)
 	new_si, new_pi := find_split_for_agent(app, idx)
 
-	if app.active_agent != idx {
+	switched := app.active_agent != idx
+	if switched {
 		save_current_scroll_positions(app)
 	}
 	app.active_agent = idx
@@ -1471,11 +1472,11 @@ select_agent :: proc(app: ^App_State, idx: int) {
 		if new_si != prev_si {
 			restore_split_scroll_positions(app, new_si)
 		}
-	} else if app.agents[idx].kind == .Chat {
+	} else if switched && app.agents[idx].kind == .Chat {
 		chat_follow_restore(app, &app.agents[idx]) // chat_follow.odin
 	}
 	app.words_sel = {}
-	msg_scroller_reset(&app.msg_scroller)
+	if switched do msg_scroller_reset(&app.msg_scroller) // a chat newly shown: its rail and Jump to latest fade in
 	app.anchor_last_turn = false
 	app.pending_anchor_scroll = false
 	app.code_copied = false

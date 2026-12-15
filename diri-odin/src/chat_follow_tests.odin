@@ -287,12 +287,25 @@ test_chat_follow_send_stream_and_read :: proc(t: ^testing.T) {
 	select_agent(&g_app, here)
 	cf_settle(3)
 	testing.expectf(t, abs(g_app.chat_scroll.offset - held) < 0.6, "reading position restored: %.1f -> %.1f", held, g_app.chat_scroll.offset)
+	cf_settle(30)
+	testing.expect(t, g_app.msg_scroller.jump_vis_sp.value > 0.99, "reading above: Jump to latest shows")
+	cf_expect_reselect_still(t, "reading above")
 
 	// 6b. Clicking never moves the chat: part-way up, and at the end; working or not.
 	cf_expect_still(t, "working, reading above")
 	cf_wheel(-400, 12)
 	cf_settle(10)
 	cf_expect_still(t, "working, at the end")
+	cf_expect_reselect_still(t, "working, at the end")
+	for step in 14 ..= 16 { // the reply streams in while its row is clicked again: the chat keeps following
+		cf_set_text(&th.messages[len(th.messages) - 1], cf_long("Streaming", step))
+		g_app.client.dirty_version += 1
+		select_agent(&g_app, g_app.active_agent)
+		cf_frame()
+		cf_frame()
+		testing.expectf(t, cf_at_bottom() && g_app.follow_chat_bottom, "step %d: clicked while streaming, still following (off %.1f max %.1f)", step, g_app.chat_scroll.offset, cf_max_off())
+		testing.expectf(t, g_app.msg_scroller.rail_vis_sp.value > 0.99, "step %d: the rail stays (%.2f)", step, g_app.msg_scroller.rail_vis_sp.value)
+	}
 	cf_wheel(60, 3)
 	th.running = false
 	g_app.client.dirty_version += 1
@@ -336,6 +349,7 @@ test_chat_follow_send_stream_and_read :: proc(t: ^testing.T) {
 	cf_settle(30)
 	testing.expect(t, len(g_app.msg_scroller.items) > 60, "every prompt is on the rail")
 	testing.expect_value(t, g_app.msg_scroller.mark_count, MSG_RAIL_MARKS)
+	cf_expect_reselect_still(t, "a long chat at its end")
 	cf_wheel(700, 12)
 	cf_settle(20)
 	cf_shot("09-rail-long-chat")
@@ -383,6 +397,17 @@ cf_expect_still :: proc(t: ^testing.T, label: string) {
 			testing.expectf(t, abs(g_app.chat_scroll.content_h - h) < 0.01, "%s: a click at %.0f,%.0f changed the height %.1f -> %.1f", label, x, y, h, g_app.chat_scroll.content_h)
 		}
 	}
+}
+
+// The open chat selected again, as a click on its row does: the next frame draws it as before.
+cf_expect_reselect_still :: proc(t: ^testing.T, label: string) {
+	ms := &g_app.msg_scroller
+	rail, jump, n, off := ms.rail_vis_sp.value, ms.jump_vis_sp.value, len(ms.items), g_app.chat_scroll.offset
+	select_agent(&g_app, g_app.active_agent)
+	cf_frame()
+	testing.expectf(t, ms.rail_vis_sp.value > rail - 0.01 && ms.jump_vis_sp.value > jump - 0.01, "%s: the rail and Jump to latest faded in again (%.2f -> %.2f, %.2f -> %.2f)", label, rail, ms.rail_vis_sp.value, jump, ms.jump_vis_sp.value)
+	testing.expectf(t, len(ms.items) == n, "%s: the rail lost prompts: %d -> %d", label, n, len(ms.items))
+	testing.expectf(t, abs(g_app.chat_scroll.offset - off) < 0.01, "%s: the chat moved %.1f -> %.1f", label, off, g_app.chat_scroll.offset)
 }
 
 @(test)
