@@ -148,7 +148,10 @@ static void images_forget_ready(void);
 static bool image_room(int32_t w, int32_t h) {
     for (;;) {
         Shelf s = g_img_shelf;
-        if (g_img_size && shelf_put(&s, w, h, 2, g_img_size)) { g_img_shelf = s; return true; }
+        if (w + 3 < g_img_size && shelf_put(&s, w, h, 2, g_img_size)) { // shelf_put checks the height left, not that a row is wide enough
+            g_img_shelf = s;
+            return true;
+        }
         int32_t size = g_img_size ? g_img_size * 2 : 1024;
         if (size > PLAT_IMG_ATLAS || !gfx_images(size)) return false;
         g_img_size = size;

@@ -164,8 +164,14 @@ test_growing_image_atlas_keeps_pictures :: proc(t: ^testing.T) {
 	empty := draw(t, dir, "empty", {})
 	testing.expect(t, len(before) > 0 && string(before) != string(empty), "the icon is drawn")
 
-	// 600 x 500 twice: more than the first 1024 x 1024 holds, far less than the whole atlas.
-	for i in 0 ..< 2 {
+	// Wider than the first texture: a pasted screenshot is up to 1280.
+	wide := fmt.tprintf("%s/wide.bmp", dir)
+	iat_bmp(wide, 1200, 100)
+	wide_uv, wide_ok := iat_slot(wide)
+	testing.expect(t, wide_ok && string(draw(t, dir, "wide", wide_uv)) != string(empty), "a wide picture is drawn")
+
+	// 600 x 500 three times: more than the first 1024 x 1024 holds, far less than the whole atlas.
+	for i in 0 ..< 3 {
 		p := fmt.tprintf("%s/shot-%d.bmp", dir, i)
 		iat_bmp(p, 600, 500)
 		_, loaded := iat_slot(p)
