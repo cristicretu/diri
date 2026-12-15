@@ -1168,6 +1168,9 @@ daemon_handle_client_line :: proc(d: ^Daemon, client_fd: i32, line: string) {
 	case "branch_thread": // edit / retry / fork / revert (thread_branch.odin)
 		daemon_handle_branch_thread(d, obj)
 
+	case "dismiss_error":
+		daemon_handle_dismiss_error(d, obj) // chat_error_card.odin
+
 	case "stop":
 		tid := json_obj_str(obj, "thread_id", "")
 		daemon_stop_thread(d, tid)
@@ -2271,6 +2274,8 @@ daemon_drain_job_pipes :: proc(d: ^Daemon, job: ^Daemon_Job) {
 	}
 }
 
+RELAY_ERROR_MAX :: 600 // bytes of a child's error its parent gets; the child's own chat has the rest
+
 // Multi-agent workflow: a finished child's reply goes into its parent's chat. Returns the child's thread
 // again, since the parent's list may have moved it.
 daemon_deliver_to_parent :: proc(d: ^Daemon, job: ^Daemon_Job) -> ^Store_Thread {
@@ -2281,7 +2286,7 @@ daemon_deliver_to_parent :: proc(d: ^Daemon, job: ^Daemon_Job) -> ^Store_Thread 
 	// Multi-agent iMessage workflow: if this is an indented child session with a parent,
 	// automatically deliver the child's final reply back into the parent chat!
 	// Group chat: fill the reply block posted when the agent was tagged (group_chat.odin).
-	if len(th.parent_id) > 0 && group_settle_child_turn(&d.state, th.id, msg.text, msg.worked_secs, job.exit_code != 0 ? th.last_error : "") {
+	if len(th.parent_id) > 0 && group_settle_child_turn(&d.state, th.id, msg.text, msg.worked_secs, job.exit_code != 0 ? clip_utf8(th.last_error, RELAY_ERROR_MAX) : "") {
 		tidx = store_find_thread(&d.state, job.thread_id)
 		th = &d.state.threads[tidx]
 		msg = &th.messages[job.msg_idx]
@@ -2292,7 +2297,7 @@ daemon_deliver_to_parent :: proc(d: ^Daemon, job: ^Daemon_Job) -> ^Store_Thread 
 		child_id_copy := strings.clone(th.id, context.temp_allocator)
 		child_mid_copy := strings.clone(th.model_id, context.temp_allocator)
 		reply_txt := strings.clone(msg.text, context.temp_allocator)
-		err_txt := strings.clone(failed ? th.last_error : "", context.temp_allocator)
+		err_txt := strings.clone(failed ? clip_utf8(th.last_error, RELAY_ERROR_MAX) : "", context.temp_allocator)
 		prompt_preview := ""
 		reply_sender := "You"
 		if job.msg_idx - 1 >= 0 && th.messages[job.msg_idx - 1].from_user {
@@ -2400,8 +2405,7 @@ daemon_finish_job :: proc(d: ^Daemon, job: ^Daemon_Job) -> (drain_tid: string) {
 					msg.text = strings.clone("(Stopped)")
 				}
 			} else if job.exit_code != 0 && len(th.last_error) == 0 {
-				err_str := strings.trim_space(string(job.err_buf[:]))
-				if len(err_str) > 220 do err_str = err_str[:220]
+				err_str := chat_error_clean(clip_utf8(string(job.err_buf[:]), 4095)) // all of it: the chat folds a long one (chat_error_card.odin)
 				if len(err_str) > 0 {
 					th.last_error = strings.clone(err_str)
 				} else {

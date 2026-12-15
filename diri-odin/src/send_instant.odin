@@ -15,7 +15,7 @@ package diri
 // add` of a new-worktree send) selected the previously newest thread, i.e. the last focused session.
 //
 // If the daemon never confirms (write failed, disconnected, 15 s without the thread) the session stays
-// on screen with an inline error and Try again.
+// on screen with an inline error and Retry.
 //
 // Cost: nothing per frame while no send is in flight; one list scan per parsed state snapshot.
 
@@ -52,14 +52,12 @@ Provisional_Send :: struct {
 	jid:          string,             // journal id, written at Enter (thread_journal.odin)
 	followup_jids: [dynamic]string,
 	perm:         Perm_Mode, // the ⌘T mode pick, sent as the chat's own (approvals_ui.odin)
+	error_dismissed: bool,   // the failure was read and closed (chat_error_card.odin)
 	code_mode:    bool,      // the picker's Code Mode pick, sent with the first prompt (code_mode.odin)
 }
 
 @(private = "file")
 g_send_instant_seq: u32
-
-@(private = "file")
-g_send_retry_r: Rect
 
 // ── Ids ─────────────────────────────────────────────────────────────────────
 
@@ -118,7 +116,7 @@ si_make_thread :: proc(p: ^Provisional_Send) -> Store_Thread {
 		cwd        = strings.clone(p.cwd),
 		model_id   = strings.clone(p.model_id),
 		running    = !failed,
-		last_error = strings.clone(failed ? tr(g_app.locale, .Send_Not_Started) : ""),
+		last_error = strings.clone(failed && !p.error_dismissed ? tr(g_app.locale, .Send_Not_Started) : ""),
 		updated_at = p.created_unix,
 		host       = strings.clone(p.remote.host),
 		remote_cwd = strings.clone(p.remote.remote_cwd),
@@ -172,6 +170,7 @@ send_instant_overlay :: proc(c: ^Daemon_Client) {
 @(private = "file")
 si_set_failed :: proc(c: ^Daemon_Client, p: ^Provisional_Send) {
 	p.phase = .Failed
+	p.error_dismissed = false
 	if ti := store_find_thread(&c.state, p.id); ti >= 0 {
 		store_thread_destroy(&c.state.threads[ti])
 		c.state.threads[ti] = si_make_thread(p)
@@ -326,43 +325,20 @@ send_instant_start :: proc(app: ^App_State, group: int, model_id, prompt, cwd: s
 	return id
 }
 
-// ── Failure row: Try again ──────────────────────────────────────────────────
+// ── Retry (chat_error_card.odin) ─────────────────────────────────────────────
 
-send_instant_active_failed :: proc(app: ^App_State) -> ^Provisional_Send {
-	p := send_instant_find(&app.client, app_active_thread_id(app))
-	return (p != nil && p.phase == .Failed) ? p : nil
-}
-
-// Inside the error row `er` of the active session. Returns the width it took on the right.
-send_instant_draw_retry :: proc(dl: ^Draw_List, app: ^App_State, er: Rect, th: ^Theme, mx, my: f32) -> f32 {
-	g_send_retry_r = {}
-	if send_instant_active_failed(app) == nil do return 0
-	label := tr(app.locale, .Cu_Try_Again)
-	w := measure_text(label, 12.5, .Medium) + 20.0
-	r := Rect{er.x + er.w - w - 6.0, er.y + 5.0, w, er.h - 10.0}
-	hov := rect_contains(r, mx, my)
-	if hov do draw_rect(dl, r, th.hover_fill, 7.0)
-	draw_text_centered_y(dl, label, r.x + 10.0, r, 12.5, th.text, .Medium)
-	g_send_retry_r = r
-	return w + 6.0
-}
-
-send_instant_mouse_down :: proc(app: ^App_State, x, y: f32) -> bool {
-	if g_send_retry_r.w <= 0 || !rect_contains(g_send_retry_r, x, y) do return false
-	p := send_instant_active_failed(app)
-	if p == nil do return false
-	c := &app.client
+// Sends a session that didn't start again, with whatever was typed on it since.
+send_instant_retry :: proc(c: ^Daemon_Client, p: ^Provisional_Send) {
 	if ti := store_find_thread(&c.state, p.id); ti >= 0 {
 		store_thread_destroy(&c.state.threads[ti])
 		ordered_remove(&c.state.threads, ti)
 	}
 	p.phase = .Creating
+	p.error_dismissed = false
 	inject_at(&c.state.threads, 0, si_make_thread(p))
 	si_dispatch(c, p)
 	c.dirty_version += 1
 	c.roster_version += 1
-	g_send_retry_r = {}
-	return true
 }
 
 // ── Tests ───────────────────────────────────────────────────────────────────

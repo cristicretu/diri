@@ -197,7 +197,6 @@ voice_strip_system_reminders :: proc(input: string, allocator := context.temp_al
 	return strings.to_string(sb)
 }
 
-@(private = "file")
 voice_strip_ansi :: proc(input: string, allocator := context.temp_allocator) -> string {
 	if strings.index_byte(input, 0x1B) < 0 {
 		return strings.clone(input, allocator)
