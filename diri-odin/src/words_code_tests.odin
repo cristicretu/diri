@@ -92,6 +92,15 @@ draw_md :: proc(quads: []Quad, md: string, w: f32, th: ^Theme, wi: ^Words_Intera
 	return dl
 }
 
+// Off macOS the tests run without a window, and text then draws no glyphs to look at.
+@(private = "file")
+draws_glyphs :: proc(quads: []Quad) -> bool {
+	dl := Draw_List{quads = raw_data(quads), cap = i32(len(quads))}
+	_ = draw_text(&dl, "abc", 10, 20, 12, Color{1, 1, 1, 1}, .Mono)
+	when ODIN_OS == .Darwin do assert(dl.count > 0)
+	return dl.count > 0
+}
+
 @(test)
 test_code_diff_tints :: proc(t: ^testing.T) {
 	th := theme_dark()
@@ -147,6 +156,7 @@ test_code_scrolls_sideways :: proc(t: ^testing.T) {
 	dl := draw_md(quads, md, 400, &th, wi)
 	end := wi.runs[1].r.x + code_line_width(long, 12.0)
 	testing.expectf(t, abs(end - (400 - WORDS_CODE_PAD)) < 0.1, "the last character stops at the right padding, got %v", end)
+	if !draws_glyphs(quads[4000:]) do return
 	// Everything of the line can be drawn, past the 256 glyphs one call shapes.
 	far: f32
 	for q in dl.quads[:dl.count] do if q.kind == 1 && q.y > 60 do far = max(far, q.x + q.w)
@@ -193,6 +203,7 @@ test_code_rows_start_mid_block :: proc(t: ^testing.T) {
 	th := theme_dark()
 	quads := make([]Quad, 8000)
 	defer delete(quads)
+	if !draws_glyphs(quads) do return
 	sb := strings.builder_make(context.temp_allocator)
 	strings.write_string(&sb, "```c\n/* start\n")
 	for _ in 0 ..< 3000 do strings.write_string(&sb, "int\n")
@@ -215,6 +226,7 @@ test_code_streams_like_whole :: proc(t: ^testing.T) {
 	th := theme_dark()
 	quads := make([]Quad, 8000)
 	defer delete(quads)
+	if !draws_glyphs(quads) do return
 	color :: proc(dl: Draw_List) -> (c: Color) {
 		for q in dl.quads[:dl.count] do if q.kind == 1 && q.y > 44 do c = {q.r, q.g, q.b, q.a}
 		return
