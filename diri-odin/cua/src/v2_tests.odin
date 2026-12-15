@@ -475,3 +475,61 @@ test_v2_snapshot_walker_and_dropzone_fallback :: proc(t: ^testing.T) {
 	testing.expect_value(t, err2, "")
 	testing.expect_value(t, s2.vision_mode, false)
 }
+
+@(test)
+test_reflex_moonshot_oss_seams :: proc(t: ^testing.T) {
+	// 1. Parse wait_stable, spatial graph click, checkpoint, and rewind ops via MCP action parser.
+	raw := `[
+		{"op":"wait_stable","quiet_ms":65,"timeout_ms":1500,"wait_motion_first":true},
+		{"op":"click","anchor":"Invoice #402","relation":"right_of","target_kind":"icon"},
+		{"op":"checkpoint","name":"before_edit"},
+		{"op":"rewind","steps":2,"to_checkpoint":"before_edit","verify_visual":true}
+	]`
+	parsed, perr := json.parse(transmute([]u8)raw, allocator = context.temp_allocator)
+	testing.expect_value(t, perr, json.Error.None)
+	arr := parsed.(json.Array)
+	acts := mcp_parse_actions_array(arr, context.temp_allocator)
+	testing.expect_value(t, len(acts), 4)
+
+	ws, is_ws := acts[0].(Act_Wait_Idle)
+	testing.expect(t, is_ws, "wait_stable must parse as Act_Wait_Idle")
+	testing.expect_value(t, ws.stable, true)
+	testing.expect_value(t, ws.quiet_ms, u16(65))
+	testing.expect_value(t, ws.timeout_ms, u16(1500))
+	testing.expect_value(t, ws.wait_motion_first, true)
+
+	cl, is_cl := acts[1].(Act_Click)
+	testing.expect(t, is_cl, "spatial click must parse as Act_Click")
+	testing.expect_value(t, cl.anchor, "Invoice #402")
+	testing.expect_value(t, cl.relation, "right_of")
+	testing.expect_value(t, cl.target_kind, "icon")
+
+	ck, is_ck := acts[2].(Act_Rewind)
+	testing.expect(t, is_ck, "checkpoint must parse as Act_Rewind")
+	testing.expect_value(t, ck.save_checkpoint, "before_edit")
+
+	rw, is_rw := acts[3].(Act_Rewind)
+	testing.expect(t, is_rw, "rewind must parse as Act_Rewind")
+	testing.expect_value(t, rw.steps, 2)
+	testing.expect_value(t, rw.to_checkpoint, "before_edit")
+	testing.expect_value(t, rw.verify_visual, true)
+
+	// 2. Sidecar IPC helpers degrade cleanly to no-op/false when no socket is present.
+	old_sock := os.get_env("DIRI_REFLEX_SOCKET", context.temp_allocator)
+	old_bin  := os.get_env("DIRI_REFLEX_BIN", context.temp_allocator)
+	os.set_env("DIRI_REFLEX_SOCKET", "/tmp/diri-reflex-nonexistent-moonshot-test.sock")
+	os.set_env("DIRI_REFLEX_BIN", "/tmp/diri-reflex-nonexistent-bin")
+	defer {
+		if len(old_sock) > 0 { os.set_env("DIRI_REFLEX_SOCKET", old_sock) } else { os.unset_env("DIRI_REFLEX_SOCKET") }
+		if len(old_bin) > 0  { os.set_env("DIRI_REFLEX_BIN", old_bin) }   else { os.unset_env("DIRI_REFLEX_BIN") }
+	}
+
+	_, _, sup := reflex_sidecar_wait_stable(123, 456)
+	testing.expect_value(t, sup, false)
+	_, _, _, gok := reflex_sidecar_graph_query(123, 456, "Subject", "below", "input")
+	testing.expect_value(t, gok, false)
+	_, _, dok := reflex_sidecar_decide("Classify", "Accept cookies", []string{"cookie", "login"})
+	testing.expect_value(t, dok, false)
+	_, _, rok := reflex_sidecar_rewind(123, 1)
+	testing.expect_value(t, rok, false)
+}

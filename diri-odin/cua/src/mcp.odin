@@ -225,6 +225,9 @@ mcp_parse_actions_array :: proc(arr: json.Array, allocator := context.temp_alloc
 				name         = strings.clone(jstr(aobj, "name"), allocator),
 				prompt       = strings.clone(jstr(aobj, "prompt"), allocator),
 				callout      = strings.clone(jstr(aobj, "callout"), allocator),
+				anchor       = strings.clone(jstr(aobj, "anchor"), allocator),
+				relation     = strings.clone(jstr(aobj, "relation"), allocator),
+				target_kind  = strings.clone(jstr(aobj, "target_kind"), allocator),
 				nth          = max(0, jint(aobj, "nth", 0)),
 			})
 		case "fill", "type":
@@ -368,17 +371,22 @@ mcp_parse_actions_array :: proc(arr: json.Array, allocator := context.temp_alloc
 				to_name     = strings.clone(jstr(aobj, "to_name"), allocator),
 				to_prompt   = strings.clone(jstr(aobj, "to_prompt"), allocator),
 			})
-		case "wait":
+		case "wait", "wait_stable":
 			wt := jstr(aobj, "text")
 			wp := jstr(aobj, "prompt")
 			wc := jbool(aobj, "on_change", false)
-			def_ms := (len(wt) > 0 || len(wp) > 0 || wc) ? 5000 : 80
-			wait_ms := jint(aobj, "duration_ms", jint(aobj, "ms", def_ms))
+			is_stable := op == "wait_stable" || jbool(aobj, "stable", false)
+			def_ms := (len(wt) > 0 || len(wp) > 0 || wc) ? 5000 : (is_stable ? 2000 : 80)
+			wait_ms := jint(aobj, "duration_ms", jint(aobj, "ms", jint(aobj, "timeout_ms", def_ms)))
+			q_ms := jint(aobj, "quiet_ms", 70)
 			append(&out, Act_Wait_Idle{
-				timeout_ms = u16(clamp(wait_ms, 10, 60_000)),
-				text       = strings.clone(wt, allocator),
-				prompt     = strings.clone(wp, allocator),
-				on_change  = wc,
+				timeout_ms        = u16(clamp(wait_ms, 10, 60_000)),
+				text              = strings.clone(wt, allocator),
+				prompt            = strings.clone(wp, allocator),
+				on_change         = wc,
+				stable            = is_stable,
+				quiet_ms          = u16(clamp(q_ms, 15, 2000)),
+				wait_motion_first = jbool(aobj, "wait_motion_first", false),
 			})
 		case "goto", "navigate", "open":
 			if app_q := strings.trim_space(jstr(aobj, "app")); len(app_q) > 0 {
@@ -416,6 +424,16 @@ mcp_parse_actions_array :: proc(arr: json.Array, allocator := context.temp_alloc
 			append(&out, Act_Dialog{
 				accept = jbool(aobj, "accept", true),
 				text   = strings.clone(jstr(aobj, "text"), allocator),
+			})
+		case "checkpoint":
+			append(&out, Act_Rewind{
+				save_checkpoint = strings.clone(jstr(aobj, "name", jstr(aobj, "label", "checkpoint")), allocator),
+			})
+		case "rewind":
+			append(&out, Act_Rewind{
+				steps         = max(1, jint(aobj, "steps", 1)),
+				to_checkpoint = strings.clone(jstr(aobj, "to_checkpoint"), allocator),
+				verify_visual = jbool(aobj, "verify_visual", true),
 			})
 		}
 	}

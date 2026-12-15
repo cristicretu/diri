@@ -2061,6 +2061,8 @@ ab_exec :: proc(t: ^Ab_Tab, act: Action) -> string {
 		// No dialog is open yet: arm a one-shot handler for the next confirm/alert/prompt in this batch!
 		cdp_arm_dialog(&t.conn, a.accept, a.text)
 		return ""
+	case Act_Rewind:
+		return ""
 	}
 	return "unsupported step"
 }
