@@ -27,6 +27,12 @@ test_term_prog_classify_wrappers_and_tools :: proc(t: ^testing.T) {
 	p = classify("/opt/homebrew/Cellar/python@3.12/3.12.4/Frameworks/Python.framework/Versions/3.12/Resources/Python.app/Contents/MacOS/Python", "/usr/local/bin/python3.12", "/Users/x/.local/bin/aider")
 	testing.expect_value(t, p.agent, Tui_Agent_Kind.Aider)
 
+	// Homebrew's `agy` links to a program named antigravity (agy 1.5.25).
+	p = classify("/opt/homebrew/Caskroom/antigravity-cli/1.5.25/antigravity", "agy")
+	testing.expect_value(t, p.agent, Tui_Agent_Kind.Antigravity)
+	p = classify("/opt/homebrew/Caskroom/antigravity-cli/1.5.25/antigravity", "antigravity")
+	testing.expect_value(t, p.agent, Tui_Agent_Kind.Antigravity)
+
 	p = classify("/opt/homebrew/bin/python3.12", "python3", "-m", "http.server", "8000")
 	testing.expect_value(t, term_prog_label(&p), "python http.server")
 	testing.expect_value(t, p.icon, Term_Prog_Icon.Code)

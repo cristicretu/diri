@@ -1,6 +1,7 @@
 package diri
 
 import "core:fmt"
+import "core:strings"
 import "core:testing"
 
 // ── Comprehensive Diri 1.0 Terminal Parity Unit Tests ────────────────────────
@@ -232,6 +233,40 @@ test_antigravity_background_task_does_not_flap :: proc(t: ^testing.T) {
 	// The command ends and agy speaks about it by itself.
 	flap_feed(ts, TURN, 14.0)
 	testing.expect_value(t, ts.status, Term_Status.Working)
+}
+
+// Screens drawn by agy: 1.5.31, the background ones 1.5.25, and 1.2.17 for permission_file (newer
+// versions edit the workspace without asking), working, done and denied. Each is read in a new tab.
+@(test)
+test_antigravity_screens :: proc(t: ^testing.T) {
+	Case :: struct { name, screen, rule: string, state: Manifest_State }
+	cases := []Case{
+		{"permission_command", #load("testdata/antigravity_screens/permission_command.txt", string), "blocked-permission-request", .Blocked_Permission},
+		{"permission_file", #load("testdata/antigravity_screens/permission_file.txt", string), "blocked-permission-request", .Blocked_Permission},
+		{"question", #load("testdata/antigravity_screens/question.txt", string), "blocked-ask-question", .Blocked_Question},
+		{"trust", #load("testdata/antigravity_screens/trust.txt", string), "workspace-trust-dialog", .Blocked_Question},
+		{"login", #load("testdata/antigravity_screens/login.txt", string), "login-method-dialog", .Blocked_Question},
+		{"onboarding_color", #load("testdata/antigravity_screens/onboarding_color.txt", string), "onboarding-dialog", .Blocked_Question},
+		{"onboarding_terms", #load("testdata/antigravity_screens/onboarding_terms.txt", string), "onboarding-dialog", .Blocked_Question},
+		{"working", #load("testdata/antigravity_screens/working.txt", string), "working-spinner-verb", .Working},
+		{"background_task_working", #load("testdata/antigravity_screens/background_task_working.txt", string), "working-spinner-verb", .Working},
+		{"background_task_idle", #load("testdata/antigravity_screens/background_task_idle.txt", string), "idle-composer", .Idle},
+		{"done", #load("testdata/antigravity_screens/done.txt", string), "idle-composer", .Idle},
+		{"denied", #load("testdata/antigravity_screens/denied.txt", string), "idle-composer", .Idle},
+		{"ctrl_c_once", #load("testdata/antigravity_screens/ctrl_c_once.txt", string), "idle-composer", .Idle},
+		{"slash_menu", #load("testdata/antigravity_screens/slash_menu.txt", string), "", .None},
+	}
+	for c in cases {
+		lines := strings.split_lines(c.screen, context.temp_allocator)
+		obs, ok := term_evaluate_manifest(.Antigravity, lines, "", 0, false, 1)
+		testing.expectf(t, ok == (c.state != .None), "%s: matched %v", c.name, ok)
+		if !ok do continue
+		testing.expectf(t, obs.state == c.state && obs.matched_rule_id == c.rule, "%s: %v by %s", c.name, obs.state, obs.matched_rule_id)
+	}
+	// The same words in an answer ask for nothing.
+	quoted := []string{"  Select login method: is the first page. Do you trust the contents of this project?", "  Yes, I trust this folder", "────", ">", "────", "? for shortcuts"}
+	obs, _ := term_evaluate_manifest(.Antigravity, quoted, "", 0, false, 1)
+	testing.expect_value(t, obs.state, Manifest_State.Idle)
 }
 
 // Any agent whose screen still says it is working while it prints nothing stays working.

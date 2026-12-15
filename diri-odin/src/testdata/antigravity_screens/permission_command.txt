@@ -1,0 +1,19 @@
+      ▄▀▀▄        Antigravity CLI 1.5.31
+     ▀▀▀▀▀▀       Gemini API key
+    ▀▀▀▀▀▀▀▀      Gemini 3.1 Pro (Low)
+   ▄▀▀    ▀▀▄     /tmp/project
+  ▄▀▀      ▀▀▄
+────────────────────────────────────────────────────────────
+> RUNCMD now
+● Ran (sleep 25) (ctrl+o to expand)
+Command
+──────────────────────────────────────────────────────────────────────────────────────────────────────────────
+Requesting permission for:
+   sleep 25
+Run this command?
+> 1. Yes, run command
+  2. Yes, and always allow in this conversation for commands that start with 'sleep'
+  3. Yes, and always allow for commands that start with 'sleep' (Persist to settings.json)
+  4. No, cancel
+  ↑/↓ Navigate · tab Amend · ctrl+g edit/expand command
+esc to cancel                                                                             Gemini 3.1 Pro · low

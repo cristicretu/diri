@@ -1,0 +1,36 @@
+
+      ▄▀▀▄        Antigravity CLI 1.5.31
+     ▀▀▀▀▀▀       Gemini API key
+    ▀▀▀▀▀▀▀▀      Gemini 3.1 Pro (Low)
+   ▄▀▀    ▀▀▄     /tmp/project
+  ▄▀▀      ▀▀▄
+
+────────────────────────────────────────────────────────────
+> ASKQ now
+
+? Which flavour do you want?
+
+Question
+──────────────────────────────────────────────────────────────────────────────────────────────────────────────
+
+Question 1/1: Which flavour do you want?
+
+> 1. Vanilla
+  2. Chocolate
+  3. Write-in...
+
+  ↑/↓ Navigate · enter Select · esc Skip
+esc to cancel                                                                             Gemini 3.1 Pro · low
+
+
+
+
+
+
+
+
+
+
+
+
+

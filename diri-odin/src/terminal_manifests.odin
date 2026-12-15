@@ -253,6 +253,20 @@ term_line_braille_verb_ing :: proc(line: string) -> bool {
 	return strings.has_suffix(word, "ing")
 }
 
+// Matches `^\s*Question \d+/\d+: `, the head of agy's question dialog.
+term_line_agy_question :: proc(line: string) -> bool {
+	s := strings.trim_left_space(line)
+	if !strings.has_prefix(s, "Question ") do return false
+	s = s[len("Question "):]
+	for sep in ([]string{"/", ": "}) {
+		n := 0
+		for n < len(s) && s[n] >= '0' && s[n] <= '9' do n += 1
+		if n == 0 || !strings.has_prefix(s[n:], sep) do return false
+		s = s[n + len(sep):]
+	}
+	return true
+}
+
 // Matches Cursor OSC title ` - [^A-Za-z]*(Working|Planning|Queued|Loading conversation|Reconnecting|Running shell command|Moving to cloud|Reviewing changes)`
 term_cursor_osc_working :: proc(title: string) -> bool {
 	s := title
@@ -680,6 +694,26 @@ term_evaluate_manifest :: proc(
 			for ln in bottom {
 				choice := strings.trim_left_space(strings.trim_prefix(strings.trim_left_space(ln), ">"))
 				if strings.has_prefix(choice, "1. Yes, ") do return make_obs(.Blocked_Permission, "blocked-permission-request", 300, content_seq)
+			}
+		}
+		// [280-250] Its other dialogs: a question, folder trust, sign-in and the first-run pages. All of
+		// them end in a "↑/↓ Navigate" line, which an answer quoting the same words does not.
+		_, foot_low := term_join_lower(term_region_bottom_non_empty(lines, 3))
+		if strings.contains(foot_low, "↑/↓ navigate") {
+			if strings.contains(foot_low, "esc skip") {
+				for ln in term_region_bottom_non_empty(lines, 12) {
+					if term_line_agy_question(ln) do return make_obs(.Blocked_Question, "blocked-ask-question", 280, content_seq)
+				}
+			}
+			if strings.contains(bottom_low, "do you trust the contents of this project?") && strings.contains(bottom_low, "yes, i trust this folder") {
+				return make_obs(.Blocked_Question, "workspace-trust-dialog", 270, content_seq)
+			}
+			if strings.contains(bottom_low, "select login method:") && strings.contains(foot_low, "enter select") {
+				return make_obs(.Blocked_Question, "login-method-dialog", 260, content_seq)
+			}
+			_, page_low := term_join_lower(term_region_bottom_non_empty(lines, 40))
+			if strings.contains(page_low, "choose your color scheme:") || strings.contains(page_low, "terms of service & data use") {
+				return make_obs(.Blocked_Question, "onboarding-dialog", 250, content_seq)
 			}
 		}
 		// [100] working-spinner-verb
