@@ -915,3 +915,32 @@ What changed:
 - **Daemon-hosted loopback Streamable HTTP MCP (`POST /mcp/_diri`)** (`src/mcpx_service.odin`, `src/mcpx_gateway.odin`, `src/daemon.odin`, `src/mcp_diri.odin`, `src/mcpx_tests.odin`): serves Diri's built-in MCP tools directly from the daemon's existing Bearer-authenticated loopback HTTP gateway so Claude Code and OpenCode no longer spawn a per-thread `diri-odin --mcp` child process (with automatic fallback to stdio `--mcp` when the gateway is unavailable).
 - **CI performance budget gate** (`scripts/bench/bg_perf.py`, `.github/workflows/odin-platforms.yml`): added `--ci` calibrated thresholds for virtualized `macos-15` runners and wired `bg_perf.py --assert-budgets --ci` into the `macos` workflow job.
 - **Reaped schedule `caffeinate` zombies** (`src/schedules_daemon.odin`): added `sched_stop_awake` to kill, `waitpid(..., WNOHANG)`, and register lingering PIDs in `g_daemon_out.reap_pids`, fixing a 30-minute `<defunct>` zombie accumulation on long-running daemons.
+
+## Linux and Windows: the window's own costs (2026-12-15)
+
+Passes 1 to 4 worked on shared code and on the macOS window. These are the Linux and Windows windows, before
+(`6737becae`) and after, built and run one after the other on the same GitHub runner (`ubuntu-24.04`,
+`windows-2025`). The runners have no graphics card: the driver draws in software, so the footprint holds that
+driver too and a frame costs far more processor than on a real desktop.
+
+| Metric | Linux before | Linux after | Windows before | Windows after |
+|---|---:|---:|---:|---:|
+| Processor over 5 s while one agent thinks, real window (s) | 1.44 | **0.18** | 6.17 | **1.02** |
+| `startup.footprint_mb_p50` | 105.8 | **42.2** | 100.0 | **35.9** |
+| `startup` ready (ms) | 88 | **63** | 122 | **56** |
+| `startup.first_frame_ms_p50` | 22.3 | 20.4 | 40 | 36 |
+| `long_msgs.footprint_mb` | 111 | **47** | 102 | **37** |
+
+Scrolling, typing and the terminal parser are unchanged: their code was already shared.
+
+What changed:
+- **Working marks** (`src/plat/plat_common.c`, "Loops"): the last frame is drawn again with only the marks moved
+  on, and only where they are (buffer age and damage on Linux, `Present1` dirty rectangles on Windows). Before,
+  the app laid out and drew the whole window 30 times a second.
+- **Image atlas** (`gfx_images`): 1024 x 1024 with the first image, doubled when full. It was 4096 x 4096, 64 MB,
+  from the first frame.
+- **Launch**: fonts open on a thread beside the graphics device, Linux asks the desktop its four questions at
+  once, and the app starts from the cached list of installed agents and looks at the disk after the first frame
+  (`models_check_acp`; 60 to 80 ms of every Windows launch).
+- **Gate**: `bg_perf.py --assert-budgets --ci` now runs in the `linux` and `windows` jobs with their own limits,
+  and both screenshot scripts fail when a thinking agent costs too much.

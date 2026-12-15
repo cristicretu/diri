@@ -487,7 +487,7 @@ models_bank :: proc() -> ^Model_Bank {
 			b, _ = models_cache_decode(string(data), runtime.heap_allocator())
 		}
 		if b == nil do b = new(Model_Bank, runtime.heap_allocator())
-		b = models_bank_with_live_acp(b)
+		if !g_model_acp_later do b = models_bank_with_live_acp(b)
 	}
 	sync.atomic_store(&g_model_bank, b)
 	return b
@@ -512,22 +512,64 @@ models_reload_cache :: proc() {
 // installed agent shows without waiting for the hourly CLI probe (acp_catalog.odin).
 @(private = "file")
 models_bank_with_live_acp :: proc(old: ^Model_Bank) -> ^Model_Bank {
-	per: [Agent_Provider][dynamic]Model_Entry
-	for p in Agent_Provider {
-		per[p] = make([dynamic]Model_Entry, 0, 16, context.temp_allocator)
-		if p != .Acp do model_bank_entries(old, p, &per[p])
-	}
-	b := models_bank_with_live_acp_keep(old)
+	found := make([dynamic]Model_Entry, 0, 8, context.temp_allocator)
+	status := acp_catalog_probe(&found)
+	b := models_bank_with_acp(old, found[:], status)
 	free(old, runtime.heap_allocator()) // not published yet: nothing points into it
 	return b
 }
 
-// Picker open: re-detect ACP agents (stats only) and publish a new bank only when the installed
-// set changed, so an agent installed a minute ago is pickable now. Main thread.
-models_reload_acp :: proc() -> bool {
-	cur := models_bank()
+// The app's launch: the list starts as the cache has it, and models_check_acp looks at the disk once
+// there is a frame on screen. On Windows the looking took 50-80 ms of every launch.
+g_model_acp_later: bool
+@(private = "file") g_model_acp_found:  [dynamic]Model_Entry // heap, from models_acp_work to models_acp_done
+@(private = "file") g_model_acp_status: Model_Provider_Status
+
+models_check_acp :: proc() {
+	when !ODIN_TEST do diri_os_dispatch_async_bg(models_acp_work, models_acp_done, nil)
+}
+
+@(private = "file")
+models_acp_work :: proc "c" (_: rawptr) {
+	context = runtime.default_context()
+	defer free_all(context.temp_allocator)
 	found := make([dynamic]Model_Entry, 0, 8, context.temp_allocator)
-	_ = acp_catalog_probe(&found)
+	g_model_acp_status = acp_catalog_probe(&found)
+	for e in found {
+		c := e
+		c.id, c.label, c.short = strings.clone(e.id), strings.clone(e.label), strings.clone(e.short)
+		append(&g_model_acp_found, c)
+	}
+}
+
+@(private = "file")
+models_acp_done :: proc "c" (_: rawptr) {
+	context = runtime.default_context()
+	defer free_all(context.temp_allocator)
+	if models_apply_acp(g_model_acp_found[:], g_model_acp_status) {
+		g_app.assistant_mode = model_index_by_id(model_selected_id())
+		diri_os_request_render()
+	}
+	for e in g_model_acp_found {
+		delete(e.id)
+		delete(e.label)
+		delete(e.short)
+	}
+	delete(g_model_acp_found)
+	g_model_acp_found = nil
+}
+
+// Picker open: re-detect ACP agents (stats only), so an agent installed a minute ago is pickable
+// now. Main thread.
+models_reload_acp :: proc() -> bool {
+	found := make([dynamic]Model_Entry, 0, 8, context.temp_allocator)
+	status := acp_catalog_probe(&found)
+	return models_apply_acp(found[:], status)
+}
+
+// Publishes a new bank with these ACP agents, only when they differ from the current one's. Main thread.
+models_apply_acp :: proc(found: []Model_Entry, status: Model_Provider_Status) -> bool {
+	cur := models_bank()
 	have := 0
 	for i in 0 ..< cur.count do if cur.specs[i].provider == .Acp do have += 1
 	same := have == len(found)
@@ -540,22 +582,23 @@ models_reload_acp :: proc() -> bool {
 	}
 	if same do return false
 	sync.mutex_lock(&g_model_bank_mu)
-	b := models_bank_with_live_acp_keep(cur)
+	b := models_bank_with_acp(cur, found, status)
 	sync.atomic_store(&g_model_bank, b)
 	sync.mutex_unlock(&g_model_bank_mu)
 	return true
 }
 
-// As models_bank_with_live_acp, but the old bank stays alive: specs handed out point into it.
+// A new bank: `old` with these ACP agents. The old one stays alive: specs handed out point into it.
 @(private = "file")
-models_bank_with_live_acp_keep :: proc(old: ^Model_Bank) -> ^Model_Bank {
+models_bank_with_acp :: proc(old: ^Model_Bank, acp: []Model_Entry, acp_status: Model_Provider_Status) -> ^Model_Bank {
 	per: [Agent_Provider][dynamic]Model_Entry
 	for p in Agent_Provider {
 		per[p] = make([dynamic]Model_Entry, 0, 16, context.temp_allocator)
 		if p != .Acp do model_bank_entries(old, p, &per[p])
 	}
 	status := old.status
-	status[.Acp] = acp_catalog_probe(&per[.Acp])
+	status[.Acp] = acp_status
+	append(&per[.Acp], ..acp)
 	return model_bank_build(&per, status, old.fetched_at, runtime.heap_allocator())
 }
 
