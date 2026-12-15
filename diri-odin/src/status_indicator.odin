@@ -314,6 +314,10 @@ status_sync_chat :: proc(app: ^App_State, a: ^Agent_Thread, dt: ^Store_Thread, v
 		v.last_viewed_at = first_boot ? max(dt.updated_at, 1) : 1
 		changed |= ui_view_put(&app.ui_view, id, v)
 	}
+	if working && v.forced_unread {
+		v.forced_unread = false
+		changed |= ui_view_put(&app.ui_view, id, v)
+	}
 	if viewed && !v.forced_unread && !working {
 		settled := max(a.status_completed_at, a.status_failed_at)
 		if settled > v.last_viewed_at {
@@ -340,6 +344,7 @@ status_mark_viewed :: proc(app: ^App_State, idx: int) {
 	v.forced_unread = false
 	a.last_viewed_at = v.last_viewed_at
 	a.status_forced_unread = false
+	a.has_reply = false
 	if ui_view_put(&app.ui_view, id, v) do ui_view_save(app)
 }
 
@@ -532,6 +537,29 @@ test_thread_status_mark_failed_chat_unread :: proc(t: ^testing.T) {
 	_ = status_sync_chat(app, a, &dt, true, false)
 	testing.expect_value(t, resolve_thread_status(app, 0), Thread_Status.Idle)
 	testing.expect(t, !app.ui_view.entries["t1"].forced_unread)
+
+	// The phone's seen event arrives after the roster sync. Clear the dot immediately.
+	status_mark_unread(app, 0)
+	seen := make(json.Object, context.temp_allocator)
+	seen["action"] = "seen"
+	seen["id"] = "t1"
+	phone_app_apply(app, seen)
+	testing.expect_value(t, resolve_thread_status(app, 0), Thread_Status.Idle)
+	testing.expect(t, !app.ui_view.entries["t1"].forced_unread)
+
+	// A new turn replaces the manual mark even when the chat stays open.
+	_ = status_sync_chat(app, a, &dt, true, false)
+	status_mark_unread(app, 0)
+	dt.running = true
+	dt.last_error = ""
+	append(&dt.messages, Store_Message{from_user = true}, Store_Message{from_user = false})
+	testing.expect(t, status_sync_chat(app, a, &dt, true, false), "save the cleared mark")
+	testing.expect(t, !app.ui_view.entries["t1"].forced_unread)
+	dt.running = false
+	dt.updated_at = a.last_viewed_at + 1
+	_ = status_sync_chat(app, a, &dt, true, false)
+	testing.expect_value(t, resolve_thread_status(app, 0), Thread_Status.Idle)
+	resize(&dt.messages, 1)
 
 	// A message the agent read mid-turn follows the reply that answers it: still a finished reply.
 	dt.last_error = ""
