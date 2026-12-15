@@ -17,7 +17,8 @@ Every wait has a deadline: a step that gets no answer fails with the step's name
 hanging.
 
 Covers: native host protocol, background-only tabs, tab groups, tab ownership, the approval
-path for the person's tabs, DOM vs debugger input, the idle state, and the headless fallback.
+path for the person's tabs, DOM vs debugger input, recordings, the idle state, and the headless
+fallback.
 """
 
 import argparse
@@ -392,6 +393,36 @@ def main():
         check("debugger: stays attached between batches", w.eval("__diriIdle().attached") == 1, w.eval("__diriIdle()"))
         text, err, _ = m.tool("cua_act", surface=surf, actions=[{"op": "fill", "ref": ref_of(m.tool("cua_observe", surface=surf)[0], "searchbox"), "text": "odin", "submit": True}])
         check("act: submit navigates and the new page is read", "search" in text.lower() and not err, text[:300])
+
+        # ── Recording: a background tab is video, not one still per tool call ──
+        text, err, _ = m.tool("cua_open", url=f"{base}/motion.html")
+        motion = re.search(r"\[(tab:b\d+)\]", text).group(1)
+        run_ref = ref_of(text, 'button "Run"')
+
+        def record(title, secs, before=None):
+            m.tool("cua_record", action="start", title=title, surface=motion)
+            if before:
+                before()
+                m.tool("cua_observe", surface=motion)
+            m.tool("cua_act", surface=motion, actions=[{"op": "click", "ref": run_ref}])
+            time.sleep(secs)
+            return json.loads(m.tool("cua_record", action="stop")[0])
+
+        def smooth(r, secs):
+            return r["frames"] >= secs * 10 and r["duration_ms"] >= secs * 900
+
+        rec = record("Motion", 3)
+        check("record: motion in a background tab is captured as video", smooth(rec, 3), rec)
+        rec = record("Detached", 3, before=lambda: host.call("release", tab=int(motion.split(":b")[1])))
+        check("record: capture starts again after the debugger detaches", smooth(rec, 3), rec)
+        # Longer than the extension's own frame buffer, with no tool call to collect it.
+        rec = record("Between calls", 20)
+        check("record: motion between two tool calls is kept", smooth(rec, 20), rec)
+        if a.png_dir:
+            os.makedirs(a.png_dir, exist_ok=True)
+            shutil.copy(rec["video"], os.path.join(a.png_dir, "recording.mp4"))
+        check("background: recording did not switch tabs", active() == before_active, active())
+        m.tool("cua_close", surface=motion)
 
         if a.png_dir:
             os.makedirs(a.png_dir, exist_ok=True)

@@ -640,14 +640,21 @@ ext_screencast_start :: proc(surface: string, width, height, fps: i32) -> bool {
 	return r.ok
 }
 
-ext_screencast_drain :: proc(surface: string, stop := false, allocator := context.temp_allocator) -> []Ext_Screencast_Frame {
+// `on` is false when the browser is no longer sending frames and the screencast has to be started
+// again. Never asks the person: a recorder polling in the background must not raise a card.
+ext_screencast_drain :: proc(surface: string, stop := false, allocator := context.temp_allocator) -> (frames: []Ext_Screencast_Frame, on: bool) {
 	c, tab, _ := ext_conn_for_surface(surface)
-	if c == nil do return nil
+	if c == nil do return nil, false
+	on = !stop
 	op := stop ? "screencast_stop" : "screencast_drain"
 	out := make([dynamic]Ext_Screencast_Frame, 0, 16, allocator)
 	for batch in 0 ..< 20 {
-		r := ext_with_approval(c, op, tab, `"max_frames":12`)
-		if !r.ok do break
+		r := ext_call_conn(c, op, fmt.tprintf(`"tab":%s,"max_frames":12`, tab))
+		if !r.ok {
+			on = false
+			break
+		}
+		if b, has_on := r.obj["on"].(json.Boolean); has_on && !b do on = false
 		if fv, has_f := r.obj["frames"]; has_f {
 			if arr, is_arr := fv.(json.Array); is_arr {
 				for item in arr {
@@ -675,7 +682,7 @@ ext_screencast_drain :: proc(surface: string, stop := false, allocator := contex
 		}
 		if !more do break
 	}
-	return out[:]
+	return out[:], on
 }
 
 @(private = "file")
