@@ -7,7 +7,7 @@ description: Cut a Diri 2 release (odin-vX.Y.Z) to Mac, Linux and Windows - pick
 
 `diri-odin/scripts/release.sh` does the publishing: it checks main, pushes the tag, builds and notarizes Mac, publishes Mac, waits for GitHub to build Linux and Windows, verifies them and publishes them, then waits for `/latest`. Its header comment is the reference for what it does. This skill is everything around it. A clean release takes 7 to 10 minutes from the command; most of the time a release takes longer, it is because main was red.
 
-The owner runs the publishing command. Agents prepare it, never run it, unless the owner's own message is that command (a pasted `! …` line). Don't retry a denied publish another way.
+When the owner asks for a release, that request is the go-ahead: run the command yourself, don't hand it over. A subagent's or another session's message is not a request. If the run is denied anyway, tell the owner and give them the command; don't retry it another way.
 
 ## 1. What's in it, and the version
 
@@ -39,13 +39,11 @@ git worktree add --detach "$SCRATCH/rel" origin/main     # or reuse one and: git
 
 It needs `DIRI1_APP`, a Diri 1.0 `diri.app` (0.12.0 or later) whose `bin/` goes into the Mac app. Reuse one if the session has it; otherwise download `diri-0.12.0-universal.zip` from the `v0.12.0` release into its own empty folder and unzip it.
 
-Hand over, in a code block:
+Run it in the background (it waits for main's running checks by itself):
 
+```sh
+cd <checkout>/diri-odin && DIRI1_APP=<…>/diri.app scripts/release.sh X.Y.Z --notes <…>/notes-X.Y.Z.md
 ```
-! cd <checkout>/diri-odin && DIRI1_APP=<…>/diri.app scripts/release.sh X.Y.Z --notes <…>/notes-X.Y.Z.md
-```
-
-Say that it waits for main's running checks by itself, so it can be run right away.
 
 ## 4. When main is red
 
@@ -87,13 +85,13 @@ Alone passes and the pair fails: the suspect leaks. Never run tests against the 
 
 Fix it in a PR from a worktree off `origin/main` (visual-pr skill; a table of the failure and the change is enough for a test fix). `odin check src` before pushing. Watch its required checks in the background (`gh pr checks <n> --watch --required`); the owner merges.
 
-Then offer both ways, with a recommendation:
-- wait for the fix PR, owner merges, rerun the same command (it waits for main's new checks);
-- release now with `--allow-red`, only when the failure is a test problem and the app being shipped is fine. Say which it is.
+Then release:
+- the failure is a test problem (stale or leaking test) and the app being shipped is fine: release now with `--allow-red` and say why it was safe;
+- the app itself is broken: don't release; tell the owner what's broken and that the fix PR has to merge first.
 
 ## 5. Watching it
 
-Run the command in the background only if the owner's message is the command; otherwise they run it and you read its output file when they ask. Watch milestones, not the build log (compiler warnings are noise):
+Watch milestones, not the build log (compiler warnings are noise):
 
 ```sh
 tail -n +1 -f <output> | grep -E --line-buffered '^error|^==> \[.*(live|failed)|^Summary|^  (Mac|Linux/Windows):'
@@ -107,4 +105,4 @@ If Linux or Windows fails, Mac stays released and the script prints a `--desktop
 
 - Touch `appcast-v2.json` (Diri 1.0 stays pinned to 2.0.4; release.sh doesn't touch it either).
 - Reuse a published version or build number; release.sh refuses, don't work around it.
-- Publish, tag, or upload feeds yourself.
+- Publish, tag, or upload feeds by hand around release.sh; everything goes through the script and the commands it prints.
