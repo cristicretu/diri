@@ -20,6 +20,8 @@ Fake_Reflex_Server :: struct {
 	saw_classify:   bool,
 	saw_diff:       bool,
 	saw_verified:   bool,
+	saw_graph_dump: bool,
+	saw_canvas:     bool,
 	mu:             sync.Mutex,
 }
 
@@ -75,6 +77,12 @@ fake_reflex_serve :: proc(srv: ^Fake_Reflex_Server) {
 					case "reflex.verified_act":
 						srv.saw_verified = true
 						resp = `{"jsonrpc":"2.0","id":1,"result":{"ok":true,"executed":true,"verified":true,"retried":false,"rewound":false,"is_stuck":false,"is_ood":false,"state":"dm_sent","similarity":0.97}}` + "\n"
+					case "reflex.graph_dump":
+						srv.saw_graph_dump = true
+						resp = `{"jsonrpc":"2.0","id":1,"result":{"ok":true,"nodes":[{"kind":"text","label":"València 18°","x":0.35,"y":0.12,"w":0.28,"h":0.08},{"kind":"control","subtype":"button","label":"Map","x":0.85,"y":0.05,"w":0.08,"h":0.05}]}}` + "\n"
+					case "reflex.canvas_inspect":
+						srv.saw_canvas = true
+						resp = `{"jsonrpc":"2.0","id":1,"result":{"ok":true,"free_rect":[0.18,0.22,0.62,0.56],"zoom_pct":100.0,"occupied_count":4}}` + "\n"
 					}
 					sync.mutex_unlock(&srv.mu)
 				}
@@ -159,8 +167,15 @@ test_reflex_unix_socket_roundtrip_state_and_device_hub :: proc(t: ^testing.T) {
 		gx, gy, _, gok := mirror_reflex_ground_control(minfo, "share icon|blue send arrow")
 		testing.expect(t, gok && abs(gx - 0.84) < 0.001 && abs(gy - 0.89) < 0.001)
 
+		// 4. reflex.graph_dump (OCR + Metal Sobel controls) & reflex.canvas_inspect IPC seam
+		g_nodes, gd_ok := reflex_sidecar_graph_dump(501, 601, include_controls = true, max_nodes = 16, allocator = context.temp_allocator)
+		testing.expect(t, gd_ok && len(g_nodes) == 2 && g_nodes[0].label == "València 18°" && g_nodes[1].role == .Button)
+
+		ci := reflex_sidecar_canvas_inspect(501, 601)
+		testing.expect(t, ci.ok && abs(ci.free_rect.x - 0.18) < 0.001 && abs(ci.zoom_pct - 100.0) < 0.01 && ci.occupied_count == 4)
+
 		sync.mutex_lock(&srv.mu)
-		testing.expect(t, srv.saw_learn && srv.saw_classify && srv.saw_diff && srv.saw_verified && srv.saw_wait_stab && srv.saw_locate_bat)
+		testing.expect(t, srv.saw_learn && srv.saw_classify && srv.saw_diff && srv.saw_verified && srv.saw_wait_stab && srv.saw_locate_bat && srv.saw_graph_dump && srv.saw_canvas)
 		sync.mutex_unlock(&srv.mu)
 	}
 }

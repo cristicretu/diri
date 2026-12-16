@@ -2066,7 +2066,11 @@ function pageStep(step, sel) {
     }
     case 'fill':
     case 'type': {
-      const t = e || (activeCtx ? activeCtx.el : doc.activeElement);
+      let t = e || (activeCtx ? activeCtx.el : doc.activeElement);
+      if (!e && (!t || (t.tagName !== 'INPUT' && t.tagName !== 'TEXTAREA' && t.tagName !== 'SELECT' && !t.isContentEditable))) {
+        const wysiwyg = doc.querySelector('textarea.excalidraw-wysiwyg, .excalidraw-textEditorContainer textarea, textarea:not([hidden]):not([aria-hidden="true"])');
+        if (wysiwyg) t = wysiwyg;
+      }
       if (!t) return { err: 'nothing is focused' };
       const mode = fillMode(step);
       const selectText = (el, needle, wantNth) => {
@@ -2994,6 +2998,405 @@ async function pageSyntheticDrag(gx0, gy0, gx1, gy1, fSel, tSel, modsRaw, durati
   fire(finalDst, 'pointerup', p1, PointerEvent);
   fire(finalDst, 'mouseup', p1, MouseEvent);
   return { ok: true };
+}
+
+// Zero-copy in-page batched execution engine: runs a contiguous run of canvas drags,
+// scrolls, keys, clicks, and fills inside ONE single script injection at native
+// requestAnimationFrame (visible) / unthrottled MessageChannel (background) speed,
+// recording a lightweight MutationObserver DOM delta with zero focus steals.
+async function pageRunBatch(steps) {
+  const vw = Math.max(window.innerWidth || 1280, 1);
+  const vh = Math.max(window.innerHeight || 800, 1);
+  const clean = (s) => (s || '').replace(/\s+/g, ' ').trim();
+  const mutations = [];
+  const mutSeen = new Set();
+  const pushMut = (line) => {
+    if (!line || mutations.length >= 40 || mutSeen.has(line)) return;
+    mutSeen.add(line);
+    mutations.push(line);
+  };
+  let mo = null;
+  const recordMut = (recs) => {
+    for (const r of recs || []) {
+      if (mutations.length >= 40) break;
+      if (r.type === 'childList') {
+        for (const n of r.addedNodes || []) {
+          if (n.nodeType === 1 && n.id && n.id.startsWith('__diri')) continue;
+          const tx = clean(n.innerText || n.textContent || '').slice(0, 80);
+          if (tx) pushMut('+ ' + tx);
+        }
+        for (const n of r.removedNodes || []) {
+          if (n.nodeType === 1 && n.id && n.id.startsWith('__diri')) continue;
+          const tx = clean(n.innerText || n.textContent || '').slice(0, 80);
+          if (tx) pushMut('- ' + tx);
+        }
+      } else if (r.type === 'characterData') {
+        const tx = clean(r.target && r.target.data).slice(0, 80);
+        if (tx) pushMut('~ ' + tx);
+      } else if (r.type === 'attributes' && r.target && r.target.nodeType === 1) {
+        if (r.target.id && r.target.id.startsWith('__diri')) continue;
+        const val = clean(r.target.getAttribute(r.attributeName) || '').slice(0, 50);
+        const lbl = clean(r.target.getAttribute('aria-label') || r.target.innerText || r.target.tagName).slice(0, 40);
+        if (lbl) pushMut(`~ ${lbl} [${r.attributeName}=${val}]`);
+      }
+    }
+  };
+  try {
+    if (typeof MutationObserver === 'function' && (document.body || document.documentElement)) {
+      mo = new MutationObserver(recordMut);
+      mo.observe(document.body || document.documentElement, {
+        childList: true, subtree: true, characterData: true, attributes: true,
+        attributeFilter: ['class', 'aria-label', 'aria-checked', 'aria-expanded', 'value', 'disabled', 'hidden'],
+      });
+    }
+  } catch {}
+
+  const yieldTick = () => new Promise((resolve) => {
+    if (document.visibilityState === 'visible' && typeof requestAnimationFrame === 'function') {
+      let done = false;
+      const fin = () => { if (!done) { done = true; resolve(); } };
+      requestAnimationFrame(fin);
+      try { const mc = new MessageChannel(); mc.port1.onmessage = fin; mc.port2.postMessage(0); } catch {}
+      return;
+    }
+    try {
+      const mc = new MessageChannel();
+      mc.port1.onmessage = () => resolve();
+      mc.port2.postMessage(0);
+    } catch {
+      Promise.resolve().then(resolve);
+    }
+  });
+
+  const findDeep = (root, q) => {
+    if (!root || !q) return null;
+    const h = root.querySelector && root.querySelector(q);
+    if (h) return h;
+    for (const el of root.querySelectorAll('*')) {
+      if (el.shadowRoot) { const r = findDeep(el.shadowRoot, q); if (r) return r; }
+    }
+    return null;
+  };
+  const parseMods = (rawName, rawMods) => {
+    const tok = (s) => {
+      const l = String(s || '').trim().toLowerCase();
+      if (l === 'shift') return 1;
+      if (l === 'ctrl' || l === 'control') return 2;
+      if (l === 'alt' || l === 'opt' || l === 'option') return 4;
+      if (l === 'cmd' || l === 'command' || l === 'meta' || l === 'super') return 8;
+      return 0;
+    };
+    let m = typeof rawMods === 'number' ? rawMods : 0;
+    if (Array.isArray(rawMods)) { for (const x of rawMods) m |= tok(x); }
+    else if (typeof rawMods === 'string') { for (const x of rawMods.split('+')) m |= tok(x); }
+    let nm = String(rawName || 'Enter');
+    if (nm.includes('+') && nm.length > 1) {
+      const ps = nm.split('+');
+      let pm = 0, ok = ps.length >= 2 && ps[ps.length - 1].length > 0;
+      for (let i = 0; i < ps.length - 1; i++) { const b = tok(ps[i]); if (!b) { ok = false; break; } pm |= b; }
+      if (ok) { m |= pm; nm = ps[ps.length - 1]; }
+    }
+    return [nm, m];
+  };
+  const keyMeta = (nm) => {
+    const map = {
+      Enter: ['Enter', 'Enter', 13], Return: ['Enter', 'Enter', 13],
+      Escape: ['Escape', 'Escape', 27], Esc: ['Escape', 'Escape', 27],
+      Backspace: ['Backspace', 'Backspace', 8], Delete: ['Delete', 'Delete', 46],
+      Tab: ['Tab', 'Tab', 9], Space: [' ', 'Space', 32],
+      ArrowUp: ['ArrowUp', 'ArrowUp', 38], ArrowDown: ['ArrowDown', 'ArrowDown', 40],
+      ArrowLeft: ['ArrowLeft', 'ArrowLeft', 37], ArrowRight: ['ArrowRight', 'ArrowRight', 39],
+    };
+    if (map[nm]) return { key: map[nm][0], code: map[nm][1], keyCode: map[nm][2] };
+    if (nm.length === 1) {
+      const u = nm.toUpperCase();
+      const isAlpha = u >= 'A' && u <= 'Z';
+      const isDigit = u >= '0' && u <= '9';
+      return { key: nm, code: isAlpha ? ('Key' + u) : (isDigit ? ('Digit' + u) : ''), keyCode: u.charCodeAt(0) };
+    }
+    return { key: nm, code: nm, keyCode: 0 };
+  };
+  const setNativeVal = (el, val) => {
+    const proto = el.tagName === 'TEXTAREA' ? HTMLTextAreaElement.prototype : HTMLInputElement.prototype;
+    const desc = Object.getOwnPropertyDescriptor(proto, 'value');
+    if (desc && desc.set) desc.set.call(el, val);
+    else el.value = val;
+  };
+  const fire = (el, type, init, Ctor) => {
+    if (!el || typeof Ctor !== 'function') return true;
+    try { return el.dispatchEvent(new Ctor(type, init)); } catch { return true; }
+  };
+  const mkPt = (x, y, buttons, pressure, mf) => Object.assign({
+    bubbles: true, cancelable: true, composed: true, view: window,
+    pointerId: 1, pointerType: 'mouse', isPrimary: true, width: 1, height: 1,
+    clientX: x, clientY: y,
+    pageX: x + window.scrollX, pageY: y + window.scrollY,
+    screenX: x, screenY: y,
+    button: 0, buttons, pressure,
+  }, mf || {});
+
+  let executed = 0;
+  let error = '';
+  let lastCursor = null;
+  let lastEditEl = null;
+
+  try {
+    for (const step of steps) {
+      const op = String(step.op || step.action || '').toLowerCase();
+      if (op === 'wait') {
+        await yieldTick();
+        executed++;
+        continue;
+      }
+      if (op === 'scroll' || op === 'swipe') {
+        const dx = op === 'swipe' ? ((step.x0 ?? 0.5) - (step.x1 ?? 0.5)) * vw : (step.dx || 0);
+        const dy = op === 'swipe' ? ((step.y0 ?? 0.7) - (step.y1 ?? 0.3)) * vh : (step.dy !== undefined ? step.dy : (dx === 0 ? 600 : 0));
+        const refSel = step.ref ? `[data-diri-ref="${String(step.ref).replace(/^@/, '')}"]` : '';
+        const target = refSel ? findDeep(document, refSel) : null;
+        if (target && typeof target.scrollBy === 'function') target.scrollBy(dx, dy);
+        else window.scrollBy(dx, dy);
+        await yieldTick();
+        executed++;
+        continue;
+      }
+      if (op === 'scroll_to_top') {
+        window.scrollTo(0, 0);
+        await yieldTick();
+        executed++;
+        continue;
+      }
+      if (op === 'scroll_to') {
+        const refSel = step.ref ? `[data-diri-ref="${String(step.ref).replace(/^@/, '')}"]` : '';
+        const el = refSel ? findDeep(document, refSel) : null;
+        if (el && el.scrollIntoView) el.scrollIntoView({ block: 'center', inline: 'center' });
+        await yieldTick();
+        executed++;
+        continue;
+      }
+      if (op === 'click') {
+        const refSel = step.ref ? `[data-diri-ref="${String(step.ref).replace(/^@/, '')}"]` : '';
+        let el = refSel ? findDeep(document, refSel) : null;
+        let cx = 0, cy = 0;
+        if (el) {
+          const r = el.getBoundingClientRect();
+          cx = r.left + r.width / 2; cy = r.top + r.height / 2;
+        } else {
+          const rx = step.x ?? 0.5, ry = step.y ?? 0.5;
+          cx = rx > 1 ? rx : rx * vw;
+          cy = ry > 1 ? ry : ry * vh;
+          el = document.elementFromPoint(cx, cy) || document.body;
+        }
+        const p0 = mkPt(cx, cy, 1, 0.5);
+        const p1 = mkPt(cx, cy, 0, 0);
+        fire(el, 'pointerover', p1, PointerEvent);
+        fire(el, 'pointermove', p1, PointerEvent);
+        fire(el, 'pointerdown', p0, PointerEvent);
+        fire(el, 'mousedown', p0, MouseEvent);
+        if (el.focus) try { el.focus({ preventScroll: true }); } catch {}
+        fire(el, 'pointerup', p1, PointerEvent);
+        fire(el, 'mouseup', p1, MouseEvent);
+        fire(el, 'click', p1, MouseEvent);
+        if (step.double) {
+          const d0 = Object.assign({ detail: 2 }, p0), d1 = Object.assign({ detail: 2 }, p1);
+          fire(el, 'pointerdown', d0, PointerEvent); fire(el, 'mousedown', d0, MouseEvent);
+          fire(el, 'pointerup', d1, PointerEvent); fire(el, 'mouseup', d1, MouseEvent);
+          fire(el, 'click', d1, MouseEvent); fire(el, 'dblclick', d1, MouseEvent);
+        }
+        lastCursor = { x: cx, y: cy, vw, vh };
+        await yieldTick();
+        executed++;
+        continue;
+      }
+      if (op === 'key' || op === 'press') {
+        const [nm, mods] = parseMods(step.key || 'Enter', step.mods || 0);
+        const km = keyMeta(nm);
+        const mf = { shiftKey: !!(mods & 1), ctrlKey: !!(mods & 2), altKey: !!(mods & 4), metaKey: !!(mods & 8) };
+        const ae = document.activeElement;
+        const t = (lastEditEl && lastEditEl.isConnected && (!ae || ae === document.body || ae === document.documentElement))
+          ? lastEditEl
+          : (ae || document.body || document.documentElement);
+        const init = Object.assign({ bubbles: true, cancelable: true, composed: true, view: window, key: km.key, code: km.code, keyCode: km.keyCode, which: km.keyCode }, mf);
+        fire(t, 'keydown', init, KeyboardEvent);
+        if (km.key.length === 1 && !(mods & 14)) fire(t, 'keypress', init, KeyboardEvent);
+        fire(t, 'keyup', init, KeyboardEvent);
+        if (km.key === 'Escape' && lastEditEl && lastEditEl.isConnected) {
+          if (typeof lastEditEl.blur === 'function') try { lastEditEl.blur(); } catch {}
+          fire(lastEditEl, 'blur', { bubbles: false }, FocusEvent);
+          lastEditEl = null;
+        }
+        await yieldTick();
+        executed++;
+        continue;
+      }
+      if (op === 'drag') {
+        const fSel = step.from_ref ? `[data-diri-ref="${String(step.from_ref).replace(/^@/, '')}"]` : (step.ref ? `[data-diri-ref="${String(step.ref).replace(/^@/, '')}"]` : '');
+        const tSel = step.to_ref ? `[data-diri-ref="${String(step.to_ref).replace(/^@/, '')}"]` : '';
+        const se = fSel ? findDeep(document, fSel) : null;
+        const de = tSel ? findDeep(document, tSel) : null;
+        const sr = se ? se.getBoundingClientRect() : null;
+        const dr = de ? de.getBoundingClientRect() : null;
+        const rx0 = step.x0 ?? 0.3, ry0 = step.y0 ?? 0.5;
+        let gx0 = rx0 > 1 ? rx0 : rx0 * vw, gy0 = ry0 > 1 ? ry0 : ry0 * vh;
+        if (sr) {
+          gx0 = sr.left + sr.width * (typeof step.from_x === 'number' ? step.from_x : 0.5);
+          gy0 = sr.top + sr.height * (typeof step.from_y === 'number' ? step.from_y : 0.5);
+        }
+        const rx1 = step.x1 ?? 0.7, ry1 = step.y1 ?? 0.5;
+        let gx1 = rx1 > 1 ? rx1 : rx1 * vw, gy1 = ry1 > 1 ? ry1 : ry1 * vh;
+        if (dr) {
+          gx1 = dr.left + dr.width * (typeof step.to_x === 'number' ? step.to_x : 0.5);
+          gy1 = dr.top + dr.height * (typeof step.to_y === 'number' ? step.to_y : 0.5);
+        } else if (typeof step.dx === 'number' || typeof step.dy === 'number') {
+          gx1 = gx0 + (step.dx || 0); gy1 = gy0 + (step.dy || 0);
+        }
+        const [, dmods] = parseMods('Enter', step.mods || 0);
+        const mf = { shiftKey: !!(dmods & 1), ctrlKey: !!(dmods & 2), altKey: !!(dmods & 4), metaKey: !!(dmods & 8) };
+        const src = se || document.elementFromPoint(gx0, gy0) || document.body;
+        const dst = de || document.elementFromPoint(gx1, gy1) || document.body;
+        const isCanvas = !!(src && src.tagName === 'CANVAS');
+        const isDraggable = !!(src && (src.draggable || (src.getAttribute && src.getAttribute('draggable') === 'true')));
+        const dt = (isDraggable && typeof DataTransfer === 'function') ? new DataTransfer() : undefined;
+
+        const pHover = mkPt(gx0, gy0, 0, 0, mf);
+        fire(src, 'pointerover', pHover, PointerEvent);
+        fire(src, 'mouseover', pHover, MouseEvent);
+        fire(src, 'pointermove', pHover, PointerEvent);
+        fire(src, 'mousemove', pHover, MouseEvent);
+
+        const p0 = mkPt(gx0, gy0, 1, 0.5, mf);
+        fire(src, 'pointerdown', p0, PointerEvent);
+        fire(src, 'mousedown', p0, MouseEvent);
+        if (isDraggable && typeof DragEvent === 'function') {
+          fire(src, 'dragstart', Object.assign({ dataTransfer: dt }, p0), DragEvent);
+        }
+        await yieldTick();
+        const dist = Math.hypot(gx1 - gx0, gy1 - gy0);
+        const nSteps = Math.max(8, Math.min(18, Math.round(dist / 24)));
+        for (let i = 1; i <= nSteps; i++) {
+          const t = i / nSteps;
+          const e = t * t * (3 - 2 * t);
+          const cx = gx0 + (gx1 - gx0) * e, cy = gy0 + (gy1 - gy0) * e;
+          const pm = mkPt(cx, cy, 1, 0.5, mf);
+          const over = isCanvas ? src : (document.elementFromPoint(cx, cy) || dst || src);
+          fire(over, 'pointermove', pm, PointerEvent);
+          fire(over, 'mousemove', pm, MouseEvent);
+          if (isDraggable && typeof DragEvent === 'function') {
+            fire(over, 'dragover', Object.assign({ dataTransfer: dt }, pm), DragEvent);
+          }
+          await yieldTick();
+        }
+        const p1 = mkPt(gx1, gy1, 0, 0, mf);
+        const finalDst = isCanvas ? src : (document.elementFromPoint(gx1, gy1) || dst || src);
+        if (isDraggable && typeof DragEvent === 'function') {
+          fire(finalDst, 'dragenter', Object.assign({ dataTransfer: dt }, p1), DragEvent);
+          fire(finalDst, 'dragover', Object.assign({ dataTransfer: dt }, p1), DragEvent);
+          fire(finalDst, 'drop', Object.assign({ dataTransfer: dt }, p1), DragEvent);
+          fire(src, 'dragend', Object.assign({ dataTransfer: dt }, p1), DragEvent);
+        }
+        fire(finalDst, 'pointerup', p1, PointerEvent);
+        fire(finalDst, 'mouseup', p1, MouseEvent);
+        lastCursor = { x: gx1, y: gy1, vw, vh };
+        await yieldTick();
+        executed++;
+        continue;
+      }
+      if (op === 'fill' || op === 'type') {
+        const refSel = step.ref ? `[data-diri-ref="${String(step.ref).replace(/^@/, '')}"]` : '';
+        let el = refSel ? findDeep(document, refSel) : null;
+        // Poll up to 220ms using unthrottled ticks so React/canvas apps (Excalidraw, tldraw,
+        // Figma) finish mounting their async <textarea> or contenteditable after a Text-tool click.
+        const taDeadline = performance.now() + 260;
+        while (!el && !refSel) {
+          const wys = document.querySelector('textarea.excalidraw-wysiwyg, .excalidraw-textEditorContainer textarea');
+          if (wys) { el = wys; break; }
+          const ae = document.activeElement;
+          if (ae && (ae.tagName === 'INPUT' || ae.tagName === 'TEXTAREA' || ae.isContentEditable)) {
+            el = ae;
+            break;
+          }
+          const cands = document.querySelectorAll('textarea, [contenteditable="true"], [contenteditable=""], [role="textbox"]');
+          for (const c of cands) {
+            const st = getComputedStyle(c);
+            if (st.display !== 'none' && st.visibility !== 'hidden') { el = c; break; }
+          }
+          if (el) break;
+          if (performance.now() >= taDeadline) break;
+          await yieldTick();
+        }
+        const txt = String(step.text || '');
+        if (!el) {
+          if (op === 'type' && !refSel) {
+            const t = document.activeElement || document.body || document.documentElement;
+            for (const ch of txt) {
+              const km = keyMeta(ch);
+              const init = { bubbles: true, cancelable: true, composed: true, view: window, key: km.key, code: km.code, keyCode: km.keyCode, which: km.keyCode };
+              fire(t, 'keydown', init, KeyboardEvent);
+              fire(t, 'keypress', init, KeyboardEvent);
+              fire(t, 'keyup', init, KeyboardEvent);
+            }
+            await yieldTick();
+            executed++;
+            continue;
+          }
+          error = 'not a text field';
+          break;
+        }
+        lastEditEl = el;
+        if (el.focus) try { el.focus({ preventScroll: true }); } catch {}
+        if (el.tagName === 'INPUT' || el.tagName === 'TEXTAREA') {
+          const nextVal = (op === 'fill') ? txt : ((el.value || '') + txt);
+          setNativeVal(el, nextVal);
+          fire(el, 'input', { bubbles: true, cancelable: true, inputType: 'insertText', data: txt }, InputEvent);
+          fire(el, 'change', { bubbles: true }, Event);
+        } else if (el.isContentEditable) {
+          if (op === 'fill') el.textContent = txt;
+          else document.execCommand('insertText', false, txt);
+          fire(el, 'input', { bubbles: true, cancelable: true, inputType: 'insertText', data: txt }, InputEvent);
+        }
+        await yieldTick();
+        executed++;
+        continue;
+      }
+      error = `unsupported batch step: ${op}`;
+      break;
+    }
+  } finally {
+    if (mo) {
+      try { recordMut(mo.takeRecords()); mo.disconnect(); } catch {}
+    }
+  }
+  return { executed, error, mutations, lastCursor };
+}
+
+function isInPageBatchable(step, tabUrl) {
+  if (!step || step.trusted || step.optional || step.select_text || step.submit) return false;
+  if ((tabUrl || "").includes("docs.google.com/spreadsheets")) return false;
+  const parsed = parseRef(step.ref);
+  if (parsed.frameId !== 0) return false;
+  const op = String(step.op || step.action || "").toLowerCase();
+  if (op === "scroll" || op === "scroll_to" || op === "scroll_to_top" || op === "swipe") return true;
+  if (op === "wait") {
+    const ms = Number(step.ms ?? step.duration_ms ?? 0);
+    return !step.text && ms <= 50;
+  }
+  if (op === "drag") {
+    // Only batch drags whose endpoints don't need semantic label lookup in background.js
+    return !(step.from_name || step.from_role || step.to_name || step.to_role);
+  }
+  if (op === "key" || op === "press") {
+    const [kn, km] = normalizeKeyAndMods(step.key || "", step.mods || 0);
+    const l = kn.toLowerCase();
+    if ((l === "c" || l === "x" || l === "v") && ((km & 8) || (km & 2))) return false;
+    if (l === "enter" || l === "return") return false;
+    return true;
+  }
+  if (op === "click") {
+    return !step.role && !step.name && !step.right;
+  }
+  if (op === "fill" || op === "type") {
+    return !step.role && !step.name && !step.mode;
+  }
+  return false;
 }
 
 async function doStep(tab, msg, step, trusted, batchState) {
@@ -3979,7 +4382,7 @@ const OPS = {
       const o = String(st && (st.op || st.action) || "").toLowerCase();
       return o === "scroll" || o === "swipe" || o === "scroll_to" || o === "scroll_to_top" || o === "wait";
     });
-    const batchState = { copied: "", dialog: null, notes: [], totalDrags };
+    const batchState = { copied: "", dialog: null, notes: [], totalDrags, mutations: [] };
     spawnedBy.set(tab.id, []);
     let guardedWin = null;
     try {
@@ -3992,17 +4395,45 @@ const OPS = {
     const unwatch = pureScrollBatch ? (async () => {}) : await watchTab(tab.id);
     let snapText = "";
     try {
-      for (const step of stepsArr) {
+      for (let idx = 0; idx < stepsArr.length; ) {
+        // Zero-copy in-page batching: coalesce >= 2 consecutive in-page steps (canvas strokes,
+        // feed scrolls, keys, coord clicks) into ONE single executeScript round-trip + MutationObserver delta!
+        if (msg.via !== "cdp" && isInPageBatchable(stepsArr[idx], tab.url)) {
+          let end = idx + 1;
+          while (end < stepsArr.length && isInPageBatchable(stepsArr[end], tab.url)) end++;
+          if (end - idx >= 2) {
+            const sub = stepsArr.slice(idx, end);
+            const br = await run(tab.id, pageRunBatch, [sub], "ISOLATED", 15000);
+            if (br && Array.isArray(br.mutations) && br.mutations.length) {
+              for (const mline of br.mutations) {
+                if (batchState.mutations.length < 40) batchState.mutations.push(mline);
+              }
+            }
+            if (br && br.lastCursor && typeof br.lastCursor.x === "number") {
+              const lc = br.lastCursor;
+              tabCursors.set(tab.id, { x: lc.x, y: lc.y, nx: lc.x / Math.max(lc.vw || 1280, 1), ny: lc.y / Math.max(lc.vh || 800, 1), mode: "arrow", tint: msg.tint || "", who: msg.who || "" });
+            }
+            executed += (br && typeof br.executed === "number") ? br.executed : 0;
+            if (br && br.error) {
+              error = br.error;
+              break;
+            }
+            idx = end;
+            continue;
+          }
+        }
+        const step = stepsArr[idx];
         const trusted = msg.via === "cdp" || !!step.trusted;
         error = await doStep(tab, msg, step, trusted, batchState);
         if (error) {
-          if (step && step.optional) { error = ""; continue; }
+          if (step && step.optional) { error = ""; idx++; continue; }
           break;
         }
         executed++;
         if (step.op === "click" || (step.op === "key" && /^(enter|return)$/i.test(step.key || "")) || step.submit) {
           await settle(tab.id, 1500, msg.fast_batch ? 15 : 25);
         }
+        idx++;
       }
       const lastStep = stepsArr.length ? stepsArr[stepsArr.length - 1] : null;
       if (!batchState.dialog && !msg.fast_batch && !pureScrollBatch && lastStep && (lastStep.op === "click" || (lastStep.op === "drag" && totalDrags <= 1))) {
@@ -4041,6 +4472,7 @@ const OPS = {
     if (batchState.copied) out.copied = batchState.copied;
     if (batchState.dialog) out.dialog = batchState.dialog;
     if (batchState.notes.length) out.notes = batchState.notes;
+    if (batchState.mutations.length) out.mutations = batchState.mutations;
     if (opened_tabs.length) out.opened_tabs = opened_tabs;
     return out;
   },

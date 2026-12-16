@@ -1223,7 +1223,17 @@ ext_act :: proc(surface: string, actions_json: string, find: string, max_chars: 
 			fmt.sbprintf(&sb, "downloaded: %s (%s)\n", dl.path, cua_format_size(dl.size))
 		}
 	}
-	strings.write_string(&sb, body)
+	if len(body) > 0 {
+		strings.write_string(&sb, body)
+	} else if mv, has_m := r.obj["mutations"].(json.Array); has_m && len(mv) > 0 {
+		fmt.sbprintf(&sb, "[%s] dom mutations (%d):\n", surface, len(mv))
+		for item in mv {
+			if ms, ok_s := item.(json.String); ok_s && len(ms) > 0 {
+				strings.write_string(&sb, ms)
+				strings.write_byte(&sb, '\n')
+			}
+		}
+	}
 	return strings.to_string(sb), ""
 }
 
@@ -1312,6 +1322,7 @@ ext_list_surfaces_json :: proc(sb: ^strings.Builder, filter: string, first: bool
 				access := mine ? "yours" : (approved ? "allowed" : "ask")
 				strings.write_string(sb, `,"access":`)
 				write_json_string(sb, access)
+				fmt.sbprintf(sb, `,"owned_by_agent":%s`, mine ? "true" : "false")
 				strings.write_byte(sb, '}')
 				n += 1
 			}

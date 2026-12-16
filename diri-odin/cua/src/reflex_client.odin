@@ -1273,3 +1273,164 @@ reflex_sidecar_verified_act :: proc(
 		return reflex_parse_verified_act_resp(resp, allocator)
 	}
 }
+
+// Parses fused OCR text + Metal Sobel UI control nodes returned by `reflex.graph_dump`.
+reflex_parse_graph_dump_nodes :: proc(
+	resp: string,
+	max_nodes: int = MAX_NODES,
+	allocator := context.temp_allocator,
+) -> ([]Ui_Node, bool) {
+	res, pok := reflex_parse_result_obj(resp)
+	if !pok || !jbool(res, "ok", false) do return nil, false
+	nv, has_n := res["nodes"]
+	if !has_n do return nil, false
+	arr, is_arr := nv.(json.Array)
+	if !is_arr do return nil, false
+
+	cap_n := clamp(max_nodes > 0 ? max_nodes : MAX_NODES, 1, MAX_NODES)
+	out := make([dynamic]Ui_Node, 0, min(len(arr), cap_n), allocator)
+	for item in arr {
+		if len(out) >= cap_n do break
+		o, ook := item.(json.Object)
+		if !ook do continue
+		x := jf32(o, "x", 0)
+		y := jf32(o, "y", 0)
+		w := jf32(o, "w", 0)
+		h := jf32(o, "h", 0)
+		if w <= 0.0005 || h <= 0.0005 do continue
+		kind := strings.to_lower(strings.trim_space(jstr(o, "kind", "text")), context.temp_allocator)
+		sub := strings.to_lower(strings.trim_space(jstr(o, "subtype")), context.temp_allocator)
+		lbl := strings.trim_space(jstr(o, "label"))
+		role := Node_Role.Static_Text
+		flags := Node_Flags{.Ocr_Derived, .Enabled}
+		if kind == "control" {
+			flags += {.Focusable}
+			switch sub {
+			case "input":     role = .Text_Field; flags += {.Editable}
+			case "row":       role = .Row
+			case "container": role = .Dialog
+			case:             role = .Button
+			}
+			if len(lbl) == 0 {
+				lbl = len(sub) > 0 ? sub : "control"
+			}
+		} else if len(lbl) == 0 {
+			continue
+		}
+		append(&out, Ui_Node{
+			role   = role,
+			flags  = flags,
+			bounds = Rect{x = x, y = y, w = w, h = h},
+			label  = strings.clone(lbl, allocator),
+		})
+	}
+	return out[:], true
+}
+
+// Fetches fused Apple Vision OCR + Metal Sobel UI controls (`reflex.graph_dump`) in one ~25 ms
+// RPC pass for automatic Sparse-AX desktop fusion into the Unified Scene Graph.
+reflex_sidecar_graph_dump :: proc(
+	window_id: u32,
+	pid: i32,
+	rx: f32 = 0,
+	ry: f32 = 0,
+	rw: f32 = 1,
+	rh: f32 = 1,
+	include_controls := true,
+	max_nodes: int = MAX_NODES,
+	allocator := context.temp_allocator,
+) -> ([]Ui_Node, bool) {
+	when !(ODIN_OS == .Darwin && ODIN_ARCH == .arm64) {
+		return nil, false
+	} else {
+		if window_id == 0 do return nil, false
+		if !reflex_sidecar_daemon_listening() do return nil, false
+		if !reflex_sidecar_session_open(window_id, pid) do return nil, false
+
+		params := fmt.tprintf(
+			`{{"window_id":%d,"pid":%d,"roi":[%.4f,%.4f,%.4f,%.4f],"accurate":false,"include_controls":%s}}`,
+			window_id, pid, rx, ry, rw, rh, include_controls ? "true" : "false",
+		)
+		resp, rok := reflex_sidecar_rpc_call("reflex.graph_dump", params, context.temp_allocator)
+		if !rok {
+			reflex_wid_untrack(window_id)
+			return nil, false
+		}
+		return reflex_parse_graph_dump_nodes(resp, max_nodes, allocator)
+	}
+}
+
+// ── Spatial Canvas Inspection IPC Seam (`reflex.canvas_inspect`) ─────────────
+// Pairs cleanly with the companion `diri-reflex` Metal canvas occupancy / zoom analyzer
+// so canvas agents (Excalidraw, tldraw, Figma, Miro) know zoom_pct & open drawing regions.
+
+Reflex_Canvas_Inspect_Result :: struct {
+	free_rect:      Rect, // Normalized [0..1] largest open drawing region on canvas
+	zoom_pct:       f32,  // Estimated canvas zoom percentage (e.g. 100.0, 5.0; 0 if unknown)
+	occupied_count: int,  // Count of detected occupied strokes / shapes / clusters
+	ok:             bool,
+}
+
+reflex_parse_canvas_inspect_resp :: proc(resp: string) -> Reflex_Canvas_Inspect_Result {
+	res, pok := reflex_parse_result_obj(resp)
+	if !pok || !jbool(res, "ok", false) do return {}
+
+	out := Reflex_Canvas_Inspect_Result{
+		zoom_pct       = jf32(res, "zoom_pct", 0),
+		occupied_count = jint(res, "occupied_count", 0),
+		ok             = true,
+	}
+	if fv, has_f := res["free_rect"]; has_f {
+		#partial switch fr in fv {
+		case json.Array:
+			if len(fr) == 4 {
+				f_at :: proc(v: json.Value) -> f32 {
+					#partial switch n in v {
+					case json.Float:   return f32(n)
+					case json.Integer: return f32(n)
+					}
+					return 0
+				}
+				out.free_rect = Rect{x = f_at(fr[0]), y = f_at(fr[1]), w = f_at(fr[2]), h = f_at(fr[3])}
+			}
+		case json.Object:
+			out.free_rect = Rect{
+				x = jf32(fr, "x", 0),
+				y = jf32(fr, "y", 0),
+				w = jf32(fr, "w", 0),
+				h = jf32(fr, "h", 0),
+			}
+		}
+	}
+	return out
+}
+
+// Queries `diri-reflex` (`reflex.canvas_inspect`) for largest free canvas rect, zoom percentage,
+// and occupied cluster count on `wid`. Returns graceful `{ok = false}` when Reflex isn't listening.
+reflex_sidecar_canvas_inspect :: proc(
+	wid: u32,
+	pid: i32,
+	rx: f32 = 0,
+	ry: f32 = 0,
+	rw: f32 = 1,
+	rh: f32 = 1,
+) -> Reflex_Canvas_Inspect_Result {
+	when !(ODIN_OS == .Darwin && ODIN_ARCH == .arm64) {
+		return {}
+	} else {
+		if wid == 0 do return {}
+		if !reflex_sidecar_daemon_listening() do return {}
+		if !reflex_sidecar_session_open(wid, pid) do return {}
+
+		params := fmt.tprintf(
+			`{{"window_id":%d,"pid":%d,"roi":[%.4f,%.4f,%.4f,%.4f]}}`,
+			wid, pid, rx, ry, rw, rh,
+		)
+		resp, rok := reflex_sidecar_rpc_call("reflex.canvas_inspect", params, context.temp_allocator)
+		if !rok {
+			reflex_wid_untrack(wid)
+			return {}
+		}
+		return reflex_parse_canvas_inspect_resp(resp)
+	}
+}
