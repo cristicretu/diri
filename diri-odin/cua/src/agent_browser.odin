@@ -1959,6 +1959,91 @@ ab_exec :: proc(t: ^Ab_Tab, act: Action) -> string {
 		_, _ = ab_eval(t, fmt.tprintf(`(() => {{ window.scrollBy(%.0f, %.0f); return ''; }})()`, (a.x0 - a.x1) * 1280, (a.y0 - a.y1) * 900))
 		return ""
 
+	case Act_Gesture:
+		px: f64 = f64(a.x) * 1280.0
+		py: f64 = f64(a.y) * 800.0
+		ref, has_ref := ab_ref_or_err(a.sref, a.ref)
+		if !has_ref && spatial_anchor_active(a.spatial) {
+			sr, sm, sok, serr := ab_resolve_spatial_ref(t, a.role, a.name, 0, a.spatial)
+			if !sok do return serr
+			if len(sr) > 0 {
+				ref = sr
+				has_ref = true
+			} else {
+				px = f64(sm.node.center_x) * 1280.0
+				py = f64(sm.node.center_y) * 800.0
+			}
+		}
+		if has_ref {
+			if lx, ly, lerr := ab_locate_expr(t, ab_ref_js(ref), ref, .Move); len(lerr) == 0 {
+				px = f64(lx)
+				py = f64(ly)
+			}
+		} else if len(a.role) > 0 || len(a.name) > 0 {
+			if lx, ly, lerr := ab_locate_expr(t, ab_semantic_js(a.role, a.name, 0, false), a.name, .Move); len(lerr) == 0 {
+				px = f64(lx)
+				py = f64(ly)
+			}
+		} else {
+			vp, _ := ab_eval(t, `(() => (window.innerWidth || 1280) + "," + (window.innerHeight || 800))()`)
+			if comma := strings.index_byte(vp, ','); comma > 0 {
+				vw, okw := strconv.parse_f64(vp[:comma])
+				vh, okh := strconv.parse_f64(vp[comma + 1:])
+				if okw && okh && vw > 1 && vh > 1 {
+					nx := a.has_xy ? f64(a.x) : 0.5
+					ny := a.has_xy ? f64(a.y) : 0.5
+					px = nx > 1.0 ? nx : nx * vw
+					py = ny > 1.0 ? ny : ny * vh
+				}
+			}
+		}
+		steps := clamp(a.steps > 0 ? a.steps : 12, 1, 60)
+		dur_ms := clamp(a.duration_ms > 0 ? a.duration_ms : 220, 16, 5000)
+		switch a.gesture {
+		case .Pinch, .Smart_Zoom:
+			delta := a.gesture == .Smart_Zoom ? 0.5 : a.value
+			scale_factor := clamp(1.0 + delta, 0.1, 10.0)
+			rel_speed := max(100, int(800.0 * (220.0 / f64(dur_ms))))
+			pinch_params := fmt.tprintf(
+				`{{"x":%.1f,"y":%.1f,"scaleFactor":%.4f,"relativeSpeed":%d,"gestureSourceType":"default"}}`,
+				px, py, scale_factor, rel_speed,
+			)
+			if _, ok_p := ab_call(t, "Input.synthesizePinchGesture", pinch_params); !ok_p {
+				// Fallback for canvas apps & desktop Chromium builds: stepped Ctrl+wheel zoom
+				curve := gesture_build_phase_curve(.Pinch, -delta * 240.0, 0, 0, steps, context.temp_allocator)
+				step_sleep := max(4, dur_ms / steps)
+				for sample in curve {
+					if sample.phase != .Changed do continue
+					_, _ = ab_call(t, "Input.dispatchMouseEvent", fmt.tprintf(
+						`{{"type":"mouseWheel","x":%.1f,"y":%.1f,"deltaX":0,"deltaY":%.2f,"modifiers":2}}`,
+						px, py, sample.delta,
+					))
+					time.sleep(time.Duration(step_sleep) * time.Millisecond)
+				}
+			}
+			return ""
+		case .Pan, .Swipe:
+			mult: f64 = (a.gesture == .Swipe && abs(a.dx) <= 2.0 && abs(a.dy) <= 2.0) ? 320.0 : 1.0
+			curve := gesture_build_phase_curve(.Pan, 0, a.dx * mult, a.dy * mult, steps, context.temp_allocator)
+			step_sleep := max(4, dur_ms / steps)
+			for sample in curve {
+				if sample.phase != .Changed do continue
+				_, _ = ab_call(t, "Input.dispatchMouseEvent", fmt.tprintf(
+					`{{"type":"mouseWheel","x":%.1f,"y":%.1f,"deltaX":%.2f,"deltaY":%.2f}}`,
+					px, py, sample.dx, sample.dy,
+				))
+				time.sleep(time.Duration(step_sleep) * time.Millisecond)
+			}
+			return ""
+		case .Rotate:
+			_, _ = ab_eval(t, fmt.tprintf(
+				`(() => {{ const el = document.elementFromPoint(%.1f, %.1f) || document.body; if (el) {{ for (const n of ['gesturestart','gesturechange','gestureend']) {{ try {{ el.dispatchEvent(new CustomEvent(n, {{bubbles:true,cancelable:true,detail:{{rotation: n==='gesturestart' ? 0 : %.2f}}}})); }} catch {{}} }} }} return ''; }})()`,
+				px, py, a.value,
+			))
+			return ""
+		}
+		return ""
+
 	case Act_Drag:
 		da := a
 		fref, has_fref := ab_ref_or_err(da.from_sref, da.from_ref)

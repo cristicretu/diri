@@ -13,6 +13,7 @@
 #import <ScreenCaptureKit/ScreenCaptureKit.h>
 #import <UniformTypeIdentifiers/UniformTypeIdentifiers.h>
 #import <Vision/Vision.h>
+#import <libproc.h>
 #import <mach/mach.h>
 #import <pthread.h>
 #import <stdatomic.h>
@@ -5186,6 +5187,316 @@ bool cua_hal_post_swipe(int32_t pid, uint32_t window_id, float x0, float y0, flo
 
 bool cua_hal_post_swipe_ex(int32_t pid, uint32_t window_id, float x0, float y0, float x1, float y1, uint16_t duration_ms, bool inertia) {
     return cua_hal_post_drag_internal(pid, window_id, x0, y0, x1, y1, duration_ms, 0, inertia);
+}
+
+// ── Native macOS Trackpad Gestures (Pinch / Rotate / Smart Zoom / Pan / Swipe) ──
+
+static double cua_gesture_smoothstep(double t) {
+    if (t <= 0.0) return 0.0;
+    if (t >= 1.0) return 1.0;
+    return t * t * (3.0 - 2.0 * t);
+}
+
+static int64_t cua_gesture_swipe_dir(double dx, double dy) {
+    if (fabs(dx) < 1e-6 && fabs(dy) < 1e-6) return 0;
+    if (fabs(dx) >= fabs(dy)) {
+        return dx > 0.0 ? 8 /* right */ : 4 /* left */;
+    }
+    return dy > 0.0 ? 2 /* down */ : 1 /* up */;
+}
+
+static CGEventRef cua_build_trackpad_gesture_event(
+    int kind,
+    uint32_t phase,
+    CGPoint pt,
+    double wx,
+    double wy,
+    int32_t pid,
+    uint32_t wid,
+    double value,
+    int32_t pan_cg_dx,
+    int32_t pan_cg_dy,
+    int64_t swipe_dir,
+    int *out_err
+) {
+    if (out_err) *out_err = 0;
+
+    if (kind == CUA_GESTURE_PAN) {
+        CGEventRef ev = CGEventCreateScrollWheelEvent(NULL, kCGScrollEventUnitPixel, 2, pan_cg_dy, pan_cg_dx);
+        if (!ev) {
+            if (out_err) *out_err = -1;
+            return NULL;
+        }
+        CGEventSetFlags(ev, 0);
+        CGEventSetLocation(ev, pt);
+        CGEventSetIntegerValueField(ev, kCGScrollWheelEventIsContinuous, 1);
+        CGEventSetIntegerValueField(ev, kCGScrollWheelEventScrollPhase, (int64_t)phase);
+        cua_sl_set_window_location(ev, wx, wy);
+        if (pid > 0) cua_sl_set_int_field(ev, 40, (int64_t)pid);
+        if (wid != 0) {
+            cua_sl_set_int_field(ev, 51, (int64_t)wid);
+            cua_sl_set_int_field(ev, 91, (int64_t)wid);
+            cua_sl_set_int_field(ev, 92, (int64_t)wid);
+        }
+        @autoreleasepool {
+            NSEvent *check = [NSEvent eventWithCGEvent:ev];
+            if (check == nil || check.type != NSEventTypeScrollWheel) {
+                CFRelease(ev);
+                if (out_err) *out_err = -2;
+                return NULL;
+            }
+        }
+        return ev;
+    }
+
+    int64_t hid_type = 0;
+    NSEventType expected_type = NSEventTypeGesture;
+    switch (kind) {
+    case CUA_GESTURE_PINCH:
+        hid_type = 8;
+        expected_type = NSEventTypeMagnify;
+        break;
+    case CUA_GESTURE_ROTATE:
+        hid_type = 5;
+        expected_type = NSEventTypeRotate;
+        break;
+    case CUA_GESTURE_SMART_ZOOM:
+        hid_type = 22;
+        expected_type = NSEventTypeSmartMagnify;
+        break;
+    case CUA_GESTURE_SWIPE:
+        hid_type = 16;
+        expected_type = NSEventTypeSwipe;
+        break;
+    default:
+        if (out_err) *out_err = -1;
+        return NULL;
+    }
+
+    CGEventRef ev = CGEventCreate(NULL);
+    if (!ev) {
+        if (out_err) *out_err = -1;
+        return NULL;
+    }
+    CGEventSetType(ev, (CGEventType)NSEventTypeGesture);
+    CGEventSetLocation(ev, pt);
+    CGEventSetFlags(ev, 0);
+    cua_sl_set_int_field(ev, 110, hid_type);
+    cua_sl_set_int_field(ev, 132, (int64_t)phase);
+    if (kind == CUA_GESTURE_PINCH) {
+        CGEventSetDoubleValueField(ev, (CGEventField)113, value);
+    } else if (kind == CUA_GESTURE_ROTATE) {
+        CGEventSetDoubleValueField(ev, (CGEventField)114, value);
+    } else if (kind == CUA_GESTURE_SWIPE && phase == kCGGesturePhaseBegan && swipe_dir != 0) {
+        cua_sl_set_int_field(ev, 115, swipe_dir);
+    }
+
+    cua_sl_set_window_location(ev, wx, wy);
+    if (pid > 0) cua_sl_set_int_field(ev, 40, (int64_t)pid);
+    if (wid != 0) {
+        cua_sl_set_int_field(ev, 51, (int64_t)wid);
+        cua_sl_set_int_field(ev, 91, (int64_t)wid);
+        cua_sl_set_int_field(ev, 92, (int64_t)wid);
+    }
+
+    @autoreleasepool {
+        NSEvent *check = [NSEvent eventWithCGEvent:ev];
+        if (check == nil || check.type != expected_type) {
+            CFRelease(ev);
+            if (out_err) *out_err = -2;
+            return NULL;
+        }
+    }
+    return ev;
+}
+
+int cua_hal_validate_trackpad_gesture(int kind) {
+    CGPoint pt = CGPointMake(100.0, 100.0);
+    int err = 0;
+
+    if (kind == CUA_GESTURE_SMART_ZOOM) {
+        CGEventRef ev = cua_build_trackpad_gesture_event(kind, kCGGesturePhaseNone, pt, 50.0, 50.0, 0, 0, 0.0, 0, 0, 0, &err);
+        if (!ev) return err != 0 ? err : -2;
+        CFRelease(ev);
+        return 0;
+    }
+
+    if (kind == CUA_GESTURE_PAN) {
+        const uint32_t phases[4] = {
+            kCGScrollPhaseBegan,
+            kCGScrollPhaseChanged,
+            kCGScrollPhaseEnded,
+            kCGScrollPhaseCancelled,
+        };
+        for (int i = 0; i < 4; i++) {
+            int32_t d = (phases[i] == kCGScrollPhaseChanged) ? -12 : 0;
+            CGEventRef ev = cua_build_trackpad_gesture_event(kind, phases[i], pt, 50.0, 50.0, 0, 0, 0.0, d, d, 0, &err);
+            if (!ev) return err != 0 ? err : -2;
+            CFRelease(ev);
+        }
+        return 0;
+    }
+
+    if (kind == CUA_GESTURE_PINCH || kind == CUA_GESTURE_ROTATE || kind == CUA_GESTURE_SWIPE) {
+        const uint32_t phases[4] = {
+            kCGGesturePhaseBegan,
+            kCGGesturePhaseChanged,
+            kCGGesturePhaseEnded,
+            kCGGesturePhaseCancelled,
+        };
+        for (int i = 0; i < 4; i++) {
+            if (kind == CUA_GESTURE_SWIPE && phases[i] == kCGGesturePhaseChanged) continue;
+            double v = (phases[i] == kCGGesturePhaseChanged) ? 0.05 : 0.0;
+            int64_t dir = (kind == CUA_GESTURE_SWIPE && phases[i] == kCGGesturePhaseBegan) ? 8 : 0;
+            CGEventRef ev = cua_build_trackpad_gesture_event(kind, phases[i], pt, 50.0, 50.0, 0, 0, v, 0, 0, dir, &err);
+            if (!ev) return err != 0 ? err : -2;
+            CFRelease(ev);
+        }
+        return 0;
+    }
+
+    return -1;
+}
+
+int cua_hal_post_trackpad_gesture(
+    uint32_t wid,
+    int pid,
+    int kind,
+    double x,
+    double y,
+    double value,
+    double dx,
+    double dy,
+    int steps,
+    int duration_ms
+) {
+    if (pid <= 0 || cua_hal_is_security_prompt_pid((int32_t)pid)) return -1;
+    if (kind < CUA_GESTURE_PINCH || kind > CUA_GESTURE_SWIPE) return -1;
+
+    CGRect bounds = CGRectZero;
+    if (!cua_window_bounds(wid, &bounds)) return -1;
+
+    double nx = isnan(x) ? 0.5 : fmin(1.0, fmax(0.0, x));
+    double ny = isnan(y) ? 0.5 : fmin(1.0, fmax(0.0, y));
+    double wx = bounds.size.width * nx;
+    double wy = bounds.size.height * ny;
+    CGPoint pt = CGPointMake(bounds.origin.x + wx, bounds.origin.y + wy);
+
+    if (steps <= 0) steps = 12;
+    if (steps > 60) steps = 60;
+    if (duration_ms <= 0) duration_ms = 220;
+    if (duration_ms < 16) duration_ms = 16;
+    if (duration_ms > 5000) duration_ms = 5000;
+
+    int64_t swipe_dir = 0;
+    if (kind == CUA_GESTURE_SWIPE) {
+        swipe_dir = cua_gesture_swipe_dir(dx, dy);
+        if (swipe_dir == 0) return -1;
+    }
+
+    // Prime pointer position over the target window in the background (0 focus steal).
+    CGEventRef mv = CGEventCreateMouseEvent(NULL, kCGEventMouseMoved, pt, kCGMouseButtonLeft);
+    if (mv) {
+        cua_sl_stamp_mouse_fields(mv, (int32_t)pid, wid, 0, 2, 0, 0, 0, wx, wy);
+        cua_sl_post_event_to_pid((int32_t)pid, mv, false);
+        CFRelease(mv);
+    }
+
+    int err = 0;
+    if (kind == CUA_GESTURE_SMART_ZOOM) {
+        CGEventRef ev = cua_build_trackpad_gesture_event(kind, kCGGesturePhaseNone, pt, wx, wy, (int32_t)pid, wid, 0.0, 0, 0, 0, &err);
+        if (!ev) return err != 0 ? err : -2;
+        cua_sl_post_event_to_pid((int32_t)pid, ev, false);
+        CFRelease(ev);
+        return 0;
+    }
+
+    const uint32_t ph_began     = (kind == CUA_GESTURE_PAN) ? (uint32_t)kCGScrollPhaseBegan     : (uint32_t)kCGGesturePhaseBegan;
+    const uint32_t ph_changed   = (kind == CUA_GESTURE_PAN) ? (uint32_t)kCGScrollPhaseChanged   : (uint32_t)kCGGesturePhaseChanged;
+    const uint32_t ph_ended     = (kind == CUA_GESTURE_PAN) ? (uint32_t)kCGScrollPhaseEnded     : (uint32_t)kCGGesturePhaseEnded;
+    const uint32_t ph_cancelled = (kind == CUA_GESTURE_PAN) ? (uint32_t)kCGScrollPhaseCancelled : (uint32_t)kCGGesturePhaseCancelled;
+
+    CGEventRef ev_began = cua_build_trackpad_gesture_event(kind, ph_began, pt, wx, wy, (int32_t)pid, wid, 0.0, 0, 0, swipe_dir, &err);
+    if (!ev_began) return err != 0 ? err : -2;
+    cua_sl_post_event_to_pid((int32_t)pid, ev_began, false);
+    CFRelease(ev_began);
+
+    bool active = true;
+    int rc = 0;
+
+    if (kind == CUA_GESTURE_SWIPE) {
+        usleep((useconds_t)(fmin((double)duration_ms, 80.0) * 1000.0));
+    } else {
+        double total_cg_dx = -dx;
+        double total_cg_dy = -dy;
+        int32_t prev_px = 0;
+        int32_t prev_py = 0;
+        double prev_s = 0.0;
+        for (int i = 1; i <= steps; i++) {
+            double t = (double)i / (double)steps;
+            double cur_s = cua_gesture_smoothstep(t);
+            double weight = cur_s - prev_s;
+            prev_s = cur_s;
+
+            int t0_ms = (i - 1) * duration_ms / steps;
+            int t1_ms = i * duration_ms / steps;
+            int dt_ms = t1_ms - t0_ms;
+            if (dt_ms > 0) usleep((useconds_t)(dt_ms * 1000));
+
+            double step_val = value * weight;
+            int32_t step_px = 0;
+            int32_t step_py = 0;
+            if (kind == CUA_GESTURE_PAN) {
+                int32_t cur_px = (int32_t)lround(total_cg_dx * cur_s);
+                int32_t cur_py = (int32_t)lround(total_cg_dy * cur_s);
+                step_px = cur_px - prev_px;
+                step_py = cur_py - prev_py;
+                prev_px = cur_px;
+                prev_py = cur_py;
+            }
+
+            CGEventRef ev_ch = cua_build_trackpad_gesture_event(kind, ph_changed, pt, wx, wy, (int32_t)pid, wid, step_val, step_px, step_py, 0, &err);
+            if (!ev_ch) {
+                rc = err != 0 ? err : -2;
+                break;
+            }
+            cua_sl_post_event_to_pid((int32_t)pid, ev_ch, false);
+            CFRelease(ev_ch);
+        }
+    }
+
+    if (rc != 0 && active) {
+        int cancel_err = 0;
+        CGEventRef ev_cancel = cua_build_trackpad_gesture_event(kind, ph_cancelled, pt, wx, wy, (int32_t)pid, wid, 0.0, 0, 0, 0, &cancel_err);
+        if (ev_cancel) {
+            cua_sl_post_event_to_pid((int32_t)pid, ev_cancel, false);
+            CFRelease(ev_cancel);
+        }
+        return rc;
+    }
+
+    CGEventRef ev_end = cua_build_trackpad_gesture_event(kind, ph_ended, pt, wx, wy, (int32_t)pid, wid, 0.0, 0, 0, 0, &err);
+    if (!ev_end) {
+        int cancel_err = 0;
+        CGEventRef ev_cancel = cua_build_trackpad_gesture_event(kind, ph_cancelled, pt, wx, wy, (int32_t)pid, wid, 0.0, 0, 0, 0, &cancel_err);
+        if (ev_cancel) {
+            cua_sl_post_event_to_pid((int32_t)pid, ev_cancel, false);
+            CFRelease(ev_cancel);
+        }
+        return err != 0 ? err : -2;
+    }
+    cua_sl_post_event_to_pid((int32_t)pid, ev_end, false);
+    CFRelease(ev_end);
+    return 0;
+}
+
+int32_t cua_hal_parent_pid(int32_t pid) {
+    if (pid <= 1) return 0;
+    struct proc_bsdinfo bsd;
+    memset(&bsd, 0, sizeof(bsd));
+    int n = proc_pidinfo((int)pid, PROC_PIDTBSDINFO, 0, &bsd, (int)sizeof(bsd));
+    if (n <= 0) return 0;
+    return (int32_t)bsd.pbi_ppid;
 }
 
 int32_t cua_hal_clipboard_read(uint8_t **out_text, uint8_t **out_html, int32_t *out_html_len) {

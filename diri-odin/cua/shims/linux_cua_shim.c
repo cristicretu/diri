@@ -1825,6 +1825,45 @@ bool cua_hal_post_swipe_ex(int32_t pid, uint32_t window_id, float x0, float y0, 
     return cua_hal_post_drag(pid, window_id, x0, y0, x1, y1, duration_ms);
 }
 
+int cua_hal_validate_trackpad_gesture(int kind) {
+    if (kind == CUA_GESTURE_PAN) return 0;
+    if (kind < CUA_GESTURE_PINCH || kind > CUA_GESTURE_SWIPE) return -1;
+    return -3;
+}
+
+int cua_hal_post_trackpad_gesture(
+    uint32_t wid,
+    int pid,
+    int kind,
+    double x,
+    double y,
+    double value,
+    double dx,
+    double dy,
+    int steps,
+    int duration_ms
+) {
+    (void)value;
+    if (kind < CUA_GESTURE_PINCH || kind > CUA_GESTURE_SWIPE) return -1;
+    if (kind == CUA_GESTURE_PAN) {
+        int n = steps > 0 ? steps : 6;
+        if (n > 20) n = 20;
+        int dur = duration_ms > 0 ? duration_ms : 160;
+        int step_ms = dur / n;
+        float nx = (float)(x < 0.0 ? 0.0 : (x > 1.0 ? 1.0 : x));
+        float ny = (float)(y < 0.0 ? 0.0 : (y > 1.0 ? 1.0 : y));
+        float sdx = (float)(dx / (double)n);
+        float sdy = (float)(dy / (double)n);
+        bool any = false;
+        for (int i = 0; i < n; i++) {
+            if (cua_hal_post_scroll((int32_t)pid, wid, nx, ny, sdx, sdy)) any = true;
+            if (step_ms > 0 && i + 1 < n) usleep((useconds_t)(step_ms * 1000));
+        }
+        return any ? 0 : -1;
+    }
+    return -3;
+}
+
 // ── Browser Discovery (System + Snap/Flatpak + Playwright/Puppeteer Cache) ───
 
 static bool scan_playwright_dir(const char *root, char *out, int32_t cap) {
@@ -2075,6 +2114,27 @@ int32_t cua_hal_app_name(int32_t pid, char *out, int32_t cap) {
     }
     fclose(f);
     return (int32_t)strlen(out);
+}
+
+int32_t cua_hal_parent_pid(int32_t pid) {
+    if (pid <= 1) return 0;
+    char p[64];
+    snprintf(p, sizeof(p), "/proc/%d/stat", pid);
+    FILE *f = fopen(p, "r");
+    if (!f) return 0;
+    char buf[512] = {0};
+    size_t n = fread(buf, 1, sizeof(buf) - 1, f);
+    fclose(f);
+    if (n == 0) return 0;
+    char *rp = strrchr(buf, ')');
+    if (!rp || rp[1] != ' ') return 0;
+    // After ") ": state (char) space ppid (int)
+    char state = 0;
+    int ppid = 0;
+    if (sscanf(rp + 2, "%c %d", &state, &ppid) == 2 && ppid > 0) {
+        return (int32_t)ppid;
+    }
+    return 0;
 }
 
 bool cua_hal_app_bundle_info(int32_t pid, char *bundle_id, int32_t bid_cap, char *name, int32_t name_cap, char *version, int32_t ver_cap) {

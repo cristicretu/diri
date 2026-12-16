@@ -1551,6 +1551,18 @@ stream_dispatch_mcp :: proc(
 		port := max(0, jint(args, "port", 0))
 		interactive := jbool(args, "interactive", true)
 
+		if interactive && ctx != nil && ctx.reg != nil {
+			if sinfo, ok_si := registry_resolve_surface(ctx.reg, ctx.sm, resolved, context.temp_allocator); ok_si {
+				if blocked, breason := self_guard_check_surface(sinfo, context.temp_allocator); blocked {
+					sb := strings.builder_make(allocator)
+					strings.write_string(&sb, `{"ok":false,"error":`)
+					write_json_string(&sb, fmt.tprintf("%s (pass interactive:false for read-only stream)", breason))
+					strings.write_byte(&sb, '}')
+					return strings.to_string(sb), true
+				}
+			}
+		}
+
 		pref := surface_id_prefix(resolved)
 		is_ext := ext_is_surface(resolved)
 

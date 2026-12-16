@@ -984,7 +984,7 @@ skills_check_args :: proc(params: []Skill_Param, args_v: json.Value, has_args: b
 skills_is_allowed_op :: proc(op: string) -> bool {
 	switch op {
 	// Odin CUA ops:
-	case "click", "fill", "type", "patch_text", "key", "press", "scroll", "swipe", "drag", "hover",
+	case "click", "fill", "type", "patch_text", "key", "press", "scroll", "swipe", "drag", "gesture", "pinch", "rotate", "smart_zoom", "hover",
 	     "clear", "select", "scroll_to", "jump_to", "scroll_to_top", "harvest_list", "menu", "wait", "goto", "back", "home", "open",
 	     "upload", "dialog", "collect", "read", "pipe", "handoff", "continuity", "watch", "stream":
 		return true
@@ -2020,6 +2020,11 @@ skills_step_to_action_raw :: proc(so: json.Object, allocator := context.temp_all
 			no_inertia   = no_in,
 			duration_ms  = u16(max(20, jint(src, "duration_ms", no_in ? 260 : 180))),
 		}, true, ""
+	case "gesture", "pinch", "rotate", "smart_zoom", "smartzoom":
+		if ga, ok_g := parse_gesture_action(op, src, allocator); ok_g {
+			return ga, true, ""
+		}
+		return {}, false, "invalid gesture step"
 	case "menu":
 		p := jstr(src, "path", jstr(src, "text"))
 		return Act_Menu{path = strings.clone(p, allocator)}, true, ""
