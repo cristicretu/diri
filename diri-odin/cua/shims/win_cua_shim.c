@@ -1933,3 +1933,35 @@ CuaLlamaResult cua_llama_infer_constrained(const char *prompt, const char *gbnf_
     copy_str(r.error, (int32_t)sizeof(r.error), "local llama inference not enabled on Windows helper");
     return r;
 }
+
+bool cua_hal_read_active_context(CuaActiveContext *out) {
+    if (!out) return false;
+    memset(out, 0, sizeof(*out));
+    out->caret_location = -1;
+    int32_t fpid = cua_hal_frontmost_pid();
+    out->frontmost_pid = fpid;
+    if (fpid > 0) {
+        (void)cua_hal_app_name(fpid, out->frontmost_app, (int32_t)sizeof(out->frontmost_app));
+    }
+    CuaWindowInfo wins[16];
+    int32_t n = cua_hal_list_windows(wins, 16);
+    for (int32_t i = 0; i < n; i++) {
+        if (out->frontmost_window_id == 0 && (fpid <= 0 || wins[i].pid == fpid)) {
+            out->frontmost_window_id = wins[i].window_id;
+            if (out->frontmost_pid <= 0) out->frontmost_pid = wins[i].pid;
+            if (out->frontmost_app[0] == '\0') copy_str(out->frontmost_app, (int32_t)sizeof(out->frontmost_app), wins[i].app_name);
+            copy_str(out->frontmost_title, (int32_t)sizeof(out->frontmost_title), wins[i].title);
+        }
+        if (out->mru_count < 3) {
+            CuaMruWindow *dst = &out->mru_windows[out->mru_count++];
+            dst->window_id = wins[i].window_id;
+            dst->pid = wins[i].pid;
+            copy_str(dst->app_name, (int32_t)sizeof(dst->app_name), wins[i].app_name);
+            copy_str(dst->title, (int32_t)sizeof(dst->title), wins[i].title);
+            copy_str(dst->bundle_id, (int32_t)sizeof(dst->bundle_id), wins[i].bundle_id);
+        }
+        if (out->frontmost_window_id != 0 && out->mru_count >= 3) break;
+    }
+    out->ok = (out->frontmost_pid > 0 || out->mru_count > 0);
+    return out->ok;
+}

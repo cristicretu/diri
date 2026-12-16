@@ -5432,3 +5432,118 @@ int32_t cua_hal_extract_pdf_text(const char *path_or_url, uint8_t **out_text, in
         return (int32_t)utf8.length;
     }
 }
+
+// ── Active Human Context (<5ms, zero focus steal) ────────────────────────────
+// Reads frontmost app/window, active AXSelectedText (highlighted by the person),
+// focused element role/caret, and top 3 MRU open windows in front-to-back order.
+bool cua_hal_read_active_context(CuaActiveContext *out) {
+    if (!out) return false;
+    memset(out, 0, sizeof(*out));
+    out->caret_location = -1;
+
+    @autoreleasepool {
+        int32_t fpid = cua_hal_frontmost_pid();
+        out->frontmost_pid = fpid;
+        if (fpid > 0) {
+            NSRunningApplication *app = [NSRunningApplication runningApplicationWithProcessIdentifier:fpid];
+            if (app) {
+                if (app.localizedName.length > 0) {
+                    copy_cstr(out->frontmost_app, (int32_t)sizeof(out->frontmost_app), app.localizedName);
+                }
+                if (app.bundleIdentifier.length > 0) {
+                    copy_cstr(out->frontmost_bundle_id, (int32_t)sizeof(out->frontmost_bundle_id), app.bundleIdentifier);
+                }
+            }
+        }
+
+        // Read top 3 MRU normal-layer open windows in CGWindowList front-to-back z-order.
+        CuaWindowInfo wins[32];
+        int32_t n_wins = cua_hal_list_windows(wins, 32);
+        for (int32_t i = 0; i < n_wins; i++) {
+            const CuaWindowInfo *w = &wins[i];
+            if (w->layer != 0 || w->w < 100.0f || w->h < 100.0f) continue;
+            if (out->frontmost_window_id == 0 && (fpid <= 0 || w->pid == fpid)) {
+                out->frontmost_window_id = w->window_id;
+                if (out->frontmost_pid <= 0) out->frontmost_pid = w->pid;
+                if (out->frontmost_app[0] == '\0' && w->app_name[0] != '\0') {
+                    copy_lit(out->frontmost_app, (int32_t)sizeof(out->frontmost_app), w->app_name);
+                }
+                if (out->frontmost_bundle_id[0] == '\0' && w->bundle_id[0] != '\0') {
+                    copy_lit(out->frontmost_bundle_id, (int32_t)sizeof(out->frontmost_bundle_id), w->bundle_id);
+                }
+                if (w->title[0] != '\0') {
+                    copy_lit(out->frontmost_title, (int32_t)sizeof(out->frontmost_title), w->title);
+                }
+            }
+            if (out->mru_count < 3) {
+                bool dup = false;
+                for (int32_t j = 0; j < out->mru_count; j++) {
+                    if (out->mru_windows[j].window_id == w->window_id) {
+                        dup = true;
+                        break;
+                    }
+                }
+                if (!dup) {
+                    CuaMruWindow *dst = &out->mru_windows[out->mru_count++];
+                    dst->window_id = w->window_id;
+                    dst->pid = w->pid;
+                    copy_lit(dst->app_name, (int32_t)sizeof(dst->app_name), w->app_name);
+                    copy_lit(dst->title, (int32_t)sizeof(dst->title), w->title);
+                    copy_lit(dst->bundle_id, (int32_t)sizeof(dst->bundle_id), w->bundle_id);
+                }
+            }
+            if (out->frontmost_window_id != 0 && out->mru_count >= 3) break;
+        }
+
+        // Read active AXFocusedUIElement -> role, label, AXSelectedText, AXSelectedTextRange.
+        // Skip security prompts and keep AX messaging timeout tight (80ms) for <5ms typical latency.
+        if (out->frontmost_pid > 0 && !cua_hal_is_security_prompt_pid(out->frontmost_pid)) {
+            AXUIElementRef app_el = AXUIElementCreateApplication(out->frontmost_pid);
+            if (app_el) {
+                AXUIElementSetMessagingTimeout(app_el, 0.08f);
+                CFTypeRef focused_ref = NULL;
+                if (AXUIElementCopyAttributeValue(app_el, kAXFocusedUIElementAttribute, &focused_ref) == kAXErrorSuccess && focused_ref) {
+                    if (CFGetTypeID(focused_ref) == AXUIElementGetTypeID()) {
+                        AXUIElementRef fel = (AXUIElementRef)focused_ref;
+                        AXUIElementSetMessagingTimeout(fel, 0.08f);
+
+                        NSString *role = ax_copy_string_single(fel, kAXRoleAttribute);
+                        if (role.length > 0) {
+                            copy_cstr(out->focused_role, (int32_t)sizeof(out->focused_role), role);
+                        }
+                        NSString *lbl = ax_copy_string_single(fel, kAXTitleAttribute);
+                        if (lbl.length == 0) lbl = ax_copy_string_single(fel, kAXDescriptionAttribute);
+                        if (lbl.length == 0) lbl = ax_copy_string_single(fel, kAXPlaceholderValueAttribute);
+                        if (lbl.length > 0) {
+                            copy_cstr(out->focused_label, (int32_t)sizeof(out->focused_label), lbl);
+                        }
+                        // Never expose selected text from password/secure fields.
+                        bool is_secure = (role && [role isEqualToString:@"AXSecureTextField"]);
+                        if (!is_secure) {
+                            NSString *sel = ax_copy_string_single(fel, kAXSelectedTextAttribute);
+                            if (sel.length > 0) {
+                                copy_cstr(out->selected_text, (int32_t)sizeof(out->selected_text), sel);
+                            }
+                        }
+                        CFTypeRef range_ref = NULL;
+                        if (AXUIElementCopyAttributeValue(fel, kAXSelectedTextRangeAttribute, &range_ref) == kAXErrorSuccess && range_ref) {
+                            if (CFGetTypeID(range_ref) == AXValueGetTypeID() && AXValueGetType((AXValueRef)range_ref) == kAXValueTypeCFRange) {
+                                CFRange cr = CFRangeMake(0, 0);
+                                if (AXValueGetValue((AXValueRef)range_ref, kAXValueTypeCFRange, &cr)) {
+                                    out->caret_location = (int32_t)cr.location;
+                                    out->caret_length = (int32_t)cr.length;
+                                }
+                            }
+                            CFRelease(range_ref);
+                        }
+                    }
+                    CFRelease(focused_ref);
+                }
+                CFRelease(app_el);
+            }
+        }
+
+        out->ok = (out->frontmost_pid > 0 || out->mru_count > 0);
+        return out->ok;
+    }
+}

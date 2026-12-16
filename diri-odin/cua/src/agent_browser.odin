@@ -2162,6 +2162,85 @@ ab_exec :: proc(t: ^Ab_Tab, act: Action) -> string {
 	case Act_Harvest_List:
 		return ""
 
+	case Act_Patch_Text:
+		if len(a.find_text) == 0 do return "patch_text requires non-empty find_text"
+		// Step A: If `section` is specified, scroll matching section into view first.
+		if len(a.section) > 0 {
+			sec_js := fmt.tprintf(
+				`((sec) => {{ const sl = sec.toLowerCase(); const tw = document.createTreeWalker(document.body || document.documentElement, NodeFilter.SHOW_TEXT); let nd; while ((nd = tw.nextNode())) {{ if ((nd.data || '').toLowerCase().includes(sl)) {{ const el = nd.parentElement; if (el) el.scrollIntoView({{block:'center'}}); return 'found'; }} }} return 'none'; }})(%s)`,
+				ab_json_quote(a.section),
+			)
+			_, _ = ab_eval(t, sec_js)
+		}
+		// Step B: Select exact span in targeted input/textarea/contentEditable (or active editable) and replace.
+		ref, has_ref := ab_ref_or_err(a.sref, a.ref)
+		target_expr := "null"
+		if has_ref {
+			target_expr = ab_ref_js(ref)
+		} else if len(a.role) > 0 || len(a.name) > 0 {
+			target_expr = ab_semantic_js(a.role, a.name, 0)
+		}
+		patch_js := fmt.tprintf(
+			`((explicitEl, needle, wantNth) => {{
+				const cands = [];
+				if (explicitEl) cands.push(explicitEl);
+				if (document.activeElement && (document.activeElement.tagName === 'INPUT' || document.activeElement.tagName === 'TEXTAREA' || document.activeElement.isContentEditable)) cands.push(document.activeElement);
+				for (const e of document.querySelectorAll('textarea,input,[contenteditable="true"],[contenteditable=""]')) cands.push(e);
+				const seen = new Set();
+				for (const el of cands) {{
+					if (!el || seen.has(el)) continue;
+					seen.add(el);
+					const doc = el.ownerDocument || document;
+					const win = doc.defaultView || window;
+					if (el.tagName === 'INPUT' || el.tagName === 'TEXTAREA') {{
+						const v = String(el.value || '');
+						let pos = -1, from = 0;
+						for (let k = 0; k <= wantNth; k++) {{ pos = v.indexOf(needle, from); if (pos < 0) break; from = pos + needle.length; }}
+						if (pos < 0) continue;
+						el.scrollIntoView({{block:'center'}});
+						el.focus({{preventScroll:true}});
+						try {{ el.setSelectionRange(pos, pos + needle.length); }} catch {{}}
+						return 'selected';
+					}}
+					if (el.isContentEditable) {{
+						const tw = doc.createTreeWalker(el, NodeFilter.SHOW_TEXT);
+						const segs = []; let full = '', nd;
+						while ((nd = tw.nextNode())) {{ const st = nd.data || ''; if (!st.length) continue; segs.push({{node:nd, start:full.length, end:full.length + st.length}}); full += st; }}
+						let pos = -1, from = 0;
+						for (let k = 0; k <= wantNth; k++) {{ pos = full.indexOf(needle, from); if (pos < 0) break; from = pos + needle.length; }}
+						if (pos < 0) continue;
+						const endPos = pos + needle.length;
+						let sn = null, so = 0, en = null, eo = 0;
+						for (const sg of segs) {{
+							if (!sn && pos >= sg.start && pos < sg.end) {{ sn = sg.node; so = pos - sg.start; }}
+							if (endPos > sg.start && endPos <= sg.end) {{ en = sg.node; eo = endPos - sg.start; break; }}
+						}}
+						const sl = win.getSelection();
+						if (!sn || !en || !sl) continue;
+						el.scrollIntoView({{block:'center'}});
+						el.focus({{preventScroll:true}});
+						const r = doc.createRange();
+						r.setStart(sn, so); r.setEnd(en, eo);
+						sl.removeAllRanges(); sl.addRange(r);
+						return 'selected';
+					}}
+				}}
+				return 'not-found';
+			}})(%s, %s, %d)`,
+			target_expr, ab_json_quote(a.find_text), max(0, a.occurrence),
+		)
+		sv, sok := ab_eval(t, patch_js)
+		if !sok do return "page is loading; try again"
+		if sv != "selected" do return fmt.tprintf("patch_text: %q not found in editable DOM", a.find_text)
+		if len(a.replace_text) == 0 {
+			_ = ab_press(t, "Backspace", 0)
+		} else {
+			if _, iok := ab_call(t, "Input.insertText", fmt.tprintf(`{{"text":%s}}`, ab_json_quote(a.replace_text))); !iok {
+				return "patch_text insert failed"
+			}
+		}
+		return ""
+
 	case Act_Menu:
 		return "menu action applies to desktop apps, not browser tabs"
 

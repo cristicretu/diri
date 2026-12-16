@@ -111,6 +111,30 @@ Cua_Open_Result :: struct {
 	error:    [160]u8,
 }
 
+Cua_Mru_Window :: struct {
+	window_id: u32,
+	pid:       i32,
+	app_name:  [128]u8,
+	title:     [256]u8,
+	bundle_id: [128]u8,
+}
+
+Cua_Active_Context :: struct {
+	ok:                  bool,
+	frontmost_pid:       i32,
+	frontmost_window_id: u32,
+	frontmost_app:       [128]u8,
+	frontmost_bundle_id: [128]u8,
+	frontmost_title:     [256]u8,
+	focused_role:        [64]u8,
+	focused_label:       [160]u8,
+	selected_text:       [2048]u8,
+	caret_location:      i32,
+	caret_length:        i32,
+	mru_count:           i32,
+	mru_windows:         [3]Cua_Mru_Window,
+}
+
 Cua_Llama_Result :: struct {
 	ok:         bool,
 	available:  bool,
@@ -195,6 +219,7 @@ foreign cua_shims {
 	cua_hal_rim_gpu_ms             :: proc(w_px, h_px, frames: i32) -> f64 ---
 	cua_hal_rim_gpu_alive          :: proc() -> bool ---
 	cua_hal_frontmost_pid          :: proc() -> i32 ---
+	cua_hal_read_active_context    :: proc(out: ^Cua_Active_Context) -> bool ---
 	cua_hal_activate_pid           :: proc(pid: i32) -> bool ---
 	cua_hal_open                   :: proc(target: cstring, app: cstring, activate: bool) -> Cua_Open_Result ---
 	cua_hal_app_is_active          :: proc(pid: i32) -> bool ---
@@ -296,7 +321,6 @@ cua_extract_pdf_text :: proc(path_or_url: string, max_chars := 32000, allocator 
 	return strings.clone(string(ptr[:n]), allocator)
 }
 
-@(private = "file")
 raw_nodes_to_ui :: proc(raw: []Cua_Raw_Node, allocator := context.temp_allocator) -> []Ui_Node {
 	out := make([]Ui_Node, len(raw), allocator)
 	for i := 0; i < len(raw); i += 1 {
@@ -1022,7 +1046,6 @@ is_irreversible_action_label :: proc(label: string) -> bool {
 	return false
 }
 
-@(private = "file")
 resolve_target_node :: proc(snap: ^Ui_Snapshot, ref: u16, role, name: string, nth := 0) -> (node: ^Ui_Node, err: string) {
 	if ref > 0 {
 		if n, nok := snapshot_find_ref(snap, ref); nok do return n, ""
@@ -1303,6 +1326,7 @@ registry_exec_action :: proc(
 		}
 	case Act_Scroll:
 		mkind = .Scroll
+		scroll_atlas_advance(&sess.atlas, scroll_atlas_delta_from_scroll(a.dy, info.viewport_h))
 		if a.ref > 0 {
 			if n, nok := snapshot_find_ref(snap, a.ref); nok {
 				target_node = n
@@ -1312,6 +1336,58 @@ registry_exec_action :: proc(
 		}
 	case Act_Scroll_To:
 		mkind = .Scroll
+		if info.kind == .Mock_Surface && len(a.name) > 0 {
+			if snap != nil {
+				if _, ok_now := snapshot_find_semantic(snap, "", a.name, 0); ok_now {
+					return true, ""
+				}
+			}
+			if a.use_atlas {
+				if am := scroll_atlas_find(&sess.atlas, a.name); am.found {
+					_, _, step_dy := scroll_atlas_plan_jump(am.delta_pages, info.viewport_h)
+					scroll_atlas_advance(&sess.atlas, am.delta_pages)
+					if m := registry_find_mock(reg, sess.surface_id); m != nil {
+						m.scroll_y = max(f32(0), m.scroll_y + step_dy)
+					}
+					return true, ""
+				}
+			}
+		}
+		if info.kind == .Desktop_Window && len(a.name) > 0 && a.ref == 0 {
+			if snap != nil {
+				if _, ok_now := snapshot_find_semantic(snap, "", a.name, 0); ok_now {
+					return true, ""
+				}
+			}
+			// Consult live Scroll_Atlas first for bidirectional delta jump in 1–2 dead-stop scrolls.
+			eff_dir := a.direction
+			max_tries := a.max_scrolls > 0 ? min(a.max_scrolls, 12) : 5
+			step_dy: f32 = strings.equal_fold(strings.trim_space(eff_dir), "up") ? -520.0 : 520.0
+			if a.use_atlas {
+				if am := scroll_atlas_find(&sess.atlas, a.name); am.found {
+					jdir, jsteps, jdy := scroll_atlas_plan_jump(am.delta_pages, info.viewport_h)
+					if jsteps > 0 {
+						eff_dir = jdir
+						max_tries = max(jsteps + 1, 2)
+						step_dy = jdy
+					}
+				}
+			}
+			for _ in 0 ..< max_tries {
+				g := coord_pid_lock(info.pid)
+				_ = cua_hal_ax_scroll(info.pid, info.window_id, 0, 0.5, 0.5, 0, step_dy, nil, 0)
+				coord_pid_unlock(g)
+				scroll_atlas_advance(&sess.atlas, scroll_atlas_delta_from_scroll(step_dy, info.viewport_h))
+				time.sleep(80 * time.Millisecond)
+				_, _ = registry_observe(reg, sm, sess.surface_id, sess.agent_id, .Tree, MAX_NODES, context.temp_allocator)
+				if cur_s := session_curr_snapshot(sess); cur_s != nil {
+					if _, found_d := snapshot_find_semantic(cur_s, "", a.name, 0); found_d {
+						return true, ""
+					}
+				}
+			}
+			return false, fmt.tprintf("%q not found after %d scrolls (%s)", a.name, max_tries, eff_dir)
+		}
 		if info.kind == .Iphone_Mirror && len(a.name) > 0 {
 			// Auto-scroll mirrored iPhone lists (e.g. TikTok Usuarios) until `name` (or | alternatives)
 			// appears in OCR so 50-creator skill batches work smoothly across scrolled pages.
@@ -1353,11 +1429,22 @@ registry_exec_action :: proc(
 				}
 			}
 			max_tries := a.max_scrolls > 0 ? min(a.max_scrolls, 12) : 5
-			scroll_dy := mirror_scroll_to_dy(a.direction)
+			eff_dir := a.direction
+			if a.use_atlas {
+				if am := scroll_atlas_find(&sess.atlas, a.name); am.found {
+					jdir, jsteps, _ := scroll_atlas_plan_jump(am.delta_pages, info.viewport_h)
+					if jsteps > 0 {
+						eff_dir = jdir
+						max_tries = max(jsteps + 1, 2)
+					}
+				}
+			}
+			scroll_dy := mirror_scroll_to_dy(eff_dir)
 			use_reflex_scroll_ocr := reflex_sidecar_ready_for_wait() && reflex_sidecar_session_open(info.window_id, info.pid)
 			for _ in 0 ..< max_tries {
 				x0, y0, x1, y1 := iphone_mirror_scroll_coords(snap, info.app_or_url, nil, 0, 0, 0, scroll_dy)
 				_ = hid_post_swipe_locked(info.pid, info.window_id, x0, y0, x1, y1, 240, false)
+				scroll_atlas_advance(&sess.atlas, scroll_atlas_delta_from_swipe(y0, y1))
 				_ = mirror_wait_frame_settle(info.window_id, cx, cy, cw, ch, 15, 220, info.pid)
 				raw_ui: []Ui_Node
 				got_ui := false
@@ -1379,6 +1466,7 @@ registry_exec_action :: proc(
 				}
 				if got_ui {
 					filtered := mirror_filter_soft_keyboard(raw_ui, context.temp_allocator)
+					scroll_atlas_index_nodes(&sess.atlas, filtered, 0)
 					tmp_snap: Ui_Snapshot
 					tmp_snap.nodes = filtered
 					if _, found_n := snapshot_find_semantic(&tmp_snap, "", a.name, 0); found_n {
@@ -1400,6 +1488,7 @@ registry_exec_action :: proc(
 		}
 	case Act_Scroll_To_Top:
 		mkind = .Scroll
+		scroll_atlas_reset(&sess.atlas)
 		if info.kind == .Iphone_Mirror {
 			cx, cy, cw, ch, _ := iphone_mirror_resolve_layout(info, .Tree, context.temp_allocator)
 			pre_hash := cua_hal_window_frame_hash(info.window_id, cx, cy, cw, ch)
@@ -1455,6 +1544,7 @@ registry_exec_action :: proc(
 				if page > 0 {
 					x0, y0, x1, y1 := iphone_mirror_scroll_coords(&last_snap, info.app_or_url, nil, 0, 0, 0, scroll_dy)
 					_ = hid_post_swipe_locked(info.pid, info.window_id, x0, y0, x1, y1, 240, false)
+					scroll_atlas_advance(&sess.atlas, scroll_atlas_delta_from_swipe(y0, y1))
 					time.sleep(45 * time.Millisecond)
 					_ = mirror_wait_frame_settle(info.window_id, cx, cy, cw, ch, 15, 220, info.pid)
 					new_hash := cua_hal_window_frame_hash(info.window_id, cx, cy, cw, ch)
@@ -1465,6 +1555,7 @@ registry_exec_action :: proc(
 				}
 				filtered := capture_page(info, cx, cy, cw, ch, &use_reflex_harvest)
 				if len(filtered) > 0 {
+					scroll_atlas_index_nodes(&sess.atlas, filtered, prev_hash)
 					last_filtered = filtered
 					last_snap.nodes = filtered
 					rows := mirror_harvest_extract_rows(filtered, true, context.temp_allocator)
@@ -1495,6 +1586,18 @@ registry_exec_action :: proc(
 			return true, ""
 		}
 		return false, "harvest_list is supported on mirrored mobile surfaces"
+	case Act_Patch_Text:
+		mkind = .Fill
+		if a.ref > 0 || len(a.role) > 0 || len(a.name) > 0 {
+			if n, rerr := resolve_target_node(snap, a.ref, a.role, a.name, a.occurrence); len(rerr) == 0 {
+				target_node = n
+				tx, ty = rect_center(n.bounds)
+				trect = n.bounds
+				mlabel = len(n.label) > 0 ? n.label : a.find_text
+			}
+		} else {
+			mlabel = a.find_text
+		}
 	case Act_Swipe:
 		mkind = .Swipe
 		sa := a
@@ -1504,6 +1607,7 @@ registry_exec_action :: proc(
 			sa.phone_coords = false
 			resolved_act = sa
 		}
+		scroll_atlas_advance(&sess.atlas, scroll_atlas_delta_from_swipe(sa.y0, sa.y1))
 		tx, ty = sa.x1, sa.y1
 	case Act_Drag:
 		mkind = .Drag
@@ -1824,6 +1928,7 @@ registry_exec_action :: proc(
 		time.sleep(time.Duration(min(int(a.timeout_ms), 10_000)) * time.Millisecond)
 		return true, ""
 	case Act_Goto:
+		scroll_atlas_reset(&sess.atlas)
 		if info.kind == .Iphone_Mirror {
 			u := strings.trim_space(a.url)
 			if strings.equal_fold(u, "back") || strings.equal_fold(u, "home") ||
@@ -1940,7 +2045,7 @@ registry_exec_action :: proc(
 			return sim_err(cua_sim_swipe(cudid, 0.5, y0, 0.5, y1, 180))
 		case Act_Key:
 			return sim_err(cua_sim_type_text(cudid, strings.clone_to_cstring(a.key == "Enter" ? "\n" : a.key, context.temp_allocator)))
-		case Act_Hover, Act_Select, Act_Scroll_To, Act_Scroll_To_Top, Act_Harvest_List, Act_Menu, Act_Wait_Idle, Act_Goto, Act_Upload, Act_Dialog, Act_Rewind:
+		case Act_Hover, Act_Select, Act_Scroll_To, Act_Scroll_To_Top, Act_Harvest_List, Act_Patch_Text, Act_Menu, Act_Wait_Idle, Act_Goto, Act_Upload, Act_Dialog, Act_Rewind:
 			return true, ""
 		}
 
@@ -2677,7 +2782,6 @@ hid_post_mouse_locked :: proc(
 	return cua_hal_post_mouse_ex(pid, window_id, norm_x, norm_y, is_right, is_double, is_chromium, method_out, method_cap)
 }
 
-@(private = "file")
 hid_post_key_locked :: proc(
 	pid: i32,
 	window_id: u32,
@@ -2692,7 +2796,6 @@ hid_post_key_locked :: proc(
 	return cua_hal_post_key_named(pid, window_id, key_name, mods, physical_keycode_only, method_out, method_cap)
 }
 
-@(private = "file")
 hid_post_text_locked :: proc(
 	pid: i32,
 	window_id: u32,
@@ -2719,7 +2822,6 @@ hid_post_swipe_locked :: proc(
 	return cua_hal_post_swipe_ex(pid, window_id, x0, y0, x1, y1, duration_ms, inertia)
 }
 
-@(private = "file")
 hid_post_drag_locked :: proc(
 	pid: i32,
 	window_id: u32,
@@ -2732,7 +2834,6 @@ hid_post_drag_locked :: proc(
 	return cua_hal_post_drag_ex(pid, window_id, x0, y0, x1, y1, duration_ms, mods)
 }
 
-@(private = "file")
 hid_paste_text_locked :: proc(
 	pid: i32,
 	window_id: u32,
@@ -3071,6 +3172,9 @@ desktop_exec_action :: proc(reg: ^Surface_Registry, info: Surface_Info, snap: ^U
 	case Act_Harvest_List:
 		return true, "", "", false
 
+	case Act_Patch_Text:
+		return doc_surgery_exec_desktop(info, snap, target_node, a)
+
 	case Act_Hover:
 		nid := target_node != nil ? target_node.native_id : 0
 		g := coord_pid_lock(info.pid)
@@ -3233,6 +3337,7 @@ action_name :: proc(act: Action) -> string {
 	case Act_Scroll_To:     return "scroll_to"
 	case Act_Scroll_To_Top: return "scroll_to_top"
 	case Act_Harvest_List:  return "harvest_list"
+	case Act_Patch_Text:    return "patch_text"
 	case Act_Menu:          return "menu"
 	case Act_Wait_Idle: return "wait"
 	case Act_Goto:      return "goto"
@@ -3304,6 +3409,19 @@ mock_exec_action :: proc(reg: ^Surface_Registry, surface_id: string, act: Action
 	case Act_Swipe, Act_Drag:
 		m.scroll_y += 120.0
 		return true, ""
+	case Act_Patch_Text:
+		for &mn in m.nodes {
+			if node != nil && mn.native_id != node.native_id do continue
+			if node == nil && mn.role != .Text_Field && !(.Editable in mn.flags) do continue
+			span := doc_surgery_find_span(mn.value, a.find_text, a.occurrence)
+			if !span.found do continue
+			next_val := doc_surgery_apply_span_string(mn.value, span, a.replace_text)
+			delete(mn.value)
+			mn.value = next_val
+			mn.flags += {.Focused}
+			return true, ""
+		}
+		return false, fmt.tprintf("patch_text: %q not found in mock document", a.find_text)
 	case Act_Key, Act_Hover, Act_Select, Act_Scroll_To, Act_Harvest_List, Act_Menu, Act_Wait_Idle, Act_Goto, Act_Upload, Act_Dialog, Act_Rewind:
 		return true, ""
 	}

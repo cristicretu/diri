@@ -361,7 +361,32 @@ typedef struct {
     char    error[160];
 } CuaOpenResult;
 
+typedef struct {
+    uint32_t window_id;
+    int32_t  pid;
+    char     app_name[128];
+    char     title[256];
+    char     bundle_id[128];
+} CuaMruWindow;
+
+typedef struct {
+    bool         ok;
+    int32_t      frontmost_pid;
+    uint32_t     frontmost_window_id;
+    char         frontmost_app[128];
+    char         frontmost_bundle_id[128];
+    char         frontmost_title[256];
+    char         focused_role[64];
+    char         focused_label[160];
+    char         selected_text[2048];
+    int32_t      caret_location; // -1 when unknown
+    int32_t      caret_length;   // 0 when collapsed caret, >0 when selection active
+    int32_t      mru_count;      // 0..3 top MRU open windows
+    CuaMruWindow mru_windows[3];
+} CuaActiveContext;
+
 int32_t       cua_hal_frontmost_pid(void);
+bool          cua_hal_read_active_context(CuaActiveContext *out);
 bool          cua_hal_activate_pid(int32_t pid);
 CuaOpenResult cua_hal_open(const char *target, const char *app, bool activate);
 bool          cua_hal_app_is_active(int32_t pid);

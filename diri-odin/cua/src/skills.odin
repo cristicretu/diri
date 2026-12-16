@@ -981,12 +981,11 @@ skills_check_args :: proc(params: []Skill_Param, args_v: json.Value, has_args: b
 
 // ── Step Validation & Compilation (supports BOTH Odin ops & old Diri tools) ──
 
-@(private = "file")
 skills_is_allowed_op :: proc(op: string) -> bool {
 	switch op {
 	// Odin CUA ops:
-	case "click", "fill", "type", "key", "press", "scroll", "swipe", "drag", "hover",
-	     "clear", "select", "scroll_to", "scroll_to_top", "harvest_list", "menu", "wait", "goto", "back", "home", "open",
+	case "click", "fill", "type", "patch_text", "key", "press", "scroll", "swipe", "drag", "hover",
+	     "clear", "select", "scroll_to", "jump_to", "scroll_to_top", "harvest_list", "menu", "wait", "goto", "back", "home", "open",
 	     "upload", "dialog", "collect", "read":
 		return true
 	// Old Diri run_steps tools (backward compatibility):
@@ -1916,11 +1915,26 @@ skills_step_to_action_raw :: proc(so: json.Object, allocator := context.temp_all
 			dx = jf32(src, "dx", 0),
 			dy = jf32(src, "dy", 360),
 		}, true, ""
-	case "scroll_to":
+	case "scroll_to", "jump_to":
 		return Act_Scroll_To{
-			name        = strings.clone(jstr(src, "name", jstr(src, "text")), allocator),
+			name        = strings.clone(jstr(src, "name", jstr(src, "text", jstr(src, "find"))), allocator),
 			direction   = strings.clone(jstr(src, "direction", "down"), allocator),
 			max_scrolls = max(0, jint(src, "max_scrolls", 5)),
+			use_atlas   = jbool(src, "use_atlas", true),
+		}, true, ""
+	case "patch_text":
+		ft := skills_json_scalar_str(src, "find_text", jstr(src, "find"), context.temp_allocator)
+		rt := skills_json_scalar_str(src, "replace_text", jstr(src, "replace"), context.temp_allocator)
+		return Act_Patch_Text{
+			role         = strings.clone(role, allocator),
+			name         = strings.clone(name, allocator),
+			find_text    = strings.clone(ft, allocator),
+			replace_text = strings.clone(rt, allocator),
+			occurrence   = max(0, jint(src, "occurrence", nth)),
+			section      = strings.clone(jstr(src, "section"), allocator),
+			verify_ocr   = jbool(src, "verify_ocr", false),
+			critic       = jbool(src, "critic", false),
+			auto_fix     = jbool(src, "auto_fix", false),
 		}, true, ""
 	case "scroll_to_top":
 		return Act_Scroll_To_Top{}, true, ""
