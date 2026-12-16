@@ -447,6 +447,7 @@ prompt_stash_restore :: proc(app: ^App_State, idx: int) -> bool {
 	}
 
 	field_clear(&app.composer_field)
+	ask_ui_composer_taken(app) // ask_ui.odin: an open question's card leaves it alone
 	composer_quotes_clear()
 	composer_paste_clear()
 	composer_context_clear()

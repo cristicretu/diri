@@ -2452,6 +2452,7 @@ edit_queued_message_in_composer :: proc(app: ^App_State, thread_id: string, qidx
 	prompt_copy := strings.clone(prompt_strip_side(q.prompt), context.temp_allocator) // side_panes.odin: sent again if still current
 
 	// Load queued prompt + attachments back into composer cleanly!
+	ask_ui_composer_taken(app) // ask_ui.odin: an open question's card leaves it alone
 	composer_load_prompt(app, prompt_copy, q.attachments[:]) // "[Image N]" back in place (inline_images.odin)
 	composer_quotes_absorb(app) // leading blockquotes back to quote cards (composer_quotes.odin)
 	if app.client.connected && len(qid) > 0 {

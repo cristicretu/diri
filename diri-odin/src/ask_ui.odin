@@ -11,7 +11,9 @@ package diri
 // Moving between questions takes the composer's text with the question it was typed for, and puts
 // back what the next one has: text typed but not sent, else its typed answer (`shown`). That text is
 // the card's, not a message: it leaves the composer with the card and never goes into the chat's
-// draft (ask_ui_composer_leave). Text that was in the composer before the card came is left alone.
+// draft (ask_ui_composer_leave). Text that was in the composer before the card came, or that was
+// put there since (a queued message to edit, a stashed prompt), is left alone. Words typed for a
+// question and never sent go back to the composer once the answers are sent (ask_ui_submit).
 //
 // Digits and Space reach the app only as Text events: every platform layer (platform_macos.m
 // keyDown:, plat_linux.c key_press, plat_win32.c key_down) sends printable keys without a modifier
@@ -34,8 +36,8 @@ Ask_UI :: struct {
 	custom:     [ASK_MAX_QUESTIONS]string, // free-text answer per question (heap)
 	typed:      [ASK_MAX_QUESTIONS]string, // typed for a question not on screen, not sent (heap)
 	shown:      string, // what the card put in the composer (heap); "" = nothing
-	mine:       bool, // the composer's text is the card's: it was empty since the card came
-	restore:    bool, // the chat was left with `shown` in the composer: put the question's text back
+	mine:       bool, // the composer's text is the card's: it was empty since the card came or other text was put in it
+	restore:    bool, // the question's text is not in the composer: put it back once that is empty
 	anim:       FF_Ask_Anim, // Fluid_Hover + submit arrow springs + keyboard highlight
 	advance_at: f32, // elapsed_sec deadline of a pending auto-advance; 0 = none
 	sent:       bool,
@@ -107,6 +109,40 @@ ask_ui_put :: proc(app: ^App_State, u: ^Ask_UI, qi: int) {
 	if len(t) == 0 do return
 	_ = field_append_text(&app.composer_field, t, true)
 	u.shown = strings.clone(t)
+	delete(u.typed[qi]) // in the composer now
+	u.typed[qi] = ""
+}
+
+// Takes the composer's text out and keeps it with question `qi`, unless it is that question's answer.
+@(private = "file")
+ask_ui_take :: proc(app: ^App_State, u: ^Ask_UI, qi: int) {
+	cur := strings.trim_space(field_str(&app.composer_field))
+	delete(u.typed[qi])
+	u.typed[qi] = cur != strings.trim_space(u.custom[qi]) ? strings.clone(cur) : ""
+	field_clear(&app.composer_field)
+	delete(u.shown)
+	u.shown = ""
+}
+
+// What is in the composer for the question on screen. "" when the text there is not the card's, or
+// a tool approval is up: then it is a note for that.
+@(private = "file")
+ask_ui_words :: proc(app: ^App_State, live: ^Store_Thread) -> string {
+	if !g_ask_ui.mine || !ask_ui_composer_is(app, live.id) do return ""
+	if _, a := approval_ui_pending(app); a != nil do return ""
+	return strings.trim_space(field_str(&app.composer_field))
+}
+
+// Before other text is put in the composer (a queued message to edit, a stashed prompt): that text
+// is the person's, so the card must not move or delete it.
+ask_ui_composer_taken :: proc(app: ^App_State) {
+	u := &g_ask_ui
+	live := app_active_store_thread(app)
+	if live == nil || !u.mine || u.sent || !ask_ui_for_thread(u, live.id) do return
+	if len(ask_ui_words(app, live)) > 0 do ask_ui_take(app, u, clamp(u.q_index, 0, ASK_MAX_QUESTIONS - 1))
+	delete(u.shown)
+	u.shown = ""
+	u.mine, u.restore = false, true
 }
 
 // The composer as the card sees it, before anything acts on it.
@@ -141,42 +177,55 @@ ask_ui_holds_composer :: proc(app: ^App_State, key: string) -> bool {
 ask_ui_composer_leave :: proc(app: ^App_State, key: string) {
 	u := &g_ask_ui
 	if !ask_ui_holds_composer(app, key) do return
-	qi := clamp(u.q_index, 0, ASK_MAX_QUESTIONS - 1)
-	cur := strings.trim_space(field_str(&app.composer_field))
-	delete(u.typed[qi])
-	u.typed[qi] = cur != strings.trim_space(u.custom[qi]) ? strings.clone(cur) : ""
-	field_clear(&app.composer_field)
-	delete(u.shown)
-	u.shown = ""
+	ask_ui_take(app, u, clamp(u.q_index, 0, ASK_MAX_QUESTIONS - 1))
 	u.restore = true
 }
 
-// Shows question `to`: the composer's text stays with the question it was typed for.
+// Shows question `to`: the composer's text stays with the question it was typed for. `carry`: it was
+// typed while a pick was about to move on, so it is for `to`.
 @(private = "file")
-ask_ui_goto :: proc(app: ^App_State, live: ^Store_Thread, p: ^Pending_Ask, to: int) {
+ask_ui_goto :: proc(app: ^App_State, live: ^Store_Thread, p: ^Pending_Ask, to: int, carry := false) {
 	u := &g_ask_ui
 	from := clamp(u.q_index, 0, len(p.questions) - 1)
 	u.q_index = to
 	ff_ask_anim_reset(&u.anim)
 	u.advance_at = 0
-	if !u.mine || !ask_ui_composer_is(app, live.id) do return
-	cur := strings.trim_space(field_str(&app.composer_field))
-	delete(u.typed[from])
-	u.typed[from] = len(cur) > 0 && cur != strings.trim_space(u.custom[from]) ? strings.clone(cur) : ""
-	field_clear(&app.composer_field)
-	delete(u.shown)
-	u.shown = ""
+	_, appr := approval_ui_pending(app)
+	if !u.mine || appr != nil || !ask_ui_composer_is(app, live.id) {
+		delete(u.shown)
+		u.shown = ""
+		u.restore = true
+		return
+	}
+	u.restore = false
+	if carry {
+		if len(u.typed[to]) == 0 && len(u.custom[to]) == 0 do return
+		typed := strings.clone(field_str(&app.composer_field), context.temp_allocator)
+		field_clear(&app.composer_field)
+		ask_ui_put(app, u, to)
+		_ = field_append_text(&app.composer_field, typed, true)
+		return
+	}
+	ask_ui_take(app, u, from)
 	ask_ui_put(app, u, to)
 }
 
-// Next or ⌘↵ on a question answered in words: the box, as edited, is the answer.
+// Next or ⌘↵ on a multiple-choice question: the box is part of the answer. An answer shown again is
+// replaced by it as edited; new words follow the picks.
 @(private = "file")
-ask_ui_commit_shown :: proc(app: ^App_State, live: ^Store_Thread, qi: int) {
+ask_ui_commit_words :: proc(app: ^App_State, live: ^Store_Thread, p: ^Pending_Ask, qi: int) {
 	u := &g_ask_ui
-	cur := strings.trim_space(field_str(&app.composer_field))
-	if len(u.shown) == 0 || len(cur) == 0 || len(strings.trim_space(u.custom[qi])) == 0 || !ask_ui_composer_is(app, live.id) do return
+	words := ask_ui_words(app, live)
+	if len(words) == 0 do return
+	picks := len(strings.trim_space(u.custom[qi])) == 0 ? ask_ui_answer_for(u, &p.questions[qi], qi) : ""
+	answer := len(picks) > 0 ? strings.concatenate({picks, ", ", words}) : strings.clone(words)
 	delete(u.custom[qi])
-	u.custom[qi] = strings.clone(cur)
+	u.custom[qi] = answer
+	u.selected[qi] = 0
+	ask_ui_take(app, u, qi)
+	delete(u.typed[qi])
+	u.typed[qi] = ""
+	ask_ui_put(app, u, qi) // the whole answer, in case it cannot be sent yet
 }
 
 // The active chat's open question, if the card should show.
@@ -191,6 +240,11 @@ ask_ui_pending :: proc(app: ^App_State) -> (^Store_Thread, ^Pending_Ask) {
 	if ask_ui_for_thread(u, live.id) && string(u.key_buf[len(live.id) + 1:u.key_len]) != live.pending_ask.id do ask_ui_release(app, live.id) // another question replaced it
 	ask_ui_bind(u, live.id, &live.pending_ask)
 	if u.sent do return nil, nil
+	if _, a := approval_ui_pending(app); a != nil {
+		// The composer is the approval's: a typed answer left there would be sent as its deny note.
+		ask_ui_composer_leave(app, live.id)
+		return live, &live.pending_ask
+	}
 	ask_ui_sync(app, u, live, &live.pending_ask)
 	return live, &live.pending_ask
 }
@@ -245,17 +299,27 @@ ask_ui_submit :: proc(app: ^App_State, live: ^Store_Thread, p: ^Pending_Ask) {
 	if app.client.connected && daemon_client_ask_answer(&app.client, live.id, p.id, answers) {
 		ask_ui_release(app, live.id)
 		u.sent = true
+		// Words typed for a question that was answered with a pick were not sent: they are not lost.
+		f := &app.composer_field
+		for w, qi in u.typed {
+			if len(w) == 0 || len(u.custom[qi]) > 0 do continue
+			f.cursor, f.sel_anchor, f.select_all = f.len, -1, false
+			if f.len > 0 do _ = field_append_text(f, "\n", true)
+			_ = field_append_text(f, w, true)
+		}
+	} else if app.composer_field.len == 0 {
+		u.restore = true // the card stays, and so do the words
 	}
 }
 
 // Next question, or submit after the last one. Needs an answer for the current question.
-ask_ui_advance :: proc(app: ^App_State, live: ^Store_Thread, p: ^Pending_Ask) -> bool {
+ask_ui_advance :: proc(app: ^App_State, live: ^Store_Thread, p: ^Pending_Ask, carry := false) -> bool {
 	u := &g_ask_ui
 	u.advance_at = 0
 	qi := clamp(u.q_index, 0, len(p.questions) - 1)
 	if len(ask_ui_answer_for(u, &p.questions[qi], qi)) == 0 do return false
 	if qi < len(p.questions) - 1 {
-		ask_ui_goto(app, live, p, qi + 1)
+		ask_ui_goto(app, live, p, qi + 1, carry)
 		return true
 	}
 	ask_ui_submit(app, live, p)
@@ -267,12 +331,16 @@ ask_ui_pick :: proc(app: ^App_State, live: ^Store_Thread, p: ^Pending_Ask, oi: i
 	qi := clamp(u.q_index, 0, len(p.questions) - 1)
 	q := &p.questions[qi]
 	if oi < 0 || oi >= len(q.options) || oi >= 32 do return
-	delete(u.custom[qi])
-	u.custom[qi] = ""
-	if len(u.shown) > 0 && ask_ui_composer_is(app, live.id) { // the typed answer it showed goes with it
-		field_clear(&app.composer_field)
-		delete(u.shown)
-		u.shown = ""
+	if len(strings.trim_space(u.custom[qi])) > 0 {
+		delete(u.custom[qi])
+		u.custom[qi] = ""
+		if len(u.shown) > 0 && ask_ui_composer_is(app, live.id) { // the typed answer it showed goes with it
+			field_clear(&app.composer_field)
+			delete(u.shown)
+			u.shown = ""
+		}
+	} else if !q.multi_select && u.advance_at <= 0 && len(ask_ui_words(app, live)) > 0 {
+		ask_ui_take(app, u, qi) // not sent: kept with this question. What is typed from here on is for the next.
 	}
 	u.anim.highlight = oi
 	if q.multi_select {
@@ -299,7 +367,7 @@ ask_ui_tick :: proc(app: ^App_State) -> bool {
 		u.advance_at = 0
 		return false
 	}
-	if app.elapsed_sec >= u.advance_at do _ = ask_ui_advance(app, live, p)
+	if app.elapsed_sec >= u.advance_at do _ = ask_ui_advance(app, live, p, carry = true)
 	return u.advance_at > 0
 }
 
@@ -315,11 +383,13 @@ ask_ui_intercept_submit :: proc(app: ^App_State, text: string) -> bool {
 	delete(u.custom[qi])
 	u.custom[qi] = strings.clone(tr_txt)
 	u.selected[qi] = 0
+	delete(u.typed[qi])
+	u.typed[qi] = ""
 	delete(u.shown)
 	u.shown = ""
+	u.restore = false
 	field_clear(&app.composer_field)
 	_ = ask_ui_advance(app, live, p)
-	if !u.sent && u.q_index == qi do ask_ui_put(app, u, qi) // offline: the card stays, and so do the words
 	return true
 }
 
@@ -346,7 +416,7 @@ ask_ui_handle_key :: proc(app: ^App_State, ev: Event) -> bool {
 	q := &p.questions[qi]
 	// ⌘↵ / Ctrl+↵ commits multi-select from anywhere in the chat.
 	if ev.key == .Enter && (ev.mods & (MOD_CMD | MOD_CTRL)) != 0 && (ev.mods & MOD_ALT) == 0 && q.multi_select {
-		ask_ui_commit_shown(app, live, qi)
+		ask_ui_commit_words(app, live, p, qi)
 		if len(ask_ui_answer_for(u, q, qi)) > 0 {
 			_ = ask_ui_advance(app, live, p)
 			return true
@@ -450,7 +520,7 @@ ask_ui_click :: proc(app: ^App_State, mx, my: f32) -> bool {
 		return true
 	}
 	if u.hit.submit_r.w > 0 && rect_contains(u.hit.submit_r, mx, my) {
-		ask_ui_commit_shown(app, live, clamp(u.q_index, 0, len(p.questions) - 1))
+		ask_ui_commit_words(app, live, p, clamp(u.q_index, 0, len(p.questions) - 1))
 		_ = ask_ui_advance(app, live, p)
 		return true
 	}
@@ -539,12 +609,13 @@ draw_ask_card :: proc(dl: ^Draw_List, app: ^App_State, comp_r: Rect, below_in: f
 	u := &g_ask_ui
 	u.hit = {}
 	animating := appr_anim || ask_ui_tick(app)
-	_, p := ask_ui_pending(app)
+	live, p := ask_ui_pending(app)
 	if p == nil do return animating
 
 	compact := app.size_tier == .Compact
 	opts: [FF_ASK_MAX_OPTS]FF_Ask_Option
 	spec := ask_ui_build_spec(u, p, app.locale, compact, &opts)
+	spec.submit_ready |= spec.multi && len(ask_ui_words(app, live)) > 0 // Next sends them too
 	spec.hide_keys = ask_keys_owner(app) != .Question
 	w := max(160.0, comp_r.w)
 	h := ff_ask_card_height(&spec, w)

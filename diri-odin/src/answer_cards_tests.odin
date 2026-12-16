@@ -436,14 +436,14 @@ ac_back_keeps_answer :: proc(t: ^testing.T, peer: i32, home: string) {
 	ac_type("2")
 	ac_wait_advance()
 	testing.expect_value(t, g_ask_ui.q_index, 2)
-	// Text typed on the last question and left unsent goes away with the card when it is sent.
+	// Words typed next to a pick come back with it, and ⌘↵ sends both.
 	ac_type("1")
 	ac_type("Only lint")
 	ac_click(g_ask_ui.hit.back_r)
 	sc_key(.Enter)
 	testing.expect_value(t, ac_composer(), "Only lint")
 	sc_key(.Enter, MOD_CMD)
-	testing.expect_value(t, ac_answers(peer), `{"op":"ask_answer","thread_id":"s-a","id":"r-17","answers":["Allow search only","Tomorrow","Lint"]}`)
+	testing.expect_value(t, ac_answers(peer), `{"op":"ask_answer","thread_id":"s-a","id":"r-17","answers":["Allow search only","Tomorrow","Lint, Only lint"]}`)
 	testing.expect_value(t, ac_composer(), "")
 
 	// Multiple choice: picks show again, and a typed answer comes back like any other.
@@ -618,6 +618,115 @@ ac_back_keeps_answer :: proc(t: ^testing.T, peer: i32, home: string) {
 	field_clear(&g_app.composer_field)
 	sc_key(.Escape)
 	_ = ac_answers(peer)
+	ac_words_are_kept(t, peer, home)
+}
+
+// Words in the box are never dropped: sent with the picks, carried to the question they were typed
+// for, or left in the composer.
+@(private = "file")
+ac_words_are_kept :: proc(t: ^testing.T, peer: i32, home: string) {
+	// Multiple choice, ticks and words: Next sends both, and going back shows both.
+	ac_push(peer, home, "r-30", AC_CHECKS + "," + AC_WHEN, "")
+	ac_type("1")
+	ac_type("also e2e")
+	ac_click(g_ask_ui.hit.submit_r)
+	testing.expect_value(t, g_ask_ui.q_index, 1)
+	testing.expect_value(t, ac_composer(), "")
+	ac_click(g_ask_ui.hit.back_r)
+	testing.expect_value(t, ac_composer(), "Lint, also e2e")
+	ac_click(g_ask_ui.hit.submit_r)
+	ac_type("1")
+	ac_wait_advance()
+	testing.expect_value(t, ac_answers(peer), `{"op":"ask_answer","thread_id":"s-a","id":"r-30","answers":["Lint, also e2e","Today"]}`)
+	testing.expect_value(t, ac_composer(), "")
+
+	// Words and no tick: Next sends them. Ticking more keeps unsent words in the box.
+	ac_push(peer, home, "r-31", AC_CHECKS + "," + AC_CHECKS, "")
+	ac_type("Only smoke tests")
+	ac_click(g_ask_ui.hit.submit_r)
+	testing.expect_value(t, g_ask_ui.q_index, 1)
+	ac_type("also e2e")
+	ac_click(g_ask_ui.hit.back_r)
+	sc_key(.Enter)
+	testing.expect_value(t, ac_composer(), "also e2e")
+	ac_click(g_ask_ui.hit.opt_r[0])
+	testing.expect_value(t, ac_composer(), "also e2e")
+	// Offline the whole answer stays in the box.
+	g_app.client.connected = false
+	sc_key(.Enter, MOD_CMD)
+	g_app.client.connected = true
+	testing.expect_value(t, ac_composer(), "Lint, also e2e")
+	sc_key(.Enter, MOD_CMD)
+	testing.expect_value(t, ac_answers(peer), `{"op":"ask_answer","thread_id":"s-a","id":"r-31","answers":["Only smoke tests","Lint, also e2e"]}`)
+	testing.expect_value(t, ac_composer(), "")
+
+	// Typed right after a pick, before the card moves on: it is the next question's.
+	ac_push(peer, home, "r-32", AC_GMAIL + "," + AC_WHEN, "")
+	ac_type("1")
+	ac_type("Fr")
+	testing.expect_value(t, g_ask_ui.q_index, 0)
+	ac_wait_advance()
+	testing.expect_value(t, g_ask_ui.q_index, 1)
+	ac_type("iday")
+	testing.expect_value(t, ac_composer(), "Friday")
+	// And after what that question already has.
+	ac_click(g_ask_ui.hit.back_r)
+	ac_type("1")
+	ac_type("!")
+	ac_wait_advance()
+	testing.expect_value(t, ac_composer(), "Friday!")
+	sc_key(.Enter)
+	testing.expect_value(t, ac_answers(peer), `{"op":"ask_answer","thread_id":"s-a","id":"r-32","answers":["Allow all reads (Recommended)","Friday!"]}`)
+
+	// Words passed over for a pick were not sent: they are in the composer again after the card.
+	ac_push(peer, home, "r-33", AC_GMAIL + "," + AC_WHEN, "")
+	ac_type("Ask Ana first")
+	ac_click(g_ask_ui.hit.opt_r[0])
+	ac_wait_advance()
+	testing.expect_value(t, ac_composer(), "")
+	ac_type("1")
+	ac_wait_advance()
+	testing.expect_value(t, ac_answers(peer), `{"op":"ask_answer","thread_id":"s-a","id":"r-33","answers":["Allow all reads (Recommended)","Today"]}`)
+	testing.expect_value(t, ac_composer(), "Ask Ana first")
+	field_clear(&g_app.composer_field)
+
+	// A queued message opened for editing is out of the queue: the card never moves or deletes it.
+	ac_push(peer, home, "r-34", AC_GMAIL + "," + AC_WHEN, "")
+	ac_type("Starred")
+	sc_key(.Enter)
+	sc_key(.Left)
+	live := app_active_store_thread(&g_app)
+	append(&live.queued, Queued_Message{id = strings.clone("q-1"), prompt = strings.clone("Rename the branch")})
+	testing.expect(t, edit_queued_message_in_composer(&g_app, "s-a", 0))
+	sc_settle(3)
+	testing.expect_value(t, ac_composer(), "Rename the branch")
+	ac_click(g_ask_ui.hit.opt_r[0])
+	ac_wait_advance()
+	testing.expect_value(t, g_ask_ui.q_index, 1)
+	testing.expect_value(t, ac_composer(), "Rename the branch")
+	ac_click(g_ask_ui.hit.opt_r[0])
+	ac_wait_advance()
+	testing.expect_value(t, ac_answers(peer), `{"op":"ask_answer","thread_id":"s-a","id":"r-34","answers":["Allow all reads (Recommended)","Today"]}`)
+	testing.expect_value(t, ac_composer(), "Rename the branch")
+	field_clear(&g_app.composer_field)
+
+	// A tool approval takes the composer: the typed answer is not its deny note, and comes back after.
+	ac_push(peer, home, "r-35", AC_GMAIL + "," + AC_WHEN, "")
+	ac_type("Starred")
+	sc_key(.Enter)
+	sc_key(.Left)
+	ac_type("!")
+	ac_push(peer, home, "r-35", AC_GMAIL + "," + AC_WHEN, ac_bash(35))
+	testing.expect_value(t, ac_composer(), "")
+	ac_type("Use pnpm")
+	sc_key(.Enter)
+	testing.expect_value(t, ac_answers(peer), `{"op":"approval_decide","thread_id":"s-a","id":"ap-35","decision":"deny","note":"Use pnpm"}`)
+	testing.expect_value(t, ac_composer(), "Starred!")
+	sc_key(.Enter)
+	ac_type("1")
+	ac_wait_advance()
+	testing.expect_value(t, ac_answers(peer), `{"op":"ask_answer","thread_id":"s-a","id":"r-35","answers":["Starred!","Today"]}`)
+	testing.expect_value(t, ac_composer(), "")
 }
 
 @(private = "file")
