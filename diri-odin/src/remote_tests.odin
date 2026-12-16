@@ -423,6 +423,17 @@ read_until :: proc(fd: posix.FD, acc: ^[dynamic]u8, needle: string, ms: int) -> 
 	return false
 }
 
+// Reads until the other side says it is done.
+@(private = "file")
+rt_eof :: proc(fd: posix.FD, ms: int) -> bool {
+	rd: [8192]u8
+	for _ in 0 ..< ms / 10 {
+		if posix.read(fd, &rd[0], len(rd)) == 0 do return true
+		time.sleep(10 * time.Millisecond)
+	}
+	return false
+}
+
 @(private = "file")
 spawn_frame :: proc(sid: string, argv: []string) -> []u8 {
 	frame := make([dynamic]u8)
@@ -1235,6 +1246,8 @@ test_remote_terminal_end_reported_not_printed :: proc(t: ^testing.T) {
 	_ = read_until(sv2[0], &acc2, "\x00never", 500)
 	testing.expect(t, !strings.contains(string(acc2[:]), "[diri]"))
 	testing.expect(t, !strings.contains(string(acc2[:]), "Exited with code"))
+	// The stream ends too: the phone has no other way to learn the program is over (phone_term.odin).
+	testing.expect(t, rt_eof(sv2[0], 5_000), "the terminal's stream ends with its program")
 	posix.close(sv2[0])
 }
 

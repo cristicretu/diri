@@ -691,6 +691,7 @@ sess_note :: proc(s: ^Remote_Sess, msg: string) {
 // ended state (term_end.odin, remote_end_drain). Closes after the flush.
 @(private = "file")
 sess_end :: proc(cn: ^Remote_Conn, s: ^Remote_Sess, code: i32, msg: string, cause := Remote_End_Cause.Exited) {
+	if s.close_after do return // ended already; the first reason stands
 	s.close_after = true
 	sync.mutex_lock(&cn.mu)
 	append(&cn.exits, Remote_Exit{sid = strings.clone(s.sid), code = code, msg = strings.clone(msg), cause = cause})
@@ -812,7 +813,8 @@ on_frame :: proc(cn: ^Remote_Conn, t: rp.Msg, payload: []u8) {
 		sid := rp.get_str(&r)
 		code := rp.get_i32(&r)
 		if s := remote_find_sess(cn, sid); s != nil {
-			s.exited = true
+			// `exited` follows once the last output is written, with the EOF every reader waits for: the
+			// pane also hears of the end through `exits`, the phone and the daemon only through EOF.
 			sess_end(cn, s, code, code != 0 ? fmt.tprintf("Exited with code %d", code) : "")
 		}
 	case .Detach:
@@ -968,6 +970,10 @@ remote_link_run :: proc(cn: ^Remote_Conn) -> Remote_Link_End {
 		for i := len(cn.sess) - 1; i >= 0; i -= 1 {
 			s := cn.sess[i]
 			re := pfds[2 + i].revents if 2 + i < len(pfds) else {}
+			if s.exited && re & {.HUP, .ERR, .NVAL} != {} { // over on both sides; left here, poll would spin on it
+				drop_sess(cn, i)
+				continue
+			}
 			if re & {.IN, .HUP, .ERR} != {} && !s.exited {
 				n := posix.read(s.mux_fd, &buf[0], len(buf))
 				if n > 0 {
