@@ -228,6 +228,13 @@ foreign cua_shims {
 	cua_llama_infer_constrained    :: proc(prompt: cstring, gbnf_grammar: cstring, max_tokens: i32) -> Cua_Llama_Result ---
 }
 
+when ODIN_OS == .Darwin {
+	@(default_calling_convention = "c")
+	foreign cua_shims {
+		cua_hal_motor_selftest :: proc(err_out: [^]u8, err_cap: i32) -> bool ---
+	}
+}
+
 when ODIN_OS == .Windows {
 	@(default_calling_convention = "c")
 	foreign cua_shims {

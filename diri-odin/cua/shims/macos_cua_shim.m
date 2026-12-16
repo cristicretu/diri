@@ -1834,6 +1834,19 @@ int32_t cua_hal_ax_scroll_to(int32_t pid, uint64_t native_id) {
     return ok ? CUA_ACT_OK_UNVERIFIED : CUA_ACT_FAILED;
 }
 
+static bool    cua_motor_biometric(void);
+static int64_t cua_motor_glide(
+    int32_t pid,
+    uint32_t window_id,
+    CGRect bounds,
+    double twx,
+    double twy,
+    int64_t group,
+    int64_t subtype,
+    bool is_mirror,
+    int64_t first_event_num
+);
+
 int32_t cua_hal_ax_hover(int32_t pid, uint32_t window_id, uint64_t native_id, float norm_x, float norm_y) {
     if (cua_hal_is_security_prompt_pid(pid)) return CUA_ACT_POLICY_REFUSED;
     if (native_id != 0) {
@@ -1852,9 +1865,14 @@ int32_t cua_hal_ax_hover(int32_t pid, uint32_t window_id, uint64_t native_id, fl
     double wy = bounds.size.height * norm_y;
     CGPoint pt = CGPointMake(bounds.origin.x + wx, bounds.origin.y + wy);
 
-    if (cua_pid_is_iphone_mirror(pid) && window_id != 0) {
+    bool is_mirror = cua_pid_is_iphone_mirror(pid);
+    if (is_mirror && window_id != 0) {
         (void)cua_sl_prime_background_window(pid, window_id, true);
         usleep(12 * 1000);
+    }
+    if (cua_motor_biometric()) {
+        (void)cua_motor_glide(pid, window_id, bounds, wx, wy, 0, 0, is_mirror, 1);
+        return CUA_ACT_OK_UNVERIFIED;
     }
     CGEventRef mv = CGEventCreateMouseEvent(NULL, kCGEventMouseMoved, pt, kCGMouseButtonLeft);
     if (!mv) return CUA_ACT_FAILED;
@@ -3732,9 +3750,9 @@ int32_t cua_hal_capture_window_ocr(
 //            at ANE speed; only the outgoing motor signal is slowed to human time.
 static atomic_int g_motor_mode = 0; // 0 = max, 1 = biometric
 
-void cua_hal_set_motor(int mode) { atomic_store(&g_motor_mode, mode != 0 ? 1 : 0); }
-int  cua_hal_get_motor(void)     { return atomic_load(&g_motor_mode); }
-static inline bool cua_motor_biometric(void) { return atomic_load(&g_motor_mode) != 0; }
+void cua_hal_set_motor(int32_t mode) { atomic_store(&g_motor_mode, mode != 0 ? 1 : 0); }
+int32_t cua_hal_get_motor(void)      { return (int32_t)atomic_load(&g_motor_mode); }
+static bool cua_motor_biometric(void) { return atomic_load(&g_motor_mode) != 0; }
 
 static double cua_rand01(void) {
     return (double)arc4random() / 4294967296.0;
@@ -3752,16 +3770,23 @@ static double cua_minjerk(double t) {
     if (t >= 1.0) return 1.0;
     return t * t * t * (10.0 + t * (-15.0 + 6.0 * t));
 }
+static double cua_motor_clamp(double v, double lo, double hi) {
+    if (lo > hi) { double tmp = lo; lo = hi; hi = tmp; }
+    if (v < lo) return lo;
+    if (v > hi) return hi;
+    return v;
+}
 static char cua_lower_ascii(unichar c) {
     if (c >= 'A' && c <= 'Z') return (char)(c - 'A' + 'a');
-    return (char)c;
+    if (c >= 'a' && c <= 'z') return (char)c;
+    return 0;
 }
 // Common English bigrams are typed as one motor chunk (noticeably faster than isolated keys).
 static double cua_digraph_speed(unichar prev, unichar ch) {
     if (prev == 0) return 1.0;
     char p = cua_lower_ascii(prev), c = cua_lower_ascii(ch);
-    if (p < 'a' || p > 'z' || c < 'a' || c > 'z') {
-        if (p == c) return 1.18; // double letters: brief hold, slightly slower
+    if (p == 0 || c == 0) {
+        if (prev == ch) return 1.18; // repeated non-letter: brief re-strike delay
         return 1.0;
     }
     static const char *fast[] = {
@@ -3775,6 +3800,7 @@ static double cua_digraph_speed(unichar prev, unichar ch) {
     for (size_t i = 0; i < sizeof(fast) / sizeof(fast[0]); i++) {
         if (fast[i][0] == p && fast[i][1] == c) return 0.62;
     }
+    if (p == c) return 1.18; // double letters: brief hold, slightly slower
     return 1.0;
 }
 // One inter-key interval in microseconds: right-skewed log-normal around a per-key median,
@@ -3793,12 +3819,145 @@ static useconds_t cua_typing_interval_us(unichar prev, unichar ch, bool is_mirro
     return (useconds_t)(ms * 1000.0);
 }
 
-// Last pointer position seen across moves, so each trajectory starts where the last ended.
+// Last pointer position seen across moves (scoped to window_id), so each trajectory starts
+// where the last ended inside the same window without gliding in from negative/off-window coords.
 static pthread_mutex_t g_motor_pt_mu = PTHREAD_MUTEX_INITIALIZER;
-static CGPoint g_motor_last_global = {0, 0};
-static bool    g_motor_have_last = false;
+static CGPoint  g_motor_last_global = {0, 0};
+static uint32_t g_motor_last_wid = 0;
+static bool     g_motor_have_last = false;
 
-// Posts a human minimum-jerk pointer path to (twx,twy) in window-normalized coords,
+static void cua_motor_remember_point(uint32_t window_id, CGPoint pt) {
+    pthread_mutex_lock(&g_motor_pt_mu);
+    g_motor_last_global = pt;
+    g_motor_last_wid = window_id;
+    g_motor_have_last = true;
+    pthread_mutex_unlock(&g_motor_pt_mu);
+}
+
+// Pure trajectory planner shared by cua_motor_glide and unit tests.
+// Generates window-local pixel coordinates (out_wx, out_wy) and matching global points (out_pts),
+// keeping every intermediate point strictly inside the window bounds and landing on exact (twx, twy).
+static int cua_motor_plan_glide(
+    CGRect bounds,
+    uint32_t window_id,
+    bool have_last,
+    uint32_t last_wid,
+    CGPoint last_global,
+    double twx,
+    double twy,
+    bool is_mirror,
+    CGPoint *out_pts,
+    double *out_wx,
+    double *out_wy,
+    int cap,
+    int *out_main_count,
+    useconds_t *out_step_us
+) {
+    if (cap <= 0 || !out_pts || !out_wx || !out_wy) return 0;
+    double w = bounds.size.width > 0.0 ? bounds.size.width : 0.0;
+    double h = bounds.size.height > 0.0 ? bounds.size.height : 0.0;
+    double min_wx = twx < 0.0 ? twx : 0.0;
+    double max_wx = twx > w ? twx : w;
+    double min_wy = twy < 0.0 ? twy : 0.0;
+    double max_wy = twy > h ? twy : h;
+    CGPoint target = CGPointMake(bounds.origin.x + twx, bounds.origin.y + twy);
+
+    double swx = 0.0, swy = 0.0;
+    bool use_last = false;
+    if (have_last && last_wid == window_id) {
+        double lx = last_global.x - bounds.origin.x;
+        double ly = last_global.y - bounds.origin.y;
+        if (lx >= min_wx && lx <= max_wx && ly >= min_wy && ly <= max_wy) {
+            swx = lx;
+            swy = ly;
+            use_last = true;
+        }
+    }
+    if (!use_last) {
+        double off_x = is_mirror ? 16.0 : 48.0;
+        double off_y = is_mirror ? 10.0 : 30.0;
+        if (twx - off_x >= min_wx) swx = twx - off_x;
+        else if (twx + off_x <= max_wx) swx = twx + off_x;
+        else swx = (min_wx + max_wx) * 0.5;
+        if (twy - off_y >= min_wy) swy = twy - off_y;
+        else if (twy + off_y <= max_wy) swy = twy + off_y;
+        else swy = (min_wy + max_wy) * 0.5;
+        swx = cua_motor_clamp(swx, min_wx, max_wx);
+        swy = cua_motor_clamp(swy, min_wy, max_wy);
+    }
+
+    double dx = twx - swx, dy = twy - swy;
+    double dist = hypot(dx, dy);
+    if (dist < 1.5) {
+        out_wx[0] = twx;
+        out_wy[0] = twy;
+        out_pts[0] = target;
+        if (out_main_count) *out_main_count = 1;
+        if (out_step_us) *out_step_us = 0;
+        return 1;
+    }
+
+    double ux = dx / dist, uy = dy / dist;
+    // Fitts-like duration: linear in log2(distance), with natural trial-to-trial variance.
+    double dur = 0.10 + 0.055 * log2(1.0 + dist / 12.0) + cua_rand_gauss() * 0.018;
+    if (dur < 0.08) dur = 0.08;
+    if (dur > 0.75) dur = 0.75;
+    int steps = (int)ceil(dur * 120.0);
+    if (steps < 8) steps = 8;
+    if (steps > 64) steps = 64;
+    if (steps > cap) steps = cap;
+    useconds_t step_us = (useconds_t)(dur * 1e6 / (double)steps);
+
+    // Curvature (perpendicular bow) and a 0.6–2.6% overshoot past the target, clamped to window bounds.
+    double curve_px = (cua_rand01() * 2.0 - 1.0) * 0.055 * dist;
+    double over_px = dist > 24.0 ? dist * (0.006 + 0.020 * cua_rand01()) : 0.0;
+    double owx = cua_motor_clamp(twx + ux * over_px, min_wx, max_wx);
+    double owy = cua_motor_clamp(twy + uy * over_px, min_wy, max_wy);
+    if (hypot(owx - twx, owy - twy) < 0.5) {
+        owx = twx;
+        owy = twy;
+        over_px = 0.0;
+    }
+    double perpx = -uy, perpy = ux;
+
+    int n = 0;
+    for (int i = 1; i <= steps && n < cap; i++) {
+        double t = (double)i / (double)steps;
+        double e = cua_minjerk(t);
+        double bow = curve_px * sin(3.141592653589793 * t);
+        double wx = cua_motor_clamp(swx + (owx - swx) * e + perpx * bow, min_wx, max_wx);
+        double wy = cua_motor_clamp(swy + (owy - swy) * e + perpy * bow, min_wy, max_wy);
+        if (i == steps && over_px == 0.0) {
+            wx = twx;
+            wy = twy;
+        }
+        out_wx[n] = wx;
+        out_wy[n] = wy;
+        out_pts[n] = CGPointMake(bounds.origin.x + wx, bounds.origin.y + wy);
+        n++;
+    }
+    if (out_main_count) *out_main_count = n;
+    if (out_step_us) *out_step_us = step_us;
+
+    // Settle back onto the true target, decelerating like a real corrective submovement.
+    if (over_px > 0.0 && n < cap) {
+        int settle = 3 + (int)arc4random_uniform(3);
+        if (settle > cap - n) settle = cap - n;
+        for (int i = 1; i <= settle; i++) {
+            double t = (double)i / (double)settle;
+            double e = 1.0 - (1.0 - t) * (1.0 - t); // ease-out
+            double wx = (i == settle) ? twx : cua_motor_clamp(owx + (twx - owx) * e, min_wx, max_wx);
+            double wy = (i == settle) ? twy : cua_motor_clamp(owy + (twy - owy) * e, min_wy, max_wy);
+            out_wx[n] = wx;
+            out_wy[n] = wy;
+            out_pts[n] = CGPointMake(bounds.origin.x + wx, bounds.origin.y + wy);
+            n++;
+        }
+    }
+    return n;
+}
+
+// Posts a human minimum-jerk pointer path to (twx, twy) in window-local pixel coords,
 // with a small perpendicular bow and a tiny overshoot that settles back onto the target.
 // Returns the next free mouse event number so the click that follows keeps a monotonic stream.
 static int64_t cua_motor_glide(
@@ -3815,89 +3974,158 @@ static int64_t cua_motor_glide(
     CGPoint target = CGPointMake(bounds.origin.x + twx, bounds.origin.y + twy);
 
     pthread_mutex_lock(&g_motor_pt_mu);
-    CGPoint start = g_motor_have_last
-        ? g_motor_last_global
-        : CGPointMake(target.x - (is_mirror ? 16.0 : 48.0), target.y - (is_mirror ? 10.0 : 30.0));
+    bool have_last = g_motor_have_last;
+    uint32_t last_wid = g_motor_last_wid;
+    CGPoint last_global = g_motor_last_global;
     pthread_mutex_unlock(&g_motor_pt_mu);
 
-    double dx = target.x - start.x, dy = target.y - start.y;
-    double dist = hypot(dx, dy);
+    CGPoint pts[80];
+    double wxs[80], wys[80];
+    int main_n = 0;
+    useconds_t step_us = 0;
+    int total = cua_motor_plan_glide(
+        bounds, window_id, have_last, last_wid, last_global,
+        twx, twy, is_mirror, pts, wxs, wys, 80, &main_n, &step_us
+    );
+
     int64_t evnum = first_event_num;
-
-    if (dist < 1.5) {
-        // Degenerate move: one nudge so the stream still looks like a settle.
-        CGEventRef ev = CGEventCreateMouseEvent(NULL, kCGEventMouseMoved, target, kCGMouseButtonLeft);
+    for (int i = 0; i < total; i++) {
+        CGEventRef ev = CGEventCreateMouseEvent(NULL, kCGEventMouseMoved, pts[i], kCGMouseButtonLeft);
         if (ev) {
-            cua_sl_stamp_mouse_fields(ev, pid, window_id, group, evnum++, 0, 0, subtype, twx, twy);
+            cua_sl_stamp_mouse_fields(ev, pid, window_id, group, evnum++, 0, 0, subtype, wxs[i], wys[i]);
             cua_sl_post_event_to_pid(pid, ev, false);
             CFRelease(ev);
         }
-        pthread_mutex_lock(&g_motor_pt_mu);
-        g_motor_last_global = target;
-        g_motor_have_last = true;
-        pthread_mutex_unlock(&g_motor_pt_mu);
-        return evnum;
-    }
-
-    double ux = dx / dist, uy = dy / dist;
-    // Fitts-like duration: linear in log2(distance), with natural trial-to-trial variance.
-    double dur = 0.10 + 0.055 * log2(1.0 + dist / 12.0) + cua_rand_gauss() * 0.018;
-    if (dur < 0.08) dur = 0.08;
-    if (dur > 0.75) dur = 0.75;
-    int steps = (int)ceil(dur * 120.0);
-    if (steps < 8) steps = 8;
-    if (steps > 64) steps = 64;
-    useconds_t step_us = (useconds_t)(dur * 1e6 / (double)steps);
-
-    // Curvature (perpendicular bow) and a 0.6–2.6% overshoot past the target.
-    double curve_px = (cua_rand01() * 2.0 - 1.0) * 0.055 * dist;
-    double over_px = dist > 24.0 ? dist * (0.006 + 0.020 * cua_rand01()) : 0.0;
-    CGPoint over = CGPointMake(target.x + ux * over_px, target.y + uy * over_px);
-    double perpx = -uy, perpy = ux;
-
-    for (int i = 1; i <= steps; i++) {
-        double t = (double)i / (double)steps;
-        double e = cua_minjerk(t);
-        double bow = curve_px * sin(3.141592653589793 * t);
-        CGPoint p = CGPointMake(
-            start.x + (over.x - start.x) * e + perpx * bow,
-            start.y + (over.y - start.y) * e + perpy * bow
-        );
-        double wx = (p.x - bounds.origin.x) / (bounds.size.width > 1.0 ? bounds.size.width : 1.0);
-        double wy = (p.y - bounds.origin.y) / (bounds.size.height > 1.0 ? bounds.size.height : 1.0);
-        CGEventRef ev = CGEventCreateMouseEvent(NULL, kCGEventMouseMoved, p, kCGMouseButtonLeft);
-        if (ev) {
-            cua_sl_stamp_mouse_fields(ev, pid, window_id, group, evnum++, 0, 0, subtype, wx, wy);
-            cua_sl_post_event_to_pid(pid, ev, false);
-            CFRelease(ev);
-        }
-        usleep(step_us);
-    }
-
-    // Settle back onto the true target, decelerating like a real corrective submovement.
-    if (over_px > 0.0) {
-        int settle = 3 + (int)arc4random_uniform(3);
-        for (int i = 1; i <= settle; i++) {
-            double t = (double)i / (double)settle;
-            double e = 1.0 - (1.0 - t) * (1.0 - t); // ease-out
-            CGPoint p = CGPointMake(over.x + (target.x - over.x) * e, over.y + (target.y - over.y) * e);
-            double wx = (p.x - bounds.origin.x) / (bounds.size.width > 1.0 ? bounds.size.width : 1.0);
-            double wy = (p.y - bounds.origin.y) / (bounds.size.height > 1.0 ? bounds.size.height : 1.0);
-            CGEventRef ev = CGEventCreateMouseEvent(NULL, kCGEventMouseMoved, p, kCGMouseButtonLeft);
-            if (ev) {
-                cua_sl_stamp_mouse_fields(ev, pid, window_id, group, evnum++, 0, 0, subtype, wx, wy);
-                cua_sl_post_event_to_pid(pid, ev, false);
-                CFRelease(ev);
-            }
-            usleep((useconds_t)((6.0 + cua_rand01() * 9.0) * 1000.0));
+        if (total > 1) {
+            if (i < main_n) usleep(step_us);
+            else usleep((useconds_t)((6.0 + cua_rand01() * 9.0) * 1000.0));
         }
     }
 
-    pthread_mutex_lock(&g_motor_pt_mu);
-    g_motor_last_global = target;
-    g_motor_have_last = true;
-    pthread_mutex_unlock(&g_motor_pt_mu);
+    cua_motor_remember_point(window_id, target);
     return evnum;
+}
+
+// Splits a pixel scroll delta into 2..5 uneven integer notches whose sum exactly matches
+// lround(-dx), lround(-dy) so small scrolls never vanish due to float rounding.
+static int cua_scroll_split_deltas(float dx, float dy, int parts, int32_t *out_dx, int32_t *out_dy, int cap) {
+    if (!out_dx || !out_dy || cap <= 0) return 0;
+    if (parts < 1) parts = 1;
+    if (parts > 8) parts = 8;
+    if (parts > cap) parts = cap;
+    int32_t total_dx = (int32_t)lround(-(double)dx);
+    int32_t total_dy = (int32_t)lround(-(double)dy);
+    if (total_dx == 0 && total_dy == 0) return 0;
+
+    double w[8];
+    double sumw = 0.0;
+    for (int i = 0; i < parts; i++) {
+        w[i] = 0.6 + cua_rand01();
+        sumw += w[i];
+    }
+    int32_t sent_dx = 0, sent_dy = 0;
+    int emitted = 0;
+    for (int i = 0; i < parts; i++) {
+        int32_t cdx, cdy;
+        if (i == parts - 1) {
+            cdx = total_dx - sent_dx;
+            cdy = total_dy - sent_dy;
+        } else {
+            cdx = (int32_t)lround((double)total_dx * (w[i] / sumw));
+            cdy = (int32_t)lround((double)total_dy * (w[i] / sumw));
+            // Never overshoot total magnitude on an intermediate notch.
+            if (total_dx > 0 && sent_dx + cdx > total_dx) cdx = total_dx - sent_dx;
+            if (total_dx < 0 && sent_dx + cdx < total_dx) cdx = total_dx - sent_dx;
+            if (total_dy > 0 && sent_dy + cdy > total_dy) cdy = total_dy - sent_dy;
+            if (total_dy < 0 && sent_dy + cdy < total_dy) cdy = total_dy - sent_dy;
+        }
+        if (cdx == 0 && cdy == 0) continue;
+        out_dx[emitted] = cdx;
+        out_dy[emitted] = cdy;
+        sent_dx += cdx;
+        sent_dy += cdy;
+        emitted++;
+    }
+    return emitted;
+}
+
+// Deterministic self-test for biometric motor geometry, digraph speed, and scroll splitting.
+bool cua_hal_motor_selftest(char *err_out, int32_t err_cap) {
+    copy_lit(err_out, err_cap, "");
+    // 1. Digraph speed: fast bigrams, double letters, and non-ASCII non-aliasing.
+    if (fabs(cua_digraph_speed('t', 'h') - 0.62) > 1e-6) { copy_lit(err_out, err_cap, "fast bigram th failed"); return false; }
+    if (fabs(cua_digraph_speed('T', 'H') - 0.62) > 1e-6) { copy_lit(err_out, err_cap, "fast bigram TH failed"); return false; }
+    if (fabs(cua_digraph_speed('t', 't') - 1.18) > 1e-6) { copy_lit(err_out, err_cap, "double letter tt failed"); return false; }
+    if (fabs(cua_digraph_speed('o', 'o') - 1.18) > 1e-6) { copy_lit(err_out, err_cap, "double letter oo failed"); return false; }
+    if (fabs(cua_digraph_speed((unichar)0x0161, 'n') - 1.0) > 1e-6) { copy_lit(err_out, err_cap, "non-ASCII truncated to ASCII 'a'"); return false; }
+    if (fabs(cua_digraph_speed((unichar)0x00E9, (unichar)0x00E9) - 1.18) > 1e-6) { copy_lit(err_out, err_cap, "repeated non-ASCII failed"); return false; }
+
+    // 2. Glide geometry: window-local pixels (NOT 0..1), clamped inside bounds, exact final target.
+    CGRect bounds = CGRectMake(300.0, 150.0, 1200.0, 800.0);
+    double cases[][2] = {
+        {600.0, 400.0}, {0.0, 0.0}, {2.0, 2.0}, {1199.0, 799.0}, {1200.0, 800.0}, {10.0, 790.0}
+    };
+    for (int trial = 0; trial < 40; trial++) {
+        for (size_t c = 0; c < sizeof(cases) / sizeof(cases[0]); c++) {
+            double twx = cases[c][0], twy = cases[c][1];
+            bool have_last = (trial % 3) != 0;
+            uint32_t last_wid = (trial % 3 == 1) ? 42 : 99; // test both same-window and cross-window!
+            CGPoint last_pt = (last_wid == 42)
+                ? CGPointMake(bounds.origin.x + 120.0, bounds.origin.y + 80.0)
+                : CGPointMake(3500.0, 2200.0);
+            CGPoint pts[80];
+            double wxs[80], wys[80];
+            int main_n = 0;
+            useconds_t step_us = 0;
+            int n = cua_motor_plan_glide(bounds, 42, have_last, last_wid, last_pt, twx, twy, false, pts, wxs, wys, 80, &main_n, &step_us);
+            if (n <= 0) { copy_lit(err_out, err_cap, "glide emitted 0 points"); return false; }
+            for (int i = 0; i < n; i++) {
+                if (wxs[i] < -1e-6 || wxs[i] > bounds.size.width + 1e-6 ||
+                    wys[i] < -1e-6 || wys[i] > bounds.size.height + 1e-6) {
+                    copy_lit(err_out, err_cap, "glide point escaped window bounds");
+                    return false;
+                }
+                if (fabs((pts[i].x - bounds.origin.x) - wxs[i]) > 1e-6 ||
+                    fabs((pts[i].y - bounds.origin.y) - wys[i]) > 1e-6) {
+                    copy_lit(err_out, err_cap, "glide window-local coords mismatched global coords");
+                    return false;
+                }
+            }
+            if (fabs(wxs[n - 1] - twx) > 1e-6 || fabs(wys[n - 1] - twy) > 1e-6) {
+                copy_lit(err_out, err_cap, "glide final point missed target");
+                return false;
+            }
+            if (c == 0 && n > 1 && wxs[n / 2] < 5.0) {
+                copy_lit(err_out, err_cap, "glide wx appears normalized instead of pixel-space");
+                return false;
+            }
+        }
+    }
+
+    // 3. Scroll delta split: exact integer sum preservation including small deltas.
+    float scases[][2] = {
+        {0.0f, 1.0f}, {0.0f, 2.0f}, {0.0f, -1.0f}, {0.0f, -2.0f},
+        {1.0f, 150.0f}, {-240.0f, 480.0f}, {0.0f, 0.0f}, {-3.0f, 5.0f}
+    };
+    for (size_t c = 0; c < sizeof(scases) / sizeof(scases[0]); c++) {
+        for (int parts = 2; parts <= 5; parts++) {
+            int32_t odx[8], ody[8];
+            int cnt = cua_scroll_split_deltas(scases[c][0], scases[c][1], parts, odx, ody, 8);
+            int32_t exp_x = (int32_t)lround(-(double)scases[c][0]);
+            int32_t exp_y = (int32_t)lround(-(double)scases[c][1]);
+            int32_t sum_x = 0, sum_y = 0;
+            for (int i = 0; i < cnt; i++) { sum_x += odx[i]; sum_y += ody[i]; }
+            if (sum_x != exp_x || sum_y != exp_y) {
+                copy_lit(err_out, err_cap, "scroll split sum drifted from target");
+                return false;
+            }
+            if ((exp_x != 0 || exp_y != 0) && cnt == 0) {
+                copy_lit(err_out, err_cap, "scroll split dropped non-zero scroll");
+                return false;
+            }
+        }
+    }
+    return true;
 }
 
 // ── Targeted Background Input (SkyLight SLEventPostToPid + Full Field Stamping)
@@ -4079,37 +4307,34 @@ bool cua_hal_post_scroll(int32_t pid, uint32_t window_id, float norm_x, float no
 
     // Standardize direction to match browser DOM scrollBy(+dx, +dy):
     // positive dy = scroll DOWN content (CoreGraphics pixel delta is negative!).
-    if (cua_motor_biometric() && window_id != 0) {
+    if (cua_motor_biometric()) {
         // Organic pointer arrival, then a short momentum-style wheel stream of 2-5
-        // uneven notches separated by human-scale pauses instead of one synthetic jump.
+        // uneven notches whose exact integer sum equals lround(-dx), lround(-dy).
         (void)cua_motor_glide(pid, window_id, bounds, wx, wy, 0, 0, is_mirror, 1);
         usleep((useconds_t)((6.0 + cua_rand01() * 16.0) * 1000.0));
         int parts = 2 + (int)arc4random_uniform(4);
-        double w[8];
-        double sumw = 0.0;
-        for (int i = 0; i < parts; i++) { w[i] = 0.6 + cua_rand01(); sumw += w[i]; }
-        double acc_x = 0.0, acc_y = 0.0;
-        for (int i = 0; i < parts; i++) {
-            double px, py;
-            if (i == parts - 1) { px = dx - acc_x; py = dy - acc_y; }
-            else { px = dx * (w[i] / sumw); py = dy * (w[i] / sumw); acc_x += px; acc_y += py; }
-            int32_t cg_dy = (int32_t)lround(-py);
-            int32_t cg_dx = (int32_t)lround(-px);
-            if (cg_dy == 0 && cg_dx == 0) continue;
-            CGEventRef ev = CGEventCreateScrollWheelEvent(NULL, kCGScrollEventUnitPixel, 2, cg_dy, cg_dx);
+        int32_t ndx[8], ndy[8];
+        int n = cua_scroll_split_deltas(dx, dy, parts, ndx, ndy, 8);
+        if (n == 0) return true;
+        bool posted = false;
+        for (int i = 0; i < n; i++) {
+            CGEventRef ev = CGEventCreateScrollWheelEvent(NULL, kCGScrollEventUnitPixel, 2, ndy[i], ndx[i]);
             if (!ev) continue;
             CGEventSetFlags(ev, 0);
             CGEventSetLocation(ev, pt);
             cua_sl_set_window_location(ev, wx, wy);
             cua_sl_set_int_field(ev, 40, (int64_t)pid);
-            cua_sl_set_int_field(ev, 51, (int64_t)window_id);
-            cua_sl_set_int_field(ev, 91, (int64_t)window_id);
-            cua_sl_set_int_field(ev, 92, (int64_t)window_id);
+            if (window_id != 0) {
+                cua_sl_set_int_field(ev, 51, (int64_t)window_id);
+                cua_sl_set_int_field(ev, 91, (int64_t)window_id);
+                cua_sl_set_int_field(ev, 92, (int64_t)window_id);
+            }
             cua_sl_post_event_to_pid(pid, ev, false);
             CFRelease(ev);
-            if (i < parts - 1) usleep((useconds_t)((7.0 + cua_rand01() * 26.0) * 1000.0));
+            posted = true;
+            if (i < n - 1) usleep((useconds_t)((7.0 + cua_rand01() * 26.0) * 1000.0));
         }
-        return true;
+        return posted;
     }
 
     CGEventRef mv = CGEventCreateMouseEvent(NULL, kCGEventMouseMoved, pt, kCGMouseButtonLeft);
@@ -4546,10 +4771,24 @@ bool cua_hal_post_text_ex(
                 unichar ch = [s characterAtIndex:i];
                 // Collapse CRLF to single LF so multiline drafts never send double Return.
                 if (ch == '\r' && (i + 1) < len && [s characterAtIndex:(i + 1)] == '\n') continue;
-                // Skip UTF-16 surrogate pairs (e.g. emoji) cleanly on physical HID instead of splitting.
+                // Handle UTF-16 surrogate pairs (e.g. emoji) cleanly instead of splitting.
                 if (ch >= 0xD800 && ch <= 0xDBFF && (i + 1) < len) {
+                    UniChar low = [s characterAtIndex:(i + 1)];
                     i++;
                     if (is_mirror) continue;
+                    if (shift_held) {
+                        cua_post_modifier_flags_changed(pid, 56 /* kVK_Shift */, 0, false, true);
+                        shift_held = false;
+                        usleep(1000);
+                    }
+                    UniChar pair[2] = { ch, low };
+                    NSUInteger pair_n = 2;
+                    flush_unicode_chunk(pid, pair, &pair_n);
+                    if (cua_motor_biometric()) {
+                        usleep(cua_typing_interval_us(prev_ch, ch, is_mirror));
+                    }
+                    prev_ch = ch;
+                    continue;
                 }
                 // Normalize smart typography to US ASCII physical keys so em-dashes / curly quotes
                 // never fall through to keycode=0 (which iOS HID translates as literal 'a'!).
@@ -4574,16 +4813,19 @@ bool cua_hal_post_text_ex(
                             if (dn && up) {
                                 CGEventSetFlags(dn, 0); CGEventSetFlags(up, 0);
                                 cua_sl_post_event_to_pid(pid, dn, true);
-                                usleep(900);
+                                usleep(cua_motor_biometric()
+                                    ? (useconds_t)((is_mirror ? 16.0 : 12.0) * 1000.0 + cua_rand01() * 20.0 * 1000.0)
+                                    : 900);
                                 cua_sl_post_event_to_pid(pid, up, true);
                             }
                             if (dn) CFRelease(dn);
                             if (up) CFRelease(up);
-                            usleep(1200);
+                            usleep(cua_motor_biometric()
+                                ? cua_typing_interval_us(prev_ch, '.', is_mirror)
+                                : 1200);
+                            prev_ch = '.';
                         }
                     }
-                    if (cua_motor_biometric()) usleep(cua_typing_interval_us(prev_ch, '.', is_mirror));
-                    prev_ch = '.';
                     continue;
                 }
                 uint16_t kc = 0;
@@ -4602,7 +4844,7 @@ bool cua_hal_post_text_ex(
                         CGEventSetFlags(up, fl);
                         cua_sl_post_event_to_pid(pid, down, true);
                         usleep(cua_motor_biometric()
-                            ? (useconds_t)((is_mirror ? 1.2 : 0.7) * 1000.0 + cua_rand01() * 900.0)
+                            ? (useconds_t)((is_mirror ? 16.0 : 12.0) * 1000.0 + cua_rand01() * 24.0 * 1000.0)
                             : (is_mirror ? 1500 : 900));
                         cua_sl_post_event_to_pid(pid, up, true);
                     }
@@ -4632,6 +4874,10 @@ bool cua_hal_post_text_ex(
                     // never post keycode=0 (which iOS HID translates as literal 'a').
                     if (is_mirror) {
                         if (cua_post_mirror_multilingual_char(pid, ch)) {
+                            if (cua_motor_biometric()) {
+                                usleep(cua_typing_interval_us(prev_ch, ch, is_mirror));
+                            }
+                            prev_ch = ch;
                             burst_chars += 2;
                             if (burst_chars >= 20) {
                                 burst_chars = 0;
@@ -4688,14 +4934,26 @@ bool cua_hal_post_text_ex(
                    [bid_txt isEqualToString:@"ru.keepcoder.Telegram"]) {
             nl_mods = 1; // Shift+Return in Slack / Discord / WhatsApp / Telegram
         }
-        // Biometric: one character per event with human log-normal cadence (no 16-char bursts),
-        // so keystroke rhythm is indistinguishable from a person on the other end.
+        // Biometric: one character (or UTF-16 surrogate pair) per event with human log-normal
+        // cadence (no 16-char bursts), so keystroke rhythm is indistinguishable from a person.
         if (cua_motor_biometric()) {
             unichar prev_ch = 0;
             for (NSUInteger i = 0; i < len; i++) {
                 UniChar ch = [s characterAtIndex:i];
+                // Collapse CRLF to single LF so multiline drafts never send double Return.
+                if (ch == '\r' && (i + 1) < len && [s characterAtIndex:(i + 1)] == '\n') continue;
                 if (ch == '\n' || ch == '\r' || ch == '\t') {
                     (void)cua_hal_post_key(pid, (ch == '\t') ? 48 : 36, (ch == '\t') ? 0 : nl_mods);
+                    usleep(cua_typing_interval_us(prev_ch, ch, false));
+                    prev_ch = ch;
+                    continue;
+                }
+                // Keep UTF-16 surrogate pairs (emoji / supplementary Unicode) atomic in one CGEvent.
+                if (ch >= 0xD800 && ch <= 0xDBFF && (i + 1) < len) {
+                    UniChar pair[2] = { ch, [s characterAtIndex:(i + 1)] };
+                    NSUInteger pair_n = 2;
+                    flush_unicode_chunk(pid, pair, &pair_n);
+                    i++;
                     usleep(cua_typing_interval_us(prev_ch, ch, false));
                     prev_ch = ch;
                     continue;
@@ -4759,8 +5017,16 @@ static bool cua_hal_post_drag_internal(int32_t pid, uint32_t window_id, float x0
 
     uint32_t dur = (duration_ms > 20) ? duration_ms : (is_swipe ? 130 : 180);
     if (cua_motor_biometric()) {
-        // Human flick/drag duration: never metronomic, always within a believable band.
-        dur = (uint32_t)((is_swipe ? 140.0 : 200.0) + cua_rand01() * (is_swipe ? 80.0 : 160.0));
+        // Human flick/drag duration: jitter around explicit duration_ms when provided,
+        // or choose a believable human band when defaulted.
+        if (duration_ms > 20) {
+            double jittered = (double)duration_ms * (0.88 + cua_rand01() * 0.24);
+            if (jittered < 40.0) jittered = 40.0;
+            if (jittered > 65535.0) jittered = 65535.0;
+            dur = (uint32_t)jittered;
+        } else {
+            dur = (uint32_t)((is_swipe ? 140.0 : 200.0) + cua_rand01() * (is_swipe ? 80.0 : 160.0));
+        }
     }
     int steps = (is_mirror && dur <= 150) ? 10 : 14;
     if (cua_motor_biometric()) {
@@ -4785,19 +5051,25 @@ static bool cua_hal_post_drag_internal(int32_t pid, uint32_t window_id, float x0
         }
     }
 
-    CGEventRef mv = CGEventCreateMouseEvent(NULL, kCGEventMouseMoved, p0, kCGMouseButtonLeft);
-    if (mv) {
-        cua_sl_stamp_mouse_fields(mv, pid, window_id, group, 1, 0, 0, 0, wx0, wy0);
-        if (flags) CGEventSetFlags(mv, flags);
-        cua_sl_post_event_to_pid(pid, mv, false);
-        CFRelease(mv);
-        if (is_mirror) usleep(5 * 1000);
-        else if (is_chromium) usleep(12 * 1000);
+    int64_t evnum = 1;
+    if (cua_motor_biometric() && flags == 0) {
+        evnum = cua_motor_glide(pid, window_id, bounds, wx0, wy0, group, 0, is_mirror, evnum);
+        usleep(is_mirror ? (12 * 1000) : (8 * 1000));
+    } else {
+        CGEventRef mv = CGEventCreateMouseEvent(NULL, kCGEventMouseMoved, p0, kCGMouseButtonLeft);
+        if (mv) {
+            cua_sl_stamp_mouse_fields(mv, pid, window_id, group, evnum++, 0, 0, 0, wx0, wy0);
+            if (flags) CGEventSetFlags(mv, flags);
+            cua_sl_post_event_to_pid(pid, mv, false);
+            CFRelease(mv);
+            if (is_mirror) usleep(5 * 1000);
+            else if (is_chromium) usleep(12 * 1000);
+        }
     }
 
     CGEventRef down = CGEventCreateMouseEvent(NULL, kCGEventLeftMouseDown, p0, kCGMouseButtonLeft);
     if (!down) return false;
-    cua_sl_stamp_mouse_fields(down, pid, window_id, group, 2, 1, 0, 0, wx0, wy0);
+    cua_sl_stamp_mouse_fields(down, pid, window_id, group, evnum++, 1, 0, 0, wx0, wy0);
     if (flags) CGEventSetFlags(down, flags);
     cua_sl_post_event_to_pid(pid, down, false);
     CFRelease(down);
@@ -4807,6 +5079,11 @@ static bool cua_hal_post_drag_internal(int32_t pid, uint32_t window_id, float x0
     } else {
         usleep(is_mirror ? (10 * 1000) : (12 * 1000));
     }
+
+    double min_wx = fmin(0.0, fmin(wx0, wx1));
+    double max_wx = fmax(bounds.size.width, fmax(wx0, wx1));
+    double min_wy = fmin(0.0, fmin(wy0, wy1));
+    double max_wy = fmax(bounds.size.height, fmax(wy0, wy1));
 
     for (int i = 1; i <= steps; i++) {
         float t = (float)i / (float)steps;
@@ -4824,15 +5101,15 @@ static bool cua_hal_post_drag_internal(int32_t pid, uint32_t window_id, float x0
         }
         double wx = wx0 + (wx1 - wx0) * e;
         double wy = wy0 + (wy1 - wy0) * e;
-        if (bow_amp != 0.0) {
+        if (bow_amp != 0.0 && i < steps) {
             double bow = bow_amp * sin(3.141592653589793 * (double)t);
-            wx += bperpx * bow;
-            wy += bperpy * bow;
+            wx = cua_motor_clamp(wx + bperpx * bow, min_wx, max_wx);
+            wy = cua_motor_clamp(wy + bperpy * bow, min_wy, max_wy);
         }
         CGPoint p = CGPointMake(bounds.origin.x + wx, bounds.origin.y + wy);
         CGEventRef drag = CGEventCreateMouseEvent(NULL, kCGEventLeftMouseDragged, p, kCGMouseButtonLeft);
         if (drag) {
-            cua_sl_stamp_mouse_fields(drag, pid, window_id, group, 2 + i, 1, 0, 0, wx, wy);
+            cua_sl_stamp_mouse_fields(drag, pid, window_id, group, evnum++, 1, 0, 0, wx, wy);
             if (flags) CGEventSetFlags(drag, flags);
             cua_sl_post_event_to_pid(pid, drag, false);
             CFRelease(drag);
@@ -4849,14 +5126,21 @@ static bool cua_hal_post_drag_internal(int32_t pid, uint32_t window_id, float x0
     if (!is_swipe) {
         // Hold briefly at the final drag point on mirrored iOS so UIScrollView sees 0 px/s
         // release velocity and stops cleanly without momentum overshoot.
-        usleep(is_mirror ? (75 * 1000) : (8 * 1000));
+        if (cua_motor_biometric()) {
+            usleep((useconds_t)((is_mirror ? 75.0 : 12.0) * 1000.0 + cua_rand01() * (is_mirror ? 30.0 : 18.0) * 1000.0));
+        } else {
+            usleep(is_mirror ? (75 * 1000) : (8 * 1000));
+        }
     }
     CGEventRef up = CGEventCreateMouseEvent(NULL, kCGEventLeftMouseUp, p1, kCGMouseButtonLeft);
     if (up) {
-        cua_sl_stamp_mouse_fields(up, pid, window_id, group, 3 + steps, 1, 0, 0, wx1, wy1);
+        cua_sl_stamp_mouse_fields(up, pid, window_id, group, evnum++, 1, 0, 0, wx1, wy1);
         if (flags) CGEventSetFlags(up, flags);
         cua_sl_post_event_to_pid(pid, up, false);
         CFRelease(up);
+    }
+    if (cua_motor_biometric()) {
+        cua_motor_remember_point(window_id, p1);
     }
     return true;
 }

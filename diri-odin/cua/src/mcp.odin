@@ -528,7 +528,7 @@ mcp_dispatch_tool :: proc(
 	// the process default comes from DIRI_CUA_MOTOR. Restore it when this call returns.
 	prev_motor := cua_hal_get_motor()
 	defer cua_hal_set_motor(prev_motor)
-	if motor_arg := jstr(args, "motor"); len(motor_arg) > 0 {
+	if motor_arg := strings.trim_space(jstr(args, "motor")); len(motor_arg) > 0 {
 		cua_hal_set_motor(i32(parse_motor_mode(motor_arg)))
 	}
 

@@ -21,14 +21,73 @@ test_parse_motor_mode :: proc(t: ^testing.T) {
 
 @(test)
 test_motor_mode_native_roundtrip :: proc(t: ^testing.T) {
+	prev := cua_hal_get_motor()
+	defer cua_hal_set_motor(prev)
+	cua_hal_set_motor(i32(Motor_Mode.Biometric))
+	testing.expect_value(t, cua_hal_get_motor(), i32(Motor_Mode.Biometric))
+	cua_hal_set_motor(99)
+	testing.expect_value(t, cua_hal_get_motor(), i32(Motor_Mode.Biometric))
+	cua_hal_set_motor(i32(Motor_Mode.Max))
+	testing.expect_value(t, cua_hal_get_motor(), i32(Motor_Mode.Max))
+}
+
+@(test)
+test_motor_profile_invariants :: proc(t: ^testing.T) {
 	when ODIN_OS == .Darwin {
-		prev := cua_hal_get_motor()
-		defer cua_hal_set_motor(prev)
-		cua_hal_set_motor(i32(Motor_Mode.Biometric))
-		testing.expect_value(t, cua_hal_get_motor(), i32(Motor_Mode.Biometric))
-		cua_hal_set_motor(i32(Motor_Mode.Max))
-		testing.expect_value(t, cua_hal_get_motor(), i32(Motor_Mode.Max))
+		err_buf: [160]u8
+		ok := cua_hal_motor_selftest(&err_buf[0], i32(len(err_buf)))
+		testing.expect(t, ok, cstr_buf_to_string(err_buf[:]))
 	}
+}
+
+@(test)
+test_mcp_motor_dispatch_and_schema :: proc(t: ^testing.T) {
+	reg: Surface_Registry
+	sm: Session_Manager
+	registry_init(&reg, mock_only = true)
+	session_manager_init(&sm, enable_overlay = false)
+	defer registry_destroy(&reg)
+	defer session_manager_destroy(&sm)
+	ctx := Mcp_Context{reg = &reg, sm = &sm}
+	defer delete(ctx.last_surface)
+
+	// 1. Verify tools/list JSON-RPC response is valid JSON and exposes `motor` on `cua_act`.
+	raw, has_list := mcp_handle_line(&ctx, `{"jsonrpc":"2.0","id":1,"method":"tools/list"}`, context.temp_allocator)
+	testing.expect(t, has_list, "tools/list must return a response")
+	val, perr := json.parse(transmute([]u8)raw, allocator = context.temp_allocator)
+	testing.expect_value(t, perr, json.Error.None)
+	root, ok_root := val.(json.Object)
+	testing.expect(t, ok_root, "tools/list must be JSON object")
+	res, ok_res := root["result"].(json.Object)
+	testing.expect(t, ok_res, "tools/list must contain result object")
+	tools, ok_tools := res["tools"].(json.Array)
+	testing.expect(t, ok_tools, "tools/list result must contain tools array")
+	found_motor := false
+	for tv in tools {
+		tobj, ok_t := tv.(json.Object)
+		if !ok_t || jstr(tobj, "name") != "cua_act" do continue
+		schema, ok_s := tobj["inputSchema"].(json.Object)
+		if !ok_s do continue
+		props, ok_p := schema["properties"].(json.Object)
+		if !ok_p do continue
+		if _, has_m := props["motor"]; has_m do found_motor = true
+	}
+	testing.expect(t, found_motor, "cua_act schema must expose motor property")
+
+	// 2. Verify mcp_dispatch_tool restores motor mode after call (including on error and whitespace).
+	prev := cua_hal_get_motor()
+	defer cua_hal_set_motor(prev)
+	cua_hal_set_motor(i32(Motor_Mode.Max))
+
+	v_bio, _ := json.parse(transmute([]u8)string(`{"motor":"biometric"}`), allocator = context.temp_allocator)
+	_, _ = mcp_dispatch_tool(&ctx, "unknown_tool_for_motor_restore_test", v_bio.(json.Object), context.temp_allocator)
+	testing.expect_value(t, cua_hal_get_motor(), i32(Motor_Mode.Max))
+
+	// Blank/whitespace motor must NOT clobber an active process default of Biometric.
+	cua_hal_set_motor(i32(Motor_Mode.Biometric))
+	v_ws, _ := json.parse(transmute([]u8)string(`{"motor":"   "}`), allocator = context.temp_allocator)
+	_, _ = mcp_dispatch_tool(&ctx, "unknown_tool_for_motor_restore_test", v_ws.(json.Object), context.temp_allocator)
+	testing.expect_value(t, cua_hal_get_motor(), i32(Motor_Mode.Biometric))
 }
 
 @(test)
