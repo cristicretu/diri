@@ -636,6 +636,42 @@ final class ChatFlowTests: XCTestCase {
         XCTAssertEqual(text(field), "")
     }
 
+    /// Ticks and words on a multiple-choice question go as one answer, and words passed over
+    /// for a pick come back to the composer after the card.
+    func testWordsAndPicksAreSentTogether() throws {
+        try mac("reset")
+        addTeardownBlock { try? self.mac("reset") }
+        try mac("ask", #"{"id": "s_palette"}"#)
+        let app = try launch(["-session", "s_palette"])
+        let field = app.descendants(matching: .any)["composer-field"].firstMatch
+        XCTAssertTrue(on(app, "Photos · 1 of 3"))
+        type("Hero only, maybe", into: field, app)
+        option("All of them", app).tap()
+        XCTAssertTrue(on(app, "Code · 2 of 3"))
+        XCTAssertEqual(text(field), "", "the words stay with question 1")
+        option("Diffs", app).tap()
+        add("and the gutter", to: field)
+        option("Code blocks", app).tap()
+        XCTAssertEqual(text(field), "and the gutter", "ticking keeps the words")
+        keep(app)
+        app.buttons["question-next"].tap()
+        XCTAssertTrue(on(app, "Switch · 3 of 3"))
+        app.buttons["Back"].tap()
+        XCTAssertEqual(text(field), "Code blocks, Diffs, and the gutter", "the whole answer, ready to edit")
+        keep(app)
+        app.buttons["question-next"].tap()
+        XCTAssertTrue(on(app, "Switch · 3 of 3"))
+        option("At sunset", app).tap()
+        XCTAssertTrue(option("At sunset", app).waitForNonExistence(timeout: 10))
+        XCTAssertEqual(try answers(), [Posted(id: "ask_3", answers: [
+            .init(question: Posted.photos, labels: ["All of them"]),
+            .init(question: Posted.code, labels: [], text: "Code blocks, Diffs, and the gutter"),
+            .init(question: Posted.when, labels: ["At sunset"]),
+        ])])
+        XCTAssertTrue(wait(for: field, toRead: "Hero only, maybe"), "words not sent are given back")
+        keep(app)
+    }
+
     /// No connection for the last answer: the card stays, with the words.
     func testATypedAnswerThatCannotBeSentIsKept() throws {
         try mac("reset")
