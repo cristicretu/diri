@@ -39,6 +39,8 @@ final class ChatStore {
     private(set) var hasEarlier = false
     private var loadingEarlier = false
     var draft = ""
+    /// How far someone got with the agent's questions, while the chat is away.
+    @ObservationIgnored var question: (ask: String, progress: QuestionCard.Progress)?
 
     private unowned let model: AppModel
     private var seq: UInt64 = 0
