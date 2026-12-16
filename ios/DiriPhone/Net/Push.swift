@@ -1,0 +1,325 @@
+import Foundation
+import UIKit
+import UserNotifications
+
+/// What a notification from a Mac carries: the session it is about and, for a
+/// permission prompt, the approval it can answer.
+struct PushPayload: Equatable, Sendable {
+    enum Kind: String, Sendable {
+        case approval = "DIRI_APPROVAL"
+        case session = "DIRI_SESSION"
+    }
+
+    var kind: Kind
+    var sessionID: String
+    var approvalID: String?
+
+    init?(userInfo: [AnyHashable: Any]) {
+        guard let sessionID = userInfo["session_id"] as? String, SessionLink.isSessionID(sessionID) else { return nil }
+        let category = (userInfo["aps"] as? [String: Any])?["category"] as? String
+        let approval = (userInfo["approval_id"] as? String).flatMap { $0.isEmpty ? nil : $0 }
+        self.sessionID = sessionID
+        approvalID = category == Kind.approval.rawValue ? approval : nil
+        kind = approvalID == nil ? .session : .approval
+    }
+}
+
+enum PushAction {
+    static let allow = "allow"
+    static let deny = "deny"
+
+    static func decision(for identifier: String) -> ApprovalDecision? {
+        switch identifier {
+        case allow: .allow
+        case deny: .deny
+        default: nil
+        }
+    }
+
+    static var categories: Set<UNNotificationCategory> {
+        let allow = UNNotificationAction(identifier: allow, title: "Allow once", options: [.authenticationRequired])
+        let deny = UNNotificationAction(identifier: deny, title: "Deny", options: [.destructive, .authenticationRequired])
+        return [
+            UNNotificationCategory(identifier: PushPayload.Kind.approval.rawValue, actions: [allow, deny], intentIdentifiers: []),
+            UNNotificationCategory(identifier: PushPayload.Kind.session.rawValue, actions: [], intentIdentifiers: []),
+        ]
+    }
+}
+
+/// This phone's entry at the relay: the Macs send to `pushID` with `secret`,
+/// and only the relay knows the device token behind it.
+struct PushRegistration: Codable, Equatable, Sendable {
+    var pushID: String
+    var secret: String
+    var token: String
+    var env: String
+}
+
+/// The relay that holds the Apple push key and forwards a Mac's notifications.
+struct PushRelay: Sendable {
+    static let defaultBase = URL(string: "https://push.diri.sh")!
+
+    var base: URL
+    var configuration: URLSessionConfiguration?
+
+    /// `-pushRelay <url>` points tests and the simulator at a local relay.
+    static func base(arguments: [String] = CommandLine.arguments) -> URL {
+        guard let index = arguments.firstIndex(of: "-pushRelay"), index + 1 < arguments.count,
+              let url = URL(string: arguments[index + 1]), url.scheme != nil
+        else { return defaultBase }
+        return url
+    }
+
+    /// Debug builds get tokens from Apple's sandbox; TestFlight and the App Store from production.
+    static func environment(debug: Bool) -> String { debug ? "sandbox" : "production" }
+
+    static var currentEnvironment: String {
+        #if DEBUG
+        environment(debug: true)
+        #else
+        environment(debug: false)
+        #endif
+    }
+
+    static func hex(_ token: Data) -> String {
+        token.map { String(format: "%02x", $0) }.joined()
+    }
+
+    func registerRequest(token: String, env: String) throws -> URLRequest {
+        var request = URLRequest(url: base.appendingPathComponent("v1/devices"))
+        request.httpMethod = "POST"
+        request.timeoutInterval = 15
+        request.setValue("application/json", forHTTPHeaderField: "Content-Type")
+        request.httpBody = try JSONSerialization.data(withJSONObject: ["token": token, "env": env])
+        return request
+    }
+
+    func register(token: String, env: String) async throws -> PushRegistration {
+        struct Answer: Decodable {
+            var push_id: String
+            var secret: String
+        }
+        let session = URLSession(configuration: configuration ?? .ephemeral)
+        defer { session.finishTasksAndInvalidate() }
+        let (data, response) = try await session.data(for: try registerRequest(token: token, env: env))
+        guard let http = response as? HTTPURLResponse, (200 ..< 300).contains(http.statusCode) else {
+            throw DiriClient.Failure.http((response as? HTTPURLResponse)?.statusCode ?? 0, "")
+        }
+        guard let answer = try? JSONDecoder().decode(Answer.self, from: data), !answer.push_id.isEmpty, !answer.secret.isEmpty else {
+            throw DiriClient.Failure.malformed
+        }
+        return PushRegistration(pushID: answer.push_id, secret: answer.secret, token: token, env: env)
+    }
+}
+
+extension DiriClient {
+    func registerPush(_ registration: PushRegistration, name: String) async throws {
+        _ = try await send(try request("/api/push", method: "POST",
+                                       body: ["push_id": registration.pushID, "secret": registration.secret, "name": name]))
+    }
+
+    func unregisterPush(pushID: String) async throws {
+        _ = try await send(try request("/api/push", method: "DELETE", body: ["push_id": pushID]))
+    }
+}
+
+/// Notifications when a session needs you: the opt-in, registering this phone
+/// with the relay and every paired Mac, and answering from the notification.
+@MainActor
+final class PushCenter: NSObject, UNUserNotificationCenterDelegate {
+    static let account = "push-registration"
+    static let wantedKey = "notifyWhenSessionNeedsYou"
+
+    private let model: AppModel
+    private let store: SecretStore
+    private let defaults: UserDefaults
+    private let relay: PushRelay
+    private let env: String
+    var deviceName = UIDevice.current.name
+    var answerTimeout: Duration = .seconds(20)
+    /// Asks the system to register for remote notifications; replaced in tests.
+    var registerWithSystem: () -> Void = { UIApplication.shared.registerForRemoteNotifications() }
+    var unregisterWithSystem: () -> Void = { UIApplication.shared.unregisterForRemoteNotifications() }
+    private(set) var registration: PushRegistration?
+
+    init(model: AppModel, store: SecretStore = KeychainSecretStore(), defaults: UserDefaults = .standard,
+         relay: PushRelay = PushRelay(base: PushRelay.base()), env: String = PushRelay.currentEnvironment) {
+        self.model = model
+        self.store = store
+        self.defaults = defaults
+        self.relay = relay
+        self.env = env
+        registration = store.read(Self.account).flatMap { try? JSONDecoder().decode(PushRegistration.self, from: $0) }
+        super.init()
+        model.push = self
+        model.onGatewaysChanged = { [weak self] in
+            guard let self, isOn else { return }
+            Task { await self.tellMacs() }
+        }
+        model.willForget = { [weak self] client in
+            guard let self, let id = registration?.pushID else { return }
+            Task { try? await client.unregisterPush(pushID: id) }
+        }
+    }
+
+    var isOn: Bool { defaults.bool(forKey: Self.wantedKey) }
+
+    /// At launch: the categories, and a fresh token when notifications are on.
+    func start(center: UNUserNotificationCenter = .current()) {
+        center.delegate = self
+        center.setNotificationCategories(PushAction.categories)
+        if isOn { registerWithSystem() }
+    }
+
+    /// Turns notifications on or off. Off when the person did not allow them.
+    func setOn(_ on: Bool, authorize: () async -> Bool = PushCenter.authorize) async -> Bool {
+        guard on else {
+            defaults.set(false, forKey: Self.wantedKey)
+            if let id = registration?.pushID {
+                for client in model.gatewayClients() { try? await client.unregisterPush(pushID: id) }
+            }
+            unregisterWithSystem()
+            store.write(Self.account, nil)
+            registration = nil
+            return false
+        }
+        guard await authorize() else { return false }
+        defaults.set(true, forKey: Self.wantedKey)
+        registerWithSystem()
+        return true
+    }
+
+    static func authorize() async -> Bool {
+        (try? await UNUserNotificationCenter.current().requestAuthorization(options: [.alert, .sound, .badge])) ?? false
+    }
+
+    /// Apple gave this phone a token: register it with the relay when it is
+    /// new, then hand the relay's id to every paired Mac. A failure is tried
+    /// again at the next launch.
+    func didRegister(token: Data) async {
+        guard isOn else { return }
+        let hex = PushRelay.hex(token)
+        if registration?.token != hex || registration?.env != env {
+            guard let fresh = try? await relay.register(token: hex, env: env) else { return }
+            // Kept for this launch even if it cannot be saved; the next launch registers again.
+            if let data = try? JSONEncoder().encode(fresh) { store.write(Self.account, data) }
+            registration = fresh
+        }
+        await tellMacs()
+    }
+
+    /// Only Macs whose health lists "push" are told; an older one would refuse the route.
+    func tellMacs() async {
+        guard let registration else { return }
+        for client in await model.gatewayClients(with: "push") { try? await client.registerPush(registration, name: deviceName) }
+    }
+
+    // MARK: - Answering
+
+    /// Opens the session the notification is about.
+    func open(_ payload: PushPayload) {
+        model.selectedSessionID = payload.sessionID
+    }
+
+    /// Allows or denies from the notification, on the Mac that has the session.
+    @discardableResult
+    func answer(_ decision: ApprovalDecision, _ payload: PushPayload) async -> Bool {
+        guard let approval = payload.approvalID else { return false }
+        let clients = model.clients(trying: payload.sessionID)
+        let timeout = answerTimeout
+        let answered = await withTaskGroup(of: Bool.self) { group in
+            group.addTask {
+                for client in clients {
+                    do {
+                        try await client.decide(decision, approval: approval, sessionID: payload.sessionID)
+                        return true
+                    } catch DiriClient.Failure.conflict {
+                        return false // already answered on the Mac
+                    } catch {
+                        continue // not this Mac, or it did not answer
+                    }
+                }
+                return false
+            }
+            group.addTask {
+                try? await Task.sleep(for: timeout)
+                return false
+            }
+            let first = await group.next() ?? false
+            group.cancelAll()
+            return first
+        }
+        if answered { Task { await model.refreshOwner(of: payload.sessionID) } }
+        return answered
+    }
+
+    func presentation(for payload: PushPayload?, appActive: Bool) -> UNNotificationPresentationOptions {
+        if appActive, let payload, payload.sessionID == model.selectedSessionID { return [] }
+        return [.banner, .list, .sound]
+    }
+
+    func handle(action: String, payload: PushPayload) async {
+        if let decision = PushAction.decision(for: action) {
+            await answer(decision, payload)
+        } else if action == UNNotificationDefaultActionIdentifier {
+            open(payload)
+        }
+    }
+
+    // MARK: - UNUserNotificationCenterDelegate
+
+    nonisolated func userNotificationCenter(_ center: UNUserNotificationCenter, willPresent notification: UNNotification) async -> UNNotificationPresentationOptions {
+        let payload = PushPayload(userInfo: notification.request.content.userInfo)
+        return await MainActor.run {
+            presentation(for: payload, appActive: UIApplication.shared.applicationState == .active)
+        }
+    }
+
+    nonisolated func userNotificationCenter(_ center: UNUserNotificationCenter, didReceive response: UNNotificationResponse) async {
+        guard let payload = PushPayload(userInfo: response.notification.request.content.userInfo) else { return }
+        let action = response.actionIdentifier
+        await handle(action: action, payload: payload)
+    }
+}
+
+/// Receives the device token and owns the push center for the app's lifetime.
+@MainActor
+final class AppDelegate: NSObject, UIApplicationDelegate {
+    let model = AppModel()
+    private(set) lazy var push = PushCenter(model: model)
+
+    func application(_ application: UIApplication, didFinishLaunchingWithOptions launchOptions: [UIApplication.LaunchOptionsKey: Any]? = nil) -> Bool {
+        push.start()
+        return true
+    }
+
+    func application(_ application: UIApplication, didRegisterForRemoteNotificationsWithDeviceToken deviceToken: Data) {
+        Task { await push.didRegister(token: deviceToken) }
+    }
+
+    func application(_ application: UIApplication, didFailToRegisterForRemoteNotificationsWithError error: Error) {
+        #if DEBUG
+        // A simulator build is not signed for push; `-pushToken <hex>` stands in for Apple's token.
+        let arguments = CommandLine.arguments
+        if let index = arguments.firstIndex(of: "-pushToken"), index + 1 < arguments.count,
+           let token = Data(hexString: arguments[index + 1]) {
+            Task { await push.didRegister(token: token) }
+        }
+        #endif
+    }
+}
+
+extension Data {
+    init?(hexString: String) {
+        guard hexString.count.isMultiple(of: 2), !hexString.isEmpty else { return nil }
+        var bytes: [UInt8] = []
+        var index = hexString.startIndex
+        while index < hexString.endIndex {
+            let next = hexString.index(index, offsetBy: 2)
+            guard let byte = UInt8(hexString[index ..< next], radix: 16) else { return nil }
+            bytes.append(byte)
+            index = next
+        }
+        self.init(bytes)
+    }
+}
