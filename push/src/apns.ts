@@ -131,7 +131,7 @@ export async function sendToApns(
         "apns-topic": env.APNS_TOPIC || "dev.dirijor.ios",
         "apns-push-type": "alert",
         "apns-priority": "10",
-        "apns-collapse-id": collapseId(n.sessionId, n.approvalId),
+        "apns-collapse-id": await collapseId(n.sessionId, n.approvalId),
         "content-type": "application/json",
       },
       body: JSON.stringify(apnsPayload(n)),
@@ -158,7 +158,8 @@ export async function sendToApns(
 }
 
 // An actionable push and a later summary for the same session must not replace each other.
-// Ids are ASCII (validated), so slicing by character is slicing by byte.
-export function collapseId(sessionId: string, approvalId?: string): string {
-  return `${sessionId}:${approvalId ?? "s"}`.slice(0, 64);
+// Hashing keeps the two distinct at any id length (the header allows 64 bytes).
+export async function collapseId(sessionId: string, approvalId?: string): Promise<string> {
+  const digest = await crypto.subtle.digest("SHA-256", new TextEncoder().encode(`${sessionId}\n${approvalId ?? "summary"}`));
+  return Array.from(new Uint8Array(digest), (b) => b.toString(16).padStart(2, "0")).join("").slice(0, 32);
 }

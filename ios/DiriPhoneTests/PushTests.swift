@@ -284,6 +284,59 @@ final class PushTests: XCTestCase {
         XCTAssertNil(secrets.read(PushCenter.cleanupAccount))
     }
 
+    func testRetryableAnswersKeepTheCleanupAndGoneAnswersClearIt() async {
+        let (push, _, _) = center()
+        _ = await push.setOn(true, authorize: { true })
+        await push.didRegister(token: Data([0xab]))
+        PushStub.answer("/v1/devices/p_1", 503)
+        PushStub.answer("/api/push", 500)
+        _ = await push.setOn(false)
+        await push.cleanupTask?.value
+        XCTAssertEqual(push.pendingCleanups, [PushCleanup(pushID: "p_1", secret: "s3cret", relay: true, macs: ["studio"])])
+
+        // The relay says the device is gone, the Mac refuses for good: both done.
+        PushStub.answer("/v1/devices/p_1", 404)
+        PushStub.answer("/api/push", 400)
+        await push.cleanUp()
+        XCTAssertTrue(push.pendingCleanups.isEmpty)
+        XCTAssertTrue(PushCleanup.retryable(429))
+        XCTAssertTrue(PushCleanup.retryable(408))
+        XCTAssertFalse(PushCleanup.retryable(410))
+    }
+
+    func testARegistrationThatReturnsAfterTurningOffIsRemovedNotKept() async {
+        let (push, _, secrets) = center()
+        _ = await push.setOn(true, authorize: { true })
+        push.registerWithRelay = { [weak push] _, _ in
+            _ = await push?.setOn(false)
+            return PushRegistration(pushID: "p_late", secret: "late", token: "ab", env: "sandbox")
+        }
+        await push.didRegister(token: Data([0xab]))
+        await push.cleanupTask?.value
+        XCTAssertNil(push.registration)
+        XCTAssertNil(secrets.read(PushCenter.account))
+        XCTAssertTrue(PushStub.seen("/api/push").isEmpty)
+        let relay = PushStub.seen("/v1/devices/p_late")
+        XCTAssertEqual(relay.map(\.method), ["DELETE"])
+        XCTAssertEqual(relay.first?.auth, "Bearer late")
+        XCTAssertTrue(push.pendingCleanups.isEmpty)
+    }
+
+    func testCleanupsQueuedWhileAPassRunsAreNotLost() async {
+        let (push, _, _) = center()
+        PushStub.failTransport("/api/push")
+        _ = await push.setOn(true, authorize: { true })
+        await push.didRegister(token: Data([0xab]))
+        _ = await push.setOn(false) // queues p_1 and starts a pass
+        PushStub.answer("/v1/devices", 200, #"{"push_id":"p_2","secret":"s2"}"#)
+        _ = await push.setOn(true, authorize: { true })
+        await push.didRegister(token: Data([0xcd]))
+        _ = await push.setOn(false) // queues p_2 while the first pass may still run
+        await push.cleanupTask?.value
+        XCTAssertEqual(Set(push.pendingCleanups.map(\.pushID)), ["p_1", "p_2"])
+        XCTAssertTrue(push.pendingCleanups.allSatisfy { !$0.relay && $0.macs == ["studio"] })
+    }
+
     func testAMacThatMissedTheRegistrationIsToldAfterItsNextHealthCheck() async {
         let (push, model, _) = center()
         _ = await push.setOn(true, authorize: { true })

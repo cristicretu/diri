@@ -1,6 +1,6 @@
 import { env } from "cloudflare:workers";
 import { beforeAll, beforeEach, describe, expect, it } from "vitest";
-import { JWT_LIFETIME_MS, resetJwtCache } from "../src/apns";
+import { collapseId, JWT_LIFETIME_MS, resetJwtCache } from "../src/apns";
 import { createHandler, type Env, MAX_BODY_BYTES, SENDS_PER_MINUTE } from "../src/index";
 
 const BASE = "https://push.test";
@@ -138,7 +138,8 @@ describe("send", () => {
     expect(c.headers["apns-topic"]).toBe("dev.dirijor.ios");
     expect(c.headers["apns-push-type"]).toBe("alert");
     expect(c.headers["apns-priority"]).toBe("10");
-    expect(c.headers["apns-collapse-id"]).toBe("dt46b406a1725f4860:appr:12.3");
+    expect(c.headers["apns-collapse-id"]).toBe(await collapseId("dt46b406a1725f4860", "appr:12.3"));
+    expect(c.headers["apns-collapse-id"]).toMatch(/^[0-9a-f]{32}$/);
     expect(c.headers.authorization).toMatch(/^bearer [\w-]+\.[\w-]+\.[\w-]+$/);
     expect(c.body).toEqual({
       aps: {
@@ -168,11 +169,15 @@ describe("send", () => {
     await t.call("/v1/send", post(message(push_id, { approval_id: "codex-1@3" }), secret));
     await t.call("/v1/send", post(message(push_id), secret));
     const [actionable, summary] = t.calls.map((c) => c.headers["apns-collapse-id"]);
-    expect(actionable).toBe("dt46b406a1725f4860:codex-1@3");
-    expect(summary).toBe("dt46b406a1725f4860:s");
+    expect(actionable).toMatch(/^[0-9a-f]{32}$/);
+    expect(summary).toMatch(/^[0-9a-f]{32}$/);
+    expect(actionable).not.toBe(summary);
     const long = "x".repeat(128);
     await t.call("/v1/send", post(message(push_id, { session_id: long, approval_id: "a" }), secret));
-    expect(t.calls[2].headers["apns-collapse-id"]).toHaveLength(64);
+    await t.call("/v1/send", post(message(push_id, { session_id: long }), secret));
+    const [longActionable, longSummary] = t.calls.slice(2).map((c) => c.headers["apns-collapse-id"]);
+    expect(longActionable).toHaveLength(32);
+    expect(longActionable).not.toBe(longSummary);
   });
 
   it("accepts remote terminal session ids", async () => {

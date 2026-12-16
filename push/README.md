@@ -42,7 +42,7 @@ Header `Authorization: Bearer <secret>`.
 | any other APNs error | 502 `{"error": "apns", "detail": "<APNs reason>"}` |
 | sent | 200 `{"ok": true}` |
 
-The APNs request has `apns-topic` = `APNS_TOPIC` (`dev.dirijor.ios`), `apns-push-type: alert`, `apns-priority: 10` and `apns-collapse-id` = the session id, so a newer alert for the same session replaces the older one. The payload:
+The APNs request has `apns-topic` = `APNS_TOPIC` (`dev.dirijor.ios`), `apns-push-type: alert`, `apns-priority: 10` and `apns-collapse-id` = the first 32 hex characters of SHA-256 over the session id and the approval id (or `summary`), so a newer alert for the same request replaces the older one, and a summary never replaces a push that has Allow/Deny buttons. The payload:
 
 ```json
 {"aps": {"alert": {"title": "…", "body": "…"}, "sound": "default",
