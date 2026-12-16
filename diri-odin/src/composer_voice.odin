@@ -8,7 +8,9 @@ package diri
 // restores the draft as it was before dictation. Read-aloud lives on each assistant message's
 // hover row (message_actions.odin); auto-speak of finished replies is a Settings / ⌘K preference.
 
+import "base:runtime"
 import "core:fmt"
+import "core:hash"
 import "core:strings"
 import "core:testing"
 
@@ -490,6 +492,44 @@ cvoice_mark_reading :: proc(tid: string, mi: int) {
 	g_cvoice.read_tid_len = n
 	g_cvoice.read_mi = mi
 	g_cvoice.read_quiet = 0
+}
+
+// Replies read aloud by themselves, newest last: the last one of each chat.
+@(private = "file")
+Cv_Auto :: struct {
+	tid:     [64]u8,
+	tid_len: int,
+	jid:     u64, // the message's journal id; 0 = it has none
+	size:    int,
+}
+
+@(private = "file")
+g_cv_auto: [dynamic]Cv_Auto
+
+@(private = "file")
+CV_AUTO_MAX :: 64
+
+// With "Read replies aloud" on: the open chat's finished reply, once. -1 = nothing new to read.
+// Typing, dictating or Stop silences the reply being read and no other: it was taken already, so it
+// doesn't start over, and the next one is read.
+cvoice_auto_take :: proc(app: ^App_State) -> int {
+	if !app.voice.auto_speak_enabled || app.voice.stt_phase != .Idle do return -1 // it would hear itself
+	al := app_active_store_thread(app)
+	if al == nil || al.running || len(al.messages) == 0 || len(al.id) > 64 do return -1
+	mi := len(al.messages) - 1
+	m := &al.messages[mi]
+	if m.from_user || len(m.text) == 0 do return -1
+	e := Cv_Auto{jid = len(m.jid) > 0 ? hash.fnv64a(transmute([]u8)m.jid) : 0, size = len(m.text)}
+	for &x, i in g_cv_auto do if string(x.tid[:x.tid_len]) == al.id {
+		if x.size == e.size && (x.jid == e.jid || x.jid == 0 || e.jid == 0) do return -1
+		ordered_remove(&g_cv_auto, i)
+		break
+	}
+	e.tid_len = copy(e.tid[:], al.id)
+	if len(g_cv_auto) >= CV_AUTO_MAX do ordered_remove(&g_cv_auto, 0)
+	if g_cv_auto.allocator.procedure == nil do g_cv_auto.allocator = runtime.heap_allocator()
+	append(&g_cv_auto, e)
+	return mi
 }
 
 // Speaks one reply, or stops it when it is the one being read.

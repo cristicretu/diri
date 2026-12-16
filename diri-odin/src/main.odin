@@ -520,9 +520,6 @@ App_State :: struct {
 	computer_use:           Computer_Use_State,
 	mention_popup:          Mention_Popup_State,
 	settings_update_btn_r:  Rect,
-	voice_last_spoken_len:  int,
-	voice_last_spoken_tid:  [64]u8,
-	voice_last_spoken_tlen: int,
 
 	// Unified Launchpad + Project '+' Quick Picker + auto-detected MRU TUI launchers
 	launchers:              Launcher_Registry,
@@ -4305,25 +4302,11 @@ app_frame :: proc "c" (
 		voice_mark_tts_speaking(&g_app.voice, voice_is_speaking_now())
 		if cvoice_tick(&g_app, dt) do voice_fast_anim = true // dictation pill + live draft (composer_voice.odin)
 		if msg_actions_tick(&g_app, dt) do voice_fast_anim = true // message hover actions (message_actions.odin)
-		// Auto-speak completed assistant response when TTS read-aloud is enabled!
-		if g_app.voice.auto_speak_enabled && !g_app.voice.tts_interrupted_by_user {
-			if al := app_active_store_thread(&g_app); al != nil && !al.running && len(al.messages) > 0 {
-				last_m := &al.messages[len(al.messages) - 1]
-				if !last_m.from_user && len(last_m.text) > 0 {
-					cur_tid := al.id
-					same_tid := (g_app.voice_last_spoken_tlen == len(cur_tid) && string(g_app.voice_last_spoken_tid[:g_app.voice_last_spoken_tlen]) == cur_tid)
-					if !same_tid || g_app.voice_last_spoken_len != len(last_m.text) {
-						spoken := voice_prepare_reply_for_tts(&g_app.voice, last_m.text, context.temp_allocator)
-						if len(spoken) > 0 {
-							voice_speak(&g_app.voice, spoken)
-							cvoice_mark_reading(cur_tid, len(al.messages) - 1)
-						}
-						g_app.voice_last_spoken_len = len(last_m.text)
-						n := min(len(cur_tid), len(g_app.voice_last_spoken_tid))
-						copy(g_app.voice_last_spoken_tid[:n], cur_tid[:n])
-						g_app.voice_last_spoken_tlen = n
-					}
-				}
+		if mi := cvoice_auto_take(&g_app); mi >= 0 { // composer_voice.odin: a finished reply to read aloud
+			al := app_active_store_thread(&g_app)
+			if spoken := voice_prepare_reply_for_tts(&g_app.voice, al.messages[mi].text, context.temp_allocator); len(spoken) > 0 {
+				voice_speak(&g_app.voice, spoken)
+				cvoice_mark_reading(al.id, mi)
 			}
 		}
 	}
