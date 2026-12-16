@@ -28,6 +28,12 @@ targets:
       - path: ../diri-odin/assets/diri.icon
         type: file
         buildPhase: resources
+    # Push notifications when a session needs you. Xcode signs an archive for
+    # TestFlight with the production value; debug builds use Apple's sandbox.
+    entitlements:
+      path: DiriPhone/DiriPhone.entitlements
+      properties:
+        aps-environment: development
     info:
       path: DiriPhone/Info.plist
       properties:
