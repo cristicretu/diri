@@ -55,6 +55,16 @@ struct PushRegistration: Codable, Equatable, Sendable {
     var env: String
 }
 
+/// A registration that was turned off but not yet removed everywhere; retried at each launch.
+struct PushCleanup: Codable, Equatable, Sendable {
+    var pushID: String
+    var secret: String
+    var relay: Bool
+    var macs: [String]
+
+    var done: Bool { !relay && macs.isEmpty }
+}
+
 /// The relay that holds the Apple push key and forwards a Mac's notifications.
 struct PushRelay: Sendable {
     static let defaultBase = URL(string: "https://push.diri.sh")!
@@ -94,6 +104,22 @@ struct PushRelay: Sendable {
         return request
     }
 
+    func deleteRequest(pushID: String, secret: String) -> URLRequest {
+        var request = URLRequest(url: base.appendingPathComponent("v1/devices").appendingPathComponent(pushID))
+        request.httpMethod = "DELETE"
+        request.timeoutInterval = 15
+        request.setValue("Bearer \(secret)", forHTTPHeaderField: "Authorization")
+        return request
+    }
+
+    /// Removes this phone from the relay. Throws only when the relay could not be reached:
+    /// any answer, including "no such device", means there is nothing left to remove.
+    func unregister(pushID: String, secret: String) async throws {
+        let session = URLSession(configuration: configuration ?? .ephemeral)
+        defer { session.finishTasksAndInvalidate() }
+        _ = try await session.data(for: deleteRequest(pushID: pushID, secret: secret))
+    }
+
     func register(token: String, env: String) async throws -> PushRegistration {
         struct Answer: Decodable {
             var push_id: String
@@ -128,6 +154,7 @@ extension DiriClient {
 @MainActor
 final class PushCenter: NSObject, UNUserNotificationCenterDelegate {
     static let account = "push-registration"
+    static let cleanupAccount = "push-cleanup"
     static let wantedKey = "notifyWhenSessionNeedsYou"
 
     private let model: AppModel
@@ -141,6 +168,11 @@ final class PushCenter: NSObject, UNUserNotificationCenterDelegate {
     var registerWithSystem: () -> Void = { UIApplication.shared.registerForRemoteNotifications() }
     var unregisterWithSystem: () -> Void = { UIApplication.shared.unregisterForRemoteNotifications() }
     private(set) var registration: PushRegistration?
+    /// The Macs told since the app last came to the foreground. A Mac forgets every phone when its
+    /// phone access changes, so each successful health check tells the rest again, once per foreground.
+    private(set) var toldMacs: Set<String> = []
+    /// The removal started by turning notifications off; tests wait on it.
+    private(set) var cleanupTask: Task<Void, Never>?
 
     init(model: AppModel, store: SecretStore = KeychainSecretStore(), defaults: UserDefaults = .standard,
          relay: PushRelay = PushRelay(base: PushRelay.base()), env: String = PushRelay.currentEnvironment) {
@@ -154,7 +186,13 @@ final class PushCenter: NSObject, UNUserNotificationCenterDelegate {
         model.push = self
         model.onGatewaysChanged = { [weak self] in
             guard let self, isOn else { return }
+            toldMacs = []
             Task { await self.tellMacs() }
+        }
+        model.onForeground = { [weak self] in self?.toldMacs = [] }
+        model.onProbed = { [weak self] in
+            guard let self, isOn, registration != nil else { return }
+            Task { await self.tellMacs(reachableOnly: true) }
         }
         model.willForget = { [weak self] client in
             guard let self, let id = registration?.pushID else { return }
@@ -169,18 +207,25 @@ final class PushCenter: NSObject, UNUserNotificationCenterDelegate {
         center.delegate = self
         center.setNotificationCategories(PushAction.categories)
         if isOn { registerWithSystem() }
+        if !pendingCleanups.isEmpty { cleanupTask = Task { await cleanUp() } }
     }
 
     /// Turns notifications on or off. Off when the person did not allow them.
     func setOn(_ on: Bool, authorize: () async -> Bool = PushCenter.authorize) async -> Bool {
         guard on else {
+            // Off on this phone first, before any network wait the system could suspend.
             defaults.set(false, forKey: Self.wantedKey)
-            if let id = registration?.pushID {
-                for client in model.gatewayClients() { try? await client.unregisterPush(pushID: id) }
-            }
             unregisterWithSystem()
+            let old = registration
             store.write(Self.account, nil)
             registration = nil
+            toldMacs = []
+            if let old {
+                var pending = pendingCleanups.filter { $0.pushID != old.pushID }
+                pending.append(PushCleanup(pushID: old.pushID, secret: old.secret, relay: true, macs: model.gatewayIDs))
+                pendingCleanups = Array(pending.suffix(8))
+                cleanupTask = Task { await cleanUp() }
+            }
             return false
         }
         guard await authorize() else { return false }
@@ -204,14 +249,50 @@ final class PushCenter: NSObject, UNUserNotificationCenterDelegate {
             // Kept for this launch even if it cannot be saved; the next launch registers again.
             if let data = try? JSONEncoder().encode(fresh) { store.write(Self.account, data) }
             registration = fresh
+            toldMacs = []
         }
         await tellMacs()
     }
 
     /// Only Macs whose health lists "push" are told; an older one would refuse the route.
-    func tellMacs() async {
+    /// A Mac that missed it is told after its next successful health check.
+    func tellMacs(reachableOnly: Bool = false) async {
         guard let registration else { return }
-        for client in await model.gatewayClients(with: "push") { try? await client.registerPush(registration, name: deviceName) }
+        for (id, client) in await model.gatewayClients(with: "push", reachableOnly: reachableOnly) where !toldMacs.contains(id) {
+            guard (try? await client.registerPush(registration, name: deviceName)) != nil,
+                  self.registration?.pushID == registration.pushID else { continue }
+            toldMacs.insert(id)
+        }
+    }
+
+    // MARK: - Turning off
+
+    var pendingCleanups: [PushCleanup] {
+        get { store.read(Self.cleanupAccount).flatMap { try? JSONDecoder().decode([PushCleanup].self, from: $0) } ?? [] }
+        set { store.write(Self.cleanupAccount, newValue.isEmpty ? nil : try? JSONEncoder().encode(newValue)) }
+    }
+
+    /// Removes turned-off registrations from the relay and the Macs. What can't be reached now
+    /// is kept and tried again at the next launch; a Mac that answers at all is done.
+    func cleanUp() async {
+        var remaining: [PushCleanup] = []
+        for var item in pendingCleanups {
+            if item.relay, (try? await relay.unregister(pushID: item.pushID, secret: item.secret)) != nil { item.relay = false }
+            var macs: [String] = []
+            for id in item.macs {
+                guard let client = model.client(forGateway: id) else { continue } // forgotten since
+                do {
+                    try await client.unregisterPush(pushID: item.pushID)
+                } catch DiriClient.Failure.http, DiriClient.Failure.conflict, DiriClient.Failure.unauthorized, DiriClient.Failure.malformed {
+                    // The Mac answered: nothing left to remove there.
+                } catch {
+                    macs.append(id)
+                }
+            }
+            item.macs = macs
+            if !item.done { remaining.append(item) }
+        }
+        pendingCleanups = remaining
     }
 
     // MARK: - Answering
