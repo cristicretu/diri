@@ -7,6 +7,7 @@ import "core:os"
 import "core:strings"
 import "core:testing"
 import "core:time"
+import "core:unicode/utf8"
 
 @(private = "file")
 pipe_test_env_push :: proc(tag: string) -> (dir: string, prev_env: string, had_prev: bool) {
@@ -544,4 +545,62 @@ test_pipe_benchmark_10000_rows :: proc(t: ^testing.T) {
 		t_write, t_stream, t_total, t_reload)
 	testing.expectf(t, t_total < 50.0, "expected 10,000-row write+filter+stream < 50ms, got %.2fms (write=%.2fms, stream=%.2fms)",
 		t_total, t_write, t_stream)
+}
+
+@(test)
+test_pipe_summary_utf8_rune_safe_truncation :: proc(t: ^testing.T) {
+	dir, prev, had_prev := pipe_test_env_push("utf8_trunc")
+	defer pipe_test_env_pop(dir, prev, had_prev)
+
+	// Craft cell values whose multi-byte UTF-8 runes deliberately straddle byte 48 (PIPE_SAMPLE_CELL_CAP):
+	//   - 2-byte Spanish accent 'ó' (0xC3 0xB3) at bytes 47..48
+	//   - 2-byte inverted question '¿' (0xC2 0xBF) at bytes 47..48
+	//   - 3-byte em-dash '—' (0xE2 0x80 0x94) at bytes 46..48 and 47..49
+	//   - 2-byte Arabic text spanning past byte 48
+	//   - 4-byte emoji '🚀' (0xF0 0x9F 0x9A 0x80) at bytes 45..48, 46..49, and 47..50
+	pad47 := strings.repeat("a", 47, context.temp_allocator)
+	pad46 := strings.repeat("b", 46, context.temp_allocator)
+	pad45 := strings.repeat("c", 45, context.temp_allocator)
+
+	cases := [?]string{
+		fmt.tprintf("%só_spanish_suffix", pad47),
+		fmt.tprintf("%s¿como_estas_hoy?", pad47),
+		fmt.tprintf("%s—emdash_at_46", pad46),
+		fmt.tprintf("%s—emdash_at_47", pad47),
+		"مرحبا بكم في عالم صناعة المحتوى والجمال والتقنية والعناية بالبشرة",
+		fmt.tprintf("%s🚀emoji_45", pad45),
+		fmt.tprintf("%s🚀emoji_46", pad46),
+		fmt.tprintf("%s🚀emoji_47", pad47),
+	}
+
+	rows := make([]Pipe_Row, len(cases), context.temp_allocator)
+	for val, i in cases {
+		testing.expectf(t, len(val) > PIPE_SAMPLE_CELL_CAP, "case %d must exceed PIPE_SAMPLE_CELL_CAP", i)
+		r := make(Pipe_Row, 2, context.temp_allocator)
+		r["id"] = fmt.tprintf("row_%d", i)
+		r["bio"] = val
+		rows[i] = r
+	}
+
+	added, total, aerr := pipe_append("@pipe:utf8_samples", rows, "id")
+	testing.expectf(t, len(aerr) == 0, "pipe_append err: %s", aerr)
+	testing.expect_value(t, added, len(cases))
+	testing.expect_value(t, total, len(cases))
+
+	summary, serr := pipe_summary("@pipe:utf8_samples", len(cases), context.temp_allocator)
+	testing.expectf(t, len(serr) == 0, "pipe_summary err: %s", serr)
+	testing.expect(t, utf8.valid_string(summary), "pipe_summary JSON must be valid UTF-8")
+
+	parsed, perr := json.parse_string(summary, allocator = context.temp_allocator)
+	testing.expectf(t, perr == .None, "pipe_summary must parse as valid JSON, got %v: %s", perr, summary)
+	obj := parsed.(json.Object)
+	samples := obj["sample"].(json.Array)
+	testing.expect_value(t, len(samples), len(cases))
+	for sv, i in samples {
+		sobj := sv.(json.Object)
+		bio := string(sobj["bio"].(json.String))
+		testing.expectf(t, utf8.valid_string(bio), "sample %d bio must be valid UTF-8", i)
+		testing.expectf(t, strings.has_suffix(bio, "..."), "sample %d bio should end with ellipsis, got %q", i, bio)
+		testing.expectf(t, len(bio) <= PIPE_SAMPLE_CELL_CAP + 3, "sample %d bio exceeded cap+3: %d", i, len(bio))
+	}
 }

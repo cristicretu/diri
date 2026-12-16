@@ -2428,6 +2428,152 @@ mirror_wait_frame_change :: proc(window_id: u32, cx, cy, cw, ch: f32, prev_hash:
 	return false, prev_hash
 }
 
+MIRROR_SPOTLIGHT_POLL_MS         :: 15
+MIRROR_SPOTLIGHT_APPEAR_CAP_MS   :: 550
+MIRROR_SPOTLIGHT_FOCUS_SETTLE_MS :: 120
+MIRROR_SPOTLIGHT_FALLBACK_MS     :: 450
+
+Mirror_Spotlight_Wait_Result :: enum u8 {
+	Fallback_No_Hash,
+	Appeared_And_Settled,
+	Timed_Out,
+}
+
+// Pure, testable timing/state-transition helper for iOS Spotlight cold-open settle:
+//   - If `pre_hash == 0`, falls back to a fixed `fallback_ms` (450ms) wait.
+//   - Otherwise polls `sample_hash` every `poll_ms` (15ms) up to `appear_cap_ms` (550ms)
+//     until `frame_hash != pre_hash`, then settles the slide-down animation and waits
+//     `focus_settle_ms` (120ms) so Spotlight's search field is first responder before typing.
+mirror_wait_spotlight_ready_with :: proc(
+	pre_hash: u64,
+	poll_ms: int,
+	appear_cap_ms: int,
+	focus_settle_ms: int,
+	fallback_ms: int,
+	user_data: rawptr,
+	sample_hash: proc(user_data: rawptr) -> u64,
+	wait_settle: proc(user_data: rawptr) -> bool,
+	sleep_ms: proc(ms: int, user_data: rawptr),
+) -> (result: Mirror_Spotlight_Wait_Result, waited_ms: int, polls: int) {
+	if pre_hash == 0 {
+		if fallback_ms > 0 && sleep_ms != nil do sleep_ms(fallback_ms, user_data)
+		return .Fallback_No_Hash, max(0, fallback_ms), 0
+	}
+	step := max(5, poll_ms)
+	elapsed := 0
+	for elapsed < appear_cap_ms {
+		if sleep_ms != nil do sleep_ms(step, user_data)
+		elapsed += step
+		polls += 1
+		h := sample_hash != nil ? sample_hash(user_data) : 0
+		if h != 0 && h != pre_hash {
+			if wait_settle != nil {
+				_ = wait_settle(user_data)
+			}
+			if focus_settle_ms > 0 && sleep_ms != nil {
+				sleep_ms(focus_settle_ms, user_data)
+				elapsed += focus_settle_ms
+			}
+			return .Appeared_And_Settled, elapsed, polls
+		}
+	}
+	return .Timed_Out, elapsed, polls
+}
+
+mirror_wait_spotlight_ready :: proc(window_id: u32, cx, cy, cw, ch: f32, pre_hash: u64, pid: i32 = 0) -> Mirror_Spotlight_Wait_Result {
+	Ctx :: struct {
+		window_id:      u32,
+		cx, cy, cw, ch: f32,
+		pid:            i32,
+	}
+	ctx := Ctx{window_id = window_id, cx = cx, cy = cy, cw = cw, ch = ch, pid = pid}
+	res, _, _ := mirror_wait_spotlight_ready_with(
+		pre_hash,
+		MIRROR_SPOTLIGHT_POLL_MS,
+		MIRROR_SPOTLIGHT_APPEAR_CAP_MS,
+		MIRROR_SPOTLIGHT_FOCUS_SETTLE_MS,
+		MIRROR_SPOTLIGHT_FALLBACK_MS,
+		&ctx,
+		proc(ud: rawptr) -> u64 {
+			c := (^Ctx)(ud)
+			if c.window_id == 0 do return 0
+			return cua_hal_window_frame_hash(c.window_id, c.cx, c.cy, c.cw, c.ch)
+		},
+		proc(ud: rawptr) -> bool {
+			c := (^Ctx)(ud)
+			if c.window_id == 0 do return false
+			return mirror_wait_frame_settle(c.window_id, c.cx, c.cy, c.cw, c.ch, MIRROR_SPOTLIGHT_POLL_MS, 180, c.pid)
+		},
+		proc(ms: int, _: rawptr) {
+			if ms > 0 do time.sleep(time.Duration(ms) * time.Millisecond)
+		},
+	)
+	return res
+}
+
+MIRROR_BACK_CHANGE_POLL_MS :: 15
+MIRROR_BACK_CHANGE_CAP_MS  :: 180
+MIRROR_BACK_RETRY_DELAY_MS :: 120
+
+Mirror_Back_Retry_Result :: struct {
+	ok:        bool,
+	changed:   bool,
+	retried:   bool,
+	attempts:  int,
+	waited_ms: int,
+}
+
+// Pure, testable retry guard for iOS `back` under `expect_change: true`:
+// iOS `UINavigationController` pop-lock races can swallow a back tap fired right after an
+// animation. When `expect_change` is enabled and `pre_hash != 0`, check whether the frame
+// hash changed; if unchanged, wait `retry_delay_ms` (~120ms), verify the frame is still
+// unchanged (avoiding a double-pop on a slow transition), then retry once and re-check.
+mirror_exec_back_with_expect_change :: proc(
+	expect_change: bool,
+	pre_hash: u64,
+	retry_delay_ms: int,
+	user_data: rawptr,
+	send_back: proc(user_data: rawptr) -> bool,
+	wait_change: proc(pre_hash: u64, user_data: rawptr) -> bool,
+	sample_hash: proc(user_data: rawptr) -> u64,
+	sleep_ms: proc(ms: int, user_data: rawptr),
+) -> Mirror_Back_Retry_Result {
+	res: Mirror_Back_Retry_Result
+	if send_back == nil do return res
+	res.attempts = 1
+	if !send_back(user_data) {
+		return res
+	}
+	res.ok = true
+	if !expect_change || pre_hash == 0 {
+		return res
+	}
+	if wait_change != nil && wait_change(pre_hash, user_data) {
+		res.changed = true
+		return res
+	}
+	if retry_delay_ms > 0 && sleep_ms != nil {
+		sleep_ms(retry_delay_ms, user_data)
+		res.waited_ms += retry_delay_ms
+	}
+	if sample_hash != nil {
+		if h := sample_hash(user_data); h != 0 && h != pre_hash {
+			res.changed = true
+			return res
+		}
+	}
+	res.retried = true
+	res.attempts = 2
+	if !send_back(user_data) {
+		res.ok = false
+		return res
+	}
+	if wait_change != nil && wait_change(pre_hash, user_data) {
+		res.changed = true
+	}
+	return res
+}
+
 mirror_is_synthetic_control_label :: proc(label: string) -> bool {
 	s := strings.to_lower(strings.trim_space(label), context.temp_allocator)
 	if len(s) == 0 do return false
@@ -3248,10 +3394,11 @@ desktop_exec_action :: proc(reg: ^Surface_Registry, info: Surface_Info, snap: ^U
 			if strings.has_prefix(u, "app:") || strings.has_prefix(u, "http://") || strings.has_prefix(u, "https://") {
 				query := strings.has_prefix(u, "app:") ? strings.trim_space(u[4:]) : u
 				if len(query) == 0 do return false, "empty app/url target for iOS Spotlight launch", "", false
+				cx, cy, cw, ch, pre_hash := surface_frame_roi_and_hash(info)
 				if !hid_post_key_locked(info.pid, info.window_id, "Space", 8 /* Cmd+Space */, true, nil, 0) {
 					return false, "iOS Spotlight shortcut failed", "", false
 				}
-				time.sleep(280 * time.Millisecond)
+				_ = mirror_wait_spotlight_ready(info.window_id, cx, cy, cw, ch, pre_hash, info.pid)
 				_ = hid_post_text_locked(info.pid, info.window_id, strings.clone_to_cstring(query, context.temp_allocator), true, nil, 0)
 				time.sleep(160 * time.Millisecond)
 				ok_e := hid_post_key_locked(info.pid, info.window_id, "Enter", 0, true, nil, 0)
@@ -3260,6 +3407,8 @@ desktop_exec_action :: proc(reg: ^Surface_Registry, info: Surface_Info, snap: ^U
 			}
 		}
 		if info.kind == .Iphone_Mirror && strings.equal_fold(strings.trim_space(a.url), "back") {
+			bx, by: f32
+			used_ocr := false
 			// 1. If OCR detected an explicit top-left "<" / "Back" / "Atrás" nav button, tap it directly (30ms, zero carousel/keyboard conflicts).
 			if snap != nil {
 				best_back: ^Ui_Node = nil
@@ -3276,17 +3425,63 @@ desktop_exec_action :: proc(reg: ^Surface_Registry, info: Surface_Info, snap: ^U
 					}
 				}
 				if best_back != nil {
-					bx := best_back.bounds.x + best_back.bounds.w * 0.5
-					by := best_back.bounds.y + best_back.bounds.h * 0.5
-					ok_t := hid_post_mouse_locked(info.pid, info.window_id, bx, by, false, false, false, nil, 0)
-					return ok_t, ok_t ? "" : "back tap failed", "skylight_back_tap", false
+					bx = best_back.bounds.x + best_back.bounds.w * 0.5
+					by = best_back.bounds.y + best_back.bounds.h * 0.5
+					used_ocr = true
 				}
 			}
 			// 2. Phone-relative top-left nav-bar back button fallback (always hits the iOS `<`
 			// chevron cleanly inside the cached phone bezel without ever triggering a horizontal tab/carousel swipe).
-			bx, by := iphone_mirror_map_phone_point(info, 0.112, 0.118)
-			ok_b := hid_post_mouse_locked(info.pid, info.window_id, bx, by, false, false, false, nil, 0)
-			return ok_b, ok_b ? "" : "phone-relative back tap failed", "skylight_back_phone_tap", false
+			if !used_ocr {
+				bx, by = iphone_mirror_map_phone_point(info, 0.112, 0.118)
+			}
+			cx, cy, cw, ch: f32
+			pre_hash: u64
+			if a.expect_change {
+				cx, cy, cw, ch, pre_hash = surface_frame_roi_and_hash(info)
+			}
+			Back_Ctx :: struct {
+				pid:            i32,
+				window_id:      u32,
+				bx, by:         f32,
+				cx, cy, cw, ch: f32,
+			}
+			bctx := Back_Ctx{
+				pid       = info.pid,
+				window_id = info.window_id,
+				bx        = bx,
+				by        = by,
+				cx        = cx,
+				cy        = cy,
+				cw        = cw,
+				ch        = ch,
+			}
+			bres := mirror_exec_back_with_expect_change(
+				a.expect_change,
+				pre_hash,
+				MIRROR_BACK_RETRY_DELAY_MS,
+				&bctx,
+				proc(ud: rawptr) -> bool {
+					c := (^Back_Ctx)(ud)
+					return hid_post_mouse_locked(c.pid, c.window_id, c.bx, c.by, false, false, false, nil, 0)
+				},
+				proc(ph: u64, ud: rawptr) -> bool {
+					c := (^Back_Ctx)(ud)
+					changed, _ := mirror_wait_frame_change(c.window_id, c.cx, c.cy, c.cw, c.ch, ph, MIRROR_BACK_CHANGE_POLL_MS, MIRROR_BACK_CHANGE_CAP_MS)
+					return changed
+				},
+				proc(ud: rawptr) -> u64 {
+					c := (^Back_Ctx)(ud)
+					if c.window_id == 0 do return 0
+					return cua_hal_window_frame_hash(c.window_id, c.cx, c.cy, c.cw, c.ch)
+				},
+				proc(ms: int, _: rawptr) {
+					if ms > 0 do time.sleep(time.Duration(ms) * time.Millisecond)
+				},
+			)
+			delivery := used_ocr ? (bres.retried ? "skylight_back_tap_retry" : "skylight_back_tap") : (bres.retried ? "skylight_back_phone_tap_retry" : "skylight_back_phone_tap")
+			err_s := used_ocr ? "back tap failed" : "phone-relative back tap failed"
+			return bres.ok, bres.ok ? "" : err_s, delivery, false
 		}
 		return false, "goto is not supported on desktop surfaces", "", false
 

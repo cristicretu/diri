@@ -1837,7 +1837,6 @@ skills_json_scalar_str :: proc(obj: json.Object, key: string, def := "", allocat
 }
 
 // Translates either an Odin CUA step object OR an old-Diri `{tool, args}` step into an `Action`.
-@(private = "file")
 skills_step_to_action :: proc(so: json.Object, allocator := context.temp_allocator) -> (act: Action, has_action: bool, err: string) {
 	act, has_action, err = skills_step_to_action_raw(so, allocator)
 	if has_action && len(err) == 0 {
@@ -2066,16 +2065,31 @@ skills_step_to_action_raw :: proc(so: json.Object, allocator := context.temp_all
 			after_change = jbool(src, "after_change", false),
 		}, true, ""
 	case "goto":
-		return Act_Goto{url = strings.clone(jstr(src, "url", jstr(src, "text")), allocator)}, true, ""
+		return Act_Goto{
+			url           = strings.clone(jstr(src, "url", jstr(src, "text")), allocator),
+			expect_change = jbool(src, "expect_change", false),
+		}, true, ""
 	case "back":
-		return Act_Goto{url = "back"}, true, ""
+		return Act_Goto{
+			url           = "back",
+			expect_change = jbool(src, "expect_change", false),
+		}, true, ""
 	case "home":
-		return Act_Goto{url = "home"}, true, ""
+		return Act_Goto{
+			url           = "home",
+			expect_change = jbool(src, "expect_change", false),
+		}, true, ""
 	case "open":
 		if app := strings.trim_space(jstr(src, "app")); len(app) > 0 {
-			return Act_Goto{url = fmt.aprintf("app:%s", app, allocator = allocator)}, true, ""
+			return Act_Goto{
+				url           = fmt.aprintf("app:%s", app, allocator = allocator),
+				expect_change = jbool(src, "expect_change", false),
+			}, true, ""
 		}
-		return Act_Goto{url = strings.clone(jstr(src, "url", jstr(src, "text")), allocator)}, true, ""
+		return Act_Goto{
+			url           = strings.clone(jstr(src, "url", jstr(src, "text")), allocator),
+			expect_change = jbool(src, "expect_change", false),
+		}, true, ""
 	}
 	return {}, false, fmt.aprintf("unsupported step op %q", op, allocator = allocator)
 }
