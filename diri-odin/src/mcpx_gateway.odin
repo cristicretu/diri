@@ -322,11 +322,14 @@ tool_text :: proc(text: string, is_error: bool) -> string {
 	return strings.to_string(sb)
 }
 
-// Server `slug` (on), as id and display name. Compact mode: "" names the pair.
+// Server `slug` (on), as id and display name. `by_name`: an agent may also use the name it shows.
 @(private = "file")
-lookup :: proc(slug: string) -> (id, name: string, ok: bool) {
+lookup :: proc(slug: string, by_name := false) -> (id, name: string, ok: bool) {
 	sync.mutex_guard(&g_mcpx.mu)
 	srv := mcpx_find_slug(&g_mcpx.cfg, slug)
+	if by_name && (srv == nil || !srv.enabled) {
+		for &s in g_mcpx.cfg.servers do if s.enabled && strings.equal_fold(s.name, slug) {srv = &s; break}
+	}
 	if srv == nil || !srv.enabled do return "", "", false
 	return strings.clone(srv.id, context.temp_allocator), strings.clone(srv.name, context.temp_allocator), true
 }
@@ -344,7 +347,7 @@ mcpx_err_text :: proc(name: string, e: Mcpx_Err, detail: string) -> string {
 // One message from an agent. Returns the HTTP status and the JSON to send (202: nothing).
 mcpx_rpc :: proc(session, slug, body: string) -> (status: int, reply: string) {
 	context.allocator = runtime.heap_allocator() // shared with other threads: one allocator for all of it
-	v, perr := json.parse(transmute([]u8)body, allocator = context.temp_allocator)
+	v, perr := json.parse(transmute([]u8)body, parse_integers = true, allocator = context.temp_allocator) // see mcpx_raw
 	if perr != .None do return 400, rpc_error("", -32700, "Parse error")
 	obj, is_obj := v.(json.Object)
 	if !is_obj do return 400, rpc_error("", -32600, "Send one message per request")
@@ -380,6 +383,10 @@ mcpx_rpc :: proc(session, slug, body: string) -> (status: int, reply: string) {
 		return 200, rpc_result(idv, strings.to_string(sb))
 	case "ping":
 		return 200, rpc_result(idv, "{}")
+	case "server/discover":
+		// Newer clients ask this before `initialize` and fall back when it is unknown. Diri answers
+		// `initialize` itself, so this is its answer to give too, the same for every server.
+		return 200, rpc_error(idv, -32601, "Method not found")
 	}
 
 	if compact do return 200, compact_rpc(session, idv, method, po)
@@ -407,7 +414,7 @@ mcpx_rpc :: proc(session, slug, body: string) -> (status: int, reply: string) {
 // The upstream answer with the agent's id in place of Diri's.
 @(private = "file")
 forward :: proc(idv, resp, session, server_id, tool: string, ms: i64) -> string {
-	rv, perr := json.parse(transmute([]u8)resp, allocator = context.temp_allocator)
+	rv, perr := json.parse(transmute([]u8)resp, parse_integers = true, allocator = context.temp_allocator)
 	ro, ok := rv.(json.Object)
 	if perr != .None || !ok do return rpc_error(idv, -32603, "The server's answer wasn't MCP.")
 	if _, has_err := ro["error"]; has_err {
@@ -453,8 +460,8 @@ compact_rpc :: proc(session, idv, method: string, po: json.Object) -> string {
 			return rpc_result(idv, tool_text(compact_find(json_obj_str(args, "query"), json_obj_str(args, "server")), false))
 		case "call_tool":
 			slug := json_obj_str(args, "server")
-			tool := json_obj_str(args, "name")
-			id, name, ok := lookup(slug)
+			tool := json_obj_str(args, "name", json_obj_str(args, "tool")) // agents guess "tool" too
+			id, name, ok := lookup(slug, by_name = true)
 			if !ok do return rpc_result(idv, tool_text(fmt.tprintf("No server named %s. Servers: %s.", slug, strings.join(compact_names(), ", ", context.temp_allocator)), true))
 			sb := strings.builder_make(context.temp_allocator)
 			strings.write_string(&sb, `{"name":`)
@@ -477,33 +484,34 @@ compact_rpc :: proc(session, idv, method: string, po: json.Object) -> string {
 	return rpc_error(idv, -32601, fmt.tprintf("Method not found: %s", method))
 }
 
-// Tools whose name or description has every word of `query`, server by server.
+// Tools whose server, name or description has every word of `query`, server by server.
 @(private = "file")
 compact_find :: proc(query, only: string) -> string {
 	Srv :: struct {id, slug, name: string}
 	list := make([dynamic]Srv, 0, 8, context.temp_allocator)
 	sync.mutex_lock(&g_mcpx.mu)
-	for &s in g_mcpx.cfg.servers do if s.enabled && (len(only) == 0 || s.slug == only) {
+	for &s in g_mcpx.cfg.servers do if s.enabled && (len(only) == 0 || s.slug == only || strings.equal_fold(s.name, only)) {
 		append(&list, Srv{strings.clone(s.id, context.temp_allocator), strings.clone(s.slug, context.temp_allocator), strings.clone(s.name, context.temp_allocator)})
 	}
 	sync.mutex_unlock(&g_mcpx.mu)
+	problems := make([dynamic]string, 0, 2, context.temp_allocator)
+	if len(only) > 0 && len(list) == 0 do append(&problems, fmt.tprintf("No server named %s. Servers: %s.", only, strings.join(compact_names(), ", ", context.temp_allocator)))
 	words := strings.fields(strings.to_lower(query, context.temp_allocator), context.temp_allocator)
 	Hit :: struct {server: string, tool: json.Object}
 	hits := make([dynamic]Hit, 0, 16, context.temp_allocator)
-	problems := make([dynamic]string, 0, 2, context.temp_allocator)
 	for s in list {
 		tools, e, d := mcpx_up_tools(mcpx_up_for(s.id))
 		if e != .None {
 			append(&problems, mcpx_err_text(s.name, e, d))
 			continue
 		}
-		v, perr := json.parse(transmute([]u8)tools, allocator = context.temp_allocator)
+		v, perr := json.parse(transmute([]u8)tools, parse_integers = true, allocator = context.temp_allocator)
 		arr, ok := v.(json.Array)
 		if perr != .None || !ok do continue
 		for t in arr {
 			to, is_o := t.(json.Object)
 			if !is_o do continue
-			hay := strings.to_lower(strings.concatenate({json_obj_str(to, "name"), " ", json_obj_str(to, "title"), " ", json_obj_str(to, "description")}, context.temp_allocator), context.temp_allocator)
+			hay := strings.to_lower(strings.concatenate({s.slug, " ", s.name, " ", json_obj_str(to, "name"), " ", json_obj_str(to, "title"), " ", json_obj_str(to, "description")}, context.temp_allocator), context.temp_allocator)
 			match := true
 			for w in words do if !strings.contains(hay, w) do match = false
 			if match do append(&hits, Hit{s.slug, to})

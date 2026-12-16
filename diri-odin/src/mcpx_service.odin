@@ -584,6 +584,7 @@ mcpx_daemon_handle_op :: proc(d: ^Daemon, client_fd: i32, op: string, obj: json.
 	any := len(s.cfg.servers) > 0
 	sync.mutex_unlock(&s.mu)
 	if any do _ = mcpx_gateway_start()
+	if d.prewarm.active do prewarm_clear(d) // it was started with the old list
 	daemon_broadcast_line(d, mcpx_state_event())
 	return true
 }
