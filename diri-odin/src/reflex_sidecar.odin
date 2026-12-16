@@ -25,22 +25,22 @@ import "core:time"
 // ═════════════════════════════════════════════════════════════════════════════
 
 REFLEX_BINARY_NAME         :: "diri-reflex"
-REFLEX_TESTED_VERSION      :: "0.3.0"
+REFLEX_TESTED_VERSION      :: "0.5.0"
 REFLEX_TEAM_ID             :: CUA_DRIVER_TEAM_ID // "A56RVNJ69X"
 REFLEX_SOCKET_NAME         :: "reflex.sock"
 REFLEX_MODEL_REL_DIR       :: "models/ane-grounder"
 REFLEX_DOWNLOAD_TIMEOUT_S  :: "300"
 REFLEX_IDLE_UNLOAD_S       :: "300"
 
-// Pinned GitHub Releases ($0 forever) URLs & SHA-256 checksums for the signed &
-// notarized macOS Apple Silicon binary and W8A16 INT8 (vision + text) model pack.
+// Pinned GitHub Releases ($0 forever) URLs & SHA-256 checksums for the Developer ID signed
+// macOS Apple Silicon binary and W8A16 INT8 (vision + text) model pack.
 // Overridable via `DIRI_REFLEX_*` env vars for staging/local verification.
-REFLEX_ARCHIVE_URL         :: "https://github.com/cristicretu/diri-reflex-releases/releases/download/v0.3.0/diri-reflex-0.3.0-darwin-arm64.tar.gz"
-REFLEX_ARCHIVE_SHA256      :: "18baab437cffba701ca69e0936d975db0d178e4089e3f5bdca9bcf29736ee9cf"
-REFLEX_ARCHIVE_BYTES       :: i64(109_154)
-REFLEX_MODEL_URL           :: "https://github.com/cristicretu/diri-reflex-releases/releases/download/v0.3.0/diri-reflex-models-w8a16-v0.3.0.tar.gz"
-REFLEX_MODEL_SHA256        :: "4384b58bca7388f935e4797d691ae77fbb5b2a2e8d45bc04f67e02191af3f9ce"
-REFLEX_MODEL_BYTES         :: i64(183_159_031)
+REFLEX_ARCHIVE_URL         :: "https://github.com/cristicretu/diri-reflex-releases/releases/download/v0.5.0/diri-reflex-0.5.0-darwin-arm64.tar.gz"
+REFLEX_ARCHIVE_SHA256      :: "fb2a6ad576a62737e579ea35cbce7680243993f40fefcd9ca33d967fe1cc40b7"
+REFLEX_ARCHIVE_BYTES       :: i64(278_100)
+REFLEX_MODEL_URL           :: "https://github.com/cristicretu/diri-reflex-releases/releases/download/v0.5.0/diri-reflex-models-w8a16-v0.5.0.tar.gz"
+REFLEX_MODEL_SHA256        :: "77233b3ea1419e277411371478a853815109a9a79a5583ec1eff5ac8995d6184"
+REFLEX_MODEL_BYTES         :: i64(265_271_414)
 
 @(private = "file")
 g_reflex_live_pct: i32 = 0
