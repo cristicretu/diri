@@ -58,6 +58,7 @@ chat_msg_height_key :: proc(m: ^Store_Message, col_w, body_pt: f32, live_run, st
 	h = mix(h, u64(len(m.mention.reply_to_sender)))
 	h = mix(h, m.mention.is_cross_agent ? 1 : 0)
 	h = mix(h, m.from_user ? 2 : 3)
+	h = mix(h, m.user_open ? 19 : 23) // user_fold.odin
 	h = mix(h, live_run ? 5 : 7)
 	h = mix(h, steps_open ? 11 : 13)
 	h = mix(h, u64(len(m.asked)) * 17) // answered-question rows (ask_ui.odin)

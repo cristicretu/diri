@@ -390,6 +390,7 @@ cf_expect_still :: proc(t: ^testing.T, label: string) {
 	// across the chat: margins, the text, the bubbles, and both edges (held, as a slow click is)
 	for x in ([?]f32{270, 420, 620, 690, 1000, 1200}) { // 762 is Jump to latest
 		for y in ([?]f32{70, 150, 260, 380, 500, g_app.words_wi.clip_vp.y + g_app.words_wi.clip_vp.h - 6}) {
+			if user_fold_hovered(x, y) do continue // "Show more" is meant to change the height (user_fold.odin)
 			off, h := g_app.chat_scroll.offset, g_app.chat_scroll.content_h
 			lo, hi := cf_click(x, y, 8)
 			testing.expectf(t, hi - lo < 0.01, "%s: a click at %.0f,%.0f drew the chat between %.1f and %.1f", label, x, y, lo, hi)

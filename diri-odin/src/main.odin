@@ -4066,7 +4066,7 @@ measure_chat_messages :: proc(live: ^Store_Thread, from, to: int, col_w: f32, sm
 				continue
 			}
 			u_att_h := user_att_block_h(m.attachments[:], min(col_w * 0.80, 420.0), len(strings.trim_space(m.text)) > 0)
-			_, u_bub_h, _, _ := split_user_bubble_size(user_msg_display_text(m), col_w, sm.body_pt) // msg_header.odin
+			_, u_bub_h, _, _ := split_user_bubble_size(user_msg_display_text(m), col_w, sm.body_pt, m.user_open) // msg_header.odin
 			cy += u_att_h + u_bub_h + 14.0
 		} else {
 			r_live := live.running && mi == len(live.messages) - 1
@@ -6568,6 +6568,7 @@ app_frame :: proc "c" (
 						}
 					}
 				}
+				if !handled_chat && user_fold_click(&g_app, active_live, active_scroll, chat_vp, ev.x, ev.y) do handled_chat = true // user_fold.odin
 				// 2b. Per-message Fluid Thinking Steps disclosure toggle!
 				if !handled_chat && active_live != nil {
 					for si in 0 ..< g_app.steps_hit_count {
@@ -7016,6 +7017,7 @@ app_frame :: proc "c" (
 		for ci in 0 ..< g_app.words_wi.copy_count {
 			if rect_contains(g_app.words_wi.copies[ci].r, mx, my) { chat_link_hov = true; break }
 		}
+		if user_fold_hovered(mx, my) do chat_link_hov = true // user_fold.odin
 		if !chat_link_hov && visual_is_hovered(mx, my) {
 			chat_link_hov = true
 		}
@@ -7247,6 +7249,7 @@ app_frame :: proc "c" (
 				if p_live != nil {
 					if is_foc {
 						words_interact_reset(&g_app.words_wi, p_scroll.offset, p_vp)
+						user_fold_begin() // user_fold.odin
 						_ = chat_find_chat_begin(&g_app, p_live) // chat_find.odin
 					}
 					wi_ptr := is_foc ? &g_app.words_wi : nil
@@ -7276,17 +7279,13 @@ app_frame :: proc "c" (
 							_ = draw_user_attachments(&dl, m.attachments[:], p_col_x + p_col_w, cy, split_max_bw, &th, u_zoom, u_ref_mask)
 							cy += u_att_h
 							u_disp := user_msg_display_text(&m) // images in place (inline_images.odin)
-							bw, bh, wrap_w, text_dx := split_user_bubble_size(u_disp, p_col_w, chat_sm.body_pt) // msg_header.odin
+							bw, bh, wrap_w, text_dx := split_user_bubble_size(u_disp, p_col_w, chat_sm.body_pt, m.user_open) // msg_header.odin
 							br := Rect{p_col_x + p_col_w - bw, cy, bw, bh}
 							draw_surface(&dl, br, 2, SPLIT_BUBBLE_R, &th, 0)
 							tx, ty := br.x + text_dx, br.y + SPLIT_BUBBLE_PAD_Y
-							uq_h := user_bubble_draw_quotes(&dl, m.text, tx, ty, wrap_w, &th, wi_ptr, sel_ptr) // composer_quotes.odin
-							u_clip := clip_push(&dl, br) // nothing draws outside the bubble
-							u_ictx := inline_ctx_set(inline_ctx_make(&th, m.attachments[:], u_zoom))
-							_, u_txt_h := user_text_layout(&dl, user_bubble_body(u_disp), tx, ty + uq_h, wrap_w, chat_sm.body_pt, SPLIT_BUBBLE_LH, th.text, &th, wi_ptr, sel_ptr) // bubble_text.odin
-							inline_ctx_restore(u_ictx)
-							side_caption_draw(&dl, m.text, tx, ty + uq_h + u_txt_h, wrap_w, chat_sm.body_pt, &th) // side_panes.odin
-							dl.clip = u_clip
+							u_fold := user_fold(u_disp, wrap_w, chat_sm.body_pt, SPLIT_BUBBLE_LH, m.user_open)
+							u_live := is_foc && !blocked // the focused chat takes the clicks
+							user_bubble_draw_content(&dl, br, m.text, u_disp, m.attachments[:], u_zoom, tx, ty, wrap_w, chat_sm.body_pt, SPLIT_BUBBLE_LH, u_fold, &th, wi_ptr, sel_ptr, is_foc ? mi : -1, u_live ? mx : -1e6, u_live ? my : -1e6) // user_fold.odin
 							cy += bh + 14.0
 						} else {
 							mspec := model_spec_by_id(len(m.model_id) > 0 ? m.model_id : p_live.model_id)
@@ -7552,6 +7551,7 @@ app_frame :: proc "c" (
 
 				if active_live != nil {
 					words_interact_reset(&g_app.words_wi, g_app.chat_scroll.offset, chat_vp)
+					user_fold_begin() // user_fold.odin
 					_ = chat_find_chat_begin(&g_app, active_live) // chat_find.odin
 					g_app.steps_hit_count = 0
 					g_app.reply_hit_count = 0
@@ -7611,7 +7611,6 @@ app_frame :: proc "c" (
 						if m.from_user {
 							last_user_y_doc = msg_y_start + g_app.chat_scroll.offset - chat_vp.y
 							max_bw := user_bubble_max_w(col_w)
-							has_m := strings.index_byte(m.text, '@') >= 0
 							// Attachments: thumbnails + file chips in a row above the bubble (msg_header.odin)
 							att_h, u_bub_h, lh, used_w := chat_user_block_h(&m, col_w, chat_sm.body_pt)
 							u_ref_mask := m.att_refs >= ATT_REFS_V1 ? inline_ref_mask(m.text, m.attachments[:]) : 0
@@ -7622,19 +7621,14 @@ app_frame :: proc "c" (
 							br := Rect{col_x + col_w - bw, cy, bw, bh}
 							tx := br.x + text_dx
 							if bh <= 0 do br = Rect{att_r.x, att_r.y, att_r.w, att_r.h} // attachments only: the row is the message
+							u_wrap := max(60.0, max_bw - 28.0)
+							u_disp := bh > 0 ? user_msg_display_text(&m) : "" // images in place (inline_images.odin)
+							u_fold := bh > 0 ? user_fold(u_disp, u_wrap, chat_sm.body_pt, lh, m.user_open) : User_Fold{} // user_fold.odin
 							// The prompt sent from the home is still on its way here (home_send.odin).
-							carried := bh > 0 && len(user_bubble_body(m.text)) == len(m.text) && home_send_take_bubble(active_live.id, mi, user_bubble_body(m.text), br, tx, br.y + 9, max(60.0, max_bw - 28.0), chat_sm.body_pt, lh, user_msg_display_text(&m), m.attachments[:])
+							carried := bh > 0 && len(user_bubble_body(m.text)) == len(m.text) && home_send_take_bubble(active_live.id, mi, user_bubble_body(m.text), br, tx, br.y + 9, u_wrap, chat_sm.body_pt, lh, u_disp, m.attachments[:], u_fold)
 							if bh > 0 && !carried do draw_surface(&dl, br, 2, USER_BUBBLE_R, &th, 0)
 							if bh > 0 && !carried {
-								uq_h := user_bubble_draw_quotes(&dl, m.text, tx, br.y + 9, max(40, br.w - 28), &th, &g_app.words_wi, &g_app.words_sel) // composer_quotes.odin
-								u_body := user_bubble_body(user_msg_display_text(&m)) // images in place (inline_images.odin)
-								_ = has_m
-								u_clip := clip_push(&dl, br) // nothing draws outside the bubble
-								u_ictx := inline_ctx_set(inline_ctx_make(&th, m.attachments[:], ZOOM_KEY_CHAT | u64(mi) << 8))
-								_, u_txt_h := user_text_layout(&dl, u_body, tx, br.y + 9 + uq_h, max(60.0, max_bw - 28.0), chat_sm.body_pt, lh, th.text, &th, &g_app.words_wi, &g_app.words_sel) // measured width (bubble_text.odin)
-								inline_ctx_restore(u_ictx)
-								side_caption_draw(&dl, m.text, tx, br.y + 9 + uq_h + u_txt_h, max(40, br.w - 28), chat_sm.body_pt, &th) // side_panes.odin
-								dl.clip = u_clip
+								user_bubble_draw_content(&dl, br, m.text, u_disp, m.attachments[:], ZOOM_KEY_CHAT | u64(mi) << 8, tx, br.y + 9, u_wrap, chat_sm.body_pt, lh, u_fold, &th, &g_app.words_wi, &g_app.words_sel, mi, blocked ? -1e6 : mx, blocked ? -1e6 : my)
 							}
 							cy += bh + USER_TURN_GAP
 							msg_actions_user_row(&dl, &g_app, active_live, mi, br, &th, mx, my, blocked)
