@@ -145,12 +145,24 @@ bool diri_os_sfx_play(const float *samples, int frames, double rate, float volum
 // Synthesized agent notification alerts (notify_synth.odin): scales by macOS System Alert
 // Volume, handles audio-route changes (e.g. AirPods), and stops AVAudioEngine 1.5s after the
 // last chime finishes so Core Audio never holds Bluetooth/media channels awake between alerts.
+// All AVAudioEngine / CoreAudio work runs on a private serial queue so starting hardware (which
+// can block seconds in AudioSession smart-routing XPC) never stalls the main UI thread.
 static AVAudioEngine *g_alert_engine;
 static AVAudioPlayerNode *g_alert_players[2];
 static AVAudioFormat *g_alert_fmt;
 static id g_alert_cfg_observer;
 static int g_alert_next;
 static uint64_t g_alert_gen;
+
+static dispatch_queue_t diri_alert_audio_queue(void) {
+    static dispatch_queue_t q;
+    static dispatch_once_t once;
+    dispatch_once(&once, ^{
+        dispatch_queue_attr_t attr = dispatch_queue_attr_make_with_qos_class(DISPATCH_QUEUE_SERIAL, QOS_CLASS_USER_INITIATED, 0);
+        q = dispatch_queue_create("diri.alert-audio", attr);
+    });
+    return q;
+}
 
 static void diri_alert_audio_reset(void) {
     if (g_alert_cfg_observer) {
@@ -176,16 +188,15 @@ static float diri_os_system_alert_volume(void) {
     return f;
 }
 
-bool diri_os_alert_pcm_play(const float *samples, int32_t frames, double rate, float volume) {
-    if (!diri_os_alerts_live() || !samples || frames <= 0 || volume <= 0.0f) return false;
-    if (!welcome_avfoundation_handle()) return false;
+static void diri_alert_audio_play_on_queue(NSData *pcm, int32_t frames, double rate, float volume) {
+    if (!welcome_avfoundation_handle()) return;
     Class cls_fmt = NSClassFromString(@"AVAudioFormat");
     Class cls_buf = NSClassFromString(@"AVAudioPCMBuffer");
     Class cls_eng = NSClassFromString(@"AVAudioEngine");
     Class cls_ply = NSClassFromString(@"AVAudioPlayerNode");
-    if (!cls_fmt || !cls_buf || !cls_eng || !cls_ply) return false;
+    if (!cls_fmt || !cls_buf || !cls_eng || !cls_ply) return;
     float gain = volume * diri_os_system_alert_volume();
-    if (gain <= 0.001f) return false;
+    if (gain <= 0.001f) return;
 
     if (g_alert_engine && (!g_alert_fmt || g_alert_fmt.sampleRate != rate)) {
         diri_alert_audio_reset();
@@ -198,26 +209,30 @@ bool diri_os_alert_pcm_play(const float *samples, int32_t frames, double rate, f
             [g_alert_engine attachNode:g_alert_players[i]];
             [g_alert_engine connect:g_alert_players[i] to:g_alert_engine.mainMixerNode format:g_alert_fmt];
         }
+        AVAudioEngine *eng = g_alert_engine;
         g_alert_cfg_observer = [[NSNotificationCenter defaultCenter]
             addObserverForName:welcome_av_cfg_change_name()
-                        object:g_alert_engine
-                         queue:[NSOperationQueue mainQueue]
+                        object:eng
+                         queue:nil
                     usingBlock:^(NSNotification *n) {
                         (void)n;
-                        diri_alert_audio_reset();
+                        dispatch_async(diri_alert_audio_queue(), ^{
+                            if (g_alert_engine == eng) diri_alert_audio_reset();
+                        });
                     }];
     }
     if (!g_alert_engine.isRunning) {
         NSError *err = nil;
         if (![g_alert_engine startAndReturnError:&err]) {
             diri_alert_audio_reset();
-            return false;
+            return;
         }
     }
 
     AVAudioPCMBuffer *buf = [[cls_buf alloc] initWithPCMFormat:g_alert_fmt frameCapacity:(AVAudioFrameCount)frames];
-    if (!buf) return false;
+    if (!buf) return;
     buf.frameLength = (AVAudioFrameCount)frames;
+    const float *samples = (const float *)pcm.bytes;
     float *l = buf.floatChannelData[0];
     float *r = buf.floatChannelData[1];
     for (int32_t i = 0; i < frames; i++) {
@@ -231,13 +246,14 @@ bool diri_os_alert_pcm_play(const float *samples, int32_t frames, double rate, f
     p.volume = gain;
 
     uint64_t my_gen = ++g_alert_gen;
+    dispatch_queue_t q = diri_alert_audio_queue();
     [p scheduleBuffer:buf
         completionCallbackType:AVAudioPlayerNodeCompletionDataPlayedBack
              completionHandler:^(AVAudioPlayerNodeCompletionCallbackType type) {
                  (void)type;
-                 dispatch_async(dispatch_get_main_queue(), ^{
+                 dispatch_async(q, ^{
                      if (g_alert_gen != my_gen) return;
-                     dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(1.5 * NSEC_PER_SEC)), dispatch_get_main_queue(), ^{
+                     dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(1.5 * NSEC_PER_SEC)), q, ^{
                          if (g_alert_engine && g_alert_gen == my_gen) {
                              [g_alert_engine stop];
                          }
@@ -245,5 +261,14 @@ bool diri_os_alert_pcm_play(const float *samples, int32_t frames, double rate, f
                  });
              }];
     [p play];
+}
+
+bool diri_os_alert_pcm_play(const float *samples, int32_t frames, double rate, float volume) {
+    if (!diri_os_alerts_live() || !samples || frames <= 0 || volume <= 0.0f) return false;
+    NSData *pcm = [NSData dataWithBytes:samples length:(NSUInteger)frames * 2 * sizeof(float)];
+    if (!pcm) return false;
+    dispatch_async(diri_alert_audio_queue(), ^{
+        diri_alert_audio_play_on_queue(pcm, frames, rate, volume);
+    });
     return true;
 }
