@@ -2769,6 +2769,12 @@ events_approve_pending_action :: proc(d: ^Daemon, approval_id: string, edited_dr
 	pidx := store_find_pending_approval(&d.state, approval_id)
 	if pidx < 0 do return false, "Pending approval not found"
 	pa := &d.state.pending_approvals[pidx]
+	// Sending blocks the daemon, so a second click waits here until the first one is done.
+	switch pa.status {
+	case .Approved:         return true, "" // already sent
+	case .Dismissed:        return false, "This reply was dismissed"
+	case .Pending, .Failed: // a failed one can be tried again
+	}
 	if has_edit {
 		delete(pa.draft_text)
 		pa.draft_text = strings.clone(edited_draft)

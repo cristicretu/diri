@@ -277,6 +277,8 @@ draw_events_settings_page :: proc(
 	ev_ui.log_row_count = 0
 	ev_ui.copy_url_r = {}
 	if ev_ui.expanded > len(snap.sources) do ev_ui.expanded = 0
+	// The form stays with its source when the list moves under it.
+	if ev_ui.flow.edit_src > 0 do ev_ui.expanded = events_flow_follow_source(&ev_ui.flow, snap.sources[:]) ? ev_ui.flow.edit_src : 0
 
 	if ev_ui.flow.open {
 		anim, cursor_pointer = draw_events_flow(dl, pane, snap, ev_ui, th, mx, my, interactive && !ev_ui.menu.open, dt)
