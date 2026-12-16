@@ -25,8 +25,10 @@ foreign proc_libc {
 
 @(private = "file")
 PROC_SPAWN_FLAGS :: c.short(0x4000 when ODIN_OS == .Darwin else 0) // POSIX_SPAWN_CLOEXEC_DEFAULT
+@(private = "file")
+PROC_SPAWN_OWN_GROUP :: c.short(0x80 when ODIN_OS == .Windows else 0x0002) // Windows: own Job (.own); Darwin/Linux: POSIX_SPAWN_SETPGROUP (default pgroup 0 = child pid)
 
-proc_start :: proc(desc: os.Process_Desc) -> (process: os.Process, err: os.Error) {
+proc_start :: proc(desc: os.Process_Desc, own_group := false) -> (process: os.Process, err: os.Error) {
 	if len(desc.command) == 0 do return {}, .Invalid_Path
 	exe := desc.command[0]
 	if ODIN_OS != .Windows && strings.index_byte(exe, '/') < 0 { // Windows' own posix_spawn looks on PATH
@@ -57,7 +59,9 @@ proc_start :: proc(desc: os.Process_Desc) -> (process: os.Process, err: os.Error
 	defer posix_spawn_file_actions_destroy(&fa)
 	posix_spawnattr_init(&at)
 	defer posix_spawnattr_destroy(&at)
-	posix_spawnattr_setflags(&at, PROC_SPAWN_FLAGS)
+	flags := PROC_SPAWN_FLAGS
+	if own_group do flags |= PROC_SPAWN_OWN_GROUP
+	posix_spawnattr_setflags(&at, flags)
 	for f, i in ([3]^os.File{desc.stdin, desc.stdout, desc.stderr}) {
 		if f != nil do posix_spawn_file_actions_adddup2(&fa, c.int(os.fd(f)), c.int(i))
 		else do posix_spawn_file_actions_addopen(&fa, c.int(i), "/dev/null", c.int(2), {}) // O_RDWR
