@@ -598,10 +598,10 @@ test_remote_sidebar_children_nest_and_collapse :: proc(t: ^testing.T) {
 	testing.expect_value(t, c.count, 2)
 	testing.expect(t, sbg_tree_has_kids(app, 0)) // still known to have children (chevron stays)
 
-	// The selected session is never hidden by a collapsed parent.
+	// A collapsed parent still lists the open session, and only that one.
 	app.active_agent = 3
 	sbg_rebuild(app, now)
-	testing.expect_value(t, c.count, 12)
+	testing.expect_value(t, c.count, 3)
 
 	// Expand again.
 	app.active_agent = 11

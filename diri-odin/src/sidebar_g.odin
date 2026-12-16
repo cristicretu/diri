@@ -471,7 +471,7 @@ sbg_ensure :: proc(app: ^App_State, list_vp: Rect) {
 	now := diri_now_unix()
 	fs := sbg_fingerprint_struct(app)
 	fd := sbg_fingerprint_dyn(app)
-	structural := !c.valid || fs != c.fp_struct
+	structural := !c.valid || fs != c.fp_struct || sbg_tree_kept(app) != c.tree.kept // sidebar_tree.odin
 	auto := fd != c.fp_dyn || (c.next_wake > 0 && now >= c.next_wake)
 	if structural || c.dirty {
 		sbg_rebuild(app, now)
@@ -672,6 +672,7 @@ sbg_rebuild :: proc(app: ^App_State, now: i64) {
 		c.sec_top[sec] = i32(kn)
 		c.sec_len[sec] = i32(c.count) - c.sec_start[sec]
 	}
+	c.tree.kept = sbg_tree_kept(app)
 	for g in 0 ..< MAX_GROUPS {
 		c.grp_start[g] = 0
 		c.grp_len[g] = 0
@@ -725,7 +726,7 @@ sbg_quiet_since :: proc(app: ^App_State, i: int, at: i64, depth: int) -> bool {
 }
 
 @(private = "file")
-sbg_emit_tree :: proc(app: ^App_State, idx: int, sec: Sbg_Section, depth: int, last: bool) {
+sbg_emit_tree :: proc(app: ^App_State, idx: int, sec: Sbg_Section, depth: int, last: bool, folded := false) {
 	c := &app.sbg
 	if c.count >= MAX_AGENTS do return
 	c.items[c.count] = Sbg_Item{idx = i16(idx), section = sec, depth = u8(min(depth, 2)), last = last}
@@ -741,7 +742,13 @@ sbg_emit_tree :: proc(app: ^App_State, idx: int, sec: Sbg_Section, depth: int, l
 		}
 	}
 	if kn == 0 do return
-	if sbg_tree_skip_kids(app, idx, kn) do return // sidebar_tree.odin: collapsed parent
+	if sbg_tree_folds(app, idx, depth) || folded { // sidebar_tree.odin: only the way to the open session
+		if k := sbg_tree_kept_child(app, idx); k >= 0 {
+			c.section[k] = sec
+			sbg_emit_tree(app, k, sec, depth + 1, true, true)
+		}
+		return
+	}
 	slice.sort_by(kids[:kn], sbg_key_less)
 	for k in 0 ..< kn {
 		c.section[kids[k].idx] = sec
@@ -1510,8 +1517,8 @@ sbg_draw_chrome :: proc(dl: ^Draw_List, sg: ^Sidebar_Geom, app: ^App_State, th: 
 		if is_floating && app.sb_drag.kind == .Group && app.sb_drag.src_idx == grp do continue
 		hr := sg.group_hdr_r[grp]
 		hr.y += app.groups[grp].y_off_sp.value
-		if !visible(hr, vp_top, vp_bot) do continue
-		sbg_draw_folder_header(dl, sg, app, grp, hr, th, sm, mx, my, hov_ok && rect_contains(hr, mx, my), 0)
+		// The header and the "Show more" row scroll out of view separately.
+		if visible(hr, vp_top, vp_bot) do sbg_draw_folder_header(dl, sg, app, grp, hr, th, sm, mx, my, hov_ok && rect_contains(hr, mx, my), 0)
 		mr := g.more_r[grp]
 		if mr.w > 0 {
 			mr.y += app.groups[grp].y_off_sp.value
