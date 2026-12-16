@@ -12,6 +12,7 @@ final class SidebarController: UIViewController, UICollectionViewDelegate {
         case folders
         case history
         case usage
+        case liveView
         case connect
     }
 
@@ -487,6 +488,7 @@ final class SidebarController: UIViewController, UICollectionViewDelegate {
         if model.liveFeatures.contains("usage") {
             parts.append(UIAction(title: "Usage", image: OdinIcon.clock.image(14)) { [weak self] _ in self?.onOpen(.usage) })
         }
+        parts.append(UIAction(title: "Live screen…", image: UIImage(systemName: "macwindow")) { [weak self] _ in self?.onOpen(.liveView) })
         parts.append(UIAction(title: "Connect a Mac…", image: OdinIcon.plus.image(14)) { [weak self] _ in self?.onOpen(.connect) })
         return UIMenu(children: parts)
     }
