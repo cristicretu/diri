@@ -1114,6 +1114,21 @@ registry_exec_action :: proc(
 				}
 			}
 			cx, cy, cw, ch, chrome := iphone_mirror_resolve_layout(info, .Tree, context.temp_allocator)
+			// When there is no cached snapshot yet, check Fast OCR first (~35ms, with confusable matching)
+			// before falling back to Accurate OCR (~250ms) so warm list targets resolve immediately.
+			if snap == nil {
+				fast_buf: [MAX_NODES]Cua_Raw_Node
+				fast_cnt := cua_hal_capture_window_ocr_region_fast(info.window_id, 2200, 2000, cx, cy, cw, ch, &fast_buf[0], MAX_NODES)
+				if fast_cnt > 0 {
+					filtered := mirror_filter_soft_keyboard(raw_nodes_to_ui(fast_buf[:fast_cnt], context.temp_allocator), context.temp_allocator)
+					tmp_snap: Ui_Snapshot
+					tmp_snap.nodes = filtered
+					if _, found_fast := snapshot_find_semantic(&tmp_snap, "", a.name, 0); found_fast {
+						mirror_commit_ocr_nodes(sess, info, filtered, chrome)
+						return true, ""
+					}
+				}
+			}
 			// Before scrolling away, verify the current screen once with Accurate OCR in case
 			// the previous Fast OCR snapshot misread a glyph (e.g. "1" vs "l" in a handle) or
 			// captured right before a row settled. Zero cost when Fast OCR already matched above!
@@ -1441,7 +1456,7 @@ registry_exec_action :: proc(
 					if !use_reflex_wait {
 						fh := cua_hal_window_frame_hash(info.window_id, cx, cy, cw, ch)
 						if polls > 0 && fh != 0 && fh == last_hash {
-							time.sleep(25 * time.Millisecond)
+							time.sleep(12 * time.Millisecond)
 							continue
 						}
 						last_hash = fh
@@ -1484,16 +1499,23 @@ registry_exec_action :: proc(
 					if text_ok && not_text_ok {
 						// When the text appeared during an iOS UINavigationController push/pop
 						// transition (polls > 1 or after_change), settle via 120 Hz Metal wait_stable
-						// (or <0.3ms frame_hash fallback), then re-capture dirty-tile delta / Fast OCR.
+						// (or <0.3ms frame_hash fallback, capped at 110ms so animated video/story-ring
+						// screens never burn extra latency beyond v5's 120ms). Skip redundant re-OCR
+						// if the screen hash did not change during settle.
 						if polls > 1 || saw_change {
-							_ = mirror_wait_frame_settle(info.window_id, cx, cy, cw, ch, 15, 220, info.pid)
-							if got_reflex_nodes {
-								if snodes, sok := reflex_sidecar_ocr_delta(info.window_id, info.pid, cx, cy, cw, ch, false, MAX_NODES, context.temp_allocator); sok && len(snodes) > 0 {
-									raw_ui = snodes
+							pre_settle_hash := last_hash
+							_ = mirror_wait_frame_settle(info.window_id, cx, cy, cw, ch, 15, 110, info.pid)
+							post_settle_hash := cua_hal_window_frame_hash(info.window_id, cx, cy, cw, ch)
+							need_reocr := pre_settle_hash == 0 || post_settle_hash == 0 || post_settle_hash != pre_settle_hash
+							if need_reocr {
+								if got_reflex_nodes {
+									if snodes, sok := reflex_sidecar_ocr_delta(info.window_id, info.pid, cx, cy, cw, ch, false, MAX_NODES, context.temp_allocator); sok && len(snodes) > 0 {
+										raw_ui = snodes
+									}
+								} else {
+									settled_cnt := cua_hal_capture_window_ocr_region_fast(info.window_id, 2200, 2000, cx, cy, cw, ch, &ocr_buf[0], MAX_NODES)
+									if settled_cnt > 0 do ocr_cnt = settled_cnt
 								}
-							} else {
-								settled_cnt := cua_hal_capture_window_ocr_region_fast(info.window_id, 2200, 2000, cx, cy, cw, ch, &ocr_buf[0], MAX_NODES)
-								if settled_cnt > 0 do ocr_cnt = settled_cnt
 							}
 						}
 						if !got_reflex_nodes {
@@ -2135,12 +2157,8 @@ mirror_label_matches_alts :: proc(label: string, alts: []string, use_confusable:
 		if len(w) > 0 && strings.contains(low_lbl, w) do return true
 	}
 	if use_confusable {
-		fl := ocr_fold_confusables(label, context.temp_allocator)
-		if len(fl) >= 3 {
-			for alt in alts {
-				fw := ocr_fold_confusables(alt, context.temp_allocator)
-				if len(fw) >= 3 && strings.contains(fl, fw) do return true
-			}
+		for alt in alts {
+			if ok, _ := ocr_confusable_matches(label, alt); ok do return true
 		}
 	}
 	return false

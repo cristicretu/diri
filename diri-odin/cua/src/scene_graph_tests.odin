@@ -88,6 +88,41 @@ test_scene_graph_multirow_table_disambiguation :: proc(t: ^testing.T) {
 	testing.expect(t, hok, "confusable handle in same_row_as must resolve")
 	testing.expect(t, abs(hit.node.center_y - (f32(0.14) + 3.0 * f32(0.08) + 0.018)) < 0.005)
 	testing.expect_value(t, hit.node.modality, Scene_Modality.Ocr)
+
+	// Live TikTok 3-line card geometry regression:
+	// Handle sits on line 1 (y=0.258), display name + "Seguir" pill sit centered on line 2 (y=0.278),
+	// follower stats ("seguidores") sit on line 3 (y=0.299); search bar has "ugc creator"; another row has "Charaabi".
+	cg: Scene_Graph
+	scene_graph_init(&cg, "mirror:140808", .Iphone_Mirror, 16, context.temp_allocator)
+	_, _ = scene_graph_add_node(&cg, Scene_Node{bounds = {0.20, 0.105, 0.30, 0.015}, modality = .Ocr, role = .Button, label = "ugc creator", num_ref = 2, interactive = true})
+	_, _ = scene_graph_add_node(&cg, Scene_Node{bounds = {0.26, 0.251, 0.22, 0.014}, modality = .Ocr, role = .Button, label = "charlotte.ugc", num_ref = 8, interactive = true})
+	_, _ = scene_graph_add_node(&cg, Scene_Node{bounds = {0.26, 0.271, 0.30, 0.014}, modality = .Ocr, role = .Button, label = "Charlotte | UGC creator", num_ref = 9, interactive = true})
+	_, _ = scene_graph_add_node(&cg, Scene_Node{bounds = {0.69, 0.271, 0.08, 0.014}, modality = .Ocr, role = .Button, label = "Seguir", num_ref = 10, interactive = true})
+	_, _ = scene_graph_add_node(&cg, Scene_Node{bounds = {0.26, 0.292, 0.38, 0.014}, modality = .Ocr, role = .Button, label = "119.7 mil seguidores • 1.3 mill....", num_ref = 11, interactive = true})
+	_, _ = scene_graph_add_node(&cg, Scene_Node{bounds = {0.26, 0.327, 0.20, 0.014}, modality = .Ocr, role = .Button, label = "cscorza.ugc", num_ref = 13, interactive = true})
+	_, _ = scene_graph_add_node(&cg, Scene_Node{bounds = {0.69, 0.347, 0.08, 0.014}, modality = .Ocr, role = .Button, label = "Seguir", num_ref = 14, interactive = true})
+	_, _ = scene_graph_add_node(&cg, Scene_Node{bounds = {0.26, 0.878, 0.32, 0.014}, modality = .Ocr, role = .Button, label = "Imen Charaabi | UGC creator", num_ref = 41, interactive = true})
+	_, _ = scene_graph_add_node(&cg, Scene_Node{bounds = {0.69, 0.878, 0.08, 0.014}, modality = .Ocr, role = .Button, label = "Seguir", num_ref = 43, interactive = true})
+
+	m_c1 := scene_graph_query_all(&cg, Scene_Query{name = "Seguir|Follow", spatial = Spatial_Anchor{same_row_as = "charlotte.ugc"}}, 8, context.temp_allocator)
+	testing.expect_value(t, len(m_c1), 1)
+	if len(m_c1) > 0 do testing.expect_value(t, m_c1[0].node.num_ref, 10)
+
+	m_c2 := scene_graph_query_all(&cg, Scene_Query{name = "Seguir|Follow", spatial = Spatial_Anchor{same_row_as = "cscorza.ugc"}}, 8, context.temp_allocator)
+	testing.expect_value(t, len(m_c2), 1)
+	if len(m_c2) > 0 do testing.expect_value(t, m_c2[0].node.num_ref, 14)
+
+	m_c3 := scene_graph_query_all(&cg, Scene_Query{name = "Seguir|Follow", spatial = Spatial_Anchor{same_row_as = "Charlotte"}}, 8, context.temp_allocator)
+	testing.expect_value(t, len(m_c3), 1)
+	if len(m_c3) > 0 do testing.expect_value(t, m_c3[0].node.num_ref, 10)
+
+	m_c4 := scene_graph_query_all(&cg, Scene_Query{name = "Seguir|Follow", spatial = Spatial_Anchor{same_row_as = "Charlotte | UGC creator"}}, 8, context.temp_allocator)
+	testing.expect_value(t, len(m_c4), 1)
+	if len(m_c4) > 0 do testing.expect_value(t, m_c4[0].node.num_ref, 10)
+
+	// "Seguir" must NEVER match "119.7 mil seguidores" even under `near`.
+	m_near := scene_graph_query_all(&cg, Scene_Query{name = "Seguir|Follow", spatial = Spatial_Anchor{near = "charlotte.ugc"}}, 8, context.temp_allocator)
+	testing.expect(t, len(m_near) >= 1 && m_near[0].node.num_ref == 10 && m_near[0].node.label == "Seguir", "near Seguir must never match seguidores")
 }
 
 @(test)

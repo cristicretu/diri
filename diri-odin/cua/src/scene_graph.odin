@@ -510,31 +510,35 @@ scene_text_match_single :: proc(node: Scene_Node, needle: string) -> (matched: b
 	if len(nl) > 0 && strings.contains(nl, want) do return true, 0.72
 	if len(nv) > 0 && strings.contains(nv, want) do return true, 0.65
 
-	// Vision OCR confusable-glyph folding for `.Ocr` nodes (1/l/I/| -> 1, 0/O -> 0, rn -> m).
+	// Boundary-aware Vision OCR confusable-glyph matching for `.Ocr` nodes.
 	if node.modality == .Ocr && len(want) >= 3 {
-		fw := ocr_fold_confusables(needle, context.temp_allocator)
-		if len(fw) >= 3 {
-			fl := ocr_fold_confusables(node.label, context.temp_allocator)
-			fv := ocr_fold_confusables(node.value, context.temp_allocator)
-			if fl == fw || fv == fw do return true, 0.85
-			if (len(fl) > 0 && strings.contains(fl, fw)) || (len(fv) > 0 && strings.contains(fv, fw)) {
-				return true, 0.60
-			}
+		if lm, le := ocr_confusable_matches(node.label, needle); lm {
+			return true, le ? 0.85 : 0.62
+		}
+		if vm, ve := ocr_confusable_matches(node.value, needle); vm {
+			return true, ve ? 0.80 : 0.58
 		}
 	}
 
-	// Self-healing token overlap fallback (>= 50% token match).
+	// Multi-token overlap fallback (>= 50% exact/OCR-folded token match; requires >= 2 query tokens
+	// so single-word button queries like "Seguir" or "Charlotte" never false-match "seguidores" or "Charaabi").
 	if len(want) >= 3 && len(nl) >= 2 {
 		want_toks := strings.fields(want, context.temp_allocator)
 		cand_toks := strings.fields(nl, context.temp_allocator)
-		if len(want_toks) > 0 && len(cand_toks) > 0 {
+		if len(want_toks) >= 2 && len(cand_toks) > 0 {
 			hits := 0
 			for wt in want_toks {
 				if len(wt) < 2 do continue
 				for ct in cand_toks {
-					if ct == wt || (len(wt) >= 4 && len(ct) >= 4 && (strings.has_prefix(ct, wt[:4]) || strings.has_prefix(wt, ct[:4]))) {
+					if ct == wt {
 						hits += 1
 						break
+					}
+					if node.modality == .Ocr && len(wt) >= 3 {
+						if om, _ := ocr_confusable_matches(ct, wt); om {
+							hits += 1
+							break
+						}
 					}
 				}
 			}
@@ -546,11 +550,16 @@ scene_text_match_single :: proc(node: Scene_Node, needle: string) -> (matched: b
 }
 
 // Matches `query` (supports `|` OR-alternatives) against a `Scene_Node`'s label/value.
+// Checks the full literal query first so UI labels containing `|` (e.g. "Charlotte | UGC creator")
+// match themselves directly before falling back to OR-alternative splitting.
 scene_node_matches_text :: proc(node: Scene_Node, query: string) -> (matched: bool, strength: f32) {
 	q := strings.trim_space(query)
 	if len(q) == 0 do return true, 0
 	if strings.index_byte(q, '|') < 0 {
 		return scene_text_match_single(node, q)
+	}
+	if ok_lit, s_lit := scene_text_match_single(node, q); ok_lit && s_lit >= 0.70 {
+		return true, s_lit
 	}
 	best_s: f32 = 0
 	hit := false
@@ -618,7 +627,8 @@ scene_center_distance :: proc(a, b: Scene_Node) -> f32 {
 	return math.sqrt(dx * dx + dy * dy)
 }
 
-scene_pred_same_row :: proc(cand, anchor: Scene_Node) -> (ok: bool, cost: f32) {
+@(private = "file")
+scene_pred_same_row_ex :: proc(cand, anchor: Scene_Node) -> (ok: bool, cost: f32, card_band: bool) {
 	y_delta := abs(cand.center_y - anchor.center_y)
 	max_h := max(cand.bounds.h, anchor.bounds.h)
 	min_h := min(cand.bounds.h, anchor.bounds.h)
@@ -627,30 +637,52 @@ scene_pred_same_row :: proc(cand, anchor: Scene_Node) -> (ok: bool, cost: f32) {
 	v_overlap := min(cand.bounds.y + cand.bounds.h, anchor.bounds.y + anchor.bounds.h) - max(cand.bounds.y, anchor.bounds.y)
 	has_sig_overlap := min_h > 0 && v_overlap >= min_h * 0.35 && y_delta <= max(max_h * 0.85, f32(0.018))
 
-	if y_delta > tol && !has_sig_overlap do return false, 0
-	return true, y_delta * 2.5 + abs(cand.center_x - anchor.center_x) * 0.35
+	if y_delta <= tol || has_sig_overlap {
+		return true, y_delta * 2.5 + abs(cand.center_x - anchor.center_x) * 0.35, false
+	}
+
+	// Multi-line card-row association (e.g. 2-to-3-line TikTok/Slack/iOS user cards where the
+	// handle sits on line 1 while the action button like "Seguir" is vertically centered in the card).
+	// Requires horizontal separation so stacked text lines in the same column are never conflated.
+	cand_left := cand.bounds.w > 0.0001 ? cand.bounds.x : cand.center_x
+	cand_right := cand.bounds.w > 0.0001 ? (cand.bounds.x + cand.bounds.w) : cand.center_x
+	anc_left := anchor.bounds.w > 0.0001 ? anchor.bounds.x : anchor.center_x
+	anc_right := anchor.bounds.w > 0.0001 ? (anchor.bounds.x + anchor.bounds.w) : anchor.center_x
+	horizontally_disjoint := (cand_right <= anc_left + 0.01) || (anc_right <= cand_left + 0.01)
+	card_tol := max(max_h * 2.6, f32(0.036))
+	if horizontally_disjoint && y_delta <= card_tol {
+		return true, 0.05 + y_delta * 4.5 + abs(cand.center_x - anchor.center_x) * 0.25, true
+	}
+	return false, 0, false
+}
+
+scene_pred_same_row :: proc(cand, anchor: Scene_Node) -> (ok: bool, cost: f32) {
+	ok_r, c_r, _ := scene_pred_same_row_ex(cand, anchor)
+	return ok_r, c_r
 }
 
 scene_pred_right_of :: proc(cand, anchor: Scene_Node) -> (ok: bool, cost: f32) {
 	anchor_mid_x := anchor.bounds.x + anchor.bounds.w * 0.5
 	cand_left := cand.bounds.w > 0.0001 ? cand.bounds.x : cand.center_x
 	if cand_left < anchor_mid_x - 0.001 || cand.center_x <= anchor.center_x do return false, 0
-	if same, _ := scene_pred_same_row(cand, anchor); !same do return false, 0
+	same, _, is_card := scene_pred_same_row_ex(cand, anchor)
+	if !same do return false, 0
 
 	edge_gap := max(f32(0), cand_left - (anchor.bounds.x + anchor.bounds.w))
 	dy := abs(cand.center_y - anchor.center_y)
-	return true, edge_gap + (cand.center_x - anchor.center_x) * 0.15 + dy * 1.5
+	return true, (is_card ? f32(0.05) : f32(0)) + edge_gap + (cand.center_x - anchor.center_x) * 0.15 + dy * 1.5
 }
 
 scene_pred_left_of :: proc(cand, anchor: Scene_Node) -> (ok: bool, cost: f32) {
 	anchor_mid_x := anchor.bounds.x + anchor.bounds.w * 0.5
 	cand_right := cand.bounds.w > 0.0001 ? (cand.bounds.x + cand.bounds.w) : cand.center_x
 	if cand_right > anchor_mid_x + 0.001 || cand.center_x >= anchor.center_x do return false, 0
-	if same, _ := scene_pred_same_row(cand, anchor); !same do return false, 0
+	same, _, is_card := scene_pred_same_row_ex(cand, anchor)
+	if !same do return false, 0
 
 	edge_gap := max(f32(0), anchor.bounds.x - cand_right)
 	dy := abs(cand.center_y - anchor.center_y)
-	return true, edge_gap + (anchor.center_x - cand.center_x) * 0.15 + dy * 1.5
+	return true, (is_card ? f32(0.05) : f32(0)) + edge_gap + (anchor.center_x - cand.center_x) * 0.15 + dy * 1.5
 }
 
 @(private = "file")
@@ -833,7 +865,10 @@ scene_graph_query_all :: proc(
 	if pure_relational && len(constraints) == 0 do return nil
 
 	matches := make([dynamic]Scene_Match, 0, 16, allocator)
+	match_used_card := make([dynamic]bool, 0, 16, context.temp_allocator)
 	has_interactive_match := false
+	has_strict_row_match := false
+	has_card_row_match := false
 
 	for cand, ci in g.nodes {
 		if has_role && !scene_node_matches_role(cand, want_role) do continue
@@ -857,22 +892,31 @@ scene_graph_query_all :: proc(
 		primary_rel := len(want_icon) > 0 ? "icon" : ""
 		primary_anchor := ""
 		all_ok := true
+		used_card := false
 
 		for c, cidx in constraints {
 			best_c_cost: f32 = 1e9
 			best_a_idx := -1
+			best_a_card := false
 			for ai in c.anchors {
 				if ai == ci do continue
 				ok_p, pcost := scene_eval_predicate(c.rel, cand, g.nodes[ai], q.spatial.near_radius)
 				if ok_p && pcost < best_c_cost {
 					best_c_cost = pcost
 					best_a_idx = ai
+					if c.rel == .Same_Row_As || c.rel == .Right_Of || c.rel == .Left_Of {
+						_, _, cb := scene_pred_same_row_ex(cand, g.nodes[ai])
+						best_a_card = cb
+					} else {
+						best_a_card = false
+					}
 				}
 			}
 			if best_a_idx < 0 {
 				all_ok = false
 				break
 			}
+			if best_a_card do used_card = true
 			total_cost += best_c_cost
 			if cidx == 0 {
 				primary_dist = scene_center_distance(cand, g.nodes[best_a_idx])
@@ -883,6 +927,11 @@ scene_graph_query_all :: proc(
 		if !all_ok do continue
 
 		if cand.interactive do has_interactive_match = true
+		if used_card {
+			has_card_row_match = true
+		} else {
+			has_strict_row_match = true
+		}
 
 		prox_score := f32(1.0) / (f32(1.0) + total_cost * 3.0)
 		bonus: f32 = text_s * 0.12 + icon_s * 0.10
@@ -901,9 +950,20 @@ scene_graph_query_all :: proc(
 			relation     = primary_rel,
 			anchor_label = primary_anchor,
 		})
+		append(&match_used_card, used_card)
 	}
 
 	if len(matches) == 0 do return nil
+
+	// If at least one candidate satisfies strict single-line row alignment, drop card-band
+	// matches so dense single-line tables never bleed into adjacent rows.
+	if has_strict_row_match && has_card_row_match {
+		strict_only := make([dynamic]Scene_Match, 0, len(matches), allocator)
+		for m, idx in matches {
+			if !match_used_card[idx] do append(&strict_only, m)
+		}
+		matches = strict_only
+	}
 
 	// For pure relational queries (no role/name/icon specified), filter to interactive
 	// targets when at least one interactive element satisfies the spatial relation.
