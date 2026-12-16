@@ -483,3 +483,30 @@ test_fam_sidebar_png :: proc(t: ^testing.T) {
 		}
 	}
 }
+
+// A message is typed in, then gets its Return a moment later. The agent can quit in between: the
+// Return must not run in the shell, and the message must still be there for the next agent.
+@(test)
+test_fam_message_outlives_the_agent_it_was_typed_into :: proc(t: ^testing.T) {
+	sync.mutex_lock(&g_dterm_test_mu)
+	defer sync.mutex_unlock(&g_dterm_test_mu)
+	context.allocator = runtime.heap_allocator()
+	c: Daemon_Client
+	peer := ac_connect(&c) // stands in for the PTY
+	defer ac_disconnect(&c, peer)
+	d := Dterm{id = P1, agent = .Shell, running = true, conn = -1, ts = term_session_create(80, 24)}
+	defer term_session_destroy(d.ts)
+	defer delete(d.tin)
+	defer d.ts.master_fd = -1
+	defer fam_destroy(&d)
+	d.ts.master_fd, d.ts.pid = c.fd, -1
+	now := dterm_now_ms()
+	append(&d.fam.inbox, Dterm_Msg{text = strings.clone("Tests are green, please merge"), pasted = true})
+	d.fam.step_ms = now
+
+	d.ts.tn.valid = true // `claude` was run by hand here; the shell's prompt is back
+	d.ts.tn.prog.agent = .Shell
+	fam_tick(&d, now)
+	testing.expect_value(t, ac_drain(peer), "")
+	if testing.expect_value(t, len(d.fam.inbox), 1) do testing.expect(t, !d.fam.inbox[0].pasted, "typed again for the next agent")
+}
