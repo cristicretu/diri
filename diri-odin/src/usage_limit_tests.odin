@@ -3,6 +3,7 @@ package diri
 import "core:fmt"
 import "core:os"
 import "core:strings"
+import "core:sync"
 import "core:testing"
 import "core:time"
 
@@ -202,21 +203,121 @@ lt_close :: proc(d: ^Daemon) {
 	delete(d.reap_pids)
 	for &tj in d.title_jobs do daemon_title_job_destroy(&tj)
 	delete(d.title_jobs)
+	delete(d.closed_undo)
 	store_state_destroy(&d.state)
 }
 
-@(test)
-test_limit_pause_survives_restart_and_resumes :: proc(t: ^testing.T) {
-	defer free_all(context.temp_allocator)
-	dir := fmt.tprintf("%s/diri-limit-%d-%d", strings.trim_right(os.get_env("TMPDIR", context.temp_allocator), "/"), os.get_pid(), diri_now_unix())
+g_lt_mu: sync.Mutex // the fake agy and the next due time are shared by every daemon in the process
+
+// A scratch folder with the fake agy, in use until lt_end.
+@(private = "file")
+lt_begin :: proc(name: string) -> (dir: string) {
+	sync.mutex_lock(&g_lt_mu)
+	dir = fmt.tprintf("%s/diri-limit-%s-%d-%d", strings.trim_right(os.get_env("TMPDIR", context.temp_allocator), "/"), name, os.get_pid(), diri_now_unix())
 	_ = os.make_directory_all(dir)
-	defer os.remove_all(dir)
 	script := fmt.tprintf("%s/agy", dir)
 	body, _ := strings.replace_all(LT_FAKE_AGY, "@D@", dir, context.temp_allocator)
 	_ = os.write_entire_file(script, body)
 	_ = os.chmod(script, os.Permissions_Read_All + os.Permissions_Execute_All + {.Write_User})
 	g_ask_agent_bin_override[.Gemini] = script // no other test fakes Gemini
-	defer g_ask_agent_bin_override[.Gemini] = ""
+	return
+}
+
+@(private = "file")
+lt_end :: proc(dir: string) {
+	g_ask_agent_bin_override[.Gemini] = ""
+	os.remove_all(dir)
+	sync.mutex_unlock(&g_lt_mu)
+}
+
+// "t-ask" tagged @Gemini: its reply block waits for "t-lim", which runs into the limit half way.
+@(private = "file")
+lt_tagged_pause :: proc(t: ^testing.T, d: ^Daemon) {
+	append(&d.state.threads, Store_Thread{id = strings.clone("t-ask"), title = strings.clone("Release"), model_id = strings.clone("gemini-2.5-flash"), group_idx = -1})
+	append(&d.state.threads, Store_Thread{id = strings.clone("t-lim"), title = strings.clone("Limit"), model_id = strings.clone("gemini-2.5-flash"), parent_id = strings.clone("t-ask"), group_idx = -1})
+	group_post_block(&d.state.threads[0], "t-lim", "gemini-2.5-flash", "You", "fix the build", 0)
+	daemon_launch_thread_turn(d, 1, model_spec_by_id("gemini-2.5-flash"), "fix the build", "", nil, false)
+	testing.expect(t, lt_pump(d), "turn ends")
+	testing.expect(t, limit_paused(&d.state.threads[1].limit), "paused")
+}
+
+// A tagged agent that runs into its limit has not answered yet. The chat that tagged it waits for
+// the rest, over a daemon restart too, and gets one reply.
+@(test)
+test_limit_paused_child_answers_once_resumed :: proc(t: ^testing.T) {
+	defer free_all(context.temp_allocator)
+	dir := lt_begin("child")
+	defer lt_end(dir)
+	d: Daemon
+	lt_daemon(&d, dir)
+	defer lt_close(&d)
+	lt_tagged_pause(t, &d)
+	ask := &d.state.threads[0]
+	testing.expect(t, ask.messages[0].mention.pending, "still waiting while the limit lasts")
+	testing.expect_value(t, group_repair_pending(&d.state), 0) // a daemon start
+
+	d.state.threads[1].limit.resume_at = diri_now_unix() - 1
+	limit_recompute_due(&d)
+	limit_daemon_tick(&d)
+	testing.expect(t, lt_pump(&d), "resumed turn ends")
+	ask = &d.state.threads[0]
+	testing.expect_value(t, len(ask.messages), 1)
+	testing.expect(t, !ask.messages[0].mention.pending)
+	testing.expect_value(t, ask.messages[0].text, "Finished the rest.")
+}
+
+// Stop in the chat that tagged it: the paused agent must not start again hours later.
+@(test)
+test_limit_stop_cancels_a_paused_child :: proc(t: ^testing.T) {
+	defer free_all(context.temp_allocator)
+	dir := lt_begin("stop")
+	defer lt_end(dir)
+	d: Daemon
+	lt_daemon(&d, dir)
+	defer lt_close(&d)
+	lt_tagged_pause(t, &d)
+	daemon_stop_thread(&d, "t-ask")
+	testing.expect_value(t, d.state.threads[1].limit.resume_at, i64(0))
+	testing.expect_value(t, g_limit_next_due, i64(0))
+	ask := &d.state.threads[0]
+	testing.expect(t, !ask.messages[0].mention.pending)
+	testing.expect_value(t, ask.messages[0].text, "Half way.")
+}
+
+// Closed and brought back, a paused session still resumes by itself. One whose time passed
+// meanwhile doesn't start working because someone looked at it.
+@(test)
+test_limit_reopened_session_resumes_again :: proc(t: ^testing.T) {
+	defer free_all(context.temp_allocator)
+	dir := lt_begin("reopen")
+	defer lt_end(dir)
+	d: Daemon
+	lt_daemon(&d, dir)
+	defer lt_close(&d)
+	at := diri_now_unix() + 3600
+	append(&d.state.threads, Store_Thread{id = strings.clone("t-lim"), title = strings.clone("Limit"), model_id = strings.clone("gemini-2.5-flash"), group_idx = -1})
+	d.state.threads[0].limit.resume_at = at
+	limit_recompute_due(&d)
+	_ = journal_daemon_close_thread(&d, "t-lim")
+	limit_recompute_due(&d) // another session paused, or the daemon restarted
+	journal_daemon_reopen(&d, "t-lim")
+	testing.expect_value(t, len(d.state.threads), 1)
+	testing.expect_value(t, d.state.threads[0].limit.resume_at, at)
+	testing.expect_value(t, g_limit_next_due, at)
+
+	d.state.threads[0].limit.resume_at = diri_now_unix() - 60
+	_ = journal_daemon_close_thread(&d, "t-lim")
+	journal_daemon_reopen(&d, "t-lim")
+	testing.expect_value(t, d.state.threads[0].limit.resume_at, i64(0))
+	limit_daemon_tick(&d)
+	testing.expect_value(t, len(d.jobs), 0)
+}
+
+@(test)
+test_limit_pause_survives_restart_and_resumes :: proc(t: ^testing.T) {
+	defer free_all(context.temp_allocator)
+	dir := lt_begin("pause")
+	defer lt_end(dir)
 
 	// 1. The turn hits the quota: paused, no error, the notice is not shown as the reply.
 	d: Daemon
