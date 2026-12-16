@@ -487,6 +487,34 @@ actor DiriClient {
     func escape(_ value: String) -> String {
         value.addingPercentEncoding(withAllowedCharacters: .alphanumerics) ?? value
     }
+
+    // MARK: - Live Computer Use Streams
+
+    func liveStreams() async throws -> [DiscoveredLiveStream] {
+        struct Payload: Decodable { var streams: [Lossy<DiscoveredLiveStream>] }
+        let data = try await send(try request("/api/cua/streams"))
+        return try decode(Payload.self, from: data).streams.compactMap(\.value)
+    }
+
+    func startLiveStream(
+        windowID: UInt32,
+        maxFPS: Int = 30,
+        maxWidth: Int = 1280,
+        bitrateKbps: Int = 2500,
+        bind: String = "lan",
+        interactive: Bool = true
+    ) async throws -> DiscoveredLiveStream {
+        let body: [String: Any] = [
+            "window_id": Int(windowID),
+            "max_fps": maxFPS,
+            "max_width": maxWidth,
+            "bitrate_kbps": bitrateKbps,
+            "bind": bind,
+            "interactive": interactive,
+        ]
+        let data = try await send(try request("/api/cua/stream/start", method: "POST", body: body))
+        return try decode(DiscoveredLiveStream.self, from: data)
+    }
 }
 
 /// One element of a list, or nil when it does not decode.

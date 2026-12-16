@@ -755,6 +755,16 @@ final class AppModel {
         return try await client.usage()
     }
 
+    func liveStreams() async throws -> [DiscoveredLiveStream] {
+        guard let client = liveClient else { throw DiriClient.Failure.daemonUnreachable("No paired computer answered.") }
+        return try await client.liveStreams()
+    }
+
+    func startLiveStream(windowID: UInt32, maxFPS: Int = 30, maxWidth: Int = 1280, interactive: Bool = true) async throws -> DiscoveredLiveStream {
+        guard let client = liveClient else { throw DiriClient.Failure.daemonUnreachable("No paired computer answered.") }
+        return try await client.startLiveStream(windowID: windowID, maxFPS: maxFPS, maxWidth: maxWidth, interactive: interactive)
+    }
+
     func setModel(_ modelID: String, effort: String? = nil, for id: String) async throws {
         try await requireClient(id).setModel(modelID, effort: effort, sessionID: id)
         await refreshOwner(of: id)

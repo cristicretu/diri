@@ -226,6 +226,7 @@ final class SearchController: UIViewController, UITableViewDataSource, UITableVi
         if model.liveFeatures.contains("history") {
             all.append((.clock, "Session history", .destination(.history)))
         }
+        all.append((.globe, "Live screen…", .destination(.liveView)))
         all.append((.settings, "Connect a Mac…", .destination(.connect)))
 
         let actions = all.filter { fits($0.1) }.map { Entry.action($0.0, $0.1, $0.2) }

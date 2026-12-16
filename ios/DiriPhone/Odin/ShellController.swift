@@ -308,6 +308,7 @@ final class ShellController: UIViewController, UIGestureRecognizerDelegate {
         case .folders: showSearch(mode: .folders); return
         case .history: showHistory(); return
         case .usage: showUsage(); return
+        case .liveView: showLiveStreams(); return
         case .connect: showConnect(); return
         }
         if !wide { setOpen(false) }
@@ -421,6 +422,11 @@ final class ShellController: UIViewController, UIGestureRecognizerDelegate {
             })
         }
         if case .session(_, terminal: true) = shown, !session.isNote { parts.append(TerminalActions.menu(session.id, presenter: self)) }
+        parts.append(UIMenu(options: .displayInline, children: [
+            UIAction(title: "Live screen…", image: UIImage(systemName: "macwindow")) { [weak self] _ in
+                self?.showLiveStreams()
+            },
+        ]))
         parts.append(UIMenu(options: .displayInline, children: sidebar.rowMenu(session, presenter: self).children))
         return UIMenu(children: parts)
     }
@@ -436,6 +442,27 @@ final class ShellController: UIViewController, UIGestureRecognizerDelegate {
         }
         usage.onClosed = { [weak self] in self?.takeKeys() }
         present(usage, animated: true)
+    }
+
+    private func showLiveStreams() {
+        let sheet = SheetHost(rootView: LiveStreamsSheet { [weak self] endpoint in
+            self?.dismiss(animated: true) {
+                self?.showLiveComputer(endpoint)
+            }
+        }.environment(model))
+        sheet.modalPresentationStyle = .pageSheet
+        if let presentation = sheet.sheetPresentationController {
+            presentation.detents = [.medium(), .large()]
+            presentation.prefersGrabberVisible = true
+        }
+        sheet.onClosed = { [weak self] in self?.takeKeys() }
+        present(sheet, animated: true)
+    }
+
+    func showLiveComputer(_ endpoint: LiveStreamEndpoint) {
+        let viewer = LiveComputerHostController(endpoint: endpoint)
+        viewer.onClosed = { [weak self] in self?.takeKeys() }
+        present(viewer, animated: true)
     }
 
     private func showChanges() {
@@ -462,7 +489,7 @@ final class ShellController: UIViewController, UIGestureRecognizerDelegate {
         let search = SearchController(model: model, mode: mode)
         search.onOpen = { [weak self] destination in
             let needsModal: Bool = switch destination {
-            case .search, .folders, .history, .usage, .connect: true
+            case .search, .folders, .history, .usage, .liveView, .connect: true
             case .session, .new, .newFolder: false
             }
             if needsModal {
