@@ -4558,6 +4558,30 @@ const OPS = {
     return { tab: tab.id, frames, more };
   },
 
+  // Background-tab-safe scoped MutationObserver watches (`cua_watch`). Zero tab switching, zero focus steal.
+  async watch_create(msg) {
+    const tab = await usableTab(msg);
+    const cfg = msg.watch || {};
+    const payload = await run(tab.id, pageWatchCreate, [cfg], "ISOLATED", 6000);
+    if (!payload) throw fail("watch_failed", "could not install page watch observer");
+    return { tab: tab.id, payload };
+  },
+
+  async watch_poll(msg) {
+    const tab = await usableTab(msg);
+    const watchId = String(msg.watch_id || "");
+    const payload = await run(tab.id, pageWatchPoll, [watchId], "ISOLATED", 4000);
+    if (!payload) return { tab: tab.id, payload: JSON.stringify({ ok: false, alive: false, events: [], noise_ignored: 0 }) };
+    return { tab: tab.id, payload };
+  },
+
+  async watch_remove(msg) {
+    const tab = await usableTab(msg);
+    const watchId = String(msg.watch_id || "");
+    await runSafe(tab.id, pageWatchRemove, [watchId]);
+    return { tab: tab.id, ok: true };
+  },
+
   // Every tab, so the agent can ask for one by name. Titles and URLs only, never contents.
   async tabs(msg) {
     const s = await state();
@@ -4744,3 +4768,345 @@ chrome.runtime.onInstalled.addListener(connect);
 connect();
 // Match the early timers to the tabs agents own now (none after an update or reload).
 state().then(markAgentTabs);
+
+// ── Injected Background-Tab-Safe Reactive Watch Helpers (`cua_watch`) ────────
+function pageWatchCreate(cfg) {
+  const W = (window.__diriWatches = window.__diriWatches || {});
+  const BUILTIN = [
+    "is typing", "are typing", "typing...", "typing\u2026", "\u2022\u2022\u2022",
+    "sending...", "sending\u2026", "arriving in", "min away", "mins away", "minutes away", "just now",
+  ];
+  const RECEIPT = new Set(["sending", "delivered", "seen", "read", "sent", "typing", "online", "active now", "5g", "lte", "wi-fi"]);
+  const CUSTOM = (cfg.ignore || []).map((s) => String(s || "").trim().toLowerCase()).filter(Boolean);
+  const useChat = !!cfg.chat_noise;
+  const norm = (s) => String(s || "").replace(/\s+/g, " ").trim();
+  const isDots = (s) => /^[\s.\u2022\u00b7\u2026\u25cf\u25cb]+$/.test(s);
+  const isClock = (l) => /^\d{1,2}:\d{2}(?::\d{2})?(?:\s*[ap]m)?$/i.test(l);
+  const isRel = (l) =>
+    l === "just now" || l === "now" || l === "today" || l === "yesterday" ||
+    /^\d{1,4}\s*(s|sec|secs|second|seconds|m|min|mins|minute|minutes|h|hr|hrs|hour|hours|d|day|days)(\s+ago)?$/i.test(l);
+
+  const isNoise = (raw) => {
+    const t = norm(raw);
+    if (!t || isDots(t)) return true;
+    const l = t.toLowerCase();
+    for (const p of CUSTOM) { if (l.includes(p)) return true; }
+    if (!useChat) return false;
+    for (const p of BUILTIN) { if (l.includes(p)) return true; }
+    if (RECEIPT.has(l)) return true;
+    for (const r of RECEIPT) {
+      if (l.startsWith(r + " ")) {
+        const tail = l.slice(r.length + 1).trim();
+        if (isClock(tail) || isRel(tail)) return true;
+      }
+    }
+    return isClock(l) || isRel(l);
+  };
+
+  const resolveRoots = () => {
+    let doc = document;
+    if (cfg.iframe_selector) {
+      const sels = String(cfg.iframe_selector).split(",").map((s) => s.trim()).filter(Boolean);
+      for (const s of sels) {
+        try {
+          const fr = document.querySelector(s);
+          if (fr && fr.contentDocument) { doc = fr.contentDocument; break; }
+        } catch {}
+      }
+    }
+    if (cfg.selector) {
+      const sels = String(cfg.selector).split(",").map((s) => s.trim()).filter(Boolean);
+      for (const s of sels) {
+        try {
+          const el = doc.querySelector(s);
+          if (el) return { doc, root: el };
+        } catch {}
+      }
+    }
+    return { doc, root: doc.body || doc.documentElement };
+  };
+
+  const isVisible = (el) => {
+    if (!el || el.nodeType !== 1) return true;
+    if (el.hidden || el.getAttribute("aria-hidden") === "true") return false;
+    const tag = el.tagName;
+    if (tag === "SCRIPT" || tag === "STYLE" || tag === "NOSCRIPT" || tag === "TEMPLATE") return false;
+    try {
+      const cs = (el.ownerDocument.defaultView || window).getComputedStyle(el);
+      if (cs && (cs.display === "none" || cs.visibility === "hidden" || cs.opacity === "0")) return false;
+    } catch {}
+    return true;
+  };
+
+  const inRoi = (el) => {
+    if (!cfg.roi || cfg.roi.length !== 4) return true;
+    try {
+      const vw = Math.max(1, window.innerWidth || document.documentElement.clientWidth || 1280);
+      const vh = Math.max(1, window.innerHeight || document.documentElement.clientHeight || 800);
+      const r = el.getBoundingClientRect();
+      if (r.width === 0 && r.height === 0) return false;
+      const cx = (r.left + r.width * 0.5) / vw;
+      const cy = (r.top + r.height * 0.5) / vh;
+      return cx >= cfg.roi[0] && cx <= cfg.roi[0] + cfg.roi[2] && cy >= cfg.roi[1] && cy <= cfg.roi[1] + cfg.roi[3];
+    } catch { return true; }
+  };
+
+  const extractLines = (root) => {
+    const raw = [];
+    const senderMap = {};
+    if (!root) return { lines: [], noise: 0, senderMap };
+    if (cfg.roi && cfg.roi.length === 4) {
+      const walker = (root.ownerDocument || document).createTreeWalker(root, NodeFilter.SHOW_TEXT);
+      let n;
+      while ((n = walker.nextNode())) {
+        const p = n.parentElement;
+        if (!p || !isVisible(p) || !inRoi(p)) continue;
+        const t = norm(n.nodeValue);
+        if (t) raw.push(t);
+      }
+    } else {
+      const txt = typeof root.innerText === "string" ? root.innerText : (root.textContent || "");
+      for (const line of txt.split(/\r?\n/)) {
+        const t = norm(line);
+        if (t) raw.push(t);
+      }
+    }
+    try {
+      const items = root.querySelectorAll("[data-sender], [data-author], .message, .msg, [role='listitem']");
+      for (const it of items) {
+        const snd = it.getAttribute("data-sender") || it.getAttribute("data-author") || (it.querySelector(".sender, .author, [data-qa='message_sender']")?.textContent || "");
+        const st = norm(snd);
+        if (st) {
+          const body = norm(it.innerText || it.textContent || "");
+          for (const bl of body.split(/\r?\n/)) {
+            const nb = norm(bl);
+            if (nb && nb !== st) senderMap[nb] = st;
+          }
+        }
+      }
+    } catch {}
+    const lines = [];
+    let noise = 0;
+    for (const r of raw) {
+      if (isNoise(r)) { noise++; continue; }
+      lines.push(r);
+    }
+    return { lines, noise, senderMap };
+  };
+
+  const readBadge = (doc) => {
+    const parts = [];
+    const tm = String(document.title || "").match(/^\((\d+)\)/);
+    if (tm) parts.push("title:" + tm[1]);
+    try {
+      const els = (doc || document).querySelectorAll('[aria-label*="unread" i], [data-qa*="unread" i], .unread-badge, .unread-count');
+      for (const el of els) {
+        if (!isVisible(el)) continue;
+        const t = norm(el.getAttribute("aria-label") || el.textContent || "");
+        if (t) parts.push(t);
+      }
+    } catch {}
+    return parts.join(" | ");
+  };
+
+  const diffAdded = (base, cur) => {
+    const used = new Array(base.length).fill(false);
+    const added = [];
+    for (const line of cur) {
+      let ok = false;
+      for (let i = 0; i < base.length; i++) {
+        if (!used[i] && base[i] === line) { used[i] = true; ok = true; break; }
+      }
+      if (!ok) added.push(line);
+    }
+    return added;
+  };
+
+  const prev = W[cfg.watch_id];
+  if (prev) {
+    try { prev.mo && prev.mo.disconnect(); } catch {}
+    try { prev.headMo && prev.headMo.disconnect(); } catch {}
+    if (prev.timer) clearTimeout(prev.timer);
+  }
+
+  const { doc, root } = resolveRoots();
+  const init = extractLines(root);
+  const initBadge = readBadge(doc);
+  const st = {
+    cfg, doc, root,
+    baseline: init.lines,
+    baseBadge: initBadge,
+    pending: false,
+    pendingSince: 0,
+    noiseIgnored: 0,
+    lastNoiseSeen: init.noise,
+    queue: [],
+    timer: null,
+    mo: null,
+    headMo: null,
+    checkAndSchedule: null,
+    flushIfSettled: null,
+  };
+
+  const commitEvent = (added, badgeNow, senderMap) => {
+    const mt = norm(cfg.match_text).toLowerCase();
+    if (mt) {
+      const hit = added.some((l) => l.toLowerCase().includes(mt)) || (cfg.trigger === "unread_badge" && badgeNow.toLowerCase().includes(mt));
+      if (!hit) return;
+    }
+    let sender = "";
+    for (const l of added) {
+      if (senderMap && senderMap[l]) { sender = senderMap[l]; break; }
+      const ci = l.indexOf(": ");
+      if (ci > 0 && ci <= 28 && !l.slice(0, ci).includes("http")) { sender = l.slice(0, ci).trim(); break; }
+    }
+    const text = cfg.trigger === "unread_badge" && added.length === 0 ? badgeNow : added.join("\n");
+    const ev = {
+      added_lines: cfg.trigger === "unread_badge" && added.length === 0 ? [badgeNow] : added,
+      new_text: text,
+      sender,
+      title: document.title || "",
+      url: location.href || "",
+      timestamp_ms: Date.now(),
+      noise_ignored: st.noiseIgnored,
+    };
+    if (st.queue.length >= 64) st.queue.shift();
+    st.queue.push(ev);
+  };
+
+  const evaluateNow = () => {
+    if (!st.root || !st.root.isConnected) {
+      const r = resolveRoots();
+      st.doc = r.doc; st.root = r.root;
+    }
+    const cur = extractLines(st.root);
+    if (cur.noise > st.lastNoiseSeen) {
+      st.noiseIgnored += (cur.noise - st.lastNoiseSeen);
+    }
+    st.lastNoiseSeen = cur.noise;
+    const badge = readBadge(st.doc);
+    if (cfg.trigger === "unread_badge") {
+      if (badge !== st.baseBadge && badge.length > 0) {
+        return { changed: true, added: [badge], clean: cur.lines, badge, senderMap: cur.senderMap, noiseOnly: false };
+      }
+      return { changed: false, added: [], clean: cur.lines, badge, senderMap: cur.senderMap, noiseOnly: false };
+    }
+    const added = diffAdded(st.baseline, cur.lines);
+    let changed = added.length > 0;
+    let outAdded = added;
+    if (!changed && (cfg.trigger === "text_changed" || cfg.trigger === "state_changed")) {
+      if (cur.lines.join("\n") !== st.baseline.join("\n")) {
+        changed = true;
+        outAdded = cur.lines.length > 0 ? cur.lines : ["(cleared)"];
+      }
+    }
+    const noiseOnly = !changed && cur.noise > 0;
+    return { changed, added: outAdded, clean: cur.lines, badge, senderMap: cur.senderMap, noiseOnly };
+  };
+
+  st.flushIfSettled = (forceCheck) => {
+    const now = Date.now();
+    if (st.pending) {
+      if (now - st.pendingSince < Math.max(0, Number(cfg.settle_ms) || 0)) return;
+      if (st.timer) { clearTimeout(st.timer); st.timer = null; }
+      st.pending = false;
+      const ev = evaluateNow();
+      if (ev.changed) {
+        st.baseline = ev.clean;
+        st.baseBadge = ev.badge;
+        commitEvent(ev.added, ev.badge, ev.senderMap);
+      } else {
+        st.noiseIgnored++;
+      }
+      return;
+    }
+    if (forceCheck) {
+      const ev = evaluateNow();
+      if (ev.changed) {
+        const settle = Math.max(0, Number(cfg.settle_ms) || 0);
+        if (settle === 0) {
+          st.baseline = ev.clean;
+          st.baseBadge = ev.badge;
+          commitEvent(ev.added, ev.badge, ev.senderMap);
+        } else {
+          st.pending = true;
+          st.pendingSince = now;
+          st.timer = setTimeout(() => st.flushIfSettled(false), settle);
+        }
+      }
+    }
+  };
+
+  st.checkAndSchedule = () => {
+    const ev = evaluateNow();
+    if (!ev.changed) {
+      if (ev.noiseOnly) st.noiseIgnored++;
+      if (st.pending) {
+        if (st.timer) { clearTimeout(st.timer); st.timer = null; }
+        st.pending = false;
+        st.noiseIgnored++;
+      }
+      return;
+    }
+    const settle = Math.max(0, Number(cfg.settle_ms) || 0);
+    if (settle === 0) {
+      st.baseline = ev.clean;
+      st.baseBadge = ev.badge;
+      commitEvent(ev.added, ev.badge, ev.senderMap);
+      return;
+    }
+    st.pending = true;
+    st.pendingSince = Date.now();
+    if (st.timer) clearTimeout(st.timer);
+    st.timer = setTimeout(() => st.flushIfSettled(false), settle);
+  };
+
+  try {
+    st.mo = new MutationObserver(() => st.checkAndSchedule());
+    if (st.root) {
+      st.mo.observe(st.root, { subtree: true, childList: true, characterData: true, attributes: cfg.trigger === "unread_badge" });
+    }
+    if (cfg.trigger === "unread_badge" && document.head) {
+      st.headMo = new MutationObserver(() => st.checkAndSchedule());
+      st.headMo.observe(document.head, { subtree: true, childList: true, characterData: true });
+    }
+  } catch {}
+
+  W[cfg.watch_id] = st;
+  return JSON.stringify({
+    ok: true,
+    title: document.title || "",
+    url: location.href || "",
+    baseline_lines: st.baseline,
+    badge: st.baseBadge,
+    matched_selector: !!(cfg.selector && st.root && st.root !== document.body && st.root !== document.documentElement),
+  });
+}
+
+function pageWatchPoll(watchId) {
+  const W = window.__diriWatches || {};
+  const st = W[watchId];
+  if (!st) return JSON.stringify({ ok: false, alive: false, events: [], noise_ignored: 0 });
+  st.flushIfSettled(true);
+  const events = st.queue.splice(0, st.queue.length);
+  return JSON.stringify({
+    ok: true,
+    alive: true,
+    title: document.title || "",
+    url: location.href || "",
+    events,
+    noise_ignored: st.noiseIgnored,
+    pending: !!st.pending,
+  });
+}
+
+function pageWatchRemove(watchId) {
+  const W = window.__diriWatches || {};
+  const st = W[watchId];
+  if (!st) return JSON.stringify({ ok: true });
+  try { st.mo && st.mo.disconnect(); } catch {}
+  try { st.headMo && st.headMo.disconnect(); } catch {}
+  if (st.timer) clearTimeout(st.timer);
+  delete W[watchId];
+  return JSON.stringify({ ok: true });
+}

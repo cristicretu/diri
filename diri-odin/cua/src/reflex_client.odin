@@ -1448,3 +1448,73 @@ reflex_sidecar_canvas_inspect :: proc(
 		return reflex_parse_canvas_inspect_resp(resp)
 	}
 }
+
+// ── Reactive ROI Watch IPC Seam (`reflex.watch_roi`) ─────────────────────────
+// Zero-idle-token Metal GPU ROI hash + localized ROI-cropped Vision OCR for `cua_watch`
+// on mirrored iPhone (`mirror:`) and sparse-AX/Electron desktop windows (`win:`).
+
+Reflex_Watch_Roi_Result :: struct {
+	changed:    bool,
+	hash:       u64,
+	elapsed_ms: f32,
+	nodes:      []Ui_Node,
+	has_nodes:  bool,
+	ok:         bool,
+}
+
+reflex_parse_watch_roi_resp :: proc(
+	resp: string,
+	allocator := context.temp_allocator,
+) -> Reflex_Watch_Roi_Result {
+	res, pok := reflex_parse_result_obj(resp)
+	if !pok || !jbool(res, "ok", false) do return {}
+
+	out := Reflex_Watch_Roi_Result{
+		changed    = jbool(res, "changed", false),
+		elapsed_ms = jf32(res, "elapsed_ms", 0),
+		ok         = true,
+	}
+	if hv, has_h := res["hash"]; has_h {
+		#partial switch h in hv {
+		case json.Integer: out.hash = u64(h)
+		case json.Float:   out.hash = u64(h)
+		case json.String:
+			if parsed, ok_p := strconv.parse_u64(strings.trim_space(h)); ok_p {
+				out.hash = parsed
+			}
+		}
+	}
+	if nodes, nok := reflex_parse_ocr_nodes_arr(res, allocator); nok {
+		out.nodes = nodes
+		out.has_nodes = true
+	}
+	return out
+}
+
+reflex_sidecar_watch_roi :: proc(
+	window_id: u32,
+	pid: i32,
+	rx, ry, rw, rh: f32,
+	prev_hash: u64 = 0,
+	ocr_on_change := true,
+	allocator := context.temp_allocator,
+) -> Reflex_Watch_Roi_Result {
+	when !(ODIN_OS == .Darwin && ODIN_ARCH == .arm64) {
+		return {}
+	} else {
+		if window_id == 0 do return {}
+		if !reflex_sidecar_daemon_listening() do return {}
+		if !reflex_sidecar_session_open(window_id, pid) do return {}
+
+		params := fmt.tprintf(
+			`{{"window_id":%d,"pid":%d,"roi":[%.4f,%.4f,%.4f,%.4f],"prev_hash":%d,"ocr_on_change":%s}}`,
+			window_id, pid, rx, ry, rw, rh, prev_hash, ocr_on_change ? "true" : "false",
+		)
+		resp, rok := reflex_sidecar_rpc_call("reflex.watch_roi", params, context.temp_allocator)
+		if !rok {
+			reflex_wid_untrack(window_id)
+			return {}
+		}
+		return reflex_parse_watch_roi_resp(resp, allocator)
+	}
+}

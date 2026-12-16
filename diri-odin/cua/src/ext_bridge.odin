@@ -1338,3 +1338,63 @@ ab_normalize_url :: proc(url: string) -> string {
 	local := strings.has_prefix(u, "localhost") || strings.has_prefix(u, "127.") || strings.has_prefix(u, "0.0.0.0") || strings.has_prefix(u, "[::1]")
 	return fmt.tprintf("%s://%s", local ? "http" : "https", u)
 }
+
+// ── Background-Tab-Safe Reactive UI Watch (Helium/Chrome Extension Bridge) ───
+
+ext_watch_create :: proc(surface: string, cfg_json: string, allocator := context.temp_allocator) -> (res_json: string, err: string) {
+	c, tab, cerr := ext_conn_for_surface(surface)
+	if c == nil do return "", strings.clone(cerr, allocator)
+	extra := fmt.tprintf(`"tab":%s,"watch":%s`, tab, cfg_json)
+	r := ext_with_approval(c, "watch_create", tab, extra, 8000)
+	if !r.ok {
+		return "", strings.clone(len(r.error) > 0 ? r.error : "extension watch_create failed", allocator)
+	}
+	if payload := ext_obj_str(r.obj, "payload"); len(payload) > 0 {
+		return strings.clone(payload, allocator), ""
+	}
+	if raw, merr := json.marshal(r.obj, allocator = allocator); merr == nil {
+		return string(raw), ""
+	}
+	return "", strings.clone("empty watch_create response from extension", allocator)
+}
+
+ext_watch_poll :: proc(surface: string, watch_id: string, allocator := context.temp_allocator) -> (res_json: string, err: string) {
+	c, tab, cerr := ext_conn_for_surface(surface)
+	if c == nil do return "", strings.clone(cerr, allocator)
+	sb := strings.builder_make(0, 128, context.temp_allocator)
+	fmt.sbprintf(&sb, `"tab":%s,"watch_id":`, tab)
+	write_json_string(&sb, watch_id)
+	r := ext_call_conn(c, "watch_poll", strings.to_string(sb), 5000)
+	if !r.ok {
+		return "", strings.clone(len(r.error) > 0 ? r.error : "extension watch_poll failed", allocator)
+	}
+	if payload := ext_obj_str(r.obj, "payload"); len(payload) > 0 {
+		return strings.clone(payload, allocator), ""
+	}
+	if raw, merr := json.marshal(r.obj, allocator = allocator); merr == nil {
+		return string(raw), ""
+	}
+	return "", strings.clone("empty watch_poll response from extension", allocator)
+}
+
+ext_watch_remove :: proc(surface: string, watch_id: string) -> bool {
+	c, tab, _ := ext_conn_for_surface(surface)
+	if c == nil do return false
+	sb := strings.builder_make(0, 128, context.temp_allocator)
+	fmt.sbprintf(&sb, `"tab":%s,"watch_id":`, tab)
+	write_json_string(&sb, watch_id)
+	r := ext_call_conn(c, "watch_remove", strings.to_string(sb), 3000)
+	return r.ok
+}
+
+ext_watch_resolve_spatial_roi :: proc(surface: string, spatial: Spatial_Anchor) -> (Rect, bool) {
+	c, tab, err := ext_conn_for_surface(surface)
+	if c == nil || len(err) > 0 do return {}, false
+	if g, gok := ext_capture_scene_graph(c, surface, tab, context.temp_allocator); gok {
+		matches := scene_graph_query_all(&g, Scene_Query{spatial = spatial}, 1, context.temp_allocator)
+		if len(matches) > 0 && matches[0].node.bounds.w > 0.01 && matches[0].node.bounds.h > 0.01 {
+			return matches[0].node.bounds, true
+		}
+	}
+	return {}, false
+}
