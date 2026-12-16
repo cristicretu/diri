@@ -2885,7 +2885,10 @@ daemon_run :: proc(sock_path, state_path: string) -> int {
 	wtc_daemon_boot(&d, is_owner_daemon) // worktree_cleanup_daemon.odin
 	defer wtc_daemon_shutdown()
 
-	csock := strings.clone_to_cstring(sock_path, context.temp_allocator)
+	// Owned cstring: the main loop calls free_all(context.temp_allocator) every tick, and csock is
+	// passed to diri_unlink_file after the loop exits.
+	csock := strings.clone_to_cstring(sock_path)
+	defer delete(csock)
 	lfd := d.listen_fd >= 0 ? d.listen_fd : diri_uds_listen(csock) // a handoff keeps the bound socket
 	if lfd == -2 {
 		// Another daemon is already serving this socket!
