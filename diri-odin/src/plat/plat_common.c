@@ -1026,6 +1026,7 @@ void diri_os_set_anim_fps(int32_t fps) { g_anim_fps = fps < 1 ? 1 : fps; }
 int32_t diri_os_anim_fps(void) { return g_anim_fps; }
 bool diri_os_window_is_key(void) { return g_key; }
 bool diri_os_app_is_active(void) { return g_key; }
+double diri_os_user_idle_seconds(void) { return 0; } /* not read here: away means Diri is not the active app */
 bool diri_os_window_is_shown(void) { return g_shown; }
 bool diri_os_scroller_overlay(void) { return true; }
 void diri_os_set_cursor(int32_t kind) {
