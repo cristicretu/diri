@@ -33,7 +33,7 @@ While an agent holds a window, a light runs along that window's edge in the agen
 ## MCP tools (9 total)
 
 - `cua_open` — Open a URL (in a background browser tab) or macOS app (without activating).
-- `cua_act` — Batch actions (`click`, `double_click`, `right_click`, `hover`, `drag`, `fill`, `clear`, `select`, `type`, `key`, `scroll`, `scroll_to`, `menu`, `wait`, `wait_for`, `navigate`, `focus`). Supports `@ref`, semantic `{role, name, nth}`, or normalized `x, y`.
+- `cua_act` — Batch actions (`click`, `double_click`, `right_click`, `hover`, `drag`, `fill`, `clear`, `select`, `type`, `key`, `scroll`, `scroll_to`, `menu`, `wait`, `wait_for`, `navigate`, `focus`). Supports `@ref`, semantic `{role, name, nth}`, or `x, y` (normalized, or page pixels in a browser tab; `coord_space: "screenshot"` takes pixels of the last screenshot).
 - `cua_observe` — Read a surface as `diff`, `tree`, `vision` (hybrid AX + OCR), or `screenshot` (optional `annotate: true` for Set-of-Marks `@ref` boxes, `interactive_only: true`, `find` filter).
 - `cua_find` — Filter matching elements on a surface without dumping the full tree.
 - `cua_close` — Close an agent-owned browser tab or app window cleanly.

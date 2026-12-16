@@ -384,7 +384,7 @@ def main():
         text, err, _ = m.tool("cua_act", surface=form, actions=[{"op": "fill", "ref": name_ref, "text": "Ada"}, {"op": "click", "ref": add_ref}, {"op": "click", "ref": add_ref}, {"op": "fill", "ref": notes_ref, "text": "buy milk"}])
         check("act: fill, click, click, rich text in a background tab", not err and "Hello, Ada" in text and "Count: 2" in text and "Notes: buy milk" in text, text)
         check("background: still the person's tab after acting", active() == before_active)
-        text, err, _ = m.tool("cua_act", surface=form, actions=[{"op": "click", "ref": real_ref}])
+        text, err, _ = m.tool("cua_act", surface=form, actions=[{"op": "click", "ref": real_ref, "trusted": False}])
         check("act: scripted click is untrusted (page ignores it)", not err and "Trusted clicks: 1" not in text, text)
         text, err, _ = m.tool("cua_act", surface=form, actions=[{"op": "click", "ref": real_ref, "trusted": True}])
         check("act: trusted step goes through the debugger", "Trusted clicks: 1" in text, text)

@@ -1523,6 +1523,7 @@ skills_observe_tool_call :: proc(ctx: ^Mcp_Context, tool_name: string, args: jso
 
 		// Refresh rows from session snapshot BEFORE recording, in case the caller didn't call observe in between.
 		surface := mcp_resolve_surface_arg(ctx, args)
+		arr, _ = shot_steps_to_page(surface, arr) // a replay has no screenshot to measure against
 		if len(l.rows) == 0 {
 			if s := session_find_by_surface(ctx.sm, surface); s != nil {
 				if snap := session_curr_snapshot(s); snap != nil && len(snap.nodes) > 0 {

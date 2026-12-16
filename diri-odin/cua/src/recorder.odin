@@ -488,7 +488,7 @@ recorder_capture_frame :: proc(ctx: ^Mcp_Context) {
 		img_b64 := ""
 		err := ""
 		if ext_is_surface(surface) {
-			_, img_b64, err = ext_observe(surface, "screenshot", "", 0, context.temp_allocator)
+			_, img_b64, err = ext_observe(surface, "screenshot", "", 0, context.temp_allocator, passive = true)
 		} else {
 			_, img_b64, err = ab_observe(surface, "screenshot", "", 0, context.temp_allocator)
 		}

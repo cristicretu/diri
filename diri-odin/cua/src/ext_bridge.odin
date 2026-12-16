@@ -594,7 +594,8 @@ ext_tab_info :: proc(c: ^Ext_Conn, tab: string) -> (title, url: string) {
 	return "this tab", ""
 }
 
-ext_observe :: proc(surface: string, mode: string, find: string, max_chars: int, allocator := context.allocator, annotate := false, offset := 0) -> (text: string, image_b64: string, err: string) {
+// `passive` is the live view and the recorder: a picture nobody asked for never changes the page.
+ext_observe :: proc(surface: string, mode: string, find: string, max_chars: int, allocator := context.allocator, annotate := false, offset := 0, passive := false) -> (text: string, image_b64: string, err: string) {
 	c, tab, cerr := ext_conn_for_surface(surface)
 	if c == nil do return "", "", strings.clone(cerr, allocator)
 	pinfo := ext_conn_profile_info(c, context.temp_allocator)
@@ -609,15 +610,12 @@ ext_observe :: proc(surface: string, mode: string, find: string, max_chars: int,
 	}
 	if mode == "screenshot" || mode == "vision" {
 		extra := annotate ? `"annotate":true` : ""
+		if passive do extra = len(extra) > 0 ? `"annotate":true,"passive":true` : `"passive":true`
 		r := ext_with_approval(c, "screenshot", tab, extra)
 		if !r.ok do return "", "", strings.clone(r.error, allocator)
-		note := annotate ? " annotated" : ""
-		hdr := ""
-		if len(pinfo) > 0 {
-			hdr = fmt.aprintf("[%s] screenshot %dx%d jpeg%s | profile: %s", surface, ext_obj_int(r.obj, "w"), ext_obj_int(r.obj, "h"), note, pinfo, allocator = allocator)
-		} else {
-			hdr = fmt.aprintf("[%s] screenshot %dx%d jpeg%s", surface, ext_obj_int(r.obj, "w"), ext_obj_int(r.obj, "h"), note, allocator = allocator)
-		}
+		t := ext_ab_tab(surface, tab, c)
+		t.shot = {ext_obj_int(r.obj, "w"), ext_obj_int(r.obj, "h"), ext_obj_int(r.obj, "css_w"), ext_obj_int(r.obj, "css_h")}
+		hdr := shot_header(surface, t.shot, annotate, pinfo, allocator)
 		return hdr, strings.clone(ext_obj_str(r.obj, "data"), allocator), ""
 	}
 	r := ext_with_approval(c, "snapshot", tab, "")
@@ -938,6 +936,9 @@ ext_observe_ref :: proc(surface: string, ref: string, max_chars: int, allocator 
 	return strings.to_string(sb), ""
 }
 
+// Lines a click adds to the result when the page ignored it (background.js, followClick).
+STEP_NOTE_PREFIX :: "note: "
+
 // `actions_json` is the tool call's actions array, passed through as written (with clipboard attached for Cmd+V).
 ext_act :: proc(surface: string, actions_json: string, find: string, max_chars: int, allocator := context.allocator, fast_batch := false) -> (text: string, err: string) {
 	c, tab, cerr := ext_conn_for_surface(surface)
@@ -969,6 +970,11 @@ ext_act :: proc(surface: string, actions_json: string, find: string, max_chars: 
 	strings.builder_init(&sb, allocator)
 	fmt.sbprintf(&sb, "%d/%d steps in %d ms\n", ext_obj_int(r.obj, "executed"), steps, ext_obj_int(r.obj, "ms"))
 	if e := ext_obj_str(r.obj, "error"); len(e) > 0 do fmt.sbprintf(&sb, "stopped: %s\n", e)
+	if nv, ok_n := r.obj["notes"].(json.Array); ok_n {
+		for item in nv {
+			if n, ok_s := item.(json.String); ok_s do fmt.sbprintf(&sb, "%s%s\n", STEP_NOTE_PREFIX, n)
+		}
+	}
 	if dv, has_d := r.obj["dialog"]; has_d {
 		if dobj, ok_d := dv.(json.Object); ok_d {
 			fmt.sbprintf(&sb, "dialog (%s): %q\n", ext_obj_str(dobj, "type"), ext_obj_str(dobj, "message"))
