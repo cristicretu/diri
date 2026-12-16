@@ -31,7 +31,8 @@ package diri
 // "send a message to continue" (the provider session id is journaled, so the CLI resumes).
 //
 // Nothing is removed from the journal. Closing a session writes `x` and keeps it searchable in
-// history (⌘⇧H), which reads threads.jsonl and can reopen any of them.
+// history (⌘⇧H), which reads threads.jsonl and can reopen any of them. A follow-up taken back out
+// of the queue before it ran writes `d`, and replay leaves it out.
 
 import "base:runtime"
 import "core:encoding/json"
@@ -480,6 +481,17 @@ journal_daemon_queued :: proc(d: ^Daemon, th: ^Store_Thread, q: ^Queued_Message)
 	_ = journal_append(j.threads_fd, line, .Fsync, &j.stats)
 }
 
+// A queued follow-up taken back before it ran: removed, cleared, or edited (the new text is queued
+// under a new id). Replay leaves it out; a Diri without this record kind skips the line.
+journal_daemon_unqueued :: proc(d: ^Daemon, tid: string, q: ^Queued_Message) {
+	j := &d.journal
+	if !j.ready || len(q.jid) == 0 do return
+	sb: strings.Builder
+	strings.builder_init(&sb, context.temp_allocator)
+	jw_kv(&sb, "j", q.jid, true)
+	_ = journal_append(j.threads_fd, journal_simple_line("d", tid, strings.to_string(sb)), .Fsync, &j.stats)
+}
+
 journal_jid_ok :: proc(jid: string) -> bool {
 	if len(jid) < 3 || len(jid) > 64 do return false
 	for b in transmute([]u8)jid {
@@ -864,6 +876,14 @@ jr_apply_record :: proc(jr: ^Journal_Replay, obj: json.Object) {
 				for k in kv do if len(m.metas) < len(m.steps) do append(&m.metas, step_meta_parse(json_val_str(k)))
 			}
 		}
+	case "d":
+		jid := json_obj_str(obj, "j", "")
+		m, ok := jr.by_jid[jid]
+		if !ok || !m.from_user do return
+		if _, ran := jr.by_jid[fmt.tprintf("%s.a", jid)]; ran do return // it went after all: keep it
+		if t, has := jr.owner[jid]; has do jr_remove_msg(t, m)
+		delete_key(&jr.by_jid, jid)
+		delete_key(&jr.owner, jid)
 	case "e":
 		if m, ok := jr.by_jid[json_obj_str(obj, "j", "")]; ok {
 			m.ended = true

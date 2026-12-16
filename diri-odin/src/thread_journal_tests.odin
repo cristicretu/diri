@@ -728,3 +728,50 @@ test_journal_relay_turn_replays_as_reply :: proc(t: ^testing.T) {
 	}
 	testing.expect(t, jt_history_has(dir, "t-p", "check the tests"), "history keeps the person's prompt")
 }
+
+// A follow-up taken back out of the queue (removed, cleared, or edited, which removes it and queues
+// the new text under a new id) never ran and never comes back after a restart. One still waiting
+// stays in the queue, not in the chat.
+@(test)
+test_journal_unqueued_followups_stay_gone :: proc(t: ^testing.T) {
+	defer free_all(context.temp_allocator)
+	dir := jt_dir("unqueue")
+	defer os.remove_all(dir)
+	jdir := fmt.tprintf("%s/journal", dir)
+
+	d: Daemon
+	jt_daemon(&d, dir, false)
+	journal_daemon_boot(&d, jdir)
+	th := Store_Thread{id = strings.clone("t-q"), title = strings.clone("Queue"), model_id = strings.clone("claude-opus-5-5"), group_idx = -1}
+	append(&th.messages, Store_Message{from_user = true, text = strings.clone("start"), jid = strings.clone("m-1")})
+	append(&th.messages, Store_Message{text = strings.clone("on it"), jid = strings.clone("m-1.a"), worked_secs = 3})
+	append(&d.state.threads, th)
+	_ = journal_append(d.journal.threads_fd, journal_user_line({tid = "t-q", jid = "m-1", text = "start", model = "claude-opus-5-5", group_idx = -1, turn = true, ts = 10}))
+	queue :: proc(d: ^Daemon, jid, text: string, before := "") -> string {
+		d.journal.pending_jid = strings.clone(jid) // what daemon_handle_send takes from the app
+		return daemon_enqueue_message(d, 0, model_spec_by_id("claude-opus-5-5"), text, "", nil, before = before)
+	}
+	q_removed := queue(&d, "m-2", "removed one")
+	q_draft := queue(&d, "m-3", "first draft")
+	_ = queue(&d, "m-4", "cleared one")
+	daemon_handle_client_line(&d, -1, fmt.tprintf(`{{"op":"remove_queued","thread_id":"t-q","queue_id":"%s"}}`, q_removed))
+	daemon_handle_client_line(&d, -1, fmt.tprintf(`{{"op":"remove_queued","thread_id":"t-q","queue_id":"%s"}}`, q_draft)) // Edit
+	daemon_handle_client_line(&d, -1, `{"op":"clear_queued","thread_id":"t-q"}`)
+	_ = queue(&d, "m-5", "edited text")
+	testing.expect_value(t, len(d.state.threads[0].queued), 1)
+	jt_crash(&d) // or an update restart: state.json is current either way
+
+	n: Daemon
+	jt_daemon(&n, dir)
+	journal_daemon_boot(&n, jdir)
+	defer jt_crash(&n)
+	nth := jt_thread(&n, "t-q")
+	testing.expect(t, nth != nil)
+	if nth == nil do return
+	testing.expect_value(t, len(nth.messages), 2)
+	for &m in nth.messages do testing.expectf(t, m.jid == "m-1" || m.jid == "m-1.a", "came back as sent: %s", m.jid)
+	testing.expect_value(t, len(nth.queued), 1)
+	if len(nth.queued) == 1 do testing.expect_value(t, nth.queued[0].jid, "m-5")
+	testing.expect(t, len(nth.last_error) == 0, "nothing looks interrupted")
+	testing.expect(t, jt_history_has(jdir, "t-q", "start"), "history keeps the chat")
+}

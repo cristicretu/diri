@@ -1132,7 +1132,10 @@ daemon_handle_client_line :: proc(d: ^Daemon, client_fd: i32, line: string) {
 		if tidx := store_find_thread(&d.state, tid); tidx >= 0 {
 			th := &d.state.threads[tidx]
 			if len(th.queued) > 0 {
-				for &q in th.queued do queued_message_destroy(&q)
+				for &q in th.queued {
+					journal_daemon_unqueued(d, th.id, &q) // thread_journal.odin
+					queued_message_destroy(&q)
+				}
 				clear(&th.queued)
 				th.updated_at = diri_now_unix()
 				daemon_save_state(d)

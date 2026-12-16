@@ -73,6 +73,7 @@ daemon_remove_queued_at :: proc(d: ^Daemon, tidx: int, qidx: int) -> bool {
 	if tidx < 0 || tidx >= len(d.state.threads) do return false
 	th := &d.state.threads[tidx]
 	if qidx < 0 || qidx >= len(th.queued) do return false
+	journal_daemon_unqueued(d, th.id, &th.queued[qidx]) // thread_journal.odin
 	queued_message_destroy(&th.queued[qidx])
 	ordered_remove(&th.queued, qidx)
 	th.updated_at = diri_now_unix()
