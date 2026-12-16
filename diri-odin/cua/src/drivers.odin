@@ -828,6 +828,50 @@ resolve_target_node :: proc(snap: ^Ui_Snapshot, ref: u16, role, name: string, nt
 	return nil, ""
 }
 
+@(private = "file")
+resolve_spatial_target :: proc(
+	snap: ^Ui_Snapshot,
+	info: Surface_Info,
+	role, name: string,
+	nth: int,
+	spatial: Spatial_Anchor,
+	legacy_anchor := "",
+	legacy_relation := "",
+	target_kind := "",
+) -> (node: ^Ui_Node, tx: f32, ty: f32, trect: Rect, label: string, ok: bool, err: string) {
+	q := Scene_Query{
+		role            = role,
+		name            = name,
+		nth             = nth,
+		spatial         = spatial,
+		legacy_anchor   = legacy_anchor,
+		legacy_relation = legacy_relation,
+		target_kind     = target_kind,
+	}
+	g := scene_graph_from_snapshot(snap, context.temp_allocator)
+	m, mok := scene_graph_query(&g, q)
+	if !mok {
+		scene_graph_enrich_from_reflex(&g, info, q, context.temp_allocator)
+		m, mok = scene_graph_query(&g, q)
+	}
+	if !mok {
+		return nil, 0, 0, {}, "", false, fmt.tprintf(
+			"no spatial target matched role=%q name=%q icon=%q (same_row_as=%q right_of=%q left_of=%q below=%q above=%q inside=%q near=%q)",
+			role, name, spatial.icon,
+			spatial.same_row_as, spatial.right_of, spatial.left_of,
+			spatial.below, spatial.above, spatial.inside, spatial.near,
+		)
+	}
+	if snap != nil && m.node.snap_idx >= 0 && m.node.snap_idx < len(snap.nodes) {
+		node = &snap.nodes[m.node.snap_idx]
+	} else if snap != nil && m.node.num_ref > 0 {
+		if sn, snok := snapshot_find_ref(snap, m.node.num_ref); snok {
+			node = sn
+		}
+	}
+	return node, m.node.center_x, m.node.center_y, m.node.bounds, m.node.label, true, ""
+}
+
 registry_exec_action :: proc(
 	reg: ^Surface_Registry,
 	sm: ^Session_Manager,
@@ -851,13 +895,15 @@ registry_exec_action :: proc(
 	switch a in act {
 	case Act_Click:
 		mkind = .Click
-		if len(a.anchor) > 0 && len(a.relation) > 0 && (info.kind == .Desktop_Window || info.kind == .Iphone_Mirror) {
-			if rx, ry, rlbl, rok := reflex_sidecar_graph_query(info.window_id, info.pid, a.anchor, a.relation, a.target_kind, a.name); rok {
-				tx, ty = rx, ry
-				mlabel = len(a.callout) > 0 ? a.callout : (len(rlbl) > 0 ? rlbl : a.anchor)
-			} else {
-				return false, fmt.tprintf("spatial target (%s %q) not found", a.relation, a.anchor)
-			}
+		if a.ref == 0 && (spatial_anchor_active(a.spatial) || (len(a.anchor) > 0 && len(a.relation) > 0)) {
+			n, sx, sy, sbox, slbl, sok, serr := resolve_spatial_target(
+				snap, info, a.role, a.name, a.nth, a.spatial, a.anchor, a.relation, a.target_kind,
+			)
+			if !sok do return false, serr
+			target_node = n
+			tx, ty = sx, sy
+			trect = sbox
+			mlabel = len(a.callout) > 0 ? a.callout : (len(slbl) > 0 ? slbl : (len(a.spatial.icon) > 0 ? a.spatial.icon : a.anchor))
 		} else if len(a.prompt) > 0 && (info.kind == .Desktop_Window || info.kind == .Iphone_Mirror) {
 			grounded := false
 			if info.kind == .Iphone_Mirror {
@@ -942,7 +988,14 @@ registry_exec_action :: proc(
 		}
 	case Act_Fill:
 		mkind = .Fill
-		if a.ref > 0 || len(a.role) > 0 || len(a.name) > 0 {
+		if a.ref == 0 && spatial_anchor_active(a.spatial) {
+			n, sx, sy, sbox, slbl, sok, serr := resolve_spatial_target(snap, info, a.role, a.name, a.nth, a.spatial)
+			if !sok do return false, serr
+			target_node = n
+			tx, ty = sx, sy
+			trect = sbox
+			mlabel = slbl
+		} else if a.ref > 0 || len(a.role) > 0 || len(a.name) > 0 {
 			n, rerr := resolve_target_node(snap, a.ref, a.role, a.name, a.nth)
 			if len(rerr) > 0 {
 				if a.ref == 0 && len(a.name) > 0 && (info.kind == .Desktop_Window || info.kind == .Iphone_Mirror) {
@@ -990,7 +1043,14 @@ registry_exec_action :: proc(
 		}
 	case Act_Hover:
 		mkind = .Move
-		if a.ref > 0 || len(a.role) > 0 || len(a.name) > 0 {
+		if a.ref == 0 && spatial_anchor_active(a.spatial) {
+			n, sx, sy, sbox, slbl, sok, serr := resolve_spatial_target(snap, info, a.role, a.name, 0, a.spatial)
+			if !sok do return false, serr
+			target_node = n
+			tx, ty = sx, sy
+			trect = sbox
+			mlabel = slbl
+		} else if a.ref > 0 || len(a.role) > 0 || len(a.name) > 0 {
 			n, rerr := resolve_target_node(snap, a.ref, a.role, a.name, 0)
 			if len(rerr) > 0 do return false, rerr
 			target_node = n
@@ -1002,7 +1062,14 @@ registry_exec_action :: proc(
 		}
 	case Act_Clear:
 		mkind = .Fill
-		if a.ref > 0 || len(a.role) > 0 || len(a.name) > 0 {
+		if a.ref == 0 && spatial_anchor_active(a.spatial) {
+			n, sx, sy, sbox, slbl, sok, serr := resolve_spatial_target(snap, info, a.role, a.name, 0, a.spatial)
+			if !sok do return false, serr
+			target_node = n
+			tx, ty = sx, sy
+			trect = sbox
+			mlabel = slbl
+		} else if a.ref > 0 || len(a.role) > 0 || len(a.name) > 0 {
 			n, rerr := resolve_target_node(snap, a.ref, a.role, a.name, 0)
 			if len(rerr) > 0 do return false, rerr
 			target_node = n
@@ -1012,7 +1079,14 @@ registry_exec_action :: proc(
 		}
 	case Act_Select:
 		mkind = .Click
-		if a.ref > 0 || len(a.role) > 0 || len(a.name) > 0 {
+		if a.ref == 0 && spatial_anchor_active(a.spatial) {
+			n, sx, sy, sbox, slbl, sok, serr := resolve_spatial_target(snap, info, a.role, a.name, a.nth, a.spatial)
+			if !sok do return false, serr
+			target_node = n
+			tx, ty = sx, sy
+			trect = sbox
+			mlabel = slbl
+		} else if a.ref > 0 || len(a.role) > 0 || len(a.name) > 0 {
 			n, rerr := resolve_target_node(snap, a.ref, a.role, a.name, a.nth)
 			if len(rerr) > 0 do return false, rerr
 			target_node = n
@@ -1214,7 +1288,13 @@ registry_exec_action :: proc(
 		da := a
 		vw := info.viewport_w > 1 ? info.viewport_w : f32(1280)
 		vh := info.viewport_h > 1 ? info.viewport_h : f32(800)
-		if len(da.from_prompt) > 0 && (info.kind == .Desktop_Window || info.kind == .Iphone_Mirror) {
+		src_bounds: Rect
+		if da.from_ref == 0 && spatial_anchor_active(da.spatial) {
+			_, sx, sy, sbox, _, sok, serr := resolve_spatial_target(snap, info, da.from_role, da.from_name, 0, da.spatial)
+			if !sok do return false, serr
+			da.x0, da.y0 = sx, sy
+			src_bounds = sbox
+		} else if len(da.from_prompt) > 0 && (info.kind == .Desktop_Window || info.kind == .Iphone_Mirror) {
 			if rx, ry, rok := reflex_sidecar_locate(info.window_id, info.pid, da.from_prompt); rok {
 				da.x0, da.y0 = rx, ry
 			} else {
@@ -1237,6 +1317,7 @@ registry_exec_action :: proc(
 				}
 				if !resolved_vis do return false, e0
 			} else {
+				src_bounds = n0.bounds
 				cx, cy := rect_center(n0.bounds)
 				ix := min(f32(4.0) / vw, n0.bounds.w * 0.25)
 				iy := min(f32(4.0) / vh, n0.bounds.h * 0.25)
@@ -1249,7 +1330,16 @@ registry_exec_action :: proc(
 				}
 			}
 		}
-		if len(da.to_prompt) > 0 && (info.kind == .Desktop_Window || info.kind == .Iphone_Mirror) {
+		if drag_dest_anchor_active(da.to_spatial) {
+			dg := scene_graph_from_snapshot(snap, context.temp_allocator)
+			land := scene_graph_drag_landing(&dg, da.to_spatial, src_bounds)
+			if !land.ok {
+				return false, fmt.tprintf("relational drag destination anchor not found")
+			}
+			da.x1, da.y1 = land.x, land.y
+			trect = land.anchor_bounds
+			mlabel = len(land.anchor_label) > 0 ? land.anchor_label : land.relation
+		} else if len(da.to_prompt) > 0 && (info.kind == .Desktop_Window || info.kind == .Iphone_Mirror) {
 			if rx, ry, rok := reflex_sidecar_locate(info.window_id, info.pid, da.to_prompt); rok {
 				da.x1, da.y1 = rx, ry
 				mlabel = da.to_prompt
@@ -2619,7 +2709,7 @@ desktop_exec_action :: proc(info: Surface_Info, snap: ^Ui_Snapshot, act: Action,
 				time.sleep(90 * time.Millisecond)
 			}
 		} else {
-			if !phys_keys || target_node != nil || len(a.name) > 0 {
+			if !phys_keys || target_node != nil || len(a.name) > 0 || spatial_anchor_active(a.spatial) {
 				_ = hid_post_mouse_locked(info.pid, info.window_id, tx, ty, false, false, info.is_chromium, nil, 0)
 				if phys_keys do time.sleep(120 * time.Millisecond)
 			}
