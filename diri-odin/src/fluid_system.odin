@@ -1098,6 +1098,8 @@ UI_Icon :: enum i32 {
 	Viewport_Tablet = 95,
 	Rotate_Cw       = 96,
 	Stop_Square     = 97,
+	Layout_Top      = 98, // split drop preview (splits.odin)
+	Layout_Bottom   = 99,
 }
 
 draw_ui_icon :: proc(dl: ^Draw_List, icon: UI_Icon, cx, cy, size_pt: f32, color: Color) {
@@ -1258,12 +1260,7 @@ agent_brand_color :: proc(logo_id: i32, th: ^Theme, muted: bool = false) -> Colo
 	return th.text_secondary
 }
 
-// Official Untitled UI Split Pane icon (LayoutLeft / LayoutRight)
-draw_split_pane_icon :: proc(dl: ^Draw_List, cx, cy: f32, left_side: bool, color: Color) {
-	draw_ui_icon(dl, left_side ? .Layout_Left : .Layout_Right, cx, cy, 20.0, color)
-}
-
-// Subtle dashed outline (for Dia-style Add left/right split drop-zone preview)
+// Subtle dashed outline (the split drop preview)
 draw_dashed_outline :: proc(dl: ^Draw_List, r: Rect, color: Color, dash: f32 = 7.0, gap: f32 = 5.0, thick: f32 = 1.25) {
 	step := dash + gap
 	// Top & bottom edges

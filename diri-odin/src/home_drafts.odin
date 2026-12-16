@@ -48,6 +48,7 @@ Home_Drafts :: struct {
 	rev:  u32, // bumped on any change (layout.json signature)
 	gone:    Home_Draft, // the last one discarded with text in it, for ⌘Z
 	gone_c0: int,        // closed sessions on the undo stack then
+	gone_tick: u32,      // splits.odin, undo_tick_next
 }
 
 // ── Lookup ──────────────────────────────────────────────────────────────────
@@ -364,6 +365,22 @@ home_draft_from_pane :: proc(app: ^App_State, serial: u32, g: int, shown: bool) 
 	app.home_drafts.rev += 1
 }
 
+// ⌘D pane `serial` is going, its split may stay: its words become project `g`'s draft, also when that one is
+// on screen.
+home_draft_take_pane :: proc(app: ^App_State, serial: u32, g: int) {
+	on := hd_on_home(app) && app.new_chat_group == g
+	if on {
+		if _, _, has := thread_draft_words(app, td_key_pane(serial)); !has do return
+		thread_draft_leave(app)
+		home_draft_stash(app)
+		field_clear(&app.composer_field)
+		composer_clear_attachments(app)
+		app.home_drafts.cur1 = 0
+	}
+	home_draft_from_pane(app, serial, g, false)
+	if on do start_new_chat_home(app, g)
+}
+
 // A send, terminal, note or browser is starting from the ⌘T view: the draft becomes that session.
 home_draft_note_start :: proc(app: ^App_State) {
 	if !hd_on_home(app) do return
@@ -390,6 +407,7 @@ home_draft_discard :: proc(app: ^App_State, i: int) {
 	if len(strings.trim_space(hd_text(&app.home_drafts.d[i]))) > 0 || app.home_drafts.d[i].att_count > 0 {
 		app.home_drafts.gone = app.home_drafts.d[i]
 		app.home_drafts.gone_c0 = app.undo_closed_count
+		app.home_drafts.gone_tick = undo_tick_next(app)
 	}
 	home_draft_remove(app, i, undo = true)
 	if !shown do return

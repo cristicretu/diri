@@ -5,20 +5,34 @@ import "core:fmt"
 import "core:strings"
 
 Pending_Split_Req :: struct {
-	pending:           bool,
+	at:                i64, // unix seconds
 	direction:         string, // "left", "right", "bottom"
 	session_id:        string,
 	target_session_id: string,
 }
 
 Pending_Tool_Tab_Req :: struct {
-	pending:           bool,
 	kind:              string, // "browser" | "note"
 	url:               string,
 	note_id:           string,
 	title:             string,
 	split:             string, // "none" | "left" | "right" | "bottom"
 	target_session_id: string,
+}
+
+pending_split_destroy :: proc(r: ^Pending_Split_Req) {
+	delete(r.direction)
+	delete(r.session_id)
+	delete(r.target_session_id)
+}
+
+pending_tool_tab_destroy :: proc(r: ^Pending_Tool_Tab_Req) {
+	delete(r.kind)
+	delete(r.url)
+	delete(r.note_id)
+	delete(r.title)
+	delete(r.split)
+	delete(r.target_session_id)
 }
 
 Daemon_Client :: struct {
@@ -35,8 +49,8 @@ Daemon_Client :: struct {
 	events_version:     u64,
 	roster_version:     u64, // Increments ONLY on state/done/split (NOT on streaming text deltas!)
 	streamed_thread_id: string,
-	pending_split:      Pending_Split_Req,
-	pending_tool_tab:   Pending_Tool_Tab_Req,
+	pending_splits:     [dynamic]Pending_Split_Req, // agents' panes, in the order asked (agent_panes_tick)
+	pending_tool_tabs:  [dynamic]Pending_Tool_Tab_Req,
 	provisional:        [dynamic]Provisional_Send, // new sessions shown before the daemon has them (send_instant.odin)
 	on_screen:          proc(tid: string) -> bool, // whose older messages to fetch first
 	history_busy:       bool, // a page is on its way (state_tail.odin)
@@ -58,6 +72,13 @@ daemon_client_init :: proc(c: ^Daemon_Client, sock_path, state_path, log_path: s
 	store_state_init(&c.state)
 }
 
+daemon_client_panes_destroy :: proc(c: ^Daemon_Client) {
+	for &r in c.pending_splits do pending_split_destroy(&r)
+	for &r in c.pending_tool_tabs do pending_tool_tab_destroy(&r)
+	delete(c.pending_splits)
+	delete(c.pending_tool_tabs)
+}
+
 daemon_client_destroy :: proc(c: ^Daemon_Client) {
 	if c.fd >= 0 do diri_fd_close(c.fd)
 	delete(c.sock_path)
@@ -65,15 +86,7 @@ daemon_client_destroy :: proc(c: ^Daemon_Client) {
 	delete(c.log_path)
 	delete(c.rx_buf)
 	delete(c.streamed_thread_id)
-	delete(c.pending_split.direction)
-	delete(c.pending_split.session_id)
-	delete(c.pending_split.target_session_id)
-	delete(c.pending_tool_tab.kind)
-	delete(c.pending_tool_tab.url)
-	delete(c.pending_tool_tab.note_id)
-	delete(c.pending_tool_tab.title)
-	delete(c.pending_tool_tab.split)
-	delete(c.pending_tool_tab.target_session_id)
+	daemon_client_panes_destroy(c)
 	store_state_destroy(&c.state)
 	delete(c.terms_line)
 	events_client_snapshot_destroy(&c.events)
@@ -420,15 +433,12 @@ daemon_client_apply_line :: proc(c: ^Daemon_Client, line: string) -> bool {
 		sid := json_obj_str(obj, "session_id", "")
 		tsid := json_obj_str(obj, "target_session_id", "")
 		if len(sid) > 0 {
-			delete(c.pending_split.direction)
-			delete(c.pending_split.session_id)
-			delete(c.pending_split.target_session_id)
-			c.pending_split = Pending_Split_Req{
-				pending           = true,
+			append(&c.pending_splits, Pending_Split_Req{
+				at                = diri_now_unix(),
 				direction         = strings.clone(dir),
 				session_id        = strings.clone(sid),
 				target_session_id = strings.clone(tsid),
-			}
+			})
 			c.dirty_version += 1
 			c.roster_version += 1
 			return true
@@ -463,21 +473,14 @@ daemon_client_apply_line :: proc(c: ^Daemon_Client, line: string) -> bool {
 		split := json_obj_str(obj, "split", "right")
 		tsid := json_obj_str(obj, "target_session_id", "")
 		if kind == "browser" || kind == "note" {
-			delete(c.pending_tool_tab.kind)
-			delete(c.pending_tool_tab.url)
-			delete(c.pending_tool_tab.note_id)
-			delete(c.pending_tool_tab.title)
-			delete(c.pending_tool_tab.split)
-			delete(c.pending_tool_tab.target_session_id)
-			c.pending_tool_tab = Pending_Tool_Tab_Req{
-				pending           = true,
+			append(&c.pending_tool_tabs, Pending_Tool_Tab_Req{
 				kind              = strings.clone(kind),
 				url               = strings.clone(url),
 				note_id           = strings.clone(nid),
 				title             = strings.clone(title),
 				split             = strings.clone(split),
 				target_session_id = strings.clone(tsid),
-			}
+			})
 			c.dirty_version += 1
 			c.roster_version += 1
 			return true

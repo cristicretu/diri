@@ -67,6 +67,7 @@ Sidebar_Select_State :: struct {
 	// One undo for the last bulk archive (closes carry a batch id on their undo entries).
 	arch:       [MAX_AGENTS]Sbsel_Id,
 	arch_n:     int,
+	arch_tick:  u32, // splits.odin, undo_tick_next
 	arch_c0:    int,
 	arch_open:  Sbsel_Id,
 	batch:      u32,
@@ -429,6 +430,7 @@ sbsel_bulk_archive :: proc(app: ^App_State, ids: []Sbsel_Id) -> int {
 	if n > 0 {
 		st.arch_n = n
 		st.arch_c0 = app.undo_closed_count
+		st.arch_tick = undo_tick_next(app)
 		st.arch_open = open
 	}
 	return n
@@ -584,35 +586,50 @@ sbsel_open_in_split :: proc(app: ^App_State, ids: []Sbsel_Id) -> bool {
 	return true
 }
 
-// Selection dropped on a half of the workspace: every selected session joins the open one's split on
-// that side, in sidebar order, as a single dragged row would.
-sbsel_drop_in_split :: proc(app: ^App_State, side: Split_Drop_Side) -> bool {
+// Selection dropped on the workspace: every selected session joins the split there, in sidebar order, as a
+// single dragged row would.
+sbsel_drop_in_split :: proc(app: ^App_State, d: Split_Drop) -> bool {
 	st := &app.sbsel
-	if !st.drag_multi || side == .None do return false
-	anchor := app.active_agent
-	if anchor < 0 || anchor >= app.agent_count do return false
-	anchor_id: Sbsel_Id
-	sbsel_id_set(&anchor_id, agent_id(&app.agents[anchor]))
+	if !st.drag_multi || d.side == .None do return false
 	idxs: [MAX_SPLIT_PANES]int
-	n := 0
+	n, left_out := 0, false
 	for k in 0 ..< st.drag_n {
 		idx := sbsel_idx(app, &st.drag[k])
-		if idx < 0 || idx == anchor || app.agents[idx].archived || n >= MAX_SPLIT_PANES - 1 do continue
+		if idx < 0 || (d.draft == 0 && idx == d.anchor) || app.agents[idx].archived do continue
+		if n >= MAX_SPLIT_PANES - 1 {
+			left_out = true
+			break
+		}
 		idxs[n] = idx
 		n += 1
 	}
 	if n == 0 do return false
-	added := 0
+	before := d.side == .Left || d.side == .Above
+	fresh := split_active_index(app) < 0
+	first, prev := -1, -1
 	for k in 0 ..< n {
-		i := side == .Left ? n - 1 - k : k
-		// After the first join the open session is the one just added; keep joining the same split.
-		if added > 0 do app.active_agent = find_agent_idx_by_id(app, sbsel_id_str(&anchor_id))
-		if split_add_session(app, idxs[i], side) do added += 1
+		i := idxs[d.whole && before ? n - 1 - k : k]
+		ok := false
+		if !d.whole && !before && prev >= 0 {
+			ok = split_put(app, i, prev, d.side, focus = false)
+		} else {
+			ok = split_put(app, i, d.anchor, d.side, d.whole, false, d.draft)
+		}
+		if !ok {
+			left_out = true
+			continue
+		}
+		prev = i
+		if first < 0 || i == idxs[0] do first = i
 	}
-	if added > 0 do select_agent(app, side == .Left ? idxs[0] : idxs[0])
+	if first >= 0 {
+		if si, _ := find_split_for_agent(app, first); fresh && si >= 0 do split_reset_weights(&app.splits[si])
+		select_agent(app, first)
+	}
+	if left_out do split_full_notice(app)
 	st.drag_multi = false
 	sbsel_clear(app)
-	return added > 0
+	return first >= 0
 }
 
 // True while a multi-row drag has something to put beside the open session.
@@ -628,8 +645,15 @@ sbsel_drag_can_split :: proc(app: ^App_State) -> bool {
 // ── Undo / redo (one step per bulk action) ──────────────────────────────────
 
 sbsel_undo :: proc(app: ^App_State) -> bool {
-	if home_draft_undo(app) do return true // home_drafts.odin
 	st := &app.sbsel
+	if n := app.split_left_n; n > 0 { // a pane that left a split, when nothing was put away after it
+		last: u32
+		if c := app.undo_closed_count; c > 0 do last = app.undo_closed[c - 1].tick
+		if st.arch_n > 0 do last = max(last, st.arch_tick)
+		if app.home_drafts.gone.used do last = max(last, app.home_drafts.gone_tick)
+		if app.split_left[n - 1].tick > last && split_left_undo(app) do return true // splits.odin
+	}
+	if home_draft_undo(app) do return true // home_drafts.odin
 	if st.arch_n > 0 && app.undo_closed_count <= st.arch_c0 {
 		for k in 0 ..< st.arch_n {
 			if idx := sbsel_idx(app, &st.arch[k]); idx >= 0 && sbg_settled_now(app, idx) do sbg_unsettle(app, idx)

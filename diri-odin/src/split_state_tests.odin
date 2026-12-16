@@ -1,5 +1,7 @@
 package diri
 
+import "core:fmt"
+import "core:strings"
 import "core:testing"
 
 // What a split, the scroll positions of its panes and what is being typed look like after a pane leaves,
@@ -107,7 +109,7 @@ test_split_full_leaves_the_dragged_session_where_it_was :: proc(t: ^testing.T) {
 	ss_split(app, 0, 0, 1, 2, 3, 4, 5)
 	ss_split(app, 1, 6, 7, 8)
 	app.active_agent = 0
-	testing.expect(t, !split_add_session(app, 6, .Right), "six panes is the most")
+	testing.expect(t, !split_put(app, 6, app.active_agent, .Right, true), "six panes is the most")
 	si, _ := find_split_for_agent(app, 6)
 	testing.expect_value(t, si, 1)
 	testing.expect_value(t, app.splits[1].pane_count, 3)
@@ -120,7 +122,7 @@ test_split_add_keeps_dragged_sizes :: proc(t: ^testing.T) {
 	sp := ss_split(app, 0, 0, 1)
 	app.active_agent = 0
 	sp.nodes[0].ratio = 0.7
-	testing.expect(t, split_add_session(app, 2, .Right))
+	testing.expect(t, split_put(app, 2, app.active_agent, .Right, true))
 	rects: [MAX_SPLIT_NODES]Rect
 	split_tree_rects(sp, Rect{0, 0, 900, 700}, &rects)
 	w: [MAX_SPLIT_PANES]f32
@@ -282,6 +284,12 @@ test_split_draft_follows_its_project :: proc(t: ^testing.T) {
 	testing.expect_value(t, app.splits[0].draft_group[1], 1)
 }
 
+@(private = "file")
+find_pane :: proc(sp: ^Split_Tab, i: int) -> bool {
+	for pi in 0 ..< sp.pane_count do if sp.panes[pi] == i do return true
+	return false
+}
+
 // Any run of splits, closes, drops, ⌘Zs and focus changes leaves one consistent picture.
 @(test)
 test_split_random_steps_stay_consistent :: proc(t: ^testing.T) {
@@ -295,14 +303,14 @@ test_split_random_steps_stay_consistent :: proc(t: ^testing.T) {
 		defer ss_free(app)
 		app.active_agent = 0
 		for step in 0 ..< 60 {
-			op := next(&seed, 9)
+			op := next(&seed, 13)
 			i := next(&seed, app.agent_count)
 			si := split_active_index(app)
 			switch op {
 			case 0:
 				_ = split_open_draft(app, next(&seed, 2) == 0 ? .Row : .Column)
 			case 1, 2:
-				_ = split_add_session(app, i, next(&seed, 2) == 0 ? .Left : .Right)
+				_ = split_put(app, i, app.active_agent, next(&seed, 2) == 0 ? .Left : .Right, true)
 			case 3:
 				if si >= 0 do split_remove_pane(app, si, next(&seed, app.splits[si].pane_count))
 			case 4:
@@ -315,6 +323,20 @@ test_split_random_steps_stay_consistent :: proc(t: ^testing.T) {
 				if si >= 0 do focus_split_pane(app, si, next(&seed, app.splits[si].pane_count))
 			case 8:
 				if k := next(&seed, MAX_SPLITS); app.splits[k % 4].active do split_remove_pane(app, k % 4, 0)
+			case 9: // ⌘W, ✕, middle-click
+				if k := next(&seed, 4); app.splits[k].active do split_pane_close(app, k, next(&seed, app.splits[k].pane_count))
+			case 10: // a drop anywhere in the workspace
+				sheet := Rect{0, 0, 1200, 800}
+				if si >= 0 do split_compute_pane_layout(&app.splits[si], &app.split_vis, sheet, 44, 100)
+				d := split_drop_target(app, sheet, f32(next(&seed, 1200)), f32(next(&seed, 800)), i)
+				if d.side != .None do testing.expect(t, split_put(app, i, d.anchor, d.side, d.whole, true, d.draft), "a place that was shown is there")
+			case 11: // an agent puts a pane beside another session
+				was, home := ss_id(app, app.active_agent), app.split_home_draft
+				moves := was == ss_id(app, i) || (si >= 0 && find_pane(&app.splits[si], i))
+				_ = split_put(app, i, next(&seed, app.agent_count), Split_Drop_Side(1 + next(&seed, 4)), focus = false)
+				if !moves do testing.expect(t, ss_id(app, app.active_agent) == was && app.split_home_draft == home, "the person stays where they are")
+			case 12:
+				_ = split_left_undo(app)
 			}
 			thread_draft_bind(app)
 
@@ -344,4 +366,173 @@ test_split_random_steps_stay_consistent :: proc(t: ^testing.T) {
 			if !testing.expectf(t, ok, "round %d step %d op %d: what is on screen", round, step, op) do return
 		}
 	}
+}
+
+@(private = "file")
+ss_order :: proc(app: ^App_State, si: int) -> string {
+	out := ""
+	for pi in 0 ..< app.splits[si].pane_count do out = fmt.tprintf("%s %s", out, split_is_draft(&app.splits[si], pi) ? "+" : ss_id(app, app.splits[si].panes[pi]))
+	return out
+}
+
+@(test)
+test_split_pane_close_undo :: proc(t: ^testing.T) {
+	app := ss_app(4)
+	defer ss_free(app)
+	ss_split(app, 0, 0, 1, 2)
+	app.active_agent = 1
+	app.splits[0].focused = 1
+	app.splits[0].nodes[0].ratio = 0.6
+	was := app.splits[0].nodes
+
+	// Two panes leave one after the other and come back in turn, where they were and as wide.
+	split_pane_close(app, 0, 1)
+	split_pane_close(app, 0, 0)
+	testing.expect(t, !app.splits[0].active)
+	testing.expect_value(t, app.agent_count, 4) // the sessions go on
+	testing.expect(t, sbsel_undo(app))
+	testing.expect(t, sbsel_undo(app))
+	testing.expect_value(t, ss_order(app, 0), " t0 t1 t2")
+	testing.expect(t, app.splits[0].nodes == was, "the widths too")
+	testing.expect_value(t, ss_id(app, app.active_agent), "t1")
+
+	// What was put away last comes back first.
+	split_pane_close(app, 0, 1)
+	ss_close(app, 3)
+	testing.expect(t, sbsel_undo(app))
+	testing.expect_value(t, app.agent_count, 4)
+	testing.expect_value(t, app.splits[0].pane_count, 2)
+	testing.expect(t, sbsel_undo(app))
+	testing.expect_value(t, app.splits[0].pane_count, 3)
+
+	// Unsplit is one step.
+	split_unsplit_keep_focused(app, 0)
+	testing.expect(t, !app.splits[0].active)
+	testing.expect(t, sbsel_undo(app))
+	testing.expect_value(t, ss_order(app, 0), " t0 t1 t2")
+
+	// The split changed since: the pane goes beside what is left of it.
+	split_pane_close(app, 0, 2)
+	_ = split_put(app, 3, 0, .Left)
+	testing.expect(t, sbsel_undo(app))
+	testing.expect_value(t, app.splits[0].pane_count, 4)
+}
+
+@(test)
+test_split_draft_pane_close_keeps_words :: proc(t: ^testing.T) {
+	app := ss_app(2)
+	defer ss_free(app)
+	app.active_agent = 0
+	thread_draft_bind(app)
+	testing.expect(t, split_open_draft(app, .Row))
+	_ = field_append_text(&app.composer_field, "half a thought", true)
+	testing.expect(t, split_close_focused_draft(app))
+	testing.expect_value(t, ss_id(app, app.active_agent), "t0")
+	testing.expect_value(t, field_str(&app.composer_field), "")
+	i := home_draft_find(app, 0)
+	if testing.expect(t, i >= 0, "its project's draft") do testing.expect_value(t, hd_text(&app.home_drafts.d[i]), "half a thought")
+
+	// Closed from the sidebar while that draft is open: both texts are kept.
+	start_new_chat_home(app, 0)
+	home_draft_frame_sync(app)
+	testing.expect_value(t, field_str(&app.composer_field), "half a thought")
+	select_agent(app, 1)
+	testing.expect(t, split_open_draft(app, .Row))
+	_ = field_append_text(&app.composer_field, "another", true)
+	start_new_chat_home(app, 0)
+	home_draft_frame_sync(app)
+	si, _ := find_split_for_agent(app, 1)
+	split_pane_close(app, si, 1)
+	home_draft_frame_sync(app)
+	testing.expect_value(t, field_str(&app.composer_field), "half a thought\n\nanother")
+}
+
+@(test)
+test_split_drop_target :: proc(t: ^testing.T) {
+	app := ss_app(9)
+	defer ss_free(app)
+	sheet := Rect{200, 0, 1000, 800}
+	app.active_agent = 0
+	// One session on screen: its four sides.
+	for c in ([4]struct{x, y: f32, side: Split_Drop_Side, r: Rect}{
+		{300, 400, .Left, {200, 0, 500, 800}},
+		{1100, 400, .Right, {700, 0, 500, 800}},
+		{700, 60, .Above, {200, 0, 1000, 400}},
+		{700, 760, .Below, {200, 400, 1000, 400}},
+	}) {
+		d := split_drop_target(app, sheet, c.x, c.y, 3)
+		testing.expect_value(t, d.side, c.side)
+		testing.expect_value(t, d.r, c.r)
+		testing.expect_value(t, d.anchor, 0)
+	}
+	testing.expect_value(t, split_drop_target(app, sheet, 300, 400, 0).side, Split_Drop_Side.None) // onto itself
+	testing.expect_value(t, split_drop_target(app, sheet, 100, 400, 3).side, Split_Drop_Side.None) // the sidebar
+
+	sp := ss_split(app, 0, 0, 1)
+	split_compute_pane_layout(sp, &app.split_vis, sheet, 44, 100)
+	d := split_drop_target(app, sheet, 950, 750, 3)
+	testing.expect_value(t, d, Split_Drop{side = .Below, anchor = 1, r = {700, 400, 500, 400}})
+	d = split_drop_target(app, sheet, 700, 790, 3) // the workspace's edge: the whole split
+	testing.expect(t, d.whole && d.side == .Below)
+	testing.expect_value(t, d.r, Rect{200, 400, 1000, 400})
+
+	// A focused ⌘D pane takes drops too.
+	testing.expect(t, split_open_draft(app, .Row))
+	split_compute_pane_layout(sp, &app.split_vis, sheet, 44, 100)
+	pr := app.split_vis.pane_rects[sp.focused]
+	d = split_drop_target(app, sheet, pr.x + pr.w * 0.5, pr.y + pr.h * 0.9, 3)
+	testing.expect(t, d.side == .Below && d.draft != 0)
+	testing.expect(t, split_put(app, 3, d.anchor, d.side, d.whole, true, d.draft))
+	testing.expect_value(t, ss_order(app, 0), " t0 + t3 t1")
+
+	// Full: nowhere to go, unless it is one of the six.
+	ss_split(app, 0, 0, 1, 2, 3, 4, 5)
+	app.active_agent = 0
+	split_compute_pane_layout(sp, &app.split_vis, sheet, 44, 100)
+	testing.expect(t, split_drop_target(app, sheet, 700, 400, 6).full)
+	testing.expect(t, split_drop_target(app, sheet, 220 + 1000.0 / 6, 400, 0).side != .None)
+}
+
+@(test)
+test_split_agent_panes_wait_and_leave_the_person :: proc(t: ^testing.T) {
+	app := ss_app(3)
+	defer ss_free(app)
+	defer daemon_client_panes_destroy(&app.client)
+	app.active_agent = 2
+	thread_draft_bind(app)
+	_ = field_append_text(&app.composer_field, "typing", true)
+	ask :: proc(t: ^testing.T, app: ^App_State, id, target, dir: string) {
+		line := strings.concatenate({`{"ev":"split_pane","session_id":"`, id, `","target_session_id":"`, target, `","direction":"`, dir, `"}`}, context.temp_allocator)
+		testing.expect(t, daemon_client_apply_line(&app.client, line))
+	}
+	// Two at once, and one whose session isn't listed yet.
+	ask(t, app, "t1", "t0", "bottom")
+	ask(t, app, "t9", "t0", "right")
+	agent_panes_tick(app)
+	si, _ := find_split_for_agent(app, 0)
+	if !testing.expect(t, si >= 0) do return
+	testing.expect_value(t, app.splits[si].nodes[0].dir, Split_Dir.Column)
+	testing.expect_value(t, len(app.client.pending_splits), 1)
+	testing.expect_value(t, app.active_agent, 2)
+	testing.expect_value(t, field_str(&app.composer_field), "typing")
+
+	app.agents[3] = app.agents[2]
+	app.agents[3].id_buf[1] = '9'
+	app.agent_count = 4
+	agent_panes_tick(app)
+	testing.expect_value(t, len(app.client.pending_splits), 0)
+	testing.expect_value(t, ss_order(app, si), " t0 t9 t1")
+	testing.expect_value(t, app.active_agent, 2)
+}
+
+@(test)
+test_split_drag_survives_a_row_going :: proc(t: ^testing.T) {
+	app := ss_app(3)
+	defer ss_free(app)
+	app.active_agent = 0
+	app.sb_drag = Sidebar_Drag_State{kind = .Agent, src_idx = 2, orig_idx = 2, active = true, detached = true}
+	_ = alloc_agent_at_front(app)
+	testing.expect_value(t, app.sb_drag.src_idx, 3)
+	agent_row_remove(app, 1)
+	testing.expect(t, !app.sb_drag.active, "the row under the pointer may be another one now")
 }

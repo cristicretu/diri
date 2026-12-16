@@ -146,7 +146,7 @@ test_thread_draft_split_panes :: proc(t: ^testing.T) {
 
 	select_agent(app, 0)
 	td_type(app, "left side\nsecond line")
-	testing.expect(t, split_add_session(app, 2, .Right))
+	testing.expect(t, split_put(app, 2, app.active_agent, .Right, true))
 	testing.expect_value(t, app.active_agent, 2)
 	testing.expect_value(t, td_text(app), "")
 	td_type(app, "right side")

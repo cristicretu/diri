@@ -363,11 +363,7 @@ ws_pop_click :: proc(app: ^App_State, p: ^Ws_Pop, pr: Rect, arts: []Captured_Art
 			anc_id := strings.clone(agent_id(&app.agents[app.active_agent]), context.temp_allocator)
 			anc_grp := app.agents[app.active_agent].group
 			bidx := create_browser_session(app, anc_grp, u)
-			anc := find_agent_idx_by_id(app, anc_id)
-			if bidx >= 0 && anc >= 0 && anc != bidx {
-				app.active_agent = anc
-				_ = split_add_session(app, bidx, .Right)
-			}
+			_ = split_put(app, bidx, find_agent_idx_by_id(app, anc_id), .Right)
 		} else {
 			open_clicked_link(u, mods)
 		}

@@ -315,10 +315,7 @@ send_instant_start :: proc(app: ^App_State, group: int, model_id, prompt, cwd: s
 	if idx < 0 do return id
 	anc := len(anc_id) > 0 ? find_agent_idx_by_id(app, anc_id) : -1
 	if split_draft_claim(app, idx) {
-	} else if anc >= 0 && anc != idx {
-		app.active_agent = anc
-		_ = split_add_session(app, idx, .Right)
-	} else {
+	} else if !split_put(app, idx, anc, .Right) {
 		app.active_agent = idx
 		app_set_active_thread_id(app, id)
 	}

@@ -225,7 +225,7 @@ sbc_close_key :: proc(app: ^App_State, sg: ^Sidebar_Geom) {
 		sbc_close(app, ids[:n])
 	} else if split_close_focused_draft(app) {
 	} else if si := split_active_index(app); si >= 0 {
-		split_remove_pane(app, si, app.splits[si].focused) // in a split, ⌘W takes the focused pane out; the session lives on
+		split_pane_close(app, si, app.splits[si].focused) // in a split, ⌘W takes the focused pane out; the session lives on
 	} else if app.active_agent >= 0 && app.active_agent < app.agent_count {
 		sbc_close_one(app, app.active_agent)
 	} else if i := hd_current(app); i >= 0 {
@@ -237,7 +237,8 @@ sbc_close_key :: proc(app: ^App_State, sg: ^Sidebar_Geom) {
 	}
 }
 
-// Middle-click in the sidebar list: closes the row under the pointer, or the selection it is part of.
+// Middle-click in the sidebar list: closes the row under the pointer, or the selection it is part of. On a
+// split it takes out the pane under the pointer.
 sbc_middle_click :: proc(app: ^App_State, sg: ^Sidebar_Geom, x, y: f32) {
 	if !rect_contains(sg.list_vp_r, x, y) do return
 	units: [192]Sbsel_Unit
@@ -259,11 +260,7 @@ sbc_middle_click :: proc(app: ^App_State, sg: ^Sidebar_Geom, x, y: f32) {
 				sp := &app.splits[row.split_idx]
 				for pi in 0 ..< sp.pane_count {
 					if !rect_contains(split_segment_rect(row.r, sp.pane_count, pi), x, y) do continue
-					if split_is_draft(sp, pi) {
-						split_remove_pane(app, row.split_idx, pi)
-					} else {
-						sbc_close_one(app, sp.panes[pi])
-					}
+					split_pane_close(app, row.split_idx, pi) // as its ✕ does
 					break
 				}
 			}

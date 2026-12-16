@@ -407,7 +407,7 @@ test_side_panes_through_app_frame :: proc(t: ^testing.T) {
 	select_agent(&g_app, F())
 	spt_settle(3)
 	focus_split_pane(&g_app, si, 1)
-	testing.expect(t, split_add_session(&g_app, O(), .Right), "a second chat joins")
+	testing.expect(t, split_put(&g_app, O(), g_app.active_agent, .Right, true), "a second chat joins")
 	spt_settle(10)
 	if !testing.expect_value(t, g_app.splits[si].pane_count, 3) do return
 	_, tobj := spt_pull(peer, "t-other")
@@ -562,7 +562,7 @@ test_side_panes_through_app_frame :: proc(t: ^testing.T) {
 	}
 	select_agent(&g_app, F())
 	spt_settle(3)
-	testing.expect(t, split_add_session(&g_app, B(), .Right), "the browser joins the chat")
+	testing.expect(t, split_put(&g_app, B(), g_app.active_agent, .Right, true), "the browser joins the chat")
 	spt_settle(6)
 	page_text := "Overview\nOdin is a general-purpose programming language with distinct typing.\nstrings.split_iterator splits a string by a separator, returning one piece per call."
 	sel_text :: "strings.split_iterator splits a string by a separator, returning one piece per call."

@@ -83,6 +83,7 @@ Closed_Local_Entry :: struct {
 	batch:    u32, // sidebar_select.odin: closes of one bulk action share a batch (one undo)
 	split:      Split_Tab, // the split it was in (splits.odin, split_undo_restore)
 	split_wait: bool,      // reopened, not yet listed by the daemon
+	tick:       u32,       // splits.odin, undo_tick_next
 }
 
 Sidebar_Group :: struct {
@@ -545,6 +546,9 @@ App_State :: struct {
 	sbg:                    Sidebar_G_State, // sidebar_g.odin: cached partition, scope, shelves, snooze menu
 	split_home_draft:       u32, // split_panes.odin: draft pane shown while active_agent == -1 (0 = plain home)
 	split_draft_seq:        u32,
+	split_left:             [MAX_SPLIT_LEFT]Split_Left, // panes taken out, for ⌘Z (splits.odin)
+	split_left_n:           int,
+	undo_tick:              u32,
 	split_draft_pending:    u32, // draft pane waiting for the thread its send creates
 	win_w:                  f32, // this frame's
 	win_h:                  f32,
@@ -1063,10 +1067,7 @@ sync_app_from_daemon :: proc(app: ^App_State) {
 				anc_id := string(app.pending_split_anc_buf[:app.pending_split_anc_len])
 				app.pending_split_anc_len = 0
 				anc_idx := find_agent_idx_by_id(app, anc_id)
-				if anc_idx >= 0 && anc_idx != newest_idx {
-					app.active_agent = anc_idx
-					_ = split_add_session(app, newest_idx, .Right)
-				} else {
+				if !split_put(app, newest_idx, anc_idx, .Right) {
 					app.active_agent = newest_idx
 					app_set_active_thread_id(app, st.threads[0].id)
 					model_select_id(app, st.threads[0].model_id)
@@ -1164,22 +1165,23 @@ save_current_scroll_positions :: proc(app: ^App_State) {
 
 restore_split_scroll_positions :: proc(app: ^App_State, si: int) {
 	if si < 0 || si >= MAX_SPLITS || !app.splits[si].active do return
-	sp := &app.splits[si]
-	for pi in 0 ..< sp.pane_count {
-		pai := sp.panes[pi]
-		if pai >= 0 && pai < app.agent_count && app.agents[pai].kind == .Chat {
-			if app.agents[pai].has_saved_scroll {
-				app.split_vis.pane_scrolls[pi].offset = app.agents[pai].saved_scroll_offset
-				app.split_vis.pane_auto_scroll[pi] = app.agents[pai].saved_follow
-				if app.agents[pai].saved_follow do chat_open_reset(agent_id(&app.agents[pai]))
-			} else {
-				app.split_vis.pane_scrolls[pi].offset = 0
-				app.split_vis.pane_auto_scroll[pi] = true
-			}
+	for pi in 0 ..< app.splits[si].pane_count do split_pane_restore_scroll(app, si, pi)
+}
+
+split_pane_restore_scroll :: proc(app: ^App_State, si, pi: int) {
+	pai := app.splits[si].panes[pi]
+	if pai >= 0 && pai < app.agent_count && app.agents[pai].kind == .Chat {
+		if app.agents[pai].has_saved_scroll {
+			app.split_vis.pane_scrolls[pi].offset = app.agents[pai].saved_scroll_offset
+			app.split_vis.pane_auto_scroll[pi] = app.agents[pai].saved_follow
+			if app.agents[pai].saved_follow do chat_open_reset(agent_id(&app.agents[pai]))
 		} else {
 			app.split_vis.pane_scrolls[pi].offset = 0
-			app.split_vis.pane_auto_scroll[pi] = false
+			app.split_vis.pane_auto_scroll[pi] = true
 		}
+	} else {
+		app.split_vis.pane_scrolls[pi].offset = 0
+		app.split_vis.pane_auto_scroll[pi] = false
 	}
 }
 
@@ -1354,6 +1356,10 @@ alloc_agent_at_front :: proc(app: ^App_State) -> int {
 			if app.splits[si].panes[pi] >= 0 do app.splits[si].panes[pi] += 1
 		}
 	}
+	if d := &app.sb_drag; d.kind == .Agent { // the row being dragged moved down one
+		d.src_idx += 1
+		d.orig_idx += 1
+	}
 	return 0
 }
 
@@ -1386,25 +1392,13 @@ execute_launcher_item :: proc(app: ^App_State, item: Launcher_Item, group_idx: i
 	case .Terminal, .Tui_Agent:
 		agent := (item.kind == .Tui_Agent) ? item.tui_agent : Tui_Agent_Kind.Shell
 		new_idx := create_terminal_session(app, group_idx, agent)
-		anc := find_agent_idx_by_id(app, anchor_id)
-		if open_in_split && new_idx >= 0 && anc >= 0 && anc != new_idx {
-			app.active_agent = anc
-			_ = split_add_session(app, new_idx, .Right)
-		}
+		if open_in_split do _ = split_put(app, new_idx, find_agent_idx_by_id(app, anchor_id), .Right)
 	case .Browser:
 		new_idx := create_browser_session(app, group_idx, "") // opens on the new-tab page (browser_newtab.odin)
-		anc := find_agent_idx_by_id(app, anchor_id)
-		if open_in_split && new_idx >= 0 && anc >= 0 && anc != new_idx {
-			app.active_agent = anc
-			_ = split_add_session(app, new_idx, .Right)
-		}
+		if open_in_split do _ = split_put(app, new_idx, find_agent_idx_by_id(app, anchor_id), .Right)
 	case .Notes:
 		new_idx := create_note_session(app, group_idx, "", "Untitled note")
-		anc := find_agent_idx_by_id(app, anchor_id)
-		if open_in_split && new_idx >= 0 && anc >= 0 && anc != new_idx {
-			app.active_agent = anc
-			_ = split_add_session(app, new_idx, .Right)
-		}
+		if open_in_split do _ = split_put(app, new_idx, find_agent_idx_by_id(app, anchor_id), .Right)
 	}
 }
 
@@ -1672,12 +1666,12 @@ find_note_agent_by_id :: proc(app: ^App_State, note_id: string) -> int {
 	return -1
 }
 
-create_note_session :: proc(app: ^App_State, group_idx: int = -2, note_id: string = "", title_fallback: string = "Untitled note", select_now: bool = true) -> int {
+create_note_session :: proc(app: ^App_State, group_idx: int = -2, note_id: string = "", title_fallback: string = "Untitled note", select_now: bool = true, show := true) -> int {
 	if app == nil || app.agent_count >= MAX_AGENTS do return -1
 	if len(note_id) > 0 {
 		notes_closed_forget(&g_notes_closed, note_id) // opened again: no longer closed
 		if existing := find_note_agent_by_id(app, note_id); existing >= 0 {
-			if select_now do select_agent(app, existing)
+			if select_now && show do select_agent(app, existing)
 			return existing
 		}
 	}
@@ -1755,7 +1749,7 @@ create_note_session :: proc(app: ^App_State, group_idx: int = -2, note_id: strin
 
 	if select_now {
 		expand_project_if_valid(app, gidx)
-		select_agent(app, idx)
+		if show do select_agent(app, idx)
 	}
 	return idx
 }
@@ -1788,7 +1782,7 @@ note_group_for :: proc(app: ^App_State, path: string) -> int {
 	return -1
 }
 
-create_browser_session :: proc(app: ^App_State, group_idx: int = -2, initial_url: string = "") -> int {
+create_browser_session :: proc(app: ^App_State, group_idx: int = -2, initial_url: string = "", show := true) -> int {
 	if app.agent_count >= MAX_AGENTS do return -1
 	slot := -1
 	for i in 0 ..< MAX_BROWSER_SESSIONS {
@@ -1844,7 +1838,7 @@ create_browser_session :: proc(app: ^App_State, group_idx: int = -2, initial_url
 	a.title_len = tn
 
 	expand_project_if_valid(app, gidx)
-	select_agent(app, idx)
+	if show do select_agent(app, idx)
 	return idx
 }
 
@@ -1963,63 +1957,65 @@ msg_steps_is_open :: proc(m: ^Store_Message, is_live_running: bool) -> bool {
 
 app_sync_pending_daemon_split :: proc(app: ^App_State) {
 	if app == nil do return
-	if app.client.pending_split.pending {
-		app.client.pending_split.pending = false
-		sid := app.client.pending_split.session_id
-		dir_s := app.client.pending_split.direction
-		tsid := app.client.pending_split.target_session_id
-
-		new_idx := -1
-		anc_idx := -1
-		for i in 0 ..< app.agent_count {
-			aid := agent_id(&app.agents[i])
-			if aid == sid do new_idx = i
-			if len(tsid) > 0 && aid == tsid do anc_idx = i
-		}
-		if new_idx >= 0 {
-			if anc_idx >= 0 && anc_idx != new_idx {
-				app.active_agent = anc_idx
-			}
-			side: Split_Drop_Side = (dir_s == "left") ? .Left : .Right
-			_ = split_add_session(app, new_idx, side)
-		}
-	}
 	phone_app_tick(app) // phone_app.odin
-	if app.client.pending_tool_tab.pending {
-		app.client.pending_tool_tab.pending = false
-		kind := app.client.pending_tool_tab.kind
-		url := app.client.pending_tool_tab.url
-		nid := app.client.pending_tool_tab.note_id
-		title := app.client.pending_tool_tab.title
-		split_s := app.client.pending_tool_tab.split
-		tsid := app.client.pending_tool_tab.target_session_id
+	agent_panes_tick(app)
+}
 
-		anc_idx := (app.active_agent >= 0 && app.active_agent < app.agent_count) ? app.active_agent : -1
-		if len(tsid) > 0 {
-			if found := find_agent_idx_by_id(app, tsid); found >= 0 {
-				anc_idx = found
-			}
+AGENT_PANE_WAIT_S :: i64(20)
+
+// Panes agents asked for (diri_split_pane, diri_open_browser, notes). Each goes beside the session that asked.
+// What the person is looking at and typing in stays; a session that isn't listed yet is waited for.
+agent_panes_tick :: proc(app: ^App_State) {
+	c := &app.client
+	if app.sb_drag.active do return // rows hold still under a drag
+	for i := 0; i < len(c.pending_splits); {
+		r := &c.pending_splits[i]
+		idx := find_agent_idx_by_id(app, r.session_id)
+		if idx < 0 && diri_now_unix() - r.at < AGENT_PANE_WAIT_S {
+			i += 1
+			continue
 		}
-		anc_id := (anc_idx >= 0 && anc_idx < app.agent_count) ? strings.clone(agent_id(&app.agents[anc_idx]), context.temp_allocator) : ""
-		gidx := (anc_idx >= 0 && anc_idx < app.agent_count) ? app.agents[anc_idx].group : app.new_chat_group
-		new_idx := -1
-		if kind == "browser" {
-			new_idx = create_browser_session(app, gidx, url)
-			if new_idx >= 0 && len(title) > 0 {
-				tn := min(len(title), len(app.agents[new_idx].title_buf))
-				copy(app.agents[new_idx].title_buf[:tn], title[:tn])
-				app.agents[new_idx].title_len = tn
-			}
-		} else if kind == "note" {
-			new_idx = create_note_session(app, gidx, nid, len(title) > 0 ? title : "Untitled note", true)
+		if idx >= 0 do _ = agent_pane_put(app, idx, agent_pane_anchor(app, r.target_session_id), r.direction)
+		pending_split_destroy(r)
+		ordered_remove(&c.pending_splits, i)
+	}
+	for len(c.pending_tool_tabs) > 0 {
+		r := c.pending_tool_tabs[0]
+		ordered_remove(&c.pending_tool_tabs, 0)
+		defer pending_tool_tab_destroy(&r)
+		anc := agent_pane_anchor(app, r.target_session_id)
+		anc_id := anc >= 0 ? strings.clone(agent_id(&app.agents[anc]), context.temp_allocator) : ""
+		group := anc >= 0 ? app.agents[anc].group : app.new_chat_group
+		idx := -1
+		if r.kind == "browser" {
+			idx = create_browser_session(app, group, r.url, show = false)
+			if idx >= 0 && len(r.title) > 0 do ws_set(app.agents[idx].title_buf[:], &app.agents[idx].title_len, r.title)
+		} else {
+			idx = create_note_session(app, group, r.note_id, len(r.title) > 0 ? r.title : "Untitled note", show = false)
 		}
-		resolved_anc := find_agent_idx_by_id(app, anc_id)
-		if new_idx >= 0 && len(split_s) > 0 && split_s != "none" && resolved_anc >= 0 && resolved_anc != new_idx {
-			app.active_agent = resolved_anc
-			side: Split_Drop_Side = (split_s == "left") ? .Left : .Right
-			_ = split_add_session(app, new_idx, side)
+		if idx < 0 do continue
+		anc = find_agent_idx_by_id(app, anc_id)
+		if len(r.split) > 0 && r.split != "none" {
+			_ = agent_pane_put(app, idx, anc, r.split)
+		} else if is_agent_visible(app, anc) {
+			select_agent(app, idx) // a tab of its own, asked for by the session on screen
 		}
 	}
+}
+
+// The session an agent's pane goes beside: the one it named, else the one on screen.
+agent_pane_anchor :: proc(app: ^App_State, id: string) -> int {
+	if i := find_agent_idx_by_id(app, id); i >= 0 do return i
+	return app.active_agent >= 0 && app.active_agent < app.agent_count ? app.active_agent : -1
+}
+
+agent_pane_put :: proc(app: ^App_State, idx, anchor: int, direction: string) -> bool {
+	side := Split_Drop_Side.Right
+	switch direction {
+	case "left":   side = .Left
+	case "bottom": side = .Below
+	}
+	return split_put(app, idx, anchor, side, focus = false)
 }
 
 app_initial_term_size :: proc(app: ^App_State) -> (cols, rows: int, measured: bool) {
@@ -2082,20 +2078,21 @@ ensure_terminal_spawned :: proc(app: ^App_State, idx: int) -> ^Term_Session {
 }
 
 // ⌘J (split) / ⇧⌘J: a shell in the current session's folder and project, or in the selected
-// project's folder when no session is open. In a split the shell takes the pane beside the current
-// session (splits.odin, split_show_beside); a focused ⌘D pane takes it whichever key it was.
+// project's folder when no session is open. ⌘J adds a pane to the right of the current one; a focused
+// ⌘D pane takes the shell whichever key it was.
 terminal_open_here :: proc(app: ^App_State, split: bool) -> int {
 	anchor := (app.active_agent >= 0 && app.active_agent < app.agent_count) ? app.active_agent : -1
 	group := anchor >= 0 ? app.agents[anchor].group : app.new_chat_group
 	cwd := (anchor >= 0 && !remote_agent_is(&app.agents[anchor])) ? strings.clone(active_session_cwd(app), context.temp_allocator) : ""
 	anchor_id := anchor >= 0 ? strings.clone(agent_id(&app.agents[anchor]), context.temp_allocator) : ""
 	draft := split_focused_draft(app)
+	if split && draft == 0 && split_full(app) do return -1
 	idx := create_terminal_session(app, group, .Shell, cwd)
 	if idx < 0 do return -1
 	if draft != 0 {
-		_ = split_draft_fill(app, draft, idx)
+		_ = split_draft_fill(app, draft, idx, keep_words = true)
 	} else if split {
-		_ = split_show_beside(app, find_agent_idx_by_id(app, anchor_id), idx)
+		_ = split_put(app, idx, find_agent_idx_by_id(app, anchor_id), .Right)
 		feature_tips_mark_used(.Split_Shell)
 	}
 	return idx
@@ -2563,14 +2560,8 @@ submit_prompt :: proc(app: ^App_State, prompt_in_raw: string, open_in_split: boo
 
 	// Offline / unit-test in-memory fallback
 	if app.active_agent < 0 {
-		anc := (open_in_split && app.prev_active_agent >= 0 && app.prev_active_agent < app.agent_count) ? (app.prev_active_agent + 1) : -1
-		count := min(app.agent_count, MAX_AGENTS - 1)
-		for i := count; i > 0; i -= 1 {
-			app.agents[i] = app.agents[i - 1]
-		}
-		if app.agent_count < MAX_AGENTS {
-			app.agent_count += 1
-		}
+		if alloc_agent_at_front(app) < 0 do return
+		anc := open_in_split ? app.prev_active_agent : -1
 		a := &app.agents[0]
 		a^ = Agent_Thread{
 			group      = app.new_chat_group,
@@ -2583,10 +2574,7 @@ submit_prompt :: proc(app: ^App_State, prompt_in_raw: string, open_in_split: boo
 		agent_push_custom_msg(a, true, prompt)
 		agent_push_i18n_msg(a, false, .New_Reply_Offline)
 		if split_draft_claim(app, 0) {
-		} else if anc > 0 && anc < app.agent_count {
-			app.active_agent = anc
-			_ = split_add_session(app, 0, .Right)
-		} else {
+		} else if !split_put(app, 0, anc, .Right) {
 			select_agent(app, 0)
 		}
 	} else if app.active_agent < app.agent_count {
@@ -2619,6 +2607,7 @@ agent_row_remove :: proc(app: ^App_State, idx: int) {
 	}
 	app.agent_count -= 1
 	split_on_agent_closed(app, idx, shown)
+	if app.sb_drag.kind == .Agent do split_drag_end(app) // the rows under it moved
 }
 
 close_session_at :: proc(app: ^App_State, idx: int, record_undo: bool = true) {
@@ -2650,7 +2639,7 @@ close_session_at :: proc(app: ^App_State, idx: int, record_undo: bool = true) {
 			}
 			app.undo_closed_count = MAX_UNDO_CLOSED - 1
 		}
-		app.undo_closed[app.undo_closed_count] = Closed_Local_Entry{orig_idx = idx, agent = saved, split = split_undo_note(app, idx)}
+		app.undo_closed[app.undo_closed_count] = Closed_Local_Entry{orig_idx = idx, agent = saved, split = split_undo_note(app, idx), tick = undo_tick_next(app)}
 		app.undo_closed_count += 1
 		app.redo_closed_count = 0
 		dterm_client_mark_closed(app, &saved, true)
@@ -2760,7 +2749,7 @@ redo_close_session :: proc(app: ^App_State) -> bool {
 		}
 		app.undo_closed_count = MAX_UNDO_CLOSED - 1
 	}
-	app.undo_closed[app.undo_closed_count] = Closed_Local_Entry{orig_idx = target, agent = saved, split = split_undo_note(app, target)}
+	app.undo_closed[app.undo_closed_count] = Closed_Local_Entry{orig_idx = target, agent = saved, split = split_undo_note(app, target), tick = undo_tick_next(app)}
 	app.undo_closed_count += 1
 	dterm_client_mark_closed(app, &saved, true)
 	thread_draft_closed(app, td_key_agent(app, target), true) // thread_drafts.odin
@@ -3204,10 +3193,10 @@ execute_ctx_action :: proc(app: ^App_State, act: Ctx_Action, arg := 0) {
 	case .Unsplit_Pane:
 		if app.ctx_menu.target_kind == .Split {
 			si := app.ctx_menu.target_idx
-			if si >= 0 && si < MAX_SPLITS && app.splits[si].active do split_remove_pane(app, si, app.splits[si].focused)
+			if si >= 0 && si < MAX_SPLITS && app.splits[si].active do split_pane_close(app, si, app.splits[si].focused)
 		} else if app.ctx_menu.target_kind == .Agent {
 			if si, pi := find_split_for_agent(app, app.ctx_menu.target_idx); si >= 0 {
-				split_remove_pane(app, si, pi)
+				split_pane_close(app, si, pi)
 			}
 		}
 	case .Close_Session:
@@ -4222,6 +4211,7 @@ app_frame :: proc "c" (
 
 	remote_tick(&g_app) // remote.odin: boot once after the first sync (before layout restore), adopt host lists
 	layout_store_restore_once(&g_app) // layout_store.odin: once, after the first sync built the sidebar
+	if len(g_app.client.pending_splits) > 0 || len(g_app.client.pending_tool_tabs) > 0 do agent_panes_tick(&g_app) // held back by a drag
 	sbc_track(&g_app) // sidebar_close.odin
 	notes_discard_blank_on_leave(&g_app) // notes_closed.odin: leaving a blank untitled note trashes it
 	search_frame_tick(&g_app) // FTS index upkeep + palette search results (all I/O off the main thread)
@@ -4742,7 +4732,7 @@ app_frame :: proc "c" (
 						// drag back inside (< 10pt) to smoothly re-dock into sidebar reorder!
 						sb_edge := (g_app.sidebar_side == .Left) ? (sg.bounds.x + sg.bounds.w) : sg.bounds.x
 						out_dist := (g_app.sidebar_side == .Left) ? (ev.x - sb_edge) : (sb_edge - ev.x)
-						if !g_app.sb_drag.detached && out_dist > 34.0 {
+						if !g_app.sb_drag.detached && out_dist > 34.0 && !split_drag_on_draft(&g_app) {
 							g_app.sb_drag.detached = true
 						} else if g_app.sb_drag.detached && out_dist < 10.0 {
 							g_app.sb_drag.detached = false
@@ -4753,37 +4743,7 @@ app_frame :: proc "c" (
 							g_app.split_vis.morph_sp.target = 1.0
 							g_app.sb_drag.cur_x = ev.x - g_app.sb_drag.block_w * 0.5
 							g_app.sb_drag.cur_y = ev.y - g_app.sb_drag.block_h * 0.5
-							can_split := (g_app.active_agent >= 0 && g_app.active_agent < g_app.agent_count && (g_app.active_agent != g_app.sb_drag.src_idx || sbsel_drag_can_split(&g_app)))
-							if can_split && rect_contains(sheet, ev.x, ev.y) {
-								half_w := max(40.0, sheet.w * 0.5 - 15.0)
-								if ev.x < sheet.x + sheet.w * 0.5 {
-									g_app.split_vis.drop_side = .Left
-									tx := sheet.x + 10.0
-									if !g_app.split_vis.zone_has_pos || g_app.split_vis.zone_alpha_sp.value < 0.05 {
-										g_app.split_vis.zone_x_sp = spring_init(tx)
-										g_app.split_vis.zone_w_sp = spring_init(half_w)
-										g_app.split_vis.zone_has_pos = true
-									} else {
-										g_app.split_vis.zone_x_sp.target = tx
-										g_app.split_vis.zone_w_sp.target = half_w
-									}
-								} else {
-									g_app.split_vis.drop_side = .Right
-									tx := sheet.x + sheet.w * 0.5 + 5.0
-									if !g_app.split_vis.zone_has_pos || g_app.split_vis.zone_alpha_sp.value < 0.05 {
-										g_app.split_vis.zone_x_sp = spring_init(tx)
-										g_app.split_vis.zone_w_sp = spring_init(half_w)
-										g_app.split_vis.zone_has_pos = true
-									} else {
-										g_app.split_vis.zone_x_sp.target = tx
-										g_app.split_vis.zone_w_sp.target = half_w
-									}
-								}
-								g_app.split_vis.zone_alpha_sp.target = 1.0
-							} else {
-								g_app.split_vis.drop_side = .None
-								g_app.split_vis.zone_alpha_sp.target = 0.0
-							}
+							split_drag_track(&g_app, sheet, ev.x, ev.y) // split_drag.odin
 							continue
 						} else {
 							g_app.split_vis.morph_sp.target = 0.0
@@ -4898,31 +4858,7 @@ app_frame :: proc "c" (
 			if g_app.sb_drag.kind != .None && !g_app.sb_drag.settling {
 				if g_app.sb_drag.active {
 					if g_app.sb_drag.kind == .Agent && g_app.sb_drag.detached {
-						if g_app.split_vis.drop_side != .None && (sbsel_drop_in_split(&g_app, g_app.split_vis.drop_side) || split_add_session(&g_app, g_app.sb_drag.src_idx, g_app.split_vis.drop_side)) {
-							g_app.sb_drag = {}
-							g_app.split_vis.morph_sp = spring_init(0.0)
-							g_app.split_vis.drop_side = .None
-							g_app.split_vis.zone_alpha_sp.target = 0.0
-							g_app.split_vis.zone_has_pos = false
-						} else {
-							// Dropped outside split zone -> spring window back smoothly into its sidebar slot!
-							split_drag_redock(&g_app)
-							tx := g_app.sb_drag.base_x
-							ty := g_app.sb_drag.cur_y
-							if rr, ok := sidebar_find_agent_rect(&sg, g_app.sb_drag.src_idx); ok {
-								tx = rr.x
-								ty = rr.y
-							}
-							g_app.sb_drag.active = false
-							g_app.sb_drag.detached = false
-							g_app.sb_drag.settling = true
-							g_app.sb_drag.lift_sp.target = 0.0
-							g_app.split_vis.morph_sp.target = 0.0
-							g_app.split_vis.drop_side = .None
-							g_app.split_vis.zone_alpha_sp.target = 0.0
-							g_app.sb_drag.settle_x_sp = Spring{value = g_app.sb_drag.cur_x, target = tx}
-							g_app.sb_drag.settle_y_sp = Spring{value = g_app.sb_drag.cur_y, target = ty}
-						}
+						if !split_drag_drop(&g_app, sheet, ev.x, ev.y) do split_drag_settle(&g_app, &sg) // split_drag.odin
 					} else if drop := sbd_drop(&g_app, &sg, ev.x, ev.y); drop == .Settle { // sidebar_drop_settle.odin
 						g_app.sb_drag = {} // the row is back in its place, crumbling into Settled
 					} else {
@@ -5038,18 +4974,12 @@ app_frame :: proc "c" (
 					} else if row.kind == .Split && rect_contains(row.r, ev.x, ev.y) {
 						sbsel_ctx_prepare(&g_app, &sg, ri) // sidebar_select.odin
 						sp := &g_app.splits[row.split_idx]
-						hit_agent := sp.panes[0]
-						for pi in 0 ..< sp.pane_count {
-							if rect_contains(split_segment_rect(row.r, sp.pane_count, pi), ev.x, ev.y) {
-								hit_agent = sp.panes[pi]
-								break
-							}
-						}
-						g_app.ctx_menu = Ctx_Menu_State{
-							target_kind = .Agent,
-							target_idx  = hit_agent,
-							pos_x       = ev.x,
-							pos_y       = ev.y,
+						hit := 0
+						for pi in 0 ..< sp.pane_count do if rect_contains(split_segment_rect(row.r, sp.pane_count, pi), ev.x, ev.y) do hit = pi
+						g_app.ctx_menu = Ctx_Menu_State{target_kind = .Agent, target_idx = sp.panes[hit], pos_x = ev.x, pos_y = ev.y}
+						if split_is_draft(sp, hit) { // a ⌘D pane has no session: the split's own menu, for that pane
+							focus_split_pane(&g_app, row.split_idx, hit)
+							g_app.ctx_menu.target_kind, g_app.ctx_menu.target_idx = .Split, row.split_idx
 						}
 						opened_ctx = true
 						break
@@ -5263,7 +5193,12 @@ app_frame :: proc "c" (
 				sp := &g_app.splits[active_si]
 				for pi in 0 ..< sp.pane_count {
 					pr := g_app.split_vis.pane_rects[pi]
-					if !rect_contains(pr, ev.x, ev.y) || split_is_draft(sp, pi) do continue
+					if !rect_contains(pr, ev.x, ev.y) do continue
+					if ev.y < pr.y + hdr_h { // a pane's title works like its part of the sidebar pill
+						split_pane_close(&g_app, active_si, pi)
+						break
+					}
+					if split_is_draft(sp, pi) do continue
 					_ = term_middle_click(app_term_for_agent(&g_app, sp.panes[pi]), Rect{pr.x, pr.y + hdr_h + 1, pr.w, max(0, pr.h - hdr_h - 1)}, ev)
 				}
 			} else if active_is_term {
@@ -5281,6 +5216,7 @@ app_frame :: proc "c" (
 		case .Key_Down:
 			feature_tips_note_key(&g_app) // feature_tips.odin
 			if sbc_confirm_key(&g_app, ev) do continue // sidebar_close.odin
+			if split_drag_key(&g_app, &sg, ev) do continue // split_drag.odin
 			keys_ctx := keys_app_ctx(&g_app) // keybindings.odin
 			// Commands checked before open menus and fields see the key (⌘↑ ⌘↓ ⌘R).
 			#partial switch kc := keys_resolve(&g_keys, ev, keys_ctx, .Early); kc {
@@ -6236,7 +6172,7 @@ app_frame :: proc "c" (
 									seg := split_segment_rect(row.r, sp.pane_count, pi)
 									if rect_contains(seg, ev.x, ev.y) {
 										if rect_contains(split_segment_close_rect(seg), ev.x, ev.y) {
-											split_remove_pane(&g_app, row.split_idx, pi)
+											split_pane_close(&g_app, row.split_idx, pi)
 										} else if !split_is_draft(sp, pi) && rename_double_click(&g_app, sp.panes[pi], ev, seg.x + 22, seg.x + seg.w - 18, size_metrics(g_app.size_tier).cap_pt) {
 											// session_rename.odin
 										} else {
@@ -6720,7 +6656,9 @@ app_frame :: proc "c" (
 	anim |= fw_anim
 	anim |= spring_step(&g_app.split_vis.morph_sp, dt, 0.15)
 	anim |= spring_step(&g_app.split_vis.zone_x_sp, dt, 0.15)
+	anim |= spring_step(&g_app.split_vis.zone_y_sp, dt, 0.15)
 	anim |= spring_step(&g_app.split_vis.zone_w_sp, dt, 0.15)
+	anim |= spring_step(&g_app.split_vis.zone_h_sp, dt, 0.15)
 	anim |= spring_step(&g_app.split_vis.zone_alpha_sp, dt, 0.12)
 	anim |= spring_step(&g_app.split_vis.lag_x_sp, dt, 0.20)
 	anim |= spring_step(&g_app.split_vis.lag_y_sp, dt, 0.20)
@@ -7521,7 +7459,7 @@ app_frame :: proc "c" (
 				}
 
 				disp := type_spec(.Display, g_app.size_tier)
-				draw_text_center(&dl, tr(g_app.locale, .Home_Title), Rect{col_x, home_top_y, col_w, disp.line_h}, disp.size_pt, th.text, disp.style)
+				draw_home_title(&dl, &g_app, Rect{col_x, home_top_y, col_w, disp.line_h}, disp, &th)
 
 				// Unified Dia-style Launchpad chips: Row 1 = Installed TUI Agents (MRU) + More, Row 2 = Workspace Surfaces
 				for i in 0 ..< lg.row1_count {
@@ -7946,7 +7884,7 @@ app_frame :: proc "c" (
 	anim |= drop_frame(&dl, &g_app, &th, sheet, hdr_h, comp_r, active_si, dt) // drop_overlay.odin
 
 	// Dia Split Left/Right dashed drop-zone preview over workspace sheet!
-	draw_split_drop_zone_preview(&dl, sheet, &g_app, &th)
+	draw_split_drop_zone_preview(&dl, &g_app, &th)
 
 	// Subtle vertical resize grip pill on hover/drag of sidebar seam
 	if g_app.resizing_sidebar || seam_hov {
@@ -9344,7 +9282,7 @@ test_dia_split_tabs_create_sidebar_merge_and_unsplit :: proc(t: ^testing.T) {
 	app.active_agent = 0
 
 	// 1. Drop session 1 on RIGHT of active session 0 -> creates split [0 | 1] focused on 1
-	testing.expect(t, split_add_session(app, 1, .Right), "right split must succeed")
+	testing.expect(t, split_put(app, 1, app.active_agent, .Right, true), "right split must succeed")
 	si, pi := find_split_for_agent(app, 1)
 	testing.expect(t, si >= 0, "session 1 must belong to split")
 	testing.expect_value(t, pi, 1)
@@ -9364,7 +9302,7 @@ test_dia_split_tabs_create_sidebar_merge_and_unsplit :: proc(t: ^testing.T) {
 	testing.expect_value(t, agent_rows, 1)
 
 	// 3. Drop session 2 on LEFT of split -> extends to 3 panes [2 | 0 | 1]
-	testing.expect(t, split_add_session(app, 2, .Left), "left split extends existing split")
+	testing.expect(t, split_put(app, 2, app.active_agent, .Left, true), "left split extends existing split")
 	testing.expect_value(t, app.splits[si].pane_count, 3)
 	testing.expect_value(t, app.splits[si].panes[0], 2)
 
@@ -9389,7 +9327,7 @@ test_split_resize_weights_and_undo_redo_close_shortcuts :: proc(t: ^testing.T) {
 		app.agents[i].title_buf[0] = 's'; app.agents[i].title_buf[1] = u8('0' + i)
 	}
 	app.active_agent = 0
-	testing.expect(t, split_add_session(app, 1, .Right))
+	testing.expect(t, split_put(app, 1, app.active_agent, .Right, true))
 	si, _ := find_split_for_agent(app, 0)
 	sheet := Rect{244, 8, 800, 704}
 
@@ -9468,7 +9406,7 @@ test_tab_switch_preserves_scroll_position_without_layout_shift :: proc(t: ^testi
 	testing.expect(t, !app.auto_scroll_chat, "returning to Chat 1 must NOT snap to bottom")
 
 	// 5. Split Chat 0 + Chat 1 -> BOTH panes inherit their exact saved scroll offsets!
-	testing.expect(t, split_add_session(app, 0, .Left))
+	testing.expect(t, split_put(app, 0, app.active_agent, .Left, true))
 	si, _ := find_split_for_agent(app, 0)
 	testing.expect_value(t, app.split_vis.pane_scrolls[0].offset, f32(342.5))
 	testing.expect_value(t, app.split_vis.pane_scrolls[1].offset, f32(128.0))

@@ -1,5 +1,7 @@
 package diri
 
+import "core:math"
+
 // New-session panes inside splits (⌘D right, ⇧⌘D below) and the per-pane drawing that the
 // split tree needs (dividers in both directions, headers on any row).
 //
@@ -98,7 +100,7 @@ split_open_draft :: proc(app: ^App_State, dir: Split_Dir) -> bool {
 	si := split_active_index(app)
 	if si >= 0 {
 		sp := &app.splits[si]
-		if sp.pane_count >= MAX_SPLIT_PANES do return false
+		if split_full(app) do return false
 		split_tree_ensure(sp)
 		fp := clamp(sp.focused, 0, sp.pane_count - 1)
 		group := split_pane_group(app, sp, fp)
@@ -117,6 +119,8 @@ split_open_draft :: proc(app: ^App_State, dir: Split_Dir) -> bool {
 			return false
 		}
 		sp.pane_count += 1
+		split_even_if_tight(sp, app.split_vis.sheet)
+		app.split_vis.resizing_div = -1
 		split_tree_canonicalize(sp, &app.split_vis)
 		_, npi := split_find_draft(app, serial)
 		split_focus_draft(app, si, npi)
@@ -125,13 +129,7 @@ split_open_draft :: proc(app: ^App_State, dir: Split_Dir) -> bool {
 
 	a := app.active_agent
 	if a < 0 || a >= app.agent_count do return false
-	free_si := -1
-	for s in 0 ..< MAX_SPLITS {
-		if !app.splits[s].active {
-			free_si = s
-			break
-		}
-	}
+	free_si := split_free(app)
 	if free_si < 0 do return false
 	save_current_scroll_positions(app)
 	app.split_draft_seq += 1
@@ -152,13 +150,15 @@ split_open_draft :: proc(app: ^App_State, dir: Split_Dir) -> bool {
 	return true
 }
 
-// Puts session `idx` into draft pane `serial` and focuses it.
-split_draft_fill :: proc(app: ^App_State, serial: u32, idx: int) -> bool {
+// Puts session `idx` into draft pane `serial` and focuses it. `keep_words`: it isn't what was typed there
+// being sent, so those words become the project's draft.
+split_draft_fill :: proc(app: ^App_State, serial: u32, idx: int, keep_words := false) -> bool {
 	if serial == 0 || idx < 0 || idx >= app.agent_count do return false
 	if osi, _ := find_split_for_agent(app, idx); osi >= 0 do return false
 	si, pi := split_find_draft(app, serial)
 	if si < 0 do return false
 	sp := &app.splits[si]
+	if keep_words do home_draft_take_pane(app, serial, sp.draft_group[pi]) // home_drafts.odin
 	sp.panes[pi] = idx
 	split_set_pane_id(sp, pi, agent_id(&app.agents[idx]))
 	sp.draft_serial[pi] = 0
@@ -186,7 +186,7 @@ split_draft_claim :: proc(app: ^App_State, new_idx: int) -> bool {
 split_close_focused_draft :: proc(app: ^App_State) -> bool {
 	if split_focused_draft(app) == 0 do return false
 	si := split_active_index(app)
-	split_remove_pane(app, si, app.splits[si].focused)
+	split_pane_close(app, si, app.splits[si].focused)
 	return true
 }
 
@@ -196,16 +196,32 @@ split_draft_home_layout :: proc(app: ^App_State, si: int, hdr_h: f32) -> (col_x,
 	return split_draft_pane_layout(app, app.split_vis.pane_rects[clamp(sp.focused, 0, max(0, sp.pane_count - 1))], hdr_h, true)
 }
 
+// The ⌘T question, smaller where the column is narrower than it.
+draw_home_title :: proc(dl: ^Draw_List, app: ^App_State, r: Rect, disp: Type_Spec, th: ^Theme) {
+	s := tr(app.locale, .Home_Title)
+	w := measure_text(s, disp.size_pt, disp.style)
+	draw_text_center(dl, s, r, w > r.w - 16 ? max(12.0, math.floor(disp.size_pt * (r.w - 16) / w)) : disp.size_pt, th.text, disp.style)
+}
+
 // The ⌘T layout inside pane rect `pr`. `live_field` sizes the composer from the typed text
 // (only the focused draft owns the composer); unfocused drafts use the empty height.
 split_draft_pane_layout :: proc(app: ^App_State, pr: Rect, hdr_h: f32, live_field: bool) -> (col_x, col_w, home_top_y, comp_h: f32, comp_r: Rect, lg: Launchpad_Geom) {
 	body := Rect{pr.x, pr.y + hdr_h, pr.w, max(0, pr.h - hdr_h)}
 	col_x, col_w, _ = chat_column_rect(body, true)
+	if col_x < pr.x + CHAT_PANE_COL_MARGIN do col_x, col_w = chat_lane_column(pr.x, pr.w, CHAT_HOME_COL_MAX, CHAT_PANE_COL_MIN, CHAT_PANE_COL_MARGIN) // a narrow pane
 	comp_h = live_field ? composer_desired_height(&app.composer_field, col_w, true, len(app.composer_attachments)) : composer_desired_height(nil, col_w, true)
 	home_block_h: f32 = 32.0 + 22.0 + 112.0 + 18.0 + (32.0 * 2 + 8.0)
-	home_top_y = max(body.y + 24.0, body.y + (body.h - home_block_h) * 0.44)
+	home_top_y = max(body.y + 42.0, body.y + (body.h - home_block_h) * 0.44)
 	comp_r = Rect{col_x, home_top_y + 54.0, col_w, comp_h}
 	lg = compute_launchpad_geom(app, col_x, col_w, home_top_y, comp_r.y + comp_r.h)
+	// Launchers that don't fit the pane are left out; ⌘K and ⌘J start the same things.
+	bottom := pr.y + pr.h - 8.0
+	narrow := col_w < 280.0
+	if lg.row2_count > 0 && (narrow || lg.row2[0].r.y + lg.row2[0].r.h > bottom) do lg.row2_count = 0
+	if lg.row1_count > 0 && (narrow || lg.row1[0].r.y + lg.row1[0].r.h > bottom) {
+		lg.row1_count = 0
+		lg.more_btn_r = {}
+	}
 	return
 }
 
@@ -244,7 +260,7 @@ split_draw_draft_body :: proc(dl: ^Draw_List, app: ^App_State, sp: ^Split_Tab, p
 	}
 
 	disp := type_spec(.Display, app.size_tier)
-	draw_text_center(dl, tr(app.locale, .Home_Title), Rect{col_x, home_top_y, col_w, disp.line_h}, disp.size_pt, th.text, disp.style)
+	draw_home_title(dl, app, Rect{col_x, home_top_y, col_w, disp.line_h}, disp, th)
 	for i in 0 ..< lg.row1_count do draw_launchpad_chip(dl, lg.row1[i], false, app.locale, th)
 	for i in 0 ..< lg.row2_count do draw_launchpad_chip(dl, lg.row2[i], false, app.locale, th)
 
@@ -310,6 +326,6 @@ split_draft_after_launch :: proc(app: ^App_State, serial: u32, chat_home: bool) 
 	if chat_home {
 		if si, pi := split_find_draft(app, serial); si >= 0 do split_focus_draft(app, si, pi)
 	} else if app.active_agent >= 0 {
-		_ = split_draft_fill(app, serial, app.active_agent)
+		_ = split_draft_fill(app, serial, app.active_agent, keep_words = true)
 	}
 }

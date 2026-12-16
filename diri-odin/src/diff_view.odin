@@ -342,8 +342,7 @@ diff_view_open :: proc(app: ^App_State, cwd: string, prefer_branch: bool) {
 		}
 		if sa := find_agent_idx_by_id(app, src_id); sa >= 0 do app.agents[di].group = app.agents[sa].group
 	}
-	app.active_agent = find_agent_idx_by_id(app, src_id)
-	if !split_add_session(app, di, .Right) do select_agent(app, di)
+	if !split_put(app, di, find_agent_idx_by_id(app, src_id), .Right) do select_agent(app, di)
 }
 
 // Opens the Changes pane and scrolls directly to `file_path` (relative or absolute).
