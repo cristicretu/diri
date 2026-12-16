@@ -1581,12 +1581,156 @@ ab_click_at :: proc(t: ^Ab_Tab, x, y: f64, right, double: bool) -> string {
 	return ""
 }
 
+AB_SCENE_NODES_JS :: `(() => {
+  const vw = Math.max(window.innerWidth || 1280, 1);
+  const vh = Math.max(window.innerHeight || 900, 1);
+  const INTER = 'a[href],button,input:not([type=hidden]),select,textarea,summary,[role=button],[role=link],[role=tab],[role=checkbox],[role=radio],[role=menuitem],[role=option],[role=switch],[role=combobox],[role=textbox],[role=searchbox],[role=gridcell],[role=columnheader],[contenteditable=""],[contenteditable=true],[draggable=true],[data-diri-ref]';
+  const SKIP = {SCRIPT:1,STYLE:1,NOSCRIPT:1,TEMPLATE:1,HEAD:1,META:1,LINK:1,SVG:1,PATH:1,DEFS:1};
+  const clean = (s) => (s || '').replace(/\s+/g, ' ').trim();
+  const shown = (e) => {
+    if (!e || e.id === '__diri_cursor' || e.id === '__diri_cua_cursor' || e.id === '__diri_som') return false;
+    const w = (e.ownerDocument && e.ownerDocument.defaultView) || window;
+    const cs = w.getComputedStyle(e);
+    if (cs.display === 'none' || cs.visibility === 'hidden' || cs.opacity === '0') return false;
+    const r = e.getBoundingClientRect();
+    return r.width > 1 && r.height > 1 && r.bottom > 0 && r.right > 0 && r.top < vh * 1.2 && r.left < vw * 1.2;
+  };
+  const kind = (e) => {
+    const r = e.getAttribute && e.getAttribute('role');
+    if (r) return r.toLowerCase();
+    const t = e.tagName;
+    if (t === 'A') return 'link';
+    if (t === 'BUTTON' || t === 'SUMMARY') return 'button';
+    if (t === 'SELECT') return 'select';
+    if (t === 'TEXTAREA') return 'textbox';
+    if (t === 'INPUT') {
+      const ty = (e.type || 'text').toLowerCase();
+      if (ty === 'checkbox' || ty === 'radio') return ty;
+      if (/^(submit|button|reset|image)$/.test(ty)) return 'button';
+      return 'textbox';
+    }
+    if (t === 'IMG') return 'image';
+    if (t === 'TR') return 'row';
+    if (t === 'TD' || t === 'TH') return 'cell';
+    return e.isContentEditable ? 'textbox' : 'text';
+  };
+  const lbl = (e) => {
+    const a = clean(e.getAttribute && (e.getAttribute('aria-label') || e.getAttribute('title') || e.getAttribute('alt') || e.getAttribute('data-icon') || e.getAttribute('placeholder') || e.getAttribute('name')));
+    if (a) return a.slice(0, 120);
+    if (e.labels && e.labels[0]) { const lt = clean(e.labels[0].innerText); if (lt) return lt.slice(0, 120); }
+    if (e.tagName !== 'INPUT' && e.tagName !== 'TEXTAREA' && e.tagName !== 'SELECT') {
+      const tx = clean(e.innerText || e.textContent);
+      if (tx) return tx.slice(0, 120);
+    }
+    return '';
+  };
+  let nextN = window.__diriRefN || 0;
+  const ensureRef = (e) => {
+    let r = e.getAttribute && e.getAttribute('data-diri-ref');
+    if (!r) { nextN += 1; r = 'e' + nextN; try { e.setAttribute('data-diri-ref', r); } catch {} }
+    return r;
+  };
+  const out = [];
+  const seen = new WeakSet();
+  const scan = (root, ox, oy) => {
+    if (!root || out.length >= 420) return;
+    for (const el of root.querySelectorAll('*')) {
+      if (out.length >= 420) break;
+      if (seen.has(el) || SKIP[el.tagName] || !shown(el)) continue;
+      const isInter = !!(el.matches && el.matches(INTER));
+      const isLeafText = !isInter && (el.childElementCount === 0 || /^(H[1-6]|LABEL|SPAN|P|TD|TH|LI|DT|DD|FIGCAPTION|SECTION|ARTICLE|DIALOG)$/.test(el.tagName) && el.childElementCount <= 4);
+      const isContainer = !isInter && (el.getAttribute('role') === 'dialog' || el.getAttribute('role') === 'region' || el.getAttribute('aria-modal') === 'true' || el.hasAttribute('data-col') || el.tagName === 'DIALOG');
+      if (isInter || isLeafText || isContainer) {
+        const l = isContainer ? clean(el.getAttribute('aria-label') || el.getAttribute('data-col') || (el.querySelector && el.querySelector('h1,h2,h3,h4') && el.querySelector('h1,h2,h3,h4').innerText) || '') : lbl(el);
+        const val = (el.tagName === 'INPUT' || el.tagName === 'TEXTAREA') ? clean(String(el.value || '')).slice(0, 80) : '';
+        if (isInter || l.length > 0) {
+          seen.add(el);
+          const r = el.getBoundingClientRect();
+          const ref = isInter ? ensureRef(el) : (el.getAttribute('data-diri-ref') || '');
+          out.push({ref, role: kind(el), label: l, value: val, x: +((ox + r.left) / vw).toFixed(4), y: +((oy + r.top) / vh).toFixed(4), w: +(r.width / vw).toFixed(4), h: +(r.height / vh).toFixed(4), i: isInter});
+        }
+      }
+      if (el.shadowRoot) scan(el.shadowRoot, ox, oy);
+      if (el.tagName === 'IFRAME') {
+        try {
+          if (el.contentDocument) {
+            const fr = el.getBoundingClientRect();
+            scan(el.contentDocument, ox + fr.left + (el.clientLeft || 0), oy + fr.top + (el.clientTop || 0));
+          }
+        } catch {}
+      }
+    }
+  };
+  scan(document, 0, 0);
+  window.__diriRefN = nextN;
+  return JSON.stringify(out);
+})()`
+
+ab_capture_scene_graph :: proc(t: ^Ab_Tab, allocator := context.temp_allocator) -> (Scene_Graph, bool) {
+	raw, ok := ab_eval(t, AB_SCENE_NODES_JS)
+	if !ok || len(raw) == 0 do return {}, false
+	return scene_graph_from_dom_nodes_json(t.surface_id, raw, allocator)
+}
+
+ab_find_spatial :: proc(surface_id: string, q: Scene_Query, allocator := context.allocator) -> (text: string, err: string) {
+	t := ab_tab_for_surface(surface_id)
+	if t == nil do return "", fmt.aprintf("browser tab %s is gone; open it again", surface_id, allocator = allocator)
+	g, ok := ab_capture_scene_graph(t, context.temp_allocator)
+	if !ok do return "", strings.clone("could not build browser DOM scene graph", allocator)
+	matches := scene_graph_query_all(&g, q, 8, context.temp_allocator)
+	return scene_format_find_results(surface_id, matches, q, allocator), ""
+}
+
+@(private = "file")
+ab_resolve_spatial_ref :: proc(
+	t: ^Ab_Tab,
+	role, name: string,
+	nth: int,
+	spatial: Spatial_Anchor,
+	legacy_anchor := "",
+	legacy_relation := "",
+	target_kind := "",
+) -> (sref: string, match: Scene_Match, ok: bool, err: string) {
+	g, gok := ab_capture_scene_graph(t, context.temp_allocator)
+	if !gok do return "", {}, false, "could not build browser DOM scene graph"
+	q := Scene_Query{
+		role            = role,
+		name            = name,
+		nth             = nth,
+		spatial         = spatial,
+		legacy_anchor   = legacy_anchor,
+		legacy_relation = legacy_relation,
+		target_kind     = target_kind,
+	}
+	m, mok := scene_graph_query(&g, q)
+	if !mok {
+		return "", {}, false, fmt.tprintf("no browser spatial target matched role=%q name=%q icon=%q", role, name, spatial.icon)
+	}
+	return m.node.sref, m, true, ""
+}
+
 // Executes one step. Input goes through CDP Input.* (trusted events) into
 // the headless tab: no window, cursor or focus on the user's desktop moves.
 ab_exec :: proc(t: ^Ab_Tab, act: Action) -> string {
 	switch a in act {
 	case Act_Click:
 		ref, has_ref := ab_ref_or_err(a.sref, a.ref)
+		if !has_ref && (spatial_anchor_active(a.spatial) || (len(a.anchor) > 0 && len(a.relation) > 0)) {
+			sr, sm, sok, serr := ab_resolve_spatial_ref(t, a.role, a.name, a.nth, a.spatial, a.anchor, a.relation, a.target_kind)
+			if !sok do return serr
+			if len(sr) > 0 {
+				ref = sr
+				has_ref = true
+			} else {
+				dims, _ := ab_eval(t, `innerWidth + ',' + innerHeight`)
+				parts := strings.split(dims, ",", context.temp_allocator)
+				w := len(parts) == 2 ? (strconv.parse_f64(parts[0]) or_else 1280) : 1280
+				h := len(parts) == 2 ? (strconv.parse_f64(parts[1]) or_else 900) : 900
+				if e := ab_click_at(t, f64(sm.node.center_x) * w, f64(sm.node.center_y) * h, a.right, a.double); len(e) > 0 do return e
+				ab_settle(t, 1500, 15)
+				return ""
+			}
+		}
 		has_sem := !has_ref && (len(a.role) > 0 || len(a.name) > 0)
 		if has_ref {
 			if fidx, lref, is_xf := ab_parse_frame_ref(ref); is_xf {
@@ -1632,6 +1776,14 @@ ab_exec :: proc(t: ^Ab_Tab, act: Action) -> string {
 
 	case Act_Fill:
 		ref, has_ref := ab_ref_or_err(a.sref, a.ref)
+		if !has_ref && spatial_anchor_active(a.spatial) {
+			sr, _, sok, serr := ab_resolve_spatial_ref(t, a.role, a.name, a.nth, a.spatial)
+			if !sok do return serr
+			if len(sr) > 0 {
+				ref = sr
+				has_ref = true
+			}
+		}
 		has_sem := !has_ref && (len(a.role) > 0 || len(a.name) > 0)
 		mode_str := "replace"
 		switch a.mode {
@@ -1794,31 +1946,51 @@ ab_exec :: proc(t: ^Ab_Tab, act: Action) -> string {
 		return ""
 
 	case Act_Drag:
-		fref, has_fref := ab_ref_or_err(a.from_sref, a.from_ref)
-		has_fsem := !has_fref && (len(a.from_role) > 0 || len(a.from_name) > 0)
-		tref, has_tref := ab_ref_or_err(a.to_sref, a.to_ref)
-		has_tsem := !has_tref && (len(a.to_role) > 0 || len(a.to_name) > 0)
-		src_js := has_fref ? ab_ref_js(fref) : (has_fsem ? ab_semantic_js(a.from_role, a.from_name, 0, true) : "null")
-		dst_js := has_tref ? ab_ref_js(tref) : (has_tsem ? ab_semantic_js(a.to_role, a.to_name, 0, true) : "null")
+		da := a
+		fref, has_fref := ab_ref_or_err(da.from_sref, da.from_ref)
+		src_bounds: Rect
+		if !has_fref && spatial_anchor_active(da.spatial) {
+			sr, sm, sok, serr := ab_resolve_spatial_ref(t, da.from_role, da.from_name, 0, da.spatial)
+			if !sok do return serr
+			src_bounds = sm.node.bounds
+			if len(sr) > 0 {
+				fref = sr
+				has_fref = true
+			} else {
+				da.x0, da.y0 = sm.node.center_x, sm.node.center_y
+			}
+		}
+		has_fsem := !has_fref && (len(da.from_role) > 0 || len(da.from_name) > 0)
+		tref, has_tref := ab_ref_or_err(da.to_sref, da.to_ref)
+		if !has_tref && drag_dest_anchor_active(da.to_spatial) {
+			g, gok := ab_capture_scene_graph(t, context.temp_allocator)
+			if !gok do return "could not build browser DOM scene graph for drag destination"
+			land := scene_graph_drag_landing(&g, da.to_spatial, src_bounds)
+			if !land.ok do return "relational drag destination anchor not found"
+			da.x1, da.y1 = land.x, land.y
+		}
+		has_tsem := !has_tref && !drag_dest_anchor_active(da.to_spatial) && (len(da.to_role) > 0 || len(da.to_name) > 0)
+		src_js := has_fref ? ab_ref_js(fref) : (has_fsem ? ab_semantic_js(da.from_role, da.from_name, 0, true) : "null")
+		dst_js := has_tref ? ab_ref_js(tref) : (has_tsem ? ab_semantic_js(da.to_role, da.to_name, 0, true) : "null")
 		if has_fref || has_fsem || has_tref || has_tsem {
 			if has_fref || has_fsem {
-				_, _, lerr := ab_locate_expr(t, src_js, len(a.from_name) > 0 ? a.from_name : fref, .Drag)
+				_, _, lerr := ab_locate_expr(t, src_js, len(da.from_name) > 0 ? da.from_name : fref, .Drag)
 				if len(lerr) > 0 && lerr != "zero-size" do return lerr
 			}
 			if has_tref || has_tsem {
-				_, _, lerr := ab_locate_expr(t, dst_js, len(a.to_name) > 0 ? a.to_name : tref, .Drag)
+				_, _, lerr := ab_locate_expr(t, dst_js, len(da.to_name) > 0 ? da.to_name : tref, .Drag)
 				if len(lerr) > 0 && lerr != "zero-size" do return lerr
 			}
 		}
-		edge_str := strings.to_lower(strings.trim_space(a.from_edge), context.temp_allocator)
+		edge_str := strings.to_lower(strings.trim_space(da.from_edge), context.temp_allocator)
 		geom_js := fmt.tprintf(
 			`(() => {{ const vw = innerWidth || 1280, vh = innerHeight || 900; const se = %s; const de = %s; const edge = %q; const sr = se ? se.getBoundingClientRect() : null; const dr = de ? de.getBoundingClientRect() : null; let x0 = (%.4f > 1 ? %.4f : %.4f * vw), y0 = (%.4f > 1 ? %.4f : %.4f * vh); if (sr) {{ const ix = Math.min(4, sr.width * 0.25), iy = Math.min(4, sr.height * 0.25); x0 = sr.left + sr.width * %.4f; y0 = sr.top + sr.height * %.4f; if (edge === 'top') y0 = sr.top + iy; else if (edge === 'bottom') y0 = sr.bottom - iy; else if (edge === 'left') x0 = sr.left + ix; else if (edge === 'right') x0 = sr.right - ix; }} let x1 = (%.4f > 1 ? %.4f : %.4f * vw), y1 = (%.4f > 1 ? %.4f : %.4f * vh); if (dr) {{ x1 = dr.left + dr.width * %.4f; y1 = dr.top + dr.height * %.4f; }} else if (%s) {{ x1 = x0 + %.2f; y1 = y0 + %.2f; }} const hit = se || document.elementFromPoint(x0, y0); const isDnd = !!(hit && (hit.draggable || (hit.getAttribute && hit.getAttribute('draggable') === 'true'))); return x0.toFixed(1) + ',' + y0.toFixed(1) + ',' + x1.toFixed(1) + ',' + y1.toFixed(1) + ',' + (isDnd ? '1' : '0'); }})()`,
 			src_js, dst_js, edge_str,
-			a.x0, a.x0, a.x0, a.y0, a.y0, a.y0,
-			a.has_from_xy ? a.from_x : f32(0.5), a.has_from_xy ? a.from_y : f32(0.5),
-			a.x1, a.x1, a.x1, a.y1, a.y1, a.y1,
-			a.has_to_xy ? a.to_x : f32(0.5), a.has_to_xy ? a.to_y : f32(0.5),
-			a.has_delta ? "true" : "false", a.dx, a.dy,
+			da.x0, da.x0, da.x0, da.y0, da.y0, da.y0,
+			da.has_from_xy ? da.from_x : f32(0.5), da.has_from_xy ? da.from_y : f32(0.5),
+			da.x1, da.x1, da.x1, da.y1, da.y1, da.y1,
+			da.has_to_xy ? da.to_x : f32(0.5), da.has_to_xy ? da.to_y : f32(0.5),
+			da.has_delta ? "true" : "false", da.dx, da.dy,
 		)
 		gv, gok := ab_eval(t, geom_js)
 		if !gok do return "drag failed"
@@ -1865,6 +2037,21 @@ ab_exec :: proc(t: ^Ab_Tab, act: Action) -> string {
 
 	case Act_Hover:
 		ref, has_ref := ab_ref_or_err(a.sref, a.ref)
+		if !has_ref && spatial_anchor_active(a.spatial) {
+			sr, sm, sok, serr := ab_resolve_spatial_ref(t, a.role, a.name, 0, a.spatial)
+			if !sok do return serr
+			if len(sr) > 0 {
+				ref = sr
+				has_ref = true
+			} else {
+				dims, _ := ab_eval(t, `innerWidth + ',' + innerHeight`)
+				parts := strings.split(dims, ",", context.temp_allocator)
+				w := len(parts) == 2 ? (strconv.parse_f64(parts[0]) or_else 1280) : 1280
+				h := len(parts) == 2 ? (strconv.parse_f64(parts[1]) or_else 900) : 900
+				_, _ = ab_call(t, "Input.dispatchMouseEvent", fmt.tprintf(`{{"type":"mouseMoved","x":%.1f,"y":%.1f}}`, f64(sm.node.center_x) * w, f64(sm.node.center_y) * h))
+				return ""
+			}
+		}
 		has_sem := !has_ref && (len(a.role) > 0 || len(a.name) > 0)
 		hx, hy: f64 = f64(a.x) * 1280, f64(a.y) * 900
 		target_js := "null"
@@ -1896,6 +2083,14 @@ ab_exec :: proc(t: ^Ab_Tab, act: Action) -> string {
 
 	case Act_Clear:
 		ref, has_ref := ab_ref_or_err(a.sref, a.ref)
+		if !has_ref && spatial_anchor_active(a.spatial) {
+			sr, _, sok, serr := ab_resolve_spatial_ref(t, a.role, a.name, 0, a.spatial)
+			if !sok do return serr
+			if len(sr) > 0 {
+				ref = sr
+				has_ref = true
+			}
+		}
 		if has_ref {
 			_, _ = ab_eval(t, fmt.tprintf(`(() => {{ const e = %s; if (!e) return ''; e.focus(); if ('value' in e) {{ e.value = ''; e.dispatchEvent(new Event('input', {{bubbles:true}})); e.dispatchEvent(new Event('change', {{bubbles:true}})); }} else if (e.isContentEditable) {{ const PRES = '.gmail_signature_prefix,.gmail_signature,[data-smartmail="gmail_signature"],.gmail_quote,.gmail_extra,.gmail_attr,blockquote.gmail_quote,blockquote[type="cite"],#AppleMailSignature,#Signature,#divRplyFwdMsg,.protonmail_signature_block,.protonmail_quote,[data-signature],[data-testid*="signature" i],[class*="email-signature" i],[class*="mail-signature" i]'; const hit = e.querySelector(PRES); if (hit && hit !== e) {{ let b = hit; while (b.parentNode && b.parentNode !== e) {{ let hb = false; for (let p = b.previousSibling; p; p = p.previousSibling) {{ if (p.nodeType === 3 ? (p.data || '').trim() !== '' && (p.data || '').trim() !== '--' : (p.tagName !== 'BR' && !(p.matches && p.matches('.gmail_signature_prefix')))) {{ hb = true; break; }} }} if (hb) break; b = b.parentNode; }} while (b.previousSibling && ((b.previousSibling.nodeType === 1 && b.previousSibling.tagName === 'BR' && b.previousSibling.getAttribute('clear') === 'all') || (b.previousSibling.nodeType === 3 && ((b.previousSibling.data || '').trim() === '' || (b.previousSibling.data || '').trim() === '--')) || (b.previousSibling.nodeType === 1 && b.previousSibling.matches && b.previousSibling.matches('.gmail_signature_prefix')))) b = b.previousSibling; const del = document.createRange(); del.setStart(e, 0); del.setEndBefore(b); del.deleteContents(); const slot = document.createElement('div'); slot.appendChild(document.createElement('br')); b.parentNode.insertBefore(slot, b); const sl = window.getSelection(); if (sl) {{ const r = document.createRange(); r.setStart(slot, 0); r.collapse(true); sl.removeAllRanges(); sl.addRange(r); }} }} else {{ document.execCommand('selectAll'); document.execCommand('delete'); }} }} return ''; }})()`, ab_ref_js(ref)))
 		}
@@ -1903,6 +2098,14 @@ ab_exec :: proc(t: ^Ab_Tab, act: Action) -> string {
 
 	case Act_Select:
 		ref, has_ref := ab_ref_or_err(a.sref, a.ref)
+		if !has_ref && spatial_anchor_active(a.spatial) {
+			sr, _, sok, serr := ab_resolve_spatial_ref(t, a.role, a.name, a.nth, a.spatial)
+			if !sok do return serr
+			if len(sr) > 0 {
+				ref = sr
+				has_ref = true
+			}
+		}
 		has_sem := !has_ref && (len(a.role) > 0 || len(a.name) > 0)
 		if !has_ref && !has_sem do return "select requires a ref or {role, name}"
 		target_js := has_ref ? ab_ref_js(ref) : ab_semantic_js(a.role, a.name, a.nth)

@@ -185,21 +185,45 @@ Action_Verify :: struct {
 	state_name:   string, // optional state label to auto-learn on verified runs
 }
 
+// ── Unified Spatial Relational Anchor Types ─────────────────────────────────
+
+Spatial_Anchor :: struct {
+	same_row_as: string, // anchor label/text (supports | alternatives)
+	right_of:    string,
+	left_of:     string,
+	below:       string,
+	above:       string,
+	inside:      string,
+	near:        string,
+	near_radius: f32,    // optional max Euclidean radius for `near` (0 = unbounded)
+	icon:        string, // semantic/visual icon label (e.g. "trash", "Send", "top-right icon", "gear")
+}
+
+Drag_Destination_Anchor :: struct {
+	to_right_of: string,
+	to_left_of:  string,
+	to_below:    string,
+	to_above:    string,
+	to_inside:   string,
+	to_near:     string,
+}
+
 Act_Click :: struct {
-	ref:          u16, // >0 resolves via snapshot node; 0 uses semantic or raw (x, y)
-	x, y:         f32,
-	phone_coords: bool, // true when (x, y) are 0..1 inside the mirrored phone bezel (px/py)
-	double:       bool,
-	right:        bool,
-	confirm:      bool, // true => show restrained inline confirmation pill anchored beside the target before clicking
-	sref:         string, // browser ref ("e12")
-	role:         string, // optional semantic fallback: role ("button", "link", ...)
-	name:         string, // optional semantic fallback: label substring ("Save")
-	prompt:       string, // optional visual target prompt for Apple Silicon Reflex sidecar
-	callout:      string, // optional brief action callout shown beside the target highlight
-	anchor:        string, // optional spatial graph anchor label (e.g. "Invoice #402")
-	relation:      string, // optional spatial relation (right_of, left_of, below, above, inside, same_row, nearest_to)
-	target_kind:   string, // optional spatial target kind (any, text, control, icon, input, button, row)
+	ref:           u16, // >0 resolves via snapshot node; 0 uses semantic or raw (x, y)
+	x, y:          f32,
+	phone_coords:  bool, // true when (x, y) are 0..1 inside the mirrored phone bezel (px/py)
+	double:        bool,
+	right:         bool,
+	confirm:       bool, // true => show restrained inline confirmation pill anchored beside the target before clicking
+	sref:          string, // browser ref ("e12")
+	role:          string, // optional semantic fallback: role ("button", "link", ...)
+	name:          string, // optional semantic fallback: label substring ("Save")
+	prompt:        string, // optional visual target prompt for Apple Silicon Reflex sidecar
+	callout:       string, // optional brief action callout shown beside the target highlight
+	anchor:        string, // legacy spatial graph anchor label (e.g. "Invoice #402")
+	relation:      string, // legacy spatial relation (right_of, left_of, below, above, inside, same_row, nearest_to)
+	target_kind:   string, // legacy spatial target kind (any, text, control, icon, input, button, row)
+	spatial:       Spatial_Anchor,
 	nth:           int,    // 0-based match index for semantic fallback
 	expect_change: bool,   // on mirror: if frame_hash doesn't change within 180ms, retry tap once automatically
 	verify_state:  string,
@@ -233,6 +257,7 @@ Act_Fill :: struct {
 	sref:         string,
 	role:         string,
 	name:         string,
+	spatial:      Spatial_Anchor,
 	nth:          int,
 	select_text:  string, // optional exact substring inside field/editor to select (and replace if text != "")
 	verify_state: string,
@@ -287,11 +312,13 @@ Act_Drag :: struct {
 	from_name:    string,
 	from_prompt:  string, // optional visual source prompt for Apple Silicon Reflex sidecar
 	from_edge:    string,
+	spatial:      Spatial_Anchor,
 	to_ref:       u16,
 	to_sref:      string,
 	to_role:      string,
 	to_name:      string,
 	to_prompt:    string, // optional visual destination prompt for Apple Silicon Reflex sidecar
+	to_spatial:   Drag_Destination_Anchor,
 	verify_state: string,
 	auto_rewind:  bool,
 	state_name:   string,
@@ -303,6 +330,7 @@ Act_Hover :: struct {
 	sref:         string,
 	role:         string,
 	name:         string,
+	spatial:      Spatial_Anchor,
 	verify_state: string,
 	auto_rewind:  bool,
 	state_name:   string,
@@ -313,6 +341,7 @@ Act_Clear :: struct {
 	sref:         string,
 	role:         string,
 	name:         string,
+	spatial:      Spatial_Anchor,
 	verify_state: string,
 	auto_rewind:  bool,
 	state_name:   string,
@@ -324,6 +353,7 @@ Act_Select :: struct {
 	sref:         string,
 	role:         string,
 	name:         string,
+	spatial:      Spatial_Anchor,
 	nth:          int,
 	verify_state: string,
 	auto_rewind:  bool,
