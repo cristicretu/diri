@@ -24,6 +24,7 @@
 #include <windows.h>
 #include <dwmapi.h>
 #include <psapi.h>
+#include <tlhelp32.h>
 #include <ole2.h>
 #include <oleauto.h>
 #include <uiautomation.h>
@@ -1645,6 +1646,45 @@ bool cua_hal_post_swipe_ex(int32_t pid, uint32_t window_id, float x0, float y0, 
     return cua_hal_post_drag(pid, window_id, x0, y0, x1, y1, duration_ms);
 }
 
+int cua_hal_validate_trackpad_gesture(int kind) {
+    if (kind == CUA_GESTURE_PAN) return 0;
+    if (kind < CUA_GESTURE_PINCH || kind > CUA_GESTURE_SWIPE) return -1;
+    return -3;
+}
+
+int cua_hal_post_trackpad_gesture(
+    uint32_t wid,
+    int pid,
+    int kind,
+    double x,
+    double y,
+    double value,
+    double dx,
+    double dy,
+    int steps,
+    int duration_ms
+) {
+    (void)value;
+    if (kind < CUA_GESTURE_PINCH || kind > CUA_GESTURE_SWIPE) return -1;
+    if (kind == CUA_GESTURE_PAN) {
+        int n = steps > 0 ? steps : 6;
+        if (n > 20) n = 20;
+        int dur = duration_ms > 0 ? duration_ms : 160;
+        int step_ms = dur / n;
+        float nx = (float)(x < 0.0 ? 0.0 : (x > 1.0 ? 1.0 : x));
+        float ny = (float)(y < 0.0 ? 0.0 : (y > 1.0 ? 1.0 : y));
+        float sdx = (float)(dx / (double)n);
+        float sdy = (float)(dy / (double)n);
+        bool any = false;
+        for (int i = 0; i < n; i++) {
+            if (cua_hal_post_scroll((int32_t)pid, wid, nx, ny, sdx, sdy)) any = true;
+            if (step_ms > 0 && i + 1 < n) Sleep((DWORD)step_ms);
+        }
+        return any ? 0 : -1;
+    }
+    return -3;
+}
+
 // ── Browser Discovery & Windows Registry NMH Helper ──────────────────────────
 
 bool cua_hal_gui_session_available(void) { return false; }
@@ -1831,6 +1871,25 @@ int32_t cua_hal_app_name(int32_t pid, char *out, int32_t cap) {
     if (len > 4 && ascii_ieq(nm + len - 4, ".exe")) nm[len - 4] = '\0';
     copy_str(out, cap, nm);
     return (int32_t)strlen(out);
+}
+
+int32_t cua_hal_parent_pid(int32_t pid) {
+    if (pid <= 1) return 0;
+    HANDLE snap = CreateToolhelp32Snapshot(TH32CS_SNAPPROCESS, 0);
+    if (snap == INVALID_HANDLE_VALUE) return 0;
+    PROCESSENTRY32W pe;
+    pe.dwSize = sizeof(pe);
+    int32_t ppid = 0;
+    if (Process32FirstW(snap, &pe)) {
+        do {
+            if ((int32_t)pe.th32ProcessID == pid) {
+                ppid = (int32_t)pe.th32ParentProcessID;
+                break;
+            }
+        } while (Process32NextW(snap, &pe));
+    }
+    CloseHandle(snap);
+    return ppid;
 }
 
 bool cua_hal_app_bundle_info(int32_t pid, char *bundle_id, int32_t bid_cap, char *name, int32_t name_cap, char *version, int32_t ver_cap) {

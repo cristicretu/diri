@@ -771,6 +771,31 @@ cdp_exec_action :: proc(
 		))
 		return true, ""
 
+	case Act_Gesture:
+		px := (a.has_xy ? f64(a.x) : 0.5) * 1280.0
+		py := (a.has_xy ? f64(a.y) : 0.5) * 800.0
+		switch a.gesture {
+		case .Pinch, .Smart_Zoom:
+			delta := a.gesture == .Smart_Zoom ? 0.5 : a.value
+			sf := clamp(1.0 + delta, 0.1, 10.0)
+			if _, ok_p := cdp_call(&conn, "Input.synthesizePinchGesture", fmt.tprintf(
+				`{{"x":%.1f,"y":%.1f,"scaleFactor":%.4f,"relativeSpeed":800,"gestureSourceType":"default"}}`,
+				px, py, sf,
+			)); !ok_p {
+				_, _ = cdp_call(&conn, "Input.dispatchMouseEvent", fmt.tprintf(
+					`{{"type":"mouseWheel","x":%.1f,"y":%.1f,"deltaX":0,"deltaY":%.2f,"modifiers":2}}`,
+					px, py, -delta * 240.0,
+				))
+			}
+		case .Pan, .Swipe:
+			_, _ = cdp_call(&conn, "Input.dispatchMouseEvent", fmt.tprintf(
+				`{{"type":"mouseWheel","x":%.1f,"y":%.1f,"deltaX":%.2f,"deltaY":%.2f}}`,
+				px, py, a.dx, a.dy,
+			))
+		case .Rotate:
+		}
+		return true, ""
+
 	case Act_Goto:
 		return false, "goto needs the agent browser"
 

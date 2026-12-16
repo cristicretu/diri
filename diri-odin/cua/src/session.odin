@@ -654,6 +654,7 @@ session_act_batch :: proc(
 				case Act_Clear: next_needs_snap = (len(na.name) > 0 || spatial_anchor_active(na.spatial)) && na.ref == 0
 				case Act_Select: next_needs_snap = (len(na.name) > 0 || spatial_anchor_active(na.spatial)) && na.ref == 0
 				case Act_Goto:  next_needs_snap = is_mirror && strings.equal_fold(strings.trim_space(na.url), "back")
+				case Act_Gesture: next_needs_snap = (len(na.name) > 0 || spatial_anchor_active(na.spatial)) && na.ref == 0
 				case Act_Scroll, Act_Scroll_To, Act_Scroll_To_Top, Act_Harvest_List, Act_Patch_Text, Act_Key, Act_Swipe, Act_Drag, Act_Menu, Act_Wait_Idle, Act_Upload, Act_Dialog, Act_Rewind, Act_Mute, Act_Watch, Act_Stream:
 				}
 				if next_needs_snap {

@@ -1945,6 +1945,13 @@ continuity_exec_handoff :: proc(
 			return {}, strings.clone(terr, allocator)
 		}
 		to_sid = tsid
+		if ctx != nil && ctx.reg != nil {
+			if to_info, ok_ti := registry_resolve_surface(ctx.reg, ctx.sm, to_sid, context.temp_allocator); ok_ti {
+				if blocked, breason := self_guard_check_surface(to_info, allocator); blocked {
+					return {}, breason
+				}
+			}
+		}
 		if len(deliver_payload) == 0 {
 			return {}, fmt.aprintf("handoff produced empty payload for %s", to_sid, allocator = allocator)
 		}

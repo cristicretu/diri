@@ -158,6 +158,7 @@ Surface_Info :: struct {
 	kind:         Surface_Kind,
 	title:        string,
 	app_or_url:   string,
+	bundle_id:    string,
 	pid:          i32,
 	window_id:    u32,
 	layer:        i32,
@@ -522,6 +523,109 @@ Act_Stream :: struct {
 	interactive:  bool,
 }
 
+Gesture_Kind :: enum u8 {
+	Pinch      = 1,
+	Rotate     = 2,
+	Smart_Zoom = 3,
+	Pan        = 4,
+	Swipe      = 5,
+}
+
+gesture_kind_str :: proc(k: Gesture_Kind) -> string {
+	switch k {
+	case .Pinch:      return "pinch"
+	case .Rotate:     return "rotate"
+	case .Smart_Zoom: return "smart_zoom"
+	case .Pan:        return "pan"
+	case .Swipe:      return "swipe"
+	}
+	return "pinch"
+}
+
+parse_gesture_kind :: proc(s: string) -> (Gesture_Kind, bool) {
+	switch strings.to_lower(strings.trim_space(s), context.temp_allocator) {
+	case "pinch", "magnify", "zoom":                          return .Pinch, true
+	case "rotate":                                            return .Rotate, true
+	case "smart_zoom", "smartzoom", "smart_magnify", "smartmagnify": return .Smart_Zoom, true
+	case "pan":                                               return .Pan, true
+	case "swipe":                                             return .Swipe, true
+	}
+	return .Pinch, false
+}
+
+Gesture_Phase :: enum u8 {
+	None      = 0,
+	Began     = 1,
+	Changed   = 2,
+	Ended     = 4,
+	Cancelled = 8,
+}
+
+Gesture_Sample :: struct {
+	phase: Gesture_Phase,
+	delta: f64,
+	dx:    f64,
+	dy:    f64,
+}
+
+// Smoothstep phase curve (`Began -> N Changed -> Ended`) whose deltas sum identically to
+// `(value, dx, dy)` while ramping velocity smoothly from 0 -> peak -> 0.
+gesture_build_phase_curve :: proc(
+	kind: Gesture_Kind,
+	value: f64,
+	dx, dy: f64,
+	steps: int,
+	allocator := context.temp_allocator,
+) -> []Gesture_Sample {
+	if kind == .Smart_Zoom {
+		out := make([]Gesture_Sample, 1, allocator)
+		out[0] = Gesture_Sample{phase = .None}
+		return out
+	}
+	if kind == .Swipe {
+		out := make([]Gesture_Sample, 2, allocator)
+		out[0] = Gesture_Sample{phase = .Began, dx = dx, dy = dy}
+		out[1] = Gesture_Sample{phase = .Ended}
+		return out
+	}
+	n := clamp(steps > 0 ? steps : 12, 1, 60)
+	out := make([]Gesture_Sample, n + 2, allocator)
+	out[0] = Gesture_Sample{phase = .Began}
+	prev_s: f64 = 0.0
+	for i in 1 ..= n {
+		t := f64(i) / f64(n)
+		cur_s := t * t * (3.0 - 2.0 * t)
+		w := cur_s - prev_s
+		prev_s = cur_s
+		out[i] = Gesture_Sample{
+			phase = .Changed,
+			delta = value * w,
+			dx    = dx * w,
+			dy    = dy * w,
+		}
+	}
+	out[n + 1] = Gesture_Sample{phase = .Ended}
+	return out
+}
+
+Act_Gesture :: struct {
+	gesture:      Gesture_Kind,
+	ref:          u16,
+	sref:         string,
+	role:         string,
+	name:         string,
+	spatial:      Spatial_Anchor,
+	x, y:         f32,
+	has_xy:       bool,
+	value:        f64, // pinch magnification delta (+0.5 / -0.3) or rotate degrees
+	dx, dy:       f64, // pan / swipe delta
+	steps:        int, // default 12
+	duration_ms:  int, // default 220
+	verify_state: string,
+	auto_rewind:  bool,
+	state_name:   string,
+}
+
 Action :: union {
 	Act_Click,
 	Act_Fill,
@@ -545,6 +649,7 @@ Action :: union {
 	Act_Mute,
 	Act_Watch,
 	Act_Stream,
+	Act_Gesture,
 }
 
 action_verify_opts :: proc(act: Action) -> Action_Verify {
@@ -567,6 +672,7 @@ action_verify_opts :: proc(act: Action) -> Action_Verify {
 	case Act_Goto:          return {a.verify_state, a.auto_rewind, a.state_name}
 	case Act_Upload:        return {a.verify_state, a.auto_rewind, a.state_name}
 	case Act_Dialog:        return {a.verify_state, a.auto_rewind, a.state_name}
+	case Act_Gesture:       return {a.verify_state, a.auto_rewind, a.state_name}
 	case Act_Rewind, Act_Mute, Act_Watch, Act_Stream: return {}
 	}
 	return {}
@@ -593,6 +699,7 @@ action_set_verify_opts :: proc(act: ^Action, v: Action_Verify) {
 	case Act_Goto:          a.verify_state = v.verify_state; a.auto_rewind = v.auto_rewind; a.state_name = v.state_name
 	case Act_Upload:        a.verify_state = v.verify_state; a.auto_rewind = v.auto_rewind; a.state_name = v.state_name
 	case Act_Dialog:        a.verify_state = v.verify_state; a.auto_rewind = v.auto_rewind; a.state_name = v.state_name
+	case Act_Gesture:       a.verify_state = v.verify_state; a.auto_rewind = v.auto_rewind; a.state_name = v.state_name
 	case Act_Rewind, Act_Mute, Act_Watch, Act_Stream:
 	}
 }

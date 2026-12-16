@@ -239,6 +239,8 @@ foreign cua_shims {
 	cua_hal_post_swipe_ex          :: proc(pid: i32, window_id: u32, x0, y0, x1, y1: f32, duration_ms: u16, inertia: bool) -> bool ---
 	cua_hal_post_drag              :: proc(pid: i32, window_id: u32, x0, y0, x1, y1: f32, duration_ms: u16) -> bool ---
 	cua_hal_post_drag_ex           :: proc(pid: i32, window_id: u32, x0, y0, x1, y1: f32, duration_ms: u16, mods: u32) -> bool ---
+	cua_hal_post_trackpad_gesture     :: proc(wid: u32, pid: c.int, kind: c.int, x, y, value, dx, dy: f64, steps, duration_ms: c.int) -> c.int ---
+	cua_hal_validate_trackpad_gesture :: proc(kind: c.int) -> c.int ---
 	cua_hal_set_motor              :: proc(mode: i32) ---
 	cua_hal_get_motor              :: proc() -> i32 ---
 
@@ -265,6 +267,7 @@ foreign cua_shims {
 	cua_hal_open                   :: proc(target: cstring, app: cstring, activate: bool) -> Cua_Open_Result ---
 	cua_hal_app_is_active          :: proc(pid: i32) -> bool ---
 	cua_hal_app_name               :: proc(pid: i32, out: [^]u8, cap: i32) -> i32 ---
+	cua_hal_parent_pid             :: proc(pid: i32) -> i32 ---
 	cua_hal_app_bundle_info        :: proc(pid: i32, bundle_id: [^]u8, bid_cap: i32, name: [^]u8, name_cap: i32, version: [^]u8, ver_cap: i32) -> bool ---
 	cua_hal_resolve_installed_app  :: proc(query: cstring, bundle_id: [^]u8, bid_cap: i32, name: [^]u8, name_cap: i32, version: [^]u8, ver_cap: i32) -> bool ---
 	cua_hal_set_pid_audio_muted    :: proc(pid: i32, muted: bool, err_buf: [^]u8, err_cap: i32) -> bool ---
@@ -413,6 +416,7 @@ registry_destroy :: proc(reg: ^Surface_Registry) {
 		delete(m.info.id)
 		delete(m.info.title)
 		delete(m.info.app_or_url)
+		delete(m.info.bundle_id)
 		for n in m.nodes {
 			delete(n.label)
 			delete(n.value)
@@ -743,6 +747,9 @@ cua_close_desktop_window_with :: proc(
 	discard_changes := false,
 	allocator := context.temp_allocator,
 ) -> Desktop_Close_Result {
+	if blocked, reason := self_guard_check_surface(info, allocator); blocked {
+		return Desktop_Close_Result{error_msg = reason}
+	}
 	if allowed, reason := cua_desktop_close_allowed(reg, info, close_app, force_user_window, allocator); !allowed {
 		return Desktop_Close_Result{error_msg = reason}
 	}
@@ -1001,6 +1008,7 @@ registry_list_surfaces :: proc(
 			kind         = kind,
 			title        = cstr_buf_to_string(w.title[:]),
 			app_or_url   = cstr_buf_to_string(w.app_name[:]),
+			bundle_id    = cstr_buf_to_string(w.bundle_id[:]),
 			pid          = w.pid,
 			window_id    = w.window_id,
 			layer        = w.layer,
@@ -1014,6 +1022,7 @@ registry_list_surfaces :: proc(
 		info.id = strings.clone(info.id, allocator)
 		info.title = strings.clone(info.title, allocator)
 		info.app_or_url = strings.clone(info.app_or_url, allocator)
+		info.bundle_id = strings.clone(info.bundle_id, allocator)
 		info.leased_by = strings.clone(info.leased_by, allocator)
 		append(&out, info)
 	}
@@ -1069,6 +1078,7 @@ registry_resolve_surface :: proc(
 						kind         = kind,
 						title        = strings.clone(cstr_buf_to_string(w.title[:]), allocator),
 						app_or_url   = strings.clone(cstr_buf_to_string(w.app_name[:]), allocator),
+						bundle_id    = strings.clone(cstr_buf_to_string(w.bundle_id[:]), allocator),
 						pid          = w.pid,
 						window_id    = w.window_id,
 						layer        = w.layer,
@@ -1449,6 +1459,13 @@ registry_exec_action :: proc(
 	info, found := registry_resolve_surface(reg, sm, sess.surface_id, context.temp_allocator)
 	if !found do return false, fmt.tprintf("surface not found: %s", sess.surface_id)
 	trace_app(info.app_or_url)
+
+	if action_is_mutating(act) {
+		if blocked, reason := self_guard_check_surface(info, context.temp_allocator); blocked {
+			trace_delivery("self_guard_refused")
+			return false, reason
+		}
+	}
 
 	target_node: ^Ui_Node = nil
 	tx: f32 = sess.last_x
@@ -2301,6 +2318,29 @@ registry_exec_action :: proc(
 		return ok_m, err_m
 	case Act_Watch, Act_Stream:
 		return true, ""
+	case Act_Gesture:
+		mkind = a.gesture == .Swipe ? .Swipe : .Scroll
+		if a.ref == 0 && spatial_anchor_active(a.spatial) {
+			n, sx, sy, sbox, slbl, sok, serr := resolve_spatial_target(snap, info, a.role, a.name, 0, a.spatial)
+			if !sok do return false, serr
+			target_node = n
+			tx, ty = sx, sy
+			trect = sbox
+			mlabel = len(slbl) > 0 ? slbl : gesture_kind_str(a.gesture)
+		} else if a.ref > 0 || len(a.role) > 0 || len(a.name) > 0 {
+			n, rerr := resolve_target_node(snap, a.ref, a.role, a.name, 0)
+			if len(rerr) > 0 do return false, rerr
+			target_node = n
+			tx, ty = rect_center(n.bounds)
+			trect = n.bounds
+			mlabel = len(n.label) > 0 ? n.label : gesture_kind_str(a.gesture)
+		} else if a.has_xy {
+			tx, ty = a.x, a.y
+			mlabel = gesture_kind_str(a.gesture)
+		} else {
+			tx, ty = 0.5, 0.5
+			mlabel = gesture_kind_str(a.gesture)
+		}
 	}
 
 	ev := session_record_motion(sm, sess, mkind, tx, ty, trect, mlabel)
@@ -2387,7 +2427,7 @@ registry_exec_action :: proc(
 			return sim_err(cua_sim_swipe(cudid, 0.5, y0, 0.5, y1, 180))
 		case Act_Key:
 			return sim_err(cua_sim_type_text(cudid, strings.clone_to_cstring(a.key == "Enter" ? "\n" : a.key, context.temp_allocator)))
-		case Act_Hover, Act_Select, Act_Scroll_To, Act_Scroll_To_Top, Act_Harvest_List, Act_Patch_Text, Act_Menu, Act_Wait_Idle, Act_Goto, Act_Upload, Act_Dialog, Act_Rewind, Act_Mute, Act_Watch, Act_Stream:
+		case Act_Hover, Act_Select, Act_Scroll_To, Act_Scroll_To_Top, Act_Harvest_List, Act_Patch_Text, Act_Menu, Act_Wait_Idle, Act_Goto, Act_Upload, Act_Dialog, Act_Rewind, Act_Mute, Act_Watch, Act_Stream, Act_Gesture:
 			return true, ""
 		}
 
@@ -3322,6 +3362,22 @@ hid_post_drag_locked :: proc(
 	return cua_hal_post_drag_ex(pid, window_id, x0, y0, x1, y1, duration_ms, mods)
 }
 
+hid_post_trackpad_gesture_locked :: proc(
+	window_id: u32,
+	pid: i32,
+	kind: i32,
+	x, y, value, dx, dy: f64,
+	steps, duration_ms: i32,
+) -> i32 {
+	g := coord_pid_lock(pid)
+	defer coord_pid_unlock(g)
+	return i32(cua_hal_post_trackpad_gesture(
+		window_id, c.int(pid), c.int(kind),
+		x, y, value, dx, dy,
+		c.int(steps), c.int(duration_ms),
+	))
+}
+
 hid_paste_text_locked :: proc(
 	pid: i32,
 	window_id: u32,
@@ -3348,6 +3404,11 @@ hid_paste_files_locked :: proc(
 
 @(private = "file")
 desktop_exec_action :: proc(reg: ^Surface_Registry, info: Surface_Info, snap: ^Ui_Snapshot, act: Action, target_node: ^Ui_Node, tx, ty: f32) -> (ok: bool, err: string, method: string, verified: bool) {
+	if action_is_mutating(act) {
+		if blocked, reason := self_guard_check_surface(info, context.temp_allocator); blocked {
+			return false, reason, "self_guard_refused", false
+		}
+	}
 	mbuf: [64]u8
 	phys_keys := info.kind == .Iphone_Mirror
 	switch a in act {
@@ -3678,6 +3739,23 @@ desktop_exec_action :: proc(reg: ^Surface_Registry, info: Surface_Info, snap: ^U
 		ok_d := hid_post_drag_locked(info.pid, info.window_id, a.x0, a.y0, a.x1, a.y1, a.duration_ms, u32(a.mods))
 		return ok_d, ok_d ? "" : "drag failed", "skylight_drag", false
 
+	case Act_Gesture:
+		rc := hid_post_trackpad_gesture_locked(
+			info.window_id, info.pid, i32(a.gesture),
+			f64(tx), f64(ty), a.value, a.dx, a.dy,
+			i32(a.steps), i32(a.duration_ms),
+		)
+		if rc == 0 {
+			return true, "", fmt.tprintf("skylight_gesture_%s", gesture_kind_str(a.gesture)), false
+		}
+		if rc == -2 {
+			return false, "trackpad gesture rejected by macOS NSEvent runtime validation", "skylight_gesture_invalid", false
+		}
+		if rc == -3 {
+			return false, fmt.tprintf("trackpad gesture %q is not supported on this platform", gesture_kind_str(a.gesture)), "gesture_unsupported", false
+		}
+		return false, fmt.tprintf("trackpad gesture %q failed", gesture_kind_str(a.gesture)), "skylight_gesture_failed", false
+
 	case Act_Goto:
 		if info.kind == .Iphone_Mirror {
 			u := strings.trim_space(a.url)
@@ -3884,6 +3962,7 @@ action_name :: proc(act: Action) -> string {
 	case Act_Mute:      return "mute"
 	case Act_Watch:     return "watch"
 	case Act_Stream:    return "stream"
+	case Act_Gesture:   return "gesture"
 	}
 	return "action"
 }
@@ -3947,6 +4026,11 @@ mock_exec_action :: proc(reg: ^Surface_Registry, surface_id: string, act: Action
 		return true, ""
 	case Act_Swipe, Act_Drag:
 		m.scroll_y += 120.0
+		return true, ""
+	case Act_Gesture:
+		if a.gesture == .Pan || a.gesture == .Swipe {
+			m.scroll_y += f32(a.dy)
+		}
 		return true, ""
 	case Act_Patch_Text:
 		for &mn in m.nodes {

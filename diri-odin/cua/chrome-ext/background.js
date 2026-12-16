@@ -3636,6 +3636,117 @@ async function doStep(tab, msg, step, trusted, batchState) {
     step = Object.assign({}, step, { op: "fill", select_text: needle, text: repl, nth: occ });
   } else if (step.op === "jump_to") {
     step = Object.assign({}, step, { op: "scroll_to" });
+  } else if (step.op === "pinch" || step.op === "rotate" || step.op === "smart_zoom" || step.op === "smartzoom") {
+    step = Object.assign({}, step, { op: "gesture", gesture: step.op === "smartzoom" ? "smart_zoom" : step.op });
+  }
+  if (step.op === "gesture") {
+    const gkind = String(step.gesture || step.kind || step.type || "pinch").trim().toLowerCase();
+    const geom = await runSafe(tabId, (s, rx, ry) => {
+      const vw = window.innerWidth || 1280, vh = window.innerHeight || 800;
+      let cx = (typeof rx === "number" ? rx : 0.5), cy = (typeof ry === "number" ? ry : 0.5);
+      cx = cx > 1 ? cx : cx * vw;
+      cy = cy > 1 ? cy : cy * vh;
+      if (s) {
+        const el = document.querySelector(s);
+        if (el) {
+          const rc = el.getBoundingClientRect();
+          if (rc.width > 0 && rc.height > 0) {
+            cx = rc.left + rc.width * 0.5;
+            cy = rc.top + rc.height * 0.5;
+          }
+        }
+      }
+      return { x: Math.round(cx), y: Math.round(cy), vw, vh };
+    }, [sel || "", typeof step.x === "number" ? step.x : 0.5, typeof step.y === "number" ? step.y : 0.5]);
+    const gx = geom ? geom.x : 640;
+    const gy = geom ? geom.y : 400;
+    const steps = Math.max(1, Math.min(60, Number(step.steps || 12)));
+    const durMs = Math.max(16, Math.min(5000, Number(step.duration_ms ?? step.ms ?? 220)));
+    await attach(tabId);
+    if (gkind === "pinch" || gkind === "magnify" || gkind === "zoom" || gkind === "smart_zoom" || gkind === "smartzoom" || gkind === "smart_magnify") {
+      let delta = 0.25;
+      if (gkind.startsWith("smart")) {
+        delta = 0.5;
+      } else if (typeof step.magnification === "number") {
+        delta = step.magnification;
+      } else if (typeof step.delta === "number") {
+        delta = step.delta;
+      } else if (typeof step.value === "number") {
+        delta = step.value;
+      } else if (typeof step.scale === "number") {
+        delta = step.scale - 1.0;
+      }
+      const scaleFactor = Math.max(0.1, Math.min(10.0, 1.0 + delta));
+      let pinched = false;
+      try {
+        await cdp(tabId, "Input.synthesizePinchGesture", {
+          x: gx,
+          y: gy,
+          scaleFactor,
+          relativeSpeed: Math.max(100, Math.round(800 * (220 / durMs))),
+          gestureSourceType: "default",
+        });
+        pinched = true;
+      } catch {}
+      if (!pinched) {
+        const totalDy = -delta * 240;
+        let prevS = 0;
+        for (let i = 1; i <= steps; i++) {
+          const t = i / steps;
+          const s = t * t * (3 - 2 * t);
+          const w = s - prevS;
+          prevS = s;
+          await cdp(tabId, "Input.dispatchMouseEvent", {
+            type: "mouseWheel",
+            x: gx,
+            y: gy,
+            deltaX: 0,
+            deltaY: totalDy * w,
+            modifiers: 2, // Ctrl+wheel zoom for canvas apps (Excalidraw/Figma/Maps)
+          });
+          if (i < steps) await sleep(Math.max(4, Math.round(durMs / steps)));
+        }
+      }
+      return "";
+    }
+    if (gkind === "pan" || gkind === "swipe") {
+      const dx = Number(step.dx || 0);
+      const dy = Number(step.dy || 0);
+      const scale = (gkind === "swipe" && Math.abs(dx) <= 2 && Math.abs(dy) <= 2) ? 320 : 1;
+      const tdx = dx * scale;
+      const tdy = dy * scale;
+      let prevS = 0;
+      for (let i = 1; i <= steps; i++) {
+        const t = i / steps;
+        const s = t * t * (3 - 2 * t);
+        const w = s - prevS;
+        prevS = s;
+        await cdp(tabId, "Input.dispatchMouseEvent", {
+          type: "mouseWheel",
+          x: gx,
+          y: gy,
+          deltaX: tdx * w,
+          deltaY: tdy * w,
+        });
+        if (i < steps) await sleep(Math.max(4, Math.round(durMs / steps)));
+      }
+      return "";
+    }
+    if (gkind === "rotate") {
+      const deg = Number(step.degrees ?? step.angle ?? step.delta ?? step.value ?? 45);
+      await runSafe(tabId, (x, y, rotation) => {
+        const el = document.elementFromPoint(x, y) || document.body;
+        if (!el) return;
+        for (const evName of ["gesturestart", "gesturechange", "gestureend"]) {
+          try {
+            const ev = new CustomEvent(evName, { bubbles: true, cancelable: true, detail: { rotation: evName === "gesturestart" ? 0 : rotation } });
+            el.dispatchEvent(ev);
+          } catch {}
+        }
+      }, [gx, gy, deg]);
+      return "";
+    }
+    return `unsupported browser gesture ${JSON.stringify(gkind)}`;
   }
   const isFill = step.op === "fill" || step.op === "type";
   const isKey = step.op === "key" || step.op === "press";
