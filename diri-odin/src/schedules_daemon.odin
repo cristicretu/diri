@@ -479,7 +479,7 @@ sched_apply_record :: proc(e: ^Sched_Engine, o: json.Object) {
 			old := &e.list[i]
 			s.runs = old.runs // runs come from their own records
 			old.runs = {}
-			if s.last_due < old.last_due do s.last_due = old.last_due
+			// The record's own last_due stands: a new one-time date starts again from 0.
 			schedule_destroy(old)
 			e.list[i] = s
 		} else {
@@ -505,7 +505,9 @@ sched_apply_record :: proc(e: ^Sched_Engine, o: json.Object) {
 		} else {
 			append(&s.runs, r)
 		}
-		if r.due > s.last_due && r.why != .Manual do s.last_due = r.due
+		// A run from before a new one-time date (compaction writes the date first) is not that date's run.
+		old_date := s.rule.kind == .Once && r.due != s.rule.at
+		if r.due > s.last_due && r.why != .Manual && !old_date do s.last_due = r.due
 		sched_trim_runs(s)
 	case "f":
 		i := sched_find(e, id)

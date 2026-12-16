@@ -656,6 +656,45 @@ test_sched_persistence_and_replay :: proc(t: ^testing.T) {
 	}
 }
 
+// Moving a schedule to a one-time date, then restarting: the date still fires, once.
+@(test)
+test_sched_new_once_date_survives_restart :: proc(t: ^testing.T) {
+	defer free_all(context.temp_allocator)
+	for compact in ([]bool{false, true}) {
+		dir := scratch_dir(compact ? "redate-c" : "redate")
+		defer os.remove_all(dir)
+		at := utc(2026, 12, 9, 8, 0)
+		{
+			d := test_daemon(dir, utc(2026, 12, 8, 8, 0))
+			defer test_daemon_free(d)
+			_ = op(d, `{"op":"sched_upsert","when":"every day at 9","prompt":"Check CI"}`)
+			d.schedules.now_override = utc(2026, 12, 8, 9, 0)
+			sched_tick(d)
+			finish_thread(d, d.schedules.list[0].runs[0].tid, "All green.", "")
+			d.schedules.now_override += 30
+			sched_tick(d)
+			_ = op(d, fmt.tprintf(`{{"op":"sched_upsert","id":"%s","when":"tomorrow at 8"}}`, d.schedules.list[0].id))
+			testing.expect_value(t, d.schedules.list[0].next_due, at)
+			if compact do testing.expect(t, sched_compact(&d.schedules), "compacts")
+		}
+		{
+			d := test_daemon(dir, utc(2026, 12, 8, 12, 0))
+			defer test_daemon_free(d)
+			s := &d.schedules.list[0]
+			testing.expect_value(t, s.next_due, at)
+			d.schedules.now_override = at
+			sched_tick(d)
+			testing.expect_value(t, len(d.schedules.list[0].runs), 2)
+			testing.expect_value(t, d.schedules.list[0].next_due, 0)
+		}
+		{ // and not again after the next restart
+			d := test_daemon(dir, at + 60)
+			defer test_daemon_free(d)
+			testing.expect_value(t, d.schedules.list[0].next_due, 0)
+		}
+	}
+}
+
 @(test)
 test_sched_daemon_ops_and_state_wire :: proc(t: ^testing.T) {
 	defer free_all(context.temp_allocator)
