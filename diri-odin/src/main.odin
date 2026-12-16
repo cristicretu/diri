@@ -8756,7 +8756,14 @@ ws_prefetch_tick :: proc(is_home: bool) {
 	}
 	same_agent := id == string(g_ws_pf_agent[:g_ws_pf_agent_len])
 	if same_agent && msgs == g_ws_pf_msgs && running == g_ws_pf_running do return
-	if g_bg_ws_in_flight do return // retried next frame
+	if g_bg_ws_in_flight {
+		// Scanned next frame, but the toolbar stops showing the last thread's branch and PR now.
+		if !same_agent {
+			cwd, pr := prt_thread_location(&g_app)
+			_, _ = ws_inspect_show(cwd, pr)
+		}
+		return
+	}
 	run_ended := same_agent && g_ws_pf_running && !running
 	arts: [MAX_CAPTURED_ARTIFACTS]Captured_Artifact
 	n := workspace_collect_session_artifacts(&g_app, g_app.active_agent, &arts)
@@ -8812,30 +8819,31 @@ bg_ws_inspect_done :: proc "c" (_: rawptr) {
 	}
 }
 
+// Puts this thread's values on screen: its last scan, or blanks until one lands. Returns its key.
+ws_inspect_show :: proc(cwd, thread_pr: string) -> (key: string, switched: bool) {
+	key = fmt.tprintf("%s\x00%s", strings.trim_right(strings.trim_space(cwd), "/"), thread_pr)
+	if key == string(g_ws_inspect_key[:g_ws_inspect_key_len]) do return key, false
+	ws_set(g_ws_inspect_key[:], &g_ws_inspect_key_len, key)
+	if c := ws_cache_find(key); c != nil {
+		g_app.ws_inspect = c.state // seen before: show it at once
+		return key, true
+	}
+	// Another thread: never show the previous thread's numbers while this one loads.
+	keep := g_app.ws_inspect
+	g_app.ws_inspect = {}
+	g_app.ws_inspect.device_buf, g_app.ws_inspect.device_len = keep.device_buf, keep.device_len
+	g_app.ws_inspect.editor_label_buf, g_app.ws_inspect.editor_label_len = keep.editor_label_buf, keep.editor_label_len
+	g_app.ws_inspect.editor_app_buf, g_app.ws_inspect.editor_app_len = keep.editor_app_buf, keep.editor_app_len
+	g_app.ws_inspect.editor_id_buf, g_app.ws_inspect.editor_id_len = keep.editor_id_buf, keep.editor_id_len
+	return key, true
+}
+
 trigger_bg_ws_inspect :: proc(cwd: string, thread_pr: string = "", force: bool = false) {
+	key, switched := ws_inspect_show(cwd, thread_pr)
 	if g_bg_ws_in_flight do return
+	scanned := g_app.ws_inspect.scanned_at_sec // 0: never
+	if !force && scanned > 0 && (g_app.elapsed_sec - scanned) < (switched ? 30.0 : 15.0) do return
 	clean := strings.trim_right(strings.trim_space(cwd), "/")
-	key := fmt.tprintf("%s\x00%s", clean, thread_pr)
-	same := key == string(g_ws_inspect_key[:g_ws_inspect_key_len])
-	if !force && same && (g_app.elapsed_sec - g_app.ws_inspect.scanned_at_sec) < 15.0 {
-		return
-	}
-	if !same {
-		ws_set(g_ws_inspect_key[:], &g_ws_inspect_key_len, key)
-		if c := ws_cache_find(key); c != nil {
-			// Seen before: show it at once, refresh only when stale or asked to.
-			g_app.ws_inspect = c.state
-			if !force && (g_app.elapsed_sec - c.state.scanned_at_sec) < 30.0 do return
-		} else {
-		// Another thread: never show the previous thread's numbers while this one loads.
-		keep := g_app.ws_inspect
-		g_app.ws_inspect = {}
-		g_app.ws_inspect.device_buf, g_app.ws_inspect.device_len = keep.device_buf, keep.device_len
-		g_app.ws_inspect.editor_label_buf, g_app.ws_inspect.editor_label_len = keep.editor_label_buf, keep.editor_label_len
-		g_app.ws_inspect.editor_app_buf, g_app.ws_inspect.editor_app_len = keep.editor_app_buf, keep.editor_app_len
-		g_app.ws_inspect.editor_id_buf, g_app.ws_inspect.editor_id_len = keep.editor_id_buf, keep.editor_id_len
-		}
-	}
 	ws_set(g_bg_ws_key[:], &g_bg_ws_key_len, key)
 	ws_set(g_bg_ws_cwd_buf[:], &g_bg_ws_cwd_len, clean)
 	ws_set(g_bg_ws_pr_buf[:], &g_bg_ws_pr_len, thread_pr)

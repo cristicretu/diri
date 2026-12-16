@@ -10,10 +10,12 @@ import "base:runtime"
 import "core:encoding/json"
 import "core:fmt"
 import "core:os"
+import "core:path/filepath"
 import "core:strconv"
 import "core:strings"
 
 DIFF_GIT_BAR_H :: f32(38)
+DIFF_GIT_ERR_H :: f32(26) // the error line over an open commit / PR form
 
 Diff_File_Stage :: enum u8 {
 	None,
@@ -81,8 +83,12 @@ Diff_Git_UI :: struct {
 	input_store:  [512]u8,
 	ime:          [4]f32,
 	busy_op:      Diff_Git_Op,
+	busy_cwd:     [1024]u8, // repo the running action works in: the pane may have moved on since
+	busy_cwd_len: int,
 	err_buf:      [256]u8,
 	err_len:      int,
+	err_cwd:      [1024]u8, // repo the error belongs to; it only shows there
+	err_cwd_len:  int,
 	// Geometry of last drawn footer bar
 	bar_r:        Rect,
 	input_r:      Rect,
@@ -96,6 +102,17 @@ Diff_Git_UI :: struct {
 }
 
 g_dga: Diff_Git_UI
+
+dga_shown_cwd :: proc() -> string {return string(g_dga.cwd[:g_dga.cwd_len])}
+
+dga_err_clear :: proc(cwd: string) {
+	if string(g_dga.err_cwd[:g_dga.err_cwd_len]) == cwd do g_dga.err_len, g_dga.err_cwd_len = 0, 0
+}
+
+dga_err_text :: proc() -> string {
+	if g_dga.err_len <= 0 || string(g_dga.err_cwd[:g_dga.err_cwd_len]) != dga_shown_cwd() do return ""
+	return string(g_dga.err_buf[:g_dga.err_len])
+}
 
 // ── Pure helpers (tested) ───────────────────────────────────────────────────
 
@@ -393,12 +410,12 @@ diff_git_probe_bg :: proc(cwd: string, a: runtime.Allocator) -> Diff_Git_Status 
 
 diff_git_status_request :: proc(cwd: string) {
 	if len(cwd) == 0 do return
-	changed := string(g_dga.cwd[:g_dga.cwd_len]) != cwd
+	changed := dga_shown_cwd() != cwd
+	if changed do dga_err_clear(dga_shown_cwd()) // seen; one that arrived for another repo waits there
 	ws_set(g_dga.cwd[:], &g_dga.cwd_len, cwd)
 	if changed {
 		diff_git_status_free(&g_dga.status)
 		g_dga.mode = .None
-		g_dga.err_len = 0
 		field_clear(&g_dga.input)
 	}
 	if g_dga_st_busy {
@@ -467,12 +484,12 @@ diff_git_effective_status :: proc(tid: string) -> Diff_Git_Status {
 
 // ── Background git/gh action execution ──────────────────────────────────────
 
-@(private = "file")
 Dga_Action_Job :: struct {
 	op:           Diff_Git_Op,
 	cwd:          string,
 	tid:          string,
 	arg1:         string, // commit message, branch, PR title, file path, or hunk patch
+	branch:       string, // branch checked out when the action started
 	set_upstream: bool,
 	staged_only:  bool,   // Commit: commit index only when files are explicitly staged; Discard_Hunk: file is staged
 	keep_staged:  bool,   // Discard_File: go back to what is staged, not to the last commit
@@ -482,7 +499,7 @@ Dga_Action_Job :: struct {
 	pr_num:       int,
 }
 
-@(private = "file") g_dga_job: Dga_Action_Job
+g_dga_job: Dga_Action_Job
 
 @(private = "file")
 dga_exec :: proc(cwd: string, argv: []string) -> (ok: bool, stdout_txt, stderr_txt: string) {
@@ -731,7 +748,6 @@ dga_action_work :: proc "c" (_: rawptr) {
 	}
 }
 
-@(private = "file")
 dga_action_done :: proc "c" (_: rawptr) {
 	context = runtime.default_context()
 	defer free_all(context.temp_allocator)
@@ -740,6 +756,7 @@ dga_action_done :: proc "c" (_: rawptr) {
 	op := j.op
 	cwd := strings.clone(j.cwd, context.temp_allocator)
 	tid := strings.clone(j.tid, context.temp_allocator)
+	branch := strings.clone(j.branch, context.temp_allocator)
 	ok := j.ok
 	err_msg := strings.clone(j.err, context.temp_allocator)
 	pr_url := strings.clone(j.pr_url, context.temp_allocator)
@@ -748,34 +765,41 @@ dga_action_done :: proc "c" (_: rawptr) {
 	delete(j.cwd, h)
 	delete(j.tid, h)
 	delete(j.arg1, h)
+	delete(j.branch, h)
 	delete(j.err, h)
 	delete(j.pr_url, h)
 	j^ = {}
-	g_dga.busy_op = .None
+	g_dga.busy_op, g_dga.busy_cwd_len = .None, 0
+	here := dga_shown_cwd() == cwd // the pane may show another repo by now: leave its form and status alone
 
 	if !ok {
 		ws_set(g_dga.err_buf[:], &g_dga.err_len, len(err_msg) > 0 ? err_msg : "Action failed")
+		ws_set(g_dga.err_cwd[:], &g_dga.err_cwd_len, cwd)
 		diri_os_request_render()
 		return
 	}
 
-	g_dga.err_len = 0
-	g_dga.mode = .None
-	field_clear(&g_dga.input)
+	if here {
+		dga_err_clear(cwd)
+		g_dga.mode = .None
+		field_clear(&g_dga.input)
+	}
 
 	// Refresh PR tracking immediately when a PR was created.
 	if op == .Open_PR {
 		if len(pr_url) > 0 {
-			delete(g_dga.status.pr_url, h)
-			g_dga.status.has_open_pr = true
-			g_dga.status.pr_number = pr_num
-			g_dga.status.pr_url = strings.clone(pr_url, h)
+			if here {
+				delete(g_dga.status.pr_url, h)
+				g_dga.status.has_open_pr = true
+				g_dga.status.pr_number = pr_num
+				g_dga.status.pr_url = strings.clone(pr_url, h)
+			}
 			if len(tid) > 0 {
 				if r := prt_find(tid); r != nil {
 					p := Prt_PR{number = pr_num, created = true}
 					ws_set(p.url_buf[:], &p.url_len, pr_url)
 					ws_set(p.state_buf[:], &p.state_len, "OPEN")
-					ws_set(p.head_buf[:], &p.head_len, g_dga.status.branch)
+					ws_set(p.head_buf[:], &p.head_len, branch)
 					prt_add_pr(&r.prs, &r.pr_count, p)
 					prt_order_prs(r.prs[:r.pr_count])
 					r.polled_at = 0 // schedule background poll to fill full checks/title
@@ -787,7 +811,7 @@ dga_action_done :: proc "c" (_: rawptr) {
 		}
 	}
 
-	diff_git_status_request(cwd)
+	if here do diff_git_status_request(cwd)
 	if op == .Commit || op == .Stage_File || op == .Unstage_File || op == .Discard_File || op == .Stage_Hunk || op == .Unstage_Hunk || op == .Discard_Hunk {
 		diff_request(cwd, tid, .Uncommitted, urgent = true)
 		diff_request(cwd, tid, .Branch, urgent = true)
@@ -807,12 +831,14 @@ dga_start :: proc(op: Diff_Git_Op, cwd, tid, arg1: string, set_upstream := false
 	if g_dga.busy_op != .None || len(cwd) == 0 do return
 	h := runtime.heap_allocator()
 	g_dga.busy_op = op
-	g_dga.err_len = 0
+	ws_set(g_dga.busy_cwd[:], &g_dga.busy_cwd_len, cwd)
+	dga_err_clear(cwd)
 	g_dga_job = Dga_Action_Job{
 		op           = op,
 		cwd          = strings.clone(cwd, h),
 		tid          = strings.clone(tid, h),
 		arg1         = strings.clone(arg1, h),
+		branch       = strings.clone(dga_shown_cwd() == cwd ? g_dga.status.branch : "", h),
 		set_upstream = set_upstream,
 		staged_only  = staged_only,
 		keep_staged  = keep_staged,
@@ -857,12 +883,13 @@ diff_git_discard_hunk :: proc(cwd, tid: string, patch: ^Diff_Patch, file_idx, hu
 diff_git_open_input :: proc(mode: Diff_Git_Input_Mode) {
 	g_df.focused = false
 	g_dga.mode = mode
-	g_dga.err_len = 0
+	dga_err_clear(dga_shown_cwd())
 	g_dga.input.ext = g_dga.input_store[:]
 	field_clear(&g_dga.input)
 }
 
 diff_git_cancel_input :: proc() {
+	if g_dga.mode != .None do dga_err_clear(dga_shown_cwd()) // it was about this form
 	g_dga.mode = .None
 	field_clear(&g_dga.input)
 }
@@ -882,7 +909,9 @@ diff_git_submit_input :: proc(cwd, tid: string) {
 // ── Footer bar layout, draw & events ────────────────────────────────────────
 
 diff_git_bar_height :: proc(tid: string) -> f32 {
-	if g_dga.busy_op != .None || g_dga.err_len > 0 || g_dga.mode != .None do return DIFF_GIT_BAR_H
+	has_err := len(dga_err_text()) > 0
+	if g_dga.busy_op == .None && g_dga.mode != .None && has_err do return DIFF_GIT_BAR_H + DIFF_GIT_ERR_H
+	if g_dga.busy_op != .None || has_err || g_dga.mode != .None do return DIFF_GIT_BAR_H
 	s := diff_git_effective_status(tid)
 	a := diff_git_derive_actions(s)
 	if a.show_commit || a.show_push || a.show_open_pr || a.show_pr_link do return DIFF_GIT_BAR_H
@@ -893,9 +922,15 @@ diff_git_draw_bar :: proc(dl: ^Draw_List, th: ^Theme, app: ^App_State, r: Rect, 
 	g_dga.bar_r, g_dga.input_r, g_dga.commit_r, g_dga.push_r, g_dga.pr_r, g_dga.pr_link_r = {}, {}, {}, {}, {}, {}
 	g_dga.submit_r, g_dga.cancel_r, g_dga.err_close_r = {}, {}, {}
 	if r.h <= 0 || r.w < 120 do return false
+	r := r
 	g_dga.bar_r = r
+	err_txt := dga_err_text()
 
 	draw_rect(dl, Rect{r.x, r.y, r.w, 1}, th.border)
+	if r.h > DIFF_GIT_BAR_H { // a form whose last try failed: why, over what was typed
+		dga_draw_err(dl, th, err_txt, Rect{r.x + 14, r.y + 4, r.w - 22, DIFF_GIT_ERR_H}, mx, my, blocked)
+		r = Rect{r.x, r.y + r.h - DIFF_GIT_BAR_H, r.w, DIFF_GIT_BAR_H}
+	}
 	cy := r.y + r.h * 0.5
 
 	// Inline Commit or Open PR input mode.
@@ -939,6 +974,9 @@ diff_git_draw_bar :: proc(dl: ^Draw_List, th: ^Theme, app: ^App_State, r: Rect, 
 		case .Stage_File, .Stage_Hunk:     lbl = "Staging…"
 		case .Unstage_File, .Unstage_Hunk: lbl = "Unstaging…"
 		case .Discard_File, .Discard_Hunk: lbl = "Discarding…"
+		}
+		if busy := string(g_dga.busy_cwd[:g_dga.busy_cwd_len]); busy != dga_shown_cwd() {
+			lbl = fmt.tprintf("%s in %s…", strings.trim_suffix(lbl, "…"), filepath.base(busy))
 		}
 		draw_text_ellipsized(dl, lbl, r.x + 34, r, r.w - 48, 12.0, th.text_secondary, .Regular)
 		return true
@@ -1005,15 +1043,8 @@ diff_git_draw_bar :: proc(dl: ^Draw_List, th: ^Theme, app: ^App_State, r: Rect, 
 	// Left side: error feedback (dismissible), else quiet branch name (+ staged count when staged).
 	lx := r.x + 14
 	avail := max(0, rx - lx - 8)
-	if g_dga.err_len > 0 && avail > 30 {
-		err_txt := string(g_dga.err_buf[:g_dga.err_len])
-		g_dga.err_close_r = Rect{rx - 22, cy - 10, 20, 20}
-		xh := !blocked && rect_contains(g_dga.err_close_r, mx, my)
-		if xh do draw_rect(dl, g_dga.err_close_r, th.hover_fill, 6)
-		draw_close_icon(dl, g_dga.err_close_r.x + 10, cy, xh ? th.text : th.text_muted)
-		er := Rect{lx, r.y, max(0, g_dga.err_close_r.x - 6 - lx), r.h}
-		draw_text_ellipsized(dl, err_txt, lx, er, er.w, 12.0, rgba_hex(0xEF4444), .Regular)
-		tip(er, err_txt, "", 9400, blocked)
+	if len(err_txt) > 0 && avail > 30 {
+		dga_draw_err(dl, th, err_txt, Rect{lx, r.y, rx - lx, r.h}, mx, my, blocked)
 	} else if len(s.branch) > 0 && avail > 40 {
 		draw_ui_icon(dl, .Git_Branch_02, lx + 6, cy, 12.0, th.text_muted)
 		bb: [128]u8
@@ -1023,8 +1054,25 @@ diff_git_draw_bar :: proc(dl: ^Draw_List, th: ^Theme, app: ^App_State, r: Rect, 
 	return false
 }
 
+// The last failure, with its ✕ at the right end of `r`.
+@(private = "file")
+dga_draw_err :: proc(dl: ^Draw_List, th: ^Theme, txt: string, r: Rect, mx, my: f32, blocked: bool) {
+	cy := r.y + r.h * 0.5
+	g_dga.err_close_r = Rect{r.x + r.w - 22, cy - 10, 20, 20}
+	xh := !blocked && rect_contains(g_dga.err_close_r, mx, my)
+	if xh do draw_rect(dl, g_dga.err_close_r, th.hover_fill, 6)
+	draw_close_icon(dl, g_dga.err_close_r.x + 10, cy, xh ? th.text : th.text_muted)
+	er := Rect{r.x, r.y, max(0, g_dga.err_close_r.x - 6 - r.x), r.h}
+	draw_text_ellipsized(dl, txt, er.x, er, er.w, 12.0, rgba_hex(0xEF4444), .Regular)
+	tip(er, txt, "", 9400, blocked)
+}
+
 diff_git_mouse_down :: proc(cwd, tid: string, x, y: f32) -> bool {
 	if g_dga.bar_r.w <= 0 || !rect_contains(g_dga.bar_r, x, y) do return false
+	if g_dga.err_close_r.w > 0 && rect_contains(g_dga.err_close_r, x, y) {
+		dga_err_clear(dga_shown_cwd())
+		return true
+	}
 	if g_dga.mode != .None {
 		switch {
 		case rect_contains(g_dga.submit_r, x, y):
@@ -1032,10 +1080,6 @@ diff_git_mouse_down :: proc(cwd, tid: string, x, y: f32) -> bool {
 		case rect_contains(g_dga.cancel_r, x, y):
 			diff_git_cancel_input()
 		}
-		return true
-	}
-	if g_dga.err_close_r.w > 0 && rect_contains(g_dga.err_close_r, x, y) {
-		g_dga.err_len = 0
 		return true
 	}
 	if g_dga.commit_r.w > 0 && rect_contains(g_dga.commit_r, x, y) {
