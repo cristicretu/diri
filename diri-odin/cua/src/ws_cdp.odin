@@ -779,7 +779,7 @@ cdp_exec_action :: proc(
 		time.sleep(time.Duration(ms) * time.Millisecond)
 		return true, ""
 
-	case Act_Drag, Act_Hover, Act_Clear, Act_Select, Act_Scroll_To, Act_Scroll_To_Top, Act_Harvest_List, Act_Patch_Text, Act_Menu, Act_Upload, Act_Dialog, Act_Rewind, Act_Mute, Act_Watch:
+	case Act_Drag, Act_Hover, Act_Clear, Act_Select, Act_Scroll_To, Act_Scroll_To_Top, Act_Harvest_List, Act_Patch_Text, Act_Menu, Act_Upload, Act_Dialog, Act_Rewind, Act_Mute, Act_Watch, Act_Stream:
 		return true, ""
 	}
 	return false, "unsupported action"

@@ -986,7 +986,7 @@ skills_is_allowed_op :: proc(op: string) -> bool {
 	// Odin CUA ops:
 	case "click", "fill", "type", "patch_text", "key", "press", "scroll", "swipe", "drag", "hover",
 	     "clear", "select", "scroll_to", "jump_to", "scroll_to_top", "harvest_list", "menu", "wait", "goto", "back", "home", "open",
-	     "upload", "dialog", "collect", "read", "pipe", "handoff", "continuity", "watch":
+	     "upload", "dialog", "collect", "read", "pipe", "handoff", "continuity", "watch", "stream":
 		return true
 	// Old Diri run_steps tools (backward compatibility):
 	case "double_click", "right_click", "set_value", "set_state", "clear_value",
@@ -1134,7 +1134,7 @@ skills_compile_draft :: proc(
 		skills_collect_placeholders(item, &used, &problems)
 		// Track step-produced variables (`as` on read/collect/handoff) so subsequent steps can reference `{<as>}`.
 		op_l := strings.to_lower(strings.trim_space(action_name), context.temp_allocator)
-		if op_l == "read" || op_l == "collect" || op_l == "handoff" || op_l == "continuity" || op_l == "watch" {
+		if op_l == "read" || op_l == "collect" || op_l == "handoff" || op_l == "continuity" || op_l == "watch" || op_l == "stream" {
 			if as_k := strings.trim_space(jstr(so, "as")); len(as_k) > 0 {
 				produced[as_k] = true
 			}
@@ -2398,6 +2398,31 @@ skills_run_once :: proc(
 					}
 					run_vars[as_key] = json.String(val_s)
 					if collected_fields_out != nil do collected_fields_out^[as_key] = val_s
+				}
+			}
+			continue
+		}
+		if op_lc == "stream" {
+			if bok, bfail := flush_batch(ctx, batch_surface, agent, &batch, &batch_json, batch_start, false, true, harvested_out); !bok do return false, bfail
+			sargs := so
+			if (len(jstr(so, "surface")) == 0 && len(step_surface) > 0 && len(jstr(so, "stream_id")) == 0) || len(jstr(so, "action")) == 0 {
+				scopy := make(json.Object, len(so) + 2, context.temp_allocator)
+				for sk, sv in so do scopy[sk] = sv
+				if len(jstr(scopy, "surface")) == 0 && len(step_surface) > 0 && len(jstr(scopy, "stream_id")) == 0 {
+					scopy["surface"] = json.String(step_surface)
+				}
+				if _, has_act := scopy["action"]; !has_act do scopy["action"] = json.String("start")
+				sargs = scopy
+			}
+			sres, serr := stream_dispatch_mcp(ctx, sargs, context.temp_allocator)
+			if serr {
+				if !jbool(so, "optional", false) {
+					return false, Skill_Failure{part = "step", index = i, phase = "act", code = "stream_failed", message = sres}
+				}
+			} else {
+				if as_key := strings.trim_space(jstr(so, "as", jstr(so, "label"))); len(as_key) > 0 {
+					run_vars[as_key] = json.String(sres)
+					if collected_fields_out != nil do collected_fields_out^[as_key] = sres
 				}
 			}
 			continue
