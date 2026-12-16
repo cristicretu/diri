@@ -5,6 +5,9 @@
 // and native macOS NSMenu + RSS/frame-latency telemetry.
 
 #import <Cocoa/Cocoa.h>
+#import <CoreAudio/AudioHardwareTapping.h>
+#import <CoreAudio/CATapDescription.h>
+#import <CoreAudio/CoreAudio.h>
 #import <Metal/Metal.h>
 #import <QuartzCore/CAMetalLayer.h>
 #import <QuartzCore/QuartzCore.h>
@@ -6886,6 +6889,402 @@ void diri_os_end_watch_stop(int64_t watch) {
 void diri_os_haptic(int32_t pattern) {
     [[NSHapticFeedbackManager defaultPerformer] performFeedbackPattern:(NSHapticFeedbackPattern)pattern
                                                        performanceTime:NSHapticFeedbackPerformanceTimeDrawCompleted];
+}
+
+// ── Per-App Audio Muting (macOS 14.2+ CoreAudio Process Tap CATapMuted) ──────
+// Silences every CoreAudio process matching a target bundle ID (e.g. Apple Device Hub
+// `com.apple.dt.Devices`) at coreaudiod's mixer without affecting system volume or any
+// other app. Watches `kAudioHardwarePropertyProcessObjectList` while active so if the
+// app launches or restarts later it is muted automatically with zero polling.
+
+#define DIRI_MAX_MUTED_BUNDLES 8
+#define DIRI_MAX_BUNDLE_TAPS   16
+
+typedef struct {
+    bool                active;
+    int32_t             pid;
+    AudioObjectID       proc_obj;
+    AudioObjectID       tap_id;
+    AudioObjectID       agg_id;
+    AudioDeviceIOProcID io_proc_id;
+} DiriBundleTapSlot;
+
+typedef struct {
+    bool              active;
+    char              bundle_id[128];
+    DiriBundleTapSlot taps[DIRI_MAX_BUNDLE_TAPS];
+} DiriMutedBundle;
+
+static pthread_mutex_t  g_diri_mute_mu = PTHREAD_MUTEX_INITIALIZER;
+static DiriMutedBundle  g_diri_muted_bundles[DIRI_MAX_MUTED_BUNDLES];
+static dispatch_queue_t g_diri_mute_io_q = nil;
+static dispatch_queue_t g_diri_mute_watch_q = nil;
+static AudioObjectPropertyListenerBlock g_diri_mute_listener = nil;
+static bool             g_diri_mute_listener_on = false;
+
+static void diri_mute_copy_err(char *buf, int32_t cap, const char *msg) {
+    if (!buf || cap <= 0) return;
+    strlcpy(buf, msg ? msg : "", (size_t)cap);
+}
+
+static void diri_mute_teardown_tap_locked(DiriBundleTapSlot *t) {
+    if (!t || !t->active) return;
+    if (@available(macOS 14.2, *)) {
+        if (t->io_proc_id != NULL && t->agg_id != kAudioObjectUnknown) {
+            AudioDeviceStop(t->agg_id, t->io_proc_id);
+            AudioDeviceDestroyIOProcID(t->agg_id, t->io_proc_id);
+        }
+        if (t->agg_id != kAudioObjectUnknown) {
+            AudioHardwareDestroyAggregateDevice(t->agg_id);
+        }
+        if (t->tap_id != kAudioObjectUnknown) {
+            AudioHardwareDestroyProcessTap(t->tap_id);
+        }
+    }
+    memset(t, 0, sizeof(*t));
+}
+
+static bool diri_mute_attach_tap_locked(DiriBundleTapSlot *slot, int32_t pid, AudioObjectID procObj, char *err_buf, int32_t err_cap) {
+    if (!slot || procObj == kAudioObjectUnknown) return false;
+    if (@available(macOS 14.2, *)) {
+        @autoreleasepool {
+            static dispatch_once_t qOnce;
+            dispatch_once(&qOnce, ^{
+                g_diri_mute_io_q = dispatch_queue_create("com.diri.audio_mute_io", DISPATCH_QUEUE_SERIAL);
+            });
+
+            CATapDescription *desc = [[CATapDescription alloc] initStereoMixdownOfProcesses:@[@(procObj)]];
+            NSUUID *tapUUID = [NSUUID UUID];
+            desc.UUID = tapUUID;
+            desc.name = @"DiriAppAudioMute";
+            desc.muteBehavior = CATapMuted;
+            desc.privateTap = YES;
+
+            AudioObjectID tapID = kAudioObjectUnknown;
+            OSStatus err = AudioHardwareCreateProcessTap(desc, &tapID);
+            if (err != noErr || tapID == kAudioObjectUnknown) {
+                if (err == kAudioHardwareNotReadyError || err == kAudioHardwareIllegalOperationError || err == -66748) {
+                    diri_mute_copy_err(err_buf, err_cap, "Allow System Audio Recording in System Settings to mute Device Hub.");
+                } else if (err_buf && err_cap > 0) {
+                    snprintf(err_buf, (size_t)err_cap, "Could not mute app audio (CoreAudio error %d).", (int)err);
+                }
+                return false;
+            }
+
+            NSString *aggUID = [NSString stringWithFormat:@"com.diri.app.mute.%d.%@", (int)pid, [NSUUID UUID].UUIDString];
+            NSDictionary *aggDesc = @{
+                @kAudioAggregateDeviceNameKey: @"DiriAppMuteAgg",
+                @kAudioAggregateDeviceUIDKey: aggUID,
+                @kAudioAggregateDeviceIsPrivateKey: @YES,
+                @kAudioAggregateDeviceIsStackedKey: @NO,
+                @kAudioAggregateDeviceTapAutoStartKey: @YES,
+                @kAudioAggregateDeviceTapListKey: @[
+                    @{
+                        @kAudioSubTapDriftCompensationKey: @NO,
+                        @kAudioSubTapUIDKey: tapUUID.UUIDString,
+                    }
+                ],
+            };
+
+            AudioObjectID aggID = kAudioObjectUnknown;
+            err = AudioHardwareCreateAggregateDevice((__bridge CFDictionaryRef)aggDesc, &aggID);
+            if (err != noErr || aggID == kAudioObjectUnknown) {
+                AudioHardwareDestroyProcessTap(tapID);
+                if (err_buf && err_cap > 0) {
+                    snprintf(err_buf, (size_t)err_cap, "Could not create mute audio device (error %d).", (int)err);
+                }
+                return false;
+            }
+
+            AudioDeviceIOProcID ioProcID = NULL;
+            err = AudioDeviceCreateIOProcIDWithBlock(&ioProcID, aggID, g_diri_mute_io_q,
+                ^(const AudioTimeStamp *inNow, const AudioBufferList *inInputData, const AudioTimeStamp *inInputTime,
+                  AudioBufferList *outOutputData, const AudioTimeStamp *inOutputTime) {
+                    (void)inNow; (void)inInputData; (void)inInputTime; (void)outOutputData; (void)inOutputTime;
+                });
+            if (err != noErr || ioProcID == NULL) {
+                AudioHardwareDestroyAggregateDevice(aggID);
+                AudioHardwareDestroyProcessTap(tapID);
+                if (err_buf && err_cap > 0) {
+                    snprintf(err_buf, (size_t)err_cap, "Could not start mute audio tap (error %d).", (int)err);
+                }
+                return false;
+            }
+
+            err = AudioDeviceStart(aggID, ioProcID);
+            if (err != noErr) {
+                AudioDeviceDestroyIOProcID(aggID, ioProcID);
+                AudioHardwareDestroyAggregateDevice(aggID);
+                AudioHardwareDestroyProcessTap(tapID);
+                if (err_buf && err_cap > 0) {
+                    snprintf(err_buf, (size_t)err_cap, "Could not start mute audio device (error %d).", (int)err);
+                }
+                return false;
+            }
+
+            slot->active = true;
+            slot->pid = pid;
+            slot->proc_obj = procObj;
+            slot->tap_id = tapID;
+            slot->agg_id = aggID;
+            slot->io_proc_id = ioProcID;
+            return true;
+        }
+    }
+    diri_mute_copy_err(err_buf, err_cap, "Per-app audio muting requires macOS 14.2 or newer.");
+    return false;
+}
+
+static bool diri_mute_sync_bundle_locked(DiriMutedBundle *b, char *err_buf, int32_t err_cap) {
+    if (!b || !b->active) return true;
+    if (@available(macOS 14.2, *)) {
+        @autoreleasepool {
+            NSString *wantBundle = [NSString stringWithUTF8String:b->bundle_id];
+            if (!wantBundle || wantBundle.length == 0) return true;
+
+            AudioObjectID matchedObjs[DIRI_MAX_BUNDLE_TAPS];
+            int32_t matchedPids[DIRI_MAX_BUNDLE_TAPS];
+            int matchedCount = 0;
+
+            // 1. Scan CoreAudio's process object list by bundle ID.
+            AudioObjectPropertyAddress laddr = {
+                kAudioHardwarePropertyProcessObjectList,
+                kAudioObjectPropertyScopeGlobal,
+                kAudioObjectPropertyElementMain
+            };
+            UInt32 listSize = 0;
+            if (AudioObjectGetPropertyDataSize(kAudioObjectSystemObject, &laddr, 0, NULL, &listSize) == noErr && listSize > 0) {
+                UInt32 count = listSize / (UInt32)sizeof(AudioObjectID);
+                AudioObjectID *objs = (AudioObjectID *)calloc(count, sizeof(AudioObjectID));
+                if (objs) {
+                    if (AudioObjectGetPropertyData(kAudioObjectSystemObject, &laddr, 0, NULL, &listSize, objs) == noErr) {
+                        count = listSize / (UInt32)sizeof(AudioObjectID);
+                        AudioObjectPropertyAddress baddr = {
+                            kAudioProcessPropertyBundleID,
+                            kAudioObjectPropertyScopeGlobal,
+                            kAudioObjectPropertyElementMain
+                        };
+                        AudioObjectPropertyAddress paddr = {
+                            kAudioProcessPropertyPID,
+                            kAudioObjectPropertyScopeGlobal,
+                            kAudioObjectPropertyElementMain
+                        };
+                        for (UInt32 i = 0; i < count && matchedCount < DIRI_MAX_BUNDLE_TAPS; i++) {
+                            CFStringRef cfBid = NULL;
+                            UInt32 bsz = (UInt32)sizeof(cfBid);
+                            if (AudioObjectGetPropertyData(objs[i], &baddr, 0, NULL, &bsz, &cfBid) == noErr && cfBid) {
+                                NSString *bid = (__bridge_transfer NSString *)cfBid;
+                                if ([bid caseInsensitiveCompare:wantBundle] == NSOrderedSame) {
+                                    pid_t pid = 0;
+                                    UInt32 psz = (UInt32)sizeof(pid);
+                                    AudioObjectGetPropertyData(objs[i], &paddr, 0, NULL, &psz, &pid);
+                                    matchedObjs[matchedCount] = objs[i];
+                                    matchedPids[matchedCount] = (int32_t)pid;
+                                    matchedCount++;
+                                }
+                            }
+                        }
+                    }
+                    free(objs);
+                }
+            }
+
+            // 2. Also resolve any running NSRunningApplication PIDs matching the bundle ID.
+            NSArray<NSRunningApplication *> *apps = [NSRunningApplication runningApplicationsWithBundleIdentifier:wantBundle];
+            AudioObjectPropertyAddress taddr = {
+                kAudioHardwarePropertyTranslatePIDToProcessObject,
+                kAudioObjectPropertyScopeGlobal,
+                kAudioObjectPropertyElementMain
+            };
+            for (NSRunningApplication *app in apps) {
+                if (matchedCount >= DIRI_MAX_BUNDLE_TAPS) break;
+                pid_t pid = app.processIdentifier;
+                if (pid <= 0) continue;
+                AudioObjectID obj = kAudioObjectUnknown;
+                UInt32 osz = (UInt32)sizeof(obj);
+                if (AudioObjectGetPropertyData(kAudioObjectSystemObject, &taddr, (UInt32)sizeof(pid), &pid, &osz, &obj) == noErr &&
+                    obj != kAudioObjectUnknown) {
+                    bool dup = false;
+                    for (int k = 0; k < matchedCount; k++) {
+                        if (matchedObjs[k] == obj) { dup = true; break; }
+                    }
+                    if (!dup) {
+                        matchedObjs[matchedCount] = obj;
+                        matchedPids[matchedCount] = (int32_t)pid;
+                        matchedCount++;
+                    }
+                }
+            }
+
+            // 3. Tear down taps whose process object disappeared.
+            for (int i = 0; i < DIRI_MAX_BUNDLE_TAPS; i++) {
+                DiriBundleTapSlot *t = &b->taps[i];
+                if (!t->active) continue;
+                bool stillPresent = false;
+                for (int k = 0; k < matchedCount; k++) {
+                    if (matchedObjs[k] == t->proc_obj) { stillPresent = true; break; }
+                }
+                if (!stillPresent) {
+                    diri_mute_teardown_tap_locked(t);
+                }
+            }
+
+            // 4. Attach taps to any newly matched process objects.
+            bool ok = true;
+            for (int k = 0; k < matchedCount; k++) {
+                bool already = false;
+                int freeIdx = -1;
+                for (int i = 0; i < DIRI_MAX_BUNDLE_TAPS; i++) {
+                    if (b->taps[i].active) {
+                        if (b->taps[i].proc_obj == matchedObjs[k]) { already = true; break; }
+                    } else if (freeIdx < 0) {
+                        freeIdx = i;
+                    }
+                }
+                if (already || freeIdx < 0) continue;
+                if (!diri_mute_attach_tap_locked(&b->taps[freeIdx], matchedPids[k], matchedObjs[k], err_buf, err_cap)) {
+                    ok = false;
+                }
+            }
+            return ok;
+        }
+    }
+    diri_mute_copy_err(err_buf, err_cap, "Per-app audio muting requires macOS 14.2 or newer.");
+    return false;
+}
+
+static void diri_mute_update_listener_locked(void) {
+    if (@available(macOS 14.2, *)) {
+        bool any = false;
+        for (int i = 0; i < DIRI_MAX_MUTED_BUNDLES; i++) {
+            if (g_diri_muted_bundles[i].active) { any = true; break; }
+        }
+        AudioObjectPropertyAddress addr = {
+            kAudioHardwarePropertyProcessObjectList,
+            kAudioObjectPropertyScopeGlobal,
+            kAudioObjectPropertyElementMain
+        };
+        if (any && !g_diri_mute_listener_on) {
+            if (!g_diri_mute_watch_q) {
+                g_diri_mute_watch_q = dispatch_queue_create("com.diri.audio_mute_watch", DISPATCH_QUEUE_SERIAL);
+            }
+            if (!g_diri_mute_listener) {
+                g_diri_mute_listener = ^(UInt32 inNumberAddresses, const AudioObjectPropertyAddress *inAddresses) {
+                    (void)inNumberAddresses; (void)inAddresses;
+                    dispatch_async(g_diri_mute_watch_q, ^{
+                        pthread_mutex_lock(&g_diri_mute_mu);
+                        for (int i = 0; i < DIRI_MAX_MUTED_BUNDLES; i++) {
+                            if (g_diri_muted_bundles[i].active) {
+                                diri_mute_sync_bundle_locked(&g_diri_muted_bundles[i], NULL, 0);
+                            }
+                        }
+                        pthread_mutex_unlock(&g_diri_mute_mu);
+                    });
+                };
+            }
+            if (AudioObjectAddPropertyListenerBlock(kAudioObjectSystemObject, &addr, g_diri_mute_watch_q, g_diri_mute_listener) == noErr) {
+                g_diri_mute_listener_on = true;
+            }
+        } else if (!any && g_diri_mute_listener_on && g_diri_mute_listener) {
+            AudioObjectRemovePropertyListenerBlock(kAudioObjectSystemObject, &addr, g_diri_mute_watch_q, g_diri_mute_listener);
+            g_diri_mute_listener_on = false;
+        }
+    }
+}
+
+static void diri_mute_cleanup_all(void) {
+    pthread_mutex_lock(&g_diri_mute_mu);
+    for (int i = 0; i < DIRI_MAX_MUTED_BUNDLES; i++) {
+        if (!g_diri_muted_bundles[i].active) continue;
+        for (int k = 0; k < DIRI_MAX_BUNDLE_TAPS; k++) {
+            diri_mute_teardown_tap_locked(&g_diri_muted_bundles[i].taps[k]);
+        }
+        g_diri_muted_bundles[i].active = false;
+        g_diri_muted_bundles[i].bundle_id[0] = '\0';
+    }
+    diri_mute_update_listener_locked();
+    pthread_mutex_unlock(&g_diri_mute_mu);
+}
+
+bool diri_os_set_bundle_audio_muted(const char *bundle_id, bool muted, char *err_buf, int32_t err_cap) {
+    if (err_buf && err_cap > 0) err_buf[0] = '\0';
+    if (!bundle_id || !bundle_id[0]) {
+        diri_mute_copy_err(err_buf, err_cap, "Missing bundle identifier.");
+        return false;
+    }
+
+    static dispatch_once_t exitOnce;
+    dispatch_once(&exitOnce, ^{
+        atexit(diri_mute_cleanup_all);
+    });
+
+    pthread_mutex_lock(&g_diri_mute_mu);
+    int existing = -1;
+    int freeIdx = -1;
+    for (int i = 0; i < DIRI_MAX_MUTED_BUNDLES; i++) {
+        if (g_diri_muted_bundles[i].active) {
+            if (strcasecmp(g_diri_muted_bundles[i].bundle_id, bundle_id) == 0) existing = i;
+        } else if (freeIdx < 0) {
+            freeIdx = i;
+        }
+    }
+
+    if (!muted) {
+        if (existing >= 0) {
+            for (int k = 0; k < DIRI_MAX_BUNDLE_TAPS; k++) {
+                diri_mute_teardown_tap_locked(&g_diri_muted_bundles[existing].taps[k]);
+            }
+            g_diri_muted_bundles[existing].active = false;
+            g_diri_muted_bundles[existing].bundle_id[0] = '\0';
+        }
+        diri_mute_update_listener_locked();
+        pthread_mutex_unlock(&g_diri_mute_mu);
+        return true;
+    }
+
+    if (@available(macOS 14.2, *)) {
+        int idx = (existing >= 0) ? existing : freeIdx;
+        if (idx < 0) {
+            pthread_mutex_unlock(&g_diri_mute_mu);
+            diri_mute_copy_err(err_buf, err_cap, "Too many muted apps.");
+            return false;
+        }
+        DiriMutedBundle *b = &g_diri_muted_bundles[idx];
+        if (!b->active) {
+            memset(b, 0, sizeof(*b));
+            b->active = true;
+            strlcpy(b->bundle_id, bundle_id, sizeof(b->bundle_id));
+        }
+        bool ok = diri_mute_sync_bundle_locked(b, err_buf, err_cap);
+        if (!ok) {
+            for (int k = 0; k < DIRI_MAX_BUNDLE_TAPS; k++) {
+                diri_mute_teardown_tap_locked(&b->taps[k]);
+            }
+            b->active = false;
+            b->bundle_id[0] = '\0';
+        }
+        diri_mute_update_listener_locked();
+        pthread_mutex_unlock(&g_diri_mute_mu);
+        return ok;
+    } else {
+        pthread_mutex_unlock(&g_diri_mute_mu);
+        diri_mute_copy_err(err_buf, err_cap, "Per-app audio muting requires macOS 14.2 or newer.");
+        return false;
+    }
+}
+
+bool diri_os_is_bundle_audio_muted(const char *bundle_id) {
+    if (!bundle_id || !bundle_id[0]) return false;
+    pthread_mutex_lock(&g_diri_mute_mu);
+    bool res = false;
+    for (int i = 0; i < DIRI_MAX_MUTED_BUNDLES; i++) {
+        if (g_diri_muted_bundles[i].active && strcasecmp(g_diri_muted_bundles[i].bundle_id, bundle_id) == 0) {
+            res = true;
+            break;
+        }
+    }
+    pthread_mutex_unlock(&g_diri_mute_mu);
+    return res;
 }
 
 #ifdef DIRI_WINDOW_BENCH

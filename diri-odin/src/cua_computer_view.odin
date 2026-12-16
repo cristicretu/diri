@@ -44,6 +44,7 @@ Cua_Computer_View :: struct {
 	pin_btn_r:    Rect,
 	act_btn_r:    Rect,
 	open_btn_r:   Rect,
+	mute_btn_r:   Rect,
 	close_btn_r:  Rect,
 	prev_btn_r:   Rect,
 	next_btn_r:   Rect,
@@ -162,6 +163,7 @@ cua_computer_draw_pane :: proc(
 	u.pin_btn_r = {}
 	u.act_btn_r = {}
 	u.open_btn_r = {}
+	u.mute_btn_r = {}
 	u.close_btn_r = {}
 	u.prev_btn_r = {}
 	u.next_btn_r = {}
@@ -232,6 +234,33 @@ cua_computer_draw_pane :: proc(
 	draw_text_center(dl, "Pin", u.pin_btn_r, 11.5, u.mode == .Pin ? th.text : th.text_secondary, .Medium)
 	draw_text_center(dl, "Interact", u.act_btn_r, 11.5, u.mode == .Interact ? th.text : th.text_secondary, .Medium)
 	rx = seg_r.x - 10.0
+
+	// Inline Device Hub audio mute toggle — shown ONLY when previewing a mirrored iPhone surface.
+	when HAS_COMPUTER_USE {
+		if strings.has_prefix(frame.surface, "mirror:") {
+			cua_device_hub_mute_sync_disk(false)
+			u.mute_btn_r = Rect{rx - 24.0, by, 24.0, bh}
+			muted := cua_device_hub_is_muted()
+			mhov := !blocked && rect_contains(u.mute_btn_r, mx, my)
+			if muted {
+				draw_rect(dl, u.mute_btn_r, mhov ? th.active_fill : th.hover_fill, 6.0, th.border, 1.0)
+			} else if mhov {
+				draw_rect(dl, u.mute_btn_r, th.hover_fill, 6.0)
+			}
+			icol := (muted || mhov) ? th.text : th.text_muted
+			draw_ui_icon(dl, .Volume_Max, u.mute_btn_r.x + 12.0, u.mute_btn_r.y + 12.0, 12.5, icol)
+			if muted {
+				for k in 0 ..< 5 {
+					f := f32(k) / 4.0
+					sx := u.mute_btn_r.x + 6.5 + f * 11.0
+					sy := u.mute_btn_r.y + 6.5 + f * 11.0
+					draw_rect(dl, Rect{sx - 1.0, sy - 1.0, 2.0, 2.0}, icol, 1.0)
+				}
+			}
+			tip(u.mute_btn_r, muted ? "Unmute Device Hub" : "Mute Device Hub", "", 48, blocked)
+			rx = u.mute_btn_r.x - 8.0
+		}
+	}
 
 	// Left title: host + url/title (plain, concise, no eyebrows)
 	hdr_lbl := frame.url
@@ -352,6 +381,10 @@ cua_computer_click :: proc(app: ^App_State, tid: string, mx, my: f32) -> bool {
 	}
 	if u.open_btn_r.w > 0 && rect_contains(u.open_btn_r, mx, my) && len(u.cur_url) > 0 {
 		_ = create_browser_session(app, -2, u.cur_url)
+		return true
+	}
+	if u.mute_btn_r.w > 0 && rect_contains(u.mute_btn_r, mx, my) {
+		_ = cua_device_hub_mute_toggle()
 		return true
 	}
 	if u.live_btn_r.w > 0 && rect_contains(u.live_btn_r, mx, my) {

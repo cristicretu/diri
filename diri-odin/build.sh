@@ -137,7 +137,7 @@ for a in ${archs}; do
         "-target:$(odin_arch "${a}")" \
         -minimum-os-version:14.0 \
         -out:"${slice}" \
-        -extra-linker-flags:"-framework Cocoa -framework Metal -framework QuartzCore -framework CoreText -framework CoreGraphics -framework ImageIO -lsqlite3${pgo_lflags}"
+        -extra-linker-flags:"-framework Cocoa -framework CoreAudio -framework Metal -framework QuartzCore -framework CoreText -framework CoreGraphics -framework ImageIO -lsqlite3${pgo_lflags}"
     # Crash symbols, kept by UUID and stripped from what ships.
     if [[ "${release_build}" -eq 1 ]]; then scripts/dsym.sh "${slice}"; fi
     slices+=("${slice}")
@@ -356,7 +356,9 @@ if [[ "${build_app}" -eq 1 ]]; then
     <true/>
     <key>NSPrincipalClass</key>
     <string>NSApplication</string>
-${open_types}${update_keys}    <key>NSMicrophoneUsageDescription</key>
+${open_types}${update_keys}    <key>NSAudioCaptureUsageDescription</key>
+    <string>${app_name} mutes individual apps like Device Hub without muting your Mac.</string>
+    <key>NSMicrophoneUsageDescription</key>
     <string>${app_name} uses the microphone to dictate prompts.</string>
     <key>NSSpeechRecognitionUsageDescription</key>
     <string>${app_name} uses Speech Recognition to turn your voice into text.</string>

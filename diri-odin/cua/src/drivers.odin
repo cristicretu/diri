@@ -26,6 +26,7 @@ import "core:time"
 when ODIN_OS == .Darwin {
 	foreign import cua_shims "../build/cua_shims.a"
 	@(require) foreign import metal_framework "system:Metal.framework" // the edge light (macos_cua_rim.m)
+	@(require) foreign import coreaudio_framework "system:CoreAudio.framework" // per-app audio mute (macos_cua_shim.m)
 } else when ODIN_OS == .Linux {
 	foreign import cua_shims "system:c"
 } else when ODIN_OS == .Windows {
@@ -266,6 +267,8 @@ foreign cua_shims {
 	cua_hal_app_name               :: proc(pid: i32, out: [^]u8, cap: i32) -> i32 ---
 	cua_hal_app_bundle_info        :: proc(pid: i32, bundle_id: [^]u8, bid_cap: i32, name: [^]u8, name_cap: i32, version: [^]u8, ver_cap: i32) -> bool ---
 	cua_hal_resolve_installed_app  :: proc(query: cstring, bundle_id: [^]u8, bid_cap: i32, name: [^]u8, name_cap: i32, version: [^]u8, ver_cap: i32) -> bool ---
+	cua_hal_set_pid_audio_muted    :: proc(pid: i32, muted: bool, err_buf: [^]u8, err_cap: i32) -> bool ---
+	cua_hal_is_pid_audio_muted     :: proc(pid: i32) -> bool ---
 
 	cua_rec_open                   :: proc(mp4_path: cstring, width, height, fps: i32) -> rawptr ---
 	cua_rec_append_jpeg            :: proc(handle: rawptr, jpeg_bytes: [^]u8, jpeg_len: i32, pts_ms: i64, cursor_x, cursor_y: f32, click_ring: bool, poster_path: cstring) -> bool ---
@@ -985,6 +988,7 @@ registry_observe_with_stats :: proc(
 		}
 
 	case .Iphone_Mirror:
+		cua_sync_mirror_audio_for_surface(reg, surface_id)
 		cx, cy, cw, ch, chrome := iphone_mirror_resolve_layout(info, mode, context.temp_allocator)
 		ocr_buf: [MAX_NODES]Cua_Raw_Node
 		// Capture Device Hub / iPhone Mirroring at Retina scale; the macOS shim trims away
@@ -1999,6 +2003,10 @@ registry_exec_action :: proc(
 			return true, ""
 		}
 		return false, "rewind failed (reflex sidecar unavailable or journal empty)"
+	case Act_Mute:
+		persist := a.has_persist ? a.persist : true
+		ok_m, _, err_m := cua_audio_apply_mute(reg, sess.surface_id, a.muted, persist, context.temp_allocator)
+		return ok_m, err_m
 	}
 
 	ev := session_record_motion(sm, sess, mkind, tx, ty, trect, mlabel)
@@ -2085,7 +2093,7 @@ registry_exec_action :: proc(
 			return sim_err(cua_sim_swipe(cudid, 0.5, y0, 0.5, y1, 180))
 		case Act_Key:
 			return sim_err(cua_sim_type_text(cudid, strings.clone_to_cstring(a.key == "Enter" ? "\n" : a.key, context.temp_allocator)))
-		case Act_Hover, Act_Select, Act_Scroll_To, Act_Scroll_To_Top, Act_Harvest_List, Act_Patch_Text, Act_Menu, Act_Wait_Idle, Act_Goto, Act_Upload, Act_Dialog, Act_Rewind:
+		case Act_Hover, Act_Select, Act_Scroll_To, Act_Scroll_To_Top, Act_Harvest_List, Act_Patch_Text, Act_Menu, Act_Wait_Idle, Act_Goto, Act_Upload, Act_Dialog, Act_Rewind, Act_Mute:
 			return true, ""
 		}
 
@@ -3357,7 +3365,7 @@ desktop_exec_action :: proc(reg: ^Surface_Registry, info: Surface_Info, snap: ^U
 		_ = hid_post_key_locked(info.pid, info.window_id, "Enter", 0, phys_keys, nil, 0)
 		return true, "", "macos_file_sheet", false
 
-	case Act_Wait_Idle, Act_Dialog, Act_Rewind:
+	case Act_Wait_Idle, Act_Dialog, Act_Rewind, Act_Mute:
 		return true, "", "", false
 	}
 	return false, "unsupported action", "", false
@@ -3384,6 +3392,7 @@ action_name :: proc(act: Action) -> string {
 	case Act_Upload:    return "upload"
 	case Act_Dialog:    return "dialog"
 	case Act_Rewind:    return "rewind"
+	case Act_Mute:      return "mute"
 	}
 	return "action"
 }
@@ -3462,7 +3471,7 @@ mock_exec_action :: proc(reg: ^Surface_Registry, surface_id: string, act: Action
 			return true, ""
 		}
 		return false, fmt.tprintf("patch_text: %q not found in mock document", a.find_text)
-	case Act_Key, Act_Hover, Act_Select, Act_Scroll_To, Act_Harvest_List, Act_Menu, Act_Wait_Idle, Act_Goto, Act_Upload, Act_Dialog, Act_Rewind:
+	case Act_Key, Act_Hover, Act_Select, Act_Scroll_To, Act_Harvest_List, Act_Menu, Act_Wait_Idle, Act_Goto, Act_Upload, Act_Dialog, Act_Rewind, Act_Mute:
 		return true, ""
 	}
 	return true, ""
