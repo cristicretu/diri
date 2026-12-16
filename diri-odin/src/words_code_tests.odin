@@ -249,3 +249,21 @@ test_code_streams_like_whole :: proc(t: ^testing.T) {
 	dl := draw_md(quads, closed[:strings.index(closed, "*/\n")], 500, &th, clip = Rect{0, 0, 500, 2000})
 	testing.expect(t, color(dl) == theme_tok(&th, .Kw), "the comment above was closed")
 }
+
+// xxhash stops the program on a nil string, and a fence with no language has one.
+@(test)
+test_code_block_without_language_or_text :: proc(t: ^testing.T) {
+	sync.mutex_guard(&g_dterm_test_mu) // drawing shares the glyph atlas with the tests that compare pixels
+	th := theme_dark()
+	quads := make([]Quad, 8000)
+	defer delete(quads)
+	for md in ([?]string{
+		"```\nplain\n```", "```   \nplain\n```", "~~~\nplain\n~~~", "```\nplain", "```\n\n```", "```\n```", "```", "```\n\n\na\n\n\nb\n\n```",
+		"```\r\na\r\n\r\nb\r\n```", "- item\n\n  ```\n  a\n\n  b\n  ```", "```diff\n\n+a\n\n```",
+	}) {
+		dl := draw_md(quads, md, 600, &th)
+		testing.expectf(t, dl.count > 0, "%q draws", md)
+	}
+	dl := Draw_List{quads = raw_data(quads), cap = i32(len(quads)), clip = Rect{0, 0, 2000, 2000}}
+	words_code_rows(&dl, Rect{0, 0, 600, 80}, "", []string{"", "a", "", ""}, 12, 20, &th, -1, -1, true, nil, nil, 1)
+}

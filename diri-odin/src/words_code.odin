@@ -1,6 +1,5 @@
 package diri
 
-import "core:hash/xxhash"
 import "core:strings"
 
 // ── Fenced code in chat ──────────────────────────────────────────────────────
@@ -160,7 +159,7 @@ code_hash :: proc(h: u64, lines: []string) -> u64 {
 			n += 1 + len(lines[i])
 			i += 1
 		}
-		h = (h ~ xxhash.XXH3_64(p[:n])) * 0x9E3779B97F4A7C15 + u64(i)
+		h = (h ~ text_hash(string(p[:n]))) * 0x9E3779B97F4A7C15 + u64(i)
 	}
 	return h
 }
@@ -169,7 +168,7 @@ code_hash :: proc(h: u64, lines: []string) -> u64 {
 @(private = "file")
 code_info :: proc(key: u64, fence: string, lines: []string, pt: f32, lang: Syn_Lang, is_diff: bool) -> ^Code_Info {
 	e := &g_code_info[(key >> 8) % len(g_code_info)]
-	h := (xxhash.XXH3_64(transmute([]u8)fence) ~ u64(transmute(u32)pt) << 20 ~ u64(g_code_font_gen)) | 1
+	h := (text_hash(fence) ~ u64(transmute(u32)pt) << 20 ~ u64(g_code_font_gen)) | 1
 	whole := code_hash(h, lines)
 	if e.hash == whole do return e
 	st := Code_State{lang = lang}
