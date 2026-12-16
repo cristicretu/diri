@@ -11,6 +11,9 @@ import "core:strings"
 //   scrolled.png   after a sideways swipe over the long command
 //   copied.png     one block just copied, pointer still on its button
 //   settled.png    two seconds later
+//   wrap-off.png   an email draft and a diff, the pointer over the draft: its Wrap shows
+//   wrap-on.png    both wrapped, numbered by line; wrap-narrow.png the same in a narrow window
+// and prints what a drag, a triple-click and a double-click in the wrapped draft would copy.
 
 @(private = "file")
 Cr :: struct {
@@ -47,6 +50,89 @@ cr_settle :: proc(events: []Event = nil) {
 
 @(private = "file")
 CODE_REPLY :: "The retry now waits longer each time and gives up after five tries.\n\n```rust\n/* Backoff doubles up to\n   a 30 second ceiling. */\n#[derive(Debug)]\npub fn delay<'a>(try_no: u32, name: &'a str) -> Duration {\n    let secs = 2u64.pow(try_no).min(30); // never above 30\n    Duration::from_secs(secs)\n}\n```\n\nThe caller passes its own limit:\n\n```ts\nconst limit: number = options?.limit ?? 5\nconst url = `https://example.com/jobs/${id}`\nfor (let i = 0; i < limit; i++) await retry(url)\n```\n\n```diff\n--- a/src/retry.ts\n+++ b/src/retry.ts\n@@ -12,4 +12,4 @@ export async function retry\n   const res = await fetch(url)\n-  if (!res.ok) throw new Error(\"failed\")\n+  if (!res.ok) return retry(url, tries + 1)\n   return res.json()\n```\n\n```odin\ndelay :: proc(try_no: int) -> f32 {\n\treturn min(30, f32(1 << uint(try_no))) // seconds\n}\n```\n\nTo watch it against a slow server:\n\n```bash\ncurl --silent --retry 5 --retry-max-time 30 --header \"Accept: application/json\" \"https://example.com/jobs?state=failed&limit=100\" | jq '.jobs[] | select(.tries > 3)' > failed.json\n```"
+
+@(private = "file")
+WRAP_REPLY :: "Here is the email with the new date:\n\n```text\nSubject: Moving the launch review to Thursday\n\nHi Dana,\n\nThanks for the notes on the draft. I folded all of them in, moved the review to Thursday the 14th at 10:00, and asked Sam to bring the latest numbers so we can settle the pricing page in the same meeting.\n\nIf Thursday does not suit you, Friday morning is open too.\n\nBest,\nRobin\n```\n\nAnd the change to the template:\n\n```diff\n--- a/emails/review.txt\n+++ b/emails/review.txt\n@@ -1,3 +1,3 @@\n-Subject: Launch review on Tuesday\n+Subject: Moving the launch review to Thursday, with the pricing page on the agenda as well\n \tCafé, déjà vu, naïve résumé, 日本語のテキストも折り返します, accents and wide characters in one long line\n+token=Zm9vYmFyYmF6cXV4cXV1eGNvcmdlZ3JhdWx0Z2FycGx5d2FsZG9mcmVkcGx1Z2h4eXp6eTEyMzQ1Njc4OTBhYmNkZWZnaGlqa2xtbm9wcXJzdHV2d3h5eg\n```"
+
+@(private = "file")
+cr_click :: proc(x, y: f32, clicks := 1) {
+	cr_frame({Event{kind = .Mouse_Move, x = x, y = y}, Event{kind = .Mouse_Down, x = x, y = y, key = Key_Code(clicks)}, Event{kind = .Mouse_Up, x = x, y = y}})
+}
+
+// The rows line `line` of the block between y0 and y1 wrapped into.
+@(private = "file")
+cr_rows :: proc(line: i32, y0, y1: f32) -> (lo, hi: int) {
+	wi := &g_app.words_wi
+	lo, hi = -1, -1
+	for r, i in wi.runs[:wi.run_count] {
+		if r.code_line != line || r.r.y < y0 || r.r.y > y1 do continue
+		if lo < 0 do lo = i
+		hi = i
+	}
+	return
+}
+
+@(private = "file")
+cr_wrap :: proc() -> int {
+	for i in 0 ..< g_app.agent_count {
+		if agent_id(&g_app.agents[i]) == "t-code-wrap" do select_agent(&g_app, i)
+	}
+	cr_r.w = 900
+	cr_settle({Event{kind = .Mouse_Move, x = 4, y = 300}})
+	wi := &g_app.words_wi
+	if wi.copy_count < 2 {
+		fmt.eprintln("render-code-blocks: expected the draft and the diff, got", wi.copy_count)
+		return 1
+	}
+	draft, diff := wi.copies[0], wi.copies[1]
+	cr_settle({Event{kind = .Mouse_Move, x = draft.r.x - 200, y = draft.r.y + 60}})
+	if wi.wrap_count != 1 {
+		fmt.eprintln("render-code-blocks: Wrap should show over the draft, got", wi.wrap_count)
+		return 1
+	}
+	cr_png("wrap-off")
+	w := wi.wraps[0].r
+	cr_click(w.x + w.w * 0.5, w.y + w.h * 0.5)
+	cr_settle()
+	if wi.copies[0].r.y != draft.r.y do fmt.eprintln("render-code-blocks: the draft moved from", draft.r.y, "to", wi.copies[0].r.y)
+	diff = wi.copies[1]
+	cr_settle({Event{kind = .Mouse_Move, x = diff.r.x - 200, y = diff.r.y + 60}})
+	w = wi.wraps[0].r
+	cr_click(w.x + w.w * 0.5, w.y + w.h * 0.5)
+	cr_settle({Event{kind = .Mouse_Move, x = 4, y = 300}})
+	cr_png("wrap-on")
+
+	// What a copy of a selection would take, without the real clipboard.
+	diff = wi.copies[1]
+	lo, hi := cr_rows(5, draft.r.y, diff.r.y) // "Thanks for the notes ..."
+	if lo < 0 || hi <= lo {
+		fmt.eprintln("render-code-blocks: the draft's long line should wrap")
+		return 1
+	}
+	z := wi.runs[hi]
+	intro: Rect // "Here is the email ..." above the draft
+	for r in wi.runs[:wi.run_count] do if r.text == "Here" do intro = r.r
+	cr_frame({Event{kind = .Mouse_Move, x = intro.x + 1, y = intro.y + intro.h * 0.5}, Event{kind = .Mouse_Down, x = intro.x + 1, y = intro.y + intro.h * 0.5, key = Key_Code(1)}})
+	cr_frame({Event{kind = .Mouse_Move, x = z.r.x + 60, y = z.r.y + z.r.h * 0.5}})
+	cr_frame({Event{kind = .Mouse_Up, x = z.r.x + 60, y = z.r.y + z.r.h * 0.5}})
+	fmt.printf("drag from the text above into the draft:\n%q\n", words_extract_selected_text(wi, &g_app.words_sel))
+	m := wi.runs[lo + 1]
+	cr_click(m.r.x + 30, m.r.y + m.r.h * 0.5, 3)
+	cr_frame(nil)
+	fmt.printf("triple-click on its second row:\n%q\n", words_extract_selected_text(wi, &g_app.words_sel))
+	cr_png("wrap-line")
+	if tlo, thi := cr_rows(7, diff.r.y, 1e9); thi > tlo { // "+token=..." broken inside the word
+		r := wi.runs[thi]
+		cr_click(r.r.x + 10, r.r.y + r.r.h * 0.5, 2)
+		cr_frame(nil)
+		fmt.printf("double-click on the token's last row:\n%q\n", words_extract_selected_text(wi, &g_app.words_sel))
+	}
+	g_app.words_sel = {}
+	cr_r.w = 560
+	cr_settle({Event{kind = .Mouse_Move, x = 4, y = 300}})
+	cr_png("wrap-narrow")
+	return 0
+}
 
 code_block_render_main :: proc(args: []string) -> int {
 	out := strings.trim_right(args[0], "/")
@@ -101,7 +187,7 @@ code_block_render_main :: proc(args: []string) -> int {
 	diri_sleep_ms(2000)
 	cr_frame(nil)
 	cr_png("settled")
-	return 0
+	return cr_wrap()
 }
 
 @(private = "file")
@@ -126,5 +212,17 @@ code_block_fixture :: proc(home: string) {
 	append(&t.messages, Store_Message{from_user = true, text = strings.clone("Make the job retry back off."), started_at = now - 200})
 	append(&t.messages, Store_Message{text = strings.clone(CODE_REPLY), started_at = now - 150, worked_secs = 41})
 	append(&st.threads, t)
+	w := Store_Thread{
+		id         = strings.clone("t-code-wrap"),
+		kind       = strings.clone("chat"),
+		group_idx  = 1,
+		title      = strings.clone("Launch review email"),
+		cwd        = fmt.aprintf("%s/code/website", home),
+		updated_at = now - 20,
+		live_from  = -1,
+	}
+	append(&w.messages, Store_Message{from_user = true, text = strings.clone("Move the review to Thursday and redo the email."), started_at = now - 100})
+	append(&w.messages, Store_Message{text = strings.clone(WRAP_REPLY), started_at = now - 90, worked_secs = 12})
+	append(&st.threads, w)
 	_ = store_state_save_atomic(path, &st)
 }

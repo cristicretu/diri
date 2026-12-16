@@ -4084,7 +4084,9 @@ measure_chat_messages :: proc(live: ^Store_Thread, from, to: int, col_w: f32, sm
 			if !in_split do cy += subagents_height(m, live.id, mi, 0, cy, rw, thread_subagents_live(live, mi), th)
 			if len(m.text) > 0 && m.text != STEERED_TEXT {
 				is_streaming_msg := live.running && (mi == len(live.messages) - 1)
+				g_code_wrap_text = code_wrap_text_key(live.id, m) // words_code.odin
 				cy += words_layout_or_draw_metal(nil, m.text, is_streaming_msg, 0, cy, rw, sm, th, false, "", "", 0, 0, true) + 8.0
+				g_code_wrap_text = 0
 			}
 			cy += ask_answered_rows(nil, m, 0, cy, rw, th, .EN) // ask_ui.odin
 			if !in_split {
@@ -6470,6 +6472,14 @@ app_frame :: proc "c" (
 				if visual_handle_click(ev.x, ev.y) {
 					handled_chat = true
 				}
+				// 0b. Wrap on code blocks (words_code.odin): the block stays under the pointer, the chat grows below it
+				for wh in g_app.words_wi.wraps[:g_app.words_wi.wrap_count] {
+					if handled_chat || !rect_contains(wh.r, ev.x, ev.y) do continue
+					code_wrap_toggle(wh.key)
+					g_app.words_sel = {} // the text under the selection moved
+					chat_follow_hold(&g_app)
+					handled_chat = true
+				}
 				// 1. Code block / LaTeX block Copy buttons (copies directly to macOS clipboard!)
 				for ci in 0 ..< g_app.words_wi.copy_count {
 					if handled_chat do break
@@ -6960,6 +6970,7 @@ app_frame :: proc "c" (
 			if rect_contains(g_app.words_wi.copies[ci].r, mx, my) { chat_link_hov = true; break }
 		}
 		if user_fold_hovered(mx, my) do chat_link_hov = true // user_fold.odin
+		for wh in g_app.words_wi.wraps[:g_app.words_wi.wrap_count] do if rect_contains(wh.r, mx, my) do chat_link_hov = true
 		if !chat_link_hov && visual_is_hovered(mx, my) {
 			chat_link_hov = true
 		}
@@ -7252,7 +7263,9 @@ app_frame :: proc "c" (
 							cy += 20.0
 							if len(m.text) > 0 && m.text != STEERED_TEXT {
 								sm_q0 := dl.count
+								g_code_wrap_text = code_wrap_text_key(p_live.id, &m) // words_code.odin
 								cy += words_layout_or_draw_metal(&dl, m.text, m_live, p_col_x, cy, p_col_w, chat_sm, &th, false, tr(g_app.locale, .Copy_Code), tr(g_app.locale, .Copied_Code), mx, my, blocked || !is_foc, wi_ptr, sel_ptr, chat_table_room(p_vp)) + 8.0
+								g_code_wrap_text = 0
 								stream_mask_apply(&dl, sm_q0, p_live.id, mi, len(m.text), m_live, text_bottom = cy - 8.0, rtl = words_doc_is_rtl(m.text))
 							}
 							cy += ask_answered_rows(&dl, &m, p_col_x, cy, p_col_w, &th, g_app.locale) // ask_ui.odin
@@ -7668,7 +7681,9 @@ app_frame :: proc "c" (
 							}
 							if len(m.text) > 0 && m.text != STEERED_TEXT {
 								sm_q0 := dl.count
+								g_code_wrap_text = code_wrap_text_key(active_live.id, &m) // words_code.odin
 								cy += words_layout_or_draw_metal(&dl, m.text, is_live_run, rx, cy, rw, chat_sm, &th, false, tr(g_app.locale, .Copy_Code), tr(g_app.locale, .Copied_Code), mx, my, blocked, &g_app.words_wi, &g_app.words_sel, chat_table_room(chat_vp)) + 8.0
+								g_code_wrap_text = 0
 								stream_mask_apply(&dl, sm_q0, active_live.id, mi, len(m.text), is_live_run, text_bottom = cy - 8.0, rtl = words_doc_is_rtl(m.text))
 							}
 							if gb_h, gb_anim := group_draw_block_body(&dl, &g_app, &m, rx, cy, rw, chat_sm, &th, mx, my, blocked); gb_h > 0 {
