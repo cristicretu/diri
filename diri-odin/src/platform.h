@@ -531,6 +531,7 @@ int32_t diri_proc_stop_owned(int32_t pid);
 void    diri_os_tts_speak(const char *utf8, float rate);
 void    diri_os_tts_enqueue(const char *utf8, float rate);
 void    diri_os_tts_speak_with_voice(const char *utf8, float rate, const char *voice_id);
+bool    diri_os_tts_pcm_play(const float *samples, int32_t frames, double sample_rate, bool interrupt_first);
 void    diri_os_tts_stop(void);
 bool    diri_os_tts_is_speaking(void);
 bool    diri_os_stt_start(void);

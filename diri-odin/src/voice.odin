@@ -112,10 +112,14 @@ voice_is_kokoro_id :: proc(id: string) -> bool {
 }
 
 // Mirrors Diri 1.0's `voice_name_from_id`:
+//   "pocket:alba" -> "Alba"
 //   "kokoro:af_heart" -> "Heart"
 //   "com.apple.voice.premium.en-US.Zoe" -> "Zoe"
 voice_name_from_id :: proc(id: string, allocator := context.temp_allocator) -> string {
 	if len(id) == 0 do return strings.clone("System Default", allocator)
+	if lbl := pocket_voice_label(id); len(lbl) > 0 {
+		return strings.clone(lbl, allocator)
+	}
 	if strings.has_prefix(id, "kokoro:") {
 		raw := id[len("kokoro:"):]
 		name := raw
@@ -968,6 +972,39 @@ voice_on_user_typing :: proc(v: ^Voice_State) -> (should_stop_tts: bool) {
 voice_mark_tts_speaking :: proc(v: ^Voice_State, speaking: bool) {
 	if v == nil do return
 	v.tts_phase = speaking ? .Speaking : .Idle
+}
+
+// Unified speech entry point: routes `"pocket:<slug>"` voices through Pocket TTS when
+// installed (falling back to macOS AVSpeech while downloading or for System voice).
+voice_speak :: proc(v: ^Voice_State, clean_text: string) {
+	trimmed := strings.trim_space(clean_text)
+	if len(trimmed) == 0 do return
+	if v != nil {
+		if slug, is_pocket := pocket_voice_slug(voice_tts_voice_id(v)); is_pocket {
+			st := pocket_tts_state()
+			if st == .Ready && pocket_tts_speak_slug(trimmed, slug) {
+				voice_mark_tts_speaking(v, true)
+				return
+			}
+			if st == .Not_Installed {
+				pocket_tts_ensure_installed(slug)
+			}
+		}
+	}
+	pocket_tts_stop()
+	rate := v != nil ? v.tts_rate : VOICE_DEFAULT_RATE
+	diri_os_tts_speak(strings.clone_to_cstring(trimmed, context.temp_allocator), rate)
+	voice_mark_tts_speaking(v, true)
+}
+
+voice_stop_all :: proc(v: ^Voice_State) {
+	pocket_tts_stop()
+	diri_os_tts_stop()
+	voice_mark_tts_speaking(v, false)
+}
+
+voice_is_speaking_now :: proc() -> bool {
+	return pocket_tts_is_busy() || diri_os_tts_is_speaking()
 }
 
 voice_prepare_reply_for_tts :: proc(

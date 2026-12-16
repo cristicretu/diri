@@ -78,6 +78,14 @@ static DiriVoiceTTSDelegate *g_tts_delegate = nil;
 static _Atomic bool g_tts_speaking = false;
 static _Atomic int32_t g_tts_pending_count = 0;
 
+// Neural PCM TTS playback (Pocket TTS via AVAudioEngine, independent of alert SFX)
+static AVAudioEngine *g_tts_pcm_engine = nil;
+static AVAudioPlayerNode *g_tts_pcm_player = nil;
+static AVAudioFormat *g_tts_pcm_fmt = nil;
+static id g_tts_pcm_cfg_observer = nil;
+static _Atomic uint64_t g_tts_pcm_gen = 0;
+static _Atomic int32_t g_tts_pcm_pending = 0;
+
 // STT state
 static AVAudioEngine *g_stt_engine = nil;
 static SFSpeechRecognizer *g_stt_recognizer = nil;
@@ -332,9 +340,142 @@ static void enqueue_tts_internal(const char *utf8, float rate, const char *voice
     }
 }
 
+// ── Neural PCM TTS Playback (24 kHz mono float32) ───────────────────────────
+
+static void tts_pcm_reset_locked(void) {
+    if (g_tts_pcm_cfg_observer) {
+        [[NSNotificationCenter defaultCenter] removeObserver:g_tts_pcm_cfg_observer];
+        g_tts_pcm_cfg_observer = nil;
+    }
+    if (g_tts_pcm_player) {
+        @try { [g_tts_pcm_player stop]; } @catch (NSException *ex) { (void)ex; }
+        g_tts_pcm_player = nil;
+    }
+    if (g_tts_pcm_engine) {
+        @try { [g_tts_pcm_engine stop]; } @catch (NSException *ex) { (void)ex; }
+        g_tts_pcm_engine = nil;
+    }
+    g_tts_pcm_fmt = nil;
+}
+
+static void tts_pcm_stop_locked(void) {
+    atomic_fetch_add_explicit(&g_tts_pcm_gen, 1, memory_order_acq_rel);
+    atomic_store_explicit(&g_tts_pcm_pending, 0, memory_order_release);
+    if (g_tts_pcm_player) {
+        @try { [g_tts_pcm_player stop]; } @catch (NSException *ex) { (void)ex; }
+    }
+}
+
+static NSString *voice_av_cfg_change_name(void) {
+    if (voice_ensure_av()) {
+        NSString * const *sym = (NSString * const *)dlsym(RTLD_DEFAULT, "AVAudioEngineConfigurationChangeNotification");
+        if (sym && *sym) return *sym;
+    }
+    return @"com.apple.coreaudio.avfaudio.engine.configurationChange";
+}
+
+bool diri_os_tts_pcm_play(const float *samples, int32_t frames, double sample_rate, bool interrupt_first) {
+    if (!samples || frames <= 0 || !isfinite(sample_rate) || sample_rate < 8000.0 || sample_rate > 96000.0) {
+        return false;
+    }
+    if (!voice_ensure_av()) return false;
+    Class cls_fmt = NSClassFromString(@"AVAudioFormat");
+    Class cls_buf = NSClassFromString(@"AVAudioPCMBuffer");
+    Class cls_eng = NSClassFromString(@"AVAudioEngine");
+    Class cls_ply = NSClassFromString(@"AVAudioPlayerNode");
+    if (!cls_fmt || !cls_buf || !cls_eng || !cls_ply) return false;
+
+    @autoreleasepool {
+        os_unfair_lock_lock(&g_voice_lock);
+        if (interrupt_first) {
+            if (g_tts_synth && g_tts_synth.isSpeaking) {
+                @try {
+                    [g_tts_synth stopSpeakingAtBoundary:AVSpeechBoundaryImmediate];
+                } @catch (NSException *ex) {
+                    (void)ex;
+                }
+                atomic_store_explicit(&g_tts_pending_count, 0, memory_order_release);
+                atomic_store_explicit(&g_tts_speaking, false, memory_order_release);
+            }
+            tts_pcm_stop_locked();
+        }
+
+        if (g_tts_pcm_engine && (!g_tts_pcm_fmt || fabs(g_tts_pcm_fmt.sampleRate - sample_rate) > 1.0)) {
+            tts_pcm_reset_locked();
+        }
+        if (!g_tts_pcm_engine) {
+            g_tts_pcm_fmt = [[cls_fmt alloc] initStandardFormatWithSampleRate:sample_rate channels:1];
+            g_tts_pcm_engine = [[cls_eng alloc] init];
+            g_tts_pcm_player = [[cls_ply alloc] init];
+            [g_tts_pcm_engine attachNode:g_tts_pcm_player];
+            [g_tts_pcm_engine connect:g_tts_pcm_player to:g_tts_pcm_engine.mainMixerNode format:g_tts_pcm_fmt];
+            g_tts_pcm_cfg_observer = [[NSNotificationCenter defaultCenter]
+                addObserverForName:voice_av_cfg_change_name()
+                            object:g_tts_pcm_engine
+                             queue:nil
+                        usingBlock:^(NSNotification *n) {
+                            (void)n;
+                            os_unfair_lock_lock(&g_voice_lock);
+                            tts_pcm_stop_locked();
+                            tts_pcm_reset_locked();
+                            os_unfair_lock_unlock(&g_voice_lock);
+                        }];
+        }
+
+        if (!g_tts_pcm_engine.isRunning) {
+            NSError *err = nil;
+            if (![g_tts_pcm_engine startAndReturnError:&err]) {
+                tts_pcm_reset_locked();
+                os_unfair_lock_unlock(&g_voice_lock);
+                return false;
+            }
+        }
+
+        AVAudioPCMBuffer *buf = [[cls_buf alloc] initWithPCMFormat:g_tts_pcm_fmt frameCapacity:(AVAudioFrameCount)frames];
+        if (!buf || !buf.floatChannelData || !buf.floatChannelData[0]) {
+            os_unfair_lock_unlock(&g_voice_lock);
+            return false;
+        }
+        buf.frameLength = (AVAudioFrameCount)frames;
+        memcpy(buf.floatChannelData[0], samples, (size_t)frames * sizeof(float));
+
+        uint64_t my_gen = atomic_load_explicit(&g_tts_pcm_gen, memory_order_acquire);
+        atomic_fetch_add_explicit(&g_tts_pcm_pending, 1, memory_order_acq_rel);
+
+        [g_tts_pcm_player scheduleBuffer:buf
+                  completionCallbackType:AVAudioPlayerNodeCompletionDataPlayedBack
+                       completionHandler:^(AVAudioPlayerNodeCompletionCallbackType type) {
+                           (void)type;
+                           if (atomic_load_explicit(&g_tts_pcm_gen, memory_order_acquire) != my_gen) return;
+                           int32_t rem = atomic_fetch_sub_explicit(&g_tts_pcm_pending, 1, memory_order_acq_rel) - 1;
+                           if (rem <= 0) {
+                               atomic_store_explicit(&g_tts_pcm_pending, 0, memory_order_release);
+                               dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(2.0 * NSEC_PER_SEC)),
+                                              dispatch_get_global_queue(QOS_CLASS_UTILITY, 0), ^{
+                                   os_unfair_lock_lock(&g_voice_lock);
+                                   if (g_tts_pcm_engine &&
+                                       atomic_load_explicit(&g_tts_pcm_gen, memory_order_acquire) == my_gen &&
+                                       atomic_load_explicit(&g_tts_pcm_pending, memory_order_acquire) <= 0) {
+                                       @try { [g_tts_pcm_engine stop]; } @catch (NSException *ex) { (void)ex; }
+                                   }
+                                   os_unfair_lock_unlock(&g_voice_lock);
+                               });
+                           }
+                       }];
+        if (!g_tts_pcm_player.isPlaying) {
+            [g_tts_pcm_player play];
+        }
+        os_unfair_lock_unlock(&g_voice_lock);
+        return true;
+    }
+}
+
 // ── Public TTS C ABI ─────────────────────────────────────────────────────────
 
 void diri_os_tts_speak(const char *utf8, float rate) {
+    os_unfair_lock_lock(&g_voice_lock);
+    tts_pcm_stop_locked();
+    os_unfair_lock_unlock(&g_voice_lock);
     enqueue_tts_internal(utf8, rate, NULL, true);
 }
 
@@ -343,6 +484,9 @@ void diri_os_tts_enqueue(const char *utf8, float rate) {
 }
 
 void diri_os_tts_speak_with_voice(const char *utf8, float rate, const char *voice_id) {
+    os_unfair_lock_lock(&g_voice_lock);
+    tts_pcm_stop_locked();
+    os_unfair_lock_unlock(&g_voice_lock);
     enqueue_tts_internal(utf8, rate, voice_id, true);
 }
 
@@ -355,12 +499,16 @@ void diri_os_tts_stop(void) {
     } @catch (NSException *ex) {
         (void)ex;
     }
+    tts_pcm_stop_locked();
     atomic_store_explicit(&g_tts_pending_count, 0, memory_order_release);
     atomic_store_explicit(&g_tts_speaking, false, memory_order_release);
     os_unfair_lock_unlock(&g_voice_lock);
 }
 
 bool diri_os_tts_is_speaking(void) {
+    if (atomic_load_explicit(&g_tts_pcm_pending, memory_order_acquire) > 0) {
+        return true;
+    }
     if (atomic_load_explicit(&g_tts_speaking, memory_order_acquire)) {
         return true;
     }

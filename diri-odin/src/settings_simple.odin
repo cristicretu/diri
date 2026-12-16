@@ -187,7 +187,7 @@ settings_preview_draw :: proc(app: ^App_State, dl: ^Draw_List, k: Settings_Selec
 		tip(p.sound_r, tr(app.locale, .Snd_Play), "", 41, !live)
 	case .Auto_Speak:
 		p.voice_r = Rect{sr.x - 38, sr.y + sr.h * 0.5 - 13, 26, 26}
-		speaking := p.voice_t > 0 || diri_os_tts_is_speaking()
+		speaking := p.voice_t > 0 || voice_is_speaking_now()
 		if p.voice_t > 0 do p.voice_t = max(0, p.voice_t - dt)
 		if speaking do anim = true
 		settings_preview_button(dl, p.voice_r, speaking, live, mx, my, th)
@@ -217,11 +217,11 @@ settings_preview_click :: proc(loc: Locale, tts_rate: f32, x, y: f32) -> bool {
 		return true
 	}
 	if p.voice_r.w > 0 && rect_contains(p.voice_r, x, y) {
-		if p.voice_t > 0 || diri_os_tts_is_speaking() {
-			diri_os_tts_stop()
+		if p.voice_t > 0 || voice_is_speaking_now() {
+			voice_stop_all(&g_app.voice)
 			p.voice_t = 0
 		} else {
-			diri_os_tts_speak(strings.clone_to_cstring(tr(loc, .Snd_Sample), context.temp_allocator), tts_rate)
+			voice_speak(&g_app.voice, tr(loc, .Snd_Sample))
 			p.voice_t = 0.4
 		}
 		return true

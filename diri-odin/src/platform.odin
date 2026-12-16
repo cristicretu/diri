@@ -426,10 +426,11 @@ when NATIVE_PLATFORM {
 		diri_os_browser_picker_stop     :: proc(slot: i32) ---
 		diri_os_browser_picker_poll     :: proc(slot: i32, out_buf: [^]u8, cap: i32) -> i32 --- // -1 while pending
 
-		// Native macOS Voice Bridge (AVSpeechSynthesizer TTS + SFSpeechRecognizer STT)
+		// Native macOS Voice Bridge (AVSpeechSynthesizer TTS + PCM neural TTS + SFSpeechRecognizer STT)
 		diri_os_tts_speak               :: proc(utf8: cstring, rate: f32) ---
 		diri_os_tts_enqueue             :: proc(utf8: cstring, rate: f32) ---
 		diri_os_tts_speak_with_voice    :: proc(utf8: cstring, rate: f32, voice_id: cstring) ---
+		diri_os_tts_pcm_play            :: proc(samples: [^]f32, frames: i32, sample_rate: f64, interrupt_first: bool) -> bool ---
 		diri_os_tts_stop                :: proc() ---
 		diri_os_tts_is_speaking         :: proc() -> bool ---
 		diri_os_stt_start               :: proc() -> bool ---
