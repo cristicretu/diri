@@ -77,6 +77,7 @@ phone_daemon_op :: proc(d: ^Daemon, client_fd: i32, op: string, obj: json.Object
 			c.tailnet = bool(v)
 			phone_config_save()
 			sync.atomic_store(&g_phone.tailnet, c.tailnet)
+			push_forget_all() // every phone pairs again, so none keeps getting notifications
 			if phone_running() do phone_auth_changed()
 		}
 	case "phone_rotate":

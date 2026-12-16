@@ -249,30 +249,45 @@ test_push_approval_ref_names_one_request :: proc(t: ^testing.T) {
 }
 
 @(test)
-test_push_title_hides_the_opening_prompt :: proc(t: ^testing.T) {
+test_push_label_never_carries_a_title :: proc(t: ^testing.T) {
 	prompt := "deploy the billing fix to prod, the key is in ~/notes/stripe.txt"
 	st: Store_State
 	defer {
 		for &th in st.threads do store_thread_destroy(&th)
 		delete(st.threads)
 	}
-	mk :: proc(id, title, prompt: string, named: bool) -> Store_Thread {
-		th := Store_Thread{id = strings.clone(id), title = strings.clone(title), named = named}
-		if len(prompt) > 0 do append(&th.messages, Store_Message{from_user = true, text = strings.clone(prompt)})
-		return th
-	}
-	prov := clean_provisional_title(prompt)
-	append(&st.threads, mk("t-prov", prov, prompt, false))
-	append(&st.threads, mk("t-gen", "Billing fix deploy", prompt, false))
-	append(&st.threads, mk("t-named", prov, prompt, true))
-	append(&st.threads, mk("t-empty", "Something", "", false))
+	append(&st.threads, Store_Thread{id = strings.clone("t-chat"), title = strings.clone(clean_provisional_title(prompt)), cwd = strings.clone("/Users/x/Repos/unriddle/"), last_provider = strings.clone("codex")})
+	append(&st.threads, Store_Thread{id = strings.clone("t-tag"), title = strings.clone("Codex · inspect private-file"), cwd = strings.clone(""), last_provider = strings.clone("")})
 
-	testing.expect_value(t, push_title(&st, "t-prov", prov, .EN), "Untitled session")
-	testing.expect_value(t, push_title(&st, "t-gen", "Billing fix deploy", .EN), "Billing fix deploy")
-	testing.expect_value(t, push_title(&st, "t-named", prov, .EN), prov) // the person typed it
-	testing.expect_value(t, push_title(&st, "t-empty", "Something", .EN), "Untitled session") // can't tell: say nothing
-	testing.expect_value(t, push_title(&st, "term-1", "npm run dev", .EN), "npm run dev") // a terminal, not a chat
-	testing.expect_value(t, push_title(&st, "t-prov", "hi", .EN), "Untitled session")
+	a := new(Agent_Thread)
+	defer free(a)
+	set_id :: proc(a: ^Agent_Thread, id: string) {
+		a.id_len = copy(a.id_buf[:], id)
+	}
+	a.kind = .Chat
+	set_id(a, "t-chat")
+	testing.expect_value(t, push_session_label(&st, a), "Codex · unriddle")
+	set_id(a, "t-tag") // a tagged child: its title is the tag text
+	testing.expect_value(t, push_session_label(&st, a), "Claude Code")
+	set_id(a, "t-missing")
+	testing.expect_value(t, push_session_label(&st, a), "Diri")
+
+	// A terminal's title is whatever the program set: only the agent and its folder go out.
+	a.kind = .Terminal
+	a.term_agent = .Claude
+	a.title_len = copy(a.title_buf[:], prompt)
+	a.term_group_path_len = copy(a.term_group_path_buf[:], "/Users/x/Repos/site")
+	testing.expect_value(t, push_session_label(&st, a), "Claude Code · site")
+	a.term_agent = .Shell
+	a.term_group_path_len = 0
+	testing.expect_value(t, push_session_label(&st, a), "Terminal")
+
+	for i in 0 ..< 2 {
+		set_id(a, i == 0 ? "t-chat" : "t-tag")
+		a.kind = .Chat
+		body := push_relay_body("phone_one_1", "t-chat", push_session_label(&st, a), "Needs your input", .Needs_Input, "")
+		testing.expect(t, !strings.contains(body, "billing") && !strings.contains(body, "private-file"))
+	}
 }
 
 @(test)
@@ -323,4 +338,30 @@ test_push_forget_all_and_failed_writes :: proc(t: ^testing.T) {
 	push_forget_all()
 	testing.expect(t, !push_has_targets())
 	testing.expect(t, !os.exists(fmt.tprintf("%s/phone-push.json", dir)))
+
+	// Revoked between admitting the request and saving: nothing is saved.
+	g_push_test_admitted = false
+	testing.expect_value(t, push_call("POST", "/api/push", `{"push_id":"phone_late1","secret":"0123456789abcdef0123"}`).status, 401)
+	g_push_test_admitted = true
+	testing.expect(t, !push_has_targets())
+	testing.expect(t, !os.exists(fmt.tprintf("%s/phone-push.json", dir)))
+}
+
+@(test)
+test_push_follows_the_phone_access_switch :: proc(t: ^testing.T) {
+	dir := fmt.aprintf("%s/diri-push-switch-%d", strings.trim_right(os.get_env("TMPDIR", context.temp_allocator), "/"), os.get_pid())
+	defer {
+		os.remove_all(dir)
+		delete(dir)
+	}
+	os.remove_all(dir)
+	_ = os.make_directory(dir)
+	state := fmt.tprintf("%s/state.json", dir)
+	testing.expect(t, push_access_on(state)) // never changed: the registry decides
+	_ = os.write_entire_file(fmt.tprintf("%s/phone.json", dir), transmute([]u8)string(`{"version":1,"enabled":false,"tailnet_identity":false}`))
+	testing.expect(t, !push_access_on(state))
+	_ = os.write_entire_file(fmt.tprintf("%s/phone.json", dir), transmute([]u8)string(`{"version":1,"enabled":true}`))
+	testing.expect(t, push_access_on(state))
+	_ = os.write_entire_file(fmt.tprintf("%s/phone.json", dir), transmute([]u8)string(`not json`))
+	testing.expect(t, !push_access_on(state))
 }

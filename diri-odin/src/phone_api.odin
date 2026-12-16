@@ -52,7 +52,7 @@ phone_route :: proc(c: ^Phone_Conn, r: ^Phone_Request, res: ^Phone_Response) {
 		case "folders":     if get {phone_folders(r, res); return}
 		case "usage":       if get {phone_usage(res); return}
 		case "push": // phone_push.odin
-			if post {phone_push_register(r, res); return}
+			if post {phone_push_register(c, r, res); return}
 			if r.method == .Delete {phone_push_unregister(r, res); return}
 		}
 		not_found(r, res)
