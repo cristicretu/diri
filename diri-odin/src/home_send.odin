@@ -285,7 +285,7 @@ home_send_draw :: proc(dl: ^Draw_List, th: ^Theme, dt: f32) -> bool {
 	ictx := inline_ctx_set(inline_ctx_make(th, g_hs.atts))
 	user_text_layout(dl, g_hs.text, g_hs.tx, g_hs.ty, g_hs.max_w, g_hs.pt, g_hs.lh, ink, th)
 	inline_ctx_restore(ictx)
-	if g_hs.fold.on && !g_hs.fold.open { // a long one lands short (user_fold.odin)
+	if g_hs.fold.shown_h < g_hs.fold.full_h { // a long one lands short (user_fold.odin)
 		f := user_fold_fade({}, g_hs.ty + g_hs.fold.shown_h)
 		n := n0
 		for q in dl.quads[n0:dl.count] {

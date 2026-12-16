@@ -4066,7 +4066,7 @@ measure_chat_messages :: proc(live: ^Store_Thread, from, to: int, col_w: f32, sm
 				continue
 			}
 			u_att_h := user_att_block_h(m.attachments[:], min(col_w * 0.80, 420.0), len(strings.trim_space(m.text)) > 0)
-			_, u_bub_h, _, _ := split_user_bubble_size(user_msg_display_text(m), col_w, sm.body_pt, m.user_open) // msg_header.odin
+			_, u_bub_h, _, _ := split_user_bubble_size(user_msg_display_text(m), col_w, sm.body_pt, m.user_open, m.fold) // msg_header.odin
 			cy += u_att_h + u_bub_h + 14.0
 		} else {
 			r_live := live.running && mi == len(live.messages) - 1
@@ -6689,6 +6689,7 @@ app_frame :: proc "c" (
 	anim |= spring_step(&g_app.overlay_scale, dt, 0.13)
 	anim |= spring_step(&g_app.send_btn_scale, dt, 0.10)
 	anim |= composer_height_step(dt) // composer_split.odin
+	anim |= user_fold_step(&g_app, dt) // user_fold.odin
 	anim |= update_note_frame(&g_app, lay.sidebar_full_w - 24.0, dt) // update_ready.odin
 
 	sm = size_metrics(g_app.size_tier)
@@ -7279,11 +7280,11 @@ app_frame :: proc "c" (
 							_ = draw_user_attachments(&dl, m.attachments[:], p_col_x + p_col_w, cy, split_max_bw, &th, u_zoom, u_ref_mask)
 							cy += u_att_h
 							u_disp := user_msg_display_text(&m) // images in place (inline_images.odin)
-							bw, bh, wrap_w, text_dx := split_user_bubble_size(u_disp, p_col_w, chat_sm.body_pt, m.user_open) // msg_header.odin
+							bw, bh, wrap_w, text_dx := split_user_bubble_size(u_disp, p_col_w, chat_sm.body_pt, m.user_open, m.fold) // msg_header.odin
 							br := Rect{p_col_x + p_col_w - bw, cy, bw, bh}
 							draw_surface(&dl, br, 2, SPLIT_BUBBLE_R, &th, 0)
 							tx, ty := br.x + text_dx, br.y + SPLIT_BUBBLE_PAD_Y
-							u_fold := user_fold(u_disp, wrap_w, chat_sm.body_pt, SPLIT_BUBBLE_LH, m.user_open)
+							u_fold := user_fold(u_disp, wrap_w, chat_sm.body_pt, SPLIT_BUBBLE_LH, m.user_open, m.fold)
 							u_live := is_foc && !blocked // the focused chat takes the clicks
 							user_bubble_draw_content(&dl, br, m.text, u_disp, m.attachments[:], u_zoom, tx, ty, wrap_w, chat_sm.body_pt, SPLIT_BUBBLE_LH, u_fold, &th, wi_ptr, sel_ptr, is_foc ? mi : -1, u_live ? mx : -1e6, u_live ? my : -1e6) // user_fold.odin
 							cy += bh + 14.0
@@ -7623,7 +7624,7 @@ app_frame :: proc "c" (
 							if bh <= 0 do br = Rect{att_r.x, att_r.y, att_r.w, att_r.h} // attachments only: the row is the message
 							u_wrap := max(60.0, max_bw - 28.0)
 							u_disp := bh > 0 ? user_msg_display_text(&m) : "" // images in place (inline_images.odin)
-							u_fold := bh > 0 ? user_fold(u_disp, u_wrap, chat_sm.body_pt, lh, m.user_open) : User_Fold{} // user_fold.odin
+							u_fold := bh > 0 ? user_fold(u_disp, u_wrap, chat_sm.body_pt, lh, m.user_open, m.fold) : User_Fold{} // user_fold.odin
 							// The prompt sent from the home is still on its way here (home_send.odin).
 							carried := bh > 0 && len(user_bubble_body(m.text)) == len(m.text) && home_send_take_bubble(active_live.id, mi, user_bubble_body(m.text), br, tx, br.y + 9, u_wrap, chat_sm.body_pt, lh, u_disp, m.attachments[:], u_fold)
 							if bh > 0 && !carried do draw_surface(&dl, br, 2, USER_BUBBLE_R, &th, 0)

@@ -1863,7 +1863,7 @@ mini_msg :: proc(dl: ^Draw_List, live: ^Store_Thread, mi: int, col_x, col_w, ins
 			br := Rect{col_x + col_w - bw, y + att_h, bw, bh}
 			draw_surface(dl, br, 2, USER_BUBBLE_R, th, 0)
 			disp, wrap_w := user_msg_display_text(m), max(60.0, max_bw - 28.0)
-			user_bubble_draw_content(dl, br, m.text, disp, m.attachments[:], 0, br.x + text_dx, br.y + 9, wrap_w, sm.body_pt, lh, user_fold(disp, wrap_w, sm.body_pt, lh, m.user_open), th) // user_fold.odin
+			user_bubble_draw_content(dl, br, m.text, disp, m.attachments[:], 0, br.x + text_dx, br.y + 9, wrap_w, sm.body_pt, lh, user_fold(disp, wrap_w, sm.body_pt, lh, m.user_open, m.fold), th) // user_fold.odin
 		}
 		return att_h + bh + USER_TURN_GAP
 	}

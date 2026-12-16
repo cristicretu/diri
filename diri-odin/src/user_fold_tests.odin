@@ -215,6 +215,69 @@ test_long_sent_message_in_chat :: proc(t: ^testing.T) {
 		testing.expectf(t, abs(now.y - row.y) < 0.6, "the row stays under the pointer: %.1f -> %.1f", row.y, now.y)
 	}
 
+	// Gliding: the cut travels all the way one way, its text goes through the lens, and both ends are
+	// the plain frames. The row stays under the pointer on the way back up.
+	{
+		g_fold_motion = true
+		defer g_fold_motion = false
+		lens :: proc() -> (n: int) {
+			for q in g_uf.quads[:g_uf.qc] do if q.kind == 26 do n += 1
+			return
+		}
+		frames :: proc(t: ^testing.T, m: ^Store_Message, name: string, pinned: bool, row: Rect) {
+			x, y := row.x + row.w * 0.5, row.y + row.h * 0.5
+			uf_move(x, y)
+			down := [1]Event{Event{kind = .Mouse_Down, x = x, y = y, key = Key_Code(1)}}
+			up := [1]Event{Event{kind = .Mouse_Up, x = x, y = y}}
+			uf_frame(down[:])
+			opening := m.user_open
+			prev, seen, n := f32(0), 0, 0
+			for ; m.fold.h > 0 && n < 60; n += 1 {
+				if n > 0 do testing.expectf(t, opening ? m.fold.h >= prev : m.fold.h <= prev, "one way only: %.1f after %.1f", m.fold.h, prev)
+				prev = m.fold.h
+				seen = max(seen, lens())
+				if pinned {
+					now, _ := user_fold_row(UF_LONG_MI)
+					testing.expectf(t, abs(now.y - row.y) < 0.6, "the row stays under the pointer: %.1f -> %.1f", row.y, now.y)
+				}
+				uf_shot(fmt.tprintf("%s-%02d", name, n))
+				uf_frame(n == 0 ? up[:] : nil)
+			}
+			testing.expectf(t, n > 10 && n < 40, "%s takes a moment and ends (%d frames)", name, n)
+			testing.expect(t, seen > 50, "its text went through the lens")
+			uf_settle(2)
+			testing.expect_value(t, lens(), 0)
+		}
+		_, short_now := uf_item(UF_LONG_MI)
+		uf_wheel(60, 60)
+		frames(t, m, "glide-open", false, uf_row(t, UF_LONG_MI))
+		_, h := uf_item(UF_LONG_MI)
+		testing.expect_value(t, h, full_h)
+		for _ in 0 ..< 400 {
+			if r, ok := user_fold_row(UF_LONG_MI); ok && r.y < 220 do break // room above to close into
+			uf_wheel(-20, 1)
+		}
+		frames(t, m, "glide-close", true, uf_row(t, UF_LONG_MI))
+		_, h = uf_item(UF_LONG_MI)
+		testing.expect_value(t, h, short_now)
+
+		// Pressed again half way: it turns round from where it is.
+		uf_wheel(60, 60)
+		row = uf_row(t, UF_LONG_MI)
+		press := [2]Event{{kind = .Mouse_Down, x = row.x + 20, y = row.y + 12, key = Key_Code(1)}, {kind = .Mouse_Up, x = row.x + 20, y = row.y + 12}}
+		uf_frame(press[:])
+		uf_settle(4)
+		mid := m.fold.h
+		row = uf_row(t, UF_LONG_MI)
+		press[0].x, press[0].y, press[1].x, press[1].y = row.x + 20, row.y + 12, row.x + 20, row.y + 12
+		uf_frame(press[:])
+		testing.expectf(t, !m.user_open && m.fold.h > 0 && m.fold.h <= mid + 0.6, "turned round from %.1f (%.1f)", mid, m.fold.h)
+		uf_settle(40)
+		testing.expect(t, m.fold.h == 0, "and came to rest")
+		_, h = uf_item(UF_LONG_MI)
+		testing.expect_value(t, h, short_now)
+	}
+
 	// Find: a match in the hidden part opens the message and shows it.
 	find := [1]Event{Event{kind = .Key_Down, key = .F, mods = MOD_CMD}}
 	uf_frame(find[:])

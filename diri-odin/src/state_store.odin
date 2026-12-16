@@ -107,6 +107,7 @@ Store_Message :: struct {
 	steps_expanded:     bool,
 	steps_scroll_y:     f32,
 	user_open:          bool, // a long sent message shown whole (user_fold.odin)
+	fold:               Fold_Motion, // and on its way there or back
 	asked:              [dynamic]Message_Ask_Answer, // answered agent questions (ask_user.odin)
 	jid:                string, // journal id (thread_journal.odin); "" for messages older than the journal
 	// Runtime-only amortized append state for streaming deltas (turns O(N^2) concat into O(N)).
