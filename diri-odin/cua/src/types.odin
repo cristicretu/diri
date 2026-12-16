@@ -208,6 +208,29 @@ Drag_Destination_Anchor :: struct {
 	to_near:     string,
 }
 
+// ── Cross-Device Continuity Types ───────────────────────────────────────────
+
+Continuity_Extract_Kind :: enum u8 {
+	Auto         = 0,
+	Text         = 1,
+	Otp          = 2,
+	Url          = 3,
+	Email        = 4,
+	Phone_Number = 5,
+	Invoice      = 6,
+	Rows         = 7,
+}
+
+Continuity_Format :: enum u8 {
+	Auto     = 0,
+	Raw      = 1,
+	Tsv      = 2,
+	Csv      = 3,
+	Markdown = 4,
+	Json     = 5,
+	Lines    = 6,
+}
+
 Act_Click :: struct {
 	ref:           u16, // >0 resolves via snapshot node; 0 uses semantic or raw (x, y)
 	x, y:          f32,

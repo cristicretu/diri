@@ -34,7 +34,7 @@ script_step_op :: proc(aobj: json.Object, allocator := context.temp_allocator) -
 @(private = "file")
 script_is_orchestration_op :: proc(op: string, aobj: json.Object, cur_surface: string) -> bool {
 	switch op {
-	case "switch", "close", "assert", "read", "chapter", "check", "pipe", "context", "gather":
+	case "switch", "close", "assert", "read", "chapter", "check", "pipe", "context", "gather", "handoff", "continuity":
 		return true
 	case "open":
 		// On an existing browser tab, `{"op":"open","url":"..."}` without `app` or `new_tab`
@@ -295,7 +295,21 @@ script_find_switch_surface :: proc(
 	wait_ms: int,
 	allocator := context.temp_allocator,
 ) -> string {
-	if len(want_sid) > 0 do return strings.clone(want_sid, allocator)
+	if len(want_sid) > 0 {
+		if !continuity_is_logical_alias(want_sid) {
+			return strings.clone(want_sid, allocator)
+		}
+		limit := clamp(wait_ms > 0 ? wait_ms : 3000, 50, 15_000)
+		t0 := time.tick_now()
+		for {
+			if resolved, rok, _ := continuity_resolve_surface(ctx.reg, ctx.sm, want_sid, allocator); rok {
+				return resolved
+			}
+			if int(time.duration_milliseconds(time.tick_since(t0))) >= limit do break
+			time.sleep(80 * time.Millisecond)
+		}
+		return ""
+	}
 	app_l := strings.to_lower(want_app, context.temp_allocator)
 	title_l := strings.to_lower(want_title, context.temp_allocator)
 	limit := clamp(wait_ms > 0 ? wait_ms : 3000, 50, 15_000)
@@ -356,6 +370,7 @@ mcp_run_script :: proc(
 	read_labels := make([dynamic]string, 0, 4, context.temp_allocator)
 	harvested := make([dynamic]string, 0, 0, context.temp_allocator)
 	pipe_results := make([dynamic]string, 0, 2, context.temp_allocator)
+	handoff_results := make([dynamic]string, 0, 2, context.temp_allocator)
 	notes := make([dynamic]string, 0, 4, context.temp_allocator) // from every chunk; `diff` is only the last one's
 	receipt: Script_Verify_Receipt
 
@@ -653,6 +668,25 @@ mcp_run_script :: proc(
 			}
 			executed += 1
 
+		case "handoff", "continuity":
+			ho, herr := continuity_exec_handoff(ctx, aobj, cur_surface, agent, context.temp_allocator)
+			if len(herr) > 0 {
+				if is_opt {
+					skipped_opt += 1
+				} else {
+					failed_step = i + 1
+					err_msg = fmt.tprintf("step %d (handoff): %s", failed_step, herr)
+					break
+				}
+			} else {
+				if len(ho.resolved_to) > 0 {
+					cur_surface = ho.resolved_to
+					mcp_set_last_surface(ctx, ho.resolved_to)
+				}
+				append(&handoff_results, ho.receipt_json)
+				executed += 1
+			}
+
 		case "assert":
 			if len(cur_surface) == 0 {
 				if is_opt { skipped_opt += 1; i += 1; continue }
@@ -780,6 +814,17 @@ mcp_run_script :: proc(
 		for pr, idx in pipe_results {
 			if idx > 0 do strings.write_byte(&sb, ',')
 			strings.write_string(&sb, pr)
+		}
+		strings.write_byte(&sb, ']')
+	}
+	if len(handoff_results) == 1 {
+		strings.write_string(&sb, `,"handoff":`)
+		strings.write_string(&sb, handoff_results[0])
+	} else if len(handoff_results) > 1 {
+		strings.write_string(&sb, `,"handoffs":[`)
+		for hr, idx in handoff_results {
+			if idx > 0 do strings.write_byte(&sb, ',')
+			strings.write_string(&sb, hr)
 		}
 		strings.write_byte(&sb, ']')
 	}

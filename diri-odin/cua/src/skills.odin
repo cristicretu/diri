@@ -986,7 +986,7 @@ skills_is_allowed_op :: proc(op: string) -> bool {
 	// Odin CUA ops:
 	case "click", "fill", "type", "patch_text", "key", "press", "scroll", "swipe", "drag", "hover",
 	     "clear", "select", "scroll_to", "jump_to", "scroll_to_top", "harvest_list", "menu", "wait", "goto", "back", "home", "open",
-	     "upload", "dialog", "collect", "read":
+	     "upload", "dialog", "collect", "read", "pipe", "handoff", "continuity":
 		return true
 	// Old Diri run_steps tools (backward compatibility):
 	case "double_click", "right_click", "set_value", "set_state", "clear_value",
@@ -1002,7 +1002,7 @@ skills_check_launch_bound :: proc(v: json.Value, at: string, problems: ^[dynamic
 	case json.Object:
 		for k, item in x {
 			switch k {
-			case "ref", "sref", "element_token", "element_index", "pid", "window_id", "surface", "session":
+			case "ref", "sref", "element_token", "element_index", "pid", "window_id", "session":
 				append(problems, fmt.tprintf("%s uses %s, which only lasts one launch; target by role/name/nth instead", at, k))
 			case:
 				skills_check_launch_bound(item, at, problems)
@@ -1058,6 +1058,7 @@ skills_compile_draft :: proc(
 	}
 
 	used := make(map[string]bool, len(params) * 2 + 4, context.temp_allocator)
+	produced := make(map[string]bool, 8, context.temp_allocator)
 	for item, idx in steps_arr {
 		at := fmt.tprintf("step %d", idx + 1)
 		so, is_obj := item.(json.Object)
@@ -1114,7 +1115,7 @@ skills_compile_draft :: proc(
 		}
 		SPATIAL_STR_FIELDS :: [?]string{
 			"same_row_as", "right_of", "left_of", "below", "above", "inside", "near", "icon",
-			"to_right_of", "to_left_of", "to_below", "to_above", "to_inside", "to_near",
+			"to_same_row_as", "to_right_of", "to_left_of", "to_below", "to_above", "to_inside", "to_near", "to_icon",
 		}
 		for sf in SPATIAL_STR_FIELDS {
 			if sv, has_sv := so[sf]; has_sv {
@@ -1123,7 +1124,21 @@ skills_compile_draft :: proc(
 				}
 			}
 		}
+		for surf_k in ([?]string{"surface", "from_surface", "to_surface"}) {
+			if sv, has_sv := so[surf_k]; has_sv {
+				if ss, is_s := sv.(json.String); !is_s || len(strings.trim_space(ss)) == 0 {
+					append(&problems, fmt.tprintf("%s: %s must be a non-empty string", at, surf_k))
+				}
+			}
+		}
 		skills_collect_placeholders(item, &used, &problems)
+		// Track step-produced variables (`as` on read/collect/handoff) so subsequent steps can reference `{<as>}`.
+		op_l := strings.to_lower(strings.trim_space(action_name), context.temp_allocator)
+		if op_l == "read" || op_l == "collect" || op_l == "handoff" || op_l == "continuity" {
+			if as_k := strings.trim_space(jstr(so, "as")); len(as_k) > 0 {
+				produced[as_k] = true
+			}
+		}
 	}
 	for item, idx in pre_arr {
 		at := fmt.tprintf("precondition %d", idx + 1)
@@ -1138,7 +1153,7 @@ skills_compile_draft :: proc(
 		skills_collect_placeholders(item, &used, &problems)
 	}
 	for pname in used {
-		if !declared[pname] {
+		if !declared[pname] && !produced[pname] {
 			append(&problems, fmt.tprintf("placeholder {{{%s}}} is not declared in params", pname))
 		}
 	}
@@ -1182,6 +1197,25 @@ skills_resolve_app :: proc(ctx: ^Mcp_Context, query: string, allocator := contex
 	q := strings.trim_space(query)
 	if len(q) == 0 do return {}, false, strings.clone("missing app", allocator)
 	ql := strings.to_lower(q, context.temp_allocator)
+
+	// 0. Cross-device continuity virtual app (`continuity`, `cross-device`, or logical surface alias).
+	if ql == "continuity" || ql == "cross-device" || ql == "continuity.cross_device" {
+		return Skill_App_Ref{bundle_id = strings.clone("continuity.cross_device", allocator), name = strings.clone("Continuity", allocator)}, true, ""
+	}
+	if continuity_is_logical_alias(q) {
+		if rsid, rok, _ := continuity_resolve_surface(ctx.reg, ctx.sm, q, context.temp_allocator); rok {
+			for &m in ctx.reg.mocks {
+				if m.info.id == rsid {
+					bid := skills_valid_bundle_id(m.info.app_or_url) ? m.info.app_or_url : fmt.tprintf("mock.%s", m.info.id)
+					return Skill_App_Ref{bundle_id = strings.clone(bid, allocator), name = strings.clone(m.info.title, allocator)}, true, ""
+				}
+			}
+			if ref_s, sok := skills_surface_app_ref(ctx, rsid, allocator); sok {
+				return ref_s, true, ""
+			}
+		}
+		return Skill_App_Ref{bundle_id = strings.clone("continuity.cross_device", allocator), name = strings.clone("Continuity", allocator)}, true, ""
+	}
 
 	// 1. Check mock surfaces (for tests).
 	for &m in ctx.reg.mocks {
@@ -1277,6 +1311,15 @@ skills_stored_app :: proc(eng: ^Skill_Engine, query: string, allocator := contex
 }
 
 skills_locate_app :: proc(ctx: ^Mcp_Context, bundle_id, app_name: string, allocator := context.temp_allocator) -> (t: Skill_Target, found: bool) {
+	// Cross-device continuity skills resolve per-step `"surface"` / `"from_surface"` / `"to_surface"` at runtime.
+	if bundle_id == "continuity.cross_device" {
+		return Skill_Target{
+			surface     = "",
+			app_name    = strings.clone("Continuity", allocator),
+			bundle_id   = strings.clone(bundle_id, allocator),
+			app_version = strings.clone("1.0", allocator),
+		}, true
+	}
 	// Web app support (`web.<host>`): locate matching open browser tab (headless or extension).
 	if strings.has_prefix(bundle_id, "web.") {
 		return skills_locate_web_app(ctx, bundle_id, app_name, allocator)
@@ -2130,12 +2173,12 @@ skills_run_once :: proc(
 	harvested_out: ^[dynamic]string = nil,
 	collected_fields_out: ^map[string]string = nil,
 ) -> (ok: bool, fail: Skill_Failure) {
-	is_browser := ext_is_surface(surface) || surface_id_prefix(surface) == "tab"
-	is_mirror := surface_id_prefix(surface) == "mirror"
+	is_browser := len(surface) > 0 && (ext_is_surface(surface) || surface_id_prefix(surface) == "tab")
+	is_mirror := len(surface) > 0 && surface_id_prefix(surface) == "mirror"
 	// Desktop surfaces need a fresh AX snapshot for semantic selector resolution; browser tabs
 	// resolve selectors live in the DOM, and mirrored iPhone batches reuse a fresh (<2s) snapshot
 	// committed by the previous item's wait(text) — saving ~140ms per item!
-	need_pre_observe := !is_browser
+	need_pre_observe := len(surface) > 0 && !is_browser
 	if is_mirror {
 		if sess := session_find_by_surface(ctx.sm, surface); sess != nil && sess.seq > 0 {
 			if time.diff(sess.last_snap_at, time.now()) < 2 * time.Second {
@@ -2150,14 +2193,27 @@ skills_run_once :: proc(
 		}
 	}
 
+	// Per-run variables map initialized from skill `args`; steps with `as` (`read`/`collect`/`handoff`)
+	// populate this map so subsequent steps on other surfaces can reference `{<as>}` with 0 LLM calls.
+	run_vars := make(json.Object, len(args) + 4, context.temp_allocator)
+	for k, v in args do run_vars[k] = v
+
 	// 1. Preconditions
 	if len(sk.preconditions_json) > 0 {
 		if pv, perr := json.parse(transmute([]u8)sk.preconditions_json, allocator = context.temp_allocator); perr == .None {
 			if parr, ok_p := pv.(json.Array); ok_p {
 				for item, i in parr {
-					sub := skills_substitute_value(item, args, context.temp_allocator)
+					sub := skills_substitute_value(item, run_vars, context.temp_allocator)
 					if co, is_o := sub.(json.Object); is_o {
-						cok, tree, cerr := skills_eval_check(ctx, surface, agent, co, jint(co, "timeout_ms", 2500))
+						chk_surf := surface
+						if raw_cs := strings.trim_space(jstr(co, "surface")); len(raw_cs) > 0 {
+							if rcs, rok, rerr := continuity_resolve_surface(ctx.reg, ctx.sm, raw_cs, context.temp_allocator); rok {
+								chk_surf = rcs
+							} else {
+								return false, Skill_Failure{part = "precondition", index = i, phase = "wait_for", code = "surface_not_found", message = rerr}
+							}
+						}
+						cok, tree, cerr := skills_eval_check(ctx, chk_surf, agent, co, jint(co, "timeout_ms", 2500))
 						if !cok {
 							return false, Skill_Failure{part = "precondition", index = i, phase = "wait_for", code = "precondition_failed", message = cerr, window_tree = tree}
 						}
@@ -2257,30 +2313,119 @@ skills_run_once :: proc(
 		return true, {}
 	}
 
+	batch_surface := surface
 	for i := 0; i < limit; i += 1 {
-		sub := skills_substitute_value(sarr[i], args, context.temp_allocator)
+		sub := skills_substitute_value(sarr[i], run_vars, context.temp_allocator)
 		so, is_o := sub.(json.Object)
 		if !is_o {
 			return false, Skill_Failure{part = "step", index = i, code = "invalid_step", message = "step is not an object"}
 		}
+
+		// Optional per-step cross-device surface override ("phone", "mac:Numbers", "web:...", or explicit surface ID).
+		step_surface := surface
+		if raw_s := strings.trim_space(jstr(so, "surface")); len(raw_s) > 0 {
+			rs, rok, rerr := continuity_resolve_surface(ctx.reg, ctx.sm, raw_s, context.temp_allocator)
+			if !rok {
+				if bok, bfail := flush_batch(ctx, batch_surface, agent, &batch, &batch_json, batch_start, false, true, harvested_out); !bok do return false, bfail
+				return false, Skill_Failure{part = "step", index = i, phase = "act", code = "surface_not_found", message = rerr}
+			}
+			step_surface = rs
+		}
+		if len(batch) > 0 && step_surface != batch_surface {
+			if bok, bfail := flush_batch(ctx, batch_surface, agent, &batch, &batch_json, batch_start, false, true, harvested_out); !bok do return false, bfail
+			batch_surface = step_surface
+		} else if len(batch) == 0 {
+			batch_surface = step_surface
+		}
+
 		timeout_ms := jint(so, "timeout_ms", 2500)
 		wf, has_wf := so["wait_for"]
 		ex, has_ex := so["expect"]
 
 		if has_wf {
-			if bok, bfail := flush_batch(ctx, surface, agent, &batch, &batch_json, batch_start, false, false, harvested_out); !bok do return false, bfail
-			cok, tree, cerr := skills_eval_checks_val(ctx, surface, agent, wf, timeout_ms)
+			if bok, bfail := flush_batch(ctx, batch_surface, agent, &batch, &batch_json, batch_start, false, false, harvested_out); !bok do return false, bfail
+			cok, tree, cerr := skills_eval_checks_val(ctx, step_surface, agent, wf, timeout_ms)
 			if !cok {
 				return false, Skill_Failure{part = "step", index = i, phase = "wait_for", code = "wait_for_timeout", message = cerr, window_tree = tree}
 			}
 		}
 
 		op_lc := strings.to_lower(strings.trim_space(jstr(so, "op")), context.temp_allocator)
+		if op_lc == "pipe" {
+			if bok, bfail := flush_batch(ctx, batch_surface, agent, &batch, &batch_json, batch_start, false, true, harvested_out); !bok do return false, bfail
+			_, perr := pipe_exec_act_op(so, context.temp_allocator)
+			if len(perr) > 0 && !jbool(so, "optional", false) {
+				return false, Skill_Failure{part = "step", index = i, phase = "act", code = "pipe_failed", message = perr}
+			}
+			continue
+		}
+		if op_lc == "handoff" || op_lc == "continuity" {
+			if bok, bfail := flush_batch(ctx, batch_surface, agent, &batch, &batch_json, batch_start, false, true, harvested_out); !bok do return false, bfail
+			ho, herr := continuity_exec_handoff(ctx, so, step_surface, agent, context.temp_allocator)
+			if len(herr) > 0 {
+				if !jbool(so, "optional", false) {
+					return false, Skill_Failure{part = "step", index = i, phase = "act", code = "handoff_failed", message = herr}
+				}
+			} else if len(ho.extracted_value) > 0 {
+				if as_key := strings.trim_space(jstr(so, "as")); len(as_key) > 0 {
+					run_vars[as_key] = json.String(ho.extracted_value)
+					if collected_fields_out != nil {
+						collected_fields_out^[as_key] = ho.extracted_value
+					}
+				}
+				if collected_out != nil {
+					if len(collected_out^) > 0 {
+						collected_out^ = fmt.tprintf("%s\n%s", collected_out^, ho.extracted_value)
+					} else {
+						collected_out^ = ho.extracted_value
+					}
+				}
+			}
+			if has_ex {
+				ex_surf := len(ho.resolved_to) > 0 ? ho.resolved_to : step_surface
+				cok, tree, cerr := skills_eval_checks_val(ctx, ex_surf, agent, ex, jint(so, "timeout_ms", 1500))
+				if !cok {
+					return false, Skill_Failure{part = "step", index = i, phase = "expect", code = "expect_failed", message = cerr, window_tree = tree}
+				}
+			}
+			continue
+		}
 		if op_lc == "collect" || op_lc == "read" {
-			if bok, bfail := flush_batch(ctx, surface, agent, &batch, &batch_json, batch_start, false, true, harvested_out); !bok do return false, bfail
-			if collected_out != nil || collected_fields_out != nil {
-				txt := skills_collect_snapshot_text(ctx, surface, agent, jbool(so, "refresh", false), jint(so, "max_chars", 640), context.temp_allocator)
+			if bok, bfail := flush_batch(ctx, batch_surface, agent, &batch, &batch_json, batch_start, false, true, harvested_out); !bok do return false, bfail
+			ext_k := strings.trim_space(jstr(so, "extract"))
+			r_into := strings.trim_space(jstr(so, "into", jstr(so, "into_pipe")))
+			as_key := strings.trim_space(jstr(so, "as", jstr(so, "label")))
+			want_read := collected_out != nil || collected_fields_out != nil || len(r_into) > 0 || len(as_key) > 0 || len(ext_k) > 0
+			if want_read {
+				txt := ""
+				if len(ext_k) > 0 && !ext_is_surface(step_surface) && surface_id_prefix(step_surface) != "tab" {
+					_, oerr := registry_observe(ctx.reg, ctx.sm, step_surface, agent, .Tree, MAX_NODES, context.temp_allocator)
+					if len(oerr) == 0 {
+						if sess := session_find_by_surface(ctx.sm, step_surface); sess != nil {
+							if er, eok := continuity_extract_from_snapshot(ext_k, session_curr_snapshot(sess), context.temp_allocator); eok {
+								txt = er.primary
+							}
+						}
+					}
+					if len(txt) == 0 && !jbool(so, "optional", false) {
+						return false, Skill_Failure{part = "step", index = i, phase = "act", code = "extract_failed", message = fmt.tprintf("extract %q found no match on %s", ext_k, step_surface)}
+					}
+				} else {
+					txt = skills_collect_snapshot_text(ctx, step_surface, agent, jbool(so, "refresh", step_surface != surface), jint(so, "max_chars", 640), context.temp_allocator)
+					if len(ext_k) > 0 {
+						if er, eok := continuity_extract(ext_k, txt, context.temp_allocator); eok {
+							txt = er.primary
+						} else if !jbool(so, "optional", false) {
+							return false, Skill_Failure{part = "step", index = i, phase = "act", code = "extract_failed", message = fmt.tprintf("extract %q found no match on %s", ext_k, step_surface)}
+						} else {
+							txt = ""
+						}
+					}
+				}
 				if len(txt) > 0 {
+					if len(as_key) > 0 {
+						run_vars[as_key] = json.String(txt)
+					}
 					if collected_out != nil {
 						if len(collected_out^) > 0 {
 							collected_out^ = fmt.tprintf("%s\n%s", collected_out^, txt)
@@ -2289,18 +2434,36 @@ skills_run_once :: proc(
 						}
 					}
 					if collected_fields_out != nil {
-						as_key := strings.trim_space(jstr(so, "as", jstr(so, "label", "collected")))
-						if len(as_key) == 0 do as_key = "collected"
-						if prev, exists := collected_fields_out^[as_key]; exists && len(prev) > 0 {
-							collected_fields_out^[as_key] = fmt.tprintf("%s\n%s", prev, txt)
+						eff_as := len(as_key) > 0 ? as_key : "collected"
+						if prev, exists := collected_fields_out^[eff_as]; exists && len(prev) > 0 {
+							collected_fields_out^[eff_as] = fmt.tprintf("%s\n%s", prev, txt)
 						} else {
-							collected_fields_out^[as_key] = txt
+							collected_fields_out^[eff_as] = txt
+						}
+					}
+					if len(r_into) > 0 {
+						prow := make(Pipe_Row, 4, context.temp_allocator)
+						col := len(as_key) > 0 ? as_key : "value"
+						prow[col] = txt
+						merge_k := strings.trim_space(jstr(so, "merge_key"))
+						key_v := jstr(so, "key_value")
+						dedupe_k := strings.trim_space(jstr(so, "dedupe_by"))
+						if len(merge_k) > 0 && len(key_v) > 0 do prow[merge_k] = key_v
+						perr := ""
+						if len(merge_k) > 0 {
+							_, _, perr = pipe_upsert(r_into, prow, merge_k)
+						} else {
+							one := [1]Pipe_Row{prow}
+							_, _, perr = pipe_append(r_into, one[:], dedupe_k)
+						}
+						if len(perr) > 0 && !jbool(so, "optional", false) {
+							return false, Skill_Failure{part = "step", index = i, phase = "act", code = "pipe_failed", message = perr}
 						}
 					}
 				}
 			}
 			if has_ex {
-				cok, tree, cerr := skills_eval_checks_val(ctx, surface, agent, ex, jint(so, "timeout_ms", 1500))
+				cok, tree, cerr := skills_eval_checks_val(ctx, step_surface, agent, ex, jint(so, "timeout_ms", 1500))
 				if !cok {
 					return false, Skill_Failure{part = "step", index = i, phase = "expect", code = "expect_failed", message = cerr, window_tree = tree}
 				}
@@ -2313,13 +2476,16 @@ skills_run_once :: proc(
 			return false, Skill_Failure{part = "step", index = i, phase = "act", code = "invalid_step", message = aerr}
 		}
 		if has_act {
+			if len(step_surface) == 0 {
+				return false, Skill_Failure{part = "step", index = i, phase = "act", code = "surface_not_found", message = "step requires a surface override or app target surface"}
+			}
 			fb_val, has_fb := so["fallback"]
 			if jbool(so, "optional", false) {
 				// Optional skill step (e.g. dismiss popups or check a button that may not exist):
 				// flush preceding required steps, then run isolated and ignore failures cleanly.
-				if bok, bfail := flush_batch(ctx, surface, agent, &batch, &batch_json, batch_start, false, true, harvested_out); !bok do return false, bfail
+				if bok, bfail := flush_batch(ctx, batch_surface, agent, &batch, &batch_json, batch_start, false, true, harvested_out); !bok do return false, bfail
 				opt_batch := [1]Action{act}
-				opt_rep := session_act_batch(ctx.reg, ctx.sm, surface, agent, opt_batch[:], false, context.temp_allocator, true)
+				opt_rep := session_act_batch(ctx.reg, ctx.sm, step_surface, agent, opt_batch[:], false, context.temp_allocator, true)
 				if harvested_out != nil {
 					for row in opt_rep.harvested do append(harvested_out, strings.clone(row, harvested_out.allocator))
 				}
@@ -2327,9 +2493,9 @@ skills_run_once :: proc(
 				// Step with explicit `fallback` (single action object OR array of actions, e.g.
 				// click "Mensaje..." falling back to phone-relative px/py + Cmd+A + Backspace
 				// when a creator already has an older unsent draft).
-				if bok, bfail := flush_batch(ctx, surface, agent, &batch, &batch_json, batch_start, false, true, harvested_out); !bok do return false, bfail
+				if bok, bfail := flush_batch(ctx, batch_surface, agent, &batch, &batch_json, batch_start, false, true, harvested_out); !bok do return false, bfail
 				pri_batch := [1]Action{act}
-				pri_rep := session_act_batch(ctx.reg, ctx.sm, surface, agent, pri_batch[:], false, context.temp_allocator, true)
+				pri_rep := session_act_batch(ctx.reg, ctx.sm, step_surface, agent, pri_batch[:], false, context.temp_allocator, true)
 				if harvested_out != nil {
 					for row in pri_rep.harvested do append(harvested_out, strings.clone(row, harvested_out.allocator))
 				}
@@ -2351,41 +2517,53 @@ skills_run_once :: proc(
 					if len(fb_acts) == 0 {
 						return false, Skill_Failure{part = "step", index = i, phase = "act", code = "action_failed", message = len(pri_rep.error_msg) > 0 ? pri_rep.error_msg : "action failed"}
 					}
-					fb_rep := session_act_batch(ctx.reg, ctx.sm, surface, agent, fb_acts[:], false, context.temp_allocator, true)
+					fb_rep := session_act_batch(ctx.reg, ctx.sm, step_surface, agent, fb_acts[:], false, context.temp_allocator, true)
 					if len(fb_rep.error_msg) > 0 || fb_rep.executed < len(fb_acts) {
 						return false, Skill_Failure{part = "step", index = i, phase = "act", code = "action_failed", message = len(fb_rep.error_msg) > 0 ? fb_rep.error_msg : "fallback action failed"}
 					}
 				}
 			} else {
-				if len(batch) == 0 do batch_start = i
+				if len(batch) == 0 {
+					batch_start = i
+					batch_surface = step_surface
+				}
 				append(&batch, act)
 				append(&batch_json, skills_marshal_value(sub, context.temp_allocator))
 			}
 		}
 
 		if has_ex {
-			if bok, bfail := flush_batch(ctx, surface, agent, &batch, &batch_json, batch_start, false, false, harvested_out); !bok do return false, bfail
-			cok, tree, cerr := skills_eval_checks_val(ctx, surface, agent, ex, jint(so, "timeout_ms", 1500))
+			if bok, bfail := flush_batch(ctx, batch_surface, agent, &batch, &batch_json, batch_start, false, false, harvested_out); !bok do return false, bfail
+			cok, tree, cerr := skills_eval_checks_val(ctx, step_surface, agent, ex, jint(so, "timeout_ms", 1500))
 			if !cok {
 				return false, Skill_Failure{part = "step", index = i, phase = "expect", code = "expect_failed", message = cerr, window_tree = tree}
 			}
 			if sname := strings.trim_space(jstr(so, "state_name")); len(sname) > 0 && reflex_sidecar_daemon_listening() {
-				if sinfo, sfound := registry_resolve_surface(ctx.reg, ctx.sm, surface, context.temp_allocator); sfound && sinfo.window_id != 0 {
+				if sinfo, sfound := registry_resolve_surface(ctx.reg, ctx.sm, step_surface, context.temp_allocator); sfound && sinfo.window_id != 0 {
 					_ = reflex_sidecar_state_learn(sinfo.window_id, sinfo.pid, sk.app.bundle_id, sname, "", jstr(so, "op", "expect"))
 				}
 			}
 		}
 	}
-	if bok, bfail := flush_batch(ctx, surface, agent, &batch, &batch_json, batch_start, fast_batch, fast_batch && is_mirror, harvested_out); !bok do return false, bfail
+	batch_is_mirror := len(batch_surface) > 0 && surface_id_prefix(batch_surface) == "mirror"
+	if bok, bfail := flush_batch(ctx, batch_surface, agent, &batch, &batch_json, batch_start, fast_batch, fast_batch && batch_is_mirror, harvested_out); !bok do return false, bfail
 
 	// 3. Postconditions (Full reach only)
 	if reach == .Full && len(sk.postconditions_json) > 0 {
 		if pv, perr := json.parse(transmute([]u8)sk.postconditions_json, allocator = context.temp_allocator); perr == .None {
 			if parr, ok_p := pv.(json.Array); ok_p {
 				for item, i in parr {
-					sub := skills_substitute_value(item, args, context.temp_allocator)
+					sub := skills_substitute_value(item, run_vars, context.temp_allocator)
 					if co, is_o := sub.(json.Object); is_o {
-						cok, tree, cerr := skills_eval_check(ctx, surface, agent, co, jint(co, "timeout_ms", 1500))
+						chk_surf := surface
+						if raw_cs := strings.trim_space(jstr(co, "surface")); len(raw_cs) > 0 {
+							if rcs, rok, rerr := continuity_resolve_surface(ctx.reg, ctx.sm, raw_cs, context.temp_allocator); rok {
+								chk_surf = rcs
+							} else {
+								return false, Skill_Failure{part = "postcondition", index = i, phase = "expect", code = "surface_not_found", message = rerr}
+							}
+						}
+						cok, tree, cerr := skills_eval_check(ctx, chk_surf, agent, co, jint(co, "timeout_ms", 1500))
 						if !cok {
 							return false, Skill_Failure{part = "postcondition", index = i, phase = "expect", code = "postcondition_failed", message = cerr, window_tree = tree}
 						}
