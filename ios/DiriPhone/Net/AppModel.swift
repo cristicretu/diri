@@ -54,6 +54,10 @@ final class AppModel {
     /// Told about the gateway list changing, and about a gateway just before it is forgotten.
     @ObservationIgnored var onGatewaysChanged: (() -> Void)?
     @ObservationIgnored var willForget: ((DiriClient) -> Void)?
+    /// After each round of health checks, so a Mac that came back can be told what it missed.
+    @ObservationIgnored var onProbed: (() -> Void)?
+    /// When the app comes back to the foreground.
+    @ObservationIgnored var onForeground: (() -> Void)?
 
     private let store: SecretStore
     /// Tests put a stub `URLProtocol` here; nil is the real network.
@@ -266,6 +270,7 @@ final class AppModel {
         if active {
             features = [:] // the Mac may have been updated meanwhile
             failures = 0
+            onForeground?()
             Task { await reprobe() }
         } else {
             notes.flushAll()
@@ -326,6 +331,7 @@ final class AppModel {
             }
             guard list == gateways else { continue }
             apply(results)
+            onProbed?()
             let fetched = await refreshAll() // a failed fetch counts itself
             let answered = results.values.allSatisfy { if case .unreachable = $0 { false } else { true } }
             if !answered { failures += 1 } else if fetched { failures = 0 }
@@ -585,14 +591,21 @@ final class AppModel {
     }
 
     /// The paired Macs that say they can do `feature`, in the order they are listed.
-    func gatewayClients(with feature: String) async -> [DiriClient] {
-        var found: [DiriClient] = []
+    /// `reachableOnly` skips Macs the last health check could not reach, so asking costs no waiting.
+    func gatewayClients(with feature: String, reachableOnly: Bool = false) async -> [(id: String, client: DiriClient)] {
+        var found: [(id: String, client: DiriClient)] = []
         for gateway in gateways {
+            if reachableOnly, outcomes[gateway.id]?.isReachable != true { continue }
             guard let client = clients[gateway.id], await known(features: gateway.id)?.contains(feature) == true else { continue }
-            found.append(client)
+            found.append((gateway.id, client))
         }
         return found
     }
+
+    /// The ids of every paired Mac, in the order they are listed.
+    var gatewayIDs: [String] { gateways.map(\.id) }
+
+    func client(forGateway id: String) -> DiriClient? { clients[id] }
 
     /// The Macs to ask about `sessionID`, most likely first: its owner, the
     /// live one, then the rest. A notification can arrive before any list has.

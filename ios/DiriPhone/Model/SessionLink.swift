@@ -10,9 +10,10 @@ enum SessionLink {
         return id
     }
 
-    /// The shape of a session id from the Mac; anything else is not opened.
+    /// The shape of a session id from the Mac (remote terminals look like `r:0123456789ab`);
+    /// anything else is not opened.
     static func isSessionID(_ id: String) -> Bool {
         !id.isEmpty && id.count <= 128
-            && id.allSatisfy { $0.isASCII && ($0.isLetter || $0.isNumber || $0 == "-" || $0 == "_") }
+            && id.allSatisfy { $0.isASCII && ($0.isLetter || $0.isNumber || $0 == "-" || $0 == "_" || $0 == ":") }
     }
 }

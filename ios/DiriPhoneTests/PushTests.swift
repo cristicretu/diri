@@ -8,6 +8,7 @@ final class PushStub: URLProtocol, @unchecked Sendable {
         var method: String
         var url: URL
         var body: [String: String]
+        var auth: String? = nil
     }
 
     private static let lock = NSLock()
@@ -26,6 +27,11 @@ final class PushStub: URLProtocol, @unchecked Sendable {
             answers = ["/v1/devices": (200, #"{"push_id":"p_1","secret":"s3cret"}"#),
                        "/api/health": (200, #"{"ok":true,"host":"Studio","daemon":"connected","app":"odin","features":["approvals","push"]}"#)]
         }
+    }
+
+    /// Requests to `path` fail as if the Mac could not be reached.
+    static func failTransport(_ path: String) {
+        lock.withLock { answers[path] = (-1, "") }
     }
 
     static func answer(_ path: String, _ status: Int, _ body: String = "{}") {
@@ -56,9 +62,14 @@ final class PushStub: URLProtocol, @unchecked Sendable {
         let object = (try? JSONSerialization.jsonObject(with: data)) as? [String: Any] ?? [:]
         let body = object.compactMapValues { $0 as? String }
         let (status, text) = Self.lock.withLock {
-            Self._seen.append(Seen(method: request.httpMethod ?? "GET", url: url, body: body))
+            Self._seen.append(Seen(method: request.httpMethod ?? "GET", url: url, body: body,
+                                   auth: request.value(forHTTPHeaderField: "Authorization")))
             if url.path.hasPrefix("/api/session/"), url.path.hasSuffix("/approval") { return Self.answers["approval"] ?? (200, "{}") }
-            return Self.answers[url.path] ?? (url.path == "/api/push" ? (200, "{}") : (404, "{}"))
+            return Self.answers[url.path] ?? (url.path == "/api/push" || url.path.hasPrefix("/v1/devices/") ? (200, "{}") : (404, "{}"))
+        }
+        if status < 0 {
+            client?.urlProtocol(self, didFailWithError: URLError(.cannotConnectToHost))
+            return
         }
         let response = HTTPURLResponse(url: url, statusCode: status, httpVersion: "HTTP/1.1", headerFields: ["Content-Type": "application/json"])!
         client?.urlProtocol(self, didReceive: response, cacheStoragePolicy: .notAllowed)
@@ -100,6 +111,7 @@ final class PushTests: XCTestCase {
         push.registerWithSystem = {}
         push.unregisterWithSystem = {}
         push.deviceName = "Test iPhone"
+        model.onProbed = nil // tests drive the retry themselves
         return (push, model, secrets)
     }
 
@@ -179,10 +191,10 @@ final class PushTests: XCTestCase {
         XCTAssertEqual(push.registration?.pushID, "p_1")
         XCTAssertNotNil(secrets.read(PushCenter.account))
 
-        // The same token next launch: the Macs are told again, the relay is not asked.
+        // The same token again: the relay is not asked, and Macs that have it are not told twice.
         await push.didRegister(token: Data([0xab, 0xcd]))
         XCTAssertEqual(PushStub.seen("/v1/devices").count, 1)
-        XCTAssertEqual(PushStub.seen("/api/push").count, 4)
+        XCTAssertEqual(PushStub.seen("/api/push").count, 2)
     }
 
     func testAMacWithoutPushIsNotTold() async {
@@ -231,13 +243,89 @@ final class PushTests: XCTestCase {
         let (push, _, secrets) = center()
         _ = await push.setOn(true, authorize: { true })
         await push.didRegister(token: Data([0xab]))
+        var unregistered = false
+        push.unregisterWithSystem = { unregistered = true }
         let off = await push.setOn(false)
+        // Off on the phone before any request goes out.
         XCTAssertFalse(off)
         XCTAssertFalse(push.isOn)
-        let delete = PushStub.seen("/api/push").filter { $0.method == "DELETE" }
-        XCTAssertEqual(delete.map(\.body), [["push_id": "p_1"]])
+        XCTAssertTrue(unregistered)
         XCTAssertNil(push.registration)
         XCTAssertNil(secrets.read(PushCenter.account))
+        await push.cleanupTask?.value
+        let delete = PushStub.seen("/api/push").filter { $0.method == "DELETE" }
+        XCTAssertEqual(delete.map(\.body), [["push_id": "p_1"]])
+        let relay = PushStub.seen("/v1/devices/p_1")
+        XCTAssertEqual(relay.map(\.method), ["DELETE"])
+        XCTAssertEqual(relay.first?.auth, "Bearer s3cret")
+        XCTAssertTrue(push.pendingCleanups.isEmpty)
+    }
+
+    func testAMacThatCannotBeReachedIsCleanedUpAtTheNextLaunch() async {
+        let (push, model, secrets) = center()
+        _ = await push.setOn(true, authorize: { true })
+        await push.didRegister(token: Data([0xab]))
+        PushStub.failTransport("/api/push")
+        _ = await push.setOn(false)
+        await push.cleanupTask?.value
+        XCTAssertEqual(push.pendingCleanups, [PushCleanup(pushID: "p_1", secret: "s3cret", relay: false, macs: ["studio"])])
+        XCTAssertNotNil(secrets.read(PushCenter.cleanupAccount))
+
+        // Next launch, the Mac answers.
+        PushStub.reset()
+        let next = PushCenter(model: model, store: secrets, defaults: UserDefaults(suiteName: "push-tests-\(UUID().uuidString)")!,
+                              relay: PushRelay(base: URL(string: "http://relay.test")!, configuration: PushStub.configuration()), env: "sandbox")
+        next.registerWithSystem = {}
+        model.onProbed = nil
+        next.start(center: .current())
+        await next.cleanupTask?.value
+        XCTAssertEqual(PushStub.seen("/api/push").map(\.method), ["DELETE"])
+        XCTAssertTrue(next.pendingCleanups.isEmpty)
+        XCTAssertNil(secrets.read(PushCenter.cleanupAccount))
+    }
+
+    func testAMacThatMissedTheRegistrationIsToldAfterItsNextHealthCheck() async {
+        let (push, model, _) = center()
+        _ = await push.setOn(true, authorize: { true })
+        PushStub.answer("/api/push", 503)
+        await push.didRegister(token: Data([0xab]))
+        XCTAssertEqual(PushStub.seen("/api/push").count, 1)
+        XCTAssertTrue(push.toldMacs.isEmpty)
+
+        PushStub.answer("/api/push", 200)
+        // What onProbed starts after a successful health check (an earlier check may still be running).
+        let deadline = ContinuousClock.now + .seconds(5)
+        repeat {
+            await model.reprobe()
+            await push.tellMacs(reachableOnly: true)
+            if push.toldMacs.isEmpty { try? await Task.sleep(for: .milliseconds(50)) }
+        } while push.toldMacs.isEmpty && ContinuousClock.now < deadline
+        XCTAssertEqual(push.toldMacs, ["studio"])
+        XCTAssertEqual(PushStub.seen("/api/push").filter { $0.method == "POST" }.count, 2)
+
+        // Told once per foreground: not again now, again after the app comes back.
+        let before = PushStub.seen("/api/push").count
+        await push.tellMacs(reachableOnly: true)
+        XCTAssertEqual(PushStub.seen("/api/push").count, before)
+        model.setActive(false)
+        model.setActive(true)
+        XCTAssertTrue(push.toldMacs.isEmpty)
+        await push.tellMacs(reachableOnly: true)
+        XCTAssertEqual(PushStub.seen("/api/push").count, before + 1)
+    }
+
+    func testRemoteTerminalIdsAndVersionedApprovalsPassThrough() async throws {
+        XCTAssertTrue(SessionLink.isSessionID("r:0123456789ab"))
+        XCTAssertEqual(URL(string: "diri://session/r:0123456789ab").flatMap(SessionLink.id(from:)), "r:0123456789ab")
+        XCTAssertFalse(SessionLink.isSessionID("r 1"))
+        XCTAssertFalse(SessionLink.isSessionID(String(repeating: "a", count: 129)))
+
+        let (push, _, _) = center()
+        let payload = try XCTUnwrap(PushPayload(userInfo: ["aps": ["category": "DIRI_APPROVAL"], "session_id": "r:0123456789ab", "approval_id": "codex-1@3"]))
+        XCTAssertEqual(payload.approvalID, "codex-1@3")
+        await push.handle(action: "allow", payload: payload)
+        let answers = PushStub.seen("/api/session/r:0123456789ab/approval")
+        XCTAssertEqual(answers.map(\.body), [["id": "codex-1@3", "decision": "allow"]])
     }
 
     // MARK: - Answering
