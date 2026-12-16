@@ -13,6 +13,7 @@ connect to Diri, Diri keeps one connection per server and holds the credentials.
 | `src/mcpx_upstream.odin` | One connection per server: Streamable HTTP, older HTTP+SSE, local stdio (with enriched PATH lookup) |
 | `src/mcpx_oauth.odin` | Sign-in: discovery, dynamic registration, pre-registered client + fixed loopback callback port (e.g. Slack), PKCE, refresh |
 | `src/mcpx_http.odin` | Streaming HTTP client (`diri_http_stream`: NSURLSession, WinHTTP, libcurl) and the SSE parser |
+| `src/mcpx_late.odin` | `diri_mcp_tools` and `diri_mcp_call`: servers added while an agent is running |
 | `src/mcpx_inject.odin` | What each agent gets at launch, and the `--mcp-proxy` stdio bridge |
 | `src/mcpx_settings.odin` | Settings > MCP servers |
 | `src/mcpx_palette.odin` | `/mcp` quick-connect palette in any chat composer |
@@ -34,6 +35,10 @@ The list holds no secrets. Header values, env values and tokens are only in `mcp
   is credited to that session.
 - Requests are refused when they carry an `Origin` header, a `Host` other than the loopback
   address, or come from a non-loopback peer. This blocks DNS rebinding and browser pages.
+- Numbers are passed on as they came. `-32601` written back as `-32601.0` makes Gemini's client
+  drop the server without a word, so parse with `parse_integers` before `mcpx_raw`.
+- `server/discover` is answered by the gateway with "method not found", so newer clients go on to
+  `initialize`.
 - Responses are plain JSON. The gateway does not keep sessions of its own (`Mcp-Session-Id` is not
   issued).
 
@@ -135,9 +140,12 @@ Daemon side:
 Who sees a new server:
 
 - In compact mode, running agents see it at once through `find_tools` and `call_tool`.
-- Otherwise new agents get it at launch, and the tool result says that running agents need a
-  restart. Agents hold one URL per server, so a new server is a new endpoint. A
-  `tools/list_changed` on an endpoint they already hold would not add it.
+- Otherwise chats in Diri get it with their next message, since each turn starts the agent with the
+  current list.
+- An agent that is already running (a terminal, or a turn in progress) uses `diri_mcp_tools` and
+  `diri_mcp_call` on Diri's own server, which every agent has from the start. They are
+  `find_tools` and `call_tool` under other names. Agents hold one URL per server, so a new server
+  is a new endpoint, and a `tools/list_changed` on one they already hold would not add it.
 
 ## Compact mode
 
@@ -196,9 +204,9 @@ each agent's launch format.
   servers are injected.
 - **Elicitation and sampling**: questions from servers are declined. They should appear as an
   approval in the chat, the way `ask_user` does.
-- **Live tool-list updates to agents**: agents see a changed tool list only after reconnecting.
+- **Live tool-list updates to agents**: a server's tools join an agent's own list only after it
+  reconnects. Until then `diri_mcp_tools` and `diri_mcp_call` reach them.
   The gateway sends no SSE stream down to agents.
-- **ACP and Gemini**: `session/new` `mcpServers` injection is not done.
 - **MCP Apps** (`ui://` resources) are not done.
 - **Bridge**: the stdio bridge sends one request at a time.
 - **Secrets**: agents run as the same user, so `0600` keeps tokens out of their config and argv

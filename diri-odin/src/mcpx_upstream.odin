@@ -98,7 +98,9 @@ mcpx_notify_json :: proc(method: string, allocator := context.temp_allocator) ->
 	return fmt.aprintf(`{{"jsonrpc":"2.0","method":"%s"}}`, method, allocator = allocator)
 }
 
-// The value of `key` in `obj` written back as JSON ("" when absent).
+// The value of `key` in `obj` written back as JSON ("" when absent). Parse `obj` with
+// parse_integers: otherwise -32601 is written back as -32601.0, which strict clients refuse
+// (Gemini's drops the whole server over it).
 mcpx_raw :: proc(obj: json.Object, key: string, allocator := context.temp_allocator) -> string {
 	v, ok := obj[key]
 	if !ok do return ""
@@ -214,7 +216,7 @@ drop_wait :: proc(up: ^Mcpx_Up, w: ^Mcpx_Wait) {
 // Returns true when it was the answer to `want` (POST streams stop reading then).
 mcpx_up_incoming :: proc(up: ^Mcpx_Up, msg: string, want: i64 = -1, reply_fn: proc(up: ^Mcpx_Up, line: string) = nil) -> bool {
 	context.allocator = runtime.heap_allocator() // shared with other threads: one allocator for all of it
-	v, err := json.parse(transmute([]u8)msg, allocator = context.temp_allocator)
+	v, err := json.parse(transmute([]u8)msg, parse_integers = true, allocator = context.temp_allocator)
 	if err != .None do return false
 	obj, ok := v.(json.Object)
 	if !ok do return false
@@ -834,7 +836,7 @@ mcpx_up_tools :: proc(up: ^Mcpx_Up) -> (tools: string, err: Mcpx_Err, detail: st
 		r, e, d := mcpx_up_request(up, "tools/list", params, MCPX_LIST_MS)
 		if e != .None do return "", e, d
 		defer delete(r)
-		v, perr := json.parse(transmute([]u8)r, allocator = context.temp_allocator)
+		v, perr := json.parse(transmute([]u8)r, parse_integers = true, allocator = context.temp_allocator)
 		obj, ok := v.(json.Object)
 		if perr != .None || !ok do return "", .Protocol, "The server's tool list wasn't MCP."
 		if eo, is_err := obj["error"].(json.Object); is_err do return "", .Protocol, strings.clone(json_obj_str(eo, "message", "The server refused to list its tools."), context.temp_allocator)

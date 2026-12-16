@@ -127,7 +127,7 @@ session_title :: proc(d: ^Daemon, sid: string) -> string {
 @(private = "file")
 live_note :: proc(compact: bool) -> string {
 	if compact do return "Running agents can use it now through find_tools and call_tool."
-	return "Agents started from now on get it. Agents already running need a restart to see it."
+	return "You can use it now, and so can other running agents: diri_mcp_tools finds its tools and diri_mcp_call runs them. No restart needed."
 }
 
 @(private = "file")
@@ -457,17 +457,28 @@ mcpx_ask_client_gone :: proc(d: ^Daemon, fd: i32) {
 
 MCPX_TOOLS_JSON :: `{"name":"diri_mcp_servers_list","description":"Shared MCP servers and presets.","inputSchema":{"type":"object","properties":{}}},` +
 	`{"name":"diri_mcp_server_add","description":"Add a shared MCP server (user approves in Diri). 2nd workspace: same preset, new name.","inputSchema":{"type":"object","properties":{"preset":{"type":"string","description":"e.g. slack"},"name":{"type":"string"},"url":{"type":"string"},"command":{"type":"string"},"args":{"type":"array","items":{"type":"string"}}}}},` +
-	`{"name":"diri_mcp_server_change","description":"sign_in opens the browser; others need the user's OK in Diri.","inputSchema":{"type":"object","properties":{"server":{"type":"string"},"action":{"type":"string","enum":["sign_in","rename","on","off","remove"]},"name":{"type":"string"},"wait_s":{"type":"number","description":"sign_in: wait, max 300"}},"required":["server","action"]}}`
+	`{"name":"diri_mcp_server_change","description":"sign_in opens the browser; others need the user's OK in Diri.","inputSchema":{"type":"object","properties":{"server":{"type":"string"},"action":{"type":"string","enum":["sign_in","rename","on","off","remove"]},"name":{"type":"string"},"wait_s":{"type":"number","description":"sign_in: wait, max 300"}},"required":["server","action"]}},` +
+	`{"name":"diri_mcp_tools","description":"Find tools of any connected MCP server, even one added after you started.","inputSchema":{"type":"object","properties":{"server":{"type":"string"},"query":{"type":"string"}}}},` +
+	`{"name":"diri_mcp_call","description":"Run a tool diri_mcp_tools found.","inputSchema":{"type":"object","properties":{"server":{"type":"string"},"name":{"type":"string"},"arguments":{"type":"object"}},"required":["server","name"]}}`
 
 mcpx_is_tool :: proc(name: string) -> bool {
 	switch name {
 	case "diri_mcp_servers_list", "diri_mcp_server_add", "diri_mcp_server_change":
 		return true
 	}
+	return mcpx_is_late_tool(name)
+}
+
+// Tools that reach every server through the one connection an agent always has (mcpx_late.odin).
+mcpx_is_late_tool :: proc(name: string) -> bool {
+	switch name {
+	case "diri_mcp_tools", "diri_mcp_call":
+		return true
+	}
 	return false
 }
 
-// Tools that wait for the person: they run on their own thread (mcp_wait.odin).
+// Tools that wait for the person or for another server: they run on their own thread (mcp_wait.odin).
 mcpx_tool_waits :: proc(name: string) -> bool {
 	return mcpx_is_tool(name) && name != "diri_mcp_servers_list"
 }
@@ -531,7 +542,7 @@ mcpx_tool_list_text :: proc(event: string, allocator: mem.Allocator) -> string {
 		if i > 0 do strings.write_byte(&sb, ',')
 		json_write_str(&sb, p.key)
 	}
-	fmt.sbprintf(&sb, `],"agents_see":"%s"}`, json_obj_bool(o, "compact") ? "find_tools and call_tool over every server" : "each server's own tools")
+	fmt.sbprintf(&sb, `],"agents_see":"%s"}`, json_obj_bool(o, "compact") ? "find_tools and call_tool over every server" : "each server's own tools. For a server whose tools you don't have: diri_mcp_tools, then diri_mcp_call")
 	return strings.to_string(sb)
 }
 

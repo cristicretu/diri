@@ -2342,7 +2342,7 @@ mcp_build_initialize_result_json :: proc(client_version: string, allocator := co
 	ver := len(client_version) > 0 ? client_version : MCP_PROTOCOL_DEFAULT
 	// In the model's context on every turn of every session: keep it short and the same bytes each
 	// time. Codex shows only the first 250 characters, so the abilities come first.
-	instructions := "Diri runs your session. Tools manage sessions/terminals, @tag models (diri_tag_agent), schedule runs (diri_schedule_agent), react to Slack/GitHub (diri_create_route), open browsers, edit notes, and inspect panes (diri_whoami). For charts/KPIs/comparisons/timelines/flows, emit ```visual (<card>,<metrics>/<stat>,<bars>/<bar>,<line>/<series>,<spark>,<progress>,<kv>,<steps>,<flow>,<compare>,<callout>; read diri://visual-guide for syntax)."
+	instructions := "Diri runs your session. Tools manage sessions/terminals, @tag models (diri_tag_agent), schedule runs (diri_schedule_agent), react to Slack/GitHub (diri_create_route), open browsers, edit notes, and inspect panes (diri_whoami). Other MCP servers: diri_mcp_tools. For charts/KPIs/comparisons/timelines/flows, emit ```visual (<card>,<metrics>/<stat>,<bars>/<bar>,<line>/<series>,<spark>,<progress>,<kv>,<steps>,<flow>,<compare>,<callout>; read diri://visual-guide for syntax)."
 
 	sb: strings.Builder
 	strings.builder_init(&sb, allocator)
@@ -2474,6 +2474,7 @@ mcp_handle_jsonrpc_line :: proc(
 			content := mcp_tool_content_json("tools/call missing 'name'", true, context.temp_allocator)
 			return mcp_jsonrpc_success(id_val, has_id, content, allocator), true
 		}
+		if mcpx_is_late_tool(tname) do return mcpx_late_rpc(srv, trimmed, allocator), true // mcpx_late.odin: the server's own answer, images included
 		args_obj: json.Object
 		if av, has_a := params_obj["arguments"]; has_a {
 			if ao, is_ao := av.(json.Object); is_ao {

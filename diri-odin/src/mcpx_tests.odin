@@ -592,6 +592,41 @@ test_mcpx_end_to_end :: proc(t: ^testing.T) {
 	txt, bad = call("t-agent-1", "", "call_tool", `{"server":"nope","name":"x"}`)
 	testing.expect(t, bad && strings.contains(txt, "No server named nope"), txt)
 
+	// Numbers pass through as sent. Gemini's client drops a server whose error code is -32601.0.
+	{
+		_, rep := mcpx_rpc("t-agent-1", "plain", `{"jsonrpc":"2.0","id":4,"method":"prompts/list"}`)
+		testing.expect(t, strings.contains(rep, `"id":4,`) && strings.contains(rep, "-32601") && !strings.contains(rep, "-32601."), rep)
+		_, rep = mcpx_rpc("t-agent-1", "plain", `{"jsonrpc":"2.0","id":1,"method":"server/discover","params":{}}`)
+		testing.expect(t, strings.contains(rep, `"id":1,"error":{"code":-32601,`), rep)
+		txt, bad = call("t-agent-1", "plain", "echo", `{"message":25}`)
+		testing.expect(t, !bad && txt == "echo: 25", txt)
+		txt, bad = call("t-agent-1", "plain", "echo", `{"message":0.5}`)
+		testing.expect(t, !bad && txt == "echo: 0.5", txt)
+	}
+
+	// An agent that was running before a server was added reaches it through Diri's own server.
+	{
+		op(&d, fmt.tprintf(`{{"op":"mcpx_upsert","server":{{"name":"Late One","url":"%s/mcp"}}}}`, plain.base))
+		ask := proc(dir, line: string, in_daemon: bool) -> string {
+			late := Mcp_Server{caller_session_id = "t-agent-1", sock_path = "/d.sock"}
+			if !in_daemon do return mcpx_late_rpc(&late, line, context.temp_allocator, dir) // over HTTP, as the `--mcp` process does
+			old := g_mcpx.diri_sock
+			g_mcpx.diri_sock = late.sock_path
+			defer g_mcpx.diri_sock = old
+			rep, _ := mcp_handle_jsonrpc_line(&late, line, context.temp_allocator)
+			return rep
+		}
+		for in_daemon in ([]bool{false, true}) {
+			rep := ask(dir, `{"jsonrpc":"2.0","id":9,"method":"tools/call","params":{"name":"diri_mcp_tools","arguments":{"query":"late echo"}}}`, in_daemon)
+			testing.expect(t, strings.contains(rep, `"id":9,`) && strings.contains(rep, `late-one`) && strings.contains(rep, "inputSchema"), rep)
+			rep = ask(dir, `{"jsonrpc":"2.0","id":10,"method":"tools/call","params":{"name":"diri_mcp_call","arguments":{"server":"Late One","tool":"echo","arguments":{"message":7}}}}`, in_daemon)
+			testing.expect(t, strings.contains(rep, "echo: 7") && !strings.contains(rep, "7.0"), rep)
+			rep = ask(dir, `{"jsonrpc":"2.0","id":11,"method":"tools/call","params":{"name":"diri_mcp_tools","arguments":{"server":"nope"}}}`, in_daemon)
+			testing.expect(t, strings.contains(rep, "No server named nope"), rep)
+		}
+		op(&d, fmt.tprintf(`{{"op":"mcpx_delete","id":"%s"}}`, slug_id("late-one")))
+	}
+
 	// Agents changing the list with Diri's own tools (mcpx_ask.odin): every change waits for the
 	// person's Allow or Deny in the window; with no window, nothing changes.
 	{
@@ -729,13 +764,13 @@ test_mcpx_ask_words :: proc(t: ^testing.T) {
 	for w, i in want do testing.expect_value(t, json_obj_str(servers[i].(json.Object), "status"), w)
 	testing.expect(t, !strings.contains(out, "sekrit"), out)
 	testing.expect(t, strings.contains(out, `"presets":["slack","linear","notion","github","sentry","vercel","posthog"]`), out)
-	// The tool catalog is valid JSON with the three new tools.
+	// The tool catalog is valid JSON with the MCP tools.
 	cat := mcp_build_tools_list_json(context.temp_allocator)
 	cv, cerr := json.parse(transmute([]u8)cat, allocator = context.temp_allocator)
 	testing.expect(t, cerr == .None)
 	n := 0
 	for x in cv.(json.Object)["tools"].(json.Array) do if mcpx_is_tool(json_obj_str(x.(json.Object), "name")) do n += 1
-	testing.expect_value(t, n, 3)
+	testing.expect_value(t, n, 5)
 }
 
 // An agent's question while Diri is behind: notify once, only when not frontmost, and take the
