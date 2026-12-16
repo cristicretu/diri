@@ -260,6 +260,62 @@ test_sbg_partition_folders_and_show_more :: proc(t: ^testing.T) {
 	testing.expect_value(t, app.sbg.rebuilds, before)
 }
 
+// A session another one opened is put away on its own: it leaves its parent for Settled or Snoozed, and
+// goes back under it when brought back. Settling the parent still takes its quiet children along.
+@(test)
+test_sbg_child_settles_and_snoozes_alone :: proc(t: ^testing.T) {
+	app := new(App_State)
+	defer free(app)
+	defer sbg_test_free_views(&app.ui_view)
+	app.group_count = 1
+	copy(app.groups[0].name_buf[:], "anara"); app.groups[0].name_len = 5
+	now := diri_now_unix()
+	sbg_test_agent(app, 0, "p", 0, now - 300)
+	sbg_test_agent(app, 1, "c1", 0, now - 200)
+	sbg_test_agent(app, 2, "c2", 0, now - 100)
+	app.agent_count = 3
+	app.active_agent = 0
+	for i in 1 ..= 2 do app.agents[i].parent_id_len = copy(app.agents[i].parent_id_buf[:], "p")
+	clip := Rect{0, 0, 260, 900}
+	layout :: proc(app: ^App_State, clip: Rect) -> Sidebar_Geom {return compute_sidebar_geom_in_box(app, 0, 52, 260, 0, 900, clip)}
+
+	_ = layout(app, clip)
+	testing.expect_value(t, app.sbg.parent[1], i16(0))
+	testing.expect_value(t, app.sbg.parent[2], i16(0))
+
+	sbg_settle(app, 1)
+	sg := layout(app, clip)
+	testing.expect_value(t, app.sbg.section[1], Sbg_Section.Settled)
+	testing.expect_value(t, sg.sbg.shelf_n[1], i32(1))
+	testing.expect_value(t, app.sbg.section[0], Sbg_Section.Active)
+	testing.expect_value(t, app.sbg.parent[2], i16(0)) // its sibling stays
+
+	sbg_unsettle(app, 1)
+	_ = layout(app, clip)
+	testing.expect_value(t, app.sbg.section[1], Sbg_Section.Active)
+	testing.expect_value(t, app.sbg.parent[1], i16(0))
+
+	sbg_snooze(app, 1, now + 3600)
+	sg = layout(app, clip)
+	testing.expect_value(t, app.sbg.section[1], Sbg_Section.Snoozed)
+	testing.expect_value(t, sg.sbg.shelf_n[0], i32(1))
+	sbg_wake(app, 1)
+	_ = layout(app, clip)
+	testing.expect_value(t, app.sbg.parent[1], i16(0))
+
+	// The parent takes both along; a child settled on its own stays settled when the parent comes back.
+	sbg_settle(app, 1)
+	sbg_settle(app, 0)
+	_ = layout(app, clip)
+	for i in 0 ..< 3 do testing.expectf(t, app.sbg.section[i] == .Settled, "%d settled", i)
+	testing.expect_value(t, app.sbg.parent[1], i16(0))
+	sbg_unsettle(app, 0)
+	_ = layout(app, clip)
+	testing.expect_value(t, app.sbg.section[0], Sbg_Section.Active)
+	testing.expect_value(t, app.sbg.section[1], Sbg_Section.Settled)
+	testing.expect_value(t, app.sbg.section[2], Sbg_Section.Active)
+}
+
 @(test)
 test_sbg_ui_state_round_trip :: proc(t: ^testing.T) {
 	app := new(App_State)
