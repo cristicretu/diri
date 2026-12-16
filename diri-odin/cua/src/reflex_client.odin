@@ -5,6 +5,7 @@ import "core:fmt"
 import "core:os"
 import "core:strconv"
 import "core:strings"
+import "core:sync"
 import "core:time"
 
 // ═════════════════════════════════════════════════════════════════════════════
@@ -20,6 +21,9 @@ REFLEX_SIDECAR_SOCKET_REL :: ".diri-odin/reflex.sock"
 REFLEX_SIDECAR_BIN_REL    :: ".diri-odin/bin/diri-reflex"
 REFLEX_IDLE_UNLOAD_S      :: "300"
 REFLEX_MAX_CLIENT_WIDS    :: 8
+
+@(private = "file")
+g_reflex_mu: sync.Mutex
 
 @(private = "file")
 g_reflex_open_wids: [REFLEX_MAX_CLIENT_WIDS]u32
@@ -43,6 +47,8 @@ reflex_sidecar_socket_path :: proc(allocator := context.temp_allocator) -> strin
 @(private = "file")
 reflex_wid_tracked :: proc(wid: u32) -> bool {
 	if wid == 0 do return false
+	sync.mutex_lock(&g_reflex_mu)
+	defer sync.mutex_unlock(&g_reflex_mu)
 	for w in g_reflex_open_wids {
 		if w == wid do return true
 	}
@@ -51,7 +57,12 @@ reflex_wid_tracked :: proc(wid: u32) -> bool {
 
 @(private = "file")
 reflex_wid_track :: proc(wid: u32) {
-	if wid == 0 || reflex_wid_tracked(wid) do return
+	if wid == 0 do return
+	sync.mutex_lock(&g_reflex_mu)
+	defer sync.mutex_unlock(&g_reflex_mu)
+	for w in g_reflex_open_wids {
+		if w == wid do return
+	}
 	for i in 0 ..< REFLEX_MAX_CLIENT_WIDS {
 		if g_reflex_open_wids[i] == 0 {
 			g_reflex_open_wids[i] = wid
@@ -67,6 +78,8 @@ reflex_wid_track :: proc(wid: u32) {
 
 @(private = "file")
 reflex_wid_untrack :: proc(wid: u32) {
+	sync.mutex_lock(&g_reflex_mu)
+	defer sync.mutex_unlock(&g_reflex_mu)
 	if wid == 0 {
 		g_reflex_open_wids = {}
 		return
@@ -119,8 +132,11 @@ reflex_sidecar_ready_for_wait :: proc() -> bool {
 		return false
 	} else {
 		if reflex_sidecar_daemon_listening() do return true
-		if g_reflex_wait_init_done do return false
+		sync.mutex_lock(&g_reflex_mu)
+		already_tried := g_reflex_wait_init_done
 		g_reflex_wait_init_done = true
+		sync.mutex_unlock(&g_reflex_mu)
+		if already_tried do return false
 		if _, found := reflex_sidecar_binary_installed(); !found do return false
 		return reflex_sidecar_ensure_daemon()
 	}
@@ -236,15 +252,17 @@ reflex_sidecar_session_close_wid :: proc(window_id: u32) {
 			_, _ = reflex_sidecar_rpc_call("reflex.session_close", params, context.temp_allocator)
 			return
 		}
-		any_open := false
-		for w in g_reflex_open_wids {
+		snapshot_wids: [REFLEX_MAX_CLIENT_WIDS]u32
+		sync.mutex_lock(&g_reflex_mu)
+		snapshot_wids = g_reflex_open_wids
+		g_reflex_open_wids = {}
+		sync.mutex_unlock(&g_reflex_mu)
+		for w in snapshot_wids {
 			if w != 0 {
-				any_open = true
 				params := fmt.tprintf(`{{"window_id":%d}}`, w)
 				_, _ = reflex_sidecar_rpc_call("reflex.session_close", params, context.temp_allocator)
 			}
 		}
-		if any_open do g_reflex_open_wids = {}
 	}
 }
 
@@ -289,6 +307,10 @@ reflex_sidecar_locate_box :: proc(
 	neg := "dark empty background",
 	foveated := true,
 	snap := true,
+	rx: f32 = 0,
+	ry: f32 = 0,
+	rw: f32 = 1,
+	rh: f32 = 1,
 ) -> (x: f32, y: f32, box: Rect, ok: bool) {
 	when !(ODIN_OS == .Darwin && ODIN_ARCH == .arm64) {
 		return 0, 0, {}, false
@@ -297,7 +319,11 @@ reflex_sidecar_locate_box :: proc(
 		if !reflex_sidecar_session_open(window_id, pid) do return 0, 0, {}, false
 
 		sb := strings.builder_make(context.temp_allocator)
-		fmt.sbprintf(&sb, `{{"window_id":%d,"foveated":%s,"snap":%s,"prompt":`, window_id, foveated ? "true" : "false", snap ? "true" : "false")
+		fmt.sbprintf(&sb, `{{"window_id":%d,"foveated":%s,"snap":%s`, window_id, foveated ? "true" : "false", snap ? "true" : "false")
+		if rx > 0.001 || ry > 0.001 || rw < 0.999 || rh < 0.999 {
+			fmt.sbprintf(&sb, `,"roi":[%.4f,%.4f,%.4f,%.4f]`, rx, ry, rw, rh)
+		}
+		strings.write_string(&sb, `,"prompt":`)
 		write_json_string(&sb, prompt)
 		strings.write_string(&sb, `,"neg":`)
 		write_json_string(&sb, len(neg) > 0 ? neg : "dark empty background")
@@ -964,5 +990,247 @@ reflex_sidecar_rewind :: proc(
 		res, pok := reflex_parse_result_obj(resp)
 		if !pok || !jbool(res, "ok", false) do return 0, false, false
 		return jint(res, "steps_rewound", 0), jbool(res, "visual_verified", false), true
+	}
+}
+
+// ── State Signatures & Self-Verifying Action Seams (JSON-RPC 2.0 IPC Only) ──
+
+Reflex_Verified_Act_Result :: struct {
+	ok:         bool,
+	executed:   bool,
+	verified:   bool,
+	retried:    bool,
+	rewound:    bool,
+	is_stuck:   bool,
+	is_ood:     bool,
+	state:      string,
+	similarity: f32,
+	error_msg:  string,
+}
+
+// Pure JSON-RPC response parser for `reflex.state_learn`.
+reflex_parse_state_learn_resp :: proc(resp: string) -> (learned: bool, count: int, ok: bool) {
+	res, pok := reflex_parse_result_obj(resp)
+	if !pok || !jbool(res, "ok", false) do return false, 0, false
+	return jbool(res, "learned", true), jint(res, "samples", jint(res, "count", 1)), true
+}
+
+// Pure JSON-RPC response parser for `reflex.state_classify`.
+// Respects explicit `is_stuck`/`is_ood` booleans from the sidecar; when omitted, derives
+// `is_stuck` from `prev_similarity`/`checkpoint_similarity > 0.98` and `is_ood` from
+// `"ood"`/`"unknown"` state labels.
+reflex_parse_state_classify_resp :: proc(
+	resp: string,
+	expected_state := "",
+	allocator := context.temp_allocator,
+) -> (state: string, similarity: f32, is_stuck: bool, is_ood: bool, ok: bool) {
+	res, pok := reflex_parse_result_obj(resp)
+	if !pok || !jbool(res, "ok", false) do return "", 0, false, false, false
+
+	st := jstr(res, "state", jstr(res, "state_name"))
+	sim := jf32(res, "similarity", jf32(res, "score", jf32(res, "cosine", 0)))
+
+	_, has_is_stuck := res["is_stuck"]
+	_, has_stuck := res["stuck"]
+	stuck := jbool(res, "is_stuck", jbool(res, "stuck", false))
+	if !has_is_stuck && !has_stuck {
+		pre_sim := jf32(res, "prev_similarity", jf32(res, "checkpoint_similarity", 0))
+		if pre_sim > 0.98 do stuck = true
+	}
+
+	_, has_is_ood := res["is_ood"]
+	_, has_ood := res["ood"]
+	ood := jbool(res, "is_ood", jbool(res, "ood", false))
+	if !has_is_ood && !has_ood {
+		if strings.equal_fold(st, "ood") || strings.equal_fold(st, "unknown") {
+			ood = true
+		} else if len(expected_state) > 0 && len(st) > 0 && !strings.equal_fold(st, expected_state) && sim < 0.75 {
+			ood = true
+		}
+	}
+
+	return strings.clone(st, allocator), sim, stuck, ood, true
+}
+
+// Pure JSON-RPC response parser for `reflex.state_diff`.
+reflex_parse_state_diff_resp :: proc(resp: string) -> (similarity: f32, ok: bool) {
+	res, pok := reflex_parse_result_obj(resp)
+	if !pok || !jbool(res, "ok", false) do return 0, false
+	return jf32(res, "similarity", jf32(res, "cosine", jf32(res, "score", 0))), true
+}
+
+// Pure JSON-RPC response parser for `reflex.verified_act`.
+reflex_parse_verified_act_resp :: proc(
+	resp: string,
+	allocator := context.temp_allocator,
+) -> (res_out: Reflex_Verified_Act_Result, ok: bool) {
+	res, pok := reflex_parse_result_obj(resp)
+	if !pok do return {}, false
+	_, has_ok := res["ok"]
+	if !has_ok do return {}, false
+
+	st := jstr(res, "state", jstr(res, "observed_state"))
+	err_s := jstr(res, "error")
+	out := Reflex_Verified_Act_Result{
+		ok         = jbool(res, "ok", false),
+		executed   = jbool(res, "executed", jbool(res, "ok", false)),
+		verified   = jbool(res, "verified", jbool(res, "state_verified", false)),
+		retried    = jbool(res, "retried", false),
+		rewound    = jbool(res, "rewound", false),
+		is_stuck   = jbool(res, "is_stuck", jbool(res, "stuck", false)),
+		is_ood     = jbool(res, "is_ood", jbool(res, "ood", false)),
+		state      = strings.clone(st, allocator),
+		similarity = jf32(res, "similarity", jf32(res, "score", 0)),
+		error_msg  = strings.clone(err_s, allocator),
+	}
+	return out, true
+}
+
+// Teaches `diri-reflex` a named per-app visual state signature + optional transition edge
+// (`prev_state` --`action_label`--> `state_name`) strictly over `~/.diri-odin/reflex.sock`.
+reflex_sidecar_state_learn :: proc(
+	wid: u32,
+	pid: i32,
+	app_id: string,
+	state_name: string,
+	prev_state := "",
+	action_label := "",
+) -> bool {
+	when !(ODIN_OS == .Darwin && ODIN_ARCH == .arm64) {
+		return false
+	} else {
+		if wid == 0 || len(strings.trim_space(state_name)) == 0 do return false
+		if !reflex_sidecar_daemon_listening() do return false
+		if !reflex_sidecar_session_open(wid, pid) do return false
+
+		sb := strings.builder_make(context.temp_allocator)
+		fmt.sbprintf(&sb, `{{"window_id":%d,"pid":%d,"app_id":`, wid, pid)
+		write_json_string(&sb, app_id)
+		strings.write_string(&sb, `,"state_name":`)
+		write_json_string(&sb, state_name)
+		if len(prev_state) > 0 {
+			strings.write_string(&sb, `,"prev_state":`)
+			write_json_string(&sb, prev_state)
+		}
+		if len(action_label) > 0 {
+			strings.write_string(&sb, `,"action_label":`)
+			write_json_string(&sb, action_label)
+		}
+		strings.write_byte(&sb, '}')
+
+		resp, rok := reflex_sidecar_rpc_call("reflex.state_learn", strings.to_string(sb), context.temp_allocator)
+		if !rok {
+			reflex_wid_untrack(wid)
+			return false
+		}
+		learned, _, pok := reflex_parse_state_learn_resp(resp)
+		return pok && learned
+	}
+}
+
+// Classifies the current live frame of `wid` against learned per-app visual state signatures
+// (`reflex.state_classify`), reporting stuck (`cos > 0.98`) and OOD anomalies.
+reflex_sidecar_state_classify :: proc(
+	wid: u32,
+	pid: i32,
+	app_id: string,
+	expected_state := "",
+	allocator := context.temp_allocator,
+) -> (state: string, similarity: f32, is_stuck: bool, is_ood: bool, ok: bool) {
+	when !(ODIN_OS == .Darwin && ODIN_ARCH == .arm64) {
+		return "", 0, false, false, false
+	} else {
+		if wid == 0 do return "", 0, false, false, false
+		if !reflex_sidecar_daemon_listening() do return "", 0, false, false, false
+		if !reflex_sidecar_session_open(wid, pid) do return "", 0, false, false, false
+
+		sb := strings.builder_make(context.temp_allocator)
+		fmt.sbprintf(&sb, `{{"window_id":%d,"pid":%d,"app_id":`, wid, pid)
+		write_json_string(&sb, app_id)
+		if len(expected_state) > 0 {
+			strings.write_string(&sb, `,"expected_state":`)
+			write_json_string(&sb, expected_state)
+		}
+		strings.write_byte(&sb, '}')
+
+		resp, rok := reflex_sidecar_rpc_call("reflex.state_classify", strings.to_string(sb), context.temp_allocator)
+		if !rok {
+			reflex_wid_untrack(wid)
+			return "", 0, false, false, false
+		}
+		return reflex_parse_state_classify_resp(resp, expected_state, allocator)
+	}
+}
+
+// Computes cosine similarity between the current live frame of `wid` and a named checkpoint
+// (`reflex.state_diff`). Values > 0.98 indicate no meaningful visual transition (stuck).
+reflex_sidecar_state_diff :: proc(
+	wid: u32,
+	pid: i32,
+	checkpoint_name := "checkpoint",
+) -> (similarity: f32, ok: bool) {
+	when !(ODIN_OS == .Darwin && ODIN_ARCH == .arm64) {
+		return 0, false
+	} else {
+		if wid == 0 do return 0, false
+		if !reflex_sidecar_daemon_listening() do return 0, false
+		if !reflex_sidecar_session_open(wid, pid) do return 0, false
+
+		cp := len(checkpoint_name) > 0 ? checkpoint_name : "checkpoint"
+		sb := strings.builder_make(context.temp_allocator)
+		fmt.sbprintf(&sb, `{{"window_id":%d,"pid":%d,"checkpoint_name":`, wid, pid)
+		write_json_string(&sb, cp)
+		strings.write_string(&sb, `,"name":`)
+		write_json_string(&sb, cp)
+		strings.write_byte(&sb, '}')
+
+		resp, rok := reflex_sidecar_rpc_call("reflex.state_diff", strings.to_string(sb), context.temp_allocator)
+		if !rok {
+			reflex_wid_untrack(wid)
+			return 0, false
+		}
+		return reflex_parse_state_diff_resp(resp)
+	}
+}
+
+// Executes a single sidecar-verified action with optional expected post-state and auto-rewind
+// (`reflex.verified_act`). Returns graceful `( {}, false )` when `diri-reflex` isn't listening.
+reflex_sidecar_verified_act :: proc(
+	wid: u32,
+	pid: i32,
+	app_id: string,
+	action_json: string,
+	verify_state := "",
+	auto_rewind := false,
+	checkpoint_name := "",
+	allocator := context.temp_allocator,
+) -> (res_out: Reflex_Verified_Act_Result, ok: bool) {
+	when !(ODIN_OS == .Darwin && ODIN_ARCH == .arm64) {
+		return {}, false
+	} else {
+		if wid == 0 || len(strings.trim_space(action_json)) == 0 do return {}, false
+		if !reflex_sidecar_daemon_listening() do return {}, false
+		if !reflex_sidecar_session_open(wid, pid) do return {}, false
+
+		sb := strings.builder_make(context.temp_allocator)
+		fmt.sbprintf(&sb, `{{"window_id":%d,"pid":%d,"app_id":`, wid, pid)
+		write_json_string(&sb, app_id)
+		fmt.sbprintf(&sb, `,"action":%s,"auto_rewind":%s`, strings.trim_space(action_json), auto_rewind ? "true" : "false")
+		if len(verify_state) > 0 {
+			strings.write_string(&sb, `,"verify_state":`)
+			write_json_string(&sb, verify_state)
+		}
+		if len(checkpoint_name) > 0 {
+			strings.write_string(&sb, `,"checkpoint_name":`)
+			write_json_string(&sb, checkpoint_name)
+		}
+		strings.write_byte(&sb, '}')
+
+		resp, rok := reflex_sidecar_rpc_call("reflex.verified_act", strings.to_string(sb), context.temp_allocator)
+		if !rok {
+			reflex_wid_untrack(wid)
+			return {}, false
+		}
+		return reflex_parse_verified_act_resp(resp, allocator)
 	}
 }

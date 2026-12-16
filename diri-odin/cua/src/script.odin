@@ -112,6 +112,16 @@ script_observe_surface :: proc(
 }
 
 @(private = "file")
+Script_Verify_Receipt :: struct {
+	state_verified: bool,
+	observed_state: string,
+	state_sim:      f32,
+	retried_stuck:  int,
+	ood_detected:   bool,
+	rewound:        bool,
+}
+
+@(private = "file")
 script_run_chunk :: proc(
 	ctx: ^Mcp_Context,
 	surface: string,
@@ -122,6 +132,7 @@ script_run_chunk :: proc(
 	max_chars: int,
 	allocator := context.temp_allocator,
 	harvested_out: ^[dynamic]string = nil,
+	receipt_out: ^Script_Verify_Receipt = nil,
 ) -> (out_text: string, executed: int, err_msg: string) {
 	if len(chunk) == 0 do return "", 0, ""
 	if len(surface) == 0 {
@@ -157,6 +168,16 @@ script_run_chunk :: proc(
 		for row in rep.harvested {
 			append(harvested_out, strings.clone(row, harvested_out.allocator))
 		}
+	}
+	if receipt_out != nil {
+		if rep.state_verified do receipt_out.state_verified = true
+		if len(rep.observed_state) > 0 {
+			receipt_out.observed_state = strings.clone(rep.observed_state, context.temp_allocator)
+			receipt_out.state_sim = rep.state_sim
+		}
+		receipt_out.retried_stuck += rep.retried_stuck
+		if rep.ood_detected do receipt_out.ood_detected = true
+		if rep.rewound do receipt_out.rewound = true
 	}
 	if len(rep.error_msg) > 0 {
 		return rep.diff_text, rep.executed, rep.error_msg
@@ -299,6 +320,7 @@ mcp_run_script :: proc(
 	read_labels := make([dynamic]string, 0, 4, context.temp_allocator)
 	harvested := make([dynamic]string, 0, 0, context.temp_allocator)
 	notes := make([dynamic]string, 0, 4, context.temp_allocator) // from every chunk; `diff` is only the last one's
+	receipt: Script_Verify_Receipt
 
 	i := 0
 	for i < len(arr) {
@@ -324,7 +346,7 @@ mcp_run_script :: proc(
 			is_last := (j == len(arr))
 			diff, n_exec, cerr := script_run_chunk(
 				ctx, cur_surface, agent, arr[i:j], stop_ch,
-				is_last ? find_q : "", is_last ? max_chars : 0, context.temp_allocator, &harvested,
+				is_last ? find_q : "", is_last ? max_chars : 0, context.temp_allocator, &harvested, &receipt,
 			)
 			if len(diff) > 0 do last_diff = diff
 			script_collect_notes(&notes, diff)
@@ -340,7 +362,7 @@ mcp_run_script :: proc(
 
 		// Optional normal UI step: run in isolation, skip cleanly on failure.
 		if is_opt && !script_is_orchestration_op(op, aobj, cur_surface) {
-			diff, n_exec, cerr := script_run_chunk(ctx, cur_surface, agent, arr[i:i+1], false, "", 0, context.temp_allocator, &harvested)
+			diff, n_exec, cerr := script_run_chunk(ctx, cur_surface, agent, arr[i:i+1], false, "", 0, context.temp_allocator, &harvested, &receipt)
 			if len(cerr) > 0 {
 				skipped_opt += 1
 			} else {
@@ -600,6 +622,15 @@ mcp_run_script :: proc(
 		}
 		strings.write_byte(&sb, ']')
 	}
+	if receipt.state_verified do strings.write_string(&sb, `,"state_verified":true`)
+	if len(receipt.observed_state) > 0 {
+		strings.write_string(&sb, `,"observed_state":`)
+		write_json_string(&sb, receipt.observed_state)
+		fmt.sbprintf(&sb, `,"state_sim":%.3f`, receipt.state_sim)
+	}
+	if receipt.retried_stuck > 0 do fmt.sbprintf(&sb, `,"retried_stuck":%d`, receipt.retried_stuck)
+	if receipt.ood_detected do strings.write_string(&sb, `,"ood_detected":true`)
+	if receipt.rewound do strings.write_string(&sb, `,"rewound":true`)
 	if failed_step >= 0 {
 		fmt.sbprintf(&sb, `,"failed_step":%d,"error":`, failed_step)
 		write_json_string(&sb, err_msg)
