@@ -709,6 +709,8 @@ Jr_Msg :: struct {
 	att_refs:    int,
 	model:       string,
 	ts:          i64,
+	queued_recs: int, // `u` records without a turn: the app's at Enter, the daemon's when it queued it
+	queued_ts:   i64, // the last of them
 	ended:       bool,
 	worked:      int,
 	err:         string,
@@ -842,6 +844,10 @@ jr_apply_record :: proc(jr: ^Journal_Replay, obj: json.Object) {
 				m.atts = atts
 			}
 			m.att_refs = json_obj_int(obj, "ar", 0)
+		}
+		if !turn {
+			m.queued_recs += 1
+			m.queued_ts = max(m.queued_ts, ts)
 		}
 		if turn {
 			ajid := fmt.tprintf("%s.a", jid)
@@ -1043,6 +1049,21 @@ journal_build_thread :: proc(jt: ^Jr_Thread, st: ^Store_State) -> Store_Thread {
 	return th
 }
 
+// Taken back out of the queue before the `d` record existed. The daemon queued it (two records: the
+// app's and its own), it never ran, it is not waiting, and the snapshot has a turn that started after
+// it. state.json is saved with the queue at every change, so a snapshot that far along would still
+// list it unless it was removed. Anything less certain stays the person's words and comes back.
+@(private = "file")
+jr_taken_back :: proc(jr: ^Journal_Replay, th: ^Store_Thread, m: ^Jr_Msg) -> bool {
+	if !m.from_user || len(m.from) > 0 || m.queued_recs < 2 do return false
+	if _, ran := jr.by_jid[fmt.tprintf("%s.a", m.jid)]; ran do return false
+	for &sm in th.messages {
+		if sm.from_user || !strings.has_suffix(sm.jid, ".a") do continue
+		if a, ok := jr.by_jid[sm.jid]; ok && a.ts > m.queued_ts do return true
+	}
+	return false
+}
+
 // Merges the journal into a loaded snapshot. Idempotent: messages already present (by jid) are
 // only extended when the journal holds more of them. `running` = threads with a live agent.
 journal_apply :: proc(jr: ^Journal_Replay, st: ^Store_State, running: map[string]bool) -> (res: Journal_Apply_Result) {
@@ -1083,7 +1104,7 @@ journal_apply :: proc(jr: ^Journal_Replay, st: ^Store_State, running: map[string
 				}
 				queued := false
 				for &q in th.queued do if q.jid == m.jid do queued = true
-				if queued do continue
+				if queued || jr_taken_back(jr, th, m) do continue
 				// A user message whose reply never started is still the person's words: keep it.
 				append(&th.messages, jr_store_msg(m))
 				res.msgs_added += 1
