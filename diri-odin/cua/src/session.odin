@@ -329,6 +329,15 @@ session_act_batch :: proc(
 ) -> Batch_Report {
 	t0 := time.now()
 	report: Batch_Report
+	surface_id := surface_id
+	if continuity_is_logical_alias(surface_id) {
+		rsid, rok, rerr := continuity_resolve_surface(reg, sm, surface_id, context.temp_allocator)
+		if !rok {
+			report.error_msg = strings.clone(rerr, allocator)
+			return report
+		}
+		surface_id = rsid
+	}
 	batch_wid: u32 = 0
 	if info, ok_i := registry_resolve_surface(reg, sm, surface_id, context.temp_allocator); ok_i {
 		batch_wid = info.window_id
