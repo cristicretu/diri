@@ -1,0 +1,26 @@
+// Diri push relay. See README.md for the one-time setup (D1 database, APNs
+// secrets) before `wrangler deploy`.
+{
+  "$schema": "node_modules/wrangler/config-schema.json",
+  "name": "diri-push",
+  "main": "src/index.ts",
+  "compatibility_date": "2026-08-15",
+  "workers_dev": true,
+  // Uncomment once the diri.sh zone is on the account (README, Deploy).
+  // "routes": [{ "pattern": "push.diri.sh", "custom_domain": true }],
+  "observability": { "enabled": true },
+  "d1_databases": [
+    {
+      "binding": "DB",
+      "database_name": "diri-push",
+      // Replace with the id printed by `wrangler d1 create diri-push`.
+      "database_id": "00000000-0000-0000-0000-000000000000",
+      "migrations_dir": "migrations"
+    }
+  ],
+  "vars": {
+    "APNS_TOPIC": "dev.dirijor.ios"
+  }
+  // Secrets, never in this file: `wrangler secret put APNS_KEY_P8`,
+  // `APNS_KEY_ID`, `APNS_TEAM_ID`.
+}
