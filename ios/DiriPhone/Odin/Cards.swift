@@ -238,13 +238,22 @@ final class QuestionCard: CardView {
         /// The composer's text is the card's: it was empty since the card came. Text that was
         /// there before is the person's, and the card leaves it alone.
         var holds = false
+        /// Typed after a pick, while the card waits to move on: it is for the next question.
+        var carry: String?
 
         /// What the composer shows while it holds the card's text.
-        var box: String { typed[step] ?? "" }
+        var box: String { carry ?? typed[step] ?? "" }
+
+        /// Words typed for questions that were answered with a pick: never sent, so given back.
+        var unsent: String {
+            let kept = typed.keys.sorted().filter { own[$0] == nil }.compactMap { typed[$0] } + [carry ?? ""]
+            return kept.map { $0.trimmingCharacters(in: .whitespacesAndNewlines) }.filter { !$0.isEmpty }.joined(separator: "\n")
+        }
 
         /// The composer changed.
         mutating func edit(_ text: String) {
             guard holds else { holds = text.isEmpty; return }
+            if carry != nil { carry = text; return }
             typed[step] = text
             // Emptied: an answer nobody can see is never sent.
             if text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty { own[step] = nil }
@@ -254,6 +263,11 @@ final class QuestionCard: CardView {
             if let text = typed[step]?.trimmingCharacters(in: .whitespacesAndNewlines), text.isEmpty || text == own[step] { typed[step] = nil }
             step = next
             if holds, typed[step] == nil { typed[step] = own[step] }
+            if let carry {
+                let text = (typed[step] ?? "") + carry
+                typed[step] = text.isEmpty ? nil : text
+                self.carry = nil
+            }
         }
 
         /// The person's words answer the question on screen.
@@ -261,13 +275,26 @@ final class QuestionCard: CardView {
             own[step] = words
             picked[step] = []
             typed[step] = nil
+            carry = nil
             holds = true
         }
 
-        /// A picked option replaces a typed answer, and takes it out of the composer.
+        /// Next on a multiple-choice question: the words in the composer are part of the answer.
+        /// An answer shown again is replaced by them; new words follow the picks.
+        mutating func commit(_ words: String, picks: [String]) {
+            own[step] = own[step] == nil && !picks.isEmpty ? (picks + [words]).joined(separator: ", ") : words
+            picked[step] = []
+            typed[step] = nil
+            carry = nil
+        }
+
+        /// A picked option replaces a typed answer, and takes it out of the composer. A single
+        /// choice moves on: words not sent stay with this question, and what is typed from now on
+        /// is for the next.
         mutating func pick(_ label: String, many: Bool) {
             if own.removeValue(forKey: step) != nil, holds { typed[step] = nil }
             if many { picked[step, default: []].formSymmetricDifference([label]) } else { picked[step] = [label] }
+            if !many, holds, carry == nil { carry = "" }
         }
     }
 
@@ -349,9 +376,13 @@ final class QuestionCard: CardView {
         }
     }
 
-    /// Next on a question answered in words sends what is in the composer, edits included.
+    /// Next and Submit send the words in the composer too, edits included.
     private func forward() {
-        if (progress.picked[step] ?? []).isEmpty, let words { send(words) } else { go(1) }
+        if let words {
+            if step + 1 < ask.questions.count { Haptics.play(.pick) }
+            progress.commit(words, picks: current.options.map(\.label).filter { progress.picked[step]?.contains($0) == true })
+        }
+        go(1)
     }
 
     private func go(_ by: Int) {
@@ -396,7 +427,8 @@ final class QuestionCard: CardView {
     func reopen() {
         isUserInteractionEnabled = true
         alpha = 1
-        if progress.holds, progress.typed[step] == nil { progress.typed[step] = progress.own[step] }
+        if progress.carry?.isEmpty == true { progress.carry = nil }
+        if progress.holds, progress.carry == nil, progress.typed[step] == nil { progress.typed[step] = progress.own[step] }
         refresh()
     }
 

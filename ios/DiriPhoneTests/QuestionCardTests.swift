@@ -112,6 +112,80 @@ final class QuestionCardTests: XCTestCase {
             "Which code gets the dark theme? | Diffs | -",
             "When should it switch? | At sunset | -",
         ]], "unsent words never become an answer")
+        XCTAssertEqual(card.progress.unsent, "Fri", "and are given back")
+    }
+
+    /// Next on a multiple-choice question sends the picks and the words as one answer, the way
+    /// the Mac reads it: `text` wins over `labels`.
+    func testWordsAndPicksGoTogether() async throws {
+        let card = card()
+        try await pick(card, "All of them")
+        try tap(card, "Diffs")
+        card.edit("also e2e")
+        XCTAssertEqual(card.progress.box, "also e2e", "ticking keeps unsent words in the box")
+        try tap(card, "Inline code")
+        XCTAssertEqual(card.progress.box, "also e2e")
+        try tap(card, "question-next")
+        XCTAssertEqual(card.progress.step, 2)
+        try tap(card, "Back")
+        XCTAssertEqual(card.progress.box, "Inline code, Diffs, also e2e", "the whole answer, ready to edit")
+        XCTAssertEqual(card.progress.picked[1], [])
+        try tap(card, "question-next")
+        try await pick(card, "At sunset")
+        XCTAssertEqual(sent.map(flat), [[
+            "Which photos should dim? | All of them | -",
+            "Which code gets the dark theme? |  | Inline code, Diffs, also e2e",
+            "When should it switch? | At sunset | -",
+        ]])
+        XCTAssertEqual(card.progress.unsent, "")
+    }
+
+    /// Typed right after a pick, before the card moves on: it is the next question's, after
+    /// what that question already has.
+    func testTypedAfterAPickIsForTheNext() async throws {
+        let card = card()
+        card.send("Hero only")
+        card.send("Diffs")
+        try tap(card, "Back")
+        try tap(card, "Back")
+        try tap(card, "All of them")
+        XCTAssertEqual(card.progress.box, "", "the replaced answer left the composer")
+        card.edit("!")
+        XCTAssertEqual(card.progress.step, 0)
+        for _ in 0 ..< 50 where card.progress.step == 0 { try await Task.sleep(for: .milliseconds(20)) }
+        XCTAssertEqual(card.progress.step, 1)
+        XCTAssertEqual(card.progress.box, "Diffs!")
+        XCTAssertNil(card.progress.typed[0])
+    }
+
+    /// Words passed over for a pick were not sent: they stay with their question, and are given
+    /// back once the answers go.
+    func testWordsPassedOverForAPickAreKept() async throws {
+        let card = card()
+        card.edit("Hero only, maybe")
+        try tap(card, "Only bright ones")
+        XCTAssertEqual(card.progress.box, "", "not sent: out of the composer")
+        for _ in 0 ..< 50 where card.progress.step == 0 { try await Task.sleep(for: .milliseconds(20)) }
+        try tap(card, "Back")
+        XCTAssertEqual(card.progress.box, "Hero only, maybe", "kept with its question")
+        XCTAssertEqual(card.progress.picked[0], ["Only bright ones"])
+        try await pick(card, "Only bright ones") // the words stay where they were
+        XCTAssertEqual(card.progress.step, 1)
+        card.send("Diffs")
+        card.edit("Tonight")
+        try await pick(card, "With the system")
+        XCTAssertEqual(sent.map(flat).first?.first, "Which photos should dim? | Only bright ones | -")
+        XCTAssertEqual(card.progress.unsent, "Hero only, maybe\nTonight")
+    }
+
+    /// The last pick could not be sent: the words come back to the composer.
+    func testAFailedPickKeepsTheWords() async throws {
+        let card = card(AgentAsk(id: "a", questions: [ask.questions[0]]))
+        card.edit("Hero only")
+        try await pick(card, "All of them")
+        XCTAssertEqual(sent.count, 1)
+        card.reopen()
+        XCTAssertEqual(card.progress.box, "Hero only")
     }
 
     func testEmptyingWithdrawsTheTypedAnswer() async throws {

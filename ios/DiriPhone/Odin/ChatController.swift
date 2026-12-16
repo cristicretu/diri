@@ -310,7 +310,12 @@ final class ChatController: UIViewController, UIScrollViewDelegate {
                     // Text already in the composer is the person's. A Diri 1.0 menu takes only its options.
                     progress.holds = store.draft.isEmpty && !ask.isTerminalMenu
                     let card = QuestionCard(ask, progress: progress, onAnswer: { answers in
-                        self?.attempt { try await $0.answer(ask, answers, sessionID: $1) }
+                        let unsent = self?.asking?.progress.unsent ?? ""
+                        self?.attempt {
+                            try await $0.answer(ask, answers, sessionID: $1)
+                            // Words typed for a question answered with a pick were not sent: they are not lost.
+                            if !unsent.isEmpty { store.draft = store.draft.isEmpty ? unsent : store.draft + "\n" + unsent }
+                        }
                     }, onClose: ask.isTerminalMenu ? nil : {
                         self?.attempt { try await $0.dismiss(ask: ask.id, sessionID: $1) }
                     })
