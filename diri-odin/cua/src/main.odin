@@ -159,6 +159,8 @@ main :: proc() {
 	// Each chat runs its own `diri-cua mcp`; Diri passes the agent's icon colour so the cursor
 	// matches the sidebar (Claude coral, Gemini blue). Monochrome brands get the neutral colour.
 	sm.tint = parse_tint_hex(os.get_env(TINT_ENV, context.temp_allocator))
+	// Default motor profile for this process; a per-call `motor` on cua_act overrides it.
+	cua_hal_set_motor(i32(parse_motor_mode(os.get_env(MOTOR_ENV, context.temp_allocator))))
 
 	ctx := Mcp_Context{reg = &reg, sm = &sm, skills = &skills, rec = &rec}
 	defer delete(ctx.last_surface)

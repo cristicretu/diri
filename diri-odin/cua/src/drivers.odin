@@ -177,6 +177,8 @@ foreign cua_shims {
 	cua_hal_post_swipe_ex          :: proc(pid: i32, window_id: u32, x0, y0, x1, y1: f32, duration_ms: u16, inertia: bool) -> bool ---
 	cua_hal_post_drag              :: proc(pid: i32, window_id: u32, x0, y0, x1, y1: f32, duration_ms: u16) -> bool ---
 	cua_hal_post_drag_ex           :: proc(pid: i32, window_id: u32, x0, y0, x1, y1: f32, duration_ms: u16, mods: u32) -> bool ---
+	cua_hal_set_motor              :: proc(mode: i32) ---
+	cua_hal_get_motor              :: proc() -> i32 ---
 
 	cua_hal_cursor_overlay             :: proc(ev: ^Cua_Cursor_Overlay_Event) ---
 	cua_hal_overlay_confirm_pill       :: proc(agent_slot: u32, window_id: u32, norm_x, norm_y, target_x, target_y, target_w, target_h: f32, rgba: u32, action_label: cstring, timeout_ms: i32) -> i32 ---

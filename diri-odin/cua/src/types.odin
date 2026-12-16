@@ -557,6 +557,25 @@ AGENT_PALETTE :: [10]u32{
 TINT_ENV :: "DIRI_CUA_TINT"
 CURSOR_NEUTRAL_RGBA :: 0x059669FF
 
+// Motor profile: how the agent's synthetic input is delivered to the OS.
+//   .Max:       teleporting clicks + instant keystrokes (benchmark speed).
+//   .Biometric: human minimum-jerk curved trajectories with natural overshoot,
+//               log-normal digraph-aware typing cadence, and organic dwell
+//               variance on taps and scrolls. Perception stays at ANE speed;
+//               only the outgoing motor signal is slowed to human time.
+Motor_Mode :: enum u8 {
+	Max = 0,
+	Biometric = 1,
+}
+
+MOTOR_ENV :: "DIRI_CUA_MOTOR"
+
+parse_motor_mode :: proc(s: string) -> Motor_Mode {
+	low := strings.to_lower(strings.trim_space(s), context.temp_allocator)
+	if low == "biometric" || low == "human" || low == "organic" do return .Biometric
+	return .Max
+}
+
 parse_tint_hex :: proc(s: string) -> u32 {
 	h := s
 	if len(h) > 0 && h[0] == '#' do h = h[1:]

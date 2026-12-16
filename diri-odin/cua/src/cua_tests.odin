@@ -10,6 +10,28 @@ import "core:testing"
 // ═════════════════════════════════════════════════════════════════════════════
 
 @(test)
+test_parse_motor_mode :: proc(t: ^testing.T) {
+	testing.expect_value(t, parse_motor_mode("biometric"), Motor_Mode.Biometric)
+	testing.expect_value(t, parse_motor_mode(" HUMAN "), Motor_Mode.Biometric)
+	testing.expect_value(t, parse_motor_mode("organic"), Motor_Mode.Biometric)
+	testing.expect_value(t, parse_motor_mode("max"), Motor_Mode.Max)
+	testing.expect_value(t, parse_motor_mode(""), Motor_Mode.Max)
+	testing.expect_value(t, parse_motor_mode("nonsense"), Motor_Mode.Max)
+}
+
+@(test)
+test_motor_mode_native_roundtrip :: proc(t: ^testing.T) {
+	when ODIN_OS == .Darwin {
+		prev := cua_hal_get_motor()
+		defer cua_hal_set_motor(prev)
+		cua_hal_set_motor(i32(Motor_Mode.Biometric))
+		testing.expect_value(t, cua_hal_get_motor(), i32(Motor_Mode.Biometric))
+		cua_hal_set_motor(i32(Motor_Mode.Max))
+		testing.expect_value(t, cua_hal_get_motor(), i32(Motor_Mode.Max))
+	}
+}
+
+@(test)
 test_tree_compaction_and_incremental_diff :: proc(t: ^testing.T) {
 	reg: Surface_Registry
 	sm: Session_Manager
