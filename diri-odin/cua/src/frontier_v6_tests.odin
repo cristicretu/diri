@@ -66,6 +66,26 @@ test_v6_ocr_confusable_matching :: proc(t: ^testing.T) {
 	alts := [?]string{"lee_uhhh13"}
 	testing.expect(t, mirror_ui_nodes_match_any(nodes[:], alts[:], true), "wait(text) confusable match must hit")
 	testing.expect(t, !mirror_ui_nodes_match_any(nodes[:], alts[:], false), "strict non-confusable match must not hit")
+
+	// Live TikTok regression: ellipsis-stripped "Mensaje..." / "Mensaje…" MUST NOT match profile button "Mensajes",
+	// and "Message..." MUST NOT match "Messages", while still matching "Mensaje…" / "Mensaje..." and "@lee_uhhhl3".
+	profile_nodes := [?]Ui_Node{
+		{ref = 10, role = .Button, flags = {.Enabled, .Ocr_Derived}, bounds = {0.5, 0.30, 0.3, 0.04}, label = "Mensajes"},
+		{ref = 11, role = .Button, flags = {.Enabled, .Ocr_Derived}, bounds = {0.5, 0.36, 0.3, 0.04}, label = "Messages"},
+		{ref = 12, role = .Button, flags = {.Enabled, .Ocr_Derived}, bounds = {0.1, 0.42, 0.5, 0.03}, label = "119.7 mil seguidores"},
+	}
+	dm_wait_alts := [?]string{"Mensaje…", "Mensaje...", "Message...", "Composer"}
+	testing.expect(t, !mirror_ui_nodes_match_any(profile_nodes[:], dm_wait_alts[:], true), "Mensaje.../Mensaje… must not false-match Mensajes on profile screen")
+	seguir_alts := [?]string{"Seguir", "Follow"}
+	testing.expect(t, !mirror_ui_nodes_match_any(profile_nodes[:], seguir_alts[:], true), "Seguir must not false-match seguidores")
+
+	chat_nodes := [?]Ui_Node{
+		{ref = 20, role = .Button, flags = {.Enabled, .Ocr_Derived}, bounds = {0.1, 0.88, 0.5, 0.04}, label = "Mensaje…"},
+		{ref = 21, role = .Button, flags = {.Enabled, .Ocr_Derived}, bounds = {0.1, 0.14, 0.4, 0.03}, label = "@lee_uhhhl3"},
+	}
+	msg_dots := [?]string{"Mensaje..."}
+	testing.expect(t, mirror_ui_nodes_match_any(chat_nodes[:], msg_dots[:], true), "Mensaje... must still confusable-match Mensaje…")
+	testing.expect(t, mirror_ui_nodes_match_any(chat_nodes[:], alts[:], true), "lee_uhhh13 must confusable-match @lee_uhhhl3")
 }
 
 @(test)

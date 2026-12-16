@@ -210,6 +210,37 @@ ocr_fold_confusables :: proc(raw: string, allocator := context.temp_allocator) -
 	return strings.to_string(sb)
 }
 
+// Boundary-aware Vision OCR confusable matching. Prevents punctuation/ellipsis-stripped
+// needles (e.g. "Mensaje..." -> "mensaje") from false-matching distinct words ("Mensajes")
+// while preserving full-token/handle matching ("lee_uhhh13" == "lee_uhhhl3", "@lee_uhhhl3").
+ocr_confusable_matches :: proc(label, needle: string) -> (matched: bool, exact: bool) {
+	fw := ocr_fold_confusables(needle, context.temp_allocator)
+	if len(fw) < 3 do return false, false
+	fl := ocr_fold_confusables(label, context.temp_allocator)
+	if len(fl) < 3 do return false, false
+
+	if fl == fw do return true, true
+	if len(fl) == len(fw) + 1 && fl[0] == '@' && fl[1:] == fw do return true, true
+
+	trimmed_n := strings.trim_space(needle)
+	needle_has_ellipsis := strings.has_suffix(trimmed_n, "...") || strings.has_suffix(trimmed_n, "…")
+	for tok in strings.fields(label, context.temp_allocator) {
+		ft := ocr_fold_confusables(tok, context.temp_allocator)
+		if ft == fw || (len(ft) == len(fw) + 1 && ft[0] == '@' && ft[1:] == fw) {
+			return true, false
+		}
+	}
+	if !needle_has_ellipsis && strings.index_byte(trimmed_n, ' ') >= 0 {
+		if idx := strings.index(fl, fw); idx >= 0 {
+			before_ok := idx == 0 || !(fl[idx - 1] >= 'a' && fl[idx - 1] <= 'z')
+			after_i := idx + len(fw)
+			after_ok := after_i >= len(fl) || !(fl[after_i] >= 'a' && fl[after_i] <= 'z')
+			if before_ok && after_ok do return true, false
+		}
+	}
+	return false, false
+}
+
 @(private = "file")
 snapshot_find_semantic_single :: proc(snap: ^Ui_Snapshot, role_str, name_str: string, nth := 0) -> (^Ui_Node, bool) {
 	if snap == nil do return nil, false
@@ -233,22 +264,19 @@ snapshot_find_semantic_single :: proc(snap: ^Ui_Snapshot, role_str, name_str: st
 		}
 	}
 	// Pass 2.5: Vision OCR confusable-glyph match ONLY on `.Ocr_Derived` nodes
-	// (folds 1/l/I/|, 0/O, rn->m, and strips stray punctuation/spaces around tokens).
+	// (folds 1/l/I/|, 0/O, rn->m, with word/token boundaries so "Mensaje..." never matches "Mensajes").
 	if len(want_name) >= 3 {
-		folded_want := ocr_fold_confusables(name_str, context.temp_allocator)
-		if len(folded_want) >= 3 {
-			for exact in ([2]bool{true, false}) {
-				seen := 0
-				for &n in snap.nodes {
-					if !(.Ocr_Derived in n.flags) do continue
-					if has_role && n.role != want_role do continue
-					fl := ocr_fold_confusables(n.label, context.temp_allocator)
-					fv := ocr_fold_confusables(n.value, context.temp_allocator)
-					matched := exact ? (fl == folded_want || fv == folded_want) : (strings.contains(fl, folded_want) || strings.contains(fv, folded_want))
-					if !matched do continue
-					if seen == nth do return &n, true
-					seen += 1
-				}
+		for want_exact in ([2]bool{true, false}) {
+			seen := 0
+			for &n in snap.nodes {
+				if !(.Ocr_Derived in n.flags) do continue
+				if has_role && n.role != want_role do continue
+				lm, le := ocr_confusable_matches(n.label, name_str)
+				vm, ve := ocr_confusable_matches(n.value, name_str)
+				matched := want_exact ? ((lm && le) || (vm && ve)) : (lm || vm)
+				if !matched do continue
+				if seen == nth do return &n, true
+				seen += 1
 			}
 		}
 	}
