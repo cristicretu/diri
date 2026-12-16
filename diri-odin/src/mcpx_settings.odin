@@ -249,11 +249,11 @@ mcpx_client_apply :: proc(c: ^Daemon_Client, obj: json.Object) -> bool {
 				mcpx_client_send_id(c, "mcpx_check", n.id) // anything else: connect once, to count its tools
 			}
 		}
-		mcpx_palette_on_state(&g_app)
+		mcpx_palette_on_state(&g_app, false)
 		return true
 	case "mcpx_imports":
 		mcpx_ui_parse_imports(u, obj)
-		mcpx_palette_on_state(&g_app)
+		mcpx_palette_on_state(&g_app, true)
 		return true
 	case "mcpx_open":
 		if url := json_obj_str(obj, "url", ""); strings.has_prefix(url, "https://") || strings.has_prefix(url, "http://") {
@@ -321,9 +321,9 @@ mcpx_ui_parse_imports :: proc(u: ^Mcpx_Ui, obj: json.Object) {
 
 // A service that signs in in the browser and has no login yet.
 mcpx_ui_offers_sign_in :: proc(s: ^Mcpx_Ui_Server) -> bool {
-	if s.auth == "headers" || s.signed_in do return false
-	if s.status == "sign_in" && len(s.url) > 0 do return true
-	return s.auth == "oauth" && len(s.preset) > 0
+	if s.auth == "headers" || s.signed_in || len(s.url) == 0 do return false
+	if s.status == "sign_in" do return true
+	return s.auth == "oauth" && s.status != "ready"
 }
 
 mcpx_ui_pending_signins :: proc(u: ^Mcpx_Ui) -> int {

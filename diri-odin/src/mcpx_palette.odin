@@ -79,7 +79,7 @@ mcpx_palette_open :: proc(app: ^App_State, query := "", auto_connect := false) {
 		mcpx_client_get(&app.client, mcpx_active_cwd(app))
 	}
 	if auto_connect && len(q) > 0 && g_mcpx_ui.have {
-		mcpx_palette_try_auto_connect(app)
+		mcpx_palette_try_auto_connect(app, false)
 	}
 	diri_os_request_render()
 }
@@ -114,27 +114,29 @@ mcpx_intercept_submit :: proc(app: ^App_State, prompt_in: string) -> bool {
 }
 
 // When `/mcp connect slack` opened the palette before the daemon answered `mcpx_get`, fire as soon
-// as the list arrives.
-mcpx_palette_on_state :: proc(app: ^App_State) {
+// as the list arrives. `have_imports` is true once the matching `mcpx_imports` event arrived.
+mcpx_palette_on_state :: proc(app: ^App_State, have_imports := false) {
 	if g_mcpx_pal.open && g_mcpx_pal.auto_signin_n > 0 {
-		mcpx_palette_try_auto_connect(app)
+		mcpx_palette_try_auto_connect(app, have_imports)
 	}
 }
 
 @(private = "file")
-mcpx_palette_try_auto_connect :: proc(app: ^App_State) {
+mcpx_palette_try_auto_connect :: proc(app: ^App_State, have_imports: bool) {
 	p := &g_mcpx_pal
 	if app == nil || p.auto_signin_n == 0 do return
 	want := strings.clone(string(p.auto_signin[:p.auto_signin_n]), context.temp_allocator)
-	p.auto_signin_n = 0
 	if strings.equal_fold(want, "all") {
+		p.auto_signin_n = 0
 		field_clear(&p.field)
-		mcpx_client_connect_all(&app.client, len(g_mcpx_ui.imports) > 0, mcpx_active_cwd(app))
+		// Always pass import=true so `/mcp connect all` works even before `mcpx_imports` arrives.
+		mcpx_client_connect_all(&app.client, true, mcpx_active_cwd(app))
 		return
 	}
 	// 1. Existing server matching `want` that needs sign-in or is off/failed
 	for &s in g_mcpx_ui.servers {
 		if !strings.equal_fold(s.name, want) && !strings.equal_fold(s.preset, want) && !contains_ci(s.name, want) do continue
+		p.auto_signin_n = 0
 		if !s.enabled {
 			s.enabled = true
 			_ = daemon_client_write_line(&app.client, fmt.tprintf(`{{"op":"mcpx_upsert","server":{{"id":"%s","enabled":true}}}}`, s.id))
@@ -146,12 +148,15 @@ mcpx_palette_try_auto_connect :: proc(app: ^App_State) {
 		}
 		return
 	}
-	// 2. Discovered import matching `want`
+	// 2. Discovered import matching `want` (wait for `mcpx_imports` before falling through to presets)
 	for &m in g_mcpx_ui.imports {
 		if !strings.equal_fold(m.name, want) && !contains_ci(m.name, want) do continue
+		p.auto_signin_n = 0
 		mcpx_client_import_one(&app.client, m.name, m.from, mcpx_active_cwd(app))
 		return
 	}
+	if !have_imports do return
+	p.auto_signin_n = 0
 	// 3. Preset matching `want`
 	for pr in MCPX_PRESETS {
 		if !strings.equal_fold(pr.key, want) && !strings.equal_fold(pr.name, want) do continue

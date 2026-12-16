@@ -1108,6 +1108,7 @@ test_mcpx_slash_and_palette :: proc(t: ^testing.T) {
 
 	// Palette row building: pasted URL shows Add row; status_words surfaces sign-in errors.
 	u: Mcpx_Ui
+	defer delete(u.servers)
 	defer virtual.arena_destroy(&u.arena)
 	defer virtual.arena_destroy(&u.imp_arena)
 	field_clear(&g_mcpx_pal.field)
@@ -1118,6 +1119,30 @@ test_mcpx_slash_and_palette :: proc(t: ^testing.T) {
 	srv := Mcpx_Ui_Server{enabled = true, auth = "oauth", preset = "slack", status = "sign_in", url = "https://mcp.slack.com/mcp", error = "Finish sign-in in your browser"}
 	words, bad := mcpx_ui_status_words(.EN, &srv, 1_800_000_000)
 	testing.expect(t, bad && words == "Finish sign-in in your browser", words)
+
+	// Non-preset idle OAuth servers (e.g. imported Mobbin) still offer Sign in and count for "Sign in to all".
+	mob := Mcpx_Ui_Server{enabled = true, auth = "oauth", status = "idle", url = "https://api.mobbin.com/mcp"}
+	open_srv := Mcpx_Ui_Server{enabled = true, auth = "none", status = "ready", url = "https://developers.openai.com/mcp"}
+	testing.expect(t, mcpx_ui_offers_sign_in(&mob))
+	testing.expect(t, !mcpx_ui_offers_sign_in(&open_srv))
+	append(&u.servers, srv, mob, open_srv)
+	testing.expect_value(t, mcpx_ui_pending_signins(&u), 2)
+
+	// `/mcp connect mobbin` waits for `mcpx_imports` instead of dropping auto_signin on `mcpx`.
+	saved_ui := g_mcpx_ui
+	defer g_mcpx_ui = saved_ui
+	g_mcpx_ui = {}
+	testing.expect(t, mcpx_intercept_submit(app, "/mcp connect mobbin"))
+	mcpx_palette_on_state(app, false)
+	testing.expect(t, g_mcpx_pal.auto_signin_n > 0, "should wait for mcpx_imports before giving up on import match")
+	mcpx_palette_on_state(app, true)
+	testing.expect_value(t, g_mcpx_pal.auto_signin_n, 0)
+
+	// `/mcp connect all` fires immediately without waiting on stale imports.
+	testing.expect(t, mcpx_intercept_submit(app, "/mcp connect all"))
+	mcpx_palette_on_state(app, false)
+	testing.expect_value(t, g_mcpx_pal.auto_signin_n, 0)
+	testing.expect_value(t, field_str(&g_mcpx_pal.field), "")
 	mcpx_palette_close(app)
 }
 
