@@ -157,6 +157,7 @@ Queued_Message :: struct {
 	extra_args:  string,
 	jid:         string, // journal id of the prompt (thread_journal.odin)
 	by:          string, // session that queued it; "" = the person (term_family.odin)
+	steer:       bool, // Next: the person pressed Steer and it could not go yet (followup_queue.odin)
 }
 
 queued_message_destroy :: proc(q: ^Queued_Message) {
@@ -296,6 +297,7 @@ Store_Thread :: struct {
 	background:              bool, // ... it is not, but subagents or commands it started are
 	live_ok:                 bool, // a message goes into the running process
 	steer_ok:                bool, // a steer would not have to wait
+	queue_held:              bool, // queued messages wait for the person (followup_queue.odin)
 	live_from:               int,  // first message of the running process, -1 = none
 	turn_by:                 string, // session that started the latest turn; "" = the person, a schedule or an event (term_family.odin)
 	task_by:                 string, // who gave its agent the work it is on: "" = the person, or its parent session (group_chat.odin)
@@ -682,7 +684,7 @@ store_state_write_json :: proc(sb: ^strings.Builder, s: ^Store_State, include_ru
 		strings.write_string(sb, ",\"running\":")
 		strings.write_string(sb, (include_running && t.running) ? "true" : "false")
 		if include_running && thread_working(&t) {
-			fmt.sbprintf(sb, ",\"background\":%v,\"live_ok\":%v,\"steer_ok\":%v,\"live_from\":%d", t.background, t.live_ok, t.steer_ok, t.live_from)
+			fmt.sbprintf(sb, ",\"background\":%v,\"live_ok\":%v,\"steer_ok\":%v,\"live_from\":%d,\"queue_held\":%v", t.background, t.live_ok, t.steer_ok, t.live_from, t.queue_held)
 		}
 		strings.write_string(sb, ",\"pinned\":")
 		strings.write_string(sb, t.pinned ? "true" : "false")
@@ -790,6 +792,7 @@ store_state_write_json :: proc(sb: ^strings.Builder, s: ^Store_State, include_ru
 					strings.write_string(sb, ",\"by\":")
 					json_write_str(sb, q.by)
 				}
+				if q.steer do strings.write_string(sb, ",\"steer\":true")
 				strings.write_byte(sb, '}')
 			}
 			strings.write_byte(sb, ']')
@@ -1026,6 +1029,7 @@ store_state_parse_obj :: proc(root: json.Object, out: ^Store_State) -> bool {
 						background    = json_obj_bool(tobj, "background", false),
 						live_ok       = json_obj_bool(tobj, "live_ok", false),
 						steer_ok      = json_obj_bool(tobj, "steer_ok", true),
+						queue_held    = json_obj_bool(tobj, "queue_held", false),
 						live_from     = json_obj_int(tobj, "live_from", -1),
 						pinned        = json_obj_bool(tobj, "pinned", false),
 						archived      = json_obj_bool(tobj, "archived", false),
@@ -1079,6 +1083,7 @@ store_state_parse_obj :: proc(root: json.Object, out: ^Store_State) -> bool {
 										queued_at  = json_obj_i64(qobj, "queued_at", 0),
 										jid       = strings.clone(json_obj_str(qobj, "jid", "")),
 										by        = strings.clone(json_obj_str(qobj, "by", "")),
+										steer     = json_obj_bool(qobj, "steer", false),
 									}
 									qm.effort, _ = effort_parse(json_obj_str(qobj, "effort", ""))
 									if av, aok := qobj["attachments"]; aok {

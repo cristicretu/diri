@@ -2453,6 +2453,8 @@ edit_queued_message_in_composer :: proc(app: ^App_State, thread_id: string, qidx
 	qid := strings.clone(q.id, context.temp_allocator)
 	prompt_copy := strings.clone(prompt_strip_side(q.prompt), context.temp_allocator) // side_panes.odin: sent again if still current
 
+	_ = prompt_stash_save(app) // a draft in the box is kept, not overwritten (prompt_stash.odin)
+	queue_edit_begin(thread_id, th.queued[:], qidx) // followup_queue.odin
 	// Load queued prompt + attachments back into composer cleanly!
 	composer_load_prompt(app, prompt_copy, q.attachments[:]) // "[Image N]" back in place (inline_images.odin)
 	composer_quotes_absorb(app) // leading blockquotes back to quote cards (composer_quotes.odin)
@@ -2547,7 +2549,7 @@ submit_prompt :: proc(app: ^App_State, prompt_in_raw: string, open_in_split: boo
 			tgt := mentions[0]
 			daemon_client_tag_agent(&app.client, tid, gidx, tgt.id, "user", prompt, cwd, app.composer_attachments[:], group_mention_ids(mentions[:]))
 		} else {
-			daemon_client_send_prompt(&app.client, tid, gidx, mid, prompt, cwd, app.composer_attachments[:], followup_override, effort_for_spec(model_spec_by_id(mid)), len(tid) == 0 ? remote_chat_target_new(app) : {})
+			daemon_client_send_prompt(&app.client, tid, gidx, mid, prompt, cwd, app.composer_attachments[:], followup_override, effort_for_spec(model_spec_by_id(mid)), len(tid) == 0 ? remote_chat_target_new(app) : {}, queue_before = queue_edit_take(tid))
 			// A follow-up that lands as a bubble (not queued behind a running turn) moves there too (home_send.odin).
 			if len(tid) > 0 && live_now != nil && !live_now.running && !open_in_split && split_active_index(app) < 0 && len(user_bubble_body(prompt)) == len(prompt) {
 				home_send_follow_start(tid, prompt, len(live_now.messages))
@@ -4529,6 +4531,7 @@ app_frame :: proc "c" (
 	code_copy_r: Rect
 	ask_hit: Ask_Questions_Hit
 	chat_above_pad: f32 = 0.0
+	queue_tray_sync(&g_app, is_home ? nil : active_live, comp_r.y - sheet.y - hdr_h) // followup_queue.odin
 	if !is_home && active_live != nil {
 		qt_h := composer_queue_tray_height(len(active_live.queued))
 		ap_h := composer_approval_card_height(g_app.client.state.pending_approvals[:], active_live.id, g_app.events_view.editing_appr_n > 0, comp_r.w, g_app.size_tier == .Compact)
@@ -5118,6 +5121,7 @@ app_frame :: proc "c" (
 				continue
 			}
 			if g_app.beh.overlay_count == 0 && words_tables_wheel(ev, &g_app.words_sel, g_app.words_wi.scroll_off) do continue // words_table_scroll.odin: sideways over a wide table or code block
+			if g_app.beh.overlay_count == 0 && queue_tray_wheel(&g_app, ev.x, ev.y, ev.dy) do continue // followup_queue.odin
 			if g_app.beh.overlay_count == 0 && sub_dock_scroll(ev.x, ev.y, ev.dy) do continue // subagent_dock.odin
 			if g_app.beh.overlay_count == 0 && tool_drawer_wheel(ev.x, ev.y, ev.dy) do continue // tool_inspector.odin: scroll inside expanded tool drawer
 			if g_app.beh.overlay_count == 0 {
@@ -5717,7 +5721,7 @@ app_frame :: proc "c" (
 				}
 				if ev.key == .Enter {
 					has_draft := g_app.composer_field.len > 0 || len(g_app.composer_attachments) > 0 || g_paste_chips.n > 0
-					// ⌘⇧Enter, or ⌘Enter with nothing typed: steer the oldest queued message now, leaving any draft alone.
+					// ⌘⇧Enter, or ⌘Enter with nothing typed: steer the first queued message not steered yet, leaving any draft alone.
 					if (ev.mods & MOD_CMD) != 0 && ((ev.mods & MOD_SHIFT) != 0 || !has_draft) {
 						if active_live != nil && len(active_live.queued) > 0 && g_app.client.connected {
 							daemon_client_steer_queued(&g_app.client, active_live.id, "")
@@ -6336,7 +6340,9 @@ app_frame :: proc "c" (
 			} else if !active_no_composer && g_app.events_view.approval_hit.card_r.w > 0 && rect_contains(g_app.events_view.approval_hit.card_r, ev.x, ev.y) {
 				_ = events_approval_handle_click(&g_app.events_view, &g_app.client, ev.x, ev.y)
 			} else if !active_no_composer && g_app.composer_followup_hit.tray_r.w > 0 && rect_contains(g_app.composer_followup_hit.tray_r, ev.x, ev.y) {
-				if active_live != nil {
+				if rect_contains(g_app.composer_followup_hit.more_r, ev.x, ev.y) {
+					queue_tray_toggle()
+				} else if active_live != nil {
 					for ri in 0 ..< g_app.composer_followup_hit.row_count {
 						rh := g_app.composer_followup_hit.rows[ri]
 						if rh.queue_idx < 0 || rh.queue_idx >= len(active_live.queued) do continue

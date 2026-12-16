@@ -259,7 +259,7 @@ tips_composer :: proc(app: ^App_State, attach_r, mode_r, send_r: Rect, comp: Com
 	fh := &app.composer_followup_hit
 	for i in 0 ..< fh.row_count {
 		row := fh.rows[i]
-		tip(row.steer_r, tr(loc, comp.busy ? .Tip_Steer : .Tip_Send), "", i)
+		tip(row.steer_r, tr(loc, row.steer_tip), "", i)
 		tip(row.edit_r, tr(loc, .Tip_Edit), "", i)
 		tip(row.remove_r, tr(loc, .Tip_Remove), "", i)
 	}

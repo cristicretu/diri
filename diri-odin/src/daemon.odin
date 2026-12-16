@@ -88,6 +88,7 @@ Daemon :: struct {
 	title_jobs:     [dynamic]Daemon_Title_Job,
 	prewarm:        Daemon_Prewarm, // standby local Claude process while user types a new chat (daemon_prewarm.odin)
 	rest:           Daemon_Rest, // quits when the app is closed and nothing is left to do (daemon_rest.odin)
+	queue_pump_ms:  i64, // followup_queue.odin
 	reap_pids:      [dynamic]i32,                  // Superseded steer PIDs reaped asynchronously without blocking
 	closed_undo:    [dynamic]Closed_Thread_Entry, // Undo stack for closed sessions (⌘Z / ⌘⇧T!)
 	closed_redo:    [dynamic]string,              // Redo stack of restored thread IDs (⌘⇧Z!)
@@ -492,7 +493,10 @@ daemon_stop_thread :: proc(d: ^Daemon, thread_id: string) {
 	}
 	group_stop_children(d, thread_id) // tagged agents replying in this conversation (group_chat.odin)
 	// Replies still coming for its agent wait for the person's next message (group_chat.odin).
-	if ti := store_find_thread(&d.state, thread_id); ti >= 0 do d.state.threads[ti].relay_held = true
+	if ti := store_find_thread(&d.state, thread_id); ti >= 0 {
+		d.state.threads[ti].relay_held = true
+		daemon_queue_on_stop(&d.state.threads[ti]) // followup_queue.odin
+	}
 }
 
 // Immediately supersedes a running job for live Steering:
@@ -533,89 +537,6 @@ daemon_supersede_active_job :: proc(d: ^Daemon, thread_id: string) -> bool {
 	daemon_job_destroy(job)
 	ordered_remove(&d.jobs, ji)
 	return true
-}
-
-daemon_enqueue_message :: proc(
-	d: ^Daemon,
-	tidx: int,
-	spec: Model_Spec,
-	prompt: string,
-	req_cwd: string,
-	attachments: []string,
-	by: string = "",
-) -> string {
-	if tidx < 0 || tidx >= len(d.state.threads) do return ""
-	th := &d.state.threads[tidx]
-	d.next_seq += 1
-	qid := fmt.aprintf("q-%d-%d", diri_now_unix(), d.next_seq)
-	qm := Queued_Message{
-		id         = qid,
-		prompt     = strings.clone(prompt),
-		model_id   = strings.clone(spec.id),
-		cwd        = strings.clone(req_cwd),
-		queued_at  = diri_now_unix(),
-		effort     = spec.effort,
-		extra_args = strings.clone(th.extra_args),
-		by         = strings.clone(by),
-	}
-	for att in attachments {
-		if len(att) > 0 do append(&qm.attachments, strings.clone(att))
-	}
-	append(&th.queued, qm)
-	journal_daemon_queued(d, th, &th.queued[len(th.queued) - 1]) // thread_journal.odin
-	th.updated_at = diri_now_unix()
-	daemon_save_state(d)
-	daemon_broadcast_state(d)
-	return th.queued[len(th.queued) - 1].id
-}
-
-daemon_remove_queued_at :: proc(d: ^Daemon, tidx: int, qidx: int) -> bool {
-	if tidx < 0 || tidx >= len(d.state.threads) do return false
-	th := &d.state.threads[tidx]
-	if qidx < 0 || qidx >= len(th.queued) do return false
-	queued_message_destroy(&th.queued[qidx])
-	ordered_remove(&th.queued, qidx)
-	th.updated_at = diri_now_unix()
-	daemon_save_state(d)
-	daemon_broadcast_state(d)
-	return true
-}
-
-// Sends one queued message. False = it stays in the tray: the agent is in a turn, or ending that turn
-// would end its subagents (send_choose, live_turns.odin).
-daemon_pop_and_launch_queued :: proc(d: ^Daemon, tidx: int, qidx: int, is_steer: bool) -> bool {
-	if tidx < 0 || tidx >= len(d.state.threads) do return false
-	th := &d.state.threads[tidx]
-	if qidx < 0 || qidx >= len(th.queued) do return false
-
-	spec := model_spec_by_id(len(th.queued[qidx].model_id) > 0 ? th.queued[qidx].model_id : (len(th.model_id) > 0 ? th.model_id : DEFAULT_MODEL_ID))
-	spec.effort = effort_clamp(spec, th.queued[qidx].effort)
-	if len(th.queued[qidx].extra_args) > 0 && th.extra_args != th.queued[qidx].extra_args {
-		delete(th.extra_args)
-		th.extra_args = strings.clone(th.queued[qidx].extra_args)
-	}
-	cwd_tmp := strings.clone(len(th.queued[qidx].cwd) > 0 ? th.queued[qidx].cwd : th.cwd, context.temp_allocator)
-	if live_choose(d, th, spec, cwd_tmp, is_steer) == .Queue do return false
-
-	q := th.queued[qidx]
-	ordered_remove(&th.queued, qidx)
-	defer queued_message_destroy(&q)
-
-	prompt_tmp := strings.clone(q.prompt, context.temp_allocator)
-	atts_tmp := make([]string, len(q.attachments), context.temp_allocator)
-	for a, i in q.attachments {
-		atts_tmp[i] = strings.clone(a, context.temp_allocator)
-	}
-	delete(d.journal.pending_jid)
-	d.journal.pending_jid = strings.clone(q.jid) // same journal id as when it was queued
-	_ = daemon_submit(d, tidx, spec, prompt_tmp, cwd_tmp, atts_tmp, is_steer, by = strings.clone(q.by, context.temp_allocator))
-	return true
-}
-
-daemon_maybe_drain_next_queued :: proc(d: ^Daemon, thread_id: string) -> bool {
-	tidx := store_find_thread(&d.state, thread_id)
-	if tidx < 0 || len(d.state.threads[tidx].queued) == 0 do return false
-	return daemon_pop_and_launch_queued(d, tidx, 0, false)
 }
 
 // UTF-8 safe byte truncation for compact context excerpts
@@ -1123,7 +1044,7 @@ daemon_handle_send :: proc(d: ^Daemon, obj: json.Object) {
 		daemon_broadcast_state(d)
 		return
 	}
-	_ = daemon_submit(d, tidx, spec, prompt, req_cwd, atts, send_wants_steer(d, req_mode), is_new_thread, by)
+	_ = daemon_submit(d, tidx, spec, prompt, req_cwd, atts, send_wants_steer(d, req_mode), is_new_thread, by, before = json_obj_str(obj, "queue_before", ""))
 }
 
 // `child` (a chat or a terminal) was opened by `parent`.
@@ -1187,26 +1108,9 @@ daemon_handle_client_line :: proc(d: ^Daemon, client_fd: i32, line: string) {
 	case "set_code_mode": // code_mode.odin
 		code_mode_daemon_handle_op(d, obj)
 
-	case "steer_queued":
-		tid := json_obj_str(obj, "thread_id", "")
-		qid := strings.trim_space(json_obj_str(obj, "queue_id", ""))
-		if tidx := store_find_thread(&d.state, tid); tidx >= 0 {
-			th := &d.state.threads[tidx]
-			if len(th.queued) > 0 {
-				qidx := 0 // Empty queue_id promotes oldest queued message
-				if len(qid) > 0 {
-					qidx = -1
-					for &q, i in th.queued {
-						if q.id == qid {
-							qidx = i
-							break
-						}
-					}
-				}
-				if qidx >= 0 {
-					_ = daemon_pop_and_launch_queued(d, tidx, qidx, true)
-				}
-			}
+	case "steer_queued": // followup_queue.odin
+		if tidx := store_find_thread(&d.state, json_obj_str(obj, "thread_id", "")); tidx >= 0 {
+			daemon_queue_steer(d, tidx, strings.trim_space(json_obj_str(obj, "queue_id", "")))
 		}
 
 	case "remove_queued":
@@ -2809,6 +2713,7 @@ daemon_poll_jobs :: proc(d: ^Daemon) {
 			ji += 1
 		}
 	}
+	daemon_queue_pump(d) // followup_queue.odin
 	daemon_relay_pump(d) // group_chat.odin: after drains, so the person's queued messages go first
 	remote_turns_sync(d) // remote_chat_adopt.odin
 	journal_daemon_tick(d) // thread_journal.odin
