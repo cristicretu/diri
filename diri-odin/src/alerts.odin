@@ -615,7 +615,7 @@ alerts_tick :: proc(app: ^App_State) {
 			}, kind)
 			if d.post do tr.slots[i].unread = true
 			alert_deliver(tr, br, app.locale, kind, d, now, ids[i], agent_title(a, app.locale))
-			push_note(app, kind, ids[i], agent_title(a, app.locale), now, app_active) // phone_push.odin
+			push_note(app, kind, ids[i], push_session_label(&app.client.state, a), now, app_active) // phone_push.odin
 			if d.sound {
 				if kind == .Finished do finished_sounds += 1
 				if notify_sound_priority(kind) > notify_sound_priority(best) {

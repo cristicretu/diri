@@ -232,7 +232,11 @@ push_commit_locked :: proc(next: ^[dynamic]Push_Target) -> bool {
 // Paired phones register again when they next connect.
 push_forget_all :: proc() {
 	sync.mutex_guard(&g_push.mu)
-	_ = os.remove(push_file())
+	path := push_file()
+	if os.remove(path) != nil && os.exists(path) { // can't unlink: leave an empty list in its place
+		empty := `{"v":1,"targets":[]}`
+		_ = diri_atomic_write_file(strings.clone_to_cstring(path, context.temp_allocator), raw_data(empty), i32(len(empty)))
+	}
 	push_targets_clear(&g_push.targets)
 	g_push.loaded = false
 	push_load_locked()
@@ -260,8 +264,20 @@ push_reset :: proc() {
 
 // ── Gateway ──────────────────────────────────────────────────────────────────
 
+// Tests: what the re-check at the write says.
+g_push_test_admitted := true
+
+// Checked again under g_push.mu right before saving: access turned off, a new code or a removed
+// phone between admitting the request and now must not bring the phone back. Revoking clears the
+// registry under the same lock, after the change, so one of the two always sees the other.
+@(private = "file")
+push_still_admitted :: proc(c: ^Phone_Conn, r: ^Phone_Request) -> bool {
+	when ODIN_TEST do return g_push_test_admitted
+	return phone_running() && !sync.atomic_load(&g_phone.stopping) && phone_still_admitted(c, r)
+}
+
 // POST /api/push {push_id, secret, name?}
-phone_push_register :: proc(r: ^Phone_Request, res: ^Phone_Response) {
+phone_push_register :: proc(c: ^Phone_Conn, r: ^Phone_Request, res: ^Phone_Response) {
 	o, ok := phone_body_json(r)
 	if !ok || o == nil {
 		phone_error(res, 400, "the request isn't valid JSON")
@@ -278,6 +294,10 @@ phone_push_register :: proc(r: ^Phone_Request, res: ^Phone_Response) {
 		return
 	}
 	sync.mutex_guard(&g_push.mu)
+	if !push_still_admitted(c, r) {
+		phone_error(res, 401, "pair this phone again")
+		return
+	}
 	push_load_locked()
 	next := push_targets_clone(g_push.targets[:])
 	push_targets_add(&next, id, secret, json_obj_str(o, "name", ""), now_unix_ms())
@@ -393,23 +413,32 @@ push_approval_id :: proc(st: ^Store_State, session_id: string) -> string {
 	return approval_ref(&th.tool_approvals[0])
 }
 
-// A chat is titled after its opening prompt until the title job names it: that would put the
-// prompt on the lock screen, so those go out as "Untitled session". Terminals keep their own.
-push_title :: proc(st: ^Store_State, session_id, title: string, loc: Locale) -> string {
-	if st == nil do return title
-	i := store_find_thread(st, session_id)
-	if i < 0 do return title
-	th := &st.threads[i]
-	if th.named do return title
-	generic := tr(loc, .History_Untitled)
-	asked := false
-	for &m in th.messages {
-		if !m.from_user do continue
-		asked = true
-		p := clean_provisional_title(m.text)
-		if p == th.title || p == title do return generic
+// Session titles never go out: a chat's can be its opening prompt, a tagged child's the tag text,
+// and a terminal's whatever the program put in its title. The lock screen gets the agent and folder.
+push_label :: proc(agent, folder: string, allocator := context.temp_allocator) -> string {
+	if len(folder) == 0 do return strings.clone(agent, allocator)
+	return fmt.aprintf("%s · %s", agent, folder, allocator = allocator)
+}
+
+@(private = "file")
+push_folder :: proc(path: string) -> string {
+	q := strings.trim_right(path, "/")
+	if i := strings.last_index_byte(q, '/'); i >= 0 do return q[i + 1:]
+	return q
+}
+
+// The label for one session of this app: "Claude Code · unriddle", "Terminal · site".
+push_session_label :: proc(st: ^Store_State, a: ^Agent_Thread) -> string {
+	if a.kind == .Terminal {
+		cwd := string(a.term_group_path_buf[:a.term_group_path_len])
+		if len(cwd) == 0 do cwd = string(a.term_cwd_buf[:a.term_cwd_len])
+		return push_label(tui_agent_display_name(a.term_agent), push_folder(cwd))
 	}
-	return asked ? title : generic
+	i := store_find_thread(st, string(a.id_buf[:a.id_len]))
+	if i < 0 do return "Diri"
+	th := &st.threads[i]
+	p, _ := agent_provider_parse(th.last_provider)
+	return push_label(agent_provider_label(p), push_folder(th.cwd))
 }
 
 // What to send for one alert. Empty when nothing should go out.
@@ -460,7 +489,8 @@ push_job_work :: proc "c" (ctx: rawptr) {
 	j.status = diri_http_post_json(j.url, j.auth, nil, raw_data(b), i32(len(b)), raw_data(resp[:]), i32(len(resp)))
 }
 
-// 410: the relay forgot the phone (app deleted, notifications off). Other failures are dropped.
+// 410: the relay forgot the phone. Only the daemon writes the registry, so this process just stops
+// sending to it until the file changes; other failures are dropped.
 @(private = "file")
 push_job_done :: proc "c" (ctx: rawptr) {
 	context = runtime.default_context()
@@ -470,16 +500,7 @@ push_job_done :: proc "c" (ctx: rawptr) {
 		g_push.last_code = j.status
 		if j.status >= 200 && j.status < 300 do g_push.sent_ok += 1
 		else do g_push.sent_fail += 1
-		if j.status == 410 {
-			push_load_locked()
-			next := push_targets_clone(g_push.targets[:])
-			if push_targets_remove(&next, j.push_id) {
-				_ = push_commit_locked(&next)
-			} else {
-				push_targets_clear(&next)
-				delete(next)
-			}
-		}
+		if j.status == 410 do _ = push_targets_remove(&g_push.targets, j.push_id)
 	}
 	delete(j.url)
 	delete(j.auth)
@@ -501,10 +522,24 @@ push_dispatch :: proc(sends: []Push_Send) {
 	}
 }
 
+// The switch in phone.json beside the state file. Missing means this Mac never changed it, and
+// then the registry (written only while phone access serves) decides.
+push_access_on :: proc(state_path: string) -> bool {
+	dir := state_path
+	if i := strings.last_index_byte(dir, '/'); i >= 0 do dir = dir[:i]
+	data, err := os.read_entire_file_from_path(fmt.tprintf("%s/phone.json", dir), context.temp_allocator)
+	if err != nil do return true
+	v, perr := json.parse(data, allocator = context.temp_allocator)
+	if perr != .None do return false
+	o, ok := v.(json.Object)
+	return ok && json_obj_bool(o, "enabled", false)
+}
+
 // From alerts_tick, for each alert that fired this frame.
-push_note :: proc(app: ^App_State, kind: Alert_Kind, session_id, title: string, now: f64, app_active: bool) {
+push_note :: proc(app: ^App_State, kind: Alert_Kind, session_id, label: string, now: f64, app_active: bool) {
 	if kind != .Needs_Input do return
 	when ODIN_TEST do return // tests never reach the network
+	if !push_access_on(app.client.state_path) do return
 	sync.mutex_lock(&g_push.mu)
 	push_load_locked()
 	if len(g_push.targets) == 0 {
@@ -513,8 +548,7 @@ push_note :: proc(app: ^App_State, kind: Alert_Kind, session_id, title: string, 
 	}
 	away := push_away(app_active, diri_os_user_idle_seconds())
 	aid := push_approval_id(&app.client.state, session_id)
-	ttl := push_title(&app.client.state, session_id, title, app.locale)
-	sends := push_compose(g_push.targets[:], &g_push.rate, away, now, app.locale, kind, session_id, ttl, aid)
+	sends := push_compose(g_push.targets[:], &g_push.rate, away, now, app.locale, kind, session_id, label, aid)
 	sync.mutex_unlock(&g_push.mu)
 	if len(sends) > 0 do push_dispatch(sends)
 }
