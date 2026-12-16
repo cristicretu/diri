@@ -321,6 +321,8 @@ bool cua_hal_post_text_ex(int32_t pid, uint32_t window_id, const char *utf8_text
 bool cua_hal_post_swipe(int32_t pid, uint32_t window_id, float x0, float y0, float x1, float y1, uint16_t duration_ms);
 // Swipe with explicit inertia control: inertia=true flicks (FYP/edge back), inertia=false eases to zero velocity + pre-up dwell for dead-stop list scrolling.
 bool cua_hal_post_swipe_ex(int32_t pid, uint32_t window_id, float x0, float y0, float x1, float y1, uint16_t duration_ms, bool inertia);
+void cua_hal_set_motor(int32_t mode);
+int32_t cua_hal_get_motor(void);
 bool cua_hal_post_drag(int32_t pid, uint32_t window_id, float x0, float y0, float x1, float y1, uint16_t duration_ms);
 bool cua_hal_post_drag_ex(int32_t pid, uint32_t window_id, float x0, float y0, float x1, float y1, uint16_t duration_ms, uint32_t mods);
 
