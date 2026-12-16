@@ -138,6 +138,102 @@ test_work_log_list_leaves_out_step_in_flight :: proc(t: ^testing.T) {
 }
 
 @(test)
+test_work_log_collapsed_foldability_edge_cases :: proc(t: ^testing.T) {
+	defer free_all(context.temp_allocator)
+	// 100 consecutive reads fold into one group row, which is not foldable.
+	reads := make([]string, 100, context.temp_allocator)
+	metas := make([]Step_Meta, 100, context.temp_allocator)
+	for i in 0 ..< 100 {
+		reads[i] = "Read src/a.odin"
+		metas[i] = {kind = .Read}
+	}
+	h, _, foldable := measure_work_log(reads, metas, 600, {}, .Default, nil)
+	testing.expect(t, !foldable && h > WL_HEAD_H, "one folded group stays inline")
+
+	// Whitespace-only narration steps produce zero lines and must not falsely trigger folding.
+	blanks := [?]string{"   ", "\t", "  "}
+	blank_metas := [?]Step_Meta{{kind = .Narration}, {kind = .Narration}, {kind = .Narration}}
+	_, _, foldable = measure_work_log(blanks[:], blank_metas[:], 600, {}, .Default, nil)
+	testing.expect(t, !foldable, "blank sentences are not foldable")
+
+	// A single long narration sentence wrapping to 3+ lines is foldable.
+	long_sent := [?]string{strings.repeat("word ", 80, context.temp_allocator)}
+	long_meta := [?]Step_Meta{{kind = .Narration}}
+	h, _, foldable = measure_work_log(long_sent[:], long_meta[:], 260, {}, .Default, nil)
+	testing.expect(t, foldable && h == WL_HEAD_H, "multi-line sentence folds")
+
+	// Three non-empty items always fold even without wrapping later steps.
+	three := [?]string{"Checked the cache.", "Read src/a.odin", "Edited src/a.odin"}
+	three_meta := [?]Step_Meta{{kind = .Narration}, {kind = .Read}, {kind = .Edit}}
+	h, _, foldable = measure_work_log(three[:], three_meta[:], 600, {}, .Default, nil)
+	testing.expect(t, foldable && h == WL_HEAD_H, "three items fold")
+}
+
+@(test)
+test_work_log_long_steps_stay_within_120hz_budget :: proc(t: ^testing.T) {
+	defer free_all(context.temp_allocator)
+	// Regression: long unbroken narration steps (>128 B, bypassing the platform shape cache) in a
+	// 400-step work log used to re-run linear byte-by-byte CoreText wrapping on every scroll frame
+	// even when collapsed (~40 ms/frame).
+	N :: 400
+	steps := make([]string, N, context.temp_allocator)
+	metas := make([]Step_Meta, N, context.temp_allocator)
+	long_tok := strings.repeat("a", 240, context.temp_allocator)
+	for i in 0 ..< N {
+		if i % 20 == 0 {
+			steps[i] = fmt.tprintf("Updated %s_%d", long_tok, i)
+			metas[i] = {kind = .Narration}
+		} else if i % 5 == 0 {
+			steps[i] = fmt.tprintf("Edited src/mod_%d.odin", i)
+			metas[i] = {kind = .Edit, add = 3, del = 1}
+		} else {
+			steps[i] = fmt.tprintf("Read src/mod_%d.odin", i)
+			metas[i] = {kind = .Read}
+		}
+	}
+
+	// Verify wl_wrap splits the long unbroken token cleanly without exceeding width.
+	lines: [8]string
+	ln := wl_wrap(steps[0], 600, 14, &lines)
+	testing.expectf(t, ln >= 2 && ln <= len(lines), "expected multi-line wrap, got %d", ln)
+	for s in lines[:ln] {
+		testing.expect(t, len(s) > 0, "wrapped line non-empty")
+		testing.expectf(t, measure_text(s, 14) <= 601, "wrapped line fits: %.1f > 600", measure_text(s, 14))
+	}
+
+	th := theme_build(.Neutral, true, false)
+	quads := make([]Quad, 4096, context.temp_allocator)
+	dl := Draw_List{quads = raw_data(quads), cap = i32(len(quads)), clip = Rect{0, 0, 800, 800}}
+
+	// Collapsed: 10 frames of measure + draw must stay well under a single 120 Hz frame (8.33 ms).
+	a_col := Work_Log_Args{worked_secs = 4497, expanded = false, locale = .EN}
+	t0 := time.tick_now()
+	for _ in 0 ..< 10 {
+		dl.count = 0
+		h, _, foldable := measure_work_log(steps, metas, 620, a_col, .Default, nil)
+		testing.expect(t, foldable && h == WL_HEAD_H)
+		_ = draw_work_log(&dl, Rect{20, 20, 620, h}, steps, metas, a_col, nil, 0, 0, &th, .Default, -1, -1, true)
+	}
+	col_ms := time.duration_milliseconds(time.tick_since(t0))
+	testing.expectf(t, col_ms < 20.0, "10 collapsed work_log frames took %.2f ms (want < 20 ms)", col_ms)
+
+	// Expanded: warm frames after the first must also stay well within budget (10 frames used to
+	// take ~1,800 ms; worker threads bypass wrap_cache, so keep headroom for slower CI runners).
+	a_exp := Work_Log_Args{worked_secs = 4497, expanded = true, locale = .EN}
+	h0, _, _ := measure_work_log(steps, metas, 620, a_exp, .Default, nil)
+	dl.count = 0
+	_ = draw_work_log(&dl, Rect{20, 20, 620, h0}, steps, metas, a_exp, nil, 0, 0, &th, .Default, -1, -1, true)
+	t1 := time.tick_now()
+	for _ in 0 ..< 10 {
+		dl.count = 0
+		h, _, _ := measure_work_log(steps, metas, 620, a_exp, .Default, nil)
+		_ = draw_work_log(&dl, Rect{20, 20, 620, h}, steps, metas, a_exp, nil, 0, 0, &th, .Default, -1, -1, true)
+	}
+	exp_ms := time.duration_milliseconds(time.tick_since(t1))
+	testing.expectf(t, exp_ms < 120.0, "10 warm expanded work_log frames took %.2f ms (want < 120 ms)", exp_ms)
+}
+
+@(test)
 test_work_log_state_round_trip :: proc(t: ^testing.T) {
 	defer free_all(context.temp_allocator)
 	m: Store_Message
