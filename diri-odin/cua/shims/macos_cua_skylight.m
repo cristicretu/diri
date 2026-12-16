@@ -166,6 +166,9 @@ static void cua_sl_maybe_stamp_keyboard_auth(CGEventRef ev, pid_t pid) {
 void cua_sl_post_event_to_pid(int32_t pid, CGEventRef ev, bool keyboard_auth) {
     if (pid <= 0 || !ev) return;
     cua_sl_init();
+    // Stamp every synthetic event so the passive Physical Human-Takeover Monitor
+    // distinguishes agent input from real human clicks/drags/keystrokes.
+    CGEventSetIntegerValueField(ev, kCGEventSourceUserData, CUA_SYNTHETIC_EVENT_TAG);
     if (keyboard_auth) {
         cua_sl_maybe_stamp_keyboard_auth(ev, (pid_t)pid);
     }

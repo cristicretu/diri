@@ -306,8 +306,10 @@ session_act_batch :: proc(
 	t0 := time.now()
 	report: Batch_Report
 	batch_wid: u32 = 0
+	batch_pid: i32 = 0
 	if info, ok_i := registry_resolve_surface(reg, sm, surface_id, context.temp_allocator); ok_i {
 		batch_wid = info.window_id
+		batch_pid = info.pid
 	}
 	defer {
 		if batch_wid != 0 {
@@ -318,6 +320,8 @@ session_act_batch :: proc(
 	}
 
 	abort_start := cua_abort_stamp_read()
+	yield_start := cua_hal_yield_monitor_arm(batch_wid, batch_pid)
+	defer cua_hal_yield_monitor_disarm()
 
 	s, lerr := session_acquire(sm, surface_id, agent_id)
 	if lerr != "" {
@@ -344,6 +348,19 @@ session_act_batch :: proc(
 			_ = reflex_sidecar_abort(batch_wid)
 			report.stopped_early = true
 			report.error_msg = strings.clone("interrupted by user steer", allocator)
+			break
+		}
+		if yreason := cua_hal_yield_monitor_check(yield_start); yreason != 0 {
+			_ = reflex_sidecar_abort(batch_wid)
+			report.stopped_early = true
+			reason_txt := "yielded to user input"
+			switch yreason {
+			case 1: reason_txt = "yielded to user input (Escape)"
+			case 2: reason_txt = "yielded to user input (clicked target window)"
+			case 3: reason_txt = "yielded to user input (moved pointer in target window)"
+			case 4: reason_txt = "yielded to user input (typed in target app)"
+			}
+			report.error_msg = strings.clone(reason_txt, allocator)
 			break
 		}
 		snap := session_curr_snapshot(s)
@@ -393,7 +410,7 @@ session_act_batch :: proc(
 				case Act_Hover: next_needs_snap = len(na.name) > 0 && na.ref == 0
 				case Act_Clear: next_needs_snap = len(na.name) > 0 && na.ref == 0
 				case Act_Goto:  next_needs_snap = is_mirror && strings.equal_fold(strings.trim_space(na.url), "back")
-				case Act_Select, Act_Scroll, Act_Scroll_To, Act_Key, Act_Swipe, Act_Drag, Act_Menu, Act_Wait_Idle, Act_Upload, Act_Dialog, Act_Rewind:
+				case Act_Select, Act_Scroll, Act_Scroll_To, Act_Key, Act_Swipe, Act_Drag, Act_Menu, Act_Wait_Idle, Act_Upload, Act_Dialog, Act_Rewind, Act_Annotate:
 				}
 				if next_needs_snap {
 					_, _ = registry_observe(reg, sm, surface_id, agent_id, .Tree, MAX_NODES, context.temp_allocator)
@@ -415,7 +432,15 @@ session_act_batch :: proc(
 		}
 	}
 
-	if skip_final_observe && len(report.error_msg) == 0 {
+	all_annotate := len(actions) > 0
+	for a in actions {
+		if _, is_ann := a.(Act_Annotate); !is_ann {
+			all_annotate = false
+			break
+		}
+	}
+
+	if (skip_final_observe || all_annotate) && len(report.error_msg) == 0 {
 		if len(s.focus_note) > 0 {
 			report.foreground = strings.clone(s.focus_note, allocator)
 			delete(s.focus_note)

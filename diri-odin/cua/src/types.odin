@@ -341,6 +341,32 @@ Act_Rewind :: struct {
 	verify_visual:   bool,
 }
 
+Act_Annotate :: struct {
+	kind:         string, // "box", "ring", "arrow", "callout", or "clear"
+	ref:          u16,
+	sref:         string,
+	role:         string,
+	name:         string,
+	prompt:       string, // optional Reflex visual target prompt
+	anchor:       string, // optional spatial graph anchor
+	relation:     string, // optional spatial relation (right_of, below, ...)
+	target_kind:  string,
+	nth:          int,
+	x, y, w, h:   f32,    // normalized 0..1 target box or center point
+	has_xy:       bool,
+	has_wh:       bool,
+	from_x:       f32,    // optional arrow tail origin (normalized 0..1)
+	from_y:       f32,
+	has_from:     bool,
+	label:        string, // concise callout title
+	detail:       string, // optional single-line detail
+	step:         int,    // >0 => numbered step badge (1, 2, 3...)
+	color:        string, // optional "#RRGGBB" hex accent
+	duration_ms:  int,    // auto-fade TTL (default 4000, max 15000)
+	clear:        bool,   // true => clear all annotations on this lane
+	clear_others: bool,   // true => replace existing annotations before drawing
+}
+
 Action :: union {
 	Act_Click,
 	Act_Fill,
@@ -358,6 +384,7 @@ Action :: union {
 	Act_Upload,
 	Act_Dialog,
 	Act_Rewind,
+	Act_Annotate,
 }
 
 // ── Cursor Telemetry (120Hz GPU multiplayer cursors at ~0% idle CPU) ─────────

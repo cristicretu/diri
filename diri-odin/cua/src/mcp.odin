@@ -435,6 +435,46 @@ mcp_parse_actions_array :: proc(arr: json.Array, allocator := context.temp_alloc
 				to_checkpoint = strings.clone(jstr(aobj, "to_checkpoint"), allocator),
 				verify_visual = jbool(aobj, "verify_visual", true),
 			})
+		case "annotate", "clear_annotations":
+			rn, rs := jref(aobj)
+			_, has_x := aobj["x"]
+			_, has_y := aobj["y"]
+			_, has_w := aobj["w"]
+			_, has_h := aobj["h"]
+			_, has_fx := aobj["from_x"]
+			_, has_fy := aobj["from_y"]
+			kind_s := jstr(aobj, "kind", jstr(aobj, "style", "box"))
+			is_clear := op == "clear_annotations" || jbool(aobj, "clear", false) || strings.equal_fold(kind_s, "clear")
+			step_n := max(0, jint(aobj, "step", 0))
+			def_ttl := step_n > 0 ? 3200 : 1800
+			append(&out, Act_Annotate{
+				kind         = strings.clone(is_clear ? "clear" : kind_s, allocator),
+				ref          = rn,
+				sref         = strings.clone(rs, allocator),
+				role         = strings.clone(jstr(aobj, "role"), allocator),
+				name         = strings.clone(jstr(aobj, "name"), allocator),
+				prompt       = strings.clone(jstr(aobj, "prompt"), allocator),
+				anchor       = strings.clone(jstr(aobj, "anchor"), allocator),
+				relation     = strings.clone(jstr(aobj, "relation"), allocator),
+				target_kind  = strings.clone(jstr(aobj, "target_kind"), allocator),
+				nth          = max(0, jint(aobj, "nth", 0)),
+				x            = jf32(aobj, "x", 0.5),
+				y            = jf32(aobj, "y", 0.5),
+				w            = jf32(aobj, "w", 0),
+				h            = jf32(aobj, "h", 0),
+				has_xy       = has_x || has_y,
+				has_wh       = has_w && has_h,
+				from_x       = jf32(aobj, "from_x", 0),
+				from_y       = jf32(aobj, "from_y", 0),
+				has_from     = has_fx || has_fy,
+				label        = strings.clone(jstr(aobj, "label", jstr(aobj, "text")), allocator),
+				detail       = strings.clone(jstr(aobj, "detail", jstr(aobj, "subtitle")), allocator),
+				step         = step_n,
+				color        = strings.clone(jstr(aobj, "color"), allocator),
+				duration_ms  = jint(aobj, "duration_ms", def_ttl),
+				clear        = is_clear,
+				clear_others = jbool(aobj, "clear_others", step_n == 0),
+			})
 		}
 	}
 	return out
