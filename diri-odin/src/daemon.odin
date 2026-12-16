@@ -44,7 +44,6 @@ Daemon_Job :: struct {
 	tool_steps:      [64]Daemon_Tool_Step_Ref,
 	tool_step_count: int,
 	stopped_by_user:     bool,
-	superseded_by_steer: bool,
 	exited:              bool,
 	exit_code:           i32,
 	stdin_fd:            i32, // Claude stream-json stdin (prompt + permission answers); <= 0 = none
@@ -2433,7 +2432,7 @@ daemon_finish_job :: proc(d: ^Daemon, job: ^Daemon_Job) -> (drain_tid: string) {
 		}
 		// Auto-drain next queued message ONLY after a natural turn completion
 		// (never immediately after user clicked Stop — queued items stay safely in the tray!).
-		if !job.stopped_by_user && !job.superseded_by_steer && len(th.queued) > 0 && th.limit.resume_at == 0 && th.auto.at == 0 {
+		if !job.stopped_by_user && len(th.queued) > 0 && th.limit.resume_at == 0 && th.auto.at == 0 {
 			drain_tid = strings.clone(th.id, context.temp_allocator)
 		}
 	}

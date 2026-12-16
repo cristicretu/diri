@@ -896,8 +896,6 @@ chat_find_scroll_main :: proc(app: ^App_State, off: f32) {
 	app.chat_scroll.offset = off
 	app.auto_scroll_chat = false
 	app.follow_chat_bottom = false
-	app.anchor_last_turn = false
-	app.pending_anchor_scroll = false
 	app.msg_scroller.scroll_target_active = false
 	if app.active_agent >= 0 && app.active_agent < app.agent_count {
 		app.agents[app.active_agent].saved_scroll_offset = off

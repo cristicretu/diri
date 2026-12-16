@@ -152,7 +152,6 @@ Agent_Thread :: struct {
 	answering:       bool, // thread_answering (live_turns.odin)
 	needs_attention: bool,
 	has_reply:       bool,
-	seen_msg_count:  int,  // Last message count viewed by user (clears sidebar ✓ once output is seen!)
 	seen_term_done:  bool, // True once user has viewed a completed Terminal session
 	pinned:          bool,
 	archived:        bool,
@@ -454,8 +453,6 @@ App_State :: struct {
 	follow_chat_bottom:    bool, // True when user is parked at bottom and wants streaming deltas to follow smoothly
 	last_chat_vp_h:        f32,
 	last_term_vp:          Rect,
-	anchor_last_turn:      bool, // Keep newly submitted user message anchored at top of viewport!
-	pending_anchor_scroll: bool,
 
 	// Rich Markdown interaction, native chat text selection & Codex Preview Rail / Message Scroller
 	words_wi:              Words_Interact,
@@ -859,7 +856,6 @@ sync_app_from_daemon :: proc(app: ^App_State) {
 	old_a_scroll: [MAX_AGENTS]f32
 	old_a_has_scroll: [MAX_AGENTS]bool
 	old_a_follow: [MAX_AGENTS]bool
-	old_a_seen: [MAX_AGENTS]int
 	save_current_scroll_positions(app)
 	for ai in 0 ..< old_a_cnt {
 		old_a_ids[ai] = strings.clone(agent_id(&app.agents[ai]), context.temp_allocator)
@@ -867,7 +863,6 @@ sync_app_from_daemon :: proc(app: ^App_State) {
 		old_a_scroll[ai] = app.agents[ai].saved_scroll_offset
 		old_a_has_scroll[ai] = app.agents[ai].has_saved_scroll
 		old_a_follow[ai] = app.agents[ai].saved_follow
-		old_a_seen[ai] = app.agents[ai].seen_msg_count
 	}
 	active_tid_before := strings.clone(app_active_thread_id(app), context.temp_allocator)
 
@@ -976,7 +971,6 @@ sync_app_from_daemon :: proc(app: ^App_State) {
 				answering       = thread_answering(dt),
 				needs_attention = store_thread_has_pending_approval(st, dt.id) || pending_ask_active(&dt.pending_ask) || thread_has_tool_approval(dt),
 				has_reply       = false,
-				seen_msg_count = len(dt.messages),
 				pinned         = dt.pinned,
 				archived       = dt.archived,
 				sort_ts        = dt.updated_at,
@@ -999,7 +993,6 @@ sync_app_from_daemon :: proc(app: ^App_State) {
 					a.saved_scroll_offset = old_a_scroll[oa]
 					a.has_saved_scroll = old_a_has_scroll[oa]
 					a.saved_follow = old_a_follow[oa]
-					a.seen_msg_count = old_a_seen[oa]
 					break
 				}
 			}
@@ -1425,9 +1418,6 @@ mark_agent_seen :: proc(app: ^App_State, idx: int) {
 	a.has_reply = false
 	sbg_on_viewed(app, idx)
 	if a.kind == .Chat {
-		if dt := app_store_thread_for_agent(app, idx); dt != nil {
-			a.seen_msg_count = len(dt.messages)
-		}
 		status_mark_viewed(app, idx)
 	} else if a.kind == .Terminal {
 		a.seen_term_done = true
@@ -1494,8 +1484,6 @@ select_agent :: proc(app: ^App_State, idx: int) {
 	}
 	app.words_sel = {}
 	if switched do msg_scroller_reset(&app.msg_scroller) // a chat newly shown: its rail and Jump to latest fade in
-	app.anchor_last_turn = false
-	app.pending_anchor_scroll = false
 	g_copied_block = {} // words_code.odin
 	app.sidebar_peeking = false
 	app.peek_sp.target = 0
@@ -6864,7 +6852,7 @@ app_frame :: proc "c" (
 			need_measure := (g_app.active_agent != pre_ev_agent) || g_app.chat_scroll.content_h <= 1.0 || g_app.resizing_sidebar || fw_anim
 			if need_measure {
 				mh := measure_chat_content_height(&g_app, a, active_live, col_w, chat_sm, &th, false, code_lines[:], g_app.reply_inset)
-				g_app.chat_scroll.content_h = g_app.anchor_last_turn ? max(mh, g_app.chat_scroll.content_h) : mh
+				g_app.chat_scroll.content_h = mh
 			}
 			max_off := max(0.0, g_app.chat_scroll.content_h - chat_vp.h)
 			if g_app.msg_scroller.scroll_target_active {
@@ -7567,7 +7555,6 @@ app_frame :: proc "c" (
 				msg_scroller_begin_frame(&g_app.msg_scroller)
 				msg_actions_begin()
 				reply_logos_begin() // msg_header.odin
-				last_user_y_doc: f32 = -1.0
 
 				if active_live != nil {
 					words_interact_reset(&g_app.words_wi, g_app.chat_scroll.offset, chat_vp)
@@ -7610,7 +7597,6 @@ app_frame :: proc "c" (
 						if ce, ok := chat_height_cache_get(&g_app.chat_h_cache, mi, m_key); ok && chat_block_offscreen(cy, ce.total_h, chat_draw_vp) {
 							doc_y := msg_y_start + g_app.chat_scroll.offset - chat_vp.y
 							if m.from_user {
-								last_user_y_doc = doc_y
 								paired := ""
 								if mi + 1 < len(active_live.messages) && !active_live.messages[mi + 1].from_user {
 									paired = active_live.messages[mi + 1].text
@@ -7629,7 +7615,6 @@ app_frame :: proc "c" (
 							chat_find_note_runs(mi, &g_app.words_wi, f_run0, f_seg0)
 						}
 						if m.from_user {
-							last_user_y_doc = msg_y_start + g_app.chat_scroll.offset - chat_vp.y
 							max_bw := user_bubble_max_w(col_w)
 							// Attachments: thumbnails + file chips in a row above the bubble (msg_header.odin)
 							att_h, u_bub_h, lh, used_w := chat_user_block_h(&m, col_w, chat_sm.body_pt)
@@ -7768,7 +7753,6 @@ app_frame :: proc "c" (
 						m := &a.msgs[mi]
 						txt := msg_text(m, g_app.locale)
 						if m.from_user {
-							last_user_y_doc = msg_y_start + g_app.chat_scroll.offset - chat_vp.y
 							max_bw := min(col_w * 0.74, 680.0)
 							tw := min(measure_text(txt, sm.body_pt, .Regular), max(60.0, max_bw - 28.0))
 							_, th_h := measure_text_wrapped(txt, tw + 1, sm.body_pt, 20.0, .Regular)
@@ -7820,19 +7804,8 @@ app_frame :: proc "c" (
 					}
 				}
 				// Always keep scroll content height strictly synchronized with the rendered chat so you can NEVER
-				// get stuck above a response/error banner, AND support turn-anchored top scrolling on send!
-				raw_h := (cy + g_app.chat_scroll.offset) - chat_vp.y + 24.0
-				exact_h := raw_h
-				if g_app.anchor_last_turn && last_user_y_doc >= 0.0 {
-					// Keep room below the freshly submitted message so it anchors cleanly at the top of chat_vp;
-					// once the assistant response grows taller than the viewport, spacer vanishes cleanly!
-					anchored_h := last_user_y_doc + max(0.0, chat_vp.h - 18.0)
-					if anchored_h > exact_h {
-						exact_h = anchored_h
-					} else {
-						g_app.anchor_last_turn = false
-					}
-				}
+				// get stuck above a response/error banner.
+				exact_h := (cy + g_app.chat_scroll.offset) - chat_vp.y + 24.0
 				g_app.chat_scroll.content_h = max(0.0, exact_h)
 				if active_live != nil && !g_app.chat_scroll.dragging && !g_app.msg_scroller.scroll_target_active && !search_jump_found() {
 					if add := chat_open_step(active_live, col_w, chat_sm, &th, false, g_app.reply_inset); add > 0 {

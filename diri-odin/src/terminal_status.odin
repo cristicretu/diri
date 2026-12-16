@@ -27,7 +27,6 @@ Term_Status_Reducer :: struct {
 	last_screen_seq:       u64,
 	has_screen_seq:        bool,
 	last_matched_rule_id:  string,
-	skip_active:           bool,
 
 	agent_seen:            bool,
 	progress_base:         u32, // osc_progress_seq when the agent last changed: older progress is another program's
@@ -199,11 +198,9 @@ term_update_agent_and_status :: proc(ts: ^Term_Session, now_sec: f32) {
 		if matched {
 			// Skip screens (e.g. Claude detailed transcript viewer) hold current state!
 			if obs.state == .Skip {
-				r.skip_active = true
 				r.last_matched_rule_id = obs.matched_rule_id
 				return
 			}
-			r.skip_active = false
 
 			seq_changed := !r.has_screen_seq || r.last_screen_seq != obs.content_seq
 			r.last_screen_seq = obs.content_seq
@@ -268,7 +265,6 @@ term_update_agent_and_status :: proc(ts: ^Term_Session, now_sec: f32) {
 			}
 		} else {
 			// No rule matched on this scan
-			r.skip_active = false
 			if r.screen_blocker_active {
 				strong_clear := osc_progress_working || osc_progress_cleared || ts.osc133_state == .Done
 				r.blocker_miss_scans += 1

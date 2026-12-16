@@ -31,7 +31,7 @@ auto_resume_died :: proc(code: i32) -> bool {
 
 // When a turn ends, after usage_limit.odin had its say and before state is saved and broadcast.
 auto_resume_on_finish :: proc(th: ^Store_Thread, job: ^Daemon_Job, now: i64) {
-	if job.stopped_by_user || job.superseded_by_steer || job.limit.hit || !auto_resume_died(job.exit_code) do return
+	if job.stopped_by_user || job.limit.hit || !auto_resume_died(job.exit_code) do return
 	if len(th.parent_id) > 0 || len(th.turn_by) > 0 || len(th.host) > 0 do return // whoever asked was told already
 	if job.provider != .Claude && job.provider != .Codex do return
 	if th.auto.n >= AUTO_RESUME_MAX || len(thread_provider_sid(th, job.provider)) == 0 do return
@@ -85,7 +85,6 @@ test_auto_resume_only_after_a_death_nobody_asked_for :: proc(t: ^testing.T) {
 	testing.expect(t, !planned({exit_code = 1}), "its own error")
 	testing.expect(t, !planned({}), "a normal end")
 	testing.expect(t, !planned({exit_code = 137, stopped_by_user = true}), "Stop")
-	testing.expect(t, !planned({exit_code = 137, superseded_by_steer = true}), "a steer")
 	testing.expect(t, !planned({exit_code = 137}, AUTO_RESUME_MAX), "not forever")
 	testing.expect(t, !planned({exit_code = 137}, 0, "t-parent"), "a child's parent hears about it")
 	testing.expect(t, !planned({exit_code = 137}, 0, "", ""), "no conversation to continue")
