@@ -690,3 +690,252 @@ test_new_document_window_selection :: proc(t: ^testing.T) {
 	testing.expect_value(t, w1, u32(6003))
 	testing.expect(t, n1)
 }
+
+@(test)
+test_new_document_cold_launch_reuses_auto_blank_window :: proc(t: ^testing.T) {
+	defer free_all(context.temp_allocator)
+
+	before_empty := make(map[u32]bool, 4, context.temp_allocator)
+
+	// 1. Cold launch of TextEdit: no windows yet at 100ms -> Wait (do NOT fire premature Cmd+N).
+	d0, w0, _ := decide_new_document_action(nil, 950, before_empty, true, 100.0, 0)
+	testing.expect_value(t, d0, New_Doc_Wait_Decision.Wait)
+	testing.expect_value(t, w0, u32(0))
+
+	// 2. At 200ms, TextEdit auto-spawns "Untitled 2" -> Reuse_Window immediately (zero double blank windows!).
+	auto_blank := Cua_Window_Info{window_id = 7001, pid = 950, w = 720, h = 540, layer = 0, is_onscreen = true}
+	copy(auto_blank.title[:], "Untitled 2")
+	wins_blank := [1]Cua_Window_Info{auto_blank}
+	d1, w1, new1 := decide_new_document_action(wins_blank[:], 950, before_empty, true, 200.0, 0)
+	testing.expect_value(t, d1, New_Doc_Wait_Decision.Reuse_Window)
+	testing.expect_value(t, w1, u32(7001))
+	testing.expect(t, new1)
+
+	// 3. Cold launch that opened an "Open" file chooser instead of a blank doc -> Create_New right after 120ms.
+	chooser := Cua_Window_Info{window_id = 7002, pid = 950, w = 800, h = 520, layer = 8, is_onscreen = true}
+	copy(chooser.title[:], "Open")
+	wins_chooser := [1]Cua_Window_Info{chooser}
+	d2, _, _ := decide_new_document_action(wins_chooser[:], 950, before_empty, true, 150.0, 0)
+	testing.expect_value(t, d2, New_Doc_Wait_Decision.Create_New)
+
+	// 4. Cold launch that only restored a named user document ("Taxes2025.rtf") -> must NOT reuse user doc;
+	// waits during grace period, then requests Create_New once grace expires.
+	restored := Cua_Window_Info{window_id = 7003, pid = 950, w = 800, h = 600, layer = 0, is_onscreen = true}
+	copy(restored.title[:], "Taxes2025.rtf")
+	wins_restored := [1]Cua_Window_Info{restored}
+	d3, _, _ := decide_new_document_action(wins_restored[:], 950, before_empty, true, 200.0, 0)
+	testing.expect_value(t, d3, New_Doc_Wait_Decision.Wait)
+	d4, _, _ := decide_new_document_action(wins_restored[:], 950, before_empty, true, 600.0, 0)
+	testing.expect_value(t, d4, New_Doc_Wait_Decision.Create_New)
+
+	// 5. Warm app (already had windows before open) -> requests Create_New promptly without waiting 550ms.
+	before_warm := make(map[u32]bool, 4, context.temp_allocator)
+	before_warm[7003] = true
+	d5, _, _ := decide_new_document_action(wins_restored[:], 950, before_warm, false, 100.0, 0)
+	testing.expect_value(t, d5, New_Doc_Wait_Decision.Create_New)
+}
+
+@(private = "file")
+Mock_Close_Harness :: struct {
+	window_alive:     bool,
+	show_save_sheet:  bool,
+	close_called:     int,
+	pressed_ids:      [dynamic]u64,
+	close_on_discard: bool,
+	sheet_nodes:      []Ui_Node,
+}
+
+@(private = "file")
+g_mock_close_harness: ^Mock_Close_Harness
+
+@(private = "file")
+mock_close_issue :: proc(pid: i32, window_id: u32, close_app: bool, allocator := context.temp_allocator) -> (bool, string) {
+	_, _, _, _ = pid, window_id, close_app, allocator
+	g_mock_close_harness.close_called += 1
+	if !g_mock_close_harness.show_save_sheet {
+		g_mock_close_harness.window_alive = false
+	}
+	return true, ""
+}
+
+@(private = "file")
+mock_close_exists :: proc(window_id: u32) -> bool {
+	_ = window_id
+	return g_mock_close_harness.window_alive
+}
+
+@(private = "file")
+mock_close_read_nodes :: proc(pid: i32, window_id: u32, allocator := context.temp_allocator) -> []Ui_Node {
+	_, _, _ = pid, window_id, allocator
+	if g_mock_close_harness.show_save_sheet {
+		return g_mock_close_harness.sheet_nodes
+	}
+	return nil
+}
+
+@(private = "file")
+mock_close_press_node :: proc(pid: i32, window_id: u32, native_id: u64) -> bool {
+	_, _ = pid, window_id
+	append(&g_mock_close_harness.pressed_ids, native_id)
+	if g_mock_close_harness.close_on_discard && native_id == 9001 {
+		g_mock_close_harness.show_save_sheet = false
+		g_mock_close_harness.window_alive = false
+	}
+	return true
+}
+
+@(private = "file")
+mock_close_has_save_win :: proc(pid: i32, window_id: u32) -> bool {
+	_, _ = pid, window_id
+	return g_mock_close_harness.show_save_sheet
+}
+
+@(private = "file")
+mock_close_noop_sleep :: proc(ms: int) {
+	_ = ms
+}
+
+@(test)
+test_cua_close_save_sheet_detection_and_ownership_guard :: proc(t: ^testing.T) {
+	defer free_all(context.temp_allocator)
+
+	// 1. Pure Save-sheet AX detector checks
+	plain_nodes := []Ui_Node{
+		{native_id = 1, role = .Text_Field, label = "Document Body", value = "Hello"},
+	}
+	has0, btn0 := cua_detect_save_sheet(plain_nodes)
+	testing.expect(t, !has0 && btn0 == nil, "clean window must not trigger save_sheet")
+
+	textedit_sheet := []Ui_Node{
+		{parent = 0, native_id = 9000, role = .Dialog, label = "Save"},
+		{parent = 1, native_id = 9001, role = .Button, label = "Delete"},
+		{parent = 1, native_id = 9002, role = .Button, label = "Cancel"},
+		{parent = 1, native_id = 9003, role = .Button, label = "Save"},
+	}
+	has1, btn1 := cua_detect_save_sheet(textedit_sheet)
+	testing.expect(t, has1 && btn1 != nil && btn1.native_id == 9001, "TextEdit Delete sheet button must be detected")
+
+	curly_sheet := []Ui_Node{
+		{parent = 0, native_id = 9100, role = .Dialog, label = "Do you want to save the changes?"},
+		{parent = 1, native_id = 9101, role = .Button, label = "Don’t Save"},
+		{parent = 1, native_id = 9102, role = .Button, label = "Cancel"},
+		{parent = 1, native_id = 9103, role = .Button, label = "Save"},
+	}
+	has2, btn2 := cua_detect_save_sheet(curly_sheet)
+	testing.expect(t, has2 && btn2 != nil && btn2.native_id == 9101, "curly-apostrophe Don't Save button must be detected")
+
+	ops := Desktop_Close_Ops{
+		issue_close     = mock_close_issue,
+		window_exists   = mock_close_exists,
+		read_nodes      = mock_close_read_nodes,
+		press_node      = mock_close_press_node,
+		has_save_window = mock_close_has_save_win,
+		sleep_ms        = mock_close_noop_sleep,
+	}
+
+	reg: Surface_Registry
+	registry_init(&reg, mock_only = true)
+	defer registry_destroy(&reg)
+
+	info := Surface_Info{
+		id         = "win:4401",
+		kind       = .Desktop_Window,
+		title      = "Untitled 2",
+		app_or_url = "TextEdit",
+		pid        = 440,
+		window_id  = 4401,
+	}
+
+	// 2. Non-agent-owned dirty window (with force_user_window:true, discard_changes:false):
+	// MUST NOT click Delete and MUST report closed=false, save_sheet=true!
+	h := Mock_Close_Harness{
+		window_alive     = true,
+		show_save_sheet  = true,
+		close_on_discard = true,
+		sheet_nodes      = textedit_sheet,
+		pressed_ids      = make([dynamic]u64, 0, 4, context.temp_allocator),
+	}
+	g_mock_close_harness = &h
+	defer { g_mock_close_harness = nil }
+
+	r_user := cua_close_desktop_window_with(ops, &reg, info, false, true, false, context.temp_allocator)
+	testing.expect(t, len(r_user.error_msg) == 0, r_user.error_msg)
+	testing.expect(t, !r_user.closed, "dirty user window with Save sheet must NOT falsely report closed=true")
+	testing.expect(t, r_user.save_sheet, "save_sheet must be true when Save sheet appears")
+	testing.expect(t, !r_user.discarded, "must NOT discard unsaved user data")
+	testing.expect_value(t, len(h.pressed_ids), 0)
+	testing.expect(t, h.window_alive, "user window must remain open")
+
+	// 3. Agent-owned dirty scratch window (in agent_opened_windows):
+	// Dismisses the Save sheet cleanly via Delete button and verifies the window actually closed!
+	reg.agent_opened_windows[4401] = true
+	clear(&h.pressed_ids)
+	h.window_alive = true
+	h.show_save_sheet = true
+
+	r_owned := cua_close_desktop_window_with(ops, &reg, info, false, false, false, context.temp_allocator)
+	testing.expect(t, len(r_owned.error_msg) == 0, r_owned.error_msg)
+	testing.expect(t, r_owned.closed, "agent-owned scratch window must close after dismissing Save sheet")
+	testing.expect(t, r_owned.save_sheet)
+	testing.expect(t, r_owned.discarded)
+	testing.expect_value(t, len(h.pressed_ids), 1)
+	testing.expect_value(t, h.pressed_ids[0], u64(9001))
+	testing.expect(t, !h.window_alive)
+
+	// 4. Non-agent-owned dirty window WITH explicit discard_changes:true + force_user_window:true:
+	// Allowed to dismiss Save sheet cleanly and verify close.
+	delete_key(&reg.agent_opened_windows, u32(4401))
+	clear(&h.pressed_ids)
+	h.window_alive = true
+	h.show_save_sheet = true
+
+	r_disc := cua_close_desktop_window_with(ops, &reg, info, false, true, true, context.temp_allocator)
+	testing.expect(t, len(r_disc.error_msg) == 0, r_disc.error_msg)
+	testing.expect(t, r_disc.closed && r_disc.discarded, "explicit discard_changes:true should dismiss Save sheet")
+	testing.expect_value(t, len(h.pressed_ids), 1)
+
+	// 5. Clean agent-owned window (no Save sheet): closes immediately without pressing any sheet button.
+	reg.agent_opened_windows[4401] = true
+	clear(&h.pressed_ids)
+	h.window_alive = true
+	h.show_save_sheet = false
+
+	r_clean := cua_close_desktop_window_with(ops, &reg, info, false, false, false, context.temp_allocator)
+	testing.expect(t, r_clean.closed && !r_clean.save_sheet && !r_clean.discarded)
+	testing.expect_value(t, len(h.pressed_ids), 0)
+
+	// 6. End-to-end MCP `cua_close` JSON response check (non-agent-owned dirty window -> closed:false, save_sheet:true).
+	sm: Session_Manager
+	session_manager_init(&sm, enable_overlay = false)
+	defer session_manager_destroy(&sm)
+	registry_add_mock(&reg, "win:4401", .Desktop_Window, "Untitled 2", "TextEdit", plain_nodes)
+	if m := registry_find_mock(&reg, "win:4401"); m != nil {
+		m.info.pid = 440
+		m.info.window_id = 4401
+	}
+	delete_key(&reg.agent_opened_windows, u32(4401))
+	ctx := Mcp_Context{reg = &reg, sm = &sm}
+	defer delete(ctx.last_surface)
+
+	prev_ops := cua_set_desktop_close_ops_override(&ops)
+	defer cua_set_desktop_close_ops_override(prev_ops)
+
+	clear(&h.pressed_ids)
+	h.window_alive = true
+	h.show_save_sheet = true
+	close_v, _ := json.parse(transmute([]u8)string(`{"surface":"win:4401","force_user_window":true}`), allocator = context.temp_allocator)
+	cp1, cerr1 := mcp_dispatch_tool(&ctx, "cua_close", close_v.(json.Object), context.temp_allocator)
+	testing.expect(t, !cerr1, cp1)
+	testing.expect(t, strings.contains(cp1, `"closed":false`), cp1)
+	testing.expect(t, strings.contains(cp1, `"save_sheet":true`), cp1)
+	testing.expect_value(t, len(h.pressed_ids), 0)
+
+	// With agent ownership: MCP `cua_close` discards sheet cleanly and returns closed:true, discarded:true.
+	reg.agent_opened_windows[4401] = true
+	close_v2, _ := json.parse(transmute([]u8)string(`{"surface":"win:4401"}`), allocator = context.temp_allocator)
+	cp2, cerr2 := mcp_dispatch_tool(&ctx, "cua_close", close_v2.(json.Object), context.temp_allocator)
+	testing.expect(t, !cerr2, cp2)
+	testing.expect(t, strings.contains(cp2, `"closed":true`), cp2)
+	testing.expect(t, strings.contains(cp2, `"discarded":true`), cp2)
+	testing.expect_value(t, len(h.pressed_ids), 1)
+}

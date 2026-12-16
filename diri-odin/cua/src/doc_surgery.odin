@@ -203,10 +203,11 @@ doc_surgery_jump_find_desktop :: proc(info: Surface_Info, query: string, phys_ke
 }
 
 @(private = "file")
-doc_surgery_verify_ocr_nodes :: proc(info: Surface_Info, replace_text: string) -> (ok: bool, observed: string) {
+doc_surgery_verify_ocr_nodes :: proc(info: Surface_Info, target_node: ^Ui_Node, replace_text: string) -> (ok: bool, observed: string) {
 	if len(replace_text) == 0 do return true, ""
 	if info.window_id == 0 || !reflex_sidecar_daemon_listening() do return false, ""
-	nodes, dok := reflex_sidecar_ocr_delta(info.window_id, info.pid, 0, 0, 1, 1, false, MAX_NODES, context.temp_allocator)
+	rx, ry, rw, rh := critic_ocr_roi_for_node(target_node)
+	nodes, dok := reflex_sidecar_ocr_delta(info.window_id, info.pid, rx, ry, rw, rh, false, MAX_NODES, context.temp_allocator)
 	if !dok || len(nodes) == 0 do return false, ""
 	sb := strings.builder_make(context.temp_allocator)
 	want_l := strings.to_lower(strings.trim_space(replace_text), context.temp_allocator)
@@ -297,12 +298,14 @@ doc_surgery_exec_desktop :: proc(
 						_ = hid_post_text_locked(info.pid, info.window_id, ctext, phys_keys, nil, 0)
 					}
 				}
-				// Step C (Verify): 5ms Reflex `ocr_delta` confirmation.
+				// Step C (Verify): 5ms Reflex `ocr_delta` confirmation strictly cropped to target ROI.
 				v_ok := true
 				if a.verify_ocr || len(a.replace_text) > 0 {
 					time.sleep(25 * time.Millisecond)
-					if o_ok, _ := doc_surgery_verify_ocr_nodes(info, a.replace_text); o_ok {
-						v_ok = true
+					roi_node := critic_resolve_text_target_node(snap, target_node)
+					o_ok, o_obs := doc_surgery_verify_ocr_nodes(info, roi_node, a.replace_text)
+					if len(o_obs) > 0 {
+						v_ok = o_ok
 					}
 				}
 				return true, "", "reflex_ocr_span_patch", v_ok

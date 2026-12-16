@@ -122,6 +122,7 @@ Script_Verify_Receipt :: struct {
 	ood_detected:   bool,
 	rewound:        bool,
 	critic:         Critic_Report,
+	mute_result:    Mute_Result,
 }
 
 @(private = "file")
@@ -188,6 +189,15 @@ script_run_chunk :: proc(
 		if rep.ood_detected do receipt_out.ood_detected = true
 		if rep.rewound do receipt_out.rewound = true
 		if rep.critic.ran do receipt_out.critic = rep.critic
+		if rep.mute_result.has_result {
+			receipt_out.mute_result = Mute_Result{
+				has_result = true,
+				muted      = rep.mute_result.muted,
+				persisted  = rep.mute_result.persisted,
+				pid        = rep.mute_result.pid,
+				surface    = strings.clone(rep.mute_result.surface, context.temp_allocator),
+			}
+		}
 	}
 	if len(rep.error_msg) > 0 {
 		return rep.diff_text, rep.executed, rep.error_msg
@@ -503,17 +513,21 @@ mcp_run_script :: proc(
 
 		case "close":
 			target_sid := jstr(aobj, "surface", cur_surface)
-			close_args := make(json.Object, 4, context.temp_allocator)
+			close_args := make(json.Object, 5, context.temp_allocator)
 			if len(target_sid) > 0 do close_args["surface"] = json.String(target_sid)
 			if jbool(aobj, "close_app", false) do close_args["close_app"] = json.Boolean(true)
 			if jbool(aobj, "force_user_window", false) do close_args["force_user_window"] = json.Boolean(true)
+			if jbool(aobj, "discard_changes", false) do close_args["discard_changes"] = json.Boolean(true)
 			ctxt, cerr := mcp_dispatch_tool(ctx, "cua_close", close_args, context.temp_allocator)
 			if cerr && !is_opt {
 				failed_step = i + 1
 				err_msg = fmt.tprintf("step %d (close): %s", failed_step, ctxt)
 				break
 			}
-			if target_sid == cur_surface do cur_surface = ""
+			last_diff = ctxt
+			if !strings.contains(ctxt, `"closed":false`) && target_sid == cur_surface {
+				cur_surface = ""
+			}
 			executed += 1
 
 		case "chapter":
@@ -536,7 +550,7 @@ mcp_run_script :: proc(
 			want_m := jbool(aobj, "muted", true)
 			persist_m := jbool(aobj, "persist", true)
 			target_s := jstr(aobj, "surface", cur_surface)
-			ok_m, _, err_m := cua_audio_apply_mute(ctx.reg, target_s, want_m, persist_m, context.temp_allocator)
+			ok_m, pid_m, err_m := cua_audio_apply_mute(ctx.reg, target_s, want_m, persist_m, context.temp_allocator)
 			if !ok_m {
 				if is_opt {
 					skipped_opt += 1
@@ -546,6 +560,13 @@ mcp_run_script :: proc(
 					break
 				}
 			} else {
+				receipt.mute_result = Mute_Result{
+					has_result = true,
+					muted      = want_m,
+					persisted  = persist_m,
+					pid        = pid_m,
+					surface    = strings.clone(target_s, context.temp_allocator),
+				}
 				executed += 1
 			}
 
@@ -857,6 +878,17 @@ mcp_run_script :: proc(
 	if receipt.ood_detected do strings.write_string(&sb, `,"ood_detected":true`)
 	if receipt.rewound do strings.write_string(&sb, `,"rewound":true`)
 	critic_write_json_fields(&sb, receipt.critic)
+	if receipt.mute_result.has_result {
+		fmt.sbprintf(&sb, `,"muted":%s,"persisted":%s,"pid":%d`,
+			receipt.mute_result.muted ? "true" : "false",
+			receipt.mute_result.persisted ? "true" : "false",
+			receipt.mute_result.pid,
+		)
+		if len(cur_surface) == 0 && len(receipt.mute_result.surface) > 0 {
+			strings.write_string(&sb, `,"surface":`)
+			write_json_string(&sb, receipt.mute_result.surface)
+		}
+	}
 	if len(last_context_json) > 0 {
 		strings.write_string(&sb, `,"context":`)
 		strings.write_string(&sb, last_context_json)

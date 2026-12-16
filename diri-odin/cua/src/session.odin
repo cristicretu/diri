@@ -280,6 +280,22 @@ session_record_motion :: proc(sm: ^Session_Manager, s: ^Agent_Session, kind: Mot
 	return ev
 }
 
+Mute_Result :: struct {
+	has_result: bool,
+	muted:      bool,
+	persisted:  bool,
+	pid:        i32,
+	surface:    string,
+}
+
+batch_is_audio_control_only :: proc(actions: []Action) -> bool {
+	if len(actions) == 0 do return false
+	for act in actions {
+		if _, is_mute := act.(Act_Mute); !is_mute do return false
+	}
+	return true
+}
+
 Batch_Report :: struct {
 	executed:       int,
 	stopped_early:  bool,
@@ -301,6 +317,8 @@ Batch_Report :: struct {
 	rewound:        bool,
 	// Post-action Eye-Hand Micro-Critic report (populated when `critic: true` is set):
 	critic:         Critic_Report,
+	// Structured audio-control receipt (populated when `op: "mute"` runs in this batch):
+	mute_result:    Mute_Result,
 }
 
 // Records that an app came to the front during this session's action (kept until the batch reports it).
@@ -354,8 +372,11 @@ session_act_batch :: proc(
 		return report
 	}
 
-	// Ensure we have at least one snapshot so @refs can resolve
-	if s.seq == 0 {
+	audio_only := batch_is_audio_control_only(actions)
+
+	// Ensure we have at least one snapshot so @refs can resolve (skip for pure audio/control batches
+	// like `op: "mute"` so we never stall waiting for mirror video frames or Vision OCR).
+	if s.seq == 0 && !audio_only {
 		if _, oerr := registry_observe(reg, sm, surface_id, agent_id, .Tree, MAX_NODES, context.temp_allocator); len(oerr) > 0 {
 			report.error_msg = strings.clone(oerr, allocator)
 			return report
@@ -363,7 +384,7 @@ session_act_batch :: proc(
 	}
 
 	is_mirror := surface_id_prefix(surface_id) == "mirror"
-	if is_mirror do cua_sync_mirror_audio_for_surface(reg, surface_id)
+	if is_mirror && !audio_only do cua_sync_mirror_audio_for_surface(reg, surface_id)
 	last_was_wait := false
 	last_committed_fresh := false
 	last_was_home := false
@@ -379,6 +400,24 @@ session_act_batch :: proc(
 			report.stopped_early = true
 			report.error_msg = strings.clone("interrupted by user steer", allocator)
 			break
+		}
+		if ma, is_mute := act.(Act_Mute); is_mute {
+			persist := ma.has_persist ? ma.persist : true
+			ok_m, pid_m, err_m := cua_audio_apply_mute(reg, surface_id, ma.muted, persist, context.temp_allocator)
+			if !ok_m {
+				report.error_msg = strings.clone(err_m, allocator)
+				break
+			}
+			if len(report.mute_result.surface) > 0 do delete(report.mute_result.surface, allocator)
+			report.mute_result = Mute_Result{
+				has_result = true,
+				muted      = ma.muted,
+				persisted  = persist,
+				pid        = pid_m,
+				surface    = strings.clone(surface_id, allocator),
+			}
+			report.executed += 1
+			continue
 		}
 		snap := session_curr_snapshot(s)
 		v_opts := action_verify_opts(act)
@@ -463,6 +502,7 @@ session_act_batch :: proc(
 							tn = n
 						}
 					}
+					tn = critic_resolve_text_target_node(snap, tn)
 					report.critic = critic_verify_text_action(reg, si, tn, ca.text, ca.mode == .Replace && len(ca.select_text) == 0, ca.auto_fix, allocator)
 				}
 			}
@@ -475,7 +515,7 @@ session_act_batch :: proc(
 							tn = n
 						}
 					}
-					report.critic = critic_verify_text_action(reg, si, tn, ca.replace_text, false, ca.auto_fix, allocator)
+					report.critic = critic_verify_patch_text_action(reg, si, snap, tn, ca, allocator)
 				}
 			}
 		case Act_Drag:
@@ -640,7 +680,7 @@ session_act_batch :: proc(
 		report.observed_state = strings.clone(obs_state_tmp, allocator)
 	}
 
-	if (skip_final_observe || last_was_piped_harvest) && len(report.error_msg) == 0 {
+	if (skip_final_observe || last_was_piped_harvest || audio_only) && len(report.error_msg) == 0 {
 		if len(s.focus_note) > 0 {
 			report.foreground = strings.clone(s.focus_note, allocator)
 			delete(s.focus_note)

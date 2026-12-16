@@ -616,6 +616,7 @@ typedef struct {
     uint32_t       window_id;
     AXUIElementRef skip;  // subtree already walked (the web area)
     AXUIElementRef skip2; // second subtree already walked (e.g. window toolbar)
+    AXUIElementRef skip3; // third subtree already walked (e.g. attached AXSheet)
     CGRect         win_rect;
     CuaRawNode    *out;
     int32_t        cap;
@@ -639,6 +640,7 @@ static void ax_walk_node(
     if (CACurrentMediaTime() > ctx->deadline_sec) return;
     if (ctx->skip && CFEqual(el, ctx->skip)) return;
     if (ctx->skip2 && CFEqual(el, ctx->skip2)) return;
+    if (ctx->skip3 && CFEqual(el, ctx->skip3)) return;
 
     // Per-node short IPC slice so a hung element cannot burn the entire walk deadline.
     double rem = ctx->deadline_sec - CACurrentMediaTime();
@@ -1065,12 +1067,31 @@ int32_t cua_hal_read_ax_tree(
         ctx.window_id = window_id;
         ctx.skip = NULL;
         ctx.skip2 = NULL;
+        ctx.skip3 = NULL;
         ctx.win_rect = win_rect;
         ctx.out = out;
         ctx.cap = cap;
         ctx.count = 0;
         ctx.max_depth = (max_depth > 0) ? max_depth : 18;
         ctx.deadline_sec = CACurrentMediaTime() + ((timeout_ms > 0 ? timeout_ms : 350) / 1000.0);
+
+        // Walk attached modal AXSheet (e.g. Save / Print / Alert sheet) FIRST so its buttons
+        // ("Delete", "Don't Save", "Cancel", "Save") are never starved by large document trees.
+        AXUIElementRef sheet = NULL;
+        if (root) {
+            CFTypeRef sheets = NULL;
+            if (AXUIElementCopyAttributeValue(root, CFSTR("AXSheets"), &sheets) == kAXErrorSuccess && sheets) {
+                if (CFGetTypeID(sheets) == CFArrayGetTypeID() && CFArrayGetCount((CFArrayRef)sheets) > 0) {
+                    sheet = (AXUIElementRef)CFRetain(CFArrayGetValueAtIndex((CFArrayRef)sheets, 0));
+                }
+                CFRelease(sheets);
+            }
+        }
+        if (sheet) {
+            int32_t sh_limit = (cap > 64) ? 48 : (cap / 2);
+            ax_walk_node(&ctx, sheet, 0, 0, 0, false, false, sh_limit);
+            ctx.skip3 = sheet;
+        }
 
         // Native AppKit windows (Mail, Notes, Finder): walk direct AXToolbar FIRST (<= 28 nodes)
         // so primary actions (New Message, Reply, Send, Attach, Search) are never starved by long lists!
@@ -1128,6 +1149,7 @@ int32_t cua_hal_read_ax_tree(
         }
         if (web) CFRelease(web);
         if (toolbar) CFRelease(toolbar);
+        if (sheet) CFRelease(sheet);
 
         if (win_ref) CFRelease(win_ref);
         CFRelease(app);

@@ -219,6 +219,104 @@ is_chooser_or_panel_title :: proc(title: string) -> bool {
 	return false
 }
 
+@(private = "file")
+is_blank_document_title :: proc(title: string) -> bool {
+	t := strings.trim_space(title)
+	if len(t) == 0 do return false
+	low := strings.to_lower(t, context.temp_allocator)
+	return strings.has_prefix(low, "untitled") || strings.contains(low, "blank") || low == "new document"
+}
+
+@(private = "file")
+has_chooser_window :: proc(wins: []Cua_Window_Info, pid: i32) -> bool {
+	for &w in wins {
+		if w.pid != pid || w.is_iphone_mirror do continue
+		title := cstr_buf_to_string(w.title[:])
+		if is_chooser_or_panel_title(title) do return true
+		is_modal := w.layer == 3 || (w.layer >= 8 && w.layer <= 10)
+		if is_modal && w.w >= 200 && w.h >= 120 do return true
+	}
+	return false
+}
+
+// Finds a freshly spawned untitled/blank editable document window for `pid` that
+// did not exist in `before_wids` (excluding Open/Template chooser sheets and restored
+// named user documents).
+find_fresh_blank_document_window :: proc(
+	wins: []Cua_Window_Info,
+	pid: i32,
+	before_wids: map[u32]bool,
+) -> u32 {
+	best_score := -1_000_000
+	best_wid: u32 = 0
+	for &w in wins {
+		if w.pid != pid || w.layer != 0 || w.is_iphone_mirror do continue
+		if w.w < 160 || w.h < 120 do continue
+		if w.window_id in before_wids do continue
+		title := cstr_buf_to_string(w.title[:])
+		if is_chooser_or_panel_title(title) do continue
+		if !is_blank_document_title(title) do continue
+		score := 0
+		if w.is_onscreen do score += 1000
+		score += int(min(w.w * w.h / 10000.0, f32(400.0)))
+		if score > best_score {
+			best_score = score
+			best_wid = w.window_id
+		}
+	}
+	return best_wid
+}
+
+New_Doc_Wait_Decision :: enum u8 {
+	Wait,         // wait briefly for a cold-launched app to auto-create its initial blank window
+	Reuse_Window, // reuse `wid` (already created a fresh document window; do not send extra Cmd+N)
+	Create_New,   // no blank window auto-created -> invoke make new document / Cmd+N
+}
+
+// Pure decision procedure for `open_target(..., new_document = true)`:
+// - If a cold-launched app (e.g. TextEdit) already spawned a fresh untitled blank window
+//   distinct from `before_wids`, reuses it immediately instead of issuing a redundant Cmd+N.
+// - If a file/template chooser appeared, or the app was already warm with windows, or the
+//   cold-launch grace period elapsed without a fresh blank window, requests `Create_New`.
+decide_new_document_action :: proc(
+	wins: []Cua_Window_Info,
+	pid: i32,
+	before_wids: map[u32]bool,
+	cold_launch: bool,
+	elapsed_ms: f64,
+	created_attempts: int,
+	cold_grace_ms: f64 = 550.0,
+) -> (decision: New_Doc_Wait_Decision, wid: u32, is_new: bool) {
+	if blank_wid := find_fresh_blank_document_window(wins, pid, before_wids); blank_wid > 0 {
+		return .Reuse_Window, blank_wid, true
+	}
+	if created_attempts > 0 {
+		if doc_wid, doc_is_new := select_best_new_document_window(wins, pid, before_wids); doc_wid > 0 && (doc_is_new || elapsed_ms >= 900) {
+			return .Reuse_Window, doc_wid, doc_is_new
+		}
+		if created_attempts < 2 && elapsed_ms >= 1100 {
+			return .Create_New, 0, false
+		}
+		return .Wait, 0, false
+	}
+	if has_chooser_window(wins, pid) {
+		if elapsed_ms >= 120 {
+			return .Create_New, 0, false
+		}
+		return .Wait, 0, false
+	}
+	if !cold_launch {
+		if elapsed_ms >= 80 {
+			return .Create_New, 0, false
+		}
+		return .Wait, 0, false
+	}
+	if elapsed_ms >= cold_grace_ms {
+		return .Create_New, 0, false
+	}
+	return .Wait, 0, false
+}
+
 // Selects a real editable document window (`layer == 0`, not an Open/Template chooser sheet)
 // spawned for `pid`, strongly preferring windows not present in `before_wids`.
 select_best_new_document_window :: proc(
@@ -304,13 +402,18 @@ open_target :: proc(
 		}
 	}
 
-	// Snapshot pre-existing window IDs so we know which windows were genuinely spawned by this open.
+	// Snapshot pre-existing window IDs & PIDs so we know which windows were genuinely spawned
+	// by this open and whether the target app cold-launched (had no windows before launch).
 	before_wids := make(map[u32]bool, 64, context.temp_allocator)
+	before_pids := make(map[i32]bool, 32, context.temp_allocator)
 	if reg != nil && !reg.mock_only {
 		pre_wins: [128]Cua_Window_Info
 		pn := cua_hal_list_windows(&pre_wins[0], i32(len(pre_wins)))
 		for i in 0 ..< int(pn) {
 			before_wids[pre_wins[i].window_id] = true
+			if pre_wins[i].pid > 0 {
+				before_pids[pre_wins[i].pid] = true
+			}
 		}
 	}
 
@@ -340,21 +443,18 @@ open_target :: proc(
 		max_wait_ms := len(prefer_title) > 0 ? f64(4500) : (new_document ? f64(5000) : f64(3500))
 		tried_new_win := false
 		new_doc_attempts := 0
+		cold_launch := !(r.pid in before_pids)
 		t_wait := time.tick_now()
 		win_buf: [128]Cua_Window_Info
-		if new_document && len(url) == 0 {
-			// Give a freshly cold-launched app a tiny moment to register its Apple Event port,
-			// then immediately request a blank document (bypassing iWork/TextEdit Open choosers).
-			time.sleep(120 * time.Millisecond)
-			if create_new_document_for_app(r.pid, app, rep.app) {
-				new_doc_attempts = 1
-			}
-		}
-		for {
+		wait_loop: for {
 			elapsed := time.duration_milliseconds(time.tick_since(t_wait))
 			n := cua_hal_list_windows(&win_buf[0], i32(len(win_buf)))
 			if new_document && len(url) == 0 {
-				if doc_wid, is_new := select_best_new_document_window(win_buf[:n], r.pid, before_wids); doc_wid > 0 && (is_new || elapsed >= 900) {
+				dec, doc_wid, is_new := decide_new_document_action(
+					win_buf[:n], r.pid, before_wids, cold_launch, elapsed, new_doc_attempts,
+				)
+				switch dec {
+				case .Reuse_Window:
 					rep.surface = fmt.aprintf("win:%d", doc_wid, allocator = allocator)
 					if is_new {
 						reg.agent_opened_windows[doc_wid] = true
@@ -362,11 +462,11 @@ open_target :: proc(
 					if !foreground && elapsed < 120 {
 						time.sleep(time.Duration(120 - int(elapsed)) * time.Millisecond)
 					}
-					break
-				}
-				if new_doc_attempts < 2 && elapsed >= 650 {
+					break wait_loop
+				case .Create_New:
 					new_doc_attempts += 1
 					_ = create_new_document_for_app(r.pid, app, rep.app)
+				case .Wait:
 				}
 			}
 			found_wid, is_mirror, matched_title := select_best_app_window_ex(win_buf[:n], r.pid, prefer_title)
