@@ -483,10 +483,30 @@ mcp_run_script :: proc(
 				break
 			}
 			r_ref := jstr(aobj, "ref")
-			r_find := jstr(aobj, "find")
+			r_find := jstr(aobj, "find", jstr(aobj, "name"))
 			r_mode := jstr(aobj, "mode", len(r_ref) > 0 ? "" : "snapshot")
 			r_lim := jint(aobj, "max_chars", 4000)
-			rtxt, rerr := script_observe_surface(ctx, cur_surface, agent, r_ref, r_find, r_mode, r_lim, context.temp_allocator)
+			r_sp := parse_spatial_anchor(aobj, context.temp_allocator)
+			rtxt: string
+			rerr: bool
+			if len(r_ref) == 0 && spatial_anchor_active(r_sp) {
+				f_args := make(json.Object, 12, context.temp_allocator)
+				f_args["surface"] = json.String(cur_surface)
+				f_args["agent_id"] = json.String(agent)
+				if len(r_find) > 0 do f_args["find"] = json.String(r_find)
+				if rr := jstr(aobj, "role"); len(rr) > 0 do f_args["role"] = json.String(rr)
+				if len(r_sp.same_row_as) > 0 do f_args["same_row_as"] = json.String(r_sp.same_row_as)
+				if len(r_sp.right_of) > 0 do f_args["right_of"] = json.String(r_sp.right_of)
+				if len(r_sp.left_of) > 0 do f_args["left_of"] = json.String(r_sp.left_of)
+				if len(r_sp.below) > 0 do f_args["below"] = json.String(r_sp.below)
+				if len(r_sp.above) > 0 do f_args["above"] = json.String(r_sp.above)
+				if len(r_sp.inside) > 0 do f_args["inside"] = json.String(r_sp.inside)
+				if len(r_sp.near) > 0 do f_args["near"] = json.String(r_sp.near)
+				if len(r_sp.icon) > 0 do f_args["icon"] = json.String(r_sp.icon)
+				rtxt, rerr = mcp_dispatch_tool(ctx, "cua_find", f_args, context.temp_allocator)
+			} else {
+				rtxt, rerr = script_observe_surface(ctx, cur_surface, agent, r_ref, r_find, r_mode, r_lim, context.temp_allocator)
+			}
 			if rerr {
 				if is_opt {
 					skipped_opt += 1

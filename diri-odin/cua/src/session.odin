@@ -415,7 +415,7 @@ session_act_batch :: proc(
 				if cls_ok {
 					used_reflex_cls = true
 					if !is_stuck {
-						if diff_sim, diff_ok := reflex_sidecar_state_diff(step_info.window_id, step_info.pid, cp_name); diff_ok && diff_sim > 0.98 {
+						if diff_sim, diff_ok := reflex_sidecar_state_diff(step_info.window_id, step_info.pid, step_info.app_or_url, cp_name); diff_ok && diff_sim > 0.98 {
 							is_stuck = true
 						}
 					}
@@ -520,12 +520,13 @@ session_act_batch :: proc(
 			if is_wait && !last_committed_fresh {
 				next_needs_snap := false
 				switch na in next_act {
-				case Act_Click: next_needs_snap = len(na.name) > 0 && na.ref == 0
-				case Act_Fill:  next_needs_snap = len(na.name) > 0 && na.ref == 0
-				case Act_Hover: next_needs_snap = len(na.name) > 0 && na.ref == 0
-				case Act_Clear: next_needs_snap = len(na.name) > 0 && na.ref == 0
+				case Act_Click: next_needs_snap = (len(na.name) > 0 || spatial_anchor_active(na.spatial)) && na.ref == 0
+				case Act_Fill:  next_needs_snap = (len(na.name) > 0 || spatial_anchor_active(na.spatial)) && na.ref == 0
+				case Act_Hover: next_needs_snap = (len(na.name) > 0 || spatial_anchor_active(na.spatial)) && na.ref == 0
+				case Act_Clear: next_needs_snap = (len(na.name) > 0 || spatial_anchor_active(na.spatial)) && na.ref == 0
+				case Act_Select: next_needs_snap = (len(na.name) > 0 || spatial_anchor_active(na.spatial)) && na.ref == 0
 				case Act_Goto:  next_needs_snap = is_mirror && strings.equal_fold(strings.trim_space(na.url), "back")
-				case Act_Select, Act_Scroll, Act_Scroll_To, Act_Scroll_To_Top, Act_Harvest_List, Act_Key, Act_Swipe, Act_Drag, Act_Menu, Act_Wait_Idle, Act_Upload, Act_Dialog, Act_Rewind:
+				case Act_Scroll, Act_Scroll_To, Act_Scroll_To_Top, Act_Harvest_List, Act_Key, Act_Swipe, Act_Drag, Act_Menu, Act_Wait_Idle, Act_Upload, Act_Dialog, Act_Rewind:
 				}
 				if next_needs_snap {
 					_, _ = registry_observe(reg, sm, surface_id, agent_id, .Tree, MAX_NODES, context.temp_allocator)

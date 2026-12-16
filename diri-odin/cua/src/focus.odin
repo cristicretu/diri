@@ -144,14 +144,19 @@ window_matches_prefer_title :: proc(title, prefer: string) -> bool {
 }
 
 // Picks the primary interactive window for `pid` when an app launches (skipping
-// offscreen "Save Panel Accessory View" / tiny auxiliary windows in favor of the main window).
+// offscreen "Save Panel Accessory View" / tiny auxiliary windows in favor of the main window,
+// while still surfacing modal NSOpenPanel / AXSheet / AXDialog choosers such as iWork's
+// Pages/Keynote/Numbers template or file picker when no normal layer-0 document window exists).
 // When `prefer_title` is non-empty (e.g. a filename passed to cua_open), strongly prefers
 // the window displaying that document over pre-existing or restored windows of the same app.
 select_best_app_window_ex :: proc(wins: []Cua_Window_Info, pid: i32, prefer_title := "") -> (wid: u32, is_mirror: bool, matched_title: bool) {
 	best_score := -1_000_000
 	for &w in wins {
-		if w.pid != pid || w.layer != 0 do continue
+		if w.pid != pid do continue
+		is_modal := w.layer == 3 || (w.layer >= 8 && w.layer <= 10)
+		if w.layer != 0 && !is_modal do continue
 		score := 0
+		if w.layer == 0 do score += 300
 		if w.is_onscreen do score += 1000
 		if w.w >= 160 && w.h >= 120 do score += 500
 		else if w.w < 100 || w.h < 80 do score -= 800
@@ -208,6 +213,16 @@ open_target :: proc(
 		}
 	}
 
+	// Snapshot pre-existing window IDs so we know which windows were genuinely spawned by this open.
+	before_wids := make(map[u32]bool, 64, context.temp_allocator)
+	if reg != nil && !reg.mock_only {
+		pre_wins: [128]Cua_Window_Info
+		pn := cua_hal_list_windows(&pre_wins[0], i32(len(pre_wins)))
+		for i in 0 ..< int(pn) {
+			before_wids[pre_wins[i].window_id] = true
+		}
+	}
+
 	before := focus_frontmost()
 	watch: u64 = !foreground ? cua_hal_focus_watch_begin(before, 0) : 0
 	r := cua_hal_open(
@@ -242,18 +257,24 @@ open_target :: proc(
 			if found_wid > 0 && (len(prefer_title) == 0 || matched_title || elapsed >= 2500) {
 				pref := is_mirror ? "mirror" : "win"
 				rep.surface = fmt.aprintf("%s:%d", pref, found_wid, allocator = allocator)
+				if !is_mirror && !(found_wid in before_wids) {
+					reg.agent_opened_windows[found_wid] = true
+				}
 				// Brief settle (120ms) so self-activating apps are still caught by focus guard.
 				if !foreground && elapsed < 120 {
 					time.sleep(time.Duration(120 - int(elapsed)) * time.Millisecond)
 				}
 				break
 			}
-			// Some apps (e.g. Ghostty) only create their initial window on didBecomeActive;
-			// invoke File > New Window via AXMenuBar in the background so they open a window
-			// with zero focus steal.
+			// Some apps (e.g. Ghostty, iWork Pages/Keynote/Numbers) only create their initial
+			// window/chooser on didBecomeActive or Cmd+N; invoke File > New Window or Cmd+N
+			// via AXMenuBar in the background so they open a window with zero focus steal.
 			if found_wid == 0 && len(url) == 0 && !tried_new_win && elapsed >= 900 {
 				tried_new_win = true
-				_ = cua_hal_ax_invoke_menu(r.pid, "File > New Window", nil, 0)
+				rc_nw := cua_hal_ax_invoke_menu(r.pid, "File > New Window", nil, 0)
+				if rc_nw != CUA_ACT_OK_VERIFIED && rc_nw != CUA_ACT_OK_UNVERIFIED {
+					_ = cua_hal_ax_invoke_shortcut(r.pid, 0, "n", 8, nil, 0)
+				}
 			}
 			if elapsed >= max_wait_ms do break
 			time.sleep(40 * time.Millisecond)

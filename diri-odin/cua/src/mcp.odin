@@ -88,9 +88,9 @@ mcp_tools_list_json :: proc() -> string {
 		`{"name":"cua_run_task","description":"Optional worker delegation: hands a plain-English UI goal to a separate low-effort worker (or runs the local zero-cost form router). Prefer batching directly in cua_act unless delegation is explicitly requested.","inputSchema":{"type":"object","properties":{"goal":{"type":"string","description":"Plain-English UI goal to complete in the background"},"surface":{"type":"string","description":"Optional existing surface ID"},"host":{"type":"string","description":"Optional SSH host alias (e.g. \"forge\")"},"agent_id":{"type":"string"},"data":{"type":"object","additionalProperties":{"type":"string"}},"max_steps":{"type":"integer"}},"required":["goal"]}},` +
 		`{"name":"cua_skills","description":"Desktop & web skills: auto-detect or learn repeatable workflows once and replay batches with 0 LLM calls. Actions: list, summary, detected, save_detected, learn, trace, save, run {app, skill, args|args_list}, forget, history, rollback, abandon.","inputSchema":{"type":"object","properties":{"action":{"type":"string","enum":["list","summary","detected","save_detected","learn","trace","save","run","forget","history","rollback","abandon"]},"host":{"type":"string","description":"Optional SSH host alias (e.g. \"forge\") to run skills on a remote host"},"app":{"type":"string","description":"App name, bundle id, or web origin (e.g. Weather, com.apple.weather, web.linear.app, https://linear.app)"},"name":{"type":"string","description":"save_detected: snake_case name for the auto-detected skill"},"skill":{"description":"Skill name (string for run/forget/history/rollback) or skill definition object (for save)"},"goal":{"type":"string","description":"learn/save_detected: one-sentence goal of the skill"},"args":{"type":"object","description":"run: parameter values for one run"},"args_list":{"type":"array","items":{"type":"object"},"description":"run: batch of up to 50 parameter objects"},"example_args":{"type":"object","description":"save: real example parameter values used to verify the skill by replaying it"},"verify":{"type":"string","enum":["full","until_last","none"],"description":"save/save_detected: verification mode (default full for save, none for save_detected; until_last for destructive skills)"},"confirm":{"type":"boolean","description":"run: required when running a destructive skill over multiple items after user approval"},"continue_on_error":{"type":"boolean","description":"run: keep going after a failed item in args_list"},"version":{"type":"integer","description":"rollback: earlier version number from history"},"agent_id":{"type":"string"}},"required":["action"]}},` +
 		`{"name":"cua_record","description":"Record a chaptered H.264 QA video of your background browser/app session so the person can watch every test inline in chat. Actions: start {title, surface?, fps?}, chapter {title, status?}, check {label, status: passed|failed|info}, stop {summary?} (returns markdown ![Title](diri-recording://<id>) to paste in your reply), status, list.","inputSchema":{"type":"object","properties":{"action":{"type":"string","enum":["start","chapter","check","stop","status","list"]},"title":{"type":"string","description":"start: recording title; chapter: test/chapter name"},"label":{"type":"string","description":"check: assertion text (e.g. \"Sorting updates table rows\")"},"status":{"type":"string","enum":["passed","failed","info"],"description":"chapter/check outcome"},"summary":{"type":"string","description":"stop: concise summary shown in the player sidebar"},"surface":{"type":"string","description":"start: optional surface ID (auto-binds to first cua_open surface if omitted)"},"fps":{"type":"integer","description":"start: target capture fps (default 8)"},"width":{"type":"integer"},"height":{"type":"integer"}},"required":["action"]}},` +
-		`{"name":"cua_act","description":"Run a multi-step UI script in ONE call and batch the whole sequence at native speed (open/switch/close, optional:true, wait, assert, read, px/py phone coords, scroll_to, scroll_to_top, harvest_list, screenshot:true, frames:2..4 filmstrip, chapter/check). Stops on unexpected UI state and returns the live snapshot for 1-turn recovery.","inputSchema":{"type":"object","properties":{"surface":{"type":"string"},"find":{"type":"string","description":"Only return lines containing this text"},"wait_for":{"type":"string","description":"Wait until this text appears after the batch before returning"},"screenshot":{"type":"boolean","description":"Also attach a screenshot (phone-cropped on mirrored iOS) in the same response to avoid an extra cua_observe round-trip"},"annotate":{"type":"boolean","description":"When screenshot:true, overlay @ref Set-of-Marks boxes"},"frames":{"type":"integer","description":"When screenshot:true on mirrored iOS, capture 2..4 frames stitched into a horizontal filmstrip (default 1)"},"interval_ms":{"type":"integer","description":"Filmstrip spacing between frames in ms (150..2000, default 600)"},"actions":{"type":"array","items":{"type":"object","properties":{"op":{"type":"string","enum":["open","switch","close","click","fill","type","select_text","key","scroll","swipe","drag","hover","clear","select","scroll_to","scroll_to_top","harvest_list","menu","wait","goto","back","home","upload","dialog","assert","read","chapter","check"]},"optional":{"type":"boolean","description":"If true, silently skip this step when the target is absent (ideal for cookie banners, modals, or onboarding splashes)"},"confirm":{"type":"boolean","description":"click: show an inline confirmation pill beside the target before clicking an irreversible control (Send/Delete/Pay)"},"expect_change":{"type":"boolean","description":"click: on mirrored iOS, retry tap once automatically if frame_hash does not change within 180ms"},"verify_state":{"type":"string","description":"Expected visual state name checked after the step via Reflex (retries once if stuck; pauses with ood_detected:true on unexpected popup/CAPTCHA)"},"auto_rewind":{"type":"boolean","description":"If ood_detected triggers during verify_state, invoke Reflex rewind back to the pre-step checkpoint"},"state_name":{"type":"string","description":"Optional visual state label to auto-learn via Reflex after a verified step"},"callout":{"type":"string","description":"click: brief action callout shown beside the target highlight"},"on_change":{"type":"boolean","description":"wait: wake on the first real pixel change via Reflex"},"after_change":{"type":"boolean","description":"wait: on mirrored iOS, wait for frame_hash to change before testing text/not_text"},"not_text":{"type":"string","description":"wait: | OR-separated text that must disappear before returning"},"direction":{"type":"string","enum":["down","up"],"description":"scroll_to/harvest_list: scroll direction (default down)"},"max_pages":{"type":"integer","description":"harvest_list: maximum pages to scrape (1..15, default 5)"},"stop_text":{"type":"string","description":"harvest_list: optional | OR-separated text to stop harvesting early"},"ref":{"type":"string","description":"e12 from a browser snapshot, or 12 from a desktop tree"},"role":{"type":"string","description":"Optional semantic role (button, input, link, tab, checkbox, switch, combobox, select, row) when omitting ref"},"name":{"type":"string","description":"Optional semantic label substring when omitting ref (or target label for scroll_to; supports | alternatives)"},"prompt":{"type":"string","description":"Optional visual description for clicking pixel-only icons or canvas items when Reflex is installed"},"nth":{"type":"integer","description":"0-based index for semantic matches"},"max_scrolls":{"type":"integer","description":"scroll_to: maximum swipe/scroll attempts when searching for name on mobile (default 5)"},"app":{"type":"string","description":"open/switch: desktop app name"},"title":{"type":"string","description":"switch/chapter: window/sheet title substring or chapter title"},"surface":{"type":"string","description":"switch/close: explicit surface ID"},"profile":{"type":"string","description":"open: browser profile name or folder"},"close_app":{"type":"boolean","description":"close: also quit the desktop app"},"absent":{"type":"string","description":"assert: text that must NOT be present"},"format":{"type":"string","description":"assert: comma-separated rich-text marks required on ref (bold,italic,underline,heading,list,bullet,ordered,code,link)"},"label":{"type":"string","description":"check/assert: check label (auto-logged when recording)"},"status":{"type":"string","enum":["passed","failed","info"],"description":"chapter/check status"},"as":{"type":"string","description":"read: output key name"},"from_ref":{"type":"string","description":"drag: source @ref"},"to_ref":{"type":"string","description":"drag: destination @ref"},"from_name":{"type":"string","description":"drag: source element label"},"to_name":{"type":"string","description":"drag: destination element/column label"},"from_prompt":{"type":"string","description":"drag: visual source description when Reflex is installed"},"to_prompt":{"type":"string","description":"drag: visual destination description when Reflex is installed"},"from_role":{"type":"string","description":"drag: optional source role"},"to_role":{"type":"string","description":"drag: optional destination role"},"from_edge":{"type":"string","enum":["center","top","bottom","left","right"],"description":"drag: anchor on source element edge"},"from_x":{"type":"number"},"from_y":{"type":"number"},"to_x":{"type":"number"},"to_y":{"type":"number"},"replace":{"type":"string","description":"select_text: optional replacement text"},"text":{"type":"string","description":"fill/type/select: value. wait/assert: expected text. dialog: prompt text. menu: path"},"mode":{"type":"string","enum":["replace","insert","start","end"],"description":"fill/type: replace (default for fill), insert at caret (default for type), start, or end"},"select_text":{"type":"string","description":"fill/type: select exact substring inside field/rich-text editor"},"paths":{"type":"array","items":{"type":"string"},"description":"upload: local file paths to attach to <input type=file> without OS dialog"},"accept":{"type":"boolean","description":"dialog: true to accept/OK (default), false to dismiss/Cancel"},"path":{"type":"string","description":"menu: menu bar path like \"File > Save\""},"submit":{"type":"boolean","description":"fill/type: press Enter after typing"},"paste":{"type":"boolean","description":"fill/type: opt-in fast clipboard paste (~20ms, restores clipboard; falls back to typing)"},"key":{"type":"string","description":"Enter, Tab, Escape, Backspace, Delete, Arrow*, Home, End, F1..F12, or any char"},"mods":{"description":"1 shift, 2 ctrl, 4 alt, 8 cmd, or array like [\"cmd\",\"shift\"]"},"url":{"type":"string","description":"open/goto: URL or file path, or back"},"dy":{"type":"number","description":"Positive scrolls down"},"dx":{"type":"number"},"x":{"type":"number"},"y":{"type":"number"},"px":{"type":"number","description":"Phone-relative 0..1 X inside mirrored iOS screen (independent of Device Hub sidebar/zoom)"},"py":{"type":"number","description":"Phone-relative 0..1 Y inside mirrored iOS screen (independent of Device Hub sidebar/zoom)"},"coord_space":{"type":"string","enum":["window","phone","screenshot"],"description":"Interpret x/y/x0/y0/x1/y1 in window or phone-relative 0..1 space, or (browser tabs) in pixels of the last screenshot"},"x0":{"type":"number"},"y0":{"type":"number"},"x1":{"type":"number"},"y1":{"type":"number"},"px0":{"type":"number","description":"Phone-relative 0..1 swipe start X"},"py0":{"type":"number","description":"Phone-relative 0..1 swipe start Y"},"px1":{"type":"number","description":"Phone-relative 0..1 swipe end X"},"py1":{"type":"number","description":"Phone-relative 0..1 swipe end Y"},"inertia":{"type":"boolean","description":"swipe: false for dead-stop list scrolling without flick momentum (default true)"},"double":{"type":"boolean"},"right":{"type":"boolean"},"duration_ms":{"type":"integer"},"ms":{"type":"integer","description":"Alias for duration_ms (wait: how long)"},"wait_ms":{"type":"integer","description":"switch: max ms to wait for new sheet/window"},"trusted":{"type":"boolean","description":"Person's browser only: true sends this step as real input. A plain click that changes nothing is repeated once as real input and noted; false turns that off"}},"required":["op"]}},"agent_id":{"type":"string"},"stop_on_change":{"type":"boolean"}},"required":["actions"]}},` +
+		`{"name":"cua_act","description":"Run a multi-step UI script in ONE call and batch the whole sequence at native speed (open/switch/close, optional:true, wait, assert, read, px/py phone coords, scroll_to, scroll_to_top, harvest_list, screenshot:true, frames:2..4 filmstrip, chapter/check). Stops on unexpected UI state and returns the live snapshot for 1-turn recovery.","inputSchema":{"type":"object","properties":{"surface":{"type":"string"},"find":{"type":"string","description":"Only return lines containing this text"},"wait_for":{"type":"string","description":"Wait until this text appears after the batch before returning"},"screenshot":{"type":"boolean","description":"Also attach a screenshot (phone-cropped on mirrored iOS) in the same response to avoid an extra cua_observe round-trip"},"annotate":{"type":"boolean","description":"When screenshot:true, overlay @ref Set-of-Marks boxes"},"frames":{"type":"integer","description":"When screenshot:true on mirrored iOS, capture 2..4 frames stitched into a horizontal filmstrip (default 1)"},"interval_ms":{"type":"integer","description":"Filmstrip spacing between frames in ms (150..2000, default 600)"},"actions":{"type":"array","items":{"type":"object","properties":{"op":{"type":"string","enum":["open","switch","close","click","fill","type","select_text","key","scroll","swipe","drag","hover","clear","select","scroll_to","scroll_to_top","harvest_list","menu","wait","goto","back","home","upload","dialog","assert","read","chapter","check"]},"optional":{"type":"boolean","description":"If true, silently skip this step when the target is absent (ideal for cookie banners, modals, or onboarding splashes)"},"confirm":{"type":"boolean","description":"click: show an inline confirmation pill beside the target before clicking an irreversible control (Send/Delete/Pay)"},"expect_change":{"type":"boolean","description":"click: on mirrored iOS, retry tap once automatically if frame_hash does not change within 180ms"},"verify_state":{"type":"string","description":"Expected visual state name checked after the step via Reflex (retries once if stuck; pauses with ood_detected:true on unexpected popup/CAPTCHA)"},"auto_rewind":{"type":"boolean","description":"If ood_detected triggers during verify_state, invoke Reflex rewind back to the pre-step checkpoint"},"state_name":{"type":"string","description":"Optional visual state label to auto-learn via Reflex after a verified step"},"callout":{"type":"string","description":"click: brief action callout shown beside the target highlight"},"on_change":{"type":"boolean","description":"wait: wake on the first real pixel change via Reflex"},"after_change":{"type":"boolean","description":"wait: on mirrored iOS, wait for frame_hash to change before testing text/not_text"},"not_text":{"type":"string","description":"wait: | OR-separated text that must disappear before returning"},"direction":{"type":"string","enum":["down","up"],"description":"scroll_to/harvest_list: scroll direction (default down)"},"max_pages":{"type":"integer","description":"harvest_list: maximum pages to scrape (1..15, default 5)"},"stop_text":{"type":"string","description":"harvest_list: optional | OR-separated text to stop harvesting early"},"ref":{"type":"string","description":"e12 from a browser snapshot, or 12 from a desktop tree"},"role":{"type":"string","description":"Optional semantic role (button, input, link, tab, checkbox, switch, combobox, select, row) when omitting ref"},"name":{"type":"string","description":"Optional semantic label substring when omitting ref (or target label for scroll_to; supports | alternatives)"},"same_row_as":{"type":"string","description":"Relational anchor: match target on the same row as this label (supports | alternatives)"},"right_of":{"type":"string","description":"Relational anchor: closest target right of this label"},"left_of":{"type":"string","description":"Relational anchor: closest target left of this label"},"below":{"type":"string","description":"Relational anchor: closest target below this label"},"above":{"type":"string","description":"Relational anchor: closest target above this label"},"inside":{"type":"string","description":"Relational anchor: target strictly inside this container label"},"near":{"type":"string","description":"Relational anchor: nearest target by Euclidean distance to this label"},"icon":{"type":"string","description":"Semantic/visual icon label (e.g. \"trash\", \"Send\", \"top-right icon\", \"gear\") across Visual CV, AX, DOM, and Reflex ANE"},"prompt":{"type":"string","description":"Optional visual description for clicking pixel-only icons or canvas items when Reflex is installed"},"nth":{"type":"integer","description":"0-based index for semantic matches"},"max_scrolls":{"type":"integer","description":"scroll_to: maximum swipe/scroll attempts when searching for name on mobile (default 5)"},"app":{"type":"string","description":"open/switch: desktop app name"},"title":{"type":"string","description":"switch/chapter: window/sheet title substring or chapter title"},"surface":{"type":"string","description":"switch/close: explicit surface ID"},"profile":{"type":"string","description":"open: browser profile name or folder"},"close_app":{"type":"boolean","description":"close: also quit the desktop app"},"absent":{"type":"string","description":"assert: text that must NOT be present"},"format":{"type":"string","description":"assert: comma-separated rich-text marks required on ref (bold,italic,underline,heading,list,bullet,ordered,code,link)"},"label":{"type":"string","description":"check/assert: check label (auto-logged when recording)"},"status":{"type":"string","enum":["passed","failed","info"],"description":"chapter/check status"},"as":{"type":"string","description":"read: output key name"},"from_ref":{"type":"string","description":"drag: source @ref"},"to_ref":{"type":"string","description":"drag: destination @ref"},"from_name":{"type":"string","description":"drag: source element label"},"to_name":{"type":"string","description":"drag: destination element/column label"},"from_prompt":{"type":"string","description":"drag: visual source description when Reflex is installed"},"to_prompt":{"type":"string","description":"drag: visual destination description when Reflex is installed"},"from_role":{"type":"string","description":"drag: optional source role"},"to_role":{"type":"string","description":"drag: optional destination role"},"to_right_of":{"type":"string","description":"drag: drop beside right edge of this anchor"},"to_left_of":{"type":"string","description":"drag: drop beside left edge of this anchor"},"to_below":{"type":"string","description":"drag: drop below this anchor"},"to_above":{"type":"string","description":"drag: drop above this anchor"},"to_inside":{"type":"string","description":"drag: drop inside center of this container anchor"},"from_edge":{"type":"string","enum":["center","top","bottom","left","right"],"description":"drag: anchor on source element edge"},"from_x":{"type":"number"},"from_y":{"type":"number"},"to_x":{"type":"number"},"to_y":{"type":"number"},"replace":{"type":"string","description":"select_text: optional replacement text"},"text":{"type":"string","description":"fill/type/select: value. wait/assert: expected text. dialog: prompt text. menu: path"},"mode":{"type":"string","enum":["replace","insert","start","end"],"description":"fill/type: replace (default for fill), insert at caret (default for type), start, or end"},"select_text":{"type":"string","description":"fill/type: select exact substring inside field/rich-text editor"},"paths":{"type":"array","items":{"type":"string"},"description":"upload: local file paths to attach to <input type=file> without OS dialog"},"accept":{"type":"boolean","description":"dialog: true to accept/OK (default), false to dismiss/Cancel"},"path":{"type":"string","description":"menu: menu bar path like \"File > Save\""},"submit":{"type":"boolean","description":"fill/type: press Enter after typing"},"paste":{"type":"boolean","description":"fill/type: opt-in fast clipboard paste (~20ms, restores clipboard; falls back to typing)"},"key":{"type":"string","description":"Enter, Tab, Escape, Backspace, Delete, Arrow*, Home, End, F1..F12, or any char"},"mods":{"description":"1 shift, 2 ctrl, 4 alt, 8 cmd, or array like [\"cmd\",\"shift\"]"},"url":{"type":"string","description":"open/goto: URL or file path, or back"},"dy":{"type":"number","description":"Positive scrolls down"},"dx":{"type":"number"},"x":{"type":"number"},"y":{"type":"number"},"px":{"type":"number","description":"Phone-relative 0..1 X inside mirrored iOS screen (independent of Device Hub sidebar/zoom)"},"py":{"type":"number","description":"Phone-relative 0..1 Y inside mirrored iOS screen (independent of Device Hub sidebar/zoom)"},"coord_space":{"type":"string","enum":["window","phone","screenshot"],"description":"Interpret x/y/x0/y0/x1/y1 in window or phone-relative 0..1 space, or (browser tabs) in pixels of the last screenshot"},"x0":{"type":"number"},"y0":{"type":"number"},"x1":{"type":"number"},"y1":{"type":"number"},"px0":{"type":"number","description":"Phone-relative 0..1 swipe start X"},"py0":{"type":"number","description":"Phone-relative 0..1 swipe start Y"},"px1":{"type":"number","description":"Phone-relative 0..1 swipe end X"},"py1":{"type":"number","description":"Phone-relative 0..1 swipe end Y"},"inertia":{"type":"boolean","description":"swipe: false for dead-stop list scrolling without flick momentum (default true)"},"double":{"type":"boolean"},"right":{"type":"boolean"},"duration_ms":{"type":"integer"},"ms":{"type":"integer","description":"Alias for duration_ms (wait: how long)"},"wait_ms":{"type":"integer","description":"switch: max ms to wait for new sheet/window"},"trusted":{"type":"boolean","description":"Person's browser only: true sends this step as real input. A plain click that changes nothing is repeated once as real input and noted; false turns that off"}},"required":["op"]}},"agent_id":{"type":"string"},"stop_on_change":{"type":"boolean"}},"required":["actions"]}},` +
 		`{"name":"cua_observe","description":"Read any surface (browser tab, desktop window, iPhone Mirroring, simulator). Modes: snapshot/tree (@ref view), diff, screenshot (annotate:true for Set-of-Marks, frames:2..4 for filmstrip on mirrored iOS), vision (OCR), or console (JS/network errors). Pass ref:\"@e5\" for full untruncated content or offset:N to paginate.","inputSchema":{"type":"object","properties":{"surface":{"type":"string"},"mode":{"type":"string","enum":["snapshot","diff","screenshot","tree","vision","console"]},"ref":{"type":"string","description":"Optional @ref to read full untruncated content and caret/selection state"},"find":{"type":"string"},"offset":{"type":"integer","description":"0-based line offset for paginating long snapshots"},"interactive_only":{"type":"boolean","description":"Desktop: show only interactive controls"},"annotate":{"type":"boolean","description":"Screenshot: overlay @ref bounding boxes (Set-of-Marks)"},"frames":{"type":"integer","description":"Screenshot on mirrored iOS: capture 2..4 frames stitched side-by-side into one filmstrip JPEG (default 1)"},"interval_ms":{"type":"integer","description":"Filmstrip spacing between frames in ms (150..2000, default 600)"},"max_nodes":{"type":"integer"},"max_chars":{"type":"integer"},"agent_id":{"type":"string"}}}},` +
-		`{"name":"cua_find","description":"Find matching interactive elements on a surface by text or role and return only their @refs (minimal tokens).","inputSchema":{"type":"object","properties":{"surface":{"type":"string"},"find":{"type":"string","description":"Substring or | alternatives"},"role":{"type":"string","description":"Optional role filter (button, input, link, checkbox, row, etc.)"},"agent_id":{"type":"string"}}}},` +
+		`{"name":"cua_find","description":"Find matching interactive elements on a surface by text, role, icon, or spatial relation (same_row_as/right_of/left_of/below/above/inside/near) and return matched @refs with modality and distance score.","inputSchema":{"type":"object","properties":{"surface":{"type":"string"},"find":{"type":"string","description":"Substring or | alternatives"},"name":{"type":"string","description":"Alias for find (substring or | alternatives)"},"role":{"type":"string","description":"Optional role filter (button, input, link, checkbox, row, etc.)"},"same_row_as":{"type":"string","description":"Match elements on the same row as this anchor label"},"right_of":{"type":"string","description":"Match elements right of this anchor label"},"left_of":{"type":"string","description":"Match elements left of this anchor label"},"below":{"type":"string","description":"Match elements below this anchor label"},"above":{"type":"string","description":"Match elements above this anchor label"},"inside":{"type":"string","description":"Match elements strictly inside this container label"},"near":{"type":"string","description":"Match elements nearest to this anchor label"},"icon":{"type":"string","description":"Match semantic/visual icon label (e.g. \"trash\", \"Send\", \"top-right icon\", \"gear\")"},"agent_id":{"type":"string"}}}},` +
 		`{"name":"cua_close","description":"Close an agent-opened browser tab, or a desktop window (pass close_app:true to quit a non-system app).","inputSchema":{"type":"object","properties":{"surface":{"type":"string"},"close_app":{"type":"boolean"}}}},` +
 		`{"name":"cua_list_surfaces","description":"List desktop app windows (including sheets and off-Space windows), iPhone Mirroring, iOS simulators, and browser tabs. Pass host:\"forge\" for a remote VPS/host. Not needed for new web pages: use cua_open.","inputSchema":{"type":"object","properties":{"filter":{"type":"string","description":"Substring of title, app, URL or kind"},"host":{"type":"string","description":"Optional SSH host alias (e.g. \"forge\")"}}}},` +
 		`{"name":"cua_lease","description":"Acquire or release a cross-process surface lease, spawn a background tab, or boot a simulator.","inputSchema":{"type":"object","properties":{"action":{"type":"string","enum":["acquire","release","spawn_tab","boot_sim"]},"surface":{"type":"string"},"agent_id":{"type":"string"},"url":{"type":"string"},"profile":{"type":"string","description":"spawn_tab: browser profile name or folder; keep it when retrying"},"udid":{"type":"string"}},"required":["action"]}},` +
@@ -243,6 +243,7 @@ mcp_parse_actions_array :: proc(arr: json.Array, allocator := context.temp_alloc
 				anchor        = strings.clone(jstr(aobj, "anchor"), allocator),
 				relation      = strings.clone(jstr(aobj, "relation"), allocator),
 				target_kind   = strings.clone(jstr(aobj, "target_kind"), allocator),
+				spatial       = parse_spatial_anchor(aobj, allocator),
 				nth           = max(0, jint(aobj, "nth", 0)),
 			})
 		case "fill", "type":
@@ -256,6 +257,7 @@ mcp_parse_actions_array :: proc(arr: json.Array, allocator := context.temp_alloc
 				mode        = parse_fill_mode(jstr(aobj, "mode"), op == "type"),
 				role        = strings.clone(jstr(aobj, "role"), allocator),
 				name        = strings.clone(jstr(aobj, "name"), allocator),
+				spatial     = parse_spatial_anchor(aobj, allocator),
 				nth         = max(0, jint(aobj, "nth", 0)),
 				select_text = strings.clone(jstr(aobj, "select_text"), allocator),
 			})
@@ -280,36 +282,40 @@ mcp_parse_actions_array :: proc(arr: json.Array, allocator := context.temp_alloc
 				mode        = .Replace,
 				role        = strings.clone(jstr(aobj, "role"), allocator),
 				name        = strings.clone(jstr(aobj, "name"), allocator),
+				spatial     = parse_spatial_anchor(aobj, allocator),
 				nth         = max(0, jint(aobj, "nth", 0)),
 				select_text = strings.clone(st, allocator),
 			})
 		case "hover":
 			rn, rs := jref(aobj)
 			append(&out, Act_Hover{
-				ref  = rn,
-				sref = strings.clone(rs, allocator),
-				x    = jf32(aobj, "x", 0.5),
-				y    = jf32(aobj, "y", 0.5),
-				role = strings.clone(jstr(aobj, "role"), allocator),
-				name = strings.clone(jstr(aobj, "name"), allocator),
+				ref     = rn,
+				sref    = strings.clone(rs, allocator),
+				x       = jf32(aobj, "x", 0.5),
+				y       = jf32(aobj, "y", 0.5),
+				role    = strings.clone(jstr(aobj, "role"), allocator),
+				name    = strings.clone(jstr(aobj, "name"), allocator),
+				spatial = parse_spatial_anchor(aobj, allocator),
 			})
 		case "clear":
 			rn, rs := jref(aobj)
 			append(&out, Act_Clear{
-				ref  = rn,
-				sref = strings.clone(rs, allocator),
-				role = strings.clone(jstr(aobj, "role"), allocator),
-				name = strings.clone(jstr(aobj, "name"), allocator),
+				ref     = rn,
+				sref    = strings.clone(rs, allocator),
+				role    = strings.clone(jstr(aobj, "role"), allocator),
+				name    = strings.clone(jstr(aobj, "name"), allocator),
+				spatial = parse_spatial_anchor(aobj, allocator),
 			})
 		case "select":
 			rn, rs := jref(aobj)
 			append(&out, Act_Select{
-				ref  = rn,
-				sref = strings.clone(rs, allocator),
-				text = strings.clone(jstr(aobj, "text"), allocator),
-				role = strings.clone(jstr(aobj, "role"), allocator),
-				name = strings.clone(jstr(aobj, "name"), allocator),
-				nth  = max(0, jint(aobj, "nth", 0)),
+				ref     = rn,
+				sref    = strings.clone(rs, allocator),
+				text    = strings.clone(jstr(aobj, "text"), allocator),
+				role    = strings.clone(jstr(aobj, "role"), allocator),
+				name    = strings.clone(jstr(aobj, "name"), allocator),
+				spatial = parse_spatial_anchor(aobj, allocator),
+				nth     = max(0, jint(aobj, "nth", 0)),
 			})
 		case "scroll_to":
 			rn, rs := jref(aobj)
@@ -391,11 +397,13 @@ mcp_parse_actions_array :: proc(arr: json.Array, allocator := context.temp_alloc
 				from_name   = strings.clone(jstr(aobj, "from_name", jstr(aobj, "name")), allocator),
 				from_prompt = strings.clone(jstr(aobj, "from_prompt"), allocator),
 				from_edge   = strings.clone(jstr(aobj, "from_edge", jstr(aobj, "edge")), allocator),
+				spatial     = parse_spatial_anchor(aobj, allocator),
 				to_ref      = trn,
 				to_sref     = strings.clone(trs, allocator),
 				to_role     = strings.clone(jstr(aobj, "to_role"), allocator),
 				to_name     = strings.clone(jstr(aobj, "to_name"), allocator),
 				to_prompt   = strings.clone(jstr(aobj, "to_prompt"), allocator),
+				to_spatial  = parse_drag_dest_anchor(aobj, allocator),
 			})
 		case "wait", "wait_stable":
 			wt := jstr(aobj, "text")
@@ -608,12 +616,20 @@ mcp_dispatch_tool :: proc(
 
 	case "cua_find":
 		surface := mcp_resolve_surface_arg(ctx, args)
-		find_q := jstr(args, "find")
+		find_q := jstr(args, "find", jstr(args, "name"))
 		role_q := jstr(args, "role")
 		agent := jstr(args, "agent_id", DEFAULT_AGENT_ID)
+		spatial := parse_spatial_anchor(args, context.temp_allocator)
+		has_spatial := spatial_anchor_active(spatial)
 		if ext_is_surface(surface) {
 			trace_backend("extension")
 			defer trace_tab_origin(surface)
+			if has_spatial {
+				sq := Scene_Query{role = role_q, name = find_q, spatial = spatial}
+				text, err := ext_find_spatial(surface, sq, allocator)
+				if len(err) > 0 do return strings.clone(err, allocator), true
+				return text, false
+			}
 			q := len(find_q) > 0 ? find_q : role_q
 			text, _, err := ext_observe(surface, "snapshot", q, 3000, allocator)
 			if len(err) > 0 do return strings.clone(err, allocator), true
@@ -622,6 +638,12 @@ mcp_dispatch_tool :: proc(
 		if surface_id_prefix(surface) == "tab" {
 			trace_backend("headless")
 			defer trace_tab_origin(surface)
+			if has_spatial {
+				sq := Scene_Query{role = role_q, name = find_q, spatial = spatial}
+				text, err := ab_find_spatial(surface, sq, allocator)
+				if len(err) > 0 do return strings.clone(err, allocator), true
+				return text, false
+			}
 			q := len(find_q) > 0 ? find_q : role_q
 			text, _, err := ab_observe(surface, "snapshot", q, 3000, allocator)
 			if len(err) > 0 do return strings.clone(err, allocator), true
@@ -629,6 +651,24 @@ mcp_dispatch_tool :: proc(
 		}
 		trace_backend("desktop")
 		trace_scope(.Ax)
+		if has_spatial {
+			_, err := registry_observe(ctx.reg, ctx.sm, surface, agent, .Tree, max(MAX_NODES, 400), context.temp_allocator)
+			if len(err) > 0 {
+				return strings.clone(err, allocator), true
+			}
+			sess := session_find_by_surface(ctx.sm, surface)
+			snap := session_curr_snapshot(sess)
+			g := scene_graph_from_snapshot(snap, context.temp_allocator)
+			sq := Scene_Query{role = role_q, name = find_q, spatial = spatial}
+			matches := scene_graph_query_all(&g, sq, 8, context.temp_allocator)
+			if len(matches) == 0 || len(spatial.icon) > 0 {
+				if info, found := registry_resolve_surface(ctx.reg, ctx.sm, surface, context.temp_allocator); found {
+					scene_graph_enrich_from_reflex(&g, info, sq, context.temp_allocator)
+					matches = scene_graph_query_all(&g, sq, 8, context.temp_allocator)
+				}
+			}
+			return scene_format_find_results(surface, matches, sq, allocator), false
+		}
 		q := len(find_q) > 0 ? find_q : role_q
 		text, err := registry_observe(ctx.reg, ctx.sm, surface, agent, .Tree, max(MAX_NODES, 400), allocator, q, true)
 		if len(err) > 0 {
@@ -657,9 +697,13 @@ mcp_dispatch_tool :: proc(
 		info, found := registry_resolve_surface(ctx.reg, ctx.sm, surface, context.temp_allocator)
 		if !found do return fmt.aprintf("surface not found: %s", surface, allocator = allocator), true
 		trace_app(info.app_or_url)
+		if allowed, reason := cua_desktop_close_allowed(ctx.reg, info, close_app, allocator); !allowed {
+			return reason, true
+		}
 		ebuf: [160]u8
 		ok := cua_hal_close_window_or_app(info.pid, info.window_id, close_app, &ebuf[0], i32(len(ebuf)))
 		if !ok do return strings.clone(cstr_buf_to_string(ebuf[:]), allocator), true
+		delete_key(&ctx.reg.agent_opened_windows, info.window_id)
 		_ = session_release(ctx.sm, surface)
 		return fmt.aprintf(`{{"closed":true,"surface":%q,"app":%q}}`, surface, info.app_or_url, allocator = allocator), false
 
@@ -709,7 +753,21 @@ mcp_dispatch_tool :: proc(
 					}
 					if snap != nil {
 						if n, nok := snapshot_find_ref(snap, rn); nok {
-							return fmt.aprintf("[%s] @%d %s %q\n%s", surface, n.ref, node_role_short(n.role), n.label, n.value, allocator = allocator), false
+							val_out := n.value
+							max_c := jint(args, "max_chars", 0)
+							if info, found := registry_resolve_surface(ctx.reg, ctx.sm, surface, context.temp_allocator); found &&
+							   info.kind == .Desktop_Window && n.native_id != 0 && !(.Ocr_Derived in n.flags) {
+								buf_cap := clamp(max_c > 0 ? max_c + 1 : 65536, 4096, 262144)
+								live_buf := make([]u8, buf_cap, context.temp_allocator)
+								got := cua_hal_ax_read_value(info.pid, n.native_id, &live_buf[0], i32(len(live_buf)))
+								if got >= 0 {
+									val_out = string(live_buf[:got])
+								}
+							}
+							if max_c > 0 && len(val_out) > max_c {
+								val_out = utf8_truncate_bytes(val_out, max_c)
+							}
+							return fmt.aprintf("[%s] @%d %s %q\n%s", surface, n.ref, node_role_short(n.role), n.label, val_out, allocator = allocator), false
 						}
 					}
 				}
@@ -880,17 +938,26 @@ mcp_dispatch_tool :: proc(
 		fg := jbool(args, "foreground", false)
 		trace_set_origin_url(len(url) > 0 ? url : "")
 		if len(app) == 0 && !fg && ab_is_web_target(url) && !ctx.reg.mock_only {
-			if ext_connect() || (len(profile) == 0 && ext_offer_setup()) {
+			is_file_web := ab_is_file_web_url(url)
+			// Local `file://` HTML/SVG/PDF documents carry no browser login session and Chrome
+			// extensions block `file://` scripting by default, so route them directly to an
+			// isolated headless CDP `tab:` unless a specific profile was requested.
+			if (!is_file_web || len(strings.trim_space(profile)) > 0) && (ext_connect() || (len(profile) == 0 && ext_offer_setup())) {
 				trace_backend("extension")
 				trace_delivery("ext_open")
 				text, sid, err, unreachable := ext_open(url, jstr(args, "find"), jint(args, "max_chars", 0), allocator, profile)
 				if !unreachable {
-					if len(err) > 0 do return err, true
-					mcp_set_last_surface(ctx, sid)
-					return text, false
+					if len(err) == 0 {
+						mcp_set_last_surface(ctx, sid)
+						return text, false
+					}
+					if !is_file_web {
+						return err, true
+					}
+					delete(err, allocator)
 				}
 			}
-			if len(strings.trim_space(profile)) > 0 {
+			if len(strings.trim_space(profile)) > 0 && !is_file_web {
 				return fmt.aprintf("browser profile %q was requested, but no browser extension is connected (check Settings > Computer use)", profile, allocator = allocator), true
 			}
 			trace_backend("headless")
@@ -899,6 +966,7 @@ mcp_dispatch_tool :: proc(
 			if len(err) > 0 do return strings.clone(err, allocator), true
 			mcp_set_last_surface(ctx, sid)
 			_, _ = session_acquire(ctx.sm, sid, jstr(args, "agent_id", DEFAULT_AGENT_ID))
+			if is_file_web do return strings.clone(text, allocator), false
 			return strings.concatenate({EXT_LOGGED_OUT_NOTE, text}, allocator), false
 		}
 		trace_backend("desktop")

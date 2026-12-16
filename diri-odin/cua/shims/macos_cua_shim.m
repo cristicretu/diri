@@ -44,13 +44,39 @@ extern bool           cua_sl_pid_needs_physical_keys(int32_t pid, const char *bu
 
 // ── String & Window Geometry Helpers ─────────────────────────────────────────
 
+static void utf8_trim_trailing_partial(char *dst, size_t len) {
+    if (!dst || len == 0) return;
+    size_t i = len;
+    while (i > 0 && ((unsigned char)dst[i - 1] & 0xC0) == 0x80) i--;
+    if (i == 0) {
+        dst[0] = '\0';
+        return;
+    }
+    unsigned char lead = (unsigned char)dst[i - 1];
+    size_t expected = 1;
+    if ((lead & 0x80) == 0x00) expected = 1;
+    else if ((lead & 0xE0) == 0xC0) expected = 2;
+    else if ((lead & 0xF0) == 0xE0) expected = 3;
+    else if ((lead & 0xF8) == 0xF0) expected = 4;
+    else {
+        dst[i - 1] = '\0';
+        return;
+    }
+    if (len - (i - 1) < expected) {
+        dst[i - 1] = '\0';
+    }
+}
+
 static void copy_cstr(char *dst, size_t cap, NSString *src) {
     if (!dst || cap == 0) return;
     dst[0] = '\0';
     if (!src) return;
     const char *utf8 = [src UTF8String];
     if (!utf8) return;
-    strlcpy(dst, utf8, cap);
+    size_t n = strlcpy(dst, utf8, cap);
+    if (n >= cap) {
+        utf8_trim_trailing_partial(dst, cap - 1);
+    }
 }
 
 static void copy_lit(char *dst, int32_t cap, const char *lit) {
@@ -163,8 +189,8 @@ int32_t cua_hal_list_windows(CuaWindowInfo *out, int32_t cap) {
             if (pid == self_pid) continue; // Never list our own cursor overlay panels
 
             int layer = [info[(id)kCGWindowLayer] intValue];
-            // Include normal windows (0), floating/palettes (3), modal panels/sheets (8).
-            if (layer != 0 && layer != 3 && layer != 8) continue;
+            // Include normal windows (0), floating/palettes (3), modal panels/sheets/open panels (8..10).
+            if (layer != 0 && layer != 3 && !(layer >= 8 && layer <= 10)) continue;
 
             CGRect bounds = CGRectZero;
             NSDictionary *bdict = info[(id)kCGWindowBounds];
@@ -207,11 +233,15 @@ int32_t cua_hal_list_windows(CuaWindowInfo *out, int32_t cap) {
             // Reject ordered-out / closed ghost WindowServer tombstones on the active Space
             // (e.g., dead Electron BrowserWindows after renderer reload or closed About panels).
             // Real windows on other macOS Desktops have off_space=true; visible ones have onscreen=true.
+            // Keep large ordered-in untitled modal panels (e.g. iWork NSOpenPanel / template chooser).
             if (!is_mirror && !onscreen && !off_space) {
                 if (!cua_sl_window_is_ordered_in(wid)) continue;
-                if (title.length == 0) continue;
+                if (title.length == 0 && (bounds.size.width < 300 || bounds.size.height < 200)) continue;
             }
-            if (layer != 0 && !onscreen) continue; // Only surface live sheets/dialogs
+            if (layer != 0 && !onscreen) {
+                bool live_modal = (layer >= 8 && bounds.size.width >= 300 && bounds.size.height >= 200 && cua_sl_window_is_ordered_in(wid));
+                if (!live_modal) continue; // Only surface live sheets/dialogs/open panels
+            }
 
             CuaWindowInfo *w = &out[count++];
             memset(w, 0, sizeof(*w));
@@ -1830,6 +1860,42 @@ int32_t cua_hal_ax_hover(int32_t pid, uint32_t window_id, uint64_t native_id, fl
     return CUA_ACT_OK_UNVERIFIED;
 }
 
+// Reads the live untruncated UTF-8 AXValue (falling back to AXTitle/AXDescription) of a cached AX node.
+// Returns bytes written (excluding NUL), or -1 if unavailable/stale.
+int32_t cua_hal_ax_read_value(int32_t pid, uint64_t native_id, char *buf, int32_t cap) {
+    if (!buf || cap <= 0) return -1;
+    buf[0] = '\0';
+    if (pid <= 0 || native_id == 0) return -1;
+    @autoreleasepool {
+        bool stale = false;
+        AXUIElementRef elem = ax_cache_resolve(pid, native_id, NULL, &stale);
+        if (!elem) return -1;
+        AXUIElementSetMessagingTimeout(elem, 0.4f);
+
+        NSString *text = nil;
+        CFTypeRef val = NULL;
+        if (AXUIElementCopyAttributeValue(elem, kAXValueAttribute, &val) == kAXErrorSuccess && val) {
+            if (CFGetTypeID(val) == CFStringGetTypeID()) {
+                text = (__bridge NSString *)val;
+            } else if (CFGetTypeID(val) == CFNumberGetTypeID()) {
+                text = [(__bridge NSNumber *)val stringValue];
+            }
+            if (text) text = [text copy];
+            CFRelease(val);
+        }
+        if (!text || text.length == 0) {
+            text = ax_copy_string_single(elem, kAXTitleAttribute);
+        }
+        if (!text || text.length == 0) {
+            text = ax_copy_string_single(elem, kAXDescriptionAttribute);
+        }
+        CFRelease(elem);
+        if (!text) return 0;
+        copy_cstr(buf, (size_t)cap, text);
+        return (int32_t)strlen(buf);
+    }
+}
+
 // Semantically invokes an application menu path ("File > Export > PDF...") via AXMenuBar.
 int32_t cua_hal_ax_invoke_menu(int32_t pid, const char *menu_path, char *err_out, int32_t err_cap) {
     copy_lit(err_out, err_cap, "");
@@ -1950,6 +2016,150 @@ int32_t cua_hal_ax_invoke_menu(int32_t pid, const char *menu_path, char *err_out
         }
         CFRelease(container);
         CFRelease(app);
+        return CUA_ACT_FAILED;
+    }
+}
+
+static bool ax_menu_walk_shortcut(
+    AXUIElementRef container,
+    unichar want_ch,
+    uint32_t want_ax_mods,
+    int depth,
+    int *budget,
+    AXUIElementRef *out_match,
+    bool *out_saw_disabled
+) {
+    if (!container || depth > 3 || *budget <= 0) return false;
+    CFTypeRef ch = NULL;
+    if (AXUIElementCopyAttributeValue(container, kAXChildrenAttribute, &ch) != kAXErrorSuccess || !ch) {
+        return false;
+    }
+    if (CFGetTypeID(ch) != CFArrayGetTypeID()) {
+        CFRelease(ch);
+        return false;
+    }
+    CFArrayRef arr = (CFArrayRef)ch;
+    CFIndex n = CFArrayGetCount(arr);
+    CFIndex start = (depth == 0 && n > 1) ? 1 : 0; // Skip Apple menu at bar index 0
+    for (CFIndex i = start; i < n && *budget > 0; i++) {
+        (*budget)--;
+        AXUIElementRef item = (AXUIElementRef)CFArrayGetValueAtIndex(arr, i);
+        if (depth >= 1) {
+            NSString *cmd_char = ax_copy_string_single(item, kAXMenuItemCmdCharAttribute);
+            if (cmd_char && cmd_char.length == 1) {
+                unichar c = [[cmd_char uppercaseString] characterAtIndex:0];
+                if (c == want_ch) {
+                    uint32_t item_mods = 0;
+                    CFTypeRef mv = NULL;
+                    if (AXUIElementCopyAttributeValue(item, kAXMenuItemCmdModifiersAttribute, &mv) == kAXErrorSuccess && mv) {
+                        if (CFGetTypeID(mv) == CFNumberGetTypeID()) {
+                            int32_t m_int = 0;
+                            if (CFNumberGetValue((CFNumberRef)mv, kCFNumberSInt32Type, &m_int) && m_int >= 0) {
+                                item_mods = (uint32_t)m_int;
+                            }
+                        }
+                        CFRelease(mv);
+                    }
+                    if (item_mods == want_ax_mods) {
+                        bool enabled = true;
+                        CFTypeRef ev = NULL;
+                        if (AXUIElementCopyAttributeValue(item, kAXEnabledAttribute, &ev) == kAXErrorSuccess && ev) {
+                            if (CFGetTypeID(ev) == CFBooleanGetTypeID()) {
+                                enabled = CFBooleanGetValue((CFBooleanRef)ev);
+                            }
+                            CFRelease(ev);
+                        }
+                        if (enabled) {
+                            *out_match = (AXUIElementRef)CFRetain(item);
+                            CFRelease(ch);
+                            return true;
+                        }
+                        if (out_saw_disabled) *out_saw_disabled = true;
+                    }
+                }
+            }
+        }
+        // Descend into submenu (AXMenuBarItem -> AXMenu -> AXMenuItem -> AXMenu)
+        if (depth < 3) {
+            CFTypeRef sub = NULL;
+            if (AXUIElementCopyAttributeValue(item, kAXChildrenAttribute, &sub) == kAXErrorSuccess && sub) {
+                if (CFGetTypeID(sub) == CFArrayGetTypeID()) {
+                    CFArrayRef sarr = (CFArrayRef)sub;
+                    for (CFIndex j = 0; j < CFArrayGetCount(sarr) && *budget > 0; j++) {
+                        AXUIElementRef child = (AXUIElementRef)CFArrayGetValueAtIndex(sarr, j);
+                        if (ax_menu_walk_shortcut(child, want_ch, want_ax_mods, depth + 1, budget, out_match, out_saw_disabled)) {
+                            CFRelease(sub);
+                            CFRelease(ch);
+                            return true;
+                        }
+                    }
+                }
+                CFRelease(sub);
+            }
+        }
+    }
+    CFRelease(ch);
+    return false;
+}
+
+// Language-independent AppKit menu shortcut invocation via AXMenuBar: matches
+// AXMenuItemCmdChar + AXMenuItemCmdModifiers and triggers AXPress in the background.
+int32_t cua_hal_ax_invoke_shortcut(
+    int32_t pid,
+    uint32_t window_id,
+    const char *key_char,
+    uint32_t mods,
+    char *method_out,
+    int32_t method_cap
+) {
+    copy_lit(method_out, method_cap, "");
+    if (pid <= 0 || !key_char || !key_char[0] || key_char[1] != '\0') return CUA_ACT_FAILED;
+    if ((mods & 8u) == 0) return CUA_ACT_FAILED; // Only Command-based menu shortcuts
+    unsigned char raw_c = (unsigned char)key_char[0];
+    if (raw_c < 0x21 || raw_c > 0x7e) return CUA_ACT_FAILED;
+    if (cua_hal_is_security_prompt_pid(pid)) return CUA_ACT_POLICY_REFUSED;
+
+    // Map CUA mods (1=Shift, 2=Ctrl, 4=Option, 8=Cmd) -> AXMenuItemCmdModifiers
+    // (0=Cmd only, 1=Shift, 2=Option, 4=Control, 8=NoCommand).
+    uint32_t want_ax_mods = 0;
+    if (mods & 1u) want_ax_mods |= kAXMenuItemModifierShift;
+    if (mods & 4u) want_ax_mods |= kAXMenuItemModifierOption;
+    if (mods & 2u) want_ax_mods |= kAXMenuItemModifierControl;
+
+    @autoreleasepool {
+        unichar want_ch = (unichar)toupper(raw_c);
+        AXUIElementRef app = AXUIElementCreateApplication(pid);
+        if (!app) return CUA_ACT_FAILED;
+        AXUIElementSetMessagingTimeout(app, 0.4f);
+
+        CFTypeRef bar = NULL;
+        if (AXUIElementCopyAttributeValue(app, kAXMenuBarAttribute, &bar) != kAXErrorSuccess || !bar) {
+            CFRelease(app);
+            return CUA_ACT_FAILED;
+        }
+        AXUIElementRef match = NULL;
+        bool saw_disabled = false;
+        int budget = 320;
+        bool found = ax_menu_walk_shortcut((AXUIElementRef)bar, want_ch, want_ax_mods, 0, &budget, &match, &saw_disabled);
+        // If the app DOES have this shortcut in its menu bar, but NSMenu validation reports it
+        // disabled only because the document window isn't primed as mainWindow in background
+        // (e.g. TextEdit Edit > Select All / File > Save), prime the background window once and retry.
+        if (!found && saw_disabled && window_id != 0) {
+            (void)cua_hal_prime_window(pid, window_id, true);
+            usleep(25 * 1000);
+            budget = 320;
+            found = ax_menu_walk_shortcut((AXUIElementRef)bar, want_ch, want_ax_mods, 0, &budget, &match, NULL);
+        }
+        CFRelease(bar);
+        CFRelease(app);
+        if (!found || !match) return CUA_ACT_FAILED;
+
+        AXError perr = AXUIElementPerformAction(match, kAXPressAction);
+        CFRelease(match);
+        if (perr == kAXErrorSuccess) {
+            copy_lit(method_out, method_cap, "ax_menu_shortcut");
+            return CUA_ACT_OK_VERIFIED;
+        }
         return CUA_ACT_FAILED;
     }
 }

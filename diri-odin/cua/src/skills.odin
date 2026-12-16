@@ -1112,6 +1112,17 @@ skills_compile_draft :: proc(
 				append(&problems, fmt.tprintf("%s: auto_rewind must be a boolean", at))
 			}
 		}
+		SPATIAL_STR_FIELDS :: [?]string{
+			"same_row_as", "right_of", "left_of", "below", "above", "inside", "near", "icon",
+			"to_right_of", "to_left_of", "to_below", "to_above", "to_inside", "to_near",
+		}
+		for sf in SPATIAL_STR_FIELDS {
+			if sv, has_sv := so[sf]; has_sv {
+				if _, is_s := sv.(json.String); !is_s {
+					append(&problems, fmt.tprintf("%s: %s must be a string", at, sf))
+				}
+			}
+		}
 		skills_collect_placeholders(item, &used, &problems)
 	}
 	for item, idx in pre_arr {
@@ -1831,6 +1842,7 @@ skills_step_to_action_raw :: proc(so: json.Object, allocator := context.temp_all
 	role := jstr(src, "role")
 	name := jstr(src, "name", jstr(src, "label"))
 	nth := max(0, jint(src, "nth", 0))
+	spatial := parse_spatial_anchor(src, allocator)
 
 	switch op {
 	case "click", "double_click", "right_click":
@@ -1847,30 +1859,37 @@ skills_step_to_action_raw :: proc(so: json.Object, allocator := context.temp_all
 			role          = strings.clone(role, allocator),
 			name          = strings.clone(name, allocator),
 			prompt        = strings.clone(jstr(src, "prompt"), allocator),
+			anchor        = strings.clone(jstr(src, "anchor"), allocator),
+			relation      = strings.clone(jstr(src, "relation"), allocator),
+			target_kind   = strings.clone(jstr(src, "target_kind"), allocator),
+			spatial       = spatial,
 			nth           = nth,
 		}, true, ""
 	case "fill", "type":
 		txt := skills_json_scalar_str(src, "text", "", context.temp_allocator)
 		if len(txt) == 0 do txt = skills_json_scalar_str(src, "value", "", context.temp_allocator)
 		return Act_Fill{
-			text   = strings.clone(txt, allocator),
-			submit = jbool(src, "submit", false),
-			mode   = parse_fill_mode(jstr(src, "mode"), op == "type"),
-			role   = strings.clone(role, allocator),
-			name   = strings.clone(name, allocator),
-			nth    = nth,
+			text    = strings.clone(txt, allocator),
+			submit  = jbool(src, "submit", false),
+			mode    = parse_fill_mode(jstr(src, "mode"), op == "type"),
+			role    = strings.clone(role, allocator),
+			name    = strings.clone(name, allocator),
+			spatial = spatial,
+			nth     = nth,
 		}, true, ""
 	case "clear":
 		return Act_Clear{
-			role = strings.clone(role, allocator),
-			name = strings.clone(name, allocator),
+			role    = strings.clone(role, allocator),
+			name    = strings.clone(name, allocator),
+			spatial = spatial,
 		}, true, ""
 	case "hover":
 		return Act_Hover{
-			x    = jf32(src, "x", 0.5),
-			y    = jf32(src, "y", 0.5),
-			role = strings.clone(role, allocator),
-			name = strings.clone(name, allocator),
+			x       = jf32(src, "x", 0.5),
+			y       = jf32(src, "y", 0.5),
+			role    = strings.clone(role, allocator),
+			name    = strings.clone(name, allocator),
+			spatial = spatial,
 		}, true, ""
 	case "key", "press":
 		k := jstr(src, "key", "Enter")
@@ -1921,8 +1940,10 @@ skills_step_to_action_raw :: proc(so: json.Object, allocator := context.temp_all
 			duration_ms = u16(max(20, jint(src, "duration_ms", 200))),
 			from_role   = strings.clone(jstr(src, "from_role", role), allocator),
 			from_name   = strings.clone(jstr(src, "from_name", name), allocator),
+			spatial     = spatial,
 			to_role     = strings.clone(jstr(src, "to_role"), allocator),
 			to_name     = strings.clone(jstr(src, "to_name"), allocator),
+			to_spatial  = parse_drag_dest_anchor(src, allocator),
 		}, true, ""
 	case "swipe":
 		_, has_px0 := src["px0"]
@@ -1947,10 +1968,11 @@ skills_step_to_action_raw :: proc(so: json.Object, allocator := context.temp_all
 		txt := skills_json_scalar_str(src, "text", "", context.temp_allocator)
 		if len(txt) == 0 do txt = skills_json_scalar_str(src, "value", "", context.temp_allocator)
 		return Act_Select{
-			text = strings.clone(txt, allocator),
-			role = strings.clone(role, allocator),
-			name = strings.clone(name, allocator),
-			nth  = nth,
+			text    = strings.clone(txt, allocator),
+			role    = strings.clone(role, allocator),
+			name    = strings.clone(name, allocator),
+			spatial = spatial,
+			nth     = nth,
 		}, true, ""
 	case "upload":
 		paths := make([dynamic]string, 0, 4, allocator)

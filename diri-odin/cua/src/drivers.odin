@@ -144,7 +144,9 @@ foreign cua_shims {
 	cua_hal_ax_scroll              :: proc(pid: i32, window_id: u32, native_id: u64, norm_x, norm_y, dx, dy: f32, method_out: [^]u8, method_cap: i32) -> i32 ---
 	cua_hal_ax_scroll_to           :: proc(pid: i32, native_id: u64) -> i32 ---
 	cua_hal_ax_hover               :: proc(pid: i32, window_id: u32, native_id: u64, norm_x, norm_y: f32) -> i32 ---
+	cua_hal_ax_read_value          :: proc(pid: i32, native_id: u64, buf: [^]u8, cap: i32) -> i32 ---
 	cua_hal_ax_invoke_menu         :: proc(pid: i32, menu_path: cstring, err_out: [^]u8, err_cap: i32) -> i32 ---
+	cua_hal_ax_invoke_shortcut     :: proc(pid: i32, window_id: u32, key_char: cstring, mods: u32, method_out: [^]u8, method_cap: i32) -> i32 ---
 	cua_hal_close_window_or_app    :: proc(pid: i32, window_id: u32, close_app: bool, err_out: [^]u8, err_cap: i32) -> bool ---
 
 	cua_hal_capture_window_ocr        :: proc(window_id: u32, max_w, max_h: i32, out: ^Cua_Raw_Node, cap: i32) -> i32 ---
@@ -313,9 +315,10 @@ Mock_Surface_State :: struct {
 }
 
 Surface_Registry :: struct {
-	cdp_port:  int,
-	mocks:     [dynamic]Mock_Surface_State,
-	mock_only: bool,
+	cdp_port:             int,
+	mocks:                [dynamic]Mock_Surface_State,
+	mock_only:            bool,
+	agent_opened_windows: map[u32]bool,
 }
 
 registry_init :: proc(reg: ^Surface_Registry, mock_only := false) {
@@ -323,6 +326,7 @@ registry_init :: proc(reg: ^Surface_Registry, mock_only := false) {
 	reg.cdp_port = cdp_resolve_port()
 	reg.mock_only = mock_only
 	reg.mocks = make([dynamic]Mock_Surface_State, 0, 16)
+	reg.agent_opened_windows = make(map[u32]bool, 16)
 }
 
 registry_destroy :: proc(reg: ^Surface_Registry) {
@@ -338,7 +342,82 @@ registry_destroy :: proc(reg: ^Surface_Registry) {
 		delete(m.nodes)
 	}
 	delete(reg.mocks)
+	delete(reg.agent_opened_windows)
 	reg^ = {}
+}
+
+// Returns true when `app_name` identifies a user web browser whose pre-existing desktop
+// windows may hold the person's live tabs and must never be closed by `cua_close`.
+cua_is_browser_app_name :: proc(app_name: string) -> bool {
+	s := strings.to_lower(strings.trim_space(app_name), context.temp_allocator)
+	if len(s) == 0 do return false
+	switch s {
+	case "helium", "google chrome", "chrome", "chromium", "safari",
+	     "arc", "firefox", "brave", "brave browser", "dia",
+	     "microsoft edge", "edge", "zen", "zen browser",
+	     "vivaldi", "opera", "orion", "google chrome canary", "safari technology preview":
+		return true
+	}
+	return false
+}
+
+// Safety gate for `cua_close` on desktop `win:` surfaces: refuses to close pre-existing
+// user browser windows or terminate user browser apps so the person's open tabs stay safe.
+cua_desktop_close_allowed :: proc(
+	reg: ^Surface_Registry,
+	info: Surface_Info,
+	close_app: bool,
+	allocator := context.temp_allocator,
+) -> (allowed: bool, reason: string) {
+	if !cua_is_browser_app_name(info.app_or_url) do return true, ""
+	if close_app {
+		return false, fmt.aprintf(
+			"refused to quit browser %q because it may hold the person's open tabs; close individual agent tabs (tab:...) instead",
+			info.app_or_url,
+			allocator = allocator,
+		)
+	}
+	owned := reg != nil && info.window_id != 0 && (info.window_id in reg.agent_opened_windows)
+	if !owned {
+		return false, fmt.aprintf(
+			"refused to close pre-existing browser window %s (%s) so the person's open tabs stay safe; close individual agent tabs (tab:...) instead",
+			info.id,
+			info.app_or_url,
+			allocator = allocator,
+		)
+	}
+	return true, ""
+}
+
+// Merges AX nodes with Vision/Reflex OCR nodes, skipping OCR boxes that already overlap
+// an AX node with IoU >= SCENE_IOU_DEDUP_THRESHOLD so hybrid SwiftUI snapshots stay crisp.
+merge_ax_and_ocr_nodes_dedup :: proc(
+	ax_nodes: []Ui_Node,
+	ocr_nodes: []Ui_Node,
+	max_nodes: int,
+	allocator := context.temp_allocator,
+) -> []Ui_Node {
+	cap_n := max_nodes > 0 ? max_nodes : MAX_NODES
+	merged := make([dynamic]Ui_Node, 0, min(len(ax_nodes) + len(ocr_nodes), cap_n), allocator)
+	for n in ax_nodes {
+		if len(merged) >= cap_n do break
+		append(&merged, n)
+	}
+	for on in ocr_nodes {
+		if len(merged) >= cap_n do break
+		dup := false
+		if on.bounds.w > 0 && on.bounds.h > 0 {
+			for ax in ax_nodes {
+				if ax.bounds.w <= 0 || ax.bounds.h <= 0 do continue
+				if scene_rect_iou(ax.bounds, on.bounds) >= SCENE_IOU_DEDUP_THRESHOLD {
+					dup = true
+					break
+				}
+			}
+		}
+		if !dup do append(&merged, on)
+	}
+	return merged[:]
 }
 
 registry_add_mock :: proc(
@@ -671,20 +750,32 @@ registry_observe_with_stats :: proc(
 			cnt = cua_hal_read_ax_tree(info.pid, info.window_id, &raw_buf[0], MAX_NODES, 24, 450)
 		}
 		ax_nodes := raw_nodes_to_ui(raw_buf[:cnt], context.temp_allocator)
-		// Smart Hybrid AX + Vision ANE OCR: count non-chrome content nodes (ignoring titlebar
-		// Close/Minimize/Zoom buttons) so canvas/video/TikTok/game apps automatically get OCR!
-		if use_vision || count_content_nodes(ax_nodes) < 3 {
+		// Smart Hybrid AX + Reflex/Vision ANE OCR:
+		//  - When `use_vision` or `< 3` non-chrome AX nodes: merge Reflex/Vision OCR (canvas/game apps).
+		//  - When `mode == .Tree` (snapshot) on a large window (>= 300x300) returns `< 6` AX nodes
+		//    AND `diri-reflex` daemon is already listening: auto-fuse ~25ms `reflex_sidecar_ocr_nodes`
+		//    with IoU dedup so sparse SwiftUI apps (like Weather.app) are immediately readable!
+		content_cnt := count_content_nodes(ax_nodes)
+		large_win := info.viewport_w >= 300 && info.viewport_h >= 300
+		sparse_ax_reflex := !use_vision && mode == .Tree && large_win && content_cnt < 6 && info.window_id != 0 && reflex_sidecar_daemon_listening()
+		if use_vision || content_cnt < 3 || sparse_ax_reflex {
 			ocr_nodes: []Ui_Node
 			got_ocr := false
-			used_reflex_delta := false
-			if reflex_sidecar_ready_for_wait() && info.window_id != 0 {
-				if dnodes, dok := reflex_sidecar_ocr_delta(info.window_id, info.pid, 0, 0, 1, 1, false, MAX_NODES, context.temp_allocator); dok && len(dnodes) > 0 {
+			used_reflex := false
+			if info.window_id != 0 && (sparse_ax_reflex || reflex_sidecar_ready_for_wait()) {
+				if sparse_ax_reflex {
+					if rnodes, rok := reflex_sidecar_ocr_nodes(info.window_id, info.pid, 0, 0, 1, 1, false, MAX_NODES, context.temp_allocator); rok && len(rnodes) > 0 {
+						ocr_nodes = rnodes
+						got_ocr = true
+						used_reflex = true
+					}
+				} else if dnodes, dok := reflex_sidecar_ocr_delta(info.window_id, info.pid, 0, 0, 1, 1, false, MAX_NODES, context.temp_allocator); dok && len(dnodes) > 0 {
 					ocr_nodes = dnodes
 					got_ocr = true
-					used_reflex_delta = true
+					used_reflex = true
 				}
 			}
-			if !got_ocr {
+			if !got_ocr && (use_vision || content_cnt < 3) {
 				ocr_buf: [MAX_NODES]Cua_Raw_Node
 				ocr_cnt := cua_hal_capture_window_ocr(info.window_id, 1280, 900, &ocr_buf[0], MAX_NODES)
 				if ocr_cnt > 0 {
@@ -693,17 +784,11 @@ registry_observe_with_stats :: proc(
 				}
 			}
 			if got_ocr {
-				trace_delivery(used_reflex_delta ? "reflex_ocr_delta" : (len(ax_nodes) > 0 && !use_vision ? "hybrid_ax_ocr" : "vision_ocr"), false)
+				trace_delivery(used_reflex ? (sparse_ax_reflex ? "reflex_sparse_ax_ocr" : "reflex_ocr_delta") : (len(ax_nodes) > 0 && !use_vision ? "hybrid_ax_ocr" : "vision_ocr"), false)
 				if use_vision || len(ax_nodes) == 0 {
 					raw_nodes = ocr_nodes
 				} else {
-					merged := make([dynamic]Ui_Node, 0, min(len(ax_nodes) + len(ocr_nodes), MAX_NODES), context.temp_allocator)
-					for n in ax_nodes do append(&merged, n)
-					for n in ocr_nodes {
-						if len(merged) >= MAX_NODES do break
-						append(&merged, n)
-					}
-					raw_nodes = merged[:]
+					raw_nodes = merge_ax_and_ocr_nodes_dedup(ax_nodes, ocr_nodes, MAX_NODES, context.temp_allocator)
 				}
 			} else {
 				raw_nodes = ax_nodes
@@ -793,12 +878,12 @@ cursor_overlay_event :: proc(info: Surface_Info, ev: Motion_Event) -> Cua_Cursor
 	oe.target_h = ev.target.h
 	oe.rgba = ev.rgba
 	if ev.agent_name != DEFAULT_AGENT_ID {
-		n := min(len(ev.agent_name), len(oe.agent_label) - 1)
-		if n > 0 do copy(oe.agent_label[:n], ev.agent_name[:n])
+		s := utf8_truncate_bytes(ev.agent_name, len(oe.agent_label) - 1)
+		if len(s) > 0 do copy(oe.agent_label[:len(s)], s)
 	}
 	if len(ev.label) > 0 && (ev.target.w > 0.001 && ev.target.h > 0.001) {
-		n := min(len(ev.label), len(oe.action_callout) - 1)
-		if n > 0 do copy(oe.action_callout[:n], ev.label[:n])
+		s := utf8_truncate_bytes(ev.label, len(oe.action_callout) - 1)
+		if len(s) > 0 do copy(oe.action_callout[:len(s)], s)
 	}
 	return oe
 }
@@ -828,6 +913,50 @@ resolve_target_node :: proc(snap: ^Ui_Snapshot, ref: u16, role, name: string, nt
 	return nil, ""
 }
 
+@(private = "file")
+resolve_spatial_target :: proc(
+	snap: ^Ui_Snapshot,
+	info: Surface_Info,
+	role, name: string,
+	nth: int,
+	spatial: Spatial_Anchor,
+	legacy_anchor := "",
+	legacy_relation := "",
+	target_kind := "",
+) -> (node: ^Ui_Node, tx: f32, ty: f32, trect: Rect, label: string, ok: bool, err: string) {
+	q := Scene_Query{
+		role            = role,
+		name            = name,
+		nth             = nth,
+		spatial         = spatial,
+		legacy_anchor   = legacy_anchor,
+		legacy_relation = legacy_relation,
+		target_kind     = target_kind,
+	}
+	g := scene_graph_from_snapshot(snap, context.temp_allocator)
+	m, mok := scene_graph_query(&g, q)
+	if !mok {
+		scene_graph_enrich_from_reflex(&g, info, q, context.temp_allocator)
+		m, mok = scene_graph_query(&g, q)
+	}
+	if !mok {
+		return nil, 0, 0, {}, "", false, fmt.tprintf(
+			"no spatial target matched role=%q name=%q icon=%q (same_row_as=%q right_of=%q left_of=%q below=%q above=%q inside=%q near=%q)",
+			role, name, spatial.icon,
+			spatial.same_row_as, spatial.right_of, spatial.left_of,
+			spatial.below, spatial.above, spatial.inside, spatial.near,
+		)
+	}
+	if snap != nil && m.node.snap_idx >= 0 && m.node.snap_idx < len(snap.nodes) {
+		node = &snap.nodes[m.node.snap_idx]
+	} else if snap != nil && m.node.num_ref > 0 {
+		if sn, snok := snapshot_find_ref(snap, m.node.num_ref); snok {
+			node = sn
+		}
+	}
+	return node, m.node.center_x, m.node.center_y, m.node.bounds, m.node.label, true, ""
+}
+
 registry_exec_action :: proc(
 	reg: ^Surface_Registry,
 	sm: ^Session_Manager,
@@ -851,13 +980,15 @@ registry_exec_action :: proc(
 	switch a in act {
 	case Act_Click:
 		mkind = .Click
-		if len(a.anchor) > 0 && len(a.relation) > 0 && (info.kind == .Desktop_Window || info.kind == .Iphone_Mirror) {
-			if rx, ry, rlbl, rok := reflex_sidecar_graph_query(info.window_id, info.pid, a.anchor, a.relation, a.target_kind, a.name); rok {
-				tx, ty = rx, ry
-				mlabel = len(a.callout) > 0 ? a.callout : (len(rlbl) > 0 ? rlbl : a.anchor)
-			} else {
-				return false, fmt.tprintf("spatial target (%s %q) not found", a.relation, a.anchor)
-			}
+		if a.ref == 0 && (spatial_anchor_active(a.spatial) || (len(a.anchor) > 0 && len(a.relation) > 0)) {
+			n, sx, sy, sbox, slbl, sok, serr := resolve_spatial_target(
+				snap, info, a.role, a.name, a.nth, a.spatial, a.anchor, a.relation, a.target_kind,
+			)
+			if !sok do return false, serr
+			target_node = n
+			tx, ty = sx, sy
+			trect = sbox
+			mlabel = len(a.callout) > 0 ? a.callout : (len(slbl) > 0 ? slbl : (len(a.spatial.icon) > 0 ? a.spatial.icon : a.anchor))
 		} else if len(a.prompt) > 0 && (info.kind == .Desktop_Window || info.kind == .Iphone_Mirror) {
 			grounded := false
 			if info.kind == .Iphone_Mirror {
@@ -942,7 +1073,14 @@ registry_exec_action :: proc(
 		}
 	case Act_Fill:
 		mkind = .Fill
-		if a.ref > 0 || len(a.role) > 0 || len(a.name) > 0 {
+		if a.ref == 0 && spatial_anchor_active(a.spatial) {
+			n, sx, sy, sbox, slbl, sok, serr := resolve_spatial_target(snap, info, a.role, a.name, a.nth, a.spatial)
+			if !sok do return false, serr
+			target_node = n
+			tx, ty = sx, sy
+			trect = sbox
+			mlabel = slbl
+		} else if a.ref > 0 || len(a.role) > 0 || len(a.name) > 0 {
 			n, rerr := resolve_target_node(snap, a.ref, a.role, a.name, a.nth)
 			if len(rerr) > 0 {
 				if a.ref == 0 && len(a.name) > 0 && (info.kind == .Desktop_Window || info.kind == .Iphone_Mirror) {
@@ -990,7 +1128,14 @@ registry_exec_action :: proc(
 		}
 	case Act_Hover:
 		mkind = .Move
-		if a.ref > 0 || len(a.role) > 0 || len(a.name) > 0 {
+		if a.ref == 0 && spatial_anchor_active(a.spatial) {
+			n, sx, sy, sbox, slbl, sok, serr := resolve_spatial_target(snap, info, a.role, a.name, 0, a.spatial)
+			if !sok do return false, serr
+			target_node = n
+			tx, ty = sx, sy
+			trect = sbox
+			mlabel = slbl
+		} else if a.ref > 0 || len(a.role) > 0 || len(a.name) > 0 {
 			n, rerr := resolve_target_node(snap, a.ref, a.role, a.name, 0)
 			if len(rerr) > 0 do return false, rerr
 			target_node = n
@@ -1002,7 +1147,14 @@ registry_exec_action :: proc(
 		}
 	case Act_Clear:
 		mkind = .Fill
-		if a.ref > 0 || len(a.role) > 0 || len(a.name) > 0 {
+		if a.ref == 0 && spatial_anchor_active(a.spatial) {
+			n, sx, sy, sbox, slbl, sok, serr := resolve_spatial_target(snap, info, a.role, a.name, 0, a.spatial)
+			if !sok do return false, serr
+			target_node = n
+			tx, ty = sx, sy
+			trect = sbox
+			mlabel = slbl
+		} else if a.ref > 0 || len(a.role) > 0 || len(a.name) > 0 {
 			n, rerr := resolve_target_node(snap, a.ref, a.role, a.name, 0)
 			if len(rerr) > 0 do return false, rerr
 			target_node = n
@@ -1012,7 +1164,14 @@ registry_exec_action :: proc(
 		}
 	case Act_Select:
 		mkind = .Click
-		if a.ref > 0 || len(a.role) > 0 || len(a.name) > 0 {
+		if a.ref == 0 && spatial_anchor_active(a.spatial) {
+			n, sx, sy, sbox, slbl, sok, serr := resolve_spatial_target(snap, info, a.role, a.name, a.nth, a.spatial)
+			if !sok do return false, serr
+			target_node = n
+			tx, ty = sx, sy
+			trect = sbox
+			mlabel = slbl
+		} else if a.ref > 0 || len(a.role) > 0 || len(a.name) > 0 {
 			n, rerr := resolve_target_node(snap, a.ref, a.role, a.name, a.nth)
 			if len(rerr) > 0 do return false, rerr
 			target_node = n
@@ -1040,6 +1199,21 @@ registry_exec_action :: proc(
 				}
 			}
 			cx, cy, cw, ch, chrome := iphone_mirror_resolve_layout(info, .Tree, context.temp_allocator)
+			// When there is no cached snapshot yet, check Fast OCR first (~35ms, with confusable matching)
+			// before falling back to Accurate OCR (~250ms) so warm list targets resolve immediately.
+			if snap == nil {
+				fast_buf: [MAX_NODES]Cua_Raw_Node
+				fast_cnt := cua_hal_capture_window_ocr_region_fast(info.window_id, 2200, 2000, cx, cy, cw, ch, &fast_buf[0], MAX_NODES)
+				if fast_cnt > 0 {
+					filtered := mirror_filter_soft_keyboard(raw_nodes_to_ui(fast_buf[:fast_cnt], context.temp_allocator), context.temp_allocator)
+					tmp_snap: Ui_Snapshot
+					tmp_snap.nodes = filtered
+					if _, found_fast := snapshot_find_semantic(&tmp_snap, "", a.name, 0); found_fast {
+						mirror_commit_ocr_nodes(sess, info, filtered, chrome)
+						return true, ""
+					}
+				}
+			}
 			// Before scrolling away, verify the current screen once with Accurate OCR in case
 			// the previous Fast OCR snapshot misread a glyph (e.g. "1" vs "l" in a handle) or
 			// captured right before a row settled. Zero cost when Fast OCR already matched above!
@@ -1214,7 +1388,13 @@ registry_exec_action :: proc(
 		da := a
 		vw := info.viewport_w > 1 ? info.viewport_w : f32(1280)
 		vh := info.viewport_h > 1 ? info.viewport_h : f32(800)
-		if len(da.from_prompt) > 0 && (info.kind == .Desktop_Window || info.kind == .Iphone_Mirror) {
+		src_bounds: Rect
+		if da.from_ref == 0 && spatial_anchor_active(da.spatial) {
+			_, sx, sy, sbox, _, sok, serr := resolve_spatial_target(snap, info, da.from_role, da.from_name, 0, da.spatial)
+			if !sok do return false, serr
+			da.x0, da.y0 = sx, sy
+			src_bounds = sbox
+		} else if len(da.from_prompt) > 0 && (info.kind == .Desktop_Window || info.kind == .Iphone_Mirror) {
 			if rx, ry, rok := reflex_sidecar_locate(info.window_id, info.pid, da.from_prompt); rok {
 				da.x0, da.y0 = rx, ry
 			} else {
@@ -1237,6 +1417,7 @@ registry_exec_action :: proc(
 				}
 				if !resolved_vis do return false, e0
 			} else {
+				src_bounds = n0.bounds
 				cx, cy := rect_center(n0.bounds)
 				ix := min(f32(4.0) / vw, n0.bounds.w * 0.25)
 				iy := min(f32(4.0) / vh, n0.bounds.h * 0.25)
@@ -1249,7 +1430,16 @@ registry_exec_action :: proc(
 				}
 			}
 		}
-		if len(da.to_prompt) > 0 && (info.kind == .Desktop_Window || info.kind == .Iphone_Mirror) {
+		if drag_dest_anchor_active(da.to_spatial) {
+			dg := scene_graph_from_snapshot(snap, context.temp_allocator)
+			land := scene_graph_drag_landing(&dg, da.to_spatial, src_bounds)
+			if !land.ok {
+				return false, fmt.tprintf("relational drag destination anchor not found")
+			}
+			da.x1, da.y1 = land.x, land.y
+			trect = land.anchor_bounds
+			mlabel = len(land.anchor_label) > 0 ? land.anchor_label : land.relation
+		} else if len(da.to_prompt) > 0 && (info.kind == .Desktop_Window || info.kind == .Iphone_Mirror) {
 			if rx, ry, rok := reflex_sidecar_locate(info.window_id, info.pid, da.to_prompt); rok {
 				da.x1, da.y1 = rx, ry
 				mlabel = da.to_prompt
@@ -1351,7 +1541,7 @@ registry_exec_action :: proc(
 					if !use_reflex_wait {
 						fh := cua_hal_window_frame_hash(info.window_id, cx, cy, cw, ch)
 						if polls > 0 && fh != 0 && fh == last_hash {
-							time.sleep(25 * time.Millisecond)
+							time.sleep(12 * time.Millisecond)
 							continue
 						}
 						last_hash = fh
@@ -1394,16 +1584,23 @@ registry_exec_action :: proc(
 					if text_ok && not_text_ok {
 						// When the text appeared during an iOS UINavigationController push/pop
 						// transition (polls > 1 or after_change), settle via 120 Hz Metal wait_stable
-						// (or <0.3ms frame_hash fallback), then re-capture dirty-tile delta / Fast OCR.
+						// (or <0.3ms frame_hash fallback, capped at 110ms so animated video/story-ring
+						// screens never burn extra latency beyond v5's 120ms). Skip redundant re-OCR
+						// if the screen hash did not change during settle.
 						if polls > 1 || saw_change {
-							_ = mirror_wait_frame_settle(info.window_id, cx, cy, cw, ch, 15, 220, info.pid)
-							if got_reflex_nodes {
-								if snodes, sok := reflex_sidecar_ocr_delta(info.window_id, info.pid, cx, cy, cw, ch, false, MAX_NODES, context.temp_allocator); sok && len(snodes) > 0 {
-									raw_ui = snodes
+							pre_settle_hash := last_hash
+							_ = mirror_wait_frame_settle(info.window_id, cx, cy, cw, ch, 15, 110, info.pid)
+							post_settle_hash := cua_hal_window_frame_hash(info.window_id, cx, cy, cw, ch)
+							need_reocr := pre_settle_hash == 0 || post_settle_hash == 0 || post_settle_hash != pre_settle_hash
+							if need_reocr {
+								if got_reflex_nodes {
+									if snodes, sok := reflex_sidecar_ocr_delta(info.window_id, info.pid, cx, cy, cw, ch, false, MAX_NODES, context.temp_allocator); sok && len(snodes) > 0 {
+										raw_ui = snodes
+									}
+								} else {
+									settled_cnt := cua_hal_capture_window_ocr_region_fast(info.window_id, 2200, 2000, cx, cy, cw, ch, &ocr_buf[0], MAX_NODES)
+									if settled_cnt > 0 do ocr_cnt = settled_cnt
 								}
-							} else {
-								settled_cnt := cua_hal_capture_window_ocr_region_fast(info.window_id, 2200, 2000, cx, cy, cw, ch, &ocr_buf[0], MAX_NODES)
-								if settled_cnt > 0 do ocr_cnt = settled_cnt
 							}
 						}
 						if !got_reflex_nodes {
@@ -1718,8 +1915,8 @@ mirror_layout_cache_put :: proc(
 	for i in 0 ..< e.chrome_n {
 		e.chrome[i] = chrome[i]
 		e.chrome[i].label = ""
-		n := min(len(chrome[i].label), len(e.chrome_lbls[i]) - 1)
-		copy(e.chrome_lbls[i][:n], chrome[i].label[:n])
+		s := utf8_truncate_bytes(chrome[i].label, len(e.chrome_lbls[i]) - 1)
+		copy(e.chrome_lbls[i][:len(s)], s)
 	}
 }
 
@@ -2045,12 +2242,8 @@ mirror_label_matches_alts :: proc(label: string, alts: []string, use_confusable:
 		if len(w) > 0 && strings.contains(low_lbl, w) do return true
 	}
 	if use_confusable {
-		fl := ocr_fold_confusables(label, context.temp_allocator)
-		if len(fl) >= 3 {
-			for alt in alts {
-				fw := ocr_fold_confusables(alt, context.temp_allocator)
-				if len(fw) >= 3 && strings.contains(fl, fw) do return true
-			}
+		for alt in alts {
+			if ok, _ := ocr_confusable_matches(label, alt); ok do return true
 		}
 	}
 	return false
@@ -2619,11 +2812,20 @@ desktop_exec_action :: proc(info: Surface_Info, snap: ^Ui_Snapshot, act: Action,
 				time.sleep(90 * time.Millisecond)
 			}
 		} else {
-			if !phys_keys || target_node != nil || len(a.name) > 0 {
+			if !phys_keys || target_node != nil || len(a.name) > 0 || spatial_anchor_active(a.spatial) {
 				_ = hid_post_mouse_locked(info.pid, info.window_id, tx, ty, false, false, info.is_chromium, nil, 0)
 				if phys_keys do time.sleep(120 * time.Millisecond)
 			}
-			_ = hid_post_key_locked(info.pid, info.window_id, "a", 8, phys_keys, nil, 0)
+			if info.kind == .Desktop_Window && !phys_keys {
+				g_sc := coord_pid_lock(info.pid)
+				rc_sc := cua_hal_ax_invoke_shortcut(info.pid, info.window_id, "a", 8, nil, 0)
+				coord_pid_unlock(g_sc)
+				if rc_sc != CUA_ACT_OK_VERIFIED {
+					_ = hid_post_key_locked(info.pid, info.window_id, "a", 8, phys_keys, nil, 0)
+				}
+			} else {
+				_ = hid_post_key_locked(info.pid, info.window_id, "a", 8, phys_keys, nil, 0)
+			}
 			if phys_keys do time.sleep(18 * time.Millisecond)
 			_ = hid_post_key_locked(info.pid, info.window_id, "Backspace", 0, phys_keys, nil, 0)
 			if phys_keys do time.sleep(18 * time.Millisecond)
@@ -2656,7 +2858,16 @@ desktop_exec_action :: proc(info: Surface_Info, snap: ^Ui_Snapshot, act: Action,
 		}
 		_ = hid_post_mouse_locked(info.pid, info.window_id, tx, ty, false, false, info.is_chromium, nil, 0)
 		if phys_keys do time.sleep(120 * time.Millisecond)
-		_ = hid_post_key_locked(info.pid, info.window_id, "a", 8, phys_keys, nil, 0)
+		if info.kind == .Desktop_Window && !phys_keys {
+			g_sc := coord_pid_lock(info.pid)
+			rc_sc := cua_hal_ax_invoke_shortcut(info.pid, info.window_id, "a", 8, nil, 0)
+			coord_pid_unlock(g_sc)
+			if rc_sc != CUA_ACT_OK_VERIFIED {
+				_ = hid_post_key_locked(info.pid, info.window_id, "a", 8, phys_keys, nil, 0)
+			}
+		} else {
+			_ = hid_post_key_locked(info.pid, info.window_id, "a", 8, phys_keys, nil, 0)
+		}
 		if phys_keys do time.sleep(18 * time.Millisecond)
 		ok_c := hid_post_key_locked(info.pid, info.window_id, "Backspace", 0, phys_keys, &mbuf[0], i32(len(mbuf)))
 		return ok_c, ok_c ? "" : "clear failed", strings.clone(cstr_buf_to_string(mbuf[:]), context.temp_allocator), false
@@ -2675,6 +2886,18 @@ desktop_exec_action :: proc(info: Surface_Info, snap: ^Ui_Snapshot, act: Action,
 		return false, "select failed on desktop control", "", false
 
 	case Act_Key:
+		// On background macOS AppKit windows, single-key Command shortcuts (Cmd+A/S/C/V/Z/N/1..9)
+		// often drop silently over CGEventPostToPid; invoke the matching AXMenuBar item by
+		// AXMenuItemCmdChar + AXMenuItemCmdModifiers (100% language-independent) first, falling back to HID.
+		if info.kind == .Desktop_Window && !phys_keys && (a.mods & 8) != 0 && len(a.key) == 1 {
+			ckey := strings.clone_to_cstring(a.key, context.temp_allocator)
+			g_sc := coord_pid_lock(info.pid)
+			rc_sc := cua_hal_ax_invoke_shortcut(info.pid, info.window_id, ckey, u32(a.mods), &mbuf[0], i32(len(mbuf)))
+			coord_pid_unlock(g_sc)
+			if rc_sc == CUA_ACT_OK_VERIFIED || rc_sc == CUA_ACT_OK_UNVERIFIED {
+				return true, "", strings.clone(cstr_buf_to_string(mbuf[:]), context.temp_allocator), rc_sc == CUA_ACT_OK_VERIFIED
+			}
+		}
 		ok_k := hid_post_key_locked(info.pid, info.window_id, strings.clone_to_cstring(a.key, context.temp_allocator), u32(a.mods), phys_keys, &mbuf[0], i32(len(mbuf)))
 		return ok_k, ok_k ? "" : "key press failed", strings.clone(cstr_buf_to_string(mbuf[:]), context.temp_allocator), false
 

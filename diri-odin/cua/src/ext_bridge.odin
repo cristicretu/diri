@@ -936,10 +936,198 @@ ext_observe_ref :: proc(surface: string, ref: string, max_chars: int, allocator 
 	return strings.to_string(sb), ""
 }
 
+// ── Unified Cross-Modal Scene Graph over Browser Extension (`tab:b...`) ──────
+
+// Requests normalized [0..1] DOM nodes from the extension content script and builds
+// the exact same `Scene_Graph` used by headless CDP, macOS AX, and Device Hub.
+ext_capture_scene_graph :: proc(c: ^Ext_Conn, surface, tab: string, allocator := context.temp_allocator) -> (Scene_Graph, bool) {
+	r := ext_with_approval(c, "scene_nodes", tab, "")
+	if !r.ok do return {}, false
+	nv, has_n := r.obj["nodes"]
+	if !has_n do return {}, false
+	raw, merr := json.marshal(nv, allocator = context.temp_allocator)
+	if merr != nil || len(raw) == 0 do return {}, false
+	return scene_graph_from_dom_nodes_json(surface, string(raw), allocator)
+}
+
+ext_find_spatial :: proc(surface: string, q: Scene_Query, allocator := context.allocator) -> (text: string, err: string) {
+	c, tab, cerr := ext_conn_for_surface(surface)
+	if c == nil do return "", strings.clone(cerr, allocator)
+	g, ok := ext_capture_scene_graph(c, surface, tab, context.temp_allocator)
+	if !ok do return "", strings.clone("could not build browser extension DOM scene graph (reload Diri extension if outdated)", allocator)
+	matches := scene_graph_query_all(&g, q, 8, context.temp_allocator)
+	return scene_format_find_results(surface, matches, q, allocator), ""
+}
+
+ext_step_has_spatial :: proc(o: json.Object) -> bool {
+	if spatial_anchor_active(parse_spatial_anchor(o, context.temp_allocator)) do return true
+	if drag_dest_anchor_active(parse_drag_dest_anchor(o, context.temp_allocator)) do return true
+	if len(strings.trim_space(ext_obj_str(o, "anchor"))) > 0 && len(strings.trim_space(ext_obj_str(o, "relation"))) > 0 do return true
+	return false
+}
+
+// Rewrites a single action step JSON object using `g` so all spatial relational queries
+// (`same_row_as`, `right_of`, `left_of`, `below`, `above`, `inside`, `near`, `icon`)
+// and relational drag destinations (`to_right_of`, `to_left_of`, `to_below`, `to_above`,
+// `to_inside`, `to_near`) resolve to exact `@eN` refs or normalized `[0..1]` coords.
+ext_rewrite_spatial_step :: proc(g: ^Scene_Graph, o: ^json.Object, allocator := context.temp_allocator) -> (ok: bool, err: string) {
+	op := strings.to_lower(strings.trim_space(ext_obj_str(o^, "op")), context.temp_allocator)
+	if len(op) == 0 do op = strings.to_lower(strings.trim_space(ext_obj_str(o^, "action")), context.temp_allocator)
+
+	if op == "drag" {
+		spatial := parse_spatial_anchor(o^, context.temp_allocator)
+		to_spatial := parse_drag_dest_anchor(o^, context.temp_allocator)
+		fref := strings.trim_space(ext_obj_str(o^, "from_ref"))
+		if len(fref) == 0 do fref = strings.trim_space(ext_obj_str(o^, "ref"))
+		frole := strings.trim_space(ext_obj_str(o^, "from_role"))
+		if len(frole) == 0 do frole = strings.trim_space(ext_obj_str(o^, "role"))
+		fname := strings.trim_space(ext_obj_str(o^, "from_name"))
+		if len(fname) == 0 do fname = strings.trim_space(ext_obj_str(o^, "name"))
+
+		src_bounds: Rect
+		if len(fref) == 0 && spatial_anchor_active(spatial) {
+			q := Scene_Query{role = frole, name = fname, spatial = spatial}
+			m, mok := scene_graph_query(g, q)
+			if !mok {
+				return false, fmt.tprintf("no browser spatial drag source matched role=%q name=%q icon=%q", frole, fname, spatial.icon)
+			}
+			src_bounds = m.node.bounds
+			if len(m.node.sref) > 0 {
+				o["from_ref"] = json.String(fmt.aprintf("@%s", m.node.sref, allocator = allocator))
+				delete_key(o, "from_name")
+				delete_key(o, "from_role")
+			} else {
+				o["x0"] = json.Float(f64(m.node.center_x))
+				o["y0"] = json.Float(f64(m.node.center_y))
+				delete_key(o, "from_name")
+				delete_key(o, "from_role")
+			}
+		} else if len(fref) > 0 {
+			clean_ref := strings.trim_prefix(fref, "@")
+			for n in g.nodes {
+				if n.sref == clean_ref || n.ref == fref {
+					src_bounds = n.bounds
+					break
+				}
+			}
+		} else if len(fname) > 0 || len(frole) > 0 {
+			if m, mok := scene_graph_query(g, Scene_Query{role = frole, name = fname}); mok {
+				src_bounds = m.node.bounds
+				if len(m.node.sref) > 0 {
+					o["from_ref"] = json.String(fmt.aprintf("@%s", m.node.sref, allocator = allocator))
+					delete_key(o, "from_name")
+					delete_key(o, "from_role")
+				}
+			}
+		}
+
+		tref := strings.trim_space(ext_obj_str(o^, "to_ref"))
+		if len(tref) == 0 && drag_dest_anchor_active(to_spatial) {
+			land := scene_graph_drag_landing(g, to_spatial, src_bounds)
+			if !land.ok {
+				return false, "relational drag destination anchor not found"
+			}
+			o["x1"] = json.Float(f64(land.x))
+			o["y1"] = json.Float(f64(land.y))
+			delete_key(o, "to_name")
+			delete_key(o, "to_role")
+			delete_key(o, "to_ref")
+		}
+		return true, ""
+	}
+
+	// Non-drag action (click, fill, type, hover, clear, select, scroll)
+	ref := strings.trim_space(ext_obj_str(o^, "ref"))
+	spatial := parse_spatial_anchor(o^, context.temp_allocator)
+	legacy_anchor := strings.trim_space(ext_obj_str(o^, "anchor"))
+	legacy_rel := strings.trim_space(ext_obj_str(o^, "relation"))
+	if len(ref) == 0 && (spatial_anchor_active(spatial) || (len(legacy_anchor) > 0 && len(legacy_rel) > 0)) {
+		q := Scene_Query{
+			role            = ext_obj_str(o^, "role"),
+			name            = ext_obj_str(o^, "name"),
+			nth             = ext_obj_int(o^, "nth"),
+			spatial         = spatial,
+			legacy_anchor   = legacy_anchor,
+			legacy_relation = legacy_rel,
+			target_kind     = ext_obj_str(o^, "target_kind"),
+		}
+		m, mok := scene_graph_query(g, q)
+		if !mok {
+			return false, fmt.tprintf("no browser spatial target matched role=%q name=%q icon=%q", q.role, q.name, spatial.icon)
+		}
+		if len(m.node.sref) > 0 {
+			o["ref"] = json.String(fmt.aprintf("@%s", m.node.sref, allocator = allocator))
+		} else {
+			o["x"] = json.Float(f64(m.node.center_x))
+			o["y"] = json.Float(f64(m.node.center_y))
+		}
+		delete_key(o, "name")
+		delete_key(o, "role")
+	}
+	return true, ""
+}
+
+// Pure helper (unit-testable without a live browser): rewrites every spatial step in
+// `actions_json` against `g`. Returns `(resolved_json, failed_idx, err)`.
+ext_rewrite_spatial_actions_with_graph :: proc(
+	g: ^Scene_Graph,
+	actions_json: string,
+	allocator := context.temp_allocator,
+) -> (resolved: string, failed_idx: int, err: string) {
+	v, perr := json.parse(transmute([]u8)actions_json, allocator = context.temp_allocator)
+	if perr != .None do return actions_json, -1, ""
+	arr, ok := v.(json.Array)
+	if !ok do return actions_json, -1, ""
+
+	changed := false
+	for item, idx in arr {
+		o, ook := item.(json.Object)
+		if !ook || !ext_step_has_spatial(o) do continue
+		rok, rerr := ext_rewrite_spatial_step(g, &o, context.temp_allocator)
+		if !rok {
+			if opt, has_opt := o["optional"].(json.Boolean); has_opt && opt {
+				continue
+			}
+			return "", idx, rerr
+		}
+		arr[idx] = o
+		changed = true
+	}
+	if !changed do return actions_json, -1, ""
+	raw, merr := json.marshal(arr, allocator = allocator)
+	if merr != nil do return actions_json, -1, ""
+	return string(raw), -1, ""
+}
+
+@(private = "file")
+ext_actions_have_spatial :: proc(actions_json: string) -> bool {
+	if !strings.contains(actions_json, "same_row") &&
+	   !strings.contains(actions_json, "right_of") &&
+	   !strings.contains(actions_json, "left_of") &&
+	   !strings.contains(actions_json, "below") &&
+	   !strings.contains(actions_json, "above") &&
+	   !strings.contains(actions_json, "inside") &&
+	   !strings.contains(actions_json, "near") &&
+	   !strings.contains(actions_json, `"icon"`) &&
+	   !strings.contains(actions_json, `"anchor"`) {
+		return false
+	}
+	v, perr := json.parse(transmute([]u8)actions_json, allocator = context.temp_allocator)
+	if perr != .None do return false
+	arr, ok := v.(json.Array)
+	if !ok do return false
+	for item in arr {
+		o := item.(json.Object) or_continue
+		if ext_step_has_spatial(o) do return true
+	}
+	return false
+}
+
 // Lines a click adds to the result when the page ignored it (background.js, followClick).
 STEP_NOTE_PREFIX :: "note: "
 
-// `actions_json` is the tool call's actions array, passed through as written (with clipboard attached for Cmd+V).
+// `actions_json` is the tool call's actions array, passed through as written (with clipboard attached
+// for Cmd+V and Unified Cross-Modal Scene Graph resolution for any spatial relational queries).
 ext_act :: proc(surface: string, actions_json: string, find: string, max_chars: int, allocator := context.allocator, fast_batch := false) -> (text: string, err: string) {
 	c, tab, cerr := ext_conn_for_surface(surface)
 	if c == nil do return "", strings.clone(cerr, allocator)
@@ -949,6 +1137,46 @@ ext_act :: proc(surface: string, actions_json: string, find: string, max_chars: 
 	dl_before: map[string]i64
 	if watch_dl do dl_before = cua_downloads_snapshot(context.temp_allocator)
 	enriched := ext_enrich_upload_steps(ext_enrich_paste_steps(actions_json, context.temp_allocator), context.temp_allocator)
+
+	prior_executed := 0
+	prior_ms := 0
+	if ext_actions_have_spatial(enriched) {
+		g, gok := ext_capture_scene_graph(c, surface, tab, context.temp_allocator)
+		if !gok {
+			return "", strings.clone("could not build browser extension DOM scene graph (reload Diri extension if outdated)", allocator)
+		}
+		resolved, fail_idx, rerr := ext_rewrite_spatial_actions_with_graph(&g, enriched, context.temp_allocator)
+		if len(rerr) > 0 && fail_idx > 0 {
+			// A spatial step later in the batch may depend on DOM revealed by earlier steps
+			// (e.g. clicking a button that opens a modal). Run prefix steps without intermediate
+			// full DOM serialization, then re-capture scene_nodes and resolve the remainder!
+			if pv, perr := json.parse(transmute([]u8)enriched, allocator = context.temp_allocator); perr == .None {
+				if parr, pok := pv.(json.Array); pok && fail_idx < len(parr) {
+					if pre_raw, pmerr := json.marshal(parr[:fail_idx], allocator = context.temp_allocator); pmerr == nil {
+						pre_fields := fmt.tprintf(`"steps":%s,"skip_snapshot":true`, string(pre_raw))
+						pre_r := ext_with_approval(c, "act", tab, pre_fields, 120_000)
+						if !pre_r.ok do return "", strings.clone(pre_r.error, allocator)
+						prior_executed += ext_obj_int(pre_r.obj, "executed")
+						prior_ms += ext_obj_int(pre_r.obj, "ms")
+						if pe := ext_obj_str(pre_r.obj, "error"); len(pe) > 0 {
+							return "", strings.clone(pe, allocator)
+						}
+						if rest_raw, rmerr := json.marshal(parr[fail_idx:], allocator = context.temp_allocator); rmerr == nil {
+							g2, g2ok := ext_capture_scene_graph(c, surface, tab, context.temp_allocator)
+							if g2ok {
+								resolved, _, rerr = ext_rewrite_spatial_actions_with_graph(&g2, string(rest_raw), context.temp_allocator)
+							}
+						}
+					}
+				}
+			}
+		}
+		if len(rerr) > 0 {
+			return "", strings.clone(rerr, allocator)
+		}
+		enriched = resolved
+	}
+
 	fields := fast_batch ? fmt.tprintf(`"steps":%s,"fast_batch":true`, enriched) : fmt.tprintf(`"steps":%s`, enriched)
 	r := ext_with_approval(c, "act", tab, fields, 120_000)
 	if !r.ok do return "", strings.clone(r.error, allocator)
@@ -968,7 +1196,7 @@ ext_act :: proc(surface: string, actions_json: string, find: string, max_chars: 
 	}
 	sb: strings.Builder
 	strings.builder_init(&sb, allocator)
-	fmt.sbprintf(&sb, "%d/%d steps in %d ms\n", ext_obj_int(r.obj, "executed"), steps, ext_obj_int(r.obj, "ms"))
+	fmt.sbprintf(&sb, "%d/%d steps in %d ms\n", prior_executed + ext_obj_int(r.obj, "executed"), steps, prior_ms + ext_obj_int(r.obj, "ms"))
 	if e := ext_obj_str(r.obj, "error"); len(e) > 0 do fmt.sbprintf(&sb, "stopped: %s\n", e)
 	if nv, ok_n := r.obj["notes"].(json.Array); ok_n {
 		for item in nv {

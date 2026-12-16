@@ -94,6 +94,43 @@ snapshot_compute_hash :: proc(snap: ^Ui_Snapshot) -> u64 {
 	return h
 }
 
+// Truncates `s` to at most `max_bytes` bytes without ever splitting a multi-byte UTF-8 rune.
+// Also strips any trailing incomplete UTF-8 sequence if present at the boundary.
+utf8_truncate_bytes :: proc(s: string, max_bytes: int) -> string {
+	if max_bytes <= 0 || len(s) == 0 do return ""
+	end := min(len(s), max_bytes)
+	// Walk back over any continuation bytes (10xxxxxx) at the cut boundary.
+	if end < len(s) {
+		for end > 0 && (s[end] & 0xC0) == 0x80 {
+			end -= 1
+		}
+	}
+	if end == 0 do return ""
+	// Verify the final rune before `end` is complete (guards against already-truncated inputs).
+	i := end
+	for i > 0 && (s[i - 1] & 0xC0) == 0x80 {
+		i -= 1
+	}
+	if i == 0 do return ""
+	lead := s[i - 1]
+	expected := 1
+	if (lead & 0x80) == 0x00 {
+		expected = 1
+	} else if (lead & 0xE0) == 0xC0 {
+		expected = 2
+	} else if (lead & 0xF0) == 0xE0 {
+		expected = 3
+	} else if (lead & 0xF8) == 0xF0 {
+		expected = 4
+	} else {
+		return s[:i - 1]
+	}
+	if end - (i - 1) < expected {
+		return s[:i - 1]
+	}
+	return s[:end]
+}
+
 compact_nodes_into_snapshot :: proc(
 	raw: []Ui_Node,
 	out: ^Ui_Snapshot,
@@ -110,10 +147,8 @@ compact_nodes_into_snapshot :: proc(
 		if !node_is_interesting(n) do continue
 		if len(kept) >= MAX_NODES do break
 		c := n
-		c.label = strings.trim_space(c.label)
-		c.value = strings.trim_space(c.value)
-		if len(c.label) > 120 do c.label = c.label[:120]
-		if len(c.value) > 120 do c.value = c.value[:120]
+		c.label = utf8_truncate_bytes(strings.trim_space(c.label), 120)
+		c.value = utf8_truncate_bytes(strings.trim_space(c.value), 120)
 		append(&kept, c)
 	}
 
@@ -210,6 +245,37 @@ ocr_fold_confusables :: proc(raw: string, allocator := context.temp_allocator) -
 	return strings.to_string(sb)
 }
 
+// Boundary-aware Vision OCR confusable matching. Prevents punctuation/ellipsis-stripped
+// needles (e.g. "Mensaje..." -> "mensaje") from false-matching distinct words ("Mensajes")
+// while preserving full-token/handle matching ("lee_uhhh13" == "lee_uhhhl3", "@lee_uhhhl3").
+ocr_confusable_matches :: proc(label, needle: string) -> (matched: bool, exact: bool) {
+	fw := ocr_fold_confusables(needle, context.temp_allocator)
+	if len(fw) < 3 do return false, false
+	fl := ocr_fold_confusables(label, context.temp_allocator)
+	if len(fl) < 3 do return false, false
+
+	if fl == fw do return true, true
+	if len(fl) == len(fw) + 1 && fl[0] == '@' && fl[1:] == fw do return true, true
+
+	trimmed_n := strings.trim_space(needle)
+	needle_has_ellipsis := strings.has_suffix(trimmed_n, "...") || strings.has_suffix(trimmed_n, "…")
+	for tok in strings.fields(label, context.temp_allocator) {
+		ft := ocr_fold_confusables(tok, context.temp_allocator)
+		if ft == fw || (len(ft) == len(fw) + 1 && ft[0] == '@' && ft[1:] == fw) {
+			return true, false
+		}
+	}
+	if !needle_has_ellipsis && strings.index_byte(trimmed_n, ' ') >= 0 {
+		if idx := strings.index(fl, fw); idx >= 0 {
+			before_ok := idx == 0 || !(fl[idx - 1] >= 'a' && fl[idx - 1] <= 'z')
+			after_i := idx + len(fw)
+			after_ok := after_i >= len(fl) || !(fl[after_i] >= 'a' && fl[after_i] <= 'z')
+			if before_ok && after_ok do return true, false
+		}
+	}
+	return false, false
+}
+
 @(private = "file")
 snapshot_find_semantic_single :: proc(snap: ^Ui_Snapshot, role_str, name_str: string, nth := 0) -> (^Ui_Node, bool) {
 	if snap == nil do return nil, false
@@ -233,22 +299,19 @@ snapshot_find_semantic_single :: proc(snap: ^Ui_Snapshot, role_str, name_str: st
 		}
 	}
 	// Pass 2.5: Vision OCR confusable-glyph match ONLY on `.Ocr_Derived` nodes
-	// (folds 1/l/I/|, 0/O, rn->m, and strips stray punctuation/spaces around tokens).
+	// (folds 1/l/I/|, 0/O, rn->m, with word/token boundaries so "Mensaje..." never matches "Mensajes").
 	if len(want_name) >= 3 {
-		folded_want := ocr_fold_confusables(name_str, context.temp_allocator)
-		if len(folded_want) >= 3 {
-			for exact in ([2]bool{true, false}) {
-				seen := 0
-				for &n in snap.nodes {
-					if !(.Ocr_Derived in n.flags) do continue
-					if has_role && n.role != want_role do continue
-					fl := ocr_fold_confusables(n.label, context.temp_allocator)
-					fv := ocr_fold_confusables(n.value, context.temp_allocator)
-					matched := exact ? (fl == folded_want || fv == folded_want) : (strings.contains(fl, folded_want) || strings.contains(fv, folded_want))
-					if !matched do continue
-					if seen == nth do return &n, true
-					seen += 1
-				}
+		for want_exact in ([2]bool{true, false}) {
+			seen := 0
+			for &n in snap.nodes {
+				if !(.Ocr_Derived in n.flags) do continue
+				if has_role && n.role != want_role do continue
+				lm, le := ocr_confusable_matches(n.label, name_str)
+				vm, ve := ocr_confusable_matches(n.value, name_str)
+				matched := want_exact ? ((lm && le) || (vm && ve)) : (lm || vm)
+				if !matched do continue
+				if seen == nth do return &n, true
+				seen += 1
 			}
 		}
 	}
