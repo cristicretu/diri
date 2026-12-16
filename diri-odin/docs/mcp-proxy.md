@@ -39,6 +39,8 @@ The list holds no secrets. Header values, env values and tokens are only in `mcp
   drop the server without a word, so parse with `parse_integers` before `mcpx_raw`.
 - `server/discover` is answered by the gateway with "method not found", so newer clients go on to
   `initialize`.
+- Agents keep several connections open per server. With 64 or more open, each closes after its
+  answer. At 1,024, new ones wait for a place; a local connection is never dropped for being one too many.
 - Responses are plain JSON. The gateway does not keep sessions of its own (`Mcp-Session-Id` is not
   issued).
 

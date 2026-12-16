@@ -24,7 +24,13 @@ import "core:thread"
 import "core:time"
 import "../sysport/posix"
 
-MCPX_CONNS_MAX  :: 64
+// Agents open a few connections per server and leave them open, so 24 servers and three agents pass
+// 64 at once. From MCPX_CONNS_KEEP on, a connection closes after its answer instead of waiting for
+// the next request. At MCPX_CONNS_MAX new ones wait in the listen queue; none is ever dropped,
+// because one of them can be the browser coming back from a sign-in.
+MCPX_CONNS_KEEP :: 64
+MCPX_CONNS_MAX  :: 1024
+MCPX_FULL_MS    :: 50 // how often to look for a free place while full
 MCPX_HEAD_MS    :: 10_000
 MCPX_IDLE_CONN  :: 120_000
 MCPX_BODY_LIMIT :: 8 << 20
@@ -37,6 +43,7 @@ Mcpx_Gateway :: struct {
 	wake_r, wake_w: i32,
 	port:     i32, // atomic; 0 while not listening
 	conns:    i32, // atomic
+	conns_max: i32, // atomic; 0: MCPX_CONNS_MAX (tests lower it)
 	lfd:      i32,
 }
 
@@ -110,6 +117,12 @@ mcpx_gateway_stop :: proc() {
 }
 
 @(private = "file")
+gateway_full :: proc(gw: ^Mcpx_Gateway) -> bool {
+	most := sync.atomic_load(&gw.conns_max)
+	return sync.atomic_load(&gw.conns) >= (most > 0 ? most : MCPX_CONNS_MAX)
+}
+
+@(private = "file")
 supervisor :: proc(_: ^thread.Thread) {
 	context = runtime.default_context()
 	gw := &g_mcpx.gw
@@ -117,14 +130,16 @@ supervisor :: proc(_: ^thread.Thread) {
 	for !sync.atomic_load(&gw.stopping) {
 		free_all(context.temp_allocator)
 		pfds := [2]posix.pollfd{{fd = posix.FD(gw.wake_r), events = {.IN}}, {fd = posix.FD(gw.lfd), events = {.IN}}}
-		_ = posix.poll(&pfds[0], 2, timeout)
+		full := gateway_full(gw)
+		_ = posix.poll(&pfds[0], full ? 1 : 2, full ? MCPX_FULL_MS : timeout)
 		if sync.atomic_load(&gw.stopping) do break
 		if pfds[0].revents != {} do phone_drain_fd(gw.wake_r)
-		if pfds[1].revents != {} do for {
+		if full && gateway_full(gw) do continue
+		if pfds[1].revents != {} do for !gateway_full(gw) {
 			ip: u32
 			fd := diri_phone_accept(gw.lfd, &ip)
 			if fd < 0 do break
-			if ip != 0x7F000001 || sync.atomic_load(&gw.conns) >= MCPX_CONNS_MAX {
+			if ip != 0x7F000001 {
 				diri_fd_close(fd)
 				continue
 			}
@@ -225,7 +240,7 @@ conn_thread :: proc(fd: i32) {
 		for len(buf) < he + r.body_len do if !recv_more(fd, &buf, deadline) do return
 		r.body = buf[he:he + r.body_len]
 		res := route(&r)
-		keep := r.keep_alive && !sync.atomic_load(&gw.stopping)
+		keep := r.keep_alive && !sync.atomic_load(&gw.stopping) && sync.atomic_load(&gw.conns) < MCPX_CONNS_KEEP
 		if !send_reply(fd, res, keep) || !keep do return
 		remove_range(&buf, 0, he + r.body_len)
 	}
