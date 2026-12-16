@@ -476,7 +476,8 @@ msg_edit_draw_banner :: proc(dl: ^Draw_List, comp_r: Rect, th: ^Theme, mx, my: f
 	r := Rect{comp_r.x + 14, comp_r.y - 30, comp_r.w - 28, 26}
 	draw_surface(dl, r, 2, 9.0, th, 0)
 	draw_ui_icon(dl, .Edit_03, r.x + 14, r.y + 13, 12.0, th.text_secondary)
-	draw_text_ellipsized(dl, "Editing · sending rewinds the session to this message", r.x + 26, r, max(10, r.w - 60), 12.0, th.text_secondary, .Regular)
+	lbl := msg_edit_waits(&g_app) ? "Editing · you can send this when the reply finishes" : "Editing · sending rewinds the session to this message"
+	draw_text_ellipsized(dl, lbl, r.x + 26, r, max(10, r.w - 60), 12.0, th.text_secondary, .Regular)
 	xr := Rect{r.x + r.w - 24, r.y + 3, 20, 20}
 	hov := !blocked && rect_contains(xr, mx, my)
 	if hov do draw_rect(dl, xr, th.hover_fill, 6.0)
@@ -552,6 +553,15 @@ msg_edit_escape :: proc(app: ^App_State) -> bool {
 	if g_msg_act.edit_mi < 0 do return false
 	msg_edit_cancel(app)
 	return true
+}
+
+// The session started working after the edit began (a schedule, the phone, another agent): it can't
+// rewind until that turn ends, so Send does nothing and the edit stays in the composer.
+msg_edit_waits :: proc(app: ^App_State) -> bool {
+	a := &g_msg_act
+	if a.edit_mi < 0 do return false
+	st := app_active_store_thread(app)
+	return st != nil && st.id == string(a.edit_tid[:a.edit_tid_len]) && thread_working(st)
 }
 
 // submit_prompt hook: while editing, Send rewinds to before the prompt and runs the new text.

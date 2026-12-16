@@ -1,5 +1,7 @@
 package diri
 
+import "core:strings"
+import "core:sync"
 import "core:testing"
 
 @(private = "file")
@@ -43,4 +45,53 @@ test_sel_bar_ignores_modified_and_hidden :: proc(t: ^testing.T) {
 	app.words_sel.dragging = true
 	testing.expect(t, !msg_sel_bar_key(app, text_ev('q')), "mid-drag the bar is hidden")
 	testing.expect(t, !msg_sel_bar_key(app, Event{kind = .Key_Down, key = .Escape}), "Esc too")
+}
+
+// A schedule, the phone or another agent can start the session while a sent message is being edited.
+// Return must neither send the older draft in its place nor lose the edit.
+@(test)
+test_msg_edit_waits_for_a_running_turn :: proc(t: ^testing.T) {
+	sync.mutex_lock(&g_dterm_test_mu)
+	defer sync.mutex_unlock(&g_dterm_test_mu)
+	app := new(App_State)
+	defer free(app)
+	defer thread_drafts_destroy(app)
+	peer := ac_connect(&app.client)
+	defer ac_disconnect(&app.client, peer)
+	defer g_msg_act.edit_mi = -1
+
+	app.client.has_state = true
+	append(&app.client.state.threads, Store_Thread{id = "t-edit", model_id = "claude-opus-5-5"})
+	st := &app.client.state.threads[0]
+	append(&st.messages,
+		Store_Message{from_user = true, text = "Fix the login test"},
+		Store_Message{text = "Fixed."},
+	)
+	defer {
+		delete(st.messages)
+		delete(app.client.state.threads)
+	}
+	app.agent_count = 1
+	app.agents[0] = Agent_Thread{group = -1, id_len = 6, term_slot = -1, browser_slot = -1, note_slot = -1}
+	copy(app.agents[0].id_buf[:], "t-edit")
+	app.prev_active_agent, app.new_chat_group, app.split_vis.resizing_div = -1, -1, -1
+	app_set_active_thread_id(app, "t-edit")
+	thread_draft_bind(app)
+
+	_ = field_append_text(&app.composer_field, "an older draft", true)
+	msg_edit_begin(app, "t-edit", 0, "Fix the login test and the logout test")
+	_ = ac_drain(peer)
+
+	st.running = true
+	submit_prompt(app, field_str(&app.composer_field))
+	testing.expect_value(t, ac_drain(peer), "")
+	testing.expect_value(t, field_str(&app.composer_field), "Fix the login test and the logout test")
+	testing.expect_value(t, g_msg_act.edit_mi, 0)
+
+	st.running = false
+	submit_prompt(app, field_str(&app.composer_field))
+	sent := ac_drain(peer)
+	testing.expectf(t, strings.contains(sent, "Fix the login test and the logout test"), "sent: %s", sent)
+	testing.expect(t, !strings.contains(sent, "an older draft"))
+	testing.expect_value(t, g_msg_act.edit_mi, -1)
 }
