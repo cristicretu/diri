@@ -16,6 +16,7 @@ package diri
 // Cost: per frame, one pass over the used drafts (path compare) and a byte compare of the composer.
 
 import "core:encoding/json"
+import "core:fmt"
 import "core:strings"
 
 MAX_HOME_DRAFTS :: 33 // unsent texts kept at once, one per project (only touched when used)
@@ -47,6 +48,7 @@ Home_Drafts :: struct {
 	rev:  u32, // bumped on any change (layout.json signature)
 	gone:    Home_Draft, // the last one discarded with text in it, for ⌘Z
 	gone_c0: int,        // closed sessions on the undo stack then
+	gone_tick: u32,      // splits.odin, undo_tick_next
 }
 
 // ── Lookup ──────────────────────────────────────────────────────────────────
@@ -330,6 +332,55 @@ home_draft_enter :: proc(app: ^App_State) {
 	app.home_drafts.cur1 = i + 1
 }
 
+// ⌘D pane `serial` outlived its split (splits.odin): what was typed in it becomes project `g`'s draft,
+// after what that one holds already. `shown`: it is on screen, so it is a draft even while empty.
+home_draft_from_pane :: proc(app: ^App_State, serial: u32, g: int, shown: bool) {
+	key := td_key_pane(serial)
+	text, atts, has := thread_draft_words(app, key)
+	i := home_draft_find(app, g)
+	if i >= 0 && app.home_drafts.d[i].pending {
+		home_draft_remove(app, i)
+		i = -1
+	}
+	if i >= 0 && !has do return
+	if i < 0 {
+		if !has && !shown do return
+		i = hd_alloc(app, g)
+		if i < 0 do return
+	}
+	if !has do return
+	d := &app.home_drafts.d[i]
+	fresh := d.text_len == 0 && d.att_count == 0
+	for k := len(atts); k > 0 && d.att_count > 0; k -= 1 { // its images are numbered after the ones there
+		text, _ = strings.replace_all(text, fmt.tprintf("[Image %d]", k), fmt.tprintf("[Image %d]", k + d.att_count), context.temp_allocator)
+	}
+	if d.text_len > 0 && len(text) > 0 do d.text_len += copy(d.text_buf[d.text_len:], "\n\n")
+	d.text_len += copy(d.text_buf[d.text_len:], text)
+	for a in atts {
+		if d.att_count >= HOME_DRAFT_MAX_ATTS do break
+		ws_set(d.att_buf[d.att_count][:], &d.att_len[d.att_count], a)
+		d.att_count += 1
+	}
+	if fresh do thread_draft_rename(app, key, td_key_home(string(d.path_buf[:d.path_len]))) // pasted text, quotes and chips
+	app.home_drafts.rev += 1
+}
+
+// ⌘D pane `serial` is going, its split may stay: its words become project `g`'s draft, also when that one is
+// on screen.
+home_draft_take_pane :: proc(app: ^App_State, serial: u32, g: int) {
+	on := hd_on_home(app) && app.new_chat_group == g
+	if on {
+		if _, _, has := thread_draft_words(app, td_key_pane(serial)); !has do return
+		thread_draft_leave(app)
+		home_draft_stash(app)
+		field_clear(&app.composer_field)
+		composer_clear_attachments(app)
+		app.home_drafts.cur1 = 0
+	}
+	home_draft_from_pane(app, serial, g, false)
+	if on do start_new_chat_home(app, g)
+}
+
 // A send, terminal, note or browser is starting from the ⌘T view: the draft becomes that session.
 home_draft_note_start :: proc(app: ^App_State) {
 	if !hd_on_home(app) do return
@@ -356,6 +407,7 @@ home_draft_discard :: proc(app: ^App_State, i: int) {
 	if len(strings.trim_space(hd_text(&app.home_drafts.d[i]))) > 0 || app.home_drafts.d[i].att_count > 0 {
 		app.home_drafts.gone = app.home_drafts.d[i]
 		app.home_drafts.gone_c0 = app.undo_closed_count
+		app.home_drafts.gone_tick = undo_tick_next(app)
 	}
 	home_draft_remove(app, i, undo = true)
 	if !shown do return

@@ -7,8 +7,9 @@ import "core:testing"
 //   - inside the sidebar the whole pill lifts and moves as one unit (src_idx = the split's first
 //     session, which is the pill's row identity);
 //   - dragged past the sidebar edge it carries only the pane that was grabbed, exactly like a row
-//     dragged out: drop it on the left or right half of the workspace to put it beside the current
-//     session (split_add_session takes it out of its old split). Back inside, it is the pill again.
+//     dragged out: drop it on any side of any pane to put it there, or on the workspace's own edge to
+//     put it along the whole split (split_put takes it out of its old split). Back inside, it is the
+//     pill again. Escape puts it back.
 // A press that never crosses the threshold focuses the grabbed pane, as a click did before.
 
 split_drag_arm :: proc(app: ^App_State, row: Sidebar_Hit_Row, x, y: f32) {
@@ -93,6 +94,161 @@ split_drag_draw_ghost :: proc(dl: ^Draw_List, app: ^App_State, th: ^Theme, sm: S
 	return draw_sidebar_split_pill(dl, r, d.split_idx, app, th, sm, -1, -1, true)
 }
 
+// Grabbed by its ⌘D pane: there is no session to carry out of the sidebar.
+split_drag_on_draft :: proc(app: ^App_State) -> bool {
+	d := &app.sb_drag
+	if !d.split_drag || d.split_idx < 0 || d.split_idx >= MAX_SPLITS do return false
+	return split_is_draft(&app.splits[d.split_idx], d.split_pane)
+}
+
+// ── Dropping into the workspace ──────────────────────────────────────────────
+
+// Where a session dropped at a point goes: `side` of session `anchor` (or ⌘D pane `draft`), or of the whole
+// split. `r` is the room it would get.
+Split_Drop :: struct {
+	side:   Split_Drop_Side,
+	whole:  bool,
+	anchor: int,
+	draft:  u32,
+	r:      Rect,
+	full:   bool, // over a split with no room for one more
+}
+
+SPLIT_DROP_EDGE :: f32(24) // this close to the workspace's edge the drop is for the whole split
+
+// The side of `r` the point is on. Left and right get the middle of the height, as they are wanted most.
+split_side_at :: proc(r: Rect, x, y: f32) -> Split_Drop_Side {
+	fx := clamp((x - r.x) / max(1, r.w), 0, 1)
+	fy := clamp((y - r.y) / max(1, r.h), 0, 1)
+	if v := min(fy, 1 - fy); v < 0.28 && v < min(fx, 1 - fx) do return fy < 0.5 ? .Above : .Below
+	return fx < 0.5 ? .Left : .Right
+}
+
+split_drop_target :: proc(app: ^App_State, sheet: Rect, x, y: f32, src: int) -> (d: Split_Drop) {
+	d.anchor = -1
+	if !rect_contains(sheet, x, y) do return
+	si := split_active_index(app)
+	one := Split_Tab{active = true, pane_count = 1}
+	sp := &one
+	pi, from := 0, -1
+	if si < 0 {
+		a := app.active_agent
+		if a < 0 || a >= app.agent_count || (a == src && !sbsel_drag_can_split(app)) do return
+		one.panes[0] = a
+		d.side = split_side_at(sheet, x, y)
+	} else {
+		sp = &app.splits[si]
+		for p in 0 ..< sp.pane_count do if sp.panes[p] == src && !split_is_draft(sp, p) do from = p
+		if sp.pane_count >= MAX_SPLIT_PANES && from < 0 {
+			d.full = true
+			return
+		}
+		edge := min(x - sheet.x, sheet.x + sheet.w - x, y - sheet.y, sheet.y + sheet.h - y)
+		if edge < SPLIT_DROP_EDGE && sp.pane_count - (from >= 0 ? 1 : 0) >= 2 {
+			d.whole = true
+			switch edge {
+			case x - sheet.x:           d.side = .Left
+			case sheet.x + sheet.w - x: d.side = .Right
+			case y - sheet.y:           d.side = .Above
+			case:                       d.side = .Below
+			}
+			if from == 0 do pi = 1
+		} else {
+			pi = -1
+			for p in 0 ..< sp.pane_count do if rect_contains(app.split_vis.pane_rects[p], x, y) do pi = p
+			if pi < 0 || (pi == from && !sbsel_drag_can_split(app)) do return
+			d.side = split_side_at(app.split_vis.pane_rects[pi], x, y)
+		}
+	}
+	if split_is_draft(sp, pi) do d.draft = sp.draft_serial[pi]
+	else do d.anchor = sp.panes[pi]
+
+	// The same steps as split_put on a copy, so the preview is the room it really gets.
+	after := sp^
+	split_tree_ensure(&after)
+	if from >= 0 && from != pi {
+		split_drop_pane(&after, from, nil)
+		if pi > from do pi -= 1
+	}
+	if after.pane_count >= MAX_SPLIT_PANES || !split_tree_place(&after, pi, after.pane_count, d.side, d.whole) {
+		d.side = .None
+		return
+	}
+	at := after.pane_count
+	after.pane_count += 1
+	split_even_if_tight(&after, sheet)
+	rects: [MAX_SPLIT_NODES]Rect
+	split_tree_rects(&after, sheet, &rects)
+	leaf, _ := split_tree_find_leaf(&after, at)
+	if leaf >= 0 do d.r = rects[leaf]
+	return
+}
+
+// The pointer moved with a session in hand: the preview goes where it would land.
+split_drag_track :: proc(app: ^App_State, sheet: Rect, x, y: f32) {
+	vis := &app.split_vis
+	d := split_drop_target(app, sheet, x, y, app.sb_drag.src_idx)
+	vis.drop_side = d.side
+	if d.side == .None {
+		vis.zone_alpha_sp.target = 0
+		return
+	}
+	vis.drop_last = d.side
+	to := [4]f32{d.r.x + 8, d.r.y + 8, d.r.w - 16, d.r.h - 16}
+	sps := [4]^Spring{&vis.zone_x_sp, &vis.zone_y_sp, &vis.zone_w_sp, &vis.zone_h_sp}
+	fresh := !vis.zone_has_pos || vis.zone_alpha_sp.value < 0.05
+	for k in 0 ..< 4 {
+		if fresh do sps[k]^ = spring_init(to[k])
+		else do sps[k].target = to[k]
+	}
+	vis.zone_has_pos = true
+	vis.zone_alpha_sp.target = 1
+}
+
+// Released at a point. False when there is no place there.
+split_drag_drop :: proc(app: ^App_State, sheet: Rect, x, y: f32) -> bool {
+	src := app.sb_drag.src_idx
+	d := split_drop_target(app, sheet, x, y, src)
+	if d.full do split_full_notice(app)
+	if d.side == .None do return false
+	if !sbsel_drop_in_split(app, d) && !split_put(app, src, d.anchor, d.side, d.whole, true, d.draft) do return false
+	split_drag_end(app)
+	return true
+}
+
+// The drag is over, nothing left to animate.
+split_drag_end :: proc(app: ^App_State) {
+	app.sb_drag = {}
+	app.split_vis.morph_sp = spring_init(0.0)
+	app.split_vis.drop_side = .None
+	app.split_vis.zone_alpha_sp.target = 0
+	app.split_vis.zone_has_pos = false
+}
+
+// Let go where there is no place for it: the card springs back into its sidebar row.
+split_drag_settle :: proc(app: ^App_State, sg: ^Sidebar_Geom) {
+	split_drag_redock(app)
+	d := &app.sb_drag
+	tx, ty := d.base_x, d.cur_y
+	if rr, ok := sidebar_find_agent_rect(sg, d.src_idx); ok do tx, ty = rr.x, rr.y
+	d.active = false
+	d.detached = false
+	d.settling = true
+	d.lift_sp.target = 0
+	d.settle_x_sp = Spring{value = d.cur_x, target = tx}
+	d.settle_y_sp = Spring{value = d.cur_y, target = ty}
+	app.split_vis.morph_sp.target = 0
+	app.split_vis.drop_side = .None
+	app.split_vis.zone_alpha_sp.target = 0
+}
+
+// Escape with a session in hand over the workspace puts it back.
+split_drag_key :: proc(app: ^App_State, sg: ^Sidebar_Geom, ev: Event) -> bool {
+	if ev.key != .Escape || !app.sb_drag.active || !app.sb_drag.detached do return false
+	split_drag_settle(app, sg)
+	return true
+}
+
 @(private = "file")
 sd_test_app :: proc(n: int) -> ^App_State {
 	app := new(App_State)
@@ -173,7 +329,7 @@ test_split_drag_pane_out_of_sidebar :: proc(t: ^testing.T) {
 	app.sb_drag.detached = true
 	split_drag_sync_detach(app)
 	app.active_agent = 2
-	testing.expect(t, split_add_session(app, app.sb_drag.src_idx, .Right))
+	testing.expect(t, split_put(app, app.sb_drag.src_idx, app.active_agent, .Right, true))
 	si, _ := find_split_for_agent(app, 2)
 	testing.expect(t, si >= 0)
 	s1, _ := find_split_for_agent(app, 1)

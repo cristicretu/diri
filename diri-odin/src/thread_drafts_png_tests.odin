@@ -117,7 +117,7 @@ test_thread_drafts_png :: proc(t: ^testing.T) {
 		png(t, &s, "3-back", theme)
 
 		// The same two chats side by side.
-		_ = split_add_session(&g_app, row("s-nav"), .Right)
+		_ = split_put(&g_app, row("s-nav"), g_app.active_agent, .Right, true)
 		png(t, &s, "4-split-right", theme)
 	}
 }

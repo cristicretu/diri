@@ -181,7 +181,7 @@ test_session_rename_frames :: proc(t: ^testing.T) {
 
 	// 7. One pane of a split, on the other side, in light.
 	select_agent(&g_app, find_agent_idx_by_id(&g_app, "s-a"))
-	_ = split_add_session(&g_app, find_agent_idx_by_id(&g_app, "s-d"), .Right)
+	_ = split_put(&g_app, find_agent_idx_by_id(&g_app, "s-d"), g_app.active_agent, .Right, true)
 	sc_settle()
 	toggle_sidebar_side(&g_app)
 	toggle_dark_mode(&g_app)

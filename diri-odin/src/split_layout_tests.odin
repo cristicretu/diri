@@ -136,7 +136,7 @@ test_split_cmd_d_draft_panes :: proc(t: ^testing.T) {
 
 	// Existing drag-to-split still extends the same tree.
 	select_agent(app, 0)
-	testing.expect(t, split_add_session(app, 1, .Left))
+	testing.expect(t, split_put(app, 1, app.active_agent, .Left, true))
 	testing.expect_value(t, sp.pane_count, 3)
 	testing.expect_value(t, sp.panes[0], 1)
 	testing.expect(t, split_tree_valid(sp))
@@ -238,33 +238,42 @@ test_layout_restore_missing_sessions :: proc(t: ^testing.T) {
 }
 
 @(test)
-test_split_show_beside :: proc(t: ^testing.T) {
+test_split_put_every_side :: proc(t: ^testing.T) {
 	app := test_app(4)
 	defer free(app)
-	// Unsplit: a new split with the shell on the right.
-	testing.expect(t, split_show_beside(app, 0, 1))
+	app.active_agent = 0
+	// Unsplit: a new split with the session on the right.
+	testing.expect(t, split_put(app, 1, 0, .Right))
 	si, _ := find_split_for_agent(app, 0)
 	testing.expect(t, si >= 0)
 	sp := &app.splits[si]
 	testing.expect_value(t, sp.pane_count, 2)
-	testing.expect_value(t, sp.panes[1], 1)
 	testing.expect_value(t, app.active_agent, 1)
 
-	// Split already: the next shell takes the pane beside the current session, left or right.
-	select_agent(app, 0)
-	testing.expect(t, split_show_beside(app, 0, 2))
-	testing.expect_value(t, sp.pane_count, 2)
-	testing.expect_value(t, sp.panes[0], 0)
-	testing.expect_value(t, sp.panes[1], 2)
-	testing.expect_value(t, split_pane_id(sp, 1), "t2")
-	testing.expect_value(t, app.active_agent, 2)
-	osi, _ := find_split_for_agent(app, 1)
-	testing.expect_value(t, osi, -1) // out of the split, still a session
-	testing.expect_value(t, app.agent_count, 4)
-	testing.expect(t, split_show_beside(app, 2, 3))
-	testing.expect_value(t, sp.panes[0], 3)
-	testing.expect_value(t, sp.panes[1], 2)
+	// Beside one pane: that pane gives half, the other keeps its size and its session.
+	testing.expect(t, split_put(app, 2, 0, .Below))
+	testing.expect_value(t, sp.pane_count, 3)
+	rects: [MAX_SPLIT_NODES]Rect
+	split_tree_rects(sp, Rect{0, 0, 800, 600}, &rects)
+	at :: proc(app: ^App_State, sp: ^Split_Tab, rects: ^[MAX_SPLIT_NODES]Rect, i: int) -> Rect {
+		_, pi := find_split_for_agent(app, i)
+		leaf, _ := split_tree_find_leaf(sp, pi)
+		return rects[leaf]
+	}
+	testing.expect_value(t, at(app, sp, &rects, 0), Rect{0, 0, 400, 300})
+	testing.expect_value(t, at(app, sp, &rects, 2), Rect{0, 300, 400, 300})
+	testing.expect_value(t, at(app, sp, &rects, 1), Rect{400, 0, 400, 600})
 
-	testing.expect(t, !split_show_beside(app, 2, 3), "already beside it")
-	testing.expect(t, !split_show_beside(app, -1, 1), "nothing to split beside")
+	// Along the whole split.
+	testing.expect(t, split_put(app, 3, 0, .Above, whole = true))
+	split_tree_rects(sp, Rect{0, 0, 800, 600}, &rects)
+	testing.expect_value(t, at(app, sp, &rects, 3), Rect{0, 0, 800, 200})
+
+	// Moving a pane inside its split keeps the count.
+	testing.expect(t, split_put(app, 3, 1, .Right))
+	testing.expect_value(t, sp.pane_count, 4)
+	testing.expect_value(t, sp.panes[3], 3)
+
+	testing.expect(t, !split_put(app, 2, 2, .Right), "beside itself")
+	testing.expect(t, !split_put(app, 1, -1, .Right), "nothing to split beside")
 }
