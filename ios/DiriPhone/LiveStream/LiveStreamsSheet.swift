@@ -39,7 +39,7 @@ struct LiveStreamsSheet: View {
     @Environment(AppModel.self) private var model
     @Environment(\.dismiss) private var dismiss
 
-    let onOpenStream: (LiveStreamEndpoint) -> Void
+    let onOpenStream: ([LiveStreamEndpoint]) -> Void
 
     @State private var streams: [DiscoveredLiveStream] = []
     @State private var loading = false
@@ -331,12 +331,16 @@ struct LiveStreamsSheet: View {
     }
 
     private func openDiscovered(_ stream: DiscoveredLiveStream) {
-        let gatewayHost = model.liveGateway?.endpoint.baseURL.host
-        guard let endpoint = stream.preferredEndpoint(gatewayHost: gatewayHost) else {
+        let gateway = model.liveGateway?.endpoint
+        let candidates = stream.candidateEndpoints(
+            gatewayBaseURL: gateway?.baseURL,
+            gatewayToken: gateway?.token
+        )
+        guard !candidates.isEmpty else {
             urlError = "Could not build a reachable address for this stream."
             return
         }
-        launch(endpoint)
+        launch(candidates)
     }
 
     private func openManualURL() {
@@ -345,12 +349,17 @@ struct LiveStreamsSheet: View {
             return
         }
         urlError = nil
-        launch(endpoint)
+        launch([endpoint])
     }
 
     private func launch(_ endpoint: LiveStreamEndpoint) {
+        launch([endpoint])
+    }
+
+    private func launch(_ endpoints: [LiveStreamEndpoint]) {
+        guard let primary = endpoints.first else { return }
         Haptics.play(.pick)
-        RecentLiveStreams.record(endpoint)
-        onOpenStream(endpoint)
+        RecentLiveStreams.record(primary)
+        onOpenStream(endpoints)
     }
 }

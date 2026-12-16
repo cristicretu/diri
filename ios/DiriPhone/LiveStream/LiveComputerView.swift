@@ -45,7 +45,12 @@ struct LiveComputerView: View {
     private let onClose: (() -> Void)?
 
     init(endpoint: LiveStreamEndpoint, onClose: (() -> Void)? = nil) {
-        _client = State(initialValue: LiveStreamClient(endpoint: endpoint))
+        _client = State(initialValue: LiveStreamClient(endpoints: [endpoint]))
+        self.onClose = onClose
+    }
+
+    init(endpoints: [LiveStreamEndpoint], onClose: (() -> Void)? = nil) {
+        _client = State(initialValue: LiveStreamClient(endpoints: endpoints))
         self.onClose = onClose
     }
 
@@ -326,9 +331,9 @@ struct LiveComputerView: View {
     private var telemetryLabel: String {
         switch client.state {
         case .connecting:
-            return "Connecting…"
+            return client.activeHostLabel.isEmpty ? "Connecting…" : "Connecting · \(client.activeHostLabel)"
         case let .reconnecting(attempt):
-            return "Reconnecting (\(attempt))…"
+            return "Reconnecting (\(attempt)) · \(client.activeHostLabel)"
         case let .failed(message):
             return message
         case .disconnected:
@@ -362,9 +367,15 @@ struct LiveComputerView: View {
             switch client.state {
             case let .failed(message):
                 Text(message)
-                    .font(.subheadline)
-                    .foregroundStyle(.white.opacity(0.85))
+                    .font(.subheadline.weight(.medium))
+                    .foregroundStyle(.white.opacity(0.92))
                     .multilineTextAlignment(.center)
+                if !client.triedHosts.isEmpty {
+                    Text("Tried \(client.triedHosts.joined(separator: ", "))")
+                        .font(.caption.monospacedDigit())
+                        .foregroundStyle(.white.opacity(0.55))
+                        .multilineTextAlignment(.center)
+                }
                 Button("Retry") {
                     client.connect()
                 }
@@ -374,12 +385,20 @@ struct LiveComputerView: View {
                 .padding(.vertical, 9)
                 .background(.white, in: Capsule())
                 .buttonStyle(.plain)
+                .accessibilityIdentifier("live-retry")
             default:
                 ProgressView()
                     .tint(.white)
-                Text(telemetryLabel)
+                Text(client.activeHostLabel.isEmpty ? "Connecting…" : "Connecting to \(client.activeHostLabel)…")
                     .font(.subheadline)
-                    .foregroundStyle(.white.opacity(0.7))
+                    .foregroundStyle(.white.opacity(0.78))
+                    .multilineTextAlignment(.center)
+                if let lastErr = client.lastErrorMessage, !lastErr.isEmpty {
+                    Text(lastErr)
+                        .font(.caption)
+                        .foregroundStyle(.white.opacity(0.52))
+                        .multilineTextAlignment(.center)
+                }
             }
         }
         .padding(24)
@@ -854,7 +873,13 @@ final class LiveComputerHostController: UIHostingController<LiveComputerView> {
     var onClosed: () -> Void = {}
 
     init(endpoint: LiveStreamEndpoint) {
-        super.init(rootView: LiveComputerView(endpoint: endpoint))
+        super.init(rootView: LiveComputerView(endpoints: [endpoint]))
+        modalPresentationStyle = .fullScreen
+        overrideUserInterfaceStyle = .dark
+    }
+
+    init(endpoints: [LiveStreamEndpoint]) {
+        super.init(rootView: LiveComputerView(endpoints: endpoints))
         modalPresentationStyle = .fullScreen
         overrideUserInterfaceStyle = .dark
     }

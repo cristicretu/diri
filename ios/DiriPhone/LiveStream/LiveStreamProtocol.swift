@@ -553,6 +553,7 @@ struct DiscoveredLiveStream: Decodable, Equatable, Identifiable, Sendable {
     var url: String
     var lanURL: String
     var tailscaleURL: String
+    var proxyWSPath: String? = nil
     var width: Int
     var height: Int
     var viewers: Int?
@@ -569,6 +570,7 @@ struct DiscoveredLiveStream: Decodable, Equatable, Identifiable, Sendable {
         case wid, title, app, port, url
         case lanURL = "lan_url"
         case tailscaleURL = "tailscale_url"
+        case proxyWSPath = "proxy_ws_path"
         case width, height, viewers, fps
         case encodeP50Ms = "encode_p50_ms"
         case kbps, idle, interactive
@@ -585,6 +587,100 @@ struct DiscoveredLiveStream: Decodable, Equatable, Identifiable, Sendable {
         return "Window #\(wid ?? 0)"
     }
 
+    /// Returns an ordered, deduplicated list of WebSocket endpoints to attempt with automatic failover:
+    /// 1. Signed Mac gateway WebSocket proxy (`ws(s)://<gatewayHost>:<gatewayPort><proxy_ws_path>` using `gatewayToken`)
+    /// 2. Direct `tailscale_url` (using the stream's own token)
+    /// 3. Direct `lan_url` (using the stream's own token)
+    /// 4. Fallback `url` (if non-loopback, or if no direct candidate was produced)
+    func candidateEndpoints(gatewayBaseURL: URL?, gatewayToken: String?) -> [LiveStreamEndpoint] {
+        var result: [LiveStreamEndpoint] = []
+        var seen = Set<String>()
+
+        func appendUnique(_ endpoint: LiveStreamEndpoint?) {
+            guard let endpoint else { return }
+            let key = endpoint.wsURL.absoluteString
+            if seen.insert(key).inserted {
+                result.append(endpoint)
+            }
+        }
+
+        // 1. Signed Gateway WS Proxy (preferred: tunnels over `:7380`, no random ports or LAN blocks)
+        if let gatewayBaseURL,
+           let rawProxyPath = proxyWSPath?.trimmingCharacters(in: .whitespacesAndNewlines),
+           !rawProxyPath.isEmpty,
+           var comps = URLComponents(url: gatewayBaseURL, resolvingAgainstBaseURL: false),
+           let host = comps.host, !host.isEmpty
+        {
+            switch comps.scheme?.lowercased() {
+            case "http", "ws":
+                comps.scheme = "ws"
+            case "https", "wss":
+                comps.scheme = "wss"
+            default:
+                comps.scheme = nil
+            }
+            if comps.scheme != nil {
+                comps.path = rawProxyPath.hasPrefix("/") ? rawProxyPath : "/\(rawProxyPath)"
+                let cleanToken = gatewayToken?.trimmingCharacters(in: .whitespacesAndNewlines)
+                let resolvedToken = (cleanToken?.isEmpty == false) ? cleanToken : nil
+                if let resolvedToken {
+                    comps.queryItems = [URLQueryItem(name: "token", value: resolvedToken)]
+                } else {
+                    comps.queryItems = nil
+                }
+                comps.fragment = nil
+                if let wsURL = comps.url {
+                    appendUnique(LiveStreamEndpoint(wsURL: wsURL, token: resolvedToken, title: displayTitle))
+                }
+            }
+        }
+
+        // 2. Direct Tailscale stream URL (with stream token)
+        if !tailscaleURL.isEmpty,
+           let parsed = LiveStreamEndpoint.parse(tailscaleURL, title: displayTitle),
+           !Self.isLoopbackHost(parsed.wsURL.host)
+        {
+            appendUnique(parsed)
+        }
+
+        // 3. Direct LAN stream URL (with stream token)
+        if !lanURL.isEmpty,
+           let parsed = LiveStreamEndpoint.parse(lanURL, title: displayTitle),
+           !Self.isLoopbackHost(parsed.wsURL.host)
+        {
+            appendUnique(parsed)
+        }
+
+        // 4. Fallback `url` if direct (non-loopback)
+        if !url.isEmpty,
+           let parsed = LiveStreamEndpoint.parse(url, title: displayTitle)
+        {
+            if !Self.isLoopbackHost(parsed.wsURL.host) {
+                appendUnique(parsed)
+            } else if result.isEmpty {
+                // Last resort: rewrite loopback stream URL onto the paired gateway's host, else keep as-is.
+                if let gatewayHost = gatewayBaseURL?.host, !gatewayHost.isEmpty,
+                   var comps = URLComponents(url: parsed.wsURL, resolvingAgainstBaseURL: false)
+                {
+                    comps.host = gatewayHost
+                    if let rewritten = comps.url {
+                        appendUnique(LiveStreamEndpoint(wsURL: rewritten, token: parsed.token, title: displayTitle))
+                    }
+                }
+                if result.isEmpty {
+                    appendUnique(parsed)
+                }
+            }
+        }
+
+        return result
+    }
+
+    private static func isLoopbackHost(_ host: String?) -> Bool {
+        guard let h = host?.trimmingCharacters(in: .whitespacesAndNewlines).lowercased() else { return false }
+        return h == "127.0.0.1" || h == "localhost" || h == "::1" || h == "[::1]"
+    }
+
     /// Selects the best reachable WebSocket endpoint given the paired gateway's host.
     /// Prefers Tailscale when paired over Tailscale (100.64.0.0/10 or `.ts.net`),
     /// otherwise prefers LAN, with fallback to rewriting the gateway's host onto the stream port.
@@ -596,7 +692,7 @@ struct DiscoveredLiveStream: Decodable, Equatable, Identifiable, Sendable {
 
         for candidate in candidates where !candidate.isEmpty {
             if let parsed = LiveStreamEndpoint.parse(candidate, title: displayTitle),
-               parsed.wsURL.host != "127.0.0.1", parsed.wsURL.host != "localhost"
+               !Self.isLoopbackHost(parsed.wsURL.host)
             {
                 return parsed
             }

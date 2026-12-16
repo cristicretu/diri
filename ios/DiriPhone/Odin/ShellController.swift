@@ -445,9 +445,9 @@ final class ShellController: UIViewController, UIGestureRecognizerDelegate {
     }
 
     private func showLiveStreams() {
-        let sheet = SheetHost(rootView: LiveStreamsSheet { [weak self] endpoint in
+        let sheet = SheetHost(rootView: LiveStreamsSheet { [weak self] endpoints in
             self?.dismiss(animated: true) {
-                self?.showLiveComputer(endpoint)
+                self?.showLiveComputer(endpoints)
             }
         }.environment(model))
         sheet.modalPresentationStyle = .pageSheet
@@ -460,7 +460,12 @@ final class ShellController: UIViewController, UIGestureRecognizerDelegate {
     }
 
     func showLiveComputer(_ endpoint: LiveStreamEndpoint) {
-        let viewer = LiveComputerHostController(endpoint: endpoint)
+        showLiveComputer([endpoint])
+    }
+
+    func showLiveComputer(_ endpoints: [LiveStreamEndpoint]) {
+        guard !endpoints.isEmpty else { return }
+        let viewer = LiveComputerHostController(endpoints: endpoints)
         viewer.onClosed = { [weak self] in self?.takeKeys() }
         present(viewer, animated: true)
     }

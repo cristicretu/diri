@@ -83,6 +83,18 @@ phone_route :: proc(c: ^Phone_Conn, r: ^Phone_Request, res: ^Phone_Response) {
 		phone_cua_stream_start(r, res)
 		return
 	}
+	if len(s) == 5 && s[1] == "cua" && s[2] == "stream" && get {
+		switch s[4] {
+		case "ws":
+			if r.method == .Get {
+				phone_cua_stream_ws(c, r, res, s[3])
+				return
+			}
+		case "view":
+			phone_cua_stream_view(c, r, res, s[3])
+			return
+		}
+	}
 	if s[1] != "session" || len(s) < 4 {
 		not_found(r, res)
 		return
