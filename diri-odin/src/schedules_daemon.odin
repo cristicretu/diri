@@ -853,6 +853,11 @@ sched_check_finished :: proc(d: ^Daemon, now: i64) {
 				n += 1
 				continue
 			}
+			if ti >= 0 && d.state.threads[ti].limit.resume_at > 0 { // usage_limit.odin: it goes on at the reset
+				sched_stop_awake(&r.awake_pid) // which can be hours away
+				n += 1
+				continue
+			}
 			r.end = now
 			r.state = .Done
 			if ti >= 0 {

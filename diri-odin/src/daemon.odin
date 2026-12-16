@@ -490,6 +490,7 @@ daemon_stop_thread :: proc(d: ^Daemon, thread_id: string) {
 			diri_proc_kill_group(d.jobs[ji].pid)
 		}
 	}
+	if ti := store_find_thread(&d.state, thread_id); ti >= 0 do limit_daemon_let_go(d, ti) // usage_limit.odin
 	group_stop_children(d, thread_id) // tagged agents replying in this conversation (group_chat.odin)
 	// Replies still coming for its agent wait for the person's next message (group_chat.odin).
 	if ti := store_find_thread(&d.state, thread_id); ti >= 0 do d.state.threads[ti].relay_held = true
@@ -1354,6 +1355,7 @@ daemon_handle_client_line :: proc(d: ^Daemon, client_fd: i32, line: string) {
 			ins := clamp(entry.orig_idx, 0, len(d.state.threads))
 			rid := strings.clone(entry.thread.id)
 			inject_at(&d.state.threads, ins, entry.thread)
+			limit_daemon_reopened(d, rid) // usage_limit.odin
 			if len(d.closed_redo) >= 16 {
 				delete(d.closed_redo[0])
 				ordered_remove(&d.closed_redo, 0)
@@ -2413,11 +2415,12 @@ daemon_finish_job :: proc(d: ^Daemon, job: ^Daemon_Job) -> (drain_tid: string) {
 				}
 			}
 
-			th = daemon_deliver_to_parent(d, job)
 			live_note_unread(d, th, job) // live_turns.odin
 		}
 		th.relay_check = true // its turn ended: replies that came meanwhile go now (group_chat.odin)
 		limit_daemon_on_finish(d, th, job) // usage_limit.odin: pause or switch accounts, not an error
+		// Paused for a limit, it isn't done: whoever asked hears once, when the resumed turn ends.
+		if th.limit.resume_at == 0 do th = daemon_deliver_to_parent(d, job)
 		auto_resume_on_finish(th, job, diri_now_unix()) // auto_resume.odin: the agent was killed
 		fam_turn_finished(d, th, job) // term_family.odin: the reply, when a terminal asked for it
 		// app-server streams context and async questions (codex_server.odin); only exec needs the rollout

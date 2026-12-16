@@ -666,12 +666,42 @@ limit_daemon_tick :: proc(d: ^Daemon) {
 	limit_recompute_due(d)
 }
 
+// The pause ends without a turn: Stop, or the resume can't run here. Its parent stops waiting.
+limit_daemon_let_go :: proc(d: ^Daemon, tidx: int) {
+	th := &d.state.threads[tidx]
+	if th.limit.resume_at <= 0 do return
+	limit_daemon_tell_parent(d, tidx)
+	limit_on_launch(th)
+	limit_recompute_due(d)
+	daemon_save_state(d)
+	daemon_broadcast_state(d)
+}
+
+// What the paused session had written goes to the chat that tagged it.
+limit_daemon_tell_parent :: proc(d: ^Daemon, tidx: int) {
+	th := &d.state.threads[tidx]
+	if len(th.parent_id) == 0 do return
+	txt, worked := group_child_text(th)
+	_ = group_settle_child_turn(&d.state, th.id, txt, worked, "")
+}
+
+// Back from ⌘⇧T, history or search: the resume is timed again. One whose time passed while the
+// session was closed is dropped: reopening an old chat must not set its agent to work.
+limit_daemon_reopened :: proc(d: ^Daemon, tid: string) {
+	ti := store_find_thread(&d.state, tid)
+	if ti < 0 do return
+	th := &d.state.threads[ti]
+	if th.limit.resume_at <= 0 do return
+	if th.limit.resume_at <= diri_now_unix() do limit_on_launch(th)
+	limit_recompute_due(d)
+}
+
 limit_daemon_resume :: proc(d: ^Daemon, tidx: int, now: i64) {
 	th := &d.state.threads[tidx]
-	th.limit.resume_at = 0
-	th.limit.switching = false
+	limit_on_launch(th)
 	spec := model_spec_by_id(len(th.model_id) > 0 ? th.model_id : DEFAULT_MODEL_ID)
 	if live_choose(d, th, spec, "", false) == .Queue || th.archived || th.closed_bg || len(th.host) > 0 {
+		if daemon_find_job(d, th.id) < 0 do limit_daemon_tell_parent(d, tidx)
 		daemon_save_state(d)
 		daemon_broadcast_state(d)
 		return

@@ -823,3 +823,31 @@ test_sched_toggle_persists :: proc(t: ^testing.T) {
 	kind2, _ := sched_toggle_plan(&c2)
 	testing.expect_value(t, kind2, Sched_Toggle.Send)
 }
+
+// Half done and waiting for a usage limit to reset is not done.
+@(test)
+test_sched_run_paused_for_a_limit_is_not_done :: proc(t: ^testing.T) {
+	defer free_all(context.temp_allocator)
+	dir := scratch_dir("limit")
+	defer os.remove_all(dir)
+	d := test_daemon(dir, utc(2026, 12, 8, 8, 0))
+	defer test_daemon_free(d)
+	_ = op(d, `{"op":"sched_upsert","when":"every day at 9","prompt":"standup"}`)
+	s := &d.schedules.list[0]
+	d.schedules.now_override = utc(2026, 12, 8, 9, 0)
+	sched_tick(d)
+	finish_thread(d, s.runs[0].tid, "Half way.", "")
+	ti := store_find_thread(&d.state, s.runs[0].tid)
+	d.state.threads[ti].limit.resume_at = utc(2026, 12, 8, 14, 1)
+	d.schedules.now_override = utc(2026, 12, 8, 9, 5)
+	sched_tick(d)
+	testing.expect_value(t, s.runs[0].state, Sched_Run_State.Running)
+	testing.expect_value(t, s.runs[0].result, "")
+
+	d.state.threads[ti].limit.resume_at = 0
+	append(&d.state.threads[ti].messages, Store_Message{text = strings.clone("Finished the rest.")})
+	d.schedules.now_override = utc(2026, 12, 8, 14, 5)
+	sched_tick(d)
+	testing.expect_value(t, s.runs[0].state, Sched_Run_State.Done)
+	testing.expect_value(t, s.runs[0].result, "Finished the rest.")
+}
