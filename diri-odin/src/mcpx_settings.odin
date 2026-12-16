@@ -1055,8 +1055,13 @@ test_mcpx_settings_status_words :: proc(t: ^testing.T) {
 	s.enabled = false
 	w, bad = mcpx_ui_status_words(.EN, &s, now)
 	testing.expect(t, w == "Off" && !bad)
-	// A custom server: asks for a sign-in only once the server said so.
+	// A custom server that signs in with OAuth offers it before its first connection (#1363);
+	// one without a login waits for the server to ask.
 	c := Mcpx_Ui_Server{enabled = true, auth = "oauth", status = "idle", url = "https://example.com/mcp"}
+	testing.expect(t, mcpx_ui_offers_sign_in(&c))
+	w, _ = mcpx_ui_status_words(.EN, &c, now)
+	testing.expect_value(t, w, "Needs sign-in")
+	c.auth = "none"
 	testing.expect(t, !mcpx_ui_offers_sign_in(&c))
 	w, _ = mcpx_ui_status_words(.EN, &c, now)
 	testing.expect_value(t, w, "Not connected yet")

@@ -1,5 +1,6 @@
 package diri
 
+import "base:intrinsics"
 import "core:math"
 import "core:strings"
 import "core:unicode"
@@ -12,7 +13,7 @@ import "core:unicode/utf8"
 // per markdown block and lays out wrapped lines in visual BiDi order (UAX #9
 // W7/N1/N2/I1/I2/L2/L4) while keeping logical order in Words_Interact for
 // Cmd+C copying and Cmd+F find-in-chat. Pure-LTR ASCII/Latin text skips this
-// path completely via a single byte check (b >= 0xD6).
+// path completely via a byte check (bidi_has_rtl_candidate).
 // ═════════════════════════════════════════════════════════════════════════════
 
 Bidi_Kind :: enum u8 {
@@ -23,11 +24,32 @@ Bidi_Kind :: enum u8 {
 	Attach,
 }
 
-// Fast O(n) pre-check: every Unicode RTL codepoint (starting at Hebrew U+0590 = 0xD6 0x90)
-// has a UTF-8 lead byte >= 0xD6. Pure ASCII and Latin-1/Extended-A return false immediately.
+// Fast O(n) pre-check, run on every reply every frame: whether `s` holds a codepoint that
+// bidi_rune_kind can call .RTL. Skips ASCII eight bytes at a time and names the lead bytes
+// exactly, so a dash, a curly quote, a bullet, an emoji or CJK text doesn't send a long
+// left-to-right reply through the full scan and the BiDi layout. May say true for Armenian,
+// which shares 0xD6 with Hebrew; the callers then look closer.
 bidi_has_rtl_candidate :: proc(s: string) -> bool {
-	for i in 0 ..< len(s) {
-		if s[i] >= 0xD6 do return true
+	n := len(s)
+	p := raw_data(s)
+	i := 0
+	for i < n {
+		if i + 8 <= n && intrinsics.unaligned_load((^u64)(&p[i])) & 0x8080_8080_8080_8080 == 0 {
+			i += 8
+			continue
+		}
+		b := p[i]
+		i += 1
+		if b < 0xD6 do continue
+		b1 := i < n ? p[i] : 0
+		b2 := i + 1 < n ? p[i + 1] : 0
+		switch b {
+		case 0xD6 ..= 0xDF: return true // U+0580..U+07FF: Hebrew, Arabic, Syriac, Thaana, NKo
+		case 0xE0: if b1 >= 0xA0 && b1 <= 0xA3 do return true // U+0800..U+08FF
+		case 0xE2: if b1 == 0x80 && b2 == 0x8F do return true // U+200F, right-to-left mark
+		case 0xEF: if b1 >= 0xAC && b1 <= 0xBB && b1 != 0xB8 do return true // U+FB00..U+FEFF, but not emoji selectors
+		case 0xF0: if (b1 == 0x90 || b1 == 0x9E) && b2 >= 0xA0 do return true // U+10800..U+10FFF, U+1E800..U+1EFFF
+		}
 	}
 	return false
 }

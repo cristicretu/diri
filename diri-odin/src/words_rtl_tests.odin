@@ -5,6 +5,7 @@ import "core:os"
 import "core:strings"
 import "core:sync"
 import "core:testing"
+import "core:unicode/utf8"
 
 @(private = "file")
 RTL_PERSIAN_USER :: "چطور می‌توانم سرور محلی را با React 19 راه‌اندازی کنم؟"
@@ -64,6 +65,25 @@ test_words_rtl_detection :: proc(t: ^testing.T) {
 	persian_with_big_code := "سلام!\n\n```odin\npackage main\nimport \"core:fmt\"\nmain :: proc() {\n    for i in 0..<100 do fmt.println(\"hello world from odin code block\")\n}\n```\n"
 	testing.expect(t, words_doc_is_rtl(persian_with_big_code), "Fenced English code does not flip a Persian doc to LTR")
 	testing.expect(t, !words_doc_is_rtl("Hello!\n\n```bash\necho test\n```\n"), "Pure English doc is LTR")
+}
+
+// The pre-check must never miss a letter the detector calls RTL, and must not fire on the
+// punctuation, emoji and CJK that fill ordinary replies.
+@(test)
+test_words_rtl_candidate_is_exact :: proc(t: ^testing.T) {
+	for r := rune(0x80); r <= 0x1FFFF; r += 1 {
+		if r >= 0xD800 && r <= 0xDFFF do continue
+		if bidi_rune_kind(r) != .RTL do continue
+		buf, n := utf8.encode_rune(r)
+		for pad in 0 ..< 9 {
+			s := strings.concatenate({strings.repeat("a", pad, context.temp_allocator), string(buf[:n]), "bcdefghij"}, context.temp_allocator)
+			testing.expectf(t, bidi_has_rtl_candidate(s), "missed U+%04X after %d bytes", r, pad)
+		}
+		free_all(context.temp_allocator)
+	}
+	for s in ([]string{"", "plain", "a — b … “quoted” ‘it’s’ • → ✓ ─│", "🚀 ok ❤️ 👩‍💻", "日本語 中文 한국어", "Привет Ελλάδα", "हिन्दी ไทย"}) {
+		testing.expectf(t, !bidi_has_rtl_candidate(s), "fired on %q", s)
+	}
 }
 
 @(test)
