@@ -6,6 +6,7 @@ import "core:fmt"
 import "core:os"
 import "core:strings"
 import "core:sync"
+import "core:time"
 
 // Phone notifications. A paired phone registers with the push relay, which hands it a push id
 // and a secret, and gives both to this Mac (POST /api/push). When a session starts needing the
@@ -14,8 +15,12 @@ import "core:sync"
 //   phone ──POST /api/push {push_id, secret}──▶ Mac (phone-push.json, 0600, beside the pairing token)
 //   Mac ──POST {relay}/v1/send, Bearer <secret>──▶ relay ──▶ Apple ──▶ phone
 //
-// What leaves the Mac: the session id, its title, the same generic line the Mac banner shows,
-// and the pending approval's id. Never the command, the prompt or a file.
+// What leaves the Mac: the session id, its title (a generic one while the title is still the
+// opening prompt), the same generic line the Mac banner shows, and the pending approval's
+// "<id>@<seq>". Never the command, the prompt or a file.
+//
+// The daemon answers /api/push and the app sends, so each reads phone-push.json again whenever
+// the file changes. Turning phone access off, a new pairing code or removing a phone forgets them all.
 
 PUSH_RELAY_DEFAULT :: "https://push.diri.sh"
 PUSH_TARGETS_MAX :: 8
@@ -63,6 +68,8 @@ Push_State :: struct {
 	sent_ok:   int,
 	sent_fail: int,
 	last_code: i32,
+	file_ns:   i64, // phone-push.json as last read: modification time and size (-1: missing)
+	file_size: i64,
 }
 
 g_push: Push_State
@@ -176,32 +183,69 @@ push_file :: proc() -> string {
 	return fmt.tprintf("%s/phone-push.json", push_dir())
 }
 
-// Call with g_push.mu held.
+// Call with g_push.mu held. A stat each time: the other process may have changed the file.
 @(private = "file")
 push_load_locked :: proc() {
-	if g_push.loaded do return
-	g_push.loaded = true
 	path := push_file()
 	st, serr := os.stat(path, context.temp_allocator)
-	if serr != nil || st.size > 1 << 20 do return
+	ns, size: i64 = 0, -1
+	if serr == nil do ns, size = time.to_unix_nanoseconds(st.modification_time), st.size
+	if g_push.loaded && ns == g_push.file_ns && size == g_push.file_size do return
+	g_push.loaded = true
+	g_push.file_ns, g_push.file_size = ns, size
+	push_targets_clear(&g_push.targets)
+	if size < 0 || size > 1 << 20 do return
 	data, err := os.read_entire_file_from_path(path, context.temp_allocator)
 	if err != nil do return
 	push_targets_decode(&g_push.targets, string(data))
 }
 
-// Call with g_push.mu held.
+push_targets_clone :: proc(list: []Push_Target) -> [dynamic]Push_Target {
+	out := make([dynamic]Push_Target, 0, len(list))
+	for t in list do append(&out, Push_Target{push_id = strings.clone(t.push_id), secret = strings.clone(t.secret), name = strings.clone(t.name), added_at = t.added_at})
+	return out
+}
+
+// Call with g_push.mu held. The list in memory changes only once the file has: a failed write
+// leaves both as they were, so a retry does the work again.
 @(private = "file")
-push_save_locked :: proc() -> bool {
+push_commit_locked :: proc(next: ^[dynamic]Push_Target) -> bool {
 	dir := push_dir()
 	if !os.exists(dir) do _ = diri_posix_mkdir_0700(strings.clone_to_cstring(dir, context.temp_allocator))
-	body := push_targets_encode(g_push.targets[:])
-	return diri_atomic_write_file(strings.clone_to_cstring(push_file(), context.temp_allocator), raw_data(body), i32(len(body))) == 0
+	body := push_targets_encode(next[:])
+	if diri_atomic_write_file(strings.clone_to_cstring(push_file(), context.temp_allocator), raw_data(body), i32(len(body))) != 0 {
+		push_targets_clear(next)
+		delete(next^)
+		next^ = nil
+		return false
+	}
+	push_targets_clear(&g_push.targets)
+	delete(g_push.targets)
+	g_push.targets = next^
+	next^ = nil
+	g_push.loaded = false // read back once, so the recorded size and time are this write's
+	push_load_locked()
+	return true
+}
+
+// Phone access off, a new pairing code or a removed phone: no phone keeps getting notifications.
+// Paired phones register again when they next connect.
+push_forget_all :: proc() {
+	sync.mutex_guard(&g_push.mu)
+	_ = os.remove(push_file())
+	push_targets_clear(&g_push.targets)
+	g_push.loaded = false
+	push_load_locked()
 }
 
 push_has_targets :: proc() -> bool {
+	return push_target_count() > 0
+}
+
+push_target_count :: proc() -> int {
 	sync.mutex_guard(&g_push.mu)
 	push_load_locked()
-	return len(g_push.targets) > 0
+	return len(g_push.targets)
 }
 
 // Tests: forget what was loaded, so the next call reads the folder again.
@@ -235,8 +279,9 @@ phone_push_register :: proc(r: ^Phone_Request, res: ^Phone_Response) {
 	}
 	sync.mutex_guard(&g_push.mu)
 	push_load_locked()
-	push_targets_add(&g_push.targets, id, secret, json_obj_str(o, "name", ""), now_unix_ms())
-	if !push_save_locked() {
+	next := push_targets_clone(g_push.targets[:])
+	push_targets_add(&next, id, secret, json_obj_str(o, "name", ""), now_unix_ms())
+	if !push_commit_locked(&next) {
 		phone_error(res, 500, "couldn't save the phone's notification settings")
 		return
 	}
@@ -257,7 +302,14 @@ phone_push_unregister :: proc(r: ^Phone_Request, res: ^Phone_Response) {
 	}
 	sync.mutex_guard(&g_push.mu)
 	push_load_locked()
-	if push_targets_remove(&g_push.targets, id) && !push_save_locked() {
+	next := push_targets_clone(g_push.targets[:])
+	if !push_targets_remove(&next, id) {
+		push_targets_clear(&next)
+		delete(next)
+		phone_ok(res)
+		return
+	}
+	if !push_commit_locked(&next) {
 		phone_error(res, 500, "couldn't save the phone's notification settings")
 		return
 	}
@@ -331,13 +383,33 @@ push_relay_body :: proc(push_id, session_id, title, body: string, kind: Alert_Ki
 }
 
 // The first permission request a chat is waiting on: what the phone's Allow and Deny answer.
+// "<id>@<seq>", so a notification left on the phone can't answer a later request that reuses the id.
 push_approval_id :: proc(st: ^Store_State, session_id: string) -> string {
 	if st == nil do return ""
 	i := store_find_thread(st, session_id)
 	if i < 0 do return ""
 	th := &st.threads[i]
 	if len(th.tool_approvals) == 0 do return ""
-	return th.tool_approvals[0].id
+	return approval_ref(&th.tool_approvals[0])
+}
+
+// A chat is titled after its opening prompt until the title job names it: that would put the
+// prompt on the lock screen, so those go out as "Untitled session". Terminals keep their own.
+push_title :: proc(st: ^Store_State, session_id, title: string, loc: Locale) -> string {
+	if st == nil do return title
+	i := store_find_thread(st, session_id)
+	if i < 0 do return title
+	th := &st.threads[i]
+	if th.named do return title
+	generic := tr(loc, .History_Untitled)
+	asked := false
+	for &m in th.messages {
+		if !m.from_user do continue
+		asked = true
+		p := clean_provisional_title(m.text)
+		if p == th.title || p == title do return generic
+	}
+	return asked ? title : generic
 }
 
 // What to send for one alert. Empty when nothing should go out.
@@ -398,7 +470,16 @@ push_job_done :: proc "c" (ctx: rawptr) {
 		g_push.last_code = j.status
 		if j.status >= 200 && j.status < 300 do g_push.sent_ok += 1
 		else do g_push.sent_fail += 1
-		if j.status == 410 && push_targets_remove(&g_push.targets, j.push_id) do _ = push_save_locked()
+		if j.status == 410 {
+			push_load_locked()
+			next := push_targets_clone(g_push.targets[:])
+			if push_targets_remove(&next, j.push_id) {
+				_ = push_commit_locked(&next)
+			} else {
+				push_targets_clear(&next)
+				delete(next)
+			}
+		}
 	}
 	delete(j.url)
 	delete(j.auth)
@@ -432,7 +513,8 @@ push_note :: proc(app: ^App_State, kind: Alert_Kind, session_id, title: string, 
 	}
 	away := push_away(app_active, diri_os_user_idle_seconds())
 	aid := push_approval_id(&app.client.state, session_id)
-	sends := push_compose(g_push.targets[:], &g_push.rate, away, now, app.locale, kind, session_id, title, aid)
+	ttl := push_title(&app.client.state, session_id, title, app.locale)
+	sends := push_compose(g_push.targets[:], &g_push.rate, away, now, app.locale, kind, session_id, ttl, aid)
 	sync.mutex_unlock(&g_push.mu)
 	if len(sends) > 0 do push_dispatch(sends)
 }

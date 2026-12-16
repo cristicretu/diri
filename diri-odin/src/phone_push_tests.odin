@@ -212,3 +212,115 @@ test_push_relay_body_says_only_what_the_banner_says :: proc(t: ^testing.T) {
 	testing.expect(t, !strings.contains(sends[0].body, "rm -rf"))
 	testing.expect(t, !strings.contains(sends[0].body, "Bash"))
 }
+
+@(test)
+test_push_approval_ref_names_one_request :: proc(t: ^testing.T) {
+	th := Store_Thread{id = strings.clone("t1")}
+	defer store_thread_destroy(&th)
+	a := approval_next_seq()
+	b := approval_next_seq()
+	testing.expect(t, b > a && a >= now_unix_ms() - 60_000)
+	append(&th.tool_approvals, Tool_Approval{id = strings.clone("codex-1"), seq = b})
+
+	testing.expect_value(t, approval_ref(&th.tool_approvals[0]), fmt.tprintf("codex-1@%d", b))
+	testing.expect_value(t, approval_find_ref(&th, "codex-1"), 0) // the Mac's own cards still answer by id
+	testing.expect_value(t, approval_find_ref(&th, fmt.tprintf("codex-1@%d", b)), 0)
+	// A notification for an earlier request that reused the id answers nothing.
+	testing.expect_value(t, approval_find_ref(&th, fmt.tprintf("codex-1@%d", a)), -1)
+	for bad in ([]string{"codex-1@", "codex-1@1x", "@5", "codex-2@5", "codex-1@99999999999999999999999"}) do testing.expect_value(t, approval_find_ref(&th, bad), -1)
+
+	// The number survives the trip to the app, which is what the notification is built from.
+	sb := strings.builder_make(context.temp_allocator)
+	approvals_write_thread_json(&sb, &th, true)
+	v, err := json.parse(transmute([]u8)fmt.tprintf("{{%s}}", strings.to_string(sb)[1:]), allocator = context.temp_allocator)
+	testing.expect(t, err == .None)
+	back := Store_Thread{id = strings.clone("t1")}
+	defer store_thread_destroy(&back)
+	approvals_parse_thread_json(v.(json.Object), &back)
+	testing.expect_value(t, len(back.tool_approvals), 1)
+	if len(back.tool_approvals) == 1 do testing.expect_value(t, back.tool_approvals[0].seq, b)
+
+	st: Store_State
+	append(&st.threads, back)
+	defer delete(st.threads)
+	testing.expect_value(t, push_approval_id(&st, "t1"), fmt.tprintf("codex-1@%d", b))
+	back = {} // st owns it now; the deferred destroy sees an empty thread
+	defer store_thread_destroy(&st.threads[0])
+}
+
+@(test)
+test_push_title_hides_the_opening_prompt :: proc(t: ^testing.T) {
+	prompt := "deploy the billing fix to prod, the key is in ~/notes/stripe.txt"
+	st: Store_State
+	defer {
+		for &th in st.threads do store_thread_destroy(&th)
+		delete(st.threads)
+	}
+	mk :: proc(id, title, prompt: string, named: bool) -> Store_Thread {
+		th := Store_Thread{id = strings.clone(id), title = strings.clone(title), named = named}
+		if len(prompt) > 0 do append(&th.messages, Store_Message{from_user = true, text = strings.clone(prompt)})
+		return th
+	}
+	prov := clean_provisional_title(prompt)
+	append(&st.threads, mk("t-prov", prov, prompt, false))
+	append(&st.threads, mk("t-gen", "Billing fix deploy", prompt, false))
+	append(&st.threads, mk("t-named", prov, prompt, true))
+	append(&st.threads, mk("t-empty", "Something", "", false))
+
+	testing.expect_value(t, push_title(&st, "t-prov", prov, .EN), "Untitled session")
+	testing.expect_value(t, push_title(&st, "t-gen", "Billing fix deploy", .EN), "Billing fix deploy")
+	testing.expect_value(t, push_title(&st, "t-named", prov, .EN), prov) // the person typed it
+	testing.expect_value(t, push_title(&st, "t-empty", "Something", .EN), "Untitled session") // can't tell: say nothing
+	testing.expect_value(t, push_title(&st, "term-1", "npm run dev", .EN), "npm run dev") // a terminal, not a chat
+	testing.expect_value(t, push_title(&st, "t-prov", "hi", .EN), "Untitled session")
+}
+
+@(test)
+test_push_registry_follows_the_file :: proc(t: ^testing.T) {
+	sync.mutex_guard(&g_push_test_mu)
+	dir := push_scratch("follow")
+	defer push_scratch_end(dir)
+	path := fmt.tprintf("%s/phone-push.json", dir)
+
+	testing.expect(t, !push_has_targets())
+	// The daemon (another process) registers a phone: the app sees it without a restart.
+	one := []Push_Target{{push_id = "phone_other1", secret = "0123456789abcdef0123", name = "A"}}
+	_ = os.write_entire_file(path, transmute([]u8)push_targets_encode(one))
+	testing.expect(t, push_has_targets())
+	two := []Push_Target{one[0], {push_id = "phone_other2", secret = "0123456789abcdef0123", name = "Bee"}}
+	_ = os.write_entire_file(path, transmute([]u8)push_targets_encode(two))
+	testing.expect_value(t, push_target_count(), 2)
+	// ...and unregisters it.
+	_ = os.remove(path)
+	testing.expect(t, !push_has_targets())
+}
+
+@(test)
+test_push_forget_all_and_failed_writes :: proc(t: ^testing.T) {
+	sync.mutex_guard(&g_push_test_mu)
+	dir := push_scratch("forget")
+	defer push_scratch_end(dir)
+
+	testing.expect_value(t, push_call("POST", "/api/push", `{"push_id":"phone_keep1","secret":"0123456789abcdef0123"}`).status, 200)
+	// A write that fails changes nothing: the phone stays registered in memory and on disk.
+	_ = os.chmod(dir, {.Read_User, .Execute_User})
+	testing.expect_value(t, push_call("DELETE", "/api/push", `{"push_id":"phone_keep1"}`).status, 500)
+	testing.expect_value(t, push_call("POST", "/api/push", `{"push_id":"phone_new01","secret":"0123456789abcdef0123"}`).status, 500)
+	_ = os.chmod(dir, {.Read_User, .Write_User, .Execute_User})
+	ids := saved_ids(dir)
+	testing.expect_value(t, len(ids), 1)
+	{
+		sync.mutex_guard(&g_push.mu)
+		testing.expect_value(t, len(g_push.targets), 1)
+		if len(g_push.targets) == 1 do testing.expect_value(t, g_push.targets[0].push_id, "phone_keep1")
+	}
+	// The retry does the work.
+	testing.expect_value(t, push_call("DELETE", "/api/push", `{"push_id":"phone_keep1"}`).status, 200)
+	testing.expect(t, !push_has_targets())
+
+	// Phone access off, a new code or a removed phone: everyone is forgotten.
+	testing.expect_value(t, push_call("POST", "/api/push", `{"push_id":"phone_gone1","secret":"0123456789abcdef0123"}`).status, 200)
+	push_forget_all()
+	testing.expect(t, !push_has_targets())
+	testing.expect(t, !os.exists(fmt.tprintf("%s/phone-push.json", dir)))
+}
