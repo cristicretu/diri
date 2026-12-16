@@ -7035,6 +7035,7 @@ app_frame :: proc "c" (
 	}
 	visual_frame_begin(min(dt_in, 0.05)) // visual_render.odin: resets toggle hits & advances streaming reveal
 	term_hov := false
+	term_link_hov := false
 	if !blocked && !is_home {
 		if active_si >= 0 {
 			sp := &g_app.splits[active_si]
@@ -7042,14 +7043,27 @@ app_frame :: proc "c" (
 				ai := sp.panes[pi]
 				if ai >= 0 && ai < g_app.agent_count && g_app.agents[ai].kind == .Terminal {
 					pr := g_app.split_vis.pane_rects[pi]
-					if rect_contains(Rect{pr.x, pr.y + hdr_h + 1, pr.w, max(0, pr.h - hdr_h - 1)}, mx, my) {
+					p_term_vp := Rect{pr.x, pr.y + hdr_h + 1, pr.w, max(0, pr.h - hdr_h - 1)}
+					if rect_contains(p_term_vp, mx, my) {
 						term_hov = true
+						if ts := app_term_for_agent(&g_app, ai); ts != nil {
+							p_grid := dup_resume_grid_rect(&g_app, ai, p_term_vp)
+							if _, _, _, ok := term_hover_link_at_pos(ts, p_grid, mx, my); ok {
+								term_link_hov = true
+							}
+						}
 						break
 					}
 				}
 			}
 		} else if active_is_term && rect_contains(term_vp, mx, my) {
 			term_hov = true
+			if ts := app_term_for_agent(&g_app, g_app.active_agent); ts != nil {
+				t_grid := dup_resume_grid_rect(&g_app, g_app.active_agent, term_vp)
+				if _, _, _, ok := term_hover_link_at_pos(ts, t_grid, mx, my); ok {
+					term_link_hov = true
+				}
+			}
 		}
 	}
 
@@ -7068,7 +7082,7 @@ app_frame :: proc "c" (
 		cursor = sched_page_cursor(&g_app, mx, my)
 	} else if !blocked && bc_pointer_at(&g_app, active_si, is_home, mx, my) {
 		cursor = .Pointer
-	} else if g_app.words_sel.dragging || chat_text_hov || term_hov {
+	} else if g_app.words_sel.dragging || chat_text_hov || (term_hov && !term_link_hov) {
 		cursor = .IBeam
 	} else if !overlay_covered && behavior_is_open(&g_app.beh, ID_CMD_MENU) && rect_contains(cmd_input_r, mx, my) {
 		cursor = .IBeam
@@ -7078,7 +7092,7 @@ app_frame :: proc "c" (
 		cursor = .IBeam
 	} else if !blocked && active_is_note && rect_contains(term_vp, mx, my) && g_app.note_cursor != .Arrow {
 		cursor = g_app.note_cursor
-	} else if !blocked && (chat_link_hov || sb_hit || aq_hit_on || rect_contains(sb_toggle_r, mx, my) || sidebar_nav_hovered_enabled(&g_app, sb_nav_r, mx, my, blocked) || (!is_home && ws_btn_on && rect_contains(ws_btn_r, mx, my)) || rect_contains(g_app.split_vis.split_btn_r, mx, my) || (!active_no_composer && ((model_notice.change.w > 0 && rect_contains(model_notice.change, mx, my)) || rect_contains(mode_btn_r, mx, my) || rect_contains(send_btn_r, mx, my) || (g_sched_ui.chip_r.w > 0 && rect_contains(g_sched_ui.chip_r, mx, my)) || (!dict_active(&g_cvoice.dict) && rect_contains(attach_btn_r, mx, my)) || (g_app.composer_voice_hit.mic_r.w > 0 && rect_contains(g_app.composer_voice_hit.mic_r, mx, my)) || (g_app.composer_voice_hit.cancel_r.w > 0 && rect_contains(g_app.composer_voice_hit.cancel_r, mx, my)) || (g_app.composer_voice_hit.done_r.w > 0 && rect_contains(g_app.composer_voice_hit.done_r, mx, my)) || (g_app.composer_voice_hit.settings_r.w > 0 && rect_contains(g_app.composer_voice_hit.settings_r, mx, my)) || (g_app.composer_followup_hit.tray_r.w > 0 && rect_contains(g_app.composer_followup_hit.tray_r, mx, my)))) || (sb_visible && (rect_contains(active_sg.settings_r, mx, my) || rect_contains(active_sg.usage_r, mx, my)))) {
+	} else if !blocked && (chat_link_hov || term_link_hov || sb_hit || aq_hit_on || rect_contains(sb_toggle_r, mx, my) || sidebar_nav_hovered_enabled(&g_app, sb_nav_r, mx, my, blocked) || (!is_home && ws_btn_on && rect_contains(ws_btn_r, mx, my)) || rect_contains(g_app.split_vis.split_btn_r, mx, my) || (!active_no_composer && ((model_notice.change.w > 0 && rect_contains(model_notice.change, mx, my)) || rect_contains(mode_btn_r, mx, my) || rect_contains(send_btn_r, mx, my) || (g_sched_ui.chip_r.w > 0 && rect_contains(g_sched_ui.chip_r, mx, my)) || (!dict_active(&g_cvoice.dict) && rect_contains(attach_btn_r, mx, my)) || (g_app.composer_voice_hit.mic_r.w > 0 && rect_contains(g_app.composer_voice_hit.mic_r, mx, my)) || (g_app.composer_voice_hit.cancel_r.w > 0 && rect_contains(g_app.composer_voice_hit.cancel_r, mx, my)) || (g_app.composer_voice_hit.done_r.w > 0 && rect_contains(g_app.composer_voice_hit.done_r, mx, my)) || (g_app.composer_voice_hit.settings_r.w > 0 && rect_contains(g_app.composer_voice_hit.settings_r, mx, my)) || (g_app.composer_followup_hit.tray_r.w > 0 && rect_contains(g_app.composer_followup_hit.tray_r, mx, my)))) || (sb_visible && (rect_contains(active_sg.settings_r, mx, my) || rect_contains(active_sg.usage_r, mx, my)))) {
 		cursor = .Pointer
 	} else if !blocked && sb_visible && !g_app.sb_drag.active && rect_contains(active_sg.list_vp_r, mx, my) {
 		for grp in 0 ..< active_sg.group_count {
@@ -7232,7 +7246,9 @@ app_frame :: proc "c" (
 				if pa.kind == .Terminal {
 					p_term_vp := Rect{pr.x, pr.y + hdr_h + 1.0, pr.w, max(0, pr.h - hdr_h - 1.0)}
 					p_grid := dup_resume_pane(&dl, &g_app, ai, p_term_vp, &th) // dup_resume.odin
-					anim |= draw_terminal_pane(&dl, app_term_for_agent(&g_app, ai), p_grid, is_foc && !blocked, &th, g_app.elapsed_sec, is_foc ? out_ime_rect : nil)
+					p_mx := !blocked ? mx : f32(-1e9)
+					p_my := !blocked ? my : f32(-1e9)
+					anim |= draw_terminal_pane(&dl, app_term_for_agent(&g_app, ai), p_grid, is_foc && !blocked, &th, g_app.elapsed_sec, is_foc ? out_ime_rect : nil, p_mx, p_my)
 					continue
 				}
 
@@ -7484,7 +7500,9 @@ app_frame :: proc "c" (
 				anim |= diff_view_draw(&dl, &th, &g_app, term_vp, mx, my, true, blocked, dt, out_ime_rect)
 			} else if active_is_term {
 				t_grid := dup_resume_pane(&dl, &g_app, g_app.active_agent, term_vp, &th) // dup_resume.odin
-				anim |= draw_terminal_pane(&dl, app_term_for_agent(&g_app, g_app.active_agent), t_grid, !blocked, &th, g_app.elapsed_sec, out_ime_rect)
+				t_mx := !blocked ? mx : f32(-1e9)
+				t_my := !blocked ? my : f32(-1e9)
+				anim |= draw_terminal_pane(&dl, app_term_for_agent(&g_app, g_app.active_agent), t_grid, !blocked, &th, g_app.elapsed_sec, out_ime_rect, t_mx, t_my)
 			} else {
 			home_send_mark_lo(&dl) // the home that fades when its prompt is sent, the conversation that comes in (home_send.odin)
 			if is_home {

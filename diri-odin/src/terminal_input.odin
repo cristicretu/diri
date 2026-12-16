@@ -652,50 +652,185 @@ term_copy_selection :: proc(ts: ^Term_Session) -> bool {
 
 // ── OSC 8 Hyperlink & Plain-Text URL Detection (`element.rs` parity) ─────────
 
-term_link_at_cell :: proc(ts: ^Term_Session, col, window_row: int, allocator := context.temp_allocator) -> (string, bool) {
-	if ts == nil do return "", false
-	abs_row := term_window_to_abs_row(ts, window_row)
-	row := term_row_cells_at_abs(ts, abs_row)
-	if col < 0 || col >= len(row) do return "", false
+Term_Link_Span :: struct {
+	abs_row:   i64,
+	col_start: int,
+	col_end:   int, // exclusive
+	is_osc8:   bool,
+}
 
-	// 1. Explicit OSC 8 hyperlink on this cell takes top priority!
-	lid := row[col].link_id
-	if lid > 0 && int(lid) <= len(ts.hyperlinks) {
-		uri := ts.hyperlinks[lid - 1]
-		if len(uri) > 0 do return uri, true
+@(private = "file")
+term_row_has_ascii :: proc(row: []Term_Cell, idx: int, pat: string) -> bool {
+	if idx < 0 || idx + len(pat) > len(row) do return false
+	for i in 0 ..< len(pat) {
+		if row[idx + i].ch != rune(pat[i]) do return false
 	}
+	return true
+}
 
-	// 2. Fallback: whitespace-delimited URL run (http://, https://, www., file://)
-	cell_ch := row[col].ch
-	if cell_ch == 0 || cell_ch == ' ' || unicode.is_space(cell_ch) do return "", false
-	s := col
-	for s > 0 {
-		ch := row[s - 1].ch
-		if ch == 0 || ch == ' ' || unicode.is_space(ch) do break
-		s -= 1
+@(private = "file")
+term_is_url_trail_punct :: proc(ch: rune) -> bool {
+	switch ch {
+	case '.', ',', ';', ':', ')', ']', '}', '\'', '"', '>', '!', '?':
+		return true
 	}
-	e := col + 1
-	for e < len(row) {
-		ch := row[e].ch
-		if ch == 0 || ch == ' ' || unicode.is_space(ch) do break
-		e += 1
+	return false
+}
+
+@(private = "file")
+term_trim_url_right :: proc(row: []Term_Cell, ls, le_in: int) -> int {
+	le := le_in
+	for le > ls {
+		ch := row[le - 1].ch
+		if !term_is_url_trail_punct(ch) do break
+		// Keep a balanced closing ')' or ']' that belongs to the URL itself (e.g. Wikipedia links).
+		if ch == ')' || ch == ']' {
+			open_ch: rune = ch == ')' ? '(' : '['
+			opens, closes := 0, 0
+			for i in ls ..< le {
+				if row[i].ch == open_ch do opens += 1
+				else if row[i].ch == ch do closes += 1
+			}
+			if closes <= opens do break
+		}
+		le -= 1
 	}
+	return le
+}
+
+@(private = "file")
+term_row_span_string :: proc(row: []Term_Cell, s, e: int, allocator := context.temp_allocator) -> string {
 	sb: strings.Builder
-	strings.builder_init_len_cap(&sb, 0, (e - s) * 2, allocator)
+	strings.builder_init_len_cap(&sb, 0, max(0, e - s) * 2, allocator)
 	for i in s ..< e {
 		if row[i].wide_cont do continue
 		if row[i].ch != 0 do strings.write_rune(&sb, row[i].ch)
 	}
-	cand := strings.to_string(sb)
-	cand = strings.trim_left(cand, "([{<'\"")
-	cand = strings.trim_right(cand, ".,;:) ]}'\">!?")
-	if strings.has_prefix(cand, "http://") || strings.has_prefix(cand, "https://") || strings.has_prefix(cand, "file://") {
-		return cand, true
+	return strings.to_string(sb)
+}
+
+term_link_span_at_cell :: proc(ts: ^Term_Session, col, window_row: int, allocator := context.temp_allocator) -> (url: string, span: Term_Link_Span, ok: bool) {
+	if ts == nil do return "", {}, false
+	abs_row := term_window_to_abs_row(ts, window_row)
+	row := term_row_cells_at_abs(ts, abs_row)
+	if col < 0 || col >= len(row) do return "", {}, false
+
+	// 1. Explicit OSC 8 hyperlink on this cell takes top priority.
+	cidx := col
+	if row[cidx].wide_cont && cidx > 0 do cidx -= 1
+	lid := row[cidx].link_id
+	if lid > 0 && int(lid) <= len(ts.hyperlinks) {
+		uri := ts.hyperlinks[lid - 1]
+		if len(uri) > 0 {
+			s := cidx
+			for s > 0 && row[s - 1].link_id == lid do s -= 1
+			e := cidx + 1
+			for e < len(row) && row[e].link_id == lid do e += 1
+			return uri, Term_Link_Span{abs_row = abs_row, col_start = s, col_end = e, is_osc8 = true}, true
+		}
 	}
-	if strings.has_prefix(cand, "www.") && strings.index_byte(cand[4:], '.') >= 0 {
-		return strings.concatenate({"https://", cand}, allocator), true
+
+	// 2. Plain-text URL inside the whitespace-delimited token under `col`.
+	cell_ch := row[col].ch
+	if cell_ch == 0 || cell_ch == ' ' || unicode.is_space(cell_ch) do return "", {}, false
+	tok_s := col
+	for tok_s > 0 {
+		ch := row[tok_s - 1].ch
+		if ch == 0 || ch == ' ' || unicode.is_space(ch) do break
+		tok_s -= 1
 	}
-	return "", false
+	tok_e := col + 1
+	for tok_e < len(row) {
+		ch := row[tok_e].ch
+		if ch == 0 || ch == ' ' || unicode.is_space(ch) do break
+		tok_e += 1
+	}
+
+	// Prefer the rightmost explicit scheme starting at or before `col` (handles `(https://...)`,
+	// `[label](https://...)`, `url="https://..."`, and comma-joined URLs cleanly).
+	schemes := [3]string{"https://", "http://", "file://"}
+	ls, scheme_len := -1, 0
+	for i := col; i >= tok_s; i -= 1 {
+		for sc in schemes {
+			if term_row_has_ascii(row, i, sc) {
+				ls = i
+				scheme_len = len(sc)
+				break
+			}
+		}
+		if ls >= 0 do break
+	}
+	if ls >= 0 {
+		le := ls + scheme_len
+		for le < tok_e {
+			ch := row[le].ch
+			if ch == '"' || ch == '\'' || ch == '<' || ch == '>' || ch == '`' do break
+			le += 1
+		}
+		le = term_trim_url_right(row, ls, le)
+		if col >= ls && col < le && le > ls + scheme_len {
+			cand := term_row_span_string(row, ls, le, allocator)
+			return cand, Term_Link_Span{abs_row = abs_row, col_start = ls, col_end = le, is_osc8 = false}, true
+		}
+		return "", {}, false
+	}
+
+	// Fallback: bare `www.example.com` token.
+	ws := tok_s
+	for ws < tok_e {
+		switch row[ws].ch {
+		case '(', '[', '{', '<', '\'', '"': ws += 1; continue
+		}
+		break
+	}
+	we := term_trim_url_right(row, ws, tok_e)
+	if col >= ws && col < we && term_row_has_ascii(row, ws, "www.") {
+		dot := -1
+		for i in ws + 4 ..< we {
+			if row[i].ch == '.' { dot = i; break }
+		}
+		if dot > ws + 4 && dot + 1 < we {
+			cand := term_row_span_string(row, ws, we, context.temp_allocator)
+			return strings.concatenate({"https://", cand}, allocator), Term_Link_Span{abs_row = abs_row, col_start = ws, col_end = we, is_osc8 = false}, true
+		}
+	}
+	return "", {}, false
+}
+
+term_link_at_cell :: proc(ts: ^Term_Session, col, window_row: int, allocator := context.temp_allocator) -> (string, bool) {
+	url, _, ok := term_link_span_at_cell(ts, col, window_row, allocator)
+	return url, ok
+}
+
+// Strict (non-clamped) link lookup for hover feedback and pointer cursor.
+term_hover_link_at_pos :: proc(ts: ^Term_Session, full_vp: Rect, px, py: f32, allocator := context.temp_allocator) -> (url: string, span: Term_Link_Span, vis_row: int, ok: bool) {
+	if ts == nil || ts.selection.dragging || full_vp.w < 40 || full_vp.h < 30 do return "", {}, 0, false
+	vp := term_end_grid_rect(ts, full_vp)
+	if !rect_contains(vp, px, py) do return "", {}, 0, false
+	m := term_compute_viewport_metrics(vp)
+	sc := term_render_screen(ts)
+	c := int(math.floor((px - m.ox) / m.cell_w))
+	r := int(math.floor((py - m.oy) / m.cell_h))
+	if c < 0 || c >= sc.cols || r < 0 || r >= sc.rows do return "", {}, 0, false
+	url, span, ok = term_link_span_at_cell(ts, c, r, allocator)
+	return url, span, r, ok
+}
+
+// Delayed hover tooltip text: for OSC 8 links whose label hides the destination, show the target
+// URL (trimmed cleanly); for plain URLs already visible under the pointer, show "Open link".
+term_link_tooltip_label :: proc(ts: ^Term_Session, url: string, span: Term_Link_Span, allocator := context.temp_allocator) -> string {
+	if !span.is_osc8 || ts == nil do return "Open link"
+	row := term_row_cells_at_abs(ts, span.abs_row)
+	if span.col_start >= 0 && span.col_end <= len(row) {
+		shown := strings.trim_space(term_row_span_string(row, span.col_start, span.col_end, context.temp_allocator))
+		if shown == url do return "Open link"
+	}
+	MAX_URL_TIP :: 64
+	if len(url) <= MAX_URL_TIP do return url
+	// Trim on a UTF-8 rune boundary so multibyte URLs never split mid-character.
+	cut := MAX_URL_TIP - 1
+	for cut > 0 && (url[cut] & 0xC0) == 0x80 do cut -= 1
+	return strings.concatenate({url[:cut], "…"}, allocator)
 }
 
 // The whitespace-delimited run of text under a cell (temp).

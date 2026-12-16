@@ -1,7 +1,10 @@
 package diri
 
+import "base:runtime"
 import "core:fmt"
+import "core:os"
 import "core:strings"
+import "core:sync"
 import "core:testing"
 
 // ── Comprehensive Diri 1.0 Terminal Parity Unit Tests ────────────────────────
@@ -665,4 +668,219 @@ test_command_click_link_focus :: proc(t: ^testing.T) {
 	testing.expect(t, !link_opens_in_background(0))
 	testing.expect(t, !link_opens_in_background(MOD_CTRL))
 	testing.expect(t, link_opens_in_background(MOD_CMD) == (ODIN_OS == .Darwin))
+}
+
+@(test)
+test_term_link_span_and_hover_detection :: proc(t: ^testing.T) {
+	ts := term_session_create(80, 12, true)
+	defer term_session_destroy(ts)
+
+	term_feed(ts, transmute([]u8)string(
+		"https://google.com\r\n" +
+		"See (https://diri.sh/docs). and www.example.com/guide!\r\n" +
+		"Wiki https://en.wikipedia.org/wiki/Odin_(lang) and (https://x.test/a_(b))\r\n" +
+		"[Release notes](https://github.com/cristicretu/diri) url=\"https://a.test/p\"\r\n" +
+		"Bare https:// and www. are not links\r\n" +
+		"\x1b]8;;https://github.com/cristicretu/diri/issues/1372\x1b\\Issue #1372 (hover)\x1b]8;;\x1b\\\r\n" +
+		"\x1b]8;;https://diri.sh\x1b\\https://diri.sh\x1b]8;;\x1b\\",
+	))
+
+	// Row 0: plain URL at col 0
+	u0, s0, ok0 := term_link_span_at_cell(ts, 4, 0)
+	testing.expect(t, ok0)
+	testing.expect_value(t, u0, "https://google.com")
+	testing.expect_value(t, s0.col_start, 0)
+	testing.expect_value(t, s0.col_end, 18)
+	testing.expect(t, !s0.is_osc8)
+	testing.expect_value(t, term_link_tooltip_label(ts, u0, s0), "Open link")
+
+	// Row 1: surrounding punctuation excluded from span and hover
+	_, _, ok_lparen := term_link_span_at_cell(ts, 4, 1) // '('
+	_, _, ok_rparen := term_link_span_at_cell(ts, 25, 1) // ')'
+	_, _, ok_dot := term_link_span_at_cell(ts, 26, 1) // '.'
+	testing.expect(t, !ok_lparen && !ok_rparen && !ok_dot)
+	u1, s1, ok1 := term_link_span_at_cell(ts, 10, 1)
+	testing.expect(t, ok1)
+	testing.expect_value(t, u1, "https://diri.sh/docs")
+	testing.expect_value(t, s1.col_start, 5)
+	testing.expect_value(t, s1.col_end, 25)
+
+	uw, sw, okw := term_link_span_at_cell(ts, 36, 1)
+	testing.expect(t, okw)
+	testing.expect_value(t, uw, "https://www.example.com/guide")
+	testing.expect_value(t, sw.col_start, 32)
+	testing.expect_value(t, sw.col_end, 53)
+
+	// Row 2: balanced parentheses inside URLs preserved, outer wrapper stripped
+	u2a, _, ok2a := term_link_span_at_cell(ts, 12, 2)
+	testing.expect(t, ok2a)
+	testing.expect_value(t, u2a, "https://en.wikipedia.org/wiki/Odin_(lang)")
+	u2b, _, ok2b := term_link_span_at_cell(ts, 60, 2)
+	testing.expect(t, ok2b)
+	testing.expect_value(t, u2b, "https://x.test/a_(b)")
+
+	// Row 3: markdown link and quoted attribute highlight only the URL
+	_, _, ok_md_lbl := term_link_span_at_cell(ts, 4, 3) // inside "Release"
+	testing.expect(t, !ok_md_lbl)
+	u3a, s3a, ok3a := term_link_span_at_cell(ts, 20, 3)
+	testing.expect(t, ok3a)
+	testing.expect_value(t, u3a, "https://github.com/cristicretu/diri")
+	testing.expect_value(t, s3a.col_start, 16)
+	testing.expect_value(t, s3a.col_end, 51)
+	u3b, s3b, ok3b := term_link_span_at_cell(ts, 62, 3)
+	testing.expect(t, ok3b)
+	testing.expect_value(t, u3b, "https://a.test/p")
+	testing.expect_value(t, s3b.col_start, 58)
+	testing.expect_value(t, s3b.col_end, 74)
+
+	// Row 4: bare scheme / bare www. rejected
+	_, _, ok_bare_http := term_link_span_at_cell(ts, 7, 4)
+	_, _, ok_bare_www := term_link_span_at_cell(ts, 19, 4)
+	testing.expect(t, !ok_bare_http && !ok_bare_www)
+
+	// Row 5: OSC 8 hyperlink spans spaces and tooltip shows target URL
+	u5, s5, ok5 := term_link_span_at_cell(ts, 6, 5) // space inside "Issue #1372 (hover)"
+	testing.expect(t, ok5 && s5.is_osc8)
+	testing.expect_value(t, u5, "https://github.com/cristicretu/diri/issues/1372")
+	testing.expect_value(t, s5.col_start, 0)
+	testing.expect_value(t, s5.col_end, 19)
+	testing.expect_value(t, term_link_tooltip_label(ts, u5, s5), "https://github.com/cristicretu/diri/issues/1372")
+
+	// Row 6: OSC 8 whose text equals its URL shows "Open link" instead of repeating the URL
+	u6, s6, ok6 := term_link_span_at_cell(ts, 3, 6)
+	testing.expect(t, ok6 && s6.is_osc8)
+	testing.expect_value(t, term_link_tooltip_label(ts, u6, s6), "Open link")
+
+	// Strict hover lookup: left/top padding margins never clamp onto col 0 / row 0
+	vp := Rect{0, 0, 700, 260}
+	m := term_compute_viewport_metrics(vp)
+	_, _, _, ok_margin_l := term_hover_link_at_pos(ts, vp, m.ox - 4.0, m.oy + m.cell_h * 0.5)
+	_, _, _, ok_margin_t := term_hover_link_at_pos(ts, vp, m.ox + m.cell_w * 2.0, m.oy - 4.0)
+	testing.expect(t, !ok_margin_l && !ok_margin_t)
+	uh, _, vr, ok_hit := term_hover_link_at_pos(ts, vp, m.ox + m.cell_w * 2.5, m.oy + m.cell_h * 0.5)
+	testing.expect(t, ok_hit && vr == 0)
+	testing.expect_value(t, uh, "https://google.com")
+
+	// Dragging a selection suppresses hover link highlight
+	ts.selection.dragging = true
+	_, _, _, ok_drag := term_hover_link_at_pos(ts, vp, m.ox + m.cell_w * 2.5, m.oy + m.cell_h * 0.5)
+	testing.expect(t, !ok_drag)
+	ts.selection.dragging = false
+}
+
+@(test)
+test_term_draw_link_hover_quads :: proc(t: ^testing.T) {
+	sync.mutex_guard(&g_dterm_test_mu)
+	if !testing.expect(t, diri_os_headless_init(2.0, 1.0), "Metal headless") do return
+
+	ts := term_session_create(50, 4, true)
+	defer term_session_destroy(ts)
+	term_feed(ts, transmute([]u8)string("Plain: https://google.com ok"))
+	ts.cursor_visible = false
+
+	th := theme_build(.Neutral, true, false)
+	link_col := theme_tok(&th, .Link)
+	cap: i32
+	quads := diri_os_headless_quad_buf(&cap)
+	vp := Rect{8, 8, 500, 120}
+	m := term_compute_viewport_metrics(vp)
+
+	col_eq :: proc(q: Quad, c: Color) -> bool {
+		return abs(q.r - c[0]) < 0.02 && abs(q.g - c[1]) < 0.02 && abs(q.b - c[2]) < 0.02
+	}
+
+	// Unhovered: no link-colored text or underline quads.
+	dl0 := Draw_List{quads = quads, cap = cap, count = 0}
+	_ = draw_terminal_pane(&dl0, ts, vp, true, &th, 0)
+	unhov_link_quads := 0
+	for i in 0 ..< dl0.count {
+		if col_eq(quads[i], link_col) do unhov_link_quads += 1
+	}
+	testing.expect_value(t, unhov_link_quads, 0)
+
+	// Hovered over "https://google.com" (cols 7..25): link-colored text + 1px solid underline quad.
+	hx := m.ox + m.cell_w * 12.5
+	hy := m.oy + m.cell_h * 0.5
+	dl1 := Draw_List{quads = quads, cap = cap, count = 0}
+	_ = draw_terminal_pane(&dl1, ts, vp, true, &th, 0, nil, hx, hy)
+	has_link_text, has_link_ul := false, false
+	for i in 0 ..< dl1.count {
+		q := quads[i]
+		if !col_eq(q, link_col) do continue
+		if q.kind == 1 do has_link_text = true
+		if q.kind == 0 && q.h <= 1.5 && q.w >= m.cell_w * 17.0 do has_link_ul = true
+	}
+	testing.expect(t, has_link_text, "expected hovered URL glyphs in theme link color")
+	testing.expect(t, has_link_ul, "expected hovered URL solid underline spanning the link")
+}
+
+@(test)
+test_term_link_hover_visual :: proc(t: ^testing.T) {
+	png, has_png := os.lookup_env("DIRI_TERM_LINK_PNG", context.allocator)
+	if !has_png do return
+	defer delete(png)
+
+	sync.mutex_lock(&g_dterm_test_mu)
+	defer sync.mutex_unlock(&g_dterm_test_mu)
+	defer free_all(context.temp_allocator)
+	context.allocator = runtime.default_allocator()
+
+	saved_fam := strings.clone(term_font_family())
+	saved_pt := g_term_font_pt
+	defer {
+		term_font_set_family(saved_fam)
+		delete(saved_fam)
+		term_font_set(saved_pt)
+	}
+	_ = os.make_directory_all(png)
+	if !testing.expect(t, diri_os_headless_init(2.0, 1.0), "Metal headless") do return
+
+	cap: i32
+	quads := diri_os_headless_quad_buf(&cap)
+
+	ts := term_session_create(66, 9, true)
+	defer term_session_destroy(ts)
+	sample :=
+		"\x1b[90m$\x1b[0m curl -sI https://google.com\r\n" +
+		"  Plain URL:  https://google.com\r\n" +
+		"  Wrapped:    See (https://diri.sh/docs) for details.\r\n" +
+		"  Markdown:   [Release notes](https://github.com/cristicretu/diri)\r\n" +
+		"  OSC 8 link: \x1b]8;;https://github.com/cristicretu/diri/issues/1372\x1b\\Issue #1372 (hover feedback)\x1b]8;;\x1b\\\r\n" +
+		"  Local:      http://localhost:5173/settings"
+	term_feed(ts, transmute([]u8)sample)
+	ts.cursor_visible = false
+
+	term_font_set(14)
+	term_font_set_family("")
+
+	tw, th_h := f32(620), f32(196)
+	vp := Rect{8, 8, tw - 16, th_h - 16}
+	m := term_compute_viewport_metrics(vp)
+
+	render_state :: proc(quads: [^]Quad, cap: i32, ts: ^Term_Session, vp: Rect, tw, th_h: f32, dark: bool, hx, hy: f32, show_tip: bool, out_path: cstring) {
+		th := theme_build(.Neutral, dark, false)
+		tbg := surface_color(&th, 1); tbg[3] = 1
+		g_tip = {}
+		dl := Draw_List{quads = quads, cap = cap, count = 0}
+		draw_rect(&dl, Rect{0, 0, tw, th_h}, tbg, 0)
+		tip_frame_begin(hx, hy)
+		_ = draw_terminal_pane(&dl, ts, vp, true, &th, 0, nil, hx, hy)
+		if show_tip {
+			_ = tip_frame_end(0.0, 1.0 / 60, false)
+			_ = tip_frame_end(TIP_DELAY + 0.05, 1.0 / 60, false)
+			for _ in 0 ..< 30 do _ = tip_frame_end(TIP_DELAY + 0.5, 1.0 / 60, false)
+			draw_tip(&dl, tw, th_h, &th)
+		}
+		_ = diri_os_headless_render_png(out_path, dl.count, tw, th_h, &tbg[0])
+	}
+
+	for dark in ([2]bool{true, false}) {
+		tag := dark ? "dark" : "light"
+		// 1. Plain URL hovered ("https://google.com" on row 1) with tooltip
+		render_state(quads, cap, ts, vp, tw, th_h, dark, m.ox + m.cell_w * 20.5, m.oy + m.cell_h * 1.5, true, fmt.ctprintf("%s/hover-plain-%s.png", png, tag))
+		// 2. OSC 8 hyperlink hovered ("Issue #1372 (hover feedback)" on row 4) with destination tooltip
+		render_state(quads, cap, ts, vp, tw, th_h, dark, m.ox + m.cell_w * 24.5, m.oy + m.cell_h * 4.5, true, fmt.ctprintf("%s/hover-osc8-%s.png", png, tag))
+		// 3. Markdown URL hovered ("https://github.com/cristicretu/diri" on row 3, without tooltip)
+		render_state(quads, cap, ts, vp, tw, th_h, dark, m.ox + m.cell_w * 36.5, m.oy + m.cell_h * 3.5, false, fmt.ctprintf("%s/hover-markdown-%s.png", png, tag))
+	}
 }
