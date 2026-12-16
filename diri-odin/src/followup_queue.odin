@@ -206,16 +206,14 @@ queue_edit_take :: proc(tid: string) -> string {
 
 // ── The list above the composer ──────────────────────────────────────────────
 //
-// What you wrote and the agent has not read yet, right above the box you wrote it in and in line with
-// its text. No box, no heading: at rest it is only the messages, dimmer than the chat. The row under
-// the pointer offers what can be done with it; a click on its text edits it. The newest is in view,
-// older ones are a scroll away.
+// What you wrote and the agent has not read yet, joined to the box you wrote it in. No heading: at
+// rest it is only the messages. The row under the pointer offers what can be done with it; a click on
+// its text edits it. The newest is in view, older ones are a scroll away.
 
 QUEUE_ROWS  :: 5
 QUEUE_ROW_H :: f32(28.0)
 QUEUE_PAD   :: f32(5.0)
-QUEUE_INSET :: f32(9.0)  // from the composer's edges to the row under the pointer
-QUEUE_SOFT  :: f32(20.0)
+QUEUE_INSET :: f32(14.0) // narrower than the box, so it reads as tucked behind it
 QUEUE_PT    :: f32(13.0)
 QUEUE_CAP   :: f32(12.0)
 
@@ -346,24 +344,24 @@ draw_composer_queue_tray :: proc(
 	h := composer_queue_tray_height(n)
 	tray_r := Rect{comp_r.x + QUEUE_INSET, comp_r.y - h, max(120.0, comp_r.w - QUEUE_INSET * 2), h}
 	if out_hit != nil do out_hit.tray_r = tray_r
-	list := Rect{tray_r.x, tray_r.y + QUEUE_PAD, tray_r.w, h - QUEUE_PAD * 2}
-	text_x := comp_r.x + COMPOSER_TEXT_PAD_L // in line with what is typed below
 
-	// The chat scrolls away under the list: the window's own colour behind it, in from a soft edge.
-	rgb := composer_blur_bg_rgb(th)
-	sheet := Color{rgb[0], rgb[1], rgb[2], 1}
-	fade0 := dl.fade
-	defer dl.fade = fade0
-	back := Rect{comp_r.x - 12.0, tray_r.y - QUEUE_SOFT, comp_r.w + 24.0, h + QUEUE_SOFT + COMPOSER_RADIUS}
-	dl.fade = Scroll_Fade{back.y, back.y + back.h, QUEUE_SOFT, 255 * 256}
-	draw_rect(dl, back, sheet)
-	dl.fade = fade0
+	// Its lower end runs under the composer, which is drawn after it.
+	under := Rect{tray_r.x, tray_r.y, tray_r.w, h + 18.0}
+	clip0 := clip_push(dl, Rect{under.x, under.y, under.w, h + 1.0})
+	defer dl.clip = clip0
+	fill := composer_box_fill(th, true)
+	draw_rect(dl, under, fill, 14.0, th.border, 1.0)
+
+	list := Rect{tray_r.x, tray_r.y + QUEUE_PAD, tray_r.w, h - QUEUE_PAD * 2}
+	text_x := tray_r.x + 14.0
 
 	content_h := f32(n) * QUEUE_ROW_H
 	max_up := content_h - list.h
 	up := clamp(st.up, 0, max_up)
 	clip1 := clip_push(dl, list)
 	defer dl.clip = clip1
+	fade0 := dl.fade
+	defer dl.fade = fade0
 	if max_up > 0.5 {
 		top, bot := scroll_fade_strengths(max_up - up, content_h, list.h, QUEUE_ROW_H)
 		dl.fade = Scroll_Fade{list.y, list.y + list.h, QUEUE_ROW_H, f32(u32(top * 255 + 0.5) * 256 + u32(bot * 255 + 0.5))}
@@ -387,10 +385,10 @@ draw_composer_queue_tray :: proc(
 		moving := shift != 0
 		if (shift > 0) != (pass == 1) do continue
 		rel -= shift
-		row_r := Rect{list.x, list.y + list.h - rel + up, list.w, QUEUE_ROW_H}
+		row_r := Rect{text_x - 9.0, list.y + list.h - rel + up, tray_r.x + tray_r.w - 5.0 - (text_x - 9.0), QUEUE_ROW_H}
 		if row_r.y + row_r.h <= list.y || row_r.y >= list.y + list.h do continue
 		hov := over && !moving && rect_contains(row_r, mx, my)
-		if shift > 0 do draw_rect(dl, row_r, sheet, 8.0)
+		if shift > 0 do draw_rect(dl, row_r, fill, 8.0)
 		if hov || shift > 0 do draw_rect(dl, row_r, th.hover_fill, 8.0)
 
 		right := row_r.x + row_r.w - 4.0
@@ -414,7 +412,7 @@ draw_composer_queue_tray :: proc(
 		if nl := strings.index_byte(pv, '\n'); nl >= 0 do pv = strings.trim_space(pv[:nl])
 		if len(q.attachments) > 0 do pv = fmt.tprintf("%s  +%d", pv, len(q.attachments))
 		end := act_r.w > 0 ? act_r.x : (rem_r.w > 0 ? rem_r.x : row_r.x + row_r.w)
-		draw_text_ellipsized(dl, pv, text_x, row_r, max(20.0, end - 8.0 - text_x), QUEUE_PT, hov ? th.text : th.text_muted)
+		draw_text_ellipsized(dl, pv, text_x, row_r, max(20.0, end - 8.0 - text_x), QUEUE_PT, hov ? th.text : th.text_secondary)
 
 		// A row on the move takes no click: a double click would act on the one that slid in.
 		if out_hit != nil && !moving && out_hit.row_count < len(out_hit.rows) {
