@@ -4562,7 +4562,7 @@ static size_t extra_drain(DiriFdWatch *w) {
     size_t added = 0;
     for (;;) {
         os_unfair_lock_lock(&w->lock);
-        if (w->streaming) { os_unfair_lock_unlock(&w->lock); break; } // the stream thread owns reads
+        if (w->streaming || w->closing) { os_unfair_lock_unlock(&w->lock); break; } // stream thread or unwatch owns the fd
         BOOL stop = w->eof || (w->len - w->head) >= PTY_PENDING_CAP;
         if (!w->eof && stop) extra_suspend(w); // back-pressure: diri_os_fd_take resumes below half
         os_unfair_lock_unlock(&w->lock);
@@ -4570,6 +4570,7 @@ static size_t extra_drain(DiriFdWatch *w) {
         ssize_t n = read(w->fd, chunk, sizeof chunk);
         if (n > 0) {
             os_unfair_lock_lock(&w->lock);
+            if (w->closing) { os_unfair_lock_unlock(&w->lock); break; }
             BOOL ok = extra_append_locked(w, chunk, (size_t)n);
             if (ok && w->is_tty && !w->closing) {
                 w->full_reads = n >= PTY_STREAM_READ_BYTES ? w->full_reads + 1 : 0;
@@ -4590,7 +4591,7 @@ static size_t extra_drain(DiriFdWatch *w) {
         // buffered output is consumed.
         os_unfair_lock_lock(&w->lock);
         w->eof = YES;
-        extra_suspend(w);
+        if (!w->closing) extra_suspend(w);
         os_unfair_lock_unlock(&w->lock);
         break;
     }
@@ -4678,11 +4679,11 @@ void diri_os_unwatch_extra_fd(int32_t fd) {
         usleep(100);
     }
     if (w->src) {
+        dispatch_source_cancel(w->src);
+        dispatch_sync(g_pty_q, ^{}); // a handler already running finishes before we resume and release the source
         os_unfair_lock_lock(&w->lock);
         extra_resume(w);
         os_unfair_lock_unlock(&w->lock);
-        dispatch_source_cancel(w->src);
-        dispatch_sync(g_pty_q, ^{}); // a handler already running finishes before the slot is freed
         w->src = nil;
     }
     free(w->buf);
