@@ -39,6 +39,8 @@ typedef CGSSpaceID (*fn_SLSGetActiveSpace)(CGSConnectionID cid);
 typedef CFArrayRef (*fn_SLSCopyManagedDisplaySpaces)(CGSConnectionID cid);
 typedef CFArrayRef (*fn_SLSCopySpacesForWindows)(CGSConnectionID cid, uint32_t mask, CFArrayRef wids);
 typedef int32_t (*fn_SLSWindowIsOrderedIn)(CGSConnectionID cid, uint32_t wid, bool *out_ordered_in);
+typedef int32_t (*fn_SLSOrderWindow)(CGSConnectionID cid, uint32_t wid, int32_t mode, uint32_t relative_to_wid);
+typedef int32_t (*fn_SLSGetWindowBounds)(CGSConnectionID cid, uint32_t wid, CGRect *out_rect);
 typedef CFTypeRef (*fn_SLSWindowQueryWindows)(CGSConnectionID cid, CFArrayRef wids, int32_t count);
 typedef CFTypeRef (*fn_SLSWindowQueryResultCopyWindows)(CFTypeRef query);
 typedef bool (*fn_SLSWindowIteratorAdvance)(CFTypeRef it);
@@ -65,6 +67,8 @@ typedef struct {
     fn_SLSCopyManagedDisplaySpaces       copy_managed_display_spaces;
     fn_SLSCopySpacesForWindows           copy_spaces_for_windows;
     fn_SLSWindowIsOrderedIn              window_is_ordered_in;
+    fn_SLSOrderWindow                    order_window;
+    fn_SLSGetWindowBounds                get_window_bounds;
     fn_SLSHWCaptureWindowList            hw_capture_window_list;
     fn_SLSWindowQueryWindows             query_windows;
     fn_SLSWindowQueryResultCopyWindows   query_copy_windows;
@@ -112,6 +116,14 @@ static void cua_sl_init(void) {
         g_sl.window_is_ordered_in        = (fn_SLSWindowIsOrderedIn)dlsym(sym_src, "SLSWindowIsOrderedIn");
         if (!g_sl.window_is_ordered_in) {
             g_sl.window_is_ordered_in    = (fn_SLSWindowIsOrderedIn)dlsym(sym_src, "CGSWindowIsOrderedIn");
+        }
+        g_sl.order_window                = (fn_SLSOrderWindow)dlsym(sym_src, "SLSOrderWindow");
+        if (!g_sl.order_window) {
+            g_sl.order_window            = (fn_SLSOrderWindow)dlsym(sym_src, "CGSOrderWindow");
+        }
+        g_sl.get_window_bounds           = (fn_SLSGetWindowBounds)dlsym(sym_src, "SLSGetWindowBounds");
+        if (!g_sl.get_window_bounds) {
+            g_sl.get_window_bounds       = (fn_SLSGetWindowBounds)dlsym(sym_src, "CGSGetWindowBounds");
         }
         g_sl.hw_capture_window_list = (fn_SLSHWCaptureWindowList)dlsym(sym_src, "SLSHWCaptureWindowList");
         g_sl.query_windows          = (fn_SLSWindowQueryWindows)dlsym(sym_src, "SLSWindowQueryWindows");
@@ -393,6 +405,30 @@ bool cua_sl_window_shown(uint32_t wid) {
     if (!g_sl.main_cid || !g_sl.window_is_ordered_in) return true;
     bool in = false;
     return g_sl.window_is_ordered_in(g_sl.main_cid(), wid, &in) == 0 && in;
+}
+
+// Places `wid` directly above `relative_to_wid` (kCGSOrderAbove = 1) at the same WindowServer
+// level without activating either process or promoting into the floating band.
+bool cua_sl_order_window_above(uint32_t wid, uint32_t relative_to_wid) {
+    cua_sl_init();
+    if (wid == 0 || relative_to_wid == 0 || !g_sl.main_cid || !g_sl.order_window) return false;
+    CGSConnectionID cid = g_sl.main_cid();
+    if (cid == 0) return false;
+    return g_sl.order_window(cid, wid, 1 /* kCGSOrderAbove */, relative_to_wid) == 0;
+}
+
+// Fast (~2-5 us, zero-allocation) WindowServer bounds query in CG screen points (top-left origin).
+// Returns false if the SPI is unavailable or `wid` no longer exists.
+bool cua_sl_get_window_bounds(uint32_t wid, CGRect *out_rect) {
+    cua_sl_init();
+    if (wid == 0 || !out_rect || !g_sl.main_cid || !g_sl.get_window_bounds) return false;
+    CGSConnectionID cid = g_sl.main_cid();
+    if (cid == 0) return false;
+    CGRect r = CGRectZero;
+    if (g_sl.get_window_bounds(cid, wid, &r) != 0) return false;
+    if (r.size.width < 8.0 || r.size.height < 8.0) return false;
+    *out_rect = r;
+    return true;
 }
 
 // ── AX Remote Token Helpers & Off-Space AX Window Recovery ───────────────────

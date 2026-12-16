@@ -130,6 +130,10 @@ main :: proc() {
 		run_cursor_selftest()
 		return
 
+	case "selftest-track":
+		run_track_selftest()
+		return
+
 	case "render-rim":
 		os.exit(run_render_rim(os.args[2:]))
 

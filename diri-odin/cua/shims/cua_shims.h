@@ -3,6 +3,7 @@
 
 #include <stdbool.h>
 #include <stdint.h>
+#include "cua_overlay_track.h"
 
 #ifdef __cplusplus
 extern "C" {
@@ -345,6 +346,17 @@ int32_t cua_hal_overlay_confirm_pill(
 bool    cua_hal_overlay_render_confirm_png(const char *path, bool dark);
 int32_t cua_hal_overlay_window_count(void);     // any thread; live lane windows
 int32_t cua_hal_overlay_describe_lane(uint32_t slot, char *out, int32_t cap);
+void    cua_hal_overlay_track_init(CuaTrackState *st, double x, double y, double w, double h, bool onscreen, double now_sec);
+CuaTrackAction cua_hal_overlay_track_step(
+    CuaTrackState *st,
+    double now_sec,
+    bool exists,
+    bool onscreen,
+    double x, double y, double w, double h,
+    bool mouse_down,
+    bool reduce_motion
+);
+int32_t cua_hal_overlay_selftest_track(char *out, int32_t cap);
 bool    cua_hal_overlay_render_png(const char *path, bool dark, int32_t lanes, const uint32_t *rgba, const char *const *labels);
 // The edge light: stills and GIF frames (scene 0 one window, 1 three agents), GPU ms per frame,
 // and whether its GPU state is held (only while a lane shows it).

@@ -181,6 +181,167 @@ test_cursor_window_is_click_through_nonactivating_and_only_lives_during_actions 
 	testing.expect(t, !o["lane_after"].(json.Object)["exists"].(json.Boolean))
 }
 
+@(test)
+test_overlay_track_drag_hide_and_reattach :: proc(t: ^testing.T) {
+	st: Cua_Track_State
+	cua_hal_overlay_track_init(&st, 100, 100, 800, 600, true, 10.0)
+
+	// Stationary: stays attached, no snap or fade.
+	a0 := cua_hal_overlay_track_step(&st, 10.016, true, true, 100, 100, 800, 600, false, false)
+	testing.expect_value(t, a0.mode, CUA_TRACK_ATTACHED)
+	testing.expect_value(t, a0.fade, CUA_TRACK_FADE_NONE)
+	testing.expect(t, !a0.snap_frame && !a0.suspend_rim, "stationary frame must not churn")
+
+	// Isolated programmatic move (mouse up, 1 jump): snaps immediately with zero fade flicker.
+	a1 := cua_hal_overlay_track_step(&st, 10.500, true, true, 140, 100, 800, 600, false, false)
+	testing.expect_value(t, a1.mode, CUA_TRACK_ATTACHED)
+	testing.expect_value(t, a1.fade, CUA_TRACK_FADE_NONE)
+	testing.expect(t, a1.snap_frame && a1.reassert_z && a1.high_rate, "single programmatic move snaps cleanly")
+
+	// Let consecutive window expire before starting an interactive mouse drag.
+	_ = cua_hal_overlay_track_step(&st, 10.700, true, true, 140, 100, 800, 600, false, false)
+
+	// Active user drag (>2pt delta with left mouse button down): fades out in 45ms and suspends rim.
+	a2 := cua_hal_overlay_track_step(&st, 10.708, true, true, 152, 106, 800, 600, true, false)
+	testing.expect_value(t, a2.mode, CUA_TRACK_DRAGGING)
+	testing.expect_value(t, a2.fade, CUA_TRACK_FADE_OUT)
+	testing.expect(t, a2.fade_dur_sec >= 0.04 && a2.fade_dur_sec <= 0.05, "drag fade-out must be ~45ms")
+	testing.expect(t, !a2.snap_frame && a2.suspend_rim && a2.high_rate, "drag must hide without chasing")
+
+	// Continuing drag frames stay hidden with zero frame churn.
+	a3 := cua_hal_overlay_track_step(&st, 10.716, true, true, 180, 120, 800, 600, true, false)
+	testing.expect_value(t, a3.mode, CUA_TRACK_DRAGGING)
+	testing.expect_value(t, a3.fade, CUA_TRACK_FADE_NONE)
+	testing.expect(t, !a3.snap_frame && a3.suspend_rim)
+
+	// User pauses mid-drag while STILL holding mouse button down (200ms): must NOT flicker back in!
+	a4 := cua_hal_overlay_track_step(&st, 10.920, true, true, 180, 120, 800, 600, true, false)
+	testing.expect_value(t, a4.mode, CUA_TRACK_DRAGGING)
+	testing.expect(t, !a4.snap_frame && a4.suspend_rim, "mid-drag pause while holding mouse must stay hidden")
+
+	// User moves slightly more and then releases mouse at 10.950s.
+	_ = cua_hal_overlay_track_step(&st, 10.940, true, true, 220, 140, 800, 600, true, false)
+	// 30ms after last move (< 60ms settle window): still waiting to settle.
+	a5 := cua_hal_overlay_track_step(&st, 10.970, true, true, 220, 140, 800, 600, false, false)
+	testing.expect_value(t, a5.mode, CUA_TRACK_DRAGGING)
+	testing.expect(t, a5.suspend_rim)
+
+	// 65ms after last move (>= 60ms settle window) with mouse released: snaps & fades back in (80ms)!
+	a6 := cua_hal_overlay_track_step(&st, 11.005, true, true, 220, 140, 800, 600, false, false)
+	testing.expect_value(t, a6.mode, CUA_TRACK_ATTACHED)
+	testing.expect_value(t, a6.fade, CUA_TRACK_FADE_IN)
+	testing.expect(t, a6.fade_dur_sec >= 0.075 && a6.fade_dur_sec <= 0.085, "reattach fade-in must be ~80ms")
+	testing.expect(t, a6.snap_frame && a6.reassert_z && !a6.suspend_rim, "settle must snap, reassert z, and resume rim")
+
+	// Live resize with mouse down (dw/dh change) also hides during resize and snaps on settle.
+	a7 := cua_hal_overlay_track_step(&st, 11.200, true, true, 220, 140, 840, 620, true, false)
+	testing.expect_value(t, a7.mode, CUA_TRACK_DRAGGING)
+	testing.expect_value(t, a7.fade, CUA_TRACK_FADE_OUT)
+	a8 := cua_hal_overlay_track_step(&st, 11.270, true, true, 220, 140, 840, 620, false, false)
+	testing.expect_value(t, a8.mode, CUA_TRACK_ATTACHED)
+	testing.expect(t, a8.snap_frame && a8.fade == CUA_TRACK_FADE_IN)
+
+	// Non-mouse consecutive animated slide (>= 2 moves within 140ms): second move enters drag-hide,
+	// and Reduce Motion clamps fade durations to 10ms.
+	_ = cua_hal_overlay_track_step(&st, 11.500, true, true, 220, 140, 840, 620, false, true)
+	s1 := cua_hal_overlay_track_step(&st, 11.520, true, true, 240, 140, 840, 620, false, true)
+	testing.expect_value(t, s1.mode, CUA_TRACK_ATTACHED)
+	s2 := cua_hal_overlay_track_step(&st, 11.540, true, true, 260, 140, 840, 620, false, true)
+	testing.expect_value(t, s2.mode, CUA_TRACK_DRAGGING)
+	testing.expect_value(t, s2.fade, CUA_TRACK_FADE_OUT)
+	testing.expect(t, s2.fade_dur_sec <= 0.015, "reduce motion must clamp fade-out duration")
+	s3 := cua_hal_overlay_track_step(&st, 11.610, true, true, 260, 140, 840, 620, false, true)
+	testing.expect_value(t, s3.mode, CUA_TRACK_ATTACHED)
+	testing.expect_value(t, s3.fade, CUA_TRACK_FADE_IN)
+	testing.expect(t, s3.fade_dur_sec <= 0.015, "reduce motion must clamp fade-in duration")
+}
+
+@(test)
+test_overlay_track_offscreen_minimize_and_destroy :: proc(t: ^testing.T) {
+	st: Cua_Track_State
+	cua_hal_overlay_track_init(&st, 200, 120, 600, 400, true, 1.0)
+
+	// Space switch / minimize / app hide: immediately hides panel & suspends rim.
+	a1 := cua_hal_overlay_track_step(&st, 1.05, true, false, 200, 120, 600, 400, false, false)
+	testing.expect_value(t, a1.mode, CUA_TRACK_OFFSCREEN)
+	testing.expect(t, a1.hide_panel && a1.suspend_rim && !a1.high_rate, "offscreen must order out and drop cadence")
+
+	// Staying offscreen is idempotent (no repeated orderOut churn).
+	a2 := cua_hal_overlay_track_step(&st, 1.30, true, false, 200, 120, 600, 400, false, false)
+	testing.expect_value(t, a2.mode, CUA_TRACK_OFFSCREEN)
+	testing.expect(t, !a2.hide_panel && a2.suspend_rim)
+
+	// Returning onscreen (Space switch back / unminimize) at a new frame: snaps, shows, reasserts z, fades in.
+	a3 := cua_hal_overlay_track_step(&st, 2.00, true, true, 300, 160, 640, 420, false, false)
+	testing.expect_value(t, a3.mode, CUA_TRACK_ATTACHED)
+	testing.expect(t, a3.show_panel && a3.snap_frame && a3.reassert_z && !a3.suspend_rim, "return onscreen must snap & reattach")
+	testing.expect_value(t, a3.fade, CUA_TRACK_FADE_IN)
+
+	// Going offscreen mid-drag cleanly cancels drag state.
+	_ = cua_hal_overlay_track_step(&st, 2.20, true, true, 320, 160, 640, 420, true, false)
+	testing.expect_value(t, st.mode, CUA_TRACK_DRAGGING)
+	a4 := cua_hal_overlay_track_step(&st, 2.22, true, false, 320, 160, 640, 420, true, false)
+	testing.expect_value(t, a4.mode, CUA_TRACK_OFFSCREEN)
+	testing.expect(t, a4.hide_panel && !st.saw_mouse_during_drag)
+
+	// Window closed / destroyed: closes lane immediately.
+	a5 := cua_hal_overlay_track_step(&st, 2.30, false, false, 0, 0, 0, 0, false, false)
+	testing.expect_value(t, a5.mode, CUA_TRACK_CLOSED)
+	testing.expect(t, a5.close_lane && a5.suspend_rim)
+}
+
+@(test)
+test_overlay_live_window_tracking_zorder_and_sync :: proc(t: ^testing.T) {
+	when ODIN_OS != .Darwin do return
+	bin := cua_binary_path()
+	if !testing.expect(t, len(bin) > 0, "run ./build.sh first: this test executes build/cua/diri-cua") do return
+	st, stdout, _, err := os.process_exec(os.Process_Desc{command = {bin, "selftest-track"}}, context.temp_allocator)
+	if !testing.expect(t, err == nil && st.exited && st.exit_code == 0, "selftest-track must run") do return
+	out := strings.trim_space(string(stdout))
+	if strings.contains(out, `"skipped"`) {
+		testing.expect(t, true) // headless CI without WindowServer
+		return
+	}
+	v, perr := json.parse(transmute([]u8)out, allocator = context.temp_allocator)
+	if !testing.expectf(t, perr == .None, "selftest-track output must be JSON: %s", out) do return
+	o := v.(json.Object)
+	if _, has_err := o["error"]; has_err {
+		testing.expectf(t, false, "selftest-track failed: %s", out)
+		return
+	}
+	num :: proc(o: json.Object, k: string) -> i64 {
+		#partial switch x in o[k] {
+		case json.Integer: return x
+		case json.Float:   return i64(x)
+		}
+		return -1
+	}
+	testing.expectf(t, o["init_ok"].(json.Boolean), "overlay must attach visibly: %s", out)
+	testing.expectf(t, o["display_link"].(json.Boolean), "overlay must track via CADisplayLink: %s", out)
+	testing.expect_value(t, num(o, "level"), 0) // NSNormalWindowLevel, never NSFloatingWindowLevel
+	testing.expectf(t, o["init_frame_ok"].(json.Boolean), "initial frame must match target 1:1 without clamping: %s", out)
+	testing.expectf(t, o["init_above_target"].(json.Boolean), "overlay must sit directly above target: %s", out)
+	testing.expectf(t, o["init_below_front"].(json.Boolean), "overlay must stay strictly below unrelated foreground window: %s", out)
+
+	testing.expectf(t, o["moved_frame_ok"].(json.Boolean), "vsync tracker must sync move+resize within 60ms: %s", out)
+	testing.expectf(t, o["moved_above_target"].(json.Boolean), "moved overlay must stay above target: %s", out)
+	testing.expectf(t, o["moved_below_front"].(json.Boolean), "moved overlay must stay strictly below foreground window: %s", out)
+
+	testing.expectf(t, !o["hidden_visible"].(json.Boolean), "overlay must auto-hide when target orders out: %s", out)
+	testing.expect_value(t, num(o, "hidden_mode"), i64(CUA_TRACK_OFFSCREEN))
+	testing.expectf(t, !o["hidden_rim_animating"].(json.Boolean), "rim display link must pause while hidden: %s", out)
+
+	testing.expectf(t, o["ret_visible"].(json.Boolean), "overlay must reappear when target returns onscreen: %s", out)
+	testing.expect_value(t, num(o, "ret_mode"), i64(CUA_TRACK_ATTACHED))
+	testing.expectf(t, o["ret_frame_ok"].(json.Boolean), "reattached overlay must snap to new frame: %s", out)
+	testing.expectf(t, o["ret_above_target"].(json.Boolean), "reattached overlay must sit above target: %s", out)
+	testing.expectf(t, o["ret_below_front"].(json.Boolean), "reattached overlay must stay below foreground window: %s", out)
+
+	testing.expect_value(t, num(o, "closed_count"), 0)
+	testing.expectf(t, !o["rim_gpu_after"].(json.Boolean), "closing target window must release Metal GPU state: %s", out)
+	testing.expect_value(t, num(o, "front_after"), num(o, "front_before"))
+}
+
 // Reads the app's own provider icon tint (agent_logo_tint in ../src/fluid_components.odin,
 // `case N: return Color{r, g, b, a}`) so the PNGs use the colours Diri passes at runtime.
 @(private = "file")

@@ -104,6 +104,43 @@ Cua_Som_Box :: struct {
 	ref:        u16,
 }
 
+CUA_TRACK_ATTACHED  :: i32(0)
+CUA_TRACK_DRAGGING  :: i32(1)
+CUA_TRACK_OFFSCREEN :: i32(2)
+CUA_TRACK_CLOSED    :: i32(3)
+
+CUA_TRACK_FADE_NONE :: i32(0)
+CUA_TRACK_FADE_OUT  :: i32(1)
+CUA_TRACK_FADE_IN   :: i32(2)
+
+Cua_Track_Rect :: struct {
+	x, y, w, h: f64,
+}
+
+Cua_Track_State :: struct {
+	mode:                  i32,
+	last_frame:            Cua_Track_Rect,
+	has_frame:             bool,
+	saw_mouse_during_drag: bool,
+	consecutive_moves:     i32,
+	last_move_sec:         f64,
+	drag_enter_sec:        f64,
+	last_z_check_sec:      f64,
+}
+
+Cua_Track_Action :: struct {
+	mode:         i32,
+	fade:         i32,
+	fade_dur_sec: f64,
+	snap_frame:   bool,
+	reassert_z:   bool,
+	show_panel:   bool,
+	hide_panel:   bool,
+	close_lane:   bool,
+	suspend_rim:  bool,
+	high_rate:    bool,
+}
+
 Cua_Open_Result :: struct {
 	ok:       bool,
 	pid:      i32,
@@ -214,6 +251,9 @@ foreign cua_shims {
 	cua_hal_overlay_loop_running   :: proc() -> bool ---
 	cua_hal_overlay_window_count   :: proc() -> i32 ---
 	cua_hal_overlay_describe_lane  :: proc(slot: u32, out: [^]u8, cap: i32) -> i32 ---
+	cua_hal_overlay_track_init     :: proc(st: ^Cua_Track_State, x, y, w, h: f64, onscreen: bool, now_sec: f64) ---
+	cua_hal_overlay_track_step     :: proc(st: ^Cua_Track_State, now_sec: f64, exists, onscreen: bool, x, y, w, h: f64, mouse_down, reduce_motion: bool) -> Cua_Track_Action ---
+	cua_hal_overlay_selftest_track :: proc(out: [^]u8, cap: i32) -> i32 ---
 	cua_hal_overlay_render_png     :: proc(path: cstring, dark: bool, lanes: i32, rgba: [^]u32, labels: [^]cstring) -> bool ---
 	cua_hal_rim_render_png         :: proc(path: cstring, scene: i32, dark: bool, rim: bool, motion, alive, reveal, cursor_alpha: f32) -> bool ---
 	cua_hal_rim_gpu_ms             :: proc(w_px, h_px, frames: i32) -> f64 ---
