@@ -310,6 +310,12 @@ mcpx_up_ensure :: proc(up: ^Mcpx_Up) -> (Mcpx_Err, string) {
 		return e, d
 	}
 	sync.mutex_lock(&up.mu)
+	if up.kind == .Unknown { // it answered hello and went away (or was turned off) before this line
+		sync.mutex_unlock(&up.mu)
+		d = "The server closed the connection."
+		set_status(up, .Failed, d)
+		return .Connect, d
+	}
 	up.ready = true
 	up.status = .Ready
 	replace_str(&up.err, "")

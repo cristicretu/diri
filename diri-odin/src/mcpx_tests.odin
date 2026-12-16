@@ -12,6 +12,7 @@ import "core:os"
 import "core:strings"
 import "core:sync"
 import "core:testing"
+import "core:thread"
 import "core:time"
 import "../sysport/posix"
 
@@ -1478,4 +1479,54 @@ time.sleep(60)
 		testing.expectf(t, wait_dead(rows2[0][0], 2000), "rejected stdio server pid %d still alive/zombie", rows2[0][0])
 		testing.expectf(t, wait_dead(rows2[0][2], 2000), "rejected stdio grandchild pid %d still alive", rows2[0][2])
 	}
+}
+
+// A local server that says hello and quits (a bad token, a missing file). It may be gone before Diri
+// writes it down as ready; left that way, every later call said "Not connected." and nothing restarted it.
+@(test)
+test_mcpx_server_that_quits_after_hello_is_not_ready :: proc(t: ^testing.T) {
+	sync.mutex_lock(&g_mcpx_test_mu)
+	defer sync.mutex_unlock(&g_mcpx_test_mu)
+	defer free_all(context.temp_allocator)
+	dir := scratch("quits")
+	defer delete(dir)
+	script := fmt.tprintf("%s/quits.sh", dir)
+	_ = os.write_entire_file(script, `read -r l
+id=$(printf '%s' "$l" | sed 's/.*"id":\([0-9]*\).*/\1/')
+while [ ! -e "$1" ]; do sleep 0.02; done
+printf '{"jsonrpc":"2.0","id":%s,"result":{"protocolVersion":"2025-06-18","capabilities":{}}}\n' "$id"
+`)
+	mcpx_boot(dir)
+	defer mcpx_shutdown()
+	d: Daemon
+	op(&d, fmt.tprintf(`{{"op":"mcpx_upsert","server":{{"name":"Quits","command":"sh","args":["%s","%s/go"]}}}}`, script, dir))
+
+	Hello :: struct {up: ^Mcpx_Up, err: Mcpx_Err}
+	hello := Hello{up = mcpx_up_for(slug_id("quits"))}
+	up := hello.up
+	seen :: proc(up: ^Mcpx_Up, f: proc(up: ^Mcpx_Up) -> bool) -> bool {
+		for _ in 0 ..< 2_000 {
+			sync.mutex_lock(&up.mu)
+			ok := f(up)
+			sync.mutex_unlock(&up.mu)
+			if ok do return true
+			time.sleep(5 * time.Millisecond)
+		}
+		return false
+	}
+	th := thread.create_and_start_with_poly_data(&hello, proc(h: ^Hello) {h.err, _ = mcpx_up_ensure(h.up)})
+	testing.expect(t, seen(up, proc(up: ^Mcpx_Up) -> bool {return len(up.pending) == 1}), "hello sent")
+	// Hold the line Diri answers hello with, so the server's end is seen first.
+	sync.mutex_lock(&up.write_mu)
+	_ = os.write_entire_file(fmt.tprintf("%s/go", dir), "")
+	testing.expect(t, seen(up, proc(up: ^Mcpx_Up) -> bool {return up.kind == .Unknown && up.pid == 0}), "the server's end is seen")
+	sync.mutex_unlock(&up.write_mu)
+	thread.join(th)
+	thread.destroy(th)
+
+	testing.expect(t, !up.ready, "ready with no server behind it")
+	testing.expect_value(t, hello.err, Mcpx_Err.Connect)
+	st, err, _ := mcpx_up_status(up)
+	testing.expect_value(t, st, Mcpx_Status.Failed)
+	testing.expect_value(t, err, "The server closed the connection.")
 }
