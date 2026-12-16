@@ -510,6 +510,298 @@ cua_desktop_close_allowed :: proc(
 	return true, ""
 }
 
+Desktop_Close_Result :: struct {
+	closed:     bool,
+	save_sheet: bool,
+	discarded:  bool,
+	error_msg:  string,
+}
+
+Desktop_Close_Ops :: struct {
+	issue_close:     proc(pid: i32, window_id: u32, close_app: bool, allocator := context.temp_allocator) -> (ok: bool, err: string),
+	window_exists:   proc(window_id: u32) -> bool,
+	read_nodes:      proc(pid: i32, window_id: u32, allocator := context.temp_allocator) -> []Ui_Node,
+	press_node:      proc(pid: i32, window_id: u32, native_id: u64) -> bool,
+	has_save_window: proc(pid: i32, window_id: u32) -> bool,
+	sleep_ms:        proc(ms: int),
+}
+
+@(private = "file")
+g_desktop_close_ops_override: ^Desktop_Close_Ops
+
+cua_set_desktop_close_ops_override :: proc(ops: ^Desktop_Close_Ops) -> ^Desktop_Close_Ops {
+	prev := g_desktop_close_ops_override
+	g_desktop_close_ops_override = ops
+	return prev
+}
+
+@(private = "file")
+cua_normalize_sheet_label :: proc(label: string, allocator := context.temp_allocator) -> string {
+	s := strings.to_lower(strings.trim_space(label), allocator)
+	if strings.contains(s, "’") {
+		s, _ = strings.replace_all(s, "’", "'", allocator)
+	}
+	if strings.contains(s, "…") {
+		s, _ = strings.replace_all(s, "…", "...", allocator)
+	}
+	return s
+}
+
+cua_is_discard_button_label :: proc(label: string) -> bool {
+	s := cua_normalize_sheet_label(label, context.temp_allocator)
+	switch s {
+	case "delete", "don't save", "dont save", "discard", "discard changes",
+	     "revert changes", "close without saving", "delete...", "don't save...":
+		return true
+	}
+	return false
+}
+
+cua_is_save_button_label :: proc(label: string) -> bool {
+	s := cua_normalize_sheet_label(label, context.temp_allocator)
+	switch s {
+	case "save", "save...", "save as", "save as...":
+		return true
+	}
+	return false
+}
+
+@(private = "file")
+node_has_dialog_ancestor :: proc(nodes: []Ui_Node, idx: int) -> bool {
+	cur := idx
+	for hop := 0; hop < 16; hop += 1 {
+		if cur < 0 || cur >= len(nodes) do return false
+		if nodes[cur].role == .Dialog do return true
+		p := int(nodes[cur].parent)
+		if p <= 0 || p > len(nodes) || p - 1 == cur do return false
+		cur = p - 1
+	}
+	return false
+}
+
+// Inspects AX nodes of a window (and/or its attached AXSheet) to detect a macOS
+// unsaved-changes Save sheet and locate its discard button ("Delete" / "Don't Save").
+cua_detect_save_sheet :: proc(nodes: []Ui_Node) -> (has_sheet: bool, discard_btn: ^Ui_Node) {
+	if len(nodes) == 0 do return false, nil
+
+	has_dialog := false
+	dialog_mentions_save := false
+	has_save_btn := false
+	has_cancel_btn := false
+	dialog_discard: ^Ui_Node = nil
+	any_discard: ^Ui_Node = nil
+
+	for i := 0; i < len(nodes); i += 1 {
+		n := &nodes[i]
+		if n.role == .Dialog {
+			has_dialog = true
+		}
+		in_dialog := node_has_dialog_ancestor(nodes, i)
+		norm := cua_normalize_sheet_label(n.label, context.temp_allocator)
+
+		if n.role == .Button {
+			if cua_is_save_button_label(norm) {
+				has_save_btn = true
+				if in_dialog do dialog_mentions_save = true
+			} else if norm == "cancel" {
+				has_cancel_btn = true
+			} else if cua_is_discard_button_label(norm) {
+				if in_dialog && dialog_discard == nil {
+					dialog_discard = n
+				}
+				if any_discard == nil {
+					any_discard = n
+				}
+			}
+		} else if in_dialog && len(norm) > 0 {
+			if strings.contains(norm, "save") || strings.contains(norm, "changes") || strings.contains(norm, "keep this") {
+				dialog_mentions_save = true
+			}
+		}
+	}
+
+	if has_dialog && (dialog_discard != nil || dialog_mentions_save || has_save_btn) {
+		has_sheet = true
+	} else if any_discard != nil && (has_save_btn || has_cancel_btn) {
+		has_sheet = true
+	}
+
+	if dialog_discard != nil {
+		discard_btn = dialog_discard
+	} else if has_sheet {
+		discard_btn = any_discard
+	}
+	return has_sheet, discard_btn
+}
+
+@(private = "file")
+cua_native_issue_close :: proc(pid: i32, window_id: u32, close_app: bool, allocator := context.temp_allocator) -> (ok: bool, err: string) {
+	ebuf: [160]u8
+	ok = cua_hal_close_window_or_app(pid, window_id, close_app, &ebuf[0], i32(len(ebuf)))
+	if !ok {
+		return false, strings.clone(cstr_buf_to_string(ebuf[:]), allocator)
+	}
+	return true, ""
+}
+
+@(private = "file")
+cua_native_window_exists :: proc(window_id: u32) -> bool {
+	if window_id == 0 do return false
+	w: Cua_Window_Info
+	return cua_hal_get_window_info(window_id, &w)
+}
+
+@(private = "file")
+cua_native_has_save_sheet_window :: proc(pid: i32, window_id: u32) -> bool {
+	if pid <= 0 do return false
+	wins: [128]Cua_Window_Info
+	n := cua_hal_list_windows(&wins[0], i32(len(wins)))
+	for i in 0 ..< int(n) {
+		w := &wins[i]
+		if w.pid != pid || w.window_id == window_id || w.is_iphone_mirror do continue
+		is_modal := w.layer == 3 || (w.layer >= 8 && w.layer <= 10)
+		title := cua_normalize_sheet_label(cstr_buf_to_string(w.title[:]), context.temp_allocator)
+		if title == "save" || title == "save..." {
+			return true
+		}
+		if is_modal && w.is_onscreen && w.w >= 200 && w.h >= 80 && (len(title) == 0 || strings.contains(title, "save")) {
+			return true
+		}
+	}
+	return false
+}
+
+@(private = "file")
+cua_native_read_close_nodes :: proc(pid: i32, window_id: u32, allocator := context.temp_allocator) -> []Ui_Node {
+	raw: [96]Cua_Raw_Node
+	n := cua_hal_read_ax_tree(pid, window_id, &raw[0], i32(len(raw)), 10, 200)
+	primary := n > 0 ? raw_nodes_to_ui(raw[:n], allocator) : nil
+	if has_sh, disc := cua_detect_save_sheet(primary); has_sh && disc != nil {
+		return primary
+	}
+	// If the Save sheet is a separate modal window on the same pid, inspect its AX tree too.
+	wins: [128]Cua_Window_Info
+	wn := cua_hal_list_windows(&wins[0], i32(len(wins)))
+	for i in 0 ..< int(wn) {
+		w := &wins[i]
+		if w.pid != pid || w.window_id == window_id || w.is_iphone_mirror do continue
+		is_modal := w.layer == 3 || (w.layer >= 8 && w.layer <= 10)
+		title := cua_normalize_sheet_label(cstr_buf_to_string(w.title[:]), context.temp_allocator)
+		if !is_modal && title != "save" && title != "save..." do continue
+		mraw: [96]Cua_Raw_Node
+		mn := cua_hal_read_ax_tree(pid, w.window_id, &mraw[0], i32(len(mraw)), 10, 200)
+		if mn <= 0 do continue
+		mnodes := raw_nodes_to_ui(mraw[:mn], allocator)
+		if has_sh2, _ := cua_detect_save_sheet(mnodes); has_sh2 {
+			return mnodes
+		}
+	}
+	return primary
+}
+
+@(private = "file")
+cua_native_press_close_node :: proc(pid: i32, window_id: u32, native_id: u64) -> bool {
+	if pid <= 0 || native_id == 0 do return false
+	g := coord_pid_lock(pid)
+	defer coord_pid_unlock(g)
+	if cua_hal_ax_press(pid, native_id) do return true
+	rc := cua_hal_ax_click(pid, window_id, native_id, false, false, nil, 0)
+	return rc == CUA_ACT_OK_VERIFIED || rc == CUA_ACT_OK_UNVERIFIED
+}
+
+@(private = "file")
+cua_native_sleep_ms :: proc(ms: int) {
+	if ms > 0 do time.sleep(time.Duration(ms) * time.Millisecond)
+}
+
+cua_desktop_close_ops_native :: proc() -> Desktop_Close_Ops {
+	return Desktop_Close_Ops{
+		issue_close     = cua_native_issue_close,
+		window_exists   = cua_native_window_exists,
+		read_nodes      = cua_native_read_close_nodes,
+		press_node      = cua_native_press_close_node,
+		has_save_window = cua_native_has_save_sheet_window,
+		sleep_ms        = cua_native_sleep_ms,
+	}
+}
+
+// Closes a desktop window/app with Zero-Trust ownership checks AND post-close verification:
+// - Verifies the window actually disappeared instead of falsely returning `closed: true`
+//   when macOS pops a modal Save sheet.
+// - If a Save sheet appears:
+//   * When the window is agent-owned (`owned_by_agent`) OR `discard_changes: true` was
+//     explicitly passed, clicks the sheet's "Delete" / "Don't Save" button via AX and
+//     verifies the window actually closes.
+//   * When the window is NOT agent-owned and `discard_changes` is false, NEVER discards
+//     user data — returns `{closed = false, save_sheet = true}`.
+cua_close_desktop_window_with :: proc(
+	ops: Desktop_Close_Ops,
+	reg: ^Surface_Registry,
+	info: Surface_Info,
+	close_app: bool,
+	force_user_window := false,
+	discard_changes := false,
+	allocator := context.temp_allocator,
+) -> Desktop_Close_Result {
+	if allowed, reason := cua_desktop_close_allowed(reg, info, close_app, force_user_window, allocator); !allowed {
+		return Desktop_Close_Result{error_msg = reason}
+	}
+	owned := registry_is_owned_surface(reg, info)
+
+	ok, err := ops.issue_close(info.pid, info.window_id, close_app, allocator)
+	if !ok {
+		return Desktop_Close_Result{error_msg = err}
+	}
+	if info.window_id == 0 {
+		return Desktop_Close_Result{closed = true}
+	}
+
+	can_discard := owned || discard_changes
+	saw_sheet := false
+	for attempt := 0; attempt < 9; attempt += 1 {
+		if !ops.window_exists(info.window_id) {
+			return Desktop_Close_Result{closed = true}
+		}
+		nodes := ops.read_nodes != nil ? ops.read_nodes(info.pid, info.window_id, context.temp_allocator) : nil
+		has_sheet, discard_btn := cua_detect_save_sheet(nodes)
+		sheet_win := ops.has_save_window != nil ? ops.has_save_window(info.pid, info.window_id) : false
+		if has_sheet || sheet_win {
+			saw_sheet = true
+			if !can_discard {
+				return Desktop_Close_Result{closed = false, save_sheet = true, discarded = false}
+			}
+			if discard_btn != nil && discard_btn.native_id != 0 && ops.press_node != nil {
+				_ = ops.press_node(info.pid, info.window_id, discard_btn.native_id)
+				for wait_i := 0; wait_i < 12; wait_i += 1 {
+					if !ops.window_exists(info.window_id) {
+						return Desktop_Close_Result{closed = true, save_sheet = true, discarded = true}
+					}
+					if ops.sleep_ms != nil do ops.sleep_ms(50)
+				}
+				return Desktop_Close_Result{closed = false, save_sheet = true, discarded = false}
+			}
+		}
+		if ops.sleep_ms != nil do ops.sleep_ms(50)
+	}
+
+	if !ops.window_exists(info.window_id) {
+		return Desktop_Close_Result{closed = true}
+	}
+	return Desktop_Close_Result{closed = false, save_sheet = saw_sheet, discarded = false}
+}
+
+cua_close_desktop_window :: proc(
+	reg: ^Surface_Registry,
+	info: Surface_Info,
+	close_app: bool,
+	force_user_window := false,
+	discard_changes := false,
+	allocator := context.temp_allocator,
+) -> Desktop_Close_Result {
+	ops := g_desktop_close_ops_override != nil ? g_desktop_close_ops_override^ : cua_desktop_close_ops_native()
+	return cua_close_desktop_window_with(ops, reg, info, close_app, force_user_window, discard_changes, allocator)
+}
+
 // Zero-Trust Guard for destructive Cmd+W / Cmd+Q keystrokes on human-owned desktop windows.
 cua_desktop_destructive_key_allowed :: proc(
 	reg: ^Surface_Registry,
@@ -3592,7 +3884,6 @@ action_name :: proc(act: Action) -> string {
 	return "action"
 }
 
-@(private = "file")
 mock_exec_action :: proc(reg: ^Surface_Registry, surface_id: string, act: Action, node: ^Ui_Node) -> (bool, string) {
 	m := registry_find_mock(reg, surface_id)
 	if m == nil do return false, "mock surface missing"

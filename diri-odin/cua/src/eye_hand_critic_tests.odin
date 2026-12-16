@@ -130,3 +130,123 @@ test_eye_hand_critic_canvas_inspect_low_zoom_and_collision :: proc(t: ^testing.T
 	testing.expect_value(t, jf32(canvas_obj, "zoom_pct", 0), f32(5.0))
 	testing.expect(t, !jbool(canvas_obj, "is_zoom_normal", true))
 }
+
+@(private = "file")
+g_test_ocr_calls: int
+@(private = "file")
+g_test_ocr_rx, g_test_ocr_ry, g_test_ocr_rw, g_test_ocr_rh: f32
+@(private = "file")
+g_test_ocr_return_text: string
+
+@(private = "file")
+test_mock_ocr_probe :: proc(
+	info: Surface_Info,
+	rx, ry, rw, rh: f32,
+	allocator := context.temp_allocator,
+) -> (string, bool) {
+	_ = info
+	g_test_ocr_calls += 1
+	g_test_ocr_rx = rx
+	g_test_ocr_ry = ry
+	g_test_ocr_rw = rw
+	g_test_ocr_rh = rh
+	return strings.clone(g_test_ocr_return_text, allocator), true
+}
+
+@(test)
+test_patch_text_critic_autofix_never_wipes_multiline_doc_on_ocr_mismatch :: proc(t: ^testing.T) {
+	defer free_all(context.temp_allocator)
+
+	reg: Surface_Registry
+	registry_init(&reg, mock_only = true)
+	defer registry_destroy(&reg)
+
+	sm: Session_Manager
+	session_manager_init(&sm, enable_overlay = false)
+	defer session_manager_destroy(&sm)
+
+	// Simulate TextEdit layout: toolbar/ruler across the top (y=0..0.12) and
+	// focused AXTextArea below it (y=0.14..0.98) containing a multi-line document.
+	nodes := []Ui_Node{
+		{native_id = 101, role = .Static_Text, flags = {.Enabled, .Window_Chrome}, bounds = {0.0, 0.0, 1.0, 0.12},
+		 label = "Untitled 2 Edited Helvetica Regular 12 10 12 14 16"},
+		{native_id = 202, role = .Text_Field, flags = {.Focusable, .Enabled, .Editable, .Focused}, bounds = {0.02, 0.14, 0.96, 0.84},
+		 label = "Document Body",
+		 value = "Line 1: Outreach Notes\nLine 2: Code 8usines$ pending\nLine 3: Follow-up scheduled for Thursday"},
+	}
+	registry_add_mock(&reg, "mock:textedit_doc", .Mock_Surface, "Untitled 2", "TextEdit", nodes)
+
+	ctx := Mcp_Context{reg = &reg, sm = &sm}
+	defer delete(ctx.last_surface)
+
+	g_test_ocr_calls = 0
+	g_test_ocr_rx, g_test_ocr_ry, g_test_ocr_rw, g_test_ocr_rh = 0, 0, 0, 0
+	// Simulate the exact live Vision OCR misread: `[VERIFIED]` read as `tVERIFIEDJ`.
+	g_test_ocr_return_text = "Line 1: Outreach Notes Line 2: Code 8usines$ tVERIFIEDJ pending Line 3: Follow-up scheduled for Thursday"
+	prev_hook := critic_set_ocr_override(test_mock_ocr_probe)
+	defer critic_set_ocr_override(prev_hook)
+
+	// 1. patch_text with critic:true + auto_fix:true + verify_ocr:true and simulated OCR mismatch.
+	// Must strictly crop ROI to AXTextArea, return critic_ok:false, and NEVER wipe surrounding lines!
+	act_v, perr := json.parse(transmute([]u8)string(`{
+		"surface": "mock:textedit_doc",
+		"critic": true,
+		"auto_fix": true,
+		"actions": [{
+			"op": "patch_text",
+			"find_text": "8usines$",
+			"replace_text": "8usines$ [VERIFIED]",
+			"verify_ocr": true
+		}]
+	}`), allocator = context.temp_allocator)
+	testing.expect(t, perr == .None)
+	payload, is_err := mcp_dispatch_tool(&ctx, "cua_act", act_v.(json.Object), context.temp_allocator)
+	testing.expect(t, !is_err, payload)
+	testing.expect(t, strings.contains(payload, `"critic_ok":false`), payload)
+	testing.expect(t, strings.contains(payload, `"auto_fixed":false`), payload)
+	testing.expect(t, strings.contains(payload, `full-field overwrite refused`), payload)
+
+	// OCR ROI must strictly match the AXTextArea bounds (never bleeding into the top toolbar/ruler).
+	testing.expect_value(t, g_test_ocr_calls, 1)
+	testing.expect_value(t, g_test_ocr_rx, f32(0.02))
+	testing.expect_value(t, g_test_ocr_ry, f32(0.14))
+	testing.expect_value(t, g_test_ocr_rw, f32(0.96))
+	testing.expect_value(t, g_test_ocr_rh, f32(0.84))
+
+	// All surrounding lines MUST remain completely intact!
+	m := registry_find_mock(&reg, "mock:textedit_doc")
+	testing.expect(t, m != nil)
+	expected_doc := "Line 1: Outreach Notes\nLine 2: Code 8usines$ [VERIFIED] pending\nLine 3: Follow-up scheduled for Thursday"
+	testing.expect_value(t, m.nodes[1].value, expected_doc)
+
+	// 2. patch_text WITHOUT verify_ocr on an AX surface must verify via AXValue alone (0 OCR calls!).
+	g_test_ocr_calls = 0
+	act_v2, perr2 := json.parse(transmute([]u8)string(`{
+		"surface": "mock:textedit_doc",
+		"critic": true,
+		"auto_fix": true,
+		"actions": [{
+			"op": "patch_text",
+			"find_text": "Thursday",
+			"replace_text": "Friday"
+		}]
+	}`), allocator = context.temp_allocator)
+	testing.expect(t, perr2 == .None)
+	payload2, is_err2 := mcp_dispatch_tool(&ctx, "cua_act", act_v2.(json.Object), context.temp_allocator)
+	testing.expect(t, !is_err2, payload2)
+	testing.expect(t, strings.contains(payload2, `"critic_ok":true`), payload2)
+	testing.expect_value(t, g_test_ocr_calls, 0)
+	testing.expect(t, strings.contains(m.nodes[1].value, "Line 1: Outreach Notes"), m.nodes[1].value)
+	testing.expect(t, strings.contains(m.nodes[1].value, "Line 2: Code 8usines$ [VERIFIED] pending"), m.nodes[1].value)
+	testing.expect(t, strings.contains(m.nodes[1].value, "Line 3: Follow-up scheduled for Friday"), m.nodes[1].value)
+
+	// 3. critic_verify_text_action in non-replace mode (insert/patch) must NEVER wipe the field even with auto_fix=true.
+	info, ok_i := registry_resolve_surface(&reg, &sm, "mock:textedit_doc", context.temp_allocator)
+	testing.expect(t, ok_i)
+	doc_node := m.nodes[1]
+	before_insert_critic := strings.clone(m.nodes[1].value, context.temp_allocator)
+	crep_non_replace := critic_verify_text_action(&reg, info, &doc_node, "MISSING_FRAGMENT", false, true, context.temp_allocator)
+	testing.expect(t, !crep_non_replace.critic_ok, "missing fragment should report critic_ok=false")
+	testing.expect(t, !crep_non_replace.auto_fixed, "non-replace mode must never run full-field auto_fix")
+	testing.expect_value(t, m.nodes[1].value, before_insert_critic)
+}

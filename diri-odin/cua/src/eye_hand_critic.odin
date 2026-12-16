@@ -200,8 +200,64 @@ critic_evaluate_canvas_state :: proc(
 	}
 }
 
+Critic_Ocr_Proc :: proc(info: Surface_Info, rx, ry, rw, rh: f32, allocator := context.temp_allocator) -> (text: string, ok: bool)
+
 @(private = "file")
-critic_read_live_text :: proc(
+g_critic_ocr_override: Critic_Ocr_Proc
+
+// Installs an optional OCR readback hook (used by unit tests to assert strict ROI cropping
+// and simulate OCR misreads deterministically without touching live GUI windows).
+critic_set_ocr_override :: proc(fn: Critic_Ocr_Proc) -> Critic_Ocr_Proc {
+	prev := g_critic_ocr_override
+	g_critic_ocr_override = fn
+	return prev
+}
+
+// Resolves the target editable text node from the latest snapshot when no explicit
+// ref/role/name was passed (e.g. `patch_text` or focused `fill`).
+critic_resolve_text_target_node :: proc(snap: ^Ui_Snapshot, explicit_node: ^Ui_Node) -> ^Ui_Node {
+	if explicit_node != nil do return explicit_node
+	if snap == nil do return nil
+
+	best_text: ^Ui_Node = nil
+	best_area: f32 = -1
+	fallback_focused: ^Ui_Node = nil
+	for i := 0; i < len(snap.nodes); i += 1 {
+		n := &snap.nodes[i]
+		is_text := n.role == .Text_Field || (.Editable in n.flags)
+		if !(.Ocr_Derived in n.flags) && is_text {
+			if .Focused in n.flags {
+				if n.native_id != 0 do return n
+				if fallback_focused == nil do fallback_focused = n
+			}
+			area := n.bounds.w * n.bounds.h
+			if area > best_area || (area == best_area && best_text != nil && best_text.native_id == 0 && n.native_id != 0) {
+				best_area = area
+				best_text = n
+			}
+		} else if .Focused in n.flags && fallback_focused == nil && n.bounds.w > 0.02 && n.bounds.h > 0.01 {
+			fallback_focused = n
+		}
+	}
+	if fallback_focused != nil do return fallback_focused
+	return best_text
+}
+
+// Computes a strict normalized ROI cropped to `target_node.bounds` so window toolbars,
+// titlebars, and rulers never bleed into `ocr_delta` verification.
+critic_ocr_roi_for_node :: proc(target_node: ^Ui_Node) -> (rx, ry, rw, rh: f32) {
+	if target_node != nil && target_node.bounds.w > 0.01 && target_node.bounds.h > 0.01 {
+		rx = clamp(target_node.bounds.x, f32(0), f32(0.99))
+		ry = clamp(target_node.bounds.y, f32(0), f32(0.99))
+		rw = clamp(target_node.bounds.w, f32(0.01), f32(1.0) - rx)
+		rh = clamp(target_node.bounds.h, f32(0.01), f32(1.0) - ry)
+		return rx, ry, rw, rh
+	}
+	return 0, 0, 1, 1
+}
+
+@(private = "file")
+critic_read_ax_text :: proc(
 	reg: ^Surface_Registry,
 	info: Surface_Info,
 	target_node: ^Ui_Node,
@@ -218,7 +274,7 @@ critic_read_live_text :: proc(
 				}
 			}
 			for mn in m.nodes {
-				if .Focused in mn.flags || mn.role == .Text_Field {
+				if .Focused in mn.flags || mn.role == .Text_Field || (.Editable in mn.flags) {
 					return strings.clone(mn.value, allocator), true
 				}
 			}
@@ -226,24 +282,28 @@ critic_read_live_text :: proc(
 		return "", false
 	}
 
-	// 2) Live macOS AXValue readback (sub-millisecond, exact Unicode).
+	// 2) Live macOS AXValue readback (sub-millisecond, exact Unicode, zero OCR noise).
 	if info.kind == .Desktop_Window && target_node != nil && !(.Ocr_Derived in target_node.flags) && target_node.native_id != 0 {
-		buf := make([]u8, 65536, context.temp_allocator)
+		buf := make([]u8, 262144, context.temp_allocator)
 		n := cua_hal_ax_read_value(info.pid, target_node.native_id, &buf[0], i32(len(buf)))
 		if n >= 0 {
 			return strings.clone(string(buf[:n]), allocator), true
 		}
 	}
+	return "", false
+}
 
-	// 3) 5ms Reflex `ocr_delta` readback (canvas editors / iPhone Mirroring / Electron).
+@(private = "file")
+critic_read_ocr_text :: proc(
+	info: Surface_Info,
+	target_node: ^Ui_Node,
+	allocator := context.temp_allocator,
+) -> (observed: string, got: bool) {
+	rx, ry, rw, rh := critic_ocr_roi_for_node(target_node)
+	if g_critic_ocr_override != nil {
+		return g_critic_ocr_override(info, rx, ry, rw, rh, allocator)
+	}
 	if (info.kind == .Desktop_Window || info.kind == .Iphone_Mirror) && info.window_id != 0 && reflex_sidecar_daemon_listening() {
-		rx, ry, rw, rh: f32 = 0, 0, 1, 1
-		if target_node != nil && target_node.bounds.w > 0.02 && target_node.bounds.h > 0.01 {
-			rx = clamp(target_node.bounds.x - 0.02, f32(0), f32(0.95))
-			ry = clamp(target_node.bounds.y - 0.02, f32(0), f32(0.95))
-			rw = clamp(target_node.bounds.w + 0.04, f32(0.05), f32(1.0) - rx)
-			rh = clamp(target_node.bounds.h + 0.04, f32(0.04), f32(1.0) - ry)
-		}
 		if nodes, ok := reflex_sidecar_ocr_delta(info.window_id, info.pid, rx, ry, rw, rh, false, 64, context.temp_allocator); ok && len(nodes) > 0 {
 			sb := strings.builder_make(allocator)
 			for n, idx in nodes {
@@ -256,9 +316,24 @@ critic_read_live_text :: proc(
 	return "", false
 }
 
-// Runs the post-action Text-Landing Micro-Critic for `fill` / `patch_text`.
-// When `auto_fix` is true and a stray prefix or Unicode drop is detected, retries
-// cleanly ONCE via AXMenuBar Select All + atomic replace and re-verifies.
+@(private = "file")
+critic_read_live_text :: proc(
+	reg: ^Surface_Registry,
+	info: Surface_Info,
+	target_node: ^Ui_Node,
+	allocator := context.temp_allocator,
+) -> (observed: string, got: bool) {
+	if ax_obs, ax_ok := critic_read_ax_text(reg, info, target_node, allocator); ax_ok {
+		return ax_obs, true
+	}
+	return critic_read_ocr_text(info, target_node, allocator)
+}
+
+// Runs the post-action Text-Landing Micro-Critic for `fill`.
+// When `auto_fix` is true AND `is_replace_mode` is true (full-field replacement),
+// retries cleanly ONCE via AXMenuBar Select All + atomic replace and re-verifies.
+// NEVER performs a full-field overwrite when `is_replace_mode` is false so surrounding
+// document content can never be destroyed.
 critic_verify_text_action :: proc(
 	reg: ^Surface_Registry,
 	info: Surface_Info,
@@ -281,7 +356,7 @@ critic_verify_text_action :: proc(
 		return rep
 	}
 
-	if auto_fix {
+	if auto_fix && is_replace_mode {
 		fixed_attempted := false
 		if info.kind == .Mock_Surface {
 			if m := registry_find_mock(reg, info.id); m != nil {
@@ -345,8 +420,140 @@ critic_verify_text_action :: proc(
 	rep.critic_ok = false
 	rep.observed_delta = strings.clone(obs, allocator)
 	if len(ev.reason) > 0 {
-		rep.warning = strings.clone(ev.reason, allocator)
+		if auto_fix && !is_replace_mode {
+			rep.warning = fmt.aprintf("%s (full-field auto_fix skipped to preserve surrounding content)", ev.reason, allocator = allocator)
+		} else {
+			rep.warning = strings.clone(ev.reason, allocator)
+		}
 	}
+	return rep
+}
+
+// Runs the post-action Micro-Critic specifically for surgical `Act_Patch_Text`.
+// 1. Verifies via exact AXValue substring readback first (fast, zero OCR noise).
+// 2. Only calls strictly ROI-cropped `ocr_delta` when AXValue is unavailable or
+//    `a.verify_ocr` is explicitly set.
+// 3. NEVER executes a full-field Cmd+A / AXValue overwrite on `auto_fix: true`.
+//    Only retries the surgical in-place patch if `find_text` is still present;
+//    otherwise preserves the surrounding document intact and returns `critic_ok: false`.
+critic_verify_patch_text_action :: proc(
+	reg: ^Surface_Registry,
+	info: Surface_Info,
+	snap: ^Ui_Snapshot,
+	explicit_node: ^Ui_Node,
+	a: Act_Patch_Text,
+	allocator := context.allocator,
+) -> Critic_Report {
+	rep := Critic_Report{ran = true, critic_ok = true}
+	target_node := critic_resolve_text_target_node(snap, explicit_node)
+
+	// 1) Fast exact AXValue / mock readback first.
+	ax_obs, got_ax := critic_read_ax_text(reg, info, target_node, context.temp_allocator)
+	if got_ax {
+		ev_ax := critic_evaluate_text_landing(a.replace_text, ax_obs, false)
+		if !ev_ax.ok && a.auto_fix && len(a.find_text) > 0 && strings.contains(ax_obs, a.find_text) {
+			// Surgical in-place retry only — NEVER Cmd+A or full-field AXValue replace!
+			retry_ok := false
+			if info.kind == .Mock_Surface {
+				retry_ok, _ = mock_exec_action(reg, info.id, a, target_node)
+			} else if info.kind == .Desktop_Window {
+				retry_ok, _, _, _ = doc_surgery_exec_desktop(info, snap, target_node, a)
+			}
+			if retry_ok {
+				if ax_obs2, got_ax2 := critic_read_ax_text(reg, info, target_node, context.temp_allocator); got_ax2 {
+					ev_ax2 := critic_evaluate_text_landing(a.replace_text, ax_obs2, false)
+					ax_obs = ax_obs2
+					ev_ax = ev_ax2
+					if ev_ax2.ok {
+						rep.auto_fixed = true
+					}
+				}
+			}
+		}
+
+		if !ev_ax.ok {
+			rep.critic_ok = false
+			rep.auto_fixed = false
+			rep.observed_delta = strings.clone(ax_obs, allocator)
+			rep.warning = fmt.aprintf(
+				"patch_text verification failed (document preserved intact; full-field overwrite refused): %s",
+				ev_ax.reason,
+				allocator = allocator,
+			)
+			return rep
+		}
+
+		// Exact AXValue verification succeeded! Only run ROI-cropped OCR if explicitly requested.
+		if !a.verify_ocr {
+			rep.critic_ok = true
+			rep.observed_delta = strings.clone(ax_obs, allocator)
+			return rep
+		}
+
+		ocr_obs, got_ocr := critic_read_ocr_text(info, target_node, context.temp_allocator)
+		if !got_ocr {
+			rep.critic_ok = true
+			rep.observed_delta = strings.clone(ax_obs, allocator)
+			return rep
+		}
+		ev_ocr := critic_evaluate_text_landing(a.replace_text, ocr_obs, false)
+		if ev_ocr.ok {
+			rep.critic_ok = true
+			rep.observed_delta = strings.clone(ocr_obs, allocator)
+			return rep
+		}
+		// OCR disagreed even though surgical edit already ran — NEVER wipe the document!
+		rep.critic_ok = false
+		rep.auto_fixed = false
+		rep.observed_delta = strings.clone(ocr_obs, allocator)
+		rep.warning = fmt.aprintf(
+			"patch_text OCR verification mismatch (document preserved intact; full-field overwrite refused): %s",
+			ev_ocr.reason,
+			allocator = allocator,
+		)
+		return rep
+	}
+
+	// 2) AXValue unavailable (canvas editor / iPhone Mirror / Electron): fall back to strict ROI OCR.
+	ocr_obs, got_ocr := critic_read_ocr_text(info, target_node, context.temp_allocator)
+	if !got_ocr {
+		return rep
+	}
+	ev_ocr := critic_evaluate_text_landing(a.replace_text, ocr_obs, false)
+	if ev_ocr.ok {
+		rep.critic_ok = true
+		rep.observed_delta = strings.clone(ocr_obs, allocator)
+		return rep
+	}
+
+	if a.auto_fix && (info.kind == .Desktop_Window || info.kind == .Iphone_Mirror) && len(a.find_text) > 0 &&
+	   strings.contains(strings.to_lower(ocr_obs, context.temp_allocator), strings.to_lower(a.find_text, context.temp_allocator)) {
+		if rok, _, _, _ := doc_surgery_exec_desktop(info, snap, target_node, a); rok {
+			if ocr_obs2, got_ocr2 := critic_read_ocr_text(info, target_node, context.temp_allocator); got_ocr2 {
+				ev_ocr2 := critic_evaluate_text_landing(a.replace_text, ocr_obs2, false)
+				rep.observed_delta = strings.clone(ocr_obs2, allocator)
+				rep.critic_ok = ev_ocr2.ok
+				rep.auto_fixed = ev_ocr2.ok
+				if !ev_ocr2.ok {
+					rep.warning = fmt.aprintf(
+						"patch_text OCR verification failed after surgical retry (document preserved intact; full-field overwrite refused): %s",
+						ev_ocr2.reason,
+						allocator = allocator,
+					)
+				}
+				return rep
+			}
+		}
+	}
+
+	rep.critic_ok = false
+	rep.auto_fixed = false
+	rep.observed_delta = strings.clone(ocr_obs, allocator)
+	rep.warning = fmt.aprintf(
+		"patch_text OCR verification failed (document preserved intact; full-field overwrite refused): %s",
+		ev_ocr.reason,
+		allocator = allocator,
+	)
 	return rep
 }
 

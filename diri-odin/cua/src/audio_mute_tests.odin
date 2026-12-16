@@ -170,3 +170,77 @@ test_cua_hal_pid_audio_mute_invalid_pid :: proc(t: ^testing.T) {
 	testing.expect(t, !ok2, "negative pid must be rejected")
 	testing.expect(t, !cua_hal_is_pid_audio_muted(-42))
 }
+
+@(test)
+test_cua_act_mute_skips_visual_diff_and_returns_structured_fields :: proc(t: ^testing.T) {
+	defer free_all(context.temp_allocator)
+
+	path := fmt.tprintf("%s/diri-cua-act-mute-test-%d.json", cua_tmp_dir(context.temp_allocator), os.get_pid())
+	cua_unlink_file(path)
+	defer cua_unlink_file(path)
+
+	prev_path, had_path := os.lookup_env("DIRI_CUA_SETTINGS_PATH", context.temp_allocator)
+	_ = os.set_env("DIRI_CUA_SETTINGS_PATH", path)
+	defer {
+		if had_path do _ = os.set_env("DIRI_CUA_SETTINGS_PATH", prev_path)
+		else do _ = os.unset_env("DIRI_CUA_SETTINGS_PATH")
+		cua_mock_audio_reset()
+	}
+
+	// Pure classifier checks
+	only_mute := [1]Action{Act_Mute{muted = true}}
+	mixed := [2]Action{Act_Mute{muted = true}, Act_Click{name = "Play"}}
+	testing.expect(t, batch_is_audio_control_only(only_mute[:]), "mute-only batch must skip visual diff")
+	testing.expect(t, !batch_is_audio_control_only(mixed[:]), "mixed batch must still run visual diff")
+	testing.expect(t, !batch_is_audio_control_only(nil), "empty batch is not audio-control-only")
+
+	reg: Surface_Registry
+	sm: Session_Manager
+	skills: Skill_Engine
+	rec: Recorder_State
+	registry_init(&reg, mock_only = true)
+	session_manager_init(&sm, enable_overlay = false)
+	skills_init(&skills)
+	recorder_init(&rec)
+	defer registry_destroy(&reg)
+	defer session_manager_destroy(&sm)
+	defer skills_destroy(&skills)
+	defer recorder_destroy(&rec)
+
+	nodes := [1]Ui_Node{
+		{role = .Button, flags = {.Enabled}, bounds = {0.1, 0.1, 0.2, 0.1}, label = "Play", native_id = 1},
+	}
+	registry_add_mock(&reg, "mock:phone_mute", .Mock_Surface, "Device Hub", "com.apple.dt.Devices", nodes[:])
+	ctx := Mcp_Context{reg = &reg, sm = &sm, skills = &skills, rec = &rec}
+	defer delete(ctx.last_surface)
+
+	// 1. Fast batch path: `cua_act(surface: "mock:phone_mute", actions: [{"op":"mute","muted":true}])`
+	// Must skip BOTH pre-observe and post-observe (s.seq stays 0, no "diff") and emit {muted, persisted, pid, surface}.
+	r1, e1 := audio_test_call(&ctx, "cua_act", `{"surface":"mock:phone_mute","actions":[{"op":"mute","muted":true,"persist":true}]}`)
+	testing.expect(t, !e1, r1)
+	v1, p1 := json.parse(transmute([]u8)r1, allocator = context.temp_allocator)
+	testing.expect(t, p1 == .None, r1)
+	obj1 := v1.(json.Object)
+	testing.expect_value(t, jbool(obj1, "muted", false), true)
+	testing.expect_value(t, jbool(obj1, "persisted", false), true)
+	testing.expect_value(t, jint(obj1, "pid", -1), 0)
+	testing.expect_value(t, jstr(obj1, "surface"), "mock:phone_mute")
+	_, has_diff := obj1["diff"]
+	testing.expect(t, !has_diff, "pure mute cua_act must skip visual diffing")
+
+	sess := session_find_by_surface(&sm, "mock:phone_mute")
+	testing.expect(t, sess != nil)
+	testing.expect_value(t, sess.seq, u64(0)) // zero observe calls happened!
+
+	// 2. Script path (no surface passed): `cua_act(actions: [{"op":"mute","muted":false,"persist":false}])`
+	r2, e2 := audio_test_call(&ctx, "cua_act", `{"actions":[{"op":"mute","muted":false,"persist":false}]}`)
+	testing.expect(t, !e2, r2)
+	v2, p2 := json.parse(transmute([]u8)r2, allocator = context.temp_allocator)
+	testing.expect(t, p2 == .None, r2)
+	obj2 := v2.(json.Object)
+	testing.expect_value(t, jbool(obj2, "muted", true), false)
+	testing.expect_value(t, jbool(obj2, "persisted", true), false)
+	testing.expect_value(t, jint(obj2, "pid", -1), 0)
+	_, has_diff2 := obj2["diff"]
+	testing.expect(t, !has_diff2, "script-path mute must not emit visual diff")
+}
