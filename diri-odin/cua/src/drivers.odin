@@ -5,6 +5,7 @@ import "core:encoding/base64"
 import "core:fmt"
 import "core:mem"
 import "core:os"
+import "core:slice"
 import "core:strconv"
 import "core:strings"
 import "core:time"
@@ -152,6 +153,7 @@ foreign cua_shims {
 	cua_hal_window_frame_hash         :: proc(window_id: u32, crop_x, crop_y, crop_w, crop_h: f32) -> u64 ---
 	cua_hal_capture_window_jpeg    :: proc(window_id: u32, max_dim, quality: i32, som_boxes: [^]Cua_Som_Box, som_count: i32, out_bytes: ^[^]u8, out_w, out_h: ^i32) -> i32 ---
 	cua_hal_capture_window_jpeg_region :: proc(window_id: u32, max_dim, quality: i32, crop_x, crop_y, crop_w, crop_h: f32, trim_canvas: bool, som_boxes: [^]Cua_Som_Box, som_count: i32, out_bytes: ^[^]u8, out_w, out_h: ^i32) -> i32 ---
+	cua_hal_capture_window_filmstrip_jpeg :: proc(window_id: u32, max_width, quality: i32, crop_x, crop_y, crop_w, crop_h: f32, trim_canvas: bool, frame_count, interval_ms: i32, out_bytes: ^[^]u8, out_w, out_h: ^i32) -> i32 ---
 	cua_hal_get_mirror_phone_rect  :: proc(window_id: u32, out_x, out_y, out_w, out_h: ^f32) -> bool ---
 	cua_hal_free_bytes             :: proc(ptr: [^]u8) ---
 	cua_hal_clipboard_read         :: proc(out_text: ^[^]u8, out_html: ^[^]u8, out_html_len: ^i32) -> i32 ---
@@ -542,8 +544,15 @@ registry_resolve_surface :: proc(
 	return {}, false
 }
 
+clamp_filmstrip_params :: proc(frames, interval_ms: int) -> (clamped_frames: int, clamped_interval_ms: int) {
+	if frames <= 1 do return 1, 600
+	cf := clamp(frames, 2, 4)
+	ci := clamp(interval_ms > 0 ? interval_ms : 600, 150, 2000)
+	return cf, ci
+}
+
 // Captures a Desktop, iPhone Mirroring, or iOS Simulator surface as a base64 JPEG
-// with optional Set-of-Marks `@ref` overlays for visual grounding.
+// with optional Set-of-Marks `@ref` overlays (or a 2..4 frame horizontal filmstrip on mirror:).
 registry_capture_screenshot :: proc(
 	reg: ^Surface_Registry,
 	sm: ^Session_Manager,
@@ -552,6 +561,8 @@ registry_capture_screenshot :: proc(
 	annotate := false,
 	max_dim := 1280,
 	allocator := context.allocator,
+	frames := 1,
+	interval_ms := 600,
 ) -> (text: string, image_b64: string, err_msg: string) {
 	sess, lerr := session_acquire(sm, surface_id, agent_id)
 	if lerr != "" do return "", "", lerr
@@ -566,6 +577,8 @@ registry_capture_screenshot :: proc(
 	raw_ptr: [^]u8 = nil
 	w, h: i32 = 0, 0
 	n: i32 = 0
+	cf, ci := clamp_filmstrip_params(frames, interval_ms)
+	is_filmstrip := info.kind == .Iphone_Mirror && cf >= 2
 
 	if info.kind == .Ios_Simulator {
 		cudid := strings.clone_to_cstring(info.udid, context.temp_allocator)
@@ -573,7 +586,7 @@ registry_capture_screenshot :: proc(
 	} else if info.kind == .Desktop_Window || info.kind == .Iphone_Mirror {
 		som_boxes: [128]Cua_Som_Box
 		som_n: i32 = 0
-		if annotate {
+		if annotate && !is_filmstrip {
 			if snap := session_curr_snapshot(sess); snap != nil {
 				for node in snap.nodes {
 					if int(som_n) >= len(som_boxes) do break
@@ -587,7 +600,12 @@ registry_capture_screenshot :: proc(
 			// Crop Device Hub / iPhone Mirroring screenshots tightly to the phone bezel (stripping
 			// sidebar + dark canvas padding) for sharper creator profile/post inspection in fewer tokens.
 			cx, cy, cw, ch, _ := iphone_mirror_resolve_layout(info, .Tree, context.temp_allocator)
-			n = cua_hal_capture_window_jpeg_region(info.window_id, i32(max_dim), 72, cx, cy, cw, ch, true, som_n > 0 ? &som_boxes[0] : nil, som_n, &raw_ptr, &w, &h)
+			if is_filmstrip {
+				strip_w := max_dim > 1440 ? 1440 : max(max_dim, 1280)
+				n = cua_hal_capture_window_filmstrip_jpeg(info.window_id, i32(strip_w), 70, cx, cy, cw, ch, true, i32(cf), i32(ci), &raw_ptr, &w, &h)
+			} else {
+				n = cua_hal_capture_window_jpeg_region(info.window_id, i32(max_dim), 72, cx, cy, cw, ch, true, som_n > 0 ? &som_boxes[0] : nil, som_n, &raw_ptr, &w, &h)
+			}
 		} else {
 			n = cua_hal_capture_window_jpeg(info.window_id, i32(max_dim), 68, som_n > 0 ? &som_boxes[0] : nil, som_n, &raw_ptr, &w, &h)
 		}
@@ -599,9 +617,12 @@ registry_capture_screenshot :: proc(
 		return "", "", "screenshot failed (check Screen Recording permission for desktop/mirroring windows)"
 	}
 	defer cua_hal_free_bytes(raw_ptr)
-	trace_delivery(annotate ? "sck_jpeg_som" : "sck_jpeg")
+	trace_delivery(is_filmstrip ? "sck_filmstrip_jpeg" : (annotate ? "sck_jpeg_som" : "sck_jpeg"))
 
 	b64 := base64.encode(raw_ptr[:n], allocator = allocator)
+	if is_filmstrip {
+		return fmt.aprintf("[%s] filmstrip %d frames (%dms) %dx%d jpeg | %s", surface_id, cf, ci, w, h, info.app_or_url, allocator = allocator), b64, ""
+	}
 	note := annotate ? " annotated" : ""
 	return fmt.aprintf("[%s] screenshot %dx%d jpeg%s | %s", surface_id, w, h, note, info.app_or_url, allocator = allocator), b64, ""
 }
@@ -812,6 +833,7 @@ registry_exec_action :: proc(
 	sess: ^Agent_Session,
 	snap: ^Ui_Snapshot,
 	act: Action,
+	harvested_out: ^[dynamic]string = nil,
 ) -> (ok: bool, err_msg: string) {
 	info, found := registry_resolve_surface(reg, sm, sess.surface_id, context.temp_allocator)
 	if !found do return false, fmt.tprintf("surface not found: %s", sess.surface_id)
@@ -986,9 +1008,10 @@ registry_exec_action :: proc(
 				}
 			}
 			max_tries := a.max_scrolls > 0 ? min(a.max_scrolls, 12) : 5
+			scroll_dy := mirror_scroll_to_dy(a.direction)
 			use_reflex_scroll_ocr := reflex_sidecar_ready_for_wait() && reflex_sidecar_session_open(info.window_id, info.pid)
 			for _ in 0 ..< max_tries {
-				x0, y0, x1, y1 := iphone_mirror_scroll_coords(snap, info.app_or_url, nil, 0, 0, 0, 420)
+				x0, y0, x1, y1 := iphone_mirror_scroll_coords(snap, info.app_or_url, nil, 0, 0, 0, scroll_dy)
 				_ = cua_hal_post_swipe_ex(info.pid, info.window_id, x0, y0, x1, y1, 240, false)
 				time.sleep(200 * time.Millisecond)
 				raw_ui: []Ui_Node
@@ -1030,6 +1053,96 @@ registry_exec_action :: proc(
 				return false, fmt.tprintf("unknown ref @%d", a.ref)
 			}
 		}
+	case Act_Scroll_To_Top:
+		mkind = .Scroll
+		if info.kind == .Iphone_Mirror {
+			cx, cy, cw, ch, _ := iphone_mirror_resolve_layout(info, .Tree, context.temp_allocator)
+			pre_hash := cua_hal_window_frame_hash(info.window_id, cx, cy, cw, ch)
+			sx, sy := iphone_mirror_map_phone_point(info, 0.50, 0.062)
+			_ = cua_hal_post_mouse_ex(info.pid, info.window_id, sx, sy, false, false, false, nil, 0)
+			changed, cur_hash := mirror_wait_frame_change(info.window_id, cx, cy, cw, ch, pre_hash, 20, 250)
+			if changed {
+				_ = mirror_wait_frame_settle(info.window_id, cx, cy, cw, ch, 15, 220)
+				trace_delivery("skylight_scroll_to_top_tap")
+				return true, ""
+			}
+			// Fallback when status-bar tap had no effect: up to 2 fast upward flick swipes (finger drags down).
+			fx0, fy0 := iphone_mirror_map_phone_point(info, 0.50, 0.24)
+			fx1, fy1 := iphone_mirror_map_phone_point(info, 0.50, 0.82)
+			last_h := cur_hash != 0 ? cur_hash : pre_hash
+			for _ in 0 ..< 2 {
+				_ = cua_hal_post_swipe_ex(info.pid, info.window_id, fx0, fy0, fx1, fy1, 140, true)
+				time.sleep(60 * time.Millisecond)
+				_ = mirror_wait_frame_settle(info.window_id, cx, cy, cw, ch, 15, 260)
+				nh := cua_hal_window_frame_hash(info.window_id, cx, cy, cw, ch)
+				if last_h != 0 && nh != 0 && nh == last_h do break
+				last_h = nh
+			}
+			trace_delivery("skylight_scroll_to_top_flick")
+			return true, ""
+		}
+	case Act_Harvest_List:
+		mkind = .Scroll
+		if info.kind == .Iphone_Mirror {
+			max_pages := clamp(a.max_pages > 0 ? a.max_pages : 5, 1, 15)
+			scroll_dy := mirror_scroll_to_dy(a.direction)
+			cx, cy, cw, ch, chrome := iphone_mirror_resolve_layout(info, .Tree, context.temp_allocator)
+			seen := make(map[string]bool, 64, context.temp_allocator)
+			last_filtered: []Ui_Node
+			last_snap := snap != nil ? snap^ : Ui_Snapshot{}
+
+			capture_page :: proc(info: Surface_Info, cx, cy, cw, ch: f32) -> []Ui_Node {
+				ocr_buf: [MAX_NODES]Cua_Raw_Node
+				ocr_cnt := cua_hal_capture_window_ocr_region_fast(info.window_id, 2200, 2000, cx, cy, cw, ch, &ocr_buf[0], MAX_NODES)
+				if ocr_cnt <= 0 do return nil
+				return mirror_filter_soft_keyboard(raw_nodes_to_ui(ocr_buf[:ocr_cnt], context.temp_allocator), context.temp_allocator)
+			}
+
+			prev_hash := cua_hal_window_frame_hash(info.window_id, cx, cy, cw, ch)
+			for page := 0; page < max_pages; page += 1 {
+				if page > 0 {
+					x0, y0, x1, y1 := iphone_mirror_scroll_coords(&last_snap, info.app_or_url, nil, 0, 0, 0, scroll_dy)
+					_ = cua_hal_post_swipe_ex(info.pid, info.window_id, x0, y0, x1, y1, 240, false)
+					time.sleep(45 * time.Millisecond)
+					_ = mirror_wait_frame_settle(info.window_id, cx, cy, cw, ch, 15, 220)
+					new_hash := cua_hal_window_frame_hash(info.window_id, cx, cy, cw, ch)
+					if prev_hash != 0 && new_hash != 0 && new_hash == prev_hash {
+						break // Hit end of list
+					}
+					prev_hash = new_hash
+				}
+				filtered := capture_page(info, cx, cy, cw, ch)
+				if len(filtered) > 0 {
+					last_filtered = filtered
+					last_snap.nodes = filtered
+					rows := mirror_harvest_extract_rows(filtered, true, context.temp_allocator)
+					if harvested_out != nil {
+						mirror_harvest_dedup_append(harvested_out, &seen, rows)
+					}
+					if len(a.stop_text) > 0 {
+						if _, stop_hit := snapshot_find_semantic(&last_snap, "", a.stop_text, 0); stop_hit {
+							break
+						}
+					}
+				}
+			}
+			if len(last_filtered) > 0 {
+				mirror_commit_ocr_nodes(sess, info, last_filtered, chrome)
+			}
+			trace_delivery("mirror_harvest_list")
+			return true, ""
+		}
+		if info.kind == .Mock_Surface {
+			if m := registry_find_mock(reg, sess.surface_id); m != nil {
+				seen := make(map[string]bool, 32, context.temp_allocator)
+				rows := mirror_harvest_extract_rows(m.nodes[:], false, context.temp_allocator)
+				if harvested_out != nil {
+					mirror_harvest_dedup_append(harvested_out, &seen, rows)
+				}
+			}
+			return true, ""
+		}
+		return false, "harvest_list is supported on mirrored mobile surfaces"
 	case Act_Swipe:
 		mkind = .Swipe
 		sa := a
@@ -1142,16 +1255,37 @@ registry_exec_action :: proc(
 			}
 			return false, "visual watch requires Reflex (install in Settings > Computer use on Apple Silicon)"
 		}
-		if len(a.text) > 0 {
-			alts := strings.split(a.text, "|", context.temp_allocator)
+		if len(a.text) > 0 || len(a.not_text) > 0 {
+			alts := len(a.text) > 0 ? strings.split(a.text, "|", context.temp_allocator) : nil
+			not_alts := len(a.not_text) > 0 ? strings.split(a.not_text, "|", context.temp_allocator) : nil
 			limit := a.timeout_ms > 80 ? int(a.timeout_ms) : 5000
 			start := time.tick_now()
+			wait_timeout_err :: proc(a: Act_Wait_Idle, limit: int) -> string {
+				if len(a.text) > 0 && len(a.not_text) > 0 {
+					return fmt.tprintf("%q did not appear while %q cleared within %d ms", a.text, a.not_text, limit)
+				}
+				if len(a.not_text) > 0 {
+					return fmt.tprintf("%q remained visible after %d ms", a.not_text, limit)
+				}
+				return fmt.tprintf("%q did not appear within %d ms", a.text, limit)
+			}
 			if info.kind == .Iphone_Mirror {
 				// Fast Vision OCR polling (~25-35ms) with <0.3ms pixel-delta fast-skip on unchanged
-				// frames. Once matched, commit the matched OCR nodes + chrome directly (skipping a
-				// redundant 140ms Accurate re-OCR!).
+				// frames. Once matched, settle adaptively via frame_hash and commit directly.
 				cx, cy, cw, ch, chrome := iphone_mirror_resolve_layout(info, .Tree, context.temp_allocator)
 				last_hash: u64 = 0
+				saw_change := false
+				if a.after_change {
+					init_hash := cua_hal_window_frame_hash(info.window_id, cx, cy, cw, ch)
+					if init_hash != 0 {
+						changed, new_h := mirror_wait_frame_change(info.window_id, cx, cy, cw, ch, init_hash, 15, limit)
+						if !changed {
+							return false, fmt.tprintf("screen did not change within %d ms before waiting for %q", limit, len(a.text) > 0 ? a.text : a.not_text)
+						}
+						saw_change = true
+						last_hash = new_h
+					}
+				}
 				polls := 0
 				use_reflex_wait := reflex_sidecar_ready_for_wait() && reflex_sidecar_session_open(info.window_id, info.pid)
 				use_reflex_ocr := use_reflex_wait
@@ -1181,37 +1315,28 @@ registry_exec_action :: proc(
 					if !got_reflex_nodes {
 						ocr_cnt = cua_hal_capture_window_ocr_region_fast(info.window_id, 2200, 2000, cx, cy, cw, ch, &ocr_buf[0], MAX_NODES)
 					}
-					matched := false
+					text_ok := len(alts) == 0
+					not_text_ok := true
 					if got_reflex_nodes {
-						for nd in raw_ui {
-							low_lbl := strings.to_lower(nd.label, context.temp_allocator)
-							for alt in alts {
-								w := strings.to_lower(strings.trim_space(alt), context.temp_allocator)
-								if len(w) > 0 && strings.contains(low_lbl, w) {
-									matched = true
-									break
-								}
-							}
-							if matched do break
+						if !text_ok {
+							text_ok = mirror_ui_nodes_match_any(raw_ui, alts, true)
+						}
+						if len(not_alts) > 0 {
+							not_text_ok = !mirror_ui_nodes_match_any(raw_ui, not_alts, false)
 						}
 					} else {
-						for i in 0 ..< int(ocr_cnt) {
-							low_lbl := strings.to_lower(cstr_buf_to_string(ocr_buf[i].label[:]), context.temp_allocator)
-							for alt in alts {
-								w := strings.to_lower(strings.trim_space(alt), context.temp_allocator)
-								if len(w) > 0 && strings.contains(low_lbl, w) {
-									matched = true
-									break
-								}
-							}
-							if matched do break
+						if !text_ok {
+							text_ok = mirror_raw_nodes_match_any(ocr_buf[:ocr_cnt], alts, true)
+						}
+						if len(not_alts) > 0 {
+							not_text_ok = !mirror_raw_nodes_match_any(ocr_buf[:ocr_cnt], not_alts, false)
 						}
 					}
-					if matched {
-						// When the text just appeared during an iOS UINavigationController push/pop
-						// transition (polls > 1), wait for exact visual settle via Reflex's <0.2 ms
-						// Metal tile-diff detector instead of a blind 120ms sleep, then re-capture Fast OCR.
-						if polls > 1 {
+					if text_ok && not_text_ok {
+						// When the text appeared during an iOS UINavigationController push/pop
+						// transition (polls > 1 or after_change), settle adaptively until 2 consecutive
+						// <0.3ms frame hashes match (poll 15ms, cap 220ms), then re-capture 1 Fast OCR.
+						if polls > 1 || saw_change {
 							settled_via_reflex := false
 							if use_reflex_wait {
 								if _, _, sup := reflex_sidecar_wait_stable(info.window_id, info.pid, cx, cy, cw, ch, 65, 0.004, false, 450); sup {
@@ -1219,7 +1344,7 @@ registry_exec_action :: proc(
 								}
 							}
 							if !settled_via_reflex {
-								time.sleep(120 * time.Millisecond)
+								_ = mirror_wait_frame_settle(info.window_id, cx, cy, cw, ch, 15, 220)
 							}
 							if got_reflex_nodes {
 								if snodes, sok := reflex_sidecar_ocr_nodes(info.window_id, info.pid, cx, cy, cw, ch, false, MAX_NODES, context.temp_allocator); sok && len(snodes) > 0 {
@@ -1245,9 +1370,9 @@ registry_exec_action :: proc(
 						time.sleep(25 * time.Millisecond)
 					}
 				}
-				return false, fmt.tprintf("%q did not appear within %d ms", a.text, limit)
+				return false, wait_timeout_err(a, limit)
 			}
-			use_desk_reflex := info.kind == .Desktop_Window && reflex_sidecar_ready_for_wait() && reflex_sidecar_session_open(info.window_id, info.pid)
+			use_desk_reflex := info.kind == .Desktop_Window && len(a.not_text) == 0 && reflex_sidecar_ready_for_wait() && reflex_sidecar_session_open(info.window_id, info.pid)
 			if use_desk_reflex {
 				trig, ab, sup, _, _ := reflex_sidecar_watch(info.window_id, info.pid, "text_appear", a.text, "", 0, 0, 1, 1, 0.012, limit)
 				if sup {
@@ -1256,18 +1381,35 @@ registry_exec_action :: proc(
 						_, _ = registry_observe(reg, sm, sess.surface_id, sess.agent_id, .Tree, MAX_NODES, context.temp_allocator)
 						return true, ""
 					}
-					return false, fmt.tprintf("%q did not appear within %d ms", a.text, limit)
+					return false, wait_timeout_err(a, limit)
 				}
 			}
 			for int(time.duration_milliseconds(time.tick_since(start))) < limit {
 				txt, oerr := registry_observe(reg, sm, sess.surface_id, sess.agent_id, .Tree, MAX_NODES, context.temp_allocator)
 				if len(oerr) == 0 {
 					low_txt := strings.to_lower(txt, context.temp_allocator)
-					for alt in alts {
-						w := strings.to_lower(strings.trim_space(alt), context.temp_allocator)
-						if len(w) > 0 && strings.contains(low_txt, w) {
-							return true, ""
+					text_ok := len(alts) == 0
+					if !text_ok {
+						for alt in alts {
+							w := strings.to_lower(strings.trim_space(alt), context.temp_allocator)
+							if len(w) > 0 && strings.contains(low_txt, w) {
+								text_ok = true
+								break
+							}
 						}
+					}
+					not_text_ok := true
+					if len(not_alts) > 0 {
+						for alt in not_alts {
+							w := strings.to_lower(strings.trim_space(alt), context.temp_allocator)
+							if len(w) > 0 && strings.contains(low_txt, w) {
+								not_text_ok = false
+								break
+							}
+						}
+					}
+					if text_ok && not_text_ok {
+						return true, ""
 					}
 				}
 				if use_desk_reflex {
@@ -1278,7 +1420,7 @@ registry_exec_action :: proc(
 					time.sleep(60 * time.Millisecond)
 				}
 			}
-			return false, fmt.tprintf("%q did not appear within %d ms", a.text, limit)
+			return false, wait_timeout_err(a, limit)
 		}
 		if a.stable && (info.kind == .Desktop_Window || info.kind == .Iphone_Mirror) && reflex_sidecar_ready_for_wait() {
 			qms := a.quiet_ms > 0 ? int(a.quiet_ms) : 70
@@ -1404,7 +1546,7 @@ registry_exec_action :: proc(
 			return sim_err(cua_sim_swipe(cudid, 0.5, y0, 0.5, y1, 180))
 		case Act_Key:
 			return sim_err(cua_sim_type_text(cudid, strings.clone_to_cstring(a.key == "Enter" ? "\n" : a.key, context.temp_allocator)))
-		case Act_Hover, Act_Select, Act_Scroll_To, Act_Menu, Act_Wait_Idle, Act_Goto, Act_Upload, Act_Dialog, Act_Rewind:
+		case Act_Hover, Act_Select, Act_Scroll_To, Act_Scroll_To_Top, Act_Harvest_List, Act_Menu, Act_Wait_Idle, Act_Goto, Act_Upload, Act_Dialog, Act_Rewind:
 			return true, ""
 		}
 
@@ -1568,6 +1710,224 @@ mirror_filter_soft_keyboard :: proc(nodes: []Ui_Node, allocator := context.temp_
 		append(&out, n)
 	}
 	return out[:]
+}
+
+mirror_scroll_to_dy :: proc(direction: string) -> f32 {
+	if strings.equal_fold(strings.trim_space(direction), "up") do return -420
+	return 420
+}
+
+mirror_wait_frame_settle :: proc(window_id: u32, cx, cy, cw, ch: f32, poll_ms := 15, cap_ms := 220) -> bool {
+	if window_id == 0 do return false
+	prev := cua_hal_window_frame_hash(window_id, cx, cy, cw, ch)
+	if prev == 0 {
+		time.sleep(time.Duration(min(cap_ms, 120)) * time.Millisecond)
+		return false
+	}
+	t0 := time.tick_now()
+	for int(time.duration_milliseconds(time.tick_since(t0))) < cap_ms {
+		time.sleep(time.Duration(max(5, poll_ms)) * time.Millisecond)
+		h := cua_hal_window_frame_hash(window_id, cx, cy, cw, ch)
+		if h != 0 && h == prev do return true
+		if h != 0 do prev = h
+	}
+	return false
+}
+
+mirror_wait_frame_change :: proc(window_id: u32, cx, cy, cw, ch: f32, prev_hash: u64, poll_ms := 15, cap_ms := 120) -> (changed: bool, new_hash: u64) {
+	if window_id == 0 || prev_hash == 0 do return false, prev_hash
+	t0 := time.tick_now()
+	for int(time.duration_milliseconds(time.tick_since(t0))) < cap_ms {
+		time.sleep(time.Duration(max(5, poll_ms)) * time.Millisecond)
+		h := cua_hal_window_frame_hash(window_id, cx, cy, cw, ch)
+		if h != 0 && h != prev_hash do return true, h
+	}
+	return false, prev_hash
+}
+
+mirror_is_synthetic_control_label :: proc(label: string) -> bool {
+	s := strings.to_lower(strings.trim_space(label), context.temp_allocator)
+	if len(s) == 0 do return false
+	switch s {
+	case "composer", "send", "top-left icon", "top-right icon", "sheet grabber", "close modal",
+	     "home", "rotate left", "app switcher", "spotlight":
+		return true
+	}
+	return strings.has_prefix(s, "tab-bar icon ") || strings.has_prefix(s, "rail icon ")
+}
+
+mirror_is_composer_placeholder :: proc(label: string) -> bool {
+	s := strings.trim_space(label)
+	for len(s) > 0 {
+		if s[len(s) - 1] == '.' || s[len(s) - 1] == ' ' {
+			s = s[:len(s) - 1]
+			continue
+		}
+		// Strip trailing UTF-8 ellipsis "…" (E2 80 A6)
+		if len(s) >= 3 && s[len(s) - 3] == 0xE2 && s[len(s) - 2] == 0x80 && s[len(s) - 1] == 0xA6 {
+			s = s[:len(s) - 3]
+			continue
+		}
+		break
+	}
+	low := strings.to_lower(strings.trim_space(s), context.temp_allocator)
+	if len(low) == 0 do return true
+	switch low {
+	case "mensaje", "message", "send a message", "enviar un mensaje", "envía un mensaje", "envia un mensaje",
+	     "escribe un mensaje", "escribir un mensaje", "write a message", "type a message",
+	     "add comment", "add a comment", "añadir comentario", "añadir un comentario",
+	     "agrega un comentario", "agregar un comentario", "comentar", "comment",
+	     "reply", "responder", "say hi", "say something", "di algo", "di hola",
+	     "text message", "imessage", "search", "buscar":
+		return true
+	}
+	return false
+}
+
+// Returns true ONLY when the targeted mirror composer is empty or overlaps exclusively
+// known placeholder text (zero non-placeholder draft text inside its bounds).
+mirror_composer_is_empty :: proc(snap: ^Ui_Snapshot, target_node: ^Ui_Node) -> bool {
+	if target_node == nil do return false
+	if len(strings.trim_space(target_node.value)) > 0 && !mirror_is_composer_placeholder(target_node.value) {
+		return false
+	}
+	is_visual_composer := target_node.role == .Text_Field || strings.equal_fold(strings.trim_space(target_node.label), "Composer")
+	is_placeholder_target := mirror_is_composer_placeholder(target_node.label)
+	if !is_visual_composer && !is_placeholder_target do return false
+
+	box := target_node.bounds
+	if !is_visual_composer && snap != nil && box.w > 0 && box.h > 0 {
+		for n in snap.nodes {
+			if n.role != .Text_Field && !strings.equal_fold(strings.trim_space(n.label), "Composer") do continue
+			if n.bounds.w <= 0 || n.bounds.h <= 0 do continue
+			if box.x + box.w > n.bounds.x && box.x < n.bounds.x + n.bounds.w &&
+			   box.y + box.h > n.bounds.y && box.y < n.bounds.y + n.bounds.h {
+				box = n.bounds
+				break
+			}
+		}
+	}
+	if snap != nil && box.w > 0 && box.h > 0 {
+		for n in snap.nodes {
+			if n.bounds == target_node.bounds && n.label == target_node.label do continue
+			if !(.Ocr_Derived in n.flags) do continue
+			if n.role == .Text_Field || mirror_is_synthetic_control_label(n.label) do continue
+			nx := n.bounds.x + n.bounds.w * 0.5
+			ny := n.bounds.y + n.bounds.h * 0.5
+			if nx >= box.x - 0.01 && nx <= box.x + box.w + 0.01 &&
+			   ny >= box.y - 0.008 && ny <= box.y + box.h + 0.008 {
+				if !mirror_is_composer_placeholder(n.label) {
+					return false
+				}
+			}
+		}
+	}
+	return true
+}
+
+@(private = "file")
+mirror_label_matches_alts :: proc(label: string, alts: []string, use_confusable: bool) -> bool {
+	if len(label) == 0 || len(alts) == 0 do return false
+	low_lbl := strings.to_lower(label, context.temp_allocator)
+	for alt in alts {
+		w := strings.to_lower(strings.trim_space(alt), context.temp_allocator)
+		if len(w) > 0 && strings.contains(low_lbl, w) do return true
+	}
+	if use_confusable {
+		fl := ocr_fold_confusables(label, context.temp_allocator)
+		if len(fl) >= 3 {
+			for alt in alts {
+				fw := ocr_fold_confusables(alt, context.temp_allocator)
+				if len(fw) >= 3 && strings.contains(fl, fw) do return true
+			}
+		}
+	}
+	return false
+}
+
+mirror_ui_nodes_match_any :: proc(nodes: []Ui_Node, alts: []string, use_confusable: bool) -> bool {
+	for nd in nodes {
+		if mirror_label_matches_alts(nd.label, alts, use_confusable && (.Ocr_Derived in nd.flags)) do return true
+	}
+	return false
+}
+
+@(private = "file")
+mirror_raw_nodes_match_any :: proc(nodes: []Cua_Raw_Node, alts: []string, use_confusable: bool) -> bool {
+	for &nd in nodes {
+		lbl := cstr_buf_to_string(nd.label[:])
+		is_ocr := (nd.flags & u16(1 << 6)) != 0
+		if mirror_label_matches_alts(lbl, alts, use_confusable && is_ocr) do return true
+	}
+	return false
+}
+
+// Groups visible OCR nodes into reading-order horizontal rows (e.g. "@handle | Seguir")
+// while stripping status-bar chrome and synthetic CV control labels.
+mirror_harvest_extract_rows :: proc(nodes: []Ui_Node, is_mirror := true, allocator := context.temp_allocator) -> []string {
+	cands := make([dynamic]Ui_Node, 0, len(nodes), context.temp_allocator)
+	for n in nodes {
+		lbl := strings.trim_space(n.label)
+		if len(lbl) == 0 do continue
+		if is_mirror {
+			if !(.Ocr_Derived in n.flags) do continue
+			if mirror_is_synthetic_control_label(lbl) do continue
+			if n.bounds.y < 0.08 && len(lbl) <= 10 do continue
+		}
+		c := n
+		c.label = lbl
+		append(&cands, c)
+	}
+	if len(cands) == 0 do return nil
+
+	slice.sort_by(cands[:], proc(a, b: Ui_Node) -> bool {
+		ya := a.bounds.y + a.bounds.h * 0.5
+		yb := b.bounds.y + b.bounds.h * 0.5
+		band := max(f32(0.012), min(a.bounds.h, b.bounds.h) * 0.65)
+		if abs(ya - yb) > band do return ya < yb
+		return a.bounds.x < b.bounds.x
+	})
+
+	rows := make([dynamic]string, 0, len(cands), allocator)
+	i := 0
+	for i < len(cands) {
+		row_y := cands[i].bounds.y + cands[i].bounds.h * 0.5
+		row_h := cands[i].bounds.h
+		j := i + 1
+		for j < len(cands) {
+			ny := cands[j].bounds.y + cands[j].bounds.h * 0.5
+			band := max(f32(0.012), min(row_h, cands[j].bounds.h) * 0.65)
+			if abs(ny - row_y) > band do break
+			j += 1
+		}
+		if j == i + 1 {
+			append(&rows, strings.clone(cands[i].label, allocator))
+		} else {
+			// Sort tokens on the same horizontal row left-to-right.
+			slice.sort_by(cands[i:j], proc(a, b: Ui_Node) -> bool {
+				return a.bounds.x < b.bounds.x
+			})
+			sb := strings.builder_make(allocator)
+			for k := i; k < j; k += 1 {
+				if k > i do strings.write_string(&sb, " | ")
+				strings.write_string(&sb, cands[k].label)
+			}
+			append(&rows, strings.to_string(sb))
+		}
+		i = j
+	}
+	return rows[:]
+}
+
+mirror_harvest_dedup_append :: proc(out: ^[dynamic]string, seen: ^map[string]bool, rows: []string) {
+	for r in rows {
+		trimmed := strings.trim_space(r)
+		if len(trimmed) == 0 do continue
+		key := strings.to_lower(trimmed, context.temp_allocator)
+		if key in seen^ do continue
+		seen^[strings.clone(key, seen.allocator)] = true
+		append(out, strings.clone(trimmed, out.allocator))
+	}
 }
 
 @(private = "file")
@@ -1791,6 +2151,22 @@ desktop_exec_action :: proc(info: Surface_Info, snap: ^Ui_Snapshot, act: Action,
 			}
 		}
 		tap_y := info.kind == .Iphone_Mirror ? iphone_mirror_adjust_tap_y(snap, info.app_or_url, target_node, tx, ty) : ty
+		if info.kind == .Iphone_Mirror && a.expect_change {
+			cx, cy, cw, ch, _ := iphone_mirror_resolve_layout(info, .Tree, context.temp_allocator)
+			pre_hash := cua_hal_window_frame_hash(info.window_id, cx, cy, cw, ch)
+			if !cua_hal_post_mouse_ex(info.pid, info.window_id, tx, tap_y, a.right, a.double, info.is_chromium, &mbuf[0], i32(len(mbuf))) {
+				return false, "background click failed", "", false
+			}
+			if pre_hash != 0 {
+				changed, _ := mirror_wait_frame_change(info.window_id, cx, cy, cw, ch, pre_hash, 15, 180)
+				if !changed {
+					// Tap may have been swallowed by a decelerating scroll view; retry once automatically.
+					_ = cua_hal_post_mouse_ex(info.pid, info.window_id, tx, tap_y, a.right, a.double, info.is_chromium, &mbuf[0], i32(len(mbuf)))
+					return true, "", "skylight_touch_retry", false
+				}
+			}
+			return true, "", strings.clone(cstr_buf_to_string(mbuf[:]), context.temp_allocator), false
+		}
 		if cua_hal_post_mouse_ex(info.pid, info.window_id, tx, tap_y, a.right, a.double, info.is_chromium, &mbuf[0], i32(len(mbuf))) {
 			return true, "", strings.clone(cstr_buf_to_string(mbuf[:]), context.temp_allocator), false
 		}
@@ -1913,15 +2289,27 @@ desktop_exec_action :: proc(info: Surface_Info, snap: ^Ui_Snapshot, act: Action,
 				return ok_w, ok_w ? "" : "background typing failed", "ax_web_preserve", false
 			}
 		}
-		// Fallback: click target -> Cmd+A + Backspace (replace, never blindly append!) -> typed text.
-		if !phys_keys || target_node != nil || len(a.name) > 0 {
+		// Fallback: click target -> clear existing draft (or fast-path when empty composer) -> typed text.
+		empty_composer_fast := phys_keys && mirror_composer_is_empty(snap, target_node)
+		if empty_composer_fast {
+			cx, cy, cw, ch, _ := iphone_mirror_resolve_layout(info, .Tree, context.temp_allocator)
+			pre_hash := cua_hal_window_frame_hash(info.window_id, cx, cy, cw, ch)
 			_ = cua_hal_post_mouse_ex(info.pid, info.window_id, tx, ty, false, false, info.is_chromium, nil, 0)
-			if phys_keys do time.sleep(120 * time.Millisecond)
+			if pre_hash != 0 {
+				_, _ = mirror_wait_frame_change(info.window_id, cx, cy, cw, ch, pre_hash, 15, 120)
+			} else {
+				time.sleep(90 * time.Millisecond)
+			}
+		} else {
+			if !phys_keys || target_node != nil || len(a.name) > 0 {
+				_ = cua_hal_post_mouse_ex(info.pid, info.window_id, tx, ty, false, false, info.is_chromium, nil, 0)
+				if phys_keys do time.sleep(120 * time.Millisecond)
+			}
+			_ = cua_hal_post_key_named(info.pid, info.window_id, "a", 8, phys_keys, nil, 0)
+			if phys_keys do time.sleep(18 * time.Millisecond)
+			_ = cua_hal_post_key_named(info.pid, info.window_id, "Backspace", 0, phys_keys, nil, 0)
+			if phys_keys do time.sleep(18 * time.Millisecond)
 		}
-		_ = cua_hal_post_key_named(info.pid, info.window_id, "a", 8, phys_keys, nil, 0)
-		if phys_keys do time.sleep(18 * time.Millisecond)
-		_ = cua_hal_post_key_named(info.pid, info.window_id, "Backspace", 0, phys_keys, nil, 0)
-		if phys_keys do time.sleep(18 * time.Millisecond)
 		ok_t := true
 		used_paste := false
 		if len(a.text) > 0 {
@@ -1982,6 +2370,13 @@ desktop_exec_action :: proc(info: Surface_Info, snap: ^Ui_Snapshot, act: Action,
 		if target_node == nil || target_node.native_id == 0 do return false, "scroll_to requires a ref", "", false
 		rc := cua_hal_ax_scroll_to(info.pid, target_node.native_id)
 		return rc == CUA_ACT_OK_VERIFIED || rc == CUA_ACT_OK_UNVERIFIED, rc == CUA_ACT_STALE_REF ? "stale_ref: observe again" : "", "ax_scroll_to", false
+
+	case Act_Scroll_To_Top:
+		ok_top := cua_hal_post_key_named(info.pid, info.window_id, "ArrowUp", 8, phys_keys, &mbuf[0], i32(len(mbuf)))
+		return ok_top, ok_top ? "" : "scroll_to_top failed", strings.clone(cstr_buf_to_string(mbuf[:]), context.temp_allocator), false
+
+	case Act_Harvest_List:
+		return true, "", "", false
 
 	case Act_Hover:
 		nid := target_node != nil ? target_node.native_id : 0
@@ -2129,8 +2524,10 @@ action_name :: proc(act: Action) -> string {
 	case Act_Hover:     return "hover"
 	case Act_Clear:     return "clear"
 	case Act_Select:    return "select"
-	case Act_Scroll_To: return "scroll_to"
-	case Act_Menu:      return "menu"
+	case Act_Scroll_To:     return "scroll_to"
+	case Act_Scroll_To_Top: return "scroll_to_top"
+	case Act_Harvest_List:  return "harvest_list"
+	case Act_Menu:          return "menu"
 	case Act_Wait_Idle: return "wait"
 	case Act_Goto:      return "goto"
 	case Act_Upload:    return "upload"
@@ -2195,10 +2592,13 @@ mock_exec_action :: proc(reg: ^Surface_Registry, surface_id: string, act: Action
 	case Act_Scroll:
 		m.scroll_y += a.dy
 		return true, ""
+	case Act_Scroll_To_Top:
+		m.scroll_y = 0
+		return true, ""
 	case Act_Swipe, Act_Drag:
 		m.scroll_y += 120.0
 		return true, ""
-	case Act_Key, Act_Hover, Act_Select, Act_Scroll_To, Act_Menu, Act_Wait_Idle, Act_Goto, Act_Upload, Act_Dialog, Act_Rewind:
+	case Act_Key, Act_Hover, Act_Select, Act_Scroll_To, Act_Harvest_List, Act_Menu, Act_Wait_Idle, Act_Goto, Act_Upload, Act_Dialog, Act_Rewind:
 		return true, ""
 	}
 	return true, ""

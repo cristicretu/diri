@@ -1919,6 +1919,13 @@ ab_exec :: proc(t: ^Ab_Tab, act: Action) -> string {
 		_, _ = ab_eval(t, fmt.tprintf(`(() => {{ const e = %s; if (e) e.scrollIntoView({{block:'center',inline:'center'}}); return ''; }})()`, ab_ref_js(ref)))
 		return ""
 
+	case Act_Scroll_To_Top:
+		_, _ = ab_eval(t, `(() => { window.scrollTo({top:0, behavior:'instant'}); return ''; })()`)
+		return ""
+
+	case Act_Harvest_List:
+		return ""
+
 	case Act_Menu:
 		return "menu action applies to desktop apps, not browser tabs"
 

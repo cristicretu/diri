@@ -191,10 +191,11 @@ Act_Click :: struct {
 	name:         string, // optional semantic fallback: label substring ("Save")
 	prompt:       string, // optional visual target prompt for Apple Silicon Reflex sidecar
 	callout:      string, // optional brief action callout shown beside the target highlight
-	anchor:       string, // optional spatial graph anchor label (e.g. "Invoice #402")
-	relation:     string, // optional spatial relation (right_of, left_of, below, above, inside, same_row, nearest_to)
-	target_kind:  string, // optional spatial target kind (any, text, control, icon, input, button, row)
-	nth:          int,    // 0-based match index for semantic fallback
+	anchor:        string, // optional spatial graph anchor label (e.g. "Invoice #402")
+	relation:      string, // optional spatial relation (right_of, left_of, below, above, inside, same_row, nearest_to)
+	target_kind:   string, // optional spatial target kind (any, text, control, icon, input, button, row)
+	nth:           int,    // 0-based match index for semantic fallback
+	expect_change: bool,   // on mirror: if frame_hash doesn't change within 180ms, retry tap once automatically
 }
 
 Fill_Mode :: enum u8 {
@@ -300,7 +301,16 @@ Act_Scroll_To :: struct {
 	ref:         u16,
 	sref:        string,
 	name:        string, // on mirror: auto-scroll list until this label (or | alternatives) appears
+	direction:   string, // "down" (default) or "up"
 	max_scrolls: int,
+}
+
+Act_Scroll_To_Top :: struct {}
+
+Act_Harvest_List :: struct {
+	max_pages: int,    // default 5, clamped 1..15
+	direction: string, // "down" (default) or "up"
+	stop_text: string, // optional | OR-separated stop condition
 }
 
 Act_Menu :: struct {
@@ -310,6 +320,8 @@ Act_Menu :: struct {
 Act_Wait_Idle :: struct {
 	timeout_ms:        u16,
 	text:              string, // wait until this text appears on the surface
+	not_text:          string, // | OR-separated: wait until NONE of these tokens remain visible
+	after_change:      bool,   // record pre-wait frame_hash and wait for change before testing text/not_text
 	prompt:            string, // optional visual prompt for zero-token Reflex visual watch
 	on_change:         bool,   // wait for any real pixel change via Metal tile-diff
 	stable:            bool,   // wait for exact visual settle via Metal tile-diff when Reflex is installed
@@ -352,6 +364,8 @@ Action :: union {
 	Act_Clear,
 	Act_Select,
 	Act_Scroll_To,
+	Act_Scroll_To_Top,
+	Act_Harvest_List,
 	Act_Menu,
 	Act_Wait_Idle,
 	Act_Goto,

@@ -168,6 +168,48 @@ snapshot_find_semantic :: proc(snap: ^Ui_Snapshot, role_str, name_str: string, n
 	return snapshot_find_semantic_single(snap, role_str, name_str, nth)
 }
 
+// Folds common Vision OCR confusables (1/l/I/| -> 1, 0/O/o -> 0, rn -> m) and strips
+// stray spaces/punctuation so Fast OCR handles like "lee_uhhhl3" match "lee_uhhh13" at 0ms cost.
+ocr_fold_confusables :: proc(raw: string, allocator := context.temp_allocator) -> string {
+	s := strings.trim_space(raw)
+	if len(s) == 0 do return ""
+	sb := strings.builder_make(0, len(s), allocator)
+	i := 0
+	for i < len(s) {
+		b := s[i]
+		// Strip multi-byte UTF-8 punctuation: ellipsis "…" (E2 80 A6), bullet "•" (E2 80 A2), middle dot "·" (C2 B7)
+		if b == 0xE2 && i + 2 < len(s) && s[i + 1] == 0x80 && (s[i + 2] == 0xA6 || s[i + 2] == 0xA2) {
+			i += 3
+			continue
+		}
+		if b == 0xC2 && i + 1 < len(s) && s[i + 1] == 0xB7 {
+			i += 2
+			continue
+		}
+		if (b == 'r' || b == 'R') && i + 1 < len(s) && (s[i + 1] == 'n' || s[i + 1] == 'N') {
+			strings.write_byte(&sb, 'm')
+			i += 2
+			continue
+		}
+		switch b {
+		case '1', 'l', 'I', '|':
+			strings.write_byte(&sb, '1')
+		case '0', 'O', 'o':
+			strings.write_byte(&sb, '0')
+		case ' ', '\t', '\r', '\n', '.', ',', ';', ':', '!', '?', '\'', '"', '(', ')', '[', ']', '{', '}', '`', '~':
+			// Strip stray whitespace and punctuation around tokens.
+		case:
+			if b >= 'A' && b <= 'Z' {
+				strings.write_byte(&sb, b + 32)
+			} else {
+				strings.write_byte(&sb, b)
+			}
+		}
+		i += 1
+	}
+	return strings.to_string(sb)
+}
+
 @(private = "file")
 snapshot_find_semantic_single :: proc(snap: ^Ui_Snapshot, role_str, name_str: string, nth := 0) -> (^Ui_Node, bool) {
 	if snap == nil do return nil, false
@@ -188,6 +230,26 @@ snapshot_find_semantic_single :: proc(snap: ^Ui_Snapshot, role_str, name_str: st
 			}
 			if seen == nth do return &n, true
 			seen += 1
+		}
+	}
+	// Pass 2.5: Vision OCR confusable-glyph match ONLY on `.Ocr_Derived` nodes
+	// (folds 1/l/I/|, 0/O, rn->m, and strips stray punctuation/spaces around tokens).
+	if len(want_name) >= 3 {
+		folded_want := ocr_fold_confusables(name_str, context.temp_allocator)
+		if len(folded_want) >= 3 {
+			for exact in ([2]bool{true, false}) {
+				seen := 0
+				for &n in snap.nodes {
+					if !(.Ocr_Derived in n.flags) do continue
+					if has_role && n.role != want_role do continue
+					fl := ocr_fold_confusables(n.label, context.temp_allocator)
+					fv := ocr_fold_confusables(n.value, context.temp_allocator)
+					matched := exact ? (fl == folded_want || fv == folded_want) : (strings.contains(fl, folded_want) || strings.contains(fv, folded_want))
+					if !matched do continue
+					if seen == nth do return &n, true
+					seen += 1
+				}
+			}
 		}
 	}
 	// Pass 3: self-healing token-overlap / prefix similarity fallback (survives minor UI label drift!).

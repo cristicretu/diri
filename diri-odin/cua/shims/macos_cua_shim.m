@@ -2454,6 +2454,211 @@ int32_t cua_hal_capture_window_jpeg_region(
     }
 }
 
+static int32_t cua_stitch_filmstrip_jpeg(
+    CGImageRef *frames,
+    int32_t got,
+    int32_t cap_w,
+    int32_t quality,
+    uint8_t **out_bytes,
+    int32_t *out_w,
+    int32_t *out_h
+) {
+    if (!frames || got <= 0 || !out_bytes) return 0;
+    if (got == 1) {
+        return cua_encode_cgimage_jpeg(frames[0], cap_w, quality, NULL, 0, out_bytes, out_w, out_h);
+    }
+
+    size_t fw0 = CGImageGetWidth(frames[0]);
+    size_t fh0 = CGImageGetHeight(frames[0]);
+    if (fw0 == 0 || fh0 == 0) return 0;
+
+    const int32_t gap = 8;
+    int32_t max_tile_w = (cap_w - gap * (got - 1)) / got;
+    if (max_tile_w < 64) max_tile_w = 64;
+    double scale = fmin(1.0, (double)max_tile_w / (double)fw0);
+    size_t tile_w = (size_t)fmax(32.0, round((double)fw0 * scale));
+    size_t tile_h = (size_t)fmax(32.0, round((double)fh0 * scale));
+    if (tile_h > 960) {
+        double hs = 960.0 / (double)tile_h;
+        tile_h = 960;
+        tile_w = (size_t)fmax(32.0, round((double)tile_w * hs));
+    }
+
+    size_t strip_w = tile_w * (size_t)got + (size_t)(gap * (got - 1));
+    size_t strip_h = tile_h;
+
+    CGColorSpaceRef cs = CGColorSpaceCreateWithName(kCGColorSpaceSRGB);
+    CGContextRef ctx = CGBitmapContextCreate(
+        NULL, strip_w, strip_h, 8, strip_w * 4, cs,
+        (CGBitmapInfo)(kCGBitmapByteOrder32Big | kCGImageAlphaPremultipliedLast)
+    );
+    CGColorSpaceRelease(cs);
+    if (!ctx) return 0;
+
+    CGContextSetRGBFillColor(ctx, 0.08, 0.08, 0.09, 1.0);
+    CGContextFillRect(ctx, CGRectMake(0, 0, (CGFloat)strip_w, (CGFloat)strip_h));
+    CGContextSetInterpolationQuality(ctx, kCGInterpolationHigh);
+
+    NSFont *font = [NSFont monospacedSystemFontOfSize:13.0 weight:NSFontWeightSemibold];
+    NSDictionary *attrs = @{
+        NSFontAttributeName: font,
+        NSForegroundColorAttributeName: [NSColor whiteColor],
+    };
+    CGColorRef badge_bg = CGColorCreateSRGB(0.07, 0.09, 0.11, 0.86);
+    CGColorRef badge_border = CGColorCreateSRGB(1.0, 1.0, 1.0, 0.24);
+    NSGraphicsContext *nsctx = [NSGraphicsContext graphicsContextWithCGContext:ctx flipped:NO];
+    [NSGraphicsContext saveGraphicsState];
+    [NSGraphicsContext setCurrentContext:nsctx];
+
+    for (int32_t f = 0; f < got; f++) {
+        CGFloat ox = (CGFloat)f * (CGFloat)(tile_w + (size_t)gap);
+        CGContextDrawImage(ctx, CGRectMake(ox, 0, (CGFloat)tile_w, (CGFloat)tile_h), frames[f]);
+
+        NSString *lbl = [NSString stringWithFormat:@"%d", f + 1];
+        CGSize ts = [lbl sizeWithAttributes:attrs];
+        CGFloat bw = fmax(22.0, ts.width + 12.0);
+        CGFloat bh = fmax(22.0, ts.height + 6.0);
+        CGFloat bx = ox + 8.0;
+        CGFloat by = (CGFloat)tile_h - bh - 8.0;
+        CGRect pill = CGRectMake(bx, by, bw, bh);
+        CGPathRef pp = CGPathCreateWithRoundedRect(pill, 6.0, 6.0, NULL);
+        CGContextSetFillColorWithColor(ctx, badge_bg);
+        CGContextAddPath(ctx, pp);
+        CGContextFillPath(ctx);
+        CGContextSetStrokeColorWithColor(ctx, badge_border);
+        CGContextSetLineWidth(ctx, 1.0);
+        CGContextAddPath(ctx, pp);
+        CGContextStrokePath(ctx);
+        CGPathRelease(pp);
+        [lbl drawAtPoint:NSMakePoint(bx + (bw - ts.width) * 0.5, by + (bh - ts.height) * 0.5) withAttributes:attrs];
+    }
+
+    [NSGraphicsContext restoreGraphicsState];
+    CGColorRelease(badge_bg);
+    CGColorRelease(badge_border);
+
+    CGImageRef strip_img = CGBitmapContextCreateImage(ctx);
+    CGContextRelease(ctx);
+    if (!strip_img) return 0;
+
+    NSMutableData *buf = [NSMutableData dataWithCapacity:65536];
+    CGImageDestinationRef dst = CGImageDestinationCreateWithData(
+        (__bridge CFMutableDataRef)buf,
+        (__bridge CFStringRef)UTTypeJPEG.identifier,
+        1,
+        NULL
+    );
+    int32_t out_len = 0;
+    if (dst) {
+        double q = (quality > 10 && quality <= 100) ? ((double)quality / 100.0) : 0.70;
+        NSDictionary *opts = @{ (__bridge NSString *)kCGImageDestinationLossyCompressionQuality: @(q) };
+        CGImageDestinationAddImage(dst, strip_img, (__bridge CFDictionaryRef)opts);
+        if (CGImageDestinationFinalize(dst) && buf.length > 0) {
+            uint8_t *copy = (uint8_t *)malloc(buf.length);
+            if (copy) {
+                memcpy(copy, buf.bytes, buf.length);
+                *out_bytes = copy;
+                out_len = (int32_t)buf.length;
+                if (out_w) *out_w = (int32_t)strip_w;
+                if (out_h) *out_h = (int32_t)strip_h;
+            }
+        }
+        CFRelease(dst);
+    }
+    CGImageRelease(strip_img);
+    return out_len;
+}
+
+int32_t cua_hal_capture_window_filmstrip_jpeg(
+    uint32_t window_id,
+    int32_t max_width,
+    int32_t quality,
+    float crop_x,
+    float crop_y,
+    float crop_w,
+    float crop_h,
+    bool trim_canvas,
+    int32_t frame_count,
+    int32_t interval_ms,
+    uint8_t **out_bytes,
+    int32_t *out_w,
+    int32_t *out_h
+) {
+    if (!out_bytes || window_id == 0) return 0;
+    *out_bytes = NULL;
+    if (out_w) *out_w = 0;
+    if (out_h) *out_h = 0;
+
+    int32_t nframes = frame_count < 2 ? 2 : (frame_count > 4 ? 4 : frame_count);
+    int32_t iv_ms = interval_ms < 150 ? 150 : (interval_ms > 2000 ? 2000 : interval_ms);
+    int32_t cap_w = (max_width >= 240) ? max_width : 1440;
+
+    @autoreleasepool {
+        CGImageRef frames[4] = { NULL, NULL, NULL, NULL };
+        int32_t got = 0;
+        bool has_trim = false;
+        CGRect cached_trim = CGRectZero;
+        size_t cached_ww = 0, cached_wh = 0;
+
+        float cx = fmaxf(0.0f, fminf(0.95f, crop_x));
+        float cy = fmaxf(0.0f, fminf(0.95f, crop_y));
+        float cw = (crop_w > 0.05f) ? fminf(crop_w, 1.0f - cx) : (1.0f - cx);
+        float ch = (crop_h > 0.05f) ? fminf(crop_h, 1.0f - cy) : (1.0f - cy);
+        bool do_crop = (cx > 0.001f || cy > 0.001f || cw < 0.999f || ch < 0.999f);
+
+        for (int32_t f = 0; f < nframes; f++) {
+            if (f > 0) usleep((useconds_t)iv_ms * 1000);
+            CGImageRef raw = cua_capture_window_cgimage(window_id, 1440, 1440);
+            if (!raw) continue;
+
+            CGImageRef work_img = raw;
+            CGImageRef owned_crop = NULL;
+            CGImageRef owned_trim = NULL;
+            size_t full_w = CGImageGetWidth(raw);
+            size_t full_h = CGImageGetHeight(raw);
+            if (do_crop && full_w > 32 && full_h > 32) {
+                CGRect r = CGRectMake(
+                    floor((double)full_w * cx),
+                    floor((double)full_h * cy),
+                    fmax(16.0, floor((double)full_w * cw)),
+                    fmax(16.0, floor((double)full_h * ch))
+                );
+                owned_crop = CGImageCreateWithImageInRect(raw, r);
+                if (owned_crop) work_img = owned_crop;
+            }
+            if (trim_canvas) {
+                size_t ww = CGImageGetWidth(work_img);
+                size_t wh = CGImageGetHeight(work_img);
+                CGRect trim_r = CGRectZero;
+                bool ok_trim = false;
+                if (has_trim && ww == cached_ww && wh == cached_wh) {
+                    trim_r = cached_trim;
+                    ok_trim = true;
+                } else if (cua_find_uniform_canvas_content_rect(work_img, &trim_r)) {
+                    cached_trim = trim_r;
+                    cached_ww = ww;
+                    cached_wh = wh;
+                    has_trim = true;
+                    ok_trim = true;
+                }
+                if (ok_trim) {
+                    owned_trim = CGImageCreateWithImageInRect(work_img, trim_r);
+                    if (owned_trim) work_img = owned_trim;
+                }
+            }
+            CGImageRetain(work_img);
+            frames[got++] = work_img;
+            if (owned_trim) CGImageRelease(owned_trim);
+            if (owned_crop) CGImageRelease(owned_crop);
+            CGImageRelease(raw);
+        }
+
+        int32_t out_len = cua_stitch_filmstrip_jpeg(frames, got, cap_w, quality, out_bytes, out_w, out_h);
+        for (int32_t f = 0; f < got; f++) CGImageRelease(frames[f]);
+        return out_len;
+    }
+}
+
 void cua_hal_free_bytes(uint8_t *ptr) {
     if (ptr) free(ptr);
 }
@@ -2685,6 +2890,9 @@ static void cua_append_mirror_visual_controls(
     // 2. Bottom input composer pill (y in 0.80..0.955, x in 0.10..0.78):
     // Detects subtle rounded pill containers (e.g. #F1F1F2 on white or #2C2C2E on black)
     // whether empty ("Mensaje...") or pre-filled with multi-line draft text.
+    bool has_composer = false;
+    float comp_py_top = 0.0f, comp_py_h = 0.0f;
+    size_t comp_r0 = 0, comp_r1 = 0;
     if (*io_count < cap) {
         const uint8_t *pbg = buf + ((size_t)(0.72f * ph) * pw + (size_t)(0.50f * pw)) * 4;
         int pr = pbg[0], pg = pbg[1], pb = pbg[2];
@@ -2724,6 +2932,352 @@ static void cua_append_mirror_visual_controls(
                 n->w = 0.68f * cw;
                 n->h = py_h * ch;
                 copy_lit(n->label, sizeof(n->label), "Composer");
+                has_composer = true;
+                comp_py_top = py_top;
+                comp_py_h = py_h;
+                comp_r0 = first_row;
+                comp_r1 = last_row;
+            }
+        }
+    }
+
+    // Helper block: returns true if any Vision OCR node overlaps phone-relative box [px0,px1]x[py0,py1].
+    BOOL (^ocr_overlaps)(float, float, float, float) = ^BOOL(float rx0, float rx1, float ry0, float ry1) {
+        float wx0 = cx + rx0 * cw, wx1 = cx + rx1 * cw;
+        float wy0 = cy + ry0 * ch, wy1 = cy + ry1 * ch;
+        for (int32_t i = 0; i < ocr_n; i++) {
+            float nx0 = out[i].x, nx1 = out[i].x + out[i].w;
+            float ny0 = out[i].y, ny1 = out[i].y + out[i].h;
+            if (nx1 > wx0 && nx0 < wx1 && ny1 > wy0 && ny0 < wy1) return YES;
+        }
+        return NO;
+    };
+
+    // 3. Send button: saturated colored circle/pill immediately right of a detected Composer
+    //    (x in [0.80, 0.94] in the same y band as Composer, e.g. blue/pink/green send button).
+    if (has_composer && *io_count < cap && !ocr_overlaps(0.79f, 0.95f, comp_py_top, comp_py_top + comp_py_h)) {
+        size_t sx0 = (size_t)(0.80f * pw), sx1 = (size_t)(0.94f * pw);
+        size_t sy0 = comp_r0, sy1 = comp_r1 + 1;
+        if (sy1 > ph) sy1 = ph;
+        int total = 0, sat_px = 0;
+        double sum_x = 0.0, sum_y = 0.0;
+        for (size_t y = sy0; y < sy1; y++) {
+            const uint8_t *row = buf + y * pw * 4;
+            for (size_t x = sx0; x < sx1; x++) {
+                const uint8_t *p = row + x * 4;
+                total++;
+                int r = p[0], g = p[1], b = p[2];
+                int mx = r > g ? (r > b ? r : b) : (g > b ? g : b);
+                int mn = r < g ? (r < b ? r : b) : (g < b ? g : b);
+                int sat = mx - mn;
+                if (sat >= 55 && mx >= 90) {
+                    sat_px++;
+                    sum_x += (double)x;
+                    sum_y += (double)y;
+                }
+            }
+        }
+        if (total > 0 && sat_px >= 8 && sat_px * 100 >= total * 8 && sat_px * 100 <= total * 92) {
+            float scx = (float)((sum_x / (double)sat_px) / (double)pw);
+            float scy = (float)((sum_y / (double)sat_px) / (double)ph);
+            CuaRawNode *n = &out[(*io_count)++];
+            memset(n, 0, sizeof(*n));
+            n->role = CUA_ROLE_BUTTON;
+            n->flags = CUA_FLAG_ENABLED | CUA_FLAG_OCR_DERIVED;
+            n->x = cx + fmaxf(0.78f, scx - 0.042f) * cw;
+            n->y = cy + fmaxf(0.78f, scy - 0.024f) * ch;
+            n->w = 0.084f * cw;
+            n->h = 0.048f * ch;
+            copy_lit(n->label, sizeof(n->label), "Send");
+        }
+    }
+
+    // 4. Bottom iOS tab bar unlabeled icons ("tab-bar icon 1" .. "tab-bar icon 5"):
+    //    Only when y in [0.90, 0.97] has a uniform tab-bar background, no Composer occupies
+    //    that band, and slots contain distinct icon ink without overlapping OCR labels.
+    if (*io_count < cap && !(has_composer && (comp_py_top + comp_py_h) > 0.87f)) {
+        const float probe_xs[5] = { 0.10f, 0.28f, 0.50f, 0.72f, 0.90f };
+        int br_s[5], bg_s[5], bb_s[5];
+        size_t bar_y = (size_t)(0.906f * ph);
+        for (int i = 0; i < 5; i++) {
+            const uint8_t *p = buf + (bar_y * pw + (size_t)(probe_xs[i] * pw)) * 4;
+            br_s[i] = p[0]; bg_s[i] = p[1]; bb_s[i] = p[2];
+        }
+        int bar_bg_idx = -1;
+        for (int i = 0; i < 5; i++) {
+            int matches = 0;
+            for (int j = 0; j < 5; j++) {
+                int d = abs(br_s[i] - br_s[j]) + abs(bg_s[i] - bg_s[j]) + abs(bb_s[i] - bb_s[j]);
+                if (d <= 28) matches++;
+            }
+            if (matches >= 3) { bar_bg_idx = i; break; }
+        }
+        if (bar_bg_idx >= 0) {
+            int br = br_s[bar_bg_idx], bg = bg_s[bar_bg_idx], bb = bb_s[bar_bg_idx];
+            // Confirm lower bar row (~0.952) also matches the bar background.
+            size_t low_y = (size_t)(0.952f * ph);
+            int low_match = 0;
+            const float low_xs[3] = { 0.10f, 0.50f, 0.90f };
+            for (int i = 0; i < 3; i++) {
+                const uint8_t *p = buf + (low_y * pw + (size_t)(low_xs[i] * pw)) * 4;
+                if (abs((int)p[0] - br) + abs((int)p[1] - bg) + abs((int)p[2] - bb) <= 35) low_match++;
+            }
+            if (low_match >= 2) {
+                bool slot_icon[5] = { false, false, false, false, false };
+                float slot_cx[5] = { 0 }, slot_cy[5] = { 0 };
+                int ocr_slots = 0, icon_slots = 0;
+                for (int k = 0; k < 5; k++) {
+                    float sx0 = 0.06f + (float)k * 0.176f;
+                    float sx1 = sx0 + 0.176f;
+                    if (ocr_overlaps(sx0, sx1, 0.895f, 0.980f)) {
+                        ocr_slots++;
+                        continue;
+                    }
+                    size_t ix0 = (size_t)((sx0 + 0.025f) * pw);
+                    size_t ix1 = (size_t)((sx1 - 0.025f) * pw);
+                    size_t iy0 = (size_t)(0.902f * ph);
+                    size_t iy1 = (size_t)(0.960f * ph);
+                    int total = 0, ink = 0;
+                    double sum_x = 0.0, sum_y = 0.0;
+                    for (size_t y = iy0; y < iy1; y++) {
+                        const uint8_t *row = buf + y * pw * 4;
+                        for (size_t x = ix0; x < ix1; x++) {
+                            const uint8_t *p = row + x * 4;
+                            total++;
+                            int d = abs((int)p[0] - br) + abs((int)p[1] - bg) + abs((int)p[2] - bb);
+                            if (d > 60) {
+                                ink++;
+                                sum_x += (double)x;
+                                sum_y += (double)y;
+                            }
+                        }
+                    }
+                    if (total > 0 && ink * 100 >= total * 4 && ink * 100 <= total * 68) {
+                        slot_icon[k] = true;
+                        slot_cx[k] = (float)((sum_x / (double)ink) / (double)pw);
+                        slot_cy[k] = (float)((sum_y / (double)ink) / (double)ph);
+                        icon_slots++;
+                    }
+                }
+                if (icon_slots > 0 && (ocr_slots + icon_slots) >= 2 && (ocr_slots > 0 || icon_slots >= 3)) {
+                    for (int k = 0; k < 5 && *io_count < cap; k++) {
+                        if (!slot_icon[k]) continue;
+                        CuaRawNode *n = &out[(*io_count)++];
+                        memset(n, 0, sizeof(*n));
+                        n->role = CUA_ROLE_BUTTON;
+                        n->flags = CUA_FLAG_ENABLED | CUA_FLAG_OCR_DERIVED;
+                        n->x = cx + fmaxf(0.05f, slot_cx[k] - 0.045f) * cw;
+                        n->y = cy + fmaxf(0.89f, slot_cy[k] - 0.025f) * ch;
+                        n->w = 0.090f * cw;
+                        n->h = 0.050f * ch;
+                        snprintf(n->label, sizeof(n->label), "tab-bar icon %d", k + 1);
+                    }
+                }
+            }
+        }
+    }
+
+    // 5. Right-side vertical engagement rail (TikTok/Reels/Shorts, "rail icon 1".."rail icon 4"):
+    //    Only on full-bleed dark/video screens (non-white background) in x in [0.83, 0.95],
+    //    y in [0.45, 0.85] where icons do not overlap OCR nodes.
+    if (!has_composer && *io_count < cap) {
+        const float gxs[4] = { 0.15f, 0.35f, 0.50f, 0.65f };
+        const float gys[4] = { 0.25f, 0.40f, 0.55f, 0.70f };
+        int bright_neutral = 0;
+        long luma_sum = 0;
+        for (int yi = 0; yi < 4; yi++) {
+            size_t sy = (size_t)(gys[yi] * ph);
+            for (int xi = 0; xi < 4; xi++) {
+                size_t sx = (size_t)(gxs[xi] * pw);
+                const uint8_t *p = buf + (sy * pw + sx) * 4;
+                int r = p[0], g = p[1], b = p[2];
+                int mx = r > g ? (r > b ? r : b) : (g > b ? g : b);
+                int mn = r < g ? (r < b ? r : b) : (g < b ? g : b);
+                int lum = (r * 77 + g * 150 + b * 29) >> 8;
+                luma_sum += lum;
+                if (r > 215 && g > 215 && b > 215 && (mx - mn) < 25) bright_neutral++;
+            }
+        }
+        int mean_luma = (int)(luma_sum / 16);
+        if (bright_neutral < 8 && mean_luma <= 195) {
+            bool band_hit[4] = { false, false, false, false };
+            float band_cx[4] = { 0 }, band_cy[4] = { 0 };
+            int rail_hits = 0;
+            for (int b = 0; b < 4; b++) {
+                float by0 = 0.45f + (float)b * 0.10f;
+                float icon_y1 = by0 + 0.068f;
+                if (ocr_overlaps(0.83f, 0.95f, by0, icon_y1)) continue;
+                size_t ref_x = (size_t)(0.76f * pw);
+                size_t ref_y = (size_t)((by0 + 0.036f) * ph);
+                const uint8_t *refp = buf + (ref_y * pw + ref_x) * 4;
+                int rr = refp[0], rg = refp[1], rb = refp[2];
+
+                size_t rx0 = (size_t)(0.845f * pw), rx1 = (size_t)(0.935f * pw);
+                size_t ry0 = (size_t)((by0 + 0.008f) * ph), ry1 = (size_t)(icon_y1 * ph);
+                int total = 0, hits = 0;
+                double sum_x = 0.0, sum_y = 0.0;
+                for (size_t y = ry0; y < ry1; y++) {
+                    const uint8_t *row = buf + y * pw * 4;
+                    for (size_t x = rx0; x < rx1; x++) {
+                        const uint8_t *p = row + x * 4;
+                        total++;
+                        int r = p[0], g = p[1], bval = p[2];
+                        int mx = r > g ? (r > bval ? r : bval) : (g > bval ? g : bval);
+                        int mn = r < g ? (r < bval ? r : bval) : (g < bval ? g : bval);
+                        int lum = (r * 77 + g * 150 + bval * 29) >> 8;
+                        int sat = mx - mn;
+                        int bgd = abs(r - rr) + abs(g - rg) + abs(bval - rb);
+                        if (bgd > 50 && (lum > 185 || sat > 70 || bgd > 95)) {
+                            hits++;
+                            sum_x += (double)x;
+                            sum_y += (double)y;
+                        }
+                    }
+                }
+                if (total > 0 && hits * 100 >= total * 8 && hits * 100 <= total * 75) {
+                    band_hit[b] = true;
+                    band_cx[b] = (float)((sum_x / (double)hits) / (double)pw);
+                    band_cy[b] = (float)((sum_y / (double)hits) / (double)ph);
+                    rail_hits++;
+                }
+            }
+            if (rail_hits >= 2) {
+                int idx = 1;
+                for (int b = 0; b < 4 && *io_count < cap; b++) {
+                    if (!band_hit[b]) continue;
+                    CuaRawNode *n = &out[(*io_count)++];
+                    memset(n, 0, sizeof(*n));
+                    n->role = CUA_ROLE_BUTTON;
+                    n->flags = CUA_FLAG_ENABLED | CUA_FLAG_OCR_DERIVED;
+                    n->x = cx + fmaxf(0.81f, band_cx[b] - 0.045f) * cw;
+                    n->y = cy + fmaxf(0.43f, band_cy[b] - 0.025f) * ch;
+                    n->w = 0.090f * cw;
+                    n->h = 0.050f * ch;
+                    snprintf(n->label, sizeof(n->label), "rail icon %d", idx++);
+                }
+            }
+        }
+    }
+
+    // 6. Modal sheet grabber / close ("sheet grabber", "close modal"):
+    //    Detects a dimmed top backdrop above a contrasting sheet edge, then checks for a
+    //    centered top grabber pill or top-right unlabeled close icon when not in OCR.
+    if (*io_count < cap) {
+        size_t top_y = (size_t)(0.14f * ph);
+        const size_t cols[3] = { (size_t)(0.25f * pw), (size_t)(0.50f * pw), (size_t)(0.75f * pw) };
+        int tr[3], tg[3], tb[3], tlum[3];
+        bool dimmed_top = true;
+        for (int c = 0; c < 3; c++) {
+            const uint8_t *p = buf + (top_y * pw + cols[c]) * 4;
+            tr[c] = p[0]; tg[c] = p[1]; tb[c] = p[2];
+            tlum[c] = (tr[c] * 77 + tg[c] * 150 + tb[c] * 29) >> 8;
+            if (tlum[c] >= 90) dimmed_top = false;
+        }
+        if (dimmed_top) {
+            size_t sheet_row = 0;
+            int sr = 0, sg = 0, sb = 0;
+            size_t scan_y0 = (size_t)(0.24f * ph);
+            size_t scan_y1 = (size_t)(0.62f * ph);
+            for (size_t y = scan_y0; y < scan_y1; y++) {
+                const uint8_t *p0 = buf + (y * pw + cols[0]) * 4;
+                const uint8_t *p1 = buf + (y * pw + cols[1]) * 4;
+                const uint8_t *p2 = buf + (y * pw + cols[2]) * 4;
+                int l0 = (p0[0] * 77 + p0[1] * 150 + p0[2] * 29) >> 8;
+                int l1 = (p1[0] * 77 + p1[1] * 150 + p1[2] * 29) >> 8;
+                int l2 = (p2[0] * 77 + p2[1] * 150 + p2[2] * 29) >> 8;
+                int d01 = abs((int)p0[0] - (int)p1[0]) + abs((int)p0[1] - (int)p1[1]) + abs((int)p0[2] - (int)p1[2]);
+                int d12 = abs((int)p1[0] - (int)p2[0]) + abs((int)p1[1] - (int)p2[1]) + abs((int)p1[2] - (int)p2[2]);
+                bool bright_jump = (l0 - tlum[0] >= 45) && (l1 - tlum[1] >= 45) && (l2 - tlum[2] >= 45);
+                bool dark_sheet_jump = (d01 <= 24 && d12 <= 24) &&
+                    (abs((int)p0[0] - tr[0]) + abs((int)p0[1] - tg[0]) + abs((int)p0[2] - tb[0]) >= 40) &&
+                    (abs((int)p2[0] - tr[2]) + abs((int)p2[1] - tg[2]) + abs((int)p2[2] - tb[2]) >= 40);
+                if ((bright_jump || dark_sheet_jump) && d01 <= 30 && d12 <= 30 && y + 10 < ph) {
+                    const uint8_t *q0 = buf + ((y + 8) * pw + cols[0]) * 4;
+                    const uint8_t *q2 = buf + ((y + 8) * pw + cols[2]) * 4;
+                    int s0 = abs((int)q0[0] - (int)p0[0]) + abs((int)q0[1] - (int)p0[1]) + abs((int)q0[2] - (int)p0[2]);
+                    int s2 = abs((int)q2[0] - (int)p2[0]) + abs((int)q2[1] - (int)p2[1]) + abs((int)q2[2] - (int)p2[2]);
+                    if (s0 <= 30 && s2 <= 30) {
+                        sheet_row = y;
+                        sr = p0[0]; sg = p0[1]; sb = p0[2];
+                        break;
+                    }
+                }
+            }
+            if (sheet_row > 0) {
+                float sheet_py = (float)sheet_row / (float)ph;
+                // 6a. Centered top grabber pill
+                if (*io_count < cap && !ocr_overlaps(0.38f, 0.62f, sheet_py, sheet_py + 0.042f)) {
+                    size_t gx0 = (size_t)(0.40f * pw), gx1 = (size_t)(0.60f * pw);
+                    size_t gy0 = sheet_row + 1;
+                    size_t gy1 = (size_t)fminf((float)ph, (sheet_py + 0.036f) * (float)ph);
+                    int total = 0, hits = 0;
+                    double sum_x = 0.0, sum_y = 0.0;
+                    for (size_t y = gy0; y < gy1; y++) {
+                        const uint8_t *fl = buf + (y * pw + cols[0]) * 4;
+                        const uint8_t *fr = buf + (y * pw + cols[2]) * 4;
+                        int dl = abs((int)fl[0] - sr) + abs((int)fl[1] - sg) + abs((int)fl[2] - sb);
+                        int dr = abs((int)fr[0] - sr) + abs((int)fr[1] - sg) + abs((int)fr[2] - sb);
+                        if (dl > 22 || dr > 22) continue;
+                        const uint8_t *row = buf + y * pw * 4;
+                        for (size_t x = gx0; x < gx1; x++) {
+                            const uint8_t *p = row + x * 4;
+                            total++;
+                            int d = abs((int)p[0] - sr) + abs((int)p[1] - sg) + abs((int)p[2] - sb);
+                            if (d >= 24) {
+                                hits++;
+                                sum_x += (double)x;
+                                sum_y += (double)y;
+                            }
+                        }
+                    }
+                    if (total > 0 && hits >= 4 && hits * 100 <= total * 55) {
+                        float gcx = (float)((sum_x / (double)hits) / (double)pw);
+                        float gcy = (float)((sum_y / (double)hits) / (double)ph);
+                        CuaRawNode *n = &out[(*io_count)++];
+                        memset(n, 0, sizeof(*n));
+                        n->role = CUA_ROLE_BUTTON;
+                        n->flags = CUA_FLAG_ENABLED | CUA_FLAG_OCR_DERIVED;
+                        n->x = cx + fmaxf(0.35f, gcx - 0.075f) * cw;
+                        n->y = cy + fmaxf(0.20f, gcy - 0.015f) * ch;
+                        n->w = 0.15f * cw;
+                        n->h = 0.030f * ch;
+                        copy_lit(n->label, sizeof(n->label), "sheet grabber");
+                    }
+                }
+                // 6b. Top-right unlabeled modal close (`×`) button
+                if (*io_count < cap && !ocr_overlaps(0.81f, 0.94f, sheet_py + 0.010f, sheet_py + 0.080f)) {
+                    size_t kx0 = (size_t)(0.82f * pw), kx1 = (size_t)(0.93f * pw);
+                    size_t ky0 = (size_t)fminf((float)ph, (sheet_py + 0.014f) * (float)ph);
+                    size_t ky1 = (size_t)fminf((float)ph, (sheet_py + 0.075f) * (float)ph);
+                    int total = 0, ink = 0;
+                    double sum_x = 0.0, sum_y = 0.0;
+                    for (size_t y = ky0; y < ky1; y++) {
+                        const uint8_t *row = buf + y * pw * 4;
+                        for (size_t x = kx0; x < kx1; x++) {
+                            const uint8_t *p = row + x * 4;
+                            total++;
+                            int d = abs((int)p[0] - sr) + abs((int)p[1] - sg) + abs((int)p[2] - sb);
+                            if (d > 65) {
+                                ink++;
+                                sum_x += (double)x;
+                                sum_y += (double)y;
+                            }
+                        }
+                    }
+                    if (total > 0 && ink * 200 >= total * 6 && ink * 100 <= total * 55) {
+                        float kcx = (float)((sum_x / (double)ink) / (double)pw);
+                        float kcy = (float)((sum_y / (double)ink) / (double)ph);
+                        CuaRawNode *n = &out[(*io_count)++];
+                        memset(n, 0, sizeof(*n));
+                        n->role = CUA_ROLE_BUTTON;
+                        n->flags = CUA_FLAG_ENABLED | CUA_FLAG_OCR_DERIVED;
+                        n->x = cx + fmaxf(0.80f, kcx - 0.040f) * cw;
+                        n->y = cy + fmaxf(0.20f, kcy - 0.022f) * ch;
+                        n->w = 0.080f * cw;
+                        n->h = 0.044f * ch;
+                        copy_lit(n->label, sizeof(n->label), "close modal");
+                    }
+                }
             }
         }
     }
