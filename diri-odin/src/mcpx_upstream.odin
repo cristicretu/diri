@@ -34,6 +34,9 @@ MCPX_CALL_MS      :: 15 * 60 * 1000
 MCPX_PROTOCOL     :: "2025-06-18"
 MCPX_LINE_MAX     :: 32 << 20
 
+// Tests lower this so handshake-timeout paths finish quickly.
+g_mcpx_init_ms: i64 = MCPX_INIT_MS
+
 Mcpx_Status :: enum u8 {
 	Idle,       // not connected yet, or a local server that was stopped
 	Connecting,
@@ -181,8 +184,14 @@ mcpx_up_reset :: proc(up: ^Mcpx_Up, keep_status := false) {
 	}
 	if pid > 0 {
 		if st, _ := os.process_wait(ph, 500 * time.Millisecond); !st.exited {
-			_ = os.process_kill(ph)
-			_, _ = os.process_wait(ph, 2 * time.Second)
+			diri_proc_kill_group(i32(pid))
+			if st2, _ := os.process_wait(ph, 500 * time.Millisecond); !st2.exited {
+				when ODIN_OS != .Windows {
+					_ = posix.kill(posix.pid_t(-pid), .SIGKILL)
+				}
+				_ = os.process_kill(ph)
+				_, _ = os.process_wait(ph, 2 * time.Second)
+			}
 		}
 	}
 	mcpx_changed()
@@ -295,6 +304,8 @@ mcpx_up_ensure :: proc(up: ^Mcpx_Up) -> (Mcpx_Err, string) {
 	set_status(up, .Connecting)
 	e, d := connect(up, &srv)
 	if e != .None {
+		// Tear down any stdio child, reader thread or SSE stream started before the handshake failed.
+		mcpx_up_reset(up, true)
 		set_status(up, e == .Sign_In ? .Sign_In : .Failed, d)
 		return e, d
 	}
@@ -315,6 +326,10 @@ init_params :: proc() -> string {
 @(private = "file")
 connect :: proc(up: ^Mcpx_Up, srv: ^Mcpx_Server) -> (Mcpx_Err, string) {
 	sync.mutex_lock(&up.mu)
+	has_live := up.pid > 0 || up.in_f != nil
+	sync.mutex_unlock(&up.mu)
+	if has_live do mcpx_up_reset(up, true)
+	sync.mutex_lock(&up.mu)
 	up.gen += 1
 	up.sse_stop = false
 	up.next_id = max(up.next_id, 0)
@@ -331,14 +346,15 @@ connect :: proc(up: ^Mcpx_Up, srv: ^Mcpx_Server) -> (Mcpx_Err, string) {
 			if e, d := sse_start(up, srv); e != .None do return e, d
 		}
 	}
-	r, e, d, again := send(up, "initialize", init_params(), MCPX_INIT_MS, true)
-	if e == .Sign_In && again do r, e, d, _ = send(up, "initialize", init_params(), MCPX_INIT_MS, true) // token refreshed
+	init_ms := g_mcpx_init_ms > 0 ? g_mcpx_init_ms : MCPX_INIT_MS
+	r, e, d, again := send(up, "initialize", init_params(), init_ms, true)
+	if e == .Sign_In && again do r, e, d, _ = send(up, "initialize", init_params(), init_ms, true) // token refreshed
 	if e == .Protocol && !mcpx_is_local(srv) && up.kind == .Http {
 		sync.mutex_lock(&up.mu)
 		up.kind = .Sse
 		sync.mutex_unlock(&up.mu)
 		if e2, d2 := sse_start(up, srv); e2 != .None do return e, d
-		r, e, d, _ = send(up, "initialize", init_params(), MCPX_INIT_MS, true)
+		r, e, d, _ = send(up, "initialize", init_params(), init_ms, true)
 	}
 	if e != .None do return e, d
 	defer delete(r)
@@ -599,7 +615,8 @@ sse_start :: proc(up: ^Mcpx_Up, srv: ^Mcpx_Server) -> (Mcpx_Err, string) {
 		sse_release(rd)
 		return .Connect, "Couldn't start a thread."
 	}
-	got := sync.sema_wait_with_timeout(&rd.got_post, MCPX_INIT_MS * time.Millisecond)
+	init_ms := g_mcpx_init_ms > 0 ? g_mcpx_init_ms : MCPX_INIT_MS
+	got := sync.sema_wait_with_timeout(&rd.got_post, time.Duration(init_ms) * time.Millisecond)
 	sse_release(rd)
 	if !got do return .Timeout, "The server didn't open its event stream."
 	sync.mutex_lock(&up.mu)
@@ -756,7 +773,7 @@ stdio_start :: proc(up: ^Mcpx_Up, srv: ^Mcpx_Server) -> (Mcpx_Err, string) {
 	}
 	if !extra_has_path && len(enriched_path) > 0 do append(&full, fmt.tprintf("PATH=%s", enriched_path))
 	for x in extra do append(&full, fmt.tprintf("%s=%s", x.key, x.value))
-	p, err := proc_start(os.Process_Desc{command = cmd[:], env = full[:], stdin = in_r, stdout = out_w, working_dir = home})
+	p, err := proc_start(os.Process_Desc{command = cmd[:], env = full[:], stdin = in_r, stdout = out_w, working_dir = home}, own_group = true)
 	os.close(in_r)
 	os.close(out_w)
 	if err != nil {

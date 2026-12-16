@@ -1360,3 +1360,122 @@ test_mcpx_single_tab_oauth_chain :: proc(t: ^testing.T) {
 	t2, bad2 := call("t-agent-1", "dcr-linear", "whoami")
 	testing.expect(t, !bad2 && t2 == "user-1", t2)
 }
+
+@(test)
+test_mcpx_failed_stdio_handshake_cleans_up_process_tree :: proc(t: ^testing.T) {
+	sync.mutex_lock(&g_mcpx_test_mu)
+	defer sync.mutex_unlock(&g_mcpx_test_mu)
+	defer free_all(context.temp_allocator)
+	dir := scratch("stdio-leak")
+	defer {
+		_ = os.remove_all(dir)
+		delete(dir)
+	}
+	prev_init_ms := g_mcpx_init_ms
+	g_mcpx_init_ms = 300
+	defer g_mcpx_init_ms = prev_init_ms
+
+	// Wrapper server mimicking uvx/npx: spawns a child inheriting stdout, records pids, and either
+	// ignores initialize (timeout) or rejects it with a JSON-RPC error while staying open.
+	hang_script := fmt.tprintf("%s/hang_mcp.py", dir)
+	_ = os.write_entire_file(hang_script, `import json, os, subprocess, sys, time
+mode = sys.argv[1]
+log_path = sys.argv[2]
+child = subprocess.Popen([sys.executable, "-c", "import time; time.sleep(60)"])
+pgid = os.getpgrp() if hasattr(os, "getpgrp") else os.getpid()
+with open(log_path, "a") as f:
+    f.write(f"{os.getpid()} {pgid} {child.pid}\n")
+    f.flush()
+if mode == "error":
+    line = sys.stdin.readline()
+    if line:
+        req = json.loads(line)
+        sys.stdout.write(json.dumps({"jsonrpc": "2.0", "id": req.get("id", 1), "error": {"code": -32000, "message": "refused"}}) + "\n")
+        sys.stdout.flush()
+time.sleep(60)
+`)
+	hang_log := fmt.tprintf("%s/hang.pids", dir)
+	err_log := fmt.tprintf("%s/err.pids", dir)
+
+	recorded := make([dynamic]int)
+	defer {
+		for pid in recorded do if pid > 1 do diri_proc_kill_group(i32(pid))
+		delete(recorded)
+	}
+
+	parse_rows :: proc(path: string, seen: ^[dynamic]int) -> [][3]int {
+		data, err := os.read_entire_file_from_path(path, context.temp_allocator)
+		if err != nil do return nil
+		rows := make([dynamic][3]int, 0, 4, context.temp_allocator)
+		rem := string(data)
+		for line in strings.split_lines_iterator(&rem) {
+			fields := strings.fields(line, context.temp_allocator)
+			if len(fields) != 3 do continue
+			p, ok1 := phone_parse_uint(fields[0], 1 << 30)
+			g, ok2 := phone_parse_uint(fields[1], 1 << 30)
+			c, ok3 := phone_parse_uint(fields[2], 1 << 30)
+			if ok1 && ok2 && ok3 {
+				append(&rows, [3]int{p, g, c})
+				append(seen, p, c)
+			}
+		}
+		return rows[:]
+	}
+
+	wait_dead :: proc(pid: int, ms: int) -> bool {
+		when ODIN_OS == .Windows {
+			return true
+		} else {
+			for _ in 0 ..< ms / 25 {
+				if posix.kill(posix.pid_t(pid), posix.Signal(0)) != .OK do return true
+				diri_sleep_ms(25)
+			}
+			return posix.kill(posix.pid_t(pid), posix.Signal(0)) != .OK
+		}
+	}
+
+	mcpx_boot(dir)
+	defer mcpx_shutdown()
+	d: Daemon
+	op(&d, fmt.tprintf(`{{"op":"mcpx_upsert","server":{{"name":"Hang","command":"python3","args":["%s","timeout","%s"]}}}}`, hang_script, hang_log))
+	op(&d, fmt.tprintf(`{{"op":"mcpx_upsert","server":{{"name":"Refuse","command":"python3","args":["%s","error","%s"]}}}}`, hang_script, err_log))
+
+	// 1. Handshake timeout repeated twice: neither attempt leaks parent or grandchild.
+	up_hang := mcpx_up_for(slug_id("hang"))
+	for attempt in 0 ..< 2 {
+		e, _ := mcpx_up_ensure(up_hang)
+		testing.expect_value(t, e, Mcpx_Err.Timeout)
+		sync.mutex_lock(&up_hang.mu)
+		pid, in_f := up_hang.pid, up_hang.in_f
+		sync.mutex_unlock(&up_hang.mu)
+		testing.expect_value(t, pid, 0)
+		testing.expect(t, in_f == nil, "stdin pipe should be closed after failed handshake")
+
+		rows := parse_rows(hang_log, &recorded)
+		testing.expect_value(t, len(rows), attempt + 1)
+		if len(rows) > attempt {
+			row := rows[attempt]
+			when ODIN_OS != .Windows {
+				testing.expect_value(t, row[1], row[0]) // own process group
+			}
+			testing.expectf(t, wait_dead(row[0], 2000), "timed-out stdio server pid %d still alive/zombie", row[0])
+			testing.expectf(t, wait_dead(row[2], 2000), "timed-out stdio grandchild pid %d still alive", row[2])
+		}
+	}
+
+	// 2. Handshake JSON-RPC error while server stays open: torn down cleanly too.
+	up_err := mcpx_up_for(slug_id("refuse"))
+	e2, _ := mcpx_up_ensure(up_err)
+	testing.expect_value(t, e2, Mcpx_Err.Protocol)
+	sync.mutex_lock(&up_err.mu)
+	pid2, in_f2 := up_err.pid, up_err.in_f
+	sync.mutex_unlock(&up_err.mu)
+	testing.expect_value(t, pid2, 0)
+	testing.expect(t, in_f2 == nil, "stdin pipe should be closed after protocol error")
+	rows2 := parse_rows(err_log, &recorded)
+	testing.expect_value(t, len(rows2), 1)
+	if len(rows2) == 1 {
+		testing.expectf(t, wait_dead(rows2[0][0], 2000), "rejected stdio server pid %d still alive/zombie", rows2[0][0])
+		testing.expectf(t, wait_dead(rows2[0][2], 2000), "rejected stdio grandchild pid %d still alive", rows2[0][2])
+	}
+}
