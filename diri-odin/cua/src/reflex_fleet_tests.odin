@@ -70,16 +70,19 @@ test_reflex_ipc_state_and_verified_act_json_parsing :: proc(t: ^testing.T) {
 	_, _, _, _, ok_bad := reflex_parse_state_classify_resp(`{"jsonrpc":"2.0","id":1,"error":{"code":-32601,"message":"Method not found"}}`, "", context.temp_allocator)
 	testing.expect(t, !ok_bad, "JSON-RPC error must return ok=false")
 
-	// 7. state_diff response parsing
+	// 7. state_diff response parsing (both `similarity` and Reflex 0.5 `cosine_similarity`)
 	dsim, dok := reflex_parse_state_diff_resp(`{"jsonrpc":"2.0","id":1,"result":{"ok":true,"similarity":0.994}}`)
 	testing.expect(t, dok && dsim > 0.99, "state_diff similarity must parse")
+
+	dsim2, dok2 := reflex_parse_state_diff_resp(`{"jsonrpc":"2.0","id":1,"result":{"ok":true,"cosine_similarity":0.987,"is_stuck":true}}`)
+	testing.expect(t, dok2 && dsim2 > 0.985, "state_diff cosine_similarity must parse")
 
 	_, dok_err := reflex_parse_state_diff_resp(`{"jsonrpc":"2.0","id":1,"result":{"ok":false}}`)
 	testing.expect(t, !dok_err, "state_diff ok:false must return false")
 
-	// 8. verified_act response parsing (verified + OOD/rewound cases)
+	// 8. verified_act response parsing (verified + OOD/rewound + Reflex 0.5 post_state/cosine_similarity)
 	va1, va1_ok := reflex_parse_verified_act_resp(
-		`{"jsonrpc":"2.0","id":1,"result":{"ok":true,"executed":true,"verified":true,"retried":true,"rewound":false,"is_stuck":false,"is_ood":false,"state":"dm_sent","similarity":0.96}}`,
+		`{"jsonrpc":"2.0","id":1,"result":{"ok":true,"executed":true,"verified":true,"retried":true,"rewound":false,"is_stuck":false,"is_ood":false,"post_state":"dm_sent","cosine_similarity":0.96}}`,
 		context.temp_allocator,
 	)
 	testing.expect(t, va1_ok && va1.ok && va1.executed && va1.verified && va1.retried && !va1.is_ood && va1.state == "dm_sent" && va1.similarity > 0.95)

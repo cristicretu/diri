@@ -2,6 +2,7 @@ package cua
 
 import "core:fmt"
 import "core:mem"
+import "core:strconv"
 import "core:strings"
 import "core:time"
 
@@ -144,6 +145,14 @@ session_release_slot :: proc(sm: ^Session_Manager, slot: u32) {
 		cua_hal_cursor_overlay(&hide_ev)
 	}
 	coord_lease_release(s.surface_id)
+	// Close any warm per-window Reflex 120 Hz SCStream when this session is released.
+	if pref := surface_id_prefix(s.surface_id); pref == "mirror" || pref == "win" {
+		if colon := strings.index_byte(s.surface_id, ':'); colon > 0 {
+			if wid_i, ok_w := strconv.parse_int(s.surface_id[colon + 1:]); ok_w && wid_i > 0 {
+				reflex_sidecar_session_close_wid(u32(wid_i))
+			}
+		}
+	}
 	delete(s.agent_id)
 	delete(s.surface_id)
 	delete(s.focus_note)
@@ -317,13 +326,9 @@ session_act_batch :: proc(
 	if info, ok_i := registry_resolve_surface(reg, sm, surface_id, context.temp_allocator); ok_i {
 		batch_wid = info.window_id
 	}
-	defer {
-		if batch_wid != 0 {
-			reflex_sidecar_session_close_wid(batch_wid)
-		} else {
-			reflex_sidecar_session_close()
-		}
-	}
+	// Keep the warm 120 Hz SCStream open across consecutive batches on the same window_id
+	// (closed cleanly on `session_release_slot` / idle reap / process exit) so `ocr_delta`
+	// keeps its 0.4ms dirty-tile cache and never hits macOS SCStream close/reopen stalls.
 
 	abort_start := cua_abort_stamp_read()
 
@@ -381,6 +386,7 @@ session_act_batch :: proc(
 					cp_name = fmt.tprintf("step_%d_%s", idx, action_name(act))
 					if reflex_live {
 						_ = reflex_sidecar_checkpoint(step_info.window_id, step_info.pid, cp_name)
+						_ = reflex_sidecar_state_diff_save_checkpoint(step_info.window_id, step_info.pid, step_info.app_or_url, cp_name)
 					}
 					// Always record cheap <0.3ms frame_hash for graceful fallback if Reflex is
 					// unavailable or running an older daemon without `state_classify`.

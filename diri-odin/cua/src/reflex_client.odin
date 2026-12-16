@@ -1056,7 +1056,7 @@ reflex_parse_state_classify_resp :: proc(
 reflex_parse_state_diff_resp :: proc(resp: string) -> (similarity: f32, ok: bool) {
 	res, pok := reflex_parse_result_obj(resp)
 	if !pok || !jbool(res, "ok", false) do return 0, false
-	return jf32(res, "similarity", jf32(res, "cosine", jf32(res, "score", 0))), true
+	return jf32(res, "cosine_similarity", jf32(res, "similarity", jf32(res, "cosine", jf32(res, "score", 0)))), true
 }
 
 // Pure JSON-RPC response parser for `reflex.verified_act`.
@@ -1069,7 +1069,7 @@ reflex_parse_verified_act_resp :: proc(
 	_, has_ok := res["ok"]
 	if !has_ok do return {}, false
 
-	st := jstr(res, "state", jstr(res, "observed_state"))
+	st := jstr(res, "post_state", jstr(res, "state", jstr(res, "observed_state")))
 	err_s := jstr(res, "error")
 	out := Reflex_Verified_Act_Result{
 		ok         = jbool(res, "ok", false),
@@ -1080,7 +1080,7 @@ reflex_parse_verified_act_resp :: proc(
 		is_stuck   = jbool(res, "is_stuck", jbool(res, "stuck", false)),
 		is_ood     = jbool(res, "is_ood", jbool(res, "ood", false)),
 		state      = strings.clone(st, allocator),
-		similarity = jf32(res, "similarity", jf32(res, "score", 0)),
+		similarity = jf32(res, "cosine_similarity", jf32(res, "similarity", jf32(res, "score", 0))),
 		error_msg  = strings.clone(err_s, allocator),
 	}
 	return out, true
@@ -1162,6 +1162,38 @@ reflex_sidecar_state_classify :: proc(
 	}
 }
 
+// Saves a named 768-D semantic state checkpoint in `diri-reflex` for subsequent `state_diff`.
+reflex_sidecar_state_diff_save_checkpoint :: proc(
+	wid: u32,
+	pid: i32,
+	app_id: string,
+	checkpoint_name := "checkpoint",
+) -> bool {
+	when !(ODIN_OS == .Darwin && ODIN_ARCH == .arm64) {
+		return false
+	} else {
+		if wid == 0 do return false
+		if !reflex_sidecar_daemon_listening() do return false
+		if !reflex_sidecar_session_open(wid, pid) do return false
+
+		cp := len(checkpoint_name) > 0 ? checkpoint_name : "checkpoint"
+		sb := strings.builder_make(context.temp_allocator)
+		fmt.sbprintf(&sb, `{{"window_id":%d,"pid":%d,"app_id":`, wid, pid)
+		write_json_string(&sb, app_id)
+		strings.write_string(&sb, `,"save_checkpoint":`)
+		write_json_string(&sb, cp)
+		strings.write_byte(&sb, '}')
+
+		resp, rok := reflex_sidecar_rpc_call("reflex.state_diff", strings.to_string(sb), context.temp_allocator)
+		if !rok {
+			reflex_wid_untrack(wid)
+			return false
+		}
+		_, pok := reflex_parse_state_diff_resp(resp)
+		return pok
+	}
+}
+
 // Computes cosine similarity between the current live frame of `wid` and a named checkpoint
 // (`reflex.state_diff`). Values > 0.98 indicate no meaningful visual transition (stuck).
 reflex_sidecar_state_diff :: proc(
@@ -1178,9 +1210,9 @@ reflex_sidecar_state_diff :: proc(
 
 		cp := len(checkpoint_name) > 0 ? checkpoint_name : "checkpoint"
 		sb := strings.builder_make(context.temp_allocator)
-		fmt.sbprintf(&sb, `{{"window_id":%d,"pid":%d,"checkpoint_name":`, wid, pid)
+		fmt.sbprintf(&sb, `{{"window_id":%d,"pid":%d,"checkpoint":`, wid, pid)
 		write_json_string(&sb, cp)
-		strings.write_string(&sb, `,"name":`)
+		strings.write_string(&sb, `,"checkpoint_name":`)
 		write_json_string(&sb, cp)
 		strings.write_byte(&sb, '}')
 
@@ -1215,13 +1247,15 @@ reflex_sidecar_verified_act :: proc(
 		sb := strings.builder_make(context.temp_allocator)
 		fmt.sbprintf(&sb, `{{"window_id":%d,"pid":%d,"app_id":`, wid, pid)
 		write_json_string(&sb, app_id)
-		fmt.sbprintf(&sb, `,"action":%s,"auto_rewind":%s`, strings.trim_space(action_json), auto_rewind ? "true" : "false")
+		fmt.sbprintf(&sb, `,"action":%s,"auto_retry":true,"auto_rewind":%s`, strings.trim_space(action_json), auto_rewind ? "true" : "false")
 		if len(verify_state) > 0 {
+			strings.write_string(&sb, `,"expected_state":`)
+			write_json_string(&sb, verify_state)
 			strings.write_string(&sb, `,"verify_state":`)
 			write_json_string(&sb, verify_state)
 		}
 		if len(checkpoint_name) > 0 {
-			strings.write_string(&sb, `,"checkpoint_name":`)
+			strings.write_string(&sb, `,"checkpoint":`)
 			write_json_string(&sb, checkpoint_name)
 		}
 		strings.write_byte(&sb, '}')

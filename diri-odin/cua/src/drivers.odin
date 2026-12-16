@@ -1361,8 +1361,8 @@ registry_exec_action :: proc(
 					got_reflex_nodes := false
 					if use_reflex_ocr {
 						// Prefer speculative dirty-tile `ocr_delta` (~0.2ms cache hit, ~10-28ms changed tiles)
-						// with instant fallback to Fast Vision OCR if Reflex returns empty/error.
-						if rnodes, rok := reflex_sidecar_ocr_delta(info.window_id, info.pid, cx, cy, cw, ch, false, MAX_NODES, context.temp_allocator); rok {
+						// with instant fallback to Fast Vision OCR if Reflex returns empty or errors.
+						if rnodes, rok := reflex_sidecar_ocr_delta(info.window_id, info.pid, cx, cy, cw, ch, false, MAX_NODES, context.temp_allocator); rok && len(rnodes) > 0 {
 							raw_ui = rnodes
 							got_reflex_nodes = true
 						} else {
