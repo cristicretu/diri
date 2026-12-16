@@ -162,6 +162,7 @@ static void rim_encode(id<MTLCommandBuffer> cb, id<MTLTexture> tex, CuaRimU u) {
 @property (assign) double motion, energy;
 @property (assign) float revealFrom;
 @property (assign) bool acted;
+@property (nonatomic, assign) bool suspended;
 @property (copy) void (^onFaded)(void);
 @end
 
@@ -169,8 +170,9 @@ static void rim_encode(id<MTLCommandBuffer> cb, id<MTLTexture> tex, CuaRimU u) {
     CGRect _rects[4]; // the strips, y down like the shader
 }
 
-+ (instancetype)rimInView:(NSView *)view below:(CALayer *)above slot:(uint32_t)slot {
-    if (!view.layer || !rim_gpu_acquire()) return nil;
++ (instancetype)rimInView:(NSView *)view container:(CALayer *)container below:(CALayer *)above slot:(uint32_t)slot {
+    CALayer *parent = container ?: view.layer;
+    if (!parent || !rim_gpu_acquire()) return nil;
     CuaRim *r = [CuaRim new];
     r.view = view;
     r.slot = slot;
@@ -192,12 +194,16 @@ static void rim_encode(id<MTLCommandBuffer> cb, id<MTLTexture> tex, CuaRimU u) {
         [ls addObject:m];
     }
     r.strips = ls;
-    if (above) [view.layer insertSublayer:r.host below:above];
-    else [view.layer addSublayer:r.host];
+    if (above && above.superlayer == parent) [parent insertSublayer:r.host below:above];
+    else [parent addSublayer:r.host];
     r.start = CACurrentMediaTime();
     r.fadeStart = -1;
     r.revealFrom = 0.0f;
     return r;
+}
+
++ (instancetype)rimInView:(NSView *)view below:(CALayer *)above slot:(uint32_t)slot {
+    return [self rimInView:view container:view.layer below:above slot:slot];
 }
 
 - (void)setColor:(uint32_t)rgba dark:(bool)dark {
@@ -205,9 +211,12 @@ static void rim_encode(id<MTLCommandBuffer> cb, id<MTLTexture> tex, CuaRimU u) {
     self.dark = dark;
 }
 
-- (void)layoutForSize:(CGSize)size {
-    if (CGSizeEqualToSize(size, self.size)) return;
+- (void)layoutForSize:(CGSize)size scale:(CGFloat)scale {
+    CGFloat useScale = scale > 0.0 ? scale : (self.view.window.backingScaleFactor > 0 ? self.view.window.backingScaleFactor : self.scale);
+    if (useScale <= 0.0) useScale = 2.0;
+    if (CGSizeEqualToSize(size, self.size) && fabs(useScale - self.scale) < 0.01) return;
     self.size = size;
+    self.scale = useScale;
     CGRect *r = _rects;
     int n = rim_strips(size, r);
     self.stripCount = n;
@@ -216,13 +225,22 @@ static void rim_encode(id<MTLCommandBuffer> cb, id<MTLTexture> tex, CuaRimU u) {
     self.host.frame = CGRectMake(0, 0, size.width, size.height);
     for (int i = 0; i < 4; i++) {
         CAMetalLayer *m = self.strips[i];
+        m.contentsScale = useScale;
         m.hidden = i >= n;
         if (i >= n) continue;
         m.frame = CGRectMake(r[i].origin.x, size.height - r[i].origin.y - r[i].size.height, r[i].size.width, r[i].size.height);
-        m.drawableSize = CGSizeMake(round(r[i].size.width * self.scale), round(r[i].size.height * self.scale));
+        m.drawableSize = CGSizeMake(round(r[i].size.width * useScale), round(r[i].size.height * useScale));
     }
     [CATransaction commit];
-    [self wake];
+    if (!self.suspended) {
+        [self redrawNow];
+        [self wake];
+    }
+}
+
+- (void)layoutForSize:(CGSize)size {
+    CGFloat sc = self.view.window.backingScaleFactor > 0 ? self.view.window.backingScaleFactor : self.scale;
+    [self layoutForSize:size scale:sc];
 }
 
 // norm: the action point, 0..1 within the window, y down.
@@ -268,10 +286,39 @@ static void rim_encode(id<MTLCommandBuffer> cb, id<MTLTexture> tex, CuaRimU u) {
     [self wake];
 }
 
+- (void)setSuspended:(bool)suspended {
+    if (_suspended == suspended) return;
+    _suspended = suspended;
+    if (_suspended) {
+        if (self.link) self.link.paused = YES;
+    } else {
+        [self redrawNow];
+        [self wake];
+    }
+}
+
+- (void)redrawNow {
+    if (!g_pipe || self.size.width < 2 || !self.acted) return;
+    double now = CACurrentMediaTime();
+    bool rm = self.reduce;
+    double alive = ease_out((now - self.start) / (rm ? 0.2 : kRimIn));
+    double reveal = rm ? 1.0 : ease_out((now - self.start) / kRimReveal);
+    if (self.fadeStart >= 0) {
+        double f = (now - self.fadeStart) / fmax(self.fadeDur, 0.01);
+        alive *= 1.0 - ease_in_out(f);
+    }
+    [self drawAlive:(float)alive reveal:(float)reveal];
+}
+
 - (void)wake {
-    if (!self.view) return;
+    if (!self.view || self.suspended) return;
     if (!self.link) {
         self.link = [self.view displayLinkWithTarget:self selector:@selector(tick:)];
+        if (!self.link) {
+            NSScreen *scr = [NSScreen mainScreen] ?: [NSScreen screens].firstObject;
+            if (scr) self.link = [scr displayLinkWithTarget:self selector:@selector(tick:)];
+        }
+        if (!self.link) return;
         // Slow light: 30 frames a second is plenty, and halves the work of a 60/120 Hz display.
         self.link.preferredFrameRateRange = CAFrameRateRangeMake(24, 60, 30);
         [self.link addToRunLoop:[NSRunLoop mainRunLoop] forMode:NSRunLoopCommonModes];
@@ -285,6 +332,7 @@ static double ease_out(double t) { t = fmin(fmax(t, 0), 1); return 1 - pow(1 - t
 static double ease_in_out(double t) { t = fmin(fmax(t, 0), 1); return t * t * (3 - 2 * t); }
 
 - (void)tick:(CADisplayLink *)link {
+    if (self.suspended) { link.paused = YES; return; }
     double now = CACurrentMediaTime();
     double dt = fmin(fmax(now - self.lastTick, 0), 0.1);
     self.lastTick = now;

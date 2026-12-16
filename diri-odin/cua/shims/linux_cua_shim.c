@@ -1971,6 +1971,18 @@ int32_t cua_hal_overlay_confirm_pill(uint32_t slot, uint32_t wid, float nx, floa
 bool    cua_hal_overlay_render_confirm_png(const char *path, bool dark) { (void)path; (void)dark; return false; }
 int32_t cua_hal_overlay_window_count(void) { return 0; }
 int32_t cua_hal_overlay_describe_lane(uint32_t slot, char *out, int32_t cap) { (void)slot; copy_str(out, cap, ""); return 0; }
+void    cua_hal_overlay_track_init(CuaTrackState *st, double x, double y, double w, double h, bool onscreen, double now_sec) {
+    CuaTrackRect r = { x, y, w, h };
+    cua_track_state_init(st, r, onscreen, now_sec);
+}
+CuaTrackAction cua_hal_overlay_track_step(
+    CuaTrackState *st, double now_sec, bool exists, bool onscreen,
+    double x, double y, double w, double h, bool mouse_down, bool reduce_motion
+) {
+    CuaTrackRect r = { x, y, w, h };
+    return cua_track_step(st, now_sec, exists, onscreen, r, mouse_down, reduce_motion);
+}
+int32_t cua_hal_overlay_selftest_track(char *out, int32_t cap) { copy_str(out, cap, "{\"skipped\":\"non-macos\"}"); return (int32_t)strlen(out); }
 bool    cua_hal_overlay_render_png(const char *path, bool dark, int32_t lanes, const uint32_t *rgba, const char *const *labels) {
     (void)path; (void)dark; (void)lanes; (void)rgba; (void)labels;
     return false;

@@ -22,7 +22,7 @@ host_os="$(uname -s)"
 if [[ "${host_os}" == "Linux" ]]; then
     cc_bin="${CC:-$(command -v clang || command -v gcc || command -v cc)}"
     shim_o="$(pwd)/build/linux_cua_shim.o"
-    if [[ ! -f "${shim_o}" || shims/linux_cua_shim.c -nt "${shim_o}" || shims/cua_shims.h -nt "${shim_o}" ]]; then
+    if [[ ! -f "${shim_o}" || shims/linux_cua_shim.c -nt "${shim_o}" || shims/cua_shims.h -nt "${shim_o}" || shims/cua_overlay_track.h -nt "${shim_o}" ]]; then
         "${cc_bin}" -O2 -Wall -Wextra -c shims/linux_cua_shim.c -o "${shim_o}"
     fi
     if [[ "${run_tests}" -eq 1 ]]; then
@@ -81,6 +81,7 @@ fi
 
 if ! has_archs build/cua_shims.a || [[ ! -f build/cua_shims.a \
    || shims/cua_shims.h -nt build/cua_shims.a \
+   || shims/cua_overlay_track.h -nt build/cua_shims.a \
    || shims/cua_rim.h -nt build/cua_shims.a \
    || shims/macos_cua_rim.m -nt build/cua_shims.a \
    || build/cua_rim_lib.h -nt build/cua_shims.a \
@@ -142,7 +143,7 @@ if command -v zig >/dev/null 2>&1 && [[ "${DIRI_CUA_SKIP_LINUX:-0}" != "1" ]]; t
         larch="$1"; zarch="$2"
         out_bin="../build/cua/diri-cua-linux-${larch}"
         shim_o="build/linux_cua_shim_${larch}.o"
-        if [[ ! -f "${shim_o}" || shims/linux_cua_shim.c -nt "${shim_o}" || shims/cua_shims.h -nt "${shim_o}" ]]; then
+        if [[ ! -f "${shim_o}" || shims/linux_cua_shim.c -nt "${shim_o}" || shims/cua_shims.h -nt "${shim_o}" || shims/cua_overlay_track.h -nt "${shim_o}" ]]; then
             zig cc -target "${zarch}-linux-musl" -O2 -Wall -Wextra -c shims/linux_cua_shim.c -o "${shim_o}"
         fi
         need_linux=0
