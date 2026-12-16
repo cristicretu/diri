@@ -70,7 +70,8 @@ Store_Prefs :: struct {
 	followup_mode:         int, // 0 = Queue (default), 1 = Steer
 	default_model:         string,
 	last_active_thread_id: string,
-	auto_speak:            bool, // read finished replies aloud (composer_voice.odin)
+	auto_speak:            bool, // compat mirror: true when speak_mode == "all_chats"
+	speak_mode:            string, // "per_chat" (default), "all_chats", or "off"
 	tts_voice:             string, // "" = System, or "pocket:<slug>" (pocket_tts.odin)
 	theme_auto:            bool,   // built-in themes follow the macOS appearance (themes.odin)
 	theme_id:              string, // selected custom theme id; empty = built-in preset
@@ -350,6 +351,8 @@ store_prefs_destroy :: proc(p: ^Store_Prefs) {
 	p.preferred_editor = ""
 	delete(p.tts_voice)
 	p.tts_voice = ""
+	delete(p.speak_mode)
+	p.speak_mode = ""
 }
 
 store_message_destroy :: proc(m: ^Store_Message) {
@@ -572,6 +575,10 @@ json_write_prefs :: proc(sb: ^strings.Builder, p: ^Store_Prefs) {
 	if len(p.tts_voice) > 0 {
 		strings.write_string(sb, ",\"tts_voice\":")
 		json_write_str(sb, p.tts_voice)
+	}
+	if len(p.speak_mode) > 0 {
+		strings.write_string(sb, ",\"speak_mode\":")
+		json_write_str(sb, p.speak_mode)
 	}
 	strings.write_byte(sb, '}')
 }
@@ -928,6 +935,11 @@ store_prefs_from_json :: proc(obj: json.Object, p: ^Store_Prefs) {
 	if tv != p.tts_voice {
 		delete(p.tts_voice)
 		p.tts_voice = strings.clone(tv)
+	}
+	sm := json_obj_str(obj, "speak_mode", "")
+	if sm != p.speak_mode {
+		delete(p.speak_mode)
+		p.speak_mode = strings.clone(sm)
 	}
 }
 

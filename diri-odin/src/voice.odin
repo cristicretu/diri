@@ -48,8 +48,39 @@ Voice_STT_Phase :: enum {
 	Error,
 }
 
+// Global read-aloud policy (Settings > Notifications > Read replies aloud):
+//   Per_Chat  — default: off on every chat until toggled on in the chat header or ⌘K.
+//   All_Chats — on globally for every chat; the header speaker can mute individual chats.
+//   Off       — off everywhere; hides the chat header speaker toggle.
+Voice_Speak_Mode :: enum u8 {
+	Per_Chat  = 0,
+	All_Chats = 1,
+	Off       = 2,
+}
+
+VOICE_SESSION_CAP :: 128
+
+Voice_Session_Entry :: struct {
+	tid_buf: [64]u8,
+	tid_len: int,
+	on:      bool,
+}
+
+Voice_Turn_Entry :: struct {
+	tid_buf:        [64]u8,
+	tid_len:        int,
+	was_running:    bool,
+	last_msg_count: int,
+	last_text_len:  int,
+}
+
 Voice_State :: struct {
-	auto_speak_enabled:      bool,
+	auto_speak_enabled:      bool, // true when speak_mode == .All_Chats (compat mirror)
+	speak_mode:              Voice_Speak_Mode,
+	session_overrides:       [VOICE_SESSION_CAP]Voice_Session_Entry,
+	session_override_count:  int,
+	turn_mem:                [VOICE_SESSION_CAP]Voice_Turn_Entry,
+	turn_mem_count:          int,
 	hands_free_send_phrase:  bool,
 	tts_backend:             Voice_TTS_Backend,
 	tts_phase:               Voice_TTS_Phase,
@@ -914,11 +945,178 @@ voice_next_streaming_sentence :: proc(
 voice_init :: proc(v: ^Voice_State) {
 	if v == nil do return
 	v^ = Voice_State{}
+	v.speak_mode = .Per_Chat
+	v.auto_speak_enabled = false
 	v.tts_backend = .Native_AVSpeech
 	v.tts_phase = .Idle
 	v.stt_phase = .Idle
 	v.tts_rate = VOICE_DEFAULT_RATE
 	v.hands_free_send_phrase = true
+}
+
+voice_speak_mode_id :: proc(mode: Voice_Speak_Mode) -> string {
+	switch mode {
+	case .Per_Chat:  return "per_chat"
+	case .All_Chats: return "all_chats"
+	case .Off:       return "off"
+	}
+	return "per_chat"
+}
+
+voice_speak_mode_from_id :: proc(id: string, legacy_auto_speak: bool) -> Voice_Speak_Mode {
+	switch strings.trim_space(id) {
+	case "per_chat":  return .Per_Chat
+	case "all_chats": return .All_Chats
+	case "off":       return .Off
+	}
+	return legacy_auto_speak ? .All_Chats : .Per_Chat
+}
+
+// Updates global read-aloud mode and clears per-chat overrides.
+// Returns `should_stop_tts=true` when moving away from global auto-speak while speaking.
+voice_set_speak_mode :: proc(v: ^Voice_State, mode: Voice_Speak_Mode) -> (should_stop_tts: bool) {
+	if v == nil do return false
+	v.speak_mode = mode
+	v.auto_speak_enabled = (mode == .All_Chats)
+	v.session_override_count = 0
+	if mode != .All_Chats && v.tts_phase == .Speaking {
+		v.tts_phase = .Idle
+		v.tts_interrupted_by_user = true
+		return true
+	}
+	if mode == .All_Chats {
+		v.tts_interrupted_by_user = false
+	}
+	return false
+}
+
+voice_thread_reads_aloud :: proc(v: ^Voice_State, tid: string) -> bool {
+	if v == nil || v.speak_mode == .Off do return false
+	if len(tid) > 0 {
+		for i in 0 ..< v.session_override_count {
+			e := &v.session_overrides[i]
+			if e.tid_len == len(tid) && string(e.tid_buf[:e.tid_len]) == tid {
+				return e.on
+			}
+		}
+	}
+	return v.speak_mode == .All_Chats
+}
+
+// Toggles read-aloud for a single conversation. When `speak_mode == .Off`, promotes to `.Per_Chat`
+// so explicitly turning voice on for one conversation works immediately.
+voice_toggle_thread_speak :: proc(v: ^Voice_State, tid: string) -> (now_on: bool, should_stop_tts: bool) {
+	if v == nil || len(tid) == 0 do return false, false
+	if v.speak_mode == .Off {
+		v.speak_mode = .Per_Chat
+	}
+	cur := voice_thread_reads_aloud(v, tid)
+	want := !cur
+	def_on := (v.speak_mode == .All_Chats)
+
+	// Find existing slot
+	found := -1
+	for i in 0 ..< v.session_override_count {
+		e := &v.session_overrides[i]
+		if e.tid_len == len(tid) && string(e.tid_buf[:e.tid_len]) == tid {
+			found = i
+			break
+		}
+	}
+	if want == def_on {
+		// Matches global default: drop override slot
+		if found >= 0 {
+			v.session_override_count -= 1
+			if found < v.session_override_count {
+				v.session_overrides[found] = v.session_overrides[v.session_override_count]
+			}
+		}
+	} else if found >= 0 {
+		v.session_overrides[found].on = want
+	} else {
+		idx := v.session_override_count
+		if idx >= VOICE_SESSION_CAP {
+			// Evict oldest entry
+			copy(v.session_overrides[:VOICE_SESSION_CAP - 1], v.session_overrides[1:])
+			idx = VOICE_SESSION_CAP - 1
+		} else {
+			v.session_override_count += 1
+		}
+		entry := Voice_Session_Entry{on = want}
+		entry.tid_len = voice_copy_into(entry.tid_buf[:], tid)
+		v.session_overrides[idx] = entry
+	}
+
+	if !want && v.tts_phase == .Speaking {
+		v.tts_phase = .Idle
+		v.tts_interrupted_by_user = true
+		return false, true
+	}
+	if want {
+		v.tts_interrupted_by_user = false
+	}
+	return want, false
+}
+
+// Tracks per-thread running -> finished transitions. Returns true ONLY when a thread
+// that is enabled for read-aloud freshly completes a turn with an assistant reply
+// (never blurts out old messages on startup or when switching tabs).
+voice_poll_thread_completion :: proc(
+	v: ^Voice_State,
+	tid: string,
+	running: bool,
+	msg_count: int,
+	last_from_user: bool,
+	last_text_len: int,
+) -> bool {
+	if v == nil || len(tid) == 0 do return false
+	found := -1
+	for i in 0 ..< v.turn_mem_count {
+		e := &v.turn_mem[i]
+		if e.tid_len == len(tid) && string(e.tid_buf[:e.tid_len]) == tid {
+			found = i
+			break
+		}
+	}
+	if found < 0 {
+		// First time seeing this thread: snapshot its baseline without speaking historical replies.
+		idx := v.turn_mem_count
+		if idx >= VOICE_SESSION_CAP {
+			copy(v.turn_mem[:VOICE_SESSION_CAP - 1], v.turn_mem[1:])
+			idx = VOICE_SESSION_CAP - 1
+		} else {
+			v.turn_mem_count += 1
+		}
+		entry := Voice_Turn_Entry{
+			was_running    = running,
+			last_msg_count = msg_count,
+			last_text_len  = last_text_len,
+		}
+		entry.tid_len = voice_copy_into(entry.tid_buf[:], tid)
+		v.turn_mem[idx] = entry
+		return false
+	}
+
+	e := &v.turn_mem[found]
+	if running {
+		if !e.was_running {
+			// Fresh agent turn started: allow speaking when it completes.
+			v.tts_interrupted_by_user = false
+		}
+		e.was_running = true
+		e.last_msg_count = msg_count
+		e.last_text_len = last_text_len
+		return false
+	}
+
+	finished_now := e.was_running && !running
+	new_reply := !last_from_user && last_text_len > 0 &&
+		(finished_now || msg_count > e.last_msg_count || last_text_len != e.last_text_len)
+	e.was_running = false
+	e.last_msg_count = msg_count
+	e.last_text_len = last_text_len
+	if !new_reply do return false
+	return voice_thread_reads_aloud(v, tid)
 }
 
 voice_set_rate :: proc(v: ^Voice_State, rate: f32) {
@@ -945,17 +1143,7 @@ voice_set_backend :: proc(v: ^Voice_State, backend: Voice_TTS_Backend, custom_cm
 // Toggles automatic read-aloud. Returns `should_stop_tts=true` when disabling
 // while speech is currently playing so the caller invokes `diri_os_tts_stop()`.
 voice_set_auto_speak :: proc(v: ^Voice_State, enabled: bool) -> (should_stop_tts: bool) {
-	if v == nil do return false
-	v.auto_speak_enabled = enabled
-	if !enabled && v.tts_phase == .Speaking {
-		v.tts_phase = .Idle
-		v.tts_interrupted_by_user = true
-		return true
-	}
-	if enabled {
-		v.tts_interrupted_by_user = false
-	}
-	return false
+	return voice_set_speak_mode(v, enabled ? .All_Chats : .Per_Chat)
 }
 
 // Instant interrupt when the user starts typing in the composer.
@@ -1401,4 +1589,60 @@ test_voice_state_transitions_and_streaming :: proc(t: ^testing.T) {
 
 	lbuf: [128]u8
 	testing.expect_value(t, voice_status_label(&v, lbuf[:]), "Microphone access denied.")
+}
+
+@(test)
+test_voice_speak_mode_and_per_chat_overrides :: proc(t: ^testing.T) {
+	v: Voice_State
+	voice_init(&v)
+
+	// Default mode is Per_Chat: every conversation starts muted until toggled on.
+	testing.expect_value(t, v.speak_mode, Voice_Speak_Mode.Per_Chat)
+	testing.expect(t, !voice_thread_reads_aloud(&v, "t-1"), "per-chat defaults off for t-1")
+	testing.expect(t, !voice_thread_reads_aloud(&v, "t-2"), "per-chat defaults off for t-2")
+
+	// Toggle t-1 on -> only t-1 speaks, t-2 stays off.
+	on1, stop1 := voice_toggle_thread_speak(&v, "t-1")
+	testing.expect(t, on1 && !stop1, "toggling t-1 on")
+	testing.expect(t, voice_thread_reads_aloud(&v, "t-1"), "t-1 now reads aloud")
+	testing.expect(t, !voice_thread_reads_aloud(&v, "t-2"), "t-2 still off")
+
+	// Toggling t-1 off while speaking stops playback immediately.
+	voice_mark_tts_speaking(&v, true)
+	on1_off, stop1_off := voice_toggle_thread_speak(&v, "t-1")
+	testing.expect(t, !on1_off && stop1_off, "muting active chat stops TTS")
+	testing.expect(t, !voice_thread_reads_aloud(&v, "t-1"), "t-1 muted again")
+
+	// Global All_Chats turns all conversations on and clears prior overrides; individual chats can mute.
+	_ = voice_set_speak_mode(&v, .All_Chats)
+	testing.expect(t, voice_thread_reads_aloud(&v, "t-1"), "all-chats enables t-1")
+	testing.expect(t, voice_thread_reads_aloud(&v, "t-2"), "all-chats enables t-2")
+	on2, _ := voice_toggle_thread_speak(&v, "t-2")
+	testing.expect(t, !on2 && !voice_thread_reads_aloud(&v, "t-2"), "t-2 muted individually")
+	testing.expect(t, voice_thread_reads_aloud(&v, "t-1"), "t-1 remains on")
+
+	// Off disables all conversations.
+	_ = voice_set_speak_mode(&v, .Off)
+	testing.expect(t, !voice_thread_reads_aloud(&v, "t-1"), "off disables t-1")
+	testing.expect(t, !voice_thread_reads_aloud(&v, "t-2"), "off disables t-2")
+
+	// Legacy pref migration + explicit speak_mode parsing.
+	testing.expect_value(t, voice_speak_mode_from_id("", false), Voice_Speak_Mode.Per_Chat)
+	testing.expect_value(t, voice_speak_mode_from_id("", true), Voice_Speak_Mode.All_Chats)
+	testing.expect_value(t, voice_speak_mode_from_id("off", false), Voice_Speak_Mode.Off)
+	testing.expect_value(t, voice_speak_mode_from_id("per_chat", true), Voice_Speak_Mode.Per_Chat)
+	testing.expect_value(t, voice_speak_mode_from_id("all_chats", false), Voice_Speak_Mode.All_Chats)
+
+	// Turn completion detection: never speaks old finished threads on first sight; speaks only fresh completions in enabled chats.
+	_ = voice_set_speak_mode(&v, .Per_Chat)
+	_, _ = voice_toggle_thread_speak(&v, "t-1")
+	testing.expect(t, !voice_poll_thread_completion(&v, "t-1", false, 2, false, 40), "initial snapshot never speaks old message")
+	testing.expect(t, !voice_poll_thread_completion(&v, "t-1", true, 3, true, 12), "running turn does not speak yet")
+	testing.expect(t, voice_poll_thread_completion(&v, "t-1", false, 4, false, 55), "freshly finished turn in enabled chat speaks")
+	testing.expect(t, !voice_poll_thread_completion(&v, "t-1", false, 4, false, 55), "same reply does not repeat")
+
+	// Disabled chat t-2 finishes a turn -> stays silent.
+	testing.expect(t, !voice_poll_thread_completion(&v, "t-2", false, 1, true, 10), "t-2 baseline")
+	testing.expect(t, !voice_poll_thread_completion(&v, "t-2", true, 1, true, 10), "t-2 running")
+	testing.expect(t, !voice_poll_thread_completion(&v, "t-2", false, 2, false, 30), "disabled chat stays silent")
 }

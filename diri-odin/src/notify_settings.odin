@@ -30,6 +30,10 @@ Notify_Str :: enum {
 	Voice_System,
 	Voice_Downloading,
 	Voice_Retry,
+	Speak_Per_Chat,
+	Speak_All_Chats,
+	Speak_Off,
+	Speak_Tip,
 }
 
 notify_str :: proc(loc: Locale, s: Notify_Str) -> string {
@@ -53,6 +57,10 @@ notify_str :: proc(loc: Locale, s: Notify_Str) -> string {
 		case .Voice_System:      return "System"
 		case .Voice_Downloading: return "Downloading voice…"
 		case .Voice_Retry:       return "Retry"
+		case .Speak_Per_Chat:    return "Per chat"
+		case .Speak_All_Chats:   return "All chats"
+		case .Speak_Off:         return "Off"
+		case .Speak_Tip:         return "Turn voice on per chat in the header, or for all chats"
 		}
 	case .ES:
 		switch s {
@@ -73,6 +81,10 @@ notify_str :: proc(loc: Locale, s: Notify_Str) -> string {
 		case .Voice_System:      return "Sistema"
 		case .Voice_Downloading: return "Descargando voz…"
 		case .Voice_Retry:       return "Reintentar"
+		case .Speak_Per_Chat:    return "Por chat"
+		case .Speak_All_Chats:   return "Todos los chats"
+		case .Speak_Off:         return "Desactivado"
+		case .Speak_Tip:         return "Activa la voz por chat en la cabecera, o para todos los chats"
 		}
 	case .ZH:
 		switch s {
@@ -93,6 +105,10 @@ notify_str :: proc(loc: Locale, s: Notify_Str) -> string {
 		case .Voice_System:      return "系统"
 		case .Voice_Downloading: return "正在下载语音…"
 		case .Voice_Retry:       return "重试"
+		case .Speak_Per_Chat:    return "按对话"
+		case .Speak_All_Chats:   return "所有对话"
+		case .Speak_Off:         return "关闭"
+		case .Speak_Tip:         return "在对话顶部按需开启，或为所有对话开启"
 		}
 	}
 	return ""
@@ -109,6 +125,8 @@ Notify_Settings_View :: struct {
 	bg_r:         Rect,
 	perm_btn:     Rect,
 	speak_r:          Rect,
+	speak_menu_open:  bool,
+	speak_menu_r:     Rect,
 	voice_pick_r:     Rect,
 	voice_play_r:     Rect,
 	voice_retry_r:    Rect,
@@ -223,6 +241,25 @@ notify_voice_menu_hit_item :: proc(rel_y: f32) -> int {
 	return i
 }
 
+notify_speak_mode_label :: proc(loc: Locale, mode: Voice_Speak_Mode) -> string {
+	switch mode {
+	case .Per_Chat:  return notify_str(loc, .Speak_Per_Chat)
+	case .All_Chats: return notify_str(loc, .Speak_All_Chats)
+	case .Off:       return notify_str(loc, .Speak_Off)
+	}
+	return notify_str(loc, .Speak_Per_Chat)
+}
+
+notify_speak_menu_rect :: proc(trigger: Rect, dlg: Rect) -> Rect {
+	h := f32(3) * NOTIFY_PICK_ROW_H + NOTIFY_PICK_PAD * 2
+	y := trigger.y + trigger.h + 4
+	if y + h > dlg.y + dlg.h - 12 {
+		y = trigger.y - h - 4
+	}
+	y = clamp(y, dlg.y + 12, dlg.y + dlg.h - h - 12)
+	return Rect{trigger.x, y, trigger.w, h}
+}
+
 notify_settings_draw :: proc(app: ^App_State, dl: ^Draw_List, pane, dlg: Rect, th: ^Theme, mx, my: f32, live: bool, dt: f32) -> (anim: bool) {
 	v := &g_notify_settings
 	loc := app.locale
@@ -230,12 +267,13 @@ notify_settings_draw :: proc(app: ^App_State, dl: ^Draw_List, pane, dlg: Rect, t
 		diri_os_notify_refresh_status() // a change in System Settings shows up when the page opens
 		v.menu_open = -1
 		v.menu_scroll = 0
+		v.speak_menu_open = false
 		v.voice_menu_open = false
 	}
 	v.last_draw = time.tick_now()
 	v.auth = alert_bridge(&g_alerts).auth()
 	menu := v.menu_open >= 0
-	any_menu := menu || v.voice_menu_open
+	any_menu := menu || v.speak_menu_open || v.voice_menu_open
 	hit_live := live && !any_menu
 
 	px := pane.x + 28
@@ -328,10 +366,13 @@ notify_settings_draw :: proc(app: ^App_State, dl: ^Draw_List, pane, dlg: Rect, t
 	draw_rect(dl, Rect{px, y - 4, pw, 1}, th.border)
 	y += 10
 
-	// Read replies aloud + Voice selector.
-	v.speak_r = switch_r(px, pw, y)
-	row_title(dl, tr(loc, .Auto_Speak_Label), px, y, pw - 60, th.text)
-	draw_settings_switch(dl, v.speak_r, app.voice.auto_speak_enabled, hit_live && rect_contains(v.speak_r, mx, my), th)
+	// Read replies aloud (Per chat / All chats / Off) + Voice selector.
+	sr := Rect{ctrl_x, y, NOTIFY_PICK_W, 34}
+	v.speak_r = sr
+	speak_lbl := tr(loc, .Auto_Speak_Label)
+	row_title(dl, speak_lbl, px, y, ctrl_x - px - 16, th.text)
+	tip(Rect{px, y + 4, measure_text(speak_lbl, 13.5, .Regular) + 6, 26}, notify_str(loc, .Speak_Tip), "", 65, !hit_live)
+	draw_ff_select_trigger(dl, sr, notify_speak_mode_label(loc, app.voice.speak_mode), v.speak_menu_open, hit_live && rect_contains(sr, mx, my), false, th)
 	g_settings_preview.voice_r = {} // preview lives beside the Voice picker below
 
 	v.voice_pick_r = {}
@@ -385,6 +426,24 @@ notify_settings_draw :: proc(app: ^App_State, dl: ^Draw_List, pane, dlg: Rect, t
 				tw := pw - bw - 16
 				draw_text_ellipsized(dl, emsg, px, Rect{px, y, tw, 20}, tw, 12.5, th.text_secondary, .Regular)
 			}
+		}
+	}
+
+	// Read-aloud scope menu, over everything else on the page.
+	if v.speak_menu_open {
+		v.speak_menu_r = notify_speak_menu_rect(v.speak_r, dlg)
+		draw_surface(dl, v.speak_menu_r, 4, 14.0, th, 2)
+		inner := Rect{v.speak_menu_r.x + 2, v.speak_menu_r.y + NOTIFY_PICK_PAD, v.speak_menu_r.w - 4, v.speak_menu_r.h - NOTIFY_PICK_PAD * 2}
+		in_inner := live && rect_contains(inner, mx, my)
+		base_y := v.speak_menu_r.y + NOTIFY_PICK_PAD
+		modes := [3]Voice_Speak_Mode{.Per_Chat, .All_Chats, .Off}
+		for m, i in modes {
+			ir := Rect{v.speak_menu_r.x + 6, base_y + f32(i) * NOTIFY_PICK_ROW_H, v.speak_menu_r.w - 14, NOTIFY_PICK_ROW_H - 2}
+			hov := in_inner && rect_contains(ir, mx, my)
+			if hov do draw_rect(dl, ir, th.hover_fill, ir.h * 0.5)
+			sel := app.voice.speak_mode == m
+			draw_text_ellipsized(dl, notify_speak_mode_label(loc, m), ir.x + 12, ir, max(0, ir.w - 34), 13.0, sel || hov ? th.text : th.text_secondary, .Regular)
+			if sel do draw_text_right(dl, "✓", ir, 12, 12.0, th.text_secondary, .Regular)
 		}
 	}
 
@@ -532,7 +591,7 @@ notify_settings_play :: proc(app: ^App_State, k: int) {
 notify_settings_scroll :: proc(app: ^App_State, x, y, dy: f32) -> bool {
 	if app.settings_tab != 4 do return false
 	v := &g_notify_settings
-	if v.voice_menu_open do return true
+	if v.speak_menu_open || v.voice_menu_open do return true
 	if v.menu_open < 0 do return false
 	if rect_contains(v.menu_r, x, y) {
 		v.menu_scroll = clamp(v.menu_scroll - dy, 0, notify_menu_max_scroll(v.menu_r))
@@ -542,6 +601,20 @@ notify_settings_scroll :: proc(app: ^App_State, x, y, dy: f32) -> bool {
 
 notify_settings_click :: proc(app: ^App_State, x, y: f32) -> bool {
 	v := &g_notify_settings
+	if v.speak_menu_open {
+		if rect_contains(v.speak_menu_r, x, y) {
+			rel_y := y - (v.speak_menu_r.y + NOTIFY_PICK_PAD)
+			idx := int(rel_y / NOTIFY_PICK_ROW_H)
+			modes := [3]Voice_Speak_Mode{.Per_Chat, .All_Chats, .Off}
+			if rel_y >= 0 && idx >= 0 && idx < len(modes) {
+				cvoice_set_speak_mode(app, modes[idx])
+				v.speak_menu_open = false
+			}
+		} else {
+			v.speak_menu_open = false
+		}
+		return true
+	}
 	if v.voice_menu_open {
 		if rect_contains(v.voice_menu_r, x, y) {
 			rel_y := y - (v.voice_menu_r.y + NOTIFY_PICK_PAD)
@@ -601,8 +674,7 @@ notify_settings_click :: proc(app: ^App_State, x, y: f32) -> bool {
 		return true
 	}
 	if rect_contains(v.speak_r, x, y) {
-		if voice_set_auto_speak(&app.voice, !app.voice.auto_speak_enabled) do voice_stop_all(&app.voice)
-		persist_prefs_to_daemon(app)
+		v.speak_menu_open = true
 		return true
 	}
 	if v.voice_play_r.w > 0 && rect_contains(v.voice_play_r, x, y) {
@@ -651,6 +723,10 @@ notify_settings_click :: proc(app: ^App_State, x, y: f32) -> bool {
 // Esc closes an open picker before it closes Settings.
 notify_settings_escape :: proc(app: ^App_State) -> bool {
 	if app.settings_tab != 4 do return false
+	if g_notify_settings.speak_menu_open {
+		g_notify_settings.speak_menu_open = false
+		return true
+	}
 	if g_notify_settings.voice_menu_open {
 		g_notify_settings.voice_menu_open = false
 		return true
@@ -780,22 +856,50 @@ test_notify_picker_and_preview_interaction :: proc(t: ^testing.T) {
 			qc_vl, _ := draw_one(app, quads, cap_q, pane, dlg, &th_l, vp.x + 20, g_notify_settings.voice_menu_r.y + NOTIFY_PICK_PAD + NOTIFY_PICK_ROW_H + NOTIFY_PICK_DIV_H + 8, 0.0)
 			_ = diri_os_headless_render_png(fmt_cstr_t(png, "/03-voice-picker-light.png"), qc_vl, w, h, &bg_l[0])
 
-			// Closed state with Read replies aloud ON and Alba selected + Downloading state.
+			// Closed state with Per chat + Alba, Read replies aloud menu open (dark + light), and chat header speaker states.
 			saved_voice := app.voice
 			saved_pst := g_pocket.install_state
 			saved_chk := g_pocket.checked_disk
 			g_notify_settings.voice_menu_open = false
 			app.dark_mode = true
-			app.voice.auto_speak_enabled = true
+			app.voice.speak_mode = .Per_Chat
 			voice_set_voice_id(&app.voice, "pocket:alba")
 			g_pocket.checked_disk = true
 			g_pocket.install_state = .Ready
 			qc_c, _ := draw_one(app, quads, cap_q, pane, dlg, &th, 0, 0, 0.0)
-			_ = diri_os_headless_render_png(fmt_cstr_t(png, "/01-settings-notifications.png"), qc_c, w, h, &bg[0])
-			g_pocket.install_state = .Installing
-			app.elapsed_sec = 1.2
-			qc_d, _ := draw_one(app, quads, cap_q, pane, dlg, &th, 0, 0, 0.0)
-			_ = diri_os_headless_render_png(fmt_cstr_t(png, "/04-voice-downloading.png"), qc_d, w, h, &bg[0])
+			_ = diri_os_headless_render_png(fmt_cstr_t(png, "/01-settings-per-chat.png"), qc_c, w, h, &bg[0])
+
+			// Open the Read replies aloud mode picker (Per chat / All chats / Off) in dark & light.
+			g_notify_settings.speak_menu_open = true
+			sr := g_notify_settings.speak_r
+			qc_sd, _ := draw_one(app, quads, cap_q, pane, dlg, &th, sr.x + 20, sr.y + sr.h + 4 + NOTIFY_PICK_PAD + NOTIFY_PICK_ROW_H + 8, 0.0)
+			_ = diri_os_headless_render_png(fmt_cstr_t(png, "/02-speak-mode-dark.png"), qc_sd, w, h, &bg[0])
+			app.dark_mode = false
+			qc_sl, _ := draw_one(app, quads, cap_q, pane, dlg, &th_l, sr.x + 20, sr.y + sr.h + 4 + NOTIFY_PICK_PAD + NOTIFY_PICK_ROW_H + 8, 0.0)
+			_ = diri_os_headless_render_png(fmt_cstr_t(png, "/03-speak-mode-light.png"), qc_sl, w, h, &bg_l[0])
+			g_notify_settings.speak_menu_open = false
+
+			// Render chat header bar showing per-chat speaker OFF (default) vs ON (toggled for this chat).
+			{
+				hw, hh := f32(640), f32(140)
+				dl_h := Draw_List{quads = quads, cap = cap_q}
+				draw_rect(&dl_h, Rect{0, 0, hw, hh}, th.surfaces[1], 0)
+				// Top strip: OFF (muted default in Per chat)
+				row1 := Rect{24, 20, hw - 48, 42}
+				draw_rect(&dl_h, row1, th.surfaces[2], 10, th.border, 1)
+				draw_text_centered_y(&dl_h, "Refactor voice bridge", row1.x + 14, row1, 13.0, th.text, .Medium)
+				draw_text_right(&dl_h, "Per chat · off by default", Rect{row1.x, row1.y, row1.w - 48, row1.h}, 0, 11.5, th.text_muted, .Regular)
+				_ = cvoice_draw_header_btn(&dl_h, app, &th, "t-demo-off", row1.x + row1.w - 10, row1.y, row1.h, 0, 0, false)
+				// Bottom strip: ON (toggled on for this conversation)
+				_, _ = voice_toggle_thread_speak(&app.voice, "t-demo-on")
+				row2 := Rect{24, 78, hw - 48, 42}
+				draw_rect(&dl_h, row2, th.surfaces[2], 10, th.border, 1)
+				draw_text_centered_y(&dl_h, "Refactor voice bridge", row2.x + 14, row2, 13.0, th.text, .Medium)
+				draw_text_right(&dl_h, "Toggled on for this chat", Rect{row2.x, row2.y, row2.w - 48, row2.h}, 0, 11.5, th.text_secondary, .Regular)
+				_ = cvoice_draw_header_btn(&dl_h, app, &th, "t-demo-on", row2.x + row2.w - 10, row2.y, row2.h, 0, 0, false)
+				_ = diri_os_headless_render_png(fmt_cstr_t(png, "/04-header-speaker-states.png"), dl_h.count, hw, hh, &bg[0])
+			}
+
 			app.voice = saved_voice
 			g_pocket.install_state = saved_pst
 			g_pocket.checked_disk = saved_chk
@@ -803,6 +907,15 @@ test_notify_picker_and_preview_interaction :: proc(t: ^testing.T) {
 		}
 		testing.expect(t, notify_settings_escape(app), "Esc closes voice picker")
 		testing.expect(t, !g_notify_settings.voice_menu_open)
+
+		// Click Read replies aloud picker -> opens 3-way menu, selecting All chats updates speak_mode.
+		sr_click := g_notify_settings.speak_r
+		testing.expect(t, notify_settings_click(app, sr_click.x + 20, sr_click.y + 10))
+		testing.expect(t, g_notify_settings.speak_menu_open, "speak mode menu opens")
+		_, _ = draw_one(app, quads, cap_q, pane, dlg, &th, sr_click.x + 20, sr_click.y + 10, 0.0)
+		testing.expect(t, notify_settings_click(app, g_notify_settings.speak_menu_r.x + 20, g_notify_settings.speak_menu_r.y + NOTIFY_PICK_PAD + NOTIFY_PICK_ROW_H + 8))
+		testing.expect(t, !g_notify_settings.speak_menu_open, "menu closes on pick")
+		testing.expect_value(t, app.voice.speak_mode, Voice_Speak_Mode.All_Chats)
 	}
 }
 
@@ -812,6 +925,7 @@ test_tts_voice_prefs_json_roundtrip :: proc(t: ^testing.T) {
 	store_state_init(&st)
 	defer store_state_destroy(&st)
 	st.prefs.tts_voice = strings.clone("pocket:alba")
+	st.prefs.speak_mode = strings.clone("per_chat")
 
 	sb: strings.Builder
 	strings.builder_init(&sb, context.temp_allocator)
@@ -822,6 +936,7 @@ test_tts_voice_prefs_json_roundtrip :: proc(t: ^testing.T) {
 	defer store_state_destroy(&st2)
 	testing.expect(t, store_state_parse_json(transmute([]u8)strings.to_string(sb), &st2), "state JSON parses")
 	testing.expect_value(t, st2.prefs.tts_voice, "pocket:alba")
+	testing.expect_value(t, st2.prefs.speak_mode, "per_chat")
 }
 
 @(private = "file")
