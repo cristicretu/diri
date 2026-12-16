@@ -275,6 +275,23 @@ int32_t cua_hal_capture_window_jpeg_region(
     int32_t *out_w,
     int32_t *out_h
 );
+// Captures `frame_count` (2..4) cropped frames spaced by `interval_ms` (150..2000) and stitches
+// them side-by-side into one compact horizontal JPEG filmstrip with frame index badges ("1", "2", ...).
+int32_t cua_hal_capture_window_filmstrip_jpeg(
+    uint32_t window_id,
+    int32_t max_width,
+    int32_t quality,
+    float crop_x,
+    float crop_y,
+    float crop_w,
+    float crop_h,
+    bool trim_canvas,
+    int32_t frame_count,
+    int32_t interval_ms,
+    uint8_t **out_bytes,
+    int32_t *out_w,
+    int32_t *out_h
+);
 // Returns the last auto-detected tight phone bezel rectangle (0..1 full-window coords) for `window_id`.
 bool cua_hal_get_mirror_phone_rect(uint32_t window_id, float *out_x, float *out_y, float *out_w, float *out_h);
 void cua_hal_free_bytes(uint8_t *ptr);

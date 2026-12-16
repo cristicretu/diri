@@ -277,6 +277,7 @@ Batch_Report :: struct {
 	foreground:    string, // what came to the front, and whether it was undone ("" = nothing did)
 	delivery:      string,
 	verified:      bool,
+	harvested:     []string, // deduplicated rows collected by `harvest_list` ops in this batch
 }
 
 // Records that an app came to the front during this session's action (kept until the batch reports it).
@@ -337,6 +338,7 @@ session_act_batch :: proc(
 	last_was_wait := false
 	last_committed_fresh := false
 	last_was_home := false
+	harvested := make([dynamic]string, 0, 0, allocator)
 	for act, idx in actions {
 		// <1 µs mid-flight steering/abort check between every step so user interrupts
 		// halt cursor execution within 1 frame (~8 ms) and pivot immediately.
@@ -347,7 +349,7 @@ session_act_batch :: proc(
 			break
 		}
 		snap := session_curr_snapshot(s)
-		ok, aerr := registry_exec_action(reg, sm, s, snap, act)
+		ok, aerr := registry_exec_action(reg, sm, s, snap, act, &harvested)
 		if !ok {
 			report.error_msg = strings.clone(aerr, allocator)
 			break
@@ -355,8 +357,9 @@ session_act_batch :: proc(
 		report.executed += 1
 		w_act, is_wait := act.(Act_Wait_Idle)
 		st_act, is_scroll_to := act.(Act_Scroll_To)
-		last_was_wait = is_wait
-		last_committed_fresh = is_mirror && ((is_wait && len(w_act.text) > 0) || (is_scroll_to && len(st_act.name) > 0))
+		_, is_harvest := act.(Act_Harvest_List)
+		last_was_wait = is_wait || is_harvest
+		last_committed_fresh = is_mirror && ((is_wait && (len(w_act.text) > 0 || len(w_act.not_text) > 0)) || (is_scroll_to && len(st_act.name) > 0) || is_harvest)
 		is_home := false
 		if ca, ok_c := act.(Act_Click); ok_c {
 			if strings.equal_fold(ca.name, "Home") {
@@ -393,7 +396,7 @@ session_act_batch :: proc(
 				case Act_Hover: next_needs_snap = len(na.name) > 0 && na.ref == 0
 				case Act_Clear: next_needs_snap = len(na.name) > 0 && na.ref == 0
 				case Act_Goto:  next_needs_snap = is_mirror && strings.equal_fold(strings.trim_space(na.url), "back")
-				case Act_Select, Act_Scroll, Act_Scroll_To, Act_Key, Act_Swipe, Act_Drag, Act_Menu, Act_Wait_Idle, Act_Upload, Act_Dialog, Act_Rewind:
+				case Act_Select, Act_Scroll, Act_Scroll_To, Act_Scroll_To_Top, Act_Harvest_List, Act_Key, Act_Swipe, Act_Drag, Act_Menu, Act_Wait_Idle, Act_Upload, Act_Dialog, Act_Rewind:
 				}
 				if next_needs_snap {
 					_, _ = registry_observe(reg, sm, surface_id, agent_id, .Tree, MAX_NODES, context.temp_allocator)
@@ -421,6 +424,7 @@ session_act_batch :: proc(
 			delete(s.focus_note)
 			s.focus_note = ""
 		}
+		report.harvested = harvested[:]
 		report.elapsed_ms = time.duration_milliseconds(time.since(t0))
 		return report
 	}
@@ -458,6 +462,7 @@ session_act_batch :: proc(
 	}
 	report.diff_text = diff_text
 	report.diff_stats = dstats
+	report.harvested = harvested[:]
 	if len(s.focus_note) > 0 {
 		report.foreground = strings.clone(s.focus_note, allocator)
 		delete(s.focus_note)

@@ -121,6 +121,7 @@ script_run_chunk :: proc(
 	find_q: string,
 	max_chars: int,
 	allocator := context.temp_allocator,
+	harvested_out: ^[dynamic]string = nil,
 ) -> (out_text: string, executed: int, err_msg: string) {
 	if len(chunk) == 0 do return "", 0, ""
 	if len(surface) == 0 {
@@ -151,6 +152,11 @@ script_run_chunk :: proc(
 	}
 
 	rep := session_act_batch(ctx.reg, ctx.sm, surface, agent, acts[:], stop_ch, allocator)
+	if harvested_out != nil {
+		for row in rep.harvested {
+			append(harvested_out, strings.clone(row, harvested_out.allocator))
+		}
+	}
 	if len(rep.error_msg) > 0 {
 		return rep.diff_text, rep.executed, rep.error_msg
 	}
@@ -282,6 +288,7 @@ mcp_run_script :: proc(
 
 	reads := make([dynamic]string, 0, 4, context.temp_allocator)
 	read_labels := make([dynamic]string, 0, 4, context.temp_allocator)
+	harvested := make([dynamic]string, 0, 0, context.temp_allocator)
 
 	i := 0
 	for i < len(arr) {
@@ -307,7 +314,7 @@ mcp_run_script :: proc(
 			is_last := (j == len(arr))
 			diff, n_exec, cerr := script_run_chunk(
 				ctx, cur_surface, agent, arr[i:j], stop_ch,
-				is_last ? find_q : "", is_last ? max_chars : 0, context.temp_allocator,
+				is_last ? find_q : "", is_last ? max_chars : 0, context.temp_allocator, &harvested,
 			)
 			if len(diff) > 0 do last_diff = diff
 			executed += n_exec
@@ -322,7 +329,7 @@ mcp_run_script :: proc(
 
 		// Optional normal UI step: run in isolation, skip cleanly on failure.
 		if is_opt && !script_is_orchestration_op(op, aobj, cur_surface) {
-			diff, n_exec, cerr := script_run_chunk(ctx, cur_surface, agent, arr[i:i+1], false, "", 0, context.temp_allocator)
+			diff, n_exec, cerr := script_run_chunk(ctx, cur_surface, agent, arr[i:i+1], false, "", 0, context.temp_allocator, &harvested)
 			if len(cerr) > 0 {
 				skipped_opt += 1
 			} else {
@@ -564,6 +571,14 @@ mcp_run_script :: proc(
 			write_json_string(&sb, r)
 		}
 		strings.write_byte(&sb, '}')
+	}
+	if len(harvested) > 0 {
+		strings.write_string(&sb, `,"harvested":[`)
+		for row, idx in harvested {
+			if idx > 0 do strings.write_byte(&sb, ',')
+			write_json_string(&sb, row)
+		}
+		strings.write_byte(&sb, ']')
 	}
 	if failed_step >= 0 {
 		fmt.sbprintf(&sb, `,"failed_step":%d,"error":`, failed_step)
