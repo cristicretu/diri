@@ -97,6 +97,7 @@ reflex_sidecar_binary_installed :: proc() -> (string, bool) {
 	} else {
 		if env := os.get_env("DIRI_REFLEX_BIN", context.temp_allocator); len(env) > 0 {
 			if os.exists(env) do return strings.clone(env, context.temp_allocator), true
+			return "", false
 		}
 		home := cua_home_dir(context.temp_allocator)
 		if len(home) > 0 {
@@ -1195,10 +1196,12 @@ reflex_sidecar_state_diff_save_checkpoint :: proc(
 }
 
 // Computes cosine similarity between the current live frame of `wid` and a named checkpoint
-// (`reflex.state_diff`). Values > 0.98 indicate no meaningful visual transition (stuck).
+// (`reflex.state_diff`, scoped by `app_id` to match `reflex_sidecar_state_diff_save_checkpoint`).
+// Values > 0.98 indicate no meaningful visual transition (stuck).
 reflex_sidecar_state_diff :: proc(
 	wid: u32,
 	pid: i32,
+	app_id: string,
 	checkpoint_name := "checkpoint",
 ) -> (similarity: f32, ok: bool) {
 	when !(ODIN_OS == .Darwin && ODIN_ARCH == .arm64) {
@@ -1210,7 +1213,9 @@ reflex_sidecar_state_diff :: proc(
 
 		cp := len(checkpoint_name) > 0 ? checkpoint_name : "checkpoint"
 		sb := strings.builder_make(context.temp_allocator)
-		fmt.sbprintf(&sb, `{{"window_id":%d,"pid":%d,"checkpoint":`, wid, pid)
+		fmt.sbprintf(&sb, `{{"window_id":%d,"pid":%d,"app_id":`, wid, pid)
+		write_json_string(&sb, app_id)
+		strings.write_string(&sb, `,"checkpoint":`)
 		write_json_string(&sb, cp)
 		strings.write_string(&sb, `,"checkpoint_name":`)
 		write_json_string(&sb, cp)

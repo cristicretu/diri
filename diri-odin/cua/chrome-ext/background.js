@@ -2794,6 +2794,208 @@ async function followClick(tabId, about, before, step) {
   }
 }
 
+async function goBackTab(tabId) {
+  const beforeUrl = (await chrome.tabs.get(tabId).catch(() => null))?.url || "";
+  try {
+    await chrome.tabs.goBack(tabId);
+  } catch (e) {
+    // Fallback for SPA pushState / GitHub Turbo / React Router / Next.js navigations
+    // where chrome.tabs.goBack throws "Cannot find a next page in history."
+    const res = await run(tabId, () => {
+      const len = window.history.length;
+      if (len > 1) {
+        window.history.back();
+        return { ok: true, len };
+      }
+      return { ok: false, len };
+    }).catch(() => ({ ok: false, len: 0 }));
+    if (!res || !res.ok) throw e;
+  }
+  const deadline = Date.now() + 2500;
+  while (Date.now() < deadline) {
+    const cur = await chrome.tabs.get(tabId).catch(() => null);
+    if (!cur) break;
+    if (cur.status === "loading") {
+      await waitLoad(tabId, 8000);
+      break;
+    }
+    if (cur.url && cur.url !== beforeUrl) break;
+    await sleep(25);
+  }
+  await settle(tabId, 3000, 100);
+}
+
+// Extracts normalized [0..1] DOM nodes (matching AB_SCENE_NODES_JS) for the Unified Cross-Modal Scene Graph.
+function pageSceneNodes() {
+  const vw = Math.max(window.innerWidth || 1280, 1);
+  const vh = Math.max(window.innerHeight || 900, 1);
+  const INTER = 'a[href],button,input:not([type=hidden]),select,textarea,summary,[role=button],[role=link],[role=tab],[role=checkbox],[role=radio],[role=menuitem],[role=option],[role=switch],[role=combobox],[role=textbox],[role=searchbox],[role=gridcell],[role=columnheader],[contenteditable=""],[contenteditable=true],[draggable=true],[data-diri-ref]';
+  const SKIP = { SCRIPT: 1, STYLE: 1, NOSCRIPT: 1, TEMPLATE: 1, HEAD: 1, META: 1, LINK: 1, SVG: 1, PATH: 1, DEFS: 1 };
+  const clean = (s) => (s || '').replace(/\s+/g, ' ').trim();
+  const shown = (e) => {
+    if (!e || e.id === '__diri_cursor' || e.id === '__diri_cua_cursor' || e.id === '__diri_som') return false;
+    const w = (e.ownerDocument && e.ownerDocument.defaultView) || window;
+    const cs = w.getComputedStyle(e);
+    if (cs.display === 'none' || cs.visibility === 'hidden' || cs.opacity === '0') return false;
+    const r = e.getBoundingClientRect();
+    return r.width > 1 && r.height > 1 && r.bottom > 0 && r.right > 0 && r.top < vh * 1.2 && r.left < vw * 1.2;
+  };
+  const kind = (e) => {
+    const r = e.getAttribute && e.getAttribute('role');
+    if (r) return r.toLowerCase();
+    const t = e.tagName;
+    if (t === 'A') return 'link';
+    if (t === 'BUTTON' || t === 'SUMMARY') return 'button';
+    if (t === 'SELECT') return 'select';
+    if (t === 'TEXTAREA') return 'textbox';
+    if (t === 'INPUT') {
+      const ty = (e.type || 'text').toLowerCase();
+      if (ty === 'checkbox' || ty === 'radio') return ty;
+      if (/^(submit|button|reset|image)$/.test(ty)) return 'button';
+      return 'textbox';
+    }
+    if (t === 'IMG') return 'image';
+    if (t === 'TR') return 'row';
+    if (t === 'TD' || t === 'TH') return 'cell';
+    return e.isContentEditable ? 'textbox' : 'text';
+  };
+  const lbl = (e) => {
+    const a = clean(e.getAttribute && (e.getAttribute('aria-label') || e.getAttribute('title') || e.getAttribute('alt') || e.getAttribute('data-icon') || e.getAttribute('placeholder') || e.getAttribute('name')));
+    if (a) return a.slice(0, 120);
+    if (e.labels && e.labels[0]) { const lt = clean(e.labels[0].innerText); if (lt) return lt.slice(0, 120); }
+    if (e.tagName !== 'INPUT' && e.tagName !== 'TEXTAREA' && e.tagName !== 'SELECT') {
+      const tx = clean(e.innerText || e.textContent);
+      if (tx) return tx.slice(0, 120);
+    }
+    return '';
+  };
+  let nextN = window.__diriRefN || 0;
+  const ensureRef = (e) => {
+    let r = e.getAttribute && e.getAttribute('data-diri-ref');
+    if (!r) { nextN += 1; r = 'e' + nextN; try { e.setAttribute('data-diri-ref', r); } catch {} }
+    return r;
+  };
+  const out = [];
+  const seen = new WeakSet();
+  const scan = (root, ox, oy) => {
+    if (!root || out.length >= 420) return;
+    for (const el of root.querySelectorAll('*')) {
+      if (out.length >= 420) break;
+      if (seen.has(el) || SKIP[el.tagName] || !shown(el)) continue;
+      const isInter = !!(el.matches && el.matches(INTER));
+      const isLeafText = !isInter && (el.childElementCount === 0 || (/^(H[1-6]|LABEL|SPAN|P|TD|TH|LI|DT|DD|FIGCAPTION|SECTION|ARTICLE|DIALOG|STRONG|B)$/.test(el.tagName) && el.childElementCount <= 4));
+      const isContainer = !isInter && (el.getAttribute('role') === 'dialog' || el.getAttribute('role') === 'region' || el.getAttribute('aria-modal') === 'true' || el.hasAttribute('data-col') || el.hasAttribute('data-droppable') || el.hasAttribute('data-lane') || el.tagName === 'DIALOG' || (el.classList && (el.classList.contains('col') || el.classList.contains('column') || el.classList.contains('lane') || el.classList.contains('droppable'))));
+      if (isInter || isLeafText || isContainer) {
+        const l = isContainer ? clean(el.getAttribute('aria-label') || el.getAttribute('data-col') || (el.querySelector && el.querySelector('h1,h2,h3,h4,strong,[data-col-title]') && el.querySelector('h1,h2,h3,h4,strong,[data-col-title]').innerText) || '') : lbl(el);
+        const val = (el.tagName === 'INPUT' || el.tagName === 'TEXTAREA') ? clean(String(el.value || '')).slice(0, 80) : '';
+        if (isInter || l.length > 0) {
+          seen.add(el);
+          const r = el.getBoundingClientRect();
+          const ref = isInter ? ensureRef(el) : (el.getAttribute('data-diri-ref') || '');
+          out.push({ ref, role: kind(el), label: l, value: val, x: +((ox + r.left) / vw).toFixed(4), y: +((oy + r.top) / vh).toFixed(4), w: +(r.width / vw).toFixed(4), h: +(r.height / vh).toFixed(4), i: isInter });
+        }
+      }
+      if (el.shadowRoot) scan(el.shadowRoot, ox, oy);
+      if (el.tagName === 'IFRAME') {
+        try {
+          if (el.contentDocument) {
+            const fr = el.getBoundingClientRect();
+            scan(el.contentDocument, ox + fr.left + (el.clientLeft || 0), oy + fr.top + (el.clientTop || 0));
+          }
+        } catch {}
+      }
+    }
+  };
+  scan(document, 0, 0);
+  window.__diriRefN = nextN;
+  return out;
+}
+
+// Smooth in-page synthetic PointerEvent + MouseEvent (+ HTML5 DragEvent) drag with zero focus steal.
+async function pageSyntheticDrag(gx0, gy0, gx1, gy1, fSel, tSel, modsRaw, durationMs, isDraggable) {
+  const findDeep = (root, q) => {
+    if (!root || !q) return null;
+    const h = root.querySelector && root.querySelector(q);
+    if (h) return h;
+    for (const el of root.querySelectorAll('*')) {
+      if (el.shadowRoot) { const r = findDeep(el.shadowRoot, q); if (r) return r; }
+    }
+    return null;
+  };
+  const m = typeof modsRaw === 'number' ? modsRaw : 0;
+  const mf = { shiftKey: !!(m & 1), ctrlKey: !!(m & 2), altKey: !!(m & 4), metaKey: !!(m & 8) };
+  const src = (fSel && findDeep(document, fSel)) || document.elementFromPoint(gx0, gy0) || document.body;
+  const dst = (tSel && findDeep(document, tSel)) || document.elementFromPoint(gx1, gy1) || document.body;
+  const isCanvas = !!(src && src.tagName === 'CANVAS');
+  const dt = (isDraggable && typeof DataTransfer === 'function') ? new DataTransfer() : undefined;
+  const mkPt = (x, y, buttons, pressure) => Object.assign({
+    bubbles: true, cancelable: true, composed: true, view: window,
+    pointerId: 1, pointerType: 'mouse', isPrimary: true, width: 1, height: 1,
+    clientX: x, clientY: y,
+    pageX: x + window.scrollX, pageY: y + window.scrollY,
+    screenX: x, screenY: y,
+    button: 0, buttons, pressure,
+  }, mf);
+  const fire = (el, type, init, Ctor) => {
+    if (!el || typeof Ctor !== 'function') return;
+    try { el.dispatchEvent(new Ctor(type, init)); } catch {}
+  };
+
+  const pHover = mkPt(gx0, gy0, 0, 0);
+  fire(src, 'pointerover', pHover, PointerEvent);
+  fire(src, 'mouseover', pHover, MouseEvent);
+  fire(src, 'pointermove', pHover, PointerEvent);
+  fire(src, 'mousemove', pHover, MouseEvent);
+
+  const p0 = mkPt(gx0, gy0, 1, 0.5);
+  fire(src, 'pointerdown', p0, PointerEvent);
+  fire(src, 'mousedown', p0, MouseEvent);
+  if (isDraggable && typeof DragEvent === 'function') {
+    fire(src, 'dragstart', Object.assign({ dataTransfer: dt }, p0), DragEvent);
+  }
+
+  const dist = Math.hypot(gx1 - gx0, gy1 - gy0);
+  const steps = Math.max(8, Math.min(18, Math.round(dist / 24)));
+  // MessageChannel yields a real macrotask to React/canvas listeners without hitting
+  // Chromium's 1000ms background-tab setTimeout clamp (~0.1ms/step vs 1000ms/step!).
+  const yieldTick = () => new Promise((resolve) => {
+    try {
+      const mc = new MessageChannel();
+      mc.port1.onmessage = () => resolve();
+      mc.port2.postMessage(0);
+    } catch {
+      Promise.resolve().then(resolve);
+    }
+  });
+  await yieldTick();
+  for (let i = 1; i <= steps; i++) {
+    const t = i / steps;
+    const e = t * t * (3 - 2 * t);
+    const cx = gx0 + (gx1 - gx0) * e;
+    const cy = gy0 + (gy1 - gy0) * e;
+    const pm = mkPt(cx, cy, 1, 0.5);
+    const over = isCanvas ? src : (document.elementFromPoint(cx, cy) || dst || src);
+    fire(over, 'pointermove', pm, PointerEvent);
+    fire(over, 'mousemove', pm, MouseEvent);
+    if (isDraggable && typeof DragEvent === 'function') {
+      fire(over, 'dragover', Object.assign({ dataTransfer: dt }, pm), DragEvent);
+    }
+    await yieldTick();
+  }
+
+  const p1 = mkPt(gx1, gy1, 0, 0);
+  const finalDst = isCanvas ? src : (document.elementFromPoint(gx1, gy1) || dst || src);
+  if (isDraggable && typeof DragEvent === 'function') {
+    fire(finalDst, 'dragenter', Object.assign({ dataTransfer: dt }, p1), DragEvent);
+    fire(finalDst, 'dragover', Object.assign({ dataTransfer: dt }, p1), DragEvent);
+    fire(finalDst, 'drop', Object.assign({ dataTransfer: dt }, p1), DragEvent);
+    fire(src, 'dragend', Object.assign({ dataTransfer: dt }, p1), DragEvent);
+  }
+  fire(finalDst, 'pointerup', p1, PointerEvent);
+  fire(finalDst, 'mouseup', p1, MouseEvent);
+  return { ok: true };
+}
+
 async function doStep(tab, msg, step, trusted, batchState) {
   const tabId = tab.id;
   const parsed = parseRef(step.ref);
@@ -2803,16 +3005,17 @@ async function doStep(tab, msg, step, trusted, batchState) {
   const op = String(step.op || step.action || "").toLowerCase();
   switch (op) {
     case "goto": {
-      if (step.url === "back") await chrome.tabs.goBack(tabId);
-      else await chrome.tabs.update(tabId, { url: step.url });
-      await waitLoad(tabId, 8000);
-      await settle(tabId, 3000, 100);
+      if (step.url === "back") {
+        await goBackTab(tabId);
+      } else {
+        await chrome.tabs.update(tabId, { url: step.url });
+        await waitLoad(tabId, 8000);
+        await settle(tabId, 3000, 100);
+      }
       return "";
     }
     case "back": {
-      await chrome.tabs.goBack(tabId);
-      await waitLoad(tabId, 8000);
-      await settle(tabId, 3000, 100);
+      await goBackTab(tabId);
       return "";
     }
     case "dialog": {
@@ -3160,14 +3363,21 @@ async function doStep(tab, msg, step, trusted, batchState) {
     const gy1 = geom ? geom.y1 : (step.y1 ?? 0.5) * 800;
     const gvw = Math.max((geom && geom.vw) || 1280, 1);
     const gvh = Math.max((geom && geom.vh) || 800, 1);
-    const a0 = await runSafe(tabId, pageCursor, ["", gx0 / gvw, gy0 / gvh, msg.tint || "", msg.who || "", false, "grab", "", "", 0, prevCur]);
-    const a1 = await runSafe(tabId, pageCursor, ["", gx1 / gvw, gy1 / gvh, msg.tint || "", msg.who || "", false, "grab", "", "", 0, a0 || prevCur]);
-    if (a1 && typeof a1.x === "number") {
-      tabCursors.set(tabId, { x: a1.x, y: a1.y, nx: a1.x / gvw, ny: a1.y / gvh, mode: "arrow", tint: msg.tint || "", who: msg.who || "" });
+    // Avoid burning ~200ms per stroke on cursor glide animations during multi-stroke canvas batches.
+    const fastDragBatch = !!(batchState && batchState.totalDrags >= 2);
+    if (!fastDragBatch) {
+      const a0 = await runSafe(tabId, pageCursor, ["", gx0 / gvw, gy0 / gvh, msg.tint || "", msg.who || "", false, "grab", "", "", 0, prevCur]);
+      const a1 = await runSafe(tabId, pageCursor, ["", gx1 / gvw, gy1 / gvh, msg.tint || "", msg.who || "", false, "grab", "", "", 0, a0 || prevCur]);
+      if (a1 && typeof a1.x === "number") {
+        tabCursors.set(tabId, { x: a1.x, y: a1.y, nx: a1.x / gvw, ny: a1.y / gvh, mode: "arrow", tint: msg.tint || "", who: msg.who || "" });
+      }
+    } else {
+      tabCursors.set(tabId, { x: gx1, y: gy1, nx: gx1 / gvw, ny: gy1 / gvh, mode: "arrow", tint: msg.tint || "", who: msg.who || "" });
     }
-    // Deliver real CDP mouse drag for trusted drags OR any non-HTML5-draggable surface (calendars, time-grids,
-    // resize handles, canvases, sliders, dnd-kit) so isTrusted, setPointerCapture, and modifiers work natively!
-    if (trusted || !(geom && geom.draggable)) {
+    // Only attach CDP debugger for trusted OS/CDP drag when explicitly requested (`trusted: true`
+    // or `via: "cdp"`). Default drags dispatch smooth synthetic PointerEvent + MouseEvent sequences
+    // directly in-page so canvas/board/card drags run ~5-10x faster with ZERO focus steals!
+    if (trusted) {
       const [, dmods] = normalizeKeyAndMods("Enter", step.mods || 0);
       const cdpMods = (dmods & 1 ? 8 : 0) | (dmods & 2 ? 2 : 0) | (dmods & 4 ? 1 : 0) | (dmods & 8 ? 4 : 0);
       await attach(tabId);
@@ -3186,6 +3396,9 @@ async function doStep(tab, msg, step, trusted, batchState) {
       await sleep(25);
       return "";
     }
+    const [, dmods] = normalizeKeyAndMods("Enter", step.mods || 0);
+    await run(tabId, pageSyntheticDrag, [gx0, gy0, gx1, gy1, fSel, tSel, dmods, step.duration_ms || 90, !!(geom && geom.draggable)], "ISOLATED", 8000);
+    return "";
   }
   // Always deliver real CDP mouseMoved on `hover` (even when `trusted` is false) so CSS `:hover`
   // / Tailwind `group-hover:*` action bars reveal reliably, PLUS dispatch JS pointer/mouse enter events.
@@ -3731,6 +3944,13 @@ const OPS = {
     return { tab: tab.id, text: await snapshotOf(tab.id) };
   },
 
+  async scene_nodes(msg) {
+    const tab = await usableTab(msg);
+    if (tab.status !== "complete") await waitLoad(tab.id, 5000);
+    const nodes = await runSafe(tab.id, pageSceneNodes, []);
+    return { tab: tab.id, nodes: Array.isArray(nodes) ? nodes : [] };
+  },
+
   async read_ref(msg) {
     const tab = await usableTab(msg);
     if (tab.status !== "complete") await waitLoad(tab.id, 5000);
@@ -3753,7 +3973,13 @@ const OPS = {
     const t0 = performance.now();
     let executed = 0;
     let error = "";
-    const batchState = { copied: "", dialog: null, notes: [] };
+    const stepsArr = Array.isArray(msg.steps) ? msg.steps : [];
+    const totalDrags = stepsArr.filter((st) => String(st && (st.op || st.action) || "").toLowerCase() === "drag").length;
+    const pureScrollBatch = stepsArr.length > 0 && stepsArr.every((st) => {
+      const o = String(st && (st.op || st.action) || "").toLowerCase();
+      return o === "scroll" || o === "swipe" || o === "scroll_to" || o === "scroll_to_top" || o === "wait";
+    });
+    const batchState = { copied: "", dialog: null, notes: [], totalDrags };
     spawnedBy.set(tab.id, []);
     let guardedWin = null;
     try {
@@ -3763,28 +3989,37 @@ const OPS = {
         guardedWin = tab.windowId;
       }
     } catch {}
-    const unwatch = await watchTab(tab.id);
+    const unwatch = pureScrollBatch ? (async () => {}) : await watchTab(tab.id);
     let snapText = "";
     try {
-      for (const step of msg.steps || []) {
+      for (const step of stepsArr) {
         const trusted = msg.via === "cdp" || !!step.trusted;
         error = await doStep(tab, msg, step, trusted, batchState);
-        if (error) break;
+        if (error) {
+          if (step && step.optional) { error = ""; continue; }
+          break;
+        }
         executed++;
         if (step.op === "click" || (step.op === "key" && /^(enter|return)$/i.test(step.key || "")) || step.submit) {
           await settle(tab.id, 1500, msg.fast_batch ? 15 : 25);
         }
       }
-      const lastStep = (msg.steps && msg.steps.length) ? msg.steps[msg.steps.length - 1] : null;
-      if (!batchState.dialog && !msg.fast_batch && lastStep && (lastStep.op === "click" || lastStep.op === "drag")) {
+      const lastStep = stepsArr.length ? stepsArr[stepsArr.length - 1] : null;
+      if (!batchState.dialog && !msg.fast_batch && !pureScrollBatch && lastStep && (lastStep.op === "click" || (lastStep.op === "drag" && totalDrags <= 1))) {
         // Give async React/Closure popovers (e.g. Google Calendar event details, Sheets modals)
         // a brief window to start mounting before settle() checks quiet time.
         await sleep(55);
       }
-      if (!batchState.dialog) await settle(tab.id, msg.fast_batch ? 2000 : 5000, msg.fast_batch ? 15 : 35);
+      if (!batchState.dialog) {
+        if (pureScrollBatch) {
+          await sleep(15);
+        } else {
+          await settle(tab.id, msg.fast_batch ? 2000 : 5000, msg.fast_batch ? 15 : 35);
+        }
+      }
       // Capture snapshot BEFORE detaching CDP so CSS `:hover`-revealed toolbars (e.g. Slack/Discord
       // message actions) stay visible in the returned snapshot!
-      if (!batchState.dialog && !(msg.fast_batch && !error)) {
+      if (!batchState.dialog && !msg.skip_snapshot && !(msg.fast_batch && !error)) {
         try { snapText = await snapshotOf(tab.id); } catch {}
       }
     } finally {

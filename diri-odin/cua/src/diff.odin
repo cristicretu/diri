@@ -94,6 +94,43 @@ snapshot_compute_hash :: proc(snap: ^Ui_Snapshot) -> u64 {
 	return h
 }
 
+// Truncates `s` to at most `max_bytes` bytes without ever splitting a multi-byte UTF-8 rune.
+// Also strips any trailing incomplete UTF-8 sequence if present at the boundary.
+utf8_truncate_bytes :: proc(s: string, max_bytes: int) -> string {
+	if max_bytes <= 0 || len(s) == 0 do return ""
+	end := min(len(s), max_bytes)
+	// Walk back over any continuation bytes (10xxxxxx) at the cut boundary.
+	if end < len(s) {
+		for end > 0 && (s[end] & 0xC0) == 0x80 {
+			end -= 1
+		}
+	}
+	if end == 0 do return ""
+	// Verify the final rune before `end` is complete (guards against already-truncated inputs).
+	i := end
+	for i > 0 && (s[i - 1] & 0xC0) == 0x80 {
+		i -= 1
+	}
+	if i == 0 do return ""
+	lead := s[i - 1]
+	expected := 1
+	if (lead & 0x80) == 0x00 {
+		expected = 1
+	} else if (lead & 0xE0) == 0xC0 {
+		expected = 2
+	} else if (lead & 0xF0) == 0xE0 {
+		expected = 3
+	} else if (lead & 0xF8) == 0xF0 {
+		expected = 4
+	} else {
+		return s[:i - 1]
+	}
+	if end - (i - 1) < expected {
+		return s[:i - 1]
+	}
+	return s[:end]
+}
+
 compact_nodes_into_snapshot :: proc(
 	raw: []Ui_Node,
 	out: ^Ui_Snapshot,
@@ -110,10 +147,8 @@ compact_nodes_into_snapshot :: proc(
 		if !node_is_interesting(n) do continue
 		if len(kept) >= MAX_NODES do break
 		c := n
-		c.label = strings.trim_space(c.label)
-		c.value = strings.trim_space(c.value)
-		if len(c.label) > 120 do c.label = c.label[:120]
-		if len(c.value) > 120 do c.value = c.value[:120]
+		c.label = utf8_truncate_bytes(strings.trim_space(c.label), 120)
+		c.value = utf8_truncate_bytes(strings.trim_space(c.value), 120)
 		append(&kept, c)
 	}
 

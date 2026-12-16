@@ -980,7 +980,7 @@ ab_format_snapshot :: proc(surface_id: string, snap: Ab_Snapshot, find: string, 
 		fmt.sbprintf(&sb, "no line matches %q (0 of %d lines); showing summary:\n", find, total)
 		body, matched, total = ab_filter_lines(s.lines, "")
 		if len(body) > 1500 {
-			body = body[:1500]
+			body = utf8_truncate_bytes(body, 1500)
 		}
 	}
 	start_line := max(0, offset)
@@ -1001,9 +1001,9 @@ ab_format_snapshot :: proc(surface_id: string, snap: Ab_Snapshot, find: string, 
 	if len(body) > limit {
 		cut := limit
 		for cut > 0 && body[cut - 1] != '\n' do cut -= 1
-		if cut == 0 do cut = limit
-		shown := strings.count(body[:cut], "\n")
-		strings.write_string(&sb, body[:cut])
+		chunk := cut > 0 ? body[:cut] : utf8_truncate_bytes(body, limit)
+		shown := strings.count(chunk, "\n")
+		strings.write_string(&sb, chunk)
 		if start_line > 0 {
 			fmt.sbprintf(&sb, "(lines %d-%d of %d; pass offset:%d for next page, or find)\n", start_line + 1, start_line + shown, matched, start_line + shown)
 		} else {
@@ -1131,11 +1131,25 @@ ab_open :: proc(url: string, find: string, max_chars: int, allocator := context.
 	return ab_render_after(t, snap, find, max_chars, true, allocator), t.surface_id, ""
 }
 
-// A URL or bare host name ("cretu.dev"), as opposed to a file path.
+ab_is_file_web_url :: proc(s: string) -> bool {
+	u := strings.to_lower(strings.trim_space(s), context.temp_allocator)
+	if !strings.has_prefix(u, "file://") do return false
+	path := u
+	if q := strings.index_byte(path, '?'); q >= 0 do path = path[:q]
+	if h := strings.index_byte(path, '#'); h >= 0 do path = path[:h]
+	return strings.has_suffix(path, ".html") ||
+		strings.has_suffix(path, ".htm") ||
+		strings.has_suffix(path, ".xhtml") ||
+		strings.has_suffix(path, ".svg") ||
+		strings.has_suffix(path, ".pdf")
+}
+
+// A URL or bare host name ("cretu.dev"), or a `file://` web document (.html/.htm/.xhtml/.svg/.pdf).
 ab_is_web_target :: proc(s: string) -> bool {
 	u := strings.to_lower(strings.trim_space(s), context.temp_allocator)
 	if len(u) == 0 do return false
 	if strings.has_prefix(u, "http://") || strings.has_prefix(u, "https://") do return true
+	if strings.has_prefix(u, "file://") do return ab_is_file_web_url(u)
 	if strings.contains(u, "://") || strings.has_prefix(u, "/") || strings.has_prefix(u, "~") || strings.has_prefix(u, ".") do return false
 	if strings.contains_any(u, " \t") do return false
 	host := u
@@ -1639,9 +1653,9 @@ AB_SCENE_NODES_JS :: `(() => {
       if (seen.has(el) || SKIP[el.tagName] || !shown(el)) continue;
       const isInter = !!(el.matches && el.matches(INTER));
       const isLeafText = !isInter && (el.childElementCount === 0 || /^(H[1-6]|LABEL|SPAN|P|TD|TH|LI|DT|DD|FIGCAPTION|SECTION|ARTICLE|DIALOG)$/.test(el.tagName) && el.childElementCount <= 4);
-      const isContainer = !isInter && (el.getAttribute('role') === 'dialog' || el.getAttribute('role') === 'region' || el.getAttribute('aria-modal') === 'true' || el.hasAttribute('data-col') || el.tagName === 'DIALOG');
+      const isContainer = !isInter && (el.getAttribute('role') === 'dialog' || el.getAttribute('role') === 'region' || el.getAttribute('aria-modal') === 'true' || el.hasAttribute('data-col') || el.hasAttribute('data-droppable') || el.hasAttribute('data-lane') || el.tagName === 'DIALOG' || (el.classList && (el.classList.contains('col') || el.classList.contains('column') || el.classList.contains('lane') || el.classList.contains('droppable'))));
       if (isInter || isLeafText || isContainer) {
-        const l = isContainer ? clean(el.getAttribute('aria-label') || el.getAttribute('data-col') || (el.querySelector && el.querySelector('h1,h2,h3,h4') && el.querySelector('h1,h2,h3,h4').innerText) || '') : lbl(el);
+        const l = isContainer ? clean(el.getAttribute('aria-label') || el.getAttribute('data-col') || (el.querySelector && el.querySelector('h1,h2,h3,h4,strong,[data-col-title]') && el.querySelector('h1,h2,h3,h4,strong,[data-col-title]').innerText) || '') : lbl(el);
         const val = (el.tagName === 'INPUT' || el.tagName === 'TEXTAREA') ? clean(String(el.value || '')).slice(0, 80) : '';
         if (isInter || l.length > 0) {
           seen.add(el);

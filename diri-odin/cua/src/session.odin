@@ -415,7 +415,7 @@ session_act_batch :: proc(
 				if cls_ok {
 					used_reflex_cls = true
 					if !is_stuck {
-						if diff_sim, diff_ok := reflex_sidecar_state_diff(step_info.window_id, step_info.pid, cp_name); diff_ok && diff_sim > 0.98 {
+						if diff_sim, diff_ok := reflex_sidecar_state_diff(step_info.window_id, step_info.pid, step_info.app_or_url, cp_name); diff_ok && diff_sim > 0.98 {
 							is_stuck = true
 						}
 					}

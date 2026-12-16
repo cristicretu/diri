@@ -624,6 +624,12 @@ mcp_dispatch_tool :: proc(
 		if ext_is_surface(surface) {
 			trace_backend("extension")
 			defer trace_tab_origin(surface)
+			if has_spatial {
+				sq := Scene_Query{role = role_q, name = find_q, spatial = spatial}
+				text, err := ext_find_spatial(surface, sq, allocator)
+				if len(err) > 0 do return strings.clone(err, allocator), true
+				return text, false
+			}
 			q := len(find_q) > 0 ? find_q : role_q
 			text, _, err := ext_observe(surface, "snapshot", q, 3000, allocator)
 			if len(err) > 0 do return strings.clone(err, allocator), true
@@ -691,9 +697,13 @@ mcp_dispatch_tool :: proc(
 		info, found := registry_resolve_surface(ctx.reg, ctx.sm, surface, context.temp_allocator)
 		if !found do return fmt.aprintf("surface not found: %s", surface, allocator = allocator), true
 		trace_app(info.app_or_url)
+		if allowed, reason := cua_desktop_close_allowed(ctx.reg, info, close_app, allocator); !allowed {
+			return reason, true
+		}
 		ebuf: [160]u8
 		ok := cua_hal_close_window_or_app(info.pid, info.window_id, close_app, &ebuf[0], i32(len(ebuf)))
 		if !ok do return strings.clone(cstr_buf_to_string(ebuf[:]), allocator), true
+		delete_key(&ctx.reg.agent_opened_windows, info.window_id)
 		_ = session_release(ctx.sm, surface)
 		return fmt.aprintf(`{{"closed":true,"surface":%q,"app":%q}}`, surface, info.app_or_url, allocator = allocator), false
 
@@ -743,7 +753,21 @@ mcp_dispatch_tool :: proc(
 					}
 					if snap != nil {
 						if n, nok := snapshot_find_ref(snap, rn); nok {
-							return fmt.aprintf("[%s] @%d %s %q\n%s", surface, n.ref, node_role_short(n.role), n.label, n.value, allocator = allocator), false
+							val_out := n.value
+							max_c := jint(args, "max_chars", 0)
+							if info, found := registry_resolve_surface(ctx.reg, ctx.sm, surface, context.temp_allocator); found &&
+							   info.kind == .Desktop_Window && n.native_id != 0 && !(.Ocr_Derived in n.flags) {
+								buf_cap := clamp(max_c > 0 ? max_c + 1 : 65536, 4096, 262144)
+								live_buf := make([]u8, buf_cap, context.temp_allocator)
+								got := cua_hal_ax_read_value(info.pid, n.native_id, &live_buf[0], i32(len(live_buf)))
+								if got >= 0 {
+									val_out = string(live_buf[:got])
+								}
+							}
+							if max_c > 0 && len(val_out) > max_c {
+								val_out = utf8_truncate_bytes(val_out, max_c)
+							}
+							return fmt.aprintf("[%s] @%d %s %q\n%s", surface, n.ref, node_role_short(n.role), n.label, val_out, allocator = allocator), false
 						}
 					}
 				}
@@ -914,17 +938,26 @@ mcp_dispatch_tool :: proc(
 		fg := jbool(args, "foreground", false)
 		trace_set_origin_url(len(url) > 0 ? url : "")
 		if len(app) == 0 && !fg && ab_is_web_target(url) && !ctx.reg.mock_only {
-			if ext_connect() || (len(profile) == 0 && ext_offer_setup()) {
+			is_file_web := ab_is_file_web_url(url)
+			// Local `file://` HTML/SVG/PDF documents carry no browser login session and Chrome
+			// extensions block `file://` scripting by default, so route them directly to an
+			// isolated headless CDP `tab:` unless a specific profile was requested.
+			if (!is_file_web || len(strings.trim_space(profile)) > 0) && (ext_connect() || (len(profile) == 0 && ext_offer_setup())) {
 				trace_backend("extension")
 				trace_delivery("ext_open")
 				text, sid, err, unreachable := ext_open(url, jstr(args, "find"), jint(args, "max_chars", 0), allocator, profile)
 				if !unreachable {
-					if len(err) > 0 do return err, true
-					mcp_set_last_surface(ctx, sid)
-					return text, false
+					if len(err) == 0 {
+						mcp_set_last_surface(ctx, sid)
+						return text, false
+					}
+					if !is_file_web {
+						return err, true
+					}
+					delete(err, allocator)
 				}
 			}
-			if len(strings.trim_space(profile)) > 0 {
+			if len(strings.trim_space(profile)) > 0 && !is_file_web {
 				return fmt.aprintf("browser profile %q was requested, but no browser extension is connected (check Settings > Computer use)", profile, allocator = allocator), true
 			}
 			trace_backend("headless")
@@ -933,6 +966,7 @@ mcp_dispatch_tool :: proc(
 			if len(err) > 0 do return strings.clone(err, allocator), true
 			mcp_set_last_surface(ctx, sid)
 			_, _ = session_acquire(ctx.sm, sid, jstr(args, "agent_id", DEFAULT_AGENT_ID))
+			if is_file_web do return strings.clone(text, allocator), false
 			return strings.concatenate({EXT_LOGGED_OUT_NOTE, text}, allocator), false
 		}
 		trace_backend("desktop")
