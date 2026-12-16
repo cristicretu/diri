@@ -1518,3 +1518,316 @@ reflex_sidecar_watch_roi :: proc(
 		return reflex_parse_watch_roi_resp(resp, allocator)
 	}
 }
+
+// ── Live VideoToolbox H.264 Stream IPC Seam (`reflex.stream_*`) ──────────────
+// Strictly preserves the AGPL-3.0 `~/.diri-odin/reflex.sock` OS-process IPC boundary.
+// Compiles cleanly to a no-op on Linux, Windows, and Intel Macs; returns graceful
+// `( {}, false )` when `diri-reflex` is not listening or lacks stream methods.
+
+Reflex_Stream_Start_Result :: struct {
+	ok:           bool,
+	stream_id:    string,
+	window_id:    u32,
+	url:          string,
+	ws_url:       string,
+	token:        string,
+	codec:        string,
+	bind:         string,
+	port:         int,
+	width:        int,
+	height:       int,
+	max_fps:      int,
+	bitrate_kbps: int,
+	interactive:  bool,
+	encode_ms:    f32,
+	first_idr_ms: f32,
+	error_msg:    string,
+}
+
+Reflex_Stream_Stop_Result :: struct {
+	ok:        bool,
+	stopped:   int,
+	stream_id: string,
+	window_id: u32,
+	error_msg: string,
+}
+
+Reflex_Stream_Status_Entry :: struct {
+	stream_id:   string,
+	window_id:   u32,
+	url:         string,
+	ws_url:      string,
+	token:       string,
+	codec:       string,
+	port:        int,
+	width:       int,
+	height:      int,
+	clients:     int,
+	frames_sent: u64,
+	bytes_sent:  u64,
+	fps:         f32,
+	encode_ms:   f32,
+	interactive: bool,
+	active:      bool,
+}
+
+Reflex_Stream_Status_Result :: struct {
+	ok:        bool,
+	streams:   []Reflex_Stream_Status_Entry,
+	error_msg: string,
+}
+
+@(private = "file")
+reflex_json_u64 :: proc(obj: json.Object, key: string, def: u64 = 0) -> u64 {
+	v, ok := obj[key]
+	if !ok do return def
+	#partial switch n in v {
+	case json.Integer: return n >= 0 ? u64(n) : def
+	case json.Float:   return n >= 0 ? u64(n) : def
+	case json.String:
+		if parsed, pok := strconv.parse_u64(strings.trim_space(n)); pok do return parsed
+	}
+	return def
+}
+
+// Pure JSON-RPC params serializer for `reflex.stream_start`.
+reflex_build_stream_start_params :: proc(
+	wid: u32,
+	max_fps: int = 30,
+	max_width: int = 1280,
+	bitrate_kbps: int = 2500,
+	bind: string = "local",
+	port: int = 0,
+	interactive: bool = true,
+	allocator := context.temp_allocator,
+) -> string {
+	eff_fps := clamp(max_fps > 0 ? max_fps : 30, 1, 60)
+	eff_w := clamp(max_width > 0 ? max_width : 1280, 320, 3840)
+	eff_br := clamp(bitrate_kbps > 0 ? bitrate_kbps : 2500, 250, 20000)
+	eff_bind := strings.trim_space(bind)
+	if len(eff_bind) == 0 do eff_bind = "local"
+	eff_port := clamp(port, 0, 65535)
+
+	sb := strings.builder_make(allocator)
+	fmt.sbprintf(
+		&sb,
+		`{{"window_id":%d,"max_fps":%d,"max_width":%d,"bitrate_kbps":%d,"bind":`,
+		wid, eff_fps, eff_w, eff_br,
+	)
+	write_json_string(&sb, eff_bind)
+	fmt.sbprintf(&sb, `,"port":%d,"interactive":%s}}`, eff_port, interactive ? "true" : "false")
+	return strings.to_string(sb)
+}
+
+// Pure JSON-RPC params serializer for `reflex.stream_stop`.
+reflex_build_stream_stop_params :: proc(
+	stream_id: string = "",
+	wid: u32 = 0,
+	allocator := context.temp_allocator,
+) -> string {
+	sid := strings.trim_space(stream_id)
+	sb := strings.builder_make(allocator)
+	strings.write_byte(&sb, '{')
+	wrote := false
+	if len(sid) > 0 && sid != "all" {
+		strings.write_string(&sb, `"stream_id":`)
+		write_json_string(&sb, sid)
+		wrote = true
+	}
+	if wid != 0 {
+		if wrote do strings.write_byte(&sb, ',')
+		fmt.sbprintf(&sb, `"window_id":%d`, wid)
+		wrote = true
+	}
+	if sid == "all" || (!wrote) {
+		if wrote do strings.write_byte(&sb, ',')
+		strings.write_string(&sb, `"all":true`)
+	}
+	strings.write_byte(&sb, '}')
+	return strings.to_string(sb)
+}
+
+// Pure JSON-RPC params serializer for `reflex.stream_status`.
+reflex_build_stream_status_params :: proc(
+	stream_id: string = "",
+	allocator := context.temp_allocator,
+) -> string {
+	sid := strings.trim_space(stream_id)
+	if len(sid) == 0 do return strings.clone("{}", allocator)
+	sb := strings.builder_make(allocator)
+	strings.write_string(&sb, `{"stream_id":`)
+	write_json_string(&sb, sid)
+	strings.write_byte(&sb, '}')
+	return strings.to_string(sb)
+}
+
+// Pure JSON-RPC response parser for `reflex.stream_start`.
+reflex_parse_stream_start_resp :: proc(
+	resp: string,
+	allocator := context.temp_allocator,
+) -> (out: Reflex_Stream_Start_Result, ok: bool) {
+	res, pok := reflex_parse_result_obj(resp)
+	if !pok do return {}, false
+
+	out.ok = jbool(res, "ok", false)
+	if !out.ok {
+		out.error_msg = strings.clone(jstr(res, "error", "reflex stream_start failed"), allocator)
+		return out, false
+	}
+
+	out.stream_id = strings.clone(jstr(res, "stream_id"), allocator)
+	out.window_id = u32(max(0, jint(res, "window_id", jint(res, "wid", 0))))
+	out.url = strings.clone(jstr(res, "url"), allocator)
+	out.ws_url = strings.clone(jstr(res, "ws_url"), allocator)
+	out.token = strings.clone(jstr(res, "token"), allocator)
+	out.codec = strings.clone(jstr(res, "codec", "h264"), allocator)
+	out.bind = strings.clone(jstr(res, "bind", "local"), allocator)
+	out.port = max(0, jint(res, "port", 0))
+	out.width = max(0, jint(res, "width", 0))
+	out.height = max(0, jint(res, "height", 0))
+	out.max_fps = max(0, jint(res, "max_fps", 0))
+	out.bitrate_kbps = max(0, jint(res, "bitrate_kbps", 0))
+	out.interactive = jbool(res, "interactive", true)
+	out.encode_ms = jf32(res, "encode_ms", jf32(res, "avg_encode_ms", 0))
+	out.first_idr_ms = jf32(res, "first_idr_ms", jf32(res, "idr_ms", 0))
+	return out, true
+}
+
+// Pure JSON-RPC response parser for `reflex.stream_stop`.
+reflex_parse_stream_stop_resp :: proc(
+	resp: string,
+	allocator := context.temp_allocator,
+) -> (out: Reflex_Stream_Stop_Result, ok: bool) {
+	res, pok := reflex_parse_result_obj(resp)
+	if !pok do return {}, false
+
+	out.ok = jbool(res, "ok", false)
+	out.stopped = max(0, jint(res, "stopped", out.ok ? 1 : 0))
+	out.stream_id = strings.clone(jstr(res, "stream_id"), allocator)
+	out.window_id = u32(max(0, jint(res, "window_id", jint(res, "wid", 0))))
+	if !out.ok {
+		out.error_msg = strings.clone(jstr(res, "error", "reflex stream_stop failed"), allocator)
+		return out, false
+	}
+	return out, true
+}
+
+@(private = "file")
+reflex_parse_stream_status_entry :: proc(
+	o: json.Object,
+	allocator := context.temp_allocator,
+) -> Reflex_Stream_Status_Entry {
+	return Reflex_Stream_Status_Entry{
+		stream_id   = strings.clone(jstr(o, "stream_id"), allocator),
+		window_id   = u32(max(0, jint(o, "window_id", jint(o, "wid", 0)))),
+		url         = strings.clone(jstr(o, "url"), allocator),
+		ws_url      = strings.clone(jstr(o, "ws_url"), allocator),
+		token       = strings.clone(jstr(o, "token"), allocator),
+		codec       = strings.clone(jstr(o, "codec", "h264"), allocator),
+		port        = max(0, jint(o, "port", 0)),
+		width       = max(0, jint(o, "width", 0)),
+		height      = max(0, jint(o, "height", 0)),
+		clients     = max(0, jint(o, "clients", 0)),
+		frames_sent = reflex_json_u64(o, "frames_sent", 0),
+		bytes_sent  = reflex_json_u64(o, "bytes_sent", 0),
+		fps         = jf32(o, "fps", 0),
+		encode_ms   = jf32(o, "encode_ms", jf32(o, "avg_encode_ms", 0)),
+		interactive = jbool(o, "interactive", true),
+		active      = jbool(o, "active", true),
+	}
+}
+
+// Pure JSON-RPC response parser for `reflex.stream_status`.
+// Accepts either `{"result":{"ok":true,"streams":[...]}}` or a single-stream result object.
+reflex_parse_stream_status_resp :: proc(
+	resp: string,
+	allocator := context.temp_allocator,
+) -> (out: Reflex_Stream_Status_Result, ok: bool) {
+	res, pok := reflex_parse_result_obj(resp)
+	if !pok do return {}, false
+
+	out.ok = jbool(res, "ok", false)
+	if !out.ok {
+		out.error_msg = strings.clone(jstr(res, "error", "reflex stream_status failed"), allocator)
+		return out, false
+	}
+
+	if sv, has_s := res["streams"]; has_s {
+		if arr, is_arr := sv.(json.Array); is_arr {
+			entries := make([dynamic]Reflex_Stream_Status_Entry, 0, len(arr), allocator)
+			for item in arr {
+				o, is_o := item.(json.Object)
+				if !is_o do continue
+				append(&entries, reflex_parse_stream_status_entry(o, allocator))
+			}
+			out.streams = entries[:]
+			return out, true
+		}
+	}
+
+	if len(jstr(res, "stream_id")) > 0 || jint(res, "window_id", 0) > 0 {
+		entries := make([]Reflex_Stream_Status_Entry, 1, allocator)
+		entries[0] = reflex_parse_stream_status_entry(res, allocator)
+		out.streams = entries
+	}
+	return out, true
+}
+
+// Starts a hardware VideoToolbox H.264 WebSocket stream on `wid` via `diri-reflex`.
+// No-op on Linux, Windows, and Intel Macs.
+reflex_sidecar_stream_start :: proc(
+	wid: u32,
+	max_fps: int = 30,
+	max_width: int = 1280,
+	bitrate_kbps: int = 2500,
+	bind: string = "local",
+	port: int = 0,
+	interactive: bool = true,
+	allocator := context.temp_allocator,
+) -> (res_out: Reflex_Stream_Start_Result, ok: bool) {
+	when !(ODIN_OS == .Darwin && ODIN_ARCH == .arm64) {
+		return {}, false
+	} else {
+		if wid == 0 do return {}, false
+		if !reflex_sidecar_ensure_daemon() do return {}, false
+		params := reflex_build_stream_start_params(wid, max_fps, max_width, bitrate_kbps, bind, port, interactive, context.temp_allocator)
+		resp, rok := reflex_sidecar_rpc_call("reflex.stream_start", params, context.temp_allocator)
+		if !rok do return {}, false
+		return reflex_parse_stream_start_resp(resp, allocator)
+	}
+}
+
+// Stops one or all active VideoToolbox H.264 streams in `diri-reflex`.
+// No-op on Linux, Windows, and Intel Macs.
+reflex_sidecar_stream_stop :: proc(
+	stream_id: string = "",
+	wid: u32 = 0,
+	allocator := context.temp_allocator,
+) -> (res_out: Reflex_Stream_Stop_Result, ok: bool) {
+	when !(ODIN_OS == .Darwin && ODIN_ARCH == .arm64) {
+		return {}, false
+	} else {
+		if !reflex_sidecar_daemon_listening() do return {}, false
+		params := reflex_build_stream_stop_params(stream_id, wid, context.temp_allocator)
+		resp, rok := reflex_sidecar_rpc_call("reflex.stream_stop", params, context.temp_allocator)
+		if !rok do return {}, false
+		return reflex_parse_stream_stop_resp(resp, allocator)
+	}
+}
+
+// Queries status for one or all active VideoToolbox H.264 streams in `diri-reflex`.
+// No-op on Linux, Windows, and Intel Macs.
+reflex_sidecar_stream_status :: proc(
+	stream_id: string = "",
+	allocator := context.temp_allocator,
+) -> (res_out: Reflex_Stream_Status_Result, ok: bool) {
+	when !(ODIN_OS == .Darwin && ODIN_ARCH == .arm64) {
+		return {}, false
+	} else {
+		if !reflex_sidecar_daemon_listening() do return {}, false
+		params := reflex_build_stream_status_params(stream_id, context.temp_allocator)
+		resp, rok := reflex_sidecar_rpc_call("reflex.stream_status", params, context.temp_allocator)
+		if !rok do return {}, false
+		return reflex_parse_stream_status_resp(resp, allocator)
+	}
+}

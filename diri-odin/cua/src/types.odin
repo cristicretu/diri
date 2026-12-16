@@ -510,6 +510,18 @@ Act_Watch :: struct {
 	timeout_ms:  int,
 }
 
+Act_Stream :: struct {
+	action:       string,
+	stream_id:    string,
+	surface:      string,
+	bind:         string,
+	max_fps:      int,
+	max_width:    int,
+	bitrate_kbps: int,
+	port:         int,
+	interactive:  bool,
+}
+
 Action :: union {
 	Act_Click,
 	Act_Fill,
@@ -532,6 +544,7 @@ Action :: union {
 	Act_Rewind,
 	Act_Mute,
 	Act_Watch,
+	Act_Stream,
 }
 
 action_verify_opts :: proc(act: Action) -> Action_Verify {
@@ -554,7 +567,7 @@ action_verify_opts :: proc(act: Action) -> Action_Verify {
 	case Act_Goto:          return {a.verify_state, a.auto_rewind, a.state_name}
 	case Act_Upload:        return {a.verify_state, a.auto_rewind, a.state_name}
 	case Act_Dialog:        return {a.verify_state, a.auto_rewind, a.state_name}
-	case Act_Rewind, Act_Mute, Act_Watch: return {}
+	case Act_Rewind, Act_Mute, Act_Watch, Act_Stream: return {}
 	}
 	return {}
 }
@@ -580,7 +593,7 @@ action_set_verify_opts :: proc(act: ^Action, v: Action_Verify) {
 	case Act_Goto:          a.verify_state = v.verify_state; a.auto_rewind = v.auto_rewind; a.state_name = v.state_name
 	case Act_Upload:        a.verify_state = v.verify_state; a.auto_rewind = v.auto_rewind; a.state_name = v.state_name
 	case Act_Dialog:        a.verify_state = v.verify_state; a.auto_rewind = v.auto_rewind; a.state_name = v.state_name
-	case Act_Rewind, Act_Mute, Act_Watch:
+	case Act_Rewind, Act_Mute, Act_Watch, Act_Stream:
 	}
 }
 

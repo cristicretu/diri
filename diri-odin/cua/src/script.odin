@@ -34,7 +34,7 @@ script_step_op :: proc(aobj: json.Object, allocator := context.temp_allocator) -
 @(private = "file")
 script_is_orchestration_op :: proc(op: string, aobj: json.Object, cur_surface: string) -> bool {
 	switch op {
-	case "switch", "close", "assert", "read", "chapter", "check", "pipe", "context", "gather", "handoff", "continuity", "watch":
+	case "switch", "close", "assert", "read", "chapter", "check", "pipe", "context", "gather", "handoff", "continuity", "watch", "stream":
 		return true
 	case "mute":
 		return len(cur_surface) == 0
@@ -752,6 +752,35 @@ mcp_run_script :: proc(
 					append(&read_labels, as_lbl)
 					append(&reads, wres)
 				}
+				executed += 1
+			}
+
+		case "stream":
+			sargs := aobj
+			if (len(jstr(aobj, "surface")) == 0 && len(cur_surface) > 0 && len(jstr(aobj, "stream_id")) == 0) || len(jstr(aobj, "action")) == 0 {
+				scopy := make(json.Object, len(aobj) + 2, context.temp_allocator)
+				for sk, sv in aobj do scopy[sk] = sv
+				if len(jstr(scopy, "surface")) == 0 && len(cur_surface) > 0 && len(jstr(scopy, "stream_id")) == 0 {
+					scopy["surface"] = json.String(cur_surface)
+				}
+				if _, has_act := scopy["action"]; !has_act {
+					scopy["action"] = json.String("start")
+				}
+				sargs = scopy
+			}
+			sres, serr := stream_dispatch_mcp(ctx, sargs, context.temp_allocator)
+			if serr {
+				if is_opt {
+					skipped_opt += 1
+				} else {
+					failed_step = i + 1
+					err_msg = fmt.tprintf("step %d (stream): %s", failed_step, sres)
+					break
+				}
+			} else {
+				as_lbl := jstr(aobj, "as", jstr(aobj, "label", "stream"))
+				append(&read_labels, as_lbl)
+				append(&reads, sres)
 				executed += 1
 			}
 
