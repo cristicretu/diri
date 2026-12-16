@@ -12,8 +12,8 @@ const WINDOW_MS = 60_000;
 
 const TOKEN_RE = /^[0-9a-fA-F]{64,200}$/;
 const PUSH_ID_RE = /^[A-Za-z0-9_-]{22}$/;
-const SESSION_ID_RE = /^[A-Za-z0-9_-]{1,128}$/;
-const APPROVAL_ID_RE = /^[A-Za-z0-9_.:-]{1,128}$/;
+const SESSION_ID_RE = /^[A-Za-z0-9_:-]{1,128}$/;
+const APPROVAL_ID_RE = /^[A-Za-z0-9_.:@-]{1,128}$/;
 const KINDS = new Set(["needs_input", "finished", "failed"]);
 
 interface DeviceRow {
@@ -55,6 +55,24 @@ function hasControl(s: string): boolean {
 
 type Body = { ok: true; value: Record<string, unknown> } | { ok: false; response: Response };
 
+// Stops reading, and cancels the stream, as soon as the body passes the cap.
+async function readCapped(request: Request, cap: number): Promise<Uint8Array | null> {
+  if (!request.body) return new Uint8Array();
+  const reader = request.body.getReader();
+  const out = new Uint8Array(cap);
+  let size = 0;
+  for (;;) {
+    const { done, value } = await reader.read();
+    if (done) return out.subarray(0, size);
+    if (size + value.byteLength > cap) {
+      await reader.cancel();
+      return null;
+    }
+    out.set(value, size);
+    size += value.byteLength;
+  }
+}
+
 async function readJson(request: Request): Promise<Body> {
   const type = request.headers.get("content-type") ?? "";
   if (!type.toLowerCase().startsWith("application/json")) {
@@ -62,8 +80,8 @@ async function readJson(request: Request): Promise<Body> {
   }
   const declared = Number(request.headers.get("content-length") ?? 0);
   if (declared > MAX_BODY_BYTES) return { ok: false, response: error(413, "too_large") };
-  const bytes = new Uint8Array(await request.arrayBuffer());
-  if (bytes.byteLength > MAX_BODY_BYTES) return { ok: false, response: error(413, "too_large") };
+  const bytes = await readCapped(request, MAX_BODY_BYTES);
+  if (!bytes) return { ok: false, response: error(413, "too_large") };
   let value: unknown;
   try {
     value = JSON.parse(new TextDecoder().decode(bytes));
