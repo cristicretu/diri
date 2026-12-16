@@ -42,6 +42,8 @@ final class ChatStore {
     private(set) var hasEarlier = false
     private var loadingEarlier = false
     var draft = "" { didSet { if draft != oldValue { keep() } } }
+    /// How far someone got with the agent's questions, while the chat is away.
+    @ObservationIgnored var question: (ask: String, progress: QuestionCard.Progress)?
 
     /// A note or an answer on its way to the Mac. It goes back into the field
     /// if it doesn't get there, or if the app was closed meanwhile.

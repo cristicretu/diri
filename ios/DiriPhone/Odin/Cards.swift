@@ -227,6 +227,50 @@ final class ApprovalCard: CardView {
 final class QuestionCard: CardView {
     typealias Answer = (question: String, labels: [String], text: String?)
 
+    /// How far someone got with the questions. The chat keeps it while it is away.
+    struct Progress: Equatable {
+        var step = 0
+        var picked: [Int: Set<String>] = [:]
+        /// Answers sent from the composer.
+        var own: [Int: String] = [:]
+        /// The composer's text for each question: words not sent yet, or a sent answer shown again.
+        var typed: [Int: String] = [:]
+        /// The composer's text is the card's: it was empty since the card came. Text that was
+        /// there before is the person's, and the card leaves it alone.
+        var holds = false
+
+        /// What the composer shows while it holds the card's text.
+        var box: String { typed[step] ?? "" }
+
+        /// The composer changed.
+        mutating func edit(_ text: String) {
+            guard holds else { holds = text.isEmpty; return }
+            typed[step] = text
+            // Emptied: an answer nobody can see is never sent.
+            if text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty { own[step] = nil }
+        }
+
+        mutating func move(to next: Int) {
+            if let text = typed[step]?.trimmingCharacters(in: .whitespacesAndNewlines), text.isEmpty || text == own[step] { typed[step] = nil }
+            step = next
+            if holds, typed[step] == nil { typed[step] = own[step] }
+        }
+
+        /// The person's words answer the question on screen.
+        mutating func answer(_ words: String) {
+            own[step] = words
+            picked[step] = []
+            typed[step] = nil
+            holds = true
+        }
+
+        /// A picked option replaces a typed answer, and takes it out of the composer.
+        mutating func pick(_ label: String, many: Bool) {
+            if own.removeValue(forKey: step) != nil, holds { typed[step] = nil }
+            if many { picked[step, default: []].formSymmetricDifference([label]) } else { picked[step] = [label] }
+        }
+    }
+
     private let ask: AgentAsk
     private let onAnswer: ([Answer]) -> Void
     private let header = UILabel(Odin.font(11.5, .medium), Odin.Ink.muted), question = UILabel(Odin.font(13.5), Odin.Ink.text, lines: 0)
@@ -234,27 +278,34 @@ final class QuestionCard: CardView {
     private let back = CardView.pill("Back", .plain), onward = CardView.pill("Next", .primary)
     private let list = OptionList()
     private var options: [OptionRow] = []
-    private var step = 0
-    private var picked: [Int: Set<String>] = [:]
-    private var own: [Int: String] = [:]
+    private(set) var progress: Progress { didSet { if progress != oldValue { onChange(progress) } } }
+    var onChange: (Progress) -> Void = { _ in }
 
-    init(_ ask: AgentAsk, onAnswer: @escaping ([Answer]) -> Void, onClose: (() -> Void)?) {
+    init(_ ask: AgentAsk, progress: Progress = Progress(), onAnswer: @escaping ([Answer]) -> Void, onClose: (() -> Void)?) {
         self.ask = ask
         self.onAnswer = onAnswer
+        self.progress = progress
+        self.progress.step = min(progress.step, ask.questions.count - 1)
         super.init(frame: .zero)
         close.isHidden = onClose == nil
         close.reach = 8
         close.tintColor = Odin.Ink.muted
         close.onTap = { [weak self] in self?.answered(.light); onClose?() }
         back.onTap = { [weak self] in Haptics.play(.pick); self?.go(-1) }
-        onward.onTap = { [weak self] in self?.go(1) }
+        onward.onTap = { [weak self] in self?.forward() }
         onward.accessibilityIdentifier = "question-next"
         for view in [list, header, question, close, back, onward] as [UIView] { box.addSubview(view) }
         show()
     }
 
+    private var step: Int { progress.step }
     private var current: AgentAsk.Question { ask.questions[step] }
     private var many: Bool { current.multiSelect == true }
+    /// Words in the composer that Next would send as the answer.
+    private var words: String? {
+        let words = progress.holds ? progress.box.trimmingCharacters(in: .whitespacesAndNewlines) : ""
+        return words.isEmpty ? nil : words
+    }
 
     private func show() {
         let place = ask.questions.count > 1 ? "\(step + 1) of \(ask.questions.count)" : nil
@@ -264,7 +315,7 @@ final class QuestionCard: CardView {
         options.forEach { $0.removeFromSuperview() }
         options = current.options.map { option in
             let row = OptionRow(option, many: many)
-            row.chosen = picked[step]?.contains(option.label) == true
+            row.chosen = progress.picked[step]?.contains(option.label) == true
             row.onTap = { [weak self] in self?.pick(option.label) }
             list.addSubview(row)
             return row
@@ -277,15 +328,16 @@ final class QuestionCard: CardView {
         back.isHidden = step == 0
         onward.isHidden = !many
         onward.setTitle(step + 1 < ask.questions.count ? "Next" : "Submit", for: .normal)
-        onward.isEnabled = !(picked[step] ?? []).isEmpty
+        let picks = !(progress.picked[step] ?? []).isEmpty
+        onward.isEnabled = picks || words != nil || (!progress.holds && progress.own[step] != nil)
         setNeedsLayout()
     }
 
     private func pick(_ label: String) {
         // The last single choice is the answer itself, felt as one.
         if many || step + 1 < ask.questions.count { Haptics.play(.pick) }
-        if many { picked[step, default: []].formSymmetricDifference([label]) } else { picked[step] = [label] }
-        for (row, option) in zip(options, current.options) { row.chosen = picked[step]?.contains(option.label) == true }
+        progress.pick(label, many: many)
+        for (row, option) in zip(options, current.options) { row.chosen = progress.picked[step]?.contains(option.label) == true }
         refresh()
         guard !many else { return }
         isUserInteractionEnabled = false
@@ -297,28 +349,55 @@ final class QuestionCard: CardView {
         }
     }
 
+    /// Next on a question answered in words sends what is in the composer, edits included.
+    private func forward() {
+        if (progress.picked[step] ?? []).isEmpty, let words { send(words) } else { go(1) }
+    }
+
     private func go(_ by: Int) {
         if step + by >= ask.questions.count {
             answered()
             onAnswer(collect())
             return
         }
-        step = max(0, step + by)
+        progress.move(to: max(0, step + by))
         show()
         onResize()
+        UIAccessibility.post(notification: .announcement, argument: [header.text, question.text].compactMap { $0 }.joined(separator: ". "))
     }
 
     private func collect() -> [Answer] {
         ask.questions.enumerated().map { index, question in
-            (question.question, question.options.map(\.label).filter { picked[index]?.contains($0) == true }, own[index])
+            (question.question, question.options.map(\.label).filter { progress.picked[index]?.contains($0) == true }, progress.own[index])
         }
     }
 
-    /// The person's own words answer the question on screen.
-    func answers(own words: String) -> [Answer] {
-        own[step] = words
-        picked[step] = []
-        return collect()
+    /// The person's own words answer the question on screen; the card moves to
+    /// the next one, or sends them all after the last.
+    func send(_ words: String) {
+        if step + 1 < ask.questions.count { Haptics.play(.pick) }
+        progress.answer(words)
+        go(1)
+    }
+
+    /// What the composer holds for this card, as the person edits it.
+    func edit(_ text: String) {
+        progress.edit(text)
+        refresh()
+    }
+
+    /// The composer has the person's own words again; what the card had stays with its question.
+    func letGo() {
+        progress.holds = false
+        refresh()
+    }
+
+    /// The answers did not reach the Mac: the card is open again, with the words that were sent.
+    func reopen() {
+        isUserInteractionEnabled = true
+        alpha = 1
+        if progress.holds, progress.typed[step] == nil { progress.typed[step] = progress.own[step] }
+        refresh()
     }
 
     /// The whole card when it takes at most 60% of the room, as on the desktop;
