@@ -406,6 +406,10 @@ int32_t       cua_hal_app_name(int32_t pid, char *out, int32_t cap);
 bool          cua_hal_app_bundle_info(int32_t pid, char *bundle_id, int32_t bid_cap, char *name, int32_t name_cap, char *version, int32_t ver_cap);
 bool          cua_hal_resolve_installed_app(const char *query, char *bundle_id, int32_t bid_cap, char *name, int32_t name_cap, char *version, int32_t ver_cap);
 
+// ── Per-process audio muting (macOS 14.2+ CoreAudio Process Tap CATapMuted) ─
+bool          cua_hal_set_pid_audio_muted(int32_t pid, bool muted, char *err_buf, int32_t err_cap);
+bool          cua_hal_is_pid_audio_muted(int32_t pid);
+
 // ── Native H.264 Chaptered QA Session Recorder (AVFoundation / VideoToolbox) ─
 
 void *cua_rec_open(const char *mp4_path, int32_t width, int32_t height, int32_t fps);

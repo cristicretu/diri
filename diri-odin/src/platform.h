@@ -412,6 +412,8 @@ void diri_os_open_notification_settings(void);
 void diri_os_open_privacy_settings(int32_t which);
 void diri_os_activate_app(void);
 void diri_os_allow_computer_use(int32_t which);
+bool diri_os_set_bundle_audio_muted(const char *bundle_id, bool muted, char *err_buf, int32_t err_cap);
+bool diri_os_is_bundle_audio_muted(const char *bundle_id);
 int32_t diri_os_bundle_location_kind(void);
 bool diri_os_move_to_applications(char *err_buf, int32_t cap);
 void diri_os_play_sound(const char *name); /* a /System/Library/Sounds name, at alert volume */

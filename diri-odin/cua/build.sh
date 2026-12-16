@@ -105,7 +105,7 @@ fi
 if [[ "${run_tests}" -eq 1 ]]; then
     rc=0
     odin test src -define:ODIN_TEST_THREADS=1 -minimum-os-version:14.0 \
-        -extra-linker-flags:"-framework Cocoa -framework Carbon -framework ApplicationServices -framework CoreGraphics -framework QuartzCore -framework Metal -framework ScreenCaptureKit -framework Vision -framework ImageIO -framework UniformTypeIdentifiers -framework AVFoundation -framework CoreMedia -framework CoreVideo" || rc=$?
+        -extra-linker-flags:"-framework Cocoa -framework Carbon -framework ApplicationServices -framework CoreAudio -framework CoreGraphics -framework QuartzCore -framework Metal -framework ScreenCaptureKit -framework Vision -framework ImageIO -framework UniformTypeIdentifiers -framework AVFoundation -framework CoreMedia -framework CoreVideo" || rc=$?
     rm -f src.bin
     exit "${rc}"
 fi
@@ -117,7 +117,7 @@ for a in ${archs}; do
         "-target:$([[ "${a}" == arm64 ]] && echo darwin_arm64 || echo darwin_amd64)" \
         -minimum-os-version:14.0 \
         -out:"build/bin/${a}/diri-cua" \
-        -extra-linker-flags:"-framework Cocoa -framework Carbon -framework ApplicationServices -framework CoreGraphics -framework QuartzCore -framework Metal -framework ScreenCaptureKit -framework Vision -framework ImageIO -framework UniformTypeIdentifiers -framework AVFoundation -framework CoreMedia -framework CoreVideo"
+        -extra-linker-flags:"-framework Cocoa -framework Carbon -framework ApplicationServices -framework CoreAudio -framework CoreGraphics -framework QuartzCore -framework Metal -framework ScreenCaptureKit -framework Vision -framework ImageIO -framework UniformTypeIdentifiers -framework AVFoundation -framework CoreMedia -framework CoreVideo"
     slices+=("build/bin/${a}/diri-cua")
 done
 rm -f ../build/cua/diri-cua

@@ -248,6 +248,7 @@ open_clicked_link :: proc(url: string, mods: u32) {
 when NATIVE_PLATFORM {
 	foreign import platform_lib { PLATFORM_LIB }
 	when ODIN_OS == .Darwin {
+		@(require) foreign import coreaudio_framework "system:CoreAudio.framework"
 		foreign platform_lib {
 			diri_os_open_url_background :: proc "c" (url: cstring) ---
 		}
@@ -346,6 +347,8 @@ when NATIVE_PLATFORM {
 		diri_os_open_privacy_settings   :: proc(which: i32) ---
 		diri_os_activate_app            :: proc() ---
 		diri_os_allow_computer_use      :: proc(which: i32) ---
+		diri_os_set_bundle_audio_muted  :: proc(bundle_id: cstring, muted: bool, err_buf: [^]u8, err_cap: i32) -> bool ---
+		diri_os_is_bundle_audio_muted   :: proc(bundle_id: cstring) -> bool ---
 		diri_os_bundle_location_kind    :: proc() -> i32 ---
 		diri_os_move_to_applications    :: proc(err_buf: [^]u8, cap: i32) -> bool ---
 		diri_os_play_sound              :: proc(name: cstring) ---

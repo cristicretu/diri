@@ -1,8 +1,11 @@
 package diri
 
 import "base:runtime"
+import "core:encoding/json"
 import "core:fmt"
 import "core:os"
+import "core:strings"
+import "core:sync"
 import "core:testing"
 import "core:time"
 
@@ -41,6 +44,8 @@ Cstr :: enum {
 	Update,
 	Installing,
 	Ready,
+	Mute_Device_Hub,
+	Mute_Device_Hub_Why,
 }
 
 @(private = "file")
@@ -57,6 +62,7 @@ cstr :: proc(loc: Locale, s: Cstr) -> string {
 		.Guided_Title = "Guided setup", .Guided_Why = "Choose browser access, Mac app access, or both", .Guided_Btn = "Start setup",
 		.Reflex = "Reflex", .Reflex_Why = "Lets agents target icons and canvases on screen",
 		.Install = "Install", .Update = "Update", .Installing = "Installing…", .Ready = "Ready",
+		.Mute_Device_Hub = "Mute Device Hub audio", .Mute_Device_Hub_Why = "Silence mirrored iPhone sound without muting your Mac",
 	}
 	es := [Cstr]string{
 		.Helper = "No instalado",
@@ -70,6 +76,7 @@ cstr :: proc(loc: Locale, s: Cstr) -> string {
 		.Guided_Title = "Configuración guiada", .Guided_Why = "Elige acceso al navegador, a las apps del Mac o a ambos", .Guided_Btn = "Iniciar",
 		.Reflex = "Reflex", .Reflex_Why = "Permite a los agentes apuntar a iconos y lienzos en pantalla",
 		.Install = "Instalar", .Update = "Actualizar", .Installing = "Instalando…", .Ready = "Listo",
+		.Mute_Device_Hub = "Silenciar audio de Device Hub", .Mute_Device_Hub_Why = "Silencia el iPhone reflejado sin silenciar tu Mac",
 	}
 	zh := [Cstr]string{
 		.Helper = "未安装",
@@ -83,6 +90,7 @@ cstr :: proc(loc: Locale, s: Cstr) -> string {
 		.Guided_Title = "向导设置", .Guided_Why = "选择允许智能体使用浏览器、Mac 应用或两者", .Guided_Btn = "开始设置",
 		.Reflex = "Reflex", .Reflex_Why = "让智能体直接定位屏幕上的图标和画布",
 		.Install = "安装", .Update = "更新", .Installing = "正在安装…", .Ready = "就绪",
+		.Mute_Device_Hub = "静音 Device Hub 音频", .Mute_Device_Hub_Why = "静音镜像 iPhone 的声音，不影响 Mac 其他音频",
 	}
 	switch loc {
 	case .EN: return en[s]
@@ -97,10 +105,23 @@ Cua_Settings_View :: struct {
 	looking:    bool,
 	looked_at:  time.Tick,
 	last_draw:  time.Tick,
-	install_r, guided_r, ax_r, sr_r, browser_r, reflex_r: Rect,
+	install_r, guided_r, ax_r, sr_r, browser_r, reflex_r, mute_dh_r: Rect,
+}
+
+CUA_DEVICE_HUB_BUNDLE_ID :: "com.apple.dt.Devices"
+CUA_SETTINGS_JSON_VERSION :: 1
+
+Cua_Audio_Mute_State :: struct {
+	loaded:         bool,
+	muted:          bool,
+	last_mtime_ns:  i64,
+	last_sync_tick: time.Tick,
+	err_buf:        [256]u8,
+	err_len:        int,
 }
 
 g_cua_set: Cua_Settings_View
+g_cua_audio_mute: Cua_Audio_Mute_State
 g_reflex_set: Reflex_Sidecar_State
 @(private = "file") g_bg_reflex_res: Reflex_Sidecar_State
 @(private = "file") g_bg_reflex_probe: Reflex_Sidecar_State
@@ -153,6 +174,212 @@ trigger_bg_reflex_install :: proc() {
 	g_reflex_set.status = .Downloading
 	g_reflex_set.download_progress = 0.03
 	diri_os_dispatch_async_bg(bg_reflex_install_work, bg_reflex_install_done, nil)
+}
+
+// ── Shared CUA settings (`~/.diri-odin/cua-settings.json`) & Device Hub mute ─
+
+cua_device_hub_settings_path :: proc(allocator := context.temp_allocator) -> string {
+	if env := strings.trim_space(os.get_env("DIRI_CUA_SETTINGS_PATH", context.temp_allocator)); len(env) > 0 {
+		return strings.clone(env, allocator)
+	}
+	dir := diri_data_dir(context.temp_allocator)
+	if len(dir) == 0 do return ""
+	return fmt.aprintf("%s/cua-settings.json", dir, allocator = allocator)
+}
+
+cua_device_hub_mute_load_path :: proc(path: string) -> (muted: bool, mtime_ns: i64, exists: bool) {
+	if len(path) == 0 do return false, 0, false
+	lst, lerr := os.lstat(path, context.temp_allocator)
+	if lerr != nil || lst.type != .Regular do return false, 0, false
+	mtime_ns = time.to_unix_nanoseconds(lst.modification_time)
+	data, err := os.read_entire_file_from_path(path, context.temp_allocator)
+	if err != nil || len(data) == 0 do return false, mtime_ns, true
+	val, perr := json.parse(data, allocator = context.temp_allocator)
+	if perr != .None do return false, mtime_ns, true
+	defer json.destroy_value(val, context.temp_allocator)
+	obj, ok := val.(json.Object)
+	if !ok do return false, mtime_ns, true
+	if v, has := obj["mute_device_hub_audio"]; has {
+		if b, is_b := v.(json.Boolean); is_b do return b, mtime_ns, true
+	}
+	return false, mtime_ns, true
+}
+
+cua_device_hub_mute_save_path :: proc(path: string, muted: bool) -> bool {
+	if len(path) == 0 do return false
+	if lst, lerr := os.lstat(path, context.temp_allocator); lerr == nil && lst.type == .Symlink {
+		return false
+	}
+	if slash := strings.last_index_any(path, "/\\"); slash > 0 {
+		dir := path[:slash]
+		if dl, derr := os.lstat(dir, context.temp_allocator); derr == nil && dl.type == .Symlink {
+			return false
+		}
+		if !os.is_dir(dir) {
+			_ = os.make_directory_all(dir, os.perm_number(0o700))
+		}
+		when ODIN_OS != .Windows {
+			_ = os.chmod(dir, os.perm_number(0o700))
+		}
+	}
+
+	extra_keys := make([dynamic]string, 0, 4, context.temp_allocator)
+	extra_vals := make([dynamic]string, 0, 4, context.temp_allocator)
+	if raw, rerr := os.read_entire_file_from_path(path, context.temp_allocator); rerr == nil && len(raw) > 0 {
+		if val, perr := json.parse(raw, allocator = context.temp_allocator); perr == .None {
+			defer json.destroy_value(val, context.temp_allocator)
+			if obj, ok := val.(json.Object); ok {
+				for k, v in obj {
+					if k == "version" || k == "mute_device_hub_audio" do continue
+					if enc, merr := json.marshal(v, allocator = context.temp_allocator); merr == nil {
+						append(&extra_keys, strings.clone(k, context.temp_allocator))
+						append(&extra_vals, string(enc))
+					}
+				}
+			}
+		}
+	}
+
+	sb: strings.Builder
+	strings.builder_init(&sb, context.temp_allocator)
+	fmt.sbprintf(&sb, "{{\"version\":%d,\"mute_device_hub_audio\":%s",
+		CUA_SETTINGS_JSON_VERSION,
+		muted ? "true" : "false",
+	)
+	for i in 0 ..< len(extra_keys) {
+		strings.write_byte(&sb, ',')
+		json_write_str(&sb, extra_keys[i])
+		strings.write_byte(&sb, ':')
+		strings.write_string(&sb, extra_vals[i])
+	}
+	strings.write_string(&sb, "}\n")
+	payload := strings.to_string(sb)
+
+	tmp := fmt.tprintf("%s.tmp.%d", path, os.get_pid())
+	if werr := os.write_entire_file(tmp, transmute([]u8)payload); werr != nil {
+		return false
+	}
+	when ODIN_OS != .Windows {
+		_ = os.chmod(tmp, os.perm_number(0o600))
+	}
+	if rerr := os.rename(tmp, path); rerr != nil {
+		_ = os.remove(tmp)
+		return false
+	}
+	when ODIN_OS != .Windows {
+		_ = os.chmod(path, os.perm_number(0o600))
+	}
+	return true
+}
+
+@(private = "file")
+cua_audio_mute_set_err :: proc(msg: string) {
+	n := min(len(msg), len(g_cua_audio_mute.err_buf))
+	if n > 0 do copy(g_cua_audio_mute.err_buf[:n], msg[:n])
+	g_cua_audio_mute.err_len = n
+}
+
+cua_device_hub_mute_error :: proc() -> string {
+	if g_cua_audio_mute.err_len <= 0 do return ""
+	return string(g_cua_audio_mute.err_buf[:g_cua_audio_mute.err_len])
+}
+
+cua_device_hub_is_muted :: proc() -> bool {
+	return g_cua_audio_mute.muted
+}
+
+cua_device_hub_mute_apply_os :: proc(muted: bool) -> bool {
+	when ODIN_OS == .Darwin {
+		ebuf: [256]u8
+		ok := diri_os_set_bundle_audio_muted(CUA_DEVICE_HUB_BUNDLE_ID, muted, &ebuf[0], i32(len(ebuf)))
+		if !ok {
+			elen := 0
+			for elen < len(ebuf) && ebuf[elen] != 0 do elen += 1
+			msg := elen > 0 ? string(ebuf[:elen]) : "Could not change Device Hub audio."
+			cua_audio_mute_set_err(msg)
+			return false
+		}
+		g_cua_audio_mute.err_len = 0
+		return true
+	} else {
+		g_cua_audio_mute.err_len = 0
+		return true
+	}
+}
+
+cua_device_hub_mute_init :: proc() {
+	when ODIN_OS != .Darwin do return
+	p := cua_device_hub_settings_path(context.temp_allocator)
+	muted, mtime, _ := cua_device_hub_mute_load_path(p)
+	g_cua_audio_mute.loaded = true
+	g_cua_audio_mute.muted = muted
+	g_cua_audio_mute.last_mtime_ns = mtime
+	g_cua_audio_mute.last_sync_tick = time.tick_now()
+	g_cua_audio_mute.err_len = 0
+	if muted {
+		if !cua_device_hub_mute_apply_os(true) {
+			g_cua_audio_mute.muted = false
+		}
+	}
+}
+
+cua_device_hub_mute_sync_disk :: proc(force := false) {
+	when ODIN_OS != .Darwin do return
+	if !force && g_cua_audio_mute.loaded && time.duration_milliseconds(time.tick_since(g_cua_audio_mute.last_sync_tick)) < 1200.0 {
+		return
+	}
+	g_cua_audio_mute.last_sync_tick = time.tick_now()
+	p := cua_device_hub_settings_path(context.temp_allocator)
+	if len(p) == 0 do return
+	lst, lerr := os.lstat(p, context.temp_allocator)
+	if lerr != nil || lst.type != .Regular {
+		if !g_cua_audio_mute.loaded {
+			g_cua_audio_mute.loaded = true
+			g_cua_audio_mute.muted = false
+			g_cua_audio_mute.last_mtime_ns = 0
+		}
+		return
+	}
+	mtime := time.to_unix_nanoseconds(lst.modification_time)
+	if g_cua_audio_mute.loaded && mtime == g_cua_audio_mute.last_mtime_ns do return
+	muted, _, _ := cua_device_hub_mute_load_path(p)
+	prev := g_cua_audio_mute.muted
+	was_loaded := g_cua_audio_mute.loaded
+	g_cua_audio_mute.loaded = true
+	g_cua_audio_mute.last_mtime_ns = mtime
+	g_cua_audio_mute.muted = muted
+	if !was_loaded {
+		if muted && !cua_device_hub_mute_apply_os(true) {
+			g_cua_audio_mute.muted = false
+		}
+	} else if muted != prev {
+		if !cua_device_hub_mute_apply_os(muted) {
+			g_cua_audio_mute.muted = prev
+		}
+	}
+}
+
+cua_device_hub_mute_set :: proc(muted: bool, apply_os := true) -> bool {
+	if apply_os {
+		if !cua_device_hub_mute_apply_os(muted) {
+			return false
+		}
+	} else {
+		g_cua_audio_mute.err_len = 0
+	}
+	g_cua_audio_mute.loaded = true
+	g_cua_audio_mute.muted = muted
+	p := cua_device_hub_settings_path(context.temp_allocator)
+	_ = cua_device_hub_mute_save_path(p, muted)
+	if lst, lerr := os.lstat(p, context.temp_allocator); lerr == nil {
+		g_cua_audio_mute.last_mtime_ns = time.to_unix_nanoseconds(lst.modification_time)
+	}
+	g_cua_audio_mute.last_sync_tick = time.tick_now()
+	return true
+}
+
+cua_device_hub_mute_toggle :: proc() -> bool {
+	return cua_device_hub_mute_set(!g_cua_audio_mute.muted, true)
 }
 
 // ── What macOS allows ────────────────────────────────────────────────────────
@@ -274,7 +501,7 @@ cua_settings_draw :: proc(app: ^App_State, dl: ^Draw_List, pane: Rect, th: ^Them
 	live := live && rect_contains(vp, mx, my) // not what is scrolled under the title
 	x, w := pane.x + 28, max(f32(260), pane.w - 56)
 	y := pane.y + 72 - sa.offset
-	v.install_r, v.guided_r, v.ax_r, v.sr_r, v.browser_r, v.reflex_r = {}, {}, {}, {}, {}, {}
+	v.install_r, v.guided_r, v.ax_r, v.sr_r, v.browser_r, v.reflex_r, v.mute_dh_r = {}, {}, {}, {}, {}, {}, {}
 
 	if button := settings_cua_action(app); len(button) > 0 {
 		line, col := tr(loc, .Tip_Computer_Use), th.text_muted
@@ -291,6 +518,7 @@ cua_settings_draw :: proc(app: ^App_State, dl: ^Draw_List, pane: Rect, th: ^Them
 	opened := v.last_draw == {} || time.duration_seconds(time.tick_since(v.last_draw)) > 2.5
 	v.last_draw = time.tick_now()
 	look_if_due(v, opened)
+	cua_device_hub_mute_sync_disk(opened)
 
 	line_at :: proc(dl: ^Draw_List, x, y, w: f32, th: ^Theme) {draw_rect(dl, Rect{x, y + 53, w, 1}, th.border)}
 	state :: proc(loc: Locale, g: Permission_Grant) -> (value, button: string) {
@@ -338,6 +566,19 @@ cua_settings_draw :: proc(app: ^App_State, dl: ^Draw_List, pane: Rect, th: ^Them
 		rline, rvalue, rbutton, rbad := reflex_row(&g_reflex_set, loc)
 		v.reflex_r = row(dl, x, y, w, cstr(loc, .Reflex), rline, rvalue, rbutton, rbad ? rgba_hex(0xEF4444) : th.text_muted, th, mx, my, live && !g_reflex_set.install_in_flight)
 	}
+	when HAS_COMPUTER_USE {
+		line_at(dl, x, y, w, th)
+		y += CUA_SET_PITCH
+		sw_r := Rect{x + w - 34.0, y + 11.0, 34.0, 20.0}
+		v.mute_dh_r = sw_r
+		merr := cua_device_hub_mute_error()
+		mline := len(merr) > 0 ? merr : cstr(loc, .Mute_Device_Hub_Why)
+		mcol := len(merr) > 0 ? rgba_hex(0xEF4444) : th.text_muted
+		right := w - 50.0
+		draw_text_ellipsized(dl, cstr(loc, .Mute_Device_Hub), x, Rect{x, y, right, 20}, right, 13.5, th.text, .Regular)
+		draw_text_ellipsized(dl, mline, x, Rect{x, y + 21, right, 18}, right, 12.5, mcol, .Regular)
+		draw_settings_switch(dl, sw_r, cua_device_hub_is_muted(), live && rect_contains(sw_r, mx, my), th)
+	}
 	y += CUA_SET_PITCH
 
 	end := cua_skills_settings_draw(dl, x, y, w, loc, th, mx, my, live) // cua_skills_ui.odin
@@ -363,6 +604,7 @@ cua_settings_click :: proc(x, y: f32) -> bool {
 	case hit(v.sr_r, x, y):      diri_os_allow_computer_use(1)
 	case hit(v.browser_r, x, y): cua_onboarding_open(&g_app, .Browser_Only, w, h)
 	case hit(v.reflex_r, x, y):  trigger_bg_reflex_install()
+	case hit(v.mute_dh_r, x, y): _ = cua_device_hub_mute_toggle()
 	case:                        return cua_skills_settings_click(x, y)
 	}
 	return true
@@ -431,4 +673,141 @@ test_cua_settings_reflex_row :: proc(t: ^testing.T) {
 	s.error_len = copy(s.error_buf[:], "Download failed.")
 	line, value, button, bad = reflex_row(&s, .EN)
 	testing.expect(t, line == "Download failed." && button == "Try again" && bad)
+}
+
+@(test)
+test_cua_device_hub_mute_settings_roundtrip :: proc(t: ^testing.T) {
+	defer free_all(context.temp_allocator)
+	saved_state := g_cua_audio_mute
+	defer g_cua_audio_mute = saved_state
+
+	path := fmt.tprintf("%s/diri-cua-dh-mute-test-%d.json", TEST_TMP, os.get_pid())
+	_ = os.remove(path)
+	defer _ = os.remove(path)
+
+	prev_env, had_env := os.lookup_env("DIRI_CUA_SETTINGS_PATH", context.temp_allocator)
+	_ = os.set_env("DIRI_CUA_SETTINGS_PATH", path)
+	defer {
+		if had_env do _ = os.set_env("DIRI_CUA_SETTINGS_PATH", prev_env)
+		else do _ = os.unset_env("DIRI_CUA_SETTINGS_PATH")
+	}
+
+	g_cua_audio_mute = {}
+	muted0, _, exists0 := cua_device_hub_mute_load_path(path)
+	testing.expect(t, !muted0 && !exists0, "missing file defaults to unmuted")
+
+	// Seed an unknown future key and confirm additive persistence preserves it.
+	_ = os.write_entire_file(path, transmute([]u8)string(`{"version":1,"mute_device_hub_audio":false,"keep_me":"yes"}`))
+
+	testing.expect(t, cua_device_hub_mute_set(true, apply_os = false), "enable mute")
+	testing.expect(t, cua_device_hub_is_muted(), "in-memory state muted")
+
+	muted1, _, exists1 := cua_device_hub_mute_load_path(path)
+	testing.expect(t, exists1 && muted1, "persisted muted=true")
+
+	raw, rerr := os.read_entire_file_from_path(path, context.temp_allocator)
+	testing.expect(t, rerr == nil && strings.contains(string(raw), `"keep_me":"yes"`), "unknown keys preserved")
+
+	testing.expect(t, cua_device_hub_mute_set(false, apply_os = false), "disable mute")
+	testing.expect(t, !cua_device_hub_is_muted(), "in-memory state unmuted")
+
+	muted2, _, exists2 := cua_device_hub_mute_load_path(path)
+	testing.expect(t, exists2 && !muted2, "persisted muted=false")
+}
+
+@(test)
+test_cua_device_hub_bundle_mute_lifecycle :: proc(t: ^testing.T) {
+	when ODIN_OS == .Darwin {
+		ebuf: [256]u8
+		bid :: "com.diri.test.nonexistent.audio.bundle"
+		defer _ = diri_os_set_bundle_audio_muted(bid, false, nil, 0)
+
+		testing.expect(t, !diri_os_is_bundle_audio_muted(bid))
+		ok_on := diri_os_set_bundle_audio_muted(bid, true, &ebuf[0], i32(len(ebuf)))
+		testing.expect(t, ok_on, "enabling mute watcher for bundle must succeed")
+		testing.expect(t, diri_os_is_bundle_audio_muted(bid))
+
+		ok_off := diri_os_set_bundle_audio_muted(bid, false, &ebuf[0], i32(len(ebuf)))
+		testing.expect(t, ok_off, "disabling mute watcher must succeed")
+		testing.expect(t, !diri_os_is_bundle_audio_muted(bid))
+	}
+}
+
+@(test)
+test_cua_settings_device_hub_mute_render :: proc(t: ^testing.T) {
+	when ODIN_OS == .Darwin {
+		sync.mutex_lock(&g_dterm_test_mu)
+		defer sync.mutex_unlock(&g_dterm_test_mu)
+		defer free_all(context.temp_allocator)
+		saved_state := g_cua_audio_mute
+		saved_view := g_cua_set
+		defer {
+			g_cua_audio_mute = saved_state
+			g_cua_set = saved_view
+		}
+
+		path := fmt.tprintf("%s/diri-cua-dh-render-%d.json", TEST_TMP, os.get_pid())
+		_ = os.remove(path)
+		defer _ = os.remove(path)
+
+		prev_env, had_env := os.lookup_env("DIRI_CUA_SETTINGS_PATH", context.temp_allocator)
+		_ = os.set_env("DIRI_CUA_SETTINGS_PATH", path)
+		defer {
+			if had_env do _ = os.set_env("DIRI_CUA_SETTINGS_PATH", prev_env)
+			else do _ = os.unset_env("DIRI_CUA_SETTINGS_PATH")
+		}
+
+		if !testing.expect(t, diri_os_headless_init(2.0, 1.0), "Metal headless") do return
+
+		png_dir, has_png := os.lookup_env("DIRI_CUA_MUTE_PNG", context.allocator)
+		defer if has_png do delete(png_dir)
+		cap: i32
+		quads := diri_os_headless_quad_buf(&cap)
+		app_init()
+		g_app.onboarding.active = false
+		g_app.dark_mode = true
+		g_app.computer_use.status = .Ready
+		g_app.settings_tab = SETTINGS_TAB_CUA
+		g_app.settings_scroll.offset = 0
+		g_cua_set.ax = .Granted
+		g_cua_set.sr = .Granted
+		g_cua_audio_mute = {}
+		_ = cua_device_hub_mute_set(false, apply_os = false)
+		_ = behavior_open_overlay(&g_app.beh, Overlay_Layer{id = ID_SETTINGS_DIALOG, kind = .Modal})
+		defer for g_app.beh.overlay_count > 0 do behavior_dismiss_top(&g_app.beh)
+
+		qc: i32
+		bg: [4]f32
+		dark: bool
+		ime: [4]f32
+		for _ in 0 ..< 8 {
+			diri_os_headless_frame_tick()
+			_ = app_frame(nil, 0, 1100, 760, 1.0 / 60, quads, cap, &qc, &bg, &dark, &ime)
+		}
+		testing.expect(t, g_cua_set.mute_dh_r.w == 34.0 && g_cua_set.mute_dh_r.h == 20.0, "Mute Device Hub switch rect must be rendered")
+		if has_png {
+			bg[3] = 1
+			_ = diri_os_headless_render_png(fmt.ctprintf("%s/cua-mute-off-dark.png", png_dir), qc, 1100, 760, &bg[0])
+		}
+
+		_ = cua_device_hub_mute_set(true, apply_os = false)
+		for _ in 0 ..< 8 {
+			diri_os_headless_frame_tick()
+			_ = app_frame(nil, 0, 1100, 760, 1.0 / 60, quads, cap, &qc, &bg, &dark, &ime)
+		}
+		if has_png {
+			bg[3] = 1
+			_ = diri_os_headless_render_png(fmt.ctprintf("%s/cua-mute-on-dark.png", png_dir), qc, 1100, 760, &bg[0])
+		}
+
+		g_app.dark_mode = false
+		for _ in 0 ..< 8 {
+			diri_os_headless_frame_tick()
+			_ = app_frame(nil, 0, 1100, 760, 1.0 / 60, quads, cap, &qc, &bg, &dark, &ime)
+		}
+		if has_png {
+			bg[3] = 1
+			_ = diri_os_headless_render_png(fmt.ctprintf("%s/cua-mute-on-light.png", png_dir), qc, 1100, 760, &bg[0])
+		}
+	}
 }

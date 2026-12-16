@@ -127,6 +127,14 @@ void diri_os_announce(const char *text) { (void)text; }
 void diri_os_open_privacy_settings(int32_t which) { (void)which; }
 void diri_os_activate_app(void) {}
 void diri_os_allow_computer_use(int32_t which) { (void)which; }
+bool diri_os_set_bundle_audio_muted(const char *bundle_id, bool muted, char *err_buf, int32_t err_cap) {
+    (void)bundle_id;
+    put("", err_buf, err_cap);
+    if (!muted) return true;
+    put("Per-app audio muting is only supported on macOS.", err_buf, err_cap);
+    return false;
+}
+bool diri_os_is_bundle_audio_muted(const char *bundle_id) { (void)bundle_id; return false; }
 int32_t diri_os_bundle_location_kind(void) { return 0; }
 bool diri_os_move_to_applications(char *err_buf, int32_t cap) { put("", err_buf, cap); return false; }
 void diri_os_play_sound(const char *name) { (void)name; }

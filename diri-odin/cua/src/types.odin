@@ -490,6 +490,12 @@ Act_Rewind :: struct {
 	verify_visual:   bool,
 }
 
+Act_Mute :: struct {
+	muted:       bool,
+	persist:     bool,
+	has_persist: bool,
+}
+
 Action :: union {
 	Act_Click,
 	Act_Fill,
@@ -510,6 +516,7 @@ Action :: union {
 	Act_Upload,
 	Act_Dialog,
 	Act_Rewind,
+	Act_Mute,
 }
 
 action_verify_opts :: proc(act: Action) -> Action_Verify {
@@ -532,7 +539,7 @@ action_verify_opts :: proc(act: Action) -> Action_Verify {
 	case Act_Goto:          return {a.verify_state, a.auto_rewind, a.state_name}
 	case Act_Upload:        return {a.verify_state, a.auto_rewind, a.state_name}
 	case Act_Dialog:        return {a.verify_state, a.auto_rewind, a.state_name}
-	case Act_Rewind:        return {}
+	case Act_Rewind, Act_Mute: return {}
 	}
 	return {}
 }
@@ -558,7 +565,7 @@ action_set_verify_opts :: proc(act: ^Action, v: Action_Verify) {
 	case Act_Goto:          a.verify_state = v.verify_state; a.auto_rewind = v.auto_rewind; a.state_name = v.state_name
 	case Act_Upload:        a.verify_state = v.verify_state; a.auto_rewind = v.auto_rewind; a.state_name = v.state_name
 	case Act_Dialog:        a.verify_state = v.verify_state; a.auto_rewind = v.auto_rewind; a.state_name = v.state_name
-	case Act_Rewind:
+	case Act_Rewind, Act_Mute:
 	}
 }
 

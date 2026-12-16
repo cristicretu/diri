@@ -2223,3 +2223,16 @@ bool cua_hal_read_active_context(CuaActiveContext *out) {
     out->ok = (out->frontmost_pid > 0 || out->mru_count > 0);
     return out->ok;
 }
+
+bool cua_hal_set_pid_audio_muted(int32_t pid, bool muted, char *err_buf, int32_t err_cap) {
+    (void)pid;
+    if (err_buf && err_cap > 0) err_buf[0] = '\0';
+    if (!muted) return true;
+    copy_str(err_buf, err_cap, "per-app audio muting is only supported on macOS 14.2+");
+    return false;
+}
+
+bool cua_hal_is_pid_audio_muted(int32_t pid) {
+    (void)pid;
+    return false;
+}

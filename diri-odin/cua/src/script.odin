@@ -36,6 +36,8 @@ script_is_orchestration_op :: proc(op: string, aobj: json.Object, cur_surface: s
 	switch op {
 	case "switch", "close", "assert", "read", "chapter", "check", "pipe", "context", "gather", "handoff", "continuity":
 		return true
+	case "mute":
+		return len(cur_surface) == 0
 	case "open":
 		// On an existing browser tab, `{"op":"open","url":"..."}` without `app` or `new_tab`
 		// is an in-tab navigation (`goto`). Otherwise open a new background tab/app via `cua_open`.
@@ -529,6 +531,23 @@ mcp_run_script :: proc(
 			rec_args["status"] = json.String(jstr(aobj, "status", "passed"))
 			_, _ = mcp_dispatch_tool(ctx, "cua_record", rec_args, context.temp_allocator)
 			executed += 1
+
+		case "mute":
+			want_m := jbool(aobj, "muted", true)
+			persist_m := jbool(aobj, "persist", true)
+			target_s := jstr(aobj, "surface", cur_surface)
+			ok_m, _, err_m := cua_audio_apply_mute(ctx.reg, target_s, want_m, persist_m, context.temp_allocator)
+			if !ok_m {
+				if is_opt {
+					skipped_opt += 1
+				} else {
+					failed_step = i + 1
+					err_msg = fmt.tprintf("step %d (mute): %s", failed_step, err_m)
+					break
+				}
+			} else {
+				executed += 1
+			}
 
 		case "read":
 			if len(cur_surface) == 0 {

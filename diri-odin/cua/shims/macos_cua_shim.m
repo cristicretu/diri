@@ -4,6 +4,9 @@
 #import <ApplicationServices/ApplicationServices.h>
 #import <Carbon/Carbon.h>
 #import <Cocoa/Cocoa.h>
+#import <CoreAudio/AudioHardwareTapping.h>
+#import <CoreAudio/CATapDescription.h>
+#import <CoreAudio/CoreAudio.h>
 #import <CoreGraphics/CoreGraphics.h>
 #import <ImageIO/ImageIO.h>
 #import <QuartzCore/QuartzCore.h>
@@ -17,8 +20,10 @@
 #include "cua_shims.h"
 #include <ctype.h>
 #include <dlfcn.h>
+#include <errno.h>
 #include <fcntl.h>
 #include <math.h>
+#include <signal.h>
 #include <stdlib.h>
 #include <string.h>
 #include <sys/file.h>
@@ -5546,4 +5551,387 @@ bool cua_hal_read_active_context(CuaActiveContext *out) {
         out->ok = (out->frontmost_pid > 0 || out->mru_count > 0);
         return out->ok;
     }
+}
+
+// ── Per-Process Audio Muting (macOS 14.2+ CoreAudio Process Tap CATapMuted) ──
+// Mutes a single PID at coreaudiod's mixer without affecting any other app or
+// system volume, using a private CATapMuted process tap attached to a lightweight
+// tap-only private aggregate device with a silent no-op IOProc (~0.0% CPU, 0 wakeups
+// while the target process is silent).
+
+#define CUA_MAX_MUTED_PIDS 32
+
+typedef struct {
+    bool                active;
+    bool                attached;
+    int32_t             pid;
+    AudioObjectID       proc_obj;
+    AudioObjectID       tap_id;
+    AudioObjectID       agg_id;
+    AudioDeviceIOProcID io_proc_id;
+} CuaAudioMuteSlot;
+
+static pthread_mutex_t  g_cua_audio_mute_mu = PTHREAD_MUTEX_INITIALIZER;
+static CuaAudioMuteSlot g_cua_audio_mute_slots[CUA_MAX_MUTED_PIDS];
+static dispatch_queue_t g_cua_audio_mute_io_q = nil;
+static dispatch_queue_t g_cua_audio_mute_watch_q = nil;
+static AudioObjectPropertyListenerBlock g_cua_audio_mute_listener = nil;
+static bool             g_cua_audio_mute_listener_on = false;
+
+static bool cua_audio_pid_alive(int32_t pid) {
+    if (pid <= 0) return false;
+    return kill((pid_t)pid, 0) == 0 || errno == EPERM;
+}
+
+static AudioObjectID cua_audio_find_proc_obj_for_pid(int32_t pid) {
+    if (pid <= 0) return kAudioObjectUnknown;
+    if (@available(macOS 14.2, *)) {
+        pid_t p = (pid_t)pid;
+        AudioObjectID procObj = kAudioObjectUnknown;
+        UInt32 outSize = (UInt32)sizeof(procObj);
+        AudioObjectPropertyAddress taddr = {
+            kAudioHardwarePropertyTranslatePIDToProcessObject,
+            kAudioObjectPropertyScopeGlobal,
+            kAudioObjectPropertyElementMain
+        };
+        if (AudioObjectGetPropertyData(kAudioObjectSystemObject, &taddr, (UInt32)sizeof(p), &p, &outSize, &procObj) == noErr &&
+            procObj != kAudioObjectUnknown) {
+            return procObj;
+        }
+        // Fallback scan over the process object list.
+        AudioObjectPropertyAddress laddr = {
+            kAudioHardwarePropertyProcessObjectList,
+            kAudioObjectPropertyScopeGlobal,
+            kAudioObjectPropertyElementMain
+        };
+        UInt32 listSize = 0;
+        if (AudioObjectGetPropertyDataSize(kAudioObjectSystemObject, &laddr, 0, NULL, &listSize) != noErr || listSize == 0) {
+            return kAudioObjectUnknown;
+        }
+        UInt32 count = listSize / (UInt32)sizeof(AudioObjectID);
+        AudioObjectID *objs = (AudioObjectID *)calloc(count, sizeof(AudioObjectID));
+        if (!objs) return kAudioObjectUnknown;
+        if (AudioObjectGetPropertyData(kAudioObjectSystemObject, &laddr, 0, NULL, &listSize, objs) == noErr) {
+            count = listSize / (UInt32)sizeof(AudioObjectID);
+            AudioObjectPropertyAddress paddr = {
+                kAudioProcessPropertyPID,
+                kAudioObjectPropertyScopeGlobal,
+                kAudioObjectPropertyElementMain
+            };
+            for (UInt32 i = 0; i < count; i++) {
+                pid_t opid = 0;
+                UInt32 psz = (UInt32)sizeof(opid);
+                if (AudioObjectGetPropertyData(objs[i], &paddr, 0, NULL, &psz, &opid) == noErr && opid == p) {
+                    procObj = objs[i];
+                    break;
+                }
+            }
+        }
+        free(objs);
+        return procObj;
+    }
+    return kAudioObjectUnknown;
+}
+
+static void cua_audio_teardown_hal_locked(CuaAudioMuteSlot *slot) {
+    if (!slot) return;
+    if (@available(macOS 14.2, *)) {
+        if (slot->io_proc_id != NULL && slot->agg_id != kAudioObjectUnknown) {
+            AudioDeviceStop(slot->agg_id, slot->io_proc_id);
+            AudioDeviceDestroyIOProcID(slot->agg_id, slot->io_proc_id);
+        }
+        if (slot->agg_id != kAudioObjectUnknown) {
+            AudioHardwareDestroyAggregateDevice(slot->agg_id);
+        }
+        if (slot->tap_id != kAudioObjectUnknown) {
+            AudioHardwareDestroyProcessTap(slot->tap_id);
+        }
+    }
+    slot->attached = false;
+    slot->proc_obj = kAudioObjectUnknown;
+    slot->tap_id = kAudioObjectUnknown;
+    slot->agg_id = kAudioObjectUnknown;
+    slot->io_proc_id = NULL;
+}
+
+static bool cua_audio_attach_slot_locked(CuaAudioMuteSlot *slot, AudioObjectID procObj, char *err_buf, int32_t err_cap) {
+    if (!slot || procObj == kAudioObjectUnknown) return false;
+    if (@available(macOS 14.2, *)) {
+        @autoreleasepool {
+            static dispatch_once_t qOnce;
+            dispatch_once(&qOnce, ^{
+                g_cua_audio_mute_io_q = dispatch_queue_create("com.diri.cua.audio_mute_io", DISPATCH_QUEUE_SERIAL);
+            });
+
+            CATapDescription *desc = [[CATapDescription alloc] initStereoMixdownOfProcesses:@[@(procObj)]];
+            NSUUID *tapUUID = [NSUUID UUID];
+            desc.UUID = tapUUID;
+            desc.name = @"DiriCuaAudioMute";
+            desc.muteBehavior = CATapMuted;
+            desc.privateTap = YES;
+
+            AudioObjectID tapID = kAudioObjectUnknown;
+            OSStatus err = AudioHardwareCreateProcessTap(desc, &tapID);
+            if (err != noErr || tapID == kAudioObjectUnknown) {
+                if (err_buf && err_cap > 0) {
+                    if (err == kAudioHardwareNotReadyError || err == kAudioHardwareIllegalOperationError || err == -66748) {
+                        snprintf(err_buf, (size_t)err_cap,
+                                 "macOS denied system audio access (OSStatus %d); allow Screen & System Audio Recording in System Settings",
+                                 (int)err);
+                    } else {
+                        snprintf(err_buf, (size_t)err_cap, "AudioHardwareCreateProcessTap failed (OSStatus %d)", (int)err);
+                    }
+                }
+                return false;
+            }
+
+            NSString *aggUID = [NSString stringWithFormat:@"com.diri.cua.mute.%d.%@", (int)slot->pid, [NSUUID UUID].UUIDString];
+            NSDictionary *aggDesc = @{
+                @kAudioAggregateDeviceNameKey: @"DiriCuaMuteAgg",
+                @kAudioAggregateDeviceUIDKey: aggUID,
+                @kAudioAggregateDeviceIsPrivateKey: @YES,
+                @kAudioAggregateDeviceIsStackedKey: @NO,
+                @kAudioAggregateDeviceTapAutoStartKey: @YES,
+                @kAudioAggregateDeviceTapListKey: @[
+                    @{
+                        @kAudioSubTapDriftCompensationKey: @NO,
+                        @kAudioSubTapUIDKey: tapUUID.UUIDString,
+                    }
+                ],
+            };
+
+            AudioObjectID aggID = kAudioObjectUnknown;
+            err = AudioHardwareCreateAggregateDevice((__bridge CFDictionaryRef)aggDesc, &aggID);
+            if (err != noErr || aggID == kAudioObjectUnknown) {
+                AudioHardwareDestroyProcessTap(tapID);
+                if (err_buf && err_cap > 0) {
+                    snprintf(err_buf, (size_t)err_cap, "AudioHardwareCreateAggregateDevice failed (OSStatus %d)", (int)err);
+                }
+                return false;
+            }
+
+            AudioDeviceIOProcID ioProcID = NULL;
+            err = AudioDeviceCreateIOProcIDWithBlock(&ioProcID, aggID, g_cua_audio_mute_io_q,
+                ^(const AudioTimeStamp *inNow, const AudioBufferList *inInputData, const AudioTimeStamp *inInputTime,
+                  AudioBufferList *outOutputData, const AudioTimeStamp *inOutputTime) {
+                    (void)inNow; (void)inInputData; (void)inInputTime; (void)outOutputData; (void)inOutputTime;
+                });
+            if (err != noErr || ioProcID == NULL) {
+                AudioHardwareDestroyAggregateDevice(aggID);
+                AudioHardwareDestroyProcessTap(tapID);
+                if (err_buf && err_cap > 0) {
+                    snprintf(err_buf, (size_t)err_cap, "AudioDeviceCreateIOProcIDWithBlock failed (OSStatus %d)", (int)err);
+                }
+                return false;
+            }
+
+            err = AudioDeviceStart(aggID, ioProcID);
+            if (err != noErr) {
+                AudioDeviceDestroyIOProcID(aggID, ioProcID);
+                AudioHardwareDestroyAggregateDevice(aggID);
+                AudioHardwareDestroyProcessTap(tapID);
+                if (err_buf && err_cap > 0) {
+                    snprintf(err_buf, (size_t)err_cap, "AudioDeviceStart failed (OSStatus %d)", (int)err);
+                }
+                return false;
+            }
+
+            slot->attached = true;
+            slot->proc_obj = procObj;
+            slot->tap_id = tapID;
+            slot->agg_id = aggID;
+            slot->io_proc_id = ioProcID;
+            return true;
+        }
+    }
+    return false;
+}
+
+static void cua_audio_update_listener_locked(void);
+
+static void cua_audio_prune_and_refresh_locked(void) {
+    for (int i = 0; i < CUA_MAX_MUTED_PIDS; i++) {
+        CuaAudioMuteSlot *s = &g_cua_audio_mute_slots[i];
+        if (!s->active) continue;
+        if (!cua_audio_pid_alive(s->pid)) {
+            cua_audio_teardown_hal_locked(s);
+            s->active = false;
+            s->pid = 0;
+            continue;
+        }
+        AudioObjectID curObj = cua_audio_find_proc_obj_for_pid(s->pid);
+        if (curObj == kAudioObjectUnknown) {
+            if (s->attached) cua_audio_teardown_hal_locked(s);
+        } else if (!s->attached || s->proc_obj != curObj) {
+            if (s->attached) cua_audio_teardown_hal_locked(s);
+            cua_audio_attach_slot_locked(s, curObj, NULL, 0);
+        }
+    }
+    cua_audio_update_listener_locked();
+}
+
+static void cua_audio_mute_cleanup_all(void) {
+    pthread_mutex_lock(&g_cua_audio_mute_mu);
+    for (int i = 0; i < CUA_MAX_MUTED_PIDS; i++) {
+        if (g_cua_audio_mute_slots[i].active) {
+            cua_audio_teardown_hal_locked(&g_cua_audio_mute_slots[i]);
+            g_cua_audio_mute_slots[i].active = false;
+            g_cua_audio_mute_slots[i].pid = 0;
+        }
+    }
+    cua_audio_update_listener_locked();
+    pthread_mutex_unlock(&g_cua_audio_mute_mu);
+}
+
+static void cua_audio_update_listener_locked(void) {
+    if (@available(macOS 14.2, *)) {
+        bool any = false;
+        for (int i = 0; i < CUA_MAX_MUTED_PIDS; i++) {
+            if (g_cua_audio_mute_slots[i].active) { any = true; break; }
+        }
+        AudioObjectPropertyAddress addr = {
+            kAudioHardwarePropertyProcessObjectList,
+            kAudioObjectPropertyScopeGlobal,
+            kAudioObjectPropertyElementMain
+        };
+        if (any && !g_cua_audio_mute_listener_on) {
+            if (!g_cua_audio_mute_watch_q) {
+                g_cua_audio_mute_watch_q = dispatch_queue_create("com.diri.cua.audio_mute_watch", DISPATCH_QUEUE_SERIAL);
+            }
+            if (!g_cua_audio_mute_listener) {
+                g_cua_audio_mute_listener = ^(UInt32 inNumberAddresses, const AudioObjectPropertyAddress *inAddresses) {
+                    (void)inNumberAddresses; (void)inAddresses;
+                    dispatch_async(g_cua_audio_mute_watch_q, ^{
+                        pthread_mutex_lock(&g_cua_audio_mute_mu);
+                        cua_audio_prune_and_refresh_locked();
+                        pthread_mutex_unlock(&g_cua_audio_mute_mu);
+                    });
+                };
+            }
+            if (AudioObjectAddPropertyListenerBlock(kAudioObjectSystemObject, &addr, g_cua_audio_mute_watch_q, g_cua_audio_mute_listener) == noErr) {
+                g_cua_audio_mute_listener_on = true;
+            }
+        } else if (!any && g_cua_audio_mute_listener_on && g_cua_audio_mute_listener) {
+            AudioObjectRemovePropertyListenerBlock(kAudioObjectSystemObject, &addr, g_cua_audio_mute_watch_q, g_cua_audio_mute_listener);
+            g_cua_audio_mute_listener_on = false;
+        }
+    }
+}
+
+bool cua_hal_set_pid_audio_muted(int32_t pid, bool muted, char *err_buf, int32_t err_cap) {
+    if (err_buf && err_cap > 0) err_buf[0] = '\0';
+    if (pid <= 0) {
+        copy_lit(err_buf, err_cap, "invalid process id");
+        return false;
+    }
+
+    static dispatch_once_t exitOnce;
+    dispatch_once(&exitOnce, ^{
+        atexit(cua_audio_mute_cleanup_all);
+    });
+
+    pthread_mutex_lock(&g_cua_audio_mute_mu);
+
+    // Reap dead slots automatically so exited PIDs never leak CoreAudio objects.
+    for (int i = 0; i < CUA_MAX_MUTED_PIDS; i++) {
+        if (g_cua_audio_mute_slots[i].active && !cua_audio_pid_alive(g_cua_audio_mute_slots[i].pid)) {
+            cua_audio_teardown_hal_locked(&g_cua_audio_mute_slots[i]);
+            g_cua_audio_mute_slots[i].active = false;
+            g_cua_audio_mute_slots[i].pid = 0;
+        }
+    }
+
+    int existing = -1;
+    int free_idx = -1;
+    for (int i = 0; i < CUA_MAX_MUTED_PIDS; i++) {
+        if (g_cua_audio_mute_slots[i].active) {
+            if (g_cua_audio_mute_slots[i].pid == pid) existing = i;
+        } else if (free_idx < 0) {
+            free_idx = i;
+        }
+    }
+
+    if (!muted) {
+        if (existing >= 0) {
+            cua_audio_teardown_hal_locked(&g_cua_audio_mute_slots[existing]);
+            g_cua_audio_mute_slots[existing].active = false;
+            g_cua_audio_mute_slots[existing].pid = 0;
+        }
+        cua_audio_update_listener_locked();
+        pthread_mutex_unlock(&g_cua_audio_mute_mu);
+        return true;
+    }
+
+    if (!cua_audio_pid_alive(pid)) {
+        cua_audio_update_listener_locked();
+        pthread_mutex_unlock(&g_cua_audio_mute_mu);
+        copy_lit(err_buf, err_cap, "target process is not running");
+        return false;
+    }
+
+    if (@available(macOS 14.2, *)) {
+        int idx = (existing >= 0) ? existing : free_idx;
+        if (idx < 0) {
+            pthread_mutex_unlock(&g_cua_audio_mute_mu);
+            copy_lit(err_buf, err_cap, "too many muted processes");
+            return false;
+        }
+
+        CuaAudioMuteSlot *slot = &g_cua_audio_mute_slots[idx];
+        AudioObjectID procObj = cua_audio_find_proc_obj_for_pid(pid);
+        if (slot->active && slot->attached && procObj != kAudioObjectUnknown && slot->proc_obj == procObj) {
+            pthread_mutex_unlock(&g_cua_audio_mute_mu);
+            return true;
+        }
+
+        if (slot->active && slot->attached) {
+            cua_audio_teardown_hal_locked(slot);
+        }
+        slot->active = true;
+        slot->pid = pid;
+        slot->proc_obj = kAudioObjectUnknown;
+        slot->tap_id = kAudioObjectUnknown;
+        slot->agg_id = kAudioObjectUnknown;
+        slot->io_proc_id = NULL;
+        slot->attached = false;
+
+        if (procObj != kAudioObjectUnknown) {
+            if (!cua_audio_attach_slot_locked(slot, procObj, err_buf, err_cap)) {
+                slot->active = false;
+                slot->pid = 0;
+                cua_audio_update_listener_locked();
+                pthread_mutex_unlock(&g_cua_audio_mute_mu);
+                return false;
+            }
+        }
+        // If procObj == kAudioObjectUnknown, the live process hasn't opened an audio client yet;
+        // the ProcessObjectList listener attaches the tap immediately once it starts audio.
+        cua_audio_update_listener_locked();
+        pthread_mutex_unlock(&g_cua_audio_mute_mu);
+        return true;
+    } else {
+        pthread_mutex_unlock(&g_cua_audio_mute_mu);
+        copy_lit(err_buf, err_cap, "per-app audio muting requires macOS 14.2 or newer");
+        return false;
+    }
+}
+
+bool cua_hal_is_pid_audio_muted(int32_t pid) {
+    if (pid <= 0) return false;
+    pthread_mutex_lock(&g_cua_audio_mute_mu);
+    bool res = false;
+    for (int i = 0; i < CUA_MAX_MUTED_PIDS; i++) {
+        CuaAudioMuteSlot *s = &g_cua_audio_mute_slots[i];
+        if (!s->active) continue;
+        if (!cua_audio_pid_alive(s->pid)) {
+            cua_audio_teardown_hal_locked(s);
+            s->active = false;
+            s->pid = 0;
+            continue;
+        }
+        if (s->pid == pid) res = true;
+    }
+    cua_audio_update_listener_locked();
+    pthread_mutex_unlock(&g_cua_audio_mute_mu);
+    return res;
 }
