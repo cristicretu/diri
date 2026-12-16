@@ -305,7 +305,7 @@ send_instant_start :: proc(app: ^App_State, group: int, model_id, prompt, cwd: s
 	if open_in_split && app.prev_active_agent >= 0 && app.prev_active_agent < app.agent_count {
 		anc_id = strings.clone(agent_id(&app.agents[app.prev_active_agent]), context.temp_allocator)
 	}
-	app.pending_select_newest = false
+	pending_newest_clear(app)
 	app.pending_split_anc_len = 0
 	id := send_instant_begin(&app.client, group, model_id, prompt, cwd, attachments, effort, defer_send, remote, tid_override)
 	sync_app_from_daemon(app)

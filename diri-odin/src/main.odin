@@ -449,7 +449,10 @@ App_State :: struct {
 	chat_h_cache:          Chat_Height_Cache,
 	onboarding_completed:  bool,
 	start_in_terminal:     bool, // ⌘N opens a terminal instead of a chat (Settings › General, the welcome)
-	pending_select_newest: bool,
+	pending_select_newest: bool, // row_refs.odin
+	pending_newest_known:  [dynamic]string, // sessions there were when it was asked for
+	pending_newest_until:  f32,
+	sync_owed:             bool, // the daemon's list changed while a row was being dragged
 	auto_scroll_chat:      bool,
 	follow_chat_bottom:    bool, // True when user is parked at bottom and wants streaming deltas to follow smoothly
 	last_chat_vp_h:        f32,
@@ -819,6 +822,7 @@ sync_app_from_daemon :: proc(app: ^App_State) {
 
 	// While actively dragging, update running/done badges by stable ID without shuffling pointer slots!
 	if app.sb_drag.active {
+		app.sync_owed = true
 		ui_changed := false
 		for ai in 0 ..< app.agent_count {
 			aid := agent_id(&app.agents[ai])
@@ -839,6 +843,8 @@ sync_app_from_daemon :: proc(app: ^App_State) {
 		}
 		return
 	}
+
+	app.sync_owed = false
 
 	// Preserve in-flight displacement springs AND pending local project groups across daemon state echoes!
 	old_g_cnt := app.group_count
@@ -1052,10 +1058,10 @@ sync_app_from_daemon :: proc(app: ^App_State) {
 		}
 
 		// Re-anchor active_agent cleanly by stable thread ID (works for Chat, Terminal, Browser & Note!)
-		if app.pending_select_newest && chat_cnt > 0 {
-			app.pending_select_newest = false
-			newest_idx := find_agent_idx_by_id(app, st.threads[0].id)
-			if newest_idx < 0 do newest_idx = 0
+		if nti := pending_newest_find(app); nti >= 0 && nti < chat_cnt { // row_refs.odin
+			pending_newest_clear(app)
+			newest := &st.threads[nti]
+			newest_idx := find_agent_idx_by_id(app, newest.id)
 			if split_draft_claim(app, newest_idx) {
 			} else if app.pending_split_anc_len > 0 {
 				anc_id := string(app.pending_split_anc_buf[:app.pending_split_anc_len])
@@ -1066,13 +1072,13 @@ sync_app_from_daemon :: proc(app: ^App_State) {
 					_ = split_add_session(app, newest_idx, .Right)
 				} else {
 					app.active_agent = newest_idx
-					app_set_active_thread_id(app, st.threads[0].id)
-					model_select_id(app, st.threads[0].model_id)
+					app_set_active_thread_id(app, newest.id)
+					model_select_id(app, newest.model_id)
 				}
 			} else {
 				app.active_agent = newest_idx
-				app_set_active_thread_id(app, st.threads[0].id)
-				model_select_id(app, st.threads[0].model_id)
+				app_set_active_thread_id(app, newest.id)
+				model_select_id(app, newest.model_id)
 			}
 		} else if app.pending_select_tid_len > 0 {
 			want_tid := string(app.pending_select_tid_buf[:app.pending_select_tid_len])
@@ -2523,7 +2529,7 @@ submit_prompt :: proc(app: ^App_State, prompt_in_raw: string, open_in_split: boo
 			new_tid = send_instant_start(app, gidx, mid, prompt, cwd, app.composer_attachments[:], effort_for_spec(model_spec_by_id(mid)), open_in_split, false, remote_chat_target_new(app), pw_tid)
 			if !open_in_split do home_send_start(new_tid) // home_send.odin
 		} else if len(tid) == 0 {
-			app.pending_select_newest = true
+			pending_newest_arm(app) // row_refs.odin
 			app.pending_split_anc_len = 0
 			if open_in_split && app.prev_active_agent >= 0 && app.prev_active_agent < app.agent_count {
 				aid := agent_id(&app.agents[app.prev_active_agent])
@@ -4221,7 +4227,8 @@ app_frame :: proc "c" (
 	daemon_reconnect_tick() // daemon_handoff.odin: reconnects only after a lost connection
 	if len(g_app.client.provisional) > 0 do send_instant_tick(&g_app.client)
 	if g_app.client.connected {
-		if g_app.client.roster_version != g_app.daemon_sync_ver {
+		owed := g_app.sync_owed && !g_app.sb_drag.active && !g_app.sb_drag.settling // a drop's own echo usually gets there first
+		if g_app.client.roster_version != g_app.daemon_sync_ver || owed {
 			g_app.daemon_sync_ver = g_app.client.roster_version
 			g_app.daemon_stream_ver = g_app.client.dirty_version
 			sync_app_from_daemon(&g_app)
@@ -4327,6 +4334,8 @@ app_frame :: proc "c" (
 			}
 		}
 	}
+
+	row_refs_tick(&g_app) // row_refs.odin: the rows are final for this frame's layout and events
 
 	// Periodic background refresh of today's multi-agent usage (streaming 64 KiB reader).
 	// Skip the 60s scan while idle and unchanged; fall back to a 10m floor to catch external CLIs.
@@ -6671,6 +6680,7 @@ app_frame :: proc "c" (
 			}
 		}
 	}
+	row_refs_tick(&g_app) // row_refs.odin
 	g_haptic_pointer = false // haptics.odin: what happens outside the events isn't the pointer's
 
 	perf_lap(.Events)
@@ -8714,7 +8724,7 @@ bg_wt_launch_done :: proc "c" (ctx: rawptr) {
 	} else if len(job.tid) > 0 {
 		send_instant_ready(&g_app.client, job.tid, final_cwd)
 	} else if g_app.client.connected {
-		g_app.pending_select_newest = true
+		pending_newest_arm(&g_app) // row_refs.odin
 		daemon_client_send_prompt(&g_app.client, "", job.group_idx, job.model_id, job.prompt, final_cwd)
 	}
 	diri_os_request_render()
