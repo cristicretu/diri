@@ -978,3 +978,54 @@ test_journal_saved_ghosts :: proc(t: ^testing.T) {
 	_ = journal_apply(&djr, &dst, make(map[string]bool, context.temp_allocator))
 	testing.expect_value(t, len(dst.threads[0].messages), 2)
 }
+
+// The window behind jr_taken_back: a follow-up taken off the queue and launched after a later turn,
+// whose turn record never reaches the journal (here: the write fails), then the daemon dies. The
+// saved chat holds it under its id, so it is kept, not judged taken back.
+@(test)
+test_journal_popped_followup_without_turn_record_is_kept :: proc(t: ^testing.T) {
+	defer free_all(context.temp_allocator)
+	dir := jt_dir("popwin")
+	defer os.remove_all(dir)
+	jdir := fmt.tprintf("%s/journal", dir)
+	jt_setup_agent(dir)
+	defer g_ask_agent_bin_override[.Claude] = ""
+	M :: "claude-opus-5-5"
+
+	d: Daemon
+	jt_daemon(&d, dir, false)
+	journal_daemon_boot(&d, jdir)
+	th := Store_Thread{id = strings.clone("t-w"), title = strings.clone("Window"), model_id = strings.clone(M), group_idx = -1}
+	append(&th.messages, Store_Message{from_user = true, text = strings.clone("start"), jid = strings.clone("m-1")})
+	append(&th.messages, Store_Message{text = strings.clone("ok"), jid = strings.clone("m-1.a"), worked_secs = 1})
+	append(&th.messages, Store_Message{from_user = true, text = strings.clone("first follow-up"), jid = strings.clone("m-a")})
+	append(&th.messages, Store_Message{text = strings.clone("done"), jid = strings.clone("m-a.a"), worked_secs = 1})
+	append(&d.state.threads, th)
+	_ = journal_append(d.journal.threads_fd, journal_user_line({tid = "t-w", jid = "m-1", text = "start", model = M, group_idx = -1, turn = true, ts = 10}))
+	// The turn before it started after it was queued.
+	_ = journal_append(d.journal.threads_fd, journal_user_line({tid = "t-w", jid = "m-a", text = "first follow-up", model = M, group_idx = -1, turn = true, ts = diri_now_unix() + 1000}))
+	_ = journal_append(d.journal.threads_fd, journal_user_line({tid = "t-w", jid = "m-b", text = "second follow-up", model = M, group_idx = -1, ts = diri_now_unix()})) // the app's, at Enter
+	d.journal.pending_jid = strings.clone("m-b")
+	_ = daemon_enqueue_message(&d, 0, model_spec_by_id(M), "second follow-up", "", nil) // the daemon's
+	daemon_save_state(&d)
+
+	journal_close(&d.journal.threads_fd) // its turn record can't be written
+	testing.expect(t, daemon_pop_and_launch_queued(&d, 0, 0, false), "launched")
+	testing.expect_value(t, len(d.state.threads[0].queued), 0)
+	for l in strings.split_lines(jt_read(fmt.tprintf("%s/threads.jsonl", jdir)), context.temp_allocator) {
+		testing.expect(t, !(strings.contains(l, `"j":"m-b"`) && strings.contains(l, `"turn":true`)), "no turn record for it")
+	}
+	jt_crash(&d)
+
+	n: Daemon
+	jt_daemon(&n, dir)
+	res := journal_daemon_boot(&n, jdir)
+	defer jt_crash(&n)
+	testing.expect_value(t, len(res.taken_back), 0)
+	nth := jt_thread(&n, "t-w")
+	testing.expect(t, nth != nil)
+	if nth == nil do return
+	count := 0
+	for &m in nth.messages do if m.jid == "m-b" do count += 1
+	testing.expect_value(t, count, 1)
+}

@@ -1070,6 +1070,9 @@ journal_build_thread :: proc(jt: ^Jr_Thread, st: ^Store_State) -> Store_Thread {
 // app's and its own), it never ran, it is not waiting, and the snapshot has a turn that started after
 // it. state.json is saved with the queue at every change, so a snapshot that far along would still
 // list it unless it was removed. Anything less certain stays the person's words and comes back.
+// Relies on: a message taken off the queue to be sent (daemon_pop_and_launch_queued) is in
+// th.messages under its jid (daemon_append_turn) or back in th.queued (daemon_enqueue_message)
+// before the next daemon_save_state, even when its own journal record fails to write.
 @(private = "file")
 jr_taken_back :: proc(jr: ^Journal_Replay, before: []Store_Message, m: ^Jr_Msg) -> bool {
 	if !m.from_user || len(m.from) > 0 || m.queued_recs < 2 do return false
