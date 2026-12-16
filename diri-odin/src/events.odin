@@ -281,6 +281,13 @@ event_source_is_webhook_kind :: proc(k: Event_Source_Kind) -> bool {
 	return false
 }
 
+// True when this source receives events at http://127.0.0.1:<port>/hook/<name>
+// (webhook providers, or Slack configured with an Events API signing secret instead of Socket Mode).
+event_source_uses_webhook_url :: proc(s: ^Event_Source) -> bool {
+	if event_source_is_webhook_kind(s.kind) do return true
+	return s.kind == .Slack && len(s.app_token) == 0 && len(s.secret) > 0
+}
+
 event_source_is_local_kind :: proc(k: Event_Source_Kind) -> bool {
 	#partial switch k {
 	case .Folder, .Git, .Command:
@@ -1075,7 +1082,11 @@ events_build_state_payload_json :: proc(eng: ^Event_Engine, sb: ^strings.Builder
 		if !s.enabled {
 			st = "idle"
 		} else if s.kind == .Slack {
-			if eng.slack_active && eng.slack_source_name == s.name {
+			if len(events_expand_env(s.app_token, context.temp_allocator)) == 0 && len(events_expand_env(s.secret, context.temp_allocator)) > 0 {
+				if eng.webhook_running && active_ref {
+					st = "live"
+				}
+			} else if eng.slack_active && eng.slack_source_name == s.name {
 				switch sl_st {
 				case 1: st = "connecting"
 				case 2: st = "live"
@@ -2413,16 +2424,19 @@ events_sync_lazy_transports :: proc(eng: ^Event_Engine) {
 
 	for &s, i in eng.config.sources {
 		if !s.enabled do continue
-		if !events_source_has_enabled_route(&eng.config, s.name) do continue
 		if event_source_is_webhook_kind(s.kind) {
+			// Start loopback listener as soon as an enabled webhook source exists so provider
+			// verification pings succeed during setup before a route is attached.
 			need_webhook = true
 		} else if s.kind == .Slack {
 			app_t := events_expand_env(s.app_token, context.temp_allocator)
 			if len(app_t) > 0 {
-				need_slack = true
-				if slack_src_idx < 0 do slack_src_idx = i
-			} else if len(s.secret) > 0 {
-				// Slack Events API behind webhook tunnel
+				if events_source_has_enabled_route(&eng.config, s.name) {
+					need_slack = true
+					if slack_src_idx < 0 do slack_src_idx = i
+				}
+			} else if len(events_expand_env(s.secret, context.temp_allocator)) > 0 {
+				// Slack Events API behind webhook tunnel (also answers url_verification before routes exist).
 				need_webhook = true
 			}
 		}

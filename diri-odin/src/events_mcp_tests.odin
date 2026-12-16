@@ -88,20 +88,36 @@ test_events_mcp_round_trips :: proc(t: ^testing.T) {
 
 	// Listed, and the agent is told when to reach for them.
 	list, _ := mcp_handle_jsonrpc_line(&srv, `{"jsonrpc":"2.0","id":1,"method":"tools/list"}`, context.temp_allocator)
-	for name in ([]string{"diri_list_event_sources", "diri_list_routes", "diri_create_route", "diri_update_route", "diri_delete_route", "diri_list_route_runs", "diri_connect_source"}) {
+	for name in ([]string{
+		"diri_list_event_sources",
+		"diri_list_routes",
+		"diri_create_route",
+		"diri_update_route",
+		"diri_delete_route",
+		"diri_list_route_runs",
+		"diri_connect_source",
+		"diri_test_event_source",
+		"diri_delete_event_source",
+	}) {
 		testing.expectf(t, strings.contains(list, fmt.tprintf(`"name":"%s"`, name)), "tools/list has %s", name)
 	}
 	init := mcp_build_initialize_result_json("", context.temp_allocator)
 	testing.expect(t, strings.contains(init, "diri_create_route"), "instructions point at diri_create_route")
+	testing.expect(t, strings.contains(init, "diri_connect_source"), "instructions point at diri_connect_source")
+	testing.expect(t, strings.contains(init, "diri://events-setup"), "instructions point at diri://events-setup")
 
-	// list_event_sources: kinds and status, no tokens.
+	// list_event_sources: kinds, webhook URLs and status, no tokens.
 	src_txt, src_err := evr_call(t, &srv, "diri_list_event_sources", `{}`)
 	testing.expectf(t, !src_err, "list sources: %s", src_txt)
 	so := evr_obj(src_txt)
+	testing.expect_value(t, json_obj_int(so, "webhook_port", 0), EVENTS_DEFAULT_WEBHOOK_PORT)
+	testing.expect_value(t, json_obj_str(so, "setup_guide", ""), "diri://events-setup")
 	arr := so["sources"].(json.Array)
 	testing.expect_value(t, len(arr), 2)
 	testing.expect_value(t, json_obj_str(arr[0].(json.Object), "kind", ""), "slack")
+	testing.expect_value(t, json_obj_str(arr[0].(json.Object), "mode", ""), "socket_mode")
 	testing.expect(t, len(json_obj_str(arr[0].(json.Object), "status", "")) > 0, "status code")
+	testing.expect_value(t, json_obj_str(arr[1].(json.Object), "webhook_url", ""), "http://127.0.0.1:7463/hook/github")
 	testing.expect(t, !strings.contains(src_txt, "token"), "no token fields at all")
 
 	// create_route: the user's sentence, as an agent would pass it.
@@ -164,7 +180,7 @@ test_events_mcp_round_trips :: proc(t: ^testing.T) {
 	all_txt, _ := evr_call(t, &srv, "list_route_runs", `{}`)
 	testing.expect_value(t, len(evr_obj(all_txt)["runs"].(json.Array)), 1)
 
-	// connect_source: a folder works without secrets; Slack goes to Settings.
+	// connect_source: folders, git, and external providers all work via MCP.
 	f_txt, f_err := evr_call(t, &srv, "diri_connect_source", fmt.tprintf(`{{"kind":"folder","path":"%s/notes","pattern":"*.md"}}`, dir))
 	testing.expectf(t, !f_err, "connect folder: %s", f_txt)
 	testing.expect_value(t, len(d.events.config.sources), 3)
@@ -172,9 +188,12 @@ test_events_mcp_round_trips :: proc(t: ^testing.T) {
 	g_txt, g_err := evr_call(t, &srv, "connect_source", fmt.tprintf(`{{"kind":"git","path":"%s/anara"}}`, dir))
 	testing.expectf(t, !g_err, "connect git: %s", g_txt)
 	s_txt, s_err := evr_call(t, &srv, "connect_source", `{"kind":"slack"}`)
-	testing.expect(t, s_err, "slack isn't connected by an agent")
-	testing.expect_value(t, json_obj_str(evr_obj(s_txt), "code", ""), "connect_in_settings")
-	testing.expect(t, strings.contains(s_txt, "Settings › Events"), "says where")
+	testing.expectf(t, !s_err, "slack can be reserved for self-setup: %s", s_txt)
+	so2 := evr_obj(s_txt)
+	testing.expect_value(t, json_obj_str(so2, "source", ""), "slack-2")
+	testing.expect_value(t, json_obj_str(so2, "status", ""), "needs_setup")
+	testing.expect_value(t, json_obj_str(so2, "webhook_url", ""), "http://127.0.0.1:7463/hook/slack-2")
+	testing.expect_value(t, json_obj_str(so2, "setup_guide", ""), "diri://events-setup")
 
 	// delete_route.
 	_, del_err := evr_call(t, &srv, "diri_delete_route", fmt.tprintf(`{{"route_id":"%s"}}`, rid))
@@ -218,7 +237,16 @@ test_events_mcp_structured_errors :: proc(t: ^testing.T) {
 		{"diri_connect_source", `{"kind":"ftp"}`, "invalid_argument", "kind"},
 		{"diri_connect_source", `{"kind":"folder","path":"/definitely/not/here"}`, "path_not_found", "path"},
 		{"diri_connect_source", `{"kind":"folder"}`, "missing_argument", "path"},
-		{"diri_connect_source", `{"kind":"github"}`, "connect_in_settings", "kind"},
+		{"diri_connect_source", `{"kind":"command"}`, "missing_argument", "command"},
+		{"diri_connect_source", `{"kind":"slack","app_token":"xoxb-wrong"}`, "invalid_argument", "app_token"},
+		{"diri_connect_source", `{"kind":"slack","bot_token":"xapp-wrong"}`, "invalid_argument", "bot_token"},
+		{"diri_connect_source", `{"kind":"slack","name":"slack"}`, "name_taken", "name"},
+		{"diri_connect_source", `{"kind":"webhook","name":"bad/name"}`, "invalid_argument", "name"},
+		{"diri_connect_source", `{"kind":"slack","password":"nope"}`, "invalid_argument", "password"},
+		{"diri_connect_source", `{"source":"slack","rotate_secret":true}`, "invalid_argument", "rotate_secret"},
+		{"diri_update_event_source", `{}`, "missing_argument", "source"},
+		{"diri_delete_event_source", `{"source":"missing"}`, "source_not_found", "source"},
+		{"diri_test_event_source", `{"source":"missing"}`, "source_not_found", "source"},
 	}
 	for c in cases {
 		text, is_err := evr_call(t, &srv, c.tool, c.args)
@@ -237,13 +265,122 @@ test_events_mcp_structured_errors :: proc(t: ^testing.T) {
 	amb, _ := evr_call(t, &srv, "diri_create_route", `{"source":"linear","event":"issue.*"}`)
 	testing.expect_value(t, json_obj_str(evr_obj(amb), "code", ""), "ambiguous_source")
 
-	// Tokens are refused unread and never echoed, wherever they're passed.
-	for tool in ([]string{"diri_connect_source", "diri_create_route"}) {
-		text, is_err := evr_call(t, &srv, tool, `{"kind":"slack","source":"slack","event":"app_mention","bot_token":"xoxb-BOT-SECRET-111","app_token":"xapp-APP-SECRET-222"}`)
-		testing.expect(t, is_err, "token refused")
-		testing.expectf(t, json_obj_str(evr_obj(text), "code", "") == "tokens_not_accepted", "%s: %s", tool, text)
-	}
+	// Route tools still refuse tokens unread and never echo them.
+	rt_txt, rt_err := evr_call(t, &srv, "diri_create_route", `{"source":"slack","event":"app_mention","bot_token":"xoxb-BOT-SECRET-111","app_token":"xapp-APP-SECRET-222"}`)
+	testing.expect(t, rt_err, "route token refused")
+	testing.expectf(t, json_obj_str(evr_obj(rt_txt), "code", "") == "tokens_not_accepted", "diri_create_route: %s", rt_txt)
 	testing.expect_value(t, len(d.events.config.routes), 0)
+}
+
+@(test)
+test_events_mcp_self_setup_slack_and_webhooks :: proc(t: ^testing.T) {
+	defer free_all(context.temp_allocator)
+	dir := evr_scratch("self")
+	defer os.remove_all(dir)
+	d := new(Daemon)
+	defer evr_test_daemon_free(d)
+	d.listen_fd = -1
+	store_state_init(&d.state)
+	events_engine_init(&d.events)
+	d.events.disable_spawn_in_tests = true
+	d.events.now_ms_override = diri_now_unix() * 1000
+	append(&d.state.groups, Store_Group{name = strings.clone("anara"), path = fmt.aprintf("%s/anara", dir)})
+	append(&d.state.threads, Store_Thread{id = strings.clone("t-owner"), cwd = fmt.aprintf("%s/anara", dir), model_id = strings.clone("claude-opus-5-5"), group_idx = 0})
+	srv := Mcp_Server{caller_session_id = "t-owner", direct_daemon = d}
+
+	// 1. MCP resource diri://events-setup exposes the Slack manifest & tunnel guide.
+	res_list, has_rl := mcp_handle_jsonrpc_line(&srv, `{"jsonrpc":"2.0","id":1,"method":"resources/list"}`, context.temp_allocator)
+	testing.expect(t, has_rl && strings.contains(res_list, "diri://events-setup"), "resources/list has diri://events-setup")
+	res_read, has_rr := mcp_handle_jsonrpc_line(&srv, `{"jsonrpc":"2.0","id":2,"method":"resources/read","params":{"uri":"diri://events-setup"}}`, context.temp_allocator)
+	testing.expect(t, has_rr && strings.contains(res_read, "socket_mode_enabled") && strings.contains(res_read, "tailscale funnel"), "events-setup guide has manifest and tunnel docs")
+
+	// 2. Slack Socket Mode 1-step connect: tokens stored, never echoed, never listed.
+	sl_txt, sl_err := evr_call(t, &srv, "diri_connect_source", `{"kind":"slack","app_token":"xapp-APP-SECRET-222","bot_token":"xoxb-BOT-SECRET-111"}`)
+	testing.expectf(t, !sl_err, "connect slack socket mode: %s", sl_txt)
+	sl_o := evr_obj(sl_txt)
+	testing.expect_value(t, json_obj_str(sl_o, "source", ""), "slack")
+	testing.expect_value(t, json_obj_str(sl_o, "mode", ""), "socket_mode")
+	testing.expect_value(t, json_obj_str(sl_o, "status", ""), "unused")
+	testing.expect_value(t, d.events.config.sources[0].app_token, "xapp-APP-SECRET-222")
+	testing.expect_value(t, d.events.config.sources[0].bot_token, "xoxb-BOT-SECRET-111")
+
+	// 3. Slack Events API 2-step webhook connect + signed url_verification challenge.
+	sw_txt, sw_err := evr_call(t, &srv, "diri_connect_source", `{"kind":"slack","name":"slack-hook"}`)
+	testing.expectf(t, !sw_err, "reserve slack webhook: %s", sw_txt)
+	testing.expect_value(t, json_obj_str(evr_obj(sw_txt), "status", ""), "needs_setup")
+	testing.expect_value(t, json_obj_str(evr_obj(sw_txt), "webhook_url", ""), "http://127.0.0.1:7463/hook/slack-hook")
+
+	sw_up, sw_uerr := evr_call(t, &srv, "diri_connect_source", `{"source":"slack-hook","secret":"whsec-GH-SECRET-333","bot_token":"xoxb-BOT-SECRET-111"}`)
+	testing.expectf(t, !sw_uerr, "save slack signing secret: %s", sw_up)
+	testing.expect_value(t, json_obj_str(evr_obj(sw_up), "mode", ""), "webhook")
+	testing.expect_value(t, json_obj_str(evr_obj(sw_up), "status", ""), "unused")
+	testing.expect(t, event_source_uses_webhook_url(&d.events.config.sources[1]), "slack webhook mode uses webhook URL")
+
+	// Verify signed Slack Events API url_verification works even before a route is created.
+	ch_body := `{"type":"url_verification","challenge":"chal-signed-999"}`
+	ts := "1712345678"
+	sig := events_hmac_sha256_hex("whsec-GH-SECRET-333", fmt.tprintf("v0:%s:%s", ts, ch_body), context.temp_allocator)
+	hdrs := fmt.tprintf("x-slack-request-timestamp: %s\nx-slack-signature: v0=%s\n", ts, sig)
+	resp: Webhook_Response
+	events_handle_http_webhook(d, "/hook/slack-hook", hdrs, ch_body, &resp)
+	testing.expect_value(t, resp.status_code, i32(200))
+	testing.expect(t, strings.contains(string(resp.body[:resp.body_len]), "chal-signed-999"), "signed Slack challenge succeeds")
+
+	// 4. GitHub auto-generated secret returned once, never in list_event_sources, rotatable.
+	gh_txt, gh_err := evr_call(t, &srv, "diri_connect_source", `{"kind":"github"}`)
+	testing.expectf(t, !gh_err, "connect github: %s", gh_txt)
+	gh_o := evr_obj(gh_txt)
+	gen1 := strings.clone(json_obj_str(gh_o, "generated_secret", ""), context.temp_allocator)
+	testing.expect_value(t, len(gen1), 32)
+	testing.expect_value(t, json_obj_str(gh_o, "webhook_url", ""), "http://127.0.0.1:7463/hook/github")
+	ls_txt, _ := evr_call(t, &srv, "diri_list_event_sources", `{}`)
+	testing.expect(t, !strings.contains(ls_txt, gen1), "list_event_sources never leaks generated secret")
+
+	rot_txt, rot_err := evr_call(t, &srv, "diri_connect_source", `{"source":"github","rotate_secret":true}`)
+	testing.expectf(t, !rot_err, "rotate github secret: %s", rot_txt)
+	gen2 := strings.clone(json_obj_str(evr_obj(rot_txt), "generated_secret", ""), context.temp_allocator)
+	testing.expect(t, len(gen2) == 32 && gen2 != gen1, "rotated secret is fresh")
+
+	// 5. Linear 2-step setup (provider issues secret).
+	lin1, lin1_err := evr_call(t, &srv, "diri_connect_source", `{"kind":"linear"}`)
+	testing.expectf(t, !lin1_err, "connect linear step 1: %s", lin1)
+	testing.expect_value(t, json_obj_str(evr_obj(lin1), "status", ""), "needs_setup")
+	testing.expect_value(t, json_obj_str(evr_obj(lin1), "webhook_url", ""), "http://127.0.0.1:7463/hook/linear")
+	lin2, lin2_err := evr_call(t, &srv, "diri_connect_source", `{"source":"linear","secret":"whsec-GH-SECRET-333","api_token":"ghp_REPLY-SECRET-444"}`)
+	testing.expectf(t, !lin2_err, "connect linear step 2: %s", lin2)
+	testing.expect_value(t, json_obj_str(evr_obj(lin2), "status", ""), "unused")
+
+	// 6. Generic open webhook & Command source.
+	wh_txt, wh_err := evr_call(t, &srv, "diri_connect_source", `{"kind":"webhook","name":"local-hook","open":true}`)
+	testing.expectf(t, !wh_err, "connect open webhook: %s", wh_txt)
+	testing.expect(t, json_obj_str(evr_obj(wh_txt), "generated_secret", "") == "", "open webhook has no generated_secret")
+	cmd_txt, cmd_err := evr_call(t, &srv, "diri_connect_source", `{"kind":"command","name":"health","command":"echo ok","interval_secs":30}`)
+	testing.expectf(t, !cmd_err, "connect command: %s", cmd_txt)
+
+	// 7. Create a route, test the source synthetically, then delete the source.
+	_, r_err := evr_call(t, &srv, "diri_create_route", `{"source":"github","event":"pull_request.opened","project":"anara"}`)
+	testing.expect(t, !r_err, "create github route")
+	t_txt, t_err := evr_call(t, &srv, "diri_test_event_source", `{"source":"github"}`)
+	testing.expectf(t, !t_err, "test github source: %s", t_txt)
+	testing.expect_value(t, json_obj_int(evr_obj(t_txt), "dispatched", 0), 1)
+	del_txt, del_err := evr_call(t, &srv, "diri_delete_event_source", `{"source":"github"}`)
+	testing.expectf(t, !del_err, "delete github source: %s", del_txt)
+	testing.expect_value(t, json_obj_int(evr_obj(del_txt), "remaining_routes", 0), 1)
+
+	// 8. Tainted session cannot connect, update, delete, or test sources.
+	owner_idx := store_find_thread(&d.state, "t-owner")
+	testing.expect(t, owner_idx >= 0, "owner thread exists")
+	d.state.threads[owner_idx].tainted = true
+	for tc in ([?]struct {tool, args: string}{
+		{"diri_connect_source", `{"kind":"webhook","open":true}`},
+		{"diri_connect_source", `{"source":"linear","on":false}`},
+		{"diri_delete_event_source", `{"source":"linear"}`},
+		{"diri_test_event_source", `{"source":"linear"}`},
+	}) {
+		txt, is_err := evr_call(t, &srv, tc.tool, tc.args)
+		testing.expectf(t, is_err, "tainted %s refused", tc.tool)
+		testing.expectf(t, json_obj_str(evr_obj(txt), "code", "") == "tainted_session", "tainted %s code: %s", tc.tool, txt)
+	}
 }
 
 // A route made through MCP shows on Settings › Events: the GUI's snapshot of the daemon carries it,

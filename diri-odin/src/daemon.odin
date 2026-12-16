@@ -1822,7 +1822,7 @@ daemon_handle_client_line :: proc(d: ^Daemon, client_fd: i32, line: string) {
 		fmt_s := ok_t ? `{"ev":"mcp_result","ok":true}` : `{"ev":"mcp_result","ok":false}`
 		daemon_send_line(client_fd, fmt_s)
 
-	case "evr_sources", "evr_routes", "evr_upsert", "evr_delete", "evr_runs", "evr_connect": // events_mcp.odin
+	case "evr_sources", "evr_routes", "evr_upsert", "evr_delete", "evr_runs", "evr_connect", "evr_update_source", "evr_delete_source", "evr_test_source": // events_mcp.odin
 		daemon_send_line(client_fd, events_mcp_handle_op(d, op, obj))
 	case "sched_state", "sched_upsert", "sched_delete", "sched_set", "sched_run_now", "sched_seen", "sched_import": // schedules_daemon.odin
 		daemon_sched_op(d, client_fd, op, obj)

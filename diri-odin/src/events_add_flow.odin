@@ -372,7 +372,9 @@ events_flow_first_event :: proc(snap: ^Events_Client_Snapshot, name: string) -> 
 // Whether a source is missing what it needs to run, and the human line saying so.
 events_source_fixit :: proc(s: ^Event_Source, loc: Locale) -> (line: string, needs: bool) {
 	if s.kind == .Slack {
-		if len(events_expand_env(s.app_token)) == 0 || len(events_expand_env(s.bot_token)) == 0 {
+		has_socket := len(events_expand_env(s.app_token)) > 0 && len(events_expand_env(s.bot_token)) > 0
+		has_webhook := len(events_expand_env(s.app_token)) == 0 && len(events_expand_env(s.secret)) > 0
+		if !has_socket && !has_webhook {
 			return tr(loc, .Ev_Fix_Slack), true
 		}
 		if s.status == "error" && len(s.last_error) > 0 {

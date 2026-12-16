@@ -192,7 +192,7 @@ events_source_detail_line :: proc(s: ^Event_Source, loc: Locale) -> string {
 @(private = "file")
 events_detail_height :: proc(snap: ^Events_Client_Snapshot, s: ^Event_Source) -> f32 {
 	lines := 0
-	if event_source_is_webhook_kind(s.kind) do lines += 2
+	if event_source_uses_webhook_url(s) do lines += 2
 	else do lines += 1
 	return f32(lines) * 22.0 + 10.0
 }
@@ -360,7 +360,7 @@ draw_events_settings_page :: proc(
 			_ = draw_events_fix_fields(dl, &ev_ui.flow, tx, rr.y + row_h + 2.0, pw - 40.0, th, mx, my, row_live && rect_contains(vp, mx, my))
 		} else if expanded {
 			dy := rr.y + row_h + 2.0
-			if event_source_is_webhook_kind(s.kind) {
+			if event_source_uses_webhook_url(&s) {
 				url := events_source_url(snap, s.name)
 				cp_lbl := tr(loc, ev_ui.copied_timer > 0 && ev_ui.copy_src == i ? .Ev_Copied : .Ev_Copy_Link)
 				cp_w := measure_text(cp_lbl, 12.0, .Regular) + 20.0

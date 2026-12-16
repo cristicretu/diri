@@ -6,34 +6,139 @@ import "core:mem"
 import "core:os"
 import "core:strings"
 
-// MCP tools for Settings › Events, so an agent can set up "when X happens, start an agent" the way
-// it schedules runs (schedules_mcp.odin). The daemon owns sources and routes (events.odin); these
-// tools send it evr_* ops, answered by events_mcp_handle_op below, and get plain JSON back.
+// MCP tools for Settings › Events, so an agent can connect event sources (Slack, GitHub, Linear,
+// Sentry, Vercel, webhooks, folders, git repos, commands), wire up routes ("when X happens, start
+// an agent"), and verify them end-to-end — including driving provider setup with Computer Use.
 //
-// Secrets never pass through here: no tool takes a token or secret (they are refused unread), and
-// no reply carries one. Connecting Slack or a webhook app needs one, so connect_source only adds a
-// watched folder or git repo and sends everything else to Settings › Events.
+// Security boundaries:
+// - Read tools (diri_list_event_sources, diri_list_routes, diri_list_route_runs) never return
+//   stored tokens, secrets, or masked placeholders.
+// - Write tools for sources never echo caller-supplied secrets/tokens in replies or errors.
+//   Only freshly CSPRNG-generated secrets (github/webhook creation or rotate_secret) are returned
+//   once so the agent can paste them into the provider.
+// - Route tools never accept tokens or secrets (refused unread).
+// - Tainted sessions (started by an untrusted external event) cannot connect, update, delete, or
+//   test event sources.
 
-EVENTS_MCP_TOOLS_JSON :: `{"name":"diri_list_event_sources","description":"List connected event sources (Slack, GitHub, Linear, Sentry, Vercel, webhook, folder, git, command) and their status.","inputSchema":{"type":"object","properties":{}}},` +
+EVENTS_MCP_TOOLS_JSON :: `{"name":"diri_list_event_sources","description":"List connected event sources (Slack, GitHub, Linear, Sentry, Vercel, webhook, folder, git, command), their status, and webhook endpoint URLs.","inputSchema":{"type":"object","properties":{}}},` +
 	`{"name":"diri_list_routes","description":"List event routes: which events start which agent, in which project, with which prompt.","inputSchema":{"type":"object","properties":{}}},` +
-	`{"name":"diri_create_route","description":"Start an agent when something happens in a connected source, e.g. a Slack @mention or a new GitHub pull request. Each event opens a new session, or continues the one for the same Slack thread or PR. The route outlives this session. If diri_list_event_sources doesn't list the source, tell the user to add it in Settings › Events. Replies the agent posts wait for the user's OK. Confirm with the returned summary.","inputSchema":{"type":"object","properties":{"source":{"type":"string","description":"Name or kind from diri_list_event_sources."},"event":{"type":"string","description":"* allowed: app_mention, message.im (Slack); pull_request.opened, issue_comment.*, push (GitHub); issue.*, comment.* (Linear); deployment.error (Vercel); git.commit, git.branch; command.failed; *."},"filter":{"type":"array","description":"Every condition must match.","items":{"type":"object","properties":{"field":{"type":"string","description":"text, sender, channel, title, url, repo, action or a payload path like user.id."},"op":{"type":"string","enum":["eq","neq","contains","prefix","exists"]},"value":{"type":"string"}},"required":["field","op"]}},"project":{"type":"string","description":"Project name or folder (default: this session's)."},"agent":{"type":"string","description":"Model ID or name (default: this session's)."},"prompt":{"type":"string","description":"Sent with each event. {{text}}, {{sender}}, {{channel}}, {{title}}, {{url}} insert its fields. Default: the event itself."},"sessions":{"type":"string","enum":["per_conversation","one_session"],"description":"per_conversation (default): one per Slack thread, PR or issue."},"name":{"type":"string","description":"Shown in Settings."},"on":{"type":"boolean","description":"false creates it turned off."}},"required":["source","event"]}},` +
+	`{"name":"diri_create_route","description":"Start an agent when something happens in a connected source, e.g. a Slack @mention or a new GitHub pull request. Each event opens a new session, or continues the one for the same Slack thread or PR. The route outlives this session. If diri_list_event_sources doesn't list the source, connect it with diri_connect_source first. Replies the agent posts wait for the user's OK. Confirm with the returned summary.","inputSchema":{"type":"object","properties":{"source":{"type":"string","description":"Name or kind from diri_list_event_sources."},"event":{"type":"string","description":"* allowed: app_mention, message.im (Slack); pull_request.opened, issue_comment.*, push (GitHub); issue.*, comment.* (Linear); deployment.error (Vercel); git.commit, git.branch; command.failed; *."},"filter":{"type":"array","description":"Every condition must match.","items":{"type":"object","properties":{"field":{"type":"string","description":"text, sender, channel, title, url, repo, action or a payload path like user.id."},"op":{"type":"string","enum":["eq","neq","contains","prefix","exists"]},"value":{"type":"string"}},"required":["field","op"]}},"project":{"type":"string","description":"Project name or folder (default: this session's)."},"agent":{"type":"string","description":"Model ID or name (default: this session's)."},"prompt":{"type":"string","description":"Sent with each event. {{text}}, {{sender}}, {{channel}}, {{title}}, {{url}} insert its fields. Default: the event itself."},"sessions":{"type":"string","enum":["per_conversation","one_session"],"description":"per_conversation (default): one per Slack thread, PR or issue."},"name":{"type":"string","description":"Shown in Settings."},"on":{"type":"boolean","description":"false creates it turned off."}},"required":["source","event"]}},` +
 	`{"name":"diri_update_route","description":"Change a route: only the fields you pass. on turns it on or off; filter:[] removes the filter.","inputSchema":{"type":"object","properties":{"route_id":{"type":"string","description":"From diri_list_routes."},"source":{"type":"string"},"event":{"type":"string"},"filter":{"type":"array","items":{"type":"object"}},"project":{"type":"string"},"agent":{"type":"string"},"prompt":{"type":"string"},"sessions":{"type":"string","enum":["per_conversation","one_session"]},"name":{"type":"string"},"on":{"type":"boolean"}},"required":["route_id"]}},` +
 	`{"name":"diri_delete_route","description":"Delete a route. Sessions it started stay.","inputSchema":{"type":"object","properties":{"route_id":{"type":"string","description":"From diri_list_routes."}},"required":["route_id"]}},` +
 	`{"name":"diri_list_route_runs","description":"Recent events a route took, newest first: what arrived, what happened and the session it started.","inputSchema":{"type":"object","properties":{"route_id":{"type":"string","description":"Default: all routes."},"limit":{"type":"integer","description":"Default 10, max 50."}}}},` +
-	`{"name":"diri_connect_source","description":"Watch a folder or git repo for events. The user connects every other kind in Settings › Events. Never pass tokens.","inputSchema":{"type":"object","properties":{"kind":{"type":"string","enum":["folder","git","slack","github","linear","sentry","vercel","webhook","command"]},"path":{"type":"string","description":"Folder or repo."},"pattern":{"type":"string","description":"Only matching files, e.g. *.md."},"name":{"type":"string"}},"required":["kind"]}}`
+	`{"name":"diri_connect_source","description":"Connect or update an event source (slack, github, linear, sentry, vercel, webhook, folder, git, command). Pass kind to add, or source to update credentials/settings. For github/webhook, omit secret to auto-generate one (returned once). Guide: diri://events-setup.","inputSchema":{"type":"object","properties":{"kind":{"type":"string","enum":["slack","github","linear","sentry","vercel","webhook","folder","git","command"]},"source":{"type":"string","description":"Existing source to update."},"name":{"type":"string"},"secret":{"type":"string","description":"Signing secret or ${ENV_VAR}."},"rotate_secret":{"type":"boolean"},"app_token":{"type":"string","description":"Slack xapp-..."},"bot_token":{"type":"string","description":"Slack xoxb-..."},"api_token":{"type":"string","description":"Reply token."},"api_url":{"type":"string"},"open":{"type":"boolean"},"path":{"type":"string"},"pattern":{"type":"string"},"command":{"type":"string"},"interval_secs":{"type":"integer"},"on":{"type":"boolean"}}}},` +
+	`{"name":"diri_test_event_source","description":"Send a synthetic test event from a source to verify its routes.","inputSchema":{"type":"object","properties":{"source":{"type":"string"}},"required":["source"]}},` +
+	`{"name":"diri_delete_event_source","description":"Delete an event source; its routes stay.","inputSchema":{"type":"object","properties":{"source":{"type":"string"}},"required":["source"]}}`
 
-// Keys that would carry a secret. Refused without reading or echoing the value.
+EVENTS_SETUP_GUIDE :: `# Setting up Diri event sources & webhooks
+
+Workflow:
+1. Inspect existing sources and the local webhook port with diri_list_event_sources.
+2. Connect the source with diri_connect_source (returns webhook_url, and generated_secret for github/webhook).
+3. Configure the external provider (using Computer Use in the user's browser or provider CLI like gh).
+4. If the provider issued a signing secret or Slack tokens, save them with diri_connect_source(source="<name>", ...).
+5. Attach one or more routes with diri_create_route.
+6. Verify with diri_test_event_source and check diri_list_event_sources / diri_events_log.
+
+## Slack — Option A: Socket Mode (recommended, no public tunnel needed)
+1. Open https://api.slack.com/apps?new_app=1 (e.g. with Computer Use).
+2. Click "Create New App" -> "From a manifest" -> pick the workspace -> paste this JSON manifest:
+{
+  "display_information": { "name": "Diri" },
+  "features": { "bot_user": { "display_name": "Diri", "always_online": true } },
+  "oauth_config": {
+    "scopes": {
+      "bot": ["app_mentions:read", "chat:write", "im:history", "im:read", "channels:history", "groups:history"]
+    }
+  },
+  "settings": {
+    "event_subscriptions": { "bot_events": ["app_mention", "message.im"] },
+    "interactivity": { "is_enabled": false },
+    "org_deploy_enabled": false,
+    "socket_mode_enabled": true
+  }
+}
+3. Click Create -> "Install to Workspace" -> Allow -> copy the Bot User OAuth Token (xoxb-...).
+4. Open "Basic Information" -> "App-Level Tokens" -> "Generate Token and Scopes" -> add scope "connections:write" -> copy the App Token (xapp-...).
+5. Call diri_connect_source(kind="slack", app_token="xapp-...", bot_token="xoxb-...").
+6. Call diri_create_route(source="slack", event="app_mention", ...). Socket Mode connects automatically once a route uses it. Invite @Diri to channels you want it to hear.
+
+## Slack — Option B: Events API HTTP webhook (requires a public HTTPS tunnel)
+1. Call diri_connect_source(kind="slack", name="slack") to reserve the source and get webhook_url (http://127.0.0.1:7463/hook/slack).
+2. Expose port 7463 publicly over HTTPS (see Tunneling below).
+3. In https://api.slack.com/apps?new_app=1, create an app (same scopes as above, socket_mode_enabled: false), install it, and copy its Signing Secret (Basic Information) + Bot Token (xoxb-..., for replies).
+4. Save the Signing Secret in Diri BEFORE setting Slack's Request URL:
+   diri_connect_source(source="slack", secret="<signing_secret>", bot_token="xoxb-...")
+   Diri starts listening immediately and automatically answers Slack's url_verification challenge.
+5. In Slack -> Event Subscriptions -> Enable Events -> set Request URL to https://<tunnel-host>/hook/slack -> subscribe to app_mention / message.im -> Save.
+6. Call diri_create_route(source="slack", event="app_mention", ...).
+
+## GitHub webhook
+1. Call diri_connect_source(kind="github") -> returns webhook_url and generated_secret (returned once).
+2. Expose port 7463 via a tunnel so GitHub can reach https://<tunnel-host>/hook/<name>.
+3. Create the repo/org webhook via gh CLI or Computer Use (https://github.com/<owner>/<repo>/settings/hooks/new):
+   - Payload URL: https://<tunnel-host>/hook/<name>
+   - Content type: application/json
+   - Secret: <generated_secret>
+   - Events: pull_request, issue_comment, issues, push, etc.
+4. Optional: pass api_token (GitHub PAT) so diri_events_reply can post PR/issue comments (still gated for owner approval).
+5. Call diri_create_route(source="github", event="pull_request.opened", ...).
+
+## Linear / Sentry / Vercel webhooks (provider generates signing secret)
+1. Call diri_connect_source(kind="linear"|"sentry"|"vercel") -> returns webhook_url and starts listening.
+2. Expose port 7463 via a tunnel and create the webhook in the provider pointing to https://<tunnel-host>/hook/<name>.
+3. Copy the provider's signing secret (Sentry: Client Secret) and save it:
+   diri_connect_source(source="<name>", secret="<signing_secret>")
+4. Call diri_create_route(source="<name>", event="issue.*", ...).
+
+## Generic webhook
+- Call diri_connect_source(kind="webhook", name="my-hook") -> returns webhook_url and generated_secret.
+- Callers authenticate with Authorization: Bearer <secret>, X-Hub-Signature-256: sha256=<hmac>, or X-Signature: <hmac>.
+- Pass open=true only for trusted local-only unsigned webhooks.
+
+## Tunneling local port 7463
+Diri listens on 127.0.0.1:7463 (or the webhook_port from diri_list_event_sources). Expose it with:
+- Tailscale Funnel (persistent HTTPS URL): tailscale funnel --bg 7463
+- Cloudflare Quick Tunnel (temporary HTTPS URL): cloudflared tunnel --url http://127.0.0.1:7463
+
+## Security notes
+- Any credential field also accepts "${ENV_VAR}" references (expanded at runtime, never saved expanded).
+- Outbound replies sent via diri_events_reply from external-event sessions wait for the user's approval in Diri.`
+
+events_setup_guide_text :: proc() -> string {
+	return EVENTS_SETUP_GUIDE
+}
+
+// Keys that would carry a secret. Refused unread on route tools; source tools allow only the
+// explicit credential fields in EVR_SOURCE_CRED_KEYS.
 @(private = "file")
 EVR_SECRET_KEYS :: [?]string{"token", "secret", "app_token", "bot_token", "api_token", "signing_secret", "client_secret", "password", "api_key", "key"}
 
 @(private = "file")
+evr_is_source_cred_key :: proc(k: string) -> bool {
+	return k == "secret" || k == "app_token" || k == "bot_token" || k == "api_token"
+}
+
+@(private = "file")
+evr_key_looks_secret :: proc(k: string) -> bool {
+	if k == "rotate_secret" do return false
+	for s in EVR_SECRET_KEYS do if k == s do return true
+	low := strings.to_lower(k, context.temp_allocator)
+	return strings.contains(low, "token") || strings.contains(low, "secret") || strings.contains(low, "password") || low == "key" || low == "api_key"
+}
+
+@(private = "file")
 evr_has_secret_key :: proc(o: json.Object) -> bool {
-	for k in EVR_SECRET_KEYS do if k in o do return true
-	for k, _ in o {
-		low := strings.to_lower(k, context.temp_allocator)
-		if strings.contains(low, "token") || strings.contains(low, "secret") || strings.contains(low, "password") do return true
-	}
+	for k, _ in o do if evr_key_looks_secret(k) do return true
 	return false
+}
+
+@(private = "file")
+evr_has_disallowed_secret_key :: proc(o: json.Object) -> (string, bool) {
+	for k, _ in o {
+		if evr_key_looks_secret(k) && !evr_is_source_cred_key(k) do return k, true
+	}
+	return "", false
 }
 
 @(private = "file")
@@ -52,8 +157,95 @@ evr_err :: proc(code, message: string, field := "") -> string {
 }
 
 @(private = "file")
+evr_check_not_tainted :: proc(d: ^Daemon, o: json.Object) -> string {
+	cid := strings.trim_space(json_obj_str(o, "caller_session_id", ""))
+	if len(cid) == 0 do return ""
+	if ti := store_find_thread(&d.state, cid); ti >= 0 && d.state.threads[ti].tainted {
+		return evr_err("tainted_session", "Sessions started by an untrusted external event can't add, change, delete, or test event sources.")
+	}
+	return ""
+}
+
+@(private = "file")
 evr_default_model :: proc(d: ^Daemon) -> string {
 	return len(d.state.prefs.default_model) > 0 ? d.state.prefs.default_model : DEFAULT_MODEL_ID
+}
+
+@(private = "file")
+evr_webhook_port :: proc(d: ^Daemon) -> int {
+	if d.events.webhook_bound_port > 0 do return d.events.webhook_bound_port
+	if d.events.config.webhook_port > 0 do return d.events.config.webhook_port
+	return EVENTS_DEFAULT_WEBHOOK_PORT
+}
+
+@(private = "file")
+evr_webhook_base_url :: proc(d: ^Daemon) -> string {
+	return fmt.tprintf("http://127.0.0.1:%d/hook/", evr_webhook_port(d))
+}
+
+@(private = "file")
+evr_webhook_url_for :: proc(d: ^Daemon, name: string) -> string {
+	return fmt.tprintf("http://127.0.0.1:%d/hook/%s", evr_webhook_port(d), name)
+}
+
+@(private = "file")
+evr_slack_mode :: proc(s: ^Event_Source) -> string {
+	if len(events_expand_env(s.app_token, context.temp_allocator)) > 0 do return "socket_mode"
+	if len(events_expand_env(s.secret, context.temp_allocator)) > 0 do return "webhook"
+	return "unconfigured"
+}
+
+@(private = "file")
+evr_valid_source_name :: proc(name: string) -> bool {
+	if len(name) == 0 || len(name) > 64 do return false
+	for i := 0; i < len(name); i += 1 {
+		c := name[i]
+		if c <= 0x20 || c == '/' || c == '\\' || c == '"' || c == '?' || c == '#' || c == '&' || c == '%' {
+			return false
+		}
+	}
+	return true
+}
+
+@(private = "file")
+evr_unique_source_name :: proc(cfg: ^Event_Config, base: string) -> string {
+	for i in 1 ..< 100 {
+		cand := i == 1 ? base : fmt.tprintf("%s-%d", base, i)
+		if events_find_source_by_name(cfg, cand) < 0 do return cand
+	}
+	return fmt.tprintf("%s-%d", base, diri_now_unix())
+}
+
+@(private = "file")
+evr_validate_cred :: proc(o: json.Object, key: string) -> (val: string, present: bool, err: string) {
+	v, has := o[key]
+	if !has do return "", false, ""
+	s, is_s := v.(json.String)
+	if !is_s do return "", true, evr_err("invalid_argument", fmt.tprintf("%s must be a string.", key), key)
+	t := strings.trim_space(s)
+	if len(t) > 4096 || strings.contains_any(t, "\r\n") {
+		return "", true, evr_err("invalid_argument", fmt.tprintf("%s must be a single line under 4096 bytes.", key), key)
+	}
+	if len(t) > 0 && !strings.has_prefix(t, "${") {
+		if key == "app_token" && !strings.has_prefix(t, "xapp-") {
+			return "", true, evr_err("invalid_argument", "App tokens start with xapp- (or use ${ENV_VAR}).", "app_token")
+		}
+		if key == "bot_token" && !strings.has_prefix(t, "xoxb-") {
+			return "", true, evr_err("invalid_argument", "Bot tokens start with xoxb- (or use ${ENV_VAR}).", "bot_token")
+		}
+	}
+	return t, true, ""
+}
+
+@(private = "file")
+evr_set_command_argv :: proc(argv: ^[dynamic]string, cmd: string) {
+	for a in argv^ do delete(a)
+	clear(argv)
+	when ODIN_OS == .Windows {
+		append(argv, strings.clone("cmd.exe"), strings.clone("/c"), strings.clone(cmd))
+	} else {
+		append(argv, strings.clone("/bin/sh"), strings.clone("-c"), strings.clone(cmd))
+	}
 }
 
 // Live status text per source, as the GUI gets it.
@@ -145,8 +337,11 @@ evr_write_route :: proc(sb: ^strings.Builder, d: ^Daemon, r: ^Event_Route) {
 evr_op_sources :: proc(d: ^Daemon) -> string {
 	evr_refresh_status(d)
 	cfg := &d.events.config
+	port := evr_webhook_port(d)
 	sb := strings.builder_make(context.temp_allocator)
-	strings.write_string(&sb, `{"ev":"mcp_result","ok":true,"sources":[`)
+	fmt.sbprintf(&sb, `{{"ev":"mcp_result","ok":true,"webhook_port":%d,"webhook_running":%v,"webhook_base_url":`, port, d.events.webhook_running)
+	json_write_str(&sb, evr_webhook_base_url(d))
+	strings.write_string(&sb, `,"sources":[`)
 	for &s, i in cfg.sources {
 		if i > 0 do strings.write_byte(&sb, ',')
 		words, code, _ := events_source_status(cfg.routes[:], &s, .EN)
@@ -161,13 +356,37 @@ evr_op_sources :: proc(d: ^Daemon) -> string {
 		n := 0
 		for &r in cfg.routes do if r.source_name == s.name do n += 1
 		fmt.sbprintf(&sb, `,"routes":%d`, n)
+		if s.kind == .Slack {
+			mode := evr_slack_mode(&s)
+			strings.write_string(&sb, `,"mode":`)
+			json_write_str(&sb, mode)
+			if mode != "socket_mode" {
+				strings.write_string(&sb, `,"webhook_url":`)
+				json_write_str(&sb, evr_webhook_url_for(d, s.name))
+			}
+		} else if event_source_is_webhook_kind(s.kind) {
+			strings.write_string(&sb, `,"webhook_url":`)
+			json_write_str(&sb, evr_webhook_url_for(d, s.name))
+			if s.kind == .Webhook && s.open do strings.write_string(&sb, `,"open":true`)
+		}
 		if len(s.path) > 0 && event_source_is_local_kind(s.kind) {
 			strings.write_string(&sb, `,"path":`)
 			json_write_str(&sb, s.path)
 		}
+		if s.kind == .Folder && len(s.glob) > 0 {
+			strings.write_string(&sb, `,"pattern":`)
+			json_write_str(&sb, s.glob)
+		}
+		if s.kind == .Command && s.interval_secs > 0 {
+			fmt.sbprintf(&sb, `,"interval_secs":%d`, s.interval_secs)
+		}
+		if len(s.last_error) > 0 {
+			strings.write_string(&sb, `,"last_error":`)
+			json_write_str(&sb, s.last_error)
+		}
 		strings.write_byte(&sb, '}')
 	}
-	strings.write_string(&sb, `],"connect_with_tool":["folder","git"],"connect_in_settings":["slack","github","linear","sentry","vercel","webhook","command"]}`)
+	strings.write_string(&sb, `],"connect_with_tool":["slack","github","linear","sentry","vercel","webhook","folder","git","command"],"setup_guide":"diri://events-setup"}`)
 	return strings.to_string(sb)
 }
 
@@ -196,10 +415,10 @@ evr_kind_list :: proc() -> string {
 
 // A source name from an agent: the exact name, "*", or a kind with exactly one source of it.
 @(private = "file")
-evr_resolve_source :: proc(d: ^Daemon, raw: string) -> (name: string, err: string) {
+evr_resolve_source :: proc(d: ^Daemon, raw: string, allow_wildcard := true) -> (name: string, err: string) {
 	q := strings.trim_space(raw)
 	if len(q) == 0 do return "", evr_err("missing_argument", "Pass source: a name from diri_list_event_sources, or its kind.", "source")
-	if q == "*" do return q, ""
+	if allow_wildcard && q == "*" do return q, ""
 	cfg := &d.events.config
 	for &s in cfg.sources do if s.name == q do return s.name, ""
 	for &s in cfg.sources do if strings.equal_fold(s.name, q) do return s.name, ""
@@ -210,10 +429,7 @@ evr_resolve_source :: proc(d: ^Daemon, raw: string) -> (name: string, err: strin
 		if count == 1 do return cfg.sources[found].name, ""
 		label := event_source_kind_label(k)
 		if count == 0 {
-			if k == .Folder || k == .Git {
-				return "", evr_err("source_not_connected", fmt.tprintf("No %s source yet. Add one with diri_connect_source first.", strings.to_lower(label, context.temp_allocator)), "source")
-			}
-			return "", evr_err("source_not_connected", fmt.tprintf("%s isn't connected. Ask the user to add it in Settings › Events › Add source (it needs a token only they should enter), then create the route.", label), "source")
+			return "", evr_err("source_not_connected", fmt.tprintf("No %s source yet. Connect it with diri_connect_source first (read diri://events-setup for provider steps).", label), "source")
 		}
 		return "", evr_err("ambiguous_source", fmt.tprintf("More than one %s source is connected; pass its name from diri_list_event_sources.", label), "source")
 	}
@@ -307,7 +523,7 @@ evr_str_arg :: proc(o: json.Object, key: string) -> (string, bool) {
 
 @(private = "file")
 evr_op_upsert :: proc(d: ^Daemon, o: json.Object) -> string {
-	if evr_has_secret_key(o) do return evr_err("tokens_not_accepted", "Routes don't take tokens or secrets, and this tool never handles them. Sources are connected by the user in Settings › Events.")
+	if evr_has_secret_key(o) do return evr_err("tokens_not_accepted", "Routes don't take tokens or secrets; pass credentials to diri_connect_source instead.")
 	cfg := &d.events.config
 	rid := strings.trim_space(json_obj_str(o, "route_id", ""))
 	creating := len(rid) == 0
@@ -426,13 +642,13 @@ evr_op_upsert :: proc(d: ^Daemon, o: json.Object) -> string {
 	sb := strings.builder_make(context.temp_allocator)
 	strings.write_string(&sb, `{"ev":"mcp_result","ok":true,"route":`)
 	evr_write_route(&sb, d, &cfg.routes[idx])
-	// Say when the route can't fire yet, so the agent tells the user.
+	// Say when the route can't fire yet, so the agent knows what's left to finish.
 	if src, _, _ := events_route_source(cfg.sources[:], cfg.routes[idx].source_name); src != nil {
 		evr_refresh_status(d)
 		words, code, _ := events_source_status(cfg.routes[:], src, .EN)
 		if code == "needs_setup" || code == "error" || code == "paused" {
 			strings.write_string(&sb, `,"note":`)
-			json_write_str(&sb, fmt.tprintf("The %s source can't receive events yet: %s. The user fixes it in Settings › Events.", src.name, words))
+			json_write_str(&sb, fmt.tprintf("The %s source can't receive events yet: %s. Finish setup with diri_connect_source(source=%q, ...) or in Settings › Events.", src.name, words, src.name))
 		}
 	}
 	strings.write_byte(&sb, '}')
@@ -520,64 +736,384 @@ evr_op_runs :: proc(d: ^Daemon, o: json.Object) -> string {
 	return strings.to_string(sb)
 }
 
+// Builds the standard non-echoing response after connecting or updating a source.
+// `generated_secret` is non-empty ONLY when Diri just freshly generated it via CSPRNG.
+@(private = "file")
+evr_write_source_reply :: proc(d: ^Daemon, s: ^Event_Source, generated_secret := "") -> string {
+	evr_refresh_status(d)
+	cfg := &d.events.config
+	words, code, _ := events_source_status(cfg.routes[:], s, .EN)
+	port := evr_webhook_port(d)
+	url := evr_webhook_url_for(d, s.name)
+	sb := strings.builder_make(context.temp_allocator)
+	strings.write_string(&sb, `{"ev":"mcp_result","ok":true,"source":`)
+	json_write_str(&sb, s.name)
+	strings.write_string(&sb, `,"kind":`)
+	json_write_str(&sb, event_source_kind_str(s.kind))
+	fmt.sbprintf(&sb, `,"on":%v,"status":`, s.enabled)
+	json_write_str(&sb, code)
+	strings.write_string(&sb, `,"status_words":`)
+	json_write_str(&sb, words)
+
+	show_url := event_source_is_webhook_kind(s.kind)
+	if s.kind == .Slack {
+		mode := evr_slack_mode(s)
+		strings.write_string(&sb, `,"mode":`)
+		json_write_str(&sb, mode)
+		if mode != "socket_mode" do show_url = true
+	}
+	if show_url {
+		strings.write_string(&sb, `,"webhook_url":`)
+		json_write_str(&sb, url)
+		fmt.sbprintf(&sb, `,"webhook_port":%d`, port)
+	}
+	if len(generated_secret) > 0 {
+		strings.write_string(&sb, `,"generated_secret":`)
+		json_write_str(&sb, generated_secret)
+	}
+	if s.kind == .Webhook && s.open {
+		strings.write_string(&sb, `,"open":true`)
+	}
+	if help := events_kind_help_url(s.kind); len(help) > 0 {
+		strings.write_string(&sb, `,"help_url":`)
+		json_write_str(&sb, s.kind == .Slack ? "https://api.slack.com/apps?new_app=1" : help)
+	}
+	if !event_source_is_local_kind(s.kind) {
+		strings.write_string(&sb, `,"setup_guide":"diri://events-setup"`)
+	}
+
+	// Tailored next-step guidance for the agent.
+	next := ""
+	has_route := events_source_has_enabled_route(cfg, s.name)
+	switch s.kind {
+	case .Slack:
+		mode := evr_slack_mode(s)
+		if code == "needs_setup" {
+			if len(events_expand_env(s.app_token, context.temp_allocator)) > 0 && len(events_expand_env(s.bot_token, context.temp_allocator)) == 0 {
+				next = fmt.tprintf("Add bot_token (xoxb-...) with diri_connect_source(source=%q, bot_token=...) to finish Slack Socket Mode setup.", s.name)
+			} else {
+				next = fmt.tprintf("Read diri://events-setup for the Slack manifest. For Socket Mode (no tunnel), create the app at https://api.slack.com/apps?new_app=1 and call diri_connect_source(source=%q, app_token=..., bot_token=...). For Events API webhook, expose port %d via a tunnel and save the Signing Secret as secret before verifying %s.", s.name, port, url)
+			}
+		} else if mode == "webhook" && !has_route {
+			next = fmt.tprintf("Diri is listening at %s (answers Slack url_verification automatically). Expose port %d via a tunnel (e.g. tailscale funnel %d or cloudflared), set Slack's Request URL, then create a route with diri_create_route.", url, port, port)
+		} else if !has_route {
+			next = "Create a route with diri_create_route; Slack Socket Mode connects once a route uses it."
+		} else {
+			next = "Source is ready. Verify with diri_test_event_source or check diri_list_event_sources."
+		}
+	case .GitHub, .Webhook:
+		if code == "needs_setup" {
+			next = fmt.tprintf("Save a signing secret with diri_connect_source(source=%q, secret=...) or rotate_secret=true.", s.name)
+		} else if len(generated_secret) > 0 {
+			next = fmt.tprintf("Save generated_secret now (it won't be shown again). Expose port %d via a tunnel, configure the provider webhook with %s (through your tunnel) and generated_secret, then create a route with diri_create_route.", port, url)
+		} else if !has_route {
+			next = fmt.tprintf("Diri is listening at %s. Expose port %d via a tunnel if receiving external events, then create a route with diri_create_route.", url, port)
+		} else {
+			next = "Source is ready. Verify with diri_test_event_source."
+		}
+	case .Linear, .Sentry, .Vercel:
+		label := event_source_kind_label(s.kind)
+		if code == "needs_setup" {
+			next = fmt.tprintf("Expose port %d via a tunnel, create the webhook in %s pointing to %s (through your tunnel), then save %s's signing secret with diri_connect_source(source=%q, secret=...).", port, label, url, label, s.name)
+		} else if !has_route {
+			next = "Create a route with diri_create_route, then verify with diri_test_event_source."
+		} else {
+			next = "Source is ready. Verify with diri_test_event_source."
+		}
+	case .Folder, .Git, .Command:
+		if !has_route {
+			next = "Create a route with diri_create_route; the source starts watching once a route uses it."
+		} else {
+			next = "Source is active."
+		}
+	}
+	strings.write_string(&sb, `,"next":`)
+	json_write_str(&sb, next)
+	strings.write_byte(&sb, '}')
+	return strings.to_string(sb)
+}
+
 @(private = "file")
 evr_op_connect :: proc(d: ^Daemon, o: json.Object) -> string {
-	if evr_has_secret_key(o) do return evr_err("tokens_not_accepted", "This tool never takes tokens or secrets. Ask the user to connect the source in Settings › Events › Add source.")
+	if err := evr_check_not_tainted(d, o); len(err) > 0 do return err
+	if bad_k, bad := evr_has_disallowed_secret_key(o); bad {
+		return evr_err("invalid_argument", fmt.tprintf("Unsupported credential field “%s”. Use secret, app_token, bot_token, or api_token.", bad_k), bad_k)
+	}
 	kind_s := strings.trim_space(json_obj_str(o, "kind", ""))
 	kind, known := event_source_kind_from_str(kind_s)
 	if !known do return evr_err("invalid_argument", fmt.tprintf("kind is one of: %s.", evr_kind_list()), "kind")
-	if kind != .Folder && kind != .Git {
-		label := event_source_kind_label(kind)
-		why := kind == .Command ? "it runs a command on a timer, which the user sets up themselves" : "it needs a token or secret that only the user should enter"
-		return evr_err("connect_in_settings", fmt.tprintf("Ask the user to connect %s in Settings › Events › Add source (%s). Then diri_create_route can use it.", label, why), "kind")
+
+	// Validate credential fields without ever echoing their values.
+	sec, _, sec_err := evr_validate_cred(o, "secret")
+	if len(sec_err) > 0 do return sec_err
+	app_t, _, app_err := evr_validate_cred(o, "app_token")
+	if len(app_err) > 0 do return app_err
+	bot_t, _, bot_err := evr_validate_cred(o, "bot_token")
+	if len(bot_err) > 0 do return bot_err
+	api_t, _, api_err := evr_validate_cred(o, "api_token")
+	if len(api_err) > 0 do return api_err
+
+	if v, has := o["on"]; has {
+		if _, is_b := v.(json.Boolean); !is_b do return evr_err("invalid_argument", "on must be true or false.", "on")
 	}
-	path := strings.trim_space(json_obj_str(o, "path", ""))
-	if strings.has_prefix(path, "~/") do path = fmt.tprintf("%s/%s", os.get_env("HOME", context.temp_allocator), path[2:])
-	path = strings.trim_right(path, "/")
-	if len(path) == 0 || !path_abs(path) do return evr_err("missing_argument", "Pass path: the full path of the folder or repo.", "path")
-	if !os.is_dir(path) do return evr_err("path_not_found", fmt.tprintf("“%s” isn't a folder.", path), "path")
-	if kind == .Git && !os.exists(fmt.tprintf("%s/.git", path)) do return evr_err("not_a_repo", fmt.tprintf("“%s” isn't a git repo.", path), "path")
+	if v, has := o["open"]; has {
+		if _, is_b := v.(json.Boolean); !is_b do return evr_err("invalid_argument", "open must be true or false.", "open")
+	}
+	if v, has := o["name"]; has {
+		if _, is_s := v.(json.String); !is_s do return evr_err("invalid_argument", "name must be a string.", "name")
+	}
+	if v, has := o["api_url"]; has {
+		if _, is_s := v.(json.String); !is_s do return evr_err("invalid_argument", "api_url must be a string.", "api_url")
+	}
+
 	cfg := &d.events.config
-	for &s in cfg.sources do if s.kind == kind && s.path == path {
-		return fmt.tprintf(`{{"ev":"mcp_result","ok":true,"source":%q,"already_connected":true}}`, s.name)
+	enabled := json_obj_bool(o, "on", true)
+	open_unsigned := kind == .Webhook && json_obj_bool(o, "open", false)
+	api_url := strings.trim_space(json_obj_str(o, "api_url", ""))
+
+	path := ""
+	pat := ""
+	cmd := ""
+	interval_secs := 0
+
+	switch kind {
+	case .Folder, .Git:
+		path = strings.trim_space(json_obj_str(o, "path", ""))
+		if strings.has_prefix(path, "~/") do path = fmt.tprintf("%s/%s", os.get_env("HOME", context.temp_allocator), path[2:])
+		path = strings.trim_right(path, "/")
+		if len(path) == 0 || !path_abs(path) do return evr_err("missing_argument", "Pass path: the full path of the folder or repo.", "path")
+		if !os.is_dir(path) do return evr_err("path_not_found", fmt.tprintf("“%s” isn't a folder.", path), "path")
+		if kind == .Git && !os.exists(fmt.tprintf("%s/.git", path)) do return evr_err("not_a_repo", fmt.tprintf("“%s” isn't a git repo.", path), "path")
+		for &s in cfg.sources do if s.kind == kind && s.path == path {
+			return fmt.tprintf(`{{"ev":"mcp_result","ok":true,"source":%q,"already_connected":true}}`, s.name)
+		}
+		pat = strings.trim_space(json_obj_str(o, "pattern", ""))
+
+	case .Command:
+		cmd = strings.trim_space(json_obj_str(o, "command", ""))
+		if len(cmd) == 0 do return evr_err("missing_argument", "Pass command: the shell command to run periodically.", "command")
+		if len(cmd) > 4096 do return evr_err("invalid_argument", "command is at most 4096 characters.", "command")
+		path = strings.trim_space(json_obj_str(o, "path", ""))
+		if len(path) > 0 {
+			if strings.has_prefix(path, "~/") do path = fmt.tprintf("%s/%s", os.get_env("HOME", context.temp_allocator), path[2:])
+			path = strings.trim_right(path, "/")
+			if !path_abs(path) || !os.is_dir(path) do return evr_err("path_not_found", fmt.tprintf("“%s” isn't a folder.", path), "path")
+		}
+		interval_secs = clamp(json_obj_int(o, "interval_secs", 60), 5, 86400)
+
+	case .Slack, .GitHub, .Linear, .Sentry, .Vercel, .Webhook:
+		// All fields already validated above.
 	}
-	base := path
-	if k := strings.last_index_byte(path, '/'); k >= 0 do base = path[k + 1:]
+
 	name := strings.trim_space(json_obj_str(o, "name", ""))
-	if len(name) == 0 do name = fmt.tprintf("%s-%s", event_source_kind_str(kind), base)
-	if len(name) > 64 || strings.contains_any(name, "/ \t\"") do return evr_err("invalid_argument", "name is a short word without spaces or slashes.", "name")
-	if events_find_source_by_name(cfg, name) >= 0 do return evr_err("name_taken", fmt.tprintf("A source named “%s” exists; pass another name.", name), "name")
-	pat := strings.trim_space(json_obj_str(o, "pattern", ""))
+	if len(name) == 0 {
+		if kind == .Folder || kind == .Git {
+			base := path
+			if k := strings.last_index_byte(path, '/'); k >= 0 do base = path[k + 1:]
+			name = evr_unique_source_name(cfg, fmt.tprintf("%s-%s", event_source_kind_str(kind), base))
+		} else {
+			name = evr_unique_source_name(cfg, event_source_kind_str(kind))
+		}
+	}
+	if !evr_valid_source_name(name) {
+		return evr_err("invalid_argument", "name must be 1–64 URL-safe characters without spaces or slashes.", "name")
+	}
+	if events_find_source_by_name(cfg, name) >= 0 {
+		return evr_err("name_taken", fmt.tprintf("A source named “%s” exists; pass another name or pass source=%q to update it.", name, name), "name")
+	}
+
+	generated_secret := ""
+	if events_kind_generates_secret(kind) && len(sec) == 0 && !open_unsigned {
+		generated_secret = events_new_secret()
+		sec = generated_secret
+	}
+
 	d.events.next_seq += 1
 	src := Event_Source{
-		id      = fmt.aprintf("src-%d-%d", diri_now_unix(), d.events.next_seq),
-		name    = strings.clone(name),
-		kind    = kind,
-		enabled = true,
-		path    = strings.clone(path),
-		glob    = strings.clone(kind == .Folder ? (len(pat) > 0 ? pat : "*") : ""),
-		status  = strings.clone("idle"),
+		id            = fmt.aprintf("src-%d-%d", diri_now_unix(), d.events.next_seq),
+		name          = strings.clone(name),
+		kind          = kind,
+		enabled       = enabled,
+		secret        = strings.clone(sec),
+		open          = open_unsigned,
+		app_token     = strings.clone(app_t),
+		bot_token     = strings.clone(bot_t),
+		api_token     = strings.clone(api_t),
+		api_url       = strings.clone(api_url),
+		path          = strings.clone(path),
+		glob          = strings.clone(kind == .Folder ? (len(pat) > 0 ? pat : "*") : ""),
+		interval_secs = interval_secs,
+		status        = strings.clone("idle"),
+	}
+	if kind == .Command {
+		evr_set_command_argv(&src.command_argv, cmd)
 	}
 	append(&cfg.sources, src)
 	events_sync_lazy_transports(&d.events)
 	daemon_save_events_config(d)
 	daemon_broadcast_events_state(d)
+	return evr_write_source_reply(d, &cfg.sources[len(cfg.sources) - 1], generated_secret)
+}
+
+@(private = "file")
+evr_op_update_source :: proc(d: ^Daemon, o: json.Object) -> string {
+	if err := evr_check_not_tainted(d, o); len(err) > 0 do return err
+	if bad_k, bad := evr_has_disallowed_secret_key(o); bad {
+		return evr_err("invalid_argument", fmt.tprintf("Unsupported credential field “%s”. Use secret, app_token, bot_token, or api_token.", bad_k), bad_k)
+	}
+	src_q := strings.trim_space(json_obj_str(o, "source", ""))
+	name, rerr := evr_resolve_source(d, src_q, false)
+	if len(rerr) > 0 do return rerr
+	idx := events_find_source_by_name(&d.events.config, name)
+	if idx < 0 do return evr_err("source_not_found", fmt.tprintf("No source named “%s”.", src_q), "source")
+
+	sec, has_sec, sec_err := evr_validate_cred(o, "secret")
+	if len(sec_err) > 0 do return sec_err
+	app_t, has_app, app_err := evr_validate_cred(o, "app_token")
+	if len(app_err) > 0 do return app_err
+	bot_t, has_bot, bot_err := evr_validate_cred(o, "bot_token")
+	if len(bot_err) > 0 do return bot_err
+	api_t, has_api, api_err := evr_validate_cred(o, "api_token")
+	if len(api_err) > 0 do return api_err
+
+	if v, has := o["on"]; has {
+		if _, is_b := v.(json.Boolean); !is_b do return evr_err("invalid_argument", "on must be true or false.", "on")
+	}
+	if v, has := o["open"]; has {
+		if _, is_b := v.(json.Boolean); !is_b do return evr_err("invalid_argument", "open must be true or false.", "open")
+	}
+	if v, has := o["rotate_secret"]; has {
+		if _, is_b := v.(json.Boolean); !is_b do return evr_err("invalid_argument", "rotate_secret must be true or false.", "rotate_secret")
+	}
+	if v, has := o["api_url"]; has {
+		if _, is_s := v.(json.String); !is_s do return evr_err("invalid_argument", "api_url must be a string.", "api_url")
+	}
+	if v, has := o["pattern"]; has {
+		if _, is_s := v.(json.String); !is_s do return evr_err("invalid_argument", "pattern must be a string.", "pattern")
+	}
+	if v, has := o["command"]; has {
+		if _, is_s := v.(json.String); !is_s do return evr_err("invalid_argument", "command must be a string.", "command")
+	}
+
+	s := &d.events.config.sources[idx]
+	set :: proc(dst: ^string, v: string) {
+		delete(dst^)
+		dst^ = strings.clone(v)
+	}
+
+	rotate := json_obj_bool(o, "rotate_secret", false)
+	if rotate && !events_kind_generates_secret(s.kind) {
+		return evr_err("invalid_argument", "rotate_secret is only for github and webhook sources (other providers generate their own signing secret).", "rotate_secret")
+	}
+	if "open" in o && s.kind != .Webhook {
+		return evr_err("invalid_argument", "open is only supported on generic webhook sources.", "open")
+	}
+
+	generated_secret := ""
+	if rotate {
+		generated_secret = events_new_secret()
+		set(&s.secret, generated_secret)
+		s.open = false
+	} else if has_sec {
+		set(&s.secret, sec)
+	}
+	if has_app do set(&s.app_token, app_t)
+	if has_bot do set(&s.bot_token, bot_t)
+	if has_api do set(&s.api_token, api_t)
+	if v, has := o["api_url"]; has do set(&s.api_url, strings.trim_space(v.(json.String)))
+	if "on" in o do s.enabled = json_obj_bool(o, "on", s.enabled)
+	if "open" in o && s.kind == .Webhook do s.open = json_obj_bool(o, "open", s.open)
+	if v, has := o["pattern"]; has && s.kind == .Folder {
+		p := strings.trim_space(v.(json.String))
+		set(&s.glob, len(p) > 0 ? p : "*")
+	}
+	if v, has := o["command"]; has && s.kind == .Command {
+		cmd := strings.trim_space(v.(json.String))
+		if len(cmd) == 0 || len(cmd) > 4096 do return evr_err("invalid_argument", "command must be 1–4096 characters.", "command")
+		evr_set_command_argv(&s.command_argv, cmd)
+	}
+	if "interval_secs" in o && s.kind == .Command {
+		s.interval_secs = clamp(json_obj_int(o, "interval_secs", s.interval_secs), 5, 86400)
+	}
+
+	// If Slack credentials changed while Socket Mode was active for this source, restart it cleanly.
+	if s.kind == .Slack && (has_app || has_bot || has_sec) && d.events.slack_active && d.events.slack_source_name == s.name && !d.events.disable_spawn_in_tests {
+		diri_slack_socket_stop()
+		d.events.slack_active = false
+		delete(d.events.slack_source_name)
+		d.events.slack_source_name = ""
+	}
+
+	events_sync_lazy_transports(&d.events)
+	daemon_save_events_config(d)
+	daemon_broadcast_events_state(d)
+	return evr_write_source_reply(d, s, generated_secret)
+}
+
+@(private = "file")
+evr_op_delete_source :: proc(d: ^Daemon, o: json.Object) -> string {
+	if err := evr_check_not_tainted(d, o); len(err) > 0 do return err
+	src_q := strings.trim_space(json_obj_str(o, "source", ""))
+	name, rerr := evr_resolve_source(d, src_q, false)
+	if len(rerr) > 0 do return rerr
+	idx := events_find_source_by_name(&d.events.config, name)
+	if idx < 0 do return evr_err("source_not_found", fmt.tprintf("No source named “%s”.", src_q), "source")
+
+	orphaned := 0
+	for &r in d.events.config.routes do if r.source_name == name do orphaned += 1
+	event_source_destroy(&d.events.config.sources[idx])
+	ordered_remove(&d.events.config.sources, idx)
+	events_sync_lazy_transports(&d.events)
+	daemon_save_events_config(d)
+	daemon_broadcast_events_state(d)
+
+	sb := strings.builder_make(context.temp_allocator)
+	strings.write_string(&sb, `{"ev":"mcp_result","ok":true,"deleted":`)
+	json_write_str(&sb, name)
+	if orphaned > 0 {
+		fmt.sbprintf(&sb, `,"remaining_routes":%d`, orphaned)
+	}
+	strings.write_byte(&sb, '}')
+	return strings.to_string(sb)
+}
+
+@(private = "file")
+evr_op_test_source :: proc(d: ^Daemon, o: json.Object) -> string {
+	if err := evr_check_not_tainted(d, o); len(err) > 0 do return err
+	src_q := strings.trim_space(json_obj_str(o, "source", ""))
+	name, rerr := evr_resolve_source(d, src_q, false)
+	if len(rerr) > 0 do return rerr
+	idx := events_find_source_by_name(&d.events.config, name)
+	if idx < 0 do return evr_err("source_not_found", fmt.tprintf("No source named “%s”.", src_q), "source")
+	s := &d.events.config.sources[idx]
+	dispatched, ev_type := events_emit_synthetic_test(d, event_source_kind_str(s.kind), s.name)
+	daemon_broadcast_events_state(d)
+
 	sb := strings.builder_make(context.temp_allocator)
 	strings.write_string(&sb, `{"ev":"mcp_result","ok":true,"source":`)
-	json_write_str(&sb, name)
-	strings.write_string(&sb, `,"next":"Create a route with diri_create_route; the source starts watching once a route uses it."}`)
+	json_write_str(&sb, s.name)
+	strings.write_string(&sb, `,"event":`)
+	json_write_str(&sb, ev_type)
+	fmt.sbprintf(&sb, `,"dispatched":%d`, dispatched)
+	if dispatched == 0 {
+		strings.write_string(&sb, `,"note":"No enabled route matched the test event. Check diri_list_routes."`)
+	}
+	strings.write_byte(&sb, '}')
 	return strings.to_string(sb)
 }
 
 // The daemon's evr_* ops (daemon.odin routes them here). Returns the reply line.
 events_mcp_handle_op :: proc(d: ^Daemon, op: string, o: json.Object) -> string {
 	switch op {
-	case "evr_sources": return evr_op_sources(d)
-	case "evr_routes":  return evr_op_routes(d)
-	case "evr_upsert":  return evr_op_upsert(d, o)
-	case "evr_delete":  return evr_op_delete(d, o)
-	case "evr_runs":    return evr_op_runs(d, o)
-	case "evr_connect": return evr_op_connect(d, o)
+	case "evr_sources":       return evr_op_sources(d)
+	case "evr_routes":        return evr_op_routes(d)
+	case "evr_upsert":        return evr_op_upsert(d, o)
+	case "evr_delete":        return evr_op_delete(d, o)
+	case "evr_runs":          return evr_op_runs(d, o)
+	case "evr_connect":       return evr_op_connect(d, o)
+	case "evr_update_source": return evr_op_update_source(d, o)
+	case "evr_delete_source": return evr_op_delete_source(d, o)
+	case "evr_test_source":   return evr_op_test_source(d, o)
 	}
 	return evr_err("unknown_op", "Unknown events op")
 }
@@ -652,7 +1188,7 @@ evr_mcp_result :: proc(reply: string, failed: bool, allocator: mem.Allocator) ->
 }
 
 @(private = "file")
-evr_tool :: proc(srv: ^Mcp_Server, op: string, args: json.Object, allocator: mem.Allocator, with_caller := false) -> (string, bool) {
+evr_tool :: proc(srv: ^Mcp_Server, op: string, args: json.Object, allocator: mem.Allocator, with_caller := false, allow_source_creds := false) -> (string, bool) {
 	sb := strings.builder_make(context.temp_allocator)
 	strings.write_string(&sb, `{"op":`)
 	json_write_str(&sb, op)
@@ -665,9 +1201,8 @@ evr_tool :: proc(srv: ^Mcp_Server, op: string, args: json.Object, allocator: mem
 		strings.write_byte(&sb, ',')
 		json_write_str(&sb, k)
 		strings.write_byte(&sb, ':')
-		// Secret-looking keys go through only as a marker, never their value.
-		low := strings.to_lower(k, context.temp_allocator)
-		if strings.contains(low, "token") || strings.contains(low, "secret") || strings.contains(low, "password") || low == "key" || low == "api_key" {
+		// Strip disallowed secret-looking keys so route ops refuse them unread.
+		if evr_key_looks_secret(k) && !(allow_source_creds && evr_is_source_cred_key(k)) {
 			strings.write_string(&sb, "null")
 			continue
 		}
@@ -711,7 +1246,18 @@ events_mcp_dispatch :: proc(srv: ^Mcp_Server, tool: string, args: json.Object, a
 		r, e := evr_tool(srv, "evr_runs", args, allocator)
 		return r, e, true
 	case "diri_connect_source", "connect_source":
-		r, e := evr_tool(srv, "evr_connect", args, allocator)
+		// Passing `source` updates an existing source; otherwise creates a new one.
+		op := len(strings.trim_space(json_obj_str(args, "source", ""))) > 0 ? "evr_update_source" : "evr_connect"
+		r, e := evr_tool(srv, op, args, allocator, true, true)
+		return r, e, true
+	case "diri_update_event_source", "update_event_source":
+		r, e := evr_tool(srv, "evr_update_source", args, allocator, true, true)
+		return r, e, true
+	case "diri_delete_event_source", "delete_event_source":
+		r, e := evr_tool(srv, "evr_delete_source", args, allocator, true)
+		return r, e, true
+	case "diri_test_event_source", "test_event_source":
+		r, e := evr_tool(srv, "evr_test_source", args, allocator, true)
 		return r, e, true
 	}
 	return "", false, false

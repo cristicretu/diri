@@ -2342,7 +2342,7 @@ mcp_build_initialize_result_json :: proc(client_version: string, allocator := co
 	ver := len(client_version) > 0 ? client_version : MCP_PROTOCOL_DEFAULT
 	// In the model's context on every turn of every session: keep it short and the same bytes each
 	// time. Codex shows only the first 250 characters, so the abilities come first.
-	instructions := "Diri runs your session. Tools manage sessions/terminals, @tag models (diri_tag_agent), schedule runs (diri_schedule_agent), react to Slack/GitHub (diri_create_route), open browsers, edit notes, and inspect panes (diri_whoami). Other MCP servers: diri_mcp_tools. For charts/KPIs/comparisons/timelines/flows, emit ```visual (<card>,<metrics>/<stat>,<bars>/<bar>,<line>/<series>,<spark>,<progress>,<kv>,<steps>,<flow>,<compare>,<callout>; read diri://visual-guide for syntax)."
+	instructions := "Diri runs your session. Tools manage sessions/terminals, @tag models (diri_tag_agent), schedule runs (diri_schedule_agent), webhooks/Slack (diri_connect_source, diri_create_route, diri://events-setup), browsers, notes, panes (diri_whoami). Other MCP: diri_mcp_tools. Visuals: ```visual (<card>,<metrics>/<stat>,<bars>/<bar>,<line>/<series>,<spark>,<progress>,<kv>,<steps>,<flow>,<compare>,<callout>; diri://visual-guide)."
 
 	sb: strings.Builder
 	strings.builder_init(&sb, allocator)
@@ -2448,18 +2448,26 @@ mcp_handle_jsonrpc_line :: proc(
 
 	case "resources/list":
 		if !has_id do return "", false
-		return mcp_jsonrpc_success(id_val, has_id, `{"resources":[{"uri":"diri://visual-guide","name":"Inline visual syntax","description":"Tag syntax for visual fenced blocks rendered natively by Diri.","mimeType":"text/plain"}]}`, allocator), true
+		return mcp_jsonrpc_success(id_val, has_id, `{"resources":[{"uri":"diri://visual-guide","name":"Inline visual syntax","description":"Tag syntax for visual fenced blocks rendered natively by Diri.","mimeType":"text/plain"},{"uri":"diri://events-setup","name":"Event sources and webhooks setup guide","description":"Step-by-step setup for Slack (Socket Mode manifest or Events API), GitHub, Linear, Sentry, Vercel, generic webhooks, and local tunnels.","mimeType":"text/plain"}]}`, allocator), true
 
 	case "resources/read":
 		if !has_id do return "", false
 		uri := has_params_obj ? json_obj_str(params_obj, "uri", "") : ""
-		if uri != "diri://visual-guide" {
+		text := ""
+		switch uri {
+		case "diri://visual-guide":
+			text = visual_prompt_text()
+		case "diri://events-setup":
+			text = events_setup_guide_text()
+		case:
 			return mcp_jsonrpc_error(id_val, has_id, -32602, "Unknown resource URI", allocator), true
 		}
 		sb: strings.Builder
 		strings.builder_init(&sb, context.temp_allocator)
-		strings.write_string(&sb, `{"contents":[{"uri":"diri://visual-guide","mimeType":"text/plain","text":`)
-		json_write_str(&sb, visual_prompt_text())
+		strings.write_string(&sb, `{"contents":[{"uri":`)
+		json_write_str(&sb, uri)
+		strings.write_string(&sb, `,"mimeType":"text/plain","text":`)
+		json_write_str(&sb, text)
 		strings.write_string(&sb, `}]}`)
 		return mcp_jsonrpc_success(id_val, has_id, strings.to_string(sb), allocator), true
 
