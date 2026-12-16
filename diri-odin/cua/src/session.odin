@@ -35,6 +35,7 @@ Agent_Session :: struct {
 
 	focus_note:    string, // set when an app came to the front during the running batch (heap)
 	vision_mode:   bool,   // sticky when cua_observe(mode:"vision") was requested on a desktop window
+	atlas:         Scroll_Atlas, // bounded virtual scroll working memory (32 pages / 2,048 entries)
 	last_used_at:  time.Time,
 	last_snap_at:  time.Time,
 }
@@ -133,6 +134,7 @@ session_acquire :: proc(
 	s.arena_backing[1] = make([]u8, HALF_BYTES)
 	mem.arena_init(&s.arenas[0], s.arena_backing[0])
 	mem.arena_init(&s.arenas[1], s.arena_backing[1])
+	scroll_atlas_init(&s.atlas)
 	return s, ""
 }
 
@@ -158,6 +160,7 @@ session_release_slot :: proc(sm: ^Session_Manager, slot: u32) {
 	delete(s.focus_note)
 	delete(s.arena_backing[0])
 	delete(s.arena_backing[1])
+	scroll_atlas_destroy(&s.atlas)
 	s^ = {}
 }
 
@@ -236,6 +239,7 @@ session_commit_snapshot :: proc(
 	}
 	compact_nodes_into_snapshot(raw_nodes, dst, max_nodes, a)
 	s.curr_idx = next_idx
+	scroll_atlas_index_snapshot(&s.atlas, dst)
 
 	if s.seq >= 2 {
 		return &s.snaps[prev_idx], dst
@@ -295,6 +299,8 @@ Batch_Report :: struct {
 	retried_stuck:  int,
 	ood_detected:   bool,
 	rewound:        bool,
+	// Post-action Eye-Hand Micro-Critic report (populated when `critic: true` is set):
+	critic:         Critic_Report,
 }
 
 // Records that an app came to the front during this session's action (kept until the batch reports it).
@@ -397,6 +403,18 @@ session_act_batch :: proc(
 			}
 		}
 
+		// Pre-step canvas inspection when `Act_Drag{critic: true}` runs with Reflex live.
+		pre_canvas_ci: Reflex_Canvas_Inspect_Result
+		has_pre_canvas := false
+		if da, is_drag := act.(Act_Drag); is_drag && da.critic {
+			if si, si_ok := registry_resolve_surface(reg, sm, surface_id, context.temp_allocator); si_ok && si.window_id != 0 {
+				if ci := reflex_sidecar_canvas_inspect(si.window_id, si.pid); ci.ok {
+					pre_canvas_ci = ci
+					has_pre_canvas = true
+				}
+			}
+		}
+
 		h_act, is_h_pre := act.(Act_Harvest_List)
 		piped_harvest := is_h_pre && len(h_act.into) > 0
 		pipe_tmp_rows := make([dynamic]string, 0, 0, context.temp_allocator)
@@ -423,6 +441,43 @@ session_act_batch :: proc(
 			}
 		}
 		report.executed += 1
+
+		// Post-action Human Eye-Hand Micro-Critic (5ms ocr_delta / AXValue / 0.36ms canvas_inspect).
+		#partial switch ca in act {
+		case Act_Fill:
+			if ca.critic {
+				if si, si_ok := registry_resolve_surface(reg, sm, surface_id, context.temp_allocator); si_ok {
+					tn: ^Ui_Node = nil
+					if snap != nil && (ca.ref > 0 || len(ca.role) > 0 || len(ca.name) > 0) {
+						if n, rerr := resolve_target_node(snap, ca.ref, ca.role, ca.name, ca.nth); len(rerr) == 0 {
+							tn = n
+						}
+					}
+					report.critic = critic_verify_text_action(reg, si, tn, ca.text, ca.mode == .Replace && len(ca.select_text) == 0, ca.auto_fix, allocator)
+				}
+			}
+		case Act_Patch_Text:
+			if ca.critic {
+				if si, si_ok := registry_resolve_surface(reg, sm, surface_id, context.temp_allocator); si_ok {
+					tn: ^Ui_Node = nil
+					if snap != nil && (ca.ref > 0 || len(ca.role) > 0 || len(ca.name) > 0) {
+						if n, rerr := resolve_target_node(snap, ca.ref, ca.role, ca.name, ca.occurrence); len(rerr) == 0 {
+							tn = n
+						}
+					}
+					report.critic = critic_verify_text_action(reg, si, tn, ca.replace_text, false, ca.auto_fix, allocator)
+				}
+			}
+		case Act_Drag:
+			if ca.critic {
+				if si, si_ok := registry_resolve_surface(reg, sm, surface_id, context.temp_allocator); si_ok && si.window_id != 0 {
+					c_rep := critic_verify_canvas_drag(si, pre_canvas_ci, has_pre_canvas, ca.x0, ca.y0, ca.x1, ca.y1, ca.auto_fix, allocator)
+					if c_rep.ran {
+						report.critic = c_rep
+					}
+				}
+			}
+		}
 
 		// Self-verifying post-step receipt: classify visual state, retry once if stuck
 		// (cos > 0.98 or unchanged frame_hash), and pause/escalate or auto-rewind on OOD.
@@ -549,7 +604,7 @@ session_act_batch :: proc(
 				case Act_Clear: next_needs_snap = (len(na.name) > 0 || spatial_anchor_active(na.spatial)) && na.ref == 0
 				case Act_Select: next_needs_snap = (len(na.name) > 0 || spatial_anchor_active(na.spatial)) && na.ref == 0
 				case Act_Goto:  next_needs_snap = is_mirror && strings.equal_fold(strings.trim_space(na.url), "back")
-				case Act_Scroll, Act_Scroll_To, Act_Scroll_To_Top, Act_Harvest_List, Act_Key, Act_Swipe, Act_Drag, Act_Menu, Act_Wait_Idle, Act_Upload, Act_Dialog, Act_Rewind:
+				case Act_Scroll, Act_Scroll_To, Act_Scroll_To_Top, Act_Harvest_List, Act_Patch_Text, Act_Key, Act_Swipe, Act_Drag, Act_Menu, Act_Wait_Idle, Act_Upload, Act_Dialog, Act_Rewind:
 				}
 				if next_needs_snap {
 					_, _ = registry_observe(reg, sm, surface_id, agent_id, .Tree, MAX_NODES, context.temp_allocator)

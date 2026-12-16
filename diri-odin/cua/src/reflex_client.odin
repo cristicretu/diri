@@ -1368,6 +1368,11 @@ Reflex_Canvas_Inspect_Result :: struct {
 	free_rect:      Rect, // Normalized [0..1] largest open drawing region on canvas
 	zoom_pct:       f32,  // Estimated canvas zoom percentage (e.g. 100.0, 5.0; 0 if unknown)
 	occupied_count: int,  // Count of detected occupied strokes / shapes / clusters
+	is_zoom_normal: bool, // True when zoom_pct is in normal interactive range (50..400%)
+	occupied_ratio: f32,  // Normalized occupied canvas area ratio (0..1)
+	clipped:        bool,
+	collision:      bool,
+	elapsed_ms:     f32,
 	ok:             bool,
 }
 
@@ -1375,9 +1380,18 @@ reflex_parse_canvas_inspect_resp :: proc(resp: string) -> Reflex_Canvas_Inspect_
 	res, pok := reflex_parse_result_obj(resp)
 	if !pok || !jbool(res, "ok", false) do return {}
 
+	zoom := jf32(res, "zoom_pct", jf32(res, "zoom", 0))
+	_, has_zn := res["is_zoom_normal"]
+	zn := has_zn ? jbool(res, "is_zoom_normal", true) : (zoom == 0 || (zoom >= 50.0 && zoom <= 400.0))
+
 	out := Reflex_Canvas_Inspect_Result{
-		zoom_pct       = jf32(res, "zoom_pct", 0),
+		zoom_pct       = zoom,
 		occupied_count = jint(res, "occupied_count", 0),
+		is_zoom_normal = zn,
+		occupied_ratio = clamp(jf32(res, "occupied_ratio", 0), f32(0.0), f32(1.0)),
+		clipped        = jbool(res, "clipped", false),
+		collision      = jbool(res, "collision", false),
+		elapsed_ms     = jf32(res, "elapsed_ms", 0),
 		ok             = true,
 	}
 	if fv, has_f := res["free_rect"]; has_f {

@@ -3629,6 +3629,13 @@ async function doStep(tab, msg, step, trusted, batchState) {
       ? step.replace
       : ((step.find && step.text && step.text !== needle) ? step.text : "");
     step = Object.assign({}, step, { op: "fill", select_text: needle, text: repl });
+  } else if (step.op === "patch_text") {
+    const needle = step.find_text || step.find || "";
+    const repl = step.replace_text !== undefined ? step.replace_text : (step.replace || "");
+    const occ = step.occurrence !== undefined ? step.occurrence : (step.nth || 0);
+    step = Object.assign({}, step, { op: "fill", select_text: needle, text: repl, nth: occ });
+  } else if (step.op === "jump_to") {
+    step = Object.assign({}, step, { op: "scroll_to" });
   }
   const isFill = step.op === "fill" || step.op === "type";
   const isKey = step.op === "key" || step.op === "press";

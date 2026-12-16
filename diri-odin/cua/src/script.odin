@@ -34,7 +34,7 @@ script_step_op :: proc(aobj: json.Object, allocator := context.temp_allocator) -
 @(private = "file")
 script_is_orchestration_op :: proc(op: string, aobj: json.Object, cur_surface: string) -> bool {
 	switch op {
-	case "switch", "close", "assert", "read", "chapter", "check", "pipe":
+	case "switch", "close", "assert", "read", "chapter", "check", "pipe", "context", "gather":
 		return true
 	case "open":
 		// On an existing browser tab, `{"op":"open","url":"..."}` without `app` or `new_tab`
@@ -119,6 +119,7 @@ Script_Verify_Receipt :: struct {
 	retried_stuck:  int,
 	ood_detected:   bool,
 	rewound:        bool,
+	critic:         Critic_Report,
 }
 
 @(private = "file")
@@ -134,6 +135,8 @@ script_run_chunk :: proc(
 	harvested_out: ^[dynamic]string = nil,
 	receipt_out: ^Script_Verify_Receipt = nil,
 	pipe_results_out: ^[dynamic]string = nil,
+	batch_critic := false,
+	batch_auto_fix := false,
 ) -> (out_text: string, executed: int, err_msg: string) {
 	if len(chunk) == 0 do return "", 0, ""
 	if len(surface) == 0 {
@@ -153,7 +156,7 @@ script_run_chunk :: proc(
 		return txt, len(chunk), ""
 	}
 
-	acts := mcp_parse_actions_array(jarr, context.temp_allocator)
+	acts := mcp_parse_actions_array(jarr, context.temp_allocator, batch_critic, batch_auto_fix)
 	if len(acts) == 0 do return "", 0, ""
 
 	if surface_id_prefix(surface) == "tab" {
@@ -182,6 +185,7 @@ script_run_chunk :: proc(
 		receipt_out.retried_stuck += rep.retried_stuck
 		if rep.ood_detected do receipt_out.ood_detected = true
 		if rep.rewound do receipt_out.rewound = true
+		if rep.critic.ran do receipt_out.critic = rep.critic
 	}
 	if len(rep.error_msg) > 0 {
 		return rep.diff_text, rep.executed, rep.error_msg
@@ -332,6 +336,8 @@ mcp_run_script :: proc(
 ) -> (result_json: string, is_err: bool) {
 	t0 := time.tick_now()
 	stop_ch := jbool(args, "stop_on_change", false)
+	batch_critic := jbool(args, "critic", false)
+	batch_auto_fix := jbool(args, "auto_fix", false)
 	find_q := jstr(args, "find")
 	max_chars := jint(args, "max_chars", 0)
 	wait_for := jstr(args, "wait_for")
@@ -343,6 +349,8 @@ mcp_run_script :: proc(
 	failed_step := -1
 	err_msg := ""
 	last_diff := ""
+	last_context_json := ""
+	last_gather_json := ""
 
 	reads := make([dynamic]string, 0, 4, context.temp_allocator)
 	read_labels := make([dynamic]string, 0, 4, context.temp_allocator)
@@ -376,6 +384,7 @@ mcp_run_script :: proc(
 			diff, n_exec, cerr := script_run_chunk(
 				ctx, cur_surface, agent, arr[i:j], stop_ch,
 				is_last ? find_q : "", is_last ? max_chars : 0, context.temp_allocator, &harvested, &receipt, &pipe_results,
+				batch_critic, batch_auto_fix,
 			)
 			if len(diff) > 0 do last_diff = diff
 			script_collect_notes(&notes, diff)
@@ -391,7 +400,7 @@ mcp_run_script :: proc(
 
 		// Optional normal UI step: run in isolation, skip cleanly on failure.
 		if is_opt && !script_is_orchestration_op(op, aobj, cur_surface) {
-			diff, n_exec, cerr := script_run_chunk(ctx, cur_surface, agent, arr[i:i+1], false, "", 0, context.temp_allocator, &harvested, &receipt, &pipe_results)
+			diff, n_exec, cerr := script_run_chunk(ctx, cur_surface, agent, arr[i:i+1], false, "", 0, context.temp_allocator, &harvested, &receipt, &pipe_results, batch_critic, batch_auto_fix)
 			if len(cerr) > 0 {
 				skipped_opt += 1
 			} else {
@@ -610,6 +619,40 @@ mcp_run_script :: proc(
 				executed += 1
 			}
 
+		case "context":
+			hc := human_context_read(context.temp_allocator)
+			last_context_json = human_context_to_json(&hc, context.temp_allocator)
+			if as_lbl := jstr(aobj, "as"); len(as_lbl) > 0 {
+				append(&read_labels, as_lbl)
+				append(&reads, last_context_json)
+			}
+			executed += 1
+
+		case "gather":
+			surf_list := make([dynamic]string, 0, 8, context.temp_allocator)
+			if sv, has_s := aobj["surfaces"]; has_s {
+				if sarr, ok_s := sv.(json.Array); ok_s {
+					for se in sarr {
+						if ss, is_str := se.(json.String); is_str && len(strings.trim_space(ss)) > 0 {
+							append(&surf_list, ss)
+						}
+					}
+				}
+			}
+			if len(surf_list) == 0 && len(cur_surface) > 0 {
+				append(&surf_list, cur_surface)
+			}
+			g_find := jstr(aobj, "find", jstr(aobj, "name"))
+			g_into := jstr(aobj, "into")
+			g_lim := jint(aobj, "max_chars", 4000)
+			grep := human_gather_surfaces(ctx.reg, ctx.sm, surf_list[:], g_find, g_into, g_lim, context.temp_allocator)
+			last_gather_json = human_gather_to_json(&grep, context.temp_allocator)
+			if as_lbl := jstr(aobj, "as"); len(as_lbl) > 0 {
+				append(&read_labels, as_lbl)
+				append(&reads, last_gather_json)
+			}
+			executed += 1
+
 		case "assert":
 			if len(cur_surface) == 0 {
 				if is_opt { skipped_opt += 1; i += 1; continue }
@@ -749,6 +792,15 @@ mcp_run_script :: proc(
 	if receipt.retried_stuck > 0 do fmt.sbprintf(&sb, `,"retried_stuck":%d`, receipt.retried_stuck)
 	if receipt.ood_detected do strings.write_string(&sb, `,"ood_detected":true`)
 	if receipt.rewound do strings.write_string(&sb, `,"rewound":true`)
+	critic_write_json_fields(&sb, receipt.critic)
+	if len(last_context_json) > 0 {
+		strings.write_string(&sb, `,"context":`)
+		strings.write_string(&sb, last_context_json)
+	}
+	if len(last_gather_json) > 0 {
+		strings.write_string(&sb, `,"gather":`)
+		strings.write_string(&sb, last_gather_json)
+	}
 	if failed_step >= 0 {
 		fmt.sbprintf(&sb, `,"failed_step":%d,"error":`, failed_step)
 		write_json_string(&sb, err_msg)

@@ -260,6 +260,8 @@ Act_Fill :: struct {
 	spatial:      Spatial_Anchor,
 	nth:          int,
 	select_text:  string, // optional exact substring inside field/editor to select (and replace if text != "")
+	critic:       bool,   // optional post-action text-landing micro-critic (ocr_delta / AXValue)
+	auto_fix:     bool,   // if critic detects stray prefix / Unicode drop, retry cleanly once
 	verify_state: string,
 	auto_rewind:  bool,
 	state_name:   string,
@@ -320,6 +322,8 @@ Act_Drag :: struct {
 	to_name:      string,
 	to_prompt:    string, // optional visual destination prompt for Apple Silicon Reflex sidecar
 	to_spatial:   Drag_Destination_Anchor,
+	critic:       bool,   // optional post-action 0.36ms Metal canvas_inspect critic
+	auto_fix:     bool,   // if critic detects <50% zoom, auto-frame (Shift+1 / Cmd+0)
 	verify_state: string,
 	auto_rewind:  bool,
 	state_name:   string,
@@ -364,9 +368,10 @@ Act_Select :: struct {
 Act_Scroll_To :: struct {
 	ref:          u16,
 	sref:         string,
-	name:         string, // on mirror: auto-scroll list until this label (or | alternatives) appears
+	name:         string, // on mirror/desktop: auto-scroll list until this label (or | alternatives) appears
 	direction:    string, // "down" (default) or "up"
 	max_scrolls:  int,
+	use_atlas:    bool,   // consult live Scroll_Atlas for exact bidirectional delta jump (default true)
 	verify_state: string,
 	auto_rewind:  bool,
 	state_name:   string,
@@ -438,6 +443,23 @@ Act_Dialog :: struct {
 	state_name:   string,
 }
 
+Act_Patch_Text :: struct {
+	ref:          u16,
+	sref:         string,
+	role:         string,
+	name:         string,
+	find_text:    string,
+	replace_text: string,
+	occurrence:   int,    // 0-based match index
+	section:      string, // optional heading/section to jump to via background Find first
+	verify_ocr:   bool,   // verify landing via 5ms Reflex ocr_delta
+	critic:       bool,   // post-action text-landing micro-critic
+	auto_fix:     bool,   // retry once cleanly if critic detects mismatch
+	verify_state: string,
+	auto_rewind:  bool,
+	state_name:   string,
+}
+
 Act_Rewind :: struct {
 	steps:           int,
 	to_checkpoint:   string,
@@ -458,6 +480,7 @@ Action :: union {
 	Act_Scroll_To,
 	Act_Scroll_To_Top,
 	Act_Harvest_List,
+	Act_Patch_Text,
 	Act_Menu,
 	Act_Wait_Idle,
 	Act_Goto,
@@ -480,6 +503,7 @@ action_verify_opts :: proc(act: Action) -> Action_Verify {
 	case Act_Scroll_To:     return {a.verify_state, a.auto_rewind, a.state_name}
 	case Act_Scroll_To_Top: return {a.verify_state, a.auto_rewind, a.state_name}
 	case Act_Harvest_List:  return {a.verify_state, a.auto_rewind, a.state_name}
+	case Act_Patch_Text:    return {a.verify_state, a.auto_rewind, a.state_name}
 	case Act_Menu:          return {a.verify_state, a.auto_rewind, a.state_name}
 	case Act_Wait_Idle:     return {a.verify_state, a.auto_rewind, a.state_name}
 	case Act_Goto:          return {a.verify_state, a.auto_rewind, a.state_name}
@@ -505,6 +529,7 @@ action_set_verify_opts :: proc(act: ^Action, v: Action_Verify) {
 	case Act_Scroll_To:     a.verify_state = v.verify_state; a.auto_rewind = v.auto_rewind; a.state_name = v.state_name
 	case Act_Scroll_To_Top: a.verify_state = v.verify_state; a.auto_rewind = v.auto_rewind; a.state_name = v.state_name
 	case Act_Harvest_List:  a.verify_state = v.verify_state; a.auto_rewind = v.auto_rewind; a.state_name = v.state_name
+	case Act_Patch_Text:    a.verify_state = v.verify_state; a.auto_rewind = v.auto_rewind; a.state_name = v.state_name
 	case Act_Menu:          a.verify_state = v.verify_state; a.auto_rewind = v.auto_rewind; a.state_name = v.state_name
 	case Act_Wait_Idle:     a.verify_state = v.verify_state; a.auto_rewind = v.auto_rewind; a.state_name = v.state_name
 	case Act_Goto:          a.verify_state = v.verify_state; a.auto_rewind = v.auto_rewind; a.state_name = v.state_name
