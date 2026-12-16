@@ -1,0 +1,70 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>Request form</title>
+<style>
+  body { font: 16px/1.5 -apple-system, system-ui, sans-serif; margin: 0; padding: 32px 40px; color: #1d1d1f; }
+  h1 { font-size: 24px; margin: 0 0 16px; }
+  fieldset { border: 0; padding: 0; margin: 0 0 20px; display: grid; gap: 10px; }
+  legend { font-weight: 600; padding: 0 0 8px; }
+  .row { display: flex; align-items: center; gap: 8px; width: fit-content; }
+  .box { box-sizing: border-box; width: 18px; height: 18px; border: 1.5px solid #86868b; border-radius: 4px; display: inline-block; flex: none; }
+  .box.on, input:checked + .box, [aria-checked=true] .box, .box[aria-checked=true] { background: #0071e3; border-color: #0071e3; }
+  .clear { position: absolute; opacity: 0; width: 18px; height: 18px; margin: 0; }
+  .gone { display: none; }
+  .pointer { cursor: pointer; }
+  nav { display: flex; gap: 16px; margin-bottom: 16px; }
+  p { margin: 8px 0; }
+</style>
+</head>
+<body>
+<!-- Computer use fixture: the form controls, dead buttons and late buttons from
+     tests/papercuts_e2e.py. Ten checkboxes a person can see; only two are plain inputs. -->
+<nav><a href="#forums-home" id="forums">Forums</a><a href="javascript:void 0" id="later">Remind me later</a></nav>
+<h1>Request form</h1>
+<fieldset>
+  <legend>What do you need?</legend>
+  <div class="row"><input type="checkbox" id="c1"><label for="c1">Push notifications</label></div>
+  <div class="row"><input type="checkbox" id="c2"><label for="c2">Maps</label></div>
+  <label class="row"><input type="checkbox" class="clear" id="c3"><span class="box"></span><span>Weather data</span></label>
+  <div class="row"><input type="checkbox" class="gone" id="c4"><label for="c4" class="row"><span class="box"></span>Music catalog</label></div>
+  <div class="row"><span role="checkbox" aria-checked="false" tabindex="0" class="box" id="c5"></span><span>Shared calendars</span></div>
+  <div class="row"><span aria-checked="false" tabindex="0" class="box" id="c6"></span><span>Family sharing</span></div>
+  <div class="row"><span role="switch" aria-checked="false" aria-labelledby="l7" tabindex="0" class="box" id="c7"></span></div>
+  <div class="row pointer" id="r8"><input type="checkbox" class="gone" id="c8"><span class="box"></span><span>Health records</span></div>
+  <x-check id="c9">Home devices</x-check>
+  <label class="row"><input type="checkbox" class="clear" id="c10"><span class="box"></span><span>I agree to the <a href="#terms">terms</a></span></label>
+</fieldset>
+<span id="l7" hidden>Background refresh</span>
+<p><label>Email <input type="email" id="email"></label> <button id="start">Start</button> <button id="go" disabled>Continue</button></p>
+<p id="log">Nothing pressed</p>
+<p><button id="send">Send</button> <button id="slow">Save draft</button> <button id="ping">Sync</button> <button id="once">Count once</button> <button id="dead">Dead</button> <button id="socket">Style only</button></p>
+<h2>Forums Setup</h2>
+<script>
+  customElements.define("x-check", class extends HTMLElement {
+    constructor() {
+      super();
+      this.attachShadow({ mode: "open" }).innerHTML = '<style>:host{display:flex;gap:8px}input{width:18px;height:18px;margin:0}</style><input type="checkbox"><slot></slot>';
+    }
+  });
+  const $ = (id) => document.getElementById(id);
+  const log = (s) => { $("log").textContent = s; };
+  window.hits = {};
+  const hit = (id) => { hits[id] = (hits[id] || 0) + 1; };
+  for (const id of ["c5", "c6", "c7"]) $(id).addEventListener("click", (e) => e.target.setAttribute("aria-checked", String(e.target.getAttribute("aria-checked") !== "true")));
+  $("r8").addEventListener("click", () => { $("c8").checked = !$("c8").checked; });
+  $("start").addEventListener("click", () => { log("Started"); setTimeout(() => { $("go").disabled = false; }, 2000); });
+  $("go").addEventListener("click", () => log("Continued"));
+  // Only real input works, like the link and the Send button this came from.
+  $("later").addEventListener("click", (e) => { hit("later"); if (e.isTrusted) log("Reminder set"); });
+  $("send").addEventListener("click", (e) => { hit("send"); if (e.isTrusted) log("Sent"); });
+  // These work the first time, but show it late or not at all.
+  $("slow").addEventListener("click", () => { hit("slow"); setTimeout(() => log("Saved " + hits.slow), 700); });
+  $("ping").addEventListener("click", () => { hit("ping"); fetch("/ping"); });
+  $("once").addEventListener("click", () => { hit("once"); requestAnimationFrame(() => log("Counted " + hits.once)); });
+  $("dead").addEventListener("click", () => hit("dead"));
+  $("socket").addEventListener("mousedown", (e) => { hit("socket"); e.target.className = "focused"; });
+</script>
+</body>
+</html>

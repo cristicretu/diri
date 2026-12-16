@@ -266,7 +266,7 @@ cua_live_emit_after_tool :: proc(
 		b64 := existing_img_b64
 		if len(b64) == 0 {
 			if ext_is_surface(surface) {
-				_, b64, _ = ext_observe(surface, "screenshot", "", 0, context.temp_allocator)
+				_, b64, _ = ext_observe(surface, "screenshot", "", 0, context.temp_allocator, passive = true)
 			} else if surface_id_prefix(surface) == "tab" {
 				_, b64, _ = ab_observe(surface, "screenshot", "", 0, context.temp_allocator)
 			} else if surface_id_prefix(surface) == "win" {

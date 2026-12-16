@@ -130,7 +130,8 @@ script_run_chunk :: proc(
 
 	dyn_chunk := make([dynamic]json.Value, 0, len(chunk), context.temp_allocator)
 	for item in chunk do append(&dyn_chunk, item)
-	jarr := json.Array(dyn_chunk)
+	jarr, shot_err := shot_steps_to_page(surface, json.Array(dyn_chunk))
+	if len(shot_err) > 0 do return "", 0, strings.clone(shot_err, allocator)
 
 	if ext_is_surface(surface) {
 		raw, merr := json.marshal(jarr, allocator = context.temp_allocator)
@@ -161,6 +162,14 @@ script_run_chunk :: proc(
 		return rep.diff_text, rep.executed, rep.error_msg
 	}
 	return rep.diff_text, rep.executed, ""
+}
+
+@(private = "file")
+script_collect_notes :: proc(notes: ^[dynamic]string, text: string) {
+	for line in strings.split_lines(text, context.temp_allocator) {
+		if strings.has_prefix(line, "[") do break // the page starts here
+		if strings.has_prefix(line, STEP_NOTE_PREFIX) do append(notes, line[len(STEP_NOTE_PREFIX):])
+	}
 }
 
 @(private = "file")
@@ -289,6 +298,7 @@ mcp_run_script :: proc(
 	reads := make([dynamic]string, 0, 4, context.temp_allocator)
 	read_labels := make([dynamic]string, 0, 4, context.temp_allocator)
 	harvested := make([dynamic]string, 0, 0, context.temp_allocator)
+	notes := make([dynamic]string, 0, 4, context.temp_allocator) // from every chunk; `diff` is only the last one's
 
 	i := 0
 	for i < len(arr) {
@@ -317,6 +327,7 @@ mcp_run_script :: proc(
 				is_last ? find_q : "", is_last ? max_chars : 0, context.temp_allocator, &harvested,
 			)
 			if len(diff) > 0 do last_diff = diff
+			script_collect_notes(&notes, diff)
 			executed += n_exec
 			if len(cerr) > 0 {
 				failed_step = i + n_exec + 1
@@ -334,6 +345,7 @@ mcp_run_script :: proc(
 				skipped_opt += 1
 			} else {
 				if len(diff) > 0 do last_diff = diff
+				script_collect_notes(&notes, diff)
 				executed += max(1, n_exec)
 			}
 			i += 1
@@ -561,6 +573,14 @@ mcp_run_script :: proc(
 	if len(cur_surface) > 0 {
 		strings.write_string(&sb, `,"surface":`)
 		write_json_string(&sb, cur_surface)
+	}
+	if len(notes) > 0 {
+		strings.write_string(&sb, `,"notes":[`)
+		for n, idx in notes {
+			if idx > 0 do strings.write_byte(&sb, ',')
+			write_json_string(&sb, n)
+		}
+		strings.write_byte(&sb, ']')
 	}
 	if len(reads) > 0 {
 		strings.write_string(&sb, `,"reads":{`)

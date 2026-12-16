@@ -32,8 +32,24 @@ extension (1.4.0 or later) is asked to reload once per profile and version.
   (`declarativeNetRequestWithHostAccess`, no extra permission prompt), and a small script runs
   at the start of every page and returns at once unless the page carries that mark. With no
   agent tabs neither exists.
-- `debugger` is attached only for steps marked `trusted` and for screenshots, then detached;
-  while attached the browser shows its "is debugging this browser" bar.
+- `debugger` is attached only for real input and for screenshots, then detached; while attached
+  the browser shows its "is debugging this browser" bar.
+- The browser refuses the debugger on a page that holds another extension's frame, such as a
+  password manager's menu. The tab in front is then captured as the window shows it. In a
+  background tab, and for real input, that frame leaves the page until the command ends.
+
+## Clicks
+
+Clicks are page events, which some pages ignore. After a plain left click the extension watches
+the page for up to 350 ms (2 s while a request or a short timer it started is still running):
+
+- Anything changed, or the browser followed a link or sent a form: done, nothing is reported.
+- Nothing changed: the click is sent once more as real input, with a note in the result.
+- It may have done something (a request, a late timer, only the button's own look): not repeated.
+  The note says so, and that `trusted:true` clicks again.
+
+`trusted:true` uses real input from the start; `trusted:false` never repeats. Right and double
+clicks, clicks in another site's frame, and clicks on canvas or video are never repeated.
 
 ## Developing
 
@@ -46,6 +62,9 @@ after `./build.sh`:
 DIRI_CUA_TEST_CHROME="/path/Google Chrome for Testing.app/Contents/MacOS/Google Chrome for Testing" \
   python3 tests/ext_e2e.py
 ```
+
+`../tests/papercuts_e2e.py` takes the same variable. It covers waits, screenshots next to a
+password manager's menu, checkboxes the page draws itself, and clicks the page ignores.
 
 The `"key"` in `manifest.json` fixes the unpacked id to `fndhaeiakdmekljjlcpiphapgffeieha`.
 A Web Store listing gets a different id, which must be added to `allowed_origins` in

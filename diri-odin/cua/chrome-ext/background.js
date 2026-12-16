@@ -226,7 +226,9 @@ async function addToGroup(s, msg, tab) {
 // as data-diri-ref. Same output as diri-cua's headless bridge (agent_browser.odin).
 function pageSnapshot() {
   if (window !== window.top && (window.innerWidth < 16 || window.innerHeight < 16 || document.visibilityState === 'hidden')) return null;
-  const INTER = 'a[href],button,input:not([type=hidden]),select,textarea,summary,[role=button],[role=link],[role=tab],[role=checkbox],[role=radio],[role=menuitem],[role=option],[role=switch],[role=combobox],[role=textbox],[role=searchbox],[role=gridcell],[role=columnheader],[contenteditable=""],[contenteditable=true]';
+  const INTER = 'a[href],button,input:not([type=hidden]),select,textarea,summary,[role=button],[role=link],[role=tab],[role=checkbox],[role=radio],[role=menuitem],[role=option],[role=switch],[role=combobox],[role=textbox],[role=searchbox],[role=gridcell],[role=columnheader],[aria-checked],[contenteditable=""],[contenteditable=true]';
+  const TG = window.__diriTG;
+  if (!TG) return 'no-controls';
   const FIELD = 'input:not([type=hidden]):not([type=submit]):not([type=button]):not([type=reset]),select,textarea,[contenteditable=""],[contenteditable=true],[role=textbox],[role=searchbox],[role=combobox]';
   const SKIP = { SCRIPT: 1, STYLE: 1, NOSCRIPT: 1, TEMPLATE: 1, HEAD: 1, META: 1, LINK: 1, svg: 1, SVG: 1, 'MJX-ASSISTIVE-MML': 1 };
   if (!window.__diriMO) {
@@ -269,6 +271,7 @@ function pageSnapshot() {
       if (ty === 'search') return 'searchbox';
       return 'textbox';
     }
+    if (e.hasAttribute('aria-checked')) return 'checkbox';
     return e.isContentEditable ? 'textbox' : 'el';
   };
   const name = (e) => {
@@ -276,12 +279,14 @@ function pageSnapshot() {
     if (!s && e.labels && e.labels.length) s = e.labels[0].innerText;
     if (!s && e.tagName !== 'INPUT' && e.tagName !== 'TEXTAREA' && e.tagName !== 'SELECT') s = e.innerText || e.textContent;
     if (!s) s = e.getAttribute('placeholder') || e.getAttribute('title') || e.getAttribute('data-tooltip') || e.getAttribute('alt') || '';
+    if (!clean(s) && e.matches(TG.ANY)) s = TG.near(e);
     if (!s && /^(INPUT|SELECT|TEXTAREA)$/.test(e.tagName)) s = e.getAttribute('name') || e.id || '';
     if (!s && e.tagName === 'INPUT' && /^(submit|button|reset)$/i.test(e.type)) s = e.value;
     return cut(clean(s), 100);
   };
-  const control = (e) => {
-    let s = '@' + ref(e) + ' ' + kind(e);
+  // at: what takes the click when the input itself is hidden.
+  const control = (e, at) => {
+    let s = '@' + ref(at || e) + ' ' + kind(e);
     const l = name(e);
     if (l) s += ' ' + q(l);
     if (e.tagName === 'A') {
@@ -294,7 +299,7 @@ function pageSnapshot() {
       if (v) s += ' val=' + q(cut(clean(v), 80));
     }
     if (e.checked || e.getAttribute('aria-checked') === 'true') s += ' checked';
-    else if (e.getAttribute('aria-checked') === 'false') s += ' unchecked';
+    else if (at || e.getAttribute('aria-checked') === 'false') s += ' unchecked';
     if (e.getAttribute('aria-expanded') === 'true') s += ' expanded';
     if (e.getAttribute('aria-selected') === 'true') s += ' selected';
     if (e.getAttribute('aria-pressed') === 'true' || e.getAttribute('data-state') === 'on' || (e.classList && (e.classList.contains('ProseMirror-menu-active') || (e.classList.contains('active') && e.closest && e.closest('[role=toolbar],.toolbar,.floating-text-format-popup'))))) s += ' pressed';
@@ -361,6 +366,13 @@ function pageSnapshot() {
       }
       return;
     }
+    const hidden = TG.box(e);
+    if (hidden) {
+      seen.add(hidden);
+      out.push(control(hidden, e));
+      for (const c of e.querySelectorAll(INTER)) if (!seen.has(c) && shown(c)) { seen.add(c); out.push(control(c)); }
+      return;
+    }
     if (e.getAttribute('role') === 'dialog' || e.getAttribute('aria-modal') === 'true' || (e.tagName === 'DIALOG' && e.open)) {
       const dl = clean(e.getAttribute('aria-label') || '');
       if (dl) out.push('## [dialog] ' + q(cut(dl, 80)));
@@ -380,7 +392,7 @@ function pageSnapshot() {
       const noNestedBlock = isRowTag ? !e.querySelector('ul,ol,table,section,article') : !e.querySelector('h1,h2,h3,h4,h5,h6,p,li,tr,ul,ol,table,div,section,article');
       if (noNestedBlock) {
         const rawTxt = clean(e.textContent);
-        if (rawTxt.length > 0 && rawTxt.length <= 240 && !e.querySelector(FIELD + ',iframe,canvas') && e.querySelectorAll(INTER).length <= 4) {
+        if (rawTxt.length > 0 && rawTxt.length <= 240 && !e.querySelector(FIELD + ',iframe,canvas,[aria-checked],[role=checkbox],[role=radio],[role=switch]') && ![...e.querySelectorAll('label')].some(TG.box) && e.querySelectorAll(INTER).length <= 4) {
           const line = cut(clean(inline(e)), 400);
           if (line && line !== out[out.length - 1]) out.push(pre + line);
           return;
@@ -425,7 +437,9 @@ function pageSnapshot() {
 // returns its viewport box. Nothing is drawn in the page (a tab the person is looking at would
 // flash); the worker draws the marks onto the captured image (drawMarks).
 function pageMarks() {
-  const INTER = 'a[href],button,input:not([type=hidden]),select,textarea,summary,[role=button],[role=link],[role=tab],[role=checkbox],[role=radio],[role=menuitem],[role=option],[role=switch],[role=combobox],[role=textbox],[role=searchbox],[role=gridcell],[role=columnheader],[contenteditable=""],[contenteditable=true]';
+  const INTER = 'a[href],button,input:not([type=hidden]),select,textarea,summary,[role=button],[role=link],[role=tab],[role=checkbox],[role=radio],[role=menuitem],[role=option],[role=switch],[role=combobox],[role=textbox],[role=searchbox],[role=gridcell],[role=columnheader],[aria-checked],[contenteditable=""],[contenteditable=true]';
+  const TG = window.__diriTG;
+  if (!TG) return 'no-controls';
   const old = document.getElementById('__diri_som');
   if (old) old.remove(); // left by an older extension
   let n = window.__diriRefN || 0;
@@ -433,9 +447,10 @@ function pageMarks() {
   const mark = (root, ox, oy) => {
     if (!root || marks.length >= 120) return;
     const list = root.querySelectorAll ? root.querySelectorAll(INTER) : [];
-    for (const el of list) {
+    for (const c of list) {
       if (marks.length >= 120) break;
-      if (el.id === '__diri_cursor') continue;
+      if (c.id === '__diri_cursor') continue;
+      const el = c.matches(TG.BOX) ? TG.stand(c) || c : c;
       if (el.checkVisibility && !el.checkVisibility({ checkOpacity: true, checkVisibilityCSS: true })) continue;
       const r = el.getBoundingClientRect();
       if (r.width < 6 || r.height < 6) continue;
@@ -568,7 +583,9 @@ function pagePump() {
 // Reads the full untruncated content + caret/selection state of one @ref (or semantic match),
 // walking Shadow DOM and same-origin iframes so long rich-text editors aren't cut off at 80 chars.
 function pageReadRef(sel, role, name, nth, maxChars) {
-  const INTER = 'a[href],button,input:not([type=hidden]),select,textarea,summary,[role=button],[role=link],[role=tab],[role=checkbox],[role=radio],[role=menuitem],[role=option],[role=switch],[role=combobox],[role=textbox],[role=searchbox],[role=gridcell],[role=columnheader],[contenteditable=""],[contenteditable=true]';
+  const INTER = 'a[href],button,input:not([type=hidden]),select,textarea,summary,[role=button],[role=link],[role=tab],[role=checkbox],[role=radio],[role=menuitem],[role=option],[role=switch],[role=combobox],[role=textbox],[role=searchbox],[role=gridcell],[role=columnheader],[aria-checked],[contenteditable=""],[contenteditable=true]';
+  const TG = window.__diriTG;
+  if (!TG) return 'no-controls';
   const clean = (s) => (s || '').replace(/\s+/g, ' ').trim();
   const kind = (e) => {
     const r = e.getAttribute('role');
@@ -585,6 +602,7 @@ function pageReadRef(sel, role, name, nth, maxChars) {
       if (ty === 'search') return 'searchbox';
       return 'textbox';
     }
+    if (e.hasAttribute('aria-checked')) return 'checkbox';
     return e.isContentEditable ? 'textbox' : t.toLowerCase();
   };
   const elLabel = (e) => {
@@ -592,6 +610,7 @@ function pageReadRef(sel, role, name, nth, maxChars) {
     if (!s && e.labels && e.labels.length) s = e.labels[0].innerText;
     if (!s && e.tagName !== 'INPUT' && e.tagName !== 'TEXTAREA' && e.tagName !== 'SELECT') s = e.innerText || e.textContent;
     if (!s) s = e.getAttribute('placeholder') || e.getAttribute('title') || e.getAttribute('data-tooltip') || e.getAttribute('alt') || '';
+    if (!clean(s) && e.matches(TG.ANY)) s = TG.near(e);
     if (!s && /^(INPUT|SELECT|TEXTAREA)$/.test(e.tagName)) s = e.getAttribute('name') || e.id || '';
     return clean(s).slice(0, 120);
   };
@@ -631,10 +650,10 @@ function pageReadRef(sel, role, name, nth, maxChars) {
     let seen = 0;
     const scan = (root, doc, win) => {
       if (!root) return null;
-      for (const el of root.querySelectorAll(INTER)) {
-        if (el.id === '__diri_cursor') continue;
-        if (roleMatch(kind(el)) && (!nl || elLabel(el).toLowerCase().includes(nl))) {
-          if (seen === (wantNth || 0)) return { el, doc, win };
+      for (const c of root.querySelectorAll(INTER)) {
+        if (c.id === '__diri_cursor') continue;
+        if (roleMatch(kind(c)) && (!nl || elLabel(c).toLowerCase().includes(nl))) {
+          if (seen === (wantNth || 0)) return { el: (c.matches(TG.BOX) && TG.stand(c)) || c, doc, win };
           seen++;
         }
       }
@@ -651,6 +670,7 @@ function pageReadRef(sel, role, name, nth, maxChars) {
   const found = sel ? findDeep(document, document, window) : ((role || name) ? findSemantic(role, name, nth) : null);
   if (!found) return { err: 'missing' };
   const { el, doc, win } = found;
+  const ctl = TG.box(el) || el; // a label on screen can stand for a hidden checkbox
   let val = '';
   if (el.tagName === 'SELECT') val = el.selectedOptions[0] ? el.selectedOptions[0].text : '';
   else if (el.isContentEditable) val = el.innerText;
@@ -712,20 +732,20 @@ function pageReadRef(sel, role, name, nth, maxChars) {
     }
   }
   const states = [];
-  if (el.checked || el.getAttribute('aria-checked') === 'true') states.push('checked');
-  else if (el.getAttribute('aria-checked') === 'false') states.push('unchecked');
+  if (ctl.checked || el.getAttribute('aria-checked') === 'true') states.push('checked');
+  else if (ctl !== el || el.getAttribute('aria-checked') === 'false') states.push('unchecked');
   if (el.getAttribute('aria-pressed') === 'true' || el.getAttribute('data-state') === 'on' || (el.classList && (el.classList.contains('ProseMirror-menu-active') || (el.classList.contains('active') && el.closest && el.closest('[role=toolbar],.toolbar,.floating-text-format-popup'))))) states.push('pressed');
   if (el.getAttribute('aria-expanded') === 'true') states.push('expanded');
   if (el.getAttribute('aria-selected') === 'true') states.push('selected');
   const sort = el.getAttribute('aria-sort');
   if (sort && sort !== 'none') states.push('sort=' + sort);
-  if (el.disabled || el.getAttribute('aria-disabled') === 'true') states.push('disabled');
+  if (ctl.disabled || el.getAttribute('aria-disabled') === 'true') states.push('disabled');
   const rc = el.getBoundingClientRect ? el.getBoundingClientRect() : null;
   const bbox = rc ? `${Math.round(rc.left)},${Math.round(rc.top)},${Math.round(rc.width)},${Math.round(rc.height)} (${win.innerWidth || 0}x${win.innerHeight || 0})` : '';
   return {
     tag: el.tagName.toLowerCase(),
-    role: kind(el),
-    label: elLabel(el),
+    role: kind(ctl),
+    label: elLabel(ctl),
     contenteditable: !!el.isContentEditable,
     focused: doc.activeElement === el || (doc.activeElement && el.contains(doc.activeElement)),
     value: val,
@@ -748,7 +768,9 @@ function pageCursor(sel, nx, ny, tint, who, click, modeOrTyping, role, name, nth
   const mode = (modeOrTyping === 'typing' || modeOrTyping === 'grab' || modeOrTyping === 'arrow')
     ? modeOrTyping : (modeOrTyping ? 'typing' : 'arrow');
   const typing = mode === 'typing';
-  const INTER = 'a[href],button,input:not([type=hidden]),select,textarea,summary,[role=button],[role=link],[role=tab],[role=checkbox],[role=radio],[role=menuitem],[role=option],[role=switch],[role=combobox],[role=textbox],[role=searchbox],[role=gridcell],[role=columnheader],[contenteditable=""],[contenteditable=true]';
+  const INTER = 'a[href],button,input:not([type=hidden]),select,textarea,summary,[role=button],[role=link],[role=tab],[role=checkbox],[role=radio],[role=menuitem],[role=option],[role=switch],[role=combobox],[role=textbox],[role=searchbox],[role=gridcell],[role=columnheader],[aria-checked],[contenteditable=""],[contenteditable=true]';
+  const TG = window.__diriTG;
+  if (!TG) return 'no-controls';
   const clean = (s) => (s || '').replace(/\s+/g, ' ').trim();
   const kind = (e) => {
     const r = e.getAttribute('role');
@@ -765,6 +787,7 @@ function pageCursor(sel, nx, ny, tint, who, click, modeOrTyping, role, name, nth
       if (ty === 'search') return 'searchbox';
       return 'textbox';
     }
+    if (e.hasAttribute('aria-checked')) return 'checkbox';
     return e.isContentEditable ? 'textbox' : 'el';
   };
   const elLabel = (e) => {
@@ -772,6 +795,7 @@ function pageCursor(sel, nx, ny, tint, who, click, modeOrTyping, role, name, nth
     if (!s && e.labels && e.labels.length) s = e.labels[0].innerText;
     if (!s && e.tagName !== 'INPUT' && e.tagName !== 'TEXTAREA' && e.tagName !== 'SELECT') s = e.innerText || e.textContent;
     if (!s) s = e.getAttribute('placeholder') || e.getAttribute('title') || e.getAttribute('data-tooltip') || e.getAttribute('alt') || '';
+    if (!clean(s) && e.matches(TG.ANY)) s = TG.near(e);
     if (!s && /^(INPUT|SELECT|TEXTAREA)$/.test(e.tagName)) s = e.getAttribute('name') || e.id || '';
     return clean(s);
   };
@@ -824,13 +848,16 @@ function pageCursor(sel, nx, ny, tint, who, click, modeOrTyping, role, name, nth
     const exact = [], partial = [], cands = [];
     const scan = (root, ox, oy) => {
       if (!root) return;
-      for (const el of root.querySelectorAll(INTER)) {
-        if (!isShown(el)) continue;
-        if (!roleMatch(kind(el))) continue;
-        const l = elLabel(el).toLowerCase();
+      for (const c of root.querySelectorAll(INTER)) {
+        const box = c.matches(TG.BOX);
+        const el = isShown(c) ? c : (box ? TG.stand(c) : null);
+        if (!el) continue;
+        if (!roleMatch(kind(c))) continue;
+        const l = elLabel(c).toLowerCase();
+        const id = box ? (c.getAttribute('name') || c.id || '').toLowerCase() : '';
         const m = hasModal && inM(el) ? 1 : 0;
-        if (!nl || l === nl) exact.push({ el, ox, oy, m });
-        else if (l.includes(nl)) partial.push({ el, ox, oy, m });
+        if (!nl || l === nl || id === nl) exact.push({ el, ox, oy, m });
+        else if (l.includes(nl) || id.includes(nl)) partial.push({ el, ox, oy, m });
         else if (nl.length >= 3 && l.length >= 2) cands.push({ el, ox, oy, l, m });
       }
       for (const el of root.querySelectorAll('*')) {
@@ -854,6 +881,8 @@ function pageCursor(sel, nx, ny, tint, who, click, modeOrTyping, role, name, nth
       const toks = nl.split(/[^a-z0-9]+/).filter((t) => t.length >= 2);
       const nums = nl.match(/\d+/g) || [];
       if (toks.length > 0) {
+        // "Forums Setup" is a heading here, not a loose way to write the "Forums" link.
+        if ([...document.querySelectorAll('h1,h2,h3,h4,h5,h6,p,span,div,td,li,legend,label')].some((x) => x.childElementCount < 3 && isShown(x) && clean(x.textContent).toLowerCase() === nl)) return null;
         let best = null, bestSc = 0;
         for (const c of cands) {
           if (nums.length > 0) {
@@ -926,7 +955,8 @@ function pageCursor(sel, nx, ny, tint, who, click, modeOrTyping, role, name, nth
       y = ry + r.height / 2;
     } else {
       if (roleAttr === 'columnheader') needsTrustedClick = true;
-      x = rx + r.width / 2; y = ry + r.height / 2;
+      const p = TG.box(e) ? TG.spot(e) : { x: r.width / 2, y: r.height / 2 };
+      x = rx + p.x; y = ry + p.y;
     }
   } else {
     const existing = document.getElementById('__diri_cursor');
@@ -1160,7 +1190,9 @@ function pageRelease() {
 
 // One step in the page with synthetic DOM events. Returns {} (or {copied}) or {err}.
 function pageStep(step, sel) {
-  const INTER = 'a[href],button,input:not([type=hidden]),select,textarea,summary,[role=button],[role=link],[role=tab],[role=checkbox],[role=radio],[role=menuitem],[role=option],[role=switch],[role=combobox],[role=textbox],[role=searchbox],[role=gridcell],[role=columnheader],[contenteditable=""],[contenteditable=true]';
+  const INTER = 'a[href],button,input:not([type=hidden]),select,textarea,summary,[role=button],[role=link],[role=tab],[role=checkbox],[role=radio],[role=menuitem],[role=option],[role=switch],[role=combobox],[role=textbox],[role=searchbox],[role=gridcell],[role=columnheader],[aria-checked],[contenteditable=""],[contenteditable=true]';
+  const TG = window.__diriTG;
+  if (!TG) return 'no-controls';
   const clean = (s) => (s || '').replace(/\s+/g, ' ').trim();
   const kind = (el) => {
     const r = el.getAttribute && el.getAttribute('role');
@@ -1177,6 +1209,7 @@ function pageStep(step, sel) {
       if (ty === 'search') return 'searchbox';
       return 'textbox';
     }
+    if (el.hasAttribute('aria-checked')) return 'checkbox';
     return el.isContentEditable ? 'textbox' : 'el';
   };
   const elLabel = (el) => {
@@ -1184,6 +1217,7 @@ function pageStep(step, sel) {
     if (!s && el.labels && el.labels.length) s = el.labels[0].innerText;
     if (!s && el.tagName !== 'INPUT' && el.tagName !== 'TEXTAREA' && el.tagName !== 'SELECT') s = el.innerText || el.textContent;
     if (!s && el.getAttribute) s = el.getAttribute('placeholder') || el.getAttribute('title') || el.getAttribute('alt') || '';
+    if (!clean(s) && el.matches && el.matches(TG.ANY)) s = TG.near(el);
     return clean(s);
   };
   const findDeep = (root, s, doc, win) => {
@@ -1237,13 +1271,16 @@ function pageStep(step, sel) {
     const scan = (root, doc, win) => {
       if (!root) return;
       const list = root.querySelectorAll ? root.querySelectorAll(qSel) : [];
-      for (const el of list) {
-        if (!isShown(el)) continue;
-        if (!roleMatch(kind(el))) continue;
-        const lbl = (elLabel(el) || (el.dataset && el.dataset.col) || '').toLowerCase();
+      for (const c of list) {
+        const box = c.matches(TG.BOX);
+        const el = isShown(c) ? c : (box ? TG.stand(c) : null);
+        if (!el) continue;
+        if (!roleMatch(kind(c))) continue;
+        const lbl = (elLabel(c) || (c.dataset && c.dataset.col) || '').toLowerCase();
+        const id = box ? (c.getAttribute('name') || c.id || '').toLowerCase() : '';
         const m = hasModal && inM(el) ? 1 : 0;
-        if (!nl || lbl === nl) exact.push({ el, doc, win, m });
-        else if (lbl.includes(nl)) partial.push({ el, doc, win, m });
+        if (!nl || lbl === nl || id === nl) exact.push({ el, doc, win, m });
+        else if (lbl.includes(nl) || id.includes(nl)) partial.push({ el, doc, win, m });
         else if (nl.length >= 3 && lbl.length >= 2) cands.push({ el, doc, win, l: lbl, m });
       }
       const all = root.querySelectorAll ? root.querySelectorAll('*') : [];
@@ -1263,6 +1300,8 @@ function pageStep(step, sel) {
       const toks = nl.split(/[^a-z0-9]+/).filter((t) => t.length >= 2);
       const nums = nl.match(/\d+/g) || [];
       if (toks.length > 0) {
+        // "Forums Setup" is a heading here, not a loose way to write the "Forums" link.
+        if ([...document.querySelectorAll('h1,h2,h3,h4,h5,h6,p,span,div,td,li,legend,label')].some((x) => x.childElementCount < 3 && isShown(x) && clean(x.textContent).toLowerCase() === nl)) return null;
         let best = null, bestSc = 0;
         for (const c of cands) {
           if (nums.length > 0) {
@@ -1860,6 +1899,140 @@ function pageStep(step, sel) {
     if (!best) scanScroll(doc.body || doc.documentElement, false);
     return best || win;
   };
+  // Watches what the click on `t` does to the page. clickEffect reads the answer:
+  //   changed   something a person could see, or the browser took over (a link, a form)
+  //   pressed   only the look of the button itself changed, as on any press
+  //   none      nothing
+  // Anything it cannot place counts as changed, because "none" may lead to a second click.
+  const watchClick = (t) => {
+    const ctl = (t.tagName === 'LABEL' && t.control) || TG.box(t) || t;
+    const look = (e) => e.closest('a,button,label,summary,[role=button],[role=link],[role=tab],[role=menuitem],[role=option],[role=checkbox],[role=radio],[role=switch]') || e;
+    const button = look(t);
+    const was = document.activeElement;
+    // Not the page's doing: Diri's cursor, and other extensions' frames (pageLiftFrames).
+    const own = (n) => n.nodeType === 1 && (n.id === '__diri_cursor' || n.id === '__diri_som' || (n.tagName === 'IFRAME' && /^[a-z-]+-extension:\/\//.test(n.src)));
+    const docs = [];
+    const collect = (root) => {
+      docs.push(root);
+      for (const el of root.querySelectorAll('*')) {
+        if (el.id === '__diri_cursor') continue;
+        let sh = el.shadowRoot;
+        try { sh = chrome.dom.openOrClosedShadowRoot(el) || sh; } catch {}
+        if (sh) collect(sh);
+        if (el.tagName === 'IFRAME') { try { if (el.contentDocument) collect(el.contentDocument); } catch {} }
+      }
+    };
+    collect(document);
+    const fields = () => {
+      const out = [];
+      for (const d of docs) for (const f of d.querySelectorAll('input,textarea,select,details,dialog')) out.push(f, f.type === 'password' ? f.value.length : f.value, !!f.checked, !!f.open, f.selectedIndex);
+      return out;
+    };
+    const scrolls = () => {
+      const out = [scrollX, scrollY];
+      for (let p = t; p; p = p.parentElement || (p.getRootNode().host || null)) out.push(p.scrollLeft, p.scrollTop);
+      return out;
+    };
+    const same = (a, b) => a.length === b.length && a.every((v, i) => v === b[i]);
+    const before = new Map(), looks = new Map(); // element -> attribute -> first value
+    const moved = (map) => [...map].some(([el, m]) => Object.keys(m).some((k) => el.getAttribute(k) !== m[k]));
+    let changed = false, pressing = true;
+    let f0 = fields(), s0 = scrolls(), href = location.href, event = null;
+    const read = (records) => {
+      for (const r of records) {
+        if (own(r.target)) continue;
+        if (r.type === 'attributes') {
+          if (r.attributeName.startsWith('data-diri')) continue;
+          const onButton = button.contains(r.target) || r.target.contains(button) || r.target === was;
+          const map = pressing && onButton && /^(class|style|data-.*)$/.test(r.attributeName) ? looks : before;
+          if (!map.has(r.target)) map.set(r.target, {});
+          const m = map.get(r.target);
+          if (!(r.attributeName in m)) m[r.attributeName] = r.oldValue;
+        } else if (r.type === 'childList') {
+          if (![...r.addedNodes, ...r.removedNodes].every(own)) changed = true;
+        } else changed = true;
+      }
+    };
+    const mo = new MutationObserver(read);
+    for (const d of docs) mo.observe(d, { subtree: true, childList: true, characterData: true, attributes: true, attributeOldValue: true });
+    const SEEN = ['input', 'change', 'submit', 'invalid', 'toggle', 'beforetoggle', 'play', 'pause', 'copy', 'cut', 'fullscreenchange', 'pagehide', 'beforeunload', 'scroll'];
+    const onSeen = (e) => {
+      if (e.type !== 'scroll' || (e.target.nodeType === 1 && !e.target.contains(t))) changed = true;
+    };
+    const onClick = (e) => { read(mo.takeRecords()); pressing = false; event = e; };
+    for (const n of SEEN) addEventListener(n, onSeen, true);
+    addEventListener('click', onClick, true);
+    const answer = () => {
+      read(mo.takeRecords());
+      if (moved(before) || location.href !== href || !t.isConnected || !same(f0, fields()) || !same(s0, scrolls())) changed = true;
+      // pageStep focuses the target itself; only a move past that, or a field taking the caret, counts.
+      const at = document.activeElement;
+      if (at !== was && at !== document.body && !(button.contains(at) || at.contains(button))) changed = true;
+      if (at !== was && at && at.matches('input:not([type=checkbox]):not([type=radio]):not([type=button]):not([type=submit]),textarea,select,iframe,[contenteditable]')) changed = true;
+      const link = event && !event.defaultPrevented && event.composedPath().find((n) => n.tagName === 'A' && n.href);
+      if (link && !/^javascript:/i.test(link.getAttribute('href')) && link.getAttribute('href') !== '#' && link.href.split('#')[0] !== location.href.split('#')[0]) changed = true;
+      return changed ? 'changed' : (moved(looks) ? 'pressed' : 'none');
+    };
+    if (window.__diriProbe) window.__diriProbe.stop();
+    const probe = (window.__diriProbe = {
+      read: answer,
+      // From here only what the second, real click does counts.
+      again() { answer(); before.clear(); looks.clear(); changed = false; pressing = true; f0 = fields(); s0 = scrolls(); href = location.href; event = null; },
+      stop() {
+        mo.disconnect();
+        for (const n of SEEN) removeEventListener(n, onSeen, true);
+        removeEventListener('click', onClick, true);
+        delete window.__diriProbe;
+      },
+      // Where a real click lands on the target now, or null when something else is there.
+      aim(x, y) {
+        const deep = (px, py) => {
+          let d = document, ox = 0, oy = 0, hit = null;
+          for (let i = 0; i < 12; i++) {
+            const h = d.elementFromPoint(px - ox, py - oy);
+            if (!h || h === hit) break;
+            hit = h;
+            if (h.shadowRoot) { d = h.shadowRoot; continue; }
+            let inner = null;
+            try { inner = h.tagName === 'IFRAME' && h.contentDocument; } catch {}
+            if (!inner) break;
+            const r = h.getBoundingClientRect();
+            ox += r.left + h.clientLeft; oy += r.top + h.clientTop; d = inner;
+          }
+          return hit;
+        };
+        const up = (n) => n.parentElement || (n.getRootNode().host || null) || null;
+        const inside = (n) => { for (let p = n; p; p = up(p)) if (p === t) return true; return false; };
+        const on = (px, py) => {
+          const hit = deep(px, py);
+          if (!hit || !(inside(hit) || look(hit) === button)) return false;
+          const nested = hit.closest('a[href],button,input,select,textarea');
+          return !nested || nested === ctl || nested.contains(t) || !inside(nested);
+        };
+        if (typeof x === 'number') return on(x, y) ? { x, y } : null;
+        const r = t.getBoundingClientRect();
+        let ox = 0, oy = 0;
+        for (let w = t.ownerDocument.defaultView; w && w !== window && w.frameElement; w = w.parent) {
+          const fr = w.frameElement.getBoundingClientRect();
+          ox += fr.left + w.frameElement.clientLeft; oy += fr.top + w.frameElement.clientTop;
+        }
+        const dx = Math.min(10, r.width / 4);
+        for (const [a, b] of [[r.width / 2, r.height / 2], [dx, r.height / 2], [r.width - dx, r.height / 2]]) {
+          const p = { x: ox + r.left + a, y: oy + r.top + b };
+          if (on(p.x, p.y)) return p;
+        }
+        return null;
+      },
+    });
+    const label = elLabel(ctl);
+    probe.about = {
+      name: label ? JSON.stringify(label.length > 40 ? label.slice(0, 39) + '…' : label) : 'that ' + (kind(ctl) === 'el' ? 'spot' : kind(ctl)),
+      disabled: !!ctl.disabled || !!t.closest('[aria-disabled=true],fieldset:disabled'),
+      // Drawn or foreign content changes without the page knowing; a chosen radio has nothing to do.
+      blind: /^(CANVAS|VIDEO|AUDIO|IFRAME|EMBED|OBJECT|HTML|BODY)$/.test(t.tagName) || (ctl.type === 'radio' && ctl.checked),
+    };
+    return probe;
+  };
   const op = String(step.op || step.action || "").toLowerCase();
   switch (op) {
     case 'click': {
@@ -1869,6 +2042,7 @@ function pageStep(step, sel) {
       const cx = (!e && typeof step.x === 'number') ? step.x : (r.left + r.width / 2);
       const cy = (!e && typeof step.y === 'number') ? step.y : (r.top + r.height / 2);
       const pt = { clientX: cx, clientY: cy, button: step.right ? 2 : 0, view: win };
+      const probe = step.probe ? watchClick(t) : null;
       fire(t, 'pointerover', pt, PointerEvent); fire(t, 'mouseover', pt, MouseEvent);
       fire(t, 'pointerdown', pt, PointerEvent); fire(t, 'mousedown', pt, MouseEvent);
       if (t.focus) t.focus({ preventScroll: true });
@@ -1888,7 +2062,7 @@ function pageStep(step, sel) {
         t.click();
         if (step.double) { t.click(); fire(t, 'dblclick', Object.assign({ detail: 2 }, pt), MouseEvent); }
       }
-      return {};
+      return probe ? { probe: probe.about } : {};
     }
     case 'fill':
     case 'type': {
@@ -2150,12 +2324,18 @@ async function timed(tabId, kind, fn) {
 // ── Running page scripts ──
 
 const RUN_TIMEOUT = Symbol("run_timeout");
+// What a page script returns in a document that does not have controls.js yet.
+const NO_CONTROLS = "no-controls";
 
 async function run(tabId, func, args = [], world = "ISOLATED", timeoutMs = 6000, frameId = 0) {
   return await timed(tabId, "script", async () => {
     const target = frameId > 0 ? { tabId, frameIds: [frameId] } : { tabId };
-    const p = chrome.scripting.executeScript({ target, func, args, world })
-      .then(([r]) => (r ? r.result : undefined));
+    const once = () => chrome.scripting.executeScript({ target, func, args, world }).then(([r]) => (r ? r.result : undefined));
+    const p = once().then(async (res) => {
+      if (res !== NO_CONTROLS) return res;
+      await chrome.scripting.executeScript({ target, files: ["controls.js"] });
+      return await once();
+    });
     if (timeoutMs > 0) {
       const res = await withTimeout(p, timeoutMs, RUN_TIMEOUT);
       if (res === RUN_TIMEOUT) throw fail("script_timeout", "page script timed out (a browser alert/confirm/prompt dialog may be open — handle with op:\"dialog\")");
@@ -2262,10 +2442,66 @@ function cancelScheduledDetach(tabId) {
   }
 }
 
-async function attach(tabId) {
+// The browser refuses the debugger on a page that holds a frame of another extension, and drops
+// it when one appears. Password managers put such a frame next to a focused field and often
+// leave it there. Where the debugger is needed, those frames leave the page until the command ends
+// (putFramesBack); the page's own elements are not touched.
+const OTHER_EXT = /extension:\/\/ URL of different extension/;
+const lifted = new Set(); // tabs with frames out of the page
+
+function pageLiftFrames() {
+  const held = (window.__diriFrames = window.__diriFrames || []);
+  const open = (el) => {
+    try { return chrome.dom.openOrClosedShadowRoot(el); } catch { return el.shadowRoot; }
+  };
+  const scan = (root) => {
+    for (const el of root.querySelectorAll("*")) {
+      if (el.tagName === "IFRAME" && /^[a-z-]+-extension:\/\//.test(el.src)) {
+        held.push({ el, parent: el.parentNode, next: el.nextSibling });
+        el.remove();
+        continue;
+      }
+      const sh = open(el);
+      if (sh) scan(sh);
+    }
+  };
+  scan(document);
+  return held.length;
+}
+
+function pagePutFramesBack() {
+  for (const { el, parent, next } of (window.__diriFrames || []).reverse()) {
+    if (!el.isConnected && parent.isConnected) parent.insertBefore(el, next && next.parentNode === parent ? next : null);
+  }
+  window.__diriFrames = [];
+}
+
+async function putFramesBack(tabId) {
+  if (!lifted.delete(tabId)) return;
+  await detach(tabId); // the browser would end the session anyway
+  await run(tabId, pagePutFramesBack).catch(() => {});
+}
+
+async function attach(tabId, mayLift = true) {
   cancelScheduledDetach(tabId);
   if (attached.has(tabId)) return;
-  await chrome.debugger.attach({ tabId }, "1.3");
+  for (let tries = 0; ; tries++) {
+    try {
+      await chrome.debugger.attach({ tabId }, "1.3");
+      break;
+    } catch (e) {
+      const why = String(e && e.message);
+      if (tries > 0 && tries < 5 && /^Another debugger/.test(why)) {
+        // Our own refused session (see cdp); it can be closed now that the frame is gone.
+        await chrome.debugger.detach({ tabId }).catch(() => {});
+        continue;
+      }
+      if (!mayLift || tries >= 5 || !OTHER_EXT.test(why)) throw e;
+      lifted.add(tabId);
+      await run(tabId, pageLiftFrames);
+      if (tries) await sleep(20 * tries); // the frame's process goes a moment after the element
+    }
+  }
   attached.add(tabId);
 }
 
@@ -2331,8 +2567,19 @@ chrome.debugger.onEvent.addListener((src, method, params) => {
   }
 });
 
-function cdp(tabId, method, params = {}) {
-  return chrome.debugger.sendCommand({ tabId }, method, params);
+async function cdp(tabId, method, params = {}, mayLift = true) {
+  try {
+    return await chrome.debugger.sendCommand({ tabId }, method, params);
+  } catch (e) {
+    // Another extension's frame appeared since the last command, and this one never ran. The
+    // session is gone, or still there and refusing everything; either way it starts over.
+    const why = String(e && e.message);
+    if (!/^Debugger is not attached/.test(why) && !OTHER_EXT.test(why)) throw e;
+    await detach(tabId);
+    await attach(tabId, mayLift);
+    if (/^Input\./.test(method)) await chrome.debugger.sendCommand({ tabId }, "Emulation.setFocusEmulationEnabled", { enabled: true });
+    return await chrome.debugger.sendCommand({ tabId }, method, params);
+  }
 }
 
 const CDP_KEYS = { Enter: [13, "\r"], Tab: [9, ""], Escape: [27, ""], Backspace: [8, ""], Delete: [46, ""], ArrowDown: [40, ""], ArrowUp: [38, ""], ArrowLeft: [37, ""], ArrowRight: [39, ""], PageDown: [34, ""], PageUp: [33, ""], Home: [36, ""], End: [35, ""], " ": [32, " "] };
@@ -2415,7 +2662,12 @@ function refSel(ref) {
 async function snapshotOf(tabId) {
   try {
     const results = await timed(tabId, "script", async () => {
-      const p = chrome.scripting.executeScript({ target: { tabId, allFrames: true }, func: pageSnapshot });
+      const target = { tabId, allFrames: true };
+      const p = chrome.scripting.executeScript({ target, func: pageSnapshot }).then(async (res) => {
+        if (!(res || []).some((r) => r && r.result === NO_CONTROLS)) return res;
+        await chrome.scripting.executeScript({ target, files: ["controls.js"] });
+        return await chrome.scripting.executeScript({ target, func: pageSnapshot });
+      });
       const res = await withTimeout(p, 6000, RUN_TIMEOUT);
       if (res === RUN_TIMEOUT) throw fail("script_timeout", "page script timed out");
       return res || [];
@@ -2448,6 +2700,97 @@ async function snapshotOf(tabId) {
       return `${tab.title || "PDF"}\n${tab.url}\n__DIRI_PDF__`;
     }
     return await runSafe(tabId, pageSnapshot);
+  }
+}
+
+// What the page started that a DOM change would not show: requests, socket messages, late timers.
+// Same-origin frames count too: the click may have been in one.
+function pageStarted() {
+  if (!window.__diriT) return null;
+  const out = { sent: 0, later: 0, open: 0, soon: [] };
+  const add = (w, at) => {
+    let T = null;
+    try { T = w.__diriT; } catch { return; }
+    if (T) {
+      out.sent += T.rid + (T.ws || 0);
+      out.later += T.long || 0;
+      out.open += T.reqs.size;
+      for (const id of T.q.keys()) out.soon.push(at + id);
+    }
+    for (let i = 0; i < w.length && i < 20; i++) add(w[i], at + i + ".");
+  };
+  add(window, "");
+  return out;
+}
+
+const CLICK_WATCH_MS = 350; // how long a click has to show an effect
+const CLICK_WAIT_MS = 2000; // and when it left a request or a short timer running
+
+// Waits for the watched click to show an effect. Returns "changed", "pressed", "none", or "busy"
+// when nothing shows but the click may have started something.
+async function clickEffect(tabId, before, watchMs = CLICK_WATCH_MS) {
+  const t0 = performance.now();
+  let own = null; // timers this click left behind
+  for (;;) {
+    let seen, now;
+    try {
+      const tab = await chrome.tabs.get(tabId);
+      if (tab.status !== "complete" || (spawnedBy.get(tabId) || []).length > before.spawned) return "changed";
+      now = await run(tabId, pageStarted, [], "MAIN", 1000);
+      if (own === null && before.page && now) own = now.soon.filter((id) => !before.page.soon.includes(id));
+      await run(tabId, pagePump, [], "MAIN", 1000);
+      seen = await run(tabId, () => (window.__diriProbe ? window.__diriProbe.read() : "changed"), [], "ISOLATED", 1000);
+    } catch {
+      return "changed"; // the document went away, or a dialog holds it
+    }
+    if (!seen || seen === "changed") return "changed";
+    const ms = performance.now() - t0;
+    const sent = !!(before.page && now && now.sent > before.page.sent);
+    const waiting = (sent && now.open > 0) || (own || []).some((id) => now && now.soon.includes(id));
+    if (ms >= CLICK_WAIT_MS || (ms >= watchMs && !waiting)) {
+      return sent || waiting || (before.page && now && now.later > before.page.later) ? "busy" : seen;
+    }
+    await sleep(ms < 60 ? 10 : 30);
+  }
+}
+
+// A page can ignore clicks that did not come from a real mouse, and nothing says so. When a click
+// shows no effect at all, it is sent once more as real input; whenever it might have done
+// something, it is not. Either way the agent gets a note.
+async function followClick(tabId, about, before, step) {
+  const stop = () => run(tabId, () => { if (window.__diriProbe) window.__diriProbe.stop(); }, [], "ISOLATED", 1000).catch(() => {});
+  try {
+    if (about.blind) return "";
+    let seen = await clickEffect(tabId, before);
+    if (seen === "changed") return "";
+    const what = `the click on ${about.name}`;
+    if (about.disabled) return `${what} did nothing: it is disabled`;
+    const unsure = "It was not repeated in case it worked; if it did not, click again with trusted:true";
+    if (seen === "busy") return `${what} showed no change, but the page started a request or a timer. ${unsure}`;
+    if (seen === "pressed") return `${what} only changed how it looks itself. ${unsure}`;
+    try {
+      await attach(tabId);
+      // A background tab draws nothing until now, so an effect may have been waiting for a frame.
+      await cdp(tabId, "Emulation.setFocusEmulationEnabled", { enabled: true });
+      await sleep(120);
+      seen = await clickEffect(tabId, before, 0);
+      if (seen !== "none") return `${what} showed no change at first, then the page updated. It was not repeated`;
+      const given = !step.ref && !step.role && !step.name;
+      const p = await run(tabId, (x, y) => {
+        const at = window.__diriProbe.aim(x, y);
+        if (at) window.__diriProbe.again();
+        return at;
+      }, given ? [before.x, before.y] : [null, null]);
+      if (!p) return `${what} changed nothing, and something covers it, so it was not repeated`;
+      await cdpClick(tabId, p.x, p.y, {});
+    } catch (e) {
+      return `${what} changed nothing, and it could not be repeated as real input (${(e && e.message) || e})`;
+    }
+    seen = await clickEffect(tabId, Object.assign({}, before, { page: await run(tabId, pageStarted, [], "MAIN", 1000).catch(() => null) }));
+    if (seen === "none") return `${what} changed nothing, also when repeated as real input`;
+    return `${what} changed nothing, so it was repeated once as real input${seen === "changed" ? ", and the page changed" : ""}`;
+  } finally {
+    await stop();
   }
 }
 
@@ -2656,11 +2999,13 @@ async function doStep(tab, msg, step, trusted, batchState) {
       return "no <input type=\"file\"> found on the page";
     }
     case "wait": {
+      // The same names, in the same order, as step_wait_ms in src/mcp.odin.
+      const ms = [step.duration_ms, step.ms, step.timeout_ms].find((v) => typeof v === "number") || 0;
       if (!step.text) {
-        await sleep(Math.min(step.duration_ms || 80, 10000));
+        await sleep(Math.min(ms || 80, 10000));
         return "";
       }
-      const limit = step.duration_ms > 80 ? step.duration_ms : 5000;
+      const limit = ms > 80 ? ms : 5000;
       const t0 = performance.now();
       while (performance.now() - t0 < limit) {
         try {
@@ -3229,7 +3574,24 @@ async function doStep(tab, msg, step, trusted, batchState) {
       s.x = at.x;
       s.y = at.y;
     }
+    // trusted:false is the agent saying it wants the plain click and nothing after it.
+    const follow = step.op === "click" && frameId === 0 && !step.right && !step.double && step.trusted !== false;
+    let before = null;
+    if (follow) {
+      s.probe = true;
+      let page = await run(tabId, pageStarted, [], "MAIN", 1000).catch(() => null);
+      if (!page) { // the person's tab, opened before the agent could watch it
+        await chrome.scripting.executeScript({ target: { tabId }, files: ["timers.js"], world: "MAIN" }).catch(() => {});
+        page = await run(tabId, pageStarted, [], "MAIN", 1000).catch(() => null);
+      }
+      before = { x: s.x, y: s.y, spawned: (spawnedBy.get(tabId) || []).length, page };
+    }
     r = await run(tabId, pageStep, [s, sel], "ISOLATED", 6000, frameId);
+    if (r && r.probe) {
+      const note = await followClick(tabId, r.probe, before, step);
+      if (note && batchState) batchState.notes.push(note);
+      return "";
+    }
     if (isFill && step.submit && ((tab.url || "").includes("docs.google.com/spreadsheets") || /name box/i.test(step.name || ""))) {
       await sleep(65);
     }
@@ -3283,6 +3645,44 @@ async function doStep(tab, msg, step, trusted, batchState) {
   if (r && r.err === "no-option") return `no option "${step.text}"`;
   if (r && r.err) return r.err;
   return "";
+}
+
+// The page's pixels through the debugger, or null when another extension's frame is in the way
+// and may not be moved.
+async function debuggerShot(tabId, mayLift) {
+  try {
+    await attach(tabId, mayLift);
+    const m = await cdp(tabId, "Page.getLayoutMetrics", {}, mayLift);
+    // Capture at the page's own size: a clip with scale < 1 makes Chromium redraw the visible
+    // page at that scale, so a tab the person is looking at shrinks into its top-left corner.
+    const shot = await timed(tabId, "shot", () => withTimeout(cdp(tabId, "Page.captureScreenshot", { format: "jpeg", quality: 90 }, mayLift), 3000, null));
+    if (!shot) throw fail("no_screenshot", "the browser did not draw this background tab; read its text instead");
+    return { data: shot.data, vw: m.cssVisualViewport.clientWidth };
+  } catch (e) {
+    if (mayLift || !OTHER_EXT.test(String(e && e.message))) throw e;
+    return null;
+  }
+}
+
+// What the window shows, when this tab is the one in front. Null if it is not, or if the person
+// switched tabs meanwhile: the picture would then be of a tab the agent may not see.
+async function visibleShot(tab) {
+  let switched = false;
+  const onSwitch = (info) => { if (info.windowId === tab.windowId) switched = true; };
+  chrome.tabs.onActivated.addListener(onSwitch);
+  try {
+    if (!(await chrome.tabs.get(tab.id)).active) return null;
+    const vw = await run(tab.id, () => innerWidth);
+    const take = () => chrome.tabs.captureVisibleTab(tab.windowId, { format: "jpeg", quality: 90 });
+    // The browser allows two of these a second.
+    const url = await timed(tab.id, "shot", () => take().catch(() => sleep(600).then(take)));
+    if (switched || !(await chrome.tabs.get(tab.id)).active) return null;
+    return { data: url.slice(url.indexOf(",") + 1), vw };
+  } catch {
+    return null;
+  } finally {
+    chrome.tabs.onActivated.removeListener(onSwitch);
+  }
 }
 
 const OPS = {
@@ -3353,7 +3753,7 @@ const OPS = {
     const t0 = performance.now();
     let executed = 0;
     let error = "";
-    const batchState = { copied: "", dialog: null };
+    const batchState = { copied: "", dialog: null, notes: [] };
     spawnedBy.set(tab.id, []);
     let guardedWin = null;
     try {
@@ -3389,6 +3789,7 @@ const OPS = {
       }
     } finally {
       await unwatch();
+      await putFramesBack(tab.id);
       if (!batchState.dialog) scheduleDetach(tab.id);
       if (guardedWin !== null) activeGuard.delete(guardedWin);
     }
@@ -3404,6 +3805,7 @@ const OPS = {
     const out = { tab: tab.id, executed, error, ms: Math.round(performance.now() - t0), text: snapText };
     if (batchState.copied) out.copied = batchState.copied;
     if (batchState.dialog) out.dialog = batchState.dialog;
+    if (batchState.notes.length) out.notes = batchState.notes;
     if (opened_tabs.length) out.opened_tabs = opened_tabs;
     return out;
   },
@@ -3413,24 +3815,19 @@ const OPS = {
     const annotate = !!msg.annotate;
     try {
       const marks = annotate ? ((await run(tab.id, pageMarks).catch(() => null)) || {}).marks || [] : null;
-      await attach(tab.id);
-      const m = await cdp(tab.id, "Page.getLayoutMetrics");
-      const vw = m.cssVisualViewport.clientWidth;
-      const scale = Math.min(1, 800 / Math.max(vw, 1));
-      // Capture at the page's own size: a clip with scale < 1 makes Chromium redraw the visible
-      // page at that scale, so a tab the person is looking at shrinks into its top-left corner.
-      const shot = await timed(tab.id, "shot", () => withTimeout(
-        cdp(tab.id, "Page.captureScreenshot", { format: "jpeg", quality: 90 }),
-        3000,
-        null,
-      ));
-      if (!shot) throw fail("no_screenshot", "the browser did not draw this background tab; read its text instead");
-      const img = await shrinkShot(shot.data, scale, vw, marks);
-      // The capture is the viewport as drawn, which can be shorter than the layout metrics
-      // said (the debugger bar takes space as it attaches); report the size of the image.
-      const w = Math.round(vw * scale);
-      return { tab: tab.id, data: img.data, w, h: Math.round(w * img.h / img.w), annotated: annotate };
+      // Next to another extension's frame (a password manager's menu) the debugger is refused.
+      // The browser's own capture does not mind, but only sees the tab in front; for any other
+      // tab that frame leaves the page while the picture is taken. The live view (passive) runs
+      // after every step and skips that.
+      let shot = await debuggerShot(tab.id, false) || await visibleShot(tab);
+      if (!shot && !msg.passive) shot = await debuggerShot(tab.id, true);
+      if (!shot) throw fail("no_screenshot", "another extension has a menu open in this tab, so it cannot be captured; read its text instead");
+      const img = await shrinkShot(shot.data, Math.min(1, 800 / Math.max(shot.vw, 1)), shot.vw, marks);
+      // w and h are the image's own pixels (twice the page's on a retina screen); css_w and css_h
+      // are the part of the page it shows, so a point in one can be found in the other.
+      return { tab: tab.id, data: img.data, w: img.w, h: img.h, css_w: shot.vw, css_h: Math.round(shot.vw * img.h / img.w), annotated: annotate };
     } finally {
+      await putFramesBack(tab.id);
       scheduleDetach(tab.id);
     }
   },
@@ -3604,6 +4001,7 @@ chrome.tabs.onRemoved.addListener(async (tabId) => {
   attached.delete(tabId);
   pendingDialogs.delete(tabId);
   armedDialogs.delete(tabId);
+  lifted.delete(tabId);
   tabCursors.delete(tabId);
   tabHover.delete(tabId);
   spawnedBy.delete(tabId);
