@@ -171,7 +171,7 @@ search_frame_tick :: proc(app: ^App_State) {
 
 	// Brought-back session: select it as soon as the daemon's state carries it.
 	if g_search.pending_open_len > 0 {
-		if app.elapsed_sec > g_search.pending_open_until {
+		if app.elapsed_sec > g_search.pending_open_until && !g_search.resume_in_flight { // a long one takes a while to read
 			g_search.pending_open_len = 0
 		} else if idx := search_find_pending_agent(app); idx >= 0 {
 			g_search.pending_open_len = 0
@@ -714,12 +714,16 @@ search_resume_session :: proc(app: ^App_State, i: int) {
 	search_resume_hit(app, &g_search.results.older[i])
 }
 
+search_resume_tid :: proc(h: ^Search_Hit) -> string {
+	return fmt.tprintf("rs-%s", search_safe_id(hit_key(h)))
+}
+
 // Brings a Claude Code / Codex session back as a Diri chat thread (also used by ⌘Y history).
 search_resume_hit :: proc(app: ^App_State, h: ^Search_Hit) {
 	if g_search.resume_in_flight do return
 	sid := hit_key(h)
 	if d1_open_conversation(app, sid) do return // diri1_rows.odin: Diri 1.0's sessions are terminals
-	g_search.pending_open_len = set_buf(g_search.pending_open_tid[:], fmt.tprintf("rs-%s", search_safe_id(sid)))
+	g_search.pending_open_len = set_buf(g_search.pending_open_tid[:], search_resume_tid(h))
 	g_search.pending_open_slen = set_buf(g_search.pending_open_sid[:], sid)
 	g_search.pending_open_until = app.elapsed_sec + 10.0
 	if ai := search_find_pending_agent(app); ai >= 0 {
@@ -777,11 +781,10 @@ search_bg_resume_done :: proc "c" (_: rawptr) {
 		if h.path_len > 0 do sid = hit_key(h)
 	}
 	title := hit_title(h)
-	tid := string(g_search.pending_open_tid[:g_search.pending_open_len])
-	if len(tid) > 0 {
-		_ = daemon_client_resume_session(&g_app.client, tid, provider, sid, title, g_search.resume_cwd, g_search.resume_gname, g_search.resume_gpath, g_search.resume_msgs[:], g_search.resume_model)
-		g_search.pending_open_until = g_app.elapsed_sec + 10.0
-	}
+	// Its own id, not the one waiting to be shown: another session may have been opened while this one was read.
+	tid := search_resume_tid(h)
+	_ = daemon_client_resume_session(&g_app.client, tid, provider, sid, title, g_search.resume_cwd, g_search.resume_gname, g_search.resume_gpath, g_search.resume_msgs[:], g_search.resume_model)
+	if string(g_search.pending_open_tid[:g_search.pending_open_len]) == tid do g_search.pending_open_until = g_app.elapsed_sec + 10.0
 	for m in g_search.resume_msgs do delete(m.text)
 	delete(g_search.resume_msgs)
 	g_search.resume_msgs = nil

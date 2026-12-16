@@ -378,3 +378,30 @@ test_search_resume_session_creates_resumable_thread :: proc(t: ^testing.T) {
 	testing.expect_value(t, len(d.state.threads), 1)
 	free_all(context.temp_allocator)
 }
+
+// A long session is read in the background. Opening another one meanwhile must not give it the
+// first one's conversation.
+@(test)
+test_search_resume_keeps_its_own_thread :: proc(t: ^testing.T) {
+	sync.mutex_lock(&g_dterm_test_mu)
+	defer sync.mutex_unlock(&g_dterm_test_mu)
+	defer free_all(context.temp_allocator)
+	peer := ac_connect(&g_app.client)
+	defer ac_disconnect(&g_app.client, peer)
+	defer g_search.pending_open_len, g_search.resume_in_flight = 0, false
+
+	h := &g_search.resume_hit // what Enter on an older session starts
+	h^ = {source = SRC_CLAUDE, resumable = true}
+	h.key_len = copy(h.key_buf[:], "9f31-cart")
+	h.title_len = copy(h.title_buf[:], "Fix the cart total")
+	g_search.pending_open_len = copy(g_search.pending_open_tid[:], "rs-9f31-cart")
+	g_search.resume_in_flight = true
+	journal_gui_reopen(&g_app, "t-release-notes")
+	_ = ac_drain(peer)
+
+	search_bg_resume_done(nil)
+	sent := ac_drain(peer)
+	testing.expectf(t, strings.contains(sent, `"thread_id":"rs-9f31-cart"`), "sent: %s", sent)
+	testing.expect(t, !strings.contains(sent, "t-release-notes"), "not into the one opened since")
+	testing.expect_value(t, string(g_search.pending_open_tid[:g_search.pending_open_len]), "t-release-notes")
+}
