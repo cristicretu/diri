@@ -693,14 +693,16 @@ sbg_rebuild :: proc(app: ^App_State, now: i64) {
 // Whether thread `i` is listed under `p`. A settled or snoozed parent keeps a child that has been
 // quiet since: putting a finished job away puts its helpers away too. A child that works, asks
 // something or finished something later, and one brought back by hand, stands in its own section,
-// and so does one whose own child does.
+// and so does one whose own child does. A child put away on its own leaves a parent that was not.
 @(private = "file")
 sbg_rides :: proc(app: ^App_State, i, p: int) -> bool {
 	c := &app.sbg
 	if app.agents[i].dup_hidden do return false
 	ps := c.section[p]
 	if ps == .Hidden do return false
-	if (ps != .Settled && ps != .Snoozed) || c.section[i] == ps do return true
+	if c.section[i] == ps do return true
+	if c.section[i] == .Settled do return false
+	if ps != .Settled && ps != .Snoozed do return c.section[i] != .Snoozed
 	v, _ := ui_view_get(&app.ui_view, agent_id(&app.agents[p]))
 	return sbg_quiet_since(app, i, ps == .Settled ? v.settled_at : v.snoozed_at, 0)
 }
