@@ -362,4 +362,123 @@ final class LiveStreamTests: XCTestCase {
         let overLAN = try XCTUnwrap(stream.preferredEndpoint(gatewayHost: "192.168.1.20"))
         XCTAssertEqual(overLAN.wsURL.host, "192.168.1.20")
     }
+
+    func testCandidateEndpointsOrderingTokensAndDeduplication() throws {
+        let json = """
+        {
+          "stream_id": "rx-1",
+          "wid": 42,
+          "title": "Docs",
+          "app": "Safari",
+          "port": 64003,
+          "url": "http://127.0.0.1:64003/?token=stream-tok",
+          "lan_url": "http://192.168.1.101:64003/?token=stream-tok",
+          "tailscale_url": "http://100.92.35.35:64003/?token=stream-tok",
+          "proxy_ws_path": "/api/cua/stream/rx-1/ws",
+          "width": 1280,
+          "height": 800,
+          "interactive": true
+        }
+        """
+        let stream = try JSONDecoder().decode(DiscoveredLiveStream.self, from: Data(json.utf8))
+        XCTAssertEqual(stream.proxyWSPath, "/api/cua/stream/rx-1/ws")
+
+        let gatewayURL = try XCTUnwrap(URL(string: "http://100.92.35.35:7380"))
+        let candidates = stream.candidateEndpoints(gatewayBaseURL: gatewayURL, gatewayToken: "phone-gw-tok")
+        XCTAssertEqual(candidates.count, 3)
+
+        // 1. Signed Gateway WS proxy first, using gatewayToken
+        XCTAssertEqual(candidates[0].wsURL.absoluteString, "ws://100.92.35.35:7380/api/cua/stream/rx-1/ws?token=phone-gw-tok")
+        XCTAssertEqual(candidates[0].token, "phone-gw-tok")
+        XCTAssertEqual(candidates[0].makeWebSocketRequest().value(forHTTPHeaderField: "Authorization"), "Bearer phone-gw-tok")
+
+        // 2. Direct Tailscale stream URL second, using stream token
+        XCTAssertEqual(candidates[1].wsURL.absoluteString, "ws://100.92.35.35:64003/ws?token=stream-tok")
+        XCTAssertEqual(candidates[1].token, "stream-tok")
+
+        // 3. Direct LAN stream URL third, using stream token
+        XCTAssertEqual(candidates[2].wsURL.absoluteString, "ws://192.168.1.101:64003/ws?token=stream-tok")
+        XCTAssertEqual(candidates[2].token, "stream-tok")
+
+        // HTTPS gateway upgrades proxy scheme to wss://
+        let tlsGateway = try XCTUnwrap(URL(string: "https://mac.tail.ts.net:7380"))
+        let tlsCandidates = stream.candidateEndpoints(gatewayBaseURL: tlsGateway, gatewayToken: "phone-gw-tok")
+        XCTAssertEqual(tlsCandidates.first?.wsURL.absoluteString, "wss://mac.tail.ts.net:7380/api/cua/stream/rx-1/ws?token=phone-gw-tok")
+
+        // Deduplication & direct fallback `url`
+        var dupStream = stream
+        dupStream.proxyWSPath = nil
+        dupStream.lanURL = dupStream.tailscaleURL
+        dupStream.url = "http://10.0.0.55:64003/?token=direct-tok"
+        let deduped = dupStream.candidateEndpoints(gatewayBaseURL: gatewayURL, gatewayToken: "phone-gw-tok")
+        XCTAssertEqual(deduped.count, 2)
+        XCTAssertEqual(deduped[0].wsURL.absoluteString, "ws://100.92.35.35:64003/ws?token=stream-tok")
+        XCTAssertEqual(deduped[1].wsURL.absoluteString, "ws://10.0.0.55:64003/ws?token=direct-tok")
+    }
+
+    @MainActor
+    func testFailoverProgressionAndErrorSurfacing() throws {
+        let proxy = try XCTUnwrap(LiveStreamEndpoint.parse("ws://100.92.35.35:7380/api/cua/stream/s1/ws?token=gw", title: "Safari"))
+        let tailscale = try XCTUnwrap(LiveStreamEndpoint.parse("ws://100.92.35.35:64003/ws?token=st", title: "Safari"))
+        let lan = try XCTUnwrap(LiveStreamEndpoint.parse("ws://192.168.1.101:64003/ws?token=st", title: "Safari"))
+
+        let client = LiveStreamClient(
+            endpoints: [proxy, tailscale, lan],
+            connectTimeout: .seconds(30)
+        )
+        defer { client.disconnect() }
+
+        client.connect()
+        XCTAssertEqual(client.state, .connecting)
+        XCTAssertEqual(client.activeEndpointIndex, 0)
+        XCTAssertEqual(client.activeHostLabel, "100.92.35.35:7380")
+        XCTAssertEqual(client.triedHosts, ["100.92.35.35:7380"])
+        XCTAssertNil(client.lastErrorMessage)
+
+        // Proxy fails before first stats -> immediately fails over to Tailscale direct
+        client.handleAttemptFailure(conciseError: "Stream server unavailable (HTTP 502)", httpStatus: 502)
+        XCTAssertEqual(client.state, .connecting)
+        XCTAssertEqual(client.activeEndpointIndex, 1)
+        XCTAssertEqual(client.activeHostLabel, "100.92.35.35:64003")
+        XCTAssertEqual(client.lastErrorMessage, "Stream server unavailable (HTTP 502)")
+        XCTAssertEqual(client.triedHosts, ["100.92.35.35:7380", "100.92.35.35:64003"])
+
+        // Tailscale fails -> immediately fails over to LAN direct
+        client.handleAttemptFailure(conciseError: "Connection timed out", httpStatus: nil)
+        XCTAssertEqual(client.state, .connecting)
+        XCTAssertEqual(client.activeEndpointIndex, 2)
+        XCTAssertEqual(client.activeHostLabel, "192.168.1.101:64003")
+        XCTAssertEqual(client.lastErrorMessage, "Connection timed out")
+        XCTAssertEqual(client.triedHosts, ["100.92.35.35:7380", "100.92.35.35:64003", "192.168.1.101:64003"])
+
+        // Final candidate fails -> transitions to .failed with real error & all tried hosts
+        client.handleAttemptFailure(conciseError: "Connection refused", httpStatus: nil)
+        XCTAssertEqual(client.state, .failed("Connection refused"))
+        XCTAssertEqual(client.lastErrorMessage, "Connection refused")
+        XCTAssertEqual(client.triedHosts, ["100.92.35.35:7380", "100.92.35.35:64003", "192.168.1.101:64003"])
+
+        // 1-tap Retry resets cleanly back to candidate 0
+        client.connect()
+        XCTAssertEqual(client.state, .connecting)
+        XCTAssertEqual(client.activeEndpointIndex, 0)
+        XCTAssertEqual(client.activeHostLabel, "100.92.35.35:7380")
+        XCTAssertNil(client.lastErrorMessage)
+        XCTAssertEqual(client.triedHosts, ["100.92.35.35:7380"])
+    }
+
+    @MainActor
+    func testConciseErrorDescriptionAndTokenRedaction() {
+        let timeoutErr = NSError(domain: NSURLErrorDomain, code: NSURLErrorTimedOut)
+        XCTAssertEqual(LiveStreamClient.conciseErrorDescription(for: timeoutErr, httpStatus: nil), "Connection timed out")
+        XCTAssertEqual(LiveStreamClient.conciseErrorDescription(for: timeoutErr, httpStatus: 404), "Stream not found (HTTP 404)")
+        XCTAssertEqual(LiveStreamClient.conciseErrorDescription(for: timeoutErr, httpStatus: 401), "Unauthorized (HTTP 401)")
+
+        let leakyErr = NSError(
+            domain: "TestDomain",
+            code: 1,
+            userInfo: [NSLocalizedDescriptionKey: "Failed ws://100.92.35.35:7380/ws?token=secret123"]
+        )
+        let cleaned = LiveStreamClient.conciseErrorDescription(for: leakyErr, httpStatus: nil)
+        XCTAssertFalse(cleaned.contains("secret123"))
+    }
 }
