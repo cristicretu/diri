@@ -179,6 +179,12 @@ Observe_Mode :: enum u8 {
 
 // ── Atomic Action Batch Types ────────────────────────────────────────────────
 
+Action_Verify :: struct {
+	verify_state: string, // optional expected visual state name checked after the step
+	auto_rewind:  bool,   // if OOD detected, automatically rewind to pre-step checkpoint
+	state_name:   string, // optional state label to auto-learn on verified runs
+}
+
 Act_Click :: struct {
 	ref:          u16, // >0 resolves via snapshot node; 0 uses semantic or raw (x, y)
 	x, y:         f32,
@@ -196,6 +202,9 @@ Act_Click :: struct {
 	target_kind:   string, // optional spatial target kind (any, text, control, icon, input, button, row)
 	nth:           int,    // 0-based match index for semantic fallback
 	expect_change: bool,   // on mirror: if frame_hash doesn't change within 180ms, retry tap once automatically
+	verify_state:  string,
+	auto_rewind:   bool,
+	state_name:    string,
 }
 
 Fill_Mode :: enum u8 {
@@ -216,27 +225,36 @@ parse_fill_mode :: proc(s: string, default_insert := false) -> Fill_Mode {
 }
 
 Act_Fill :: struct {
-	ref:         u16,
-	text:        string,
-	submit:      bool,
-	paste:       bool, // opt-in clipboard paste fast-path (~20ms) with clipboard restore & HID fallback
-	mode:        Fill_Mode,
-	sref:        string,
-	role:        string,
-	name:        string,
-	nth:         int,
-	select_text: string, // optional exact substring inside field/editor to select (and replace if text != "")
+	ref:          u16,
+	text:         string,
+	submit:       bool,
+	paste:        bool, // opt-in clipboard paste fast-path (~20ms) with clipboard restore & HID fallback
+	mode:         Fill_Mode,
+	sref:         string,
+	role:         string,
+	name:         string,
+	nth:          int,
+	select_text:  string, // optional exact substring inside field/editor to select (and replace if text != "")
+	verify_state: string,
+	auto_rewind:  bool,
+	state_name:   string,
 }
 
 Act_Key :: struct {
-	key:  string, // "Enter", "Escape", "Tab", "Backspace", "a", "f5", etc.
-	mods: u8,     // 1=shift, 2=ctrl, 4=alt, 8=cmd
+	key:          string, // "Enter", "Escape", "Tab", "Backspace", "a", "f5", etc.
+	mods:         u8,     // 1=shift, 2=ctrl, 4=alt, 8=cmd
+	verify_state: string,
+	auto_rewind:  bool,
+	state_name:   string,
 }
 
 Act_Scroll :: struct {
-	ref:    u16,
-	dx, dy: f32,
-	sref:   string,
+	ref:          u16,
+	dx, dy:       f32,
+	sref:         string,
+	verify_state: string,
+	auto_rewind:  bool,
+	state_name:   string,
 }
 
 Act_Swipe :: struct {
@@ -245,76 +263,104 @@ Act_Swipe :: struct {
 	phone_coords: bool,
 	no_inertia:   bool, // true => ease-out + pre-up dwell so scrollable lists stop dead still
 	duration_ms:  u16,
+	verify_state: string,
+	auto_rewind:  bool,
+	state_name:   string,
 }
 
 Act_Drag :: struct {
-	x0, y0:      f32,
-	x1, y1:      f32,
-	from_x:      f32,
-	from_y:      f32,
-	has_from_xy: bool,
-	to_x:        f32,
-	to_y:        f32,
-	has_to_xy:   bool,
-	dx, dy:      f32,
-	has_delta:   bool,
-	duration_ms: u16,
-	mods:        u8,
-	from_ref:    u16,
-	from_sref:   string,
-	from_role:   string,
-	from_name:   string,
-	from_prompt: string, // optional visual source prompt for Apple Silicon Reflex sidecar
-	from_edge:   string,
-	to_ref:      u16,
-	to_sref:     string,
-	to_role:     string,
-	to_name:     string,
-	to_prompt:   string, // optional visual destination prompt for Apple Silicon Reflex sidecar
+	x0, y0:       f32,
+	x1, y1:       f32,
+	from_x:       f32,
+	from_y:       f32,
+	has_from_xy:  bool,
+	to_x:         f32,
+	to_y:         f32,
+	has_to_xy:    bool,
+	dx, dy:       f32,
+	has_delta:    bool,
+	duration_ms:  u16,
+	mods:         u8,
+	from_ref:     u16,
+	from_sref:    string,
+	from_role:    string,
+	from_name:    string,
+	from_prompt:  string, // optional visual source prompt for Apple Silicon Reflex sidecar
+	from_edge:    string,
+	to_ref:       u16,
+	to_sref:      string,
+	to_role:      string,
+	to_name:      string,
+	to_prompt:    string, // optional visual destination prompt for Apple Silicon Reflex sidecar
+	verify_state: string,
+	auto_rewind:  bool,
+	state_name:   string,
 }
 
 Act_Hover :: struct {
-	ref:  u16,
-	x, y: f32,
-	sref: string,
-	role: string,
-	name: string,
+	ref:          u16,
+	x, y:         f32,
+	sref:         string,
+	role:         string,
+	name:         string,
+	verify_state: string,
+	auto_rewind:  bool,
+	state_name:   string,
 }
 
 Act_Clear :: struct {
-	ref:  u16,
-	sref: string,
-	role: string,
-	name: string,
+	ref:          u16,
+	sref:         string,
+	role:         string,
+	name:         string,
+	verify_state: string,
+	auto_rewind:  bool,
+	state_name:   string,
 }
 
 Act_Select :: struct {
-	ref:  u16,
-	text: string,
-	sref: string,
-	role: string,
-	name: string,
-	nth:  int,
+	ref:          u16,
+	text:         string,
+	sref:         string,
+	role:         string,
+	name:         string,
+	nth:          int,
+	verify_state: string,
+	auto_rewind:  bool,
+	state_name:   string,
 }
 
 Act_Scroll_To :: struct {
-	ref:         u16,
-	sref:        string,
-	name:        string, // on mirror: auto-scroll list until this label (or | alternatives) appears
-	direction:   string, // "down" (default) or "up"
-	max_scrolls: int,
+	ref:          u16,
+	sref:         string,
+	name:         string, // on mirror: auto-scroll list until this label (or | alternatives) appears
+	direction:    string, // "down" (default) or "up"
+	max_scrolls:  int,
+	verify_state: string,
+	auto_rewind:  bool,
+	state_name:   string,
 }
 
-Act_Scroll_To_Top :: struct {}
+Act_Scroll_To_Top :: struct {
+	verify_state: string,
+	auto_rewind:  bool,
+	state_name:   string,
+}
 
 Act_Harvest_List :: struct {
-	max_pages: int,    // default 5, clamped 1..15
-	direction: string, // "down" (default) or "up"
-	stop_text: string, // optional | OR-separated stop condition
+	max_pages:    int,    // default 5, clamped 1..15
+	direction:    string, // "down" (default) or "up"
+	stop_text:    string, // optional | OR-separated stop condition
+	verify_state: string,
+	auto_rewind:  bool,
+	state_name:   string,
 }
 
 Act_Menu :: struct {
-	path: string, // "File > Export > PDF..."
+	path:         string, // "File > Export > PDF..."
+	verify_state: string,
+	auto_rewind:  bool,
+	state_name:   string,
 }
 
 Act_Wait_Idle :: struct {
@@ -327,23 +373,35 @@ Act_Wait_Idle :: struct {
 	stable:            bool,   // wait for exact visual settle via Metal tile-diff when Reflex is installed
 	quiet_ms:          u16,    // quiet duration in ms for stable detection (default 70)
 	wait_motion_first: bool,   // wait for animation to start before settling
+	verify_state:      string,
+	auto_rewind:       bool,
+	state_name:        string,
 }
 
 Act_Goto :: struct {
-	url: string,
+	url:          string,
+	verify_state: string,
+	auto_rewind:  bool,
+	state_name:   string,
 }
 
 Act_Upload :: struct {
-	ref:   u16,
-	sref:  string,
-	role:  string,
-	name:  string,
-	paths: []string,
+	ref:          u16,
+	sref:         string,
+	role:         string,
+	name:         string,
+	paths:        []string,
+	verify_state: string,
+	auto_rewind:  bool,
+	state_name:   string,
 }
 
 Act_Dialog :: struct {
-	accept: bool,
-	text:   string, // optional prompt text
+	accept:       bool,
+	text:         string, // optional prompt text
+	verify_state: string,
+	auto_rewind:  bool,
+	state_name:   string,
 }
 
 Act_Rewind :: struct {
@@ -372,6 +430,54 @@ Action :: union {
 	Act_Upload,
 	Act_Dialog,
 	Act_Rewind,
+}
+
+action_verify_opts :: proc(act: Action) -> Action_Verify {
+	switch a in act {
+	case Act_Click:         return {a.verify_state, a.auto_rewind, a.state_name}
+	case Act_Fill:          return {a.verify_state, a.auto_rewind, a.state_name}
+	case Act_Key:           return {a.verify_state, a.auto_rewind, a.state_name}
+	case Act_Scroll:        return {a.verify_state, a.auto_rewind, a.state_name}
+	case Act_Swipe:         return {a.verify_state, a.auto_rewind, a.state_name}
+	case Act_Drag:          return {a.verify_state, a.auto_rewind, a.state_name}
+	case Act_Hover:         return {a.verify_state, a.auto_rewind, a.state_name}
+	case Act_Clear:         return {a.verify_state, a.auto_rewind, a.state_name}
+	case Act_Select:        return {a.verify_state, a.auto_rewind, a.state_name}
+	case Act_Scroll_To:     return {a.verify_state, a.auto_rewind, a.state_name}
+	case Act_Scroll_To_Top: return {a.verify_state, a.auto_rewind, a.state_name}
+	case Act_Harvest_List:  return {a.verify_state, a.auto_rewind, a.state_name}
+	case Act_Menu:          return {a.verify_state, a.auto_rewind, a.state_name}
+	case Act_Wait_Idle:     return {a.verify_state, a.auto_rewind, a.state_name}
+	case Act_Goto:          return {a.verify_state, a.auto_rewind, a.state_name}
+	case Act_Upload:        return {a.verify_state, a.auto_rewind, a.state_name}
+	case Act_Dialog:        return {a.verify_state, a.auto_rewind, a.state_name}
+	case Act_Rewind:        return {}
+	}
+	return {}
+}
+
+action_set_verify_opts :: proc(act: ^Action, v: Action_Verify) {
+	if act == nil do return
+	switch &a in act^ {
+	case Act_Click:         a.verify_state = v.verify_state; a.auto_rewind = v.auto_rewind; a.state_name = v.state_name
+	case Act_Fill:          a.verify_state = v.verify_state; a.auto_rewind = v.auto_rewind; a.state_name = v.state_name
+	case Act_Key:           a.verify_state = v.verify_state; a.auto_rewind = v.auto_rewind; a.state_name = v.state_name
+	case Act_Scroll:        a.verify_state = v.verify_state; a.auto_rewind = v.auto_rewind; a.state_name = v.state_name
+	case Act_Swipe:         a.verify_state = v.verify_state; a.auto_rewind = v.auto_rewind; a.state_name = v.state_name
+	case Act_Drag:          a.verify_state = v.verify_state; a.auto_rewind = v.auto_rewind; a.state_name = v.state_name
+	case Act_Hover:         a.verify_state = v.verify_state; a.auto_rewind = v.auto_rewind; a.state_name = v.state_name
+	case Act_Clear:         a.verify_state = v.verify_state; a.auto_rewind = v.auto_rewind; a.state_name = v.state_name
+	case Act_Select:        a.verify_state = v.verify_state; a.auto_rewind = v.auto_rewind; a.state_name = v.state_name
+	case Act_Scroll_To:     a.verify_state = v.verify_state; a.auto_rewind = v.auto_rewind; a.state_name = v.state_name
+	case Act_Scroll_To_Top: a.verify_state = v.verify_state; a.auto_rewind = v.auto_rewind; a.state_name = v.state_name
+	case Act_Harvest_List:  a.verify_state = v.verify_state; a.auto_rewind = v.auto_rewind; a.state_name = v.state_name
+	case Act_Menu:          a.verify_state = v.verify_state; a.auto_rewind = v.auto_rewind; a.state_name = v.state_name
+	case Act_Wait_Idle:     a.verify_state = v.verify_state; a.auto_rewind = v.auto_rewind; a.state_name = v.state_name
+	case Act_Goto:          a.verify_state = v.verify_state; a.auto_rewind = v.auto_rewind; a.state_name = v.state_name
+	case Act_Upload:        a.verify_state = v.verify_state; a.auto_rewind = v.auto_rewind; a.state_name = v.state_name
+	case Act_Dialog:        a.verify_state = v.verify_state; a.auto_rewind = v.auto_rewind; a.state_name = v.state_name
+	case Act_Rewind:
+	}
 }
 
 // ── Cursor Telemetry (120Hz GPU multiplayer cursors at ~0% idle CPU) ─────────

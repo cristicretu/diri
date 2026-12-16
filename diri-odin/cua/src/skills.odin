@@ -1097,6 +1097,21 @@ skills_compile_draft :: proc(
 		if skills_takes_focus(item) {
 			append(&problems, fmt.tprintf("%s asks for the foreground; skills run in the background only", at))
 		}
+		if vs_v, has_vs := so["verify_state"]; has_vs {
+			if vs_s, is_s := vs_v.(json.String); !is_s || len(strings.trim_space(vs_s)) == 0 {
+				append(&problems, fmt.tprintf("%s: verify_state must be a non-empty string", at))
+			}
+		}
+		if sn_v, has_sn := so["state_name"]; has_sn {
+			if sn_s, is_s := sn_v.(json.String); !is_s || len(strings.trim_space(sn_s)) == 0 {
+				append(&problems, fmt.tprintf("%s: state_name must be a non-empty string", at))
+			}
+		}
+		if ar_v, has_ar := so["auto_rewind"]; has_ar {
+			if _, is_b := ar_v.(json.Boolean); !is_b {
+				append(&problems, fmt.tprintf("%s: auto_rewind must be a boolean", at))
+			}
+		}
 		skills_collect_placeholders(item, &used, &problems)
 	}
 	for item, idx in pre_arr {
@@ -1608,6 +1623,15 @@ skills_observe_tool_call :: proc(ctx: ^Mcp_Context, tool_name: string, args: jso
 			}
 			if mods := jint(aobj, "mods", 0); mods > 0 do fmt.sbprintf(&sb, `,"mods":%d`, mods)
 			if jbool(aobj, "optional", false) do strings.write_string(&sb, `,"optional":true`)
+			if vs := strings.trim_space(jstr(aobj, "verify_state")); len(vs) > 0 {
+				strings.write_string(&sb, `,"verify_state":`)
+				write_json_string(&sb, vs)
+			}
+			if jbool(aobj, "auto_rewind", false) do strings.write_string(&sb, `,"auto_rewind":true`)
+			if sn := strings.trim_space(jstr(aobj, "state_name")); len(sn) > 0 {
+				strings.write_string(&sb, `,"state_name":`)
+				write_json_string(&sb, sn)
+			}
 			if op == "scroll" {
 				fmt.sbprintf(&sb, `,"dx":%.0f,"dy":%.0f`, jf32(aobj, "dx", 0), jf32(aobj, "dy", 360))
 			}
@@ -1673,12 +1697,16 @@ Skill_Reach :: enum u8 {
 }
 
 Skill_Failure :: struct {
-	part:        string, // "precondition" | "step" | "postcondition"
-	index:       int,
-	phase:       string,
-	code:        string,
-	message:     string,
-	window_tree: string,
+	part:           string, // "precondition" | "step" | "postcondition"
+	index:          int,
+	phase:          string,
+	code:           string,
+	message:        string,
+	window_tree:    string,
+	ood_detected:   bool,
+	rewound:        bool,
+	observed_state: string,
+	state_sim:      f32,
 }
 
 // Evaluates a `wait_for` or `expect` check object (`{text}` and/or `{role, name}`) against live UI.
@@ -1757,6 +1785,25 @@ skills_json_scalar_str :: proc(obj: json.Object, key: string, def := "", allocat
 // Translates either an Odin CUA step object OR an old-Diri `{tool, args}` step into an `Action`.
 @(private = "file")
 skills_step_to_action :: proc(so: json.Object, allocator := context.temp_allocator) -> (act: Action, has_action: bool, err: string) {
+	act, has_action, err = skills_step_to_action_raw(so, allocator)
+	if has_action && len(err) == 0 {
+		v := parse_action_verify(so, allocator)
+		if len(v.verify_state) == 0 && !v.auto_rewind && len(v.state_name) == 0 {
+			if av, has_a := so["args"]; has_a {
+				if ao, ok_a := av.(json.Object); ok_a {
+					v = parse_action_verify(ao, allocator)
+				}
+			}
+		}
+		if len(v.verify_state) > 0 || v.auto_rewind || len(v.state_name) > 0 {
+			action_set_verify_opts(&act, v)
+		}
+	}
+	return act, has_action, err
+}
+
+@(private = "file")
+skills_step_to_action_raw :: proc(so: json.Object, allocator := context.temp_allocator) -> (act: Action, has_action: bool, err: string) {
 	op := strings.to_lower(jstr(so, "op"), context.temp_allocator)
 	src := so
 	if len(op) == 0 {
@@ -1799,6 +1846,7 @@ skills_step_to_action :: proc(so: json.Object, allocator := context.temp_allocat
 			expect_change = jbool(src, "expect_change", false),
 			role          = strings.clone(role, allocator),
 			name          = strings.clone(name, allocator),
+			prompt        = strings.clone(jstr(src, "prompt"), allocator),
 			nth           = nth,
 		}, true, ""
 	case "fill", "type":
@@ -2155,11 +2203,15 @@ skills_run_once :: proc(
 		clear(batch_json)
 		if len(rep.error_msg) > 0 || rep.executed < n {
 			return false, Skill_Failure{
-				part    = "step",
-				index   = start_idx + rep.executed,
-				phase   = "act",
-				code    = "action_failed",
-				message = len(rep.error_msg) > 0 ? rep.error_msg : "action did not execute",
+				part           = "step",
+				index          = rep.ood_detected ? start_idx + max(0, rep.executed - 1) : start_idx + rep.executed,
+				phase          = rep.ood_detected ? "verify_state" : "act",
+				code           = rep.ood_detected ? "ood_detected" : "action_failed",
+				message        = len(rep.error_msg) > 0 ? rep.error_msg : "action did not execute",
+				ood_detected   = rep.ood_detected,
+				rewound        = rep.rewound,
+				observed_state = rep.observed_state,
+				state_sim      = rep.state_sim,
 			}
 		}
 		return true, {}
@@ -2266,6 +2318,11 @@ skills_run_once :: proc(
 			if !cok {
 				return false, Skill_Failure{part = "step", index = i, phase = "expect", code = "expect_failed", message = cerr, window_tree = tree}
 			}
+			if sname := strings.trim_space(jstr(so, "state_name")); len(sname) > 0 && reflex_sidecar_daemon_listening() {
+				if sinfo, sfound := registry_resolve_surface(ctx.reg, ctx.sm, surface, context.temp_allocator); sfound && sinfo.window_id != 0 {
+					_ = reflex_sidecar_state_learn(sinfo.window_id, sinfo.pid, sk.app.bundle_id, sname, "", jstr(so, "op", "expect"))
+				}
+			}
 		}
 	}
 	if bok, bfail := flush_batch(ctx, surface, agent, &batch, &batch_json, batch_start, fast_batch, fast_batch && is_mirror, harvested_out); !bok do return false, bfail
@@ -2353,6 +2410,13 @@ skills_failure_report_json :: proc(
 	}
 	strings.write_string(&sb, `,"driver_error":`)
 	write_json_string(&sb, fail.message)
+	if fail.ood_detected do strings.write_string(&sb, `,"ood_detected":true`)
+	if fail.rewound do strings.write_string(&sb, `,"rewound":true`)
+	if len(fail.observed_state) > 0 {
+		strings.write_string(&sb, `,"observed_state":`)
+		write_json_string(&sb, fail.observed_state)
+		fmt.sbprintf(&sb, `,"state_sim":%.3f`, fail.state_sim)
+	}
 	strings.write_string(&sb, `,"status":`)
 	write_json_string(&sb, skill_status_str(sk.status))
 	fmt.sbprintf(&sb, `,"consecutive_failures":%d,"duration_ms":%d`, sk.stats.consecutive_failures, duration_ms)
@@ -2970,14 +3034,16 @@ skills_action_run :: proc(ctx: ^Mcp_Context, args: json.Object, agent: string, a
 
 	t_all := time.tick_now()
 	Item_Result :: struct {
-		item:        int,
-		ok:          bool,
-		duration_ms: u64,
-		failed:      string,
-		failed_step: int,
-		err_msg:     string,
-		collected:   string,
-		harvested:   []string,
+		item:         int,
+		ok:           bool,
+		duration_ms:  u64,
+		failed:       string,
+		failed_step:  int,
+		err_msg:      string,
+		collected:    string,
+		harvested:    []string,
+		ood_detected: bool,
+		rewound:      bool,
 	}
 	results := make([dynamic]Item_Result, 0, len(checked), context.temp_allocator)
 	not_run := make([dynamic]int, 0, 4, context.temp_allocator)
@@ -3029,7 +3095,7 @@ skills_action_run :: proc(ctx: ^Mcp_Context, args: json.Object, agent: string, a
 		if rok {
 			append(&results, Item_Result{item = idx, ok = true, duration_ms = ms, collected = collected, harvested = item_harvested[:]})
 		} else {
-			append(&results, Item_Result{item = idx, ok = false, duration_ms = ms, failed = rfail.part, failed_step = rfail.index, err_msg = rfail.message, collected = collected, harvested = item_harvested[:]})
+			append(&results, Item_Result{item = idx, ok = false, duration_ms = ms, failed = rfail.part, failed_step = rfail.index, err_msg = rfail.message, collected = collected, harvested = item_harvested[:], ood_detected = rfail.ood_detected, rewound = rfail.rewound})
 			if !has_first_fail {
 				has_first_fail = true
 				first_fail_json = skills_failure_report_json(ctx, &sk, rfail, target.surface, agent, false, drift_msg, ms, context.temp_allocator)
@@ -3095,6 +3161,8 @@ skills_action_run :: proc(ctx: ^Mcp_Context, args: json.Object, agent: string, a
 			write_json_string(&sb, r.failed)
 			fmt.sbprintf(&sb, `,"failed_step":%d,"driver_error":`, r.failed_step)
 			write_json_string(&sb, r.err_msg)
+			if r.ood_detected do strings.write_string(&sb, `,"ood_detected":true`)
+			if r.rewound do strings.write_string(&sb, `,"rewound":true`)
 		}
 		strings.write_byte(&sb, '}')
 	}
