@@ -1011,12 +1011,17 @@ dstr :: proc(loc: Locale, id: Dup_Str) -> string {
 DUP_BAND_H :: f32(40)
 
 // Where the terminal of row `ai` goes: below the copies band when there is one.
+dup_resume_grid_rect :: proc(app: ^App_State, ai: int, vp: Rect) -> Rect {
+	if ai >= 0 && ai < app.agent_count && app.agents[ai].dup_copies > 1 && vp.h > DUP_BAND_H * 3 {
+		return Rect{vp.x, vp.y + DUP_BAND_H, vp.w, vp.h - DUP_BAND_H}
+	}
+	return vp
+}
+
 dup_resume_pane :: proc(dl: ^Draw_List, app: ^App_State, ai: int, vp: Rect, th: ^Theme) -> (grid: Rect) {
-	grid = vp
-	if ai < 0 || ai >= app.agent_count do return
-	if app.agents[ai].dup_copies > 1 && vp.h > DUP_BAND_H * 3 {
+	grid = dup_resume_grid_rect(app, ai, vp)
+	if grid.y > vp.y {
 		dup_draw_copies_band(dl, app, ai, Rect{vp.x, vp.y, vp.w, DUP_BAND_H}, th)
-		grid = Rect{vp.x, vp.y + DUP_BAND_H, vp.w, vp.h - DUP_BAND_H}
 	}
 	return
 }

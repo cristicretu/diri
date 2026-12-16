@@ -2031,6 +2031,8 @@ draw_terminal_pane :: proc(
 	th: ^Theme,
 	elapsed_sec: f32,
 	out_ime_rect: ^[4]f32 = nil,
+	hover_mx: f32 = -1e9,
+	hover_my: f32 = -1e9,
 ) -> bool {
 	if ts == nil || full_vp.w < 40 || full_vp.h < 30 do return false
 	vp := term_end_grid_rect(ts, full_vp) // term_end.odin: room for the ended / offline line
@@ -2068,8 +2070,13 @@ draw_terminal_pane :: proc(
 	default_fg := th.text
 	default_bg := surface_color(th, 1)
 	sel_col := theme_tok(th, .Term_Selection)
+	link_col := theme_tok(th, .Link)
 
 	sel_start, sel_end, has_sel := term_selection_normalized(ts.selection)
+	hov_url, hov_span, hov_vis_y, has_hov_link := "", Term_Link_Span{}, -1, false
+	if hover_mx > -1e8 && !g_term_draw_keep_size {
+		hov_url, hov_span, hov_vis_y, has_hov_link = term_hover_link_at_pos(ts, full_vp, hover_mx, hover_my)
+	}
 	find_on := chat_find_term_on(ts) // chat_find.odin: ⌘F matches
 	fmask: [FIND_TERM_ROW_MAX]u8
 	row_found := false
@@ -2165,6 +2172,10 @@ draw_terminal_pane :: proc(
 		hit_at :: #force_inline proc(m: ^[FIND_TERM_ROW_MAX]u8, on: bool, x: int) -> u8 {
 			return on && x >= 0 && x < FIND_TERM_ROW_MAX ? m[x] : 0
 		}
+		hov_at :: #force_inline proc(on: bool, s: Term_Link_Span, x: int) -> bool {
+			return on && x >= s.col_start && x < s.col_end
+		}
+		hov_row_on := has_hov_link && vis_y == hov_vis_y
 
 		// Pass 2: Seamless Geometric Quads (Block Elements + Box Drawing) & Coalesced Text Runs
 		x = 0
@@ -2176,17 +2187,27 @@ draw_terminal_pane :: proc(
 			}
 
 			ca := term_cell_attrs(ts, c)
+			cell_hov_link := hov_at(hov_row_on, hov_span, x)
 			fg_col := term_resolve_cell_fg(ca, default_fg, default_bg, th.dark)
-			if hit_at(&fmask, row_found, x) != 0 do fg_col = FIND_HIT_TEXT
+			if hit_at(&fmask, row_found, x) != 0 {
+				fg_col = FIND_HIT_TEXT
+			} else if cell_hov_link && (ca.flags & (TERM_FLAG_BG_CUSTOM | TERM_FLAG_INVERSE)) == 0 {
+				fg_col = link_col
+			}
 			ul_col := ((ca.flags & TERM_FLAG_UL_CUSTOM) != 0) ? term_rgb_to_color(ca.ul_color) : fg_col
 
 			// Blank / hidden cells still draw underline/strikethrough if visible
 			if c.ch == ' ' || c.ch == 0 || (ca.flags & TERM_FLAG_HIDDEN) != 0 {
 				if (ca.flags & TERM_FLAG_HIDDEN) == 0 {
 					cb := term_cell_bounds(ox, oy, cell_w, cell_h, x, vis_y)
-					if (ca.flags & TERM_FLAG_UNDERLINE) != 0 {
+					if cell_hov_link {
+						term_draw_underline(dl, cb.x0, cb.x1, cb.y1, .Single, fg_col)
+					} else if (ca.flags & TERM_FLAG_UNDERLINE) != 0 {
 						sty := (ca.ul_style != .None) ? ca.ul_style : Term_Underline_Style.Single
 						term_draw_underline(dl, cb.x0, cb.x1, cb.y1, sty, ul_col)
+					} else if c.link_id > 0 {
+						lcol := fg_col; lcol[3] *= 0.45
+						term_draw_underline(dl, cb.x0, cb.x1, cb.y1, .Dotted, lcol)
 					}
 					if (ca.flags & TERM_FLAG_STRIKE) != 0 {
 						sy := math.round(cb.y0 + (cb.y1 - cb.y0) * 0.54)
@@ -2202,7 +2223,9 @@ draw_terminal_pane :: proc(
 			if term_is_geometric_glyph(c.ch) {
 				cb := term_cell_bounds(ox, oy, cell_w, cell_h, x, vis_y)
 				_ = term_draw_geometric_glyph(dl, c.ch, cb, fg_col)
-				if (ca.flags & TERM_FLAG_UNDERLINE) != 0 {
+				if cell_hov_link {
+					term_draw_underline(dl, cb.x0, cb.x1, cb.y1, .Single, fg_col)
+				} else if (ca.flags & TERM_FLAG_UNDERLINE) != 0 {
 					sty := (ca.ul_style != .None) ? ca.ul_style : Term_Underline_Style.Single
 					term_draw_underline(dl, cb.x0, cb.x1, cb.y1, sty, ul_col)
 				}
@@ -2220,9 +2243,14 @@ draw_terminal_pane :: proc(
 				cb := term_cell_bounds(ox, oy, cell_w, cell_h, x, vis_y, span)
 				enc, enc_n := utf8.encode_rune(c.ch)
 				draw_text_centered_y(dl, string(enc[:enc_n]), ox + f32(x) * cell_w, Rect{cb.x0, cb.y0, cb.x1 - cb.x0, cb.y1 - cb.y0}, font_pt, fg_col, .Terminal)
-				if (ca.flags & TERM_FLAG_UNDERLINE) != 0 {
+				if cell_hov_link {
+					term_draw_underline(dl, cb.x0, cb.x1, cb.y1, .Single, fg_col)
+				} else if (ca.flags & TERM_FLAG_UNDERLINE) != 0 {
 					sty := (ca.ul_style != .None) ? ca.ul_style : Term_Underline_Style.Single
 					term_draw_underline(dl, cb.x0, cb.x1, cb.y1, sty, ul_col)
+				} else if c.link_id > 0 {
+					lcol := fg_col; lcol[3] *= 0.45
+					term_draw_underline(dl, cb.x0, cb.x1, cb.y1, .Dotted, lcol)
 				}
 				if (ca.flags & TERM_FLAG_STRIKE) != 0 {
 					sy := math.round(cb.y0 + (cb.y1 - cb.y0) * 0.54)
@@ -2242,6 +2270,7 @@ draw_terminal_pane :: proc(
 				if term_is_geometric_glyph(c2.ch) do break
 				if x > start_x && (c2.style != c.style || c2.link_id != c.link_id) do break
 				if x > start_x && hit_at(&fmask, row_found, x) != hit_at(&fmask, row_found, start_x) do break
+				if x > start_x && hov_at(hov_row_on, hov_span, x) != cell_hov_link do break
 				if x > start_x && (c2.ch > 0x7E || c.ch > 0x7E) do break
 				enc, enc_n := utf8.encode_rune(c2.ch)
 				copy(run_buf[run_len : run_len + enc_n], enc[:enc_n])
@@ -2266,7 +2295,9 @@ draw_terminal_pane :: proc(
 					bcol := fg_col; bcol[3] *= 0.45
 					draw_text_centered_y(dl, run_str, text_x + 0.5, box, font_pt, bcol, .Terminal)
 				}
-				if (ca.flags & TERM_FLAG_UNDERLINE) != 0 {
+				if cell_hov_link {
+					term_draw_underline(dl, rb.x0, rb.x1, rb.y1, .Single, fg_col)
+				} else if (ca.flags & TERM_FLAG_UNDERLINE) != 0 {
 					sty := (ca.ul_style != .None) ? ca.ul_style : Term_Underline_Style.Single
 					term_draw_underline(dl, rb.x0, rb.x1, rb.y1, sty, ul_col)
 				} else if c.link_id > 0 {
@@ -2280,6 +2311,15 @@ draw_terminal_pane :: proc(
 				}
 			}
 		}
+	}
+
+	// Delayed tooltip for the hovered link (shows destination URL for OSC 8 links + click hint).
+	if has_hov_link && hov_vis_y >= 0 && hov_vis_y < sc.rows {
+		hb := term_cell_bounds(ox, oy, cell_w, cell_h, hov_span.col_start, hov_vis_y, max(1, hov_span.col_end - hov_span.col_start))
+		hr := Rect{hb.x0, hb.y0, hb.x1 - hb.x0, hb.y1 - hb.y0}
+		lbl := term_link_tooltip_label(ts, hov_url, hov_span)
+		sc_hint := chrome_mac() ? "⌘ click" : "Ctrl+click"
+		tip_hov(true, hr, lbl, sc_hint, 30000 + int(hov_span.abs_row) * 512 + hov_span.col_start)
 	}
 
 	// Pass 3: Live Cursor (DECSCUSR shapes: Block, Underline, Bar + steady/blinking + unfocused hollow!)
