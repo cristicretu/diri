@@ -342,3 +342,197 @@ test_v6_filmstrip_param_clamping :: proc(t: ^testing.T) {
 	testing.expect_value(t, f5, 4)
 	testing.expect_value(t, i5, 600)
 }
+
+@(test)
+test_v6_mirror_spotlight_cold_open_wait :: proc(t: ^testing.T) {
+	Mock_Spotlight :: struct {
+		change_at_poll: int,
+		poll_count:     int,
+		settle_calls:   int,
+		slept_ms:       int,
+	}
+	sample_fn :: proc(ud: rawptr) -> u64 {
+		m := (^Mock_Spotlight)(ud)
+		m.poll_count += 1
+		if m.change_at_poll > 0 && m.poll_count >= m.change_at_poll {
+			return 0xBEEF_2222
+		}
+		return 0xAAAA_1111
+	}
+	settle_fn :: proc(ud: rawptr) -> bool {
+		m := (^Mock_Spotlight)(ud)
+		m.settle_calls += 1
+		return true
+	}
+	sleep_fn :: proc(ms: int, ud: rawptr) {
+		m := (^Mock_Spotlight)(ud)
+		m.slept_ms += ms
+	}
+
+	// 1. pre_hash == 0 falls back cleanly to 450ms sleep without polling.
+	m0 := Mock_Spotlight{}
+	r0, w0, p0 := mirror_wait_spotlight_ready_with(
+		0,
+		MIRROR_SPOTLIGHT_POLL_MS,
+		MIRROR_SPOTLIGHT_APPEAR_CAP_MS,
+		MIRROR_SPOTLIGHT_FOCUS_SETTLE_MS,
+		MIRROR_SPOTLIGHT_FALLBACK_MS,
+		&m0,
+		sample_fn,
+		settle_fn,
+		sleep_fn,
+	)
+	testing.expect_value(t, r0, Mirror_Spotlight_Wait_Result.Fallback_No_Hash)
+	testing.expect_value(t, w0, MIRROR_SPOTLIGHT_FALLBACK_MS)
+	testing.expect_value(t, p0, 0)
+	testing.expect_value(t, m0.slept_ms, MIRROR_SPOTLIGHT_FALLBACK_MS)
+	testing.expect_value(t, m0.settle_calls, 0)
+
+	// 2. Warm Spotlight appears on poll 2 (30ms) -> settles + 120ms focus settle = 150ms.
+	m1 := Mock_Spotlight{change_at_poll = 2}
+	r1, w1, p1 := mirror_wait_spotlight_ready_with(
+		0xAAAA_1111,
+		MIRROR_SPOTLIGHT_POLL_MS,
+		MIRROR_SPOTLIGHT_APPEAR_CAP_MS,
+		MIRROR_SPOTLIGHT_FOCUS_SETTLE_MS,
+		MIRROR_SPOTLIGHT_FALLBACK_MS,
+		&m1,
+		sample_fn,
+		settle_fn,
+		sleep_fn,
+	)
+	testing.expect_value(t, r1, Mirror_Spotlight_Wait_Result.Appeared_And_Settled)
+	testing.expect_value(t, p1, 2)
+	testing.expect_value(t, w1, 2 * MIRROR_SPOTLIGHT_POLL_MS + MIRROR_SPOTLIGHT_FOCUS_SETTLE_MS)
+	testing.expect_value(t, m1.slept_ms, w1)
+	testing.expect_value(t, m1.settle_calls, 1)
+
+	// 3. Cold Home Screen Spotlight appears at 390ms (poll 26, past old 280ms sleep) -> waits full appear + settle + 120ms focus settle.
+	m2 := Mock_Spotlight{change_at_poll = 26}
+	r2, w2, p2 := mirror_wait_spotlight_ready_with(
+		0xAAAA_1111,
+		MIRROR_SPOTLIGHT_POLL_MS,
+		MIRROR_SPOTLIGHT_APPEAR_CAP_MS,
+		MIRROR_SPOTLIGHT_FOCUS_SETTLE_MS,
+		MIRROR_SPOTLIGHT_FALLBACK_MS,
+		&m2,
+		sample_fn,
+		settle_fn,
+		sleep_fn,
+	)
+	testing.expect_value(t, r2, Mirror_Spotlight_Wait_Result.Appeared_And_Settled)
+	testing.expect_value(t, p2, 26)
+	testing.expect_value(t, w2, 26 * MIRROR_SPOTLIGHT_POLL_MS + MIRROR_SPOTLIGHT_FOCUS_SETTLE_MS)
+	testing.expect_value(t, m2.settle_calls, 1)
+
+	// 4. Unchanged frame hits the 550ms cap and returns .Timed_Out without blocking forever.
+	m3 := Mock_Spotlight{change_at_poll = 0}
+	r3, w3, p3 := mirror_wait_spotlight_ready_with(
+		0xAAAA_1111,
+		MIRROR_SPOTLIGHT_POLL_MS,
+		MIRROR_SPOTLIGHT_APPEAR_CAP_MS,
+		MIRROR_SPOTLIGHT_FOCUS_SETTLE_MS,
+		MIRROR_SPOTLIGHT_FALLBACK_MS,
+		&m3,
+		sample_fn,
+		settle_fn,
+		sleep_fn,
+	)
+	testing.expect_value(t, r3, Mirror_Spotlight_Wait_Result.Timed_Out)
+	testing.expect(t, w3 >= MIRROR_SPOTLIGHT_APPEAR_CAP_MS)
+	testing.expect(t, p3 > 0)
+	testing.expect_value(t, m3.settle_calls, 0)
+}
+
+@(test)
+test_v6_back_expect_change_parse_and_retry_guard :: proc(t: ^testing.T) {
+	// 1. Parse `back` (default false and expect_change: true) and `goto` url:"back" with expect_change: true.
+	v, err := json.parse_string(
+		`[{"op":"back"},{"op":"back","expect_change":true},{"op":"goto","url":"back","expect_change":true}]`,
+		allocator = context.temp_allocator,
+	)
+	testing.expect(t, err == .None)
+	acts := mcp_parse_actions_array(v.(json.Array), context.temp_allocator)
+	testing.expect_value(t, len(acts), 3)
+
+	b0, ok0 := acts[0].(Act_Goto)
+	testing.expect(t, ok0 && b0.url == "back" && !b0.expect_change)
+
+	b1, ok1 := acts[1].(Act_Goto)
+	testing.expect(t, ok1 && b1.url == "back" && b1.expect_change)
+
+	b2, ok2 := acts[2].(Act_Goto)
+	testing.expect(t, ok2 && b2.url == "back" && b2.expect_change)
+
+	// Also verify skill step parsing preserves `expect_change: true` on `back`.
+	sv, serr := json.parse_string(`{"op":"back","expect_change":true}`, allocator = context.temp_allocator)
+	testing.expect(t, serr == .None)
+	sact, shas, serrmsg := skills_step_to_action(sv.(json.Object), context.temp_allocator)
+	testing.expect(t, shas && len(serrmsg) == 0, serrmsg)
+	sb, sok := sact.(Act_Goto)
+	testing.expect(t, sok && sb.url == "back" && sb.expect_change)
+
+	// 2. Exercise retry guard state transitions.
+	Mock_Back :: struct {
+		change_on_wait_call: int, // 1 = changes after 1st tap, 2 = changes after retry tap, 0 = never
+		change_during_sleep: bool,
+		send_calls:          int,
+		wait_calls:          int,
+		slept_ms:            int,
+		fail_attempt:        int,
+	}
+	send_fn :: proc(ud: rawptr) -> bool {
+		m := (^Mock_Back)(ud)
+		m.send_calls += 1
+		if m.fail_attempt > 0 && m.send_calls == m.fail_attempt do return false
+		return true
+	}
+	wait_fn :: proc(pre_hash: u64, ud: rawptr) -> bool {
+		m := (^Mock_Back)(ud)
+		m.wait_calls += 1
+		return m.change_on_wait_call > 0 && m.wait_calls == m.change_on_wait_call
+	}
+	hash_fn :: proc(ud: rawptr) -> u64 {
+		m := (^Mock_Back)(ud)
+		return m.change_during_sleep ? 0xCAFE_9999 : 0xDEAD_1111
+	}
+	sleep_fn :: proc(ms: int, ud: rawptr) {
+		m := (^Mock_Back)(ud)
+		m.slept_ms += ms
+	}
+
+	// 2a. expect_change: false -> single tap, no wait, no retry.
+	m_off := Mock_Back{}
+	r_off := mirror_exec_back_with_expect_change(false, 0xDEAD_1111, MIRROR_BACK_RETRY_DELAY_MS, &m_off, send_fn, wait_fn, hash_fn, sleep_fn)
+	testing.expect(t, r_off.ok && !r_off.retried && !r_off.changed && r_off.attempts == 1 && m_off.wait_calls == 0 && m_off.slept_ms == 0)
+
+	// 2b. expect_change: true with pre_hash == 0 -> single tap, no retry.
+	m_zero := Mock_Back{}
+	r_zero := mirror_exec_back_with_expect_change(true, 0, MIRROR_BACK_RETRY_DELAY_MS, &m_zero, send_fn, wait_fn, hash_fn, sleep_fn)
+	testing.expect(t, r_zero.ok && !r_zero.retried && r_zero.attempts == 1 && m_zero.wait_calls == 0)
+
+	// 2c. expect_change: true, first tap changes frame -> no retry, 0ms extra sleep.
+	m_fast := Mock_Back{change_on_wait_call = 1}
+	r_fast := mirror_exec_back_with_expect_change(true, 0xDEAD_1111, MIRROR_BACK_RETRY_DELAY_MS, &m_fast, send_fn, wait_fn, hash_fn, sleep_fn)
+	testing.expect(t, r_fast.ok && r_fast.changed && !r_fast.retried && r_fast.attempts == 1 && m_fast.slept_ms == 0)
+
+	// 2d. Pop-lock swallows first tap -> waits 120ms, retries once, re-check sees change!
+	m_retry := Mock_Back{change_on_wait_call = 2}
+	r_retry := mirror_exec_back_with_expect_change(true, 0xDEAD_1111, MIRROR_BACK_RETRY_DELAY_MS, &m_retry, send_fn, wait_fn, hash_fn, sleep_fn)
+	testing.expect(t, r_retry.ok && r_retry.changed && r_retry.retried && r_retry.attempts == 2)
+	testing.expect_value(t, r_retry.waited_ms, MIRROR_BACK_RETRY_DELAY_MS)
+	testing.expect_value(t, m_retry.slept_ms, MIRROR_BACK_RETRY_DELAY_MS)
+	testing.expect_value(t, m_retry.wait_calls, 2)
+
+	// 2e. Late transition lands during 120ms wait -> detects change and avoids double-pop!
+	m_late := Mock_Back{change_during_sleep = true}
+	r_late := mirror_exec_back_with_expect_change(true, 0xDEAD_1111, MIRROR_BACK_RETRY_DELAY_MS, &m_late, send_fn, wait_fn, hash_fn, sleep_fn)
+	testing.expect(t, r_late.ok && r_late.changed && !r_late.retried && r_late.attempts == 1)
+	testing.expect_value(t, r_late.waited_ms, MIRROR_BACK_RETRY_DELAY_MS)
+
+	// 2f. Unchanged even after retry -> caps at 2 attempts (never loops) and returns ok=true, changed=false.
+	m_stuck := Mock_Back{change_on_wait_call = 0}
+	r_stuck := mirror_exec_back_with_expect_change(true, 0xDEAD_1111, MIRROR_BACK_RETRY_DELAY_MS, &m_stuck, send_fn, wait_fn, hash_fn, sleep_fn)
+	testing.expect(t, r_stuck.ok && !r_stuck.changed && r_stuck.retried && r_stuck.attempts == 2)
+	testing.expect_value(t, m_stuck.wait_calls, 2)
+}

@@ -441,10 +441,11 @@ Act_Wait_Idle :: struct {
 }
 
 Act_Goto :: struct {
-	url:          string,
-	verify_state: string,
-	auto_rewind:  bool,
-	state_name:   string,
+	url:           string,
+	expect_change: bool, // on mirror: if frame_hash remains unchanged after `back`, wait ~120ms and retry once
+	verify_state:  string,
+	auto_rewind:   bool,
+	state_name:    string,
 }
 
 Act_Upload :: struct {

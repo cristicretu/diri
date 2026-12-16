@@ -921,7 +921,7 @@ pipe_summary :: proc(
 			write_json_string(&sb, col)
 			strings.write_byte(&sb, ':')
 			if len(v) > PIPE_SAMPLE_CELL_CAP {
-				write_json_string(&sb, fmt.tprintf("%s...", v[:PIPE_SAMPLE_CELL_CAP]))
+				write_json_string(&sb, fmt.tprintf("%s...", utf8_truncate_bytes(v, PIPE_SAMPLE_CELL_CAP)))
 			} else {
 				write_json_string(&sb, v)
 			}
