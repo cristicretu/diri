@@ -20,7 +20,10 @@ struct DiriPhoneApp: App {
             .task { ChatRegistry.shared.resume(model: model) }
             .onChange(of: scenePhase) { _, phase in model.setActive(phase != .background) }
             .onOpenURL { url in
-                if let endpoint = LiveStreamEndpoint.parse(url.absoluteString) {
+                if let id = SessionLink.id(from: url) {
+                    deepLinkedStream = nil
+                    model.selectedSessionID = id
+                } else if let endpoint = LiveStreamEndpoint.parse(url.absoluteString) {
                     RecentLiveStreams.record(endpoint)
                     deepLinkedStream = endpoint
                 }
