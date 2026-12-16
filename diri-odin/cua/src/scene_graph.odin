@@ -1129,14 +1129,28 @@ scene_graph_drag_landing :: proc(
 	has_inside := false
 	inside_rect: Rect
 
-	find_best_anchor :: proc(g: ^Scene_Graph, txt: string) -> (Scene_Node, bool) {
+	find_best_anchor :: proc(g: ^Scene_Graph, txt: string, prefer_container := false) -> (Scene_Node, bool) {
 		idxs := scene_find_anchor_indices(g, txt, context.temp_allocator)
 		if len(idxs) == 0 do return {}, false
-		return g.nodes[idxs[0]], true
+		best := g.nodes[idxs[0]]
+		if prefer_container && len(idxs) > 1 {
+			best_area := best.bounds.w * best.bounds.h
+			for idx in idxs[1:] {
+				cand := g.nodes[idx]
+				area := cand.bounds.w * cand.bounds.h
+				encloses := best.center_x >= cand.bounds.x && best.center_x <= cand.bounds.x + cand.bounds.w &&
+					best.center_y >= cand.bounds.y && best.center_y <= cand.bounds.y + cand.bounds.h
+				if encloses && area > best_area * 1.5 && cand.bounds.w <= 0.70 && cand.bounds.h <= 0.90 {
+					best = cand
+					best_area = area
+				}
+			}
+		}
+		return best, true
 	}
 
 	if len(strings.trim_space(dest.to_inside)) > 0 {
-		a, ok := find_best_anchor(g, dest.to_inside)
+		a, ok := find_best_anchor(g, dest.to_inside, true)
 		if !ok do return {}
 		out.x = a.center_x
 		out.y = a.center_y
@@ -1149,7 +1163,7 @@ scene_graph_drag_landing :: proc(
 	}
 
 	if len(strings.trim_space(dest.to_right_of)) > 0 {
-		a, ok := find_best_anchor(g, dest.to_right_of)
+		a, ok := find_best_anchor(g, dest.to_right_of, true)
 		if !ok do return {}
 		right_edge := a.bounds.x + a.bounds.w
 		out.x = clamp(right_edge + gap_x + src_w * 0.5, min(right_edge + 0.015, f32(0.98)), f32(0.98))
@@ -1160,7 +1174,7 @@ scene_graph_drag_landing :: proc(
 		out.relation = "to_right_of"
 		out.ok = true
 	} else if len(strings.trim_space(dest.to_left_of)) > 0 {
-		a, ok := find_best_anchor(g, dest.to_left_of)
+		a, ok := find_best_anchor(g, dest.to_left_of, true)
 		if !ok do return {}
 		out.x = clamp(a.bounds.x - gap_x - src_w * 0.5, f32(0.02), max(f32(0.02), a.bounds.x - 0.015))
 		if !has_y && !has_inside do out.y = a.center_y

@@ -106,7 +106,7 @@ test_reflex_ipc_state_and_verified_act_json_parsing :: proc(t: ^testing.T) {
 	testing.expect(t, !reflex_sidecar_state_learn(101, 202, "com.apple.dt.Devices", "profile_page", "search_list", "click"))
 	_, _, _, _, cls_off := reflex_sidecar_state_classify(101, 202, "com.apple.dt.Devices", "dm_thread")
 	testing.expect(t, !cls_off)
-	_, diff_off := reflex_sidecar_state_diff(101, 202, "step_0_click")
+	_, diff_off := reflex_sidecar_state_diff(101, 202, "com.apple.dt.Devices", "step_0_click")
 	testing.expect(t, !diff_off)
 	_, va_off := reflex_sidecar_verified_act(101, 202, "com.apple.dt.Devices", `{"op":"click","name":"Message"}`, "dm_thread", true, "cp0")
 	testing.expect(t, !va_off)

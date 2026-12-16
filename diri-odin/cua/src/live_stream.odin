@@ -52,7 +52,7 @@ cua_live_describe_step :: proc(tool_name: string, args: json.Object, allocator :
 			short := u
 			if strings.has_prefix(short, "https://") do short = short[8:]
 			else if strings.has_prefix(short, "http://") do short = short[7:]
-			if len(short) > 48 do short = short[:48]
+			if len(short) > 48 do short = utf8_truncate_bytes(short, 48)
 			return fmt.aprintf("Opened %s", short, allocator = allocator)
 		}
 		if a := strings.trim_space(jstr(args, "app")); len(a) > 0 {

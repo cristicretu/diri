@@ -1107,9 +1107,21 @@ int32_t cua_hal_ax_hover(int32_t pid, uint32_t window_id, uint64_t native_id, fl
     return run_argv_ok(argv, disp) ? CUA_ACT_OK_UNVERIFIED : CUA_ACT_FAILED;
 }
 
+int32_t cua_hal_ax_read_value(int32_t pid, uint64_t native_id, char *buf, int32_t cap) {
+    (void)pid; (void)native_id;
+    if (buf && cap > 0) buf[0] = '\0';
+    return -1;
+}
+
 int32_t cua_hal_ax_invoke_menu(int32_t pid, const char *menu_path, char *err_out, int32_t err_cap) {
     (void)pid; (void)menu_path;
     copy_str(err_out, err_cap, "native menu bar is not available on Linux");
+    return CUA_ACT_FAILED;
+}
+
+int32_t cua_hal_ax_invoke_shortcut(int32_t pid, uint32_t window_id, const char *key_char, uint32_t mods, char *method_out, int32_t method_cap) {
+    (void)pid; (void)window_id; (void)key_char; (void)mods;
+    if (method_out && method_cap > 0) method_out[0] = '\0';
     return CUA_ACT_FAILED;
 }
 

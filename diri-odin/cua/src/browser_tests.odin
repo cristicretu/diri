@@ -6,6 +6,7 @@ import "core:os"
 import "core:strings"
 import "core:testing"
 import "core:time"
+import "core:unicode/utf8"
 
 // Fixture-only tests for the agent browser bridge, timing trace and the
 // surface routing fixes. No browser, network or desktop access.
@@ -347,7 +348,7 @@ test_ext_enrich_upload_steps_and_mime :: proc(t: ^testing.T) {
 
 @(test)
 test_ext_version_and_web_preserve_constants :: proc(t: ^testing.T) {
-	testing.expect_value(t, EXT_EXPECTED_VERSION, "1.5.0")
+	testing.expect_value(t, EXT_EXPECTED_VERSION, "1.6.0")
 	testing.expect_value(t, CUA_ACT_WEB_EDITOR_PRESERVE, i32(6))
 }
 
@@ -411,4 +412,166 @@ test_drag_edge_delta_and_mods_parsing :: proc(t: ^testing.T) {
 	sf2 := sacts[2].(Act_Fill)
 	testing.expect_value(t, sf2.select_text, "examples")
 	testing.expect_value(t, sf2.text, "")
+}
+
+@(test)
+test_utf8_rune_safe_truncation_multilingual :: proc(t: ^testing.T) {
+	defer free_all(context.temp_allocator)
+	samples := [?]string{
+		"منصة مداد للتقنية المالية — الرياض، المملكة العربية السعودية — الإيرادات السنوية ٤.٨ مليون ريال سعودي والنمو الشهري ١٨٪ عبر جميع العملاء",
+		"Launch 🚀🔥🎉✨🚀🔥🎉✨🚀🔥🎉✨🚀🔥🎉✨🚀🔥🎉✨🚀🔥🎉✨🚀🔥🎉✨🚀🔥🎉✨🚀🔥🎉✨🚀🔥🎉✨🚀🔥🎉✨🚀🔥🎉✨🚀🔥🎉✨",
+		"București — performanță îmbunătățită, fără întreruperi și latență scăzută (ă â î ș ț Ă Â Î Ș Ț) — raport trimestrial complet pentru echipă",
+		"Sofía Martínez — Diseñadora de Producto Sénior en Madrid, España (á é í ó ú ñ ¡ ¿) — liderazgo en sistemas de diseño y accesibilidad WCAG",
+	}
+	for s in samples {
+		for lim in 1 ..= 128 {
+			tr := utf8_truncate_bytes(s, lim)
+			testing.expect(t, len(tr) <= lim, "truncated length must not exceed max_bytes")
+			testing.expect(t, utf8.valid_string(tr), "utf8_truncate_bytes must never emit invalid UTF-8")
+		}
+	}
+
+	// Verify compact_nodes_into_snapshot emits 100% valid UTF-8 on Arabic, emoji & Romanian values > 120 bytes.
+	raw := make([]Ui_Node, len(samples), context.temp_allocator)
+	for s, i in samples {
+		raw[i] = Ui_Node{
+			role   = .Text_Field,
+			label  = s,
+			value  = s,
+			bounds = Rect{0.1, f32(i) * 0.2, 0.8, 0.15},
+		}
+	}
+	snap: Ui_Snapshot
+	compact_nodes_into_snapshot(raw, &snap, 32, context.temp_allocator)
+	testing.expect_value(t, len(snap.nodes), len(samples))
+	for n in snap.nodes {
+		testing.expect(t, len(n.label) <= 120 && utf8.valid_string(n.label), "snapshot label must be valid UTF-8 <= 120 bytes")
+		testing.expect(t, len(n.value) <= 120 && utf8.valid_string(n.value), "snapshot value must be valid UTF-8 <= 120 bytes")
+	}
+}
+
+@(test)
+test_file_web_url_routing_and_browser_close_guard :: proc(t: ^testing.T) {
+	defer free_all(context.temp_allocator)
+	// file:// web documents route through browser path (isolated tab:), never desktop browser win:
+	testing.expect(t, ab_is_web_target("file:///tmp/gauntlet_shots/03_cfo_sheet.html"))
+	testing.expect(t, ab_is_web_target("FILE:///Users/test/index.HTM?tab=1#top"))
+	testing.expect(t, ab_is_web_target("file:///tmp/chart.svg"))
+	testing.expect(t, ab_is_web_target("file:///tmp/invoice.pdf"))
+	testing.expect(t, ab_is_file_web_url("file:///tmp/sheet.xhtml"))
+	testing.expect(t, !ab_is_web_target("file:///tmp/notes.txt"))
+	testing.expect(t, !ab_is_web_target("file:///tmp/sofia_cv.rtf"))
+	testing.expect(t, !ab_is_file_web_url("https://example.com/page.html"))
+
+	// cua_close must refuse closing pre-existing user browser windows and quitting browser apps.
+	reg: Surface_Registry
+	registry_init(&reg, mock_only = true)
+	defer registry_destroy(&reg)
+
+	browsers := [?]string{"Helium", "Google Chrome", "Chrome", "Safari", "Arc", "Firefox", "Brave", "Dia", "Edge", "Zen"}
+	for b in browsers {
+		testing.expect(t, cua_is_browser_app_name(b), b)
+		info := Surface_Info{id = "win:128697", kind = .Desktop_Window, app_or_url = b, window_id = 128697}
+		ok_w, err_w := cua_desktop_close_allowed(&reg, info, false, context.temp_allocator)
+		testing.expect(t, !ok_w && strings.contains(err_w, "pre-existing browser window"), b)
+		ok_a, err_a := cua_desktop_close_allowed(&reg, info, true, context.temp_allocator)
+		testing.expect(t, !ok_a && strings.contains(err_a, "refused to quit browser"), b)
+	}
+
+	// An agent-opened browser window can close its own window (close_app=false), still cannot quit app.
+	reg.agent_opened_windows[7777] = true
+	owned_win := Surface_Info{id = "win:7777", kind = .Desktop_Window, app_or_url = "Helium", window_id = 7777}
+	ok_owned, _ := cua_desktop_close_allowed(&reg, owned_win, false, context.temp_allocator)
+	testing.expect(t, ok_owned, "agent-opened browser window may be closed individually")
+	ok_quit_owned, _ := cua_desktop_close_allowed(&reg, owned_win, true, context.temp_allocator)
+	testing.expect(t, !ok_quit_owned, "must still refuse quitting browser app even if one window is agent-owned")
+
+	// Non-browser desktop apps remain closeable as normal.
+	te_info := Surface_Info{id = "win:9001", kind = .Desktop_Window, app_or_url = "TextEdit", window_id = 9001}
+	ok_te, _ := cua_desktop_close_allowed(&reg, te_info, true, context.temp_allocator)
+	testing.expect(t, ok_te, "non-browser desktop app close remains allowed")
+}
+
+@(test)
+test_ext_bridge_unified_scene_graph_resolution :: proc(t: ^testing.T) {
+	defer free_all(context.temp_allocator)
+	// Mirrors Task 13: 8-row invoice table + 3-column Kanban board on tab:b42
+	dom_json := `[` +
+		`{"ref":"","role":"cell","label":"Invoice #401","value":"","x":0.02,"y":0.10,"w":0.14,"h":0.03,"i":false},` +
+		`{"ref":"e1","role":"button","label":"Pay","value":"","x":0.40,"y":0.10,"w":0.06,"h":0.03,"i":true},` +
+		`{"ref":"e2","role":"button","label":"Archive","value":"","x":0.50,"y":0.10,"w":0.08,"h":0.03,"i":true},` +
+		`{"ref":"","role":"cell","label":"Invoice #404","value":"","x":0.02,"y":0.22,"w":0.14,"h":0.03,"i":false},` +
+		`{"ref":"e7","role":"button","label":"Pay","value":"","x":0.40,"y":0.22,"w":0.06,"h":0.03,"i":true},` +
+		`{"ref":"e8","role":"button","label":"Archive","value":"","x":0.50,"y":0.22,"w":0.08,"h":0.03,"i":true},` +
+		`{"ref":"","role":"cell","label":"Invoice #407","value":"","x":0.02,"y":0.34,"w":0.14,"h":0.03,"i":false},` +
+		`{"ref":"e13","role":"button","label":"Pay","value":"","x":0.40,"y":0.34,"w":0.06,"h":0.03,"i":true},` +
+		`{"ref":"e14","role":"button","label":"Archive","value":"","x":0.50,"y":0.34,"w":0.08,"h":0.03,"i":true},` +
+		`{"ref":"","role":"region","label":"Backlog","value":"","x":0.02,"y":0.48,"w":0.18,"h":0.22,"i":false},` +
+		`{"ref":"","role":"text","label":"Backlog","value":"","x":0.03,"y":0.49,"w":0.05,"h":0.02,"i":false},` +
+		`{"ref":"e20","role":"button","label":"Card A: Scene Graph","value":"","x":0.03,"y":0.54,"w":0.16,"h":0.05,"i":true},` +
+		`{"ref":"","role":"region","label":"In Progress","value":"","x":0.22,"y":0.48,"w":0.18,"h":0.22,"i":false}` +
+	`]`
+	g, gok := scene_graph_from_dom_nodes_json("tab:b42", dom_json, context.temp_allocator)
+	testing.expect(t, gok, "dom json must build scene graph")
+
+	// Verify below query finds Card A below Backlog
+	m_below, ok_below := scene_graph_query(&g, Scene_Query{name = "Card A", spatial = Spatial_Anchor{below = "Backlog"}})
+	testing.expect(t, ok_below && m_below.node.sref == "e20", "below:Backlog must resolve Card A (@e20)")
+
+	// Verify ext_rewrite_spatial_actions_with_graph rewrites same_row_as, right_of, and drag to_right_of accurately!
+	actions := `[` +
+		`{"op":"click","name":"Pay","same_row_as":"Invoice #404"},` +
+		`{"op":"click","name":"Archive","right_of":"Invoice #407"},` +
+		`{"op":"drag","from_name":"Card A: Scene Graph","to_right_of":"Backlog"}` +
+	`]`
+	resolved, fail_idx, rerr := ext_rewrite_spatial_actions_with_graph(&g, actions, context.temp_allocator)
+	testing.expect_value(t, rerr, "")
+	testing.expect_value(t, fail_idx, -1)
+
+	v, perr := json.parse(transmute([]u8)resolved, allocator = context.temp_allocator)
+	testing.expect(t, perr == .None)
+	arr := v.(json.Array)
+	testing.expect_value(t, len(arr), 3)
+
+	s0 := arr[0].(json.Object)
+	testing.expect_value(t, ext_obj_str(s0, "ref"), "@e7") // Invoice #404 Pay, NOT #401 @e1!
+	s1 := arr[1].(json.Object)
+	testing.expect_value(t, ext_obj_str(s1, "ref"), "@e14") // Invoice #407 Archive, NOT #401 @e2!
+	s2 := arr[2].(json.Object)
+	testing.expect_value(t, ext_obj_str(s2, "from_ref"), "@e20")
+	x1 := ext_obj_f64(s2, "x1")
+	testing.expect(t, x1 >= 0.22 && x1 <= 0.40, fmt.tprintf("drag to_right_of Backlog must land inside In Progress [0.22..0.40], got %.3f", x1))
+}
+
+@(test)
+test_iwork_modal_window_discovery_and_sparse_ax_ocr_dedup :: proc(t: ^testing.T) {
+	defer free_all(context.temp_allocator)
+	// 1. iWork cold launch with only a layer-8 NSOpenPanel / Template Chooser sheet
+	modal := Cua_Window_Info{window_id = 5001, pid = 900, w = 820, h = 560, layer = 8, is_onscreen = true}
+	copy(modal.title[:], "Open")
+	wins_modal := [1]Cua_Window_Info{modal}
+	wid, _, _ := select_best_app_window_ex(wins_modal[:], 900)
+	testing.expect_value(t, wid, u32(5001))
+
+	// 2. When both a normal layer-0 document window and layer-8 modal exist, layer-0 document wins
+	doc := Cua_Window_Info{window_id = 5002, pid = 900, w = 820, h = 560, layer = 0, is_onscreen = true}
+	copy(doc.title[:], "Untitled.pages")
+	wins_both := [2]Cua_Window_Info{modal, doc}
+	wid2, _, _ := select_best_app_window_ex(wins_both[:], 900)
+	testing.expect_value(t, wid2, u32(5002))
+
+	// 3. Sparse-AX + Reflex OCR merge deduplicates overlapping boxes (IoU >= 0.55) while keeping new OCR nodes
+	ax := [2]Ui_Node{
+		{role = .Text_Field, label = "Search", bounds = Rect{0.05, 0.04, 0.20, 0.04}},
+		{role = .Static_Text, label = "València 12°", bounds = Rect{0.40, 0.12, 0.22, 0.08}},
+	}
+	ocr := [3]Ui_Node{
+		{role = .Static_Text, label = "Search", bounds = Rect{0.05, 0.04, 0.20, 0.04}, flags = {.Ocr_Derived}},       // duplicate -> drop
+		{role = .Static_Text, label = "Bucharest 8°", bounds = Rect{0.05, 0.22, 0.20, 0.05}, flags = {.Ocr_Derived}}, // distinct -> keep
+		{role = .Static_Text, label = "10-Day Forecast", bounds = Rect{0.40, 0.45, 0.30, 0.06}, flags = {.Ocr_Derived}}, // distinct -> keep
+	}
+	merged := merge_ax_and_ocr_nodes_dedup(ax[:], ocr[:], 32, context.temp_allocator)
+	testing.expect_value(t, len(merged), 4)
+	testing.expect_value(t, merged[2].label, "Bucharest 8°")
+	testing.expect_value(t, merged[3].label, "10-Day Forecast")
 }

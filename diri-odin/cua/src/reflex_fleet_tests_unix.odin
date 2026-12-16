@@ -66,7 +66,12 @@ fake_reflex_serve :: proc(srv: ^Fake_Reflex_Server) {
 						}
 					case "reflex.state_diff":
 						srv.saw_diff = true
-						resp = `{"jsonrpc":"2.0","id":1,"result":{"ok":true,"similarity":0.985}}` + "\n"
+						aid := params != nil ? jstr(params, "app_id") : ""
+						if aid == "com.apple.dt.Devices" {
+							resp = `{"jsonrpc":"2.0","id":1,"result":{"ok":true,"similarity":0.985}}` + "\n"
+						} else {
+							resp = `{"jsonrpc":"2.0","id":1,"result":{"ok":false,"error":"checkpoint or state not found"}}` + "\n"
+						}
 					case "reflex.verified_act":
 						srv.saw_verified = true
 						resp = `{"jsonrpc":"2.0","id":1,"result":{"ok":true,"executed":true,"verified":true,"retried":false,"rewound":false,"is_stuck":false,"is_ood":false,"state":"dm_sent","similarity":0.97}}` + "\n"
@@ -129,7 +134,7 @@ test_reflex_unix_socket_roundtrip_state_and_device_hub :: proc(t: ^testing.T) {
 		st_ood, _, is_st2, is_od2, cls3 := reflex_sidecar_state_classify(501, 601, "com.apple.dt.Devices", "ood_trigger", context.temp_allocator)
 		testing.expect(t, cls3 && st_ood == "captcha_modal" && !is_st2 && is_od2)
 
-		dsim, dok := reflex_sidecar_state_diff(501, 601, "step_0_click")
+		dsim, dok := reflex_sidecar_state_diff(501, 601, "com.apple.dt.Devices", "step_0_click")
 		testing.expect(t, dok && dsim > 0.98)
 
 		va, va_ok := reflex_sidecar_verified_act(501, 601, "com.apple.dt.Devices", `{"op":"click","name":"Send"}`, "dm_sent", true, "cp_send", context.temp_allocator)
