@@ -368,6 +368,7 @@ term_end_tick :: proc(app: ^App_State) {
 		if ts.remote {
 			// The host reports every ending before the pane reads EOF; this only covers a link that
 			// closed without one.
+			if move_owns_sid(remote_agent_sid(a)) do continue // machine_move.odin: the move ended it
 			term_end_set(ts, .Remote_Ended, -1)
 			if ri := remote_record_index(remote_agent_sid(a)); ri >= 0 do g_remote.records[ri].end_kind = .Remote_Ended
 			sbg_mark_dirty(app, false)
