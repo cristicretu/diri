@@ -338,6 +338,7 @@ Cmd_Item_Kind :: enum {
 	Open_Folder,    // enters the ⌘P folders page (folder_palette.odin)
 	Folder_Path,    // a folder on the ⌘P page
 	Toggle_Auto_Speak,
+	Toggle_Chat_Speak,
 	Connect_Host, // enters the ⌘K hosts page (remote_ui.odin)
 	Host_Item,    // a host on that page
 	Open_Closed_Note, // a closed note (notes_closed.odin), search_idx = its index
@@ -720,7 +721,8 @@ app_build_prefs_snapshot :: proc(app: ^App_State) -> Store_Prefs {
 		locale               = int(app.locale),
 		alerts_on             = app.alerts_on,
 		sounds_on             = app.sounds_on,
-		auto_speak            = app.voice.auto_speak_enabled,
+		auto_speak            = app.voice.speak_mode == .All_Chats,
+		speak_mode            = voice_speak_mode_id(app.voice.speak_mode),
 		tts_voice             = voice_tts_voice_id(&app.voice),
 		followup_mode         = int(app.followup_mode),
 		default_model         = model_current(app).id,
@@ -801,7 +803,7 @@ sync_app_from_daemon :: proc(app: ^App_State) {
 		app.sounds_on = st.prefs.sounds_on
 		app.notify.bg_only = st.prefs.notify_bg_only
 		app.notify.sounds = notify_sounds_decode(st.prefs.notify_sounds, st.prefs.sounds_on)
-		app.voice.auto_speak_enabled = st.prefs.auto_speak
+		_ = voice_set_speak_mode(&app.voice, voice_speak_mode_from_id(st.prefs.speak_mode, st.prefs.auto_speak))
 		voice_set_voice_id(&app.voice, st.prefs.tts_voice)
 		app.followup_mode = (st.prefs.followup_mode == 1) ? .Steer : .Queue
 		model_select_id(app, st.prefs.default_model)
@@ -3303,9 +3305,18 @@ build_command_entries :: proc(app: ^App_State, query: string, out: ^[48]Cmd_Entr
 		out[n] = Cmd_Entry{kind = .Check_Updates, agent_idx = -1, label = lbl}
 		n += 1
 	}
-	if lbl := "Read replies aloud"; HAS_VOICE && contains_ci(lbl, query) && n < len(out) {
-		out[n] = Cmd_Entry{kind = .Toggle_Auto_Speak, agent_idx = -1, label = lbl, shortcut = app.voice.auto_speak_enabled ? "On" : "Off"}
-		n += 1
+	if HAS_VOICE {
+		cur_tid := app_active_thread_id(app)
+		if len(cur_tid) > 0 && app.voice.speak_mode != .Off {
+			if lbl := "Read this chat aloud"; contains_ci(lbl, query) && n < len(out) {
+				out[n] = Cmd_Entry{kind = .Toggle_Chat_Speak, agent_idx = -1, label = lbl, shortcut = voice_thread_reads_aloud(&app.voice, cur_tid) ? "On" : "Off"}
+				n += 1
+			}
+		}
+		if lbl := "Read replies aloud"; contains_ci(lbl, query) && n < len(out) {
+			out[n] = Cmd_Entry{kind = .Toggle_Auto_Speak, agent_idx = -1, label = lbl, shortcut = notify_speak_mode_label(app.locale, app.voice.speak_mode)}
+			n += 1
+		}
 	}
 	// Installed TUI agents first (MRU-ordered!), then uninstalled ones!
 	inst_tuis: [8]Launcher_Item
@@ -3396,7 +3407,9 @@ execute_command :: proc(app: ^App_State, entry: Cmd_Entry, dlg_r, settings_r: Re
 	case .Folder_Path:
 		folder_palette_execute(app, entry)
 	case .Toggle_Auto_Speak:
-		cvoice_set_auto_speak(app, !app.voice.auto_speak_enabled)
+		cvoice_cycle_speak_mode(app)
+	case .Toggle_Chat_Speak:
+		_ = cvoice_toggle_thread_speak(app, app_active_thread_id(app))
 	case .Connect_Host:
 		remote_palette_enter(app)
 	case .Host_Item:
@@ -4305,23 +4318,22 @@ app_frame :: proc "c" (
 		voice_mark_tts_speaking(&g_app.voice, voice_is_speaking_now())
 		if cvoice_tick(&g_app, dt) do voice_fast_anim = true // dictation pill + live draft (composer_voice.odin)
 		if msg_actions_tick(&g_app, dt) do voice_fast_anim = true // message hover actions (message_actions.odin)
-		// Auto-speak completed assistant response when TTS read-aloud is enabled!
-		if g_app.voice.auto_speak_enabled && !g_app.voice.tts_interrupted_by_user {
-			if al := app_active_store_thread(&g_app); al != nil && !al.running && len(al.messages) > 0 {
-				last_m := &al.messages[len(al.messages) - 1]
-				if !last_m.from_user && len(last_m.text) > 0 {
-					cur_tid := al.id
-					same_tid := (g_app.voice_last_spoken_tlen == len(cur_tid) && string(g_app.voice_last_spoken_tid[:g_app.voice_last_spoken_tlen]) == cur_tid)
-					if !same_tid || g_app.voice_last_spoken_len != len(last_m.text) {
-						spoken := voice_prepare_reply_for_tts(&g_app.voice, last_m.text, context.temp_allocator)
-						if len(spoken) > 0 {
-							voice_speak(&g_app.voice, spoken)
-							cvoice_mark_reading(cur_tid, len(al.messages) - 1)
-						}
-						g_app.voice_last_spoken_len = len(last_m.text)
-						n := min(len(cur_tid), len(g_app.voice_last_spoken_tid))
-						copy(g_app.voice_last_spoken_tid[:n], cur_tid[:n])
-						g_app.voice_last_spoken_tlen = n
+		// Auto-speak freshly finished replies in chats with read-aloud enabled (global All_Chats or per-chat toggle).
+		if g_app.voice.speak_mode != .Off {
+			for &th in g_app.client.state.threads {
+				last_from_user := true
+				last_text_len := 0
+				if len(th.messages) > 0 {
+					lm := &th.messages[len(th.messages) - 1]
+					last_from_user = lm.from_user
+					last_text_len = len(lm.text)
+				}
+				if voice_poll_thread_completion(&g_app.voice, th.id, th.running, len(th.messages), last_from_user, last_text_len) && !g_app.voice.tts_interrupted_by_user {
+					last_m := &th.messages[len(th.messages) - 1]
+					spoken := voice_prepare_reply_for_tts(&g_app.voice, last_m.text, context.temp_allocator)
+					if len(spoken) > 0 {
+						voice_speak(&g_app.voice, spoken)
+						cvoice_mark_reading(th.id, len(th.messages) - 1)
 					}
 				}
 			}
@@ -6357,6 +6369,9 @@ app_frame :: proc "c" (
 				}
 				if handled_split_hdr do continue
 			}
+			if !is_home && !active_no_composer && active_si < 0 && cvoice_header_click(&g_app, active_tid, ev.x, ev.y) {
+				continue
+			}
 			if !is_home && !active_no_composer && active_si < 0 && cua_computer_click(&g_app, active_tid, ev.x, ev.y) {
 				continue
 			}
@@ -7449,6 +7464,7 @@ app_frame :: proc "c" (
 				bc_x := toolbar_text_x(sheet.x, sb_toggle_r) // toolbar.odin
 				bc_right := ws_btn_r.w > 0 ? ws_btn_r.x - 10.0 : toolbar_right(sheet, width, sb_toggle_r)
 				if !active_no_composer && active_si < 0 {
+					bc_right = cvoice_draw_header_btn(&dl, &g_app, &th, active_tid, bc_right, sheet.y, hdr_h, mx, my, blocked)
 					bc_right = cua_computer_draw_header_btn(&dl, &th, active_tid, bc_right, sheet.y, hdr_h, mx, my, blocked)
 				}
 				// Subtle provenance taint pill + Reset trust button in header when thread is tainted by an external event!
