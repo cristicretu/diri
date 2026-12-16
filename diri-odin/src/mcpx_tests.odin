@@ -510,6 +510,38 @@ test_mcpx_end_to_end :: proc(t: ^testing.T) {
 	testing.expect_value(t, r4.status, 202)
 	mcpx_http_resp_destroy(&r4)
 
+	// Many agents with many servers leave more than 64 connections open. The next one, which may be
+	// the browser back from a sign-in, is still answered.
+	{
+		diri_phone_raise_nofile(2048)
+		idle: [100]i32
+		for &fd in idle do fd = diri_phone_connect_local(i32(port))
+		for _ in 0 ..< 200 {
+			if sync.atomic_load(&g_mcpx.gw.conns) >= len(idle) do break
+			time.sleep(10 * time.Millisecond)
+		}
+		testing.expect(t, sync.atomic_load(&g_mcpx.gw.conns) >= len(idle))
+		cb := mcpx_http("GET", fmt.tprintf("http://127.0.0.1:%d/oauth/callback?state=x&code=y", port), nil, "", 10)
+		testing.expect_value(t, cb.status, 200)
+		testing.expect_value(t, mcpx_header(cb.headers, "connection"), "close") // busy: gives its place back
+		mcpx_http_resp_destroy(&cb)
+
+		// Full: a new connection waits for a place instead of being dropped.
+		sync.atomic_store(&g_mcpx.gw.conns_max, 50)
+		time.sleep(50 * time.Millisecond)
+		waiting := diri_phone_connect_local(i32(port))
+		testing.expect(t, phone_send_all(waiting, "GET /oauth/callback?state=x&code=y HTTP/1.1\r\nHost: 127.0.0.1\r\n\r\n"))
+		pfd := posix.pollfd{fd = posix.FD(waiting), events = {.IN}}
+		testing.expect_value(t, posix.poll(&pfd, 1, 300), 0)
+		for fd in idle do diri_fd_close(fd)
+		testing.expect_value(t, posix.poll(&pfd, 1, 10_000), 1)
+		b: [64]u8
+		n := posix.recv(posix.FD(waiting), &b[0], len(b), {})
+		testing.expect(t, n > 0 && strings.has_prefix(string(b[:max(n, 0)]), "HTTP/1.1 200"))
+		diri_fd_close(waiting)
+		sync.atomic_store(&g_mcpx.gw.conns_max, 0)
+	}
+
 	// One upstream connection for every agent.
 	for i in 0 ..< 4 {
 		txt, bad := call(fmt.tprintf("t-agent-%d", i), "plain", "echo", `{"message":"m"}`)
