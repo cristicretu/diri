@@ -884,3 +884,128 @@ test_term_link_hover_visual :: proc(t: ^testing.T) {
 		render_state(quads, cap, ts, vp, tw, th_h, dark, m.ox + m.cell_w * 36.5, m.oy + m.cell_h * 3.5, false, fmt.ctprintf("%s/hover-markdown-%s.png", png, tag))
 	}
 }
+
+@(test)
+test_term_run_clip_w_widens_non_ascii_into_blank :: proc(t: ^testing.T) {
+	cw := f32(8.4)
+	row := [4]Term_Cell{
+		{ch = '⛁'},
+		{ch = ' '},
+		{ch = '⛀'},
+		{ch = 'A'},
+	}
+	// U+26C1 `⛁` followed by space widens to 2 cells so fallback symbols aren't clipped.
+	testing.expect_value(t, term_run_clip_w(row[:], 0, 1, '⛁', 0, cw, 200, cw), cw * 2.0)
+	// Followed by an occupied cell ('A'): stays 1 cell so it doesn't bleed onto the neighbor.
+	testing.expect_value(t, term_run_clip_w(row[:], 2, 3, '⛀', cw * 2, cw * 3, 200, cw), cw)
+	// Followed by NUL empty cell: widens to 2 cells.
+	row_nul := [2]Term_Cell{{ch = '⛶'}, {ch = 0}}
+	testing.expect_value(t, term_run_clip_w(row_nul[:], 0, 1, '⛶', 0, cw, 200, cw), cw * 2.0)
+	// PUA Nerd Font icon followed by space: still widens to 2 cells.
+	row_pua := [2]Term_Cell{{ch = 0xF07B}, {ch = ' '}}
+	testing.expect_value(t, term_run_clip_w(row_pua[:], 0, 1, 0xF07B, 0, cw, 200, cw), cw * 2.0)
+	// At the last column: no blank cell to spill into, stays 1 cell.
+	testing.expect_value(t, term_run_clip_w(row[:1], 0, 1, '⛁', 0, cw, 200, cw), cw)
+	// Clamped to viewport right edge when less than 2 cells remain.
+	testing.expect_value(t, term_run_clip_w(row[:], 0, 1, '⛁', 100, 100 + cw, 112, cw), f32(12))
+	// Followed by a wide continuation cell: never widens.
+	row_cont := [2]Term_Cell{{ch = '⛁'}, {ch = 0, meta = {wide_cont = true}}}
+	testing.expect_value(t, term_run_clip_w(row_cont[:], 0, 1, '⛁', 0, cw, 200, cw), cw)
+	// Plain ASCII stays at its run width.
+	row_ascii := [3]Term_Cell{{ch = 'A'}, {ch = ' '}, {ch = 'B'}}
+	testing.expect_value(t, term_run_clip_w(row_ascii[:], 0, 1, 'A', 0, cw, 200, cw), cw)
+	testing.expect_value(t, term_run_clip_w(row_ascii[:], 0, 2, 'A', 0, cw * 2, 200, cw), cw * 2)
+}
+
+@(test)
+test_term_draw_symbol_clip_quads :: proc(t: ^testing.T) {
+	sync.mutex_guard(&g_dterm_test_mu)
+	if !testing.expect(t, diri_os_headless_init(2.0, 1.0), "Metal headless") do return
+
+	ts := term_session_create(40, 4, true)
+	defer term_session_destroy(ts)
+	term_feed(ts, transmute([]u8)string("⛁ System\r\n⛁A"))
+	ts.cursor_visible = false
+
+	th := theme_build(.Neutral, true, false)
+	cap: i32
+	quads := diri_os_headless_quad_buf(&cap)
+	dl := Draw_List{quads = quads, cap = cap, count = 0}
+	vp := Rect{8, 8, 400, 120}
+	_ = draw_terminal_pane(&dl, ts, vp, true, &th, 0)
+
+	m := term_compute_viewport_metrics(vp)
+	// Row 0 col 0 (`⛁ `): its glyph quad's clip box must extend past 1 cell width.
+	// Row 1 col 0 (`⛁A`): its glyph quad's clip box must stay within 1 cell width.
+	found_wide, found_tight := false, false
+	for i in 0 ..< dl.count {
+		q := quads[i]
+		if q.kind != 1 do continue // text glyph quad
+		if q.clip_x >= m.ox - 1.5 && q.clip_x <= m.ox + 1.5 {
+			if q.clip_w >= m.cell_w * 1.8 do found_wide = true
+			if q.clip_w <= m.cell_w + 1.5 do found_tight = true
+		}
+	}
+	testing.expect(t, found_wide, "expected `⛁ ` clip box to widen into following blank cell")
+	testing.expect(t, found_tight, "expected `⛁A` clip box to stay within 1 cell")
+}
+
+@(test)
+test_term_symbol_clip_visual :: proc(t: ^testing.T) {
+	png, has_png := os.lookup_env("DIRI_TERM_SYMBOL_PNG", context.allocator)
+	if !has_png do return
+	defer delete(png)
+
+	sync.mutex_lock(&g_dterm_test_mu)
+	defer sync.mutex_unlock(&g_dterm_test_mu)
+	defer free_all(context.temp_allocator)
+	context.allocator = runtime.default_allocator()
+
+	saved_fam := strings.clone(term_font_family())
+	saved_pt := g_term_font_pt
+	defer {
+		term_font_set_family(saved_fam)
+		delete(saved_fam)
+		term_font_set(saved_pt)
+	}
+	_ = os.make_directory_all(png)
+	if !testing.expect(t, diri_os_headless_init(2.0, 1.0), "Metal headless") do return
+
+	cap: i32
+	quads := diri_os_headless_quad_buf(&cap)
+
+	// Recreate Claude Code's /context grid & legend (U+26C0 ⛀, U+26C1 ⛁, U+26F6 ⛶, U+26DD ⛝).
+	ts := term_session_create(66, 15, true)
+	defer term_session_destroy(ts)
+	sample :=
+		"  \x1b[1mContext usage\x1b[0m\r\n" +
+		"  \x1b[38;2;150;150;158m⛀ ⛁ ⛁ ⛁ \x1b[38;2;90;175;125m⛀ \x1b[38;2;205;125;95m⛀ \x1b[38;2;225;185;70m⛁ \x1b[38;2;130;125;185m⛁ ⛁ ⛁\x1b[0m   Opus 5.5\r\n" +
+		"  \x1b[38;2;130;125;185m⛁ ⛁ \x1b[38;2;140;140;148m⛶ ⛶ ⛶ ⛶ ⛶ ⛶ ⛶ ⛶\x1b[0m   \x1b[90mclaude-opus-5-5\x1b[0m\r\n" +
+		"  \x1b[38;2;140;140;148m⛶ ⛶ ⛶ ⛶ ⛶ ⛶ ⛶ ⛶ ⛶ ⛶\x1b[0m   \x1b[90m41.3k/400k tokens (10%)\x1b[0m\r\n" +
+		"  \x1b[38;2;140;140;148m⛶ ⛶ ⛶ ⛶ ⛶ ⛶ ⛶ ⛶ ⛶ ⛶\x1b[0m\r\n" +
+		"  \x1b[38;2;140;140;148m⛶ ⛶ ⛶ ⛶ ⛶ ⛶ ⛶ ⛶ ⛶ ⛶\x1b[0m   \x1b[90mEstimated tokens by category\x1b[0m\r\n" +
+		"  \x1b[38;2;140;140;148m⛶ ⛶ ⛶ ⛶ ⛶ ⛶ ⛶ ⛶ ⛶ ⛶\x1b[0m   \x1b[38;2;150;150;158m⛁\x1b[0m \x1b[1mSystem prompt:\x1b[0m \x1b[90m2.7k (0.7%)\x1b[0m\r\n" +
+		"  \x1b[38;2;140;140;148m⛶ ⛶ ⛶ ⛶ ⛶ ⛶ ⛶ ⛶ ⛶ ⛶\x1b[0m   \x1b[38;2;150;150;158m⛁\x1b[0m \x1b[1mSystem tools:\x1b[0m \x1b[90m10.8k (3%)\x1b[0m\r\n" +
+		"  \x1b[38;2;140;140;148m⛶ ⛶ ⛶ ⛶ ⛶ ⛶ ⛶ ⛶ ⛶ ⛶\x1b[0m   \x1b[38;2;90;175;125m⛁\x1b[0m \x1b[1mMCP server instructions:\x1b[0m \x1b[90m215 (0.1%)\x1b[0m\r\n" +
+		"  \x1b[38;2;140;140;148m⛶ ⛶ ⛶ ⛶ ⛶ ⛶ ⛶ ⛶ ⛶ ⛶\x1b[0m   \x1b[38;2;205;125;95m⛁\x1b[0m \x1b[1mMemory files:\x1b[0m \x1b[90m928 (0.2%)\x1b[0m\r\n" +
+		"  \x1b[38;2;140;140;148m⛶ ⛶ ⛶ ⛶ ⛶ ⛶ ⛶ ⛶ ⛶ ⛶\x1b[0m   \x1b[38;2;225;185;70m⛁\x1b[0m \x1b[1mSkills:\x1b[0m \x1b[90m4.9k (1%)\x1b[0m\r\n" +
+		"  \x1b[38;2;140;140;148m⛶ ⛶ ⛶ ⛶ ⛶ ⛶ ⛶ ⛶ ⛶ ⛶\x1b[0m   \x1b[38;2;130;125;185m⛁\x1b[0m \x1b[1mMessages:\x1b[0m \x1b[90m21.7k (5%)\x1b[0m\r\n" +
+		"  \x1b[38;2;140;140;148m⛶ ⛶ ⛝ ⛝ ⛝ ⛝ ⛝ ⛝ ⛝ ⛝\x1b[0m   \x1b[38;2;140;140;148m⛶\x1b[0m \x1b[1mFree space:\x1b[0m \x1b[90m325.7k (81%)\x1b[0m\r\n" +
+		"                        \x1b[38;2;140;140;148m⛝\x1b[0m \x1b[90mAutocompact buffer: 33k (8%)\x1b[0m"
+	term_feed(ts, transmute([]u8)sample)
+	ts.cursor_visible = false
+
+	term_font_set(14)
+	term_font_set_family("")
+
+	tw, th_h := f32(580), f32(310)
+	for dark in ([2]bool{true, false}) {
+		th := theme_build(.Neutral, dark, false)
+		tbg := surface_color(&th, 1); tbg[3] = 1
+		dl := Draw_List{quads = quads, cap = cap, count = 0}
+		draw_rect(&dl, Rect{0, 0, tw, th_h}, tbg, 0)
+		_ = draw_terminal_pane(&dl, ts, Rect{8, 8, tw - 16, th_h - 16}, true, &th, 0)
+		tag := dark ? "dark" : "light"
+		_ = diri_os_headless_render_png(fmt.ctprintf("%s/context-%s.png", png, tag), dl.count, tw, th_h, &tbg[0])
+	}
+}

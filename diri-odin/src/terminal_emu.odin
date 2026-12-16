@@ -2023,6 +2023,26 @@ term_resolve_cell_fg :: proc(c: Term_Style, default_fg, default_bg: Color, dark:
 	return fg
 }
 
+// Non-ASCII single-column symbols and Nerd Font icons (e.g. U+26C1 `⛁` / U+26F6 `⛶` in Claude
+// Code's `/context`, or non-Mono PUA glyphs) often come from fallback fonts wider than one
+// monospace cell. When followed by a blank cell, widen the clip box up to two cells so the glyph
+// is not sliced off on the right (matching Terminal.app, Ghostty, and iTerm2).
+term_run_clip_w :: proc(
+	row_cells: []Term_Cell,
+	start_x, end_x: int,
+	ch: rune,
+	rb_x0, rb_x1, vp_right, cell_w: f32,
+) -> f32 {
+	box_w := max(cell_w, rb_x1 - rb_x0)
+	if end_x - start_x == 1 && ch > 0x7E && end_x < len(row_cells) {
+		next := row_cells[end_x]
+		if !next.wide_cont && (next.ch == ' ' || next.ch == 0) {
+			box_w = min(max(box_w, vp_right - rb_x0), cell_w * 2.0)
+		}
+	}
+	return box_w
+}
+
 draw_terminal_pane :: proc(
 	dl: ^Draw_List,
 	ts: ^Term_Session,
@@ -2282,12 +2302,7 @@ draw_terminal_pane :: proc(
 				rb := term_cell_bounds(ox, oy, cell_w, cell_h, start_x, vis_y, x - start_x)
 				text_x := ox + f32(start_x) * cell_w
 				run_str := string(run_buf[:run_len])
-				box_w := max(cell_w, rb.x1 - rb.x0)
-				// Allow wide Nerd Font / Powerline PUA glyphs to extend into a following blank cell
-				// (matching Terminal.app, Ghostty, and iTerm2 for non-Mono Nerd Fonts like MesloLGS NF).
-				if x - start_x == 1 && c.ch >= 0xE000 && x < nc && (row_cells[x].ch == ' ' || row_cells[x].ch == 0) {
-					box_w = min(max(box_w, vp.x + vp.w - rb.x0), cell_w * 2.0)
-				}
+				box_w := term_run_clip_w(row_cells[:nc], start_x, x, c.ch, rb.x0, rb.x1, vp.x + vp.w, cell_w)
 				box := Rect{rb.x0, rb.y0, box_w, rb.y1 - rb.y0}
 				draw_text_centered_y(dl, run_str, text_x, box, font_pt, fg_col, .Terminal)
 				if (ca.flags & TERM_FLAG_BOLD) != 0 {
