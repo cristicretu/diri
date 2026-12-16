@@ -382,6 +382,8 @@ Act_Harvest_List :: struct {
 	max_pages:    int,    // default 5, clamped 1..15
 	direction:    string, // "down" (default) or "up"
 	stop_text:    string, // optional | OR-separated stop condition
+	into:         string, // optional "@pipe:<name>" destination for zero-token ingestion
+	dedupe_by:    string, // optional dedupe key column when writing to `into`
 	verify_state: string,
 	auto_rewind:  bool,
 	state_name:   string,

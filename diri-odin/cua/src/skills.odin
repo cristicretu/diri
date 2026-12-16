@@ -29,6 +29,7 @@ SKILL_SCHEMA_VERSION :: 1
 SKILL_BROKEN_AFTER   :: 3
 SKILL_MAX_STEPS      :: 64
 SKILL_MAX_ITEMS      :: 50
+SKILL_PIPE_MAX_BATCH :: 200
 SKILL_KEPT_VERSIONS  :: 5
 SKILL_KEPT_APP_VERS  :: 10
 SKILL_HISTORY_RUNS   :: 20
@@ -1930,6 +1931,8 @@ skills_step_to_action_raw :: proc(so: json.Object, allocator := context.temp_all
 			max_pages = clamp(mp, 1, 15),
 			direction = strings.clone(jstr(src, "direction", "down"), allocator),
 			stop_text = strings.clone(jstr(src, "stop_text"), allocator),
+			into      = strings.clone(jstr(src, "into", jstr(src, "into_pipe")), allocator),
+			dedupe_by = strings.clone(jstr(src, "dedupe_by"), allocator),
 		}, true, ""
 	case "drag":
 		return Act_Drag{
@@ -2111,6 +2114,7 @@ skills_run_once :: proc(
 	fast_batch := false,
 	collected_out: ^string = nil,
 	harvested_out: ^[dynamic]string = nil,
+	collected_fields_out: ^map[string]string = nil,
 ) -> (ok: bool, fail: Skill_Failure) {
 	is_browser := ext_is_surface(surface) || surface_id_prefix(surface) == "tab"
 	is_mirror := surface_id_prefix(surface) == "mirror"
@@ -2260,13 +2264,24 @@ skills_run_once :: proc(
 		op_lc := strings.to_lower(strings.trim_space(jstr(so, "op")), context.temp_allocator)
 		if op_lc == "collect" || op_lc == "read" {
 			if bok, bfail := flush_batch(ctx, surface, agent, &batch, &batch_json, batch_start, false, true, harvested_out); !bok do return false, bfail
-			if collected_out != nil {
+			if collected_out != nil || collected_fields_out != nil {
 				txt := skills_collect_snapshot_text(ctx, surface, agent, jbool(so, "refresh", false), jint(so, "max_chars", 640), context.temp_allocator)
 				if len(txt) > 0 {
-					if len(collected_out^) > 0 {
-						collected_out^ = fmt.tprintf("%s\n%s", collected_out^, txt)
-					} else {
-						collected_out^ = txt
+					if collected_out != nil {
+						if len(collected_out^) > 0 {
+							collected_out^ = fmt.tprintf("%s\n%s", collected_out^, txt)
+						} else {
+							collected_out^ = txt
+						}
+					}
+					if collected_fields_out != nil {
+						as_key := strings.trim_space(jstr(so, "as", jstr(so, "label", "collected")))
+						if len(as_key) == 0 do as_key = "collected"
+						if prev, exists := collected_fields_out^[as_key]; exists && len(prev) > 0 {
+							collected_fields_out^[as_key] = fmt.tprintf("%s\n%s", prev, txt)
+						} else {
+							collected_fields_out^[as_key] = txt
+						}
 					}
 				}
 			}
@@ -3003,15 +3018,123 @@ skills_load_target_skill :: proc(eng: ^Skill_Engine, args: json.Object, allocato
 }
 
 @(private = "file")
+skills_pipe_row_to_args_obj :: proc(params: []Skill_Param, row: Pipe_Row, allocator := context.temp_allocator) -> json.Object {
+	obj := make(json.Object, len(params), allocator)
+	for p in params {
+		val, ok := row[p.name]
+		if !ok do continue
+		switch p.kind {
+		case .String:
+			obj[p.name] = json.String(val)
+		case .Number:
+			if f, fok := strconv.parse_f64(strings.trim_space(val)); fok {
+				obj[p.name] = json.Float(f)
+			} else {
+				obj[p.name] = json.String(val)
+			}
+		case .Boolean:
+			low := strings.to_lower(strings.trim_space(val), context.temp_allocator)
+			if low == "true" || low == "1" {
+				obj[p.name] = json.Boolean(true)
+			} else if low == "false" || low == "0" {
+				obj[p.name] = json.Boolean(false)
+			} else {
+				obj[p.name] = json.String(val)
+			}
+		}
+	}
+	return obj
+}
+
+@(private = "file")
 skills_action_run :: proc(ctx: ^Mcp_Context, args: json.Object, agent: string, allocator := context.allocator) -> (string, bool) {
 	eng := ctx.skills
 	sk, sok, serr := skills_load_target_skill(eng, args, context.temp_allocator)
 	if !sok do return strings.clone(serr, allocator), true
 
-	// Build item list (`args_list` or single `args`).
+	from_pipe := strings.trim_space(jstr(args, "from_pipe"))
+	into_pipe := strings.trim_space(jstr(args, "into_pipe", jstr(args, "into")))
+	merge_key := strings.trim_space(jstr(args, "merge_key"))
+	dedupe_by := strings.trim_space(jstr(args, "dedupe_by"))
+	if len(into_pipe) > 0 {
+		if _, ok_ip := pipe_normalize_name(into_pipe, context.temp_allocator); !ok_ip {
+			return strings.clone("computer_skill_invalid: invalid into_pipe name (must match [a-zA-Z0-9_-]{1,64})", allocator), true
+		}
+	}
+
+	// Build item list (`from_pipe`, `args_list`, or single `args`).
 	items := make([dynamic]json.Value, 0, 8, context.temp_allocator)
+	pipe_source_rows := make([dynamic]Pipe_Row, 0, 0, context.temp_allocator)
 	is_batch := false
-	if lv, has_l := args["args_list"]; has_l {
+	pipe_total_matched := 0
+	pipe_offset := 0
+	pipe_has_next := false
+	pipe_next_offset := 0
+	from_pipe_ref := ""
+
+	if len(from_pipe) > 0 {
+		safe_fp, ok_fp := pipe_normalize_name(from_pipe, context.temp_allocator)
+		if !ok_fp {
+			return strings.clone("computer_skill_invalid: invalid from_pipe name (must match [a-zA-Z0-9_-]{1,64})", allocator), true
+		}
+		from_pipe_ref = pipe_format_ref(safe_fp, context.temp_allocator)
+		is_batch = true
+
+		ff := jstr(args, "filter_field")
+		fc := jstr(args, "filter_contains")
+		fnc := jstr(args, "filter_not_contains")
+		sb_col := jstr(args, "pipe_sort_by", jstr(args, "sort_by"))
+		pdesc := jbool(args, "pipe_desc", jbool(args, "desc", false))
+		if fv, has_f := args["pipe_filter"]; has_f {
+			if fo, ok_f := fv.(json.Object); ok_f {
+				if v := jstr(fo, "field"); len(v) > 0 do ff = v
+				if v := jstr(fo, "contains"); len(v) > 0 do fc = v
+				if v := jstr(fo, "not_contains"); len(v) > 0 do fnc = v
+				if v := jstr(fo, "sort_by"); len(v) > 0 do sb_col = v
+				if _, has_d := fo["desc"]; has_d do pdesc = jbool(fo, "desc", pdesc)
+			}
+		}
+
+		fmap: map[string]string
+		if mv, has_m := args["pipe_map"]; has_m {
+			if mo, ok_m := mv.(json.Object); ok_m {
+				fmap = make(map[string]string, len(mo), context.temp_allocator)
+				for k, v in mo {
+					if s, ok_s := v.(json.String); ok_s do fmap[k] = s
+				}
+			}
+		}
+
+		pipe_offset = max(0, jint(args, "pipe_offset", jint(args, "offset", 0)))
+		raw_lim := jint(args, "pipe_limit", jint(args, "batch_size", SKILL_MAX_ITEMS))
+		pipe_limit := clamp(raw_lim > 0 ? raw_lim : SKILL_MAX_ITEMS, 1, SKILL_PIPE_MAX_BATCH)
+
+		qrows, total_matched, qerr := pipe_query(from_pipe, ff, fc, fnc, sb_col, pdesc, pipe_offset, pipe_limit, context.temp_allocator)
+		if len(qerr) > 0 {
+			return fmt.aprintf("computer_skill_invalid: %s", qerr, allocator = allocator), true
+		}
+		pipe_total_matched = total_matched
+		pipe_next_offset = pipe_offset + len(qrows)
+		pipe_has_next = pipe_next_offset < total_matched
+		if len(qrows) == 0 {
+			sb := strings.builder_make(allocator)
+			strings.write_string(&sb, `{"ok":true,"skill":`)
+			write_json_string(&sb, sk.name)
+			fmt.sbprintf(&sb, `,"version":%d,"status":`, sk.version)
+			write_json_string(&sb, skill_status_str(sk.status))
+			strings.write_string(&sb, `,"from_pipe":`)
+			write_json_string(&sb, from_pipe_ref)
+			fmt.sbprintf(&sb, `,"total_matched":%d,"offset":%d,"ran":0,"succeeded":0,"failed":0,"duration_ms":0}}`, total_matched, pipe_offset)
+			return strings.to_string(sb), false
+		}
+		reserve(&items, len(qrows))
+		reserve(&pipe_source_rows, len(qrows))
+		for r in qrows {
+			eff_row := len(fmap) > 0 ? pipe_transform_map(r, fmap, context.temp_allocator) : r
+			append(&pipe_source_rows, eff_row)
+			append(&items, skills_pipe_row_to_args_obj(sk.params[:], eff_row, context.temp_allocator))
+		}
+	} else if lv, has_l := args["args_list"]; has_l {
 		larr, ok_l := lv.(json.Array)
 		if !ok_l do return strings.clone("computer_skill_invalid: args_list must be an array of args objects", allocator), true
 		is_batch = true
@@ -3022,7 +3145,7 @@ skills_action_run :: proc(ctx: ^Mcp_Context, args: json.Object, agent: string, a
 		append(&items, json.Null{})
 	}
 	if len(items) == 0 do return strings.clone("computer_skill_invalid: args_list is empty", allocator), true
-	if len(items) > SKILL_MAX_ITEMS {
+	if len(from_pipe) == 0 && len(items) > SKILL_MAX_ITEMS {
 		return fmt.aprintf("computer_skill_invalid: %d items; one run takes at most %d, so split it", len(items), SKILL_MAX_ITEMS, allocator = allocator), true
 	}
 	if sk.destructive && len(items) > 1 && !jbool(args, "confirm", false) {
@@ -3068,9 +3191,12 @@ skills_action_run :: proc(ctx: ^Mcp_Context, args: json.Object, agent: string, a
 		rewound:      bool,
 	}
 	results := make([dynamic]Item_Result, 0, len(checked), context.temp_allocator)
+	pipe_out_rows := make([dynamic]Pipe_Row, 0, len(into_pipe) > 0 ? len(checked) : 0, context.temp_allocator)
 	not_run := make([dynamic]int, 0, 4, context.temp_allocator)
 	has_first_fail := false
 	first_fail_json := ""
+	succeeded_cnt := 0
+	failed_cnt := 0
 
 	for item, idx in checked {
 		if (has_first_fail && !continue_on_error) || time.duration_milliseconds(time.tick_since(t_all)) >= SKILL_RUN_BUDGET_MS {
@@ -3080,8 +3206,15 @@ skills_action_run :: proc(ctx: ^Mcp_Context, args: json.Object, agent: string, a
 		t0 := time.tick_now()
 		fast_item := (idx < len(checked) - 1) && len(sk.postconditions_json) == 0
 		collected := ""
+		collected_fields: map[string]string
+		if len(into_pipe) > 0 {
+			collected_fields = make(map[string]string, 4, context.temp_allocator)
+		}
 		item_harvested := make([dynamic]string, 0, 0, context.temp_allocator)
-		rok, rfail := skills_run_once(ctx, &sk, item, .Full, target.surface, agent, fast_item, &collected, &item_harvested)
+		rok, rfail := skills_run_once(
+			ctx, &sk, item, .Full, target.surface, agent, fast_item,
+			&collected, &item_harvested, len(into_pipe) > 0 ? &collected_fields : nil,
+		)
 		ms := u64(time.duration_milliseconds(time.tick_since(t0)))
 
 		now := skills_now_ms()
@@ -3115,8 +3248,22 @@ skills_action_run :: proc(ctx: ^Mcp_Context, args: json.Object, agent: string, a
 		})
 
 		if rok {
+			succeeded_cnt += 1
 			append(&results, Item_Result{item = idx, ok = true, duration_ms = ms, collected = collected, harvested = item_harvested[:]})
+			if len(into_pipe) > 0 {
+				out_row := make(Pipe_Row, 8, context.temp_allocator)
+				if idx < len(pipe_source_rows) {
+					for skey, sval in pipe_source_rows[idx] do out_row[skey] = sval
+				}
+				for akey, aval in pipe_row_from_json(item, context.temp_allocator) do out_row[akey] = aval
+				for ckey, cval in collected_fields do out_row[ckey] = cval
+				if len(item_harvested) > 0 {
+					out_row["harvested"] = strings.join(item_harvested[:], "\n", context.temp_allocator)
+				}
+				append(&pipe_out_rows, out_row)
+			}
 		} else {
+			failed_cnt += 1
 			append(&results, Item_Result{item = idx, ok = false, duration_ms = ms, failed = rfail.part, failed_step = rfail.index, err_msg = rfail.message, collected = collected, harvested = item_harvested[:], ood_detected = rfail.ood_detected, rewound = rfail.rewound})
 			if !has_first_fail {
 				has_first_fail = true
@@ -3126,6 +3273,55 @@ skills_action_run :: proc(ctx: ^Mcp_Context, args: json.Object, agent: string, a
 				skills_run_recover(ctx, &sk, item, target.surface, agent)
 			}
 		}
+	}
+
+	if len(from_pipe) > 0 || len(into_pipe) > 0 {
+		pipe_sum_json := ""
+		if len(into_pipe) > 0 {
+			perr := ""
+			if len(merge_key) > 0 {
+				_, _, _, perr = pipe_upsert_batch(into_pipe, pipe_out_rows[:], merge_key)
+			} else {
+				_, _, perr = pipe_append(into_pipe, pipe_out_rows[:], dedupe_by)
+			}
+			if len(perr) > 0 {
+				return fmt.aprintf("pipe_error: %s", perr, allocator = allocator), true
+			}
+			pipe_sum_json, _ = pipe_summary(into_pipe, 3, context.temp_allocator)
+		}
+		all_ok := !has_first_fail && len(not_run) == 0
+		sb := strings.builder_make(allocator)
+		fmt.sbprintf(&sb, `{{"ok":%s,"skill":`, all_ok ? "true" : "false")
+		write_json_string(&sb, sk.name)
+		fmt.sbprintf(&sb, `,"version":%d,"status":`, sk.version)
+		write_json_string(&sb, skill_status_str(sk.status))
+		if len(from_pipe_ref) > 0 {
+			strings.write_string(&sb, `,"from_pipe":`)
+			write_json_string(&sb, from_pipe_ref)
+			fmt.sbprintf(&sb, `,"total_matched":%d,"offset":%d`, pipe_total_matched, pipe_offset)
+			if pipe_has_next {
+				fmt.sbprintf(&sb, `,"next_offset":%d`, pipe_next_offset)
+			}
+		}
+		fmt.sbprintf(&sb, `,"ran":%d,"succeeded":%d,"failed":%d,"duration_ms":%d`,
+			len(results), succeeded_cnt, failed_cnt, u64(time.duration_milliseconds(time.tick_since(t_all))))
+		if len(not_run) > 0 {
+			fmt.sbprintf(&sb, `,"not_run":%d`, len(not_run))
+		}
+		if len(pipe_sum_json) > 0 {
+			strings.write_string(&sb, `,"pipe":`)
+			strings.write_string(&sb, pipe_sum_json)
+		}
+		if has_first_fail {
+			strings.write_string(&sb, `,"first_failure":`)
+			strings.write_string(&sb, first_fail_json)
+		}
+		if len(drift_msg) > 0 {
+			strings.write_string(&sb, `,"drift":`)
+			write_json_string(&sb, drift_msg)
+		}
+		strings.write_byte(&sb, '}')
+		return strings.to_string(sb), false
 	}
 
 	if len(checked) == 1 && !is_batch {

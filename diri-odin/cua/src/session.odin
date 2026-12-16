@@ -287,6 +287,7 @@ Batch_Report :: struct {
 	delivery:       string,
 	verified:       bool,
 	harvested:      []string, // deduplicated rows collected by `harvest_list` ops in this batch
+	pipe_summary:   string,   // compact JSON summary when `harvest_list` wrote into a `@pipe:` dataset
 	// Self-verifying action receipt fields (populated when `verify_state` / `auto_rewind` is set):
 	state_verified: bool,
 	observed_state: string,
@@ -350,6 +351,7 @@ session_act_batch :: proc(
 	last_was_wait := false
 	last_committed_fresh := false
 	last_was_home := false
+	last_was_piped_harvest := false
 	prev_state_name := ""
 	obs_state_tmp := ""
 	harvested := make([dynamic]string, 0, 0, allocator)
@@ -395,10 +397,30 @@ session_act_batch :: proc(
 			}
 		}
 
-		ok, aerr := registry_exec_action(reg, sm, s, snap, act, &harvested)
+		h_act, is_h_pre := act.(Act_Harvest_List)
+		piped_harvest := is_h_pre && len(h_act.into) > 0
+		pipe_tmp_rows := make([dynamic]string, 0, 0, context.temp_allocator)
+		ok, aerr := registry_exec_action(reg, sm, s, snap, act, piped_harvest ? &pipe_tmp_rows : &harvested)
 		if !ok {
 			report.error_msg = strings.clone(aerr, allocator)
 			break
+		}
+		if piped_harvest {
+			prows := make([]Pipe_Row, len(pipe_tmp_rows), context.temp_allocator)
+			for row_txt, ri in pipe_tmp_rows {
+				pr := make(Pipe_Row, 2, context.temp_allocator)
+				pr["text"] = row_txt
+				prows[ri] = pr
+			}
+			_, _, perr := pipe_append(h_act.into, prows, h_act.dedupe_by)
+			if len(perr) > 0 {
+				report.error_msg = strings.clone(perr, allocator)
+				break
+			}
+			if sum, serr := pipe_summary(h_act.into, 3, allocator); len(serr) == 0 {
+				delete(report.pipe_summary, allocator)
+				report.pipe_summary = sum
+			}
 		}
 		report.executed += 1
 
@@ -488,6 +510,7 @@ session_act_batch :: proc(
 		st_act, is_scroll_to := act.(Act_Scroll_To)
 		_, is_harvest := act.(Act_Harvest_List)
 		last_was_wait = is_wait || is_harvest
+		last_was_piped_harvest = piped_harvest
 		last_committed_fresh = is_mirror && ((is_wait && (len(w_act.text) > 0 || len(w_act.not_text) > 0)) || (is_scroll_to && len(st_act.name) > 0) || is_harvest)
 		is_home := false
 		if ca, ok_c := act.(Act_Click); ok_c {
@@ -552,7 +575,7 @@ session_act_batch :: proc(
 		report.observed_state = strings.clone(obs_state_tmp, allocator)
 	}
 
-	if skip_final_observe && len(report.error_msg) == 0 {
+	if (skip_final_observe || last_was_piped_harvest) && len(report.error_msg) == 0 {
 		if len(s.focus_note) > 0 {
 			report.foreground = strings.clone(s.focus_note, allocator)
 			delete(s.focus_note)

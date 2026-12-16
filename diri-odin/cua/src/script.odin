@@ -34,7 +34,7 @@ script_step_op :: proc(aobj: json.Object, allocator := context.temp_allocator) -
 @(private = "file")
 script_is_orchestration_op :: proc(op: string, aobj: json.Object, cur_surface: string) -> bool {
 	switch op {
-	case "switch", "close", "assert", "read", "chapter", "check":
+	case "switch", "close", "assert", "read", "chapter", "check", "pipe":
 		return true
 	case "open":
 		// On an existing browser tab, `{"op":"open","url":"..."}` without `app` or `new_tab`
@@ -133,6 +133,7 @@ script_run_chunk :: proc(
 	allocator := context.temp_allocator,
 	harvested_out: ^[dynamic]string = nil,
 	receipt_out: ^Script_Verify_Receipt = nil,
+	pipe_results_out: ^[dynamic]string = nil,
 ) -> (out_text: string, executed: int, err_msg: string) {
 	if len(chunk) == 0 do return "", 0, ""
 	if len(surface) == 0 {
@@ -168,6 +169,9 @@ script_run_chunk :: proc(
 		for row in rep.harvested {
 			append(harvested_out, strings.clone(row, harvested_out.allocator))
 		}
+	}
+	if pipe_results_out != nil && len(rep.pipe_summary) > 0 {
+		append(pipe_results_out, strings.clone(rep.pipe_summary, pipe_results_out.allocator))
 	}
 	if receipt_out != nil {
 		if rep.state_verified do receipt_out.state_verified = true
@@ -343,6 +347,7 @@ mcp_run_script :: proc(
 	reads := make([dynamic]string, 0, 4, context.temp_allocator)
 	read_labels := make([dynamic]string, 0, 4, context.temp_allocator)
 	harvested := make([dynamic]string, 0, 0, context.temp_allocator)
+	pipe_results := make([dynamic]string, 0, 2, context.temp_allocator)
 	notes := make([dynamic]string, 0, 4, context.temp_allocator) // from every chunk; `diff` is only the last one's
 	receipt: Script_Verify_Receipt
 
@@ -370,7 +375,7 @@ mcp_run_script :: proc(
 			is_last := (j == len(arr))
 			diff, n_exec, cerr := script_run_chunk(
 				ctx, cur_surface, agent, arr[i:j], stop_ch,
-				is_last ? find_q : "", is_last ? max_chars : 0, context.temp_allocator, &harvested, &receipt,
+				is_last ? find_q : "", is_last ? max_chars : 0, context.temp_allocator, &harvested, &receipt, &pipe_results,
 			)
 			if len(diff) > 0 do last_diff = diff
 			script_collect_notes(&notes, diff)
@@ -386,7 +391,7 @@ mcp_run_script :: proc(
 
 		// Optional normal UI step: run in isolation, skip cleanly on failure.
 		if is_opt && !script_is_orchestration_op(op, aobj, cur_surface) {
-			diff, n_exec, cerr := script_run_chunk(ctx, cur_surface, agent, arr[i:i+1], false, "", 0, context.temp_allocator, &harvested, &receipt)
+			diff, n_exec, cerr := script_run_chunk(ctx, cur_surface, agent, arr[i:i+1], false, "", 0, context.temp_allocator, &harvested, &receipt, &pipe_results)
 			if len(cerr) > 0 {
 				skipped_opt += 1
 			} else {
@@ -542,10 +547,66 @@ mcp_run_script :: proc(
 					break
 				}
 			} else {
-				lbl := jstr(aobj, "as", jstr(aobj, "label", fmt.tprintf("step_%d", i + 1)))
-				append(&read_labels, lbl)
-				append(&reads, rtxt)
-				last_diff = rtxt
+				r_into := strings.trim_space(jstr(aobj, "into", jstr(aobj, "into_pipe")))
+				if len(r_into) > 0 {
+					field_name := jstr(aobj, "as", jstr(aobj, "label", "value"))
+					merge_key := strings.trim_space(jstr(aobj, "merge_key"))
+					key_val := jstr(aobj, "key_value")
+					dedupe_by := strings.trim_space(jstr(aobj, "dedupe_by"))
+					prow := make(Pipe_Row, 4, context.temp_allocator)
+					if fv, has_f := aobj["fields"]; has_f {
+						if fo, ok_f := fv.(json.Object); ok_f {
+							for fk, fval in pipe_row_from_json(fo, context.temp_allocator) {
+								prow[fk] = fval
+							}
+						}
+					}
+					prow[field_name] = strings.trim_space(rtxt)
+					if len(merge_key) > 0 && len(key_val) > 0 {
+						prow[merge_key] = key_val
+					}
+					perr := ""
+					if len(merge_key) > 0 {
+						_, _, perr = pipe_upsert(r_into, prow, merge_key)
+					} else {
+						one := [1]Pipe_Row{prow}
+						_, _, perr = pipe_append(r_into, one[:], dedupe_by)
+					}
+					if len(perr) > 0 {
+						if is_opt {
+							skipped_opt += 1
+						} else {
+							failed_step = i + 1
+							err_msg = fmt.tprintf("step %d (read->pipe): %s", failed_step, perr)
+							break
+						}
+					} else {
+						if sum, serr := pipe_summary(r_into, 3, context.temp_allocator); len(serr) == 0 {
+							append(&pipe_results, sum)
+						}
+						executed += 1
+					}
+				} else {
+					lbl := jstr(aobj, "as", jstr(aobj, "label", fmt.tprintf("step_%d", i + 1)))
+					append(&read_labels, lbl)
+					append(&reads, rtxt)
+					last_diff = rtxt
+					executed += 1
+				}
+			}
+
+		case "pipe":
+			p_res, p_err := pipe_exec_act_op(aobj, context.temp_allocator)
+			if len(p_err) > 0 {
+				if is_opt {
+					skipped_opt += 1
+				} else {
+					failed_step = i + 1
+					err_msg = fmt.tprintf("step %d (pipe): %s", failed_step, p_err)
+					break
+				}
+			} else {
+				append(&pipe_results, p_res)
 				executed += 1
 			}
 
@@ -665,6 +726,17 @@ mcp_run_script :: proc(
 		for row, idx in harvested {
 			if idx > 0 do strings.write_byte(&sb, ',')
 			write_json_string(&sb, row)
+		}
+		strings.write_byte(&sb, ']')
+	}
+	if len(pipe_results) == 1 {
+		strings.write_string(&sb, `,"pipe":`)
+		strings.write_string(&sb, pipe_results[0])
+	} else if len(pipe_results) > 1 {
+		strings.write_string(&sb, `,"pipes":[`)
+		for pr, idx in pipe_results {
+			if idx > 0 do strings.write_byte(&sb, ',')
+			strings.write_string(&sb, pr)
 		}
 		strings.write_byte(&sb, ']')
 	}
