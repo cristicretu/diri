@@ -454,7 +454,7 @@ test_code_wrap_copy_select_find :: proc(t: ^testing.T) {
 	testing.expect_value(t, words_extract_selected_text(wi, &sel), lines[0])
 
 	// Double-click inside the long word takes all of it, across its rows.
-	clicked, found := false, 0
+	clicked := false
 	for r in wi.runs[code0:code1 + 1] {
 		if !r.cont || int(r.code_line) != len(WRAP_LINES) + 1 do continue
 		testing.expect(t, words_select_word_at(wi, &sel, r.r.x + 5, r.r.y + r.r.h * 0.5))
@@ -465,18 +465,55 @@ test_code_wrap_copy_select_find :: proc(t: ^testing.T) {
 	testing.expect(t, clicked, "the long word wraps")
 
 	// Find reads the rows as the line they are: a match across a wrap is found.
-	for k in code0 ..< code1 {
-		r, n := wi.runs[k], wi.runs[k + 1]
-		if !n.cont || len(r.text) < 4 || len(n.text) < 4 do continue
-		q := strings.concatenate({r.text[len(r.text) - 4:], n.text[:4]}, context.temp_allocator)
-		qr := utf8.string_to_runes(q, context.temp_allocator)
-		pieces := make([dynamic]Find_Piece, context.temp_allocator)
-		hits := find_pieces(wi.runs[code0:code1 + 1], qr, 0, &pieces)
-		testing.expectf(t, hits == strings.count(strings.join(lines[:], "\n", context.temp_allocator), q), "%q found %d times", q, hits)
-		testing.expect(t, hits > 0)
-		found += 1
+	n, _ := wrap_find_across(t, wi.runs[code0:code1 + 1], strings.join(lines[:], "\n", context.temp_allocator))
+	testing.expectf(t, n > 4, "matches across wraps, at spaces and inside the long word: %d", n)
+
+	// Where rows break depends on the font's widths: across a range of widths, some wrap falls
+	// between two wide characters, and a match there is found too.
+	wide := 0
+	jp := wrap_md({WRAP_LINES[2]})
+	key2 := code_wrap_key(0)
+	code_wrap_toggle(key2)
+	defer code_wrap_toggle(key2)
+	for w := f32(120); w <= 420; w += 4 {
+		_ = draw_wrap(quads, jp, w, &th, wi)
+		_, nw := wrap_find_across(t, wi.runs[:wi.run_count], WRAP_LINES[2])
+		wide += nw
 	}
-	testing.expect(t, found > 4, "matches across wraps, at spaces and inside the long word")
+	testing.expect(t, wide > 0, "a wrap between two wide characters")
+}
+
+// Looks for two whole characters from each side of every wrap in `runs`; each must be found as
+// often as in `src`. Returns how many wraps were checked, and how many of them fell between two
+// wide characters.
+@(private = "file")
+wrap_find_across :: proc(t: ^testing.T, runs: []Words_Text_Run, src: string) -> (checked, wide: int) {
+	for k in 0 ..< max(0, len(runs) - 1) {
+		r, n := runs[k], runs[k + 1]
+		if !n.cont do continue
+		a := len(r.text)
+		for _ in 0 ..< 2 {
+			if a == 0 do break
+			_, sz := utf8.decode_last_rune_in_string(r.text[:a])
+			a -= sz
+		}
+		b := 0
+		for _ in 0 ..< 2 {
+			if b >= len(n.text) do break
+			_, sz := utf8.decode_rune_in_string(n.text[b:])
+			b += sz
+		}
+		if utf8.rune_count_in_string(r.text[a:]) < 2 || utf8.rune_count_in_string(n.text[:b]) < 2 do continue
+		q := strings.concatenate({r.text[a:], n.text[:b]}, context.temp_allocator)
+		pieces := make([dynamic]Find_Piece, context.temp_allocator)
+		hits := find_pieces(runs, utf8.string_to_runes(q, context.temp_allocator), 0, &pieces)
+		testing.expectf(t, hits > 0 && hits == strings.count(src, q), "%q found %d times", q, hits)
+		checked += 1
+		last, _ := utf8.decode_last_rune_in_string(r.text)
+		next, _ := utf8.decode_rune_in_string(n.text)
+		if last >= 0x2E80 && next >= 0x2E80 do wide += 1
+	}
+	return
 }
 
 @(test)
