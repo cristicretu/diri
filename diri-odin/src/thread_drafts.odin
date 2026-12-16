@@ -206,6 +206,10 @@ td_store :: proc(app: ^App_State, key: string) {
 	h := td_alloc()
 	old := td_find(s, key)
 	e := td_capture(app, strings.has_prefix(key, TD_HOME), old)
+	if ask_ui_holds_composer(app, key) { // ask_ui.odin: a question's typed answer, not a draft
+		delete(e.body.text, h)
+		e.body.text, e.cursor, e.anchor = "", 0, -1
+	}
 	if old >= 0 do td_remove(s, old)
 	if td_empty(&e) {
 		td_free(&e)
@@ -274,6 +278,7 @@ thread_draft_leave :: proc(app: ^App_State, next: Td_Key = {}) {
 		msg_edit_cancel(app) // a sent message being edited: its chat's own draft comes back first
 	}
 	was := s.bound
+	ask_ui_composer_leave(app, td_str(&was)) // ask_ui.odin: a question's typed answer is not a draft
 	s.bound = {}
 	td_store(app, td_str(&was))
 	td_clear_composer(app, strings.has_prefix(td_str(&was), TD_HOME))
