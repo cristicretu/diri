@@ -122,6 +122,11 @@ test_steer_keys_and_clicks_through_app_frame :: proc(t: ^testing.T) {
 		for p, i in ([?]string{"Check that the import still works with empty files", "Rename the settings page", "Run the tests on Linux too", "Then open a pull request"}) {
 			append(&live.queued, Queued_Message{id = fmt.aprintf("q-%d", i + 2), prompt = strings.clone(p), model_id = strings.clone("claude-opus-5-5")})
 		}
+		delete(live.messages[1].text)
+		live.messages[1].text = strings.repeat("The parser splits on every newline, so a quoted cell with a line break ends its row early. I'm moving the split after the quote scan and adding two fixtures, then running the whole import again.\n\n", 14)
+		for _ in 0 ..< 60 do frame()
+		up_ev := [1]Event{{kind = .Scroll, x = 760, y = 300, dy = 260}} // the chat runs under the list
+		frame(up_ev[:])
 		for _ in 0 ..< 60 do frame()
 		lr := g_app.composer_followup_hit.rows[4].row_r
 		at := [1]Event{{kind = .Mouse_Move, x = lr.x + 200, y = lr.y + 14}}
