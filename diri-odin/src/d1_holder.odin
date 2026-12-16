@@ -1341,6 +1341,7 @@ d1h_resume_here :: proc(t: ^Dterm) {
 	d1h_free(t)
 	d1h_over(t)
 	t.running, t.exited = false, false
+	fam_new_process(t) // dterm_family.odin
 	delete(t.restore_note)
 	t.restore_note = strings.clone("Reopened from Diri 1.0.")
 	g_dterm.index_dirty = true

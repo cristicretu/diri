@@ -970,6 +970,7 @@ dt_agent_to_shell :: proc(t: ^Dterm, note := "") -> bool {
 	if len(g_dterm_test_argv) > 0 do return false
 	t.ts.headless = true
 	if !term_fallback_to_shell(t.ts, note) do return false
+	fam_new_process(t) // dterm_family.odin
 	t.agent = .Shell
 	t.runs_agent = false
 	t.running = true
