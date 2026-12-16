@@ -728,7 +728,7 @@ test_mcpx_ask_words :: proc(t: ^testing.T) {
 	want := [?]string{"needs sign-in", "not connected yet (connects when first used)", "error: Couldn't reach mcp.sentry.dev.", "off"}
 	for w, i in want do testing.expect_value(t, json_obj_str(servers[i].(json.Object), "status"), w)
 	testing.expect(t, !strings.contains(out, "sekrit"), out)
-	testing.expect(t, strings.contains(out, `"presets":["slack","linear","notion","figma","github","sentry","vercel","posthog"]`), out)
+	testing.expect(t, strings.contains(out, `"presets":["slack","linear","notion","github","sentry","vercel","posthog"]`), out)
 	// The tool catalog is valid JSON with the three new tools.
 	cat := mcp_build_tools_list_json(context.temp_allocator)
 	cv, cerr := json.parse(transmute([]u8)cat, allocator = context.temp_allocator)
@@ -1119,4 +1119,70 @@ test_mcpx_slash_and_palette :: proc(t: ^testing.T) {
 	words, bad := mcpx_ui_status_words(.EN, &srv, 1_800_000_000)
 	testing.expect(t, bad && words == "Finish sign-in in your browser", words)
 	mcpx_palette_close(app)
+}
+
+@(test)
+test_mcpx_import_one_daemon_dispatch_and_open_remote :: proc(t: ^testing.T) {
+	sync.mutex_lock(&g_mcpx_test_mu)
+	defer sync.mutex_unlock(&g_mcpx_test_mu)
+	defer free_all(context.temp_allocator)
+
+	dir := scratch("import-one")
+	defer {
+		_ = os.remove_all(dir)
+		delete(dir)
+	}
+	// 1. Open (unauthenticated) remote HTTP server + 2. OAuth-protected remote HTTP server.
+	open_fake, ok1 := fake_start(t, dir, "--mode", "http")
+	defer fake_stop(&open_fake)
+	if !testing.expect(t, ok1, "open fake server didn't start") do return
+
+	auth_fake, ok2 := fake_start(t, dir, "--mode", "http", "--oauth")
+	defer fake_stop(&auth_fake)
+	if !testing.expect(t, ok2, "oauth fake server didn't start") do return
+
+	_ = os.make_directory_all(fmt.tprintf("%s/proj", dir))
+	_ = os.write_entire_file(
+		fmt.tprintf("%s/proj/.mcp.json", dir),
+		fmt.tprintf(`{{"mcpServers":{{"open-docs":{{"type":"http","url":"%s/mcp"}},"gated-api":{{"type":"http","url":"%s/mcp"}}}}}}`, open_fake.base, auth_fake.base),
+	)
+
+	mcpx_boot(dir)
+	defer mcpx_shutdown()
+	d: Daemon
+
+	// Exercise full daemon_handle_client_line dispatch (regression test for daemon.odin switch case).
+	// Open remote server connects immediately and flips auth from OAuth -> None.
+	daemon_handle_client_line(&d, -1, fmt.tprintf(`{{"op":"mcpx_import_one","name":"open-docs","from":"Project","cwd":"%s/proj"}}`, dir))
+	open_ready := false
+	for _ in 0 ..< 100 {
+		if id := slug_id("open-docs"); len(id) > 0 {
+			if up := mcpx_up_find(id); up != nil {
+				st, _, tools := mcpx_up_status(up)
+				if st == .Ready && tools > 0 {
+					if srv, has := mcpx_server_snapshot(id); has && srv.auth == .None {
+						open_ready = true
+						break
+					}
+				}
+			}
+		}
+		diri_sleep_ms(50)
+	}
+	testing.expect(t, open_ready, "open-docs should connect without auth and flip auth to none")
+
+	// OAuth-protected remote server probes 401 and automatically starts OAuth sign-in, leaving open_url + dirty set.
+	daemon_handle_client_line(&d, -1, fmt.tprintf(`{{"op":"mcpx_import_one","name":"gated-api","from":"Project","cwd":"%s/proj"}}`, dir))
+	got_open_url := ""
+	for _ in 0 ..< 100 {
+		sync.mutex_lock(&g_mcpx.mu)
+		if len(g_mcpx.open_url) > 0 {
+			got_open_url = strings.clone(g_mcpx.open_url, context.temp_allocator)
+		}
+		sync.mutex_unlock(&g_mcpx.mu)
+		if len(got_open_url) > 0 do break
+		diri_sleep_ms(50)
+	}
+	testing.expect(t, strings.contains(got_open_url, "/authorize?"), got_open_url)
+	testing.expect(t, sync.atomic_load(&g_mcpx.dirty), "expected dirty flag set so daemon tick delivers mcpx_open")
 }

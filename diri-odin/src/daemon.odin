@@ -1934,7 +1934,7 @@ daemon_handle_client_line :: proc(d: ^Daemon, client_fd: i32, line: string) {
 	case "commands_get": // agent_commands.odin
 		cmd_daemon_get(d, client_fd, obj)
 
-	case "mcpx_get", "mcpx_upsert", "mcpx_delete", "mcpx_settings", "mcpx_signin", "mcpx_signout", "mcpx_check", "mcpx_import": // mcpx_service.odin
+	case "mcpx_get", "mcpx_upsert", "mcpx_delete", "mcpx_settings", "mcpx_signin", "mcpx_signout", "mcpx_check", "mcpx_import", "mcpx_import_one": // mcpx_service.odin
 		// Changes come from the app; agents ask through mcpx_tool, which the person approves.
 		if op == "mcpx_get" || mcpx_client_is_app(d, client_fd) do _ = mcpx_daemon_handle_op(d, client_fd, op, obj)
 	case "mcpx_tool": // mcpx_ask.odin

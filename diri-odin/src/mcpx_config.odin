@@ -61,7 +61,6 @@ MCPX_PRESETS := [?]Mcpx_Preset{
 	{key = "slack",   name = "Slack",   url = "https://mcp.slack.com/mcp",         auth = .OAuth, client_id = "1601185624273.8899143856786", callback_port = 3118},
 	{key = "linear",  name = "Linear",  url = "https://mcp.linear.app/mcp",        auth = .OAuth},
 	{key = "notion",  name = "Notion",  url = "https://mcp.notion.com/mcp",        auth = .OAuth},
-	{key = "figma",   name = "Figma",   url = "https://mcp.figma.com/mcp",         auth = .OAuth},
 	{key = "github",  name = "GitHub",  url = "https://api.githubcopilot.com/mcp/", auth = .Headers, header = "Authorization"},
 	{key = "sentry",  name = "Sentry",  url = "https://mcp.sentry.dev/mcp",        auth = .OAuth},
 	{key = "vercel",  name = "Vercel",  url = "https://mcp.vercel.com",            auth = .OAuth},

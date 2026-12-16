@@ -157,7 +157,7 @@ This keeps an agent's context small no matter how many servers are listed.
   the composer's `/` menu for every agent.
 - From the palette you can sign in, toggle, retry, connect individual servers discovered in other
   tools (Claude Code, Claude plugins, Codex, Cursor, OpenCode, Gemini / Antigravity, Claude
-  Desktop), connect presets (Slack, Linear, Notion, Figma, GitHub, Sentry, Vercel, PostHog), or
+  Desktop), connect presets (Slack, Linear, Notion, GitHub, Sentry, Vercel, PostHog), or
   paste any URL or command to add and connect it immediately.
 - Settings > MCP servers holds the full list, row menu (Rename, Sign out, Remove), "Only Diri's
   servers", and compact mode.

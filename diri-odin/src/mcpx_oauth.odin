@@ -535,19 +535,11 @@ mcpx_oauth_begin :: proc(id: string) -> (url: string, err: string) {
 	return url, ""
 }
 
-@(private = "file")
-begin_thread :: proc(id: string) {
-	context = runtime.default_context()
-	defer delete(id)
+mcpx_oauth_begin_run :: proc(id: string) {
 	s := &g_mcpx
 	up := mcpx_up_for(id)
 	mcpx_up_set_status(up, .Connecting)
 	url, err := mcpx_oauth_begin(id)
-	if len(err) > 0 {
-		mcpx_up_set_status(up, .Sign_In, err)
-	} else {
-		mcpx_up_set_status(up, .Sign_In, "Finish sign-in in your browser")
-	}
 	sync.mutex_lock(&s.mu)
 	if len(err) > 0 {
 		replace_str(&s.notice, err)
@@ -556,7 +548,19 @@ begin_thread :: proc(id: string) {
 		replace_str(&s.notice, "")
 	}
 	sync.mutex_unlock(&s.mu)
+	if len(err) > 0 {
+		mcpx_up_set_status(up, .Sign_In, err)
+	} else {
+		mcpx_up_set_status(up, .Sign_In, "Finish sign-in in your browser")
+	}
 	mcpx_changed()
+}
+
+@(private = "file")
+begin_thread :: proc(id: string) {
+	context = runtime.default_context()
+	defer delete(id)
+	mcpx_oauth_begin_run(id)
 	free_all(context.temp_allocator)
 }
 

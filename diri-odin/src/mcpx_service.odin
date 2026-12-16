@@ -130,6 +130,7 @@ mcpx_daemon_tick :: proc(d: ^Daemon) {
 	s := &g_mcpx
 	if !s.loaded do return
 	phone_drain_fd(s.main_r)
+	was_dirty := sync.atomic_exchange(&s.dirty, false)
 	sync.mutex_lock(&s.mu)
 	url := s.open_url
 	s.open_url = ""
@@ -142,7 +143,7 @@ mcpx_daemon_tick :: proc(d: ^Daemon) {
 		daemon_broadcast_line(d, strings.to_string(sb))
 		delete(url)
 	}
-	if sync.atomic_exchange(&s.dirty, false) do daemon_broadcast_line(d, mcpx_state_event())
+	if was_dirty do daemon_broadcast_line(d, mcpx_state_event())
 }
 
 // ── The gateway's key and the tokens agents get ──────────────────────────────
@@ -550,11 +551,13 @@ mcpx_daemon_handle_op :: proc(d: ^Daemon, client_fd: i32, op: string, obj: json.
 		name := json_obj_str(obj, "name")
 		from := json_obj_str(obj, "from")
 		cwd := json_obj_str(obj, "cwd")
-		added_id, added_auth := mcpx_import_one(name, from, cwd)
+		added_id, added_auth, direct_oauth := mcpx_import_one(name, from, cwd)
 		if len(added_id) > 0 {
 			_ = mcpx_gateway_start()
-			if added_auth == .OAuth {
+			if direct_oauth {
 				mcpx_oauth_begin_async(added_id)
+			} else if added_auth == .OAuth {
+				mcpx_connect_or_signin_async(added_id)
 			} else {
 				mcpx_check_async(added_id)
 			}
@@ -571,7 +574,6 @@ mcpx_daemon_handle_op :: proc(d: ^Daemon, client_fd: i32, op: string, obj: json.
 	sync.mutex_unlock(&s.mu)
 	if any do _ = mcpx_gateway_start()
 	daemon_broadcast_line(d, mcpx_state_event())
-	sync.atomic_store(&s.dirty, false)
 	return true
 }
 
@@ -607,8 +609,8 @@ mcpx_imports_event :: proc(cwd := "") -> string {
 }
 
 @(private = "file")
-add_import_locked :: proc(s: ^Mcpx_Service, m: ^Mcpx_Import) -> (id: string, auth: Mcpx_Auth, ok: bool) {
-	if len(s.cfg.servers) >= MCPX_SERVERS_MAX do return "", .None, false
+add_import_locked :: proc(s: ^Mcpx_Service, m: ^Mcpx_Import) -> (id: string, auth: Mcpx_Auth, direct_oauth: bool, ok: bool) {
+	if len(s.cfg.servers) >= MCPX_SERVERS_MAX do return "", .None, false, false
 	n := Mcpx_Server{
 		id            = mcpx_new_id(),
 		name          = strings.clone(m.name),
@@ -641,8 +643,9 @@ add_import_locked :: proc(s: ^Mcpx_Service, m: ^Mcpx_Import) -> (id: string, aut
 	}
 	id = strings.clone(n.id, context.temp_allocator)
 	auth = n.auth
+	direct_oauth = n.auth == .OAuth && (len(n.preset) > 0 || len(n.client_id) > 0 || n.callback_port > 0)
 	append(&s.cfg.servers, n)
-	return id, auth, true
+	return id, auth, direct_oauth, true
 }
 
 // Copies every importable server in, turned on, with its headers, OAuth client, or environment.
@@ -655,14 +658,14 @@ mcpx_import_all :: proc(cwd := "") {
 	defer sync.mutex_unlock(&s.mu)
 	mcpx_scan_imports(os.get_env("HOME", context.temp_allocator), &s.cfg, &list, cwd)
 	for &m in list {
-		if _, _, ok := add_import_locked(s, &m); !ok do break
+		if _, _, _, ok := add_import_locked(s, &m); !ok do break
 	}
 	save_cfg()
 	save_secrets()
 }
 
 // Imports one discovered server by name (and optional source).
-mcpx_import_one :: proc(name, from, cwd: string) -> (id: string, auth: Mcpx_Auth) {
+mcpx_import_one :: proc(name, from, cwd: string) -> (id: string, auth: Mcpx_Auth, direct_oauth: bool) {
 	context.allocator = runtime.heap_allocator()
 	s := &g_mcpx
 	list: [dynamic]Mcpx_Import
@@ -673,13 +676,30 @@ mcpx_import_one :: proc(name, from, cwd: string) -> (id: string, auth: Mcpx_Auth
 	for &m in list {
 		if !strings.equal_fold(m.name, name) do continue
 		if len(from) > 0 && m.from != from do continue
-		added_id, added_auth, ok := add_import_locked(s, &m)
-		if !ok do return "", .None
+		added_id, added_auth, is_direct, ok := add_import_locked(s, &m)
+		if !ok do return "", .None, false
 		save_cfg()
 		save_secrets()
-		return added_id, added_auth
+		return added_id, added_auth, is_direct
 	}
-	return "", .None
+	return "", .None, false
+}
+
+@(private = "file")
+clear_unneeded_oauth :: proc(id: string) {
+	s := &g_mcpx
+	changed := false
+	sync.mutex_lock(&s.mu)
+	if srv := mcpx_find(&s.cfg, id); srv != nil && len(srv.url) > 0 && srv.auth == .OAuth {
+		sec := mcpx_secret_for(&s.secrets, id)
+		if sec == nil || len(sec.token.access) == 0 {
+			srv.auth = .None
+			save_cfg()
+			changed = true
+		}
+	}
+	sync.mutex_unlock(&s.mu)
+	if changed do mcpx_changed()
 }
 
 @(private = "file")
@@ -687,7 +707,8 @@ check_thread :: proc(id: string) {
 	context = runtime.default_context()
 	defer delete(id)
 	if up := mcpx_up_for(id); up != nil {
-		_, _, _ = mcpx_up_tools(up)
+		_, err, _ := mcpx_up_tools(up)
+		if err == .None do clear_unneeded_oauth(id)
 	}
 	free_all(context.temp_allocator)
 }
@@ -697,4 +718,27 @@ mcpx_check_async :: proc(id: string) {
 	if len(id) == 0 do return
 	cid := strings.clone(id)
 	if thread.create_and_start_with_poly_data(cid, check_thread, self_cleanup = true) == nil do delete(cid)
+}
+
+// Connects first; if an imported remote server turns out to require OAuth (401), starts sign-in.
+@(private = "file")
+connect_or_signin_thread :: proc(id: string) {
+	context = runtime.default_context()
+	defer delete(id)
+	if up := mcpx_up_for(id); up != nil {
+		_, err, _ := mcpx_up_tools(up)
+		if err == .None {
+			clear_unneeded_oauth(id)
+		} else if err == .Sign_In {
+			mcpx_oauth_begin_run(id)
+		}
+	}
+	free_all(context.temp_allocator)
+}
+
+mcpx_connect_or_signin_async :: proc(id: string) {
+	context.allocator = runtime.heap_allocator()
+	if len(id) == 0 do return
+	cid := strings.clone(id)
+	if thread.create_and_start_with_poly_data(cid, connect_or_signin_thread, self_cleanup = true) == nil do delete(cid)
 }
