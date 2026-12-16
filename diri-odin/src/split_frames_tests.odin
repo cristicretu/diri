@@ -117,24 +117,46 @@ test_split_mouse_and_keys_frames :: proc(t: ^testing.T) {
 	testing.expect_value(t, sf_panes(), "ac[d]")
 	testing.expect(t, g_app.sb_drag.kind == .None)
 
-	// Middle-click on a pill part and on a pane's title: the pane leaves, the session stays, ⌘Z puts it back.
+	// Middle-click on a pill part, its ✕, a pane's title, and ⌘W: the session closes, its neighbour takes over,
+	// and ⇧⌘T brings it back in its place.
 	n := g_app.agent_count
 	x, y = sf_segment(1)
 	sf_middle(x, y)
 	testing.expect_value(t, sf_panes(), "a[d]")
+	testing.expect_value(t, g_app.agent_count, n - 1)
 	sf_middle(g_app.split_vis.pane_rects[0].x + 120, g_app.split_vis.pane_rects[0].y + 20)
 	testing.expect_value(t, sf_panes(), "[d]")
-	testing.expect_value(t, g_app.agent_count, n)
+	testing.expect_value(t, g_app.agent_count, n - 2)
 	sc_key(.T, MOD_CMD | MOD_SHIFT)
 	testing.expect_value(t, sf_panes(), "[a]d")
+	sc_key(.W, MOD_CMD) // two panes: the session closes and the other one fills the window
+	testing.expect_value(t, sf_panes(), "[d]")
+	testing.expect_value(t, g_app.agent_count, n - 2)
+	sc_key(.T, MOD_CMD | MOD_SHIFT)
+	sc_key(.T, MOD_CMD | MOD_SHIFT)
+	testing.expect_value(t, sf_panes(), "a[c]d")
+	sg := sc_geom()
+	for ri in 0 ..< sg.row_count do if sg.rows[ri].kind == .Split {
+		r := split_segment_close_rect(split_segment_rect(sg.rows[ri].r, 3, 1))
+		x, y = r.x + 8, r.y + 8
+	}
+	sc_frame(Event{kind = .Mouse_Move, x = x, y = y})
+	sc_frame(Event{kind = .Mouse_Down, x = x, y = y, key = Key_Code(1)})
+	sc_frame(Event{kind = .Mouse_Up, x = x, y = y})
+	sc_settle(3)
+	testing.expect_value(t, g_app.agent_count, n - 1)
+	sc_key(.T, MOD_CMD | MOD_SHIFT)
+	testing.expect_value(t, sf_panes(), "a[c]d")
+	testing.expect_value(t, g_app.agent_count, n)
+
+	// Remove from split keeps the session.
+	si := split_active_index(&g_app)
+	split_pane_close(&g_app, si, 1)
+	testing.expect_value(t, g_app.agent_count, n)
 	sc_key(.T, MOD_CMD | MOD_SHIFT)
 	testing.expect_value(t, sf_panes(), "a[c]d")
 
-	// ⌘W takes the pane out too. Then ⌘D, ⌘J in it, and ⌘J again beside that shell.
-	sc_key(.W, MOD_CMD)
-	testing.expect_value(t, g_app.agent_count, n)
-	sc_key(.T, MOD_CMD | MOD_SHIFT)
-	testing.expect_value(t, sf_panes(), "a[c]d")
+	// ⌘D, ⌘J in it, and ⌘J again beside that shell.
 	sc_key(.D, MOD_CMD)
 	testing.expect_value(t, sf_panes(), "ac[+]d")
 	sc_key(.J, MOD_CMD)

@@ -5195,7 +5195,7 @@ app_frame :: proc "c" (
 					pr := g_app.split_vis.pane_rects[pi]
 					if !rect_contains(pr, ev.x, ev.y) do continue
 					if ev.y < pr.y + hdr_h { // a pane's title works like its part of the sidebar pill
-						split_pane_close(&g_app, active_si, pi)
+						sbc_close_pane(&g_app, active_si, pi)
 						break
 					}
 					if split_is_draft(sp, pi) do continue
@@ -6172,7 +6172,7 @@ app_frame :: proc "c" (
 									seg := split_segment_rect(row.r, sp.pane_count, pi)
 									if rect_contains(seg, ev.x, ev.y) {
 										if rect_contains(split_segment_close_rect(seg), ev.x, ev.y) {
-											split_pane_close(&g_app, row.split_idx, pi)
+											sbc_close_pane(&g_app, row.split_idx, pi)
 										} else if !split_is_draft(sp, pi) && rename_double_click(&g_app, sp.panes[pi], ev, seg.x + 22, seg.x + seg.w - 18, size_metrics(g_app.size_tier).cap_pt) {
 											// session_rename.odin
 										} else {

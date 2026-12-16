@@ -35,7 +35,7 @@ In a search list, <kbd>↑</kbd> <kbd>↓</kbd> move, <kbd>Return</kbd> opens an
 | --- | --- |
 | <kbd>⌘</kbd><kbd>D</kbd> | Split right |
 | <kbd>⇧</kbd><kbd>⌘</kbd><kbd>D</kbd> | Split below |
-| <kbd>⌘</kbd><kbd>W</kbd> | Close the session, or take it out of its split |
+| <kbd>⌘</kbd><kbd>W</kbd> | Close the session |
 | <kbd>⇧</kbd><kbd>⌘</kbd><kbd>T</kbd> | Reopen the last closed session |
 
 After you click a row in the sidebar:

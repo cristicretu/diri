@@ -808,8 +808,8 @@ Split_Left :: struct {
 	tick: u32,       // undo_tick_next; panes that left together share one
 }
 
-// ⌘W, ✕, middle-click and Remove from split. The session stays in the sidebar; a ⌘D pane's words become its
-// project's draft. `with_last`: part of the same step as the pane before it.
+// Remove from split and Unsplit: the session stays in the sidebar. A ⌘D pane has none, so this is also how
+// it closes (sbc_close_pane); its words become its project's draft. `with_last`: part of the same step as the pane before it.
 split_pane_close :: proc(app: ^App_State, si, pi: int, with_last := false) {
 	if si < 0 || si >= MAX_SPLITS || !app.splits[si].active do return
 	sp := &app.splits[si]
@@ -905,12 +905,13 @@ split_segment_fill :: proc(dl: ^Draw_List, seg: Rect, focused, hov: bool, th: ^T
 }
 
 // The ✕ of one part of the pill. Returns its left edge.
-split_segment_close_draw :: proc(dl: ^Draw_List, app: ^App_State, seg: Rect, pi: int, th: ^Theme, mx, my: f32) -> f32 {
+split_segment_close_draw :: proc(dl: ^Draw_List, app: ^App_State, sp: ^Split_Tab, seg: Rect, pi: int, th: ^Theme, mx, my: f32) -> f32 {
 	cr := split_segment_close_rect(seg)
 	hov := rect_contains(cr, mx, my)
 	if hov do draw_rect(dl, cr, th.active_fill, 8.0)
 	draw_close_icon(dl, cr.x + cr.w * 0.5, cr.y + cr.h * 0.5, hov ? th.text : th.text_muted)
-	tip_hov(hov, cr, tr(app.locale, .Tip_Close_Pane), "", pi)
+	draft := split_is_draft(sp, pi)
+	tip_hov(hov, cr, tr(app.locale, draft ? .Tip_Close_Pane : .Ctx_Close_Session), "", pi)
 	return cr.x
 }
 
@@ -961,7 +962,7 @@ draw_sidebar_split_pill :: proc(
 			split_segment_fill(dl, seg, focused, pill_hov && rect_contains(seg, mx, my), th)
 			if pi > 0 do draw_rect(dl, Rect{seg.x, r.y + 8.0, 1.0, max(4.0, r.h - 16.0)}, th.border)
 			draw_plus_icon(dl, seg.x + 12.0, seg.y + seg.h * 0.5, focused ? th.text : th.text_muted, 4.0)
-			right := pill_hov ? split_segment_close_draw(dl, app, seg, pi, th, mx, my) - 2.0 : seg.x + seg.w - 6.0
+			right := pill_hov ? split_segment_close_draw(dl, app, sp, seg, pi, th, mx, my) - 2.0 : seg.x + seg.w - 6.0
 			tmax := max(0, right - (seg.x + 22.0))
 			if tmax > 12.0 do draw_text_ellipsized(dl, tr(app.locale, .Split_New_Session), seg.x + 22.0, seg, tmax, sm.cap_pt, focused ? th.text : th.text_muted, .Regular)
 			continue
@@ -990,7 +991,7 @@ draw_sidebar_split_pill :: proc(
 
 		// When hovering the split pill, show compact 'x' button per segment (just like Dia screenshot #3!)
 		if pill_hov {
-			close_x := split_segment_close_draw(dl, app, seg, pi, th, mx, my)
+			close_x := split_segment_close_draw(dl, app, sp, seg, pi, th, mx, my)
 			// Only draw title if segment still has room beside icon + close button
 			tx := seg.x + 22.0
 			tmax := (close_x - 2.0) - tx

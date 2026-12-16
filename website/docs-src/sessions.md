@@ -29,7 +29,7 @@ Settings › Notifications has the sounds, and **Only when Diri is in the backgr
 - **Snooze** hides a session until a time you pick. It comes back early if the agent needs approval, asks something new or fails.
 - **Settle** files a finished session at the bottom of the sidebar. A new message or run brings it back.
 - **Pin session** keeps it at the top.
-- **Close session** removes it from the sidebar. Press <kbd>⌘</kbd><kbd>W</kbd> for the one you are in, unless it is part of a [split](#splits).
+- **Close session** removes it from the sidebar. Press <kbd>⌘</kbd><kbd>W</kbd> for the one you are in.
 
 Hover a row for the snooze and settle buttons, or right-click it for the whole list. Snoozed and settled sessions wait under **Snoozed** and **Settled**.
 
@@ -54,7 +54,7 @@ Press <kbd>⌘</kbd><kbd>D</kbd> to split to the right and <kbd>⇧</kbd><kbd>�
 
 Drag a divider to resize, and double-click it to make the sizes equal. <kbd>⌘</kbd><kbd>[</kbd> and <kbd>⌘</kbd><kbd>]</kbd> move between the parts.
 
-To take a part out, press <kbd>⌘</kbd><kbd>W</kbd>, middle-click its title, or click the ✕ on its row in the sidebar. The session stays open in the sidebar, and text you hadn't sent is kept. <kbd>⇧</kbd><kbd>⌘</kbd><kbd>T</kbd> puts the part back where it was.
+To close the session in a part, press <kbd>⌘</kbd><kbd>W</kbd>, middle-click its title, or click the ✕ on its row in the sidebar. <kbd>⇧</kbd><kbd>⌘</kbd><kbd>T</kbd> brings it back in the same place. To take it out and keep it open, right-click its row and choose **Remove from split**.
 
 ## Sessions started by an agent
 
