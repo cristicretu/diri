@@ -118,15 +118,40 @@ test_steer_keys_and_clicks_through_app_frame :: proc(t: ^testing.T) {
 		frame(ev[:])
 		frame()
 	}
+	when LIVE_PNG_OUT != "" { // the whole window with five queued
+		for p, i in ([?]string{"Check that the import still works with empty files", "Rename the settings page", "Run the tests on Linux too", "Then open a pull request"}) {
+			append(&live.queued, Queued_Message{id = fmt.aprintf("q-%d", i + 2), prompt = strings.clone(p), model_id = strings.clone("claude-opus-5-5")})
+		}
+		delete(live.messages[1].text)
+		live.messages[1].text = strings.repeat("The parser splits on every newline, so a quoted cell with a line break ends its row early. I'm moving the split after the quote scan and adding two fixtures, then running the whole import again.\n\n", 14)
+		for _ in 0 ..< 60 do frame()
+		up_ev := [1]Event{{kind = .Scroll, x = 760, y = 300, dy = 260}} // the chat runs under the list
+		frame(up_ev[:])
+		for _ in 0 ..< 60 do frame()
+		lr := g_app.composer_followup_hit.rows[4].row_r
+		at := [1]Event{{kind = .Mouse_Move, x = lr.x + 200, y = lr.y + 14}}
+		frame(at[:])
+		qcap, qc: i32
+		quads := diri_os_headless_quad_buf(&qcap)
+		bg, ime: [4]f32
+		dark: bool
+		diri_os_headless_frame_tick()
+		_ = app_frame(nil, 0, 1300, 800, 1.0 / 60, quads, qcap, &qc, &bg, &dark, &ime)
+		testing.expect(t, diri_os_headless_render_png(strings.clone_to_cstring(LIVE_PNG_OUT + "/window.png", context.temp_allocator), qc, 1300, 800, &bg[0]))
+		return
+	}
 	CMD :: MOD_CMD when ODIN_OS == .Darwin else MOD_CTRL // the key a person holds for ⌘
 	for _ in 0 ..< 20 do frame()
 	_ = ac_drain(peer)
 
-	// The queued message's Steer button, clicked where it was drawn before the pointer reached the
-	// row: it must not move out from under the pointer (Edit, which takes the message out of the
-	// queue, was there once the row was hovered).
+	// At rest a queued message has no buttons; pointing at it shows "Send now", which then stays put
+	// as the pointer reaches it.
 	fh := &g_app.composer_followup_hit
-	if !testing.expectf(t, fh.row_count == 1 && fh.rows[0].steer_r.w > 0, "the queued message shows Steer (%d rows)", fh.row_count) do return
+	if !testing.expectf(t, fh.row_count == 1 && fh.rows[0].steer_r.w == 0, "the queued message is only its text (%d rows)", fh.row_count) do return
+	row := fh.rows[0].row_r
+	on_row := [1]Event{{kind = .Mouse_Move, x = row.x + 20, y = row.y + row.h * 0.5}}
+	frame(on_row[:])
+	if !testing.expect(t, fh.rows[0].steer_r.w > 0, "pointing at it shows Send now") do return
 	r := fh.rows[0].steer_r
 	x, y := r.x + r.w * 0.75, r.y + r.h * 0.5
 	mv := [1]Event{{kind = .Mouse_Move, x = x, y = y}}

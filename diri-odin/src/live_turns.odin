@@ -238,6 +238,7 @@ live_choose :: proc(d: ^Daemon, th: ^Store_Thread, spec: Model_Spec, cwd: string
 // What the apps see besides `running` (the main agent is in a turn). Derived, never stored.
 live_sync_thread :: proc(d: ^Daemon, th: ^Store_Thread) {
 	th.background, th.live_ok, th.steer_ok, th.live_from = false, false, true, -1
+	th.queue_held = daemon_queue_held(d, th) // followup_queue.odin
 	ji := daemon_find_job(d, th.id)
 	if ji < 0 do return
 	job := &d.jobs[ji]
@@ -314,6 +315,7 @@ daemon_submit :: proc(
 	d: ^Daemon, tidx: int, spec: Model_Spec, prompt, cwd: string, atts: []string,
 	steer := false, is_new := false, by := "", cli_prompt := "",
 	prompt_at := -1, // answers a reply already in the chat (daemon_relay_turn, group_chat.odin)
+	before := "", // if it has to wait: in front of this queued message (followup_queue.odin)
 ) -> Send_Choice {
 	if len(by) == 0 && prompt_at < 0 do d.state.threads[tidx].relay_held = false // the person (or a schedule) speaks again
 	th := &d.state.threads[tidx]
@@ -340,7 +342,7 @@ daemon_submit :: proc(
 	}
 	if choice == .Queue {
 		if prompt_at >= 0 do return choice // never queued: daemon_relay_pump tries again when the turn ends
-		_ = daemon_enqueue_message(d, tidx, spec, prompt, cwd, atts, by)
+		_ = daemon_enqueue_message(d, tidx, spec, prompt, cwd, atts, by, steer && len(by) == 0, before)
 	} else {
 		if prompt_at < 0 do group_task_from(th, by)
 		group_relay_taken(&d.state, th.id)

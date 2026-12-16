@@ -610,7 +610,7 @@ daemon_client_prewarm_cancel :: proc(c: ^Daemon_Client) -> bool {
 	return daemon_client_write_line(c, `{"op":"prewarm_cancel"}`)
 }
 
-daemon_client_send_prompt :: proc(c: ^Daemon_Client, thread_id: string, group_idx: int, model_id, prompt, cwd: string, attachments: []string = nil, mode: string = "auto", effort: Effort_Level = .Default, remote: Remote_Chat_Target = {}, msg_id: string = "") -> bool {
+daemon_client_send_prompt :: proc(c: ^Daemon_Client, thread_id: string, group_idx: int, model_id, prompt, cwd: string, attachments: []string = nil, mode: string = "auto", effort: Effort_Level = .Default, remote: Remote_Chat_Target = {}, msg_id: string = "", queue_before: string = "") -> bool {
 	if len(thread_id) == 0 do analytics_record_chat(model_id) // a new chat session (analytics.odin)
 	// The prompt is on disk before it leaves the app (thread_journal.odin). A caller passing
 	// `msg_id` journaled it already, at Enter.
@@ -638,6 +638,10 @@ daemon_client_send_prompt :: proc(c: ^Daemon_Client, thread_id: string, group_id
 	if effort != .Default {
 		strings.write_string(&sb, ",\"effort\":")
 		json_write_str(&sb, effort_wire(effort))
+	}
+	if len(queue_before) > 0 { // an edited queued message goes back to its place (followup_queue.odin)
+		strings.write_string(&sb, ",\"queue_before\":")
+		json_write_str(&sb, queue_before)
 	}
 	remote_chat_target_write(&sb, remote)
 	perm_ui_write_send(&sb, c, thread_id) // approvals_ui.odin: mode picked on the home composer
