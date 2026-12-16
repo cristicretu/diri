@@ -594,6 +594,9 @@ test_ext_debugger_detach_debounced_to_prevent_banner_flicker :: proc(t: ^testing
 	testing.expect(t, strings.contains(src, "function scheduleDetach("), "extension must debounce debugger detach across consecutive frames/steps")
 	testing.expect(t, strings.contains(src, "scheduleDetach(tab.id)"), "act/screenshot must use scheduleDetach instead of immediate detach")
 	testing.expect(t, strings.contains(src, "for (const tid of [...attached]) detach(tid)"), "host disconnect must immediately detach active debugger sessions")
+	testing.expect(t, strings.contains(src, "function pageRunBatch("), "extension must include zero-copy in-page batch runner")
+	testing.expect(t, strings.contains(src, "MutationObserver"), "in-page batch runner must collect lightweight MutationObserver delta")
+	testing.expect(t, strings.contains(src, "function isInPageBatchable("), "act must fuse contiguous in-page batchable steps")
 }
 
 g_ext_test_env_mu: sync.Mutex

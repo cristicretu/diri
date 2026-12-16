@@ -319,6 +319,7 @@ Surface_Registry :: struct {
 	mocks:                [dynamic]Mock_Surface_State,
 	mock_only:            bool,
 	agent_opened_windows: map[u32]bool,
+	agent_opened_tabs:    map[string]bool,
 }
 
 registry_init :: proc(reg: ^Surface_Registry, mock_only := false) {
@@ -327,6 +328,7 @@ registry_init :: proc(reg: ^Surface_Registry, mock_only := false) {
 	reg.mock_only = mock_only
 	reg.mocks = make([dynamic]Mock_Surface_State, 0, 16)
 	reg.agent_opened_windows = make(map[u32]bool, 16)
+	reg.agent_opened_tabs = make(map[string]bool, 16)
 }
 
 registry_destroy :: proc(reg: ^Surface_Registry) {
@@ -343,7 +345,36 @@ registry_destroy :: proc(reg: ^Surface_Registry) {
 	}
 	delete(reg.mocks)
 	delete(reg.agent_opened_windows)
+	for k in reg.agent_opened_tabs do delete(k)
+	delete(reg.agent_opened_tabs)
 	reg^ = {}
+}
+
+registry_mark_owned_tab :: proc(reg: ^Surface_Registry, surface_id: string) {
+	if reg == nil || len(surface_id) == 0 do return
+	if surface_id in reg.agent_opened_tabs do return
+	reg.agent_opened_tabs[strings.clone(surface_id)] = true
+}
+
+registry_unmark_owned_tab :: proc(reg: ^Surface_Registry, surface_id: string) {
+	if reg == nil || len(surface_id) == 0 do return
+	if surface_id in reg.agent_opened_tabs {
+		k, _ := delete_key(&reg.agent_opened_tabs, surface_id)
+		delete(k)
+	}
+}
+
+registry_is_owned_surface :: proc(reg: ^Surface_Registry, info: Surface_Info) -> bool {
+	if reg == nil do return false
+	#partial switch info.kind {
+	case .Desktop_Window:
+		return info.window_id != 0 && (info.window_id in reg.agent_opened_windows)
+	case .Browser_Tab:
+		return info.id in reg.agent_opened_tabs
+	case .Mock_Surface:
+		return true
+	}
+	return false
 }
 
 // Returns true when `app_name` identifies a user web browser whose pre-existing desktop
@@ -361,29 +392,106 @@ cua_is_browser_app_name :: proc(app_name: string) -> bool {
 	return false
 }
 
-// Safety gate for `cua_close` on desktop `win:` surfaces: refuses to close pre-existing
-// user browser windows or terminate user browser apps so the person's open tabs stay safe.
+// Zero-Trust User State Guard for `cua_close` on desktop `win:` surfaces:
+// refuses closing any pre-existing human-owned browser/app window or quitting a user browser
+// unless `force_user_window: true` is explicitly passed.
 cua_desktop_close_allowed :: proc(
 	reg: ^Surface_Registry,
 	info: Surface_Info,
 	close_app: bool,
+	force_user_window := false,
 	allocator := context.temp_allocator,
 ) -> (allowed: bool, reason: string) {
-	if !cua_is_browser_app_name(info.app_or_url) do return true, ""
-	if close_app {
+	if force_user_window do return true, ""
+	is_browser := cua_is_browser_app_name(info.app_or_url)
+	owned := reg != nil && info.window_id != 0 && (info.window_id in reg.agent_opened_windows)
+	if is_browser {
+		if close_app {
+			return false, fmt.aprintf(
+				"refused to quit browser %q because it may hold the person's open tabs; close individual agent tabs (tab:...) instead (or pass force_user_window:true)",
+				info.app_or_url,
+				allocator = allocator,
+			)
+		}
+		if !owned {
+			return false, fmt.aprintf(
+				"refused to close pre-existing browser window %s (%s) so the person's open tabs stay safe; close individual agent tabs (tab:...) instead (or pass force_user_window:true)",
+				info.id,
+				info.app_or_url,
+				allocator = allocator,
+			)
+		}
+		return true, ""
+	}
+	if !owned {
 		return false, fmt.aprintf(
-			"refused to quit browser %q because it may hold the person's open tabs; close individual agent tabs (tab:...) instead",
+			"refused to close pre-existing user window %s (%s) because it was not opened by this agent; pass force_user_window:true to override",
+			info.id,
 			info.app_or_url,
 			allocator = allocator,
 		)
 	}
+	return true, ""
+}
+
+// Zero-Trust Guard for destructive Cmd+W / Cmd+Q keystrokes on human-owned desktop windows.
+cua_desktop_destructive_key_allowed :: proc(
+	reg: ^Surface_Registry,
+	info: Surface_Info,
+	key: string,
+	mods: u8,
+	force_user_window := false,
+	allocator := context.temp_allocator,
+) -> (allowed: bool, reason: string) {
+	if force_user_window || info.kind != .Desktop_Window do return true, ""
+	if (mods & 8) == 0 do return true, ""
+	kl := strings.to_lower(strings.trim_space(key), context.temp_allocator)
+	if kl != "w" && kl != "q" do return true, ""
 	owned := reg != nil && info.window_id != 0 && (info.window_id in reg.agent_opened_windows)
-	if !owned {
+	is_browser := cua_is_browser_app_name(info.app_or_url)
+	if kl == "q" && (is_browser || !owned) {
 		return false, fmt.aprintf(
-			"refused to close pre-existing browser window %s (%s) so the person's open tabs stay safe; close individual agent tabs (tab:...) instead",
-			info.id,
-			info.app_or_url,
-			allocator = allocator,
+			"refused destructive Cmd+Q on human-owned app %s (%s); pass force_user_window:true to override",
+			info.id, info.app_or_url, allocator = allocator,
+		)
+	}
+	if kl == "w" && !owned {
+		return false, fmt.aprintf(
+			"refused destructive Cmd+W on pre-existing user window %s (%s); pass force_user_window:true to override",
+			info.id, info.app_or_url, allocator = allocator,
+		)
+	}
+	return true, ""
+}
+
+// Zero-Trust Guard for destructive File > Close / App > Quit menu calls on human-owned windows.
+cua_desktop_destructive_menu_allowed :: proc(
+	reg: ^Surface_Registry,
+	info: Surface_Info,
+	menu_path: string,
+	force_user_window := false,
+	allocator := context.temp_allocator,
+) -> (allowed: bool, reason: string) {
+	if force_user_window || info.kind != .Desktop_Window do return true, ""
+	leaf := strings.trim_space(menu_path)
+	if idx := strings.last_index_byte(leaf, '>'); idx >= 0 && idx + 1 < len(leaf) {
+		leaf = strings.trim_space(leaf[idx + 1:])
+	}
+	ll := strings.to_lower(leaf, context.temp_allocator)
+	owned := reg != nil && info.window_id != 0 && (info.window_id in reg.agent_opened_windows)
+	is_browser := cua_is_browser_app_name(info.app_or_url)
+	is_quit := strings.has_prefix(ll, "quit") || strings.has_prefix(ll, "exit")
+	is_close := ll == "close" || ll == "close window" || ll == "close all" || ll == "close tab"
+	if is_quit && (is_browser || !owned) {
+		return false, fmt.aprintf(
+			"refused destructive menu %q on human-owned app %s (%s); pass force_user_window:true to override",
+			menu_path, info.id, info.app_or_url, allocator = allocator,
+		)
+	}
+	if is_close && !owned {
+		return false, fmt.aprintf(
+			"refused destructive menu %q on pre-existing user window %s (%s); pass force_user_window:true to override",
+			menu_path, info.id, info.app_or_url, allocator = allocator,
 		)
 	}
 	return true, ""
@@ -764,7 +872,12 @@ registry_observe_with_stats :: proc(
 			used_reflex := false
 			if info.window_id != 0 && (sparse_ax_reflex || reflex_sidecar_ready_for_wait()) {
 				if sparse_ax_reflex {
-					if rnodes, rok := reflex_sidecar_ocr_nodes(info.window_id, info.pid, 0, 0, 1, 1, false, MAX_NODES, context.temp_allocator); rok && len(rnodes) > 0 {
+					// Fuse ~25ms Reflex Vision OCR + Metal Sobel UI controls into the snapshot & Scene Graph!
+					if gnodes, gok := reflex_sidecar_graph_dump(info.window_id, info.pid, 0, 0, 1, 1, true, MAX_NODES, context.temp_allocator); gok && len(gnodes) > 0 {
+						ocr_nodes = gnodes
+						got_ocr = true
+						used_reflex = true
+					} else if rnodes, rok := reflex_sidecar_ocr_nodes(info.window_id, info.pid, 0, 0, 1, 1, false, MAX_NODES, context.temp_allocator); rok && len(rnodes) > 0 {
 						ocr_nodes = rnodes
 						got_ocr = true
 						used_reflex = true
@@ -1775,7 +1888,7 @@ registry_exec_action :: proc(
 		// Only the brief ~15-20ms HID/AX input injections inside `desktop_exec_action` acquire it.
 		before := focus_frontmost()
 		watch := cua_hal_focus_watch_begin(before, info.pid)
-		ok_d, err_d, method, verified := desktop_exec_action(info, snap, resolved_act, target_node, tx, ty)
+		ok_d, err_d, method, verified := desktop_exec_action(reg, info, snap, resolved_act, target_node, tx, ty)
 
 		if len(method) > 0 do trace_delivery(method)
 		trace_verified(verified)
@@ -2636,7 +2749,7 @@ hid_paste_files_locked :: proc(
 }
 
 @(private = "file")
-desktop_exec_action :: proc(info: Surface_Info, snap: ^Ui_Snapshot, act: Action, target_node: ^Ui_Node, tx, ty: f32) -> (ok: bool, err: string, method: string, verified: bool) {
+desktop_exec_action :: proc(reg: ^Surface_Registry, info: Surface_Info, snap: ^Ui_Snapshot, act: Action, target_node: ^Ui_Node, tx, ty: f32) -> (ok: bool, err: string, method: string, verified: bool) {
 	mbuf: [64]u8
 	phys_keys := info.kind == .Iphone_Mirror
 	switch a in act {
@@ -2759,9 +2872,28 @@ desktop_exec_action :: proc(info: Surface_Info, snap: ^Ui_Snapshot, act: Action,
 			}
 			return ok_t, ok_t ? "" : "background typing failed", strings.clone(cstr_buf_to_string(mbuf[:]), context.temp_allocator), false
 		}
-		if target_node != nil && !(.Ocr_Derived in target_node.flags) && target_node.native_id > 0 {
+		// Direct AXValue atomic write fast-path for `fill` on AXTextArea / editable text fields
+		// (even when caller omitted `ref`, auto-target the focused or primary large editable AXTextArea
+		// so Arabic/Spanish/emoji replace atomically without Cmd+A races or prepending!).
+		ax_fill_node := target_node
+		if ax_fill_node == nil && info.kind == .Desktop_Window && !phys_keys && snap != nil {
+			best_area: f32 = 0
+			for &sn in snap.nodes {
+				if sn.role != .Text_Field || !(.Editable in sn.flags) || (.Ocr_Derived in sn.flags) || sn.native_id == 0 do continue
+				if .Focused in sn.flags {
+					ax_fill_node = &sn
+					break
+				}
+				area := sn.bounds.w * sn.bounds.h
+				if sn.bounds.w >= 0.30 && sn.bounds.h >= 0.25 && area > best_area {
+					best_area = area
+					ax_fill_node = &sn
+				}
+			}
+		}
+		if ax_fill_node != nil && !(.Ocr_Derived in ax_fill_node.flags) && ax_fill_node.native_id > 0 {
 			g := coord_pid_lock(info.pid)
-			rc := cua_hal_ax_set_value_verified(info.pid, info.window_id, target_node.native_id, strings.clone_to_cstring(a.text, context.temp_allocator), false, &mbuf[0], i32(len(mbuf)))
+			rc := cua_hal_ax_set_value_verified(info.pid, info.window_id, ax_fill_node.native_id, strings.clone_to_cstring(a.text, context.temp_allocator), false, &mbuf[0], i32(len(mbuf)))
 			coord_pid_unlock(g)
 			m := strings.clone(cstr_buf_to_string(mbuf[:]), context.temp_allocator)
 			switch rc {
@@ -2886,6 +3018,9 @@ desktop_exec_action :: proc(info: Surface_Info, snap: ^Ui_Snapshot, act: Action,
 		return false, "select failed on desktop control", "", false
 
 	case Act_Key:
+		if allowed, reason := cua_desktop_destructive_key_allowed(reg, info, a.key, a.mods, a.force_user_window, context.temp_allocator); !allowed {
+			return false, reason, "ownership_guard_refused", false
+		}
 		// On background macOS AppKit windows, single-key Command shortcuts (Cmd+A/S/C/V/Z/N/1..9)
 		// often drop silently over CGEventPostToPid; invoke the matching AXMenuBar item by
 		// AXMenuItemCmdChar + AXMenuItemCmdModifiers (100% language-independent) first, falling back to HID.
@@ -2995,6 +3130,9 @@ desktop_exec_action :: proc(info: Surface_Info, snap: ^Ui_Snapshot, act: Action,
 		return false, "goto is not supported on desktop surfaces", "", false
 
 	case Act_Menu:
+		if allowed, reason := cua_desktop_destructive_menu_allowed(reg, info, a.path, a.force_user_window, context.temp_allocator); !allowed {
+			return false, reason, "ownership_guard_refused", false
+		}
 		ebuf: [160]u8
 		cpath := strings.clone_to_cstring(a.path, context.temp_allocator)
 		// Prime background document window BEFORE opening the menu bar so macOS NSMenu

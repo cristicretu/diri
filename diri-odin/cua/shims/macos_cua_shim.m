@@ -1411,9 +1411,12 @@ int32_t cua_hal_ax_set_value_verified(
                     CFRelease(el);
                     return CUA_ACT_OK_UNVERIFIED;
                 }
+                bool is_text_area = ax_role_now && [ax_role_now isEqualToString:@"AXTextArea"];
+                NSString *want_trim = is_text_area ? [want stringByTrimmingCharactersInSet:[NSCharacterSet newlineCharacterSet]] : nil;
                 for (int tries = 0; tries < 5; tries++) {
                     NSString *live = ax_copy_string_single(el, kAXValueAttribute) ?: @"";
-                    if ([live isEqualToString:want]) {
+                    if ([live isEqualToString:want] ||
+                        (is_text_area && want_trim.length > 0 && [[live stringByTrimmingCharactersInSet:[NSCharacterSet newlineCharacterSet]] isEqualToString:want_trim])) {
                         copy_lit(method_out, method_cap, "ax_set_value");
                         CFRelease(el);
                         return CUA_ACT_OK_VERIFIED;

@@ -4,6 +4,7 @@ import "core:fmt"
 import "core:mem"
 import "core:slice"
 import "core:strings"
+import "core:unicode/utf8"
 
 // ═════════════════════════════════════════════════════════════════════════════
 // UI TREE COMPACTION, FNV-1A STRUCTURAL HASHING, SEMANTIC FIND & DIFFING
@@ -129,6 +130,105 @@ utf8_truncate_bytes :: proc(s: string, max_bytes: int) -> string {
 		return s[:i - 1]
 	}
 	return s[:end]
+}
+
+// Normalizes multilingual numeric formatting so assertions match seamlessly across locales:
+//   - Eastern Arabic-Indic (`٠..٩`) and Persian (`۰..۹`) digits -> ASCII `0..9`
+//   - Arabic decimal (`٫`) and European decimal commas (`0,84`) -> `.`
+//   - Locale thousands separators (`.`, `,`, space, NBSP, narrow NBSP `\u202f`, `٬`) inside
+//     3-digit groups (`79.520`, `79,520`, `1.704.000`, `79\u202f520`, `٧٩٬٥٢٠`) -> stripped (`79520`, `1704000`).
+normalize_numeric_locale :: proc(s: string, allocator := context.temp_allocator) -> string {
+	if len(s) == 0 do return ""
+	// Pass 1: convert Eastern Arabic / Persian numerals & Arabic punctuation to canonical ASCII forms.
+	p1 := strings.builder_make(0, len(s), context.temp_allocator)
+	i := 0
+	for i < len(s) {
+		r, w := utf8.decode_rune_in_string(s[i:])
+		if w <= 0 {
+			i += 1
+			continue
+		}
+		i += w
+		switch {
+		case r >= 0x0660 && r <= 0x0669:
+			strings.write_byte(&p1, u8('0' + (r - 0x0660)))
+		case r >= 0x06F0 && r <= 0x06F9:
+			strings.write_byte(&p1, u8('0' + (r - 0x06F0)))
+		case r == 0x066B: // Arabic decimal separator ٫
+			strings.write_byte(&p1, '.')
+		case r == 0x066C || r == 0x00A0 || r == 0x202F || r == 0x2009: // Arabic thousands ٬, NBSP, narrow NBSP, thin space
+			strings.write_byte(&p1, ' ')
+		case:
+			strings.write_rune(&p1, r)
+		}
+	}
+	raw := strings.to_string(p1)
+
+	is_dig :: proc(b: u8) -> bool { return b >= '0' && b <= '9' }
+	is_sep :: proc(b: u8) -> bool { return b == '.' || b == ',' || b == ' ' }
+
+	// Pass 2: strip thousands separators inside digit runs and normalize European decimal comma.
+	out := strings.builder_make(0, len(raw), allocator)
+	j := 0
+	n := len(raw)
+	for j < n {
+		c := raw[j]
+		if is_sep(c) && j > 0 && is_dig(raw[j - 1]) {
+			// Count consecutive digits immediately following separator.
+			k := j + 1
+			for k < n && is_dig(raw[k]) {
+				k += 1
+			}
+			digs_after := k - (j + 1)
+			if digs_after == 3 {
+				// Confirm it's a thousands group: either followed by another identical thousands group
+				// OR not preceded by a decimal point in the same number.
+				next_is_same_group := (k < n && raw[k] == c && k + 3 < n && is_dig(raw[k + 1]) && is_dig(raw[k + 2]) && is_dig(raw[k + 3]))
+				if next_is_same_group || c == ',' || c == ' ' || c == '.' {
+					// Check how many digits preceded this separator in the current group:
+					// - At the start of a number: 1..3 leading digits (e.g. "79.520", "1.704.000").
+					// - In the middle of a multi-group thousands chain with the SAME separator: exactly 3 digits
+					//   (e.g. the second "." in "1.704.000").
+					p := j - 1
+					for p > 0 && is_dig(raw[p - 1]) {
+						p -= 1
+					}
+					digs_before := j - p
+					prev_is_num_sep := (p >= 2 && is_sep(raw[p - 1]) && is_dig(raw[p - 2]))
+					same_prev_sep := (prev_is_num_sep && raw[p - 1] == c)
+					other_prev_sep := (prev_is_num_sep && raw[p - 1] != c)
+					valid_leading := (!same_prev_sep && !other_prev_sep && digs_before >= 1 && digs_before <= 3)
+					valid_chain := (same_prev_sep && digs_before == 3)
+					if valid_leading || valid_chain {
+						// Strip thousands separator!
+						j += 1
+						continue
+					}
+				}
+			} else if c == ',' && digs_after >= 1 && digs_after <= 2 {
+				// European decimal comma (e.g. "0,84", "12,5") -> '.'
+				strings.write_byte(&out, '.')
+				j += 1
+				continue
+			}
+		}
+		strings.write_byte(&out, c)
+		j += 1
+	}
+	return strings.to_string(out)
+}
+
+string_has_any_digit :: proc(s: string) -> bool {
+	i := 0
+	for i < len(s) {
+		r, w := utf8.decode_rune_in_string(s[i:])
+		if w <= 0 { i += 1; continue }
+		i += w
+		if (r >= '0' && r <= '9') || (r >= 0x0660 && r <= 0x0669) || (r >= 0x06F0 && r <= 0x06F9) {
+			return true
+		}
+	}
+	return false
 }
 
 compact_nodes_into_snapshot :: proc(

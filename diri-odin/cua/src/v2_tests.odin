@@ -517,7 +517,7 @@ test_reflex_moonshot_oss_seams :: proc(t: ^testing.T) {
 	// 2. Sidecar IPC helpers degrade cleanly to no-op/false when no socket is present.
 	old_sock := os.get_env("DIRI_REFLEX_SOCKET", context.temp_allocator)
 	old_bin  := os.get_env("DIRI_REFLEX_BIN", context.temp_allocator)
-	os.set_env("DIRI_REFLEX_SOCKET", "/tmp/diri-reflex-nonexistent-moonshot-test.sock")
+	os.set_env("DIRI_REFLEX_SOCKET", fmt.tprintf("/tmp/diri-reflex-nonexistent-moonshot-%d.sock", os.get_pid()))
 	os.set_env("DIRI_REFLEX_BIN", "/tmp/diri-reflex-nonexistent-bin")
 	defer {
 		if len(old_sock) > 0 { os.set_env("DIRI_REFLEX_SOCKET", old_sock) } else { os.unset_env("DIRI_REFLEX_SOCKET") }

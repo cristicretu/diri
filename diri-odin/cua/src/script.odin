@@ -222,14 +222,27 @@ script_match_format_mark :: proc(obs_lower: string, want_tok: string) -> bool {
 
 script_check_assert :: proc(obs_text: string, want_text: string, absent_text: string, want_format: string) -> (ok: bool, reason: string) {
 	low := strings.to_lower(obs_text, context.temp_allocator)
+	norm_obs := ""
 	if len(want_text) > 0 {
-		// Support `a|b` OR alternatives just like `find`.
+		// Support `a|b` OR alternatives just like `find`, with automatic multi-locale numeric
+		// normalization fallback (`79.520` == `79,520` == `79520` == Eastern Arabic `٧٩٥٢٠`).
 		matched := false
 		for alt in strings.split(want_text, "|", context.temp_allocator) {
 			a := strings.trim_space(strings.to_lower(alt, context.temp_allocator))
-			if len(a) > 0 && strings.contains(low, a) {
+			if len(a) == 0 do continue
+			if strings.contains(low, a) {
 				matched = true
 				break
+			}
+			if string_has_any_digit(a) {
+				if len(norm_obs) == 0 {
+					norm_obs = normalize_numeric_locale(low, context.temp_allocator)
+				}
+				na := normalize_numeric_locale(a, context.temp_allocator)
+				if len(na) > 0 && strings.contains(norm_obs, na) {
+					matched = true
+					break
+				}
 			}
 		}
 		if !matched {
@@ -238,8 +251,19 @@ script_check_assert :: proc(obs_text: string, want_text: string, absent_text: st
 	}
 	if len(absent_text) > 0 {
 		ab := strings.trim_space(strings.to_lower(absent_text, context.temp_allocator))
-		if len(ab) > 0 && strings.contains(low, ab) {
-			return false, fmt.tprintf("unexpected text %q is still present", absent_text)
+		if len(ab) > 0 {
+			if strings.contains(low, ab) {
+				return false, fmt.tprintf("unexpected text %q is still present", absent_text)
+			}
+			if string_has_any_digit(ab) {
+				if len(norm_obs) == 0 {
+					norm_obs = normalize_numeric_locale(low, context.temp_allocator)
+				}
+				nab := normalize_numeric_locale(ab, context.temp_allocator)
+				if len(nab) > 0 && strings.contains(norm_obs, nab) {
+					return false, fmt.tprintf("unexpected text %q is still present", absent_text)
+				}
+			}
 		}
 	}
 	if len(want_format) > 0 {
@@ -405,6 +429,7 @@ mcp_run_script :: proc(
 			if a := jstr(aobj, "app"); len(a) > 0 do open_args["app"] = json.String(a)
 			if p := jstr(aobj, "profile"); len(p) > 0 do open_args["profile"] = json.String(p)
 			if jbool(aobj, "foreground", false) do open_args["foreground"] = json.Boolean(true)
+			if jbool(aobj, "new_document", false) do open_args["new_document"] = json.Boolean(true)
 			open_args["agent_id"] = json.String(agent)
 			otxt, oerr := mcp_dispatch_tool(ctx, "cua_open", open_args, context.temp_allocator)
 			if oerr {
@@ -450,6 +475,7 @@ mcp_run_script :: proc(
 			close_args := make(json.Object, 4, context.temp_allocator)
 			if len(target_sid) > 0 do close_args["surface"] = json.String(target_sid)
 			if jbool(aobj, "close_app", false) do close_args["close_app"] = json.Boolean(true)
+			if jbool(aobj, "force_user_window", false) do close_args["force_user_window"] = json.Boolean(true)
 			ctxt, cerr := mcp_dispatch_tool(ctx, "cua_close", close_args, context.temp_allocator)
 			if cerr && !is_opt {
 				failed_step = i + 1

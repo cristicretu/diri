@@ -2,6 +2,7 @@ package cua
 
 import "core:encoding/json"
 import "core:fmt"
+import "core:os"
 import "core:strings"
 import "core:time"
 
@@ -187,15 +188,105 @@ select_best_app_window :: proc(wins: []Cua_Window_Info, pid: i32, prefer_title :
 	return w, m
 }
 
+// Returns the canonical macOS AppleScript application name for apps that support
+// zero-dialog `make new document` creation (iWork suite + TextEdit).
+new_document_applescript_app :: proc(name: string) -> (canonical: string, ok: bool) {
+	low := strings.to_lower(strings.trim_space(name), context.temp_allocator)
+	switch low {
+	case "pages", "com.apple.iwork.pages":
+		return "Pages", true
+	case "keynote", "com.apple.iwork.keynote":
+		return "Keynote", true
+	case "numbers", "com.apple.iwork.numbers":
+		return "Numbers", true
+	case "textedit", "com.apple.textedit":
+		return "TextEdit", true
+	}
+	return "", false
+}
+
+@(private = "file")
+is_chooser_or_panel_title :: proc(title: string) -> bool {
+	t := strings.trim_space(title)
+	if len(t) == 0 do return false
+	low := strings.to_lower(t, context.temp_allocator)
+	if low == "open" || low == "save" || low == "choose a template" || low == "template chooser" {
+		return true
+	}
+	if strings.contains(low, "accessory view") || strings.contains(low, "item-0") {
+		return true
+	}
+	return false
+}
+
+// Selects a real editable document window (`layer == 0`, not an Open/Template chooser sheet)
+// spawned for `pid`, strongly preferring windows not present in `before_wids`.
+select_best_new_document_window :: proc(
+	wins: []Cua_Window_Info,
+	pid: i32,
+	before_wids: map[u32]bool,
+) -> (wid: u32, is_new: bool) {
+	best_score := -1_000_000
+	for &w in wins {
+		if w.pid != pid || w.layer != 0 || w.is_iphone_mirror do continue
+		if w.w < 160 || w.h < 120 do continue
+		title := cstr_buf_to_string(w.title[:])
+		if is_chooser_or_panel_title(title) do continue
+		score := 0
+		fresh := !(w.window_id in before_wids)
+		if fresh do score += 4000
+		if w.is_onscreen do score += 1000
+		if len(title) > 0 do score += 200
+		tl := strings.to_lower(title, context.temp_allocator)
+		if strings.has_prefix(tl, "untitled") || strings.contains(tl, "blank") {
+			score += 300
+		}
+		score += int(min(w.w * w.h / 10000.0, f32(400.0)))
+		if score > best_score {
+			best_score = score
+			wid = w.window_id
+			is_new = fresh
+		}
+	}
+	return wid, is_new
+}
+
+@(private = "file")
+create_new_document_for_app :: proc(pid: i32, app_hint: string, resolved_app: string) -> bool {
+	when ODIN_OS == .Darwin {
+		target_app, is_scriptable := new_document_applescript_app(app_hint)
+		if !is_scriptable {
+			target_app, is_scriptable = new_document_applescript_app(resolved_app)
+		}
+		if is_scriptable {
+			script := fmt.tprintf(`tell application "%s" to make new document`, target_app)
+			st, _, _, err := os.process_exec(
+				os.Process_Desc{command = {"/usr/bin/osascript", "-e", script}},
+				context.temp_allocator,
+			)
+			if err == nil && st.success {
+				return true
+			}
+		}
+	}
+	rc_m := cua_hal_ax_invoke_menu(pid, "File > New", nil, 0)
+	if rc_m == CUA_ACT_OK_VERIFIED || rc_m == CUA_ACT_OK_UNVERIFIED do return true
+	rc_k := cua_hal_ax_invoke_shortcut(pid, 0, "n", 8, nil, 0)
+	return rc_k == CUA_ACT_OK_VERIFIED || rc_k == CUA_ACT_OK_UNVERIFIED
+}
+
 // Opens `url` and/or `app`. Background by default: a Chrome background tab when Chrome's
 // debugging port is reachable and no app was named, else LaunchServices with activates = NO,
 // followed by the focus guard. `foreground` = true only when the person asked to see it.
+// When `new_document` is true (e.g. Pages/Keynote/Numbers/TextEdit), creates a fresh editable
+// blank document window in one op and returns its `win:<id>` handle.
 open_target :: proc(
 	reg: ^Surface_Registry,
 	url: string,
 	app: string,
 	foreground := false,
 	allocator := context.allocator,
+	new_document := false,
 ) -> Open_Report {
 	rep: Open_Report
 	if len(url) == 0 && len(app) == 0 {
@@ -246,15 +337,40 @@ open_target :: proc(
 	// have to spend 2 extra LLM turns on `cua_list_surfaces` + `cua_observe`.
 	if r.pid > 0 && reg != nil && !reg.mock_only {
 		prefer_title := open_file_prefer_title(url)
-		max_wait_ms := len(prefer_title) > 0 ? f64(4500) : f64(3500)
+		max_wait_ms := len(prefer_title) > 0 ? f64(4500) : (new_document ? f64(5000) : f64(3500))
 		tried_new_win := false
+		new_doc_attempts := 0
 		t_wait := time.tick_now()
 		win_buf: [128]Cua_Window_Info
+		if new_document && len(url) == 0 {
+			// Give a freshly cold-launched app a tiny moment to register its Apple Event port,
+			// then immediately request a blank document (bypassing iWork/TextEdit Open choosers).
+			time.sleep(120 * time.Millisecond)
+			if create_new_document_for_app(r.pid, app, rep.app) {
+				new_doc_attempts = 1
+			}
+		}
 		for {
 			elapsed := time.duration_milliseconds(time.tick_since(t_wait))
 			n := cua_hal_list_windows(&win_buf[0], i32(len(win_buf)))
+			if new_document && len(url) == 0 {
+				if doc_wid, is_new := select_best_new_document_window(win_buf[:n], r.pid, before_wids); doc_wid > 0 && (is_new || elapsed >= 900) {
+					rep.surface = fmt.aprintf("win:%d", doc_wid, allocator = allocator)
+					if is_new {
+						reg.agent_opened_windows[doc_wid] = true
+					}
+					if !foreground && elapsed < 120 {
+						time.sleep(time.Duration(120 - int(elapsed)) * time.Millisecond)
+					}
+					break
+				}
+				if new_doc_attempts < 2 && elapsed >= 650 {
+					new_doc_attempts += 1
+					_ = create_new_document_for_app(r.pid, app, rep.app)
+				}
+			}
 			found_wid, is_mirror, matched_title := select_best_app_window_ex(win_buf[:n], r.pid, prefer_title)
-			if found_wid > 0 && (len(prefer_title) == 0 || matched_title || elapsed >= 2500) {
+			if !new_document && found_wid > 0 && (len(prefer_title) == 0 || matched_title || elapsed >= 2500) {
 				pref := is_mirror ? "mirror" : "win"
 				rep.surface = fmt.aprintf("%s:%d", pref, found_wid, allocator = allocator)
 				if !is_mirror && !(found_wid in before_wids) {
@@ -269,14 +385,23 @@ open_target :: proc(
 			// Some apps (e.g. Ghostty, iWork Pages/Keynote/Numbers) only create their initial
 			// window/chooser on didBecomeActive or Cmd+N; invoke File > New Window or Cmd+N
 			// via AXMenuBar in the background so they open a window with zero focus steal.
-			if found_wid == 0 && len(url) == 0 && !tried_new_win && elapsed >= 900 {
+			if !new_document && found_wid == 0 && len(url) == 0 && !tried_new_win && elapsed >= 900 {
 				tried_new_win = true
 				rc_nw := cua_hal_ax_invoke_menu(r.pid, "File > New Window", nil, 0)
 				if rc_nw != CUA_ACT_OK_VERIFIED && rc_nw != CUA_ACT_OK_UNVERIFIED {
 					_ = cua_hal_ax_invoke_shortcut(r.pid, 0, "n", 8, nil, 0)
 				}
 			}
-			if elapsed >= max_wait_ms do break
+			if elapsed >= max_wait_ms {
+				if new_document && found_wid > 0 {
+					pref := is_mirror ? "mirror" : "win"
+					rep.surface = fmt.aprintf("%s:%d", pref, found_wid, allocator = allocator)
+					if !is_mirror && !(found_wid in before_wids) {
+						reg.agent_opened_windows[found_wid] = true
+					}
+				}
+				break
+			}
 			time.sleep(40 * time.Millisecond)
 		}
 	}

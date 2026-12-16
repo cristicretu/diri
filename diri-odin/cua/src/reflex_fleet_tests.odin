@@ -309,3 +309,53 @@ test_concurrent_multi_window_mirror_layout_cache_isolation :: proc(t: ^testing.T
 		testing.expect(t, len(gch) == 1 && gch[0].label == workers[i].chrome_lbl)
 	}
 }
+
+@(test)
+test_reflex_graph_dump_and_canvas_inspect_parsers :: proc(t: ^testing.T) {
+	defer free_all(context.temp_allocator)
+
+	// 1. reflex_parse_graph_dump_nodes extracts both OCR text and Metal Sobel UI controls
+	gd_resp := `{"jsonrpc":"2.0","id":1,"result":{"ok":true,"nodes":[` +
+		`{"kind":"text","label":"Bucharest 9°","x":0.08,"y":0.12,"w":0.22,"h":0.06},` +
+		`{"kind":"text","label":"Partly Cloudy","x":0.08,"y":0.20,"w":0.24,"h":0.04},` +
+		`{"kind":"control","subtype":"input","label":"Search","x":0.04,"y":0.03,"w":0.20,"h":0.04},` +
+		`{"kind":"control","subtype":"button","label":"","x":0.90,"y":0.03,"w":0.05,"h":0.04}` +
+	`]}}`
+	nodes, gok := reflex_parse_graph_dump_nodes(gd_resp, 16, context.temp_allocator)
+	testing.expect(t, gok, "graph_dump parser must succeed")
+	testing.expect_value(t, len(nodes), 4)
+	testing.expect_value(t, nodes[0].label, "Bucharest 9°")
+	testing.expect(t, .Ocr_Derived in nodes[0].flags)
+	testing.expect_value(t, nodes[2].role, Node_Role.Text_Field)
+	testing.expect_value(t, nodes[2].label, "Search")
+	testing.expect_value(t, nodes[3].role, Node_Role.Button)
+	testing.expect_value(t, nodes[3].label, "button")
+
+	// 2. reflex_parse_canvas_inspect_resp supports both array and object free_rect formats
+	ci_arr := `{"jsonrpc":"2.0","id":1,"result":{"ok":true,"free_rect":[0.15,0.20,0.65,0.55],"zoom_pct":100.0,"occupied_count":3}}`
+	r1 := reflex_parse_canvas_inspect_resp(ci_arr)
+	testing.expect(t, r1.ok)
+	testing.expect(t, abs(r1.free_rect.x - 0.15) < 0.001 && abs(r1.free_rect.w - 0.65) < 0.001)
+	testing.expect(t, abs(r1.zoom_pct - 100.0) < 0.01)
+	testing.expect_value(t, r1.occupied_count, 3)
+
+	ci_obj := `{"jsonrpc":"2.0","id":1,"result":{"ok":true,"free_rect":{"x":0.25,"y":0.30,"w":0.50,"h":0.40},"zoom_pct":125.5,"occupied_count":7}}`
+	r2 := reflex_parse_canvas_inspect_resp(ci_obj)
+	testing.expect(t, r2.ok)
+	testing.expect(t, abs(r2.free_rect.y - 0.30) < 0.001 && abs(r2.free_rect.h - 0.40) < 0.001)
+	testing.expect(t, abs(r2.zoom_pct - 125.5) < 0.01)
+	testing.expect_value(t, r2.occupied_count, 7)
+
+	ci_err := `{"jsonrpc":"2.0","id":1,"result":{"ok":false,"error":"window not found"}}`
+	r3 := reflex_parse_canvas_inspect_resp(ci_err)
+	testing.expect(t, !r3.ok)
+
+	// 3. When Reflex socket is unreachable, canvas_inspect returns {ok=false} gracefully
+	old_sock := os.get_env("DIRI_REFLEX_SOCKET", context.temp_allocator)
+	os.set_env("DIRI_REFLEX_SOCKET", "/tmp/diri-cua-no-reflex-canvas-test.sock")
+	defer {
+		if len(old_sock) > 0 { os.set_env("DIRI_REFLEX_SOCKET", old_sock) } else { os.unset_env("DIRI_REFLEX_SOCKET") }
+	}
+	r_off := reflex_sidecar_canvas_inspect(999, 888)
+	testing.expect(t, !r_off.ok)
+}

@@ -463,7 +463,8 @@ test_file_web_url_routing_and_browser_close_guard :: proc(t: ^testing.T) {
 	testing.expect(t, !ab_is_web_target("file:///tmp/sofia_cv.rtf"))
 	testing.expect(t, !ab_is_file_web_url("https://example.com/page.html"))
 
-	// cua_close must refuse closing pre-existing user browser windows and quitting browser apps.
+	// cua_close must refuse closing pre-existing user browser windows and quitting browser apps,
+	// AND refuse closing any pre-existing non-agent-owned desktop window unless force_user_window:true.
 	reg: Surface_Registry
 	registry_init(&reg, mock_only = true)
 	defer registry_destroy(&reg)
@@ -472,24 +473,64 @@ test_file_web_url_routing_and_browser_close_guard :: proc(t: ^testing.T) {
 	for b in browsers {
 		testing.expect(t, cua_is_browser_app_name(b), b)
 		info := Surface_Info{id = "win:128697", kind = .Desktop_Window, app_or_url = b, window_id = 128697}
-		ok_w, err_w := cua_desktop_close_allowed(&reg, info, false, context.temp_allocator)
+		ok_w, err_w := cua_desktop_close_allowed(&reg, info, false, false, context.temp_allocator)
 		testing.expect(t, !ok_w && strings.contains(err_w, "pre-existing browser window"), b)
-		ok_a, err_a := cua_desktop_close_allowed(&reg, info, true, context.temp_allocator)
+		ok_a, err_a := cua_desktop_close_allowed(&reg, info, true, false, context.temp_allocator)
 		testing.expect(t, !ok_a && strings.contains(err_a, "refused to quit browser"), b)
+		// Explicit force_user_window:true override permits closing the window.
+		ok_wf, _ := cua_desktop_close_allowed(&reg, info, false, true, context.temp_allocator)
+		testing.expect(t, ok_wf, b)
 	}
 
 	// An agent-opened browser window can close its own window (close_app=false), still cannot quit app.
 	reg.agent_opened_windows[7777] = true
 	owned_win := Surface_Info{id = "win:7777", kind = .Desktop_Window, app_or_url = "Helium", window_id = 7777}
-	ok_owned, _ := cua_desktop_close_allowed(&reg, owned_win, false, context.temp_allocator)
+	ok_owned, _ := cua_desktop_close_allowed(&reg, owned_win, false, false, context.temp_allocator)
 	testing.expect(t, ok_owned, "agent-opened browser window may be closed individually")
-	ok_quit_owned, _ := cua_desktop_close_allowed(&reg, owned_win, true, context.temp_allocator)
+	ok_quit_owned, _ := cua_desktop_close_allowed(&reg, owned_win, true, false, context.temp_allocator)
 	testing.expect(t, !ok_quit_owned, "must still refuse quitting browser app even if one window is agent-owned")
 
-	// Non-browser desktop apps remain closeable as normal.
+	// Zero-Trust Guard on non-browser pre-existing desktop windows: refused unless owned or force_user_window:true.
 	te_info := Surface_Info{id = "win:9001", kind = .Desktop_Window, app_or_url = "TextEdit", window_id = 9001}
-	ok_te, _ := cua_desktop_close_allowed(&reg, te_info, true, context.temp_allocator)
-	testing.expect(t, ok_te, "non-browser desktop app close remains allowed")
+	testing.expect(t, !registry_is_owned_surface(&reg, te_info))
+	ok_te_pre, err_te_pre := cua_desktop_close_allowed(&reg, te_info, false, false, context.temp_allocator)
+	testing.expect(t, !ok_te_pre && strings.contains(err_te_pre, "pre-existing user window"), err_te_pre)
+	ok_te_force, _ := cua_desktop_close_allowed(&reg, te_info, true, true, context.temp_allocator)
+	testing.expect(t, ok_te_force, "force_user_window:true allows closing pre-existing desktop window")
+
+	// Once marked agent-owned, TextEdit window can be closed without force_user_window.
+	reg.agent_opened_windows[9001] = true
+	testing.expect(t, registry_is_owned_surface(&reg, te_info))
+	ok_te_owned, _ := cua_desktop_close_allowed(&reg, te_info, true, false, context.temp_allocator)
+	testing.expect(t, ok_te_owned, "agent-opened non-browser desktop app close is allowed")
+
+	// Destructive Cmd+W / Cmd+Q and Close/Quit menus are blocked on human-owned windows.
+	human_win := Surface_Info{id = "win:4444", kind = .Desktop_Window, app_or_url = "Pages", window_id = 4444}
+	ok_kw, err_kw := cua_desktop_destructive_key_allowed(&reg, human_win, "w", 8, false, context.temp_allocator)
+	testing.expect(t, !ok_kw && strings.contains(err_kw, "Cmd+W"), err_kw)
+	ok_kq, err_kq := cua_desktop_destructive_key_allowed(&reg, human_win, "q", 8, false, context.temp_allocator)
+	testing.expect(t, !ok_kq && strings.contains(err_kq, "Cmd+Q"), err_kq)
+	ok_ks, _ := cua_desktop_destructive_key_allowed(&reg, human_win, "s", 8, false, context.temp_allocator)
+	testing.expect(t, ok_ks, "non-destructive Cmd+S remains allowed")
+	ok_kw_force, _ := cua_desktop_destructive_key_allowed(&reg, human_win, "w", 8, true, context.temp_allocator)
+	testing.expect(t, ok_kw_force, "force_user_window:true overrides Cmd+W guard")
+
+	ok_mw, err_mw := cua_desktop_destructive_menu_allowed(&reg, human_win, "File > Close Window", false, context.temp_allocator)
+	testing.expect(t, !ok_mw && strings.contains(err_mw, "File > Close Window"), err_mw)
+	ok_mq, _ := cua_desktop_destructive_menu_allowed(&reg, human_win, "Pages > Quit Pages", false, context.temp_allocator)
+	testing.expect(t, !ok_mq, "Quit menu blocked on human-owned window")
+	ok_ms, _ := cua_desktop_destructive_menu_allowed(&reg, human_win, "File > Save", false, context.temp_allocator)
+	testing.expect(t, ok_ms, "File > Save menu allowed")
+	ok_mw_owned, _ := cua_desktop_destructive_menu_allowed(&reg, te_info, "File > Close", false, context.temp_allocator)
+	testing.expect(t, ok_mw_owned, "File > Close allowed on agent-owned non-browser window")
+
+	// Tab ownership ledger
+	tab_info := Surface_Info{id = "tab:h99", kind = .Browser_Tab, app_or_url = "file:///tmp/sheet.html"}
+	testing.expect(t, !registry_is_owned_surface(&reg, tab_info))
+	registry_mark_owned_tab(&reg, "tab:h99")
+	testing.expect(t, registry_is_owned_surface(&reg, tab_info))
+	registry_unmark_owned_tab(&reg, "tab:h99")
+	testing.expect(t, !registry_is_owned_surface(&reg, tab_info))
 }
 
 @(test)
@@ -574,4 +615,78 @@ test_iwork_modal_window_discovery_and_sparse_ax_ocr_dedup :: proc(t: ^testing.T)
 	testing.expect_value(t, len(merged), 4)
 	testing.expect_value(t, merged[2].label, "Bucharest 8°")
 	testing.expect_value(t, merged[3].label, "10-Day Forecast")
+}
+
+@(test)
+test_multi_locale_numeric_normalization_and_assert :: proc(t: ^testing.T) {
+	defer free_all(context.temp_allocator)
+
+	// Romanian / European dot-thousands, US comma-thousands, French narrow-NBSP, Eastern Arabic, Persian
+	testing.expect_value(t, normalize_numeric_locale("79.520", context.temp_allocator), "79520")
+	testing.expect_value(t, normalize_numeric_locale("79,520", context.temp_allocator), "79520")
+	testing.expect_value(t, normalize_numeric_locale("79\u202f520", context.temp_allocator), "79520")
+	testing.expect_value(t, normalize_numeric_locale("٧٩٥٢٠", context.temp_allocator), "79520")
+	testing.expect_value(t, normalize_numeric_locale("٧٩٬٥٢٠", context.temp_allocator), "79520")
+	testing.expect_value(t, normalize_numeric_locale("۷۹۵۲۰", context.temp_allocator), "79520")
+	testing.expect_value(t, normalize_numeric_locale("1.704.000", context.temp_allocator), "1704000")
+	testing.expect_value(t, normalize_numeric_locale("$1,704,000.50", context.temp_allocator), "$1704000.50")
+	testing.expect_value(t, normalize_numeric_locale("0,84", context.temp_allocator), "0.84")
+	testing.expect_value(t, normalize_numeric_locale("٤٫٨", context.temp_allocator), "4.8")
+	// Real decimals must stay intact
+	testing.expect_value(t, normalize_numeric_locale("12.50", context.temp_allocator), "12.50")
+	testing.expect_value(t, normalize_numeric_locale("2.1%", context.temp_allocator), "2.1%")
+
+	// script_check_assert matches across locales (e.g. ro-RO Calculator "79.520" vs "79520" or "79,520" or "٧٩٥٢٠")
+	ok1, err1 := script_check_assert("Calculator display: 79.520", "79520", "", "")
+	testing.expect(t, ok1, err1)
+	ok2, err2 := script_check_assert("Calculator display: 79.520", "79,520", "", "")
+	testing.expect(t, ok2, err2)
+	ok3, err3 := script_check_assert("الإجمالي ٧٩٬٥٢٠ درهم", "79520", "", "")
+	testing.expect(t, ok3, err3)
+	ok4, err4 := script_check_assert("Rata: 0,84%", "0.84", "", "")
+	testing.expect(t, ok4, err4)
+	ok5, _ := script_check_assert("Calculator display: 79.520", "80520", "", "")
+	testing.expect(t, !ok5, "unrelated numbers must not match")
+	// Absent check also catches locale-equivalent numbers
+	ok_abs, _ := script_check_assert("Total: 79.520", "", "79520", "")
+	testing.expect(t, !ok_abs, "absent assertion must detect locale-equivalent forbidden number")
+}
+
+@(test)
+test_new_document_window_selection :: proc(t: ^testing.T) {
+	defer free_all(context.temp_allocator)
+
+	app_p, ok_p := new_document_applescript_app("Pages")
+	testing.expect(t, ok_p && app_p == "Pages")
+	app_k, ok_k := new_document_applescript_app("com.apple.iWork.Keynote")
+	testing.expect(t, ok_k && app_k == "Keynote")
+	app_n, ok_n := new_document_applescript_app("numbers")
+	testing.expect(t, ok_n && app_n == "Numbers")
+	app_t, ok_t := new_document_applescript_app("TextEdit")
+	testing.expect(t, ok_t && app_t == "TextEdit")
+	_, ok_x := new_document_applescript_app("Calculator")
+	testing.expect(t, !ok_x)
+
+	before := make(map[u32]bool, 4, context.temp_allocator)
+	before[6001] = true
+	before[6002] = true
+
+	modal := Cua_Window_Info{window_id = 6001, pid = 901, w = 800, h = 520, layer = 8, is_onscreen = true}
+	copy(modal.title[:], "Open")
+	existing := Cua_Window_Info{window_id = 6002, pid = 901, w = 900, h = 700, layer = 0, is_onscreen = true}
+	copy(existing.title[:], "UserReport.pages")
+	fresh := Cua_Window_Info{window_id = 6003, pid = 901, w = 900, h = 700, layer = 0, is_onscreen = true}
+	copy(fresh.title[:], "Untitled")
+
+	// Only chooser present -> returns 0 so open_target waits for the created document
+	only_modal := [1]Cua_Window_Info{modal}
+	w0, n0 := select_best_new_document_window(only_modal[:], 901, before)
+	testing.expect_value(t, w0, u32(0))
+	testing.expect(t, !n0)
+
+	// Fresh blank document wins over both chooser and pre-existing user document
+	all := [3]Cua_Window_Info{modal, existing, fresh}
+	w1, n1 := select_best_new_document_window(all[:], 901, before)
+	testing.expect_value(t, w1, u32(6003))
+	testing.expect(t, n1)
 }

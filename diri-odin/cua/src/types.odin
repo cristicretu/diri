@@ -266,11 +266,12 @@ Act_Fill :: struct {
 }
 
 Act_Key :: struct {
-	key:          string, // "Enter", "Escape", "Tab", "Backspace", "a", "f5", etc.
-	mods:         u8,     // 1=shift, 2=ctrl, 4=alt, 8=cmd
-	verify_state: string,
-	auto_rewind:  bool,
-	state_name:   string,
+	key:               string, // "Enter", "Escape", "Tab", "Backspace", "a", "f5", etc.
+	mods:              u8,     // 1=shift, 2=ctrl, 4=alt, 8=cmd
+	force_user_window: bool,   // explicitly allow destructive Cmd+W / Cmd+Q on a human-owned window
+	verify_state:      string,
+	auto_rewind:       bool,
+	state_name:        string,
 }
 
 Act_Scroll :: struct {
@@ -387,10 +388,11 @@ Act_Harvest_List :: struct {
 }
 
 Act_Menu :: struct {
-	path:         string, // "File > Export > PDF..."
-	verify_state: string,
-	auto_rewind:  bool,
-	state_name:   string,
+	path:              string, // "File > Export > PDF..."
+	force_user_window: bool,   // explicitly allow Quit / Close on a human-owned window
+	verify_state:      string,
+	auto_rewind:       bool,
+	state_name:        string,
 }
 
 Act_Wait_Idle :: struct {
