@@ -71,6 +71,7 @@ Store_Prefs :: struct {
 	default_model:         string,
 	last_active_thread_id: string,
 	auto_speak:            bool, // read finished replies aloud (composer_voice.odin)
+	tts_voice:             string, // "" = System, or "pocket:<slug>" (pocket_tts.odin)
 	theme_auto:            bool,   // built-in themes follow the macOS appearance (themes.odin)
 	theme_id:              string, // selected custom theme id; empty = built-in preset
 	notify_bg_only:        bool,   // alerts only while Diri is in the background (alerts.odin)
@@ -347,6 +348,8 @@ store_prefs_destroy :: proc(p: ^Store_Prefs) {
 	p.code_font_family = ""
 	delete(p.preferred_editor)
 	p.preferred_editor = ""
+	delete(p.tts_voice)
+	p.tts_voice = ""
 }
 
 store_message_destroy :: proc(m: ^Store_Message) {
@@ -565,6 +568,10 @@ json_write_prefs :: proc(sb: ^strings.Builder, p: ^Store_Prefs) {
 	if len(p.preferred_editor) > 0 {
 		strings.write_string(sb, ",\"preferred_editor\":")
 		json_write_str(sb, p.preferred_editor)
+	}
+	if len(p.tts_voice) > 0 {
+		strings.write_string(sb, ",\"tts_voice\":")
+		json_write_str(sb, p.tts_voice)
 	}
 	strings.write_byte(sb, '}')
 }
@@ -916,6 +923,11 @@ store_prefs_from_json :: proc(obj: json.Object, p: ^Store_Prefs) {
 	if pe != p.preferred_editor {
 		delete(p.preferred_editor)
 		p.preferred_editor = strings.clone(pe)
+	}
+	tv := pocket_voice_normalize_id(json_obj_str(obj, "tts_voice", ""), context.temp_allocator)
+	if tv != p.tts_voice {
+		delete(p.tts_voice)
+		p.tts_voice = strings.clone(tv)
 	}
 }
 

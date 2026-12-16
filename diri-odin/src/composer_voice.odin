@@ -231,7 +231,7 @@ cvoice_confirm_copy :: proc(loc: Locale) -> (msg, btn: string) {
 @(private = "file")
 cvoice_start_capture :: proc(app: ^App_State, animate := true) {
 	d := &g_cvoice.dict
-	if voice_begin_stt(&app.voice) do diri_os_tts_stop()
+	if voice_begin_stt(&app.voice) do voice_stop_all(&app.voice)
 	dict_begin(d, field_str(&app.composer_field))
 	if !animate do g_cvoice.swap = 1
 	app.beh.focused_id = ID_COMPOSER_INPUT
@@ -495,22 +495,19 @@ cvoice_mark_reading :: proc(tid: string, mi: int) {
 // Speaks one reply, or stops it when it is the one being read.
 cvoice_toggle_read_aloud :: proc(app: ^App_State, tid: string, mi: int, text: string) {
 	if cvoice_reading(tid, mi) {
-		diri_os_tts_stop()
-		voice_mark_tts_speaking(&app.voice, false)
+		voice_stop_all(&app.voice)
 		app.voice.tts_interrupted_by_user = true
 		g_cvoice.read_mi = -1
 		return
 	}
 	spoken := voice_prepare_reply_for_tts(&app.voice, text, context.temp_allocator)
 	if len(spoken) == 0 do return
-	diri_os_tts_stop()
-	diri_os_tts_speak(fmt.ctprintf("%s", spoken), app.voice.tts_rate)
-	voice_mark_tts_speaking(&app.voice, true)
+	voice_speak(&app.voice, spoken)
 	cvoice_mark_reading(tid, mi)
 }
 
 cvoice_set_auto_speak :: proc(app: ^App_State, on: bool) {
-	if voice_set_auto_speak(&app.voice, on) do diri_os_tts_stop()
+	if voice_set_auto_speak(&app.voice, on) do voice_stop_all(&app.voice)
 	persist_prefs_to_daemon(app)
 }
 

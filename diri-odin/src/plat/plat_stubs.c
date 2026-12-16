@@ -89,6 +89,7 @@ int32_t diri_os_favicon_key(const char *url, char *out, int32_t cap) { (void)url
 void diri_os_tts_speak(const char *s, float r) { (void)s; (void)r; }
 void diri_os_tts_enqueue(const char *s, float r) { (void)s; (void)r; }
 void diri_os_tts_speak_with_voice(const char *s, float r, const char *v) { (void)s; (void)r; (void)v; }
+bool diri_os_tts_pcm_play(const float *s, int32_t f, double sr, bool i) { (void)s; (void)f; (void)sr; (void)i; return false; }
 void diri_os_tts_stop(void) {}
 bool diri_os_tts_is_speaking(void) { return false; }
 bool diri_os_stt_start(void) { return false; }

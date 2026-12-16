@@ -26,57 +26,73 @@ Notify_Str :: enum {
 	Not_Asked,
 	Allow,
 	Unavailable,
+	Voice,
+	Voice_System,
+	Voice_Downloading,
+	Voice_Retry,
 }
 
 notify_str :: proc(loc: Locale, s: Notify_Str) -> string {
 	switch loc {
 	case .EN:
 		switch s {
-		case .Show:          return "Show notifications"
-		case .Bg_Only:       return "Only when Diri is in the background"
-		case .Sounds:        return "Sounds"
-		case .Ev_Finished:   return "Finished"
-		case .Ev_Failed:     return "Failed"
-		case .Ev_Needs:      return "Needs you"
-		case .None:          return "None"
-		case .Play:          return "Play"
-		case .Denied:        return "Notifications for Diri are off in System Settings."
-		case .Open_Settings: return "Open System Settings"
-		case .Not_Asked:     return "macOS will ask the first time an agent needs you."
-		case .Allow:         return "Allow now"
-		case .Unavailable:   return "Notifications need the installed app."
+		case .Show:              return "Show notifications"
+		case .Bg_Only:           return "Only when Diri is in the background"
+		case .Sounds:            return "Sounds"
+		case .Ev_Finished:       return "Finished"
+		case .Ev_Failed:         return "Failed"
+		case .Ev_Needs:          return "Needs you"
+		case .None:              return "None"
+		case .Play:              return "Play"
+		case .Denied:            return "Notifications for Diri are off in System Settings."
+		case .Open_Settings:     return "Open System Settings"
+		case .Not_Asked:         return "macOS will ask the first time an agent needs you."
+		case .Allow:             return "Allow now"
+		case .Unavailable:       return "Notifications need the installed app."
+		case .Voice:             return "Voice"
+		case .Voice_System:      return "System"
+		case .Voice_Downloading: return "Downloading voice…"
+		case .Voice_Retry:       return "Retry"
 		}
 	case .ES:
 		switch s {
-		case .Show:          return "Mostrar notificaciones"
-		case .Bg_Only:       return "Solo con Diri en segundo plano"
-		case .Sounds:        return "Sonidos"
-		case .Ev_Finished:   return "Terminado"
-		case .Ev_Failed:     return "Falló"
-		case .Ev_Needs:      return "Te necesita"
-		case .None:          return "Ninguno"
-		case .Play:          return "Reproducir"
-		case .Denied:        return "Las notificaciones de Diri están desactivadas en Ajustes del Sistema."
-		case .Open_Settings: return "Abrir Ajustes del Sistema"
-		case .Not_Asked:     return "macOS preguntará la primera vez que un agente te necesite."
-		case .Allow:         return "Permitir ahora"
-		case .Unavailable:   return "Las notificaciones requieren la app instalada."
+		case .Show:              return "Mostrar notificaciones"
+		case .Bg_Only:           return "Solo con Diri en segundo plano"
+		case .Sounds:            return "Sonidos"
+		case .Ev_Finished:       return "Terminado"
+		case .Ev_Failed:         return "Falló"
+		case .Ev_Needs:          return "Te necesita"
+		case .None:              return "Ninguno"
+		case .Play:              return "Reproducir"
+		case .Denied:            return "Las notificaciones de Diri están desactivadas en Ajustes del Sistema."
+		case .Open_Settings:     return "Abrir Ajustes del Sistema"
+		case .Not_Asked:         return "macOS preguntará la primera vez que un agente te necesite."
+		case .Allow:             return "Permitir ahora"
+		case .Unavailable:       return "Las notificaciones requieren la app instalada."
+		case .Voice:             return "Voz"
+		case .Voice_System:      return "Sistema"
+		case .Voice_Downloading: return "Descargando voz…"
+		case .Voice_Retry:       return "Reintentar"
 		}
 	case .ZH:
 		switch s {
-		case .Show:          return "显示通知"
-		case .Bg_Only:       return "仅在 Diri 处于后台时"
-		case .Sounds:        return "声音"
-		case .Ev_Finished:   return "已完成"
-		case .Ev_Failed:     return "失败"
-		case .Ev_Needs:      return "需要你"
-		case .None:          return "无"
-		case .Play:          return "播放"
-		case .Denied:        return "Diri 的通知已在系统设置中关闭。"
-		case .Open_Settings: return "打开系统设置"
-		case .Not_Asked:     return "智能体第一次需要你时，macOS 会询问。"
-		case .Allow:         return "立即允许"
-		case .Unavailable:   return "通知需要安装后的应用。"
+		case .Show:              return "显示通知"
+		case .Bg_Only:           return "仅在 Diri 处于后台时"
+		case .Sounds:            return "声音"
+		case .Ev_Finished:       return "已完成"
+		case .Ev_Failed:         return "失败"
+		case .Ev_Needs:          return "需要你"
+		case .None:              return "无"
+		case .Play:              return "播放"
+		case .Denied:            return "Diri 的通知已在系统设置中关闭。"
+		case .Open_Settings:     return "打开系统设置"
+		case .Not_Asked:         return "智能体第一次需要你时，macOS 会询问。"
+		case .Allow:             return "立即允许"
+		case .Unavailable:       return "通知需要安装后的应用。"
+		case .Voice:             return "声音"
+		case .Voice_System:      return "系统"
+		case .Voice_Downloading: return "正在下载语音…"
+		case .Voice_Retry:       return "重试"
 		}
 	}
 	return ""
@@ -92,8 +108,14 @@ Notify_Settings_View :: struct {
 	master_r:     Rect,
 	bg_r:         Rect,
 	perm_btn:     Rect,
-	speak_r:      Rect,
-	play_r:       [NOTIFY_EVENT_COUNT]Rect,
+	speak_r:          Rect,
+	voice_pick_r:     Rect,
+	voice_play_r:     Rect,
+	voice_retry_r:    Rect,
+	voice_menu_open:  bool,
+	voice_menu_r:     Rect,
+	voice_preview_t:  f32,
+	play_r:           [NOTIFY_EVENT_COUNT]Rect,
 	pick_r:       [NOTIFY_EVENT_COUNT]Rect,
 	play_t:       [NOTIFY_EVENT_COUNT]f32, // > 0 while that preview plays
 	play_dur:     [NOTIFY_EVENT_COUNT]f32, // total duration of current preview
@@ -169,6 +191,38 @@ notify_preview_level :: proc(v: ^Notify_Settings_View, k: int) -> f32 {
 	return v.play_env[k][i0] * (1 - t) + v.play_env[k][i1] * t
 }
 
+notify_voice_menu_item_y :: proc(i: int) -> f32 {
+	y := f32(i) * NOTIFY_PICK_ROW_H
+	if i > 0 do y += NOTIFY_PICK_DIV_H
+	return y
+}
+
+notify_voice_menu_content_h :: proc() -> f32 {
+	return f32(POCKET_VOICE_COUNT + 1) * NOTIFY_PICK_ROW_H + NOTIFY_PICK_DIV_H
+}
+
+notify_voice_menu_rect :: proc(trigger: Rect, dlg: Rect) -> Rect {
+	total := notify_voice_menu_content_h() + NOTIFY_PICK_PAD * 2
+	h := min(total, min(NOTIFY_PICK_MAX_H, max(f32(120), dlg.h - 24)))
+	// Open upward when there isn't room below the Voice row.
+	y := trigger.y + trigger.h + 4
+	if y + h > dlg.y + dlg.h - 12 {
+		y = trigger.y - h - 4
+	}
+	y = clamp(y, dlg.y + 12, dlg.y + dlg.h - h - 12)
+	return Rect{trigger.x, y, trigger.w, h}
+}
+
+notify_voice_menu_hit_item :: proc(rel_y: f32) -> int {
+	if rel_y < 0 do return -1
+	div_y := NOTIFY_PICK_ROW_H
+	if rel_y >= div_y && rel_y < div_y + NOTIFY_PICK_DIV_H do return -1
+	adj := rel_y >= div_y + NOTIFY_PICK_DIV_H ? (rel_y - NOTIFY_PICK_DIV_H) : rel_y
+	i := int(adj / NOTIFY_PICK_ROW_H)
+	if i < 0 || i > POCKET_VOICE_COUNT do return -1
+	return i
+}
+
 notify_settings_draw :: proc(app: ^App_State, dl: ^Draw_List, pane, dlg: Rect, th: ^Theme, mx, my: f32, live: bool, dt: f32) -> (anim: bool) {
 	v := &g_notify_settings
 	loc := app.locale
@@ -176,11 +230,13 @@ notify_settings_draw :: proc(app: ^App_State, dl: ^Draw_List, pane, dlg: Rect, t
 		diri_os_notify_refresh_status() // a change in System Settings shows up when the page opens
 		v.menu_open = -1
 		v.menu_scroll = 0
+		v.voice_menu_open = false
 	}
 	v.last_draw = time.tick_now()
 	v.auth = alert_bridge(&g_alerts).auth()
 	menu := v.menu_open >= 0
-	hit_live := live && !menu
+	any_menu := menu || v.voice_menu_open
+	hit_live := live && !any_menu
 
 	px := pane.x + 28
 	pw := max(100.0, pane.w - 56)
@@ -272,11 +328,90 @@ notify_settings_draw :: proc(app: ^App_State, dl: ^Draw_List, pane, dlg: Rect, t
 	draw_rect(dl, Rect{px, y - 4, pw, 1}, th.border)
 	y += 10
 
-	// Read replies aloud (kept from the old page; its preview is settings_simple.odin's).
+	// Read replies aloud + Voice selector.
 	v.speak_r = switch_r(px, pw, y)
-	row_title(dl, tr(loc, .Auto_Speak_Label), px, y, pw - 100, th.text)
+	row_title(dl, tr(loc, .Auto_Speak_Label), px, y, pw - 60, th.text)
 	draw_settings_switch(dl, v.speak_r, app.voice.auto_speak_enabled, hit_live && rect_contains(v.speak_r, mx, my), th)
-	anim |= settings_preview_draw(app, dl, .Auto_Speak, v.speak_r, th, mx, my, hit_live, dt)
+	g_settings_preview.voice_r = {} // preview lives beside the Voice picker below
+
+	v.voice_pick_r = {}
+	v.voice_play_r = {}
+	v.voice_retry_r = {}
+	when HAS_VOICE {
+		y += 46
+		row_title(dl, notify_str(loc, .Voice), px, y, ctrl_x - px - 48, th.text)
+		vpr := Rect{ctrl_x, y, NOTIFY_PICK_W, 34}
+		v.voice_pick_r = vpr
+		cur_vid := voice_tts_voice_id(&app.voice)
+		cur_lbl := pocket_voice_label(cur_vid)
+		if len(cur_lbl) == 0 do cur_lbl = notify_str(loc, .Voice_System)
+		draw_ff_select_trigger(dl, vpr, cur_lbl, v.voice_menu_open, hit_live && rect_contains(vpr, mx, my), false, th)
+
+		// Single voice preview button right beside the picker (matches Sounds rows above).
+		bt := Rect{ctrl_x - 38, y + 4, 26, 26}
+		v.voice_play_r = bt
+		if v.voice_preview_t > 0 {
+			v.voice_preview_t = max(0, v.voice_preview_t - dt)
+			anim = true
+		}
+		speaking := v.voice_preview_t > 0 || voice_is_speaking_now()
+		if speaking do anim = true
+		vhov := hit_live && rect_contains(bt, mx, my)
+		if speaking {
+			draw_rect(dl, bt, th.active_fill, bt.h * 0.5)
+		} else if vhov {
+			draw_rect(dl, bt, th.hover_fill, bt.h * 0.5)
+		}
+		draw_ui_icon(dl, .Volume_Max, bt.x + bt.w * 0.5, bt.y + bt.h * 0.5, 13.5, speaking || vhov ? th.text : th.text_muted)
+		tip(bt, tr(loc, .Snd_Preview_Voice), "", 64, !hit_live)
+
+		// Quiet inline status only while downloading a natural voice or on error.
+		if pocket_voice_is_id(cur_vid) {
+			pst := pocket_tts_state()
+			if pst == .Installing {
+				y += 42
+				draw_matrix_loader(dl, px + 7, y + 10, app.elapsed_sec, th.text_muted, 1.5, 1.1)
+				draw_text_ellipsized(dl, notify_str(loc, .Voice_Downloading), px + 20, Rect{px + 20, y, pw - 20, 20}, pw - 20, 12.5, th.text_secondary, .Regular)
+				anim = true
+			} else if pst == .Error {
+				y += 42
+				ebuf: [128]u8
+				emsg := pocket_tts_error(ebuf[:])
+				if len(emsg) == 0 do emsg = "Couldn't download voice."
+				rlbl := notify_str(loc, .Voice_Retry)
+				bw := measure_text(rlbl, 12.5, .Regular) + 28
+				v.voice_retry_r = Rect{px + pw - bw, y - 4, bw, 28}
+				draw_ff_button(dl, v.voice_retry_r, rlbl, .Outline, th, .Compact, hit_live && rect_contains(v.voice_retry_r, mx, my), false, false)
+				tw := pw - bw - 16
+				draw_text_ellipsized(dl, emsg, px, Rect{px, y, tw, 20}, tw, 12.5, th.text_secondary, .Regular)
+			}
+		}
+	}
+
+	// Voice picker menu, over everything else on the page.
+	if v.voice_menu_open {
+		v.voice_menu_r = notify_voice_menu_rect(v.voice_pick_r, dlg)
+		draw_surface(dl, v.voice_menu_r, 4, 14.0, th, 2)
+		inner := Rect{v.voice_menu_r.x + 2, v.voice_menu_r.y + NOTIFY_PICK_PAD, v.voice_menu_r.w - 4, v.voice_menu_r.h - NOTIFY_PICK_PAD * 2}
+		old_clip := clip_push(dl, inner)
+		defer dl.clip = old_clip
+
+		in_inner := live && rect_contains(inner, mx, my)
+		base_y := v.voice_menu_r.y + NOTIFY_PICK_PAD
+		sel_idx := pocket_voice_index(voice_tts_voice_id(&app.voice))
+		for i in 0 ..= POCKET_VOICE_COUNT {
+			iy := base_y + notify_voice_menu_item_y(i)
+			ir := Rect{v.voice_menu_r.x + 6, iy, v.voice_menu_r.w - 14, NOTIFY_PICK_ROW_H - 2}
+			hov := in_inner && rect_contains(ir, mx, my)
+			if hov do draw_rect(dl, ir, th.hover_fill, ir.h * 0.5)
+			sel := sel_idx == i
+			lbl := i == 0 ? notify_str(loc, .Voice_System) : POCKET_VOICES[i - 1].label
+			draw_text_ellipsized(dl, lbl, ir.x + 12, ir, max(0, ir.w - 34), 13.0, sel || hov ? th.text : th.text_secondary, .Regular)
+			if sel do draw_text_right(dl, "✓", ir, 12, 12.0, th.text_secondary, .Regular)
+		}
+		div_y := base_y + NOTIFY_PICK_ROW_H + 4
+		draw_rect(dl, Rect{v.voice_menu_r.x + 12, div_y, v.voice_menu_r.w - 24, 1}, th.border)
+	}
 
 	// Sound picker, over everything else on the page.
 	if menu {
@@ -393,10 +528,11 @@ notify_settings_play :: proc(app: ^App_State, k: int) {
 	v.play_t[k] = NOTIFY_PREVIEW_SECS
 }
 
-// Scrolls the open sound picker; returns true when consumed.
+// Scrolls an open picker; returns true when consumed.
 notify_settings_scroll :: proc(app: ^App_State, x, y, dy: f32) -> bool {
 	if app.settings_tab != 4 do return false
 	v := &g_notify_settings
+	if v.voice_menu_open do return true
 	if v.menu_open < 0 do return false
 	if rect_contains(v.menu_r, x, y) {
 		v.menu_scroll = clamp(v.menu_scroll - dy, 0, notify_menu_max_scroll(v.menu_r))
@@ -406,6 +542,32 @@ notify_settings_scroll :: proc(app: ^App_State, x, y, dy: f32) -> bool {
 
 notify_settings_click :: proc(app: ^App_State, x, y: f32) -> bool {
 	v := &g_notify_settings
+	if v.voice_menu_open {
+		if rect_contains(v.voice_menu_r, x, y) {
+			rel_y := y - (v.voice_menu_r.y + NOTIFY_PICK_PAD)
+			if i := notify_voice_menu_hit_item(rel_y); i >= 0 {
+				vid := pocket_voice_id_at(i, context.temp_allocator)
+				voice_set_voice_id(&app.voice, vid)
+				v.voice_menu_open = false
+				persist_prefs_to_daemon(app)
+				sample := tr(app.locale, .Snd_Sample)
+				if slug, is_pocket := pocket_voice_slug(vid); is_pocket {
+					if pocket_tts_state() == .Ready {
+						voice_speak(&app.voice, sample)
+						v.voice_preview_t = 0.4
+					} else {
+						pocket_tts_ensure_installed(slug, sample)
+					}
+				} else {
+					voice_speak(&app.voice, sample)
+					v.voice_preview_t = 0.4
+				}
+			}
+		} else {
+			v.voice_menu_open = false
+		}
+		return true
+	}
 	if v.menu_open >= 0 {
 		k := v.menu_open
 		if rect_contains(v.menu_r, x, y) {
@@ -439,8 +601,34 @@ notify_settings_click :: proc(app: ^App_State, x, y: f32) -> bool {
 		return true
 	}
 	if rect_contains(v.speak_r, x, y) {
-		if voice_set_auto_speak(&app.voice, !app.voice.auto_speak_enabled) do diri_os_tts_stop()
+		if voice_set_auto_speak(&app.voice, !app.voice.auto_speak_enabled) do voice_stop_all(&app.voice)
 		persist_prefs_to_daemon(app)
+		return true
+	}
+	if v.voice_play_r.w > 0 && rect_contains(v.voice_play_r, x, y) {
+		if v.voice_preview_t > 0 || voice_is_speaking_now() {
+			voice_stop_all(&app.voice)
+			v.voice_preview_t = 0
+		} else {
+			vid := voice_tts_voice_id(&app.voice)
+			sample := tr(app.locale, .Snd_Sample)
+			if slug, is_pocket := pocket_voice_slug(vid); is_pocket && pocket_tts_state() != .Ready {
+				pocket_tts_ensure_installed(slug, sample)
+			} else {
+				voice_speak(&app.voice, sample)
+				v.voice_preview_t = 0.4
+			}
+		}
+		return true
+	}
+	if v.voice_pick_r.w > 0 && rect_contains(v.voice_pick_r, x, y) {
+		v.voice_menu_open = true
+		return true
+	}
+	if v.voice_retry_r.w > 0 && rect_contains(v.voice_retry_r, x, y) {
+		if slug, is_pocket := pocket_voice_slug(voice_tts_voice_id(&app.voice)); is_pocket {
+			pocket_tts_ensure_installed(slug, tr(app.locale, .Snd_Sample))
+		}
 		return true
 	}
 	for k in 0 ..< NOTIFY_EVENT_COUNT {
@@ -460,9 +648,14 @@ notify_settings_click :: proc(app: ^App_State, x, y: f32) -> bool {
 	return false
 }
 
-// Esc closes the picker before it closes Settings.
+// Esc closes an open picker before it closes Settings.
 notify_settings_escape :: proc(app: ^App_State) -> bool {
-	if app.settings_tab != 4 || g_notify_settings.menu_open < 0 do return false
+	if app.settings_tab != 4 do return false
+	if g_notify_settings.voice_menu_open {
+		g_notify_settings.voice_menu_open = false
+		return true
+	}
+	if g_notify_settings.menu_open < 0 do return false
 	g_notify_settings.menu_open = -1
 	g_notify_settings.menu_scroll = 0
 	return true
@@ -564,6 +757,71 @@ test_notify_picker_and_preview_interaction :: proc(t: ^testing.T) {
 	}
 	testing.expect(t, notify_settings_escape(app), "Esc closes the picker")
 	testing.expect_value(t, g_notify_settings.menu_open, -1)
+
+	// Voice picker geometry, upward opening inside dialog, and screenshot capture.
+	when HAS_VOICE {
+		vp := g_notify_settings.voice_pick_r
+		testing.expect(t, vp.w > 0, "voice picker laid out")
+		testing.expect(t, notify_settings_click(app, vp.x + 20, vp.y + 10))
+		testing.expect(t, g_notify_settings.voice_menu_open, "voice menu opens on click")
+		app.dark_mode = true
+		qc_v, _ := draw_one(app, quads, cap_q, pane, dlg, &th, vp.x + 20, g_notify_settings.voice_menu_r.y + NOTIFY_PICK_PAD + NOTIFY_PICK_ROW_H + NOTIFY_PICK_DIV_H + 8, 0.016)
+		testing.expect(t, g_notify_settings.voice_menu_r.y >= dlg.y + 12, "voice menu stays below dialog top")
+		testing.expect(t, g_notify_settings.voice_menu_r.y + g_notify_settings.voice_menu_r.h <= dlg.y + dlg.h - 12, "voice menu stays above dialog bottom")
+		testing.expect_value(t, notify_voice_menu_hit_item(4), 0) // System
+		testing.expect_value(t, notify_voice_menu_hit_item(NOTIFY_PICK_ROW_H + 3), -1) // divider
+		testing.expect_value(t, notify_voice_menu_hit_item(NOTIFY_PICK_ROW_H + NOTIFY_PICK_DIV_H + 4), 1) // Alba
+		if png, has_png := os_lookup_env_t("DIRI_SETTINGS_PNG"); has_png {
+			_ = diri_os_headless_render_png(fmt_cstr_t(png, "/02-voice-picker-dark.png"), qc_v, w, h, &bg[0])
+			th_l := theme_light()
+			bg_l := th_l.surfaces[1]
+			bg_l[3] = 1
+			app.dark_mode = false
+			qc_vl, _ := draw_one(app, quads, cap_q, pane, dlg, &th_l, vp.x + 20, g_notify_settings.voice_menu_r.y + NOTIFY_PICK_PAD + NOTIFY_PICK_ROW_H + NOTIFY_PICK_DIV_H + 8, 0.0)
+			_ = diri_os_headless_render_png(fmt_cstr_t(png, "/03-voice-picker-light.png"), qc_vl, w, h, &bg_l[0])
+
+			// Closed state with Read replies aloud ON and Alba selected + Downloading state.
+			saved_voice := app.voice
+			saved_pst := g_pocket.install_state
+			saved_chk := g_pocket.checked_disk
+			g_notify_settings.voice_menu_open = false
+			app.dark_mode = true
+			app.voice.auto_speak_enabled = true
+			voice_set_voice_id(&app.voice, "pocket:alba")
+			g_pocket.checked_disk = true
+			g_pocket.install_state = .Ready
+			qc_c, _ := draw_one(app, quads, cap_q, pane, dlg, &th, 0, 0, 0.0)
+			_ = diri_os_headless_render_png(fmt_cstr_t(png, "/01-settings-notifications.png"), qc_c, w, h, &bg[0])
+			g_pocket.install_state = .Installing
+			app.elapsed_sec = 1.2
+			qc_d, _ := draw_one(app, quads, cap_q, pane, dlg, &th, 0, 0, 0.0)
+			_ = diri_os_headless_render_png(fmt_cstr_t(png, "/04-voice-downloading.png"), qc_d, w, h, &bg[0])
+			app.voice = saved_voice
+			g_pocket.install_state = saved_pst
+			g_pocket.checked_disk = saved_chk
+			g_notify_settings.voice_menu_open = true
+		}
+		testing.expect(t, notify_settings_escape(app), "Esc closes voice picker")
+		testing.expect(t, !g_notify_settings.voice_menu_open)
+	}
+}
+
+@(test)
+test_tts_voice_prefs_json_roundtrip :: proc(t: ^testing.T) {
+	st := Store_State{}
+	store_state_init(&st)
+	defer store_state_destroy(&st)
+	st.prefs.tts_voice = strings.clone("pocket:alba")
+
+	sb: strings.Builder
+	strings.builder_init(&sb, context.temp_allocator)
+	store_state_write_json(&sb, &st)
+
+	st2 := Store_State{}
+	store_state_init(&st2)
+	defer store_state_destroy(&st2)
+	testing.expect(t, store_state_parse_json(transmute([]u8)strings.to_string(sb), &st2), "state JSON parses")
+	testing.expect_value(t, st2.prefs.tts_voice, "pocket:alba")
 }
 
 @(private = "file")

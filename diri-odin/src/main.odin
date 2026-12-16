@@ -721,6 +721,7 @@ app_build_prefs_snapshot :: proc(app: ^App_State) -> Store_Prefs {
 		alerts_on             = app.alerts_on,
 		sounds_on             = app.sounds_on,
 		auto_speak            = app.voice.auto_speak_enabled,
+		tts_voice             = voice_tts_voice_id(&app.voice),
 		followup_mode         = int(app.followup_mode),
 		default_model         = model_current(app).id,
 		last_active_thread_id = app_active_thread_id(app),
@@ -801,6 +802,7 @@ sync_app_from_daemon :: proc(app: ^App_State) {
 		app.notify.bg_only = st.prefs.notify_bg_only
 		app.notify.sounds = notify_sounds_decode(st.prefs.notify_sounds, st.prefs.sounds_on)
 		app.voice.auto_speak_enabled = st.prefs.auto_speak
+		voice_set_voice_id(&app.voice, st.prefs.tts_voice)
 		app.followup_mode = (st.prefs.followup_mode == 1) ? .Steer : .Queue
 		model_select_id(app, st.prefs.default_model)
 		app.start_in_terminal = st.prefs.start_in_terminal
@@ -3538,7 +3540,7 @@ apply_settings_select :: proc(app: ^App_State, kind: Settings_Select_Kind, idx: 
 	case .Sounds:
 		app.sounds_on = (idx == 0)
 	case .Auto_Speak:
-		if voice_set_auto_speak(&app.voice, idx == 0) do diri_os_tts_stop()
+		if voice_set_auto_speak(&app.voice, idx == 0) do voice_stop_all(&app.voice)
 	case .Share_Usage:
 		analytics_set_sharing(idx == 0)
 		crash_sharing_changed(idx == 0) // crash_reports.odin
@@ -4299,7 +4301,8 @@ app_frame :: proc "c" (
 
 	// Poll native Voice STT dictation + TTS speaking status!
 	{
-		voice_mark_tts_speaking(&g_app.voice, diri_os_tts_is_speaking())
+		pocket_tts_tick()
+		voice_mark_tts_speaking(&g_app.voice, voice_is_speaking_now())
 		if cvoice_tick(&g_app, dt) do voice_fast_anim = true // dictation pill + live draft (composer_voice.odin)
 		if msg_actions_tick(&g_app, dt) do voice_fast_anim = true // message hover actions (message_actions.odin)
 		// Auto-speak completed assistant response when TTS read-aloud is enabled!
@@ -4312,9 +4315,7 @@ app_frame :: proc "c" (
 					if !same_tid || g_app.voice_last_spoken_len != len(last_m.text) {
 						spoken := voice_prepare_reply_for_tts(&g_app.voice, last_m.text, context.temp_allocator)
 						if len(spoken) > 0 {
-							cs := strings.clone_to_cstring(spoken, context.temp_allocator)
-							diri_os_tts_speak(cs, g_app.voice.tts_rate)
-							voice_mark_tts_speaking(&g_app.voice, true)
+							voice_speak(&g_app.voice, spoken)
 							cvoice_mark_reading(cur_tid, len(al.messages) - 1)
 						}
 						g_app.voice_last_spoken_len = len(last_m.text)
@@ -5817,7 +5818,7 @@ app_frame :: proc "c" (
 				}
 				if ev.key == .Backspace && (composer_paste_chips_backspace(&g_app) || composer_quotes_backspace(&g_app)) do continue // empty input: drop last paste chip / quote
 				if voice_on_user_typing(&g_app.voice) {
-					diri_os_tts_stop()
+					voice_stop_all(&g_app.voice)
 				}
 				g_app.beh.focused_id = ID_COMPOSER_INPUT
 				mt_used, mt_prev := composer_mentions_before(&g_app.composer_field, ev) // atomic @ tokens (mention_tokens.odin)
@@ -5874,7 +5875,7 @@ app_frame :: proc "c" (
 					continue
 				}
 				if voice_on_user_typing(&g_app.voice) {
-					diri_os_tts_stop()
+					voice_stop_all(&g_app.voice)
 				}
 				g_app.beh.focused_id = ID_COMPOSER_INPUT
 				field_handle_event(&g_app.composer_field, ev)
@@ -9211,6 +9212,7 @@ main :: proc() {
 	daemon_client_init(&g_app.client, sock_path, state_path, log_path)
 	g_app.client.on_screen = app_thread_on_screen // whose older messages come first (state_tail.odin)
 	defer daemon_client_destroy(&g_app.client)
+	defer pocket_tts_shutdown()
 	dterm_client_set_daemon_sock(sock_path) // dterm_client.odin: terminals run in the daemon
 
 	// Half-a-bounce startup: instant non-blocking fast-path if daemon is already alive (<= 20ms poll cap),

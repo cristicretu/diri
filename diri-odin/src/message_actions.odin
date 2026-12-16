@@ -588,9 +588,7 @@ msg_actions_run :: proc(app: ^App_State, act: Msg_Action, mi: int) {
 			clip_set(txt)
 		case .Sel_Read:
 			spoken := voice_strip_markdown_for_tts(txt, context.temp_allocator)
-			diri_os_tts_stop()
-			diri_os_tts_speak(fmt.ctprintf("%s", spoken), app.voice.tts_rate)
-			voice_mark_tts_speaking(&app.voice, true)
+			voice_speak(&app.voice, spoken)
 		case .None, .Copy, .Edit, .Retry, .Fork, .Revert, .Reply, .Read_Aloud, .Edit_Cancel, .Time:
 		}
 		app.words_sel = {}
