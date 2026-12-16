@@ -40,7 +40,7 @@ test_bubble_height_equals_drawn_text :: proc(t: ^testing.T) {
 	quads := make([]Quad, 60000)
 	defer delete(quads)
 	pt: f32 = 14.0
-	m := Store_Message{from_user = true, text = text}
+	m := Store_Message{from_user = true, text = text, user_open = true} // whole: user_fold_tests.odin covers it short
 	first_h: f32 = -1
 	widths := [?]f32{420, 640, 900, 1400, 420} // the last one is a resize back to the first width
 	for col_w, wi in widths {
@@ -52,7 +52,7 @@ test_bubble_height_equals_drawn_text :: proc(t: ^testing.T) {
 		// Draw exactly as the chat does, with no clip, and see where the glyphs land.
 		dl := Draw_List{quads = raw_data(quads), cap = i32(len(quads))}
 		_, drawn_h := user_text_layout(&dl, text, 14, 9, text_w, pt, lh, th.text, &th)
-		testing.expectf(t, drawn_h + 18.0 == bub_h, "width %v: bubble %v, text %v", col_w, bub_h, drawn_h)
+		testing.expectf(t, drawn_h + 18.0 + USER_FOLD_ROW_H == bub_h, "width %v: bubble %v, text %v", col_w, bub_h, drawn_h)
 		lines := int(drawn_h / lh)
 		testing.expectf(t, lines >= 25, "width %v: %d lines (newlines kept)", col_w, lines)
 		if wi == 0 do testing.expectf(t, lines > 32, "narrow width wraps past the old 32-line buffer: %d", lines)
@@ -66,7 +66,7 @@ test_bubble_height_equals_drawn_text :: proc(t: ^testing.T) {
 		}
 		testing.expect(t, dl.count > 100, "glyphs were drawn")
 		testing.expectf(t, lo >= 0 && hi <= bub_h, "width %v: glyphs span %v..%v, bubble 0..%v", col_w, lo, hi, bub_h)
-		testing.expectf(t, hi > bub_h - 9 - lh, "width %v: last line %v sits in the last row of %v", col_w, hi, bub_h)
+		testing.expectf(t, hi > bub_h - USER_FOLD_ROW_H - 9 - lh, "width %v: last line %v sits in the last row of %v", col_w, hi, bub_h)
 		testing.expectf(t, right <= bw, "width %v: glyphs reach %v, bubble %v wide", col_w, right, bw)
 	}
 }
@@ -127,13 +127,13 @@ test_split_bubble_height_equals_drawn_text :: proc(t: ^testing.T) {
 		first_h: f32 = -1
 		widths := [?]f32{300, 520, 900, 300} // the last one is a resize back to the first width
 		for col_w, wi in widths {
-			bw, bh, wrap_w, _ := split_user_bubble_size(text, col_w, pt)
+			bw, bh, wrap_w, _ := split_user_bubble_size(text, col_w, pt, true) // whole
 			if wi == 0 do first_h = bh
 			if wi == len(widths) - 1 do testing.expect_value(t, bh, first_h)
 			dl := Draw_List{quads = raw_data(quads), cap = i32(len(quads))}
 			x, y := SPLIT_BUBBLE_PAD_X, SPLIT_BUBBLE_PAD_Y
 			_, drawn_h := user_text_layout(&dl, text, x, y, wrap_w, pt, SPLIT_BUBBLE_LH, th.text, &th)
-			testing.expectf(t, drawn_h + 2 * y == bh, "width %v: bubble %v, text %v", col_w, bh, drawn_h)
+			testing.expectf(t, drawn_h + 2 * y + USER_FOLD_ROW_H == bh, "width %v: bubble %v, text %v", col_w, bh, drawn_h)
 			if wi == 0 do testing.expectf(t, drawn_h / SPLIT_BUBBLE_LH > 32, "narrow pane wraps past the old 32-line buffer: %v", drawn_h / SPLIT_BUBBLE_LH)
 			lo, hi, right: f32 = 1e9, -1e9, -1e9
 			for q in quads[:dl.count] {

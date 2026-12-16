@@ -861,6 +861,7 @@ chat_find_chat_end :: proc(dl: ^Draw_List, app: ^App_State, live: ^Store_Thread,
 		return clamp(scroll.offset + (cur_r.y - (vp.y + vp.h / 3)), 0, max_off), true, true
 	}
 	mi := int(cur.msg)
+	if user_fold_reveal(live, mi) do return // in the hidden part of a long message: shown whole next frame
 	if mi < len(s.msg_y) && s.msg_y[mi] >= 0 {
 		next := scroll.content_h
 		for j in mi + 1 ..< len(s.msg_y) do if s.msg_y[j] >= 0 { next = s.msg_y[j]; break }

@@ -1862,11 +1862,8 @@ mini_msg :: proc(dl: ^Draw_List, live: ^Store_Thread, mi: int, col_x, col_w, ins
 			bw, text_dx := user_bubble_fit(used_w, 14.0, USER_BUBBLE_R, max_bw) // msg_header.odin
 			br := Rect{col_x + col_w - bw, y + att_h, bw, bh}
 			draw_surface(dl, br, 2, USER_BUBBLE_R, th, 0)
-			old := clip_push(dl, br)
-			ictx := inline_ctx_set(inline_ctx_make(th, m.attachments[:])) // images in place (inline_images.odin)
-			_, _ = user_text_layout(dl, user_bubble_body(user_msg_display_text(m)), br.x + text_dx, br.y + 9, max(60.0, max_bw - 28.0), sm.body_pt, lh, th.text, th)
-			inline_ctx_restore(ictx)
-			dl.clip = old
+			disp, wrap_w := user_msg_display_text(m), max(60.0, max_bw - 28.0)
+			user_bubble_draw_content(dl, br, m.text, disp, m.attachments[:], 0, br.x + text_dx, br.y + 9, wrap_w, sm.body_pt, lh, user_fold(disp, wrap_w, sm.body_pt, lh, m.user_open, m.fold), th) // user_fold.odin
 		}
 		return att_h + bh + USER_TURN_GAP
 	}
