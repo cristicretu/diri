@@ -180,7 +180,7 @@ Reply :: struct {
 
 @(private = "file")
 send_reply :: proc(fd: i32, r: Reply, keep: bool) -> bool {
-	reason := r.status == 202 ? "Accepted" : phone_reason(r.status)
+	reason := r.status == 202 ? "Accepted" : (r.status == 302 ? "Found" : phone_reason(r.status))
 	head := fmt.tprintf("HTTP/1.1 %d %s\r\nContent-Type: %s\r\nContent-Length: %d\r\nConnection: %s\r\nCache-Control: no-store\r\nX-Content-Type-Options: nosniff\r\n%s\r\n",
 		r.status, reason, len(r.ctype) > 0 ? r.ctype : "application/json", len(r.body), keep ? "keep-alive" : "close", r.extra)
 	return phone_send_all(fd, head) && (len(r.body) == 0 || phone_send_all(fd, r.body))
@@ -274,8 +274,9 @@ route :: proc(r: ^Phone_Request) -> Reply {
 		state, _ := phone_query(r, "state")
 		oerr, _ := phone_query(r, "error")
 		odesc, _ := phone_query(r, "error_description")
-		page := mcpx_oauth_finish(state, code, oerr, odesc)
-		return {status = 200, ctype = "text/html; charset=utf-8", body = page}
+		rep := mcpx_oauth_finish(state, code, oerr, odesc)
+		extra := len(rep.location) > 0 ? fmt.tprintf("Location: %s\r\n", rep.location) : ""
+		return {status = rep.status, ctype = "text/html; charset=utf-8", body = rep.body, extra = extra}
 	}
 	if r.seg_count < 1 || r.seg_count > 2 || r.segs[0] != "mcp" do return {status = 404}
 	if !local_request(r) do return {status = 403}

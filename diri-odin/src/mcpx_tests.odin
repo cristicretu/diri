@@ -1186,3 +1186,85 @@ test_mcpx_import_one_daemon_dispatch_and_open_remote :: proc(t: ^testing.T) {
 	testing.expect(t, strings.contains(got_open_url, "/authorize?"), got_open_url)
 	testing.expect(t, sync.atomic_load(&g_mcpx.dirty), "expected dirty flag set so daemon tick delivers mcpx_open")
 }
+
+@(test)
+test_mcpx_single_tab_oauth_chain :: proc(t: ^testing.T) {
+	sync.mutex_lock(&g_mcpx_test_mu)
+	defer sync.mutex_unlock(&g_mcpx_test_mu)
+	defer free_all(context.temp_allocator)
+
+	dir := scratch("oauth-chain")
+	defer {
+		_ = os.remove_all(dir)
+		delete(dir)
+	}
+
+	// Pick a free fixed loopback port for the Slack-style server.
+	probe_fd := diri_phone_listen(0x7F000001, 0)
+	if !testing.expect(t, probe_fd >= 0) do return
+	cb_port := int(diri_phone_local_port(probe_fd))
+	diri_fd_close(probe_fd)
+
+	// 1. Open HTTP server (no auth), 2. Fixed-port OAuth server (Slack-style), 3. DCR OAuth server (Linear-style).
+	open_fake, ok1 := fake_start(t, dir, "--mode", "http")
+	defer fake_stop(&open_fake)
+	if !testing.expect(t, ok1, "open fake server didn't start") do return
+
+	fixed_spec := fmt.tprintf("chain-fixed-1|http://localhost:%d/callback", cb_port)
+	fixed_fake, ok2 := fake_start(t, dir, "--mode", "http", "--oauth", "--fixed-client", fixed_spec)
+	defer fake_stop(&fixed_fake)
+	if !testing.expect(t, ok2, "fixed-port fake server didn't start") do return
+
+	dcr_fake, ok3 := fake_start(t, dir, "--mode", "http", "--oauth")
+	defer fake_stop(&dcr_fake)
+	if !testing.expect(t, ok3, "dcr fake server didn't start") do return
+
+	_ = os.make_directory_all(fmt.tprintf("%s/proj", dir))
+	_ = os.write_entire_file(
+		fmt.tprintf("%s/proj/.mcp.json", dir),
+		fmt.tprintf(
+			`{{"mcpServers":{{"open-docs":{{"type":"http","url":"%s/mcp"}},"fixed-slack":{{"type":"http","url":"%s/mcp","oauth":{{"clientId":"chain-fixed-1","callbackPort":%d}}}},"dcr-linear":{{"type":"http","url":"%s/mcp"}}}}}}`,
+			open_fake.base, fixed_fake.base, cb_port, dcr_fake.base,
+		),
+	)
+
+	mcpx_boot(dir)
+	defer mcpx_shutdown()
+	d: Daemon
+
+	// One op imports all 3, connects open-docs without auth, and builds a single-tab chain for the 2 OAuth servers.
+	daemon_handle_client_line(&d, -1, fmt.tprintf(`{{"op":"mcpx_connect_all","import":true,"cwd":"%s/proj"}}`, dir))
+
+	first_url := ""
+	open_ready := false
+	for _ in 0 ..< 160 {
+		if id := slug_id("open-docs"); len(id) > 0 {
+			if up := mcpx_up_find(id); up != nil {
+				st, _, tools := mcpx_up_status(up)
+				if st == .Ready && tools > 0 do open_ready = true
+			}
+		}
+		sync.mutex_lock(&g_mcpx.mu)
+		if len(g_mcpx.open_url) > 0 && len(first_url) == 0 {
+			first_url = strings.clone(g_mcpx.open_url, context.temp_allocator)
+		}
+		all_settled := g_mcpx.chain.in_flight == 0 && g_mcpx.chain.browser_opened && g_mcpx.chain.total == 2 && len(g_mcpx.chain.queue) == 1
+		sync.mutex_unlock(&g_mcpx.mu)
+		if open_ready && all_settled && len(first_url) > 0 do break
+		diri_sleep_ms(50)
+	}
+	testing.expect(t, open_ready, "open-docs should connect without browser sign-in")
+	testing.expect(t, len(first_url) > 0, "expected single initial open_url")
+
+	// Following the ONE initial URL traverses provider 1 -> callback 1 -> 302 -> provider 2 -> callback 2 -> 200 summary!
+	r := mcpx_http("GET", first_url, nil, "", 25)
+	defer mcpx_http_resp_destroy(&r)
+	testing.expect_value(t, r.status, 200)
+	testing.expect(t, strings.contains(r.body, "Connected 2 of 2 servers"), r.body)
+
+	// Both OAuth servers now work immediately through the gateway.
+	t1, bad1 := call("t-agent-1", "fixed-slack", "whoami")
+	testing.expect(t, !bad1 && t1 == "user-1", t1)
+	t2, bad2 := call("t-agent-1", "dcr-linear", "whoami")
+	testing.expect(t, !bad2 && t2 == "user-1", t2)
+}

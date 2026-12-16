@@ -34,6 +34,7 @@ Mcpx_Palette :: struct {
 	scale:          Spring,
 	panel_r:        Rect,
 	list_r:         Rect,
+	signin_all_r:   Rect,
 	import_all_r:   Rect,
 	settings_r:     Rect,
 	rows:           [MCPX_PAL_MAX]Mcpx_Pal_Row,
@@ -126,6 +127,11 @@ mcpx_palette_try_auto_connect :: proc(app: ^App_State) {
 	if app == nil || p.auto_signin_n == 0 do return
 	want := strings.clone(string(p.auto_signin[:p.auto_signin_n]), context.temp_allocator)
 	p.auto_signin_n = 0
+	if strings.equal_fold(want, "all") {
+		field_clear(&p.field)
+		mcpx_client_connect_all(&app.client, len(g_mcpx_ui.imports) > 0, mcpx_active_cwd(app))
+		return
+	}
 	// 1. Existing server matching `want` that needs sign-in or is off/failed
 	for &s in g_mcpx_ui.servers {
 		if !strings.equal_fold(s.name, want) && !strings.equal_fold(s.preset, want) && !contains_ci(s.name, want) do continue
@@ -323,8 +329,12 @@ mcpx_palette_event :: proc(app: ^App_State, ev: Event, width, height: f32) -> bo
 			mcpx_palette_close(app)
 			return true
 		}
-		if p.import_all_r.w > 0 && rect_contains(p.import_all_r, ev.x, ev.y) {
-			mcpx_client_import_all(&app.client, mcpx_active_cwd(app))
+		if p.signin_all_r.w > 0 && rect_contains(p.signin_all_r, ev.x, ev.y) && rect_contains(p.list_r, ev.x, ev.y) {
+			mcpx_client_connect_all(&app.client, false, mcpx_active_cwd(app))
+			return true
+		}
+		if p.import_all_r.w > 0 && rect_contains(p.import_all_r, ev.x, ev.y) && rect_contains(p.list_r, ev.x, ev.y) {
+			mcpx_client_connect_all(&app.client, true, mcpx_active_cwd(app))
 			return true
 		}
 		if p.settings_r.w > 0 && rect_contains(p.settings_r, ev.x, ev.y) {
@@ -451,7 +461,9 @@ mcpx_palette_draw :: proc(dl: ^Draw_List, app: ^App_State, th: ^Theme, width, he
 	_ = clip_push(dl, p.list_r)
 	old_fade := scroll_fade_push(dl, p.list_r, p.scroll, content_h)
 
+	p.signin_all_r = {}
 	p.import_all_r = {}
+	pending_signins := mcpx_ui_pending_signins(u)
 	y := p.list_r.y + 8 - p.scroll
 	last_sec = 255
 	if p.row_count == 0 {
@@ -468,13 +480,19 @@ mcpx_palette_draw :: proc(dl: ^Draw_List, app: ^App_State, th: ^Theme, width, he
 				case 2: sec_title = "From other tools"
 				case 3: sec_title = "Connect"
 				}
-				draw_text_ellipsized(dl, sec_title, px + 16, Rect{px + 16, y + 5, pw - 140, 18}, pw - 140, 11.5, th.text_muted, .Medium)
-				if row.section == 2 && len(u.imports) >= 2 {
-					lbl := "Import all"
+				draw_text_ellipsized(dl, sec_title, px + 16, Rect{px + 16, y + 5, pw - 160, 18}, pw - 160, 11.5, th.text_muted, .Medium)
+				if row.section == 1 && pending_signins >= 2 {
+					lbl := fmt.tprintf("Sign in to all (%d)", pending_signins)
 					bw := measure_text(lbl, 12.0, .Regular) + 18
-					br := Rect{px + pw - 14 - bw, y + 2, bw, 22}
+					br := Rect{px + pw - 18 - bw, y + 2, bw, 22}
+					p.signin_all_r = br
+					draw_ff_button(dl, br, lbl, .Primary, th, .Compact, rect_contains(br, mx, my) && rect_contains(p.list_r, mx, my), false, false)
+				} else if row.section == 2 && len(u.imports) >= 2 {
+					lbl := "Connect all"
+					bw := measure_text(lbl, 12.0, .Regular) + 18
+					br := Rect{px + pw - 18 - bw, y + 2, bw, 22}
 					p.import_all_r = br
-					draw_ff_button(dl, br, lbl, .Ghost, th, .Compact, rect_contains(br, mx, my) && rect_contains(p.list_r, mx, my), false, false)
+					draw_ff_button(dl, br, lbl, pending_signins >= 2 ? .Ghost : .Primary, th, .Compact, rect_contains(br, mx, my) && rect_contains(p.list_r, mx, my), false, false)
 				}
 				y += SEC_H
 			}

@@ -152,13 +152,16 @@ This keeps an agent's context small no matter how many servers are listed.
 
 ## `/mcp` quick-connect and Settings
 
-- Typing `/mcp` (or `/mcp <query>`, `/mcp connect <name>`, `/mcp https://…`) in any chat composer
-  opens the MCP quick-connect palette without leaving the conversation. `/mcp` is always offered in
-  the composer's `/` menu for every agent.
+- Typing `/mcp` (or `/mcp <query>`, `/mcp connect <name>`, `/mcp connect all`, `/mcp https://…`) in
+  any chat composer opens the MCP quick-connect palette without leaving the conversation. `/mcp` is
+  always offered in the composer's `/` menu for every agent.
 - From the palette you can sign in, toggle, retry, connect individual servers discovered in other
   tools (Claude Code, Claude plugins, Codex, Cursor, OpenCode, Gemini / Antigravity, Claude
   Desktop), connect presets (Slack, Linear, Notion, GitHub, Sentry, Vercel, PostHog), or
   paste any URL or command to add and connect it immediately.
+- **Connect all** / **Sign in to all** connects local, header, and open remote servers in parallel
+  in the background and chains every OAuth sign-in in a single browser tab via `302` callback
+  redirects.
 - Settings > MCP servers holds the full list, row menu (Rename, Sign out, Remove), "Only Diri's
   servers", and compact mode.
 

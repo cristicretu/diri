@@ -45,6 +45,7 @@ Mcpx_Service :: struct {
 	secrets:   Mcpx_Secrets,
 	ups:       [dynamic]^Mcpx_Up, // kept for the daemon's life: a server removed just stops
 	flows:     [dynamic]Mcpx_Flow, // sign-ins waiting for their browser (mcpx_oauth.odin)
+	chain:     Mcpx_Chain,         // single-tab multi-server sign-in queue (mcpx_oauth.odin)
 	key:       [32]u8,             // signs the tokens agents get
 	main_r, main_w: i32,           // wakes the daemon loop
 	dirty:     bool,               // atomic: an "mcpx" event is due
@@ -85,6 +86,7 @@ mcpx_shutdown :: proc() {
 	mcpx_secrets_destroy(&s.secrets)
 	for &f in s.flows do mcpx_flow_destroy(&f)
 	delete(s.flows)
+	mcpx_chain_destroy(&s.chain)
 	for &a in s.activity do activity_destroy(&a)
 	delete(s.activity)
 	delete(s.open_url)
@@ -563,6 +565,15 @@ mcpx_daemon_handle_op :: proc(d: ^Daemon, client_fd: i32, op: string, obj: json.
 			}
 		}
 		if client_fd >= 0 do daemon_send_line(client_fd, mcpx_imports_event(cwd))
+
+	case "mcpx_connect_all":
+		cwd := json_obj_str(obj, "cwd")
+		if json_obj_bool(obj, "import", false) {
+			mcpx_import_all(cwd)
+			if client_fd >= 0 do daemon_send_line(client_fd, mcpx_imports_event(cwd))
+		}
+		_ = mcpx_gateway_start()
+		mcpx_connect_all_start()
 	case:
 		return false
 	}
@@ -685,8 +696,7 @@ mcpx_import_one :: proc(name, from, cwd: string) -> (id: string, auth: Mcpx_Auth
 	return "", .None, false
 }
 
-@(private = "file")
-clear_unneeded_oauth :: proc(id: string) {
+mcpx_clear_unneeded_oauth :: proc(id: string) {
 	s := &g_mcpx
 	changed := false
 	sync.mutex_lock(&s.mu)
@@ -708,7 +718,7 @@ check_thread :: proc(id: string) {
 	defer delete(id)
 	if up := mcpx_up_for(id); up != nil {
 		_, err, _ := mcpx_up_tools(up)
-		if err == .None do clear_unneeded_oauth(id)
+		if err == .None do mcpx_clear_unneeded_oauth(id)
 	}
 	free_all(context.temp_allocator)
 }
@@ -728,7 +738,7 @@ connect_or_signin_thread :: proc(id: string) {
 	if up := mcpx_up_for(id); up != nil {
 		_, err, _ := mcpx_up_tools(up)
 		if err == .None {
-			clear_unneeded_oauth(id)
+			mcpx_clear_unneeded_oauth(id)
 		} else if err == .Sign_In {
 			mcpx_oauth_begin_run(id)
 		}

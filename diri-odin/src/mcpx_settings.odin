@@ -54,8 +54,9 @@ Mcpx_Menu_Item :: enum u8 {
 }
 
 Mcpx_Page :: struct {
-	add_r:       Rect,
-	import_r:    Rect,
+	add_r:        Rect,
+	signin_all_r: Rect,
+	import_r:     Rect,
 	// "Add server" menu
 	add_open:    bool,
 	add_menu_r:  Rect,
@@ -325,6 +326,12 @@ mcpx_ui_offers_sign_in :: proc(s: ^Mcpx_Ui_Server) -> bool {
 	return s.auth == "oauth" && len(s.preset) > 0
 }
 
+mcpx_ui_pending_signins :: proc(u: ^Mcpx_Ui) -> int {
+	n := 0
+	for &s in u.servers do if s.enabled && mcpx_ui_offers_sign_in(&s) do n += 1
+	return n
+}
+
 // What a row says under its name, and whether that is a problem.
 mcpx_ui_status_words :: proc(loc: Locale, s: ^Mcpx_Ui_Server, now: i64) -> (words: string, bad: bool) {
 	if !s.enabled do return mtr(loc, .Off), false
@@ -440,6 +447,17 @@ mcpx_client_import_all :: proc(c: ^Daemon_Client, cwd := "") {
 	} else {
 		_ = daemon_client_write_line(c, `{"op":"mcpx_import"}`)
 	}
+}
+
+mcpx_client_connect_all :: proc(c: ^Daemon_Client, do_import: bool, cwd := "") {
+	sb := strings.builder_make(context.temp_allocator)
+	fmt.sbprintf(&sb, `{{"op":"mcpx_connect_all","import":%v`, do_import)
+	if len(cwd) > 0 {
+		strings.write_string(&sb, `,"cwd":`)
+		json_write_str(&sb, cwd)
+	}
+	strings.write_byte(&sb, '}')
+	_ = daemon_client_write_line(c, strings.to_string(sb))
 }
 
 mcpx_client_import_one :: proc(c: ^Daemon_Client, name, from: string, cwd := "") {
@@ -597,12 +615,25 @@ mcpx_settings_draw :: proc(dl: ^Draw_List, app: ^App_State, pane: Rect, th: ^The
 	add_lbl := mtr(loc, .Add)
 	p.add_r = Rect{px, y, measure_text(add_lbl, 13.5, .Regular) + 32, 30}
 	draw_ff_button(dl, p.add_r, add_lbl, .Outline, th, .Compact, (live && rect_contains(p.add_r, mx, my)) || p.add_open, false, false)
-	// Servers the agents' own settings have and Diri doesn't: one quiet action next to Add.
+	// Actions next to Add: "Sign in to all (N)" when 2+ servers need auth, plus one-click import.
+	p.signin_all_r = {}
 	p.import_r = {}
-	if il := mcpx_ui_import_label(loc, u.imports[:]); len(il) > 0 && !p.form_open {
-		iw := measure_text(il, 13.5, .Regular) + 24
-		p.import_r = Rect{p.add_r.x + p.add_r.w + 8, y + 3, iw, 24}
-		draw_ff_button(dl, p.import_r, il, .Ghost, th, .Compact, live && rect_contains(p.import_r, mx, my), false, false)
+	next_x := p.add_r.x + p.add_r.w + 8
+	if !p.form_open {
+		if need := mcpx_ui_pending_signins(u); need >= 2 {
+			sl := fmt.tprintf("Sign in to all (%d)", need)
+			sw := measure_text(sl, 13.0, .Regular) + 24
+			p.signin_all_r = Rect{next_x, y, sw, 30}
+			draw_ff_button(dl, p.signin_all_r, sl, .Primary, th, .Compact, live && rect_contains(p.signin_all_r, mx, my), false, false)
+			next_x = p.signin_all_r.x + p.signin_all_r.w + 8
+		}
+		if il := mcpx_ui_import_label(loc, u.imports[:]); len(il) > 0 {
+			iw := measure_text(il, 13.5, .Regular) + 24
+			if next_x + iw <= px + pw {
+				p.import_r = Rect{next_x, y + 3, iw, 24}
+				draw_ff_button(dl, p.import_r, il, .Ghost, th, .Compact, live && rect_contains(p.import_r, mx, my), false, false)
+			}
+		}
 	}
 	y += p.add_r.h + 14
 
@@ -858,9 +889,12 @@ mcpx_settings_click :: proc(app: ^App_State, x, y: f32) -> bool {
 		p.add_open = true
 		return true
 	}
+	if hit(p.signin_all_r, x, y) {
+		mcpx_client_connect_all(c, false, mcpx_active_cwd(app))
+		return true
+	}
 	if hit(p.import_r, x, y) {
-		mcpx_client_import_all(c, mcpx_active_cwd(app))
-		mcpx_client_get(c, mcpx_active_cwd(app)) // the import list shrinks
+		mcpx_client_connect_all(c, true, mcpx_active_cwd(app))
 		return true
 	}
 	if p.form_open {
