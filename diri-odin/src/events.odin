@@ -196,6 +196,10 @@ Event_Engine :: struct {
 	git_snapshots:         map[string]Git_Repo_Stamp,
 	git_last_poll_ms:      map[string]i64,
 	cmd_states:            map[string]Command_Trigger_State,
+	cua_events_path:       string,
+	cua_events_offset:     i64,
+	cua_events_init:       bool,
+	cua_events_last_ms:    i64,
 	webhook_running:       bool,
 	webhook_bound_port:    int,
 	slack_active:          bool,
@@ -559,6 +563,7 @@ events_engine_destroy :: proc(eng: ^Event_Engine) {
 	delete(eng.config_path)
 	delete(eng.log_path)
 	delete(eng.slack_source_name)
+	delete(eng.cua_events_path)
 	event_config_destroy(&eng.config)
 	for &le in eng.log_entries do event_log_entry_destroy(&le)
 	delete(eng.log_entries)
@@ -2503,9 +2508,78 @@ events_tick :: proc(d: ^Daemon) {
 			events_poll_command_source(d, s, now_ms)
 		}
 	}
+	// 5. Tail ~/.diri-odin/cua-events.jsonl when any enabled route listens to "cua_watch" or "*"
+	_ = events_poll_cua_watch_file(d, now_ms)
 }
 
-// ── Outbound Reply Execution & Provenance Approval Gate ──────────────────────
+events_cua_watch_events_path :: proc(eng: ^Event_Engine, allocator := context.temp_allocator) -> string {
+	if eng != nil && len(eng.cua_events_path) > 0 {
+		return strings.clone(eng.cua_events_path, allocator)
+	}
+	if env := os.get_env("DIRI_CUA_EVENTS_FILE", context.temp_allocator); len(strings.trim_space(env)) > 0 {
+		return strings.clone(strings.trim_space(env), allocator)
+	}
+	home := os.get_env("HOME", context.temp_allocator)
+	if len(home) == 0 do return ""
+	return fmt.aprintf("%s/.diri-odin/cua-events.jsonl", home, allocator = allocator)
+}
+
+events_has_cua_watch_route :: proc(cfg: ^Event_Config) -> bool {
+	if cfg == nil do return false
+	for &r in cfg.routes {
+		if !r.enabled do continue
+		if r.source_name == "cua_watch" || r.source_name == "*" {
+			return true
+		}
+	}
+	return false
+}
+
+events_poll_cua_watch_file :: proc(d: ^Daemon, now_ms: i64) -> int {
+	eng := &d.events
+	if !events_has_cua_watch_route(&eng.config) do return 0
+	if eng.cua_events_last_ms > 0 && now_ms - eng.cua_events_last_ms < 400 do return 0
+	eng.cua_events_last_ms = now_ms
+
+	path := events_cua_watch_events_path(eng, context.temp_allocator)
+	if len(path) == 0 || !os.exists(path) do return 0
+
+	data, rerr := os.read_entire_file_from_path(path, context.temp_allocator)
+	if rerr != nil do return 0
+	fsize := i64(len(data))
+
+	if !eng.cua_events_init {
+		eng.cua_events_init = true
+		eng.cua_events_offset = fsize
+		return 0
+	}
+	if fsize < eng.cua_events_offset {
+		eng.cua_events_offset = 0
+	}
+	if fsize == eng.cua_events_offset do return 0
+
+	chunk := string(data[eng.cua_events_offset:])
+	eng.cua_events_offset = fsize
+
+	dispatched := 0
+	for line in strings.split_lines(chunk, context.temp_allocator) {
+		trimmed := strings.trim_space(line)
+		if len(trimmed) == 0 || trimmed[0] != '{' do continue
+		ev := events_normalize_payload(.Webhook, "cua_watch", "", trimmed, now_ms, context.allocator)
+		if parsed, perr := json.parse(transmute([]u8)trimmed, allocator = context.temp_allocator); perr == .None {
+			if obj, ok_o := parsed.(json.Object); ok_o {
+				lbl := json_path_str(obj, "label", json_path_str(obj, "watch_id", "watch"))
+				if len(lbl) > 0 {
+					delete(ev.thread_key)
+					ev.thread_key = fmt.aprintf("cua_watch:%s", lbl)
+				}
+			}
+		}
+		dispatched += events_ingest_normalized(d, &ev)
+		normalized_event_destroy(&ev)
+	}
+	return dispatched
+}
 
 events_execute_outbound_reply :: proc(
 	d: ^Daemon,

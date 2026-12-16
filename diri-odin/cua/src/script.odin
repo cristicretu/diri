@@ -34,7 +34,7 @@ script_step_op :: proc(aobj: json.Object, allocator := context.temp_allocator) -
 @(private = "file")
 script_is_orchestration_op :: proc(op: string, aobj: json.Object, cur_surface: string) -> bool {
 	switch op {
-	case "switch", "close", "assert", "read", "chapter", "check", "pipe", "context", "gather", "handoff", "continuity":
+	case "switch", "close", "assert", "read", "chapter", "check", "pipe", "context", "gather", "handoff", "continuity", "watch":
 		return true
 	case "mute":
 		return len(cur_surface) == 0
@@ -724,6 +724,34 @@ mcp_run_script :: proc(
 					mcp_set_last_surface(ctx, ho.resolved_to)
 				}
 				append(&handoff_results, ho.receipt_json)
+				executed += 1
+			}
+
+		case "watch":
+			wargs := aobj
+			if len(jstr(aobj, "surface")) == 0 && len(cur_surface) > 0 && len(jstr(aobj, "watch_id")) == 0 {
+				wcopy := make(json.Object, len(aobj) + 2, context.temp_allocator)
+				for wk, wv in aobj do wcopy[wk] = wv
+				wcopy["surface"] = json.String(cur_surface)
+				if _, has_act := wcopy["action"]; !has_act {
+					wcopy["action"] = json.String("wait")
+				}
+				wargs = wcopy
+			}
+			wres, werr := watch_dispatch_mcp(ctx, wargs, context.temp_allocator)
+			if werr {
+				if is_opt {
+					skipped_opt += 1
+				} else {
+					failed_step = i + 1
+					err_msg = fmt.tprintf("step %d (watch): %s", failed_step, wres)
+					break
+				}
+			} else {
+				if as_lbl := jstr(aobj, "as", jstr(aobj, "label")); len(as_lbl) > 0 {
+					append(&read_labels, as_lbl)
+					append(&reads, wres)
+				}
 				executed += 1
 			}
 

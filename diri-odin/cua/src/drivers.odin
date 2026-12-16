@@ -2299,6 +2299,8 @@ registry_exec_action :: proc(
 		persist := a.has_persist ? a.persist : true
 		ok_m, _, err_m := cua_audio_apply_mute(reg, sess.surface_id, a.muted, persist, context.temp_allocator)
 		return ok_m, err_m
+	case Act_Watch:
+		return true, ""
 	}
 
 	ev := session_record_motion(sm, sess, mkind, tx, ty, trect, mlabel)
@@ -2385,7 +2387,7 @@ registry_exec_action :: proc(
 			return sim_err(cua_sim_swipe(cudid, 0.5, y0, 0.5, y1, 180))
 		case Act_Key:
 			return sim_err(cua_sim_type_text(cudid, strings.clone_to_cstring(a.key == "Enter" ? "\n" : a.key, context.temp_allocator)))
-		case Act_Hover, Act_Select, Act_Scroll_To, Act_Scroll_To_Top, Act_Harvest_List, Act_Patch_Text, Act_Menu, Act_Wait_Idle, Act_Goto, Act_Upload, Act_Dialog, Act_Rewind, Act_Mute:
+		case Act_Hover, Act_Select, Act_Scroll_To, Act_Scroll_To_Top, Act_Harvest_List, Act_Patch_Text, Act_Menu, Act_Wait_Idle, Act_Goto, Act_Upload, Act_Dialog, Act_Rewind, Act_Mute, Act_Watch:
 			return true, ""
 		}
 
@@ -3852,7 +3854,7 @@ desktop_exec_action :: proc(reg: ^Surface_Registry, info: Surface_Info, snap: ^U
 		_ = hid_post_key_locked(info.pid, info.window_id, "Enter", 0, phys_keys, nil, 0)
 		return true, "", "macos_file_sheet", false
 
-	case Act_Wait_Idle, Act_Dialog, Act_Rewind, Act_Mute:
+	case Act_Wait_Idle, Act_Dialog, Act_Rewind, Act_Mute, Act_Watch:
 		return true, "", "", false
 	}
 	return false, "unsupported action", "", false
@@ -3880,6 +3882,7 @@ action_name :: proc(act: Action) -> string {
 	case Act_Dialog:    return "dialog"
 	case Act_Rewind:    return "rewind"
 	case Act_Mute:      return "mute"
+	case Act_Watch:     return "watch"
 	}
 	return "action"
 }
@@ -3957,7 +3960,7 @@ mock_exec_action :: proc(reg: ^Surface_Registry, surface_id: string, act: Action
 			return true, ""
 		}
 		return false, fmt.tprintf("patch_text: %q not found in mock document", a.find_text)
-	case Act_Key, Act_Hover, Act_Select, Act_Scroll_To, Act_Harvest_List, Act_Menu, Act_Wait_Idle, Act_Goto, Act_Upload, Act_Dialog, Act_Rewind, Act_Mute:
+	case Act_Key, Act_Hover, Act_Select, Act_Scroll_To, Act_Harvest_List, Act_Menu, Act_Wait_Idle, Act_Goto, Act_Upload, Act_Dialog, Act_Rewind, Act_Mute, Act_Watch:
 		return true, ""
 	}
 	return true, ""

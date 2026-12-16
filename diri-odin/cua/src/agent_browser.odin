@@ -2383,7 +2383,7 @@ ab_exec :: proc(t: ^Ab_Tab, act: Action) -> string {
 		// No dialog is open yet: arm a one-shot handler for the next confirm/alert/prompt in this batch!
 		cdp_arm_dialog(&t.conn, a.accept, a.text)
 		return ""
-	case Act_Rewind, Act_Mute:
+	case Act_Rewind, Act_Mute, Act_Watch:
 		return ""
 	}
 	return "unsupported step"
@@ -2472,4 +2472,38 @@ ab_close_browser :: proc(port: int) {
 	if !cok do return
 	defer cdp_close(&conn)
 	_, _ = cdp_call(&conn, "Browser.close", "{}", context.temp_allocator)
+}
+
+// ── Background-Tab-Safe Reactive UI Watch (CDP `Runtime.evaluate`) ───────────
+// Each CDP tab owns its own WebSocket, so `ab_watch_*` observes any background
+// tab with zero tab switching and zero focus steal.
+
+ab_watch_create :: proc(surface_id: string, cfg_json: string, allocator := context.temp_allocator) -> (res_json: string, err: string) {
+	t := ab_tab_for_surface(surface_id)
+	if t == nil do return "", fmt.aprintf("unknown browser tab: %s", surface_id, allocator = allocator)
+	js := fmt.tprintf("%s%s)", WATCH_CDP_CREATE_JS_PREFIX, cfg_json)
+	val, ok := ab_eval(t, js)
+	if !ok || len(val) == 0 {
+		return "", fmt.aprintf("failed to inject watch observer on %s", surface_id, allocator = allocator)
+	}
+	return strings.clone(val, allocator), ""
+}
+
+ab_watch_poll :: proc(surface_id: string, watch_id: string, allocator := context.temp_allocator) -> (res_json: string, err: string) {
+	t := ab_tab_for_surface(surface_id)
+	if t == nil do return "", fmt.aprintf("unknown browser tab: %s", surface_id, allocator = allocator)
+	js := fmt.tprintf("%s%s)", WATCH_CDP_POLL_JS_PREFIX, ab_json_quote(watch_id))
+	val, ok := ab_eval(t, js)
+	if !ok || len(val) == 0 {
+		return "", fmt.aprintf("failed to poll watch %s on %s", watch_id, surface_id, allocator = allocator)
+	}
+	return strings.clone(val, allocator), ""
+}
+
+ab_watch_remove :: proc(surface_id: string, watch_id: string) -> bool {
+	t := ab_tab_for_surface(surface_id)
+	if t == nil do return false
+	js := fmt.tprintf("%s%s)", WATCH_CDP_REMOVE_JS_PREFIX, ab_json_quote(watch_id))
+	_, ok := ab_eval(t, js)
+	return ok
 }

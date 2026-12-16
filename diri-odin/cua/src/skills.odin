@@ -986,7 +986,7 @@ skills_is_allowed_op :: proc(op: string) -> bool {
 	// Odin CUA ops:
 	case "click", "fill", "type", "patch_text", "key", "press", "scroll", "swipe", "drag", "hover",
 	     "clear", "select", "scroll_to", "jump_to", "scroll_to_top", "harvest_list", "menu", "wait", "goto", "back", "home", "open",
-	     "upload", "dialog", "collect", "read", "pipe", "handoff", "continuity":
+	     "upload", "dialog", "collect", "read", "pipe", "handoff", "continuity", "watch":
 		return true
 	// Old Diri run_steps tools (backward compatibility):
 	case "double_click", "right_click", "set_value", "set_state", "clear_value",
@@ -1134,7 +1134,7 @@ skills_compile_draft :: proc(
 		skills_collect_placeholders(item, &used, &problems)
 		// Track step-produced variables (`as` on read/collect/handoff) so subsequent steps can reference `{<as>}`.
 		op_l := strings.to_lower(strings.trim_space(action_name), context.temp_allocator)
-		if op_l == "read" || op_l == "collect" || op_l == "handoff" || op_l == "continuity" {
+		if op_l == "read" || op_l == "collect" || op_l == "handoff" || op_l == "continuity" || op_l == "watch" {
 			if as_k := strings.trim_space(jstr(so, "as")); len(as_k) > 0 {
 				produced[as_k] = true
 			}
@@ -2370,6 +2370,35 @@ skills_run_once :: proc(
 			_, perr := pipe_exec_act_op(so, context.temp_allocator)
 			if len(perr) > 0 && !jbool(so, "optional", false) {
 				return false, Skill_Failure{part = "step", index = i, phase = "act", code = "pipe_failed", message = perr}
+			}
+			continue
+		}
+		if op_lc == "watch" {
+			if bok, bfail := flush_batch(ctx, batch_surface, agent, &batch, &batch_json, batch_start, false, true, harvested_out); !bok do return false, bfail
+			wargs := so
+			if len(jstr(so, "surface")) == 0 && len(step_surface) > 0 && len(jstr(so, "watch_id")) == 0 {
+				wcopy := make(json.Object, len(so) + 2, context.temp_allocator)
+				for wk, wv in so do wcopy[wk] = wv
+				wcopy["surface"] = json.String(step_surface)
+				if _, has_act := wcopy["action"]; !has_act do wcopy["action"] = json.String("wait")
+				wargs = wcopy
+			}
+			wres, werr := watch_dispatch_mcp(ctx, wargs, context.temp_allocator)
+			if werr {
+				if !jbool(so, "optional", false) {
+					return false, Skill_Failure{part = "step", index = i, phase = "act", code = "watch_failed", message = wres}
+				}
+			} else {
+				if as_key := strings.trim_space(jstr(so, "as", jstr(so, "label"))); len(as_key) > 0 {
+					val_s := wres
+					if pv, perr := json.parse(transmute([]u8)wres, allocator = context.temp_allocator); perr == .None {
+						if po, ok_p := pv.(json.Object); ok_p {
+							if nt := jstr(po, "new_text"); len(nt) > 0 do val_s = nt
+						}
+					}
+					run_vars[as_key] = json.String(val_s)
+					if collected_fields_out != nil do collected_fields_out^[as_key] = val_s
+				}
 			}
 			continue
 		}

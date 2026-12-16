@@ -151,14 +151,17 @@ main :: proc() {
 	sm: Session_Manager
 	skills: Skill_Engine
 	rec: Recorder_State
+	watches: Watch_Registry
 	registry_init(&reg, mock_only = false)
 	session_manager_init(&sm, enable_overlay = true)
 	skills_init(&skills)
 	recorder_init(&rec)
+	watch_registry_init(&watches)
 	defer registry_destroy(&reg)
 	defer session_manager_destroy(&sm)
 	defer skills_destroy(&skills)
 	defer recorder_destroy(&rec)
+	defer watch_registry_destroy(&watches)
 
 	// Each chat runs its own `diri-cua mcp`; Diri passes the agent's icon colour so the cursor
 	// matches the sidebar (Claude coral, Gemini blue). Monochrome brands get the neutral colour.
@@ -166,7 +169,7 @@ main :: proc() {
 	// Default motor profile for this process; a per-call `motor` on cua_act overrides it.
 	cua_hal_set_motor(i32(parse_motor_mode(os.get_env(MOTOR_ENV, context.temp_allocator))))
 
-	ctx := Mcp_Context{reg = &reg, sm = &sm, skills = &skills, rec = &rec}
+	ctx := Mcp_Context{reg = &reg, sm = &sm, skills = &skills, rec = &rec, watches = &watches}
 	defer delete(ctx.last_surface)
 
 	switch cmd {
