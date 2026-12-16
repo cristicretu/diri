@@ -138,7 +138,7 @@ describe("send", () => {
     expect(c.headers["apns-topic"]).toBe("dev.dirijor.ios");
     expect(c.headers["apns-push-type"]).toBe("alert");
     expect(c.headers["apns-priority"]).toBe("10");
-    expect(c.headers["apns-collapse-id"]).toBe("dt46b406a1725f4860");
+    expect(c.headers["apns-collapse-id"]).toBe("dt46b406a1725f4860:appr:12.3");
     expect(c.headers.authorization).toMatch(/^bearer [\w-]+\.[\w-]+\.[\w-]+$/);
     expect(c.body).toEqual({
       aps: {
@@ -160,6 +160,27 @@ describe("send", () => {
     const body = t.calls[0].body as { aps: { category: string }; approval_id?: string };
     expect(body.aps.category).toBe("DIRI_SESSION");
     expect(body.approval_id).toBeUndefined();
+  });
+
+  it("gives a summary a different collapse id from the actionable push for the same session", async () => {
+    const t = setup();
+    const { push_id, secret } = await register(t);
+    await t.call("/v1/send", post(message(push_id, { approval_id: "codex-1@3" }), secret));
+    await t.call("/v1/send", post(message(push_id), secret));
+    const [actionable, summary] = t.calls.map((c) => c.headers["apns-collapse-id"]);
+    expect(actionable).toBe("dt46b406a1725f4860:codex-1@3");
+    expect(summary).toBe("dt46b406a1725f4860:s");
+    const long = "x".repeat(128);
+    await t.call("/v1/send", post(message(push_id, { session_id: long, approval_id: "a" }), secret));
+    expect(t.calls[2].headers["apns-collapse-id"]).toHaveLength(64);
+  });
+
+  it("accepts remote terminal session ids", async () => {
+    const t = setup();
+    const { push_id, secret } = await register(t);
+    const res = await t.call("/v1/send", post(message(push_id, { session_id: "r:0123456789ab" }), secret));
+    expect(res.status).toBe(200);
+    expect((t.calls[0].body as { session_id: string }).session_id).toBe("r:0123456789ab");
   });
 
   it("signs a valid ES256 provider token with the key id and team", async () => {
@@ -295,6 +316,32 @@ describe("requests", () => {
     const { push_id, secret } = await register(t);
     const bigSend = JSON.stringify({ ...message(push_id), pad: "x".repeat(MAX_BODY_BYTES) });
     expect((await t.call("/v1/send", post(bigSend, secret))).status).toBe(413);
+  });
+
+  it("stops reading a streamed body without a length once it passes 4 KiB", async () => {
+    const t = setup();
+    let pulled = 0;
+    let cancelled = false;
+    const chunk = new TextEncoder().encode("x".repeat(1024));
+    const body = new ReadableStream<Uint8Array>({
+      pull(controller) {
+        pulled++;
+        if (pulled > 100) controller.close();
+        else controller.enqueue(chunk);
+      },
+      cancel() {
+        cancelled = true;
+      },
+    });
+    const res = await t.call("/v1/devices", {
+      method: "POST",
+      headers: { "content-type": "application/json" },
+      body,
+      duplex: "half",
+    } as RequestInit);
+    expect(res.status).toBe(413);
+    expect(cancelled).toBe(true);
+    expect(pulled).toBeLessThan(10);
   });
 
   it("takes JSON only, and answers unknown paths and methods", async () => {

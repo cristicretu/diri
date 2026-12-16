@@ -131,7 +131,7 @@ export async function sendToApns(
         "apns-topic": env.APNS_TOPIC || "dev.dirijor.ios",
         "apns-push-type": "alert",
         "apns-priority": "10",
-        "apns-collapse-id": n.sessionId.slice(0, 64),
+        "apns-collapse-id": collapseId(n.sessionId, n.approvalId),
         "content-type": "application/json",
       },
       body: JSON.stringify(apnsPayload(n)),
@@ -155,4 +155,10 @@ export async function sendToApns(
     return { kind: "gone" };
   }
   return { kind: "failed", status: response.status, reason: reason || `status_${response.status}` };
+}
+
+// An actionable push and a later summary for the same session must not replace each other.
+// Ids are ASCII (validated), so slicing by character is slicing by byte.
+export function collapseId(sessionId: string, approvalId?: string): string {
+  return `${sessionId}:${approvalId ?? "s"}`.slice(0, 64);
 }
