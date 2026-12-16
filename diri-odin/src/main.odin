@@ -6340,9 +6340,7 @@ app_frame :: proc "c" (
 			} else if !active_no_composer && g_app.events_view.approval_hit.card_r.w > 0 && rect_contains(g_app.events_view.approval_hit.card_r, ev.x, ev.y) {
 				_ = events_approval_handle_click(&g_app.events_view, &g_app.client, ev.x, ev.y)
 			} else if !active_no_composer && g_app.composer_followup_hit.tray_r.w > 0 && rect_contains(g_app.composer_followup_hit.tray_r, ev.x, ev.y) {
-				if rect_contains(g_app.composer_followup_hit.more_r, ev.x, ev.y) {
-					queue_tray_toggle()
-				} else if active_live != nil {
+				if active_live != nil {
 					for ri in 0 ..< g_app.composer_followup_hit.row_count {
 						rh := g_app.composer_followup_hit.rows[ri]
 						if rh.queue_idx < 0 || rh.queue_idx >= len(active_live.queued) do continue
@@ -6357,7 +6355,7 @@ app_frame :: proc "c" (
 								daemon_client_remove_queued(&g_app.client, active_live.id, active_live.queued[rh.queue_idx].id)
 							}
 							break
-						} else if rect_contains(rh.edit_r, ev.x, ev.y) || rect_contains(rh.row_r, ev.x, ev.y) {
+						} else if rect_contains(rh.row_r, ev.x, ev.y) {
 							_ = edit_queued_message_in_composer(&g_app, active_live.id, rh.queue_idx)
 							break
 						}
@@ -7327,12 +7325,12 @@ app_frame :: proc "c" (
 				if is_foc {
 					p_qcnt := p_live != nil ? len(p_live.queued) : 0
 					if p_live != nil && p_qcnt > 0 {
-						draw_composer_queue_tray(&dl, p_comp, p_live.queued[:], comp, &th, mx, my, blocked, &g_app.composer_followup_hit)
+						anim |= draw_composer_queue_tray(&dl, p_comp, p_live.queued[:], comp, &th, mx, my, blocked, &g_app.composer_followup_hit)
 					} else {
 						g_app.composer_followup_hit.tray_r = {}
 						g_app.composer_followup_hit.row_count = 0
 					}
-					p_ph := comp.busy ? (comp.mode == .Steer ? "Steer..." : "Queue follow-up...") : tr(g_app.locale, .Reply_Placeholder)
+					p_ph := comp.busy ? tr(g_app.locale, .Followup_Placeholder) : tr(g_app.locale, .Reply_Placeholder)
 					_, pc_att_r, pc_mode_r, pc_send_r := draw_ff_input_message(
 						&dl, p_comp, &g_app.composer_field, p_ph, model_trigger_label(cur_model), cur_model.logo_id, comp.stop,
 						!blocked && g_app.beh.focused_id == ID_COMPOSER_INPUT,
@@ -7812,7 +7810,7 @@ app_frame :: proc "c" (
 			q_tray_h_draw: f32 = 0.0
 			if !is_home && active_live != nil && qcnt > 0 {
 				q_tray_h_draw = composer_queue_tray_height(qcnt)
-				draw_composer_queue_tray(&dl, comp_r, active_live.queued[:], comp, &th, mx, my, blocked, &g_app.composer_followup_hit)
+				anim |= draw_composer_queue_tray(&dl, comp_r, active_live.queued[:], comp, &th, mx, my, blocked, &g_app.composer_followup_hit)
 			} else {
 				g_app.composer_followup_hit.tray_r = {}
 				g_app.composer_followup_hit.row_count = 0
@@ -7841,7 +7839,7 @@ app_frame :: proc "c" (
 			}
 
 			// Polished InputMessage Composer (`maJBA`) with attachments, Voice Mic/TTS, Model Switcher, Queue/Steer & Stop button
-			ph := is_home ? tr(g_app.locale, .Composer_Placeholder) : (comp.busy ? (comp.mode == .Steer ? "Steer..." : "Queue follow-up...") : tr(g_app.locale, .Reply_Placeholder))
+			ph := is_home ? tr(g_app.locale, .Composer_Placeholder) : (comp.busy ? tr(g_app.locale, .Followup_Placeholder) : tr(g_app.locale, .Reply_Placeholder))
 			show_suggestion := !is_home && !blocked && !comp.stop && prompt_suggestion_visible(&g_app, active_live)
 			if show_suggestion do ph = ""
 			if !is_home do if aph, ok := ask_ui_placeholder(&g_app); ok do ph = aph // ask_ui.odin

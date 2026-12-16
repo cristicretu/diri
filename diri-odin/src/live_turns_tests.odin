@@ -428,8 +428,8 @@ test_live_composer_png :: proc(t: ^testing.T) {
 			r := Rect{20, y, W - 40, 72}
 			c := thread_composer(app, &s.th, spec)
 			qs := [?]Queued_Message{{prompt = "then update the changelog"}}
-			if s.queued do draw_composer_queue_tray(&dl, r, qs[:], c, &th, -1, -1, true, &app.composer_followup_hit)
-			ph := c.busy ? (c.mode == .Steer ? "Steer..." : "Queue follow-up...") : tr(.EN, .Reply_Placeholder)
+			if s.queued do _ = draw_composer_queue_tray(&dl, r, qs[:], c, &th, -1, -1, true, &app.composer_followup_hit)
+			ph := c.busy ? tr(.EN, .Followup_Placeholder) : tr(.EN, .Reply_Placeholder)
 			ime: [4]f32
 			_, _, _, _ = draw_ff_input_message(&dl, r, &app.composer_field, ph, "Claude Opus 5.5", spec.logo_id, c.stop, false, false, 1, &th, .Default, -1, -1, true, &ime, nil, nil, &app.voice, &app.composer_voice_hit, c.mode, s.queued ? 1 : 0, &app.composer_followup_hit, c.no_steer)
 			y += 72 + 16
@@ -1051,89 +1051,122 @@ test_queue_edit_keeps_the_place :: proc(t: ^testing.T) {
 	testing.expect_value(t, queue_prompts(th), "z a b2 c")
 }
 
+// The list above the composer: newest in view, the rest a scroll away, buttons only under the pointer.
 @(test)
-test_queue_tray_show_more :: proc(t: ^testing.T) {
+test_queue_list :: proc(t: ^testing.T) {
 	defer free_all(context.temp_allocator)
 	app := new(App_State)
 	defer free(app)
-	th := Store_Thread{id = "t-tray", running = true, live_ok = true, steer_ok = true}
-	qs: [14]Queued_Message
+	th := Store_Thread{id = "t-list"}
 	defer delete(th.queued)
-	for i in 0 ..< len(qs) do append(&th.queued, Queued_Message{id = fmt.tprintf("q%d", i), prompt = "p"})
+	for i in 0 ..< 7 do append(&th.queued, Queued_Message{id = fmt.tprintf("q%d", i), prompt = "p"})
 	defer queue_tray_sync(app, nil, 600)
 	quads := make([]Quad, 4096, context.temp_allocator)
 	theme := theme_build(.Neutral, true, false)
 	hit := &app.composer_followup_hit
-	draw :: proc(app: ^App_State, th: ^Store_Thread, n: int, quads: []Quad, theme: ^Theme) -> f32 {
+	draw :: proc(app: ^App_State, th: ^Store_Thread, quads: []Quad, theme: ^Theme, c: Composer_Send, mx: f32 = -1, my: f32 = -1) {
 		dl := Draw_List{quads = raw_data(quads), cap = i32(len(quads))}
 		queue_tray_sync(app, th, 800)
-		draw_composer_queue_tray(&dl, Rect{0, 700, 600, 72}, th.queued[:n], {busy = true}, theme, -1, -1, false, &app.composer_followup_hit)
-		return app.composer_followup_hit.tray_r.h
+		_ = draw_composer_queue_tray(&dl, Rect{0, 700, 600, 72}, th.queued[:], c, theme, mx, my, false, &app.composer_followup_hit)
 	}
-	closed := draw(app, &th, 14, quads, &theme)
-	testing.expect_value(t, hit.row_count, 4)
-	testing.expect(t, hit.more_r.w > 0 && rect_contains(hit.tray_r, hit.more_r.x, hit.more_r.y), "Show more can be clicked")
-	testing.expect(t, !queue_tray_wheel(app, hit.tray_r.x + 5, hit.tray_r.y + 5, -90), "closed: the chat scrolls")
-	queue_tray_toggle()
-	testing.expect(t, draw(app, &th, 14, quads, &theme) > closed)
-	testing.expect_value(t, hit.row_count, QUEUE_ROWS_OPEN)
-	testing.expect(t, queue_tray_wheel(app, hit.tray_r.x + 5, hit.tray_r.y + 5, -900))
-	_ = draw(app, &th, 14, quads, &theme)
-	testing.expect_value(t, hit.rows[hit.row_count - 1].queue_idx, 13) // the last one is reachable
-	testing.expect(t, hit.rows[hit.row_count - 1].steer_r.w > 0, "and has Steer")
-	th.id = "t-other"
-	_ = draw(app, &th, 14, quads, &theme)
-	testing.expect_value(t, hit.row_count, 4) // another chat starts closed
+	busy := Composer_Send{busy = true}
+	draw(app, &th, quads, &theme, busy)
+	testing.expect_value(t, hit.row_count, QUEUE_ROWS)
+	testing.expect_value(t, hit.rows[QUEUE_ROWS - 1].queue_idx, 6) // the one just written
+	for r in hit.rows[:hit.row_count] do testing.expect(t, r.steer_r.w == 0 && r.remove_r.w == 0, "no buttons at rest")
+
+	last := hit.rows[QUEUE_ROWS - 1].row_r
+	px, py := last.x + 30, last.y + 14
+	draw(app, &th, quads, &theme, busy, px, py)
+	testing.expect(t, hit.rows[QUEUE_ROWS - 1].steer_r.w > 0 && hit.rows[QUEUE_ROWS - 1].remove_r.w > 0, "the last one can go now")
+	testing.expect_value(t, hit.rows[0].steer_r.w, 0)
+
+	testing.expect(t, queue_tray_wheel(app, px, py, 900))
+	draw(app, &th, quads, &theme, busy)
+	testing.expect_value(t, hit.rows[0].queue_idx, 0)
+	first := hit.rows[0].row_r
+	// The agent can't take messages now: the first is already first.
+	draw(app, &th, quads, &theme, {busy = true, no_steer = true}, first.x + 30, first.y + 14)
+	testing.expect(t, hit.rows[0].steer_r.w == 0 && hit.rows[0].remove_r.w > 0)
+	// Stopped: one Send now in sight, on the first.
+	th.queue_held = true
+	draw(app, &th, quads, &theme, {})
+	testing.expect(t, hit.rows[0].steer_r.w > 0 && hit.rows[1].steer_r.w == 0)
+
+	append(&th.queued, Queued_Message{id = "q7", prompt = "p"})
+	draw(app, &th, quads, &theme, busy)
+	testing.expect_value(t, hit.rows[hit.row_count - 1].queue_idx, 7) // a new one comes into view
+	resize(&th.queued, 2)
+	draw(app, &th, quads, &theme, busy)
+	testing.expect_value(t, hit.row_count, 2)
+	testing.expect(t, !queue_tray_wheel(app, hit.tray_r.x + 30, hit.tray_r.y + 10, 90), "nothing hidden: the chat scrolls")
 }
 
+// PNGs of the list in a chat: odin test ... -define:LIVE_PNG_OUT=<dir> -define:ODIN_TEST_NAMES=diri.test_queue_list_png
 @(test)
-test_queue_tray_png :: proc(t: ^testing.T) {
+test_queue_list_png :: proc(t: ^testing.T) {
 	when LIVE_PNG_OUT == "" do return
 	defer free_all(context.temp_allocator)
-	W, H :: f32(640), f32(1180)
 	testing.expect(t, diri_os_headless_init(2.0, 1.0), "Metal headless")
 	os.make_directory(LIVE_PNG_OUT)
 	app := &g_app
 	prompts := [?]string{"Update the changelog", "Check that the import still works with empty files", "Rename the settings page", "Run the tests on Linux too", "Use the new icon in the toolbar", "Then open a pull request"}
-	Shot :: struct {label: string, n: int, comp: Composer_Send, open, held: bool, next: int, hover: f32}
+	Shot :: struct {name: string, n: int, comp: Composer_Send, held: bool, hover: int, slide: f32}
+	busy := Composer_Send{busy = true, stop = true}
 	shots := [?]Shot{
-		{"Closed, pointer on Show 2 more", 6, {busy = true}, false, false, 0, 1},
-		{"Open, pointer on the last one", 6, {busy = true}, true, false, 0, 2},
-		{"Steer can't go yet: one asked for", 6, {busy = true, no_steer = true}, false, false, 1, 0},
-		{"Stopped", 6, {}, false, true, 0, 0},
-		{"Stopped, one message", 1, {}, false, true, 0, 0},
+		{"one", 1, busy, false, -1, 0}, {"rest", 3, busy, false, -1, 0}, {"hover", 3, busy, false, 2, 0}, {"many", 6, busy, false, 5, 0},
+		{"first", 3, {busy = true, stop = true, no_steer = true}, false, 2, 0}, {"paused", 3, {}, true, -1, 0},
+		{"slide-0", 3, busy, false, -1, 0}, {"slide-1", 3, busy, false, -1, 0.02}, {"slide-2", 3, busy, false, -1, 0.04}, {"slide-3", 3, busy, false, -1, 0.06}, {"slide-4", 3, busy, false, -1, 0.3},
 	}
-	for dark in ([2]bool{true, false}) {
+	W, H :: f32(760), f32(400)
+	for dark in ([2]bool{true, false}) do for &s, si in shots {
 		qcap: i32
 		quads := diri_os_headless_quad_buf(&qcap)
 		dl := Draw_List{quads = quads, cap = qcap}
 		th := theme_build(.Neutral, dark, false)
 		draw_rect(&dl, Rect{0, 0, W, H}, th.surfaces[0], 0)
-		y: f32 = 14
-		for &s, si in shots {
-			qs: [6]Queued_Message
-			for p, i in prompts do qs[i] = {prompt = p, steer = i < s.next}
-			st := Store_Thread{id = fmt.tprintf("shot-%d", si), queue_held = s.held}
-			for i in 0 ..< s.n do append(&st.queued, qs[i])
+		draw_rect(&dl, Rect{0, 0, W, H}, th.surfaces[1], 0)
+		ask := "Make the CSV import handle quoted line breaks"
+		aw := measure_text(ask, 14) + 28
+		draw_surface(&dl, Rect{W - 40 - aw, 16, aw, 40}, 2, USER_BUBBLE_R, &th, 0)
+		draw_text(&dl, ask, W - 26 - aw, 41, 14, th.text)
+		draw_text(&dl, "The parser splits on every newline, so a quoted cell with a line break ends its row early.", 40, 88, 14, th.text)
+		draw_text(&dl, "I'm moving the split after the quote scan and adding two fixtures.", 40, 110, 14, th.text)
+		r := Rect{32, H - 14 - 76, W - 64, 76}
+
+		st := Store_Thread{id = s.slide > 0 ? "slide" : fmt.tprintf("shot-%d", si), queue_held = s.held}
+		defer delete(st.queued)
+		for i in 0 ..< s.n do append(&st.queued, Queued_Message{id = fmt.tprintf("q%d", i), prompt = prompts[i]})
+		mx, my: f32 = -1, -1
+		if s.hover >= 0 do mx, my = r.x + 400, r.y - QUEUE_PAD - (f32(s.n - s.hover) - 0.5) * QUEUE_ROW_H
+		if s.slide > 0 { // the last was put first: the same list before, then `slide` seconds on
+			g_queue_motion = true
+			app.elapsed_sec = 10
+			q0 := dl.count
+			queue_tray_sync(app, nil, 800)
 			queue_tray_sync(app, &st, 800)
-			if s.open do queue_tray_toggle()
+			_ = draw_composer_queue_tray(&dl, r, st.queued[:], s.comp, &th, -1, -1, false, &app.composer_followup_hit)
+			last := pop(&st.queued)
+			inject_at(&st.queued, 0, last)
+			for k := f32(0); k < s.slide; k += 0.01 {
+				dl.count = q0
+				app.elapsed_sec += 0.01
+				queue_tray_sync(app, &st, 800)
+				_ = draw_composer_queue_tray(&dl, r, st.queued[:], s.comp, &th, -1, -1, false, &app.composer_followup_hit)
+			}
+			g_queue_motion = false
+			app.elapsed_sec = 0
+		} else {
 			queue_tray_sync(app, &st, 800)
-			draw_text(&dl, s.label, 20, y + 8, 11.5, th.text_muted, .Regular)
-			h := composer_queue_tray_height(s.n)
-			y += 22 + h + 6
-			r := Rect{20, y, W - 40, 44}
-			mx, my: f32 = -1, -1
-			if s.hover == 1 do mx, my = r.x + 60, y - 6 - 12
-			if s.hover == 2 do mx, my = r.x + 200, y - 6 - 24 - 20
-			draw_composer_queue_tray(&dl, r, st.queued[:], s.comp, &th, mx, my, false, &app.composer_followup_hit)
-			draw_surface(&dl, r, 2, 18, &th, 0)
-			draw_text(&dl, s.comp.busy ? "Queue follow-up..." : "Reply...", r.x + 18, r.y + 27, 13, th.text_muted, .Regular)
-			y += 44 + 22
-			delete(st.queued)
+			_ = draw_composer_queue_tray(&dl, r, st.queued[:], s.comp, &th, mx, my, false, &app.composer_followup_hit)
 		}
+		ime: [4]f32
+		field_clear(&app.composer_field)
+		spec := model_spec_by_id("claude-opus-5-5")
+		_, _, _, _ = draw_ff_input_message(&dl, r, &app.composer_field, tr(.EN, s.comp.busy ? .Followup_Placeholder : .Reply_Placeholder), "Claude Opus 5.5", spec.logo_id, s.comp.stop, false, false, 1, &th, .Default, -1, -1, true, &ime, nil, nil, &app.voice, &app.composer_voice_hit, .Queue, s.n, &app.composer_followup_hit, false)
 		bg := th.surfaces[0]
 		bg[3] = 1
-		path := fmt.tprintf("%s/queue-%s.png", LIVE_PNG_OUT, dark ? "dark" : "light")
+		path := fmt.tprintf("%s/list-%s-%s.png", LIVE_PNG_OUT, s.name, dark ? "dark" : "light")
 		testing.expect(t, diri_os_headless_render_png(strings.clone_to_cstring(path, context.temp_allocator), dl.count, W, H, &bg[0]), path)
 	}
 	queue_tray_sync(app, nil, 600)

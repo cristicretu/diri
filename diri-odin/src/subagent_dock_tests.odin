@@ -233,7 +233,7 @@ dock_scene :: proc(dl: ^Draw_List, th: ^Store_Thread, tm: ^Theme) {
 	if g_dock_scene_queued > 0 {
 		q: [3]Queued_Message
 		for i in 0 ..< g_dock_scene_queued do q[i] = Queued_Message{id = fmt.tprint(i), prompt = DOCK_QUEUED[i]}
-		draw_composer_queue_tray(dl, comp_r, q[:g_dock_scene_queued], Composer_Send{busy = true, mode = .Queue}, tm, -1, -1, false, nil)
+		_ = draw_composer_queue_tray(dl, comp_r, q[:g_dock_scene_queued], Composer_Send{busy = true, mode = .Queue}, tm, -1, -1, false, nil)
 		below = composer_queue_tray_height(g_dock_scene_queued) + 6
 	}
 	_ = sub_dock_draw(dl, th, comp_r, comp_r.y - below - SUB_DOCK_GAP, 20, .Claude, tm, -1, -1, false)

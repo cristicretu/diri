@@ -279,7 +279,7 @@ After you click a row in the sidebar:
 | <kbd>@</kbd> | Tag an agent or a file |
 | <kbd>Esc</kbd> | Cancel dictation or an edit |
 
-If **Follow-up messages** is set to **Steer** in Settings, <kbd>⌘</kbd><kbd>Return</kbd> makes the message wait instead.
+If **Follow-up messages** is set to **Send now** in Settings, <kbd>⌘</kbd><kbd>Return</kbd> makes the message wait instead.
 
 ## Answer an agent
 
@@ -375,13 +375,13 @@ When an agent asks you to choose, press the number of an option, or use <kbd>↑
 
 ## Send while it works
 
-You can keep writing during a run. By default your message waits in a list above the box and goes out when the agent finishes. Each waiting message has **Steer**, **Edit** and **Remove**.
+You can keep writing during a run. By default your message waits under **Up next** above the box and goes out when the agent finishes. Point at a waiting message to send it now or remove it, or click its text to edit it. If you stop the agent the list says **Paused**, and nothing goes out until you send something.
 
 - <kbd>⌘</kbd><kbd>Return</kbd> sends this message straight into the run.
 - <kbd>⇧</kbd><kbd>⌘</kbd><kbd>Return</kbd> sends the oldest waiting message now.
 - <kbd>⌥</kbd><kbd>↑</kbd> in an empty box takes the last waiting message back to edit.
 
-To always send straight away, set **Follow-up messages** to **Steer** in Settings › General. <kbd>⌘</kbd><kbd>Return</kbd> then makes one message wait. Claude, Codex, Gemini and OpenCode accept messages during a run. With other agents the message waits.
+To always send straight away, set **Follow-up messages** to **Send now** in Settings › General. <kbd>⌘</kbd><kbd>Return</kbd> then makes one message wait. Claude, Codex, Gemini and OpenCode accept messages during a run. With other agents the message waits, and **Send first** puts it ahead of the others.
 
 **Stop** ends the run, including any agents you tagged.
 
