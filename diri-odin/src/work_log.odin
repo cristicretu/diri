@@ -345,10 +345,19 @@ wl_is_foldable_step :: proc(label: string, m: Step_Meta) -> bool {
 
 // Splits steps[:n] into sentences, actions and folded groups.
 work_log_build :: proc(steps: []string, metas: []Step_Meta, out: ^[dynamic]Wl_Item) {
+	_ = wl_build_items(steps, metas, out, 0)
+}
+
+// Like work_log_build, stopping early once `stop_after_nonempty` visible items are collected.
+// Three non-empty items always exceed the fold threshold (2 * a_lh + gap_item), so a collapsed
+// work log never needs to walk or wrap the rest of a long step list.
+@(private = "file")
+wl_build_items :: proc(steps: []string, metas: []Step_Meta, out: ^[dynamic]Wl_Item, stop_after_nonempty: int) -> bool {
 	clear(out)
 	i := 0
 	n := len(steps)
 	in_block := false // a sentence came before (actions indent under it)
+	nonempty := 0
 	for i < n {
 		if subagent_record_kind(steps[i]) != 0 { // subagent records have their own rows (subagents.odin)
 			i += 1
@@ -358,11 +367,17 @@ work_log_build :: proc(steps: []string, metas: []Step_Meta, out: ^[dynamic]Wl_It
 		if m.kind == .Narration {
 			append(out, Wl_Item{kind = .Sentence, first = i, n = 1})
 			in_block = true
+			if len(strings.trim_space(steps[i])) > 0 {
+				nonempty += 1
+				if stop_after_nonempty > 0 && nonempty >= stop_after_nonempty do return true
+			}
 			i += 1
 			continue
 		}
 		if !wl_is_foldable_step(steps[i], m) {
 			append(out, Wl_Item{kind = .Action, first = i, n = 1, under = in_block})
+			nonempty += 1
+			if stop_after_nonempty > 0 && nonempty >= stop_after_nonempty do return true
 			i += 1
 			continue
 		}
@@ -384,8 +399,11 @@ work_log_build :: proc(steps: []string, metas: []Step_Meta, out: ^[dynamic]Wl_It
 		it.n = j - i
 		if it.n == 1 do it.kind = .Action
 		append(out, it)
+		nonempty += 1
+		if stop_after_nonempty > 0 && nonempty >= stop_after_nonempty do return true
 		i = j
 	}
+	return false
 }
 
 // "Read 2 files, searched once and ran a command"
@@ -412,37 +430,15 @@ wl_group_summary :: proc(it: Wl_Item, loc: Locale, buf: []u8) -> string {
 	return s
 }
 
-// Word-wrapped line count of a sentence (≤ 220 bytes, so cheap to measure).
+// Word-wrapped lines of a sentence (up to 8 lines), using text_fit_prefix + wrap_cache so strings
+// over 128 bytes do not trigger repeated uncached CoreText shaping.
 wl_wrap :: proc(text: string, w, pt: f32, out: ^[8]string) -> int {
-	n := 0
-	rest := strings.trim_space(text)
-	for len(rest) > 0 && n < len(out) {
-		if n == len(out) - 1 || measure_text(rest, pt) <= w {
-			out[n] = rest
-			return n + 1
-		}
-		// The longest prefix ending at a space that fits.
-		cut := -1
-		for i := 0; i < len(rest); i += 1 {
-			if rest[i] != ' ' do continue
-			if measure_text(rest[:i], pt) > w do break
-			cut = i
-		}
-		if cut <= 0 {
-			// One long word: break where it stops fitting.
-			k := len(rest)
-			for k > 1 && measure_text(rest[:k], pt) > w {
-				k -= 1
-				for k > 0 && (rest[k] & 0xC0) == 0x80 do k -= 1
-			}
-			cut = max(1, k)
-			out[n] = rest[:cut]
-			rest = rest[cut:]
-		} else {
-			out[n] = rest[:cut]
-			rest = strings.trim_left_space(rest[cut + 1:])
-		}
-		n += 1
+	trimmed := strings.trim_space(text)
+	if len(trimmed) == 0 do return 0
+	wlines: [8]Wrapped_Line
+	n := wrap_text_lines(trimmed, w, pt, .Regular, wlines[:])
+	for i in 0 ..< n {
+		out[i] = trimmed[wlines[i].start:wlines[i].end]
 	}
 	return n
 }
@@ -456,7 +452,8 @@ wl_group_open :: proc(open: []int, first: int) -> bool {
 }
 
 // Height of the list for `items` (no header), including rich narration blocks and open tool drawers.
-work_log_content_h :: proc(items: []Wl_Item, steps: []string, w: f32, sp: Wl_Spec, open: []int, a: Work_Log_Args = {}) -> f32 {
+// When stop_after > 0, returns as soon as h > stop_after.
+work_log_content_h :: proc(items: []Wl_Item, steps: []string, w: f32, sp: Wl_Spec, open: []int, a: Work_Log_Args = {}, stop_after: f32 = 0) -> f32 {
 	h: f32 = 0
 	prev_sentence := false
 	nar_sm := Size_Metrics{body_pt = sp.s_pt, code_pt = max(11.0, sp.s_pt - 1.5), cap_pt = sp.a_pt}
@@ -471,6 +468,7 @@ work_log_content_h :: proc(items: []Wl_Item, steps: []string, w: f32, sp: Wl_Spe
 				lines: [8]string
 				h += f32(wl_wrap(steps[it.first], w, sp.s_pt, &lines)) * sp.s_lh
 			}
+			if stop_after > 0 && h > stop_after do return h
 			prev_sentence = true
 			continue
 		case .Action, .Group:
@@ -493,8 +491,10 @@ work_log_content_h :: proc(items: []Wl_Item, steps: []string, w: f32, sp: Wl_Spe
 							h += tool_drawer_measure(det, dw, sp)
 						}
 					}
+					if stop_after > 0 && h > stop_after do return h
 				}
 			}
+			if stop_after > 0 && h > stop_after do return h
 		}
 		prev_sentence = false
 	}
@@ -766,10 +766,13 @@ measure_work_log :: proc(steps: []string, metas: []Step_Meta, w: f32, a: Work_Lo
 	list := work_log_list_steps_for(steps, metas, a)
 	if len(list) == 0 do return WL_HEAD_H, 0, false
 	sp := wl_spec(tier)
+	fold_limit := sp.a_lh * 2 + sp.gap_item
 	items := make([dynamic]Wl_Item, context.temp_allocator)
-	work_log_build(list, metas, &items)
-	content_h = work_log_content_h(items[:], list, wl_text_w(w, items[:], sp), sp, open, a)
-	foldable = content_h > sp.a_lh * 2 + sp.gap_item
+	if wl_build_items(list, metas, &items, a.expanded ? 0 : 3) {
+		return WL_HEAD_H, fold_limit + 1, true
+	}
+	content_h = work_log_content_h(items[:], list, wl_text_w(w, items[:], sp), sp, open, a, a.expanded ? 0 : fold_limit)
+	foldable = content_h > fold_limit
 	shown := !foldable || a.expanded
 	if !shown do return WL_HEAD_H, content_h, foldable
 	max_h := (len(a.open_steps) > 0 || wl_has_rich_narration(items[:], a)) ? WL_MAX_LIST_OPEN_H : WL_MAX_LIST_H
@@ -803,11 +806,16 @@ draw_work_log :: proc(
 	if len(a_eff.open_steps) == 0 && sm != nil do a_eff.open_steps = sm.open_steps[:]
 	if len(a_eff.src_map) == 0 && sm != nil && len(sm.parent_src) > 0 do a_eff.src_map = sm.parent_src[:]
 	list := work_log_list_steps_for(steps, metas, a_eff)
+	fold_limit := sp.a_lh * 2 + sp.gap_item
 	items := make([dynamic]Wl_Item, context.temp_allocator)
-	work_log_build(list, metas, &items)
-	tw := wl_text_w(r.w, items[:], sp)
-	content_h := len(list) > 0 ? work_log_content_h(items[:], list, tw, sp, open, a_eff) : 0
-	foldable := content_h > sp.a_lh * 2 + sp.gap_item
+	tw := wl_text_w(r.w, nil, sp)
+	capped := len(list) > 0 && wl_build_items(list, metas, &items, a_eff.expanded ? 0 : 3)
+	content_h: f32 = 0
+	foldable := capped
+	if !capped && len(list) > 0 {
+		content_h = work_log_content_h(items[:], list, tw, sp, open, a_eff, a_eff.expanded ? 0 : fold_limit)
+		foldable = content_h > fold_limit
+	}
 	shown := len(list) > 0 && (!foldable || a_eff.expanded)
 	out.content_h = content_h
 
@@ -920,10 +928,12 @@ draw_work_log :: proc(
 	nar_sm := Size_Metrics{body_pt = sp.s_pt, code_pt = max(11.0, sp.s_pt - 1.5), cap_pt = sp.a_pt}
 	nar_th := th^
 	nar_th.text = th.text_secondary
-	for it, k in items {
+	draw_items: for it, k in items {
+		if y > out.list_r.y + out.list_r.h + 4 do break draw_items
 		switch it.kind {
 		case .Sentence:
 			if k > 0 do y += sp.gap_block
+			if y > out.list_r.y + out.list_r.h + 4 do break draw_items
 			if rich, ok := wl_narration_rich(a_eff, it.first); ok {
 				y += words_layout_or_draw_metal(dl, rich, false, r.x, y, tw, nar_sm, &nar_th, false, tr(a.locale, .Copy_Code), tr(a.locale, .Copied_Code), mx, my, blocked || !rect_contains(out.list_r, mx, my))
 			} else {
@@ -951,28 +961,29 @@ draw_work_log :: proc(
 		// Group: the summary line, and its steps when open.
 		visible := y + sp.a_lh >= out.list_r.y - 4 && y <= out.list_r.y + out.list_r.h + 4
 		is_open := wl_group_open(open, it.first)
-		summary := wl_group_summary(it, a.locale, sbuf[:])
-		sw := min(measure_text(summary, sp.a_pt), max(0, aw - 20))
-		row := Rect{ax - 4, y, sw + 30, sp.a_lh}
-		ghov := !blocked && rect_contains(row, mx, my) && rect_contains(out.list_r, mx, my)
 		if visible {
+			summary := wl_group_summary(it, a.locale, sbuf[:])
+			sw := min(measure_text(summary, sp.a_pt), max(0, aw - 20))
+			row := Rect{ax - 4, y, sw + 30, sp.a_lh}
+			ghov := !blocked && rect_contains(row, mx, my) && rect_contains(out.list_r, mx, my)
 			col := ghov ? th.text_secondary : th.text_muted
 			draw_text_ellipsized(dl, summary, ax, Rect{ax, y, sw + 1, sp.a_lh}, sw + 1, sp.a_pt, col)
 			draw_ui_icon(dl, is_open ? .Chevron_Down : .Chevron_Right, ax + sw + 9, y + sp.a_lh * 0.5, 10, col)
-		}
-		if sm != nil && g_work_log_hit_count < len(g_work_log_hits) && visible {
-			hr := row
-			// Only the part inside the viewport takes clicks.
-			y0, y1 := max(hr.y, out.list_r.y), min(hr.y + hr.h, out.list_r.y + out.list_r.h)
-			if y1 > y0 {
-				g_work_log_hits[g_work_log_hit_count] = Work_Log_Hit{kind = .Group, key = key, first = it.first, r = Rect{hr.x, y0, hr.w, y1 - y0}}
-				g_work_log_hit_count += 1
+			if sm != nil && g_work_log_hit_count < len(g_work_log_hits) {
+				hr := row
+				// Only the part inside the viewport takes clicks.
+				y0, y1 := max(hr.y, out.list_r.y), min(hr.y + hr.h, out.list_r.y + out.list_r.h)
+				if y1 > y0 {
+					g_work_log_hits[g_work_log_hit_count] = Work_Log_Hit{kind = .Group, key = key, first = it.first, r = Rect{hr.x, y0, hr.w, y1 - y0}}
+					g_work_log_hit_count += 1
+				}
 			}
 		}
 		y += sp.a_lh
 		if is_open {
 			for s in it.first ..< it.first + it.n {
 				y += sp.gap_item
+				if y > out.list_r.y + out.list_r.h + 4 do break draw_items
 				draw_step_row(dl, list, metas, s, ax + 14, aw - 14, &y, sp, a_eff, sm, key, out.list_r, th, mx, my, blocked, phase_sec)
 			}
 		}
