@@ -364,6 +364,15 @@ thread_draft_rename :: proc(app: ^App_State, from, to: Td_Key) {
 	s.dirty = true
 }
 
+// What is kept under `key`: its text, with images as "[Image N]", and their files.
+thread_draft_words :: proc(app: ^App_State, key: Td_Key) -> (text: string, atts: []string, ok: bool) {
+	key := key
+	i := key.len > 0 ? td_find(&app.thread_drafts, td_str(&key)) : -1
+	if i < 0 do return
+	e := &app.thread_drafts.d[i]
+	return e.body.text, e.atts[:], true
+}
+
 // The first line of an unsent draft, for a split pane that isn't focused. "" = none.
 thread_draft_preview :: proc(app: ^App_State, key: Td_Key) -> string {
 	key := key

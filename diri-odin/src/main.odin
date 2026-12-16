@@ -81,6 +81,8 @@ Closed_Local_Entry :: struct {
 	orig_idx: int,
 	agent:    Agent_Thread,
 	batch:    u32, // sidebar_select.odin: closes of one bulk action share a batch (one undo)
+	split:      Split_Tab, // the split it was in (splits.odin, split_undo_restore)
+	split_wait: bool,      // reopened, not yet listed by the daemon
 }
 
 Sidebar_Group :: struct {
@@ -1143,8 +1145,7 @@ sync_app_from_daemon :: proc(app: ^App_State) {
 // Only chats that have been laid out have a position: at launch, while a split is being restored, the
 // offsets are still 0 and saving them would open every chat at its top.
 save_current_scroll_positions :: proc(app: ^App_State) {
-	if app.active_agent < 0 || app.active_agent >= app.agent_count do return
-	if si, _ := find_split_for_agent(app, app.active_agent); si >= 0 {
+	if si := split_active_index(app); si >= 0 { // also while a ⌘D pane has the focus
 		sp := &app.splits[si]
 		for pi in 0 ..< sp.pane_count {
 			pai := sp.panes[pi]
@@ -1154,7 +1155,7 @@ save_current_scroll_positions :: proc(app: ^App_State) {
 				if app.split_vis.pane_auto_scroll[pi] do app.agents[pai].saved_follow = true // sent to the end, not drawn yet
 			}
 		}
-	} else if app.agents[app.active_agent].kind == .Chat && app.chat_scroll.content_h > 1.0 {
+	} else if app.active_agent >= 0 && app.active_agent < app.agent_count && app.agents[app.active_agent].kind == .Chat && app.chat_scroll.content_h > 1.0 {
 		app.agents[app.active_agent].saved_scroll_offset = app.chat_scroll.offset
 		app.agents[app.active_agent].has_saved_scroll = true
 		app.agents[app.active_agent].saved_follow = app.follow_chat_bottom || app.auto_scroll_chat
@@ -2601,6 +2602,25 @@ submit_prompt :: proc(app: ^App_State, prompt_in_raw: string, open_in_split: boo
 
 // ── Sidebar Session & Project Reorder / Close / Context Menu Helpers ─────────
 
+// Row `idx` leaves app.agents. The one place that does it, so what is on screen, the splits and their
+// scroll positions move together.
+agent_row_remove :: proc(app: ^App_State, idx: int) {
+	shown := split_active_index(app)
+	save_current_scroll_positions(app)
+	if app.active_agent == idx {
+		app.active_agent = -1
+		app_set_active_thread_id(app, "")
+		app.words_sel = {}
+	} else if app.active_agent > idx {
+		app.active_agent -= 1
+	}
+	for i := idx; i < app.agent_count - 1; i += 1 {
+		app.agents[i] = app.agents[i + 1]
+	}
+	app.agent_count -= 1
+	split_on_agent_closed(app, idx, shown)
+}
+
 close_session_at :: proc(app: ^App_State, idx: int, record_undo: bool = true) {
 	if idx < 0 || idx >= app.agent_count do return
 	if remote_on_close(app, idx) && record_undo { // remote.odin: ends it on the host; no undo for it
@@ -2630,7 +2650,7 @@ close_session_at :: proc(app: ^App_State, idx: int, record_undo: bool = true) {
 			}
 			app.undo_closed_count = MAX_UNDO_CLOSED - 1
 		}
-		app.undo_closed[app.undo_closed_count] = Closed_Local_Entry{orig_idx = idx, agent = saved}
+		app.undo_closed[app.undo_closed_count] = Closed_Local_Entry{orig_idx = idx, agent = saved, split = split_undo_note(app, idx)}
 		app.undo_closed_count += 1
 		app.redo_closed_count = 0
 		dterm_client_mark_closed(app, &saved, true)
@@ -2644,18 +2664,7 @@ close_session_at :: proc(app: ^App_State, idx: int, record_undo: bool = true) {
 		if len(tid) > 0 do daemon_client_delete_thread(&app.client, tid)
 		send_instant_forget(&app.client, tid)
 	}
-	if app.active_agent == idx {
-		app.active_agent = -1
-		app_set_active_thread_id(app, "")
-		app.words_sel = {}
-	} else if app.active_agent > idx {
-		app.active_agent -= 1
-	}
-	for i := idx; i < app.agent_count - 1; i += 1 {
-		app.agents[i] = app.agents[i + 1]
-	}
-	app.agent_count -= 1
-	split_on_agent_closed(app, idx)
+	agent_row_remove(app, idx)
 }
 
 undo_close_session :: proc(app: ^App_State) -> bool {
@@ -2703,6 +2712,7 @@ undo_close_session :: proc(app: ^App_State) -> bool {
 		if app.active_agent >= ins {
 			app.active_agent += 1
 		}
+		_ = split_undo_restore(app, &entry.split, agent_id(&entry.agent))
 		select_agent(app, ins)
 	}
 
@@ -2712,7 +2722,7 @@ undo_close_session :: proc(app: ^App_State) -> bool {
 		}
 		app.redo_closed_count = MAX_UNDO_CLOSED - 1
 	}
-	app.redo_closed[app.redo_closed_count] = Closed_Local_Entry{orig_idx = ins, agent = entry.agent}
+	app.redo_closed[app.redo_closed_count] = Closed_Local_Entry{orig_idx = ins, agent = entry.agent, split = entry.split, split_wait = entry.split.active && entry.agent.kind == .Chat && app.client.connected}
 	app.redo_closed_count += 1
 	return true
 }
@@ -2750,7 +2760,7 @@ redo_close_session :: proc(app: ^App_State) -> bool {
 		}
 		app.undo_closed_count = MAX_UNDO_CLOSED - 1
 	}
-	app.undo_closed[app.undo_closed_count] = Closed_Local_Entry{orig_idx = target, agent = saved}
+	app.undo_closed[app.undo_closed_count] = Closed_Local_Entry{orig_idx = target, agent = saved, split = split_undo_note(app, target)}
 	app.undo_closed_count += 1
 	dterm_client_mark_closed(app, &saved, true)
 	thread_draft_closed(app, td_key_agent(app, target), true) // thread_drafts.odin
@@ -2758,18 +2768,7 @@ redo_close_session :: proc(app: ^App_State) -> bool {
 	if app.client.connected && app.agents[target].kind == .Chat {
 		daemon_client_redo_close(&app.client)
 	}
-	if app.active_agent == target {
-		app.active_agent = -1
-		app_set_active_thread_id(app, "")
-		app.words_sel = {}
-	} else if app.active_agent > target {
-		app.active_agent -= 1
-	}
-	for i := target; i < app.agent_count - 1; i += 1 {
-		app.agents[i] = app.agents[i + 1]
-	}
-	app.agent_count -= 1
-	split_on_agent_closed(app, target)
+	agent_row_remove(app, target)
 	return true
 }
 
@@ -2938,16 +2937,14 @@ reorder_project_group_local :: proc(app: ^App_State, from_idx, to_idx: int) {
 		}
 	}
 	app.groups[to_idx] = moved
-	for i in 0 ..< app.agent_count {
-		g := app.agents[i].group
-		if g == from_idx {
-			app.agents[i].group = to_idx
-		} else if from_idx < to_idx && g > from_idx && g <= to_idx {
-			app.agents[i].group = g - 1
-		} else if from_idx > to_idx && g >= to_idx && g < from_idx {
-			app.agents[i].group = g + 1
-		}
+	follow :: proc(g, from_idx, to_idx: int) -> int {
+		if g == from_idx do return to_idx
+		if from_idx < to_idx && g > from_idx && g <= to_idx do return g - 1
+		if from_idx > to_idx && g >= to_idx && g < from_idx do return g + 1
+		return g
 	}
+	for &a in app.agents[:app.agent_count] do a.group = follow(a.group, from_idx, to_idx)
+	for &sp in app.splits do for &g in sp.draft_group[:sp.pane_count] do g = follow(g, from_idx, to_idx) // ⌘D panes
 }
 
 reorder_project_group :: proc(app: ^App_State, from_idx, to_idx: int) {
@@ -2996,7 +2993,7 @@ toggle_archive_session :: proc(app: ^App_State, idx: int) {
 
 close_all_sessions_in_project :: proc(app: ^App_State, gidx: int) -> int {
 	if gidx < 0 || gidx >= app.group_count do return 0
-	next := sbc_next_without_group(app, gidx)
+	next := sbc_next_without_group(app, gidx, keep_drafts = true)
 	defer sbc_land(app, &next)
 	if app.client.connected {
 		daemon_client_close_group_threads(&app.client, gidx)
@@ -3010,18 +3007,7 @@ close_all_sessions_in_project :: proc(app: ^App_State, gidx: int) -> int {
 				term_session_destroy(app.terms[app.agents[i].term_slot])
 				app.terms[app.agents[i].term_slot] = nil
 			}
-			if app.active_agent == i {
-				app.active_agent = -1
-				app_set_active_thread_id(app, "")
-				app.words_sel = {}
-			} else if app.active_agent > i {
-				app.active_agent -= 1
-			}
-			for j := i; j < app.agent_count - 1; j += 1 {
-				app.agents[j] = app.agents[j + 1]
-			}
-			app.agent_count -= 1
-			split_on_agent_closed(app, i)
+			agent_row_remove(app, i)
 			closed += 1
 		} else {
 			i += 1
@@ -3045,18 +3031,7 @@ remove_project_group :: proc(app: ^App_State, gidx: int) {
 				term_session_destroy(app.terms[app.agents[i].term_slot])
 				app.terms[app.agents[i].term_slot] = nil
 			}
-			if app.active_agent == i {
-				app.active_agent = -1
-				app_set_active_thread_id(app, "")
-				app.words_sel = {}
-			} else if app.active_agent > i {
-				app.active_agent -= 1
-			}
-			for j := i; j < app.agent_count - 1; j += 1 {
-				app.agents[j] = app.agents[j + 1]
-			}
-			app.agent_count -= 1
-			split_on_agent_closed(app, i)
+			agent_row_remove(app, i)
 		} else {
 			if app.agents[i].group > gidx {
 				app.agents[i].group -= 1
@@ -3068,6 +3043,10 @@ remove_project_group :: proc(app: ^App_State, gidx: int) {
 		app.groups[j] = app.groups[j + 1]
 	}
 	app.group_count -= 1
+	for &sp in app.splits do for &g in sp.draft_group[:sp.pane_count] { // ⌘D panes keep their project
+		if g == gidx do g = -1
+		else if g > gidx do g -= 1
+	}
 }
 
 build_ctx_menu_items :: proc(app: ^App_State, out: ^[CTX_MENU_MAX]Ctx_Menu_Item) -> int {

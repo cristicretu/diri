@@ -494,6 +494,18 @@ split_sync_ids_from_agents :: proc(app: ^App_State) {
 }
 
 split_resolve_after_daemon_sync :: proc(app: ^App_State) {
+	// The rows have moved and the panes not yet: the split on screen is found by its session's id.
+	shown := -1
+	if app.active_agent < 0 {
+		shown = split_active_index(app)
+	} else if app.active_agent < app.agent_count {
+		id := agent_id(&app.agents[app.active_agent])
+		for si in 0 ..< MAX_SPLITS {
+			sp := &app.splits[si]
+			if !sp.active || len(id) == 0 do continue
+			for pi in 0 ..< sp.pane_count do if split_pane_id(sp, pi) == id do shown = si
+		}
+	}
 	for si in 0 ..< MAX_SPLITS {
 		sp := &app.splits[si]
 		if !sp.active do continue
@@ -511,14 +523,16 @@ split_resolve_after_daemon_sync :: proc(app: ^App_State) {
 				sp.panes[pi] = found
 				split_set_pane_id(sp, pi, agent_id(&app.agents[found]))
 			} else {
-				split_drop_pane(sp, pi, nil)
+				split_drop_pane(sp, pi, si == shown ? &app.split_vis : nil)
 			}
 		}
-		if sp.pane_count < 2 do sp^ = Split_Tab{}
+		split_settle(app, si, si == shown)
 	}
+	split_undo_retry(app) // a chat ⌘Z brought back is listed once the daemon has it
 }
 
-split_on_agent_closed :: proc(app: ^App_State, closed_idx: int) {
+// Session row `closed_idx` is gone from app.agents. `shown` is the split that was on screen before it went.
+split_on_agent_closed :: proc(app: ^App_State, closed_idx: int, shown := -1) {
 	for si in 0 ..< MAX_SPLITS {
 		sp := &app.splits[si]
 		if !sp.active do continue
@@ -527,12 +541,108 @@ split_on_agent_closed :: proc(app: ^App_State, closed_idx: int) {
 			if split_is_draft(sp, pi) do continue
 			p := sp.panes[pi]
 			if p == closed_idx {
-				split_drop_pane(sp, pi, nil)
+				split_drop_pane(sp, pi, si == shown ? &app.split_vis : nil)
 			} else if p > closed_idx {
 				sp.panes[pi] = p - 1
 			}
 		}
-		if sp.pane_count < 2 do sp^ = Split_Tab{}
+		split_settle(app, si, si == shown)
+	}
+}
+
+// One pane is no split. Every way a pane leaves ends here, once its leaf is out of the tree: the pane left
+// over fills the workspace when the split was on screen, where it was scrolled, with what was typed in it.
+split_settle :: proc(app: ^App_State, si: int, shown: bool) {
+	sp := &app.splits[si]
+	if !sp.active || sp.pane_count >= 2 do return
+	if split_is_draft(sp, 0) {
+		split_draft_to_home(app, si, shown)
+		return
+	}
+	rem := sp.pane_count == 1 ? sp.panes[0] : -1
+	sp^ = Split_Tab{}
+	if !shown || rem < 0 || rem >= app.agent_count || app.agents[rem].kind != .Chat do return
+	a := &app.agents[rem]
+	if app.split_vis.pane_scrolls[0].content_h > 1.0 {
+		a.saved_scroll_offset = app.split_vis.pane_scrolls[0].offset
+		a.has_saved_scroll = true
+		if app.split_vis.pane_auto_scroll[0] do a.saved_follow = true
+	}
+	if rem == app.active_agent do chat_follow_restore(app, a) // chat_follow.odin
+}
+
+// The last pane of split `si` is a ⌘D pane: it goes on as its project's new-session draft.
+split_draft_to_home :: proc(app: ^App_State, si: int, shown: bool) {
+	serial, group := app.splits[si].draft_serial[0], app.splits[si].draft_group[0]
+	if shown do thread_draft_leave(app) // what is in the composer goes back to the pane it was typed in
+	app.splits[si] = Split_Tab{}
+	if app.split_home_draft == serial do app.split_home_draft = 0
+	home_draft_from_pane(app, serial, group, shown) // home_drafts.odin
+	if shown do start_new_chat_home(app, group)
+}
+
+// ── Undo ─────────────────────────────────────────────────────────────────────
+
+// The split session `idx` is in, for its undo entry.
+split_undo_note :: proc(app: ^App_State, idx: int) -> (was: Split_Tab) {
+	if si, _ := find_split_for_agent(app, idx); si >= 0 {
+		split_tree_ensure(&app.splits[si])
+		was = app.splits[si]
+	}
+	return
+}
+
+// Puts a reopened session back in the split it was closed in, when the rest of that split is still
+// together (or is the one session left of a pair). Otherwise it stays on its own.
+split_undo_restore :: proc(app: ^App_State, was: ^Split_Tab, id: string) -> bool {
+	if !was.active || was.pane_count < 2 || len(id) == 0 do return false
+	if si, _ := find_split_for_agent(app, find_agent_idx_by_id(app, id)); si >= 0 do return false
+	back := was^
+	home := -2 // the split the others are in now; -1 = none
+	for pi in 0 ..< back.pane_count {
+		si := -1
+		if split_is_draft(&back, pi) {
+			si, _ = split_find_draft(app, back.draft_serial[pi])
+			if si < 0 do return false
+		} else {
+			i := find_agent_idx_by_id(app, split_pane_id(&back, pi))
+			if i < 0 do return false
+			back.panes[pi] = i
+			if split_pane_id(&back, pi) == id {
+				back.focused = pi
+				continue
+			}
+			si, _ = find_split_for_agent(app, i)
+		}
+		if home == -2 do home = si
+		if si != home do return false
+	}
+	if home >= 0 {
+		if app.splits[home].pane_count != back.pane_count - 1 do return false // someone joined since
+	} else {
+		if back.pane_count != 2 do return false
+		for si in 0 ..< MAX_SPLITS do if !app.splits[si].active {
+			home = si
+			break
+		}
+		if home < 0 do return false
+	}
+	save_current_scroll_positions(app)
+	app.splits[home] = back
+	if split_active_index(app) == home do restore_split_scroll_positions(app, home)
+	return true
+}
+
+// ⌘Z on a chat lists its row at once, but the daemon can send the list without it once more, which takes
+// it out of the split again. The entries wait on the redo stack until the daemon lists them.
+split_undo_retry :: proc(app: ^App_State) {
+	for k in 0 ..< app.redo_closed_count {
+		e := &app.redo_closed[k]
+		if !e.split_wait do continue
+		id := agent_id(&e.agent)
+		if find_agent_idx_by_id(app, id) < 0 do continue
+		e.split_wait = false
+		_ = split_undo_restore(app, &e.split, id)
 	}
 }
 
@@ -554,6 +664,7 @@ split_on_agent_reordered :: proc(app: ^App_State, src_idx, ins_idx: int) {
 	}
 }
 
+// Takes pane `pi` out of split `si`. Its session goes on; only the pane leaves.
 split_remove_pane :: proc(app: ^App_State, si, pi: int) {
 	if si < 0 || si >= MAX_SPLITS || !app.splits[si].active do return
 	sp := &app.splits[si]
@@ -562,22 +673,14 @@ split_remove_pane :: proc(app: ^App_State, si, pi: int) {
 	focus_removed := shown && sp.focused == pi
 	save_current_scroll_positions(app)
 
-	split_drop_pane(sp, pi, &app.split_vis)
-
-	if sp.pane_count < 2 {
-		rem := (sp.pane_count == 1) ? sp.panes[0] : -1
-		rem_draft := sp.pane_count == 1 && split_is_draft(sp, 0)
-		rem_group := sp.draft_group[0]
-		sp^ = Split_Tab{}
-		if !shown do return
-		if rem >= 0 && rem < app.agent_count {
-			if focus_removed do select_agent(app, rem)
-		} else if rem_draft {
-			start_new_chat_home(app, rem_group)
-		}
+	split_drop_pane(sp, pi, shown ? &app.split_vis : nil)
+	if sp.pane_count >= 2 {
+		if focus_removed do focus_split_pane(app, si, sp.focused)
 		return
 	}
-	if focus_removed do focus_split_pane(app, si, sp.focused)
+	rem := sp.pane_count == 1 ? sp.panes[0] : -1
+	split_settle(app, si, shown)
+	if focus_removed && rem >= 0 && rem < app.agent_count do select_agent(app, rem)
 }
 
 // Add `dragged_idx` onto the Left or Right side of the current active workspace (forming or extending a Dia Split Tab!)
@@ -590,6 +693,9 @@ split_add_session :: proc(app: ^App_State, dragged_idx: int, side: Split_Drop_Si
 	// Check if anchor already lives in a split
 	asi, _ := find_split_for_agent(app, anchor)
 	dsi, dpi := find_split_for_agent(app, dragged_idx)
+
+	// A full split takes no more: say so before the session leaves the split it is in.
+	if asi >= 0 && dsi != asi && app.splits[asi].pane_count >= MAX_SPLIT_PANES do return false
 
 	// If dragged session was in a DIFFERENT split, detach it from there first
 	if dsi >= 0 && dsi != asi {
@@ -613,8 +719,7 @@ split_add_session :: proc(app: ^App_State, dragged_idx: int, side: Split_Drop_Si
 		if !split_tree_wrap_root(sp, ni, .Row, side == .Left) do return false
 		sp.pane_count += 1
 		sp.focused = ni
-		split_tree_canonicalize(sp, &app.split_vis)
-		split_reset_weights(sp)
+		split_tree_canonicalize(sp, &app.split_vis) // the panes there keep the sizes they were dragged to
 		select_agent(app, dragged_idx)
 		return true
 	}

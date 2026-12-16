@@ -62,6 +62,7 @@ sbc_next :: proc(app: ^App_State, ids: []Sbsel_Id) -> (next: Sbsel_Id) {
 	open := app.active_agent
 	if open < 0 || open >= app.agent_count do open = -1
 	if open >= 0 && !sbc_in(ids, agent_id(&app.agents[open])) do return
+	if open < 0 && len(ids) > 0 do return // a new session is on screen: a row closing elsewhere leaves it there
 
 	can :: proc(app: ^App_State, ids: []Sbsel_Id, i: int) -> bool {
 		if i < 0 || i >= app.agent_count || i == app.active_agent do return false
@@ -133,8 +134,27 @@ sbc_land :: proc(app: ^App_State, next: ^Sbsel_Id) {
 	app.sidebar_peeking, app.peek_sp.target = peeking, peek // a close from the floating sidebar keeps it open
 }
 
+// The open session is about to close and only ⌘D panes are left of its split: one of those is next, so
+// the split stays on screen. Called before sbc_next, which then has nothing to add.
+sbc_keep_drafts :: proc(app: ^App_State, ids: []Sbsel_Id) {
+	open := app.active_agent
+	if open < 0 || open >= app.agent_count || !sbc_in(ids, agent_id(&app.agents[open])) do return
+	si, _ := find_split_for_agent(app, open)
+	if si < 0 do return
+	sp := &app.splits[si]
+	draft := -1
+	for pi in 0 ..< sp.pane_count {
+		if split_is_draft(sp, pi) {
+			if draft < 0 do draft = pi
+		} else if p := sp.panes[pi]; p >= 0 && p < app.agent_count && !sbc_in(ids, agent_id(&app.agents[p])) {
+			return // another session of the split takes over (sbc_next)
+		}
+	}
+	if draft >= 0 do focus_split_pane(app, si, draft)
+}
+
 // Closing or removing a whole project.
-sbc_next_without_group :: proc(app: ^App_State, g: int) -> Sbsel_Id {
+sbc_next_without_group :: proc(app: ^App_State, g: int, keep_drafts := false) -> Sbsel_Id {
 	if app.active_agent < 0 do return {} // the new-session view stays
 	ids: [MAX_AGENTS]Sbsel_Id
 	n := 0
@@ -143,6 +163,7 @@ sbc_next_without_group :: proc(app: ^App_State, g: int) -> Sbsel_Id {
 		sbsel_id_set(&ids[n], agent_id(&app.agents[i]))
 		n += 1
 	}
+	if keep_drafts do sbc_keep_drafts(app, ids[:n])
 	return sbc_next(app, ids[:n])
 }
 

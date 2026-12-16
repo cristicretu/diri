@@ -436,7 +436,8 @@ sbsel_bulk_archive :: proc(app: ^App_State, ids: []Sbsel_Id) -> int {
 
 sbsel_bulk_close :: proc(app: ^App_State, ids: []Sbsel_Id) -> int {
 	st := &app.sbsel
-	next := sbc_next(app, ids) // sidebar_close.odin
+	sbc_keep_drafts(app, ids) // sidebar_close.odin
+	next := sbc_next(app, ids)
 	st.batch += 1
 	n := 0
 	for &d in ids {

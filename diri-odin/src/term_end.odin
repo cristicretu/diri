@@ -426,6 +426,7 @@ term_end_close_row :: proc(app: ^App_State, idx: int) {
 	}
 	one: [1]Sbsel_Id
 	sbsel_id_set(&one[0], agent_id(a))
+	sbc_keep_drafts(app, one[:])
 	next := sbc_next(app, one[:])
 	close_session_at(app, idx, false) // remote rows: remote_on_close ends it on the host and drops the record
 	sbc_land(app, &next) // sidebar_close.odin
