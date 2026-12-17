@@ -120,6 +120,11 @@ Words_Selection :: struct {
 	fx, fy:   f32, // Focus in (screen_x, content_y)
 }
 
+// A press on the text at (x, y), in a chat scrolled by `scroll_off`.
+words_sel_begin :: proc(s: ^Words_Selection, x, y, scroll_off: f32) {
+	s^ = Words_Selection{active = true, dragging = true, ax = x, ay = y + scroll_off, fx = x, fy = y + scroll_off}
+}
+
 // Text was added above the selection.
 words_sel_shift :: proc(s: ^Words_Selection, dy: f32) {
 	if !s.active && !s.dragging do return

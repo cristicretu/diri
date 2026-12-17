@@ -1375,10 +1375,7 @@ find_agent_idx_by_id :: proc(app: ^App_State, id: string) -> int {
 
 execute_launcher_item :: proc(app: ^App_State, item: Launcher_Item, group_idx: int, open_in_split: bool = false) {
 	if item.soon do return
-	if remote_launch_intercept(app, item, group_idx) do return // remote_ui.odin: machine chip set to a host
-	launchers_record_use(&app.launchers, item.id)
 	draft := split_focused_draft(app) // launched from a ⌘D pane: the session fills that pane
-	if item.kind != .Gui_Chat do home_draft_note_start(app)
 	open_in_split := open_in_split && draft == 0
 	defer if draft != 0 do split_draft_after_launch(app, draft, item.kind == .Gui_Chat)
 
@@ -1387,6 +1384,13 @@ execute_launcher_item :: proc(app: ^App_State, item: Launcher_Item, group_idx: i
 	if split_anchor >= 0 && split_anchor < app.agent_count {
 		anchor_id = strings.clone(agent_id(&app.agents[split_anchor]), context.temp_allocator)
 	}
+
+	if ridx := remote_launch(app, item, group_idx); ridx >= 0 { // remote_ui.odin: machine chip set to a host
+		if open_in_split do _ = split_put(app, ridx, find_agent_idx_by_id(app, anchor_id), .Right)
+		return
+	}
+	launchers_record_use(&app.launchers, item.id)
+	if item.kind != .Gui_Chat do home_draft_note_start(app)
 
 	#partial switch item.kind {
 	case .Gui_Chat:
@@ -4722,7 +4726,7 @@ app_frame :: proc "c" (
 			}
 			if g_app.words_sel.dragging {
 				g_app.words_sel.fx = ev.x
-				g_app.words_sel.fy = ev.y + g_app.chat_scroll.offset
+				g_app.words_sel.fy = ev.y + chat_active_scroll(&g_app).offset
 				continue
 			}
 			if g_app.beh.overlay_count == 0 && active_is_term {
@@ -6285,6 +6289,8 @@ app_frame :: proc "c" (
 						focus_split_pane(&g_app, active_si, pi)
 						if ev.y <= titlebar_bottom {
 							diri_os_begin_titlebar_drag()
+						} else {
+							split_press_select(&g_app, active_si, pi, hdr_h, ev)
 						}
 						handled_split_hdr = true
 						break
@@ -6461,7 +6467,7 @@ app_frame :: proc "c" (
 				if active_si < 0 && msg_scroller_handle_event(&g_app.msg_scroller, ev, chat_vp, &g_app.chat_scroll, &g_app.auto_scroll_chat, g_app.beh.overlay_count > 0) {
 					continue
 				}
-				active_scroll := (active_si >= 0) ? &g_app.split_vis.pane_scrolls[g_app.splits[active_si].focused] : &g_app.chat_scroll
+				active_scroll := chat_active_scroll(&g_app)
 				if (active_si >= 0 || !g_app.msg_scroller.overflowing) && scroll_area_pointer_down(active_scroll, chat_vp, ev.x, ev.y) {
 					continue
 				}
@@ -6570,14 +6576,7 @@ app_frame :: proc "c" (
 					} else if clicks >= 3 {
 						_ = words_select_line_at(&g_app.words_wi, &g_app.words_sel, ev.x, ev.y)
 					} else {
-						g_app.words_sel = Words_Selection{
-							active   = true,
-							dragging = true,
-							ax       = ev.x,
-							ay       = ev.y + g_app.chat_scroll.offset,
-							fx       = ev.x,
-							fy       = ev.y + g_app.chat_scroll.offset,
-						}
+						words_sel_begin(&g_app.words_sel, ev.x, ev.y, active_scroll.offset)
 					}
 				}
 				if !handled_chat && active_live == nil && !g_app.ask_q.submitted {
@@ -6820,18 +6819,20 @@ app_frame :: proc "c" (
 			a.saved_scroll_offset = g_app.chat_scroll.offset
 			a.has_saved_scroll = true
 		}
-		// Smooth top/bottom edge auto-scroll while dragging chat text selection!
-		if words_sel_pulled(&g_app.words_sel) && !is_home && !active_no_composer {
-			vel := drag_edge_autoscroll_velocity(chat_vp, g_app.mouse_y, 38.0)
-			if vel < 0.0 do g_app.follow_chat_bottom = false // selecting upward: stop following (chat_follow.odin)
-			if vel != 0.0 {
-				max_off := max(0.0, g_app.chat_scroll.content_h - chat_vp.h)
-				new_off := clamp(g_app.chat_scroll.offset + vel * dt, 0.0, max_off)
-				if abs(new_off - g_app.chat_scroll.offset) > 0.01 {
-					g_app.chat_scroll.offset = new_off
-					g_app.words_sel.fy = g_app.mouse_y + g_app.chat_scroll.offset
-					anim = true
-				}
+	}
+	// Smooth top/bottom edge auto-scroll while dragging chat text selection, in a split's pane too.
+	if words_sel_pulled(&g_app.words_sel) && !is_home && !active_no_composer {
+		vel := drag_edge_autoscroll_velocity(chat_vp, g_app.mouse_y, 38.0)
+		if vel < 0.0 do g_app.follow_chat_bottom = false // selecting upward: stop following (chat_follow.odin)
+		if vel != 0.0 {
+			sc := chat_active_scroll(&g_app)
+			max_off := max(0.0, sc.content_h - chat_vp.h)
+			new_off := clamp(sc.offset + vel * dt, 0.0, max_off)
+			if abs(new_off - sc.offset) > 0.01 {
+				sc.offset = new_off
+				g_app.words_sel.fy = g_app.mouse_y + sc.offset
+				if active_si >= 0 do chat_follow_pane_moved(&g_app, active_si, g_app.splits[active_si].focused, -vel)
+				anim = true
 			}
 		}
 	}
@@ -7203,7 +7204,7 @@ app_frame :: proc "c" (
 				toolbar_top_fade(&dl, p_scroll.offset) // toolbar.odin: no rule under the header
 				p_mx, p_my := mx, my
 				mx, my := chat_float_mouse(p_vp, mx, my)
-				cy := p_vp.y + 16.0 + chat_find_room(p_live, p_scroll, nil) - p_scroll.offset // chat_find.odin
+				cy := p_vp.y + 16.0 + chat_find_room(p_live, p_scroll, is_foc ? &g_app.words_sel : nil) - p_scroll.offset // chat_find.odin
 				if p_live != nil {
 					if is_foc {
 						words_interact_reset(&g_app.words_wi, p_scroll.offset, p_vp)
@@ -7321,6 +7322,10 @@ app_frame :: proc "c" (
 				dl.clip = vp_old
 				p_stack_top := p_vp.y + p_vp.h + COMPOSER_FLOAT_GAP_SPLIT
 				composer_blur_chat_end(&dl, p_blur, p_q0, cy, p_vp, p_comp, sheet_drawn_rect(sheet, width, height), 14.0, pr.y + pr.h, p_stack_top, g_app.size_tier, &th, COMPOSER_BLUR_LEAD_SPLIT)
+				if p_live != nil && is_foc {
+					msg_actions_begin()
+					msg_actions_selection_bar(&dl, &g_app, p_vp, &th, mx, my, blocked)
+				}
 				if p_live != nil && is_foc && chat_find_targets(p_live) do chat_find_bar_draw(&dl, &g_app, p_vp, &th)
 				anim |= draw_overlay_scrollbar(&dl, p_vp, p_scroll, mx, my, &th, dt)
 				mx, my = p_mx, p_my // the pane's composer below takes the real pointer
