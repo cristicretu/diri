@@ -197,7 +197,7 @@ test_width_warm_matches_measuring :: proc(t: ^testing.T) {
 		warm := measure_text(w, 13.5, st)
 		drawn: f32
 		g: [64]Shaped_Glyph
-		_ = diri_os_shape_text(raw_data(w), i32(len(w)), 13.5, i32(st), raw_data(g[:]), len(g), &drawn)
+		_ = diri_os_shape_text(raw_data(w), i32(len(w)), 13.5, i32(st), 0, raw_data(g[:]), len(g), &drawn)
 		testing.expect_value(t, drawn, warm)
 	}
 }

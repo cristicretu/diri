@@ -267,7 +267,7 @@ when NATIVE_PLATFORM {
 	@(default_calling_convention = "c")
 	foreign platform_lib {
 		diri_os_run        :: proc(title: cstring, width, height: i32, frame_fn: Frame_Fn) ---
-		diri_os_shape_text :: proc(utf8: rawptr, utf8_len: i32, size_pt: f32, font_style: i32, out_glyphs: [^]Shaped_Glyph, max_glyphs: i32, out_width: ^f32) -> i32 ---
+		diri_os_shape_text :: proc(utf8: rawptr, utf8_len: i32, size_pt: f32, font_style: i32, origin_x: f32, out_glyphs: [^]Shaped_Glyph, max_glyphs: i32, out_width: ^f32) -> i32 ---
 		diri_os_line_height :: proc(size_pt: f32, font_style: i32) -> f32 ---
 		diri_os_set_terminal_font :: proc(family: cstring) ---
 		diri_os_set_code_font :: proc(family: cstring) ---
@@ -755,7 +755,7 @@ measure_text :: proc(text: string, size_pt: f32, style: Font_Style = .Regular) -
 	if len(text) == 0 do return 0
 	if inline_has_tok(text) do return inline_measure(text, size_pt, style) // an image in the text (inline_images.odin)
 	w: f32 = 0
-	diri_os_shape_text(raw_data(text), i32(len(text)), size_pt, i32(style), nil, 0, &w)
+	diri_os_shape_text(raw_data(text), i32(len(text)), size_pt, i32(style), 0, nil, 0, &w)
 	return w
 }
 
@@ -773,7 +773,7 @@ draw_text :: proc(
 	if inline_has_tok(text) do return inline_draw(dl, text, x, baseline_y, size_pt, color, style) // inline_images.odin
 	glyphs: [256]Shaped_Glyph = --- // 8 KB: clearing it cost more than a cached word
 	w: f32 = 0
-	n := diri_os_shape_text(raw_data(text), i32(len(text)), size_pt, i32(style), raw_data(glyphs[:]), len(glyphs), &w)
+	n := diri_os_shape_text(raw_data(text), i32(len(text)), size_pt, i32(style), x, raw_data(glyphs[:]), len(glyphs), &w)
 	for i in 0 ..< n {
 		g := glyphs[i]
 		if g.u0 < -0.5 {

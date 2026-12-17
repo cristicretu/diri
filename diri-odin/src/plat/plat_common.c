@@ -280,7 +280,7 @@ static int32_t line_get(const char *s, int32_t len, float pt, int32_t style, con
     return n;
 }
 
-int32_t diri_os_shape_text(const char *s, int32_t len, float pt, int32_t style, DiriShapedGlyph *out, int32_t cap, float *out_width) {
+int32_t diri_os_shape_text(const char *s, int32_t len, float pt, int32_t style, float origin_x, DiriShapedGlyph *out, int32_t cap, float *out_width) {
     if (out_width) *out_width = 0;
     if (!s || len <= 0) return 0;
     const PlatGlyph *g;
@@ -290,13 +290,15 @@ int32_t diri_os_shape_text(const char *s, int32_t len, float pt, int32_t style, 
     if (out_width) *out_width = w;
     int32_t count = 0;
     if (out && cap > 0 && g_gfx) {
+        // The phase comes from the absolute position (platform.h): where the origin falls in its pixel.
+        float o = origin_x * g_scale, f = o - floorf(o);
         for (int32_t i = 0; i < n && count < cap; i++) {
-            float px = g[i].x * g_scale, ix = floorf(px); // quarter-pixel steps keep the kerning
+            float px = f + g[i].x * g_scale, ix = floorf(px); // quarter-pixel steps keep the kerning
             int32_t phase = (int32_t)floorf((px - ix) * 4.0f + 0.5f);
             if (phase >= 4) { phase = 0; ix += 1.0f; }
             DiriGlyph d = glyph_get(g[i].face, g[i].id, pt, phase);
             if (d.w <= 0 || d.h <= 0) continue;
-            out[count++] = (DiriShapedGlyph){d.u0, d.v0, d.u1, d.v1, ix / g_scale + d.bearing_x, -g[i].y - d.bearing_y, d.w, d.h};
+            out[count++] = (DiriShapedGlyph){d.u0, d.v0, d.u1, d.v1, (ix - f) / g_scale + d.bearing_x, -g[i].y - d.bearing_y, d.w, d.h};
         }
     }
     plat_unlock(&g_text_mu);

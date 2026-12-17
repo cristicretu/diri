@@ -1264,6 +1264,7 @@ typedef struct {
     float    width;
     int32_t  glyph_count;
     bool     has_glyphs;
+    float    origin_f; // the glyphs' origin_frac
     char     utf8[SHAPE_CACHE_MAX_BYTES];
 } ShapeCacheEntry;
 
@@ -1524,23 +1525,32 @@ static uint64_t shape_hash_key(const char *utf8, int32_t len, uint32_t size_q, i
 }
 
 // One shaped glyph at x, y (points from the line's start): rasterized if it is new.
-static inline bool shaped_glyph(CTFontRef font, CGGlyph id, float x, float y, float size_pt, DiriShapedGlyph *out) {
+// Where the draw origin falls inside its device pixel. Glyph phases are taken from the absolute
+// position (origin + x), so a glyph lands on the same pixel however its line is cut into runs: a
+// terminal row recoloured one cell at a time stays still (#1453). Exact, not rounded: quarter-pixel
+// phase edges sit on any power-of-two grid, and rounding there flips a phase.
+static inline float origin_frac(float origin_x) {
+    float o = origin_x * g_backing_scale;
+    return o - floorf(o);
+}
+
+static inline bool shaped_glyph(CTFontRef font, CGGlyph id, float x, float y, float size_pt, float f, DiriShapedGlyph *out) {
     // 4-phase horizontal subpixel positioning (0.00, 0.25, 0.50, 0.75 device px)
     // preserves exact Apple SF Pro kerning with 1:1 Retina crispness!
-    float sc = g_backing_scale, gx_px = x * sc, ix = floorf(gx_px);
+    float sc = g_backing_scale, gx_px = f + x * sc, ix = floorf(gx_px);
     int32_t phase = (int32_t)floorf((gx_px - ix) * 4.0f + 0.5f);
     if (phase >= 4) { phase = 0; ix += 1.0f; }
     DiriGlyph dg = rasterize_glyph(font, id, size_pt, phase);
     if (!(dg.w > 0 && dg.h > 0)) return false;
     *out = (DiriShapedGlyph){
         .u0 = dg.u0, .v0 = dg.v0, .u1 = dg.u1, .v1 = dg.v1,
-        .x = (ix / sc) + dg.bearing_x, .y = -y - dg.bearing_y, .w = dg.w, .h = dg.h,
+        .x = ((ix - f) / sc) + dg.bearing_x, .y = -y - dg.bearing_y, .w = dg.w, .h = dg.h,
     };
     return true;
 }
 
-static void shape_entry_fill(ShapeCacheEntry *e, const char *utf8, int32_t utf8_len, uint64_t sh, uint32_t sz_q, int32_t style, float width, const DiriShapedGlyph *glyphs, int32_t count) {
-    e->hash = sh; e->size_q = sz_q; e->font_style = style; e->utf8_len = utf8_len; e->width = width;
+static void shape_entry_fill(ShapeCacheEntry *e, const char *utf8, int32_t utf8_len, uint64_t sh, uint32_t sz_q, int32_t style, float origin_f, float width, const DiriShapedGlyph *glyphs, int32_t count) {
+    e->hash = sh; e->origin_f = origin_f; e->size_q = sz_q; e->font_style = style; e->utf8_len = utf8_len; e->width = width;
     memcpy(e->utf8, utf8, (size_t)utf8_len);
     e->has_glyphs = count >= 0;
     e->glyph_count = count >= 0 ? count : 0;
@@ -1566,12 +1576,14 @@ int32_t diri_os_shape_text(
     int32_t utf8_len,
     float size_pt,
     int32_t font_style,
+    float origin_x,
     DiriShapedGlyph *out_glyphs,
     int32_t max_glyphs,
     float *out_width
 ) {
     if (out_width) *out_width = 0.0f;
     if (!utf8 || utf8_len <= 0) return 0;
+    float of = out_glyphs && max_glyphs > 0 ? origin_frac(origin_x) : 0.0f;
 
     // Ultra-fast zero-ObjC Mono ASCII path for 120Hz terminal rendering (200x faster than CTLine!)
     if (font_style == 3 || font_style == 10) {
@@ -1592,14 +1604,14 @@ int32_t diri_os_shape_text(
                 float adv = mc->advance;
                 if (out_width) *out_width = adv * (float)utf8_len;
                 if (!out_glyphs || max_glyphs <= 0) return 0;
-                float sc = g_backing_scale;
+                float sc = g_backing_scale, f = of;
                 int32_t count = 0;
                 for (int32_t i = 0; i < utf8_len && count < max_glyphs; i++) {
                     unsigned char b = (unsigned char)utf8[i];
                     if (b == ' ') continue;
                     CGGlyph gid = mc->glyphs[b - 32];
                     if (gid == 0) continue;
-                    float gx_px = ((float)i * adv) * sc;
+                    float gx_px = f + ((float)i * adv) * sc;
                     float ix = floorf(gx_px);
                     float frac = gx_px - ix;
                     int32_t phase = (int32_t)floorf(frac * 4.0f + 0.5f);
@@ -1608,7 +1620,7 @@ int32_t diri_os_shape_text(
                     if (dg.w > 0 && dg.h > 0) {
                         out_glyphs[count++] = (DiriShapedGlyph){
                             .u0 = dg.u0, .v0 = dg.v0, .u1 = dg.u1, .v1 = dg.v1,
-                            .x = (ix / sc) + dg.bearing_x,
+                            .x = ((ix - f) / sc) + dg.bearing_x,
                             .y = -dg.bearing_y,
                             .w = dg.w, .h = dg.h,
                         };
@@ -1639,13 +1651,15 @@ int32_t diri_os_shape_text(
                     if (out_width) *out_width = e->width;
                     return 0;
                 }
-                if (e->has_glyphs && e->atlas_gen == g_atlas_gen &&
+                if (e->has_glyphs && e->atlas_gen == g_atlas_gen && e->origin_f == of &&
                     e->pool_gen == atomic_load_explicit(&g_shape_pool_gen, memory_order_acquire)) {
                     if (out_width) *out_width = e->width;
                     int32_t n = e->glyph_count < max_glyphs ? e->glyph_count : max_glyphs;
                     if (n > 0) memcpy(out_glyphs, &g_shape_glyph_pool[e->glyph_off], sizeof(DiriShapedGlyph) * (size_t)n);
                     return n;
                 }
+                if (e->has_glyphs && e->atlas_gen == g_atlas_gen && e->origin_f != of &&
+                    e->pool_gen == atomic_load_explicit(&g_shape_pool_gen, memory_order_acquire)) continue; // the same text at another pixel phase
                 slot_e = e;
                 break;
             }
@@ -1666,9 +1680,9 @@ int32_t diri_os_shape_text(
             FONT_REF f = font_get(size_pt, font_style);
             uint32_t gen = g_atlas_gen;
             int32_t count = 0;
-            for (int32_t i = 0; i < n; i++) if (shaped_glyph(f.font, rg[i], rx[i], 0, size_pt, &out_glyphs[count])) count++;
+            for (int32_t i = 0; i < n; i++) if (shaped_glyph(f.font, rg[i], rx[i], 0, size_pt, of, &out_glyphs[count])) count++;
             if (out_width) *out_width = w;
-            shape_entry_fill(slot_e, utf8, utf8_len, sh, sz_q, font_style, w, out_glyphs, g_atlas_gen == gen ? count : -1);
+            shape_entry_fill(slot_e, utf8, utf8_len, sh, sz_q, font_style, of, w, out_glyphs, g_atlas_gen == gen ? count : -1);
             return count;
         }
     }
@@ -1699,7 +1713,7 @@ int32_t diri_os_shape_text(
         if (!want_glyphs) run_cache_put(sh, utf8_len, line, base_font);
     }
     if (can_cache && !want_glyphs) {
-        if (!use_word_cache && slot_e) shape_entry_fill(slot_e, utf8, utf8_len, sh, sz_q, font_style, (float)line_w, NULL, -1);
+        if (!use_word_cache && slot_e) shape_entry_fill(slot_e, utf8, utf8_len, sh, sz_q, font_style, of, (float)line_w, NULL, -1);
         CFRelease(line);
         CFRelease(cf_str);
         return 0;
@@ -1734,7 +1748,7 @@ int32_t diri_os_shape_text(
                     truncated = true;
                     break;
                 }
-                if (shaped_glyph(run_font, g_ptr[gi], (float)p_ptr[gi].x, (float)p_ptr[gi].y, size_pt, &out_glyphs[count])) count++;
+                if (shaped_glyph(run_font, g_ptr[gi], (float)p_ptr[gi].x, (float)p_ptr[gi].y, size_pt, of, &out_glyphs[count])) count++;
             }
             if (g_count > 128) {
                 free(g_ptr);
@@ -1747,7 +1761,7 @@ int32_t diri_os_shape_text(
 
     if (can_cache && slot_e) {
         bool keep = g_atlas_tex != nil && !truncated && count <= SHAPE_CACHE_MAX_GLYPHS && g_atlas_gen == gen_before;
-        shape_entry_fill(slot_e, utf8, utf8_len, sh, sz_q, font_style, (float)line_w, out_glyphs, keep ? count : -1);
+        shape_entry_fill(slot_e, utf8, utf8_len, sh, sz_q, font_style, of, (float)line_w, out_glyphs, keep ? count : -1);
     }
     return count;
 }

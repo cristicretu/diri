@@ -274,7 +274,7 @@ when ODIN_OS == .Darwin {
 		g: [64]Shaped_Glyph
 		draw :: proc(g: []Shaped_Glyph, pt: f32) -> (w: f32) {
 			s := "Aé"
-			_ = diri_os_shape_text(raw_data(s), i32(len(s)), pt, 0, raw_data(g), i32(len(g)), &w)
+			_ = diri_os_shape_text(raw_data(s), i32(len(s)), pt, 0, 0, raw_data(g), i32(len(g)), &w)
 			return
 		}
 		first := draw(g[:], 13)
@@ -316,9 +316,9 @@ when ODIN_OS == .Darwin {
 		for i in ([]int{N - 1, N - 900, N - 2400}) {
 			w := word(buf[:], i)
 			wk, wf: f32
-			nk := diri_os_shape_text(raw_data(w), 120, 13.5, 0, raw_data(shapes[0][:]), 128, &wk)
+			nk := diri_os_shape_text(raw_data(w), 120, 13.5, 0, 0, raw_data(shapes[0][:]), 128, &wk)
 			longer := strings.concatenate({w, "          "}, context.temp_allocator) // too long to keep: shaped in full
-			nf := diri_os_shape_text(raw_data(longer), i32(len(longer)), 13.5, 0, raw_data(shapes[1][:]), 128, &wf)
+			nf := diri_os_shape_text(raw_data(longer), i32(len(longer)), 13.5, 0, 0, raw_data(shapes[1][:]), 128, &wf)
 			if !testing.expect_value(t, nk, nf) do continue
 			for j in 0 ..< int(nk) do if !testing.expectf(t, shapes[0][j].u0 == shapes[1][j].u0 && abs(shapes[0][j].x - shapes[1][j].x) < 0.3, "word %d, glyph %d", i, j) do break
 		}

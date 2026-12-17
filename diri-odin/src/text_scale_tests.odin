@@ -2,6 +2,7 @@ package diri
 
 import "core:bytes"
 import "core:fmt"
+import "core:math"
 import "core:os"
 import "core:strings"
 import "core:sync"
@@ -52,4 +53,36 @@ test_text_redrawn_for_another_screen :: proc(t: ^testing.T) {
 	two_again := shot(t, 2.0, "2x-after-1x")
 	testing.expect(t, len(one) > 0 && len(two) > len(one), "pictures were made")
 	testing.expect(t, bytes.equal(two, two_again), "back on Retina: the same text as before")
+}
+
+// A status line recoloured one letter at a time (#1453) is drawn as a different set of runs every
+// frame. Each letter must land on the same pixel, at the same subpixel phase, whatever run it is in.
+@(test)
+test_letters_stay_put_across_runs :: proc(t: ^testing.T) {
+	sync.mutex_lock(&g_dterm_test_mu)
+	defer sync.mutex_unlock(&g_dterm_test_mu)
+	defer diri_os_headless_init(2.0, 1.0)
+	word := "Thinking"
+	for scale in ([]f32{2.0, 1.0}) {
+		if !testing.expect(t, diri_os_headless_init(scale, 1.0), "headless") do return
+		diri_os_headless_frame_tick()
+		qcap: i32
+		qp := diri_os_headless_quad_buf(&qcap)
+		cell := measure_text("M", 13, .Terminal)
+		for x0 in ([]f32{14, 14.3, 15.55, 16.8}) {
+			whole := Draw_List{quads = qp, cap = qcap}
+			draw_text(&whole, word, x0, 40, 13, {1, 1, 1, 1}, .Terminal)
+			run := make([]Quad, whole.count, context.temp_allocator)
+			copy(run, whole.quads[:whole.count])
+			if !testing.expect_value(t, len(run), len(word)) do return
+			for i in 0 ..< len(word) {
+				one := Draw_List{quads = qp, cap = qcap}
+				draw_text(&one, word[i:i + 1], x0 + f32(i) * cell, 40, 13, {1, 1, 1, 1}, .Terminal)
+				if !testing.expect_value(t, one.count, 1) do return
+				a, b := run[i], one.quads[0]
+				px := proc(q: Quad, s: f32) -> f32 { return math.floor(q.x * s + 0.502) } // shader.metal / quad.shader
+				testing.expectf(t, px(a, scale) == px(b, scale) && a.u0 == b.u0, "%vx at %v: %q drawn alone sits at pixel %v (atlas %v), in the run at %v (atlas %v)", scale, x0, word[i:i + 1], px(b, scale), b.u0, px(a, scale), a.u0)
+			}
+		}
+	}
 }
