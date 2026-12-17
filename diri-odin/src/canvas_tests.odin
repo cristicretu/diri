@@ -373,6 +373,55 @@ canvas_momentum_glides_and_stops :: proc(t: ^testing.T) {
 	testing.expect(t, !canvas_tick(app, 1.0 / 120))
 }
 
+// One thing moves the camera at a time, and one thing is under the pointer.
+@(test)
+canvas_modes_replace_each_other :: proc(t: ^testing.T) {
+	test_app_wide_lock()
+	defer test_app_wide_unlock()
+	defer free_all(context.temp_allocator)
+	canvas_test_reset()
+	defer canvas_test_reset()
+	app := canvas_test_app()
+	defer free(app)
+	sheet := Rect{260, 10, 1000, 780}
+	fr := canvas_frame_make(sheet, Rect{0, 0, 250, 800}, 1270, 800, 40, 30, 300)
+	app.active_agent = 2
+	testing.expect(t, canvas_open_here(app, fr) && g_canvas.mode == nil && g_canvas.pointer == nil)
+
+	// Flying, then two fingers: the pinch has it. Lifted, the next frame has it glide; a click's flight ends that.
+	canvas_key(app, .All, fr)
+	testing.expect(t, canvas_flying())
+	_ = canvas_event(app, Event{kind = .Magnify, x = 700, y = 400, dx = -0.06, key = Key_Code(CANVAS_MAG_BEGAN)}, fr)
+	_, pinching := g_canvas.mode.(Canvas_Pinch)
+	testing.expect(t, pinching && !canvas_flying(), "the fingers take over from the flight")
+	for _ in 0 ..< 6 {
+		_ = canvas_tick(app, 1.0 / 120)
+		_ = canvas_event(app, Event{kind = .Magnify, x = 700, y = 400, dx = -0.06, key = Key_Code(2)}, fr)
+	}
+	_ = canvas_event(app, Event{kind = .Magnify, x = 700, y = 400, key = Key_Code(CANVAS_MAG_ENDED)}, fr)
+	_, lifted := g_canvas.mode.(Canvas_Lifted)
+	testing.expect(t, lifted)
+	_ = canvas_tick(app, 1.0 / 120)
+	_, gliding := g_canvas.mode.(Canvas_Glide)
+	testing.expect(t, gliding)
+	canvas_key(app, .All, fr)
+	testing.expect(t, canvas_flying(), "a key's flight ends the glide")
+
+	// Landed is the last word: what arrives before the next frame can't keep the canvas open.
+	g_canvas.mode = Canvas_Landed{}
+	canvas_set_mode(Canvas_Glide{vx = 100})
+	_, landed := g_canvas.mode.(Canvas_Landed)
+	testing.expect(t, landed)
+	_ = canvas_tick(app, 1.0 / 120)
+	testing.expect(t, !g_canvas.open && g_canvas.mode == nil)
+
+	// A right click while the plane is being dragged: the drag is over, and nothing is thrown.
+	testing.expect(t, canvas_open_here(app, fr))
+	g_canvas.pointer = Canvas_Pan{last_x = 700, last_y = 400, vx = 900}
+	_ = canvas_event(app, Event{kind = .Right_Mouse_Down, x = 700, y = 400}, fr)
+	testing.expect(t, g_canvas.pointer == nil && g_canvas.mode == nil)
+}
+
 @(test)
 canvas_open_zoom_out_and_back :: proc(t: ^testing.T) {
 	test_app_wide_lock()
