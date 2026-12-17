@@ -196,6 +196,17 @@ test_hits_follow_what_moves_under_the_pointer :: proc(t: ^testing.T) {
 	r := cmd_row_rect(fh_cmd_rect(), int(cmd.roving_index))
 	testing.expectf(t, rect_contains(r, x, y), "row %d at %.0f, the pointer at %.0f", cmd.roving_index, r.y, y)
 	g_app.beh.overlay_count = 0
+
+	// 5. Only the chat moved with its scroll: what floats over it is pressed where it is.
+	vp := Rect{300, 60, 700, 600}
+	now := chat_active_scroll(&g_app).offset
+	testing.expect_value(t, drawn_chat_y(&g_app, vp, now - 40, 400, 200), 240)
+	testing.expect_value(t, drawn_chat_y(&g_app, vp, now - 40, 400, 700), 700) // below the chat
+	saved_open, saved_peek, saved_r := g_app.sidebar_open, g_app.sidebar_peeking, g_layers.peek_r
+	g_app.sidebar_open, g_app.sidebar_peeking, g_layers.peek_r = false, true, Rect{0, 0, 500, 760}
+	testing.expect_value(t, drawn_chat_y(&g_app, vp, now - 40, 400, 200), 200) // on the peeking sidebar
+	testing.expect_value(t, drawn_chat_y(&g_app, vp, now - 40, 600, 200), 240) // beside it
+	g_app.sidebar_open, g_app.sidebar_peeking, g_layers.peek_r = saved_open, saved_peek, saved_r
 }
 
 @(private = "file")

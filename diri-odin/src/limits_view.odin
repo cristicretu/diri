@@ -105,12 +105,10 @@ draw_context_meter :: proc(dl: ^Draw_List, r: Rect, t: ^Store_Thread, th: ^Theme
 
 // Shows the meter's tooltip when hovered. Uses last frame's meter rect, then clears it so a meter
 // that is no longer drawn cannot keep a stale hover target.
-limits_ctx_meter_tooltip :: proc(tt: ^Tooltip_State, mx, my: f32, blocked: bool) {
+limits_ctx_meter_tooltip :: proc(mx, my: f32, blocked: bool) {
 	r := g_ctx_meter.r
 	g_ctx_meter.r = {}
-	if blocked || tt.active || r.w <= 0 || g_ctx_meter.text_len == 0 do return
+	if blocked || r.w <= 0 || g_ctx_meter.text_len == 0 do return
 	if !rect_contains(r, mx, my) do return
-	tt.text = string(g_ctx_meter.text_buf[:g_ctx_meter.text_len])
-	tt.anchor = r
-	tt.active = true
+	tip_hov(true, r, string(g_ctx_meter.text_buf[:g_ctx_meter.text_len]))
 }

@@ -732,7 +732,7 @@ zmin :: proc() -> f32 {return canvas_zoom_min(g_canvas.bounds, g_canvas.fr.vp)}
 // ── Opening, flying, landing ─────────────────────────────────────────────────
 
 canvas_can_open :: proc(app: ^App_State) -> bool {
-	return !app.onboarding.active && app.beh.overlay_count == 0 && !history_is_open() && app.agent_count > 0
+	return !app.onboarding.active && !layer_blocked(app, .Sheet) && app.agent_count > 0
 }
 
 // Opens on the session in front of you: its tile exactly covers the sheet.
@@ -967,7 +967,7 @@ canvas_tick :: proc(app: ^App_State, dt: f32) -> (anim: bool) {
 		focus: [MAX_AGENTS]i32
 		nf := 0
 		hov := -1
-		if app.beh.overlay_count == 0 && !modal_above_overlays() && !c.panning && c.drag_tile < 0 && c.drag_isle == 0 && !c.lasso && rect_contains(c.fr.area, app.mouse_x, app.mouse_y) {
+		if layer_at(app, app.mouse_x, app.mouse_y) == .Sheet && !c.panning && c.drag_tile < 0 && c.drag_isle == 0 && !c.lasso && rect_contains(c.fr.area, app.mouse_x, app.mouse_y) {
 			hov = tile_at(app.mouse_x, app.mouse_y)
 		}
 		if hov >= 0 {
@@ -1095,7 +1095,7 @@ move_tile :: proc(app: ^App_State, t: int, dwx, dwy: f32) {
 // Takes the events the canvas owns. Returns true when `ev` is used up.
 canvas_event :: proc(app: ^App_State, ev: Event, fr: Canvas_Frame) -> bool {
 	c := &g_canvas
-	busy := app.beh.overlay_count > 0 || history_is_open()
+	busy := layer_blocked(app, .Sheet)
 	if ev.kind == .Magnify {
 		phase := i32(ev.key)
 		if busy || app.onboarding.active do return true
@@ -1140,14 +1140,14 @@ canvas_event :: proc(app: ^App_State, ev: Event, fr: Canvas_Frame) -> bool {
 	}
 	if c.open && busy && ev.kind == .Right_Mouse_Down && rect_contains(fr.area, ev.x, ev.y) {
 		// A menu already open: this click opens the one under it instead (as in the sidebar).
-		if top, has_top := behavior_top_overlay(&app.beh); has_top && top.id == ID_CONTEXT_MENU && app.beh.overlay_count == 1 && !history_is_open() {
+		if top, has_top := behavior_top_overlay(&app.beh); has_top && top.id == ID_CONTEXT_MENU && app.beh.overlay_count == 1 && !layer_blocked(app, .Overlays) {
 			behavior_dismiss_top(&app.beh)
 			busy = false
 		}
 	}
 	if !c.open || busy do return false
 	c.fr = fr
-	in_area := rect_contains(fr.area, ev.x, ev.y)
+	in_area := rect_contains(fr.area, ev.x, ev.y) && layer_at(app, ev.x, ev.y) == .Sheet
 	#partial switch ev.kind {
 	case .Mouse_Move:
 		if !in_area && !c.press do return false

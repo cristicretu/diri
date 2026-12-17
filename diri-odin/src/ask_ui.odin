@@ -406,7 +406,7 @@ ask_ui_placeholder :: proc(app: ^App_State) -> (string, bool) {
 // ⌘↵ commits multi-select.
 ask_ui_handle_key :: proc(app: ^App_State, ev: Event) -> bool {
 	// The "/" and "@" menu owns arrows, Tab, Enter and Esc while it is open (mention_popup_handle_key).
-	if app.mention_popup.open do return perm_menu_handle_key(app, ev)
+	if app.mention_popup.open do return false
 	if approval_ui_handle_key(app, ev) do return true // approvals_ui.odin: the card nearest the composer answers first
 	if app.beh.overlay_count > 0 do return false
 	live, p := ask_ui_pending(app)

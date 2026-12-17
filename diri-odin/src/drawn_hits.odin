@@ -65,6 +65,6 @@ drawn_hits_check :: proc(app: ^App_State, split: int, w, h: f32) {
 // The pointer's y where the chat's hits were drawn. `at_draw` is the chat's offset when events began:
 // a scroll among them moved the text by the difference since.
 drawn_chat_y :: proc(app: ^App_State, vp: Rect, at_draw, x, y: f32) -> f32 {
-	if app.beh.overlay_count > 0 || !rect_contains(vp, x, y) do return y
+	if !rect_contains(vp, x, y) || layer_at(app, x, y) != .Sheet do return y
 	return y + (chat_active_scroll(app).offset - at_draw)
 }

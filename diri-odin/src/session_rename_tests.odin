@@ -195,7 +195,7 @@ test_session_rename_frames :: proc(t: ^testing.T) {
 	sc_key(.Tab)
 	testing.expect_value(t, rn_title("s-d"), "A much longer name than a sidebar row can ever show at once")
 	sc_shot("08-split-saved")
-	g_app.settings_tab = SETTINGS_TAB_KEYBOARD
+	g_app.settings_tab = .Keyboard
 	sc_key(.Slash, MOD_CMD)
 	sc_settle(60)
 	sc_shot("09-shortcuts")

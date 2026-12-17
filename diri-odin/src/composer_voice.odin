@@ -436,23 +436,6 @@ cvoice_tick :: proc(app: ^App_State, dt: f32) -> (animating: bool) {
 	return
 }
 
-cvoice_tooltip :: proc(tt: ^Tooltip_State, mx, my: f32, blocked: bool) {
-	if blocked || tt.active do return
-	if g_cvoice.mic_r.w > 0 && rect_contains(g_cvoice.mic_r, mx, my) {
-		tt.text = "Dictate"
-		tt.anchor = g_cvoice.mic_r
-		tt.active = true
-	} else if g_cvoice.cancel_r.w > 0 && rect_contains(g_cvoice.cancel_r, mx, my) {
-		tt.text = "Cancel dictation (Esc)"
-		tt.anchor = g_cvoice.cancel_r
-		tt.active = true
-	} else if g_cvoice.done_r.w > 0 && rect_contains(g_cvoice.done_r, mx, my) {
-		tt.text = "Insert dictation"
-		tt.anchor = g_cvoice.done_r
-		tt.active = true
-	}
-}
-
 // Click routing for the composer voice controls. Returns true when consumed.
 cvoice_click :: proc(app: ^App_State, hit: ^Composer_Voice_Hit, x, y: f32) -> bool {
 	if hit.cancel_r.w > 0 && rect_contains(hit.cancel_r, x, y) {

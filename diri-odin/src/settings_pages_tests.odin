@@ -28,7 +28,7 @@ test_settings_pages_frames :: proc(t: ^testing.T) {
 	defer {
 		diri_os_wake_owner_only(false)
 		for g_app.beh.overlay_count > 0 do behavior_dismiss_top(&g_app.beh)
-		g_app.settings_tab = 0
+		g_app.settings_tab = .General
 		g_app.settings_scroll.offset = 0
 	}
 	if !testing.expect(t, diri_os_headless_init(2.0, 1.0), "Metal headless") do return
@@ -54,7 +54,7 @@ test_settings_pages_frames :: proc(t: ^testing.T) {
 	g_app.dark_mode = true
 	_ = behavior_open_overlay(&g_app.beh, Overlay_Layer{id = ID_SETTINGS_DIALOG, kind = .Modal})
 
-	for tab in 0 ..< SETTINGS_TAB_COUNT {
+	for tab in Settings_Tab {
 		if !settings_tab_here(tab) do continue
 		g_app.settings_tab = tab
 		g_app.settings_scroll.offset = 0
@@ -76,7 +76,7 @@ test_settings_pages_frames :: proc(t: ^testing.T) {
 	testing.expect_value(t, len(order), 3)
 	testing.expect(t, order[0] == 0 && order[1] == 2 && order[2] == 1, "one heading per project")
 	wtc_view_fixture(WTC_RENDER_FIXTURE)
-	g_app.settings_tab = 0
+	g_app.settings_tab = .General
 	settle(&f)
 	testing.expect(t, g_set_gen.allowed_r.w > 0 && g_set_gen.wtc_r.w > 0, "a row for each view")
 	if has_png {
@@ -104,7 +104,7 @@ test_settings_pages_frames :: proc(t: ^testing.T) {
 		testing.expect(t, behavior_is_open(&g_app.beh, ID_SETTINGS_DIALOG), "Esc leaves the view, not Settings")
 	}
 	settings_open_sub(&g_app, .Worktrees)
-	g_app.settings_tab = 1
+	g_app.settings_tab = .Appearance
 	settle(&f)
 	testing.expect_value(t, g_set_gen.sub, Settings_Sub.None) // another page drops the view
 }

@@ -971,8 +971,8 @@ chat_find_bar_draw :: proc(dl: ^Draw_List, app: ^App_State, vp: Rect, th: ^Theme
 	s.bar_r = r
 	s.seen = true
 	draw_surface(dl, r, 3, 9.0, th, 2)
-	live := app.beh.overlay_count == 0 && !modal_above_overlays()
-	mx, my := live ? app.mouse_x : f32(-1e6), live ? app.mouse_y : f32(-1e6)
+	live := !layer_blocked(app, .Sheet)
+	mx, my := layer_mouse(app, .Sheet, app.mouse_x, app.mouse_y)
 	bs := f32(24)
 	cy := r.y + h * 0.5
 	s.close_r = Rect{r.x + r.w - 6 - bs, cy - bs * 0.5, bs, bs}

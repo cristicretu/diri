@@ -310,7 +310,7 @@ test_project_picker_filter :: proc(t: ^testing.T) {
 	}
 
 	// Settings › Appearance: one click on a pattern picks it for every working mark.
-	g_app.settings_tab = 1
+	g_app.settings_tab = .Appearance
 	for dark in ([2]bool{true, false}) {
 		g_app.dark_mode = dark
 		pt_frame(pt_key(.Comma, MOD_CMD))

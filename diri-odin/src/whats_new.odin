@@ -863,8 +863,8 @@ whats_new_draw :: proc(dl: ^Draw_List, app: ^App_State, th: ^Theme, width, heigh
 	}
 	wn_clamp()
 	loc := app.locale
-	covered := zoom_is_open() || mcpx_ask_open()
-	mx, my := covered ? f32(-1e6) : app.mouse_x, covered ? f32(-1e6) : app.mouse_y
+	covered := layer_blocked(app, .Whats_New)
+	mx, my := layer_mouse(app, .Whats_New, app.mouse_x, app.mouse_y)
 
 	draw_rect(dl, Rect{0, 0, width, height}, th.backdrop)
 	pr := rect_scale_center(panel, g_wn.scale.value)
@@ -912,9 +912,9 @@ whats_new_draw :: proc(dl: ^Draw_List, app: ^App_State, th: ^Theme, width, heigh
 	return anim
 }
 
-whats_new_cursor :: proc(x, y: f32) -> (Cursor_Kind, bool) {
+whats_new_cursor :: proc(app: ^App_State, x, y: f32) -> (Cursor_Kind, bool) {
 	if !g_wn.open do return .Arrow, false
-	if zoom_is_open() || mcpx_ask_open() do return .Arrow, true
+	if layer_blocked(app, .Whats_New) do return .Arrow, true
 	if rect_contains(g_wn.close_r, x, y) || (g_wn.page_r.w > 0 && rect_contains(g_wn.page_r, x, y)) do return .Pointer, true
 	if rect_contains(g_wn.vp, x, y) {
 		for lk in g_wn_wi.links[:g_wn_wi.link_count] do if rect_contains(lk.r, x, y) do return .Pointer, true

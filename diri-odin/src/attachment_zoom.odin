@@ -165,27 +165,30 @@ zoom_close :: proc() {
 // Modal while open: any click closes, Esc / Space / Return close, and nothing reaches the app
 // underneath. Closed: a click on a thumbnail opens it.
 zoom_event :: proc(app: ^App_State, ev: Event) -> bool {
-	if g_zoom.open {
-		#partial switch ev.kind {
-		case .Mouse_Down, .Right_Mouse_Down, .Middle_Click:
-			zoom_close()
-			return true
-		case .Key_Down:
-			if ev.key == .Escape || ev.key == .Space || ev.key == .Enter do zoom_close()
-			return true
-		case .Text, .IME_Marked, .Scroll, .Mouse_Up:
-			return true
-		}
-		return false
-	}
-	if ev.kind == .Mouse_Down && ev.mods == 0 && app.beh.overlay_count == 0 && !history_is_open() {
-		// Over What's New only its own pictures open: the page under it is out of reach.
-		if t := zoom_thumb_at(ev.x, ev.y); t != nil && (!whats_new_is_open() || t.key & ZOOM_KEY_KIND == ZOOM_KEY_WHATS_NEW) {
-			zoom_open(t)
-			return true
-		}
+	if !g_zoom.open do return false
+	#partial switch ev.kind {
+	case .Mouse_Down, .Right_Mouse_Down, .Middle_Click:
+		zoom_close()
+		return true
+	case .Key_Down:
+		if ev.key == .Escape || ev.key == .Space || ev.key == .Enter do zoom_close()
+		return true
+	case .Text, .IME_Marked, .Scroll, .Mouse_Up:
+		return true
 	}
 	return false
+}
+
+// A press on a picture opens it. What's New's pictures sit on its sheet, all others on the
+// session's: one under another layer is out of reach.
+zoom_thumb_event :: proc(app: ^App_State, ev: Event, drawn_y: f32) -> bool {
+	if g_zoom.open || ev.kind != .Mouse_Down || ev.mods != 0 do return false
+	t := zoom_thumb_at(ev.x, drawn_y)
+	if t == nil do return false
+	on: Layer = t.key & ZOOM_KEY_KIND == ZOOM_KEY_WHATS_NEW ? .Whats_New : .Sheet
+	if layer_at(app, ev.x, ev.y) != on do return false
+	zoom_open(t)
+	return true
 }
 
 zoom_hovering_thumb :: proc(x, y: f32) -> bool {
