@@ -772,7 +772,7 @@ test_inline_removed_image_is_gone_end_to_end :: proc(t: ^testing.T) {
 				ime: [4]f32
 				g_cinline.hit_n = 0
 				ctx := inline_ctx_set(inline_ctx_make(&th))
-				_, _, _, _ = draw_ff_input_message(&dl, Rect{0, 0, 900, 160}, f, "", "Claude Opus 5.5", 0, false, true, false, 1, &th, .Default, -1, -1, false, &ime, app.composer_attachments[:], &hit)
+				_, _, _, _ = draw_ff_input_message(&dl, Rect{0, 0, 900, 160}, f, "", "Claude Opus 5.5", .Claude, false, true, false, 1, &th, .Default, -1, -1, false, &ime, app.composer_attachments[:], &hit)
 				inline_ctx_restore(ctx)
 				testing.expectf(t, hit.count == len(want), "%s: strip draws %d thumbnails", tag, hit.count)
 				testing.expectf(t, g_cinline.hit_n == len(want), "%s: text draws %d images", tag, g_cinline.hit_n)

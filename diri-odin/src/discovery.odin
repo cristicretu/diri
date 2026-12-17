@@ -24,7 +24,7 @@ Agent_CLI_Info :: struct {
 	id:            string,
 	name:          string,
 	bin:           string,
-	logo_id:       i32,
+	logo_id:       Logo_Kind,
 	primary:       bool,
 	ready:         bool,
 	session_count: int,
@@ -557,13 +557,13 @@ discovery_init_defaults :: proc(res: ^Discovery_Result) {
 	res^ = Discovery_Result{}
 	res.device_len = int(diri_os_device_name(raw_data(res.device_buf[:]), i32(len(res.device_buf))))
 	res.agents = {
-		{id = "claude",   name = "Claude",   bin = "claude",   logo_id = 0, primary = true},
-		{id = "codex",    name = "Codex",    bin = "codex",    logo_id = 1, primary = true},
-		{id = "pi",       name = "Pi",       bin = "pi",       logo_id = 2, primary = false},
-		{id = "gemini",   name = "Gemini",   bin = "gemini",   logo_id = 3, primary = false},
-		{id = "opencode", name = "OpenCode", bin = "opencode", logo_id = 4, primary = false},
-		{id = "cursor",   name = "Cursor",   bin = "cursor",   logo_id = 5, primary = false},
-		{id = "amp",      name = "Amp",      bin = "amp",      logo_id = 6, primary = false},
+		{id = "claude",   name = "Claude",   bin = "claude",   logo_id = .Claude, primary = true},
+		{id = "codex",    name = "Codex",    bin = "codex",    logo_id = .Codex, primary = true},
+		{id = "pi",       name = "Pi",       bin = "pi",       logo_id = .Pi, primary = false},
+		{id = "gemini",   name = "Gemini",   bin = "gemini",   logo_id = .Gemini, primary = false},
+		{id = "opencode", name = "OpenCode", bin = "opencode", logo_id = .OpenCode, primary = false},
+		{id = "cursor",   name = "Cursor",   bin = "cursor",   logo_id = .Cursor, primary = false},
+		{id = "amp",      name = "Amp",      bin = "amp",      logo_id = .Amp, primary = false},
 	}
 	res.agent_count = len(res.agents)
 }

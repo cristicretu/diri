@@ -741,7 +741,7 @@ history_draw_row :: proc(dl: ^Draw_List, app: ^App_State, r: ^Hist_Row, it: ^His
 	loc := app.locale
 	cx, cy := ir.x + 16, ir.y + ir.h * 0.5
 	lid := tui_agent_logo_id(r.agent)
-	if lid >= 0 {
+	if lid != .None {
 		draw_agent_logo(dl, lid, cx, cy, 12.5, agent_logo_tint(lid, th))
 	} else if r.origin == .Gui {
 		draw_chat_icon(dl, cx, cy, sel ? th.text : th.text_muted, 13.0)

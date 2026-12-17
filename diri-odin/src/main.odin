@@ -3661,7 +3661,7 @@ draw_sidebar_agent_row :: proc(
 		a_txt_x = r.x + 30.0
 	} else if a.kind == .Terminal {
 		lid := tui_agent_logo_id(a.term_agent)
-		if lid >= 0 {
+		if lid != .None {
 			draw_agent_logo(dl, lid, icon_cx, mid_y, 12.5, agent_logo_tint(lid, th))
 		} else {
 			draw_terminal_icon(dl, icon_cx, mid_y, (sel || lifted > 0.01) ? th.text : th.text_muted, 13.0)
@@ -7944,7 +7944,7 @@ app_frame :: proc "c" (
 							ambient_anim |= draw_status_indicator(&dl, ag_st, ir.x + 16, ir.y + 16, &th, g_app.elapsed_sec, sel)
 						} else if ag.kind == .Terminal {
 							lid := tui_agent_logo_id(ag.term_agent)
-							if lid >= 0 {
+							if lid != .None {
 								draw_agent_logo(&dl, lid, ir.x + 16, ir.y + 16, 12.5, agent_logo_tint(lid, &th))
 							} else {
 								draw_terminal_icon(&dl, ir.x + 16, ir.y + 16, sel ? th.text : th.text_muted, 13.0)
@@ -7960,7 +7960,7 @@ app_frame :: proc "c" (
 						draw_ui_icon(&dl, .Server, ir.x + 16, ir.y + 16, 13.0, sel ? th.text : th.text_muted)
 					} else if e.kind == .Launch_Tui {
 						lid := tui_agent_logo_id(e.tui_agent)
-						if lid >= 0 {
+						if lid != .None {
 							draw_agent_logo(&dl, lid, ir.x + 16, ir.y + 16, 12.5, agent_logo_tint(lid, &th))
 						} else {
 							draw_terminal_icon(&dl, ir.x + 16, ir.y + 16, sel ? th.text : th.text_muted, 13.0)
@@ -8255,7 +8255,7 @@ app_frame :: proc "c" (
 				b := g_app.usage_today.by_provider[p]
 				rr := Rect{usage_popup_r.x + 10.0, ry, usage_popup_r.w - 20.0, 26.0}
 				lid := usage_provider_logo_id(p)
-				if lid >= 0 {
+				if lid != .None {
 					draw_agent_logo(&dl, lid, rr.x + 10.0, rr.y + 13.0, 12.0, usage_provider_chart_color(p, &th))
 				}
 				has_u := usage_bucket_total_tokens(b) > 0 || b.cost_usd > 0.0001

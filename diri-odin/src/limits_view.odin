@@ -33,7 +33,7 @@ draw_usage_limits_section :: proc(dl: ^Draw_List, popup: Rect, y: f32, th: ^Them
 		pl, prov := limits_section_provider(i)
 		if limits_live_count(pl, now) == 0 do continue
 		hr := Rect{popup.x + 10.0, ry, popup.w - 20.0, LIMITS_PROVIDER_ROW_H}
-		if lid := usage_provider_logo_id(prov); lid >= 0 {
+		if lid := usage_provider_logo_id(prov); lid != .None {
 			draw_agent_logo(dl, lid, hr.x + 10.0, hr.y + 12.0, 12.0, usage_provider_chart_color(prov, th))
 		}
 		draw_text_ellipsized(dl, usage_provider_name(prov), hr.x + 24.0, hr, 140.0, 12.0, th.text, .Regular)

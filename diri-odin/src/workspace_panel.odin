@@ -29,35 +29,34 @@ Artifact_Kind :: enum {
 	Link,
 }
 
-// Official brand logo IDs for Captured Links (rendered via diri_os_agent_logo):
-// 7=GitHub, 8=Slack, 9=Linear, 10=Notion, 11=Figma, 12=Vercel, -1=generic
-artifact_brand_logo_id :: proc(a: ^Captured_Artifact) -> i32 {
-	if a == nil do return -1
+// Official brand logos for Captured Links.
+artifact_brand_logo_id :: proc(a: ^Captured_Artifact) -> Logo_Kind {
+	if a == nil do return .None
 	u := strings.to_lower(artifact_url(a), context.temp_allocator)
 	switch a.kind {
 	case .Pull_Request:
-		return 7
+		return .GitHub
 	case .Slack_Thread:
-		return 8
+		return .Slack
 	case .Linear_Issue:
-		return 9
+		return .Linear
 	case .Notion_Doc:
-		return 10
+		return .Notion
 	case .Figma_File:
-		return 11
+		return .Figma
 	case .Preview:
-		if strings.contains(u, "vercel.app") || strings.contains(u, "vercel.com") do return 12
-		return -1
+		if strings.contains(u, "vercel.app") || strings.contains(u, "vercel.com") do return .Vercel
+		return .None
 	case .Link:
-		if strings.contains(u, "github.com/") do return 7
-		if strings.contains(u, "slack.com/") do return 8
-		if strings.contains(u, "linear.app/") do return 9
-		if strings.contains(u, "notion.so/") || strings.contains(u, "notion.site/") do return 10
-		if strings.contains(u, "figma.com/") do return 11
-		if strings.contains(u, "vercel.com/") || strings.contains(u, "vercel.app") do return 12
-		return -1
+		if strings.contains(u, "github.com/") do return .GitHub
+		if strings.contains(u, "slack.com/") do return .Slack
+		if strings.contains(u, "linear.app/") do return .Linear
+		if strings.contains(u, "notion.so/") || strings.contains(u, "notion.site/") do return .Notion
+		if strings.contains(u, "figma.com/") do return .Figma
+		if strings.contains(u, "vercel.com/") || strings.contains(u, "vercel.app") do return .Vercel
+		return .None
 	}
-	return -1
+	return .None
 }
 
 Captured_Artifact :: struct {

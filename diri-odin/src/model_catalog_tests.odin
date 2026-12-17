@@ -162,7 +162,7 @@ test_models_unknown_id_displays_raw :: proc(t: ^testing.T) {
 	x := model_spec_by_id("gpt-9-unlisted")
 	testing.expect_value(t, x.label, "gpt-9-unlisted")
 	testing.expect_value(t, x.provider, Agent_Provider.Codex)
-	testing.expect_value(t, x.logo_id, i32(1))
+	testing.expect_value(t, x.logo_id, Logo_Kind.Codex)
 	legacy := model_spec_by_id("codex")
 	testing.expect_value(t, legacy.label, "codex")
 	testing.expect_value(t, legacy.provider, Agent_Provider.Codex)

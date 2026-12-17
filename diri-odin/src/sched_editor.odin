@@ -1081,14 +1081,14 @@ sched_ed_draw :: proc(dl: ^Draw_List, app: ^App_State, x, y0, w: f32, vp: Rect, 
 }
 
 @(private = "file")
-select_draw :: proc(dl: ^Draw_List, f: Ed_Focus, r: Rect, label: string, open, live: bool, mx, my: f32, th: ^Theme, logo: i32 = -1) {
+select_draw :: proc(dl: ^Draw_List, f: Ed_Focus, r: Rect, label: string, open, live: bool, mx, my: f32, th: ^Theme, logo: Logo_Kind = .None) {
 	e := &g_sched_ed
 	e.ctl[f] = r
 	sched_hit(.Field, r, int(f))
 	hov := live && rect_contains(r, mx, my)
 	ff_field_box(dl, r, open, hov, th)
 	x := r.x + 12
-	if logo >= 0 {
+	if logo != .None {
 		draw_agent_logo(dl, logo, x + 7, r.y + r.h * 0.5, 14, agent_logo_tint(logo, th))
 		x += 22
 	}

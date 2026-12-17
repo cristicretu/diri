@@ -14,26 +14,26 @@ Pane_Icon_Kind :: enum u8 {
 	Diff,
 }
 
-pane_icon_for :: proc(app: ^App_State, idx: int) -> (kind: Pane_Icon_Kind, logo: i32) {
-	if idx < 0 || idx >= app.agent_count do return .Chat, -1
+pane_icon_for :: proc(app: ^App_State, idx: int) -> (kind: Pane_Icon_Kind, logo: Logo_Kind) {
+	if idx < 0 || idx >= app.agent_count do return .Chat, .None
 	a := &app.agents[idx]
 	switch a.kind {
 	case .Note:
-		return .Note, -1
+		return .Note, .None
 	case .Browser:
-		return .Browser, -1
+		return .Browser, .None
 	case .Diff:
-		return .Diff, -1
+		return .Diff, .None
 	case .Terminal:
-		if lid := tui_agent_logo_id(a.term_agent); lid >= 0 do return .Provider, lid
-		return .Terminal, -1
+		if lid := tui_agent_logo_id(a.term_agent); lid != .None do return .Provider, lid
+		return .Terminal, .None
 	case .Chat:
 		if st := app_store_thread_for_agent(app, idx); st != nil && len(st.model_id) > 0 {
 			return .Provider, model_spec_by_id(st.model_id).logo_id
 		}
-		return .Chat, -1
+		return .Chat, .None
 	}
-	return .Chat, -1
+	return .Chat, .None
 }
 
 draw_pane_icon :: proc(dl: ^Draw_List, app: ^App_State, idx: int, cx, cy, size: f32, emph: bool, th: ^Theme) {
@@ -81,7 +81,7 @@ test_pane_icon_each_kind_uses_its_own_icon :: proc(t: ^testing.T) {
 
 	k, lid = pane_icon_for(app, 1)
 	testing.expect_value(t, k, Pane_Icon_Kind.Note) // never the chat's logo
-	testing.expect_value(t, lid, -1)
+	testing.expect_value(t, lid, Logo_Kind.None)
 
 	k, _ = pane_icon_for(app, 2)
 	testing.expect_value(t, k, Pane_Icon_Kind.Terminal)

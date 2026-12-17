@@ -124,7 +124,7 @@ Sidebar_G_State :: struct {
 	win_h:         f32,
 	order:         Sbo_State, // sidebar_order.odin: rows as dragged so far
 	tree:          Sbg_Tree_State, // sidebar_tree.odin: collapsed parent rows
-	logo:          [MAX_AGENTS]i8, // chat rows: the thread's provider logo id, -1 = unknown (rebuild only)
+	logo:          [MAX_AGENTS]Logo_Kind, // chat rows: the thread's provider (rebuild only)
 }
 
 Sbg_Row_Meta :: struct {
@@ -549,7 +549,7 @@ sbg_rebuild :: proc(app: ^App_State, now: i64) {
 		c.snoozed_until[i] = 0
 		c.settled_at[i] = 0
 		run_started: i64 = 0
-		c.logo[i] = -1
+		c.logo[i] = .None
 		id := agent_id(a)
 		if a.kind == .Chat && st != nil && len(id) > 0 {
 			// Chat rows keep the daemon's thread order, so a moving cursor finds each in O(1).
@@ -564,7 +564,7 @@ sbg_rebuild :: proc(app: ^App_State, now: i64) {
 			if found >= 0 {
 				ti = found + 1
 				c.sort_key[i], run_started = sbg_thread_send_times(&st.threads[found])
-				if mid := st.threads[found].model_id; len(mid) > 0 do c.logo[i] = i8(model_spec_by_id(mid).logo_id)
+				if mid := st.threads[found].model_id; len(mid) > 0 do c.logo[i] = model_spec_by_id(mid).logo_id
 			}
 		}
 		if a.archived && sbg_absorb_archived(app, i, now) do changed = true
@@ -1848,7 +1848,7 @@ sbg_draw_row :: proc(dl: ^Draw_List, r: Rect, idx: int, m: Sbg_Row_Meta, acts: [
 		#partial switch a.kind {
 		case .Chat:
 			// Same glyph column as TUI agent rows: the thread's provider logo, else a quiet chat glyph.
-			if lid := i32(c.logo[idx]); lid >= 0 {
+			if lid := c.logo[idx]; lid != .None {
 				draw_agent_logo(dl, lid, icx, mid, 12.5, dim(agent_logo_tint(lid, th), row_a))
 			} else {
 				draw_ui_icon(dl, .Message_Chat_Circle, icx, mid, 13.0, dim(icon_col, row_a))

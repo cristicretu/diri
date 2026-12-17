@@ -19,7 +19,7 @@ Model_Spec :: struct {
 	label:    string,
 	short:    string,
 	provider: Agent_Provider,
-	logo_id:  i32, // 0=Claude, 1=Codex, 3=Gemini
+	logo_id:  Logo_Kind,
 	efforts:  Effort_Set,   // reasoning levels the CLI reports for this model (empty = none)
 	default_effort: Effort_Level, // level the plain ID runs at (agy effort variants), else Default
 	effort:   Effort_Level, // requested level for a run (set per send; catalog entries keep Default)

@@ -82,14 +82,14 @@ when ODIN_TEST {
 
 // ── Bank construction ───────────────────────────────────────────────────────
 
-model_logo_for_provider :: proc(p: Agent_Provider) -> i32 {
+model_logo_for_provider :: proc(p: Agent_Provider) -> Logo_Kind {
 	switch p {
-	case .Claude: return 0
-	case .Codex:  return 1
-	case .Gemini: return 3
-	case .Acp:    return -1 // each ACP agent has its own logo (acp_catalog.odin)
+	case .Claude: return .Claude
+	case .Codex:  return .Codex
+	case .Gemini: return .Gemini
+	case .Acp:    return .None // each ACP agent has its own logo (acp_catalog.odin)
 	}
-	return 0
+	return .Claude
 }
 
 @(private = "file")

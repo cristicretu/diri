@@ -603,7 +603,7 @@ draw_search_cmd_row :: proc(dl: ^Draw_List, e: Cmd_Entry, ir: Rect, sel: bool, t
 	} else {
 		if e.search_idx < 0 || e.search_idx >= g_search.older_shown do return
 		h = &g_search.results.older[e.search_idx]
-		lid: i32 = search_source_is_claude(h.source) ? 0 : (h.source == SRC_GEMINI_HISTORY ? 3 : (h.source == SRC_OPENCODE ? 4 : 1))
+		lid: Logo_Kind = search_source_is_claude(h.source) ? .Claude : (h.source == SRC_GEMINI_HISTORY ? .Gemini : (h.source == SRC_OPENCODE ? .OpenCode : .Codex))
 		draw_agent_logo(dl, lid, ir.x + 16, ir.y + 16, 12.5, agent_logo_tint(lid, th))
 	}
 	age_buf: [16]u8

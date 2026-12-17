@@ -1233,31 +1233,36 @@ draw_check_icon :: proc(dl: ^Draw_List, cx, cy: f32, color: Color) {
 	draw_ui_icon(dl, .Check, cx, cy, 13.5, color)
 }
 
-// Crisp Retina CoreGraphics Bezier brand logo for every coding agent:
-// 0=Claude, 1=Codex, 2=Pi, 3=Gemini, 4=OpenCode, 5=Aider, 6=Amp
-draw_agent_logo :: proc(dl: ^Draw_List, logo_id: i32, cx, cy, size_pt: f32, color: Color) {
+// Brand logos the platform layer can draw; the values are its ids (diri_os_agent_logo).
+Logo_Kind :: enum i8 {
+	None     = -1,
+	Claude   = 0,
+	Codex    = 1,
+	Pi       = 2,
+	Gemini   = 3,
+	OpenCode = 4,
+	Cursor   = 5,
+	Amp      = 6,
+	GitHub   = 7,
+	Slack    = 8,
+	Linear   = 9,
+	Notion   = 10,
+	Figma    = 11,
+	Vercel   = 12,
+	Sentry   = 13,
+	Git      = 14,
+}
+
+// Crisp Retina CoreGraphics Bezier brand logo for every coding agent
+draw_agent_logo :: proc(dl: ^Draw_List, logo_id: Logo_Kind, cx, cy, size_pt: f32, color: Color) {
 	g: Glyph
-	if !diri_os_agent_logo(logo_id, size_pt, &g) do return
+	if !diri_os_agent_logo(i32(logo_id), size_pt, &g) do return
 	draw_push(dl, Quad{
 		x = cx - g.w * 0.5, y = cy - g.h * 0.5, w = g.w, h = g.h,
 		r = color[0], g = color[1], b = color[2], a = color[3],
 		kind = 1,
 		u0 = g.u0, v0 = g.v0, u1 = g.u1, v1 = g.v1,
 	})
-}
-
-agent_brand_color :: proc(logo_id: i32, th: ^Theme, muted: bool = false) -> Color {
-	if muted do return th.text_muted
-	switch logo_id {
-	case 0: return rgba_hex(0xD97757) // Claude terracotta
-	case 1: return th.text            // Codex / OpenAI crisp ink
-	case 2: return th.status_active   // Pi emerald
-	case 3: return rgba_hex(0x60A5FA) // Gemini blue
-	case 4: return th.text_secondary  // OpenCode
-	case 5: return th.status_active   // Aider
-	case 6: return rgba_hex(0xF59E0B) // Amp amber
-	}
-	return th.text_secondary
 }
 
 // Subtle dashed outline (the split drop preview)

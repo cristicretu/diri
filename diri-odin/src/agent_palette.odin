@@ -78,7 +78,7 @@ custom_manifest :: proc(command: string, taken: []Acp_Agent_Manifest, al: runtim
 	}
 	bins := make([]string, 1, al)
 	bins[0] = words[0]
-	return {id = id, name = strings.clone(name, al), bins = bins, args = words[1:], logo = -1}, true
+	return {id = id, name = strings.clone(name, al), bins = bins, args = words[1:], logo = .None}, true
 }
 
 // Replaces the list. What was handed out before stays valid: nothing is freed (it changes by hand).
@@ -297,7 +297,7 @@ test_custom_agent_commands :: proc(t: ^testing.T) {
 	testing.expect_value(t, len(w), 5)
 	testing.expect(t, w[0] == "/My Apps/agent" && w[1] == "acp" && w[3] == "a b" && w[4] == "x y")
 	m, ok := custom_manifest("~/bin/My.Agent acp", ACP_AGENTS[:], context.temp_allocator)
-	testing.expect(t, ok && m.id == "my-agent" && m.name == "My.Agent" && m.args[0] == "acp" && m.logo == -1)
+	testing.expect(t, ok && m.id == "my-agent" && m.name == "My.Agent" && m.args[0] == "acp" && m.logo == .None)
 	dup, _ := custom_manifest("/other/opencode acp --x", ACP_AGENTS[:], context.temp_allocator)
 	testing.expect_value(t, dup.id, "opencode-2")
 	_, none := custom_manifest("   ", nil, context.temp_allocator)

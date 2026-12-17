@@ -234,7 +234,7 @@ agent_defaults_settings_draw :: proc(dl: ^Draw_List, app: ^App_State, px, y0, pw
 
 		// Provider header row: logo + name + enable/disable switch
 		logo := model_logo_for_provider(p)
-		if logo >= 0 do draw_agent_logo(dl, logo, px + 7, cy + 11, 13.5, agent_logo_tint(logo, th))
+		if logo != .None do draw_agent_logo(dl, logo, px + 7, cy + 11, 13.5, agent_logo_tint(logo, th))
 		draw_text_ellipsized(dl, agent_provider_label(p), px + 23, Rect{px + 23, cy, pw - 70, 22}, pw - 70, 13.5, enabled ? th.text : th.text_muted, .Medium)
 
 		sw_r := Rect{px + pw - 34.0, cy + 1.0, 34.0, 20.0}

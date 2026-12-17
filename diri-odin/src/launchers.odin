@@ -402,7 +402,7 @@ draw_launcher_item_icon :: proc(dl: ^Draw_List, item: Launcher_Item, cx, cy: f32
 		draw_chat_icon(dl, cx, cy, color, sz)
 	case .Tui_Agent:
 		lid := tui_agent_logo_id(item.tui_agent)
-		if lid >= 0 {
+		if lid != .None {
 			draw_agent_logo(dl, lid, cx, cy, sz - 0.5, agent_logo_tint(lid, th))
 		} else {
 			draw_terminal_icon(dl, cx, cy, color, sz)

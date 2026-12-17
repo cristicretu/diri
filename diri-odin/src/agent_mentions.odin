@@ -1018,30 +1018,30 @@ mention_build_child_tree_order :: proc(
 // ── Metal Renderer Helpers (iMessage Pill Chips, Quote Bar, Popup, Tree Elbow) ─
 
 // Brand-tinted pill palette matching Fluid Functionalism restraint (subtle wash + crisp logo).
-mention_pill_colors :: proc(logo_id: i32, th: ^Theme) -> (bg, border, text_col, logo_col: Color) {
+mention_pill_colors :: proc(logo_id: Logo_Kind, th: ^Theme) -> (bg, border, text_col, logo_col: Color) {
 	logo_col = agent_logo_tint(logo_id, th)
 	switch logo_id {
-	case 0: // Claude terracotta
+	case .Claude: // Claude terracotta
 		accent := rgba_hex(0xD97757)
 		bg = Color{accent[0], accent[1], accent[2], th.dark ? 0.16 : 0.12}
 		border = Color{accent[0], accent[1], accent[2], th.dark ? 0.30 : 0.24}
 		text_col = th.dark ? rgba_hex(0xF3A68A) : rgba_hex(0xA64B2A)
-	case 3: // Gemini blue
+	case .Gemini: // Gemini blue
 		accent := rgba_hex(0x4F8FF7)
 		bg = Color{accent[0], accent[1], accent[2], th.dark ? 0.17 : 0.12}
 		border = Color{accent[0], accent[1], accent[2], th.dark ? 0.32 : 0.24}
 		text_col = th.dark ? rgba_hex(0x93C5FD) : rgba_hex(0x1D5FD1)
-	case 1: // Codex / OpenAI crisp monochrome-emerald accent
+	case .Codex: // Codex / OpenAI crisp monochrome-emerald accent
 		accent := th.dark ? rgba_hex(0xE5E7EB) : rgba_hex(0x171717)
 		bg = Color{accent[0], accent[1], accent[2], th.dark ? 0.12 : 0.08}
 		border = Color{accent[0], accent[1], accent[2], th.dark ? 0.24 : 0.16}
 		text_col = th.text
-	case 2: // Pi emerald
+	case .Pi: // Pi emerald
 		accent := rgba_hex(0x22C55E)
 		bg = Color{accent[0], accent[1], accent[2], th.dark ? 0.15 : 0.11}
 		border = Color{accent[0], accent[1], accent[2], th.dark ? 0.28 : 0.22}
 		text_col = th.dark ? rgba_hex(0x86EFAC) : rgba_hex(0x15803D)
-	case:
+	case .None, .OpenCode, .Cursor, .Amp, .GitHub, .Slack, .Linear, .Notion, .Figma, .Vercel, .Sentry, .Git:
 		bg = th.active_fill
 		border = th.border_strong
 		text_col = th.text

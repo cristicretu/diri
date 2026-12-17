@@ -192,7 +192,7 @@ ws_pop_draw :: proc(dl: ^Draw_List, app: ^App_State, p: ^Ws_Pop, pr: Rect, arts:
 		if pr_h > 0 {
 			r := Rect{x + 8, ry, pr.w - 16, 46}
 			if rect_contains(r, mx, my) do draw_rect(dl, r, th.hover_fill, 8.0)
-			draw_agent_logo(dl, 7, r.x + 14, r.y + 14, 13.0, agent_logo_tint(7, th))
+			draw_agent_logo(dl, .GitHub, r.x + 14, r.y + 14, 13.0, agent_logo_tint(.GitHub, th))
 			nbuf: [160]u8
 			pr_ttl := fmt.bprintf(nbuf[:], "#%d  %s", wi.pr_number, string(wi.pr_title_buf[:wi.pr_title_len]))
 			draw_text_ellipsized(dl, pr_ttl, r.x + 28, Rect{r.x, r.y + 2, r.w, 22}, r.w - 36, 12.0, th.text, .Regular)
@@ -296,7 +296,7 @@ ws_pop_draw :: proc(dl: ^Draw_List, app: ^App_State, p: ^Ws_Pop, pr: Rect, arts:
 			ahov := rect_contains(ar, mx, my)
 			if ahov do draw_rect(dl, ar, th.hover_fill, 7.0)
 			lid := artifact_brand_logo_id(art)
-			if lid >= 7 {
+			if lid != .None {
 				draw_agent_logo(dl, lid, ar.x + 14, ar.y + 13, 13.0, agent_logo_tint(lid, th))
 			} else if art.kind == .Preview {
 				draw_browser_icon(dl, ar.x + 14, ar.y + 13, th.status_active, 12.5)

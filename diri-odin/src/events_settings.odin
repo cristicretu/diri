@@ -77,23 +77,23 @@ events_source_icon :: proc(k: Event_Source_Kind) -> UI_Icon {
 	return .Globe_02
 }
 
-// Brand mark (agent-logo atlas id) for integrations and Git; -1 for the generic kinds.
-events_source_logo :: proc(k: Event_Source_Kind) -> i32 {
+// Brand mark for integrations and Git; .None for the generic kinds.
+events_source_logo :: proc(k: Event_Source_Kind) -> Logo_Kind {
 	#partial switch k {
-	case .GitHub: return 7
-	case .Slack:  return 8
-	case .Linear: return 9
-	case .Vercel: return 12
-	case .Sentry: return 13
-	case .Git:    return 14
+	case .GitHub: return .GitHub
+	case .Slack:  return .Slack
+	case .Linear: return .Linear
+	case .Vercel: return .Vercel
+	case .Sentry: return .Sentry
+	case .Git:    return .Git
 	}
-	return -1
+	return .None
 }
 
 // Brand marks keep their brand tint (as provider logos do in the sidebar); generic glyphs and
 // paused sources stay muted.
 events_draw_kind_icon :: proc(dl: ^Draw_List, k: Event_Source_Kind, cx, cy, size: f32, th: ^Theme, muted: bool) {
-	if lid := events_source_logo(k); lid >= 0 {
+	if lid := events_source_logo(k); lid != .None {
 		draw_agent_logo(dl, lid, cx, cy, size, muted ? th.text_muted : agent_logo_tint(lid, th))
 	} else {
 		draw_ui_icon(dl, events_source_icon(k), cx, cy, size, muted ? th.text_muted : th.text_secondary)

@@ -1440,11 +1440,11 @@ draw_kind_icon :: proc(dl: ^Draw_List, app: ^App_State, ai: int, cx, cy: f32, th
 	a := &app.agents[ai]
 	switch a.kind {
 	case .Chat:
-		lid := i32(app.sbg.logo[ai])
-		if lid < 0 do lid = 0
+		lid := app.sbg.logo[ai]
+		if lid == .None do lid = .Claude
 		draw_agent_logo(dl, lid, cx, cy, 12.0, with_alpha(agent_logo_tint(lid, th), color[3]))
 	case .Terminal:
-		if lid := tui_agent_logo_id(a.term_agent); lid >= 0 {
+		if lid := tui_agent_logo_id(a.term_agent); lid != .None {
 			draw_agent_logo(dl, lid, cx, cy, 12.0, with_alpha(agent_logo_tint(lid, th), color[3]))
 		} else {
 			draw_terminal_icon(dl, cx, cy, color, 12.5)
