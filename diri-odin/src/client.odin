@@ -36,14 +36,13 @@ pending_tool_tab_destroy :: proc(r: ^Pending_Tool_Tab_Req) {
 }
 
 Daemon_Client :: struct {
-	fd:                 i32,
+	fd:                 Maybe(i32), // nil = no daemon; anything else is open (daemon_client_disconnect)
 	sock_path:          string,
 	state_path:         string,
 	log_path:           string,
 	rx_buf:             [dynamic]u8,
 	state:              Store_State,
 	events:             Events_Client_Snapshot,
-	connected:          bool,
 	has_state:          bool,
 	dirty_version:      u64,
 	events_version:     u64,
@@ -64,7 +63,6 @@ Daemon_Client :: struct {
 
 daemon_client_init :: proc(c: ^Daemon_Client, sock_path, state_path, log_path: string) {
 	c^ = Daemon_Client{
-		fd         = -1,
 		sock_path  = strings.clone(sock_path),
 		state_path = strings.clone(state_path),
 		log_path   = strings.clone(log_path),
@@ -80,7 +78,7 @@ daemon_client_panes_destroy :: proc(c: ^Daemon_Client) {
 }
 
 daemon_client_destroy :: proc(c: ^Daemon_Client) {
-	if c.fd >= 0 do diri_fd_close(c.fd)
+	daemon_client_disconnect(c)
 	delete(c.sock_path)
 	delete(c.state_path)
 	delete(c.log_path)
@@ -92,19 +90,26 @@ daemon_client_destroy :: proc(c: ^Daemon_Client) {
 	events_client_snapshot_destroy(&c.events)
 	for len(c.provisional) > 0 do send_instant_forget(c, c.provisional[0].id)
 	delete(c.provisional)
-	c^ = {fd = -1}
+	c^ = {}
+}
+
+daemon_client_connected :: proc "contextless" (c: ^Daemon_Client) -> bool {
+	return c.fd != nil
+}
+
+// The only way out of a connection: a dead socket is closed here, never kept beside a flag.
+daemon_client_disconnect :: proc(c: ^Daemon_Client) {
+	if fd, open := c.fd.?; open do diri_fd_close(fd)
+	c.fd = nil
 }
 
 daemon_client_write_line :: proc(c: ^Daemon_Client, line: string) -> bool {
-	if !c.connected || c.fd < 0 do return false
+	fd, open := c.fd.?
+	if !open do return false
 	bytes := transmute([]u8)line
-	if diri_fd_write_all(c.fd, raw_data(bytes), i32(len(bytes))) != 0 {
-		c.connected = false
-		return false
-	}
 	nl := u8('\n')
-	if diri_fd_write_all(c.fd, &nl, 1) != 0 {
-		c.connected = false
+	if diri_fd_write_all(fd, raw_data(bytes), i32(len(bytes))) != 0 || diri_fd_write_all(fd, &nl, 1) != 0 {
+		daemon_client_disconnect(c)
 		return false
 	}
 	return true
@@ -114,11 +119,7 @@ daemon_client_write_line :: proc(c: ^Daemon_Client, line: string) -> bool {
 // `initial_wait_ms` (waking instantly via poll() in <0.5ms on reply). Never blocks spawning a daemon!
 daemon_client_try_connect_fast :: proc(c: ^Daemon_Client, initial_wait_ms: i32 = 20) -> bool {
 	diri_posix_ignore_sigpipe()
-	if c.fd >= 0 {
-		diri_fd_close(c.fd)
-		c.fd = -1
-		c.connected = false
-	}
+	daemon_client_disconnect(c)
 	clear(&c.rx_buf)
 	c.history_busy = false
 
@@ -130,7 +131,6 @@ daemon_client_try_connect_fast :: proc(c: ^Daemon_Client, initial_wait_ms: i32 =
 	if fd < 0 do return false
 
 	c.fd = fd
-	c.connected = true
 	daemon_client_write_line(c, STATE_GET_LINE)
 
 	if initial_wait_ms > 0 {
@@ -146,11 +146,7 @@ daemon_client_try_connect_fast :: proc(c: ^Daemon_Client, initial_wait_ms: i32 =
 // Connects to the detached Diri daemon, auto-spawning it if not already running.
 daemon_client_connect_or_spawn :: proc(c: ^Daemon_Client) -> bool {
 	diri_posix_ignore_sigpipe()
-	if c.fd >= 0 {
-		diri_fd_close(c.fd)
-		c.fd = -1
-		c.connected = false
-	}
+	daemon_client_disconnect(c)
 	clear(&c.rx_buf)
 	c.history_busy = false
 
@@ -173,7 +169,6 @@ daemon_client_connect_or_spawn :: proc(c: ^Daemon_Client) -> bool {
 	if fd < 0 do return false
 
 	c.fd = fd
-	c.connected = true
 	daemon_client_write_line(c, STATE_GET_LINE)
 	return true
 }
@@ -535,11 +530,12 @@ daemon_client_apply_line :: proc(c: ^Daemon_Client, line: string) -> bool {
 // when a line changed something on screen: anything but streamed text for a thread `is_visible`
 // says is off screen (client_pump.odin).
 daemon_client_poll :: proc(c: ^Daemon_Client, visible_changed: ^bool = nil, is_visible: proc(tid: string) -> bool = nil) -> bool {
-	if !c.connected || c.fd < 0 do return false
+	if !daemon_client_connected(c) do return false
 	tmp: [16384]u8
 	changed := false
 	for {
-		n := diri_fd_read_nonblock(c.fd, raw_data(tmp[:]), i32(len(tmp)))
+		fd := c.fd.? or_break // a line just applied may have written back and lost the daemon
+		n := diri_fd_read_nonblock(fd, raw_data(tmp[:]), i32(len(tmp)))
 		if n > 0 {
 			scan := len(c.rx_buf)
 			append(&c.rx_buf, ..tmp[:n])
@@ -560,9 +556,7 @@ daemon_client_poll :: proc(c: ^Daemon_Client, visible_changed: ^bool = nil, is_v
 			}
 			if start > 0 do remove_range(&c.rx_buf, 0, start)
 		} else if n < 0 {
-			diri_fd_close(c.fd)
-			c.fd = -1
-			c.connected = false
+			daemon_client_disconnect(c)
 			if visible_changed != nil do visible_changed^ = true
 			break
 		} else {
@@ -576,7 +570,7 @@ daemon_client_poll :: proc(c: ^Daemon_Client, visible_changed: ^bool = nil, is_v
 // Waits up to `timeout_ms` for initial state snapshot after connect.
 daemon_client_wait_initial_state :: proc(c: ^Daemon_Client, timeout_ms: int = 800) -> bool {
 	elapsed := 0
-	for elapsed < timeout_ms && !c.has_state && c.connected {
+	for elapsed < timeout_ms && !c.has_state && daemon_client_connected(c) {
 		if daemon_client_poll(c) && c.has_state do return true
 		diri_sleep_ms(10)
 		elapsed += 10
@@ -585,7 +579,7 @@ daemon_client_wait_initial_state :: proc(c: ^Daemon_Client, timeout_ms: int = 80
 }
 
 daemon_client_prewarm :: proc(c: ^Daemon_Client, thread_id: string, group_idx: int, model_id, cwd: string, effort: Effort_Level, perm: Perm_Mode) -> bool {
-	if !c.connected || len(thread_id) == 0 do return false
+	if !daemon_client_connected(c) || len(thread_id) == 0 do return false
 	sb := strings.builder_make(context.temp_allocator)
 	strings.write_string(&sb, `{"op":"prewarm","thread_id":`)
 	json_write_str(&sb, thread_id)
@@ -606,7 +600,7 @@ daemon_client_prewarm :: proc(c: ^Daemon_Client, thread_id: string, group_idx: i
 }
 
 daemon_client_prewarm_cancel :: proc(c: ^Daemon_Client) -> bool {
-	if !c.connected do return false
+	if !daemon_client_connected(c) do return false
 	return daemon_client_write_line(c, `{"op":"prewarm_cancel"}`)
 }
 

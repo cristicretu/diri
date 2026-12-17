@@ -601,7 +601,6 @@ test_inline_removed_image_is_gone_end_to_end :: proc(t: ^testing.T) {
 	testing.expect(t, posix.pipe(&fds) == .OK)
 	defer posix.close(fds[0])
 	app.client.fd = i32(fds[1])
-	app.client.connected = true
 	_ = posix.fcntl(fds[0], .SETFL, posix.fcntl(fds[0], .GETFL) | posix.O_NONBLOCK)
 	_ = daemon_client_apply_line(&app.client, fmt.tprintf(`{{"ev":"state","state":{{"version":1,"prefs":{{"onboarding_completed":true}},"groups":[{{"name":"proj","path":"%s"}}],"threads":[]}}}}`, dir))
 	sync_app_from_daemon(app)

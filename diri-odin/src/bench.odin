@@ -574,7 +574,7 @@ bench_firstword :: proc(state_path, sock: string) -> int {
 		done := false
 		for !done {
 			if time.duration_seconds(time.tick_since(t0)) > 30 { timeouts += 1; break }
-			fds := [1]i32{g_app.client.fd}
+			fds := [1]i32{g_app.client.fd.? or_else -1}
 			ready := [1]u8{0}
 			_ = diri_fd_poll(raw_data(fds[:]), 1, 5, raw_data(ready[:]))
 			_, _ = bench_frame(nil) // app_frame drains the socket itself

@@ -367,7 +367,7 @@ update_note_frame :: proc(app: ^App_State, sidebar_w, dt: f32) -> (anim: bool) {
 		key     = key && place && free,
 		clear   = !app.mouse_down && !sb_drag_active(&app.sb_drag) && !app.resizing_sidebar && !rect_contains(under, mx, my),
 		hover   = free && n.grow.value > 0.5 && rect_contains(under, mx, my),
-		settled = app.client.connected && app.layout_store.restored && app.client.terms_version > 0,
+		settled = daemon_client_connected(&app.client) && app.layout_store.restored && app.client.terms_version > 0,
 		alive   = un_sessions_alive(app),
 	})
 	if n.phase != was do un_changed(app, was)

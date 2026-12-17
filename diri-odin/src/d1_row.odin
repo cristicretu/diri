@@ -46,7 +46,7 @@ g_open: struct {
 @(private = "file")
 d1_row_open_running :: proc(app: ^App_State) {
 	when ODIN_TEST do return
-	if len(g_dterm_sock) == 0 || !app.client.connected do return
+	if len(g_dterm_sock) == 0 || !daemon_client_connected(&app.client) do return
 	if app.agent_count != g_open.count { // rows came (the import) or went: look once more
 		g_open.count = app.agent_count
 		g_open.next = 0

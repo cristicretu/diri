@@ -410,7 +410,7 @@ test_codex_prompt_suggestion :: proc(t: ^testing.T) {
 	d: Daemon
 	cxt_daemon(&d, dir, .Auto_Edit)
 	defer cxt_cleanup(&d)
-	c := Daemon_Client{fd = -1}
+	c: Daemon_Client
 	peer := ac_connect(&c)
 	if !testing.expect(t, peer >= 0) do return
 	defer daemon_client_destroy(&c)

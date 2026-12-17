@@ -499,7 +499,7 @@ test_fam_message_outlives_the_agent_it_was_typed_into :: proc(t: ^testing.T) {
 	defer delete(d.tin)
 	defer d.ts.master_fd = -1
 	defer fam_destroy(&d)
-	d.ts.master_fd, d.ts.pid = c.fd, -1
+	d.ts.master_fd, d.ts.pid = c.fd.?, -1
 	now := dterm_now_ms()
 	append(&d.fam.inbox, Dterm_Msg{text = strings.clone("Tests are green, please merge"), pasted = true})
 	d.fam.step_ms = now

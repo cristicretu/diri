@@ -292,7 +292,7 @@ session_rename :: proc(app: ^App_State, idx: int, name: string) {
 				dt.title = strings.clone(t)
 			}
 		}
-		if app.client.connected do rename_send_chat(&app.client, agent_id(a), t)
+		if daemon_client_connected(&app.client) do rename_send_chat(&app.client, agent_id(a), t)
 	case .Terminal:
 		a.title_from_diri1 = false
 		ts := app_term_for_agent(app, idx)

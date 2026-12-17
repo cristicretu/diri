@@ -378,7 +378,7 @@ wl_import_run :: proc(app: ^App_State) {
 	}
 
 	app.new_chat_group = prev_group
-	if app.client.connected do persist_onboarding_to_daemon(app) // projects and prefs, merged by path
+	if daemon_client_connected(&app.client) do persist_onboarding_to_daemon(app) // projects and prefs, merged by path
 	wl_import.running = false
 }
 

@@ -606,7 +606,7 @@ act :: proc(app: ^App_State, h: Sched_Hit) {
 	case .Delete_No:
 	case .Delete_Yes:
 		sched_send_simple(app, "sched_delete", id)
-		if si >= 0 && app.client.connected { // gone at once; the next sched_state confirms
+		if si >= 0 && daemon_client_connected(&app.client) { // gone at once; the next sched_state confirms
 			copy(u.list[si:], u.list[si + 1:])
 			u.list = u.list[:len(u.list) - 1]
 			u.version += 1

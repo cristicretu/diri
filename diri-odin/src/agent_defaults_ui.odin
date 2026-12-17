@@ -90,7 +90,7 @@ adui_send_daemon :: proc(
 	send_bin := false,
 	send_env := false,
 ) {
-	if !app.client.connected do return
+	if !daemon_client_connected(&app.client) do return
 	sb := strings.builder_make(context.temp_allocator)
 	strings.write_string(&sb, `{"op":"agent_defaults_set","agent":`)
 	json_write_str(&sb, provider_name(p))
@@ -125,7 +125,7 @@ adui_send_daemon :: proc(
 
 @(private = "file")
 adui_send_acp_toggle :: proc(app: ^App_State, acp_id: string, on: bool) {
-	if !app.client.connected do return
+	if !daemon_client_connected(&app.client) do return
 	sb := strings.builder_make(context.temp_allocator)
 	strings.write_string(&sb, `{"op":"agent_defaults_set","acp_agent":`)
 	json_write_str(&sb, acp_id)

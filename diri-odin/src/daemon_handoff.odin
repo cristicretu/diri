@@ -958,7 +958,7 @@ g_reconnect_last_ms: i64
 g_daemon_was_connected: bool // headless renders (perf replay, probes) never connect, so never spawn
 
 daemon_reconnect_tick :: proc() {
-	if g_app.client.connected {
+	if daemon_client_connected(&g_app.client) {
 		g_daemon_was_connected = true
 		return
 	}

@@ -78,7 +78,7 @@ when UPDATE_NOTE_DEV {
 		if g_un_rendering do return string(buf[:copy(buf, g_un_render_ver)]) // update_note_render.odin
 		d := &un_dev
 		app := &g_app
-		if !d.prompted && app.client.connected && app.client.has_state {
+		if !d.prompted && daemon_client_connected(&app.client) && app.client.has_state {
 			d.prompted = true
 			busy := false
 			for &th in app.client.state.threads do busy ||= th.running

@@ -294,7 +294,7 @@ diri1_rest_tick :: proc(app: ^App_State) {
 		}
 		diri_os_dispatch_async_bg(d1r_bg_work, d1r_bg_done, nil)
 	}
-	if !g_d1r.accounts_sent && app.client.connected {
+	if !g_d1r.accounts_sent && daemon_client_connected(&app.client) {
 		g_d1r.accounts_sent = true
 		accounts_client_import_diri1(&app.client)
 	}
@@ -348,7 +348,7 @@ d1r_bg_done :: proc "c" (_: rawptr) {
 		a.d1_title_checked = true
 		_ = d1r_title_row(a)
 	}
-	if g_app.client.connected {
+	if daemon_client_connected(&g_app.client) {
 		for &dt in g_app.client.state.threads {
 			if t, ok := diri1_chat_title(&dt); ok do d1r_send_title(&g_app.client, dt.id, t)
 		}
@@ -401,7 +401,7 @@ diri1_rest_apply :: proc(app: ^App_State, m: ^D1_Marker, p: ^Diri1_Prefs, collap
 			}
 		}
 	}
-	if n > 0 && app.client.connected do persist_prefs_to_daemon(app)
+	if n > 0 && daemon_client_connected(&app.client) do persist_prefs_to_daemon(app)
 	if !m.layout && p.found {
 		m.layout = true
 		for c in collapsed {

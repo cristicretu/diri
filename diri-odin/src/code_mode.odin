@@ -105,6 +105,6 @@ code_mode_toggle :: proc(app: ^App_State) {
 		p.code_mode = !on // not created yet: goes with its first prompt
 		return
 	}
-	if app.client.connected do _ = daemon_client_set_code_mode(&app.client, live.id, !on)
+	if daemon_client_connected(&app.client) do _ = daemon_client_set_code_mode(&app.client, live.id, !on)
 	live.code_mode = !on // optimistic; the state broadcast confirms
 }

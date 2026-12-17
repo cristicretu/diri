@@ -339,7 +339,7 @@ test_thread_draft_chips_quotes_images :: proc(t: ^testing.T) {
 	g_app.splits = {}
 	g_app.undo_closed_count = 0
 	g_app.client.has_state = false
-	g_app.client.connected = false
+	g_app.client.fd = nil
 	td_seed(&g_app)
 	defer {
 		clean()

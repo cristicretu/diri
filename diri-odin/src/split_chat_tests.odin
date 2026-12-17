@@ -195,13 +195,12 @@ test_split_chat_no_flicker_on_daemon_sync :: proc(t: ^testing.T) {
 
 	// 2. Background daemon sync (dirty_version / roster_version bump from another session)
 	// must not overwrite content_h or budge the unfocused left pane on any frame.
-	saved_conn, saved_fd := g_app.client.connected, g_app.client.fd
+	saved_fd := g_app.client.fd
+	peer := ac_connect(&g_app.client) // answer_cards_tests.odin
 	defer {
-		g_app.client.connected = saved_conn
+		ac_disconnect(&g_app.client, peer)
 		g_app.client.fd = saved_fd
 	}
-	g_app.client.connected = true
-	g_app.client.fd = -1
 	g_app.client.dirty_version += 1
 	frame_one()
 	testing.expectf(t, abs(sc.offset - settled_off) < 0.5, "offset jumped on dirty sync frame: %.1f -> %.1f", settled_off, sc.offset)

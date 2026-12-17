@@ -144,7 +144,7 @@ approval_ui_decide :: proc(app: ^App_State, decision: string, note := "") {
 	live, a := approval_ui_pending(app)
 	if a == nil do return
 	// Hidden only once the answer is on its way: offline, the card stays to be answered again.
-	if !app.client.connected || !daemon_client_approval_decide(&app.client, live.id, a.id, decision, note) do return
+	if !daemon_client_connected(&app.client) || !daemon_client_approval_decide(&app.client, live.id, a.id, decision, note) do return
 	cua_ask_on_decide(a, decision) // cua_ask.odin
 	g_perm_ui.sent_len = copy(g_perm_ui.sent_buf[:], a.id)
 	ff_ask_anim_reset(&g_perm_ui.card_anim)
@@ -393,7 +393,7 @@ perm_ui_pick :: proc(app: ^App_State, m: Perm_Mode) {
 	live := app_active_store_thread(app)
 	if live != nil {
 		if p := send_instant_find(&app.client, live.id); p != nil do p.perm = m // not created yet: goes with its first prompt
-		if app.client.connected do _ = daemon_client_set_perm_mode(&app.client, live.id, m)
+		if daemon_client_connected(&app.client) do _ = daemon_client_set_perm_mode(&app.client, live.id, m)
 		live.perm_mode = m // optimistic; the state broadcast confirms
 	} else {
 		g_perm_ui.draft = m
@@ -407,7 +407,7 @@ perm_ui_make_project_default :: proc(app: ^App_State) {
 	gi := perm_menu_project(app, live)
 	if gi < 0 do return
 	m := perm_ui_current(app, live)
-	if app.client.connected do _ = daemon_client_set_project_perm_mode(&app.client, gi, m)
+	if daemon_client_connected(&app.client) do _ = daemon_client_set_project_perm_mode(&app.client, gi, m)
 	app.client.state.groups[gi].perm_mode = m
 	g_perm_ui.menu_open = false
 }
@@ -491,7 +491,7 @@ perm_default_apply :: proc(app: ^App_State, idx: int) {
 	if idx < 0 || idx >= len(PERM_DEFAULT_CHOICES) do return
 	m := PERM_DEFAULT_CHOICES[idx]
 	app.client.state.perm_default = m // optimistic; the state broadcast confirms
-	if !app.client.connected do return
+	if !daemon_client_connected(&app.client) do return
 	sb := strings.builder_make(context.temp_allocator)
 	strings.write_string(&sb, `{"op":"set_default_perm_mode","mode":`)
 	json_write_str(&sb, perm_mode_wire(m))
@@ -572,7 +572,7 @@ perm_settings_click :: proc(app: ^App_State, mx, my: f32) -> bool {
 	for k in 0 ..< u.rule_n {
 		if !rect_contains(u.rule_x_r[k], mx, my) do continue
 		i := u.rule_idx[k]
-		if i < len(app.client.state.approval_rules) && app.client.connected {
+		if i < len(app.client.state.approval_rules) && daemon_client_connected(&app.client) {
 			_ = daemon_client_approval_rule_remove(&app.client, &app.client.state.approval_rules[i])
 		}
 		return true

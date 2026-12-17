@@ -48,7 +48,7 @@ d1_auto_has_state :: proc(dir: string) -> bool {
 d1_auto_skip_welcome :: proc(app: ^App_State) {
 	g_d1_first_run = true
 	app.onboarding_completed = true
-	if app.prefs_synced_once && app.client.connected do persist_prefs_to_daemon(app)
+	if app.prefs_synced_once && daemon_client_connected(&app.client) do persist_prefs_to_daemon(app)
 }
 
 // Background thread: which hosts are new, and the notes themselves (files to files).
@@ -100,7 +100,7 @@ d1_auto_apply :: proc(app: ^App_State, m: ^D1_Marker, a: ^D1_Auto, p: ^Diri1_Pre
 		app.locale = p.locale
 		n += 1
 	}
-	if n > 0 && app.client.connected do persist_prefs_to_daemon(app)
+	if n > 0 && daemon_client_connected(&app.client) do persist_prefs_to_daemon(app)
 }
 
 // launchd gives apps 256 open files. Hundreds of imported terminals need more, in the app and in

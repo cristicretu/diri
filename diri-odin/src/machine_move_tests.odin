@@ -710,7 +710,6 @@ test_move_chat_thread_to_host_and_back :: proc(t: ^testing.T) {
 	if !testing.expect(t, posix.socketpair(.UNIX, .STREAM, .IP, &sv) == .OK) do return
 	defer {posix.close(sv[0]); posix.close(sv[1])}
 	app.client.fd = i32(sv[0])
-	app.client.connected = true
 	d: Daemon
 	d.listen_fd = -1
 	store_state_init(&d.state)

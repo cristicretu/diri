@@ -476,7 +476,7 @@ test_acp_prompt_suggestions :: proc(t: ^testing.T) {
 	d: Daemon
 	acp_test_daemon(&d, "acp:opencode")
 	defer acp_test_cleanup(&d)
-	c := Daemon_Client{fd = -1}
+	c: Daemon_Client
 	peer := ac_connect(&c)
 	if !testing.expect(t, peer >= 0) do return
 	defer daemon_client_destroy(&c)

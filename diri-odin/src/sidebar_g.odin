@@ -882,7 +882,7 @@ sbg_absorb_archived :: proc(app: ^App_State, idx: int, now: i64) -> (changed: bo
 sbg_clear_archived :: proc(app: ^App_State, idx: int) {
 	a := &app.agents[idx]
 	a.archived = false
-	if tid := agent_id(a); app.client.connected && a.kind == .Chat && len(tid) > 0 {
+	if tid := agent_id(a); daemon_client_connected(&app.client) && a.kind == .Chat && len(tid) > 0 {
 		daemon_client_set_thread_flags(&app.client, tid, a.pinned, false)
 	}
 }

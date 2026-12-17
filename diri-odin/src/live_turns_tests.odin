@@ -938,7 +938,7 @@ test_live_claude_prompt_suggestion :: proc(t: ^testing.T) {
 	l: Live_Test
 	th, job := live_test_begin(&l)
 	defer live_test_end(&l)
-	c := Daemon_Client{fd = -1}
+	c: Daemon_Client
 	peer := ac_connect(&c)
 	if !testing.expect(t, peer >= 0) do return
 	defer daemon_client_destroy(&c)

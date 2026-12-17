@@ -281,7 +281,7 @@ test_side_panes_through_app_frame :: proc(t: ^testing.T) {
 	if !testing.expect(t, peer >= 0, "socketpair") do return
 	// Nobody reads while the app writes: room for the largest reply (a daemon reads as it comes).
 	when ODIN_OS != .Windows {
-		for fd in ([]i32{peer, g_app.client.fd}) {
+		for fd in ([]i32{peer, g_app.client.fd.?}) {
 			sz: i32 = 512 * 1024
 			posix.setsockopt(posix.FD(fd), posix.SOL_SOCKET, .SNDBUF, &sz, size_of(sz))
 			posix.setsockopt(posix.FD(fd), posix.SOL_SOCKET, .RCVBUF, &sz, size_of(sz))

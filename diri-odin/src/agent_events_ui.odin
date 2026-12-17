@@ -367,7 +367,7 @@ plan_card_mouse_down :: proc(app: ^App_State, x, y: f32) -> bool {
 	if rect_contains(g_ae_ui.plan_approve_r, x, y) {
 		g_ae_ui.plan_dismiss_v = ev.version
 		if live != nil do agent_events_clear_plan(live.id)
-		if app.client.connected && live != nil {
+		if daemon_client_connected(&app.client) && live != nil {
 			_ = daemon_client_send_prompt(&app.client, live.id, live.group_idx, live.model_id, "Approved. Proceed with the plan.", live.cwd)
 		}
 		return true

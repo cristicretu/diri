@@ -718,13 +718,13 @@ app_build_prefs_snapshot :: proc(app: ^App_State) -> Store_Prefs {
 }
 
 persist_prefs_to_daemon :: proc(app: ^App_State) {
-	if !app.client.connected do return
+	if !daemon_client_connected(&app.client) do return
 	p := app_build_prefs_snapshot(app)
 	daemon_client_save_prefs(&app.client, &p)
 }
 
 persist_onboarding_to_daemon :: proc(app: ^App_State) {
-	if !app.client.connected do return
+	if !daemon_client_connected(&app.client) do return
 	groups := make([dynamic]Store_Group, 0, app.group_count, context.temp_allocator)
 	for i in 0 ..< app.group_count {
 		g := &app.groups[i]
@@ -1250,7 +1250,7 @@ add_or_select_project_folder :: proc(app: ^App_State, path: string, opt_name: st
 	app.group_count += 1
 	app.new_chat_group = idx
 
-	if app.client.connected {
+	if daemon_client_connected(&app.client) {
 		daemon_client_add_group(&app.client, string(g.name_buf[:g.name_len]), string(g.path_buf[:g.path_len]))
 	}
 	return idx
@@ -2246,7 +2246,7 @@ select_model_idx :: proc(app: ^App_State, idx: int) {
 
 select_model_id :: proc(app: ^App_State, id: string) {
 	model_select_id(app, id)
-	if app.client.connected {
+	if daemon_client_connected(&app.client) {
 		tid := app_active_thread_id(app)
 		if len(tid) > 0 {
 			daemon_client_set_thread_model(&app.client, tid, id)
@@ -2401,7 +2401,7 @@ trigger_overlay_entrance :: proc(app: ^App_State) {
 }
 
 stop_active_agent :: proc(app: ^App_State) {
-	if !app.client.connected do return
+	if !daemon_client_connected(&app.client) do return
 	tid := app_active_thread_id(app)
 	if len(tid) > 0 {
 		daemon_client_stop_thread(&app.client, tid)
@@ -2425,7 +2425,7 @@ edit_queued_message_in_composer :: proc(app: ^App_State, thread_id: string, qidx
 	ask_ui_composer_taken(app) // ask_ui.odin: an open question's card leaves it alone
 	composer_load_prompt(app, prompt_copy, q.attachments[:]) // "[Image N]" back in place (inline_images.odin)
 	composer_quotes_absorb(app) // leading blockquotes back to quote cards (composer_quotes.odin)
-	if app.client.connected && len(qid) > 0 {
+	if daemon_client_connected(&app.client) && len(qid) > 0 {
 		daemon_client_remove_queued(&app.client, thread_id, qid)
 	}
 	app.beh.focused_id = ID_COMPOSER_INPUT
@@ -2460,7 +2460,7 @@ submit_prompt :: proc(app: ^App_State, prompt_in_raw: string, open_in_split: boo
 	launchers_record_use(&app.launchers, "gui:chat")
 	split_draft_note_submit(app)
 	home_draft_note_start(app)
-	if app.client.connected {
+	if daemon_client_connected(&app.client) {
 		mid := model_current(app).id
 		tid := (app.active_agent >= 0) ? app_active_thread_id(app) : ""
 		live_now := (len(tid) > 0) ? app_active_store_thread(app) : nil
@@ -2619,7 +2619,7 @@ close_session_at :: proc(app: ^App_State, idx: int, record_undo: bool = true) {
 		dterm_client_mark_closed(app, &saved, true)
 	}
 	thread_draft_closed(app, td_key_agent(app, idx), record_undo) // thread_drafts.odin
-	if app.client.connected && app.agents[idx].kind == .Chat {
+	if daemon_client_connected(&app.client) && app.agents[idx].kind == .Chat {
 		tid := agent_id(&app.agents[idx])
 		if len(tid) == 0 && app.client.has_state && idx < len(app.client.state.threads) {
 			tid = app.client.state.threads[idx].id
@@ -2632,7 +2632,7 @@ close_session_at :: proc(app: ^App_State, idx: int, record_undo: bool = true) {
 
 undo_close_session :: proc(app: ^App_State) -> bool {
 	if app.undo_closed_count <= 0 {
-		if app.client.connected {
+		if daemon_client_connected(&app.client) {
 			return daemon_client_restore_closed(&app.client)
 		}
 		return false
@@ -2649,7 +2649,7 @@ undo_close_session :: proc(app: ^App_State) -> bool {
 			copy(app.pending_select_tid_buf[:n], tid[:n])
 			app.pending_select_tid_len = n
 		}
-		if app.client.connected {
+		if daemon_client_connected(&app.client) {
 			daemon_client_restore_closed(&app.client)
 		}
 	}
@@ -2685,14 +2685,14 @@ undo_close_session :: proc(app: ^App_State) -> bool {
 		}
 		app.redo_closed_count = MAX_UNDO_CLOSED - 1
 	}
-	app.redo_closed[app.redo_closed_count] = Closed_Local_Entry{orig_idx = ins, agent = entry.agent, split = entry.split, split_wait = entry.split.active && entry.agent.kind == .Chat && app.client.connected}
+	app.redo_closed[app.redo_closed_count] = Closed_Local_Entry{orig_idx = ins, agent = entry.agent, split = entry.split, split_wait = entry.split.active && entry.agent.kind == .Chat && daemon_client_connected(&app.client)}
 	app.redo_closed_count += 1
 	return true
 }
 
 redo_close_session :: proc(app: ^App_State) -> bool {
 	if app.redo_closed_count <= 0 {
-		if app.client.connected {
+		if daemon_client_connected(&app.client) {
 			return daemon_client_redo_close(&app.client)
 		}
 		return false
@@ -2728,7 +2728,7 @@ redo_close_session :: proc(app: ^App_State) -> bool {
 	dterm_client_mark_closed(app, &saved, true)
 	thread_draft_closed(app, td_key_agent(app, target), true) // thread_drafts.odin
 
-	if app.client.connected && app.agents[target].kind == .Chat {
+	if daemon_client_connected(&app.client) && app.agents[target].kind == .Chat {
 		daemon_client_redo_close(&app.client)
 	}
 	agent_row_remove(app, target)
@@ -2794,7 +2794,7 @@ cycle_sidebar_session :: proc(app: ^App_State, sg: ^Sidebar_Geom, dir: int) {
 
 stop_session_at :: proc(app: ^App_State, idx: int) {
 	if idx < 0 || idx >= app.agent_count do return
-	if app.client.connected {
+	if daemon_client_connected(&app.client) {
 		tid := agent_id(&app.agents[idx])
 		if len(tid) == 0 && app.client.has_state && idx < len(app.client.state.threads) {
 			tid = app.client.state.threads[idx].id
@@ -2847,7 +2847,7 @@ reorder_session_local :: proc(app: ^App_State, src_idx, dst_idx: int, after: boo
 
 reorder_session_to :: proc(app: ^App_State, src_idx, dst_idx: int, after: bool) {
 	if src_idx < 0 || src_idx >= app.agent_count || dst_idx < 0 || dst_idx >= app.agent_count || src_idx == dst_idx do return
-	if app.client.connected {
+	if daemon_client_connected(&app.client) {
 		src_id := agent_id(&app.agents[src_idx])
 		dst_id := agent_id(&app.agents[dst_idx])
 		if len(src_id) == 0 && app.client.has_state && src_idx < len(app.client.state.threads) {
@@ -2912,7 +2912,7 @@ reorder_project_group_local :: proc(app: ^App_State, from_idx, to_idx: int) {
 
 reorder_project_group :: proc(app: ^App_State, from_idx, to_idx: int) {
 	if from_idx < 0 || from_idx >= app.group_count || to_idx < 0 || to_idx >= app.group_count || from_idx == to_idx do return
-	if app.client.connected {
+	if daemon_client_connected(&app.client) {
 		daemon_client_reorder_group(&app.client, from_idx, to_idx)
 	}
 	reorder_project_group_local(app, from_idx, to_idx)
@@ -2923,7 +2923,7 @@ toggle_pin_session :: proc(app: ^App_State, idx: int) {
 	a := &app.agents[idx]
 	a.pinned = !a.pinned
 	if a.pinned do a.archived = false
-	if app.client.connected && a.kind == .Chat {
+	if daemon_client_connected(&app.client) && a.kind == .Chat {
 		tid := agent_id(a)
 		if len(tid) > 0 {
 			daemon_client_set_thread_flags(&app.client, tid, a.pinned, a.archived)
@@ -2946,7 +2946,7 @@ toggle_archive_session :: proc(app: ^App_State, idx: int) {
 			app.words_sel = {}
 		}
 	}
-	if app.client.connected && a.kind == .Chat {
+	if daemon_client_connected(&app.client) && a.kind == .Chat {
 		tid := agent_id(a)
 		if len(tid) > 0 {
 			daemon_client_set_thread_flags(&app.client, tid, a.pinned, a.archived)
@@ -2958,7 +2958,7 @@ close_all_sessions_in_project :: proc(app: ^App_State, gidx: int) -> int {
 	if gidx < 0 || gidx >= app.group_count do return 0
 	next := sbc_next_without_group(app, gidx, keep_drafts = true)
 	defer sbc_land(app, &next)
-	if app.client.connected {
+	if daemon_client_connected(&app.client) {
 		daemon_client_close_group_threads(&app.client, gidx)
 	}
 	closed := 0
@@ -2983,7 +2983,7 @@ remove_project_group :: proc(app: ^App_State, gidx: int) {
 	if gidx < 0 || gidx >= app.group_count do return
 	next := sbc_next_without_group(app, gidx)
 	defer sbc_land(app, &next)
-	if app.client.connected {
+	if daemon_client_connected(&app.client) {
 		daemon_client_delete_group(&app.client, gidx)
 	}
 	i := 0
@@ -4165,7 +4165,7 @@ app_frame :: proc "c" (
 	// Non-blocking drain of live detached daemon stream (0 Hz idle via kqueue dispatch_source!)
 	// Only run full sidebar roster sync on state/done/split (ZERO 1.3MB allocs per streaming token!).
 	daemon_synced := false
-	if g_app.client.connected {
+	if daemon_client_connected(&g_app.client) {
 		_ = daemon_client_poll(&g_app.client)
 		diri_os_fd_watches_rearm() // socket drained: let its next byte wake us (no level-triggered spin)
 	}
@@ -4173,7 +4173,7 @@ app_frame :: proc "c" (
 	if len(g_side_pending) > 0 do side_panes_tick(&g_app) // side_panes.odin: answers waiting on a page read
 	daemon_reconnect_tick() // daemon_handoff.odin: reconnects only after a lost connection
 	if len(g_app.client.provisional) > 0 do send_instant_tick(&g_app.client)
-	if g_app.client.connected {
+	if daemon_client_connected(&g_app.client) {
 		owed := g_app.sync_owed && !sb_drag_floating(&g_app.sb_drag) // a drop's own echo usually gets there first
 		if g_app.client.roster_version != g_app.daemon_sync_ver || owed {
 			g_app.daemon_sync_ver = g_app.client.roster_version
@@ -4854,7 +4854,7 @@ app_frame :: proc "c" (
 					if drop == .None {
 						sbo_drop(&g_app) // sidebar_order.odin
 						// Commit final order & project group once to detached daemon cleanly!
-						if g_app.client.connected && (g_app.sb_drag.src_idx != g_app.sb_drag.orig_idx || g_app.sb_drag.src_group != g_app.sb_drag.orig_group) {
+						if daemon_client_connected(&g_app.client) && (g_app.sb_drag.src_idx != g_app.sb_drag.orig_idx || g_app.sb_drag.src_group != g_app.sb_drag.orig_group) {
 							if g_app.sb_drag.kind != .Group && g_app.sb_drag.src_idx >= 0 && g_app.sb_drag.src_idx < g_app.agent_count {
 								src_id := agent_id(&g_app.agents[g_app.sb_drag.src_idx])
 								prev := find_sibling_session(&g_app, g_app.sb_drag.src_idx, -1)
@@ -5691,7 +5691,7 @@ app_frame :: proc "c" (
 					has_draft := g_app.composer_field.len > 0 || len(g_app.composer_attachments) > 0 || g_paste_chips.n > 0
 					// ⌘⇧Enter, or ⌘Enter with nothing typed: steer the first queued message not steered yet, leaving any draft alone.
 					if (ev.mods & MOD_CMD) != 0 && ((ev.mods & MOD_SHIFT) != 0 || !has_draft) {
-						if active_live != nil && len(active_live.queued) > 0 && g_app.client.connected {
+						if active_live != nil && len(active_live.queued) > 0 && daemon_client_connected(&g_app.client) {
 							daemon_client_steer_queued(&g_app.client, active_live.id, "")
 							chat_follow_on_send(&g_app, active_live.id, len(active_live.messages))
 						}
@@ -6004,7 +6004,7 @@ app_frame :: proc "c" (
 								if rect_contains(set_g.nav_rects[ni], ev.x, ev.y) {
 									if ni != g_app.settings_tab do g_app.settings_scroll.offset = 0
 									g_app.settings_tab = ni
-									if ni == 3 && g_app.client.connected {
+									if ni == 3 && daemon_client_connected(&g_app.client) {
 										_ = daemon_client_events_fetch(&g_app.client)
 									}
 									break
@@ -6305,7 +6305,7 @@ app_frame :: proc "c" (
 					trigger_overlay_entrance(&g_app)
 				}
 			} else if !is_home && active_live != nil && g_app.events_view.taint_hit.reset_r.w > 0 && rect_contains(g_app.events_view.taint_hit.reset_r, ev.x, ev.y) {
-				if g_app.client.connected {
+				if daemon_client_connected(&g_app.client) {
 					_ = daemon_client_events_reset_taint(&g_app.client, active_live.id)
 				}
 			} else if !active_no_composer && !is_home && ask_ui_click(&g_app, ev.x, ev.y) { // ask_ui.odin
@@ -6317,13 +6317,13 @@ app_frame :: proc "c" (
 						rh := g_app.composer_followup_hit.rows[ri]
 						if rh.queue_idx < 0 || rh.queue_idx >= len(active_live.queued) do continue
 						if rect_contains(rh.steer_r, ev.x, ev.y) {
-							if g_app.client.connected {
+							if daemon_client_connected(&g_app.client) {
 								daemon_client_steer_queued(&g_app.client, active_live.id, active_live.queued[rh.queue_idx].id)
 								chat_follow_on_send(&g_app, active_live.id, len(active_live.messages))
 							}
 							break
 						} else if rect_contains(rh.remove_r, ev.x, ev.y) {
-							if g_app.client.connected {
+							if daemon_client_connected(&g_app.client) {
 								daemon_client_remove_queued(&g_app.client, active_live.id, active_live.queued[rh.queue_idx].id)
 							}
 							break
@@ -8461,9 +8461,8 @@ bg_daemon_spawn_done :: proc "c" (_: rawptr) {
 	g_bg_daemon_in_flight = false
 	fd := g_bg_daemon_fd
 	g_bg_daemon_fd = -1
-	if fd >= 0 && !g_app.client.connected {
+	if fd >= 0 && !daemon_client_connected(&g_app.client) {
 		g_app.client.fd = fd
-		g_app.client.connected = true
 		clear(&g_app.client.rx_buf)
 		g_app.client.history_busy = false
 		daemon_client_write_line(&g_app.client, STATE_GET_LINE)
@@ -8589,7 +8588,7 @@ bg_wt_launch_done :: proc "c" (ctx: rawptr) {
 		}
 	} else if len(job.tid) > 0 {
 		send_instant_ready(&g_app.client, job.tid, final_cwd)
-	} else if g_app.client.connected {
+	} else if daemon_client_connected(&g_app.client) {
 		pending_newest_arm(&g_app) // row_refs.odin
 		daemon_client_send_prompt(&g_app.client, "", job.group_idx, job.model_id, job.prompt, final_cwd)
 	}
@@ -8862,7 +8861,7 @@ on_after_first_frame :: proc "c" (_: rawptr) {
 	computer_use_refresh_local(&g_app.computer_use)
 	cua_device_hub_mute_init() // cua_settings.odin: apply persisted Device Hub mute if enabled
 	crash_test_from_env("app") // crash_reports.odin: end-to-end test only
-	if g_daemon_needs_spawn && !g_app.client.connected && !g_bg_daemon_in_flight {
+	if g_daemon_needs_spawn && !daemon_client_connected(&g_app.client) && !g_bg_daemon_in_flight {
 		g_daemon_needs_spawn = false
 		g_bg_daemon_in_flight = true
 		diri_os_dispatch_async_bg(bg_daemon_spawn_work, bg_daemon_spawn_done, nil)
@@ -9103,7 +9102,7 @@ main :: proc() {
 	// otherwise pre-warm prefs/state locally from disk (<1ms) and spawn+connect daemon right AFTER Frame 0!
 	if daemon_client_try_connect_fast(&g_app.client, 20) {
 		daemon_client_send_hello(&g_app.client) // daemon_handoff.odin
-		diri_os_watch_fd(g_app.client.fd)
+		diri_os_watch_fd(g_app.client.fd.? or_else -1)
 		boot_first_state(&g_app, state_path, true)
 	} else {
 		boot_first_state(&g_app, state_path, false)
