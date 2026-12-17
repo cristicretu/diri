@@ -7107,17 +7107,24 @@ app_frame :: proc "c" (
 						comp.mode, p_qcnt, &g_app.composer_followup_hit, comp.no_steer, p_blur,
 					)
 					tips_composer(&g_app, pc_att_r, pc_mode_r, pc_send_r, comp, blocked)
+					composer_footer_draw(&dl, &g_app, pc_mode_r, p_comp, p_live, false, cur_model.provider, &th, mx, my, blocked) // permissions, schedule, context
 				} else {
+					// Same shape as the focused composer (box, then the model under it) so focus moving
+					// between panes doesn't reshape them; only the controls are left out.
+					pm := model_spec_by_id(p_live != nil ? p_live.model_id : "")
+					pg := composer_geom(p_comp, g_app.size_tier, measure_text(pm.label, 12.5, .Regular)) // composer_split.odin
 					if p_blur {
-						draw_rect(&dl, p_comp, composer_box_fill(&th, true), 18.0, composer_box_border(&th, false, true), 1.0)
+						draw_rect(&dl, pg.box, composer_box_fill(&th, true), COMPOSER_RADIUS, composer_box_border(&th, false, true), 1.0)
 					} else {
-						draw_surface(&dl, p_comp, 2, 18.0, &th, 0)
+						draw_surface(&dl, pg.box, 2, COMPOSER_RADIUS, &th, 0)
 					}
 					p_unsent := thread_draft_preview(&g_app, td_key_agent(&g_app, ai)) // thread_drafts.odin
-					draw_text_ellipsized(&dl, len(p_unsent) > 0 ? p_unsent : tr(g_app.locale, .Reply_Placeholder), p_comp.x + 16.0, Rect{p_comp.x + 16.0, p_comp.y + 12.0, max(20, p_comp.w - 32.0), 24.0}, max(20, p_comp.w - 32.0), sm.body_pt - 0.5, len(p_unsent) > 0 ? th.text : th.text_muted, .Regular)
-					pm := model_spec_by_id(p_live != nil ? p_live.model_id : "")
-					draw_agent_logo(&dl, pm.logo_id, p_comp.x + 22.0, p_comp.y + p_comp.h - 24.0, 12.0, agent_logo_tint(pm.logo_id, &th))
-					draw_text_ellipsized(&dl, pm.label, p_comp.x + 34.0, Rect{p_comp.x + 34.0, p_comp.y + p_comp.h - 36.0, max(20, p_comp.w - 50.0), 24.0}, max(20, p_comp.w - 50.0), 12.0, th.text_muted, .Regular)
+					tx := pg.box.x + COMPOSER_TEXT_PAD_L
+					tw := max(20, pg.box.w - COMPOSER_TEXT_PAD_L - composer_text_inset_r(pg.btn_h))
+					draw_text_ellipsized(&dl, len(p_unsent) > 0 ? p_unsent : tr(g_app.locale, .Reply_Placeholder), tx, Rect{tx, pg.by + (pg.btn_h - COMPOSER_LINE_H) * 0.5, tw, COMPOSER_LINE_H}, tw, sm.body_pt - 0.5, len(p_unsent) > 0 ? th.text : th.text_muted, .Regular)
+					draw_agent_logo(&dl, pm.logo_id, pg.model.x + COMPOSER_CHIP_LOGO_X, pg.model.y + pg.model.h * 0.5, 12.5, agent_logo_tint(pm.logo_id, &th))
+					lx := pg.model.x + COMPOSER_CHIP_LABEL_X
+					draw_text_ellipsized(&dl, pm.label, lx, Rect{lx, pg.model.y, max(20, pg.box.x + pg.box.w - lx), pg.model.h}, max(20, pg.box.x + pg.box.w - lx), 12.5, th.text_muted, .Regular)
 				}
 			}
 			split_draw_dividers(&dl, sp, &g_app.split_vis, split_seam_hov, &th) // over the panes' edges
