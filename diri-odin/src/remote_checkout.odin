@@ -13,6 +13,7 @@ import "core:fmt"
 import "core:strings"
 
 CKM_ROW_H :: f32(30)
+CKM_NOTICE_H :: f32(40)
 CKM_LABEL_H :: f32(24)
 CKM_SEP_H :: f32(7)
 CKM_PAD :: f32(6)
@@ -21,6 +22,10 @@ Ckm_Kind :: enum u8 {
 	Machine, // idx 0 = this Mac, i+1 = hosts[i]
 	Connect_Host,
 	Checkout, // idx = execute_checkout_menu_choice index
+	Sandbox_Mode,
+	Sandbox_Profile,  // idx = profile index in g_sandbox.cfg.profiles
+	Sandbox_Notice,   // non-interactive install hint when no runtime is installed
+	Sandbox_Settings, // opens Settings › Sandboxes
 	Remote_Clone,
 }
 
@@ -28,6 +33,7 @@ Ckm_Row :: struct {
 	kind: Ckm_Kind,
 	idx:  int,
 	y:    f32, // offset from the popup top
+	h:    f32,
 }
 
 CKM_MAX :: 64
@@ -37,16 +43,16 @@ Ckm_Layout :: struct {
 	count:   int,
 	height:  f32,
 	label_y: f32,
-	seps:    [4]f32,
+	seps:    [6]f32,
 	nseps:   int,
 }
 
 @(private = "file")
-ckm_push :: proc(L: ^Ckm_Layout, kind: Ckm_Kind, idx: int, y: ^f32) {
+ckm_push :: proc(L: ^Ckm_Layout, kind: Ckm_Kind, idx: int, y: ^f32, h: f32 = CKM_ROW_H) {
 	if L.count >= CKM_MAX do return
-	L.rows[L.count] = Ckm_Row{kind, idx, y^}
+	L.rows[L.count] = Ckm_Row{kind, idx, y^, h}
 	L.count += 1
-	y^ += CKM_ROW_H
+	y^ += h
 }
 
 @(private = "file")
@@ -74,6 +80,21 @@ ckm_layout :: proc(app: ^App_State) -> (L: Ckm_Layout) {
 	if ckm_host() < 0 {
 		ckm_push(&L, .Checkout, 0, &y)
 		ckm_push(&L, .Checkout, 1, &y)
+		if sandbox_platform_supported() {
+			ckm_push(&L, .Sandbox_Mode, 0, &y)
+		}
+		if app.checkout.mode == .Sandbox && sandbox_platform_supported() {
+			sandbox_ensure_loaded()
+			ckm_sep(&L, &y)
+			if sandbox_any_runtime_installed() {
+				for _, pi in g_sandbox.cfg.profiles {
+					ckm_push(&L, .Sandbox_Profile, pi, &y)
+				}
+			} else {
+				ckm_push(&L, .Sandbox_Notice, 0, &y, CKM_NOTICE_H)
+				ckm_push(&L, .Sandbox_Settings, 0, &y)
+			}
+		}
 		if app.checkout.branch_count > 0 do ckm_sep(&L, &y)
 		for b in 0 ..< app.checkout.branch_count do ckm_push(&L, .Checkout, 2 + b, &y)
 	} else {
@@ -85,7 +106,8 @@ ckm_layout :: proc(app: ^App_State) -> (L: Ckm_Layout) {
 
 ckm_item_rect :: proc(popup: Rect, L: ^Ckm_Layout, i: int) -> Rect {
 	if i < 0 || i >= L.count do return {}
-	return Rect{popup.x + 6, popup.y + L.rows[i].y, popup.w - 12, CKM_ROW_H - 2}
+	rh := L.rows[i].h > 0 ? L.rows[i].h : CKM_ROW_H
+	return Rect{popup.x + 6, popup.y + L.rows[i].y, popup.w - 12, rh - 2}
 }
 
 // Roving index that opens on the current choice (the checkout row, as before).
@@ -93,7 +115,9 @@ ckm_initial_index :: proc(app: ^App_State, L: ^Ckm_Layout) -> int {
 	for r, i in L.rows[:L.count] {
 		#partial switch r.kind {
 		case .Checkout:
-			if r.idx == (app.checkout.mode == .New_Worktree ? 1 : 0) do return i
+			if app.checkout.mode != .Sandbox && r.idx == (app.checkout.mode == .New_Worktree ? 1 : 0) do return i
+		case .Sandbox_Mode:
+			if app.checkout.mode == .Sandbox do return i
 		case .Remote_Clone:
 			return i
 		}
@@ -127,6 +151,25 @@ ckm_execute :: proc(app: ^App_State, L: ^Ckm_Layout, i: int) -> (keep_open: bool
 		remote_palette_enter(app)
 	case .Checkout:
 		execute_checkout_menu_choice(app, r.idx)
+	case .Sandbox_Mode:
+		checkout_select_sandbox(&app.checkout)
+		sandbox_probe_async()
+		return true
+	case .Sandbox_Profile:
+		sandbox_ensure_loaded()
+		if r.idx >= 0 && r.idx < len(g_sandbox.cfg.profiles) {
+			p := &g_sandbox.cfg.profiles[r.idx]
+			if sandbox_runtime_installed(p.runtime) {
+				_ = sandbox_select_profile(&g_sandbox.cfg, p.id)
+				sandbox_save_global()
+			} else {
+				g_sandbox.pending_open_tab = true
+			}
+		}
+	case .Sandbox_Notice:
+		return true
+	case .Sandbox_Settings:
+		g_sandbox.pending_open_tab = true
 	case .Remote_Clone:
 	}
 	return false
@@ -158,7 +201,7 @@ ckm_draw :: proc(dl: ^Draw_List, app: ^App_State, popup: Rect, L: ^Ckm_Layout, r
 	hi := ckm_host()
 	for row, i in L.rows[:L.count] {
 		ir := ckm_item_rect(popup, L, i)
-		rov := roving == i
+		rov := roving == i && row.kind != .Sandbox_Notice
 		if rov do draw_rect(dl, ir, th.hover_fill, 8.0)
 		cy := ir.y + ir.h * 0.5
 		lbl := ""
@@ -211,6 +254,45 @@ ckm_draw :: proc(dl: ^Draw_List, app: ^App_State, popup: Rect, L: ^Ckm_Layout, r
 				}
 				draw_ui_icon(dl, .Git_Branch_02, ir.x + 15, cy, 12.5, (sel || rov) ? th.text : th.text_muted)
 			}
+		case .Sandbox_Mode:
+			lbl = sbtr(loc, .Mode_Sandbox)
+			sel = app.checkout.mode == .Sandbox
+			draw_ui_icon(dl, .Package, ir.x + 15, cy, 12.5, sel ? th.status_active : ((sel || rov) ? th.text : th.text_muted))
+		case .Sandbox_Profile:
+			sandbox_ensure_loaded()
+			if row.idx >= 0 && row.idx < len(g_sandbox.cfg.profiles) {
+				p := &g_sandbox.cfg.profiles[row.idx]
+				rt_ok := sandbox_runtime_installed(p.runtime)
+				lbl = fmt.tprintf("%s · %s", sandbox_runtime_name(p.runtime), p.image)
+				sel = rt_ok && g_sandbox.cfg.selected_profile == p.id
+				dim = !rt_ok
+				if !rt_ok {
+					detail = sbtr(loc, .Not_Installed)
+					detail_right = true
+				} else if !p.allow_network {
+					detail = sbtr(loc, .Offline)
+					detail_right = true
+				}
+				ic := p.runtime == .Apple_Container ? UI_Icon.Package : UI_Icon.Laptop
+				draw_ui_icon(dl, ic, ir.x + 15, cy, 12.0, dim ? th.text_muted : ((sel || rov) ? th.text : th.text_muted))
+			}
+		case .Sandbox_Notice:
+			msg := sbtr(loc, .Install_Hint)
+			pad_x := ir.x + 8
+			max_w := max(40.0, ir.w - 16)
+			// Draw cleanly across 2 wrapped lines so nothing clips or truncates.
+			line1, line2 := ckm_wrap_two_lines(msg, max_w, 11.5)
+			if len(line2) > 0 {
+				draw_text_ellipsized(dl, line1, pad_x, Rect{pad_x, ir.y + 3, max_w, 16}, max_w, 11.5, th.text_muted, .Regular)
+				draw_text_ellipsized(dl, line2, pad_x, Rect{pad_x, ir.y + 19, max_w, 16}, max_w, 11.5, th.text_muted, .Regular)
+			} else {
+				draw_text_ellipsized(dl, line1, pad_x, ir, max_w, 11.5, th.text_muted, .Regular)
+			}
+			continue
+		case .Sandbox_Settings:
+			lbl = sbtr(loc, .Settings_Link)
+			draw_ui_icon(dl, .Settings_01, ir.x + 15, cy, 12.0, rov ? th.text : th.text_muted)
+			draw_ui_icon(dl, .Chevron_Right, ir.x + ir.w - 14, cy, 11.0, rov ? th.text : th.text_muted)
 		case .Remote_Clone:
 			host := hi >= 0 ? g_remote.hosts[hi].name : ""
 			st, path, branch := ckm_remote_clone(app)
@@ -253,13 +335,30 @@ ckm_pill_label :: proc(app: ^App_State, buf: []u8) -> string {
 	return fmt.bprintf(buf, "%s", name)
 }
 
-ckm_pill_icon :: proc() -> UI_Icon {
-	return ckm_host() >= 0 ? .Server : .Git_Branch_02
+ckm_pill_icon :: proc(app: ^App_State = nil) -> UI_Icon {
+	if ckm_host() >= 0 do return .Server
+	if app != nil && app.checkout.mode == .Sandbox do return .Package
+	return .Git_Branch_02
+}
+
+@(private = "file")
+ckm_wrap_two_lines :: proc(s: string, max_w, pt: f32) -> (string, string) {
+	if measure_text(s, pt, .Regular) <= max_w do return s, ""
+	best := -1
+	for i in 0 ..< len(s) {
+		if s[i] == ' ' {
+			if measure_text(s[:i], pt, .Regular) <= max_w do best = i
+			else do break
+		}
+	}
+	if best <= 0 || best + 1 >= len(s) do return s, ""
+	return s[:best], strings.trim_left_space(s[best + 1:])
 }
 
 ckm_popup_rect :: proc(app: ^App_State, pill: Rect, width, height: f32) -> (Rect, Ckm_Layout) {
 	L := ckm_layout(app)
-	return anchor_popup(pill, max(256.0, pill.w + 32.0), min(height - 64.0, L.height), width, height), L
+	min_w: f32 = (app.checkout.mode == .Sandbox && ckm_host() < 0) ? 316.0 : 256.0
+	return anchor_popup(pill, max(min_w, pill.w + 32.0), min(height - 64.0, L.height), width, height), L
 }
 
 // Opens (or reopens, after a machine pick) the checkout menu under its pill.
@@ -267,6 +366,9 @@ ckm_open :: proc(app: ^App_State, pill: Rect, width, height: f32, animate := tru
 	if ckm_host() < 0 && app.checkout.loaded_path_len > 0 {
 		path := strings.clone(string(app.checkout.loaded_path_buf[:app.checkout.loaded_path_len]), context.temp_allocator)
 		checkout_sync_for_path(&app.checkout, path, true)
+	}
+	if ckm_host() < 0 && sandbox_platform_supported() {
+		sandbox_probe_async()
 	}
 	pr, L := ckm_popup_rect(app, pill, width, height)
 	if behavior_open_overlay(&app.beh, Overlay_Layer{

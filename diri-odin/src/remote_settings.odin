@@ -11,8 +11,9 @@ import "core:strings"
 import "core:sync"
 import "core:time"
 
-SETTINGS_TAB_HOSTS :: 6
-SETTINGS_TAB_COUNT :: 12
+SETTINGS_TAB_HOSTS     :: 6
+SETTINGS_TAB_SANDBOXES :: 12
+SETTINGS_TAB_COUNT     :: 13
 
 // Rail position of a settings tab.
 settings_nav_pos :: proc(tab: int) -> int {
@@ -40,10 +41,11 @@ settings_nav_order :: proc(tab: int) -> int {
 	case SETTINGS_TAB_MCP:      return 5 // mcpx_settings.odin
 	case 3:                     return 6 // Events
 	case 4:                     return 7 // Notifications
-	case SETTINGS_TAB_HOSTS:    return 8
-	case SETTINGS_TAB_PHONE:    return 9
-	case SETTINGS_TAB_KEYBOARD: return 10 // keys_settings.odin
-	case SETTINGS_TAB_ABOUT:    return 11
+	case SETTINGS_TAB_HOSTS:     return 8
+	case SETTINGS_TAB_SANDBOXES: return 9 // sandbox_ui.odin
+	case SETTINGS_TAB_PHONE:     return 10
+	case SETTINGS_TAB_KEYBOARD:  return 11 // keys_settings.odin
+	case SETTINGS_TAB_ABOUT:     return 12
 	}
 	return tab
 }
