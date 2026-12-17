@@ -455,23 +455,35 @@ agent_events_clear_plan :: proc(thread_id: string) {
 	ae_save_locked(thread_id, st)
 }
 
-agent_events_clear_thread :: proc(thread_id: string) {
-	if len(thread_id) == 0 do return
-	h := ae_heap()
+// Forgets threads that are closed or archived once more than a few are kept. One that comes back
+// reads its to-dos and plan from disk. Between frames only: agent_events_for_thread hands out pointers.
+AGENT_EVENTS_KEEP_CLOSED :: 32
+
+agent_events_forget_closed :: proc(threads: []Store_Thread) {
+	room := len(threads) + AGENT_EVENTS_KEEP_CLOSED
 	sync.mutex_lock(&g_agent_events_mu)
 	defer sync.mutex_unlock(&g_agent_events_mu)
+	if len(g_agent_events) <= room && len(g_agent_events_loaded) <= room do return
+	open := make(map[string]bool, len(threads), context.temp_allocator)
+	for &t in threads do if !t.archived do open[t.id] = true
+	gone := make([dynamic]string, context.temp_allocator)
+	for k in g_agent_events do if k not_in open do append(&gone, strings.clone(k, context.temp_allocator))
+	for k in g_agent_events_loaded do if k not_in open && k not_in g_agent_events do append(&gone, strings.clone(k, context.temp_allocator))
+	for tid in gone do ae_clear_thread_locked(tid)
+}
+
+agent_events_clear_thread :: proc(thread_id: string) {
+	if len(thread_id) == 0 do return
+	sync.mutex_lock(&g_agent_events_mu)
+	defer sync.mutex_unlock(&g_agent_events_mu)
+	ae_clear_thread_locked(thread_id)
+}
+
+@(private = "file")
+ae_clear_thread_locked :: proc(thread_id: string) {
+	h := ae_heap()
 	if g_agent_events != nil {
-		k_owned := ""
-		st: ^Agent_Thread_Events = nil
-		for k, v in g_agent_events {
-			if k == thread_id {
-				k_owned = k
-				st = v
-				break
-			}
-		}
-		if st != nil {
-			delete_key(&g_agent_events, k_owned)
+		if k_owned, st := delete_key(&g_agent_events, thread_id); st != nil {
 			delete(k_owned, h)
 			ae_clear_todos(&st.todos)
 			delete(st.todos)
@@ -490,19 +502,8 @@ agent_events_clear_thread :: proc(thread_id: string) {
 		}
 	}
 	if g_agent_events_loaded != nil {
-		k_loaded := ""
-		found := false
-		for k in g_agent_events_loaded {
-			if k == thread_id {
-				k_loaded = k
-				found = true
-				break
-			}
-		}
-		if found {
-			delete_key(&g_agent_events_loaded, k_loaded)
-			delete(k_loaded, h)
-		}
+		k_loaded, was := delete_key(&g_agent_events_loaded, thread_id)
+		if was do delete(k_loaded, h)
 	}
 }
 

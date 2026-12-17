@@ -304,7 +304,7 @@ Store_Thread :: struct {
 	// In the app only: what of `messages` has arrived (state_tail.odin)
 	wire:                    Thread_Wire,
 	load_from:               int, // messages below this are still to be fetched
-	load_hash:               u64,
+	load_hash:               State_Chain,
 	blank:                   int, // messages below this have nothing to show yet
 }
 

@@ -7250,7 +7250,16 @@ app_frame :: proc "c" (
 							continue
 						}
 						f_run0, f_seg0 := g_app.words_wi.run_count, g_app.words_wi.seg_count
-						defer chat_height_cache_put(p_cache, mi, m_key, cy - m_y, cy - m_y)
+						m_waits := g_words_img_waits
+						defer {
+							total := cy - m_y
+							if chat_height_waited(p_cache, mi, m_key) { // an image above the view came: what is being read stays put
+								adj := group_anchor_adjust(p_cache, mi, total, m_y, p_vp.y, &p_scroll.offset, false)
+								if is_foc do words_sel_shift(&g_app.words_sel, -adj)
+								cy += adj
+							}
+							chat_height_cache_put(p_cache, mi, m_key, total, total, g_words_img_waits != m_waits)
+						}
 						defer if is_foc do chat_find_note_runs(mi, &g_app.words_wi, f_run0, f_seg0)
 						if m.from_user {
 							u_zoom := ZOOM_KEY_CHAT | u64(pi + 1) << 40 | u64(mi) << 8
@@ -7562,7 +7571,7 @@ app_frame :: proc "c" (
 						m_is_last := (mi == len(active_live.messages) - 1)
 						m_live := mi == grp_live
 						_ = m_is_last
-						m_key := chat_msg_height_key(&m, col_w - g_app.reply_inset, chat_sm.body_pt, m_live, len(m.steps) > 0 && msg_steps_is_open(&m, m_live))
+						m_key := chat_msg_height_key(&m, col_w, chat_sm.body_pt, m_live, len(m.steps) > 0 && msg_steps_is_open(&m, m_live), g_app.reply_inset)
 						m_key = group_height_salt(m_key, &g_app, &m, grp_inline && m_live)
 						r_head := m.from_user ? Reply_Head.First : reply_head_kind(active_live.messages[:], mi, active_live.model_id) // msg_header.odin
 						r_ends := m.from_user ? true : reply_run_ends(active_live.messages[:], mi, active_live.id, active_live.model_id, grp_live)
@@ -7588,10 +7597,14 @@ app_frame :: proc "c" (
 							cy += ce.total_h
 							continue
 						}
+						m_waits := g_words_img_waits
 						defer {
 							total := cy - msg_y_start
-							cy += group_anchor_adjust(&g_app.chat_h_cache, mi, total, msg_y_start, chat_vp.y, &g_app.chat_scroll.offset, g_app.follow_chat_bottom)
-							chat_height_cache_put(&g_app.chat_h_cache, mi, m_key, total, m.from_user ? total - USER_TURN_GAP : max(24.0, total))
+							arrived := chat_height_waited(&g_app.chat_h_cache, mi, m_key) // only its images changed
+							adj := group_anchor_adjust(&g_app.chat_h_cache, mi, total, msg_y_start, chat_vp.y, &g_app.chat_scroll.offset, g_app.follow_chat_bottom && !arrived)
+							if arrived do words_sel_shift(&g_app.words_sel, -adj)
+							cy += adj
+							chat_height_cache_put(&g_app.chat_h_cache, mi, m_key, total, m.from_user ? total - USER_TURN_GAP : max(24.0, total), g_words_img_waits != m_waits)
 							chat_find_note_runs(mi, &g_app.words_wi, f_run0, f_seg0)
 						}
 						if m.from_user {

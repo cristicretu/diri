@@ -1260,6 +1260,7 @@ journal_daemon_close_thread :: proc(d: ^Daemon, tid: string) -> bool {
 	ti := store_find_thread(&d.state, tid)
 	if ti < 0 do return false
 	_ = journal_daemon_close_at(d, ti)
+	agent_events_forget_closed(d.state.threads[:])
 	return true
 }
 

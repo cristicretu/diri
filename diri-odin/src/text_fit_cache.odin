@@ -3,47 +3,53 @@ package diri
 import "core:sync"
 import "core:testing"
 
-// Remembers where draw_text_ellipsized cuts a line, so a steady frame does not re-measure it.
-// The platform shape cache only keeps strings up to 128 bytes; a longer line (a tool call in the
-// expanded work log) paid one full CoreText shape for the fit test plus ~10 prefix shapes for the
-// binary search on every frame: ~2 ms for an open work log while scrolling.
-// Direct-mapped, 512 entries x 24 B. Keyed by the text bytes, size, style and available width.
+// Remembers where draw_text_ellipsized cuts a line, so a steady frame does not measure it again.
+// The platform keeps the widths of strings up to 128 bytes, so this is for longer ones: a 384-byte
+// line cut at 900 pt takes 200 us to measure (text_fit_prefix) and 0.1 us to look up here. For a
+// short label the two cost the same.
+// Direct-mapped, 512 entries. Main thread only.
 
 TEXT_FIT_CACHE_CAP :: 512
 
+// Every field decides the cut, and all of them are compared.
+Text_Fit_Key :: struct {
+	text:     u64, // text_hash
+	len:      int,
+	size_pt:  f32,
+	max_w:    f32,
+	style:    Font_Style,
+	font_gen: u32, // font_style_gen
+}
+
 Text_Fit_Entry :: struct {
-	hash:   u64,
-	key:    u64, // len | size_q | style | width_q
-	cut:    i32, // -1: fits whole; else bytes kept before "…"
-	_pad:   i32,
+	key: Text_Fit_Key,
+	cut: int, // -1: fits whole; else bytes kept before "…"
 }
 
 @(private = "file")
 g_text_fit: [TEXT_FIT_CACHE_CAP]Text_Fit_Entry
 
-text_fit_key :: proc(text: string, size_pt, max_w: f32, style: Font_Style) -> (hash: u64, key: u64) {
-	h: u64 = 14695981039346656037
-	for i in 0 ..< len(text) {
-		h ~= u64(text[i])
-		h *= 1099511628211
-	}
-	if h == 0 do h = 1
-	size_q := u64(u32(size_pt * 8.0 + 0.5)) & 0xFFFF
-	width_q := u64(u32(max(0, max_w) * 4.0 + 0.5)) & 0xFFFFF
-	key = (u64(len(text)) & 0xFFFFF) | (size_q << 20) | (u64(u8(style)) << 36) | (width_q << 40)
-	return h, key
+text_fit_key :: proc(text: string, size_pt, max_w: f32, style: Font_Style) -> Text_Fit_Key {
+	return {text_hash(text), len(text), size_pt, max_w, style, font_style_gen(style)}
 }
 
-text_fit_lookup :: proc(hash, key: u64) -> (cut: int, ok: bool) {
-	e := &g_text_fit[(hash ~ (key * 0x9E3779B97F4A7C15)) & (TEXT_FIT_CACHE_CAP - 1)]
-	if e.hash != hash || e.key != key do return 0, false
-	return int(e.cut), true
+@(private = "file")
+text_fit_slot :: proc(k: Text_Fit_Key) -> ^Text_Fit_Entry {
+	h := k.text ~ (u64(transmute(u32)k.max_w) << 32 | u64(transmute(u32)k.size_pt)) ~ u64(k.style) << 24
+	return &g_text_fit[(h * 0x9E3779B97F4A7C15) >> 55]
 }
 
-text_fit_store :: proc(hash, key: u64, cut: int) {
-	e := &g_text_fit[(hash ~ (key * 0x9E3779B97F4A7C15)) & (TEXT_FIT_CACHE_CAP - 1)]
-	e^ = Text_Fit_Entry{hash = hash, key = key, cut = i32(cut)}
+text_fit_lookup :: proc(key: Text_Fit_Key) -> (cut: int, ok: bool) {
+	e := text_fit_slot(key)
+	if e.key != key do return 0, false
+	return e.cut, true
 }
+
+text_fit_store :: proc(key: Text_Fit_Key, cut: int) {
+	text_fit_slot(key)^ = {key, cut}
+}
+
+#assert(TEXT_FIT_CACHE_CAP == 1 << (64 - 55))
 
 @(test)
 text_fit_cache_hit_draws_same_quads :: proc(t: ^testing.T) {
