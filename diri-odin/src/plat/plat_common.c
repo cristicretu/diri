@@ -1266,13 +1266,24 @@ static void image_decode(void *ctx) {
     s->px = px;
 }
 
+static uint32_t g_img_gen;
+uint32_t diri_os_image_gen(void) { return g_img_gen; } // changes whenever an image finishes loading
+
 static void image_done(void *ctx) {
     ImageSlot *s = ctx;
+    g_img_gen++;
     if (s->px) image_put(s->px, s->pw, s->ph, s->uv); // before it is ready: a restart forgets ready ones
     s->state = s->px ? 2 : -1;
     free(s->px);
     s->px = NULL;
     diri_os_request_render();
+}
+
+// Tests: images asked for from now on stay "loading"; off finishes them.
+static bool g_held_images;
+void diri_os_headless_images_hold(bool on) {
+    g_held_images = on;
+    for (int i = 0; !on && i < 64; i++) if (g_images[i].state == 1) { image_decode(&g_images[i]); image_done(&g_images[i]); }
 }
 
 int32_t diri_os_image_slot(const char *url, float *w, float *h, float *u0, float *v0, float *u1, float *v1) {
@@ -1287,7 +1298,8 @@ int32_t diri_os_image_slot(const char *url, float *w, float *h, float *u0, float
         if (strlen(url) >= sizeof s->url) return -1;
         strcpy(s->url, url);
         s->state = 1;
-        if (g_inline_images) { image_decode(s); image_done(s); }
+        if (g_held_images) {}
+        else if (g_inline_images) { image_decode(s); image_done(s); }
         else diri_os_dispatch_async_bg(image_decode, image_done, s);
     }
     if (s->state != 2) return s->state == 1 ? 0 : -1;

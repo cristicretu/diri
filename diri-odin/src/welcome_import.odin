@@ -409,7 +409,7 @@ wl_herdr_bg_done :: proc "c" (_: rawptr) {
 	diri1_scan_destroy(&scan)
 	wl_plan_destroy(&g_wl_herdr_bg)
 	g_wl_herdr_in_flight = false
-	term_old_d1_done(&g_app) // term_family_app.odin
+	ui_imported_done(&g_app) // diri1_earlier.odin
 	diri_os_request_render()
 }
 

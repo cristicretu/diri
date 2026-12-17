@@ -83,7 +83,7 @@ Daemon :: struct {
 	state_path:     string,
 	state:          Store_State,
 	clients:        [dynamic]Daemon_Client_Conn,
-	tail_sent:      map[string]u64, // what the last broadcast said each chat's messages hash to
+	tail_sent:      map[string]State_Chain, // what the last broadcast said each chat's messages hash to
 	jobs:           [dynamic]Daemon_Job,
 	title_jobs:     [dynamic]Daemon_Title_Job,
 	prewarm:        Daemon_Prewarm, // standby local Claude process while user types a new chat (daemon_prewarm.odin)
@@ -304,6 +304,7 @@ daemon_build_state_event :: proc(d: ^Daemon, allocator := context.temp_allocator
 	strings.write_string(&sb, "{\"ev\":\"state\",\"state\":")
 	for &t in d.state.threads do live_sync_thread(d, &t) // live_turns.odin
 	store_state_write_json(&sb, &d.state, true, for_clients = true, tail = tail)
+	store_problems_write(&sb) // store_notice.odin
 	strings.write_byte(&sb, '}')
 	return strings.to_string(sb)
 }
@@ -2785,7 +2786,7 @@ daemon_run :: proc(sock_path, state_path: string) -> int {
 
 	is_owner_daemon := dlife_is_home_daemon(sock_path) // daemon_life.odin
 	if len(state_path) > 0 {
-		store_state_load(state_path, &d.state)
+		_ = store_state_open(state_path, &d.state)
 		daemon_repair_legacy_messages(&d)
 		daemon_handoff_resume(&d) // adopts agents from an upgrade handoff, if any
 		_ = remote_turns_adopt(&d) // remote_chat_adopt.odin: turns still running on their hosts
@@ -3285,7 +3286,7 @@ test_daemon_queue_steer_and_persistence :: proc(t: ^testing.T) {
 	})
 
 	// 1. Default followup_mode == 0 (Queue): sending while running enqueues FIFO without interrupting!
-	testing.expect_value(t, d.state.prefs.followup_mode, 0)
+	testing.expect_value(t, d.state.prefs.followup_mode, Followup_Mode.Queue)
 	daemon_handle_client_line(&d, -1, `{"op":"send","thread_id":"t-qtest","group_idx":0,"model_id":"claude-haiku-4-5","prompt":"Second queued","cwd":""}`)
 	daemon_handle_client_line(&d, -1, `{"op":"send","thread_id":"t-qtest","group_idx":0,"model_id":"claude-haiku-4-5","prompt":"Third queued","cwd":""}`)
 	testing.expect_value(t, len(d.state.threads[0].queued), 2)
@@ -3294,7 +3295,7 @@ test_daemon_queue_steer_and_persistence :: proc(t: ^testing.T) {
 	testing.expect_value(t, len(d.jobs), 1)
 
 	// 2. Queued messages + followup_mode survive JSON serialization roundtrip!
-	d.state.prefs.followup_mode = 1
+	d.state.prefs.followup_mode = .Steer
 	sb: strings.Builder
 	strings.builder_init(&sb)
 	defer strings.builder_destroy(&sb)
@@ -3303,7 +3304,7 @@ test_daemon_queue_steer_and_persistence :: proc(t: ^testing.T) {
 	store_state_init(&st2)
 	defer store_state_destroy(&st2)
 	testing.expect(t, store_state_parse_json(transmute([]u8)strings.to_string(sb), &st2), "state with queued messages parses")
-	testing.expect_value(t, st2.prefs.followup_mode, 1)
+	testing.expect_value(t, st2.prefs.followup_mode, Followup_Mode.Steer)
 	testing.expect_value(t, len(st2.threads[0].queued), 2)
 	testing.expect_value(t, st2.threads[0].queued[0].prompt, "Second queued")
 	testing.expect_value(t, st2.threads[0].queued[1].prompt, "Third queued")

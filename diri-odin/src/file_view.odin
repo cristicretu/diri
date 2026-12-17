@@ -70,7 +70,7 @@ Files_View :: struct {
 	idx_cwd_len:  int,
 	rows:         [dynamic]Ftree_Row,
 	rows_dirty:   bool,
-	expanded:     map[string]bool,
+	expanded:     map[Path_Key]bool, // open folders (path_keys.odin)
 	matches:      [dynamic]i32, // filter results: path indices
 	match_q:      [256]u8,
 	match_q_len:  int,
@@ -458,13 +458,8 @@ fv_reveal :: proc(rel: string) {
 	if x == nil do return
 	for i in 0 ..< len(rel) {
 		if rel[i] != '/' do continue
-		dir := rel[:i]
-		if !g_fv.expanded[dir] {
-			if _, has := g_fv.expanded[dir]; has {
-				g_fv.expanded[dir] = true
-			} else {
-				g_fv.expanded[strings.clone(dir)] = true
-			}
+		if key := path_key(path_root(x.root), rel[:i]); !g_fv.expanded[key] {
+			path_keys_set(&g_fv.expanded, key, true)
 			g_fv.rows_dirty = true
 		}
 	}
@@ -484,7 +479,7 @@ fv_reveal :: proc(rel: string) {
 
 @(private = "file")
 fv_is_open :: proc(t: ^Ftree, node: i32, ud: rawptr) -> bool {
-	return g_fv.expanded[t.nodes[node].path]
+	return fv_dir_is_open(t.nodes[node].path)
 }
 
 fv_rows_refresh :: proc() {
@@ -496,12 +491,12 @@ fv_rows_refresh :: proc() {
 	g_fv.tree_cur = clamp(g_fv.tree_cur, 0, max(0, len(g_fv.rows) - 1))
 }
 
+fv_dir_is_open :: proc(path: string) -> bool {
+	return g_fv.expanded[path_key(path_root(fv_root()), path)]
+}
+
 fv_toggle_dir :: proc(path: string) {
-	if _, has := g_fv.expanded[path]; has {
-		g_fv.expanded[path] = !g_fv.expanded[path]
-	} else {
-		g_fv.expanded[strings.clone(path)] = true
-	}
+	path_keys_toggle(&g_fv.expanded, path_key(path_root(fv_root()), path))
 	g_fv.rows_dirty = true
 }
 
@@ -779,7 +774,7 @@ fv_draw_side :: proc(dl: ^Draw_List, th: ^Theme, app: ^App_State, r: Rect, mx, m
 				c = v.counts[n.path]
 			}
 			sel := (focused && v.focus == .Tree && i == v.tree_cur) || (!is_dir && n.path == open_rel)
-			fv_draw_tree_row(dl, th, rr, row.depth, row.name, "", is_dir, is_dir && v.expanded[n.path], st, c[0], c[1],
+			fv_draw_tree_row(dl, th, rr, row.depth, row.name, "", is_dir, is_dir && fv_dir_is_open(n.path), st, c[0], c[1],
 				is_dir && x.changed[row.node], sel, hov_tree && rect_contains(rr, mx, my), hov_tree, !is_dir && file_opens_externally(n.path))
 		}
 		if len(v.rows) == 0 do draw_text_center(dl, "No files", Rect{tr.x, tr.y, tr.w, 60}, 12, th.text_muted)
@@ -1830,7 +1825,7 @@ fv_tree_key :: proc(ev: Event) -> bool {
 		if filtering || v.tree_cur >= len(v.rows) do return false
 		row := v.rows[v.tree_cur]
 		n := &x.tree.nodes[row.node]
-		open := n.entry < 0 && v.expanded[n.path]
+		open := n.entry < 0 && fv_dir_is_open(n.path)
 		if ev.key == .Right {
 			if n.entry < 0 && !open {
 				fv_toggle_dir(n.path)

@@ -84,7 +84,7 @@ d1_sid_hash :: proc(sid: string) -> u64 {
 	return hash.fnv64a(transmute([]u8)sid)
 }
 
-// The row's id, and its terminal's. ("d1-<n>" were the row ids of earlier builds.)
+// The row's id, and its terminal's.
 d1_row_id :: proc(h: u64) -> string {return d1_term_id(h)}
 d1_term_id :: proc(h: u64) -> string {return fmt.tprintf("d1%016x", h)}
 
@@ -126,12 +126,19 @@ d1_row_of :: proc(app: ^App_State, sid: string) -> string {
 	if r == nil do return ""
 	if !r.taken do return d1_row_agent_id(r)
 	if len(r.resume) > 0 do for i in 0 ..< app.agent_count do if dup_row_resume(&app.agents[i]) == r.resume do return agent_id(&app.agents[i])
-	return strings.has_prefix(r.row, "term-") ? "" : r.row // "term-<n>" is another row in the next launch
+	return r.row
 }
 
 d1_row_find :: proc(d: ^D1_Rows, h: u64) -> ^D1_Row {
 	i, ok := d.index[h]
 	return ok ? &d.rows[i] : nil
+}
+
+// The entry behind a row's or terminal's id was closed. False for every other id.
+d1_row_closed :: proc(d: ^D1_Rows, id: string) -> bool {
+	h := d1_hash_of_row(id) or_return
+	r := d1_row_find(d, h)
+	return r != nil && r.closed
 }
 
 @(private = "file")
@@ -172,7 +179,7 @@ d1_rows_append :: proc(d: ^D1_Rows, r: D1_Row) -> ^D1_Row {
 
 d1_rows_json :: proc(d: ^D1_Rows, allocator := context.temp_allocator) -> string {
 	sb := strings.builder_make(0, 1024 + len(d.rows) * 400, allocator)
-	strings.write_string(&sb, "{\"version\":1,\"tabs\":[")
+	fmt.sbprintf(&sb, `{{"version":%d,"tabs":[`, STORE_VERSION[.Diri1_Rows])
 	for t, i in d.tabs {
 		if i > 0 do strings.write_byte(&sb, ',')
 		json_write_str(&sb, t)
@@ -217,12 +224,13 @@ d1_rows_json :: proc(d: ^D1_Rows, allocator := context.temp_allocator) -> string
 }
 
 d1_rows_parse :: proc(d: ^D1_Rows, data: []u8) -> bool {
-	v, err := json.parse(data, allocator = context.temp_allocator)
-	if err != .None do return false
-	root, ok := v.(json.Object)
-	if !ok do return false
-	arr, aok := root["rows"].(json.Array)
-	if !aok do return false
+	root, _ := store_parse(.Diri1_Rows, data)
+	if root == nil do return false
+	return d1_rows_from_json(d, root)
+}
+
+d1_rows_from_json :: proc(d: ^D1_Rows, root: json.Object) -> bool {
+	arr := root["rows"].(json.Array) or_return
 	tabs, _ := root["tabs"].(json.Array)
 	for t in tabs do if s, is_s := t.(json.String); is_s do append(&d.tabs, strings.clone(string(s)))
 	for e in arr {
@@ -261,12 +269,7 @@ d1_rows_load :: proc(d: ^D1_Rows) {
 	if d.loaded do return
 	d.loaded = true
 	if len(d.path) == 0 do return
-	data, err := os.read_entire_file_from_path(d.path, context.temp_allocator)
-	if err != nil do return
-	if !d1_rows_parse(d, data) {
-		// Never overwrite what can't be read: keep it next to the new one.
-		_ = os.rename(d.path, fmt.tprintf("%s.unreadable", d.path))
-	}
+	if root, _ := store_open(.Diri1_Rows, d.path); root != nil do _ = d1_rows_from_json(d, root)
 }
 
 @(private = "file")
@@ -294,7 +297,7 @@ d1_rows_write_done :: proc "c" (p: rawptr) {
 }
 
 d1_rows_save :: proc(d: ^D1_Rows, now := false) {
-	if !d.dirty || len(d.path) == 0 || (d.writing && !now) do return
+	if !d.dirty || len(d.path) == 0 || (d.writing && !now) || !store_may_write(d.path) do return
 	d.dirty = false
 	body := d1_rows_json(d)
 	diri_posix_mkdir_0700(strings.clone_to_cstring(d.path[:strings.last_index_byte(d.path, '/')], context.temp_allocator))
@@ -656,7 +659,7 @@ d1_rows_tick :: proc(app: ^App_State) {
 		if !d.back_waits {
 			d.has_scan = false
 			diri1_scan_destroy(&d.scan)
-			term_old_d1_done(app) // term_family_app.odin
+			ui_imported_done(app) // diri1_earlier.odin
 		}
 	}
 	if app.elapsed_sec < d.next_s do return
@@ -735,7 +738,7 @@ d1_rows_cwd :: proc(app: ^App_State, a: ^Agent_Thread, cwd: string) -> string {
 // ui-state.json keeps what is saved about an entry whose row isn't there yet.
 d1_rows_keeps :: proc(app: ^App_State, id: string) -> bool {
 	h, ok := d1_hash_of_row(id)
-	if !ok do return g_d1_earlier.ran && d1_old_number(id) > 0 // until the first scan is in
+	if !ok do return false
 	d1_rows_load(&app.d1_rows)
 	r := d1_row_find(&app.d1_rows, h)
 	return r != nil && !r.closed && !r.shown

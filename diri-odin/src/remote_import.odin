@@ -65,9 +65,9 @@ remote_import_drop_known :: proc(targets: ^[dynamic]string, existing: []string, 
 
 // The host names this app has saved (read-only).
 remote_saved_host_names :: proc(allocator := context.temp_allocator) -> []string {
-	data, err := os.read_entire_file_from_path(fmt.tprintf("%s/hosts.json", diri_data_dir(context.temp_allocator)), context.temp_allocator)
-	if err != nil do return nil
-	hosts := remote_parse_hosts(data, context.temp_allocator)
+	root, _ := store_read(.Hosts, fmt.tprintf("%s/hosts.json", diri_data_dir(context.temp_allocator)))
+	if root == nil do return nil
+	hosts := remote_hosts_from_json(root, context.temp_allocator)
 	out := make([]string, len(hosts), allocator)
 	for h, i in hosts do out[i] = h.name
 	return out

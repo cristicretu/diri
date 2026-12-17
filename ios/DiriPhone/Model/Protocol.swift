@@ -237,7 +237,35 @@ enum AttentionLevel: Int, Comparable, Sendable {
 
 // MARK: - Session
 
-struct SessionRecord: Codable, Identifiable, Hashable, Sendable {
+/// One session, as its Mac sends it. What a Diri 1.0 Mac leaves out is worked
+/// out once, in `init(from:)`, so nothing past it asks which Diri answered to
+/// know what to show.
+struct SessionRecord: Identifiable, Hashable, Sendable {
+    /// What a session opens as.
+    enum Surface: Hashable, Sendable {
+        case chat, terminal, note
+
+        /// 1.0 does not say: its agents open as chats, its shells as terminals.
+        init(wire: String?, kind: AgentKind) {
+            switch wire {
+            case "chat": self = .chat
+            case "note": self = .note
+            // One a newer Mac has a name for still has a screen to show.
+            case .some: self = .terminal
+            case nil: self = kind.id == AgentKind.shell.id ? .terminal : kind.id == AgentKind.note.id ? .note : .chat
+            }
+        }
+    }
+
+    /// Whose row this is, and so what can be asked about it.
+    enum Origin: Hashable, Sendable {
+        /// Sends whole rows with its events, and settles and snoozes them.
+        case odin
+        case diri1
+        /// A note written here that no Mac lists yet.
+        case phone
+    }
+
     var id: String
     var kind: AgentKind
     var foregroundAgent: AgentKind?
@@ -264,8 +292,10 @@ struct SessionRecord: Codable, Identifiable, Hashable, Sendable {
     /// the wire; shown only when more than one gateway is reachable.
     var gateway: String?
 
+    var surface: Surface
+    var origin: Origin
+
     // Sent by Macs that list `messages` among their features; absent before.
-    var surface: String?
     var model: ModelName?
     /// The agent's last words, plain.
     var preview: String?
@@ -300,6 +330,10 @@ struct SessionRecord: Codable, Identifiable, Hashable, Sendable {
     /// `is_auxiliary_terminal`: a shell an agent's workbench opened. The Mac
     /// shows it inside that agent's workbench, never as a sidebar row.
     var isAuxiliaryTerminal: Bool { kind.id == AgentKind.shell.id && parent != nil }
+    /// One of Odin's own chats, which can be stopped, pinned and renamed here.
+    var isOdinChat: Bool { origin == .odin && surface == .chat }
+    /// A 1.0 agent runs in a terminal, which can be shown instead of its chat.
+    var hasAgentTerminal: Bool { origin == .diri1 && surface == .chat }
     var isHibernated: Bool { hibernation != nil }
 
     var hasEnded: Bool {
@@ -330,6 +364,60 @@ struct SessionRecord: Codable, Identifiable, Hashable, Sendable {
         case .idleSeen: return .idleSeen
         case .none: return .none
         }
+    }
+}
+
+extension SessionRecord: Decodable {
+    private enum CodingKeys: String, CodingKey {
+        case id, kind, foregroundAgent, cwd, projectID, worktreePath, gitBranch, title, status, needsInput, parent, parentID
+        case createdAt, updatedAt, lastSeenAt, pinned, archivedAt, host, hibernation, noteId
+        case surface, model, preview, activity, turnStartedAt, changes, settled, error, approval, approvalCount, ask, permMode, snoozedUntil
+    }
+
+    init(from decoder: Decoder) throws {
+        let row = try decoder.container(keyedBy: CodingKeys.self)
+        func optional<Value: Decodable>(_ key: CodingKeys) throws -> Value? { try row.decodeIfPresent(Value.self, forKey: key) }
+
+        id = try row.decode(String.self, forKey: .id)
+        kind = try row.decode(AgentKind.self, forKey: .kind)
+        foregroundAgent = try optional(.foregroundAgent)
+        cwd = try row.decode(String.self, forKey: .cwd)
+        projectID = try row.decode(String.self, forKey: .projectID)
+        worktreePath = try optional(.worktreePath)
+        gitBranch = try optional(.gitBranch)
+        title = try row.decode(String.self, forKey: .title)
+        status = try row.decode(SessionStatus.self, forKey: .status)
+        needsInput = try optional(.needsInput)
+        parent = try optional(.parent)
+        parentID = try optional(.parentID)
+        createdAt = try row.decode(Double.self, forKey: .createdAt)
+        updatedAt = try row.decode(Double.self, forKey: .updatedAt)
+        lastSeenAt = try optional(.lastSeenAt)
+        pinned = try row.decode(Bool.self, forKey: .pinned)
+        archivedAt = try optional(.archivedAt)
+        host = try optional(.host)
+        hibernation = try optional(.hibernation)
+        noteId = try optional(.noteId)
+        gateway = nil
+
+        // On every row Odin sends and on none from Diri 1.0.
+        let shows: String? = try optional(.surface)
+        origin = shows == nil ? .diri1 : .odin
+        surface = Surface(wire: shows, kind: kind)
+
+        model = try optional(.model)
+        preview = try optional(.preview)
+        activity = try optional(.activity)
+        turnStartedAt = try optional(.turnStartedAt)
+        changes = try optional(.changes)
+        settled = try optional(.settled)
+        error = try optional(.error)
+        approval = try optional(.approval)
+        approvalCount = try optional(.approvalCount)
+        ask = try optional(.ask)
+        permMode = try optional(.permMode)
+        snoozedUntil = try optional(.snoozedUntil)
+        if ask == nil, approval == nil, case .needsInput = status { ask = needsInput.flatMap(AgentAsk.init(menu:)) }
     }
 }
 
@@ -390,13 +478,13 @@ struct ApprovalRequest: Codable, Hashable, Sendable {
     var previewPath: String?
 }
 
-struct AgentAsk: Codable, Hashable, Sendable {
-    struct Option: Codable, Hashable, Sendable {
+struct AgentAsk: Decodable, Hashable, Sendable {
+    struct Option: Decodable, Hashable, Sendable {
         var label: String
         var description: String?
     }
 
-    struct Question: Codable, Hashable, Sendable {
+    struct Question: Decodable, Hashable, Sendable {
         var header: String?
         var question: String
         var multiSelect: Bool?
@@ -405,6 +493,23 @@ struct AgentAsk: Codable, Hashable, Sendable {
 
     var id: String
     var questions: [Question]
+    /// A Diri 1.0 agent's numbered menu. It is answered by typing the number
+    /// into that agent's terminal, so it takes none of the person's own words
+    /// and cannot be dismissed from here.
+    var isTerminalMenu = false
+
+    private enum CodingKeys: String, CodingKey { case id, questions }
+}
+
+extension AgentAsk {
+    /// Nil when the agent waits for something other than a choice.
+    init?(menu detail: NeedsInputDetail) {
+        guard let options = detail.options, !options.isEmpty else { return nil }
+        let question = detail.promptExcerpt ?? detail.summary ?? "Waiting for you"
+        self.init(id: "menu:" + question,
+                  questions: [Question(question: question, multiSelect: false, options: options.map { Option(label: $0) })],
+                  isTerminalMenu: true)
+    }
 }
 
 struct ModelName: Codable, Hashable, Sendable {

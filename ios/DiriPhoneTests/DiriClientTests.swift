@@ -33,6 +33,20 @@ final class DiriClientTests: XCTestCase {
         XCTAssertEqual(request.httpMethod, "GET")
     }
 
+    /// The Mac has no route for a 1.0 agent's menu: the choice is typed.
+    func testATerminalMenuIsAnsweredWithItsNumber() async throws {
+        let menu = try XCTUnwrap(AgentAsk(menu: .init(promptExcerpt: "Proceed?", options: ["Yes", "Yes, always", "No"])))
+        StubProtocol.respond(json: #"{"ok":true}"#)
+        try await client.answer(menu, [(question: "Proceed?", labels: ["No"], text: nil)], sessionID: "s_a")
+        XCTAssertEqual(StubProtocol.lastRequest?.url?.path, "/api/session/s_a/input")
+        let body = try JSONSerialization.jsonObject(with: XCTUnwrap(StubProtocol.lastBody)) as? [String: Any]
+        XCTAssertEqual(body?["data"] as? String, Data("3".utf8).base64EncodedString())
+
+        let ask = AgentAsk(id: "q1", questions: menu.questions)
+        try await client.answer(ask, [(question: "Proceed?", labels: ["No"], text: nil)], sessionID: "s_a")
+        XCTAssertEqual(StubProtocol.lastRequest?.url?.path, "/api/session/s_a/answer")
+    }
+
     func testInputNamesTheBatchAndLearnsWhetherResendIsSafe() async throws {
         StubProtocol.respond(json: #"{"ok":true,"once":true}"#)
         let once = try await client.input(Array("hi\r".utf8), to: "s_a", batchID: "b1")
@@ -412,7 +426,7 @@ final class DiriClientTests: XCTestCase {
         var s = SessionRecord(
             id: "s1", kind: .claudeCode, cwd: "/r", projectID: "p", title: "Snoozed chat",
             status: .idle, createdAt: 1_699_990_000_000, updatedAt: 1_699_999_000_000,
-            pinned: false, surface: "chat", snoozedUntil: 1_700_003_600_000
+            pinned: false, surface: .chat, origin: .odin, snoozedUntil: 1_700_003_600_000
         )
         let itemsClosed = SidebarOutline.build([s], projects: [:], state: .init(), now: now)
         XCTAssertTrue(itemsClosed.contains(.snoozed(count: 1, open: false)))

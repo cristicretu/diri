@@ -490,7 +490,6 @@ App_State :: struct {
 
 	// Live interactive Terminal PTY sessions (TUI agents + shells!)
 	terms:                  [MAX_TERM_SESSIONS]^Term_Session,
-	next_term_seq:          int,
 
 	// Native macOS WKWebView Browser preview tabs (single & Dia split-pane!)
 	browsers:               [MAX_BROWSER_SESSIONS]Browser_Tab_State,
@@ -719,20 +718,20 @@ app_build_prefs_snapshot :: proc(app: ^App_State) -> Store_Prefs {
 	return Store_Prefs{
 		onboarding_completed = app.onboarding_completed,
 		dark_mode            = app.dark_mode,
-		theme_preset         = int(app.theme_preset),
+		theme_preset         = app.theme_preset,
 		tint_surfaces        = app.tint_surfaces,
 		full_width           = app.full_width,
-		ui_zoom              = (app.ui_zoom >= 0.70 && app.ui_zoom <= 1.60) ? app.ui_zoom : 1.0,
-		sidebar_side         = int(app.sidebar_side),
+		ui_zoom              = app.ui_zoom,
+		sidebar_side         = app.sidebar_side,
 		sidebar_width        = app.sidebar_width,
-		size_tier            = int(app.size_tier),
-		locale               = int(app.locale),
+		size_tier            = app.size_tier,
+		locale               = app.locale,
 		alerts_on             = app.alerts_on,
 		sounds_on             = app.sounds_on,
 		auto_speak            = app.voice.speak_mode == .All_Chats,
 		speak_mode            = voice_speak_mode_id(app.voice.speak_mode),
 		tts_voice             = voice_tts_voice_id(&app.voice),
-		followup_mode         = int(app.followup_mode),
+		followup_mode         = app.followup_mode,
 		default_model         = model_current(app).id,
 		last_active_thread_id = app_active_thread_id(app),
 		theme_auto            = g_themes.builtin_auto,
@@ -795,25 +794,25 @@ sync_app_from_daemon :: proc(app: ^App_State) {
 		app.prefs_synced_once = true
 		app.onboarding_completed = st.prefs.onboarding_completed
 		app.dark_mode = st.prefs.dark_mode
-		app.theme_preset = Theme_Preset(clamp(st.prefs.theme_preset, 0, 5))
+		app.theme_preset = st.prefs.theme_preset
 		app.tint_surfaces = st.prefs.tint_surfaces
 		themes_apply_prefs(app, &st.prefs) // custom theme selection + auto (themes.odin)
 		app.full_width = st.prefs.full_width
 		app.full_width_sp = spring_init(app.full_width ? 1.0 : 0.0)
-		app.ui_zoom = clamp(st.prefs.ui_zoom > 0 ? st.prefs.ui_zoom : 1.0, 0.70, 1.60)
+		app.ui_zoom = st.prefs.ui_zoom
 		diri_os_set_ui_zoom(app.ui_zoom)
-		app.sidebar_side = (st.prefs.sidebar_side == 1) ? .Right : .Left
+		app.sidebar_side = st.prefs.sidebar_side
 		app.sidebar_side_sp = spring_init(app.sidebar_side == .Right ? 1.0 : 0.0)
-		app.sidebar_width = clamp(st.prefs.sidebar_width, 192.0, 360.0)
-		app.size_tier = (st.prefs.size_tier == 1) ? .Compact : .Default
-		app.locale = Locale(clamp(st.prefs.locale, 0, 2))
+		app.sidebar_width = st.prefs.sidebar_width
+		app.size_tier = st.prefs.size_tier
+		app.locale = st.prefs.locale
 		app.alerts_on = st.prefs.alerts_on
 		app.sounds_on = st.prefs.sounds_on
 		app.notify.bg_only = st.prefs.notify_bg_only
 		app.notify.sounds = notify_sounds_decode(st.prefs.notify_sounds, st.prefs.sounds_on)
 		_ = voice_set_speak_mode(&app.voice, voice_speak_mode_from_id(st.prefs.speak_mode, st.prefs.auto_speak))
 		voice_set_voice_id(&app.voice, st.prefs.tts_voice)
-		app.followup_mode = (st.prefs.followup_mode == 1) ? .Steer : .Queue
+		app.followup_mode = st.prefs.followup_mode
 		model_select_id(app, st.prefs.default_model)
 		app.start_in_terminal = st.prefs.start_in_terminal
 		app.sbc.confirm = st.prefs.confirm_close
@@ -2147,8 +2146,6 @@ create_terminal_session :: proc(app: ^App_State, group_idx: int = -2, agent: Tui
 			}
 		}
 	}
-
-	app.next_term_seq += 1
 
 	if want_async_wt {
 		idx := alloc_agent_at_front(app)
@@ -5282,14 +5279,14 @@ app_frame :: proc "c" (
 				canvas_request(kc == .Canvas_Out ? .Out : kc == .Canvas_In ? .In : .All)
 				continue
 			case .Zoom_In, .Zoom_Out, .Zoom_Reset:
-				prev_z := (g_app.ui_zoom >= 0.70 && g_app.ui_zoom <= 1.60) ? g_app.ui_zoom : f32(1.0)
+				prev_z := g_app.ui_zoom
 				new_z := prev_z
 				if kc == .Zoom_Reset {
 					new_z = 1.0
 				} else if kc == .Zoom_In {
-					new_z = clamp(f32(int(prev_z * 10.0 + 0.5) + 1) * 0.1, 0.70, 1.60)
+					new_z = clamp(f32(int(prev_z * 10.0 + 0.5) + 1) * 0.1, UI_ZOOM_MIN, UI_ZOOM_MAX)
 				} else {
-					new_z = clamp(f32(int(prev_z * 10.0 + 0.5) - 1) * 0.1, 0.70, 1.60)
+					new_z = clamp(f32(int(prev_z * 10.0 + 0.5) - 1) * 0.1, UI_ZOOM_MIN, UI_ZOOM_MAX)
 				}
 				g_app.ui_zoom = new_z
 				g_app.zoom_toast_timer = 1.15
@@ -7077,7 +7074,16 @@ app_frame :: proc "c" (
 							continue
 						}
 						f_run0, f_seg0 := g_app.words_wi.run_count, g_app.words_wi.seg_count
-						defer chat_height_cache_put(p_cache, mi, m_key, cy - m_y, cy - m_y)
+						m_waits := g_words_img_waits
+						defer {
+							total := cy - m_y
+							if chat_height_waited(p_cache, mi, m_key) { // an image above the view came: what is being read stays put
+								adj := group_anchor_adjust(p_cache, mi, total, m_y, p_vp.y, &p_scroll.offset, false)
+								if is_foc do words_sel_shift(&g_app.words_sel, -adj)
+								cy += adj
+							}
+							chat_height_cache_put(p_cache, mi, m_key, total, total, g_words_img_waits != m_waits)
+						}
 						defer if is_foc do chat_find_note_runs(mi, &g_app.words_wi, f_run0, f_seg0)
 						if m.from_user {
 							u_zoom := ZOOM_KEY_CHAT | u64(pi + 1) << 40 | u64(mi) << 8
@@ -7389,7 +7395,7 @@ app_frame :: proc "c" (
 						m_is_last := (mi == len(active_live.messages) - 1)
 						m_live := mi == grp_live
 						_ = m_is_last
-						m_key := chat_msg_height_key(&m, col_w - g_app.reply_inset, chat_sm.body_pt, m_live, len(m.steps) > 0 && msg_steps_is_open(&m, m_live))
+						m_key := chat_msg_height_key(&m, col_w, chat_sm.body_pt, m_live, len(m.steps) > 0 && msg_steps_is_open(&m, m_live), g_app.reply_inset)
 						m_key = group_height_salt(m_key, &g_app, &m, grp_inline && m_live)
 						r_head := m.from_user ? Reply_Head.First : reply_head_kind(active_live.messages[:], mi, active_live.model_id) // msg_header.odin
 						r_ends := m.from_user ? true : reply_run_ends(active_live.messages[:], mi, active_live.id, active_live.model_id, grp_live)
@@ -7415,10 +7421,14 @@ app_frame :: proc "c" (
 							cy += ce.total_h
 							continue
 						}
+						m_waits := g_words_img_waits
 						defer {
 							total := cy - msg_y_start
-							cy += group_anchor_adjust(&g_app.chat_h_cache, mi, total, msg_y_start, chat_vp.y, &g_app.chat_scroll.offset, g_app.follow_chat_bottom)
-							chat_height_cache_put(&g_app.chat_h_cache, mi, m_key, total, m.from_user ? total - USER_TURN_GAP : max(24.0, total))
+							arrived := chat_height_waited(&g_app.chat_h_cache, mi, m_key) // only its images changed
+							adj := group_anchor_adjust(&g_app.chat_h_cache, mi, total, msg_y_start, chat_vp.y, &g_app.chat_scroll.offset, g_app.follow_chat_bottom && !arrived)
+							if arrived do words_sel_shift(&g_app.words_sel, -adj)
+							cy += adj
+							chat_height_cache_put(&g_app.chat_h_cache, mi, m_key, total, m.from_user ? total - USER_TURN_GAP : max(24.0, total), g_words_img_waits != m_waits)
 							chat_find_note_runs(mi, &g_app.words_wi, f_run0, f_seg0)
 						}
 						if m.from_user {
@@ -8366,6 +8376,7 @@ app_frame :: proc "c" (
 	}
 
 	anim |= keys_notice_draw(&dl, &th, sheet, sheet.y + hdr_h + 10.0, dt) // keys_settings.odin: keybindings.json has a problem
+	when !ODIN_TEST do if g_keys.notice_t <= 0 do anim |= store_notice_draw(&dl, &th, sheet, sheet.y + hdr_h + 10.0, dt, g_app.locale) // store_notice.odin
 
 	chrome_draw(&dl, &th, width) // window_chrome.odin: over everything
 	seams_publish(&g_app, lay.resize_seam_r, active_si, blocked) // seams.odin
@@ -8552,7 +8563,7 @@ bg_diri1_done :: proc "c" (_: rawptr) {
 	g_bg_diri1_in_flight = false
 	g_app.diri1_migrated_once = true
 	d1_rows_take_scan(&g_app, &g_bg_diri1_scan) // diri1_rows.odin
-	term_old_d1_done(&g_app) // term_family_app.odin
+	ui_imported_done(&g_app) // diri1_earlier.odin
 	diri_os_request_render()
 }
 
@@ -8960,7 +8971,7 @@ on_after_first_frame :: proc "c" (_: rawptr) {
 	}
 	if !g_app.onboarding.active do welcome_launch_imports()
 	odin_copies_start(g_app.client.sock_path) // odin_copies.odin: the newer copy's daemon serves both
-	term_old_d1_done(&g_app) // term_family_app.odin: no import to wait for
+	ui_imported_done(&g_app) // diri1_earlier.odin: no import to wait for
 	cua_onboarding_check_launch(&g_app, g_app.win_w > 0 ? g_app.win_w : 1280, g_app.win_h > 0 ? g_app.win_h : 800)
 }
 
@@ -9207,7 +9218,7 @@ boot_first_state :: proc(app: ^App_State, state_path: string, daemon_up: bool) {
 		if store_state_load(state_path, &c.state) {
 			if !daemon_up do store_state_clear_running(&c.state) // no daemon answered: nothing is running
 			c.has_state = true
-		} else if !daemon_up && !os.exists(state_path) {
+		} else if !daemon_up && !os.exists(state_path) && !os.exists(fmt.tprintf("%s.unreadable", state_path)) {
 			// Nothing saved yet: a true first run, so the welcome plays from Frame 0.
 			if !diri1_auto_waits(app) do welcome_open(app, false)
 		}
