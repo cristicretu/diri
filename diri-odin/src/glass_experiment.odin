@@ -953,6 +953,7 @@ test_glass_experiment_defaults_off :: proc(t: ^testing.T) {
 
 @(test)
 test_glass_single_pass_painters_order :: proc(t: ^testing.T) {
+	when ODIN_OS != .Darwin do return // glass surfaces are a Mac thing: none are drawn elsewhere
 	sync.mutex_lock(&g_dterm_test_mu)
 	defer sync.mutex_unlock(&g_dterm_test_mu)
 	saved_app := new(App_State)

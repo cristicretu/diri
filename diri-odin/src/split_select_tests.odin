@@ -210,8 +210,9 @@ test_split_select_and_host_launch :: proc(t: ^testing.T) {
 
 	// 3. The other pane is focused: one drag focuses it and selects.
 	tpr := g_app.split_vis.pane_rects[1]
+	tm := term_compute_viewport_metrics(Rect{tpr.x, tpr.y + 44, tpr.w, tpr.h - 44})
 	tx := tpr.x + 14
-	ty := tpr.y + 44 + 30
+	ty := tm.oy + 1.5 * tm.cell_h // the second row, whatever the font's line height
 	sel_drag("term", tx, ty, tx + 110, ty)
 	testing.expect_value(t, g_app.active_agent, find_agent_idx_by_id(&g_app, shell_id))
 	tsel := term_extract_selected_text(ts, context.temp_allocator)

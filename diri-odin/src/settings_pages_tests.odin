@@ -84,8 +84,10 @@ test_settings_pages_frames :: proc(t: ^testing.T) {
 		bg[3] = 1
 		_ = diri_os_headless_render_png(fmt.ctprintf("%s/general.png", png), f.qc, f.w, f.h, &bg[0])
 	}
-	views := [?]struct {sub: Settings_Sub, r: Rect, name: string}{{.Always_Allowed, g_set_gen.allowed_r, "general-always-allowed"}, {.Worktrees, g_set_gen.wtc_r, "general-worktrees"}}
+	views := [?]struct {sub: Settings_Sub, r: ^Rect, name: string}{{.Always_Allowed, &g_set_gen.allowed_r, "general-always-allowed"}, {.Worktrees, &g_set_gen.wtc_r, "general-worktrees"}}
 	for v in views {
+		g_app.settings_scroll.offset = max(0, g_app.settings_scroll.content_h - settings_general_vp(compute_settings_geom(&g_app, f.w, f.h).pane_r).h) // the rows are at the end of the page
+		settle(&f)
 		x, y := v.r.x + 40, v.r.y + v.r.h * 0.5
 		_ = frame(&f, Event{kind = .Mouse_Move, x = x, y = y})
 		_ = frame(&f, Event{kind = .Mouse_Down, x = x, y = y, key = Key_Code(1)})
