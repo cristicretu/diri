@@ -16,6 +16,7 @@ Settings_Tab :: enum {
 	Computer_Use,
 	Keyboard,
 	Mcp,
+	Sandboxes,
 }
 
 // Rail position of a page among the ones this system has.
@@ -47,9 +48,10 @@ settings_nav_order :: proc(tab: Settings_Tab) -> int {
 	case .Events:        return 6
 	case .Notifications: return 7
 	case .Hosts:         return 8
-	case .Phone:         return 9
-	case .Keyboard:      return 10
-	case .About:         return 11
+	case .Sandboxes:     return 9
+	case .Phone:         return 10
+	case .Keyboard:      return 11
+	case .About:         return 12
 	}
 	return 0
 }
@@ -68,6 +70,7 @@ settings_tab_title :: proc(loc: Locale, tab: Settings_Tab) -> string {
 	case .Computer_Use:  return tr(loc, .Computer_Use) // cua_settings.odin
 	case .Keyboard:      return ktr(loc, .Title) // keys_settings.odin
 	case .Mcp:           return mtr(loc, .Title) // mcpx_settings.odin
+	case .Sandboxes:     return sbtr(loc, .Title) // sandbox_ui.odin
 	}
 	return ""
 }
@@ -86,13 +89,14 @@ settings_tab_icon :: proc(dl: ^Draw_List, tab: Settings_Tab, x, y: f32, col: Col
 	case .Computer_Use:  draw_ui_icon(dl, .Mouse_Pointer, x, y, 13.0, col)
 	case .Keyboard:      draw_ui_icon(dl, .Keyboard, x, y, 13.5, col)
 	case .Mcp:           draw_mcp_icon(dl, x, y, col)
+	case .Sandboxes:     draw_ui_icon(dl, .Package, x, y, 13.0, col)
 	}
 }
 
 // Pages whose content scrolls in the pane, under the title.
 settings_tab_scrolls :: proc(tab: Settings_Tab) -> bool {
 	switch tab {
-	case .General, .Appearance, .Computer_Use, .Keyboard, .Mcp:
+	case .General, .Appearance, .Computer_Use, .Keyboard, .Mcp, .Sandboxes:
 		return true
 	case .Usage, .Events, .Notifications, .About, .Hosts, .Accounts, .Phone:
 		return false
@@ -126,6 +130,8 @@ settings_page_key :: proc(app: ^App_State, ev: Event) -> bool {
 		return esc && remote_settings_escape()
 	case .Mcp:
 		return mcpx_settings_key(app, ev) || (esc && mcpx_settings_escape(app))
+	case .Sandboxes:
+		return sandbox_settings_key(app, ev) || (esc && sandbox_settings_escape(app))
 	case .Appearance, .Usage, .About, .Accounts, .Phone, .Computer_Use, .Keyboard:
 		return false
 	}
@@ -141,6 +147,8 @@ settings_page_text :: proc(app: ^App_State, ev: Event) -> bool {
 		return settings_events_text(app, ev)
 	case .Mcp:
 		return mcpx_settings_text(app, ev)
+	case .Sandboxes:
+		return sandbox_settings_text(app, ev)
 	case .Appearance, .Usage, .Notifications, .About, .Hosts, .Accounts, .Phone, .Computer_Use, .Keyboard:
 		return false
 	}
@@ -175,6 +183,8 @@ settings_page_click :: proc(app: ^App_State, x, y: f32) -> bool {
 		return keys_settings_click(app, x, y)
 	case .Mcp:
 		return mcpx_settings_click(app, x, y)
+	case .Sandboxes:
+		return sandbox_settings_click(app, x, y)
 	case .Appearance, .About:
 		return false
 	}

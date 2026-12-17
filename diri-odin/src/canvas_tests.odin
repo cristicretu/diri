@@ -312,6 +312,55 @@ canvas_drag_moves_a_tile_and_click_lands :: proc(t: ^testing.T) {
 	testing.expect(t, g_canvas.anim && g_canvas.land == 3)
 }
 
+// Dragged half over another tile and let go, a tile stays in front; the next one picked up goes over it.
+@(test)
+canvas_tile_let_go_stays_in_front :: proc(t: ^testing.T) {
+	test_app_wide_lock()
+	defer test_app_wide_unlock()
+	defer free_all(context.temp_allocator)
+	canvas_test_reset()
+	defer canvas_test_reset()
+	app := canvas_test_app()
+	defer free(app)
+	sheet := Rect{260, 10, 1000, 780}
+	fr := canvas_frame_make(sheet, Rect{0, 0, 250, 800}, 1270, 800, 40, 30, 300)
+	app.active_agent = 2
+	testing.expect(t, canvas_open_here(app, fr))
+	g_canvas.cam = canvas_cam_fit(g_canvas.bounds, sheet, 48, 1)
+	mid :: proc(sheet: Rect, i: int) -> (f32, f32) {
+		r := canvas_rect_w2s(g_canvas.cam, sheet, g_canvas.tiles[i].r)
+		return r.x + r.w * 0.5, r.y + r.h * 0.5
+	}
+	band :: proc(app: ^App_State, i: int) -> Canvas_Band {
+		b: [MAX_AGENTS]Canvas_Band
+		canvas_tile_bands(app, b[:])
+		return b[i]
+	}
+	a, b := canvas_tile_of(1), canvas_tile_of(3)
+	if a > b do a, b = b, a // a draws under b when nothing moved
+	ax, ay := mid(sheet, a)
+	bx, by := mid(sheet, b)
+	_ = canvas_event(app, Event{kind = .Mouse_Down, x = ax, y = ay}, fr)
+	_ = canvas_event(app, Event{kind = .Mouse_Move, x = bx, y = by}, fr)
+	testing.expect_value(t, band(app, a), Canvas_Band.Dragged)
+	_ = canvas_event(app, Event{kind = .Mouse_Up, x = bx, y = by}, fr)
+	testing.expect(t, band(app, a) == .Put_Down && band(app, b) == .Rest, "let go, it stays in front")
+
+	// A press where they overlap takes the one in front.
+	x, y := mid(sheet, a)
+	_ = canvas_event(app, Event{kind = .Mouse_Down, x = x, y = y}, fr)
+	testing.expect_value(t, int(g_canvas.press_tile), a)
+	_ = canvas_event(app, Event{kind = .Mouse_Move, x = ax, y = ay}, fr)
+	_ = canvas_event(app, Event{kind = .Mouse_Up, x = ax, y = ay}, fr)
+
+	// The other one moves: it is the one in front now.
+	_ = canvas_event(app, Event{kind = .Mouse_Down, x = bx, y = by}, fr)
+	_ = canvas_event(app, Event{kind = .Mouse_Move, x = bx + 40, y = by}, fr)
+	testing.expect(t, band(app, b) == .Dragged && band(app, a) == .Put_Down, "in hand, over put down, over the rest")
+	_ = canvas_event(app, Event{kind = .Mouse_Up, x = bx + 40, y = by}, fr)
+	testing.expect(t, band(app, b) == .Put_Down && band(app, a) == .Rest)
+}
+
 @(test)
 canvas_momentum_glides_and_stops :: proc(t: ^testing.T) {
 	test_app_wide_lock()

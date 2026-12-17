@@ -25,6 +25,7 @@ import "core:time"
 Checkout_Mode :: enum {
 	Local,
 	New_Worktree,
+	Sandbox,
 }
 
 MAX_CHECKOUT_BRANCHES :: 10
@@ -81,8 +82,17 @@ checkout_default_worktree_base :: proc(c: ^Checkout_State) -> string {
 checkout_selected_branch :: proc(c: ^Checkout_State) -> string {
 	if c == nil do return ""
 	if c.selected_branch_len > 0 do return string(c.selected_branch_buf[:c.selected_branch_len])
-	if c.mode == .New_Worktree do return checkout_default_worktree_base(c)
+	if c.mode == .New_Worktree || c.mode == .Sandbox do return checkout_default_worktree_base(c)
 	return checkout_current_branch(c)
+}
+
+checkout_select_sandbox :: proc(c: ^Checkout_State) {
+	if c == nil do return
+	was_local := c.mode == .Local
+	c.mode = .Sandbox
+	if was_local || !c.selected_explicit {
+		checkout_set_selected_branch(c, checkout_default_worktree_base(c), false)
+	}
 }
 
 checkout_branch_at :: proc(c: ^Checkout_State, idx: int) -> string {
@@ -467,7 +477,7 @@ checkout_load :: proc(c: ^Checkout_State, clean, prev_selected: string, prev_exp
 
 	if len(cur_br) > 0 do push_branch(c, &seen, cur_br)
 	if len(def_br) > 0 do push_branch(c, &seen, def_br)
-	if c.mode == .New_Worktree && prev_explicit && len(prev_selected) > 0 && local_set[prev_selected] {
+	if (c.mode == .New_Worktree || c.mode == .Sandbox) && prev_explicit && len(prev_selected) > 0 && local_set[prev_selected] {
 		push_branch(c, &seen, prev_selected)
 	}
 	for br in ordered_brs {
@@ -475,7 +485,7 @@ checkout_load :: proc(c: ^Checkout_State, clean, prev_selected: string, prev_exp
 	}
 
 	// 5. Select the active branch for the current mode.
-	if c.mode == .New_Worktree {
+	if c.mode == .New_Worktree || c.mode == .Sandbox {
 		if prev_explicit && len(prev_selected) > 0 && (local_set[prev_selected] || prev_selected == cur_br) {
 			checkout_set_selected_branch(c, prev_selected, true)
 		} else {
@@ -606,6 +616,19 @@ checkout_refine_now_for_test :: proc(c: ^Checkout_State, menu_open := false) -> 
 
 checkout_pill_label :: proc(c: ^Checkout_State, loc: Locale, out_buf: []u8) -> string {
 	br := checkout_selected_branch(c)
+	if c.mode == .Sandbox {
+		sandbox_ensure_loaded()
+		mode_lbl := sbtr(loc, .Mode_Sandbox)
+		if p := sandbox_selected_profile(&g_sandbox.cfg); p != nil && len(p.name) > 0 {
+			short_p := (len(p.name) > 22) ? fmt.tprintf("%s…", p.name[:21]) : p.name
+			return fmt.bprintf(out_buf, "%s · %s", mode_lbl, short_p)
+		}
+		if len(br) > 0 {
+			short_br := (len(br) > 22) ? fmt.tprintf("%s…", br[:21]) : br
+			return fmt.bprintf(out_buf, "%s · %s", mode_lbl, short_br)
+		}
+		return fmt.bprintf(out_buf, "%s", mode_lbl)
+	}
 	mode_lbl := (c.mode == .New_Worktree) ? tr(loc, .Checkout_Worktree_Short) : tr(loc, .Checkout_Local)
 	if len(br) > 0 {
 		// Truncate very long branch names cleanly for the compact pill

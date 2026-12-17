@@ -25,6 +25,8 @@ import "core:testing"
 
 VOICE_SPOKEN_MARKER :: "Spoken:"
 VOICE_WAVEFORM_BARS :: 12
+VOICE_BAR_TAU :: f32(1.0 / 18.0) // a bar follows the level
+VOICE_BAR_FALL_TAU :: f32(0.033) // and falls when it stops
 VOICE_DEFAULT_RATE  :: f32(1.0)
 VOICE_MIN_RATE      :: f32(0.5)
 VOICE_MAX_RATE      :: f32(2.0)
@@ -1283,18 +1285,22 @@ voice_apply_stt_frame :: proc(
 		v.stt_waveform_phase += dt * 9.0
 		// Symmetric center-weighted animated equalizer bars for the composer voice pill
 		center := f32(VOICE_WAVEFORM_BARS - 1) * 0.5
+		k := ease_k(dt, VOICE_BAR_TAU)
 		for i in 0 ..< VOICE_WAVEFORM_BARS {
 			dist := math.abs(f32(i) - center) / max(center, 1.0)
 			envelope := 1.0 - dist * 0.55
 			ripple := 0.5 + 0.5 * math.sin(v.stt_waveform_phase + f32(i) * 0.85)
 			target := clamp(0.10 + clamped * envelope * (0.55 + 0.45 * ripple), 0.08, 1.0)
-			v.stt_waveform_bars[i] += (target - v.stt_waveform_bars[i]) * clamp(dt * 18.0, 0.15, 1.0)
+			v.stt_waveform_bars[i] += (target - v.stt_waveform_bars[i]) * k
 		}
-	} else if v.stt_phase == .Listening {
-		v.stt_phase = .Idle
-		v.stt_audio_level = 0
-		for i in 0 ..< VOICE_WAVEFORM_BARS {
-			v.stt_waveform_bars[i] *= 0.6
+	} else {
+		if v.stt_phase == .Listening {
+			v.stt_phase = .Idle
+			v.stt_audio_level = 0
+		}
+		if v.stt_phase == .Idle { // the bars fall once nobody is speaking
+			k := ease_k(dt, VOICE_BAR_FALL_TAU)
+			for &b in v.stt_waveform_bars do b -= b * k
 		}
 	}
 

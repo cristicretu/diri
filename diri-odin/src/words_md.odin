@@ -2060,7 +2060,7 @@ words_layout_or_draw_whole :: proc(
 					// Keep the link for middle-click. Lift only the clicked copy of the image.
 					lifted := wi == &g_app.words_wi && g_zoom.active && g_zoom.key == (ZOOM_KEY_MARKDOWN | u64(wi.link_count)) && g_zoom.path == blk.url
 					if lifted {
-						g_zoom.src = ir
+						zoom_src_at(dl, ir)
 					} else {
 						draw_image_rect(dl, ir, u0, v0, u1, v1, 10.0, th.border, 1.0, 1.0)
 					}

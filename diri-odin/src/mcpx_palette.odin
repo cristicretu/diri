@@ -417,7 +417,7 @@ mcpx_palette_draw :: proc(dl: ^Draw_List, app: ^App_State, th: ^Theme, width, he
 	now := diri_now_unix()
 	mcpx_pal_build_rows(p, u)
 
-	if spring_step(&p.scale, dt, 380, 32) do anim = true
+	if spring_step(&p.scale, dt, 0.13) do anim = true
 
 	draw_rect(dl, Rect{0, 0, width, height}, th.backdrop)
 

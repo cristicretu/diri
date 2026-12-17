@@ -482,7 +482,7 @@ home_draft_draw_row :: proc(dl: ^Draw_List, sg: ^Sidebar_Geom, ri: int, app: ^Ap
 	i := row.agent_idx
 	if i < 0 || i >= MAX_HOME_DRAFTS || !app.home_drafts.d[i].used do return
 	g := app.home_drafts.d[i].group
-	if is_floating && app.sb_drag.kind == .Group && g == app.sb_drag.src_idx do return
+	if (is_floating && app.sb_drag.kind == .Group && g == app.sb_drag.src_idx) || sb_settling(app, .Group, g) do return
 	rr := row.r
 	if g >= 0 && g < app.group_count do rr.y += app.groups[g].y_off_sp.value
 	if rr.y + rr.h < vp_top || rr.y > vp_bot do return
