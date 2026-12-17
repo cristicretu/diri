@@ -699,10 +699,10 @@ row_card_frame :: proc(dl: ^Draw_List, app: ^App_State, sg: ^Sidebar_Geom, th: ^
 		}
 		g_rc.anchor = row.r
 		g_rc.vis.target = 1
-		if g_rc.m.instant do g_rc.vis.value = 1
+		if g_rc.m.instant do g_rc.vis = spring_init(1)
 	} else {
 		g_rc.vis.target = 0
-		if blocked || app.mouse_down || scrolled || g_rc.m.hover_id != 0 || yield do g_rc.vis.value = 0
+		if blocked || app.mouse_down || scrolled || g_rc.m.hover_id != 0 || yield do g_rc.vis = spring_init(0)
 	}
 	anim = spring_step(&g_rc.vis, dt, 0.09)
 	if g_rc.vis.value > 0.02 && g_rc.count > 0 do rc_draw(dl, app, th, vp_w, vp_h)

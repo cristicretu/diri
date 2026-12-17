@@ -151,6 +151,44 @@ test_accounts_codex_switch_swaps_auth_file :: proc(t: ^testing.T) {
 	testing.expect_value(t, at_read(target), "{}")
 }
 
+// The sign-in line for each shell, with a folder whose name has a space and a quote.
+@(test)
+test_accounts_signin_text_per_shell :: proc(t: ^testing.T) {
+	defer free_all(context.temp_allocator)
+	dir :: "C:/Users/Ana O'Neil/claude-3"
+	ev :: proc(t: ^testing.T, got, want: string, loc := #caller_location) {testing.expect_value(t, got, want, loc)}
+	ev(t, accounts_signin_text(.Claude, dir, .Posix), `env CLAUDE_SECURESTORAGE_CONFIG_DIR='C:/Users/Ana O'\''Neil/claude-3' CLAUDE_CONFIG_DIR='C:/Users/Ana O'\''Neil/claude-3' claude auth login`)
+	ev(t, accounts_signin_text(.Codex, "/Users/ana/codex-1", .Posix), "env CODEX_HOME='/Users/ana/codex-1' codex login")
+	ev(t, accounts_signin_text(.Gemini, "/Users/ana/gemini-1", .Posix), "env HOME='/Users/ana/gemini-1' agy login")
+	ev(t, accounts_signin_text(.Claude, dir, .PowerShell), "$was = $env:CLAUDE_SECURESTORAGE_CONFIG_DIR, $env:CLAUDE_CONFIG_DIR; try { $env:CLAUDE_SECURESTORAGE_CONFIG_DIR = $env:CLAUDE_CONFIG_DIR = 'C:/Users/Ana O''Neil/claude-3'; claude auth login } finally { $env:CLAUDE_SECURESTORAGE_CONFIG_DIR, $env:CLAUDE_CONFIG_DIR = $was }")
+	ev(t, accounts_signin_text(.Codex, "C:/Users/O\u2019Neil/codex-1", .PowerShell), "$was = $env:CODEX_HOME; try { $env:CODEX_HOME = 'C:/Users/O\u2019\u2019Neil/codex-1'; codex login } finally { $env:CODEX_HOME = $was }")
+	ev(t, accounts_signin_text(.Gemini, "C:/g", .PowerShell), "$was = $env:HOME, $env:USERPROFILE; try { $env:HOME = $env:USERPROFILE = 'C:/g'; agy login } finally { $env:HOME, $env:USERPROFILE = $was }")
+}
+
+// The same line run by this system's shell, the login swapped for a print of the folder it is given.
+@(test)
+test_accounts_signin_text_runs :: proc(t: ^testing.T) {
+	defer free_all(context.temp_allocator)
+	dir :: "C:/Users/Ana O'Neil/$HOME `x` 100%/acc-1"
+	logins := [?]struct {p: Agent_Provider, login, var: string}{
+		{.Claude, "claude auth login", "CLAUDE_SECURESTORAGE_CONFIG_DIR"},
+		{.Claude, "claude auth login", "CLAUDE_CONFIG_DIR"},
+		{.Codex, "codex login", "CODEX_HOME"},
+		{.Gemini, "agy login", "USERPROFILE" when ODIN_OS == .Windows else "HOME"},
+	}
+	for l in logins {
+		show := fmt.tprintf("[Console]::Write($env:%s)" when ODIN_OS == .Windows else `sh -c 'printf %%s "$%s"'`, l.var)
+		line, _ := strings.replace_all(accounts_signin_text(l.p, dir), l.login, show, context.temp_allocator)
+		argv := []string{"powershell.exe", "-NoProfile", "-NonInteractive", "-Command", line} when ODIN_OS == .Windows else []string{"sh", "-c", line}
+		when ODIN_OS == .Windows { // and the tab has its own value back afterwards
+			argv[4] = fmt.tprintf("$env:%s = 'mine'; %s; [Console]::Write('|' + $env:%s)", l.var, line, l.var)
+		}
+		st, out, errb, err := proc_exec(os.Process_Desc{command = argv}, context.temp_allocator)
+		want := dir + "|mine" when ODIN_OS == .Windows else dir
+		testing.expectf(t, err == nil && st.exit_code == 0 && string(out) == want, "%s: %q %s", l.var, string(out), string(errb))
+	}
+}
+
 @(private = "file")
 at_claude_trio :: proc(s: ^Accounts_Store) -> (a, b, c: string) {
 	at_write(fmt.tprintf("%s/.claude.json", s.home), `{"oauthAccount":{"emailAddress":"one@x.test"}}`)

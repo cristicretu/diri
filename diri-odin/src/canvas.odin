@@ -161,6 +161,8 @@ Canvas_State :: struct {
 	drag_tile:  i32,
 	drag_isle:  i32, // group + 1 of the island being moved, 0: none
 	vel:        Pointer_Velocity, // of the pinch (ln zoom in x) or the pan (screen points)
+	put_ids:    [MAX_AGENTS]u64, // tile_ids of what was put down last: over the rest until something else is picked up
+	put_n:      int,
 	vx, vy:     f32, // momentum, screen points per second
 	// remembered overview, in tile units (layout.json)
 	saved:      Canvas_Cam,
@@ -642,10 +644,52 @@ tile_at :: proc(sx, sy: f32) -> int {
 	c := &g_canvas
 	wx, wy := canvas_s2w(c.cam, c.fr.vp, sx, sy)
 	if c.drag_tile >= 0 && int(c.drag_tile) < c.n && rect_contains(c.tiles[c.drag_tile].r, wx, wy) do return int(c.drag_tile)
+	under := -1
 	for i := c.n - 1; i >= 0; i -= 1 {
-		if rect_contains(c.tiles[i].r, wx, wy) do return i
+		if !rect_contains(c.tiles[i].r, wx, wy) do continue
+		if tile_put_down(i) do return i
+		if under < 0 do under = i
 	}
-	return -1
+	return under
+}
+
+@(private = "file")
+tile_put_down :: proc(i: int) -> bool {
+	c := &g_canvas
+	for id in c.put_ids[:c.put_n] do if id == c.tile_ids[i] do return true
+	return false
+}
+
+// Tiles draw in three bands: what is being dragged, over what was put down last, over the rest. A tile
+// let go half over another one stays in front instead of dropping behind it on the same frame.
+Canvas_Band :: enum u8 {
+	Rest,
+	Put_Down,
+	Dragged,
+}
+
+canvas_tile_bands :: proc(app: ^App_State, out: []Canvas_Band) {
+	c := &g_canvas
+	with_sel := c.drag_tile >= 0 && canvas_drag_moves_selection(app, int(c.drag_tile))
+	for i in 0 ..< c.n {
+		held := i32(i) == c.drag_tile || (with_sel && canvas_tile_selected(app, i)) || (c.drag_isle != 0 && c.tiles[i].group + 1 == c.drag_isle)
+		out[i] = held ? .Dragged : tile_put_down(i) ? .Put_Down : .Rest
+	}
+}
+
+// What is in hand becomes what was put down last.
+@(private = "file")
+put_down :: proc(app: ^App_State) {
+	c := &g_canvas
+	if c.drag_tile < 0 && c.drag_isle == 0 do return
+	bands: [MAX_AGENTS]Canvas_Band
+	canvas_tile_bands(app, bands[:])
+	c.put_n = 0
+	for i in 0 ..< c.n do if bands[i] == .Dragged {
+		c.put_ids[c.put_n] = c.tile_ids[i]
+		c.put_n += 1
+	}
+	c.drag_tile, c.drag_isle = -1, 0
 }
 
 @(private = "file")
@@ -704,6 +748,7 @@ canvas_open_here :: proc(app: ^App_State, fr: Canvas_Frame) -> bool {
 	c.land = -1
 	c.gesture, c.press, c.panning, c.moved, c.released = false, false, false, false, false
 	c.drag_tile, c.drag_isle, c.press_tile, c.press_isle = -1, 0, -1, -1
+	c.put_n = 0
 	c.vx, c.vy, c.vz = 0, 0, 0
 	c.xfade = 0
 	active := app.active_agent
@@ -886,6 +931,12 @@ canvas_key :: proc(app: ^App_State, k: Canvas_Key, fr: Canvas_Frame) {
 	}
 }
 
+// Coasting for `dt` with the speed dying away over `tau`: how far it goes, and the speed left.
+canvas_coast :: proc(v, dt, tau: f32) -> (by, left: f32) {
+	k := ease_k(dt, tau)
+	return v * tau * k, v * (1 - k)
+}
+
 // Once per frame while open: momentum, the flight, and a session chosen elsewhere (sidebar, ⌘1…9).
 canvas_tick :: proc(app: ^App_State, dt: f32) -> (anim: bool) {
 	c := &g_canvas
@@ -951,10 +1002,11 @@ canvas_tick :: proc(app: ^App_State, dt: f32) -> (anim: bool) {
 		}
 		anim = true
 	} else if c.vz != 0 && !c.gesture {
-		zoom_step(c.vz * dt, c.pinch_x, c.pinch_y)
 		lo := math.ln(zmin())
 		tau := (c.lz_raw > 0 || c.lz_raw < lo) ? f32(0.05) : CANVAS_ZOOM_TAU // past an end: it stops soon
-		c.vz *= math.exp(-dt / tau)
+		by: f32
+		by, c.vz = canvas_coast(c.vz, dt, tau)
+		zoom_step(by, c.pinch_x, c.pinch_y)
 		if abs(c.vz) < 0.08 {
 			c.vz = 0
 			settle(app, c.pinch_x, c.pinch_y)
@@ -964,11 +1016,11 @@ canvas_tick :: proc(app: ^App_State, dt: f32) -> (anim: bool) {
 
 	// Drag: momentum after letting go.
 	if !c.press && (c.vx != 0 || c.vy != 0) {
-		c.cam.x -= c.vx * dt / c.cam.z
-		c.cam.y -= c.vy * dt / c.cam.z
-		k := math.exp(-dt / CANVAS_PAN_TAU)
-		c.vx *= k
-		c.vy *= k
+		by: [2]f32
+		by.x, c.vx = canvas_coast(c.vx, dt, CANVAS_PAN_TAU)
+		by.y, c.vy = canvas_coast(c.vy, dt, CANVAS_PAN_TAU)
+		c.cam.x -= by.x / c.cam.z
+		c.cam.y -= by.y / c.cam.z
 		if c.vx * c.vx + c.vy * c.vy < 36 do c.vx, c.vy = 0, 0
 		anim = true
 	}
@@ -1149,7 +1201,7 @@ canvas_event :: proc(app: ^App_State, ev: Event, fr: Canvas_Frame) -> bool {
 		if !c.press do return false
 		moved, was_pan := c.moved, c.panning
 		c.press, c.panning, c.moved = false, false, false
-		c.drag_tile, c.drag_isle = -1, 0
+		put_down(app)
 		if was_pan {
 			vel_push(&c.vel, ev.x, ev.y, event_time(ev)) // the last of the throw, if no move told of it
 			c.vx, c.vy = vel_at(&c.vel, event_time(ev)) // pointer_velocity.odin
@@ -1419,16 +1471,10 @@ canvas_draw :: proc(dl: ^Draw_List, app: ^App_State, th: ^Theme, fr: Canvas_Fram
 			}
 		}
 	}
-	group_drag := c.drag_tile >= 0 && canvas_drag_moves_selection(app, int(c.drag_tile))
-	for i in 0 ..< c.n {
-		if i32(i) == c.live_tile || i32(i) == c.drag_tile || (group_drag && canvas_tile_selected(app, i)) do continue
-		canvas_draw_tile_body(dl, app, th, sm, i, fr, 1)
-	}
-	// What is being dragged goes over the rest.
-	if group_drag {
-		for i in 0 ..< c.n do if i32(i) != c.live_tile && canvas_tile_selected(app, i) do canvas_draw_tile_body(dl, app, th, sm, i, fr, 1)
-	} else if c.drag_tile >= 0 && c.drag_tile != c.live_tile {
-		canvas_draw_tile_body(dl, app, th, sm, int(c.drag_tile), fr, 1)
+	bands: [MAX_AGENTS]Canvas_Band
+	canvas_tile_bands(app, bands[:])
+	for band in Canvas_Band {
+		for i in 0 ..< c.n do if i32(i) != c.live_tile && bands[i] == band do canvas_draw_tile_body(dl, app, th, sm, i, fr, 1)
 	}
 	// Tiles of sessions that just left, fading where they were.
 	for gi in 0 ..< c.nghost {

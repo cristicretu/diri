@@ -936,10 +936,9 @@ msg_scroller_jump_to_item :: proc(
 	target := clamp(ms.items[item_idx].y_doc - 16.0, 0.0, max_off)
 	at_end := target >= max_off - 0.5 // the prompt is on the last screen
 	ms.active_idx = item_idx
+	ms.scroll_anim_sp = Spring{value = cur_scroll_off, target = target, vel = ms.scroll_target_active ? ms.scroll_anim_sp.vel : 0}
 	ms.scroll_target_active = true
 	ms.scroll_target_y = target
-	ms.scroll_anim_sp = spring_init(cur_scroll_off)
-	ms.scroll_anim_sp.target = target
 	ms.at_live_edge = at_end
 	ms.to_end = at_end
 	if auto_scroll != nil {
@@ -953,10 +952,9 @@ msg_scroller_jump_to_latest :: proc(
 	auto_scroll: ^bool,
 ) {
 	max_off := max(0.0, content_h - vp_h)
+	ms.scroll_anim_sp = Spring{value = cur_scroll_off, target = max_off, vel = ms.scroll_target_active ? ms.scroll_anim_sp.vel : 0}
 	ms.scroll_target_active = true
 	ms.scroll_target_y = max_off
-	ms.scroll_anim_sp = spring_init(cur_scroll_off)
-	ms.scroll_anim_sp.target = max_off
 	ms.at_live_edge = true
 	ms.to_end = true
 	if len(ms.items) > 0 do ms.active_idx = len(ms.items) - 1
@@ -982,9 +980,9 @@ msg_scroller_step_scroll :: proc(
 	if ms.to_end do ms.scroll_target_y = max_off
 	ms.scroll_target_y = clamp(ms.scroll_target_y, 0.0, max_off)
 	ms.scroll_anim_sp.target = ms.scroll_target_y
-	moving := spring_step(&ms.scroll_anim_sp, dt, 0.14)
+	moving := spring_step(&ms.scroll_anim_sp, dt, 0.14, eps = SPRING_EPS_PX)
 	sa.offset = clamp(ms.scroll_anim_sp.value, 0.0, max_off)
-	if !moving || abs(sa.offset - ms.scroll_target_y) < 0.5 {
+	if !moving {
 		sa.offset = ms.scroll_target_y
 		ms.scroll_target_active = false
 		return false
@@ -1182,7 +1180,7 @@ draw_message_scroller_overlay :: proc(
 				ms.card_y_initialized = true
 			}
 			ms.card_y_sp.target = desired_y
-			anim |= spring_step(&ms.card_y_sp, dt, 0.14)
+			anim |= spring_step(&ms.card_y_sp, dt, 0.14, eps = SPRING_EPS_PX)
 
 			slide_x := (1.0 - card_alpha) * 6.0
 			card_r := Rect{

@@ -311,8 +311,7 @@ queue_slide :: proc(old: []Queue_Slide, id: string, y, dt: f32, still: bool) -> 
 	for o in old do if o.key == s.key {
 		s.sp = o.sp
 		s.sp.value += o.y - y
-		moving = spring_step(&s.sp, dt, 0.18)
-		if abs(s.sp.value) < 0.25 do s.sp, moving = {}, false
+		moving = spring_step(&s.sp, dt, 0.18, eps = SPRING_EPS_PX)
 		return
 	}
 	return

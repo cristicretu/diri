@@ -25,6 +25,7 @@ split_drag_arm :: proc(app: ^App_State, row: Sidebar_Hit_Row, x, y: f32) {
 	}
 	first := split_first_agent(app, si)
 	grp := (first >= 0 && first < app.agent_count) ? app.agents[first].group : -1
+	sb_settle_hand_over(app)
 	app.sb_drag = Sidebar_Drag_State{
 		kind       = .Agent,
 		src_idx    = first,
@@ -75,15 +76,14 @@ split_drag_click :: proc(app: ^App_State) -> bool {
 }
 
 // Lifted pill shown while the split is dragged inside the sidebar.
-split_drag_floating :: proc(app: ^App_State) -> bool {
-	return app.sb_drag.split_drag && !app.sb_drag.detached && (app.sb_drag.active || app.sb_drag.settling)
+split_drag_floating :: proc(d: ^Sidebar_Drag_State) -> bool {
+	return d.split_drag && !d.detached && (d.active || d.settling)
 }
 
-split_drag_draw_ghost :: proc(dl: ^Draw_List, app: ^App_State, th: ^Theme, sm: Size_Metrics, mx, my: f32) -> bool {
-	d := &app.sb_drag
+split_drag_draw_ghost :: proc(dl: ^Draw_List, app: ^App_State, d: ^Sidebar_Drag_State, stack: bool, th: ^Theme, sm: Size_Metrics, mx, my: f32) -> bool {
 	lift := clamp(d.lift_sp.value, 0.0, 1.0)
 	r := Rect{d.cur_x, d.cur_y, d.block_w, d.block_h}
-	sbsel_draw_drag_stack(dl, app, r, lift, th) // sidebar_select.odin
+	if stack do sbsel_draw_drag_stack(dl, app, r, lift, th) // sidebar_select.odin
 	if lift > 0.01 {
 		sh_a := (th.dark ? f32(0.42) : f32(0.14)) * lift
 		draw_shadow(dl, r, r.h * 0.5, 14.0 * lift, 5.0 * lift, Color{0, 0, 0, sh_a})
@@ -228,15 +228,7 @@ split_drag_end :: proc(app: ^App_State) {
 // Let go where there is no place for it: the card springs back into its sidebar row.
 split_drag_settle :: proc(app: ^App_State, sg: ^Sidebar_Geom) {
 	split_drag_redock(app)
-	d := &app.sb_drag
-	tx, ty := d.base_x, d.cur_y
-	if rr, ok := sidebar_find_agent_rect(sg, d.src_idx); ok do tx, ty = rr.x, rr.y
-	d.active = false
-	d.detached = false
-	d.settling = true
-	d.lift_sp.target = 0
-	d.settle_x_sp = Spring{value = d.cur_x, target = tx}
-	d.settle_y_sp = Spring{value = d.cur_y, target = ty}
+	sb_settle_begin(app, sg, &app.sb_drag) // sidebar_drag_settle.odin
 	app.split_vis.morph_sp.target = 0
 	app.split_vis.drop_side = .None
 	app.split_vis.zone_alpha_sp.target = 0
@@ -293,7 +285,7 @@ test_split_drag_moves_whole_pill :: proc(t: ^testing.T) {
 	// Inside the sidebar it floats as the pill, and settles back onto the pill's row.
 	d.active = true
 	split_drag_sync_detach(app)
-	testing.expect(t, split_drag_floating(app))
+	testing.expect(t, split_drag_floating(&app.sb_drag))
 	rr, ok := sidebar_find_agent_rect(&sg, d.src_idx)
 	testing.expect(t, ok && rr == row.r, "settle target is the pill row")
 	testing.expect_value(t, d.src_idx, d.orig_idx) // no reorder to commit
@@ -318,12 +310,12 @@ test_split_drag_pane_out_of_sidebar :: proc(t: ^testing.T) {
 	app.sb_drag.detached = true
 	split_drag_sync_detach(app)
 	testing.expect_value(t, app.sb_drag.src_idx, 1)
-	testing.expect(t, !split_drag_floating(app))
+	testing.expect(t, !split_drag_floating(&app.sb_drag))
 
 	// Back inside: the whole pill again.
 	split_drag_redock(app)
 	testing.expect_value(t, app.sb_drag.src_idx, 0)
-	testing.expect(t, split_drag_floating(app))
+	testing.expect(t, split_drag_floating(&app.sb_drag))
 
 	// Dropped on the workspace beside another session: s1 leaves [s0|s1] and joins s2.
 	app.sb_drag.detached = true

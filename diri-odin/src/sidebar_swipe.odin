@@ -278,14 +278,14 @@ sb_swipe_tick :: proc(app: ^App_State, dt: f32) -> bool {
 	if s.shown_idx < 0 do return false
 	if s.preview_hold > 0 {
 		s.preview_hold -= clamp(dt, 0, 0.05)
-		_ = spring_step(&s.off, dt, 0.20)
+		_ = spring_step(&s.off, dt, 0.20, eps = SPRING_EPS_PX)
 		if s.preview_hold <= 0 {
 			s.preview_hold = 0
 			s.off.target = 0
 		}
 		return true
 	}
-	if !spring_step(&s.off, dt, 0.18) {
+	if !spring_step(&s.off, dt, 0.18, eps = SPRING_EPS_PX) {
 		s.shown_idx = -1
 		return false
 	}

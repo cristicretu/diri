@@ -375,46 +375,89 @@ concentric_radius :: proc(inner_radius, padding: f32) -> f32 {
 	return inner_radius + padding
 }
 
-// ── Critically-Damped Analytical Spring (120fps, 0 overshoot, 0 Hz idle!) ───
+// ── Springs ──────────────────────────────────────────────────────────────────
+// A damped spring solved exactly, not stepped: where it is after `dt` depends only on where it was,
+// so 30, 60, 120 and 240 Hz and a dropped frame all land on the same curve. The velocity carries
+// over when the target changes, so an interrupted move bends toward the new place instead of
+// stopping dead and starting again.
+//
+// `bounce` 0 is critically damped: no overshoot, 99.7% there after `duration`. Between two targets
+// it never leaves the range they span, however often it is turned round, so an opacity or a width
+// stays in bounds. Above 0 it overshoots (`duration` is then one period); below 0 it is overdamped.
+//
+// `eps` is how close counts as there, in the spring's own unit: SPRING_EPS for 0..1 values,
+// SPRING_EPS_PX for points on screen. Code that moves `value` itself leaves the velocity alone to
+// keep a glide going, or sets the whole Spring (spring_init) to start over.
 Spring :: struct {
 	value:  f32,
 	target: f32,
-	vel:    f32,
+	vel:    f32, // units per second
 }
+
+SPRING_EPS :: f32(0.0004)
+SPRING_EPS_PX :: f32(0.5)
+SPRING_SETTLE :: f32(8.0) // (1 + 8) e^-8 = 0.3% left: the same arrival as the e^-5.8 ease this replaced
 
 spring_init :: proc(v: f32) -> Spring {
 	return Spring{value = v, target = v, vel = 0}
 }
 
-spring_step :: proc(s: ^Spring, dt: f32, duration: f32 = 0.16, bounce: f32 = 0.0) -> bool {
-	diff := s.target - s.value
-	if math.abs(diff) < 0.0004 && math.abs(s.vel) < 0.0004 {
-		s.value = s.target
-		s.vel = 0
-		return false
-	}
+// The spring's angular frequency and damping ratio for a duration and bounce.
+spring_params :: proc(duration, bounce: f32) -> (omega, zeta: f32) {
 	dur := max(duration, 0.05)
-	if bounce <= 0.001 {
-		rate := 5.8 / dur
-		k := 1.0 - math.exp(-rate * dt)
-		s.value += diff * k
-		s.vel = 0
-		if math.abs(s.target - s.value) < 0.0004 {
-			s.value = s.target
-			return false
-		}
+	if bounce > 0.001 do return 2.0 * math.PI / dur, max(1.0 - bounce, 0.35)
+	if bounce < -0.001 do return SPRING_SETTLE / dur, min(1.0 - bounce, 4.0)
+	return SPRING_SETTLE / dur, 1
+}
+
+// Offset from the target and velocity after `t` seconds of  d'' = -omega^2 d - 2 zeta omega d'.
+//
+//   d(t) = e^-at (d0 C + (v0 + a d0) S)        a = zeta omega
+//   v(t) = e^-at (v0 C - (a v0 + omega^2 d0) S)
+//
+// With D = omega^2 (1 - zeta^2), C and S are cos(sqrt(D) t) and sin(sqrt(D) t) / sqrt(D) when it
+// swings (D > 0), cosh and sinh of the same when it creeps (D < 0), and 1 and t between the two. S is
+// the only one that divides by sqrt(D), and it has a series in D t^2, so nothing blows up near D = 0.
+spring_solve :: proc(d0, v0, omega, zeta, t: f64) -> (d, v: f64) {
+	a := zeta * omega
+	D := omega * omega * (1 - zeta * zeta)
+	q := D * t * t
+	c, s: f64 // C and S, with e^-at multiplied in
+	if abs(q) < 1e-3 {
+		e := math.exp(-a * t)
+		c = e * (1 - q / 2 + q * q / 24)
+		s = e * t * (1 - q / 6 + q * q / 120)
+	} else if q > 0 {
+		w := math.sqrt(D)
+		e := math.exp(-a * t)
+		c, s = e * math.cos(w * t), e * math.sin(w * t) / w
+	} else {
+		w := math.sqrt(-D) // the two exponentials apart: cosh alone overflows on a long dt
+		slow, fast := math.exp((w - a) * t), math.exp((-w - a) * t)
+		c, s = (slow + fast) / 2, (slow - fast) / (2 * w)
+	}
+	return d0 * c + (v0 + a * d0) * s, v0 * c - (a * v0 + omega * omega * d0) * s
+}
+
+// Moves the spring on by `dt` seconds. True while it is still moving.
+spring_step :: proc(s: ^Spring, dt: f32, duration: f32 = 0.16, bounce: f32 = 0.0, eps: f32 = SPRING_EPS) -> bool {
+	omega, zeta := spring_params(duration, bounce)
+	// At rest: close, and too slow to go further than that. vel / omega is a distance.
+	rest :: proc(s: ^Spring, omega, eps: f32) -> bool {
+		if abs(s.target - s.value) >= eps || abs(s.vel) >= eps * omega do return false
+		s.value, s.vel = s.target, 0
 		return true
 	}
-	sub_dt := dt * 0.25
-	omega := (2.0 * math.PI) / dur
-	zeta := clamp(1.0 - bounce, 0.35, 0.99)
-	for _ in 0 ..< 4 {
-		d := s.target - s.value
-		acc := omega * omega * d - 2.0 * zeta * omega * s.vel
-		s.vel += acc * sub_dt
-		s.value += s.vel * sub_dt
-	}
-	return true
+	if rest(s, omega, eps) do return false
+	if dt <= 0 do return true
+	d, v := spring_solve(f64(s.value) - f64(s.target), f64(s.vel), f64(omega), f64(zeta), f64(dt))
+	s.value, s.vel = s.target + f32(d), f32(v)
+	return !rest(s, omega, eps) // there now: this frame is the last one it needs
+}
+
+// How much of the way an ease with time constant `tau` goes in `dt`: the same over any frame rate.
+ease_k :: proc(dt, tau: f32) -> f32 {
+	return 1 - math.exp(-max(dt, 0) / tau)
 }
 
 // ── Fluid Hover (use-fluid-hover: single physics pill gliding across rows!) ──
@@ -450,10 +493,10 @@ fluid_hover_target :: proc(fh: ^Fluid_Hover, r: Rect, active: bool) {
 
 fluid_hover_step :: proc(fh: ^Fluid_Hover, dt: f32) -> bool {
 	anim := false
-	anim |= spring_step(&fh.x, dt, 0.14)
-	anim |= spring_step(&fh.y, dt, 0.14)
-	anim |= spring_step(&fh.w, dt, 0.14)
-	anim |= spring_step(&fh.h, dt, 0.14)
+	anim |= spring_step(&fh.x, dt, 0.14, eps = SPRING_EPS_PX)
+	anim |= spring_step(&fh.y, dt, 0.14, eps = SPRING_EPS_PX)
+	anim |= spring_step(&fh.w, dt, 0.14, eps = SPRING_EPS_PX)
+	anim |= spring_step(&fh.h, dt, 0.14, eps = SPRING_EPS_PX)
 	anim |= spring_step(&fh.opacity, dt, 0.11)
 	return anim
 }
@@ -574,7 +617,7 @@ scrollbar_step :: proc(vp: Rect, sa: ^Scroll_Area, mx, my, dt: f32) -> bool {
 	if overlay {
 		anim |= spring_step(&sa.show_t, dt, 0.12)
 	} else {
-		sa.show_t.value = 1
+		sa.show_t = spring_init(1)
 	}
 	return anim
 }

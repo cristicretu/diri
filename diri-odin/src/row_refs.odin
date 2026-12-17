@@ -18,7 +18,7 @@ Row_Ref :: struct {
 
 @(private = "file")
 g_refs: struct {
-	menu, swipe, swipe_home, drag, prev: Row_Ref,
+	menu, swipe, swipe_home, drag, settle, prev: Row_Ref,
 }
 
 @(private = "file")
@@ -83,6 +83,12 @@ row_refs_tick :: proc(app: ^App_State) {
 				if d.kind == .Agent do d.src_group, d.orig_group = app.agents[i].group, app.agents[i].group
 			}
 		}
+	}
+
+	if st := &app.sb_settle; true {
+		i := ref_follow(app, &g_refs.settle, st.src_idx, st.kind != .None, st.kind == .Group)
+		if i < 0 && st.kind != .None do st^ = {}
+		else do st.src_idx = i
 	}
 
 	app.prev_active_agent = ref_follow(app, &g_refs.prev, app.prev_active_agent, true)

@@ -134,10 +134,10 @@ tip_frame_end :: proc(now: f64, dt: f32, pressed: bool) -> bool {
 		t.sc_n = copy(t.sc[:], t.cand_sc)
 		t.anchor = t.cand_r
 		t.vis.target = 1
-		if t.m.instant do t.vis.value = 1
+		if t.m.instant do t.vis = spring_init(1)
 	} else {
 		t.vis.target = 0
-		if pressed || t.m.hover_id != 0 do t.vis.value = 0 // pressed, or waiting on a new control: gone now
+		if pressed || t.m.hover_id != 0 do t.vis = spring_init(0) // pressed, or waiting on a new control: gone now
 	}
 	return spring_step(&t.vis, dt, 0.09)
 }
