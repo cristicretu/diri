@@ -1943,7 +1943,7 @@ agent_panes_tick :: proc(app: ^App_State) {
 			i += 1
 			continue
 		}
-		if idx >= 0 do _ = agent_pane_put(app, idx, agent_pane_anchor(app, r.target_session_id), r.direction)
+		if idx >= 0 do _ = agent_pane_put(app, idx, agent_pane_anchor(app, r.target_session_id), r.side)
 		pending_split_destroy(r)
 		ordered_remove(&c.pending_splits, i)
 	}
@@ -1955,16 +1955,17 @@ agent_panes_tick :: proc(app: ^App_State) {
 		anc_id := anc >= 0 ? strings.clone(agent_id(&app.agents[anc]), context.temp_allocator) : ""
 		group := anc >= 0 ? app.agents[anc].group : app.new_chat_group
 		idx := -1
-		if r.kind == "browser" {
-			idx = create_browser_session(app, group, r.url, show = false)
+		switch target in r.target {
+		case Browser_Tab_Req:
+			idx = create_browser_session(app, group, target.url, show = false)
 			if idx >= 0 && len(r.title) > 0 do ws_set(app.agents[idx].title_buf[:], &app.agents[idx].title_len, r.title)
-		} else {
-			idx = create_note_session(app, group, r.note_id, len(r.title) > 0 ? r.title : "Untitled note", show = false)
+		case Note_Tab_Req:
+			idx = create_note_session(app, group, target.note_id, len(r.title) > 0 ? r.title : "Untitled note", show = false)
 		}
 		if idx < 0 do continue
 		anc = find_agent_idx_by_id(app, anc_id)
-		if len(r.split) > 0 && r.split != "none" {
-			_ = agent_pane_put(app, idx, anc, r.split)
+		if r.side != .None {
+			_ = agent_pane_put(app, idx, anc, r.side)
 		} else if is_agent_visible(app, anc) {
 			select_agent(app, idx) // a tab of its own, asked for by the session on screen
 		}
@@ -1977,12 +1978,7 @@ agent_pane_anchor :: proc(app: ^App_State, id: string) -> int {
 	return app.active_agent >= 0 && app.active_agent < app.agent_count ? app.active_agent : -1
 }
 
-agent_pane_put :: proc(app: ^App_State, idx, anchor: int, direction: string) -> bool {
-	side := Split_Drop_Side.Right
-	switch direction {
-	case "left":   side = .Left
-	case "bottom": side = .Below
-	}
+agent_pane_put :: proc(app: ^App_State, idx, anchor: int, side: Split_Drop_Side) -> bool {
 	return split_put(app, idx, anchor, side, focus = false)
 }
 

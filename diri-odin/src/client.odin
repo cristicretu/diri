@@ -6,32 +6,42 @@ import "core:strings"
 
 Pending_Split_Req :: struct {
 	at:                i64, // unix seconds
-	direction:         string, // "left", "right", "bottom"
+	side:              Split_Drop_Side,
 	session_id:        string,
 	target_session_id: string,
 }
 
+Browser_Tab_Req :: struct {
+	url: string,
+}
+
+Note_Tab_Req :: struct {
+	note_id: string, // "" = a new note
+}
+
+Tool_Tab_Target :: union #no_nil {
+	Browser_Tab_Req,
+	Note_Tab_Req,
+}
+
 Pending_Tool_Tab_Req :: struct {
-	kind:              string, // "browser" | "note"
-	url:               string,
-	note_id:           string,
+	target:            Tool_Tab_Target,
 	title:             string,
-	split:             string, // "none" | "left" | "right" | "bottom"
+	side:              Split_Drop_Side, // .None = a tab of its own
 	target_session_id: string,
 }
 
 pending_split_destroy :: proc(r: ^Pending_Split_Req) {
-	delete(r.direction)
 	delete(r.session_id)
 	delete(r.target_session_id)
 }
 
 pending_tool_tab_destroy :: proc(r: ^Pending_Tool_Tab_Req) {
-	delete(r.kind)
-	delete(r.url)
-	delete(r.note_id)
+	switch target in r.target {
+	case Browser_Tab_Req: delete(target.url)
+	case Note_Tab_Req:    delete(target.note_id)
+	}
 	delete(r.title)
-	delete(r.split)
 	delete(r.target_session_id)
 }
 
@@ -424,13 +434,13 @@ daemon_client_apply_line :: proc(c: ^Daemon_Client, line: string) -> bool {
 		}
 
 	case "split_pane":
-		dir := json_obj_str(obj, "direction", "right")
+		side := split_side_parse(json_obj_str(obj, "direction", "right"))
 		sid := json_obj_str(obj, "session_id", "")
 		tsid := json_obj_str(obj, "target_session_id", "")
 		if len(sid) > 0 {
 			append(&c.pending_splits, Pending_Split_Req{
 				at                = diri_now_unix(),
-				direction         = strings.clone(dir),
+				side              = side == .None ? .Right : side, // this event always means a pane
 				session_id        = strings.clone(sid),
 				target_session_id = strings.clone(tsid),
 			})
@@ -461,25 +471,21 @@ daemon_client_apply_line :: proc(c: ^Daemon_Client, line: string) -> bool {
 		return true
 
 	case "open_tool_tab":
-		kind := json_obj_str(obj, "kind", "")
-		url := json_obj_str(obj, "url", "")
-		nid := json_obj_str(obj, "note_id", "")
-		title := json_obj_str(obj, "title", "")
-		split := json_obj_str(obj, "split", "right")
-		tsid := json_obj_str(obj, "target_session_id", "")
-		if kind == "browser" || kind == "note" {
-			append(&c.pending_tool_tabs, Pending_Tool_Tab_Req{
-				kind              = strings.clone(kind),
-				url               = strings.clone(url),
-				note_id           = strings.clone(nid),
-				title             = strings.clone(title),
-				split             = strings.clone(split),
-				target_session_id = strings.clone(tsid),
-			})
-			c.dirty_version += 1
-			c.roster_version += 1
-			return true
+		target: Tool_Tab_Target
+		switch json_obj_str(obj, "kind", "") {
+		case "browser": target = Browser_Tab_Req{url = strings.clone(json_obj_str(obj, "url", ""))}
+		case "note":    target = Note_Tab_Req{note_id = strings.clone(json_obj_str(obj, "note_id", ""))}
+		case:           return false
 		}
+		append(&c.pending_tool_tabs, Pending_Tool_Tab_Req{
+			target            = target,
+			title             = strings.clone(json_obj_str(obj, "title", "")),
+			side              = split_side_parse(json_obj_str(obj, "split", "right")),
+			target_session_id = strings.clone(json_obj_str(obj, "target_session_id", "")),
+		})
+		c.dirty_version += 1
+		c.roster_version += 1
+		return true
 
 	case "agent_event":
 		if agent_events_ingest_wire(obj) {

@@ -299,7 +299,7 @@ test_acp_update_mapping_and_malformed_lines :: proc(t: ^testing.T) {
 	append(&d.jobs, Daemon_Job{thread_id = strings.clone("t-acp"), msg_idx = 1, provider = .Acp, model_id = strings.clone("acp:cursor"), pid = -1, stdout_fd = -1, stderr_fd = -1, stdin_fd = -1})
 	job := &d.jobs[0]
 	acp_job_begin(&d, job, "go", "", "/tmp")
-	job.acp.phase = .Prompt
+	job.acp.phase = Acp_Prompt{id = 3, quiet_ms = 7}
 	job.acp.session_id = strings.clone("s")
 
 	U :: proc(d: ^Daemon, job: ^Daemon_Job, upd: string) {
@@ -364,7 +364,7 @@ test_acp_update_mapping_and_malformed_lines :: proc(t: ^testing.T) {
 	acp_handoff_read(hv.(json.Object), &j2)
 	testing.expect(t, j2.acp != nil, "adopted")
 	if j2.acp != nil {
-		testing.expect_value(t, j2.acp.phase, Acp_Phase.Prompt)
+		testing.expect_value(t, j2.acp.phase, Acp_Phase(Acp_Prompt{id = 3, quiet_ms = job.acp.phase.(Acp_Prompt).quiet_ms}))
 		testing.expect_value(t, j2.acp.session_id, "s")
 		testing.expect_value(t, j2.acp.agent, "acp:cursor")
 		testing.expect_value(t, len(j2.acp.tools), len(job.acp.tools))

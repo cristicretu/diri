@@ -16,6 +16,16 @@ Split_Drop_Side :: enum {
 	Below,
 }
 
+// The words tools and the daemon use ("none", "left", "right", "bottom"); any other word is right.
+split_side_parse :: proc(wire: string) -> Split_Drop_Side {
+	switch wire {
+	case "", "none": return .None
+	case "left":     return .Left
+	case "bottom":   return .Below
+	}
+	return .Right
+}
+
 // A split tab is a small binary tree. Row puts `a` left of `b`; Column puts `a` above `b`.
 // Leaves index the flat pane arrays, which are kept in visual (in-order) order.
 Split_Dir :: enum u8 {

@@ -1,5 +1,6 @@
 package diri
 
+import "core:fmt"
 import "core:testing"
 import "../sysport/posix"
 
@@ -49,4 +50,28 @@ test_client_disconnect_closes_socket :: proc(t: ^testing.T) {
 	daemon_client_destroy(&d)
 	testing.expect(t, !daemon_client_connected(&d) && our_end_closed(peer))
 	posix.close(posix.FD(peer))
+}
+
+// `split_pane` and `open_tool_tab` are read into typed requests as they arrive; the words on the
+// wire are the same as ever.
+@(test)
+test_client_pane_requests_parse :: proc(t: ^testing.T) {
+	c: Daemon_Client
+	daemon_client_init(&c, "", "", "")
+	defer daemon_client_destroy(&c)
+
+	for w in ([]struct {wire: string, side: Split_Drop_Side}{{"left", .Left}, {"right", .Right}, {"bottom", .Below}, {"sideways", .Right}, {"none", .Right}}) {
+		testing.expect(t, daemon_client_apply_line(&c, fmt.tprintf(`{{"ev":"split_pane","direction":"%s","session_id":"a","target_session_id":"b"}}`, w.wire)))
+		testing.expect_value(t, c.pending_splits[len(c.pending_splits) - 1].side, w.side)
+	}
+
+	tab :: proc(c: ^Daemon_Client) -> ^Pending_Tool_Tab_Req {return &c.pending_tool_tabs[len(c.pending_tool_tabs) - 1]}
+	testing.expect(t, daemon_client_apply_line(&c, `{"ev":"open_tool_tab","kind":"browser","url":"https://diri.sh","note_id":"","title":"Site","split":"none","target_session_id":"b"}`))
+	testing.expect_value(t, tab(&c).target.(Browser_Tab_Req).url, "https://diri.sh")
+	testing.expect_value(t, tab(&c).side, Split_Drop_Side.None)
+	testing.expect(t, daemon_client_apply_line(&c, `{"ev":"open_tool_tab","kind":"note","note_id":"n1"}`))
+	testing.expect_value(t, tab(&c).target.(Note_Tab_Req).note_id, "n1")
+	testing.expect_value(t, tab(&c).side, Split_Drop_Side.Right) // the default when none is named
+	testing.expect(t, !daemon_client_apply_line(&c, `{"ev":"open_tool_tab","kind":"teapot"}`), "a kind it doesn't know is skipped")
+	testing.expect_value(t, len(c.pending_tool_tabs), 2)
 }

@@ -308,7 +308,7 @@ test_live_acp_second_prompt :: proc(t: ^testing.T) {
 		job := live_test_begin_as(l, model)
 		job.acp = new(Acp_Run)
 		r := job.acp
-		r.phase, r.session_id, r.next_id, r.prompt_id, r.thought_step, r.provider = .Prompt, strings.clone("s"), 10, 9, -1, job.provider
+		r.phase, r.session_id, r.next_id, r.thought_step, r.provider = Acp_Prompt{id = 9}, strings.clone("s"), 10, -1, job.provider
 		return job
 	}
 
@@ -325,7 +325,8 @@ test_live_acp_second_prompt :: proc(t: ^testing.T) {
 		job.pid = 1 << 30
 		acp_job_tick(d, job)
 		testing.expect(t, d.state.threads[0].running, "a short pause is not the end")
-		job.acp.quiet_ms -= LIVE_QUIET_MS + 1
+		turn := &job.acp.phase.(Acp_Prompt)
+		turn.quiet_ms -= LIVE_QUIET_MS + 1
 		acp_job_tick(d, job)
 		job.pid = 0
 		testing.expect(t, !d.state.threads[0].running && job.stdin_fd > 0)
