@@ -109,6 +109,7 @@ Acp_Run :: struct {
 	mcp_shared:     string, // `,{…}` entries for Diri's shared MCP servers (mcpx_acp_entries); not handed off, it holds a token
 	provider:       Agent_Provider, // .Acp, or .Gemini for `agy acp` (gemini_acp.odin)
 	set_model:      string, // sent as session/set_model before the prompt ("" = none)
+	no_models:      bool,   // agy opened the session without a model list: it could not reach Google
 	model_way:      Acp_Model_Way,
 	model_option:   string, // .Config: the option set_model goes to
 	set_effort:     Effort_Level, // sent as session/set_config_option(thought_level) before the prompt (.Default = none)
@@ -526,8 +527,11 @@ acp_take_effort :: proc(r: ^Acp_Run, res: json.Object, active_model: string, is_
 @(private = "file")
 acp_take_models :: proc(job: ^Daemon_Job, res: json.Object) -> bool {
 	r := job.acp
-	if r.provider != .Acp do return true
 	c := acp_model_choice(res)
+	if r.provider != .Acp {
+		r.no_models = len(c.models) == 0
+		return true
+	}
 	acp_models_keep(strings.trim_prefix(r.agent, ACP_MODEL_PREFIX), c.models[:])
 	acp_take_effort(r, res, c.current, is_default = r.use_fresh && len(r.set_model) == 0)
 	if len(r.set_model) == 0 do return true
@@ -682,6 +686,10 @@ acp_on_response :: proc(d: ^Daemon, job: ^Daemon_Job, id: int, obj: json.Object)
 		if !acp_take_models(job, res) do return
 		acp_after_session(job)
 	case id == r.session_req_id && r.phase == .Set_Model:
+		if is_err && r.no_models { // agy calls every model unknown then
+			acp_fail(job, "Gemini couldn't load its models. Check your internet connection, then send again.")
+			return
+		}
 		if is_err {
 			acp_fail(job, fmt.tprintf("%s can't use %s: %s", acp_agent_name(r), r.set_model, acp_error_text(r, eo)))
 			return

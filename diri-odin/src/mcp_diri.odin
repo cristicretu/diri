@@ -1392,6 +1392,14 @@ mcp_tool_read_session :: proc(srv: ^Mcp_Server, args: json.Object, allocator: me
 		json_write_str(&sb, m.model_id)
 		strings.write_string(&sb, ",\"text\":")
 		json_write_str(&sb, txt)
+		if len(m.attachments) > 0 { // "[Image N]" in the text is the Nth
+			strings.write_string(&sb, ",\"attachments\":[")
+			for p, k in m.attachments {
+				if k > 0 do strings.write_byte(&sb, ',')
+				json_write_str(&sb, p)
+			}
+			strings.write_byte(&sb, ']')
+		}
 		if include_steps {
 			strings.write_string(&sb, ",\"steps\":[")
 			first_st := true

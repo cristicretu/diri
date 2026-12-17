@@ -1140,3 +1140,56 @@ test_inline_sent_hover_linking_and_ref_mask :: proc(t: ^testing.T) {
 	testing.expect(t, !sent_inline_is_linked(msg_a, 2))
 	g_sinline = {}
 }
+
+// An image sent to one model, then a plain message to another: the new agent is told the image's
+// path under the message it came with, and may open its folder.
+@(test)
+test_model_switch_keeps_images_end_to_end :: proc(t: ^testing.T) {
+	sync.mutex_lock(&g_dterm_test_mu) // the agent bin override is app-wide
+	defer sync.mutex_unlock(&g_dterm_test_mu)
+	defer free_all(context.temp_allocator)
+	context.allocator = runtime.default_allocator()
+	dir, derr := os.make_directory_temp("", "diri-switch-e2e-*", context.allocator)
+	if derr != nil do return
+	defer {os.remove_all(dir); delete(dir)}
+	script := fmt.tprintf("%s/claude", dir)
+	body, _ := strings.replace_all(II_FAKE_CLAUDE, "@D@", dir, context.temp_allocator)
+	_ = os.write_entire_file(script, body)
+	_ = os.chmod(script, os.Permissions_Read_All + os.Permissions_Execute_All + {.Write_User})
+	g_ask_agent_bin_override[.Claude] = strings.clone(script)
+	defer {delete(g_ask_agent_bin_override[.Claude]); g_ask_agent_bin_override[.Claude] = ""}
+
+	d: Daemon
+	d.listen_fd = -1
+	d.state_path = fmt.aprintf("%s/state.json", dir)
+	store_state_init(&d.state)
+	defer {
+		for &j in d.jobs {
+			if j.pid > 0 && !j.exited do diri_proc_kill_group(j.pid)
+			daemon_job_destroy(&j)
+		}
+		delete(d.jobs)
+		delete(d.reap_pids)
+		for &tj in d.title_jobs do daemon_title_job_destroy(&tj)
+		delete(d.title_jobs)
+		store_state_destroy(&d.state)
+		delete(d.state_path)
+	}
+	append(&d.state.threads, Store_Thread{
+		id = strings.clone("t-switch"), title = strings.clone("Switch"), model_id = strings.clone("gemini-4-neon-high"),
+		last_provider = strings.clone("gemini"), gemini_sid = strings.clone("gm"), cwd = strings.clone(dir), group_idx = -1,
+	})
+	th := &d.state.threads[0]
+	append(&th.messages, Store_Message{from_user = true, model_id = strings.clone("gemini-4-neon-high"), text = strings.clone("why did this happen [Image 1]")})
+	append(&th.messages[0].attachments, strings.clone("/pasted images/clip.png"))
+	append(&th.messages, Store_Message{model_id = strings.clone("gemini-4-neon-high")})
+
+	daemon_launch_thread_turn(&d, 0, model_spec_by_id("claude-opus-5-5"), "what", dir, nil, false)
+	got := ii_agent_input(fmt.tprintf("%s/agent.txt", dir), 0)
+	testing.expect(t, strings.contains(got, "why did this happen [Image 1]\n\n[Attached files]\n1. /pasted images/clip.png\n"), got)
+	testing.expect(t, strings.contains(got, "--add-dir /pasted images "), got)
+	th = &d.state.threads[0]
+	testing.expect_value(t, len(th.messages), 4)
+	testing.expect_value(t, th.messages[2].text, "what") // the chat keeps what the person typed
+	testing.expect_value(t, len(th.messages[2].attachments), 0)
+}

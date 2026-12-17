@@ -288,3 +288,26 @@ test_gemini_model_banner :: proc(t: ^testing.T) {
 	testing.expect(t, !gemini_failed_404(th))
 	testing.expect(t, !gemini_model_missing("HTTP 404 file not found"))
 }
+
+// Offline, agy opens the session with no models and then calls the chosen one unknown: say what is
+// wrong. A model it really doesn't have keeps agy's own words.
+@(test)
+test_gemini_acp_offline_model_error :: proc(t: ^testing.T) {
+	defer free_all(context.temp_allocator)
+	acp_test_lock_dirs("/nonexistent-diri-gem") // g_approval_hooks is shared with acp_tests.odin
+	defer acp_test_unlock_dirs()
+	for c in ([?][2]string{
+		{"refused-offline", "Gemini couldn't load its models. Check your internet connection, then send again."},
+		{"refused-listed", "Gemini can't use gemini-4-neon-high: Unknown model ID: gemini-4-neon-high"},
+	}) {
+		dir, log, agy := gem_test_setup(c[0])
+		defer os.remove_all(dir)
+		d: Daemon
+		gem_test_daemon(&d, .Auto_Edit, c[0])
+		defer gem_test_cleanup(&d)
+		gem_test_turn(t, &d, agy, "hello")
+		testing.expect(t, gem_test_pump(&d, nil), "turn ends")
+		testing.expect_value(t, d.state.threads[0].last_error, c[1])
+		testing.expect(t, !strings.contains(gem_test_read(log), `"session/prompt"`))
+	}
+}

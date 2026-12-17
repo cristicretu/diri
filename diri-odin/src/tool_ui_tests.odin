@@ -4,6 +4,7 @@ import "core:encoding/json"
 import "core:fmt"
 import "core:os"
 import "core:strings"
+import "core:sync"
 import "core:testing"
 
 @(test)
@@ -77,8 +78,13 @@ test_tool_output_clean_and_diff_builder :: proc(t: ^testing.T) {
 	testing.expect_value(t, ul[3].new_no, i32(11))
 }
 
+@(private = "file")
+g_tool_dir_test_mu: sync.Mutex // g_tool_details_dir_override is app-wide
+
 @(test)
 test_tool_detail_sidecar_and_wire_roundtrip :: proc(t: ^testing.T) {
+	sync.mutex_lock(&g_tool_dir_test_mu)
+	defer sync.mutex_unlock(&g_tool_dir_test_mu)
 	td_base, _ := os.temp_dir(context.temp_allocator)
 	tmp_dir := fmt.tprintf("%s/diri-td-test-%d", strings.trim_right(td_base, "/"), diri_now_unix())
 	_ = os.make_directory(tmp_dir)
@@ -269,6 +275,8 @@ test_mermaid_and_details_parsing :: proc(t: ^testing.T) {
 
 @(test)
 test_tool_image_base64_extract_and_sidecar_roundtrip :: proc(t: ^testing.T) {
+	sync.mutex_lock(&g_tool_dir_test_mu)
+	defer sync.mutex_unlock(&g_tool_dir_test_mu)
 	td_base, _ := os.temp_dir(context.temp_allocator)
 	tmp_dir := fmt.tprintf("%s/diri-img-test-%d", strings.trim_right(td_base, "/"), diri_now_unix())
 	_ = os.make_directory(tmp_dir)
