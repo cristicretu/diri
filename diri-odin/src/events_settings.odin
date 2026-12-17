@@ -305,7 +305,8 @@ draw_events_settings_page :: proc(
 	vp.h = max(60.0, (pane.y + pane.h - 16.0) - vp.y)
 	ev_ui.list_vp_r = vp
 	old_clip := clip_push(dl, vp)
-	y := vp.y - ev_ui.scroll.offset
+	anim |= scroll_area_step(&ev_ui.scroll, vp.h, dt)
+	y := vp.y - scroll_shown(&ev_ui.scroll)
 	in_vp :: proc(vp, r: Rect) -> bool { return r.y + r.h >= vp.y && r.y <= vp.y + vp.h }
 	hover_in := proc(live: bool, vp, r: Rect, mx, my: f32) -> bool { return live && rect_contains(vp, mx, my) && rect_contains(r, mx, my) }
 
@@ -426,7 +427,7 @@ draw_events_settings_page :: proc(
 		}
 	}
 
-	content_h := (y + ev_ui.scroll.offset) - vp.y + 8.0
+	content_h := (y + scroll_shown(&ev_ui.scroll)) - vp.y + 8.0
 	dl.clip = old_clip
 	ev_ui.scroll.content_h = content_h
 	ev_ui.scroll.offset = clamp(ev_ui.scroll.offset, 0, max(0, content_h - vp.h))

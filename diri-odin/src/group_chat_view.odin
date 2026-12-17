@@ -116,16 +116,3 @@ group_any_typing :: proc(app: ^App_State, pth: ^Store_Thread) -> bool {
 	}
 	return false
 }
-
-// Keeps what the person is reading still when a streaming block above the viewport grows:
-// the scroll offset moves by the growth. Not while following the bottom. Returns the
-// adjustment to apply to the running y.
-group_anchor_adjust :: proc(c: ^Chat_Height_Cache, mi: int, new_total, block_top, vp_top: f32, scroll_off: ^f32, following: bool) -> f32 {
-	if following || mi < 0 || mi >= len(c.entries) do return 0
-	e := c.entries[mi]
-	if e.key == 0 do return 0
-	d := new_total - e.total_h
-	if abs(d) < 0.5 || block_top + e.total_h > vp_top do return 0
-	scroll_off^ += d
-	return -d
-}

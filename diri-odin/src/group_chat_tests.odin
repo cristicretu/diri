@@ -257,22 +257,6 @@ test_group_reply_heads_name_blocks :: proc(t: ^testing.T) {
 	testing.expect(t, reply_head_key(1, .Named) != reply_head_key(1, .Switch))
 }
 
-@(test)
-test_group_anchor_keeps_reading_position :: proc(t: ^testing.T) {
-	c: Chat_Height_Cache
-	defer chat_height_cache_destroy(&c)
-	chat_height_cache_bind(&c, "p", 3)
-	chat_height_cache_put(&c, 0, 11, 200, 180)
-	off: f32 = 900
-	// Block entirely above the viewport grew by 40: offset follows, later content stays put.
-	testing.expect_value(t, group_anchor_adjust(&c, 0, 240, -500, 100, &off, false), f32(-40))
-	testing.expect_value(t, off, f32(940))
-	// Following the bottom, or a block reaching into the viewport: no adjustment.
-	testing.expect_value(t, group_anchor_adjust(&c, 0, 260, -500, 100, &off, true), f32(0))
-	testing.expect_value(t, group_anchor_adjust(&c, 0, 260, 0, 100, &off, false), f32(0))
-	testing.expect_value(t, off, f32(940))
-}
-
 // Replies from sessions an agent tagged reach that agent with its next turn; the person's own tags
 // only show in the chat.
 @(test)

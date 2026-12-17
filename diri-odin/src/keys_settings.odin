@@ -288,7 +288,7 @@ keys_settings_draw :: proc(dl: ^Draw_List, app: ^App_State, pane: Rect, th: ^The
 	vp := settings_general_vp(pane)
 	live := live && rect_contains(vp, mx, my)
 	x, w := pane.x + 28, max(f32(260), pane.w - 56)
-	y := pane.y + 72 - sa.offset
+	y := pane.y + 72 - scroll_shown(sa)
 	u.rows, u.resets = {}, {}
 
 	old_clip := dl.clip
@@ -367,7 +367,7 @@ keys_settings_draw :: proc(dl: ^Draw_List, app: ^App_State, pane: Rect, th: ^The
 
 	dl.fade = old_fade
 	dl.clip = old_clip
-	sa.content_h = y + 20 - vp.y + sa.offset
+	sa.content_h = y + 20 - vp.y + scroll_shown(sa)
 	if over := max(0, sa.content_h - vp.h); sa.offset > over {
 		sa.offset = over
 		anim = true

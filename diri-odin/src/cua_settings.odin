@@ -498,7 +498,7 @@ cua_settings_draw :: proc(app: ^App_State, dl: ^Draw_List, pane: Rect, th: ^Them
 	vp := settings_general_vp(pane)
 	live := live && rect_contains(vp, mx, my) // not what is scrolled under the title
 	x, w := pane.x + 28, max(f32(260), pane.w - 56)
-	y := pane.y + 72 - sa.offset
+	y := pane.y + 72 - scroll_shown(sa)
 	v.install_r, v.guided_r, v.ax_r, v.sr_r, v.browser_r, v.reflex_r, v.mute_dh_r = {}, {}, {}, {}, {}, {}, {}
 
 	if button := settings_cua_action(app); len(button) > 0 {
@@ -582,7 +582,7 @@ cua_settings_draw :: proc(app: ^App_State, dl: ^Draw_List, pane: Rect, th: ^Them
 	end := cua_skills_settings_draw(dl, x, y, w, loc, th, mx, my, live) // cua_skills_ui.odin
 	dl.fade = old_fade
 	dl.clip = old_clip
-	sa.content_h = end - vp.y + sa.offset
+	sa.content_h = end - vp.y + scroll_shown(sa)
 	if over := max(0, sa.content_h - vp.h); sa.offset > over { // a task was removed, or the window grew
 		sa.offset = over
 		anim = true

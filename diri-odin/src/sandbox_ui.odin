@@ -385,7 +385,7 @@ sandbox_settings_draw :: proc(dl: ^Draw_List, app: ^App_State, pane: Rect, th: ^
 	_ = clip_push(dl, vp)
 	old_fade := scroll_fade_push(dl, vp, sa.offset, sa.content_h)
 
-	y := pane.y + 66 - sa.offset
+	y := pane.y + 66 - scroll_shown(sa)
 
 	if !sandbox_platform_supported() {
 		draw_text_ellipsized(dl, sbtr(loc, .Unsupported_Platform), px, Rect{px, y, pw, 22}, pw, 13.0, th.text_muted, .Regular)
@@ -574,7 +574,7 @@ sandbox_settings_draw :: proc(dl: ^Draw_List, app: ^App_State, pane: Rect, th: ^
 
 	dl.fade = old_fade
 	dl.clip = old_clip
-	sa.content_h = y + 16 - vp.y + sa.offset
+	sa.content_h = y + 16 - vp.y + scroll_shown(sa)
 	if over := max(0, sa.content_h - vp.h); sa.offset > over {
 		sa.offset = over
 		anim = true

@@ -168,7 +168,7 @@ cb_image_chat :: proc(t: ^testing.T, split: bool) {
 				sc.offset -= want
 				g_app.agents[g_app.splits[0].panes[0]].saved_follow = false
 			} else {
-				g_app.follow_chat_bottom = false
+				g_app.chat_follow.mode = Chat_Read{}
 				sc.offset -= want
 			}
 			cb_frame_shot(where_, round, "up-", i / 10, i % 10)
@@ -208,14 +208,14 @@ test_chat_height_key_covers_width_and_language :: proc(t: ^testing.T) {
 	c: Chat_Height_Cache
 	defer chat_height_cache_destroy(&c)
 	chat_height_cache_bind(&c, "t", 2)
-	chat_height_cache_put(&c, 0, 7, 100, 100, waiting = true)
-	chat_height_cache_put(&c, 1, 7, 100, 100)
+	chat_height_cache_put(&c, 0, {key = 7, total_h = 100, rec_h = 100, waiting = true})
+	chat_height_cache_put(&c, 1, {key = 7, total_h = 100, rec_h = 100})
 	_, ok := chat_height_cache_get(&c, 0, 7)
 	testing.expect(t, ok, "nothing arrived yet")
 	c.entries[0].img_gen -= 1
 	c.entries[1].img_gen -= 1
 	_, ok = chat_height_cache_get(&c, 0, 7)
-	testing.expect(t, !ok && chat_height_waited(&c, 0, 7), "an image arrived since")
+	testing.expect(t, !ok && c.entries[0].waiting, "an image arrived since")
 	_, ok = chat_height_cache_get(&c, 1, 7)
 	testing.expect(t, ok, "a message with no image missing doesn't care")
 }

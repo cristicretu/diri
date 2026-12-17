@@ -15,7 +15,7 @@ SETTINGS_GENERAL_GAP :: (SETTINGS_GENERAL_PITCH - 34.0) * 0.5 // from a row's co
 // Where the rows start. General and Appearance scroll once their list is longer than the dialog.
 settings_rows_y :: proc(app: ^App_State, pane: Rect) -> f32 {
 	scrolls := app.settings_tab == .General || app.settings_tab == .Appearance
-	return pane.y + 96 + settings_content_shift(app.settings_tab) - (scrolls ? app.settings_scroll.offset : 0)
+	return pane.y + 96 + settings_content_shift(app.settings_tab) - (scrolls ? scroll_shown(&app.settings_scroll) : 0)
 }
 
 // The part of the pane those scroll in: all of it under the title.
