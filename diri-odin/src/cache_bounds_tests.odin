@@ -81,6 +81,8 @@ cb_image_chat :: proc(t: ^testing.T, split: bool) {
 	defer sync.mutex_unlock(&g_dterm_test_mu)
 	defer free_all(context.temp_allocator)
 	context.allocator = runtime.default_allocator()
+	// Before HOME changes: Metal saves its pipelines there in the background, after this returns.
+	if !testing.expect(t, diri_os_headless_init(2.0, 1.0), "headless graphics") do return
 	saved := test_home_save()
 	defer test_home_restore(saved)
 	home := fmt.aprintf("%s/../build/test-homes/cache-img-%v-%d", #directory, split, os.get_pid())
@@ -105,7 +107,6 @@ cb_image_chat :: proc(t: ^testing.T, split: bool) {
 			c = {}
 		}
 	}
-	if !testing.expect(t, diri_os_headless_init(2.0, 1.0), "headless graphics") do return
 	where_ := split ? "split" : "chat"
 	src = slice.clone(src)
 	defer delete(src)
