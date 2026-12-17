@@ -84,7 +84,7 @@ Rc_Facts :: struct {
 	host:          string, // one line: "On forge" / "forge is offline: …"
 	parent:        string,
 	pr_number:     int,
-	pr_state:      string, // OPEN / DRAFT / MERGED / CLOSED
+	pr_state:      Pr_State,
 	ctx_used:      i64,
 	ctx_window:    i64,
 	preview:       string,
@@ -245,16 +245,17 @@ rc_span :: proc(buf: []u8, secs: i64) -> string {
 	return fmt.bprintf(buf, "%dd", m / (24 * 60))
 }
 
-rc_pr_state :: proc(state: string, loc: Locale) -> string {
+rc_pr_state :: proc(state: Pr_State, loc: Locale) -> string {
 	switch state {
-	case "OPEN":
+	case .Open:
 		return rctr(loc, .PR_Open)
-	case "DRAFT":
+	case .Draft:
 		return rctr(loc, .PR_Draft)
-	case "MERGED":
+	case .Merged:
 		return rctr(loc, .PR_Merged)
-	case "CLOSED":
+	case .Closed:
 		return rctr(loc, .PR_Closed)
+	case .Unknown:
 	}
 	return ""
 }
@@ -459,7 +460,7 @@ rc_facts_for_agent :: proc(app: ^App_State, idx: int, section: Sbg_Section, cwd_
 			f.branch = prt_str(r.branch_buf[:], r.branch_len)
 			if r.pr_count > 0 {
 				f.pr_number = r.prs[0].number
-				f.pr_state = prt_pr_state(&r.prs[0])
+				f.pr_state = r.prs[0].state
 			}
 		}
 	case .Terminal:
@@ -832,7 +833,7 @@ test_rc_fields_chat :: proc(t: ^testing.T) {
 	testing.expect_value(t, rc_text(&s, .Preview), "Running the tests.")
 	testing.expect_value(t, s.tone, Rc_Tone.Working)
 	// Needs input, idle for 3h, a child with an open PR.
-	f = Rc_Facts{kind = .Chat, title = "Ask", status = .Input, model = "GPT-5", last_active = now - 3 * 3600, parent = "Plan release", pr_number = 412, pr_state = "OPEN"}
+	f = Rc_Facts{kind = .Chat, title = "Ask", status = .Input, model = "GPT-5", last_active = now - 3 * 3600, parent = "Plan release", pr_number = 412, pr_state = .Open}
 	rc_fill(&f, now, .EN, &s)
 	testing.expect_value(t, rc_text(&s, .Status), "Needs your input")
 	testing.expect_value(t, rc_text(&s, .Kind), "GPT-5 · 3h ago")
@@ -845,7 +846,7 @@ test_rc_fields_chat :: proc(t: ^testing.T) {
 	testing.expect_value(t, rc_text(&s, .Status), "Failed: Rate limited")
 	testing.expect_value(t, s.tone, Rc_Tone.Failed)
 	// Unknown PR state: no line.
-	f = Rc_Facts{kind = .Chat, title = "x", pr_number = 3, pr_state = ""}
+	f = Rc_Facts{kind = .Chat, title = "x", pr_number = 3}
 	rc_fill(&f, now, .EN, &s)
 	testing.expect(t, .PR not_in rc_shown(&s))
 }

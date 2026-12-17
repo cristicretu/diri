@@ -47,30 +47,52 @@ Mention_Text_Run :: struct {
 	model:      Model_Spec,
 }
 
+// A row of the composer's picker. The payload is what it is and what picking it needs.
 Mention_Candidate :: struct {
-	kind:             Mention_Candidate_Kind,
-	model:            Model_Spec,
-	handle_buf:       [64]u8,
-	handle_len:       int,
-	subtitle_buf:     [128]u8,
-	subtitle_len:     int,
-	provider_buf:     [16]u8,
-	provider_len:     int,
-	score:            int,
-	is_file:          bool, // a project file (path in path_buf) rather than an agent
-	is_command:       bool, // an agent's command or skill: "/name" in handle_buf (slash_menu.odin)
-	path_buf:         [240]u8,
-	path_len:         int,
-	id_buf:           [64]u8, // .Thread session ID
-	id_len:           int,
-	pr_number:        int,    // .PR
-	pr_branch_buf:    [96]u8,
-	pr_branch_len:    int,
-	pr_url_buf:       [256]u8,
-	pr_url_len:       int,
-	pr_state_buf:     [16]u8,
-	pr_state_len:     int,
+	handle_buf:   [64]u8, // "@Opus", a session's title, "#42", "/name"; a file shows its path instead
+	handle_len:   int,
+	subtitle_buf: [128]u8,
+	subtitle_len: int,
+	score:        int,
+	payload:      Mention_Payload,
 }
+
+Mention_Payload :: union #no_nil {
+	Mention_Agent,
+	Mention_Thread,
+	Mention_Project,
+	Mention_File,
+	Mention_PR,
+	Mention_Command,
+}
+
+Mention_Agent :: struct {
+	model: Model_Spec,
+}
+
+Mention_Thread :: struct {
+	id_buf: [64]u8,
+	id_len: int,
+}
+
+Mention_Path :: struct {
+	path_buf: [240]u8,
+	path_len: int,
+}
+
+Mention_Project :: distinct Mention_Path
+Mention_File :: distinct Mention_Path
+
+Mention_PR :: struct {
+	number:     int,
+	branch_buf: [96]u8,
+	branch_len: int,
+	url_buf:    [256]u8,
+	url_len:    int,
+	state:      Pr_State,
+}
+
+Mention_Command :: struct {} // an agent's command or skill (slash_menu.odin)
 
 Mention_Popup_State :: struct {
 	open:            bool,
@@ -125,8 +147,16 @@ mention_candidate_subtitle :: proc(c: ^Mention_Candidate) -> string {
 	return string(c.subtitle_buf[:c.subtitle_len])
 }
 
-mention_candidate_provider :: proc(c: ^Mention_Candidate) -> string {
-	return string(c.provider_buf[:c.provider_len])
+mention_candidate_kind :: proc(c: ^Mention_Candidate) -> Mention_Candidate_Kind {
+	switch _ in c.payload {
+	case Mention_Agent:   return .Agent
+	case Mention_Thread:  return .Thread
+	case Mention_Project: return .Project
+	case Mention_File:    return .File
+	case Mention_PR:      return .PR
+	case Mention_Command: return .Command
+	}
+	return .Agent
 }
 
 mention_provider_display :: proc(p: Agent_Provider) -> string {
@@ -505,7 +535,7 @@ mention_query_at_cursor :: proc(text: string, cursor_byte: int) -> (query: strin
 
 @(private = "file")
 mention_fill_candidate :: proc(dst: ^Mention_Candidate, spec: Model_Spec, handle: string, score: int) {
-	dst^ = Mention_Candidate{model = spec, score = score}
+	dst^ = Mention_Candidate{payload = Mention_Agent{model = spec}, score = score}
 	hn := min(len(handle), len(dst.handle_buf))
 	copy(dst.handle_buf[:hn], handle[:hn])
 	dst.handle_len = hn
@@ -513,11 +543,6 @@ mention_fill_candidate :: proc(dst: ^Mention_Candidate, spec: Model_Spec, handle
 	sn := min(len(spec.label), len(dst.subtitle_buf))
 	copy(dst.subtitle_buf[:sn], spec.label[:sn])
 	dst.subtitle_len = sn
-
-	prov := mention_provider_display(spec.provider)
-	pn := min(len(prov), len(dst.provider_buf))
-	copy(dst.provider_buf[:pn], prov[:pn])
-	dst.provider_len = pn
 }
 
 @(private = "file")
@@ -582,7 +607,7 @@ mention_build_candidates :: proc(query: string, out: []Mention_Candidate) -> int
 		h := mention_canonical_handle(m, context.temp_allocator)
 		dup := false
 		for k in 0 ..< count {
-			if mention_candidate_handle(&tmp[k]) == h && tmp[k].model.id == m.id {
+			if ag, ok := tmp[k].payload.(Mention_Agent); ok && mention_candidate_handle(&tmp[k]) == h && ag.model.id == m.id {
 				dup = true
 				break
 			}
@@ -709,25 +734,19 @@ mention_apply_completion :: proc(f: ^Text_Field, st: ^Mention_Popup_State, candi
 	if idx < 0 || idx >= st.candidate_count do return false
 
 	c := &st.candidates[idx]
-	if c.is_command || c.kind == .Command do return slash_apply_completion(f, st, idx) // slash_menu.odin
 	handle := mention_candidate_handle(c)
-	#partial switch c.kind {
-	case .File:
-		handle = mention_candidate_file_handle(c)
-	case .Thread:
-		handle = composer_context_attach_thread(string(c.id_buf[:c.id_len]), mention_candidate_handle(c))
-	case .Project:
-		handle = composer_context_attach_project(mention_candidate_handle(c), string(c.path_buf[:c.path_len]))
-	case .PR:
-		handle = composer_context_attach_pr(
-			c.pr_number,
-			mention_candidate_subtitle(c),
-			string(c.pr_branch_buf[:c.pr_branch_len]),
-			string(c.pr_url_buf[:c.pr_url_len]),
-			string(c.pr_state_buf[:c.pr_state_len]),
-		)
-	case:
-		if c.is_file do handle = mention_candidate_file_handle(c)
+	switch &p in c.payload {
+	case Mention_Command:
+		return slash_apply_completion(f, st, idx) // slash_menu.odin
+	case Mention_Agent:
+	case Mention_File:
+		handle = strings.concatenate({"@", mention_path(&p)}, context.temp_allocator)
+	case Mention_Thread:
+		handle = composer_context_attach_thread(string(p.id_buf[:p.id_len]), handle)
+	case Mention_Project:
+		handle = composer_context_attach_project(handle, mention_path(&p))
+	case Mention_PR:
+		handle = composer_context_attach_pr(p.number, mention_candidate_subtitle(c), string(p.branch_buf[:p.branch_len]), string(p.url_buf[:p.url_len]), p.state)
 	}
 	cur := field_str(f)
 	s0 := clamp(st.trigger_start, 0, len(cur))

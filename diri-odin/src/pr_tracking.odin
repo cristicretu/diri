@@ -33,14 +33,33 @@ PRT_POLL_SECS :: 120
 PRT_RECENT_SECS :: 24 * 60 * 60
 PRT_GH_FIELDS :: "number,title,url,state,isDraft,headRefName,statusCheckRollup,reviewDecision,mergeable"
 
+// A pull request's state, as GitHub names it; an open one still a draft is told apart.
+Pr_State :: enum u8 {
+	Unknown, // not read, or nothing GitHub says today
+	Open,
+	Draft,
+	Merged,
+	Closed,
+}
+
+// What gh, pr-tracking.json, the prompt stash and agents read and write.
+@(rodata)
+PR_STATE_WIRE := [Pr_State]string{.Unknown = "", .Open = "OPEN", .Draft = "DRAFT", .Merged = "MERGED", .Closed = "CLOSED"}
+
+pr_state_wire :: proc(s: Pr_State) -> string {return PR_STATE_WIRE[s]}
+
+pr_state_parse :: proc(wire: string, is_draft := false) -> Pr_State {
+	for name, s in PR_STATE_WIRE do if len(name) > 0 && strings.equal_fold(wire, name) do return s == .Open && is_draft ? .Draft : s
+	return .Unknown
+}
+
 Prt_PR :: struct {
 	number:        int,
 	url_buf:       [256]u8,
 	url_len:       int,
 	title_buf:     [120]u8,
 	title_len:     int,
-	state_buf:     [12]u8, // OPEN / DRAFT / MERGED / CLOSED
-	state_len:     int,
+	state:         Pr_State,
 	head_buf:      [96]u8,
 	head_len:      int,
 	checks_failed: int,
@@ -69,11 +88,7 @@ Prt_Thread :: struct {
 
 prt_str :: proc(buf: []u8, n: int) -> string { return string(buf[:n]) }
 prt_pr_url :: proc(p: ^Prt_PR) -> string { return string(p.url_buf[:p.url_len]) }
-prt_pr_state :: proc(p: ^Prt_PR) -> string { return string(p.state_buf[:p.state_len]) }
-prt_pr_is_active :: proc(p: ^Prt_PR) -> bool {
-	s := prt_pr_state(p)
-	return s == "OPEN" || s == "DRAFT"
-}
+prt_pr_is_active :: proc(p: ^Prt_PR) -> bool { return p.state == .Open || p.state == .Draft }
 
 // ── Candidate extraction (pure; tested) ──────────────────────────────────────
 
@@ -341,9 +356,7 @@ prt_pr_from_json :: proc(obj: json.Object, created: bool) -> (p: Prt_PR, ok: boo
 	if p.number <= 0 || len(url) == 0 do return {}, false
 	ws_set(p.url_buf[:], &p.url_len, url)
 	ws_set(p.title_buf[:], &p.title_len, json_obj_str(obj, "title", ""))
-	state := strings.to_upper(json_obj_str(obj, "state", ""), context.temp_allocator)
-	if state == "OPEN" && json_obj_bool(obj, "isDraft", false) do state = "DRAFT"
-	ws_set(p.state_buf[:], &p.state_len, state)
+	p.state = pr_state_parse(json_obj_str(obj, "state", ""), json_obj_bool(obj, "isDraft", false))
 	ws_set(p.head_buf[:], &p.head_len, json_obj_str(obj, "headRefName", ""))
 	p.checks_failed, p.checks_passed, p.checks_pend = prt_count_checks(obj)
 	ws_set(p.review_buf[:], &p.review_len, strings.to_upper(json_obj_str(obj, "reviewDecision", ""), context.temp_allocator))
@@ -642,7 +655,7 @@ prt_serialize :: proc(recs: []Prt_Thread, allocator := context.allocator) -> str
 			strings.write_string(&sb, ",\"title\":")
 			json_write_str(&sb, prt_str(p.title_buf[:], p.title_len))
 			strings.write_string(&sb, ",\"state\":")
-			json_write_str(&sb, prt_pr_state(p))
+			json_write_str(&sb, pr_state_wire(p.state))
 			strings.write_string(&sb, ",\"head\":")
 			json_write_str(&sb, prt_str(p.head_buf[:], p.head_len))
 			strings.write_string(&sb, ",\"review\":")
@@ -691,7 +704,7 @@ prt_parse_file :: proc(data: string, out: []Prt_Thread) -> int {
 					ws_set(p.url_buf[:], &p.url_len, json_obj_str(po, "url", ""))
 					if p.number <= 0 || p.url_len == 0 { p^ = {}; continue }
 					ws_set(p.title_buf[:], &p.title_len, json_obj_str(po, "title", ""))
-					ws_set(p.state_buf[:], &p.state_len, json_obj_str(po, "state", ""))
+					p.state = pr_state_parse(json_obj_str(po, "state", ""))
 					ws_set(p.head_buf[:], &p.head_len, json_obj_str(po, "head", ""))
 					ws_set(p.review_buf[:], &p.review_len, json_obj_str(po, "review", ""))
 					ws_set(p.merge_buf[:], &p.merge_len, json_obj_str(po, "mergeable", ""))
@@ -799,8 +812,8 @@ prt_job_done :: proc "c" (_: rawptr) {
 			(old.pr_count > 0) != (j.out.pr_count > 0) ||
 			(old.pr_count > 0 && prt_pr_url(&old.prs[0]) != prt_pr_url(&j.out.prs[0]))
 		// A pull request just merged: the daemon looks at worktrees soon (worktree_cleanup_daemon.odin).
-		merged_now := j.out.pr_count > 0 && prt_pr_state(&j.out.prs[0]) == "MERGED" &&
-			(old == nil || old.pr_count == 0 || prt_pr_state(&old.prs[0]) != "MERGED")
+		merged_now := j.out.pr_count > 0 && j.out.prs[0].state == .Merged &&
+			(old == nil || old.pr_count == 0 || old.prs[0].state != .Merged)
 		if merged_now && g_app.client.connected do _ = daemon_client_write_line(&g_app.client, `{"op":"wtc_sweep"}`)
 		r := prt_slot(id)
 		if j.kind == .Resolve {
@@ -960,7 +973,7 @@ prt_apply_pr :: proc(w: ^Workspace_Inspect_State, p: ^Prt_PR) {
 	w.pr_number = p.number
 	ws_set(w.pr_title_buf[:], &w.pr_title_len, prt_str(p.title_buf[:], p.title_len))
 	ws_set(w.pr_url_buf[:], &w.pr_url_len, prt_pr_url(p))
-	ws_set(w.pr_state_buf[:], &w.pr_state_len, prt_pr_state(p))
+	w.pr_state = p.state
 	w.pr_checks_failed, w.pr_checks_passed, w.pr_checks_pend = p.checks_failed, p.checks_passed, p.checks_pend
 	ws_set(w.pr_review_buf[:], &w.pr_review_len, prt_str(p.review_buf[:], p.review_len))
 	ws_set(w.pr_merge_buf[:], &w.pr_merge_len, prt_str(p.merge_buf[:], p.merge_len))
@@ -969,8 +982,7 @@ prt_apply_pr :: proc(w: ^Workspace_Inspect_State, p: ^Prt_PR) {
 
 // Review decision and mergeability for the PR row's right side; "" for merged/closed PRs.
 prt_pr_extra :: proc(w: ^Workspace_Inspect_State, th: ^Theme, buf: []u8) -> (string, Color) {
-	st := string(w.pr_state_buf[:w.pr_state_len])
-	if st != "OPEN" && st != "DRAFT" do return "", th.text_muted
+	if w.pr_state != .Open && w.pr_state != .Draft do return "", th.text_muted
 	rev := ""
 	switch string(w.pr_review_buf[:w.pr_review_len]) {
 	case "APPROVED":          rev = "Approved"
@@ -1073,14 +1085,14 @@ test_prt_gh_json_parsing :: proc(t: ^testing.T) {
 	testing.expect_value(t, n, 2)
 	p := &prs[0]
 	testing.expect_value(t, p.number, 14002)
-	testing.expect_value(t, prt_pr_state(p), "DRAFT")
+	testing.expect_value(t, p.state, Pr_State.Draft)
 	testing.expect_value(t, prt_str(p.head_buf[:], p.head_len), "fix/math-seed")
 	testing.expect_value(t, p.checks_passed, 2)
 	testing.expect_value(t, p.checks_failed, 1)
 	testing.expect_value(t, p.checks_pend, 2)
 	testing.expect_value(t, prt_str(p.review_buf[:], p.review_len), "REVIEW_REQUIRED")
 	testing.expect_value(t, prt_str(p.merge_buf[:], p.merge_len), "CONFLICTING")
-	testing.expect_value(t, prt_pr_state(&prs[1]), "MERGED")
+	testing.expect_value(t, prs[1].state, Pr_State.Merged)
 
 	// Malformed output yields nothing rather than a made-up PR.
 	n2 := 0
@@ -1113,7 +1125,7 @@ test_prt_gh_json_parsing :: proc(t: ^testing.T) {
 	testing.expect_value(t, prt_parse_file(data, back[:]), 1)
 	testing.expect_value(t, prt_str(back[0].wt_buf[:], back[0].wt_len), "/Users/giga/.diri-odin/worktrees/anara-2fa41-7")
 	testing.expect_value(t, back[0].pr_count, 2)
-	testing.expect_value(t, prt_pr_state(&back[0].prs[0]), "DRAFT")
+	testing.expect_value(t, back[0].prs[0].state, Pr_State.Draft)
 	testing.expect_value(t, back[0].prs[0].checks_pend, 2)
 	testing.expect(t, back[0].prs[1].created, "created persists")
 	testing.expect_value(t, back[0].msg_count, 18)

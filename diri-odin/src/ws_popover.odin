@@ -192,14 +192,13 @@ ws_pop_draw :: proc(dl: ^Draw_List, app: ^App_State, p: ^Ws_Pop, pr: Rect, arts:
 		if pr_h > 0 {
 			r := Rect{x + 8, ry, pr.w - 16, 46}
 			if rect_contains(r, mx, my) do draw_rect(dl, r, th.hover_fill, 8.0)
-			pst := string(wi.pr_state_buf[:wi.pr_state_len])
 			draw_agent_logo(dl, 7, r.x + 14, r.y + 14, 13.0, agent_logo_tint(7, th))
 			nbuf: [160]u8
 			pr_ttl := fmt.bprintf(nbuf[:], "#%d  %s", wi.pr_number, string(wi.pr_title_buf[:wi.pr_title_len]))
 			draw_text_ellipsized(dl, pr_ttl, r.x + 28, Rect{r.x, r.y + 2, r.w, 22}, r.w - 36, 12.0, th.text, .Regular)
 			sub_r := Rect{r.x + 28, r.y + 22, r.w - 36, 20}
-			sl := ws_pr_state_label(pst)
-			draw_text_ellipsized(dl, sl, sub_r.x, sub_r, 60, 11.0, ws_pr_state_color(pst, th), .Regular)
+			sl := ws_pr_state_label(wi.pr_state)
+			draw_text_ellipsized(dl, sl, sub_r.x, sub_r, 60, 11.0, ws_pr_state_color(wi.pr_state, th), .Regular)
 			cx := sub_r.x + measure_text(sl, 11.0, .Regular) + 10.0
 			xbuf: [64]u8
 			x_lbl, x_col := prt_pr_extra(wi, th, xbuf[:]) // review decision + mergeable
@@ -310,10 +309,9 @@ ws_pop_draw :: proc(dl: ^Draw_List, app: ^App_State, p: ^Ws_Pop, pr: Rect, arts:
 				if pm := pr_meta_find(artifact_url(art)); pm != nil && pm.ok {
 					lb: [180]u8
 					lbl = fmt.bprintf(lb[:], "#%d  %s", pm.number, pr_meta_title(pm))
-					st := pr_meta_state(pm)
-					sl := ws_pr_state_label(st)
+					sl := ws_pr_state_label(pm.state)
 					state_w = measure_text(sl, 11.0, .Regular) + 10.0
-					draw_text_right(dl, sl, ar, 8.0, 11.0, ws_pr_state_color(st, th), .Regular)
+					draw_text_right(dl, sl, ar, 8.0, 11.0, ws_pr_state_color(pm.state, th), .Regular)
 				}
 			}
 			draw_text_ellipsized(dl, lbl, ar.x + 28, ar, ar.w - 36 - state_w, 12.0, ahov ? th.text : th.text_secondary, .Regular)

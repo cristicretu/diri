@@ -37,7 +37,7 @@ Stash_Context :: struct {
 	pr_title:    string,
 	pr_branch:   string,
 	pr_url:      string,
-	pr_state:    string,
+	pr_state:    Pr_State,
 }
 
 Prompt_Stash_Entry :: struct {
@@ -91,7 +91,6 @@ stash_entry_free :: proc(e: ^Prompt_Stash_Entry) {
 		delete(c.pr_title, h)
 		delete(c.pr_branch, h)
 		delete(c.pr_url, h)
-		delete(c.pr_state, h)
 	}
 	delete(e.contexts)
 	e^ = {}
@@ -209,9 +208,9 @@ stash_parts_write :: proc(sb: ^strings.Builder, e: ^Prompt_Stash_Entry, pastes :
 				strings.write_string(sb, `,"pr_url":`)
 				json_write_str(sb, c.pr_url)
 			}
-			if len(c.pr_state) > 0 {
+			if c.pr_state != .Unknown {
 				strings.write_string(sb, `,"pr_state":`)
-				json_write_str(sb, c.pr_state)
+				json_write_str(sb, pr_state_wire(c.pr_state))
 			}
 			strings.write_byte(sb, '}')
 		}
@@ -279,7 +278,7 @@ stash_parts_read :: proc(o: json.Object, e: ^Prompt_Stash_Entry) {
 				pr_title    = strings.clone(json_obj_str(co, "pr_title", ""), h),
 				pr_branch   = strings.clone(json_obj_str(co, "pr_branch", ""), h),
 				pr_url      = strings.clone(json_obj_str(co, "pr_url", ""), h),
-				pr_state    = strings.clone(json_obj_str(co, "pr_state", ""), h),
+				pr_state    = pr_state_parse(json_obj_str(co, "pr_state", "")),
 			})
 		}
 	}
@@ -359,7 +358,7 @@ stash_parts_capture :: proc(e: ^Prompt_Stash_Entry, txt: string, quotes := true,
 			pr_title    = strings.clone(c.pr_title, h),
 			pr_branch   = strings.clone(c.pr_branch, h),
 			pr_url      = strings.clone(c.pr_url, h),
-			pr_state    = strings.clone(c.pr_state, h),
+			pr_state    = c.pr_state,
 		})
 	}
 }
