@@ -73,7 +73,7 @@ group_draw_block_body :: proc(dl: ^Draw_List, app: ^App_State, m: ^Store_Message
 }
 
 // "•••" in the agent's own place, with its latest step beside it when there is one.
-group_draw_typing :: proc(dl: ^Draw_List, x, y, w: f32, step: string, t, pt: f32, th: ^Theme) {
+group_draw_typing :: proc(dl: ^Draw_List, x, y, w: f32, step: string, t: f64, pt: f32, th: ^Theme) {
 	cy := y + REPLY_LINE_CY
 	for di in 0 ..< 3 {
 		dx := x + 3.0 + f32(di) * 9.0

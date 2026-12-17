@@ -145,8 +145,7 @@ Canvas_State :: struct {
 	lz_raw:     f32, // ln(zoom) the fingers asked for, before the rubber band
 	pinch_x:    f32,
 	pinch_y:    f32,
-	pinch_acc:  f32, // ln(zoom) moved since the last tick
-	pinch_wall: time.Tick,
+	pinch_ln:   f32, // ln(zoom) the fingers moved since the pinch began
 	released:   bool,
 	vz:         f32, // momentum, ln(zoom) per second
 	// pointer
@@ -161,9 +160,7 @@ Canvas_State :: struct {
 	press_isle: i32,
 	drag_tile:  i32,
 	drag_isle:  i32, // group + 1 of the island being moved, 0: none
-	pan_acc_x:  f32,
-	pan_acc_y:  f32,
-	pan_wall:   time.Tick,
+	vel:        Pointer_Velocity, // of the pinch (ln zoom in x) or the pan (screen points)
 	vx, vy:     f32, // momentum, screen points per second
 	// remembered overview, in tile units (layout.json)
 	saved:      Canvas_Cam,
@@ -707,7 +704,7 @@ canvas_open_here :: proc(app: ^App_State, fr: Canvas_Frame) -> bool {
 	c.land = -1
 	c.gesture, c.press, c.panning, c.moved, c.released = false, false, false, false, false
 	c.drag_tile, c.drag_isle, c.press_tile, c.press_isle = -1, 0, -1, -1
-	c.vx, c.vy, c.vz, c.pinch_acc, c.pan_acc_x, c.pan_acc_y = 0, 0, 0, 0, 0, 0
+	c.vx, c.vy, c.vz = 0, 0, 0
 	c.xfade = 0
 	active := app.active_agent
 	c.live_agent = i32(active)
@@ -944,14 +941,9 @@ canvas_tick :: proc(app: ^App_State, dt: f32) -> (anim: bool) {
 	}
 	dt := max(dt, 1.0 / 240)
 
-	// Pinch: how fast the fingers moved, and what happens when they let go.
-	if c.pinch_acc != 0 {
-		c.vz = c.vz * 0.4 + (c.pinch_acc / dt) * 0.6
-		c.pinch_acc = 0
-	}
+	// Pinch: what happens when the fingers let go.
 	if c.released {
 		c.released = false
-		if time.duration_seconds(time.tick_since(c.pinch_wall)) > 0.08 do c.vz = 0 // they had stopped
 		c.vz = clamp(c.vz, -6, 6)
 		if abs(c.vz) < 0.6 {
 			c.vz = 0
@@ -971,11 +963,7 @@ canvas_tick :: proc(app: ^App_State, dt: f32) -> (anim: bool) {
 	}
 
 	// Drag: momentum after letting go.
-	if c.press && c.panning && (c.pan_acc_x != 0 || c.pan_acc_y != 0) {
-		c.vx = c.vx * 0.4 + (c.pan_acc_x / dt) * 0.6
-		c.vy = c.vy * 0.4 + (c.pan_acc_y / dt) * 0.6
-		c.pan_acc_x, c.pan_acc_y = 0, 0
-	} else if !c.press && (c.vx != 0 || c.vy != 0) {
+	if !c.press && (c.vx != 0 || c.vy != 0) {
 		c.cam.x -= c.vx * dt / c.cam.z
 		c.cam.y -= c.vy * dt / c.cam.z
 		k := math.exp(-dt / CANVAS_PAN_TAU)
@@ -1080,19 +1068,21 @@ canvas_event :: proc(app: ^App_State, ev: Event, fr: Canvas_Frame) -> bool {
 			c.gesture = true
 			c.anim = false
 			c.land = -1
-			c.vz, c.vx, c.vy, c.pinch_acc = 0, 0, 0, 0
+			c.vz, c.vx, c.vy, c.pinch_ln = 0, 0, 0, 0
+			vel_reset(&c.vel)
 			c.lz_raw = math.ln(c.cam.z)
 		}
 		c.pinch_x, c.pinch_y = ev.x, ev.y
 		if ev.dx != 0 {
 			d := math.ln(clamp(1 + ev.dx, 0.5, 2))
 			zoom_step(d, ev.x, ev.y)
-			c.pinch_acc += d
-			c.pinch_wall = time.tick_now()
+			c.pinch_ln += d
+			vel_push(&c.vel, c.pinch_ln, 0, event_time(ev))
 		}
 		if phase & CANVAS_MAG_ENDED != 0 {
 			c.gesture = false
 			c.released = true
+			c.vz, _ = vel_at(&c.vel, event_time(ev))
 		}
 		return true
 	}
@@ -1138,11 +1128,9 @@ canvas_event :: proc(app: ^App_State, ev: Event, fr: Canvas_Frame) -> bool {
 			} else if c.panning {
 				c.cam.x -= dx / c.cam.z
 				c.cam.y -= dy / c.cam.z
-				c.pan_acc_x += dx
-				c.pan_acc_y += dy
-				c.pan_wall = time.tick_now()
 			}
 			c.last_x, c.last_y = ev.x, ev.y
+			vel_push(&c.vel, ev.x, ev.y, event_time(ev))
 		}
 		return true
 	case .Mouse_Down:
@@ -1152,7 +1140,9 @@ canvas_event :: proc(app: ^App_State, ev: Event, fr: Canvas_Frame) -> bool {
 		c.press_x, c.press_y, c.last_x, c.last_y = ev.x, ev.y, ev.x, ev.y
 		c.press_tile = i32(tile_at(ev.x, ev.y))
 		c.press_isle = c.press_tile < 0 ? i32(isle_at(app, ev.x, ev.y)) : -1
-		c.vx, c.vy, c.pan_acc_x, c.pan_acc_y = 0, 0, 0, 0
+		c.vx, c.vy = 0, 0
+		vel_reset(&c.vel)
+		vel_push(&c.vel, ev.x, ev.y, event_time(ev))
 		canvas_menu_press(app, ev.mods) // canvas_menu.odin: ⇧ selects
 		return true
 	case .Mouse_Up:
@@ -1160,8 +1150,7 @@ canvas_event :: proc(app: ^App_State, ev: Event, fr: Canvas_Frame) -> bool {
 		moved, was_pan := c.moved, c.panning
 		c.press, c.panning, c.moved = false, false, false
 		c.drag_tile, c.drag_isle = -1, 0
-		if was_pan && time.duration_seconds(time.tick_since(c.pan_wall)) > 0.08 do c.vx, c.vy = 0, 0
-		if !was_pan do c.vx, c.vy = 0, 0
+		if was_pan do c.vx, c.vy = vel_at(&c.vel, event_time(ev)) // pointer_velocity.odin
 		if c.lasso {
 			canvas_lasso_end()
 			return true

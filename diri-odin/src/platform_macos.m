@@ -45,7 +45,6 @@ extern int32_t diri_atomic_write_file(const char *path, const uint8_t *data, int
 
 #define MAX_QUADS 16384
 #define QUAD_BUF_COUNT 3
-#define MAX_EVENTS 128
 #define ATLAS_SIZE 2048
 #define IMG_ATLAS_SIZE 4096
 #define IMG_ATLAS_MAX_W 1280.0
@@ -106,6 +105,7 @@ void diri_os_set_will_quit_fn(DiriVoidFn fn) { g_will_quit_fn = fn; }
 // >0 while app_frame runs. A modal (NSOpenPanel runModal) inside app_frame spins the run loop,
 // and the display link would re-enter app_frame with the same unconsumed events, replaying the click.
 static int g_frame_depth = 0;
+static double g_frame_s = 0; // the time of the frame being built (diri_os_frame_time); 0 outside one
 static DiriMetrics g_metrics = {0};
 static DiriFrameStats g_last_stats = {0};
 static double g_prev_frame_start_ms = 0.0;
@@ -2470,8 +2470,7 @@ void diri_os_lens_prepare(void) { diri_lens_prepare(g_device); }
 
 @interface DiriMetalView : NSView <NSTextInputClient, NSDraggingDestination> {
     CAMetalLayer *_layer;
-    DiriEvent _events[MAX_EVENTS];
-    int32_t _ev_count;
+    DiriEvQueue _evq;          // events since the last frame took them
     CADisplayLink *_link;      // vsync-aligned frames for animation, scroll and pointer streams
     int32_t _link_fps;
     BOOL _anim_on;             // last frame asked for more animation frames
@@ -2479,7 +2478,9 @@ void diri_os_lens_prepare(void) { diri_lens_prepare(g_device); }
     int32_t _trigger;          // what drove the frame being rendered (DIRI_TRIGGER_*)
     BOOL _drain;               // sit out the next link tick: the drawable queue is full
     double _last_drain_ms;
-    double _last_frame_ms;
+    double _last_frame_ms;     // when the last frame ran: paces the link
+    double _frame_s;           // the last frame's own time, diri_os_media_time's clock: what dt is measured on
+    double _vsync_s;           // the link tick driving the next frame (CADisplayLink.timestamp); 0: none is
     NSString *_marked_text;
     NSRange _marked_selected_range;
     float _last_ime_rect[4];
@@ -2499,6 +2500,9 @@ void diri_os_lens_prepare(void) { diri_lens_prepare(g_device); }
 - (void)dispatchSyntheticKey:(int32_t)key mods:(uint32_t)mods phase:(int32_t)phase;
 - (void)pushEvent:(DiriEvent)ev;
 - (void)commitComposition;
+- (bool)runFrame:(BOOL)again w:(float)w h:(float)h quads:(DiriQuad *)quads count:(int32_t *)count bg:(float *)bg dark:(bool *)dark;
+- (void)requestInputFrame;
+- (void)requestFrame;
 @end
 
 @implementation DiriMetalView
@@ -2521,6 +2525,7 @@ void diri_os_lens_prepare(void) { diri_lens_prepare(g_device); }
         _layer.displaySyncEnabled = YES;
         self.layer = _layer;
         _last_frame_ms = now_ms();
+        _frame_s = CACurrentMediaTime();
         _marked_text = @"";
         _marked_selected_range = NSMakeRange(0, 0);
         NSTrackingArea *ta = [[NSTrackingArea alloc]
@@ -2547,7 +2552,7 @@ void diri_os_lens_prepare(void) { diri_lens_prepare(g_device); }
     NSPoint p = [self convertPoint:[sender draggingLocation] fromView:nil];
     DiriEvent ev = { .kind = DIRI_EV_DRAG_UPDATE, .x = (float)(p.x / g_ui_zoom), .y = (float)(p.y / g_ui_zoom), .key = (int32_t)pl.items };
     [self pushEvent:ev];
-    [self renderNow:now_ms()]; // the frame resolves the surface under the pointer and sets g_drop_accept
+    [self renderNow:now_ms()]; // synchronous: AppKit wants the answer now, and the frame finds it (g_drop_accept)
     return g_drop_accept ? NSDragOperationCopy : NSDragOperationNone;
 }
 
@@ -2555,9 +2560,11 @@ void diri_os_lens_prepare(void) { diri_lens_prepare(g_device); }
     NSPoint p = [self convertPoint:[sender draggingLocation] fromView:nil];
     float lx = (float)(p.x / g_ui_zoom);
     float ly = (float)(p.y / g_ui_zoom);
-    if (_ev_count > 0 && _events[_ev_count - 1].kind == DIRI_EV_DRAG_UPDATE) {
-        _events[_ev_count - 1].x = lx;
-        _events[_ev_count - 1].y = ly;
+    DiriEvent *last = diri_evq_last(&_evq, DIRI_EV_DRAG_UPDATE);
+    if (last) {
+        last->x = lx;
+        last->y = ly;
+        last->timestamp_s = CACurrentMediaTime();
     } else {
         DiriEvent ev = { .kind = DIRI_EV_DRAG_UPDATE, .x = lx, .y = ly, .key = 1 };
         [self pushEvent:ev];
@@ -2570,28 +2577,28 @@ void diri_os_lens_prepare(void) { diri_lens_prepare(g_device); }
     (void)sender;
     DiriEvent ev = { .kind = DIRI_EV_DRAG_LEAVE };
     [self pushEvent:ev];
-    [self renderNow:now_ms()];
+    [self requestInputFrame]; // exited and ended come together: one frame
 }
 
 - (void)draggingEnded:(id<NSDraggingInfo>)sender {
     (void)sender;
     DiriEvent ev = { .kind = DIRI_EV_DRAG_LEAVE };
     [self pushEvent:ev];
-    [self renderNow:now_ms()];
+    [self requestInputFrame]; // exited and ended come together: one frame
 }
 
 - (BOOL)performDragOperation:(id<NSDraggingInfo>)sender {
     if (!g_drop_accept) {
         DiriEvent ev = { .kind = DIRI_EV_DRAG_LEAVE };
         [self pushEvent:ev];
-        [self renderNow:now_ms()];
+        [self requestInputFrame];
         return NO;
     }
     NSArray<NSString *> *paths = extract_pasteboard_paths([sender draggingPasteboard], default_attachments_dir(), "drop");
     if (paths.count == 0) {
         DiriEvent ev = { .kind = DIRI_EV_DRAG_LEAVE };
         [self pushEvent:ev];
-        [self renderNow:now_ms()];
+        [self requestInputFrame];
         return NO;
     }
     g_dropped_paths = [paths mutableCopy];
@@ -2607,7 +2614,7 @@ void diri_os_lens_prepare(void) { diri_lens_prepare(g_device); }
         [self.window makeKeyAndOrderFront:nil];
         [self.window makeFirstResponder:self];
     }
-    [self renderNow:now_ms()];
+    [self requestInputFrame];
     return YES;
 }
 
@@ -2619,7 +2626,45 @@ void diri_os_lens_prepare(void) { diri_lens_prepare(g_device); }
 - (BOOL)isFlipped { return YES; }
 
 - (void)pushEvent:(DiriEvent)ev {
-    if (_ev_count < MAX_EVENTS) _events[_ev_count++] = ev;
+    DiriEvent *e = diri_evq_push(&_evq, ev.kind);
+    if (ev.timestamp_s <= 0) ev.timestamp_s = e->timestamp_s;
+    *e = ev;
+}
+
+- (void)dealloc {
+    free(_evq.buf[0]);
+    free(_evq.buf[1]);
+}
+
+// app_frame over what arrived since the last one. `again`: the same frame once more, after it changed
+// its own zoom; no time has passed for it and it has no events.
+// Events that arrive while it runs (a file panel's modal loop, opened from a click) wait in the
+// queue: renderNow: and tickOffScreen ask for the frame that takes them.
+- (bool)runFrame:(BOOL)again w:(float)w h:(float)h quads:(DiriQuad *)quads count:(int32_t *)count bg:(float *)bg dark:(bool *)dark {
+    double now = _vsync_s > 0 ? _vsync_s : CACurrentMediaTime();
+    _vsync_s = 0;
+    if (again || now < _frame_s) now = _frame_s; // a late link tick names a vsync before the last direct frame
+    // An animation below 60 fps is ambient (the working marks): it reads its own clock and owes no time.
+    float dt = again ? 0 : diri_pacing_dt(now - _frame_s, _anim_on && g_anim_fps >= 60, [self displayFps]);
+    _frame_s = now;
+    int32_t n = 0;
+    const DiriEvent *events = diri_evq_take(&_evq, &n);
+    g_frame_depth++;
+    g_frame_s = now;
+    bool want_anim = g_frame_fn(events, n, w, h, dt, quads, MAX_QUADS, count, bg, dark, g_ime_rect);
+    g_frame_s = 0;
+    g_frame_depth--;
+    return want_anim;
+}
+
+// Something arrived while a frame ran, after the link's last look at it.
+- (void)frameForWhatCameMeanwhile {
+    if (_evq.n == 0 && !_needs_frame) return;
+    _needs_frame = YES;
+    if (_evq.n > 0) _data_frame = NO;
+    [self ensureLink];
+    [self applyLinkRate:[self displayFps]];
+    _link.paused = NO;
 }
 
 - (void)ensureLink {
@@ -2727,22 +2772,17 @@ void diri_os_lens_prepare(void) { diri_lens_prepare(g_device); }
     diri_os_wave_drop(); // nobody sees it
     NSSize sz = self.bounds.size;
     if (sz.width < 1 || sz.height < 1) return;
-    double t = now_ms();
-    float dt = (float)((t - _last_frame_ms) / 1000.0);
-    if (dt < 0.0f || dt > 0.08f) dt = 0.08f;
-    _last_frame_ms = t;
+    _last_frame_ms = now_ms();
     int32_t quad_count = 0;
     float bg[4] = {0};
     bool dark = g_dark_chrome;
     if (g_frame_depth > 0) return;
     int32_t quad_slot = quad_buf_acquire();
     if (quad_slot < 0) return;
-    g_frame_depth++;
-    (void)g_frame_fn(_events, _ev_count, (float)sz.width / g_ui_zoom, (float)sz.height / g_ui_zoom, dt,
-                     (DiriQuad *)[g_quad_bufs[quad_slot] contents], MAX_QUADS, &quad_count, bg, &dark, g_ime_rect);
-    g_frame_depth--;
+    (void)[self runFrame:NO w:(float)sz.width / g_ui_zoom h:(float)sz.height / g_ui_zoom
+                   quads:(DiriQuad *)[g_quad_bufs[quad_slot] contents] count:&quad_count bg:bg dark:&dark];
     quad_buf_release(quad_slot);
-    _ev_count = 0;
+    if (_evq.n > 0) [self requestFrame];
 }
 
 - (void)onLink:(CADisplayLink *)l {
@@ -2780,7 +2820,9 @@ void diri_os_lens_prepare(void) { diri_lens_prepare(g_device); }
     _trigger = tick != DIRI_TICK_INPUT ? DIRI_TRIGGER_ANIM : _data_frame ? DIRI_TRIGGER_DATA : DIRI_TRIGGER_INPUT;
     _needs_frame = NO;
     _data_frame = NO;
+    _vsync_s = l.timestamp;
     [self renderNow:t];
+    _vsync_s = 0; // in case it drew nothing
 }
 
 - (void)scheduleAnimIfNeeded:(BOOL)want_more {
@@ -2810,7 +2852,7 @@ void diri_os_lens_prepare(void) { diri_lens_prepare(g_device); }
         ev.x = (float)newSize.width / g_ui_zoom;
         ev.y = (float)newSize.height / g_ui_zoom;
         [self pushEvent:ev];
-        [self renderNow:now_ms()];
+        [self renderNow:now_ms()]; // synchronous: a live resize shows the window at this size as soon as this returns
     }
 }
 
@@ -2845,29 +2887,22 @@ void diri_os_lens_prepare(void) { diri_lens_prepare(g_device); }
 }
 
 - (void)mouseMoved:(NSEvent *)e {
-    double t0 = now_ms();
     NSPoint p = [self localPt:e];
     uint32_t mods = translate_mods(e.modifierFlags);
     // Coalesce consecutive mouse moves so 240Hz trackpad/mouse polling never stalls Metal nextDrawable!
-    if (_ev_count > 0 && _events[_ev_count - 1].kind == DIRI_EV_MOUSE_MOVE) {
-        _events[_ev_count - 1].x = (float)p.x;
-        _events[_ev_count - 1].y = (float)p.y;
-        _events[_ev_count - 1].mods = mods;
-    } else {
-        DiriEvent ev = { .kind = DIRI_EV_MOUSE_MOVE, .x = (float)p.x, .y = (float)p.y, .mods = mods };
-        [self pushEvent:ev];
-    }
-    (void)t0;
+    DiriEvent ev = { .kind = DIRI_EV_MOUSE_MOVE, .x = (float)p.x, .y = (float)p.y, .mods = mods, .timestamp_s = e.timestamp };
+    DiriEvent *last = diri_evq_last(&_evq, DIRI_EV_MOUSE_MOVE);
+    if (last) *last = ev;
+    else [self pushEvent:ev];
     [self requestInputFrame];
 }
 
 - (void)mouseDragged:(NSEvent *)e { [self mouseMoved:e]; }
 
 - (void)mouseExited:(NSEvent *)e {
-    double t0 = now_ms();
-    DiriEvent ev = { .kind = DIRI_EV_MOUSE_MOVE, .x = -1000.0f, .y = -1000.0f, .mods = translate_mods(e.modifierFlags) };
+    DiriEvent ev = { .kind = DIRI_EV_MOUSE_MOVE, .x = -1000.0f, .y = -1000.0f, .mods = translate_mods(e.modifierFlags), .timestamp_s = e.timestamp };
     [self pushEvent:ev];
-    [self renderNow:t0];
+    [self requestInputFrame];
 }
 
 static void perform_titlebar_double_click(NSWindow *win) {
@@ -2929,6 +2964,8 @@ static int32_t key_phase_of(NSEvent *e) {
     return YES;
 }
 
+// Presses, releases and keys draw in their own handler, not at the next vsync: up to a whole refresh
+// sooner on screen, and a press has to: the app says in that frame whether it was on the title bar.
 - (void)mouseDown:(NSEvent *)e {
     double t0 = now_ms();
     [self.window makeFirstResponder:self];
@@ -2937,7 +2974,7 @@ static int32_t key_phase_of(NSEvent *e) {
     uint32_t mods = translate_mods(e.modifierFlags);
     // Support macOS Ctrl+Click as right-click!
     int32_t kind = (mods & 2) ? DIRI_EV_RIGHT_MOUSE_DOWN : DIRI_EV_MOUSE_DOWN;
-    DiriEvent ev = { .kind = kind, .x = (float)p.x, .y = (float)p.y, .key = (int32_t)e.clickCount, .mods = mods };
+    DiriEvent ev = { .kind = kind, .x = (float)p.x, .y = (float)p.y, .key = (int32_t)e.clickCount, .mods = mods, .timestamp_s = e.timestamp };
     g_titlebar_drag_candidate = false;
     [self pushEvent:ev];
     [self renderNow:t0];
@@ -2951,7 +2988,7 @@ static int32_t key_phase_of(NSEvent *e) {
             // performWindowDragWithEvent: consumes the trailing mouseUp, so reset Odin pointer state cleanly!
             DiriEvent up_ev = { .kind = DIRI_EV_MOUSE_UP, .x = (float)p.x, .y = (float)p.y, .mods = mods };
             [self pushEvent:up_ev];
-            [self renderNow:now_ms()];
+            [self requestInputFrame]; // the press has just drawn: not a second frame in the same refresh
         }
     }
 }
@@ -2961,7 +2998,7 @@ static int32_t key_phase_of(NSEvent *e) {
     [self.window makeFirstResponder:self];
     [self commitComposition];
     NSPoint p = [self localPt:e];
-    DiriEvent ev = { .kind = DIRI_EV_RIGHT_MOUSE_DOWN, .x = (float)p.x, .y = (float)p.y, .key = (int32_t)e.clickCount, .mods = translate_mods(e.modifierFlags) };
+    DiriEvent ev = { .kind = DIRI_EV_RIGHT_MOUSE_DOWN, .x = (float)p.x, .y = (float)p.y, .key = (int32_t)e.clickCount, .mods = translate_mods(e.modifierFlags), .timestamp_s = e.timestamp };
     [self pushEvent:ev];
     [self renderNow:t0];
 }
@@ -2980,7 +3017,7 @@ static NSPoint g_middle_down;
     double t0 = now_ms();
     NSPoint p = [self localPt:e];
     if (fabs(p.x - g_middle_down.x) > 6 || fabs(p.y - g_middle_down.y) > 6) return;
-    DiriEvent ev = { .kind = DIRI_EV_MIDDLE_CLICK, .x = (float)p.x, .y = (float)p.y, .mods = translate_mods(e.modifierFlags) };
+    DiriEvent ev = { .kind = DIRI_EV_MIDDLE_CLICK, .x = (float)p.x, .y = (float)p.y, .mods = translate_mods(e.modifierFlags), .timestamp_s = e.timestamp };
     [self pushEvent:ev];
     [self renderNow:t0];
 }
@@ -2988,13 +3025,12 @@ static NSPoint g_middle_down;
 - (void)mouseUp:(NSEvent *)e {
     double t0 = now_ms();
     NSPoint p = [self localPt:e];
-    DiriEvent ev = { .kind = DIRI_EV_MOUSE_UP, .x = (float)p.x, .y = (float)p.y, .mods = translate_mods(e.modifierFlags) };
+    DiriEvent ev = { .kind = DIRI_EV_MOUSE_UP, .x = (float)p.x, .y = (float)p.y, .mods = translate_mods(e.modifierFlags), .timestamp_s = e.timestamp };
     [self pushEvent:ev];
     [self renderNow:t0];
 }
 
 - (void)scrollWheel:(NSEvent *)e {
-    double t0 = now_ms();
     NSPoint p = [self localPt:e];
     int32_t precise = e.hasPreciseScrollingDeltas ? 1 : 0;
     // Trackpad gives pixel deltas (1.8x snappy); mouse wheels give discrete line notches (* 28pt)
@@ -3010,11 +3046,13 @@ static NSPoint g_middle_down;
     else if (e.phase & NSEventPhaseCancelled) phase = DIRI_SCROLL_PHASE_CANCELLED;
     else if (e.phase != NSEventPhaseNone) phase = DIRI_SCROLL_PHASE_CHANGED;
     // Coalesce consecutive scroll events already queued before next frame, never across a phase change
-    if (_ev_count > 0 && _events[_ev_count - 1].kind == DIRI_EV_SCROLL && _events[_ev_count - 1].key == precise && _events[_ev_count - 1].phase == phase) {
-        _events[_ev_count - 1].dx += dx;
-        _events[_ev_count - 1].dy += dy;
-        _events[_ev_count - 1].x = (float)p.x;
-        _events[_ev_count - 1].y = (float)p.y;
+    DiriEvent *last = diri_evq_last(&_evq, DIRI_EV_SCROLL);
+    if (last && last->key == precise && last->phase == phase) {
+        last->dx += dx;
+        last->dy += dy;
+        last->x = (float)p.x;
+        last->y = (float)p.y;
+        last->timestamp_s = e.timestamp;
     } else {
         DiriEvent ev = {
             .kind = DIRI_EV_SCROLL,
@@ -3025,12 +3063,12 @@ static NSPoint g_middle_down;
             .key = precise,
             .mods = translate_mods(e.modifierFlags),
             .phase = phase,
+            .timestamp_s = e.timestamp,
         };
         [self pushEvent:ev];
     }
     // Scroll streams render on the next vsync via the display link: even frame pacing at the
     // display's full rate (120 Hz on ProMotion) instead of an 8 ms gate + 15 ms coalesce timer.
-    (void)t0;
     [self requestInputFrame];
 }
 
@@ -3043,14 +3081,15 @@ static NSPoint g_middle_down;
     if (e.phase & NSEventPhaseChanged) phase |= 2;
     if (e.phase & (NSEventPhaseEnded | NSEventPhaseCancelled)) phase |= 4;
     float m = (float)e.magnification;
-    if (_ev_count > 0 && _events[_ev_count - 1].kind == DIRI_EV_MAGNIFY && !(_events[_ev_count - 1].key & 4)) {
-        DiriEvent *last = &_events[_ev_count - 1];
+    DiriEvent *last = diri_evq_last(&_evq, DIRI_EV_MAGNIFY);
+    if (last && !(last->key & 4)) {
         last->dx = (1.0f + last->dx) * (1.0f + m) - 1.0f;
         last->key |= phase;
         last->x = (float)p.x;
         last->y = (float)p.y;
+        last->timestamp_s = e.timestamp;
     } else {
-        DiriEvent ev = { .kind = DIRI_EV_MAGNIFY, .x = (float)p.x, .y = (float)p.y, .dx = m, .key = phase, .mods = translate_mods(e.modifierFlags) };
+        DiriEvent ev = { .kind = DIRI_EV_MAGNIFY, .x = (float)p.x, .y = (float)p.y, .dx = m, .key = phase, .mods = translate_mods(e.modifierFlags), .timestamp_s = e.timestamp };
         [self pushEvent:ev];
     }
     [self requestInputFrame];
@@ -3059,7 +3098,7 @@ static NSPoint g_middle_down;
 // Two-finger double tap: in and out of the canvas.
 - (void)smartMagnifyWithEvent:(NSEvent *)e {
     NSPoint p = [self localPt:e];
-    DiriEvent ev = { .kind = DIRI_EV_MAGNIFY, .x = (float)p.x, .y = (float)p.y, .key = 8, .mods = translate_mods(e.modifierFlags) };
+    DiriEvent ev = { .kind = DIRI_EV_MAGNIFY, .x = (float)p.x, .y = (float)p.y, .key = 8, .mods = translate_mods(e.modifierFlags), .timestamp_s = e.timestamp };
     [self pushEvent:ev];
     [self requestInputFrame];
 }
@@ -3181,7 +3220,7 @@ static bool ime_should_forward_key(
     );
     if (send_key) {
         if (is_control_key || has_cmd_or_ctrl) {
-            DiriEvent ev = { .kind = DIRI_EV_KEY_DOWN, .key = key, .mods = mods, .phase = key_phase_of(e) };
+            DiriEvent ev = { .kind = DIRI_EV_KEY_DOWN, .key = key, .mods = mods, .phase = key_phase_of(e), .timestamp_s = e.timestamp };
             // Also include unshifted character for Ctrl+<letter> so terminal PTYs get every Ctrl+A..Z!
             NSString *raw_chars = e.charactersIgnoringModifiers;
             if (raw_chars.length > 0) {
@@ -3323,12 +3362,6 @@ static void wb_start(void);
 #ifdef DIRI_WINDOW_BENCH
     int wb_i = wb_frame_begin();
 #endif
-    float dt = (float)((t_start - _last_frame_ms) / 1000.0);
-    if (dt < 0.0f || dt > 0.25f) {
-        dt = 1.0f / 60.0f;
-    } else if (dt > 0.08f) {
-        dt = 0.08f;
-    }
     _last_frame_ms = t_start;
     g_frame_serial++;
 
@@ -3361,14 +3394,20 @@ static void wb_start(void);
 
     double t_app0 = now_ms();
     uint32_t atlas_gen = g_atlas_gen;
-    g_frame_depth++;
-    bool want_anim = g_frame_fn(
-        _events, _ev_count,
-        logical_w, logical_h, dt,
-        quads, MAX_QUADS, &quad_count,
-        bg, &dark, g_ime_rect
-    );
-    g_frame_depth--;
+    bool want_anim = [self runFrame:NO w:logical_w h:logical_h quads:quads count:&quad_count bg:bg dark:&dark];
+    if (fabsf(g_target_ui_zoom - g_ui_zoom) > 0.001f) {
+        // The frame changed the zoom (⌘+): what it drew is at the old scale. Draw it again at the new
+        // one instead of showing it for a refresh.
+        g_ui_zoom = g_target_ui_zoom;
+        position_traffic_lights(self.window);
+        sc = base_sc * g_ui_zoom;
+        set_backing_scale(sc);
+        atlas_gen = g_atlas_gen;
+        logical_w = (float)sz.width / g_ui_zoom;
+        logical_h = (float)sz.height / g_ui_zoom;
+        quad_count = 0;
+        want_anim = [self runFrame:YES w:logical_w h:logical_h quads:quads count:&quad_count bg:bg dark:&dark];
+    }
     if (_marked_text.length > 0 && memcmp(_last_ime_rect, g_ime_rect, sizeof(_last_ime_rect)) != 0) {
         memcpy(_last_ime_rect, g_ime_rect, sizeof(_last_ime_rect));
         [self.inputContext invalidateCharacterCoordinates];
@@ -3382,7 +3421,6 @@ static void wb_start(void);
     s_atlas_redraw = g_atlas_gen != atlas_gen && !s_atlas_redraw;
     if (s_atlas_redraw) dispatch_async(dispatch_get_main_queue(), ^{ [self requestFrame]; });
     double t_drawable_wait = 0.0;
-    _ev_count = 0;
 
     if (dark != g_dark_chrome) {
         g_dark_chrome = dark;
@@ -3495,8 +3533,38 @@ static void wb_start(void);
         _last_drain_ms = t_end;
     }
     [self scheduleAnimIfNeeded:want_anim];
+    [self frameForWhatCameMeanwhile];
     }
 }
+
+// Tests: frames of a real view, without a window (AppKit makes those on the main thread only).
+static DiriMetalView *g_test_view;
+static bool (*g_test_view_fn)(const DiriEvent *, int32_t, float);
+static int32_t g_test_view_events;
+static bool test_view_frame_fn(const DiriEvent *ev, int32_t n, float w, float h, float dt, DiriQuad *q, int32_t max, int32_t *count, float *bg, bool *dark, float *ime) {
+    (void)w; (void)h; (void)q; (void)max; (void)bg; (void)dark; (void)ime;
+    *count = 0;
+    g_test_view_events = n;
+    return g_test_view_fn(ev, n, dt);
+}
+bool diri_os_test_view_open(float w, float h) {
+    g_test_view = [[DiriMetalView alloc] initWithFrame:NSMakeRect(0, 0, w, h)];
+    return g_test_view != nil;
+}
+void diri_os_test_view_close(void) { g_test_view = nil; }
+void diri_os_test_view_push(int32_t kind) { [g_test_view pushEvent:(DiriEvent){.kind = kind}]; }
+int32_t diri_os_test_view_frame(bool (*fn)(const DiriEvent *, int32_t, float)) {
+    DiriFrameFn was = g_frame_fn;
+    int32_t count = 0;
+    float bg[4] = {0};
+    bool dark = false;
+    g_test_view_fn = fn;
+    g_frame_fn = test_view_frame_fn;
+    g_test_view->_anim_on = [g_test_view runFrame:NO w:100 h:100 quads:NULL count:&count bg:bg dark:&dark];
+    g_frame_fn = was;
+    return g_test_view_events;
+}
+bool diri_os_test_view_wants_frame(void) { return g_test_view->_evq.n > 0; }
 
 @end
 
@@ -4026,6 +4094,7 @@ bool diri_os_marks_supported(void) {
 double diri_os_media_time(void) {
     return CACurrentMediaTime();
 }
+double diri_os_frame_time(void) { return g_frame_s > 0 ? g_frame_s : CACurrentMediaTime(); }
 
 static void mark_build(CALayer *box, const DiriMark *m, float z) {
     for (CALayer *l in [box.sublayers copy]) [l removeFromSuperlayer];
@@ -6237,6 +6306,7 @@ void diri_os_set_ui_zoom(float zoom) {
         g_ui_zoom = zoom;
         return;
     }
+    if (g_frame_depth > 0) return; // renderNow: draws this frame again at the new zoom
     dispatch_async(dispatch_get_main_queue(), ^{
         DiriMetalView *v = g_active_view;
         if (v) [v renderNow:now_ms()];
@@ -6455,7 +6525,7 @@ void diri_os_run(const char *title, int32_t width, int32_t height, DiriFrameFn f
             DiriMetalView *v = g_active_view;
             if (v && e.window == v.window && e.keyCode == g_shortcut_keycode) {
                 g_shortcut_keycode = -1;
-                DiriEvent ev = { .kind = DIRI_EV_KEY_UP, .key = translate_key(e.keyCode), .mods = translate_mods(e.modifierFlags) };
+                DiriEvent ev = { .kind = DIRI_EV_KEY_UP, .key = translate_key(e.keyCode), .mods = translate_mods(e.modifierFlags), .timestamp_s = e.timestamp };
                 [v pushEvent:ev];
                 [v renderNow:now_ms()];
             }

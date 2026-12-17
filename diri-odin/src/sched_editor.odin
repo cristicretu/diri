@@ -814,8 +814,14 @@ toggle_day :: proc(d: int) {
 sched_ed_wheel :: proc(ev: Event) -> bool {
 	e := &g_sched_ed
 	if e.pop == .None || !rect_contains(e.pop_r, ev.x, ev.y) do return false
-	if e.pop == .Model do model_picker_wheel(e.pop_r, model_catalog_slice(), ev.dy, true)
-	if e.pop == .Time || e.pop == .Repeat do e.list.scroll = clamp(e.list.scroll - ev.dy, 0, ff_list_max_scroll(&e.list, e.pop_r.h))
+	if e.pop == .Model do model_picker_wheel(e.pop_r, model_catalog_slice(), ev.x, ev.y, ev.dy, true)
+	if e.pop == .Time || e.pop == .Repeat {
+		e.list.scroll = clamp(e.list.scroll - ev.dy, 0, ff_list_max_scroll(&e.list, e.pop_r.h))
+		if i := ff_list_at(&e.list, e.pop_r, ev.x, ev.y); i >= 0 {
+			e.list.at = i
+			e.pop_nav = true
+		}
+	}
 	return true
 }
 

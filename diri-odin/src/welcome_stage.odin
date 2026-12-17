@@ -254,7 +254,7 @@ wl_mock_sidebar :: proc(m: ^Wl_Mock, rs: ^Wl_Rows) {
 		wl_draw_row_icon(m, r.icon, ix, ry + m.row_h * 0.5, e)
 		right := x + w - 8
 		if r.status == .Working || r.status == .Awaiting_Input || r.status == .Completed {
-			_ = draw_status_indicator(dl, r.status, right - 3, ry + m.row_h * 0.5, th, m.elapsed, false, 0.85)
+			_ = draw_status_indicator(dl, r.status, right - 3, ry + m.row_h * 0.5, th, f64(m.elapsed), false, 0.85)
 			right -= 14
 		} else if len(r.meta) > 0 {
 			mw := measure_text(r.meta, m.pt - 1)
@@ -420,7 +420,7 @@ wl_msg_draw :: proc(m: ^Wl_Mock, msg: ^Wl_Msg, col: Wl_Column, y: f32) {
 	case .Children:
 		for i in 0 ..< msg.n {
 			ly := yy + f32(i) * 20
-			_ = draw_status_indicator(dl, msg.status[i], col.x + 6, ly + 9, th, m.elapsed, false, 0.8)
+			_ = draw_status_indicator(dl, msg.status[i], col.x + 6, ly + 9, th, f64(m.elapsed), false, 0.8)
 			draw_text_centered_y(dl, msg.lines[i], col.x + 18, Rect{col.x, ly, col.w, 18}, m.pt - 0.5, wl_ca(th.text_secondary, a))
 		}
 	case .Event:

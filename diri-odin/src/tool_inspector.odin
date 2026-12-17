@@ -81,7 +81,7 @@ Tool_Copy_Flash :: struct {
 	msg_idx:  int,
 	step_idx: int,
 	kind:     Tool_Drawer_Action_Kind,
-	until_s:  f32,
+	until_s:  f64,
 }
 
 g_tool_copy_flash: Tool_Copy_Flash
@@ -508,7 +508,7 @@ td_draw_action_link :: proc(dl: ^Draw_List, label: string, right_x, cy, h, pt: f
 }
 
 @(private = "file")
-td_draw_copy_btn :: proc(dl: ^Draw_List, right_x, cy, h: f32, th: ^Theme, mx, my: f32, blocked: bool, clip: Rect, hit: Tool_Drawer_Hit, now_s: f32) -> f32 {
+td_draw_copy_btn :: proc(dl: ^Draw_List, right_x, cy, h: f32, th: ^Theme, mx, my: f32, blocked: bool, clip: Rect, hit: Tool_Drawer_Hit, now_s: f64) -> f32 {
 	r := Rect{right_x - 22.0, cy + (h - 20.0) * 0.5, 22.0, 20.0}
 	hov := !blocked && rect_contains(r, mx, my) && rect_contains(clip, mx, my)
 	flashed := g_tool_copy_flash.msg_idx == hit.msg_idx && g_tool_copy_flash.step_idx == hit.step_idx &&
@@ -534,7 +534,7 @@ tool_drawer_draw :: proc(
 	mx, my: f32,
 	blocked: bool,
 	clip: Rect,
-	now_s: f32,
+	now_s: f64,
 ) {
 	if r.h <= 4 || r.w <= 40 || !tool_detail_has_body(d) do return
 	code_pt := max(10.5, sp.a_pt - 0.5)

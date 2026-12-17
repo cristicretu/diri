@@ -26,7 +26,7 @@ import "core:strings"
 import "core:sync"
 import "core:testing"
 
-ASK_UI_ADVANCE_DELAY :: f32(0.2) // auto-advance after a single-select pick
+ASK_UI_ADVANCE_DELAY :: 0.2 // auto-advance after a single-select pick
 
 Ask_UI :: struct {
 	key_buf:    [160]u8, // thread id + request id the state belongs to
@@ -39,7 +39,7 @@ Ask_UI :: struct {
 	mine:       bool, // the composer's text is the card's: it was empty since the card came or other text was put in it
 	restore:    bool, // the question's text is not in the composer: put it back once that is empty
 	anim:       FF_Ask_Anim, // Fluid_Hover + submit arrow springs + keyboard highlight
-	advance_at: f32, // elapsed_sec deadline of a pending auto-advance; 0 = none
+	advance_at: f64, // elapsed_sec deadline of a pending auto-advance; 0 = none
 	sent:       bool,
 	hit:        FF_Ask_Hit, // last frame's hit rects
 }
@@ -716,7 +716,7 @@ ask_ui_multi_select_and_layout :: proc(t: ^testing.T, app: ^App_State) {
 	p := &th.pending_ask
 	ask_ui_pick(app, &th, p, 0)
 	ask_ui_pick(app, &th, p, 2)
-	testing.expect_value(t, u.advance_at, f32(0))
+	testing.expect_value(t, u.advance_at, 0)
 	testing.expect_value(t, ask_ui_answer_for(u, &p.questions[0], 0), "Red, Green")
 	ask_ui_pick(app, &th, p, 0)
 	testing.expect_value(t, ask_ui_answer_for(u, &p.questions[0], 0), "Green")

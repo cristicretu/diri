@@ -18,7 +18,7 @@ import "core:sync"
 
 SEARCH_INDEX_BUDGET_MSGS  :: 400             // messages copied per indexing job
 SEARCH_INDEX_BUDGET_BYTES :: 2 * 1024 * 1024 // and bytes
-SEARCH_RESCAN_SECS        :: f32(45.0)       // transcripts rescan (mtime) at most this often on palette open
+SEARCH_RESCAN_SECS        :: 45.0       // transcripts rescan (mtime) at most this often on palette open
 SEARCH_RESUME_MAX_BYTES   :: 256 * 1024      // resume request payload cap
 
 Search_Job_Thread :: struct {
@@ -57,7 +57,7 @@ Search_State :: struct {
 	// Transcript scanning
 	scan_in_flight: bool,
 	scanned_once:   bool,
-	last_scan_sec:  f32,
+	last_scan_sec:  f64,
 	scan_stats:     Transcript_Scan_Stats,
 
 	// Queries
@@ -79,13 +79,13 @@ Search_State :: struct {
 	pending_open_len:  int,
 	pending_open_sid:  [96]u8,
 	pending_open_slen: int,
-	pending_open_until: f32,
+	pending_open_until: f64,
 	jump_active:    bool,
 	jump_tid:       [96]u8,
 	jump_tid_len:   int,
 	jump_idx:       int,
 	jump_y:         f32,
-	jump_until:     f32,
+	jump_until:     f64,
 
 	// Bringing an older session back
 	resume_in_flight: bool,
@@ -285,7 +285,7 @@ search_bg_index_done :: proc "c" (_: rawptr) {
 
 // ── Transcript scanning ───────────────────────────────────────────────────────
 
-search_start_transcript_scan :: proc(now_sec: f32) {
+search_start_transcript_scan :: proc(now_sec: f64) {
 	if !g_search.ready || g_search.scan_in_flight do return
 	if g_search.scanned_once && now_sec - g_search.last_scan_sec < SEARCH_RESCAN_SECS do return
 	g_search.scan_in_flight = true
@@ -451,6 +451,7 @@ Cmd_Layout :: struct {
 	hdr_count: int,
 	content_h: f32,
 	scroll:    f32,
+	wheel_sel: int, // 1 + the row a wheel scroll left selected: the list stays where the wheel put it
 }
 
 g_cmd_layout: Cmd_Layout
@@ -468,7 +469,7 @@ cmd_entry_section :: proc(k: Cmd_Item_Kind) -> Cmd_Section {
 
 cmd_layout_build :: proc(entries: []Cmd_Entry) {
 	L := &g_cmd_layout
-	L.count = min(len(entries), len(L.row_y))
+	if n := min(len(entries), len(L.row_y)); n != L.count do L.count, L.wheel_sel = n, 0
 	L.hdr_count = 0
 	y: f32 = 0
 	prev := Cmd_Section.Actions
@@ -516,7 +517,8 @@ cmd_row_visible :: proc(cmd_r: Rect, i: int) -> bool {
 // Keeps the selected row (and its section header, when it is first) in view.
 cmd_layout_follow :: proc(sel: int) {
 	L := &g_cmd_layout
-	if sel < 0 || sel >= L.count do return
+	if sel < 0 || sel >= L.count || L.wheel_sel == sel + 1 do return
+	L.wheel_sel = 0
 	vis_h := cmd_list_height()
 	top := L.row_y[sel]
 	if sel == 0 || (sel > 0 && L.row_y[sel] - L.row_y[sel - 1] > CMD_ROW_H + 0.5) do top -= CMD_HDR_H
@@ -529,6 +531,22 @@ cmd_layout_follow :: proc(sel: int) {
 cmd_layout_scroll_by :: proc(dy: f32) {
 	L := &g_cmd_layout
 	L.scroll = clamp(L.scroll + dy, 0, max(0, L.content_h - cmd_list_height()))
+}
+
+// The row under a point, or -1.
+cmd_row_at :: proc(cmd_r: Rect, x, y: f32) -> int {
+	for i in 0 ..< g_cmd_layout.count do if cmd_row_visible(cmd_r, i) && rect_contains(cmd_row_rect(cmd_r, i), x, y) do return i
+	return -1
+}
+
+// A wheel scroll at (x, y). Returns the row to select: the one that came under the pointer, or, when it
+// is over none (the field, a section's name), the old one or the nearest still in view.
+cmd_layout_wheel :: proc(cmd_r: Rect, x, y, dy: f32, sel: int) -> int {
+	cmd_layout_scroll_by(-dy)
+	at := cmd_row_at(cmd_r, x, y)
+	if at < 0 do at = cmd_layout_visible_sel(cmd_r, sel)
+	g_cmd_layout.wheel_sel = at + 1
+	return at
 }
 
 // After a wheel scroll: the selection moves to the nearest row still fully in view.

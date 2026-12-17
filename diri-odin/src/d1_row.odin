@@ -31,12 +31,12 @@ d1_row_tick :: proc(app: ^App_State) {
 // Rows of sessions that run in 1.0 open in the background after launch, one per D1_OPEN_EVERY_S,
 // so they show working / needs you like any running terminal. At most D1_OPEN_MAX; a hidden one
 // keeps only its visible grid here (dterm_client_park), its history in the daemon.
-D1_OPEN_EVERY_S :: f32(0.25)
+D1_OPEN_EVERY_S :: 0.25
 D1_OPEN_MAX     :: 16
 
 @(private = "file")
 g_open: struct {
-	at:     f32,
+	at:     f64,
 	next:   int,
 	opened: int,
 	count:  int, // agent_count the pass started with

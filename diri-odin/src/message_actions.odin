@@ -200,6 +200,13 @@ msg_actions_begin :: proc() {
 	g_msg_act.fresh = true
 }
 
+// Nothing it drew can be clicked any more (drawn_hits.odin). What is hovered fades by itself.
+msg_actions_forget :: proc() {
+	g_msg_act.hit_count = 0
+	g_msg_act.row_count = 0
+	g_msg_act.edit_x_r = {}
+}
+
 msg_actions_tick :: proc(app: ^App_State, dt: f32) -> (animating: bool) {
 	a := &g_msg_act
 	if !a.fresh {

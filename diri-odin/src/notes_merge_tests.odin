@@ -34,7 +34,7 @@ nm_set :: proc(s: ^string, v: string) {
 }
 
 @(private = "file")
-nm_type :: proc(ed: ^Note_Editor_State, text: string, now: f32) {
+nm_type :: proc(ed: ^Note_Editor_State, text: string, now: f64) {
 	_ = field_append_text(&ed.active_field, text)
 	note_mark_dirty(ed, now)
 }

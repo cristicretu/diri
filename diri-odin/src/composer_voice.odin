@@ -27,7 +27,7 @@ Dictation_Phase :: enum {
 
 Dictation :: struct {
 	phase:       Dictation_Phase,
-	started_at:  f32, // app elapsed seconds when Recording began
+	started_at:  f64, // app elapsed seconds when Recording began
 	wave:        [DICT_WAVE_BARS]f32,
 	wave_acc:    f32,
 	wave_peak:   f32,
@@ -55,7 +55,7 @@ Composer_Voice :: struct {
 	read_tid:     [64]u8,
 	read_tid_len: int,
 	read_mi:      int,
-	read_quiet:   f32, // seconds TTS has reported idle (grace before clearing)
+	read_spoke_at: f64, // app clock when TTS was last speaking (a moment's grace before clearing)
 	hdr_btn_r:    Rect,
 	hdr_btn_vis:  bool,
 }
@@ -109,16 +109,16 @@ dict_begin :: proc(d: ^Dictation, draft: string) {
 	dict_reset_wave(d)
 }
 
-dict_on_listening :: proc(d: ^Dictation, now: f32) {
+dict_on_listening :: proc(d: ^Dictation, now: f64) {
 	if d.phase == .Starting {
 		d.phase = .Recording
 		d.started_at = now
 	}
 }
 
-dict_elapsed :: proc(d: ^Dictation, now: f32) -> f32 {
+dict_elapsed :: proc(d: ^Dictation, now: f64) -> f32 {
 	if d.phase != .Recording && d.phase != .Transcribing do return 0
-	return max(0, now - d.started_at)
+	return f32(max(0, now - d.started_at))
 }
 
 dict_fail :: proc(d: ^Dictation, msg: string) {
@@ -428,10 +428,9 @@ cvoice_tick :: proc(app: ^App_State, dt: f32) -> (animating: bool) {
 	// Read-aloud bookkeeping: forget the spoken message once TTS has been quiet for a moment.
 	if g_cvoice.read_mi >= 0 {
 		if app.voice.tts_phase == .Speaking {
-			g_cvoice.read_quiet = 0
-		} else {
-			g_cvoice.read_quiet += dt
-			if g_cvoice.read_quiet > 0.35 do g_cvoice.read_mi = -1
+			g_cvoice.read_spoke_at = app.elapsed_sec
+		} else if app.elapsed_sec - g_cvoice.read_spoke_at > 0.35 {
+			g_cvoice.read_mi = -1
 		}
 	}
 	return
@@ -495,7 +494,7 @@ cvoice_mark_reading :: proc(tid: string, mi: int) {
 	copy(g_cvoice.read_tid[:n], tid[:n])
 	g_cvoice.read_tid_len = n
 	g_cvoice.read_mi = mi
-	g_cvoice.read_quiet = 0
+	g_cvoice.read_spoke_at = g_app.elapsed_sec
 }
 
 // Speaks one reply, or stops it when it is the one being read.
@@ -651,7 +650,7 @@ draw_composer_voice :: proc(
 	th: ^Theme,
 	mx, my: f32,
 	blocked: bool,
-	now: f32,
+	now: f64,
 ) -> f32 {
 	d := &g_cvoice.dict
 	e := ease_out(g_cvoice.swap)

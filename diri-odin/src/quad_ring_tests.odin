@@ -163,7 +163,7 @@ test_metal_quad_ring_overlapping_canvas_frames :: proc(t: ^testing.T) {
 		ime: [4]f32
 		dark: bool
 		diri_os_headless_frame_tick()
-		g_caret.reset_at = caret_clock_now(&g_caret) - CARET_BLINK_STOP_SEC - 1
+		g_caret.reset_at = diri_os_media_time() - CARET_BLINK_STOP_SEC - 1
 		_ = app_frame(nil, 0, QUAD_RING_W, QUAD_RING_H, 0, slot_quads, qcap, &qc, &bg, &dark, &ime)
 		return qc, bg
 	}

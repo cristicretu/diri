@@ -171,7 +171,7 @@ test_loader_phase_one_clock :: proc(t: ^testing.T) {
 	defer sync.mutex_unlock(&g_dterm_test_mu)
 	defer g_loader_clock = 0
 	g_loader_clock = 0
-	testing.expect_value(t, loader_phase(2.0, 1.0), f32(10.4)) // no clock: the caller's seconds
+	testing.expect(t, abs(loader_phase(2.0, 1.0) - f32(10.4 - 2 * math.PI)) < 1e-5) // no clock: the caller's seconds
 	g_loader_clock = 1000.0
 	a := loader_phase(2.0, 1.0)
 	b := loader_phase(777.0, 1.0)

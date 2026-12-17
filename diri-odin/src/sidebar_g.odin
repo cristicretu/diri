@@ -1774,7 +1774,7 @@ sbg_action_tip :: proc(sec: Sbg_Section, k: int) -> Str_Id {
 	return k == 0 ? .Sbg_Tip_Snooze : .Sbg_Tip_Settle
 }
 
-sbg_draw_slot_indicator :: proc(dl: ^Draw_List, kind: Sbg_Slot_Kind, status: Thread_Status, cx, cy: f32, th: ^Theme, elapsed: f32, emph: bool, row_a: f32) -> bool {
+sbg_draw_slot_indicator :: proc(dl: ^Draw_List, kind: Sbg_Slot_Kind, status: Thread_Status, cx, cy: f32, th: ^Theme, elapsed: f64, emph: bool, row_a: f32) -> bool {
 	#partial switch kind {
 	case .Working, .Setting_Up:
 		return draw_status_indicator(dl, status, cx, cy, th, elapsed, emph, 0.86)

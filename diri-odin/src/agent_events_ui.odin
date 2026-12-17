@@ -34,7 +34,7 @@ Agent_Events_UI_State :: struct {
 	todo_dismiss_v:  u64, // ev.version at which user dismissed todos
 	plan_expanded:   bool,
 	plan_dismiss_v:  u64, // ev.version at which user dismissed plan
-	plan_copied_s:   f32, // elapsed_sec until check mark clears
+	plan_copied_s:   f64, // elapsed_sec until check mark clears
 	// Last frame's hit rects
 	todo_card_r:     Rect,
 	todo_toggle_r:   Rect,
@@ -254,7 +254,7 @@ plan_card_draw :: proc(
 	th: ^Theme,
 	mx, my: f32,
 	blocked: bool,
-	now_s: f32,
+	now_s: f64,
 ) -> f32 {
 	g_ae_ui.plan_card_r = {}
 	g_ae_ui.plan_toggle_r = {}

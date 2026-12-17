@@ -271,7 +271,7 @@ wl_scan_herdr :: proc(p: ^Wl_Plan, home: string) {
 Wl_Import :: struct {
 	running:          bool,
 	waiting_for_scan: bool, // Done came before the scan finished, or before the first state sync
-	done_at:          f32,
+	done_at:          f64,
 	added:            int, // sessions, projects, hosts and notes added
 	shown:            f32, // seconds the line has been up after finishing
 }

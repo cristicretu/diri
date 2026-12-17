@@ -36,9 +36,9 @@ SUB_SHEET_DONE_ROW_H :: f32(40.0)
 SUB_SHEET_FOLD_H :: f32(34.0)
 SUB_SHEET_CHILD_H :: f32(20.0)
 SUB_SHEET_MAX_CHILDREN :: 8
-FACE_EASE_SECS :: f32(0.6)
+FACE_EASE_SECS :: 0.6
 FACE_EASE_HZ :: f64(2.5) // eases are drawn on one shared 400 ms grid: two frames per step
-FACE_EASE_MIN_SECS :: f32(0.2)
+FACE_EASE_MIN_SECS :: 0.2
 FACE_STEP :: f32(0.15) // small enough that each of those two frames moves the pattern under a pixel
 SUB_SHEET_OPEN_SECS :: f32(0.2)
 SUB_SHEET_CLOSE_SECS :: f32(0.15)
@@ -56,7 +56,7 @@ Sub_Dock_Item :: struct {
 Face_Flow :: struct {
 	children: int,
 	from, to: f32,
-	t0, t1:   f32, // app clock when the current ease began and when it ends
+	t0, t1:   f64, // app clock when the current ease began and when it ends
 	init:     bool,
 }
 
@@ -77,7 +77,7 @@ Sub_Dock :: struct {
 	back_r:      Rect,
 	done_open:   bool,
 	flow_t:      f32, // continuous flow clock, runs only while the sheet is open
-	last_clock:  f32,
+	last_clock:  f64,
 	flows:       map[u64]Face_Flow,
 	cover_key:   u64,
 	cover_after: int, // messages after this index are on the dock; max(int) = none
@@ -126,7 +126,7 @@ sub_dock_visible :: proc(c: Sub_Dock_Counts, turn_working: bool) -> bool {
 // Returns the phase to draw and whether it is still easing (wants frames).
 // A step that lands mid-ease joins it: the target moves on, the end stays (at least
 // FACE_EASE_MIN_SECS away), so a run of steps is one ease, not one per step.
-face_flow_update :: proc(f: ^Face_Flow, children: int, now: f32, still: bool) -> (phase: f32, easing: bool) {
+face_flow_update :: proc(f: ^Face_Flow, children: int, now: f64, still: bool) -> (phase: f32, easing: bool) {
 	if !f.init {
 		f.init = true
 		f.children = children
@@ -141,7 +141,7 @@ face_flow_update :: proc(f: ^Face_Flow, children: int, now: f32, still: bool) ->
 		f.to += f32(min(children - f.children, 3)) * FACE_STEP // a burst of steps moves it at most three
 		f.children = children
 		// Ends land on the shared frame grid, so the last eased frame is exactly the settled one.
-		f.t1 = moving ? max(f.t1, face_grid_ceil(now + FACE_EASE_MIN_SECS)) : face_grid_ceil(now + f32(1.0 / FACE_EASE_HZ)) // 400–800 ms, 600 on average
+		f.t1 = moving ? max(f.t1, face_grid_ceil(now + FACE_EASE_MIN_SECS)) : face_grid_ceil(now + 1.0 / FACE_EASE_HZ) // 400–800 ms, 600 on average
 		f.t0 = now
 	} else if children < f.children {
 		f.children = children // the steps were rebuilt; keep where it is
@@ -155,22 +155,22 @@ face_flow_update :: proc(f: ^Face_Flow, children: int, now: f32, still: bool) ->
 }
 
 @(private = "file")
-face_flow_at :: proc(f: ^Face_Flow, now: f32) -> (phase: f32, easing: bool) {
+face_flow_at :: proc(f: ^Face_Flow, now: f64) -> (phase: f32, easing: bool) {
 	if now >= f.t1 - 0.002 do return f.to, false
-	u := clamp((now - f.t0) / max(f.t1 - f.t0, 0.001), 0, 1)
+	u := f32(clamp((now - f.t0) / max(f.t1 - f.t0, 0.001), 0, 1))
 	e := 1 - (1 - u) * (1 - u) * (1 - u) // ease-out
 	return f.from + (f.to - f.from) * e, true
 }
 
 // Seconds until the next shared ease frame: every face eases on one 400 ms grid, so faces
 // moving at once share frames.
-face_grid_ceil :: proc(t: f32) -> f32 {
-	g := f32(1.0 / FACE_EASE_HZ)
+face_grid_ceil :: proc(t: f64) -> f64 {
+	g := 1.0 / FACE_EASE_HZ
 	return math.ceil(t / g - 0.001) * g
 }
 
-face_ease_next :: proc(now: f32) -> f32 {
-	g := f32(1.0 / FACE_EASE_HZ)
+face_ease_next :: proc(now: f64) -> f64 {
+	g := 1.0 / FACE_EASE_HZ
 	return (math.floor(now / g) + 1) * g - now
 }
 
@@ -344,7 +344,7 @@ sub_dock_draw :: proc(dl: ^Draw_List, th: ^Store_Thread, comp_r: Rect, stack_top
 	d := &g_sub_dock
 	d.hit_count = 0
 	now := g_app.elapsed_sec
-	dt := clamp(now - d.last_clock, 0, 0.05)
+	dt := f32(clamp(now - d.last_clock, 0, 0.05))
 	d.last_clock = now
 	key := hash.fnv64a(transmute([]u8)th.id)
 	if key != d.thread_key {
@@ -778,11 +778,11 @@ sub_dock_fmt :: proc(s: string, v: int) -> string {
 }
 
 // The live line of a running subagent: a soft bright band sweeps across it (once every 2 s).
-sub_shimmer_text :: proc(dl: ^Draw_List, text: string, x, bl, pt: f32, base, hi: Color, clock: f32, still: bool) {
+sub_shimmer_text :: proc(dl: ^Draw_List, text: string, x, bl, pt: f32, base, hi: Color, clock: f64, still: bool) {
 	w := draw_text(dl, text, x, bl, pt, base)
 	if still || w <= 0 do return
 	band: f32 = 90
-	phase := math.mod(clock, 2.0) / 2.0
+	phase := f32(math.mod(clock, 2.0) / 2.0)
 	cx := x - band + (w + band * 2) * phase
 	SL :: 18
 	old := dl.clip
