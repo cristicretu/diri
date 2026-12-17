@@ -535,7 +535,7 @@ term_session_spawn_with_resume :: proc(ts: ^Term_Session, agent: Tui_Agent_Kind,
 		ts.launch_cwd_len = cn
 	}
 	argv_buf: [6]cstring
-	argc := diri1_build_resume_argv(agent, resume_id, &argv_buf, context.temp_allocator)
+	argc := agent_resume_argv(agent, resume_id, &argv_buf, context.temp_allocator)
 	if argc <= 0 do return false
 
 	ccwd := len(cwd) > 0 ? strings.clone_to_cstring(cwd, context.temp_allocator) : cstring("")

@@ -1178,7 +1178,6 @@ JOURNAL_CLOSED_FILE :: "closed.jsonl"
 @(private = "file")
 journal_thread_state_json :: proc(th: ^Store_Thread) -> string {
 	tmp: Store_State
-	tmp.version = 1
 	tmp.threads = make([dynamic]Store_Thread, 0, 1, context.temp_allocator)
 	append(&tmp.threads, th^) // shallow: written, never destroyed
 	tmp.threads[0].closed_bg = false

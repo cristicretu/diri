@@ -142,7 +142,7 @@ write_done :: proc "c" (p: rawptr) {
 g_remote_ctx: runtime.Context
 
 remote_write_file_bg :: proc(path: string, data: string) {
-	if g_remote.no_persist || len(path) == 0 do return
+	if g_remote.no_persist || len(path) == 0 || !store_may_write(path) do return
 	j := new(Remote_Write_Job)
 	j.path = strings.clone(path)
 	j.bytes = transmute([]u8)strings.clone(data)
@@ -152,7 +152,7 @@ remote_write_file_bg :: proc(path: string, data: string) {
 
 remote_hosts_json :: proc(hosts: []Remote_Host_Entry, allocator := context.temp_allocator) -> string {
 	sb := strings.builder_make(allocator)
-	strings.write_string(&sb, `{"version":1,"hosts":[`)
+	fmt.sbprintf(&sb, `{{"version":%d,"hosts":[`, STORE_VERSION[.Hosts])
 	for h, i in hosts {
 		if i > 0 do strings.write_byte(&sb, ',')
 		strings.write_string(&sb, `{"name":`)
@@ -166,13 +166,13 @@ remote_hosts_json :: proc(hosts: []Remote_Host_Entry, allocator := context.temp_
 }
 
 remote_parse_hosts :: proc(data: []u8, allocator := context.allocator) -> [dynamic]Remote_Host_Entry {
+	root, _ := store_parse(.Hosts, data)
+	return remote_hosts_from_json(root, allocator)
+}
+
+remote_hosts_from_json :: proc(root: json.Object, allocator := context.allocator) -> [dynamic]Remote_Host_Entry {
 	out := make([dynamic]Remote_Host_Entry, allocator)
-	v, err := json.parse(data, allocator = context.temp_allocator)
-	if err != .None do return out
-	root, ok := v.(json.Object)
-	if !ok do return out
-	arr, aok := root["hosts"].(json.Array)
-	if !aok do return out
+	arr, _ := root["hosts"].(json.Array)
 	for e in arr {
 		o, ook := e.(json.Object)
 		if !ook do continue
@@ -189,7 +189,7 @@ remote_parse_hosts :: proc(data: []u8, allocator := context.allocator) -> [dynam
 
 remote_sessions_json :: proc(recs: []Remote_Record, allocator := context.temp_allocator) -> string {
 	sb := strings.builder_make(allocator)
-	strings.write_string(&sb, `{"version":1,"sessions":[`)
+	fmt.sbprintf(&sb, `{{"version":%d,"sessions":[`, STORE_VERSION[.Remote_Sessions])
 	for r, i in recs {
 		if i > 0 do strings.write_byte(&sb, ',')
 		strings.write_string(&sb, `{"sid":`)
@@ -228,13 +228,13 @@ remote_agent_kind_from :: proc(s: string) -> Tui_Agent_Kind {
 }
 
 remote_parse_sessions :: proc(data: []u8, allocator := context.allocator) -> [dynamic]Remote_Record {
+	root, _ := store_parse(.Remote_Sessions, data)
+	return remote_sessions_from_json(root, allocator)
+}
+
+remote_sessions_from_json :: proc(root: json.Object, allocator := context.allocator) -> [dynamic]Remote_Record {
 	out := make([dynamic]Remote_Record, allocator)
-	v, err := json.parse(data, allocator = context.temp_allocator)
-	if err != .None do return out
-	root, ok := v.(json.Object)
-	if !ok do return out
-	arr, aok := root["sessions"].(json.Array)
-	if !aok do return out
+	arr, _ := root["sessions"].(json.Array)
 	for e in arr {
 		o, ook := e.(json.Object)
 		if !ook do continue
@@ -273,12 +273,8 @@ remote_boot :: proc(app: ^App_State) {
 	dir := diri_ensure_data_dir()
 	g_remote.hosts_path = fmt.aprintf("%s/hosts.json", dir)
 	g_remote.sessions_path = fmt.aprintf("%s/remote-sessions.json", dir)
-	if data, err := os.read_entire_file_from_path(g_remote.hosts_path, context.temp_allocator); err == nil {
-		g_remote.hosts = remote_parse_hosts(data)
-	}
-	if data, err := os.read_entire_file_from_path(g_remote.sessions_path, context.temp_allocator); err == nil {
-		g_remote.records = remote_parse_sessions(data)
-	}
+	if root, _ := store_open(.Hosts, g_remote.hosts_path); root != nil do g_remote.hosts = remote_hosts_from_json(root)
+	if root, _ := store_open(.Remote_Sessions, g_remote.sessions_path); root != nil do g_remote.records = remote_sessions_from_json(root)
 	for r in g_remote.records do remote_make_row(app, r, false)
 	for h in g_remote.hosts {
 		append(&g_remote.conns, remote_conn_start(h.name, lazy = true)) // no ssh until something needs the host

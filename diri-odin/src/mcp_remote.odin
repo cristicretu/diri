@@ -18,9 +18,9 @@ g_mcp_hosts_path: string
 
 mcp_remote_hosts :: proc(allocator := context.temp_allocator) -> []string {
 	path := len(g_mcp_hosts_path) > 0 ? g_mcp_hosts_path : fmt.tprintf("%s/hosts.json", diri_data_dir(context.temp_allocator))
-	data, err := os.read_entire_file_from_path(path, context.temp_allocator)
-	if err != nil do return nil
-	hosts := remote_parse_hosts(data, context.temp_allocator)
+	root, _ := store_read(.Hosts, path)
+	if root == nil do return nil
+	hosts := remote_hosts_from_json(root, context.temp_allocator)
 	out := make([]string, len(hosts), allocator)
 	for h, i in hosts do out[i] = strings.clone(h.name, allocator)
 	return out
