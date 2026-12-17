@@ -325,11 +325,11 @@ d1_existing_row :: proc(app: ^App_State, s: ^Diri1_Migrated_Session) -> string {
 	}
 	rows: for i in 0 ..< app.agent_count {
 		a := &app.agents[i]
-		if a.kind != .Terminal || a.dterm_id_len == 0 || a.term_agent != s.agent do continue
+		if row_kind(a) != .Terminal || len(row_dterm_id(a)) == 0 || row_term_agent(a) != s.agent do continue
 		for &r in app.d1_rows.rows do if r.taken && r.row == agent_id(a) do continue rows // another session's: two shells can look alike
 		if _, ours := d1_hash_of_row(agent_id(a)); ours do continue
-		if string(a.term_cwd_buf[:a.term_cwd_len]) != s.cwd || string(a.title_buf[:a.title_len]) != s.title do continue
-		if a.term_resume_len == 0 && len(s.resume_id) == 0 && len(s.title) > 0 do return agent_id(a)
+		if row_cwd(a) != s.cwd || string(a.title_buf[:a.title_len]) != s.title do continue
+		if len(row_resume_id(a)) == 0 && len(s.resume_id) == 0 && len(s.title) > 0 do return agent_id(a)
 	}
 	return ""
 }
@@ -412,10 +412,11 @@ d1_agent_fill :: proc(a: ^Agent_Thread, r: ^D1_Row) {
 	title := d1_one_line(len(r.title) > 0 ? r.title : tui_agent_display_name(r.agent))
 	a.title_len = copy(a.title_buf[:], title)
 	a.has_key = false
-	a.title_from_diri1 = r.titled
 	a.pinned = r.pinned
-	if len(r.resume) <= len(a.term_resume_buf) do a.term_resume_len = copy(a.term_resume_buf[:], r.resume)
-	a.term_cwd_len = copy(a.term_cwd_buf[:], r.cwd) // the launch uses the entry's, which has no length limit
+	td := row_terminal(a)
+	td.title_from_diri1 = r.titled
+	if len(r.resume) <= len(td.resume_buf) do td.resume_len = copy(td.resume_buf[:], r.resume)
+	td.cwd_len = copy(td.cwd_buf[:], r.cwd) // the launch uses the entry's, which has no length limit
 	if r.ts > 0 do a.sort_ts = r.ts
 }
 
@@ -463,23 +464,23 @@ d1_row_make :: proc(app: ^App_State, r: ^D1_Row) -> int {
 		app.new_chat_group = keep
 		idx = app.agent_count
 		app.agents[idx] = Agent_Thread{
-			kind         = .Terminal,
-			term_slot    = -1, // starts when it is opened
-			browser_slot = -1,
-			note_slot    = -1,
-			term_agent   = r.agent,
-			group        = g,
+			data  = Terminal_Data{agent = r.agent},
+			group = g,
 		}
 		a := &app.agents[idx]
 		a.id_len = copy(a.id_buf[:], d1_row_id(r.h))
-		a.term_group_path_len = copy(a.term_group_path_buf[:], strings.trim_right(r.project, "/"))
-		if r.opened do a.dterm_id_len = copy(a.dterm_id_buf[:], d1_term_id(r.h))
+		a.project_path_len = copy(a.project_path_buf[:], strings.trim_right(r.project, "/"))
+		if r.opened {
+			td := row_terminal(a)
+			td.dterm_id_len = copy(td.dterm_id_buf[:], d1_term_id(r.h))
+		}
 		app.agent_count += 1
 	}
 	a := &app.agents[idx]
 	d1_agent_fill(a, r)
-	a.diri1_source_len = copy(a.diri1_source_buf[:], r.sid)
-	if len(r.host) == 0 && len(r.launch.bad_host) == 0 && d1h_sid_ok(r.sid) do a.d1_sid_len = copy(a.d1_sid_buf[:], r.sid) // d1_holder.odin: while it still runs in 1.0, the row shows that terminal
+	td := row_terminal(a)
+	td.diri1_source_len = copy(td.diri1_source_buf[:], r.sid)
+	if len(r.host) == 0 && len(r.launch.bad_host) == 0 && d1h_sid_ok(r.sid) do td.d1_sid_len = copy(td.d1_sid_buf[:], r.sid) // d1_holder.odin: while it still runs in 1.0, the row shows that terminal
 	if p := d1_row_of(app, r.parent); len(p) > 0 do a.parent_id_len = copy(a.parent_id_buf[:], p)
 	d1_settle_archived(app, a, r)
 	r.shown = true
@@ -601,6 +602,8 @@ d1_rows_sync :: proc(app: ^App_State) {
 	seen := make([]bool, len(d.rows), context.temp_allocator)
 	for i in 0 ..< app.agent_count {
 		a := &app.agents[i]
+		td := row_terminal(a)
+		if td == nil do continue
 		h := d1_hash_of_row(agent_id(a)) or_continue
 		ri := d.index[h] or_continue
 		r := &d.rows[ri]
@@ -611,17 +614,17 @@ d1_rows_sync :: proc(app: ^App_State) {
 		if r.pinned != a.pinned do r.pinned, ch = a.pinned, true
 		if t := string(a.title_buf[:a.title_len]); len(t) > 0 && t != r.title && t != d1_one_line(r.title) {
 			ch |= d1_set(&r.title, t)
-			r.titled = a.title_from_diri1 || a.named
+			r.titled = td.title_from_diri1 || a.named
 		}
 		if len(r.host) == 0 {
-			if !r.opened && (a.dterm_id_len > 0 || a.term_slot >= 0) do r.opened, ch = true, true
+			if !r.opened && (td.dterm_id_len > 0 || td.slot != nil) do r.opened, ch = true, true
 			if r.opened {
-				if a.term_agent != r.agent do r.agent, ch = a.term_agent, true
-				if c := string(a.term_cwd_buf[:a.term_cwd_len]); len(c) > 0 && len(c) < len(a.term_cwd_buf) do ch |= d1_set(&r.cwd, c)
+				if td.agent != r.agent do r.agent, ch = td.agent, true
+				if c := row_cwd(a); len(c) > 0 && len(c) < ROW_PATH_CAP do ch |= d1_set(&r.cwd, c)
 				if a.sort_ts > r.ts do r.ts, ch = a.sort_ts, true
 			}
-			if c := string(a.term_resume_buf[:a.term_resume_len]); len(c) > 0 do ch |= d1_set(&r.resume, c)
-			if p := string(a.term_group_path_buf[:a.term_group_path_len]); len(p) > 0 && len(p) < len(a.term_group_path_buf) do ch |= d1_set(&r.project, p)
+			if c := row_resume_id(a); len(c) > 0 do ch |= d1_set(&r.resume, c)
+			if p := string(a.project_path_buf[:a.project_path_len]); len(p) > 0 && len(p) < len(a.project_path_buf) do ch |= d1_set(&r.project, p)
 		}
 		if ch do d.dirty = true
 	}
@@ -633,7 +636,7 @@ d1_rows_sync :: proc(app: ^App_State) {
 }
 
 d1_rows_ready :: proc(app: ^App_State) -> bool {
-	return app.prefs_synced_once && (len(app.layout_store.path) == 0 || app.layout_store.restored) && !app.sb_drag.active
+	return app.prefs_synced_once && (len(app.layout_store.path) == 0 || app.layout_store.restored) && !sb_drag_active(&app.sb_drag)
 }
 
 // layout_store_restore_once, before the saved layout looks for its panes.
@@ -728,7 +731,7 @@ d1_parent_from_meta :: proc(meta: string) -> string {
 
 // The folder to start in: the entry's, when the row's own copy was cut.
 d1_rows_cwd :: proc(app: ^App_State, a: ^Agent_Thread, cwd: string) -> string {
-	if len(cwd) < len(a.term_cwd_buf) do return cwd
+	if len(cwd) < ROW_PATH_CAP do return cwd
 	if h, ok := d1_hash_of_row(agent_id(a)); ok {
 		if r := d1_row_find(&app.d1_rows, h); r != nil && len(r.cwd) > len(cwd) do return r.cwd
 	}

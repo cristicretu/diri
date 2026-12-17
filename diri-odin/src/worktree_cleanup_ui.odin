@@ -196,7 +196,7 @@ wtc_settings_poll :: proc(app: ^App_State) -> bool {
 	now := time.tick_now()
 	if v.drawn_at == {} || time.duration_seconds(time.tick_diff(v.drawn_at, now)) > 1.5 { // the page opened
 		v.menu = .None
-		if app.client.connected do _ = daemon_client_write_line(&app.client, `{"op":"wtc_get"}`)
+		if daemon_client_connected(&app.client) do _ = daemon_client_write_line(&app.client, `{"op":"wtc_get"}`)
 	}
 	v.drawn_at = now
 	return v.known && v.on

@@ -16,6 +16,16 @@ Split_Drop_Side :: enum {
 	Below,
 }
 
+// The words tools and the daemon use ("none", "left", "right", "bottom"); any other word is right.
+split_side_parse :: proc(wire: string) -> Split_Drop_Side {
+	switch wire {
+	case "", "none": return .None
+	case "left":     return .Left
+	case "bottom":   return .Below
+	}
+	return .Right
+}
+
 // A split tab is a small binary tree. Row puts `a` left of `b`; Column puts `a` above `b`.
 // Leaves index the flat pane arrays, which are kept in visual (in-order) order.
 Split_Dir :: enum u8 {
@@ -593,7 +603,7 @@ split_settle :: proc(app: ^App_State, si: int, shown: bool) {
 	}
 	rem := sp.pane_count == 1 ? sp.panes[0] : -1
 	sp^ = Split_Tab{}
-	if !shown || rem < 0 || rem >= app.agent_count || app.agents[rem].kind != .Chat do return
+	if !shown || rem < 0 || rem >= app.agent_count || row_kind(&app.agents[rem]) != .Chat do return
 	a := &app.agents[rem]
 	if app.split_vis.pane_scrolls[0].content_h > 1.0 {
 		a.saved_scroll_offset = app.split_vis.pane_scrolls[0].offset
@@ -869,7 +879,7 @@ undo_tick_next :: proc(app: ^App_State) -> u32 {
 // Helper: find Store_Thread for any sidebar agent index (returns nil for .Terminal panes!)
 app_store_thread_for_agent :: proc(app: ^App_State, agent_idx: int) -> ^Store_Thread {
 	if !app.client.has_state || agent_idx < 0 || agent_idx >= app.agent_count do return nil
-	if app.agents[agent_idx].kind != .Chat do return nil
+	if row_kind(&app.agents[agent_idx]) != .Chat do return nil
 	aid := agent_id(&app.agents[agent_idx])
 	if len(aid) > 0 {
 		if ti := store_find_thread(&app.client.state, aid); ti >= 0 {
@@ -931,7 +941,7 @@ draw_sidebar_split_pill :: proc(
 
 	// Is this split currently active in the workspace?
 	is_active_split := split_active_index(app) == si
-	pill_hov := !blocked && !app.sb_drag.active && rect_contains(r, mx, my)
+	pill_hov := !blocked && !sb_drag_active(&app.sb_drag) && rect_contains(r, mx, my)
 
 	// Outer unified Dia container pill
 	rad := r.h * 0.5
@@ -1120,7 +1130,7 @@ draw_mini_tab_preview_card :: proc(
 	by := hy + hdr_h + 10.0 + ly
 	bw := max(40.0, r.w - 24.0)
 
-	if a.kind == .Terminal {
+	if row_kind(a) == .Terminal {
 		ts := app_term_for_agent(app, agent_idx)
 		mcol := th.text_secondary; mcol[3] *= ca
 		shown := 0
@@ -1169,7 +1179,7 @@ draw_mini_tab_preview_card :: proc(
 	by += 24.0
 
 	// Tiny assistant reply skeleton / preview snippet
-	if a.is_thinking {
+	if row_working(a) {
 		draw_working_mark(dl, bx + 8.0, by + 6.0, app.elapsed_sec, tcol, 1.0, true)
 		anim = true
 		mcol := th.text_muted; mcol[3] *= ca

@@ -40,15 +40,39 @@ ACP_CLOSE_GRACE_MS   :: 2000
 ACP_MAX_TOOLS        :: 128
 ACP_THOUGHT_LABEL    :: 72
 
-Acp_Phase :: enum u8 {
-	Init,    // initialize sent
-	Load,    // session/load sent
-	New,     // session/new sent
-	Prompt,  // session/prompt sent: updates are the turn
-	Closing, // turn over, stdin closed
-	Set_Model,  // session/set_model or session/set_config_option(model) sent
-	Set_Effort, // session/set_config_option(thought_level) sent
-	Set_Mode,   // session/set_mode sent
+// Where the conversation with the agent is. One request is out at a time, and each step holds the
+// id of the one it waits for, so an answer to anything else is never taken for it.
+Acp_Phase :: union #no_nil {
+	Acp_Init,
+	Acp_Load,
+	Acp_New,
+	Acp_Set,
+	Acp_Prompt,
+	Acp_Closing,
+}
+
+Acp_Init :: struct {id: int} // initialize
+Acp_Load :: struct {id: int} // session/load
+Acp_New :: struct {id: int} // session/new
+
+Acp_Setting :: enum u8 {Model, Effort, Mode} // in the order they are sent
+
+Acp_Set :: struct { // session/set_model, session/set_config_option or session/set_mode
+	id:   int,
+	what: Acp_Setting,
+}
+
+Acp_Prompt :: struct { // session/prompt: updates are the turn
+	id:           int,
+	cancel_at_ms: i64, // asked to stop; 0 = no
+	quiet_ms:     i64, // since when it has said nothing after text; 0 = it is at something
+}
+
+Acp_Closing :: struct { // turn over, stdin closed
+	at_ms:        i64,
+	answered:     bool, // session/prompt was answered
+	prompt_id:    int, // the prompt it closed on, whose answer may still come; 0 = none was sent
+	cancel_at_ms: i64,
 }
 
 Acp_Tool :: struct {
@@ -79,9 +103,6 @@ Acp_Pending_Perm :: struct {
 Acp_Run :: struct {
 	phase:          Acp_Phase,
 	next_id:        int,
-	init_id:        int,
-	session_req_id: int,
-	prompt_id:      int,
 	agent:          string, // model ID, "acp:<id>"
 	cwd:            string,
 	session_id:     string,
@@ -92,11 +113,8 @@ Acp_Run :: struct {
 	can_continue:   bool, // agy 1.5+ accepts a follow-up session/prompt
 	continued:      bool, // one automatic continuation per user turn
 	model_replied:  bool, // current prompt only, excluding session/load replay
-	completed:      bool, // session/prompt answered
 	stop_reason:    string,
 	error:          string,
-	cancel_at_ms:   i64,
-	close_at_ms:    i64,
 	killed:         bool,
 	thought_step:   int, // step index of the open thought block, -1 = none
 	thought:        [dynamic]u8,
@@ -119,7 +137,6 @@ Acp_Run :: struct {
 	denied:         bool,   // a tool was refused this turn
 	says:           string, // messageId of the text being written: another one is the agent's next step
 	spawned:        bool,   // agy: the turn's request stays open while a subagent it started runs
-	quiet_ms:       i64,    // since when it has said nothing after text; 0 = it is at something
 }
 
 @(private = "file")
@@ -364,10 +381,11 @@ acp_job_begin :: proc(d: ^Daemon, job: ^Daemon_Job, prompt, fresh_prompt, cwd: s
 		if plan, has := mcpx_inject_plan(job.thread_id); has && len(r.mcp_exe) > 0 do r.mcp_shared = strings.clone(mcpx_acp_entries(&plan, r.mcp_exe))
 	}
 	suggestions := job.live.suggest ? `,"session":{"promptSuggestions":{}}` : ""
-	r.init_id = acp_request(job, "initialize", fmt.tprintf(
+	id := acp_request(job, "initialize", fmt.tprintf(
 		`{{"protocolVersion":%d,"clientCapabilities":{{"fs":{{"readTextFile":false,"writeTextFile":false}},"terminal":false%s}},"clientInfo":{{"name":"diri","title":"Diri","version":"%s"}}}}`,
 		ACP_PROTOCOL_VERSION, suggestions, len(DIRI_BUILD_TAG) > 0 ? DIRI_BUILD_TAG : "dev",
 	))
+	r.phase = Acp_Init{id}
 }
 
 @(private = "file")
@@ -401,30 +419,30 @@ acp_send_prompt :: proc(job: ^Daemon_Job, text: string) -> bool {
 	delete(job.live.suggestion)
 	job.live.suggestion = ""
 	r.model_replied = false
-	r.phase = .Prompt
-	r.quiet_ms = 0
-	r.prompt_id = acp_request(job, "session/prompt", strings.to_string(sb))
+	r.phase = Acp_Prompt{id = acp_request(job, "session/prompt", strings.to_string(sb))}
 	return job.stdin_fd > 0
 }
 
 // ── Messages into the running process (live_turns.odin) ──────────────────────
 
 acp_takes_input :: proc(job: ^Daemon_Job) -> bool {
-	r := job.acp
-	return r != nil && r.phase == .Prompt && !r.completed && r.cancel_at_ms == 0
+	if job.acp == nil do return false
+	p := job.acp.phase.(Acp_Prompt) or_return
+	return p.cancel_at_ms == 0
 }
 
 // A second session/prompt. Agents that take one answer the first and go on with both in mind.
 acp_live_send :: proc(job: ^Daemon_Job, text: string) -> (key: string, ok: bool) {
 	if !acp_send_prompt(job, text) do return "", false
-	return fmt.aprintf("%d", job.acp.prompt_id), true
+	return fmt.aprintf("%d", job.acp.phase.(Acp_Prompt).id), true
 }
 
 // Ending the process could end a subagent: agy said it started one, or a tool is open that is not
 // plainly a command, a file or the web (OpenCode's `task` is "think"; others name theirs freely).
 acp_may_have_subagents :: proc(job: ^Daemon_Job) -> bool {
 	r := job.acp
-	if r == nil || r.phase != .Prompt || r.completed do return false
+	if r == nil do return false
+	_ = r.phase.(Acp_Prompt) or_return
 	if r.spawned do return true
 	for &t in r.tools {
 		if !t.open do continue
@@ -477,30 +495,38 @@ acp_after_session :: proc(job: ^Daemon_Job) {
 		strings.write_byte(&sb, '}')
 		return strings.to_string(sb)
 	}
+	set_next :: proc(job: ^Daemon_Job, what: Acp_Setting, method, params: string) {
+		job.acp.phase = Acp_Set{id = acp_request(job, method, params), what = what}
+	}
+	left := bit_set[Acp_Setting]{.Model, .Effort, .Mode} // still to send
+	if set, ok := r.phase.(Acp_Set); ok {
+		switch set.what {
+		case .Model:  left = {.Effort, .Mode}
+		case .Effort: left = {.Mode}
+		case .Mode:   left = {}
+		}
+	}
 	switch {
-	case r.phase < .Set_Model && len(r.set_model) > 0:
-		r.phase = .Set_Model
+	case .Model in left && len(r.set_model) > 0:
 		if r.model_way == .Config {
 			opt := fmt.tprintf(`%s,"configId":`, strings.trim_suffix(params(r, "value", r.set_model), "}"))
 			sb := strings.builder_make(context.temp_allocator)
 			strings.write_string(&sb, opt)
 			json_write_str(&sb, r.model_option)
 			strings.write_byte(&sb, '}')
-			r.session_req_id = acp_request(job, "session/set_config_option", strings.to_string(sb))
+			set_next(job, .Model, "session/set_config_option", strings.to_string(sb))
 		} else {
-			r.session_req_id = acp_request(job, "session/set_model", params(r, "modelId", r.set_model))
+			set_next(job, .Model, "session/set_model", params(r, "modelId", r.set_model))
 		}
-	case r.phase < .Set_Effort && r.set_effort != .Default && len(r.effort_option) > 0 && r.set_effort in r.effort_avail:
-		r.phase = .Set_Effort
+	case .Effort in left && r.set_effort != .Default && len(r.effort_option) > 0 && r.set_effort in r.effort_avail:
 		opt := fmt.tprintf(`%s,"configId":`, strings.trim_suffix(params(r, "value", effort_wire(r.set_effort)), "}"))
 		sb := strings.builder_make(context.temp_allocator)
 		strings.write_string(&sb, opt)
 		json_write_str(&sb, r.effort_option)
 		strings.write_byte(&sb, '}')
-		r.session_req_id = acp_request(job, "session/set_config_option", strings.to_string(sb))
-	case r.phase < .Set_Mode && len(r.set_mode) > 0:
-		r.phase = .Set_Mode
-		r.session_req_id = acp_request(job, "session/set_mode", params(r, "modeId", r.set_mode))
+		set_next(job, .Effort, "session/set_config_option", strings.to_string(sb))
+	case .Mode in left && len(r.set_mode) > 0:
+		set_next(job, .Mode, "session/set_mode", params(r, "modeId", r.set_mode))
 	case:
 		if acp_send_prompt(job, r.use_fresh ? r.fresh_prompt : r.prompt) {
 			job.live.ready = true
@@ -553,9 +579,13 @@ acp_take_models :: proc(job: ^Daemon_Job, res: json.Object) -> bool {
 @(private = "file")
 acp_close :: proc(job: ^Daemon_Job) {
 	r := job.acp
-	if r.phase == .Closing do return
-	r.phase = .Closing
-	r.close_at_ms = acp_now_ms()
+	closing := Acp_Closing{at_ms = acp_now_ms()}
+	switch p in r.phase {
+	case Acp_Closing: return
+	case Acp_Prompt:  closing.prompt_id, closing.cancel_at_ms = p.id, p.cancel_at_ms
+	case Acp_Init, Acp_Load, Acp_New, Acp_Set:
+	}
+	r.phase = closing
 	ask_job_close_stdin(job)
 }
 
@@ -628,8 +658,9 @@ acp_on_response :: proc(d: ^Daemon, job: ^Daemon_Job, id: int, obj: json.Object)
 	eo, is_err := acp_obj(obj, "error")
 	res, _ := acp_obj(obj, "result")
 	tidx := store_find_thread(&d.state, job.thread_id)
-	switch {
-	case id == r.init_id && r.phase == .Init:
+	switch p in r.phase {
+	case Acp_Init:
+		if id != p.id do return
 		if is_err {
 			acp_fail(job, acp_error_text(r, eo))
 			return
@@ -643,23 +674,22 @@ acp_on_response :: proc(d: ^Daemon, job: ^Daemon_Job, id: int, obj: json.Object)
 		}
 		if caps, ok := acp_obj(res, "agentCapabilities"); ok do r.can_load = json_obj_bool(caps, "loadSession", false)
 		if len(r.load_sid) > 0 && r.can_load {
-			r.phase = .Load
-			r.session_req_id = acp_request(job, "session/load", acp_session_params(r, job.thread_id, r.load_sid))
+			r.phase = Acp_Load{acp_request(job, "session/load", acp_session_params(r, job.thread_id, r.load_sid))}
 		} else {
-			r.phase = .New
-			r.session_req_id = acp_request(job, "session/new", acp_session_params(r, job.thread_id, ""))
+			r.phase = Acp_New{acp_request(job, "session/new", acp_session_params(r, job.thread_id, ""))}
 		}
-	case id == r.session_req_id && r.phase == .Load:
+	case Acp_Load:
+		if id != p.id do return
 		if is_err {
 			// The saved session is gone or busy elsewhere: a new one, with the recent turns as context.
-			r.phase = .New
-			r.session_req_id = acp_request(job, "session/new", acp_session_params(r, job.thread_id, ""))
+			r.phase = Acp_New{acp_request(job, "session/new", acp_session_params(r, job.thread_id, ""))}
 			return
 		}
 		r.session_id = strings.clone(r.load_sid)
 		if !acp_take_models(job, res) do return
 		acp_after_session(job)
-	case id == r.session_req_id && r.phase == .New:
+	case Acp_New:
+		if id != p.id do return
 		if is_err {
 			acp_fail(job, acp_error_text(r, eo))
 			return
@@ -681,44 +711,55 @@ acp_on_response :: proc(d: ^Daemon, job: ^Daemon_Job, id: int, obj: json.Object)
 		r.use_fresh = true
 		if !acp_take_models(job, res) do return
 		acp_after_session(job)
-	case id == r.session_req_id && r.phase == .Set_Model:
-		if is_err {
-			acp_fail(job, fmt.tprintf("%s can't use %s: %s", acp_agent_name(r), r.set_model, acp_error_text(r, eo)))
-			return
-		}
-		// Switching model may expose that model's thought_level configOption (e.g. OpenCode).
-		acp_take_effort(r, res, r.set_model, is_default = false)
-		acp_after_session(job)
-	case id == r.session_req_id && r.phase == .Set_Effort:
-		// Non-fatal if an agent rejects an effort option; still send the prompt.
-		acp_after_session(job)
-	case id == r.session_req_id && r.phase == .Set_Mode:
-		if is_err {
-			acp_fail(job, fmt.tprintf("%s could not switch mode: %s", acp_agent_name(r), acp_error_text(r, eo)))
-			return
-		}
-		acp_after_session(job)
-	case id == r.prompt_id && (r.phase == .Prompt || r.phase == .Closing):
-		live_take_all(d, job)
-		if !is_err && tidx >= 0 && json_obj_str(res, "stopReason", "") == "end_turn" &&
-		   gemini_try_continue(d, job, &d.state.threads[tidx]) { return }
-		r.completed = true
-		if is_err {
-			if len(r.error) == 0 do r.error = strings.clone(acp_error_text(r, eo))
-		} else {
-			reason := json_obj_str(res, "stopReason", "end_turn")
-			r.stop_reason = strings.clone(reason)
-			switch reason {
-			case "refusal":
-				if len(r.error) == 0 do r.error = strings.clone(fmt.tprintf("%s declined to answer.", acp_agent_name(r)))
-			case "max_tokens":
-				if len(r.error) == 0 do r.error = strings.clone("The reply hit the agent's length limit.")
-			case "max_turn_requests":
-				if len(r.error) == 0 do r.error = strings.clone("The agent hit its limit of steps for one turn.")
+	case Acp_Set:
+		if id != p.id do return
+		switch p.what {
+		case .Model:
+			if is_err {
+				acp_fail(job, fmt.tprintf("%s can't use %s: %s", acp_agent_name(r), r.set_model, acp_error_text(r, eo)))
+				return
+			}
+			// Switching model may expose that model's thought_level configOption (e.g. OpenCode).
+			acp_take_effort(r, res, r.set_model, is_default = false)
+		case .Effort: // not fatal if an agent rejects an effort option: still send the prompt
+		case .Mode:
+			if is_err {
+				acp_fail(job, fmt.tprintf("%s could not switch mode: %s", acp_agent_name(r), acp_error_text(r, eo)))
+				return
 			}
 		}
-		acp_close(job)
+		acp_after_session(job)
+	case Acp_Prompt:
+		if id == p.id do acp_on_answer(d, job, eo, is_err, res)
+	case Acp_Closing:
+		if id == p.prompt_id && p.prompt_id != 0 do acp_on_answer(d, job, eo, is_err, res)
 	}
+}
+
+// The turn's answer, before or after the turn was closed.
+@(private = "file")
+acp_on_answer :: proc(d: ^Daemon, job: ^Daemon_Job, eo: json.Object, is_err: bool, res: json.Object) {
+	r := job.acp
+	live_take_all(d, job)
+	if tidx := store_find_thread(&d.state, job.thread_id); !is_err && tidx >= 0 && json_obj_str(res, "stopReason", "") == "end_turn" &&
+	   gemini_try_continue(d, job, &d.state.threads[tidx]) { return }
+	if is_err {
+		if len(r.error) == 0 do r.error = strings.clone(acp_error_text(r, eo))
+	} else {
+		reason := json_obj_str(res, "stopReason", "end_turn")
+		delete(r.stop_reason)
+		r.stop_reason = strings.clone(reason)
+		switch reason {
+		case "refusal":
+			if len(r.error) == 0 do r.error = strings.clone(fmt.tprintf("%s declined to answer.", acp_agent_name(r)))
+		case "max_tokens":
+			if len(r.error) == 0 do r.error = strings.clone("The reply hit the agent's length limit.")
+		case "max_turn_requests":
+			if len(r.error) == 0 do r.error = strings.clone("The agent hit its limit of steps for one turn.")
+		}
+	}
+	acp_close(job)
+	if c, ok := &r.phase.(Acp_Closing); ok do c.answered = true
 }
 
 // One line from the agent. Anything that is not a JSON-RPC object is ignored.
@@ -756,26 +797,29 @@ acp_job_line :: proc(d: ^Daemon, job: ^Daemon_Job, line: string) {
 		}
 		return
 	}
-	if method == "session/update" && r.phase != .Prompt && r.phase != .Closing {
+	if method != "session/update" do return
+	cancelled := false
+	switch p in r.phase {
+	case Acp_Init, Acp_Load, Acp_New, Acp_Set:
 		// Agents say what commands they have as soon as the session exists, before the prompt.
 		if upd, ok := acp_obj(params, "update"); ok && json_obj_str(upd, "sessionUpdate", "") == "available_commands_update" {
 			cmd_acp_update(d, job, upd) // agent_commands.odin
 		}
 		return
+	case Acp_Prompt:  cancelled = p.cancel_at_ms > 0
+	case Acp_Closing: cancelled = p.cancel_at_ms > 0
 	}
-	if method == "session/update" && (r.phase == .Prompt || r.phase == .Closing) {
-		if sid := json_obj_str(params, "sessionId", ""); len(sid) > 0 && sid != r.session_id do return
-		upd, ok := acp_obj(params, "update")
-		if ok && json_obj_str(upd, "sessionUpdate", "") == "prompt_suggestions_update" {
-			meta, _ := acp_obj(params, "_meta")
-			if !job.live.suggest || json_obj_bool(meta, "isReplay", false) || r.cancel_at_ms > 0 do return
-			if len(r.session_id) == 0 || json_obj_str(params, "sessionId", "") != r.session_id do return
-			delete(job.live.suggestion)
-			job.live.suggestion = strings.clone(acp_suggestion_text(upd))
-			return
-		}
-		if ok do acp_on_update(d, job, upd, trimmed)
+	if sid := json_obj_str(params, "sessionId", ""); len(sid) > 0 && sid != r.session_id do return
+	upd, ok := acp_obj(params, "update")
+	if ok && json_obj_str(upd, "sessionUpdate", "") == "prompt_suggestions_update" {
+		meta, _ := acp_obj(params, "_meta")
+		if !job.live.suggest || json_obj_bool(meta, "isReplay", false) || cancelled do return
+		if len(r.session_id) == 0 || json_obj_str(params, "sessionId", "") != r.session_id do return
+		delete(job.live.suggestion)
+		job.live.suggestion = strings.clone(acp_suggestion_text(upd))
+		return
 	}
+	if ok do acp_on_update(d, job, upd, trimmed)
 }
 
 // ── session/update ───────────────────────────────────────────────────────────
@@ -999,7 +1043,7 @@ acp_on_update :: proc(d: ^Daemon, job: ^Daemon_Job, upd: json.Object, line: stri
 			for &t in r.tools do if t.id == tid do new_tool = false
 		}
 		acp_step_begins(d, job, json_obj_str(upd, "messageId", ""), new_tool) // may move job.msg_idx
-		r.quiet_ms = kind == "agent_message_chunk" ? acp_now_ms() : 0
+		if p, on := &r.phase.(Acp_Prompt); on do p.quiet_ms = kind == "agent_message_chunk" ? acp_now_ms() : 0
 	}
 	if job.msg_idx < 0 || job.msg_idx >= len(th.messages) do return
 	msg := &th.messages[job.msg_idx]
@@ -1209,7 +1253,7 @@ acp_on_permission :: proc(d: ^Daemon, job: ^Daemon_Job, raw_id: string, params: 
 	defer acp_tool_destroy(&tool)
 	acp_tool_merge(&tool, tc)
 	// The call it asks about is part of the turn too: show it as a step.
-	if tid := json_obj_str(tc, "toolCallId", ""); len(tid) > 0 && r.phase == .Prompt {
+	if _, on := r.phase.(Acp_Prompt); on && len(json_obj_str(tc, "toolCallId", "")) > 0 {
 		upd := tc
 		upd["sessionUpdate"] = json.String("tool_call_update")
 		acp_on_update(d, job, upd, "")
@@ -1342,7 +1386,8 @@ acp_job_withdraw :: proc(d: ^Daemon, job: ^Daemon_Job) {
 // Stop: ask the agent to end the turn. False when there is no turn to cancel (kill instead).
 acp_job_cancel :: proc(d: ^Daemon, job: ^Daemon_Job) -> bool {
 	r := job.acp
-	if r == nil || r.phase != .Prompt || job.stdin_fd <= 0 do return false
+	if r == nil || job.stdin_fd <= 0 do return false
+	turn := (&r.phase.(Acp_Prompt)) or_return
 	acp_job_withdraw(d, job) // spec: answer open permission requests with "cancelled"
 	sb: strings.Builder
 	strings.builder_init(&sb, context.temp_allocator)
@@ -1350,7 +1395,7 @@ acp_job_cancel :: proc(d: ^Daemon, job: ^Daemon_Job) -> bool {
 	json_write_str(&sb, r.session_id)
 	strings.write_string(&sb, "}}")
 	if !acp_send(job, strings.to_string(sb)) do return false
-	r.cancel_at_ms = acp_now_ms()
+	turn.cancel_at_ms = acp_now_ms()
 	return true
 }
 
@@ -1359,13 +1404,19 @@ acp_job_tick :: proc(d: ^Daemon, job: ^Daemon_Job) {
 	r := job.acp
 	if r == nil || job.exited || job.pid <= 0 || r.killed do return
 	now := acp_now_ms()
-	if r.spawned && r.quiet_ms > 0 && now - r.quiet_ms >= LIVE_QUIET_MS && acp_takes_input(job) && !job.live.idle && live_unread(job) == 0 && len(r.perms) == 0 {
+	if p, on := r.phase.(Acp_Prompt); on && r.spawned && p.quiet_ms > 0 && now - p.quiet_ms >= LIVE_QUIET_MS && p.cancel_at_ms == 0 && !job.live.idle && live_unread(job) == 0 && len(r.perms) == 0 {
 		open := false
 		for &t in r.tools do if t.open do open = true
 		if !open do live_settle(d, job, false) // live_turns.odin: waiting for its subagents
 	}
-	late := (r.phase == .Closing && now - r.close_at_ms > ACP_CLOSE_GRACE_MS) ||
-		(r.cancel_at_ms > 0 && !r.completed && now - r.cancel_at_ms > ACP_CANCEL_GRACE_MS)
+	late := false
+	switch p in r.phase {
+	case Acp_Init, Acp_Load, Acp_New, Acp_Set:
+	case Acp_Prompt:
+		late = p.cancel_at_ms > 0 && now - p.cancel_at_ms > ACP_CANCEL_GRACE_MS
+	case Acp_Closing:
+		late = now - p.at_ms > ACP_CLOSE_GRACE_MS || (p.cancel_at_ms > 0 && !p.answered && now - p.cancel_at_ms > ACP_CANCEL_GRACE_MS)
+	}
 	if late {
 		r.killed = true
 		diri_proc_kill_group(job.pid)
@@ -1387,10 +1438,11 @@ acp_job_before_finish :: proc(d: ^Daemon, job: ^Daemon_Job) {
 		return
 	}
 	msg := ""
+	closing, _ := r.phase.(Acp_Closing)
 	switch {
 	case len(r.error) > 0:
 		msg = r.error
-	case r.completed:
+	case closing.answered:
 		job.exit_code = 0
 		// A refused tool and nothing said after it: not a silent success.
 		// A denial the person made on the card already shows as a "Denied" row; the line is for
@@ -1418,13 +1470,70 @@ acp_job_before_finish :: proc(d: ^Daemon, job: ^Daemon_Job) {
 
 // ── Daemon upgrade handoff (daemon_handoff.odin) ─────────────────────────────
 
+// The phase as a running daemon of another version reads it: these numbers and the flat fields
+// beside them are the format, so neither may change meaning.
+Acp_Phase_Wire :: enum u8 {
+	Init       = 0,
+	Load       = 1,
+	New        = 2,
+	Prompt     = 3,
+	Closing    = 4,
+	Set_Model  = 5,
+	Set_Effort = 6,
+	Set_Mode   = 7,
+}
+
+@(private = "file")
+Acp_Phase_Fields :: struct {
+	phase:                              Acp_Phase_Wire,
+	init_id, session_req_id, prompt_id: int,
+	completed:                          bool,
+	cancel_at, close_at, quiet:         i64,
+}
+
+@(private = "file")
+ACP_SETTING_WIRE := [Acp_Setting]Acp_Phase_Wire {
+	.Model  = .Set_Model,
+	.Effort = .Set_Effort,
+	.Mode   = .Set_Mode,
+}
+
+@(private = "file")
+acp_phase_to_wire :: proc(phase: Acp_Phase) -> (w: Acp_Phase_Fields) {
+	switch p in phase {
+	case Acp_Init:    w = {phase = .Init, init_id = p.id}
+	case Acp_Load:    w = {phase = .Load, session_req_id = p.id}
+	case Acp_New:     w = {phase = .New, session_req_id = p.id}
+	case Acp_Set:     w = {phase = ACP_SETTING_WIRE[p.what], session_req_id = p.id}
+	case Acp_Prompt:  w = {phase = .Prompt, prompt_id = p.id, cancel_at = p.cancel_at_ms, quiet = p.quiet_ms}
+	case Acp_Closing: w = {phase = .Closing, prompt_id = p.prompt_id, completed = p.answered, cancel_at = p.cancel_at_ms, close_at = p.at_ms}
+	}
+	return
+}
+
+@(private = "file")
+acp_phase_from_wire :: proc(w: Acp_Phase_Fields) -> Acp_Phase {
+	switch w.phase {
+	case .Init:       return Acp_Init{w.init_id}
+	case .Load:       return Acp_Load{w.session_req_id}
+	case .New:        return Acp_New{w.session_req_id}
+	case .Prompt:     return Acp_Prompt{id = w.prompt_id, cancel_at_ms = w.cancel_at, quiet_ms = w.quiet}
+	case .Closing:    return Acp_Closing{at_ms = w.close_at, answered = w.completed, prompt_id = w.prompt_id, cancel_at_ms = w.cancel_at}
+	case .Set_Model:  return Acp_Set{w.session_req_id, .Model}
+	case .Set_Effort: return Acp_Set{w.session_req_id, .Effort}
+	case .Set_Mode:   return Acp_Set{w.session_req_id, .Mode}
+	}
+	return Acp_Init{w.init_id}
+}
+
 acp_handoff_write :: proc(sb: ^strings.Builder, j: ^Daemon_Job) {
 	r := j.acp
 	if r == nil do return
-	fmt.sbprintf(sb, `,"acp":{{"phase":%d,"next_id":%d,"init_id":%d,"session_req_id":%d,"prompt_id":%d`, int(r.phase), r.next_id, r.init_id, r.session_req_id, r.prompt_id)
+	w := acp_phase_to_wire(r.phase)
+	fmt.sbprintf(sb, `,"acp":{{"phase":%d,"next_id":%d,"init_id":%d,"session_req_id":%d,"prompt_id":%d`, int(w.phase), r.next_id, w.init_id, w.session_req_id, w.prompt_id)
 	fmt.sbprintf(sb, `,"can_continue":%v,"model_replied":%v,"continued":%v`, r.can_continue, r.model_replied, r.continued)
-	fmt.sbprintf(sb, `,"can_load":%v,"completed":%v,"killed":%v,"cancel_at":%d,"close_at":%d,"perm_seq":%d`, r.can_load, r.completed, r.killed, r.cancel_at_ms, r.close_at_ms, r.perm_seq)
-	fmt.sbprintf(sb, `,"use_fresh":%v,"denied":%v,"spawned":%v,"quiet":%d`, r.use_fresh, r.denied, r.spawned, r.quiet_ms)
+	fmt.sbprintf(sb, `,"can_load":%v,"completed":%v,"killed":%v,"cancel_at":%d,"close_at":%d,"perm_seq":%d`, r.can_load, w.completed, r.killed, w.cancel_at, w.close_at, r.perm_seq)
+	fmt.sbprintf(sb, `,"use_fresh":%v,"denied":%v,"spawned":%v,"quiet":%d`, r.use_fresh, r.denied, r.spawned, w.quiet)
 	kv := [?][2]string{
 		{"agent", r.agent}, {"cwd", r.cwd}, {"session_id", r.session_id}, {"load_sid", r.load_sid}, {"prompt", r.prompt},
 		{"fresh_prompt", r.fresh_prompt}, {"stop_reason", r.stop_reason}, {"error", r.error}, {"mcp_exe", r.mcp_exe}, {"mcp_sock", r.mcp_sock},
@@ -1478,7 +1587,16 @@ acp_handoff_read :: proc(o: json.Object, j: ^Daemon_Job) {
 	r := new(Acp_Run)
 	j.acp = r
 	r.thought_step = -1
-	r.phase = Acp_Phase(clamp(json_obj_int(a, "phase", 0), 0, int(max(Acp_Phase))))
+	r.phase = acp_phase_from_wire({
+		phase          = Acp_Phase_Wire(clamp(json_obj_int(a, "phase", 0), 0, int(max(Acp_Phase_Wire)))),
+		init_id        = json_obj_int(a, "init_id", 0),
+		session_req_id = json_obj_int(a, "session_req_id", 0),
+		prompt_id      = json_obj_int(a, "prompt_id", 0),
+		completed      = json_obj_bool(a, "completed", false),
+		cancel_at      = json_obj_i64(a, "cancel_at", 0),
+		close_at       = json_obj_i64(a, "close_at", 0),
+		quiet          = json_obj_i64(a, "quiet", 0),
+	})
 	r.provider = json_obj_str(a, "provider", "") == "gemini" ? .Gemini : .Acp
 	r.set_model = strings.clone(json_obj_str(a, "set_model", ""))
 	r.set_mode = strings.clone(json_obj_str(a, "set_mode", ""))
@@ -1487,20 +1605,13 @@ acp_handoff_read :: proc(o: json.Object, j: ^Daemon_Job) {
 	r.use_fresh = json_obj_bool(a, "use_fresh", false)
 	r.denied = json_obj_bool(a, "denied", false)
 	r.spawned = json_obj_bool(a, "spawned", false)
-	r.quiet_ms = json_obj_i64(a, "quiet", 0)
 	r.says = strings.clone(json_obj_str(a, "says", ""))
 	r.next_id = json_obj_int(a, "next_id", 0)
-	r.init_id = json_obj_int(a, "init_id", 0)
-	r.session_req_id = json_obj_int(a, "session_req_id", 0)
 	r.can_continue = json_obj_bool(a, "can_continue", false)
 	r.continued = json_obj_bool(a, "continued", false)
 	r.model_replied = json_obj_bool(a, "model_replied", false)
-	r.prompt_id = json_obj_int(a, "prompt_id", 0)
 	r.can_load = json_obj_bool(a, "can_load", false)
-	r.completed = json_obj_bool(a, "completed", false)
 	r.killed = json_obj_bool(a, "killed", false)
-	r.cancel_at_ms = json_obj_i64(a, "cancel_at", 0)
-	r.close_at_ms = json_obj_i64(a, "close_at", 0)
 	r.perm_seq = json_obj_int(a, "perm_seq", 0)
 	r.agent = strings.clone(json_obj_str(a, "agent", ""))
 	r.cwd = strings.clone(json_obj_str(a, "cwd", ""))
@@ -1568,4 +1679,50 @@ test_acp_mcp_servers_offer_computer_use :: proc(t: ^testing.T) {
 		}
 		testing.expect(t, has_sid && has_sock, "ACP computer-use server must receive per-lane DIRI_SESSION_ID and DIRI_SOCKET")
 	}
+}
+
+// A daemon upgrade can land on any step, and the other daemon may be older: every phase keeps the
+// number and flat fields it has always had, and comes back as it was.
+@(test)
+test_acp_phase_handoff_format :: proc(t: ^testing.T) {
+	defer free_all(context.temp_allocator)
+	cases := [?]struct {
+		phase: Acp_Phase,
+		want:  Acp_Phase_Fields,
+	} {
+		{Acp_Init{1}, {phase = .Init, init_id = 1}},
+		{Acp_Load{2}, {phase = .Load, session_req_id = 2}},
+		{Acp_New{3}, {phase = .New, session_req_id = 3}},
+		{Acp_Set{4, .Model}, {phase = .Set_Model, session_req_id = 4}},
+		{Acp_Set{5, .Effort}, {phase = .Set_Effort, session_req_id = 5}},
+		{Acp_Set{6, .Mode}, {phase = .Set_Mode, session_req_id = 6}},
+		{Acp_Prompt{7, 70, 71}, {phase = .Prompt, prompt_id = 7, cancel_at = 70, quiet = 71}},
+		{Acp_Closing{80, true, 8, 81}, {phase = .Closing, prompt_id = 8, completed = true, close_at = 80, cancel_at = 81}},
+	}
+	for c in cases {
+		testing.expect_value(t, acp_phase_to_wire(c.phase), c.want)
+		job: Daemon_Job
+		job.acp = new(Acp_Run)
+		job.acp.phase = c.phase
+		sb := strings.builder_make(context.temp_allocator)
+		strings.write_string(&sb, `{"x":1`)
+		acp_handoff_write(&sb, &job)
+		strings.write_byte(&sb, '}')
+		v, err := json.parse(transmute([]u8)strings.to_string(sb), allocator = context.temp_allocator)
+		testing.expect(t, err == .None)
+		back: Daemon_Job
+		acp_handoff_read(v.(json.Object), &back)
+		testing.expect_value(t, back.acp.phase, c.phase)
+		acp_run_free(&job)
+		acp_run_free(&back)
+	}
+
+	// What 2.0 writes mid-turn: ids of finished steps are still filled in, and are ignored.
+	old := `{"acp":{"phase":3,"next_id":9,"init_id":1,"session_req_id":2,"prompt_id":9,"completed":false,"killed":false,"cancel_at":0,"close_at":0,"quiet":12}}`
+	v, _ := json.parse(transmute([]u8)old, allocator = context.temp_allocator)
+	job: Daemon_Job
+	acp_handoff_read(v.(json.Object), &job)
+	defer acp_run_free(&job)
+	testing.expect_value(t, job.acp.phase, Acp_Phase(Acp_Prompt{id = 9, quiet_ms = 12}))
+	testing.expect(t, acp_takes_input(&job))
 }

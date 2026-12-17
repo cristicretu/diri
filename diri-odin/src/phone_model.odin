@@ -404,7 +404,7 @@ list_chats :: proc(d: ^Daemon, l: ^Phone_List) {
 	now := diri_now_unix()
 	for &th in d.state.threads {
 		if th.closed_bg || (len(l.only) > 0 && th.id != l.only) do continue
-		if len(th.kind) > 0 && th.kind != "chat" do continue
+		if th.kind == .Other do continue
 		view, known := l.files.views[th.id]
 		send_at, run := sbg_thread_send_times(&th)
 		busy := thread_working(&th) || len(th.queued) > 0

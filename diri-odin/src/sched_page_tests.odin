@@ -204,7 +204,7 @@ sp_end :: proc(s: Sp_Saved) {
 	sched_composer_disarm()
 	sched_page_close()
 	for g_app.beh.overlay_count > 0 do behavior_dismiss_top(&g_app.beh)
-	g_app.client.connected = false
+	daemon_client_disconnect(&g_app.client)
 	store_state_destroy(&g_app.client.state)
 	g_app.client.state = {}
 	g_app.client.has_state = false
@@ -357,10 +357,10 @@ test_sched_messages_never_change_a_schedule :: proc(t: ^testing.T) {
 		testing.expect(t, !sched_page_active(&g_app))
 		g_sched_list.test_sent_count = 0
 		sched_composer_set(&g_app, "please rename the config file")
-		g_app.client.connected = true
+		peer := ac_connect(&g_app.client) // answer_cards_tests.odin
 		testing.expect(t, sched_composer_detect(&g_app) == nil, "not a schedule")
 		testing.expect(t, !sched_intercept_submit(&g_app, "please rename the config file"), "sent as a message")
-		g_app.client.connected = false
+		ac_disconnect(&g_app.client, peer)
 		testing.expect_value(t, g_sched_list.test_sent_count, 0)
 		testing.expect_value(t, g_sched_ui.list[sched_ui_find("s5")].prompt, before)
 		field_clear(&g_app.composer_field)
@@ -370,12 +370,12 @@ test_sched_messages_never_change_a_schedule :: proc(t: ^testing.T) {
 	// Saying a time is opt-in: Return sends normally until the user arms the chip.
 	start_new_chat_home(&g_app, 0)
 	sched_composer_set(&g_app, "every weekday at 9, check CI")
-	g_app.client.connected = true
+	peer := ac_connect(&g_app.client) // answer_cards_tests.odin
 	testing.expect(t, !sched_intercept_submit(&g_app, "every weekday at 9, check CI"), "unarmed Return sends normally")
 	testing.expect_value(t, g_sched_ui.page, Sched_Page.None)
 	sched_composer_arm(&g_app)
 	testing.expect(t, sched_intercept_submit(&g_app, "every weekday at 9, check CI"))
-	g_app.client.connected = false
+	ac_disconnect(&g_app.client, peer)
 	testing.expect(t, strings.contains(sp_sent(), `"new_id":`) && !strings.contains(sp_sent(), `"id":"s`), sp_sent())
 	testing.expect_value(t, g_app.composer_field.len, 0)
 	testing.expect(t, !g_sched_ui.armed, "disarmed after scheduling")
@@ -407,9 +407,9 @@ test_sched_composer_opt_in :: proc(t: ^testing.T) {
 	testing.expect(t, g_sched_ui.chip_r.w > 0, "opt-in chip is drawn")
 	testing.expect_value(t, g_sched_ui.chip_x_r.w, f32(0)) // no ✕ when unarmed
 	g_sched_list.test_sent_count = 0
-	g_app.client.connected = true
+	peer := ac_connect(&g_app.client) // answer_cards_tests.odin
 	testing.expect(t, !sched_intercept_submit(&g_app, "tomorrow at 9"), "Enter sends tomorrow at 9 as a normal message")
-	g_app.client.connected = false
+	ac_disconnect(&g_app.client, peer)
 	testing.expect_value(t, g_sched_list.test_sent_count, 0)
 	testing.expect_value(t, g_sched_ui.page, Sched_Page.None)
 
@@ -458,9 +458,9 @@ test_sched_composer_opt_in :: proc(t: ^testing.T) {
 	sp_type("check CI")
 	sp_settle(4)
 	testing.expect(t, sched_composer_is_armed(&g_app), "armed once task is typed")
-	g_app.client.connected = true
+	peer = ac_connect(&g_app.client)
 	testing.expect(t, sched_intercept_submit(&g_app, field_str(&g_app.composer_field)), "armed Return creates schedule")
-	g_app.client.connected = false
+	ac_disconnect(&g_app.client, peer)
 	testing.expect_value(t, g_sched_list.test_sent_count, 1)
 	testing.expect_value(t, g_sched_ui.page, Sched_Page.Detail)
 	testing.expect(t, !g_sched_ui.armed, "disarmed after creating schedule")

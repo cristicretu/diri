@@ -452,7 +452,7 @@ browser_agent_index_for_tab :: proc(app: ^App_State, bt: ^Browser_Tab_State) -> 
 	slot := browser_slot_index(app, bt)
 	if slot < 0 do return -1
 	for i in 0 ..< app.agent_count {
-		if app.agents[i].kind == .Browser && app.agents[i].browser_slot == slot do return i
+		if at, open := row_browser_slot(&app.agents[i]); open && at == slot do return i
 	}
 	return -1
 }
@@ -470,7 +470,7 @@ browser_attach_picker_payload :: proc(app: ^App_State, bt: ^Browser_Tab_State, p
 			sp := &app.splits[si]
 			for pi in 0 ..< sp.pane_count {
 				ai := sp.panes[pi]
-				if ai >= 0 && ai < app.agent_count && app.agents[ai].kind == .Chat {
+				if ai >= 0 && ai < app.agent_count && row_kind(&app.agents[ai]) == .Chat {
 					focus_split_pane(app, si, pi)
 					break
 				}

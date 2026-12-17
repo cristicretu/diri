@@ -239,7 +239,7 @@ test_dterm_layout_keeps_terminal_id :: proc(t: ^testing.T) {
 	copy(app.groups[0].name_buf[:], "diri")
 	copy(app.groups[0].path_buf[:], "/repo")
 	app.agent_count = 1
-	app.agents[0] = Agent_Thread{group = 0, id_len = 2, title_len = 2, term_slot = -1, browser_slot = -1, note_slot = -1}
+	app.agents[0] = Agent_Thread{group = 0, id_len = 2, title_len = 2}
 	copy(app.agents[0].id_buf[:], "t0")
 	app.notes_hydrated = true
 	app.active_agent = 0
@@ -419,8 +419,8 @@ while :; do sleep 0.05; done
 	defer free(app)
 	app.dark_mode = true
 	app.agent_count = 1
-	app.agents[0] = Agent_Thread{kind = .Terminal, term_agent = .Claude, term_slot = -1, browser_slot = -1, note_slot = -1}
-	app.agents[0].dterm_id_len = copy(app.agents[0].dterm_id_buf[:], "dt_tui")
+	app.agents[0] = Agent_Thread{data = Terminal_Data{agent = .Claude}}
+	row_terminal(&app.agents[0]).dterm_id_len = copy(row_terminal(&app.agents[0]).dterm_id_buf[:], "dt_tui")
 
 	b := dterm_client_spawn(app, &app.agents[0], dir, "")
 	testing.expect(t, b != nil, "reattach via dterm_client_spawn")

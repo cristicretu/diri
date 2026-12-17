@@ -54,7 +54,7 @@ fam_app_heard :: proc(app: ^App_State) -> bool {
 }
 
 fam_app_tick :: proc(app: ^App_State) {
-	if app.client.terms_version == g_fam_app.applied || !app.layout_store.restored || app.sb_drag.active do return
+	if app.client.terms_version == g_fam_app.applied || !app.layout_store.restored || sb_drag_active(&app.sb_drag) do return
 	g_fam_app.applied = app.client.terms_version
 	fam_app_apply(app, app.client.terms_line)
 }
@@ -68,7 +68,7 @@ fam_app_apply :: proc(app: ^App_State, line: string) {
 		id, _ := e.(json.String)
 		if i := dterm_agent_index(app, id); i >= 0 do fam_app_remove(app, i)
 		// An imported row not opened since launch, whose terminal was closed earlier.
-		if i := find_agent_idx_by_id(app, id); i >= 0 && app.agents[i].kind == .Terminal do fam_app_remove(app, i)
+		if i := find_agent_idx_by_id(app, id); i >= 0 && row_kind(&app.agents[i]) == .Terminal do fam_app_remove(app, i)
 	}
 	terms, _ := root["terms"].(json.Array)
 	for e in terms {
@@ -83,7 +83,7 @@ fam_app_apply :: proc(app: ^App_State, line: string) {
 		fam_app_know(id)
 		fam_app_row(app, i, o)
 	}
-	if app.agent_count > 0 do app.active_agent = min(app.active_agent, app.agent_count - 1)
+	app_reanchor_active(app)
 }
 
 @(private = "file")
@@ -107,20 +107,17 @@ fam_app_add :: proc(app: ^App_State, id: string, o: json.Object) -> int {
 
 @(private = "file")
 fam_app_remove :: proc(app: ^App_State, i: int) {
-	a := &app.agents[i]
-	if a.term_slot >= 0 && a.term_slot < MAX_TERM_SESSIONS && app.terms[a.term_slot] != nil {
-		term_session_destroy(app.terms[a.term_slot])
-		app.terms[a.term_slot] = nil
-		a.term_slot = -1
-	}
+	row_release(app, &app.agents[i])
 	close_session_at(app, i, false)
 }
 
 @(private = "file")
 fam_app_row :: proc(app: ^App_State, i: int, o: json.Object) {
 	a := &app.agents[i]
+	td := row_terminal(a)
+	if td == nil do return
 	a.parent_id_len = copy(a.parent_id_buf[:], json_obj_str(o, "parent", ""))
-	if r := json_obj_str(o, "resume", ""); len(r) > 0 && len(r) <= len(a.term_resume_buf) do a.term_resume_len = copy(a.term_resume_buf[:], r) // the conversation it is at now
+	if r := json_obj_str(o, "resume", ""); len(r) > 0 && len(r) <= len(td.resume_buf) do td.resume_len = copy(td.resume_buf[:], r) // the conversation it is at now
 	if at := json_obj_i64(o, "active_at", 0); at > 0 do a.sort_ts = at
 	if app_term_for_agent(app, i) != nil do return // its own copy of the screen says the rest (poll_all_terminals)
 	if _, says := o["named"]; says do a.named = json_obj_bool(o, "named", false) // session_rename.odin
@@ -128,18 +125,17 @@ fam_app_row :: proc(app: ^App_State, i: int, o: json.Object) {
 		a.title_len = set_buf(a.title_buf[:], t)
 		a.has_key = false
 	}
-	if p := dterm_agent_from_name(json_obj_str(o, "program", "")); p != .Shell do a.term_agent = p
-	was := a.is_thinking || a.needs_attention
+	if p := dterm_agent_from_name(json_obj_str(o, "program", "")); p != .Shell do td.agent = p
+	was := row_working(a) || a.needs_attention
 	st := json_obj_str(o, "status", "")
-	a.is_thinking = st == "working"
+	a.turn = st == "working" ? .Working : .Idle
 	a.needs_attention = st == "needs_input"
-	if a.is_thinking || a.needs_attention {
-		a.seen_term_done = false
-		a.status_forced_unread = false
-		a.has_reply = false
+	if row_working(a) || a.needs_attention {
+		td.seen_done = false
+		a.unread = .No
 	} else if was && st == "done" {
-		a.has_reply = !is_agent_visible(app, i)
-		a.seen_term_done = !a.has_reply
+		td.seen_done = is_agent_visible(app, i)
+		a.unread = td.seen_done ? .No : .Reply
 	}
 }
 
@@ -158,10 +154,10 @@ fam_app_note_turn :: proc(a: ^Agent_Thread, ts: ^Term_Session) -> bool {
 
 // The row a child nests under when its parent is a hidden copy of the same conversation.
 fam_app_shown_parent :: proc(app: ^App_State, j: int) -> int {
-	if !app.agents[j].dup_hidden do return j
+	if !row_dup_hidden(&app.agents[j]) do return j
 	id := dup_row_resume(&app.agents[j])
 	if len(id) == 0 do return j
-	for k in 0 ..< app.agent_count do if k != j && !app.agents[k].dup_hidden && dup_row_resume(&app.agents[k]) == id do return k
+	for k in 0 ..< app.agent_count do if k != j && !row_dup_hidden(&app.agents[k]) && dup_row_resume(&app.agents[k]) == id do return k
 	return j
 }
 

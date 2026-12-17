@@ -119,7 +119,7 @@ crash_screen_now :: proc(app: ^App_State) -> Crash_Screen {
 	if app.onboarding.active do return .Welcome
 	if behavior_is_open(&app.beh, ID_SETTINGS_DIALOG) do return .Settings
 	if app.active_agent < 0 || app.active_agent >= app.agent_count do return .Home
-	switch app.agents[app.active_agent].kind {
+	switch row_kind(&app.agents[app.active_agent]) {
 	case .Chat:     return .Chat
 	case .Terminal: return .Terminal
 	case .Browser:  return .Browser

@@ -234,7 +234,7 @@ fam_tag_agent_op :: proc(d: ^Daemon, client_fd: i32, obj: json.Object) -> bool {
 		inject_at(&d.state.threads, 0, Store_Thread{
 			id         = fmt.aprintf("t-%d-%d", diri_now_unix(), d.next_seq),
 			parent_id  = strings.clone(parent),
-			kind       = strings.clone("chat"),
+			kind       = .Chat,
 			group_idx  = gidx,
 			title      = clean_provisional_title(prompt, context.allocator),
 			cwd        = strings.clone(cwd),

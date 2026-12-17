@@ -281,7 +281,7 @@ test_side_panes_through_app_frame :: proc(t: ^testing.T) {
 	if !testing.expect(t, peer >= 0, "socketpair") do return
 	// Nobody reads while the app writes: room for the largest reply (a daemon reads as it comes).
 	when ODIN_OS != .Windows {
-		for fd in ([]i32{peer, g_app.client.fd}) {
+		for fd in ([]i32{peer, g_app.client.fd.?}) {
 			sz: i32 = 512 * 1024
 			posix.setsockopt(posix.FD(fd), posix.SOL_SOCKET, .SNDBUF, &sz, size_of(sz))
 			posix.setsockopt(posix.FD(fd), posix.SOL_SOCKET, .RCVBUF, &sz, size_of(sz))
@@ -452,10 +452,10 @@ test_side_panes_through_app_frame :: proc(t: ^testing.T) {
 	g_app.terms[term_slot] = ts
 	term_feed(ts, transmute([]u8)fmt.tprintf("\x1b]0;codex\x07› codex\r\n\r\n  I read src/parser.odin. split_cells drops escaped pipes.\r\n\r\n› fix it in place\r\n"))
 	a := &g_app.agents[ti]
-	a^ = Agent_Thread{kind = .Terminal, term_agent = .Codex, term_slot = term_slot, browser_slot = -1, note_slot = -1, group = 0, sort_ts = diri_now_unix()}
+	a^ = Agent_Thread{data = Terminal_Data{slot = term_slot, agent = .Codex}, group = 0, sort_ts = diri_now_unix()}
 	ws_set(a.id_buf[:], &a.id_len, "term-codex-1")
 	ws_set(a.title_buf[:], &a.title_len, "Codex")
-	ws_set(a.term_cwd_buf[:], &a.term_cwd_len, repo)
+	ws_set(row_terminal(a).cwd_buf[:], &row_terminal(a).cwd_len, repo)
 	select_agent(&g_app, ti)
 	spt_settle(4)
 	testing.expect(t, diff_view_open_file(&g_app, repo, fmt.tprintf("%s/src/parser.odin", repo), 21, 1), "Files opens beside the terminal")
@@ -552,12 +552,12 @@ test_side_panes_through_app_frame :: proc(t: ^testing.T) {
 	spt_settle(3)
 	bi := create_browser_session(&g_app, 0, "") // no URL: no web view is made
 	if !testing.expect(t, bi >= 0, "browser row") do return
-	bslot = g_app.agents[bi].browser_slot
+	bslot = row_browser_slot(&g_app.agents[bi]) or_else -1
 	bt := &g_app.browsers[bslot]
 	ws_set(bt.url_buf[:], &bt.url_len, "https://odin-lang.org/docs/overview/")
 	ws_set(bt.title_buf[:], &bt.title_len, "Overview | Odin Programming Language")
 	B :: proc() -> int {
-		for i in 0 ..< g_app.agent_count do if g_app.agents[i].kind == .Browser do return i
+		for i in 0 ..< g_app.agent_count do if row_kind(&g_app.agents[i]) == .Browser do return i
 		return -1
 	}
 	select_agent(&g_app, F())

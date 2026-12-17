@@ -957,8 +957,8 @@ mcpx_ask_agent_name :: proc(app: ^App_State, session: string) -> string {
 	for i in 0 ..< app.agent_count {
 		a := &app.agents[i]
 		if agent_id(a) != session do continue
-		if a.kind == .Terminal && a.term_agent != .Shell do return tui_agent_display_name(a.term_agent)
-		if a.kind == .Chat {
+		if row_kind(a) == .Terminal && row_term_agent(a) != .Shell do return tui_agent_display_name(row_term_agent(a))
+		if row_kind(a) == .Chat {
 			if th := app_store_thread_for_agent(app, i); th != nil && len(th.model_id) > 0 {
 				if p := model_spec_by_id(th.model_id).provider; p != .Acp do return mention_provider_display(p)
 			}

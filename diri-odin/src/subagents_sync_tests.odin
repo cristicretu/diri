@@ -105,7 +105,7 @@ test_codex_and_acp_subagents_emit_records :: proc(t: ^testing.T) {
 	acp_job := Daemon_Job{thread_id = strings.clone("t-acp-sub"), msg_idx = 1, provider = .Gemini, pid = -1, stdout_fd = -1, stderr_fd = -1, stdin_fd = -1}
 	acp_job.acp = new(Acp_Run)
 	acp_job.acp.provider = .Gemini
-	acp_job.acp.phase = .Prompt
+	acp_job.acp.phase = Acp_Prompt{}
 	acp_job.acp.session_id = strings.clone("acp-s1")
 	acp_job.acp.thought_step = -1
 	defer {

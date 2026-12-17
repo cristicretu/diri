@@ -156,14 +156,14 @@ fam_app_free :: proc(app: ^App_State) {
 @(private = "file")
 row :: proc(app: ^App_State, id, parent, title: string, kind: Session_Kind, ts: i64, group := 0) -> int {
 	i := app.agent_count
-	app.agents[i] = Agent_Thread{kind = kind, group = group, term_slot = -1, browser_slot = -1, note_slot = -1, sort_ts = ts}
+	app.agents[i] = Agent_Thread{data = session_data_empty(kind), group = group, sort_ts = ts}
 	a := &app.agents[i]
 	a.id_len = copy(a.id_buf[:], id)
 	a.parent_id_len = copy(a.parent_id_buf[:], parent)
 	a.title_len = copy(a.title_buf[:], title)
 	if kind == .Terminal {
-		a.term_agent = .Claude
-		a.dterm_id_len = copy(a.dterm_id_buf[:], id)
+		row_terminal(a).agent = .Claude
+		row_terminal(a).dterm_id_len = copy(row_terminal(a).dterm_id_buf[:], id)
 	}
 	app.agent_count += 1
 	return i
@@ -193,7 +193,7 @@ test_fam_app_applies_the_terminal_list :: proc(t: ^testing.T) {
 	p, c := dterm_agent_index(app, P1), dterm_agent_index(app, C1)
 	if !testing.expect(t, p >= 0 && c >= 0) do return
 	testing.expect_value(t, app.agents[p].sort_ts, i64(5000))
-	testing.expect(t, app.agents[p].is_thinking)
+	testing.expect(t, row_working(&app.agents[p]))
 	testing.expect(t, app.agents[c].needs_attention)
 	testing.expect_value(t, agent_id(&app.agents[c]), C1)
 	testing.expect_value(t, agent_parent_id_for_test(&app.agents[c]), P1)
@@ -230,10 +230,10 @@ test_fam_settled_parent_takes_quiet_children :: proc(t: ^testing.T) {
 	sbg_rebuild(app, now)
 	testing.expect_value(t, app.sbg.section[p], Sbg_Section.Settled)
 	testing.expect(t, depth_of(app, c) == 1 && depth_of(app, g) == 2, "quiet helpers are put away with it")
-	app.agents[g].is_thinking = true
+	app.agents[g].turn = .Working
 	sbg_rebuild(app, now)
 	testing.expect(t, depth_of(app, c) == 0 && depth_of(app, g) == 1, "a working one stays listed, under its own parent")
-	app.agents[g].is_thinking = false
+	app.agents[g].turn = .Idle
 	app.agents[c].needs_attention = true
 	sbg_rebuild(app, now)
 	testing.expect_value(t, depth_of(app, c), 0)
@@ -391,7 +391,7 @@ test_old_row_numbers_left_over_are_dropped :: proc(t: ^testing.T) {
 	next := fam_app_make()
 	defer fam_app_free(next)
 	testing.expect_value(t, layout_make_terminal(next, v.(json.Object)), one)
-	testing.expect_value(t, next.agents[0].dterm_id_len, 0)
+	testing.expect_value(t, row_terminal(&next.agents[0]).dterm_id_len, 0)
 }
 
 @(test)
@@ -475,8 +475,8 @@ test_fam_sidebar_png :: proc(t: ^testing.T) {
 			row(app, "t-1", P1, "Review the grammar", .Chat, now - 900)
 			row(app, "dt00000000000000c1", "", "Profile cold start", .Terminal, now - 7200)
 			row(app, "t-3", "", "Release notes", .Chat, now - 3600, 1)
-			app.agents[p].is_thinking = shot != "parent-settled"
-			app.agents[c].is_thinking = true
+			app.agents[p].turn = shot != "parent-settled" ? .Working : .Idle
+			app.agents[c].turn = .Working
 			app.active_agent = p
 			if shot == "collapsed" do sbg_tree_toggle(app, p)
 			if shot == "parent-settled" {
@@ -517,7 +517,7 @@ test_fam_message_outlives_the_agent_it_was_typed_into :: proc(t: ^testing.T) {
 	defer delete(d.tin)
 	defer d.ts.master_fd = -1
 	defer fam_destroy(&d)
-	d.ts.master_fd, d.ts.pid = c.fd, -1
+	d.ts.master_fd, d.ts.pid = c.fd.?, -1
 	now := dterm_now_ms()
 	append(&d.fam.inbox, Dterm_Msg{text = strings.clone("Tests are green, please merge"), pasted = true})
 	d.fam.step_ms = now

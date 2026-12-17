@@ -6,7 +6,6 @@ import "core:fmt"
 import "core:math"
 import "core:slice"
 import "core:strings"
-import "core:time"
 
 // ── Canvas: every session on one plane you can zoom out of and back into ─────
 // Pinch out (or ⌥⌘-) on a session and it shrinks into its tile on a plane of every session the
@@ -121,16 +120,99 @@ Canvas_Probe :: struct {
 	has_label:  bool,
 }
 
+// What moves the camera, one thing at a time (nil: it holds still). Change it with canvas_set_mode.
+Canvas_Camera_Mode :: union {
+	Canvas_Flight,
+	Canvas_Landed,
+	Canvas_Pinch,
+	Canvas_Lifted,
+	Canvas_Glide,
+}
+
+// On its own way to `to`, and into a session when it lands in one.
+Canvas_Flight :: struct {
+	from, to: Canvas_Cam,
+	t:        f32, // 0 → 1
+	land:     Maybe(i32), // the agent
+}
+
+// The last frame was the session at zoom 1: the next one closes the canvas.
+Canvas_Landed :: struct {}
+
+// Two fingers on the trackpad.
+Canvas_Pinch :: struct {
+	x, y: f32,
+	raw:  f32, // ln(zoom) the fingers asked for, before the rubber band
+	ln:   f32, // ln(zoom) the fingers moved since the pinch began
+	vel:  Pointer_Velocity, // of `ln`
+}
+
+// The fingers just left: the next tick decides whether the zoom glides on or settles.
+Canvas_Lifted :: struct {
+	x, y: f32,
+	raw:  f32, // as in Canvas_Pinch
+	vz:   f32, // ln(zoom) per second, as they left
+}
+
+// Momentum, of a pinch and of a pan thrown while it was still going.
+Canvas_Glide :: struct {
+	x, y:   f32, // the zoom is about this point
+	raw:    f32, // as in Canvas_Pinch
+	vz:     f32, // ln(zoom) per second
+	vx, vy: f32, // screen points per second
+}
+
+// What the pointer is doing on the plane (nil: the button is up).
+Canvas_Interaction :: union {
+	Canvas_Press,
+	Canvas_Drag_Tile,
+	Canvas_Drag_Isle,
+	Canvas_Pan,
+	Canvas_Lasso,
+}
+
+Canvas_Tile_Idx :: distinct i32
+Canvas_Isle_Idx :: distinct i32
+
+// Under a press: a tile, an island's name, or open water (nil).
+Canvas_Press_Target :: union {
+	Canvas_Tile_Idx,
+	Canvas_Isle_Idx,
+}
+
+// Down and not moved yet: let go here, it is a click.
+Canvas_Press :: struct {
+	x, y: f32,
+	on:   Canvas_Press_Target,
+	vel:  Pointer_Velocity, // from where it went down, for the pan it may become
+}
+
+Canvas_Drag_Tile :: struct {
+	tile:           i32,
+	last_x, last_y: f32,
+}
+
+Canvas_Drag_Isle :: struct {
+	group:          i32, // of the island (-1: no project)
+	last_x, last_y: f32,
+}
+
+Canvas_Pan :: struct {
+	last_x, last_y: f32,
+	vel:            Pointer_Velocity, // in screen points
+}
+
+// ⇧ held over open water (canvas_menu.odin).
+Canvas_Lasso :: struct {
+	x, y: f32,
+	r:    Maybe(Rect), // screen; none until the pointer moves
+}
+
 Canvas_State :: struct {
 	open:       bool,
-	closing:    bool, // landed: the last frame was the session at zoom 1; close on the next
 	cam:        Canvas_Cam,
-	// camera flight
-	anim:       bool,
-	anim_from:  Canvas_Cam,
-	anim_to:    Canvas_Cam,
-	anim_t:     f32,
-	land:       i32, // agent the flight lands in (-1: none)
+	mode:       Canvas_Camera_Mode,
+	pointer:    Canvas_Interaction,
 	// who's who
 	origin_id:  [64]u8,
 	origin_len: int,
@@ -140,33 +222,10 @@ Canvas_State :: struct {
 	seen_len:   int,
 	live_agent: i32, // the session drawn by its own code
 	xfade:      f32, // 1 → 0: the live tile still showing its miniature over itself
-	// pinch
-	gesture:    bool,
-	lz_raw:     f32, // ln(zoom) the fingers asked for, before the rubber band
-	pinch_x:    f32,
-	pinch_y:    f32,
-	pinch_ln:   f32, // ln(zoom) the fingers moved since the pinch began
-	released:   bool,
-	vz:         f32, // momentum, ln(zoom) per second
-	// pointer
-	press:      bool,
-	moved:      bool,
-	panning:    bool,
-	press_x:    f32,
-	press_y:    f32,
-	last_x:     f32,
-	last_y:     f32,
-	press_tile: i32,
-	press_isle: i32,
-	drag_tile:  i32,
-	drag_isle:  i32, // group + 1 of the island being moved, 0: none
-	vel:        Pointer_Velocity, // of the pinch (ln zoom in x) or the pan (screen points)
 	put_ids:    [MAX_AGENTS]u64, // tile_ids of what was put down last: over the rest until something else is picked up
 	put_n:      int,
-	vx, vy:     f32, // momentum, screen points per second
 	// remembered overview, in tile units (layout.json)
-	saved:      Canvas_Cam,
-	has_saved:  bool,
+	saved:      Maybe(Canvas_Cam),
 	spots:      [dynamic]Canvas_Spot,
 	spots_rev:  u64,
 	// layout (world units: one tile = one sheet)
@@ -192,8 +251,6 @@ Canvas_State :: struct {
 	stat_reused: int,
 	// selection and menus (canvas_menu.odin)
 	key_focus:  bool, // the chosen tile was chosen with the keys: its lines are traced
-	lasso:      bool,
-	lasso_r:    Rect, // screen
 	quiet:      bool, // a menu or key acted here: the session that becomes active is not flown to
 	menu_open:  bool, // a menu was asked for this event (main.odin opens it)
 	collapsed:  [dynamic]string, // project keys whose islands show only their names (layout.json)
@@ -202,7 +259,7 @@ Canvas_State :: struct {
 	nghost:     int,
 }
 
-g_canvas := Canvas_State{live_agent = -1, live_tile = -1, drag_tile = -1, press_tile = -1, press_isle = -1, probe = {agent = -1}}
+g_canvas := Canvas_State{live_agent = -1, live_tile = -1, probe = {agent = -1}}
 
 // Set while a miniature draws a terminal: its grid keeps the size the program knows.
 g_term_draw_keep_size: bool
@@ -652,7 +709,7 @@ canvas_tile_of :: proc(agent: int) -> int {
 tile_at :: proc(sx, sy: f32) -> int {
 	c := &g_canvas
 	wx, wy := canvas_s2w(c.cam, c.fr.vp, sx, sy)
-	if c.drag_tile >= 0 && int(c.drag_tile) < c.n && rect_contains(c.tiles[c.drag_tile].r, wx, wy) do return int(c.drag_tile)
+	if d, ok := c.pointer.(Canvas_Drag_Tile); ok && int(d.tile) < c.n && rect_contains(c.tiles[d.tile].r, wx, wy) do return int(d.tile)
 	under := -1
 	for i := c.n - 1; i >= 0; i -= 1 {
 		if !rect_contains(c.tiles[i].r, wx, wy) do continue
@@ -679,20 +736,28 @@ Canvas_Band :: enum u8 {
 
 canvas_tile_bands :: proc(app: ^App_State, out: []Canvas_Band) {
 	c := &g_canvas
-	with_sel := c.drag_tile >= 0 && canvas_drag_moves_selection(app, int(c.drag_tile))
+	with_sel := false
+	if d, ok := c.pointer.(Canvas_Drag_Tile); ok do with_sel = canvas_drag_moves_selection(app, int(d.tile))
 	put := make(map[u64]bool, c.put_n, context.temp_allocator)
 	for id in c.put_ids[:c.put_n] do put[id] = true
 	for i in 0 ..< c.n {
-		held := i32(i) == c.drag_tile || (with_sel && canvas_tile_marked(app, i)) || (c.drag_isle != 0 && c.tiles[i].group + 1 == c.drag_isle)
+		held := false
+		#partial switch d in c.pointer { // every other use of the pointer holds nothing
+		case Canvas_Drag_Tile: held = i32(i) == d.tile || (with_sel && canvas_tile_marked(app, i))
+		case Canvas_Drag_Isle: held = i32(c.tiles[i].group) == d.group
+		}
 		out[i] = held ? .Dragged : put[c.tile_ids[i]] ? .Put_Down : .Rest
 	}
 }
 
-// What is in hand becomes what was put down last.
+// Letting go: what is in hand becomes what was put down last.
 @(private = "file")
 put_down :: proc(app: ^App_State) {
 	c := &g_canvas
-	if c.drag_tile < 0 && c.drag_isle == 0 do return
+	#partial switch _ in c.pointer {
+	case Canvas_Drag_Tile, Canvas_Drag_Isle:
+	case: return
+	}
 	bands: [MAX_AGENTS]Canvas_Band
 	canvas_tile_bands(app, bands[:])
 	c.put_n = 0
@@ -700,7 +765,6 @@ put_down :: proc(app: ^App_State) {
 		c.put_ids[c.put_n] = c.tile_ids[i]
 		c.put_n += 1
 	}
-	c.drag_tile, c.drag_isle = -1, 0
 }
 
 @(private = "file")
@@ -754,13 +818,9 @@ canvas_open_here :: proc(app: ^App_State, fr: Canvas_Frame) -> bool {
 	if c.n == 0 do return false
 	c.open = true
 	c.laid_out = true // the tiles are this opening's: one that goes from here on fades
-	c.closing = false
-	c.anim = false
-	c.land = -1
-	c.gesture, c.press, c.panning, c.moved, c.released = false, false, false, false, false
-	c.drag_tile, c.drag_isle, c.press_tile, c.press_isle = -1, 0, -1, -1
+	c.mode = nil
+	c.pointer = nil
 	c.put_n = 0
-	c.vx, c.vy, c.vz = 0, 0, 0
 	c.xfade = 0
 	active := app.active_agent
 	c.live_agent = i32(active)
@@ -775,7 +835,6 @@ canvas_open_here :: proc(app: ^App_State, fr: Canvas_Frame) -> bool {
 		c.cam.z = min(c.cam.z, CANVAS_Z_LAND - 0.05)
 		select_tile(app, 0)
 	}
-	c.lz_raw = math.ln(c.cam.z)
 	feature_tips_mark_used(.Pinch_Canvas)
 	return true
 }
@@ -783,14 +842,10 @@ canvas_open_here :: proc(app: ^App_State, fr: Canvas_Frame) -> bool {
 canvas_close :: proc() {
 	c := &g_canvas
 	c.open = false
-	c.closing = false
-	c.anim = false
-	c.land = -1
-	c.press, c.panning, c.gesture, c.moved = false, false, false, false
-	c.drag_tile, c.drag_isle = -1, 0
-	c.vx, c.vy, c.vz = 0, 0, 0
+	c.mode = nil
+	c.pointer = nil
 	c.xfade = 0
-	c.laid_out, c.lasso, c.quiet, c.key_focus, c.menu_open = false, false, false, false, false
+	c.laid_out, c.quiet, c.key_focus, c.menu_open = false, false, false, false
 	c.nghost = 0
 	canvas_links_reset() // canvas_links.odin
 	for &m in c.minis {
@@ -807,15 +862,39 @@ canvas_close :: proc() {
 	c.layout_fp = 0
 }
 
+// Landed, the canvas is already the session: nothing that arrives before the next frame keeps it open.
+canvas_set_mode :: proc(m: Canvas_Camera_Mode) {
+	if _, landed := g_canvas.mode.(Canvas_Landed); !landed do g_canvas.mode = m
+}
+
+canvas_flying :: proc() -> bool {
+	_, flying := g_canvas.mode.(Canvas_Flight)
+	return flying
+}
+
 @(private = "file")
-fly :: proc(to: Canvas_Cam, land: i32 = -1) {
-	c := &g_canvas
-	c.anim_from = c.cam
-	c.anim_to = to
-	c.anim_t = 0
-	c.anim = true
-	c.land = land
-	c.vx, c.vy, c.vz = 0, 0, 0
+fly :: proc(to: Canvas_Cam, land: Maybe(i32) = nil) {
+	canvas_set_mode(Canvas_Flight{from = g_canvas.cam, to = to, land = land})
+}
+
+// The plane stops sliding; a zoom still gliding goes on.
+@(private = "file")
+stop_slide :: proc() {
+	if g, ok := g_canvas.mode.(Canvas_Glide); ok {
+		g.vx, g.vy = 0, 0
+		canvas_set_mode(g.vz != 0 ? g : nil)
+	}
+}
+
+// Something is being moved by the pointer (a press and a lasso move nothing).
+@(private = "file")
+pointer_moves :: proc() -> bool {
+	switch _ in g_canvas.pointer {
+	case Canvas_Drag_Tile, Canvas_Drag_Isle, Canvas_Pan:
+		return true
+	case Canvas_Press, Canvas_Lasso:
+	}
+	return false
 }
 
 @(private = "file")
@@ -823,7 +902,6 @@ remember :: proc() {
 	c := &g_canvas
 	if c.cam.z >= CANVAS_Z_LAND || c.tw <= 0 do return
 	c.saved = Canvas_Cam{c.cam.x / c.tw, c.cam.y / c.th, c.cam.z}
-	c.has_saved = true
 }
 
 // Flies into tile `t` and makes its session the one shown.
@@ -889,14 +967,22 @@ show_all :: proc() {
 	fly(canvas_cam_fit(c.bounds, c.fr.vp, 48, CANVAS_Z_LAND - 0.05))
 }
 
-// Moves the zoom by `d` (ln) about a screen point, through the rubber band at both ends.
+// Where a double tap, or the first ⌘- opens to: where the canvas was left, no closer than a tile's neighbours.
 @(private = "file")
-zoom_step :: proc(d, sx, sy: f32) {
+first_zoom :: proc() -> f32 {
+	if s, ok := g_canvas.saved.?; ok do return min(s.z, CANVAS_Z_FIRST)
+	return CANVAS_Z_FIRST
+}
+
+// Moves the zoom by `d` (ln) about a screen point, through the rubber band at both ends. `raw` is the
+// zoom asked for so far, which the band holds back.
+@(private = "file")
+zoom_step :: proc(raw: ^f32, d, sx, sy: f32) {
 	c := &g_canvas
 	lo, hi := math.ln(zmin()), f32(0)
 	before := math.ln(c.cam.z)
-	c.lz_raw += d
-	after := canvas_rubber(c.lz_raw, lo, hi)
+	raw^ += d
+	after := canvas_rubber(raw^, lo, hi)
 	c.cam = canvas_zoom_about(c.cam, c.fr.vp, sx, sy, math.exp(after - before), CANVAS_Z_MIN_ABS * 0.5, 2)
 }
 
@@ -914,12 +1000,12 @@ canvas_key :: proc(app: ^App_State, k: Canvas_Key, fr: Canvas_Frame) {
 		if !canvas_open_here(app, fr) do return
 		switch k {
 		case .Out:
-			zoom_to(app, c.has_saved ? min(c.saved.z, CANVAS_Z_FIRST) : CANVAS_Z_FIRST)
+			zoom_to(app, first_zoom())
 		case .All:
 			show_all()
 		case .Remembered:
-			if c.has_saved {
-				fly(Canvas_Cam{c.saved.x * c.tw, c.saved.y * c.th, clamp(c.saved.z, zmin(), CANVAS_Z_LAND - 0.05)})
+			if s, ok := c.saved.?; ok {
+				fly(Canvas_Cam{s.x * c.tw, s.y * c.th, clamp(s.z, zmin(), CANVAS_Z_LAND - 0.05)})
 			} else {
 				show_all()
 			}
@@ -927,7 +1013,8 @@ canvas_key :: proc(app: ^App_State, k: Canvas_Key, fr: Canvas_Frame) {
 		}
 		return
 	}
-	cur := c.anim ? c.anim_to.z : c.cam.z
+	cur := c.cam.z
+	if f, ok := c.mode.(Canvas_Flight); ok do cur = f.to.z
 	switch k {
 	case .Out:
 		zoom_to(app, cur * 0.5)
@@ -952,7 +1039,7 @@ canvas_coast :: proc(v, dt, tau: f32) -> (by, left: f32) {
 canvas_tick :: proc(app: ^App_State, dt: f32) -> (anim: bool) {
 	c := &g_canvas
 	if !c.open do return false
-	if c.closing {
+	if _, landed := c.mode.(Canvas_Landed); landed {
 		canvas_close()
 		return true
 	}
@@ -978,7 +1065,7 @@ canvas_tick :: proc(app: ^App_State, dt: f32) -> (anim: bool) {
 		focus: [MAX_AGENTS]i32
 		nf := 0
 		hov := -1
-		if layer_at(app, app.mouse_x, app.mouse_y) == .Sheet && !c.panning && c.drag_tile < 0 && c.drag_isle == 0 && !c.lasso && rect_contains(c.fr.area, app.mouse_x, app.mouse_y) {
+		if layer_at(app, app.mouse_x, app.mouse_y) == .Sheet && !pointer_moves() && !canvas_lassoing() && rect_contains(c.fr.area, app.mouse_x, app.mouse_y) {
 			hov = tile_at(app.mouse_x, app.mouse_y)
 		}
 		if hov >= 0 {
@@ -1003,48 +1090,50 @@ canvas_tick :: proc(app: ^App_State, dt: f32) -> (anim: bool) {
 	}
 	dt := max(dt, 1.0 / 240)
 
-	// Pinch: what happens when the fingers let go.
-	if c.released {
-		c.released = false
-		c.vz = clamp(c.vz, -6, 6)
-		if abs(c.vz) < 0.6 {
-			c.vz = 0
-			settle(app, c.pinch_x, c.pinch_y)
+	// `settle` may start a flight, so each case writes its own mode before calling it.
+	switch m in c.mode {
+	case Canvas_Lifted:
+		vz := clamp(m.vz, -6, 6)
+		if abs(vz) < 0.6 {
+			c.mode = nil
+			settle(app, m.x, m.y)
+		} else {
+			c.mode = Canvas_Glide{x = m.x, y = m.y, raw = m.raw, vz = vz}
 		}
 		anim = true
-	} else if c.vz != 0 && !c.gesture {
-		lo := math.ln(zmin())
-		tau := (c.lz_raw > 0 || c.lz_raw < lo) ? f32(0.05) : CANVAS_ZOOM_TAU // past an end: it stops soon
-		by: f32
-		by, c.vz = canvas_coast(c.vz, dt, tau)
-		zoom_step(by, c.pinch_x, c.pinch_y)
-		if abs(c.vz) < 0.08 {
-			c.vz = 0
-			settle(app, c.pinch_x, c.pinch_y)
+	case Canvas_Glide:
+		g := m
+		zoomed := g.vz != 0
+		if zoomed {
+			tau := (g.raw > 0 || g.raw < math.ln(zmin())) ? f32(0.05) : CANVAS_ZOOM_TAU // past an end: it stops soon
+			by: f32
+			by, g.vz = canvas_coast(g.vz, dt, tau)
+			zoom_step(&g.raw, by, g.x, g.y)
+			if abs(g.vz) < 0.08 do g.vz = 0
 		}
+		if g.vx != 0 || g.vy != 0 {
+			by: [2]f32
+			by.x, g.vx = canvas_coast(g.vx, dt, CANVAS_PAN_TAU)
+			by.y, g.vy = canvas_coast(g.vy, dt, CANVAS_PAN_TAU)
+			c.cam.x -= by.x / c.cam.z
+			c.cam.y -= by.y / c.cam.z
+			if g.vx * g.vx + g.vy * g.vy < 36 do g.vx, g.vy = 0, 0
+		}
+		c.mode = (g.vz != 0 || g.vx != 0 || g.vy != 0) ? g : nil
+		if zoomed && g.vz == 0 do settle(app, g.x, g.y)
 		anim = true
+	case Canvas_Pinch, Canvas_Flight, Canvas_Landed:
 	}
 
-	// Drag: momentum after letting go.
-	if !c.press && (c.vx != 0 || c.vy != 0) {
-		by: [2]f32
-		by.x, c.vx = canvas_coast(c.vx, dt, CANVAS_PAN_TAU)
-		by.y, c.vy = canvas_coast(c.vy, dt, CANVAS_PAN_TAU)
-		c.cam.x -= by.x / c.cam.z
-		c.cam.y -= by.y / c.cam.z
-		if c.vx * c.vx + c.vy * c.vy < 36 do c.vx, c.vy = 0, 0
-		anim = true
-	}
-
-	if c.anim {
-		c.anim_t = min(1, c.anim_t + dt / CANVAS_ANIM_S)
-		c.cam = canvas_cam_lerp(c.anim_from, c.anim_to, canvas_ease(c.anim_t))
-		if c.anim_t >= 1 {
-			c.cam = c.anim_to
-			c.anim = false
-			if c.land >= 0 do c.closing = true // this frame draws the session at zoom 1; the next closes
+	if f, ok := c.mode.(Canvas_Flight); ok {
+		f.t = min(1, f.t + dt / CANVAS_ANIM_S)
+		if f.t < 1 {
+			c.cam = canvas_cam_lerp(f.from, f.to, canvas_ease(f.t))
+			c.mode = f
+		} else {
+			c.cam = f.to
+			c.mode = f.land != nil ? Canvas_Landed{} : nil // landed, this frame draws the session at zoom 1; the next closes
 		}
-		c.lz_raw = math.ln(c.cam.z)
 		anim = true
 	}
 	return anim
@@ -1103,6 +1192,53 @@ move_tile :: proc(app: ^App_State, t: int, dwx, dwy: f32) {
 	canvas_spot_set(agent_id(&app.agents[ti.agent]), ti.r.x / c.tw, ti.r.y / c.th)
 }
 
+// A press that moved: what it holds now. Open water, and a collapsed island's name, move the plane.
+@(private = "file")
+pointer_grab :: proc(p: Canvas_Press) -> Canvas_Interaction {
+	c := &g_canvas
+	switch on in p.on {
+	case Canvas_Tile_Idx:
+		return Canvas_Drag_Tile{tile = i32(on), last_x = p.x, last_y = p.y}
+	case Canvas_Isle_Idx:
+		if is := &c.islands[on]; !is.collapsed do return Canvas_Drag_Isle{group = is.group, last_x = p.x, last_y = p.y}
+	}
+	return Canvas_Pan{last_x = p.x, last_y = p.y, vel = p.vel}
+}
+
+// A press let go in place: into the tile, or over the island.
+@(private = "file")
+pointer_click :: proc(app: ^App_State, p: Canvas_Press, x, y: f32) {
+	c := &g_canvas
+	tile, on_tile := p.on.(Canvas_Tile_Idx)
+	on_tile &&= tile_at(x, y) == int(tile)
+	if canvas_menu_click(app, on_tile ? int(tile) : -1) do return
+	if on_tile {
+		canvas_land_on(app, int(tile))
+	} else if ii, ok := p.on.(Canvas_Isle_Idx); ok && int(ii) < c.ni {
+		is := &c.islands[ii]
+		if is.collapsed {
+			canvas_isle_set_collapsed(app, int(is.group), false) // a collapsed island's name opens it
+		} else {
+			fly(canvas_cam_fit(is.r, c.fr.vp, 64, CANVAS_Z_LAND - 0.05))
+		}
+	}
+}
+
+// A pan let go: the plane goes on the way it was thrown, unless the camera already has somewhere to be.
+@(private = "file")
+pointer_throw :: proc(vx, vy: f32) {
+	if vx == 0 && vy == 0 do return
+	switch m in g_canvas.mode {
+	case nil:
+		canvas_set_mode(Canvas_Glide{vx = vx, vy = vy})
+	case Canvas_Glide:
+		g := m
+		g.vx, g.vy = vx, vy
+		canvas_set_mode(g)
+	case Canvas_Flight, Canvas_Landed, Canvas_Pinch, Canvas_Lifted:
+	}
+}
+
 // Takes the events the canvas owns. Returns true when `ev` is used up.
 canvas_event :: proc(app: ^App_State, ev: Event, fr: Canvas_Frame) -> bool {
 	c := &g_canvas
@@ -1116,7 +1252,7 @@ canvas_event :: proc(app: ^App_State, ev: Event, fr: Canvas_Frame) -> bool {
 			if !smart && ev.dx >= 0 do return true // pinching in on a session: nothing further in
 			if !canvas_can_open(app) || !canvas_open_here(app, fr) do return true
 			if smart {
-				zoom_to(app, c.has_saved ? min(c.saved.z, CANVAS_Z_FIRST) : CANVAS_Z_FIRST)
+				zoom_to(app, first_zoom())
 				return true
 			}
 		}
@@ -1127,25 +1263,23 @@ canvas_event :: proc(app: ^App_State, ev: Event, fr: Canvas_Frame) -> bool {
 			canvas_land_on(app, t)
 			return true
 		}
-		if phase & CANVAS_MAG_BEGAN != 0 || !c.gesture {
-			c.gesture = true
-			c.anim = false
-			c.land = -1
-			c.vz, c.vx, c.vy, c.pinch_ln = 0, 0, 0, 0
-			vel_reset(&c.vel)
-			c.lz_raw = math.ln(c.cam.z)
+		p, pinching := c.mode.(Canvas_Pinch)
+		if phase & CANVAS_MAG_BEGAN != 0 || !pinching {
+			p = Canvas_Pinch{raw = math.ln(c.cam.z)}
+			if pan, ok := &c.pointer.(Canvas_Pan); ok do vel_reset(&pan.vel)
 		}
-		c.pinch_x, c.pinch_y = ev.x, ev.y
+		p.x, p.y = ev.x, ev.y
 		if ev.dx != 0 {
 			d := math.ln(clamp(1 + ev.dx, 0.5, 2))
-			zoom_step(d, ev.x, ev.y)
-			c.pinch_ln += d
-			vel_push(&c.vel, c.pinch_ln, 0, event_time(ev))
+			zoom_step(&p.raw, d, ev.x, ev.y)
+			p.ln += d
+			vel_push(&p.vel, p.ln, 0, event_time(ev))
 		}
 		if phase & CANVAS_MAG_ENDED != 0 {
-			c.gesture = false
-			c.released = true
-			c.vz, _ = vel_at(&c.vel, event_time(ev))
+			vz, _ := vel_at(&p.vel, event_time(ev)) // pointer_velocity.odin
+			canvas_set_mode(Canvas_Lifted{x = p.x, y = p.y, raw = p.raw, vz = vz})
+		} else {
+			canvas_set_mode(p)
 		}
 		return true
 	}
@@ -1161,82 +1295,73 @@ canvas_event :: proc(app: ^App_State, ev: Event, fr: Canvas_Frame) -> bool {
 	in_area := rect_contains(fr.area, ev.x, ev.y) && layer_at(app, ev.x, ev.y) == .Sheet
 	#partial switch ev.kind {
 	case .Mouse_Move:
-		if !in_area && !c.press do return false
+		if !in_area && c.pointer == nil do return false
 		app.mouse_x, app.mouse_y = ev.x, ev.y
-		if c.press && c.lasso {
-			if !c.moved && (abs(ev.x - c.press_x) > 4 || abs(ev.y - c.press_y) > 4) do c.moved = true
-			if c.moved do canvas_lasso_move(app, ev.x, ev.y) // canvas_menu.odin
-			return true
+		if p, ok := &c.pointer.(Canvas_Press); ok {
+			if abs(ev.x - p.x) <= 4 && abs(ev.y - p.y) <= 4 {
+				vel_push(&p.vel, ev.x, ev.y, event_time(ev))
+				return true
+			}
+			press := p^ // the pan is written over it
+			c.pointer = pointer_grab(press)
+			if canvas_flying() do canvas_set_mode(nil)
 		}
-		if c.press {
-			dx, dy := ev.x - c.last_x, ev.y - c.last_y
-			if !c.moved && (abs(ev.x - c.press_x) > 4 || abs(ev.y - c.press_y) > 4) {
-				c.moved = true
-				if c.press_tile >= 0 {
-					c.drag_tile = c.press_tile
-				} else if c.press_isle >= 0 && !c.islands[c.press_isle].collapsed {
-					c.drag_isle = c.islands[c.press_isle].group + 1
-				} else {
-					c.panning = true
-				}
-				c.anim = false
-				dx, dy = ev.x - c.press_x, ev.y - c.press_y
+		switch &p in c.pointer {
+		case Canvas_Press: // moved no further than a click may
+		case Canvas_Drag_Tile:
+			dx, dy := (ev.x - p.last_x) / c.cam.z, (ev.y - p.last_y) / c.cam.z
+			p.last_x, p.last_y = ev.x, ev.y
+			if canvas_drag_moves_selection(app, int(p.tile)) {
+				for i in 0 ..< c.n do if canvas_tile_marked(app, i) do move_tile(app, i, dx, dy)
+			} else {
+				move_tile(app, int(p.tile), dx, dy)
 			}
-			if c.drag_tile >= 0 && canvas_drag_moves_selection(app, int(c.drag_tile)) {
-				for i in 0 ..< c.n do if canvas_tile_marked(app, i) do move_tile(app, i, dx / c.cam.z, dy / c.cam.z)
-			} else if c.drag_tile >= 0 {
-				move_tile(app, int(c.drag_tile), dx / c.cam.z, dy / c.cam.z)
-			} else if c.drag_isle != 0 {
-				for i in 0 ..< c.n do if c.tiles[i].group + 1 == c.drag_isle do move_tile(app, i, dx / c.cam.z, dy / c.cam.z)
-			} else if c.panning {
-				c.cam.x -= dx / c.cam.z
-				c.cam.y -= dy / c.cam.z
-			}
-			c.last_x, c.last_y = ev.x, ev.y
-			vel_push(&c.vel, ev.x, ev.y, event_time(ev))
+		case Canvas_Drag_Isle:
+			dx, dy := (ev.x - p.last_x) / c.cam.z, (ev.y - p.last_y) / c.cam.z
+			p.last_x, p.last_y = ev.x, ev.y
+			for i in 0 ..< c.n do if c.tiles[i].group == p.group do move_tile(app, i, dx, dy)
+		case Canvas_Pan:
+			dx, dy := ev.x - p.last_x, ev.y - p.last_y
+			p.last_x, p.last_y = ev.x, ev.y
+			c.cam.x -= dx / c.cam.z
+			c.cam.y -= dy / c.cam.z
+			vel_push(&p.vel, ev.x, ev.y, event_time(ev))
+		case Canvas_Lasso:
+			if p.r != nil || abs(ev.x - p.x) > 4 || abs(ev.y - p.y) > 4 do canvas_lasso_move(app, &p, ev.x, ev.y) // canvas_menu.odin
 		}
 		return true
 	case .Mouse_Down:
 		if !in_area do return false
 		app.mouse_x, app.mouse_y = ev.x, ev.y
-		c.press, c.panning, c.moved = true, false, false
-		c.press_x, c.press_y, c.last_x, c.last_y = ev.x, ev.y, ev.x, ev.y
-		c.press_tile = i32(tile_at(ev.x, ev.y))
-		c.press_isle = c.press_tile < 0 ? i32(isle_at(app, ev.x, ev.y)) : -1
-		c.vx, c.vy = 0, 0
-		vel_reset(&c.vel)
-		vel_push(&c.vel, ev.x, ev.y, event_time(ev))
-		canvas_menu_press(app, ev.mods) // canvas_menu.odin: ⇧ selects
+		press := Canvas_Press{x = ev.x, y = ev.y}
+		if t := tile_at(ev.x, ev.y); t >= 0 {
+			press.on = Canvas_Tile_Idx(t)
+		} else if ii := isle_at(app, ev.x, ev.y); ii >= 0 {
+			press.on = Canvas_Isle_Idx(ii)
+		}
+		vel_push(&press.vel, ev.x, ev.y, event_time(ev))
+		c.pointer = press
+		stop_slide()
+		canvas_menu_press(app, press, ev.mods) // canvas_menu.odin: ⇧ selects
 		return true
 	case .Mouse_Up:
-		if !c.press do return false
-		moved, was_pan := c.moved, c.panning
-		c.press, c.panning, c.moved = false, false, false
 		put_down(app)
-		if was_pan {
-			vel_push(&c.vel, ev.x, ev.y, event_time(ev)) // the last of the throw, if no move told of it
-			c.vx, c.vy = vel_at(&c.vel, event_time(ev)) // pointer_velocity.odin
-		}
-		if c.lasso {
-			canvas_lasso_end()
-			return true
-		}
-		if !moved && canvas_menu_click(app, c.press_tile >= 0 && i32(tile_at(ev.x, ev.y)) == c.press_tile ? int(c.press_tile) : -1) do return true
-		if !moved && c.press_tile >= 0 && i32(tile_at(ev.x, ev.y)) == c.press_tile {
-			canvas_land_on(app, int(c.press_tile))
-		} else if !moved && c.press_isle >= 0 && int(c.press_isle) < c.ni {
-			is := &c.islands[c.press_isle]
-			if is.collapsed {
-				canvas_isle_set_collapsed(app, int(is.group), false) // a collapsed island's name opens it
-			} else {
-				fly(canvas_cam_fit(is.r, fr.vp, 64, CANVAS_Z_LAND - 0.05))
-			}
+		was := c.pointer
+		c.pointer = nil
+		switch &p in was {
+		case Canvas_Press:
+			pointer_click(app, p, ev.x, ev.y)
+		case Canvas_Pan:
+			vel_push(&p.vel, ev.x, ev.y, event_time(ev)) // the last of the throw, if no move told of it
+			pointer_throw(vel_at(&p.vel, event_time(ev))) // pointer_velocity.odin
+		case Canvas_Drag_Tile, Canvas_Drag_Isle, Canvas_Lasso: // what they moved or selected stays so
+		case nil:
+			return false
 		}
 		return true
 	case .Right_Mouse_Down:
 		if !in_area do return false
-		c.press, c.panning, c.moved, c.lasso = false, false, false, false
-		c.drag_tile, c.drag_isle = -1, 0
+		c.pointer = nil
 		canvas_menu_at(app, ev.x, ev.y) // canvas_menu.odin
 		return true
 	case .Middle_Click:
@@ -1245,8 +1370,8 @@ canvas_event :: proc(app: ^App_State, ev: Event, fr: Canvas_Frame) -> bool {
 		return true
 	case .Scroll:
 		if !in_area do return false
-		c.anim = false
-		c.vx, c.vy = 0, 0
+		if canvas_flying() do canvas_set_mode(nil)
+		stop_slide()
 		if ev.mods & (MOD_CMD | MOD_CTRL) != 0 {
 			c.cam = canvas_zoom_about(c.cam, fr.vp, ev.x, ev.y, math.exp(-ev.dy * 0.004), zmin(), 1)
 		} else {
@@ -1341,7 +1466,7 @@ reveal :: proc(t: int) {
 canvas_cursor :: proc(mx, my: f32) -> (Cursor_Kind, bool) {
 	c := &g_canvas
 	if !c.open || !rect_contains(c.fr.area, mx, my) do return .Arrow, false
-	if c.panning || c.drag_tile >= 0 || c.drag_isle != 0 do return .Arrow, true
+	if pointer_moves() do return .Arrow, true
 	return tile_at(mx, my) >= 0 ? .Pointer : .Arrow, true
 }
 
@@ -1368,13 +1493,13 @@ is_glyph :: #force_inline proc(q: ^Quad) -> bool {return q.kind > 0.5 && q.kind 
 // A session's icon where its status has nothing to say: the agent's logo, or what kind it is.
 draw_kind_icon :: proc(dl: ^Draw_List, app: ^App_State, ai: int, cx, cy: f32, th: ^Theme, color: Color) {
 	a := &app.agents[ai]
-	switch a.kind {
+	switch row_kind(a) {
 	case .Chat:
-		lid := i32(app.sbg.logo[ai])
-		if lid < 0 do lid = 0
+		lid := app.sbg.logo[ai]
+		if lid == .None do lid = .Claude
 		draw_agent_logo(dl, lid, cx, cy, 12.0, with_alpha(agent_logo_tint(lid, th), color[3]))
 	case .Terminal:
-		if lid := tui_agent_logo_id(a.term_agent); lid >= 0 {
+		if lid := tui_agent_logo_id(row_term_agent(a)); lid != .None {
 			draw_agent_logo(dl, lid, cx, cy, 12.0, with_alpha(agent_logo_tint(lid, th), color[3]))
 		} else {
 			draw_terminal_icon(dl, cx, cy, color, 12.5)
@@ -1534,7 +1659,7 @@ canvas_draw_over :: proc(dl: ^Draw_List, app: ^App_State, th: ^Theme, blocked: b
 	if c.xfade > 0.001 && c.live_tile >= 0 do canvas_draw_tile_body(dl, app, th, sm, int(c.live_tile), fr, canvas_ease(c.xfade))
 	mx, my := app.mouse_x, app.mouse_y
 	hov := -1
-	if !blocked && !c.panning && c.drag_tile < 0 && rect_contains(fr.area, mx, my) do hov = tile_at(mx, my)
+	if !blocked && !pointer_moves() && rect_contains(fr.area, mx, my) do hov = tile_at(mx, my)
 	sel := sel_tile(app)
 	nsel := canvas_sel_count(app)
 	far := 1 - smooth01((z - 0.1) / 0.2) // the waiting tint is for spotting from afar
@@ -1700,9 +1825,9 @@ mini_key :: proc(app: ^App_State, th: ^Theme, sm: Size_Metrics, ai: int, vp: Rec
 	h = fnv1(h, u64(transmute(u32)vp.w) << 32 | u64(transmute(u32)vp.h))
 	h = fnv1(h, u64(transmute(u32)sm.body_pt) << 32 | u64(transmute(u32)g_term_font_pt))
 	h = fnv1(h, u64(g_term_font_gen))
-	h = fnv1(h, u64(a.kind) << 8 | u64(i64(a.group) + 1) << 16)
+	h = fnv1(h, u64(row_kind(a)) << 8 | u64(i64(a.group) + 1) << 16)
 	h = fnv1(h, id_hash(agent_title(a, app.locale)))
-	switch a.kind {
+	switch row_kind(a) {
 	case .Chat:
 		if live := app_store_thread_for_agent(app, ai); live != nil {
 			n := len(live.messages)
@@ -1874,7 +1999,7 @@ mini_build :: proc(dl: ^Draw_List, app: ^App_State, th: ^Theme, sm: Size_Metrics
 	for i in 0 ..< lay.n do bc_draw_crumb(dl, &lay.crumbs[i], m, th, 0, false)
 
 	body := Rect{vp.x, vp.y + fr.hdr_h + 1, vp.w, max(0, vp.h - fr.hdr_h - 1)}
-	switch a.kind {
+	switch row_kind(a) {
 	case .Chat:
 		mini_chat(dl, app, th, sm, ai, vp, body)
 	case .Terminal:
@@ -1990,25 +2115,25 @@ mini_chat :: proc(dl: ^Draw_List, app: ^App_State, th: ^Theme, sm: Size_Metrics,
 canvas_saved_sig :: proc() -> u64 {
 	c := &g_canvas
 	h := (c.spots_rev + c.coll_rev << 32) * 0x9e3779b97f4a7c15
-	if !c.has_saved do return h
-	return h ~ (u64(transmute(u32)c.saved.x) ~ u64(transmute(u32)c.saved.y) << 21 ~ u64(transmute(u32)c.saved.z) << 42 | 1)
+	s, has := c.saved.?
+	if !has do return h
+	return h ~ (u64(transmute(u32)s.x) ~ u64(transmute(u32)s.y) << 21 ~ u64(transmute(u32)s.z) << 42 | 1)
 }
 
 canvas_set_saved :: proc(x, y, z: f32) {
 	if !(z > 0 && z < 1) || math.is_nan(x) || math.is_nan(y) || math.is_inf(x) || math.is_inf(y) do return
 	g_canvas.saved = Canvas_Cam{clamp(x, -1e4, 1e4), clamp(y, -1e4, 1e4), clamp(z, CANVAS_Z_MIN_ABS, CANVAS_Z_LAND)}
-	g_canvas.has_saved = true
 }
 
 // `,"canvas":{...}` for layout.json: the overview last left, and every tile's place (tile units) for
 // sessions that still exist. Nothing when there is nothing to remember.
 canvas_write_json :: proc(app: ^App_State, sb: ^strings.Builder) {
 	c := &g_canvas
-	if !c.has_saved && len(c.spots) == 0 && len(c.collapsed) == 0 do return
+	if c.saved == nil && len(c.spots) == 0 && len(c.collapsed) == 0 do return
 	strings.write_string(sb, `,"canvas":{`)
 	sep := ""
-	if c.has_saved {
-		fmt.sbprintf(sb, `"x":%.4f,"y":%.4f,"z":%.4f`, c.saved.x, c.saved.y, c.saved.z)
+	if s, ok := c.saved.?; ok {
+		fmt.sbprintf(sb, `"x":%.4f,"y":%.4f,"z":%.4f`, s.x, s.y, s.z)
 		sep = ","
 	}
 	if len(c.collapsed) > 0 { // islands showing only their names, by project

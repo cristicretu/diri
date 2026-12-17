@@ -662,7 +662,7 @@ cmd_client_apply :: proc(obj: json.Object) {
 cmd_client_items :: proc(c: ^Daemon_Client, agent, cwd: string) -> []Agent_Command {
 	context.allocator = runtime.heap_allocator() // the lists outlive the call
 	cw := cmd_clean_cwd(cwd)
-	if c != nil && c.connected {
+	if c != nil && daemon_client_connected(c) {
 		now := live_now_ms()
 		a: ^Agent_Cmd_Asked
 		for &x in g_cmd_gui.asked do if x.agent == agent && x.cwd == cw do a = &x

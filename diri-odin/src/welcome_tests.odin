@@ -240,7 +240,7 @@ wl_test_imports_idempotent_and_read_only :: proc(t: ^testing.T) {
 	herdr := 0
 	for ai in 0 ..< g_app.agent_count {
 		a := &g_app.agents[ai]
-		if strings.has_prefix(string(a.diri1_source_buf[:a.diri1_source_len]), "herdr:") do herdr += 1
+		if strings.has_prefix(row_diri1_source(a), "herdr:") do herdr += 1
 	}
 	testing.expect_value(t, herdr, 2)
 	testing.expect(t, sessions >= 5, "Diri 1.0 and herdr sessions in the sidebar")

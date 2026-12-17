@@ -1312,3 +1312,30 @@ test_text_field_macos_editing_shortcuts :: proc(t: ^testing.T) {
 	_ = field_handle_event(&f, Event{kind = .Key_Down, key = .Delete, mods = MOD_ALT})
 	testing.expect_value(t, field_str(&f), " world foo \n")
 }
+
+// "All selected" is read off the selection, so it can't disagree with it.
+@(test)
+test_text_field_select_all_is_the_selection :: proc(t: ^testing.T) {
+	f: Text_Field
+	field_select_all(&f)
+	testing.expect(t, !field_all_selected(&f), "an empty field has nothing to select")
+	_ = field_append_text(&f, "hello world", false)
+	testing.expect(t, !field_all_selected(&f))
+	field_select_all(&f)
+	testing.expect(t, field_all_selected(&f))
+	testing.expect_value(t, field_selected_text(&f), "hello world")
+
+	// One character less, from either end, is not all of it.
+	_ = field_handle_event(&f, Event{kind = .Key_Down, key = .Left, mods = MOD_SHIFT})
+	testing.expect(t, !field_all_selected(&f))
+	testing.expect_value(t, field_selected_text(&f), "hello worl")
+
+	// Selected backwards counts too.
+	f.sel_anchor, f.cursor, f.cursor_active = f.len, 0, true
+	testing.expect(t, field_all_selected(&f))
+
+	// Typing over it leaves a caret after what was typed.
+	_ = field_append_text(&f, "x", false)
+	testing.expect_value(t, field_str(&f), "x")
+	testing.expect(t, !field_all_selected(&f))
+}

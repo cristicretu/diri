@@ -215,7 +215,6 @@ note_set_field_text :: proc(f: ^Text_Field, text: string, cursor_at_end: bool = 
 	}
 	f.sel_anchor = -1
 	f.cursor_active = true
-	f.select_all = false
 }
 
 note_commit_active_field :: proc(ed: ^Note_Editor_State) {

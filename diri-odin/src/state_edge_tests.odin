@@ -96,7 +96,9 @@ se_agent :: proc(i: int) -> ^Agent_Thread {
 se_set :: proc(i: int, working, waiting, done: bool) {
 	a := se_agent(i)
 	if a == nil do return
-	a.is_thinking, a.needs_attention, a.has_reply = working, waiting, done
+	a.turn = working ? .Working : .Idle
+	a.needs_attention = waiting
+	a.unread = done ? .Reply : .No
 }
 
 @(private = "file")
@@ -128,7 +130,7 @@ se_setup :: proc(t: ^testing.T, home: string, d: ^Daemon, dark := true) -> bool 
 	titles := []string{"Fix the ledger rounding", "Retry on 429", "Cache the font atlas", "Drop old migrations", "Profile cold start", "Trim the bundle", "Port the invoice view", "Flaky upload test", "Rename the billing flag", "Tidy the README"}
 	for i in 0 ..< 30 {
 		g := names[i / 10]
-		th := Store_Thread{id = fmt.aprintf("c-%02d", i), title = strings.clone(titles[i % 10]), cwd = fmt.aprintf("%s/%s", home, g), model_id = strings.clone("claude-opus-5-5"), last_provider = strings.clone("claude"), updated_at = i64(1000 - i), live_from = -1, steer_ok = true}
+		th := Store_Thread{id = fmt.aprintf("c-%02d", i), title = strings.clone(titles[i % 10]), cwd = fmt.aprintf("%s/%s", home, g), model_id = strings.clone("claude-opus-5-5"), last_provider = .Claude, updated_at = i64(1000 - i), live_from = -1, steer_ok = true}
 		append(&th.messages, Store_Message{from_user = true, model_id = strings.clone("claude-opus-5-5"), text = strings.clone("Why does a long invoice drift by a cent?")})
 		append(&th.messages, Store_Message{model_id = strings.clone("claude-opus-5-5"), text = strings.clone("The rounding happens per line, so long invoices drift by a cent. I changed `sum_lines()` to keep integer cents.\n\n- one\n- two")})
 		append(&d.state.threads, th)
@@ -168,9 +170,8 @@ se_canvas :: proc(ids: []int) {
 		}
 		first = false
 	}
-	c.anim = false
+	c.mode = nil
 	c.cam = canvas_cam_fit(b, c.fr.vp, 40, 0.7)
-	c.lz_raw = 0
 	_ = se_frame()
 	_ = se_frame()
 }

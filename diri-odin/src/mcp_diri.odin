@@ -2065,7 +2065,7 @@ mcp_events_call_daemon :: proc(srv: ^Mcp_Server, op_json: string, allocator: mem
 		case "events_reply":
 			tid := strings.trim_space(json_obj_str(obj, "thread_id", ""))
 			src_n := strings.trim_space(json_obj_str(obj, "source_name", ""))
-			akind := strings.trim_space(json_obj_str(obj, "action_kind", "webhook_post"))
+			akind := outbound_action_parse(strings.trim_space(json_obj_str(obj, "action_kind", "")))
 			tlabel := strings.trim_space(json_obj_str(obj, "target_label", ""))
 			ch_url := strings.trim_space(json_obj_str(obj, "channel_or_url", ""))
 			ref := strings.trim_space(json_obj_str(obj, "thread_ts_or_ref", ""))

@@ -574,7 +574,7 @@ test_remote_sidebar_children_nest_and_collapse :: proc(t: ^testing.T) {
 	copy(app.groups[0].name_buf[:], "diri"); app.groups[0].name_len = 4
 	now := i64(2_000_000_000)
 	mk :: proc(app: ^App_State, i: int, id, parent: string, ts: i64) {
-		app.agents[i] = Agent_Thread{kind = .Terminal, group = 0, term_slot = -1, browser_slot = -1, note_slot = -1, sort_ts = ts}
+		app.agents[i] = Agent_Thread{data = Terminal_Data{}, group = 0, sort_ts = ts}
 		a := &app.agents[i]
 		a.id_len = copy(a.id_buf[:], id)
 		a.parent_id_len = copy(a.parent_id_buf[:], parent)
@@ -627,7 +627,7 @@ test_sidebar_tree_collapse_persists_across_relaunch :: proc(t: ^testing.T) {
 		app.group_count = 1
 		copy(app.groups[0].name_buf[:], "diri"); app.groups[0].name_len = 4
 		mk :: proc(app: ^App_State, i: int, kind: Session_Kind, id, parent: string, ts: i64) {
-			app.agents[i] = Agent_Thread{kind = kind, group = 0, term_slot = -1, browser_slot = -1, note_slot = -1, sort_ts = ts}
+			app.agents[i] = Agent_Thread{data = session_data_empty(kind), group = 0, sort_ts = ts}
 			a := &app.agents[i]
 			a.id_len = copy(a.id_buf[:], id)
 			a.parent_id_len = copy(a.parent_id_buf[:], parent)
@@ -676,9 +676,9 @@ test_sidebar_tree_collapse_persists_across_relaunch :: proc(t: ^testing.T) {
 	copy(c.groups[0].name_buf[:], "diri"); c.groups[0].name_len = 4
 	layout_restore_from_bytes(c, transmute([]u8)string(`{"version":1,"sidebar_open":true,"splits":[],"active":{"home":""},"collapsed_trees":["dt0123456789abcdef","dt0123456789abcdef","",123,null]}`))
 	testing.expect_value(t, c.sbg.tree.count, 1)
-	c.agents[0] = Agent_Thread{kind = .Terminal, group = 0, term_slot = -1, browser_slot = -1, note_slot = -1, sort_ts = now - 10}
+	c.agents[0] = Agent_Thread{data = Terminal_Data{}, group = 0, sort_ts = now - 10}
 	c.agents[0].id_len = copy(c.agents[0].id_buf[:], "dt0123456789abcdef")
-	c.agents[1] = Agent_Thread{kind = .Terminal, group = 0, term_slot = -1, browser_slot = -1, note_slot = -1, sort_ts = now - 5}
+	c.agents[1] = Agent_Thread{data = Terminal_Data{}, group = 0, sort_ts = now - 5}
 	c.agents[1].id_len = copy(c.agents[1].id_buf[:], "dtfedcba9876543210")
 	c.agents[1].parent_id_len = copy(c.agents[1].parent_id_buf[:], "dt0123456789abcdef")
 	c.agent_count = 2

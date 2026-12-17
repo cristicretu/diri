@@ -648,11 +648,10 @@ Text_Field :: struct {
 	ext:           []u8, // storage for longer text than buf holds (a schedule's prompt); owned by the caller
 	len:           int,
 	cursor:        int,
-	sel_anchor:    int,
+	sel_anchor:    int, // the selection runs from here to the cursor; -1: none
 	cursor_active: bool,
 	marked:        [64]u8,
 	marked_len:    int,
-	select_all:    bool,
 	scroll_y:      f32,
 	stick_bottom:  bool,
 	shown_caret:   int, // caret and text length the view last followed: a wheel scroll holds until one changes
@@ -679,12 +678,21 @@ field_cursor :: proc(f: ^Text_Field) -> int {
 
 field_sel_range :: proc(f: ^Text_Field) -> (lo, hi: int, has_sel: bool) {
 	if f == nil || f.len <= 0 do return 0, 0, false
-	if f.select_all do return 0, f.len, true
 	if !f.cursor_active || f.sel_anchor < 0 do return 0, 0, false
 	c := clamp(f.cursor, 0, f.len)
 	a := clamp(f.sel_anchor, 0, f.len)
 	if a == c do return 0, 0, false
 	return min(a, c), max(a, c), true
+}
+
+field_all_selected :: proc(f: ^Text_Field) -> bool {
+	lo, hi, has := field_sel_range(f)
+	return has && lo == 0 && hi == f.len
+}
+
+field_select_all :: proc(f: ^Text_Field) {
+	if f.len <= 0 do return
+	f.sel_anchor, f.cursor, f.cursor_active = 0, f.len, true
 }
 
 field_selected_text :: proc(f: ^Text_Field) -> string {
@@ -696,16 +704,11 @@ field_selected_text :: proc(f: ^Text_Field) -> string {
 field_sync_cursor :: proc(f: ^Text_Field) {
 	if !f.cursor_active {
 		f.cursor = f.len
-		f.sel_anchor = f.select_all ? 0 : -1
+		f.sel_anchor = -1
 		f.cursor_active = true
 	} else {
 		f.cursor = clamp(f.cursor, 0, f.len)
-		if f.select_all {
-			f.sel_anchor = 0
-			f.cursor = f.len
-		} else if f.sel_anchor > f.len {
-			f.sel_anchor = f.len
-		}
+		f.sel_anchor = min(f.sel_anchor, f.len)
 	}
 }
 
@@ -715,7 +718,6 @@ field_clear :: proc(f: ^Text_Field) {
 	f.sel_anchor = -1
 	f.cursor_active = false
 	f.marked_len = 0
-	f.select_all = false
 	f.scroll_y = 0
 	f.stick_bottom = true
 }
@@ -822,7 +824,6 @@ field_delete_range :: proc(f: ^Text_Field, lo_in, hi_in: int) -> bool {
 	f.cursor = lo
 	f.sel_anchor = -1
 	f.cursor_active = true
-	f.select_all = false
 	if f.len == 0 do f.scroll_y = 0
 	return true
 }
@@ -838,11 +839,9 @@ field_move_cursor :: proc(f: ^Text_Field, new_pos: int, extend_sel: bool) {
 	if extend_sel {
 		if f.sel_anchor < 0 do f.sel_anchor = f.cursor
 		f.cursor = clamp(new_pos, 0, f.len)
-		f.select_all = (f.sel_anchor == 0 && f.cursor == f.len && f.len > 0) || (f.cursor == 0 && f.sel_anchor == f.len && f.len > 0)
 	} else {
 		f.cursor = clamp(new_pos, 0, f.len)
 		f.sel_anchor = -1
-		f.select_all = false
 	}
 	f.stick_bottom = (f.cursor == f.len)
 }
@@ -894,7 +893,6 @@ field_append_text :: proc(f: ^Text_Field, txt: string, allow_newlines: bool = fa
 	f.cursor = c + ins
 	f.sel_anchor = -1
 	f.cursor_active = true
-	f.select_all = false
 	f.stick_bottom = (f.cursor == f.len)
 	return true
 }
@@ -924,12 +922,7 @@ field_handle_event :: proc(f: ^Text_Field, ev_in: Event) -> bool {
 
 		// ⌘A: Select all
 		if has_cmd && ev.key == .A {
-			if f.len > 0 {
-				f.cursor_active = true
-				f.sel_anchor = 0
-				f.cursor = f.len
-				f.select_all = true
-			}
+			field_select_all(f)
 			return true
 		}
 
@@ -1288,31 +1281,36 @@ draw_check_icon :: proc(dl: ^Draw_List, cx, cy: f32, color: Color) {
 	draw_ui_icon(dl, .Check, cx, cy, 13.5, color)
 }
 
-// Crisp Retina CoreGraphics Bezier brand logo for every coding agent:
-// 0=Claude, 1=Codex, 2=Pi, 3=Gemini, 4=OpenCode, 5=Aider, 6=Amp
-draw_agent_logo :: proc(dl: ^Draw_List, logo_id: i32, cx, cy, size_pt: f32, color: Color) {
+// Brand logos the platform layer can draw; the values are its ids (diri_os_agent_logo).
+Logo_Kind :: enum i8 {
+	None     = -1,
+	Claude   = 0,
+	Codex    = 1,
+	Pi       = 2,
+	Gemini   = 3,
+	OpenCode = 4,
+	Cursor   = 5,
+	Amp      = 6,
+	GitHub   = 7,
+	Slack    = 8,
+	Linear   = 9,
+	Notion   = 10,
+	Figma    = 11,
+	Vercel   = 12,
+	Sentry   = 13,
+	Git      = 14,
+}
+
+// Crisp Retina CoreGraphics Bezier brand logo for every coding agent
+draw_agent_logo :: proc(dl: ^Draw_List, logo_id: Logo_Kind, cx, cy, size_pt: f32, color: Color) {
 	g: Glyph
-	if !diri_os_agent_logo(logo_id, size_pt, &g) do return
+	if !diri_os_agent_logo(i32(logo_id), size_pt, &g) do return
 	draw_push(dl, Quad{
 		x = cx - g.w * 0.5, y = cy - g.h * 0.5, w = g.w, h = g.h,
 		r = color[0], g = color[1], b = color[2], a = color[3],
 		kind = 1,
 		u0 = g.u0, v0 = g.v0, u1 = g.u1, v1 = g.v1,
 	})
-}
-
-agent_brand_color :: proc(logo_id: i32, th: ^Theme, muted: bool = false) -> Color {
-	if muted do return th.text_muted
-	switch logo_id {
-	case 0: return rgba_hex(0xD97757) // Claude terracotta
-	case 1: return th.text            // Codex / OpenAI crisp ink
-	case 2: return th.status_active   // Pi emerald
-	case 3: return rgba_hex(0x60A5FA) // Gemini blue
-	case 4: return th.text_secondary  // OpenCode
-	case 5: return th.status_active   // Aider
-	case 6: return rgba_hex(0xF59E0B) // Amp amber
-	}
-	return th.text_secondary
 }
 
 // Subtle dashed outline (the split drop preview)

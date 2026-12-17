@@ -111,16 +111,16 @@ test_sidebar_swipe_frames :: proc(t: ^testing.T) {
 	// 2. Right marks a finished, read session unread.
 	d := find_agent_idx_by_id(&g_app, "s-d")
 	g_app.agents[d].status_completed_at = diri_now_unix()
-	g_app.agents[d].has_reply = false
+	g_app.agents[d].unread = .No
 	testing.expect(t, status_can_mark_unread(&g_app, d), "d can be marked unread")
 	sw_gesture("s-d", 110, -2, shot = "swipe-03-unread-mid")
-	testing.expect(t, g_app.agents[d].has_reply, "swipe right marks unread")
+	testing.expect(t, g_app.agents[d].unread != .No, "swipe right marks unread")
 	sc_shot("swipe-04-unread")
 
 	// 3. The same swipe on the now unread row marks it read; the row stops where the name fits.
 	sw_gesture("s-d", 200, -2, shot = "swipe-05-read-mid")
-	testing.expect(t, !g_app.agents[d].has_reply, "swipe right on an unread row marks it read")
-	testing.expect(t, !g_app.agents[d].status_forced_unread, "and drops the manual mark")
+	testing.expect(t, g_app.agents[d].unread == .No, "swipe right on an unread row marks it read")
+	testing.expect(t, g_app.agents[d].unread != .Marked, "and drops the manual mark")
 	testing.expect_value(t, g_app.sb_swipe.off.value, 0) // sprung home
 	x0, y0 := sc_at("s-d")
 	sc_frame(Event{kind = .Scroll, x = x0, y = y0, key = Key_Code(1), phase = i32(Scroll_Phase.Began)})
@@ -147,7 +147,7 @@ test_sidebar_swipe_frames :: proc(t: ^testing.T) {
 	// 5. Right on a row with nothing to mark only rubber-bands; a cancelled swipe does nothing.
 	e := find_agent_idx_by_id(&g_app, "s-e")
 	sw_gesture("s-e", 200, 0, shot = "swipe-06-nothing-right")
-	testing.expect(t, !g_app.agents[e].has_reply, "nothing to mark")
+	testing.expect(t, g_app.agents[e].unread == .No, "nothing to mark")
 	sw_gesture("s-e", -150, 0, end = .Cancelled)
 	testing.expect(t, !sbg_settled_now(&g_app, e), "cancelled swipe does nothing")
 
@@ -184,66 +184,66 @@ test_sb_swipe_mark_unread_terminal :: proc(t: ^testing.T) {
 	app.active_agent = -1
 	app.agent_count = 1
 	a := &app.agents[0]
-	a^ = Agent_Thread{kind = .Terminal, term_slot = -1, browser_slot = -1, note_slot = -1, group = -1, term_agent = .Claude}
+	a^ = Agent_Thread{data = Terminal_Data{agent = .Claude}, group = -1}
 	a.id_len = copy(a.id_buf[:], "dt0123456789abcdef")
 
 	_, right := sb_swipe_acts(app, 0, .Active)
 	testing.expect_value(t, right, Sb_Swipe_Act.Mark_Unread)
 	sb_swipe_run(app, 0, right)
-	testing.expect(t, a.has_reply, "a row not opened since launch is marked unread")
+	testing.expect(t, a.unread != .No, "a row not opened since launch is marked unread")
 	testing.expect_value(t, resolve_agent_status(a), Thread_Status.Completed) // the sidebar dot, no screen needed
 	_, right = sb_swipe_acts(app, 0, .Active)
 	testing.expect_value(t, right, Sb_Swipe_Act.Mark_Read)
 	sb_swipe_run(app, 0, right)
-	testing.expect(t, !a.has_reply && !a.status_forced_unread, "and back to read")
+	testing.expect(t, a.unread == .No, "and back to read")
 
 	ts := term_session_create(80, 24)
 	defer term_session_destroy(ts)
 	app.terms[0] = ts
-	a.term_slot = 0
+	row_terminal(a).slot = 0
 	ts.launch_agent, ts.agent_kind = .Claude, .Claude
 	ts.status = .Done
 	term_reducer_on_user_input(ts) // typed into after the turn ended
 	testing.expect_value(t, ts.status, Term_Status.Idle)
 	_ = term_poll_row(app, 0, ts, app.elapsed_sec)
-	testing.expect(t, !a.has_reply)
+	testing.expect(t, a.unread == .No)
 	_, right = sb_swipe_acts(app, 0, .Active)
 	testing.expect_value(t, right, Sb_Swipe_Act.Mark_Unread)
 	sb_swipe_run(app, 0, right)
 	for _ in 0 ..< 3 do _ = term_poll_row(app, 0, ts, app.elapsed_sec)
-	testing.expect(t, a.has_reply, "the mark survives later frames")
+	testing.expect(t, a.unread != .No, "the mark survives later frames")
 	testing.expect_value(t, resolve_agent_status(a), Thread_Status.Completed)
 
 	mark_agent_seen(app, 0) // opened
 	_ = term_poll_row(app, 0, ts, app.elapsed_sec)
-	testing.expect(t, !a.has_reply, "visiting reads it")
+	testing.expect(t, a.unread == .No, "visiting reads it")
 
 	sb_swipe_run(app, 0, .Mark_Unread)
 	ts.status = .Working
 	_ = term_poll_row(app, 0, ts, app.elapsed_sec)
 	ts.status = .Idle
 	_ = term_poll_row(app, 0, ts, app.elapsed_sec)
-	testing.expect(t, !a.has_reply, "a new turn drops the mark")
+	testing.expect(t, a.unread == .No, "a new turn drops the mark")
 
 	// The row on screen, its turn just ended: the mark holds while it stays on screen, typed into or
 	// not, and goes when the row is opened again.
 	ts.status = .Done
 	app.active_agent = 0
 	_ = term_poll_row(app, 0, ts, app.elapsed_sec)
-	testing.expect(t, !a.has_reply && a.seen_term_done, "on screen, a finished turn is read")
+	testing.expect(t, a.unread == .No && row_terminal(a).seen_done, "on screen, a finished turn is read")
 	_, right = sb_swipe_acts(app, 0, .Active)
 	testing.expect_value(t, right, Sb_Swipe_Act.Mark_Unread)
 	sb_swipe_run(app, 0, right)
 	for _ in 0 ..< 3 do _ = term_poll_row(app, 0, ts, app.elapsed_sec)
-	testing.expect(t, a.has_reply, "the mark holds on screen")
+	testing.expect(t, a.unread != .No, "the mark holds on screen")
 	term_reducer_on_user_input(ts)
 	_ = term_poll_row(app, 0, ts, app.elapsed_sec)
-	testing.expect(t, a.has_reply, "typing does not read it")
+	testing.expect(t, a.unread != .No, "typing does not read it")
 	mark_agent_seen(app, 0) // what select_agent and focus_split_pane do for it
 	_ = term_poll_row(app, 0, ts, app.elapsed_sec)
-	testing.expect(t, !a.has_reply && !a.status_forced_unread, "opening it again does")
+	testing.expect(t, a.unread == .No, "opening it again does")
 	app.active_agent = -1
-	a.term_agent, ts.launch_agent, ts.agent_kind = .Shell, .Shell, .Shell
+	row_terminal(a).agent, ts.launch_agent, ts.agent_kind = .Shell, .Shell, .Shell
 	testing.expect(t, !status_can_mark_unread(app, 0), "an idle shell has nothing to mark")
 	ts.status = .Done
 	testing.expect(t, status_can_mark_unread(app, 0), "a shell whose command finished does")

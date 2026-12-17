@@ -67,7 +67,7 @@ slash_build_candidates :: proc(items: []Agent_Command, query: string, out: []Men
 	for k in 0 ..< n {
 		it := &items[hits[k].idx]
 		c := &out[k]
-		c^ = Mention_Candidate{kind = .Command, is_command = true, score = hits[k].score}
+		c^ = Mention_Candidate{payload = Mention_Command{}, score = hits[k].score}
 		h := strings.concatenate({"/", it.name}, context.temp_allocator)
 		c.handle_len = min(len(h), len(c.handle_buf))
 		copy(c.handle_buf[:c.handle_len], h[:c.handle_len])
@@ -138,7 +138,6 @@ slash_apply_completion :: proc(f: ^Text_Field, st: ^Mention_Popup_State, idx: in
 	f.cursor = min(n, s0 + len(name) + 1)
 	f.cursor_active = true
 	f.sel_anchor = -1
-	f.select_all = false
 	f.marked_len = 0
 	f.stick_bottom = true
 	mention_popup_close(st)

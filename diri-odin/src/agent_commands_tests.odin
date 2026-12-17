@@ -295,7 +295,7 @@ test_slash_menu_composer_popup :: proc(t: ^testing.T) {
 	mention_popup_sync(&st, "/sec ", 5)
 	testing.expect(t, !st.open, "a space ends the name")
 	mention_popup_sync(&st, "@", 1)
-	testing.expect(t, st.open && !st.candidates[0].is_command, "@ is still the agent picker")
+	testing.expect(t, st.open && mention_candidate_kind(&st.candidates[0]) != .Command, "@ is still the agent picker")
 }
 
 // Claude, the way daemon_launch_thread_turn starts it: the typed "/hello world" goes out as the

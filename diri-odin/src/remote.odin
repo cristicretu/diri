@@ -90,7 +90,7 @@ g_remote: Remote_Registry
 REMOTE_ID_PREFIX :: "r:"
 
 remote_agent_is :: proc(a: ^Agent_Thread) -> bool {
-	return a.kind == .Terminal && a.id_len > 2 && a.id_buf[0] == 'r' && a.id_buf[1] == ':'
+	return row_kind(a) == .Terminal && a.id_len > 2 && a.id_buf[0] == 'r' && a.id_buf[1] == ':'
 }
 
 remote_agent_sid :: proc(a: ^Agent_Thread) -> string {
@@ -374,18 +374,15 @@ remote_make_row :: proc(app: ^App_State, r: Remote_Record, at_front: bool) -> in
 	if idx < 0 do return -1
 	a := &app.agents[idx]
 	a^ = Agent_Thread{
-		kind         = .Terminal,
-		term_slot    = -1,
-		browser_slot = -1,
-		note_slot    = -1,
-		term_agent   = r.agent,
-		group        = remote_group_for_path(app, r.project),
-		sort_ts      = r.ts > 0 ? r.ts : diri_now_unix(),
+		data    = Terminal_Data{agent = r.agent},
+		group   = remote_group_for_path(app, r.project),
+		sort_ts = r.ts > 0 ? r.ts : diri_now_unix(),
 	}
 	a.id_len = copy(a.id_buf[:], id)
 	a.parent_id_len = copy(a.parent_id_buf[:], r.parent)
-	a.term_cwd_len = copy(a.term_cwd_buf[:], r.cwd)
-	a.term_group_path_len = copy(a.term_group_path_buf[:], r.project)
+	td := row_terminal(a)
+	td.cwd_len = copy(td.cwd_buf[:], r.cwd)
+	a.project_path_len = copy(a.project_path_buf[:], r.project)
 	title := len(r.title) > 0 ? r.title : tui_agent_display_name(r.agent)
 	a.title_len = copy(a.title_buf[:], title)
 	a.named = r.named
@@ -529,8 +526,9 @@ remote_origins_destroy :: proc() {
 // connection multiplexes.
 remote_ensure_terminal :: proc(app: ^App_State, idx: int) -> ^Term_Session {
 	a := &app.agents[idx]
+	td := row_terminal(a)
 	ri := remote_record_index(remote_agent_sid(a))
-	if ri < 0 do return nil
+	if td == nil || ri < 0 do return nil
 	rec := &g_remote.records[ri]
 	cn := remote_host_conn(rec.host)
 	if cn == nil do return nil
@@ -560,7 +558,7 @@ remote_ensure_terminal :: proc(app: ^App_State, idx: int) -> ^Term_Session {
 	term_end_attach_remote(ts, rec) // term_end.odin: host name, ended state already known
 	diri_os_watch_extra_fd(ts.master_fd)
 	app.terms[slot] = ts
-	a.term_slot = slot
+	td.slot = slot
 	for l, i in g_remote.links {
 		if l.app_fd == ts.master_fd {
 			unordered_remove(&g_remote.links, i)

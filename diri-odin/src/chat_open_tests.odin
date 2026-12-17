@@ -39,7 +39,7 @@ test_chat_opens_at_its_end_and_holds_still_while_older_messages_arrive :: proc(t
 	d.state.prefs.onboarding_completed = true
 	append(&d.state.groups, Store_Group{name = strings.clone("parser"), path = strings.clone(home)})
 	for id in ([]string{"o-long", "o-short"}) {
-		th := Store_Thread{id = strings.clone(id), title = strings.clone(id), cwd = strings.clone(home), model_id = strings.clone("claude-opus-5-5"), last_provider = strings.clone("claude"), updated_at = 1, live_from = -1, steer_ok = true}
+		th := Store_Thread{id = strings.clone(id), title = strings.clone(id), cwd = strings.clone(home), model_id = strings.clone("claude-opus-5-5"), last_provider = .Claude, updated_at = 1, live_from = -1, steer_ok = true}
 		for i in 0 ..< (id == "o-long" ? N : 2) {
 			m := Store_Message{from_user = i % 2 == 0, model_id = strings.clone("claude-opus-5-5")}
 			m.text = i % 2 == 0 ? fmt.aprintf("Question %d about the parser", i) : fmt.aprintf("## Answer %d\n\n%s\n\n- one\n- two with `code`\n\n```odin\nx := %d\n```", i, strings.repeat("The reader waits for more input when a line ends early. ", 3 + i % 7, context.temp_allocator), i)
@@ -161,7 +161,7 @@ test_chat_first_frame_covers_the_view :: proc(t: ^testing.T) {
 	d.state.prefs.onboarding_completed = true
 	append(&d.state.groups, Store_Group{name = strings.clone("parser"), path = strings.clone(home)})
 	for id, k in KINDS {
-		th := Store_Thread{id = strings.clone(id), title = strings.clone(id), cwd = strings.clone(home), model_id = strings.clone("claude-opus-5-5"), last_provider = strings.clone("claude"), updated_at = 1, live_from = -1, steer_ok = true}
+		th := Store_Thread{id = strings.clone(id), title = strings.clone(id), cwd = strings.clone(home), model_id = strings.clone("claude-opus-5-5"), last_provider = .Claude, updated_at = 1, live_from = -1, steer_ok = true}
 		for i in 0 ..< 300 {
 			m := Store_Message{from_user = i % 2 == 0, model_id = strings.clone("claude-opus-5-5")}
 			kind := k < 4 ? k : i / 2 % 4
@@ -215,8 +215,7 @@ test_chat_first_frame_covers_the_view :: proc(t: ^testing.T) {
 		}
 		frame(size.x, size.y)
 		th := theme_build(.Neutral, true, false)
-		lines: [1]string
-		got := measure_chat_content_height(&g_app, &g_app.agents[ai], live, g_app.chat_h_cache.laid_w, g_app.chat_h_cache.laid_sm, &th, false, lines[:], g_app.reply_inset)
+		got := measure_chat_content_height(&g_app, &g_app.agents[ai], live, g_app.chat_h_cache.laid_w, g_app.chat_h_cache.laid_sm, &th, false, g_app.reply_inset)
 		testing.expectf(t, abs(got - sc.content_h) < 0.6, "%s at %v: measured %.1f, drawn %.1f", id, size, got, sc.content_h)
 	}
 }

@@ -122,7 +122,7 @@ sb_swipe_acts :: proc(app: ^App_State, idx: int, sec: Sbg_Section) -> (left, rig
 	case:
 		left = .Settle
 	}
-	if app.agents[idx].has_reply do right = .Mark_Read
+	if app.agents[idx].unread != .No do right = .Mark_Read
 	else if status_can_mark_unread(app, idx) do right = .Mark_Unread
 	return
 }
@@ -184,7 +184,7 @@ sb_swipe_event :: proc(app: ^App_State, sg: ^Sidebar_Geom, ev: Event, list_ok: b
 		s.mode, s.idx, s.acc_x, s.acc_y, s.raw, s.ate, s.armed, s.preview_hold = .Scrolling, -1, 0, 0, 0, false, false, 0
 		s.travel = 0
 		vel_reset(&s.vel)
-		if !list_ok || !rect_contains(sg.list_vp_r, ev.x, ev.y) || app.sb_drag.active do return false
+		if !list_ok || !rect_contains(sg.list_vp_r, ev.x, ev.y) || sb_drag_active(&app.sb_drag) do return false
 		for ri in 0 ..< sg.row_count {
 			row := sg.rows[ri]
 			if row.kind != .Agent || !rect_contains(row.r, ev.x, ev.y) do continue

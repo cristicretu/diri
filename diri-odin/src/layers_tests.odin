@@ -196,10 +196,10 @@ test_layers_take_input_where_they_are_drawn :: proc(t: ^testing.T) {
 	// 3. It goes with its composer: another kind of tab in front has the keys to itself.
 	ly_click(g_perm_ui.ctrl_r)
 	testing.expect(t, g_perm_ui.menu_open)
-	g_app.agents[g_app.active_agent].kind = .Note
+	g_app.agents[g_app.active_agent].data = Note_Data{}
 	sc_settle(3)
 	testing.expect(t, !g_perm_ui.menu_open, "closed with the composer it belongs to")
-	g_app.agents[g_app.active_agent].kind = .Chat
+	g_app.agents[g_app.active_agent].data = Chat_Data{}
 	sc_settle(3)
 
 	// 4. ⌘K over a page inside Settings: Esc closes the palette and leaves the page where it is.
@@ -385,10 +385,10 @@ test_layers_paint_and_input_walk_one_order :: proc(t: ^testing.T) {
 	// A row pressed before a sheet opens over it is let go when the button is.
 	px, py := sc_at("s-b")
 	sc_frame(Event{kind = .Mouse_Down, x = px, y = py, key = Key_Code(1)})
-	testing.expect(t, g_app.mouse_down && g_app.sb_drag.kind != .None)
+	testing.expect(t, g_app.mouse_down && g_app.sb_drag.phase != nil)
 	mcpx_palette_open(&g_app)
 	sc_frame(Event{kind = .Mouse_Up, x = px, y = py})
-	testing.expect(t, !g_app.mouse_down && g_app.sb_drag.kind == .None, "the press ended")
+	testing.expect(t, !g_app.mouse_down && g_app.sb_drag.phase == nil, "the press ended")
 	testing.expect(t, mcpx_palette_is_open())
 	g_mcpx_pal.open = false
 	select_agent(&g_app, find_agent_idx_by_id(&g_app, "s-a"))

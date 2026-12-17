@@ -77,7 +77,7 @@ test_sidebar_drop_settle_frames :: proc(t: ^testing.T) {
 		sd_drag_to("s-c", sx, sy, theme, "01-over-settled", after = 2)
 		testing.expect(t, sbg_settled_now(&g_app, c), "dropped on Settled: settled")
 		when ODIN_OS == .Darwin do testing.expect(t, ad_dissolving(c), "it crumbles as a settle does")
-		testing.expect(t, g_app.sb_drag.kind == .None, "the drag is over")
+		testing.expect(t, g_app.sb_drag.phase == nil, "the drag is over")
 		sc_settle(90)
 		g_ad_motion = false
 		sync.mutex_unlock(&g_ad_test_mu)
@@ -117,7 +117,8 @@ test_sidebar_drop_settle_frames :: proc(t: ^testing.T) {
 		zx, zy = sd_mid(sbd_zone(&sg))
 		sd_drag_to("s-c", zx, zy, after = 0)
 		testing.expect(t, !sbg_settled_now(&g_app, c), "dropped on list with collapsed folder: un-settled")
-		testing.expect(t, g_app.sb_drag.settling && g_app.sb_drag.settle_y_sp.target < sg.sbg.shelf_r[1].y, "release spring does not aim back into Settled")
+		settle, settling := g_app.sb_drag.phase.(Sidebar_Drag_Settling)
+		testing.expect(t, settling && settle.y_sp.target < sg.sbg.shelf_r[1].y, "release spring does not aim back into Settled")
 		sc_settle()
 	}
 }

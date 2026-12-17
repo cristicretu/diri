@@ -28,7 +28,7 @@ platform_keys_filter :: proc(events: []Event) {
 platform_keys_in_terminal :: proc() -> bool {
 	a := g_app.active_agent
 	if g_app.onboarding.active || g_app.beh.overlay_count > 0 || rename_active() || chat_find_focused(&g_app) do return false
-	return a >= 0 && a < g_app.agent_count && g_app.agents[a].kind == .Terminal
+	return a >= 0 && a < g_app.agent_count && row_kind(&g_app.agents[a]) == .Terminal
 }
 
 // ⌘T new session, ⌘N new session, ⌘K palette, ⌘P open folder: plain Ctrl reaches them in a terminal.

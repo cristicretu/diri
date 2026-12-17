@@ -67,7 +67,7 @@ sbc_next :: proc(app: ^App_State, ids: []Sbsel_Id) -> (next: Sbsel_Id) {
 	can :: proc(app: ^App_State, ids: []Sbsel_Id, i: int) -> bool {
 		if i < 0 || i >= app.agent_count || i == app.active_agent do return false
 		id := agent_id(&app.agents[i])
-		if len(id) == 0 || sbc_in(ids, id) || app.agents[i].dup_hidden || sbg_settled_now(app, i) do return false
+		if len(id) == 0 || sbc_in(ids, id) || row_dup_hidden(&app.agents[i]) || sbg_settled_now(app, i) do return false
 		v, _ := ui_view_get(&app.ui_view, id)
 		return v.snoozed_until <= diri_now_unix()
 	}
@@ -338,7 +338,7 @@ sbc_facts :: proc(app: ^App_State) -> (title, name: string, busy: int) {
 		i := find_agent_idx_by_id(app, sbsel_id_str(&st.ids[k]))
 		if i < 0 do continue
 		if first < 0 do first = i
-		if app.agents[i].is_thinking || resolve_agent_status(&app.agents[i]) == .Working do busy += 1
+		if row_working(&app.agents[i]) || resolve_agent_status(&app.agents[i]) == .Working do busy += 1
 	}
 	if st.ids_n > 1 do return fmt.tprintf(SBC_STRINGS[app.locale][.Title_Many], st.ids_n), "", busy
 	if first >= 0 do name = agent_title(&app.agents[first], app.locale)

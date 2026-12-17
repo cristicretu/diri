@@ -108,7 +108,6 @@ home_send_render_main :: proc(args: []string) -> int {
 		flags := posix.fcntl(fds[1], .GETFL)
 		posix.fcntl(fds[1], .SETFL, flags | i32(posix.O_Flags{.NONBLOCK}))
 		g_app.client.fd = i32(fds[1])
-		g_app.client.connected = true
 	}
 	g_app.dark_mode = !has(args, "light")
 	g_themes.builtin_auto = false

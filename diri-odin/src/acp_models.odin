@@ -636,5 +636,5 @@ test_acp_model_names :: proc(t: ^testing.T) {
 	R(t, "opus", "")
 	testing.expect_value(t, acp_model_label("acp:opencode/opencode-go/beam-contributor"), "beam-contributor")
 	spec := model_spec_by_id("acp:opencode/opencode-go/beam-contributor")
-	testing.expect(t, spec.provider == .Acp && spec.id == "acp:opencode/opencode-go/beam-contributor" && spec.logo_id == 4)
+	testing.expect(t, spec.provider == .Acp && spec.id == "acp:opencode/opencode-go/beam-contributor" && spec.logo_id == .OpenCode)
 }

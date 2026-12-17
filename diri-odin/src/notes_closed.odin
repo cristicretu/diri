@@ -171,20 +171,18 @@ notes_hydrate_keep :: proc(nc: ^Notes_Closed, s: Note_Summary, dir := "") -> boo
 // close_session_at hook for a note row. Returns true when the note was blank and its file went to
 // the trash (nothing left to undo).
 note_on_close :: proc(app: ^App_State, idx: int) -> (discarded: bool) {
-	if idx < 0 || idx >= app.agent_count || app.agents[idx].kind != .Note do return false
+	if idx < 0 || idx >= app.agent_count || row_kind(&app.agents[idx]) != .Note do return false
 	a := &app.agents[idx]
-	nid := a.note_id_len > 0 ? strings.clone(string(a.note_id_buf[:a.note_id_len]), context.temp_allocator) : ""
+	nid := strings.clone(row_note_id(a), context.temp_allocator)
 	if len(nid) == 0 do return false
 	title := a.title_len > 0 ? string(a.title_buf[:a.title_len]) : NOTE_UNTITLED
-	if a.note_slot >= 0 && a.note_slot < MAX_NOTE_SESSIONS && app.note_used[a.note_slot] && app.notes[a.note_slot] != nil {
-		ed := app.notes[a.note_slot]
+	if ed := row_note(app, a); ed != nil {
 		if ed.loaded {
 			note_commit_active_field(ed)
 			title = ed.doc.title
 			if note_doc_is_blank(&ed.doc) {
 				ed.dirty = false // nothing to save: the file goes to the trash
-				app_note_slot_release(app, a.note_slot)
-				a.note_slot = -1
+				row_release(app, a)
 				_ = note_move_to_trash(nid, g_notes_closed.dir)
 				notes_closed_forget(&g_notes_closed, nid)
 				return true
@@ -207,12 +205,10 @@ notes_discard_blank_on_leave :: proc(app: ^App_State) {
 	g_note_leave_len = copy(g_note_leave_id[:], cur)
 	if pn == 0 do return
 	idx := find_agent_idx_by_id(app, string(prev_copy[:pn]))
-	if idx < 0 || app.agents[idx].kind != .Note do return
+	if idx < 0 || row_kind(&app.agents[idx]) != .Note do return
 	if si, _ := find_split_for_agent(app, idx); si >= 0 do return
-	a := &app.agents[idx]
-	if a.note_slot < 0 || a.note_slot >= MAX_NOTE_SESSIONS || !app.note_used[a.note_slot] || app.notes[a.note_slot] == nil do return
-	ed := app.notes[a.note_slot]
-	if !ed.loaded do return
+	ed := row_note(app, &app.agents[idx])
+	if ed == nil || !ed.loaded do return
 	note_commit_active_field(ed)
 	if !note_doc_is_blank(&ed.doc) do return
 	close_session_at(app, idx, false)

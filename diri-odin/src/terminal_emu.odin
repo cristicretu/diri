@@ -252,20 +252,20 @@ Term_Session :: struct {
 	sb_gen:              u32, // history rows were trimmed or erased: their numbers shifted (phone_term.odin)
 }
 
-tui_agent_logo_id :: proc(k: Tui_Agent_Kind) -> i32 {
+tui_agent_logo_id :: proc(k: Tui_Agent_Kind) -> Logo_Kind {
 	switch k {
-	case .Shell, .Generic: return -1
-	case .Claude:          return 0
-	case .Codex:           return 1
-	case .Pi:              return 2
-	case .Gemini, .Antigravity: return 3
-	case .OpenCode:        return 4
-	case .Cursor:          return 5
-	case .Amp:             return 6
+	case .Shell, .Generic: return .None
+	case .Claude:          return .Claude
+	case .Codex:           return .Codex
+	case .Pi:              return .Pi
+	case .Gemini, .Antigravity: return .Gemini
+	case .OpenCode:        return .OpenCode
+	case .Cursor:          return .Cursor
+	case .Amp:             return .Amp
 	case .Aider, .Cline, .Copilot, .Devin, .Droid, .Grok, .Hermes, .Kilo, .Kimi, .Kiro, .Maki, .Qoder:
-		return -1
+		return .None
 	}
-	return -1
+	return .None
 }
 
 tui_agent_display_name :: proc(k: Tui_Agent_Kind) -> string {
