@@ -21,12 +21,11 @@ pt_click :: proc(x, y: f32) {
 }
 
 // The home screen's pills and launcher chips, laid out the way app_frame does.
-@(private = "file")
-pt_launchpad :: proc() -> Launchpad_Geom {
-	lay := compute_shell_layout(PT_W, PT_H, g_app.sidebar_side, g_app.sidebar_width, 1.0, -1.0)
+pt_launchpad :: proc(w: f32 = PT_W, h: f32 = PT_H) -> Launchpad_Geom {
+	lay := compute_shell_layout(w, h, g_app.sidebar_side, g_app.sidebar_width, 1.0, -1.0)
 	sheet := lay.sheet_r
 	hdr_h := toolbar_row_height(toolbar_row_center_y())
-	col_x, col_w, _ := chat_column_rect(chat_wrap_sheet(sheet, PT_W, PT_H), true)
+	col_x, col_w, _ := chat_column_rect(chat_wrap_sheet(sheet, w, h), true)
 	comp_h := composer_desired_height(&g_app.composer_field, col_w, true, len(g_app.composer_attachments))
 	home_block_h: f32 = 32.0 + 22.0 + 112.0 + 18.0 + (32.0 * 2 + 8.0)
 	home_top_y := max(sheet.y + hdr_h + 24.0, sheet.y + (sheet.h - home_block_h) * 0.44)
@@ -197,21 +196,18 @@ test_checkout_menu_worktree_picks_default_branch :: proc(t: ^testing.T) {
 	lg := pt_launchpad()
 	if !testing.expect(t, lg.has_checkout, "home shows checkout pill") do return
 
-	// Open the menu, click New worktree, then reopen to inspect the rendered menu.
+	// Open the menu, pick main, then reopen to inspect the rendered menu.
 	pt_click(lg.checkout_pill_r.x + lg.checkout_pill_r.w * 0.5, lg.checkout_pill_r.y + lg.checkout_pill_r.h * 0.5)
 	if !testing.expect(t, behavior_is_open(&g_app.beh, ID_CHECKOUT_MENU), "checkout menu opened") do return
 	sc_shot("checkout-01-local")
 
 	popup, ckm := ckm_popup_rect(&g_app, lg.checkout_pill_r, PT_W, PT_H)
-	wt_row := -1
-	for r, i in ckm.rows[:ckm.count] {
-		if r.kind == .Checkout && r.idx == 1 {
-			wt_row = i
-			break
-		}
+	main_row := -1
+	for i in ckm.fixed ..< ckm.count {
+		if checkout_branch_at(&g_app.checkout, ckm_row(&ckm, i).idx - 1) == "main" do main_row = i
 	}
-	if !testing.expect(t, wt_row >= 0, "New worktree row present") do return
-	ir := ckm_item_rect(popup, &ckm, wt_row)
+	if !testing.expect(t, main_row >= 0, "main row present") do return
+	ir := ckm_item_rect(popup, &ckm, main_row)
 	pt_click(ir.x + ir.w * 0.5, ir.y + ir.h * 0.5)
 	testing.expect_value(t, g_app.checkout.mode, Checkout_Mode.New_Worktree)
 	testing.expect_value(t, checkout_selected_branch(&g_app.checkout), "main")
@@ -220,4 +216,71 @@ test_checkout_menu_worktree_picks_default_branch :: proc(t: ^testing.T) {
 	pt_click(lg.checkout_pill_r.x + lg.checkout_pill_r.w * 0.5, lg.checkout_pill_r.y + lg.checkout_pill_r.h * 0.5)
 	if !testing.expect(t, behavior_is_open(&g_app.beh, ID_CHECKOUT_MENU), "checkout menu reopened") do return
 	sc_shot("checkout-02-worktree-main")
+
+	// Typing goes to the branch search, not the composer; Enter picks the first match.
+	type_text :: proc(s: string) {
+		ev := Event{kind = .Text, text_len = i32(len(s))}
+		copy(ev.text[:], s)
+		sc_frame(ev)
+		sc_settle(3)
+	}
+	before, _ := ckm_popup_rect(&g_app, pt_launchpad().checkout_pill_r, PT_W, PT_H)
+	type_text("branch 7")
+	popup, ckm = ckm_popup_rect(&g_app, pt_launchpad().checkout_pill_r, PT_W, PT_H)
+	testing.expect_value(t, ckm.count - ckm.fixed, 12) // 07 17 27 37 47 57 67 70 71 72 73 74
+	testing.expect_value(t, popup.y, before.y)
+	testing.expect_value(t, g_app.composer_field.len, 0)
+	sc_shot("checkout-03-search")
+	for _ in 0 ..< 9 do sc_frame(Event{kind = .Key_Down, key = .Down})
+	sc_settle(3)
+	sc_shot("checkout-04-search-scrolled")
+	type_text("zz")
+	sc_shot("checkout-05-no-results")
+	sc_frame(Event{kind = .Key_Down, key = .Enter})
+	testing.expect(t, behavior_is_open(&g_app.beh, ID_CHECKOUT_MENU), "Enter with no results picks nothing")
+	for _ in 0 ..< 2 do sc_frame(Event{kind = .Key_Down, key = .Backspace})
+	type_text("3")
+	sc_frame(Event{kind = .Key_Down, key = .Enter})
+	sc_settle()
+	testing.expect(t, !behavior_is_open(&g_app.beh, ID_CHECKOUT_MENU), "Enter picks and closes")
+	testing.expect_value(t, checkout_selected_branch(&g_app.checkout), "a-branch-73")
+	testing.expect_value(t, g_app.beh.focused_id, ID_COMPOSER_INPUT)
+
+	// A new session, after visiting another project, starts from the same branch.
+	start_new_chat_home(&g_app, 1)
+	sc_settle()
+	start_new_chat_home(&g_app, 0)
+	sc_settle()
+	testing.expect_value(t, g_app.checkout.mode, Checkout_Mode.New_Worktree)
+	testing.expect_value(t, checkout_selected_branch(&g_app.checkout), "a-branch-73")
+	lg = pt_launchpad()
+	pt_click(lg.checkout_pill_r.x + lg.checkout_pill_r.w * 0.5, lg.checkout_pill_r.y + lg.checkout_pill_r.h * 0.5)
+	sc_shot("checkout-06-remembered")
+	behavior_dismiss_top(&g_app.beh)
+
+	// With a host added, the machine is its own pill; on the host the branch pill goes away.
+	saved_remote := g_remote
+	g_remote = {booted = true, no_persist = true}
+	defer {
+		delete(g_remote.list_seen)
+		delete(g_remote.hosts)
+		delete(g_remote.conns)
+		g_remote = saved_remote
+		g_ckm.menu = .Branch
+	}
+	append(&g_remote.hosts, Remote_Host_Entry{name = "forge"})
+	append(&g_remote.conns, nil)
+	append(&g_remote.list_seen, 0)
+	sc_settle()
+	sc_shot("checkout-07-pills-with-host")
+	lg = pt_launchpad()
+	pt_click(lg.machine_pill_r.x + 20, lg.machine_pill_r.y + 12)
+	testing.expect(t, behavior_is_open(&g_app.beh, ID_CHECKOUT_MENU), "machine menu opened")
+	sc_shot("checkout-08-machine-menu")
+	sc_frame(Event{kind = .Key_Down, key = .Down})
+	sc_frame(Event{kind = .Key_Down, key = .Enter})
+	sc_settle()
+	testing.expect_value(t, g_remote.machine, 1)
+	testing.expect(t, !pt_launchpad().has_checkout, "no branch pill on a host")
+	sc_shot("checkout-09-on-host")
 }

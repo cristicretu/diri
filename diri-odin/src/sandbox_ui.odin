@@ -48,8 +48,6 @@ Sandbox_Str :: enum u8 {
 	Field_Cpus,
 	Field_Memory,
 	Field_Allow_Network,
-	Install_Hint,
-	Settings_Link,
 	Unsupported_Platform,
 	Cpus_Fmt,
 }
@@ -86,8 +84,6 @@ SANDBOX_STRINGS := [Locale][Sandbox_Str]string{
 		.Field_Cpus           = "CPUs",
 		.Field_Memory         = "Memory",
 		.Field_Allow_Network  = "Allow network",
-		.Install_Hint         = "Install Apple Container or Tart in Settings to run sessions in a sandbox",
-		.Settings_Link        = "Settings › Sandboxes",
 		.Unsupported_Platform = "Local sandboxes require macOS on Apple Silicon.",
 		.Cpus_Fmt             = "%d CPUs",
 	},
@@ -121,8 +117,6 @@ SANDBOX_STRINGS := [Locale][Sandbox_Str]string{
 		.Field_Cpus           = "CPUs",
 		.Field_Memory         = "Memoria",
 		.Field_Allow_Network  = "Permitir red",
-		.Install_Hint         = "Instala Apple Container o Tart en Ajustes para usar un sandbox",
-		.Settings_Link        = "Ajustes › Sandboxes",
 		.Unsupported_Platform = "Los sandboxes locales requieren macOS con Apple Silicon.",
 		.Cpus_Fmt             = "%d CPUs",
 	},
@@ -156,8 +150,6 @@ SANDBOX_STRINGS := [Locale][Sandbox_Str]string{
 		.Field_Cpus           = "CPU",
 		.Field_Memory         = "内存",
 		.Field_Allow_Network  = "允许联网",
-		.Install_Hint         = "请在设置中安装 Apple Container 或 Tart 以在沙盒中运行会话",
-		.Settings_Link        = "设置 › 沙盒",
 		.Unsupported_Platform = "本地沙盒需要搭载 Apple Silicon 的 macOS。",
 		.Cpus_Fmt             = "%d 核",
 	},
@@ -738,23 +730,4 @@ sandbox_settings_text :: proc(app: ^App_State, e: Event) -> bool {
 	if !u.form_open || u.form_focus < 0 || u.form_focus >= 4 do return false
 	field_handle_event(&g_sandbox_fields[u.form_focus], e)
 	return true
-}
-
-// Opens Settings › Sandboxes when triggered from the checkout menu's install hint.
-sandbox_open_settings_if_pending :: proc(app: ^App_State, width, height: f32) {
-	if !g_sandbox.pending_open_tab do return
-	g_sandbox.pending_open_tab = false
-	app.settings_tab = .Sandboxes
-	set_g := compute_settings_geom(app, width, height)
-	if !behavior_is_open(&app.beh, ID_SETTINGS_DIALOG) {
-		if behavior_open_overlay(&app.beh, Overlay_Layer{
-			id = ID_SETTINGS_DIALOG, kind = .Modal,
-			bounds = set_g.dlg_r,
-			trigger_id = ID_SETTINGS_TRIG, initial_focus_id = ID_SETTINGS_CLOSE,
-			trap_focus = true,
-		}) {
-			trigger_overlay_entrance(app)
-		}
-	}
-	sandbox_probe_async()
 }

@@ -1,67 +1,84 @@
 package diri
 
-// ⌘T checkout menu with machines ("Run on"): a top section picks where the session
-// runs (This Mac, each host, "Connect a host…"); the checkout section below applies to that
-// machine. On this Mac: Local / New worktree / branches as before. On a host: its clone of the
-// same repo (found by origin URL) and the branch it is on, or "Not on forge" when the host has no
-// clone. Sessions then start in that clone. The trigger reads "forge · main".
+// The two menus under the ⌘T pills beside the project.
 //
-// Layout: one list of selectable rows (keyboard roving uses the same indices) with a section
-// label above the machines and dividers between groups.
+// Branch: one list, one choice. The first row works in this folder as it is; every branch below it
+// starts a new worktree from that branch. The branches scroll, and with more of them than fit a
+// search field sits above them and takes whatever is typed. The pill reads "main" or "New worktree
+// from main".
+//
+// Machine: this Mac, a host, or a sandbox on this Mac; shown only once there is more than this Mac
+// to pick. A session on a host starts in its clone of the same repo (found by origin URL), so the
+// branch pill goes away and this one reads "forge · main". A sandbox always gets its own worktree,
+// so the branch menu then lists only what to start it from.
+//
+// Both are one overlay (ID_CHECKOUT_MENU); g_ckm.menu says which pill it hangs from.
 
 import "core:fmt"
+import "core:math"
 import "core:strings"
 
-CKM_ROW_H :: f32(30)
-CKM_NOTICE_H :: f32(40)
+CKM_ROW_H :: f32(28)
 CKM_LABEL_H :: f32(24)
 CKM_SEP_H :: f32(7)
 CKM_PAD :: f32(6)
+CKM_FIELD_H :: f32(36)
+CKM_LIST_ROWS :: 8
+CKM_MIN_W :: f32(200)
+CKM_MAX_W :: f32(360)
+
+ID_CHECKOUT_FILTER :: Widget_Id(193)
+
+Ckm_Menu :: enum u8 {
+	Branch,
+	Machine,
+}
+
+// Which menu is open (or was last), its search text and how far its branches are scrolled.
+g_ckm: struct {
+	menu:   Ckm_Menu,
+	field:  Text_Field,
+	scroll: f32,
+	w:      f32, // set when it opens
+}
 
 Ckm_Kind :: enum u8 {
 	Machine, // idx 0 = this Mac, i+1 = hosts[i]
 	Connect_Host,
+	Sandbox, // idx = profile in g_sandbox.cfg.profiles
 	Checkout, // idx = execute_checkout_menu_choice index
-	Sandbox_Mode,
-	Sandbox_Profile,  // idx = profile index in g_sandbox.cfg.profiles
-	Sandbox_Notice,   // non-interactive install hint when no runtime is installed
-	Sandbox_Settings, // opens Settings › Sandboxes
-	Remote_Clone,
 }
 
 Ckm_Row :: struct {
 	kind: Ckm_Kind,
 	idx:  int,
 	y:    f32, // offset from the popup top
-	h:    f32,
 }
 
 CKM_MAX :: 64
 
+// Rows 0 ..< fixed stand still; the branches after them scroll in `list_y`, `list_h`.
 Ckm_Layout :: struct {
 	rows:    [CKM_MAX]Ckm_Row,
-	count:   int,
+	fixed:   int,
+	count:   int, // fixed + branches listed
+	matches: []int, // branches listed, when searching (temp)
+	query:   string,
+	search:  bool,
+	list_y:  f32,
+	list_h:  f32,
 	height:  f32,
-	label_y: f32,
-	seps:    [6]f32,
-	nseps:   int,
+	label_y: f32, // "New worktree from" or "Sandbox", 0 = not shown
+	sep_y:   f32, // the one line across: under the search field, or over Connect a host…
 }
 
 @(private = "file")
-ckm_push :: proc(L: ^Ckm_Layout, kind: Ckm_Kind, idx: int, y: ^f32, h: f32 = CKM_ROW_H) {
-	if L.count >= CKM_MAX do return
-	L.rows[L.count] = Ckm_Row{kind, idx, y^, h}
-	L.count += 1
-	y^ += h
-}
-
-@(private = "file")
-ckm_sep :: proc(L: ^Ckm_Layout, y: ^f32) {
-	if L.nseps < len(L.seps) {
-		L.seps[L.nseps] = y^ + CKM_SEP_H * 0.5 - 2
-		L.nseps += 1
-	}
-	y^ += CKM_SEP_H
+ckm_push :: proc(L: ^Ckm_Layout, kind: Ckm_Kind, idx: int, y: ^f32) {
+	if L.fixed >= CKM_MAX do return
+	L.rows[L.fixed] = Ckm_Row{kind, idx, y^}
+	L.fixed += 1
+	L.count = L.fixed
+	y^ += CKM_ROW_H
 }
 
 ckm_host :: proc() -> int {
@@ -69,60 +86,167 @@ ckm_host :: proc() -> int {
 	return m > 0 && m <= len(g_remote.hosts) ? m - 1 : -1
 }
 
-ckm_layout :: proc(app: ^App_State) -> (L: Ckm_Layout) {
+// Whether a session started here goes into a sandbox on this Mac. Without a folder there is nothing
+// to put in one.
+ckm_sandboxed :: proc(app: ^App_State) -> bool {
+	return app.checkout.mode == .Sandbox && ckm_host() < 0 && sandbox_platform_supported() && ckm_has_folder(app)
+}
+
+@(private = "file")
+ckm_has_folder :: proc(app: ^App_State) -> bool {
+	g := app.new_chat_group
+	return g >= 0 && g < app.group_count && app.groups[g].path_len > 0
+}
+
+// The machine pill is only there when it offers more than this Mac.
+ckm_has_machines :: proc(app: ^App_State) -> bool {
+	return len(g_remote.hosts) > 0 || ckm_sandboxed(app) || (sandbox_any_runtime_installed() && ckm_has_folder(app))
+}
+
+// Every word typed has to be in the name: "prd sdk" finds cretu/prd-11145-public-sdk.
+@(private = "file")
+ckm_matches :: proc(branch, query: string) -> bool {
+	q := query
+	for word in strings.fields_iterator(&q) do if !contains_ci(branch, word) do return false
+	return true
+}
+
+ckm_row :: proc(L: ^Ckm_Layout, i: int) -> Ckm_Row {
+	if i < L.fixed do return L.rows[i]
+	k := i - L.fixed
+	b := len(L.query) > 0 ? L.matches[k] : k
+	return Ckm_Row{.Checkout, 1 + b, L.list_y + f32(k) * CKM_ROW_H - g_ckm.scroll}
+}
+
+// The branch list gives up height first when the window is short.
+ckm_layout :: proc(app: ^App_State, max_h := f32(1e9), unfiltered := false) -> (L: Ckm_Layout) {
 	y := CKM_PAD
-	L.label_y = y
-	y += CKM_LABEL_H
-	ckm_push(&L, .Machine, 0, &y)
-	for _, i in g_remote.hosts do ckm_push(&L, .Machine, i + 1, &y)
-	ckm_push(&L, .Connect_Host, 0, &y)
-	ckm_sep(&L, &y)
-	if ckm_host() < 0 {
-		ckm_push(&L, .Checkout, 0, &y)
-		ckm_push(&L, .Checkout, 1, &y)
-		if sandbox_platform_supported() {
-			ckm_push(&L, .Sandbox_Mode, 0, &y)
-		}
-		if app.checkout.mode == .Sandbox && sandbox_platform_supported() {
+	if g_ckm.menu == .Machine {
+		ckm_push(&L, .Machine, 0, &y)
+		for _, i in g_remote.hosts do ckm_push(&L, .Machine, i + 1, &y)
+		if sandbox_any_runtime_installed() && ckm_has_folder(app) {
 			sandbox_ensure_loaded()
-			ckm_sep(&L, &y)
-			if sandbox_any_runtime_installed() {
-				for _, pi in g_sandbox.cfg.profiles {
-					ckm_push(&L, .Sandbox_Profile, pi, &y)
+			for p, i in g_sandbox.cfg.profiles do if sandbox_runtime_installed(p.runtime) {
+				if L.label_y == 0 {
+					L.label_y = y
+					y += CKM_LABEL_H
 				}
-			} else {
-				ckm_push(&L, .Sandbox_Notice, 0, &y, CKM_NOTICE_H)
-				ckm_push(&L, .Sandbox_Settings, 0, &y)
+				ckm_push(&L, .Sandbox, i, &y)
 			}
 		}
-		if app.checkout.branch_count > 0 do ckm_sep(&L, &y)
-		for b in 0 ..< app.checkout.branch_count do ckm_push(&L, .Checkout, 2 + b, &y)
-	} else {
-		ckm_push(&L, .Remote_Clone, 0, &y)
+		L.sep_y = y + 3
+		y += CKM_SEP_H
+		ckm_push(&L, .Connect_Host, 0, &y)
+		L.height = y + CKM_PAD
+		return
 	}
+	total := len(app.checkout.branches)
+	L.search = total > CKM_LIST_ROWS
+	if L.search {
+		L.sep_y = CKM_FIELD_H - 1
+		y += CKM_FIELD_H
+		if !unfiltered && behavior_is_open(&app.beh, ID_CHECKOUT_MENU) do L.query = strings.trim_space(field_str(&g_ckm.field))
+	}
+	if total == 0 || (len(L.query) == 0 && !ckm_sandboxed(app)) do ckm_push(&L, .Checkout, 0, &y)
 	L.height = y + CKM_PAD
+	if total == 0 do return
+	L.label_y = y
+	y += CKM_LABEL_H
+	n := total
+	if len(L.query) > 0 {
+		m := make([dynamic]int, context.temp_allocator)
+		for b, i in app.checkout.branches do if ckm_matches(b, L.query) do append(&m, i)
+		L.matches = m[:]
+		n = len(m)
+	}
+	L.count = L.fixed + n
+	L.list_y = y
+	// More than fit: the list fades out at the menu's bottom edge, with no gap under it.
+	want := n > CKM_LIST_ROWS ? CKM_LIST_ROWS * CKM_ROW_H : f32(max(n, 1)) * CKM_ROW_H + CKM_PAD
+	L.list_h = min(want, max(CKM_ROW_H * 2, max_h - y))
+	L.height = y + L.list_h
 	return
 }
 
 ckm_item_rect :: proc(popup: Rect, L: ^Ckm_Layout, i: int) -> Rect {
 	if i < 0 || i >= L.count do return {}
-	rh := L.rows[i].h > 0 ? L.rows[i].h : CKM_ROW_H
-	return Rect{popup.x + 6, popup.y + L.rows[i].y, popup.w - 12, rh - 2}
+	return Rect{popup.x + 6, popup.y + ckm_row(L, i).y, popup.w - 12, CKM_ROW_H - 2}
 }
 
-// Roving index that opens on the current choice (the checkout row, as before).
-ckm_initial_index :: proc(app: ^App_State, L: ^Ckm_Layout) -> int {
-	for r, i in L.rows[:L.count] {
-		#partial switch r.kind {
-		case .Checkout:
-			if app.checkout.mode != .Sandbox && r.idx == (app.checkout.mode == .New_Worktree ? 1 : 0) do return i
-		case .Sandbox_Mode:
-			if app.checkout.mode == .Sandbox do return i
-		case .Remote_Clone:
-			return i
-		}
+ckm_field_rect :: proc(popup: Rect, L: ^Ckm_Layout) -> Rect {
+	return Rect{popup.x + 14, popup.y, popup.w - 28, CKM_FIELD_H - 1}
+}
+
+@(private = "file")
+ckm_list_rect :: proc(popup: Rect, L: ^Ckm_Layout) -> Rect {
+	return Rect{popup.x, popup.y + L.list_y, popup.w, L.list_h}
+}
+
+ckm_row_at :: proc(popup: Rect, L: ^Ckm_Layout, x, y: f32) -> int {
+	in_list := rect_contains(ckm_list_rect(popup, L), x, y)
+	for i in (in_list ? L.fixed : 0) ..< (in_list ? L.count : L.fixed) {
+		if rect_contains(ckm_item_rect(popup, L, i), x, y) do return i
 	}
+	return -1
+}
+
+@(private = "file")
+ckm_content_h :: proc(L: ^Ckm_Layout) -> f32 {
+	return f32(L.count - L.fixed) * CKM_ROW_H + CKM_PAD
+}
+
+ckm_wheel :: proc(app: ^App_State, popup: Rect, L: ^Ckm_Layout, x, y, dy: f32) {
+	g_ckm.scroll = clamp(g_ckm.scroll - dy, 0, max(0, ckm_content_h(L) - L.list_h))
+	if i := ckm_row_at(popup, L, x, y); i >= 0 do behavior_set_roving_index(&app.beh, ID_CHECKOUT_MENU, i32(i))
+}
+
+// Scrolls the branch the arrow keys moved to into view, clear of the faded edge.
+ckm_follow :: proc(L: ^Ckm_Layout, i: int) {
+	if i < L.fixed || i >= L.count do return
+	y := f32(i - L.fixed) * CKM_ROW_H
+	g_ckm.scroll = clamp(g_ckm.scroll, y + CKM_ROW_H * 2 - L.list_h, y - CKM_ROW_H)
+	g_ckm.scroll = clamp(g_ckm.scroll, 0, max(0, ckm_content_h(L) - L.list_h))
+}
+
+// Typing with the menu open searches the branches. `L` is the layout before the event.
+ckm_field_event :: proc(app: ^App_State, L: ^Ckm_Layout, ev: Event) -> bool {
+	top, ok := behavior_top_overlay(&app.beh)
+	if !ok || top.id != ID_CHECKOUT_MENU || !L.search do return false
+	before := strings.clone(L.query, context.temp_allocator)
+	_ = field_handle_event(&g_ckm.field, ev)
+	now := ckm_layout(app)
+	if now.query == before do return true
+	g_ckm.scroll = 0
+	top.roving_count = i32(now.count)
+	// Enter takes the first match; with none, or nothing typed, the row the menu opened on or nothing.
+	switch {
+	case len(now.query) == 0: top.roving_index = i32(ckm_initial_index(app, &now))
+	case now.count > now.fixed: top.roving_index = i32(now.fixed)
+	case: top.roving_index = -1
+	}
+	return true
+}
+
+// The row of the current choice, which the menu opens on.
+ckm_initial_index :: proc(app: ^App_State, L: ^Ckm_Layout) -> int {
+	for i in 0 ..< L.count do if ckm_row_on(app, ckm_row(L, i)) do return i
 	return 0
+}
+
+@(private = "file")
+ckm_row_on :: proc(app: ^App_State, r: Ckm_Row) -> bool {
+	switch r.kind {
+	case .Machine:
+		return r.idx == ckm_host() + 1 && !ckm_sandboxed(app)
+	case .Sandbox:
+		return ckm_sandboxed(app) && g_sandbox.cfg.profiles[r.idx].id == g_sandbox.cfg.selected_profile
+	case .Connect_Host:
+		return false
+	case .Checkout:
+		if app.checkout.mode == .Local do return r.idx == 0
+		return r.idx > 0 && checkout_branch_at(&app.checkout, r.idx - 1) == checkout_selected_branch(&app.checkout)
+	}
+	return false
 }
 
 @(private = "file")
@@ -137,250 +261,177 @@ ckm_remote_clone :: proc(app: ^App_State) -> (state: Remote_Repo_State, path, br
 	return remote_repo_lookup(g_remote.conns[hi], ckm_project_origin(app))
 }
 
-// Executes row i. Returns true when the menu should stay open (a machine was picked: the
-// checkout section below now applies to it).
-ckm_execute :: proc(app: ^App_State, L: ^Ckm_Layout, i: int) -> (keep_open: bool) {
-	if i < 0 || i >= L.count do return false
-	r := L.rows[i]
+ckm_execute :: proc(app: ^App_State, L: ^Ckm_Layout, i: int) {
+	if i < 0 || i >= L.count do return
+	r := ckm_row(L, i)
 	switch r.kind {
 	case .Machine:
 		g_remote.machine = r.idx
+		checkout_leave_sandbox(&app.checkout)
 		if r.idx > 0 do _, _, _ = ckm_remote_clone(app) // start the lookup now
-		return true
 	case .Connect_Host:
 		remote_palette_enter(app)
+	case .Sandbox:
+		g_remote.machine = 0
+		_ = sandbox_select_profile(&g_sandbox.cfg, g_sandbox.cfg.profiles[r.idx].id)
+		sandbox_save_global()
+		checkout_select_sandbox(&app.checkout)
 	case .Checkout:
 		execute_checkout_menu_choice(app, r.idx)
-	case .Sandbox_Mode:
-		checkout_select_sandbox(&app.checkout)
-		sandbox_probe_async()
-		return true
-	case .Sandbox_Profile:
-		sandbox_ensure_loaded()
-		if r.idx >= 0 && r.idx < len(g_sandbox.cfg.profiles) {
-			p := &g_sandbox.cfg.profiles[r.idx]
-			if sandbox_runtime_installed(p.runtime) {
-				_ = sandbox_select_profile(&g_sandbox.cfg, p.id)
-				sandbox_save_global()
-			} else {
-				g_sandbox.pending_open_tab = true
-			}
-		}
-	case .Sandbox_Notice:
-		return true
-	case .Sandbox_Settings:
-		g_sandbox.pending_open_tab = true
-	case .Remote_Clone:
 	}
-	return false
 }
 
-@(private = "file")
-ckm_short_path :: proc(p: string) -> string {
-	// /home/<user>/src/diri and /Users/<user>/src/diri read as ~/src/diri.
-	for pre in ([]string{"/home/", "/Users/"}) {
-		if strings.has_prefix(p, pre) {
-			rest := p[len(pre):]
-			if k := strings.index_byte(rest, '/'); k >= 0 do return strings.concatenate({"~", rest[k:]}, context.temp_allocator)
-			return "~"
-		}
-	}
-	if p == "/root" do return "~"
-	if strings.has_prefix(p, "/root/") do return strings.concatenate({"~", p[5:]}, context.temp_allocator)
-	return p
-}
-
-ckm_draw :: proc(dl: ^Draw_List, app: ^App_State, popup: Rect, L: ^Ckm_Layout, roving: int, th: ^Theme, mx, my: f32) {
+ckm_draw :: proc(dl: ^Draw_List, app: ^App_State, popup: Rect, L: ^Ckm_Layout, roving: int, th: ^Theme, mx, my: f32, out_ime_rect: ^[4]f32) {
 	loc := app.locale
-	lr := Rect{popup.x + 14, popup.y + L.label_y, popup.w - 28, CKM_LABEL_H}
-	draw_text_ellipsized(dl, rtr(loc, .Run_On), lr.x, lr, lr.w, 11.0, th.text_muted, .Medium)
-	for k in 0 ..< L.nseps {
-		draw_rect(dl, Rect{popup.x + 10, popup.y + L.seps[k], popup.w - 20, 1}, th.border)
+	if L.sep_y > 0 do draw_rect(dl, Rect{popup.x, popup.y + L.sep_y, popup.w, 1}, th.border)
+	if L.label_y > 0 {
+		lr := Rect{popup.x + 14, popup.y + L.label_y, popup.w - 28, CKM_LABEL_H}
+		label := g_ckm.menu == .Machine ? sbtr(loc, .Mode_Sandbox) : tr(loc, .Checkout_From)
+		draw_text_ellipsized(dl, label, lr.x, lr, lr.w, 11.0, th.text_muted, .Medium)
 	}
-	cur_br := checkout_selected_branch(&app.checkout)
-	hi := ckm_host()
-	for row, i in L.rows[:L.count] {
+	if L.search {
+		fr := ckm_field_rect(popup, L)
+		draw_ff_text_input(dl, fr, &g_ckm.field, tr(loc, .Search_Branches), app.beh.focused_id == ID_CHECKOUT_FILTER, th, out_ime_rect, 0, true, false, 12.5)
+		if L.count == L.fixed {
+			er := ckm_list_rect(popup, L)
+			er.h = CKM_ROW_H - 2
+			draw_text_ellipsized(dl, tr(loc, .No_Matches), er.x + 14, er, er.w - 28, 12.5, th.text_muted, .Regular)
+		}
+	}
+	list_r := ckm_list_rect(popup, L)
+	old_clip, old_fade := dl.clip, dl.fade
+	defer dl.clip, dl.fade = old_clip, old_fade
+	last := min(L.count, L.fixed + int(math.ceil((g_ckm.scroll + L.list_h) / CKM_ROW_H)))
+	for i := 0; i < last; i += 1 {
+		if i == L.fixed {
+			_ = clip_push(dl, list_r)
+			_ = scroll_fade_push(dl, list_r, g_ckm.scroll, ckm_content_h(L))
+			i += int(g_ckm.scroll / CKM_ROW_H)
+		}
+		row := ckm_row(L, i)
 		ir := ckm_item_rect(popup, L, i)
-		rov := roving == i && row.kind != .Sandbox_Notice
+		rov := roving == i
 		if rov do draw_rect(dl, ir, th.hover_fill, 8.0)
 		cy := ir.y + ir.h * 0.5
-		lbl := ""
-		detail := ""
-		detail_right := false
-		dcol := th.text_muted
-		sel := false
-		dim := false
+		sel := ckm_row_on(app, row)
+		icol := (sel || rov) ? th.text : th.text_muted
+		lbl, detail := ckm_row_text(app, row)
+		tx := ir.x + ckm_text_x()
+		dot := Color{}
 		switch row.kind {
 		case .Machine:
-			if row.idx == 0 {
-				lbl = rtr(loc, .This_Mac)
-				sel = g_remote.machine == 0
-				draw_ui_icon(dl, .Laptop, ir.x + 15, cy, 12.5, (sel || rov) ? th.text : th.text_muted)
-			} else {
-				name := g_remote.hosts[row.idx - 1].name
-				lbl = name
-				sel = g_remote.machine == row.idx
-				st := remote_host_state(name)
-				icol := (sel || rov) ? th.text : th.text_muted
-				draw_ui_icon(dl, .Server, ir.x + 15, cy, 12.5, icol)
-				if !remote_state_quiet(st) {
-					// The link state as a dot, like session status; the words are in the tooltip.
-					dx := ir.x + ir.w - (sel ? 32 : 14)
-					draw_rect(dl, Rect{dx - 3, cy - 3, 6, 6}, remote_state_color(st, th), 3)
-					tip_hov(rect_contains(ir, mx, my), ir, remote_host_tip(app, name), "", 700 + row.idx)
-				}
+			draw_ui_icon(dl, row.idx == 0 ? .Laptop : .Server, ir.x + 15, cy, 12.5, icol)
+			if row.idx == 0 do break
+			if st := remote_host_state(lbl); !remote_state_quiet(st) {
+				// The link state as a dot, like session status; the words are in the tooltip.
+				dot = remote_state_color(st, th)
+				tip_hov(rect_contains(ir, mx, my), ir, remote_host_tip(app, lbl), "", 700 + row.idx)
 			}
 		case .Connect_Host:
-			lbl = rtr(loc, .Connect_Host)
-			draw_plus_icon(dl, ir.x + 15, cy, rov ? th.text : th.text_muted, 3.8)
-		case .Checkout:
-			if row.idx == 0 {
-				lbl = tr(loc, .Checkout_Local)
-				sel = app.checkout.mode == .Local
-				draw_files_icon(dl, ir.x + 15, cy, (sel || rov) ? th.text : th.text_muted, 12.5)
-			} else if row.idx == 1 {
-				lbl = tr(loc, .Checkout_New_Worktree)
-				sel = app.checkout.mode == .New_Worktree
-				draw_ui_icon(dl, .Git_Branch_02, ir.x + 15, cy, 12.5, sel ? th.status_active : ((sel || rov) ? th.text : th.text_muted))
-			} else {
-				lbl = checkout_branch_at(&app.checkout, row.idx - 2)
-				sel = lbl == cur_br
-				if lbl == checkout_current_branch(&app.checkout) {
-					detail = tr(loc, .Checkout_Branch_Current)
-					detail_right = true
-				} else if lbl == checkout_default_branch(&app.checkout) {
-					detail = tr(loc, .Checkout_Branch_Default)
-					detail_right = true
-				}
-				draw_ui_icon(dl, .Git_Branch_02, ir.x + 15, cy, 12.5, (sel || rov) ? th.text : th.text_muted)
-			}
-		case .Sandbox_Mode:
-			lbl = sbtr(loc, .Mode_Sandbox)
-			sel = app.checkout.mode == .Sandbox
-			draw_ui_icon(dl, .Package, ir.x + 15, cy, 12.5, sel ? th.status_active : ((sel || rov) ? th.text : th.text_muted))
-		case .Sandbox_Profile:
-			sandbox_ensure_loaded()
-			if row.idx >= 0 && row.idx < len(g_sandbox.cfg.profiles) {
-				p := &g_sandbox.cfg.profiles[row.idx]
-				rt_ok := sandbox_runtime_installed(p.runtime)
-				lbl = fmt.tprintf("%s · %s", sandbox_runtime_name(p.runtime), p.image)
-				sel = rt_ok && g_sandbox.cfg.selected_profile == p.id
-				dim = !rt_ok
-				if !rt_ok {
-					detail = sbtr(loc, .Not_Installed)
-					detail_right = true
-				} else if !p.allow_network {
-					detail = sbtr(loc, .Offline)
-					detail_right = true
-				}
-				ic := p.runtime == .Apple_Container ? UI_Icon.Package : UI_Icon.Laptop
-				draw_ui_icon(dl, ic, ir.x + 15, cy, 12.0, dim ? th.text_muted : ((sel || rov) ? th.text : th.text_muted))
-			}
-		case .Sandbox_Notice:
-			msg := sbtr(loc, .Install_Hint)
-			pad_x := ir.x + 8
-			max_w := max(40.0, ir.w - 16)
-			// Draw cleanly across 2 wrapped lines so nothing clips or truncates.
-			line1, line2 := ckm_wrap_two_lines(msg, max_w, 11.5)
-			if len(line2) > 0 {
-				draw_text_ellipsized(dl, line1, pad_x, Rect{pad_x, ir.y + 3, max_w, 16}, max_w, 11.5, th.text_muted, .Regular)
-				draw_text_ellipsized(dl, line2, pad_x, Rect{pad_x, ir.y + 19, max_w, 16}, max_w, 11.5, th.text_muted, .Regular)
-			} else {
-				draw_text_ellipsized(dl, line1, pad_x, ir, max_w, 11.5, th.text_muted, .Regular)
-			}
-			continue
-		case .Sandbox_Settings:
-			lbl = sbtr(loc, .Settings_Link)
-			draw_ui_icon(dl, .Settings_01, ir.x + 15, cy, 12.0, rov ? th.text : th.text_muted)
-			draw_ui_icon(dl, .Chevron_Right, ir.x + ir.w - 14, cy, 11.0, rov ? th.text : th.text_muted)
-		case .Remote_Clone:
-			host := hi >= 0 ? g_remote.hosts[hi].name : ""
-			st, path, branch := ckm_remote_clone(app)
-			switch st {
-			case .Found:
-				lbl = ckm_short_path(path)
-				detail = branch
-				sel = true
-			case .Pending:
-				lbl = fmt.tprintf(rtr(loc, .Looking_On), host)
-				dim = true
-			case .Missing:
-				lbl = fmt.tprintf(rtr(loc, .Not_On), host)
-				dim = true
-			}
-			draw_files_icon(dl, ir.x + 15, cy, dim ? th.text_muted : th.text, 12.5)
+			draw_plus_icon(dl, ir.x + 15, cy, icol, 3.8)
+		case .Sandbox:
+			draw_ui_icon(dl, .Package, ir.x + 15, cy, 12.5, icol)
+		case .Checkout: // names only, on the same left edge as the search text and the label
 		}
-		tcol := dim ? th.text_muted : ((sel || rov) ? th.text : th.text_secondary)
-		right := ir.x + ir.w - ((sel || detail_right) ? 30 : 10)
-		lw := measure_text(lbl, 12.5, .Regular)
-		dtw := len(detail) > 0 ? measure_text(detail, 11.0, .Regular) : 0
-		dw := dtw > 0 ? dtw + 10 : 0
-		maxw := max(16.0, right - (ir.x + 28) - dw)
-		draw_text_ellipsized(dl, lbl, ir.x + 28, ir, maxw, 12.5, tcol, .Regular)
-		if dtw > 0 {
-			dx := detail_right ? max(ir.x + 28 + maxw + 8, right - dtw) : (ir.x + 28 + min(lw, maxw) + 10)
-			draw_text_ellipsized(dl, detail, dx, ir, max(0, right - dx), 11.0, dcol, .Regular)
-		}
+		avail := max(16.0, ir.x + ir.w - (sel ? f32(28) : f32(8)) - tx)
+		lw := min(measure_text(lbl, 12.5, .Regular) + 1, len(detail) > 0 ? avail * 0.62 : avail)
+		draw_text_ellipsized(dl, lbl, tx, ir, lw, 12.5, (sel || rov) ? th.text : th.text_secondary, .Regular)
+		if dw := avail - lw - 10; len(detail) > 0 && dw > 24 do draw_text_ellipsized(dl, detail, tx + lw + 10, ir, dw, 11.0, th.text_muted, .Regular)
+		if dot.a > 0 do draw_rect(dl, Rect{tx + lw + 8, cy - 3, 6, 6}, dot, 3)
 		if sel do draw_check_icon(dl, ir.x + ir.w - 14, cy, th.text_secondary)
 	}
 }
 
-// Trigger label: "Local · main" on this Mac, "forge · main" on a host.
-ckm_pill_label :: proc(app: ^App_State, buf: []u8) -> string {
-	hi := ckm_host()
-	if hi < 0 do return checkout_pill_label(&app.checkout, app.locale, buf)
-	name := g_remote.hosts[hi].name
-	st, _, branch := ckm_remote_clone(app)
-	if st == .Found && len(branch) > 0 do return fmt.bprintf(buf, "%s · %s", name, branch)
-	return fmt.bprintf(buf, "%s", name)
-}
-
-ckm_pill_icon :: proc(app: ^App_State = nil) -> UI_Icon {
-	if ckm_host() >= 0 do return .Server
-	if app != nil && app.checkout.mode == .Sandbox do return .Package
-	return .Git_Branch_02
+// Machines have an icon each; branches are all the same kind of thing and have none.
+@(private = "file")
+ckm_text_x :: proc() -> f32 {
+	return g_ckm.menu == .Machine ? 28 : 8
 }
 
 @(private = "file")
-ckm_wrap_two_lines :: proc(s: string, max_w, pt: f32) -> (string, string) {
-	if measure_text(s, pt, .Regular) <= max_w do return s, ""
-	best := -1
-	for i in 0 ..< len(s) {
-		if s[i] == ' ' {
-			if measure_text(s[:i], pt, .Regular) <= max_w do best = i
-			else do break
-		}
+ckm_row_text :: proc(app: ^App_State, row: Ckm_Row) -> (label, detail: string) {
+	switch row.kind {
+	case .Machine:
+		return row.idx == 0 ? rtr(app.locale, .This_Mac) : g_remote.hosts[row.idx - 1].name, ""
+	case .Connect_Host:
+		return rtr(app.locale, .Connect_Host), ""
+	case .Sandbox:
+		p := &g_sandbox.cfg.profiles[row.idx]
+		detail = sandbox_runtime_name(p.runtime)
+		if !p.allow_network do detail = fmt.tprintf("%s · %s", detail, sbtr(app.locale, .Offline))
+		return p.name, detail
+	case .Checkout:
+		if row.idx == 0 do return tr(app.locale, .Checkout_This_Folder), checkout_current_branch(&app.checkout)
+		return checkout_branch_at(&app.checkout, row.idx - 1), ""
 	}
-	if best <= 0 || best + 1 >= len(s) do return s, ""
-	return s[:best], strings.trim_left_space(s[best + 1:])
+	return
+}
+
+// As wide as its longest row with a checkmark, so short names don't sit in an empty box. Measuring
+// a name for the first time is slow, so this runs once per opening and only on the four branches
+// with the most letters; a wider one among the rest gets an ellipsis.
+@(private = "file")
+ckm_width :: proc(app: ^App_State, L: ^Ckm_Layout) -> f32 {
+	w: f32
+	for row in L.rows[:L.fixed] {
+		lbl, detail := ckm_row_text(app, row)
+		rw := measure_text(lbl, 12.5, .Regular) + 1
+		if len(detail) > 0 do rw = max(rw + measure_text(detail, 11.0, .Regular) + 11, rw / 0.62) // the name gives way past that share
+		w = max(w, rw)
+	}
+	if L.count > L.fixed {
+		longest: [4]string
+		for b in app.checkout.branches {
+			for &l, i in longest do if len(b) > len(l) {
+				copy(longest[i + 1:], longest[i:3])
+				l = b
+				break
+			}
+		}
+		for l in longest do if len(l) > 0 do w = max(w, measure_text(l, 12.5, .Regular) + 1)
+	}
+	return clamp(w + ckm_text_x() + 28 + 12, CKM_MIN_W, CKM_MAX_W)
+}
+
+// The pill the menu hangs from.
+ckm_pill :: proc(lg: ^Launchpad_Geom) -> Rect {
+	return g_ckm.menu == .Machine ? lg.machine_pill_r : lg.checkout_pill_r
 }
 
 ckm_popup_rect :: proc(app: ^App_State, pill: Rect, width, height: f32) -> (Rect, Ckm_Layout) {
-	L := ckm_layout(app)
-	min_w: f32 = (app.checkout.mode == .Sandbox && ckm_host() < 0) ? 316.0 : 256.0
-	return anchor_popup(pill, max(min_w, pill.w + 32.0), min(height - 64.0, L.height), width, height), L
+	L := ckm_layout(app, height - 64.0)
+	all := len(L.query) > 0 ? ckm_layout(app, height - 64.0, true) : L
+	// Searching shortens the list but leaves the menu, and the field being typed in, where they are.
+	r := anchor_popup(pill, g_ckm.w, min(height - 64.0, all.height), width, height)
+	r.h = min(r.h, L.height)
+	return r, L
 }
 
-// Opens (or reopens, after a machine pick) the checkout menu under its pill.
-ckm_open :: proc(app: ^App_State, pill: Rect, width, height: f32, animate := true) {
-	if ckm_host() < 0 && app.checkout.loaded_path_len > 0 {
+ckm_open :: proc(app: ^App_State, menu: Ckm_Menu, pill: Rect, width, height: f32) {
+	g_ckm.menu = menu
+	if menu == .Branch && app.checkout.loaded_path_len > 0 {
 		path := strings.clone(string(app.checkout.loaded_path_buf[:app.checkout.loaded_path_len]), context.temp_allocator)
 		checkout_sync_for_path(&app.checkout, path, true)
 	}
-	if ckm_host() < 0 && sandbox_platform_supported() {
-		sandbox_probe_async()
-	}
+	if menu == .Machine do sandbox_probe_async()
+	field_clear(&g_ckm.field)
+	g_ckm.scroll = 0
+	fresh := ckm_layout(app)
+	g_ckm.w = ckm_width(app, &fresh)
 	pr, L := ckm_popup_rect(app, pill, width, height)
+	cur := ckm_initial_index(app, &L)
+	ckm_follow(&L, cur)
 	if behavior_open_overlay(&app.beh, Overlay_Layer{
 		id = ID_CHECKOUT_MENU, kind = .Dropdown,
 		bounds = pr, trigger_bounds = pill,
-		roving_count = i32(L.count), roving_index = i32(ckm_initial_index(app, &L)),
-	}) && animate {
+		initial_focus_id = L.search ? ID_CHECKOUT_FILTER : ID_NONE,
+		roving_count = i32(L.count), roving_index = i32(cur),
+	}) {
 		trigger_overlay_entrance(app)
 	}
 }
 
-// The new chat's host and its checkout there, when "Run on" names a host.
+// The new chat's host and its checkout there, when the machine pill names a host.
 remote_chat_target_new :: proc(app: ^App_State) -> Remote_Chat_Target {
 	hi := ckm_host()
 	if hi < 0 do return {}

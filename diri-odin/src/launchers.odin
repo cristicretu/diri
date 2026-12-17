@@ -286,7 +286,7 @@ Launchpad_Geom :: struct {
 	more_count:     int,
 	more_btn_r:     Rect,
 	hint_y:         f32,
-	machine_pill_r: Rect, // remote_ui.odin: Local / host chip (only once a host is added)
+	machine_pill_r: Rect, // remote_ui.odin: this Mac or a host (only once a host is added)
 }
 
 measure_launcher_chip_w :: proc(item: Launcher_Item, loc: Locale) -> f32 {
@@ -335,9 +335,9 @@ compute_launchpad_geom :: proc(
 	checkout_sync_for_path(&app.checkout, grp_path)
 	pw := min(col_w * 0.50, measure_text(grp_lbl, 11.5, .Regular) + 46.0)
 	pill_y := home_top_y - 34.0
-	if app.checkout.is_git_repo && app.new_chat_group >= 0 {
+	if app.checkout.is_git_repo && app.new_chat_group >= 0 && ckm_host() < 0 { // a host has its own checkout
 		cbuf: [96]u8
-		clbl := ckm_pill_label(app, cbuf[:]) // remote_checkout.odin
+		clbl := checkout_pill_label(&app.checkout, app.locale, cbuf[:])
 		cw := min(col_w * 0.44, measure_text(clbl, 11.5, .Regular) + 48.0) // text inset 23 + chevron 22 + rounding
 		gap_p: f32 = 8.0
 		tot_w := pw + gap_p + cw
