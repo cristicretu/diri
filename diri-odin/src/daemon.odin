@@ -733,6 +733,7 @@ daemon_launch_thread_turn :: proc(
 	cli_in = mention_files_for_provider(cli_in, spec.provider) // @file in the form this agent reads (mention_tokens.odin)
 	acp_fresh := acp_launch_prepare(th, spec, cli_in, attachments) // acp_driver.odin
 	effective_prompt := build_effective_prompt(th, spec.provider, cli_in, context.temp_allocator, attachments)
+	readable := handoff_attachments(th, attachments, effective_prompt, acp_fresh) // also the earlier files a handoff names
 
 	th.running = true
 	now := diri_now_unix()
@@ -748,7 +749,7 @@ daemon_launch_thread_turn :: proc(
 	extra_key := agent_defaults_effective_extra_key(launch_spec.provider, th.extra_args)
 	sid := thread_provider_sid(th, launch_spec.provider)
 	perm := perm_mode_resolved(perm_mode_for_thread(&d.state, th))
-	if len(th.host) == 0 && launch_spec.provider == .Claude && len(sid) == 0 && len(attachments) == 0 && !th.code_mode {
+	if len(th.host) == 0 && launch_spec.provider == .Claude && len(sid) == 0 && len(readable) == 0 && !th.code_mode {
 		if pw_pid, pw_in, pw_out, pw_err, pw_acct, pw_buf, pw_ok := prewarm_take(d, th.id, launch_spec, perm, cwd, extra_key); pw_ok {
 			append(&d.jobs, Daemon_Job{
 				thread_id  = strings.clone(th.id),
@@ -847,9 +848,9 @@ daemon_launch_thread_turn :: proc(
 	stdin_prompt := launch_spec.provider == .Claude || launch_spec.provider == .Acp || launch_spec.provider == .Gemini || launch_spec.provider == .Codex // Gemini: `agy acp` (gemini_acp.odin); Codex: app-server (codex_server.odin); Pi: `pi --mode rpc` (pi_driver.odin)
 	is_pi_rpc := launch_spec.provider == .Acp && pi_is_model(launch_spec.id)
 	pi_resumed := false
-	argv := build_provider_argv(launch_spec, sid, effective_prompt, context.temp_allocator, attachments, extra[:], stdin_prompt, perm, th.code_mode)
+	argv := build_provider_argv(launch_spec, sid, effective_prompt, context.temp_allocator, readable, extra[:], stdin_prompt, perm, th.code_mode)
 	if is_pi_rpc do argv, pi_resumed = pi_build_argv(launch_spec, th.acp_sid, th.acp_agent, user_extra[:], context.temp_allocator)
-	if launch_spec.provider == .Gemini do argv = gemini_acp_argv(attachments, perm_mode_for_thread(&d.state, th), user_extra[:])
+	if launch_spec.provider == .Gemini do argv = gemini_acp_argv(readable, perm_mode_for_thread(&d.state, th), user_extra[:])
 	if launch_spec.provider == .Codex do argv = codex_server_argv(extra[:], perm_mode_for_thread(&d.state, th))
 	ask_apply_bin_override(launch_spec.provider, argv)
 	acct := accounts_apply_argv(&g_accounts, launch_spec.provider, &argv) // accounts.odin

@@ -64,7 +64,11 @@ for line in sys.stdin:
         servers[sid] = [s.get("name") for s in p.get("mcpServers", [])]
         update(sid, {"sessionUpdate": "user_message_chunk", "content": {"type": "text", "text": "earlier"}})
         update(sid, {"sessionUpdate": "agent_message_chunk", "content": {"type": "text", "text": "OLD REPLY"}})
-        send({"jsonrpc": "2.0", "id": mid, "result": {}})
+        # agy 1.5.31 lists its models here, and leaves the key out when it can't reach Google.
+        models = {"models": {"currentModelId": "other", "availableModels": [{"modelId": "other", "name": "Other"}]}}
+        send({"jsonrpc": "2.0", "id": mid, "result": models if sid == "refused-listed" else {}})
+    elif meth == "session/set_model" and p["sessionId"].startswith("refused-"):
+        send({"jsonrpc": "2.0", "id": mid, "error": {"code": -32602, "message": "Unknown model ID: " + p["modelId"]}})
     elif meth in ("session/set_model", "session/set_mode"):
         send({"jsonrpc": "2.0", "id": mid, "result": {}})
     elif meth == "session/prompt":
