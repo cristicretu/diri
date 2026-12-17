@@ -68,7 +68,7 @@ Wl_State :: struct {
 
 	scene_t:      f32,
 	key_i:        int, // reduce motion: which still
-	key_clock:    f32,
+	key_at:       f64, // app clock when it was put up
 	prev_scene:   Wl_Scene,
 	prev_t:       f32,
 	fade_t:       f32, // 0..FADE_LEN after a scene change
@@ -136,6 +136,7 @@ welcome_close :: proc(app: ^App_State) {
 
 // Frees what the last welcome kept (its scan, its home path).
 welcome_release :: proc() {
+	wl_backup_reset()
 	wl_plan_destroy(&wl.plan)
 	delete(wl.home)
 	wl = {}
@@ -439,15 +440,14 @@ wl_step_clock :: proc(dt: f32) -> bool {
 		return anim
 	}
 	if wl.reduce {
-		wl.key_clock += dt
-		if wl.key_clock >= 2.6 {
-			wl.key_clock = 0
+		if g_app.elapsed_sec - wl.key_at >= 2.6 {
+			wl.key_at = g_app.elapsed_sec
 			wl.key_i = (wl.key_i + 1) % 4
 			wl.prev_scene, wl.prev_t = sc, wl_scene_time(sc)
 			wl.fade_t = 0
 		}
 		wl.scene_t = WL_SCENE_KEYS[sc][wl.key_i]
-		diri_os_request_render_after(f64(max(0.05, 2.6 - wl.key_clock)) * 1000)
+		diri_os_request_render_after(max(0.05, 2.6 - (g_app.elapsed_sec - wl.key_at)) * 1000)
 		return anim
 	}
 	before := wl.scene_t
@@ -474,7 +474,7 @@ wl_restart_scene :: proc() {
 	wl.prev_scene, wl.prev_t = sc, wl.scene_t
 	wl.scene_t = 0
 	wl.key_i = 0
-	wl.key_clock = 0
+	wl.key_at = g_app.elapsed_sec
 	wl.fade_t = 0
 }
 
@@ -491,7 +491,7 @@ wl_set_section :: proc(s: Wl_Section) {
 		wl.fade_t = wl_scene_for(s) != old ? 0 : 10
 		wl.scene_t = 0
 		wl.key_i = 0
-		wl.key_clock = 0
+		wl.key_at = g_app.elapsed_sec
 	}
 }
 

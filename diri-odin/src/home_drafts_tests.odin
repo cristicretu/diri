@@ -17,7 +17,7 @@ hd_test_app :: proc() -> ^App_State {
 	}
 	app.agent_count = 2
 	for i in 0 ..< 2 {
-		app.agents[i] = Agent_Thread{group = i, id_len = 2, title_len = 2, term_slot = -1, browser_slot = -1, note_slot = -1, sort_ts = 100 - i64(i)}
+		app.agents[i] = Agent_Thread{group = i, id_len = 2, title_len = 2, sort_ts = 100 - i64(i)}
 		app.agents[i].id_buf[0] = 't'
 		app.agents[i].id_buf[1] = u8('0' + i)
 		app.agents[i].title_buf[0] = 's'

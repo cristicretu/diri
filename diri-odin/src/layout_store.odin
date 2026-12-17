@@ -3,7 +3,7 @@ package diri
 // Window layout across quit / relaunch, app-side in ~/.diri-odin/layout.json (never state.json):
 // every split tree (directions + ratios), what each pane holds, the focused pane, the shown split / session / home, and whether the sidebar is collapsed.
 //
-//   {"version":1,"sidebar_open":true,
+//   {"version":2,"sidebar_open":true,
 //    "splits":[{"focused":1,"tree":{"d":"row","r":0.5,"a":{"p":0},"b":{"d":"col","r":0.5,"a":{"p":1},"b":{"p":2}}},
 //               "panes":[{"k":"chat","id":"t-1"},{"k":"draft","project":"/repo"},{"k":"term",...}]}],
 //    "active":{"split":0}}            (or {"pane":{...}} for a single session, {"home":"/repo"} for ⌘T)
@@ -22,7 +22,7 @@ import "core:fmt"
 import "core:os"
 import "core:strings"
 
-LAYOUT_SAVE_INTERVAL :: f32(0.25)
+LAYOUT_SAVE_INTERVAL :: 0.25
 
 Layout_Store :: struct {
 	path:        string, // heap; empty = no persistence (tests, perf replay)
@@ -30,7 +30,7 @@ Layout_Store :: struct {
 	last_sig:    u64,
 	saved_hash:  u64,    // hash of the bytes last handed to the writer
 	dirty:       bool,
-	last_write:  f32,
+	last_write:  f64,
 	writing:     bool,
 	write_again: bool,
 }
@@ -64,6 +64,7 @@ layout_signature :: proc(app: ^App_State) -> u64 {
 	fnv_mix(&h, u64(app.new_chat_group + 2))
 	fnv_mix(&h, app.sidebar_open ? 1 : 0)
 	fnv_mix(&h, u64(app.home_drafts.rev))
+	fnv_mix(&h, u64(app.checkout.choices_rev))
 	fnv_mix(&h, sbg_tree_saved_sig(app)) // sidebar_tree.odin: collapsed parent rows
 	fnv_mix(&h, canvas_saved_sig()) // canvas.odin: where the canvas was last left
 	for si in 0 ..< MAX_SPLITS {
@@ -131,7 +132,7 @@ layout_write_agent :: proc(app: ^App_State, sb: ^strings.Builder, ai: int) {
 	}
 	a := &app.agents[ai]
 	id := agent_id(a)
-	switch a.kind {
+	switch row_kind(a) {
 	case .Chat:
 		if len(id) == 0 {
 			strings.write_string(sb, `{"k":"none"}`)
@@ -149,24 +150,22 @@ layout_write_agent :: proc(app: ^App_State, sb: ^strings.Builder, ai: int) {
 			break
 		}
 		strings.write_string(sb, `{"k":"term"`)
-		write_kv(sb, "agent", fmt.tprint(a.term_agent))
-		write_kv(sb, "cwd", string(a.term_cwd_buf[:a.term_cwd_len]))
-		write_kv(sb, "project", string(a.term_group_path_buf[:a.term_group_path_len]))
+		write_kv(sb, "agent", fmt.tprint(row_term_agent(a)))
+		write_kv(sb, "cwd", row_cwd(a))
+		write_kv(sb, "project", string(a.project_path_buf[:a.project_path_len]))
 		write_kv(sb, "title", string(a.title_buf[:a.title_len]))
-		if a.term_icon != 0 do fmt.sbprintf(sb, `,"icon":%d`, int(a.term_icon))
-		if a.term_resume_len > 0 do write_kv(sb, "resume", string(a.term_resume_buf[:a.term_resume_len]))
-		if a.dterm_id_len > 0 {
-			write_kv(sb, "dt", string(a.dterm_id_buf[:a.dterm_id_len]))
+		if icon := row_terminal(a).icon; icon != 0 do fmt.sbprintf(sb, `,"icon":%d`, int(icon))
+		if len(row_resume_id(a)) > 0 do write_kv(sb, "resume", row_resume_id(a))
+		if len(row_dterm_id(a)) > 0 {
+			write_kv(sb, "dt", row_dterm_id(a))
 		} else {
 			write_kv(sb, "row", id) // not started yet: keeps its id
 		}
-		if a.d1_sid_len > 0 do write_kv(sb, "d1_sid", string(a.d1_sid_buf[:a.d1_sid_len]))
+		if len(row_d1_sid(a)) > 0 do write_kv(sb, "d1_sid", row_d1_sid(a))
 		fmt.sbprintf(sb, `,"ts":%d`, a.sort_ts)
 	case .Browser:
 		url := ""
-		if a.browser_slot >= 0 && a.browser_slot < MAX_BROWSER_SESSIONS && app.browser_used[a.browser_slot] {
-			url = browser_tab_url(&app.browsers[a.browser_slot])
-		}
+		if bt := row_browser(app, a); bt != nil do url = browser_tab_url(bt)
 		strings.write_string(sb, `{"k":"browser"`)
 		write_kv(sb, "url", url)
 		write_kv(sb, "project", group_path(app, a.group))
@@ -180,9 +179,9 @@ layout_write_agent :: proc(app: ^App_State, sb: ^strings.Builder, ai: int) {
 			if g_fv.doc != nil do write_kv(sb, "file", g_fv.doc.rel)
 		}
 	}
-	if a.named && a.kind != .Chat {
+	if a.named && row_kind(a) != .Chat {
 		strings.write_string(sb, `,"named":true`)
-		if a.kind != .Terminal do write_kv(sb, "title", string(a.title_buf[:a.title_len]))
+		if row_kind(a) != .Terminal do write_kv(sb, "title", string(a.title_buf[:a.title_len]))
 	}
 	strings.write_byte(sb, '}')
 }
@@ -206,7 +205,7 @@ layout_write_node :: proc(sb: ^strings.Builder, sp: ^Split_Tab, n: int) {
 }
 
 layout_serialize :: proc(app: ^App_State, sb: ^strings.Builder) {
-	fmt.sbprintf(sb, `{{"version":1,"sidebar_open":%v,"splits":[`, app.sidebar_open)
+	fmt.sbprintf(sb, `{{"version":%d,"sidebar_open":%v,"splits":[`, STORE_VERSION[.Layout], app.sidebar_open)
 	active_si := split_active_index(app)
 	out_k, active_k := 0, -1
 	for si in 0 ..< MAX_SPLITS {
@@ -244,6 +243,7 @@ layout_serialize :: proc(app: ^App_State, sb: ^strings.Builder) {
 		strings.write_byte(sb, '}')
 	}
 	home_draft_write_json(app, sb) // home_drafts.odin: ,"drafts":[...] when any
+	checkout_write_json(&app.checkout, sb) // checkout.odin: ,"checkouts":[...] when any
 	sbg_tree_write_json(app, sb) // sidebar_tree.odin: ,"collapsed_trees":[...] when any
 	canvas_write_json(app, sb) // canvas.odin: the overview last left and where each tile is
 	strings.write_string(sb, "}\n")
@@ -256,11 +256,11 @@ Layout_Write_Job :: struct {
 	bytes: []u8,
 }
 
-@(private = "file")
 layout_write_work :: proc "c" (p: rawptr) {
 	context = runtime.default_context()
 	defer free_all(context.temp_allocator)
 	job := (^Layout_Write_Job)(p)
+	if !store_may_write(job.path) do return // store_file.odin
 	tmp := fmt.tprintf("%s.tmp", job.path)
 	if os.write_entire_file(tmp, job.bytes) == nil {
 		_ = os.rename(tmp, job.path)
@@ -312,10 +312,8 @@ layout_store_restore_once :: proc(app: ^App_State) {
 	ls.restored = true
 	if len(ls.path) == 0 do return
 	d1_rows_restore(app) // diri1_rows.odin: first, so its rows are found below
-	data, err := os.read_entire_file_from_path(ls.path, context.temp_allocator)
-	if err == nil do layout_restore_from_bytes(app, data)
+	if root, _ := store_open(.Layout, ls.path); root != nil do layout_restore(app, root)
 	dterm_client_sync_rows(app) // dterm_client.odin: daemon terminals the layout didn't show
-	term_old_ids_done(app, "term-", "hist-") // term_family_app.odin
 	ls.last_sig = layout_signature(app)
 	sb := strings.builder_make(0, 2048, context.temp_allocator)
 	layout_serialize(app, &sb)
@@ -373,9 +371,8 @@ make_terminal :: proc(app: ^App_State, o: json.Object) -> string {
 	if dt := json_obj_str(o, "dt", ""); len(dt) > 0 { // one row per daemon terminal
 		if di := dterm_agent_index(app, dt); di >= 0 do return strings.clone(agent_id(&app.agents[di]), context.temp_allocator)
 	}
-	if rid := json_obj_str(o, "row", ""); len(rid) > 0 { // diri1_rows.odin made this one already
-		if _, ours := d1_hash_of_row(rid); ours && find_agent_idx_by_id(app, rid) >= 0 do return rid
-	}
+	rid := json_obj_str(o, "row", "")
+	if len(rid) > 0 && find_agent_idx_by_id(app, rid) >= 0 do return rid // diri1_rows.odin made this one already
 	idx := alloc_agent_at_front(app)
 	if idx < 0 do return ""
 	project := json_obj_str(o, "project", "")
@@ -384,34 +381,29 @@ make_terminal :: proc(app: ^App_State, o: json.Object) -> string {
 	if len(title) == 0 do title = tui_agent_display_name(agent)
 	resume := json_obj_str(o, "resume", "")
 	ts := json_obj_i64(o, "ts", 0)
-	app.next_term_seq += 1
 	a := &app.agents[idx]
 	a^ = Agent_Thread{
-		kind         = .Terminal,
-		term_slot    = -1, // lazy: the PTY spawns when the pane is shown (ensure_terminal_spawned)
-		browser_slot = -1,
-		note_slot    = -1,
-		term_agent   = agent,
-		group        = layout_group_by_path(app, project),
-		sort_ts      = ts > 0 ? ts : diri_now_unix(),
+		data    = Terminal_Data{agent = agent},
+		group   = layout_group_by_path(app, project),
+		sort_ts = ts > 0 ? ts : diri_now_unix(),
 	}
-	a.term_cwd_len = copy(a.term_cwd_buf[:], cwd)
-	a.term_group_path_len = copy(a.term_group_path_buf[:], project)
+	td := row_terminal(a)
+	td.cwd_len = copy(td.cwd_buf[:], cwd)
+	a.project_path_len = copy(a.project_path_buf[:], project)
 	a.title_len = copy(a.title_buf[:], title)
 	a.named = json_obj_bool(o, "named", false)
-	a.term_resume_len = copy(a.term_resume_buf[:], resume)
-	a.term_icon = u8(clamp(json_obj_i64(o, "icon", 0), 0, i64(len(Term_Prog_Icon) - 1)))
-	if dt := json_obj_str(o, "dt", ""); len(dt) > 0 && len(dt) <= len(a.dterm_id_buf) do a.dterm_id_len = copy(a.dterm_id_buf[:], dt)
-	if d1 := json_obj_str(o, "d1_sid", ""); d1h_sid_ok(d1) do a.d1_sid_len = copy(a.d1_sid_buf[:], d1)
-	if dt := string(a.dterm_id_buf[:a.dterm_id_len]); term_row_is_dterm_id(dt) { // term_family_app.odin
+	td.resume_len = copy(td.resume_buf[:], resume)
+	td.icon = u8(clamp(json_obj_i64(o, "icon", 0), 0, i64(len(Term_Prog_Icon) - 1)))
+	if dt := json_obj_str(o, "dt", ""); len(dt) > 0 && len(dt) <= len(td.dterm_id_buf) do td.dterm_id_len = copy(td.dterm_id_buf[:], dt)
+	if d1 := json_obj_str(o, "d1_sid", ""); d1h_sid_ok(d1) do td.d1_sid_len = copy(td.d1_sid_buf[:], d1)
+	if dt := row_dterm_id(a); term_row_is_dterm_id(dt) { // term_family_app.odin
 		a.id_len = copy(a.id_buf[:], dt)
-	} else if rid := json_obj_str(o, "row", ""); term_row_is_dterm_id(rid) && find_agent_idx_by_id(app, rid) < 0 {
+	} else if term_row_is_dterm_id(rid) {
 		a.id_len = copy(a.id_buf[:], rid)
 	} else {
 		_ = term_row_new_id(a)
 	}
 	a.parent_id_len = copy(a.parent_id_buf[:], json_obj_str(o, "parent", ""))
-	term_old_id_moved(app, "term-", agent_id(a)) // term_family_app.odin
 	return strings.clone(agent_id(a), context.temp_allocator)
 }
 
@@ -429,7 +421,7 @@ make_diff :: proc(app: ^App_State, o: json.Object) -> string {
 	di := alloc_agent_at_front(app)
 	if di < 0 do return ""
 	a := &app.agents[di]
-	a^ = Agent_Thread{kind = .Diff, term_slot = -1, browser_slot = -1, note_slot = -1, group = gidx, sort_ts = diri_now_unix()}
+	a^ = Agent_Thread{data = Diff_Data{}, group = gidx, sort_ts = diri_now_unix()}
 	ws_set(a.id_buf[:], &a.id_len, DIFF_AGENT_ID)
 	ws_set(a.title_buf[:], &a.title_len, "Changes")
 	if json_obj_str(o, "mode", "") == "files" {
@@ -454,9 +446,7 @@ resolve_pane :: proc(app: ^App_State, v: json.Value) -> (id: string) {
 		id = json_obj_str(o, "id", "")
 		if find_agent_idx_by_id(app, id) < 0 do id = ""
 	case "term":
-		if h, ours := d1_hash_of_term(json_obj_str(o, "dt", json_obj_str(o, "row", ""))); ours { // closed on the phone since
-			if r := d1_row_find(&app.d1_rows, h); r != nil && r.closed do return
-		}
+		if d1_row_closed(&app.d1_rows, json_obj_str(o, "dt", json_obj_str(o, "row", ""))) do return // on the phone since
 		id = make_terminal(app, o)
 	case "browser":
 		url := json_obj_str(o, "url", "")
@@ -477,10 +467,10 @@ resolve_pane :: proc(app: ^App_State, v: json.Value) -> (id: string) {
 }
 
 layout_restore_from_bytes :: proc(app: ^App_State, data: []u8) {
-	v, err := json.parse(data, allocator = context.temp_allocator)
-	if err != .None do return
-	root, ok := v.(json.Object)
-	if !ok do return
+	if root, _ := store_parse(.Layout, data); root != nil do layout_restore(app, root)
+}
+
+layout_restore :: proc(app: ^App_State, root: json.Object) {
 	hydrate_saved_notes_once(app)
 	prev_active := strings.clone(app.active_agent >= 0 && app.active_agent < app.agent_count ? agent_id(&app.agents[app.active_agent]) : "", context.temp_allocator)
 
@@ -491,6 +481,7 @@ layout_restore_from_bytes :: proc(app: ^App_State, data: []u8) {
 		}
 	}
 
+	checkout_read_json(&app.checkout, root) // checkout.odin: the branch each project starts from
 	home_draft_read_json(app, root) // before the ⌘T restore below enters its draft
 	sbg_tree_read_json(app, root) // sidebar_tree.odin: collapsed parent rows
 	if co, is_obj := root["canvas"].(json.Object); is_obj { // canvas.odin
@@ -582,7 +573,7 @@ layout_restore_from_bytes :: proc(app: ^App_State, data: []u8) {
 		sp := &app.splits[active_si]
 		app.split_vis.pane_scrolls = {}
 		if split_is_draft(sp, sp.focused) {
-			app.active_agent = -1
+			_ = app_set_active(app, -1)
 			split_focus_draft(app, active_si, sp.focused)
 		} else {
 			select_agent(app, sp.panes[sp.focused])

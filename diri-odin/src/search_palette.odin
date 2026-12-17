@@ -18,7 +18,7 @@ import "core:sync"
 
 SEARCH_INDEX_BUDGET_MSGS  :: 400             // messages copied per indexing job
 SEARCH_INDEX_BUDGET_BYTES :: 2 * 1024 * 1024 // and bytes
-SEARCH_RESCAN_SECS        :: f32(45.0)       // transcripts rescan (mtime) at most this often on palette open
+SEARCH_RESCAN_SECS        :: 45.0       // transcripts rescan (mtime) at most this often on palette open
 SEARCH_RESUME_MAX_BYTES   :: 256 * 1024      // resume request payload cap
 
 Search_Job_Thread :: struct {
@@ -57,7 +57,7 @@ Search_State :: struct {
 	// Transcript scanning
 	scan_in_flight: bool,
 	scanned_once:   bool,
-	last_scan_sec:  f32,
+	last_scan_sec:  f64,
 	scan_stats:     Transcript_Scan_Stats,
 
 	// Queries
@@ -79,13 +79,13 @@ Search_State :: struct {
 	pending_open_len:  int,
 	pending_open_sid:  [96]u8,
 	pending_open_slen: int,
-	pending_open_until: f32,
+	pending_open_until: f64,
 	jump_active:    bool,
 	jump_tid:       [96]u8,
 	jump_tid_len:   int,
 	jump_idx:       int,
 	jump_y:         f32,
-	jump_until:     f32,
+	jump_until:     f64,
 
 	// Bringing an older session back
 	resume_in_flight: bool,
@@ -171,7 +171,7 @@ search_frame_tick :: proc(app: ^App_State) {
 
 	// Brought-back session: select it as soon as the daemon's state carries it.
 	if g_search.pending_open_len > 0 {
-		if app.elapsed_sec > g_search.pending_open_until {
+		if app.elapsed_sec > g_search.pending_open_until && !g_search.resume_in_flight { // a long one takes a while to read
 			g_search.pending_open_len = 0
 		} else if idx := search_find_pending_agent(app); idx >= 0 {
 			g_search.pending_open_len = 0
@@ -285,7 +285,7 @@ search_bg_index_done :: proc "c" (_: rawptr) {
 
 // ── Transcript scanning ───────────────────────────────────────────────────────
 
-search_start_transcript_scan :: proc(now_sec: f32) {
+search_start_transcript_scan :: proc(now_sec: f64) {
 	if !g_search.ready || g_search.scan_in_flight do return
 	if g_search.scanned_once && now_sec - g_search.last_scan_sec < SEARCH_RESCAN_SECS do return
 	g_search.scan_in_flight = true
@@ -380,7 +380,7 @@ search_sid_in_diri :: proc(app: ^App_State, sid: string) -> bool {
 	}
 	for i in 0 ..< app.agent_count {
 		a := &app.agents[i]
-		if a.term_resume_len > 0 && string(a.term_resume_buf[:a.term_resume_len]) == sid do return true
+		if len(row_resume_id(a)) > 0 && row_resume_id(a) == sid do return true
 	}
 	return false
 }
@@ -451,6 +451,7 @@ Cmd_Layout :: struct {
 	hdr_count: int,
 	content_h: f32,
 	scroll:    f32,
+	wheel_sel: int, // 1 + the row a wheel scroll left selected: the list stays where the wheel put it
 }
 
 g_cmd_layout: Cmd_Layout
@@ -468,7 +469,7 @@ cmd_entry_section :: proc(k: Cmd_Item_Kind) -> Cmd_Section {
 
 cmd_layout_build :: proc(entries: []Cmd_Entry) {
 	L := &g_cmd_layout
-	L.count = min(len(entries), len(L.row_y))
+	if n := min(len(entries), len(L.row_y)); n != L.count do L.count, L.wheel_sel = n, 0
 	L.hdr_count = 0
 	y: f32 = 0
 	prev := Cmd_Section.Actions
@@ -516,7 +517,8 @@ cmd_row_visible :: proc(cmd_r: Rect, i: int) -> bool {
 // Keeps the selected row (and its section header, when it is first) in view.
 cmd_layout_follow :: proc(sel: int) {
 	L := &g_cmd_layout
-	if sel < 0 || sel >= L.count do return
+	if sel < 0 || sel >= L.count || L.wheel_sel == sel + 1 do return
+	L.wheel_sel = 0
 	vis_h := cmd_list_height()
 	top := L.row_y[sel]
 	if sel == 0 || (sel > 0 && L.row_y[sel] - L.row_y[sel - 1] > CMD_ROW_H + 0.5) do top -= CMD_HDR_H
@@ -529,6 +531,22 @@ cmd_layout_follow :: proc(sel: int) {
 cmd_layout_scroll_by :: proc(dy: f32) {
 	L := &g_cmd_layout
 	L.scroll = clamp(L.scroll + dy, 0, max(0, L.content_h - cmd_list_height()))
+}
+
+// The row under a point, or -1.
+cmd_row_at :: proc(cmd_r: Rect, x, y: f32) -> int {
+	for i in 0 ..< g_cmd_layout.count do if cmd_row_visible(cmd_r, i) && rect_contains(cmd_row_rect(cmd_r, i), x, y) do return i
+	return -1
+}
+
+// A wheel scroll at (x, y). Returns the row to select: the one that came under the pointer, or, when it
+// is over none (the field, a section's name), the old one or the nearest still in view.
+cmd_layout_wheel :: proc(cmd_r: Rect, x, y, dy: f32, sel: int) -> int {
+	cmd_layout_scroll_by(-dy)
+	at := cmd_row_at(cmd_r, x, y)
+	if at < 0 do at = cmd_layout_visible_sel(cmd_r, sel)
+	g_cmd_layout.wheel_sel = at + 1
+	return at
 }
 
 // After a wheel scroll: the selection moves to the nearest row still fully in view.
@@ -603,7 +621,7 @@ draw_search_cmd_row :: proc(dl: ^Draw_List, e: Cmd_Entry, ir: Rect, sel: bool, t
 	} else {
 		if e.search_idx < 0 || e.search_idx >= g_search.older_shown do return
 		h = &g_search.results.older[e.search_idx]
-		lid: i32 = search_source_is_claude(h.source) ? 0 : (h.source == SRC_GEMINI_HISTORY ? 3 : (h.source == SRC_OPENCODE ? 4 : 1))
+		lid: Logo_Kind = search_source_is_claude(h.source) ? .Claude : (h.source == SRC_GEMINI_HISTORY ? .Gemini : (h.source == SRC_OPENCODE ? .OpenCode : .Codex))
 		draw_agent_logo(dl, lid, ir.x + 16, ir.y + 16, 12.5, agent_logo_tint(lid, th))
 	}
 	age_buf: [16]u8
@@ -667,16 +685,7 @@ search_apply_pending_jump :: proc(app: ^App_State, tid: string, vp_h: f32) -> bo
 	g_search.jump_active = false
 	max_off := max(0.0, app.chat_scroll.content_h - vp_h)
 	target := clamp(g_search.jump_y - 16.0, 0.0, max_off)
-	app.chat_scroll.offset = target
-	app.auto_scroll_chat = false
-	app.follow_chat_bottom = target >= max_off - 0.5
-	app.anchor_last_turn = false
-	app.pending_anchor_scroll = false
-	app.msg_scroller.scroll_target_active = false
-	if app.active_agent >= 0 && app.active_agent < app.agent_count {
-		app.agents[app.active_agent].saved_scroll_offset = target
-		app.agents[app.active_agent].has_saved_scroll = true
-	}
+	chat_follow_show(app, target, target >= max_off - 0.5) // chat_follow.odin
 	return true
 }
 
@@ -714,12 +723,16 @@ search_resume_session :: proc(app: ^App_State, i: int) {
 	search_resume_hit(app, &g_search.results.older[i])
 }
 
+search_resume_tid :: proc(h: ^Search_Hit) -> string {
+	return fmt.tprintf("rs-%s", search_safe_id(hit_key(h)))
+}
+
 // Brings a Claude Code / Codex session back as a Diri chat thread (also used by ⌘Y history).
 search_resume_hit :: proc(app: ^App_State, h: ^Search_Hit) {
 	if g_search.resume_in_flight do return
 	sid := hit_key(h)
 	if d1_open_conversation(app, sid) do return // diri1_rows.odin: Diri 1.0's sessions are terminals
-	g_search.pending_open_len = set_buf(g_search.pending_open_tid[:], fmt.tprintf("rs-%s", search_safe_id(sid)))
+	g_search.pending_open_len = set_buf(g_search.pending_open_tid[:], search_resume_tid(h))
 	g_search.pending_open_slen = set_buf(g_search.pending_open_sid[:], sid)
 	g_search.pending_open_until = app.elapsed_sec + 10.0
 	if ai := search_find_pending_agent(app); ai >= 0 {
@@ -777,11 +790,10 @@ search_bg_resume_done :: proc "c" (_: rawptr) {
 		if h.path_len > 0 do sid = hit_key(h)
 	}
 	title := hit_title(h)
-	tid := string(g_search.pending_open_tid[:g_search.pending_open_len])
-	if len(tid) > 0 {
-		_ = daemon_client_resume_session(&g_app.client, tid, provider, sid, title, g_search.resume_cwd, g_search.resume_gname, g_search.resume_gpath, g_search.resume_msgs[:], g_search.resume_model)
-		g_search.pending_open_until = g_app.elapsed_sec + 10.0
-	}
+	// Its own id, not the one waiting to be shown: another session may have been opened while this one was read.
+	tid := search_resume_tid(h)
+	_ = daemon_client_resume_session(&g_app.client, tid, provider, sid, title, g_search.resume_cwd, g_search.resume_gname, g_search.resume_gpath, g_search.resume_msgs[:], g_search.resume_model)
+	if string(g_search.pending_open_tid[:g_search.pending_open_len]) == tid do g_search.pending_open_until = g_app.elapsed_sec + 10.0
 	for m in g_search.resume_msgs do delete(m.text)
 	delete(g_search.resume_msgs)
 	g_search.resume_msgs = nil
@@ -890,7 +902,7 @@ daemon_resume_session_create :: proc(d: ^Daemon, tid_in, provider, sid_in, title
 	if len(title) == 0 do title = prov == .Claude ? "Claude session" : (prov == .Gemini ? "Gemini session" : (provider == "opencode" ? "OpenCode session" : "Codex session"))
 	th := Store_Thread{
 		id         = strings.clone(tid),
-		kind       = strings.clone("chat"),
+		kind       = .Chat,
 		group_idx  = gidx,
 		title      = strings.clone(title),
 		cwd        = strings.clone(cwd),
@@ -898,7 +910,7 @@ daemon_resume_session_create :: proc(d: ^Daemon, tid_in, provider, sid_in, title
 		updated_at = diri_now_unix(),
 	}
 	if len(sid) > 0 {
-		th.last_provider = strings.clone(provider_name(prov))
+		th.last_provider = prov
 		if prov == .Claude {
 			th.claude_sid = strings.clone(sid)
 		} else if prov == .Gemini {

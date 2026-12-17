@@ -573,7 +573,7 @@ diff_view_open_file :: proc(app: ^App_State, root, abs: string, line, col: i32) 
 	if strings.has_prefix(abs, root) && len(abs) > len(root) && abs[len(root)] == '/' do rel = abs[len(root) + 1:]
 	src := app.active_agent
 	if src < 0 || src >= app.agent_count do return false
-	if app.agents[src].kind == .Diff {
+	if row_kind(&app.agents[src]) == .Diff {
 		// Already in the pane (a link inside it): stay on its target.
 		diff_view_set_mode(app, .Files)
 		fv_open(rel, line, col)

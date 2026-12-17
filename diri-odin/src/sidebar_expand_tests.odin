@@ -17,7 +17,7 @@ EXP_H :: f32(640)
 @(private = "file")
 exp_row :: proc(app: ^App_State, id, parent, title: string, group: int, age: i64) -> int {
 	i := app.agent_count
-	app.agents[i] = Agent_Thread{group = group, term_slot = -1, browser_slot = -1, note_slot = -1, sort_ts = diri_now_unix() - age}
+	app.agents[i] = Agent_Thread{group = group, sort_ts = diri_now_unix() - age}
 	a := &app.agents[i]
 	a.id_len = copy(a.id_buf[:], id)
 	a.parent_id_len = copy(a.parent_id_buf[:], parent)

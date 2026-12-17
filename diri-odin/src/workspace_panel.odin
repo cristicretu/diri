@@ -29,35 +29,34 @@ Artifact_Kind :: enum {
 	Link,
 }
 
-// Official brand logo IDs for Captured Links (rendered via diri_os_agent_logo):
-// 7=GitHub, 8=Slack, 9=Linear, 10=Notion, 11=Figma, 12=Vercel, -1=generic
-artifact_brand_logo_id :: proc(a: ^Captured_Artifact) -> i32 {
-	if a == nil do return -1
+// Official brand logos for Captured Links.
+artifact_brand_logo_id :: proc(a: ^Captured_Artifact) -> Logo_Kind {
+	if a == nil do return .None
 	u := strings.to_lower(artifact_url(a), context.temp_allocator)
 	switch a.kind {
 	case .Pull_Request:
-		return 7
+		return .GitHub
 	case .Slack_Thread:
-		return 8
+		return .Slack
 	case .Linear_Issue:
-		return 9
+		return .Linear
 	case .Notion_Doc:
-		return 10
+		return .Notion
 	case .Figma_File:
-		return 11
+		return .Figma
 	case .Preview:
-		if strings.contains(u, "vercel.app") || strings.contains(u, "vercel.com") do return 12
-		return -1
+		if strings.contains(u, "vercel.app") || strings.contains(u, "vercel.com") do return .Vercel
+		return .None
 	case .Link:
-		if strings.contains(u, "github.com/") do return 7
-		if strings.contains(u, "slack.com/") do return 8
-		if strings.contains(u, "linear.app/") do return 9
-		if strings.contains(u, "notion.so/") || strings.contains(u, "notion.site/") do return 10
-		if strings.contains(u, "figma.com/") do return 11
-		if strings.contains(u, "vercel.com/") || strings.contains(u, "vercel.app") do return 12
-		return -1
+		if strings.contains(u, "github.com/") do return .GitHub
+		if strings.contains(u, "slack.com/") do return .Slack
+		if strings.contains(u, "linear.app/") do return .Linear
+		if strings.contains(u, "notion.so/") || strings.contains(u, "notion.site/") do return .Notion
+		if strings.contains(u, "figma.com/") do return .Figma
+		if strings.contains(u, "vercel.com/") || strings.contains(u, "vercel.app") do return .Vercel
+		return .None
 	}
-	return -1
+	return .None
 }
 
 Captured_Artifact :: struct {
@@ -273,15 +272,16 @@ workspace_collect_session_artifacts :: proc(
 	if app == nil || agent_idx < 0 || agent_idx >= app.agent_count do return 0
 	a := &app.agents[agent_idx]
 
-	if a.kind == .Chat {
+	if row_kind(a) == .Chat {
 		if st := app_store_thread_for_agent(app, agent_idx); st != nil {
 			// Scan newest messages first so latest links appear at top!
 			for mi := len(st.messages) - 1; mi >= 0 && cnt < MAX_CAPTURED_ARTIFACTS; mi -= 1 {
 				artifacts_scan_text(st.messages[mi].text, out, &cnt)
 			}
 		} else {
-			for mi := a.msg_count - 1; mi >= 0 && cnt < MAX_CAPTURED_ARTIFACTS; mi -= 1 {
-				artifacts_scan_text(msg_text(&a.msgs[mi], app.locale), out, &cnt)
+			msgs := row_offline_msgs(a)
+			for mi := len(msgs) - 1; mi >= 0 && cnt < MAX_CAPTURED_ARTIFACTS; mi -= 1 {
+				artifacts_scan_text(msg_text(&msgs[mi], app.locale), out, &cnt)
 			}
 		}
 	} else if ts := app_term_for_agent(app, agent_idx); ts != nil {
@@ -347,12 +347,11 @@ Workspace_Inspect_State :: struct {
 	is_default:       bool,   // current branch is the base branch
 	ahead:            int,    // commits on HEAD not in base
 	can_create_pr:    bool,
-	pr_state_buf:     [16]u8, // OPEN / MERGED / CLOSED
-	pr_state_len:     int,
+	pr_state:         Pr_State,
 	untracked:        int,    // untracked files, shown separately from the line counts
 	from_thread_pr:   bool,   // folder sat on the default branch; values come from the thread's own PR
 	pr_only:          bool,   // that PR's branch has no local checkout: counts are GitHub's PR totals
-	scanned_at_sec:   f32,
+	scanned_at_sec:   f64,
 	loading:          bool,
 	pr_review_buf:    [24]u8, // tracked PR's review decision (pr_tracking.odin)
 	pr_review_len:    int,
@@ -770,10 +769,10 @@ workspace_inspect_cwd_bg :: proc(cwd: string, out: ^Workspace_Inspect_State) {
 	}
 
 	// On the default branch only an open PR is meaningful.
-	if out.has_pr && out.is_default && string(out.pr_state_buf[:out.pr_state_len]) != "OPEN" {
+	if out.has_pr && out.is_default && out.pr_state != .Open {
 		out.has_pr = false
 	}
-	open_pr := out.has_pr && string(out.pr_state_buf[:out.pr_state_len]) == "OPEN"
+	open_pr := out.has_pr && out.pr_state == .Open
 	// Create PR only where it can succeed: a named non-default branch, ahead of base, no open PR.
 	out.can_create_pr = !out.detached && len(branch) > 0 && !out.is_default && out.ahead > 0 && !open_pr && out.compare_url_len > 0
 }
@@ -840,7 +839,7 @@ workspace_apply_pr_json :: proc(obj: json.Object, out: ^Workspace_Inspect_State)
 	out.pr_number = num
 	ws_set(out.pr_title_buf[:], &out.pr_title_len, json_obj_str(obj, "title", ""))
 	ws_set(out.pr_url_buf[:], &out.pr_url_len, json_obj_str(obj, "url", ""))
-	ws_set(out.pr_state_buf[:], &out.pr_state_len, strings.to_upper(json_obj_str(obj, "state", ""), context.temp_allocator))
+	out.pr_state = pr_state_parse(json_obj_str(obj, "state", ""))
 	if cv, has_c := obj["statusCheckRollup"]; has_c {
 		if carr, is_a := cv.(json.Array); is_a {
 			for item in carr {
@@ -889,21 +888,23 @@ ws_git_rows :: proc(w: ^Workspace_Inspect_State) -> (pr_h, create_h, total: f32)
 	return
 }
 
-ws_pr_state_color :: proc(state: string, th: ^Theme) -> Color {
+ws_pr_state_color :: proc(state: Pr_State, th: ^Theme) -> Color {
 	switch state {
-	case "OPEN":   return th.status_active
-	case "MERGED": return rgba_hex(0xA78BFA)
-	case "CLOSED": return rgba_hex(0xEF4444)
+	case .Open:   return th.status_active
+	case .Merged: return rgba_hex(0xA78BFA)
+	case .Closed: return rgba_hex(0xEF4444)
+	case .Draft, .Unknown:
 	}
 	return th.text_muted
 }
 
-ws_pr_state_label :: proc(state: string) -> string {
+ws_pr_state_label :: proc(state: Pr_State) -> string {
 	switch state {
-	case "OPEN":   return "Open"
-	case "MERGED": return "Merged"
-	case "CLOSED": return "Closed"
-	case "DRAFT":  return "Draft"
+	case .Open:    return "Open"
+	case .Merged:  return "Merged"
+	case .Closed:  return "Closed"
+	case .Draft:   return "Draft"
+	case .Unknown:
 	}
 	return ""
 }
@@ -921,8 +922,7 @@ PR_Meta :: struct {
 	number:    int,
 	title_buf: [120]u8,
 	title_len: int,
-	state_buf: [12]u8, // OPEN / MERGED / CLOSED / DRAFT
-	state_len: int,
+	state:     Pr_State,
 	done:      bool,   // fetched (ok or not)
 	ok:        bool,
 }
@@ -942,7 +942,6 @@ pr_meta_find :: proc(url: string) -> ^PR_Meta {
 }
 
 pr_meta_title :: proc(m: ^PR_Meta) -> string { return string(m.title_buf[:m.title_len]) }
-pr_meta_state :: proc(m: ^PR_Meta) -> string { return string(m.state_buf[:m.state_len]) }
 
 // Queue PR URLs that have no metadata yet; starts one background batch at a time.
 pr_meta_request :: proc(arts: []Captured_Artifact) {
@@ -988,9 +987,7 @@ pr_meta_bg_work :: proc "c" (_: rawptr) {
 		if !is_o do continue
 		j.number = json_obj_int(obj, "number", 0)
 		ws_set(j.title_buf[:], &j.title_len, json_obj_str(obj, "title", ""))
-		state := strings.to_upper(json_obj_str(obj, "state", ""), context.temp_allocator)
-		if state == "OPEN" && json_obj_bool(obj, "isDraft", false) do state = "DRAFT"
-		ws_set(j.state_buf[:], &j.state_len, state)
+		j.state = pr_state_parse(json_obj_str(obj, "state", ""), json_obj_bool(obj, "isDraft", false))
 		j.ok = j.number > 0
 	}
 }

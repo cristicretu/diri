@@ -107,7 +107,22 @@ typedef struct {
     char text[64];
     int32_t text_len;
     int32_t phase; // scroll gesture phase (DIRI_SCROLL_PHASE_*); 0 when the platform does not say
+    double timestamp_s; // when it happened, on diri_os_media_time's clock (a joined event: the latest); 0: unknown
 } DiriEvent;
+
+/* Events waiting for a frame. It grows, so nothing that went down is left without its release, and
+   a frame takes them by swapping buffers: what arrives while that frame runs (a file panel's modal
+   loop pumps the run loop) is kept for the next one. */
+typedef struct {
+    DiriEvent *buf[2];
+    int32_t cap[2];
+    int32_t n, write; // events in buf[write]
+} DiriEvQueue;
+DiriEvent *diri_evq_push(DiriEvQueue *q, int32_t kind); // zeroed but for kind and timestamp_s; never NULL
+DiriEvent *diri_evq_last(DiriEvQueue *q, int32_t kind); // the newest, when it is of this kind
+const DiriEvent *diri_evq_take(DiriEvQueue *q, int32_t *n); // valid until the take after this one
+DiriEvQueue *diri_evq_new(void); // tests
+void diri_evq_free(DiriEvQueue *q);
 
 enum {
     DIRI_SCROLL_PHASE_NONE = 0,
@@ -116,6 +131,7 @@ enum {
     DIRI_SCROLL_PHASE_ENDED = 3,
     DIRI_SCROLL_PHASE_CANCELLED = 4,
     DIRI_SCROLL_PHASE_MOMENTUM = 5,
+    DIRI_SCROLL_PHASE_NOTCH = 6, // a mouse wheel's click (macOS): scroll_physics.odin eases it
 };
 
 typedef struct {
@@ -151,6 +167,7 @@ typedef struct {
 int32_t diri_os_anim_fps(void);
 int32_t diri_pacing_link_fps(bool needs_frame, bool want_anim, int32_t anim_fps, int32_t display_fps, double ms_since_input);
 int32_t diri_pacing_on_tick(bool needs_frame, bool want_anim, int32_t anim_fps, int32_t display_fps, double ms_since_frame);
+float diri_pacing_dt(double since_s, bool was_animating, int32_t display_fps);
 bool diri_pacing_drain(double wait_ms, double work_ms, double vsync_ms, double ms_since_drain);
 double diri_pacing_input_delay_ms(int32_t link_fps, bool link_running, int32_t display_fps, double ms_since_frame);
 bool diri_pacing_wake_immediate(bool link_running, int32_t display_fps, double ms_since_frame);
@@ -272,14 +289,23 @@ typedef struct {
 void diri_os_sprites_set(const DiriSprite *sprites, int32_t n);
 int32_t diri_os_sprites_count(void);
 bool diri_os_marks_supported(void);
-double diri_os_media_time(void); // CACurrentMediaTime: the working mark's one clock
+double diri_os_media_time(void); // CACurrentMediaTime: the clock of frames and events, read now
+double diri_os_frame_time(void); // the same clock, fixed for the frame being built (its vsync when one drove it); now outside a frame
 void diri_os_headless_images_async(void);
+void diri_os_headless_images_hold(bool on);
 double diri_os_headless_gpu_ms(int32_t quad_count, float logical_w, float logical_h, float sx, float sy, float sw, float sh, int32_t reps);
 void diri_os_marks_set(const DiriMark *marks, int32_t n);
 /* Archived rows crumbling (archive_dissolve.odin): n rows of 8 floats (x, y, w, h, q0, q1, progress,
    seed) and the ember colour, for the frame the app just built. */
 void diri_os_dissolve_set(const float *rows, int32_t n, const float *ember);
 void diri_os_marks_test_attach(float w, float h);
+/* Tests (macOS): a view in a window never shown. push queues an event as AppKit's handlers do; frame
+   runs one frame of it through `fn` without presenting and returns how many events it was given. */
+bool diri_os_test_view_open(float w, float h);
+void diri_os_test_view_push(int32_t kind);
+int32_t diri_os_test_view_frame(bool (*fn)(const DiriEvent *ev, int32_t n, float dt));
+bool diri_os_test_view_wants_frame(void);
+void diri_os_test_view_close(void);
 int32_t diri_os_marks_frames(float *out_xywh, uint64_t *out_keys, int32_t cap, int32_t *out_builds);
 typedef bool (*DiriPumpFn)(void);
 void diri_os_set_pump_fn(DiriPumpFn fn);
@@ -427,6 +453,8 @@ void    diri_os_clear_dropped_paths(void);
 int32_t diri_os_pick_files(char *out_buf, int32_t cap);
 int32_t diri_os_probe_path(const char *path);
 int32_t diri_os_pick_folder(char *out_buf, int32_t cap);
+int32_t diri_os_save_file(const char *default_name, const char *ext, char *out_buf, int32_t cap);
+int32_t diri_os_pick_file(const char *ext, char *out_buf, int32_t cap);
 int64_t diri_os_local_day_start_unix(void);
 
 typedef struct {
@@ -445,6 +473,7 @@ int32_t diri_os_agy_load_conversations(
 );
 // Async image atlas loader for Markdown ![alt](url) previews:
 // Returns 1 if ready (populates out_w/out_h/u0..v1), 0 if loading, -1 if failed.
+uint32_t diri_os_image_gen(void); // changes whenever an image finishes loading
 int32_t diri_os_image_slot(
     const char *url,
     float *out_w,

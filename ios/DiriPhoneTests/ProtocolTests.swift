@@ -93,6 +93,66 @@ final class ProtocolTests: XCTestCase {
         XCTAssertEqual(session.statusState, .needsInput(destructive: false))
     }
 
+    private func row(kind: String = "claudeCode", status: String = #"{"idle":{}}"#, _ extra: String = "") throws -> SessionRecord {
+        try decode(SessionRecord.self, #"{"id":"s","kind":{"\#(kind)":{}},"cwd":"/r","projectID":"/r","title":"t","status":\#(status),"pinned":false,"createdAt":1,"updatedAt":2\#(extra)}"#)
+    }
+
+    func testEveryRowSaysWhatItOpensAs() throws {
+        XCTAssertEqual(try row(#","surface":"chat""#).surface, .chat)
+        XCTAssertEqual(try row(#","surface":"terminal""#).surface, .terminal)
+        XCTAssertEqual(try row(#","surface":"note""#).surface, .note)
+        XCTAssertEqual(try row(#","surface":"canvas""#).surface, .terminal, "a newer Mac's still has a screen")
+        XCTAssertEqual(try row(kind: "shell", #","surface":"chat""#).surface, .chat, "what the Mac says goes before the kind")
+        // Diri 1.0 does not say.
+        XCTAssertEqual(try row().surface, .chat)
+        XCTAssertEqual(try row(kind: "shell").surface, .terminal)
+        let note = #"{"id":"n","kind":{"agent":{"id":"note"}},"cwd":"","projectID":"p","title":"","status":{"idle":{}},"pinned":false,"createdAt":1,"updatedAt":2}"#
+        XCTAssertEqual(try decode(SessionRecord.self, note).surface, .note)
+    }
+
+    /// What was offered when `surface` was missing, and when it was there.
+    func testOnlyTheMacThatCanDoItIsAsked() throws {
+        let odin = try row(#","surface":"chat""#), shell = try row(kind: "shell", #","surface":"terminal""#)
+        let first = try row(), firstShell = try row(kind: "shell")
+        XCTAssertEqual([odin, shell, first, firstShell].map(\.origin), [.odin, .odin, .diri1, .diri1])
+        XCTAssertEqual([odin, shell, first, firstShell].map(\.isOdinChat), [true, false, false, false])
+        XCTAssertEqual([odin, shell, first, firstShell].map(\.hasAgentTerminal), [false, false, true, false])
+        let here = LocalNote(id: "n", projectID: "p", markdown: "# A", createdAt: 1, updatedAt: 1).session
+        XCTAssertEqual(here.surface, .note)
+        XCTAssertFalse(here.isOdinChat || here.hasAgentTerminal || here.origin == .odin, "no Mac has it to settle")
+    }
+
+    private static let asking = #"{"needsInput":{"_0":"permission"}}"#
+
+    func testAFirstDiriMenuIsAQuestion() throws {
+        let ask = try XCTUnwrap(row(status: Self.asking, #","needsInput":{"kind":"permission","summary":"Bash","promptExcerpt":"Do you want to proceed?","options":["Yes","No"]}"#).ask)
+        XCTAssertTrue(ask.isTerminalMenu)
+        XCTAssertEqual(ask.questions.map(\.question), ["Do you want to proceed?"])
+        XCTAssertEqual(ask.questions[0].options.map(\.label), ["Yes", "No"])
+        XCTAssertEqual(ask.questions[0].multiSelect, false)
+        XCTAssertEqual(try row(status: Self.asking, #","needsInput":{"summary":"Bash","options":["Yes"]}"#).ask?.questions[0].question, "Bash")
+        XCTAssertEqual(try row(status: Self.asking, #","needsInput":{"options":["Yes"]}"#).ask?.questions[0].question, "Waiting for you")
+    }
+
+    func testAMenuIsOnlyMadeUpWhenNothingBetterWasSent() throws {
+        let menu = #","needsInput":{"kind":"question","options":["A","B"]}"#
+        XCTAssertNil(try row(menu).ask, "left over from before: it is no longer waiting")
+        XCTAssertNil(try row(status: Self.asking, #","needsInput":{"kind":"question","options":[]}"#).ask)
+        XCTAssertNil(try row(status: Self.asking).ask)
+        XCTAssertNil(try row(status: Self.asking, menu + #","approval":{"id":"1","title":"Run a command"}"#).ask)
+        let sent = try row(status: Self.asking, menu + #","surface":"chat","ask":{"id":"q1","questions":[{"question":"Which?","options":[{"label":"A"}]}]}"#)
+        XCTAssertEqual(sent.ask?.id, "q1")
+        XCTAssertEqual(sent.ask?.isTerminalMenu, false)
+    }
+
+    /// Voice mode reads questions out and answers them by name, which a 1.0
+    /// menu has no route for.
+    @MainActor func testVoiceModeLeavesTerminalMenusAlone() throws {
+        let menu = try row(status: Self.asking, #","needsInput":{"options":["Yes","No"]}"#)
+        XCTAssertNotNil(menu.ask)
+        XCTAssertNil(VoiceText.prompt(of: menu, agent: "Claude"))
+    }
+
     func testDestructiveRiskEscalatesTheGlyph() throws {
         let json = """
         {

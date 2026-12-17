@@ -124,7 +124,7 @@ Diff_View :: struct {
 	ctree:        Ftree,
 	ctree_serial: u64,
 	crows:        [dynamic]Ftree_Row,
-	ccollapsed:   map[string]bool,
+	ccollapsed:   map[Path_Key]bool, // folded folders (path_keys.odin)
 	crows_dirty:  bool,
 	mode_r:       [2]Rect,
 	// Row table
@@ -133,8 +133,8 @@ Diff_View :: struct {
 	file_row:   [dynamic]int,
 	stops:      [dynamic]int, // rows J / K step through: each file header, then its later hunks
 	gaps:       [dynamic]Diff_Gap,
-	expand:     map[string][2]i32, // "path#k" -> revealed {top, bot}
-	collapsed:  map[string]bool,
+	expand:     map[Path_Key][2]i32, // a gap -> revealed {top, bot}
+	collapsed:  map[Path_Key]bool, // folded files
 	dirty:      bool,
 	built_w:    f32,
 	num_cols:   int,
@@ -180,6 +180,7 @@ Diff_View :: struct {
 	confirm_file:    i32,
 	confirm_hunk:    i32,
 	nav:             Diff_Nav, // where the keyboard is (diff_nav.odin)
+	anchor:          Diff_Anchor, // what is being read (diff_anchor.odin)
 	// Source thread run tracking (refresh when a run ends)
 	src_running: bool,
 	pf_agent:   [160]u8,
@@ -224,6 +225,7 @@ diff_view_on_result :: proc(old, r: ^Diff_Result) {
 		g_dv.dirty = true
 		g_dv.scroll.offset = 0
 		g_dv.list.offset = 0
+		g_dv.anchor = {}
 		diff_find_invalidate(&g_df)
 	}
 }
@@ -263,6 +265,7 @@ dv_show_cached :: proc() {
 	v.hscroll = 0
 	v.sel = {}
 	v.nav = {}
+	v.anchor = {}
 	v.editing = false
 	v.confirm_kind = .None
 	v.stage_hit_count = 0
@@ -307,7 +310,7 @@ diff_view_set_scope :: proc(scope: Diff_Scope) {
 
 diff_agent_idx :: proc(app: ^App_State) -> int {
 	for i in 0 ..< app.agent_count {
-		if app.agents[i].kind == .Diff do return i
+		if row_kind(&app.agents[i]) == .Diff do return i
 	}
 	return -1
 }
@@ -317,7 +320,7 @@ diff_view_open :: proc(app: ^App_State, cwd: string, prefer_branch: bool) {
 	clean := strings.trim_right(strings.trim_space(cwd), "/")
 	if len(clean) == 0 do return
 	src := app.active_agent
-	if src < 0 || src >= app.agent_count || app.agents[src].kind == .Diff do return
+	if src < 0 || src >= app.agent_count || row_kind(&app.agents[src]) == .Diff do return
 	src_id := strings.clone(agent_id(&app.agents[src]), context.temp_allocator)
 	same_target := diff_view_cwd() == clean && diff_view_tid() == src_id
 	scope := same_target && g_dv.res != nil ? g_dv.scope : (prefer_branch ? Diff_Scope.Branch : Diff_Scope.Uncommitted)
@@ -329,7 +332,7 @@ diff_view_open :: proc(app: ^App_State, cwd: string, prefer_branch: bool) {
 		if di < 0 do return
 		gidx := app.agents[find_agent_idx_by_id(app, src_id)].group
 		a := &app.agents[di]
-		a^ = Agent_Thread{kind = .Diff, term_slot = -1, browser_slot = -1, note_slot = -1, group = gidx, sort_ts = diri_now_unix()}
+		a^ = Agent_Thread{data = Diff_Data{}, group = gidx, sort_ts = diri_now_unix()}
 		ws_set(a.id_buf[:], &a.id_len, DIFF_AGENT_ID)
 		ws_set(a.title_buf[:], &a.title_len, "Changes")
 	} else {
@@ -385,13 +388,13 @@ diff_prefetch_tick :: proc(app: ^App_State, is_home: bool) {
 	diff_cache_trim() // the Changes view may have closed or moved on: drop what's off screen past the budget
 	if is_home || app.active_agent < 0 || app.active_agent >= app.agent_count do return
 	a := &app.agents[app.active_agent]
-	if a.kind != .Chat && a.kind != .Terminal {
+	if row_kind(a) != .Chat && row_kind(a) != .Terminal {
 		// The Changes tab itself: refresh when its source thread's run ends.
-		if a.kind == .Diff do diff_view_track_source(app)
+		if row_kind(a) == .Diff do diff_view_track_source(app)
 		return
 	}
 	id := agent_id(a)
-	msgs, running := a.msg_count, false
+	msgs, running := len(row_offline_msgs(a)), false
 	if st := app_store_thread_for_agent(app, app.active_agent); st != nil {
 		msgs, running = len(st.messages), thread_working(st)
 	}
@@ -451,9 +454,8 @@ diff_first_visible_row :: proc(row_y: []f32, y: f32) -> int {
 	return lo
 }
 
-@(private = "file")
-dv_key :: proc(path: string, k: i32) -> string {
-	return fmt.tprintf("%s#%d", path, k)
+dv_key :: proc(v: ^Diff_View, path: string, k: i32 = 0) -> Path_Key {
+	return path_key(path_root(string(v.cwd[:v.cwd_len])), path, k)
 }
 
 @(private = "file")
@@ -595,7 +597,7 @@ diff_view_build_rows :: proc(v: ^Diff_View, width: f32) {
 		append(&v.file_row, len(v.rows))
 		append(&v.stops, len(v.rows))
 		dv_push_row(v, Diff_Row{kind = .File, file = fi32})
-		if v.collapsed[path] {
+		if v.collapsed[dv_key(v, path)] {
 			dv_push_row(v, Diff_Row{kind = .Spacer, file = fi32, h = 8})
 			continue
 		}
@@ -614,7 +616,7 @@ diff_view_build_rows :: proc(v: ^Diff_View, width: f32) {
 			gap_shown := false
 			stop := -1
 			if hi_new := h.new_start - 1; hi_new >= lo && h.new_start > 0 {
-				ex := v.expand[dv_key(path, k)]
+				ex := v.expand[dv_key(v, path, k)]
 				gap_shown = dv_emit_gap(v, fi32, f, Diff_Gap{
 					file = fi32, k = k, new_lo = lo, new_hi = hi_new, delta = h.old_start - h.new_start,
 					top = ex[0], bot = ex[1], heading = dv_hunk_heading(h.header),
@@ -673,7 +675,7 @@ diff_view_build_rows :: proc(v: ^Diff_View, width: f32) {
 			lo := lh.new_start + lh.new_count
 			k := i32(f.hunk_count)
 			if lo <= f.ctx_n {
-				ex := v.expand[dv_key(path, k)]
+				ex := v.expand[dv_key(v, path, k)]
 				_ = dv_emit_gap(v, fi32, f, Diff_Gap{
 					file = fi32, k = k, new_lo = lo, new_hi = f.ctx_n, delta = lh.old_start + lh.old_count - lo,
 					top = ex[0], bot = ex[1],
@@ -691,6 +693,7 @@ diff_view_build_rows :: proc(v: ^Diff_View, width: f32) {
 	append(&v.row_y, y)
 	v.scroll.content_h = y
 	diff_view_sel_rows(v)
+	if nav_y < 0 || !v.nav.mark do diff_anchor_restore(v) // else the row the keyboard is on keeps its place
 	diff_nav_after_build(v, nav_y)
 	dv_apply_pending_jump(v)
 }
@@ -1099,7 +1102,7 @@ diff_view_set_mode :: proc(app: ^App_State, mode: Diff_Mode) {
 
 @(private = "file")
 dv_ctree_open :: proc(t: ^Ftree, node: i32, ud: rawptr) -> bool {
-	return !g_dv.ccollapsed[t.nodes[node].path]
+	return !g_dv.ccollapsed[dv_key(&g_dv, t.nodes[node].path)]
 }
 
 // The Changes list as a tree, rebuilt when a new result lands or a folder toggles.
@@ -1351,29 +1354,32 @@ diff_view_draw :: proc(dl: ^Draw_List, th: ^Theme, app: ^App_State, pane: Rect, 
 	diff_find_refresh(&g_df, v)
 	anim |= diff_nav_step(v, dt)
 	p := &v.res.patch
-	first_vis := diff_first_visible_row(v.row_y[:], v.scroll.offset)
+	anim |= scroll_area_step(&v.scroll, body.h, dt)
+	first_vis := diff_first_visible_row(v.row_y[:], scroll_shown(&v.scroll))
 	cur_file := diff_nav_file(v)
 	if list_w > 0 && v.scope != .Commits {
 		lr := Rect{pane.x, pane.y + DIFF_TOOLBAR_H + 4, list_w, pane.h - DIFF_TOOLBAR_H - 10}
 		v.list_r = lr
 		dv_ctree_refresh(v)
 		v.list.content_h = f32(len(v.crows)) * FV_ROW_H + 8
-		scroll_area_wheel(&v.list, 0, lr.h)
+		scroll_area_clamp(&v.list, lr.h)
+		anim |= scroll_area_step(&v.list, lr.h, dt)
 		hov_list := !blocked && rect_contains(lr, mx, my)
 		lold := clip_push(dl, lr)
-		first := max(0, int(v.list.offset / FV_ROW_H) - 1)
+		first := max(0, int(scroll_shown(&v.list) / FV_ROW_H) - 1)
 		last := min(len(v.crows), first + int(lr.h / FV_ROW_H) + 3)
 		for i in first ..< last {
 			row := v.crows[i]
 			n := &v.ctree.nodes[row.node]
-			r := Rect{lr.x, lr.y + f32(i) * FV_ROW_H - v.list.offset, list_w, FV_ROW_H}
+			r := Rect{lr.x, lr.y + f32(i) * FV_ROW_H - scroll_shown(&v.list), list_w, FV_ROW_H}
 			if n.entry < 0 {
-				fv_draw_tree_row(dl, th, r, row.depth, row.name, "", true, !v.ccollapsed[n.path], 0, 0, 0, false, false, hov_list && rect_contains(r, mx, my), hov_list)
+				fv_draw_tree_row(dl, th, r, row.depth, row.name, "", true, !v.ccollapsed[dv_key(v, n.path)], 0, 0, 0, false, false, hov_list && rect_contains(r, mx, my), hov_list)
 				continue
 			}
 			f := &p.files[n.entry]
 			name := row.name
-			if f.status == .Renamed do name = fmt.tprintf("%s ← %s", row.name, f.old_path)
+			nb: [1024]u8
+			if f.status == .Renamed do name = fmt.bprintf(nb[:], "%s ← %s", row.name, f.old_path)
 			fv_draw_tree_row(dl, th, r, row.depth, name, "", false, false, dv_status_byte(f), i32(f.additions), i32(f.deletions),
 				false, int(n.entry) == cur_file, hov_list && rect_contains(r, mx, my), hov_list)
 		}
@@ -1382,7 +1388,7 @@ diff_view_draw :: proc(dl: ^Draw_List, th: ^Theme, app: ^App_State, pane: Rect, 
 	}
 
 	// Body
-	scroll_area_wheel(&v.scroll, 0, body.h) // clamp after resize / rebuild
+	v.scroll.offset = scroll_anchor_clamp(&v.anchor.at, v.scroll.offset, v.scroll.content_h - body.h) // after a resize
 	bold := clip_push(dl, body)
 	dc := diff_colors(th)
 	mw := measure_text("0", DIFF_CODE_PT, .Mono)
@@ -1401,17 +1407,17 @@ diff_view_draw :: proc(dl: ^Draw_List, th: ^Theme, app: ^App_State, pane: Rect, 
 	v.hscroll = clamp(v.hscroll, 0, max_h)
 	hover_row := -1
 	if !blocked && rect_contains(body, mx, my) {
-		hover_row = diff_first_visible_row(v.row_y[:], v.scroll.offset + (my - body.y))
+		hover_row = diff_first_visible_row(v.row_y[:], scroll_shown(&v.scroll) + (my - body.y))
 	}
 	v.plus_r = {}
 	v.plus_row = -1
 	v.edit_ok_r, v.edit_cancel_r, v.edit_in_r = {}, {}, {}
 
 	i := first_vis
-	bottom := v.scroll.offset + body.h
+	bottom := scroll_shown(&v.scroll) + body.h
 	for ; i < len(v.rows) && v.row_y[i] < bottom; i += 1 {
 		row := v.rows[i]
-		y := body.y + v.row_y[i] - v.scroll.offset
+		y := body.y + v.row_y[i] - scroll_shown(&v.scroll)
 		rh := row.h
 		r := Rect{body.x, y, body.w, rh}
 		f := &p.files[row.file]
@@ -1588,7 +1594,7 @@ diff_view_draw :: proc(dl: ^Draw_List, th: ^Theme, app: ^App_State, pane: Rect, 
 			if k == .Line || k == .Ctx || k == .Split do pr = hover_row
 		}
 		if pr >= 0 && pr < len(v.rows) {
-			py := body.y + v.row_y[pr] - v.scroll.offset
+			py := body.y + v.row_y[pr] - scroll_shown(&v.scroll)
 			px := body.x + gutter + 7
 			if split && v.sel.active && v.sel.side == DIFF_SIDE_NEW do px += half
 			if split && !v.sel.active && mx > body.x + half do px += half
@@ -1606,7 +1612,7 @@ diff_view_draw :: proc(dl: ^Draw_List, th: ^Theme, app: ^App_State, pane: Rect, 
 		hr := Rect{body.x, body.y, body.w, DIFF_ROW_FILE_H}
 		// Push it up as the next file's header arrives.
 		if nf := int(fi) + 1; nf < len(v.file_row) {
-			next_y := body.y + v.row_y[v.file_row[nf]] - v.scroll.offset
+			next_y := body.y + v.row_y[v.file_row[nf]] - scroll_shown(&v.scroll)
 			if next_y < hr.y + hr.h do hr.y = next_y - hr.h
 		}
 		anim |= dv_draw_file_header(dl, th, v, fi, &p.files[fi], hr, mx, my, blocked)
@@ -1616,6 +1622,7 @@ diff_view_draw :: proc(dl: ^Draw_List, th: ^Theme, app: ^App_State, pane: Rect, 
 		draw_text_right(dl, "Diff cut off at 16 MB", Rect{body.x, body.y + body.h - 22, body.w, 20}, 24, 11.0, th.text_muted)
 	}
 	if g_df.open do diff_find_draw_bar(dl, th, app, &g_df, body, mx, my, focused, blocked, out_ime_rect)
+	diff_anchor_frame(v)
 	anim |= draw_overlay_scrollbar(dl, body, &v.scroll, mx, my, th, dt)
 	if git_h > 0 do anim |= diff_git_draw_bar(dl, th, app, git_r, diff_view_tid(), mx, my, focused, blocked, out_ime_rect)
 	else do g_dga.bar_r = {}
@@ -1678,7 +1685,7 @@ dv_draw_file_header :: proc(dl: ^Draw_List, th: ^Theme, v: ^Diff_View, fi: i32, 
 	draw_rect(dl, r, bg)
 	draw_rect(dl, Rect{r.x, r.y + r.h - 1, r.w, 1}, th.border)
 	path := diff_file_display_path(f)
-	collapsed := v.collapsed[path]
+	collapsed := v.collapsed[dv_key(v, path)]
 	hov := !blocked && rect_contains(r, mx, my)
 	if collapsed {
 		draw_ui_icon(dl, .Chevron_Right, r.x + 16, r.y + r.h * 0.5, 12, hov ? th.text : th.text_muted)
@@ -1686,7 +1693,8 @@ dv_draw_file_header :: proc(dl: ^Draw_List, th: ^Theme, v: ^Diff_View, fi: i32, 
 		draw_chevron_down(dl, r.x + 16, r.y + r.h * 0.5, hov ? th.text : th.text_muted, false)
 	}
 	disp := path
-	if f.status == .Renamed do disp = fmt.tprintf("%s → %s", f.old_path, f.new_path)
+	pb: [1024]u8
+	if f.status == .Renamed do disp = fmt.bprintf(pb[:], "%s → %s", f.old_path, f.new_path)
 	ab, db: [24]u8
 	dstr := fmt.bprintf(db[:], "-%d", f.deletions)
 	astr := fmt.bprintf(ab[:], "+%d", f.additions)
@@ -1767,7 +1775,7 @@ dv_draw_file_header :: proc(dl: ^Draw_List, th: ^Theme, v: ^Diff_View, fi: i32, 
 @(private = "file")
 dv_hit_line :: proc(v: ^Diff_View, x, y: f32) -> (row: int, side: u8, no: i32, ok: bool) {
 	if v.res == nil || len(v.rows) == 0 do return
-	ri := diff_first_visible_row(v.row_y[:], v.scroll.offset + (y - v.body_r.y))
+	ri := diff_first_visible_row(v.row_y[:], scroll_shown(&v.scroll) + (y - v.body_r.y))
 	if ri < 0 || ri >= len(v.rows) do return
 	r := v.rows[ri]
 	o, n := dv_row_nos(v, r)
@@ -1882,11 +1890,11 @@ diff_view_event :: proc(app: ^App_State, ev: Event) -> bool {
 	case .Scroll:
 		if !in_pane do return false
 		if v.scope == .Commits && g_dc.list_r.w > 0 && rect_contains(g_dc.list_r, ev.x, ev.y) {
-			scroll_area_wheel(&g_dc.scroll, ev.dy, g_dc.list_r.h)
+			scroll_area_wheel(&g_dc.scroll, ev.dy, g_dc.list_r.h, ev.phase)
 		} else if rect_contains(v.list_r, ev.x, ev.y) {
-			scroll_area_wheel(&v.list, ev.dy, v.list_r.h)
+			scroll_area_wheel(&v.list, ev.dy, v.list_r.h, ev.phase)
 		} else {
-			scroll_area_wheel(&v.scroll, ev.dy, v.body_r.h)
+			scroll_area_wheel(&v.scroll, ev.dy, v.body_r.h, ev.phase)
 			if abs(ev.dx) > 0.01 do v.hscroll = max(0, v.hscroll - ev.dx)
 		}
 		return true
@@ -1953,15 +1961,11 @@ diff_view_event :: proc(app: ^App_State, ev: Event) -> bool {
 		g_df.focused = false
 		if v.list_r.w > 0 && rect_contains(v.list_r, ev.x, ev.y) {
 			dv_ctree_refresh(v)
-			i := int((ev.y - v.list_r.y + v.list.offset) / FV_ROW_H)
+			i := int((ev.y - v.list_r.y + scroll_shown(&v.list)) / FV_ROW_H)
 			if i >= 0 && i < len(v.crows) {
 				n := &v.ctree.nodes[v.crows[i].node]
 				if n.entry < 0 {
-					if _, has := v.ccollapsed[n.path]; has {
-						v.ccollapsed[n.path] = !v.ccollapsed[n.path]
-					} else {
-						v.ccollapsed[strings.clone(n.path)] = true
-					}
+					path_keys_toggle(&v.ccollapsed, dv_key(v, n.path))
 					v.crows_dirty = true
 				} else if int(ev.key) >= 2 {
 					// Double-click: open the file itself.
@@ -2026,7 +2030,7 @@ diff_view_event :: proc(app: ^App_State, ev: Event) -> bool {
 		}
 		if v.plus_r.w > 0 && rect_contains(v.plus_r, ev.x, ev.y) {
 			if !v.sel.active || v.plus_row != v.sel.row_hi {
-				if ri, side, no, ok := dv_hit_line(v, ev.x, v.body_r.y + v.row_y[v.plus_row] - v.scroll.offset + 2); ok {
+				if ri, side, no, ok := dv_hit_line(v, ev.x, v.body_r.y + v.row_y[v.plus_row] - scroll_shown(&v.scroll) + 2); ok {
 					_ = ri
 					v.sel = Diff_Sel{active = true, file = v.rows[v.plus_row].file, side = side, anchor = no, head = no}
 					if v.layout == .Split && ev.x > v.body_r.x + v.half_w {
@@ -2038,48 +2042,41 @@ diff_view_event :: proc(app: ^App_State, ev: Event) -> bool {
 			dv_begin_comment(v)
 			return true
 		}
-		ri := diff_first_visible_row(v.row_y[:], v.scroll.offset + (ev.y - v.body_r.y))
+		ri := diff_first_visible_row(v.row_y[:], scroll_shown(&v.scroll) + (ev.y - v.body_r.y))
 		if ri < 0 || ri >= len(v.rows) do return true
 		row := v.rows[ri]
 		p := &v.res.patch
 		diff_nav_here(v, ri)
 		#partial switch row.kind {
 		case .File:
-			path := diff_file_display_path(&p.files[row.file])
-			if _, has := v.collapsed[path]; has {
-				v.collapsed[path] = !v.collapsed[path]
-			} else {
-				v.collapsed[strings.clone(path)] = true
-			}
+			path_keys_toggle(&v.collapsed, dv_key(v, diff_file_display_path(&p.files[row.file])))
 			v.dirty = true
 			return true
 		case .Gap:
 			g := v.gaps[row.a]
 			f := &p.files[row.file]
 			if f.ctx_first < 0 do return true
-			key := dv_key(diff_file_display_path(f), g.k)
+			key := dv_key(v, diff_file_display_path(f), g.k)
 			ex := v.expand[key]
 			bx := v.body_r.x + 8
+			up := ev.x < bx + 20 && int(g.k) < f.hunk_count
+			diff_anchor_hold_gap(v, ri, up)
 			switch {
-			case ev.x < bx + 20 && int(g.k) < f.hunk_count:
+			case up:
 				ex[1] += DIFF_EXPAND_STEP
 			case ev.x >= bx + 20 && ev.x < bx + 40 && g.k > 0:
 				ex[0] += DIFF_EXPAND_STEP
 			case:
 				ex[0] = g.new_hi - g.new_lo + 1
 			}
-			if _, has := v.expand[key]; has {
-				v.expand[key] = ex
-			} else {
-				v.expand[strings.clone(key)] = ex
-			}
+			path_keys_set(&v.expand, key, ex)
 			v.dirty = true
 			return true
 		case .Comment:
 			c := &g_diff_comments.comments[row.a]
 			_ = c
 			cw := min(v.body_r.w - v.gutter_w - 24, 680)
-			xr := Rect{v.body_r.x + v.gutter_w + 8 + cw - 26, v.body_r.y + v.row_y[ri] - v.scroll.offset + 10, 20, 20}
+			xr := Rect{v.body_r.x + v.gutter_w + 8 + cw - 26, v.body_r.y + v.row_y[ri] - scroll_shown(&v.scroll) + 10, 20, 20}
 			if rect_contains(xr, ev.x, ev.y) {
 				diff_comments_remove(&g_diff_comments, int(row.a))
 				v.dirty = true

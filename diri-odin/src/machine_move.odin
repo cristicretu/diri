@@ -23,7 +23,7 @@ package diri
 //   3. Finish   (worker)  after the agent has exited, pack again (the turns and edits since step 1)
 //                         and apply on the target, which accepts its own step-1 tree.
 //   4. Switch   (main)    the row becomes the target session, started with the agent's resume
-//                         arguments (d1_resume_args) in the target's cwd. A chat's thread is
+//                         arguments (agent_resume_args) in the target's cwd. A chat's thread is
 //                         pointed at the target instead (`thread_move`, below).
 // A failure in step 1 leaves the source running untouched and says why in one line. A failure in
 // step 3 (rare: step 1 proved the way) starts the source again on its conversation.
@@ -117,7 +117,7 @@ move_agent_ok :: proc(k: Tui_Agent_Kind) -> bool {
 
 // The chat thread behind row `a` (nil = not a chat, or no state yet).
 move_chat_thread :: proc(app: ^App_State, a: ^Agent_Thread) -> ^Store_Thread {
-	if a.kind != .Chat || !app.client.has_state do return nil
+	if row_kind(a) != .Chat || !app.client.has_state do return nil
 	ti := store_find_thread(&app.client.state, agent_id(a))
 	return ti >= 0 ? &app.client.state.threads[ti] : nil
 }
@@ -149,15 +149,16 @@ move_busy :: proc() -> bool {
 
 // The session's machine: 0 = this Mac, i+1 = hosts[i]; -1 = can't be moved.
 move_source_machine :: proc(app: ^App_State, a: ^Agent_Thread) -> int {
-	if a.archived || a.wt_pending do return -1
-	if a.kind == .Chat {
+	td := row_terminal(a)
+	if a.archived || (td != nil && td.wt_pending) do return -1
+	if row_kind(a) == .Chat {
 		st := move_chat_thread(app, a)
 		if st == nil || model_spec_by_id(st.model_id).provider == .Acp do return -1 // ACP runs on this Mac only
 		if len(st.host) == 0 do return len(move_chat_mac_cwd(app, a, st)) > 0 ? 0 : -1
 		hi := remote_host_index(st.host)
 		return hi >= 0 ? hi + 1 : -1
 	}
-	if a.kind != .Terminal || !move_agent_ok(a.term_agent) || a.d1_sid_len > 0 do return -1
+	if td == nil || !move_agent_ok(td.agent) || td.d1_sid_len > 0 do return -1
 	if !remote_agent_is(a) do return 0
 	ri := remote_record_index(remote_agent_sid(a))
 	if ri < 0 || len(g_remote.records[ri].d1) > 0 || g_remote.records[ri].end_kind != .None do return -1
@@ -247,8 +248,8 @@ move_start :: proc(app: ^App_State, idx: int, dst: int) -> bool {
 	job := &g_move
 	job^ = {}
 	job.row_id = strings.clone(agent_id(a))
-	job.agent = a.term_agent
-	job.agent_name = fmt.aprint(a.term_agent)
+	job.agent = row_term_agent(a)
+	job.agent_name = fmt.aprint(row_term_agent(a))
 	job.home = strings.clone(os.get_env("HOME", context.temp_allocator))
 	job.dst_label = strings.clone(move_machine_label(app.locale, dst))
 	job.src_label = strings.clone(move_machine_label(app.locale, src))
@@ -260,7 +261,7 @@ move_start :: proc(app: ^App_State, idx: int, dst: int) -> bool {
 	}
 	for l in g_move_left do if l.machine == job.dst_host do append(&job.allow, strings.clone(l.fp))
 
-	if a.kind == .Chat {
+	if row_kind(a) == .Chat {
 		st := move_chat_thread(app, a)
 		prov := model_spec_by_id(st.model_id).provider
 		job.chat = true
@@ -324,18 +325,18 @@ move_start :: proc(app: ^App_State, idx: int, dst: int) -> bool {
 // Where a local session runs and which conversation it is in right now.
 @(private = "file")
 move_local_facts :: proc(app: ^App_State, a: ^Agent_Thread) -> (cwd: string, pid: i32, conv: string) {
-	cwd = string(a.term_cwd_buf[:a.term_cwd_len])
-	conv = string(a.term_resume_buf[:a.term_resume_len])
+	cwd = row_cwd(a)
+	conv = row_resume_id(a)
 	if len(cwd) == 0 && a.group >= 0 && a.group < app.group_count do cwd = string(app.groups[a.group].path_buf[:app.groups[a.group].path_len])
 	if ts := app_term_for_agent(app, find_agent_idx_by_id(app, agent_id(a))); ts != nil && ts.pid > 0 do pid = ts.pid
-	if len(g_dterm_sock) > 0 && a.dterm_id_len > 0 {
+	if len(g_dterm_sock) > 0 && len(row_dterm_id(a)) > 0 {
 		reply := dterm_request(g_dterm_sock, `{"op":"term_list"}`, context.temp_allocator)
 		if v, err := json.parse(transmute([]u8)reply, allocator = context.temp_allocator); err == .None {
 			root, _ := v.(json.Object)
 			arr, _ := root["terms"].(json.Array)
 			for e in arr {
 				o := e.(json.Object) or_continue
-				if json_obj_str(o, "id", "") != string(a.dterm_id_buf[:a.dterm_id_len]) do continue
+				if json_obj_str(o, "id", "") != row_dterm_id(a) do continue
 				if c := json_obj_str(o, "cwd", ""); len(c) > 0 do cwd = c
 				if r := json_obj_str(o, "resume", ""); len(r) > 0 do conv = r
 				if json_obj_bool(o, "running", false) do pid = i32(json_obj_i64(o, "pid", 0))
@@ -344,7 +345,7 @@ move_local_facts :: proc(app: ^App_State, a: ^Agent_Thread) -> (cwd: string, pid
 	}
 	if pid > 1 {
 		home := len(g_dup_claude_home) > 0 ? g_dup_claude_home : fmt.tprintf("%s/.claude", os.get_env("HOME", context.temp_allocator))
-		if live := tc_conversation(a.term_agent, pid, home); len(live) > 0 do conv = live
+		if live := tc_conversation(row_term_agent(a), pid, home); len(live) > 0 do conv = live
 	}
 	return
 }
@@ -637,7 +638,7 @@ move_tick :: proc(app: ^App_State) {
 		} else if idx := find_agent_idx_by_id(app, job.row_id); idx >= 0 {
 			a := &app.agents[idx]
 			if len(job.src_host) == 0 {
-				a.term_resume_len = copy(a.term_resume_buf[:], job.conv)
+				if td := row_terminal(a); td != nil do td.resume_len = copy(td.resume_buf[:], job.conv)
 				if !g_move_no_spawn do _ = ensure_terminal_spawned(app, idx)
 			} else {
 				move_forget_remote(job.src_sid)
@@ -690,24 +691,19 @@ move_stop_source :: proc(app: ^App_State, idx: int) {
 		}
 		return
 	}
-	if a.term_slot < 0 && len(g_dterm_sock) > 0 && g_move.pid > 0 do _ = ensure_terminal_spawned(app, idx) // runs in the daemon unseen: attach to close it
+	if _, open := row_term_slot(a); !open && len(g_dterm_sock) > 0 && g_move.pid > 0 do _ = ensure_terminal_spawned(app, idx) // runs in the daemon unseen: attach to close it
 	move_drop_pane(app, a)
 }
 
 @(private = "file")
 move_drop_pane :: proc(app: ^App_State, a: ^Agent_Thread) {
-	if a.term_slot < 0 || a.term_slot >= MAX_TERM_SESSIONS || app.terms[a.term_slot] == nil {
-		a.term_slot = -1
-		return
+	if ts := row_term(app, a); ts != nil {
+		for l, i in g_remote.links do if l.app_fd == ts.master_fd {
+			unordered_remove(&g_remote.links, i)
+			break
+		}
 	}
-	ts := app.terms[a.term_slot]
-	for l, i in g_remote.links do if l.app_fd == ts.master_fd {
-		unordered_remove(&g_remote.links, i)
-		break
-	}
-	term_session_destroy(ts)
-	app.terms[a.term_slot] = nil
-	a.term_slot = -1
+	row_release(app, a)
 }
 
 // The host's session record goes; the host list never brings it back.
@@ -728,7 +724,7 @@ move_resume_argv :: proc(agent: Tui_Agent_Kind, conv: string) -> []string {
 	if len(base) == 0 do return nil
 	out := make([dynamic]string, context.temp_allocator)
 	append(&out, ..base)
-	if len(conv) > 0 do _ = d1_resume_args(agent, conv, &out)
+	if len(conv) > 0 do _ = agent_resume_args(agent, conv, &out)
 	return out[:]
 }
 
@@ -739,7 +735,7 @@ move_to_remote_row :: proc(app: ^App_State, idx: int, host, cwd: string, agent: 
 	if hi < 0 do return
 	move_drop_pane(app, a)
 	old_id := strings.clone(agent_id(a), context.temp_allocator)
-	project := string(a.term_group_path_buf[:a.term_group_path_len])
+	project := string(a.project_path_buf[:a.project_path_len])
 	if len(project) == 0 && a.group >= 0 && a.group < app.group_count do project = strings.trim_right(string(app.groups[a.group].path_buf[:app.groups[a.group].path_len]), "/")
 	sid := remote_new_sid()
 	title := string(a.title_buf[:a.title_len])
@@ -756,6 +752,7 @@ move_to_remote_row :: proc(app: ^App_State, idx: int, host, cwd: string, agent: 
 	env := make([dynamic]string, context.temp_allocator)
 	append(&env, "TERM=xterm-256color", "COLORTERM=truecolor", "TERM_PROGRAM=Diri")
 	append(&env, ..g_move_spawn_env)
+	remote_auth_prepare_tui(g_remote.conns[hi], g_remote.hosts[hi].name, agent, &env)
 	rp.write_spawn(&frame, rp.Spawn_Req{
 		sid = sid, agent = fmt.tprint(agent), title = r.title, argv = argv, cwd = cwd,
 		env = env[:],
@@ -766,11 +763,13 @@ move_to_remote_row :: proc(app: ^App_State, idx: int, host, cwd: string, agent: 
 	remote_save_sessions()
 	new_id := strings.concatenate({REMOTE_ID_PREFIX, sid}, context.temp_allocator)
 	a.id_len = copy(a.id_buf[:], new_id)
-	a.dterm_id_len = 0
-	a.term_resume_len = 0
-	a.term_agent = agent
-	a.term_cwd_len = copy(a.term_cwd_buf[:], cwd)
-	a.term_group_path_len = copy(a.term_group_path_buf[:], project)
+	if td := row_terminal(a); td != nil {
+		td.dterm_id_len = 0
+		td.resume_len = 0
+		td.agent = agent
+		td.cwd_len = copy(td.cwd_buf[:], cwd)
+	}
+	a.project_path_len = copy(a.project_path_buf[:], project)
 	move_row_renamed(app, old_id, new_id)
 }
 
@@ -780,12 +779,14 @@ move_to_local_row :: proc(app: ^App_State, idx: int, cwd: string, agent: Tui_Age
 	move_drop_pane(app, a)
 	old_id := strings.clone(agent_id(a), context.temp_allocator)
 	new_id := strings.clone(term_row_new_id(a), context.temp_allocator)
-	a.dterm_id_len = 0
-	a.term_agent = agent
-	a.term_cwd_len = copy(a.term_cwd_buf[:], cwd)
-	a.term_resume_len = copy(a.term_resume_buf[:], conv)
-	if g := a.group; g >= 0 && g < app.group_count && a.term_group_path_len == 0 {
-		a.term_group_path_len = copy(a.term_group_path_buf[:], strings.trim_right(string(app.groups[g].path_buf[:app.groups[g].path_len]), "/"))
+	if td := row_terminal(a); td != nil {
+		td.dterm_id_len = 0
+		td.agent = agent
+		td.cwd_len = copy(td.cwd_buf[:], cwd)
+		td.resume_len = copy(td.resume_buf[:], conv)
+	}
+	if g := a.group; g >= 0 && g < app.group_count && a.project_path_len == 0 {
+		a.project_path_len = copy(a.project_path_buf[:], strings.trim_right(string(app.groups[g].path_buf[:app.groups[g].path_len]), "/"))
 	}
 	move_row_renamed(app, old_id, new_id)
 	if !g_move_no_spawn do _ = ensure_terminal_spawned(app, idx)

@@ -45,6 +45,71 @@ bool diri_pacing_wake_immediate(bool link_running, int32_t display_fps, double m
     return ms_since_frame >= vsync;
 }
 
+// Seconds the app's animations move on in this frame. Only an animation that was already running owes
+// the time since the last frame. After an idle stretch, or a run of frames paced by an ambient loop
+// that keeps its own clock (the working mark's 30 fps), nothing was moving: what starts now starts
+// with one refresh. It used to be handed the whole gap, capped at 80 ms, and jumped 3 to 6 frames in.
+float diri_pacing_dt(double since_s, bool was_animating, int32_t display_fps) {
+    double step = 1.0 / (double)(display_fps > 0 ? display_fps : 60);
+    if (since_s < 0.0 || since_s > 0.25) return (float)step; // the clock went back, or the app was held up
+    if (!was_animating) return (float)(since_s < step ? since_s : step);
+    return (float)(since_s < 0.08 ? since_s : 0.08);
+}
+
+// ── Events waiting for a frame (frame_clock_tests.odin) ──
+#define DIRI_EVQ_FIRST 64
+#define DIRI_EVQ_MAX 16384 // ~1.8 MB; reached only if frames stop for good
+
+// What a press, a key or a drag is waiting for: losing one leaves it held down.
+static bool evq_ends_something(const DiriEvent *e) {
+    return e->kind == DIRI_EV_MOUSE_UP || e->kind == DIRI_EV_KEY_UP || e->kind == DIRI_EV_DRAG_LEAVE ||
+           (e->kind == DIRI_EV_MAGNIFY && (e->key & 4)) ||
+           (e->kind == DIRI_EV_SCROLL && (e->phase == DIRI_SCROLL_PHASE_ENDED || e->phase == DIRI_SCROLL_PHASE_CANCELLED));
+}
+
+DiriEvent *diri_evq_push(DiriEvQueue *q, int32_t kind) {
+    int w = q->write;
+    if (q->n >= q->cap[w]) {
+        int32_t cap = q->cap[w] ? q->cap[w] * 2 : DIRI_EVQ_FIRST;
+        DiriEvent *p = cap <= DIRI_EVQ_MAX ? realloc(q->buf[w], sizeof(DiriEvent) * (size_t)cap) : NULL;
+        if (p) {
+            q->buf[w] = p;
+            q->cap[w] = cap;
+        } else if (q->cap[w] == 0) {
+            abort(); // out of memory for 7 KB
+        } else { // full for good: the oldest that ends nothing makes room
+            int32_t i = 0;
+            while (i < q->n - 1 && evq_ends_something(&q->buf[w][i])) i++;
+            memmove(&q->buf[w][i], &q->buf[w][i + 1], sizeof(DiriEvent) * (size_t)(q->n - 1 - i));
+            q->n--;
+        }
+    }
+    DiriEvent *e = &q->buf[w][q->n++];
+    *e = (DiriEvent){.kind = kind, .timestamp_s = diri_os_media_time()};
+    return e;
+}
+
+DiriEvent *diri_evq_last(DiriEvQueue *q, int32_t kind) {
+    DiriEvent *e = q->n > 0 ? &q->buf[q->write][q->n - 1] : NULL;
+    return e && e->kind == kind ? e : NULL;
+}
+
+const DiriEvent *diri_evq_take(DiriEvQueue *q, int32_t *n) {
+    const DiriEvent *e = q->buf[q->write];
+    *n = q->n;
+    q->write ^= 1;
+    q->n = 0;
+    return e;
+}
+
+DiriEvQueue *diri_evq_new(void) { return calloc(1, sizeof(DiriEvQueue)); }
+void diri_evq_free(DiriEvQueue *q) {
+    if (!q) return;
+    free(q->buf[0]);
+    free(q->buf[1]);
+    free(q);
+}
+
 bool diri_pacing_drain(double wait_ms, double work_ms, double vsync_ms, double ms_since_drain) {
     // A frame that waited for a drawable found the queue full: an earlier frame ran late and every
     // one since has been blocked here and shown a refresh later than it could be. That lasts until

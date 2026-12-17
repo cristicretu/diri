@@ -420,7 +420,7 @@ test_browser_polish_png :: proc(t: ^testing.T) {
 			ime: [4]f32
 			att_hit: Composer_Attachment_Hit
 			_, _, _, _ = draw_ff_input_message(
-				&dl, comp_r, &g_app.composer_field, "Reply...", "Claude Opus 4", 0, false,
+				&dl, comp_r, &g_app.composer_field, "Reply...", "Claude Opus 4", .Claude, false,
 				true, false, 1.0, &th, .Default, -1, -1, false, &ime,
 				g_app.composer_attachments[:], &att_hit,
 			)

@@ -171,7 +171,7 @@ browser_tab_begin_url_edit :: proc(bt: ^Browser_Tab_State) {
 	cur := browser_tab_url(bt)
 	if len(cur) > 0 {
 		field_append_text(&bt.url_field, cur, allow_newlines = false)
-		bt.url_field.select_all = true
+		field_select_all(&bt.url_field)
 	}
 	bt.editing_url = true
 }
@@ -675,7 +675,7 @@ draw_browser_toolbar :: proc(
 		draw_x := txt_x - scroll_x
 
 		u_old := clip_push(dl, Rect{txt_x - 1.0, ur.y + 2.0, txt_max_w + 2.0, max(0, ur.h - 4.0)})
-		if bt.url_field.select_all && len(raw_txt) > 0 {
+		if field_all_selected(&bt.url_field) {
 			sel_col := Color{th.primary_bg[0], th.primary_bg[1], th.primary_bg[2], th.dark ? 0.24 : 0.16}
 			draw_rect(dl, Rect{draw_x - 1.0, ur.y + 4.0, min(tw + 2.0, txt_max_w), ur.h - 8.0}, sel_col, 4.0)
 		}
@@ -875,7 +875,7 @@ test_browser_toolbar_layout_and_interaction :: proc(t: ^testing.T) {
 	// 4. URL edit -> Enter normalizes & commits; Escape cancels cleanly
 	browser_tab_begin_url_edit(&bt)
 	testing.expect(t, bt.editing_url, "editing_url active")
-	testing.expect(t, bt.url_field.select_all, "select_all enabled on focus so typing replaces URL")
+	testing.expect(t, field_all_selected(&bt.url_field), "all selected on focus so typing replaces URL")
 
 	// Type "5173" (replaces selected text) and press Enter
 	ev_txt := Event{kind = .Text, text_len = 4}

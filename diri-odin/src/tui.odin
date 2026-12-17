@@ -313,9 +313,10 @@ tui_run :: proc(sock_path, state_path, log_path: string) -> int {
 
 	in_buf: [128]u8
 	for !t.quit {
-		fds := [2]i32{0, t.client.fd}
+		daemon_fd, connected := t.client.fd.?
+		fds := [2]i32{0, daemon_fd}
 		ready: [2]u8
-		nfds: i32 = t.client.fd >= 0 ? 2 : 1
+		nfds: i32 = connected ? 2 : 1
 		_ = diri_fd_poll(&fds[0], nfds, 120, &ready[0])
 
 		dirty := false

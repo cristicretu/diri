@@ -139,7 +139,7 @@ daemon_handoff_write_json :: proc(d: ^Daemon, sb: ^strings.Builder) {
 		json_write_str(sb, j.model_id)
 		fmt.sbprintf(sb, `,"msg_idx":%d,"started_at":%d,"duration_ms":%d,"turn_text_start":%d`, j.msg_idx, j.started_at, j.duration_ms, j.turn_text_start)
 		fmt.sbprintf(sb, `,"got_text_delta":%v,"need_para_break":%v,"had_tool_steps":%v`, j.got_text_delta, j.need_para_break, j.had_tool_steps)
-		fmt.sbprintf(sb, `,"stopped_by_user":%v,"superseded_by_steer":%v,"exited":%v,"exit_code":%d,"drain_only":%v`, j.stopped_by_user, j.superseded_by_steer, j.exited, j.exit_code, j.drain_only)
+		fmt.sbprintf(sb, `,"stopped_by_user":%v,"exited":%v,"exit_code":%d,"drain_only":%v`, j.stopped_by_user, j.exited, j.exit_code, j.drain_only)
 		strings.write_string(sb, `,"out":`)
 		hx_write(sb, j.out_buf[:])
 		strings.write_string(sb, `,"err":`)
@@ -160,6 +160,7 @@ daemon_handoff_write_json :: proc(d: ^Daemon, sb: ^strings.Builder) {
 		json_write_str(sb, raw)
 		acp_handoff_write(sb, &j) // acp_driver.odin
 		codex_server_handoff_write(sb, &j) // codex_server.odin
+		pi_handoff_write(sb, &j) // pi_driver.odin
 		live_handoff_write(sb, &j) // live_turns.odin
 		strings.write_byte(sb, '}')
 	}
@@ -369,17 +370,6 @@ handoff_adopt_fd :: proc(fd: int) -> i32 {
 	return f
 }
 
-@(private = "file")
-provider_from_name :: proc(s: string) -> (Agent_Provider, bool) {
-	switch s {
-	case "claude": return .Claude, true
-	case "codex":  return .Codex, true
-	case "gemini": return .Gemini, true
-	case "acp":    return .Acp, true
-	}
-	return .Claude, false
-}
-
 // Adopts the run table in `data`. Returns how many agents were adopted.
 daemon_handoff_adopt :: proc(d: ^Daemon, data: []u8) -> int {
 	val, perr := json.parse(data, allocator = context.temp_allocator)
@@ -444,6 +434,7 @@ daemon_handoff_adopt :: proc(d: ^Daemon, data: []u8) -> int {
 				j.provider = prov
 				acp_handoff_read(o, &j) // acp_driver.odin
 				codex_server_handoff_read(o, &j) // codex_server.odin
+				pi_handoff_read(o, &j) // pi_driver.odin
 				live_handoff_read(o, &j) // live_turns.odin
 				j.msg_idx = json_obj_int(o, "msg_idx", -1)
 				j.started_at = i64(json_obj_int(o, "started_at", 0))
@@ -453,7 +444,6 @@ daemon_handoff_adopt :: proc(d: ^Daemon, data: []u8) -> int {
 				j.need_para_break = json_obj_bool(o, "need_para_break", false)
 				j.had_tool_steps = json_obj_bool(o, "had_tool_steps", false)
 				j.stopped_by_user = json_obj_bool(o, "stopped_by_user", false)
-				j.superseded_by_steer = json_obj_bool(o, "superseded_by_steer", false)
 				j.exited = json_obj_bool(o, "exited", false)
 				j.exit_code = i32(json_obj_int(o, "exit_code", 0))
 				hx_read(json_obj_str(o, "out", ""), &j.out_buf)
@@ -957,7 +947,7 @@ g_reconnect_last_ms: i64
 g_daemon_was_connected: bool // headless renders (perf replay, probes) never connect, so never spawn
 
 daemon_reconnect_tick :: proc() {
-	if g_app.client.connected {
+	if daemon_client_connected(&g_app.client) {
 		g_daemon_was_connected = true
 		return
 	}

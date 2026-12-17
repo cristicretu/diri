@@ -1018,7 +1018,7 @@ journal_build_thread :: proc(jt: ^Jr_Thread, st: ^Store_State) -> Store_Thread {
 		remote_cwd = strings.clone(jt.rcwd),
 		origin     = strings.clone(jt.origin),
 	}
-	if len(jt.model) > 0 do th.last_provider = strings.clone(provider_name(model_spec_by_id(jt.model).provider))
+	if len(jt.model) > 0 do th.last_provider = model_spec_by_id(jt.model).provider
 	for m in jt.msgs do append(&th.messages, jr_store_msg(m))
 	return th
 }
@@ -1178,7 +1178,6 @@ JOURNAL_CLOSED_FILE :: "closed.jsonl"
 @(private = "file")
 journal_thread_state_json :: proc(th: ^Store_Thread) -> string {
 	tmp: Store_State
-	tmp.version = 1
 	tmp.threads = make([dynamic]Store_Thread, 0, 1, context.temp_allocator)
 	append(&tmp.threads, th^) // shallow: written, never destroyed
 	tmp.threads[0].closed_bg = false
@@ -1260,6 +1259,7 @@ journal_daemon_close_thread :: proc(d: ^Daemon, tid: string) -> bool {
 	ti := store_find_thread(&d.state, tid)
 	if ti < 0 do return false
 	_ = journal_daemon_close_at(d, ti)
+	agent_events_forget_closed(d.state.threads[:])
 	return true
 }
 

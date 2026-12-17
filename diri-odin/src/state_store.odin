@@ -19,7 +19,7 @@ Model_Spec :: struct {
 	label:    string,
 	short:    string,
 	provider: Agent_Provider,
-	logo_id:  i32, // 0=Claude, 1=Codex, 3=Gemini
+	logo_id:  Logo_Kind,
 	efforts:  Effort_Set,   // reasoning levels the CLI reports for this model (empty = none)
 	default_effort: Effort_Level, // level the plain ID runs at (agy effort variants), else Default
 	effort:   Effort_Level, // requested level for a run (set per send; catalog entries keep Default)
@@ -47,9 +47,100 @@ provider_name :: proc(p: Agent_Provider) -> string {
 	return "claude"
 }
 
+// state.json and the app name providers with provider_name; "" = none has answered yet.
+provider_from_name :: proc(s: string) -> (Agent_Provider, bool) {
+	switch s {
+	case "claude": return .Claude, true
+	case "codex":  return .Codex, true
+	case "gemini": return .Gemini, true
+	case "acp":    return .Acp, true
+	}
+	return .Claude, false
+}
+
+provider_parse :: proc(s: string) -> Maybe(Agent_Provider) {
+	if p, ok := provider_from_name(s); ok do return p
+	return nil
+}
+
+provider_wire :: proc(p: Maybe(Agent_Provider)) -> string {
+	if v, ok := p.?; ok do return provider_name(v)
+	return ""
+}
+
+Thread_Kind :: enum u8 {
+	Unset, // sent from the composer; the key is left out of state.json
+	Chat,  // opened by an agent, a tag or a branch
+	Other, // a kind this version doesn't know: kept out of the lists of chats
+}
+
+thread_kind_parse :: proc(s: string) -> Thread_Kind {
+	switch s {
+	case "":     return .Unset
+	case "chat": return .Chat
+	}
+	return .Other
+}
+
+thread_kind_wire :: proc(k: Thread_Kind) -> string {
+	switch k {
+	case .Unset: return ""
+	case .Chat:  return "chat"
+	case .Other: return "other"
+	}
+	return ""
+}
+
+// Where a reply an agent drafted goes (events.odin).
+Outbound_Action :: enum u8 {
+	Webhook_Post, // also anything unnamed or unknown
+	Slack_Reply,
+	Github_Comment,
+	Linear_Comment,
+}
+
+@(rodata)
+OUTBOUND_ACTION_WIRE := [Outbound_Action]string {
+	.Webhook_Post   = "webhook_post",
+	.Slack_Reply    = "slack_reply",
+	.Github_Comment = "github_comment",
+	.Linear_Comment = "linear_comment",
+}
+
+outbound_action_parse :: proc(s: string) -> Outbound_Action {
+	for w, a in OUTBOUND_ACTION_WIRE do if w == s do return a
+	return .Webhook_Post
+}
+
 Followup_Mode :: enum {
 	Queue, // Default: Enter queues while running, ⌘Enter steers!
 	Steer, // Enter steers immediately while running, ⌘Enter queues!
+}
+
+// What ⌘Enter does: the opposite of plain Enter.
+followup_other :: proc(m: Followup_Mode) -> Followup_Mode {
+	switch m {
+	case .Queue: return .Steer
+	case .Steer: return .Queue
+	}
+	return .Queue
+}
+
+// A send's "mode". nil = follow the setting; the key is then left out, or says "auto".
+send_mode_wire :: proc(m: Followup_Mode) -> string {
+	switch m {
+	case .Queue: return "queue"
+	case .Steer: return "steer"
+	}
+	return "queue"
+}
+
+send_mode_parse :: proc(s: string) -> Maybe(Followup_Mode) {
+	switch s {
+	case "queue": return .Queue
+	case "steer": return .Steer
+	}
+	return nil
 }
 
 Store_Prefs :: struct {
@@ -57,17 +148,17 @@ Store_Prefs :: struct {
 	start_in_terminal:     bool, // ⌘N opens a terminal (Settings › General › Start in)
 	confirm_close:         bool, // Settings › General › Ask before closing a session
 	dark_mode:             bool,
-	theme_preset:          int,
+	theme_preset:          Theme_Preset,
 	tint_surfaces:         bool,
 	full_width:            bool,
-	ui_zoom:               f32,
-	sidebar_side:          int,
-	sidebar_width:         f32,
-	size_tier:             int,
-	locale:                int,
+	ui_zoom:               f32, // [UI_ZOOM_MIN, UI_ZOOM_MAX]
+	sidebar_side:          Sidebar_Side,
+	sidebar_width:         f32, // [SIDEBAR_WIDTH_MIN, SIDEBAR_WIDTH_MAX]
+	size_tier:             Size_Tier,
+	locale:                Locale,
 	alerts_on:             bool,
 	sounds_on:             bool,
-	followup_mode:         int, // 0 = Queue (default), 1 = Steer
+	followup_mode:         Followup_Mode,
 	default_model:         string,
 	last_active_thread_id: string,
 	auto_speak:            bool, // compat mirror: true when speak_mode == "all_chats"
@@ -203,7 +294,7 @@ Pending_Approval :: struct {
 	id:               string,
 	thread_id:        string,
 	source_name:      string,
-	action_kind:      string, // "slack_reply", "github_comment", "linear_comment", "webhook_post"
+	action_kind:      Outbound_Action,
 	target_label:     string,
 	channel_or_url:   string,
 	thread_ts_or_ref: string,
@@ -217,7 +308,6 @@ pending_approval_destroy :: proc(a: ^Pending_Approval) {
 	delete(a.id)
 	delete(a.thread_id)
 	delete(a.source_name)
-	delete(a.action_kind)
 	delete(a.target_label)
 	delete(a.channel_or_url)
 	delete(a.thread_ts_or_ref)
@@ -231,7 +321,7 @@ pending_approval_clone :: proc(a: ^Pending_Approval, allocator := context.alloca
 		id               = strings.clone(a.id, allocator),
 		thread_id        = strings.clone(a.thread_id, allocator),
 		source_name      = strings.clone(a.source_name, allocator),
-		action_kind      = strings.clone(a.action_kind, allocator),
+		action_kind      = a.action_kind,
 		target_label     = strings.clone(a.target_label, allocator),
 		channel_or_url   = strings.clone(a.channel_or_url, allocator),
 		thread_ts_or_ref = strings.clone(a.thread_ts_or_ref, allocator),
@@ -245,13 +335,13 @@ pending_approval_clone :: proc(a: ^Pending_Approval, allocator := context.alloca
 Store_Thread :: struct {
 	id:                      string,
 	parent_id:               string,
-	kind:                    string,
-	group_idx:               int,
+	kind:                    Thread_Kind,
+	group_idx:               int, // into Store_State.groups, -1 = no project
 	title:                   string,
 	cwd:                     string,
 	model_id:                string,
 	extra_args:              string, // optional per-session/per-schedule CLI launch arguments
-	last_provider:           string,
+	last_provider:           Maybe(Agent_Provider),
 	claude_sid:              string,
 	codex_sid:               string,
 	suggestion:              string, // client only, for the last completed reply
@@ -304,12 +394,11 @@ Store_Thread :: struct {
 	// In the app only: what of `messages` has arrived (state_tail.odin)
 	wire:                    Thread_Wire,
 	load_from:               int, // messages below this are still to be fetched
-	load_hash:               u64,
+	load_hash:               State_Chain,
 	blank:                   int, // messages below this have nothing to show yet
 }
 
 Store_State :: struct {
-	version:           int,
 	prefs:             Store_Prefs,
 	groups:            [dynamic]Store_Group,
 	threads:           [dynamic]Store_Thread,
@@ -322,14 +411,8 @@ store_prefs_default :: proc() -> Store_Prefs {
 	return Store_Prefs{
 		onboarding_completed = false,
 		dark_mode            = true,
-		theme_preset         = 0,
-		tint_surfaces        = false,
-		full_width           = false,
 		ui_zoom              = 1.0,
-		sidebar_side         = 0,
 		sidebar_width        = 244.0,
-		size_tier            = 0,
-		locale               = 0,
 		alerts_on            = true,
 		sounds_on            = true,
 		default_model        = strings.clone(DEFAULT_MODEL_ID),
@@ -374,12 +457,10 @@ store_message_destroy :: proc(m: ^Store_Message) {
 store_thread_destroy :: proc(t: ^Store_Thread) {
 	delete(t.id)
 	delete(t.parent_id)
-	delete(t.kind)
 	delete(t.title)
 	delete(t.cwd)
 	delete(t.model_id)
 	delete(t.extra_args)
-	delete(t.last_provider)
 	delete(t.claude_sid)
 	delete(t.codex_sid)
 	delete(t.suggestion)
@@ -407,8 +488,7 @@ store_thread_destroy :: proc(t: ^Store_Thread) {
 
 store_state_init :: proc(s: ^Store_State) {
 	s^ = Store_State{
-		version = 1,
-		prefs   = store_prefs_default(),
+		prefs = store_prefs_default(),
 	}
 }
 
@@ -451,6 +531,19 @@ store_find_thread :: proc(s: ^Store_State, thread_id: string) -> int {
 		if t.id == thread_id do return idx
 	}
 	return -1
+}
+
+// As store_find_thread, trying where it was last time first: tokens arrive many to one reply.
+store_find_thread_near :: proc(s: ^Store_State, thread_id: string, at: ^int) -> int {
+	if at^ < 0 || at^ >= len(s.threads) || s.threads[at^].id != thread_id do at^ = store_find_thread(s, thread_id)
+	return at^
+}
+
+// Thread id -> index, for a pass that looks up many. Keys point into `s`: use it before `s` changes.
+store_thread_index :: proc(s: ^Store_State) -> map[string]int {
+	m := make(map[string]int, len(s.threads), context.temp_allocator)
+	for &t, i in s.threads do if t.id not_in m do m[t.id] = i
+	return m
 }
 
 // ── Isolated Storage Paths (~/.diri-odin/) ───────────────────────────────────
@@ -518,24 +611,23 @@ json_write_prefs :: proc(sb: ^strings.Builder, p: ^Store_Prefs) {
 	strings.write_string(sb, p.onboarding_completed ? "true" : "false")
 	strings.write_string(sb, ",\"dark_mode\":")
 	strings.write_string(sb, p.dark_mode ? "true" : "false")
-	fmt.sbprintf(sb, ",\"theme_preset\":%d", p.theme_preset)
+	fmt.sbprintf(sb, ",\"theme_preset\":%d", int(p.theme_preset))
 	strings.write_string(sb, ",\"tint_surfaces\":")
 	strings.write_string(sb, p.tint_surfaces ? "true" : "false")
 	strings.write_string(sb, ",\"full_width\":")
 	strings.write_string(sb, p.full_width ? "true" : "false")
-	uz := (p.ui_zoom >= 0.70 && p.ui_zoom <= 1.60) ? p.ui_zoom : f32(1.0)
-	fmt.sbprintf(sb, ",\"ui_zoom\":%.2f", uz)
-	fmt.sbprintf(sb, ",\"sidebar_side\":%d", p.sidebar_side)
+	fmt.sbprintf(sb, ",\"ui_zoom\":%.2f", p.ui_zoom)
+	fmt.sbprintf(sb, ",\"sidebar_side\":%d", int(p.sidebar_side))
 	fmt.sbprintf(sb, ",\"sidebar_width\":%.1f", p.sidebar_width)
-	fmt.sbprintf(sb, ",\"size_tier\":%d", p.size_tier)
-	fmt.sbprintf(sb, ",\"locale\":%d", p.locale)
+	fmt.sbprintf(sb, ",\"size_tier\":%d", int(p.size_tier))
+	fmt.sbprintf(sb, ",\"locale\":%d", int(p.locale))
 	strings.write_string(sb, ",\"alerts_on\":")
 	strings.write_string(sb, p.alerts_on ? "true" : "false")
 	strings.write_string(sb, ",\"sounds_on\":")
 	strings.write_string(sb, p.sounds_on ? "true" : "false")
 	strings.write_string(sb, ",\"auto_speak\":")
 	strings.write_string(sb, p.auto_speak ? "true" : "false")
-	fmt.sbprintf(sb, ",\"followup_mode\":%d", clamp(p.followup_mode, 0, 1))
+	fmt.sbprintf(sb, ",\"followup_mode\":%d", int(p.followup_mode))
 	strings.write_string(sb, ",\"default_model\":")
 	json_write_str(sb, len(p.default_model) > 0 ? p.default_model : DEFAULT_MODEL_ID)
 	if len(p.last_active_thread_id) > 0 {
@@ -632,7 +724,7 @@ store_message_write_json :: proc(sb: ^strings.Builder, m: ^Store_Message) {
 
 store_state_write_json :: proc(sb: ^strings.Builder, s: ^Store_State, include_running: bool = true, for_clients := false, tail: ^State_Tail = nil) {
 	strings.write_string(sb, "{\"version\":")
-	fmt.sbprintf(sb, "%d,\"prefs\":", max(1, s.version))
+	fmt.sbprintf(sb, "%d,\"prefs\":", STORE_VERSION[.State])
 	json_write_prefs(sb, &s.prefs)
 
 	strings.write_string(sb, ",\"groups\":[")
@@ -658,9 +750,9 @@ store_state_write_json :: proc(sb: ^strings.Builder, s: ^Store_State, include_ru
 			strings.write_string(sb, ",\"parent_id\":")
 			json_write_str(sb, t.parent_id)
 		}
-		if len(t.kind) > 0 {
+		if t.kind != .Unset {
 			strings.write_string(sb, ",\"kind\":")
-			json_write_str(sb, t.kind)
+			json_write_str(sb, thread_kind_wire(t.kind))
 		}
 		fmt.sbprintf(sb, ",\"group_idx\":%d", t.group_idx)
 		strings.write_string(sb, ",\"title\":")
@@ -674,7 +766,7 @@ store_state_write_json :: proc(sb: ^strings.Builder, s: ^Store_State, include_ru
 			json_write_str(sb, t.extra_args)
 		}
 		strings.write_string(sb, ",\"last_provider\":")
-		json_write_str(sb, t.last_provider)
+		json_write_str(sb, provider_wire(t.last_provider))
 		strings.write_string(sb, ",\"claude_sid\":")
 		json_write_str(sb, t.claude_sid)
 		strings.write_string(sb, ",\"codex_sid\":")
@@ -811,7 +903,7 @@ store_state_write_json :: proc(sb: ^strings.Builder, s: ^Store_State, include_ru
 			strings.write_string(sb, ",\"source_name\":")
 			json_write_str(sb, pa.source_name)
 			strings.write_string(sb, ",\"action_kind\":")
-			json_write_str(sb, pa.action_kind)
+			json_write_str(sb, OUTBOUND_ACTION_WIRE[pa.action_kind])
 			strings.write_string(sb, ",\"target_label\":")
 			json_write_str(sb, pa.target_label)
 			strings.write_string(sb, ",\"channel_or_url\":")
@@ -874,6 +966,16 @@ json_obj_f32 :: proc(obj: json.Object, key: string, fallback: f32 = 0) -> f32 {
 	return fallback
 }
 
+// A number that names one of T's values; anything else leaves the setting as it is.
+json_obj_enum :: proc(obj: json.Object, key: string, fallback: $T) -> T {
+	n := json_obj_int(obj, key, int(fallback))
+	return n >= int(min(T)) && n <= int(max(T)) ? T(n) : fallback
+}
+
+UI_ZOOM_MIN, UI_ZOOM_MAX :: f32(0.70), f32(1.60)
+SIDEBAR_WIDTH_MIN, SIDEBAR_WIDTH_MAX :: f32(192), f32(360)
+
+// The one place settings are checked, from disk and off the wire. Past here they are in range.
 store_prefs_from_json :: proc(obj: json.Object, p: ^Store_Prefs) {
 	p.onboarding_completed = json_obj_bool(obj, "onboarding_completed", p.onboarding_completed)
 	p.start_in_terminal = json_obj_bool(obj, "start_in_terminal", p.start_in_terminal)
@@ -881,19 +983,19 @@ store_prefs_from_json :: proc(obj: json.Object, p: ^Store_Prefs) {
 	p.screensaver_off = json_obj_bool(obj, "screensaver_off", p.screensaver_off)
 	p.prompt_suggestions = json_obj_bool(obj, "prompt_suggestions", p.prompt_suggestions)
 	p.dark_mode = json_obj_bool(obj, "dark_mode", p.dark_mode)
-	p.theme_preset = clamp(json_obj_int(obj, "theme_preset", p.theme_preset), 0, 5)
+	p.theme_preset = json_obj_enum(obj, "theme_preset", p.theme_preset)
 	p.tint_surfaces = json_obj_bool(obj, "tint_surfaces", p.tint_surfaces)
 	p.full_width = json_obj_bool(obj, "full_width", p.full_width)
-	uz := json_obj_f32(obj, "ui_zoom", p.ui_zoom > 0 ? p.ui_zoom : 1.0)
-	p.ui_zoom = clamp(uz, 0.70, 1.60)
-	p.sidebar_side = clamp(json_obj_int(obj, "sidebar_side", p.sidebar_side), 0, 1)
-	p.sidebar_width = clamp(json_obj_f32(obj, "sidebar_width", p.sidebar_width), 192.0, 360.0)
-	p.size_tier = clamp(json_obj_int(obj, "size_tier", p.size_tier), 0, 1)
-	p.locale = clamp(json_obj_int(obj, "locale", p.locale), 0, 2)
+	zoom := json_obj_f32(obj, "ui_zoom", p.ui_zoom)
+	p.ui_zoom = zoom > 0 ? clamp(zoom, UI_ZOOM_MIN, UI_ZOOM_MAX) : 1.0
+	p.sidebar_side = json_obj_enum(obj, "sidebar_side", p.sidebar_side)
+	p.sidebar_width = clamp(json_obj_f32(obj, "sidebar_width", p.sidebar_width), SIDEBAR_WIDTH_MIN, SIDEBAR_WIDTH_MAX)
+	p.size_tier = json_obj_enum(obj, "size_tier", p.size_tier)
+	p.locale = json_obj_enum(obj, "locale", p.locale)
 	p.alerts_on = json_obj_bool(obj, "alerts_on", p.alerts_on)
 	p.sounds_on = json_obj_bool(obj, "sounds_on", p.sounds_on)
 	p.auto_speak = json_obj_bool(obj, "auto_speak", p.auto_speak)
-	p.followup_mode = clamp(json_obj_int(obj, "followup_mode", p.followup_mode), 0, 1)
+	p.followup_mode = json_obj_enum(obj, "followup_mode", p.followup_mode)
 	dm := json_obj_str(obj, "default_model", "")
 	if len(dm) > 0 {
 		delete(p.default_model)
@@ -984,10 +1086,17 @@ store_message_from_json :: proc(mobj: json.Object) -> Store_Message {
 	return msg
 }
 
+// A whole state: its threads point into its own groups. (The journal and a handoff carry threads
+// alone, whose group_idx means the daemon's list, so store_state_parse_obj leaves it as it is.)
+store_state_parse_whole :: proc(root: json.Object, out: ^Store_State) -> bool {
+	store_state_parse_obj(root, out) or_return
+	for &th in out.threads do if th.group_idx < 0 || th.group_idx >= len(out.groups) do th.group_idx = -1
+	return true
+}
+
 store_state_parse_obj :: proc(root: json.Object, out: ^Store_State) -> bool {
 	store_state_destroy(out)
 	store_state_init(out)
-	out.version = json_obj_int(root, "version", 1)
 
 	if pv, ok := root["prefs"]; ok {
 		if pobj, is_o := pv.(json.Object); is_o {
@@ -1015,13 +1124,13 @@ store_state_parse_obj :: proc(root: json.Object, out: ^Store_State) -> bool {
 					th := Store_Thread{
 						id            = strings.clone(json_obj_str(tobj, "id", "")),
 						parent_id     = strings.clone(json_obj_str(tobj, "parent_id", "")),
-						kind          = strings.clone(json_obj_str(tobj, "kind", "")),
+						kind          = thread_kind_parse(json_obj_str(tobj, "kind", "")),
 						group_idx     = json_obj_int(tobj, "group_idx", 0),
 						title         = strings.clone(json_obj_str(tobj, "title", "")),
 						cwd           = strings.clone(json_obj_str(tobj, "cwd", "")),
 						model_id      = strings.clone(json_obj_str(tobj, "model_id", DEFAULT_MODEL_ID)),
 						extra_args    = strings.clone(json_obj_str(tobj, "extra_args", "")),
-						last_provider = strings.clone(json_obj_str(tobj, "last_provider", "")),
+						last_provider = provider_parse(json_obj_str(tobj, "last_provider", "")),
 						claude_sid    = strings.clone(json_obj_str(tobj, "claude_sid", "")),
 						codex_sid     = strings.clone(json_obj_str(tobj, "codex_sid", "")),
 						gemini_sid    = strings.clone(json_obj_str(tobj, "gemini_sid", "")),
@@ -1118,7 +1227,7 @@ store_state_parse_obj :: proc(root: json.Object, out: ^Store_State) -> bool {
 						id               = strings.clone(json_obj_str(pao, "id", "")),
 						thread_id        = strings.clone(json_obj_str(pao, "thread_id", "")),
 						source_name      = strings.clone(json_obj_str(pao, "source_name", "")),
-						action_kind      = strings.clone(json_obj_str(pao, "action_kind", "")),
+						action_kind      = outbound_action_parse(json_obj_str(pao, "action_kind", "")),
 						target_label     = strings.clone(json_obj_str(pao, "target_label", "")),
 						channel_or_url   = strings.clone(json_obj_str(pao, "channel_or_url", "")),
 						thread_ts_or_ref = strings.clone(json_obj_str(pao, "thread_ts_or_ref", "")),
@@ -1141,7 +1250,7 @@ store_state_parse_json :: proc(data: []u8, out: ^Store_State) -> bool {
 	defer json.destroy_value(val)
 	root, is_obj := val.(json.Object)
 	if !is_obj do return false
-	return store_state_parse_obj(root, out)
+	return store_state_parse_whole(root, out)
 }
 
 store_state_save_atomic :: proc(path: string, s: ^Store_State, include_running := false) -> bool {
@@ -1151,15 +1260,26 @@ store_state_save_atomic :: proc(path: string, s: ^Store_State, include_running :
 	// On disk, never persist `running = true` so after a Mac reboot threads load cleanly ready to resume!
 	store_state_write_json(&sb, s, include_running)
 	bytes := transmute([]u8)strings.to_string(sb)
-	cpath := strings.clone_to_cstring(path, context.temp_allocator)
-	return diri_atomic_write_file(cpath, raw_data(bytes), i32(len(bytes))) == 0
+	return store_save(path, string(bytes))
 }
 
+// For anyone but the daemon: what the file says, or false.
 store_state_load :: proc(path: string, out: ^Store_State) -> bool {
-	data, err := os.read_entire_file_from_path(path, context.allocator)
-	if err != nil do return false
-	defer delete(data)
-	return store_state_parse_json(data, out)
+	root, _ := store_read(.State, path, context.allocator)
+	defer json.destroy_value(root)
+	return root != nil && store_state_parse_whole(root, out)
+}
+
+// The daemon's own file, once at boot (store_file.odin).
+store_state_open :: proc(path: string, out: ^Store_State) -> Store_Read {
+	root, st := store_open(.State, path, context.allocator)
+	defer json.destroy_value(root)
+	if root != nil do _ = store_state_parse_whole(root, out)
+	else if st != .Missing {
+		out.prefs.onboarding_completed = true // someone was here: no welcome
+		_ = store_state_save_atomic(path, out)
+	}
+	return st
 }
 
 // ── Unit Tests ───────────────────────────────────────────────────────────────
@@ -1171,7 +1291,7 @@ test_state_store_roundtrip_and_atomic_save :: proc(t: ^testing.T) {
 	defer store_state_destroy(&s)
 
 	s.prefs.onboarding_completed = true
-	s.prefs.theme_preset = 1 // Rosé Pine
+	s.prefs.theme_preset = .Rose_Pine
 	s.prefs.tint_surfaces = true
 	s.prefs.sidebar_width = 272.0
 	delete(s.prefs.default_model)
@@ -1184,7 +1304,7 @@ test_state_store_roundtrip_and_atomic_save :: proc(t: ^testing.T) {
 		group_idx     = 0,
 		title         = strings.clone("Refactor \"quote\"\nnewline"),
 		model_id      = strings.clone("claude-haiku-4-5"),
-		last_provider = strings.clone("claude"),
+		last_provider = .Claude,
 		claude_sid    = strings.clone("sid-claude-abc"),
 		gemini_sid    = strings.clone("sid-gem-xyz"),
 		running       = true,
@@ -1214,7 +1334,7 @@ test_state_store_roundtrip_and_atomic_save :: proc(t: ^testing.T) {
 	testing.expect(t, ok2, "load must succeed")
 	if !ok2 do return
 	testing.expect_value(t, loaded.prefs.onboarding_completed, true)
-	testing.expect_value(t, loaded.prefs.theme_preset, 1)
+	testing.expect_value(t, loaded.prefs.theme_preset, Theme_Preset.Rose_Pine)
 	testing.expect_value(t, loaded.prefs.default_model, "gemini-2.5-flash")
 	testing.expect_value(t, len(loaded.groups), 1)
 	testing.expect_value(t, loaded.groups[0].name, "diri")

@@ -202,7 +202,7 @@ code_block_fixture :: proc(home: string) {
 	now := now_unix_ms() / 1000
 	t := Store_Thread{
 		id         = strings.clone("t-code-1"),
-		kind       = strings.clone("chat"),
+		kind       = .Chat,
 		group_idx  = 1,
 		title      = strings.clone("Retry with backoff"),
 		cwd        = fmt.aprintf("%s/code/website", home),
@@ -214,7 +214,7 @@ code_block_fixture :: proc(home: string) {
 	append(&st.threads, t)
 	w := Store_Thread{
 		id         = strings.clone("t-code-wrap"),
-		kind       = strings.clone("chat"),
+		kind       = .Chat,
 		group_idx  = 1,
 		title      = strings.clone("Launch review email"),
 		cwd        = fmt.aprintf("%s/code/website", home),

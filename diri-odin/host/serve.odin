@@ -242,7 +242,8 @@ serve_spawn :: proc(s: ^Serve, sp: rp.Spawn_Req) {
 	if !s.env_done do capture_login_env(s)
 	full := sp
 	if len(full.cwd) == 0 && len(full.origin) > 0 do full.cwd = find_repo(full.origin)
-	full.env = merge_env(s.login_env[:], sp.env)
+	sp_env := translate_auth_env(sp.env)
+	full.env = merge_env(s.login_env[:], sp_env)
 	frame := make([dynamic]u8, context.temp_allocator)
 	rp.write_spawn(&frame, full)
 
@@ -391,6 +392,94 @@ find_repo :: proc(key: string) -> string {
 	return ""
 }
 
+// Replaces internal DIRI_CLAUDE_AUTH_SLOT=<slot> with the host-local absolute path for
+// CLAUDE_SECURESTORAGE_CONFIG_DIR so the client never needs to know the remote $HOME in advance.
+translate_auth_env :: proc(env: []string) -> []string {
+	PREFIX :: "DIRI_CLAUDE_AUTH_SLOT="
+	has_slot := false
+	for e in env do if strings.has_prefix(e, PREFIX) { has_slot = true; break }
+	if !has_slot do return env
+	out := make([dynamic]string, 0, len(env), context.temp_allocator)
+	for e in env {
+		if strings.has_prefix(e, PREFIX) {
+			slot := e[len(PREFIX):]
+			if rp.valid_slot(slot) {
+				dir := strings.concatenate({auth_dir(), "/claude/", slot}, context.temp_allocator)
+				append(&out, strings.concatenate({"CLAUDE_SECURESTORAGE_CONFIG_DIR=", dir}, context.temp_allocator))
+			}
+			continue
+		}
+		append(&out, e)
+	}
+	return out[:]
+}
+
+// One-time backup of a pre-existing host login file before Diri first writes a synced login.
+backup_orig_once :: proc(src_path, backup_dir, backup_name: string) {
+	if is_symlink(src_path) do return
+	mkdir_0700(root_dir())
+	mkdir_0700(auth_dir())
+	mkdir_0700(backup_dir)
+	dst := strings.concatenate({backup_dir, "/", backup_name}, context.temp_allocator)
+	if os.exists(dst) || is_symlink(dst) do return
+	fi, serr := os.lstat(src_path, context.temp_allocator)
+	if serr != nil || fi.type != .Regular || fi.size <= 0 || fi.size > rp.SYNC_AUTH_MAX_BYTES do return
+	data, rerr := os.read_entire_file_from_path(src_path, context.temp_allocator)
+	if rerr != nil do return
+	_ = write_file_0600(dst, data)
+}
+
+// Installs a synced credential payload for Claude, Codex, or Gemini (0700 dirs, 0600 files, no symlinks).
+serve_sync_auth :: proc(s: ^Serve, payload: []u8) {
+	sa, ok := rp.read_sync_auth(payload)
+	if !ok {
+		rp.write_auth_synced(&s.out, sa.req, false, "invalid auth payload")
+		return
+	}
+	if is_symlink(root_dir()) || is_symlink(auth_dir()) {
+		rp.write_auth_synced(&s.out, sa.req, false, "refusing symlink")
+		return
+	}
+	mkdir_0700(root_dir())
+	mkdir_0700(auth_dir())
+	written := false
+	switch sa.provider {
+	case "claude":
+		pdir := strings.concatenate({auth_dir(), "/claude"}, context.temp_allocator)
+		sdir := strings.concatenate({pdir, "/", sa.slot}, context.temp_allocator)
+		if is_symlink(pdir) || is_symlink(sdir) {
+			rp.write_auth_synced(&s.out, sa.req, false, "refusing symlink")
+			return
+		}
+		mkdir_0700(pdir)
+		mkdir_0700(sdir)
+		written = write_file_0600(strings.concatenate({sdir, "/.credentials.json"}, context.temp_allocator), sa.data)
+	case "codex":
+		cdir := strings.concatenate({home_dir(), "/.codex"}, context.temp_allocator)
+		if is_symlink(cdir) {
+			rp.write_auth_synced(&s.out, sa.req, false, "refusing symlink")
+			return
+		}
+		mkdir_0700(cdir)
+		target := strings.concatenate({cdir, "/auth.json"}, context.temp_allocator)
+		backup_orig_once(target, strings.concatenate({auth_dir(), "/codex"}, context.temp_allocator), "host-orig-auth.json")
+		written = write_file_0600(target, sa.data)
+	case "gemini":
+		groot := strings.concatenate({home_dir(), "/.gemini"}, context.temp_allocator)
+		gdir := strings.concatenate({groot, "/antigravity-cli"}, context.temp_allocator)
+		if is_symlink(groot) || is_symlink(gdir) {
+			rp.write_auth_synced(&s.out, sa.req, false, "refusing symlink")
+			return
+		}
+		mkdir_0700(groot)
+		mkdir_0700(gdir)
+		target := strings.concatenate({gdir, "/antigravity-oauth-token"}, context.temp_allocator)
+		backup_orig_once(target, strings.concatenate({auth_dir(), "/gemini"}, context.temp_allocator), "host-orig-token")
+		written = write_file_0600(target, sa.data)
+	}
+	rp.write_auth_synced(&s.out, sa.req, written, written ? "" : "could not write auth file")
+}
+
 // Remove helper builds that are neither this build nor referenced by a live holder.
 gc_builds :: proc() {
 	bin := strings.concatenate({root_dir(), "/bin"}, context.temp_allocator)
@@ -498,6 +587,8 @@ serve_main :: proc() -> int {
 						serve_route(&s, t, payload)
 					case .Stats_Req:
 						serve_stats(&s)
+					case .Sync_Auth:
+						serve_sync_auth(&s, payload)
 					case .Repo_Find:
 						req := rp.get_u32(&r)
 						key := rp.get_str(&r)

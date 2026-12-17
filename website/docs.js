@@ -6,12 +6,16 @@ const $$ = (selector, root = document) => [...root.querySelectorAll(selector)];
 const sidebar = $('.docs-sidebar');
 if (sidebar) {
   const key = `diri.sidebar${sidebar.querySelector('a[href="/docs/1.0/install/"]') ? '.1' : ''}`;
-  try { sidebar.scrollTop = Number(sessionStorage.getItem(key)) || 0; } catch {}
-  const current = $('[aria-current]', sidebar);
-  if (current) {
-    const row = current.getBoundingClientRect(), box = sidebar.getBoundingClientRect();
-    if (row.top < box.top || row.bottom > box.bottom) sidebar.scrollTop += row.top - box.top - box.height / 2;
+  let saved = 0;
+  try { saved = Number(sessionStorage.getItem(key)) || 0; } catch {}
+  // Measure first, scroll once: where the current row will sit follows from where it sits now.
+  const row = $('[aria-current]', sidebar)?.getBoundingClientRect(), box = sidebar.getBoundingClientRect(), from = sidebar.scrollTop;
+  let to = Math.min(saved, sidebar.scrollHeight - sidebar.clientHeight);
+  if (row) {
+    const top = row.top - box.top + from - to;
+    if (top < 0 || top + row.height > box.height) to += top - box.height / 2;
   }
+  sidebar.scrollTop = to;
   let frame = 0;
   sidebar.addEventListener('scroll', () => { frame ||= requestAnimationFrame(() => { frame = 0; try { sessionStorage.setItem(key, sidebar.scrollTop); } catch {} }); }, { passive: true });
 }
@@ -63,7 +67,7 @@ if (tocLinks.length) {
     frame = 0;
     let current = targets[0];
     for (const target of targets) if (target.getBoundingClientRect().top < 120) current = target;
-    if (innerHeight + scrollY >= document.documentElement.scrollHeight - 4) current = targets[targets.length - 1];
+    if (document.documentElement.clientHeight + scrollY >= document.documentElement.scrollHeight - 4) current = targets[targets.length - 1];
     for (const link of tocLinks) link.classList.toggle('active', link.hash === `#${current.id}`);
   };
   addEventListener('scroll', () => { frame ||= requestAnimationFrame(spy); }, { passive: true });
@@ -124,7 +128,7 @@ if (dialog) {
     if (!dialog.hidden) return;
     opener = document.activeElement;
     dialog.hidden = false;
-    document.body.classList.add('searching');
+    document.documentElement.classList.add('searching');
     input.value = '';
     selected = 0;
     draw();
@@ -135,7 +139,7 @@ if (dialog) {
   function close() {
     if (dialog.hidden) return;
     dialog.hidden = true;
-    document.body.classList.remove('searching');
+    document.documentElement.classList.remove('searching');
     opener?.focus?.();
   }
 

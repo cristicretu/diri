@@ -476,7 +476,7 @@ history_group_for_path :: proc(app: ^App_State, path: string) -> int {
 history_resume_in_terminal :: proc(app: ^App_State, r: ^Hist_Row) {
 	for i in 0 ..< app.agent_count {
 		a := &app.agents[i]
-		if a.kind == .Terminal && !a.dup_hidden && a.term_resume_len > 0 && string(a.term_resume_buf[:a.term_resume_len]) == r.sid {
+		if row_kind(a) == .Terminal && !row_dup_hidden(a) && len(row_resume_id(a)) > 0 && row_resume_id(a) == r.sid {
 			if a.archived do toggle_archive_session(app, i)
 			select_agent(app, i)
 			return
@@ -501,25 +501,21 @@ history_add_resume_terminal :: proc(app: ^App_State, r: ^Hist_Row) -> int {
 	gidx := history_group_for_path(app, cwd)
 	idx := alloc_agent_at_front(app)
 	if idx < 0 do return -1
-	app.next_term_seq += 1
 	a := &app.agents[idx]
 	a^ = Agent_Thread{
-		kind         = .Terminal,
-		term_slot    = -1,
-		browser_slot = -1,
-		note_slot    = -1,
-		term_agent   = r.agent,
-		group        = gidx,
-		sort_ts      = diri_now_unix(),
+		data    = Terminal_Data{agent = r.agent},
+		group   = gidx,
+		sort_ts = diri_now_unix(),
 	}
 	_ = term_row_new_id(a) // term_family_app.odin
 	a.title_len = set_buf(a.title_buf[:], history_row_title(r))
-	a.term_cwd_len = set_buf(a.term_cwd_buf[:], cwd)
+	td := row_terminal(a)
+	td.cwd_len = set_buf(td.cwd_buf[:], cwd)
 	if gidx >= 0 {
 		g := &app.groups[gidx]
-		a.term_group_path_len = set_buf(a.term_group_path_buf[:], string(g.path_buf[:g.path_len]))
+		a.project_path_len = set_buf(a.project_path_buf[:], string(g.path_buf[:g.path_len]))
 	}
-	a.term_resume_len = set_buf(a.term_resume_buf[:], r.sid)
+	td.resume_len = set_buf(td.resume_buf[:], r.sid)
 	return idx
 }
 
@@ -741,7 +737,7 @@ history_draw_row :: proc(dl: ^Draw_List, app: ^App_State, r: ^Hist_Row, it: ^His
 	loc := app.locale
 	cx, cy := ir.x + 16, ir.y + ir.h * 0.5
 	lid := tui_agent_logo_id(r.agent)
-	if lid >= 0 {
+	if lid != .None {
 		draw_agent_logo(dl, lid, cx, cy, 12.5, agent_logo_tint(lid, th))
 	} else if r.origin == .Gui {
 		draw_chat_icon(dl, cx, cy, sel ? th.text : th.text_muted, 13.0)

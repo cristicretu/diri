@@ -22,6 +22,35 @@ split_active_index :: proc(app: ^App_State) -> int {
 	return si
 }
 
+// The scroll position of the chat on screen: in a split, the focused pane's own.
+chat_active_scroll :: proc(app: ^App_State) -> ^Scroll_Area {
+	si := split_active_index(app)
+	if si < 0 do return &app.chat_scroll
+	return &app.split_vis.pane_scrolls[clamp(app.splits[si].focused, 0, MAX_SPLIT_PANES - 1)]
+}
+
+// The press that focused pane `pi` also starts selecting its text, so one drag is enough. Buttons and
+// links, and programs that read the mouse, still wait for the next click.
+split_press_select :: proc(app: ^App_State, si, pi: int, hdr_h: f32, ev: Event) {
+	if ev.mods != 0 || int(ev.key) > 1 do return
+	ai := app.splits[si].panes[pi]
+	if ai < 0 || ai >= app.agent_count do return
+	#partial switch row_kind(&app.agents[ai]) {
+	case .Chat:
+		vp := app.split_vis.pane_vp_rects[pi]
+		if !rect_contains(vp, ev.x, ev.y) do return
+		sc := &app.split_vis.pane_scrolls[pi]
+		if scroll_area_pointer_down(sc, vp, ev.x, ev.y) do return
+		words_sel_begin(&app.words_sel, ev.x, ev.y, sc.offset)
+	case .Terminal:
+		ts := app_term_for_agent(app, ai)
+		if ts == nil || ts.mouse_tracking != .Off do return
+		pr := app.split_vis.pane_rects[pi]
+		col, row, inside := term_pos_to_cell(ts, Rect{pr.x, pr.y + hdr_h + 1, pr.w, max(0, pr.h - hdr_h - 1)}, ev.x, ev.y)
+		if inside do term_select_begin(ts, col, row)
+	}
+}
+
 split_find_draft :: proc(app: ^App_State, serial: u32) -> (si, pi: int) {
 	if serial == 0 do return -1, -1
 	for s in 0 ..< MAX_SPLITS {
@@ -58,7 +87,7 @@ split_spawn_visible_terms :: proc(app: ^App_State, si: int) {
 	sp := &app.splits[si]
 	for pi in 0 ..< sp.pane_count {
 		ai := sp.panes[pi]
-		if ai >= 0 && ai < app.agent_count && app.agents[ai].kind == .Terminal do _ = ensure_terminal_spawned(app, ai)
+		if ai >= 0 && ai < app.agent_count && row_kind(&app.agents[ai]) == .Terminal do _ = ensure_terminal_spawned(app, ai)
 	}
 }
 
@@ -76,15 +105,13 @@ split_focus_draft :: proc(app: ^App_State, si, pi: int) {
 	sp.focused = pi
 	g := sp.draft_group[pi]
 	app.new_chat_group = (g >= 0 && g < app.group_count) ? g : -1
-	app.active_agent = -1
-	app_set_active_thread_id(app, "")
+	_ = app_set_active(app, -1)
 	app.split_home_draft = sp.draft_serial[pi]
 	if prev_si != si {
 		restore_split_scroll_positions(app, si)
 		split_spawn_visible_terms(app, si)
 	}
 	app.chat_scroll.offset = 0
-	app.auto_scroll_chat = false
 	app.words_sel = {}
 	app.sidebar_peeking = false
 	app.peek_sp.target = 0
@@ -249,13 +276,13 @@ split_draw_draft_body :: proc(dl: ^Draw_List, app: ^App_State, sp: ^Split_Tab, p
 	draw_files_icon(dl, ppr.x + 13.0, ppr.y + ppr.h * 0.5, th.text_muted, 11.5)
 	draw_text_ellipsized(dl, grp_lbl, ppr.x + 23.0, ppr, max(16.0, ppr.w - 45.0), 11.5, th.text_muted, .Regular)
 	draw_chevron_down(dl, ppr.x + ppr.w - 12.0, ppr.y + ppr.h * 0.5, th.text_muted)
+	if same_project do remote_machine_chip_draw(dl, app, lg.machine_pill_r, false, th)
 	if same_project && lg.has_checkout {
 		cr := lg.checkout_pill_r
-		is_wt := app.checkout.mode == .New_Worktree
-		draw_rect(dl, cr, Color{0, 0, 0, 0}, cr.h * 0.5, is_wt ? th.border_strong : th.border, 1.0)
-		draw_ui_icon(dl, .Git_Branch_02, cr.x + 13.0, cr.y + cr.h * 0.5, 11.5, is_wt ? th.status_active : th.text_muted)
+		draw_rect(dl, cr, Color{0, 0, 0, 0}, cr.h * 0.5, th.border, 1.0)
+		draw_ui_icon(dl, .Git_Branch_02, cr.x + 13.0, cr.y + cr.h * 0.5, 11.5, th.text_muted)
 		cbuf: [96]u8
-		draw_text_ellipsized(dl, checkout_pill_label(&app.checkout, app.locale, cbuf[:]), cr.x + 23.0, cr, max(16.0, cr.w - 45.0), 11.5, is_wt ? th.text : th.text_muted, .Regular)
+		draw_text_ellipsized(dl, checkout_pill_label(&app.checkout, app.locale, cbuf[:]), cr.x + 23.0, cr, max(16.0, cr.w - 45.0), 11.5, th.text_muted, .Regular)
 		draw_chevron_down(dl, cr.x + cr.w - 12.0, cr.y + cr.h * 0.5, th.text_muted)
 	}
 

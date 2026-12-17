@@ -150,7 +150,7 @@ mark_level :: proc(p: Mark_Pattern, i: int, u: f32) -> f32 {
 }
 
 // Where in the cycle the one loader clock stands (loader_phase, ca_marks.odin).
-mark_cycle :: proc(p: Mark_Pattern, elapsed_sec, speed: f32) -> f32 {
+mark_cycle :: proc(p: Mark_Pattern, elapsed_sec: f64, speed: f32) -> f32 {
 	if g_marks_still do return MARK_STILL[p]
 	u := f64(loader_phase(elapsed_sec, speed, 2.0 * math.PI / MARK_PERIOD[p])) / (2.0 * math.PI)
 	return f32(u - math.floor(u))
@@ -176,7 +176,7 @@ mark_geom :: proc(cx, cy, dot, gap, px: f32) -> (g: Mark_Geom) {
 }
 
 // The mark for a working agent, in the person's pattern. Hosted by Core Animation when it can be.
-draw_working_mark :: proc(dl: ^Draw_List, cx, cy, elapsed_sec: f32, color: Color, speed: f32 = 1.0, small := false) {
+draw_working_mark :: proc(dl: ^Draw_List, cx, cy: f32, elapsed_sec: f64, color: Color, speed: f32 = 1.0, small := false) {
 	draw_matrix_loader(dl, cx, cy, elapsed_sec, color, small ? MARK_DOT_SMALL : MARK_DOT, small ? MARK_GAP_SMALL : MARK_GAP, speed, g_mark_pattern)
 }
 

@@ -1,6 +1,10 @@
 package diri
 
+import "base:runtime"
+import "core:fmt"
+import "core:os"
 import "core:strings"
+import "core:sync"
 import "../sysport/posix"
 import "core:testing"
 import "core:time"
@@ -52,8 +56,8 @@ scroll_test_close :: proc(ts: ^Term_Session, r: i32) {
 
 @(private = "file")
 precise_scroll :: proc(dy: f32) -> Event {
-	// platform_macos.m delivers trackpad deltas as scrollingDeltaY * 1.8 with key == 1 (precise)
-	return Event{kind = .Scroll, x = 400, y = 300, dy = dy * 1.8, key = Key_Code(1)}
+	// platform_macos.m delivers trackpad deltas as scrollingDeltaY with key == 1 (precise)
+	return Event{kind = .Scroll, x = 400, y = 300, dy = dy, key = Key_Code(1)}
 }
 
 @(test)
@@ -248,4 +252,276 @@ test_term_gets_a_slice_when_the_frame_budget_is_spent :: proc(t: ^testing.T) {
 	testing.expect_value(t, diri_fd_write_all(dw, raw_data(frame[:]), i32(len(frame))), 0)
 	testing.expect(t, dterm_client_poll(dt, 0), "reads with the budget spent")
 	testing.expect_value(t, dt.primary.cells[0].ch, 'h')
+}
+
+@(test)
+test_terminal_mouse_drag_clamps_past_edges_and_release :: proc(t: ^testing.T) {
+	ts, r := scroll_test_session()
+	defer scroll_test_close(ts, r)
+	vp := Rect{100, 60, 1000, 600}
+	m := term_compute_viewport_metrics(vp)
+	term_session_resize(ts, m.cols, m.rows)
+	sc := term_active_screen(ts)
+
+	// 1. Press in the middle and drag straight above the top edge: TUI must receive clamped row 1.
+	start_x := m.ox + 10.5 * m.cell_w
+	start_y := m.oy + 5.5 * m.cell_h
+	testing.expect(t, term_handle_mouse_down(ts, vp, Event{kind = .Mouse_Down, x = start_x, y = start_y}))
+	testing.expect_value(t, scroll_test_drain(r), "\x1b[<0;11;6M")
+
+	testing.expect(t, term_handle_mouse_move(ts, vp, Event{kind = .Mouse_Move, x = start_x, y = vp.y - 40}))
+	testing.expect_value(t, scroll_test_drain(r), "\x1b[<32;11;1M")
+
+	// 2. Dragging left of the viewport clamps col to 1 while still tracking row motion.
+	testing.expect(t, term_handle_mouse_move(ts, vp, Event{kind = .Mouse_Move, x = vp.x - 30, y = m.oy + 8.5 * m.cell_h}))
+	testing.expect_value(t, scroll_test_drain(r), "\x1b[<32;1;9M")
+
+	// 3. Dragging past the bottom edge clamps row to sc.rows, and releasing outside reports that
+	// same clamped edge cell instead of snapping back to (1, 1).
+	testing.expect(t, term_handle_mouse_move(ts, vp, Event{kind = .Mouse_Move, x = start_x, y = vp.y + vp.h + 40}))
+	want_bot_drag := strings.concatenate({"\x1b[<32;11;", string(scroll_test_itoa(sc.rows)), "M"}, context.temp_allocator)
+	testing.expect_value(t, scroll_test_drain(r), want_bot_drag)
+
+	testing.expect(t, term_handle_mouse_up(ts, vp, Event{kind = .Mouse_Up, x = start_x, y = vp.y + vp.h + 40}))
+	want_bot_rel := strings.concatenate({"\x1b[<0;11;", string(scroll_test_itoa(sc.rows)), "m"}, context.temp_allocator)
+	testing.expect_value(t, scroll_test_drain(r), want_bot_rel)
+
+	// 4. Free hover outside the viewport (button not held) is still ignored.
+	testing.expect(t, !term_handle_mouse_move(ts, vp, Event{kind = .Mouse_Move, x = vp.x - 20, y = vp.y - 20}))
+	testing.expect_value(t, scroll_test_drain(r), "")
+
+	// 5. Pressing directly on row 0 and dragging straight up past the top edge still emits a
+	// Motion_Held report on crossing outside so TUI edge autoscroll can start.
+	testing.expect(t, term_handle_mouse_down(ts, vp, Event{kind = .Mouse_Down, x = start_x, y = m.oy + 0.5 * m.cell_h}))
+	testing.expect_value(t, scroll_test_drain(r), "\x1b[<0;11;1M")
+	testing.expect(t, term_handle_mouse_move(ts, vp, Event{kind = .Mouse_Move, x = start_x, y = vp.y - 25}))
+	testing.expect_value(t, scroll_test_drain(r), "\x1b[<32;11;1M")
+	testing.expect(t, term_handle_mouse_up(ts, vp, Event{kind = .Mouse_Up, x = start_x, y = vp.y - 25}))
+	testing.expect_value(t, scroll_test_drain(r), "\x1b[<0;11;1m")
+}
+
+@(private = "file")
+scroll_test_itoa :: proc(v: int) -> string {
+	buf: [16]u8
+	n := v
+	if n == 0 do return "0"
+	i := len(buf)
+	for n > 0 {
+		i -= 1
+		buf[i] = u8('0' + (n % 10))
+		n /= 10
+	}
+	return strings.clone(string(buf[i:]), context.temp_allocator)
+}
+
+@(test)
+test_terminal_selection_drag_autoscrolls_past_edges :: proc(t: ^testing.T) {
+	ts := term_session_create(40, 10, true)
+	defer term_session_destroy(ts)
+
+	// Populate 40 lines on a 10-row primary screen -> 30 rows in scrollback.
+	for i in 0 ..< 40 {
+		line := strings.concatenate({"Line ", scroll_test_itoa(i), i < 39 ? "\r\n" : ""}, context.temp_allocator)
+		term_feed(ts, transmute([]u8)line, 0)
+	}
+	testing.expect_value(t, len(ts.sb_lines), 30)
+
+	vp := Rect{100, 60, 420, 220}
+	m := term_compute_viewport_metrics(vp)
+	start_x := m.ox + 5.5 * m.cell_w
+	start_y := m.oy + 5.5 * m.cell_h
+
+	// 1. Stationary click in the top padding without moving must not autoscroll.
+	testing.expect(t, term_handle_mouse_down(ts, vp, Event{kind = .Mouse_Down, x = start_x, y = vp.y + 2}))
+	testing.expect(t, !term_step_drag_autoscroll(ts, vp, start_x, vp.y + 2, 0.05))
+	testing.expect_value(t, ts.scroll_offset, 0)
+	_ = term_handle_mouse_up(ts, vp, Event{kind = .Mouse_Up, x = start_x, y = vp.y + 2})
+
+	// 2. Start drag in the middle and drag past the top edge: head clamps and scrollback scrolls up.
+	testing.expect(t, term_handle_mouse_down(ts, vp, Event{kind = .Mouse_Down, x = start_x, y = start_y}))
+	anchor_row := ts.selection.anchor.row
+	testing.expect(t, term_handle_mouse_move(ts, vp, Event{kind = .Mouse_Move, x = vp.x - 10, y = vp.y - 60}))
+	testing.expect_value(t, ts.selection.head.col, 0) // past left margin reaches column 0
+	testing.expect_value(t, ts.selection.head.row, term_window_to_abs_row(ts, 0))
+
+	still := false
+	for _ in 0 ..< 10 {
+		still = term_step_drag_autoscroll(ts, vp, vp.x - 10, vp.y - 60, 0.05)
+	}
+	testing.expect(t, still, "keeps scheduling frames while more scrollback remains")
+	testing.expect(t, ts.scroll_offset > 0, "scrolled up into scrollback")
+	testing.expect_value(t, ts.selection.anchor.row, anchor_row)
+	testing.expect_value(t, ts.selection.head.row, term_window_to_abs_row(ts, 0))
+	testing.expect(t, ts.selection.head.row < anchor_row, "selection extended upward into scrollback")
+
+	// 3. Keep holding past top edge until reaching the oldest scrollback row, then stop ticking.
+	for _ in 0 ..< 80 {
+		still = term_step_drag_autoscroll(ts, vp, vp.x - 10, vp.y - 120, 0.05)
+	}
+	testing.expect_value(t, ts.scroll_offset, len(ts.sb_lines))
+	testing.expect(t, !still, "stops ticking once at top of scrollback")
+	testing.expect_value(t, ts.selection.head.row, i64(0))
+
+	// 4. Drag past the bottom edge: scrolls back down toward live bottom.
+	bot_y := m.oy + f32(ts.primary.rows) * m.cell_h + 60
+	testing.expect(t, term_handle_mouse_move(ts, vp, Event{kind = .Mouse_Move, x = start_x, y = bot_y}))
+	for _ in 0 ..< 10 {
+		still = term_step_drag_autoscroll(ts, vp, start_x, bot_y, 0.05)
+	}
+	testing.expect(t, ts.scroll_offset < len(ts.sb_lines), "scrolled back down toward live grid")
+	testing.expect_value(t, ts.selection.head.row, term_window_to_abs_row(ts, ts.primary.rows - 1))
+
+	// 5. Releasing ends dragging and stops autoscroll.
+	testing.expect(t, term_handle_mouse_up(ts, vp, Event{kind = .Mouse_Up, x = start_x, y = bot_y}))
+	testing.expect(t, !term_step_drag_autoscroll(ts, vp, start_x, bot_y, 0.05))
+
+	// 6. Alt-screen local selection (Shift+drag) does not touch primary scroll_offset.
+	ts.scroll_offset = 0
+	term_feed(ts, transmute([]u8)string("\x1b[?1049h"), 0)
+	testing.expect(t, term_handle_mouse_down(ts, vp, Event{kind = .Mouse_Down, x = start_x, y = start_y, mods = MOD_SHIFT}))
+	testing.expect(t, term_handle_mouse_move(ts, vp, Event{kind = .Mouse_Move, x = start_x, y = vp.y - 40, mods = MOD_SHIFT}))
+	testing.expect(t, !term_step_drag_autoscroll(ts, vp, start_x, vp.y - 40, 0.05))
+	testing.expect_value(t, ts.scroll_offset, 0)
+}
+
+@(test)
+test_term_autoscroll_visual :: proc(t: ^testing.T) {
+	png, has_png := os.lookup_env("DIRI_TERM_AUTOSCROLL_PNG", context.allocator)
+	if !has_png do return
+	defer delete(png)
+
+	sync.mutex_lock(&g_dterm_test_mu)
+	defer sync.mutex_unlock(&g_dterm_test_mu)
+	defer free_all(context.temp_allocator)
+	context.allocator = runtime.default_allocator()
+
+	saved_fam := strings.clone(term_font_family())
+	saved_pt := g_term_font_pt
+	defer {
+		term_font_set_family(saved_fam)
+		delete(saved_fam)
+		term_font_set(saved_pt)
+	}
+	_ = os.make_directory_all(png)
+	if !testing.expect(t, diri_os_headless_init(2.0, 1.0), "Metal headless") do return
+
+	cap: i32
+	quads := diri_os_headless_quad_buf(&cap)
+
+	term_font_set(13.5)
+	term_font_set_family("")
+
+	tw, th_h := f32(580), f32(280)
+	hdr_h := f32(36)
+	vp := Rect{0, hdr_h + 1, tw, th_h - hdr_h - 1}
+	m := term_compute_viewport_metrics(vp)
+
+	make_agy_session :: proc(m: Term_Viewport_Metrics) -> ^Term_Session {
+		ts := term_session_create(m.cols, m.rows, true)
+		lines := [?]string{
+			"\x1b[90m> Summarize the recent changes in src/api/\x1b[0m",
+			"  01  src/api/client.ts       retry on 503 with backoff",
+			"  02  src/api/auth.ts         refresh token before expiry",
+			"  03  src/api/orders.ts       paginate list endpoints",
+			"  04  src/api/orders.ts       validate currency codes",
+			"  05  src/api/webhooks.ts     verify HMAC-SHA256 header",
+			"  06  src/api/webhooks.ts     reject replayed timestamps",
+			"  07  src/api/cache.ts        bound in-memory LRU at 512",
+			"  08  src/api/cache.ts        invalidate on write",
+			"  09  src/api/rate_limit.ts   respect Retry-After header",
+			"  10  src/api/metrics.ts      record p95 request latency",
+			"  11  src/api/metrics.ts      drop high-cardinality tags",
+			"  12  src/api/stream.ts       flush SSE chunks on newline",
+			"  13  src/api/stream.ts       close idle sockets at 60s",
+			"  14  src/api/errors.ts       preserve upstream request ID",
+			"  15  src/api/errors.ts       map 429 to RateLimitError",
+			"  16  src/api/health.ts       check database read replica",
+			"  17  src/api/health.ts       report build commit hash",
+			"  18  src/api/config.ts       parse timeout env as ms",
+			"  19  src/api/config.ts       default region to us-east",
+			"  20  src/api/uploads.ts      stream multipart to storage",
+			"  21  src/api/uploads.ts      enforce 25 MB part limit",
+			"  22  src/api/search.ts       normalize diacritics in query",
+			"  23  src/api/search.ts       highlight matched snippets",
+			"  24  src/api/export.ts       write CSV with UTF-8 BOM",
+			"  25  src/api/export.ts       cap synchronous export rows",
+			"  26  tests/api.test.ts       42 passed (1.18s)",
+			"  27  Done. All checks passed.",
+			"\x1b[90m──────────────────────────────────────────────────────────\x1b[0m",
+			"\x1b[32m>\x1b[0m ",
+		}
+		for l, idx in lines {
+			term_feed(ts, transmute([]u8)l, 0)
+			if idx < len(lines) - 1 do term_feed(ts, transmute([]u8)string("\r\n"), 0)
+		}
+		ts.cursor_visible = false
+		return ts
+	}
+
+	render_frame :: proc(quads: [^]Quad, cap: i32, ts: ^Term_Session, vp: Rect, tw, th_h, hdr_h: f32, dark: bool, px, py: f32, held: bool, out_path: cstring) {
+		th := theme_build(.Neutral, dark, false)
+		tbg := surface_color(&th, 1); tbg[3] = 1
+		hbg := surface_color(&th, 0); hbg[3] = 1
+		dl := Draw_List{quads = quads, cap = cap, count = 0}
+		draw_rect(&dl, Rect{0, 0, tw, th_h}, tbg, 0)
+		// Window header bar above the terminal viewport so the top edge boundary is obvious.
+		draw_rect(&dl, Rect{0, 0, tw, hdr_h}, hbg, 0)
+		draw_rect(&dl, Rect{0, hdr_h, tw, 1}, th.border, 0)
+		draw_text(&dl, "agy  —  ~/app", 16, 11, 12.5, th.text_muted, .Medium)
+		_ = draw_terminal_pane(&dl, ts, vp, true, &th, 0, nil)
+		// Pointer marker showing where the drag is held (especially above the terminal edge).
+		if px >= 0 && py >= 0 {
+			ring := held ? Color{0.96, 0.42, 0.34, 0.95} : Color{0.55, 0.58, 0.64, 0.75}
+			fill := held ? Color{0.96, 0.42, 0.34, 0.28} : Color{0.55, 0.58, 0.64, 0.16}
+			r := f32(7.0)
+			draw_rect(&dl, Rect{px - r, py - r, r * 2, r * 2}, fill, r, ring, 1.8)
+			draw_rect(&dl, Rect{px - 2, py - 2, 4, 4}, ring, 2)
+		}
+		_ = diri_os_headless_render_png(out_path, dl.count, tw, th_h, &tbg[0])
+	}
+
+	start_x := m.ox + 28.5 * m.cell_w
+	start_y := m.oy + f32(max(2, m.rows - 4)) * m.cell_h + 0.5 * m.cell_h
+	mid_y   := m.oy + 2.5 * m.cell_h
+	over_y  := f32(16.0) // inside the header bar, above term_vp.y
+
+	// Animated frame sequence: before (main drops out-of-bounds move & never autoscrolls) vs after.
+	ts_before := make_agy_session(m)
+	defer term_session_destroy(ts_before)
+	ts_after := make_agy_session(m)
+	defer term_session_destroy(ts_after)
+
+	_ = term_handle_mouse_down(ts_before, vp, Event{kind = .Mouse_Down, x = start_x, y = start_y})
+	_ = term_handle_mouse_down(ts_after, vp, Event{kind = .Mouse_Down, x = start_x, y = start_y})
+
+	for f in 0 ..< 24 {
+		py: f32
+		held := f < 20
+		if f < 6 {
+			frac := f32(f) / 5.0
+			py = start_y + (mid_y - start_y) * frac
+		} else {
+			py = over_y
+		}
+		if held {
+			// On main, move was only applied while inside vp.
+			if rect_contains(vp, start_x, py) {
+				_ = term_handle_mouse_move(ts_before, vp, Event{kind = .Mouse_Move, x = start_x, y = py})
+			}
+			_ = term_handle_mouse_move(ts_after, vp, Event{kind = .Mouse_Move, x = start_x, y = py})
+			_ = term_step_drag_autoscroll(ts_after, vp, start_x, py, 0.065)
+		} else if f == 20 {
+			_ = term_handle_mouse_up(ts_before, vp, Event{kind = .Mouse_Up, x = start_x, y = py})
+			_ = term_handle_mouse_up(ts_after, vp, Event{kind = .Mouse_Up, x = start_x, y = py})
+		}
+		render_frame(quads, cap, ts_before, vp, tw, th_h, hdr_h, true, start_x, py, held, fmt.ctprintf("%s/seq-before-%02d.png", png, f))
+		render_frame(quads, cap, ts_after, vp, tw, th_h, hdr_h, true, start_x, py, held, fmt.ctprintf("%s/seq-after-%02d.png", png, f))
+	}
+
+	// Still before/after PNGs in dark and light themes at the peak of the drag.
+	for dark in ([2]bool{true, false}) {
+		tag := dark ? "dark" : "light"
+		render_frame(quads, cap, ts_before, vp, tw, th_h, hdr_h, dark, start_x, over_y, true, fmt.ctprintf("%s/before-%s.png", png, tag))
+		render_frame(quads, cap, ts_after, vp, tw, th_h, hdr_h, dark, start_x, over_y, true, fmt.ctprintf("%s/after-%s.png", png, tag))
+	}
 }

@@ -33,6 +33,7 @@ Steer_Way :: enum u8 {
 	Claude_Stdin,
 	Codex_Turn,
 	Acp_Prompt,
+	Pi_Rpc,
 }
 
 // How a message reaches a running agent of this kind. A new provider is .None until proven.
@@ -42,6 +43,7 @@ steer_way :: proc(p: Agent_Provider, model_id: string, remote: bool) -> Steer_Wa
 	case .Codex:  return remote ? .None : .Codex_Turn // hosts run `codex exec`, without stdin
 	case .Gemini: return remote ? .None : .Acp_Prompt // hosts run `agy -p`
 	case .Acp:
+		if pi_is_model(model_id) && !remote do return .Pi_Rpc
 		if m, ok := acp_manifest_for_model(model_id); ok && m.steer && !remote do return .Acp_Prompt
 	}
 	return .None
@@ -206,6 +208,7 @@ live_same_agent :: proc(way: Steer_Way, from, to: Model_Spec, main_busy: bool) -
 		return true
 	case .Codex_Turn:   return !main_busy || from.id == to.id
 	case .Acp_Prompt:   return from.id == to.id && from.effort == to.effort
+	case .Pi_Rpc:       return from.id == to.id && from.effort == to.effort
 	}
 	return false
 }
@@ -224,6 +227,7 @@ live_takes_input :: proc(th: ^Store_Thread, job: ^Daemon_Job, spec: Model_Spec, 
 	case .Claude_Stdin: return true
 	case .Codex_Turn:   return codex_server_takes_input(job)
 	case .Acp_Prompt:   return acp_takes_input(job)
+	case .Pi_Rpc:       return pi_takes_input(job)
 	}
 	return false
 }
@@ -302,12 +306,8 @@ thread_subagents_live :: proc(th: ^Store_Thread, mi: int) -> bool {
 // ── Sending ──────────────────────────────────────────────────────────────────
 
 // The setting behind a plain Enter, or what the sender asked for.
-send_wants_steer :: proc(d: ^Daemon, mode: string) -> bool {
-	switch mode {
-	case "queue": return false
-	case "steer": return true
-	}
-	return d.state.prefs.followup_mode == 1
+send_wants_steer :: proc(d: ^Daemon, mode: Maybe(Followup_Mode) = nil) -> bool {
+	return (mode.? or_else d.state.prefs.followup_mode) == .Steer
 }
 
 // The one way a message for an existing thread leaves. `steer`: don't wait for the turn to end.
@@ -380,6 +380,10 @@ live_send :: proc(d: ^Daemon, tidx: int, spec: Model_Spec, prompt, cwd: string, 
 		sent = codex_server_live_send(job, &m, live_unread(job) > 0 || !l.idle)
 	case .Acp_Prompt:
 		m.key, sent = acp_live_send(job, cli)
+	case .Pi_Rpc:
+		m.text = strings.clone(cli)
+		m.images = pi_pack_images(atts)
+		sent = pi_live_send(job, &m, live_unread(job) > 0 || !l.idle)
 	}
 	if !sent {
 		live_msg_destroy(&m)
@@ -419,6 +423,7 @@ live_point_at :: proc(d: ^Daemon, th: ^Store_Thread, job: ^Daemon_Job, idx: int)
 	live_empty_message(&th.messages[idx])
 	codex_server_new_turn(job)
 	acp_new_turn(job)
+	pi_new_turn(job)
 	journal_daemon_turn_open(d, th, idx)
 	cua_turn_begin(job, job.live.effort)
 	if len(job.remote_host) == 0 && idx > 0 && th.messages[idx - 1].from_user {
@@ -548,8 +553,7 @@ live_settle :: proc(d: ^Daemon, job: ^Daemon_Job, next_is_new: bool) {
 	l.fresh = l.fresh || next_is_new
 	th.running = false
 	th.updated_at = diri_now_unix()
-	delete(th.last_provider)
-	th.last_provider = strings.clone(provider_name(job.provider))
+	th.last_provider = job.provider
 	if job.codex == nil && job.acp == nil do daemon_usage_on_job_finish(d, th, job.provider)
 	journal_daemon_turn_end(d, th, job)
 	// The reply is finished even though the process goes on: its parent gets it now, not when the
@@ -567,6 +571,7 @@ live_settle :: proc(d: ^Daemon, job: ^Daemon_Job, next_is_new: bool) {
 live_finish :: proc(d: ^Daemon, job: ^Daemon_Job) -> (drain_tid: string) {
 	acp_job_withdraw(d, job)
 	codex_server_job_withdraw(d, job)
+	pi_job_withdraw(d, job)
 	checkpoint_turn_end(job.thread_id) // subagents may have edited files since
 	tidx := store_find_thread(&d.state, job.thread_id)
 	if tidx < 0 do return ""
@@ -619,12 +624,13 @@ live_tick :: proc(d: ^Daemon, job: ^Daemon_Job) {
 		switch l.way {
 		case .Claude_Stdin: done = l.bg == 0
 		case .Codex_Turn:   done = len(l.children) == 0 && (job.codex == nil || job.codex.sample_id == 0)
-		case .Acp_Prompt, .None: // its open request says when
+		case .Acp_Prompt, .Pi_Rpc, .None: // its open request says when
 		}
 		if done do l.idle_ms = now
 	}
 	if l.idle_ms > 0 && job.stdin_fd > 0 && now - l.idle_ms >= (l.await_suggestion ? 5000 : LIVE_IDLE_CLOSE_MS) {
 		if job.codex != nil do codex_server_close(job)
+		else if job.pi != nil do pi_close(job)
 		else do ask_job_close_stdin(job)
 		daemon_broadcast_state(d)
 	}

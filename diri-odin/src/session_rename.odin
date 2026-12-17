@@ -71,7 +71,7 @@ rename_start :: proc(app: ^App_State, idx: int) -> bool {
 	rename_select_all()
 	field_history_sync(field_history_for(&s.field, s.serial), app.elapsed_sec)
 	app.beh.focused_id = ID_SESSION_RENAME
-	app.sb_drag = {}
+	app.sb_drag, app.sb_settle = {}, {}
 	if !app.sidebar_open {
 		s.peeked = !app.sidebar_peeking
 		app.sidebar_peeking = true
@@ -214,12 +214,12 @@ rename_placeholder :: proc(app: ^App_State) -> string {
 	i := find_agent_idx_by_id(app, rename_id())
 	if i < 0 do return ""
 	a := &app.agents[i]
-	#partial switch a.kind {
+	switch row_kind(a) {
 	case .Terminal:
 		if ts := app_term_for_agent(app, i); ts != nil {
 			if l := term_row_label(a, ts); len(l) > 0 do return l
 		}
-		return tui_agent_display_name(a.term_agent)
+		return tui_agent_display_name(row_term_agent(a))
 	case .Browser:
 		if bt := app_browser_for_agent(app, i); bt != nil {
 			buf := make([]u8, 128, context.temp_allocator)
@@ -227,6 +227,7 @@ rename_placeholder :: proc(app: ^App_State) -> string {
 		}
 	case .Note:
 		return tr(app.locale, .Launch_Notes)
+	case .Chat, .Diff:
 	}
 	return string(g_rename.old[:g_rename.old_len])
 }
@@ -264,7 +265,7 @@ session_rename :: proc(app: ^App_State, idx: int, name: string) {
 	t = t[:n]
 	named := len(t) > 0
 
-	if a.kind == .Note { // the note's own title
+	if row_kind(a) == .Note { // the note's own title
 		ed := app_note_for_agent(app, idx)
 		if ed == nil do return
 		if !named do t = NOTE_UNTITLED
@@ -283,7 +284,7 @@ session_rename :: proc(app: ^App_State, idx: int, name: string) {
 		a.has_key = false
 	}
 	app.layout_store.dirty = true
-	#partial switch a.kind {
+	switch row_kind(a) {
 	case .Chat:
 		if dt := app_store_thread_for_agent(app, idx); dt != nil {
 			dt.named = named
@@ -292,16 +293,16 @@ session_rename :: proc(app: ^App_State, idx: int, name: string) {
 				dt.title = strings.clone(t)
 			}
 		}
-		if app.client.connected do rename_send_chat(&app.client, agent_id(a), t)
+		if daemon_client_connected(&app.client) do rename_send_chat(&app.client, agent_id(a), t)
 	case .Terminal:
-		a.title_from_diri1 = false
+		row_terminal(a).title_from_diri1 = false
 		ts := app_term_for_agent(app, idx)
 		if !named {
 			if ts != nil {
 				ts.tn.synced = false
 				term_names_sync_row(app, idx, a, ts)
 			} else {
-				a.title_len = set_buf(a.title_buf[:], tui_agent_display_name(a.term_agent))
+				a.title_len = set_buf(a.title_buf[:], tui_agent_display_name(row_term_agent(a)))
 			}
 		}
 		if remote_rename(a) do return
@@ -313,6 +314,7 @@ session_rename :: proc(app: ^App_State, idx: int, name: string) {
 		}
 	case .Diff:
 		if !named do a.title_len = set_buf(a.title_buf[:], g_dv.mode == .Files ? "Files" : "Changes")
+	case .Note: // above
 	}
 }
 
@@ -331,14 +333,14 @@ rename_send_chat :: proc(c: ^Daemon_Client, tid, title: string) {
 // show it.
 @(private = "file")
 term_rename_save :: proc(app: ^App_State, a: ^Agent_Thread, ts: ^Term_Session) {
-	if a.dterm_id_len == 0 || len(g_dterm_sock) == 0 do return // not started yet: goes along when it starts
+	if len(row_dterm_id(a)) == 0 || len(g_dterm_sock) == 0 do return // not started yet: goes along when it starts
 	sb := strings.builder_make(context.temp_allocator)
 	attached := ts != nil && ts.dterm
 	if attached {
 		strings.write_string(&sb, `{"meta":`)
 	} else {
 		strings.write_string(&sb, `{"op":"term_meta","id":`)
-		json_write_str(&sb, string(a.dterm_id_buf[:a.dterm_id_len]))
+		json_write_str(&sb, row_dterm_id(a))
 		strings.write_string(&sb, `,"meta":`)
 	}
 	json_write_str(&sb, dterm_row_meta(app, a))

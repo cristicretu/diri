@@ -32,8 +32,8 @@ Feature_Tip_Id :: enum u8 {
 Feature_Tip_Set :: bit_set[Feature_Tip_Id; u16]
 
 FT_COOLDOWN_SEC   :: i64(48 * 3600) // at most one tip every two days
-FT_WARMUP_SEC     :: f32(45.0)      // keep launch calm
-FT_TYPE_QUIET_SEC :: f32(2.0)       // never pop in while typing
+FT_WARMUP_SEC     :: 45.0      // keep launch calm
+FT_TYPE_QUIET_SEC :: 2.0       // never pop in while typing
 FT_CYCLE_SEC      :: f32(3.2)       // one calm loop of the miniature gesture stage
 FT_LOOPS_INITIAL  :: 2              // play twice on appear, then rest at 0 Hz
 FT_LOOPS_HOVER    :: 1              // hover replays one loop, then rests at 0 Hz
@@ -89,13 +89,13 @@ Feature_Tips :: struct {
 	last_active_agent: int,
 	session_switches:  int,
 	new_taps:          int,
-	last_key_at:       f32,
-	started_at:        f32,
+	last_key_at:       f64,
+	started_at:        f64,
 	started_init:      bool,
 }
 
 g_ftips: Feature_Tips
-g_ftips_clock: f32 = -1       // >= 0 in tests / headless renders
+g_ftips_clock: f64 = -1       // >= 0 in tests / headless renders
 g_ftips_unix: i64 = -1        // >= 0 in tests
 g_ftips_force_reduce: bool    // tests / headless renders
 
@@ -321,7 +321,7 @@ feature_tips_note_key :: proc(app: ^App_State) {
 }
 
 @(private = "file")
-ft_now :: proc(app: ^App_State) -> f32 {
+ft_now :: proc(app: ^App_State) -> f64 {
 	return g_ftips_clock >= 0 ? g_ftips_clock : app.elapsed_sec
 }
 

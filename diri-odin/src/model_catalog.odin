@@ -61,8 +61,7 @@ Model_Bank :: struct {
 @(private = "file") g_model_intern:    [dynamic]string
 @(private = "file") g_model_intern_mu: sync.Mutex
 
-// Selected model for the composer (main thread). The ID is the source of truth; the index in
-// `App_State.assistant_mode` is derived and is -1 when the ID is not in the picker list.
+// Selected model for the composer (main thread): its ID, which may not be in the picker list.
 // The composer's model: main-thread state in the app. Tests run many apps at once, one per test
 // thread, and a choice made by one must not show up in another's.
 when ODIN_TEST {
@@ -82,14 +81,14 @@ when ODIN_TEST {
 
 // ── Bank construction ───────────────────────────────────────────────────────
 
-model_logo_for_provider :: proc(p: Agent_Provider) -> i32 {
+model_logo_for_provider :: proc(p: Agent_Provider) -> Logo_Kind {
 	switch p {
-	case .Claude: return 0
-	case .Codex:  return 1
-	case .Gemini: return 3
-	case .Acp:    return -1 // each ACP agent has its own logo (acp_catalog.odin)
+	case .Claude: return .Claude
+	case .Codex:  return .Codex
+	case .Gemini: return .Gemini
+	case .Acp:    return .None // each ACP agent has its own logo (acp_catalog.odin)
 	}
-	return 0
+	return .Claude
 }
 
 @(private = "file")
@@ -375,7 +374,7 @@ model_status_parse :: proc(s: string) -> Model_Provider_Status {
 
 models_cache_encode :: proc(b: ^Model_Bank, allocator := context.allocator) -> string {
 	sb := strings.builder_make(allocator)
-	fmt.sbprintf(&sb, `{{"version":2,"fetched_at":%d,"providers":{{`, b.fetched_at)
+	fmt.sbprintf(&sb, `{{"version":%d,"fetched_at":%d,"providers":{{`, STORE_VERSION[.Model_Cache], b.fetched_at)
 	for p, pi in Agent_Provider {
 		if pi > 0 do strings.write_byte(&sb, ',')
 		json_write_str(&sb, provider_name(p))
@@ -419,14 +418,8 @@ models_cache_encode :: proc(b: ^Model_Bank, allocator := context.allocator) -> s
 }
 
 models_cache_decode :: proc(text: string, allocator := context.allocator) -> (b: ^Model_Bank, ok: bool) {
-	val, jerr := json.parse_string(text, allocator = context.temp_allocator)
-	if jerr != .None do return nil, false
-	root, is_obj := val.(json.Object)
-	version := is_obj ? json_obj_int(root, "version", 0) : 0
-	if version != 1 && version != 2 do return nil, false
-	pv, has_p := root["providers"]
-	if !has_p do return nil, false
-	provs, is_po := pv.(json.Object)
+	root, _ := store_parse(.Model_Cache, transmute([]u8)text)
+	provs, is_po := root["providers"].(json.Object)
 	if !is_po do return nil, false
 	per: [Agent_Provider][dynamic]Model_Entry
 	status: [Agent_Provider]Model_Provider_Status
@@ -461,8 +454,7 @@ models_cache_decode :: proc(text: string, allocator := context.allocator) -> (b:
 			append(&per[p], e)
 		}
 	}
-	// A version 1 cache has no effort levels: keep its models but refresh on first use.
-	return model_bank_build(&per, status, version == 1 ? 0 : json_obj_i64(root, "fetched_at", 0), allocator), true
+	return model_bank_build(&per, status, json_obj_i64(root, "fetched_at", 0), allocator), true
 }
 
 @(private = "file")
@@ -547,7 +539,6 @@ models_acp_done :: proc "c" (_: rawptr) {
 	context = runtime.default_context()
 	defer free_all(context.temp_allocator)
 	if models_apply_acp(g_model_acp_found[:], g_model_acp_status) {
-		g_app.assistant_mode = model_index_by_id(model_selected_id())
 		diri_os_request_render()
 	}
 	for e in g_model_acp_found {
@@ -718,25 +709,16 @@ model_select_id :: proc(app: ^App_State, id_in: string) {
 	n := min(len(id), len(g_model_sel_buf))
 	copy(g_model_sel_buf[:n], id[:n])
 	g_model_sel_len = n
-	app.assistant_mode = model_index_by_id(model_selected_id())
 }
 
 // The model the composer will send with: the picked entry, or the raw selected ID.
 model_current :: proc(app: ^App_State) -> Model_Spec {
-	cat := model_catalog_slice()
-	sel := model_selected_id()
-	if app.assistant_mode >= 0 && app.assistant_mode < len(cat) && cat[app.assistant_mode].id == sel {
-		s := cat[app.assistant_mode]
-		if s.provider == .Acp do s.efforts = acp_model_efforts(s.id)
-		return s
-	}
-	return model_spec_by_id(sel)
+	return model_spec_by_id(model_selected_id())
 }
 
 // ── Background refresh ──────────────────────────────────────────────────────
 
 // Runs `cmd` with `stdin_text` on stdin and composed child PATH; returns stdout. Kills it after `timeout`.
-@(private = "file")
 models_run_capture :: proc(cmd: []string, stdin_text: string, cwd: string, bin_dir: string, timeout: time.Duration) -> (string, bool) {
 	env := cli_probe_env(bin_dir, wait_shell = true, allocator = context.temp_allocator)
 	out, _, ok := run_capture_timed(cmd, stdin_text, cwd, env, timeout)
@@ -830,6 +812,11 @@ models_refresh_work :: proc "c" (_: rawptr) {
 			}
 		}
 	}
+	if m, has := acp_manifest_by_id("pi"); has {
+		if bin := acp_find_agent_bin(m, acp_search_dirs()); len(bin) > 0 {
+			pi_models_probe(bin)
+		}
+	}
 	for p in Agent_Provider {
 		// A failed probe keeps the last real list rather than blanking the picker.
 		if status[p] == .Empty && prev.status[p] == .Ok {
@@ -853,7 +840,6 @@ models_refresh_done :: proc "c" (_: rawptr) {
 	if b := g_model_refresh_result; b != nil {
 		g_model_refresh_result = nil
 		sync.atomic_store(&g_model_bank, b)
-		g_app.assistant_mode = model_index_by_id(model_selected_id())
 	}
 	if g_model_refresh_again {
 		g_model_refresh_again = false
@@ -887,7 +873,8 @@ models_refresh_maybe :: proc(force := false) {
 	if !force && now - g_model_refresh_last_attempt < MODEL_RETRY_SECS do return
 	b := models_bank()
 	opencode_stale := model_index_by_id("acp:opencode") >= 0 && acp_models_needs_refresh("opencode")
-	if !force && !opencode_stale && !models_bank_has_missing_primary(b) && b.fetched_at > 0 && now >= b.fetched_at && now - b.fetched_at < MODEL_CACHE_TTL_SECS do return
+	pi_stale := model_index_by_id("acp:pi") >= 0 && acp_models_needs_refresh("pi")
+	if !force && !opencode_stale && !pi_stale && !models_bank_has_missing_primary(b) && b.fetched_at > 0 && now >= b.fetched_at && now - b.fetched_at < MODEL_CACHE_TTL_SECS do return
 	g_model_refresh_last_attempt = now
 	g_model_refresh_in_flight = true
 	diri_os_dispatch_async_bg(models_refresh_work, models_refresh_done, nil)

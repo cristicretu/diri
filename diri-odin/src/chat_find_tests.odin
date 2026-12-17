@@ -282,7 +282,7 @@ test_find_in_chat_bar :: proc(t: ^testing.T) {
 	if !testing.expect(t, diri_os_headless_init(2.0, 1.0), "Metal headless") do return
 	g_ft.quads = diri_os_headless_quad_buf(&g_ft.qcap)
 	ft_settle(30)
-	if !testing.expect(t, g_app.agents[g_app.active_agent].kind == .Chat, "the fixture chat is open") do return
+	if !testing.expect(t, row_kind(&g_app.agents[g_app.active_agent]) == .Chat, "the fixture chat is open") do return
 	back := g_app.beh.focused_id
 
 	ft_shot("chat-dark")

@@ -112,7 +112,7 @@ test_claude_under_shell_integration_does_not_flap :: proc(t: ^testing.T) {
 		ts := term_session_create(80, 24, true)
 		defer term_session_destroy(ts)
 		ts.launch_agent = .Claude
-		feed :: proc(ts: ^Term_Session, s: string, now: f32) {
+		feed :: proc(ts: ^Term_Session, s: string, now: f64) {
 			term_feed(ts, transmute([]u8)s, now)
 			term_update_agent_and_status(ts, now)
 			ts.dirty = false
@@ -123,7 +123,7 @@ test_claude_under_shell_integration_does_not_flap :: proc(t: ^testing.T) {
 		feed(ts, fmt.tprintf("\x1b[2J\x1b[H\x1b]0;✳ Qwen local coding\x07❯ compare them\r\n\r\n%s\r\n────\r\n❯ \r\n────", answer), 3.0)
 		prev := ts.status
 		for i in 0 ..< 200 { // 10 s: a reading every 200 ms, frames every 50 ms between
-			now := 3.0 + f32(i + 1) * 0.05
+			now := 3.0 + f64(i + 1) * 0.05
 			term_update_agent_and_status(ts, now)
 			if ts.status != prev do flips += 1
 			prev = ts.status
@@ -155,7 +155,7 @@ test_claude_under_shell_integration_does_not_flap :: proc(t: ^testing.T) {
 // and done, posting and withdrawing a "finished" alert every time.
 @(test)
 test_progress_left_by_an_earlier_program_does_not_flap_claude :: proc(t: ^testing.T) {
-	feed :: proc(ts: ^Term_Session, s: string, now: f32) {
+	feed :: proc(ts: ^Term_Session, s: string, now: f64) {
 		term_feed(ts, transmute([]u8)s, now)
 		term_update_agent_and_status(ts, now)
 		ts.dirty = false
@@ -180,7 +180,7 @@ test_progress_left_by_an_earlier_program_does_not_flap_claude :: proc(t: ^testin
 	// A 10 s turn: Claude redraws its spinner every 250 ms, the app draws a frame every 50 ms.
 	flips := 0
 	for i in 0 ..< 200 {
-		now := 4.0 + f32(i + 1) * 0.05
+		now := 4.0 + f64(i + 1) * 0.05
 		if i % 5 == 4 {
 			feed(ts, working(i % 10 == 4 ? "⠐" : "⠂"), now)
 		} else {
@@ -190,7 +190,7 @@ test_progress_left_by_an_earlier_program_does_not_flap_claude :: proc(t: ^testin
 	}
 	testing.expect_value(t, flips, 0)
 	feed(ts, "\x1b[2J\x1b[H\x1b]0;✳ Qwen local coding\x07❯ set up qwen\r\n\r\n⏺ Done.\r\n────\r\n❯ \r\n────", 14.1)
-	for i in 0 ..< 20 do term_update_agent_and_status(ts, 14.1 + f32(i + 1) * 0.05)
+	for i in 0 ..< 20 do term_update_agent_and_status(ts, 14.1 + f64(i + 1) * 0.05)
 	testing.expect_value(t, ts.status, Term_Status.Done)
 
 	// An error a program left behind is not Claude's question either.
@@ -289,7 +289,7 @@ test_quiet_working_screen_does_not_flap :: proc(t: ^testing.T) {
 }
 
 @(private = "file")
-flap_feed :: proc(ts: ^Term_Session, s: string, now: f32) {
+flap_feed :: proc(ts: ^Term_Session, s: string, now: f64) {
 	term_feed(ts, transmute([]u8)s, now)
 	term_update_agent_and_status(ts, now)
 	ts.dirty = false
@@ -297,10 +297,10 @@ flap_feed :: proc(ts: ^Term_Session, s: string, now: f32) {
 
 // Status changes over 10 silent seconds, at a frame every 50 ms.
 @(private = "file")
-flap_count :: proc(ts: ^Term_Session, from: f32) -> (flips: int) {
+flap_count :: proc(ts: ^Term_Session, from: f64) -> (flips: int) {
 	prev := ts.status
 	for i in 0 ..< 200 {
-		term_update_agent_and_status(ts, from + f32(i + 1) * 0.05)
+		term_update_agent_and_status(ts, from + f64(i + 1) * 0.05)
 		if ts.status != prev do flips += 1
 		prev = ts.status
 	}

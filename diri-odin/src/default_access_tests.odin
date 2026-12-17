@@ -347,7 +347,6 @@ test_default_access_cmd_t_picks_survive :: proc(t: ^testing.T) {
 	// The client owns the write end: daemon_client_destroy closes it. Closing it here too closed
 	// the fd number a second time, after another test had reused it (an ACP agent's pipe).
 	app.client.fd = i32(fds[1])
-	app.client.connected = true
 	_ = posix.fcntl(fds[0], .SETFL, posix.fcntl(fds[0], .GETFL) | posix.O_NONBLOCK)
 	echo := fmt.tprintf(`{{"ev":"state","state":{{"version":1,"prefs":{{"onboarding_completed":true}},"groups":[{{"name":"proj","path":"%s"}}],"threads":[]}}}}`, dir)
 	_ = daemon_client_apply_line(&app.client, echo)

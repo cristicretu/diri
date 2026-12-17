@@ -72,7 +72,7 @@ test_msg_edit_waits_for_a_running_turn :: proc(t: ^testing.T) {
 		delete(app.client.state.threads)
 	}
 	app.agent_count = 1
-	app.agents[0] = Agent_Thread{group = -1, id_len = 6, term_slot = -1, browser_slot = -1, note_slot = -1}
+	app.agents[0] = Agent_Thread{group = -1, id_len = 6}
 	copy(app.agents[0].id_buf[:], "t-edit")
 	app.prev_active_agent, app.new_chat_group, app.split_vis.resizing_div = -1, -1, -1
 	app_set_active_thread_id(app, "t-edit")

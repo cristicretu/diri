@@ -498,7 +498,7 @@ mcp_parse_state_frame :: proc(line: string, out: ^Mcp_State_Snapshot) -> bool {
 	if !is_so do return false
 
 	mcp_state_snapshot_destroy(out)
-	if !store_state_parse_obj(sobj, &out.state) do return false
+	if !store_state_parse_whole(sobj, &out.state) do return false
 
 	// Extract optional additive fields (`parent_id`, `kind`) per thread without breaking old daemons
 	n := len(out.state.threads)
@@ -2065,7 +2065,7 @@ mcp_events_call_daemon :: proc(srv: ^Mcp_Server, op_json: string, allocator: mem
 		case "events_reply":
 			tid := strings.trim_space(json_obj_str(obj, "thread_id", ""))
 			src_n := strings.trim_space(json_obj_str(obj, "source_name", ""))
-			akind := strings.trim_space(json_obj_str(obj, "action_kind", "webhook_post"))
+			akind := outbound_action_parse(strings.trim_space(json_obj_str(obj, "action_kind", "")))
 			tlabel := strings.trim_space(json_obj_str(obj, "target_label", ""))
 			ch_url := strings.trim_space(json_obj_str(obj, "channel_or_url", ""))
 			ref := strings.trim_space(json_obj_str(obj, "thread_ts_or_ref", ""))

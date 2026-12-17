@@ -601,7 +601,6 @@ test_inline_removed_image_is_gone_end_to_end :: proc(t: ^testing.T) {
 	testing.expect(t, posix.pipe(&fds) == .OK)
 	defer posix.close(fds[0])
 	app.client.fd = i32(fds[1])
-	app.client.connected = true
 	_ = posix.fcntl(fds[0], .SETFL, posix.fcntl(fds[0], .GETFL) | posix.O_NONBLOCK)
 	_ = daemon_client_apply_line(&app.client, fmt.tprintf(`{{"ev":"state","state":{{"version":1,"prefs":{{"onboarding_completed":true}},"groups":[{{"name":"proj","path":"%s"}}],"threads":[]}}}}`, dir))
 	sync_app_from_daemon(app)
@@ -697,8 +696,8 @@ test_inline_removed_image_is_gone_end_to_end :: proc(t: ^testing.T) {
 		composer_clear_attachments(app)
 		field_clear(f)
 		h := field_history_for(f, 0x2E2E + i64(run))
-		now := f32(run) * 100
-		step :: proc(h: ^Field_History, now: ^f32) {now^ += 10; field_history_sync(h, now^)} // the app syncs before every event
+		now := f64(run) * 100
+		step :: proc(h: ^Field_History, now: ^f64) {now^ += 10; field_history_sync(h, now^)} // the app syncs before every event
 
 		// Typed, with each image pasted at the caret.
 		rest := c.draft
@@ -772,7 +771,7 @@ test_inline_removed_image_is_gone_end_to_end :: proc(t: ^testing.T) {
 				ime: [4]f32
 				g_cinline.hit_n = 0
 				ctx := inline_ctx_set(inline_ctx_make(&th))
-				_, _, _, _ = draw_ff_input_message(&dl, Rect{0, 0, 900, 160}, f, "", "Claude Opus 5.5", 0, false, true, false, 1, &th, .Default, -1, -1, false, &ime, app.composer_attachments[:], &hit)
+				_, _, _, _ = draw_ff_input_message(&dl, Rect{0, 0, 900, 160}, f, "", "Claude Opus 5.5", .Claude, false, true, false, 1, &th, .Default, -1, -1, false, &ime, app.composer_attachments[:], &hit)
 				inline_ctx_restore(ctx)
 				testing.expectf(t, hit.count == len(want), "%s: strip draws %d thumbnails", tag, hit.count)
 				testing.expectf(t, g_cinline.hit_n == len(want), "%s: text draws %d images", tag, g_cinline.hit_n)
@@ -864,7 +863,7 @@ test_inline_removal_keeps_single_spaces :: proc(t: ^testing.T) {
 			tag := fmt.tprintf("%v %q", how, d.draft)
 			ii_reset_composer()
 			h := field_history_for(f, 0x7171 + i64(di) * 10 + i64(how))
-			now := f32(0)
+			now := f64(0)
 			rest := d.draft
 			for len(rest) > 0 {
 				k := strings.index(rest, "{")
@@ -947,7 +946,7 @@ test_inline_home_draft_round_trip :: proc(t: ^testing.T) {
 	}
 	app.agent_count = 2
 	for i in 0 ..< 2 {
-		app.agents[i] = Agent_Thread{group = i, id_len = 2, title_len = 2, term_slot = -1, browser_slot = -1, note_slot = -1, sort_ts = 100 - i64(i)}
+		app.agents[i] = Agent_Thread{group = i, id_len = 2, title_len = 2, sort_ts = 100 - i64(i)}
 		app.agents[i].id_buf[0] = 't'
 		app.agents[i].id_buf[1] = u8('0' + i)
 		app.agents[i].title_buf[0] = 's'

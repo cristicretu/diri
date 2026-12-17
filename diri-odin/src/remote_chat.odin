@@ -69,16 +69,19 @@ remote_chat_conn :: proc(host: string) -> ^Remote_Conn {
 // Starts one turn: `argv` is exactly what would run locally; `cwd` is the host-side checkout
 // ("" = the clone of `origin` the host finds under $HOME, else $HOME). Returns the read end of
 // the turn's output stream (non-blocking).
-remote_chat_start :: proc(host, sid, agent, title: string, argv: []string, cwd, origin: string, pipe_stdin := false) -> (fd: posix.FD, ok: bool) {
+remote_chat_start :: proc(host, sid, agent, title: string, argv: []string, cwd, origin: string, pipe_stdin := false, provider: Agent_Provider = .Acp) -> (fd: posix.FD, ok: bool) {
 	cn := remote_chat_conn(host)
 	if cn == nil do return -1, false
 	sv: [2]posix.FD
 	if posix.socketpair(.UNIX, .STREAM, .IP, &sv) != .OK do return -1, false
 	remote_fd_flags(sv[0], true)
 	remote_fd_flags(sv[1], true)
-	env := make([dynamic]string, 0, 2 + len(g_remote_chat_env), context.temp_allocator)
+	env := make([dynamic]string, 0, 3 + len(g_remote_chat_env), context.temp_allocator)
 	append(&env, "TERM=dumb", "NO_COLOR=1")
 	append(&env, ..g_remote_chat_env)
+	if provider != .Acp {
+		remote_auth_prepare_conn(cn, &g_accounts, host, provider, &env)
+	}
 	frame := make([dynamic]u8)
 	rp.write_spawn(&frame, rp.Spawn_Req{
 		sid = sid, agent = agent, title = title, argv = argv, cwd = cwd, origin = origin,
@@ -235,7 +238,7 @@ remote_chat_sync_hosts :: proc(app: ^App_State) {
 // Host of any sidebar row: a remote terminal's record, or a chat thread's host. "" = this Mac.
 remote_row_host :: proc(a: ^Agent_Thread) -> string {
 	if remote_agent_is(a) do return remote_agent_host(a)
-	if a.kind == .Chat && len(g_rchat_hosts) > 0 {
+	if row_kind(a) == .Chat && len(g_rchat_hosts) > 0 {
 		if h, ok := g_rchat_hosts[string(a.id_buf[:a.id_len])]; ok do return h
 	}
 	return ""

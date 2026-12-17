@@ -11,7 +11,7 @@ import "core:testing"
 CUA_TINT_ENV :: "DIRI_CUA_TINT"
 
 // "" for brands drawn in the theme's text colour.
-cua_tint_for_logo :: proc(logo_id: i32, allocator := context.temp_allocator) -> string {
+cua_tint_for_logo :: proc(logo_id: Logo_Kind, allocator := context.temp_allocator) -> string {
 	th: Theme // zero theme: monochrome brands come back with alpha 0
 	c := agent_logo_tint(logo_id, &th)
 	if c[3] <= 0 do return ""
@@ -21,8 +21,8 @@ cua_tint_for_logo :: proc(logo_id: i32, allocator := context.temp_allocator) -> 
 
 cua_tint_for_agent :: proc(agent: Computer_Use_Agent, allocator := context.temp_allocator) -> string {
 	#partial switch agent {
-	case .Claude: return cua_tint_for_logo(0, allocator)
-	case .Agy:    return cua_tint_for_logo(3, allocator) // Gemini
+	case .Claude: return cua_tint_for_logo(.Claude, allocator)
+	case .Agy:    return cua_tint_for_logo(.Gemini, allocator)
 	}
 	return ""
 }

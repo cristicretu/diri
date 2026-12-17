@@ -1,8 +1,5 @@
 package diri
 
-import "base:runtime"
-import "core:fmt"
-import "core:mem/virtual"
 import "core:slice"
 import "core:strings"
 
@@ -11,38 +8,14 @@ import "core:strings"
 // switch turns it on and off.
 //
 // Keyboard: up/down move, Space flips the switch, Return opens the schedule.
-//
-// A schedule imported from Diri 1.0 that 1.0 still runs is paused here ("Waiting for Diri 1.0 to
-// close"); the daemon turns it on once 1.0 has closed (diri1_takeover.odin). Turning it on sooner
-// first says so, and offers to pause it in 1.0 (one schedule, through 1.0's socket:
-// d1_pause_one) or to run it in both.
 
 SCHED_ROW_H     :: f32(60)
 SCHED_SECTION_H :: f32(30)
 SCHED_GAP       :: f32(26)
 
-Sched_D1_Stage :: enum u8 {
-	Closed,
-	Ask,
-	Working,
-}
-
 Sched_List_State :: struct {
 	sel:             int,  // the row the arrow keys are on, counted down the page
 	keys:            bool, // and whether they moved last
-	// "Still on in Diri 1.0" prompt
-	d1_stage:        Sched_D1_Stage,
-	d1_id:           [64]u8,
-	d1_id_len:       int,
-	d1_err:          [256]u8,
-	d1_err_len:      int,
-	d1_sheet_r:      Rect,
-	d1_pause_r:      Rect,
-	d1_both_r:       Rect,
-	d1_cancel_r:     Rect,
-	d1_work_err:     string, // set off the main thread, read in the done callback
-	d1_arena:        virtual.Arena,
-	d1_arena_ok:     bool,
 	// Tests: the last line sent to the daemon, how many there were, and whether one is listening
 	test_sent:       [32768]u8,
 	test_sent_len:   int,
@@ -101,84 +74,8 @@ sched_list_toggle :: proc(app: ^App_State, si: int) {
 		s.paused = !s.paused // at once; the next sched_state confirms
 		s.next_due = s.paused ? 0 : sched_next_after(s.rule, diri_now_unix(), SCHED_LOCAL_ZONE)
 	case .Ask_D1:
-		l := &g_sched_list
-		l.d1_stage = .Ask
-		l.d1_id_len = set_buf(l.d1_id[:], s.id)
-		l.d1_err_len = 0
+		sched_d1_ask(s.id) // diri1_sched_ask.odin
 	}
-	diri_os_request_render()
-}
-
-// ── Diri 1.0: pause just this one ───────────────────────────────────────────
-
-// Pauses the Diri 1.0 schedule that Odin's `odin_id` was imported from, through 1.0's socket.
-// "" on success.
-d1_pause_one :: proc(sock, odin_id: string) -> string {
-	list, err := d1_rpc_list(sock, context.temp_allocator)
-	if len(err) > 0 do return err
-	for &s in list {
-		if d1_odin_id(s.id) != odin_id do continue
-		if s.enabled {
-			if e := d1_rpc_set_enabled(sock, &s, false); len(e) > 0 do return e
-		}
-		return ""
-	}
-	return "Diri 1.0 doesn't have it anymore"
-}
-
-@(private = "file")
-d1_pause_work :: proc "c" (_: rawptr) {
-	context = runtime.default_context()
-	defer free_all(context.temp_allocator)
-	l := &g_sched_list
-	if !l.d1_arena_ok {
-		_ = virtual.arena_init_growing(&l.d1_arena)
-		l.d1_arena_ok = true
-	}
-	al := virtual.arena_allocator(&l.d1_arena)
-	free_all(al)
-	e := d1_pause_one(d1m_sock(), string(l.d1_id[:l.d1_id_len]))
-	l.d1_work_err = strings.clone(e, al)
-}
-
-@(private = "file")
-d1_pause_done :: proc "c" (_: rawptr) {
-	context = runtime.default_context()
-	sched_d1_pause_finish(&g_app, g_sched_list.d1_work_err)
-}
-
-// After 1.0 answered: on success Odin's copy turns on; otherwise the prompt says why and stays.
-sched_d1_pause_finish :: proc(app: ^App_State, err: string) {
-	l := &g_sched_list
-	id := string(l.d1_id[:l.d1_id_len])
-	if len(err) == 0 {
-		_ = sched_client_send(app, d1_set_line(id, false, "", context.temp_allocator))
-		if si := sched_ui_find(id); si >= 0 do g_sched_ui.list[si].paused = false
-		l.d1_stage = .Closed
-	} else {
-		l.d1_stage = .Ask
-		l.d1_err_len = set_buf(l.d1_err[:], fmt.tprintf(D1_ASK[app.locale][.Error], err))
-	}
-	diri_os_request_render()
-}
-
-sched_d1_choose :: proc(app: ^App_State, pause_in_d1: bool) {
-	l := &g_sched_list
-	if l.d1_stage != .Ask do return
-	id := string(l.d1_id[:l.d1_id_len])
-	if !pause_in_d1 {
-		// Both: Odin's copy turns on, 1.0 keeps its own.
-		_ = sched_client_send(app, d1_set_line(id, false, "", context.temp_allocator))
-		if si := sched_ui_find(id); si >= 0 do g_sched_ui.list[si].paused = false
-		l.d1_stage = .Closed
-		diri_os_request_render()
-		return
-	}
-	l.d1_stage = .Working
-	l.d1_err_len = 0
-	when ODIN_TEST do return
-	if g_d1m.fixture do return
-	diri_os_dispatch_async_bg(d1_pause_work, d1_pause_done, nil)
 	diri_os_request_render()
 }
 
@@ -290,128 +187,4 @@ sched_list_key :: proc(app: ^App_State, key: Key_Code) -> bool {
 	y := row_y(l.sel, active)
 	u.sa.offset = clamp(u.sa.offset, y + SCHED_ROW_H + 24 - u.view_r.h, max(0, y - SCHED_SECTION_H))
 	return true
-}
-
-// ── The Diri 1.0 question ───────────────────────────────────────────────────
-
-D1_Ask_Str :: enum u8 {
-	Title, // %s
-	Body,
-	Working,
-	Pause,
-	Both,
-	Error, // %s
-}
-
-D1_ASK := [Locale][D1_Ask_Str]string {
-	.EN = {
-		.Title = "“%s” is still on in Diri 1.0",
-		.Body = "Turning it on here too runs each task twice. Pause it in Diri 1.0 to run it only here.",
-		.Working = "Pausing it in Diri 1.0…", .Pause = "Pause in Diri 1.0", .Both = "Turn on in both",
-		.Error = "Diri 1.0 didn't pause it: %s.",
-	},
-	.ES = {
-		.Title = "“%s” sigue activa en Diri 1.0",
-		.Body = "Si también la activas aquí, cada tarea se ejecuta dos veces. Ponla en pausa en Diri 1.0 para ejecutarla solo aquí.",
-		.Working = "Poniéndola en pausa en Diri 1.0…", .Pause = "Pausar en Diri 1.0", .Both = "Activar en ambas",
-		.Error = "Diri 1.0 no la puso en pausa: %s.",
-	},
-	.ZH = {
-		.Title = "“%s”在 Diri 1.0 中仍处于启用状态",
-		.Body = "在这里也启用会让每个任务运行两次。在 Diri 1.0 中暂停它，即可只在这里运行。",
-		.Working = "正在 Diri 1.0 中暂停…", .Pause = "在 Diri 1.0 中暂停", .Both = "两边都启用",
-		.Error = "Diri 1.0 未能暂停：%s。",
-	},
-}
-
-// The "still on in Diri 1.0" prompt, centred over the page.
-sched_d1_prompt_draw :: proc(dl: ^Draw_List, sheet: Rect, loc: Locale, th: ^Theme, mx, my: f32) {
-	l := &g_sched_list
-	w := &D1_ASK[loc]
-	l.d1_pause_r = {}
-	l.d1_both_r = {}
-	l.d1_cancel_r = {}
-	if l.d1_stage == .Closed do return
-	si := sched_ui_find(string(l.d1_id[:l.d1_id_len]))
-	if si < 0 {
-		l.d1_stage = .Closed
-		return
-	}
-	s := &g_sched_ui.list[si]
-	pad: f32 = 24
-	sw := min(f32(440), sheet.w - 40)
-	cw := sw - pad * 2
-	body := w[.Body]
-	if l.d1_stage == .Working do body = w[.Working]
-	err := string(l.d1_err[:l.d1_err_len])
-	lines: [16]Wrapped_Line
-	bh := f32(max(1, wrap_text_lines(body, cw, 13.5, .Regular, lines[:]))) * 19
-	eh: f32 = 0
-	if len(err) > 0 do eh = f32(max(1, wrap_text_lines(err, cw, 12.5, .Regular, lines[:]))) * 18 + 8
-	h := pad + 24 + 10 + bh + eh + 22 + 32 + pad
-	sr := Rect{sheet.x + (sheet.w - sw) * 0.5, sheet.y + max(40, (sheet.h - h) * 0.4), sw, h}
-	l.d1_sheet_r = sr
-	draw_rect(dl, sheet, th.backdrop, chrome_mac() ? 14 : 0)
-	draw_surface(dl, sr, 5, 16.0, th, 3)
-	old := clip_push(dl, sr)
-	defer dl.clip = old
-	x := sr.x + pad
-	y := sr.y + pad
-	draw_text_ellipsized(dl, fmt.tprintf(w[.Title], s.name), x, Rect{x, y, cw, 24}, cw, 15, th.text, .Medium)
-	y += 34
-	y += draw_text_wrapped(dl, body, x, y, cw, 13.5, 19, th.text_secondary, .Regular)
-	if len(err) > 0 {
-		y += 8
-		y += draw_text_wrapped(dl, err, x, y, cw, 12.5, 18, sbg_failed_color(th), .Regular)
-	}
-	if l.d1_stage != .Ask do return
-	by := sr.y + sr.h - pad - 32
-	bx := sr.x + sr.w - pad
-	{
-		lbl := w[.Pause]
-		bw := measure_text(lbl, 13, .Medium) + 32
-		r := Rect{bx - bw, by, bw, 32}
-		l.d1_pause_r = r
-		draw_ff_button(dl, r, lbl, .Primary, th, .Compact, rect_contains(r, mx, my), false, false)
-		bx -= bw + 8
-	}
-	{
-		lbl := w[.Both]
-		bw := measure_text(lbl, 13, .Regular) + 28
-		r := Rect{bx - bw, by, bw, 32}
-		l.d1_both_r = r
-		draw_ff_button(dl, r, lbl, .Outline, th, .Compact, rect_contains(r, mx, my), false, false)
-		bx -= bw + 8
-	}
-	{
-		lbl := sched_tr(loc, .Cancel)
-		bw := measure_text(lbl, 13, .Regular) + 28
-		r := Rect{bx - bw, by, bw, 32}
-		l.d1_cancel_r = r
-		draw_ff_button(dl, r, lbl, .Ghost, th, .Compact, rect_contains(r, mx, my), false, false)
-	}
-}
-
-sched_d1_event :: proc(app: ^App_State, ev: Event) -> bool {
-	l := &g_sched_list
-	if l.d1_stage == .Closed do return false
-	#partial switch ev.kind {
-	case .Key_Down:
-		if ev.mods & MOD_CMD != 0 do return false
-		if ev.key == .Escape && l.d1_stage == .Ask do l.d1_stage = .Closed
-		if ev.key == .Enter && l.d1_stage == .Ask do sched_d1_choose(app, true)
-		return true
-	case .Mouse_Down:
-		if !rect_contains(g_sched_ui.sheet_r, ev.x, ev.y) do return false
-		switch {
-		case rect_contains(l.d1_pause_r, ev.x, ev.y):  sched_d1_choose(app, true)
-		case rect_contains(l.d1_both_r, ev.x, ev.y):   sched_d1_choose(app, false)
-		case rect_contains(l.d1_cancel_r, ev.x, ev.y): l.d1_stage = .Closed
-		case !rect_contains(l.d1_sheet_r, ev.x, ev.y): if l.d1_stage == .Ask do l.d1_stage = .Closed
-		}
-		return true
-	case .Text, .IME_Marked, .Scroll:
-		return true
-	}
-	return false
 }

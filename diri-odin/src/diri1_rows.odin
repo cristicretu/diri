@@ -28,7 +28,7 @@ import "core:strings"
 // or diri1_remote.odin for a session on another machine).
 
 D1_IMPORT_RESERVE :: 128 // rows left free for what the user opens next
-D1_RESCAN_S :: f32(30)
+D1_RESCAN_S :: 30
 
 D1_Row :: struct {
 	sid:      string,
@@ -66,13 +66,13 @@ D1_Rows :: struct {
 	tabs:     [dynamic]string, // what is done once: 1.0 split tabs rebuilt, pinned projects ("p:<path>")
 	dirty:    bool,
 	writing:  bool,
-	next_s:   f32,
+	next_s:   f64,
 	waiting:  int,  // entries with no room in the sidebar
 	notice_s: f32,  // how long the line about them has been up
 	scan:     Diri1_Migration_Scan, // arrived before the saved state did
 	has_scan: bool,
 	back_waits: bool, // it has sessions that started here, and what is here isn't known yet
-	rescan_s: f32,
+	rescan_s: f64,
 	src_mtime: i64,
 }
 
@@ -84,7 +84,7 @@ d1_sid_hash :: proc(sid: string) -> u64 {
 	return hash.fnv64a(transmute([]u8)sid)
 }
 
-// The row's id, and its terminal's. ("d1-<n>" were the row ids of earlier builds.)
+// The row's id, and its terminal's.
 d1_row_id :: proc(h: u64) -> string {return d1_term_id(h)}
 d1_term_id :: proc(h: u64) -> string {return fmt.tprintf("d1%016x", h)}
 
@@ -126,12 +126,19 @@ d1_row_of :: proc(app: ^App_State, sid: string) -> string {
 	if r == nil do return ""
 	if !r.taken do return d1_row_agent_id(r)
 	if len(r.resume) > 0 do for i in 0 ..< app.agent_count do if dup_row_resume(&app.agents[i]) == r.resume do return agent_id(&app.agents[i])
-	return strings.has_prefix(r.row, "term-") ? "" : r.row // "term-<n>" is another row in the next launch
+	return r.row
 }
 
 d1_row_find :: proc(d: ^D1_Rows, h: u64) -> ^D1_Row {
 	i, ok := d.index[h]
 	return ok ? &d.rows[i] : nil
+}
+
+// The entry behind a row's or terminal's id was closed. False for every other id.
+d1_row_closed :: proc(d: ^D1_Rows, id: string) -> bool {
+	h := d1_hash_of_row(id) or_return
+	r := d1_row_find(d, h)
+	return r != nil && r.closed
 }
 
 @(private = "file")
@@ -172,7 +179,7 @@ d1_rows_append :: proc(d: ^D1_Rows, r: D1_Row) -> ^D1_Row {
 
 d1_rows_json :: proc(d: ^D1_Rows, allocator := context.temp_allocator) -> string {
 	sb := strings.builder_make(0, 1024 + len(d.rows) * 400, allocator)
-	strings.write_string(&sb, "{\"version\":1,\"tabs\":[")
+	fmt.sbprintf(&sb, `{{"version":%d,"tabs":[`, STORE_VERSION[.Diri1_Rows])
 	for t, i in d.tabs {
 		if i > 0 do strings.write_byte(&sb, ',')
 		json_write_str(&sb, t)
@@ -217,12 +224,13 @@ d1_rows_json :: proc(d: ^D1_Rows, allocator := context.temp_allocator) -> string
 }
 
 d1_rows_parse :: proc(d: ^D1_Rows, data: []u8) -> bool {
-	v, err := json.parse(data, allocator = context.temp_allocator)
-	if err != .None do return false
-	root, ok := v.(json.Object)
-	if !ok do return false
-	arr, aok := root["rows"].(json.Array)
-	if !aok do return false
+	root, _ := store_parse(.Diri1_Rows, data)
+	if root == nil do return false
+	return d1_rows_from_json(d, root)
+}
+
+d1_rows_from_json :: proc(d: ^D1_Rows, root: json.Object) -> bool {
+	arr := root["rows"].(json.Array) or_return
 	tabs, _ := root["tabs"].(json.Array)
 	for t in tabs do if s, is_s := t.(json.String); is_s do append(&d.tabs, strings.clone(string(s)))
 	for e in arr {
@@ -261,12 +269,7 @@ d1_rows_load :: proc(d: ^D1_Rows) {
 	if d.loaded do return
 	d.loaded = true
 	if len(d.path) == 0 do return
-	data, err := os.read_entire_file_from_path(d.path, context.temp_allocator)
-	if err != nil do return
-	if !d1_rows_parse(d, data) {
-		// Never overwrite what can't be read: keep it next to the new one.
-		_ = os.rename(d.path, fmt.tprintf("%s.unreadable", d.path))
-	}
+	if root, _ := store_open(.Diri1_Rows, d.path); root != nil do _ = d1_rows_from_json(d, root)
 }
 
 @(private = "file")
@@ -294,7 +297,7 @@ d1_rows_write_done :: proc "c" (p: rawptr) {
 }
 
 d1_rows_save :: proc(d: ^D1_Rows, now := false) {
-	if !d.dirty || len(d.path) == 0 || (d.writing && !now) do return
+	if !d.dirty || len(d.path) == 0 || (d.writing && !now) || !store_may_write(d.path) do return
 	d.dirty = false
 	body := d1_rows_json(d)
 	diri_posix_mkdir_0700(strings.clone_to_cstring(d.path[:strings.last_index_byte(d.path, '/')], context.temp_allocator))
@@ -322,11 +325,11 @@ d1_existing_row :: proc(app: ^App_State, s: ^Diri1_Migrated_Session) -> string {
 	}
 	rows: for i in 0 ..< app.agent_count {
 		a := &app.agents[i]
-		if a.kind != .Terminal || a.dterm_id_len == 0 || a.term_agent != s.agent do continue
+		if row_kind(a) != .Terminal || len(row_dterm_id(a)) == 0 || row_term_agent(a) != s.agent do continue
 		for &r in app.d1_rows.rows do if r.taken && r.row == agent_id(a) do continue rows // another session's: two shells can look alike
 		if _, ours := d1_hash_of_row(agent_id(a)); ours do continue
-		if string(a.term_cwd_buf[:a.term_cwd_len]) != s.cwd || string(a.title_buf[:a.title_len]) != s.title do continue
-		if a.term_resume_len == 0 && len(s.resume_id) == 0 && len(s.title) > 0 do return agent_id(a)
+		if row_cwd(a) != s.cwd || string(a.title_buf[:a.title_len]) != s.title do continue
+		if len(row_resume_id(a)) == 0 && len(s.resume_id) == 0 && len(s.title) > 0 do return agent_id(a)
 	}
 	return ""
 }
@@ -409,10 +412,11 @@ d1_agent_fill :: proc(a: ^Agent_Thread, r: ^D1_Row) {
 	title := d1_one_line(len(r.title) > 0 ? r.title : tui_agent_display_name(r.agent))
 	a.title_len = copy(a.title_buf[:], title)
 	a.has_key = false
-	a.title_from_diri1 = r.titled
 	a.pinned = r.pinned
-	if len(r.resume) <= len(a.term_resume_buf) do a.term_resume_len = copy(a.term_resume_buf[:], r.resume)
-	a.term_cwd_len = copy(a.term_cwd_buf[:], r.cwd) // the launch uses the entry's, which has no length limit
+	td := row_terminal(a)
+	td.title_from_diri1 = r.titled
+	if len(r.resume) <= len(td.resume_buf) do td.resume_len = copy(td.resume_buf[:], r.resume)
+	td.cwd_len = copy(td.cwd_buf[:], r.cwd) // the launch uses the entry's, which has no length limit
 	if r.ts > 0 do a.sort_ts = r.ts
 }
 
@@ -460,23 +464,23 @@ d1_row_make :: proc(app: ^App_State, r: ^D1_Row) -> int {
 		app.new_chat_group = keep
 		idx = app.agent_count
 		app.agents[idx] = Agent_Thread{
-			kind         = .Terminal,
-			term_slot    = -1, // starts when it is opened
-			browser_slot = -1,
-			note_slot    = -1,
-			term_agent   = r.agent,
-			group        = g,
+			data  = Terminal_Data{agent = r.agent},
+			group = g,
 		}
 		a := &app.agents[idx]
 		a.id_len = copy(a.id_buf[:], d1_row_id(r.h))
-		a.term_group_path_len = copy(a.term_group_path_buf[:], strings.trim_right(r.project, "/"))
-		if r.opened do a.dterm_id_len = copy(a.dterm_id_buf[:], d1_term_id(r.h))
+		a.project_path_len = copy(a.project_path_buf[:], strings.trim_right(r.project, "/"))
+		if r.opened {
+			td := row_terminal(a)
+			td.dterm_id_len = copy(td.dterm_id_buf[:], d1_term_id(r.h))
+		}
 		app.agent_count += 1
 	}
 	a := &app.agents[idx]
 	d1_agent_fill(a, r)
-	a.diri1_source_len = copy(a.diri1_source_buf[:], r.sid)
-	if len(r.host) == 0 && len(r.launch.bad_host) == 0 && d1h_sid_ok(r.sid) do a.d1_sid_len = copy(a.d1_sid_buf[:], r.sid) // d1_holder.odin: while it still runs in 1.0, the row shows that terminal
+	td := row_terminal(a)
+	td.diri1_source_len = copy(td.diri1_source_buf[:], r.sid)
+	if len(r.host) == 0 && len(r.launch.bad_host) == 0 && d1h_sid_ok(r.sid) do td.d1_sid_len = copy(td.d1_sid_buf[:], r.sid) // d1_holder.odin: while it still runs in 1.0, the row shows that terminal
 	if p := d1_row_of(app, r.parent); len(p) > 0 do a.parent_id_len = copy(a.parent_id_buf[:], p)
 	d1_settle_archived(app, a, r)
 	r.shown = true
@@ -598,6 +602,8 @@ d1_rows_sync :: proc(app: ^App_State) {
 	seen := make([]bool, len(d.rows), context.temp_allocator)
 	for i in 0 ..< app.agent_count {
 		a := &app.agents[i]
+		td := row_terminal(a)
+		if td == nil do continue
 		h := d1_hash_of_row(agent_id(a)) or_continue
 		ri := d.index[h] or_continue
 		r := &d.rows[ri]
@@ -608,17 +614,17 @@ d1_rows_sync :: proc(app: ^App_State) {
 		if r.pinned != a.pinned do r.pinned, ch = a.pinned, true
 		if t := string(a.title_buf[:a.title_len]); len(t) > 0 && t != r.title && t != d1_one_line(r.title) {
 			ch |= d1_set(&r.title, t)
-			r.titled = a.title_from_diri1 || a.named
+			r.titled = td.title_from_diri1 || a.named
 		}
 		if len(r.host) == 0 {
-			if !r.opened && (a.dterm_id_len > 0 || a.term_slot >= 0) do r.opened, ch = true, true
+			if !r.opened && (td.dterm_id_len > 0 || td.slot != nil) do r.opened, ch = true, true
 			if r.opened {
-				if a.term_agent != r.agent do r.agent, ch = a.term_agent, true
-				if c := string(a.term_cwd_buf[:a.term_cwd_len]); len(c) > 0 && len(c) < len(a.term_cwd_buf) do ch |= d1_set(&r.cwd, c)
+				if td.agent != r.agent do r.agent, ch = td.agent, true
+				if c := row_cwd(a); len(c) > 0 && len(c) < ROW_PATH_CAP do ch |= d1_set(&r.cwd, c)
 				if a.sort_ts > r.ts do r.ts, ch = a.sort_ts, true
 			}
-			if c := string(a.term_resume_buf[:a.term_resume_len]); len(c) > 0 do ch |= d1_set(&r.resume, c)
-			if p := string(a.term_group_path_buf[:a.term_group_path_len]); len(p) > 0 && len(p) < len(a.term_group_path_buf) do ch |= d1_set(&r.project, p)
+			if c := row_resume_id(a); len(c) > 0 do ch |= d1_set(&r.resume, c)
+			if p := string(a.project_path_buf[:a.project_path_len]); len(p) > 0 && len(p) < len(a.project_path_buf) do ch |= d1_set(&r.project, p)
 		}
 		if ch do d.dirty = true
 	}
@@ -630,7 +636,7 @@ d1_rows_sync :: proc(app: ^App_State) {
 }
 
 d1_rows_ready :: proc(app: ^App_State) -> bool {
-	return app.prefs_synced_once && (len(app.layout_store.path) == 0 || app.layout_store.restored) && !app.sb_drag.active
+	return app.prefs_synced_once && (len(app.layout_store.path) == 0 || app.layout_store.restored) && !sb_drag_active(&app.sb_drag)
 }
 
 // layout_store_restore_once, before the saved layout looks for its panes.
@@ -656,7 +662,7 @@ d1_rows_tick :: proc(app: ^App_State) {
 		if !d.back_waits {
 			d.has_scan = false
 			diri1_scan_destroy(&d.scan)
-			term_old_d1_done(app) // term_family_app.odin
+			ui_imported_done(app) // diri1_earlier.odin
 		}
 	}
 	if app.elapsed_sec < d.next_s do return
@@ -725,7 +731,7 @@ d1_parent_from_meta :: proc(meta: string) -> string {
 
 // The folder to start in: the entry's, when the row's own copy was cut.
 d1_rows_cwd :: proc(app: ^App_State, a: ^Agent_Thread, cwd: string) -> string {
-	if len(cwd) < len(a.term_cwd_buf) do return cwd
+	if len(cwd) < ROW_PATH_CAP do return cwd
 	if h, ok := d1_hash_of_row(agent_id(a)); ok {
 		if r := d1_row_find(&app.d1_rows, h); r != nil && len(r.cwd) > len(cwd) do return r.cwd
 	}
@@ -735,7 +741,7 @@ d1_rows_cwd :: proc(app: ^App_State, a: ^Agent_Thread, cwd: string) -> string {
 // ui-state.json keeps what is saved about an entry whose row isn't there yet.
 d1_rows_keeps :: proc(app: ^App_State, id: string) -> bool {
 	h, ok := d1_hash_of_row(id)
-	if !ok do return g_d1_earlier.ran && d1_old_number(id) > 0 // until the first scan is in
+	if !ok do return false
 	d1_rows_load(&app.d1_rows)
 	r := d1_row_find(&app.d1_rows, h)
 	return r != nil && !r.closed && !r.shown

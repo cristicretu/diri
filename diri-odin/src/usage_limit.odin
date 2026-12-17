@@ -626,7 +626,7 @@ limit_daemon_on_line :: proc(d: ^Daemon, job: ^Daemon_Job, line: string) -> bool
 // When the turn ends, before state is saved and broadcast. A limit clears the error and pauses
 // the session, or moves it to the next free account.
 limit_daemon_on_finish :: proc(d: ^Daemon, th: ^Store_Thread, job: ^Daemon_Job) {
-	if job.stopped_by_user || job.superseded_by_steer do return
+	if job.stopped_by_user do return
 	now := diri_now_unix()
 	if !job.limit.hit && (job.exit_code != 0 || len(th.last_error) > 0) {
 		x := limit_text_detect(string(job.err_buf[:]), now)
@@ -908,7 +908,7 @@ limit_alerts_tick :: proc(app: ^App_State, br: ^Notify_Bridge) {
 	now := diri_now_unix()
 	for i in 0 ..< app.agent_count {
 		a := &app.agents[i]
-		if a.kind != .Chat || n >= MAX_AGENTS do continue
+		if row_kind(a) != .Chat || n >= MAX_AGENTS do continue
 		dt := app_store_thread_for_agent(app, i)
 		if dt == nil do continue
 		id := agent_id(a)

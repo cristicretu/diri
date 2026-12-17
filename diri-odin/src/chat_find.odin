@@ -32,7 +32,7 @@ FIND_QUERY_CAP :: 255
 @(private = "file")
 FIND_REVEAL_FRAMES :: 8 // frames allowed to bring the current match into view (layout settles)
 @(private = "file")
-FIND_TERM_RESCAN_S :: f32(0.12) // a terminal printing output is searched again at most this often
+FIND_TERM_RESCAN_S :: 0.12 // a terminal printing output is searched again at most this often
 FIND_TERM_ROW_MAX :: 512 // columns a terminal row's highlight mask covers
 
 Find_Kind :: enum u8 {
@@ -119,7 +119,7 @@ Chat_Find :: struct {
 	t_alt:      bool,
 	t_rows:     int,
 	t_cols:     int,
-	t_scan_at:  f32,
+	t_scan_at:  f64,
 	t_pending:  bool,
 	// Bar, as last drawn
 	bar_r:      Rect,
@@ -321,11 +321,12 @@ find_target :: proc(app: ^App_State) -> (kind: Find_Kind, ts: ^Term_Session) {
 	if i < 0 || i >= app.agent_count || app.beh.overlay_count > 0 || app.onboarding.active do return .None, nil
 	if sched_page_active(app) || agents_page_active(app) do return .None, nil
 	a := &app.agents[i]
-	#partial switch a.kind {
+	switch row_kind(a) {
 	case .Chat:
 		if app_store_thread_for_agent(app, i) != nil do return .Chat, nil
 	case .Terminal:
 		if t := app_term_for_agent(app, i); t != nil do return .Term, t
+	case .Browser, .Note, .Diff: // their own find, or none
 	}
 	return .None, nil
 }
@@ -510,7 +511,7 @@ find_chat_pick :: proc() -> int {
 }
 
 @(private = "file")
-find_term_sync :: proc(ts: ^Term_Session, now: f32) -> (again: bool) {
+find_term_sync :: proc(ts: ^Term_Session, now: f64) -> (again: bool) {
 	s := &g_find
 	sc := term_active_screen(ts)
 	sb := ts.use_alt ? 0 : len(ts.sb_lines)
@@ -893,16 +894,7 @@ find_piece_rect :: proc(run: ^Words_Text_Run, p: Find_Piece) -> Rect {
 
 // The main chat: moves to the offset chat_find_chat_end asked for, as a search result does.
 chat_find_scroll_main :: proc(app: ^App_State, off: f32) {
-	app.chat_scroll.offset = off
-	app.auto_scroll_chat = false
-	app.follow_chat_bottom = false
-	app.anchor_last_turn = false
-	app.pending_anchor_scroll = false
-	app.msg_scroller.scroll_target_active = false
-	if app.active_agent >= 0 && app.active_agent < app.agent_count {
-		app.agents[app.active_agent].saved_scroll_offset = off
-		app.agents[app.active_agent].has_saved_scroll = true
-	}
+	chat_follow_show(app, off) // chat_follow.odin
 }
 
 // ── Terminal hooks (draw_terminal_pane) ──────────────────────────────────────
@@ -973,8 +965,8 @@ chat_find_bar_draw :: proc(dl: ^Draw_List, app: ^App_State, vp: Rect, th: ^Theme
 	s.bar_r = r
 	s.seen = true
 	draw_surface(dl, r, 3, 9.0, th, 2)
-	live := app.beh.overlay_count == 0 && !modal_above_overlays()
-	mx, my := live ? app.mouse_x : f32(-1e6), live ? app.mouse_y : f32(-1e6)
+	live := !layer_blocked(app, .Sheet)
+	mx, my := layer_mouse(app, .Sheet, app.mouse_x, app.mouse_y)
 	bs := f32(24)
 	cy := r.y + h * 0.5
 	s.close_r = Rect{r.x + r.w - 6 - bs, cy - bs * 0.5, bs, bs}

@@ -112,9 +112,9 @@ test_face_flow_advances_on_steps_only :: proc(t: ^testing.T) {
 sub_dock_sim_minute :: proc(period_ms: int) -> (frames, today, steps: int) {
 	flows: [3]Face_Flow
 	children: [3]int
-	next_frame: f32 = -1
+	next_frame: f64 = -1
 	for ms in 0 ..< 60_000 {
-		now := f32(ms) / 1000
+		now := f64(ms) / 1000
 		stepped := false
 		for i in 0 ..< 3 {
 			p := period_ms + i * 700

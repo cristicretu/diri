@@ -28,6 +28,7 @@ import "core:time"
 //   cat         real PTY: `cat` a file (--dir path) in a visible terminal at 120 Hz frame pacing
 //   canvas      the plane of sessions (canvas.json): pinch out, pan far and near, stream, idle, land;
 //               --png <prefix> writes <prefix>-<name>.png stills and a frame strip
+//   hotpath     frames, refreshes and streamed tokens as sessions pile up (bench_hotpath.odin)
 //   canvas_links the canvas fixture with who-started-whom and messages: lines far and mid, a hover
 //               trace, a tile's menu, five selected tiles settled from their menu
 
@@ -173,6 +174,7 @@ bench_main :: proc(args: []string) -> int {
 	case "canvas":    return bench_canvas(state_path) // canvas.odin
 	case "canvas_sweep": return bench_canvas_sweep(state_path)
 	case "canvas_tour": return bench_canvas_tour(state_path)
+	case "hotpath":   return bench_hotpath(g_bench.png) // bench_hotpath.odin
 	case "canvas_links": return bench_canvas_links(state_path) // canvas_links.odin, canvas_menu.odin
 	}
 	fmt.eprintln("usage: diri-odin --bench startup|idle|long|newthread|typing|memory|vt|firstword [--state f] [--dir d] [--sock s]")
@@ -259,6 +261,7 @@ bench_long :: proc(state_path: string) -> int {
 	scroll := make([dynamic]f64, 0, 100)
 	defer { delete(opens); delete(open_first); delete(switches); delete(scroll) }
 	cold_ms: f64 = -1
+	hover_ms: f64
 	for rep in 0 ..< 5 {
 		// Open: select the long thread, first frame + frames until settled.
 		_ = bench_select_thread("t-bench-5")
@@ -271,6 +274,15 @@ bench_long :: proc(state_path: string) -> int {
 		if rep == 0 do cold_ms = total
 		append(&opens, total)
 		append(&open_first, first)
+		// The pointer comes to the chat before the wheel turns. The first message it meets shows its
+		// buttons, whose icons and letters are drawn for the first time: a cost of the first hover, told
+		// apart from scrolling (main.odin: a wheel hovers what it brings under the pointer).
+		for i in 0 ..= 10 {
+			ev := [1]Event{Event{kind = .Mouse_Move, x = BENCH_W * 0.62, y = BENCH_H * (0.3 + 0.02 * f32(i))}}
+			ms, _ := bench_frame(ev[:])
+			hover_ms = max(hover_ms, ms)
+		}
+		_, _ = bench_settle(600)
 		// Scroll: 20 wheel events toward the top, one per frame.
 		for _ in 0 ..< 20 {
 			ev := [1]Event{Event{kind = .Scroll, x = BENCH_W * 0.62, y = BENCH_H * 0.5, dy = 40}}
@@ -290,9 +302,9 @@ bench_long :: proc(state_path: string) -> int {
 	over := 0
 	for v in scroll do if v > 1000.0 / 120.0 do over += 1
 	fmt.printf(
-		`{{"case":"long","messages":%d,"open_cold_ms":%.2f,"open_warm_p50_ms":%.2f,"open_first_frame_p50_ms":%.2f,"scroll_frames":%d,"scroll_p50_ms":%.3f,"scroll_p95_ms":%.3f,"scroll_max_ms":%.3f,"scroll_over_8ms":%d,"switch_back_p50_ms":%.2f,"footprint_mb":%.1f}}` + "\n",
+		`{{"case":"long","messages":%d,"open_cold_ms":%.2f,"open_warm_p50_ms":%.2f,"open_first_frame_p50_ms":%.2f,"scroll_frames":%d,"scroll_p50_ms":%.3f,"scroll_p95_ms":%.3f,"scroll_max_ms":%.3f,"scroll_over_8ms":%d,"hover_max_ms":%.3f,"switch_back_p50_ms":%.2f,"footprint_mb":%.1f}}` + "\n",
 		g_app.client.state.threads[store_find_thread(&g_app.client.state, "t-bench-5")].messages != nil ? len(g_app.client.state.threads[store_find_thread(&g_app.client.state, "t-bench-5")].messages) : 0,
-		cold_ms, pct(opens[1:], 0.5), pct(open_first[:], 0.5), len(scroll), pct(scroll[:], 0.5), pct(scroll[:], 0.95), pct(scroll[:], 1.0), over, pct(switches[:], 0.5), diri_os_footprint_mb(),
+		cold_ms, pct(opens[1:], 0.5), pct(open_first[:], 0.5), len(scroll), pct(scroll[:], 0.5), pct(scroll[:], 0.95), pct(scroll[:], 1.0), over, hover_ms, pct(switches[:], 0.5), diri_os_footprint_mb(),
 	)
 	return 0
 }
@@ -460,7 +472,7 @@ bench_open :: proc(state_path, rounds_s: string) -> int {
 		defer delete(ms)
 		worst, worst_ai := 0.0, 0
 		for ai in 0 ..< g_app.agent_count {
-			if g_app.agents[ai].kind != .Chat do continue
+			if row_kind(&g_app.agents[ai]) != .Chat do continue
 			select_agent(&g_app, ai)
 			d, _ := bench_frame(nil)
 			append(&ms, d)
@@ -574,7 +586,7 @@ bench_firstword :: proc(state_path, sock: string) -> int {
 		done := false
 		for !done {
 			if time.duration_seconds(time.tick_since(t0)) > 30 { timeouts += 1; break }
-			fds := [1]i32{g_app.client.fd}
+			fds := [1]i32{g_app.client.fd.? or_else -1}
 			ready := [1]u8{0}
 			_ = diri_fd_poll(raw_data(fds[:]), 1, 5, raw_data(ready[:]))
 			_, _ = bench_frame(nil) // app_frame drains the socket itself
@@ -697,7 +709,7 @@ bench_cat :: proc(state_path, file: string) -> int {
 	ts := term_session_create(160, 50, g_app.dark_mode) // Diri 1.0's catbench size
 	g_app.terms[slot] = ts
 	a := &g_app.agents[idx]
-	a^ = Agent_Thread{kind = .Terminal, term_slot = slot, browser_slot = -1, note_slot = -1, term_agent = .Shell, group = -1}
+	a^ = Agent_Thread{data = Terminal_Data{slot = slot}, group = -1}
 	id := fmt.bprintf(a.id_buf[:], "term-bench")
 	a.id_len = len(id)
 	select_agent(&g_app, idx)
@@ -805,7 +817,7 @@ bench_cat_daemon :: proc(state_path, file: string) -> int {
 	if slot < 0 || idx < 0 do return 1
 	ts := term_session_create(160, 50, g_app.dark_mode)
 	a := &g_app.agents[idx]
-	a^ = Agent_Thread{kind = .Terminal, term_slot = slot, browser_slot = -1, note_slot = -1, term_agent = .Shell, group = -1}
+	a^ = Agent_Thread{data = Terminal_Data{slot = slot}, group = -1}
 	id := fmt.bprintf(a.id_buf[:], "term-bench")
 	a.id_len = len(id)
 
@@ -904,7 +916,7 @@ bench_working :: proc(state_path: string) -> int {
 	set_running :: proc() {
 		for ai in 0 ..< g_app.agent_count {
 			id := agent_id(&g_app.agents[ai])
-			if id == "t-bench-10" || id == "t-bench-11" do g_app.agents[ai].is_thinking = true
+			if id == "t-bench-10" || id == "t-bench-11" do g_app.agents[ai].turn = .Working
 		}
 	}
 	for host in ([?]bool{false, true}) {
@@ -981,7 +993,7 @@ bench_canvas_term :: proc(group: int, title: string, out: string) {
 	g_app.terms[slot] = ts
 	term_feed(ts, transmute([]u8)out)
 	a := &g_app.agents[idx]
-	a^ = Agent_Thread{kind = .Terminal, term_slot = slot, browser_slot = -1, note_slot = -1, term_agent = .Shell, group = group}
+	a^ = Agent_Thread{data = Terminal_Data{slot = slot}, group = group}
 	a.id_len = len(fmt.bprintf(a.id_buf[:], "term-canvas-%d", slot))
 	a.title_len = copy(a.title_buf[:], title)
 	a.named = true
@@ -1026,7 +1038,7 @@ bench_canvas_setup :: proc() {
 		if a := bench_canvas_agent(id); a != nil do a.needs_attention = true
 	}
 	for id in ([]string{"t-bench-104", "t-bench-118", "t-bench-140"}) {
-		if a := bench_canvas_agent(id); a != nil do a.has_reply = true
+		if a := bench_canvas_agent(id); a != nil do a.unread = .Reply
 	}
 	g_app.sbg.valid = false
 	_ = bench_select_thread("t-bench-100")
@@ -1049,7 +1061,7 @@ bench_canvas_sweep :: proc(state_path: string) -> int {
 	vp := g_canvas.fr.vp
 	zs := [?]f32{1.0, 0.7, 0.5, 0.36, 0.28, 0.23, 0.21, 0.19, 0.17, 0.14, 0.11, 0.08}
 	for z, i in zs {
-		g_canvas.anim = false
+		g_canvas.mode = nil
 		g_canvas.cam = canvas_cam_centered(r.x + r.w * 0.5, r.y + r.h * 0.5, z, vp)
 		_, _ = bench_frame(nil)
 		bench_canvas_shot(prefix, fmt.tprintf("sweep-%02d", i))

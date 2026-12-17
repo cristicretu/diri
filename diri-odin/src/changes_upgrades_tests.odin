@@ -45,7 +45,6 @@ test_diff_find_multifile_wrap_and_auto_unfold :: proc(t: ^testing.T) {
 		delete(v.file_row)
 		delete(v.gaps)
 		delete(v.expand)
-		for k in v.collapsed do delete(k)
 		delete(v.collapsed)
 		delete(v.edit_snip)
 		delete(df.hits)
@@ -53,9 +52,9 @@ test_diff_find_multifile_wrap_and_auto_unfold :: proc(t: ^testing.T) {
 	}
 
 	// Collapse the second file before searching.
-	v.collapsed[strings.clone("src/beta.odin")] = true
+	v.collapsed[dv_key(&v, "src/beta.odin")] = true
 	diff_view_build_rows(&v, 800)
-	testing.expect(t, v.collapsed["src/beta.odin"], "beta starts collapsed")
+	testing.expect(t, v.collapsed[dv_key(&v, "src/beta.odin")], "beta starts collapsed")
 
 	// Open find and type mixed-case query: matches across BOTH files (including collapsed beta).
 	diff_find_open(&df, &v)
@@ -71,12 +70,12 @@ test_diff_find_multifile_wrap_and_auto_unfold :: proc(t: ^testing.T) {
 	// Enter -> hit 1 (still alpha).
 	diff_find_go(&df, &v, 1)
 	testing.expect_value(t, df.cur, 1)
-	testing.expect(t, v.collapsed["src/beta.odin"], "beta stays collapsed until navigated to")
+	testing.expect(t, v.collapsed[dv_key(&v, "src/beta.odin")], "beta stays collapsed until navigated to")
 
 	// Enter -> hit 2 (inside collapsed beta) MUST auto-unfold beta.odin.
 	diff_find_go(&df, &v, 1)
 	testing.expect_value(t, df.cur, 2)
-	testing.expect(t, !v.collapsed["src/beta.odin"], "navigating to match inside collapsed file unfolds it")
+	testing.expect(t, !v.collapsed[dv_key(&v, "src/beta.odin")], "navigating to match inside collapsed file unfolds it")
 
 	// Enter -> wraps around to hit 0.
 	diff_find_go(&df, &v, 1)
@@ -88,10 +87,10 @@ test_diff_find_multifile_wrap_and_auto_unfold :: proc(t: ^testing.T) {
 
 	// Works in Split layout too.
 	v.layout = .Split
-	v.collapsed["src/beta.odin"] = true
+	v.collapsed[dv_key(&v, "src/beta.odin")] = true
 	diff_view_build_rows(&v, 800)
 	diff_find_reveal(&df, &v)
-	testing.expect(t, !v.collapsed["src/beta.odin"], "split layout reveal also unfolds collapsed file")
+	testing.expect(t, !v.collapsed[dv_key(&v, "src/beta.odin")], "split layout reveal also unfolds collapsed file")
 }
 
 // ── 2. Commits log parsing & diff selection tests ───────────────────────────
@@ -375,7 +374,6 @@ test_changes_upgrades_headless_render :: proc(t: ^testing.T) {
 		g_fv.idx_cwd_len = 0
 		g_fv.match_idx = nil
 		g_fv.quote_open = false
-		for k in g_dv.collapsed do delete(k)
 		clear(&g_dv.collapsed)
 		g_dv.mode = .Changes
 		g_dv.scope = .Uncommitted
@@ -474,10 +472,10 @@ test_changes_upgrades_headless_render :: proc(t: ^testing.T) {
 	for _ in 0 ..< 8 do step(quads, qcap, &qc, &bg)
 
 	// 1. Diff Find with ⌘F + auto-unfold of a collapsed file.
-	g_dv.collapsed[strings.clone("src/util.odin")] = true
+	g_dv.collapsed[dv_key(&g_dv, "src/util.odin")] = true
 	g_dv.dirty = true
 	for _ in 0 ..< 2 do step(quads, qcap, &qc, &bg)
-	testing.expect(t, g_dv.collapsed["src/util.odin"], "util.odin starts collapsed")
+	testing.expect(t, g_dv.collapsed[dv_key(&g_dv, "src/util.odin")], "util.odin starts collapsed")
 
 	ev_f := [1]Event{{kind = .Key_Down, key = .F, mods = MOD_CMD}}
 	step(quads, qcap, &qc, &bg, ev_f[:])
@@ -489,7 +487,7 @@ test_changes_upgrades_headless_render :: proc(t: ^testing.T) {
 	ev_enter := [1]Event{{kind = .Key_Down, key = .Enter}}
 	step(quads, qcap, &qc, &bg, ev_enter[:])
 	testing.expect(t, len(g_df.hits) >= 2, "diff find matches across files")
-	testing.expect(t, !g_dv.collapsed["src/util.odin"], "Enter on match inside collapsed file unfolds it")
+	testing.expect(t, !g_dv.collapsed[dv_key(&g_dv, "src/util.odin")], "Enter on match inside collapsed file unfolds it")
 	shot_pair(png, "01-diff-find", quads, qcap, &qc, &bg)
 
 	// 2. Inline Commit input.

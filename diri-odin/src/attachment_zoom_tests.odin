@@ -81,7 +81,7 @@ zt_thumb :: proc(key_tag: u64) -> (Zoom_Thumb, bool) {
 }
 
 @(private = "file")
-zt_state_json :: proc(home, img: string) -> string {
+zt_state_json :: proc(home, img: string, long := false) -> string {
 	b := strings.builder_make(context.temp_allocator)
 	fmt.sbprintf(&b, `{{"version":1,"prefs":{{"onboarding_completed":true,"dark_mode":true,"ui_zoom":1.0,"sidebar_width":244.0,"alerts_on":false,"sounds_on":false,"default_model":"claude-opus-5-5","last_active_thread_id":"t-zoom"}},"groups":[{{"name":"site","path":"%s"}}],"threads":[`, home)
 	fmt.sbprintf(&b, `{{"id":"t-zoom","group_idx":0,"title":"Agent lineup","cwd":"%s","model_id":"claude-opus-5-5","last_provider":"claude","running":false,"updated_at":%d,"messages":[`, home, diri_now_unix())
@@ -89,7 +89,11 @@ zt_state_json :: proc(home, img: string) -> string {
 	json_write_str(&b, img)
 	strings.write_string(&b, `],"steps":[]},{"from_user":false,"model_id":"claude-opus-5-5","text":`)
 	json_write_str(&b, fmt.tprintf("Here’s the [original](https://example.com/lineup.png).\n\n![Agent lineup](%s)", img))
-	strings.write_string(&b, `,"steps":[]}]}]}`)
+	strings.write_string(&b, `,"steps":[]}`)
+	if long do for i in 0 ..< 12 { // enough under it to scroll
+		fmt.sbprintf(&b, `,{{"from_user":%v,"model_id":"claude-opus-5-5","text":"%s","steps":[]}}`, i % 2 == 0, i % 2 == 0 ? "And the next one?" : "Done. The margin is 24 points on both sides now, and the caption lines up with the first logo in the row.")
+	}
+	strings.write_string(&b, `]}]}`)
 	return strings.to_string(b)
 }
 
@@ -223,4 +227,103 @@ test_attachment_zoom_flight :: proc(t: ^testing.T) {
 	zt_settle(60)
 	testing.expect(t, !g_zoom.active, "and it lands")
 	testing.expect_value(t, len(g_app.composer_attachments), 1)
+}
+
+// Sent back half way up, then the chat scrolls the thumbnail out of view under it: it turns round
+// without a jolt and keeps heading for the thumbnail's place in the chat, wherever that has got to.
+@(test)
+test_attachment_zoom_lands_in_a_scrolling_chat :: proc(t: ^testing.T) {
+	img := fmt.aprintf("%s/../../docs/images/diri-agent-lineup.png", #directory)
+	defer delete(img)
+	if !os.exists(img) do return
+	sync.mutex_lock(&g_dterm_test_mu) // swaps HOME and app-wide state
+	defer sync.mutex_unlock(&g_dterm_test_mu)
+	defer free_all(context.temp_allocator)
+	context.allocator = runtime.default_allocator()
+	saved := test_home_save()
+	defer test_home_restore(saved)
+	home := fmt.aprintf("%s/../build/test-homes/attachment-zoom-scroll-%d", #directory, os.get_pid())
+	wl_remove_tree(home)
+	dir := fmt.tprintf("%s/.diri-odin", home)
+	_ = os.make_directory_all(dir)
+	defer {wl_remove_tree(home); delete(home)}
+	defer {
+		if g_zoom.active do zoom_close()
+		for _ in 0 ..< 120 do if g_zoom.active do zt_frame()
+		diri_os_wake_owner_only(false)
+		store_state_destroy(&g_app.client.state)
+		g_app.client.state = {}
+		g_app.client.has_state = false
+	}
+	png, has_png := os.lookup_env("DIRI_ZOOM_PNG", context.allocator)
+	g_zt.png = has_png ? png : ""
+	defer {
+		g_zt.png = ""
+		if has_png do delete(png)
+	}
+	diri_os_wake_owner_only(true)
+	os.set_env("HOME", home)
+	path := fmt.tprintf("%s/state.json", dir)
+	if !testing.expect(t, os.write_entire_file(path, transmute([]u8)zt_state_json(home, img, long = true)) == nil, "fixture written") do return
+	app_init()
+	if !testing.expect(t, store_state_load(path, &g_app.client.state), "fixture loads") do return
+	g_app.client.has_state = true
+	sync_app_from_daemon(&g_app)
+	g_app.onboarding.active = false
+	for ai in 0 ..< g_app.agent_count do if agent_id(&g_app.agents[ai]) == "t-zoom" do select_agent(&g_app, ai)
+	if !testing.expect(t, diri_os_headless_init(2.0, 1.0), "Metal headless") do return
+	g_zt.quads = diri_os_headless_quad_buf(&g_zt.qcap)
+	zt_settle(30)
+	nw, nh: f32
+	cimg := strings.clone_to_cstring(img, context.allocator)
+	defer delete(cimg)
+	for reply in ([2]bool{false, true}) { // the prompt's thumbnail, then the picture in the answer
+		for _ in 0 ..< 20 do zt_frame({Event{kind = .Scroll, x = 700, y = 300, dy = 200}})
+		zt_settle(10)
+		testing.expect(t, g_app.chat_scroll.offset < 1, "at the top")
+		hit: Rect
+		if th, ok := zt_thumb(ZOOM_KEY_CHAT); !reply && ok do hit = th.r
+		if reply do for lk in g_app.words_wi.links[:g_app.words_wi.link_count] do if lk.url == img && lk.image.w > 0 do hit = lk.r
+		if !testing.expect(t, hit.w > 0, "it is on screen") do return
+		cx, cy := hit.x + hit.w * 0.5, hit.y + hit.h * 0.5
+		zt_frame({Event{kind = .Mouse_Move, x = cx, y = cy}, Event{kind = .Mouse_Down, x = cx, y = cy}})
+		if !testing.expect(t, zoom_is_open()) do return
+		slot := g_zoom.src
+		film := reply ? "zoom-reply" : "zoom-sent"
+		if len(g_zt.png) > 0 do _ = os.make_directory_all(fmt.tprintf("%s/%s", g_zt.png, film))
+		n := 0
+		next :: proc(film: string, n: ^int, events: []Event = nil) {
+			zt_shot(fmt.tprintf("%s/%03d", film, n^))
+			n^ += 1
+			zt_frame(events)
+		}
+		for _ in 0 ..< 5 do next(film, &n)
+		rising, at := g_zoom.t.vel, g_zoom.t.value
+		testing.expect(t, rising > 1, "on its way up")
+		next(film, &n, {Event{kind = .Key_Down, key = .Escape}})
+		testing.expectf(t, g_zoom.t.value > at, "it was going up, so it goes on a little before it turns: %v, then %v", at, g_zoom.t.value)
+
+		if diri_os_zoom_image(cimg, &nw, &nh) != 1 {
+			u0, v0, u1, v1: f32
+			_ = diri_os_image_slot(cimg, &nw, &nh, &u0, &v0, &u1, &v1)
+		}
+		fit := zoom_fit_rect(nw, nh, ZT_W, ZT_H)
+		gone := false
+		for i := 0; g_zoom.active && i < 90; i += 1 {
+			next(film, &n, i < 12 ? {Event{kind = .Scroll, x = 700, y = 300, dy = reply ? -14 : -70}} : nil)
+			if !g_zoom.active do break
+			_, shown := zt_thumb(ZOOM_KEY_CHAT)
+			gone |= !shown
+			home_r := slot
+			home_r.y -= g_app.chat_scroll.offset
+			want := lerp_rect(home_r, fit, g_zoom.t.value)
+			q: Quad
+			for c in g_zt.quads[:g_zt.qc] do if c.kind == 14 || c.kind == 3 && abs(c.w - want.w) < 1 do q = c
+			if q.w == 0 do continue // under the header by now
+			testing.expectf(t, abs(q.y - want.y) < 1 && abs(q.x - want.x) < 1, "%s, frame %d: the image is at %v, its way home is at %v", film, i, q.y, want.y)
+		}
+		for _ in 0 ..< 6 do next(film, &n)
+		testing.expect(t, reply || gone, "the thumbnail did scroll out of view")
+		testing.expect(t, !g_zoom.active, "and it lands")
+	}
 }

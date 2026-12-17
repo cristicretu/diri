@@ -84,8 +84,7 @@ ce_col_w :: proc() -> f32 {
 ce_parity :: proc(t: ^testing.T, what: string, loc := #caller_location) {
 	live := app_active_store_thread(&g_app)
 	th := theme_build(.Neutral, true, false)
-	lines: [1]string
-	got := measure_chat_content_height(&g_app, &g_app.agents[g_app.active_agent], live, ce_col_w(), size_metrics_chat(g_app.size_tier), &th, false, lines[:], g_app.reply_inset)
+	got := measure_chat_content_height(&g_app, &g_app.agents[g_app.active_agent], live, ce_col_w(), size_metrics_chat(g_app.size_tier), &th, false, g_app.reply_inset)
 	testing.expectf(t, abs(got - g_app.chat_scroll.content_h) < 0.5, "%s: measured %.1f, drew %.1f", what, got, g_app.chat_scroll.content_h, loc = loc)
 }
 
@@ -256,7 +255,7 @@ test_chat_error_card_frames :: proc(t: ^testing.T) {
 	testing.expect(t, len(card().lines) > CHAT_ERROR_LINES && card().h > folded)
 	testing.expect_value(t, card().lines[len(card().lines) - 1].end, len(CE_LONG)) // to the last byte
 	ce_parity(t, "open")
-	testing.expect(t, g_app.follow_chat_bottom && ce_has(.Dismiss) && ce_has(.Retry), "all of it on screen")
+	testing.expect(t, chat_following(&g_app.chat_follow) && ce_has(.Dismiss) && ce_has(.Retry), "all of it on screen")
 	testing.expect(t, strings.has_prefix(live().last_error[card().lines[2].start:], "    at Object"), "indent kept")
 	sc_shot("03-open-dark")
 	g_app.dark_mode = false
@@ -315,7 +314,7 @@ test_chat_error_card_frames :: proc(t: ^testing.T) {
 	g_app.dark_mode = true
 	if !ce_click(t, .Agents) do return
 	testing.expect(t, behavior_is_open(&g_app.beh, ID_SETTINGS_DIALOG))
-	testing.expect_value(t, g_app.settings_tab, 0)
+	testing.expect_value(t, g_app.settings_tab, Settings_Tab.General)
 	testing.expect_value(t, g_set_gen.sub, Settings_Sub.Agents)
 	sc_settle()
 	sc_shot("08-agents-dark")
@@ -375,9 +374,8 @@ test_chat_error_card_frames :: proc(t: ^testing.T) {
 	testing.expect(t, ce_has(.Retry) && ce_has(.Toggle), "in a split")
 	pa := &g_app.agents[g_app.splits[0].panes[0]]
 	th := theme_build(.Neutral, true, false)
-	none: [1]string
 	p_live := app_store_thread_for_agent(&g_app, g_app.splits[0].panes[0])
-	got := measure_chat_content_height(&g_app, pa, p_live, g_app.split_vis.pane_comp_rects[0].w, size_metrics_chat(g_app.size_tier), &th, true, none[:])
+	got := measure_chat_content_height(&g_app, pa, p_live, g_app.split_vis.pane_comp_rects[0].w, size_metrics_chat(g_app.size_tier), &th, true)
 	testing.expectf(t, abs(got - g_app.split_vis.pane_scrolls[0].content_h) < 0.5, "split: measured %.1f, drew %.1f", got, g_app.split_vis.pane_scrolls[0].content_h)
 	sc_shot("11-split-dark")
 	_ = ac_drain(peer)

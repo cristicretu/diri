@@ -90,7 +90,7 @@ idle_test_start :: proc(t: ^testing.T, home: string, running: bool) -> bool {
 	// A caret blinks for CARET_BLINK_STOP_SEC after launch or input, then holds still
 	// (caret_blink.odin, tested there). Start the probe as if that had passed.
 	_, _ = idle_test_frame(1.0 / 60)
-	g_caret.reset_at = caret_clock_now(&g_caret) - CARET_BLINK_STOP_SEC - 1
+	g_caret.reset_at = diri_os_media_time() - CARET_BLINK_STOP_SEC - 1
 	return true
 }
 

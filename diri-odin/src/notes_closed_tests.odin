@@ -83,10 +83,10 @@ test_closing_a_note_row_records_it_and_drops_its_pane :: proc(t: ^testing.T) {
 	app := new(App_State)
 	defer free(app)
 	a := &app.agents[0]
-	a^ = Agent_Thread{kind = .Note, term_slot = -1, browser_slot = -1, note_slot = -1, group = -1}
+	a^ = Agent_Thread{data = Note_Data{}, group = -1}
 	nid := "n-row"
-	copy(a.note_id_buf[:], nid)
-	a.note_id_len = len(nid)
+	nd := &a.data.(Note_Data)
+	nd.id_len = copy(nd.id_buf[:], nid)
 	aid := fmt.bprintf(a.id_buf[:], "note-%s", nid)
 	a.id_len = len(aid)
 	copy(a.title_buf[:], "Spec")

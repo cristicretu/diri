@@ -189,19 +189,17 @@ test_split_chat_no_flicker_on_daemon_sync :: proc(t: ^testing.T) {
 	p_live := app_store_thread_for_agent(&g_app, g_app.splits[0].panes[0])
 	th := theme_build(.Neutral, true, false)
 	sm := size_metrics(g_app.size_tier)
-	code_lines: [1]string
-	measured := measure_chat_content_height(&g_app, pa, p_live, g_app.split_vis.pane_comp_rects[0].w, sm, &th, true, code_lines[:])
+	measured := measure_chat_content_height(&g_app, pa, p_live, g_app.split_vis.pane_comp_rects[0].w, sm, &th, true)
 	testing.expectf(t, abs(measured - settled_h) < 1.0, "split measure (%.1f) must match rendered height (%.1f)", measured, settled_h)
 
 	// 2. Background daemon sync (dirty_version / roster_version bump from another session)
 	// must not overwrite content_h or budge the unfocused left pane on any frame.
-	saved_conn, saved_fd := g_app.client.connected, g_app.client.fd
+	saved_fd := g_app.client.fd
+	peer := ac_connect(&g_app.client) // answer_cards_tests.odin
 	defer {
-		g_app.client.connected = saved_conn
+		ac_disconnect(&g_app.client, peer)
 		g_app.client.fd = saved_fd
 	}
-	g_app.client.connected = true
-	g_app.client.fd = -1
 	g_app.client.dirty_version += 1
 	frame_one()
 	testing.expectf(t, abs(sc.offset - settled_off) < 0.5, "offset jumped on dirty sync frame: %.1f -> %.1f", settled_off, sc.offset)

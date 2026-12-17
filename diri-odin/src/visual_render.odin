@@ -136,6 +136,10 @@ visual_record_toggle_hit :: proc(dl: ^Draw_List, r: Rect, key: u64) {
 	g_visual_hit_count += 1
 }
 
+visual_hits_forget :: proc() {
+	g_visual_hit_count = 0
+}
+
 visual_handle_click :: proc(mx, my: f32) -> bool {
 	for h in g_visual_hits[:g_visual_hit_count] {
 		if rect_contains(h.r, mx, my) {
@@ -205,8 +209,7 @@ visual_anim_reveal_factor :: proc(key: u64, elem_cnt: int, streaming: bool) -> f
 		slot.last_seen_gen = g_visual_gen
 		if elem_cnt > slot.elem_cnt {
 			slot.elem_cnt = elem_cnt
-			slot.reveal.value = min(slot.reveal.value, 0.25)
-			slot.reveal.target = 1.0
+			slot.reveal = Spring{value = min(slot.reveal.value, 0.25), target = 1.0}
 		}
 	}
 	if spring_step(&slot.reveal, g_visual_dt, 0.15) {
