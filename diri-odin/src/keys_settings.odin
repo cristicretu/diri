@@ -8,8 +8,6 @@ import "core:strings"
 // Problems with the file are listed above the rows, in words, with their line.
 // Changes are written to ~/.diri-odin/keybindings.json (keybindings.odin), which reloads live.
 
-SETTINGS_TAB_KEYBOARD :: 10
-
 KEYS_ROW_H :: f32(34)
 
 Keys_Ui_Msg :: enum u8 {
@@ -411,8 +409,7 @@ keys_settings_click :: proc(app: ^App_State, x, y: f32) -> bool {
 keys_capture_event :: proc(app: ^App_State, ev: Event) -> bool {
 	u := &g_keys_ui
 	if u.recording == .None do return false
-	top, ok := behavior_top_overlay(&app.beh)
-	if !ok || top.id != ID_SETTINGS_DIALOG || app.settings_tab != SETTINGS_TAB_KEYBOARD {
+	if app.settings_tab != .Keyboard || !settings_on_top(app) {
 		u.recording = .None
 		return false
 	}

@@ -682,7 +682,7 @@ sandbox_settings_click :: proc(app: ^App_State, x, y: f32) -> bool {
 @(private = "file")
 sb_ui_on_page :: proc(app: ^App_State) -> bool {
 	top, ok := behavior_top_overlay(&app.beh)
-	return ok && top.id == ID_SETTINGS_DIALOG && app.settings_tab == SETTINGS_TAB_SANDBOXES
+	return ok && top.id == ID_SETTINGS_DIALOG && app.settings_tab == .Sandboxes
 }
 
 sandbox_settings_escape :: proc(app: ^App_State) -> bool {
@@ -744,7 +744,7 @@ sandbox_settings_text :: proc(app: ^App_State, e: Event) -> bool {
 sandbox_open_settings_if_pending :: proc(app: ^App_State, width, height: f32) {
 	if !g_sandbox.pending_open_tab do return
 	g_sandbox.pending_open_tab = false
-	app.settings_tab = SETTINGS_TAB_SANDBOXES
+	app.settings_tab = .Sandboxes
 	set_g := compute_settings_geom(app, width, height)
 	if !behavior_is_open(&app.beh, ID_SETTINGS_DIALOG) {
 		if behavior_open_overlay(&app.beh, Overlay_Layer{

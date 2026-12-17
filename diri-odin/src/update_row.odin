@@ -6,8 +6,6 @@ import "core:fmt"
 // about updates or what is going on. Sparkle's answers arrive as a state (sparkle_bridge.m), never
 // as a window. An update that is ready also has its note (update_ready.odin).
 
-SETTINGS_TAB_ABOUT :: 5
-
 UPD_OK_FOR  :: f32(4.0) // "Up to date" is seen this long, then the button is back
 UPD_BAD_FOR :: f32(8.0)
 
@@ -130,12 +128,12 @@ update_row_press :: proc(app: ^App_State) {
 
 // About is the bottom of General: open General on its main view, scrolled to the version.
 settings_open_about :: proc(app: ^App_State, dlg_r, from: Rect) {
-	settings_open_tab(app, 0, dlg_r, from)
+	settings_open_tab(app, .General, dlg_r, from)
 	g_set_gen.sub = .None
 	app.settings_scroll.offset = 1e6 // clamped to the end when drawn
 }
 
-settings_open_tab :: proc(app: ^App_State, tab: int, dlg_r, from: Rect) {
+settings_open_tab :: proc(app: ^App_State, tab: Settings_Tab, dlg_r, from: Rect) {
 	if tab != app.settings_tab do app.settings_scroll.offset = 0
 	app.settings_tab = tab
 	if behavior_is_open(&app.beh, ID_SETTINGS_DIALOG) do return

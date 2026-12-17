@@ -258,7 +258,7 @@ test_agent_defaults_and_sched_effort_ui_frames :: proc(t: ^testing.T) {
 		diri_os_wake_owner_only(false)
 		for g_app.beh.overlay_count > 0 do behavior_dismiss_top(&g_app.beh)
 		g_set_gen.sub = .None
-		g_app.settings_tab = 0
+		g_app.settings_tab = .General
 		g_sched_ui.page = .None
 		g_sched_ed.open, g_sched_ed.pop = false, .None
 		g_app.dark_mode = true
@@ -325,7 +325,7 @@ test_agent_defaults_and_sched_effort_ui_frames :: proc(t: ^testing.T) {
 	effort_select(.Codex, .Medium)
 
 	_ = behavior_open_overlay(&g_app.beh, Overlay_Layer{id = ID_SETTINGS_DIALOG, kind = .Modal})
-	g_app.settings_tab = 0
+	g_app.settings_tab = .General
 	settings_open_sub(&g_app, .Agents)
 	settle(&f)
 	testing.expect_value(t, g_set_gen.sub, Settings_Sub.Agents)

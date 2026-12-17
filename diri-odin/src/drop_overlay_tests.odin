@@ -1,5 +1,6 @@
 package diri
 
+import "core:sync"
 import "core:testing"
 
 @(private = "file")
@@ -91,6 +92,8 @@ drop_target_follows_surface_under_pointer :: proc(t: ^testing.T) {
 
 @(test)
 drop_no_surfaces_for_internal_drags_or_palettes :: proc(t: ^testing.T) {
+	sync.mutex_lock(&g_dterm_test_mu) // which sheets are open is app-wide
+	defer sync.mutex_unlock(&g_dterm_test_mu)
 	app := new(App_State)
 	defer free(app)
 	s: Drop_Overlay

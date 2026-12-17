@@ -315,7 +315,7 @@ test_chat_error_card_frames :: proc(t: ^testing.T) {
 	g_app.dark_mode = true
 	if !ce_click(t, .Agents) do return
 	testing.expect(t, behavior_is_open(&g_app.beh, ID_SETTINGS_DIALOG))
-	testing.expect_value(t, g_app.settings_tab, 0)
+	testing.expect_value(t, g_app.settings_tab, Settings_Tab.General)
 	testing.expect_value(t, g_set_gen.sub, Settings_Sub.Agents)
 	sc_settle()
 	sc_shot("08-agents-dark")

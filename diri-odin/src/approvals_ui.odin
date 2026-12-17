@@ -227,7 +227,6 @@ approval_ui_click :: proc(app: ^App_State, mx, my: f32) -> bool {
 
 // Up/Down move highlight, Enter confirms (defaulting to Allow once), Esc denies.
 approval_ui_handle_key :: proc(app: ^App_State, ev: Event) -> bool {
-	if perm_menu_handle_key(app, ev) do return true
 	if app.beh.overlay_count > 0 || (ev.mods & (MOD_CMD | MOD_CTRL | MOD_ALT)) != 0 do return false
 	_, a := approval_ui_pending(app)
 	if a == nil do return false
@@ -412,23 +411,21 @@ perm_ui_make_project_default :: proc(app: ^App_State) {
 	g_perm_ui.menu_open = false
 }
 
-// First look at every press (main.odin, before other handlers): the menu, the control, the card.
+// A press inside the open menu (layers.odin).
+perm_menu_press :: proc(app: ^App_State, mx, my: f32) {
+	u := &g_perm_ui
+	for i in 0 ..< 4 {
+		if rect_contains(u.row_r[i], mx, my) {
+			perm_ui_pick(app, PERM_MENU_MODES[i])
+			return
+		}
+	}
+	if u.proj_r.w > 0 && rect_contains(u.proj_r, mx, my) do perm_ui_make_project_default(app)
+}
+
+// The control, then the request card.
 perm_ui_mouse_down :: proc(app: ^App_State, mx, my: f32, is_home: bool) -> bool {
 	u := &g_perm_ui
-	if u.menu_open {
-		if rect_contains(u.menu_r, mx, my) {
-			for i in 0 ..< 4 {
-				if rect_contains(u.row_r[i], mx, my) {
-					perm_ui_pick(app, PERM_MENU_MODES[i])
-					return true
-				}
-			}
-			if u.proj_r.w > 0 && rect_contains(u.proj_r, mx, my) do perm_ui_make_project_default(app)
-			return true
-		}
-		u.menu_open = false
-		return true
-	}
 	if u.ctrl_r.w > 0 && rect_contains(u.ctrl_r, mx, my) {
 		u.menu_open = true
 		u.hl = -1

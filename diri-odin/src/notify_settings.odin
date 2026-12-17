@@ -589,7 +589,7 @@ notify_settings_play :: proc(app: ^App_State, k: int) {
 
 // Scrolls an open picker; returns true when consumed.
 notify_settings_scroll :: proc(app: ^App_State, x, y, dy: f32) -> bool {
-	if app.settings_tab != 4 do return false
+	if app.settings_tab != .Notifications do return false
 	v := &g_notify_settings
 	if v.speak_menu_open || v.voice_menu_open do return true
 	if v.menu_open < 0 do return false
@@ -722,7 +722,7 @@ notify_settings_click :: proc(app: ^App_State, x, y: f32) -> bool {
 
 // Esc closes an open picker before it closes Settings.
 notify_settings_escape :: proc(app: ^App_State) -> bool {
-	if app.settings_tab != 4 do return false
+	if app.settings_tab != .Notifications do return false
 	if g_notify_settings.speak_menu_open {
 		g_notify_settings.speak_menu_open = false
 		return true
@@ -782,7 +782,7 @@ test_notify_picker_and_preview_interaction :: proc(t: ^testing.T) {
 	app.dark_mode = true
 	app.alerts_on = true
 	app.notify.sounds = NOTIFY_DEFAULT_SOUNDS
-	app.settings_tab = 4
+	app.settings_tab = .Notifications
 	th := theme_dark()
 
 	cap_q: i32

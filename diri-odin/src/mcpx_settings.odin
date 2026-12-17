@@ -13,8 +13,6 @@ import "core:strings"
 import "core:testing"
 import "core:time"
 
-SETTINGS_TAB_MCP :: 11
-
 MCPX_UI_ROWS :: 32
 
 Mcpx_Ui_Server :: struct {
@@ -945,8 +943,7 @@ mcpx_settings_click :: proc(app: ^App_State, x, y: f32) -> bool {
 
 @(private = "file")
 on_page :: proc(app: ^App_State) -> bool {
-	top, ok := behavior_top_overlay(&app.beh)
-	return ok && top.id == ID_SETTINGS_DIALOG && app.settings_tab == SETTINGS_TAB_MCP
+	return app.settings_tab == .Mcp && settings_on_top(app)
 }
 
 // Esc closes a menu, the rename, then the form, before it closes Settings.
