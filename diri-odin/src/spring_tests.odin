@@ -171,9 +171,12 @@ test_eases_are_the_same_at_any_frame_rate :: proc(t: ^testing.T) {
 @(test)
 test_canvas_throw_is_the_same_at_any_frame_rate :: proc(t: ^testing.T) {
 	// A hand going 900 points a second, reported by a 60 Hz and a 120 Hz pointer.
-	speed :: proc(hz: f32) -> (v: f32) {
-		for _ in 0 ..< int(hz / 5) do v = canvas_velocity(v, 900 / hz, 1 / hz)
-		return
+	speed :: proc(hz: f32) -> f32 {
+		v: Pointer_Velocity
+		n := int(hz / 5)
+		for k in 0 ..= n do vel_push(&v, 900 * f32(k) / hz, 0, 1 + f64(k) / f64(hz))
+		vx, _ := vel_at(&v, 1 + f64(n) / f64(hz))
+		return vx
 	}
 	for hz in ([4]f32{30, 60, 120, 240}) do testing.expectf(t, abs(speed(hz) - 900) < 1, "%v Hz: %v", hz, speed(hz))
 	// Let go, it covers the same ground.

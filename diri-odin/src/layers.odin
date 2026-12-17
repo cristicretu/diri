@@ -183,7 +183,7 @@ layers_event :: proc(app: ^App_State, ev: Event, width, height: f32) -> bool {
 			return false
 		case .History:      used = ring_event(app, ev) || history_event(app, ev) // ⌘T still works over it
 		case .Ring:         used = ring_event(app, ev)
-		case .Whats_New:    used = zoom_thumb_event(app, ev) || whats_new_event(app, ev) // its pictures open too
+		case .Whats_New:    used = zoom_thumb_event(app, ev, ev.y) || whats_new_event(app, ev) // its pictures open too
 		case .Theme_Editor: used = theme_editor_event(app, ev, width, height)
 		case .Zoom:         used = zoom_event(app, ev)
 		case .Mcp_Palette:  used = mcpx_palette_event(app, ev, width, height)
@@ -203,9 +203,10 @@ layer_on_peek :: proc(app: ^App_State, ev: Event) -> bool {
 	return (layer_is_press(ev.kind) || ev.kind == .Scroll) && layer_at(app, ev.x, ev.y) == .Sidebar_Peek
 }
 
-// What opens a layer, once nothing above it is open: a thumbnail, ⌘T, ⌘Y.
-layers_open_event :: proc(app: ^App_State, ev: Event) -> bool {
-	if zoom_thumb_event(app, ev) do return true // where layer_at allows it
+// What opens a layer, once nothing above it is open: a thumbnail, ⌘T, ⌘Y. `drawn_y` is where the
+// pointer was over the chat as it was last drawn (drawn_hits.odin).
+layers_open_event :: proc(app: ^App_State, ev: Event, drawn_y: f32) -> bool {
+	if zoom_thumb_event(app, ev, drawn_y) do return true // where layer_at allows it
 	if !layer_blocked(app, .Ring) && !ring_is_open() && ring_event(app, ev) do return true
 	return !layer_blocked(app, .History) && !history_is_open() && history_event(app, ev)
 }

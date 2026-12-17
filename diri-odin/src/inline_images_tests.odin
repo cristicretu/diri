@@ -697,8 +697,8 @@ test_inline_removed_image_is_gone_end_to_end :: proc(t: ^testing.T) {
 		composer_clear_attachments(app)
 		field_clear(f)
 		h := field_history_for(f, 0x2E2E + i64(run))
-		now := f32(run) * 100
-		step :: proc(h: ^Field_History, now: ^f32) {now^ += 10; field_history_sync(h, now^)} // the app syncs before every event
+		now := f64(run) * 100
+		step :: proc(h: ^Field_History, now: ^f64) {now^ += 10; field_history_sync(h, now^)} // the app syncs before every event
 
 		// Typed, with each image pasted at the caret.
 		rest := c.draft
@@ -864,7 +864,7 @@ test_inline_removal_keeps_single_spaces :: proc(t: ^testing.T) {
 			tag := fmt.tprintf("%v %q", how, d.draft)
 			ii_reset_composer()
 			h := field_history_for(f, 0x7171 + i64(di) * 10 + i64(how))
-			now := f32(0)
+			now := f64(0)
 			rest := d.draft
 			for len(rest) > 0 {
 				k := strings.index(rest, "{")

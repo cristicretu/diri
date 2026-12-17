@@ -310,18 +310,18 @@ words_code_rows :: proc(dl: ^Draw_List, body: Rect, fence: string, lines: []stri
 // and where it sits in the chat (two blocks can hold the same text). The place follows the block
 // as it drifts; the label goes back by itself.
 
-COPIED_SEC :: f32(1.8)
+COPIED_SEC :: 1.8
 COPIED_DEMO_KEY :: u64(0x44454D4F) // the sample chat's itinerary block
 
 Copied_Block :: struct {
 	key:   u64,
 	y_doc: f32,
-	until: f32, // app time
+	until: f64, // app time
 }
 
 g_copied_block: Copied_Block
 
-copied_block_is :: proc(c: ^Copied_Block, key: u64, y_doc, now: f32) -> bool {
+copied_block_is :: proc(c: ^Copied_Block, key: u64, y_doc: f32, now: f64) -> bool {
 	if c.key == 0 || c.key != key || now >= c.until || abs(y_doc - c.y_doc) > 24.0 do return false
 	c.y_doc = y_doc
 	return true

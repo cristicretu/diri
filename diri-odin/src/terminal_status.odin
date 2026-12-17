@@ -9,14 +9,14 @@ import "core:strings"
 // anti-flicker, blocker hysteresis, and turn-completion edge case is unit-testable.
 
 TERM_IDLE_CONFIRMATIONS    :: 3
-TERM_IDLE_CONFIRM_CAP_SEC  :: f32(0.70)
+TERM_IDLE_CONFIRM_CAP_SEC  :: 0.70
 TERM_BLOCKER_CLEAR_SCANS   :: 2
-TERM_QUIESCENCE_IDLE_SEC   :: f32(1.50)
+TERM_QUIESCENCE_IDLE_SEC   :: 1.50
 
 Term_Status_Reducer :: struct {
 	turn_in_flight:        bool,
 	idle_candidate_active: bool,
-	idle_candidate_since:  f32,
+	idle_candidate_since:  f64,
 	idle_confirms:         int,
 	idle_strong:           bool,
 
@@ -48,7 +48,7 @@ term_reducer_on_user_input :: proc(ts: ^Term_Session) {
 	}
 }
 
-term_reducer_commit_idle :: proc(ts: ^Term_Session, now_sec: f32) {
+term_reducer_commit_idle :: proc(ts: ^Term_Session, now_sec: f64) {
 	r := &ts.reducer
 	if r.turn_in_flight || ts.was_working {
 		ts.status = .Done
@@ -73,7 +73,7 @@ term_reducer_go_working :: proc(ts: ^Term_Session, clear_blocker: bool) {
 	ts.status = .Working
 }
 
-term_reducer_confirm_idle :: proc(ts: ^Term_Session, now_sec: f32, strong: bool) {
+term_reducer_confirm_idle :: proc(ts: ^Term_Session, now_sec: f64, strong: bool) {
 	r := &ts.reducer
 	if ts.status != .Working {
 		if ts.status != .Done && ts.status != .Needs_Attention {
@@ -110,7 +110,7 @@ term_has_spinner_rune :: proc(s: string) -> bool {
 //   1. Foreground process name + OSC title + screen signatures (all 22 manifests)
 //   2. OSC 9;4 progress, OSC 133 shell integration, OSC 9/99/777 notifications
 //   3. Exact Diri 1.0 manifest rules & anti-flicker / blocker-hysteresis reducer
-term_update_agent_and_status :: proc(ts: ^Term_Session, now_sec: f32) {
+term_update_agent_and_status :: proc(ts: ^Term_Session, now_sec: f64) {
 	if ts == nil do return
 
 	// 1. Foreground program: inspected after output / input only, debounced (terminal_names.odin)

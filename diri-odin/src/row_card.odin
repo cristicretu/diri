@@ -510,7 +510,7 @@ Row_Card :: struct {
 	// Built content
 	key:       u64,
 	fp:        u64,
-	built_at:  f32,
+	built_at:  f64,
 	locale:    Locale,
 	count:     int,
 	sec:       [RC_SECTIONS]Rc_Section,
@@ -525,7 +525,7 @@ rc_row_key :: proc(kind: Sidebar_Item_Kind, idx, split: int) -> u64 {
 
 // One step of the open/switch machine. `cand` 0 = no row; `pressed` = a click or scroll on it;
 // `yield` = a control in the row shows its own tooltip. Returns seconds until a pending open.
-rc_machine_step :: proc(m: ^Tip_Machine, cand: u64, now: f32, pressed, yield: bool) -> f32 {
+rc_machine_step :: proc(m: ^Tip_Machine, cand: u64, now: f64, pressed, yield: bool) -> f64 {
 	if yield && cand != 0 && cand == m.hover_id && m.pressed_id != cand {
 		// Step aside but stay warm, so leaving the control brings the card straight back.
 		if m.visible {

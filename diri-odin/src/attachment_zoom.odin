@@ -181,9 +181,9 @@ zoom_event :: proc(app: ^App_State, ev: Event) -> bool {
 
 // A press on a picture opens it. What's New's pictures sit on its sheet, all others on the
 // session's: one under another layer is out of reach.
-zoom_thumb_event :: proc(app: ^App_State, ev: Event) -> bool {
+zoom_thumb_event :: proc(app: ^App_State, ev: Event, drawn_y: f32) -> bool {
 	if g_zoom.open || ev.kind != .Mouse_Down || ev.mods != 0 do return false
-	t := zoom_thumb_at(ev.x, ev.y)
+	t := zoom_thumb_at(ev.x, drawn_y)
 	if t == nil do return false
 	on: Layer = t.key & ZOOM_KEY_KIND == ZOOM_KEY_WHATS_NEW ? .Whats_New : .Sheet
 	if layer_at(app, ev.x, ev.y) != on do return false

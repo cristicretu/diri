@@ -133,6 +133,7 @@ Event :: struct {
 	text:     [64]u8,
 	text_len: i32,
 	phase:    i32, // .Scroll gesture phase (Scroll_Phase, sidebar_swipe.odin), 0 = unknown; KEY_PHASE_* on keys and text
+	timestamp_s: f64, // when it happened, on the frame clock (frame_clock.odin: event_time); 0 = unknown
 }
 
 Glyph :: struct {
@@ -250,6 +251,12 @@ when NATIVE_PLATFORM {
 	when ODIN_OS == .Darwin {
 		@(require) foreign import coreaudio_framework "system:CoreAudio.framework"
 		foreign platform_lib {
+			// The window's view with no window: its event queue and its frame, for frame_clock_tests.odin.
+			diri_os_test_view_open        :: proc(w, h: f32) -> bool ---
+			diri_os_test_view_close       :: proc() ---
+			diri_os_test_view_push        :: proc(kind: i32) ---
+			diri_os_test_view_frame       :: proc(fn: proc "c" (events: [^]Event, n: i32, dt: f32) -> bool) -> i32 ---
+			diri_os_test_view_wants_frame :: proc() -> bool ---
 			diri_os_open_url_background :: proc "c" (url: cstring) ---
 			diri_os_fonts_held         :: proc "c" () -> i32 --- // the last three: tests and benches
 			diri_os_run_kept           :: proc "c" (utf8: [^]u8, len: i32, size_pt: f32, style: i32) -> bool ---
@@ -316,6 +323,7 @@ when NATIVE_PLATFORM {
 		diri_os_window_corner    :: proc() -> f32 ---
 		diri_os_marks_supported  :: proc() -> bool ---
 		diri_os_media_time       :: proc() -> f64 ---
+		diri_os_frame_time       :: proc() -> f64 ---
 		diri_os_pixel_scale      :: proc() -> f32 ---
 		diri_os_headless_images_async :: proc() ---
 		diri_os_headless_images_hold  :: proc(on: bool) --- // images stay "loading" until it is off again
@@ -327,6 +335,11 @@ when NATIVE_PLATFORM {
 		diri_os_marks_frames     :: proc(out_xywh: [^]f32, out_keys: [^]u64, cap: i32, out_builds: ^i32) -> i32 ---
 		diri_pacing_link_fps       :: proc(needs_frame, want_anim: bool, anim_fps, display_fps: i32, ms_since_input: f64) -> i32 ---
 		diri_pacing_on_tick        :: proc(needs_frame, want_anim: bool, anim_fps, display_fps: i32, ms_since_frame: f64) -> i32 ---
+		diri_pacing_dt             :: proc(since_s: f64, was_animating: bool, display_fps: i32) -> f32 ---
+		diri_evq_new               :: proc() -> rawptr ---
+		diri_evq_push              :: proc(q: rawptr, kind: i32) -> ^Event ---
+		diri_evq_take              :: proc(q: rawptr, n: ^i32) -> [^]Event ---
+		diri_evq_free              :: proc(q: rawptr) ---
 		diri_pacing_drain          :: proc(wait_ms, work_ms, vsync_ms, ms_since_drain: f64) -> bool ---
 		diri_pacing_input_delay_ms :: proc(link_fps: i32, link_running: bool, display_fps: i32, ms_since_frame: f64) -> f64 ---
 		diri_pacing_wake_immediate :: proc(link_running: bool, display_fps: i32, ms_since_frame: f64) -> bool ---

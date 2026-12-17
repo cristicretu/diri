@@ -715,7 +715,7 @@ g_prt_count:   int
 g_prt_gen:     int = 1 // bumped whenever a record changes; Workspace_Inspect_State.prt_gen follows it
 g_prt_loaded:  bool
 g_prt_dirty:   bool
-g_prt_last_tick: f32 = -10
+g_prt_last_tick: f64 = -10
 
 Prt_Job_Kind :: enum u8 { Load, Save, Resolve, Poll }
 

@@ -519,7 +519,7 @@ Scroll_Area :: struct {
 	drag_start_offset: f32,
 	// Overlay scroll bars (system "Show scroll bars: When scrolling"): hidden at rest.
 	last_offset:       f32,
-	moved_at:          f32, // app clock of the last scroll movement (0 = never)
+	moved_at:          f64, // app clock of the last scroll movement (0 = never)
 	show_t:            Spring,
 	// scroll_physics.odin
 	over:              f32, // how far past an end it is drawn: above 0 past the bottom, below 0 past the top
@@ -527,12 +527,12 @@ Scroll_Area :: struct {
 	coast:             f32, // what is left of a wheel notch
 }
 
-SCROLLBAR_LINGER :: f32(1.0) // overlay bar stays this long after scrolling stops, then fades
+SCROLLBAR_LINGER :: 1.0 // overlay bar stays this long after scrolling stops, then fades
 
 // Whether a scroll bar shows now, and how long until that changes (0 = no change pending).
 // Legacy style ("Always"): always. Overlay style: while dragged, while the pointer is on its track,
 // and for SCROLLBAR_LINGER after the last scroll.
-scrollbar_visibility :: proc(overlay: bool, now, moved_at: f32, hovering, dragging: bool) -> (show: bool, wake_in: f32) {
+scrollbar_visibility :: proc(overlay: bool, now, moved_at: f64, hovering, dragging: bool) -> (show: bool, wake_in: f64) {
 	if !overlay || dragging || hovering do return true, 0
 	if moved_at > 0 {
 		left := SCROLLBAR_LINGER - (now - moved_at)
@@ -591,8 +591,10 @@ scroll_area_pointer_up :: proc(sa: ^Scroll_Area) {
 	sa.dragging = false
 }
 
-draw_overlay_scrollbar :: proc(dl: ^Draw_List, vp: Rect, sa: ^Scroll_Area, mx, my: f32, th: ^Theme, dt: f32) -> bool {
-	track_r, thumb_r, _, _, vis := scroll_area_thumb_metrics(vp, sa)
+// Moves a scroll bar's hover and fade on by `dt`. Draws nothing: a surface that knows its content's
+// height before it draws calls this with its other springs, and scrollbar_paint when it draws.
+scrollbar_step :: proc(vp: Rect, sa: ^Scroll_Area, mx, my, dt: f32) -> bool {
+	track_r, _, _, _, vis := scroll_area_thumb_metrics(vp, sa)
 	if !vis {
 		sa.offset = 0
 		sa.dragging = false
@@ -610,19 +612,29 @@ draw_overlay_scrollbar :: proc(dl: ^Draw_List, vp: Rect, sa: ^Scroll_Area, mx, m
 	}
 	overlay := diri_os_scroller_overlay()
 	show, wake := scrollbar_visibility(overlay, now, sa.moved_at, on_track, sa.dragging)
-	if wake > 0 do diri_os_request_render_after(f64(wake) * 1000.0 + 16.0) // one redraw for the fade-out
+	if wake > 0 do frame_wake_after(wake + 0.016) // one redraw for the fade-out
 	sa.show_t.target = show ? 1.0 : 0.0
 	if overlay {
 		anim |= spring_step(&sa.show_t, dt, 0.12)
 	} else {
 		sa.show_t = spring_init(1)
 	}
-	if sa.show_t.value < 0.01 do return anim
+	return anim
+}
 
+scrollbar_paint :: proc(dl: ^Draw_List, vp: Rect, sa: ^Scroll_Area, th: ^Theme) {
+	_, thumb_r, _, _, vis := scroll_area_thumb_metrics(vp, sa)
+	if !vis || sa.show_t.value < 0.01 do return
 	w := 2.5 + sa.hover_t.value * 2.5
 	alpha := ((th.dark ? f32(0.16) : f32(0.14)) + sa.hover_t.value * (sa.dragging ? 0.30 : 0.18)) * sa.show_t.value
 	col := th.dark ? Color{1, 1, 1, alpha} : Color{0, 0, 0, alpha}
 	draw_rect(dl, Rect{vp.x + vp.w - w - 2, thumb_r.y, w, thumb_r.h}, col, w * 0.5)
+}
+
+// Both at once, for surfaces that learn how tall their content is by drawing it.
+draw_overlay_scrollbar :: proc(dl: ^Draw_List, vp: Rect, sa: ^Scroll_Area, mx, my: f32, th: ^Theme, dt: f32) -> bool {
+	anim := scrollbar_step(vp, sa, mx, my, dt)
+	scrollbar_paint(dl, vp, sa, th)
 	return anim
 }
 
@@ -1259,7 +1271,7 @@ draw_pill_toggle :: proc(dl: ^Draw_List, r: Rect, t_in: f32, th: ^Theme) {
 }
 
 // 3x3 dot loader in one of the mark patterns (mark_patterns.odin), on whole device pixels.
-draw_matrix_loader :: proc(dl: ^Draw_List, cx, cy, elapsed_sec: f32, color: Color, dot_sz: f32 = 2.2, gap: f32 = 1.6, speed: f32 = 1.0, pattern: Mark_Pattern = .Wave) {
+draw_matrix_loader :: proc(dl: ^Draw_List, cx, cy: f32, elapsed_sec: f64, color: Color, dot_sz: f32 = 2.2, gap: f32 = 1.6, speed: f32 = 1.0, pattern: Mark_Pattern = .Wave) {
 	q0 := dl.count
 	g := mark_geom(cx, cy, dot_sz, gap, diri_os_pixel_scale())
 	u := mark_cycle(pattern, elapsed_sec, speed) // ca_marks.odin: one clock, so hover or a handover never restarts it

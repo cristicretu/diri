@@ -25,7 +25,7 @@ FV_INDENT      :: f32(12)
 FV_TEXT_PAD    :: f32(6)
 FV_SYNC_BYTES  :: 512 * 1024
 FV_DOCS_MAX    :: 8
-FV_POLL_S      :: f32(0.75)
+FV_POLL_S      :: 0.75
 FV_MATCHES_MAX :: 400
 FV_INDEX_MAX   :: 200000
 FV_WALK_MAX    :: 20000
@@ -95,7 +95,7 @@ Files_View :: struct {
 	find_cur:     int,
 	goto_line:    i32, // 1-based, applied once the doc is showing
 	goto_col:     i32,
-	poll_t:       f32,
+	poll_t:       f64,
 	disk_changed: bool,
 	tree_only:    bool, // narrow pane: the tree replaces the file
 	dragging:     bool,
@@ -543,7 +543,7 @@ fv_filtering :: proc() -> bool {
 // Called every frame while the Files view shows: re-reads the open file when it changed on disk
 // (an agent edited it) and has no unsaved edits.
 @(private = "file")
-fv_poll_disk :: proc(now: f32) {
+fv_poll_disk :: proc(now: f64) {
 	d := g_fv.doc
 	if d == nil || d.kind == .Missing || now - g_fv.poll_t < FV_POLL_S do return
 	g_fv.poll_t = now

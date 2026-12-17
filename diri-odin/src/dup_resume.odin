@@ -63,7 +63,7 @@ Dup_View :: struct {
 	id_len:     int,
 	app_buf:    [48]u8,
 	app_len:    int,
-	next_check: f32,
+	next_check: f64,
 	ended:      bool, // nothing outside runs the conversation any more
 	loading:    bool,
 	lines:      [dynamic]Dup_Line,

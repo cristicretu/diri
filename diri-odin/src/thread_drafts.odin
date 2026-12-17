@@ -30,7 +30,7 @@ import "core:time"
 // the main thread at most once a second, and at once when a draft is sent or its chat is closed.
 
 THREAD_DRAFT_CAP       :: 64
-THREAD_DRAFT_SAVE_SEC  :: f32(1.0)
+THREAD_DRAFT_SAVE_SEC  :: 1.0
 THREAD_DRAFT_PASTE_MAX :: 1 << 20 // pasted text written to disk, all drafts together, newest first; the rest lasts until quit
 
 @(private = "file") TD_PANE :: "pane:"
@@ -58,7 +58,7 @@ Thread_Drafts :: struct {
 	path:       string, // "" = not kept (tests, headless renders)
 	sig:        u64, // the composer when last looked at
 	dirty:      bool,
-	last_write: f32,
+	last_write: f64,
 	writing:    bool,
 	write_done: u32, // atomic: the worker is past the rename
 	write_again: bool,

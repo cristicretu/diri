@@ -19,7 +19,7 @@ bd_frames :: proc(ts: ^Term_Session) -> (secs: f64, frames: int, ok: bool) {
 		}
 		if ts.exited && !ts.dterm && frames > 0 && !strings.contains(dterm_plain_text(ts, context.temp_allocator), "BENCH-END") && ts.master_fd < 0 do break
 		term_parse_frame_begin()
-		_ = term_session_poll(ts, f32(time.duration_seconds(time.tick_since(start))))
+		_ = term_session_poll(ts, time.duration_seconds(time.tick_since(start)))
 		frames += 1
 		free_all(context.temp_allocator)
 		if time.duration_seconds(time.tick_since(start)) > 120 do break

@@ -247,7 +247,7 @@ g_queue_list: struct {
 	up:     f32, // scrolled up from the newest
 	slides: [24]Queue_Slide,
 	slid_n: int,
-	clock:  f32,
+	clock:  f64,
 }
 
 // Each frame, before anything asks for the height. `space`: from the chat's top to the composer.
@@ -335,7 +335,7 @@ draw_composer_queue_tray :: proc(
 	if n == 0 do return
 	st := &g_queue_list
 	loc := g_app.locale
-	dt := clamp(g_app.elapsed_sec - st.clock, 0, 0.05)
+	dt := f32(clamp(g_app.elapsed_sec - st.clock, 0, 0.05))
 	st.clock = g_app.elapsed_sec
 	still := diri_os_reduce_motion()
 	when ODIN_TEST do still = !g_queue_motion

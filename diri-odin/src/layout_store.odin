@@ -22,7 +22,7 @@ import "core:fmt"
 import "core:os"
 import "core:strings"
 
-LAYOUT_SAVE_INTERVAL :: f32(0.25)
+LAYOUT_SAVE_INTERVAL :: 0.25
 
 Layout_Store :: struct {
 	path:        string, // heap; empty = no persistence (tests, perf replay)
@@ -30,7 +30,7 @@ Layout_Store :: struct {
 	last_sig:    u64,
 	saved_hash:  u64,    // hash of the bytes last handed to the writer
 	dirty:       bool,
-	last_write:  f32,
+	last_write:  f64,
 	writing:     bool,
 	write_again: bool,
 }

@@ -32,7 +32,7 @@ FIND_QUERY_CAP :: 255
 @(private = "file")
 FIND_REVEAL_FRAMES :: 8 // frames allowed to bring the current match into view (layout settles)
 @(private = "file")
-FIND_TERM_RESCAN_S :: f32(0.12) // a terminal printing output is searched again at most this often
+FIND_TERM_RESCAN_S :: 0.12 // a terminal printing output is searched again at most this often
 FIND_TERM_ROW_MAX :: 512 // columns a terminal row's highlight mask covers
 
 Find_Kind :: enum u8 {
@@ -119,7 +119,7 @@ Chat_Find :: struct {
 	t_alt:      bool,
 	t_rows:     int,
 	t_cols:     int,
-	t_scan_at:  f32,
+	t_scan_at:  f64,
 	t_pending:  bool,
 	// Bar, as last drawn
 	bar_r:      Rect,
@@ -510,7 +510,7 @@ find_chat_pick :: proc() -> int {
 }
 
 @(private = "file")
-find_term_sync :: proc(ts: ^Term_Session, now: f32) -> (again: bool) {
+find_term_sync :: proc(ts: ^Term_Session, now: f64) -> (again: bool) {
 	s := &g_find
 	sc := term_active_screen(ts)
 	sb := ts.use_alt ? 0 : len(ts.sb_lines)

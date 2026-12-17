@@ -97,7 +97,7 @@ row_refs_tick :: proc(app: ^App_State) {
 // ── The session a home @mention is about to open ─────────────────────────────
 
 // Its id is the daemon's to choose, so it is known by not being one of the sessions there are now.
-PENDING_NEWEST_WAIT :: f32(20)
+PENDING_NEWEST_WAIT :: 20
 
 pending_newest_arm :: proc(app: ^App_State) {
 	pending_newest_clear(app)

@@ -311,7 +311,7 @@ note_bsel_clear :: proc(ed: ^Note_Editor_State) {
 }
 
 @(private = "file")
-note_apply_entry :: proc(ed: ^Note_Editor_State, e: Note_Undo_Entry, elapsed_sec: f32) -> bool {
+note_apply_entry :: proc(ed: ^Note_Editor_State, e: Note_Undo_Entry, elapsed_sec: f64) -> bool {
 	e := e
 	if len(e.before) == 0 && len(e.after) == 0 {
 		note_undo_entry_destroy(&e)
@@ -323,7 +323,7 @@ note_apply_entry :: proc(ed: ^Note_Editor_State, e: Note_Undo_Entry, elapsed_sec
 }
 
 // Group ops on the current selection (keyboard and menu share these).
-note_bsel_delete :: proc(ed: ^Note_Editor_State, elapsed_sec: f32) -> bool {
+note_bsel_delete :: proc(ed: ^Note_Editor_State, elapsed_sec: f64) -> bool {
 	lo, hi, ok := note_bsel_range(ed)
 	if !ok do return false
 	note_commit_active_field(ed)
@@ -332,7 +332,7 @@ note_bsel_delete :: proc(ed: ^Note_Editor_State, elapsed_sec: f32) -> bool {
 	return note_apply_entry(ed, note_group_delete(&ed.doc, lo, hi), elapsed_sec)
 }
 
-note_bsel_duplicate :: proc(ed: ^Note_Editor_State, elapsed_sec: f32) -> bool {
+note_bsel_duplicate :: proc(ed: ^Note_Editor_State, elapsed_sec: f64) -> bool {
 	lo, hi, ok := note_bsel_range(ed)
 	if !ok do return false
 	if !note_apply_entry(ed, note_group_duplicate(&ed.doc, lo, hi), elapsed_sec) do return false
@@ -341,13 +341,13 @@ note_bsel_duplicate :: proc(ed: ^Note_Editor_State, elapsed_sec: f32) -> bool {
 	return true
 }
 
-note_bsel_indent :: proc(ed: ^Note_Editor_State, delta: int, elapsed_sec: f32) -> bool {
+note_bsel_indent :: proc(ed: ^Note_Editor_State, delta: int, elapsed_sec: f64) -> bool {
 	lo, hi, ok := note_bsel_range(ed)
 	if !ok do return false
 	return note_apply_entry(ed, note_group_indent(&ed.doc, lo, hi, delta), elapsed_sec)
 }
 
-note_bsel_move_to :: proc(ed: ^Note_Editor_State, lo, hi, new_lo: int, keep_selected: bool, elapsed_sec: f32) -> bool {
+note_bsel_move_to :: proc(ed: ^Note_Editor_State, lo, hi, new_lo: int, keep_selected: bool, elapsed_sec: f64) -> bool {
 	active_id := ""
 	if ed.active_block_idx >= 0 && ed.active_block_idx < len(ed.doc.blocks) {
 		note_commit_active_field(ed)
@@ -381,7 +381,7 @@ note_editor_undo_first :: proc(ed: ^Note_Editor_State) -> bool {
 	return !ed.editing_title && (ed.active_block_idx < 0 || ed.active_block_idx >= len(ed.doc.blocks))
 }
 
-note_editor_undo :: proc(ed: ^Note_Editor_State, redo: bool, elapsed_sec: f32) -> bool {
+note_editor_undo :: proc(ed: ^Note_Editor_State, redo: bool, elapsed_sec: f64) -> bool {
 	if ed == nil || !ed.loaded do return false
 	u := &ed.blk
 	src := redo ? &u.redo : &u.undo
@@ -413,7 +413,7 @@ note_editor_undo :: proc(ed: ^Note_Editor_State, redo: bool, elapsed_sec: f32) -
 
 // Keys that act on selected blocks, plus the two ways into a selection from text: Esc selects the
 // block being edited, and ⌘A on an already fully selected (or empty) block selects every block.
-note_bsel_handle_key :: proc(ed: ^Note_Editor_State, ev: Event, elapsed_sec: f32) -> bool {
+note_bsel_handle_key :: proc(ed: ^Note_Editor_State, ev: Event, elapsed_sec: f64) -> bool {
 	if ev.kind != .Key_Down && ev.kind != .Text do return ed.blk.sel_active && ev.kind == .IME_Marked
 	has_cmd := (ev.mods & MOD_CMD) != 0
 	has_shift := (ev.mods & MOD_SHIFT) != 0

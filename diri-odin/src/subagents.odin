@@ -376,7 +376,7 @@ Subagent_Msg :: struct {
 	open_groups:   [dynamic]int,
 	open_steps:    [dynamic]int,
 	live_n:        int,
-	live_t:        f32,
+	live_t:        f64,
 }
 
 subagent_msg_destroy :: proc(sm: ^Subagent_Msg) {
@@ -534,7 +534,7 @@ Subagents_UI :: struct {
 	msgs:         map[u64]^Subagent_Msg,
 	hits:         [64]Subagent_Hit,
 	hit_count:    int,
-	last_elapsed: f32,
+	last_elapsed: f64,
 	dt:           f32,
 }
 
@@ -609,7 +609,7 @@ subagents_frame_begin :: proc() {
 	g_work_log_hit_count = 0 // work_log.odin
 	tool_drawer_reset_hits() // tool_inspector.odin
 	now := g_app.elapsed_sec
-	g_subagents.dt = clamp(now - g_subagents.last_elapsed, 0, 0.05)
+	g_subagents.dt = f32(clamp(now - g_subagents.last_elapsed, 0, 0.05))
 	g_subagents.last_elapsed = now
 }
 

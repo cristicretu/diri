@@ -31,7 +31,6 @@
 #define STB_IMAGE_WRITE_IMPLEMENTATION
 #include "stb_image_write.h"
 
-#define MAX_EVENTS 128
 #define TABLE_BITS 14
 #define TABLE_CAP (1 << TABLE_BITS)
 
@@ -60,6 +59,8 @@ __attribute__((constructor)) static void start_clock(void) { g_start_ms = plat_n
 
 double diri_os_uptime_ms(void) { return plat_now_ms() - g_start_ms; }
 double diri_os_media_time(void) { return plat_now_ms() / 1000.0; }
+static double g_frame_s; // the frame being built; 0 outside one
+double diri_os_frame_time(void) { return g_frame_s > 0 ? g_frame_s : diri_os_media_time(); }
 
 static void rescale(void) {
     float s = g_dev_scale * g_zoom;
@@ -644,8 +645,8 @@ int32_t diri_os_fd_write(int32_t fd, const uint8_t *buf, int32_t len) { return d
 // ── Events and frames ────────────────────────────────────────────────────────
 
 DiriFrameFn g_plat_frame_fn;
-static DiriEvent g_events[MAX_EVENTS];
-static int32_t g_event_count;
+static DiriEvQueue g_events;
+double g_plat_event_s; // when the message being handled happened (0: now)
 static DiriQuad *g_quads;
 static int32_t g_last_quads;
 static bool g_dirty = true, g_want_anim, g_key = true, g_shown = true, g_dark, g_in_frame;
@@ -703,11 +704,10 @@ void diri_os_request_term_pump_after(double ms) {
 
 DiriEvent *plat_event(int32_t kind) {
     g_dirty = true;
-    DiriEvent *last = g_event_count ? &g_events[g_event_count - 1] : NULL;
-    if (last && last->kind == kind && (kind == DIRI_EV_MOUSE_MOVE || kind == DIRI_EV_SCROLL || kind == DIRI_EV_DRAG_UPDATE || kind == DIRI_EV_RESIZE)) return last;
-    if (g_event_count >= MAX_EVENTS) g_event_count = MAX_EVENTS - 1;
-    DiriEvent *e = &g_events[g_event_count++];
-    *e = (DiriEvent){.kind = kind};
+    bool joins = kind == DIRI_EV_MOUSE_MOVE || kind == DIRI_EV_SCROLL || kind == DIRI_EV_DRAG_UPDATE || kind == DIRI_EV_RESIZE;
+    DiriEvent *e = joins ? diri_evq_last(&g_events, kind) : NULL;
+    if (!e) e = diri_evq_push(&g_events, kind);
+    e->timestamp_s = g_plat_event_s > 0 ? g_plat_event_s : diri_os_media_time();
     return e;
 }
 
@@ -809,27 +809,28 @@ static bool loops_alone(void) {
     return g_mark_n + g_sprite_n > 0 && g_built.ok && !g_dirty && !g_want_anim && g_built.gen == g_gen && g_zoom == g_zoom_next;
 }
 
-static void build_frame(float lw, float lh, float bg[4], int32_t *count) {
-    double now = plat_now_ms();
-    float dt = (float)((now - g_last_frame_ms) / 1000.0);
-    dt = dt < 0 || dt > 0.25f ? 1.0f / 60.0f : dt > 0.08f ? 0.08f : dt;
+// `again`: the same frame once more, after it changed its own zoom. No time has passed for it.
+static void build_frame(float lw, float lh, float bg[4], int32_t *count, bool again) {
+    double now = again ? g_last_frame_ms : plat_now_ms();
+    // An animation paced by the loop's timer (PLAT_TIMER_FPS) reads its own clock: it owes no time.
+    float dt = again ? 0 : diri_pacing_dt((now - g_last_frame_ms) / 1000.0, g_want_anim && g_anim_fps >= PLAT_TIMER_FPS, g_plat_display_hz);
     g_last_frame_ms = now;
+    g_frame_s = now / 1000.0;
     g_serial++;
     g_dirty = false;
-    DiriEvent events[MAX_EVENTS];
-    int32_t n = g_event_count;
-    memcpy(events, g_events, sizeof(DiriEvent) * (size_t)n);
-    g_event_count = 0;
+    int32_t n = 0;
+    const DiriEvent *events = diri_evq_take(&g_events, &n);
     uint32_t gen = g_gen;
     bool dark = false;
     g_in_frame = true;
     g_want_anim = g_plat_frame_fn(events, n, lw, lh, dt, g_quads, PLAT_MAX_QUADS, count, bg, &dark, g_ime);
     g_in_frame = false;
+    g_frame_s = 0;
     g_dark = dark;
     // The glyph atlas started over mid-frame: draw once more, not again if one screen overfills it.
-    static bool again;
-    again = g_gen != gen && !again;
-    if (again) g_dirty = true;
+    static bool redraw;
+    redraw = g_gen != gen && !redraw;
+    if (redraw) g_dirty = true;
 }
 
 bool plat_render(int32_t pw, int32_t ph) {
@@ -854,7 +855,15 @@ bool plat_render(int32_t pw, int32_t ph) {
     float lw = (float)pw / g_scale, lh = (float)ph / g_scale;
     float bg[4] = {0.98f, 0.98f, 0.98f, 1};
     int32_t count = 0;
-    build_frame(lw, lh, bg, &count);
+    build_frame(lw, lh, bg, &count, false);
+    if (g_zoom != g_zoom_next) { // the frame changed the zoom (Ctrl+=): what it drew is at the old scale
+        g_zoom = g_zoom_next;
+        rescale();
+        lw = (float)pw / g_scale;
+        lh = (float)ph / g_scale;
+        count = 0;
+        build_frame(lw, lh, bg, &count, true);
+    }
     double t1 = plat_now_ms();
     g_last_quads = count;
     // The window is opaque: what macOS shows through its glass is this backdrop.

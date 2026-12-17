@@ -234,7 +234,7 @@ draw_ff_code_block :: proc(
 draw_ff_thinking_indicator :: proc(
 	dl: ^Draw_List,
 	x, y, max_w: f32,
-	phase_sec: f32,
+	phase_sec: f64,
 	label: string,
 	meta: string,
 	th: ^Theme,

@@ -259,6 +259,7 @@ bench_long :: proc(state_path: string) -> int {
 	scroll := make([dynamic]f64, 0, 100)
 	defer { delete(opens); delete(open_first); delete(switches); delete(scroll) }
 	cold_ms: f64 = -1
+	hover_ms: f64
 	for rep in 0 ..< 5 {
 		// Open: select the long thread, first frame + frames until settled.
 		_ = bench_select_thread("t-bench-5")
@@ -271,6 +272,15 @@ bench_long :: proc(state_path: string) -> int {
 		if rep == 0 do cold_ms = total
 		append(&opens, total)
 		append(&open_first, first)
+		// The pointer comes to the chat before the wheel turns. The first message it meets shows its
+		// buttons, whose icons and letters are drawn for the first time: a cost of the first hover, told
+		// apart from scrolling (main.odin: a wheel hovers what it brings under the pointer).
+		for i in 0 ..= 10 {
+			ev := [1]Event{Event{kind = .Mouse_Move, x = BENCH_W * 0.62, y = BENCH_H * (0.3 + 0.02 * f32(i))}}
+			ms, _ := bench_frame(ev[:])
+			hover_ms = max(hover_ms, ms)
+		}
+		_, _ = bench_settle(600)
 		// Scroll: 20 wheel events toward the top, one per frame.
 		for _ in 0 ..< 20 {
 			ev := [1]Event{Event{kind = .Scroll, x = BENCH_W * 0.62, y = BENCH_H * 0.5, dy = 40}}
@@ -290,9 +300,9 @@ bench_long :: proc(state_path: string) -> int {
 	over := 0
 	for v in scroll do if v > 1000.0 / 120.0 do over += 1
 	fmt.printf(
-		`{{"case":"long","messages":%d,"open_cold_ms":%.2f,"open_warm_p50_ms":%.2f,"open_first_frame_p50_ms":%.2f,"scroll_frames":%d,"scroll_p50_ms":%.3f,"scroll_p95_ms":%.3f,"scroll_max_ms":%.3f,"scroll_over_8ms":%d,"switch_back_p50_ms":%.2f,"footprint_mb":%.1f}}` + "\n",
+		`{{"case":"long","messages":%d,"open_cold_ms":%.2f,"open_warm_p50_ms":%.2f,"open_first_frame_p50_ms":%.2f,"scroll_frames":%d,"scroll_p50_ms":%.3f,"scroll_p95_ms":%.3f,"scroll_max_ms":%.3f,"scroll_over_8ms":%d,"hover_max_ms":%.3f,"switch_back_p50_ms":%.2f,"footprint_mb":%.1f}}` + "\n",
 		g_app.client.state.threads[store_find_thread(&g_app.client.state, "t-bench-5")].messages != nil ? len(g_app.client.state.threads[store_find_thread(&g_app.client.state, "t-bench-5")].messages) : 0,
-		cold_ms, pct(opens[1:], 0.5), pct(open_first[:], 0.5), len(scroll), pct(scroll[:], 0.5), pct(scroll[:], 0.95), pct(scroll[:], 1.0), over, pct(switches[:], 0.5), diri_os_footprint_mb(),
+		cold_ms, pct(opens[1:], 0.5), pct(open_first[:], 0.5), len(scroll), pct(scroll[:], 0.5), pct(scroll[:], 0.95), pct(scroll[:], 1.0), over, hover_ms, pct(switches[:], 0.5), diri_os_footprint_mb(),
 	)
 	return 0
 }

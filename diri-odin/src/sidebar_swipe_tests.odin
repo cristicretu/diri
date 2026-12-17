@@ -39,16 +39,30 @@ test_sb_swipe_visual_and_commit :: proc(t: ^testing.T) {
 	testing.expect_value(t, sb_swipe_commit(100, 80, 100, .Settle, .Mark_Read), Sb_Swipe_Act.Mark_Read)
 	testing.expect_value(t, sb_swipe_commit(-79, 80, 100, .Settle, .Mark_Unread), Sb_Swipe_Act.None)
 	testing.expect_value(t, sb_swipe_commit(90, 80, 0, .Settle, .None), Sb_Swipe_Act.None)
+	// A flick: from halfway on, what it was about to reach counts. Only with the way it was going.
+	rel :: proc(raw, vel: f32) -> Sb_Swipe_Act {return sb_swipe_release(raw, vel, 80, 100, .Settle, .Mark_Read)}
+	testing.expect_value(t, rel(-45, -400), Sb_Swipe_Act.Settle)
+	testing.expect_value(t, rel(-45, -300), Sb_Swipe_Act.None) // would stop at 75
+	testing.expect_value(t, rel(-39, -5000), Sb_Swipe_Act.None) // not halfway
+	testing.expect_value(t, rel(60, 500), Sb_Swipe_Act.Mark_Read)
+	testing.expect_value(t, rel(60, -2000), Sb_Swipe_Act.None) // thrown back
+	testing.expect_value(t, rel(-80, 2000), Sb_Swipe_Act.Settle) // at the stop already: it runs, as before
+	testing.expect_value(t, sb_swipe_release(60, 5000, 80, 0, .Settle, .None), Sb_Swipe_Act.None) // nothing that way
 }
 
+// `step_s`: time between the events. 40 ms is a slow drag; 8 ms a quick one, as a trackpad reports it.
 @(private = "file")
-sw_gesture :: proc(id: string, dx, dy: f32, steps := 10, shot := "", end := Scroll_Phase.Ended) {
+sw_gesture :: proc(id: string, dx, dy: f32, steps := 10, shot := "", end := Scroll_Phase.Ended, step_s := 0.04) {
 	x, y := sc_at(id)
+	at := diri_os_media_time()
 	sc_frame(Event{kind = .Mouse_Move, x = x, y = y})
-	sc_frame(Event{kind = .Scroll, x = x, y = y, key = Key_Code(1), phase = i32(Scroll_Phase.Began)})
-	for _ in 0 ..< steps do sc_frame(Event{kind = .Scroll, x = x, y = y, dx = dx / f32(steps), dy = dy / f32(steps), key = Key_Code(1), phase = i32(Scroll_Phase.Changed)})
+	sc_frame(Event{kind = .Scroll, x = x, y = y, key = Key_Code(1), phase = i32(Scroll_Phase.Began), timestamp_s = at})
+	for _ in 0 ..< steps {
+		at += step_s
+		sc_frame(Event{kind = .Scroll, x = x, y = y, dx = dx / f32(steps), dy = dy / f32(steps), key = Key_Code(1), phase = i32(Scroll_Phase.Changed), timestamp_s = at})
+	}
 	if len(shot) > 0 do sc_shot(shot)
-	sc_frame(Event{kind = .Scroll, x = x, y = y, key = Key_Code(1), phase = i32(end)})
+	sc_frame(Event{kind = .Scroll, x = x, y = y, key = Key_Code(1), phase = i32(end), timestamp_s = at})
 	sc_frame(Event{kind = .Scroll, x = x, y = y, dx = dx * 0.1, dy = dy * 0.1, key = Key_Code(1), phase = i32(Scroll_Phase.Momentum)})
 	sc_settle(40)
 }
@@ -137,6 +151,19 @@ test_sidebar_swipe_frames :: proc(t: ^testing.T) {
 	sw_gesture("s-e", -150, 0, end = .Cancelled)
 	testing.expect(t, !sbg_settled_now(&g_app, e), "cancelled swipe does nothing")
 
+	// 5b. The short swipe of step 1, flicked: it was going to the stop, so it counts. Cancelled, it doesn't.
+	sw_gesture("s-e", -40, 2, end = .Cancelled, step_s = 0.008)
+	testing.expect(t, !sbg_settled_now(&g_app, e), "a cancelled flick does nothing")
+	sw_gesture("s-e", -14, 1, step_s = 0.002)
+	testing.expect(t, !sbg_settled_now(&g_app, e), "a twitch short of halfway does nothing, however fast")
+	haptic_test_begin()
+	sw_gesture("s-e", -40, 2, step_s = 0.008)
+	testing.expect(t, sbg_settled_now(&g_app, e), "a flick settles")
+	testing.expect_value(t, len(g_haptic_taps), 1)
+	haptic_test_end()
+	sbg_unsettle(&g_app, e, true)
+	sc_settle(40)
+
 	// 6. A vertical gesture over a row scrolls and never swipes; a wheel (no phase) never swipes.
 	sw_gesture("s-e", 6, -120)
 	testing.expect(t, !sbg_settled_now(&g_app, e), "vertical gesture is a scroll")
@@ -178,42 +205,42 @@ test_sb_swipe_mark_unread_terminal :: proc(t: ^testing.T) {
 	ts.status = .Done
 	term_reducer_on_user_input(ts) // typed into after the turn ended
 	testing.expect_value(t, ts.status, Term_Status.Idle)
-	_ = term_poll_row(app, 0, ts)
+	_ = term_poll_row(app, 0, ts, app.elapsed_sec)
 	testing.expect(t, !a.has_reply)
 	_, right = sb_swipe_acts(app, 0, .Active)
 	testing.expect_value(t, right, Sb_Swipe_Act.Mark_Unread)
 	sb_swipe_run(app, 0, right)
-	for _ in 0 ..< 3 do _ = term_poll_row(app, 0, ts)
+	for _ in 0 ..< 3 do _ = term_poll_row(app, 0, ts, app.elapsed_sec)
 	testing.expect(t, a.has_reply, "the mark survives later frames")
 	testing.expect_value(t, resolve_agent_status(a), Thread_Status.Completed)
 
 	mark_agent_seen(app, 0) // opened
-	_ = term_poll_row(app, 0, ts)
+	_ = term_poll_row(app, 0, ts, app.elapsed_sec)
 	testing.expect(t, !a.has_reply, "visiting reads it")
 
 	sb_swipe_run(app, 0, .Mark_Unread)
 	ts.status = .Working
-	_ = term_poll_row(app, 0, ts)
+	_ = term_poll_row(app, 0, ts, app.elapsed_sec)
 	ts.status = .Idle
-	_ = term_poll_row(app, 0, ts)
+	_ = term_poll_row(app, 0, ts, app.elapsed_sec)
 	testing.expect(t, !a.has_reply, "a new turn drops the mark")
 
 	// The row on screen, its turn just ended: the mark holds while it stays on screen, typed into or
 	// not, and goes when the row is opened again.
 	ts.status = .Done
 	app.active_agent = 0
-	_ = term_poll_row(app, 0, ts)
+	_ = term_poll_row(app, 0, ts, app.elapsed_sec)
 	testing.expect(t, !a.has_reply && a.seen_term_done, "on screen, a finished turn is read")
 	_, right = sb_swipe_acts(app, 0, .Active)
 	testing.expect_value(t, right, Sb_Swipe_Act.Mark_Unread)
 	sb_swipe_run(app, 0, right)
-	for _ in 0 ..< 3 do _ = term_poll_row(app, 0, ts)
+	for _ in 0 ..< 3 do _ = term_poll_row(app, 0, ts, app.elapsed_sec)
 	testing.expect(t, a.has_reply, "the mark holds on screen")
 	term_reducer_on_user_input(ts)
-	_ = term_poll_row(app, 0, ts)
+	_ = term_poll_row(app, 0, ts, app.elapsed_sec)
 	testing.expect(t, a.has_reply, "typing does not read it")
 	mark_agent_seen(app, 0) // what select_agent and focus_split_pane do for it
-	_ = term_poll_row(app, 0, ts)
+	_ = term_poll_row(app, 0, ts, app.elapsed_sec)
 	testing.expect(t, !a.has_reply && !a.status_forced_unread, "opening it again does")
 	app.active_agent = -1
 	a.term_agent, ts.launch_agent, ts.agent_kind = .Shell, .Shell, .Shell
