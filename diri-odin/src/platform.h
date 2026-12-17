@@ -116,6 +116,7 @@ enum {
     DIRI_SCROLL_PHASE_ENDED = 3,
     DIRI_SCROLL_PHASE_CANCELLED = 4,
     DIRI_SCROLL_PHASE_MOMENTUM = 5,
+    DIRI_SCROLL_PHASE_NOTCH = 6, // a mouse wheel's click (macOS): scroll_physics.odin eases it
 };
 
 typedef struct {

@@ -893,14 +893,7 @@ find_piece_rect :: proc(run: ^Words_Text_Run, p: Find_Piece) -> Rect {
 
 // The main chat: moves to the offset chat_find_chat_end asked for, as a search result does.
 chat_find_scroll_main :: proc(app: ^App_State, off: f32) {
-	app.chat_scroll.offset = off
-	app.auto_scroll_chat = false
-	app.follow_chat_bottom = false
-	app.msg_scroller.scroll_target_active = false
-	if app.active_agent >= 0 && app.active_agent < app.agent_count {
-		app.agents[app.active_agent].saved_scroll_offset = off
-		app.agents[app.active_agent].has_saved_scroll = true
-	}
+	chat_follow_show(app, off) // chat_follow.odin
 }
 
 // ── Terminal hooks (draw_terminal_pane) ──────────────────────────────────────

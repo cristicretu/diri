@@ -61,6 +61,7 @@ nav_set :: proc(v: ^Diff_View, row: int, mark: bool) {
 diff_nav_to :: proc(v: ^Diff_View, row: int, smooth: bool) {
 	if v.res == nil || row < 0 || row >= len(v.rows) do return
 	nav_set(v, row, true)
+	scroll_area_still(&v.scroll)
 	n := &v.nav
 	to := nav_rest(v, row)
 	still := !smooth || v.body_r.h <= 0
@@ -118,7 +119,7 @@ diff_nav_step :: proc(v: ^Diff_View, dt: f32) -> bool {
 		}
 		v.scroll.offset = n.sp.value
 	}
-	scroll_area_wheel(&v.scroll, 0, v.body_r.h)
+	scroll_area_clamp(&v.scroll, v.body_r.h)
 	if live do n.at = v.scroll.offset
 	return n.moving
 }

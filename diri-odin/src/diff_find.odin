@@ -205,7 +205,7 @@ diff_find_reveal :: proc(df: ^Diff_Find, v: ^Diff_View) {
 		top_pad := DIFF_ROW_FILE_H + 12
 		if y < v.scroll.offset + top_pad || y + DIFF_ROW_LINE_H > v.scroll.offset + vh - 16 {
 			v.scroll.offset = max(0, y - max(top_pad, vh * 0.35))
-			scroll_area_wheel(&v.scroll, 0, vh)
+			scroll_area_clamp(&v.scroll, vh)
 		}
 	} else {
 		v.scroll.offset = max(0, y - DIFF_ROW_FILE_H)

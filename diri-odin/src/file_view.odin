@@ -748,14 +748,15 @@ fv_draw_side :: proc(dl: ^Draw_List, th: ^Theme, app: ^App_State, r: Rect, mx, m
 	if fv_filtering() {
 		fv_matches_refresh()
 		v.tree_scroll.content_h = f32(len(v.matches)) * FV_ROW_H + 8
-		scroll_area_wheel(&v.tree_scroll, 0, tr.h)
+		scroll_area_clamp(&v.tree_scroll, tr.h)
+		anim |= scroll_area_step(&v.tree_scroll, tr.h, dt)
 		if len(v.matches) == 0 do draw_text_center(dl, "No matching files", Rect{tr.x, tr.y, tr.w, 60}, 12, th.text_muted)
-		first := max(0, int(v.tree_scroll.offset / FV_ROW_H))
+		first := max(0, int(scroll_shown(&v.tree_scroll) / FV_ROW_H))
 		last := min(len(v.matches), first + int(tr.h / FV_ROW_H) + 2)
 		for i in first ..< last {
 			pi := v.matches[i]
 			p := x.paths[pi]
-			rr := Rect{tr.x, tr.y + 4 + f32(i) * FV_ROW_H - v.tree_scroll.offset, tr.w, FV_ROW_H}
+			rr := Rect{tr.x, tr.y + 4 + f32(i) * FV_ROW_H - scroll_shown(&v.tree_scroll), tr.w, FV_ROW_H}
 			name, dir := p, ""
 			if sl := strings.last_index_byte(p, '/'); sl >= 0 do name, dir = p[sl + 1:], p[:sl]
 			c := v.counts[p]
@@ -764,13 +765,14 @@ fv_draw_side :: proc(dl: ^Draw_List, th: ^Theme, app: ^App_State, r: Rect, mx, m
 		}
 	} else {
 		fv_rows_refresh()
-		scroll_area_wheel(&v.tree_scroll, 0, tr.h)
-		first := max(0, int(v.tree_scroll.offset / FV_ROW_H) - 1)
+		scroll_area_clamp(&v.tree_scroll, tr.h)
+		anim |= scroll_area_step(&v.tree_scroll, tr.h, dt)
+		first := max(0, int(scroll_shown(&v.tree_scroll) / FV_ROW_H) - 1)
 		last := min(len(v.rows), first + int(tr.h / FV_ROW_H) + 3)
 		for i in first ..< last {
 			row := v.rows[i]
 			n := &x.tree.nodes[row.node]
-			rr := Rect{tr.x, tr.y + 4 + f32(i) * FV_ROW_H - v.tree_scroll.offset, tr.w, FV_ROW_H}
+			rr := Rect{tr.x, tr.y + 4 + f32(i) * FV_ROW_H - scroll_shown(&v.tree_scroll), tr.w, FV_ROW_H}
 			is_dir := n.entry < 0
 			st: u8 = 0
 			c: [2]i32
@@ -951,20 +953,21 @@ fv_draw_hex :: proc(dl: ^Draw_List, th: ^Theme, d: ^File_Doc, r: Rect, mx, my: f
 	n := len(d.text)
 	rows := (n + 15) / 16
 	v.scroll.content_h = f32(rows) * FV_LINE_H + FV_TEXT_PAD * 2 + 30
-	scroll_area_wheel(&v.scroll, 0, r.h)
+	scroll_area_clamp(&v.scroll, r.h)
+	anim := scroll_area_step(&v.scroll, r.h, dt)
 	mw := measure_text("0", DIFF_CODE_PT, .Mono)
 	old := clip_push(dl, r)
 	sb: [32]u8
 	is_bin := fd_looks_binary(d.text)
 	head := fmt.tprintf(is_bin ? "Binary file, %s" : "File too large to edit, %s", fv_size_label(d.size, sb[:]))
 	if i64(n) < d.size do head = fmt.tprintf("%s (first %s shown)", head, fv_size_label(i64(n), sb[:]))
-	draw_text_ellipsized(dl, head, r.x + 16, Rect{r.x, r.y + 6 - v.scroll.offset, r.w, 22}, r.w - 32, 11.5, th.text_muted)
+	draw_text_ellipsized(dl, head, r.x + 16, Rect{r.x, r.y + 6 - scroll_shown(&v.scroll), r.w, 22}, r.w - 32, 11.5, th.text_muted)
 	top := r.y + 30 + FV_TEXT_PAD
-	first := max(0, int((v.scroll.offset - 30) / FV_LINE_H))
+	first := max(0, int((scroll_shown(&v.scroll) - 30) / FV_LINE_H))
 	last := min(rows, first + int(r.h / FV_LINE_H) + 2)
 	hexd := "0123456789abcdef"
 	for row in first ..< last {
-		y := top + f32(row) * FV_LINE_H - v.scroll.offset
+		y := top + f32(row) * FV_LINE_H - scroll_shown(&v.scroll)
 		base := row * 16
 		ob: [16]u8
 		draw_text(dl, fmt.bprintf(ob[:], "%08x", base), r.x + 16, y + FV_LINE_H * 0.5 + DIFF_CODE_PT * 0.35, DIFF_CODE_PT, th.text_muted, .Mono)
@@ -992,7 +995,8 @@ fv_draw_hex :: proc(dl: ^Draw_List, th: ^Theme, d: ^File_Doc, r: Rect, mx, my: f
 		draw_text(dl, string(ab[:cnt]), r.x + 16 + mw * (10 + 50), bl, DIFF_CODE_PT, th.text_secondary, .Mono)
 	}
 	dl.clip = old
-	return draw_overlay_scrollbar(dl, r, &v.scroll, mx, my, th, dt)
+	anim |= draw_overlay_scrollbar(dl, r, &v.scroll, mx, my, th, dt)
+	return anim
 }
 
 @(private = "file")
@@ -1015,14 +1019,15 @@ fv_draw_editor :: proc(dl: ^Draw_List, th: ^Theme, app: ^App_State, d: ^File_Doc
 	v.code_x = code_x
 	code_w := max(0, r.w - gutter - 10)
 	v.scroll.content_h = f32(n) * FV_LINE_H + FV_TEXT_PAD * 2 + max(0, r.h * 0.5)
-	scroll_area_wheel(&v.scroll, 0, r.h)
+	scroll_area_clamp(&v.scroll, r.h)
+	anim |= scroll_area_step(&v.scroll, r.h, dt)
 	max_h := max(0, f32(d.max_len) * mw - code_w + mw * 4)
 	v.hscroll = clamp(v.hscroll, 0, max_h)
 	dc := diff_colors(th)
 	ed_focus := focused && v.focus == .Editor && !blocked
 
 	old := clip_push(dl, r)
-	first := max(0, i32((v.scroll.offset - FV_TEXT_PAD) / FV_LINE_H))
+	first := max(0, i32((scroll_shown(&v.scroll) - FV_TEXT_PAD) / FV_LINE_H))
 	last := min(n, first + i32(r.h / FV_LINE_H) + 2)
 	lo, hi, has_sel := fd_sel(d)
 	// Find hits on screen.
@@ -1030,7 +1035,7 @@ fv_draw_editor :: proc(dl: ^Draw_List, th: ^Theme, app: ^App_State, d: ^File_Doc
 	ql := i32(v.find_q_len)
 	toks := make([dynamic]Syn_Span, 0, 32, context.temp_allocator)
 	for li in first ..< last {
-		y := fv_line_y(r, li, v.scroll.offset)
+		y := fv_line_y(r, li, scroll_shown(&v.scroll))
 		s := fd_line(d, li)
 		is_cur := li == d.cur.line
 		if is_cur && !has_sel do draw_rect(dl, Rect{r.x, y, r.w, FV_LINE_H}, Color{th.text[0], th.text[1], th.text[2], th.dark ? 0.04 : 0.035})
@@ -1069,7 +1074,7 @@ fv_draw_editor :: proc(dl: ^Draw_List, th: ^Theme, app: ^App_State, d: ^File_Doc
 	if ed_focus && d.cur.line >= first && d.cur.line < last {
 		s := fd_line(d, d.cur.line)
 		cx := code_x + f32(dv_col_of(s, int(d.cur.col))) * mw - v.hscroll
-		cy := fv_line_y(r, d.cur.line, v.scroll.offset)
+		cy := fv_line_y(r, d.cur.line, scroll_shown(&v.scroll))
 		if v.marked_len > 0 {
 			m := string(v.marked[:v.marked_len])
 			mw2 := measure_text(m, DIFF_CODE_PT, .Mono)
@@ -1089,11 +1094,11 @@ fv_draw_editor :: proc(dl: ^Draw_List, th: ^Theme, app: ^App_State, d: ^File_Doc
 		if has_sel {
 			ql_line = (hi.col == 0 && hi.line > lo.line) ? hi.line - 1 : hi.line
 		} else if rect_contains(r, mx, my) && !(v.find_open && rect_contains(v.find_r, mx, my)) {
-			hl := i32(math.floor((my - r.y - FV_TEXT_PAD + v.scroll.offset) / FV_LINE_H))
+			hl := i32(math.floor((my - r.y - FV_TEXT_PAD + scroll_shown(&v.scroll)) / FV_LINE_H))
 			if hl >= first && hl < last do ql_line = hl
 		}
 		if ql_line >= first && ql_line < last {
-			qy := fv_line_y(r, ql_line, v.scroll.offset)
+			qy := fv_line_y(r, ql_line, scroll_shown(&v.scroll))
 			v.gutter_q_r = Rect{code_x - 18, qy + 2, 16, 16}
 			v.gutter_q_ln = ql_line
 			qh := rect_contains(v.gutter_q_r, mx, my)
@@ -1261,7 +1266,7 @@ fv_draw_quote_bar :: proc(dl: ^Draw_List, th: ^Theme, app: ^App_State, vp: Rect,
 	}
 	h := f32(76)
 	// Anchor cleanly below the quoted line, clamped inside the viewport.
-	y_want := fv_line_y(vp, v.quote_hi, v.scroll.offset) + 6
+	y_want := fv_line_y(vp, v.quote_hi, scroll_shown(&v.scroll)) + 6
 	y := clamp(y_want, vp.y + 10, max(vp.y + 10, vp.y + vp.h - h - 12))
 	r := Rect{vp.x + min(f32(60), max(12, vp.w - w - 12)), y, w, h}
 	v.quote_r = r
@@ -1435,7 +1440,7 @@ fv_ensure_visible :: proc(center := false) {
 			v.scroll.offset = y + FV_LINE_H - r.h + 8 + FV_TEXT_PAD
 		}
 	}
-	scroll_area_wheel(&v.scroll, 0, r.h)
+	scroll_area_clamp(&v.scroll, r.h)
 	if v.mw > 0 {
 		cw := r.w - (v.code_x - r.x) - 10
 		x := f32(dv_col_of(fd_line(d, d.cur.line), int(d.cur.col))) * v.mw
@@ -1452,7 +1457,7 @@ fv_pos_at :: proc(x, y: f32) -> Fd_Pos {
 	v := &g_fv
 	d := v.doc
 	n := fd_line_count(d)
-	line := i32(math.floor((y - v.text_r.y - FV_TEXT_PAD + v.scroll.offset) / FV_LINE_H))
+	line := i32(math.floor((y - v.text_r.y - FV_TEXT_PAD + scroll_shown(&v.scroll)) / FV_LINE_H))
 	if line < 0 do return Fd_Pos{0, 0}
 	if line >= n do return Fd_Pos{n - 1, i32(len(fd_line(d, n - 1)))}
 	col := (x - v.code_x + v.hscroll) / max(1, v.mw)
@@ -1864,11 +1869,11 @@ fv_event :: proc(app: ^App_State, ev: Event, focused: bool) -> bool {
 	#partial switch ev.kind {
 	case .Scroll:
 		if in_side {
-			scroll_area_wheel(&v.tree_scroll, ev.dy, v.tree_r.h)
+			scroll_area_wheel(&v.tree_scroll, ev.dy, v.tree_r.h, ev.phase)
 			return true
 		}
 		if in_body {
-			scroll_area_wheel(&v.scroll, ev.dy, v.text_r.h)
+			scroll_area_wheel(&v.scroll, ev.dy, v.text_r.h, ev.phase)
 			if abs(ev.dx) > 0.01 do v.hscroll = max(0, v.hscroll - ev.dx)
 			return true
 		}
@@ -1903,7 +1908,7 @@ fv_event :: proc(app: ^App_State, ev: Event, focused: bool) -> bool {
 		if in_side {
 			if scroll_area_pointer_down(&v.tree_scroll, v.tree_r, ev.x, ev.y) do return true
 			if !rect_contains(v.tree_r, ev.x, ev.y) do return true
-			i := int((ev.y - v.tree_r.y - 4 + v.tree_scroll.offset) / FV_ROW_H)
+			i := int((ev.y - v.tree_r.y - 4 + scroll_shown(&v.tree_scroll)) / FV_ROW_H)
 			if v.focus != .Filter do v.focus = .Tree
 			_ = fv_activate_row(i, (ev.mods & MOD_ALT) != 0)
 			if fv_filtering() do v.tree_cur = i
@@ -1993,7 +1998,7 @@ fv_event :: proc(app: ^App_State, ev: Event, focused: bool) -> bool {
 			// Dragging past the edges scrolls.
 			if ev.y < v.text_r.y do v.scroll.offset -= FV_LINE_H
 			if ev.y > v.text_r.y + v.text_r.h do v.scroll.offset += FV_LINE_H
-			scroll_area_wheel(&v.scroll, 0, v.text_r.h)
+			scroll_area_clamp(&v.scroll, v.text_r.h)
 			v.doc.cur = fv_pos_at(ev.x, clamp(ev.y, v.text_r.y, v.text_r.y + v.text_r.h - 1))
 			return true
 		}

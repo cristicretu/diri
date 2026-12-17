@@ -1195,10 +1195,8 @@ canvas_event :: proc(app: ^App_State, ev: Event, fr: Canvas_Frame) -> bool {
 		if ev.mods & (MOD_CMD | MOD_CTRL) != 0 {
 			c.cam = canvas_zoom_about(c.cam, fr.vp, ev.x, ev.y, math.exp(-ev.dy * 0.004), zmin(), 1)
 		} else {
-			// The platform scales trackpad scrolling up for lists; the plane follows the fingers.
-			k: f32 = i32(ev.key) == 1 ? 1.0 / 1.8 : 1
-			c.cam.x -= ev.dx * k / c.cam.z
-			c.cam.y -= ev.dy * k / c.cam.z
+			c.cam.x -= ev.dx / c.cam.z // the plane follows the fingers
+			c.cam.y -= ev.dy / c.cam.z
 		}
 		return true
 	case .Text, .IME_Marked:
@@ -1921,7 +1919,7 @@ mini_chat :: proc(dl: ^Draw_List, app: ^App_State, th: ^Theme, sm: Size_Metrics,
 	defer dl.clip = old
 	// From the newest message up until the view is full: the session opens at the end of its chat.
 	n := len(live.messages)
-	from := chat_from(live)
+	from := min(live.blank, n)
 	total: f32 = 0
 	first := n
 	for mi := n - 1; mi >= from && total < area.h; mi -= 1 {

@@ -506,14 +506,14 @@ note_press_begin :: proc(ed: ^Note_Editor_State, kind: Note_Press_Kind, block: i
 	u.press = kind
 	u.press_block = block
 	u.press_x = x
-	u.press_cy = y + ed.scroll.offset
+	u.press_cy = y + scroll_shown(&ed.scroll)
 	u.cur_x, u.cur_y = x, y
 	u.marquee = false
 }
 
 note_marquee_rect :: proc(ed: ^Note_Editor_State) -> Rect {
 	u := &ed.blk
-	ay := u.press_cy - ed.scroll.offset
+	ay := u.press_cy - scroll_shown(&ed.scroll)
 	x0, x1 := min(u.press_x, u.cur_x), max(u.press_x, u.cur_x)
 	y0, y1 := min(ay, u.cur_y), max(ay, u.cur_y)
 	return Rect{x0, y0, x1 - x0, y1 - y0}
@@ -527,7 +527,7 @@ note_marquee_update :: proc(ed: ^Note_Editor_State) {
 		return
 	}
 	// Anchor at the block the drag started from, so the range grows away from it.
-	ay := ed.blk.press_cy - ed.scroll.offset
+	ay := ed.blk.press_cy - scroll_shown(&ed.scroll)
 	if ay <= ed.blk.cur_y {
 		ed.blk.sel_anchor, ed.blk.sel_head = lo, hi
 	} else {
@@ -546,7 +546,7 @@ note_press_move :: proc(ed: ^Note_Editor_State, x, y: f32) -> bool {
 		switch u.press {
 		case .None:
 		case .Empty:
-			ay := u.press_cy - ed.scroll.offset
+			ay := u.press_cy - scroll_shown(&ed.scroll)
 			start = abs(x - u.press_x) > NOTE_PRESS_SLOP || abs(y - ay) > NOTE_PRESS_SLOP
 		case .Block:
 			// Text drags stay in their block; leaving it vertically selects blocks instead.

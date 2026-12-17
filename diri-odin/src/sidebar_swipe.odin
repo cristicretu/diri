@@ -16,6 +16,7 @@ Scroll_Phase :: enum i32 {
 	Ended     = 3,
 	Cancelled = 4,
 	Momentum  = 5,
+	Notch     = 6, // a mouse wheel's click on macOS, eased by scroll_physics.odin
 }
 
 SB_SWIPE_DECIDE  :: f32(8)    // movement before the gesture picks an axis
@@ -161,7 +162,7 @@ sb_swipe_run :: proc(app: ^App_State, idx: int, act: Sb_Swipe_Act) {
 sb_swipe_event :: proc(app: ^App_State, sg: ^Sidebar_Geom, ev: Event, list_ok: bool) -> bool {
 	s := &app.sb_swipe
 	switch Scroll_Phase(ev.phase) {
-	case .None:
+	case .None, .Notch:
 		return false
 	case .Momentum:
 		return s.ate

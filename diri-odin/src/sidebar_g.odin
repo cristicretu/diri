@@ -119,6 +119,7 @@ Sidebar_G_State :: struct {
 	row_pass:      [MAX_AGENTS]u32,
 	pass:          u32,
 	kick:          bool,
+	kicked:        [MAX_AGENTS]bool, // sent gliding in this frame (sidebar_anchor.odin)
 	menu:          Sbg_Menu,
 	wake_req_at:   i64,
 	win_h:         f32,
@@ -1169,7 +1170,7 @@ sbg_layout :: proc(app: ^App_State, sg: ^Sidebar_Geom, inner_x, inner_w, y_in, t
 	g.sched_r = sched_button_rect(g.scope_r) // sched_button.odin
 
 	emitted_split: [MAX_SPLITS]bool
-	scroll := app.sidebar_scroll.offset
+	scroll := scroll_shown(&app.sidebar_scroll)
 	emit :: proc(app: ^App_State, sg: ^Sidebar_Geom, emitted: ^[MAX_SPLITS]bool, it: Sbg_Item, in_folder: bool, x, w: f32, y: ^f32, row_h, row_step, top_y, scroll: f32) {
 		idx := int(it.idx)
 		rr := Rect{x, y^, w, row_h}
@@ -1373,6 +1374,7 @@ sbg_note_row_y :: proc(app: ^App_State, idx: int, rel_y: f32) {
 		if abs(d) > 0.5 {
 			app.agents[idx].y_off_sp.value += d
 			app.agents[idx].y_off_sp.target = 0
+			c.kicked[idx] = true
 		}
 	}
 	c.row_y[idx] = rel_y
@@ -1403,6 +1405,7 @@ sbg_handle_click :: proc(app: ^App_State, sg: ^Sidebar_Geom, x, y: f32) -> bool 
 	}
 	if sched_button_click(app, g.sched_r, x, y) do return true // sched_button.odin
 	if project_style_header_click(app, sg, x, y) do return true // project_style.odin: tile -> icon picker
+	sb_anchor_click(app, sg, x, y) // sidebar_anchor.odin
 	if sbg_tree_handle_click(app, sg, x, y) do return true // sidebar_tree.odin
 	for ri in 0 ..< sg.row_count {
 		row := sg.rows[ri]
