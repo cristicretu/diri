@@ -19,7 +19,9 @@ import "core:testing"
 // full-size copy yet and show the atlas one.
 //
 // Thumbnails register themselves each frame (zoom_thumb) with their visible rect, so clicks hit
-// what was drawn and the closing flight lands where the thumbnail is now, even after a scroll.
+// what was drawn and the closing flight lands where the thumbnail is now, even after a scroll. One
+// scrolled out of view isn't drawn and can't say where it is, so its place is remembered together
+// with the scroll it was seen at and moves along with the list from there (zoom_src).
 // ═════════════════════════════════════════════════════════════════════════════
 
 ZOOM_MAX_THUMBS :: 32
@@ -27,6 +29,7 @@ ZOOM_KEY_COMPOSER :: u64(1) << 60
 ZOOM_KEY_CHAT :: u64(2) << 60
 ZOOM_KEY_WHATS_NEW :: u64(3) << 60 // whats_new.odin
 ZOOM_KEY_MARKDOWN :: u64(4) << 60
+ZOOM_KEY_TOOL :: u64(5) << 60 // tool_inspector.odin
 ZOOM_KEY_KIND :: u64(15) << 60
 ZOOM_MARGIN :: f32(40)
 ZOOM_RADIUS :: f32(8)
@@ -52,7 +55,10 @@ Attachment_Zoom :: struct {
 	is_video:      bool,
 	path:          string,
 	key:           u64,
-	src:           Rect,
+	src:           Rect, // where the thumbnail was drawn last
+	src_off:       f32, // its list's scroll offset then
+	src_clip:      Rect, // the part of the window its list shows in; zero = all of it
+	src_drawn:     bool, // this frame
 	src_cover:     bool,
 	src_radius:    f32,
 	t:             Spring, // 0 at the thumbnail .. 1 filling the window
@@ -100,12 +106,20 @@ zoom_thumb :: proc(dl: ^Draw_List, r: Rect, path: string, key: u64, cover: bool,
 		g_zoom.cur_n += 1
 	}
 	if g_zoom.active && key == g_zoom.key && path == g_zoom.path {
-		g_zoom.src = r
+		zoom_src_at(dl, r)
 		g_zoom.src_cover = cover
 		g_zoom.src_radius = radius
 		return true
 	}
 	return false
+}
+
+// The open image's thumbnail is drawn here this frame.
+zoom_src_at :: proc(dl: ^Draw_List, r: Rect) {
+	g_zoom.src = r
+	g_zoom.src_off = zoom_scroll(g_zoom.key)
+	g_zoom.src_clip = dl.clip.w >= 0 && dl.clip.h >= 0 ? dl.clip : {}
+	g_zoom.src_drawn = true
 }
 
 // Last frame's thumbnail under the pointer, for the click and the hand cursor.
@@ -118,10 +132,31 @@ zoom_thumb_at :: proc(x, y: f32) -> ^Zoom_Thumb {
 }
 
 zoom_open :: proc(t: ^Zoom_Thumb) {
-	zoom_open_image(zoom_thumb_path(t), t.key, t.r, t.cover, t.radius, t.is_video)
+	zoom_open_image(zoom_thumb_path(t), t.key, t.r, t.cover, t.radius, {}, t.is_video)
 }
 
-zoom_open_image :: proc(path: string, key: u64, r: Rect, cover: bool, radius: f32, is_video: bool = false) {
+// Scroll offset of the list the thumbnail with this key is in; 0 for the composer, which doesn't scroll them.
+zoom_scroll :: proc(key: u64) -> f32 {
+	switch key & ZOOM_KEY_KIND {
+	case ZOOM_KEY_CHAT:
+		if pane := int(key >> 40 & 0xff); pane > 0 && pane <= MAX_SPLIT_PANES do return g_app.split_vis.pane_scrolls[pane - 1].offset
+		return g_app.chat_scroll.offset
+	case ZOOM_KEY_MARKDOWN, ZOOM_KEY_TOOL:
+		return chat_active_scroll(&g_app).offset
+	case ZOOM_KEY_WHATS_NEW:
+		return g_wn.scroll
+	}
+	return 0
+}
+
+// Where the thumbnail is now, on screen or not.
+zoom_src :: proc() -> Rect {
+	r := g_zoom.src
+	if !g_zoom.src_drawn do r.y += g_zoom.src_off - zoom_scroll(g_zoom.key)
+	return r
+}
+
+zoom_open_image :: proc(path: string, key: u64, r: Rect, cover: bool, radius: f32, clip: Rect = {}, is_video: bool = false) {
 	if g_zoom.vid_opened && (!is_video || g_zoom.path != path) {
 		diri_os_video_close()
 		g_zoom.vid_opened = false
@@ -139,6 +174,7 @@ zoom_open_image :: proc(path: string, key: u64, r: Rect, cover: bool, radius: f3
 		when !ODIN_TEST { g_zoom.reduce = diri_os_reduce_motion() }
 	}
 	g_zoom.src, g_zoom.src_cover, g_zoom.src_radius = r, cover, radius
+	g_zoom.src_off, g_zoom.src_clip = zoom_scroll(key), clip
 	g_zoom.open = true
 	g_zoom.active = true
 	g_zoom.t.target = 1
@@ -194,93 +230,96 @@ zoom_fmt_time :: proc(buf: []u8, ms: f64) -> string {
 // interacts with playback while clicking outside or Esc closes), and nothing reaches the app
 // underneath. Closed: a click on a thumbnail opens it.
 zoom_event :: proc(app: ^App_State, ev: Event) -> bool {
-	if g_zoom.open {
-		#partial switch ev.kind {
-		case .Mouse_Down:
-			if g_zoom.is_video && g_zoom.vid_opened {
-				if g_zoom.vid_play_r.w > 0 && rect_contains(g_zoom.vid_play_r, ev.x, ev.y) {
-					g_zoom.vid_playing = !g_zoom.vid_playing
-					diri_os_video_set_playing(g_zoom.vid_playing)
-					return true
-				}
-				if g_zoom.vid_mute_r.w > 0 && rect_contains(g_zoom.vid_mute_r, ev.x, ev.y) {
-					g_zoom.vid_muted = !g_zoom.vid_muted
-					diri_os_video_set_muted(g_zoom.vid_muted)
-					return true
-				}
-				if g_zoom.vid_scrub_r.w > 0 && rect_contains(Rect{g_zoom.vid_scrub_r.x - 6, g_zoom.vid_scrub_r.y - 10, g_zoom.vid_scrub_r.w + 12, g_zoom.vid_scrub_r.h + 20}, ev.x, ev.y) {
-					g_zoom.vid_scrubbing = true
-					zoom_vid_seek_at_x(ev.x)
-					return true
-				}
-				if g_zoom.vid_bar_r.w > 0 && rect_contains(g_zoom.vid_bar_r, ev.x, ev.y) {
-					return true
-				}
-				if g_zoom.vid_rect.w > 0 && rect_contains(g_zoom.vid_rect, ev.x, ev.y) {
-					g_zoom.vid_playing = !g_zoom.vid_playing
-					diri_os_video_set_playing(g_zoom.vid_playing)
-					return true
-				}
+	if !g_zoom.open do return false
+	#partial switch ev.kind {
+	case .Mouse_Down:
+		if g_zoom.is_video && g_zoom.vid_opened {
+			if g_zoom.vid_play_r.w > 0 && rect_contains(g_zoom.vid_play_r, ev.x, ev.y) {
+				g_zoom.vid_playing = !g_zoom.vid_playing
+				diri_os_video_set_playing(g_zoom.vid_playing)
+				return true
 			}
-			zoom_close()
-			return true
-		case .Mouse_Move:
-			if g_zoom.is_video && g_zoom.vid_scrubbing {
+			if g_zoom.vid_mute_r.w > 0 && rect_contains(g_zoom.vid_mute_r, ev.x, ev.y) {
+				g_zoom.vid_muted = !g_zoom.vid_muted
+				diri_os_video_set_muted(g_zoom.vid_muted)
+				return true
+			}
+			if g_zoom.vid_scrub_r.w > 0 && rect_contains(Rect{g_zoom.vid_scrub_r.x - 6, g_zoom.vid_scrub_r.y - 10, g_zoom.vid_scrub_r.w + 12, g_zoom.vid_scrub_r.h + 20}, ev.x, ev.y) {
+				g_zoom.vid_scrubbing = true
 				zoom_vid_seek_at_x(ev.x)
 				return true
 			}
-			return false
-		case .Mouse_Up:
-			g_zoom.vid_scrubbing = false
-			return true
-		case .Right_Mouse_Down, .Middle_Click:
-			zoom_close()
-			return true
-		case .Key_Down:
-			if g_zoom.is_video && g_zoom.vid_opened {
-				if ev.key == .Escape {
-					zoom_close()
-				} else if ev.key == .Space {
-					g_zoom.vid_playing = !g_zoom.vid_playing
-					diri_os_video_set_playing(g_zoom.vid_playing)
-				} else if ev.key == .Left {
-					ms := max(0.0, g_zoom.vid_time_ms - 5000.0)
-					g_zoom.vid_time_ms = ms
-					diri_os_video_seek_ms(ms)
-				} else if ev.key == .Right {
-					ms := g_zoom.vid_dur_ms > 0 ? min(g_zoom.vid_dur_ms, g_zoom.vid_time_ms + 5000.0) : g_zoom.vid_time_ms + 5000.0
-					g_zoom.vid_time_ms = ms
-					diri_os_video_seek_ms(ms)
-				}
+			if g_zoom.vid_bar_r.w > 0 && rect_contains(g_zoom.vid_bar_r, ev.x, ev.y) {
 				return true
 			}
-			if ev.key == .Escape || ev.key == .Space || ev.key == .Enter do zoom_close()
-			return true
-		case .Text:
-			if g_zoom.is_video && g_zoom.vid_opened && ev.text_len == 1 {
-				c := ev.text[0]
-				if c == 'm' || c == 'M' {
-					g_zoom.vid_muted = !g_zoom.vid_muted
-					diri_os_video_set_muted(g_zoom.vid_muted)
-				} else if c == ' ' {
-					g_zoom.vid_playing = !g_zoom.vid_playing
-					diri_os_video_set_playing(g_zoom.vid_playing)
-				}
+			if g_zoom.vid_rect.w > 0 && rect_contains(g_zoom.vid_rect, ev.x, ev.y) {
+				g_zoom.vid_playing = !g_zoom.vid_playing
+				diri_os_video_set_playing(g_zoom.vid_playing)
+				return true
 			}
-			return true
-		case .IME_Marked, .Scroll:
+		}
+		zoom_close()
+		return true
+	case .Mouse_Move:
+		if g_zoom.is_video && g_zoom.vid_scrubbing {
+			zoom_vid_seek_at_x(ev.x)
 			return true
 		}
 		return false
-	}
-	if ev.kind == .Mouse_Down && ev.mods == 0 && app.beh.overlay_count == 0 && !history_is_open() {
-		// Over What's New only its own pictures open: the page under it is out of reach.
-		if t := zoom_thumb_at(ev.x, ev.y); t != nil && (!whats_new_is_open() || t.key & ZOOM_KEY_KIND == ZOOM_KEY_WHATS_NEW) {
-			zoom_open(t)
+	case .Mouse_Up:
+		g_zoom.vid_scrubbing = false
+		return true
+	case .Right_Mouse_Down, .Middle_Click:
+		zoom_close()
+		return true
+	case .Key_Down:
+		if g_zoom.is_video && g_zoom.vid_opened {
+			if ev.key == .Escape {
+				zoom_close()
+			} else if ev.key == .Space {
+				g_zoom.vid_playing = !g_zoom.vid_playing
+				diri_os_video_set_playing(g_zoom.vid_playing)
+			} else if ev.key == .Left {
+				ms := max(0.0, g_zoom.vid_time_ms - 5000.0)
+				g_zoom.vid_time_ms = ms
+				diri_os_video_seek_ms(ms)
+			} else if ev.key == .Right {
+				ms := g_zoom.vid_dur_ms > 0 ? min(g_zoom.vid_dur_ms, g_zoom.vid_time_ms + 5000.0) : g_zoom.vid_time_ms + 5000.0
+				g_zoom.vid_time_ms = ms
+				diri_os_video_seek_ms(ms)
+			}
 			return true
 		}
+		if ev.key == .Escape || ev.key == .Space || ev.key == .Enter do zoom_close()
+		return true
+	case .Text:
+		if g_zoom.is_video && g_zoom.vid_opened && ev.text_len == 1 {
+			c := ev.text[0]
+			if c == 'm' || c == 'M' {
+				g_zoom.vid_muted = !g_zoom.vid_muted
+				diri_os_video_set_muted(g_zoom.vid_muted)
+			} else if c == ' ' {
+				g_zoom.vid_playing = !g_zoom.vid_playing
+				diri_os_video_set_playing(g_zoom.vid_playing)
+			}
+		}
+		return true
+	case .IME_Marked, .Scroll:
+		return true
 	}
 	return false
+}
+
+// A press on a picture opens it. What's New's pictures sit on its sheet, all others on the
+// session's: one under another layer is out of reach.
+zoom_thumb_event :: proc(app: ^App_State, ev: Event, drawn_y: f32) -> bool {
+	if g_zoom.open || ev.kind != .Mouse_Down || ev.mods != 0 do return false
+	t := zoom_thumb_at(ev.x, drawn_y)
+	if t == nil do return false
+	on: Layer = t.key & ZOOM_KEY_KIND == ZOOM_KEY_WHATS_NEW ? .Whats_New : .Sheet
+	if layer_at(app, ev.x, ev.y) != on do return false
+	zoom_open(t)
+	return true
 }
 
 zoom_hovering_thumb :: proc(x, y: f32) -> bool {
@@ -342,6 +381,7 @@ zoom_frame :: proc(dl: ^Draw_List, th: ^Theme, width, height, dt: f32, mx: f32 =
 		g_zoom.prev = g_zoom.cur
 		g_zoom.prev_n = g_zoom.cur_n
 		g_zoom.cur_n = 0
+		g_zoom.src_drawn = false
 	}
 	if !g_zoom.active do return false
 
@@ -410,7 +450,8 @@ zoom_frame :: proc(dl: ^Draw_List, th: ^Theme, width, height, dt: f32, mx: f32 =
 	pc := clamp(p, 0, 1)
 	fit_h := g_zoom.is_video ? max(120, height - 56) : height
 	dst := zoom_fit_rect(nat_w, nat_h, width, fit_h)
-	r := g_zoom.reduce ? dst : lerp_rect(g_zoom.src, dst, p)
+	src := zoom_src()
+	r := g_zoom.reduce ? dst : lerp_rect(src, dst, p)
 	radius := g_zoom.reduce ? ZOOM_RADIUS : g_zoom.src_radius + (ZOOM_RADIUS - g_zoom.src_radius) * pc
 	img_a := g_zoom.reduce ? pc : 1
 	// A thumbnail that shows the whole image keeps doing so; a cropped one opens up.
@@ -422,6 +463,8 @@ zoom_frame :: proc(dl: ^Draw_List, th: ^Theme, width, height, dt: f32, mx: f32 =
 	defer dl.clip, dl.fade = old_clip, old_fade
 
 	draw_rect(dl, Rect{0, 0, width, height}, Color{0, 0, 0, ZOOM_SCRIM * pc})
+	// Near the thumbnail it shows only where its list does, so one that scrolled away goes under the header with it.
+	if c := g_zoom.src_clip; !g_zoom.reduce && c.w > 0 && c.h > 0 do _ = clip_push(dl, lerp_rect(c, Rect{0, 0, width, height}, pc))
 	draw_shadow(dl, r, radius, 28.0, 6.0, Color{0, 0, 0, 0.28 * pc * img_a})
 	if g_zoom.is_video {
 		g_zoom.vid_rect = r

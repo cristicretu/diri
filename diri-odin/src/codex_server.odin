@@ -114,7 +114,8 @@ Codex_Run :: struct {
 	resend_at_ms:  i64, // a steer the ended turn never read goes out as a new turn then
 	sample_id:     int, // optional thread/sample while the finished turn is idle
 	sample_until:  i64,
-	skills_id:     int, // skills/list request, for the "/" menu (agent_commands.odin)
+	skills_id:       int, // skills/list request, for the "/" menu (agent_commands.odin)
+	last_subagent:   string, // most recent collabAgentToolCall id for parentless subAgentActivity
 }
 
 @(private = "file")
@@ -141,7 +142,7 @@ codex_server_run_free :: proc(j: ^Daemon_Job) {
 	if r == nil do return
 	delete(r.thread_id); delete(r.turn_id); delete(r.load_sid); delete(r.cwd); delete(r.model)
 	delete(r.effort); delete(r.prompt); delete(r.fresh_prompt); delete(r.images); delete(r.error)
-	delete(r.thought_item); delete(r.thought); delete(r.ask_id); delete(r.ask_json)
+	delete(r.thought_item); delete(r.thought); delete(r.ask_id); delete(r.ask_json); delete(r.last_subagent)
 	for &it in r.items do cx_item_destroy(&it)
 	delete(r.items)
 	for &p in r.perms do cx_pending_destroy(&p)
@@ -288,9 +289,9 @@ codex_server_job_begin :: proc(d: ^Daemon, job: ^Daemon_Job, spec: Model_Spec, p
 	r.mode = perm_mode_effective(.Codex, mode)
 	r.images = codex_server_images(attachments)
 	if tidx := store_find_thread(&d.state, job.thread_id); tidx >= 0 do r.load_sid = strings.clone(d.state.threads[tidx].codex_sid)
-	// Output deltas are for terminals; the thread shows commands as steps.
+	// Keep output and reasoning deltas enabled so expanded tool cards stream live output & diffs.
 	r.init_id = cx_request(job, "initialize", fmt.tprintf(
-		`{{"clientInfo":{{"name":"diri","title":"Diri","version":"%s"}},"capabilities":{{"experimentalApi":true,"optOutNotificationMethods":["item/commandExecution/outputDelta","item/fileChange/outputDelta","command/exec/outputDelta","process/outputDelta","item/reasoning/textDelta","remoteControl/status/changed"]}}}}`,
+		`{{"clientInfo":{{"name":"diri","title":"Diri","version":"%s"}},"capabilities":{{"experimentalApi":true,"optOutNotificationMethods":["remoteControl/status/changed"]}}}}`,
 		len(DIRI_BUILD_TAG) > 0 ? DIRI_BUILD_TAG : "dev",
 	))
 }
@@ -754,24 +755,120 @@ cx_item_step :: proc(it: ^Codex_Item) -> string {
 // The item's kind for the work log (work_log.odin); a command Codex read as a read or search
 // keeps the label's verb.
 @(private = "file")
-cx_item_meta :: proc(it: ^Codex_Item) -> Step_Meta {
+cx_item_meta :: proc(it: ^Codex_Item, completed := false, exit_code: i32 = 0, has_exit := false) -> Step_Meta {
+	st := Step_Status.Running
+	if it.denied do st = .Denied
+	else if it.failed || (has_exit && exit_code != 0) do st = .Failed
+	else if completed do st = .Done
 	switch it.kind {
 	case "commandExecution":
 		k := step_tool_kind_from_label(it.base)
-		return {kind = k == .Read || k == .Search ? k : .Command}
+		return {kind = k == .Read || k == .Search ? k : .Command, status = st, exit_code = exit_code, has_exit = has_exit}
 	case "fileChange":
-		return {kind = .Edit, add = i32(it.adds), del = i32(it.dels)}
+		return {kind = .Edit, add = i32(it.adds), del = i32(it.dels), status = st}
 	case "webSearch":
-		return {kind = .Web}
+		return {kind = .Web, status = st}
 	case "imageView":
-		return {kind = .Read}
+		return {kind = .Read, status = st}
 	}
-	return {kind = .Other}
+	return {kind = .Other, status = st}
+}
+
+@(private = "file")
+cx_item_detail :: proc(it: ^Codex_Item, item: json.Object, meta: Step_Meta) -> (d: Tool_Detail, ok: bool) {
+	a := context.temp_allocator
+	d.tool_id = strings.clone(it.id, a)
+	d.tool_name = strings.clone(it.kind, a)
+	d.kind = meta.kind
+	d.status = meta.status
+	d.add = meta.add
+	d.del = meta.del
+	d.exit_code = meta.exit_code
+	d.has_exit = meta.has_exit
+	switch it.kind {
+	case "commandExecution":
+		raw_cmd := codex_server_unwrap_command(json_obj_str(item, "command", ""))
+		if len(raw_cmd) > 0 do d.command = strings.clone(raw_cmd, a)
+		if raw_out := json_obj_str(item, "aggregatedOutput", ""); len(raw_out) > 0 {
+			c, tr, _, _ := tool_output_clean(raw_out, a)
+			d.output = c
+			d.output_truncated = tr
+		}
+		if acts, has_a := cx_arr(item, "commandActions"); has_a && len(acts) == 1 {
+			if ao, is_o := acts[0].(json.Object); is_o {
+				if p := json_obj_str(ao, "path", ""); len(p) > 0 do d.file_path = strings.clone(p, a)
+				if q := json_obj_str(ao, "query", ""); len(q) > 0 do d.pattern = strings.clone(q, a)
+			}
+		}
+		return d, true
+	case "fileChange":
+		if len(it.path) > 0 do d.file_path = strings.clone(it.path, a)
+		if changes, has_c := cx_arr(item, "changes"); has_c && len(changes) > 0 {
+			sb := strings.builder_make(a)
+			for cv, ci in changes {
+				co := cv.(json.Object) or_continue
+				df := json_obj_str(co, "diff", "")
+				if len(df) == 0 do continue
+				if ci > 0 && len(changes) > 1 {
+					fmt.sbprintf(&sb, "@@ %s @@\n", json_obj_str(co, "path", ""))
+				}
+				strings.write_string(&sb, df)
+				if df[len(df) - 1] != '\n' do strings.write_byte(&sb, '\n')
+			}
+			d.diff_text = strings.to_string(sb)
+		}
+		return d, true
+	case "webSearch":
+		if q := json_obj_str(item, "query", ""); len(q) > 0 do d.pattern = strings.clone(q, a)
+		return d, true
+	case "mcpToolCall", "dynamicToolCall":
+		if av, has_a := item["arguments"]; has_a {
+			if ao, is_o := av.(json.Object); is_o {
+				if b, err := json.marshal(ao, json.Marshal_Options{pretty = true, use_spaces = true, spaces = 2}, a); err == nil {
+					d.command = string(b)
+				}
+			} else if as, is_s := av.(json.String); is_s {
+				d.command = strings.clone(as, a)
+			}
+		}
+		if rv, has_r := item["result"]; has_r {
+			if rs, is_s := rv.(json.String); is_s {
+				c, tr, _, _ := tool_output_clean(rs, a)
+				d.output = c
+				d.output_truncated = tr
+			} else if b, err := json.marshal(rv, json.Marshal_Options{pretty = true, use_spaces = true, spaces = 2}, a); err == nil {
+				c, tr, _, _ := tool_output_clean(string(b), a)
+				d.output = c
+				d.output_truncated = tr
+			}
+		}
+		return d, true
+	case "imageView":
+		if p := json_obj_str(item, "path", ""); len(p) > 0 {
+			d.file_path = strings.clone(p, a)
+			d.images = make([dynamic]string, 0, 1, a)
+			append(&d.images, strings.clone(p, a))
+		}
+		return d, true
+	}
+	return {}, false
+}
+
+@(private = "file")
+cx_find_step_idx :: proc(job: ^Daemon_Job, item_id: string) -> int {
+	if len(item_id) == 0 do return -1
+	for i in 0 ..< job.tool_step_count {
+		ref := &job.tool_steps[i]
+		if ref.id_len == len(item_id) && string(ref.id_buf[:ref.id_len]) == item_id {
+			return ref.step_idx
+		}
+	}
+	return -1
 }
 
 @(private = "file")
 cx_turn_msg :: proc(d: ^Daemon, job: ^Daemon_Job) -> (^Store_Thread, ^Store_Message) {
-	tidx := store_find_thread(&d.state, job.thread_id)
+	tidx := store_find_thread_near(&d.state, job.thread_id, &job.thread_at)
 	if tidx < 0 do return nil, nil
 	th := &d.state.threads[tidx]
 	if job.msg_idx < 0 || job.msg_idx >= len(th.messages) do return th, nil
@@ -779,12 +876,23 @@ cx_turn_msg :: proc(d: ^Daemon, job: ^Daemon_Job) -> (^Store_Thread, ^Store_Mess
 }
 
 @(private = "file")
-cx_show_item :: proc(d: ^Daemon, job: ^Daemon_Job, it: ^Codex_Item) {
+cx_show_item :: proc(d: ^Daemon, job: ^Daemon_Job, it: ^Codex_Item, item: json.Object = nil, completed := false) {
 	th, msg := cx_turn_msg(d, job)
 	if msg == nil || len(it.base) == 0 do return
 	job.had_tool_steps = true
 	if len(msg.text) > 0 do daemon_demote_text_into_steps(d, th, job, msg)
-	daemon_record_or_upgrade_tool_step(d, th, job, msg, Stream_Tool_Use{id = it.id, label = cx_item_step(it), meta = cx_item_meta(it)})
+	has_ec := item != nil && ("exitCode" in item)
+	ec := item != nil ? i32(json_obj_int(item, "exitCode", 0)) : 0
+	meta := cx_item_meta(it, completed, ec, has_ec)
+	det, has_det := Tool_Detail{}, false
+	if item != nil do det, has_det = cx_item_detail(it, item, meta)
+	daemon_record_or_upgrade_tool_step(d, th, job, msg, Stream_Tool_Use{
+		id         = it.id,
+		label      = cx_item_step(it),
+		meta       = meta,
+		detail     = det,
+		has_detail = has_det,
+	})
 }
 
 @(private = "file")
@@ -800,9 +908,7 @@ cx_append_text :: proc(d: ^Daemon, job: ^Daemon_Job, txt: string) {
 		job.turn_text_start = len(msg.text)
 	}
 	job.need_para_break = false
-	combined := strings.concatenate({msg.text, delta})
-	delete(msg.text)
-	msg.text = combined
+	store_message_append_text(msg, delta)
 	daemon_broadcast_delta(d, th.id, job.msg_idx, delta)
 }
 
@@ -822,22 +928,34 @@ cx_thought_delta :: proc(d: ^Daemon, job: ^Daemon_Job, item_id, txt: string) {
 		cx_end_thought(r)
 	}
 	if len(msg.text) > 0 do job.need_para_break = true
-	if r.thought_step >= 0 && len(r.thought) >= CODEX_SERVER_THOUGHT_LABEL * 2 do return // label is settled
+	if r.thought_step >= 0 && len(r.thought) >= TOOL_DETAIL_MAX_OUTPUT do return
 	append(&r.thought, ..transmute([]u8)txt)
 	s, _ := strings.remove_all(string(r.thought[:]), "**", context.temp_allocator)
 	label := cx_clip(s, CODEX_SERVER_THOUGHT_LABEL)
 	if len(label) == 0 do return
 	if r.thought_step >= 0 && r.thought_step < len(msg.steps) {
-		if msg.steps[r.thought_step] != label {
+		if msg.steps[r.thought_step] != label && len(r.thought) <= CODEX_SERVER_THOUGHT_LABEL * 2 {
 			delete(msg.steps[r.thought_step])
 			msg.steps[r.thought_step] = strings.clone(label)
-			daemon_broadcast_replace_step(d, th.id, job.msg_idx, r.thought_step, label)
+			daemon_broadcast_replace_step(d, th.id, job.msg_idx, r.thought_step, label, {kind = .Thinking})
+		}
+		if len(r.thought) > CODEX_SERVER_THOUGHT_LABEL {
+			det := Tool_Detail{
+				msg_idx   = job.msg_idx,
+				step_idx  = r.thought_step,
+				tool_name = "Thinking",
+				kind      = .Thinking,
+				status    = .Done,
+				output    = string(r.thought[:]),
+			}
+			tool_detail_upsert(th.id, det, false)
+			daemon_broadcast_tool_detail(d, th.id, det)
 		}
 	} else {
 		r.thought_step = len(msg.steps)
 		append(&msg.steps, strings.clone(label))
-		msg_step_meta_set(msg, r.thought_step, {kind = .Narration})
-		daemon_broadcast_step(d, th.id, job.msg_idx, label, {kind = .Narration})
+		msg_step_meta_set(msg, r.thought_step, {kind = .Thinking})
+		daemon_broadcast_step(d, th.id, job.msg_idx, label, {kind = .Thinking})
 	}
 }
 
@@ -873,7 +991,69 @@ cx_on_item :: proc(d: ^Daemon, job: ^Daemon_Job, params: json.Object, completed:
 	case "userMessage":
 		if !completed do _ = live_taken(d, job, "steer") // in the order they were sent
 		return
-	case "hookPrompt", "plan", "subAgentActivity", "functionCallOutput", "enteredReviewMode", "exitedReviewMode", "sleep":
+	case "hookPrompt", "plan", "functionCallOutput", "enteredReviewMode", "exitedReviewMode", "sleep":
+		return
+	case "subAgentActivity":
+		// Codex subagent live child step -> attach to the parent collabAgentToolCall row.
+		th, msg := cx_turn_msg(d, job)
+		if th == nil || msg == nil do return
+		pid := json_obj_str(item, "parentId", "")
+		if len(pid) == 0 do pid = json_obj_str(item, "callId", "")
+		if len(pid) == 0 do pid = json_obj_str(item, "collabCallId", "")
+		if len(pid) == 0 do pid = r.last_subagent
+		if len(pid) == 0 do return
+		lbl := json_obj_str(item, "summary", "")
+		if len(lbl) == 0 do lbl = json_obj_str(item, "title", "")
+		if len(lbl) == 0 do lbl = json_obj_str(item, "label", "")
+		if len(lbl) == 0 do lbl = json_obj_str(item, "action", "")
+		if len(lbl) == 0 do lbl = json_obj_str(item, "text", "")
+		lbl = strings.trim_space(lbl)
+		if len(lbl) == 0 do return
+		if nl := strings.index_byte(lbl, '\n'); nl >= 0 do lbl = strings.trim_space(lbl[:nl])
+		rec := subagent_make_record('C', {pid, "", lbl}, context.temp_allocator)
+		if msg_step_append(msg, rec, {}) {
+			daemon_broadcast_step(d, th.id, job.msg_idx, rec)
+		}
+		return
+	case "collabAgentToolCall":
+		th, msg := cx_turn_msg(d, job)
+		if th == nil || msg == nil do return
+		if r.thought_step >= 0 do cx_end_thought(r)
+		if len(msg.text) > 0 do daemon_demote_text_into_steps(d, th, job, msg)
+		job.had_tool_steps = true
+		if !completed {
+			cx_set(&r.last_subagent, id)
+			role := json_obj_str(item, "agent", "")
+			if len(role) == 0 do role = json_obj_str(item, "role", "")
+			if len(role) == 0 do role = json_obj_str(item, "agentType", "")
+			if len(role) == 0 do role = "codex"
+			desc := json_obj_str(item, "description", "")
+			if len(desc) == 0 do desc = json_obj_str(item, "prompt", "")
+			if len(desc) == 0 do desc = json_obj_str(item, "title", "")
+			if len(desc) == 0 do desc = "Subagent task"
+			desc = strings.trim_space(desc)
+			if nl := strings.index_byte(desc, '\n'); nl >= 0 do desc = strings.trim_space(desc[:nl])
+			if len(desc) > 160 do desc = desc[:160]
+			rec := subagent_make_record('S', {id, fmt.tprintf("%d", diri_now_unix()), "0", role, desc}, context.temp_allocator)
+			if msg_step_append(msg, rec, {}) {
+				daemon_broadcast_step(d, th.id, job.msg_idx, rec)
+			}
+		} else {
+			status := "done"
+			switch json_obj_str(item, "status", "") {
+			case "failed", "error": status = "failed"
+			case "declined", "cancelled", "stopped": status = "stopped"
+			}
+			dur := json_obj_i64(item, "durationMs", 0)
+			report := json_obj_str(item, "output", "")
+			if len(report) == 0 do report = json_obj_str(item, "result", "")
+			if len(report) == 0 do report = json_obj_str(item, "summary", "")
+			if len(report) == 0 do report = json_obj_str(item, "text", "")
+			rec := subagent_make_record('R', {id, status, fmt.tprintf("%d", dur), strings.trim_space(report)}, context.temp_allocator)
+			if msg_step_append(msg, rec, {}) {
+				daemon_broadcast_step(d, th.id, job.msg_idx, rec)
+			}
+		}
 		return
 	case "reasoning":
 		if completed && r.thought_item == id do cx_end_thought(r)
@@ -903,7 +1083,7 @@ cx_on_item :: proc(d: ^Daemon, job: ^Daemon_Job, params: json.Object, completed:
 	case "failed":   it.failed = true
 	case "declined": it.denied = true
 	}
-	cx_show_item(d, job, it)
+	cx_show_item(d, job, it, item, completed)
 	cx_trace_item(job, it, item, completed)
 }
 
@@ -942,8 +1122,26 @@ cx_on_notification :: proc(d: ^Daemon, job: ^Daemon_Job, method: string, params:
 		it.streamed = true
 		if r.thought_step >= 0 do cx_end_thought(r)
 		cx_append_text(d, job, json_obj_str(params, "delta", ""))
-	case "item/reasoning/summaryTextDelta":
+	case "item/reasoning/summaryTextDelta", "item/reasoning/textDelta":
 		cx_thought_delta(d, job, json_obj_str(params, "itemId", ""), json_obj_str(params, "delta", ""))
+	case "item/commandExecution/outputDelta":
+		th, _ := cx_turn_msg(d, job)
+		if th == nil do return
+		sidx := cx_find_step_idx(job, json_obj_str(params, "itemId", ""))
+		if delta := json_obj_str(params, "delta", ""); sidx >= 0 && len(delta) > 0 {
+			if det, ok := tool_detail_append_output(th.id, job.msg_idx, sidx, delta); ok {
+				daemon_broadcast_tool_detail(d, th.id, det)
+			}
+		}
+	case "item/fileChange/outputDelta":
+		th, _ := cx_turn_msg(d, job)
+		if th == nil do return
+		sidx := cx_find_step_idx(job, json_obj_str(params, "itemId", ""))
+		if delta := json_obj_str(params, "delta", ""); sidx >= 0 && len(delta) > 0 {
+			if det, ok := tool_detail_append_diff(th.id, job.msg_idx, sidx, delta); ok {
+				daemon_broadcast_tool_detail(d, th.id, det)
+			}
+		}
 	case "item/reasoning/summaryPartAdded":
 		cx_end_thought(r)
 	case "item/started":

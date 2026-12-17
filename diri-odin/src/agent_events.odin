@@ -20,6 +20,7 @@ package diri
 import "base:runtime"
 import "core:encoding/json"
 import "core:fmt"
+import "core:os"
 import "core:strings"
 import "core:sync"
 import "core:testing"
@@ -85,9 +86,126 @@ AGENT_EVENTS_MAX_PERMISSIONS :: 16
 AGENT_EVENTS_MAX_WIRE_BYTES  :: 256 * 1024
 
 g_agent_events: map[string]^Agent_Thread_Events
+g_agent_events_loaded: map[string]bool
+g_agent_events_dir_override: string
 // The app and the daemon each touch the store from one thread, but tests run daemons in parallel:
 // an insert that grows the map under a concurrent lookup loses entries. Uncontended in the app.
 g_agent_events_mu: sync.Mutex
+
+@(private = "file")
+ae_safe_tid :: proc(tid: string, allocator := context.temp_allocator) -> string {
+	sb := strings.builder_make(0, len(tid), allocator)
+	for i in 0 ..< len(tid) {
+		c := tid[i]
+		ok := (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || (c >= '0' && c <= '9') || c == '-' || c == '_' || c == '.'
+		strings.write_byte(&sb, ok ? c : '_')
+	}
+	return strings.to_string(sb)
+}
+
+@(private = "file")
+ae_store_dir :: proc(allocator := context.temp_allocator) -> string {
+	if len(g_agent_events_dir_override) > 0 do return g_agent_events_dir_override
+	return fmt.aprintf("%s/agent-events", diri_data_dir(context.temp_allocator), allocator = allocator)
+}
+
+@(private = "file")
+ae_store_path :: proc(tid: string, allocator := context.temp_allocator) -> string {
+	return fmt.aprintf("%s/%s.json", ae_store_dir(context.temp_allocator), ae_safe_tid(tid, context.temp_allocator), allocator = allocator)
+}
+
+@(private = "file")
+ae_save_locked :: proc(tid: string, st: ^Agent_Thread_Events) {
+	if len(tid) == 0 || st == nil do return
+	// Avoid writing to real user data dir during unit tests unless overridden.
+	when ODIN_TEST {
+		if len(g_agent_events_dir_override) == 0 do return
+	}
+	dir := ae_store_dir(context.temp_allocator)
+	if !os.exists(dir) do _ = os.make_directory(dir)
+	sb := strings.builder_make(0, 1024, context.temp_allocator)
+	strings.write_string(&sb, `{"v":1,"todos":[`)
+	for &td, i in st.todos {
+		if i > 0 do strings.write_byte(&sb, ',')
+		strings.write_string(&sb, `{"text":`)
+		json_write_str(&sb, td.text)
+		if len(td.active_form) > 0 {
+			strings.write_string(&sb, `,"active_form":`)
+			json_write_str(&sb, td.active_form)
+		}
+		fmt.sbprintf(&sb, `,"status":%d}`, int(td.status))
+	}
+	strings.write_byte(&sb, ']')
+	if len(st.plan) > 0 {
+		strings.write_string(&sb, `,"plan":`)
+		json_write_str(&sb, st.plan)
+	}
+	if len(st.plan_tool_id) > 0 {
+		strings.write_string(&sb, `,"plan_tool_id":`)
+		json_write_str(&sb, st.plan_tool_id)
+	}
+	strings.write_byte(&sb, '}')
+	data := strings.to_string(sb)
+	path := ae_store_path(tid, context.temp_allocator)
+	_ = diri_atomic_write_file(strings.clone_to_cstring(path, context.temp_allocator), raw_data(data), i32(len(data)))
+}
+
+@(private = "file")
+ae_load_locked :: proc(tid: string) -> ^Agent_Thread_Events {
+	if len(tid) == 0 do return nil
+	when ODIN_TEST {
+		if len(g_agent_events_dir_override) == 0 do return nil
+	}
+	h := ae_heap()
+	if g_agent_events_loaded == nil do g_agent_events_loaded = make(map[string]bool, 16, h)
+	if g_agent_events_loaded[tid] do return nil
+	g_agent_events_loaded[strings.clone(tid, h)] = true
+
+	path := ae_store_path(tid, context.temp_allocator)
+	raw, err := os.read_entire_file(path, context.temp_allocator)
+	if err != nil || len(raw) == 0 do return nil
+	val, perr := json.parse(raw, allocator = context.temp_allocator)
+	if perr != .None do return nil
+	obj, is_o := val.(json.Object)
+	if !is_o do return nil
+
+	st := new(Agent_Thread_Events, h)
+	st.todos = make([dynamic]Agent_Todo, 0, 8, h)
+	st.questions = make([dynamic]Agent_Question, 0, 2, h)
+	st.permissions = make([dynamic]Agent_Permission_Request, 0, 4, h)
+	if arr, ok := ae_arr(obj, "todos"); ok {
+		for tv in arr {
+			to, is_to := ae_obj(tv)
+			if !is_to do continue
+			txt := json_obj_str(to, "text", "")
+			if len(txt) == 0 do continue
+			s_raw := json_obj_int(to, "status", 0)
+			st_enum := Agent_Todo_Status.Pending
+			if s_raw == int(Agent_Todo_Status.In_Progress) do st_enum = .In_Progress
+			else if s_raw == int(Agent_Todo_Status.Completed) do st_enum = .Completed
+			append(&st.todos, Agent_Todo{
+				text        = strings.clone(txt, h),
+				active_form = strings.clone(json_obj_str(to, "active_form", ""), h),
+				status      = st_enum,
+			})
+		}
+	}
+	st.plan = strings.clone(json_obj_str(obj, "plan", ""), h)
+	st.plan_tool_id = strings.clone(json_obj_str(obj, "plan_tool_id", ""), h)
+	if len(st.todos) == 0 && len(st.plan) == 0 {
+		delete(st.todos)
+		delete(st.questions)
+		delete(st.permissions)
+		delete(st.plan, h)
+		delete(st.plan_tool_id, h)
+		free(st, h)
+		return nil
+	}
+	st.version = 1
+	if g_agent_events == nil do g_agent_events = make(map[string]^Agent_Thread_Events, 16, h)
+	g_agent_events[strings.clone(tid, h)] = st
+	return st
+}
 
 @(private = "file")
 ae_heap :: proc() -> runtime.Allocator {
@@ -315,8 +433,78 @@ agent_events_parse_line :: proc(provider: Agent_Provider, line: string, allocato
 agent_events_for_thread :: proc(thread_id: string) -> ^Agent_Thread_Events {
 	sync.mutex_lock(&g_agent_events_mu)
 	defer sync.mutex_unlock(&g_agent_events_mu)
-	if g_agent_events == nil do return nil
-	return g_agent_events[thread_id] or_else nil
+	if g_agent_events != nil {
+		if st, ok := g_agent_events[thread_id]; ok do return st
+	}
+	return ae_load_locked(thread_id)
+}
+
+agent_events_clear_plan :: proc(thread_id: string) {
+	if len(thread_id) == 0 do return
+	h := ae_heap()
+	sync.mutex_lock(&g_agent_events_mu)
+	defer sync.mutex_unlock(&g_agent_events_mu)
+	st := g_agent_events != nil ? (g_agent_events[thread_id] or_else nil) : nil
+	if st == nil do st = ae_load_locked(thread_id)
+	if st == nil || len(st.plan) == 0 do return
+	delete(st.plan, h)
+	delete(st.plan_tool_id, h)
+	st.plan = ""
+	st.plan_tool_id = ""
+	st.version += 1
+	ae_save_locked(thread_id, st)
+}
+
+// Forgets threads that are closed or archived once more than a few are kept. One that comes back
+// reads its to-dos and plan from disk. Between frames only: agent_events_for_thread hands out pointers.
+AGENT_EVENTS_KEEP_CLOSED :: 32
+
+agent_events_forget_closed :: proc(threads: []Store_Thread) {
+	room := len(threads) + AGENT_EVENTS_KEEP_CLOSED
+	sync.mutex_lock(&g_agent_events_mu)
+	defer sync.mutex_unlock(&g_agent_events_mu)
+	if len(g_agent_events) <= room && len(g_agent_events_loaded) <= room do return
+	open := make(map[string]bool, len(threads), context.temp_allocator)
+	for &t in threads do if !t.archived do open[t.id] = true
+	gone := make([dynamic]string, context.temp_allocator)
+	for k in g_agent_events do if k not_in open do append(&gone, strings.clone(k, context.temp_allocator))
+	for k in g_agent_events_loaded do if k not_in open && k not_in g_agent_events do append(&gone, strings.clone(k, context.temp_allocator))
+	for tid in gone do ae_clear_thread_locked(tid)
+}
+
+agent_events_clear_thread :: proc(thread_id: string) {
+	if len(thread_id) == 0 do return
+	sync.mutex_lock(&g_agent_events_mu)
+	defer sync.mutex_unlock(&g_agent_events_mu)
+	ae_clear_thread_locked(thread_id)
+}
+
+@(private = "file")
+ae_clear_thread_locked :: proc(thread_id: string) {
+	h := ae_heap()
+	if g_agent_events != nil {
+		if k_owned, st := delete_key(&g_agent_events, thread_id); st != nil {
+			delete(k_owned, h)
+			ae_clear_todos(&st.todos)
+			delete(st.todos)
+			delete(st.plan, h)
+			delete(st.plan_tool_id, h)
+			ae_clear_questions(&st.questions)
+			delete(st.questions)
+			delete(st.question_tool, h)
+			for &p in st.permissions {
+				delete(p.tool_name, h)
+				delete(p.tool_use_id, h)
+				delete(p.summary, h)
+			}
+			delete(st.permissions)
+			free(st, h)
+		}
+	}
+	if g_agent_events_loaded != nil {
+		k_loaded, was := delete_key(&g_agent_events_loaded, thread_id)
+		if was do delete(k_loaded, h)
+	}
 }
 
 @(private = "file")
@@ -356,14 +544,17 @@ agent_events_apply :: proc(thread_id: string, events: []Agent_Event) {
 		st.permissions = make([dynamic]Agent_Permission_Request, 0, 4, h)
 		g_agent_events[strings.clone(thread_id, h)] = st
 	}
+	dirty_disk := false
 	for &ev in events {
 		switch ev.kind {
 		case .Todos:
+			dirty_disk = true
 			ae_clear_todos(&st.todos)
 			for t in ev.todos {
 				append(&st.todos, Agent_Todo{text = strings.clone(t.text, h), active_form = strings.clone(t.active_form, h), status = t.status})
 			}
 		case .Plan:
+			dirty_disk = true
 			delete(st.plan, h)
 			delete(st.plan_tool_id, h)
 			st.plan = strings.clone(ev.plan, h)
@@ -396,6 +587,7 @@ agent_events_apply :: proc(thread_id: string, events: []Agent_Event) {
 		}
 	}
 	st.version += 1
+	if dirty_disk do ae_save_locked(thread_id, st)
 }
 
 // Daemon hook: called for every provider stream line of a running job.

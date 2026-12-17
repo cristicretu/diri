@@ -50,7 +50,7 @@ store_thread_branch_clone :: proc(src: ^Store_Thread, keep: int, new_id, title: 
 	t := Store_Thread{
 		id         = strings.clone(new_id),
 		parent_id  = strings.clone(src.parent_id),
-		kind       = strings.clone(src.kind),
+		kind       = src.kind,
 		group_idx  = src.group_idx,
 		title      = strings.clone(title),
 		cwd        = strings.clone(src.cwd),
@@ -73,7 +73,7 @@ store_thread_rewind :: proc(t: ^Store_Thread, keep: int) {
 	delete(t.codex_sid); t.codex_sid = ""
 	delete(t.gemini_sid); t.gemini_sid = ""
 	delete(t.acp_sid); t.acp_sid = ""
-	delete(t.last_provider); t.last_provider = ""
+	t.last_provider = nil
 	delete(t.last_error); t.last_error = ""
 	t.parent_synced_msg_count = min(t.parent_synced_msg_count, k)
 	t.updated_at = diri_now_unix()
@@ -149,7 +149,7 @@ daemon_handle_branch_thread :: proc(d: ^Daemon, obj: json.Object) {
 			checkpoint_flush(3000)
 			ok := len(cwd) > 0 && checkpoint_restore(cwd, src.id, turn)
 			store_thread_rewind(src, keep)
-			if !ok do src.last_error = strings.clone("Files not restored: no checkpoint for that turn (not a git work tree, or the turn predates checkpoints).")
+			if !ok do src.last_error = strings.clone(CHAT_ERROR_NOT_RESTORED)
 		} else {
 			store_thread_rewind(src, keep)
 		}
@@ -215,7 +215,7 @@ daemon_client_branch_thread :: proc(
 branch_test_thread :: proc() -> Store_Thread {
 	t := Store_Thread{id = strings.clone("t-1"), title = strings.clone("Fix tearing"), cwd = strings.clone("/tmp/x"), model_id = strings.clone("claude-opus-5-5")}
 	t.claude_sid = strings.clone("sess-abc")
-	t.last_provider = strings.clone("claude")
+	t.last_provider = .Claude
 	texts := [6]string{"first prompt", "first reply", "second prompt", "second reply", "third prompt", "third reply"}
 	for s, i in texts {
 		m := Store_Message{from_user = i % 2 == 0, text = strings.clone(s), model_id = strings.clone("claude-opus-5-5"), started_at = i64(1000 + i)}
@@ -272,7 +272,7 @@ test_branch_rewind_truncates_and_drops_sessions :: proc(t: ^testing.T) {
 	testing.expect_value(t, len(th.messages), 2)
 	testing.expect_value(t, th.messages[1].text, "first reply")
 	testing.expect_value(t, th.claude_sid, "")
-	testing.expect_value(t, th.last_provider, "")
+	testing.expect_value(t, th.last_provider, nil)
 	store_thread_rewind(&th, 99) // clamps, no-op
 	testing.expect_value(t, len(th.messages), 2)
 	store_thread_rewind(&th, 0)

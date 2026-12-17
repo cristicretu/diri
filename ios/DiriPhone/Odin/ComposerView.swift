@@ -3,7 +3,7 @@ import UIKit
 
 /// Odin's message field: text on top, one row of controls under it.
 @MainActor
-final class ComposerView: UIView, UITextViewDelegate, PHPickerViewControllerDelegate, Sized {
+final class ComposerView: UIView, UITextViewDelegate, UIGestureRecognizerDelegate, PHPickerViewControllerDelegate, Sized {
     enum Kind { case chat, new }
 
     struct Picture {
@@ -117,8 +117,13 @@ final class ComposerView: UIView, UITextViewDelegate, PHPickerViewControllerDele
         stop.onTap = { [weak self] in self?.onStop() }
         send.onTap = { [weak self] in self?.submit(steer: false) }
         queue.onTap = { [weak self] in self?.submit(steer: false) }
-        addGestureRecognizer(UITapGestureRecognizer(target: self, action: #selector(focus)))
+        let focusTap = UITapGestureRecognizer(target: self, action: #selector(focus))
+        focusTap.cancelsTouchesInView = false
+        focusTap.delegate = self
+        addGestureRecognizer(focusTap)
         permissionButton.isHidden = kind == .chat
+        modelButton.compact = true
+        permissionButton.compact = true
         modelButton.isUserInteractionEnabled = kind == .new
         refresh()
     }
@@ -126,6 +131,15 @@ final class ComposerView: UIView, UITextViewDelegate, PHPickerViewControllerDele
     @available(*, unavailable) required init?(coder: NSCoder) { fatalError() }
 
     @objc func focus() { field.becomeFirstResponder() }
+
+    func gestureRecognizer(_ gestureRecognizer: UIGestureRecognizer, shouldReceive touch: UITouch) -> Bool {
+        var view = touch.view
+        while let current = view, current !== self {
+            if current is UIControl { return false }
+            view = current.superview
+        }
+        return true
+    }
 
     @objc private func voiceTapped() { onVoiceTap() }
 
@@ -167,10 +181,12 @@ final class ComposerView: UIView, UITextViewDelegate, PHPickerViewControllerDele
 
     private var lastSession: SessionRecord?
     private var picked: DiriClient.Model?
+    private var pickedEffort: String?
 
     /// Shows a model chosen here until the Mac's list catches up, or `nil` when the change failed.
-    func show(picked model: DiriClient.Model?) {
+    func show(picked model: DiriClient.Model?, effort: String? = nil) {
         picked = model
+        pickedEffort = effort
         setModel(lastSession)
     }
 
@@ -180,9 +196,20 @@ final class ComposerView: UIView, UITextViewDelegate, PHPickerViewControllerDele
         guard let session else { modelButton.isHidden = true; return }
         modelButton.isHidden = false
         modelButton.isUserInteractionEnabled = canPickModel
-        if let picked, session.model?.id == picked.id { self.picked = nil }
+        if let picked, session.model?.id == picked.id {
+            if pickedEffort == nil || pickedEffort == session.model?.effort || (pickedEffort == "default" && session.model?.effort == nil) {
+                self.picked = nil
+                self.pickedEffort = nil
+            }
+        }
         let mark = session.mark(14)
-        let label = picked?.label ?? session.model?.label ?? session.effectiveKind.displayName.capitalized
+        let base = picked?.label ?? session.model?.label ?? session.effectiveKind.displayName.capitalized
+        let effort = pickedEffort ?? session.model?.effort
+        let label = if let effort, !effort.isEmpty, effort != "default" {
+            "\(base) · \(DiriClient.Model.effortLabel(effort))"
+        } else {
+            base
+        }
         modelButton.set(label, image: mark.image, tint: mark.tint, chevron: canPickModel)
         modelButton.accessibilityIdentifier = "chat-model"
         setNeedsLayout()
@@ -289,30 +316,30 @@ final class ComposerView: UIView, UITextViewDelegate, PHPickerViewControllerDele
         hint.frame = CGRect(x: Odin.pt(18), y: textTop, width: bounds.width - Odin.pt(36), height: ceil(field.font!.lineHeight))
 
         let side = Odin.pt(32), y = bounds.height - Odin.pt(10) - side
-        var left = Odin.pt(10)
+        var left = Odin.pt(8)
         if !plus.isHidden {
             plus.frame = CGRect(x: left, y: y, width: side, height: side)
-            left = plus.frame.maxX + Odin.pt(2)
+            left = plus.frame.maxX
         }
-        var right = bounds.width - Odin.pt(10)
+        var right = bounds.width - Odin.pt(8)
         for button in [stop, send] where !button.isHidden {
             button.frame = CGRect(x: right - side, y: y, width: side, height: side)
-            right = button.frame.minX - Odin.pt(4)
+            right = button.frame.minX - Odin.pt(2)
         }
         square.bounds.size = CGSize(width: Odin.pt(9), height: Odin.pt(9))
         square.center = CGPoint(x: side / 2, y: side / 2)
         if !queue.isHidden {
             let width = queue.titleLabel!.intrinsicContentSize.width + Odin.pt(22)
             queue.frame = CGRect(x: right - width, y: y + Odin.pt(2), width: width, height: Odin.pt(28))
-            right = queue.frame.minX - Odin.pt(4)
+            right = queue.frame.minX - Odin.pt(2)
         }
         let spoken = min(pill.fit, right - left - Odin.pt(4))
         if dictating.state != .off { pill.frame = CGRect(x: right - spoken, y: y, width: spoken, height: side) }
         mic.frame = CGRect(x: right - side, y: y, width: side, height: side)
-        if !voiceOn { right = mic.frame.minX - Odin.pt(4) }
+        if !voiceOn { right = mic.frame.minX - Odin.pt(2) }
         if !voice.isHidden {
             voice.frame = CGRect(x: right - side, y: y, width: side, height: side)
-            right = voice.frame.minX - Odin.pt(4)
+            right = voice.frame.minX - Odin.pt(2)
         }
         voiceLine.frame = CGRect(x: left + Odin.pt(8), y: y, width: max(0, right - left - Odin.pt(8)), height: side)
         let room = right - left
@@ -453,6 +480,7 @@ final class ComposerField: UITextView {
 
 /// Mark, words and a small chevron: the composer's and the New page's menus.
 final class MenuButton: OdinButton {
+    var compact = false { didSet { setNeedsLayout() } }
     private let mark = UIImageView(), words = UILabel(Odin.font(12.5), Odin.Ink.secondary), arrow = UIImageView(image: OdinIcon.chevronDown.image(10))
 
     override init(frame: CGRect) {
@@ -473,17 +501,18 @@ final class MenuButton: OdinButton {
         setNeedsLayout()
     }
 
-    private var lead: CGFloat { mark.image.map { $0.size.width + Odin.pt(6) } ?? 0 }
+    private var sideInset: CGFloat { Odin.pt(compact ? 5 : 9) }
+    private var lead: CGFloat { mark.image.map { $0.size.width + Odin.pt(compact ? 4 : 6) } ?? 0 }
+    private var tail: CGFloat { arrow.isHidden ? 0 : Odin.pt(compact ? 12 : 15) }
 
-    var fit: CGFloat { Odin.pt(18) + lead + ceil(words.intrinsicContentSize.width) + (arrow.isHidden ? 0 : Odin.pt(15)) }
+    var fit: CGFloat { sideInset * 2 + lead + ceil(words.intrinsicContentSize.width) + 2 + tail }
 
     override func layoutSubviews() {
         super.layoutSubviews()
-        let side = Odin.pt(9), size = mark.image?.size ?? .zero
+        let side = sideInset, size = mark.image?.size ?? .zero
         mark.frame = CGRect(x: side, y: (bounds.height - size.height) / 2, width: size.width, height: size.height)
-        let tail = arrow.isHidden ? 0 : Odin.pt(15)
         words.frame = CGRect(x: side + lead, y: 0, width: max(0, bounds.width - side * 2 - lead - tail), height: bounds.height)
         let arrowSize = arrow.image?.size ?? .zero
-        arrow.frame = CGRect(x: words.frame.maxX + Odin.pt(4), y: (bounds.height - arrowSize.height) / 2, width: arrowSize.width, height: arrowSize.height)
+        arrow.frame = CGRect(x: words.frame.maxX + Odin.pt(compact ? 2 : 4), y: (bounds.height - arrowSize.height) / 2, width: arrowSize.width, height: arrowSize.height)
     }
 }

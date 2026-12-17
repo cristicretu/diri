@@ -29,19 +29,24 @@ typedef struct {
     uint8_t *px;       // malloc'd, the caller frees
 } PlatBitmap;
 
+// Opens the system's fonts on another thread, so they are ready when the device is. Once.
+void txt_warm(void);
 // Shapes one line. Returns the glyph count (never more than cap). Any thread.
 int32_t txt_shape(const char *utf8, int32_t len, float pt, int32_t style, PlatGlyph *out, int32_t cap, float *width);
 // phase: quarter pixels to the right.
 bool txt_raster(uint32_t face, uint32_t id, float pt, float scale, int32_t phase, PlatBitmap *out);
 float txt_line_height(float pt, int32_t style);
 bool txt_set_terminal_font(const char *family); // true when the family changed
+bool txt_set_code_font(const char *family);     // true when the family changed
 int32_t txt_list_fonts(char *out_buf, int32_t cap);
 
 // ── Pixels ───────────────────────────────────────────────────────────────────
 bool gfx_init(void);               // the device, without a window
 bool gfx_attach(void *window);     // draws into this window from now on
 void gfx_upload(int32_t tex, int32_t x, int32_t y, int32_t w, int32_t h, const void *px); // tex 0: coverage, 1: RGBA
-void gfx_frame(const DiriQuad *q, int32_t n, float lw, float lh, float scale, const float bg[4], int32_t pw, int32_t ph);
+bool gfx_images(int32_t size);     // the RGBA texture is size x size from now on, with what the smaller one held
+// part (pixels x y w h, from the top left): only that differs from the frame before; NULL: anything may.
+void gfx_frame(const DiriQuad *q, int32_t n, float lw, float lh, float scale, const float bg[4], int32_t pw, int32_t ph, const int32_t part[4]);
 bool gfx_read(const DiriQuad *q, int32_t n, float lw, float lh, float scale, const float bg[4], int32_t pw, int32_t ph, uint8_t *rgba);
 
 // ── Window ───────────────────────────────────────────────────────────────────
@@ -53,6 +58,8 @@ void plat_set_main_thread(void);
 void plat_set_scale(float device_scale);   // the monitor's; zoom is applied here
 float plat_zoom(void);
 DiriEvent *plat_event(int32_t kind);       // queued; moves and scrolls join the one before
+extern double g_plat_event_s; // when the message being handled happened, on plat_now_ms's clock in seconds (0: now)
+extern bool g_text_repeat; // the key being handled is repeating while held: marks the text it types
 void plat_text_event(const char *utf8, int32_t len);
 bool plat_render(int32_t pw, int32_t ph);  // draws a frame now; false when there is no window yet
 // Runs due timers, finished background work and the pumps; true when a frame is due. *wait_ms is

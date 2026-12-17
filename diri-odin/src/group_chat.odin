@@ -95,7 +95,6 @@ group_settle_block :: proc(m: ^Store_Message, text: string, worked_secs: int, er
 }
 
 // Latest assistant text of a child thread ("" when none).
-@(private = "file")
 group_child_text :: proc(ch: ^Store_Thread) -> (text: string, worked: int) {
 	for i := len(ch.messages) - 1; i >= 0; i -= 1 {
 		m := &ch.messages[i]
@@ -122,13 +121,15 @@ group_settle_child_turn :: proc(s: ^Store_State, child_id: string, text: string,
 	return true
 }
 
-// Blocks left pending when the daemon last stopped (no job survives a restart).
+// Blocks left pending when the daemon last stopped (no job survives a restart). A child paused for a
+// usage limit still answers: the daemon resumes it at the reset.
 group_repair_pending :: proc(s: ^Store_State) -> (repaired: int) {
 	for &pth in s.threads {
 		for &m in pth.messages {
 			if !m.mention.pending do continue
 			txt, worked := "", 0
 			if ci := store_find_thread(s, m.mention.child_thread_id); ci >= 0 {
+				if s.threads[ci].limit.resume_at > 0 do continue
 				txt, worked = group_child_text(&s.threads[ci])
 			}
 			group_settle_block(&m, txt, worked, "")
@@ -393,7 +394,7 @@ daemon_tag_agent_op :: proc(d: ^Daemon, client_fd: i32, obj: json.Object) {
 	}
 	posted_prompt := false
 	if main_too {
-		posted_prompt = .Queue != daemon_submit(d, pidx, model_spec_by_id(parent_model), prompt, req_cwd, atts, send_wants_steer(d, "auto"))
+		posted_prompt = .Queue != daemon_submit(d, pidx, model_spec_by_id(parent_model), prompt, req_cwd, atts, send_wants_steer(d))
 		pidx = store_find_thread(&d.state, parent_id_owned)
 	}
 	result_sid := parent_id_owned
@@ -426,7 +427,7 @@ daemon_tag_agent_op :: proc(d: ^Daemon, client_fd: i32, obj: json.Object) {
 			inject_at(&d.state.threads, ins, Store_Thread{
 				id         = fmt.aprintf("t-%d-%d", diri_now_unix(), d.next_seq),
 				parent_id  = strings.clone(parent_id_owned),
-				kind       = strings.clone("chat"),
+				kind       = .Chat,
 				group_idx  = gidx,
 				title      = fmt.aprintf("%s · %s", handle, clean_provisional_title(preview_owned, context.temp_allocator)),
 				cwd        = strings.clone(req_cwd),
@@ -509,6 +510,8 @@ group_stop_children :: proc(d: ^Daemon, parent_id: string) {
 		if ji := daemon_find_job(d, cid); ji >= 0 {
 			d.jobs[ji].stopped_by_user = true
 			if !d.jobs[ji].exited || len(d.jobs[ji].remote_host) > 0 do diri_proc_kill_group(d.jobs[ji].pid) // a reaped pid may be reused
+		} else if ci := store_find_thread(&d.state, cid); ci >= 0 {
+			limit_daemon_let_go(d, ci) // usage_limit.odin: paused, it would start again by itself
 		}
 	}
 }

@@ -44,7 +44,7 @@ sbo_drag :: proc(app: ^App_State, sg: ^Sidebar_Geom) -> bool {
 	d := &app.sb_drag
 	c := &app.sbg
 	src := d.src_idx
-	if d.kind != .Agent || !d.active || d.detached || src < 0 || src >= app.agent_count || sbg_settled_now(app, src) || !sbo_can_move(c.section[src]) do return false
+	if d.kind == .Group || !sb_drag_lifted(d) || src < 0 || src >= app.agent_count || sbg_settled_now(app, src) || !sbo_can_move(c.section[src]) do return false
 
 	// Neighbours in the order shown: same parent, section and (in a folder) project.
 	sib: [MAX_AGENTS]i16
@@ -158,7 +158,7 @@ sbo_drop :: proc(app: ^App_State) {
 
 // The drag went elsewhere or ended without a drop: back to the saved order.
 sbo_check :: proc(app: ^App_State) {
-	if app.sbg.order.n == 0 || (app.sb_drag.kind == .Agent && app.sb_drag.active && !app.sb_drag.detached) do return
+	if app.sbg.order.n == 0 || (app.sb_drag.kind != .Group && sb_drag_lifted(&app.sb_drag)) do return
 	app.sbg.order.n = 0
 	sbg_mark_dirty(app, true)
 }

@@ -402,6 +402,41 @@ brain_run_task :: proc(
 				break
 			}
 		} else {
+			// Tier 1.5: Optional local on-device micro-brain (`reflex.decide`, $0 cloud)
+			// when Reflex is already listening and visible interactive labels exist.
+			used_micro := false
+			if reflex_sidecar_daemon_listening() && len(snap.nodes) >= 2 {
+				choices := make([dynamic]string, 0, 16, context.temp_allocator)
+				choice_refs := make([dynamic]u16, 0, 16, context.temp_allocator)
+				for n in snap.nodes {
+					if len(choices) >= 15 do break
+					if n.role != .Button && n.role != .Link && n.role != .Tab && n.role != .Menu_Item && n.role != .Checkbox {
+						continue
+					}
+					if !(.Enabled in n.flags) || len(strings.trim_space(n.label)) < 2 do continue
+					append(&choices, n.label)
+					append(&choice_refs, n.ref)
+				}
+				if len(choices) >= 2 {
+					append(&choices, "ESC_S2")
+					tree_ctx := format_snapshot_tree(snap, context.temp_allocator)
+					if picked, conf, dok := reflex_sidecar_decide(goal, tree_ctx, choices[:], false, 0, 0, context.temp_allocator); dok && conf >= CONFIDENCE_THRESHOLD && picked != "ESC_S2" {
+						for lbl, ci in choices {
+							if ci < len(choice_refs) && lbl == picked {
+								rep.tier_used = 1
+								rep.min_confidence = min(rep.min_confidence, conf)
+								one := [1]Action{Act_Click{ref = choice_refs[ci]}}
+								_ = session_act_batch(reg, sm, surface_id, agent_id, one[:], false, context.temp_allocator)
+								rep.steps += 1
+								used_micro = true
+								break
+							}
+						}
+					}
+				}
+			}
+			if used_micro do continue
+
 			// No local GGUF loaded and System-0 couldn't resolve ambiguously -> clean handoff to System 2!
 			if rep.batch_fills > 0 && len(data) > 0 {
 				rep.completed = true

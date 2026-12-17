@@ -8,8 +8,13 @@ MENTION_PICKER_ROWS :: 8
 MENTION_POPUP_MAX_H :: f32(316.0) // Fixed cap so scrolling/arrowing never resizes the glass view
 MENTION_AGENTS_WITH_FILES :: 4 // agents kept when files also match, so both sections show
 
-mention_candidate_file_handle :: proc(c: ^Mention_Candidate) -> string {
-	return strings.concatenate({"@", string(c.path_buf[:c.path_len])}, context.temp_allocator)
+mention_path :: proc(p: ^$T/Mention_Path) -> string {
+	return string(p.path_buf[:p.path_len])
+}
+
+mention_path_make :: proc(path: string) -> (p: Mention_Path) {
+	p.path_len = copy(p.path_buf[:], path)
+	return
 }
 
 // Appends ranked project files matching `query` after `count` in `out`.
@@ -44,9 +49,7 @@ mention_add_file_candidates :: proc(query, root: string, out: []Mention_Candidat
 		if n >= len(out) do break
 		p := files[best[k].idx]
 		c := &out[n]
-		c^ = Mention_Candidate{kind = .File, is_file = true, score = best[k].score}
-		c.path_len = min(len(p), len(c.path_buf))
-		copy(c.path_buf[:c.path_len], p[:c.path_len])
+		c^ = Mention_Candidate{payload = Mention_File(mention_path_make(p)), score = best[k].score}
 		n += 1
 	}
 	return n
@@ -63,13 +66,6 @@ mention_kind_section_label :: proc(loc: Locale, kind: Mention_Candidate_Kind) ->
 	case .Command: return ""
 	}
 	return ""
-}
-
-@(private = "file")
-mention_candidate_eff_kind :: proc(c: ^Mention_Candidate) -> Mention_Candidate_Kind {
-	if c.is_command do return .Command
-	if c.is_file do return .File
-	return c.kind
 }
 
 // Draws the picker above `anchor_r`. Returns a clicked candidate index (-1) and whether its
@@ -94,10 +90,10 @@ draw_mention_autocomplete_popup :: proc(
 	st.open_sp = spring_init(1.0)
 	alpha := f32(1.0)
 
-	first_kind := mention_candidate_eff_kind(&st.candidates[0])
+	first_kind := mention_candidate_kind(&st.candidates[0])
 	multi_kind := false
 	for i in 1 ..< st.candidate_count {
-		if mention_candidate_eff_kind(&st.candidates[i]) != first_kind {
+		if mention_candidate_kind(&st.candidates[i]) != first_kind {
 			multi_kind = true
 			break
 		}
@@ -106,17 +102,16 @@ draw_mention_autocomplete_popup :: proc(
 	row_h: f32 = 32.0
 	hdr_h: f32 = 24.0
 	pad: f32 = 6.0
-
 	// Lay out the ENTIRE candidate list once so popup height stays fixed while scrolling or
-	// arrowing across sections (zero NSGlassEffectView frame resize / CATransaction stutter).
+	// arrowing across sections.
 	item_y: [MENTION_POPUP_MAX]f32
 	item_top: [MENTION_POPUP_MAX]f32
 	has_hdr: [MENTION_POPUP_MAX]bool
 	total_h: f32 = 0
 	for i in 0 ..< st.candidate_count {
-		k := mention_candidate_eff_kind(&st.candidates[i])
+		k := mention_candidate_kind(&st.candidates[i])
 		top_y := total_h
-		if multi_kind && (i == 0 || k != mention_candidate_eff_kind(&st.candidates[i - 1])) {
+		if multi_kind && (i == 0 || k != mention_candidate_kind(&st.candidates[i - 1])) {
 			lbl := mention_kind_section_label(g_app.locale, k)
 			if len(lbl) > 0 {
 				has_hdr[i] = true
@@ -234,7 +229,7 @@ draw_mention_autocomplete_popup :: proc(
 	icol := th.text_secondary; icol[3] *= alpha
 	for i in 0 ..< st.candidate_count {
 		c := &st.candidates[i]
-		k := mention_candidate_eff_kind(c)
+		k := mention_candidate_kind(c)
 		if has_hdr[i] {
 			hy := vp_r.y + item_top[i] - st.scroll_y
 			if hy + hdr_h > vp_r.y && hy < vp_r.y + vp_r.h {
@@ -246,9 +241,9 @@ draw_mention_autocomplete_popup :: proc(
 		if ry + row_h <= vp_r.y || ry >= vp_r.y + vp_r.h do continue
 		ir := Rect{sr.x + pad, ry, row_w, row_h}
 		mid_y := ir.y + ir.h * 0.5
-		switch k {
-		case .File:
-			p := string(c.path_buf[:c.path_len])
+		switch &it in c.payload {
+		case Mention_File:
+			p := mention_path(&it)
 			base, dir := p, ""
 			if sl := strings.last_index_byte(p, '/'); sl >= 0 {
 				base, dir = p[sl + 1:], p[:sl]
@@ -260,7 +255,7 @@ draw_mention_autocomplete_popup :: proc(
 			if len(dir) > 0 && ir.x + ir.w - 8.0 - dx > 24.0 {
 				draw_text_ellipsized(dl, dir, dx, ir, ir.x + ir.w - 8.0 - dx, 11.5, scol, .Regular)
 			}
-		case .Thread:
+		case Mention_Thread:
 			draw_ui_icon(dl, .Message_Chat_Circle, ir.x + 16.0, mid_y, 12.5, icol)
 			title := mention_candidate_handle(c)
 			sub := mention_candidate_subtitle(c)
@@ -270,7 +265,7 @@ draw_mention_autocomplete_popup :: proc(
 			if sub_w > 0 {
 				draw_text_ellipsized(dl, sub, ir.x + ir.w - 8.0 - sub_w, ir, sub_w + 1.0, 11.5, scol, .Regular)
 			}
-		case .Project:
+		case Mention_Project:
 			draw_ui_icon(dl, .Folder, ir.x + 16.0, mid_y, 12.5, icol)
 			name := mention_candidate_handle(c)
 			nw := min(measure_text(name, 12.5, .Medium), ir.w * 0.45)
@@ -279,19 +274,17 @@ draw_mention_autocomplete_popup :: proc(
 			sx := ir.x + 30.0 + nw + 8.0
 			smax := max(0, (ir.x + ir.w - 8.0) - sx)
 			if len(sub) > 0 && smax > 24.0 do draw_text_ellipsized(dl, sub, sx, ir, smax, 11.5, scol, .Regular)
-		case .PR:
+		case Mention_PR:
 			draw_ui_icon(dl, .Git_Branch_02, ir.x + 16.0, mid_y, 12.5, icol)
 			num_s := mention_candidate_handle(c)
 			nw := draw_text_centered_y(dl, num_s, ir.x + 30.0, ir, 12.5, tcol, .Medium)
 			// Only surface state when non-open (draft / merged / closed); open is the default.
-			st_s := string(c.pr_state_buf[:c.pr_state_len])
-			meta := string(c.pr_branch_buf[:c.pr_branch_len])
-			if st_s == "DRAFT" {
-				meta = "draft"
-			} else if st_s == "MERGED" {
-				meta = "merged"
-			} else if st_s == "CLOSED" {
-				meta = "closed"
+			meta := string(it.branch_buf[:it.branch_len])
+			switch it.state {
+			case .Draft:  meta = "draft"
+			case .Merged: meta = "merged"
+			case .Closed: meta = "closed"
+			case .Open, .Unknown:
 			}
 			meta_w := len(meta) > 0 ? min(measure_text(meta, 11.5, .Regular), ir.w * 0.28) : 0
 			tx := ir.x + 30.0 + nw + 8.0
@@ -299,7 +292,7 @@ draw_mention_autocomplete_popup :: proc(
 			title := mention_candidate_subtitle(c)
 			if len(title) > 0 do draw_text_ellipsized(dl, title, tx, ir, tmax, 12.5, tcol, .Regular)
 			if meta_w > 0 do draw_text_ellipsized(dl, meta, ir.x + ir.w - 8.0 - meta_w, ir, meta_w + 1.0, 11.5, scol, .Regular)
-		case .Command:
+		case Mention_Command:
 			name := mention_candidate_handle(c)
 			nw := min(measure_text(name, 12.5, .Medium), ir.w * 0.6)
 			draw_text_ellipsized(dl, name, ir.x + 10.0, ir, nw + 1.0, 12.5, tcol, .Medium)
@@ -307,9 +300,9 @@ draw_mention_autocomplete_popup :: proc(
 			sx := ir.x + 10.0 + nw + 10.0
 			smax := max(0, (ir.x + ir.w - 10.0) - sx)
 			if smax > 20.0 && len(sub) > 0 do draw_text_ellipsized(dl, sub, sx, ir, smax, 11.5, scol, .Regular)
-		case .Agent:
-			lcol := agent_logo_tint(c.model.logo_id, th); lcol[3] *= alpha
-			draw_agent_logo(dl, c.model.logo_id, ir.x + 16.0, mid_y, 13.5, lcol)
+		case Mention_Agent:
+			lcol := agent_logo_tint(it.model.logo_id, th); lcol[3] *= alpha
+			draw_agent_logo(dl, it.model.logo_id, ir.x + 16.0, mid_y, 13.5, lcol)
 			handle := mention_candidate_handle(c)
 			hw := draw_text_centered_y(dl, handle, ir.x + 30.0, ir, 12.5, tcol, .Medium)
 			sub := mention_candidate_subtitle(c)

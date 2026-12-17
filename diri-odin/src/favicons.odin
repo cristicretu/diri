@@ -41,8 +41,8 @@ Favicon_Entry :: struct {
 	disk_checked: bool, // disk cache already missed; only a live page can fill it now
 	live_tried:   bool, // a live-page fetch has been attempted
 	retries:      int,
-	retry_at:     f32,
-	last_use:     f32,
+	retry_at:     f64,
+	last_use:     f64,
 	uv:           [4]f32,
 }
 
@@ -99,7 +99,7 @@ ascii_prefix_fold :: proc(s, prefix: string) -> bool {
 }
 
 @(private = "file")
-favicon_entry_for_key :: proc(fc: ^Favicon_Cache, key: string, now: f32) -> ^Favicon_Entry {
+favicon_entry_for_key :: proc(fc: ^Favicon_Cache, key: string, now: f64) -> ^Favicon_Entry {
 	for i in 0 ..< fc.count {
 		e := &fc.entries[i]
 		if string(e.key[:e.key_len]) == key do return e
@@ -110,7 +110,7 @@ favicon_entry_for_key :: proc(fc: ^Favicon_Cache, key: string, now: f32) -> ^Fav
 	} else {
 		// Evict the least recently drawn entry that has no native request in flight.
 		idx = -1
-		oldest := f32(1e30)
+		oldest := f64(1e30)
 		for i in 0 ..< fc.count {
 			e := &fc.entries[i]
 			if e.state == .Pending do continue
@@ -139,7 +139,7 @@ favicon_entry_for_key :: proc(fc: ^Favicon_Cache, key: string, now: f32) -> ^Fav
 
 // Advances the per-host state machine for this tab and returns the favicon's atlas UVs once ready.
 // Cheap enough to call from draw code: a short linear scan plus at most one native poll.
-favicon_for_browser :: proc(bt: ^Browser_Tab_State, now: f32) -> (uv: [4]f32, ok: bool) {
+favicon_for_browser :: proc(bt: ^Browser_Tab_State, now: f64) -> (uv: [4]f32, ok: bool) {
 	if bt == nil do return
 	kbuf: [FAVICON_KEY_CAP]u8
 	key := favicon_key_from_url(browser_tab_url(bt), kbuf[:])
@@ -210,10 +210,7 @@ draw_browser_favicon :: proc(dl: ^Draw_List, bt: ^Browser_Tab_State, cx, cy: f32
 
 // Same, for a Browser agent (sidebar row, split pill, pane header).
 draw_browser_agent_icon :: proc(dl: ^Draw_List, app: ^App_State, a: ^Agent_Thread, cx, cy: f32, globe_color: Color, size_pt: f32 = 14.0) {
-	bt: ^Browser_Tab_State
-	if app != nil && a != nil && a.kind == .Browser && a.browser_slot >= 0 && a.browser_slot < MAX_BROWSER_SESSIONS && app.browser_used[a.browser_slot] {
-		bt = &app.browsers[a.browser_slot]
-	}
+	bt := app != nil && a != nil ? row_browser(app, a) : nil
 	draw_browser_favicon(dl, bt, cx, cy, globe_color, size_pt)
 }
 

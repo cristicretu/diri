@@ -181,7 +181,7 @@ test_session_rename_frames :: proc(t: ^testing.T) {
 
 	// 7. One pane of a split, on the other side, in light.
 	select_agent(&g_app, find_agent_idx_by_id(&g_app, "s-a"))
-	_ = split_add_session(&g_app, find_agent_idx_by_id(&g_app, "s-d"), .Right)
+	_ = split_put(&g_app, find_agent_idx_by_id(&g_app, "s-d"), g_app.active_agent, .Right, true)
 	sc_settle()
 	toggle_sidebar_side(&g_app)
 	toggle_dark_mode(&g_app)
@@ -195,7 +195,7 @@ test_session_rename_frames :: proc(t: ^testing.T) {
 	sc_key(.Tab)
 	testing.expect_value(t, rn_title("s-d"), "A much longer name than a sidebar row can ever show at once")
 	sc_shot("08-split-saved")
-	g_app.settings_tab = SETTINGS_TAB_KEYBOARD
+	g_app.settings_tab = .Keyboard
 	sc_key(.Slash, MOD_CMD)
 	sc_settle(60)
 	sc_shot("09-shortcuts")
@@ -240,7 +240,7 @@ test_chosen_name_stays :: proc(t: ^testing.T) {
 	// Terminals: a program or a web address can't take it over, and it goes back when cleared.
 	ts := term_session_create(40, 6, true)
 	defer term_session_destroy(ts)
-	a := Agent_Thread{kind = .Terminal, term_slot = -1, named = true}
+	a := Agent_Thread{data = Terminal_Data{}, named = true}
 	a.title_len = set_buf(a.title_buf[:], "Deploy box")
 	ts.osc_title_len = copy(ts.osc_title_buf[:], "building the parser")
 	ts.agent_kind = .Claude

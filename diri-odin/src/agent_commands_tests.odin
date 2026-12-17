@@ -280,7 +280,10 @@ test_slash_menu_composer_popup :: proc(t: ^testing.T) {
 	st: Mention_Popup_State
 	mention_popup_sync(&st, "/", 1)
 	had := cmd_cache_find(&g_cmd_gui, agent, cwd) != nil
-	if !had do testing.expect(t, !st.open, "no list, no menu")
+	if !had {
+		testing.expect(t, st.open && st.candidate_count == 1, "built-in /mcp is always offered")
+		if st.candidate_count >= 1 do testing.expect_value(t, mention_candidate_handle(&st.candidates[0]), "/mcp")
+	}
 
 	ev := Agent_Cmd_Entry{agent = agent, cwd = cwd, items = act_items()}
 	defer cmd_items_destroy(&ev.items)
@@ -292,7 +295,7 @@ test_slash_menu_composer_popup :: proc(t: ^testing.T) {
 	mention_popup_sync(&st, "/sec ", 5)
 	testing.expect(t, !st.open, "a space ends the name")
 	mention_popup_sync(&st, "@", 1)
-	testing.expect(t, st.open && !st.candidates[0].is_command, "@ is still the agent picker")
+	testing.expect(t, st.open && mention_candidate_kind(&st.candidates[0]) != .Command, "@ is still the agent picker")
 }
 
 // Claude, the way daemon_launch_thread_turn starts it: the typed "/hello world" goes out as the

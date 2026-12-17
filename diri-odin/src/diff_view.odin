@@ -29,6 +29,7 @@ Diff_Mode :: enum u8 {
 Diff_Row_Kind :: enum u8 {
 	File,    // file header
 	Gap,     // hidden unchanged lines: a = gap index
+	Hunk,    // hunk action bar when a multi-hunk file starts at line 1 (no preceding Gap): a = hunk index
 	Line,    // unified patch line: a = line index
 	Ctx,     // expanded context line: a = ctx line index, b = new no, c = old no
 	Split,   // side-by-side: a = left line index, b = right line index (-1 = empty)
@@ -36,6 +37,31 @@ Diff_Row_Kind :: enum u8 {
 	Comment, // a = comment index
 	Editor,  // the comment being written
 	Spacer,
+}
+
+Diff_Stage_Action :: enum u8 {
+	Stage_File,
+	Unstage_File,
+	Discard_File,
+	Confirm_Discard_File,
+	Stage_Hunk,
+	Unstage_Hunk,
+	Discard_Hunk,
+	Confirm_Discard_Hunk,
+	Cancel_Discard,
+}
+
+Diff_Stage_Hit :: struct {
+	r:      Rect,
+	action: Diff_Stage_Action,
+	file:   i32,
+	hunk:   i32,
+}
+
+Diff_Discard_Confirm_Kind :: enum u8 {
+	None,
+	File,
+	Hunk,
 }
 
 Diff_Row :: struct {
@@ -70,6 +96,7 @@ Diff_Sel :: struct {
 DIFF_ROW_LINE_H :: f32(20)
 DIFF_ROW_FILE_H :: f32(36)
 DIFF_ROW_GAP_H  :: f32(28)
+DIFF_ROW_HUNK_H :: f32(24)
 DIFF_ROW_NOTE_H :: f32(30)
 DIFF_ROW_EDIT_H :: f32(112)
 DIFF_ROW_SPACE  :: f32(14)
@@ -86,23 +113,28 @@ Diff_View :: struct {
 	tid:        [160]u8, // the source thread (agent id)
 	tid_len:    int,
 	scope:      Diff_Scope,
+	filter:     Diff_Filter, // .Uncommitted only; back to .All when nothing is staged
 	layout:     Diff_Layout,
 	mode:       Diff_Mode,
 	res:        ^Diff_Result,
+	// Pending file jump (tool_inspector.odin "Changes" button -> scroll directly to file)
+	jump_path:     [512]u8,
+	jump_path_len: int,
 	// The Changes list as a tree (files_tree.odin)
 	ctree:        Ftree,
 	ctree_serial: u64,
 	crows:        [dynamic]Ftree_Row,
-	ccollapsed:   map[string]bool,
+	ccollapsed:   map[Path_Key]bool, // folded folders (path_keys.odin)
 	crows_dirty:  bool,
 	mode_r:       [2]Rect,
 	// Row table
 	rows:       [dynamic]Diff_Row,
 	row_y:      [dynamic]f32,
 	file_row:   [dynamic]int,
+	stops:      [dynamic]int, // rows J / K step through: each file header, then its later hunks
 	gaps:       [dynamic]Diff_Gap,
-	expand:     map[string][2]i32, // "path#k" -> revealed {top, bot}
-	collapsed:  map[string]bool,
+	expand:     map[Path_Key][2]i32, // a gap -> revealed {top, bot}
+	collapsed:  map[Path_Key]bool, // folded files
 	dirty:      bool,
 	built_w:    f32,
 	num_cols:   int,
@@ -131,6 +163,7 @@ Diff_View :: struct {
 	gutter_w:   f32,
 	tab_r:      [4]Rect,
 	layout_r:   [2]Rect,
+	filter_r:   [3]Rect,
 	find_btn_r: Rect,
 	refresh_r:  Rect,
 	send_r:     Rect,
@@ -140,6 +173,14 @@ Diff_View :: struct {
 	plus_r:     Rect,
 	plus_row:   int,
 	drawn:      bool,
+	// Per-file & per-hunk staging/discard hits (rebuilt each draw) and two-click discard confirm.
+	stage_hits:      [64]Diff_Stage_Hit,
+	stage_hit_count: int,
+	confirm_kind:    Diff_Discard_Confirm_Kind,
+	confirm_file:    i32,
+	confirm_hunk:    i32,
+	nav:             Diff_Nav, // where the keyboard is (diff_nav.odin)
+	anchor:          Diff_Anchor, // what is being read (diff_anchor.odin)
 	// Source thread run tracking (refresh when a run ends)
 	src_running: bool,
 	pf_agent:   [160]u8,
@@ -174,14 +215,17 @@ diff_view_on_result :: proc(old, r: ^Diff_Result) {
 	if g_dv.res != nil && g_dv.res == old {
 		g_dv.res = r
 		g_dv.dirty = true
+		g_dv.confirm_kind = .None
+		g_dv.stage_hit_count = 0 // last frame's buttons point into the old result
 		diff_find_invalidate(&g_df)
 		return
 	}
-	if g_dv.res == nil && r.scope == g_dv.scope && r.cwd == diff_view_cwd() && r.tid == diff_key_tid(r.scope, diff_view_tid()) {
+	if g_dv.res == nil && r.scope == g_dv.scope && r.filter == g_dv.filter && r.cwd == diff_view_cwd() && r.tid == diff_key_tid(r.scope, diff_view_tid()) {
 		g_dv.res = r
 		g_dv.dirty = true
 		g_dv.scroll.offset = 0
 		g_dv.list.offset = 0
+		g_dv.anchor = {}
 		diff_find_invalidate(&g_df)
 	}
 }
@@ -193,18 +237,8 @@ diff_view_retarget :: proc(cwd, tid: string, scope: Diff_Scope) {
 	ws_set(g_dv.tid[:], &g_dv.tid_len, tid)
 	g_dv.scope = scope
 	if !same {
-		if scope == .Commits {
-			g_dv.res = string(g_dc.cwd[:g_dc.cwd_len]) == cwd ? g_dc.res : nil
-		} else {
-			g_dv.res = diff_cache_get(cwd, tid, scope)
-		}
-		g_dv.scroll.offset = 0
-		g_dv.list.offset = 0
-		g_dv.hscroll = 0
-		g_dv.sel = {}
-		g_dv.editing = false
-		g_dv.dirty = true
-		diff_find_invalidate(&g_df)
+		g_dv.filter = .All
+		dv_show_cached()
 		kb: [192]u8
 		diff_comments_load(&g_diff_comments, diff_comments_key(tid, cwd, kb[:]))
 		if g_dv.mode == .Files do fv_index_request(cwd)
@@ -212,9 +246,61 @@ diff_view_retarget :: proc(cwd, tid: string, scope: Diff_Scope) {
 	if scope == .Commits {
 		diff_commits_request(cwd)
 	} else {
-		diff_request(cwd, tid, scope, urgent = true)
+		diff_view_refresh()
 	}
 	diff_git_status_request(cwd)
+}
+
+// Shows what the cache has for the current target, from the top.
+@(private = "file")
+dv_show_cached :: proc() {
+	v := &g_dv
+	if v.scope == .Commits {
+		v.res = string(g_dc.cwd[:g_dc.cwd_len]) == diff_view_cwd() ? g_dc.res : nil
+	} else {
+		v.res = diff_cache_get(diff_view_cwd(), diff_view_tid(), v.scope, v.filter)
+	}
+	v.scroll.offset = 0
+	v.list.offset = 0
+	v.hscroll = 0
+	v.sel = {}
+	v.nav = {}
+	v.anchor = {}
+	v.editing = false
+	v.confirm_kind = .None
+	v.stage_hit_count = 0
+	v.dirty = true
+	diff_find_invalidate(&g_df)
+}
+
+// Reloads the diff on screen (every scope but Commits), and all of Uncommitted behind a filter.
+diff_view_refresh :: proc() {
+	if g_dv.filter != .All do diff_request(diff_view_cwd(), diff_view_tid(), g_dv.scope)
+	diff_request(diff_view_cwd(), diff_view_tid(), g_dv.scope, urgent = true, filter = g_dv.filter)
+}
+
+diff_view_filter_shown :: proc() -> bool {
+	return g_dv.scope == .Uncommitted && g_dga.status.staged_count > 0
+}
+
+diff_view_set_filter :: proc(filter: Diff_Filter) {
+	if filter == g_dv.filter do return
+	g_dv.filter = filter
+	dv_show_cached()
+	diff_view_refresh()
+}
+
+// Fresh staging state for the view's work tree. With nothing staged the filter goes back to All;
+// otherwise both halves load, so switching to one shows it at once.
+diff_view_on_git_status :: proc() {
+	if g_dv.scope != .Uncommitted || string(g_dga.cwd[:g_dga.cwd_len]) != diff_view_cwd() do return
+	if !diff_view_filter_shown() {
+		diff_view_set_filter(.All)
+		return
+	}
+	for f in ([2]Diff_Filter{.Staged, .Unstaged}) {
+		if f != g_dv.filter || g_dv.res == nil do diff_request(diff_view_cwd(), diff_view_tid(), .Uncommitted, filter = f)
+	}
 }
 
 diff_view_set_scope :: proc(scope: Diff_Scope) {
@@ -224,7 +310,7 @@ diff_view_set_scope :: proc(scope: Diff_Scope) {
 
 diff_agent_idx :: proc(app: ^App_State) -> int {
 	for i in 0 ..< app.agent_count {
-		if app.agents[i].kind == .Diff do return i
+		if row_kind(&app.agents[i]) == .Diff do return i
 	}
 	return -1
 }
@@ -234,7 +320,7 @@ diff_view_open :: proc(app: ^App_State, cwd: string, prefer_branch: bool) {
 	clean := strings.trim_right(strings.trim_space(cwd), "/")
 	if len(clean) == 0 do return
 	src := app.active_agent
-	if src < 0 || src >= app.agent_count || app.agents[src].kind == .Diff do return
+	if src < 0 || src >= app.agent_count || row_kind(&app.agents[src]) == .Diff do return
 	src_id := strings.clone(agent_id(&app.agents[src]), context.temp_allocator)
 	same_target := diff_view_cwd() == clean && diff_view_tid() == src_id
 	scope := same_target && g_dv.res != nil ? g_dv.scope : (prefer_branch ? Diff_Scope.Branch : Diff_Scope.Uncommitted)
@@ -246,7 +332,7 @@ diff_view_open :: proc(app: ^App_State, cwd: string, prefer_branch: bool) {
 		if di < 0 do return
 		gidx := app.agents[find_agent_idx_by_id(app, src_id)].group
 		a := &app.agents[di]
-		a^ = Agent_Thread{kind = .Diff, term_slot = -1, browser_slot = -1, note_slot = -1, group = gidx, sort_ts = diri_now_unix()}
+		a^ = Agent_Thread{data = Diff_Data{}, group = gidx, sort_ts = diri_now_unix()}
 		ws_set(a.id_buf[:], &a.id_len, DIFF_AGENT_ID)
 		ws_set(a.title_buf[:], &a.title_len, "Changes")
 	} else {
@@ -259,8 +345,41 @@ diff_view_open :: proc(app: ^App_State, cwd: string, prefer_branch: bool) {
 		}
 		if sa := find_agent_idx_by_id(app, src_id); sa >= 0 do app.agents[di].group = app.agents[sa].group
 	}
-	app.active_agent = find_agent_idx_by_id(app, src_id)
-	if !split_add_session(app, di, .Right) do select_agent(app, di)
+	if !split_put(app, di, find_agent_idx_by_id(app, src_id), .Right) do select_agent(app, di)
+}
+
+// Opens the Changes pane and scrolls directly to `file_path` (relative or absolute).
+diff_view_open_changes_file :: proc(app: ^App_State, cwd, file_path: string) {
+	diff_view_open(app, cwd, false)
+	if len(file_path) == 0 do return
+	rel := td_rel_path(file_path, strings.trim_right(strings.trim_space(cwd), "/"))
+	n := min(len(rel), len(g_dv.jump_path))
+	copy(g_dv.jump_path[:n], rel[:n])
+	g_dv.jump_path_len = n
+	g_dv.mode = .Changes
+	dv_apply_pending_jump(&g_dv)
+}
+
+@(private = "file")
+dv_apply_pending_jump :: proc(v: ^Diff_View) {
+	if v.jump_path_len <= 0 || v.res == nil || len(v.res.patch.files) == 0 || len(v.file_row) == 0 do return
+	target := string(v.jump_path[:v.jump_path_len])
+	files := v.res.patch.files[:]
+	best := -1
+	for fi in 0 ..< len(files) {
+		fp := len(files[fi].new_path) > 0 ? files[fi].new_path : files[fi].old_path
+		if fp == target {
+			best = fi
+			break
+		}
+		if best < 0 && (strings.has_suffix(fp, target) || strings.has_suffix(target, fp)) {
+			best = fi
+		}
+	}
+	if best >= 0 {
+		dv_jump_to_file(v, best)
+		v.jump_path_len = 0
+	}
 }
 
 // Prefetch for the focused thread, so opening Changes paints at once. Mirrors ws_prefetch_tick:
@@ -269,13 +388,13 @@ diff_prefetch_tick :: proc(app: ^App_State, is_home: bool) {
 	diff_cache_trim() // the Changes view may have closed or moved on: drop what's off screen past the budget
 	if is_home || app.active_agent < 0 || app.active_agent >= app.agent_count do return
 	a := &app.agents[app.active_agent]
-	if a.kind != .Chat && a.kind != .Terminal {
+	if row_kind(a) != .Chat && row_kind(a) != .Terminal {
 		// The Changes tab itself: refresh when its source thread's run ends.
-		if a.kind == .Diff do diff_view_track_source(app)
+		if row_kind(a) == .Diff do diff_view_track_source(app)
 		return
 	}
 	id := agent_id(a)
-	msgs, running := a.msg_count, false
+	msgs, running := len(row_offline_msgs(a)), false
 	if st := app_store_thread_for_agent(app, app.active_agent); st != nil {
 		msgs, running = len(st.messages), thread_working(st)
 	}
@@ -292,7 +411,7 @@ diff_prefetch_tick :: proc(app: ^App_State, is_home: bool) {
 	cwd = strings.trim_right(strings.trim_space(cwd), "/")
 	if len(cwd) == 0 do return
 	// The pane's own target refreshes first when it is this thread.
-	if run_ended && diff_view_cwd() == cwd do diff_request(cwd, id, g_dv.scope, urgent = true)
+	if run_ended && diff_view_cwd() == cwd do diff_request(cwd, id, g_dv.scope, urgent = true, filter = g_dv.filter)
 	diff_request(cwd, id, .Uncommitted)
 	diff_request(cwd, id, .Turn)
 	diff_request(cwd, id, .Branch)
@@ -309,7 +428,7 @@ diff_view_track_source :: proc(app: ^App_State) {
 		if g_dv.scope == .Commits {
 			diff_commits_request(diff_view_cwd())
 		} else {
-			diff_request(diff_view_cwd(), diff_view_tid(), g_dv.scope, urgent = true)
+			diff_view_refresh()
 		}
 		diff_git_status_request(diff_view_cwd())
 		if g_dv.mode == .Files do fv_after_files_changed()
@@ -335,9 +454,8 @@ diff_first_visible_row :: proc(row_y: []f32, y: f32) -> int {
 	return lo
 }
 
-@(private = "file")
-dv_key :: proc(path: string, k: i32) -> string {
-	return fmt.tprintf("%s#%d", path, k)
+dv_key :: proc(v: ^Diff_View, path: string, k: i32 = 0) -> Path_Key {
+	return path_key(path_root(string(v.cwd[:v.cwd_len])), path, k)
 }
 
 @(private = "file")
@@ -365,7 +483,7 @@ dv_row_nos :: proc(v: ^Diff_View, row: Diff_Row) -> (old_no, new_no: i32) {
 		if row.b >= 0 do new_no = p.lines[row.b].new_no
 		if row.a < 0 && row.b >= 0 && p.lines[row.b].kind == .Context do old_no = p.lines[row.b].old_no
 		return
-	case .File, .Gap, .Note, .Comment, .Editor, .Spacer:
+	case .File, .Gap, .Hunk, .Note, .Comment, .Editor, .Spacer:
 	}
 	return 0, 0
 }
@@ -383,6 +501,7 @@ dv_push_row :: proc(v: ^Diff_View, row: Diff_Row) {
 		switch r.kind {
 		case .File:    r.h = DIFF_ROW_FILE_H
 		case .Gap:     r.h = DIFF_ROW_GAP_H
+		case .Hunk:    r.h = DIFF_ROW_HUNK_H
 		case .Line, .Ctx, .Split: r.h = DIFF_ROW_LINE_H
 		case .Note:    r.h = DIFF_ROW_NOTE_H
 		case .Editor:  r.h = DIFF_ROW_EDIT_H
@@ -424,11 +543,11 @@ dv_push_ctx_lines :: proc(v: ^Diff_View, fi: i32, f: ^Diff_File, lo, hi, delta: 
 	}
 }
 
-// Emits a gap (revealed lines on both ends, the separator in the middle).
+// Emits a gap (revealed lines on both ends, the separator in the middle). Returns true if a Gap row was emitted.
 @(private = "file")
-dv_emit_gap :: proc(v: ^Diff_View, fi: i32, f: ^Diff_File, g: Diff_Gap, path: string, cw: f32) {
+dv_emit_gap :: proc(v: ^Diff_View, fi: i32, f: ^Diff_File, g: Diff_Gap, path: string, cw: f32) -> (emitted_gap: bool) {
 	total := g.new_hi - g.new_lo + 1
-	if total <= 0 do return
+	if total <= 0 do return false
 	top := min(g.top, total)
 	bot := min(g.bot, total - top)
 	if f.ctx_first < 0 {
@@ -440,14 +559,18 @@ dv_emit_gap :: proc(v: ^Diff_View, fi: i32, f: ^Diff_File, g: Diff_Gap, path: st
 	if total - top - bot > 0 {
 		append(&v.gaps, g)
 		dv_push_row(v, Diff_Row{kind = .Gap, file = fi, a = i32(len(v.gaps) - 1), b = total - top - bot})
+		emitted_gap = true
 	}
 	if bot > 0 do dv_push_ctx_lines(v, fi, f, g.new_hi - bot + 1, g.new_hi, g.delta, path, cw)
+	return
 }
 
 diff_view_build_rows :: proc(v: ^Diff_View, width: f32) {
+	nav_y := diff_nav_before_build(v)
 	clear(&v.rows)
 	clear(&v.row_y)
 	clear(&v.file_row)
+	clear(&v.stops)
 	clear(&v.gaps)
 	v.total_add, v.total_del = 0, 0
 	v.dirty = false
@@ -472,8 +595,9 @@ diff_view_build_rows :: proc(v: ^Diff_View, width: f32) {
 		v.total_del += f.deletions
 		path := diff_file_display_path(f)
 		append(&v.file_row, len(v.rows))
+		append(&v.stops, len(v.rows))
 		dv_push_row(v, Diff_Row{kind = .File, file = fi32})
-		if v.collapsed[path] {
+		if v.collapsed[dv_key(v, path)] {
 			dv_push_row(v, Diff_Row{kind = .Spacer, file = fi32, h = 8})
 			continue
 		}
@@ -489,12 +613,22 @@ diff_view_build_rows :: proc(v: ^Diff_View, width: f32) {
 				ph := &p.hunks[hi - 1]
 				lo = ph.new_start + ph.new_count
 			}
+			gap_shown := false
+			stop := -1
 			if hi_new := h.new_start - 1; hi_new >= lo && h.new_start > 0 {
-				ex := v.expand[dv_key(path, k)]
-				dv_emit_gap(v, fi32, f, Diff_Gap{
+				ex := v.expand[dv_key(v, path, k)]
+				gap_shown = dv_emit_gap(v, fi32, f, Diff_Gap{
 					file = fi32, k = k, new_lo = lo, new_hi = hi_new, delta = h.old_start - h.new_start,
 					top = ex[0], bot = ex[1], heading = dv_hunk_heading(h.header),
 				}, path, comment_w)
+				if gap_shown do for ri := len(v.rows) - 1; ri >= 0 && stop < 0; ri -= 1 do if v.rows[ri].kind == .Gap do stop = ri
+			}
+			if stop < 0 do stop = len(v.rows) // the action bar, or the hunk's first line
+			// The first hunk shares its file header's stop, unless revealed lines push it far below.
+			if k > 0 || stop > v.file_row[fi] + 4 do append(&v.stops, stop)
+			if !gap_shown && v.scope == .Uncommitted && f.hunk_count > 1 && !f.binary && !f.too_large && f.status == .Modified {
+				// No Gap bar immediately precedes this hunk: emit a compact hunk action bar.
+				dv_push_row(v, Diff_Row{kind = .Hunk, file = fi32, a = i32(hi)})
 			}
 			// The hunk's lines.
 			first, end := h.first_line, h.first_line + h.line_count
@@ -541,8 +675,8 @@ diff_view_build_rows :: proc(v: ^Diff_View, width: f32) {
 			lo := lh.new_start + lh.new_count
 			k := i32(f.hunk_count)
 			if lo <= f.ctx_n {
-				ex := v.expand[dv_key(path, k)]
-				dv_emit_gap(v, fi32, f, Diff_Gap{
+				ex := v.expand[dv_key(v, path, k)]
+				_ = dv_emit_gap(v, fi32, f, Diff_Gap{
 					file = fi32, k = k, new_lo = lo, new_hi = f.ctx_n, delta = lh.old_start + lh.old_count - lo,
 					top = ex[0], bot = ex[1],
 				}, path, comment_w)
@@ -559,6 +693,9 @@ diff_view_build_rows :: proc(v: ^Diff_View, width: f32) {
 	append(&v.row_y, y)
 	v.scroll.content_h = y
 	diff_view_sel_rows(v)
+	if nav_y < 0 || !v.nav.mark do diff_anchor_restore(v) // else the row the keyboard is on keeps its place
+	diff_nav_after_build(v, nav_y)
+	dv_apply_pending_jump(v)
 }
 
 // "@@ -1,3 +1,4 @@ fn main" -> "fn main"
@@ -624,7 +761,7 @@ diff_view_selection_text :: proc(v: ^Diff_View, signs: bool, allocator := contex
 				if ln.kind == .Add do sign = "+"
 				if ln.kind == .Del do sign = "-"
 			}
-		case .File, .Gap, .Note, .Comment, .Editor, .Spacer:
+		case .File, .Gap, .Hunk, .Note, .Comment, .Editor, .Spacer:
 			ok = false
 		}
 		if !ok do continue
@@ -965,7 +1102,7 @@ diff_view_set_mode :: proc(app: ^App_State, mode: Diff_Mode) {
 
 @(private = "file")
 dv_ctree_open :: proc(t: ^Ftree, node: i32, ud: rawptr) -> bool {
-	return !g_dv.ccollapsed[t.nodes[node].path]
+	return !g_dv.ccollapsed[dv_key(&g_dv, t.nodes[node].path)]
 }
 
 // The Changes list as a tree, rebuilt when a new result lands or a folder toggles.
@@ -1041,6 +1178,7 @@ diff_view_draw :: proc(dl: ^Draw_List, th: ^Theme, app: ^App_State, pane: Rect, 
 	anim := false
 	v.drawn = true
 	v.pane_r = pane
+	v.stage_hit_count = 0
 	if pane.w < 40 || pane.h < 40 do return false
 	old_clip := clip_push(dl, pane)
 	defer dl.clip = old_clip
@@ -1052,7 +1190,7 @@ diff_view_draw :: proc(dl: ^Draw_List, th: ^Theme, app: ^App_State, pane: Rect, 
 			v.dirty = true
 		}
 	} else if v.res == nil && v.cwd_len > 0 {
-		if r := diff_cache_get(diff_view_cwd(), diff_view_tid(), v.scope); r != nil {
+		if r := diff_cache_get(diff_view_cwd(), diff_view_tid(), v.scope, v.filter); r != nil {
 			v.res = r
 			v.dirty = true
 		}
@@ -1060,14 +1198,18 @@ diff_view_draw :: proc(dl: ^Draw_List, th: ^Theme, app: ^App_State, pane: Rect, 
 	v.mode_r = {}
 	if v.mode == .Files {
 		v.list_r, v.body_r, v.refresh_r, v.find_btn_r, v.send_r, v.plus_r = {}, {}, {}, {}, {}, {}
-		v.layout_r = {}
+		v.layout_r, v.filter_r = {}, {}
 		g_dc.list_r, g_dc.bar_prev_r, g_dc.bar_next_r = {}, {}, {}
 		g_dga.bar_r = {}
 		return dv_draw_files(dl, th, app, pane, mx, my, focused, blocked, dt, out_ime_rect)
 	}
+	v.filter_r = {}
 	fv_clear_geometry()
-	loading := v.cwd_len > 0 && (v.scope == .Commits ? diff_commits_loading() : diff_is_loading(diff_view_cwd(), diff_view_tid(), v.scope))
+	loading := v.cwd_len > 0 && (v.scope == .Commits ? diff_commits_loading() : diff_is_loading(diff_view_cwd(), diff_view_tid(), v.scope, v.filter))
 	nfiles := v.res != nil && len(v.res.err) == 0 ? len(v.res.patch.files) : 0
+	if v.filter != .All { // the tab counts every change, whatever the filter
+		if r := diff_cache_get(diff_view_cwd(), diff_view_tid(), v.scope); r != nil do nfiles = len(r.patch.files)
+	}
 
 	// Side list (when there is room), full height with the mode tabs on top.
 	list_w: f32 = pane.w >= 720 ? clamp(math.floor(pane.w * 0.26), 210, 300) : 0
@@ -1127,8 +1269,22 @@ diff_view_draw :: proc(dl: ^Draw_List, th: ^Theme, app: ^App_State, pane: Rect, 
 		sx += lw[i]
 	}
 	rx = seg.x - 8
+	tx := right.x + 14
+	if list_w == 0 do tx = right.x + dv_draw_mode_tabs(dl, th, v, tb, mx, my, blocked, nfiles) + 8
+	// All / Staged / Unstaged, only while something is staged: first in the toolbar, or in a row of
+	// its own when the pane is too narrow.
+	filter_on := diff_view_filter_shown()
+	filter_row := false
+	if filter_on {
+		if fw := dv_filter_width(); seg.x - 10 - tx >= fw {
+			dv_draw_filter(dl, th, v, tx - 4, tb, mx, my, blocked)
+			tx += fw + 8
+		} else {
+			filter_row = true
+		}
+	}
 	v.send_r = {}
-	if unsent := diff_comments_unsent(&g_diff_comments); unsent > 0 && rx - right.x > 330 {
+	if unsent := diff_comments_unsent(&g_diff_comments); unsent > 0 && rx - (filter_on && !filter_row ? tx : right.x) > 330 {
 		sb: [64]u8
 		lbl := fmt.bprintf(sb[:], "Add %d %s to prompt", unsent, unsent == 1 ? "comment" : "comments")
 		w := measure_text(lbl, 12.0, .Regular) + 22
@@ -1138,22 +1294,22 @@ diff_view_draw :: proc(dl: ^Draw_List, th: ^Theme, app: ^App_State, pane: Rect, 
 		draw_text_center(dl, lbl, v.send_r, 12.0, th.primary_fg, .Regular)
 	}
 
-	tx := right.x + 14
-	if list_w == 0 do tx = right.x + dv_draw_mode_tabs(dl, th, v, tb, mx, my, blocked, nfiles) + 8
 	left_limit := (v.send_r.w > 0 ? v.send_r.x : seg.x) - 10
 	lold_tb := clip_push(dl, Rect{tx, tb.y, max(0, left_limit - tx), tb.h})
-	if v.res != nil && len(v.res.err) == 0 {
+	if v.res != nil && len(v.res.err) == 0 && len(v.res.patch.files) > 0 {
 		nb: [64]u8
 		if list_w > 0 {
 			files := fmt.bprintf(nb[:], "%d %s", len(v.res.patch.files), len(v.res.patch.files) == 1 ? "file" : "files")
-			tx += draw_text_ellipsized(dl, files, tx, tb, 120, 12.0, th.text_secondary, .Regular) + 10
+			fw := draw_text_ellipsized(dl, files, tx, tb, 120, 12.0, th.text_secondary, .Regular)
+			if len(v.res.patch.files) > 1 do tip(Rect{tx - 4, tb.y + 6, min(fw + 8, left_limit - tx + 4), tb.h - 12}, tip_tr(.Tip_Diff_Files_Keys), "] [", 0, blocked)
+			tx += fw + 10
 		}
 		ab, db: [24]u8
 		astr := fmt.bprintf(ab[:], "+%d", v.total_add)
 		dstr := fmt.bprintf(db[:], "-%d", v.total_del)
 		tx += draw_text_ellipsized(dl, astr, tx, tb, 80, 12.0, th.status_active, .Mono) + 6
 		tx += draw_text_ellipsized(dl, dstr, tx, tb, 80, 12.0, rgba_hex(0xEF4444), .Mono) + 10
-		if len(v.res.label) > 0 do tx += draw_text_ellipsized(dl, v.res.label, tx, tb, max(0, left_limit - tx), 12.0, th.text_muted, .Regular) + 10
+		if len(v.res.label) > 0 && !filter_on do tx += draw_text_ellipsized(dl, v.res.label, tx, tb, max(0, left_limit - tx), 12.0, th.text_muted, .Regular) + 10
 	}
 	dl.clip = lold_tb
 
@@ -1164,6 +1320,12 @@ diff_view_draw :: proc(dl: ^Draw_List, th: ^Theme, app: ^App_State, pane: Rect, 
 		cb_r := Rect{right.x, content_y, right.w, DIFF_COMMIT_BAR_H}
 		diff_commits_draw_narrow_bar(dl, th, cb_r, mx, my, blocked)
 		content_y += DIFF_COMMIT_BAR_H
+	}
+	if filter_row {
+		fr := Rect{right.x, content_y, right.w, DIFF_TOOLBAR_H}
+		dv_draw_filter(dl, th, v, fr.x + 10, fr, mx, my, blocked)
+		draw_rect(dl, Rect{fr.x, fr.y + fr.h - 1, fr.w, 1}, th.border)
+		content_y += fr.h
 	}
 	content := Rect{right.x, content_y, right.w, max(0, right.y + right.h - git_h - content_y)}
 	if v.res == nil {
@@ -1177,7 +1339,10 @@ diff_view_draw :: proc(dl: ^Draw_List, th: ^Theme, app: ^App_State, pane: Rect, 
 		return anim
 	}
 	if len(v.res.err) > 0 || len(v.res.patch.files) == 0 {
-		draw_text_center(dl, len(v.res.err) > 0 ? v.res.err : "No changes", content, 12.5, th.text_muted)
+		if v.dirty do diff_view_build_rows(v, content.w) // no rows left over from the last diff to click
+		v.body_r, v.plus_r = {}, {}
+		none := v.filter == .Unstaged ? "Everything is staged" : "No changes"
+		draw_text_center(dl, len(v.res.err) > 0 ? v.res.err : none, content, 12.5, th.text_muted)
 		if git_h > 0 do anim |= diff_git_draw_bar(dl, th, app, git_r, diff_view_tid(), mx, my, focused, blocked, out_ime_rect)
 		else do g_dga.bar_r = {}
 		return anim
@@ -1187,30 +1352,34 @@ diff_view_draw :: proc(dl: ^Draw_List, th: ^Theme, app: ^App_State, pane: Rect, 
 	if v.dirty || abs(v.built_w - body.w) > 0.5 do diff_view_build_rows(v, body.w)
 	v.body_r = body
 	diff_find_refresh(&g_df, v)
+	anim |= diff_nav_step(v, dt)
 	p := &v.res.patch
-	first_vis := diff_first_visible_row(v.row_y[:], v.scroll.offset)
-	cur_file := len(v.rows) > 0 ? int(v.rows[first_vis].file) : 0
+	anim |= scroll_area_step(&v.scroll, body.h, dt)
+	first_vis := diff_first_visible_row(v.row_y[:], scroll_shown(&v.scroll))
+	cur_file := diff_nav_file(v)
 	if list_w > 0 && v.scope != .Commits {
 		lr := Rect{pane.x, pane.y + DIFF_TOOLBAR_H + 4, list_w, pane.h - DIFF_TOOLBAR_H - 10}
 		v.list_r = lr
 		dv_ctree_refresh(v)
 		v.list.content_h = f32(len(v.crows)) * FV_ROW_H + 8
-		scroll_area_wheel(&v.list, 0, lr.h)
+		scroll_area_clamp(&v.list, lr.h)
+		anim |= scroll_area_step(&v.list, lr.h, dt)
 		hov_list := !blocked && rect_contains(lr, mx, my)
 		lold := clip_push(dl, lr)
-		first := max(0, int(v.list.offset / FV_ROW_H) - 1)
+		first := max(0, int(scroll_shown(&v.list) / FV_ROW_H) - 1)
 		last := min(len(v.crows), first + int(lr.h / FV_ROW_H) + 3)
 		for i in first ..< last {
 			row := v.crows[i]
 			n := &v.ctree.nodes[row.node]
-			r := Rect{lr.x, lr.y + f32(i) * FV_ROW_H - v.list.offset, list_w, FV_ROW_H}
+			r := Rect{lr.x, lr.y + f32(i) * FV_ROW_H - scroll_shown(&v.list), list_w, FV_ROW_H}
 			if n.entry < 0 {
-				fv_draw_tree_row(dl, th, r, row.depth, row.name, "", true, !v.ccollapsed[n.path], 0, 0, 0, false, false, hov_list && rect_contains(r, mx, my), hov_list)
+				fv_draw_tree_row(dl, th, r, row.depth, row.name, "", true, !v.ccollapsed[dv_key(v, n.path)], 0, 0, 0, false, false, hov_list && rect_contains(r, mx, my), hov_list)
 				continue
 			}
 			f := &p.files[n.entry]
 			name := row.name
-			if f.status == .Renamed do name = fmt.tprintf("%s ← %s", row.name, f.old_path)
+			nb: [1024]u8
+			if f.status == .Renamed do name = fmt.bprintf(nb[:], "%s ← %s", row.name, f.old_path)
 			fv_draw_tree_row(dl, th, r, row.depth, name, "", false, false, dv_status_byte(f), i32(f.additions), i32(f.deletions),
 				false, int(n.entry) == cur_file, hov_list && rect_contains(r, mx, my), hov_list)
 		}
@@ -1219,7 +1388,7 @@ diff_view_draw :: proc(dl: ^Draw_List, th: ^Theme, app: ^App_State, pane: Rect, 
 	}
 
 	// Body
-	scroll_area_wheel(&v.scroll, 0, body.h) // clamp after resize / rebuild
+	v.scroll.offset = scroll_anchor_clamp(&v.anchor.at, v.scroll.offset, v.scroll.content_h - body.h) // after a resize
 	bold := clip_push(dl, body)
 	dc := diff_colors(th)
 	mw := measure_text("0", DIFF_CODE_PT, .Mono)
@@ -1238,30 +1407,41 @@ diff_view_draw :: proc(dl: ^Draw_List, th: ^Theme, app: ^App_State, pane: Rect, 
 	v.hscroll = clamp(v.hscroll, 0, max_h)
 	hover_row := -1
 	if !blocked && rect_contains(body, mx, my) {
-		hover_row = diff_first_visible_row(v.row_y[:], v.scroll.offset + (my - body.y))
+		hover_row = diff_first_visible_row(v.row_y[:], scroll_shown(&v.scroll) + (my - body.y))
 	}
 	v.plus_r = {}
 	v.plus_row = -1
 	v.edit_ok_r, v.edit_cancel_r, v.edit_in_r = {}, {}, {}
 
 	i := first_vis
-	bottom := v.scroll.offset + body.h
+	bottom := scroll_shown(&v.scroll) + body.h
 	for ; i < len(v.rows) && v.row_y[i] < bottom; i += 1 {
 		row := v.rows[i]
-		y := body.y + v.row_y[i] - v.scroll.offset
+		y := body.y + v.row_y[i] - scroll_shown(&v.scroll)
 		rh := row.h
 		r := Rect{body.x, y, body.w, rh}
 		f := &p.files[row.file]
 		in_sel := v.sel.active && i >= v.sel.row_lo && i <= v.sel.row_hi
 		switch row.kind {
 		case .File:
-			anim |= dv_draw_file_header(dl, th, v, f, r, mx, my, blocked)
+			anim |= dv_draw_file_header(dl, th, v, row.file, f, r, mx, my, blocked)
 		case .Spacer:
 		case .Note:
 			msg := "No textual changes"
 			if f.binary do msg = "Binary file not shown"
 			if f.too_large do msg = "File too large to show"
 			draw_text_ellipsized(dl, msg, body.x + gutter + sign_w, r, body.w - gutter, 12.0, th.text_muted)
+		case .Hunk:
+			draw_rect(dl, r, th.hover_fill)
+			h := &p.hunks[row.a]
+			act_left := r.x + r.w - 10
+			if v.scope == .Uncommitted && g_dga.status.loaded && g_dga.status.is_repo && g_dga.busy_op == .None {
+				act_left = dv_draw_hunk_actions(dl, th, v, row.file, row.a, r, mx, my, blocked)
+			}
+			lx := body.x + gutter + sign_w
+			hdr_txt := dv_hunk_heading(h.header)
+			if len(hdr_txt) == 0 do hdr_txt = h.header
+			draw_text_ellipsized(dl, hdr_txt, lx, r, max(0, act_left - lx - 10), 11.0, th.text_muted, .Mono)
 		case .Gap:
 			g := v.gaps[row.a]
 			draw_rect(dl, r, th.hover_fill)
@@ -1278,12 +1458,18 @@ diff_view_draw :: proc(dl: ^Draw_List, th: ^Theme, app: ^App_State, pane: Rect, 
 					draw_ui_icon(dl, .Arrow_Down, bx + 30, cy, 12, hov_row && mx >= bx + 20 && mx < bx + 40 ? th.text : th.text_muted)
 				}
 			}
+			act_left := r.x + r.w - 10
+			if v.scope == .Uncommitted && g_dga.status.loaded && g_dga.status.is_repo && g_dga.busy_op == .None &&
+				f.hunk_count > 1 && int(g.k) < f.hunk_count && !f.binary && !f.too_large && f.status == .Modified {
+				hunk_idx := i32(f.first_hunk) + g.k
+				act_left = dv_draw_hunk_actions(dl, th, v, row.file, hunk_idx, r, mx, my, blocked)
+			}
 			lb: [64]u8
 			lbl := fmt.bprintf(lb[:], "%d unchanged %s", row.b, row.b == 1 ? "line" : "lines")
 			lx := body.x + gutter + sign_w
-			lwid := draw_text_ellipsized(dl, lbl, lx, r, body.w - gutter - 20, 11.5, hov_row && can && mx >= bx + 40 ? th.text : th.text_muted, .Regular)
-			if len(g.heading) > 0 {
-				draw_text_ellipsized(dl, g.heading, lx + lwid + 14, r, max(0, body.w - (lx + lwid + 14 - body.x) - 14), 11.0, th.text_muted, .Mono)
+			lwid := draw_text_ellipsized(dl, lbl, lx, r, max(0, act_left - lx - 10), 11.5, hov_row && can && mx >= bx + 40 && mx < act_left ? th.text : th.text_muted, .Regular)
+			if len(g.heading) > 0 && act_left > lx + lwid + 24 {
+				draw_text_ellipsized(dl, g.heading, lx + lwid + 14, r, max(0, act_left - (lx + lwid + 14) - 10), 11.0, th.text_muted, .Mono)
 			}
 		case .Line:
 			ln := &p.lines[row.a]
@@ -1395,6 +1581,8 @@ diff_view_draw :: proc(dl: ^Draw_List, th: ^Theme, app: ^App_State, pane: Rect, 
 			if ch do draw_rect(dl, v.edit_cancel_r, th.hover_fill, 13)
 			draw_text_center(dl, "Cancel", v.edit_cancel_r, 12.0, th.text_secondary, .Regular)
 		}
+		// Where the last key landed: near the end of a diff that row can't reach the top.
+		if v.nav.mark && i == v.nav.row && diff_nav_live(v) do draw_rect(dl, Rect{r.x, r.y, 2, r.h - 1}, th.text_secondary)
 	}
 	// The "+" comment affordance: on the selection's last row, else on the hovered line.
 	if !v.editing && !v.sel.dragging {
@@ -1406,7 +1594,7 @@ diff_view_draw :: proc(dl: ^Draw_List, th: ^Theme, app: ^App_State, pane: Rect, 
 			if k == .Line || k == .Ctx || k == .Split do pr = hover_row
 		}
 		if pr >= 0 && pr < len(v.rows) {
-			py := body.y + v.row_y[pr] - v.scroll.offset
+			py := body.y + v.row_y[pr] - scroll_shown(&v.scroll)
 			px := body.x + gutter + 7
 			if split && v.sel.active && v.sel.side == DIFF_SIDE_NEW do px += half
 			if split && !v.sel.active && mx > body.x + half do px += half
@@ -1424,16 +1612,17 @@ diff_view_draw :: proc(dl: ^Draw_List, th: ^Theme, app: ^App_State, pane: Rect, 
 		hr := Rect{body.x, body.y, body.w, DIFF_ROW_FILE_H}
 		// Push it up as the next file's header arrives.
 		if nf := int(fi) + 1; nf < len(v.file_row) {
-			next_y := body.y + v.row_y[v.file_row[nf]] - v.scroll.offset
+			next_y := body.y + v.row_y[v.file_row[nf]] - scroll_shown(&v.scroll)
 			if next_y < hr.y + hr.h do hr.y = next_y - hr.h
 		}
-		anim |= dv_draw_file_header(dl, th, v, &p.files[fi], hr, mx, my, blocked)
+		anim |= dv_draw_file_header(dl, th, v, fi, &p.files[fi], hr, mx, my, blocked)
 	}
 	dl.clip = bold
 	if p.truncated {
 		draw_text_right(dl, "Diff cut off at 16 MB", Rect{body.x, body.y + body.h - 22, body.w, 20}, 24, 11.0, th.text_muted)
 	}
 	if g_df.open do diff_find_draw_bar(dl, th, app, &g_df, body, mx, my, focused, blocked, out_ime_rect)
+	diff_anchor_frame(v)
 	anim |= draw_overlay_scrollbar(dl, body, &v.scroll, mx, my, th, dt)
 	if git_h > 0 do anim |= diff_git_draw_bar(dl, th, app, git_r, diff_view_tid(), mx, my, focused, blocked, out_ime_rect)
 	else do g_dga.bar_r = {}
@@ -1441,14 +1630,62 @@ diff_view_draw :: proc(dl: ^Draw_List, th: ^Theme, app: ^App_State, pane: Rect, 
 }
 
 @(private = "file")
-dv_draw_file_header :: proc(dl: ^Draw_List, th: ^Theme, v: ^Diff_View, f: ^Diff_File, r: Rect, mx, my: f32, blocked: bool) -> bool {
+dv_record_stage_hit :: proc(v: ^Diff_View, r: Rect, action: Diff_Stage_Action, file, hunk: i32) {
+	if v.stage_hit_count >= len(v.stage_hits) do return
+	v.stage_hits[v.stage_hit_count] = Diff_Stage_Hit{r = r, action = action, file = file, hunk = hunk}
+	v.stage_hit_count += 1
+}
+
+@(private = "file")
+dv_draw_stage_btn :: proc(dl: ^Draw_List, th: ^Theme, v: ^Diff_View, right_x, row_y, row_h: f32, label: string, action: Diff_Stage_Action, file, hunk: i32, destructive, filled: bool, mx, my: f32, blocked: bool) -> f32 {
+	bh := f32(20)
+	bw := measure_text(label, 11.0, .Regular) + 14
+	br := Rect{right_x - bw, row_y + (row_h - bh) * 0.5, bw, bh}
+	dv_record_stage_hit(v, br, action, file, hunk)
+	hov := !blocked && rect_contains(br, mx, my)
+	red := rgba_hex(0xEF4444)
+	if filled && destructive {
+		bg := Color{red[0], red[1], red[2], hov ? (th.dark ? 0.28 : 0.20) : (th.dark ? 0.20 : 0.14)}
+		bdr := Color{red[0], red[1], red[2], 0.45}
+		draw_rect(dl, br, bg, 6, bdr, 1.0)
+		draw_text_center(dl, label, br, 11.0, red, .Regular)
+	} else {
+		if hov {
+			bg := destructive ? Color{red[0], red[1], red[2], th.dark ? 0.16 : 0.10} : th.active_fill
+			draw_rect(dl, br, bg, 6)
+		} else {
+			draw_rect(dl, br, Color{}, 6, th.border, 1.0)
+		}
+		fg := destructive ? (hov ? red : th.text_muted) : (hov ? th.text : th.text_secondary)
+		draw_text_center(dl, label, br, 11.0, fg, .Regular)
+	}
+	return br.x - 6
+}
+
+@(private = "file")
+dv_draw_hunk_actions :: proc(dl: ^Draw_List, th: ^Theme, v: ^Diff_View, fi, hunk_idx: i32, r: Rect, mx, my: f32, blocked: bool) -> f32 {
+	rx := r.x + r.w - 10
+	confirming := v.confirm_kind == .Hunk && v.confirm_file == fi && v.confirm_hunk == hunk_idx
+	if confirming {
+		rx = dv_draw_stage_btn(dl, th, v, rx, r.y, r.h, "Cancel", .Cancel_Discard, fi, hunk_idx, false, false, mx, my, blocked)
+		rx = dv_draw_stage_btn(dl, th, v, rx, r.y, r.h, "Confirm discard", .Confirm_Discard_Hunk, fi, hunk_idx, true, true, mx, my, blocked)
+		return rx
+	}
+	if v.filter == .Staged do return dv_draw_stage_btn(dl, th, v, rx, r.y, r.h, "Unstage hunk", .Unstage_Hunk, fi, hunk_idx, false, false, mx, my, blocked)
+	rx = dv_draw_stage_btn(dl, th, v, rx, r.y, r.h, "Discard", .Discard_Hunk, fi, hunk_idx, true, false, mx, my, blocked)
+	rx = dv_draw_stage_btn(dl, th, v, rx, r.y, r.h, "Stage hunk", .Stage_Hunk, fi, hunk_idx, false, false, mx, my, blocked)
+	return rx
+}
+
+@(private = "file")
+dv_draw_file_header :: proc(dl: ^Draw_List, th: ^Theme, v: ^Diff_View, fi: i32, f: ^Diff_File, r: Rect, mx, my: f32, blocked: bool) -> bool {
 	// Opaque: the sticky copy sits over scrolled code.
 	bg := th.dark ? th.surfaces[2] : th.surfaces[1]
 	bg[3] = 1
 	draw_rect(dl, r, bg)
 	draw_rect(dl, Rect{r.x, r.y + r.h - 1, r.w, 1}, th.border)
 	path := diff_file_display_path(f)
-	collapsed := v.collapsed[path]
+	collapsed := v.collapsed[dv_key(v, path)]
 	hov := !blocked && rect_contains(r, mx, my)
 	if collapsed {
 		draw_ui_icon(dl, .Chevron_Right, r.x + 16, r.y + r.h * 0.5, 12, hov ? th.text : th.text_muted)
@@ -1456,12 +1693,63 @@ dv_draw_file_header :: proc(dl: ^Draw_List, th: ^Theme, v: ^Diff_View, f: ^Diff_
 		draw_chevron_down(dl, r.x + 16, r.y + r.h * 0.5, hov ? th.text : th.text_muted, false)
 	}
 	disp := path
-	if f.status == .Renamed do disp = fmt.tprintf("%s → %s", f.old_path, f.new_path)
+	pb: [1024]u8
+	if f.status == .Renamed do disp = fmt.bprintf(pb[:], "%s → %s", f.old_path, f.new_path)
 	ab, db: [24]u8
 	dstr := fmt.bprintf(db[:], "-%d", f.deletions)
 	astr := fmt.bprintf(ab[:], "+%d", f.additions)
 	dw := measure_text(dstr, 11.0, .Mono)
 	aw := measure_text(astr, 11.0, .Mono)
+	draw_text_right(dl, dstr, r, 14, 11.0, rgba_hex(0xEF4444), .Mono)
+	draw_text_right(dl, astr, r, 20 + dw, 11.0, th.status_active, .Mono)
+
+	rx := r.x + r.w - 28 - dw - aw
+	// Per-file Stage / Unstage / Discard actions (Uncommitted scope only).
+	can_stage := dv_can_stage(v, f, r.w)
+	fst := can_stage ? diff_git_file_stage(path) : Diff_File_Stage.None
+	if can_stage {
+		confirming := v.confirm_kind == .File && v.confirm_file == fi
+		if confirming {
+			rx = dv_draw_stage_btn(dl, th, v, rx, r.y, r.h, "Cancel", .Cancel_Discard, fi, -1, false, false, mx, my, blocked)
+			rx = dv_draw_stage_btn(dl, th, v, rx, r.y, r.h, "Confirm discard", .Confirm_Discard_File, fi, -1, true, true, mx, my, blocked)
+		} else if v.filter == .Staged {
+			rx = dv_draw_stage_btn(dl, th, v, rx, r.y, r.h, "Unstage", .Unstage_File, fi, -1, false, false, mx, my, blocked)
+		} else {
+			rx = dv_draw_stage_btn(dl, th, v, rx, r.y, r.h, "Discard", .Discard_File, fi, -1, true, false, mx, my, blocked)
+			switch v.filter == .Unstaged ? Diff_File_Stage.Unstaged : fst {
+			case .Staged:
+				rx = dv_draw_stage_btn(dl, th, v, rx, r.y, r.h, "Unstage", .Unstage_File, fi, -1, false, false, mx, my, blocked)
+			case .Partial:
+				rx = dv_draw_stage_btn(dl, th, v, rx, r.y, r.h, "Unstage", .Unstage_File, fi, -1, false, false, mx, my, blocked)
+				rx = dv_draw_stage_btn(dl, th, v, rx, r.y, r.h, "Stage", .Stage_File, fi, -1, false, false, mx, my, blocked)
+			case .Unstaged, .Untracked, .None:
+				rx = dv_draw_stage_btn(dl, th, v, rx, r.y, r.h, "Stage", .Stage_File, fi, -1, false, false, mx, my, blocked)
+			}
+		}
+		if !confirming && int(fi) == diff_nav_file(v) { // the button S presses
+			unstage := dv_key_unstages(v, fst)
+			for h in v.stage_hits[:v.stage_hit_count] {
+				if h.file != fi || h.action != (unstage ? Diff_Stage_Action.Unstage_File : .Stage_File) do continue
+				tip(h.r, tip_tr(unstage ? .Tip_Diff_Unstage_File : .Tip_Diff_Stage_File), "S", 0, blocked)
+			}
+		}
+		// Quiet status indicator only when staged or partially staged (the Staged filter says the first).
+		if (fst == .Staged && v.filter == .All) || fst == .Partial {
+			slbl := fst == .Staged ? "Staged" : "Partial"
+			sw := measure_text(slbl, 11.0, .Regular) + 12
+			sr := Rect{rx - sw, r.y + (r.h - 20) * 0.5, sw, 20}
+			if fst == .Staged {
+				green := th.status_active
+				draw_rect(dl, sr, Color{green[0], green[1], green[2], th.dark ? 0.16 : 0.12}, 10)
+				draw_text_center(dl, slbl, sr, 11.0, green, .Regular)
+			} else {
+				draw_rect(dl, sr, th.hover_fill, 10)
+				draw_text_center(dl, slbl, sr, 11.0, th.text_secondary, .Regular)
+			}
+			rx = sr.x - 6
+		}
+	}
+
 	tag := ""
 	switch f.status {
 	case .Added:    tag = "Added"
@@ -1469,16 +1757,15 @@ dv_draw_file_header :: proc(dl: ^Draw_List, th: ^Theme, v: ^Diff_View, f: ^Diff_
 	case .Renamed:  tag = "Renamed"
 	case .Modified:
 	}
-	tw := len(tag) > 0 ? measure_text(tag, 11.0, .Regular) + 16 : 0
-	avail := max(0, r.w - 34 - aw - dw - tw - 40)
-	draw_text_ellipsized(dl, disp, r.x + 30, r, avail, 12.0, th.text, .Mono)
-	draw_text_right(dl, dstr, r, 14, 11.0, rgba_hex(0xEF4444), .Mono)
-	draw_text_right(dl, astr, r, 20 + dw, 11.0, th.status_active, .Mono)
-	if tw > 0 {
-		tr := Rect{r.x + r.w - 30 - dw - aw - tw, r.y + (r.h - 20) * 0.5, tw - 6, 20}
+	if len(tag) > 0 {
+		tw := measure_text(tag, 11.0, .Regular) + 12
+		tr := Rect{rx - tw, r.y + (r.h - 20) * 0.5, tw, 20}
 		draw_rect(dl, tr, th.hover_fill, 10)
 		draw_text_center(dl, tag, tr, 11.0, th.text_secondary, .Regular)
+		rx = tr.x - 6
 	}
+	avail := max(0, rx - (r.x + 30) - 8)
+	draw_text_ellipsized(dl, disp, r.x + 30, r, avail, 12.0, th.text, .Mono)
 	return false
 }
 
@@ -1488,7 +1775,7 @@ dv_draw_file_header :: proc(dl: ^Draw_List, th: ^Theme, v: ^Diff_View, f: ^Diff_
 @(private = "file")
 dv_hit_line :: proc(v: ^Diff_View, x, y: f32) -> (row: int, side: u8, no: i32, ok: bool) {
 	if v.res == nil || len(v.rows) == 0 do return
-	ri := diff_first_visible_row(v.row_y[:], v.scroll.offset + (y - v.body_r.y))
+	ri := diff_first_visible_row(v.row_y[:], scroll_shown(&v.scroll) + (y - v.body_r.y))
 	if ri < 0 || ri >= len(v.rows) do return
 	r := v.rows[ri]
 	o, n := dv_row_nos(v, r)
@@ -1504,7 +1791,7 @@ dv_hit_line :: proc(v: ^Diff_View, x, y: f32) -> (row: int, side: u8, no: i32, o
 		side = x < v.body_r.x + v.half_w ? DIFF_SIDE_OLD : DIFF_SIDE_NEW
 		if side == DIFF_SIDE_OLD && r.a < 0 do return
 		if side == DIFF_SIDE_NEW && r.b < 0 do return
-	case .File, .Gap, .Note, .Comment, .Editor, .Spacer:
+	case .File, .Gap, .Hunk, .Note, .Comment, .Editor, .Spacer:
 		return
 	}
 	no = side == DIFF_SIDE_OLD ? o : n
@@ -1515,8 +1802,58 @@ dv_hit_line :: proc(v: ^Diff_View, x, y: f32) -> (row: int, side: u8, no: i32, o
 @(private = "file")
 dv_jump_to_file :: proc(v: ^Diff_View, fi: int) {
 	if fi < 0 || fi >= len(v.file_row) do return
-	v.scroll.offset = v.row_y[v.file_row[fi]]
-	scroll_area_wheel(&v.scroll, 0, v.body_r.h)
+	diff_nav_to(v, v.file_row[fi], false)
+}
+
+@(private = "file")
+dv_can_stage :: proc(v: ^Diff_View, f: ^Diff_File, w: f32) -> bool {
+	return v.scope == .Uncommitted && g_dga.status.loaded && g_dga.status.is_repo && !f.too_large && g_dga.busy_op == .None && w >= 360
+}
+
+@(private = "file")
+dv_key_unstages :: proc(v: ^Diff_View, st: Diff_File_Stage) -> bool {
+	return v.filter == .Staged || (v.filter == .All && st == .Staged)
+}
+
+// S: stages the current file, or unstages it when all of it is staged.
+@(private = "file")
+dv_stage_current_file :: proc(v: ^Diff_View) {
+	if v.res == nil || len(v.rows) == 0 do return
+	f := &v.res.patch.files[diff_nav_file(v)]
+	if !dv_can_stage(v, f, v.body_r.w) do return
+	v.confirm_kind = .None
+	path := diff_file_display_path(f)
+	if dv_key_unstages(v, diff_git_file_stage(path)) {
+		diff_git_unstage_file(diff_view_cwd(), diff_view_tid(), path)
+	} else {
+		diff_git_stage_file(diff_view_cwd(), diff_view_tid(), path)
+	}
+}
+
+DV_FILTER_LABELS := [Diff_Filter]string{.All = "All", .Staged = "Staged", .Unstaged = "Unstaged"}
+
+@(private = "file")
+dv_filter_width :: proc() -> f32 {
+	w: f32 = 6
+	for l in DV_FILTER_LABELS do w += measure_text(l, 12.0, .Regular) + 16
+	return w
+}
+
+// All / Staged / Unstaged, at `x` in the bar `band`.
+@(private = "file")
+dv_draw_filter :: proc(dl: ^Draw_List, th: ^Theme, v: ^Diff_View, x: f32, band: Rect, mx, my: f32, blocked: bool) {
+	seg := Rect{x, band.y + (band.h - 26) * 0.5, dv_filter_width(), 26}
+	draw_rect(dl, seg, th.hover_fill, 13, th.border, 1.0)
+	sx := seg.x + 3
+	for l, f in DV_FILTER_LABELS {
+		r := Rect{sx, seg.y + 3, measure_text(l, 12.0, .Regular) + 16, seg.h - 6}
+		v.filter_r[int(f)] = r
+		on := f == v.filter
+		hov := !blocked && rect_contains(r, mx, my)
+		if on do draw_rect(dl, r, th.dark ? th.surfaces[3] : th.surfaces[1], r.h * 0.5, th.border, 0.5)
+		draw_text_center(dl, l, r, 12.0, on || hov ? th.text : th.text_secondary, .Regular)
+		sx += r.w
+	}
 }
 
 // Routes one event to the Changes pane when it is visible and owns it. Returns true if consumed.
@@ -1546,15 +1883,18 @@ diff_view_event :: proc(app: ^App_State, ev: Event) -> bool {
 		return ev.kind == .Mouse_Down && in_pane
 	}
 
+	// A result that landed since the last frame: never read the old rows against it.
+	if v.dirty && v.res != nil && v.built_w > 0 do diff_view_build_rows(v, v.built_w)
+
 	#partial switch ev.kind {
 	case .Scroll:
 		if !in_pane do return false
 		if v.scope == .Commits && g_dc.list_r.w > 0 && rect_contains(g_dc.list_r, ev.x, ev.y) {
-			scroll_area_wheel(&g_dc.scroll, ev.dy, g_dc.list_r.h)
+			scroll_area_wheel(&g_dc.scroll, ev.dy, g_dc.list_r.h, ev.phase)
 		} else if rect_contains(v.list_r, ev.x, ev.y) {
-			scroll_area_wheel(&v.list, ev.dy, v.list_r.h)
+			scroll_area_wheel(&v.list, ev.dy, v.list_r.h, ev.phase)
 		} else {
-			scroll_area_wheel(&v.scroll, ev.dy, v.body_r.h)
+			scroll_area_wheel(&v.scroll, ev.dy, v.body_r.h, ev.phase)
 			if abs(ev.dx) > 0.01 do v.hscroll = max(0, v.hscroll - ev.dx)
 		}
 		return true
@@ -1584,7 +1924,7 @@ diff_view_event :: proc(app: ^App_State, ev: Event) -> bool {
 			if v.scope == .Commits {
 				diff_commits_request(diff_view_cwd())
 			} else {
-				diff_request(diff_view_cwd(), diff_view_tid(), v.scope, urgent = true)
+				diff_view_refresh()
 			}
 			diff_git_status_request(diff_view_cwd())
 			return true
@@ -1593,6 +1933,12 @@ diff_view_event :: proc(app: ^App_State, ev: Event) -> bool {
 			if g_df.open do diff_find_close(&g_df)
 			else do diff_find_open(&g_df, v)
 			return true
+		}
+		for r, i in v.filter_r {
+			if rect_contains(r, ev.x, ev.y) {
+				diff_view_set_filter(Diff_Filter(i))
+				return true
+			}
 		}
 		for r, i in v.layout_r {
 			if rect_contains(r, ev.x, ev.y) {
@@ -1614,15 +1960,12 @@ diff_view_event :: proc(app: ^App_State, ev: Event) -> bool {
 		if v.res == nil do return true
 		g_df.focused = false
 		if v.list_r.w > 0 && rect_contains(v.list_r, ev.x, ev.y) {
-			i := int((ev.y - v.list_r.y + v.list.offset) / FV_ROW_H)
+			dv_ctree_refresh(v)
+			i := int((ev.y - v.list_r.y + scroll_shown(&v.list)) / FV_ROW_H)
 			if i >= 0 && i < len(v.crows) {
 				n := &v.ctree.nodes[v.crows[i].node]
 				if n.entry < 0 {
-					if _, has := v.ccollapsed[n.path]; has {
-						v.ccollapsed[n.path] = !v.ccollapsed[n.path]
-					} else {
-						v.ccollapsed[strings.clone(n.path)] = true
-					}
+					path_keys_toggle(&v.ccollapsed, dv_key(v, n.path))
 					v.crows_dirty = true
 				} else if int(ev.key) >= 2 {
 					// Double-click: open the file itself.
@@ -1634,6 +1977,46 @@ diff_view_event :: proc(app: ^App_State, ev: Event) -> bool {
 			return true
 		}
 		if !rect_contains(v.body_r, ev.x, ev.y) do return true
+		// Check per-file & per-hunk Stage / Unstage / Discard buttons first (reverse order so sticky header wins).
+		for hi := v.stage_hit_count - 1; hi >= 0; hi -= 1 {
+			hit := v.stage_hits[hi]
+			if !rect_contains(hit.r, ev.x, ev.y) do continue
+			p := &v.res.patch
+			if hit.file < 0 || int(hit.file) >= len(p.files) do return true
+			path := diff_file_display_path(&p.files[hit.file])
+			switch hit.action {
+			case .Stage_File:
+				v.confirm_kind = .None
+				diff_git_stage_file(diff_view_cwd(), diff_view_tid(), path)
+			case .Unstage_File:
+				v.confirm_kind = .None
+				diff_git_unstage_file(diff_view_cwd(), diff_view_tid(), path)
+			case .Discard_File:
+				v.confirm_kind = .File
+				v.confirm_file = hit.file
+				v.confirm_hunk = -1
+			case .Confirm_Discard_File:
+				v.confirm_kind = .None
+				diff_git_discard_file(diff_view_cwd(), diff_view_tid(), path, keep_staged = v.filter == .Unstaged)
+			case .Stage_Hunk:
+				v.confirm_kind = .None
+				diff_git_stage_hunk(diff_view_cwd(), diff_view_tid(), p, int(hit.file), int(hit.hunk))
+			case .Unstage_Hunk:
+				v.confirm_kind = .None
+				diff_git_unstage_hunk(diff_view_cwd(), diff_view_tid(), p, int(hit.file), int(hit.hunk))
+			case .Discard_Hunk:
+				v.confirm_kind = .Hunk
+				v.confirm_file = hit.file
+				v.confirm_hunk = hit.hunk
+			case .Confirm_Discard_Hunk:
+				v.confirm_kind = .None
+				diff_git_discard_hunk(diff_view_cwd(), diff_view_tid(), p, int(hit.file), int(hit.hunk), unstaged = v.filter == .Unstaged)
+			case .Cancel_Discard:
+				v.confirm_kind = .None
+			}
+			return true
+		}
+		v.confirm_kind = .None
 		if v.editing {
 			if rect_contains(v.edit_ok_r, ev.x, ev.y) {
 				dv_commit_comment(v)
@@ -1647,7 +2030,7 @@ diff_view_event :: proc(app: ^App_State, ev: Event) -> bool {
 		}
 		if v.plus_r.w > 0 && rect_contains(v.plus_r, ev.x, ev.y) {
 			if !v.sel.active || v.plus_row != v.sel.row_hi {
-				if ri, side, no, ok := dv_hit_line(v, ev.x, v.body_r.y + v.row_y[v.plus_row] - v.scroll.offset + 2); ok {
+				if ri, side, no, ok := dv_hit_line(v, ev.x, v.body_r.y + v.row_y[v.plus_row] - scroll_shown(&v.scroll) + 2); ok {
 					_ = ri
 					v.sel = Diff_Sel{active = true, file = v.rows[v.plus_row].file, side = side, anchor = no, head = no}
 					if v.layout == .Split && ev.x > v.body_r.x + v.half_w {
@@ -1659,47 +2042,41 @@ diff_view_event :: proc(app: ^App_State, ev: Event) -> bool {
 			dv_begin_comment(v)
 			return true
 		}
-		ri := diff_first_visible_row(v.row_y[:], v.scroll.offset + (ev.y - v.body_r.y))
+		ri := diff_first_visible_row(v.row_y[:], scroll_shown(&v.scroll) + (ev.y - v.body_r.y))
 		if ri < 0 || ri >= len(v.rows) do return true
 		row := v.rows[ri]
 		p := &v.res.patch
+		diff_nav_here(v, ri)
 		#partial switch row.kind {
 		case .File:
-			path := diff_file_display_path(&p.files[row.file])
-			if _, has := v.collapsed[path]; has {
-				v.collapsed[path] = !v.collapsed[path]
-			} else {
-				v.collapsed[strings.clone(path)] = true
-			}
+			path_keys_toggle(&v.collapsed, dv_key(v, diff_file_display_path(&p.files[row.file])))
 			v.dirty = true
 			return true
 		case .Gap:
 			g := v.gaps[row.a]
 			f := &p.files[row.file]
 			if f.ctx_first < 0 do return true
-			key := dv_key(diff_file_display_path(f), g.k)
+			key := dv_key(v, diff_file_display_path(f), g.k)
 			ex := v.expand[key]
 			bx := v.body_r.x + 8
+			up := ev.x < bx + 20 && int(g.k) < f.hunk_count
+			diff_anchor_hold_gap(v, ri, up)
 			switch {
-			case ev.x < bx + 20 && int(g.k) < f.hunk_count:
+			case up:
 				ex[1] += DIFF_EXPAND_STEP
 			case ev.x >= bx + 20 && ev.x < bx + 40 && g.k > 0:
 				ex[0] += DIFF_EXPAND_STEP
 			case:
 				ex[0] = g.new_hi - g.new_lo + 1
 			}
-			if _, has := v.expand[key]; has {
-				v.expand[key] = ex
-			} else {
-				v.expand[strings.clone(key)] = ex
-			}
+			path_keys_set(&v.expand, key, ex)
 			v.dirty = true
 			return true
 		case .Comment:
 			c := &g_diff_comments.comments[row.a]
 			_ = c
 			cw := min(v.body_r.w - v.gutter_w - 24, 680)
-			xr := Rect{v.body_r.x + v.gutter_w + 8 + cw - 26, v.body_r.y + v.row_y[ri] - v.scroll.offset + 10, 20, 20}
+			xr := Rect{v.body_r.x + v.gutter_w + 8 + cw - 26, v.body_r.y + v.row_y[ri] - scroll_shown(&v.scroll) + 10, 20, 20}
 			if rect_contains(xr, ev.x, ev.y) {
 				diff_comments_remove(&g_diff_comments, int(row.a))
 				v.dirty = true
@@ -1804,7 +2181,9 @@ diff_view_event :: proc(app: ^App_State, ev: Event) -> bool {
 		if ev.kind == .Key_Down {
 			#partial switch ev.key {
 			case .Escape:
-				if g_df.open {
+				if v.confirm_kind != .None {
+					v.confirm_kind = .None
+				} else if g_df.open {
 					diff_find_close(&g_df)
 				} else {
 					v.sel.active = false
@@ -1815,6 +2194,15 @@ diff_view_event :: proc(app: ^App_State, ev: Event) -> bool {
 				scroll_area_wheel(&v.scroll, -DIFF_ROW_LINE_H * 3, v.body_r.h)
 			case .Up:
 				scroll_area_wheel(&v.scroll, DIFF_ROW_LINE_H * 3, v.body_r.h)
+			}
+		} else if ev.kind == .Text && ev.text_len == 1 {
+			switch ev.text[0] {
+			case ']': diff_nav_go(v, 1, v.file_row[:])
+			case '[': diff_nav_go(v, -1, v.file_row[:])
+			case 'j': diff_nav_go(v, 1, v.stops[:])
+			case 'k': diff_nav_go(v, -1, v.stops[:])
+			case 's':
+				if ev.phase & KEY_PHASE_REPEAT == 0 do dv_stage_current_file(v) // held, it would toggle or sweep on
 			}
 		}
 		return true // typing never leaks into the hidden composer
@@ -1860,6 +2248,7 @@ test_diff_view_rows_and_selection :: proc(t: ^testing.T) {
 		delete(v.rows)
 		delete(v.row_y)
 		delete(v.file_row)
+		delete(v.stops)
 		delete(v.gaps)
 		delete(v.expand)
 		delete(v.collapsed)

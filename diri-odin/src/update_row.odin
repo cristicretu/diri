@@ -6,10 +6,8 @@ import "core:fmt"
 // about updates or what is going on. Sparkle's answers arrive as a state (sparkle_bridge.m), never
 // as a window. An update that is ready also has its note (update_ready.odin).
 
-SETTINGS_TAB_ABOUT :: 5
-
-UPD_OK_FOR  :: f32(4.0) // "Up to date" is seen this long, then the button is back
-UPD_BAD_FOR :: f32(8.0)
+UPD_OK_FOR  :: 4.0 // "Up to date" is seen this long, then the button is back
+UPD_BAD_FOR :: 8.0
 
 Upd_Act :: enum {
 	None, // words, not a button
@@ -27,13 +25,13 @@ Upd_Row :: struct {
 }
 
 // `now` runs only while the row is on screen, so a result waits to be seen.
-updater_row :: proc(u: ^Updater_State, loc: Locale, now: f32, restarting: bool) -> (row: Upd_Row) {
+updater_row :: proc(u: ^Updater_State, loc: Locale, now: f64, restarting: bool) -> (row: Upd_Row) {
 	first := !u.seen
 	if first do u.seen, u.seen_at = true, now
 	ver := string(u.version_buf[:u.version_len])
 	say :: proc(loc: Locale, id: Str_Id, ver: string) -> string {return fmt.tprintf(tr(loc, id), ver)}
 
-	show_for: f32
+	show_for: f64
 	switch u.status {
 	case .Idle:
 	case .Checking:
@@ -66,7 +64,7 @@ updater_row :: proc(u: ^Updater_State, loc: Locale, now: f32, restarting: bool) 
 	}
 	left := u.seen_at + show_for - now
 	if show_for > 0 && left > 0.002 {
-		row.wake, row.tell = left, first
+		row.wake, row.tell = f32(left), first
 		return row
 	}
 	return {label = tr(loc, .Updates_Check), act = .Check}
@@ -130,12 +128,12 @@ update_row_press :: proc(app: ^App_State) {
 
 // About is the bottom of General: open General on its main view, scrolled to the version.
 settings_open_about :: proc(app: ^App_State, dlg_r, from: Rect) {
-	settings_open_tab(app, 0, dlg_r, from)
+	settings_open_tab(app, .General, dlg_r, from)
 	g_set_gen.sub = .None
 	app.settings_scroll.offset = 1e6 // clamped to the end when drawn
 }
 
-settings_open_tab :: proc(app: ^App_State, tab: int, dlg_r, from: Rect) {
+settings_open_tab :: proc(app: ^App_State, tab: Settings_Tab, dlg_r, from: Rect) {
 	if tab != app.settings_tab do app.settings_scroll.offset = 0
 	app.settings_tab = tab
 	if behavior_is_open(&app.beh, ID_SETTINGS_DIALOG) do return

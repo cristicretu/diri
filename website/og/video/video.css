@@ -2,7 +2,7 @@
    this file only places them. Sizes are the Mac app’s own, doubled, so they can be read in a chat. */
 html, body { width: 1200px; height: 630px; overflow: hidden; }
 canvas { position: absolute; inset: 0; width: 1200px; height: 630px; }
-h1 { position: absolute; left: 60px; top: 56px; font-size: 95px; line-height: 1; letter-spacing: -.05em; font-weight: 600; white-space: nowrap; }
+h1 { position: absolute; left: 60px; top: 56px; font-size: 88px; line-height: 1; letter-spacing: -.05em; font-weight: 600; white-space: nowrap; }
 
 .window { position: absolute; left: 64px; top: 326px; width: 1072px; height: 680px; border-radius: 24px; background: var(--bg); box-shadow: 0 0 0 1px var(--line-strong); }
 .lights { position: absolute; left: 28px; top: 22px; display: flex; gap: 13px; }

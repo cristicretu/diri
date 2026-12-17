@@ -37,13 +37,13 @@ When an agent asks you to choose, press the number of an option, or use <kbd>↑
 
 ## Send while it works
 
-You can keep writing during a run. By default your message waits in a list above the box and goes out when the agent finishes. Each waiting message has **Steer**, **Edit** and **Remove**.
+You can keep writing during a run. By default your message waits just above the box and goes out when the agent finishes. Point at a waiting message to send it now or remove it, or click its text to edit it. If you stop the agent, nothing more goes out until you press **Send now** or write something.
 
 - <kbd>⌘</kbd><kbd>Return</kbd> sends this message straight into the run.
 - <kbd>⇧</kbd><kbd>⌘</kbd><kbd>Return</kbd> sends the oldest waiting message now.
 - <kbd>⌥</kbd><kbd>↑</kbd> in an empty box takes the last waiting message back to edit.
 
-To always send straight away, set **Follow-up messages** to **Steer** in Settings › General. <kbd>⌘</kbd><kbd>Return</kbd> then makes one message wait. Claude, Codex, Gemini and OpenCode accept messages during a run. With other agents the message waits.
+To always send straight away, set **Follow-up messages** to **Send now** in Settings › General. <kbd>⌘</kbd><kbd>Return</kbd> then makes one message wait. Claude, Codex, Gemini and OpenCode accept messages during a run. With other agents the message waits, and **Send first** puts it ahead of the others.
 
 **Stop** ends the run, including any agents you tagged.
 

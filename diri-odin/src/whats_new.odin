@@ -69,7 +69,7 @@ Wn_View :: enum u8 {
 
 Wn_Anim :: struct {
 	path: string,
-	t0:   f32,
+	t0:   f64,
 }
 
 Whats_New :: struct {
@@ -119,7 +119,7 @@ Whats_New :: struct {
 
 g_wn: Whats_New
 g_wn_wi: Words_Interact // the links in the notes
-g_wn_clock: f32 = -1 // headless renders drive the clock
+g_wn_clock: f64 = -1 // headless renders drive the clock
 g_wn_no_fetch: bool // headless renders: what's kept, never the network
 
 whats_new_is_open :: proc() -> bool {return g_wn.open}
@@ -803,7 +803,7 @@ wn_animate :: proc(cp: cstring, path: string) {
 		delete(a.path)
 		a^ = {path = strings.clone(path), t0 = now}
 	}
-	idx, wait := wn_frame_at(delays[:min(n, WN_MAX_FRAMES)], (now - a.t0) * 1000)
+	idx, wait := wn_frame_at(delays[:min(n, WN_MAX_FRAMES)], f32(now - a.t0) * 1000)
 	_ = diri_os_image_show_frame(cp, i32(idx))
 	if g_wn_clock < 0 do diri_os_request_render_after(f64(max(wait, 8)))
 }
@@ -822,7 +822,7 @@ wn_frame_at :: proc(delays: []f32, ms: f32) -> (idx: int, wait: f32) {
 	return len(delays) - 1, 1
 }
 
-wn_now :: proc() -> f32 {return g_wn_clock >= 0 ? g_wn_clock : g_app.elapsed_sec}
+wn_now :: proc() -> f64 {return g_wn_clock >= 0 ? g_wn_clock : g_app.elapsed_sec}
 
 // Each release's place in the column, again only when the width or the notes changed.
 @(private = "file")
@@ -863,8 +863,8 @@ whats_new_draw :: proc(dl: ^Draw_List, app: ^App_State, th: ^Theme, width, heigh
 	}
 	wn_clamp()
 	loc := app.locale
-	covered := zoom_is_open() || mcpx_ask_open()
-	mx, my := covered ? f32(-1e6) : app.mouse_x, covered ? f32(-1e6) : app.mouse_y
+	covered := layer_blocked(app, .Whats_New)
+	mx, my := layer_mouse(app, .Whats_New, app.mouse_x, app.mouse_y)
 
 	draw_rect(dl, Rect{0, 0, width, height}, th.backdrop)
 	pr := rect_scale_center(panel, g_wn.scale.value)
@@ -912,9 +912,9 @@ whats_new_draw :: proc(dl: ^Draw_List, app: ^App_State, th: ^Theme, width, heigh
 	return anim
 }
 
-whats_new_cursor :: proc(x, y: f32) -> (Cursor_Kind, bool) {
+whats_new_cursor :: proc(app: ^App_State, x, y: f32) -> (Cursor_Kind, bool) {
 	if !g_wn.open do return .Arrow, false
-	if zoom_is_open() || mcpx_ask_open() do return .Arrow, true
+	if layer_blocked(app, .Whats_New) do return .Arrow, true
 	if rect_contains(g_wn.close_r, x, y) || (g_wn.page_r.w > 0 && rect_contains(g_wn.page_r, x, y)) do return .Pointer, true
 	if rect_contains(g_wn.vp, x, y) {
 		for lk in g_wn_wi.links[:g_wn_wi.link_count] do if rect_contains(lk.r, x, y) do return .Pointer, true

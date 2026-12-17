@@ -86,7 +86,12 @@ final class Dictation {
             relay.deliver(buffer)
         }
         engine.prepare()
-        try engine.start()
+        do {
+            try engine.start()
+        } catch {
+            input.removeTap(onBus: 0) // a second tap on the bus is an exception, not an error
+            throw error
+        }
         engineRunning = true
     }
 

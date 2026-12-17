@@ -166,7 +166,7 @@ test_acp_full_turn_permission_and_resume :: proc(t: ^testing.T) {
 	msg := &th.messages[1]
 	testing.expect_value(t, th.last_error, "")
 	testing.expect(t, !th.running)
-	testing.expect_value(t, th.last_provider, "acp")
+	testing.expect_value(t, th.last_provider, Agent_Provider.Acp)
 	testing.expect_value(t, th.acp_sid, "sess-1")
 	testing.expect_value(t, th.acp_agent, "acp:opencode")
 	testing.expect_value(t, msg.text, "Done.")
@@ -216,7 +216,7 @@ test_acp_load_failure_falls_back_with_context :: proc(t: ^testing.T) {
 	th := &d.state.threads[0]
 	th.acp_sid = strings.clone("gone")
 	th.acp_agent = strings.clone("acp:opencode")
-	th.last_provider = strings.clone("acp")
+	th.last_provider = .Acp
 	append(&th.messages, Store_Message{from_user = true, text = strings.clone("what is 2+2")})
 	append(&th.messages, Store_Message{model_id = strings.clone("acp:opencode"), text = strings.clone("4")})
 
@@ -299,7 +299,7 @@ test_acp_update_mapping_and_malformed_lines :: proc(t: ^testing.T) {
 	append(&d.jobs, Daemon_Job{thread_id = strings.clone("t-acp"), msg_idx = 1, provider = .Acp, model_id = strings.clone("acp:cursor"), pid = -1, stdout_fd = -1, stderr_fd = -1, stdin_fd = -1})
 	job := &d.jobs[0]
 	acp_job_begin(&d, job, "go", "", "/tmp")
-	job.acp.phase = .Prompt
+	job.acp.phase = Acp_Prompt{id = 3, quiet_ms = 7}
 	job.acp.session_id = strings.clone("s")
 
 	U :: proc(d: ^Daemon, job: ^Daemon_Job, upd: string) {
@@ -364,7 +364,7 @@ test_acp_update_mapping_and_malformed_lines :: proc(t: ^testing.T) {
 	acp_handoff_read(hv.(json.Object), &j2)
 	testing.expect(t, j2.acp != nil, "adopted")
 	if j2.acp != nil {
-		testing.expect_value(t, j2.acp.phase, Acp_Phase.Prompt)
+		testing.expect_value(t, j2.acp.phase, Acp_Phase(Acp_Prompt{id = 3, quiet_ms = job.acp.phase.(Acp_Prompt).quiet_ms}))
 		testing.expect_value(t, j2.acp.session_id, "s")
 		testing.expect_value(t, j2.acp.agent, "acp:cursor")
 		testing.expect_value(t, len(j2.acp.tools), len(job.acp.tools))
@@ -415,7 +415,7 @@ test_acp_agent_model :: proc(t: ^testing.T) {
 	testing.expect_value(t, th.acp_agent, "acp:opencode") // the session is the agent's, whatever the model
 	wire := acp_test_read(log)
 	testing.expect(t, strings.contains(wire, `"method":"session/set_config_option","params":{"sessionId":"sess-1","value":"zen/second","configId":"mdl"}`), wire)
-	testing.expect(t, len(acp_models("opencode")) == 3 && acp_models("opencode")[1] == {"zen/second", "Zen/Second"}, "its list is kept")
+	testing.expect(t, len(acp_models("opencode")) == 3 && acp_models("opencode")[1].id == "zen/second" && acp_models("opencode")[1].name == "Zen/Second", "its list is kept")
 
 	// Another model of the same agent goes on in the same session.
 	set :: proc(th: ^Store_Thread, id: string) {
@@ -476,7 +476,7 @@ test_acp_prompt_suggestions :: proc(t: ^testing.T) {
 	d: Daemon
 	acp_test_daemon(&d, "acp:opencode")
 	defer acp_test_cleanup(&d)
-	c := Daemon_Client{fd = -1}
+	c: Daemon_Client
 	peer := ac_connect(&c)
 	if !testing.expect(t, peer >= 0) do return
 	defer daemon_client_destroy(&c)
@@ -494,4 +494,25 @@ test_acp_prompt_suggestions :: proc(t: ^testing.T) {
 		testing.expect_value(t, th.suggestion, scenario == "suggest" ? "Run the tests" : "")
 		testing.expect_value(t, th.messages[len(th.messages)-1].text, "Ready.")
 	}
+}
+
+@(test)
+test_acp_agent_by_path :: proc(t: ^testing.T) {
+	defer free_all(context.temp_allocator)
+	wd, _ := os.get_working_directory(context.temp_allocator)
+	dir := fmt.tprintf("%s/build/acp-by-path-%d", path_clean(wd), os.get_pid())
+	_ = os.make_directory_all(dir)
+	defer os.remove_all(dir)
+	bin := fmt.tprintf("%s/my-agent%s", dir, ".cmd" when ODIN_OS == .Windows else "")
+	_ = os.write_entire_file(bin, transmute([]u8)string("x\n"))
+	when ODIN_OS != .Windows do _ = os.chmod(bin, {.Read_User, .Write_User, .Execute_User})
+	m := Acp_Agent_Manifest{bins = {bin}}
+	testing.expect_value(t, acp_find_agent_bin(&m, nil), bin)
+	when ODIN_OS == .Windows {
+		back, _ := strings.replace_all(bin, "/", `\`, context.temp_allocator)
+		m.bins = {back}
+		testing.expect_value(t, acp_find_agent_bin(&m, nil), back)
+	}
+	m.bins = {"relative/my-agent"}
+	testing.expect_value(t, acp_find_agent_bin(&m, nil), "")
 }

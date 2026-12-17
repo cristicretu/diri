@@ -754,11 +754,13 @@ keys_for :: proc(k: ^Keys_State, cmd: Key_Cmd, out: []Chord) -> int {
 	return n
 }
 
-// "⌘K" for a label or tooltip ("" when the command has no key), as this system writes it.
+// "⌘K" for a label or tooltip ("" when the command has no key), as this system writes it: the
+// first of its keys that works from where the keyboard is (key_label leaves out the others).
 keys_label :: proc(cmd: Key_Cmd) -> string {
-	ch: [1]Chord
-	if keys_for(&g_keys, cmd, ch[:]) == 0 do return ""
-	return key_label(keys_chord_symbols(ch[0]))
+	ch: [8]Chord
+	n := keys_for(&g_keys, cmd, ch[:])
+	for c in ch[:n] do if l := key_label(keys_chord_symbols(c)); len(l) > 0 do return l
+	return ""
 }
 
 // Every key of a command, "⌘T / ⌘N".
@@ -766,9 +768,11 @@ keys_label_all :: proc(k: ^Keys_State, cmd: Key_Cmd, allocator := context.temp_a
 	ch: [8]Chord
 	n := keys_for(k, cmd, ch[:])
 	b := strings.builder_make(allocator)
-	for c, i in ch[:n] {
-		if i > 0 do strings.write_string(&b, " / ")
-		strings.write_string(&b, key_label(keys_chord_symbols(c)))
+	for c in ch[:n] {
+		l := key_label(keys_chord_symbols(c))
+		if len(l) == 0 do continue // no key reaches it from here
+		if strings.builder_len(b) > 0 do strings.write_string(&b, " / ")
+		strings.write_string(&b, l)
 	}
 	return strings.to_string(b)
 }
@@ -1051,11 +1055,12 @@ keys_app_ctx :: proc(app: ^App_State) -> Keys_Ctx {
 		ctx += {.Chat} // the home composer
 		return ctx
 	}
-	#partial switch app.agents[app.active_agent].kind {
+	switch row_kind(&app.agents[app.active_agent]) {
 	case .Terminal: ctx += {.Terminal}
 	case .Note:     ctx += {.Note}
 	case .Browser:  ctx += {.Browser}
 	case .Chat:     ctx += {.Chat}
+	case .Diff, .Phone:
 	}
 	return ctx
 }

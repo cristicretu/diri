@@ -19,12 +19,32 @@ for (const file of ['nav.js', 'style.css', 'guides.css', 'app.js', 'downloads.js
   await writeFile(resolve(output, name), content);
   for (const [page, html] of pages) pages.set(page, html.replaceAll(file, name));
 }
+for (const file of ['robots.txt', 'sitemap.xml', '_redirects', 'favicon.svg', 'favicon-96.png', 'apple-touch-icon.png', 'assets', 'llms.txt', 'llms-full.txt', 'docs-search.js']) {
+  await cp(resolve(root, file), resolve(output, file), { recursive: true });
+}
+// Share cards and video get content hashes so social unfurlers fetch new versions immediately.
+for (const file of ['assets/social-card.jpg', 'assets/share.mp4']) {
+  const content = await readFile(resolve(root, file));
+  const hash = createHash('sha256').update(content).digest('hex').slice(0, 12);
+  const ext = extname(file);
+  const name = `${dirname(file)}/${basename(file, ext)}.${hash}${ext}`;
+  hashed.push(name);
+  await writeFile(resolve(output, name), content);
+  for (const [page, html] of pages) pages.set(page, html.replaceAll(`https://diri.sh/${file}`, `https://diri.sh/${name}`));
+}
+// Share cards: the hashed images only, not the bookkeeping beside them.
+await mkdir(resolve(output, 'og'), { recursive: true });
+for (const file of await readdir(resolve(root, 'og'))) {
+  if (!file.endsWith('.jpg')) continue;
+  const content = await readFile(resolve(root, 'og', file));
+  const hash = createHash('sha256').update(content).digest('hex').slice(0, 12);
+  const name = `${basename(file, '.jpg')}.${hash}.jpg`;
+  await writeFile(resolve(output, 'og', name), content);
+  for (const [page, html] of pages) pages.set(page, html.replaceAll(`https://diri.sh/og/${file}`, `https://diri.sh/og/${name}`));
+}
 for (const [file, content] of pages) {
   await mkdir(dirname(resolve(output, file)), { recursive: true });
   await writeFile(resolve(output, file), content);
-}
-for (const file of ['robots.txt', 'sitemap.xml', '_redirects', 'favicon.svg', 'favicon-96.png', 'apple-touch-icon.png', 'assets', 'llms.txt', 'llms-full.txt', 'docs-search.js']) {
-  await cp(resolve(root, file), resolve(output, file), { recursive: true });
 }
 // Agents read the raw Markdown and the search index beside each page.
 for (const dir of ['docs', 'agents']) {
@@ -32,9 +52,6 @@ for (const dir of ['docs', 'agents']) {
     if (/\.(md|json)$/.test(file)) await cp(resolve(root, dir, file), resolve(output, dir, file));
   }
 }
-// Share cards: the images only, not the bookkeeping beside them.
-await mkdir(resolve(output, 'og'), { recursive: true });
-for (const file of await readdir(resolve(root, 'og'))) if (file.endsWith('.jpg')) await cp(resolve(root, 'og', file), resolve(output, 'og', file));
 const jsonHashes = [...new Set([...pages.values()].flatMap(html =>
   [...html.matchAll(/<script type="application\/ld\+json">([\s\S]*?)<\/script>/g)]
     .map(match => `'sha256-${createHash('sha256').update(match[1]).digest('base64')}'`)
@@ -60,6 +77,9 @@ ${['/', '/docs/*', '/guides/*', '/agents/*', '/whats-new/*'].map(path => `${path
 
 /assets/*
   Cache-Control: ${ASSET_CACHE}
+
+/og/*
+  Cache-Control: public, max-age=31536000, immutable
 
 ${hashed.map(file => `/${file}\n  Cache-Control: public, max-age=31536000, immutable`).join('\n\n')}
 `;

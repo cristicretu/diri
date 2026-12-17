@@ -137,6 +137,12 @@ cf_at_bottom :: proc() -> bool {
 }
 
 @(private = "file")
+cf_at_end :: proc() -> bool {
+	_, ok := g_app.chat_follow.mode.(Chat_End)
+	return ok
+}
+
+@(private = "file")
 cf_set_text :: proc(m: ^Store_Message, text: string) {
 	delete(m.text)
 	m.text = strings.clone(text)
@@ -196,7 +202,7 @@ test_chat_follow_send_stream_and_read :: proc(t: ^testing.T) {
 	// 1. Send from far up a long message with attachments. The daemon echoes it a few frames
 	//    later; until then nothing about the old thread may be taken as the target.
 	cf_wheel(120, 12)
-	testing.expect(t, !g_app.follow_chat_bottom && !cf_at_bottom(), "scrolled up to read")
+	testing.expect(t, !chat_following(&g_app.chat_follow) && !cf_at_bottom(), "scrolled up to read")
 	cf_shot("02-scrolled-up")
 	base := len(th.messages)
 	chat_follow_on_send(&g_app, th.id, base)
@@ -229,7 +235,7 @@ test_chat_follow_send_stream_and_read :: proc(t: ^testing.T) {
 	// 3. Scrolled up, output grows below and a reply above the view changes height: what the
 	//    person reads stays at the same place on screen.
 	cf_wheel(90, 8)
-	testing.expect(t, !g_app.follow_chat_bottom, "reading above: not following")
+	testing.expect(t, !chat_following(&g_app.chat_follow), "reading above: not following")
 	read_mi := -1
 	read_screen: f32 = 0
 	for i in 0 ..< len(g_app.msg_scroller.items) {
@@ -258,7 +264,7 @@ test_chat_follow_send_stream_and_read :: proc(t: ^testing.T) {
 
 	// 4. Back to the end: following resumes.
 	cf_wheel(-400, 12)
-	testing.expect(t, g_app.follow_chat_bottom, "at the end again: following")
+	testing.expect(t, chat_following(&g_app.chat_follow), "at the end again: following")
 	cf_set_text(&th.messages[len(th.messages) - 1], cf_long("Streaming", 13))
 	g_app.client.dirty_version += 1
 	cf_settle(2)
@@ -273,7 +279,7 @@ test_chat_follow_send_stream_and_read :: proc(t: ^testing.T) {
 	cf_settle(2)
 	testing.expect(t, cf_at_bottom(), "a queued send shows the end")
 	cf_wheel(60, 2)
-	testing.expect(t, !g_app.follow_chat_bottom && !g_app.chat_follow.send_active, "scrolling up releases a pending send")
+	testing.expect(t, !chat_following(&g_app.chat_follow), "scrolling up releases a pending send")
 
 	// 6. Switching chats: each keeps its own place; back here restores the reading position.
 	held := g_app.chat_scroll.offset
@@ -287,12 +293,25 @@ test_chat_follow_send_stream_and_read :: proc(t: ^testing.T) {
 	select_agent(&g_app, here)
 	cf_settle(3)
 	testing.expectf(t, abs(g_app.chat_scroll.offset - held) < 0.6, "reading position restored: %.1f -> %.1f", held, g_app.chat_scroll.offset)
+	cf_settle(30)
+	testing.expect(t, g_app.msg_scroller.jump_vis_sp.value > 0.99, "reading above: Jump to latest shows")
+	cf_expect_reselect_still(t, "reading above")
 
 	// 6b. Clicking never moves the chat: part-way up, and at the end; working or not.
 	cf_expect_still(t, "working, reading above")
 	cf_wheel(-400, 12)
 	cf_settle(10)
 	cf_expect_still(t, "working, at the end")
+	cf_expect_reselect_still(t, "working, at the end")
+	for step in 14 ..= 16 { // the reply streams in while its row is clicked again: the chat keeps following
+		cf_set_text(&th.messages[len(th.messages) - 1], cf_long("Streaming", step))
+		g_app.client.dirty_version += 1
+		select_agent(&g_app, g_app.active_agent)
+		cf_frame()
+		cf_frame()
+		testing.expectf(t, cf_at_bottom() && chat_following(&g_app.chat_follow), "step %d: clicked while streaming, still following (off %.1f max %.1f)", step, g_app.chat_scroll.offset, cf_max_off())
+		testing.expectf(t, g_app.msg_scroller.rail_vis_sp.value > 0.99, "step %d: the rail stays (%.2f)", step, g_app.msg_scroller.rail_vis_sp.value)
+	}
 	cf_wheel(60, 3)
 	th.running = false
 	g_app.client.dirty_version += 1
@@ -301,7 +320,7 @@ test_chat_follow_send_stream_and_read :: proc(t: ^testing.T) {
 	cf_wheel(-400, 12)
 	cf_settle(10)
 	cf_expect_still(t, "at the end")
-	testing.expect(t, cf_at_bottom() && g_app.follow_chat_bottom, "still following after clicks")
+	testing.expect(t, cf_at_bottom() && chat_following(&g_app.chat_follow), "still following after clicks")
 
 	// 6c. Opening a steps row at the end keeps the row under the pointer; closing it follows again.
 	cf_wheel(-400, 12)
@@ -324,7 +343,7 @@ test_chat_follow_send_stream_and_read :: proc(t: ^testing.T) {
 			cf_settle(5)
 			r2 := hit()
 			testing.expectf(t, abs(r2.y - r0.y) < 0.6, "and when closed: %.1f -> %.1f", r0.y, r2.y)
-			testing.expect(t, cf_at_bottom() && g_app.follow_chat_bottom, "closed: at the end and following")
+			testing.expect(t, cf_at_bottom() && chat_following(&g_app.chat_follow), "closed: at the end and following")
 		}
 	}
 
@@ -336,6 +355,7 @@ test_chat_follow_send_stream_and_read :: proc(t: ^testing.T) {
 	cf_settle(30)
 	testing.expect(t, len(g_app.msg_scroller.items) > 60, "every prompt is on the rail")
 	testing.expect_value(t, g_app.msg_scroller.mark_count, MSG_RAIL_MARKS)
+	cf_expect_reselect_still(t, "a long chat at its end")
 	cf_wheel(700, 12)
 	cf_settle(20)
 	cf_shot("09-rail-long-chat")
@@ -352,7 +372,7 @@ test_chat_follow_send_stream_and_read :: proc(t: ^testing.T) {
 	// 7. The first message of an instant-send chat: base 0, already in the thread.
 	chat_follow_on_send(&g_app, th.id, 0)
 	cf_settle(2)
-	testing.expect(t, cf_at_bottom() && !g_app.chat_follow.send_active, "a send whose message is present settles at the end")
+	testing.expect(t, cf_at_bottom() && cf_at_end(), "a send whose message is present settles at the end")
 }
 
 // Presses and releases at each point, then lets the frames settle; the chat must not move.
@@ -376,6 +396,7 @@ cf_expect_still :: proc(t: ^testing.T, label: string) {
 	// across the chat: margins, the text, the bubbles, and both edges (held, as a slow click is)
 	for x in ([?]f32{270, 420, 620, 690, 1000, 1200}) { // 762 is Jump to latest
 		for y in ([?]f32{70, 150, 260, 380, 500, g_app.words_wi.clip_vp.y + g_app.words_wi.clip_vp.h - 6}) {
+			if user_fold_hovered(x, y) do continue // "Show more" is meant to change the height (user_fold.odin)
 			off, h := g_app.chat_scroll.offset, g_app.chat_scroll.content_h
 			lo, hi := cf_click(x, y, 8)
 			testing.expectf(t, hi - lo < 0.01, "%s: a click at %.0f,%.0f drew the chat between %.1f and %.1f", label, x, y, lo, hi)
@@ -385,22 +406,33 @@ cf_expect_still :: proc(t: ^testing.T, label: string) {
 	}
 }
 
+// The open chat selected again, as a click on its row does: the next frame draws it as before.
+cf_expect_reselect_still :: proc(t: ^testing.T, label: string) {
+	ms := &g_app.msg_scroller
+	rail, jump, n, off := ms.rail_vis_sp.value, ms.jump_vis_sp.value, len(ms.items), g_app.chat_scroll.offset
+	select_agent(&g_app, g_app.active_agent)
+	cf_frame()
+	testing.expectf(t, ms.rail_vis_sp.value > rail - 0.01 && ms.jump_vis_sp.value > jump - 0.01, "%s: the rail and Jump to latest faded in again (%.2f -> %.2f, %.2f -> %.2f)", label, rail, ms.rail_vis_sp.value, jump, ms.jump_vis_sp.value)
+	testing.expectf(t, len(ms.items) == n, "%s: the rail lost prompts: %d -> %d", label, n, len(ms.items))
+	testing.expectf(t, abs(g_app.chat_scroll.offset - off) < 0.01, "%s: the chat moved %.1f -> %.1f", label, off, g_app.chat_scroll.offset)
+}
+
 @(test)
 test_chat_follow_wheel_rules :: proc(t: ^testing.T) {
 	app := new(App_State)
 	defer free(app)
 	app.chat_scroll = Scroll_Area{offset = 1000, content_h = 1600}
 	// 600 tall view: the end is offset 1000.
-	app.follow_chat_bottom = true
+	app.chat_follow.mode = Chat_End{}
 	app.chat_scroll.offset = 990
-	chat_follow_on_wheel(app, 10, 600)
-	testing.expect(t, !app.follow_chat_bottom, "any upward scroll releases at once (trackpad momentum never fights a pin)")
+	chat_follow_on_wheel(app, Event{kind = .Scroll, dy = 10}, 600)
+	testing.expect(t, !chat_following(&app.chat_follow), "any upward scroll releases at once (trackpad momentum never fights a pin)")
 	app.chat_scroll.offset = 1000 - MSG_FOLLOW_THRESHOLD + 1
-	chat_follow_on_wheel(app, -4, 600)
-	testing.expect(t, app.follow_chat_bottom, "scrolling down to within the threshold follows")
-	app.follow_chat_bottom = false
+	chat_follow_on_wheel(app, Event{kind = .Scroll, dy = -4}, 600)
+	testing.expect(t, chat_following(&app.chat_follow), "scrolling down to within the threshold follows")
+	app.chat_follow.mode = Chat_Read{}
 	app.chat_scroll.offset = 1000 - MSG_FOLLOW_THRESHOLD - 20
-	chat_follow_on_wheel(app, -4, 600)
-	testing.expect(t, !app.follow_chat_bottom, "farther up does not")
+	chat_follow_on_wheel(app, Event{kind = .Scroll, dy = -4}, 600)
+	testing.expect(t, !chat_following(&app.chat_follow), "farther up does not")
 	testing.expect(t, MSG_FOLLOW_THRESHOLD >= 24 && MSG_FOLLOW_THRESHOLD <= 48, "about one line")
 }

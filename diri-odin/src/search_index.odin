@@ -625,7 +625,7 @@ search_db_query :: proc(db: Sqlite3, query: string, out: ^Search_Results) {
 					if sts := sq_col_i64(ses_st, 4); sts > 0 do h.ts = sts
 				}
 			}
-			h.resumable = (h.source == SRC_CLAUDE || h.source == SRC_CODEX) && h.path_len > 0
+			h.resumable = (h.source == SRC_CLAUDE || h.source == SRC_CODEX || h.source == SRC_OPENCODE) && h.path_len > 0
 			fill_snip(body_st, cd.rowid, &toks, h)
 		}
 		if out.msg_count >= len(out.msgs) && out.older_count >= len(out.older) do break
@@ -1453,6 +1453,7 @@ search_index_transcripts :: proc(db: Sqlite3, home: string, mu: ^sync.Mutex = ni
 		search_index_codex_titles(db, idx, time.time_to_unix(info.modification_time), info.size, mu)
 	}
 	search_index_gemini(db, home, mu, &stats) // gemini_history.odin
+	search_index_opencode(db, home, mu, &stats) // opencode_history.odin
 	return stats
 }
 
@@ -1468,7 +1469,12 @@ IMPORT_MAX_MSG_BYTES :: 16 * 1024
 
 // Reads a whole transcript into its last IMPORT_MAX_MSGS turns (consecutive assistant
 // text blocks merged). Strings are cloned into `allocator`.
-transcript_read_conversation :: proc(path: string, source: int, allocator := context.allocator) -> (msgs: [dynamic]Imported_Msg, cwd: string) {
+transcript_read_conversation :: proc(path: string, source: int, allocator := context.allocator, sid := "") -> (msgs: [dynamic]Imported_Msg, cwd: string) {
+	if source == SRC_OPENCODE {
+		m, oc_cwd, oc_mod := opencode_read_conversation(path, sid, allocator)
+		delete(oc_mod, allocator)
+		return m, oc_cwd
+	}
 	msgs = make([dynamic]Imported_Msg, 0, 16, allocator)
 	r: Jsonl_Reader
 	if !jsonl_reader_open(&r, path, 0) do return

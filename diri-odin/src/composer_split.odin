@@ -122,7 +122,7 @@ composer_shown_h :: proc(target: f32, key: int) -> f32 {
 // Advances the spring once per frame; true while it is still moving.
 composer_height_step :: proc(dt: f32) -> bool {
 	if !g_composer_h.live do return false
-	return spring_step(&g_composer_h.sp, dt, COMPOSER_HEIGHT_DUR)
+	return spring_step(&g_composer_h.sp, dt, COMPOSER_HEIGHT_DUR, eps = SPRING_EPS_PX)
 }
 
 // The key for composer_shown_h: the agent on screen, or the home / a split draft.

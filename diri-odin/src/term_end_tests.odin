@@ -1,5 +1,6 @@
 package diri
 
+import "core:fmt"
 import "core:os"
 
 import "base:runtime"
@@ -64,7 +65,7 @@ one_term_app :: proc(ts: ^Term_Session) -> ^App_State {
 	app := new(App_State)
 	app.active_agent = -1
 	app.terms[0] = ts
-	app.agents[0] = Agent_Thread{kind = .Terminal, term_slot = 0, browser_slot = -1, note_slot = -1, group = -1}
+	app.agents[0] = Agent_Thread{data = Terminal_Data{slot = 0}, group = -1}
 	app.agents[0].id_len = copy(app.agents[0].id_buf[:], "term-1")
 	app.agent_count = 1
 	return app
@@ -261,7 +262,7 @@ remote_gone_keeps_tab_clean_exit_closes :: proc(t: ^testing.T) {
 		ts.end.spawn_s -= 10
 		term_feed(ts, transmute([]u8)string("old output\r\n"))
 		app.terms[i] = ts
-		app.agents[i].term_slot = i
+		row_terminal(&app.agents[i]).slot = i
 		tss[i] = ts
 	}
 	defer for i in 0 ..< 2 do if app.terms[i] != nil do term_session_destroy(app.terms[i])
@@ -347,4 +348,41 @@ test_term_end_touched_persists :: proc(t: ^testing.T) {
 	testing.expect(t, back[0].touched && back[0].from_disk)
 	testing.expect(t, !back[1].touched && back[1].from_disk)
 	testing.expect(t, !strings.contains(js, `"cccc00000002","host":"forge","agent":"Codex","cwd":"","project":"","title":"","parent":"","touched"`))
+}
+
+// ── An agent that ends at once, and finding one to start ─────────────────────
+
+@(test)
+test_term_agent_quit_note :: proc(t: ^testing.T) {
+	testing.expect_value(t, term_agent_quit_note(.Claude, 1, 0.4), "Claude Code closed right after it started (exit code 1).")
+	testing.expect_value(t, term_agent_quit_note(.Claude, 0, 0.4), "Claude Code closed right after it started.")
+	testing.expect_value(t, term_agent_quit_note(.Claude, -1073741515, 0.4), "Claude Code closed right after it started (exit code 0xC0000135).")
+	testing.expect_value(t, term_agent_quit_note(.Claude, 0, 600), "") // quit after use: nothing to explain
+	testing.expect_value(t, term_agent_quit_note(.Shell, 1, 0.4), "")
+}
+
+// Windows installs have no execute bit and carry an extension (claude.exe from the installer,
+// claude.cmd from npm). Not finding them made every new Claude Code tab a plain shell.
+@(test)
+test_agent_launch_finds_installed_agent :: proc(t: ^testing.T) {
+	home := fmt.tprintf("%s/agent-find-%d", TEST_TMP, os.get_pid())
+	defer os.remove_all(home)
+	bin := fmt.tprintf("%s/.local/bin", home)
+	_ = os.make_directory_all(bin)
+	when ODIN_OS == .Windows {
+		_ = os.write_entire_file(fmt.tprintf("%s/claude.cmd", bin), transmute([]u8)string("@echo off\r\n"))
+		testing.expect(t, strings.has_suffix(d1_find_bin("claude", home), "/.local/bin/claude.cmd"), d1_find_bin("claude", home))
+		_ = os.write_entire_file(fmt.tprintf("%s/claude.exe", bin), transmute([]u8)string("MZ"))
+		testing.expect(t, strings.has_suffix(d1_find_bin("claude", home), "/.local/bin/claude.exe"), d1_find_bin("claude", home))
+		testing.expect_value(t, d1_find_bin(fmt.tprintf("%s/claude", bin), home), fmt.tprintf("%s/claude.exe", bin))
+		testing.expect(t, !d1_login_shell_ok("/usr/bin/bash"))
+	} else {
+		_ = os.write_entire_file(fmt.tprintf("%s/claude", bin), transmute([]u8)string("exit 0\n"))
+		_ = os.chmod(fmt.tprintf("%s/claude", bin), {.Read_User, .Write_User, .Execute_User})
+		testing.expect_value(t, d1_find_bin("claude", home), fmt.tprintf("%s/claude", bin))
+	}
+	testing.expect_value(t, d1_find_bin("no-such-agent-xyz", home), "")
+	// Installed and no Diri 1.0 settings: the ordinary launch runs it, not a shell with a note.
+	p, use := d1_launch_plan(.Claude, "", home, "", nil, home, "")
+	testing.expectf(t, !use, "a shell instead: %s", p.note)
 }

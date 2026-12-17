@@ -2,6 +2,7 @@ package cua
 
 import "core:fmt"
 import "core:mem"
+import "core:strconv"
 import "core:strings"
 import "core:time"
 
@@ -34,7 +35,9 @@ Agent_Session :: struct {
 
 	focus_note:    string, // set when an app came to the front during the running batch (heap)
 	vision_mode:   bool,   // sticky when cua_observe(mode:"vision") was requested on a desktop window
+	atlas:         Scroll_Atlas, // bounded virtual scroll working memory (32 pages / 2,048 entries)
 	last_used_at:  time.Time,
+	last_snap_at:  time.Time,
 }
 
 Session_Manager :: struct {
@@ -131,6 +134,7 @@ session_acquire :: proc(
 	s.arena_backing[1] = make([]u8, HALF_BYTES)
 	mem.arena_init(&s.arenas[0], s.arena_backing[0])
 	mem.arena_init(&s.arenas[1], s.arena_backing[1])
+	scroll_atlas_init(&s.atlas)
 	return s, ""
 }
 
@@ -143,11 +147,20 @@ session_release_slot :: proc(sm: ^Session_Manager, slot: u32) {
 		cua_hal_cursor_overlay(&hide_ev)
 	}
 	coord_lease_release(s.surface_id)
+	// Close any warm per-window Reflex 120 Hz SCStream when this session is released.
+	if pref := surface_id_prefix(s.surface_id); pref == "mirror" || pref == "win" {
+		if colon := strings.index_byte(s.surface_id, ':'); colon > 0 {
+			if wid_i, ok_w := strconv.parse_int(s.surface_id[colon + 1:]); ok_w && wid_i > 0 {
+				reflex_sidecar_session_close_wid(u32(wid_i))
+			}
+		}
+	}
 	delete(s.agent_id)
 	delete(s.surface_id)
 	delete(s.focus_note)
 	delete(s.arena_backing[0])
 	delete(s.arena_backing[1])
+	scroll_atlas_destroy(&s.atlas)
 	s^ = {}
 }
 
@@ -213,7 +226,9 @@ session_commit_snapshot :: proc(
 	a := mem.arena_allocator(&s.arenas[next_idx])
 
 	s.seq += 1
-	s.last_used_at = time.now()
+	now := time.now()
+	s.last_used_at = now
+	s.last_snap_at = now
 	dst := &s.snaps[next_idx]
 	dst^ = Ui_Snapshot{
 		seq        = s.seq,
@@ -224,6 +239,7 @@ session_commit_snapshot :: proc(
 	}
 	compact_nodes_into_snapshot(raw_nodes, dst, max_nodes, a)
 	s.curr_idx = next_idx
+	scroll_atlas_index_snapshot(&s.atlas, dst)
 
 	if s.seq >= 2 {
 		return &s.snaps[prev_idx], dst
@@ -264,16 +280,45 @@ session_record_motion :: proc(sm: ^Session_Manager, s: ^Agent_Session, kind: Mot
 	return ev
 }
 
+Mute_Result :: struct {
+	has_result: bool,
+	muted:      bool,
+	persisted:  bool,
+	pid:        i32,
+	surface:    string,
+}
+
+batch_is_audio_control_only :: proc(actions: []Action) -> bool {
+	if len(actions) == 0 do return false
+	for act in actions {
+		if _, is_mute := act.(Act_Mute); !is_mute do return false
+	}
+	return true
+}
+
 Batch_Report :: struct {
-	executed:      int,
-	stopped_early: bool,
-	elapsed_ms:    f64,
-	diff_text:     string,
-	diff_stats:    Ui_Diff_Stats,
-	error_msg:     string,
-	foreground:    string, // what came to the front, and whether it was undone ("" = nothing did)
-	delivery:      string,
-	verified:      bool,
+	executed:       int,
+	stopped_early:  bool,
+	elapsed_ms:     f64,
+	diff_text:      string,
+	diff_stats:     Ui_Diff_Stats,
+	error_msg:      string,
+	foreground:     string, // what came to the front, and whether it was undone ("" = nothing did)
+	delivery:       string,
+	verified:       bool,
+	harvested:      []string, // deduplicated rows collected by `harvest_list` ops in this batch
+	pipe_summary:   string,   // compact JSON summary when `harvest_list` wrote into a `@pipe:` dataset
+	// Self-verifying action receipt fields (populated when `verify_state` / `auto_rewind` is set):
+	state_verified: bool,
+	observed_state: string,
+	state_sim:      f32,
+	retried_stuck:  int,
+	ood_detected:   bool,
+	rewound:        bool,
+	// Post-action Eye-Hand Micro-Critic report (populated when `critic: true` is set):
+	critic:         Critic_Report,
+	// Structured audio-control receipt (populated when `op: "mute"` runs in this batch):
+	mute_result:    Mute_Result,
 }
 
 // Records that an app came to the front during this session's action (kept until the batch reports it).
@@ -298,9 +343,28 @@ session_act_batch :: proc(
 	actions: []Action,
 	stop_on_change := false,
 	allocator := context.allocator,
+	skip_final_observe := false,
 ) -> Batch_Report {
 	t0 := time.now()
 	report: Batch_Report
+	surface_id := surface_id
+	if continuity_is_logical_alias(surface_id) {
+		rsid, rok, rerr := continuity_resolve_surface(reg, sm, surface_id, context.temp_allocator)
+		if !rok {
+			report.error_msg = strings.clone(rerr, allocator)
+			return report
+		}
+		surface_id = rsid
+	}
+	batch_wid: u32 = 0
+	if info, ok_i := registry_resolve_surface(reg, sm, surface_id, context.temp_allocator); ok_i {
+		batch_wid = info.window_id
+	}
+	// Keep the warm 120 Hz SCStream open across consecutive batches on the same window_id
+	// (closed cleanly on `session_release_slot` / idle reap / process exit) so `ocr_delta`
+	// keeps its 0.4ms dirty-tile cache and never hits macOS SCStream close/reopen stalls.
+
+	abort_start := cua_abort_stamp_read()
 
 	s, lerr := session_acquire(sm, surface_id, agent_id)
 	if lerr != "" {
@@ -308,8 +372,11 @@ session_act_batch :: proc(
 		return report
 	}
 
-	// Ensure we have at least one snapshot so @refs can resolve
-	if s.seq == 0 {
+	audio_only := batch_is_audio_control_only(actions)
+
+	// Ensure we have at least one snapshot so @refs can resolve (skip for pure audio/control batches
+	// like `op: "mute"` so we never stall waiting for mirror video frames or Vision OCR).
+	if s.seq == 0 && !audio_only {
 		if _, oerr := registry_observe(reg, sm, surface_id, agent_id, .Tree, MAX_NODES, context.temp_allocator); len(oerr) > 0 {
 			report.error_msg = strings.clone(oerr, allocator)
 			return report
@@ -317,18 +384,239 @@ session_act_batch :: proc(
 	}
 
 	is_mirror := surface_id_prefix(surface_id) == "mirror"
+	if is_mirror && !audio_only do cua_sync_mirror_audio_for_surface(reg, surface_id)
 	last_was_wait := false
+	last_committed_fresh := false
 	last_was_home := false
+	last_was_piped_harvest := false
+	prev_state_name := ""
+	obs_state_tmp := ""
+	harvested := make([dynamic]string, 0, 0, allocator)
 	for act, idx in actions {
+		// <1 µs mid-flight steering/abort check between every step so user interrupts
+		// halt cursor execution within 1 frame (~8 ms) and pivot immediately.
+		if cua_abort_stamp_triggered(abort_start) {
+			_ = reflex_sidecar_abort(batch_wid)
+			report.stopped_early = true
+			report.error_msg = strings.clone("interrupted by user steer", allocator)
+			break
+		}
+		if ma, is_mute := act.(Act_Mute); is_mute {
+			persist := ma.has_persist ? ma.persist : true
+			ok_m, pid_m, err_m := cua_audio_apply_mute(reg, surface_id, ma.muted, persist, context.temp_allocator)
+			if !ok_m {
+				report.error_msg = strings.clone(err_m, allocator)
+				break
+			}
+			if len(report.mute_result.surface) > 0 do delete(report.mute_result.surface, allocator)
+			report.mute_result = Mute_Result{
+				has_result = true,
+				muted      = ma.muted,
+				persisted  = persist,
+				pid        = pid_m,
+				surface    = strings.clone(surface_id, allocator),
+			}
+			report.executed += 1
+			continue
+		}
 		snap := session_curr_snapshot(s)
-		ok, aerr := registry_exec_action(reg, sm, s, snap, act)
+		v_opts := action_verify_opts(act)
+		want_verify := len(v_opts.verify_state) > 0 || v_opts.auto_rewind
+		want_learn := len(v_opts.state_name) > 0
+
+		// Pre-step visual checkpoint (Reflex) or <0.3ms frame_hash snapshot (fallback)
+		// when self-verification or auto-rewind is requested on this step.
+		step_info: Surface_Info
+		has_step_info := false
+		reflex_live := false
+		cp_name := ""
+		pre_cx, pre_cy, pre_cw, pre_ch: f32 = 0, 0, 1, 1
+		pre_hash: u64 = 0
+		if want_verify || want_learn {
+			if si, si_ok := registry_resolve_surface(reg, sm, surface_id, context.temp_allocator); si_ok {
+				step_info = si
+				has_step_info = si.window_id != 0 && (si.kind == .Desktop_Window || si.kind == .Iphone_Mirror)
+			}
+			if has_step_info {
+				reflex_live = reflex_sidecar_daemon_listening()
+				if want_verify {
+					cp_name = fmt.tprintf("step_%d_%s", idx, action_name(act))
+					if reflex_live {
+						_ = reflex_sidecar_checkpoint(step_info.window_id, step_info.pid, cp_name)
+						_ = reflex_sidecar_state_diff_save_checkpoint(step_info.window_id, step_info.pid, step_info.app_or_url, cp_name)
+					}
+					// Always record cheap <0.3ms frame_hash for graceful fallback if Reflex is
+					// unavailable or running an older daemon without `state_classify`.
+					pre_cx, pre_cy, pre_cw, pre_ch, pre_hash = surface_frame_roi_and_hash(step_info)
+				}
+			}
+		}
+
+		// Pre-step canvas inspection when `Act_Drag{critic: true}` runs with Reflex live.
+		pre_canvas_ci: Reflex_Canvas_Inspect_Result
+		has_pre_canvas := false
+		if da, is_drag := act.(Act_Drag); is_drag && da.critic {
+			if si, si_ok := registry_resolve_surface(reg, sm, surface_id, context.temp_allocator); si_ok && si.window_id != 0 {
+				if ci := reflex_sidecar_canvas_inspect(si.window_id, si.pid); ci.ok {
+					pre_canvas_ci = ci
+					has_pre_canvas = true
+				}
+			}
+		}
+
+		h_act, is_h_pre := act.(Act_Harvest_List)
+		piped_harvest := is_h_pre && len(h_act.into) > 0
+		pipe_tmp_rows := make([dynamic]string, 0, 0, context.temp_allocator)
+		ok, aerr := registry_exec_action(reg, sm, s, snap, act, piped_harvest ? &pipe_tmp_rows : &harvested)
 		if !ok {
 			report.error_msg = strings.clone(aerr, allocator)
 			break
 		}
+		if piped_harvest {
+			prows := make([]Pipe_Row, len(pipe_tmp_rows), context.temp_allocator)
+			for row_txt, ri in pipe_tmp_rows {
+				pr := make(Pipe_Row, 2, context.temp_allocator)
+				pr["text"] = row_txt
+				prows[ri] = pr
+			}
+			_, _, perr := pipe_append(h_act.into, prows, h_act.dedupe_by)
+			if len(perr) > 0 {
+				report.error_msg = strings.clone(perr, allocator)
+				break
+			}
+			if sum, serr := pipe_summary(h_act.into, 3, allocator); len(serr) == 0 {
+				delete(report.pipe_summary, allocator)
+				report.pipe_summary = sum
+			}
+		}
 		report.executed += 1
-		_, is_wait := act.(Act_Wait_Idle)
-		last_was_wait = is_wait
+
+		// Post-action Human Eye-Hand Micro-Critic (5ms ocr_delta / AXValue / 0.36ms canvas_inspect).
+		#partial switch ca in act {
+		case Act_Fill:
+			if ca.critic {
+				if si, si_ok := registry_resolve_surface(reg, sm, surface_id, context.temp_allocator); si_ok {
+					tn: ^Ui_Node = nil
+					if snap != nil && (ca.ref > 0 || len(ca.role) > 0 || len(ca.name) > 0) {
+						if n, rerr := resolve_target_node(snap, ca.ref, ca.role, ca.name, ca.nth); len(rerr) == 0 {
+							tn = n
+						}
+					}
+					tn = critic_resolve_text_target_node(snap, tn)
+					report.critic = critic_verify_text_action(reg, si, tn, ca.text, ca.mode == .Replace && len(ca.select_text) == 0, ca.auto_fix, allocator)
+				}
+			}
+		case Act_Patch_Text:
+			if ca.critic {
+				if si, si_ok := registry_resolve_surface(reg, sm, surface_id, context.temp_allocator); si_ok {
+					tn: ^Ui_Node = nil
+					if snap != nil && (ca.ref > 0 || len(ca.role) > 0 || len(ca.name) > 0) {
+						if n, rerr := resolve_target_node(snap, ca.ref, ca.role, ca.name, ca.occurrence); len(rerr) == 0 {
+							tn = n
+						}
+					}
+					report.critic = critic_verify_patch_text_action(reg, si, snap, tn, ca, allocator)
+				}
+			}
+		case Act_Drag:
+			if ca.critic {
+				if si, si_ok := registry_resolve_surface(reg, sm, surface_id, context.temp_allocator); si_ok && si.window_id != 0 {
+					c_rep := critic_verify_canvas_drag(si, pre_canvas_ci, has_pre_canvas, ca.x0, ca.y0, ca.x1, ca.y1, ca.auto_fix, allocator)
+					if c_rep.ran {
+						report.critic = c_rep
+					}
+				}
+			}
+		}
+
+		// Self-verifying post-step receipt: classify visual state, retry once if stuck
+		// (cos > 0.98 or unchanged frame_hash), and pause/escalate or auto-rewind on OOD.
+		step_ood := false
+		if want_verify && has_step_info {
+			used_reflex_cls := false
+			if reflex_live {
+				_, _, _ = reflex_sidecar_wait_stable(step_info.window_id, step_info.pid, pre_cx, pre_cy, pre_cw, pre_ch, 55, 0.004, false, 350)
+				cls_state, cls_sim, is_stuck, is_ood, cls_ok := reflex_sidecar_state_classify(
+					step_info.window_id, step_info.pid, step_info.app_or_url, v_opts.verify_state, context.temp_allocator,
+				)
+				if cls_ok {
+					used_reflex_cls = true
+					if !is_stuck {
+						if diff_sim, diff_ok := reflex_sidecar_state_diff(step_info.window_id, step_info.pid, step_info.app_or_url, cp_name); diff_ok && diff_sim > 0.98 {
+							is_stuck = true
+						}
+					}
+					if is_stuck {
+						report.retried_stuck += 1
+						rok, rerr := registry_exec_action(reg, sm, s, snap, act, &harvested)
+						if !rok {
+							report.error_msg = strings.clone(rerr, allocator)
+							break
+						}
+						_, _, _ = reflex_sidecar_wait_stable(step_info.window_id, step_info.pid, pre_cx, pre_cy, pre_cw, pre_ch, 55, 0.004, false, 350)
+						cls_state, cls_sim, is_stuck, is_ood, cls_ok = reflex_sidecar_state_classify(
+							step_info.window_id, step_info.pid, step_info.app_or_url, v_opts.verify_state, context.temp_allocator,
+						)
+					}
+					if cls_ok {
+						obs_state_tmp = cls_state
+						report.state_sim = cls_sim
+						if is_ood {
+							step_ood = true
+							report.ood_detected = true
+							report.stopped_early = true
+							if v_opts.auto_rewind {
+								_, _, rw_ok := reflex_sidecar_rewind(step_info.window_id, 1, cp_name, true)
+								report.rewound = rw_ok
+							}
+							report.error_msg = fmt.aprintf(
+								"ood_detected: unexpected state %q (expected %q, sim=%.2f)%s",
+								cls_state, v_opts.verify_state, cls_sim,
+								report.rewound ? "; auto-rewound to pre-step checkpoint" : "",
+								allocator = allocator,
+							)
+							break
+						}
+						if len(v_opts.verify_state) > 0 {
+							report.state_verified = true
+						}
+						if len(cls_state) > 0 do prev_state_name = cls_state
+					}
+				}
+			}
+			// Graceful fallback when Reflex isn't listening (or daemon lacks `state_classify`):
+			// use <0.3ms `cua_hal_window_frame_hash` stuck detection and retry once if unchanged.
+			if !used_reflex_cls && pre_hash != 0 {
+				changed, _ := mirror_wait_frame_change(step_info.window_id, pre_cx, pre_cy, pre_cw, pre_ch, pre_hash, 15, 180)
+				if !changed {
+					report.retried_stuck += 1
+					rok, rerr := registry_exec_action(reg, sm, s, snap, act, &harvested)
+					if !rok {
+						report.error_msg = strings.clone(rerr, allocator)
+						break
+					}
+					changed, _ = mirror_wait_frame_change(step_info.window_id, pre_cx, pre_cy, pre_cw, pre_ch, pre_hash, 15, 180)
+				}
+				if changed && len(v_opts.verify_state) > 0 {
+					report.state_verified = true
+				}
+			}
+		}
+
+		// Auto-learn named per-app visual state signature on verified step execution.
+		if want_learn && !step_ood {
+			if has_step_info && reflex_live {
+				_, _, _ = reflex_sidecar_wait_stable(step_info.window_id, step_info.pid, pre_cx, pre_cy, pre_cw, pre_ch, 55, 0.004, false, 300)
+				_ = reflex_sidecar_state_learn(step_info.window_id, step_info.pid, step_info.app_or_url, v_opts.state_name, prev_state_name, action_name(act))
+			}
+			prev_state_name = v_opts.state_name
+		}
+		w_act, is_wait := act.(Act_Wait_Idle)
+		st_act, is_scroll_to := act.(Act_Scroll_To)
+		_, is_harvest := act.(Act_Harvest_List)
+		last_was_wait = is_wait || is_harvest
+		last_was_piped_harvest = piped_harvest
+		last_committed_fresh = is_mirror && ((is_wait && (len(w_act.text) > 0 || len(w_act.not_text) > 0)) || (is_scroll_to && len(st_act.name) > 0) || is_harvest)
 		is_home := false
 		if ca, ok_c := act.(Act_Click); ok_c {
 			if strings.equal_fold(ca.name, "Home") {
@@ -354,49 +642,100 @@ session_act_batch :: proc(
 			next_act := actions[idx + 1]
 			_, next_is_wait := next_act.(Act_Wait_Idle)
 			_, prev_is_key := act.(Act_Key)
-			// Refresh snapshot after a timed wait if the following step uses a semantic `name:` lookup
-			// so multi-screen TikTok scripts (click "Mensajes|Message" -> wait -> click "Mensaje" -> type)
-			// resolve against the newly rendered screen in ONE batch call.
-			if is_wait {
+			// Refresh snapshot after a TIMED wait (wait(ms)) if the following step uses a semantic
+			// `name:` lookup. Skip when `last_committed_fresh` is true (wait(text) / scroll_to(name)
+			// already committed the freshly matched screen — saves ~140ms per wait!).
+			if is_wait && !last_committed_fresh {
 				next_needs_snap := false
 				switch na in next_act {
-				case Act_Click: next_needs_snap = len(na.name) > 0 && na.ref == 0
-				case Act_Fill:  next_needs_snap = len(na.name) > 0 && na.ref == 0
-				case Act_Hover: next_needs_snap = len(na.name) > 0 && na.ref == 0
-				case Act_Clear: next_needs_snap = len(na.name) > 0 && na.ref == 0
+				case Act_Click: next_needs_snap = (len(na.name) > 0 || spatial_anchor_active(na.spatial)) && na.ref == 0
+				case Act_Fill:  next_needs_snap = (len(na.name) > 0 || spatial_anchor_active(na.spatial)) && na.ref == 0
+				case Act_Hover: next_needs_snap = (len(na.name) > 0 || spatial_anchor_active(na.spatial)) && na.ref == 0
+				case Act_Clear: next_needs_snap = (len(na.name) > 0 || spatial_anchor_active(na.spatial)) && na.ref == 0
+				case Act_Select: next_needs_snap = (len(na.name) > 0 || spatial_anchor_active(na.spatial)) && na.ref == 0
 				case Act_Goto:  next_needs_snap = is_mirror && strings.equal_fold(strings.trim_space(na.url), "back")
-				case Act_Select, Act_Scroll, Act_Scroll_To, Act_Key, Act_Swipe, Act_Drag, Act_Menu, Act_Wait_Idle, Act_Upload, Act_Dialog:
+				case Act_Gesture: next_needs_snap = (len(na.name) > 0 || spatial_anchor_active(na.spatial)) && na.ref == 0
+				case Act_Scroll, Act_Scroll_To, Act_Scroll_To_Top, Act_Harvest_List, Act_Patch_Text, Act_Key, Act_Swipe, Act_Drag, Act_Menu, Act_Wait_Idle, Act_Upload, Act_Dialog, Act_Rewind, Act_Mute, Act_Watch, Act_Stream:
 				}
 				if next_needs_snap {
 					_, _ = registry_observe(reg, sm, surface_id, agent_id, .Tree, MAX_NODES, context.temp_allocator)
 				}
-			} else if !next_is_wait && !prev_is_key {
-				// Give iOS / Continuity a brief beat to process touch animations between steps.
-				time.sleep((is_home ? 280 : 55) * time.Millisecond)
+			} else if !is_wait && !next_is_wait && !prev_is_key {
+				// Use Metal wait_stable on Home transitions when Reflex is running; otherwise keep safe beat.
+				used_stable := false
+				if is_home && reflex_sidecar_ready_for_wait() {
+					if info, found := registry_resolve_surface(reg, sm, surface_id, context.temp_allocator); found && info.window_id != 0 {
+						if _, _, sup := reflex_sidecar_wait_stable(info.window_id, info.pid, 0, 0, 1, 1, 65, 0.004, false, 450); sup {
+							used_stable = true
+						}
+					}
+				}
+				if !used_stable {
+					time.sleep((is_home ? 280 : 55) * time.Millisecond)
+				}
 			}
 		}
 	}
 
-	// Let mirrored iPhone video streams deliver the post-action frame before OCR diffing.
-	// Use adaptive settle: return immediately at 110 ms when the frame has already updated;
-	// if Continuity/iOS is still animating (no diff yet), wait one more beat and re-sample.
-	if is_mirror && report.executed > 0 && !last_was_wait {
-		time.sleep((last_was_home ? 240 : 110) * time.Millisecond)
+	if len(obs_state_tmp) > 0 {
+		report.observed_state = strings.clone(obs_state_tmp, allocator)
 	}
 
-	// Final compact diff after the batch settles
-	diff_text, dstats, oerr := registry_observe_with_stats(reg, sm, surface_id, agent_id, .Diff, MAX_NODES, allocator)
-	if is_mirror && report.executed > 0 && !last_was_wait && len(oerr) == 0 &&
-	   dstats.added == 0 && dstats.removed == 0 && dstats.changed == 0 {
-		time.sleep(140 * time.Millisecond)
-		delete(diff_text, allocator)
+	if (skip_final_observe || last_was_piped_harvest || audio_only) && len(report.error_msg) == 0 {
+		if len(s.focus_note) > 0 {
+			report.foreground = strings.clone(s.focus_note, allocator)
+			delete(s.focus_note)
+			s.focus_note = ""
+		}
+		report.harvested = harvested[:]
+		report.elapsed_ms = time.duration_milliseconds(time.since(t0))
+		return report
+	}
+
+	// Let mirrored iPhone video streams deliver the post-action frame before OCR diffing.
+	// Prefer 120 Hz Metal GPU settle when Reflex is listening; otherwise use adaptive sleep.
+	if is_mirror && report.executed > 0 && !last_was_wait {
+		used_reflex_settle := false
+		if batch_wid != 0 && reflex_sidecar_daemon_listening() {
+			if info, found := registry_resolve_surface(reg, sm, surface_id, context.temp_allocator); found && info.window_id != 0 {
+				cx, cy, cw, ch, _ := iphone_mirror_resolve_layout(info, .Tree, context.temp_allocator)
+				if _, _, sup := reflex_sidecar_wait_stable(info.window_id, info.pid, cx, cy, cw, ch, last_was_home ? 75 : 55, 0.004, false, last_was_home ? 450 : 220); sup {
+					used_reflex_settle = true
+				}
+			}
+		}
+		if !used_reflex_settle {
+			time.sleep((last_was_home ? 240 : 110) * time.Millisecond)
+		}
+	}
+
+	// Final compact diff (or freshly committed snapshot tree when wait(text)/scroll_to(name)
+	// already committed the newly loaded screen — avoids a redundant OCR pass AND prevents
+	// returning "no changes" instead of the newly arrived profile/screen text).
+	diff_text: string
+	dstats: Ui_Diff_Stats
+	oerr: string
+	if last_committed_fresh && len(report.error_msg) == 0 {
+		if curr := session_curr_snapshot(s); curr != nil {
+			diff_text = format_snapshot_tree(curr, allocator)
+			dstats.added = len(curr.nodes)
+		}
+	}
+	if len(diff_text) == 0 {
 		diff_text, dstats, oerr = registry_observe_with_stats(reg, sm, surface_id, agent_id, .Diff, MAX_NODES, allocator)
+		if is_mirror && report.executed > 0 && !last_was_wait && len(oerr) == 0 &&
+		   dstats.added == 0 && dstats.removed == 0 && dstats.changed == 0 {
+			time.sleep(140 * time.Millisecond)
+			delete(diff_text, allocator)
+			diff_text, dstats, oerr = registry_observe_with_stats(reg, sm, surface_id, agent_id, .Diff, MAX_NODES, allocator)
+		}
 	}
 	if len(oerr) > 0 && len(report.error_msg) == 0 {
 		report.error_msg = strings.clone(oerr, allocator)
 	}
 	report.diff_text = diff_text
 	report.diff_stats = dstats
+	report.harvested = harvested[:]
 	if len(s.focus_note) > 0 {
 		report.foreground = strings.clone(s.focus_note, allocator)
 		delete(s.focus_note)

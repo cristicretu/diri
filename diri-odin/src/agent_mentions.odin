@@ -47,30 +47,52 @@ Mention_Text_Run :: struct {
 	model:      Model_Spec,
 }
 
+// A row of the composer's picker. The payload is what it is and what picking it needs.
 Mention_Candidate :: struct {
-	kind:             Mention_Candidate_Kind,
-	model:            Model_Spec,
-	handle_buf:       [64]u8,
-	handle_len:       int,
-	subtitle_buf:     [128]u8,
-	subtitle_len:     int,
-	provider_buf:     [16]u8,
-	provider_len:     int,
-	score:            int,
-	is_file:          bool, // a project file (path in path_buf) rather than an agent
-	is_command:       bool, // an agent's command or skill: "/name" in handle_buf (slash_menu.odin)
-	path_buf:         [240]u8,
-	path_len:         int,
-	id_buf:           [64]u8, // .Thread session ID
-	id_len:           int,
-	pr_number:        int,    // .PR
-	pr_branch_buf:    [96]u8,
-	pr_branch_len:    int,
-	pr_url_buf:       [256]u8,
-	pr_url_len:       int,
-	pr_state_buf:     [16]u8,
-	pr_state_len:     int,
+	handle_buf:   [64]u8, // "@Opus", a session's title, "#42", "/name"; a file shows its path instead
+	handle_len:   int,
+	subtitle_buf: [128]u8,
+	subtitle_len: int,
+	score:        int,
+	payload:      Mention_Payload,
 }
+
+Mention_Payload :: union #no_nil {
+	Mention_Agent,
+	Mention_Thread,
+	Mention_Project,
+	Mention_File,
+	Mention_PR,
+	Mention_Command,
+}
+
+Mention_Agent :: struct {
+	model: Model_Spec,
+}
+
+Mention_Thread :: struct {
+	id_buf: [64]u8,
+	id_len: int,
+}
+
+Mention_Path :: struct {
+	path_buf: [240]u8,
+	path_len: int,
+}
+
+Mention_Project :: distinct Mention_Path
+Mention_File :: distinct Mention_Path
+
+Mention_PR :: struct {
+	number:     int,
+	branch_buf: [96]u8,
+	branch_len: int,
+	url_buf:    [256]u8,
+	url_len:    int,
+	state:      Pr_State,
+}
+
+Mention_Command :: struct {} // an agent's command or skill (slash_menu.odin)
 
 Mention_Popup_State :: struct {
 	open:            bool,
@@ -131,8 +153,16 @@ mention_candidate_subtitle :: proc(c: ^Mention_Candidate) -> string {
 	return string(c.subtitle_buf[:c.subtitle_len])
 }
 
-mention_candidate_provider :: proc(c: ^Mention_Candidate) -> string {
-	return string(c.provider_buf[:c.provider_len])
+mention_candidate_kind :: proc(c: ^Mention_Candidate) -> Mention_Candidate_Kind {
+	switch _ in c.payload {
+	case Mention_Agent:   return .Agent
+	case Mention_Thread:  return .Thread
+	case Mention_Project: return .Project
+	case Mention_File:    return .File
+	case Mention_PR:      return .PR
+	case Mention_Command: return .Command
+	}
+	return .Agent
 }
 
 mention_provider_display :: proc(p: Agent_Provider) -> string {
@@ -511,7 +541,7 @@ mention_query_at_cursor :: proc(text: string, cursor_byte: int) -> (query: strin
 
 @(private = "file")
 mention_fill_candidate :: proc(dst: ^Mention_Candidate, spec: Model_Spec, handle: string, score: int) {
-	dst^ = Mention_Candidate{model = spec, score = score}
+	dst^ = Mention_Candidate{payload = Mention_Agent{model = spec}, score = score}
 	hn := min(len(handle), len(dst.handle_buf))
 	copy(dst.handle_buf[:hn], handle[:hn])
 	dst.handle_len = hn
@@ -519,11 +549,6 @@ mention_fill_candidate :: proc(dst: ^Mention_Candidate, spec: Model_Spec, handle
 	sn := min(len(spec.label), len(dst.subtitle_buf))
 	copy(dst.subtitle_buf[:sn], spec.label[:sn])
 	dst.subtitle_len = sn
-
-	prov := mention_provider_display(spec.provider)
-	pn := min(len(prov), len(dst.provider_buf))
-	copy(dst.provider_buf[:pn], prov[:pn])
-	dst.provider_len = pn
 }
 
 @(private = "file")
@@ -588,7 +613,7 @@ mention_build_candidates :: proc(query: string, out: []Mention_Candidate) -> int
 		h := mention_canonical_handle(m, context.temp_allocator)
 		dup := false
 		for k in 0 ..< count {
-			if mention_candidate_handle(&tmp[k]) == h && tmp[k].model.id == m.id {
+			if ag, ok := tmp[k].payload.(Mention_Agent); ok && mention_candidate_handle(&tmp[k]) == h && ag.model.id == m.id {
 				dup = true
 				break
 			}
@@ -724,25 +749,19 @@ mention_apply_completion :: proc(f: ^Text_Field, st: ^Mention_Popup_State, candi
 	if idx < 0 || idx >= st.candidate_count do return false
 
 	c := &st.candidates[idx]
-	if c.is_command || c.kind == .Command do return slash_apply_completion(f, st, idx) // slash_menu.odin
 	handle := mention_candidate_handle(c)
-	#partial switch c.kind {
-	case .File:
-		handle = mention_candidate_file_handle(c)
-	case .Thread:
-		handle = composer_context_attach_thread(string(c.id_buf[:c.id_len]), mention_candidate_handle(c))
-	case .Project:
-		handle = composer_context_attach_project(mention_candidate_handle(c), string(c.path_buf[:c.path_len]))
-	case .PR:
-		handle = composer_context_attach_pr(
-			c.pr_number,
-			mention_candidate_subtitle(c),
-			string(c.pr_branch_buf[:c.pr_branch_len]),
-			string(c.pr_url_buf[:c.pr_url_len]),
-			string(c.pr_state_buf[:c.pr_state_len]),
-		)
-	case:
-		if c.is_file do handle = mention_candidate_file_handle(c)
+	switch &p in c.payload {
+	case Mention_Command:
+		return slash_apply_completion(f, st, idx) // slash_menu.odin
+	case Mention_Agent:
+	case Mention_File:
+		handle = strings.concatenate({"@", mention_path(&p)}, context.temp_allocator)
+	case Mention_Thread:
+		handle = composer_context_attach_thread(string(p.id_buf[:p.id_len]), handle)
+	case Mention_Project:
+		handle = composer_context_attach_project(handle, mention_path(&p))
+	case Mention_PR:
+		handle = composer_context_attach_pr(p.number, mention_candidate_subtitle(c), string(p.branch_buf[:p.branch_len]), string(p.url_buf[:p.url_len]), p.state)
 	}
 	cur := field_str(f)
 	s0 := clamp(st.trigger_start, 0, len(cur))
@@ -756,7 +775,6 @@ mention_apply_completion :: proc(f: ^Text_Field, st: ^Mention_Popup_State, candi
 	f.cursor = new_cur
 	f.cursor_active = true
 	f.sel_anchor = -1
-	f.select_all = false
 	f.marked_len = 0
 	f.stick_bottom = true
 	mention_popup_close(st)
@@ -1053,30 +1071,30 @@ mention_build_child_tree_order :: proc(
 // ── Metal Renderer Helpers (iMessage Pill Chips, Quote Bar, Popup, Tree Elbow) ─
 
 // Brand-tinted pill palette matching Fluid Functionalism restraint (subtle wash + crisp logo).
-mention_pill_colors :: proc(logo_id: i32, th: ^Theme) -> (bg, border, text_col, logo_col: Color) {
+mention_pill_colors :: proc(logo_id: Logo_Kind, th: ^Theme) -> (bg, border, text_col, logo_col: Color) {
 	logo_col = agent_logo_tint(logo_id, th)
 	switch logo_id {
-	case 0: // Claude terracotta
+	case .Claude: // Claude terracotta
 		accent := rgba_hex(0xD97757)
 		bg = Color{accent[0], accent[1], accent[2], th.dark ? 0.16 : 0.12}
 		border = Color{accent[0], accent[1], accent[2], th.dark ? 0.30 : 0.24}
 		text_col = th.dark ? rgba_hex(0xF3A68A) : rgba_hex(0xA64B2A)
-	case 3: // Gemini blue
+	case .Gemini: // Gemini blue
 		accent := rgba_hex(0x4F8FF7)
 		bg = Color{accent[0], accent[1], accent[2], th.dark ? 0.17 : 0.12}
 		border = Color{accent[0], accent[1], accent[2], th.dark ? 0.32 : 0.24}
 		text_col = th.dark ? rgba_hex(0x93C5FD) : rgba_hex(0x1D5FD1)
-	case 1: // Codex / OpenAI crisp monochrome-emerald accent
+	case .Codex: // Codex / OpenAI crisp monochrome-emerald accent
 		accent := th.dark ? rgba_hex(0xE5E7EB) : rgba_hex(0x171717)
 		bg = Color{accent[0], accent[1], accent[2], th.dark ? 0.12 : 0.08}
 		border = Color{accent[0], accent[1], accent[2], th.dark ? 0.24 : 0.16}
 		text_col = th.text
-	case 2: // Pi emerald
+	case .Pi: // Pi emerald
 		accent := rgba_hex(0x22C55E)
 		bg = Color{accent[0], accent[1], accent[2], th.dark ? 0.15 : 0.11}
 		border = Color{accent[0], accent[1], accent[2], th.dark ? 0.28 : 0.22}
 		text_col = th.dark ? rgba_hex(0x86EFAC) : rgba_hex(0x15803D)
-	case:
+	case .None, .OpenCode, .Cursor, .Amp, .GitHub, .Slack, .Linear, .Notion, .Figma, .Vercel, .Sentry, .Git:
 		bg = th.active_fill
 		border = th.border_strong
 		text_col = th.text
@@ -1182,54 +1200,6 @@ draw_reply_quote_bar :: proc(
 		draw_ui_icon(dl, .Link_External_01, bar_r.x + bar_r.w - 10.0, bar_r.y + bar_r.h * 0.5, 10.5, ic)
 	}
 	return bar_r, bar_h, hovered
-}
-
-// Draws an iMessage-style live typing indicator bubble (`● ● ●`) when an `@mentioned`
-// child agent is actively working, optionally with its latest concise step beside it!
-draw_agent_typing_bubble :: proc(
-	dl: ^Draw_List,
-	x, y, max_w: f32,
-	spec: Model_Spec,
-	status_step: string,
-	phase_sec: f32,
-	th: ^Theme,
-	mx, my: f32,
-	blocked: bool = false,
-) -> (hit_r: Rect, total_h: f32) {
-	// Attribution row: [SVG Logo] Model Label
-	draw_agent_logo(dl, spec.logo_id, x + 7.0, y + 8.0, 13.0, agent_logo_tint(spec.logo_id, th))
-	draw_text_ellipsized(dl, spec.label, x + 20.0, Rect{x + 20.0, y, max(40.0, max_w - 20.0), 16.0}, max(40.0, max_w - 20.0), 11.5, th.text_muted, .Regular)
-
-	by := y + 22.0
-	pill_w: f32 = 54.0
-	pill_h: f32 = 28.0
-	pill_r := Rect{x, by, pill_w, pill_h}
-	hov := !blocked && rect_contains(pill_r, mx, my)
-	draw_surface(dl, pill_r, 2, pill_h * 0.5, th, 0)
-	if hov {
-		draw_rect(dl, pill_r, th.hover_fill, pill_h * 0.5)
-	}
-
-	// 3 smoothly wave-bouncing iMessage typing dots
-	dot_sz: f32 = 5.5
-	base_x := pill_r.x + 13.0
-	base_y := pill_r.y + pill_h * 0.5
-	for di in 0 ..< 3 {
-		cx := base_x + f32(di) * 11.0
-		q0 := dl.count
-		draw_rect(dl, Rect{cx - dot_sz * 0.5, base_y - dot_sz * 0.5, dot_sz, dot_sz}, Color{th.text_secondary[0], th.text_secondary[1], th.text_secondary[2], 1}, dot_sz * 0.5)
-		ca_sprite_record(dl, q0, ca_mark_key_for("typing-bubble"), TYPING_DOT_S, ca_curve_typing, f32(di) + 30) // ca_sprites.odin
-	}
-
-	hit_r = pill_r
-	if len(status_step) > 0 && max_w > pill_w + 48.0 {
-		sx := pill_r.x + pill_w + 10.0
-		sw := max(0.0, (x + max_w) - sx)
-		sr := Rect{sx, by, sw, pill_h}
-		draw_text_ellipsized(dl, status_step, sx, sr, sw, 11.5, th.text_muted, .Regular)
-		hit_r.w = min(max_w, pill_w + 10.0 + min(sw, measure_text(status_step, 11.5, .Regular) + 6.0))
-	}
-	return hit_r, 22.0 + pill_h + 10.0
 }
 
 // Draws a refined tree elbow connector (`│` + `└─` / `├─`) in the left sidebar gutter
@@ -1476,8 +1446,13 @@ test_mention_popup_scroll_and_key_nav :: proc(t: ^testing.T) {
 	// Populate 14 candidates across 3 sections so content overflows MENTION_POPUP_MAX_H.
 	st.candidate_count = 14
 	for i in 0 ..< 14 {
-		k: Mention_Candidate_Kind = i < 4 ? .Agent : (i < 9 ? .Thread : .Project)
-		st.candidates[i] = Mention_Candidate{kind = k}
+		if i < 4 {
+			st.candidates[i] = Mention_Candidate{payload = Mention_Agent{}}
+		} else if i < 9 {
+			st.candidates[i] = Mention_Candidate{payload = Mention_Thread{}}
+		} else {
+			st.candidates[i] = Mention_Candidate{payload = Mention_Project{}}
+		}
 		lbl := fmt.tprintf("item-%d", i)
 		st.candidates[i].handle_len = copy(st.candidates[i].handle_buf[:], lbl)
 	}

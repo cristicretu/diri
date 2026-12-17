@@ -327,10 +327,10 @@ bc_draw :: proc(
 		fluid_hover_target(&s.hover, {}, false)
 	}
 	// spring.fast: 0.08 s position, 0.08 s fade in / 0.06 s fade out.
-	anim |= spring_step(&s.hover.x, dt, 0.08)
-	anim |= spring_step(&s.hover.y, dt, 0.08)
-	anim |= spring_step(&s.hover.w, dt, 0.08)
-	anim |= spring_step(&s.hover.h, dt, 0.08)
+	anim |= spring_step(&s.hover.x, dt, 0.08, eps = SPRING_EPS_PX)
+	anim |= spring_step(&s.hover.y, dt, 0.08, eps = SPRING_EPS_PX)
+	anim |= spring_step(&s.hover.w, dt, 0.08, eps = SPRING_EPS_PX)
+	anim |= spring_step(&s.hover.h, dt, 0.08, eps = SPRING_EPS_PX)
 	anim |= spring_step(&s.hover.opacity, dt, s.hover.active ? 0.08 : 0.06)
 	draw_fluid_hover(dl, &s.hover, th.hover_fill)
 

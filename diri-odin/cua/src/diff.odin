@@ -4,6 +4,7 @@ import "core:fmt"
 import "core:mem"
 import "core:slice"
 import "core:strings"
+import "core:unicode/utf8"
 
 // ═════════════════════════════════════════════════════════════════════════════
 // UI TREE COMPACTION, FNV-1A STRUCTURAL HASHING, SEMANTIC FIND & DIFFING
@@ -94,6 +95,142 @@ snapshot_compute_hash :: proc(snap: ^Ui_Snapshot) -> u64 {
 	return h
 }
 
+// Truncates `s` to at most `max_bytes` bytes without ever splitting a multi-byte UTF-8 rune.
+// Also strips any trailing incomplete UTF-8 sequence if present at the boundary.
+utf8_truncate_bytes :: proc(s: string, max_bytes: int) -> string {
+	if max_bytes <= 0 || len(s) == 0 do return ""
+	end := min(len(s), max_bytes)
+	// Walk back over any continuation bytes (10xxxxxx) at the cut boundary.
+	if end < len(s) {
+		for end > 0 && (s[end] & 0xC0) == 0x80 {
+			end -= 1
+		}
+	}
+	if end == 0 do return ""
+	// Verify the final rune before `end` is complete (guards against already-truncated inputs).
+	i := end
+	for i > 0 && (s[i - 1] & 0xC0) == 0x80 {
+		i -= 1
+	}
+	if i == 0 do return ""
+	lead := s[i - 1]
+	expected := 1
+	if (lead & 0x80) == 0x00 {
+		expected = 1
+	} else if (lead & 0xE0) == 0xC0 {
+		expected = 2
+	} else if (lead & 0xF0) == 0xE0 {
+		expected = 3
+	} else if (lead & 0xF8) == 0xF0 {
+		expected = 4
+	} else {
+		return s[:i - 1]
+	}
+	if end - (i - 1) < expected {
+		return s[:i - 1]
+	}
+	return s[:end]
+}
+
+// Normalizes multilingual numeric formatting so assertions match seamlessly across locales:
+//   - Eastern Arabic-Indic (`٠..٩`) and Persian (`۰..۹`) digits -> ASCII `0..9`
+//   - Arabic decimal (`٫`) and European decimal commas (`0,84`) -> `.`
+//   - Locale thousands separators (`.`, `,`, space, NBSP, narrow NBSP `\u202f`, `٬`) inside
+//     3-digit groups (`79.520`, `79,520`, `1.704.000`, `79\u202f520`, `٧٩٬٥٢٠`) -> stripped (`79520`, `1704000`).
+normalize_numeric_locale :: proc(s: string, allocator := context.temp_allocator) -> string {
+	if len(s) == 0 do return ""
+	// Pass 1: convert Eastern Arabic / Persian numerals & Arabic punctuation to canonical ASCII forms.
+	p1 := strings.builder_make(0, len(s), context.temp_allocator)
+	i := 0
+	for i < len(s) {
+		r, w := utf8.decode_rune_in_string(s[i:])
+		if w <= 0 {
+			i += 1
+			continue
+		}
+		i += w
+		switch {
+		case r >= 0x0660 && r <= 0x0669:
+			strings.write_byte(&p1, u8('0' + (r - 0x0660)))
+		case r >= 0x06F0 && r <= 0x06F9:
+			strings.write_byte(&p1, u8('0' + (r - 0x06F0)))
+		case r == 0x066B: // Arabic decimal separator ٫
+			strings.write_byte(&p1, '.')
+		case r == 0x066C || r == 0x00A0 || r == 0x202F || r == 0x2009: // Arabic thousands ٬, NBSP, narrow NBSP, thin space
+			strings.write_byte(&p1, ' ')
+		case:
+			strings.write_rune(&p1, r)
+		}
+	}
+	raw := strings.to_string(p1)
+
+	is_dig :: proc(b: u8) -> bool { return b >= '0' && b <= '9' }
+	is_sep :: proc(b: u8) -> bool { return b == '.' || b == ',' || b == ' ' }
+
+	// Pass 2: strip thousands separators inside digit runs and normalize European decimal comma.
+	out := strings.builder_make(0, len(raw), allocator)
+	j := 0
+	n := len(raw)
+	for j < n {
+		c := raw[j]
+		if is_sep(c) && j > 0 && is_dig(raw[j - 1]) {
+			// Count consecutive digits immediately following separator.
+			k := j + 1
+			for k < n && is_dig(raw[k]) {
+				k += 1
+			}
+			digs_after := k - (j + 1)
+			if digs_after == 3 {
+				// Confirm it's a thousands group: either followed by another identical thousands group
+				// OR not preceded by a decimal point in the same number.
+				next_is_same_group := (k < n && raw[k] == c && k + 3 < n && is_dig(raw[k + 1]) && is_dig(raw[k + 2]) && is_dig(raw[k + 3]))
+				if next_is_same_group || c == ',' || c == ' ' || c == '.' {
+					// Check how many digits preceded this separator in the current group:
+					// - At the start of a number: 1..3 leading digits (e.g. "79.520", "1.704.000").
+					// - In the middle of a multi-group thousands chain with the SAME separator: exactly 3 digits
+					//   (e.g. the second "." in "1.704.000").
+					p := j - 1
+					for p > 0 && is_dig(raw[p - 1]) {
+						p -= 1
+					}
+					digs_before := j - p
+					prev_is_num_sep := (p >= 2 && is_sep(raw[p - 1]) && is_dig(raw[p - 2]))
+					same_prev_sep := (prev_is_num_sep && raw[p - 1] == c)
+					other_prev_sep := (prev_is_num_sep && raw[p - 1] != c)
+					valid_leading := (!same_prev_sep && !other_prev_sep && digs_before >= 1 && digs_before <= 3)
+					valid_chain := (same_prev_sep && digs_before == 3)
+					if valid_leading || valid_chain {
+						// Strip thousands separator!
+						j += 1
+						continue
+					}
+				}
+			} else if c == ',' && digs_after >= 1 && digs_after <= 2 {
+				// European decimal comma (e.g. "0,84", "12,5") -> '.'
+				strings.write_byte(&out, '.')
+				j += 1
+				continue
+			}
+		}
+		strings.write_byte(&out, c)
+		j += 1
+	}
+	return strings.to_string(out)
+}
+
+string_has_any_digit :: proc(s: string) -> bool {
+	i := 0
+	for i < len(s) {
+		r, w := utf8.decode_rune_in_string(s[i:])
+		if w <= 0 { i += 1; continue }
+		i += w
+		if (r >= '0' && r <= '9') || (r >= 0x0660 && r <= 0x0669) || (r >= 0x06F0 && r <= 0x06F9) {
+			return true
+		}
+	}
+	return false
+}
+
 compact_nodes_into_snapshot :: proc(
 	raw: []Ui_Node,
 	out: ^Ui_Snapshot,
@@ -110,10 +247,8 @@ compact_nodes_into_snapshot :: proc(
 		if !node_is_interesting(n) do continue
 		if len(kept) >= MAX_NODES do break
 		c := n
-		c.label = strings.trim_space(c.label)
-		c.value = strings.trim_space(c.value)
-		if len(c.label) > 120 do c.label = c.label[:120]
-		if len(c.value) > 120 do c.value = c.value[:120]
+		c.label = utf8_truncate_bytes(strings.trim_space(c.label), 120)
+		c.value = utf8_truncate_bytes(strings.trim_space(c.value), 120)
 		append(&kept, c)
 	}
 
@@ -168,6 +303,79 @@ snapshot_find_semantic :: proc(snap: ^Ui_Snapshot, role_str, name_str: string, n
 	return snapshot_find_semantic_single(snap, role_str, name_str, nth)
 }
 
+// Folds common Vision OCR confusables (1/l/I/| -> 1, 0/O/o -> 0, rn -> m) and strips
+// stray spaces/punctuation so Fast OCR handles like "lee_uhhhl3" match "lee_uhhh13" at 0ms cost.
+ocr_fold_confusables :: proc(raw: string, allocator := context.temp_allocator) -> string {
+	s := strings.trim_space(raw)
+	if len(s) == 0 do return ""
+	sb := strings.builder_make(0, len(s), allocator)
+	i := 0
+	for i < len(s) {
+		b := s[i]
+		// Strip multi-byte UTF-8 punctuation: ellipsis "…" (E2 80 A6), bullet "•" (E2 80 A2), middle dot "·" (C2 B7)
+		if b == 0xE2 && i + 2 < len(s) && s[i + 1] == 0x80 && (s[i + 2] == 0xA6 || s[i + 2] == 0xA2) {
+			i += 3
+			continue
+		}
+		if b == 0xC2 && i + 1 < len(s) && s[i + 1] == 0xB7 {
+			i += 2
+			continue
+		}
+		if (b == 'r' || b == 'R') && i + 1 < len(s) && (s[i + 1] == 'n' || s[i + 1] == 'N') {
+			strings.write_byte(&sb, 'm')
+			i += 2
+			continue
+		}
+		switch b {
+		case '1', 'l', 'I', '|':
+			strings.write_byte(&sb, '1')
+		case '0', 'O', 'o':
+			strings.write_byte(&sb, '0')
+		case ' ', '\t', '\r', '\n', '.', ',', ';', ':', '!', '?', '\'', '"', '(', ')', '[', ']', '{', '}', '`', '~':
+			// Strip stray whitespace and punctuation around tokens.
+		case:
+			if b >= 'A' && b <= 'Z' {
+				strings.write_byte(&sb, b + 32)
+			} else {
+				strings.write_byte(&sb, b)
+			}
+		}
+		i += 1
+	}
+	return strings.to_string(sb)
+}
+
+// Boundary-aware Vision OCR confusable matching. Prevents punctuation/ellipsis-stripped
+// needles (e.g. "Mensaje..." -> "mensaje") from false-matching distinct words ("Mensajes")
+// while preserving full-token/handle matching ("lee_uhhh13" == "lee_uhhhl3", "@lee_uhhhl3").
+ocr_confusable_matches :: proc(label, needle: string) -> (matched: bool, exact: bool) {
+	fw := ocr_fold_confusables(needle, context.temp_allocator)
+	if len(fw) < 3 do return false, false
+	fl := ocr_fold_confusables(label, context.temp_allocator)
+	if len(fl) < 3 do return false, false
+
+	if fl == fw do return true, true
+	if len(fl) == len(fw) + 1 && fl[0] == '@' && fl[1:] == fw do return true, true
+
+	trimmed_n := strings.trim_space(needle)
+	needle_has_ellipsis := strings.has_suffix(trimmed_n, "...") || strings.has_suffix(trimmed_n, "…")
+	for tok in strings.fields(label, context.temp_allocator) {
+		ft := ocr_fold_confusables(tok, context.temp_allocator)
+		if ft == fw || (len(ft) == len(fw) + 1 && ft[0] == '@' && ft[1:] == fw) {
+			return true, false
+		}
+	}
+	if !needle_has_ellipsis && strings.index_byte(trimmed_n, ' ') >= 0 {
+		if idx := strings.index(fl, fw); idx >= 0 {
+			before_ok := idx == 0 || !(fl[idx - 1] >= 'a' && fl[idx - 1] <= 'z')
+			after_i := idx + len(fw)
+			after_ok := after_i >= len(fl) || !(fl[after_i] >= 'a' && fl[after_i] <= 'z')
+			if before_ok && after_ok do return true, false
+		}
+	}
+	return false, false
+}
+
 @(private = "file")
 snapshot_find_semantic_single :: proc(snap: ^Ui_Snapshot, role_str, name_str: string, nth := 0) -> (^Ui_Node, bool) {
 	if snap == nil do return nil, false
@@ -188,6 +396,23 @@ snapshot_find_semantic_single :: proc(snap: ^Ui_Snapshot, role_str, name_str: st
 			}
 			if seen == nth do return &n, true
 			seen += 1
+		}
+	}
+	// Pass 2.5: Vision OCR confusable-glyph match ONLY on `.Ocr_Derived` nodes
+	// (folds 1/l/I/|, 0/O, rn->m, with word/token boundaries so "Mensaje..." never matches "Mensajes").
+	if len(want_name) >= 3 {
+		for want_exact in ([2]bool{true, false}) {
+			seen := 0
+			for &n in snap.nodes {
+				if !(.Ocr_Derived in n.flags) do continue
+				if has_role && n.role != want_role do continue
+				lm, le := ocr_confusable_matches(n.label, name_str)
+				vm, ve := ocr_confusable_matches(n.value, name_str)
+				matched := want_exact ? ((lm && le) || (vm && ve)) : (lm || vm)
+				if !matched do continue
+				if seen == nth do return &n, true
+				seen += 1
+			}
 		}
 	}
 	// Pass 3: self-healing token-overlap / prefix similarity fallback (survives minor UI label drift!).

@@ -158,6 +158,7 @@ Surface_Info :: struct {
 	kind:         Surface_Kind,
 	title:        string,
 	app_or_url:   string,
+	bundle_id:    string,
 	pid:          i32,
 	window_id:    u32,
 	layer:        i32,
@@ -179,15 +180,79 @@ Observe_Mode :: enum u8 {
 
 // ── Atomic Action Batch Types ────────────────────────────────────────────────
 
+Action_Verify :: struct {
+	verify_state: string, // optional expected visual state name checked after the step
+	auto_rewind:  bool,   // if OOD detected, automatically rewind to pre-step checkpoint
+	state_name:   string, // optional state label to auto-learn on verified runs
+}
+
+// ── Unified Spatial Relational Anchor Types ─────────────────────────────────
+
+Spatial_Anchor :: struct {
+	same_row_as: string, // anchor label/text (supports | alternatives)
+	right_of:    string,
+	left_of:     string,
+	below:       string,
+	above:       string,
+	inside:      string,
+	near:        string,
+	near_radius: f32,    // optional max Euclidean radius for `near` (0 = unbounded)
+	icon:        string, // semantic/visual icon label (e.g. "trash", "Send", "top-right icon", "gear")
+}
+
+Drag_Destination_Anchor :: struct {
+	to_right_of: string,
+	to_left_of:  string,
+	to_below:    string,
+	to_above:    string,
+	to_inside:   string,
+	to_near:     string,
+}
+
+// ── Cross-Device Continuity Types ───────────────────────────────────────────
+
+Continuity_Extract_Kind :: enum u8 {
+	Auto         = 0,
+	Text         = 1,
+	Otp          = 2,
+	Url          = 3,
+	Email        = 4,
+	Phone_Number = 5,
+	Invoice      = 6,
+	Rows         = 7,
+}
+
+Continuity_Format :: enum u8 {
+	Auto     = 0,
+	Raw      = 1,
+	Tsv      = 2,
+	Csv      = 3,
+	Markdown = 4,
+	Json     = 5,
+	Lines    = 6,
+}
+
 Act_Click :: struct {
-	ref:    u16, // >0 resolves via snapshot node; 0 uses semantic or raw (x, y)
-	x, y:   f32,
-	double: bool,
-	right:  bool,
-	sref:   string, // browser ref ("e12")
-	role:   string, // optional semantic fallback: role ("button", "link", ...)
-	name:   string, // optional semantic fallback: label substring ("Save")
-	nth:    int,    // 0-based match index for semantic fallback
+	ref:           u16, // >0 resolves via snapshot node; 0 uses semantic or raw (x, y)
+	x, y:          f32,
+	phone_coords:  bool, // true when (x, y) are 0..1 inside the mirrored phone bezel (px/py)
+	double:        bool,
+	right:         bool,
+	confirm:       bool, // true => show restrained inline confirmation pill anchored beside the target before clicking
+	sref:          string, // browser ref ("e12")
+	role:          string, // optional semantic fallback: role ("button", "link", ...)
+	name:          string, // optional semantic fallback: label substring ("Save")
+	prompt:        string, // optional visual target prompt for Apple Silicon Reflex sidecar
+	callout:       string, // optional brief action callout shown beside the target highlight
+	anchor:        string, // legacy spatial graph anchor label (e.g. "Invoice #402")
+	relation:      string, // legacy spatial relation (right_of, left_of, below, above, inside, same_row, nearest_to)
+	target_kind:   string, // legacy spatial target kind (any, text, control, icon, input, button, row)
+	spatial:       Spatial_Anchor,
+	nth:           int,    // 0-based match index for semantic fallback
+	expect_change: bool,   // on mirror: if frame_hash doesn't change within 180ms, retry tap once automatically
+	verify_state:  string,
+	auto_rewind:   bool,
+	state_name:    string,
 }
 
 Fill_Mode :: enum u8 {
@@ -208,111 +273,357 @@ parse_fill_mode :: proc(s: string, default_insert := false) -> Fill_Mode {
 }
 
 Act_Fill :: struct {
-	ref:         u16,
-	text:        string,
-	submit:      bool,
-	mode:        Fill_Mode,
-	sref:        string,
-	role:        string,
-	name:        string,
-	nth:         int,
-	select_text: string, // optional exact substring inside field/editor to select (and replace if text != "")
+	ref:          u16,
+	text:         string,
+	submit:       bool,
+	paste:        bool, // opt-in clipboard paste fast-path (~20ms) with clipboard restore & HID fallback
+	mode:         Fill_Mode,
+	sref:         string,
+	role:         string,
+	name:         string,
+	spatial:      Spatial_Anchor,
+	nth:          int,
+	select_text:  string, // optional exact substring inside field/editor to select (and replace if text != "")
+	critic:       bool,   // optional post-action text-landing micro-critic (ocr_delta / AXValue)
+	auto_fix:     bool,   // if critic detects stray prefix / Unicode drop, retry cleanly once
+	verify_state: string,
+	auto_rewind:  bool,
+	state_name:   string,
 }
 
 Act_Key :: struct {
-	key:  string, // "Enter", "Escape", "Tab", "Backspace", "a", "f5", etc.
-	mods: u8,     // 1=shift, 2=ctrl, 4=alt, 8=cmd
+	key:               string, // "Enter", "Escape", "Tab", "Backspace", "a", "f5", etc.
+	mods:              u8,     // 1=shift, 2=ctrl, 4=alt, 8=cmd
+	force_user_window: bool,   // explicitly allow destructive Cmd+W / Cmd+Q on a human-owned window
+	verify_state:      string,
+	auto_rewind:       bool,
+	state_name:        string,
 }
 
 Act_Scroll :: struct {
-	ref:    u16,
-	dx, dy: f32,
-	sref:   string,
+	ref:          u16,
+	dx, dy:       f32,
+	sref:         string,
+	verify_state: string,
+	auto_rewind:  bool,
+	state_name:   string,
 }
 
 Act_Swipe :: struct {
-	x0, y0:      f32,
-	x1, y1:      f32,
-	duration_ms: u16,
+	x0, y0:       f32,
+	x1, y1:       f32,
+	phone_coords: bool,
+	no_inertia:   bool, // true => ease-out + pre-up dwell so scrollable lists stop dead still
+	duration_ms:  u16,
+	verify_state: string,
+	auto_rewind:  bool,
+	state_name:   string,
 }
 
 Act_Drag :: struct {
-	x0, y0:      f32,
-	x1, y1:      f32,
-	from_x:      f32,
-	from_y:      f32,
-	has_from_xy: bool,
-	to_x:        f32,
-	to_y:        f32,
-	has_to_xy:   bool,
-	dx, dy:      f32,
-	has_delta:   bool,
-	duration_ms: u16,
-	mods:        u8,
-	from_ref:    u16,
-	from_sref:   string,
-	from_role:   string,
-	from_name:   string,
-	from_edge:   string,
-	to_ref:      u16,
-	to_sref:     string,
-	to_role:     string,
-	to_name:     string,
+	x0, y0:       f32,
+	x1, y1:       f32,
+	from_x:       f32,
+	from_y:       f32,
+	has_from_xy:  bool,
+	to_x:         f32,
+	to_y:         f32,
+	has_to_xy:    bool,
+	dx, dy:       f32,
+	has_delta:    bool,
+	duration_ms:  u16,
+	mods:         u8,
+	from_ref:     u16,
+	from_sref:    string,
+	from_role:    string,
+	from_name:    string,
+	from_prompt:  string, // optional visual source prompt for Apple Silicon Reflex sidecar
+	from_edge:    string,
+	spatial:      Spatial_Anchor,
+	to_ref:       u16,
+	to_sref:      string,
+	to_role:      string,
+	to_name:      string,
+	to_prompt:    string, // optional visual destination prompt for Apple Silicon Reflex sidecar
+	to_spatial:   Drag_Destination_Anchor,
+	critic:       bool,   // optional post-action 0.36ms Metal canvas_inspect critic
+	auto_fix:     bool,   // if critic detects <50% zoom, auto-frame (Shift+1 / Cmd+0)
+	verify_state: string,
+	auto_rewind:  bool,
+	state_name:   string,
 }
 
 Act_Hover :: struct {
-	ref:  u16,
-	x, y: f32,
-	sref: string,
-	role: string,
-	name: string,
+	ref:          u16,
+	x, y:         f32,
+	sref:         string,
+	role:         string,
+	name:         string,
+	spatial:      Spatial_Anchor,
+	verify_state: string,
+	auto_rewind:  bool,
+	state_name:   string,
 }
 
 Act_Clear :: struct {
-	ref:  u16,
-	sref: string,
-	role: string,
-	name: string,
+	ref:          u16,
+	sref:         string,
+	role:         string,
+	name:         string,
+	spatial:      Spatial_Anchor,
+	verify_state: string,
+	auto_rewind:  bool,
+	state_name:   string,
 }
 
 Act_Select :: struct {
-	ref:  u16,
-	text: string,
-	sref: string,
-	role: string,
-	name: string,
-	nth:  int,
+	ref:          u16,
+	text:         string,
+	sref:         string,
+	role:         string,
+	name:         string,
+	spatial:      Spatial_Anchor,
+	nth:          int,
+	verify_state: string,
+	auto_rewind:  bool,
+	state_name:   string,
 }
 
 Act_Scroll_To :: struct {
-	ref:  u16,
-	sref: string,
+	ref:          u16,
+	sref:         string,
+	name:         string, // on mirror/desktop: auto-scroll list until this label (or | alternatives) appears
+	direction:    string, // "down" (default) or "up"
+	max_scrolls:  int,
+	use_atlas:    bool,   // consult live Scroll_Atlas for exact bidirectional delta jump (default true)
+	verify_state: string,
+	auto_rewind:  bool,
+	state_name:   string,
+}
+
+Act_Scroll_To_Top :: struct {
+	verify_state: string,
+	auto_rewind:  bool,
+	state_name:   string,
+}
+
+Act_Harvest_List :: struct {
+	max_pages:    int,    // default 5, clamped 1..15
+	direction:    string, // "down" (default) or "up"
+	stop_text:    string, // optional | OR-separated stop condition
+	into:         string, // optional "@pipe:<name>" destination for zero-token ingestion
+	dedupe_by:    string, // optional dedupe key column when writing to `into`
+	verify_state: string,
+	auto_rewind:  bool,
+	state_name:   string,
 }
 
 Act_Menu :: struct {
-	path: string, // "File > Export > PDF..."
+	path:              string, // "File > Export > PDF..."
+	force_user_window: bool,   // explicitly allow Quit / Close on a human-owned window
+	verify_state:      string,
+	auto_rewind:       bool,
+	state_name:        string,
 }
 
 Act_Wait_Idle :: struct {
-	timeout_ms: u16,
-	text:       string, // wait until this text appears on the surface
+	timeout_ms:        u16,
+	text:              string, // wait until this text appears on the surface
+	not_text:          string, // | OR-separated: wait until NONE of these tokens remain visible
+	after_change:      bool,   // record pre-wait frame_hash and wait for change before testing text/not_text
+	prompt:            string, // optional visual prompt for zero-token Reflex visual watch
+	on_change:         bool,   // wait for any real pixel change via Metal tile-diff
+	stable:            bool,   // wait for exact visual settle via Metal tile-diff when Reflex is installed
+	quiet_ms:          u16,    // quiet duration in ms for stable detection (default 70)
+	wait_motion_first: bool,   // wait for animation to start before settling
+	verify_state:      string,
+	auto_rewind:       bool,
+	state_name:        string,
 }
 
 Act_Goto :: struct {
-	url: string,
+	url:           string,
+	expect_change: bool, // on mirror: if frame_hash remains unchanged after `back`, wait ~120ms and retry once
+	verify_state:  string,
+	auto_rewind:   bool,
+	state_name:    string,
 }
 
 Act_Upload :: struct {
-	ref:   u16,
-	sref:  string,
-	role:  string,
-	name:  string,
-	paths: []string,
+	ref:          u16,
+	sref:         string,
+	role:         string,
+	name:         string,
+	paths:        []string,
+	verify_state: string,
+	auto_rewind:  bool,
+	state_name:   string,
 }
 
 Act_Dialog :: struct {
-	accept: bool,
-	text:   string, // optional prompt text
+	accept:       bool,
+	text:         string, // optional prompt text
+	verify_state: string,
+	auto_rewind:  bool,
+	state_name:   string,
+}
+
+Act_Patch_Text :: struct {
+	ref:          u16,
+	sref:         string,
+	role:         string,
+	name:         string,
+	find_text:    string,
+	replace_text: string,
+	occurrence:   int,    // 0-based match index
+	section:      string, // optional heading/section to jump to via background Find first
+	verify_ocr:   bool,   // verify landing via 5ms Reflex ocr_delta
+	critic:       bool,   // post-action text-landing micro-critic
+	auto_fix:     bool,   // retry once cleanly if critic detects mismatch
+	verify_state: string,
+	auto_rewind:  bool,
+	state_name:   string,
+}
+
+Act_Rewind :: struct {
+	steps:           int,
+	to_checkpoint:   string,
+	save_checkpoint: string, // non-empty => save named checkpoint instead of rewinding
+	verify_visual:   bool,
+}
+
+Act_Mute :: struct {
+	muted:       bool,
+	persist:     bool,
+	has_persist: bool,
+}
+
+Act_Watch :: struct {
+	action:      string,
+	watch_id:    string,
+	surface:     string,
+	label:       string,
+	selector:    string,
+	preset:      string,
+	trigger:     string,
+	match_text:  string,
+	settle_ms:   int,
+	timeout_ms:  int,
+}
+
+Act_Stream :: struct {
+	action:       string,
+	stream_id:    string,
+	surface:      string,
+	bind:         string,
+	max_fps:      int,
+	max_width:    int,
+	bitrate_kbps: int,
+	port:         int,
+	interactive:  bool,
+}
+
+Gesture_Kind :: enum u8 {
+	Pinch      = 1,
+	Rotate     = 2,
+	Smart_Zoom = 3,
+	Pan        = 4,
+	Swipe      = 5,
+}
+
+gesture_kind_str :: proc(k: Gesture_Kind) -> string {
+	switch k {
+	case .Pinch:      return "pinch"
+	case .Rotate:     return "rotate"
+	case .Smart_Zoom: return "smart_zoom"
+	case .Pan:        return "pan"
+	case .Swipe:      return "swipe"
+	}
+	return "pinch"
+}
+
+parse_gesture_kind :: proc(s: string) -> (Gesture_Kind, bool) {
+	switch strings.to_lower(strings.trim_space(s), context.temp_allocator) {
+	case "pinch", "magnify", "zoom":                          return .Pinch, true
+	case "rotate":                                            return .Rotate, true
+	case "smart_zoom", "smartzoom", "smart_magnify", "smartmagnify": return .Smart_Zoom, true
+	case "pan":                                               return .Pan, true
+	case "swipe":                                             return .Swipe, true
+	}
+	return .Pinch, false
+}
+
+Gesture_Phase :: enum u8 {
+	None      = 0,
+	Began     = 1,
+	Changed   = 2,
+	Ended     = 4,
+	Cancelled = 8,
+}
+
+Gesture_Sample :: struct {
+	phase: Gesture_Phase,
+	delta: f64,
+	dx:    f64,
+	dy:    f64,
+}
+
+// Smoothstep phase curve (`Began -> N Changed -> Ended`) whose deltas sum identically to
+// `(value, dx, dy)` while ramping velocity smoothly from 0 -> peak -> 0.
+gesture_build_phase_curve :: proc(
+	kind: Gesture_Kind,
+	value: f64,
+	dx, dy: f64,
+	steps: int,
+	allocator := context.temp_allocator,
+) -> []Gesture_Sample {
+	if kind == .Smart_Zoom {
+		out := make([]Gesture_Sample, 1, allocator)
+		out[0] = Gesture_Sample{phase = .None}
+		return out
+	}
+	if kind == .Swipe {
+		out := make([]Gesture_Sample, 2, allocator)
+		out[0] = Gesture_Sample{phase = .Began, dx = dx, dy = dy}
+		out[1] = Gesture_Sample{phase = .Ended}
+		return out
+	}
+	n := clamp(steps > 0 ? steps : 12, 1, 60)
+	out := make([]Gesture_Sample, n + 2, allocator)
+	out[0] = Gesture_Sample{phase = .Began}
+	prev_s: f64 = 0.0
+	for i in 1 ..= n {
+		t := f64(i) / f64(n)
+		cur_s := t * t * (3.0 - 2.0 * t)
+		w := cur_s - prev_s
+		prev_s = cur_s
+		out[i] = Gesture_Sample{
+			phase = .Changed,
+			delta = value * w,
+			dx    = dx * w,
+			dy    = dy * w,
+		}
+	}
+	out[n + 1] = Gesture_Sample{phase = .Ended}
+	return out
+}
+
+Act_Gesture :: struct {
+	gesture:      Gesture_Kind,
+	ref:          u16,
+	sref:         string,
+	role:         string,
+	name:         string,
+	spatial:      Spatial_Anchor,
+	x, y:         f32,
+	has_xy:       bool,
+	value:        f64, // pinch magnification delta (+0.5 / -0.3) or rotate degrees
+	dx, dy:       f64, // pan / swipe delta
+	steps:        int, // default 12
+	duration_ms:  int, // default 220
+	verify_state: string,
+	auto_rewind:  bool,
+	state_name:   string,
 }
 
 Action :: union {
@@ -326,11 +637,71 @@ Action :: union {
 	Act_Clear,
 	Act_Select,
 	Act_Scroll_To,
+	Act_Scroll_To_Top,
+	Act_Harvest_List,
+	Act_Patch_Text,
 	Act_Menu,
 	Act_Wait_Idle,
 	Act_Goto,
 	Act_Upload,
 	Act_Dialog,
+	Act_Rewind,
+	Act_Mute,
+	Act_Watch,
+	Act_Stream,
+	Act_Gesture,
+}
+
+action_verify_opts :: proc(act: Action) -> Action_Verify {
+	switch a in act {
+	case Act_Click:         return {a.verify_state, a.auto_rewind, a.state_name}
+	case Act_Fill:          return {a.verify_state, a.auto_rewind, a.state_name}
+	case Act_Key:           return {a.verify_state, a.auto_rewind, a.state_name}
+	case Act_Scroll:        return {a.verify_state, a.auto_rewind, a.state_name}
+	case Act_Swipe:         return {a.verify_state, a.auto_rewind, a.state_name}
+	case Act_Drag:          return {a.verify_state, a.auto_rewind, a.state_name}
+	case Act_Hover:         return {a.verify_state, a.auto_rewind, a.state_name}
+	case Act_Clear:         return {a.verify_state, a.auto_rewind, a.state_name}
+	case Act_Select:        return {a.verify_state, a.auto_rewind, a.state_name}
+	case Act_Scroll_To:     return {a.verify_state, a.auto_rewind, a.state_name}
+	case Act_Scroll_To_Top: return {a.verify_state, a.auto_rewind, a.state_name}
+	case Act_Harvest_List:  return {a.verify_state, a.auto_rewind, a.state_name}
+	case Act_Patch_Text:    return {a.verify_state, a.auto_rewind, a.state_name}
+	case Act_Menu:          return {a.verify_state, a.auto_rewind, a.state_name}
+	case Act_Wait_Idle:     return {a.verify_state, a.auto_rewind, a.state_name}
+	case Act_Goto:          return {a.verify_state, a.auto_rewind, a.state_name}
+	case Act_Upload:        return {a.verify_state, a.auto_rewind, a.state_name}
+	case Act_Dialog:        return {a.verify_state, a.auto_rewind, a.state_name}
+	case Act_Gesture:       return {a.verify_state, a.auto_rewind, a.state_name}
+	case Act_Rewind, Act_Mute, Act_Watch, Act_Stream: return {}
+	}
+	return {}
+}
+
+action_set_verify_opts :: proc(act: ^Action, v: Action_Verify) {
+	if act == nil do return
+	switch &a in act^ {
+	case Act_Click:         a.verify_state = v.verify_state; a.auto_rewind = v.auto_rewind; a.state_name = v.state_name
+	case Act_Fill:          a.verify_state = v.verify_state; a.auto_rewind = v.auto_rewind; a.state_name = v.state_name
+	case Act_Key:           a.verify_state = v.verify_state; a.auto_rewind = v.auto_rewind; a.state_name = v.state_name
+	case Act_Scroll:        a.verify_state = v.verify_state; a.auto_rewind = v.auto_rewind; a.state_name = v.state_name
+	case Act_Swipe:         a.verify_state = v.verify_state; a.auto_rewind = v.auto_rewind; a.state_name = v.state_name
+	case Act_Drag:          a.verify_state = v.verify_state; a.auto_rewind = v.auto_rewind; a.state_name = v.state_name
+	case Act_Hover:         a.verify_state = v.verify_state; a.auto_rewind = v.auto_rewind; a.state_name = v.state_name
+	case Act_Clear:         a.verify_state = v.verify_state; a.auto_rewind = v.auto_rewind; a.state_name = v.state_name
+	case Act_Select:        a.verify_state = v.verify_state; a.auto_rewind = v.auto_rewind; a.state_name = v.state_name
+	case Act_Scroll_To:     a.verify_state = v.verify_state; a.auto_rewind = v.auto_rewind; a.state_name = v.state_name
+	case Act_Scroll_To_Top: a.verify_state = v.verify_state; a.auto_rewind = v.auto_rewind; a.state_name = v.state_name
+	case Act_Harvest_List:  a.verify_state = v.verify_state; a.auto_rewind = v.auto_rewind; a.state_name = v.state_name
+	case Act_Patch_Text:    a.verify_state = v.verify_state; a.auto_rewind = v.auto_rewind; a.state_name = v.state_name
+	case Act_Menu:          a.verify_state = v.verify_state; a.auto_rewind = v.auto_rewind; a.state_name = v.state_name
+	case Act_Wait_Idle:     a.verify_state = v.verify_state; a.auto_rewind = v.auto_rewind; a.state_name = v.state_name
+	case Act_Goto:          a.verify_state = v.verify_state; a.auto_rewind = v.auto_rewind; a.state_name = v.state_name
+	case Act_Upload:        a.verify_state = v.verify_state; a.auto_rewind = v.auto_rewind; a.state_name = v.state_name
+	case Act_Dialog:        a.verify_state = v.verify_state; a.auto_rewind = v.auto_rewind; a.state_name = v.state_name
+	case Act_Gesture:       a.verify_state = v.verify_state; a.auto_rewind = v.auto_rewind; a.state_name = v.state_name
+	case Act_Rewind, Act_Mute, Act_Watch, Act_Stream:
+	}
 }
 
 // ── Cursor Telemetry (120Hz GPU multiplayer cursors at ~0% idle CPU) ─────────
@@ -375,6 +746,25 @@ AGENT_PALETTE :: [10]u32{
 
 TINT_ENV :: "DIRI_CUA_TINT"
 CURSOR_NEUTRAL_RGBA :: 0x059669FF
+
+// Motor profile: how the agent's synthetic input is delivered to the OS.
+//   .Max:       teleporting clicks + instant keystrokes (benchmark speed).
+//   .Biometric: human minimum-jerk curved trajectories with natural overshoot,
+//               log-normal digraph-aware typing cadence, and organic dwell
+//               variance on taps and scrolls. Perception stays at ANE speed;
+//               only the outgoing motor signal is slowed to human time.
+Motor_Mode :: enum u8 {
+	Max = 0,
+	Biometric = 1,
+}
+
+MOTOR_ENV :: "DIRI_CUA_MOTOR"
+
+parse_motor_mode :: proc(s: string) -> Motor_Mode {
+	low := strings.to_lower(strings.trim_space(s), context.temp_allocator)
+	if low == "biometric" || low == "human" || low == "organic" do return .Biometric
+	return .Max
+}
 
 parse_tint_hex :: proc(s: string) -> u32 {
 	h := s

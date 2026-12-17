@@ -216,8 +216,7 @@ actor DiriClient {
                 copy.sessions.removeAll { $0.id == id }
                 return copy
             }
-            // `surface` is on every row Odin sends and on none from Diri 1.0.
-            guard let session = change.session, session.surface != nil,
+            guard let session = change.session, session.origin == .odin,
                   projects?.contains(where: { $0.id == session.projectID }) != false else { return nil }
             if let index = sessions.firstIndex(where: { $0.id == session.id }) {
                 copy.sessions[index] = session
@@ -364,7 +363,7 @@ actor DiriClient {
         )))
     }
 
-    private func queryPath(_ path: String, _ values: [String: String?]) -> String {
+    func queryPath(_ path: String, _ values: [String: String?]) -> String {
         var components = URLComponents()
         components.path = path
         components.queryItems = values.sorted { $0.key < $1.key }.compactMap { key, value in
@@ -396,6 +395,7 @@ actor DiriClient {
     struct StartOptions: Sendable {
         var surface: String?
         var model: String?
+        var effort: String?
         var permission: String?
         var id: String?
         var attachments: [String] = []
@@ -407,6 +407,7 @@ actor DiriClient {
         var body: [String: Any] = ["kind": kind, "cwd": cwd]
         if let surface = start.surface { body["surface"] = surface }
         if let model = start.model { body["model"] = model }
+        if let effort = start.effort, !effort.isEmpty { body["effort"] = effort }
         if let permission = start.permission { body["permMode"] = permission }
         if let id = start.id { body["id"] = id }
         if !start.attachments.isEmpty { body["attachments"] = start.attachments }
@@ -484,6 +485,34 @@ actor DiriClient {
 
     func escape(_ value: String) -> String {
         value.addingPercentEncoding(withAllowedCharacters: .alphanumerics) ?? value
+    }
+
+    // MARK: - Live Computer Use Streams
+
+    func liveStreams() async throws -> [DiscoveredLiveStream] {
+        struct Payload: Decodable { var streams: [Lossy<DiscoveredLiveStream>] }
+        let data = try await send(try request("/api/cua/streams"))
+        return try decode(Payload.self, from: data).streams.compactMap(\.value)
+    }
+
+    func startLiveStream(
+        windowID: UInt32,
+        maxFPS: Int = 30,
+        maxWidth: Int = 1280,
+        bitrateKbps: Int = 2500,
+        bind: String = "lan",
+        interactive: Bool = true
+    ) async throws -> DiscoveredLiveStream {
+        let body: [String: Any] = [
+            "window_id": Int(windowID),
+            "max_fps": maxFPS,
+            "max_width": maxWidth,
+            "bitrate_kbps": bitrateKbps,
+            "bind": bind,
+            "interactive": interactive,
+        ]
+        let data = try await send(try request("/api/cua/stream/start", method: "POST", body: body))
+        return try decode(DiscoveredLiveStream.self, from: data)
     }
 }
 

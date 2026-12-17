@@ -1,5 +1,6 @@
 package diri
 
+import "core:crypto"
 import "core:encoding/json"
 import "core:fmt"
 import "core:os"
@@ -60,11 +61,7 @@ pwrite :: proc(name: string, data: string) -> bool {
 @(private = "file")
 random_hex :: proc(n: int) -> (string, bool) {
 	b := make([]u8, n, context.temp_allocator)
-	f, err := os.open("/dev/urandom")
-	if err != nil do return "", false
-	defer os.close(f)
-	got, rerr := os.read(f, b)
-	if rerr != nil || got != n do return "", false
+	crypto.rand_bytes(b) // the system's random source; Windows has no /dev/urandom
 	return remote_hex(b, context.temp_allocator), true
 }
 

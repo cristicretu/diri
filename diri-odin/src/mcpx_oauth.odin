@@ -24,6 +24,7 @@ import "core:fmt"
 import "core:strings"
 import "core:sync"
 import "core:thread"
+import "../sysport/posix"
 
 MCPX_FLOW_MAX_MS :: 15 * 60 * 1000
 
@@ -38,6 +39,59 @@ Mcpx_Flow :: struct {
 	resource:       string,
 	scope:          string,
 	started:        i64,
+}
+
+Mcpx_Chain_Item :: struct {
+	server_id:     string, // heap
+	name:          string, // heap
+	url:           string, // heap
+	callback_port: int,
+}
+
+Mcpx_Chain :: struct {
+	gen:            u64,
+	active:         bool,
+	total:          int,
+	done:           int,
+	skipped:        int,
+	in_flight:      int,
+	browser_opened: bool,
+	queue:          [dynamic]Mcpx_Chain_Item,
+}
+
+Mcpx_Callback_Reply :: struct {
+	status:       int,
+	location:     string, // temp: non-empty on 302
+	body:         string, // temp: HTML
+	keep_cb_port: int,    // non-zero when the next chained server reuses this fixed callback port
+}
+
+mcpx_chain_item_destroy :: proc(it: ^Mcpx_Chain_Item) {
+	delete(it.server_id)
+	delete(it.name)
+	delete(it.url)
+	it^ = {}
+}
+
+mcpx_chain_destroy :: proc(c: ^Mcpx_Chain) {
+	for &it in c.queue do mcpx_chain_item_destroy(&it)
+	delete(c.queue)
+	c^ = {}
+}
+
+mcpx_chain_cancel :: proc() {
+	s := &g_mcpx
+	sync.mutex_lock(&s.mu)
+	s.chain.gen += 1
+	s.chain.active = false
+	s.chain.total = 0
+	s.chain.done = 0
+	s.chain.skipped = 0
+	s.chain.in_flight = 0
+	s.chain.browser_opened = false
+	for &it in s.chain.queue do mcpx_chain_item_destroy(&it)
+	clear(&s.chain.queue)
+	sync.mutex_unlock(&s.mu)
 }
 
 mcpx_flow_destroy :: proc(f: ^Mcpx_Flow) {
@@ -124,22 +178,59 @@ get_json :: proc(url: string) -> (json.Object, bool) {
 
 Mcpx_As :: struct {
 	issuer, authorize, token, register: string,
-	scopes: string, // what the resource said it needs, space separated
+	scopes:      string, // what the resource said it needs, space separated
+	resource:    string, // RFC 9728 resource identifier from PRM (fallback: server URL)
+	auth_method: string, // DCR token_endpoint_auth_method ("none" or "client_secret_post")
+}
+
+@(private = "file")
+pick_dcr_auth_method :: proc(m: json.Object) -> string {
+	arr, ok := m["token_endpoint_auth_methods_supported"].(json.Array)
+	if !ok || len(arr) == 0 do return "none"
+	has_none, has_post := false, false
+	for x in arr {
+		if s, is_s := x.(json.String); is_s {
+			if s == "none" do has_none = true
+			if s == "client_secret_post" do has_post = true
+		}
+	}
+	if has_none do return "none"
+	if has_post do return "client_secret_post"
+	return "none"
+}
+
+@(private = "file")
+oauth_err_detail :: proc(body: string) -> string {
+	v, err := json.parse(transmute([]u8)body, allocator = context.temp_allocator)
+	if err != .None do return ""
+	o, ok := v.(json.Object)
+	if !ok do return ""
+	if d := strings.trim_space(json_obj_str(o, "error_description")); len(d) > 0 do return d
+	return strings.trim_space(json_obj_str(o, "error"))
 }
 
 // Steps 1 and 2. All strings temp.
 mcpx_discover :: proc(server_url: string, auth_headers: []string = nil) -> (as: Mcpx_As, ok: bool) {
 	origin := mcpx_origin(server_url)
 	prm_url := ""
+	auth_uri := ""
+	as.auth_method = "none"
 	{
 		// An unauthenticated hello: a protected server answers 401 and says where its metadata is.
 		h := make([dynamic]string, 0, 4, context.temp_allocator)
 		append(&h, "Content-Type: application/json", "Accept: application/json, text/event-stream")
 		r := mcpx_http("POST", server_url, h[:], `{"jsonrpc":"2.0","id":0,"method":"initialize","params":{"protocolVersion":"` + MCPX_PROTOCOL + `","capabilities":{},"clientInfo":{"name":"Diri","version":"` + MCP_SERVER_VERSION + `"}}}`, 20)
-		www := mcpx_header(r.headers, "www-authenticate")
+		www := strings.clone(mcpx_header(r.headers, "www-authenticate"), context.temp_allocator)
+		st := r.status
+		mcpx_http_resp_destroy(&r)
+		if len(www) == 0 && (st == 405 || st == 400 || st == 401) {
+			r2 := mcpx_http("GET", server_url, {"Accept: text/event-stream, application/json"}, "", 15)
+			www = strings.clone(mcpx_header(r2.headers, "www-authenticate"), context.temp_allocator)
+			mcpx_http_resp_destroy(&r2)
+		}
 		prm_url = strings.clone(mcpx_www_auth_param(www, "resource_metadata"), context.temp_allocator)
 		as.scopes = strings.clone(mcpx_www_auth_param(www, "scope"), context.temp_allocator)
-		mcpx_http_resp_destroy(&r)
+		auth_uri = strings.clone(mcpx_www_auth_param(www, "authorization_uri"), context.temp_allocator)
 	}
 	issuer := ""
 	tries := make([dynamic]string, 0, 3, context.temp_allocator)
@@ -151,6 +242,9 @@ mcpx_discover :: proc(server_url: string, auth_headers: []string = nil) -> (as: 
 		if !got do continue
 		if arr, is_a := prm["authorization_servers"].(json.Array); is_a && len(arr) > 0 {
 			if s, is_s := arr[0].(json.String); is_s do issuer = strings.clone(s, context.temp_allocator)
+		}
+		if res := json_obj_str(prm, "resource"); len(res) > 0 {
+			as.resource = strings.clone(res, context.temp_allocator)
 		}
 		if len(as.scopes) == 0 {
 			if sa, is_a := prm["scopes_supported"].(json.Array); is_a {
@@ -166,8 +260,10 @@ mcpx_discover :: proc(server_url: string, auth_headers: []string = nil) -> (as: 
 	as.issuer = issuer
 	io := mcpx_origin(issuer)
 	ip := url_path(issuer)
-	metas := make([dynamic]string, 0, 4, context.temp_allocator)
+	metas := make([dynamic]string, 0, 6, context.temp_allocator)
+	if len(auth_uri) > 0 do append(&metas, auth_uri)
 	append(&metas, strings.concatenate({io, "/.well-known/oauth-authorization-server", ip}, context.temp_allocator))
+	if len(ip) > 0 do append(&metas, strings.concatenate({issuer, "/.well-known/oauth-authorization-server"}, context.temp_allocator))
 	append(&metas, strings.concatenate({io, "/.well-known/openid-configuration", ip}, context.temp_allocator))
 	if len(ip) > 0 do append(&metas, strings.concatenate({issuer, "/.well-known/openid-configuration"}, context.temp_allocator))
 	for u in metas {
@@ -176,6 +272,7 @@ mcpx_discover :: proc(server_url: string, auth_headers: []string = nil) -> (as: 
 		as.authorize = strings.clone(json_obj_str(m, "authorization_endpoint"), context.temp_allocator)
 		as.token = strings.clone(json_obj_str(m, "token_endpoint"), context.temp_allocator)
 		as.register = strings.clone(json_obj_str(m, "registration_endpoint"), context.temp_allocator)
+		as.auth_method = pick_dcr_auth_method(m)
 		if len(as.authorize) > 0 && len(as.token) > 0 do return as, true
 	}
 	// The 2025-03-26 fallback: endpoints at the server's origin.
@@ -185,12 +282,15 @@ mcpx_discover :: proc(server_url: string, auth_headers: []string = nil) -> (as: 
 	return as, true
 }
 
-// Step 3: registers Diri as a public client. Temp strings.
-mcpx_register :: proc(endpoint, redirect: string) -> (client_id, client_secret: string, ok: bool) {
+// Step 3: registers Diri as a client. Temp strings.
+mcpx_register :: proc(endpoint, redirect: string, auth_method := "none") -> (client_id, client_secret: string, ok: bool) {
+	method := len(auth_method) > 0 ? auth_method : "none"
 	sb := strings.builder_make(context.temp_allocator)
 	strings.write_string(&sb, `{"client_name":"Diri","redirect_uris":[`)
 	json_write_str(&sb, redirect)
-	strings.write_string(&sb, `],"grant_types":["authorization_code","refresh_token"],"response_types":["code"],"token_endpoint_auth_method":"none"}`)
+	strings.write_string(&sb, `],"grant_types":["authorization_code","refresh_token"],"response_types":["code"],"token_endpoint_auth_method":`)
+	json_write_str(&sb, method)
+	strings.write_byte(&sb, '}')
 	r := mcpx_http("POST", endpoint, {"Content-Type: application/json", "Accept: application/json"}, strings.to_string(sb), 20)
 	defer mcpx_http_resp_destroy(&r)
 	if r.status != 200 && r.status != 201 do return "", "", false
@@ -206,30 +306,270 @@ mcpx_redirect_uri :: proc() -> string {
 	return fmt.tprintf("http://127.0.0.1:%d/oauth/callback", sync.atomic_load(&g_mcpx.gw.port))
 }
 
+mcpx_redirect_uri_localhost :: proc() -> string {
+	return fmt.tprintf("http://localhost:%d/oauth/callback", sync.atomic_load(&g_mcpx.gw.port))
+}
+
+// ── Fixed-port callback listener (for servers with pre-registered callback ports, e.g. Slack) ─
+
+@(private = "file")
+Mcpx_Cb_Listener :: struct {
+	mu:     sync.Mutex,
+	active: bool,
+	port:   int,
+	lfd:    i32,
+	wake_r: i32,
+	wake_w: i32,
+	gen:    u64,
+}
+
+@(private = "file")
+g_cb_listener: Mcpx_Cb_Listener
+
+@(private = "file")
+Cb_Args :: struct {
+	lfd:    i32,
+	wake_r: i32,
+	wake_w: i32,
+	port:   int,
+	gen:    u64,
+}
+
+mcpx_cb_stop :: proc() {
+	sync.mutex_lock(&g_cb_listener.mu)
+	was := g_cb_listener.active
+	w := g_cb_listener.wake_w
+	g_cb_listener.gen += 1
+	sync.mutex_unlock(&g_cb_listener.mu)
+	if !was do return
+	if w > 0 do phone_wake_fd(w)
+	for _ in 0 ..< 100 {
+		sync.mutex_lock(&g_cb_listener.mu)
+		still := g_cb_listener.active
+		sync.mutex_unlock(&g_cb_listener.mu)
+		if !still do break
+		diri_sleep_ms(10)
+	}
+}
+
+@(private = "file")
+cb_send_reply :: proc(fd: i32, status: int, body: string, location := "") {
+	reason := status == 200 ? "OK" : (status == 302 ? "Found" : phone_reason(status))
+	extra := len(location) > 0 ? fmt.tprintf("Location: %s\r\n", location) : ""
+	head := fmt.tprintf("HTTP/1.1 %d %s\r\nContent-Type: text/html; charset=utf-8\r\nContent-Length: %d\r\nConnection: close\r\nCache-Control: no-store\r\nX-Content-Type-Options: nosniff\r\n%s\r\n", status, reason, len(body), extra)
+	_ = phone_send_all(fd, head)
+	if len(body) > 0 do _ = phone_send_all(fd, body)
+}
+
+@(private = "file")
+cb_thread :: proc(a: ^Cb_Args) {
+	context = runtime.default_context()
+	defer {
+		diri_fd_close(a.lfd)
+		diri_fd_close(a.wake_r)
+		diri_fd_close(a.wake_w)
+		sync.mutex_lock(&g_cb_listener.mu)
+		if g_cb_listener.lfd == a.lfd {
+			g_cb_listener.active = false
+			g_cb_listener.port = 0
+			g_cb_listener.lfd = -1
+			g_cb_listener.wake_r = -1
+			g_cb_listener.wake_w = -1
+		}
+		sync.mutex_unlock(&g_cb_listener.mu)
+		free(a)
+		free_all(context.temp_allocator)
+	}
+	deadline := dterm_now_ms() + MCPX_FLOW_MAX_MS
+	for {
+		free_all(context.temp_allocator)
+		left := deadline - dterm_now_ms()
+		if left <= 0 do return
+		sync.mutex_lock(&g_cb_listener.mu)
+		stale := g_cb_listener.gen != a.gen
+		sync.mutex_unlock(&g_cb_listener.mu)
+		if stale do return
+		pfds := [2]posix.pollfd{{fd = posix.FD(a.wake_r), events = {.IN}}, {fd = posix.FD(a.lfd), events = {.IN}}}
+		if posix.poll(&pfds[0], 2, i32(min(left, 1000))) <= 0 do continue
+		if pfds[0].revents != {} {
+			phone_drain_fd(a.wake_r)
+			return
+		}
+		if pfds[1].revents == {} do continue
+		ip: u32
+		fd := diri_phone_accept(a.lfd, &ip)
+		if fd < 0 do continue
+		if ip != 0x7F000001 {
+			diri_fd_close(fd)
+			continue
+		}
+		// Read HTTP request head.
+		buf := make([dynamic]u8, 0, 4096, context.temp_allocator)
+		rdead := dterm_now_ms() + 5000
+		he := 0
+		for dterm_now_ms() < rdead {
+			pfd := posix.pollfd{fd = posix.FD(fd), events = {.IN}}
+			if posix.poll(&pfd, 1, 200) <= 0 do continue
+			tmp: [4096]u8 = ---
+			n := posix.recv(posix.FD(fd), &tmp[0], len(tmp), {})
+			if n <= 0 do break
+			append(&buf, ..tmp[:n])
+			he = phone_head_end(buf[:])
+			if he > 0 || len(buf) > PHONE_HEAD_MAX do break
+		}
+		if he == 0 {
+			diri_fd_close(fd)
+			continue
+		}
+		r: Phone_Request
+		_, ok := phone_parse_head(string(buf[:he]), &r)
+		if !ok || r.method != .Get {
+			cb_send_reply(fd, 404, "")
+			diri_fd_close(fd)
+			continue
+		}
+		is_cb := (r.seg_count == 1 && r.segs[0] == "callback") || (r.seg_count == 2 && r.segs[0] == "oauth" && r.segs[1] == "callback")
+		if !is_cb {
+			cb_send_reply(fd, 404, "")
+			diri_fd_close(fd)
+			continue
+		}
+		code, _ := phone_query(&r, "code")
+		state, _ := phone_query(&r, "state")
+		oerr, _ := phone_query(&r, "error")
+		odesc, _ := phone_query(&r, "error_description")
+		rep := mcpx_oauth_finish(state, code, oerr, odesc)
+		cb_send_reply(fd, rep.status, rep.body, rep.location)
+		diri_fd_close(fd)
+		if rep.keep_cb_port == a.port {
+			deadline = dterm_now_ms() + MCPX_FLOW_MAX_MS
+			continue
+		}
+		return
+	}
+}
+
+mcpx_cb_listen :: proc(port: int) -> (ok: bool, err: string) {
+	// Reuse an already-active listener on the same port (safe even when called from cb_thread).
+	sync.mutex_lock(&g_cb_listener.mu)
+	if g_cb_listener.active && g_cb_listener.port == port {
+		sync.mutex_unlock(&g_cb_listener.mu)
+		return true, ""
+	}
+	prev_w := g_cb_listener.active ? g_cb_listener.wake_w : -1
+	if g_cb_listener.active {
+		g_cb_listener.gen += 1
+		g_cb_listener.active = false
+		g_cb_listener.port = 0
+		g_cb_listener.lfd = -1
+		g_cb_listener.wake_r = -1
+		g_cb_listener.wake_w = -1
+	}
+	sync.mutex_unlock(&g_cb_listener.mu)
+	if prev_w > 0 do phone_wake_fd(prev_w)
+
+	lfd := diri_phone_listen(0x7F000001, i32(port))
+	if lfd < 0 {
+		return false, fmt.tprintf("Port %d is in use. Close any other sign-in window or CLI login and try again.", port)
+	}
+	wr, ww := mcpx_pipe()
+	if wr < 0 || ww < 0 {
+		diri_fd_close(lfd)
+		return false, "Diri couldn't start the sign-in listener."
+	}
+	sync.mutex_lock(&g_cb_listener.mu)
+	g_cb_listener.gen += 1
+	gen := g_cb_listener.gen
+	g_cb_listener.active = true
+	g_cb_listener.port = port
+	g_cb_listener.lfd = lfd
+	g_cb_listener.wake_r = wr
+	g_cb_listener.wake_w = ww
+	sync.mutex_unlock(&g_cb_listener.mu)
+	a := new(Cb_Args, runtime.heap_allocator())
+	a^ = {lfd = lfd, wake_r = wr, wake_w = ww, port = port, gen = gen}
+	if thread.create_and_start_with_poly_data(a, cb_thread, self_cleanup = true) == nil {
+		diri_fd_close(lfd)
+		diri_fd_close(wr)
+		diri_fd_close(ww)
+		free(a, runtime.heap_allocator())
+		sync.mutex_lock(&g_cb_listener.mu)
+		g_cb_listener.active = false
+		g_cb_listener.lfd = -1
+		sync.mutex_unlock(&g_cb_listener.mu)
+		return false, "Diri couldn't start the sign-in listener."
+	}
+	return true, ""
+}
+
 // Builds the sign-in page's URL and remembers the flow. `err` is said to the person.
 mcpx_oauth_begin :: proc(id: string) -> (url: string, err: string) {
+	u, _, e := mcpx_oauth_begin_ex(id, true)
+	return u, e
+}
+
+mcpx_oauth_begin_ex :: proc(id: string, listen_now: bool) -> (url: string, cb_port: int, err: string) {
 	context.allocator = runtime.heap_allocator() // shared with other threads: one allocator for all of it
 	s := &g_mcpx
 	srv, ok := mcpx_server_snapshot(id)
-	if !ok do return "", "This server is turned off."
-	if mcpx_is_local(&srv) do return "", "Local servers don't sign in."
-	if sync.atomic_load(&s.gw.port) == 0 && !mcpx_gateway_start_from_thread() do return "", "Diri couldn't open a port for the sign-in to come back to."
-	redirect := mcpx_redirect_uri()
-	as, _ := mcpx_discover(srv.url)
+	if !ok do return "", 0, "This server is turned off."
+	if mcpx_is_local(&srv) do return "", 0, "Local servers don't sign in."
+
+	// Inherit pre-registered OAuth client/port from matching preset (covers already-saved Slack servers).
 	client_id, client_secret := srv.client_id, ""
-	if len(client_id) == 0 {
-		key := strings.concatenate({as.issuer, " ", redirect}, context.temp_allocator)
-		sync.mutex_lock(&s.mu)
-		for c in s.secrets.clients do if c.key == key {
-			client_id = strings.clone(c.client_id, context.temp_allocator)
-			client_secret = strings.clone(c.client_secret, context.temp_allocator)
+	cb_port = srv.callback_port
+	if len(client_id) == 0 || cb_port == 0 {
+		pr, has_pr := mcpx_preset(srv.preset)
+		if !has_pr do pr, has_pr = mcpx_preset_by_url(srv.url)
+		if has_pr {
+			if len(client_id) == 0 && len(pr.client_id) > 0 do client_id = pr.client_id
+			if cb_port == 0 && pr.callback_port > 0 do cb_port = pr.callback_port
 		}
-		sync.mutex_unlock(&s.mu)
+	}
+
+	redirect := ""
+	if cb_port > 0 {
+		if listen_now {
+			cb_ok, cb_err := mcpx_cb_listen(cb_port)
+			if !cb_ok do return "", cb_port, cb_err
+		}
+		redirect = fmt.tprintf("http://localhost:%d/callback", cb_port)
+	} else {
+		if sync.atomic_load(&s.gw.port) == 0 && !mcpx_gateway_start_from_thread() do return "", 0, "Diri couldn't open a port for the sign-in to come back to."
+		redirect = mcpx_redirect_uri()
+	}
+
+	as, _ := mcpx_discover(srv.url)
+	if len(client_id) == 0 {
+		find_cached :: proc(s: ^Mcpx_Service, issuer, redir: string) -> (cid, csec: string) {
+			key := strings.concatenate({issuer, " ", redir}, context.temp_allocator)
+			sync.mutex_lock(&s.mu)
+			defer sync.mutex_unlock(&s.mu)
+			for c in s.secrets.clients do if c.key == key {
+				return strings.clone(c.client_id, context.temp_allocator), strings.clone(c.client_secret, context.temp_allocator)
+			}
+			return "", ""
+		}
+		client_id, client_secret = find_cached(s, as.issuer, redirect)
+		if len(client_id) == 0 && cb_port == 0 {
+			alt := mcpx_redirect_uri_localhost()
+			if cid2, csec2 := find_cached(s, as.issuer, alt); len(cid2) > 0 {
+				client_id, client_secret, redirect = cid2, csec2, alt
+			}
+		}
 		if len(client_id) == 0 {
-			if len(as.register) == 0 do return "", fmt.tprintf("%s needs a client ID to sign in.", srv.name)
-			cid, csec, rok := mcpx_register(as.register, redirect)
-			if !rok do return "", fmt.tprintf("%s didn't let Diri register for sign-in. It may need a client ID.", srv.name)
+			if len(as.register) == 0 do return "", cb_port, fmt.tprintf("%s needs a client ID to sign in.", srv.name)
+			cid, csec, rok := mcpx_register(as.register, redirect, as.auth_method)
+			if !rok && cb_port == 0 {
+				// Some providers reject 127.0.0.1 and accept localhost.
+				alt := mcpx_redirect_uri_localhost()
+				if cid2, csec2, rok2 := mcpx_register(as.register, alt, as.auth_method); rok2 {
+					cid, csec, rok, redirect = cid2, csec2, true, alt
+				}
+			}
+			if !rok do return "", cb_port, fmt.tprintf("%s didn't let Diri register for sign-in. It may need a client ID.", srv.name)
 			client_id, client_secret = cid, csec
+			key := strings.concatenate({as.issuer, " ", redirect}, context.temp_allocator)
 			sync.mutex_lock(&s.mu)
 			append(&s.secrets.clients, Mcpx_Client{key = strings.clone(key), client_id = strings.clone(cid), client_secret = strings.clone(csec)})
 			_ = mcpx_secrets_save(s.dir, &s.secrets)
@@ -239,7 +579,7 @@ mcpx_oauth_begin :: proc(id: string) -> (url: string, err: string) {
 	scope := len(srv.scopes) > 0 ? srv.scopes : as.scopes
 	verifier := random_token(32)
 	state := random_token(16)
-	resource := srv.url
+	resource := len(as.resource) > 0 ? as.resource : srv.url
 	q := mcpx_form(
 		"response_type", "code",
 		"client_id", client_id,
@@ -275,23 +615,299 @@ mcpx_oauth_begin :: proc(id: string) -> (url: string, err: string) {
 		started        = now,
 	})
 	sync.mutex_unlock(&s.mu)
-	return url, ""
+	return url, cb_port, ""
 }
 
-@(private = "file")
-begin_thread :: proc(id: string) {
-	context = runtime.default_context()
-	defer delete(id)
+mcpx_oauth_begin_run :: proc(id: string) {
+	mcpx_chain_cancel()
 	s := &g_mcpx
+	up := mcpx_up_for(id)
+	mcpx_up_set_status(up, .Connecting)
 	url, err := mcpx_oauth_begin(id)
 	sync.mutex_lock(&s.mu)
 	if len(err) > 0 {
 		replace_str(&s.notice, err)
 	} else {
 		replace_str(&s.open_url, url)
+		replace_str(&s.notice, "")
+	}
+	sync.mutex_unlock(&s.mu)
+	if len(err) > 0 {
+		mcpx_up_set_status(up, .Sign_In, err)
+	} else {
+		mcpx_up_set_status(up, .Sign_In, "Finish sign-in in your browser")
+	}
+	mcpx_changed()
+}
+
+// ── Single-tab OAuth chain ("Connect all") ───────────────────────────────────
+
+@(private = "file")
+Chain_Worker_Args :: struct {
+	id:          string, // heap
+	name:        string, // heap
+	gen:         u64,
+	probe_first: bool,
+}
+
+@(private = "file")
+chain_pop_ready_item :: proc(gen: u64) -> (it: Mcpx_Chain_Item, ok: bool) {
+	s := &g_mcpx
+	for {
+		sync.mutex_lock(&s.mu)
+		if !s.chain.active || (gen != 0 && s.chain.gen != gen) || len(s.chain.queue) == 0 {
+			sync.mutex_unlock(&s.mu)
+			return {}, false
+		}
+		cand := s.chain.queue[0]
+		ordered_remove(&s.chain.queue, 0)
+		sync.mutex_unlock(&s.mu)
+
+		if cand.callback_port > 0 {
+			cb_ok, cb_err := mcpx_cb_listen(cand.callback_port)
+			if !cb_ok {
+				if up := mcpx_up_find(cand.server_id); up != nil do mcpx_up_set_status(up, .Sign_In, cb_err)
+				sync.mutex_lock(&s.mu)
+				if s.chain.active && (gen == 0 || s.chain.gen == gen) do s.chain.skipped += 1
+				sync.mutex_unlock(&s.mu)
+				mcpx_chain_item_destroy(&cand)
+				continue
+			}
+		}
+		if up := mcpx_up_find(cand.server_id); up != nil do mcpx_up_set_status(up, .Sign_In, "Finish sign-in in your browser")
+		return cand, true
+	}
+}
+
+@(private = "file")
+chain_worker_done :: proc(gen: u64) {
+	s := &g_mcpx
+	sync.mutex_lock(&s.mu)
+	if s.chain.gen == gen && s.chain.in_flight > 0 {
+		s.chain.in_flight -= 1
+		if s.chain.in_flight == 0 && !s.chain.browser_opened {
+			s.chain.active = false
+		}
 	}
 	sync.mutex_unlock(&s.mu)
 	mcpx_changed()
+}
+
+@(private = "file")
+chain_worker_thread :: proc(a: ^Chain_Worker_Args) {
+	context = runtime.default_context()
+	defer {
+		delete(a.id)
+		delete(a.name)
+		free(a)
+		free_all(context.temp_allocator)
+	}
+	s := &g_mcpx
+	up := mcpx_up_for(a.id)
+	defer chain_worker_done(a.gen)
+
+	// Non-preset remote servers may not require auth at all (e.g. openaiDocs): probe first.
+	if a.probe_first {
+		_, perr, _ := mcpx_up_tools(up)
+		if perr == .None {
+			mcpx_clear_unneeded_oauth(a.id)
+			return
+		}
+		if perr != .Sign_In {
+			return
+		}
+	}
+
+	sync.mutex_lock(&s.mu)
+	stale := !s.chain.active || s.chain.gen != a.gen
+	if !stale do s.chain.total += 1
+	sync.mutex_unlock(&s.mu)
+	if stale do return
+
+	mcpx_up_set_status(up, .Connecting)
+	url, cb_port, err := mcpx_oauth_begin_ex(a.id, false)
+	if len(err) > 0 {
+		sync.mutex_lock(&s.mu)
+		if s.chain.active && s.chain.gen == a.gen do s.chain.skipped += 1
+		sync.mutex_unlock(&s.mu)
+		mcpx_up_set_status(up, .Sign_In, err)
+		return
+	}
+
+	// Either open the ONE browser tab right now (if we're first) or queue for instant 302 redirect.
+	open_now := false
+	sync.mutex_lock(&s.mu)
+	if !s.chain.active || s.chain.gen != a.gen {
+		sync.mutex_unlock(&s.mu)
+		return
+	}
+	if !s.chain.browser_opened {
+		s.chain.browser_opened = true
+		open_now = true
+	} else {
+		append(&s.chain.queue, Mcpx_Chain_Item{
+			server_id     = strings.clone(a.id),
+			name          = strings.clone(a.name),
+			url           = strings.clone(url),
+			callback_port = cb_port,
+		})
+	}
+	sync.mutex_unlock(&s.mu)
+
+	if !open_now {
+		mcpx_up_set_status(up, .Sign_In, "Queued for sign-in")
+		return
+	}
+
+	if cb_port > 0 {
+		cb_ok, cb_err := mcpx_cb_listen(cb_port)
+		if !cb_ok {
+			mcpx_up_set_status(up, .Sign_In, cb_err)
+			// Try opening another queued item instead so the chain doesn't stall.
+			if nxt, has := chain_pop_ready_item(a.gen); has {
+				defer mcpx_chain_item_destroy(&nxt)
+				sync.mutex_lock(&s.mu)
+				replace_str(&s.open_url, nxt.url)
+				replace_str(&s.notice, "")
+				sync.mutex_unlock(&s.mu)
+				mcpx_changed()
+			} else {
+				sync.mutex_lock(&s.mu)
+				if s.chain.active && s.chain.gen == a.gen {
+					s.chain.skipped += 1
+					s.chain.browser_opened = false
+				}
+				sync.mutex_unlock(&s.mu)
+			}
+			return
+		}
+	}
+
+	sync.mutex_lock(&s.mu)
+	replace_str(&s.open_url, url)
+	replace_str(&s.notice, "")
+	sync.mutex_unlock(&s.mu)
+	mcpx_up_set_status(up, .Sign_In, "Finish sign-in in your browser")
+	mcpx_changed()
+}
+
+// Connects every enabled server that isn't ready yet: local/header/already-signed-in servers run in
+// parallel in the background, and remote OAuth servers run parallel discovery into a single-tab chain.
+mcpx_connect_all_start :: proc() {
+	context.allocator = runtime.heap_allocator()
+	s := &g_mcpx
+	check_ids := make([dynamic]string, 0, 8, context.temp_allocator)
+	Candidate :: struct {
+		id:          string,
+		name:        string,
+		probe_first: bool,
+	}
+	cands := make([dynamic]Candidate, 0, 8, context.temp_allocator)
+
+	sync.mutex_lock(&s.mu)
+	s.chain.gen += 1
+	gen := s.chain.gen
+	s.chain.active = false
+	s.chain.total = 0
+	s.chain.done = 0
+	s.chain.skipped = 0
+	s.chain.in_flight = 0
+	s.chain.browser_opened = false
+	for &it in s.chain.queue do mcpx_chain_item_destroy(&it)
+	clear(&s.chain.queue)
+
+	for &srv in s.cfg.servers {
+		if !srv.enabled do continue
+		sec := mcpx_secret_for(&s.secrets, srv.id)
+		has_token := sec != nil && len(sec.token.access) > 0
+		if mcpx_is_local(&srv) || srv.auth == .Headers || (srv.auth == .None && len(srv.url) > 0) || has_token {
+			append(&check_ids, strings.clone(srv.id, context.temp_allocator))
+			continue
+		}
+		if len(srv.url) > 0 && srv.auth == .OAuth {
+			is_direct := len(srv.preset) > 0 || len(srv.client_id) > 0 || srv.callback_port > 0
+			if !is_direct {
+				_, is_direct = mcpx_preset_by_url(srv.url)
+			}
+			append(&cands, Candidate{
+				id          = strings.clone(srv.id, context.temp_allocator),
+				name        = strings.clone(srv.name, context.temp_allocator),
+				probe_first = !is_direct,
+			})
+		}
+	}
+	if len(cands) > 0 {
+		s.chain.active = true
+		s.chain.in_flight = len(cands)
+	}
+	sync.mutex_unlock(&s.mu)
+
+	for id in check_ids {
+		if up := mcpx_up_find(id); up != nil {
+			st, _, _ := mcpx_up_status(up)
+			if st == .Ready do continue
+		}
+		mcpx_check_async(id)
+	}
+	for c in cands {
+		a := new(Chain_Worker_Args, runtime.heap_allocator())
+		a^ = {
+			id          = strings.clone(c.id),
+			name        = strings.clone(c.name),
+			gen         = gen,
+			probe_first = c.probe_first,
+		}
+		if thread.create_and_start_with_poly_data(a, chain_worker_thread, self_cleanup = true) == nil {
+			delete(a.id)
+			delete(a.name)
+			free(a)
+			chain_worker_done(gen)
+		}
+	}
+}
+
+@(private = "file")
+chain_advance :: proc(succeeded: bool) -> (nxt: Mcpx_Chain_Item, has_nxt: bool, done_n, total_n, skipped_n: int) {
+	s := &g_mcpx
+	sync.mutex_lock(&s.mu)
+	if !s.chain.active {
+		sync.mutex_unlock(&s.mu)
+		return {}, false, 0, 0, 0
+	}
+	gen := s.chain.gen
+	if succeeded do s.chain.done += 1
+	else do s.chain.skipped += 1
+	sync.mutex_unlock(&s.mu)
+
+	// Wait briefly if a parallel discovery worker is still finishing so we don't end the tab early.
+	wait_until := dterm_now_ms() + 4000
+	for {
+		if cand, ok := chain_pop_ready_item(gen); ok {
+			sync.mutex_lock(&s.mu)
+			done_n, total_n, skipped_n = s.chain.done, s.chain.total, s.chain.skipped
+			sync.mutex_unlock(&s.mu)
+			return cand, true, done_n, total_n, skipped_n
+		}
+		sync.mutex_lock(&s.mu)
+		still := s.chain.active && s.chain.gen == gen && s.chain.in_flight > 0
+		if !still || dterm_now_ms() >= wait_until {
+			if s.chain.gen == gen && len(s.chain.queue) == 0 && s.chain.in_flight == 0 {
+				s.chain.active = false
+			}
+			done_n, total_n, skipped_n = s.chain.done, s.chain.total, s.chain.skipped
+			sync.mutex_unlock(&s.mu)
+			return {}, false, done_n, total_n, skipped_n
+		}
+		sync.mutex_unlock(&s.mu)
+		diri_sleep_ms(25)
+	}
+}
+
+@(private = "file")
+begin_thread :: proc(id: string) {
+	context = runtime.default_context()
+	defer delete(id)
+	mcpx_oauth_begin_run(id)
 	free_all(context.temp_allocator)
 }
 
@@ -339,8 +955,9 @@ store_tokens :: proc(id: string, body: string, f: ^Mcpx_Flow = nil, keep_refresh
 	return true
 }
 
-// The browser came back to /oauth/callback. Returns the page it shows.
-mcpx_oauth_finish :: proc(state, code, oerr: string) -> string {
+// The browser came back to /oauth/callback (or /callback on a fixed port). Returns either a 302
+// redirect to the next server in an active "Connect all" chain or the completion HTML page.
+mcpx_oauth_finish :: proc(state, code, oerr: string, odesc := "") -> Mcpx_Callback_Reply {
 	context.allocator = runtime.heap_allocator() // shared with other threads: one allocator for all of it
 	s := &g_mcpx
 	f: Mcpx_Flow
@@ -357,11 +974,22 @@ mcpx_oauth_finish :: proc(state, code, oerr: string) -> string {
 		if srv := mcpx_find(&s.cfg, f.server_id); srv != nil do name = strings.clone(srv.name, context.temp_allocator)
 	}
 	sync.mutex_unlock(&s.mu)
-	if !found do return page("This sign-in link has expired", "Start the sign-in again from Diri.")
+	if !found do return {status = 200, body = page("This sign-in link has expired", "Start the sign-in again from Diri.")}
 	defer mcpx_flow_destroy(&f)
 	if len(oerr) > 0 || len(code) == 0 {
-		notice(fmt.tprintf("Sign-in to %s was cancelled.", name))
-		return page("Sign-in cancelled", "You can close this tab.")
+		msg := len(odesc) > 0 ? odesc : fmt.tprintf("Sign-in to %s was cancelled.", name)
+		if up := mcpx_up_find(f.server_id); up != nil do mcpx_up_set_status(up, .Sign_In, msg)
+		notice(msg)
+		nxt, has_nxt, _, _, _ := chain_advance(false)
+		if has_nxt {
+			defer mcpx_chain_item_destroy(&nxt)
+			return {
+				status       = 200,
+				body         = page_continue(fmt.tprintf("Skipped %s", name), msg, nxt.name, nxt.url),
+				keep_cb_port = nxt.callback_port,
+			}
+		}
+		return {status = 200, body = page("Sign-in cancelled", "You can close this tab.")}
 	}
 	body := mcpx_form(
 		"grant_type", "authorization_code",
@@ -375,12 +1003,39 @@ mcpx_oauth_finish :: proc(state, code, oerr: string) -> string {
 	r := mcpx_http("POST", f.token_endpoint, {"Content-Type: application/x-www-form-urlencoded", "Accept: application/json"}, body, 30)
 	defer mcpx_http_resp_destroy(&r)
 	if r.status != 200 || !store_tokens(f.server_id, r.body, &f) {
-		notice(fmt.tprintf("%s didn't accept the sign-in. Try again.", name))
-		return page("Sign-in didn't finish", "Go back to Diri and try again.")
+		detail := oauth_err_detail(r.body)
+		msg := len(detail) > 0 ? fmt.tprintf("%s: %s", name, detail) : fmt.tprintf("%s didn't accept the sign-in. Try again.", name)
+		if up := mcpx_up_find(f.server_id); up != nil do mcpx_up_set_status(up, .Sign_In, msg)
+		notice(msg)
+		nxt, has_nxt, _, _, _ := chain_advance(false)
+		if has_nxt {
+			defer mcpx_chain_item_destroy(&nxt)
+			return {
+				status       = 200,
+				body         = page_continue(fmt.tprintf("Couldn't sign in to %s", name), len(detail) > 0 ? detail : "You can retry it later in Diri.", nxt.name, nxt.url),
+				keep_cb_port = nxt.callback_port,
+			}
+		}
+		return {status = 200, body = page("Sign-in didn't finish", len(detail) > 0 ? detail : "Go back to Diri and try again.")}
 	}
 	if up := mcpx_up_find(f.server_id); up != nil do mcpx_up_reset(up)
 	mcpx_check_async(f.server_id)
-	return page(fmt.tprintf("Signed in to %s", name), "You can close this tab and go back to Diri.")
+	nxt, has_nxt, done_n, total_n, skipped_n := chain_advance(true)
+	if has_nxt {
+		defer mcpx_chain_item_destroy(&nxt)
+		loc := strings.clone(nxt.url, context.temp_allocator)
+		return {
+			status       = 302,
+			location     = loc,
+			body         = page_continue(fmt.tprintf("Signed in to %s", name), fmt.tprintf("Opening %s…", nxt.name), nxt.name, loc),
+			keep_cb_port = nxt.callback_port,
+		}
+	}
+	if total_n > 1 {
+		sub := skipped_n > 0 ? fmt.tprintf("%d skipped. Go back to Diri to retry any that didn't finish.", skipped_n) : "You can close this tab and go back to Diri."
+		return {status = 200, body = page(fmt.tprintf("Connected %d of %d servers", done_n, total_n), sub)}
+	}
+	return {status = 200, body = page(fmt.tprintf("Signed in to %s", name), "You can close this tab and go back to Diri.")}
 }
 
 @(private = "file")
@@ -409,6 +1064,14 @@ html_escape :: proc(s: string) -> string {
 @(private = "file")
 page :: proc(title, line: string) -> string {
 	return fmt.tprintf(`<!doctype html><meta charset="utf-8"><title>%s</title><body style="font:15px -apple-system,system-ui,sans-serif;margin:20vh auto;max-width:28em;color:#222"><h1 style="font-size:20px;font-weight:600">%s</h1><p>%s</p></body>`, html_escape(title), html_escape(title), html_escape(line))
+}
+
+@(private = "file")
+page_continue :: proc(title, line, next_name, next_url: string) -> string {
+	return fmt.tprintf(
+		`<!doctype html><meta charset="utf-8"><title>%s</title><body style="font:15px -apple-system,system-ui,sans-serif;margin:20vh auto;max-width:28em;color:#222"><h1 style="font-size:20px;font-weight:600">%s</h1><p>%s</p><p style="margin-top:20px"><a href="%s" style="display:inline-block;padding:8px 14px;border-radius:8px;background:#111;color:#fff;text-decoration:none;font-weight:500">Continue to %s</a></p></body>`,
+		html_escape(title), html_escape(title), html_escape(line), html_escape(next_url), html_escape(next_name),
+	)
 }
 
 // Step 5. True when there is a fresh token now (refreshed here, or just before by another thread).

@@ -130,7 +130,6 @@ test_live_turn_rules :: proc(t: ^testing.T) {
 
 // ── Rows ─────────────────────────────────────────────────────────────────────
 
-@(private = "file")
 fam_app_make :: proc() -> ^App_State {
 	app := new(App_State)
 	app.locale = .EN
@@ -147,7 +146,6 @@ fam_app_make :: proc() -> ^App_State {
 	return app
 }
 
-@(private = "file")
 fam_app_free :: proc(app: ^App_State) {
 	d1_rows_destroy(&app.d1_rows)
 	for k in app.ui_view.entries do delete(k, runtime.heap_allocator())
@@ -158,14 +156,14 @@ fam_app_free :: proc(app: ^App_State) {
 @(private = "file")
 row :: proc(app: ^App_State, id, parent, title: string, kind: Session_Kind, ts: i64, group := 0) -> int {
 	i := app.agent_count
-	app.agents[i] = Agent_Thread{kind = kind, group = group, term_slot = -1, browser_slot = -1, note_slot = -1, sort_ts = ts}
+	app.agents[i] = Agent_Thread{data = session_data_empty(kind), group = group, sort_ts = ts}
 	a := &app.agents[i]
 	a.id_len = copy(a.id_buf[:], id)
 	a.parent_id_len = copy(a.parent_id_buf[:], parent)
 	a.title_len = copy(a.title_buf[:], title)
 	if kind == .Terminal {
-		a.term_agent = .Claude
-		a.dterm_id_len = copy(a.dterm_id_buf[:], id)
+		row_terminal(a).agent = .Claude
+		row_terminal(a).dterm_id_len = copy(row_terminal(a).dterm_id_buf[:], id)
 	}
 	app.agent_count += 1
 	return i
@@ -195,7 +193,7 @@ test_fam_app_applies_the_terminal_list :: proc(t: ^testing.T) {
 	p, c := dterm_agent_index(app, P1), dterm_agent_index(app, C1)
 	if !testing.expect(t, p >= 0 && c >= 0) do return
 	testing.expect_value(t, app.agents[p].sort_ts, i64(5000))
-	testing.expect(t, app.agents[p].is_thinking)
+	testing.expect(t, row_working(&app.agents[p]))
 	testing.expect(t, app.agents[c].needs_attention)
 	testing.expect_value(t, agent_id(&app.agents[c]), C1)
 	testing.expect_value(t, agent_parent_id_for_test(&app.agents[c]), P1)
@@ -232,10 +230,10 @@ test_fam_settled_parent_takes_quiet_children :: proc(t: ^testing.T) {
 	sbg_rebuild(app, now)
 	testing.expect_value(t, app.sbg.section[p], Sbg_Section.Settled)
 	testing.expect(t, depth_of(app, c) == 1 && depth_of(app, g) == 2, "quiet helpers are put away with it")
-	app.agents[g].is_thinking = true
+	app.agents[g].turn = .Working
 	sbg_rebuild(app, now)
 	testing.expect(t, depth_of(app, c) == 0 && depth_of(app, g) == 1, "a working one stays listed, under its own parent")
-	app.agents[g].is_thinking = false
+	app.agents[g].turn = .Idle
 	app.agents[c].needs_attention = true
 	sbg_rebuild(app, now)
 	testing.expect_value(t, depth_of(app, c), 0)
@@ -265,20 +263,29 @@ test_term_row_ids :: proc(t: ^testing.T) {
 // 1.0 (d1-6..8). Rows a and b and session s2 were settled, e snoozed.
 
 @(private = "file")
+OLD_TERMS :: `{"version":1,"terms":[{"id":"dt000000000000000a"},{"id":"dt000000000000000b"},{"id":"dt00000000000000ff","closed":true},{"id":"dt000000000000000c"},{"id":"dt000000000000000d"},{"id":"dt000000000000000e"}]}`
+
+@(private = "file")
 OLD_LAYOUT :: `{"version":1,"sidebar_open":false,"splits":[{"focused":0,"panes":[{"k":"term","agent":"Shell","cwd":"/repo","project":"/repo","title":"row d","dt":"dt000000000000000d","ts":5},{"k":"term","agent":"Shell","cwd":"/repo","project":"/repo","title":"row b","dt":"dt000000000000000b","ts":5}],"tree":{"d":"row","r":0.4000,"a":{"p":0},"b":{"p":1}}}],"active":{"split":0}}`
 
 @(private = "file")
 OLD_UI :: `{"version":1,"threads":{"term-5":{"last_viewed_at":0,"snoozed_until":4000000000,"snoozed_at":1796914520},"term-3":{"last_viewed_at":0,"settled_at":1796914520},"term-2":{"last_viewed_at":0,"settled_at":1796914520},"d1-7":{"last_viewed_at":0,"settled_at":1796914520}}}`
 
-// One launch: the saved layout, the daemon's terminals in its order, the 1.0 scan.
+// One launch over the files in `dir`: the saved layout, the daemon's terminals in its order, the 1.0 scan.
 @(private = "file")
-old_ids_launch :: proc(layout, ui: string) -> ^App_State {
+old_ids_launch :: proc(t: ^testing.T, dir: string, layout_first: bool) -> ^App_State {
 	app := fam_app_make()
 	app.groups[0].path_len = copy(app.groups[0].path_buf[:], "/repo")
 	app.notes_hydrated = true
 	app.split_vis.resizing_div = -1
-	ui_view_parse(&app.ui_view, transmute([]u8)ui)
-	layout_restore_from_bytes(app, transmute([]u8)layout)
+	layout_path, ui_path := fmt.tprintf("%s/layout.json", dir), fmt.tprintf("%s/ui-state.json", dir)
+	layout, ui: json.Object
+	if layout_first do layout, _ = store_open(.Layout, layout_path)
+	ui, _ = store_open(.Ui_State, ui_path)
+	if !layout_first do layout, _ = store_open(.Layout, layout_path)
+	for k in ui["threads"].(json.Object) do testing.expect(t, term_row_is_dterm_id(k), k) // before any row is made
+	ui_view_from_json(&app.ui_view, ui)
+	layout_restore(app, layout)
 	for k in ([]string{"a", "b", "c", "d", "e"}) { // dterm_client_sync_rows
 		id := fmt.tprintf("dt000000000000000%s", k)
 		if dterm_agent_index(app, id) >= 0 do continue
@@ -287,7 +294,6 @@ old_ids_launch :: proc(layout, ui: string) -> ^App_State {
 		row["ts"] = json.Integer(5)
 		_ = layout_make_terminal(app, row)
 	}
-	term_old_ids_done(app, "term-", "hist-")
 	scan := Diri1_Migration_Scan{found_diri1_dir = true}
 	for k in ([]string{"s1", "s2", "s3"}) {
 		append(&scan.sessions, Diri1_Migrated_Session{
@@ -299,7 +305,8 @@ old_ids_launch :: proc(layout, ui: string) -> ^App_State {
 	for k in ([]string{"s1", "s2", "s3"}) do append(&scan.earlier.order, strings.clone(k)) // d1_earlier_read
 	_ = apply_diri1_migration_scan(app, &scan)
 	diri1_scan_destroy(&scan)
-	term_old_ids_done(app, "d1-")
+	testing.expect_value(t, app.ui_view.imported_n, len(app.ui_view.imported) > 0 ? 3 : 0)
+	ui_imported_clear(app)
 	return app
 }
 
@@ -335,30 +342,41 @@ test_old_row_numbers_move_to_the_new_ids :: proc(t: ^testing.T) {
 	// Restoring a split starts its terminals: not in another test's daemon.
 	sync.mutex_lock(&g_dterm_test_mu)
 	defer sync.mutex_unlock(&g_dterm_test_mu)
-	app := old_ids_launch(OLD_LAYOUT, OLD_UI)
-	defer old_ids_free(app)
-	old_ids_check(t, app, "first launch")
-	testing.expect(t, app.splits[0].active && app.splits[0].pane_count == 2)
+	for layout_first in ([2]bool{false, true}) {
+		dir := store_test_dir("old-ids", {{"layout.json", OLD_LAYOUT}, {"ui-state.json", OLD_UI}, {"terms/index.json", OLD_TERMS}})
+		defer os.remove_all(dir)
+		app := old_ids_launch(t, dir, layout_first)
+		defer old_ids_free(app)
+		old_ids_check(t, app, "first launch")
+		testing.expect(t, app.splits[0].active && app.splits[0].pane_count == 2)
 
-	// The next launch reads what this one wrote. The split is gone, so rows come up in another order.
-	ui := strings.builder_make(context.temp_allocator)
-	ui_view_serialize(app, &ui)
-	again := old_ids_launch(`{"version":1,"splits":[],"active":{}}`, strings.to_string(ui))
-	defer old_ids_free(again)
-	old_ids_check(t, again, "second launch")
-	testing.expect(t, !again.ui_view.moved, "nothing left to move")
+		// The next launch reads what this one wrote. The split is gone, so rows come up in another order.
+		ui := strings.builder_make(context.temp_allocator)
+		ui_view_serialize(app, &ui)
+		testing.expect(t, store_save(fmt.tprintf("%s/ui-state.json", dir), strings.to_string(ui)))
+		testing.expect(t, store_save(fmt.tprintf("%s/layout.json", dir), `{"version":2,"splits":[],"active":{}}`))
+		again := old_ids_launch(t, dir, layout_first)
+		defer old_ids_free(again)
+		old_ids_check(t, again, "second launch")
+	}
 }
 
 // Fewer rows than numbers: what is left is dropped, never given to a later row.
 @(test)
 test_old_row_numbers_left_over_are_dropped :: proc(t: ^testing.T) {
+	dir := store_test_dir("old-ids-left", {
+		{"layout.json", `{"version":1,"splits":[],"active":{"pane":{"k":"term","title":"one"}}}`}, // never started: no id in the file
+		{"ui-state.json", `{"threads":{"term-1":{"settled_at":9},"term-2":{"settled_at":9},"hist-3":{"settled_at":9},"t-1":{"settled_at":9}}}`},
+	})
+	defer os.remove_all(dir)
 	app := fam_app_make()
 	defer fam_app_free(app)
-	ui_view_parse(&app.ui_view, transmute([]u8)string(`{"threads":{"term-1":{"settled_at":9},"term-2":{"settled_at":9},"hist-3":{"settled_at":9},"t-1":{"settled_at":9}}}`))
+	ui, _ := store_open(.Ui_State, fmt.tprintf("%s/ui-state.json", dir))
+	ui_view_from_json(&app.ui_view, ui)
+	layout, _ := store_open(.Layout, fmt.tprintf("%s/layout.json", dir))
+	one := layout_make_terminal(app, layout["active"].(json.Object)["pane"].(json.Object))
 	o := make(json.Object, allocator = context.temp_allocator)
 	o["title"] = json.String("one")
-	one := layout_make_terminal(app, o)
-	term_old_ids_done(app, "term-", "hist-")
 	two := layout_make_terminal(app, o)
 	_, has1 := ui_view_get(&app.ui_view, one)
 	_, has2 := ui_view_get(&app.ui_view, two)
@@ -373,7 +391,7 @@ test_old_row_numbers_left_over_are_dropped :: proc(t: ^testing.T) {
 	next := fam_app_make()
 	defer fam_app_free(next)
 	testing.expect_value(t, layout_make_terminal(next, v.(json.Object)), one)
-	testing.expect_value(t, next.agents[0].dterm_id_len, 0)
+	testing.expect_value(t, row_terminal(&next.agents[0]).dterm_id_len, 0)
 }
 
 @(test)
@@ -457,8 +475,8 @@ test_fam_sidebar_png :: proc(t: ^testing.T) {
 			row(app, "t-1", P1, "Review the grammar", .Chat, now - 900)
 			row(app, "dt00000000000000c1", "", "Profile cold start", .Terminal, now - 7200)
 			row(app, "t-3", "", "Release notes", .Chat, now - 3600, 1)
-			app.agents[p].is_thinking = shot != "parent-settled"
-			app.agents[c].is_thinking = true
+			app.agents[p].turn = shot != "parent-settled" ? .Working : .Idle
+			app.agents[c].turn = .Working
 			app.active_agent = p
 			if shot == "collapsed" do sbg_tree_toggle(app, p)
 			if shot == "parent-settled" {
@@ -482,4 +500,31 @@ test_fam_sidebar_png :: proc(t: ^testing.T) {
 			testing.expectf(t, diri_os_headless_render_png(strings.clone_to_cstring(path, context.temp_allocator), dl.count, W, H, &bg[0]), "render %s", path)
 		}
 	}
+}
+
+// A message is typed in, then gets its Return a moment later. The agent can quit in between: the
+// Return must not run in the shell, and the message must still be there for the next agent.
+@(test)
+test_fam_message_outlives_the_agent_it_was_typed_into :: proc(t: ^testing.T) {
+	sync.mutex_lock(&g_dterm_test_mu)
+	defer sync.mutex_unlock(&g_dterm_test_mu)
+	context.allocator = runtime.heap_allocator()
+	c: Daemon_Client
+	peer := ac_connect(&c) // stands in for the PTY
+	defer ac_disconnect(&c, peer)
+	d := Dterm{id = P1, agent = .Shell, running = true, conn = -1, ts = term_session_create(80, 24)}
+	defer term_session_destroy(d.ts)
+	defer delete(d.tin)
+	defer d.ts.master_fd = -1
+	defer fam_destroy(&d)
+	d.ts.master_fd, d.ts.pid = c.fd.?, -1
+	now := dterm_now_ms()
+	append(&d.fam.inbox, Dterm_Msg{text = strings.clone("Tests are green, please merge"), pasted = true})
+	d.fam.step_ms = now
+
+	d.ts.tn.valid = true // `claude` was run by hand here; the shell's prompt is back
+	d.ts.tn.prog.agent = .Shell
+	fam_tick(&d, now)
+	testing.expect_value(t, ac_drain(peer), "")
+	if testing.expect_value(t, len(d.fam.inbox), 1) do testing.expect(t, !d.fam.inbox[0].pasted, "typed again for the next agent")
 }

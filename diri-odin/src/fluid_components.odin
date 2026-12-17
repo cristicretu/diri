@@ -185,82 +185,12 @@ draw_ff_breadcrumb :: proc(
 	return bc_draw_static(dl, x, y, h, max_w, parent_lbl, current_lbl, th, tier, dimmed)
 }
 
-// Fluid Functionalism Tooltip: elevated dark/high-contrast capsule with fast spring entrance
-Tooltip_State :: struct {
-	text:      string,
-	anchor:    Rect,
-	active:    bool,
-	vis:       Spring,
-}
-
-draw_ff_tooltip :: proc(dl: ^Draw_List, tt: ^Tooltip_State, vp_w, vp_h: f32, th: ^Theme) {
-	if tt.vis.value <= 0.02 || len(tt.text) == 0 do return
-	tw := measure_text(tt.text, 11.5, .Regular) + 18.0
-	th_h: f32 = 26.0
-	x := clamp(tt.anchor.x + (tt.anchor.w - tw) * 0.5, 8.0, max(8.0, vp_w - tw - 8.0))
-	y := tt.anchor.y + tt.anchor.h + 6.0
-	if y + th_h > vp_h - 8.0 {
-		y = max(8.0, tt.anchor.y - th_h - 6.0)
-	}
-	sc := 0.94 + 0.06 * tt.vis.value
-	r := rect_scale_center(Rect{x, y, tw, th_h}, sc)
-	bg := Color{th.tooltip_bg[0], th.tooltip_bg[1], th.tooltip_bg[2], th.tooltip_bg[3] * tt.vis.value}
-	fg := Color{th.tooltip_fg[0], th.tooltip_fg[1], th.tooltip_fg[2], th.tooltip_fg[3] * tt.vis.value}
-	draw_shadow(dl, r, 8.0, 12.0, 4.0, Color{0, 0, 0, (th.dark ? 0.35 : 0.14) * tt.vis.value})
-	draw_rect(dl, r, bg, 8.0, th.border, 0.5)
-	draw_text_center(dl, tt.text, r, 11.5, fg, .Regular)
-}
-
-// Fluid Functionalism CodeBlock: elevated surface + header + interactive Copy pill + monospace body
-measure_ff_code_block :: proc(lines: []string) -> f32 {
-	return 36.0 + f32(len(lines)) * 19.0 + 20.0
-}
-
-draw_ff_code_block :: proc(
-	dl: ^Draw_List,
-	r: Rect,
-	lang: string,
-	lines: []string,
-	copied: bool,
-	copy_lbl, copied_lbl: string,
-	th: ^Theme,
-	mx, my: f32,
-	blocked: bool,
-) -> (copy_r: Rect) {
-	draw_surface(dl, r, 2, 12.0, th, 0)
-	old := clip_push(dl, r)
-	defer dl.clip = old
-
-	// Header strip
-	hdr_h: f32 = 34.0
-	draw_rect(dl, Rect{r.x, r.y + hdr_h, r.w, 1}, th.border)
-	draw_text_centered_y(dl, lang, r.x + 14, Rect{r.x, r.y, r.w * 0.5, hdr_h}, 11.5, th.text_muted, .Mono)
-
-	lbl := copied ? copied_lbl : copy_lbl
-	bw := max(58.0, measure_text(lbl, 11.5, .Regular) + 28.0)
-	copy_r = Rect{r.x + r.w - bw - 8, r.y + 5, bw, 24}
-	c_hov := !blocked && rect_contains(copy_r, mx, my)
-	if c_hov || copied {
-		draw_rect(dl, copy_r, th.hover_fill, 12.0)
-	}
-	draw_copy_icon(dl, copy_r.x + 13, copy_r.y + 12, copied ? th.text : th.text_muted)
-	draw_text_centered_y(dl, lbl, copy_r.x + 23, copy_r, 11.5, copied ? th.text : th.text_secondary, .Regular)
-
-	// Monospace code body
-	cy := r.y + hdr_h + 10.0
-	for ln in lines {
-		draw_text_ellipsized(dl, ln, r.x + 14, Rect{r.x + 14, cy, max(0, r.w - 28), 19.0}, max(0, r.w - 28), 12.0, th.text, .Mono)
-		cy += 19.0
-	}
-	return copy_r
-}
-
 // Fluid Functionalism ThinkingIndicator: animated matrix dots + the agent's real activity label
 // (see agent_activity.odin) and an optional quieter trailing `meta` (elapsed time).
 draw_ff_thinking_indicator :: proc(
 	dl: ^Draw_List,
 	x, y, max_w: f32,
-	phase_sec: f32,
+	phase_sec: f64,
 	label: string,
 	meta: string,
 	th: ^Theme,
@@ -282,75 +212,17 @@ draw_ff_thinking_indicator :: proc(
 	return h
 }
 
-// Fluid Functionalism ThinkingSteps: collapsible chain-of-thought step disclosure
-Thinking_Step :: struct {
-	label: Str_Id,
-	done:  bool,
-}
-
-measure_ff_thinking_steps :: proc(expanded: bool, step_count: int) -> f32 {
-	if !expanded do return 34.0
-	return 34.0 + f32(step_count) * 24.0 + 10.0
-}
-
-draw_ff_thinking_steps :: proc(
-	dl: ^Draw_List,
-	r: Rect,
-	header_lbl: string,
-	steps: []Thinking_Step,
-	expanded: bool,
-	loc: Locale,
-	th: ^Theme,
-	tier: Size_Tier,
-	mx, my: f32,
-	blocked: bool,
-) -> (toggle_r: Rect) {
-	sm := size_metrics(tier)
-	draw_surface(dl, r, 2, 12.0, th, 0)
-	old := clip_push(dl, r)
-	defer dl.clip = old
-
-	toggle_r = Rect{r.x, r.y, r.w, 34.0}
-	hov := !blocked && rect_contains(toggle_r, mx, my)
-	if hov {
-		draw_rect(dl, rect_inset(toggle_r, 3), th.hover_fill, 9.0)
-	}
-	draw_status_circle(dl, r.x + 16, r.y + 17, true, th.status_active)
-	draw_text_ellipsized(dl, header_lbl, r.x + 28, toggle_r, max(0, r.w - 56), sm.cap_pt + 0.5, hov ? th.text : th.text_secondary, .Regular)
-	draw_chevron_down(dl, r.x + r.w - 16, r.y + 17, th.text_muted, expanded)
-
-	if expanded {
-		draw_rect(dl, Rect{r.x + 12, r.y + 34, max(0, r.w - 24), 1}, th.border)
-		sy := r.y + 40.0
-		for st, i in steps {
-			sr := Rect{r.x + 14, sy, max(0, r.w - 28), 24.0}
-			// Vertical connector line between steps
-			if i < len(steps) - 1 {
-				draw_rect(dl, Rect{r.x + 15.5, sy + 16, 1.0, 12.0}, th.border_strong)
-			}
-			draw_status_circle(dl, r.x + 16, sy + 12, st.done, st.done ? th.text_secondary : th.text_muted)
-			draw_text_ellipsized(dl, tr(loc, st.label), r.x + 28, sr, max(0, r.w - 42), sm.cap_pt, st.done ? th.text_secondary : th.text_muted, .Regular)
-			sy += 24.0
-		}
-	}
-	return toggle_r
-}
-
 // Brand-accurate tint for each official SVG agent & captured-link brand logo
-// 0=Claude, 1=Codex, 2=Pi, 3=Gemini, 4=OpenCode, 5=Aider, 6=Amp
-// 7=GitHub, 8=Slack, 9=Linear, 10=Notion, 11=Figma, 12=Vercel
-agent_logo_tint :: proc(logo_id: i32, th: ^Theme) -> Color {
+agent_logo_tint :: proc(logo_id: Logo_Kind, th: ^Theme) -> Color {
 	switch logo_id {
-	case 0:  return Color{0.85, 0.47, 0.34, 1.0} // Claude coral (#D97757)
-	case 3:  return Color{0.31, 0.56, 0.98, 1.0} // Google Gemini blue
-	case 7:  return th.text                       // GitHub monochrome
-	case 8:  return Color{0.88, 0.24, 0.44, 1.0} // Slack magenta-rose
-	case 9:  return Color{0.44, 0.50, 0.94, 1.0} // Linear indigo (#5E6AD2)
-	case 10: return th.text                       // Notion monochrome
-	case 11: return Color{0.64, 0.35, 1.00, 1.0} // Figma violet (#A259FF)
-	case 12: return th.text                       // Vercel monochrome
-	case 13: return th.dark ? Color{0.66, 0.58, 0.90, 1.0} : Color{0.21, 0.18, 0.35, 1.0} // Sentry (#362D59, lifted on dark)
-	case 14: return Color{0.94, 0.31, 0.20, 1.0} // Git orange (#F05032)
+	case .Claude: return Color{0.85, 0.47, 0.34, 1.0}
+	case .Gemini: return Color{0.31, 0.56, 0.98, 1.0}
+	case .Slack: return Color{0.88, 0.24, 0.44, 1.0}
+	case .Linear: return Color{0.44, 0.50, 0.94, 1.0}
+	case .Figma: return Color{0.64, 0.35, 1.00, 1.0}
+	case .Sentry: return th.dark ? Color{0.66, 0.58, 0.90, 1.0} : Color{0.21, 0.18, 0.35, 1.0}
+	case .Git: return Color{0.94, 0.31, 0.20, 1.0}
+	case .None, .Codex, .Pi, .OpenCode, .Cursor, .Amp, .GitHub, .Notion, .Vercel: // monochrome
 	}
 	return th.text
 }
@@ -399,110 +271,6 @@ classify_step_icon :: proc(step: string) -> (icon: UI_Icon, is_narration: bool) 
 	return .Info_Circle, true
 }
 
-// Fluid Functionalism AskUserQuestions (qa9aa stepped flow — sample/demo chat)
-Ask_Questions_State :: struct {
-	step:        int, // 0 or 1
-	selected:    [2]int, // -1 unselected, 0..2 option, 3 other
-	submitted:   bool,
-	other_field: Text_Field,
-	hover:       Fluid_Hover,
-}
-
-Ask_Questions_Hit :: struct {
-	option_rects: [3]Rect,
-	other_rect:   Rect,
-	skip_rect:    Rect,
-	back_rect:    Rect,
-	next_rect:    Rect,
-}
-
-measure_ff_ask_questions :: proc(st: ^Ask_Questions_State) -> f32 {
-	if st.submitted do return 46.0
-	return 236.0
-}
-
-draw_ff_ask_questions :: proc(
-	dl: ^Draw_List,
-	r: Rect,
-	st: ^Ask_Questions_State,
-	step_badge: string,
-	question: string,
-	options: [3]string,
-	other_placeholder: string,
-	skip_lbl, back_lbl, next_lbl, submit_lbl, done_lbl: string,
-	other_focused: bool,
-	th: ^Theme,
-	tier: Size_Tier,
-	mx, my: f32,
-	blocked: bool,
-	out_ime_rect: ^[4]f32,
-) -> Ask_Questions_Hit {
-	hit: Ask_Questions_Hit
-	sm := size_metrics(tier)
-	ff_ask_draw_surface(dl, r, th)
-	old := clip_push(dl, r)
-	defer dl.clip = old
-
-	if st.submitted {
-		draw_status_circle(dl, r.x + 20, r.y + r.h * 0.5, true, th.status_active)
-		draw_text_ellipsized(dl, done_lbl, r.x + 34, r, max(0, r.w - 50), sm.body_pt - 0.5, th.text_secondary, .Regular)
-		return hit
-	}
-
-	pad: f32 = 20.0
-	rin: f32 = 8.0
-	// Quiet step caption ("Question 1 of 2")
-	draw_text_ellipsized(dl, step_badge, r.x + pad, Rect{r.x + pad, r.y + 14, r.w - pad * 2, 18}, r.w - pad * 2, 12.0, th.text_muted, .Regular)
-
-	// Question title
-	draw_text_ellipsized(dl, question, r.x + pad, Rect{r.x + pad, r.y + 36, r.w - pad * 2, 22}, r.w - pad * 2, 15.5, th.text, .Medium)
-
-	// Option rows + Fluid Hover + right-side numbered chip / circular submit arrow
-	draw_fluid_hover(dl, &st.hover, th.hover_fill, 18.0)
-	oy := r.y + 66.0
-	sel := st.selected[st.step]
-	for i in 0 ..< 3 {
-		orr := Rect{r.x + rin, oy + f32(i) * 38.0, r.w - rin * 2, 36.0}
-		hit.option_rects[i] = orr
-		is_sel := (sel == i)
-		hov := !blocked && rect_contains(orr, mx, my)
-		if is_sel {
-			draw_rect(dl, orr, th.active_fill, 18.0)
-		}
-		chip_r := Rect{orr.x + orr.w - 6.0 - 26.0, orr.y + 5.0, 26.0, 26.0}
-		draw_text_ellipsized(dl, options[i], r.x + pad, orr, max(0, chip_r.x - 10.0 - (r.x + pad)), 13.5, (is_sel || hov) ? th.text : th.text_secondary, .Regular)
-		if hov {
-			draw_rect(dl, chip_r, th.primary_bg, 13.0)
-			draw_ui_icon(dl, .Arrow_Right, chip_r.x + 13.0, chip_r.y + 13.0, 12.0, th.primary_fg)
-		} else {
-			draw_text_center(dl, fmt.tprintf("%d", i + 1), chip_r, 11.5, is_sel ? th.text : th.text_muted, .Regular)
-		}
-	}
-
-	// Footer actions: Skip / Other / Back / Next or Submit (all full-pill Fluid Functionalism buttons!)
-	fy := r.y + r.h - 42.0
-	skip_w: f32 = 58.0
-	hit.skip_rect = Rect{r.x + rin, fy, skip_w, 30}
-	draw_ff_button(dl, hit.skip_rect, skip_lbl, .Ghost, th, .Compact, !blocked && rect_contains(hit.skip_rect, mx, my), false, false)
-
-	primary_lbl := (st.step == 0) ? next_lbl : submit_lbl
-	next_w := max(72.0, measure_text(primary_lbl, 12.5, .Regular) + 28.0)
-	hit.next_rect = Rect{r.x + r.w - rin - next_w, fy, next_w, 30}
-	draw_ff_button(dl, hit.next_rect, primary_lbl, .Primary, th, .Compact, !blocked && rect_contains(hit.next_rect, mx, my), false, false)
-
-	if st.step > 0 {
-		back_w: f32 = 64.0
-		hit.back_rect = Rect{hit.next_rect.x - back_w - 6, fy, back_w, 30}
-		draw_ff_button(dl, hit.back_rect, back_lbl, .Ghost, th, .Compact, !blocked && rect_contains(hit.back_rect, mx, my), false, false)
-	}
-
-	hit.other_rect = Rect{r.x + rin + skip_w + 8, fy, max(40, (st.step > 0 ? hit.back_rect.x : hit.next_rect.x) - (r.x + rin + skip_w + 16)), 30}
-	if hit.other_rect.w >= 96 {
-		draw_ff_text_input(dl, hit.other_rect, &st.other_field, other_placeholder, other_focused, th, out_ime_rect, 15.0)
-	}
-	return hit
-}
-
 // Neutral Fluid Functionalism Text Input (used in CommandMenu, composer & inline fields)
 draw_ff_text_input :: proc(
 	dl: ^Draw_List,
@@ -515,6 +283,7 @@ draw_ff_text_input :: proc(
 	radius: f32 = 10.0,
 	frameless: bool = false,
 	top_aligned: bool = false,
+	size: f32 = 0, // 0 = 14.5 frameless, 13 framed
 ) {
 	if !frameless {
 		bg := th.dark ? th.surfaces[1] : th.surfaces[2]
@@ -530,11 +299,11 @@ draw_ff_text_input :: proc(
 	old := clip_push(dl, inner)
 	defer dl.clip = old
 
-	pt: f32 = frameless ? 14.5 : 13.0
+	pt: f32 = size > 0 ? size : (frameless ? 14.5 : 13.0)
 	line_h: f32 = min(r.h, frameless ? 24.0 : 22.0)
 	line_y := top_aligned ? r.y : (r.y + (r.h - line_h) * 0.5)
 	line_box := Rect{r.x, line_y, r.w, line_h}
-	caret_h: f32 = frameless ? 18.0 : min(16.0, line_h - 4.0)
+	caret_h: f32 = frameless && size == 0 ? 18.0 : min(16.0, line_h - 4.0)
 	caret_y := line_box.y + (line_box.h - caret_h) * 0.5
 
 	if len(txt) == 0 && len(marked) == 0 {
@@ -548,7 +317,7 @@ draw_ff_text_input :: proc(
 		avail := max(30.0, inner.w - 14.0)
 		scroll_x := w > avail ? (w - avail) : 0.0
 		dx := tx - scroll_x
-		if field.select_all && focused {
+		if focused && field_all_selected(field) {
 			// Hugs exact line height cleanly (never a giant tall box!)
 			draw_rect(dl, Rect{dx - 2, line_box.y + 1, w + 4, line_box.h - 2}, th.active_fill, 5.0)
 		}
@@ -560,7 +329,7 @@ draw_ff_text_input :: proc(
 			mw = draw_text_centered_y(dl, marked, dx + w, line_box, pt, th.text, .Regular)
 			draw_rect(dl, Rect{dx + w, line_box.y + line_box.h - 2, mw, 1.5}, caret_col)
 		}
-		if focused && !field.select_all {
+		if focused && !field_all_selected(field) {
 			cx := dx + w + mw + 1.5
 			if caret_visible(cx, caret_y, 1.5, caret_h) do draw_rect(dl, Rect{cx, caret_y, 1.5, caret_h}, caret_col, 0.75)
 			out_ime_rect^ = {cx, caret_y, 2, caret_h}
@@ -672,147 +441,6 @@ Composer_Voice_Hit :: struct {
 	cancel_r:   Rect, // dictation pill ✕ (composer_voice.odin)
 	done_r:     Rect, // dictation pill ✓
 	settings_r: Rect, // "Settings" or "Continue" action inside permission pill
-}
-
-MAX_VISIBLE_QUEUED :: 4
-
-Composer_Queue_Row_Hit :: struct {
-	queue_idx: int,
-	row_r:     Rect,
-	steer_r:   Rect,
-	edit_r:    Rect,
-	remove_r:  Rect,
-}
-
-Composer_Followup_Hit :: struct {
-	tray_r:    Rect, // Queued messages tray docked directly above composer
-	rows:      [MAX_VISIBLE_QUEUED]Composer_Queue_Row_Hit,
-	row_count: int,
-}
-
-composer_queue_tray_height :: proc(queued_count: int) -> f32 {
-	if queued_count <= 0 do return 0.0
-	vis := min(queued_count, MAX_VISIBLE_QUEUED)
-	extra: f32 = (queued_count > MAX_VISIBLE_QUEUED) ? 18.0 : 0.0
-	return 8.0 + f32(vis) * 30.0 + extra
-}
-
-// Minimal, solid-surface Queued Messages Tray docked cleanly above the composer!
-draw_composer_queue_tray :: proc(
-	dl: ^Draw_List,
-	comp_r: Rect,
-	queued: []Queued_Message,
-	comp: Composer_Send,
-	th: ^Theme,
-	mx, my: f32,
-	blocked: bool,
-	out_hit: ^Composer_Followup_Hit,
-) {
-	if out_hit != nil {
-		out_hit.tray_r = {}
-		out_hit.row_count = 0
-	}
-	if len(queued) == 0 do return
-
-	tray_h := composer_queue_tray_height(len(queued))
-	tray_r := Rect{comp_r.x + 8.0, comp_r.y - tray_h - 6.0, max(120.0, comp_r.w - 16.0), tray_h}
-	if out_hit != nil do out_hit.tray_r = tray_r
-
-	q_glass := glass_enabled() && !glass_workspace_covered()
-	q_rad: f32 = q_glass ? (len(queued) == 1 ? min(19.0, tray_h * 0.5) : 16.0) : 12.0
-	q_tok: Glass_Token
-	if q_glass {
-		q_tok = glass_surface_begin(dl, GLASS_ID_QUEUE_TRAY, tray_r, q_rad, merge_group = 1)
-	} else {
-		// Solid opaque elevated surface so underlying chat text can never bleed through!
-		s_base := th.surfaces[2]
-		bg := Color{s_base[0], s_base[1], s_base[2], 0.99}
-		draw_rect(dl, tray_r, bg, q_rad, th.border, 1.0)
-	}
-	defer if q_glass do glass_surface_end(dl, q_tok)
-
-	vis := min(len(queued), MAX_VISIBLE_QUEUED)
-	ry := tray_r.y + 4.0
-	row_rad: f32 = q_glass ? max(8.0, q_rad - 4.0) : 8.0
-	for i in 0 ..< vis {
-		q := queued[i]
-		row_r := Rect{tray_r.x + 4.0, ry, max(40.0, tray_r.w - 8.0), 30.0}
-		rhov := !blocked && rect_contains(row_r, mx, my)
-		if rhov {
-			draw_rect(dl, row_r, th.hover_fill, row_rad)
-		}
-
-		// Right-side quiet controls: [Steer] [Edit (hover)] [×]
-		rem_r := Rect{row_r.x + row_r.w - 24.0, row_r.y + 4.0, 22.0, 22.0}
-		edit_r := Rect{rem_r.x - 24.0, row_r.y + 4.0, 22.0, 22.0}
-		steer_lbl := comp.busy ? "Steer" : "Send"
-		steer_w := comp.no_steer ? 0 : measure_text(steer_lbl, 11.5, .Regular) + 14.0 // not offered when it could only wait
-		steer_r := Rect{(rhov ? edit_r.x : rem_r.x) - 4.0 - steer_w, row_r.y + 4.0, steer_w, 22.0}
-
-		shov := !blocked && rect_contains(steer_r, mx, my)
-		ehov := rhov && rect_contains(edit_r, mx, my)
-		xhov := !blocked && rect_contains(rem_r, mx, my)
-
-		// Subtle leading indicator (clean muted dot or quiet index when multiple items)
-		txt_x := row_r.x + 24.0
-		if len(queued) > 1 {
-			idx_s := fmt.tprintf("%d", i + 1)
-			iw := measure_text(idx_s, 11.0, .Regular)
-			draw_text_centered_y(dl, idx_s, row_r.x + 12.0 - iw * 0.5, row_r, 11.0, th.text_muted, .Regular)
-		} else {
-			draw_rect(dl, Rect{row_r.x + 10.0, row_r.y + (row_r.h - 5.0) * 0.5, 5.0, 5.0}, th.text_muted, 2.5)
-		}
-
-		// 1-line clean prompt preview
-		pv := q.prompt
-		if nl := strings.index_byte(pv, '\n'); nl >= 0 {
-			pv = strings.trim_space(pv[:nl])
-		}
-		if len(q.attachments) > 0 {
-			pv = fmt.tprintf("%s  +%d", pv, len(q.attachments))
-		}
-		txt_max := max(20.0, steer_r.x - 10.0 - txt_x)
-		draw_text_ellipsized(dl, pv, txt_x, row_r, txt_max, 12.5, rhov ? th.text : th.text_secondary, .Regular)
-
-		// Quiet ghost Steer/Send action (highlights cleanly on hover, no heavy border clutter)
-		if !comp.no_steer {
-			if shov {
-				draw_rect(dl, steer_r, th.primary_bg, 6.0)
-			} else if rhov {
-				draw_rect(dl, steer_r, th.active_fill, 6.0)
-			}
-			s_fg := shov ? th.primary_fg : (rhov ? th.text : th.text_muted)
-			sw := measure_text(steer_lbl, 11.5, .Regular)
-			draw_text_centered_y(dl, steer_lbl, steer_r.x + (steer_r.w - sw) * 0.5, steer_r, 11.5, s_fg, .Regular)
-		}
-
-		// Edit icon (shown cleanly on row hover; clicking row text also edits)
-		if rhov {
-			if ehov do draw_rect(dl, edit_r, th.active_fill, 6.0)
-			draw_ui_icon(dl, .Edit_03, edit_r.x + edit_r.w * 0.5, edit_r.y + edit_r.h * 0.5, 11.5, ehov ? th.text : th.text_muted)
-		}
-
-		// Remove '×' button
-		if xhov do draw_rect(dl, rem_r, th.active_fill, 6.0)
-		draw_ui_icon(dl, .X_Close, rem_r.x + rem_r.w * 0.5, rem_r.y + rem_r.h * 0.5, 11.0, xhov ? th.text : th.text_muted)
-
-		if out_hit != nil && out_hit.row_count < MAX_VISIBLE_QUEUED {
-			out_hit.rows[out_hit.row_count] = Composer_Queue_Row_Hit{
-				queue_idx = i,
-				row_r     = row_r,
-				steer_r   = steer_r,
-				edit_r    = rhov ? edit_r : Rect{},
-				remove_r  = rem_r,
-			}
-			out_hit.row_count += 1
-		}
-		ry += 30.0
-	}
-
-	if len(queued) > MAX_VISIBLE_QUEUED {
-		more_s := fmt.tprintf("+%d more", len(queued) - MAX_VISIBLE_QUEUED)
-		draw_text_ellipsized(dl, more_s, tray_r.x + 14.0, Rect{tray_r.x + 14.0, ry, tray_r.w - 28.0, 16.0}, tray_r.w - 28.0, 11.0, th.text_muted, .Regular)
-	}
 }
 
 composer_desired_height :: proc(field: ^Text_Field, col_w: f32, is_home: bool, att_count: int = 0) -> f32 {
@@ -1035,7 +663,7 @@ draw_ff_input_message :: proc(
 	field: ^Text_Field,
 	placeholder: string,
 	mode_label: string,
-	model_logo_id: i32,
+	model_logo_id: Logo_Kind,
 	is_running: bool,
 	focused: bool,
 	mode_open: bool,
@@ -1238,6 +866,9 @@ draw_ff_input_message :: proc(
 		draw_rect(dl, sr, s_bg, sr.h * 0.5)
 		sq: f32 = 9.0
 		draw_rect(dl, Rect{send_r.x + (btn_h - sq) * 0.5, send_r.y + (btn_h - sq) * 0.5, sq, sq}, surface_color(th, level), 2.0)
+	} else if has_text && field == &g_app.composer_field && sched_composer_is_armed(&g_app) {
+		draw_rect(dl, sr, th.primary_bg, sr.h * 0.5)
+		draw_ui_icon(dl, .Clock, send_r.x + btn_h * 0.5, send_r.y + btn_h * 0.5, 15.0, th.primary_fg)
 	} else if is_running && has_text {
 		draw_rect(dl, sr, th.primary_bg, sr.h * 0.5)
 		draw_ui_icon(dl, followup_mode == .Steer ? .Corner_Up_Right : .List_Plus, send_r.x + btn_h * 0.5, send_r.y + btn_h * 0.5, 15.0, th.primary_fg)
@@ -1298,16 +929,6 @@ draw_ff_select_trigger :: proc(
 	draw_rect(dl, r, fill, rad, border, 1.0)
 	draw_text_ellipsized(dl, value_label, r.x + 14, r, max(0, r.w - 36), 13.0, th.text, .Regular)
 	draw_chevron_down(dl, r.x + r.w - 15, r.y + r.h * 0.5, th.text_muted, open)
-}
-
-// Helper for formatted step badge ("Question 1 of 2" / "Pregunta 1 de 2" / "问题 1 / 2")
-format_step_badge :: proc(buf: []u8, loc: Locale, step: int) -> string {
-	switch loc {
-	case .EN: return fmt.bprintf(buf, "Question %d of 2", step + 1)
-	case .ES: return fmt.bprintf(buf, "Pregunta %d de 2", step + 1)
-	case .ZH: return fmt.bprintf(buf, "问题 %d / 2", step + 1)
-	}
-	return fmt.bprintf(buf, "Question %d of 2", step + 1)
 }
 
 @(test)

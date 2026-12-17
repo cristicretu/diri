@@ -3,10 +3,13 @@ package diri
 import "base:runtime"
 import "core:encoding/json"
 import "core:fmt"
+import "core:hash"
 import "core:mem"
 import "core:os"
+import "core:path/filepath"
 import "core:strings"
 import "core:sync"
+import "core:thread"
 
 // ── Per-agent defaults & CLI launch arguments ───────────────────────────────
 // Persisted in ~/.diri-odin/agent-defaults.json (next to effort.json). Each built-in agent
@@ -23,17 +26,69 @@ CODEX_DEFAULT_MODEL_ID  :: "codex:default"
 GEMINI_DEFAULT_MODEL_ID :: "gemini:default"
 
 Agent_Default_Entry :: struct {
+	disabled:      bool,
 	default_model: string,
 	extra_args:    string,
+	binary_path:   string, // custom executable path override (takes precedence over PATH)
+	env_vars:      string, // KEY=VALUE pairs injected into spawned agent processes
+}
+
+Agent_Env_Pair :: struct {
+	key:   string,
+	value: string,
+}
+
+Agent_Diag_State :: enum u8 {
+	Unknown,
+	Checking,
+	Ready,
+	Not_Found,
+	Custom_Missing,
+}
+
+Agent_Diag :: struct {
+	state:   Agent_Diag_State,
+	path:    string, // resolved executable path
+	version: string, // clipped first line of `<exe> --version`
+	custom:  bool,   // true when resolved from custom binary_path
 }
 
 when ODIN_TEST {
-	@(private = "file", thread_local) g_agent_def:        [Agent_Provider]Agent_Default_Entry
-	@(private = "file", thread_local) g_agent_def_loaded: bool
+	@(private = "file", thread_local) g_agent_def:          [Agent_Provider]Agent_Default_Entry
+	@(private = "file", thread_local) g_agent_def_acp_off:  [dynamic]string
+	@(private = "file", thread_local) g_agent_def_loaded:   bool
+	@(private = "file", thread_local) g_agent_diag:         [Agent_Provider]Agent_Diag
 } else {
-	@(private = "file") g_agent_def:        [Agent_Provider]Agent_Default_Entry
-	@(private = "file") g_agent_def_loaded: bool
-	@(private = "file") g_agent_def_mu:     sync.Mutex
+	@(private = "file") g_agent_def:          [Agent_Provider]Agent_Default_Entry
+	@(private = "file") g_agent_def_acp_off:  [dynamic]string
+	@(private = "file") g_agent_def_loaded:   bool
+	@(private = "file") g_agent_def_mu:       sync.Mutex
+	@(private = "file") g_agent_diag:         [Agent_Provider]Agent_Diag
+	@(private = "file") g_agent_diag_mu:      sync.Mutex
+}
+
+agent_provider_bin_name :: proc(p: Agent_Provider) -> string {
+	switch p {
+	case .Claude: return "claude"
+	case .Codex:  return "codex"
+	case .Gemini: return "agy"
+	case .Acp:    return ""
+	}
+	return ""
+}
+
+// Expands a leading `~/` against HOME.
+agent_defaults_expand_path :: proc(raw: string, allocator := context.temp_allocator) -> string {
+	s := strings.trim_space(raw)
+	if len(s) == 0 do return ""
+	if s == "~" || strings.has_prefix(s, "~/") {
+		home := os.get_env("HOME", context.temp_allocator)
+		if len(home) > 0 {
+			rest := len(s) > 1 ? s[1:] : ""
+			return strings.concatenate({strings.trim_right(home, "/"), rest}, allocator)
+		}
+	}
+	return strings.clone(s, allocator)
 }
 
 agent_provider_parse :: proc(raw: string) -> (Agent_Provider, bool) {
@@ -101,11 +156,11 @@ model_cli_default_spec :: proc(p: Agent_Provider) -> Model_Spec {
 	eff := provider_supported_efforts(p)
 	switch p {
 	case .Claude:
-		return Model_Spec{id = CLAUDE_DEFAULT_MODEL_ID, label = "Claude Code (default)", short = "Claude", provider = .Claude, logo_id = 0, efforts = eff}
+		return Model_Spec{id = CLAUDE_DEFAULT_MODEL_ID, label = "Claude Code (default)", short = "Claude", provider = .Claude, logo_id = .Claude, efforts = eff}
 	case .Codex:
-		return Model_Spec{id = CODEX_DEFAULT_MODEL_ID, label = "Codex (default)", short = "Codex", provider = .Codex, logo_id = 1, efforts = eff}
+		return Model_Spec{id = CODEX_DEFAULT_MODEL_ID, label = "Codex (default)", short = "Codex", provider = .Codex, logo_id = .Codex, efforts = eff}
 	case .Gemini:
-		return Model_Spec{id = GEMINI_DEFAULT_MODEL_ID, label = "Gemini (default)", short = "Gemini", provider = .Gemini, logo_id = 3, efforts = eff}
+		return Model_Spec{id = GEMINI_DEFAULT_MODEL_ID, label = "Gemini (default)", short = "Gemini", provider = .Gemini, logo_id = .Gemini, efforts = eff}
 	case .Acp:
 		return {}
 	}
@@ -155,6 +210,13 @@ agent_defaults_load_unlocked :: proc() {
 }
 
 @(private = "file")
+agent_def_clear_acp_off_unlocked :: proc() {
+	h := runtime.heap_allocator()
+	for s in g_agent_def_acp_off do delete(s, h)
+	clear(&g_agent_def_acp_off)
+}
+
+@(private = "file")
 agent_defaults_decode_unlocked :: proc(text: string) {
 	val, jerr := json.parse_string(text, allocator = context.temp_allocator)
 	if jerr != .None do return
@@ -168,8 +230,21 @@ agent_defaults_decode_unlocked :: proc(text: string) {
 		dm := strings.trim_space(json_obj_str(po, "default_model", ""))
 		if model_is_cli_default(dm) do dm = ""
 		ea := strings.trim_space(json_obj_str(po, "extra_args", ""))
+		bp := strings.trim_space(json_obj_str(po, "binary_path", ""))
+		ev := strings.trim_space(json_obj_str(po, "env_vars", ""))
+		g_agent_def[p].disabled = !json_obj_bool(po, "enabled", true)
 		agent_def_set_field(&g_agent_def[p].default_model, dm)
 		agent_def_set_field(&g_agent_def[p].extra_args, ea)
+		agent_def_set_field(&g_agent_def[p].binary_path, bp)
+		agent_def_set_field(&g_agent_def[p].env_vars, ev)
+	}
+	agent_def_clear_acp_off_unlocked()
+	if arr, has_a := root["disabled_acp"].(json.Array); has_a {
+		h := runtime.heap_allocator()
+		for item in arr {
+			s, is_s := item.(json.String)
+			if is_s && len(s) > 0 do append(&g_agent_def_acp_off, strings.clone(string(s), h))
+		}
 	}
 }
 
@@ -180,13 +255,18 @@ agent_defaults_encode_unlocked :: proc(allocator := context.temp_allocator) -> s
 	first := true
 	for p in ([3]Agent_Provider{.Claude, .Codex, .Gemini}) {
 		e := g_agent_def[p]
-		if len(e.default_model) == 0 && len(e.extra_args) == 0 do continue
+		if !e.disabled && len(e.default_model) == 0 && len(e.extra_args) == 0 && len(e.binary_path) == 0 && len(e.env_vars) == 0 do continue
 		if !first do strings.write_byte(&sb, ',')
 		first = false
 		json_write_str(&sb, provider_name(p))
 		strings.write_string(&sb, ":{")
 		pf := true
+		if e.disabled {
+			strings.write_string(&sb, `"enabled":false`)
+			pf = false
+		}
 		if len(e.default_model) > 0 {
+			if !pf do strings.write_byte(&sb, ',')
 			strings.write_string(&sb, `"default_model":`)
 			json_write_str(&sb, e.default_model)
 			pf = false
@@ -195,8 +275,29 @@ agent_defaults_encode_unlocked :: proc(allocator := context.temp_allocator) -> s
 			if !pf do strings.write_byte(&sb, ',')
 			strings.write_string(&sb, `"extra_args":`)
 			json_write_str(&sb, e.extra_args)
+			pf = false
+		}
+		if len(e.binary_path) > 0 {
+			if !pf do strings.write_byte(&sb, ',')
+			strings.write_string(&sb, `"binary_path":`)
+			json_write_str(&sb, e.binary_path)
+			pf = false
+		}
+		if len(e.env_vars) > 0 {
+			if !pf do strings.write_byte(&sb, ',')
+			strings.write_string(&sb, `"env_vars":`)
+			json_write_str(&sb, e.env_vars)
 		}
 		strings.write_byte(&sb, '}')
+	}
+	if len(g_agent_def_acp_off) > 0 {
+		if !first do strings.write_byte(&sb, ',')
+		strings.write_string(&sb, `"disabled_acp":[`)
+		for id, i in g_agent_def_acp_off {
+			if i > 0 do strings.write_byte(&sb, ',')
+			json_write_str(&sb, id)
+		}
+		strings.write_byte(&sb, ']')
 	}
 	strings.write_string(&sb, "}\n")
 	return strings.to_string(sb)
@@ -207,8 +308,7 @@ agent_defaults_save_unlocked :: proc() {
 	when ODIN_TEST do return
 	text := agent_defaults_encode_unlocked(context.temp_allocator)
 	path := agent_defaults_path()
-	tmp := fmt.tprintf("%s.tmp", path)
-	if os.write_entire_file(tmp, transmute([]u8)text) == nil do _ = os.rename(tmp, path)
+	_ = diri_atomic_write_file(strings.clone_to_cstring(path, context.temp_allocator), raw_data(text), i32(len(text)))
 }
 
 agent_defaults_reload :: proc() {
@@ -217,9 +317,13 @@ agent_defaults_reload :: proc() {
 		defer sync.mutex_unlock(&g_agent_def_mu)
 		g_agent_def_loaded = false
 		for p in Agent_Provider {
+			g_agent_def[p].disabled = false
 			agent_def_set_field(&g_agent_def[p].default_model, "")
 			agent_def_set_field(&g_agent_def[p].extra_args, "")
+			agent_def_set_field(&g_agent_def[p].binary_path, "")
+			agent_def_set_field(&g_agent_def[p].env_vars, "")
 		}
+		agent_def_clear_acp_off_unlocked()
 		agent_defaults_load_unlocked()
 	}
 }
@@ -228,9 +332,16 @@ agent_defaults_reload :: proc() {
 agent_defaults_reset_test :: proc() {
 	when ODIN_TEST {
 		for p in Agent_Provider {
+			g_agent_def[p].disabled = false
 			agent_def_set_field(&g_agent_def[p].default_model, "")
 			agent_def_set_field(&g_agent_def[p].extra_args, "")
+			agent_def_set_field(&g_agent_def[p].binary_path, "")
+			agent_def_set_field(&g_agent_def[p].env_vars, "")
+			delete(g_agent_diag[p].path, runtime.heap_allocator())
+			delete(g_agent_diag[p].version, runtime.heap_allocator())
+			g_agent_diag[p] = {}
 		}
+		agent_def_clear_acp_off_unlocked()
 		g_agent_def_loaded = true
 	}
 }
@@ -276,6 +387,333 @@ agent_defaults_set_extra_args :: proc(p: Agent_Provider, args: string) {
 	if g_agent_def[p].extra_args == a do return
 	agent_def_set_field(&g_agent_def[p].extra_args, a)
 	agent_defaults_save_unlocked()
+}
+
+agent_defaults_enabled :: proc(p: Agent_Provider) -> bool {
+	when !ODIN_TEST {
+		sync.mutex_lock(&g_agent_def_mu)
+		defer sync.mutex_unlock(&g_agent_def_mu)
+	}
+	agent_defaults_load_unlocked()
+	return !g_agent_def[p].disabled
+}
+
+agent_defaults_set_enabled :: proc(p: Agent_Provider, on: bool) {
+	when !ODIN_TEST {
+		sync.mutex_lock(&g_agent_def_mu)
+		defer sync.mutex_unlock(&g_agent_def_mu)
+	}
+	agent_defaults_load_unlocked()
+	if g_agent_def[p].disabled == !on do return
+	g_agent_def[p].disabled = !on
+	agent_defaults_save_unlocked()
+}
+
+agent_defaults_binary_path :: proc(p: Agent_Provider, allocator := context.temp_allocator) -> string {
+	when !ODIN_TEST {
+		sync.mutex_lock(&g_agent_def_mu)
+		defer sync.mutex_unlock(&g_agent_def_mu)
+	}
+	agent_defaults_load_unlocked()
+	return len(g_agent_def[p].binary_path) > 0 ? strings.clone(g_agent_def[p].binary_path, allocator) : ""
+}
+
+agent_defaults_set_binary_path :: proc(p: Agent_Provider, path: string) {
+	when !ODIN_TEST {
+		sync.mutex_lock(&g_agent_def_mu)
+		defer sync.mutex_unlock(&g_agent_def_mu)
+	}
+	agent_defaults_load_unlocked()
+	bp := strings.trim_space(path)
+	if g_agent_def[p].binary_path == bp do return
+	agent_def_set_field(&g_agent_def[p].binary_path, bp)
+	agent_defaults_save_unlocked()
+}
+
+agent_defaults_env_vars :: proc(p: Agent_Provider, allocator := context.temp_allocator) -> string {
+	when !ODIN_TEST {
+		sync.mutex_lock(&g_agent_def_mu)
+		defer sync.mutex_unlock(&g_agent_def_mu)
+	}
+	agent_defaults_load_unlocked()
+	return len(g_agent_def[p].env_vars) > 0 ? strings.clone(g_agent_def[p].env_vars, allocator) : ""
+}
+
+agent_defaults_set_env_vars :: proc(p: Agent_Provider, raw: string) {
+	when !ODIN_TEST {
+		sync.mutex_lock(&g_agent_def_mu)
+		defer sync.mutex_unlock(&g_agent_def_mu)
+	}
+	agent_defaults_load_unlocked()
+	ev := strings.trim_space(raw)
+	if g_agent_def[p].env_vars == ev do return
+	agent_def_set_field(&g_agent_def[p].env_vars, ev)
+	agent_defaults_save_unlocked()
+}
+
+agent_defaults_acp_enabled :: proc(model_id: string) -> bool {
+	if len(model_id) == 0 do return true
+	base, _ := acp_model_split(model_id)
+	when !ODIN_TEST {
+		sync.mutex_lock(&g_agent_def_mu)
+		defer sync.mutex_unlock(&g_agent_def_mu)
+	}
+	agent_defaults_load_unlocked()
+	for s in g_agent_def_acp_off do if s == base || s == model_id do return false
+	return true
+}
+
+agent_defaults_set_acp_enabled :: proc(model_id: string, on: bool) {
+	base, _ := acp_model_split(strings.trim_space(model_id))
+	if len(base) == 0 do return
+	when !ODIN_TEST {
+		sync.mutex_lock(&g_agent_def_mu)
+		defer sync.mutex_unlock(&g_agent_def_mu)
+	}
+	agent_defaults_load_unlocked()
+	h := runtime.heap_allocator()
+	found := -1
+	for s, i in g_agent_def_acp_off {
+		if s == base { found = i; break }
+	}
+	if on {
+		if found < 0 do return
+		delete(g_agent_def_acp_off[found], h)
+		ordered_remove(&g_agent_def_acp_off, found)
+	} else {
+		if found >= 0 do return
+		append(&g_agent_def_acp_off, strings.clone(base, h))
+	}
+	agent_defaults_save_unlocked()
+}
+
+// Parses KEY=VALUE environment overrides separated by whitespace, commas, or newlines.
+// Validates POSIX env names ([A-Za-z_][A-Za-z0-9_]*); ignores malformed tokens safely.
+agent_defaults_parse_env_vars :: proc(raw: string, allocator := context.temp_allocator) -> []Agent_Env_Pair {
+	out := make([dynamic]Agent_Env_Pair, 0, 4, allocator)
+	if len(raw) == 0 do return out[:]
+	toks := command_split(raw, context.temp_allocator)
+	for tok in toks {
+		t := strings.trim(tok, ",;")
+		eq := strings.index_byte(t, '=')
+		if eq <= 0 do continue
+		key := t[:eq]
+		val := t[eq + 1:]
+		valid := true
+		for i in 0 ..< len(key) {
+			c := key[i]
+			ok := (c >= 'A' && c <= 'Z') || (c >= 'a' && c <= 'z') || c == '_' || (i > 0 && c >= '0' && c <= '9')
+			if !ok { valid = false; break }
+		}
+		if !valid do continue
+		// Replace duplicate key if already seen (last wins).
+		replaced := false
+		for &p in out {
+			if p.key == key {
+				p.value = strings.clone(val, allocator)
+				replaced = true
+				break
+			}
+		}
+		if !replaced {
+			append(&out, Agent_Env_Pair{key = strings.clone(key, allocator), value = strings.clone(val, allocator)})
+		}
+	}
+	return out[:]
+}
+
+// Applies custom binary_path and per-provider env_vars to a direct-exec argv array.
+// Returns true when a custom binary_path was applied (so PATH auto-resolution should be skipped).
+agent_defaults_apply_argv :: proc(p: Agent_Provider, argv: ^[dynamic]cstring, allocator := context.temp_allocator) -> (custom_bin: bool) {
+	if len(argv) == 0 do return false
+	has_env := string(argv[0]) == "/usr/bin/env"
+	prog_idx := 0
+	if has_env {
+		prog_idx = 1
+		for prog_idx < len(argv) && argv[prog_idx] != nil {
+			s := string(argv[prog_idx])
+			if s == "-u" && prog_idx + 1 < len(argv) { prog_idx += 2; continue }
+			if s == "-i" { prog_idx += 1; continue }
+			if s == "--" { prog_idx += 1; break }
+			if strings.index_byte(s, '=') >= 0 { prog_idx += 1; continue }
+			break
+		}
+	}
+
+	// 1. Custom binary path override
+	if bp_raw := agent_defaults_binary_path(p, context.temp_allocator); len(bp_raw) > 0 && prog_idx < len(argv) && argv[prog_idx] != nil {
+		bp := agent_defaults_expand_path(bp_raw, allocator)
+		if len(bp) > 0 {
+			argv[prog_idx] = strings.clone_to_cstring(bp, allocator)
+			custom_bin = true
+			dir := filepath.dir(bp)
+			if dir == "." do dir = ""
+			path_kv := strings.clone_to_cstring(fmt.tprintf("PATH=%s", cli_composed_path(dir, false, context.temp_allocator)), allocator)
+			if has_env {
+				replaced := false
+				for i in 1 ..< prog_idx {
+					if argv[i] != nil && strings.has_prefix(string(argv[i]), "PATH=") {
+						argv[i] = path_kv
+						replaced = true
+						break
+					}
+				}
+				if !replaced {
+					inject_at(argv, 1, path_kv)
+					prog_idx += 1
+				}
+			} else {
+				inject_at(argv, 0, cstring("/usr/bin/env"), path_kv)
+				has_env = true
+				prog_idx += 2
+			}
+		}
+	}
+
+	// 2. Per-provider custom env vars (direct exec via /usr/bin/env, never a shell)
+	if ev_raw := agent_defaults_env_vars(p, context.temp_allocator); len(ev_raw) > 0 {
+		pairs := agent_defaults_parse_env_vars(ev_raw, context.temp_allocator)
+		for pair in pairs {
+			prefix := fmt.tprintf("%s=", pair.key)
+			kv := strings.clone_to_cstring(fmt.tprintf("%s=%s", pair.key, pair.value), allocator)
+			if has_env {
+				replaced := false
+				for i in 1 ..< prog_idx {
+					if argv[i] != nil && strings.has_prefix(string(argv[i]), prefix) {
+						argv[i] = kv
+						replaced = true
+						break
+					}
+				}
+				if !replaced {
+					inject_at(argv, 1, kv)
+					prog_idx += 1
+				}
+			} else {
+				inject_at(argv, 0, cstring("/usr/bin/env"), kv)
+				has_env = true
+				prog_idx += 2
+			}
+		}
+	}
+	return custom_bin
+}
+
+// ── Live Provider Diagnostics ────────────────────────────────────────────────
+
+agent_diag_get :: proc(p: Agent_Provider, allocator := context.temp_allocator) -> Agent_Diag {
+	when !ODIN_TEST {
+		sync.mutex_lock(&g_agent_diag_mu)
+		defer sync.mutex_unlock(&g_agent_diag_mu)
+	}
+	d := g_agent_diag[p]
+	return Agent_Diag{
+		state   = d.state,
+		path    = len(d.path) > 0 ? strings.clone(d.path, allocator) : "",
+		version = len(d.version) > 0 ? strings.clone(d.version, allocator) : "",
+		custom  = d.custom,
+	}
+}
+
+agent_diag_set_test :: proc(p: Agent_Provider, d: Agent_Diag) {
+	when ODIN_TEST {
+		h := runtime.heap_allocator()
+		delete(g_agent_diag[p].path, h)
+		delete(g_agent_diag[p].version, h)
+		g_agent_diag[p] = Agent_Diag{
+			state   = d.state,
+			path    = len(d.path) > 0 ? strings.clone(d.path, h) : "",
+			version = len(d.version) > 0 ? strings.clone(d.version, h) : "",
+			custom  = d.custom,
+		}
+	}
+}
+
+@(private = "file")
+agent_diag_store :: proc(p: Agent_Provider, d: Agent_Diag) {
+	h := runtime.heap_allocator()
+	when !ODIN_TEST {
+		sync.mutex_lock(&g_agent_diag_mu)
+		defer sync.mutex_unlock(&g_agent_diag_mu)
+	}
+	delete(g_agent_diag[p].path, h)
+	delete(g_agent_diag[p].version, h)
+	g_agent_diag[p] = Agent_Diag{
+		state   = d.state,
+		path    = len(d.path) > 0 ? strings.clone(d.path, h) : "",
+		version = len(d.version) > 0 ? strings.clone(d.version, h) : "",
+		custom  = d.custom,
+	}
+}
+
+@(private = "file")
+agent_diag_clip_ver :: proc(raw: string) -> string {
+	it := raw
+	for ln in strings.split_lines_iterator(&it) {
+		t := strings.trim_space(ln)
+		if len(t) == 0 do continue
+		if len(t) > 44 do t = t[:44]
+		return t
+	}
+	return ""
+}
+
+// Synchronous diagnostic probe for one provider (resolves custom path or PATH, reads --version).
+agent_diag_probe_sync :: proc(p: Agent_Provider) -> Agent_Diag {
+	bin_name := agent_provider_bin_name(p)
+	if len(bin_name) == 0 do return {}
+	custom_raw := agent_defaults_binary_path(p, context.temp_allocator)
+	if len(custom_raw) > 0 {
+		exp := agent_defaults_expand_path(custom_raw, context.temp_allocator)
+		if len(exp) == 0 || !os.exists(exp) {
+			d := Agent_Diag{state = .Custom_Missing, path = exp, custom = true}
+			agent_diag_store(p, d)
+			return d
+		}
+		out, ok := ws_run("", {exp, "--version"})
+		ver := ok ? agent_diag_clip_ver(out) : ""
+		d := Agent_Diag{state = .Ready, path = exp, version = ver, custom = true}
+		agent_diag_store(p, d)
+		return d
+	}
+	found := cli_find_bin(bin_name, wait_shell = false, allocator = context.temp_allocator)
+	if len(found) == 0 {
+		d := Agent_Diag{state = .Not_Found}
+		agent_diag_store(p, d)
+		return d
+	}
+	out, ok := ws_run("", {found, "--version"})
+	ver := ok ? agent_diag_clip_ver(out) : ""
+	d := Agent_Diag{state = .Ready, path = found, version = ver, custom = false}
+	agent_diag_store(p, d)
+	return d
+}
+
+agent_diag_refresh_one_async :: proc(p: Agent_Provider) {
+	when !ODIN_TEST {
+		{
+			sync.mutex_lock(&g_agent_diag_mu)
+			if g_agent_diag[p].state == .Checking {
+				sync.mutex_unlock(&g_agent_diag_mu)
+				return
+			}
+			g_agent_diag[p].state = .Checking
+			sync.mutex_unlock(&g_agent_diag_mu)
+		}
+		if t := thread.create_and_start_with_poly_data(p, proc(prov: Agent_Provider) {
+			defer free_all(context.temp_allocator)
+			_ = agent_diag_probe_sync(prov)
+			diri_os_request_render()
+		}, self_cleanup = true); t == nil {
+			_ = agent_diag_probe_sync(p)
+		}
+	}
+}
+
+agent_diag_refresh_all_async :: proc() {
+	for p in ([3]Agent_Provider{.Claude, .Codex, .Gemini}) {
+		agent_diag_refresh_one_async(p)
+	}
 }
 
 // ── CLI extra-args helpers ──────────────────────────────────────────────────
@@ -351,16 +789,22 @@ effort_parse_or_default :: proc(raw: string) -> (Effort_Level, bool) {
 }
 
 // Serializes all per-agent defaults (including effort from effort.odin) for MCP / CLI / daemon replies.
+// Never includes raw env_vars values — only key names — to avoid leaking secrets in tool output/logs.
 agent_defaults_snapshot_json :: proc(allocator: mem.Allocator = context.temp_allocator) -> string {
 	sb := strings.builder_make(allocator)
 	strings.write_string(&sb, `{"ok":true,"agents":{`)
 	for p, i in ([3]Agent_Provider{.Claude, .Codex, .Gemini}) {
 		if i > 0 do strings.write_byte(&sb, ',')
+		en := agent_defaults_enabled(p)
 		dm := agent_defaults_model(p, context.temp_allocator)
 		ea := agent_defaults_extra_args(p, context.temp_allocator)
+		bp := agent_defaults_binary_path(p, context.temp_allocator)
+		ev := agent_defaults_env_vars(p, context.temp_allocator)
 		ef := effort_selected(p)
 		json_write_str(&sb, provider_name(p))
-		strings.write_string(&sb, `:{"default_model":`)
+		strings.write_string(&sb, `:{"enabled":`)
+		strings.write_string(&sb, en ? "true" : "false")
+		strings.write_string(&sb, `,"default_model":`)
 		json_write_str(&sb, dm)
 		strings.write_string(&sb, `,"inherits_cli_default":`)
 		strings.write_string(&sb, len(dm) == 0 ? "true" : "false")
@@ -368,20 +812,33 @@ agent_defaults_snapshot_json :: proc(allocator: mem.Allocator = context.temp_all
 		json_write_str(&sb, ef == .Default ? "default" : effort_wire(ef))
 		strings.write_string(&sb, `,"extra_args":`)
 		json_write_str(&sb, ea)
-		strings.write_byte(&sb, '}')
+		strings.write_string(&sb, `,"binary_path":`)
+		json_write_str(&sb, bp)
+		strings.write_string(&sb, `,"env_var_keys":[`)
+		for pair, ki in agent_defaults_parse_env_vars(ev, context.temp_allocator) {
+			if ki > 0 do strings.write_byte(&sb, ',')
+			json_write_str(&sb, pair.key)
+		}
+		strings.write_string(&sb, `]}`)
 	}
 	strings.write_string(&sb, "}}")
 	return strings.to_string(sb)
 }
 
-// Combined key of agent-default + per-thread extra_args, used to tell if a warm CLI process
-// must restart because its launch flags changed.
+// Combined key of agent-default + per-thread extra_args, binary_path, and env_vars hash,
+// used to tell if a warm CLI process must restart because its launch config changed.
 agent_defaults_effective_extra_key :: proc(p: Agent_Provider, override_args: string, allocator := context.temp_allocator) -> string {
 	def := agent_defaults_extra_args(p, context.temp_allocator)
-	if len(def) == 0 && len(override_args) == 0 do return ""
-	if len(def) == 0 do return strings.clone(override_args, allocator)
-	if len(override_args) == 0 do return strings.clone(def, allocator)
-	return fmt.aprintf("%s\n%s", def, override_args, allocator = allocator)
+	bp := agent_defaults_binary_path(p, context.temp_allocator)
+	ev := agent_defaults_env_vars(p, context.temp_allocator)
+	if len(def) == 0 && len(override_args) == 0 && len(bp) == 0 && len(ev) == 0 do return ""
+	if len(bp) == 0 && len(ev) == 0 {
+		if len(def) == 0 do return strings.clone(override_args, allocator)
+		if len(override_args) == 0 do return strings.clone(def, allocator)
+		return fmt.aprintf("%s\n%s", def, override_args, allocator = allocator)
+	}
+	eh := len(ev) > 0 ? hash.fnv64a(transmute([]u8)ev) : u64(0)
+	return fmt.aprintf("%s\n%s\n%s\n%x", def, override_args, bp, eh, allocator = allocator)
 }
 
 // Handles `agent_defaults_get` and `agent_defaults_set` on the daemon (used by MCP, CLI, and app).
@@ -393,11 +850,20 @@ agent_defaults_daemon_handle_op :: proc(op: string, obj: json.Object, allocator 
 		// Splice `"ev":"mcp_result",` right after `{`.
 		return strings.concatenate({`{"ev":"mcp_result",`, snap[1:]}, allocator)
 	}
+	// ACP agent enable/disable toggle
+	if acp_id := strings.trim_space(json_obj_str(obj, "acp_agent", "")); len(acp_id) > 0 {
+		agent_defaults_set_acp_enabled(acp_id, json_obj_bool(obj, "enabled", true))
+		snap := agent_defaults_snapshot_json(context.temp_allocator)
+		return strings.concatenate({`{"ev":"mcp_result",`, snap[1:]}, allocator)
+	}
 	// agent_defaults_set
 	raw_agent := strings.trim_space(json_obj_str(obj, "agent", ""))
 	prov, ok_p := agent_provider_parse(raw_agent)
 	if !ok_p {
 		return strings.clone(`{"ev":"mcp_result","ok":false,"error":"Unknown agent (use claude, codex, or gemini)"}`, allocator)
+	}
+	if _, has_en := obj["enabled"]; has_en {
+		agent_defaults_set_enabled(prov, json_obj_bool(obj, "enabled", true))
 	}
 	if _, has_m := obj["default_model"]; has_m {
 		dm := strings.trim_space(json_obj_str(obj, "default_model", ""))
@@ -428,6 +894,12 @@ agent_defaults_daemon_handle_op :: proc(op: string, obj: json.Object, allocator 
 			return strings.to_string(sb)
 		}
 		agent_defaults_set_extra_args(prov, ea)
+	}
+	if _, has_bp := obj["binary_path"]; has_bp {
+		agent_defaults_set_binary_path(prov, json_obj_str(obj, "binary_path", ""))
+	}
+	if _, has_ev := obj["env_vars"]; has_ev {
+		agent_defaults_set_env_vars(prov, json_obj_str(obj, "env_vars", ""))
 	}
 	snap := agent_defaults_snapshot_json(context.temp_allocator)
 	return strings.concatenate({`{"ev":"mcp_result",`, snap[1:]}, allocator)

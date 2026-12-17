@@ -46,6 +46,7 @@ Perm_Mode :: enum u8 {
 PERM_MODE_DEFAULT :: Perm_Mode.Auto
 APPROVAL_TIMEOUT_SEC :: i64(60 * 60)
 APPROVAL_MAX_QUEUE :: 32
+APPROVAL_PREVIEW_MAX :: 16 * 1024
 
 perm_mode_wire :: proc(m: Perm_Mode) -> string {
 	switch m {
@@ -204,17 +205,19 @@ perm_mode_resolved :: proc(m: Perm_Mode) -> Perm_Mode {
 // ── Data model ───────────────────────────────────────────────────────────────
 
 Tool_Approval :: struct {
-	id:          string, // Claude control request_id
-	tool_use_id: string,
-	tool:        string, // Claude tool name
-	title:       string, // "Run a command", "Edit main.odin"
-	detail:      string, // the exact command, or "+3 −1" for an edit
-	reason:      string, // the agent's own words, when it gave any
-	rule_label:  string, // what "Allow always" would allow; "" = no rule possible
-	input:       string, // raw tool input JSON, echoed back on allow (daemon only, not sent to apps)
-	msg_idx:     int,
-	created_at:  i64,
-	acp:         bool, // asked by an ACP agent (Gemini, others): answered through approval_hook.odin
+	id:           string, // Claude control request_id
+	tool_use_id:  string,
+	tool:         string, // Claude tool name
+	title:        string, // "Run a command", "Edit main.odin"
+	detail:       string, // the exact command, or "+3 −1" for an edit
+	reason:       string, // the agent's own words, when it gave any
+	rule_label:   string, // what "Allow always" would allow; "" = no rule possible
+	preview:      string, // bounded unified diff (Edit/Write) or full command/JSON sent to clients
+	preview_path: string, // file path for syntax highlighting Edit/Write previews
+	input:        string, // raw tool input JSON, echoed back on allow (daemon only, not sent to apps)
+	msg_idx:      int,
+	created_at:   i64,
+	acp:          bool, // asked by an ACP agent (Gemini, others): answered through approval_hook.odin
 }
 
 Approval_Rule :: struct {
@@ -232,6 +235,8 @@ tool_approval_destroy :: proc(a: ^Tool_Approval) {
 	delete(a.detail)
 	delete(a.reason)
 	delete(a.rule_label)
+	delete(a.preview)
+	delete(a.preview_path)
 	delete(a.input)
 	a^ = {}
 }
@@ -535,6 +540,101 @@ approval_history_label :: proc(a: ^Tool_Approval) -> string {
 	return a.title
 }
 
+@(private = "file")
+approval_clip_bytes :: proc(s: string, cap: int) -> string {
+	if len(s) <= cap do return s
+	k := cap
+	for k > 0 && (s[k] & 0xC0) == 0x80 do k -= 1
+	return s[:k]
+}
+
+// Builds a bounded client-safe preview payload for rich approval cards:
+// unified diff for Edit/MultiEdit/Write, full command for Bash, pretty JSON for MCP/other tools.
+approval_build_preview :: proc(tool: string, input: json.Object, allocator := context.temp_allocator) -> (preview, path: string) {
+	if input == nil do return "", ""
+	sb: strings.Builder
+	strings.builder_init(&sb, allocator)
+	switch tool {
+	case "Edit":
+		path = json_obj_str(input, "file_path", "")
+		old_s := json_obj_str(input, "old_string", "")
+		new_s := json_obj_str(input, "new_string", "")
+		lines := tool_build_diff_lines(old_s, new_s, "", context.temp_allocator)
+		for l, i in lines {
+			if i > 0 do strings.write_byte(&sb, '\n')
+			switch l.kind {
+			case .Hunk:    strings.write_string(&sb, l.text)
+			case .Context: strings.write_byte(&sb, ' '); strings.write_string(&sb, l.text)
+			case .Del:     strings.write_byte(&sb, '-'); strings.write_string(&sb, l.text)
+			case .Add:     strings.write_byte(&sb, '+'); strings.write_string(&sb, l.text)
+			}
+			if strings.builder_len(sb) >= APPROVAL_PREVIEW_MAX do break
+		}
+		return approval_clip_bytes(strings.to_string(sb), APPROVAL_PREVIEW_MAX), path
+	case "MultiEdit":
+		path = json_obj_str(input, "file_path", "")
+		if ev, ok := input["edits"].(json.Array); ok {
+			first_hunk := true
+			for e, ei in ev {
+				eo := e.(json.Object) or_continue
+				lines := tool_build_diff_lines(json_obj_str(eo, "old_string", ""), json_obj_str(eo, "new_string", ""), "", context.temp_allocator)
+				if len(lines) == 0 do continue
+				if !first_hunk do strings.write_byte(&sb, '\n')
+				first_hunk = false
+				if len(ev) > 1 {
+					fmt.sbprintf(&sb, "@@ edit %d of %d @@\n", ei + 1, len(ev))
+				}
+				for l, i in lines {
+					if i > 0 do strings.write_byte(&sb, '\n')
+					switch l.kind {
+					case .Hunk:    strings.write_string(&sb, l.text)
+					case .Context: strings.write_byte(&sb, ' '); strings.write_string(&sb, l.text)
+					case .Del:     strings.write_byte(&sb, '-'); strings.write_string(&sb, l.text)
+					case .Add:     strings.write_byte(&sb, '+'); strings.write_string(&sb, l.text)
+					}
+					if strings.builder_len(sb) >= APPROVAL_PREVIEW_MAX do break
+				}
+				if strings.builder_len(sb) >= APPROVAL_PREVIEW_MAX do break
+			}
+		}
+		return approval_clip_bytes(strings.to_string(sb), APPROVAL_PREVIEW_MAX), path
+	case "Write":
+		path = json_obj_str(input, "file_path", "")
+		content := json_obj_str(input, "content", "")
+		if len(content) == 0 do return "", path
+		ls := strings.split_lines(content, context.temp_allocator)
+		fmt.sbprintf(&sb, "@@ -0,0 +1,%d @@", len(ls))
+		for ln in ls {
+			strings.write_string(&sb, "\n+")
+			strings.write_string(&sb, ln)
+			if strings.builder_len(sb) >= APPROVAL_PREVIEW_MAX do break
+		}
+		return approval_clip_bytes(strings.to_string(sb), APPROVAL_PREVIEW_MAX), path
+	case "Bash":
+		cmd := strings.trim_space(json_obj_str(input, "command", ""))
+		return approval_clip_bytes(cmd, APPROVAL_PREVIEW_MAX), ""
+	case "WebFetch", "WebSearch":
+		return "", ""
+	case:
+		if len(input) > 0 {
+			if b, err := json.marshal(input, {pretty = true, use_spaces = true, spaces = 2}, allocator); err == nil {
+				return approval_clip_bytes(string(b), APPROVAL_PREVIEW_MAX), ""
+			}
+		}
+	}
+	return "", ""
+}
+
+@(private = "file")
+approval_step_kind :: proc(tool: string) -> Step_Kind {
+	switch {
+	case tool == "Bash":            return .Command
+	case approval_is_edit_tool(tool): return .Edit
+	case tool == "WebFetch" || tool == "WebSearch": return .Web
+	}
+	return .Other
+}
+
 // ── JSON (state_store.odin hooks) ────────────────────────────────────────────
 
 approvals_write_thread_json :: proc(sb: ^strings.Builder, t: ^Store_Thread, for_clients: bool) {
@@ -564,6 +664,14 @@ approvals_write_thread_json :: proc(sb: ^strings.Builder, t: ^Store_Thread, for_
 			strings.write_string(sb, ",\"rule\":")
 			json_write_str(sb, a.rule_label)
 		}
+		if len(a.preview) > 0 {
+			strings.write_string(sb, ",\"preview\":")
+			json_write_str(sb, a.preview)
+		}
+		if len(a.preview_path) > 0 {
+			strings.write_string(sb, ",\"preview_path\":")
+			json_write_str(sb, a.preview_path)
+		}
 		if !for_clients && len(a.input) > 0 {
 			strings.write_string(sb, ",\"input\":")
 			json_write_str(sb, a.input)
@@ -583,17 +691,19 @@ approvals_parse_thread_json :: proc(tobj: json.Object, th: ^Store_Thread) {
 		id := json_obj_str(o, "id", "")
 		if len(id) == 0 do continue
 		append(&th.tool_approvals, Tool_Approval{
-			id          = strings.clone(id),
-			tool_use_id = strings.clone(json_obj_str(o, "tool_use_id", "")),
-			tool        = strings.clone(json_obj_str(o, "tool", "")),
-			title       = strings.clone(json_obj_str(o, "title", "")),
-			detail      = strings.clone(json_obj_str(o, "detail", "")),
-			reason      = strings.clone(json_obj_str(o, "reason", "")),
-			rule_label  = strings.clone(json_obj_str(o, "rule", "")),
-			input       = strings.clone(json_obj_str(o, "input", "")),
-			msg_idx     = json_obj_int(o, "msg_idx", -1),
-			created_at  = json_obj_i64(o, "at", 0),
-			acp         = json_obj_bool(o, "acp", false),
+			id           = strings.clone(id),
+			tool_use_id  = strings.clone(json_obj_str(o, "tool_use_id", "")),
+			tool         = strings.clone(json_obj_str(o, "tool", "")),
+			title        = strings.clone(json_obj_str(o, "title", "")),
+			detail       = strings.clone(json_obj_str(o, "detail", "")),
+			reason       = strings.clone(json_obj_str(o, "reason", "")),
+			rule_label   = strings.clone(json_obj_str(o, "rule", "")),
+			preview      = strings.clone(json_obj_str(o, "preview", "")),
+			preview_path = strings.clone(json_obj_str(o, "preview_path", "")),
+			input        = strings.clone(json_obj_str(o, "input", "")),
+			msg_idx      = json_obj_int(o, "msg_idx", -1),
+			created_at   = json_obj_i64(o, "at", 0),
+			acp          = json_obj_bool(o, "acp", false),
 		})
 	}
 }
@@ -683,6 +793,24 @@ Approval_Decision :: enum u8 {
 	Gone,
 }
 
+approval_decision_wire :: proc(d: Approval_Decision) -> string {
+	switch d {
+	case .Allow:  return "allow"
+	case .Always: return "always"
+	case .Deny, .Timeout, .Gone: // the last two are the daemon's own, never a person's answer
+	}
+	return "deny"
+}
+
+// Anything that isn't plainly a yes is a no.
+approval_decision_parse :: proc(s: string) -> Approval_Decision {
+	switch s {
+	case "allow":  return .Allow
+	case "always": return .Always
+	}
+	return .Deny
+}
+
 @(private = "file")
 approval_settle_words :: proc(dec: Approval_Decision, note: string) -> (answer: string, to_agent: string, denied: bool) {
 	switch dec {
@@ -718,12 +846,59 @@ approvals_settle :: proc(d: ^Daemon, th: ^Store_Thread, qi: int, dec: Approval_D
 		}
 	}
 	if a.msg_idx >= 0 && a.msg_idx < len(th.messages) {
-		append(&th.messages[a.msg_idx].asked, Message_Ask_Answer{
+		msg := &th.messages[a.msg_idx]
+		append(&msg.asked, Message_Ask_Answer{
 			header   = strings.clone(approval_history_label(a)),
 			question = strings.clone(a.detail),
 			answer   = strings.clone(answer),
 			denied   = denied,
 		})
+		// Record an inspectable denied timeline step + Tool_Detail for Claude denials so the
+		// blocked diff/command and user note stay visible in the work log.
+		if denied && dec != .Gone && !a.acp && !cua_ask_is(a.tool) {
+			found_existing := false
+			if len(a.tool_use_id) > 0 {
+				for sidx := len(msg.steps) - 1; sidx >= 0; sidx -= 1 {
+					if existing, ok := tool_detail_get(th.id, a.msg_idx, sidx); ok && existing.tool_id == a.tool_use_id {
+						existing.status = .Denied
+						existing.output = answer
+						sm := step_meta_at(msg.steps[:], msg.step_meta[:], sidx)
+						sm.status = .Denied
+						msg_step_meta_set(msg, sidx, sm)
+						tool_detail_upsert(th.id, existing, true)
+						daemon_broadcast_tool_detail(d, th.id, existing)
+						found_existing = true
+						break
+					}
+				}
+			}
+			if !found_existing {
+				lbl := fmt.tprintf("Denied: %s", approval_history_label(a))
+				kind := approval_step_kind(a.tool)
+				if msg_step_append(msg, lbl, Step_Meta{kind = kind, status = .Denied}) {
+					sidx := len(msg.steps) - 1
+					td := Tool_Detail{
+						msg_idx   = a.msg_idx,
+						step_idx  = sidx,
+						tool_id   = a.tool_use_id,
+						tool_name = a.tool,
+						kind      = kind,
+						status    = .Denied,
+						file_path = a.preview_path,
+						output    = answer,
+					}
+					if kind == .Edit {
+						td.diff_text = a.preview
+					} else if kind == .Command {
+						td.command = len(a.preview) > 0 ? a.preview : a.detail
+					} else {
+						td.command = a.preview
+					}
+					tool_detail_upsert(th.id, td, true)
+					daemon_broadcast_tool_detail(d, th.id, td)
+				}
+			}
+		}
 	}
 	tool_approval_destroy(a)
 	ordered_remove(&th.tool_approvals, qi)
@@ -813,21 +988,24 @@ approvals_daemon_request :: proc(d: ^Daemon, job: ^Daemon_Job, rid, tool, tuid: 
 		return
 	}
 	title, detail, reason := approval_describe(tool, input, req)
+	preview, preview_path := approval_build_preview(tool, input)
 	rule_label := ""
 	if r, ok := approval_rule_for(tool, input); ok && len(project) > 0 do rule_label = approval_rule_button(r)
 	raw := ""
 	if b, err := json.marshal(input, allocator = context.temp_allocator); err == nil do raw = string(b)
 	append(&th.tool_approvals, Tool_Approval{
-		id          = strings.clone(rid),
-		tool_use_id = strings.clone(tuid),
-		tool        = strings.clone(tool),
-		title       = strings.clone(title),
-		detail      = strings.clone(detail),
-		reason      = strings.clone(reason),
-		rule_label  = strings.clone(rule_label),
-		input       = strings.clone(raw),
-		msg_idx     = job.msg_idx,
-		created_at  = diri_now_unix(),
+		id           = strings.clone(rid),
+		tool_use_id  = strings.clone(tuid),
+		tool         = strings.clone(tool),
+		title        = strings.clone(title),
+		detail       = strings.clone(detail),
+		reason       = strings.clone(reason),
+		rule_label   = strings.clone(rule_label),
+		preview      = strings.clone(preview),
+		preview_path = strings.clone(preview_path),
+		input        = strings.clone(raw),
+		msg_idx      = job.msg_idx,
+		created_at   = diri_now_unix(),
 	})
 	daemon_save_state(d)
 	daemon_broadcast_state(d)
@@ -879,11 +1057,7 @@ approvals_daemon_handle_op :: proc(d: ^Daemon, op: string, obj: json.Object) -> 
 		th := &d.state.threads[tidx]
 		qi := approval_find(th, json_obj_str(obj, "id", ""))
 		if qi < 0 do return true // already settled
-		dec := Approval_Decision.Deny
-		switch json_obj_str(obj, "decision", "") {
-		case "allow":  dec = .Allow
-		case "always": dec = .Always
-		}
+		dec := approval_decision_parse(json_obj_str(obj, "decision", ""))
 		if dec == .Always {
 			project := approval_project_for(&d.state, th)
 			input: json.Object
@@ -1005,7 +1179,7 @@ approvals_daemon_tick :: proc(d: ^Daemon, now: i64 = 0) {
 
 // ── App side: client ops ─────────────────────────────────────────────────────
 
-daemon_client_approval_decide :: proc(c: ^Daemon_Client, thread_id, id, decision, note: string) -> bool {
+daemon_client_approval_decide :: proc(c: ^Daemon_Client, thread_id, id: string, decision: Approval_Decision, note: string) -> bool {
 	sb: strings.Builder
 	strings.builder_init(&sb, context.temp_allocator)
 	strings.write_string(&sb, `{"op":"approval_decide","thread_id":`)
@@ -1013,7 +1187,7 @@ daemon_client_approval_decide :: proc(c: ^Daemon_Client, thread_id, id, decision
 	strings.write_string(&sb, `,"id":`)
 	json_write_str(&sb, id)
 	strings.write_string(&sb, `,"decision":`)
-	json_write_str(&sb, decision)
+	json_write_str(&sb, approval_decision_wire(decision))
 	if len(note) > 0 {
 		strings.write_string(&sb, `,"note":`)
 		json_write_str(&sb, note)

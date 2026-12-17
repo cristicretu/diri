@@ -14,12 +14,13 @@ import "core:strings"
 
 Perm_UI :: struct {
 	// Approval card (qa9aa state + last frame's hit rects)
-	card_hit:    FF_Ask_Hit,
-	card_anim:   FF_Ask_Anim,
-	bound_buf:   [96]u8, // id currently bound to card_anim
-	bound_len:   int,
-	sent_buf:    [96]u8, // id of the request already answered, hidden until the state catches up
-	sent_len:    int,
+	card_hit:         FF_Ask_Hit,
+	card_anim:        FF_Ask_Anim,
+	preview_expanded: bool,
+	bound_buf:        [96]u8, // id currently bound to card_anim
+	bound_len:        int,
+	sent_buf:         [96]u8, // id of the request already answered, hidden until the state catches up
+	sent_len:         int,
 	// Mode control + menu
 	ctrl_r:      Rect,
 	menu_open:   bool,
@@ -57,6 +58,7 @@ approval_ui_bind :: proc(u: ^Perm_UI, a: ^Tool_Approval) {
 	if a == nil do return
 	if u.bound_len == len(a.id) && string(u.bound_buf[:u.bound_len]) == a.id do return
 	ff_ask_anim_reset(&u.card_anim)
+	u.preview_expanded = false
 	u.bound_len = copy(u.bound_buf[:], a.id)
 }
 
@@ -85,24 +87,64 @@ approval_ui_build_spec :: proc(live: ^Store_Thread, a: ^Tool_Approval, compact: 
 		header = fmt.tprintf("Approval %d of %d", pos, len(live.tool_approvals))
 	}
 
+	// Build rich syntax-highlighted preview when available.
+	pkind := FF_Ask_Preview_Kind.None
+	ptext := ""
+	plang := Syn_Lang.None
+	pprefix := ""
+	detail := a.detail
+	detail_mono := a.tool == "Bash"
+
+	if approval_is_edit_tool(a.tool) && len(a.preview) > 0 {
+		pkind = .Diff
+		ptext = a.preview
+		plang = syn_lang_for_path(a.preview_path)
+		if live != nil && len(live.cwd) > 0 && strings.has_prefix(detail, live.cwd) {
+			rest := detail[len(live.cwd):]
+			if len(rest) > 0 && rest[0] == '/' do detail = rest[1:]
+		}
+		detail_mono = false
+	} else if a.tool == "Bash" {
+		cmd := len(a.preview) > 0 ? a.preview : a.detail
+		if len(cmd) > 0 {
+			pkind = .Code
+			ptext = cmd
+			plang = .Shell
+			pprefix = "$ "
+			detail = ""
+			detail_mono = false
+		}
+	} else if len(a.preview) > 0 && (a.preview[0] == '{' || a.preview[0] == '[') {
+		pkind = .Code
+		ptext = a.preview
+		plang = .Json
+		detail = ""
+		detail_mono = false
+	}
+
 	return FF_Ask_Spec{
-		header      = header,
-		title       = a.title,
-		detail      = a.detail,
-		detail_mono = a.tool == "Bash",
-		detail_max  = APPR_MAX_DETAIL_LINES,
-		note        = a.reason,
-		note_max    = APPR_MAX_REASON_LINES,
-		options     = opts_buf[:n],
-		compact     = compact,
+		header           = header,
+		title            = a.title,
+		detail           = detail,
+		detail_mono      = detail_mono,
+		detail_max       = APPR_MAX_DETAIL_LINES,
+		preview_kind     = pkind,
+		preview_text     = ptext,
+		preview_lang     = plang,
+		preview_prefix   = pprefix,
+		preview_expanded = g_perm_ui.preview_expanded,
+		note             = a.reason,
+		note_max         = APPR_MAX_REASON_LINES,
+		options          = opts_buf[:n],
+		compact          = compact,
 	}
 }
 
-approval_ui_decide :: proc(app: ^App_State, decision: string, note := "") {
+approval_ui_decide :: proc(app: ^App_State, decision: Approval_Decision, note := "") {
 	live, a := approval_ui_pending(app)
 	if a == nil do return
 	// Hidden only once the answer is on its way: offline, the card stays to be answered again.
-	if !app.client.connected || !daemon_client_approval_decide(&app.client, live.id, a.id, decision, note) do return
+	if !daemon_client_connected(&app.client) || !daemon_client_approval_decide(&app.client, live.id, a.id, decision, note) do return
 	cua_ask_on_decide(a, decision) // cua_ask.odin
 	g_perm_ui.sent_len = copy(g_perm_ui.sent_buf[:], a.id)
 	ff_ask_anim_reset(&g_perm_ui.card_anim)
@@ -115,14 +157,14 @@ approval_ui_pick :: proc(app: ^App_State, a: ^Tool_Approval, idx: int) -> bool {
 	deny_idx := has_always ? 2 : 1
 	switch {
 	case idx == 0:
-		approval_ui_decide(app, "allow")
+		approval_ui_decide(app, .Allow)
 		return true
 	case has_always && idx == 1:
-		approval_ui_decide(app, "always")
+		approval_ui_decide(app, .Always)
 		return true
 	case idx == deny_idx:
 		note := strings.clone(strings.trim_space(field_str(&app.composer_field)), context.temp_allocator)
-		approval_ui_decide(app, "deny", note)
+		approval_ui_decide(app, .Deny, note)
 		if len(note) > 0 do field_clear(&app.composer_field)
 		return true
 	}
@@ -170,6 +212,10 @@ approval_ui_click :: proc(app: ^App_State, mx, my: f32) -> bool {
 	if u.card_hit.card_r.w <= 0 || !rect_contains(u.card_hit.card_r, mx, my) do return false
 	_, a := approval_ui_pending(app)
 	if a == nil do return true
+	if u.card_hit.preview_toggle_r.w > 0 && rect_contains(u.card_hit.preview_toggle_r, mx, my) {
+		u.preview_expanded = !u.preview_expanded
+		return true
+	}
 	for i in 0 ..< u.card_hit.opt_n {
 		if rect_contains(u.card_hit.opt_r[i], mx, my) {
 			_ = approval_ui_pick(app, a, i)
@@ -181,7 +227,6 @@ approval_ui_click :: proc(app: ^App_State, mx, my: f32) -> bool {
 
 // Up/Down move highlight, Enter confirms (defaulting to Allow once), Esc denies.
 approval_ui_handle_key :: proc(app: ^App_State, ev: Event) -> bool {
-	if perm_menu_handle_key(app, ev) do return true
 	if app.beh.overlay_count > 0 || (ev.mods & (MOD_CMD | MOD_CTRL | MOD_ALT)) != 0 do return false
 	_, a := approval_ui_pending(app)
 	if a == nil do return false
@@ -192,7 +237,7 @@ approval_ui_handle_key :: proc(app: ^App_State, ev: Event) -> bool {
 	#partial switch ev.key {
 	case .Escape:
 		note := strings.clone(strings.trim_space(field_str(&app.composer_field)), context.temp_allocator)
-		approval_ui_decide(app, "deny", note)
+		approval_ui_decide(app, .Deny, note)
 		if len(note) > 0 do field_clear(&app.composer_field)
 		return true
 	case .Up, .Down:
@@ -223,7 +268,7 @@ approval_ui_intercept_submit :: proc(app: ^App_State, text: string) -> bool {
 	if a == nil do return false
 	note := strings.trim_space(text)
 	if len(note) == 0 do return true
-	approval_ui_decide(app, "deny", note)
+	approval_ui_decide(app, .Deny, note)
 	field_clear(&app.composer_field)
 	return true
 }
@@ -354,7 +399,7 @@ perm_ui_pick :: proc(app: ^App_State, m: Perm_Mode) {
 	live := app_active_store_thread(app)
 	if live != nil {
 		if p := send_instant_find(&app.client, live.id); p != nil do p.perm = m // not created yet: goes with its first prompt
-		if app.client.connected do _ = daemon_client_set_perm_mode(&app.client, live.id, m)
+		if daemon_client_connected(&app.client) do _ = daemon_client_set_perm_mode(&app.client, live.id, m)
 		live.perm_mode = m // optimistic; the state broadcast confirms
 	} else {
 		g_perm_ui.draft = m
@@ -368,28 +413,26 @@ perm_ui_make_project_default :: proc(app: ^App_State) {
 	gi := perm_menu_project(app, live)
 	if gi < 0 do return
 	m := perm_ui_current(app, live)
-	if app.client.connected do _ = daemon_client_set_project_perm_mode(&app.client, gi, m)
+	if daemon_client_connected(&app.client) do _ = daemon_client_set_project_perm_mode(&app.client, gi, m)
 	app.client.state.groups[gi].perm_mode = m
 	g_perm_ui.menu_open = false
 }
 
-// First look at every press (main.odin, before other handlers): the menu, the control, the card.
+// A press inside the open menu (layers.odin).
+perm_menu_press :: proc(app: ^App_State, mx, my: f32) {
+	u := &g_perm_ui
+	for i in 0 ..< 4 {
+		if rect_contains(u.row_r[i], mx, my) {
+			perm_ui_pick(app, PERM_MENU_MODES[i])
+			return
+		}
+	}
+	if u.proj_r.w > 0 && rect_contains(u.proj_r, mx, my) do perm_ui_make_project_default(app)
+}
+
+// The control, then the request card.
 perm_ui_mouse_down :: proc(app: ^App_State, mx, my: f32, is_home: bool) -> bool {
 	u := &g_perm_ui
-	if u.menu_open {
-		if rect_contains(u.menu_r, mx, my) {
-			for i in 0 ..< 4 {
-				if rect_contains(u.row_r[i], mx, my) {
-					perm_ui_pick(app, PERM_MENU_MODES[i])
-					return true
-				}
-			}
-			if u.proj_r.w > 0 && rect_contains(u.proj_r, mx, my) do perm_ui_make_project_default(app)
-			return true
-		}
-		u.menu_open = false
-		return true
-	}
 	if u.ctrl_r.w > 0 && rect_contains(u.ctrl_r, mx, my) {
 		u.menu_open = true
 		u.hl = -1
@@ -438,7 +481,7 @@ perm_ui_write_send :: proc(sb: ^strings.Builder, c: ^Daemon_Client, thread_id: s
 
 @(rodata) PERM_DEFAULT_CHOICES := [3]Perm_Mode{.Full, .Auto, .Ask}
 
-perm_default_options :: proc(app: ^App_State, out: ^[6]string) -> (count: int, cur_idx: int) {
+perm_default_options :: proc(app: ^App_State, out: ^[SETTINGS_SELECT_MAX]string) -> (count: int, cur_idx: int) {
 	cur := perm_mode_resolved(app.client.state.perm_default)
 	cur_idx = -1
 	for m, i in PERM_DEFAULT_CHOICES {
@@ -452,7 +495,7 @@ perm_default_apply :: proc(app: ^App_State, idx: int) {
 	if idx < 0 || idx >= len(PERM_DEFAULT_CHOICES) do return
 	m := PERM_DEFAULT_CHOICES[idx]
 	app.client.state.perm_default = m // optimistic; the state broadcast confirms
-	if !app.client.connected do return
+	if !daemon_client_connected(&app.client) do return
 	sb := strings.builder_make(context.temp_allocator)
 	strings.write_string(&sb, `{"op":"set_default_perm_mode","mode":`)
 	json_write_str(&sb, perm_mode_wire(m))
@@ -479,14 +522,25 @@ approval_base_project :: proc(path: string) -> string {
 // Returns where the page ends.
 // Rule indices grouped by project, each project once, in the order projects first appear.
 perm_rules_by_project :: proc(rules: []Approval_Rule, allocator := context.temp_allocator) -> []int {
-	order := make([dynamic]int, 0, len(rules), allocator)
+	order := make([]int, len(rules), allocator)
+	group := make([]int, len(rules), context.temp_allocator) // rule -> its project, numbered as met
+	at := make([]int, len(rules) + 1, context.temp_allocator) // project -> where its next rule goes
+	nums := make(map[string]int, 16, context.temp_allocator)
 	for r, i in rules {
-		seen := false
-		for j in order do if rules[j].project == r.project {seen = true; break}
-		if seen do continue
-		for k in i ..< len(rules) do if rules[k].project == r.project do append(&order, k)
+		g, met := nums[r.project]
+		if !met {
+			g = len(nums)
+			nums[r.project] = g
+		}
+		group[i] = g
+		at[g + 1] += 1
 	}
-	return order[:]
+	for g in 1 ..= len(nums) do at[g] += at[g - 1]
+	for g, i in group {
+		order[at[g]] = i
+		at[g] += 1
+	}
+	return order
 }
 
 // Settings › General › Always allowed (its own view), from `y`. Returns where it ends.
@@ -533,7 +587,7 @@ perm_settings_click :: proc(app: ^App_State, mx, my: f32) -> bool {
 	for k in 0 ..< u.rule_n {
 		if !rect_contains(u.rule_x_r[k], mx, my) do continue
 		i := u.rule_idx[k]
-		if i < len(app.client.state.approval_rules) && app.client.connected {
+		if i < len(app.client.state.approval_rules) && daemon_client_connected(&app.client) {
 			_ = daemon_client_approval_rule_remove(&app.client, &app.client.state.approval_rules[i])
 		}
 		return true

@@ -38,6 +38,8 @@ Events_Add_Flow :: struct {
 	open:          bool,
 	kind:          Event_Source_Kind,
 	edit_src:      int, // inline fix-it: 1 + index of the source being completed, 0 = none
+	edit_id:       [64]u8, // that source's id: the index moves when the list changes
+	edit_id_n:     int,
 	created:       bool,
 	name:          [48]u8,
 	name_n:        int,
@@ -209,6 +211,7 @@ events_flow_open_fix :: proc(f: ^Events_Add_Flow, si: int, snap: ^Events_Client_
 	f^ = {}
 	f.kind = s.kind
 	f.edit_src = si + 1
+	set_buf(f.edit_id[:], &f.edit_id_n, s.id)
 	f.focus = 0
 	f.group = -1
 	set_buf(f.name[:], &f.name_n, s.name)
@@ -223,6 +226,20 @@ events_flow_open_fix :: proc(f: ^Events_Add_Flow, si: int, snap: ^Events_Client_
 			field_append_text(&f.fields[0], events_new_secret())
 		}
 	}
+}
+
+// The list is rebuilt on every update from the daemon: finds the source being completed again by
+// its id. False, with the form closed, when it is gone.
+events_flow_follow_source :: proc(f: ^Events_Add_Flow, sources: []Event_Source) -> bool {
+	if f.edit_src <= 0 do return false
+	for &s, i in sources {
+		if s.id != string(f.edit_id[:f.edit_id_n]) do continue
+		f.edit_src = i + 1
+		return true
+	}
+	f^ = {}
+	f.focus = -1
+	return false
 }
 
 @(private = "file")
@@ -309,7 +326,7 @@ events_flow_submit :: proc(f: ^Events_Add_Flow, daemon: ^Daemon_Client) {
 	if !events_flow_valid(f) do return
 	snap := &daemon.events
 	if f.edit_src > 0 {
-		if f.edit_src > len(snap.sources) do return
+		if !events_flow_follow_source(f, snap.sources[:]) do return
 		cl := event_source_clone(&snap.sources[f.edit_src - 1])
 		defer event_source_destroy(&cl)
 		if cl.kind == .Slack {
@@ -355,7 +372,9 @@ events_flow_first_event :: proc(snap: ^Events_Client_Snapshot, name: string) -> 
 // Whether a source is missing what it needs to run, and the human line saying so.
 events_source_fixit :: proc(s: ^Event_Source, loc: Locale) -> (line: string, needs: bool) {
 	if s.kind == .Slack {
-		if len(events_expand_env(s.app_token)) == 0 || len(events_expand_env(s.bot_token)) == 0 {
+		has_socket := len(events_expand_env(s.app_token)) > 0 && len(events_expand_env(s.bot_token)) > 0
+		has_webhook := len(events_expand_env(s.app_token)) == 0 && len(events_expand_env(s.secret)) > 0
+		if !has_socket && !has_webhook {
 			return tr(loc, .Ev_Fix_Slack), true
 		}
 		if s.status == "error" && len(s.last_error) > 0 {

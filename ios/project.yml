@@ -28,6 +28,10 @@ targets:
       path: DiriPhone/Info.plist
       properties:
         CFBundleDisplayName: diri
+        CFBundleURLTypes:
+          - CFBundleURLName: dev.dirijor.ios
+            CFBundleURLSchemes:
+              - diri
         # Exempt: only Apple's URLSession/Keychain, no bundled cryptography
         # (the tunnel is the separately installed Tailscale app).
         ITSAppUsesNonExemptEncryption: false

@@ -84,15 +84,20 @@ mcp_args_line :: proc(args: json.Value, max_len := 200, allocator := context.tem
 	strings.builder_init(&sb, context.temp_allocator)
 	n := 0
 	for k, v in obj {
+		low := strings.to_lower(k, context.temp_allocator)
 		val := ""
-		#partial switch x in v {
-		case json.String:  val = x
-		case json.Integer: val = fmt.tprintf("%d", x)
-		case json.Float:   val = fmt.tprintf("%v", x)
-		case json.Boolean: val = x ? "true" : "false"
-		case:
-			b, err := json.marshal(v, allocator = context.temp_allocator)
-			if err == nil do val = string(b)
+		if strings.contains(low, "token") || strings.contains(low, "secret") || strings.contains(low, "password") || low == "api_key" {
+			val = "••••••••"
+		} else {
+			#partial switch x in v {
+			case json.String:  val = x
+			case json.Integer: val = fmt.tprintf("%d", x)
+			case json.Float:   val = fmt.tprintf("%v", x)
+			case json.Boolean: val = x ? "true" : "false"
+			case:
+				b, err := json.marshal(v, allocator = context.temp_allocator)
+				if err == nil do val = string(b)
+			}
 		}
 		if n > 0 do strings.write_string(&sb, ", ")
 		fmt.sbprintf(&sb, "%s: %s", k, val)
@@ -210,6 +215,10 @@ test_agy_tool_labels_never_say_tool :: proc(t: ^testing.T) {
 	testing.expect_value(t, agy_tool_label("generate_image", nil), "Generate image")
 	testing.expect(t, agy_error_is_denial("permission check failed for mcp \"fake/ping\": user denied permission for mcp(fake/ping)"))
 	testing.expect_value(t, mcp_args_line(v.(json.Object)["Arguments"]), "app: Safari")
+	v3, _ := json.parse(transmute([]u8)string(`{"kind":"slack","app_token":"xapp-secret-1","bot_token":"xoxb-secret-2","secret":"shh"}`), allocator = context.temp_allocator)
+	redacted := mcp_args_line(v3)
+	testing.expect(t, !strings.contains(redacted, "xapp-secret-1") && !strings.contains(redacted, "xoxb-secret-2") && !strings.contains(redacted, "shh"), "mcp_args_line redacts secrets")
+	testing.expect(t, strings.contains(redacted, "kind: slack") && strings.contains(redacted, "••••••••"), "mcp_args_line keeps non-secret fields")
 }
 
 @(private = "file")

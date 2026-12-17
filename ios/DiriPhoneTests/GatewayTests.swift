@@ -44,6 +44,60 @@ final class GatewayTests: XCTestCase {
         XCTAssertNotNil(store.items[GatewayStore.legacyAccount], "a failed write must not unpair the phone")
     }
 
+    /// Bytes an app from before versions left, typed out here so no change to
+    /// the live types can change them.
+    func testAListFromBeforeVersionsIsBroughtForward() throws {
+        let store = MemoryStore()
+        store.items[GatewayStore.listAccount] = Data(#"""
+        [{"id":"g-1","name":"Studio","endpoint":{"baseURL":"http://100.90.0.2:7380","token":"one"}},
+         {"id":"g-2","name":"forge","endpoint":{"baseURL":"http://forge:7380","token":"two"}}]
+        """#.utf8)
+        let expected = [Gateway(id: "g-1", name: "Studio", endpoint: endpoint("100.90.0.2", token: "one")),
+                        Gateway(id: "g-2", name: "forge", endpoint: endpoint("forge", token: "two"))]
+
+        XCTAssertEqual(GatewayStore.load(from: store), expected)
+
+        let stored = try XCTUnwrap(store.items[GatewayStore.listAccount])
+        XCTAssertEqual(try Stored.version(of: stored), 1, "written back in the new shape")
+        XCTAssertEqual(GatewayStore.load(from: store), expected, "and read the same from it")
+        XCTAssertNil(store.items[GatewayStore.unreadableAccount])
+    }
+
+    func testAListThatCannotBeRewrittenIsStillUsed() {
+        let store = MemoryStore()
+        let old = Data(#"[{"id":"g","name":"Studio","endpoint":{"baseURL":"http://mac:7380","token":"t"}}]"#.utf8)
+        store.items[GatewayStore.listAccount] = old
+        store.failWrites = true
+        XCTAssertEqual(GatewayStore.load(from: store).map(\.name), ["Studio"])
+        XCTAssertEqual(store.items[GatewayStore.listAccount], old, "the old list is untouched")
+    }
+
+    func testAListThatCannotBeReadIsPutAside() {
+        for bad in [#"[{"id":"g","name":"Studio"}]"#, #"{"schemaVersion":1,"gateways":[{"id":4}]}"#, #"{"schemaVersion":1,"gat"#, #"{"schemaVersion":-1}"#] {
+            let store = MemoryStore()
+            store.items[GatewayStore.listAccount] = Data(bad.utf8)
+            XCTAssertEqual(GatewayStore.load(from: store), [], bad)
+            XCTAssertEqual(store.items[GatewayStore.unreadableAccount], Data(bad.utf8), "kept as it was")
+
+            let paired = [Gateway(name: "Studio", endpoint: endpoint("mac"))]
+            XCTAssertTrue(GatewayStore.save(paired, to: store))
+            XCTAssertEqual(GatewayStore.load(from: store), paired)
+            XCTAssertEqual(store.items[GatewayStore.unreadableAccount], Data(bad.utf8), "and still there after pairing again")
+
+            GatewayStore.save([], to: store)
+            XCTAssertTrue(store.items.isEmpty, "removing the last Mac leaves no token behind")
+        }
+    }
+
+    func testAListFromALaterDiriIsLeftAlone() {
+        let store = MemoryStore()
+        let later = Data(#"{"schemaVersion":2,"macs":[]}"#.utf8)
+        store.items[GatewayStore.listAccount] = later
+        XCTAssertEqual(GatewayStore.load(from: store), [])
+        XCTAssertEqual(store.items[GatewayStore.listAccount], later)
+        XCTAssertEqual(store.items[GatewayStore.unreadableAccount], later)
+    }
+
     func testListWinsOverLegacyAndEmptyStoreIsEmpty() throws {
         let store = MemoryStore()
         XCTAssertEqual(GatewayStore.load(from: store), [])
@@ -112,7 +166,7 @@ final class GatewayTests: XCTestCase {
             SessionRecord(id: id, kind: .claudeCode, foregroundAgent: nil, cwd: "/r", projectID: "p",
                           worktreePath: nil, gitBranch: nil, title: id, status: .idle, needsInput: nil,
                           parent: nil, createdAt: 1, updatedAt: 1, lastSeenAt: nil, pinned: false,
-                          archivedAt: nil, host: nil, hibernation: nil)
+                          archivedAt: nil, host: nil, hibernation: nil, surface: .chat, origin: .odin)
         }
         let mac = Gateway(name: "Mac", endpoint: endpoint("mac"))
         let forge = Gateway(name: "forge", endpoint: endpoint("forge"))

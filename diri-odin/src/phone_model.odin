@@ -87,9 +87,9 @@ phone_files :: proc() -> ^Phone_Files {
 	f.remotes, f.hosts, f.notes = nil, nil, nil
 	ui := fmt.tprintf("%s/ui-state.json", dir)
 	_, f.ui_mtime = stat_stamp(ui)
-	if data, err := os.read_entire_file_from_path(ui, context.temp_allocator); err == nil do read_views(f, data, al)
-	if data, err := os.read_entire_file_from_path(fmt.tprintf("%s/remote-sessions.json", dir), context.temp_allocator); err == nil do f.remotes = remote_parse_sessions(data, al)[:]
-	if data, err := os.read_entire_file_from_path(fmt.tprintf("%s/hosts.json", dir), context.temp_allocator); err == nil do f.hosts = remote_parse_hosts(data, al)[:]
+	if root, _ := store_read(.Ui_State, ui); root != nil do read_views(f, root, al)
+	if root, _ := store_read(.Remote_Sessions, fmt.tprintf("%s/remote-sessions.json", dir)); root != nil do f.remotes = remote_sessions_from_json(root, al)[:]
+	if root, _ := store_read(.Hosts, fmt.tprintf("%s/hosts.json", dir)); root != nil do f.hosts = remote_hosts_from_json(root, al)[:]
 	read_notes(f, al)
 	f.styles = phone_styles_read(dir, al)
 	phone_d1_load(&f.d1, dir, al)
@@ -109,29 +109,9 @@ phone_files_reset :: proc() {
 }
 
 @(private = "file")
-read_views :: proc(f: ^Phone_Files, data: []u8, al: mem.Allocator) {
-	st: Ui_View_Store
-	st.entries = make(map[string]Ui_Thread_View, 64, context.temp_allocator)
-	v, err := json.parse(data, allocator = context.temp_allocator)
-	if err != .None do return
-	root, _ := v.(json.Object)
+read_views :: proc(f: ^Phone_Files, root: json.Object, al: mem.Allocator) {
 	threads, _ := root["threads"].(json.Object)
-	for id, ev in threads {
-		eo := ev.(json.Object) or_continue
-		view := Ui_Thread_View{
-			last_viewed_at  = json_obj_i64(eo, "last_viewed_at", 0),
-			forced_unread   = json_obj_bool(eo, "unread", false),
-			snoozed_until   = json_obj_i64(eo, "snoozed_until", 0),
-			snoozed_at      = json_obj_i64(eo, "snoozed_at", 0),
-			snooze_q        = json_obj_bool(eo, "snooze_q", false),
-			woke_at         = json_obj_i64(eo, "woke_at", 0),
-			viewed_at       = json_obj_i64(eo, "viewed_at", 0),
-			settled_at      = json_obj_i64(eo, "settled_at", 0),
-			settled_working = json_obj_bool(eo, "settled_working", false),
-			unsettled_at    = json_obj_i64(eo, "unsettled_at", 0),
-		}
-		f.views[strings.clone(id, al)] = view
-	}
+	for id, ev in threads do if eo, ok := ev.(json.Object); ok do f.views[strings.clone(id, al)] = ui_thread_view_from_json(eo)
 }
 
 @(private = "file")
@@ -397,6 +377,8 @@ chat_needs :: proc(sb: ^strings.Builder, th: ^Store_Thread) -> bool {
 		kv_str(sb, "detail", phone_clip(a.detail, 8000))
 		kv_str(sb, "reason", phone_clip(a.reason, 2000))
 		kv_str(sb, "ruleLabel", a.rule_label)
+		if len(a.preview) > 0 do kv_str(sb, "preview", phone_clip(a.preview, 8000))
+		if len(a.preview_path) > 0 do kv_str(sb, "previewPath", a.preview_path)
 		fmt.sbprintf(sb, `,"createdAt":%d},"approvalCount":%d`, a.created_at * 1000, len(th.tool_approvals))
 		return true
 	}
@@ -422,7 +404,7 @@ list_chats :: proc(d: ^Daemon, l: ^Phone_List) {
 	now := diri_now_unix()
 	for &th in d.state.threads {
 		if th.closed_bg || (len(l.only) > 0 && th.id != l.only) do continue
-		if len(th.kind) > 0 && th.kind != "chat" do continue
+		if th.kind == .Other do continue
 		view, known := l.files.views[th.id]
 		send_at, run := sbg_thread_send_times(&th)
 		busy := thread_working(&th) || len(th.queued) > 0
@@ -445,7 +427,10 @@ list_chats :: proc(d: ^Daemon, l: ^Phone_List) {
 		strings.write_string(&sb, `,"model":{"id":`)
 		phone_json_str(&sb, th.model_id)
 		kv_str(&sb, "label", spec.label)
+		if eff := phone_effort(spec); eff != .Default do kv_str(&sb, "effort", effort_wire(eff))
 		strings.write_byte(&sb, '}')
+		kv_str(&sb, "permMode", perm_mode_wire(perm_mode_resolved(perm_mode_for_thread(&d.state, &th))))
+		if view.snoozed_until > now do fmt.sbprintf(&sb, `,"snoozedUntil":%d`, view.snoozed_until * 1000)
 		if !chat_needs(&sb, &th) do strings.write_string(&sb, busy ? `,"status":{"working":{}}` : `,"status":{"idle":{}}`)
 		#reverse for &m in th.messages do if !m.from_user && len(m.text) > 0 {
 			kv_str(&sb, "preview", phone_preview(m.text, 200))
@@ -531,7 +516,7 @@ phone_list_project :: proc(l: ^Phone_List, id, name, root: string, host := "") {
 // A row's project. Terminals, notes, sessions on hosts and Diri 1.0's rows can sit in a folder that is
 // no project of the Mac's; the phone still needs its name, and its icon when it is on this Mac.
 phone_list_saw_project :: proc(l: ^Phone_List, project, host: string) {
-	if !strings.has_prefix(project, "/") || project in l.listed do return
+	if !path_abs(project) || project in l.listed do return
 	if l.unlisted == nil do l.unlisted = make(map[string]string, 16, l.al)
 	if project in l.unlisted do return
 	l.unlisted[strings.clone(project, l.al)] = strings.clone(host, l.al)
@@ -793,7 +778,9 @@ phone_write_value :: proc(sb: ^strings.Builder, v: json.Value) {
 	switch x in v {
 	case json.Null: strings.write_string(sb, "null")
 	case json.Integer: fmt.sbprintf(sb, "%d", x)
-	case json.Float: fmt.sbprintf(sb, "%v", x)
+	case json.Float:
+		if abs(x) < 1 << 53 && x == json.Float(i64(x)) do fmt.sbprintf(sb, "%d", i64(x)) // a time, not 1.79e+09
+		else do fmt.sbprintf(sb, "%v", x)
 	case json.Boolean: fmt.sbprintf(sb, "%v", x)
 	case json.String: phone_json_str(sb, x)
 	case json.Array:
@@ -820,29 +807,29 @@ phone_write_value :: proc(sb: ^strings.Builder, v: json.Value) {
 
 Phone_Mark :: enum u8 {
 	Seen,
+	Unread,
 	Settle,
 	Unsettle,
+	Snooze,
+	Wake,
 }
 
 // Main loop. `id` is the phone's id of the row.
-phone_mark_row :: proc(d: ^Daemon, id: string, surface: Phone_Surface, mark: Phone_Mark) -> bool {
+phone_mark_row :: proc(d: ^Daemon, id: string, surface: Phone_Surface, mark: Phone_Mark, until: i64 = 0) -> bool {
 	term := surface == .Term && !strings.has_prefix(id, REMOTE_ID_PREFIX)
-	names := [Phone_Mark]string{.Seen = "seen", .Settle = "settle", .Unsettle = "unsettle"}
-	if phone_tell_app(d, names[mark], term ? "dt" : "id", id) do return true
+	names := [Phone_Mark]string{.Seen = "seen", .Unread = "unread", .Settle = "settle", .Unsettle = "unsettle", .Snooze = "snooze", .Wake = "wake"}
+	extra := mark == .Snooze ? fmt.tprintf(`,"until":%d`, until) : ""
+	if phone_tell_app(d, names[mark], term ? "dt" : "id", id, extra) do return true
 	if mark == .Unsettle || mark == .Settle do if ti := store_find_thread(&d.state, id); ti >= 0 && mark == .Unsettle && d.state.threads[ti].archived {
 		d.state.threads[ti].archived = false
 		daemon_save_state(d)
 	}
 	path := fmt.tprintf("%s/ui-state.json", phone_data_dir())
-	root: json.Object
-	if data, err := os.read_entire_file_from_path(path, context.temp_allocator); err == nil {
-		v, perr := json.parse(data, allocator = context.temp_allocator)
-		if perr != .None do return false // never replace a file that couldn't be read
-		root, _ = v.(json.Object)
-	}
+	root, read := store_read(.Ui_State, path)
 	if root == nil {
+		if read != .Missing do return false // never replace a file that couldn't be read
 		root = make(json.Object, 4, context.temp_allocator)
-		root["version"] = json.Integer(1)
+		root["version"] = json.Integer(STORE_VERSION[.Ui_State])
 	}
 	threads, has := root["threads"].(json.Object)
 	if !has do threads = make(json.Object, 4, context.temp_allocator)
@@ -854,6 +841,8 @@ phone_mark_row :: proc(d: ^Daemon, id: string, surface: Phone_Surface, mark: Pho
 	case .Seen:
 		e["last_viewed_at"] = json.Integer(now)
 		e["unread"] = json.Boolean(false)
+	case .Unread:
+		e["unread"] = json.Boolean(true)
 	case .Settle:
 		e["settled_at"] = json.Integer(now)
 		working := false
@@ -864,6 +853,16 @@ phone_mark_row :: proc(d: ^Daemon, id: string, surface: Phone_Surface, mark: Pho
 		e["settled_at"] = json.Integer(0)
 		e["settled_working"] = json.Boolean(false)
 		e["unsettled_at"] = json.Integer(now)
+	case .Snooze:
+		e["snoozed_until"] = json.Integer(until)
+		e["snoozed_at"] = json.Integer(now)
+		e["woke_at"] = json.Integer(0)
+		e["settled_at"] = json.Integer(0)
+		e["settled_working"] = json.Boolean(false)
+	case .Wake:
+		e["snoozed_until"] = json.Integer(0)
+		e["snoozed_at"] = json.Integer(0)
+		e["woke_at"] = json.Integer(0)
 	}
 	if _, ok := e["last_viewed_at"]; !ok do e["last_viewed_at"] = json.Integer(1)
 	threads[key] = e

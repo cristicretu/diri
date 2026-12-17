@@ -158,6 +158,7 @@ Note_Editor_State :: struct {
 	loaded:               bool,
 	doc:                  Note_Doc,
 	scroll:               Scroll_Area,
+	anchor:               Scroll_Anchor, // notes_anchor.odin; id: the block's, hashed
 	editing_title:        bool,
 	title_field:          Text_Field,
 	active_block_idx:     int, // -1 when editing title or none
@@ -170,8 +171,8 @@ Note_Editor_State :: struct {
 	drag_start_y:         f32,
 	slash:                Note_Slash_Menu_State,
 	dirty:                bool,
-	last_edit_sec:        f32,
-	last_disk_check_sec:  f32,
+	last_edit_sec:        f64,
+	last_disk_check_sec:  f64,
 	saved_flash_sec:      f32,
 	agent_sync_flash_sec: f32,
 
@@ -195,7 +196,8 @@ Note_Editor_State :: struct {
 	content_x:            f32,
 	content_w:            f32,
 	last_compact:         bool,
-	disk_stamp:           u64, // note_doc_stamp at the last external-change check
+	disk_stamp:           u64, // note_doc_stamp of the file as last read or written here
+	base:                 Note_Doc, // the note as last read or written here (notes_merge.odin)
 	blk:                  Note_Block_Ui, // block selection, marquee, group drag, undo (notes_blocks.odin)
 }
 
@@ -213,7 +215,6 @@ note_set_field_text :: proc(f: ^Text_Field, text: string, cursor_at_end: bool = 
 	}
 	f.sel_anchor = -1
 	f.cursor_active = true
-	f.select_all = false
 }
 
 note_commit_active_field :: proc(ed: ^Note_Editor_State) {
@@ -272,7 +273,7 @@ note_focus_block :: proc(ed: ^Note_Editor_State, idx: int, edit_detail: bool = f
 	}
 }
 
-note_mark_dirty :: proc(ed: ^Note_Editor_State, elapsed_sec: f32) {
+note_mark_dirty :: proc(ed: ^Note_Editor_State, elapsed_sec: f64) {
 	if ed == nil do return
 	ed.dirty = true
 	ed.last_edit_sec = elapsed_sec
@@ -292,7 +293,9 @@ note_save_now :: proc(ed: ^Note_Editor_State) -> bool {
 		delete(ed.doc.last_editor)
 		ed.doc.last_editor = cloned
 	}
+	if note_take_disk(ed) do ed.agent_sync_flash_sec = 2.8 // keep what was written since (notes_merge.odin)
 	if note_doc_save(&ed.doc) {
+		note_base_set(ed)
 		ed.dirty = false
 		ed.saved_flash_sec = 1.8
 		return true
@@ -332,6 +335,7 @@ note_editor_open :: proc(ed: ^Note_Editor_State, note_id: string, title_fallback
 		_ = note_insert_block(&ed.doc, 0, .Paragraph, "")
 	}
 
+	note_base_set(ed)
 	note_set_field_text(&ed.title_field, note_title_field_text(ed.doc.title), true)
 	ed.loaded = true
 	ed.editing_title = false
@@ -350,6 +354,7 @@ note_editor_free_ui :: proc(ed: ^Note_Editor_State) {
 	delete(ed.geom)
 	ed.geom = nil
 	note_block_ui_destroy(&ed.blk)
+	note_doc_destroy(&ed.base)
 }
 
 note_editor_destroy :: proc(ed: ^Note_Editor_State) {
@@ -368,58 +373,22 @@ note_editor_destroy :: proc(ed: ^Note_Editor_State) {
 	}
 }
 
-note_editor_sync_disk :: proc(ed: ^Note_Editor_State, elapsed_sec: f32) {
+note_editor_sync_disk :: proc(ed: ^Note_Editor_State, elapsed_sec: f64) {
 	if ed == nil || !ed.loaded do return
+	// Blocks stay put under a drag.
+	if ed.drag_active || ed.blk.press != .None || ed.blk.tbl_op.kind != .None do return
 
-	// 1. Silent debounced atomic auto-save (~0.35s after last user edit)
-	if ed.dirty && (elapsed_sec - ed.last_edit_sec) >= 0.35 {
-		_ = note_save_now(ed)
+	// Saves ~0.35s after the last edit.
+	if ed.dirty {
+		if elapsed_sec - ed.last_edit_sec < 0.35 do return
+		if !note_save_now(ed) do ed.last_edit_sec = elapsed_sec + 2 // a full disk: try again in a while
 		return
 	}
 
-	// 2. Live external reload when an Agent MCP call bumps disk version
-	if !ed.dirty && (elapsed_sec - ed.last_disk_check_sec) >= 0.75 {
-		ed.last_disk_check_sec = elapsed_sec
-		stamp := note_doc_stamp(ed.doc.id)
-		if stamp == ed.disk_stamp do return // unchanged on disk: no read, no parse
-		ed.disk_stamp = stamp
-		if disk_ver, ok := note_doc_peek_version(ed.doc.id); ok && disk_ver > ed.doc.version {
-			fresh: Note_Doc
-			if note_doc_load(ed.doc.id, &fresh) {
-				prev_block_id := ""
-				if ed.active_block_idx >= 0 && ed.active_block_idx < len(ed.doc.blocks) {
-					prev_block_id = strings.clone(ed.doc.blocks[ed.active_block_idx].id, context.temp_allocator)
-				}
-				was_title := ed.editing_title
-				was_detail := ed.editing_detail
-
-				note_doc_destroy(&ed.doc)
-				ed.doc = fresh
-				note_bsel_clear(ed)
-				note_set_field_text(&ed.title_field, note_title_field_text(ed.doc.title), true)
-
-				if was_title {
-					ed.editing_title = true
-					ed.active_block_idx = -1
-				} else if len(prev_block_id) > 0 {
-					new_idx := note_find_block(&ed.doc, prev_block_id)
-					if new_idx < 0 && len(ed.doc.blocks) > 0 {
-						new_idx = clamp(ed.active_block_idx, 0, len(ed.doc.blocks) - 1)
-					}
-					ed.active_block_idx = -1
-					if new_idx >= 0 {
-						note_focus_block(ed, new_idx, was_detail, -1)
-					}
-				} else {
-					ed.active_block_idx = -1
-				}
-				ed.slash.open = false
-				ed.agent_sync_flash_sec = 2.8
-			} else {
-				note_doc_destroy(&fresh)
-			}
-		}
-	}
+	// Follows what an agent or the phone writes.
+	if elapsed_sec - ed.last_disk_check_sec < 0.75 do return
+	ed.last_disk_check_sec = elapsed_sec
+	if note_take_disk(ed) do ed.agent_sync_flash_sec = 2.8
 }
 
 // ── Slash Command Menu Logic ─────────────────────────────────────────────────
@@ -471,7 +440,7 @@ note_slash_open :: proc(ed: ^Note_Editor_State, block_idx, slash_byte_pos: int, 
 }
 
 @(private = "file")
-note_slash_apply_selected :: proc(ed: ^Note_Editor_State, elapsed_sec: f32) -> bool {
+note_slash_apply_selected :: proc(ed: ^Note_Editor_State, elapsed_sec: f64) -> bool {
 	if ed == nil || !ed.slash.open || ed.slash.filtered_count <= 0 do return false
 	sel := clamp(ed.slash.selected, 0, ed.slash.filtered_count - 1)
 	item := NOTE_SLASH_ITEMS[ed.slash.filtered[sel]]
@@ -709,7 +678,7 @@ note_editor_handle_event :: proc(
 	ed: ^Note_Editor_State,
 	ev: Event,
 	vp: Rect,
-	elapsed_sec: f32,
+	elapsed_sec: f64,
 ) -> (consumed: bool, title_changed: bool) {
 	if ed == nil || !ed.loaded do return false, false
 
@@ -727,7 +696,7 @@ note_editor_handle_event :: proc(
 		}
 		if rect_contains(vp, ev.x, ev.y) {
 			if note_table_scroll(ed, ev) do return true, false
-			scroll_area_wheel(&ed.scroll, ev.dy, body_vp.h)
+			scroll_area_wheel(&ed.scroll, ev.dy, body_vp.h, ev.phase)
 			return true, false
 		}
 		return false, false
@@ -1631,7 +1600,6 @@ note_block_gap_before :: proc(
 }
 
 // Measures or draws a single block at `(col_x, y)` with width `col_w`, returning rendered height.
-@(private = "file")
 draw_or_measure_note_block :: proc(
 	dl: ^Draw_List,
 	ed: ^Note_Editor_State,
@@ -2194,7 +2162,15 @@ draw_note_editor :: proc(
 
 	body_clip_old := clip_push(dl, body_vp)
 
-	start_y := body_vp.y + 44.0 - ed.scroll.offset
+	compact_bit: u64 = ed.last_compact ? 1 : 0
+	width_bits := u64(transmute(u32)col_w) | (u64(transmute(u32)ts.body_pt) << 32) ~ (compact_bit << 63)
+	anim |= scroll_area_step(&ed.scroll, body_vp.h, dt)
+	if !ed.editing_title {
+		untitled := note_title_is_default(ed.doc.title)
+		_, t_h := measure_text_wrapped(untitled ? NOTE_UNTITLED : ed.doc.title, max(80.0, col_w), ts.display_pt, ts.display_lh, .Bold)
+		note_anchor_frame(ed, 44.0 + max(ts.display_lh, t_h), col_x, col_w, width_bits, body_vp, th, sm, focused)
+	}
+	start_y := body_vp.y + 44.0 - scroll_shown(&ed.scroll)
 	y := start_y
 
 	// ── 2. Display Page Title (28/34 Bold, compact 24/30 Bold) ──────────────
@@ -2221,8 +2197,6 @@ draw_note_editor :: proc(
 	num_counters: [5]int
 	max_draw_blocks := len(ed.doc.blocks)
 	ed.block_rect_count = max_draw_blocks
-	compact_bit: u64 = ed.last_compact ? 1 : 0
-	width_bits := u64(transmute(u32)col_w) | (u64(transmute(u32)ts.body_pt) << 32) ~ (compact_bit << 63)
 	// Blocks outside this band are laid out from their cached height and never drawn, so a long
 	// note costs the same per frame as a short one (the active block is always measured live).
 	vis_top := body_vp.y - 40.0
@@ -2230,6 +2204,7 @@ draw_note_editor :: proc(
 
 	prev_kind: Note_Block_Kind
 	prev_indent := 0
+	anchored := false
 	for i in 0 ..< max_draw_blocks {
 		b := &ed.doc.blocks[i]
 		y += note_block_gap_before(prev_kind, i > 0, b.kind, ts, prev_indent, b.indent)
@@ -2264,6 +2239,7 @@ draw_note_editor :: proc(
 		}
 		br := Rect{col_x, y, col_w, b.kind == .Divider ? 1.0 : max(ts.body_lh, blk_h)}
 		ed.geom[i].block = br
+		note_anchor_note(ed, i, br.y, br.h, body_vp, &anchored)
 
 		// Hover row band includes left-margin handle gutter so moving mouse onto grip never flickers.
 		band_pad: f32 = b.kind == .Divider ? 8.0 : 2.0
@@ -2346,6 +2322,10 @@ draw_note_editor :: proc(
 
 	// Update scroll content height
 	ed.scroll.content_h = max(0.0, (y - start_y) + 48.0)
+	if to := scroll_anchor_clamp(&ed.anchor, ed.scroll.offset, ed.scroll.content_h - body_vp.h); to != ed.scroll.offset {
+		ed.scroll.offset = to
+		anim = true
+	}
 
 	dl.clip = body_clip_old
 
@@ -2374,7 +2354,7 @@ note_block_at_y :: proc(ed: ^Note_Editor_State, y: f32) -> int {
 
 // A click (no drag) in open space: beside a block focuses that block; below the last block focuses
 // a trailing empty paragraph, adding one when needed.
-note_click_empty :: proc(ed: ^Note_Editor_State, x, y: f32, elapsed_sec: f32) {
+note_click_empty :: proc(ed: ^Note_Editor_State, x, y: f32, elapsed_sec: f64) {
 	if hit := note_block_at_y(ed, y); hit >= 0 {
 		if ed.doc.blocks[hit].kind != .Divider do note_focus_block(ed, hit, false, -1)
 		return
@@ -2393,7 +2373,7 @@ note_click_empty :: proc(ed: ^Note_Editor_State, x, y: f32, elapsed_sec: f32) {
 }
 
 // Commits the active field after an edit made outside the editor (undo/redo from edit_commands.odin).
-note_editor_after_external_edit :: proc(ed: ^Note_Editor_State, elapsed_sec: f32) {
+note_editor_after_external_edit :: proc(ed: ^Note_Editor_State, elapsed_sec: f64) {
 	note_commit_active_field(ed)
 	note_mark_dirty(ed, elapsed_sec)
 }

@@ -1,0 +1,7 @@
+{
+  "manifest_version": 3,
+  "name": "Autofill fixture",
+  "version": "1.0",
+  "content_scripts": [{ "matches": ["<all_urls>"], "js": ["fill.js"], "run_at": "document_start" }],
+  "web_accessible_resources": [{ "resources": ["menu.html"], "matches": ["<all_urls>"] }]
+}

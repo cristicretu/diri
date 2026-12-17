@@ -29,14 +29,16 @@ SUB_DOCK_FACE :: f32(18.0)
 SUB_DOCK_FACE_STEP :: f32(22.0) // 4 pt apart: separate faces, not a pile of coins
 SUB_DOCK_MAX_FACES :: 5
 SUB_SHEET_W :: f32(460.0)
+SUB_SHEET_DETAIL_W :: f32(560.0)
+SUB_SHEET_DETAIL_HEAD_H :: f32(46.0)
 SUB_SHEET_ROW_H :: f32(54.0)
 SUB_SHEET_DONE_ROW_H :: f32(40.0)
 SUB_SHEET_FOLD_H :: f32(34.0)
 SUB_SHEET_CHILD_H :: f32(20.0)
 SUB_SHEET_MAX_CHILDREN :: 8
-FACE_EASE_SECS :: f32(0.6)
+FACE_EASE_SECS :: 0.6
 FACE_EASE_HZ :: f64(2.5) // eases are drawn on one shared 400 ms grid: two frames per step
-FACE_EASE_MIN_SECS :: f32(0.2)
+FACE_EASE_MIN_SECS :: 0.2
 FACE_STEP :: f32(0.15) // small enough that each of those two frames moves the pattern under a pixel
 SUB_SHEET_OPEN_SECS :: f32(0.2)
 SUB_SHEET_CLOSE_SECS :: f32(0.15)
@@ -54,7 +56,7 @@ Sub_Dock_Item :: struct {
 Face_Flow :: struct {
 	children: int,
 	from, to: f32,
-	t0, t1:   f32, // app clock when the current ease began and when it ends
+	t0, t1:   f64, // app clock when the current ease began and when it ends
 	init:     bool,
 }
 
@@ -69,9 +71,13 @@ Sub_Dock :: struct {
 	open:        bool,
 	open_t:      f32, // 0 closed .. 1 open (drawn with ease-out)
 	src_mi:      int, // -1 = the dock's own set; else the sheet lists that message's subagents
+	inspecting:  bool,
+	inspect_mi:  int, // detail inspector mode for one subagent row
+	inspect_ri:  int,
+	back_r:      Rect,
 	done_open:   bool,
 	flow_t:      f32, // continuous flow clock, runs only while the sheet is open
-	last_clock:  f32,
+	last_clock:  f64,
 	flows:       map[u64]Face_Flow,
 	cover_key:   u64,
 	cover_after: int, // messages after this index are on the dock; max(int) = none
@@ -120,7 +126,7 @@ sub_dock_visible :: proc(c: Sub_Dock_Counts, turn_working: bool) -> bool {
 // Returns the phase to draw and whether it is still easing (wants frames).
 // A step that lands mid-ease joins it: the target moves on, the end stays (at least
 // FACE_EASE_MIN_SECS away), so a run of steps is one ease, not one per step.
-face_flow_update :: proc(f: ^Face_Flow, children: int, now: f32, still: bool) -> (phase: f32, easing: bool) {
+face_flow_update :: proc(f: ^Face_Flow, children: int, now: f64, still: bool) -> (phase: f32, easing: bool) {
 	if !f.init {
 		f.init = true
 		f.children = children
@@ -135,7 +141,7 @@ face_flow_update :: proc(f: ^Face_Flow, children: int, now: f32, still: bool) ->
 		f.to += f32(min(children - f.children, 3)) * FACE_STEP // a burst of steps moves it at most three
 		f.children = children
 		// Ends land on the shared frame grid, so the last eased frame is exactly the settled one.
-		f.t1 = moving ? max(f.t1, face_grid_ceil(now + FACE_EASE_MIN_SECS)) : face_grid_ceil(now + f32(1.0 / FACE_EASE_HZ)) // 400–800 ms, 600 on average
+		f.t1 = moving ? max(f.t1, face_grid_ceil(now + FACE_EASE_MIN_SECS)) : face_grid_ceil(now + 1.0 / FACE_EASE_HZ) // 400–800 ms, 600 on average
 		f.t0 = now
 	} else if children < f.children {
 		f.children = children // the steps were rebuilt; keep where it is
@@ -149,22 +155,22 @@ face_flow_update :: proc(f: ^Face_Flow, children: int, now: f32, still: bool) ->
 }
 
 @(private = "file")
-face_flow_at :: proc(f: ^Face_Flow, now: f32) -> (phase: f32, easing: bool) {
+face_flow_at :: proc(f: ^Face_Flow, now: f64) -> (phase: f32, easing: bool) {
 	if now >= f.t1 - 0.002 do return f.to, false
-	u := clamp((now - f.t0) / max(f.t1 - f.t0, 0.001), 0, 1)
+	u := f32(clamp((now - f.t0) / max(f.t1 - f.t0, 0.001), 0, 1))
 	e := 1 - (1 - u) * (1 - u) * (1 - u) // ease-out
 	return f.from + (f.to - f.from) * e, true
 }
 
 // Seconds until the next shared ease frame: every face eases on one 400 ms grid, so faces
 // moving at once share frames.
-face_grid_ceil :: proc(t: f32) -> f32 {
-	g := f32(1.0 / FACE_EASE_HZ)
+face_grid_ceil :: proc(t: f64) -> f64 {
+	g := 1.0 / FACE_EASE_HZ
 	return math.ceil(t / g - 0.001) * g
 }
 
-face_ease_next :: proc(now: f32) -> f32 {
-	g := f32(1.0 / FACE_EASE_HZ)
+face_ease_next :: proc(now: f64) -> f64 {
+	g := 1.0 / FACE_EASE_HZ
 	return (math.floor(now / g) + 1) * g - now
 }
 
@@ -338,7 +344,7 @@ sub_dock_draw :: proc(dl: ^Draw_List, th: ^Store_Thread, comp_r: Rect, stack_top
 	d := &g_sub_dock
 	d.hit_count = 0
 	now := g_app.elapsed_sec
-	dt := clamp(now - d.last_clock, 0, 0.05)
+	dt := f32(clamp(now - d.last_clock, 0, 0.05))
 	d.last_clock = now
 	key := hash.fnv64a(transmute([]u8)th.id)
 	if key != d.thread_key {
@@ -346,6 +352,9 @@ sub_dock_draw :: proc(dl: ^Draw_List, th: ^Store_Thread, comp_r: Rect, stack_top
 		d.open = false
 		d.open_t = 0
 		d.src_mi = -1
+		d.inspecting = false
+		d.inspect_mi = -1
+		d.inspect_ri = -1
 		d.done_open = false
 		d.scroll = {}
 	}
@@ -465,9 +474,136 @@ sub_sheet_row_h :: proc(r: ^Subagent_Row, st: Subagent_Status, w: f32, tm: ^Them
 }
 
 @(private = "file")
+sub_sheet_draw_detail :: proc(dl: ^Draw_List, th: ^Store_Thread, it: Sub_Dock_Item, r: ^Subagent_Row, comp_r: Rect, bottom, top_limit: f32, hue, err: Color, tm: ^Theme, mx, my: f32, blocked, still: bool) -> bool {
+	d := &g_sub_dock
+	smx := size_metrics(g_app.size_tier)
+	pt := smx.cap_pt + 0.5
+	w := min(SUB_SHEET_DETAIL_W, comp_r.w - 12)
+	pad_x: f32 = 16.0
+	inner_w := max(80.0, w - pad_x * 2.0)
+
+	// Measure scrollable body: all child steps (uncapped) + full markdown report.
+	body_h: f32 = 10.0
+	if len(r.children) > 0 {
+		body_h += f32(len(r.children)) * SUB_SHEET_CHILD_H + 6.0
+	}
+	has_report := len(strings.trim_space(r.report)) > 0
+	if has_report {
+		if len(r.children) > 0 do body_h += 10.0
+		body_h += words_layout_or_draw_metal(nil, r.report, false, 0, 0, inner_w, smx, tm, false, "", "", 0, 0, true)
+	}
+	if len(r.children) == 0 && !has_report {
+		body_h += 24.0
+	}
+	body_h += 10.0
+
+	max_h := max(160.0, bottom - top_limit)
+	total_h := min(SUB_SHEET_DETAIL_HEAD_H + 1.0 + body_h, max_h)
+	sr := Rect{comp_r.x + 8, bottom - total_h, w, total_h}
+	vp := Rect{sr.x, sr.y + SUB_SHEET_DETAIL_HEAD_H + 1.0, sr.w, max(40.0, sr.h - SUB_SHEET_DETAIL_HEAD_H - 1.0)}
+	d.sheet_r = sr
+	d.sheet_vp = vp
+	d.scroll.content_h = body_h
+	scroll_area_clamp(&d.scroll, vp.h)
+	moving := scroll_area_step(&d.scroll, vp.h, g_subagents.dt)
+
+	first := dl.count
+	under := tm.surfaces[0]
+	under[3] = 1
+	draw_rect(dl, sr, under, 14)
+	draw_surface(dl, sr, 2, 14, tm, 2)
+	old := clip_push(dl, sr)
+
+	// Sticky header: back arrow + face + title + role/elapsed
+	hy := sr.y
+	d.back_r = Rect{sr.x + 8, hy + 10, 26, 26}
+	bhov := !blocked && rect_contains(d.back_r, mx, my)
+	if bhov do draw_rect(dl, d.back_r, tm.hover_fill, 7.0)
+	draw_ui_icon(dl, .Chevron_Left, d.back_r.x + 13, d.back_r.y + 13, 12.0, bhov ? tm.text : tm.text_secondary)
+
+	ph, _ := dock_face_phase(r, it.st, still)
+	draw_face(dl, sr.x + 50, hy + SUB_SHEET_DETAIL_HEAD_H * 0.5, 22, hue, face_seed(r.id), ph, face_state_for(it.st), err, tm.dark)
+
+	now := diri_now_unix()
+	ebuf: [32]u8
+	secs: i64 = -1
+	if it.st == .Running && r.started > 0 do secs = max(0, now - r.started)
+	else if r.duration_ms > 0 do secs = r.duration_ms / 1000
+	el := secs >= 0 ? subagent_format_secs(secs, ebuf[:]) : ""
+	if it.st == .Running && len(el) > 0 do idle_label_tick_seconds()
+
+	meta := el
+	if len(r.typ) > 0 {
+		meta = len(el) > 0 ? fmt.tprintf("%s · %s", r.typ, el) : r.typ
+	}
+	if it.st == .Failed do meta = len(meta) > 0 ? fmt.tprintf("Failed · %s", meta) : "Failed"
+	else if it.st == .Stopped do meta = len(meta) > 0 ? fmt.tprintf("Stopped · %s", meta) : "Stopped"
+	else if it.st == .Running do meta = len(meta) > 0 ? fmt.tprintf("Working · %s", meta) : "Working"
+
+	mw := len(meta) > 0 ? measure_text(meta, pt - 0.5) : 0
+	tx := sr.x + 68
+	title_w := max(40.0, sr.x + sr.w - 16 - mw - (mw > 0 ? 10 : 0) - tx)
+	draw_text_ellipsized(dl, subagent_title(r), tx, Rect{tx, hy, title_w, SUB_SHEET_DETAIL_HEAD_H}, title_w, pt, tm.text, .Medium)
+	if len(meta) > 0 {
+		mcol := it.st == .Failed ? err : tm.text_muted
+		draw_text(dl, meta, sr.x + sr.w - 16 - mw, hy + SUB_SHEET_DETAIL_HEAD_H * 0.5 + (pt - 0.5) * 0.35, pt - 0.5, mcol)
+	}
+
+	draw_rect(dl, Rect{sr.x + 1, hy + SUB_SHEET_DETAIL_HEAD_H, sr.w - 2, 1.0}, tm.border)
+
+	// Scrollable body: all child steps + full markdown report
+	vclip := clip_push(dl, vp)
+	cy := vp.y + 10.0 - scroll_shown(&d.scroll)
+	bx := sr.x + pad_x
+	for c in r.children {
+		if cy + SUB_SHEET_CHILD_H >= vp.y - 4 && cy <= vp.y + vp.h + 4 {
+			m := Step_Meta{kind = step_kind_guess(c)}
+			icon, is_err := wl_step_icon(m, c)
+			draw_ui_icon(dl, icon, bx + 6, cy + SUB_SHEET_CHILD_H * 0.5, 10.5, is_err ? err : tm.text_muted)
+			draw_text_ellipsized(dl, c, bx + 18, Rect{bx + 18, cy, max(40, inner_w - 18), SUB_SHEET_CHILD_H}, max(40, inner_w - 18), smx.cap_pt - 0.5, tm.text_secondary)
+		}
+		cy += SUB_SHEET_CHILD_H
+	}
+	if len(r.children) > 0 do cy += 6.0
+	if has_report {
+		if len(r.children) > 0 {
+			draw_rect(dl, Rect{bx, cy, inner_w, 1.0}, tm.border)
+			cy += 10.0
+		}
+		rth := tm^
+		rth.text = tm.text_secondary
+		cy += words_layout_or_draw_metal(dl, r.report, false, bx, cy, inner_w, smx, &rth, false, tr(g_app.locale, .Copy_Code), tr(g_app.locale, .Copied_Code), mx, my, blocked || !rect_contains(vp, mx, my), nil, nil)
+	} else if len(r.children) == 0 {
+		msg := it.st == .Running ? "Working…" : "No activity recorded."
+		draw_text(dl, msg, bx, cy + 12, smx.cap_pt, tm.text_muted)
+	}
+	dl.clip = vclip
+	dl.clip = old
+	anim := draw_overlay_scrollbar(dl, vp, &d.scroll, mx, my, tm, g_subagents.dt) || moving
+
+	k := d.open_t
+	e := 1 - (1 - k) * (1 - k) * (1 - k)
+	if e < 1 do sub_quads_settle(dl, first, (1 - e) * 6, e)
+	return anim || (d.open && it.st == .Running && !still)
+}
+
+@(private = "file")
 sub_sheet_draw :: proc(dl: ^Draw_List, th: ^Store_Thread, comp_r: Rect, bottom, top_limit: f32, hue, err: Color, tm: ^Theme, mx, my: f32, blocked, still: bool) -> bool {
 	d := &g_sub_dock
+	d.back_r = {}
 	_ = sub_dock_collect(th, d.src_mi)
+	if d.inspecting && d.inspect_mi >= 0 && d.inspect_ri >= 0 {
+		for it in d.items {
+			if it.mi == d.inspect_mi && it.ri == d.inspect_ri {
+				if r := dock_row(th, it); r != nil {
+					return sub_sheet_draw_detail(dl, th, it, r, comp_r, bottom, top_limit, hue, err, tm, mx, my, blocked, still)
+				}
+			}
+		}
+		d.inspecting = false
+		d.inspect_mi = -1
+		d.inspect_ri = -1
+	}
 	smx := size_metrics(g_app.size_tier)
 	pt := smx.cap_pt + 0.5
 	w := min(SUB_SHEET_W, comp_r.w - 12)
@@ -492,7 +628,8 @@ sub_sheet_draw :: proc(dl: ^Draw_List, th: ^Store_Thread, comp_r: Rect, bottom, 
 	d.sheet_r = sr
 	d.sheet_vp = sr
 	d.scroll.content_h = content_h
-	d.scroll.offset = clamp(d.scroll.offset, 0, max(0, content_h - h))
+	scroll_area_clamp(&d.scroll, h)
+	moving := scroll_area_step(&d.scroll, h, g_subagents.dt)
 
 	first := dl.count
 	under := tm.surfaces[0]
@@ -501,7 +638,7 @@ sub_sheet_draw :: proc(dl: ^Draw_List, th: ^Store_Thread, comp_r: Rect, bottom, 
 	draw_surface(dl, sr, 2, 14, tm, 2)
 	old := clip_push(dl, sr)
 	now := diri_now_unix()
-	y := sr.y + 8 - d.scroll.offset
+	y := sr.y + 8 - scroll_shown(&d.scroll)
 	running_any := false
 	draw_one :: proc(dl: ^Draw_List, d: ^Sub_Dock, th: ^Store_Thread, it: Sub_Dock_Item, r: ^Subagent_Row, sr: Rect, y: f32, inner_w, pt: f32, hue, err: Color, tm: ^Theme, mx, my: f32, blocked, still: bool, now: i64) -> f32 {
 		smx := size_metrics(g_app.size_tier)
@@ -562,7 +699,7 @@ sub_sheet_draw :: proc(dl: ^Draw_List, th: ^Store_Thread, comp_r: Rect, bottom, 
 				cy += 8
 				rth := tm^
 				rth.text = tm.text_secondary
-				cy += words_layout_or_draw_metal(dl, r.report, false, tx, cy, max(40, inner_w), smx, &rth, g_app.code_copied, tr(g_app.locale, .Copy_Code), tr(g_app.locale, .Copied_Code), mx, my, blocked, nil, nil)
+				cy += words_layout_or_draw_metal(dl, r.report, false, tx, cy, max(40, inner_w), smx, &rth, false, tr(g_app.locale, .Copy_Code), tr(g_app.locale, .Copied_Code), mx, my, blocked, nil, nil)
 			}
 		}
 		return rh
@@ -609,7 +746,7 @@ sub_sheet_draw :: proc(dl: ^Draw_List, th: ^Store_Thread, comp_r: Rect, bottom, 
 		}
 	}
 	dl.clip = old
-	anim := draw_overlay_scrollbar(dl, sr, &d.scroll, mx, my, tm, g_subagents.dt)
+	anim := draw_overlay_scrollbar(dl, sr, &d.scroll, mx, my, tm, g_subagents.dt) || moving
 
 	// Opening: rises 6 pt from the line and fades in, ease-out; closing reverses faster.
 	k := d.open_t
@@ -643,11 +780,11 @@ sub_dock_fmt :: proc(s: string, v: int) -> string {
 }
 
 // The live line of a running subagent: a soft bright band sweeps across it (once every 2 s).
-sub_shimmer_text :: proc(dl: ^Draw_List, text: string, x, bl, pt: f32, base, hi: Color, clock: f32, still: bool) {
+sub_shimmer_text :: proc(dl: ^Draw_List, text: string, x, bl, pt: f32, base, hi: Color, clock: f64, still: bool) {
 	w := draw_text(dl, text, x, bl, pt, base)
 	if still || w <= 0 do return
 	band: f32 = 90
-	phase := math.mod(clock, 2.0) / 2.0
+	phase := f32(math.mod(clock, 2.0) / 2.0)
 	cx := x - band + (w + band * 2) * phase
 	SL :: 18
 	old := dl.clip
@@ -679,6 +816,9 @@ sub_dock_open_from :: proc(src_mi: int) {
 	}
 	d.open = true
 	d.src_mi = src_mi
+	d.inspecting = false
+	d.inspect_mi = -1
+	d.inspect_ri = -1
 	d.scroll.offset = 0
 }
 
@@ -687,13 +827,23 @@ sub_dock_mouse_down :: proc(th: ^Store_Thread, x, y: f32) -> bool {
 	d := &g_sub_dock
 	if d.open {
 		if rect_contains(d.sheet_r, x, y) {
+			if d.inspecting && d.back_r.w > 0 && rect_contains(d.back_r, x, y) {
+				d.inspecting = false
+				d.inspect_mi = -1
+				d.inspect_ri = -1
+				d.scroll.offset = 0
+				return true
+			}
 			for i in 0 ..< d.hit_count {
 				h := d.hits[i]
 				if !rect_contains(h.r, x, y) do continue
 				if h.ri < 0 {
 					d.done_open = !d.done_open
 				} else if th != nil {
-					if r := dock_row(th, Sub_Dock_Item{h.mi, h.ri, .Running}); r != nil do r.expanded = !r.expanded
+					d.inspecting = true
+					d.inspect_mi = h.mi
+					d.inspect_ri = h.ri
+					d.scroll.offset = 0
 				}
 				return true
 			}
@@ -712,14 +862,21 @@ sub_dock_mouse_down :: proc(th: ^Store_Thread, x, y: f32) -> bool {
 sub_dock_escape :: proc() -> bool {
 	d := &g_sub_dock
 	if !d.open do return false
+	if d.inspecting {
+		d.inspecting = false
+		d.inspect_mi = -1
+		d.inspect_ri = -1
+		d.scroll.offset = 0
+		return true
+	}
 	d.open = false
 	return true
 }
 
-sub_dock_scroll :: proc(x, y, dy: f32) -> bool {
+sub_dock_scroll :: proc(x, y, dy: f32, phase: i32 = 0) -> bool {
 	d := &g_sub_dock
 	if !d.open || !rect_contains(d.sheet_r, x, y) do return false
-	scroll_area_wheel(&d.scroll, dy, d.sheet_vp.h)
+	scroll_area_wheel(&d.scroll, dy, d.sheet_vp.h, phase)
 	return true
 }
 

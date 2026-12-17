@@ -127,7 +127,7 @@ session_title :: proc(d: ^Daemon, sid: string) -> string {
 @(private = "file")
 live_note :: proc(compact: bool) -> string {
 	if compact do return "Running agents can use it now through find_tools and call_tool."
-	return "Agents started from now on get it. Agents already running need a restart to see it."
+	return "You can use it now, and so can other running agents: diri_mcp_tools finds its tools and diri_mcp_call runs them. No restart needed."
 }
 
 @(private = "file")
@@ -211,6 +211,11 @@ mcpx_tool_op :: proc(d: ^Daemon, fd: i32, obj: json.Object) {
 				return
 			}
 			if len(name) == 0 do name = url_host(url)
+			if p, has := mcpx_preset_by_url(url); has {
+				auth = p.auth
+			} else {
+				auth = .OAuth // asks for sign-in only if the server responds 401
+			}
 		} else if len(command) > 0 {
 			if len(name) == 0 {
 				base := command[strings.last_index_byte(command, '/') + 1:]
@@ -235,6 +240,9 @@ mcpx_tool_op :: proc(d: ^Daemon, fd: i32, obj: json.Object) {
 		if len(url) > 0 {
 			strings.write_string(&sb, `,"url":`)
 			json_write_str(&sb, url)
+			if len(preset_key) == 0 {
+				fmt.sbprintf(&sb, `,"auth":"%s"`, mcpx_auth_name(auth))
+			}
 		} else {
 			strings.write_string(&sb, `,"command":`)
 			json_write_str(&sb, command)
@@ -267,9 +275,12 @@ mcpx_tool_op :: proc(d: ^Daemon, fd: i32, obj: json.Object) {
 		if action == "sign_in" {
 			id := strings.clone(srv.id, context.temp_allocator)
 			name := strings.clone(srv.name, context.temp_allocator)
-			auth, enabled := srv.auth, srv.enabled
+			auth, enabled, is_remote := srv.auth, srv.enabled, len(srv.url) > 0
 			sync.mutex_unlock(&s.mu)
-			if auth != .OAuth {
+			up_st := Mcpx_Status.Idle
+			if up := mcpx_up_find(id); up != nil do up_st, _, _ = mcpx_up_status(up)
+			can_oauth := auth == .OAuth || (auth == .None && is_remote && up_st == .Sign_In)
+			if !can_oauth {
 				reply(fd, fmt.tprintf("%s doesn't sign in through a browser. Its key or environment is set in Settings > MCP servers.", name), true)
 				return
 			}
@@ -280,6 +291,15 @@ mcpx_tool_op :: proc(d: ^Daemon, fd: i32, obj: json.Object) {
 			if !app_connected(d) {
 				reply(fd, "Diri's window isn't open, and the sign-in page opens from there. Ask the person to open Diri.", true)
 				return
+			}
+			_ = mcpx_gateway_start()
+			if auth == .None {
+				sync.mutex_lock(&s.mu)
+				if srv2 := mcpx_find(&s.cfg, id); srv2 != nil {
+					srv2.auth = .OAuth
+					_ = mcpx_config_save(s.dir, &s.cfg)
+				}
+				sync.mutex_unlock(&s.mu)
 			}
 			mcpx_oauth_begin_async(id)
 			reply(fd, fmt.tprintf("Opening the sign-in page for %s in the browser. The person finishes it there; diri_mcp_servers_list shows it as connected once it's done.", name))
@@ -437,17 +457,28 @@ mcpx_ask_client_gone :: proc(d: ^Daemon, fd: i32) {
 
 MCPX_TOOLS_JSON :: `{"name":"diri_mcp_servers_list","description":"Shared MCP servers and presets.","inputSchema":{"type":"object","properties":{}}},` +
 	`{"name":"diri_mcp_server_add","description":"Add a shared MCP server (user approves in Diri). 2nd workspace: same preset, new name.","inputSchema":{"type":"object","properties":{"preset":{"type":"string","description":"e.g. slack"},"name":{"type":"string"},"url":{"type":"string"},"command":{"type":"string"},"args":{"type":"array","items":{"type":"string"}}}}},` +
-	`{"name":"diri_mcp_server_change","description":"sign_in opens the browser; others need the user's OK in Diri.","inputSchema":{"type":"object","properties":{"server":{"type":"string"},"action":{"type":"string","enum":["sign_in","rename","on","off","remove"]},"name":{"type":"string"},"wait_s":{"type":"number","description":"sign_in: wait, max 300"}},"required":["server","action"]}}`
+	`{"name":"diri_mcp_server_change","description":"sign_in opens the browser; others need the user's OK in Diri.","inputSchema":{"type":"object","properties":{"server":{"type":"string"},"action":{"type":"string","enum":["sign_in","rename","on","off","remove"]},"name":{"type":"string"},"wait_s":{"type":"number","description":"sign_in: wait, max 300"}},"required":["server","action"]}},` +
+	`{"name":"diri_mcp_tools","description":"Find tools of any connected MCP server, even one added after you started.","inputSchema":{"type":"object","properties":{"server":{"type":"string"},"query":{"type":"string"}}}},` +
+	`{"name":"diri_mcp_call","description":"Run a tool diri_mcp_tools found.","inputSchema":{"type":"object","properties":{"server":{"type":"string"},"name":{"type":"string"},"arguments":{"type":"object"}},"required":["server","name"]}}`
 
 mcpx_is_tool :: proc(name: string) -> bool {
 	switch name {
 	case "diri_mcp_servers_list", "diri_mcp_server_add", "diri_mcp_server_change":
 		return true
 	}
+	return mcpx_is_late_tool(name)
+}
+
+// Tools that reach every server through the one connection an agent always has (mcpx_late.odin).
+mcpx_is_late_tool :: proc(name: string) -> bool {
+	switch name {
+	case "diri_mcp_tools", "diri_mcp_call":
+		return true
+	}
 	return false
 }
 
-// Tools that wait for the person: they run on their own thread (mcp_wait.odin).
+// Tools that wait for the person or for another server: they run on their own thread (mcp_wait.odin).
 mcpx_tool_waits :: proc(name: string) -> bool {
 	return mcpx_is_tool(name) && name != "diri_mcp_servers_list"
 }
@@ -511,7 +542,7 @@ mcpx_tool_list_text :: proc(event: string, allocator: mem.Allocator) -> string {
 		if i > 0 do strings.write_byte(&sb, ',')
 		json_write_str(&sb, p.key)
 	}
-	fmt.sbprintf(&sb, `],"agents_see":"%s"}`, json_obj_bool(o, "compact") ? "find_tools and call_tool over every server" : "each server's own tools")
+	fmt.sbprintf(&sb, `],"agents_see":"%s"}`, json_obj_bool(o, "compact") ? "find_tools and call_tool over every server" : "each server's own tools. For a server whose tools you don't have: diri_mcp_tools, then diri_mcp_call")
 	return strings.to_string(sb)
 }
 
@@ -926,8 +957,8 @@ mcpx_ask_agent_name :: proc(app: ^App_State, session: string) -> string {
 	for i in 0 ..< app.agent_count {
 		a := &app.agents[i]
 		if agent_id(a) != session do continue
-		if a.kind == .Terminal && a.term_agent != .Shell do return tui_agent_display_name(a.term_agent)
-		if a.kind == .Chat {
+		if row_kind(a) == .Terminal && row_term_agent(a) != .Shell do return tui_agent_display_name(row_term_agent(a))
+		if row_kind(a) == .Chat {
 			if th := app_store_thread_for_agent(app, i); th != nil && len(th.model_id) > 0 {
 				if p := model_spec_by_id(th.model_id).provider; p != .Acp do return mention_provider_display(p)
 			}

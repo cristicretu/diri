@@ -174,8 +174,8 @@ diff_find_reveal :: proc(df: ^Diff_Find, v: ^Diff_View) {
 	hit := df.hits[df.cur]
 	if int(hit.file) < 0 || int(hit.file) >= len(v.res.patch.files) do return
 	path := diff_file_display_path(&v.res.patch.files[hit.file])
-	if v.collapsed[path] {
-		v.collapsed[path] = false
+	if key := dv_key(v, path); v.collapsed[key] {
+		delete_key(&v.collapsed, key)
 		w := v.built_w > 0 ? v.built_w : max(f32(400), v.body_r.w)
 		diff_view_build_rows(v, w)
 	} else if v.dirty || len(v.rows) == 0 {
@@ -205,7 +205,7 @@ diff_find_reveal :: proc(df: ^Diff_Find, v: ^Diff_View) {
 		top_pad := DIFF_ROW_FILE_H + 12
 		if y < v.scroll.offset + top_pad || y + DIFF_ROW_LINE_H > v.scroll.offset + vh - 16 {
 			v.scroll.offset = max(0, y - max(top_pad, vh * 0.35))
-			scroll_area_wheel(&v.scroll, 0, vh)
+			scroll_area_clamp(&v.scroll, vh)
 		}
 	} else {
 		v.scroll.offset = max(0, y - DIFF_ROW_FILE_H)

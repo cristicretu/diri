@@ -402,7 +402,7 @@ glass_demo_apply_step :: proc(step: int) -> (name: string, ok: bool) {
 			break
 		}
 	}
-	g_app.follow_chat_bottom = false
+	g_app.chat_follow.mode = Chat_Read{}
 	mid_off := max(f32(0), (g_app.chat_scroll.content_h - 600) * 0.22)
 	g_app.chat_scroll.offset = mid_off
 
@@ -686,7 +686,7 @@ glass_sandbox_main :: proc(args: []string) -> int {
 				break
 			}
 		}
-		g_app.follow_chat_bottom = false
+		g_app.chat_follow.mode = Chat_Read{}
 		g_app.chat_scroll.offset = 240.0
 		mode := len(args) > 1 ? glass_parse_mode(args[1]) : Glass_Mode.Regular
 		glass_set_mode(mode)
@@ -870,7 +870,7 @@ test_image_hover_no_layout_shift :: proc(t: ^testing.T) {
 	hit: Composer_Attachment_Hit
 	dl := Draw_List{quads = raw_data(quads), cap = i32(len(quads))}
 	g_zoom.cur_n = 0
-	_, _, _, _ = draw_ff_input_message(&dl, Rect{100, 500, 600, 120}, &g_app.composer_field, "", "Claude", 0, false, true, false, 1.0, &th, .Default, -100, -100, false, &ime, g_app.composer_attachments[:], &hit)
+	_, _, _, _ = draw_ff_input_message(&dl, Rect{100, 500, 600, 120}, &g_app.composer_field, "", "Claude", {}, false, true, false, 1.0, &th, .Default, -100, -100, false, &ime, g_app.composer_attachments[:], &hit)
 	testing.expect(t, g_zoom.cur_n >= 1, "unhovered composer thumbnail registers")
 	y_idle := g_zoom.cur[0].r.y
 	r_center_x := g_zoom.cur[0].r.x + g_zoom.cur[0].r.w * 0.5
@@ -878,7 +878,7 @@ test_image_hover_no_layout_shift :: proc(t: ^testing.T) {
 
 	dl = Draw_List{quads = raw_data(quads), cap = i32(len(quads))}
 	g_zoom.cur_n = 0
-	_, _, _, _ = draw_ff_input_message(&dl, Rect{100, 500, 600, 120}, &g_app.composer_field, "", "Claude", 0, false, true, false, 1.0, &th, .Default, r_center_x, r_center_y, false, &ime, g_app.composer_attachments[:], &hit)
+	_, _, _, _ = draw_ff_input_message(&dl, Rect{100, 500, 600, 120}, &g_app.composer_field, "", "Claude", {}, false, true, false, 1.0, &th, .Default, r_center_x, r_center_y, false, &ime, g_app.composer_attachments[:], &hit)
 	testing.expect_value(t, g_cinline.hover_key, ikey)
 	testing.expect_value(t, g_zoom.cur[0].r.y, y_idle)
 

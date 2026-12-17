@@ -1,7 +1,6 @@
 package diri
 
 import "core:math"
-import "core:math/rand"
 
 // Small UI sounds in the intro's voice: soft bells in D major, quiet and short. They follow the
 // mute button (and the system's, since they go through the normal output). Each play is a little
@@ -25,6 +24,14 @@ WL_SFX_VOL := [Wl_Sfx]f32{.Next = 0.5, .Back = 0.45, .Toggle = 0.4, .Swatch = 0.
 @(private = "file")
 wl_sfx_last: [Wl_Sfx]f32
 
+@(private = "file")
+wl_sfx_plays: u32
+
+// Pitch of the nth sound played: within 1.5% of true, a different one each time.
+wl_sfx_detune :: proc(n: u32) -> f32 {
+	return 1 + (hash_unit(hash_u32(n)) - 0.5) * 0.03
+}
+
 // D major pentatonic from D5, for swatches (one note per swatch).
 @(private = "file")
 WL_PENTA := [7]f32{587.33, 659.26, 739.99, 880.0, 987.77, 1174.66, 1318.51}
@@ -37,7 +44,8 @@ wl_sfx :: proc(kind: Wl_Sfx, index := 0) {
 	if wl.muted || wl.headless do return
 	if wl.elapsed - wl_sfx_last[kind] < WL_SFX_GAP[kind] && wl_sfx_last[kind] > 0 do return
 	wl_sfx_last[kind] = wl.elapsed
-	samples := wl_synth_sfx(kind, index, 1 + (rand.float32() - 0.5) * 0.03, context.temp_allocator)
+	wl_sfx_plays += 1
+	samples := wl_synth_sfx(kind, index, wl_sfx_detune(wl_sfx_plays), context.temp_allocator)
 	_ = diri_os_sfx_play(raw_data(samples), i32(len(samples) / 2), WL_SYNTH_RATE, WL_SFX_VOL[kind])
 }
 

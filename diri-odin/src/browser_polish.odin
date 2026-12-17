@@ -459,7 +459,7 @@ browser_agent_index_for_tab :: proc(app: ^App_State, bt: ^Browser_Tab_State) -> 
 	slot := browser_slot_index(app, bt)
 	if slot < 0 do return -1
 	for i in 0 ..< app.agent_count {
-		if app.agents[i].kind == .Browser && app.agents[i].browser_slot == slot do return i
+		if at, open := row_browser_slot(&app.agents[i]); open && at == slot do return i
 	}
 	return -1
 }
@@ -469,28 +469,25 @@ browser_agent_index_for_tab :: proc(app: ^App_State, bt: ^Browser_Tab_State) -> 
 browser_attach_picker_payload :: proc(app: ^App_State, bt: ^Browser_Tab_State, p: Browser_Picker_Payload) -> bool {
 	if app == nil || p.cancelled do return false
 	quote_md, who := browser_format_picker_quote(p)
-	added := false
-	if len(quote_md) > 0 {
-		added |= composer_quote_add(quote_md, who, true)
-	}
-	if len(p.image_path) > 0 {
-		added |= composer_add_attachment(app, p.image_path)
-	}
-	if !added do return false
+	if len(quote_md) == 0 && len(p.image_path) == 0 do return false
 
-	// Focus the sibling chat pane (if in a split) so the attached chip is immediately visible.
+	// Focus the sibling chat pane (if in a split) first: its composer is where the chip goes.
 	if b_idx := browser_agent_index_for_tab(app, bt); b_idx >= 0 {
 		if si, _ := find_split_for_agent(app, b_idx); si >= 0 {
 			sp := &app.splits[si]
 			for pi in 0 ..< sp.pane_count {
 				ai := sp.panes[pi]
-				if ai >= 0 && ai < app.agent_count && app.agents[ai].kind == .Chat {
+				if ai >= 0 && ai < app.agent_count && row_kind(&app.agents[ai]) == .Chat {
 					focus_split_pane(app, si, pi)
 					break
 				}
 			}
 		}
 	}
+	added := false
+	if len(quote_md) > 0 do added |= composer_quote_add(quote_md, who, true)
+	if len(p.image_path) > 0 do added |= composer_add_attachment(app, p.image_path)
+	if !added do return false
 	app.beh.focused_id = ID_COMPOSER_INPUT
 	return true
 }

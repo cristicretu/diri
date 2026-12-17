@@ -89,6 +89,7 @@ int32_t diri_os_favicon_key(const char *url, char *out, int32_t cap) { (void)url
 void diri_os_tts_speak(const char *s, float r) { (void)s; (void)r; }
 void diri_os_tts_enqueue(const char *s, float r) { (void)s; (void)r; }
 void diri_os_tts_speak_with_voice(const char *s, float r, const char *v) { (void)s; (void)r; (void)v; }
+bool diri_os_tts_pcm_play(const float *s, int32_t f, double sr, bool i) { (void)s; (void)f; (void)sr; (void)i; return false; }
 void diri_os_tts_stop(void) {}
 bool diri_os_tts_is_speaking(void) { return false; }
 bool diri_os_stt_start(void) { return false; }
@@ -100,7 +101,7 @@ int32_t diri_os_stt_last_error(char *out, int32_t cap) { return put("", out, cap
 void diri_os_voice_permission_status(bool *mic, bool *speech) { if (mic) *mic = false; if (speech) *speech = false; }
 void diri_os_voice_permission_states(int32_t *mic, int32_t *speech) { if (mic) *mic = 0; if (speech) *speech = 0; }
 
-// The welcome's sound and its closing wave, and marks drawn by the window server
+// The welcome's sound and its closing wave
 bool diri_os_audio_play(const float *s, int32_t n, double rate, float vol) { (void)s; (void)n; (void)rate; (void)vol; return false; }
 void diri_os_audio_set_volume(float v) { (void)v; }
 void diri_os_audio_stop(void) {}
@@ -111,12 +112,8 @@ void diri_os_wave_release(void) {}
 void diri_os_wave_drop(void) {}
 bool diri_os_wave_lost(void) { return true; }
 int32_t diri_os_wave_bytes(void) { return 0; }
-bool diri_os_marks_supported(void) { return false; }
-void diri_os_marks_set(const DiriMark *m, int32_t n) { (void)m; (void)n; }
 void diri_os_marks_test_attach(float w, float h) { (void)w; (void)h; }
 int32_t diri_os_marks_frames(float *r, uint64_t *k, int32_t cap, int32_t *b) { (void)r; (void)k; (void)cap; if (b) *b = 0; return 0; }
-void diri_os_sprites_set(const DiriSprite *s, int32_t n) { (void)s; (void)n; }
-int32_t diri_os_sprites_count(void) { return 0; }
 
 // Slack's socket, login items, the phone's QR code, screen readers, system sounds
 bool diri_slack_socket_start(const char *app, const char *bot) { (void)app; (void)bot; return false; }
@@ -131,6 +128,14 @@ void diri_os_announce(const char *text) { (void)text; }
 void diri_os_open_privacy_settings(int32_t which) { (void)which; }
 void diri_os_activate_app(void) {}
 void diri_os_allow_computer_use(int32_t which) { (void)which; }
+bool diri_os_set_bundle_audio_muted(const char *bundle_id, bool muted, char *err_buf, int32_t err_cap) {
+    (void)bundle_id;
+    put("", err_buf, err_cap);
+    if (!muted) return true;
+    put("Per-app audio muting is only supported on macOS.", err_buf, err_cap);
+    return false;
+}
+bool diri_os_is_bundle_audio_muted(const char *bundle_id) { (void)bundle_id; return false; }
 int32_t diri_os_bundle_location_kind(void) { return 0; }
 bool diri_os_move_to_applications(char *err_buf, int32_t cap) { put("", err_buf, cap); return false; }
 void diri_os_play_sound(const char *name) { (void)name; }
@@ -189,3 +194,29 @@ int32_t diri_os_zoom_image(const char *path, float *w, float *h) { (void)path; (
 // Animated images (whats_new.odin): Linux and Windows show the first frame.
 int32_t diri_os_image_frames(const char *path, float *delays, int32_t cap) { (void)path; (void)delays; (void)cap; return 1; }
 int32_t diri_os_image_show_frame(const char *path, int32_t idx) { (void)path; (void)idx; return 0; }
+int32_t diri_os_image_update_rgba(const char *key, const uint8_t *rgba, int32_t w, int32_t h, float *u0, float *v0, float *u1, float *v1) {
+    (void)key; (void)rgba; (void)w; (void)h; (void)u0; (void)v0; (void)u1; (void)v1;
+    return -1;
+}
+
+// Native Phone pane bridge stubs on Linux/Windows (macOS-only iOS Simulator & iPhone Mirroring).
+int32_t diri_os_phone_list_windows(uint8_t *out_json, int32_t cap) {
+    if (out_json && cap >= 3) { out_json[0] = '['; out_json[1] = ']'; out_json[2] = '\0'; return 2; }
+    return 0;
+}
+int32_t diri_os_phone_capture_window(uint32_t wid, float cx, float cy, float cw, float ch, uint8_t *rgba, int32_t max_bytes, int32_t *w, int32_t *h, uint64_t prev_hash, uint64_t *out_hash) {
+    (void)wid; (void)cx; (void)cy; (void)cw; (void)ch; (void)rgba; (void)max_bytes; (void)w; (void)h; (void)prev_hash; (void)out_hash;
+    return 0;
+}
+int32_t diri_os_phone_decode_bytes(const uint8_t *bytes, int32_t byte_len, uint8_t *rgba, int32_t max_bytes, int32_t *w, int32_t *h, uint64_t prev_hash, uint64_t *out_hash) {
+    (void)bytes; (void)byte_len; (void)rgba; (void)max_bytes; (void)w; (void)h; (void)prev_hash; (void)out_hash;
+    return 0;
+}
+bool diri_os_phone_save_crop_png(const uint8_t *rgba, int32_t w, int32_t h, float nx, float ny, float nw, float nh, const char *out_path) {
+    (void)rgba; (void)w; (void)h; (void)nx; (void)ny; (void)nw; (void)nh; (void)out_path;
+    return false;
+}
+bool diri_os_phone_post_click(uint32_t wid, float wx, float wy) { (void)wid; (void)wx; (void)wy; return false; }
+bool diri_os_phone_post_swipe(uint32_t wid, float x0, float y0, float x1, float y1, int32_t dur) { (void)wid; (void)x0; (void)y0; (void)x1; (void)y1; (void)dur; return false; }
+bool diri_os_phone_post_text(uint32_t wid, const char *utf8) { (void)wid; (void)utf8; return false; }
+bool diri_os_phone_post_shortcut(uint32_t wid, uint16_t keycode, uint32_t mods) { (void)wid; (void)keycode; (void)mods; return false; }

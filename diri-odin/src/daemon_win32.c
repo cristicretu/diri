@@ -256,12 +256,50 @@ int32_t diri_proc_stop_owned(int32_t pid) { (void)pid; return 0; }
 
 // ── Terminals ────────────────────────────────────────────────────────────────
 
-typedef struct { int32_t fd, sock, pid; HPCON pc; HANDLE in, out, proc; plat_mutex mu; volatile LONG refs; bool closed; } Pty;
+// Three threads per console share one Pty: pty_read (output), pty_write (input) and pty_wait (the
+// program's end, and resizes), each holding a reference, as does a caller between pty_find and
+// pty_unref. `sock` is closed only when the last reference goes: a handle closed earlier could
+// come back as another terminal's socket while a thread still sends to or shuts down the old
+// number. g_pty_mu guards only the table; nothing that can wait on the console runs under it.
+//
+// ResizePseudoConsole waits while the console is stuck writing output nobody reads, and the
+// daemon's loop, which resizes, is that reader: so the loop only records the size (want_*) and
+// pty_wait applies the latest one.
+typedef struct {
+    int32_t fd, sock, pid;
+    HPCON pc;
+    HANDLE in, out, proc, resize_ev;
+    plat_mutex mu;      // pc, closed: held across ResizePseudoConsole, never taken by the loop
+    plat_mutex want_mu; // want_*: only ever held for a few instructions
+    volatile LONG refs;
+    bool closed, want;
+    SHORT want_cols, want_rows;
+} Pty;
 static Pty *g_ptys[256];
 static plat_mutex g_pty_mu = PLAT_MUTEX_INIT;
 
-static void pty_unref(Pty *p) { if (InterlockedDecrement(&p->refs) == 0) free(p); }
-static void pty_close_console(Pty *p) { // ends what still runs in it, then its output
+static void pty_unref(Pty *p) {
+    if (InterlockedDecrement(&p->refs) != 0) return;
+    closesocket(fd_sock(p->sock));
+    CloseHandle(p->resize_ev);
+    free(p);
+}
+
+// The live console whose app end is `fd`, with a reference the caller drops. A table entry always
+// has pty_write's reference behind it: pty_write removes the entry before dropping its own.
+static Pty *pty_find(int32_t fd) {
+    Pty *p = NULL;
+    plat_lock(&g_pty_mu);
+    for (int i = 0; i < 256 && !p; i++) if (g_ptys[i] && g_ptys[i]->fd == fd) p = g_ptys[i];
+    if (p) InterlockedIncrement(&p->refs);
+    plat_unlock(&g_pty_mu);
+    return p;
+}
+
+// Ends what still runs in it, then its output. ClosePseudoConsole can wait until the console has
+// written its last output, so pty_read keeps draining (forwarding, or discarding once the app's
+// end is gone) until the output pipe breaks, and p->mu is not held across it.
+static void pty_close_console(Pty *p) {
     plat_lock(&p->mu);
     HPCON pc = p->closed ? NULL : p->pc;
     p->closed = true;
@@ -297,8 +335,7 @@ static PLAT_THREAD_FN pty_write(void *arg) { // socket -> console; the app closi
     plat_lock(&g_pty_mu);
     for (int i = 0; i < 256; i++) if (g_ptys[i] == p) g_ptys[i] = NULL;
     plat_unlock(&g_pty_mu);
-    pty_close_console(p);
-    closesocket(fd_sock(p->sock));
+    pty_close_console(p); // the socket stays open for pty_read, which shuts it down; pty_unref closes it
     CloseHandle(p->in);
     pty_unref(p);
     return PLAT_THREAD_END;
@@ -306,22 +343,44 @@ static PLAT_THREAD_FN pty_write(void *arg) { // socket -> console; the app closi
 
 static PLAT_THREAD_FN pty_wait(void *arg) { // a console outlives its program until it is closed
     Pty *p = arg;
-    WaitForSingleObject(p->proc, INFINITE);
+    HANDLE h[2] = {p->proc, p->resize_ev};
+    while (WaitForMultipleObjects(2, h, FALSE, INFINITE) == WAIT_OBJECT_0 + 1) {
+        plat_lock(&p->want_mu);
+        bool want = p->want;
+        COORD size = {p->want_cols, p->want_rows};
+        p->want = false;
+        plat_unlock(&p->want_mu);
+        // p->mu keeps ClosePseudoConsole from freeing the console mid-call. The call can wait for
+        // the loop to read output; a close (pty_write) then waits here too, but the loop doesn't.
+        plat_lock(&p->mu);
+        if (want && !p->closed) ResizePseudoConsole(p->pc, size);
+        plat_unlock(&p->mu);
+    }
     CloseHandle(p->proc);
     pty_close_console(p);
     pty_unref(p);
     return PLAT_THREAD_END;
 }
 
+// The next console this thread opens starts where the cursor is instead of clearing the screen, so
+// what ran before (an agent's last output, a note saying why a shell took its place) stays above
+// the new prompt. The console asks where that is (ESC[6n) and waits for the answer before the
+// program starts: only a caller whose terminal reads the output and answers may ask for this.
+static _Thread_local bool t_keep_screen;
+void diri_pty_keep_screen_once(void) { t_keep_screen = true; }
+
 int32_t diri_pty_spawn(const char *const *argv, const char *cwd, int32_t cols, int32_t rows, int32_t *out_pid, int32_t *out_fd) {
+    DWORD flags = t_keep_screen ? 0x1 /* PSEUDOCONSOLE_INHERIT_CURSOR */ : 0;
+    t_keep_screen = false;
     if (!argv || !argv[0]) return -1;
     HANDLE in_r, in_w, out_r, out_w;
     int32_t pair[2];
     if (!CreatePipe(&in_r, &in_w, NULL, 0)) return -1;
     if (!CreatePipe(&out_r, &out_w, NULL, 64 << 10)) { CloseHandle(in_r); CloseHandle(in_w); return -1; }
-    COORD size = {(SHORT)(cols > 10 ? cols : 80), (SHORT)(rows > 4 ? rows : 24)};
+    // The smallest grid the app keeps (term_session_resize) is 10x4: a console that size matches it.
+    COORD size = {(SHORT)(cols >= 10 && cols <= 1000 ? cols : 80), (SHORT)(rows >= 4 && rows <= 1000 ? rows : 24)};
     HPCON pc = NULL;
-    bool ok = CreatePseudoConsole(size, in_r, out_w, 0, &pc) == S_OK;
+    bool ok = CreatePseudoConsole(size, in_r, out_w, flags, &pc) == S_OK;
     CloseHandle(in_r);
     CloseHandle(out_w);
     if (!ok || !win_pair(pair)) { CloseHandle(in_w); CloseHandle(out_r); if (ok) ClosePseudoConsole(pc); return -1; }
@@ -330,10 +389,12 @@ int32_t diri_pty_spawn(const char *const *argv, const char *cwd, int32_t cols, i
     int32_t pid = win_start(&(WinStart){.argv = argv, .env = (const char *const *)env, .cwd = cwd, .pty = pc, .own = true});
     free_list(env);
     HANDLE proc = pid > 0 ? win_proc_handle(pid) : NULL;
+    HANDLE resize_ev = proc ? CreateEventW(NULL, FALSE, FALSE, NULL) : NULL;
+    if (proc && !resize_ev) { win_proc_kill_tree(pid); CloseHandle(proc); proc = NULL; }
     if (!proc) { CloseHandle(in_w); CloseHandle(out_r); ClosePseudoConsole(pc); diri_fd_close(pair[0]); diri_fd_close(pair[1]); return -1; }
     nonblock(pair[1], false);
     Pty *p = calloc(1, sizeof *p);
-    *p = (Pty){.fd = pair[0], .sock = pair[1], .pid = pid, .pc = pc, .in = in_w, .out = out_r, .proc = proc, .refs = 3};
+    *p = (Pty){.fd = pair[0], .sock = pair[1], .pid = pid, .pc = pc, .in = in_w, .out = out_r, .proc = proc, .resize_ev = resize_ev, .refs = 3};
     plat_lock(&g_pty_mu);
     int at = -1;
     for (int i = 0; i < 256; i++) {
@@ -352,18 +413,18 @@ int32_t diri_pty_spawn(const char *const *argv, const char *cwd, int32_t cols, i
 
 int32_t diri_pty_resize(int32_t fd, int32_t cols, int32_t rows) {
     if (fd < 0 || cols < 4 || rows < 2) return -1;
-    int32_t r = -1;
-    plat_lock(&g_pty_mu);
-    for (int i = 0; i < 256; i++) {
-        Pty *p = g_ptys[i];
-        if (!p || p->fd != fd) continue;
-        plat_lock(&p->mu);
-        if (!p->closed) r = ResizePseudoConsole(p->pc, (COORD){(SHORT)cols, (SHORT)rows}) == S_OK ? 0 : -1;
-        plat_unlock(&p->mu);
-        break;
-    }
-    plat_unlock(&g_pty_mu);
-    return r;
+    Pty *p = pty_find(fd);
+    if (!p) return -1;
+    // Recorded for pty_wait, never applied here (see Pty): the caller is the daemon's loop. While
+    // pty_wait is still in an earlier resize, the newest size waits for it; older ones are skipped.
+    plat_lock(&p->want_mu);
+    p->want_cols = (SHORT)cols;
+    p->want_rows = (SHORT)rows;
+    p->want = true;
+    plat_unlock(&p->want_mu);
+    SetEvent(p->resize_ev);
+    pty_unref(p);
+    return 0;
 }
 
 // ── Other processes ──────────────────────────────────────────────────────────
@@ -377,30 +438,85 @@ static uint64_t start_time(uint32_t pid) {
     return ((uint64_t)c.dwHighDateTime << 32) | c.dwLowDateTime;
 }
 
-static int32_t children(uint32_t parent, Proc *out, int32_t cap) {
+// The process list (pid, parent, name), from one system snapshot shared by every caller for
+// PROCS_FRESH_MS: a foreground check walks several levels of children, a scan asks for the parent
+// of many pids, and several terminals check in the same loop turn. Each snapshot costs
+// milliseconds with hundreds of processes; the list is at most that old.
+enum { PROCS_FRESH_MS = 50 };
+typedef struct { uint32_t pid, parent; wchar_t name[64]; } ProcRow;
+static plat_mutex g_procs_mu = PLAT_MUTEX_INIT;
+static ProcRow *g_procs;
+static int32_t g_procs_n, g_procs_cap;
+static ULONGLONG g_procs_at;
+static bool g_procs_ok;
+
+static void procs_lock_fresh(void) { // takes g_procs_mu; the caller unlocks
+    plat_lock(&g_procs_mu);
+    ULONGLONG now = GetTickCount64();
+    if (g_procs_ok && now - g_procs_at < PROCS_FRESH_MS) return;
+    g_procs_n = 0;
+    g_procs_at = now;
     HANDLE snap = CreateToolhelp32Snapshot(TH32CS_SNAPPROCESS, 0);
+    g_procs_ok = snap != INVALID_HANDLE_VALUE;
+    if (!g_procs_ok) return;
     PROCESSENTRY32W e = {.dwSize = sizeof e};
-    int32_t n = 0;
-    for (BOOL ok = Process32FirstW(snap, &e); ok && n < cap; ok = Process32NextW(snap, &e)) {
-        if (e.th32ParentProcessID != parent || e.th32ProcessID == 0 || _wcsicmp(e.szExeFile, L"conhost.exe") == 0) continue;
-        out[n] = (Proc){.pid = e.th32ProcessID, .parent = parent, .start = start_time(e.th32ProcessID)};
-        wcsncpy(out[n].name, e.szExeFile, 63);
-        n++;
+    for (BOOL ok = Process32FirstW(snap, &e); ok; ok = Process32NextW(snap, &e)) {
+        if (g_procs_n == g_procs_cap) {
+            int32_t cap = g_procs_cap ? g_procs_cap * 2 : 1024;
+            ProcRow *grown = realloc(g_procs, (size_t)cap * sizeof *grown);
+            if (!grown) break;
+            g_procs = grown;
+            g_procs_cap = cap;
+        }
+        ProcRow *r = &g_procs[g_procs_n++];
+        r->pid = e.th32ProcessID;
+        r->parent = e.th32ParentProcessID;
+        wcsncpy(r->name, e.szExeFile, 63);
+        r->name[63] = 0;
     }
     CloseHandle(snap);
+}
+
+// Children of `parent` in the list as it is (procs_lock_fresh held), without their start times.
+static int32_t procs_kids(uint32_t parent, Proc *out, int32_t cap) {
+    int32_t n = 0;
+    for (int32_t i = 0; i < g_procs_n && n < cap; i++) {
+        const ProcRow *r = &g_procs[i];
+        if (r->parent != parent || r->pid == 0 || _wcsicmp(r->name, L"conhost.exe") == 0) continue;
+        out[n] = (Proc){.pid = r->pid, .parent = parent};
+        wcsncpy(out[n].name, r->name, 63);
+        n++;
+    }
     return n;
 }
 
+static bool proc_parent(uint32_t pid, uint32_t *parent) {
+    bool found = false;
+    procs_lock_fresh();
+    for (int32_t i = 0; i < g_procs_n && !found; i++) if (g_procs[i].pid == pid) { *parent = g_procs[i].parent; found = true; }
+    plat_unlock(&g_procs_mu);
+    return found;
+}
+
 // Windows has no foreground process group: the newest program at the end of the chain the shell
-// started is the one being used.
+// started is the one being used. One snapshot per call at most (shared, see procs_lock_fresh), and
+// no terminal lock while it is taken.
 int32_t diri_pty_fg_pgid(int32_t fd) {
     int32_t pid = 0;
     plat_lock(&g_pty_mu);
     for (int i = 0; i < 256; i++) if (g_ptys[i] && g_ptys[i]->fd == fd) pid = g_ptys[i]->pid;
     plat_unlock(&g_pty_mu);
+    if (pid <= 0) return pid;
+    // Refreshed (if stale) once here; each level then reads the list as it is, copying a
+    // level's children out so start times are read outside the lock.
+    procs_lock_fresh();
+    plat_unlock(&g_procs_mu);
     for (int depth = 0; pid > 0 && depth < 8; depth++) {
         Proc kids[64];
-        int32_t n = children((uint32_t)pid, kids, 64), best = -1;
+        plat_lock(&g_procs_mu);
+        int32_t n = procs_kids((uint32_t)pid, kids, 64), best = -1;
+        plat_unlock(&g_procs_mu);
+        for (int32_t i = 0; i < n; i++) kids[i].start = start_time(kids[i].pid);
         uint64_t mine = start_time((uint32_t)pid);
         for (int32_t i = 0; i < n; i++) if (kids[i].start >= mine && (best < 0 || kids[i].start > kids[best].start)) best = i; // an older "child" had a parent whose pid came round
         if (best < 0) break;
@@ -411,7 +527,9 @@ int32_t diri_pty_fg_pgid(int32_t fd) {
 
 int32_t diri_proc_children(int32_t ppid, void *buf, int32_t size) {
     Proc kids[128];
-    int32_t n = children((uint32_t)ppid, kids, 128), cap = size / 4;
+    procs_lock_fresh();
+    int32_t n = procs_kids((uint32_t)ppid, kids, 128), cap = size / 4; // pids only: no start times
+    plat_unlock(&g_procs_mu);
     for (int32_t i = 0; i < n && i < cap; i++) ((int32_t *)buf)[i] = (int32_t)kids[i].pid;
     return n < cap ? n : cap;
 }
@@ -524,10 +642,8 @@ int32_t proc_pidinfo(int32_t pid, int32_t flavor, int64_t arg, void *buf, int32_
     b->pid = b->pgid = (uint32_t)pid;
     image_name(w, b->comm, sizeof b->comm);
     image_name(w, b->name, sizeof b->name);
-    HANDLE snap = CreateToolhelp32Snapshot(TH32CS_SNAPPROCESS, 0);
-    PROCESSENTRY32W e = {.dwSize = sizeof e};
-    for (BOOL ok = Process32FirstW(snap, &e); ok; ok = Process32NextW(snap, &e)) if (e.th32ProcessID == (DWORD)pid) { b->ppid = e.th32ParentProcessID; break; }
-    CloseHandle(snap);
+    uint32_t parent = 0;
+    if (proc_parent((uint32_t)pid, &parent)) b->ppid = parent; // a scan asks this of many pids: one shared list
     t -= 116444736000000000ULL;
     b->start_sec = t / 10000000;
     b->start_usec = t % 10000000 / 10;
@@ -535,11 +651,10 @@ int32_t proc_pidinfo(int32_t pid, int32_t flavor, int64_t arg, void *buf, int32_
 }
 
 int32_t proc_listallpids(int32_t *buf, int32_t size) {
-    HANDLE snap = CreateToolhelp32Snapshot(TH32CS_SNAPPROCESS, 0);
-    PROCESSENTRY32W e = {.dwSize = sizeof e};
-    int32_t n = 0;
-    for (BOOL ok = Process32FirstW(snap, &e); ok; ok = Process32NextW(snap, &e)) { if (buf && n < size / 4) buf[n] = (int32_t)e.th32ProcessID; n++; }
-    CloseHandle(snap);
+    procs_lock_fresh();
+    int32_t n = g_procs_n;
+    for (int32_t i = 0; buf && i < n && i < size / 4; i++) buf[i] = (int32_t)g_procs[i].pid;
+    plat_unlock(&g_procs_mu);
     return n;
 }
 

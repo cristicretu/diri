@@ -1,0 +1,11 @@
+
+> Copy the button and card styles from stripe.com into the template.
+  • Sanitized component CSS schema: feeds resolved CSS rules and custom properties to the model.
+  • Applied across templates + shareable pages. 23/23 unit tests, 0 ESLint issues.
+
+────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────
+>
+────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────
+  ● [12:26:17] cd /tmp/project && npx next dev -p 3000 running
+────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────
+? for shortcuts                                                                                auto · Gemini 4 Neon · high · 1 task(s) · /tasks

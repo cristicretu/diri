@@ -95,18 +95,19 @@ diff_comments_load :: proc(s: ^Diff_Comment_Store, key: string) {
 	diff_comments_clear(s)
 	s.key = strings.clone(key, dc_heap())
 	if s.comments == nil do s.comments = make([dynamic]Diff_Comment, 0, 8, dc_heap())
-	data, err := os.read_entire_file(dc_path(s), context.temp_allocator)
-	if err != nil || len(data) == 0 do return
-	f: Diff_Comment_File
-	if json.unmarshal(data, &f, allocator = context.temp_allocator) != nil do return
+	root, _ := store_open(.Diff_Comments, dc_path(s))
+	comments, _ := root["comments"].(json.Array)
 	a := dc_heap()
-	for c in f.comments {
-		if len(c.path) == 0 || len(c.text) == 0 || c.line_start <= 0 do continue
-		cc := c
-		cc.path = strings.clone(c.path, a)
-		cc.text = strings.clone(c.text, a)
-		cc.snippet = strings.clone(c.snippet, a)
-		append(&s.comments, cc)
+	for cv in comments {
+		o := cv.(json.Object) or_continue
+		path, text, line := json_obj_str(o, "path"), json_obj_str(o, "text"), json_obj_int(o, "line_start")
+		if len(path) == 0 || len(text) == 0 || line <= 0 do continue
+		append(&s.comments, Diff_Comment{
+			path = strings.clone(path, a), side = json_obj_int(o, "side") == int(DIFF_SIDE_OLD) ? DIFF_SIDE_OLD : DIFF_SIDE_NEW,
+			line_start = i32(line), line_end = i32(max(line, json_obj_int(o, "line_end"))),
+			text = strings.clone(text, a), snippet = strings.clone(json_obj_str(o, "snippet"), a),
+			created = json_obj_i64(o, "created"), sent = json_obj_bool(o, "sent"),
+		})
 	}
 }
 
@@ -118,10 +119,11 @@ diff_comments_save :: proc(s: ^Diff_Comment_Store) -> bool {
 		dir = fmt.tprintf("%s/diff-comments", base)
 	}
 	diri_posix_mkdir_0700(strings.clone_to_cstring(dir, context.temp_allocator))
-	f := Diff_Comment_File{version = 1, comments = s.comments[:]}
+	f := Diff_Comment_File{version = STORE_VERSION[.Diff_Comments], comments = s.comments[:]}
 	data, merr := json.marshal(f, {pretty = true}, context.temp_allocator)
 	if merr != nil do return false
 	path := dc_path(s)
+	if !store_may_write(path) do return false // store_file.odin
 	tmp := fmt.tprintf("%s.tmp", path)
 	if os.write_entire_file(tmp, data) != nil do return false
 	return os.rename(tmp, path) == nil

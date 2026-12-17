@@ -91,6 +91,28 @@ term_pos_to_cell :: proc(ts: ^Term_Session, vp: Rect, px, py: f32) -> (col, row:
 	return clamp(c, 0, max(0, sc.cols - 1)), clamp(r, 0, max(0, sc.rows - 1)), true
 }
 
+term_pos_to_cell_clamped :: proc(ts: ^Term_Session, vp: Rect, px, py: f32) -> (col, row: int, ok: bool) {
+	if ts == nil do return 0, 0, false
+	grid := term_end_grid_rect(ts, vp)
+	m := term_compute_viewport_metrics(grid)
+	sc := term_active_screen(ts)
+	c := int(math.floor((px - m.ox) / m.cell_w))
+	r := int(math.floor((py - m.oy) / m.cell_h))
+	return clamp(c, 0, max(0, sc.cols - 1)), clamp(r, 0, max(0, sc.rows - 1)), true
+}
+
+term_sel_point_at_pos :: proc(ts: ^Term_Session, vp: Rect, px, py: f32) -> (pt: Term_Sel_Point, ok: bool) {
+	if ts == nil do return {}, false
+	grid := term_end_grid_rect(ts, vp)
+	m := term_compute_viewport_metrics(grid)
+	sc := term_active_screen(ts)
+	raw_c := int(math.floor((px - m.ox) / m.cell_w))
+	r := clamp(int(math.floor((py - m.oy) / m.cell_h)), 0, max(0, sc.rows - 1))
+	// Past the left margin selects from column 0; inside or past the right reaches col + 1 (up to sc.cols).
+	sel_col := (raw_c < 0) ? 0 : (clamp(raw_c, 0, max(0, sc.cols - 1)) + 1)
+	return Term_Sel_Point{row = term_window_to_abs_row(ts, r), col = sel_col}, true
+}
+
 // ── Full Diri 1.0 Keyboard Encoding (`keys.rs` parity) ───────────────────────
 
 term_xterm_modifier :: proc(mods: u32) -> int {
@@ -267,6 +289,7 @@ term_handle_key_event :: proc(ts: ^Term_Session, ev: Event) -> bool {
 	buf: [64]u8
 	seq := term_encode_key_event(ts, ev, buf[:])
 	if len(seq) > 0 {
+		ts.ime_marked_len = 0
 		term_clear_selection(ts)
 		term_write_bytes(ts, seq)
 		return true
@@ -277,7 +300,21 @@ term_handle_key_event :: proc(ts: ^Term_Session, ev: Event) -> bool {
 // Public backwards-compatible text event handler (with Option/Alt ESC prefixing!)
 term_handle_text_event :: proc(ts: ^Term_Session, ev_in: Event) -> bool {
 	ev := ev_in
-	if ts == nil || ts.master_fd < 0 || ev.text_len <= 0 do return false
+	if ts == nil do return false
+	// A composition update only changes the preview at the cursor. Writing it would send every
+	// intermediate step to the shell (ㅎ, 하, 한 -> "ㅎ하한").
+	if ev.kind == .IME_Marked {
+		n := clamp(int(ev.text_len), 0, min(len(ts.ime_marked), len(ev.text)))
+		copy(ts.ime_marked[:n], ev.text[:n])
+		ts.ime_marked_len = n
+		if n > 0 {
+			ts.scroll_offset = 0
+			term_clear_selection(ts)
+		}
+		return true
+	}
+	ts.ime_marked_len = 0
+	if ts.master_fd < 0 || ev.text_len <= 0 do return false
 	ts.scroll_offset = 0
 	term_reducer_on_user_input(ts)
 	term_clear_selection(ts)
@@ -319,6 +356,7 @@ term_format_drop_paths :: proc(paths: []string, allocator := context.temp_alloca
 
 term_write_paste :: proc(ts: ^Term_Session, text: string, force_bracketed: bool = false) -> bool {
 	if ts == nil || ts.master_fd < 0 || len(text) == 0 do return false
+	ts.ime_marked_len = 0
 	ts.scroll_offset = 0
 	term_reducer_on_user_input(ts)
 	term_clear_selection(ts)
@@ -513,6 +551,7 @@ term_has_selection :: proc(ts: ^Term_Session) -> bool {
 term_clear_selection :: proc(ts: ^Term_Session) {
 	if ts == nil do return
 	ts.selection = {}
+	ts.sel_autoscroll_accum = 0
 }
 
 Term_Word_Class :: enum {
@@ -636,50 +675,185 @@ term_copy_selection :: proc(ts: ^Term_Session) -> bool {
 
 // ── OSC 8 Hyperlink & Plain-Text URL Detection (`element.rs` parity) ─────────
 
-term_link_at_cell :: proc(ts: ^Term_Session, col, window_row: int, allocator := context.temp_allocator) -> (string, bool) {
-	if ts == nil do return "", false
-	abs_row := term_window_to_abs_row(ts, window_row)
-	row := term_row_cells_at_abs(ts, abs_row)
-	if col < 0 || col >= len(row) do return "", false
+Term_Link_Span :: struct {
+	abs_row:   i64,
+	col_start: int,
+	col_end:   int, // exclusive
+	is_osc8:   bool,
+}
 
-	// 1. Explicit OSC 8 hyperlink on this cell takes top priority!
-	lid := row[col].link_id
-	if lid > 0 && int(lid) <= len(ts.hyperlinks) {
-		uri := ts.hyperlinks[lid - 1]
-		if len(uri) > 0 do return uri, true
+@(private = "file")
+term_row_has_ascii :: proc(row: []Term_Cell, idx: int, pat: string) -> bool {
+	if idx < 0 || idx + len(pat) > len(row) do return false
+	for i in 0 ..< len(pat) {
+		if row[idx + i].ch != rune(pat[i]) do return false
 	}
+	return true
+}
 
-	// 2. Fallback: whitespace-delimited URL run (http://, https://, www., file://)
-	cell_ch := row[col].ch
-	if cell_ch == 0 || cell_ch == ' ' || unicode.is_space(cell_ch) do return "", false
-	s := col
-	for s > 0 {
-		ch := row[s - 1].ch
-		if ch == 0 || ch == ' ' || unicode.is_space(ch) do break
-		s -= 1
+@(private = "file")
+term_is_url_trail_punct :: proc(ch: rune) -> bool {
+	switch ch {
+	case '.', ',', ';', ':', ')', ']', '}', '\'', '"', '>', '!', '?':
+		return true
 	}
-	e := col + 1
-	for e < len(row) {
-		ch := row[e].ch
-		if ch == 0 || ch == ' ' || unicode.is_space(ch) do break
-		e += 1
+	return false
+}
+
+@(private = "file")
+term_trim_url_right :: proc(row: []Term_Cell, ls, le_in: int) -> int {
+	le := le_in
+	for le > ls {
+		ch := row[le - 1].ch
+		if !term_is_url_trail_punct(ch) do break
+		// Keep a balanced closing ')' or ']' that belongs to the URL itself (e.g. Wikipedia links).
+		if ch == ')' || ch == ']' {
+			open_ch: rune = ch == ')' ? '(' : '['
+			opens, closes := 0, 0
+			for i in ls ..< le {
+				if row[i].ch == open_ch do opens += 1
+				else if row[i].ch == ch do closes += 1
+			}
+			if closes <= opens do break
+		}
+		le -= 1
 	}
+	return le
+}
+
+@(private = "file")
+term_row_span_string :: proc(row: []Term_Cell, s, e: int, allocator := context.temp_allocator) -> string {
 	sb: strings.Builder
-	strings.builder_init_len_cap(&sb, 0, (e - s) * 2, allocator)
+	strings.builder_init_len_cap(&sb, 0, max(0, e - s) * 2, allocator)
 	for i in s ..< e {
 		if row[i].wide_cont do continue
 		if row[i].ch != 0 do strings.write_rune(&sb, row[i].ch)
 	}
-	cand := strings.to_string(sb)
-	cand = strings.trim_left(cand, "([{<'\"")
-	cand = strings.trim_right(cand, ".,;:) ]}'\">!?")
-	if strings.has_prefix(cand, "http://") || strings.has_prefix(cand, "https://") || strings.has_prefix(cand, "file://") {
-		return cand, true
+	return strings.to_string(sb)
+}
+
+term_link_span_at_cell :: proc(ts: ^Term_Session, col, window_row: int, allocator := context.temp_allocator) -> (url: string, span: Term_Link_Span, ok: bool) {
+	if ts == nil do return "", {}, false
+	abs_row := term_window_to_abs_row(ts, window_row)
+	row := term_row_cells_at_abs(ts, abs_row)
+	if col < 0 || col >= len(row) do return "", {}, false
+
+	// 1. Explicit OSC 8 hyperlink on this cell takes top priority.
+	cidx := col
+	if row[cidx].wide_cont && cidx > 0 do cidx -= 1
+	lid := row[cidx].link_id
+	if lid > 0 && int(lid) <= len(ts.hyperlinks) {
+		uri := ts.hyperlinks[lid - 1]
+		if len(uri) > 0 {
+			s := cidx
+			for s > 0 && row[s - 1].link_id == lid do s -= 1
+			e := cidx + 1
+			for e < len(row) && row[e].link_id == lid do e += 1
+			return uri, Term_Link_Span{abs_row = abs_row, col_start = s, col_end = e, is_osc8 = true}, true
+		}
 	}
-	if strings.has_prefix(cand, "www.") && strings.index_byte(cand[4:], '.') >= 0 {
-		return strings.concatenate({"https://", cand}, allocator), true
+
+	// 2. Plain-text URL inside the whitespace-delimited token under `col`.
+	cell_ch := row[col].ch
+	if cell_ch == 0 || cell_ch == ' ' || unicode.is_space(cell_ch) do return "", {}, false
+	tok_s := col
+	for tok_s > 0 {
+		ch := row[tok_s - 1].ch
+		if ch == 0 || ch == ' ' || unicode.is_space(ch) do break
+		tok_s -= 1
 	}
-	return "", false
+	tok_e := col + 1
+	for tok_e < len(row) {
+		ch := row[tok_e].ch
+		if ch == 0 || ch == ' ' || unicode.is_space(ch) do break
+		tok_e += 1
+	}
+
+	// Prefer the rightmost explicit scheme starting at or before `col` (handles `(https://...)`,
+	// `[label](https://...)`, `url="https://..."`, and comma-joined URLs cleanly).
+	schemes := [3]string{"https://", "http://", "file://"}
+	ls, scheme_len := -1, 0
+	for i := col; i >= tok_s; i -= 1 {
+		for sc in schemes {
+			if term_row_has_ascii(row, i, sc) {
+				ls = i
+				scheme_len = len(sc)
+				break
+			}
+		}
+		if ls >= 0 do break
+	}
+	if ls >= 0 {
+		le := ls + scheme_len
+		for le < tok_e {
+			ch := row[le].ch
+			if ch == '"' || ch == '\'' || ch == '<' || ch == '>' || ch == '`' do break
+			le += 1
+		}
+		le = term_trim_url_right(row, ls, le)
+		if col >= ls && col < le && le > ls + scheme_len {
+			cand := term_row_span_string(row, ls, le, allocator)
+			return cand, Term_Link_Span{abs_row = abs_row, col_start = ls, col_end = le, is_osc8 = false}, true
+		}
+		return "", {}, false
+	}
+
+	// Fallback: bare `www.example.com` token.
+	ws := tok_s
+	for ws < tok_e {
+		switch row[ws].ch {
+		case '(', '[', '{', '<', '\'', '"': ws += 1; continue
+		}
+		break
+	}
+	we := term_trim_url_right(row, ws, tok_e)
+	if col >= ws && col < we && term_row_has_ascii(row, ws, "www.") {
+		dot := -1
+		for i in ws + 4 ..< we {
+			if row[i].ch == '.' { dot = i; break }
+		}
+		if dot > ws + 4 && dot + 1 < we {
+			cand := term_row_span_string(row, ws, we, context.temp_allocator)
+			return strings.concatenate({"https://", cand}, allocator), Term_Link_Span{abs_row = abs_row, col_start = ws, col_end = we, is_osc8 = false}, true
+		}
+	}
+	return "", {}, false
+}
+
+term_link_at_cell :: proc(ts: ^Term_Session, col, window_row: int, allocator := context.temp_allocator) -> (string, bool) {
+	url, _, ok := term_link_span_at_cell(ts, col, window_row, allocator)
+	return url, ok
+}
+
+// Strict (non-clamped) link lookup for hover feedback and pointer cursor.
+term_hover_link_at_pos :: proc(ts: ^Term_Session, full_vp: Rect, px, py: f32, allocator := context.temp_allocator) -> (url: string, span: Term_Link_Span, vis_row: int, ok: bool) {
+	if ts == nil || ts.selection.dragging || full_vp.w < 40 || full_vp.h < 30 do return "", {}, 0, false
+	vp := term_end_grid_rect(ts, full_vp)
+	if !rect_contains(vp, px, py) do return "", {}, 0, false
+	m := term_compute_viewport_metrics(vp)
+	sc := term_render_screen(ts)
+	c := int(math.floor((px - m.ox) / m.cell_w))
+	r := int(math.floor((py - m.oy) / m.cell_h))
+	if c < 0 || c >= sc.cols || r < 0 || r >= sc.rows do return "", {}, 0, false
+	url, span, ok = term_link_span_at_cell(ts, c, r, allocator)
+	return url, span, r, ok
+}
+
+// Delayed hover tooltip text: for OSC 8 links whose label hides the destination, show the target
+// URL (trimmed cleanly); for plain URLs already visible under the pointer, show "Open link".
+term_link_tooltip_label :: proc(ts: ^Term_Session, url: string, span: Term_Link_Span, allocator := context.temp_allocator) -> string {
+	if !span.is_osc8 || ts == nil do return "Open link"
+	row := term_row_cells_at_abs(ts, span.abs_row)
+	if span.col_start >= 0 && span.col_end <= len(row) {
+		shown := strings.trim_space(term_row_span_string(row, span.col_start, span.col_end, context.temp_allocator))
+		if shown == url do return "Open link"
+	}
+	MAX_URL_TIP :: 64
+	if len(url) <= MAX_URL_TIP do return url
+	// Trim on a UTF-8 rune boundary so multibyte URLs never split mid-character.
+	cut := MAX_URL_TIP - 1
+	for cut > 0 && (url[cut] & 0xC0) == 0x80 do cut -= 1
+	return strings.concatenate({url[:cut], "…"}, allocator)
 }
 
 // The whitespace-delimited run of text under a cell (temp).
@@ -718,12 +892,12 @@ term_handle_mouse_down :: proc(ts: ^Term_Session, vp: Rect, ev: Event, click_cou
 		base := term_osc_cwd(ts)
 		if len(base) == 0 do base = string(ts.launch_cwd_buf[:ts.launch_cwd_len])
 		if url, ok := term_link_at_cell(ts, col, row, context.temp_allocator); ok {
-			if strings.has_prefix(url, "file://") && file_link_open(&g_app, url, base) do return true
+			if strings.has_prefix(url, "file://") && file_link_open(&g_app, url, base, .Clicked_Link, ev.mods) do return true
 			open_clicked_link(url, ev.mods)
 			return true
 		}
 		if word := term_word_at_cell(ts, col, row); len(word) > 0 {
-			if _, fok := file_ref_parse(word, true); fok && file_link_open(&g_app, word, base) do return true
+			if file_ref_term_word(word, base) && file_link_open(&g_app, word, base) do return true // else the click goes on
 		}
 	}
 
@@ -735,6 +909,9 @@ term_handle_mouse_down :: proc(ts: ^Term_Session, vp: Rect, ev: Event, click_cou
 		if len(seq) > 0 {
 			ts.mouse_button_held = true
 			ts.mouse_held_button = btn
+			ts.mouse_last_col = col
+			ts.mouse_last_row = row
+			ts.mouse_drag_outside = false
 			term_write_bytes(ts, seq)
 			return true
 		}
@@ -747,51 +924,65 @@ term_handle_mouse_down :: proc(ts: ^Term_Session, vp: Rect, ev: Event, click_cou
 	} else if click_count == 2 {
 		term_select_word(ts, col, row)
 	} else {
-		abs_row := term_window_to_abs_row(ts, row)
-		pt := Term_Sel_Point{row = abs_row, col = col}
-		ts.selection = Term_Selection{
-			active   = true,
-			dragging = true,
-			anchor   = pt,
-			head     = pt,
-		}
+		term_select_begin(ts, col, row)
 	}
 	return true
 }
 
+term_select_begin :: proc(ts: ^Term_Session, col, row: int) {
+	pt := Term_Sel_Point{row = term_window_to_abs_row(ts, row), col = col}
+	ts.sel_autoscroll_accum = 0
+	ts.selection = Term_Selection{
+		active   = true,
+		dragging = true,
+		anchor   = pt,
+		head     = pt,
+	}
+}
+
 term_handle_mouse_move :: proc(ts: ^Term_Session, vp: Rect, ev: Event) -> bool {
 	if ts == nil do return false
-	col, row, inside := term_pos_to_cell(ts, vp, ev.x, ev.y)
-	if !inside do return false
 
 	if ts.selection.dragging {
-		abs_row := term_window_to_abs_row(ts, row)
-		ts.selection.head = Term_Sel_Point{row = abs_row, col = col + 1}
+		if head, ok := term_sel_point_at_pos(ts, vp, ev.x, ev.y); ok {
+			ts.selection.head = head
+		}
 		return true
 	}
 
-	if ts.mouse_tracking != .Off && ts.scroll_offset == 0 {
-		if ts.mouse_button_held && (ts.mouse_tracking == .Button_Motion || ts.mouse_tracking == .Any_Motion) {
-			if col != ts.mouse_last_col || row != ts.mouse_last_row {
-				ts.mouse_last_col = col
-				ts.mouse_last_row = row
-				buf: [48]u8
-				seq := term_encode_mouse_event(ts.mouse_tracking, ts.mouse_sgr, .Motion_Held, ts.mouse_held_button, ev.mods, col, row, buf[:])
-				if len(seq) > 0 {
-					term_write_bytes(ts, seq)
-					return true
+	if ts.mouse_button_held && ts.mouse_tracking != .Off && ts.scroll_offset == 0 {
+		if ts.mouse_tracking == .Button_Motion || ts.mouse_tracking == .Any_Motion {
+			col, row, ok := term_pos_to_cell_clamped(ts, vp, ev.x, ev.y)
+			if ok {
+				outside := !rect_contains(term_end_grid_rect(ts, vp), ev.x, ev.y)
+				crossed_out := outside && !ts.mouse_drag_outside
+				ts.mouse_drag_outside = outside
+				if col != ts.mouse_last_col || row != ts.mouse_last_row || crossed_out {
+					ts.mouse_last_col = col
+					ts.mouse_last_row = row
+					buf: [48]u8
+					seq := term_encode_mouse_event(ts.mouse_tracking, ts.mouse_sgr, .Motion_Held, ts.mouse_held_button, ev.mods, col, row, buf[:])
+					if len(seq) > 0 {
+						term_write_bytes(ts, seq)
+					}
 				}
 			}
-		} else if !ts.mouse_button_held && ts.mouse_tracking == .Any_Motion {
-			if col != ts.mouse_last_col || row != ts.mouse_last_row {
-				ts.mouse_last_col = col
-				ts.mouse_last_row = row
-				buf: [48]u8
-				seq := term_encode_mouse_event(ts.mouse_tracking, ts.mouse_sgr, .Motion_Free, .Left, ev.mods, col, row, buf[:])
-				if len(seq) > 0 {
-					term_write_bytes(ts, seq)
-					return true
-				}
+		}
+		return true
+	}
+
+	col, row, inside := term_pos_to_cell(ts, vp, ev.x, ev.y)
+	if !inside do return false
+
+	if ts.mouse_tracking == .Any_Motion && ts.scroll_offset == 0 && !ts.mouse_button_held {
+		if col != ts.mouse_last_col || row != ts.mouse_last_row {
+			ts.mouse_last_col = col
+			ts.mouse_last_row = row
+			buf: [48]u8
+			seq := term_encode_mouse_event(ts.mouse_tracking, ts.mouse_sgr, .Motion_Free, .Left, ev.mods, col, row, buf[:])
+			if len(seq) > 0 {
+				term_write_bytes(ts, seq)
+				return true
 			}
 		}
 	}
@@ -802,11 +993,13 @@ term_handle_mouse_up :: proc(ts: ^Term_Session, vp: Rect, ev: Event) -> bool {
 	if ts == nil do return false
 	if ts.selection.dragging {
 		ts.selection.dragging = false
+		ts.sel_autoscroll_accum = 0
 		return true
 	}
 	if ts.mouse_button_held {
 		ts.mouse_button_held = false
-		col, row, _ := term_pos_to_cell(ts, vp, ev.x, ev.y)
+		ts.mouse_drag_outside = false
+		col, row, _ := term_pos_to_cell_clamped(ts, vp, ev.x, ev.y)
 		buf: [48]u8
 		seq := term_encode_mouse_event(ts.mouse_tracking, ts.mouse_sgr, .Release, ts.mouse_held_button, ev.mods, col, row, buf[:])
 		if len(seq) > 0 {
@@ -817,12 +1010,82 @@ term_handle_mouse_up :: proc(ts: ^Term_Session, vp: Rect, ev: Event) -> bool {
 	return false
 }
 
+// Scrolls primary-screen scrollback while dragging a local terminal selection past the top or
+// bottom edge of the terminal grid. Returns true while more scrollback remains in that direction.
+term_step_drag_autoscroll :: proc(ts: ^Term_Session, vp: Rect, mx, my, dt: f32) -> bool {
+	if ts == nil || !ts.selection.dragging || ts.use_alt || len(ts.sb_lines) == 0 {
+		if ts != nil do ts.sel_autoscroll_accum = 0
+		return false
+	}
+	grid := term_end_grid_rect(ts, vp)
+	if grid.w < 40 || grid.h < 30 {
+		ts.sel_autoscroll_accum = 0
+		return false
+	}
+	// Do not auto-scroll on a stationary press inside the viewport padding before any drag move.
+	if ts.selection.head == ts.selection.anchor && my >= grid.y && my < grid.y + grid.h {
+		ts.sel_autoscroll_accum = 0
+		return false
+	}
+
+	m := term_compute_viewport_metrics(grid)
+	sc := term_active_screen(ts)
+	top_y := m.oy
+	bot_y := m.oy + f32(sc.rows) * m.cell_h
+
+	dir: f32 = 0
+	dist: f32 = 0
+	if my < top_y {
+		dir = 1
+		dist = top_y - my
+	} else if my >= bot_y {
+		dir = -1
+		dist = my - bot_y
+	} else {
+		ts.sel_autoscroll_accum = 0
+		return false
+	}
+
+	if (dir > 0 && ts.scroll_offset >= len(ts.sb_lines)) || (dir < 0 && ts.scroll_offset <= 0) {
+		ts.sel_autoscroll_accum = 0
+		if head, ok := term_sel_point_at_pos(ts, vp, mx, my); ok do ts.selection.head = head
+		return false
+	}
+
+	if ts.sel_autoscroll_accum != 0 && ((dir > 0) != (ts.sel_autoscroll_accum > 0)) {
+		ts.sel_autoscroll_accum = 0
+	}
+
+	t := clamp(dist / 96.0, 0.0, 1.5)
+	lines_per_sec := 6.0 + 30.0 * t * t
+	step_dt := clamp(dt, 0.0, 0.1)
+	ts.sel_autoscroll_accum += dir * lines_per_sec * step_dt
+
+	steps := int(ts.sel_autoscroll_accum)
+	if steps != 0 {
+		ts.sel_autoscroll_accum -= f32(steps)
+		new_off := clamp(ts.scroll_offset + steps, 0, len(ts.sb_lines))
+		if new_off != ts.scroll_offset {
+			ts.scroll_offset = new_off
+			ts.dirty = true
+		}
+		if head, ok := term_sel_point_at_pos(ts, vp, mx, my); ok {
+			ts.selection.head = head
+		}
+	}
+	return (dir > 0 && ts.scroll_offset < len(ts.sb_lines)) || (dir < 0 && ts.scroll_offset > 0)
+}
+
 // Mode-aware scroll wheel handler (Diri 1.0 ScrollRouter fractional accumulator + batched SGR!):
 //   1. Fractional pixel accumulation prevents 120Hz trackpad ticks from flooding Ink/Claude Code TUIs
 //   2. Smooth velocity boost on fast trackpad flicks + discrete wheel ladder
 //   3. Mouse reporting -> single batched write() of SGR/Legacy Wheel_Up / Wheel_Down
 //   4. Alt-screen (and alt_scroll enabled) -> batched Up/Down arrow keys
 //   5. Primary screen -> uncapped instant local scrollback
+// A terminal scrolls by whole lines, so it can't follow the fingers point for point. This, the curve
+// and the 14 pt per line below were tuned together.
+TERM_TRACKPAD_GAIN :: f32(1.8)
+
 term_handle_scroll :: proc(ts: ^Term_Session, vp: Rect, ev: Event) -> bool {
 	if ts == nil || ev.dy == 0 do return false
 	col, row, inside := term_pos_to_cell(ts, vp, ev.x, ev.y)
@@ -836,7 +1099,7 @@ term_handle_scroll :: proc(ts: ^Term_Session, vp: Rect, ev: Event) -> bool {
 			ts.scroll_accum_px = 0
 		}
 		// Gentle velocity curve for fast trackpad momentum swipes
-		scaled_dy := ev.dy
+		scaled_dy := ev.dy * TERM_TRACKPAD_GAIN
 		ad := math.abs(scaled_dy)
 		if ad > 72.0 {
 			scaled_dy *= 2.2

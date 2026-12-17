@@ -207,7 +207,7 @@ draw_reply_head :: proc(dl: ^Draw_List, k: Reply_Head, y, col_x, col_w: f32, lab
 
 // The author logo in the gutter, level with the first line at `top`. `pulse` breathes it
 // while the agent works (driven by the caller's existing working animation).
-draw_reply_logo :: proc(dl: ^Draw_List, spec: Model_Spec, ts: i64, col_x, top: f32, pulse: bool, elapsed: f32, th: ^Theme, blocked: bool) {
+draw_reply_logo :: proc(dl: ^Draw_List, spec: Model_Spec, ts: i64, col_x, top: f32, pulse: bool, elapsed: f64, th: ^Theme, blocked: bool) {
 	cx := col_x - REPLY_GUTTER_DX
 	cy := top + REPLY_LINE_CY
 	col := agent_logo_tint(spec.logo_id, th)
@@ -558,7 +558,7 @@ chat_user_block_h :: proc(m: ^Store_Message, col_w, body_pt: f32) -> (att_h, bub
 	att_h = user_att_block_h(m.attachments[:], max_bw, has_text)
 	lh = 20.0 // mention pills sit inside the line box; they never change line height
 	if has_text {
-		used_w, th_h := user_bubble_measure(user_msg_display_text(m), max(60.0, max_bw - 28.0), body_pt, lh, .Regular) // images in place (inline_images.odin)
+		used_w, th_h, _ := user_fold_measure(user_msg_display_text(m), max(60.0, max_bw - 28.0), body_pt, lh, m.user_open, m.fold) // images in place (inline_images.odin)
 		bubble_h = th_h + 18.0
 		text_w = used_w
 	}
@@ -580,10 +580,10 @@ SPLIT_BUBBLE_PAD_Y :: f32(8.0)
 SPLIT_BUBBLE_LH :: f32(20.0)
 SPLIT_BUBBLE_R :: f32(14.0)
 
-split_user_bubble_size :: proc(text: string, col_w, body_pt: f32) -> (bw, bh, wrap_w, text_dx: f32) {
+split_user_bubble_size :: proc(text: string, col_w, body_pt: f32, open := false, motion := Fold_Motion{}) -> (bw, bh, wrap_w, text_dx: f32) {
 	max_bw := min(col_w * 0.80, 420.0)
 	wrap_w = max(60.0, max_bw - 2 * SPLIT_BUBBLE_PAD_X)
-	used_w, th_h := user_bubble_measure(text, wrap_w, body_pt, SPLIT_BUBBLE_LH, .Regular)
+	used_w, th_h, _ := user_fold_measure(text, wrap_w, body_pt, SPLIT_BUBBLE_LH, open, motion) // user_fold.odin
 	bw, text_dx = user_bubble_fit(used_w, SPLIT_BUBBLE_PAD_X, SPLIT_BUBBLE_R, max_bw)
 	return bw, th_h + 2 * SPLIT_BUBBLE_PAD_Y, wrap_w, text_dx
 }

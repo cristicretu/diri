@@ -35,7 +35,7 @@ gap_app :: proc(side: Sidebar_Side) -> ^App_State {
 	i := 0
 	for g in 0 ..< 3 {
 		for k in 0 ..< counts[g] {
-			app.agents[i] = Agent_Thread{group = g, term_slot = -1, browser_slot = -1, note_slot = -1, sort_ts = now - i64(i) * 1800}
+			app.agents[i] = Agent_Thread{group = g, sort_ts = now - i64(i) * 1800}
 			a := &app.agents[i]
 			id := fmt.tprintf("t%d-%d", g, k)
 			copy(a.id_buf[:], id)
@@ -189,7 +189,7 @@ test_sbg_archived_folds_into_settled :: proc(t: ^testing.T) {
 	app := gap_app(.Left)
 	defer gap_free(app)
 	app.agents[0].archived = true // anara's newest thread, archived by an older build
-	app.agents[0].is_thinking = true // still running
+	app.agents[0].turn = .Working // still running
 	app.agents[12].archived = true // diri's first
 	n := app.agent_count
 
@@ -211,7 +211,7 @@ test_sbg_archived_folds_into_settled :: proc(t: ^testing.T) {
 	testing.expect(t, sbg_is_settled(app, 0) && sbg_is_settled(app, 12))
 	testing.expect_value(t, sg.sbg.shelf_n[1], 2)
 	testing.expect_value(t, app.agent_count, n)
-	testing.expect(t, app.agents[0].is_thinking, "nothing stopped")
+	testing.expect(t, row_working(&app.agents[0]), "nothing stopped")
 	testing.expect(t, app.ui_view.write_again, "the view is saved")
 
 	// Unsettle brings each back to its project; an archived row unsettled directly loses the flag too.

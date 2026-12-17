@@ -581,7 +581,6 @@ field_cut_bytes :: proc(f: ^Text_Field, p, n: int) {
 	}
 	f.cursor = shift(f.cursor, p, n)
 	if f.sel_anchor >= 0 do f.sel_anchor = shift(f.sel_anchor, p, n)
-	if f.select_all && f.len == 0 do f.select_all = false
 }
 
 // Keeps the text and the attachment list in step, after any edit: a token whose character left

@@ -45,6 +45,7 @@ static Style g_styles[16];
 static FT_Library g_ft;
 static int32_t g_emoji = -2; // -2: not looked for, -1: none
 static char g_term_font[256] = {0};
+static char g_code_font[256] = {0};
 static plat_mutex g_mu = PLAT_MUTEX_INIT; // FreeType faces belong to one thread at a time
 
 static int32_t face_add(FcPattern *p, int32_t style) {
@@ -95,6 +96,9 @@ static FcPattern *style_pattern(int32_t style) {
         // icons are tagged FC_DUAL or proportional and would otherwise be rejected by fontconfig.
         FcPatternAddString(p, FC_FAMILY, (const FcChar8 *)g_term_font);
         FcPatternAddString(p, FC_FAMILY, (const FcChar8 *)"monospace");
+    } else if (style == 3 && g_code_font[0]) {
+        FcPatternAddString(p, FC_FAMILY, (const FcChar8 *)g_code_font);
+        FcPatternAddString(p, FC_FAMILY, (const FcChar8 *)"monospace");
     } else if (style == 3 || style == 10) {
         FcPatternAddString(p, FC_FAMILY, (const FcChar8 *)"monospace");
         FcPatternAddInteger(p, FC_SPACING, FC_MONO);
@@ -118,11 +122,25 @@ static FcPattern *style_pattern(int32_t style) {
     return p;
 }
 
+static void start(void) { if (!g_ft) { FcInit(); FT_Init_FreeType(&g_ft); } } // with the lock held
+
+static PLAT_THREAD_FN warm(void *arg) {
+    (void)arg;
+    plat_lock(&g_mu);
+    start();
+    plat_unlock(&g_mu);
+    return PLAT_THREAD_END;
+}
+void txt_warm(void) {
+    static bool asked;
+    if (!asked) { asked = true; plat_thread(warm, NULL); }
+}
+
 static Style *style_get(int32_t style) {
     if (style < 0 || style >= 11) style = 0;
     Style *s = &g_styles[style];
     if (s->ready) return s;
-    if (!g_ft) { FcInit(); FT_Init_FreeType(&g_ft); }
+    start();
     FcPattern *p = style_pattern(style);
     FcResult r;
     FcPattern *m = FcFontMatch(NULL, p, &r);
@@ -159,7 +177,7 @@ static int32_t face_for(int32_t style, uint32_t cp, uint32_t next) {
     bool emoji = next == 0xFE0F || (cp >= 0x1F1E6 && cp <= 0x1FAFF && next != 0xFE0E);
     if (emoji && has(emoji_face(), cp)) return g_emoji;
     if (has(s->first, cp)) return s->first;
-    if (has(emoji_face(), cp) && cp > 0x2000) return g_emoji;
+    if (cp > 0x2000 && has(emoji_face(), cp)) return g_emoji;
     for (int32_t i = 0; i < s->miss_n; i++) if (s->miss[i] == (int32_t)cp) return s->first;
     if (!s->rest) {
         FcPattern *p = style_pattern(style);
@@ -191,7 +209,23 @@ static uint32_t utf8_next(const char *s, int32_t len, int32_t *i) {
 }
 
 static bool joins(uint32_t cp) { // stays with the character before it
-    return cp == 0x200D || cp == 0xFE0F || cp == 0xFE0E || (cp >= 0x300 && cp <= 0x36F) || (cp >= 0x1F3FB && cp <= 0x1F3FF) || cp == 0x20E3 || (cp >= 0xE0020 && cp <= 0xE007F);
+    return cp == 0x200C || cp == 0x200D || cp == 0xFE0F || cp == 0xFE0E || (cp >= 0x300 && cp <= 0x36F) || (cp >= 0x1F3FB && cp <= 0x1F3FF) || cp == 0x20E3 || (cp >= 0xE0020 && cp <= 0xE007F);
+}
+
+static bool is_arabic_digit_run(const char *s, int32_t start, int32_t end) {
+    bool has_digit = false;
+    int32_t p = start;
+    while (p < end) {
+        uint32_t cp = utf8_next(s, end, &p);
+        if ((cp >= 0x0660 && cp <= 0x0669) || (cp >= 0x06F0 && cp <= 0x06F9)) {
+            has_digit = true;
+        } else if (cp == '.' || cp == ',' || cp == '/' || cp == ':' || cp == '-' || cp == 0x066B || cp == 0x066C) {
+            continue;
+        } else {
+            return false;
+        }
+    }
+    return has_digit;
 }
 
 int32_t txt_shape(const char *s, int32_t len, float pt, int32_t style, PlatGlyph *out, int32_t cap, float *width) {
@@ -225,6 +259,7 @@ int32_t txt_shape(const char *s, int32_t len, float pt, int32_t style, PlatGlyph
         hb_buffer_clear_contents(buf);
         hb_buffer_add_utf8(buf, s, len, (unsigned)start, i - start);
         hb_buffer_guess_segment_properties(buf);
+        if (is_arabic_digit_run(s, start, i)) hb_buffer_set_direction(buf, HB_DIRECTION_LTR);
         static const hb_feature_t tnum = { HB_TAG('t', 'n', 'u', 'm'), 1, 0, (unsigned)-1 };
         hb_shape(f->hb, buf, style == 9 ? &tnum : NULL, style == 9 ? 1 : 0);
         unsigned n;
@@ -310,18 +345,18 @@ float txt_line_height(float pt, int32_t style) {
     return h;
 }
 
-bool txt_set_terminal_font(const char *family) {
+static bool txt_set_style_font(char *dst, size_t dst_cap, int32_t style_idx, const char *family) {
     char next[256] = {0};
     if (family && family[0]) {
         snprintf(next, sizeof(next), "%s", family);
     }
     plat_lock(&g_mu);
-    if (strcmp(g_term_font, next) == 0) {
+    if (strcmp(dst, next) == 0) {
         plat_unlock(&g_mu);
         return false;
     }
-    snprintf(g_term_font, sizeof(g_term_font), "%s", next);
-    Style *s = &g_styles[10];
+    snprintf(dst, dst_cap, "%s", next);
+    Style *s = &g_styles[style_idx];
     if (s->rest) { FcFontSetDestroy(s->rest); s->rest = NULL; }
     free(s->rest_face);
     s->rest_face = NULL;
@@ -330,6 +365,14 @@ bool txt_set_terminal_font(const char *family) {
     s->miss_n = 0;
     plat_unlock(&g_mu);
     return true;
+}
+
+bool txt_set_terminal_font(const char *family) {
+    return txt_set_style_font(g_term_font, sizeof(g_term_font), 10, family);
+}
+
+bool txt_set_code_font(const char *family) {
+    return txt_set_style_font(g_code_font, sizeof(g_code_font), 3, family);
 }
 
 typedef struct { char *name; bool mono; } FtFontItem;
@@ -358,7 +401,7 @@ static bool ft_name_looks_terminal(const char *s) {
 int32_t txt_list_fonts(char *out_buf, int32_t cap) {
     if (!out_buf || cap <= 1) return 0;
     plat_lock(&g_mu);
-    if (!g_ft) { FcInit(); FT_Init_FreeType(&g_ft); }
+    start();
     FcPattern *pat = FcPatternCreate();
     FcPatternAddBool(pat, FC_SCALABLE, FcTrue);
     FcObjectSet *os = FcObjectSetBuild(FC_FAMILY, FC_SPACING, (char *)0);

@@ -13,7 +13,7 @@ test_app :: proc(n: int) -> ^App_State {
 	copy(app.groups[0].path_buf[:], "/repo")
 	app.agent_count = n
 	for i in 0 ..< n {
-		app.agents[i] = Agent_Thread{group = 0, id_len = 2, title_len = 2, term_slot = -1, browser_slot = -1, note_slot = -1}
+		app.agents[i] = Agent_Thread{group = 0, id_len = 2, title_len = 2}
 		app.agents[i].id_buf[0] = 't'
 		app.agents[i].id_buf[1] = u8('0' + i)
 		app.agents[i].title_buf[0] = 's'
@@ -136,7 +136,7 @@ test_split_cmd_d_draft_panes :: proc(t: ^testing.T) {
 
 	// Existing drag-to-split still extends the same tree.
 	select_agent(app, 0)
-	testing.expect(t, split_add_session(app, 1, .Left))
+	testing.expect(t, split_put(app, 1, app.active_agent, .Left, true))
 	testing.expect_value(t, sp.pane_count, 3)
 	testing.expect_value(t, sp.panes[0], 1)
 	testing.expect(t, split_tree_valid(sp))
@@ -221,12 +221,12 @@ test_layout_restore_missing_sessions :: proc(t: ^testing.T) {
 
 	// Split 2: a bad tree falls back to an equal row; the terminal comes back as a lazy record.
 	ti := -1
-	for i in 0 ..< app.agent_count do if app.agents[i].kind == .Terminal do ti = i
+	for i in 0 ..< app.agent_count do if row_kind(&app.agents[i]) == .Terminal do ti = i
 	testing.expect(t, ti >= 0, "terminal pane restored")
 	tsi, _ := find_split_for_agent(app, ti)
 	testing.expect(t, tsi >= 0 && tsi != si)
-	testing.expect_value(t, app.agents[ti].term_slot, -1)
-	testing.expect_value(t, string(app.agents[ti].term_cwd_buf[:app.agents[ti].term_cwd_len]), "/repo")
+	testing.expect(t, row_terminal(&app.agents[ti]).slot == nil)
+	testing.expect_value(t, row_cwd(&app.agents[ti]), "/repo")
 	testing.expect_value(t, app.agents[ti].group, 0)
 	testing.expect_value(t, app.splits[tsi].nodes[0].dir, Split_Dir.Row)
 
@@ -238,33 +238,42 @@ test_layout_restore_missing_sessions :: proc(t: ^testing.T) {
 }
 
 @(test)
-test_split_show_beside :: proc(t: ^testing.T) {
+test_split_put_every_side :: proc(t: ^testing.T) {
 	app := test_app(4)
 	defer free(app)
-	// Unsplit: a new split with the shell on the right.
-	testing.expect(t, split_show_beside(app, 0, 1))
+	app.active_agent = 0
+	// Unsplit: a new split with the session on the right.
+	testing.expect(t, split_put(app, 1, 0, .Right))
 	si, _ := find_split_for_agent(app, 0)
 	testing.expect(t, si >= 0)
 	sp := &app.splits[si]
 	testing.expect_value(t, sp.pane_count, 2)
-	testing.expect_value(t, sp.panes[1], 1)
 	testing.expect_value(t, app.active_agent, 1)
 
-	// Split already: the next shell takes the pane beside the current session, left or right.
-	select_agent(app, 0)
-	testing.expect(t, split_show_beside(app, 0, 2))
-	testing.expect_value(t, sp.pane_count, 2)
-	testing.expect_value(t, sp.panes[0], 0)
-	testing.expect_value(t, sp.panes[1], 2)
-	testing.expect_value(t, split_pane_id(sp, 1), "t2")
-	testing.expect_value(t, app.active_agent, 2)
-	osi, _ := find_split_for_agent(app, 1)
-	testing.expect_value(t, osi, -1) // out of the split, still a session
-	testing.expect_value(t, app.agent_count, 4)
-	testing.expect(t, split_show_beside(app, 2, 3))
-	testing.expect_value(t, sp.panes[0], 3)
-	testing.expect_value(t, sp.panes[1], 2)
+	// Beside one pane: that pane gives half, the other keeps its size and its session.
+	testing.expect(t, split_put(app, 2, 0, .Below))
+	testing.expect_value(t, sp.pane_count, 3)
+	rects: [MAX_SPLIT_NODES]Rect
+	split_tree_rects(sp, Rect{0, 0, 800, 600}, &rects)
+	at :: proc(app: ^App_State, sp: ^Split_Tab, rects: ^[MAX_SPLIT_NODES]Rect, i: int) -> Rect {
+		_, pi := find_split_for_agent(app, i)
+		leaf, _ := split_tree_find_leaf(sp, pi)
+		return rects[leaf]
+	}
+	testing.expect_value(t, at(app, sp, &rects, 0), Rect{0, 0, 400, 300})
+	testing.expect_value(t, at(app, sp, &rects, 2), Rect{0, 300, 400, 300})
+	testing.expect_value(t, at(app, sp, &rects, 1), Rect{400, 0, 400, 600})
 
-	testing.expect(t, !split_show_beside(app, 2, 3), "already beside it")
-	testing.expect(t, !split_show_beside(app, -1, 1), "nothing to split beside")
+	// Along the whole split.
+	testing.expect(t, split_put(app, 3, 0, .Above, whole = true))
+	split_tree_rects(sp, Rect{0, 0, 800, 600}, &rects)
+	testing.expect_value(t, at(app, sp, &rects, 3), Rect{0, 0, 800, 200})
+
+	// Moving a pane inside its split keeps the count.
+	testing.expect(t, split_put(app, 3, 1, .Right))
+	testing.expect_value(t, sp.pane_count, 4)
+	testing.expect_value(t, sp.panes[3], 3)
+
+	testing.expect(t, !split_put(app, 2, 2, .Right), "beside itself")
+	testing.expect(t, !split_put(app, 1, -1, .Right), "nothing to split beside")
 }

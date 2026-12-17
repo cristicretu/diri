@@ -152,7 +152,7 @@ wl_render_main :: proc(out: string) -> int {
 		append(&g_app.client.state.approval_rules, Approval_Rule{project = strings.clone("/Users/sam/code/atlas"), tool = strings.clone(tool)})
 	}
 	wtc_view_fixture(WTC_RENDER_FIXTURE) // worktree_cleanup_ui.odin
-	g_app.settings_tab = 0
+	g_app.settings_tab = .General
 	g_login.items[.App] = {status = .Off, busy = true} // no main loop here to bring macOS's answer
 	wl_r_settle()
 	wl_r_shot("settings-general")
@@ -171,11 +171,11 @@ wl_render_main :: proc(out: string) -> int {
 		_ = wtc_settings_click(&g_app, 1, 1)
 	}
 	settings_open_sub(&g_app, .None)
-	g_app.settings_tab = 1
+	g_app.settings_tab = .Appearance
 	wl_r_settle()
 	wl_r_shot("settings-appearance")
 	// Computer use: one permission still off, then everything set up. No real checks here.
-	g_app.settings_tab = SETTINGS_TAB_CUA
+	g_app.settings_tab = .Computer_Use
 	g_app.computer_use.status = .Ready
 	g_cua_set.looking, g_bext.in_flight = true, true
 	g_cua_set.ax, g_cua_set.sr, g_bext.status = .Granted, .Denied, .Not_Set_Up
@@ -193,7 +193,7 @@ wl_render_main :: proc(out: string) -> int {
 	_ = wl_r_frame(nil, 1.0 / 60)
 	wl_r_shot("settings-computer-use-learned")
 	// Phone access: off, the app's code, then a made-up pairing code.
-	g_app.settings_tab = SETTINGS_TAB_PHONE
+	g_app.settings_tab = .Phone
 	wl_r_phone(`{"enabled":false,"state":"off","link":""}`)
 	wl_r_settle()
 	wl_r_shot("settings-phone-off")
@@ -210,18 +210,18 @@ wl_render_main :: proc(out: string) -> int {
 	wl_r_shot("settings-phone-no-tailscale")
 	for l in ([]Locale{.ES, .ZH}) {
 		g_app.locale = l
-		g_app.settings_tab = SETTINGS_TAB_CUA
+		g_app.settings_tab = .Computer_Use
 		g_cua_set.sr, g_bext.status = .Denied, .Not_Set_Up
 		wl_r_settle()
 		wl_r_shot(fmt.tprintf("settings-computer-use-%v", l))
-		g_app.settings_tab = SETTINGS_TAB_PHONE
+		g_app.settings_tab = .Phone
 		g_phone_set.show_app = true
 		wl_r_settle()
 		wl_r_shot(fmt.tprintf("settings-phone-app-%v", l))
 	}
 	// About in the build that replaced Diri 1.0 (go_back.odin), in each language, light and dark.
 	go_back_init(wl_r.out, wl_r.out)
-	g_app.settings_tab = 0
+	g_app.settings_tab = .General
 	g_app.settings_scroll.offset = 1e6 // the bottom of General
 	for l in ([]Locale{.EN, .ES, .ZH}) do for dark in ([]bool{true, false}) {
 		g_app.locale, g_app.dark_mode = l, dark
@@ -344,7 +344,7 @@ cua_ob_render_main :: proc(out: string) -> int {
 		g_cua_set.sr = .Denied
 		g_cua_set.looking = true // prevent background spawn during headless capture
 		_ = wl_r_frame({Event{kind = .Key_Down, key = .Comma, mods = MOD_CMD}}, 1.0 / 60)
-		g_app.settings_tab = SETTINGS_TAB_CUA
+		g_app.settings_tab = .Computer_Use
 		wl_r_settle(20)
 		wl_r_shot(fmt.tprintf("08-settings-cua-%s", tag))
 		for g_app.beh.overlay_count > 0 do behavior_dismiss_top(&g_app.beh)
@@ -371,5 +371,111 @@ cua_ob_render_main :: proc(out: string) -> int {
 	}
 
 	fmt.printf("rendered cua onboarding shots into %s\n", out)
+	return 0
+}
+
+// `diri-odin --render-backup-flow OUT`: headless PNGs of the full Mac-to-Mac transfer flow
+// across Welcome onboarding and Settings › General › Transfer & backup (dark & light).
+backup_flow_render_main :: proc(out: string) -> int {
+	os.make_directory(out)
+	home := fmt.aprintf("%s/home", strings.trim_right(out, "/"))
+	if !strings.has_prefix(home, "/") || strings.has_prefix(home, "/tmp") || strings.has_prefix(home, "/private/tmp") {
+		fmt.eprintln("render-backup-flow: give an absolute OUT outside /tmp")
+		return 2
+	}
+	wl_mkdir_all(home)
+	os.set_env("HOME", home)
+
+	if !diri_os_headless_init(2.0, 1.0) {
+		fmt.eprintln("render-backup-flow: Metal unavailable")
+		return 1
+	}
+	wl_r.quads = diri_os_headless_quad_buf(&wl_r.cap)
+	wl_r.out = out
+	g_welcome_headless = true
+	app_init()
+	perf_init(replay = true)
+	themes_store_init(themes_default_path())
+	g_app.locale = .EN
+	g_app.dark_mode = true
+	g_themes.builtin_auto = false
+	g_themes.selected = -1
+
+	sample := Backup_Manifest{
+		version          = BACKUP_VERSION,
+		source_home      = "/Users/alice",
+		source_os        = "darwin",
+		app_version      = DEFAULT_APP_VERSION,
+		chat_count       = 14,
+		term_count       = 6,
+		note_count       = 3,
+		schedule_count   = 2,
+		transcript_count = 12,
+		worktree_count   = 2,
+		phone_included   = true,
+	}
+
+	// ── Part 1: New Mac — First-run Onboarding (empty Mac, no local installs) ──
+	welcome_open(&g_app, false)
+	wl.intro_on = false
+	wl_set_section(.Import)
+	wl.choices.mode = .Dark
+	wl.scene_t = WL_SCENE_KEYS[.Import][2]
+	wl.fade_t = 10
+	wl_r_settle()
+	wl_r_shot("01-onboarding-fresh-mac-dark")
+
+	// Backup chosen with renamed home (/Users/alice -> /Users/bob)
+	g_wl_bk.phase = .Preview
+	g_wl_bk.manifest = sample
+	g_wl_bk.manifest.source_home = strings.clone(sample.source_home)
+	g_wl_bk.to_home = strings.clone("/Users/bob")
+	g_wl_bk.reloc = true
+	wl_r_settle()
+	wl_r_shot("02-onboarding-backup-preview-reloc-dark")
+
+	// Restored state with waiting worktrees notice
+	g_wl_bk.phase = .Restored
+	g_wl_bk.pending_wt = 2
+	wl_r_settle()
+	wl_r_shot("03-onboarding-backup-restored-dark")
+
+	// Light mode onboarding with existing local sources + backup preview
+	wl_make_fixture(home)
+	wl_plan_destroy(&wl.plan)
+	wl.plan = wl_plan_scan(home)
+	wl.plan_ready = true
+	wl.choices.mode = .Light
+	g_wl_bk.phase = .Preview
+	wl_r_settle()
+	wl_r_shot("04-onboarding-backup-preview-light")
+
+	// Dismiss welcome and open Settings › General
+	welcome_close(&g_app)
+	g_app.onboarding_completed = true
+	g_app.dark_mode = true
+	wl_r_settle()
+	_ = wl_r_frame({Event{kind = .Key_Down, key = .Comma, mods = MOD_CMD}}, 1.0 / 60)
+	g_app.settings_tab = .General
+	g_app.settings_scroll.offset = 1e6
+	wl_r_settle()
+	wl_r_shot("05-settings-general-row-dark")
+
+	// Settings › General › Transfer & backup — Exported state (Old Mac)
+	settings_open_sub(&g_app, .Backup)
+	backup_ui_set_render_state(false, {}, "", 0, "Saved backup (412 KB) — 14 chats, 6 terminals, 3 notes, 2 schedules, 12 transcripts, 2 worktrees", false)
+	wl_r_settle()
+	wl_r_shot("06-settings-export-done-dark")
+
+	// Settings › General › Transfer & backup — Import preview + relocation + waiting worktrees (Dark + Light)
+	backup_ui_set_render_state(true, sample, "/Users/bob", 2, "", false)
+	wl_r_settle()
+	wl_r_shot("07-settings-import-reloc-dark")
+
+	g_app.dark_mode = false
+	wl_r_settle()
+	wl_r_shot("08-settings-import-reloc-light")
+
+	fmt.printf("rendered backup flow into %s\n", out)
 	return 0
 }

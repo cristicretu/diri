@@ -22,6 +22,17 @@
 #include <windowsx.h>
 
 extern double g_gfx_min_frame_ms; // plat_d3d.cpp: what one frame must last while nobody sees them
+// plat_d3d.cpp: the swap chain's room for the next frame, waited for here with the messages.
+void *gfx_wait_handle(void);
+void gfx_took_slot(void);
+bool gfx_slot_ready(void);
+void gfx_slot_give_up(void);
+extern int32_t g_plat_display_hz;    // plat_common.c
+extern double g_plat_frame_wait_ms;
+
+#ifndef CREATE_WAITABLE_TIMER_HIGH_RESOLUTION
+#define CREATE_WAITABLE_TIMER_HIGH_RESOLUTION 0x00000002
+#endif
 
 static HWND g_hwnd;
 static HANDLE g_wake;
@@ -88,6 +99,7 @@ static bool clip_open(void) { // another program may hold it for a moment
 
 void win_clip_set(const char *s, int32_t len) {
     char *z = malloc((size_t)len * 2 + 1);
+    if (!z) return;
     size_t n = 0;
     for (int32_t i = 0; i < len; i++) { // other programs expect both
         if (s[i] == '\n' && (i == 0 || s[i - 1] != '\r')) z[n++] = '\r';
@@ -96,9 +108,12 @@ void win_clip_set(const char *s, int32_t len) {
     z[n] = 0;
     wchar_t *w = win_wide(z);
     free(z);
+    if (!w) return;
     size_t bytes = (wcslen(w) + 1) * sizeof(wchar_t);
     HGLOBAL g = GlobalAlloc(GMEM_MOVEABLE, bytes);
-    memcpy(GlobalLock(g), w, bytes);
+    void *to = g ? GlobalLock(g) : NULL;
+    if (!to) { if (g) GlobalFree(g); free(w); return; }
+    memcpy(to, w, bytes);
     GlobalUnlock(g);
     free(w);
     if (!clip_open()) { GlobalFree(g); return; }
@@ -116,6 +131,8 @@ char *win_clip_get(int32_t *len) {
     if (w) {
         out = win_utf8(w, -1);
         GlobalUnlock(h);
+    }
+    if (out) {
         char *d = out;
         for (char *p = out; *p; p++) if (!(p[0] == '\r' && p[1] == '\n')) *d++ = *p;
         *d = 0;
@@ -129,6 +146,7 @@ static int32_t drop_names(HDROP h, char ***list) { // malloc'd UTF-8, with forwa
     UINT n = DragQueryFileW(h, 0xFFFFFFFF, NULL, 0);
     if (n > 256) n = 256;
     *list = calloc(n + 1, sizeof(char *));
+    if (!*list) return 0;
     for (UINT i = 0; i < n; i++) {
         wchar_t w[4096];
         DragQueryFileW(h, i, w, 4096);
@@ -143,13 +161,13 @@ int32_t win_clip_files(char *out, int32_t cap) {
     out[0] = 0;
     if (!IsClipboardFormatAvailable(CF_HDROP) || !clip_open()) return 0;
     HANDLE h = GetClipboardData(CF_HDROP);
-    char **list;
+    char **list = NULL;
     int32_t count = h ? drop_names((HDROP)h, &list) : 0;
     for (int32_t i = 0; i < count; i++) {
-        if (n + (int32_t)strlen(list[i]) + 2 < cap) n += snprintf(out + n, (size_t)(cap - n), "%s%s", n ? "\n" : "", list[i]);
+        if (list[i] && n + (int32_t)strlen(list[i]) + 2 < cap) n += snprintf(out + n, (size_t)(cap - n), "%s%s", n ? "\n" : "", list[i]);
         free(list[i]);
     }
-    if (h) free(list);
+    free(list);
     CloseClipboard();
     return n;
 }
@@ -162,18 +180,18 @@ uint8_t *win_clip_image(int32_t *len, const char **ext) {
     HANDLE h = GetClipboardData(png);
     void *p = h ? GlobalLock(h) : NULL;
     if (p) {
-        *len = (int32_t)GlobalSize(h);
-        out = malloc((size_t)*len);
-        memcpy(out, p, (size_t)*len);
+        SIZE_T size = GlobalSize(h);
+        out = size && size < INT32_MAX ? malloc(size) : NULL;
+        if (out) { memcpy(out, p, size); *len = (int32_t)size; }
         GlobalUnlock(h);
     } else if ((h = GetClipboardData(CF_BITMAP))) { // Windows makes one from any picture on it
-        BITMAP b;
-        GetObjectW(h, sizeof b, &b);
+        BITMAP b = {0};
+        size_t count = GetObjectW(h, sizeof b, &b) && b.bmWidth > 0 && b.bmHeight > 0 ? (size_t)b.bmWidth * (size_t)b.bmHeight : 0;
         BITMAPINFO bi = {.bmiHeader = {.biSize = sizeof(BITMAPINFOHEADER), .biWidth = b.bmWidth, .biHeight = -b.bmHeight, .biPlanes = 1, .biBitCount = 32}};
-        uint8_t *px = malloc((size_t)b.bmWidth * (size_t)b.bmHeight * 4);
+        uint8_t *px = count && count < (size_t)INT32_MAX / 4 ? malloc(count * 4) : NULL;
         HDC dc = GetDC(NULL);
-        if (GetDIBits(dc, (HBITMAP)h, 0, (UINT)b.bmHeight, px, &bi, DIB_RGB_COLORS)) {
-            for (int32_t i = 0; i < b.bmWidth * b.bmHeight; i++) { uint8_t t = px[i * 4]; px[i * 4] = px[i * 4 + 2]; px[i * 4 + 2] = t; px[i * 4 + 3] = 255; }
+        if (px && GetDIBits(dc, (HBITMAP)h, 0, (UINT)b.bmHeight, px, &bi, DIB_RGB_COLORS)) {
+            for (size_t i = 0; i < count; i++) { uint8_t t = px[i * 4]; px[i * 4] = px[i * 4 + 2]; px[i * 4 + 2] = t; px[i * 4 + 3] = 255; }
             out = plat_png(px, b.bmWidth, b.bmHeight, len);
         }
         ReleaseDC(NULL, dc);
@@ -357,17 +375,42 @@ static int32_t key_from_vk(WPARAM vk, uint32_t ch) {
 }
 
 static bool down(int vk) { return GetKeyState(vk) < 0; }
-static bool alt_gr(void) { return down(VK_RMENU) && down(VK_LCONTROL); } // types a character, as the right Alt of many layouts does
 static uint32_t mods_now(void) { return (down(VK_SHIFT) ? 1u : 0) | (down(VK_CONTROL) ? 2u : 0) | (down(VK_MENU) ? 4u : 0); }
 
 static bool g_shortcut_down[256]; // went down with Ctrl: only these send their release
 
-static bool key_down(WPARAM vk, bool repeat) { // false: its character comes as text
+static void shortcuts_released(void) { // the window lost the keyboard: their releases go elsewhere
+    for (int vk = 0; vk < 256; vk++) {
+        if (!g_shortcut_down[vk]) continue;
+        g_shortcut_down[vk] = false;
+        uint32_t ch = vk >= 'A' && vk <= 'Z' ? (uint32_t)vk + 32 : vk >= '0' && vk <= '9' ? (uint32_t)vk : MapVirtualKeyW((UINT)vk, MAPVK_VK_TO_CHAR) & 0x7FFF;
+        DiriEvent *e = plat_event(DIRI_EV_KEY_UP);
+        e->key = key_from_vk((WPARAM)vk, ch);
+        e->mods = 0;
+    }
+}
+
+// Windows types AltGr characters with Ctrl+Alt down: the right Alt of many layouts holds both, and
+// Left Ctrl+Left Alt types them too (keyboards without AltGr, remote desktop). Whether this key
+// types something with them is the layout's to say; one that types nothing is a shortcut.
+// Flag 4 leaves the keyboard's state alone (Windows 10 1607 on), so a pending dead key still
+// combines with the key after it; TranslateMessage has already made this key's WM_CHAR.
+static bool ctrl_alt_types(WPARAM vk, LPARAM lp) {
+    BYTE state[256];
+    if (!GetKeyboardState(state)) return false;
+    wchar_t out[8];
+    int n = ToUnicodeEx((UINT)vk, (UINT)(lp >> 16) & 0xFF, state, out, 8, 0x4, GetKeyboardLayout(0));
+    if (n < 0) return true; // a dead key: its accent goes on the next character
+    for (int i = 0; i < n && i < 8; i++) if (out[i] >= 0x20 && out[i] != 0x7F) return true;
+    return false;
+}
+
+static bool key_down(WPARAM vk, LPARAM lp, bool repeat) { // false: its character comes as text
     uint32_t ch = vk >= 'A' && vk <= 'Z' ? (uint32_t)vk + 32 : vk >= '0' && vk <= '9' ? (uint32_t)vk : MapVirtualKeyW((UINT)vk, MAPVK_VK_TO_CHAR) & 0x7FFF;
     int32_t key = key_from_vk(vk, ch);
     uint32_t mods = mods_now();
     bool control = (key >= DIRI_KEY_ESCAPE && key <= DIRI_KEY_END) || key == DIRI_KEY_PAGE_UP || key == DIRI_KEY_PAGE_DOWN;
-    if (!control && ((mods & 6) == 0 || alt_gr())) return false;
+    if (!control && ((mods & 6) == 0 || ((mods & 6) == 6 && ctrl_alt_types(vk, lp)))) return false;
     if (vk == VK_CONTROL || vk == VK_MENU || vk == VK_SHIFT) return true;
     DiriEvent *e = plat_event(DIRI_EV_KEY_DOWN);
     e->key = key;
@@ -442,10 +485,11 @@ static int frame_px(void) { // the resize border, which is outside what one sees
     return GetSystemMetricsForDpi(SM_CYSIZEFRAME, dpi) + GetSystemMetricsForDpi(SM_CXPADDEDBORDER, dpi);
 }
 static void client_size(int32_t *w, int32_t *h) { RECT r = {0}; GetClientRect(g_hwnd, &r); *w = r.right; *h = r.bottom; }
+static double g_slot_since; // win_run: waiting for the swap chain's slot; cleared whenever a frame is drawn
 static void draw_now(void) {
     int32_t w, h;
     client_size(&w, &h);
-    if (g_open && !IsIconic(g_hwnd)) plat_render(w, h);
+    if (g_open && !IsIconic(g_hwnd)) { g_slot_since = 0; plat_render(w, h); }
 }
 static void dark_frame(void) {
     static int last = -1;
@@ -457,7 +501,7 @@ static void dark_frame(void) {
     DwmSetWindowAttribute(g_hwnd, 34 /* DWMWA_BORDER_COLOR */, &edge, sizeof edge);
 }
 
-static bool g_press_drag;
+static bool g_press_drag, g_left_down, g_ctrl_alt_consumed; // g_left_down: press without release; g_ctrl_alt_consumed: key_down took a Ctrl+Alt chord
 static POINT g_press, g_mid;
 
 static void mouse_at(int32_t kind, LPARAM lp, int32_t key) {
@@ -467,6 +511,14 @@ static void mouse_at(int32_t kind, LPARAM lp, int32_t key) {
     e->y = (float)GET_Y_LPARAM(lp) / s;
     e->mods = mods_now();
     e->key = key;
+}
+static void left_released(void) { // the release went elsewhere (Alt+Tab mid-drag): end the press here
+    if (!g_left_down) return;
+    g_left_down = false;
+    POINT p = {0};
+    GetCursorPos(&p);
+    ScreenToClient(g_hwnd, &p);
+    mouse_at(DIRI_EV_MOUSE_UP, MAKELPARAM((WORD)(SHORT)p.x, (WORD)(SHORT)p.y), 0);
 }
 static void mouse_away(void) { DiriEvent *e = plat_event(DIRI_EV_MOUSE_MOVE); e->x = e->y = -1000; e->mods = 0; e->key = 0; }
 
@@ -493,10 +545,40 @@ static void save_frame(void) {
 }
 
 static void modal_tick(void) { // while Windows runs its own loop: moving, resizing, a dialog
-    if (plat_tick(NULL)) { draw_now(); dark_frame(); }
+    if (plat_tick(NULL) && gfx_slot_ready()) { draw_now(); dark_frame(); } // not ready: the next tick draws
 }
 
+// The refresh rate of the screen the window is on: animations at that rate are paced by the swap
+// chain, slower ones by the loop's timer.
+static void read_refresh(bool any_monitor) {
+    static HMONITOR last;
+    HMONITOR mon = MonitorFromWindow(g_hwnd, MONITOR_DEFAULTTONEAREST);
+    if (!any_monitor && mon == last) return;
+    last = mon;
+    int32_t hz = 0;
+    MONITORINFOEXW i = {.cbSize = sizeof i};
+    DEVMODEW d = {.dmSize = sizeof d};
+    if (GetMonitorInfoW(mon, (MONITORINFO *)&i) && EnumDisplaySettingsW(i.szDevice, ENUM_CURRENT_SETTINGS, &d) && d.dmDisplayFrequency > 1) hz = (int32_t)d.dmDisplayFrequency;
+    DWM_TIMING_INFO t = {.cbSize = sizeof t};
+    if (!hz && SUCCEEDED(DwmGetCompositionTimingInfo(NULL, &t)) && t.rateRefresh.uiDenominator) hz = (int32_t)lround((double)t.rateRefresh.uiNumerator / t.rateRefresh.uiDenominator);
+    g_plat_display_hz = hz >= 24 && hz <= 1000 ? hz : 60;
+}
+static void seen_again(void) { g_gfx_min_frame_ms = 0; diri_os_request_render(); } // the next Present says whether it is still covered
+
+static LRESULT CALLBACK handle(HWND hwnd, UINT m, WPARAM wp, LPARAM lp);
+
+// Posted input carries when it happened (GetMessageTime, GetTickCount's clock); the rest is now.
 static LRESULT CALLBACK proc(HWND hwnd, UINT m, WPARAM wp, LPARAM lp) {
+    double was = g_plat_event_s;
+    bool input = (m >= WM_MOUSEFIRST && m <= WM_MOUSELAST) || (m >= WM_KEYFIRST && m <= WM_KEYLAST);
+    DWORD age = input ? GetTickCount() - (DWORD)GetMessageTime() : 0;
+    g_plat_event_s = input ? (plat_now_ms() - (age < 10000 ? age : 0)) / 1000.0 : 0;
+    LRESULT r = handle(hwnd, m, wp, lp);
+    g_plat_event_s = was;
+    return r;
+}
+
+static LRESULT CALLBACK handle(HWND hwnd, UINT m, WPARAM wp, LPARAM lp) {
     if (!g_hwnd) g_hwnd = hwnd;
     switch (m) {
     case WM_NCCALCSIZE: {
@@ -514,12 +596,20 @@ static LRESULT CALLBACK proc(HWND hwnd, UINT m, WPARAM wp, LPARAM lp) {
         if (m == WM_NCACTIVATE) return DefWindowProcW(hwnd, m, wp, -1); // no classic title bar flashes
         break;
     case WM_ERASEBKGND: return 1;
-    case WM_PAINT: ValidateRect(hwnd, NULL); g_gfx_min_frame_ms = 0; diri_os_request_render(); return 0;
+    case WM_PAINT: ValidateRect(hwnd, NULL); seen_again(); return 0;
     case WM_SIZE:
         g_maximized = wp == SIZE_MAXIMIZED;
         plat_set_shown(wp != SIZE_MINIMIZED);
-        if (wp != SIZE_MINIMIZED) { plat_event(DIRI_EV_RESIZE); draw_now(); }
+        if (wp != SIZE_MINIMIZED) { g_gfx_min_frame_ms = 0; plat_event(DIRI_EV_RESIZE); draw_now(); }
         return 0;
+    case WM_ACTIVATEAPP: if (wp) seen_again(); break;
+    case WM_WINDOWPOSCHANGED: {
+        const WINDOWPOS *w = (const WINDOWPOS *)lp;
+        if (g_open && (w->flags & SWP_SHOWWINDOW || !(w->flags & SWP_NOZORDER)) && g_gfx_min_frame_ms > 0) seen_again(); // raised or shown: maybe uncovered
+        if (g_open && !(w->flags & SWP_NOMOVE)) read_refresh(false); // on another screen
+        break; // DefWindowProc sends WM_SIZE and WM_MOVE
+    }
+    case WM_DISPLAYCHANGE: read_refresh(true); break;
     case WM_GETMINMAXINFO: {
         MINMAXINFO *i = (MINMAXINFO *)lp;
         int f = frame_px();
@@ -532,6 +622,7 @@ static LRESULT CALLBACK proc(HWND hwnd, UINT m, WPARAM wp, LPARAM lp) {
         g_device_scale = (float)LOWORD(wp) / 96.0f;
         plat_set_scale(g_device_scale);
         SetWindowPos(hwnd, NULL, r->left, r->top, r->right - r->left, r->bottom - r->top, SWP_NOZORDER | SWP_NOACTIVATE);
+        read_refresh(true);
         diri_os_request_render();
         return 0;
     }
@@ -540,7 +631,8 @@ static LRESULT CALLBACK proc(HWND hwnd, UINT m, WPARAM wp, LPARAM lp) {
     case WM_TIMER: modal_tick(); return 0;
     case WM_ENTERIDLE: modal_tick(); return 0;
     case WM_SETFOCUS: g_focused = true; g_gfx_min_frame_ms = 0; plat_set_key(true); return 0;
-    case WM_KILLFOCUS: g_focused = false; g_press_drag = false; plat_set_key(false); return 0;
+    case WM_KILLFOCUS: g_focused = false; g_press_drag = false; g_ctrl_alt_consumed = false; shortcuts_released(); left_released(); plat_set_key(false); return 0;
+    case WM_CAPTURECHANGED: if ((HWND)lp != hwnd) left_released(); return 0; // taken by another window, or a system drag
     case WM_SETTINGCHANGE:
         if (lp && wcscmp((const wchar_t *)lp, L"ImmersiveColorSet") == 0) { read_dark(); diri_os_request_render(); }
         break;
@@ -582,14 +674,15 @@ static LRESULT CALLBACK proc(HWND hwnd, UINT m, WPARAM wp, LPARAM lp) {
         SetCapture(hwnd);
         int32_t clicks = plat_click_count((float)GET_X_LPARAM(lp) / s, (float)GET_Y_LPARAM(lp) / s, GetDoubleClickTime(), 5);
         mouse_at(DIRI_EV_MOUSE_DOWN, lp, clicks);
+        g_left_down = true;
         plat_take_drag();
         draw_now(); // the app says in this frame whether the press was on its title bar
         g_press = (POINT){GET_X_LPARAM(lp), GET_Y_LPARAM(lp)};
         g_press_drag = plat_take_drag() && !g_fullscreen;
-        if (g_press_drag && clicks == 2) { g_press_drag = false; ReleaseCapture(); ShowWindow(hwnd, g_maximized ? SW_RESTORE : SW_MAXIMIZE); }
+        if (g_press_drag && clicks == 2) { g_press_drag = false; g_left_down = false; ReleaseCapture(); ShowWindow(hwnd, g_maximized ? SW_RESTORE : SW_MAXIMIZE); }
         return 0;
     }
-    case WM_LBUTTONUP: g_press_drag = false; mouse_at(DIRI_EV_MOUSE_UP, lp, 0); ReleaseCapture(); return 0;
+    case WM_LBUTTONUP: g_press_drag = false; g_left_down = false; mouse_at(DIRI_EV_MOUSE_UP, lp, 0); ReleaseCapture(); return 0;
     case WM_RBUTTONDOWN: mouse_at(DIRI_EV_RIGHT_MOUSE_DOWN, lp, 1); return 0;
     case WM_MBUTTONDOWN: g_mid = (POINT){GET_X_LPARAM(lp), GET_Y_LPARAM(lp)}; return 0;
     case WM_MBUTTONUP: {
@@ -601,6 +694,7 @@ static LRESULT CALLBACK proc(HWND hwnd, UINT m, WPARAM wp, LPARAM lp) {
         if (!g_tracking) { TRACKMOUSEEVENT t = {sizeof t, TME_LEAVE, hwnd, 0}; g_tracking = TrackMouseEvent(&t) != 0; plat_caption_state(0, -1); }
         if (g_press_drag && (wp & MK_LBUTTON) && (abs(GET_X_LPARAM(lp) - g_press.x) > 3 || abs(GET_Y_LPARAM(lp) - g_press.y) > 3)) {
             g_press_drag = false;
+            g_left_down = false;
             mouse_at(DIRI_EV_MOUSE_UP, lp, 0); // Windows has the rest of this press
             POINT p;
             GetCursorPos(&p);
@@ -629,11 +723,14 @@ static LRESULT CALLBACK proc(HWND hwnd, UINT m, WPARAM wp, LPARAM lp) {
         return 0;
     }
 
-    case WM_KEYDOWN: case WM_SYSKEYDOWN:
+    case WM_KEYDOWN: case WM_SYSKEYDOWN: {
+        g_ctrl_alt_consumed = false;
         if (m == WM_SYSKEYDOWN && (wp == VK_SPACE || wp == VK_F4)) break; // the window menu, close
         if (wp == VK_PROCESSKEY || wp == VK_PACKET) return 0;
-        key_down(wp, (lp & (1 << 30)) != 0); // bit 30: the key was already down, so this is a repeat
+        bool consumed = key_down(wp, lp, (lp & (1 << 30)) != 0); // bit 30: the key was already down, so this is a repeat
+        g_ctrl_alt_consumed = consumed && (mods_now() & 6) == 6;
         return 0;
+    }
     case WM_KEYUP: case WM_SYSKEYUP: {
         if (wp == VK_CONTROL || wp == VK_MENU || wp == VK_SHIFT || !g_shortcut_down[wp & 0xFF]) break;
         g_shortcut_down[wp & 0xFF] = false;
@@ -644,7 +741,14 @@ static LRESULT CALLBACK proc(HWND hwnd, UINT m, WPARAM wp, LPARAM lp) {
         if (m == WM_SYSKEYUP) break; // Alt's release still goes on to Windows
         return 0;
     }
-    case WM_CHAR: if (!down(VK_CONTROL) || alt_gr()) type_char((wchar_t)wp); return 0;
+    case WM_CHAR: {
+        bool block = down(VK_CONTROL) && (!down(VK_MENU) || g_ctrl_alt_consumed);
+        g_ctrl_alt_consumed = false;
+        g_text_repeat = (lp & (1L << 30)) != 0;
+        if (!block) type_char((wchar_t)wp); // with Ctrl+Alt: an AltGr character not taken by key_down
+        g_text_repeat = false;
+        return 0;
+    }
     case WM_SYSCHAR: if (wp == ' ') break; return 0;
     case WM_SYSCOMMAND: if ((wp & 0xFFF0) == SC_KEYMENU && lp == 0) return 0; break; // Alt alone opens nothing
     case WM_IME_SETCONTEXT: return DefWindowProcW(hwnd, m, wp, lp & ~(LPARAM)ISC_SHOWUICOMPOSITIONWINDOW);
@@ -704,12 +808,18 @@ void win_run(const char *title, int32_t w, int32_t h) {
     win_system_dark();
     if (zoomed) g_maximized = true;
     g_open = true;
+    read_refresh(true);
     draw_now(); // drawn before it is shown, so it never opens empty
     dark_frame();
     ShowWindow(g_hwnd, zoomed ? SW_SHOWMAXIMIZED : SW_SHOWNORMAL);
     SetForegroundWindow(g_hwnd);
 
+    // Sleeps end on time: a plain timeout is rounded up to the system's 15.6 ms tick, so a 33 ms
+    // wait lasted 47 ms and a due frame sat a tick late. Without it (before Windows 10 1803) the
+    // timeouts below are used as they are.
+    HANDLE timer = CreateWaitableTimerExW(NULL, NULL, CREATE_WAITABLE_TIMER_HIGH_RESOLUTION, TIMER_ALL_ACCESS);
     double last = 0, save_at = 0;
+    g_slot_since = 0;
     RECT seen = {0};
     while (!g_quit) {
         MSG msg;
@@ -726,7 +836,18 @@ void win_run(const char *title, int32_t w, int32_t h) {
         bool due = plat_tick(&wait);
         double now = plat_now_ms();
         if (due && now - last < g_gfx_min_frame_ms) { due = false; wait = g_gfx_min_frame_ms - (now - last); }
+        // A frame is due, but the screen hasn't taken the last one: wait for its room with the
+        // messages, not inside gfx_frame where typing and clicks would queue behind it.
+        HANDLE slot = NULL;
+        if (!due) g_slot_since = 0;
+        else if (!gfx_slot_ready()) {
+            if (!g_slot_since) g_slot_since = now;
+            if (now - g_slot_since >= 100) gfx_slot_give_up(); // it never came (covered, a driver hiccup): draw as before
+            else { slot = gfx_wait_handle(); due = slot == NULL; wait = 100 - (now - g_slot_since); }
+        }
         if (due) {
+            if (g_slot_since) g_plat_frame_wait_ms += now - g_slot_since;
+            g_slot_since = 0;
             last = now;
             draw_now();
             dark_frame();
@@ -737,8 +858,19 @@ void win_run(const char *title, int32_t w, int32_t h) {
             if (now >= save_at) { save_at = 0; save_frame(); }
             else if (wait < 0 || save_at - now < wait) wait = save_at - now;
         }
-        MsgWaitForMultipleObjectsEx(1, &g_wake, wait < 0 ? INFINITE : (DWORD)ceil(wait), QS_ALLINPUT, MWMO_INPUTAVAILABLE);
+        HANDLE on[3] = {g_wake};
+        DWORD count = 1;
+        if (slot) on[count++] = slot;
+        if (timer && wait > 0) {
+            LONGLONG ticks = (LONGLONG)(wait * 10000.0); // relative, in 100 ns
+            if (ticks < 1) ticks = 1;
+            LARGE_INTEGER due_in = {.QuadPart = -ticks};
+            if (SetWaitableTimerEx(timer, &due_in, 0, NULL, NULL, NULL, 0)) on[count++] = timer;
+        }
+        DWORD r = MsgWaitForMultipleObjectsEx(count, on, wait < 0 ? INFINITE : (DWORD)ceil(wait), QS_ALLINPUT, MWMO_INPUTAVAILABLE);
+        if (slot && r == WAIT_OBJECT_0 + 1) gfx_took_slot(); // the wait took the signal: it is this frame's
     }
+    if (timer) CloseHandle(timer);
     save_frame();
     notice_gone();
     plat_will_quit();

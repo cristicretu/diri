@@ -13,11 +13,7 @@ import "core:time"
 
 phone_styles_read :: proc(dir: string, al: mem.Allocator) -> map[string]string {
 	out := make(map[string]string, 16, al)
-	data, err := os.read_entire_file_from_path(fmt.tprintf("%s/project-style.json", dir), context.temp_allocator)
-	if err != nil do return out
-	v, perr := json.parse(data, allocator = context.temp_allocator)
-	if perr != .None do return out
-	root, _ := v.(json.Object)
+	root, _ := store_read(.Project_Style, fmt.tprintf("%s/project-style.json", dir))
 	projects, _ := root["projects"].(json.Object)
 	for path, ev in projects {
 		o := ev.(json.Object) or_continue
@@ -76,7 +72,7 @@ phone_project_icon :: proc(r: ^Phone_Request, res: ^Phone_Response) {
 		return
 	}
 	defer delete(q.root)
-	if len(q.root) == 0 && strings.has_prefix(id, "/") && phone_row_root_known(id) do q.root = strings.clone(id)
+	if len(q.root) == 0 && path_abs(id) && phone_row_root_known(id) do q.root = strings.clone(id)
 	if len(q.root) == 0 {
 		phone_error(res, 404, "no such project")
 		return

@@ -32,8 +32,8 @@ Feature_Tip_Id :: enum u8 {
 Feature_Tip_Set :: bit_set[Feature_Tip_Id; u16]
 
 FT_COOLDOWN_SEC   :: i64(48 * 3600) // at most one tip every two days
-FT_WARMUP_SEC     :: f32(45.0)      // keep launch calm
-FT_TYPE_QUIET_SEC :: f32(2.0)       // never pop in while typing
+FT_WARMUP_SEC     :: 45.0      // keep launch calm
+FT_TYPE_QUIET_SEC :: 2.0       // never pop in while typing
 FT_CYCLE_SEC      :: f32(3.2)       // one calm loop of the miniature gesture stage
 FT_LOOPS_INITIAL  :: 2              // play twice on appear, then rest at 0 Hz
 FT_LOOPS_HOVER    :: 1              // hover replays one loop, then rests at 0 Hz
@@ -89,13 +89,13 @@ Feature_Tips :: struct {
 	last_active_agent: int,
 	session_switches:  int,
 	new_taps:          int,
-	last_key_at:       f32,
-	started_at:        f32,
+	last_key_at:       f64,
+	started_at:        f64,
 	started_init:      bool,
 }
 
 g_ftips: Feature_Tips
-g_ftips_clock: f32 = -1       // >= 0 in tests / headless renders
+g_ftips_clock: f64 = -1       // >= 0 in tests / headless renders
 g_ftips_unix: i64 = -1        // >= 0 in tests
 g_ftips_force_reduce: bool    // tests / headless renders
 
@@ -145,69 +145,83 @@ ft_actionable :: proc(id: Feature_Tip_Id) -> bool {
 	return true
 }
 
+// The keys in a tip are the command's own, as this system writes them, so a rebinding shows.
 ft_copy :: proc(loc: Locale, id: Feature_Tip_Id) -> (title, sub: string) {
+	zoom, ring, shell := keys_label(.Canvas_Out), keys_label(.Session_New), keys_label(.Terminal_New)
+	f :: fmt.tprintf
 	when ODIN_OS == .Darwin {
 		switch loc {
 		case .EN:
 			switch id {
-			case .Pinch_Canvas:  return "Pinch to see all sessions", "Two fingers out, or ⌥⌘-"
-			case .Launch_Ring:   return "Hold ⌘T to pick", "Chat, terminal, note, or browser"
+			case .Pinch_Canvas:  return "Pinch to see all sessions", len(zoom) > 0 ? f("Two fingers out, or %s", zoom) : "Two fingers out"
+			case .Launch_Ring:   return f("Hold %s to pick", ring), "Chat, terminal, note, or browser"
 			case .Sidebar_Swipe: return "Swipe a row to settle", "Right for unread, left to settle"
 			case .Scheduled:     return "Schedule a prompt", "Run recurring work on its own"
 			case .Computer_Use:  return "Let agents use your apps", "Browser or desktop apps"
-			case .Split_Shell:   return "Open a shell beside chat", "Press ⌘J — agents see your split"
+			case .Split_Shell:   return "Open a shell beside chat", f("Press %s — agents see your split", shell)
 			}
 		case .ES:
 			switch id {
-			case .Pinch_Canvas:  return "Pellizca para ver tus sesiones", "Dos dedos hacia fuera, o ⌥⌘-"
-			case .Launch_Ring:   return "Mantén ⌘T para elegir", "Chat, terminal, nota o navegador"
+			case .Pinch_Canvas:  return "Pellizca para ver tus sesiones", len(zoom) > 0 ? f("Dos dedos hacia fuera, o %s", zoom) : "Dos dedos hacia fuera"
+			case .Launch_Ring:   return f("Mantén %s para elegir", ring), "Chat, terminal, nota o navegador"
 			case .Sidebar_Swipe: return "Desliza una fila", "Derecha no leído, izquierda archivar"
 			case .Scheduled:     return "Programa un mensaje", "Tareas periódicas en segundo plano"
 			case .Computer_Use:  return "Deja que usen tus apps", "Navegador o escritorio"
-			case .Split_Shell:   return "Abre una terminal al lado", "Pulsa ⌘J — el agente ve tu división"
+			case .Split_Shell:   return "Abre una terminal al lado", f("Pulsa %s — el agente ve tu división", shell)
 			}
 		case .ZH:
 			switch id {
-			case .Pinch_Canvas:  return "捏合查看全部会话", "双指捏合，或按 ⌥⌘-"
-			case .Launch_Ring:   return "长按 ⌘T 快速选择", "对话、终端、笔记或浏览器"
+			case .Pinch_Canvas:  return "捏合查看全部会话", len(zoom) > 0 ? f("双指捏合，或按 %s", zoom) : "双指捏合"
+			case .Launch_Ring:   return f("长按 %s 快速选择", ring), "对话、终端、笔记或浏览器"
 			case .Sidebar_Swipe: return "轻扫会话行", "右滑标为未读，左滑归档"
 			case .Scheduled:     return "定时运行提示词", "按计划自动执行重复任务"
 			case .Computer_Use:  return "让代理操作你的应用", "控制浏览器或桌面应用"
-			case .Split_Shell:   return "在对话旁打开终端", "按 ⌘J，代理能看到分屏内容"
+			case .Split_Shell:   return "在对话旁打开终端", f("按 %s，代理能看到分屏内容", shell)
 			}
 		}
 	} else {
 		switch loc {
 		case .EN:
 			switch id {
-			case .Pinch_Canvas:  return "Zoom out to all sessions", "Press Ctrl+Alt+- anytime"
-			case .Launch_Ring:   return "Hold Ctrl+T to pick", "Chat, terminal, note, or browser"
+			case .Pinch_Canvas:  return "Zoom out to all sessions", f("Press %s anytime", zoom)
+			case .Launch_Ring:   return f("Hold %s to pick", ring), "Chat, terminal, note, or browser"
 			case .Sidebar_Swipe: return "Swipe a row to settle", "Right for unread, left to settle"
 			case .Scheduled:     return "Schedule a prompt", "Run recurring work on its own"
 			case .Computer_Use:  return "Let agents use your apps", "Browser or desktop apps"
-			case .Split_Shell:   return "Open a shell beside chat", "Press Ctrl+J — agents see your split"
+			case .Split_Shell:   return "Open a shell beside chat", f("Press %s — agents see your split", shell)
 			}
 		case .ES:
 			switch id {
-			case .Pinch_Canvas:  return "Aleja para ver tus sesiones", "Pulsa Ctrl+Alt+- cuando quieras"
-			case .Launch_Ring:   return "Mantén Ctrl+T para elegir", "Chat, terminal, nota o navegador"
+			case .Pinch_Canvas:  return "Aleja para ver tus sesiones", f("Pulsa %s cuando quieras", zoom)
+			case .Launch_Ring:   return f("Mantén %s para elegir", ring), "Chat, terminal, nota o navegador"
 			case .Sidebar_Swipe: return "Desliza una fila", "Derecha no leído, izquierda archivar"
 			case .Scheduled:     return "Programa un mensaje", "Tareas periódicas en segundo plano"
 			case .Computer_Use:  return "Deja que usen tus apps", "Navegador o escritorio"
-			case .Split_Shell:   return "Abre una terminal al lado", "Pulsa Ctrl+J — el agente ve tu división"
+			case .Split_Shell:   return "Abre una terminal al lado", f("Pulsa %s — el agente ve tu división", shell)
 			}
 		case .ZH:
 			switch id {
-			case .Pinch_Canvas:  return "缩小查看全部会话", "随时按 Ctrl+Alt+-"
-			case .Launch_Ring:   return "长按 Ctrl+T 快速选择", "对话、终端、笔记或浏览器"
+			case .Pinch_Canvas:  return "缩小查看全部会话", f("随时按 %s", zoom)
+			case .Launch_Ring:   return f("长按 %s 快速选择", ring), "对话、终端、笔记或浏览器"
 			case .Sidebar_Swipe: return "轻扫会话行", "右滑标为未读，左滑归档"
 			case .Scheduled:     return "定时运行提示词", "按计划自动执行重复任务"
 			case .Computer_Use:  return "让代理操作你的应用", "控制浏览器或桌面应用"
-			case .Split_Shell:   return "在对话旁打开终端", "按 Ctrl+J，代理能看到分屏内容"
+			case .Split_Shell:   return "在对话旁打开终端", f("按 %s，代理能看到分屏内容", shell)
 			}
 		}
 	}
 	return "", ""
+}
+
+// A tip that names a key needs the command to have one.
+@(private = "file")
+ft_has_key :: proc(id: Feature_Tip_Id) -> bool {
+	#partial switch id {
+	case .Pinch_Canvas: return ODIN_OS == .Darwin || len(keys_label(.Canvas_Out)) > 0 // or a pinch
+	case .Launch_Ring:  return len(keys_label(.Session_New)) > 0
+	case .Split_Shell:  return len(keys_label(.Terminal_New)) > 0
+	}
+	return true
 }
 
 // ── Persistence (~/.diri-odin/tips.json) ─────────────────────────────────────
@@ -307,7 +321,7 @@ feature_tips_note_key :: proc(app: ^App_State) {
 }
 
 @(private = "file")
-ft_now :: proc(app: ^App_State) -> f32 {
+ft_now :: proc(app: ^App_State) -> f64 {
 	return g_ftips_clock >= 0 ? g_ftips_clock : app.elapsed_sec
 }
 
@@ -344,7 +358,7 @@ ft_sync_implicit_usage :: proc(app: ^App_State) {
 
 @(private = "file")
 ft_eligible :: proc(f: ^Feature_Tips, id: Feature_Tip_Id) -> bool {
-	return id not_in f.used && id not_in f.dismissed
+	return id not_in f.used && id not_in f.dismissed && ft_has_key(id)
 }
 
 ft_pick_candidate :: proc(f: ^Feature_Tips, app: ^App_State) -> (Feature_Tip_Id, bool) {

@@ -22,28 +22,46 @@ FF_Ask_Option :: struct {
 	selected:    bool,
 }
 
+FF_Ask_Preview_Kind :: enum u8 {
+	None,
+	Diff, // syntax-highlighted unified diff (Edit / MultiEdit / Write)
+	Code, // syntax-highlighted shell command or JSON (Bash / MCP)
+}
+
+FF_ASK_PREVIEW_DIFF_COLLAPSED :: 10
+FF_ASK_PREVIEW_CODE_COLLAPSED :: 6
+FF_ASK_PREVIEW_EXPANDED       :: 24
+FF_ASK_PREVIEW_LINE_H         :: f32(17.5)
+FF_ASK_PREVIEW_PAD_Y          :: f32(7.0)
+FF_ASK_PREVIEW_FOOT_H         :: f32(24.0)
+
 FF_Ask_Spec :: struct {
-	header:      string,          // quiet caption above the title (e.g. "Run a command", "Gmail read")
-	counter:     string,          // optional right-side progress/queue label ("1 of 3")
-	title:       string,          // primary prompt / question
-	detail:      string,          // optional body preview (Bash command, diff summary, reply draft)
-	detail_mono: bool,            // monospace detail (Bash commands)
-	detail_max:  int,             // max wrapped lines for detail (0 = default 5)
-	note:        string,          // optional secondary line under detail (agent reason)
-	note_max:    int,             // max wrapped lines for note (0 = default 2)
-	error_line:  string,          // optional error line (only for failed states, e.g. failed send)
-	options:     []FF_Ask_Option,
-	multi:       bool,            // multi-select: bordered/filled number pills, no hover arrow
-	can_dismiss: bool,            // top-right quiet × button
-	dismiss_tip: string,          // tooltip for × ("Dismiss" / "Deny")
-	show_back:   bool,
-	back_label:  string,
-	show_submit: bool,
-	submit_label: string,
-	submit_ready: bool,
-	submit_key:  string,          // e.g. "⌘↵"
-	compact:     bool,            // follows Size_Tier.Compact when true
-	hide_keys:   bool,            // digits would not pick here (composer has text, another card has the keys): no numbers
+	header:           string,              // quiet caption above the title (e.g. "Run a command", "Gmail read")
+	counter:          string,              // optional right-side progress/queue label ("1 of 3")
+	title:            string,              // primary prompt / question
+	detail:           string,              // optional body preview (Bash command, diff summary, reply draft)
+	detail_mono:      bool,                // monospace detail (Bash commands)
+	detail_max:       int,                 // max wrapped lines for detail (0 = default 5)
+	preview_kind:     FF_Ask_Preview_Kind, // optional syntax-highlighted diff or code preview well
+	preview_text:     string,              // unified diff or full command/JSON
+	preview_lang:     Syn_Lang,            // syntax language for diff/code preview
+	preview_prefix:   string,              // optional prompt prefix on line 0 of Code preview (e.g. "$ ")
+	preview_expanded: bool,                // true = expand up to FF_ASK_PREVIEW_EXPANDED lines
+	note:             string,              // optional secondary line under detail (agent reason)
+	note_max:         int,                 // max wrapped lines for note (0 = default 2)
+	error_line:       string,              // optional error line (only for failed states, e.g. failed send)
+	options:          []FF_Ask_Option,
+	multi:            bool,                // multi-select: bordered/filled number pills, no hover arrow
+	can_dismiss:      bool,                // top-right quiet × button
+	dismiss_tip:      string,              // tooltip for × ("Dismiss" / "Deny")
+	show_back:        bool,
+	back_label:       string,
+	show_submit:      bool,
+	submit_label:     string,
+	submit_ready:     bool,
+	submit_key:       string,              // e.g. "⌘↵"
+	compact:          bool,                // follows Size_Tier.Compact when true
+	hide_keys:        bool,                // digits would not pick here (composer has text, another card has the keys): no numbers
 }
 
 FF_Ask_Anim :: struct {
@@ -54,12 +72,13 @@ FF_Ask_Anim :: struct {
 }
 
 FF_Ask_Hit :: struct {
-	card_r:    Rect,
-	opt_r:     [FF_ASK_MAX_OPTS]Rect,
-	opt_n:     int,
-	dismiss_r: Rect,
-	back_r:    Rect,
-	submit_r:  Rect,
+	card_r:           Rect,
+	opt_r:            [FF_ASK_MAX_OPTS]Rect,
+	opt_n:            int,
+	preview_toggle_r: Rect,
+	dismiss_r:        Rect,
+	back_r:           Rect,
+	submit_r:         Rect,
 }
 
 ff_ask_anim_reset :: proc(a: ^FF_Ask_Anim) {
@@ -162,6 +181,166 @@ ff_ask_has_footer :: proc(spec: ^FF_Ask_Spec) -> bool {
 	return spec.show_back || spec.show_submit
 }
 
+@(private = "file")
+ff_ask_preview_counts :: proc(spec: ^FF_Ask_Spec) -> (total, vis: int, has_toggle: bool) {
+	if spec.preview_kind == .None || len(spec.preview_text) == 0 do return 0, 0, false
+	collapsed_cap := spec.preview_kind == .Diff ? FF_ASK_PREVIEW_DIFF_COLLAPSED : FF_ASK_PREVIEW_CODE_COLLAPSED
+	if spec.preview_kind == .Diff {
+		dl := tool_build_diff_lines("", "", spec.preview_text, context.temp_allocator)
+		total = len(dl)
+	} else {
+		ls := strings.split_lines(spec.preview_text, context.temp_allocator)
+		total = len(ls)
+	}
+	if total == 0 do return 0, 0, false
+	cap_n := spec.preview_expanded ? FF_ASK_PREVIEW_EXPANDED : collapsed_cap
+	vis = min(total, cap_n)
+	has_toggle = total > collapsed_cap
+	return
+}
+
+@(private = "file")
+ff_ask_preview_h :: proc(spec: ^FF_Ask_Spec) -> f32 {
+	total, vis, has_toggle := ff_ask_preview_counts(spec)
+	if total == 0 do return 0
+	h := FF_ASK_PREVIEW_PAD_Y * 2.0 + f32(vis) * FF_ASK_PREVIEW_LINE_H
+	if has_toggle do h += 1.0 + FF_ASK_PREVIEW_FOOT_H
+	return h
+}
+
+@(private = "file")
+ff_ask_syn_color :: proc(th: ^Theme, k: Syn_Class, plain: Color) -> Color {
+	#partial switch k {
+	case .Keyword:  return theme_tok(th, .Kw)
+	case .String:   return theme_tok(th, .Str)
+	case .Comment:  return th.text_muted
+	case .Number, .Constant: return theme_tok(th, .Num)
+	case .Type:     return theme_tok(th, .Typ)
+	case .Func:     return theme_tok(th, .Fn)
+	case .Tag, .Attr, .Heading: return theme_tok(th, .Tag)
+	}
+	return plain
+}
+
+@(private = "file")
+ff_ask_draw_syn_line :: proc(dl: ^Draw_List, text: string, lang: Syn_Lang, state_in: Syn_State, x, bl, pt, max_w: f32, plain: Color, th: ^Theme) -> Syn_State {
+	if len(text) == 0 || max_w <= 2 do return state_in
+	old_clip := clip_push(dl, rect_intersect(Rect{x, bl - pt * 1.25, max_w, pt * 1.65}, dl.clip))
+	defer dl.clip = old_clip
+	if lang == .None {
+		draw_text_ellipsized(dl, text, x, Rect{x, bl - pt, max_w, pt * 1.4}, max_w, pt, plain, .Mono)
+		return state_in
+	}
+	spans := make([dynamic]Syn_Span, 0, 16, context.temp_allocator)
+	state_out := syn_tokenize_line(lang, text, state_in, &spans)
+	cx := x
+	pos := 0
+	limit := x + max_w
+	for sp in spans {
+		if cx >= limit do break
+		s0 := clamp(int(sp.start), pos, len(text))
+		s1 := clamp(int(sp.start + sp.len), s0, len(text))
+		if s0 > pos {
+			cx += draw_text(dl, text[pos:s0], cx, bl, pt, plain, .Mono)
+		}
+		if s1 > s0 && cx < limit {
+			cx += draw_text(dl, text[s0:s1], cx, bl, pt, ff_ask_syn_color(th, sp.class, plain), .Mono)
+		}
+		pos = s1
+	}
+	if pos < len(text) && cx < limit {
+		draw_text(dl, text[pos:], cx, bl, pt, plain, .Mono)
+	}
+	return state_out
+}
+
+@(private = "file")
+ff_ask_draw_preview :: proc(dl: ^Draw_List, spec: ^FF_Ask_Spec, box: Rect, th: ^Theme, mx, my: f32, blocked: bool) -> (toggle_r: Rect) {
+	total, vis, has_toggle := ff_ask_preview_counts(spec)
+	if total == 0 do return {}
+
+	bg := surface_color(th, th.dark ? 1 : 2)
+	draw_rect(dl, box, bg, 10.0, th.border, 1.0)
+	bclip := clip_push(dl, rect_intersect(box, dl.clip))
+	defer dl.clip = bclip
+
+	code_pt: f32 = spec.compact ? 11.5 : 12.0
+	cap_pt: f32 = spec.compact ? 11.0 : 11.5
+	pad_x: f32 = 10.0
+	inner_x := box.x + pad_x
+	inner_w := max(40.0, box.w - pad_x * 2.0)
+	ly := box.y + FF_ASK_PREVIEW_PAD_Y
+
+	if spec.preview_kind == .Diff {
+		lines := tool_build_diff_lines("", "", spec.preview_text, context.temp_allocator)
+		green, red := wl_counts_colors(th)
+		add_bg := th.dark ? Color{0.22, 0.56, 0.34, 0.16} : Color{0.18, 0.58, 0.32, 0.12}
+		del_bg := th.dark ? Color{0.76, 0.28, 0.30, 0.16} : Color{0.72, 0.24, 0.26, 0.11}
+		num_w: f32 = 28.0
+		sign_w: f32 = 12.0
+		state := Syn_State.None
+		for i in 0 ..< min(vis, len(lines)) {
+			ln := lines[i]
+			#partial switch ln.kind {
+			case .Add: draw_rect(dl, Rect{box.x + 1, ly, box.w - 2, FF_ASK_PREVIEW_LINE_H}, add_bg)
+			case .Del: draw_rect(dl, Rect{box.x + 1, ly, box.w - 2, FF_ASK_PREVIEW_LINE_H}, del_bg)
+			}
+			lbl := ly + FF_ASK_PREVIEW_LINE_H * 0.5 + code_pt * 0.35
+			if ln.kind == .Hunk {
+				draw_text_ellipsized(dl, ln.text, inner_x, Rect{inner_x, ly, inner_w, FF_ASK_PREVIEW_LINE_H}, inner_w, cap_pt, th.text_muted, .Mono)
+			} else {
+				lno := ln.kind == .Del ? ln.old_no : (ln.new_no > 0 ? ln.new_no : ln.old_no)
+				if lno > 0 {
+					ns := fmt.tprintf("%d", lno)
+					nw := measure_text(ns, cap_pt, .Mono)
+					draw_text(dl, ns, inner_x + num_w - 6.0 - nw, lbl, cap_pt, th.text_muted, .Mono)
+				}
+				switch ln.kind {
+				case .Add: draw_text(dl, "+", inner_x + num_w, lbl, code_pt, green, .Mono)
+				case .Del: draw_text(dl, "−", inner_x + num_w, lbl, code_pt, red, .Mono)
+				case .Context, .Hunk:
+				}
+				cx := inner_x + num_w + sign_w
+				cw := max(30.0, inner_x + inner_w - cx)
+				state = ff_ask_draw_syn_line(dl, ln.text, spec.preview_lang, state, cx, lbl, code_pt, cw, th.text, th)
+			}
+			ly += FF_ASK_PREVIEW_LINE_H
+		}
+	} else {
+		ls := strings.split_lines(spec.preview_text, context.temp_allocator)
+		state := Syn_State.None
+		for i in 0 ..< min(vis, len(ls)) {
+			lbl := ly + FF_ASK_PREVIEW_LINE_H * 0.5 + code_pt * 0.35
+			cx := inner_x
+			if i == 0 && len(spec.preview_prefix) > 0 {
+				cx += draw_text(dl, spec.preview_prefix, cx, lbl, code_pt, th.text_muted, .Mono)
+			}
+			cw := max(30.0, inner_x + inner_w - cx)
+			state = ff_ask_draw_syn_line(dl, ls[i], spec.preview_lang, state, cx, lbl, code_pt, cw, th.text, th)
+			ly += FF_ASK_PREVIEW_LINE_H
+		}
+	}
+
+	if has_toggle {
+		fy := box.y + FF_ASK_PREVIEW_PAD_Y * 2.0 + f32(vis) * FF_ASK_PREVIEW_LINE_H
+		draw_rect(dl, Rect{box.x + 1, fy, box.w - 2, 1.0}, th.border)
+		fy += 1.0
+		lbl := spec.preview_expanded ? "Show less" : fmt.tprintf("Show all %d lines", total)
+		if spec.preview_expanded && total > FF_ASK_PREVIEW_EXPANDED {
+			lbl = fmt.tprintf("Show less (%d of %d lines)", vis, total)
+		}
+		lw := measure_text(lbl, cap_pt, .Regular)
+		tr_r := Rect{box.x + 1, fy, box.w - 2, FF_ASK_PREVIEW_FOOT_H}
+		hov := !blocked && rect_contains(tr_r, mx, my)
+		if hov do draw_rect(dl, tr_r, th.hover_fill, 0)
+		fbl := fy + FF_ASK_PREVIEW_FOOT_H * 0.5 + cap_pt * 0.35
+		draw_text(dl, lbl, inner_x, fbl, cap_pt, hov ? th.text : th.text_muted, .Regular)
+		draw_ui_icon(dl, spec.preview_expanded ? .Chevron_Up : .Chevron_Down, inner_x + lw + 10.0, fy + FF_ASK_PREVIEW_FOOT_H * 0.5, 10.0, hov ? th.text : th.text_muted)
+		toggle_r = tr_r
+	}
+	return toggle_r
+}
+
 ff_ask_card_height :: proc(spec: ^FF_Ask_Spec, w: f32) -> f32 {
 	if spec == nil do return 0
 	px := ff_ask_pad_x(spec.compact)
@@ -182,8 +361,11 @@ ff_ask_card_height :: proc(spec: ^FF_Ask_Spec, w: f32) -> f32 {
 	if dh := ff_ask_detail_h(spec, iw); dh > 0 {
 		h += (len(spec.title) > 0 ? 6.0 : 0.0) + dh
 	}
+	if ph := ff_ask_preview_h(spec); ph > 0 {
+		h += 8.0 + ph
+	}
 	if nh := ff_ask_note_h(spec, iw); nh > 0 {
-		h += 4.0 + nh
+		h += 6.0 + nh
 	}
 
 	n := min(len(spec.options), FF_ASK_MAX_OPTS)
@@ -296,9 +478,16 @@ draw_ff_ask_card :: proc(
 		y += dh
 	}
 
+	// ── Optional syntax-highlighted diff or code preview well ────────────────
+	if ph := ff_ask_preview_h(spec); ph > 0 {
+		y += 8.0
+		hit.preview_toggle_r = ff_ask_draw_preview(dl, spec, Rect{x, y, iw, ph}, th, mx, my, blocked)
+		y += ph
+	}
+
 	// ── Optional secondary note (agent's own reason) ─────────────────────────
 	if nh := ff_ask_note_h(spec, iw); nh > 0 {
-		y += 4.0
+		y += 6.0
 		nold := clip_push(dl, Rect{x, y, iw, nh})
 		_ = draw_text_wrapped(dl, spec.note, x, y, iw, 12.0, 17.0, th.text_muted, .Regular)
 		dl.clip = nold

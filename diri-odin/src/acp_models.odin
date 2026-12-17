@@ -23,6 +23,7 @@ import "core:time"
 
 Acp_Model :: struct {
 	id, name: string,
+	efforts:  Effort_Set,
 }
 
 // How a session takes a model (the two ways agents have shipped).
@@ -37,6 +38,13 @@ Acp_Model_Choice :: struct {
 	option:  string, // Config: the option's ID
 	current: string,
 	models:  [dynamic]Acp_Model,
+}
+
+// A session's reasoning effort configOption (ACP category "thought_level").
+Acp_Effort_Choice :: struct {
+	option:  string,     // configId to send in session/set_config_option
+	current: string,     // currentValue reported by the agent
+	efforts: Effort_Set, // parsed Effort_Level values offered by options[]
 }
 
 // "acp:opencode/opencode/big-pickle" -> "acp:opencode", "opencode/big-pickle".
@@ -57,7 +65,7 @@ acp_model_choice :: proc(res: json.Object, allocator := context.temp_allocator) 
 			return
 		}
 		id := json_obj_str(o, id_key, "")
-		if len(id) > 0 do append(&c.models, Acp_Model{id, json_obj_str(o, "name", id)})
+		if len(id) > 0 do append(&c.models, Acp_Model{id = id, name = json_obj_str(o, "name", id)})
 	}
 	if opts, ok := res["configOptions"].(json.Array); ok {
 		for v in opts {
@@ -77,14 +85,48 @@ acp_model_choice :: proc(res: json.Object, allocator := context.temp_allocator) 
 	return
 }
 
+// Reasoning effort configOption in a session/new, session/load or session/set_config_option result.
+// Strings point into `res`.
+acp_effort_choice :: proc(res: json.Object) -> (c: Acp_Effort_Choice) {
+	add :: proc(c: ^Acp_Effort_Choice, v: json.Value) {
+		o, ok := v.(json.Object)
+		if !ok do return
+		if sub, has := o["options"].(json.Array); has {
+			for s in sub do add(c, s)
+			return
+		}
+		val := json_obj_str(o, "value", "")
+		if e, ok_e := effort_parse(val); ok_e do c.efforts += {e}
+	}
+	opts, ok := res["configOptions"].(json.Array)
+	if !ok do return
+	for v in opts {
+		o, is_o := v.(json.Object)
+		if !is_o || json_obj_str(o, "type", "select") != "select" do continue
+		id := json_obj_str(o, "id", "")
+		cat := json_obj_str(o, "category", "")
+		if cat != "thought_level" && id != "effort" && id != "thought_level" && id != "reasoning_effort" do continue
+		c.option = id
+		c.current = json_obj_str(o, "currentValue", "")
+		if arr, is_a := o["options"].(json.Array); is_a do for s in arr do add(&c, s)
+		return
+	}
+	return
+}
+
 // ── The kept lists ───────────────────────────────────────────────────────────
+
+@(private = "file") ACP_MODELS_FILE_VERSION :: 2
 
 @(private = "file")
 Acp_Model_List :: struct {
-	agent:  string,
-	at:     time.Time, // the file's
-	looked: time.Tick,
-	models: []Acp_Model,
+	agent:           string,
+	at:              time.Time, // the file's
+	looked:          time.Tick,
+	version:         int,
+	default_model:   string,
+	default_efforts: Effort_Set,
+	models:          []Acp_Model,
 }
 @(private = "file") g_acp_lists:    [dynamic]^Acp_Model_List
 @(private = "file") g_acp_lists_mu: sync.Mutex
@@ -111,69 +153,66 @@ acp_models_path :: proc(agent: string) -> string {
 acp_models_set :: proc(l: ^Acp_Model_List, models: []Acp_Model) {
 	al := runtime.heap_allocator()
 	out := make([]Acp_Model, len(models), al)
-	for m, i in models do out[i] = {strings.clone(m.id, al), strings.clone(m.name, al)}
+	for m, i in models do out[i] = {id = strings.clone(m.id, al), name = strings.clone(m.name, al), efforts = m.efforts}
 	l.models = out
 }
 
-// The models `agent_id` ("opencode") offers. Empty until it has told. Any thread.
-acp_models :: proc(agent_id: string) -> []Acp_Model {
-	sync.mutex_lock(&g_acp_lists_mu)
-	defer sync.mutex_unlock(&g_acp_lists_mu)
-	l := acp_list_for(agent_id)
-	when !ODIN_TEST {
-		if l.looked != {} && time.duration_milliseconds(time.tick_since(l.looked)) < ACP_MODELS_LOOK_MS do return l.models
-		l.looked = time.tick_now()
-		path := acp_models_path(agent_id)
-		fi, err := os.stat(path, context.temp_allocator)
-		if err != nil || fi.modification_time == l.at do return l.models
-		l.at = fi.modification_time
-		data, rerr := os.read_entire_file_from_path(path, context.temp_allocator)
-		if rerr != nil do return l.models
-		val, jerr := json.parse(data, allocator = context.temp_allocator)
-		root, ok := val.(json.Object)
-		if jerr != .None || !ok do return l.models
-		c: Acp_Model_Choice
-		c.models = make([dynamic]Acp_Model, context.temp_allocator)
-		if arr, is_a := root["models"].(json.Array); is_a {
-			for v in arr do if o, is_o := v.(json.Object); is_o {
-				if id := json_obj_str(o, "id", ""); len(id) > 0 do append(&c.models, Acp_Model{id, json_obj_str(o, "name", id)})
+@(private = "file")
+acp_parse_efforts_arr :: proc(o: json.Object, key: string) -> (efforts: Effort_Set) {
+	if lv, has := o[key]; has {
+		if arr, is_a := lv.(json.Array); is_a {
+			for item in arr {
+				if s, is_s := item.(json.String); is_s {
+					if e, ok_e := effort_parse(string(s)); ok_e do efforts += {e}
+				}
 			}
 		}
-		acp_models_set(l, c.models[:])
 	}
-	return l.models
+	return
 }
 
-acp_models_for :: proc(model_id: string) -> []Acp_Model {
-	base, _ := acp_model_split(model_id)
-	if !strings.has_prefix(base, ACP_MODEL_PREFIX) do return nil
-	return acp_models(base[len(ACP_MODEL_PREFIX):])
+@(private = "file")
+acp_write_efforts_arr :: proc(sb: ^strings.Builder, efforts: Effort_Set) {
+	strings.write_byte(sb, '[')
+	first := true
+	for e in Effort_Level {
+		if e == .Default || e not_in efforts do continue
+		if !first do strings.write_byte(sb, ',')
+		first = false
+		json_write_str(sb, effort_wire(e))
+	}
+	strings.write_byte(sb, ']')
 }
 
-// Keeps what an agent reported. An empty list is no news.
-acp_models_keep :: proc(agent_id: string, models: []Acp_Model) {
-	if len(models) == 0 do return
-	old := acp_models(agent_id)
-	same := len(old) == len(models)
-	if same do for m, i in models do if old[i] != m do same = false
-	if same do return
-	sync.mutex_lock(&g_acp_lists_mu)
-	defer sync.mutex_unlock(&g_acp_lists_mu)
-	l := acp_list_for(agent_id)
-	acp_models_set(l, models)
+@(private = "file")
+acp_models_save_unlocked :: proc(l: ^Acp_Model_List) {
+	l.version = ACP_MODELS_FILE_VERSION
 	when !ODIN_TEST {
 		sb := strings.builder_make(context.temp_allocator)
-		strings.write_string(&sb, `{"models":[`)
-		for m, i in models {
+		fmt.sbprintf(&sb, `{{"version":%d`, ACP_MODELS_FILE_VERSION)
+		if len(l.default_model) > 0 {
+			strings.write_string(&sb, `,"default_model":`)
+			json_write_str(&sb, l.default_model)
+		}
+		if l.default_efforts != {} {
+			strings.write_string(&sb, `,"default_efforts":`)
+			acp_write_efforts_arr(&sb, l.default_efforts)
+		}
+		strings.write_string(&sb, `,"models":[`)
+		for m, i in l.models {
 			if i > 0 do strings.write_byte(&sb, ',')
 			strings.write_string(&sb, `{"id":`)
 			json_write_str(&sb, m.id)
 			strings.write_string(&sb, `,"name":`)
 			json_write_str(&sb, m.name)
+			if m.efforts != {} {
+				strings.write_string(&sb, `,"efforts":`)
+				acp_write_efforts_arr(&sb, m.efforts)
+			}
 			strings.write_byte(&sb, '}')
 		}
 		strings.write_string(&sb, "]}")
-		path := acp_models_path(agent_id)
+		path := acp_models_path(l.agent)
 		_ = os.make_directory(fmt.tprintf("%s/agent-models", diri_ensure_data_dir()))
 		tmp := fmt.tprintf("%s.%d.tmp", path, os.get_pid())
 		if os.write_entire_file(tmp, strings.to_string(sb)) == nil && os.rename(tmp, path) == nil {
@@ -182,7 +221,152 @@ acp_models_keep :: proc(agent_id: string, models: []Acp_Model) {
 	}
 }
 
-// `opencode models`: one ID per line. Names an earlier session gave stay.
+@(private = "file")
+acp_models_load_unlocked :: proc(l: ^Acp_Model_List) {
+	when !ODIN_TEST {
+		if l.looked != {} && time.duration_milliseconds(time.tick_since(l.looked)) < ACP_MODELS_LOOK_MS do return
+		l.looked = time.tick_now()
+		path := acp_models_path(l.agent)
+		fi, err := os.stat(path, context.temp_allocator)
+		if err != nil || fi.modification_time == l.at do return
+		l.at = fi.modification_time
+		data, rerr := os.read_entire_file_from_path(path, context.temp_allocator)
+		if rerr != nil do return
+		val, jerr := json.parse(data, allocator = context.temp_allocator)
+		root, ok := val.(json.Object)
+		if jerr != .None || !ok do return
+		l.version = json_obj_int(root, "version", 1)
+		if dm := json_obj_str(root, "default_model", ""); len(dm) > 0 {
+			l.default_model = strings.clone(dm, runtime.heap_allocator())
+		}
+		l.default_efforts = acp_parse_efforts_arr(root, "default_efforts")
+		c: Acp_Model_Choice
+		c.models = make([dynamic]Acp_Model, context.temp_allocator)
+		if arr, is_a := root["models"].(json.Array); is_a {
+			for v in arr do if o, is_o := v.(json.Object); is_o {
+				if id := json_obj_str(o, "id", ""); len(id) > 0 {
+					append(&c.models, Acp_Model{
+						id      = id,
+						name    = json_obj_str(o, "name", id),
+						efforts = acp_parse_efforts_arr(o, "efforts"),
+					})
+				}
+			}
+		}
+		acp_models_set(l, c.models[:])
+	}
+}
+
+// The models `agent_id` ("opencode") offers. Empty until it has told. Any thread.
+acp_models :: proc(agent_id: string) -> []Acp_Model {
+	sync.mutex_lock(&g_acp_lists_mu)
+	defer sync.mutex_unlock(&g_acp_lists_mu)
+	l := acp_list_for(agent_id)
+	acp_models_load_unlocked(l)
+	return l.models
+}
+
+// True when `agent_id`'s cached model list is missing or predates effort metadata.
+acp_models_needs_refresh :: proc(agent_id: string) -> bool {
+	sync.mutex_lock(&g_acp_lists_mu)
+	defer sync.mutex_unlock(&g_acp_lists_mu)
+	l := acp_list_for(agent_id)
+	acp_models_load_unlocked(l)
+	return len(l.models) == 0 || l.version < ACP_MODELS_FILE_VERSION
+}
+
+acp_models_for :: proc(model_id: string) -> []Acp_Model {
+	base, _ := acp_model_split(model_id)
+	if !strings.has_prefix(base, ACP_MODEL_PREFIX) do return nil
+	return acp_models(base[len(ACP_MODEL_PREFIX):])
+}
+
+// Reasoning effort levels offered by `model_id` ("acp:opencode/..." or bare "acp:opencode").
+acp_model_efforts :: proc(model_id: string) -> Effort_Set {
+	base, want := acp_model_split(model_id)
+	if !strings.has_prefix(base, ACP_MODEL_PREFIX) do return {}
+	agent := base[len(ACP_MODEL_PREFIX):]
+	sync.mutex_lock(&g_acp_lists_mu)
+	defer sync.mutex_unlock(&g_acp_lists_mu)
+	l := acp_list_for(agent)
+	acp_models_load_unlocked(l)
+	if len(want) > 0 {
+		for m in l.models do if m.id == want do return m.efforts
+		if hit := acp_model_match(l.models, want); len(hit) > 0 {
+			for m in l.models do if m.id == hit do return m.efforts
+		}
+		return {}
+	}
+	if l.default_efforts != {} do return l.default_efforts
+	if len(l.default_model) > 0 {
+		for m in l.models do if m.id == l.default_model do return m.efforts
+	}
+	return {}
+}
+
+// Keeps what an agent reported. An empty list is no news. When `preserve_efforts` is true
+// (e.g. a session's model list that omits per-model variants), earlier efforts stay.
+acp_models_keep :: proc(agent_id: string, models: []Acp_Model, preserve_efforts := true) {
+	if len(models) == 0 do return
+	old := acp_models(agent_id)
+	merged := make([]Acp_Model, len(models), context.temp_allocator)
+	for m, i in models {
+		mm := m
+		if preserve_efforts && mm.efforts == {} {
+			for o in old do if o.id == mm.id {
+				mm.efforts = o.efforts
+				break
+			}
+		}
+		merged[i] = mm
+	}
+	same := len(old) == len(merged)
+	if same do for m, i in merged do if old[i] != m do same = false
+	sync.mutex_lock(&g_acp_lists_mu)
+	defer sync.mutex_unlock(&g_acp_lists_mu)
+	l := acp_list_for(agent_id)
+	if same && l.version >= ACP_MODELS_FILE_VERSION do return
+	acp_models_set(l, merged)
+	acp_models_save_unlocked(l)
+}
+
+// Records effort levels an active session reported for `model_id` (and optionally as the agent's default).
+acp_models_update_efforts :: proc(agent_id, model_id: string, efforts: Effort_Set, is_default := false) {
+	if len(agent_id) == 0 || (len(model_id) == 0 && !is_default) do return
+	sync.mutex_lock(&g_acp_lists_mu)
+	defer sync.mutex_unlock(&g_acp_lists_mu)
+	l := acp_list_for(agent_id)
+	acp_models_load_unlocked(l)
+	changed := false
+	if is_default {
+		if len(model_id) > 0 && l.default_model != model_id {
+			l.default_model = strings.clone(model_id, runtime.heap_allocator())
+			l.default_efforts = efforts
+			changed = true
+		} else if efforts != {} && l.default_efforts != efforts {
+			l.default_efforts = efforts
+			changed = true
+		}
+	}
+	if len(model_id) > 0 && efforts != {} {
+		for m, i in l.models {
+			if m.id == model_id {
+				if m.efforts != efforts {
+					al := runtime.heap_allocator()
+					out := make([]Acp_Model, len(l.models), al)
+					copy(out, l.models)
+					out[i].efforts = efforts
+					l.models = out
+					changed = true
+				}
+				break
+			}
+		}
+	}
+	if changed do acp_models_save_unlocked(l)
+}
+
+// `opencode models`: one ID per line. Names and efforts an earlier session gave stay.
 acp_models_keep_lines :: proc(agent_id, text: string) {
 	out := make([dynamic]Acp_Model, 0, 64, context.temp_allocator)
 	old := acp_models(agent_id)
@@ -190,11 +374,134 @@ acp_models_keep_lines :: proc(agent_id, text: string) {
 	for raw in strings.split_lines_iterator(&rest) {
 		id := strings.trim_space(raw)
 		if len(id) == 0 || strings.index_byte(id, '/') <= 0 || strings.contains_any(id, " \t\x1b") do continue
-		m := Acp_Model{id, id}
-		for o in old do if o.id == id do m.name = o.name
+		m := Acp_Model{id = id, name = id}
+		for o in old do if o.id == id {
+			m.name = o.name
+			m.efforts = o.efforts
+			break
+		}
 		append(&out, m)
 	}
 	acp_models_keep(agent_id, out[:])
+}
+
+// `opencode models --verbose`: alternating `provider/model-id` header lines and JSON objects with
+// `name`, `providerID` and `variants`. Falls back to `acp_models_keep_lines` on plain output.
+acp_models_parse_opencode_verbose :: proc(text: string, old: []Acp_Model, allocator := context.temp_allocator) -> (out: [dynamic]Acp_Model, verbose: bool) {
+	out = make([dynamic]Acp_Model, 0, 64, allocator)
+	n := len(text)
+	pos := 0
+	for pos < n {
+		// Next header line: provider/model-id
+		nl := strings.index_byte(text[pos:], '\n')
+		line_end := nl >= 0 ? pos + nl : n
+		id := strings.trim_space(text[pos:line_end])
+		pos = nl >= 0 ? line_end + 1 : n
+		if len(id) == 0 || id[0] == '{' || strings.index_byte(id, '/') <= 0 || strings.contains_any(id, " \t\x1b") do continue
+		// Skip whitespace before the JSON block
+		jstart := pos
+		for jstart < n && (text[jstart] == ' ' || text[jstart] == '\t' || text[jstart] == '\r' || text[jstart] == '\n') do jstart += 1
+		if jstart >= n || text[jstart] != '{' do continue
+		// Find matching closing '}' respecting JSON strings
+		depth := 0
+		in_str := false
+		esc := false
+		jend := -1
+		for k in jstart ..< n {
+			ch := text[k]
+			if in_str {
+				if esc {
+					esc = false
+				} else if ch == '\\' {
+					esc = true
+				} else if ch == '"' {
+					in_str = false
+				}
+				continue
+			}
+			if ch == '"' {
+				in_str = true
+			} else if ch == '{' {
+				depth += 1
+			} else if ch == '}' {
+				depth -= 1
+				if depth == 0 {
+					jend = k + 1
+					break
+				}
+			}
+		}
+		if jend < 0 do break
+		pos = jend
+		verbose = true
+		val, jerr := json.parse_string(text[jstart:jend], allocator = context.temp_allocator)
+		obj, is_o := val.(json.Object)
+		if jerr != .None || !is_o do continue
+		name := json_obj_str(obj, "name", "")
+		prov := json_obj_str(obj, "providerID", "")
+		disp := id
+		if len(name) > 0 {
+			disp = len(prov) > 0 ? fmt.aprintf("%s/%s", prov, name, allocator = allocator) : strings.clone(name, allocator)
+		} else {
+			for o in old do if o.id == id && o.name != o.id {
+				disp = o.name
+				break
+			}
+		}
+		efforts: Effort_Set
+		if vv, has := obj["variants"]; has {
+			if vo, is_vo := vv.(json.Object); is_vo {
+				for vk in vo {
+					if e, ok_e := effort_parse(vk); ok_e do efforts += {e}
+				}
+			}
+		}
+		append(&out, Acp_Model{id = strings.clone(id, allocator), name = disp, efforts = efforts})
+	}
+	return
+}
+
+// Reads OpenCode's configured default model (`"model": "provider/id"`) from opencode.json, if set.
+opencode_config_default_model :: proc(home: string, allocator := context.temp_allocator) -> string {
+	if len(home) == 0 do return ""
+	cands: [2]string
+	nc := 0
+	if xdg, ok := os.lookup_env("XDG_CONFIG_HOME", context.temp_allocator); ok && len(xdg) > 1 && strings.has_prefix(xdg, home) {
+		cands[nc] = fmt.tprintf("%s/opencode/opencode.json", strings.trim_right(xdg, "/"))
+		nc += 1
+	}
+	cands[nc] = fmt.tprintf("%s/.config/opencode/opencode.json", strings.trim_right(home, "/"))
+	nc += 1
+	for c in cands[:nc] {
+		data, err := os.read_entire_file_from_path(c, context.temp_allocator)
+		if err != nil || len(data) == 0 || len(data) > 2 << 20 do continue
+		val, jerr := json.parse(data, allocator = context.temp_allocator)
+		if jerr != .None do continue
+		root, ok := val.(json.Object)
+		if !ok do continue
+		if m := strings.trim_space(json_obj_str(root, "model", "")); len(m) > 0 && strings.index_byte(m, '/') > 0 {
+			return strings.clone(m, allocator)
+		}
+	}
+	return ""
+}
+
+acp_models_keep_opencode_verbose :: proc(agent_id, text: string, default_model := "") {
+	old := acp_models(agent_id)
+	out, verbose := acp_models_parse_opencode_verbose(text, old, context.temp_allocator)
+	if !verbose || len(out) == 0 {
+		acp_models_keep_lines(agent_id, text)
+		return
+	}
+	acp_models_keep(agent_id, out[:], preserve_efforts = false)
+	if len(default_model) > 0 {
+		eff: Effort_Set
+		for m in out do if m.id == default_model {
+			eff = m.efforts
+			break
+		}
+		acp_models_update_efforts(agent_id, default_model, eff, is_default = true)
+	}
 }
 
 // ── Names ────────────────────────────────────────────────────────────────────
@@ -213,7 +520,7 @@ acp_model_label :: proc(model_id: string) -> string {
 		name, _ := acp_model_name(m)
 		return name
 	}
-	name, _ := acp_model_name({want, want})
+	name, _ := acp_model_name({id = want, name = want})
 	return name
 }
 
@@ -223,7 +530,7 @@ acp_model_match :: proc(models: []Acp_Model, want: string) -> string {
 	for m in models do if strings.equal_fold(m.id, want) do return m.id
 	hit := ""
 	for m in models {
-		name, _ := acp_model_name({m.id, m.id})
+		name, _ := acp_model_name({id = m.id, name = m.id})
 		if !strings.equal_fold(name, want) do continue
 		if len(hit) > 0 do return ""
 		hit = m.id
@@ -323,11 +630,11 @@ test_acp_model_names :: proc(t: ^testing.T) {
 	R(t, "acp:cursor/gpt-6", "acp:cursor/gpt-6")
 	R(t, "opencode/no-list-yet", "acp:opencode/opencode/no-list-yet")
 	R(t, "acp:nobody/x", "")
-	testing.expect_value(t, acp_model_match({{"a/x", ""}, {"b/x", ""}, {"b/y", ""}}, "x"), "") // which one?
-	testing.expect_value(t, acp_model_match({{"a/x", ""}, {"b/y", ""}}, "Y"), "b/y")
+	testing.expect_value(t, acp_model_match({{id = "a/x"}, {id = "b/x"}, {id = "b/y"}}, "x"), "") // which one?
+	testing.expect_value(t, acp_model_match({{id = "a/x"}, {id = "b/y"}}, "Y"), "b/y")
 	R(t, "src/main.odin", "")
 	R(t, "opus", "")
 	testing.expect_value(t, acp_model_label("acp:opencode/opencode-go/beam-contributor"), "beam-contributor")
 	spec := model_spec_by_id("acp:opencode/opencode-go/beam-contributor")
-	testing.expect(t, spec.provider == .Acp && spec.id == "acp:opencode/opencode-go/beam-contributor" && spec.logo_id == 4)
+	testing.expect(t, spec.provider == .Acp && spec.id == "acp:opencode/opencode-go/beam-contributor" && spec.logo_id == .OpenCode)
 }

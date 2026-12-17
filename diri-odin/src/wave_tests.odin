@@ -1,7 +1,6 @@
 package diri
 
 import "base:runtime"
-import "core:math"
 import "core:os"
 import "core:sync"
 import "core:testing"
@@ -37,17 +36,9 @@ wave_test_timeline :: proc(t: ^testing.T) {
 
 @(test)
 wave_test_lumps_and_palette :: proc(t: ^testing.T) {
-	// rimLumps(1.2, 731.94, 457.463, 9.149, 0), from the original.
-	got := wave_lumps(1.2, 731.94, 457.463, 9.149, 0)
-	for l, i in got {
-		u := f64(i) * 12.9898 + 1.3
-		x := math.sin(u) * 43758.5453
-		x -= math.floor(x)
-		around := f64(4) * ((731.94 / 2 - 9.149) + (457.463 / 2 - 9.149) + 0.5 * math.PI * 9.149)
-		v := math.sin(f64(i) * 78.233 + 4.1) * 43758.5453
-		v -= math.floor(v)
-		testing.expect(t, abs(f64(l[0]) - (around * (f64(i) + 0.35 * x) / 7 + 1.2 * (-22 + 44 * v))) < 0.05, "f32 constants would move every thick spot")
-	}
+	// Where each thick spot sits: worked out apart from the app, with the same integer hash.
+	want := [WAVE_LUMPS]f32{82.990, 358.229, 818.521, 1105.953, 1362.361, 1724.489, 2051.881}
+	for l, i in wave_lumps(1.2, 731.94, 457.463, 9.149, 0) do testing.expectf(t, abs(l[0] - want[i]) < 0.05, "thick spot %d at %v, not %v", i, l[0], want[i])
 }
 
 @(test)

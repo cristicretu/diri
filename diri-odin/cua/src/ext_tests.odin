@@ -594,6 +594,9 @@ test_ext_debugger_detach_debounced_to_prevent_banner_flicker :: proc(t: ^testing
 	testing.expect(t, strings.contains(src, "function scheduleDetach("), "extension must debounce debugger detach across consecutive frames/steps")
 	testing.expect(t, strings.contains(src, "scheduleDetach(tab.id)"), "act/screenshot must use scheduleDetach instead of immediate detach")
 	testing.expect(t, strings.contains(src, "for (const tid of [...attached]) detach(tid)"), "host disconnect must immediately detach active debugger sessions")
+	testing.expect(t, strings.contains(src, "function pageRunBatch("), "extension must include zero-copy in-page batch runner")
+	testing.expect(t, strings.contains(src, "MutationObserver"), "in-page batch runner must collect lightweight MutationObserver delta")
+	testing.expect(t, strings.contains(src, "function isInPageBatchable("), "act must fuse contiguous in-page batchable steps")
 }
 
 g_ext_test_env_mu: sync.Mutex
@@ -725,4 +728,141 @@ test_ext_refresh_and_reload_once :: proc(t: ^testing.T) {
 	testing.expect(t, !ext_reload_due(&c_old, "1.5.0")) // cannot reload itself
 	c_new := Ext_Conn{browser = "Helium", profile_dir = "Profile 3", version = "1.5.0"}
 	testing.expect(t, !ext_reload_due(&c_new, "1.5.0"))
+}
+
+Fake_Spatial_Browser :: struct {
+	in_fd:          posix.FD,
+	out_fd:         posix.FD,
+	last_act_steps: string,
+	saw_scene_nodes: int,
+}
+
+@(private = "file")
+fake_spatial_browser_run :: proc(fb: ^Fake_Spatial_Browser) {
+	rx := make([dynamic]u8)
+	defer delete(rx)
+	tmp: [8192]u8
+	nodes_json := `[` +
+		`{"ref":"","role":"cell","label":"Invoice #401","value":"","x":0.02,"y":0.10,"w":0.14,"h":0.03,"i":false},` +
+		`{"ref":"e1","role":"button","label":"Pay","value":"","x":0.40,"y":0.10,"w":0.06,"h":0.03,"i":true},` +
+		`{"ref":"e2","role":"button","label":"Archive","value":"","x":0.50,"y":0.10,"w":0.08,"h":0.03,"i":true},` +
+		`{"ref":"","role":"cell","label":"Invoice #404","value":"","x":0.02,"y":0.22,"w":0.14,"h":0.03,"i":false},` +
+		`{"ref":"e7","role":"button","label":"Pay","value":"","x":0.40,"y":0.22,"w":0.06,"h":0.03,"i":true},` +
+		`{"ref":"","role":"cell","label":"Invoice #407","value":"","x":0.02,"y":0.34,"w":0.14,"h":0.03,"i":false},` +
+		`{"ref":"e14","role":"button","label":"Archive","value":"","x":0.50,"y":0.34,"w":0.08,"h":0.03,"i":true},` +
+		`{"ref":"","role":"region","label":"Backlog","value":"","x":0.02,"y":0.48,"w":0.18,"h":0.22,"i":false},` +
+		`{"ref":"","role":"text","label":"Backlog","value":"","x":0.03,"y":0.49,"w":0.05,"h":0.02,"i":false},` +
+		`{"ref":"e20","role":"button","label":"Card A","value":"","x":0.03,"y":0.54,"w":0.16,"h":0.05,"i":true},` +
+		`{"ref":"","role":"region","label":"In Progress","value":"","x":0.22,"y":0.48,"w":0.18,"h":0.22,"i":false}` +
+	`]`
+	for {
+		n, closed := ext_fd_read_timeout(fb.in_fd, tmp[:], 3000)
+		if closed || n <= 0 do break
+		append(&rx, ..tmp[:n])
+		for {
+			payload, ok, bad := ext_frame_take(&rx)
+			if bad do return
+			if !ok do break
+			v, err := json.parse(transmute([]u8)payload, allocator = context.temp_allocator)
+			if err != .None do continue
+			o, is_o := v.(json.Object)
+			if !is_o do continue
+			id := ext_obj_int(o, "id")
+			op := ext_obj_str(o, "op")
+			reply: string
+			switch op {
+			case "scene_nodes":
+				fb.saw_scene_nodes += 1
+				reply = fmt.tprintf(`{{"id":%d,"ok":true,"tab":42,"nodes":%s}}`, id, nodes_json)
+			case "act":
+				if sv, has_s := o["steps"]; has_s {
+					if raw_s, merr := json.marshal(sv, allocator = context.allocator); merr == nil {
+						if len(fb.last_act_steps) > 0 do delete(fb.last_act_steps)
+						fb.last_act_steps = string(raw_s)
+					}
+				}
+				reply = fmt.tprintf(`{{"id":%d,"ok":true,"tab":42,"executed":3,"ms":12,"text":"Ops\nhttp://127.0.0.1/ops\nPaid #404\nArchived\nmoved_to_col-progress\n"}}`, id)
+			case:
+				reply = fmt.tprintf(`{{"id":%d,"ok":true,"tab":42,"text":"Ops\nhttp://127.0.0.1/ops\n"}}`, id)
+			}
+			_ = ext_send_frame(fb.out_fd, reply)
+			free_all(context.temp_allocator)
+		}
+	}
+}
+
+@(test)
+test_ext_bridge_spatial_find_and_act_roundtrip :: proc(t: ^testing.T) {
+	defer free_all(context.temp_allocator)
+	ext_disconnect()
+	defer ext_disconnect()
+
+	bdir := fmt.tprintf("/tmp/diri-ext-sg-%d", posix.getpid())
+	_ = os.make_directory_all(bdir, {.Read_User, .Write_User, .Execute_User})
+	defer _ = os.remove_all(bdir)
+	old_bdir := os.get_env("DIRI_CUA_BRIDGE_DIR", context.temp_allocator)
+	os.set_env("DIRI_CUA_BRIDGE_DIR", bdir)
+	defer {
+		if len(old_bdir) > 0 { os.set_env("DIRI_CUA_BRIDGE_DIR", old_bdir) } else { os.unset_env("DIRI_CUA_BRIDGE_DIR") }
+	}
+
+	to_ext, from_ext: [2]posix.FD
+	testing.expect(t, posix.pipe(&to_ext) == .OK && posix.pipe(&from_ext) == .OK)
+
+	fx := new(Relay_Fixture, context.temp_allocator)
+	fx.h = Ext_Host{in_fd = to_ext[0], out_fd = from_ext[1], app = "Helium"}
+	testing.expect(t, ext_host_listen(&fx.h, bdir))
+	th := thread.create_and_start_with_poly_data(fx, proc(f: ^Relay_Fixture) { f.code = ext_host_run(&f.h) }, context)
+	_ = ext_send_frame(to_ext[1], `{"ev":"hello","version":"` + EXT_EXPECTED_VERSION + `"}`)
+	time.sleep(30 * time.Millisecond)
+
+	fb := new(Fake_Spatial_Browser)
+	defer {
+		if len(fb.last_act_steps) > 0 do delete(fb.last_act_steps)
+		free(fb)
+	}
+	fb.in_fd = from_ext[0]
+	fb.out_fd = to_ext[1]
+	tb := thread.create_and_start_with_poly_data(fb, fake_spatial_browser_run, context)
+
+	// 1. ext_find_spatial resolves same_row_as, right_of, and below on tab:b42
+	f1, e1 := ext_find_spatial("tab:b42", Scene_Query{name = "Pay", spatial = Spatial_Anchor{same_row_as = "Invoice #404"}}, context.temp_allocator)
+	testing.expect(t, len(e1) == 0 && strings.contains(f1, "@e7") && !strings.contains(f1, "@e1"), f1)
+
+	f2, e2 := ext_find_spatial("tab:b42", Scene_Query{name = "Archive", spatial = Spatial_Anchor{right_of = "Invoice #407"}}, context.temp_allocator)
+	testing.expect(t, len(e2) == 0 && strings.contains(f2, "@e14") && !strings.contains(f2, "@e2"), f2)
+
+	f3, e3 := ext_find_spatial("tab:b42", Scene_Query{name = "Card A", spatial = Spatial_Anchor{below = "Backlog"}}, context.temp_allocator)
+	testing.expect(t, len(e3) == 0 && strings.contains(f3, "@e20"), f3)
+
+	// 2. ext_act resolves spatial steps into concrete @eN refs + drag landing coords before sending to extension
+	acts := `[` +
+		`{"op":"click","name":"Pay","same_row_as":"Invoice #404"},` +
+		`{"op":"click","name":"Archive","right_of":"Invoice #407"},` +
+		`{"op":"drag","from_name":"Card A","to_right_of":"Backlog"}` +
+	`]`
+	out_txt, aerr := ext_act("tab:b42", acts, "", 0, context.temp_allocator)
+	testing.expect(t, len(aerr) == 0 && strings.contains(out_txt, "Paid #404"), aerr)
+	testing.expect(t, strings.contains(fb.last_act_steps, `"@e7"`), fb.last_act_steps)
+	testing.expect(t, strings.contains(fb.last_act_steps, `"@e14"`), fb.last_act_steps)
+	testing.expect(t, strings.contains(fb.last_act_steps, `"@e20"`), fb.last_act_steps)
+	testing.expect(t, strings.contains(fb.last_act_steps, `"x1":`), fb.last_act_steps)
+	testing.expect(t, fb.saw_scene_nodes >= 4, "scene_nodes RPC should have served find & act")
+
+	ext_disconnect()
+	_ = posix.close(to_ext[1])
+	_ = posix.close(from_ext[1])
+	thread.join(tb)
+	thread.join(th)
+	thread.destroy(tb)
+	thread.destroy(th)
+	ext_host_close(&fx.h)
+	_ = posix.close(to_ext[0])
+	_ = posix.close(from_ext[0])
+	for &tb_item in g_ab.tabs {
+		delete(tb_item.surface_id); delete(tb_item.target_id); delete(tb_item.ws_url)
+		delete(tb_item.last_snap); delete(tb_item.last_url); delete(tb_item.profile_info)
+	}
+	delete(g_ab.tabs)
+	g_ab.tabs = nil
 }

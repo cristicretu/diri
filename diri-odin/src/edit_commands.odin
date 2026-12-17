@@ -33,7 +33,6 @@ Edit_Surface :: enum u8 {
 	Cmd_Palette,
 	Project_Filter, // the new-chat project menu (project_picker.odin)
 	Schedule,      // a field of the schedule editor (sched_editor.odin)
-	Ask_Other,
 	Approval_Edit,
 	Browser_URL,
 	Browser_Page,  // browser pane focused in Diri, page itself not focused
@@ -90,7 +89,6 @@ edit_route_surface :: proc(f: Edit_Focus_Facts) -> Edit_Surface {
 	if f.overlay_count > 0 && f.focused_id == ID_PROJECT_FILTER do return .Project_Filter
 	if f.sched_field do return .Schedule // also under its own calendar or list of times
 	if f.overlay_count > 0 || f.sched_page do return .None
-	if f.focused_id == ID_ASK_OTHER_INPUT do return .Ask_Other
 	if f.approval_editing do return .Approval_Edit
 	if f.is_diff do return f.diff_editing ? .Diff_Comment : .Diff
 	if f.is_term do return .Terminal
@@ -114,7 +112,7 @@ edit_facts :: proc(app: ^App_State, env: Edit_Env) -> Edit_Focus_Facts {
 	if env.is_browser {
 		if bt := app_browser_for_agent(app, app.active_agent); bt != nil do f.browser_editing_url = bt.editing_url
 	}
-	if app.active_agent >= 0 && app.active_agent < app.agent_count && app.agents[app.active_agent].kind == .Diff {
+	if app.active_agent >= 0 && app.active_agent < app.agent_count && row_kind(&app.agents[app.active_agent]) == .Diff {
 		f.is_diff = true
 		f.diff_editing = diff_view_has_active_text_field()
 	}
@@ -134,7 +132,7 @@ Field_Snap :: struct {
 }
 
 FIELD_HISTORY_MAX :: 100
-FIELD_HISTORY_COALESCE_SEC :: f32(1.5)
+FIELD_HISTORY_COALESCE_SEC :: 1.5
 
 Field_History :: struct {
 	field:       ^Text_Field,
@@ -144,9 +142,9 @@ Field_History :: struct {
 	undo:        [dynamic]Field_Snap,
 	redo:        [dynamic]Field_Snap,
 	last_kind:   int, // +1 typing, -1 deleting, 0 anything else (never coalesced)
-	last_t:      f32,
+	last_t:      f64,
 	last_cursor: int,
-	sync_t:      f32, // when the field was last looked at: a change found now happened after it
+	sync_t:      f64, // when the field was last looked at: a change found now happened after it
 }
 
 Edit_State :: struct {
@@ -185,7 +183,6 @@ snap_restore :: proc(f: ^Text_Field, s: Field_Snap) {
 	f.cursor = clamp(s.cursor, 0, n)
 	f.sel_anchor = -1
 	f.cursor_active = true
-	f.select_all = false
 	f.marked_len = 0
 	f.stick_bottom = (f.cursor == f.len)
 }
@@ -256,7 +253,7 @@ change_kind :: proc(old, new_s: string) -> int {
 
 // Records the field's current content if it changed since the last look. Called before every event,
 // so each event's edit is captured by the next one; ⌘Z syncs first so nothing is lost.
-field_history_sync :: proc(h: ^Field_History, now: f32) {
+field_history_sync :: proc(h: ^Field_History, now: f64) {
 	if h == nil || h.field == nil do return
 	f := h.field
 	cur := field_str(f)
@@ -300,7 +297,7 @@ field_history_sync :: proc(h: ^Field_History, now: f32) {
 	h.last_cursor = c
 }
 
-field_history_undo :: proc(h: ^Field_History, now: f32) -> bool {
+field_history_undo :: proc(h: ^Field_History, now: f64) -> bool {
 	if h == nil || h.field == nil do return false
 	field_history_sync(h, now)
 	if len(h.undo) == 0 do return false
@@ -313,7 +310,7 @@ field_history_undo :: proc(h: ^Field_History, now: f32) -> bool {
 	return true
 }
 
-field_history_redo :: proc(h: ^Field_History, now: f32) -> bool {
+field_history_redo :: proc(h: ^Field_History, now: f64) -> bool {
 	if h == nil || h.field == nil do return false
 	field_history_sync(h, now)
 	if len(h.redo) == 0 do return false
@@ -330,7 +327,7 @@ field_history_redo :: proc(h: ^Field_History, now: f32) -> bool {
 
 // Applies `cmd` to a plain Text_Field. Copy/Cut return handled=false when there is no selection so
 // callers can fall back (the composer falls back to the chat selection).
-edit_field_apply :: proc(f: ^Text_Field, cmd: Edit_Cmd, allow_newlines: bool, h: ^Field_History, now: f32) -> (handled, changed: bool) {
+edit_field_apply :: proc(f: ^Text_Field, cmd: Edit_Cmd, allow_newlines: bool, h: ^Field_History, now: f64) -> (handled, changed: bool) {
 	if f == nil do return false, false
 	#partial switch cmd {
 	case .Copy:
@@ -354,12 +351,7 @@ edit_field_apply :: proc(f: ^Text_Field, cmd: Edit_Cmd, allow_newlines: bool, h:
 		if f == &g_app.composer_field do clip = composer_inline_paste(clip) // plain text never makes an image (inline_images.odin)
 		return true, field_append_text(f, clip, allow_newlines)
 	case .Select_All:
-		if f.len > 0 {
-			f.cursor_active = true
-			f.sel_anchor = 0
-			f.cursor = f.len
-			f.select_all = true
-		}
+		field_select_all(f)
 		return true, false
 	case .Undo:
 		ok := field_history_undo(h, now)
@@ -374,11 +366,10 @@ edit_field_apply :: proc(f: ^Text_Field, cmd: Edit_Cmd, allow_newlines: bool, h:
 // The field that receives typing on `surface`, and the history context it belongs to.
 edit_surface_field :: proc(app: ^App_State, surface: Edit_Surface) -> (f: ^Text_Field, ctx_key: i64, allow_newlines: bool) {
 	#partial switch surface {
-	case .Composer:      return &app.composer_field, i64(app.active_agent), true
+	case .Composer:      return &app.composer_field, thread_draft_undo_key(app), true
 	case .Cmd_Palette:   return &app.cmd_field, 0, false
 	case .Project_Filter: return &g_pp.field, 0, false
 	case .Schedule:      return sched_ed_focus_field()
-	case .Ask_Other:     return &app.ask_q.other_field, 0, false
 	case .Approval_Edit: return &app.events_view.edit_field, 0, true
 	case .Browser_URL:
 		if bt := app_browser_for_agent(app, app.active_agent); bt != nil do return &bt.url_field, 0, false
@@ -450,7 +441,6 @@ text_unit_range :: proc(s: string, i: int, clicks: int) -> (lo, hi: int) {
 
 pointer_select :: proc(f: ^Text_Field, anchor, head: int) {
 	field_sync_cursor(f)
-	f.select_all = false
 	f.sel_anchor = clamp(anchor, 0, f.len)
 	f.cursor = clamp(head, 0, f.len)
 	if f.sel_anchor == f.cursor do f.sel_anchor = -1
@@ -460,7 +450,7 @@ pointer_select :: proc(f: ^Text_Field, anchor, head: int) {
 @(private = "file")
 composer_pointer_event :: proc(app: ^App_State, ev: Event, surface: Edit_Surface) {
 	f := g_edit.hit_field
-	if f == nil || f != &app.composer_field || (surface != .Composer && surface != .Ask_Other) || f.marked_len > 0 {
+	if f == nil || f != &app.composer_field || surface != .Composer || f.marked_len > 0 {
 		g_edit.drag_field = nil
 		return
 	}

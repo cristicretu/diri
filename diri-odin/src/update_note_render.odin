@@ -134,7 +134,7 @@ when UPDATE_NOTE_DEV {
 			g_app.sidebar_open_sp = spring_init(s.open ? 1 : 0)
 			g_app.sidebar_side_sp = spring_init(s.side == .Right ? 1 : 0)
 			g_app.sidebar_peeking = false
-			g_app.agents[0].is_thinking = true
+			g_app.agents[0].turn = .Working
 			shot :: proc(s: Un_Scene, state: string) {un_r_png(fmt.tprintf("%s-%s", s.name, state))}
 
 			un_r_reset("")
@@ -244,7 +244,7 @@ when UPDATE_NOTE_DEV {
 			_ = split_close_focused_draft(&g_app)
 			g_app.active_agent = 0
 			un_r_run(5)
-			_ = split_add_session(&g_app, 4, .Right)
+			_ = split_put(&g_app, 4, g_app.active_agent, .Right, true)
 			un_r.w = 1800
 			un_r_run(60)
 			un_r_png("places-split")
@@ -300,7 +300,7 @@ when UPDATE_NOTE_DEV {
 		un_r.on = false
 
 		// At rest, on the real clock: frames drawn and wakes asked for in four seconds.
-		for &a in g_app.agents do a.is_thinking = false
+		for &a in g_app.agents do a.turn = .Idle
 		for st in ([]Un_Phase{.None, .Small, .Open}) {
 			un_r_reset(st == .None ? "" : "5.0.0")
 			g_un.reduce = false

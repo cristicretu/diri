@@ -19,7 +19,10 @@ final class ShellController: UIViewController, UIGestureRecognizerDelegate {
     private var content: UIViewController?
     private var shown: Shown?
     private let pan = UIPanGestureRecognizer()
+    /// Where the finger would have to be for the sheet to be where it was
+    /// caught, and what is still bringing it to rest.
     private var panStart: CGFloat = 0
+    private var settling: [UIViewPropertyAnimator] = []
     private var opened = false
     /// The side last felt, so a change of side taps once: while dragging, at
     /// the point where letting go would go the other way; else on the tap.
@@ -31,6 +34,7 @@ final class ShellController: UIViewController, UIGestureRecognizerDelegate {
     /// crosses from one to the other.
     private(set) var placedMode: ShellLayout.Mode?
     private var newProject: String?
+    private var newFolder: String?
     private var newCount = 0
     /// Diri 1.0 agents the person asked to see as their terminal.
     private var asTerminal: Set<String> = []
@@ -51,8 +55,12 @@ final class ShellController: UIViewController, UIGestureRecognizerDelegate {
     private var sidebarWidth: CGFloat { layout.sidebarWidth }
     /// How far the sheet slides to show the whole sidebar.
     private var reveal: CGFloat { view.safeAreaInsets.left + sidebarWidth }
+    private var travel: SheetTravel { SheetTravel(reveal: reveal, room: view.bounds.width - reveal) }
+    private static let spring = Spring(settling: 0.36)
     /// What the sheet shows, for tests.
     var shownController: UIViewController? { content }
+    /// Where the sheet is on screen, for tests.
+    var sheetPosition: CGFloat { (sheet.layer.presentation() ?? sheet.layer).frame.minX }
     /// Whether the sidebar is in sight: beside the chat, or drawn over it.
     var isSidebarOut: Bool { wide ? !sidebarHidden : progress > 0.5 }
 
@@ -148,6 +156,7 @@ final class ShellController: UIViewController, UIGestureRecognizerDelegate {
     private func arrange(_ mode: ShellLayout.Mode) {
         defer { placedMode = mode }
         guard let before = placedMode, before != mode else { return }
+        stopSettling()
         sheet.layer.removeAllAnimations()
         if mode == .drawer {
             progress = 0
@@ -221,17 +230,26 @@ final class ShellController: UIViewController, UIGestureRecognizerDelegate {
         if open { view.endEditing(true) }
         feel(open)
         let target: CGFloat = open ? 1 : 0
-        let distance = abs(target - progress) * reveal
-        let speed = distance > 1 ? min(abs(velocity) / distance, 30) : 0
         cover.isHidden = false
         guard !UIAccessibility.isReduceMotionEnabled else { progress = target; place(); return }
-        UIView.animate(withDuration: 0.36, delay: 0, usingSpringWithDamping: 1, initialSpringVelocity: speed,
-                       options: [.allowUserInteraction, .beginFromCurrentState]) {
+        let spring = Self.spring, position = progress * reveal
+        let speed = travel.velocity(finger: velocity, at: position, spring: spring)
+        let animator = spring.animator(start: spring.start(speed, distance: target * reveal - position))
+        animator.addAnimations {
             self.progress = target
             // The hairline and the rounding stay until the sheet has landed.
             self.place()
             if !open { self.sheet.layer.cornerRadius = 0 }
         }
+        animator.addCompletion { [weak self, weak animator] _ in self?.settling.removeAll { $0 === animator } }
+        settling.append(animator)
+        animator.startAnimation()
+    }
+
+    /// Leaves the sheet where it is on screen.
+    private func stopSettling() {
+        settling.forEach { $0.stopAnimation(true) }
+        settling = []
     }
 
     private func feel(_ open: Bool) {
@@ -245,22 +263,31 @@ final class ShellController: UIViewController, UIGestureRecognizerDelegate {
     @objc private func panned(_ gesture: UIPanGestureRecognizer) {
         switch gesture.state {
         case .began:
-            // Catch a sheet that is still moving where it is on screen.
-            if let layer = sheet.layer.presentation() { progress = min(max(layer.frame.minX / reveal, 0), 1) }
-            sheet.layer.removeAllAnimations()
-            panStart = progress
             Haptics.prepare()
+            catchSheet()
             view.endEditing(true)
-        case .changed:
-            let moved = panStart + gesture.translation(in: view).x / reveal
-            progress = moved > 1 ? 1 + (moved - 1) * 0.15 : max(0, moved)
-            feel(progress > 0.5)
-            place()
-        case .ended, .cancelled:
-            let velocity = gesture.velocity(in: view).x
-            setOpen(progress + velocity * 0.15 / reveal > 0.5, velocity: velocity)
+        case .changed: pull(by: gesture.translation(in: view).x)
+        case .ended, .cancelled: letGo(velocity: gesture.velocity(in: view).x)
         default: break
         }
+    }
+
+    /// Catches a sheet that may still be moving, where it is on screen.
+    func catchSheet() {
+        let position = sheetPosition
+        stopSettling()
+        panStart = travel.finger(position: position)
+        pull(by: 0)
+    }
+
+    func pull(by distance: CGFloat) {
+        progress = travel.position(finger: panStart + distance) / reveal
+        feel(progress > 0.5)
+        place()
+    }
+
+    func letGo(velocity: CGFloat) {
+        setOpen(progress + velocity * 0.15 / reveal > 0.5, velocity: velocity)
     }
 
     func gestureRecognizerShouldBegin(_ gesture: UIGestureRecognizer) -> Bool {
@@ -293,10 +320,21 @@ final class ShellController: UIViewController, UIGestureRecognizerDelegate {
             model.selectedSessionID = id
         case let .new(project):
             newProject = project
+            newFolder = nil
             newCount += 1
             model.selectedSessionID = nil
             sync()
-        case .search: showSearch(); return
+        case let .newFolder(path, project):
+            newProject = project
+            newFolder = path
+            newCount += 1
+            model.selectedSessionID = nil
+            sync()
+        case .search: showSearch(mode: .root); return
+        case .folders: showSearch(mode: .folders); return
+        case .history: showHistory(); return
+        case .usage: showUsage(); return
+        case .liveView: showLiveStreams(); return
         case .connect: showConnect(); return
         }
         if !wide { setOpen(false) }
@@ -306,7 +344,7 @@ final class ShellController: UIViewController, UIGestureRecognizerDelegate {
         let id = model.selectedSessionID
         let session = id.flatMap(model.session)
         let next: Shown = if let id {
-            .session(id, terminal: asTerminal.contains(id) || session.map { $0.surface.map { $0 != "chat" } ?? ($0.kind.id == AgentKind.shell.id || $0.isNote) } ?? false)
+            .session(id, terminal: asTerminal.contains(id) || session.map { $0.surface != .chat } ?? false)
         } else { .new(newCount) }
         if next != shown { show(next) }
 
@@ -330,7 +368,7 @@ final class ShellController: UIViewController, UIGestureRecognizerDelegate {
         let controller: UIViewController
         switch next {
         case .new:
-            let page = NewController(model: model, project: newProject)
+            let page = NewController(model: model, project: newProject, folder: newFolder)
             page.onStarted = { [weak self] in self?.model.selectedSessionID = $0.id }
             controller = page
         case let .session(id, terminal):
@@ -374,7 +412,34 @@ final class ShellController: UIViewController, UIGestureRecognizerDelegate {
 
     private func menu(_ session: SessionRecord) -> UIMenu {
         var parts: [UIMenuElement] = []
-        if session.surface == nil, session.kind.id != AgentKind.shell.id, !session.isNote {
+        if case .session(_, terminal: false) = shown {
+            var chatActions: [UIMenuElement] = [
+                UIAction(title: "Find in chat", image: OdinIcon.search.image(14)) { [weak self] _ in
+                    (self?.content as? ChatController)?.openFind()
+                },
+            ]
+            if model.liveFeatures.contains("chatPermission"), session.isOdinChat {
+                let current = session.permMode ?? "auto"
+                let modes: [(id: String, title: String)] = [
+                    ("full", "Full access"),
+                    ("auto", "Auto"),
+                    ("ask", "Ask first"),
+                    ("plan", "Plan"),
+                ]
+                let permMenu = UIMenu(title: "Permission", children: modes.map { mode in
+                    UIAction(title: mode.title, state: current == mode.id ? .on : .off) { [weak self] _ in
+                        guard let self, current != mode.id else { return }
+                        Haptics.play(.pick)
+                        Task {
+                            do { try await self.model.setPermission(mode.id, for: session.id) } catch { self.say(error) }
+                        }
+                    }
+                })
+                chatActions.append(permMenu)
+            }
+            parts.append(UIMenu(options: .displayInline, children: chatActions))
+        }
+        if session.hasAgentTerminal {
             let terminal = asTerminal.contains(session.id)
             parts.append(UIAction(title: terminal ? "Show as chat" : "Show terminal") { [weak self] _ in
                 guard let self else { return }
@@ -383,11 +448,53 @@ final class ShellController: UIViewController, UIGestureRecognizerDelegate {
             })
         }
         if case .session(_, terminal: true) = shown, !session.isNote { parts.append(TerminalActions.menu(session.id, presenter: self)) }
-        parts.append(UIMenu(options: .displayInline, children: sidebar.rowMenu(session).children))
+        parts.append(UIMenu(options: .displayInline, children: [
+            UIAction(title: "Live screen…", image: UIImage(systemName: "macwindow")) { [weak self] _ in
+                self?.showLiveStreams()
+            },
+        ]))
+        parts.append(UIMenu(options: .displayInline, children: sidebar.rowMenu(session, presenter: self).children))
         return UIMenu(children: parts)
     }
 
     // MARK: - Panels
+
+    private func showUsage() {
+        let usage = SheetHost(rootView: UsageView().environment(model))
+        usage.modalPresentationStyle = .pageSheet
+        if let presentation = usage.sheetPresentationController {
+            presentation.detents = [.large()]
+            presentation.prefersGrabberVisible = true
+        }
+        usage.onClosed = { [weak self] in self?.takeKeys() }
+        present(usage, animated: true)
+    }
+
+    private func showLiveStreams() {
+        let sheet = SheetHost(rootView: LiveStreamsSheet { [weak self] endpoints in
+            self?.dismiss(animated: true) {
+                self?.showLiveComputer(endpoints)
+            }
+        }.environment(model))
+        sheet.modalPresentationStyle = .pageSheet
+        if let presentation = sheet.sheetPresentationController {
+            presentation.detents = [.medium(), .large()]
+            presentation.prefersGrabberVisible = true
+        }
+        sheet.onClosed = { [weak self] in self?.takeKeys() }
+        present(sheet, animated: true)
+    }
+
+    func showLiveComputer(_ endpoint: LiveStreamEndpoint) {
+        showLiveComputer([endpoint])
+    }
+
+    func showLiveComputer(_ endpoints: [LiveStreamEndpoint]) {
+        guard !endpoints.isEmpty else { return }
+        let viewer = LiveComputerHostController(endpoints: endpoints)
+        viewer.onClosed = { [weak self] in self?.takeKeys() }
+        present(viewer, animated: true)
+    }
 
     private func showChanges() {
         guard let id = model.selectedSessionID else { return }
@@ -409,16 +516,36 @@ final class ShellController: UIViewController, UIGestureRecognizerDelegate {
         present(connect, animated: true)
     }
 
-    private func showSearch() {
-        let search = SearchController(model: model)
+    private func showSearch(mode: SearchController.Mode = .root) {
+        let search = SearchController(model: model, mode: mode)
         search.onOpen = { [weak self] destination in
-            self?.dismiss(animated: true)
-            self?.open(destination)
+            let needsModal: Bool = switch destination {
+            case .search, .folders, .history, .usage, .liveView, .connect: true
+            case .session, .new, .newFolder: false
+            }
+            if needsModal {
+                self?.dismiss(animated: false) { self?.open(destination) }
+            } else {
+                self?.dismiss(animated: true)
+                self?.open(destination)
+            }
         }
         search.onClosed = { [weak self] in self?.takeKeys() }
         search.modalPresentationStyle = .overFullScreen
         search.modalTransitionStyle = .crossDissolve
         present(search, animated: true)
+    }
+
+    private func showHistory() {
+        let history = HistoryController(model: model)
+        history.onOpen = { [weak self] destination in
+            self?.dismiss(animated: true)
+            self?.open(destination)
+        }
+        history.onClosed = { [weak self] in self?.takeKeys() }
+        history.modalPresentationStyle = .overFullScreen
+        history.modalTransitionStyle = .crossDissolve
+        present(history, animated: true)
     }
 
     // MARK: - Keyboard
@@ -440,18 +567,29 @@ final class ShellController: UIViewController, UIGestureRecognizerDelegate {
             key("New session", #selector(keyNew), "n"),
             key("New session", #selector(keyNew), "t", listed: false),
             key("Search", #selector(keySearch), "k"),
-            key("Search", #selector(keySearch), "f", listed: false),
+            key("Search", #selector(keyFind), "f", listed: false),
             key("Previous session", #selector(keyPrevious), UIKeyCommand.inputUpArrow),
             key("Next session", #selector(keyNext), UIKeyCommand.inputDownArrow),
             key("Previous session", #selector(keyPrevious), "[", listed: false),
             key("Next session", #selector(keyNext), "]", listed: false),
             key(isSidebarOut ? "Hide sidebar" : "Show sidebar", #selector(keySidebar), "b"),
         ]
+        if model.liveFeatures.contains("history") { keys.append(key("Session history", #selector(keyHistory), "y")) }
+        if model.liveFeatures.contains("folders") { keys.append(key("Open folder", #selector(keyFolders), "p")) }
         if canClose { keys.append(key("Close", #selector(keyClose), UIKeyCommand.inputEscape, [])) }
         return keys
     }
 
     @objc func keySearch() { command(.switcher) }
+    @objc func keyFind() {
+        if case .session(_, terminal: false) = shown, let chat = content as? ChatController {
+            chat.openFind()
+        } else {
+            command(.switcher)
+        }
+    }
+    @objc func keyHistory() { command(.history) }
+    @objc func keyFolders() { command(.folders) }
     @objc func keyNew() { open(.new(project: nil)) }
     @objc func keyPrevious() { command(.previous) }
     @objc func keyNext() { command(.next) }
@@ -462,12 +600,15 @@ final class ShellController: UIViewController, UIGestureRecognizerDelegate {
     /// neither, Esc is left to the terminal and the fields.
     private var canClose: Bool {
         if let presented = presentedViewController { return !(presented is UIAlertController) && !presented.isBeingDismissed }
+        if (content as? ChatController)?.isFinding == true { return true }
         return !wide && progress > 0.5 && content != nil
     }
 
     @objc private func keyClose() {
         if let presented = presentedViewController {
             presented.dismiss(animated: true)
+        } else if let chat = content as? ChatController, chat.isFinding {
+            chat.closeFind()
         } else {
             setOpen(false)
         }
@@ -475,7 +616,11 @@ final class ShellController: UIViewController, UIGestureRecognizerDelegate {
 
     private func command(_ command: TerminalView.Command) {
         switch command {
-        case .switcher: showSearch()
+        case .switcher: showSearch(mode: .root)
+        case .history:
+            if model.liveFeatures.contains("history") { showHistory() }
+        case .folders:
+            if model.liveFeatures.contains("folders") { showSearch(mode: .folders) }
         case .previous: step(-1)
         case .next: step(1)
         case .dismissKeyboard: view.endEditing(true)

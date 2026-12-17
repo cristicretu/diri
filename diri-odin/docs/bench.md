@@ -89,6 +89,74 @@ Headless, `--bench`, on a copy of the owner's state (28 chats), before and after
 
 Small states use a fixed 4-7 MB more than before, for the caches that make this possible.
 
+## On-screen ADEMark run (2026-12-14)
+
+`scripts/bench/ademark_screen.mjs` and `scripts/bench/ademark_replay.mjs` drive a separate signed
+copy of Diri Odin (`com.dirijor.diri.bench`, own `HOME`, own socket and state) through
+`zqkra/ademark`'s `ademark-native` screen-capture binary and `bench/replay/sessions/*.jsonl`
+fixtures (80 tok/s, 0 ms TTFB), plus `scripts/bench/tokens.py` for B1/B3. Measured on an Apple
+M4 Max (macOS 27.0.1, Claude Code 2.1.346). Unlike an official ADEMark run on a dedicated user,
+A1 ran without `sudo purge` and on M4 Max rather than an M5 Pro cloud Mac.
+
+| Test | Shipped 2.0.7 | After PR #1311 | ADEMark v2 #1 | Notes |
+|---|---|---|---|---|
+| A1 cold start, no `purge` (s) | 0.55 | - | 1.50 (Bare CLI 0.77) | `ademark-native echo`, 5 reps |
+| A2 relaunch (s) | 0.54 | - | 0.57 (Bare CLI 0.33) | same |
+| A3 new thread (ms) | 143 | - | 166 | `cmd+n` to probe glyph on screen |
+| A4 first word, headless (ms) | 305.3 | **121.5** | - | `scripts/bench/firstword.sh`, real Claude CLI |
+| A4 first word, on-screen (ms) | 534.7 (`before=427`) | **238.3** (`before=95.1`) | 244 (Orca) | 6 reps, Home draft pre-warm + `CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC=1` |
+| A5 at rest, 1600×1000 A/B (MB) | 181.8 GUI / 200.9 app+daemon | **114.5 GUI / 138.0 app+daemon** | 119 | -67.3 MB GUI (`__DATA` 25→11 MB, `Malloc Large` 38→5.5 MB); isolated 5-thread daemon is 4.6 MB (119.1 MB combined at 1600×1000 Retina) |
+| A6 idle CPU, Diri-only A/B (%) | 0.277 (0.416 incl. XPC) | **0.144** (0.236 incl. XPC) | 0.16 | macOS 27 attaches ~26 MB / ~0.09 % system XPC helpers (`SafariPlatformSupport`, `ThemeWidgetControlViewService`, `SetStoreUpdateService`) |
+| A7 five streams, p95 (MB) | 664 (396 app + 269 agents) | 686 (432 app + 256 agents) | 824 | 5 verified Claude 2.1.346 replay streams |
+| A8 typing lag p95 (ms) | 42.2 (p50 27.4) | - | 45.4 | 0 frame gaps >50 ms across 1,782 frames while 5 streams ran |
+| A9 ghost weight at 25 s (MB) | 0.00 | - | 0.00 | daemon exits after 20 s idle |
+| A10 per extra thread (MB) | 0.73 | - | 2.6 (Diri 1.0) | 5 vs 20 seeded threads |
+| A11 long thread open (ms) | 77.4 (0 scroll gaps >33 ms) | - | 59 | 2,000-line reply, `cmd+1` to `THREAD-END` |
+| B1 hello tokens (`tokens.py`, chars/4) | 13,217 | **13,218** | - | same-CLI SDK 14,110, Bare 14,170 |
+| B3 real prompt tokens (`tokens.py`, chars/4) | 55,930 (4 reqs) | **41,415 (3 reqs)** | - | -14,515 (-26 %); same-CLI SDK 43,658, Bare 45,720 |
+
+What changed in PR #1311:
+
+- **Claude prompt suggestions opt-in (`B3`)**: `Store_Prefs.prompt_suggestions` (default `false`)
+  gates `.Claude` follow-up suggestions (`src/prompt_suggestion.odin`, `src/daemon.odin`),
+  removing the extra full-context `[SUGGESTION MODE]` turn (+14.5 K tokens) and 5 s process linger
+  on every prompt. Codex and ACP suggestions stay on.
+- **First-word latency (`A4`)**: `src/daemon_posix.c` sets
+  `CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC=1` and `DISABLE_AUTOUPDATER=1` (when unset) on `claude`
+  spawn, and `src/daemon_prewarm.odin` pre-warms one local Claude `stream-json` process (running
+  `initialize` and MCP setup only, zero model calls) while the user types in an empty Home draft.
+  Cancelled immediately on clear, disconnect, or 15 s TTL.
+- **Physical RAM (`A5`)**: `-define:DEFAULT_TEMP_ALLOCATOR_BACKING_SIZE=262144` in `build.sh`,
+  `build_linux.sh`, and `build_windows.ps1` cuts stranded `Malloc Large` worker arenas from 38 MB
+  to 5.5 MB; `app_init()` skips zeroing fresh `.bss` on first launch (`__DATA` 25 MB to 11 MB);
+  `src/platform_macos.m` runs debounced `malloc_zone_pressure_relief` after idle pause.
+- **Idle CPU (`A6`)**: `src/update_poll.odin` no longer schedules GPU wake timers while idle;
+  `src/idle_ticks.odin` coalesces slow relative-age wakes to a shared 60 s boundary;
+  `bg_usage_done` and `bg_ws_inspect_done` request a redraw only when visible values changed.
+
+### Pass 2 (background harness, 2026-12-14)
+
+`scripts/bench/bg_perf.py` runs completely in the background without stealing focus, mouse,
+keyboard, or clipboard (using `--bench`, `firstword.sh`, synthetic VT payloads, and optional
+`Diri Bench.app --no-front`). Before (`6cefcabc9`) vs after on M4 Max:
+
+| Metric | Before | After | Delta |
+|---|---:|---:|---:|
+| `giant_reply` (1× 2,000-line reply, A11 shape) first frame | 0.73 ms | **0.16 ms** | **-78.1%** |
+| `giant_reply` warm open / cold open | 10.29 / 20.50 ms | **3.18 / 15.23 ms** | **-69.1% / -25.7%** |
+| `giant_reply` scroll p50 / p95 / max | 0.44 / 0.51 / 0.57 ms | **0.14 / 0.19 / 0.23 ms** | **-67.4% / -62.5% / -58.6%** |
+| VT `csi` throughput | 291 MB/s | **527 MB/s** | **+81.1%** |
+| VT `unicode` / `unique_unicode` throughput | 584 / 861 MB/s | **629 / 931 MB/s** | **+7.7% / +8.1%** |
+| `typing` stream frame p95 (5 streams) | 0.16 ms | **0.13 ms** | **-14.7%** |
+| `startup` first frame / ready | 13.07 / 47.39 ms | **11.14 / 43.15 ms** | **-14.8% / -8.9%** |
+| `long_msgs` footprint | 28.8 MB | **26.8 MB** | **-2.0 MB** |
+
+What changed:
+- **Markdown vertical clip culling & segment plan cache** (`src/words_md.odin`, `src/words_segments.odin`): skips shaping/drawing off-screen lines inside giant paragraphs and code fences, and caches segment cut offsets + content hashes across scroll/reopen frames.
+- **VT parser fast CSI & UTF-8 text runs** (`src/terminal_ascii_run.odin`, `src/terminal_emu.odin`): single-pass integer CSI fast path (`m`, `H`, `f`, `A`–`G`, `d`, `K`) without `csi_buf` copies or 1.9 KB `CSI_Param` arrays, plus hoisted row pointers and inline `\r`/`\n` in `term_put_text_run`.
+- **RAM & idle GPU** (`src/usage_pricing.odin`, `src/platform_macos.m`, `src/main.odin`, `src/notes_closed.odin`, `src/diri1_notes.odin`): reads the 5.6 MB `litellm-prices.json` via `bg_page_allocator()` so `munmap` frees it immediately (eliminating the stranded 5.5 MB `Malloc Large (empty)` region), releases `composer_blur` Metal textures on idle pause, and lazy-allocates `App_State.notes[16]` (~2.1 MB).
+- **Pre-warm prompt ordering & idle usage scan** (`src/daemon.odin`, `src/idle_ticks.odin`, `src/main.odin`): writes the prompt to a pre-warmed Claude process before `state.json` disk persistence, avoids per-line `job.out_buf` shifting, skips slow sidebar age GPU wakes while unfocused, and gates 60 s `usage_today` rescans on dirty state or active runs.
+
 ## ADEMark scorecard
 
 Measured again 2026-12-11 against ADEMark's 2nd edition (run `control-2026-12-03T22-39-59Z`, an M5 Pro
@@ -709,6 +777,16 @@ scripts/bench/window_app.sh /tmp/win
 python3 scripts/bench/window.py --app "/tmp/win/Diri Bench.app" --work /tmp/wr --arena <arena> --front
 python3 scripts/bench/window.py --app "/tmp/win/Diri Bench.app" --work /tmp/wr --arena <arena> --front --cases tour --state /path/to/state.json
 
+# Zero-focus background perf suite (never steals focus, mouse, keyboard, or clipboard):
+python3 scripts/bench/bg_perf.py --bin ./build/diri-odin --work /tmp/diri-bg-perf --out /tmp/before.json
+python3 scripts/bench/bg_perf.py --diff /tmp/before.json /tmp/after.json
+
+# On-screen ADEMark Track A (requires a checkout of zqkra/ademark with bench/native/bin/ademark-native
+# granted Accessibility + Screen Recording; never touches ~/.diri-odin or /Applications/diri.app):
+node scripts/bench/ademark_screen.mjs --app "build/Diri Odin.app" --ademark-dir /path/to/ademark --work /tmp/diri-ademark --tests quick
+node scripts/bench/ademark_screen.mjs --app "build/Diri Odin.app" --ademark-dir /path/to/ademark --work /tmp/diri-ademark --tests all
+node scripts/bench/ademark_screen.mjs --app "build/Diri Odin.app" --ademark-dir /path/to/ademark --work /tmp/diri-ademark --compare "/Applications/diri.app"
+
 # Single cases:
 python3 scripts/bench/make_states.py /tmp/states /tmp/arena
 HOME=/tmp/bench-home ./build/diri-odin --bench long --state /tmp/states/long.json
@@ -752,3 +830,117 @@ HOME=/tmp/bench-home ../diri-odin/build/diri-odin --bench vt --dir /tmp/vt
 PERF.md. Both sides use a 120x80 screen, payloads repeated to at least 64 MiB and 64 KiB reads.
 Odin keeps 2,000 to 2,255 rows of history, 1.0 up to 150,000 rows in 4 MiB, so Odin does less
 history work per byte.
+
+## Frontier Pass 1: VT Parser & Text Pipeline (`bg_perf.py`)
+
+Measured on arm64 (`DIRI_ARCHS=arm64 ./build.sh --release`) via `scripts/bench/bg_perf.py` against `origin/main` (`ef95391bf`):
+
+| Metric | Before | After | Delta |
+|---|---|---|---|
+| `vt.unicode` (MB/s, p50) | 604 | 760 | **+25.8%** |
+| `vt.unique_unicode` (MB/s, p50) | 935 | 1,109 | **+18.6%** |
+| `vt.csi` (MB/s, p50) | 532 | 593 | **+11.5%** |
+| `vt.long_escape_codes` (MB/s, p50) | 4,098 | 4,395 | **+7.2%** |
+| `vt.images` (MB/s, p50) | 25,424 | 26,807 | **+5.4%** |
+| `giant_reply.footprint_mb` | 22.0 | 17.8 | **-19.1%** |
+| `long_msgs.footprint_mb` | 27.3 | 23.3 | **-14.7%** |
+| `typing.footprint_mb` | 17.9 | 15.6 | **-12.8%** |
+| `memory.threads_20.footprint_mb` | 16.89 | 15.08 | **-10.7%** |
+| `startup.footprint_mb_p50` | 15.2 | 14.0 | **-7.9%** |
+| `long_msgs.open_first_frame_p50_ms` | 3.09 | 2.82 | **-8.7%** |
+| `long_msgs.scroll_p95_ms` | 0.22 | 0.18 | **-16.4%** |
+
+What changed:
+- **Direct 1-byte Unicode width LUT** (`src/terminal_glyphs.odin`) and **multi-line SIMD ASCII + inline CSI + tight 3-byte UTF-8 runs** (`src/terminal_ascii_run.odin`, `src/terminal_emu.odin`).
+- **Zero-ObjC CoreFoundation shaping** with per-font cached `CFDictionaryRef` (`NSFontAttributeName`), single-pass `CTRunGetGlyphs`/`CTRunGetPositions`, **thread-local reusable 128×128 `CGBitmapContextRef`** in `rasterize_glyph`, and **compact demand-paged glyph pool** replacing 4.35 MB of scattered inline `ShapeCacheEntry.glyphs` (`src/platform_macos.m`).
+
+## Frontier Pass 2: Startup, Lazy Frameworks & Metal Caching (`bg_perf.py`)
+
+Measured on arm64 (`DIRI_ARCHS=arm64 ./build.sh --release`) back-to-back against the installed eager-linked app and `origin/main` (`ef95391bf`):
+
+| Metric | Before (`main`) | After Pass 2 | Delta |
+|---|---:|---:|---:|
+| `startup.first_frame_ms_p50` (`bg_perf.py`) | 11.60 ms | 7.07 ms (5.2–6.0 ms warm) | **-39.1%** |
+| `startup.footprint_mb_p50` | 15.20 MB | 12.40 MB (12.2 MB warm) | **-18.4%** |
+| `memory.threads_20.footprint_mb` | 16.89 MB | 13.99 MB | **-17.2%** |
+| `memory.threads_5.footprint_mb` | 15.36 MB | 13.16 MB | **-14.3%** |
+| `giant_reply.footprint_mb` | 22.00 MB | 17.50 MB | **-20.5%** |
+| `typing.footprint_mb` | 17.90 MB | 15.10 MB | **-15.6%** |
+| Wall-clock exec-to-ready vs installed eager app | 75.05 ms | 58.04 ms | **-22.7% (-17.0 ms)** |
+| Back-to-back `ready_ms` / `footprint_mb` vs installed | 66.98 ms / 33.8 MB | 43.63 ms / 12.2 MB | **-34.9% / -63.9%** |
+
+What changed:
+- **Lazy `dlopen()` for 6 heavy Apple frameworks** (`WebKit`, `Speech`, `AVFoundation`, `AVFAudio`, `CoreMedia`, `CoreVideo`) across `browser_bridge.m`, `voice_bridge.m`, `video_bridge.m`, `welcome_bridge.m`, `build.sh`, `window_app.sh`, and CI. Verified removed from `otool -L build/diri-odin` — cuts dyld load time and footprint for the GUI app as well as `--daemon`, `--mcp`, and `--mcp-proxy` subprocesses.
+- **Disk-cached `MTLBinaryArchive`** (`~/.diri-odin/cache/pso-*.metallibcache`) skipping AGX shader ISA compilation on warm launches (`setup_metal` in `src/platform_macos.m`).
+- **Persisted mmap glyph + icon atlas cache** (`~/.diri-odin/cache/glyph-atlas-v1.bin`, ~138 KB) loaded in one `replaceRegion` call at startup, keyed by macOS build and backing scale (`src/platform_macos.m`).
+- **Idle `MTLPurgeableStateVolatile`** on `g_atlas_tex` and `g_img_tex` during 1.5s idle relief (`DIRI_TICK_PAUSE`), with automatic non-volatile restoration and cache reload if reclaimed under memory pressure (`src/platform_macos.m`).
+
+## Frontier Pass 3: Idle-Wake Pacing, Zero-Alloc Delta IPC, PGO & Budget Gate (`bg_perf.py`)
+
+Measured on arm64 (`DIRI_ARCHS=arm64 ./build.sh --release`) via `scripts/bench/bg_perf.py --assert-budgets` (24/24 budgets PASS):
+
+| Metric | Baseline (`main`) | After Pass 3 | Delta |
+|---|---:|---:|---:|
+| `startup.first_frame_ms_p50` | 11.60 ms | 6.12–6.87 ms | **-40.8% to -47.2%** |
+| `startup.footprint_mb_p50` | 15.20 MB | 11.6–12.4 MB | **-18.4% to -23.7%** |
+| `giant_reply.footprint_mb` | 22.00 MB | 17.40 MB | **-20.9%** |
+| `memory.threads_20.footprint_mb` | 16.89 MB | 14.19 MB | **-16.0%** |
+| `typing.footprint_mb` | 17.90 MB | 15.00 MB | **-16.2%** |
+| `firstword.fake` (p50 / max) | — | 7.3 ms / 9.4 ms | **state echo 0.6–0.8 ms** |
+| `firstword.real` (Claude CLI, p50 / min) | — | 109.6 ms / 88.5 ms | **2.2× faster than best other app (244 ms)** |
+| `vt.unicode` / `vt.unique_unicode` / `vt.csi` (p50) | 604 / 935 / 532 MB/s | 747 / 1,050 / 584 MB/s | **+23.7% / +12.3% / +9.8%** |
+
+What changed:
+- **Immediate idle-wake input rendering** (`diri_pacing_wake_immediate` in `src/native_shared.inc.h`, `src/platform_macos.m`, `src/pacing_tests.odin`): direct scroll/pointer/click input arriving while the display link is paused (`>= 1` vsync elapsed) submits immediately instead of waiting a full vsync for `CADisplayLink` wakeup.
+- **Redundant Metal pipeline rebind elision** (`encode_quads` in `src/platform_macos.m`): skips re-binding the quad pipeline + 5 textures + 3 samplers after the last composer blur composite when no trailing quads remain.
+- **Zero-alloc streaming delta IPC + amortized `O(N)` message append** (`src/state_store.odin`, `src/client.odin`, `src/daemon.odin`, `src/codex_server.odin`): replaces per-token `json.parse` + `O(N^2)` `strings.concatenate` with a zero-alloc fast-path delta parser and validated doubling capacity reuse (`store_message_append_text`).
+- **Two-pass Clang PGO option** (`DIRI_PGO=1 ./build.sh --release`) and **automated performance regression gate** (`python3 scripts/bench/bg_perf.py --bin ./build/diri-odin --assert-budgets`).
+
+## Frontier Pass 4: Persisted Frame-0 Shaped Runs, Daemon HTTP MCP, CI Gate & Zombie Fix
+
+Measured on arm64 (`DIRI_ARCHS=arm64 ./build.sh --release`) via `scripts/bench/bg_perf.py --assert-budgets`, `scripts/bench/tools_check.py`, `scripts/bench/tokens.py`, and `scripts/bench/weight.py`:
+
+| Metric | Before (Pass 3) | After Pass 4 | Delta |
+|---|---:|---:|---:|
+| Warm `startup.first_frame_ms` (shared cache) | 5.2–6.9 ms | **2.79–3.29 ms** | **~2× faster (-50%)** |
+| Warm `startup.ready_ms` / `footprint_mb` | 43.6 ms / 12.2 MB | **33.2–36.0 ms / 10.8–11.8 MB** | **-24% / -11%** |
+| `diri-odin --mcp` child processes (5 live Claude agents) | 5 processes | **0 processes** (`POST /mcp/_diri`) | **-5 processes** |
+| `weight.py` A7 (daemon + 5 streaming Claude agents, no window) | 266 MB | **228 MB** (daemon `5.6 MB`, 0 `diri mcp`) | **-38 MB (-14.3%)** |
+| `tools_check.py` (real Claude CLI over HTTP MCP) | 50/50 tools, 13/13 calls | **50/50 tools, 13/13 calls, 0 `--mcp` children** | **0 regressions** |
+| `tokens.py` B1 (real Claude CLI) | 12,503 tokens (`mcp-tools: 0`) | **12,500 tokens (`mcp-tools: 0`)** | **0 regressions** |
+| `bg_perf.py --assert-budgets` / `--ci` | 24/24 local only | **24/24 local + 22/22 CI gate** | **enforced on PRs** |
+
+What changed:
+- **Persisted Frame-0 shaped runs + widths (`DIRIATL2`)** (`src/platform_macos.m`): upgraded the mmap glyph atlas cache (`glyph-atlas-v2.bin`, ~160 KB) to persist up to 512 early CoreText shaped runs (`g_atlas_runs` + bounded `g_run_pool` slice) and `g_width_cache` entries alongside the glyph pixels, eliminating cold CoreText shaping on warm launches.
+- **Daemon-hosted loopback Streamable HTTP MCP (`POST /mcp/_diri`)** (`src/mcpx_service.odin`, `src/mcpx_gateway.odin`, `src/daemon.odin`, `src/mcp_diri.odin`, `src/mcpx_tests.odin`): serves Diri's built-in MCP tools directly from the daemon's existing Bearer-authenticated loopback HTTP gateway so Claude Code and OpenCode no longer spawn a per-thread `diri-odin --mcp` child process (with automatic fallback to stdio `--mcp` when the gateway is unavailable).
+- **CI performance budget gate** (`scripts/bench/bg_perf.py`, `.github/workflows/odin-platforms.yml`): added `--ci` calibrated thresholds for virtualized `macos-15` runners and wired `bg_perf.py --assert-budgets --ci` into the `macos` workflow job.
+- **Reaped schedule `caffeinate` zombies** (`src/schedules_daemon.odin`): added `sched_stop_awake` to kill, `waitpid(..., WNOHANG)`, and register lingering PIDs in `g_daemon_out.reap_pids`, fixing a 30-minute `<defunct>` zombie accumulation on long-running daemons.
+
+## Linux and Windows: the window's own costs (2026-12-15)
+
+Passes 1 to 4 worked on shared code and on the macOS window. These are the Linux and Windows windows, before
+(`6737becae`) and after, built and run one after the other on the same GitHub runner (`ubuntu-24.04`,
+`windows-2025`). The runners have no graphics card: the driver draws in software, so the footprint holds that
+driver too and a frame costs far more processor than on a real desktop.
+
+| Metric | Linux before | Linux after | Windows before | Windows after |
+|---|---:|---:|---:|---:|
+| Processor over 5 s while one agent thinks, real window (s) | 1.44 | **0.18** | 6.17 | **1.02** |
+| `startup.footprint_mb_p50` | 105.8 | **42.2** | 100.0 | **35.9** |
+| `startup` ready (ms) | 88 | **63** | 122 | **56** |
+| `startup.first_frame_ms_p50` | 22.3 | 20.4 | 40 | 36 |
+| `long_msgs.footprint_mb` | 111 | **47** | 102 | **37** |
+
+Scrolling, typing and the terminal parser are unchanged: their code was already shared.
+
+What changed:
+- **Working marks** (`src/plat/plat_common.c`, "Loops"): the last frame is drawn again with only the marks moved
+  on, and only where they are (buffer age and damage on Linux, `Present1` dirty rectangles on Windows). Before,
+  the app laid out and drew the whole window 30 times a second.
+- **Image atlas** (`gfx_images`): 1024 x 1024 with the first image, doubled when full. It was 4096 x 4096, 64 MB,
+  from the first frame.
+- **Launch**: fonts open on a thread beside the graphics device, Linux asks the desktop its four questions at
+  once, and the app starts from the cached list of installed agents and looks at the disk after the first frame
+  (`models_check_acp`; 60 to 80 ms of every Windows launch).
+- **Gate**: `bg_perf.py --assert-budgets --ci` now runs in the `linux` and `windows` jobs with their own limits,
+  and both screenshot scripts fail when a thinking agent costs too much.

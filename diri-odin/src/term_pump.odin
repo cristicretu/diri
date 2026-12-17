@@ -36,18 +36,21 @@ Term_Look :: struct {
 	title, sort_ts:                                u64,
 	status, agent, row_agent, launched, progress:  i32,
 	pct, exit_code, fd:                            i32,
-	thinking, attention, reply, seen, unread, over: bool,
+	turn:                                          Turn_State,
+	row_unread:                                    Unread,
+	attention, seen, unread, over:                 bool,
 	icon:                                          u8,
 }
 
 @(private = "file")
 term_look :: proc(a: ^Agent_Thread, ts: ^Term_Session) -> Term_Look {
+	td := row_terminal(a)
 	return Term_Look {
 		title = text_hash(string(a.title_buf[:a.title_len])), sort_ts = u64(a.sort_ts),
-		status = i32(ts.status), agent = i32(ts.agent_kind), row_agent = i32(a.term_agent), launched = i32(ts.launch_agent),
+		status = i32(ts.status), agent = i32(ts.agent_kind), row_agent = i32(td.agent), launched = i32(ts.launch_agent),
 		progress = i32(ts.osc_progress_state), pct = i32(ts.osc_progress_pct), exit_code = i32(ts.exit_code), fd = ts.master_fd,
-		thinking = a.is_thinking, attention = a.needs_attention, reply = a.has_reply, seen = a.seen_term_done,
-		unread = ts.has_unread_notify, over = ts.exited, icon = a.term_icon,
+		turn = a.turn, row_unread = a.unread, attention = a.needs_attention, seen = td.seen_done,
+		unread = ts.has_unread_notify, over = ts.exited, icon = td.icon,
 	}
 }
 
@@ -61,7 +64,7 @@ app_term_pump :: proc "c" () -> bool {
 term_pump :: proc(app: ^App_State) -> bool {
 	// An on-screen terminal has output: the frame reads it (and everyone else's).
 	for ai in 0 ..< app.agent_count {
-		if app.agents[ai].kind != .Terminal || !is_agent_visible(app, ai) do continue
+		if row_kind(&app.agents[ai]) != .Terminal || !is_agent_visible(app, ai) do continue
 		ts := app_term_for_agent(app, ai)
 		if ts != nil && ts.master_fd >= 0 && diri_os_fd_ready(ts.master_fd) do return true
 	}
@@ -70,7 +73,7 @@ term_pump :: proc(app: ^App_State) -> bool {
 		return false
 	}
 	g_term_pump_last = time.tick_now()
-	if app.clock_started do app.elapsed_sec = f32(time.duration_seconds(time.tick_since(app.clock_start_tick)))
+	now := app_clock_now(app) // only a frame moves elapsed_sec
 	g_term_pumping = true
 	defer g_term_pumping = false
 	term_parse_frame_begin()
@@ -78,12 +81,12 @@ term_pump :: proc(app: ^App_State) -> bool {
 	draw, pending := false, false
 	for ai in 0 ..< app.agent_count {
 		a := &app.agents[ai]
-		if a.kind != .Terminal || a.dup_ext_pid > 0 do continue
+		if row_kind(a) != .Terminal || row_dup_pid(a) > 0 do continue
 		ts := app_term_for_agent(app, ai)
 		if ts == nil || ts.master_fd < 0 || !(diri_os_fd_ready(ts.master_fd) || term_status_pending(ts)) do continue
 		before := term_look(a, ts)
 		held := ts.sync_output
-		got := term_poll_row(app, ai, ts)
+		got := term_poll_row(app, ai, ts, now)
 		// An on-screen one can get output after the check above, while the others are read.
 		if before != term_look(a, ts) || (is_agent_visible(app, ai) && (got || (held && !ts.sync_output))) do draw = true
 		pending |= term_status_pending(ts)
@@ -98,8 +101,7 @@ test_term_pump_draws_only_for_what_shows :: proc(t: ^testing.T) {
 	defer free(app)
 	app.agent_count = 2
 	app.active_agent = 0
-	for &a in app.agents[:2] do a.kind, a.term_slot, a.browser_slot, a.note_slot = .Terminal, -1, -1, -1
-	app.agents[0].kind = .Chat
+	app.agents[1].data = Terminal_Data{}
 	testing.expect(t, !term_pump(app), "no terminal running: nothing to draw")
 
 	ts := term_session_create(80, 24, true)
@@ -107,7 +109,7 @@ test_term_pump_draws_only_for_what_shows :: proc(t: ^testing.T) {
 	a := &app.agents[1]
 	before := term_look(a, ts)
 	testing.expect(t, before == term_look(a, ts), "looking changes nothing")
-	a.is_thinking = true
+	a.turn = .Working
 	testing.expect(t, before != term_look(a, ts), "a row that starts working is drawn")
 	ts.status = .Working
 	testing.expect(t, term_status_pending(ts), "a working agent is polled on the timer")

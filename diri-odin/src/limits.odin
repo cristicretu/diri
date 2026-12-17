@@ -4,7 +4,6 @@ import "base:runtime"
 import "core:encoding/json"
 import "core:fmt"
 import "core:os"
-import "core:slice"
 import "core:strings"
 import "core:time"
 import "core:time/datetime"
@@ -776,46 +775,20 @@ limits_run_cli :: proc(argv: []string, env: []string, stdin_data, marker: string
 	return string(buf[:]), found
 }
 
-// PATH for probes: the CLI's own dir first (codex is a node script next to its `node`).
+// PATH for probes: the CLI's own dir first (npm/nvm scripts find their `node`), then login-shell PATH.
 lim_probe_env :: proc(bin_dir: string, allocator := context.temp_allocator) -> []string {
-	envs, err := os.environ(allocator)
-	if err != nil do return nil
-	home := os.get_env("HOME", allocator)
-	out := make([dynamic]string, 0, len(envs) + 1, allocator)
-	path := ""
-	for e in envs {
-		if strings.has_prefix(e, "PATH=") {
-			path = e[5:]
-			continue
-		}
-		append(&out, e)
-	}
-	append(&out, path_env_for(bin_dir, allocator))
-	return out[:]
+	return cli_probe_env(bin_dir, wait_shell = true, allocator = allocator)
 }
 
 // codex is often installed under a node version manager that a Finder-launched app cannot see.
 limits_find_codex_bin :: proc() -> string {
-	if p := workspace_find_bin("codex"); len(p) > 0 do return p
-	home := os.get_env("HOME", context.temp_allocator)
-	cands := make([dynamic]string, 0, 8, context.temp_allocator)
-	append(&cands, fmt.tprintf("%s/.nvm/current/bin/codex", home))
-	for root in ([2]string{fmt.tprintf("%s/.local/share/nvm", home), fmt.tprintf("%s/.nvm/versions/node", home)}) {
-		entries, err := os.read_all_directory_by_path(root, context.temp_allocator)
-		if err != nil do continue
-		names := make([dynamic]string, 0, len(entries), context.temp_allocator)
-		for e in entries do append(&names, e.name)
-		slice.sort(names[:])
-		#reverse for n in names do append(&cands, fmt.tprintf("%s/%s/bin/codex", root, n))
-	}
-	for c in cands do if os.exists(c) do return c
-	return ""
+	return cli_find_bin("codex", wait_shell = true)
 }
 
 CLAUDE_USAGE_REQUEST_ID :: "diri-usage"
 
 limits_probe_claude :: proc(pl: ^Provider_Limits, now: i64) -> bool {
-	bin := workspace_find_bin("claude")
+	bin := cli_find_bin("claude", wait_shell = true)
 	if len(bin) == 0 do return false
 	argv := []string{bin, "-p", "--input-format", "stream-json", "--output-format", "stream-json", "--verbose"}
 	req := `{"type":"control_request","request_id":"` + CLAUDE_USAGE_REQUEST_ID + `","request":{"subtype":"get_usage","skip_behaviors":true}}` + "\n"

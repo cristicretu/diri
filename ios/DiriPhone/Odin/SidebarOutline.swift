@@ -16,6 +16,7 @@ enum SidebarOutline {
         /// The title is drawn in full ink: something happened here.
         var news: Bool
         var settled = false
+        var snoozed = false
     }
 
     struct Folder: Hashable {
@@ -35,6 +36,7 @@ enum SidebarOutline {
         case session(Row)
         case more(project: String, hidden: Int)
         case gap
+        case snoozed(count: Int, open: Bool)
         case settled(count: Int, open: Bool)
         case moreSettled
 
@@ -44,9 +46,10 @@ enum SidebarOutline {
             case .search: "search"
             case .new: "new"
             case let .folder(folder): "folder:" + folder.id
-            case let .session(row): (row.settled ? "settled:" : "session:") + row.id
+            case let .session(row): (row.settled ? "settled:" : row.snoozed ? "snoozed:" : "session:") + row.id
             case let .more(project, _): "more:" + project
             case .gap: "gap"
+            case .snoozed: "snoozed"
             case .settled: "settled"
             case .moreSettled: "settled-more"
             }
@@ -58,6 +61,7 @@ enum SidebarOutline {
         var closed: Set<String> = []
         /// Projects showing more than the first six.
         var expanded: Set<String> = []
+        var snoozedOpen = false
         var settledOpen = false
         var settledShown = 10
         var selected: String?
@@ -69,7 +73,12 @@ enum SidebarOutline {
     static func build(_ sessions: [SessionRecord], projects: [String: Project], state: State, now: Date = .now) -> [Item] {
         var items: [Item] = [.search, .new]
         let visible = sessions.filter { !$0.isAuxiliaryTerminal && (state.scope == nil || $0.projectID == state.scope) }
-        let live = visible.filter { $0.settled != true && !$0.isArchived }
+        let nowMs = now.timeIntervalSince1970 * 1000
+        let snoozed = visible.filter {
+            $0.settled != true && !$0.isArchived && ($0.snoozedUntil ?? 0) > nowMs
+        }.sorted { ($0.snoozedUntil ?? 0, $0.id) < ($1.snoozedUntil ?? 0, $1.id) }
+        let snoozedIDs = Set(snoozed.map(\.id))
+        let live = visible.filter { $0.settled != true && !$0.isArchived && !snoozedIDs.contains($0.id) }
         let newest = live.sorted { ($0.updatedAt, $0.id) > ($1.updatedAt, $1.id) }
 
         let pinned = newest.filter(\.pinned)
@@ -103,8 +112,20 @@ enum SidebarOutline {
         // too, not hidden from both places.
         let settled = visible.filter { $0.settled == true || $0.isArchived }
             .sorted { ($0.archivedAt ?? $0.updatedAt, $0.id) > ($1.archivedAt ?? $1.updatedAt, $1.id) }
+        if !snoozed.isEmpty || !settled.isEmpty {
+            items.append(.gap)
+        }
+        if !snoozed.isEmpty {
+            items.append(.snoozed(count: snoozed.count, open: state.snoozedOpen))
+            if state.snoozedOpen {
+                items += snoozed.map { session in
+                    let label = snoozeRemaining(session.snoozedUntil ?? 0, now: now)
+                    return .session(Row(id: session.id, trailing: .age(label), news: false, snoozed: true))
+                }
+            }
+        }
         if !settled.isEmpty {
-            items += [.gap, .settled(count: settled.count, open: state.settledOpen)]
+            items.append(.settled(count: settled.count, open: state.settledOpen))
             if state.settledOpen {
                 items += settled.prefix(state.settledShown).map { session in
                     .session(Row(id: session.id, trailing: .age(age(session.archivedAt ?? session.updatedAt, now: now)), news: false, settled: true))
@@ -113,6 +134,13 @@ enum SidebarOutline {
             }
         }
         return items
+    }
+
+    static func snoozeRemaining(_ untilMillis: Double, now: Date) -> String {
+        let seconds = max(0, untilMillis / 1000 - now.timeIntervalSince1970)
+        if seconds < 3600 { return "\(max(1, Int(ceil(seconds / 60))))m" }
+        if seconds < 86400 { return "\(Int(ceil(seconds / 3600)))h" }
+        return "\(Int(ceil(seconds / 86400)))d"
     }
 
     /// Threads another thread started sit under it, two levels at most.

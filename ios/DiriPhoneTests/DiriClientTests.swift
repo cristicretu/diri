@@ -33,6 +33,20 @@ final class DiriClientTests: XCTestCase {
         XCTAssertEqual(request.httpMethod, "GET")
     }
 
+    /// The Mac has no route for a 1.0 agent's menu: the choice is typed.
+    func testATerminalMenuIsAnsweredWithItsNumber() async throws {
+        let menu = try XCTUnwrap(AgentAsk(menu: .init(promptExcerpt: "Proceed?", options: ["Yes", "Yes, always", "No"])))
+        StubProtocol.respond(json: #"{"ok":true}"#)
+        try await client.answer(menu, [(question: "Proceed?", labels: ["No"], text: nil)], sessionID: "s_a")
+        XCTAssertEqual(StubProtocol.lastRequest?.url?.path, "/api/session/s_a/input")
+        let body = try JSONSerialization.jsonObject(with: XCTUnwrap(StubProtocol.lastBody)) as? [String: Any]
+        XCTAssertEqual(body?["data"] as? String, Data("3".utf8).base64EncodedString())
+
+        let ask = AgentAsk(id: "q1", questions: menu.questions)
+        try await client.answer(ask, [(question: "Proceed?", labels: ["No"], text: nil)], sessionID: "s_a")
+        XCTAssertEqual(StubProtocol.lastRequest?.url?.path, "/api/session/s_a/answer")
+    }
+
     func testInputNamesTheBatchAndLearnsWhetherResendIsSafe() async throws {
         StubProtocol.respond(json: #"{"ok":true,"once":true}"#)
         let once = try await client.input(Array("hi\r".utf8), to: "s_a", batchID: "b1")
@@ -189,6 +203,245 @@ final class DiriClientTests: XCTestCase {
         _ = try await client.screen(sessionID: "a b/c")
         let url = try XCTUnwrap(StubProtocol.lastRequest?.url?.absoluteString)
         XCTAssertTrue(url.contains("a%20b"), "spaces must be escaped: \(url)")
+    }
+
+    func testHistoryQueriesAndOpensSessions() async throws {
+        StubProtocol.respond(json: """
+        {"items":[{"key":"sid-1","sid":"sid-1","kind":"transcript","origin":"gui","agent":"claude-code",
+          "section":"inMessages","action":"resumeChat","altAction":"resumeTerminal","title":"Lantern parser",
+          "project":"~/fun/dirijor","cwd":"/Users/me/fun/dirijor","ts":1765780000000,
+          "archived":false,"closed":false,"working":false,"resumable":true,"highlights":[[0,7]]}],"total":1}
+        """)
+        let list = try await client.history(query: "lantern", limit: 50)
+        XCTAssertEqual(list.total, 1)
+        XCTAssertEqual(list.items.first?.key, "sid-1")
+        XCTAssertEqual(list.items.first?.altAction, "resumeTerminal")
+        XCTAssertEqual(list.items.first?.highlights, [[0, 7]])
+        let components = try XCTUnwrap(URLComponents(url: try XCTUnwrap(StubProtocol.lastRequest?.url), resolvingAgainstBaseURL: true))
+        XCTAssertEqual(components.path, "/api/history")
+        XCTAssertEqual(components.queryItems?.first { $0.name == "q" }?.value, "lantern")
+        XCTAssertEqual(components.queryItems?.first { $0.name == "limit" }?.value, "50")
+
+        StubProtocol.respond(json: """
+        {"id":"rs-sid-1","kind":{"claudeCode":{}},"cwd":"/Users/me/fun/dirijor","projectID":"/Users/me/fun/dirijor",
+         "title":"Lantern parser","surface":"chat","status":{"idle":{}},"pinned":false,"createdAt":1,"updatedAt":2}
+        """)
+        let opened = try await client.openHistory(key: "sid-1", kind: "transcript", mode: "chat")
+        XCTAssertEqual(opened.id, "rs-sid-1")
+        XCTAssertEqual(StubProtocol.lastRequest?.url?.path, "/api/history/open")
+        let body = try XCTUnwrap(JSONSerialization.jsonObject(with: try XCTUnwrap(StubProtocol.lastBody)) as? [String: Any])
+        XCTAssertEqual(body["key"] as? String, "sid-1")
+        XCTAssertEqual(body["kind"] as? String, "transcript")
+        XCTAssertEqual(body["mode"] as? String, "chat")
+    }
+
+    func testFoldersSearchesAndOpensPaths() async throws {
+        StubProtocol.respond(json: """
+        {"indexing":false,"items":[{"name":"dirijor","path":"/Users/me/fun/dirijor","displayPath":"~/fun/dirijor",
+          "section":"results","git":true,"projectID":"/Users/me/fun/dirijor","highlights":[[0,1],[2,3]]}]}
+        """)
+        let list = try await client.folders(query: "drj")
+        XCTAssertFalse(list.indexing)
+        XCTAssertEqual(list.items.count, 1)
+        XCTAssertEqual(list.items[0].name, "dirijor")
+        XCTAssertTrue(list.items[0].git)
+        let components = try XCTUnwrap(URLComponents(url: try XCTUnwrap(StubProtocol.lastRequest?.url), resolvingAgainstBaseURL: true))
+        XCTAssertEqual(components.path, "/api/folders")
+        XCTAssertEqual(components.queryItems?.first { $0.name == "q" }?.value, "drj")
+
+        StubProtocol.respond(json: #"{"path":"/Users/me/fun/dirijor","projectID":"/Users/me/fun/dirijor","name":"dirijor"}"#)
+        let opened = try await client.openFolder(path: "/Users/me/fun/dirijor")
+        XCTAssertEqual(opened, .init(path: "/Users/me/fun/dirijor", projectID: "/Users/me/fun/dirijor", name: "dirijor"))
+        XCTAssertEqual(StubProtocol.lastRequest?.url?.path, "/api/folders/open")
+        let body = try XCTUnwrap(JSONSerialization.jsonObject(with: try XCTUnwrap(StubProtocol.lastBody)) as? [String: Any])
+        XCTAssertEqual(body["path"] as? String, "/Users/me/fun/dirijor")
+    }
+
+    @MainActor
+    func testPaletteHighlightsHandleUTF8AndBadOffsetsSafely() {
+        let text = "café bar"
+        // "café" is 5 UTF-8 bytes ("c"=1, "a"=1, "f"=1, "é"=2), " bar" starts at byte 6.
+        let attributed = PaletteHighlight.attributed(
+            text,
+            font: Odin.font(13.5),
+            base: Odin.Ink.secondary,
+            accent: Odin.Ink.text,
+            ranges: [[0, 5], [3, 4], [99, 120]] // valid multi-byte, mid-character (ignored), out-of-bounds (ignored)
+        )
+        XCTAssertEqual(attributed.string, text)
+        var effective = NSRange()
+        let color = attributed.attribute(.foregroundColor, at: 0, effectiveRange: &effective) as? UIColor
+        XCTAssertEqual(color, Odin.Ink.text)
+        XCTAssertEqual(effective, NSRange(location: 0, length: 4))
+    }
+
+    func testStepDetailDecodesObjectAndLegacyString() throws {
+        let json = """
+        {
+          "messages": [{
+            "id": "m1",
+            "role": "agent",
+            "text": "Fixed it.",
+            "steps": [
+              {
+                "label": "Edited Auth.swift",
+                "kind": "edit",
+                "detail": {
+                  "tool": "Edit",
+                  "filePath": "src/Auth.swift",
+                  "diff": "-old\\n+new",
+                  "add": 1,
+                  "del": 1
+                }
+              },
+              {
+                "label": "Run tests",
+                "kind": "command",
+                "detail": "legacy plain output"
+              }
+            ]
+          }],
+          "todos": [
+            {"text": "Write parser", "status": "completed"},
+            {"text": "Ship UI", "activeForm": "Shipping UI", "status": "in_progress"}
+          ],
+          "plan": "# Plan\\n\\n1. Ship it.",
+          "hasMore": false,
+          "seq": 42
+        }
+        """
+        let page = try JSONDecoder().decode(DiriClient.MessagePage.self, from: Data(json.utf8))
+        XCTAssertEqual(page.messages.count, 1)
+        let steps = try XCTUnwrap(page.messages[0].steps)
+        XCTAssertEqual(steps.count, 2)
+        XCTAssertEqual(steps[0].detail?.tool, "Edit")
+        XCTAssertEqual(steps[0].detail?.filePath, "src/Auth.swift")
+        XCTAssertEqual(steps[0].detail?.add, 1)
+        XCTAssertEqual(steps[0].detail?.del, 1)
+        XCTAssertEqual(steps[0].detail?.hasBody, true)
+        XCTAssertEqual(steps[1].detail?.output, "legacy plain output")
+        XCTAssertEqual(steps[1].detail?.hasBody, true)
+        XCTAssertEqual(page.todos?.count, 2)
+        XCTAssertEqual(page.todos?[1].displayLabel, "Shipping UI")
+        XCTAssertEqual(page.plan, "# Plan\n\n1. Ship it.")
+
+        // DiffLine.parse also handles headerless tool diffs.
+        let parsed = DiffLine.parse("-old\n+new\n same")
+        XCTAssertEqual(parsed.map(\.kind), [.removed, .added, .context])
+        XCTAssertEqual(parsed.map(\.text), ["old", "new", "same"])
+    }
+
+    func testPlanEndpointPostsAction() async throws {
+        StubProtocol.respond(json: #"{"ok":true}"#)
+        try await client.plan("approve", sessionID: "t-1")
+        XCTAssertEqual(StubProtocol.lastRequest?.httpMethod, "POST")
+        XCTAssertEqual(StubProtocol.lastRequest?.url?.path, "/api/session/t-1/plan")
+        let body = try JSONSerialization.jsonObject(with: XCTUnwrap(StubProtocol.lastBody)) as? [String: String]
+        XCTAssertEqual(body?["action"], "approve")
+    }
+
+    func testSetModelIncludesEffortWhenProvided() async throws {
+        StubProtocol.respond(json: #"{"ok":true}"#)
+        try await client.setModel("claude-opus-5-5", effort: "high", sessionID: "t-1")
+        XCTAssertEqual(StubProtocol.lastRequest?.url?.path, "/api/session/t-1/model")
+        let body = try JSONSerialization.jsonObject(with: XCTUnwrap(StubProtocol.lastBody)) as? [String: String]
+        XCTAssertEqual(body?["model"], "claude-opus-5-5")
+        XCTAssertEqual(body?["effort"], "high")
+    }
+
+    func testSpawnIncludesEffortHostAndWorktree() async throws {
+        StubProtocol.respond(json: """
+        {"id":"s1","kind":{"claudeCode":{}},"cwd":"/r","projectID":"p","title":"T","status":{"idle":{}},"createdAt":1,"updatedAt":1,"pinned":false}
+        """)
+        _ = try await client.spawn(
+            kind: "claude-code", cwd: "/repo", prompt: "Fix it",
+            host: nil, worktree: true, branch: "feat/fix", base: "main",
+            start: .init(surface: "chat", model: "claude-opus-5-5", effort: "max", permission: "auto")
+        )
+        let body = try JSONSerialization.jsonObject(with: XCTUnwrap(StubProtocol.lastBody)) as? [String: Any]
+        XCTAssertEqual(body?["effort"] as? String, "max")
+        XCTAssertEqual(body?["worktree"] as? Bool, true)
+        XCTAssertEqual(body?["branch"] as? String, "feat/fix")
+        XCTAssertEqual(body?["base"] as? String, "main")
+    }
+
+    func testDecodesApprovalPreviewSubagentAndUsage() async throws {
+        let approvalJSON = """
+        {"id":"ap_1","title":"Edit file","detail":"src/a.ts","preview":"+line","previewPath":"src/a.ts","createdAt":1000}
+        """
+        let approval = try JSONDecoder().decode(ApprovalRequest.self, from: Data(approvalJSON.utf8))
+        XCTAssertEqual(approval.preview, "+line")
+        XCTAssertEqual(approval.previewPath, "src/a.ts")
+
+        let stepJSON = """
+        {"label":"Explore auth","kind":"subagent","subagent":{"status":"done","type":"Explore","durationMs":"4200","steps":["Read auth.ts"],"report":"All clear"}}
+        """
+        let step = try JSONDecoder().decode(ChatMessage.Step.self, from: Data(stepJSON.utf8))
+        XCTAssertTrue(step.isInspectable)
+        XCTAssertEqual(step.subagent?.type, "Explore")
+        XCTAssertEqual(step.subagent?.steps, ["Read auth.ts"])
+        XCTAssertEqual(step.subagent?.report, "All clear")
+
+        StubProtocol.respond(json: """
+        {"today":{"costUsd":3.2,"inputTokens":100,"outputTokens":50,"cacheReadTokens":200,"cacheWriteTokens":10,"turns":4,"cacheSavingsUsd":1.1},
+         "providers":[{"id":"claude","name":"Claude","costUsd":3.2,"tokens":360,"turns":4}],
+         "models":[{"name":"claude-opus-4-6","provider":"claude","costUsd":3.2,"tokens":360,"turns":4}],
+         "days":[{"dayUnix":1700000000,"costUsd":3.2,"tokens":360,"turns":4}]}
+        """)
+        let usage = try await client.usage()
+        XCTAssertEqual(StubProtocol.lastRequest?.url?.path, "/api/usage")
+        XCTAssertEqual(usage.today.totalTokens, 360)
+        XCTAssertEqual(usage.providers.first?.name, "Claude")
+        XCTAssertEqual(usage.models.first?.name, "claude-opus-4-6")
+    }
+
+    func testTriageAndPermissionEndpoints() async throws {
+        StubProtocol.respond(json: #"{"ok":true}"#)
+        try await client.pin(true, sessionID: "t-1")
+        XCTAssertEqual(StubProtocol.lastRequest?.url?.path, "/api/session/t-1/pin")
+        let pinBody = try JSONSerialization.jsonObject(with: XCTUnwrap(StubProtocol.lastBody)) as? [String: Bool]
+        XCTAssertEqual(pinBody?["pinned"], true)
+
+        try await client.rename("New title", sessionID: "t-1")
+        XCTAssertEqual(StubProtocol.lastRequest?.url?.path, "/api/session/t-1/rename")
+        let renameBody = try JSONSerialization.jsonObject(with: XCTUnwrap(StubProtocol.lastBody)) as? [String: String]
+        XCTAssertEqual(renameBody?["title"], "New title")
+
+        try await client.markUnread(sessionID: "t-1")
+        XCTAssertEqual(StubProtocol.lastRequest?.url?.path, "/api/session/t-1/unread")
+
+        try await client.snooze(until: 1_800_000_000, sessionID: "t-1")
+        XCTAssertEqual(StubProtocol.lastRequest?.url?.path, "/api/session/t-1/snooze")
+        let snoozeBody = try JSONSerialization.jsonObject(with: XCTUnwrap(StubProtocol.lastBody)) as? [String: Int64]
+        XCTAssertEqual(snoozeBody?["until"], 1_800_000_000)
+
+        try await client.setPermission("plan", sessionID: "t-1")
+        XCTAssertEqual(StubProtocol.lastRequest?.url?.path, "/api/session/t-1/permission")
+        let permBody = try JSONSerialization.jsonObject(with: XCTUnwrap(StubProtocol.lastBody)) as? [String: String]
+        XCTAssertEqual(permBody?["mode"], "plan")
+    }
+
+    func testSidebarOutlineSplitsSnoozedShelf() {
+        let now = Date(timeIntervalSince1970: 1_700_000_000)
+        var s = SessionRecord(
+            id: "s1", kind: .claudeCode, cwd: "/r", projectID: "p", title: "Snoozed chat",
+            status: .idle, createdAt: 1_699_990_000_000, updatedAt: 1_699_999_000_000,
+            pinned: false, surface: .chat, origin: .odin, snoozedUntil: 1_700_003_600_000
+        )
+        let itemsClosed = SidebarOutline.build([s], projects: [:], state: .init(), now: now)
+        XCTAssertTrue(itemsClosed.contains(.snoozed(count: 1, open: false)))
+        XCTAssertFalse(itemsClosed.contains { if case .session = $0 { true } else { false } })
+
+        var openState = SidebarOutline.State()
+        openState.snoozedOpen = true
+        let itemsOpen = SidebarOutline.build([s], projects: [:], state: openState, now: now)
+        XCTAssertTrue(itemsOpen.contains(.snoozed(count: 1, open: true)))
+        XCTAssertTrue(itemsOpen.contains { if case let .session(row) = $0 { row.id == "s1" && row.snoozed } else { false } })
+
+        // Expired snooze returns to normal project list.
+        s.snoozedUntil = 1_699_999_999_000
+        let itemsExpired = SidebarOutline.build([s], projects: [:], state: .init(), now: now)
+        XCTAssertFalse(itemsExpired.contains { if case .snoozed = $0 { true } else { false } })
     }
 }
 

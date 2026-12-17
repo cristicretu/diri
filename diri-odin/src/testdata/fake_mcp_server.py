@@ -28,11 +28,15 @@ args = sys.argv[1:]
 MODE = args[args.index("--mode") + 1] if "--mode" in args else "http"
 OAUTH = "--oauth" in args
 SSE_REPLIES = "--sse" in args
+FIXED_CLIENT = args[args.index("--fixed-client") + 1] if "--fixed-client" in args else ""
 
 lock = threading.Lock()
 stats = {"initialize": 0, "registrations": 0, "tools_list": 0, "calls": 0, "refreshes": 0}
 sessions = set()
 clients = {}  # client_id -> redirect uris
+if FIXED_CLIENT and "|" in FIXED_CLIENT:
+    _cid, _redir = FIXED_CLIENT.split("|", 1)
+    clients[_cid] = [_redir]
 codes = {}  # code -> (challenge, redirect, client, user, resource)
 tokens = {}  # access -> user
 refresh = {}  # refresh -> user
@@ -197,7 +201,10 @@ class H(BaseHTTPRequestHandler):
             return self.send_json(200, {"resource": self.origin() + "/mcp", "authorization_servers": [self.origin()], "scopes_supported": ["read", "write"]})
         if u.path == "/.well-known/oauth-authorization-server":
             o = self.origin()
-            return self.send_json(200, {"issuer": o, "authorization_endpoint": o + "/authorize", "token_endpoint": o + "/token", "registration_endpoint": o + "/register", "code_challenge_methods_supported": ["S256"]})
+            meta = {"issuer": o, "authorization_endpoint": o + "/authorize", "token_endpoint": o + "/token", "code_challenge_methods_supported": ["S256"]}
+            if not FIXED_CLIENT:
+                meta["registration_endpoint"] = o + "/register"
+            return self.send_json(200, meta)
         if u.path == "/authorize":
             cid = q.get("client_id")
             redirect = q.get("redirect_uri", "")

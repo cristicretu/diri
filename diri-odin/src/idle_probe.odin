@@ -41,7 +41,6 @@ Idle_Probe :: struct {
 	thread_cpu_ms: f64, // CPU time of the thread running the frames (the main thread in the app)
 }
 
-@(private = "file")
 idle_thread_cpu_ms :: proc() -> f64 {
 	ts: posix.timespec
 	posix.clock_gettime(.THREAD_CPUTIME_ID, &ts)
@@ -240,7 +239,7 @@ bench_idlewake :: proc(state_path, sock, secs_s: string) -> int {
 	connected := len(sock) > 0 && daemon_client_try_connect_fast(&g_app.client, 500)
 	if connected {
 		daemon_client_send_hello(&g_app.client)
-		diri_os_watch_fd(g_app.client.fd)
+		diri_os_watch_fd(g_app.client.fd.? or_else -1)
 		if g_app.client.has_state {
 			g_app.daemon_sync_ver = g_app.client.roster_version
 			g_app.daemon_stream_ver = g_app.client.dirty_version
@@ -258,7 +257,7 @@ bench_idlewake :: proc(state_path, sock, secs_s: string) -> int {
 	perf_init(replay = true)
 	diri_os_set_pump_fn(app_daemon_pump)
 	diri_os_headless_live(true, false, true) // the fd watch attaches only in live mode
-	diri_os_watch_fd(connected ? g_app.client.fd : -1)
+	diri_os_watch_fd(g_app.client.fd.? or_else -1)
 	_, _ = idle_bench_frame(1.0 / 60)
 	on_after_first_frame(nil)
 	fmt.eprintf("bench idlewake: pid %d, daemon %v, %d threads\n", os.get_pid(), connected, g_app.agent_count)

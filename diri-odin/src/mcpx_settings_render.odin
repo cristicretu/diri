@@ -121,7 +121,7 @@ mcpx_settings_render_main :: proc(out_in: string) -> int {
 	mr_settle()
 
 	mr_frame({Event{kind = .Key_Down, key = .Comma, mods = MOD_CMD}}, 1.0 / 60)
-	g_app.settings_tab = SETTINGS_TAB_MCP
+	g_app.settings_tab = .Mcp
 	mr_event(`{"ev":"mcpx","only_diri":false,"compact":false,"port":0,"servers":[],"activity":[]}`)
 	mr_settle()
 	mr_shot("mcp-empty")
@@ -184,6 +184,24 @@ mcpx_settings_render_main :: proc(out_in: string) -> int {
 		mr_settle()
 		mr_shot(fmt.tprintf("mcp-list-%v", l))
 	}
+	// /mcp quick-connect palette over the main window (dark, light, and pasted-URL search).
+	g_app.locale = .EN
+	for _ in 0 ..< 3 do mr_frame({Event{kind = .Key_Down, key = .Escape}}, 1.0 / 60)
+	mr_settle()
+	mcpx_palette_open(&g_app)
+	mr_move(10, 10)
+	mr_settle()
+	mr_shot("mcp-palette")
+	g_app.dark_mode = false
+	mr_settle()
+	mr_shot("mcp-palette-light")
+	g_app.dark_mode = true
+	mr_type("https://mcp.example.com/mcp")
+	mr_settle(10)
+	mr_shot("mcp-palette-url")
+	mcpx_palette_close(&g_app)
+	mr_settle(5)
+
 	// An agent asking to change the list (mcpx_ask.odin), over the main window.
 	g_app.locale = .EN
 	for _ in 0 ..< 3 do mr_frame({Event{kind = .Key_Down, key = .Escape}}, 1.0 / 60)

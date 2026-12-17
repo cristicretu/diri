@@ -1,6 +1,7 @@
 package diri
 
 import "base:runtime"
+import "core:encoding/json"
 import "core:fmt"
 import "core:os"
 import "core:strings"
@@ -302,7 +303,7 @@ test_phone_row_actions_in_the_app :: proc(t: ^testing.T) {
 	app.group_count = 1
 	app.groups[0].name_len = copy(app.groups[0].name_buf[:], "harbor")
 	for id, i in ([2]string{"t-1", "t-2"}) {
-		app.agents[i] = Agent_Thread{term_slot = -1, browser_slot = -1, note_slot = -1, sort_ts = diri_now_unix()}
+		app.agents[i] = Agent_Thread{sort_ts = diri_now_unix()}
 		app.agents[i].id_len = copy(app.agents[i].id_buf[:], id)
 		app.agents[i].title_len = copy(app.agents[i].title_buf[:], id)
 	}
@@ -361,7 +362,7 @@ test_phone_notes_in_the_app :: proc(t: ^testing.T) {
 	act(app, "new_note", "note-gone")
 	testing.expect_value(t, app.agent_count, 1)
 	a := &app.agents[0]
-	testing.expect(t, a.kind == .Note && a.group == 0 && a.sort_ts == doc.updated_at)
+	testing.expect(t, row_kind(a) == .Note && a.group == 0 && a.sort_ts == doc.updated_at)
 	testing.expect_value(t, string(a.title_buf[:a.title_len]), "Buy")
 	delete(doc.title)
 	doc.title = strings.clone("Buy milk")
@@ -436,4 +437,470 @@ test_phone_says_why_on_the_screen :: proc(t: ^testing.T) {
 	joined, _ := strings.replace_all(text, "\n ", " ", context.temp_allocator)
 	testing.expect(t, strings.contains(joined, "Reinstall Diri on your Mac."))
 	for line in strings.split_lines(text, context.temp_allocator) do testing.expect(t, len(line) < g.cols)
+}
+
+@(private = "file")
+Test_Daemon_Pump :: struct {
+	d:    ^Daemon,
+	ctx:  runtime.Context,
+	stop: bool,
+	th:   ^thread.Thread,
+}
+
+@(private = "file")
+test_pump_start :: proc(d: ^Daemon) -> ^Test_Daemon_Pump {
+	g_phone.closed_q = false
+	g_phone.main_w = -1
+	p := new(Test_Daemon_Pump)
+	p.d = d
+	p.ctx = context
+	p.th = thread.create_and_start_with_poly_data(p, proc(p: ^Test_Daemon_Pump) {
+		context = p.ctx
+		for !sync.atomic_load(&p.stop) {
+			phone_run_calls(&g_phone.main_q, p.d)
+			diri_sleep_ms(2)
+		}
+		phone_run_calls(&g_phone.main_q, p.d)
+	})
+	return p
+}
+
+@(private = "file")
+test_pump_stop :: proc(p: ^Test_Daemon_Pump) {
+	sync.atomic_store(&p.stop, true)
+	thread.join(p.th)
+	thread.destroy(p.th)
+	delete(g_phone.main_q)
+	g_phone.main_q = nil
+	free(p)
+}
+
+@(private = "file")
+phone_test_dispatch :: proc(method, target: string, body := "") -> Phone_Response {
+	r: Phone_Request
+	raw := fmt.tprintf("%s %s HTTP/1.1\r\nHost: 127.0.0.1:7380\r\nContent-Length: %d\r\n\r\n", method, target, len(body))
+	_, _ = phone_parse_head(raw, &r)
+	if len(body) > 0 do r.body = transmute([]u8)body
+	c: Phone_Conn
+	res: Phone_Response
+	phone_route(&c, &r, &res)
+	return res
+}
+
+@(test)
+test_phone_history_list_search_and_open :: proc(t: ^testing.T) {
+	sync.mutex_guard(&g_phone_test_mu)
+	dir := scratch("hist")
+	defer scratch_end(dir)
+	g_phone_data_dir = dir
+	defer {
+		g_phone_data_dir = ""
+		phone_files_reset()
+	}
+
+	proj := fmt.tprintf("%s/repo", dir)
+	_ = os.make_directory(proj)
+
+	// Seed a search.sqlite with one Claude transcript and FTS body.
+	tr_path := fmt.tprintf("%s/claude-t1.jsonl", dir)
+	tr_body := fmt.tprintf(
+		`{{"type":"user","entrypoint":"sdk-cli","cwd":"%s","message":{{"role":"user","content":"Fix the lantern parser"}}}}` + "\n" +
+		`{{"type":"assistant","message":{{"role":"assistant","content":[{{"type":"text","text":"Patched the lantern parser."}}]}}}}` + "\n",
+		proj,
+	)
+	_ = os.write_entire_file(tr_path, transmute([]u8)tr_body)
+	db_path := fmt.tprintf("%s/search.sqlite", dir)
+	db, ok := search_db_open(db_path)
+	testing.expect(t, ok)
+	if !ok do return
+	now := diri_now_unix()
+	_ = sq_run(db, "INSERT INTO sessions(sid, source, cwd, title, title_rank, path, ts, n_prompts) VALUES(?,?,?,?,?,?,?,?)",
+		"sid-lantern", SRC_CLAUDE, proj, "Lantern parser", 1, tr_path, now - 120, 1)
+	_ = sq_run(db, "INSERT INTO docs(id, kind, key, idx, ts, from_user) VALUES(1, 2, 'sid-lantern', 0, ?, 1)", now - 120)
+	_ = sq_run(db, "INSERT INTO fts(rowid, body) VALUES(1, 'Fix the lantern parser')")
+	_ = sq_run(db, "INSERT INTO docs(id, kind, key, idx, ts, from_user) VALUES(2, 2, 'sid-lantern', 1, ?, 0)", now - 115)
+	_ = sq_run(db, "INSERT INTO fts(rowid, body) VALUES(2, 'Found quicksilver token deep in the logs')")
+	search_db_close(db)
+
+	// Seed a daemon with one live archived chat + one closed journal chat.
+	d: Daemon
+	d.state_path = fmt.tprintf("%s/state.json", dir)
+	_ = journal_daemon_boot(&d, fmt.tprintf("%s/journal", dir))
+	defer {
+		journal_daemon_close(&d)
+		store_state_destroy(&d.state)
+		for &u in d.closed_undo do store_thread_destroy(&u.thread)
+		delete(d.closed_undo)
+	}
+	append(&d.state.groups, Store_Group{name = strings.clone("repo"), path = strings.clone(proj)})
+	live_th := Store_Thread{
+		id = strings.clone("t-arch"), kind = .Chat, group_idx = 0,
+		title = strings.clone("Archived chat"), cwd = strings.clone(proj),
+		model_id = strings.clone(DEFAULT_MODEL_ID), updated_at = now - 60, archived = true,
+	}
+	append(&live_th.messages, Store_Message{from_user = true, text = strings.clone("check build")})
+	append(&d.state.threads, live_th)
+
+	// Record a closed conversation in the journal.
+	closed_th := Store_Thread{
+		id = strings.clone("t-closed"), kind = .Chat, group_idx = 0,
+		title = strings.clone("Closed journal chat"), cwd = strings.clone(proj),
+		model_id = strings.clone(DEFAULT_MODEL_ID), updated_at = now - 90,
+	}
+	append(&closed_th.messages, Store_Message{from_user = true, text = strings.clone("ship the pelican release")})
+	journal_daemon_close_record(&d, &closed_th, false)
+	store_thread_destroy(&closed_th)
+
+	pump := test_pump_start(&d)
+	defer test_pump_stop(pump)
+
+	// 1. Empty query lists all three (live archived, closed journal, on-disk transcript).
+	res := phone_test_dispatch("GET", "/api/history")
+	defer delete(res.body)
+	testing.expect_value(t, res.status, 200)
+	v, perr := json.parse(res.body[:], allocator = context.temp_allocator)
+	testing.expect(t, perr == .None)
+	items := v.(json.Object)["items"].(json.Array)
+	testing.expect_value(t, len(items), 3)
+	found_arch, found_closed, found_tr := false, false, false
+	for item in items {
+		o := item.(json.Object)
+		switch json_obj_str(o, "key", "") {
+		case "t-arch":
+			found_arch = json_obj_str(o, "action", "") == "unarchive" && json_obj_bool(o, "archived", false)
+		case "t-closed":
+			found_closed = json_obj_str(o, "action", "") == "reopen" && json_obj_bool(o, "closed", false)
+		case "sid-lantern":
+			found_tr = json_obj_str(o, "action", "") == "resumeChat" && json_obj_str(o, "altAction", "") == "resumeTerminal"
+		}
+	}
+	testing.expect(t, found_arch && found_closed && found_tr)
+
+	// 2. FTS query finds transcript by message body ("quicksilver").
+	qres := phone_test_dispatch("GET", "/api/history?q=quicksilver")
+	defer delete(qres.body)
+	testing.expect_value(t, qres.status, 200)
+	qv, qerr := json.parse(qres.body[:], allocator = context.temp_allocator)
+	testing.expect(t, qerr == .None)
+	qitems := qv.(json.Object)["items"].(json.Array)
+	testing.expect(t, len(qitems) == 1 && json_obj_str(qitems[0].(json.Object), "key", "") == "sid-lantern" && json_obj_str(qitems[0].(json.Object), "section", "") == "inMessages")
+
+	// 3. Opening archived live chat unarchives it and returns SessionRecord.
+	ores := phone_test_dispatch("POST", "/api/history/open", `{"key":"t-arch","kind":"chat"}`)
+	defer delete(ores.body)
+	testing.expect_value(t, ores.status, 200)
+	ov, oerr := json.parse(ores.body[:], allocator = context.temp_allocator)
+	testing.expect(t, oerr == .None && json_obj_str(ov.(json.Object), "id", "") == "t-arch")
+	testing.expect(t, !d.state.threads[store_find_thread(&d.state, "t-arch")].archived)
+
+	// 4. Opening closed journal chat reopens it into daemon state.
+	jres := phone_test_dispatch("POST", "/api/history/open", `{"key":"t-closed","kind":"chat"}`)
+	defer delete(jres.body)
+	testing.expect_value(t, jres.status, 200)
+	testing.expect(t, store_find_thread(&d.state, "t-closed") >= 0)
+
+	// 5. Opening on-disk transcript resumes it as a Diri chat thread (and is idempotent).
+	tres := phone_test_dispatch("POST", "/api/history/open", `{"key":"sid-lantern","kind":"transcript","mode":"chat"}`)
+	defer delete(tres.body)
+	testing.expect_value(t, tres.status, 200)
+	tv, terr := json.parse(tres.body[:], allocator = context.temp_allocator)
+	testing.expect(t, terr == .None)
+	resumed_id := json_obj_str(tv.(json.Object), "id", "")
+	testing.expect(t, strings.has_prefix(resumed_id, "rs-"))
+	ti := store_find_thread(&d.state, resumed_id)
+	testing.expect(t, ti >= 0 && d.state.threads[ti].claude_sid == "sid-lantern" && len(d.state.threads[ti].messages) == 2)
+	count_before := len(d.state.threads)
+	tres2 := phone_test_dispatch("POST", "/api/history/open", `{"key":"sid-lantern","kind":"transcript","mode":"chat"}`)
+	defer delete(tres2.body)
+	testing.expect_value(t, tres2.status, 200)
+	testing.expect_value(t, len(d.state.threads), count_before)
+}
+
+@(test)
+test_phone_folders_search_and_open :: proc(t: ^testing.T) {
+	sync.mutex_guard(&g_phone_test_mu)
+	dir := scratch("folders")
+	defer scratch_end(dir)
+	g_phone_data_dir = dir
+	defer {
+		g_phone_data_dir = ""
+		phone_folders_reset()
+		phone_files_reset()
+	}
+
+	home := strings.trim_right(os.get_env("HOME", context.temp_allocator), "/")
+	p1 := fmt.tprintf("%s/alpha-proj", dir)
+	p2 := fmt.tprintf("%s/recent-dir", dir)
+	p3 := fmt.tprintf("%s/fresh-folder", dir)
+	for p in ([?]string{p1, p2, p3}) do _ = os.make_directory(p)
+
+	// Write a folder-index.tsv matching HOME + folder-recents.txt.
+	now := diri_now_unix()
+	idx_body := fmt.tprintf("diri-folders\t1\t%d\t%s\n1\t1\t0\t%s/fun/dirijor\n0\t1\t255\t%s/notes/sandbox\n", now, home, home, home)
+	_ = os.write_entire_file(fmt.tprintf("%s/folder-index.tsv", dir), transmute([]u8)idx_body)
+	_ = os.write_entire_file(fmt.tprintf("%s/folder-recents.txt", dir), transmute([]u8)fmt.tprintf("%s\n", p2))
+
+	d: Daemon
+	d.state_path = fmt.tprintf("%s/state.json", dir)
+	defer store_state_destroy(&d.state)
+	append(&d.state.groups, Store_Group{name = strings.clone("alpha-proj"), path = strings.clone(p1)})
+
+	pump := test_pump_start(&d)
+	defer test_pump_stop(pump)
+
+	// 1. Empty query returns Projects then Recent.
+	res := phone_test_dispatch("GET", "/api/folders")
+	defer delete(res.body)
+	testing.expect_value(t, res.status, 200)
+	v, perr := json.parse(res.body[:], allocator = context.temp_allocator)
+	testing.expect(t, perr == .None)
+	items := v.(json.Object)["items"].(json.Array)
+	testing.expect_value(t, len(items), 2)
+	testing.expect_value(t, json_obj_str(items[0].(json.Object), "section", ""), "projects")
+	testing.expect_value(t, json_obj_str(items[0].(json.Object), "path", ""), p1)
+	testing.expect_value(t, json_obj_str(items[1].(json.Object), "section", ""), "recent")
+	testing.expect_value(t, json_obj_str(items[1].(json.Object), "path", ""), p2)
+
+	// 2. Fuzzy query matches indexed git repo with highlights and displayPath.
+	qres := phone_test_dispatch("GET", "/api/folders?q=drj")
+	defer delete(qres.body)
+	testing.expect_value(t, qres.status, 200)
+	qv, qerr := json.parse(qres.body[:], allocator = context.temp_allocator)
+	testing.expect(t, qerr == .None)
+	qitems := qv.(json.Object)["items"].(json.Array)
+	testing.expect_value(t, len(qitems), 1)
+	qo := qitems[0].(json.Object)
+	testing.expect_value(t, json_obj_str(qo, "name", ""), "dirijor")
+	testing.expect_value(t, json_obj_str(qo, "displayPath", ""), "~/fun/dirijor")
+	testing.expect(t, json_obj_bool(qo, "git", false))
+	hls, has_hl := qo["highlights"].(json.Array)
+	testing.expect(t, has_hl && len(hls) > 0)
+
+	// 3. Opening a fresh folder adds it as a project group and pushes it to recents.
+	ores := phone_test_dispatch("POST", "/api/folders/open", fmt.tprintf(`{{"path":"%s"}}`, p3))
+	defer delete(ores.body)
+	testing.expect_value(t, ores.status, 200)
+	ov, oerr := json.parse(ores.body[:], allocator = context.temp_allocator)
+	testing.expect(t, oerr == .None)
+	testing.expect_value(t, json_obj_str(ov.(json.Object), "path", ""), p3)
+	testing.expect_value(t, json_obj_str(ov.(json.Object), "projectID", ""), p3)
+	testing.expect_value(t, len(d.state.groups), 2)
+	rec_bytes, rerr := os.read_entire_file_from_path(fmt.tprintf("%s/folder-recents.txt", dir), context.temp_allocator)
+	testing.expect(t, rerr == nil && strings.has_prefix(string(rec_bytes), p3))
+
+	// 4. Non-existent folder returns 404.
+	bad := phone_test_dispatch("POST", "/api/folders/open", fmt.tprintf(`{{"path":"%s/does-not-exist"}}`, dir))
+	defer delete(bad.body)
+	testing.expect_value(t, bad.status, 404)
+}
+
+@(test)
+test_phone_messages_meta_stream :: proc(t: ^testing.T) {
+	sync.mutex_guard(&g_phone_test_mu)
+	dir := scratch("meta-stream")
+	defer scratch_end(dir)
+	tid := "t-meta-stream"
+	g_agent_events_dir_override = dir
+	defer {
+		g_agent_events_dir_override = ""
+		agent_events_clear_thread(tid)
+		phone_logs_reset()
+	}
+	agent_events_clear_thread(tid)
+
+	d: Daemon
+	defer store_state_destroy(&d.state)
+	th := Store_Thread{id = strings.clone(tid), title = strings.clone("Meta test")}
+	append(&th.messages, Store_Message{jid = strings.clone("m1"), from_user = false, text = strings.clone("Working on it")})
+	append(&d.state.threads, th)
+
+	// 1. Initial tail emits meta even when empty so client reconciles.
+	meta: u64 = 0
+	frames1, top1, ok1 := phone_messages_tail_for_test(&d, tid, 0, &meta)
+	testing.expect(t, ok1)
+	testing.expect(t, strings.contains(frames1, "event: meta\n"))
+	testing.expect(t, strings.contains(frames1, `"todos":[]`))
+	testing.expect(t, strings.contains(frames1, `"plan":null`))
+
+	// 2. Unchanged meta emits nothing on next tick.
+	frames2, _, ok2 := phone_messages_tail_for_test(&d, tid, top1, &meta)
+	testing.expect(t, ok2)
+	testing.expect_value(t, frames2, "")
+
+	// 3. Adding todos + plan emits a fresh event: meta frame.
+	todos := make([dynamic]Agent_Todo, 0, 2, context.temp_allocator)
+	append(&todos, Agent_Todo{text = "Inspect API", status = .Completed})
+	append(&todos, Agent_Todo{text = "Build sheet", active_form = "Building sheet", status = .In_Progress})
+	evs := [2]Agent_Event{
+		{kind = .Todos, todos = todos},
+		{kind = .Plan, tool_use_id = "tu-1", plan = "# Ship plan\n\n- Step one"},
+	}
+	agent_events_apply(tid, evs[:])
+
+	frames3, _, ok3 := phone_messages_tail_for_test(&d, tid, top1, &meta)
+	testing.expect(t, ok3)
+	testing.expect(t, strings.contains(frames3, "event: meta\n"))
+	testing.expect(t, strings.contains(frames3, `"activeForm":"Building sheet"`))
+	testing.expect(t, strings.contains(frames3, `"plan":"# Ship plan\n\n- Step one"`))
+
+	// 4. Clearing the plan emits event: meta with plan:null while preserving todos.
+	agent_events_clear_plan(tid)
+	frames4, _, ok4 := phone_messages_tail_for_test(&d, tid, top1, &meta)
+	testing.expect(t, ok4)
+	testing.expect(t, strings.contains(frames4, "event: meta\n"))
+	testing.expect(t, strings.contains(frames4, `"plan":null`))
+	testing.expect(t, strings.contains(frames4, `"Inspect API"`))
+}
+
+@(test)
+test_phone_chat_model_effort :: proc(t: ^testing.T) {
+	sync.mutex_guard(&g_phone_test_mu)
+	dir := scratch("model-effort")
+	defer scratch_end(dir)
+	g_phone_data_dir = dir
+	prev_bank := models_bank_published()
+	per: [Agent_Provider][dynamic]Model_Entry
+	for p in Agent_Provider do per[p] = make([dynamic]Model_Entry, 0, 4, context.temp_allocator)
+	append(&per[.Claude], Model_Entry{
+		id      = "claude-opus-5-5",
+		label   = "Opus 5.5",
+		short   = "Opus",
+		provider = .Claude,
+		listed  = true,
+		efforts = {.Low, .Medium, .High, .Max},
+		default_effort = .Medium,
+	})
+	status: [Agent_Provider]Model_Provider_Status
+	test_bank := model_bank_build(&per, status, 1, context.temp_allocator)
+	models_bank_publish(test_bank)
+	effort_select(.Claude, .Default)
+	defer {
+		models_bank_publish(prev_bank)
+		effort_select(.Claude, .Default)
+		g_phone_data_dir = ""
+		phone_files_reset()
+	}
+
+	mid := "claude-opus-5-5"
+	d: Daemon
+	d.state_path = fmt.tprintf("%s/state.json", dir)
+	defer store_state_destroy(&d.state)
+	append(&d.state.groups, Store_Group{name = strings.clone("repo"), path = strings.clone(dir)})
+	append(&d.state.threads, Store_Thread{
+		id        = strings.clone("t-eff"),
+		title     = strings.clone("Effort test"),
+		model_id  = strings.clone(mid),
+		cwd       = strings.clone(dir),
+		group_idx = 0,
+	})
+
+	pump := test_pump_start(&d)
+	defer test_pump_stop(pump)
+
+	res := phone_test_dispatch("POST", "/api/session/t-eff/model", fmt.tprintf(`{{"model":"%s","effort":"high"}}`, mid))
+	defer delete(res.body)
+	testing.expect_value(t, res.status, 200)
+
+	mres := phone_test_dispatch("GET", "/api/models")
+	defer delete(mres.body)
+	testing.expect_value(t, mres.status, 200)
+	testing.expect(t, strings.contains(string(mres.body[:]), `"effort":"high"`))
+
+	// Invalid effort is rejected with 400.
+	bad := phone_test_dispatch("POST", "/api/session/t-eff/model", fmt.tprintf(`{{"model":"%s","effort":"bogus"}}`, mid))
+	defer delete(bad.body)
+	testing.expect_value(t, bad.status, 400)
+
+	// Resetting to default clears the override.
+	res2 := phone_test_dispatch("POST", "/api/session/t-eff/model", fmt.tprintf(`{{"model":"%s","effort":"default"}}`, mid))
+	defer delete(res2.body)
+	testing.expect_value(t, res2.status, 200)
+
+	mres2 := phone_test_dispatch("GET", "/api/models")
+	defer delete(mres2.body)
+	testing.expect_value(t, mres2.status, 200)
+	testing.expect(t, !strings.contains(string(mres2.body[:]), `"effort":`))
+}
+
+@(test)
+test_phone_triage_subagents_and_usage :: proc(t: ^testing.T) {
+	sync.mutex_guard(&g_phone_test_mu)
+	dir := scratch("triage-sub-usage")
+	defer scratch_end(dir)
+	g_phone_data_dir = dir
+	defer {
+		g_phone_data_dir = ""
+		phone_files_reset()
+		phone_logs_reset()
+	}
+
+	d: Daemon
+	d.state_path = fmt.tprintf("%s/state.json", dir)
+	defer store_state_destroy(&d.state)
+	append(&d.state.groups, Store_Group{name = strings.clone("repo"), path = strings.clone(dir)})
+	th := Store_Thread{
+		id        = strings.clone("t-tri"),
+		title     = strings.clone("Old title"),
+		model_id  = strings.clone(DEFAULT_MODEL_ID),
+		cwd       = strings.clone(dir),
+		group_idx = 0,
+	}
+	msg := Store_Message{jid = strings.clone("m1"), from_user = false, text = strings.clone("Delegated.")}
+	append(&msg.steps, strings.clone(subagent_make_record('S', {"sub-1", "100", "0", "Explore", "Inspect auth"}, context.temp_allocator)))
+	append(&msg.steps, strings.clone(subagent_make_record('C', {"sub-1", "", "Read auth.odin"}, context.temp_allocator)))
+	append(&msg.steps, strings.clone(subagent_make_record('R', {"sub-1", "done", "1420", "Auth looks solid."}, context.temp_allocator)))
+	append(&th.messages, msg)
+	append(&th.tool_approvals, Tool_Approval{
+		id           = strings.clone("ap-rich"),
+		tool         = strings.clone("Edit"),
+		title        = strings.clone("Edit auth.odin"),
+		detail       = strings.clone("+2 −1"),
+		preview      = strings.clone("-old\n+new"),
+		preview_path = strings.clone("src/auth.odin"),
+		created_at   = diri_now_unix(),
+	})
+	append(&d.state.threads, th)
+
+	// 1. Subagent steps & report serialize onto the parent 'S' step.
+	page_json, ok_page := phone_messages_page_json(&d, "t-tri")
+	testing.expect(t, ok_page)
+	testing.expect(t, strings.contains(page_json, `"kind":"subagent"`))
+	testing.expect(t, strings.contains(page_json, `"Read auth.odin"`))
+	testing.expect(t, strings.contains(page_json, `"Auth looks solid."`))
+
+	pump := test_pump_start(&d)
+	defer test_pump_stop(pump)
+
+	// 2. Sessions include rich approval preview + permMode.
+	sres := phone_test_dispatch("GET", "/api/sessions")
+	defer delete(sres.body)
+	testing.expect_value(t, sres.status, 200)
+	testing.expect(t, strings.contains(string(sres.body[:]), `"previewPath":"src/auth.odin"`))
+	testing.expect(t, strings.contains(string(sres.body[:]), `"permMode":"auto"`))
+
+	// 3. Pin, rename, permission mode, snooze, wake, unread endpoints.
+	for tc in ([?]struct{path, body: string}{
+		{"/api/session/t-tri/pin", `{"pinned":true}`},
+		{"/api/session/t-tri/rename", `{"title":"Renamed chat"}`},
+		{"/api/session/t-tri/permission", `{"mode":"ask"}`},
+		{"/api/session/t-tri/unread", `{}`},
+		{"/api/session/t-tri/snooze", fmt.tprintf(`{{"until":%d}}`, diri_now_unix() + 3600)},
+		{"/api/session/t-tri/snooze", `{"until":0}`},
+	}) {
+		r := phone_test_dispatch("POST", tc.path, tc.body)
+		defer delete(r.body)
+		testing.expect_value(t, r.status, 200)
+	}
+	testing.expect(t, d.state.threads[0].pinned)
+	testing.expect_value(t, d.state.threads[0].title, "Renamed chat")
+	testing.expect_value(t, d.state.threads[0].perm_mode, Perm_Mode.Ask)
+
+	// 4. Usage JSON serialization.
+	var_u: Usage_Today_Summary
+	today_idx := USAGE_HISTORY_DAYS - 1
+	var_u.days[today_idx].day_unix = diri_now_unix()
+	var_u.days[today_idx].by_provider[.Claude] = Usage_Bucket{input_tokens = 12000, output_tokens = 3000, cost_usd = 1.25, turns = 4}
+	uj := phone_usage_json(&var_u)
+	testing.expect(t, strings.contains(uj, `"costUsd":1.2500`))
+	testing.expect(t, strings.contains(uj, `"Claude Code"`))
 }

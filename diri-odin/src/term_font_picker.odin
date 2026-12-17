@@ -22,6 +22,7 @@ TFP_MAX_ROWS   :: 512
 
 Tfp_Str :: enum u8 {
 	Title,
+	Code_Title,
 	System,
 	Search,
 	No_Matches,
@@ -32,6 +33,7 @@ Tfp_Str :: enum u8 {
 TFP_STRINGS := [Locale][Tfp_Str]string{
 	.EN = {
 		.Title      = "Terminal font",
+		.Code_Title = "Code font",
 		.System     = "System",
 		.Search     = "Search fonts",
 		.No_Matches = "No matching fonts",
@@ -40,6 +42,7 @@ TFP_STRINGS := [Locale][Tfp_Str]string{
 	},
 	.ES = {
 		.Title      = "Fuente de terminal",
+		.Code_Title = "Fuente de código",
 		.System     = "Sistema",
 		.Search     = "Buscar fuentes",
 		.No_Matches = "Sin fuentes coincidentes",
@@ -48,6 +51,7 @@ TFP_STRINGS := [Locale][Tfp_Str]string{
 	},
 	.ZH = {
 		.Title      = "终端字体",
+		.Code_Title = "代码字体",
 		.System     = "系统默认",
 		.Search     = "搜索字体",
 		.No_Matches = "没有匹配的字体",
@@ -71,7 +75,13 @@ Tfp_Row :: struct {
 	custom:    string, // non-empty only when the saved font isn't in g_tfp.fonts
 }
 
+Tfp_Target :: enum u8 {
+	Terminal = 0,
+	Code     = 1,
+}
+
 Term_Font_Picker :: struct {
+	target:    Tfp_Target,
 	loaded:    bool,
 	raw_buf:   []u8,
 	raw_len:   int,
@@ -146,13 +156,18 @@ tfp_set_test_catalog :: proc(raw: string) {
 }
 
 tfp_reset_catalog :: proc() {
-	clear(&g_tfp.fonts)
+	delete(g_tfp.fonts)
+	g_tfp.fonts = nil
 	if g_tfp.raw_buf != nil {
 		delete(g_tfp.raw_buf)
 		g_tfp.raw_buf = nil
 	}
+	field_clear(&g_tfp.field)
+	g_tfp.q_len = 0
+	g_tfp.row_count = 0
 	g_tfp.raw_len = 0
 	g_tfp.loaded = false
+	g_tfp.target = .Terminal
 }
 
 @(private = "file")
@@ -193,8 +208,13 @@ tfp_row_value :: proc(r: Tfp_Row) -> string {
 }
 
 @(private = "file")
+tfp_current_family :: proc() -> string {
+	return g_tfp.target == .Code ? code_font_family() : term_font_family()
+}
+
+@(private = "file")
 tfp_row_is_current :: proc(r: Tfp_Row) -> bool {
-	cur := term_font_family()
+	cur := tfp_current_family()
 	if r.is_system do return len(cur) == 0
 	return strings.equal_fold(tfp_row_value(r), cur)
 }
@@ -211,7 +231,7 @@ tfp_build :: proc(loc: Locale) {
 	q := tfp_query()
 	g_tfp.q_len = copy(g_tfp.q_buf[:], q)
 	g_tfp.row_count = 0
-	cur := term_font_family()
+	cur := tfp_current_family()
 
 	if len(q) == 0 {
 		tfp_append_row(Tfp_Row{is_system = true, font_idx = -1})
@@ -329,8 +349,12 @@ tfp_follow :: proc(i: int) {
 
 // ── Lifecycle & input ────────────────────────────────────────────────────────
 
-tfp_open :: proc(app: ^App_State, trigger: Rect, vw, vh: f32) {
-	if tfp_is_open(app) do return
+tfp_open :: proc(app: ^App_State, trigger: Rect, vw, vh: f32, target: Tfp_Target = .Terminal) {
+	if tfp_is_open(app) {
+		if g_tfp.target == target do return
+		behavior_dismiss_top(&app.beh)
+	}
+	g_tfp.target = target
 	field_clear(&g_tfp.field)
 	g_tfp.q_len = 0
 	g_tfp.scroll = 0
@@ -403,7 +427,12 @@ tfp_click :: proc(app: ^App_State, x, y: f32) {
 
 tfp_confirm :: proc(app: ^App_State, i: int) {
 	if i < 0 || i >= g_tfp.row_count do return
-	term_font_set_family(tfp_row_value(g_tfp.rows[i]))
+	val := tfp_row_value(g_tfp.rows[i])
+	if g_tfp.target == .Code {
+		code_font_set_family(val)
+	} else {
+		term_font_set_family(val)
+	}
 	persist_prefs_to_daemon(app)
 }
 
@@ -439,9 +468,25 @@ tfp_row_draw :: proc(dl: ^Draw_List, app: ^App_State, sr: Rect, th: ^Theme, mx, 
 
 	val := term_font_family()
 	if len(val) == 0 do val = tfp_tr(app.locale, .System)
-	r_open := tfp_is_open(app)
+	r_open := tfp_is_open(app) && g_tfp.target == .Terminal
 	s_hov := live && rect_contains(sr, mx, my)
 	draw_ff_select_trigger(dl, sr, val, r_open, s_hov, false, th)
+}
+
+tfp_code_row_draw :: proc(dl: ^Draw_List, app: ^App_State, sr: Rect, th: ^Theme, mx, my: f32, live: bool) {
+	val := code_font_family()
+	if len(val) == 0 do val = tfp_tr(app.locale, .System)
+	r_open := tfp_is_open(app) && g_tfp.target == .Code
+	s_hov := live && rect_contains(sr, mx, my)
+	draw_ff_select_trigger(dl, sr, val, r_open, s_hov, false, th)
+}
+
+tfp_code_row_click :: proc(app: ^App_State, sr: Rect, x, y, vw, vh: f32) -> bool {
+	if rect_contains(sr, x, y) {
+		tfp_open(app, sr, vw, vh, .Code)
+		return true
+	}
+	return false
 }
 
 tfp_row_click :: proc(app: ^App_State, sr: Rect, x, y, vw, vh: f32) -> bool {

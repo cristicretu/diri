@@ -198,8 +198,8 @@ wl_draw_row_icon :: proc(m: ^Wl_Mock, icon: Wl_Row_Icon, cx, cy: f32, a: f32) {
 	sz: f32 = m.compact ? 11 : 12
 	switch icon {
 	case .None:
-	case .Claude:   draw_agent_logo(m.dl, 0, cx, cy, sz, wl_ca(agent_logo_tint(0, th), a))
-	case .Codex:    draw_agent_logo(m.dl, 1, cx, cy, sz, wl_ca(th.text, a))
+	case .Claude:   draw_agent_logo(m.dl, .Claude, cx, cy, sz, wl_ca(agent_logo_tint(.Claude, th), a))
+	case .Codex:    draw_agent_logo(m.dl, .Codex, cx, cy, sz, wl_ca(th.text, a))
 	case .Terminal: draw_ui_icon(m.dl, .Terminal_Square, cx, cy, sz, wl_ca(th.text_secondary, a))
 	case .Server:   draw_ui_icon(m.dl, .Server, cx, cy, sz, wl_ca(th.text_secondary, a))
 	}
@@ -254,7 +254,7 @@ wl_mock_sidebar :: proc(m: ^Wl_Mock, rs: ^Wl_Rows) {
 		wl_draw_row_icon(m, r.icon, ix, ry + m.row_h * 0.5, e)
 		right := x + w - 8
 		if r.status == .Working || r.status == .Awaiting_Input || r.status == .Completed {
-			_ = draw_status_indicator(dl, r.status, right - 3, ry + m.row_h * 0.5, th, m.elapsed, false, 0.85)
+			_ = draw_status_indicator(dl, r.status, right - 3, ry + m.row_h * 0.5, th, f64(m.elapsed), false, 0.85)
 			right -= 14
 		} else if len(r.meta) > 0 {
 			mw := measure_text(r.meta, m.pt - 1)
@@ -321,10 +321,10 @@ Wl_Msg_Kind :: enum u8 {
 
 Wl_Msg :: struct {
 	kind:    Wl_Msg_Kind,
-	logo:    i32, // 0 Claude, 1 Codex
+	logo:    Logo_Kind, // .Claude, .Codex
 	text:    string,
 	mention: string, // User: a leading @name drawn as a token
-	m_logo:  i32,
+	m_logo:  Logo_Kind,
 	lines:   [4]string,
 	icons:   [4]UI_Icon,
 	status:  [4]Thread_Status,
@@ -347,8 +347,8 @@ wl_chat_add :: proc(c: ^Chat, msg: Wl_Msg) {
 WL_LINE_H :: f32(16)
 WL_GAP :: f32(12)
 
-wl_agent_name :: proc(logo: i32) -> string {
-	return logo == 1 ? "Codex" : "Claude"
+wl_agent_name :: proc(logo: Logo_Kind) -> string {
+	return logo == .Codex ? "Codex" : "Claude"
 }
 
 wl_msg_height :: proc(m: ^Wl_Mock, msg: ^Wl_Msg, col: Wl_Column) -> f32 {
@@ -399,7 +399,7 @@ wl_msg_draw :: proc(m: ^Wl_Mock, msg: ^Wl_Msg, col: Wl_Column, y: f32) {
 		}
 	case .Reply, .Typing:
 		lid := msg.logo
-		tint := lid == 1 ? th.text : agent_logo_tint(0, th)
+		tint := lid == .Codex ? th.text : agent_logo_tint(.Claude, th)
 		draw_agent_logo(dl, lid, col.x + 6, yy + 7, 11.5, wl_ca(tint, a))
 		draw_text_centered_y(dl, wl_agent_name(lid), col.x + 17, Rect{col.x, yy, col.w, 14}, m.pt - 1, wl_ca(th.text_muted, a))
 		if msg.kind == .Reply {
@@ -420,7 +420,7 @@ wl_msg_draw :: proc(m: ^Wl_Mock, msg: ^Wl_Msg, col: Wl_Column, y: f32) {
 	case .Children:
 		for i in 0 ..< msg.n {
 			ly := yy + f32(i) * 20
-			_ = draw_status_indicator(dl, msg.status[i], col.x + 6, ly + 9, th, m.elapsed, false, 0.8)
+			_ = draw_status_indicator(dl, msg.status[i], col.x + 6, ly + 9, th, f64(m.elapsed), false, 0.8)
 			draw_text_centered_y(dl, msg.lines[i], col.x + 18, Rect{col.x, ly, col.w, 18}, m.pt - 0.5, wl_ca(th.text_secondary, a))
 		}
 	case .Event:
@@ -436,11 +436,11 @@ wl_msg_draw :: proc(m: ^Wl_Mock, msg: ^Wl_Msg, col: Wl_Column, y: f32) {
 	}
 }
 
-wl_draw_mention_token :: proc(m: ^Wl_Mock, name: string, logo: i32, x, y: f32, a: f32) {
+wl_draw_mention_token :: proc(m: ^Wl_Mock, name: string, logo: Logo_Kind, x, y: f32, a: f32) {
 	th := m.th
 	w := measure_text(name, m.pt) + 14
 	r := Rect{x, y, w, WL_LINE_H}
-	tint := logo == 1 ? th.text : agent_logo_tint(0, th)
+	tint := logo == .Codex ? th.text : agent_logo_tint(.Claude, th)
 	draw_rect(m.dl, r, wl_ca(th.active_fill, a), 5)
 	draw_agent_logo(m.dl, logo, x + 7, y + WL_LINE_H * 0.5, 9.5, wl_ca(tint, a))
 	draw_text_centered_y(m.dl, name[1:], x + 13, r, m.pt, wl_ca(th.text, a))
@@ -471,7 +471,7 @@ wl_mock_chat :: proc(m: ^Wl_Mock, c: ^Chat, col: Wl_Column) {
 
 WL_COMPOSER_H :: f32(54)
 
-wl_mock_composer :: proc(m: ^Wl_Mock, col: Wl_Column, text: string, sending: f32 = 0, logo: i32 = 0) {
+wl_mock_composer :: proc(m: ^Wl_Mock, col: Wl_Column, text: string, sending: f32 = 0, logo: Logo_Kind = .Claude) {
 	th := m.th
 	dl := m.dl
 	r := Rect{col.x - 6, m.sheet.y + m.sheet.h - WL_COMPOSER_H - 10, col.w + 12, WL_COMPOSER_H}
@@ -487,7 +487,7 @@ wl_mock_composer :: proc(m: ^Wl_Mock, col: Wl_Column, text: string, sending: f32
 			sp := strings.index_byte(text, ' ')
 			if sp > 0 {
 				name := text[:sp]
-				wl_draw_mention_token(m, name, name == "@Codex" ? 1 : 0, x, tr.y + 1, 1)
+				wl_draw_mention_token(m, name, name == "@Codex" ? .Codex : .Claude, x, tr.y + 1, 1)
 				x += measure_text(name, m.pt) + 18
 				rest = text[sp + 1:]
 			}
@@ -498,7 +498,7 @@ wl_mock_composer :: proc(m: ^Wl_Mock, col: Wl_Column, text: string, sending: f32
 	}
 	by := r.y + r.h - 16
 	draw_plus_icon(dl, r.x + 16, by, wl_ca(th.text_muted), 3.5)
-	tint := logo == 1 ? th.text : agent_logo_tint(0, th)
+	tint := logo == .Codex ? th.text : agent_logo_tint(.Claude, th)
 	draw_agent_logo(dl, logo, r.x + 34, by, 10.5, wl_ca(tint))
 	draw_text_centered_y(dl, wl_agent_name(logo), r.x + 43, Rect{r.x, by - 8, r.w, 16}, m.pt - 1, wl_ca(th.text_secondary))
 	send := Rect{r.x + r.w - 30, by - 11, 22, 22}
@@ -534,7 +534,7 @@ wl_draw_scene :: proc(m: ^Wl_Mock, sc: Wl_Scene, tt: f32) {
 
 wl_base_thread :: proc(c: ^Chat) {
 	wl_chat_add(c, {kind = .User, text = wl_t(.M_User_1), a = 1})
-	wl_chat_add(c, {kind = .Reply, logo = 0, text = wl_t(.M_Claude_1), a = 1})
+	wl_chat_add(c, {kind = .Reply, logo = .Claude, text = wl_t(.M_Claude_1), a = 1})
 }
 
 wl_scene_home :: proc(m: ^Wl_Mock) {
@@ -624,7 +624,7 @@ wl_scene_terminal :: proc(m: ^Wl_Mock) {
 	y := s.y + WL_SHEET_HDR + 16
 	pt := m.pt - 0.5
 	lh: f32 = 17
-	coral := agent_logo_tint(0, th)
+	coral := agent_logo_tint(.Claude, th)
 	lines := [?]struct{ mark: string, text: string, mark_col: Color, col: Color }{
 		{">", wl_t(.M_User_1), th.text_muted, th.text},
 		{"", "", th.text, th.text},
@@ -663,9 +663,9 @@ wl_scene_tag :: proc(m: ^Wl_Mock, tt: f32) {
 	col := wl_mock_column(m, WL_COMPOSER_H)
 	c: Chat
 	wl_base_thread(&c)
-	wl_chat_add(&c, {kind = .User, mention = "@Codex", m_logo = 1, text = wl_t(.M_Tag_Prompt), a = wl_appear(tt, send_at)})
-	if tt >= send_at + 0.35 && tt < 4.7 do wl_chat_add(&c, {kind = .Typing, logo = 1, a = wl_appear(tt, send_at + 0.35)})
-	wl_chat_add(&c, {kind = .Reply, logo = 1, text = wl_t(.M_Codex_Reply), a = wl_appear(tt, 4.7)})
+	wl_chat_add(&c, {kind = .User, mention = "@Codex", m_logo = .Codex, text = wl_t(.M_Tag_Prompt), a = wl_appear(tt, send_at)})
+	if tt >= send_at + 0.35 && tt < 4.7 do wl_chat_add(&c, {kind = .Typing, logo = .Codex, a = wl_appear(tt, send_at + 0.35)})
+	wl_chat_add(&c, {kind = .Reply, logo = .Codex, text = wl_t(.M_Codex_Reply), a = wl_appear(tt, 4.7)})
 	wl_mock_chat(m, &c, col)
 	draft := ""
 	if tt < send_at do draft = wl_typed(fmt.tprintf("@Codex %s", wl_t(.M_Tag_Prompt)), tt, 0.5, 1.6)
@@ -702,7 +702,7 @@ wl_scene_many :: proc(m: ^Wl_Mock, tt: f32) {
 	col := wl_mock_column(m, WL_COMPOSER_H)
 	c: Chat
 	wl_chat_add(&c, {kind = .User, text = wl_t(.M_Many_Prompt), a = wl_appear(tt, 0.2)})
-	wl_chat_add(&c, {kind = .Reply, logo = 0, text = wl_t(.M_Many_Reply_1), a = wl_appear(tt, 0.9)})
+	wl_chat_add(&c, {kind = .Reply, logo = .Claude, text = wl_t(.M_Many_Reply_1), a = wl_appear(tt, 0.9)})
 	ch := Wl_Msg{kind = .Children, n = 3, a = wl_appear(tt, 1.4)}
 	for k in 0 ..< 3 {
 		ch.lines[k] = wl_t(kids[k])
@@ -710,7 +710,7 @@ wl_scene_many :: proc(m: ^Wl_Mock, tt: f32) {
 		if k == 2 && tt >= done_at[k] do ch.status[k] = .Awaiting_Input
 	}
 	wl_chat_add(&c, ch)
-	wl_chat_add(&c, {kind = .Reply, logo = 0, text = wl_t(.M_Many_Reply_2), a = wl_appear(tt, 6.4)})
+	wl_chat_add(&c, {kind = .Reply, logo = .Claude, text = wl_t(.M_Many_Reply_2), a = wl_appear(tt, 6.4)})
 	wl_mock_chat(m, &c, col)
 	wl_mock_composer(m, col, "")
 }
@@ -756,7 +756,7 @@ wl_scene_events :: proc(m: ^Wl_Mock, tt: f32) {
 					draw_chevron_down(dl, fr.x + fr.w - 12, fr.y + 13, wl_ca(th.text_muted, form_a))
 				case 2:
 					va := form_a * wl_ease_out(wl_prog(tt, 1.8, 0.2))
-					draw_agent_logo(dl, 0, fr.x + 14, fr.y + 13, 10.5, wl_ca(agent_logo_tint(0, th), va))
+					draw_agent_logo(dl, .Claude, fr.x + 14, fr.y + 13, 10.5, wl_ca(agent_logo_tint(.Claude, th), va))
 					draw_text_centered_y(dl, fmt.tprintf("Claude  %s  diri", wl_t(.M_Ev_In)), fr.x + 24, fr, m.pt, wl_ca(th.text, va))
 					draw_chevron_down(dl, fr.x + fr.w - 12, fr.y + 13, wl_ca(th.text_muted, form_a))
 				}
@@ -774,7 +774,7 @@ wl_scene_events :: proc(m: ^Wl_Mock, tt: f32) {
 			draw_ui_icon(dl, .Terminal_Square, x + 10, ry + 17, 12, wl_ca(th.text_secondary, ra))
 			draw_text_centered_y(dl, wl_t(.M_Ev_Row), x + 24, Rect{x, ry, col.w, 34}, m.pt, wl_ca(th.text, ra))
 			rw := measure_text("Claude · diri", m.pt - 1)
-			draw_agent_logo(dl, 0, x + col.w - rw - 14, ry + 17, 10, wl_ca(agent_logo_tint(0, th), ra))
+			draw_agent_logo(dl, .Claude, x + col.w - rw - 14, ry + 17, 10, wl_ca(agent_logo_tint(.Claude, th), ra))
 			draw_text_centered_y(dl, "Claude · diri", x + col.w - rw - 4, rr, m.pt - 1, wl_ca(th.text_muted, ra))
 			draw_rect(dl, Rect{x, ry + 34, col.w, 1}, wl_ca(th.border, ra))
 		}
@@ -792,9 +792,9 @@ wl_scene_events :: proc(m: ^Wl_Mock, tt: f32) {
 		ev.lines[1] = "2 failed, 41 passed"
 		wl_chat_add(&c, ev)
 		if tt < 6.6 {
-			wl_chat_add(&c, {kind = .Typing, logo = 0, a = wl_appear(tt, fire_at + 0.7)})
+			wl_chat_add(&c, {kind = .Typing, logo = .Claude, a = wl_appear(tt, fire_at + 0.7)})
 		}
-		wl_chat_add(&c, {kind = .Reply, logo = 0, text = wl_t(.M_Ev_Reply), a = wl_appear(tt, 6.6)})
+		wl_chat_add(&c, {kind = .Reply, logo = .Claude, text = wl_t(.M_Ev_Reply), a = wl_appear(tt, 6.6)})
 		wl_mock_chat(m, &c, col)
 		wl_mock_composer(m, col, "")
 		wl_g_alpha = saved
@@ -826,7 +826,7 @@ wl_scene_cu :: proc(m: ^Wl_Mock, tt: f32) {
 		}
 	}
 	if steps.n > 0 do wl_chat_add(&c, steps)
-	wl_chat_add(&c, {kind = .Reply, logo = 0, text = wl_t(.M_Cu_Reply), a = wl_appear(tt, 5.6)})
+	wl_chat_add(&c, {kind = .Reply, logo = .Claude, text = wl_t(.M_Cu_Reply), a = wl_appear(tt, 5.6)})
 	wl_mock_chat(m, &c, col)
 	wl_mock_composer(m, col, "")
 
@@ -960,7 +960,7 @@ wl_scene_remote :: proc(m: ^Wl_Mock, tt: f32) {
 	steps.lines[0] = "npm test"
 	steps.icons[0] = .Terminal_Square
 	wl_chat_add(&c, steps)
-	wl_chat_add(&c, {kind = .Typing, logo = 0, a = wl_appear(tt, send_at + 1.0)})
+	wl_chat_add(&c, {kind = .Typing, logo = .Claude, a = wl_appear(tt, send_at + 1.0)})
 	wl_mock_chat(m, &c, col)
 	wl_mock_composer(m, col, "")
 	wl_g_alpha = saved

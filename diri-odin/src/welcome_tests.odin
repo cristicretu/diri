@@ -139,7 +139,7 @@ wl_test_first_run_only_for_fresh_installs :: proc(t: ^testing.T) {
 	store_state_init(&g_app.client.state)
 	g_app.client.has_state = true
 	g_app.client.state.prefs.onboarding_completed = true
-	g_app.client.state.prefs.locale = int(Locale.ZH)
+	g_app.client.state.prefs.locale = .ZH
 	sync_app_from_daemon(&g_app)
 	testing.expect(t, !g_app.onboarding.active)
 	testing.expect_value(t, g_app.locale, Locale.ZH)
@@ -193,10 +193,10 @@ wl_test_choices_apply_live_and_persist :: proc(t: ^testing.T) {
 	// What Settings and the daemon see afterwards.
 	p := app_build_prefs_snapshot(&g_app)
 	testing.expect(t, p.onboarding_completed && p.start_in_terminal)
-	testing.expect_value(t, p.sidebar_side, 1)
-	testing.expect_value(t, p.size_tier, 1)
-	testing.expect_value(t, p.locale, int(Locale.ZH))
-	testing.expect_value(t, p.theme_preset, int(Theme_Preset.Rose_Pine))
+	testing.expect_value(t, p.sidebar_side, Sidebar_Side.Right)
+	testing.expect_value(t, p.size_tier, Size_Tier.Compact)
+	testing.expect_value(t, p.locale, Locale.ZH)
+	testing.expect_value(t, p.theme_preset, Theme_Preset.Rose_Pine)
 	sb := strings.builder_make(context.temp_allocator)
 	json_write_prefs(&sb, &p)
 	testing.expect(t, strings.contains(strings.to_string(sb), `"start_in_terminal":true`))
@@ -240,7 +240,7 @@ wl_test_imports_idempotent_and_read_only :: proc(t: ^testing.T) {
 	herdr := 0
 	for ai in 0 ..< g_app.agent_count {
 		a := &g_app.agents[ai]
-		if strings.has_prefix(string(a.diri1_source_buf[:a.diri1_source_len]), "herdr:") do herdr += 1
+		if strings.has_prefix(row_diri1_source(a), "herdr:") do herdr += 1
 	}
 	testing.expect_value(t, herdr, 2)
 	testing.expect(t, sessions >= 5, "Diri 1.0 and herdr sessions in the sidebar")

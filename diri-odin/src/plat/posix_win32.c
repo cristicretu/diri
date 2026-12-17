@@ -254,6 +254,7 @@ int32_t dpx_poll(PxPoll *p, uint32_t n, int32_t timeout_ms) {
     ULONGLONG end = GetTickCount64() + (ULONGLONG)(timeout_ms > 0 ? timeout_ms : 0);
     DWORD nap = 1;
     int32_t hits = 0;
+    HANDLE timer = NULL; // naps of 1..12 ms that Sleep would round up to the 15.6 ms tick
     for (;;) {
         // Pipes and files (a command's output, proc_exec.odin) can't be waited on with sockets: look,
         // and look again after a little longer each time.
@@ -284,9 +285,15 @@ int32_t dpx_poll(PxPoll *p, uint32_t n, int32_t timeout_ms) {
                 p[at[k]].revents = o;
                 if (o) hits++;
             }
-        } else if (!hits) Sleep(wait < 0 ? INFINITE : (DWORD)wait);
+        } else if (!hits) {
+            if (wait > 0 && !timer) timer = CreateWaitableTimerExW(NULL, NULL, 0x00000002 /* CREATE_WAITABLE_TIMER_HIGH_RESOLUTION */, TIMER_ALL_ACCESS);
+            LARGE_INTEGER due = {.QuadPart = -(LONGLONG)wait * 10000};
+            if (wait > 0 && timer && SetWaitableTimerEx(timer, &due, 0, NULL, NULL, NULL, 0)) WaitForSingleObject(timer, INFINITE);
+            else Sleep(wait < 0 ? INFINITE : (DWORD)wait);
+        }
         if (hits || !others || (timeout_ms >= 0 && GetTickCount64() >= end)) break;
     }
+    if (timer) CloseHandle(timer);
     if (w != buf_small) free(w);
     if (at != at_small) free(at);
     return hits;
@@ -776,7 +783,9 @@ int32_t win_start(const WinStart *s) {
         si.StartupInfo.hStdInput = s->in;
         si.StartupInfo.hStdOutput = s->out;
         si.StartupInfo.hStdError = s->err;
-        flags |= s->detached ? DETACHED_PROCESS | CREATE_NEW_PROCESS_GROUP : CREATE_NO_WINDOW;
+        // A detached process (the daemon) leaves our job when it may, so it outlives a terminal or IDE
+        // that started the app in a kill-on-close job; CreateProcess refuses where it may not.
+        flags |= s->detached ? DETACHED_PROCESS | CREATE_NEW_PROCESS_GROUP | CREATE_BREAKAWAY_FROM_JOB : CREATE_NO_WINDOW;
     }
     PROCESS_INFORMATION pi = {0};
     wchar_t *cwd = s->cwd && s->cwd[0] ? win_wide_path(s->cwd) : NULL;

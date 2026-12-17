@@ -239,7 +239,7 @@ term_end_attach_remote :: proc(ts: ^Term_Session, rec: ^Remote_Record) {
 term_end_row_ended :: proc(app: ^App_State, idx: int) -> bool {
 	if idx < 0 || idx >= app.agent_count do return false
 	a := &app.agents[idx]
-	if a.kind != .Terminal do return false
+	if row_kind(a) != .Terminal do return false
 	if remote_agent_is(a) {
 		ri := remote_record_index(remote_agent_sid(a))
 		return ri >= 0 && g_remote.records[ri].end_kind != .None
@@ -252,7 +252,7 @@ term_end_row_ended :: proc(app: ^App_State, idx: int) -> bool {
 term_end_card_line :: proc(app: ^App_State, idx: int) -> string {
 	if idx < 0 || idx >= app.agent_count do return ""
 	a := &app.agents[idx]
-	if a.kind != .Terminal do return ""
+	if row_kind(a) != .Terminal do return ""
 	loc := app.locale
 	if remote_agent_is(a) {
 		ri := remote_record_index(remote_agent_sid(a))
@@ -340,7 +340,7 @@ term_end_tick :: proc(app: ^App_State) {
 	remote_end_drain(app)
 	for ai := 0; ai < app.agent_count; ai += 1 {
 		a := &app.agents[ai]
-		if a.kind != .Terminal do continue
+		if row_kind(a) != .Terminal do continue
 		ts := app_term_for_agent(app, ai)
 		if ts == nil do continue
 		if ts.remote && ts.end.user_input && !ts.end.input_noted {
@@ -368,6 +368,7 @@ term_end_tick :: proc(app: ^App_State) {
 		if ts.remote {
 			// The host reports every ending before the pane reads EOF; this only covers a link that
 			// closed without one.
+			if move_owns_sid(remote_agent_sid(a)) do continue // machine_move.odin: the move ended it
 			term_end_set(ts, .Remote_Ended, -1)
 			if ri := remote_record_index(remote_agent_sid(a)); ri >= 0 do g_remote.records[ri].end_kind = .Remote_Ended
 			sbg_mark_dirty(app, false)
@@ -419,13 +420,10 @@ g_term_end_hold: bool // benches keep an ended pane to read its final screen
 term_end_close_row :: proc(app: ^App_State, idx: int) {
 	if idx < 0 || idx >= app.agent_count do return
 	a := &app.agents[idx]
-	if a.kind == .Terminal && a.term_slot >= 0 && a.term_slot < MAX_TERM_SESSIONS && app.terms[a.term_slot] != nil {
-		term_session_destroy(app.terms[a.term_slot])
-		app.terms[a.term_slot] = nil
-		a.term_slot = -1
-	}
+	if row_kind(a) == .Terminal do row_release(app, a)
 	one: [1]Sbsel_Id
 	sbsel_id_set(&one[0], agent_id(a))
+	sbc_keep_drafts(app, one[:])
 	next := sbc_next(app, one[:])
 	close_session_at(app, idx, false) // remote rows: remote_on_close ends it on the host and drops the record
 	sbc_land(app, &next) // sidebar_close.odin
@@ -567,9 +565,12 @@ term_end_remote_restart :: proc(app: ^App_State, idx: int, ts: ^Term_Session) ->
 	sid := remote_new_sid()
 	argv := len(rec.d1) > 0 ? d1_remote_argv(rec.d1, rec.agent, rec.cwd) : remote_argv_for(rec.agent)
 	frame := make([dynamic]u8)
+	env := make([dynamic]string, 0, 4, context.temp_allocator)
+	append(&env, "TERM=xterm-256color", "COLORTERM=truecolor", "TERM_PROGRAM=Diri")
+	remote_auth_prepare_tui(cn, rec.host, rec.agent, &env)
 	rp.write_spawn(&frame, rp.Spawn_Req{
 		sid = sid, agent = fmt.tprint(rec.agent), title = rec.title, argv = argv, cwd = cwd,
-		env = {"TERM=xterm-256color", "COLORTERM=truecolor", "TERM_PROGRAM=Diri"},
+		env = env[:],
 		cols = u16(ts.primary.cols), rows = u16(ts.primary.rows),
 		flags = len(argv) > 0 ? rp.FLAG_RETURN_SHELL : 0,
 		origin = len(cwd) == 0 ? remote_project_origin(rec.project) : "",
