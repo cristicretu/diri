@@ -504,7 +504,8 @@ sub_sheet_draw_detail :: proc(dl: ^Draw_List, th: ^Store_Thread, it: Sub_Dock_It
 	d.sheet_r = sr
 	d.sheet_vp = vp
 	d.scroll.content_h = body_h
-	d.scroll.offset = clamp(d.scroll.offset, 0, max(0, body_h - vp.h))
+	scroll_area_clamp(&d.scroll, vp.h)
+	moving := scroll_area_step(&d.scroll, vp.h, g_subagents.dt)
 
 	first := dl.count
 	under := tm.surfaces[0]
@@ -552,7 +553,7 @@ sub_sheet_draw_detail :: proc(dl: ^Draw_List, th: ^Store_Thread, it: Sub_Dock_It
 
 	// Scrollable body: all child steps + full markdown report
 	vclip := clip_push(dl, vp)
-	cy := vp.y + 10.0 - d.scroll.offset
+	cy := vp.y + 10.0 - scroll_shown(&d.scroll)
 	bx := sr.x + pad_x
 	for c in r.children {
 		if cy + SUB_SHEET_CHILD_H >= vp.y - 4 && cy <= vp.y + vp.h + 4 {
@@ -578,7 +579,7 @@ sub_sheet_draw_detail :: proc(dl: ^Draw_List, th: ^Store_Thread, it: Sub_Dock_It
 	}
 	dl.clip = vclip
 	dl.clip = old
-	anim := draw_overlay_scrollbar(dl, vp, &d.scroll, mx, my, tm, g_subagents.dt)
+	anim := draw_overlay_scrollbar(dl, vp, &d.scroll, mx, my, tm, g_subagents.dt) || moving
 
 	k := d.open_t
 	e := 1 - (1 - k) * (1 - k) * (1 - k)
@@ -627,7 +628,8 @@ sub_sheet_draw :: proc(dl: ^Draw_List, th: ^Store_Thread, comp_r: Rect, bottom, 
 	d.sheet_r = sr
 	d.sheet_vp = sr
 	d.scroll.content_h = content_h
-	d.scroll.offset = clamp(d.scroll.offset, 0, max(0, content_h - h))
+	scroll_area_clamp(&d.scroll, h)
+	moving := scroll_area_step(&d.scroll, h, g_subagents.dt)
 
 	first := dl.count
 	under := tm.surfaces[0]
@@ -636,7 +638,7 @@ sub_sheet_draw :: proc(dl: ^Draw_List, th: ^Store_Thread, comp_r: Rect, bottom, 
 	draw_surface(dl, sr, 2, 14, tm, 2)
 	old := clip_push(dl, sr)
 	now := diri_now_unix()
-	y := sr.y + 8 - d.scroll.offset
+	y := sr.y + 8 - scroll_shown(&d.scroll)
 	running_any := false
 	draw_one :: proc(dl: ^Draw_List, d: ^Sub_Dock, th: ^Store_Thread, it: Sub_Dock_Item, r: ^Subagent_Row, sr: Rect, y: f32, inner_w, pt: f32, hue, err: Color, tm: ^Theme, mx, my: f32, blocked, still: bool, now: i64) -> f32 {
 		smx := size_metrics(g_app.size_tier)
@@ -744,7 +746,7 @@ sub_sheet_draw :: proc(dl: ^Draw_List, th: ^Store_Thread, comp_r: Rect, bottom, 
 		}
 	}
 	dl.clip = old
-	anim := draw_overlay_scrollbar(dl, sr, &d.scroll, mx, my, tm, g_subagents.dt)
+	anim := draw_overlay_scrollbar(dl, sr, &d.scroll, mx, my, tm, g_subagents.dt) || moving
 
 	// Opening: rises 6 pt from the line and fades in, ease-out; closing reverses faster.
 	k := d.open_t
@@ -871,10 +873,10 @@ sub_dock_escape :: proc() -> bool {
 	return true
 }
 
-sub_dock_scroll :: proc(x, y, dy: f32) -> bool {
+sub_dock_scroll :: proc(x, y, dy: f32, phase: i32 = 0) -> bool {
 	d := &g_sub_dock
 	if !d.open || !rect_contains(d.sheet_r, x, y) do return false
-	scroll_area_wheel(&d.scroll, dy, d.sheet_vp.h)
+	scroll_area_wheel(&d.scroll, dy, d.sheet_vp.h, phase)
 	return true
 }
 

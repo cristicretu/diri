@@ -436,9 +436,9 @@ events_approval_handle_click :: proc(
 	return true
 }
 
-events_view_handle_scroll :: proc(ev_ui: ^Events_View_State, mx, my, dy: f32) -> bool {
+events_view_handle_scroll :: proc(ev_ui: ^Events_View_State, mx, my, dy: f32, phase: i32 = 0) -> bool {
 	if ev_ui.list_vp_r.w > 0 && rect_contains(ev_ui.list_vp_r, mx, my) {
-		scroll_area_wheel(&ev_ui.scroll, dy, ev_ui.list_vp_r.h)
+		scroll_area_wheel(&ev_ui.scroll, dy, ev_ui.list_vp_r.h, phase)
 		return true
 	}
 	return false

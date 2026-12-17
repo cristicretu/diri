@@ -27,7 +27,7 @@ Sidebar_Drag_Out :: struct {} // past the sidebar's edge: the card over the work
 // Let go: the row springs into its slot (sidebar_drag_settle.odin).
 Sidebar_Drag_Settling :: struct {
 	x_sp: Spring,
-	y_sp: Spring, // in the list's own space: y + sidebar_scroll.offset
+	y_sp: Spring, // in the list's own space: y + the sidebar's scroll
 }
 
 Sidebar_Drag_State :: struct {

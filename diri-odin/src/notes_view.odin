@@ -158,6 +158,7 @@ Note_Editor_State :: struct {
 	loaded:               bool,
 	doc:                  Note_Doc,
 	scroll:               Scroll_Area,
+	anchor:               Scroll_Anchor, // notes_anchor.odin; id: the block's, hashed
 	editing_title:        bool,
 	title_field:          Text_Field,
 	active_block_idx:     int, // -1 when editing title or none
@@ -695,7 +696,7 @@ note_editor_handle_event :: proc(
 		}
 		if rect_contains(vp, ev.x, ev.y) {
 			if note_table_scroll(ed, ev) do return true, false
-			scroll_area_wheel(&ed.scroll, ev.dy, body_vp.h)
+			scroll_area_wheel(&ed.scroll, ev.dy, body_vp.h, ev.phase)
 			return true, false
 		}
 		return false, false
@@ -1599,7 +1600,6 @@ note_block_gap_before :: proc(
 }
 
 // Measures or draws a single block at `(col_x, y)` with width `col_w`, returning rendered height.
-@(private = "file")
 draw_or_measure_note_block :: proc(
 	dl: ^Draw_List,
 	ed: ^Note_Editor_State,
@@ -2155,7 +2155,15 @@ draw_note_editor :: proc(
 
 	body_clip_old := clip_push(dl, body_vp)
 
-	start_y := body_vp.y + 44.0 - ed.scroll.offset
+	compact_bit: u64 = ed.last_compact ? 1 : 0
+	width_bits := u64(transmute(u32)col_w) | (u64(transmute(u32)ts.body_pt) << 32) ~ (compact_bit << 63)
+	anim |= scroll_area_step(&ed.scroll, body_vp.h, dt)
+	if !ed.editing_title {
+		untitled := note_title_is_default(ed.doc.title)
+		_, t_h := measure_text_wrapped(untitled ? NOTE_UNTITLED : ed.doc.title, max(80.0, col_w), ts.display_pt, ts.display_lh, .Bold)
+		note_anchor_frame(ed, 44.0 + max(ts.display_lh, t_h), col_x, col_w, width_bits, body_vp, th, sm, focused)
+	}
+	start_y := body_vp.y + 44.0 - scroll_shown(&ed.scroll)
 	y := start_y
 
 	// ── 2. Display Page Title (28/34 Bold, compact 24/30 Bold) ──────────────
@@ -2182,8 +2190,6 @@ draw_note_editor :: proc(
 	num_counters: [5]int
 	max_draw_blocks := len(ed.doc.blocks)
 	ed.block_rect_count = max_draw_blocks
-	compact_bit: u64 = ed.last_compact ? 1 : 0
-	width_bits := u64(transmute(u32)col_w) | (u64(transmute(u32)ts.body_pt) << 32) ~ (compact_bit << 63)
 	// Blocks outside this band are laid out from their cached height and never drawn, so a long
 	// note costs the same per frame as a short one (the active block is always measured live).
 	vis_top := body_vp.y - 40.0
@@ -2191,6 +2197,7 @@ draw_note_editor :: proc(
 
 	prev_kind: Note_Block_Kind
 	prev_indent := 0
+	anchored := false
 	for i in 0 ..< max_draw_blocks {
 		b := &ed.doc.blocks[i]
 		y += note_block_gap_before(prev_kind, i > 0, b.kind, ts, prev_indent, b.indent)
@@ -2225,6 +2232,7 @@ draw_note_editor :: proc(
 		}
 		br := Rect{col_x, y, col_w, b.kind == .Divider ? 1.0 : max(ts.body_lh, blk_h)}
 		ed.geom[i].block = br
+		note_anchor_note(ed, i, br.y, br.h, body_vp, &anchored)
 
 		// Hover row band includes left-margin handle gutter so moving mouse onto grip never flickers.
 		band_pad: f32 = b.kind == .Divider ? 8.0 : 2.0
@@ -2307,6 +2315,10 @@ draw_note_editor :: proc(
 
 	// Update scroll content height
 	ed.scroll.content_h = max(0.0, (y - start_y) + 48.0)
+	if to := scroll_anchor_clamp(&ed.anchor, ed.scroll.offset, ed.scroll.content_h - body_vp.h); to != ed.scroll.offset {
+		ed.scroll.offset = to
+		anim = true
+	}
 
 	dl.clip = body_clip_old
 

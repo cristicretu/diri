@@ -30,7 +30,7 @@ sb_settle_target :: proc(app: ^App_State, sg: ^Sidebar_Geom, d: ^Sidebar_Drag_St
 
 // Let go: from where it is drawn now to its slot.
 sb_settle_begin :: proc(app: ^App_State, sg: ^Sidebar_Geom, d: ^Sidebar_Drag_State) {
-	off := app.sidebar_scroll.offset
+	off := scroll_shown(&app.sidebar_scroll)
 	tx, ty, ok := sb_settle_target(app, sg, d)
 	if !ok do tx, ty = d.base_x, d.cur_y
 	d.phase = Sidebar_Drag_Settling{x_sp = {value = d.cur_x, target = tx}, y_sp = {value = d.cur_y + off, target = ty + off}}
@@ -47,7 +47,7 @@ sb_settle_hand_over :: proc(app: ^App_State) {
 sb_settle_step :: proc(app: ^App_State, sg: ^Sidebar_Geom, d: ^Sidebar_Drag_State, dt: f32) -> bool {
 	s, settling := &d.phase.(Sidebar_Drag_Settling)
 	if !settling do return false
-	off := app.sidebar_scroll.offset
+	off := scroll_shown(&app.sidebar_scroll)
 	if tx, ty, ok := sb_settle_target(app, sg, d); ok do s.x_sp.target, s.y_sp.target = tx, ty + off
 	moving := spring_step(&d.lift_sp, dt, 0.12)
 	moving |= spring_step(&s.x_sp, dt, 0.14, eps = SPRING_EPS_PX)

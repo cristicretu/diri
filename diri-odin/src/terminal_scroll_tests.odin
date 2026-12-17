@@ -52,8 +52,8 @@ scroll_test_close :: proc(ts: ^Term_Session, r: i32) {
 
 @(private = "file")
 precise_scroll :: proc(dy: f32) -> Event {
-	// platform_macos.m delivers trackpad deltas as scrollingDeltaY * 1.8 with key == 1 (precise)
-	return Event{kind = .Scroll, x = 400, y = 300, dy = dy * 1.8, key = Key_Code(1)}
+	// platform_macos.m delivers trackpad deltas as scrollingDeltaY with key == 1 (precise)
+	return Event{kind = .Scroll, x = 400, y = 300, dy = dy, key = Key_Code(1)}
 }
 
 @(test)

@@ -347,7 +347,7 @@ test_side_panes_through_app_frame :: proc(t: ^testing.T) {
 		g_app.client.dirty_version += 1
 		g_app.client.roster_version += 1
 	}
-	g_app.follow_chat_bottom = true
+	g_app.chat_follow.mode = Chat_End{}
 	spt_settle(20)
 	spt_shot("chat-files-sent")
 
@@ -592,7 +592,7 @@ test_side_panes_through_app_frame :: proc(t: ^testing.T) {
 		g_app.client.dirty_version += 1
 		g_app.client.roster_version += 1
 	}
-	g_app.follow_chat_bottom = true
+	g_app.chat_follow.mode = Chat_End{}
 	spt_settle(20)
 	spt_shot("chat-browser-sent")
 

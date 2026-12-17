@@ -977,6 +977,10 @@ term_handle_mouse_up :: proc(ts: ^Term_Session, vp: Rect, ev: Event) -> bool {
 //   3. Mouse reporting -> single batched write() of SGR/Legacy Wheel_Up / Wheel_Down
 //   4. Alt-screen (and alt_scroll enabled) -> batched Up/Down arrow keys
 //   5. Primary screen -> uncapped instant local scrollback
+// A terminal scrolls by whole lines, so it can't follow the fingers point for point. This, the curve
+// and the 14 pt per line below were tuned together.
+TERM_TRACKPAD_GAIN :: f32(1.8)
+
 term_handle_scroll :: proc(ts: ^Term_Session, vp: Rect, ev: Event) -> bool {
 	if ts == nil || ev.dy == 0 do return false
 	col, row, inside := term_pos_to_cell(ts, vp, ev.x, ev.y)
@@ -990,7 +994,7 @@ term_handle_scroll :: proc(ts: ^Term_Session, vp: Rect, ev: Event) -> bool {
 			ts.scroll_accum_px = 0
 		}
 		// Gentle velocity curve for fast trackpad momentum swipes
-		scaled_dy := ev.dy
+		scaled_dy := ev.dy * TERM_TRACKPAD_GAIN
 		ad := math.abs(scaled_dy)
 		if ad > 72.0 {
 			scaled_dy *= 2.2

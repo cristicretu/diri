@@ -521,6 +521,10 @@ Scroll_Area :: struct {
 	last_offset:       f32,
 	moved_at:          f32, // app clock of the last scroll movement (0 = never)
 	show_t:            Spring,
+	// scroll_physics.odin
+	over:              f32, // how far past an end it is drawn: above 0 past the bottom, below 0 past the top
+	stretch:           Scroll_Stretch,
+	coast:             f32, // what is left of a wheel notch
 }
 
 SCROLLBAR_LINGER :: f32(1.0) // overlay bar stays this long after scrolling stops, then fades
@@ -544,17 +548,13 @@ scroll_area_thumb_metrics :: proc(vp: Rect, sa: ^Scroll_Area) -> (track_r, thumb
 	track_r = Rect{vp.x + vp.w - 16, vp.y + 4, 16, max(0, vp.h - 8)}
 	usable_h := max(1.0, vp.h - 12.0)
 	thumb_h := clamp((vp.h / sa.content_h) * usable_h, 28.0, usable_h)
+	if sa.over != 0 do thumb_h = max(12.0, thumb_h - abs(sa.over)) // squeezed against the end it is past
 	travel = max(1.0, usable_h - thumb_h)
 	frac := sa.offset / max(max_scroll, 1.0)
 	thumb_y := vp.y + 6.0 + frac * travel
 	thumb_r = Rect{vp.x + vp.w - 14, thumb_y, 14, thumb_h}
 	visible = true
 	return
-}
-
-scroll_area_wheel :: proc(sa: ^Scroll_Area, dy: f32, viewport_h: f32) {
-	max_s := max(0, sa.content_h - viewport_h)
-	sa.offset = clamp(sa.offset - dy, 0, max_s)
 }
 
 scroll_area_pointer_down :: proc(sa: ^Scroll_Area, vp: Rect, mx, my: f32) -> bool {
@@ -604,7 +604,7 @@ draw_overlay_scrollbar :: proc(dl: ^Draw_List, vp: Rect, sa: ^Scroll_Area, mx, m
 	anim := spring_step(&sa.hover_t, dt, 0.14)
 
 	now := g_app.elapsed_sec
-	if abs(sa.offset - sa.last_offset) > 0.25 {
+	if abs(sa.offset - sa.last_offset) > 0.25 || sa.over != 0 {
 		sa.last_offset = sa.offset
 		sa.moved_at = max(now, 0.001)
 	}

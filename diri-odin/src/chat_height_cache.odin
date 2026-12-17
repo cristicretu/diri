@@ -13,6 +13,9 @@ Chat_Height_Entry :: struct {
 	key:     u64,
 	total_h: f32, // full vertical advance of the message, including trailing gap
 	rec_h:   f32, // height recorded into the message scroller (bubble / reply block)
+	text_y:  f32, // where a reply's text starts in it, under its work log (chat_anchor.odin)
+	look:    Chat_Msg_Look, // worked out in frame `seen`, when the chat was placed
+	seen:    u32,
 	waiting: bool, // laid out with an image still missing: good until the next image arrives
 	img_gen: u32,
 }
@@ -26,6 +29,10 @@ Chat_Height_Cache :: struct {
 	thread_id_buf: [64]u8,
 	thread_id_len: int,
 	entries:       [dynamic]Chat_Height_Entry,
+	frame:         u32, // counts chat_place
+	laid_w:        f32, // what the chat's whole height was last measured for (chat_place)
+	laid_sm:       Size_Metrics,
+	img_gen:       u32, // the images its heights know of (chat_images_arrived)
 }
 
 // One per split pane: a chat in a split skips its off-screen messages the same way.
@@ -34,6 +41,7 @@ g_split_h_cache: [MAX_SPLIT_PANES]Chat_Height_Cache
 chat_height_cache_bind :: proc(c: ^Chat_Height_Cache, thread_id: string, msg_count: int) {
 	if string(c.thread_id_buf[:c.thread_id_len]) != thread_id {
 		clear(&c.entries)
+		c.laid_w = 0
 		n := min(len(thread_id), len(c.thread_id_buf))
 		copy(c.thread_id_buf[:n], thread_id[:n])
 		c.thread_id_len = n
@@ -87,14 +95,12 @@ chat_height_cache_get :: proc(c: ^Chat_Height_Cache, mi: int, key: u64) -> (Chat
 	return e, e.key == key && (!e.waiting || e.img_gen == diri_os_image_gen())
 }
 
-// Whether message mi was laid out with this key but waits for an image.
-chat_height_waited :: proc(c: ^Chat_Height_Cache, mi: int, key: u64) -> bool {
-	return mi >= 0 && mi < len(c.entries) && c.entries[mi].key == key && c.entries[mi].waiting
-}
-
-chat_height_cache_put :: proc(c: ^Chat_Height_Cache, mi: int, key: u64, total_h, rec_h: f32, waiting := false) {
+chat_height_cache_put :: proc(c: ^Chat_Height_Cache, mi: int, e: Chat_Height_Entry) {
 	if mi < 0 || mi >= len(c.entries) do return
-	c.entries[mi] = Chat_Height_Entry{key = key, total_h = total_h, rec_h = rec_h, waiting = waiting, img_gen = waiting ? diri_os_image_gen() : 0}
+	e := e
+	e.look, e.seen = c.entries[mi].look, c.entries[mi].seen
+	e.img_gen = e.waiting ? diri_os_image_gen() : 0
+	c.entries[mi] = e
 }
 
 // True when [y, y+h] lies fully outside the viewport (plus margin), so it can be skipped.
@@ -113,7 +119,7 @@ test_chat_height_cache_keys_and_culling :: proc(t: ^testing.T) {
 	_, hit := chat_height_cache_get(&c, 1, k)
 	testing.expect(t, !hit, "empty cache misses")
 
-	chat_height_cache_put(&c, 1, k, 120, 104)
+	chat_height_cache_put(&c, 1, {key = k, total_h = 120, rec_h = 104})
 	e, hit2 := chat_height_cache_get(&c, 1, k)
 	testing.expect(t, hit2, "same key hits")
 	testing.expect_value(t, e.total_h, f32(120))

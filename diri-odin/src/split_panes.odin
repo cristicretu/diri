@@ -112,7 +112,6 @@ split_focus_draft :: proc(app: ^App_State, si, pi: int) {
 		split_spawn_visible_terms(app, si)
 	}
 	app.chat_scroll.offset = 0
-	app.auto_scroll_chat = false
 	app.words_sel = {}
 	app.sidebar_peeking = false
 	app.peek_sp.target = 0

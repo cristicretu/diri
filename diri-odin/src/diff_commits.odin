@@ -269,6 +269,7 @@ diff_commits_select :: proc(idx: int) {
 	ws_set(g_dc.sel_hash[:], &g_dc.sel_hash_len, c.hash)
 	if !same {
 		g_dv.scroll.offset = 0
+		g_dv.anchor = {}
 		g_dv.hscroll = 0
 		g_dv.sel = {}
 		g_dv.editing = false
@@ -399,14 +400,15 @@ diff_commits_draw_list :: proc(dl: ^Draw_List, th: ^Theme, lr: Rect, mx, my: f32
 		return false
 	}
 	g_dc.scroll.content_h = f32(len(l.commits)) * DIFF_COMMIT_ROW_H + 8
-	scroll_area_wheel(&g_dc.scroll, 0, lr.h)
+	scroll_area_clamp(&g_dc.scroll, lr.h)
+	moving := scroll_area_step(&g_dc.scroll, lr.h, dt)
 	hov_list := !blocked && rect_contains(lr, mx, my)
 	old := clip_push(dl, lr)
-	first := max(0, int(g_dc.scroll.offset / DIFF_COMMIT_ROW_H) - 1)
+	first := max(0, int(scroll_shown(&g_dc.scroll) / DIFF_COMMIT_ROW_H) - 1)
 	last := min(len(l.commits), first + int(lr.h / DIFF_COMMIT_ROW_H) + 3)
 	for i in first ..< last {
 		c := l.commits[i]
-		r := Rect{lr.x, lr.y + 4 + f32(i) * DIFF_COMMIT_ROW_H - g_dc.scroll.offset, lr.w, DIFF_COMMIT_ROW_H}
+		r := Rect{lr.x, lr.y + 4 + f32(i) * DIFF_COMMIT_ROW_H - scroll_shown(&g_dc.scroll), lr.w, DIFF_COMMIT_ROW_H}
 		rr := Rect{r.x + 6, r.y + 2, r.w - 12, r.h - 4}
 		sel := i == g_dc.selected
 		hov := hov_list && rect_contains(rr, mx, my)
@@ -440,6 +442,7 @@ diff_commits_draw_list :: proc(dl: ^Draw_List, th: ^Theme, lr: Rect, mx, my: f32
 		}
 	}
 	dl.clip = old
+	anim |= moving
 	anim |= draw_overlay_scrollbar(dl, lr, &g_dc.scroll, mx, my, th, dt)
 	return
 }
@@ -477,7 +480,7 @@ diff_commits_draw_narrow_bar :: proc(dl: ^Draw_List, th: ^Theme, r: Rect, mx, my
 diff_commits_click_list :: proc(x, y: f32) -> bool {
 	if g_dc.list_r.w <= 0 || !rect_contains(g_dc.list_r, x, y) do return false
 	if g_dc.log == nil || len(g_dc.log.commits) == 0 do return true
-	i := int((y - g_dc.list_r.y - 4 + g_dc.scroll.offset) / DIFF_COMMIT_ROW_H)
+	i := int((y - g_dc.list_r.y - 4 + scroll_shown(&g_dc.scroll)) / DIFF_COMMIT_ROW_H)
 	if i >= 0 && i < len(g_dc.log.commits) do diff_commits_select(i)
 	return true
 }
