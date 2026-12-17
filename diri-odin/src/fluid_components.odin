@@ -501,11 +501,12 @@ draw_ff_multiline_input :: proc(
 
 	if len(txt) == 0 && len(marked) == 0 {
 		field.scroll_y = 0
+		snap_caret := composer_smooth_sync_text(field, "", 0, 0, focused)
+		_ = composer_smooth_scroll_y(field, 0.0, false)
 		line_box := Rect{r.x, r.y, r.w, line_h}
-		caret_y := line_box.y + (line_box.h - caret_h) * 0.5
+		caret_local_y := (line_h - caret_h) * 0.5
 		if focused {
-			if caret_visible(r.x, caret_y, 1.5, caret_h) do draw_rect(dl, Rect{r.x, caret_y, 1.5, caret_h}, caret_col, 0.75)
-			out_ime_rect^ = {r.x, caret_y, 2, caret_h}
+			composer_smooth_draw_caret(dl, field, r, 0.0, 0.0, caret_local_y, caret_h, caret_col, out_ime_rect, snap_caret)
 			draw_text_centered_y(dl, placeholder, r.x + 5.0, line_box, pt, th.text_muted, .Regular)
 		} else {
 			draw_text_centered_y(dl, placeholder, r.x, line_box, pt, th.text_muted, .Regular)
@@ -517,6 +518,7 @@ draw_ff_multiline_input :: proc(
 	mark_start := cur_pos
 	mark_end := cur_pos + len(marked)
 	full := (len(marked) > 0) ? fmt.tprintf("%s%s%s", txt[:cur_pos], marked, txt[cur_pos:]) : txt
+	snap_caret := composer_smooth_sync_text(field, full, mark_end, len(marked), focused)
 	lines := make([dynamic]Composer_Wrapped_Line, 0, 16, context.temp_allocator)
 	avail_w := composer_wrap_w(r.w)
 	composer_wrap_lines_for_field(field, full, avail_w, pt, &lines)
@@ -555,16 +557,17 @@ draw_ff_multiline_input :: proc(
 		}
 		field.scroll_y = clamp(field.scroll_y, 0.0, max_scroll)
 	}
+	shown_scroll_y := composer_smooth_scroll_y(field, max_scroll, caret_moved)
 
-	if field == &g_app.composer_field do home_send_note_text(r, field.scroll_y) // home_send.odin
+	if field == &g_app.composer_field do home_send_note_text(r, shown_scroll_y) // home_send.odin
 	sel_lo, sel_hi, has_sel := field_sel_range(field)
 	sel_col := th.dark ? Color{0.28, 0.56, 0.98, 0.36} : Color{0.20, 0.50, 0.96, 0.24}
 
-	caret_x := r.x
-	caret_y := r.y + (line_h - caret_h) * 0.5
+	caret_local_x := f32(0.0)
+	caret_local_y := (line_h - caret_h) * 0.5
 
 	for ln, li in lines {
-		ly := r.y + f32(li) * line_h - field.scroll_y
+		ly := r.y + f32(li) * line_h - shown_scroll_y
 		line_box := Rect{r.x, ly, r.w, line_h}
 		seg := full[ln.start:ln.end]
 		visible := (ly + line_h >= r.y - 2.0 && ly <= r.y + r.h + 2.0)
@@ -590,9 +593,11 @@ draw_ff_multiline_input :: proc(
 		end_x := r.x
 		if visible {
 			if len(marked) == 0 {
+				q0 := dl.count
 				if len(seg) > 0 && !composer_draw_line_with_mentions(dl, field, full, ln.start, ln.end, end_x, line_box, pt, th.text, th) { // mention_tokens.odin
 					end_x += draw_text_centered_y(dl, seg, end_x, line_box, pt, th.text, .Regular)
 				}
+				composer_smooth_apply_line_reveals(dl, q0, field, full, ln.start, ln.end, r.x, pt)
 			} else {
 				// Prefix before IME marked range
 				if ln.start < mark_start {
@@ -632,20 +637,19 @@ draw_ff_multiline_input :: proc(
 		if li == caret_line_idx {
 			c_in_line := clamp(caret_full_pos, ln.start, ln.end)
 			cw := (c_in_line > ln.start) ? composer_line_x_at(field, full, ln.start, c_in_line, pt) : 0.0
-			caret_x = min(r.x + r.w - 2.0, r.x + cw + (c_in_line > ln.start ? 0.5 : 0.0))
-			caret_y = ly + (line_h - caret_h) * 0.5
+			caret_local_x = min(max(0.0, r.w - 2.0), cw + (c_in_line > ln.start ? 0.5 : 0.0))
+			caret_local_y = f32(li) * line_h + (line_h - caret_h) * 0.5
 		}
 	}
 
 	if focused && !has_sel {
-		if caret_visible(caret_x, caret_y, 1.5, caret_h) do draw_rect(dl, Rect{caret_x, caret_y, 1.5, caret_h}, caret_col, 0.75)
-		out_ime_rect^ = {caret_x, caret_y, 2, caret_h}
+		composer_smooth_draw_caret(dl, field, r, shown_scroll_y, caret_local_x, caret_local_y, caret_h, caret_col, out_ime_rect, snap_caret)
 	}
 
 	if max_scroll > 1.0 && content_h > 1.0 {
 		frac := clamp(r.h / content_h, 0.14, 1.0)
 		th_h := max(18.0, r.h * frac)
-		ty := r.y + (field.scroll_y / max_scroll) * (r.h - th_h)
+		ty := r.y + (shown_scroll_y / max_scroll) * (r.h - th_h)
 		sb_col := th.dark ? Color{1, 1, 1, 0.22} : Color{0, 0, 0, 0.18}
 		draw_rect(dl, Rect{r.x + r.w - 3.0, ty, 3.0, th_h}, sb_col, 1.5)
 	}
