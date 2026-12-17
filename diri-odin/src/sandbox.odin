@@ -106,7 +106,6 @@ Sandbox_Global :: struct {
 	statuses:         [Sandbox_Runtime]Sandbox_Runtime_Status,
 	tart_images:      [dynamic]Sandbox_Tart_Image,
 	no_persist:       bool, // tests: do not hit disk
-	pending_open_tab: bool, // checkout menu clicked "Settings › Sandboxes"
 }
 
 g_sandbox: Sandbox_Global

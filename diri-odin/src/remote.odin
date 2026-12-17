@@ -291,6 +291,7 @@ remote_boot :: proc(app: ^App_State) {
 		append(&g_remote.conns, remote_conn_start(h.name, lazy = true)) // no ssh until something needs the host
 		append(&g_remote.list_seen, 0)
 	}
+	sandbox_probe_async() // an installed sandbox runtime shows the machine pill
 	remote_dedupe_start() // remote_hosts_dedupe.odin: one entry per ssh destination
 	if len(g_remote.records) > 0 do sbg_mark_dirty(app, false)
 }

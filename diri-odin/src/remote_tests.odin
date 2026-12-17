@@ -790,34 +790,42 @@ test_remote_checkout_menu_layout :: proc(t: ^testing.T) {
 		delete(g_remote.hosts)
 		delete(g_remote.conns)
 	}
-	app.checkout.branch_count = 3
-	// No hosts: This Mac, Connect a host…, Local, New worktree, [Sandbox on Apple Silicon], 3 branches.
-	sb_row := sandbox_platform_supported() ? 1 : 0
+	defer delete(app.checkout.branches)
+	append(&app.checkout.branches, "main", "fix/a", "fix/b")
+	saved_menu := g_ckm.menu
+	defer g_ckm.menu = saved_menu
+	// Branch: this folder, then the branches.
+	g_ckm.menu = .Branch
 	L := ckm_layout(app)
-	testing.expect_value(t, L.count, 7 + sb_row)
-	testing.expect_value(t, L.rows[0].kind, Ckm_Kind.Machine)
-	testing.expect_value(t, L.rows[1].kind, Ckm_Kind.Connect_Host)
-	testing.expect_value(t, L.rows[2].kind, Ckm_Kind.Checkout)
-	testing.expect_value(t, ckm_initial_index(app, &L), 2)
-	for i in 1 ..< L.count do testing.expect(t, L.rows[i].y >= L.rows[i - 1].y + CKM_ROW_H)
+	testing.expect_value(t, L.count, 4)
+	testing.expect(t, !L.search, "three branches need no search")
+	testing.expect_value(t, ckm_initial_index(app, &L), 0)
+	ckm_execute(app, &L, 2)
+	testing.expect_value(t, app.checkout.mode, Checkout_Mode.New_Worktree)
+	testing.expect_value(t, checkout_selected_branch(&app.checkout), "fix/a")
+	testing.expect_value(t, ckm_initial_index(app, &L), 2) // one choice, one checkmark
+	for i in 1 ..< L.count do testing.expect(t, ckm_row(&L, i).y >= ckm_row(&L, i - 1).y + CKM_ROW_H)
 
+	// Machine: this Mac, the hosts, Connect a host….
 	append(&g_remote.hosts, Remote_Host_Entry{name = "forge"}, Remote_Host_Entry{name = "gpu-box"})
 	append(&g_remote.conns, nil, nil)
+	g_ckm.menu = .Machine
 	L = ckm_layout(app)
-	testing.expect_value(t, L.count, 9 + sb_row)
-	// Picking a host keeps the menu open and replaces the checkout rows with the host's clone.
-	testing.expect(t, ckm_execute(app, &L, 1))
+	testing.expect_value(t, L.count, 4)
+	testing.expect_value(t, ckm_initial_index(app, &L), 0)
+	testing.expect_value(t, L.rows[3].kind, Ckm_Kind.Connect_Host)
+	ckm_execute(app, &L, 1)
 	testing.expect_value(t, g_remote.machine, 1)
-	L = ckm_layout(app)
-	testing.expect_value(t, L.count, 5)
-	testing.expect_value(t, L.rows[4].kind, Ckm_Kind.Remote_Clone)
-	testing.expect_value(t, ckm_initial_index(app, &L), 4)
-	buf: [96]u8
-	testing.expect_value(t, ckm_pill_label(app, buf[:]), "forge") // no link: no branch claimed
-	testing.expect_value(t, ckm_pill_icon(), UI_Icon.Server)
-	testing.expect(t, ckm_execute(app, &L, 0))
+	testing.expect_value(t, ckm_initial_index(app, &L), 1)
+	testing.expect_value(t, remote_machine_label(app), "forge") // no link: no branch claimed
+
+	// The pills share a narrow pane without leaving it.
+	lg := Launchpad_Geom{project_pill_r = {0, 0, 150, 24}, checkout_pill_r = {158, 0, 130, 24}, has_checkout = true}
+	remote_machine_chip_layout(app, &lg, 10, 300)
+	testing.expect(t, lg.project_pill_r.x >= 9.9 && lg.checkout_pill_r.x + lg.checkout_pill_r.w <= 310.1)
+	testing.expect(t, lg.project_pill_r.x + lg.project_pill_r.w < lg.machine_pill_r.x && lg.machine_pill_r.x + lg.machine_pill_r.w < lg.checkout_pill_r.x)
+	ckm_execute(app, &L, 0)
 	testing.expect_value(t, g_remote.machine, 0)
-	testing.expect_value(t, ckm_pill_icon(), UI_Icon.Git_Branch_02)
 }
 
 @(test)
