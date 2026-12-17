@@ -35,6 +35,8 @@ typedef struct {
 
 // ── Odin FFI ─────────────────────────────────────────────────────────────────
 void diri_os_glass_set(const DiriGlassSurface *surfaces, int32_t surface_count);
+void diri_os_glass_set_pointer(float x, float y, bool active);
+void diri_os_glass_get_pointer(float *x, float *y, bool *active);
 bool diri_os_glass_available(void);
 bool diri_os_glass_interactive_avail(void);
 int32_t diri_os_glass_env_mode(void);

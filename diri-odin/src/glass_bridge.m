@@ -44,6 +44,7 @@ typedef struct {
     float dissolve_n;
     float origin[2];
     float sharp_fade[2];
+    float sharp_fade_top[4];
     float ember[4];
     float dissolve[16][8];
 } LGlassQuadUniforms;
@@ -73,6 +74,9 @@ typedef struct {
     float kind;
     float dark_mode;
     float shadow_pad;
+    float interactive;
+    float mouse_x, mouse_y;
+    float mouse_active;
     float pad_;
 } LGlassSurfU;
 
@@ -81,6 +85,9 @@ static int32_t          g_surface_count = 0;
 static int32_t          g_surf_batch[DIRI_GLASS_MAX_SURFACES];
 static int32_t          g_last_batch_count = 0;
 static int32_t          g_idle_frames = 0;
+static float            g_mouse_x = -1000.0f;
+static float            g_mouse_y = -1000.0f;
+static float            g_mouse_active = 0.0f;
 
 static id<MTLRenderPipelineState> g_pipe_down = nil;
 static id<MTLRenderPipelineState> g_pipe_blur = nil;
@@ -183,6 +190,18 @@ void diri_os_glass_set(const DiriGlassSurface *surfaces, int32_t surface_count) 
     }
 }
 
+void diri_os_glass_set_pointer(float x, float y, bool active) {
+    g_mouse_x = x;
+    g_mouse_y = y;
+    g_mouse_active = active ? 1.0f : 0.0f;
+}
+
+void diri_os_glass_get_pointer(float *x, float *y, bool *active) {
+    if (x) *x = g_mouse_x;
+    if (y) *y = g_mouse_y;
+    if (active) *active = (g_mouse_active > 0.5f);
+}
+
 bool diri_os_glass_available(void) { return true; }
 bool diri_os_glass_interactive_avail(void) { return true; }
 
@@ -269,6 +288,10 @@ static LGlassSurfU make_surf_uniforms(const DiriGlassSurface *s, id<MTLTexture> 
     u.kind = (float)s->kind;
     u.dark_mode = dark ? 1.0f : 0.0f;
     u.shadow_pad = (s->kind == DIRI_GLASS_KIND_VEV_BEHIND) ? 12.0f : 16.0f;
+    u.interactive = (s->interactive != 0) ? 1.0f : 0.0f;
+    u.mouse_x = g_mouse_x;
+    u.mouse_y = g_mouse_y;
+    u.mouse_active = g_mouse_active;
     return u;
 }
 

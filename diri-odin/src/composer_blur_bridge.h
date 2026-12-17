@@ -4,23 +4,24 @@
 #include <stdint.h>
 #include <stdbool.h>
 
-#define DIRI_COMPOSER_BLUR_MAX 4
+#define DIRI_COMPOSER_BLUR_MAX 8
 
 /* Matches Composer_Blur_Region in composer_blur.odin: 4-byte members only, logical points. */
 typedef struct {
     int32_t q0;             // first chat message quad index in g_quad_buf
     int32_t q1;             // one past last chat message quad index
-    float   strip[4];       // capture rect: x, blur_top - overscan, w, (pane_bot - (blur_top - overscan))
-    float   draw[4];        // visible composite rect: x, blur_top, w, pane_bot - blur_top
-    float   sheet[4];       // sheet rect for rounded bottom corner clip
+    float   strip[4];       // capture rect (with overscan toward the sharp side)
+    float   draw[4];        // visible composite rect
+    float   sheet[4];       // sheet rect for rounded corner clip
     float   sheet_radius;
-    float   stack_y0;       // top of floating bottom stack
-    float   box_y0;         // top of composer box
-    float   box_y1;         // bottom of composer box
+    float   stack_y0;       // bottom: top of floating stack; top: header bottom (vp.y)
+    float   box_y0;         // bottom: top of composer box; top: pane top
+    float   box_y1;         // bottom: bottom of composer box; top: header midpoint y
     float   crossfade_h;    // overlap height where sharp chat fades out
     float   bg_rgb[3];      // effective sheet color for the progressive color-gradient blend
     float   blur_scale;     // Gaussian spread multiplier (1.0 = default)
     float   dark_mode;
+    float   top_strength;   // 0 = bottom composer blur; (0..1] = top header progressive blur
 } DiriComposerBlurRegion;
 
 void    diri_os_composer_blur_set(const DiriComposerBlurRegion *regions, int32_t count);

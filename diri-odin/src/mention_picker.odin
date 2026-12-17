@@ -148,7 +148,7 @@ draw_mention_autocomplete_popup :: proc(
 	mn_glass := glass_enabled() && !glass_workspace_covered()
 	mn_tok: Glass_Token
 	if mn_glass {
-		mn_tok = glass_surface_begin(dl, GLASS_ID_MENTION, sr, 12.0, alpha = alpha)
+		mn_tok = glass_surface_begin(dl, GLASS_ID_MENTION, sr, 12.0, alpha = alpha, interactive = true)
 	} else {
 		sh_a := (th.dark ? f32(0.46) : f32(0.12)) * alpha
 		draw_shadow(dl, sr, 12.0, 22.0, 8.0, Color{0, 0, 0, sh_a})

@@ -6649,6 +6649,7 @@ app_frame :: proc "c" (
 
 	// The pointer, as each layer sees it (layers.odin). `mx`, `my` are the sheet's.
 	raw_mx, raw_my := g_app.mouse_x, g_app.mouse_y
+	glass_observe_pointer(events[:event_count], raw_mx, raw_my, width, height) // glass_experiment.odin
 	mx, my := layer_mouse(&g_app, .Sheet, raw_mx, raw_my)
 	overlay_covered := layer_blocked(&g_app, .Overlays)
 	blocked := layer_blocked(&g_app, .Sheet)
@@ -6841,17 +6842,21 @@ app_frame :: proc "c" (
 				is_foc := (pi == sp.focused)
 				hdr_cy := pr.y + (hdr_cy - sheet.y) // this pane's header row (top panes share the traffic-light baseline)
 
+				p_is_chat := row_kind(pa) != .Browser && row_kind(pa) != .Phone && row_kind(pa) != .Note && row_kind(pa) != .Diff && row_kind(pa) != .Terminal
 				// Each pane names its session; the focused one also carries the branch (toolbar.odin).
+				// Chat panes draw their header after the chat stream so scrolled content blurs softly behind it.
 				bc_x := split_pane_header_x(pr, sheet, sb_toggle_r)
 				bc_right := toolbar_pane_right(pr, sheet, g_app.split_vis.split_btn_r)
-				if is_foc && ws_btn_on {
-					ws_open := behavior_is_open(&g_app.beh, ID_WORKSPACE_POPOVER)
-					toolbar_draw_branch(&dl, &g_app, ws_btn_r, !blocked && rect_contains(ws_btn_r, mx, my), ws_open, ws_art_count, &th)
-					bc_right = ws_btn_r.x - 10.0
+				if !p_is_chat {
+					if is_foc && ws_btn_on {
+						ws_open := behavior_is_open(&g_app.beh, ID_WORKSPACE_POPOVER)
+						toolbar_draw_branch(&dl, &g_app, ws_btn_r, !blocked && rect_contains(ws_btn_r, mx, my), ws_open, ws_art_count, &th)
+						bc_right = ws_btn_r.x - 10.0
+					}
+					if pr.y <= sheet.y + 0.5 && pr.x + pr.w >= sheet.x + sheet.w - 0.5 do bc_right = update_note_toolbar_room(&g_app, bc_x, bc_right, hdr_cy, row_kind(pa) == .Diff ? 400 : 160) // update_ready.odin
+					if row_kind(pa) == .Diff do bc_right = diff_view_draw_header(&dl, &th, bc_right, pr.y, hdr_h, mx, my, blocked) - 8.0
+					anim |= toolbar_pane_header(&dl, &g_app, pi, ai, bc_x, bc_right, pr.y, hdr_h, is_foc, false, &th, mx, my, blocked, dt)
 				}
-				if pr.y <= sheet.y + 0.5 && pr.x + pr.w >= sheet.x + sheet.w - 0.5 do bc_right = update_note_toolbar_room(&g_app, bc_x, bc_right, hdr_cy, row_kind(pa) == .Diff ? 400 : 160) // update_ready.odin
-				if row_kind(pa) == .Diff do bc_right = diff_view_draw_header(&dl, &th, bc_right, pr.y, hdr_h, mx, my, blocked) - 8.0
-				anim |= toolbar_pane_header(&dl, &g_app, pi, ai, bc_x, bc_right, pr.y, hdr_h, is_foc, false, &th, mx, my, blocked, dt)
 
 				// Native WKWebView Browser preview pane!
 				if row_kind(pa) == .Browser {
@@ -6915,8 +6920,9 @@ app_frame :: proc "c" (
 				p_col_x := p_comp.x
 				p_col_w := p_comp.w
 
-				p_draw_vp, p_q0, vp_old, fade_old, p_blur := composer_blur_chat_push(&dl, p_vp, pr.y + pr.h, canvas_live_is_small(), COMPOSER_FLOAT_GAP_SPLIT, COMPOSER_FLOAT_FADE_SPLIT)
-				toolbar_top_fade(&dl, max(0, scroll_shown(p_scroll))) // toolbar.odin: no rule under the header
+				p_scroll_y := max(f32(0), scroll_shown(p_scroll))
+				p_draw_vp, p_q0, vp_old, fade_old, p_blur, p_top_blur := composer_blur_chat_push(&dl, p_vp, pr.y + pr.h, canvas_live_is_small(), COMPOSER_FLOAT_GAP_SPLIT, COMPOSER_FLOAT_FADE_SPLIT, pane_top = pr.y, scroll_y = p_scroll_y)
+				if !p_top_blur do toolbar_top_fade(&dl, p_scroll_y) // toolbar.odin: fallback alpha fade when top blur is inactive
 				p_mx, p_my := mx, my
 				mx, my := chat_float_mouse(p_vp, mx, my)
 				cy := p_vp.y + 16.0 + chat_find_room(p_live, p_scroll, is_foc ? &g_app.words_sel : nil) - scroll_shown(p_scroll) // chat_find.odin
@@ -7060,14 +7066,21 @@ app_frame :: proc "c" (
 				dl.fade = fade_old
 				dl.clip = vp_old
 				p_stack_top := p_vp.y + p_vp.h + COMPOSER_FLOAT_GAP_SPLIT
-				composer_blur_chat_end(&dl, p_blur, p_q0, cy, p_vp, p_comp, sheet_drawn_rect(sheet, width, height), 14.0, pr.y + pr.h, p_stack_top, g_app.size_tier, &th, COMPOSER_BLUR_LEAD_SPLIT)
+				composer_blur_chat_end(&dl, p_blur, p_q0, cy, p_vp, p_comp, sheet_drawn_rect(sheet, width, height), 14.0, pr.y + pr.h, p_stack_top, g_app.size_tier, &th, COMPOSER_BLUR_LEAD_SPLIT, pane_top = pr.y, scroll_y = p_scroll_y, top_blur = p_top_blur, top_lead = COMPOSER_BLUR_TOP_LEAD_SPLIT)
 				if p_live != nil && is_foc {
 					msg_actions_begin()
 					msg_actions_selection_bar(&dl, &g_app, p_vp, &th, mx, my, blocked)
 				}
 				if p_live != nil && is_foc && chat_find_targets(p_live) do chat_find_bar_draw(&dl, &g_app, p_vp, &th)
 				anim |= draw_overlay_scrollbar(&dl, p_vp, p_scroll, mx, my, &th, dt)
-				mx, my = p_mx, p_my // the pane's composer below takes the real pointer
+				mx, my = p_mx, p_my // the pane's header & composer below take the real pointer
+				if is_foc && ws_btn_on {
+					ws_open := behavior_is_open(&g_app.beh, ID_WORKSPACE_POPOVER)
+					toolbar_draw_branch(&dl, &g_app, ws_btn_r, !blocked && rect_contains(ws_btn_r, mx, my), ws_open, ws_art_count, &th)
+					bc_right = ws_btn_r.x - 10.0
+				}
+				if pr.y <= sheet.y + 0.5 && pr.x + pr.w >= sheet.x + sheet.w - 0.5 do bc_right = update_note_toolbar_room(&g_app, bc_x, bc_right, hdr_cy, 160) // update_ready.odin
+				anim |= toolbar_pane_header(&dl, &g_app, pi, ai, bc_x, bc_right, pr.y, hdr_h, is_foc, false, &th, mx, my, blocked, dt)
 
 				// Bottom composer per pane (focused pane = full interactive composer; unfocused = quiet clickable card)
 				if is_foc {
@@ -7124,31 +7137,6 @@ app_frame :: proc "c" (
 		if (active_si < 0 || is_home) && !sched_on { // a focused ⌘D draft pane draws the home launchpad + composer here
 			if is_home && active_si < 0 { // update_ready.odin: home's toolbar row is empty
 				_ = update_note_toolbar_room(&g_app, toolbar_text_x(sheet.x, sb_toggle_r), toolbar_right(sheet, width, sb_toggle_r) - 6.0, hdr_cy, 0)
-			}
-			if !is_home {
-				a := &g_app.agents[g_app.active_agent]
-				bc_x := toolbar_text_x(sheet.x, sb_toggle_r) // toolbar.odin
-				bc_right := ws_btn_r.w > 0 ? ws_btn_r.x - 10.0 : toolbar_right(sheet, width, sb_toggle_r)
-				if !active_no_composer && active_si < 0 {
-					bc_right = cvoice_draw_header_btn(&dl, &g_app, &th, active_tid, bc_right, sheet.y, hdr_h, mx, my, blocked)
-					bc_right = cua_computer_draw_header_btn(&dl, &th, active_tid, bc_right, sheet.y, hdr_h, mx, my, blocked)
-				}
-				// Subtle provenance taint pill + Reset trust button in header when thread is tainted by an external event!
-				if active_live != nil && active_live.tainted {
-					taint_w := draw_thread_taint_pill(&dl, bc_right, sheet.y, hdr_h, active_live.taint_source, &th, mx, my, blocked, &g_app.events_view.taint_hit)
-					bc_right -= taint_w
-				} else {
-					g_app.events_view.taint_hit = {}
-				}
-				bc_right = update_note_toolbar_room(&g_app, bc_x, bc_right, hdr_cy, row_kind(a) == .Diff ? 400 : 160) // update_ready.odin
-				if row_kind(a) == .Diff do bc_right = diff_view_draw_header(&dl, &th, bc_right, sheet.y, hdr_h, mx, my, blocked) - 8.0
-				// The project leads the trail only when the sidebar, which names it, is hidden.
-				anim |= toolbar_pane_header(&dl, &g_app, BC_MAIN_SLOT, g_app.active_agent, bc_x, bc_right, sheet.y, hdr_h, true, !g_app.sidebar_open, &th, mx, my, blocked, dt) // toolbar.odin
-
-				// The branch, readable, opens the workspace popover (ws_popover.odin)
-				ws_open := behavior_is_open(&g_app.beh, ID_WORKSPACE_POPOVER)
-				ws_hov := !blocked && rect_contains(ws_btn_r, mx, my)
-				if ws_btn_on do toolbar_draw_branch(&dl, &g_app, ws_btn_r, ws_hov, ws_open, ws_art_count, &th)
 			}
 
 			col_x, col_w, g_app.reply_inset = chat_column_rect(chat_wrap_sheet(chat_sheet, width, height), is_home)
@@ -7246,8 +7234,9 @@ app_frame :: proc "c" (
 				stack_top := comp_r.y - extra_above_comp - gemini_banner(active_live, comp_r, 0, g_app.locale).pad
 				comp_stack_top = min(comp_stack_top, stack_top)
 				chat_vp = Rect{sheet.x, sheet.y + hdr_h + 1, sheet.w, max(0, stack_top - (sheet.y + hdr_h + 1) - 12)}
-				chat_draw_vp, chat_q0, vp_old, fade_old, chat_blur := composer_blur_chat_push(&dl, chat_vp, sheet.y + sheet.h, canvas_live_is_small())
-				toolbar_top_fade(&dl, max(0, scroll_shown(&g_app.chat_scroll))) // toolbar.odin: no rule under the header
+				chat_scroll_y := max(f32(0), scroll_shown(&g_app.chat_scroll))
+				chat_draw_vp, chat_q0, vp_old, fade_old, chat_blur, chat_top_blur := composer_blur_chat_push(&dl, chat_vp, sheet.y + sheet.h, canvas_live_is_small(), pane_top = sheet.y, scroll_y = chat_scroll_y)
+				if !chat_top_blur do toolbar_top_fade(&dl, chat_scroll_y) // toolbar.odin: fallback alpha fade when top blur is inactive
 				mx, my := chat_float_mouse(chat_vp, mx, my)
 				if (g_app.mention_popup.open && rect_contains(g_app.mention_popup.popup_rect, mx, my)) ||
 				   (g_stash.open && rect_contains(g_stash.popover_r, mx, my)) ||
@@ -7521,7 +7510,7 @@ app_frame :: proc "c" (
 				}
 				dl.fade = fade_old
 				chat_blur_vp := Rect{chat_sheet.x, chat_vp.y, chat_sheet.w, chat_vp.h}
-				composer_blur_chat_end(&dl, chat_blur, chat_q0, cy, chat_blur_vp, comp_r, sheet_drawn_rect(sheet, width, height), 14.0, sheet.y + sheet.h, stack_top, g_app.size_tier, &th)
+				composer_blur_chat_end(&dl, chat_blur, chat_q0, cy, chat_blur_vp, comp_r, sheet_drawn_rect(sheet, width, height), 14.0, sheet.y + sheet.h, stack_top, g_app.size_tier, &th, pane_top = sheet.y, scroll_y = chat_scroll_y, top_blur = chat_top_blur)
 				if active_live != nil do msg_actions_selection_bar(&dl, &g_app, chat_vp, &th, mx, my, blocked)
 				dl.clip = vp_old
 				if active_live != nil && chat_find_targets(active_live) do chat_find_bar_draw(&dl, &g_app, chat_vp, &th)
@@ -7567,6 +7556,7 @@ app_frame :: proc "c" (
 			}
 
 			// Polished InputMessage Composer (`maJBA`) with attachments, Voice Mic/TTS, Model Switcher, Queue/Steer & Stop button
+			glass_demo_draw_backdrop(&dl, comp_r)
 			ph := is_home ? tr(g_app.locale, .Composer_Placeholder) : (comp.busy ? tr(g_app.locale, .Followup_Placeholder) : tr(g_app.locale, .Reply_Placeholder))
 			show_suggestion := !is_home && !blocked && !comp.stop && prompt_suggestion_visible(&g_app, active_live)
 			if show_suggestion do ph = ""
@@ -7594,6 +7584,32 @@ app_frame :: proc "c" (
 				comp_vp := Rect{comp_pane_r.x, sheet.y + hdr_h + 1.0, comp_pane_r.w, max(0, sheet.h - hdr_h - 1.0)}
 				anim |= cua_computer_draw_pane(&dl, &th, active_tid, comp_vp, mx, my, blocked)
 			}
+			}
+			// Draw single-pane header ON TOP of the chat stream + top progressive blur strip.
+			if !is_home {
+				a := &g_app.agents[g_app.active_agent]
+				bc_x := toolbar_text_x(sheet.x, sb_toggle_r) // toolbar.odin
+				bc_right := ws_btn_r.w > 0 ? ws_btn_r.x - 10.0 : toolbar_right(sheet, width, sb_toggle_r)
+				if !active_no_composer && active_si < 0 {
+					bc_right = cvoice_draw_header_btn(&dl, &g_app, &th, active_tid, bc_right, sheet.y, hdr_h, mx, my, blocked)
+					bc_right = cua_computer_draw_header_btn(&dl, &th, active_tid, bc_right, sheet.y, hdr_h, mx, my, blocked)
+				}
+				// Subtle provenance taint pill + Reset trust button in header when thread is tainted by an external event!
+				if active_live != nil && active_live.tainted {
+					taint_w := draw_thread_taint_pill(&dl, bc_right, sheet.y, hdr_h, active_live.taint_source, &th, mx, my, blocked, &g_app.events_view.taint_hit)
+					bc_right -= taint_w
+				} else {
+					g_app.events_view.taint_hit = {}
+				}
+				bc_right = update_note_toolbar_room(&g_app, bc_x, bc_right, hdr_cy, row_kind(a) == .Diff ? 400 : 160) // update_ready.odin
+				if row_kind(a) == .Diff do bc_right = diff_view_draw_header(&dl, &th, bc_right, sheet.y, hdr_h, mx, my, blocked) - 8.0
+				// The project leads the trail only when the sidebar, which names it, is hidden.
+				anim |= toolbar_pane_header(&dl, &g_app, BC_MAIN_SLOT, g_app.active_agent, bc_x, bc_right, sheet.y, hdr_h, true, !g_app.sidebar_open, &th, mx, my, blocked, dt) // toolbar.odin
+
+				// The branch, readable, opens the workspace popover (ws_popover.odin)
+				ws_open := behavior_is_open(&g_app.beh, ID_WORKSPACE_POPOVER)
+				ws_hov := !blocked && rect_contains(ws_btn_r, mx, my)
+				if ws_btn_on do toolbar_draw_branch(&dl, &g_app, ws_btn_r, ws_hov, ws_open, ws_art_count, &th)
 			}
 		}
 	}
@@ -7870,7 +7886,7 @@ app_frame :: proc "c" (
 			cmd_glass := glass_enabled()
 			cmd_tok: Glass_Token
 			if cmd_glass {
-				cmd_tok = glass_surface_begin(&dl, GLASS_ID_CMD_PALETTE, cr, 16.0)
+				cmd_tok = glass_surface_begin(&dl, GLASS_ID_CMD_PALETTE, cr, 16.0, interactive = true)
 			} else {
 				draw_surface(&dl, cr, 5, 16.0, &th, 3)
 			}
