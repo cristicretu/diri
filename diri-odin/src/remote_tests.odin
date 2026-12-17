@@ -795,9 +795,10 @@ test_remote_checkout_menu_layout :: proc(t: ^testing.T) {
 		delete(g_remote.conns)
 	}
 	app.checkout.branch_count = 3
-	// No hosts: This Mac, Connect a host…, Local, New worktree, 3 branches.
+	// No hosts: This Mac, Connect a host…, Local, New worktree, [Sandbox on Apple Silicon], 3 branches.
+	sb_row := sandbox_platform_supported() ? 1 : 0
 	L := ckm_layout(app)
-	testing.expect_value(t, L.count, 7)
+	testing.expect_value(t, L.count, 7 + sb_row)
 	testing.expect_value(t, L.rows[0].kind, Ckm_Kind.Machine)
 	testing.expect_value(t, L.rows[1].kind, Ckm_Kind.Connect_Host)
 	testing.expect_value(t, L.rows[2].kind, Ckm_Kind.Checkout)
@@ -807,7 +808,7 @@ test_remote_checkout_menu_layout :: proc(t: ^testing.T) {
 	append(&g_remote.hosts, Remote_Host_Entry{name = "forge"}, Remote_Host_Entry{name = "gpu-box"})
 	append(&g_remote.conns, nil, nil)
 	L = ckm_layout(app)
-	testing.expect_value(t, L.count, 9)
+	testing.expect_value(t, L.count, 9 + sb_row)
 	// Picking a host keeps the menu open and replaces the checkout rows with the host's clone.
 	testing.expect(t, ckm_execute(app, &L, 1))
 	testing.expect_value(t, g_remote.machine, 1)

@@ -486,32 +486,35 @@ term_session_spawn :: proc(ts: ^Term_Session, agent: Tui_Agent_Kind, cwd: string
 	}
 
 	argv := make([dynamic]cstring, 0, 16, context.temp_allocator)
-	switch agent {
-	case .Shell, .Generic:
-		if len(ts.open_argv) > 0 { // open_handler.odin: once, then it's an ordinary terminal
-			for a in ts.open_argv do append(&argv, strings.clone_to_cstring(a, context.temp_allocator))
-			term_clear_open_argv(ts)
-			break
-		}
-		shell_argv(&argv) // paths.odin
-	case .Gemini:
-		// Preserve historical `agy` launcher mapping for `.Gemini` in main.odin
-		append(&argv, cstring("agy"))
-	case .Claude, .Codex, .Pi, .OpenCode, .Cursor, .Amp, .Antigravity,
-	     .Aider, .Cline, .Copilot, .Devin, .Droid, .Grok, .Hermes,
-	     .Kilo, .Kimi, .Kiro, .Maki, .Qoder:
-		bin := term_manifest_binary(agent)
-		if len(bin) == 0 do return false
-		append(&argv, bin)
-		if agent == .Claude && len(ts.spawn_session_id) > 0 {
-			append(&argv, cstring("--session-id"))
-			append(&argv, strings.clone_to_cstring(ts.spawn_session_id, context.temp_allocator))
+	used_open_argv := false
+	if len(ts.open_argv) > 0 { // open_handler.odin / sandbox.odin: once, direct-exec exact argv
+		for a in ts.open_argv do append(&argv, strings.clone_to_cstring(a, context.temp_allocator))
+		term_clear_open_argv(ts)
+		used_open_argv = true
+	} else {
+		switch agent {
+		case .Shell, .Generic:
+			shell_argv(&argv) // paths.odin
+		case .Gemini:
+			// Preserve historical `agy` launcher mapping for `.Gemini` in main.odin
+			append(&argv, cstring("agy"))
+		case .Claude, .Codex, .Pi, .OpenCode, .Cursor, .Amp, .Antigravity,
+		     .Aider, .Cline, .Copilot, .Devin, .Droid, .Grok, .Hermes,
+		     .Kilo, .Kimi, .Kiro, .Maki, .Qoder:
+			bin := term_manifest_binary(agent)
+			if len(bin) == 0 do return false
+			append(&argv, bin)
+			if agent == .Claude && len(ts.spawn_session_id) > 0 {
+				append(&argv, cstring("--session-id"))
+				append(&argv, strings.clone_to_cstring(ts.spawn_session_id, context.temp_allocator))
+			}
 		}
 	}
 
 	ccwd := len(cwd) > 0 ? strings.clone_to_cstring(cwd, context.temp_allocator) : cstring("")
 	pid, mfd: i32 = -1, -1
 	ts.inj.resume_len = 0
+	if used_open_argv do ts.inj.plain = true // never append host MCP flags/sockets to direct-exec open/sandbox argv
 	full := term_inject_argv(ts, agent, argv[:]) // term_inject.odin: Diri tools, computer use, this terminal's id
 	term_pty_keep_screen(ts)
 	if diri_pty_spawn(raw_data(full), ccwd, i32(ts.primary.cols), i32(ts.primary.rows), &pid, &mfd) != 0 {

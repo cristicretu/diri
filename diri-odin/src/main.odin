@@ -1292,7 +1292,7 @@ resolve_launch_cwd :: proc(app: ^App_State, gidx: int) -> string {
 	if gidx < 0 || gidx >= app.group_count || app.groups[gidx].path_len <= 0 do return ""
 	base_path := string(app.groups[gidx].path_buf[:app.groups[gidx].path_len])
 	checkout_sync_for_path(&app.checkout, base_path)
-	if app.checkout.mode == .New_Worktree && app.checkout.is_git_repo {
+	if (app.checkout.mode == .New_Worktree || app.checkout.mode == .Sandbox) && app.checkout.is_git_repo {
 		if wt_path, ok := checkout_create_worktree(&app.checkout, base_path, context.temp_allocator); ok && len(wt_path) > 0 {
 			return wt_path
 		}
@@ -1314,8 +1314,9 @@ execute_checkout_menu_choice :: proc(app: ^App_State, idx: int) {
 		br := checkout_branch_at(&app.checkout, idx - 2)
 		if len(br) > 0 {
 			checkout_set_selected_branch(&app.checkout, br, true)
-			// Selecting a non-current branch switches to New Worktree so local dirty checkout stays untouched!
-			if br != checkout_current_branch(&app.checkout) {
+			// Selecting a non-current branch switches Local -> New Worktree so local dirty checkout stays untouched;
+			// preserve Sandbox mode when picking a base branch for a sandboxed session.
+			if br != checkout_current_branch(&app.checkout) && app.checkout.mode == .Local {
 				app.checkout.mode = .New_Worktree
 			}
 		}
@@ -2131,10 +2132,17 @@ create_terminal_session :: proc(app: ^App_State, group_idx: int = -2, agent: Tui
 		base_cwd = string(app.groups[gidx].path_buf[:app.groups[gidx].path_len])
 	}
 	want_async_wt := false
+	want_sandbox := false
 	if len(base_cwd) > 0 && len(cwd) == 0 {
 		checkout_sync_for_path(&app.checkout, base_cwd)
 		if app.checkout.mode == .New_Worktree && app.checkout.is_git_repo {
 			want_async_wt = true
+		} else if app.checkout.mode == .Sandbox && g_remote.machine == 0 && sandbox_platform_supported() {
+			sandbox_ensure_loaded()
+			if sp := sandbox_selected_profile(&g_sandbox.cfg); sp != nil {
+				want_async_wt = true
+				want_sandbox = true
+			}
 		}
 	}
 
@@ -2144,7 +2152,7 @@ create_terminal_session :: proc(app: ^App_State, group_idx: int = -2, agent: Tui
 		idx := alloc_agent_at_front(app)
 		if idx < 0 do return -1
 		a := &app.agents[idx]
-		// 0ms instant tab open: create git worktree on GCD background queue (zero UI beachball!)
+		// 0ms instant tab open: create git worktree (+ optional sandbox) on GCD background queue (zero UI beachball!)
 		a^ = Agent_Thread{
 			kind         = .Terminal,
 			term_slot    = -1,
@@ -2169,7 +2177,7 @@ create_terminal_session :: proc(app: ^App_State, group_idx: int = -2, agent: Tui
 		a.title_len = tn
 		expand_project_if_valid(app, gidx)
 		select_agent(app, idx)
-		dispatch_async_worktree_term(app, id_str, base_cwd)
+		dispatch_async_worktree_term(app, id_str, base_cwd, agent, want_sandbox, app.checkout.is_git_repo)
 		analytics_record_session(.Terminal, agent)
 		return idx
 	}
@@ -2506,7 +2514,7 @@ submit_prompt :: proc(app: ^App_State, prompt_in_raw: string, open_in_split: boo
 		}
 		if len(tid) == 0 && len(base_cwd) > 0 {
 			checkout_sync_for_path(&app.checkout, base_cwd)
-			if app.checkout.mode == .New_Worktree && app.checkout.is_git_repo && g_remote.machine == 0 {
+			if (app.checkout.mode == .New_Worktree || app.checkout.mode == .Sandbox) && app.checkout.is_git_repo && g_remote.machine == 0 {
 				// The session shows now; the prompt goes out once the worktree exists (send_instant.odin).
 				new_tid := send_instant_start(app, gidx, mid, prompt, base_cwd, app.composer_attachments[:], effort_for_spec(model_spec_by_id(mid)), open_in_split, true)
 				if !open_in_split do home_send_start(new_tid) // home_send.odin
@@ -2628,6 +2636,7 @@ close_session_at :: proc(app: ^App_State, idx: int, record_undo: bool = true) {
 		saved.is_thinking = false
 		if app.undo_closed_count >= MAX_UNDO_CLOSED {
 			evicted := app.undo_closed[0].agent
+			sandbox_on_session_archived(agent_id(&evicted))
 			if evicted.kind == .Terminal && evicted.term_slot >= 0 && evicted.term_slot < MAX_TERM_SESSIONS && app.terms[evicted.term_slot] != nil {
 				term_session_destroy(app.terms[evicted.term_slot])
 				app.terms[evicted.term_slot] = nil
@@ -2651,6 +2660,9 @@ close_session_at :: proc(app: ^App_State, idx: int, record_undo: bool = true) {
 		dterm_client_mark_closed(app, &saved, true)
 	}
 	thread_draft_closed(app, td_key_agent(app, idx), record_undo) // thread_drafts.odin
+	if !record_undo {
+		sandbox_on_session_archived(agent_id(&app.agents[idx]))
+	}
 	if app.client.connected && app.agents[idx].kind == .Chat {
 		tid := agent_id(&app.agents[idx])
 		if len(tid) == 0 && app.client.has_state && idx < len(app.client.state.threads) {
@@ -2969,6 +2981,7 @@ toggle_archive_session :: proc(app: ^App_State, idx: int) {
 	a.archived = !a.archived
 	if a.archived {
 		a.pinned = false
+		sandbox_on_session_archived(agent_id(a))
 		if si, pi := find_split_for_agent(app, idx); si >= 0 {
 			split_remove_pane(app, si, pi)
 		}
@@ -2998,6 +3011,7 @@ close_all_sessions_in_project :: proc(app: ^App_State, gidx: int) -> int {
 	for i < app.agent_count {
 		if app.agents[i].group == gidx && !app.agents[i].archived {
 			thread_draft_closed(app, td_key_agent(app, i), true) // thread_drafts.odin
+			sandbox_on_session_archived(agent_id(&app.agents[i]))
 			if app.agents[i].kind == .Terminal && app.agents[i].term_slot >= 0 && app.agents[i].term_slot < MAX_TERM_SESSIONS && app.terms[app.agents[i].term_slot] != nil {
 				term_session_destroy(app.terms[app.agents[i].term_slot])
 				app.terms[app.agents[i].term_slot] = nil
@@ -3022,6 +3036,7 @@ remove_project_group :: proc(app: ^App_State, gidx: int) {
 	for i < app.agent_count {
 		if app.agents[i].group == gidx {
 			thread_draft_closed(app, td_key_agent(app, i), false) // thread_drafts.odin
+			sandbox_on_session_archived(agent_id(&app.agents[i]))
 			if app.agents[i].kind == .Terminal && app.agents[i].term_slot >= 0 && app.agents[i].term_slot < MAX_TERM_SESSIONS && app.terms[app.agents[i].term_slot] != nil {
 				term_session_destroy(app.terms[app.agents[i].term_slot])
 				app.terms[app.agents[i].term_slot] = nil
@@ -4034,6 +4049,8 @@ compute_settings_geom :: proc(app: ^App_State, width, height: f32) -> Settings_G
 		sg.row_count = 0 // keys_settings.odin
 	case SETTINGS_TAB_MCP:
 		sg.row_count = 0 // mcpx_settings.odin
+	case SETTINGS_TAB_SANDBOXES:
+		sg.row_count = 0 // sandbox_ui.odin
 	}
 	settings_simplify_geom(&sg)
 	return sg
@@ -5268,6 +5285,8 @@ app_frame :: proc "c" (
 			if ev.key == .Escape && g_app.settings_tab == SETTINGS_TAB_HOSTS && remote_settings_escape() do continue
 			if mcpx_settings_key(&g_app, ev) do continue // mcpx_settings.odin
 			if ev.key == .Escape && mcpx_settings_escape(&g_app) do continue
+			if sandbox_settings_key(&g_app, ev) do continue // sandbox_ui.odin
+			if ev.key == .Escape && sandbox_settings_escape(&g_app) do continue
 			if ev.key == .Escape && g_app.settings_tab == 0 && behavior_is_open(&g_app.beh, ID_SETTINGS_DIALOG) && wtc_settings_escape() do continue // worktree_cleanup_ui.odin
 			if agent_defaults_settings_key(&g_app, ev) do continue // agent_defaults_ui.odin
 			if ev.key == .Escape && agent_defaults_settings_escape(&g_app) do continue // agent_defaults_ui.odin
@@ -5641,6 +5660,7 @@ app_frame :: proc "c" (
 					tfp_confirm(&g_app, int(idx))
 				} else if oid == ID_CHECKOUT_MENU && idx >= 0 && int(idx) < checkout_item_count {
 					if ckm_execute(&g_app, &ckm, int(idx)) do ckm_open(&g_app, lg.checkout_pill_r, width, height, false)
+					sandbox_open_settings_if_pending(&g_app, width, height)
 				} else if oid == ID_BROWSER_VIEWPORT_MENU {
 					browser_vp_menu_apply_row(&g_app, int(idx))
 				}
@@ -5767,6 +5787,7 @@ app_frame :: proc "c" (
 			g_app.sbsel.focus = false // typed text goes to the composer; the sidebar keys let go
 			if settings_events_text(&g_app, ev) do continue
 			if mcpx_settings_text(&g_app, ev) do continue // mcpx_settings.odin
+			if sandbox_settings_text(&g_app, ev) do continue // sandbox_ui.odin
 			if agent_defaults_settings_text(&g_app, ev) do continue // agent_defaults_ui.odin
 			if pp_field_event(&g_app, ev) do continue // project_picker.odin
 			if tfp_field_event(&g_app, ev) do continue // term_font_picker.odin
@@ -5921,6 +5942,7 @@ app_frame :: proc "c" (
 						if rect_contains(ir, ev.x, ev.y) {
 							behavior_dismiss_top(&g_app.beh)
 							if ckm_execute(&g_app, &ckm, i) do ckm_open(&g_app, lg.checkout_pill_r, width, height, false)
+							sandbox_open_settings_if_pending(&g_app, width, height)
 							break
 						}
 					}
@@ -5994,6 +6016,8 @@ app_frame :: proc "c" (
 						// phone_settings.odin
 					} else if g_app.settings_tab == SETTINGS_TAB_MCP && mcpx_settings_click(&g_app, ev.x, ev.y) {
 						// mcpx_settings.odin
+					} else if g_app.settings_tab == SETTINGS_TAB_SANDBOXES && sandbox_settings_click(&g_app, ev.x, ev.y) {
+						// sandbox_ui.odin
 					} else {
 						clicked_sel := false
 						for ri in 0 ..< set_g.row_count {
@@ -7471,12 +7495,12 @@ app_frame :: proc "c" (
 						cr := lg.checkout_pill_r
 						c_open := behavior_is_open(&g_app.beh, ID_CHECKOUT_MENU)
 						c_hov := !blocked && rect_contains(cr, mx, my)
-						is_wt := (g_app.checkout.mode == .New_Worktree)
+						is_wt := (g_app.checkout.mode == .New_Worktree || g_app.checkout.mode == .Sandbox)
 						c_fill := (c_hov || c_open) ? th.hover_fill : Color{0, 0, 0, 0}
 						c_bdr := (c_hov || c_open || is_wt) ? th.border_strong : th.border
 						draw_rect(&dl, cr, c_fill, cr.h * 0.5, c_bdr, 1.0)
 						c_ic := is_wt ? th.status_active : ((c_hov || c_open) ? th.text_secondary : th.text_muted)
-						draw_ui_icon(&dl, ckm_pill_icon(), cr.x + 13.0, cr.y + cr.h * 0.5, 11.5, c_ic)
+						draw_ui_icon(&dl, ckm_pill_icon(&g_app), cr.x + 13.0, cr.y + cr.h * 0.5, 11.5, c_ic)
 						cbuf: [96]u8
 						clbl := ckm_pill_label(&g_app, cbuf[:]) // remote_checkout.odin: "forge · main" on a host
 						draw_text_ellipsized(&dl, clbl, cr.x + 23.0, cr, max(16.0, cr.w - 45.0), 11.5, (c_hov || c_open || is_wt) ? th.text : th.text_muted, .Regular)
@@ -8061,6 +8085,7 @@ app_frame :: proc "c" (
 				tr(g_app.locale, .Computer_Use), // cua_settings.odin
 				ktr(g_app.locale, .Title), // Keyboard (keys_settings.odin)
 				mtr(g_app.locale, .Title), // MCP servers (mcpx_settings.odin)
+				sbtr(g_app.locale, .Title), // Sandboxes (sandbox_ui.odin)
 			}
 			for ni in 0 ..< SETTINGS_TAB_COUNT {
 				nr := set_g.nav_rects[ni]
@@ -8085,6 +8110,7 @@ app_frame :: proc "c" (
 				case SETTINGS_TAB_CUA: draw_ui_icon(&dl, .Mouse_Pointer, ix, iy, 13.0, ic)
 				case SETTINGS_TAB_KEYBOARD: draw_ui_icon(&dl, .Keyboard, ix, iy, 13.5, ic)
 				case SETTINGS_TAB_MCP: draw_mcp_icon(&dl, ix, iy, ic)
+				case SETTINGS_TAB_SANDBOXES: draw_ui_icon(&dl, .Package, ix, iy, 13.0, ic)
 				}
 				draw_text_ellipsized(&dl, nav_titles[ni], nr.x + 30, nr, max(0, nr.w - 40), 13.0, sel ? th.text : th.text_secondary, .Regular)
 			}
@@ -8120,6 +8146,9 @@ app_frame :: proc "c" (
 			} else if g_app.settings_tab == SETTINGS_TAB_MCP {
 				g_app.settings_update_btn_r = {}
 				anim |= mcpx_settings_draw(&dl, &g_app, set_g.pane_r, &th, mx, my, is_top, dt) // mcpx_settings.odin
+			} else if g_app.settings_tab == SETTINGS_TAB_SANDBOXES {
+				g_app.settings_update_btn_r = {}
+				anim |= sandbox_settings_draw(&dl, &g_app, set_g.pane_r, &th, mx, my, is_top, dt) // sandbox_ui.odin
 			} else if g_app.settings_tab == SETTINGS_TAB_CUA {
 				g_app.settings_update_btn_r = {}
 				anim |= cua_settings_draw(&g_app, &dl, set_g.pane_r, &th, mx, my, is_top, dt) // cua_settings.odin
@@ -8588,17 +8617,25 @@ trigger_bg_diri1_migration :: proc() {
 // ── Async 0ms Worktree Creation Worker (Eliminates Main-Thread Beachball!) ───
 
 Async_Wt_Job :: struct {
-	is_term:     bool,
-	term_id:     string,
-	group_idx:   int,
-	model_id:    string,
-	prompt:      string,
-	base_path:   string,
-	base_branch: string,
-	wt_seq:      int,
-	wt_path:     string,
-	wt_ok:       bool,
-	tid:         string, // provisional session waiting for this worktree (send_instant.odin)
+	is_term:         bool,
+	term_id:         string,
+	term_agent:      Tui_Agent_Kind,
+	group_idx:       int,
+	model_id:        string,
+	prompt:          string,
+	base_path:       string,
+	base_branch:     string,
+	wt_seq:          int,
+	wt_path:         string,
+	wt_ok:           bool,
+	is_git_repo:     bool,
+	tid:             string, // provisional session waiting for this worktree (send_instant.odin)
+	// Optional local sandbox launch (Apple Container / Tart VM)
+	use_sandbox:     bool,
+	sandbox_profile: Sandbox_Profile,
+	sandbox_id:      string,
+	sandbox_argv:    []string,
+	sandbox_ok:      bool,
 }
 
 bg_wt_launch_work :: proc "c" (ctx: rawptr) {
@@ -8606,7 +8643,13 @@ bg_wt_launch_work :: proc "c" (ctx: rawptr) {
 	defer free_all(context.temp_allocator)
 	job := cast(^Async_Wt_Job)ctx
 	if job == nil do return
-	job.wt_path, job.wt_ok = checkout_create_worktree_direct(job.base_path, job.base_branch, job.wt_seq, context.allocator)
+	if job.is_git_repo || !job.use_sandbox {
+		job.wt_path, job.wt_ok = checkout_create_worktree_direct(job.base_path, job.base_branch, job.wt_seq, context.allocator)
+	}
+	if job.use_sandbox {
+		mount_dir := (job.wt_ok && len(job.wt_path) > 0) ? job.wt_path : job.base_path
+		job.sandbox_argv, job.sandbox_id, job.sandbox_ok = sandbox_prepare_launch_argv(&job.sandbox_profile, mount_dir, job.term_agent, context.allocator)
+	}
 }
 
 bg_wt_launch_done :: proc "c" (ctx: rawptr) {
@@ -8622,6 +8665,9 @@ bg_wt_launch_done :: proc "c" (ctx: rawptr) {
 		delete(job.base_branch)
 		delete(job.wt_path)
 		delete(job.tid)
+		sandbox_profile_destroy(&job.sandbox_profile)
+		delete(job.sandbox_id)
+		sandbox_argv_free(job.sandbox_argv)
 		free(job)
 	}
 
@@ -8636,7 +8682,27 @@ bg_wt_launch_done :: proc "c" (ctx: rawptr) {
 					copy(g_app.agents[ai].term_cwd_buf[:cn], final_cwd[:cn])
 					g_app.agents[ai].term_cwd_len = cn
 				}
-				_ = ensure_terminal_spawned(&g_app, ai)
+				if job.use_sandbox && job.sandbox_ok && len(job.sandbox_argv) > 0 {
+					sandbox_ensure_loaded()
+					_ = sandbox_register_instance(&g_sandbox.cfg, Sandbox_Instance{
+						sandbox_id   = job.sandbox_id,
+						session_id   = job.term_id,
+						profile_id   = job.sandbox_profile.id,
+						profile_name = job.sandbox_profile.name,
+						runtime      = job.sandbox_profile.runtime,
+						image        = job.sandbox_profile.image,
+						worktree_dir = job.wt_ok ? job.wt_path : "",
+						repo_path    = job.wt_ok ? job.base_path : "",
+						branch       = job.base_branch,
+						running      = true,
+					})
+					sandbox_save_global()
+					g_open_argv = job.sandbox_argv
+					defer g_open_argv = nil
+					_ = ensure_terminal_spawned(&g_app, ai)
+				} else {
+					_ = ensure_terminal_spawned(&g_app, ai)
+				}
 				break
 			}
 		}
@@ -8660,20 +8726,32 @@ dispatch_async_worktree_chat :: proc(app: ^App_State, gidx: int, model_id, promp
 		base_path   = strings.clone(base_path),
 		base_branch = strings.clone(checkout_selected_branch(&app.checkout)),
 		wt_seq      = app.checkout.next_wt_seq,
+		is_git_repo = true,
 		tid         = strings.clone(tid),
 	}
 	diri_os_dispatch_async_bg(bg_wt_launch_work, bg_wt_launch_done, job)
 }
 
-dispatch_async_worktree_term :: proc(app: ^App_State, term_id, base_path: string) {
+dispatch_async_worktree_term :: proc(app: ^App_State, term_id, base_path: string, agent: Tui_Agent_Kind = .Shell, use_sandbox := false, is_git_repo := true) {
 	app.checkout.next_wt_seq += 1
 	job := new(Async_Wt_Job)
 	job^ = Async_Wt_Job{
 		is_term     = true,
 		term_id     = strings.clone(term_id),
+		term_agent  = agent,
 		base_path   = strings.clone(base_path),
 		base_branch = strings.clone(checkout_selected_branch(&app.checkout)),
 		wt_seq      = app.checkout.next_wt_seq,
+		is_git_repo = is_git_repo,
+		use_sandbox = use_sandbox,
+	}
+	if use_sandbox {
+		sandbox_ensure_loaded()
+		if p := sandbox_selected_profile(&g_sandbox.cfg); p != nil {
+			job.sandbox_profile = sandbox_profile_clone(p)
+		} else {
+			job.use_sandbox = false
+		}
 	}
 	diri_os_dispatch_async_bg(bg_wt_launch_work, bg_wt_launch_done, job)
 }
