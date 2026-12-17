@@ -670,8 +670,6 @@ search_apply_pending_jump :: proc(app: ^App_State, tid: string, vp_h: f32) -> bo
 	app.chat_scroll.offset = target
 	app.auto_scroll_chat = false
 	app.follow_chat_bottom = target >= max_off - 0.5
-	app.anchor_last_turn = false
-	app.pending_anchor_scroll = false
 	app.msg_scroller.scroll_target_active = false
 	if app.active_agent >= 0 && app.active_agent < app.agent_count {
 		app.agents[app.active_agent].saved_scroll_offset = target

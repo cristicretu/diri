@@ -49,8 +49,6 @@ chat_follow_on_send :: proc(app: ^App_State, tid: string, base_count: int) {
 	cf.send_at = time.tick_now()
 	app.follow_chat_bottom = true
 	app.auto_scroll_chat = true
-	app.anchor_last_turn = false
-	app.pending_anchor_scroll = false
 	app.msg_scroller.scroll_target_active = false
 	if si := split_active_index(app); si >= 0 { // a split follows per pane
 		sp := &app.splits[si]

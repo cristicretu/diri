@@ -277,7 +277,7 @@ fam_turn_started :: proc(th: ^Store_Thread, by: string) {
 // daemon_finish_job, after a usage limit had its say: a paused turn's reply comes when it resumes.
 fam_turn_finished :: proc(d: ^Daemon, th: ^Store_Thread, job: ^Daemon_Job) {
 	if len(th.parent_id) == 0 || th.turn_by != th.parent_id do return
-	if job.stopped_by_user || job.superseded_by_steer || th.limit.resume_at > 0 do return
+	if job.stopped_by_user || th.limit.resume_at > 0 do return
 	if job.msg_idx < 0 || job.msg_idx >= len(th.messages) do return
 	if len(strings.trim_space(th.messages[job.msg_idx].text)) == 0 do return
 	if store_find_thread(&d.state, th.parent_id) >= 0 do return // a chat: daemon_finish_job adds the message
