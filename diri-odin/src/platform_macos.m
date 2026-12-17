@@ -4006,6 +4006,59 @@ int32_t diri_os_pick_folder(char *out_buf, int32_t cap) {
     }
 }
 
+int32_t diri_os_save_file(const char *default_name, const char *ext, char *out_buf, int32_t cap) {
+    (void)ext;
+    if (!out_buf || cap <= 1) return 0;
+    @autoreleasepool {
+        NSSavePanel *panel = [NSSavePanel savePanel];
+        panel.canCreateDirectories = YES;
+        if (default_name && default_name[0]) {
+            panel.nameFieldStringValue = [NSString stringWithUTF8String:default_name];
+        }
+        panel.prompt = @"Save";
+        NSModalResponse resp = [panel runModal];
+        if (g_active_view && g_active_view.window) {
+            [g_active_view.window makeKeyAndOrderFront:nil];
+        }
+        if (resp != NSModalResponseOK || !panel.URL || panel.URL.path.length == 0) {
+            return 0;
+        }
+        const char *u = [panel.URL.path UTF8String];
+        if (!u) return 0;
+        size_t n = strlen(u);
+        if ((int32_t)n >= cap) n = (size_t)(cap - 1);
+        memcpy(out_buf, u, n);
+        out_buf[n] = '\0';
+        return (int32_t)n;
+    }
+}
+
+int32_t diri_os_pick_file(const char *ext, char *out_buf, int32_t cap) {
+    (void)ext;
+    if (!out_buf || cap <= 1) return 0;
+    @autoreleasepool {
+        NSOpenPanel *panel = [NSOpenPanel openPanel];
+        panel.canChooseFiles = YES;
+        panel.canChooseDirectories = NO;
+        panel.allowsMultipleSelection = NO;
+        panel.prompt = @"Open";
+        NSModalResponse resp = [panel runModal];
+        if (g_active_view && g_active_view.window) {
+            [g_active_view.window makeKeyAndOrderFront:nil];
+        }
+        if (resp != NSModalResponseOK || !panel.URL || panel.URL.path.length == 0) {
+            return 0;
+        }
+        const char *u = [panel.URL.path UTF8String];
+        if (!u) return 0;
+        size_t n = strlen(u);
+        if ((int32_t)n >= cap) n = (size_t)(cap - 1);
+        memcpy(out_buf, u, n);
+        out_buf[n] = '\0';
+        return (int32_t)n;
+    }
+}
+
 static bool parse_svg_hex_color(const char *s, CGFloat *r, CGFloat *g, CGFloat *b) {
     if (!s || !s[0]) return false;
     if (s[0] == '#') {

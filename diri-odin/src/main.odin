@@ -5948,6 +5948,7 @@ app_frame :: proc "c" (
 					} else if g_app.settings_tab == 0 && g_set_gen.sub == .Always_Allowed && perm_settings_click(&g_app, ev.x, ev.y) { // approvals_ui.odin
 					} else if g_app.settings_tab == 0 && g_set_gen.sub == .Worktrees && wtc_settings_click(&g_app, ev.x, ev.y) { // worktree_cleanup_ui.odin
 					} else if g_app.settings_tab == 0 && g_set_gen.sub == .Agents && agent_defaults_settings_click(&g_app, ev.x, ev.y) { // agent_defaults_ui.odin
+					} else if g_app.settings_tab == 0 && g_set_gen.sub == .Backup && backup_settings_click(&g_app, ev.x, ev.y) { // machine_backup_ui.odin
 					} else if g_app.settings_tab == 4 && (notify_settings_click(&g_app, ev.x, ev.y) || settings_preview_click(g_app.locale, g_app.voice.tts_rate, ev.x, ev.y)) {
 						// Played the completion sound / a voice sample.
 					} else if g_app.settings_tab == 2 && usage_view_handle_click(&g_app.usage_view, ev.x, ev.y) {
@@ -8152,6 +8153,7 @@ app_frame :: proc "c" (
 					case .Always_Allowed: end = perm_settings_draw(&dl, &g_app, px, row_base, pw, &th, mx, my, is_top) // approvals_ui.odin
 					case .Worktrees:      end = wtc_settings_draw(&dl, &g_app, px, row_base, pw, g_vp, &th, mx, my, is_top) // worktree_cleanup_ui.odin
 					case .Agents:         end = agent_defaults_settings_draw(&dl, &g_app, px, row_base, pw, g_vp, &th, mx, my, is_top) // agent_defaults_ui.odin
+					case .Backup:         end = backup_settings_draw(&dl, &g_app, px, row_base, pw, g_vp, &th, mx, my, is_top) // machine_backup_ui.odin
 					}
 					dl.fade = rows_fade
 					dl.clip = rows_clip
@@ -8890,6 +8892,9 @@ main :: proc() {
 		if os.args[i] == "--render-cua-onboarding" && i + 1 < len(os.args) { // welcome_render.odin
 			os.exit(cua_ob_render_main(os.args[i + 1]))
 		}
+		if os.args[i] == "--render-backup-flow" && i + 1 < len(os.args) { // welcome_render.odin
+			os.exit(backup_flow_render_main(os.args[i + 1]))
+		}
 		if os.args[i] == "--render-screensaver" && i + 1 < len(os.args) { // screensaver_render.odin
 			os.exit(screensaver_render_main(os.args[i + 1:]))
 		}
@@ -8957,6 +8962,18 @@ main :: proc() {
 		}
 		if os.args[i] == "--open-session" { // agent_cli.odin
 			os.exit(open_session_cli_main(os.args[i + 1:]))
+		}
+		if os.args[i] == "--export" { // machine_backup.odin
+			os.exit(backup_export_cli_main(os.args[i + 1:]))
+		}
+		if os.args[i] == "--import" { // machine_backup.odin
+			os.exit(backup_import_cli_main(os.args[i + 1:]))
+		}
+		if os.args[i] == "--inspect-backup" { // machine_backup.odin
+			os.exit(backup_inspect_cli_main(os.args[i + 1:]))
+		}
+		if os.args[i] == "--apply-worktrees" { // machine_backup.odin
+			os.exit(backup_apply_worktrees_cli_main(os.args[i + 1:]))
 		}
 		if os.args[i] == "--handoff-caps" { // daemon_handoff.odin
 			daemon_handoff_print_caps()

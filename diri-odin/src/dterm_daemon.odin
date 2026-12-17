@@ -778,6 +778,9 @@ dt_request :: proc(o: json.Object) -> string {
 		json_write_str(&sb, t != nil ? dterm_plain_text(t.ts, context.temp_allocator) : "")
 		if t != nil && t.ts.use_alt do dterm_screen_json(&sb, t.ts) // what a full-screen program shows
 		fmt.sbprintf(&sb, `,"pid":%d,"cols":%d,"rows":%d}`, dterm_child_pid(t), t != nil ? t.ts.primary.cols : 0, t != nil ? t.ts.primary.rows : 0)
+	case "term_flush": // machine_backup.odin: flush index.json and every .snap before archiving
+		dterm_save_all()
+		strings.write_string(&sb, `{"ev":"term_flush","ok":true}`)
 	case:
 		return fam_request(o) // dterm_family.odin
 	}

@@ -136,6 +136,7 @@ welcome_close :: proc(app: ^App_State) {
 
 // Frees what the last welcome kept (its scan, its home path).
 welcome_release :: proc() {
+	wl_backup_reset()
 	wl_plan_destroy(&wl.plan)
 	delete(wl.home)
 	wl = {}
