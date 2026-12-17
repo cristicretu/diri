@@ -39,6 +39,7 @@ g_ckm: struct {
 	menu:   Ckm_Menu,
 	field:  Text_Field,
 	scroll: f32,
+	w:      f32, // set when it opens
 }
 
 Ckm_Kind :: enum u8 {
@@ -366,18 +367,28 @@ ckm_row_text :: proc(app: ^App_State, row: Ckm_Row) -> (label, detail: string) {
 	return
 }
 
-// As wide as its longest row with a checkmark, so short names don't sit in an empty box.
+// As wide as its longest row with a checkmark, so short names don't sit in an empty box. Measuring
+// a name for the first time is slow, so this runs once per opening and only on the four branches
+// with the most letters; a wider one among the rest gets an ellipsis.
 @(private = "file")
-ckm_width :: proc(app: ^App_State, all: ^Ckm_Layout) -> f32 {
+ckm_width :: proc(app: ^App_State, L: ^Ckm_Layout) -> f32 {
 	w: f32
-	for i in 0 ..< all.count {
-		lbl, detail := ckm_row_text(app, ckm_row(all, i))
+	for row in L.rows[:L.fixed] {
+		lbl, detail := ckm_row_text(app, row)
 		rw := measure_text(lbl, 12.5, .Regular) + 1
-		if len(detail) > 0 {
-			dw := measure_text(detail, 11.0, .Regular) + 11
-			rw = max(rw + dw, rw / 0.62) // the name gives way past that share
-		}
+		if len(detail) > 0 do rw = max(rw + measure_text(detail, 11.0, .Regular) + 11, rw / 0.62) // the name gives way past that share
 		w = max(w, rw)
+	}
+	if L.count > L.fixed {
+		longest: [4]string
+		for b in app.checkout.branches {
+			for &l, i in longest do if len(b) > len(l) {
+				copy(longest[i + 1:], longest[i:3])
+				l = b
+				break
+			}
+		}
+		for l in longest do if len(l) > 0 do w = max(w, measure_text(l, 12.5, .Regular) + 1)
 	}
 	return clamp(w + ckm_text_x() + 28 + 12, CKM_MIN_W, CKM_MAX_W)
 }
@@ -391,7 +402,7 @@ ckm_popup_rect :: proc(app: ^App_State, pill: Rect, width, height: f32) -> (Rect
 	L := ckm_layout(app, height - 64.0)
 	all := len(L.query) > 0 ? ckm_layout(app, height - 64.0, true) : L
 	// Searching shortens the list but leaves the menu, and the field being typed in, where they are.
-	r := anchor_popup(pill, ckm_width(app, &all), min(height - 64.0, all.height), width, height)
+	r := anchor_popup(pill, g_ckm.w, min(height - 64.0, all.height), width, height)
 	r.h = min(r.h, L.height)
 	return r, L
 }
@@ -405,6 +416,8 @@ ckm_open :: proc(app: ^App_State, menu: Ckm_Menu, pill: Rect, width, height: f32
 	if menu == .Machine do sandbox_probe_async()
 	field_clear(&g_ckm.field)
 	g_ckm.scroll = 0
+	fresh := ckm_layout(app)
+	g_ckm.w = ckm_width(app, &fresh)
 	pr, L := ckm_popup_rect(app, pill, width, height)
 	cur := ckm_initial_index(app, &L)
 	ckm_follow(&L, cur)
