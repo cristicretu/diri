@@ -259,7 +259,7 @@ final class ChatController: UIViewController, UIScrollViewDelegate {
         voice.observe(session, entries, outbox)
         if features.contains("chatModel"), models == nil { loadModels() }
         composer.placeholder = session?.approval != nil ? "Reply to deny with a note"
-            : session?.ask != nil ? "Type your own answer..." : working ? "Queue follow-up..." : "Message..."
+            : session?.ask?.isTerminalMenu == false ? "Type your own answer..." : working ? "Queue follow-up..." : "Message..."
         if composer.text != store.draft { composer.text = store.draft }
         view.setNeedsLayout()
         if grewAbove {
@@ -296,20 +296,10 @@ final class ChatController: UIViewController, UIScrollViewDelegate {
             } else if let ask = session.ask {
                 wanted = ("ask:" + ask.id, { [weak self] in
                     QuestionCard(ask, onAnswer: { answers in
-                        self?.attempt { try await $0.answer(ask: ask.id, answers: answers, sessionID: $1) }
-                    }, onClose: {
+                        self?.attempt { try await $0.answer(ask, answers, sessionID: $1) }
+                    }, onClose: ask.isTerminalMenu ? nil : {
                         self?.attempt { try await $0.dismiss(ask: ask.id, sessionID: $1) }
                     })
-                })
-            } else if let detail = session.needsInput, let options = detail.options, !options.isEmpty {
-                // A Diri 1.0 Mac: the numbered menu in the agent's terminal.
-                let question = AgentAsk.Question(header: nil, question: detail.promptExcerpt ?? detail.summary ?? "Waiting for you",
-                                                 multiSelect: false, options: options.map { .init(label: $0) })
-                wanted = ("menu:" + question.question, { [weak self] in
-                    QuestionCard(AgentAsk(id: "menu", questions: [question]), onAnswer: { answers in
-                        guard let label = answers.first?.labels.first, let index = options.firstIndex(of: label) else { return }
-                        self?.attempt { try await $0.pickTerminalOption(index, sessionID: $1) }
-                    }, onClose: nil)
                 })
             }
         }
@@ -502,11 +492,11 @@ final class ChatController: UIViewController, UIScrollViewDelegate {
             attempt { try await $0.decide(.deny, approval: approval.id, note: words, sessionID: $1) }
             return
         }
-        if let ask = session?.ask, !words.isEmpty {
+        if let ask = session?.ask, !ask.isTerminalMenu, !words.isEmpty {
             Haptics.play(.yes)
             clearDraft()
             let answers = (card?.view as? QuestionCard)?.answers(own: words) ?? ask.questions.map { (question: $0.question, labels: [String](), text: Optional(words)) }
-            attempt { try await $0.answer(ask: ask.id, answers: answers, sessionID: $1) }
+            attempt { try await $0.answer(ask, answers, sessionID: $1) }
             return
         }
         store.draft = composer.text
@@ -714,10 +704,24 @@ final class ChatController: UIViewController, UIScrollViewDelegate {
         row.measured = (width, open, Odin.scale)
     }
 
-    /// Shows the turns within a screen of what is visible, reusing the views
-    /// of those that scrolled away.
+    /// How many turns have views, and whether more are on their way, for tests.
+    var turnsMade: Int { shown.count }
+    var isMakingTurns: Bool { !ahead.isIdle }
+
+    /// Makes the turns near the screen before they are scrolled to.
+    private lazy var ahead = FrameStepper { [weak self] in self?.tile(ahead: 1) ?? false }
+
+    /// What is on screen shows now. Turns that are only near it are made one
+    /// a frame, so a fling never pays for several at once.
     private func tile() {
-        guard columnFrame.width > 0 else { return }
+        if tile(ahead: 0) { ahead.wake() }
+    }
+
+    /// Shows the turns within a screen of what is visible, reusing the views
+    /// of those that scrolled away. Makes no more than `ahead` of those that
+    /// are not on screen yet, and says whether any are left.
+    private func tile(ahead: Int) -> Bool {
+        guard columnFrame.width > 0 else { return false }
         let reach = scroll.bounds.insetBy(dx: 0, dy: -max(scroll.bounds.height, 400))
         var low = 0, high = rows.count
         while low < high {
@@ -738,30 +742,17 @@ final class ChatController: UIViewController, UIScrollViewDelegate {
         }
         let start = Perf.on ? CACurrentMediaTime() : 0
         let before = shown.count
-        // What is on screen shows now. Turns that are only near it are made
-        // one per frame, so a fling never pays for several at once.
-        var ahead = 1
+        var ahead = ahead, more = false
         for index in wanted {
             let row = rows[index]
             if shown[row.id] == nil, row.y > scroll.bounds.maxY || row.y + row.height < scroll.bounds.minY {
-                guard ahead > 0 else { continueTiling(); continue }
+                guard ahead > 0 else { more = true; continue }
                 ahead -= 1
             }
             show(row)
         }
         if Perf.on, shown.count != before || CACurrentMediaTime() - start > 0.002 { Perf.note("tile", (CACurrentMediaTime() - start) * 1000) }
-    }
-
-    private var tiling = false
-
-    /// Comes back next frame for the turns near the screen still to be made.
-    private func continueTiling() {
-        guard !tiling else { return }
-        tiling = true
-        DispatchQueue.main.async { [weak self] in
-            self?.tiling = false
-            self?.tile()
-        }
+        return more
     }
 
     private func reuse<View: TurnView>(_ make: () -> View) -> View {

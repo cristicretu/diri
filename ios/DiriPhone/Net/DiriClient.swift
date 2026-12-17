@@ -216,8 +216,7 @@ actor DiriClient {
                 copy.sessions.removeAll { $0.id == id }
                 return copy
             }
-            // `surface` is on every row Odin sends and on none from Diri 1.0.
-            guard let session = change.session, session.surface != nil,
+            guard let session = change.session, session.origin == .odin,
                   projects?.contains(where: { $0.id == session.projectID }) != false else { return nil }
             if let index = sessions.firstIndex(where: { $0.id == session.id }) {
                 copy.sessions[index] = session

@@ -70,11 +70,13 @@ enum Odin {
         UIColor { $0.userInterfaceStyle == .dark ? UIColor(white: 1, alpha: dark) : UIColor(white: 0, alpha: light) }
     }
 
-    /// The desktop's springs: quick, no overshoot.
-    @MainActor static func animate(_ duration: TimeInterval = 0.28, _ changes: @escaping () -> Void, done: (() -> Void)? = nil) {
+    /// Moves on the desktop's spring, from wherever an earlier one had it.
+    @MainActor static func animate(_ settling: TimeInterval = 0.28, _ changes: @escaping () -> Void, done: (() -> Void)? = nil) {
         guard !UIAccessibility.isReduceMotionEnabled else { changes(); done?(); return }
-        UIView.animate(withDuration: duration, delay: 0, usingSpringWithDamping: 1, initialSpringVelocity: 0,
-                       options: [.allowUserInteraction, .beginFromCurrentState], animations: changes) { _ in done?() }
+        let animator = Spring(settling: settling).animator()
+        animator.addAnimations(changes)
+        if let done { animator.addCompletion { _ in done() } }
+        animator.startAnimation()
     }
 }
 
