@@ -16,3 +16,6 @@ overrides:
   # miniflare pins ws 8.21.0 (GHSA-37g9-w4hg-h9qr, fixed in 8.23.0). Drop this
   # once wrangler/miniflare ship ws >= 8.23.0.
   ws: ^8.23.0
+  # wrangler pulls zod 4.4.3 (GHSA-mrhx-c7xc-m3w5, fixed in 4.6.6). Drop this
+  # once wrangler ships zod >= 4.6.6.
+  zod: ^4.6.6
