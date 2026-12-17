@@ -413,12 +413,12 @@ test_diff_holds_the_hunk_while_hidden_lines_open :: proc(t: ^testing.T) {
 	sat_wheel(x, v.body_r.y + 200, v.body_r.y + 100 - y0)
 	y0, _ = sat_line_y(20, 1)
 	path := strings.clone(diff_file_display_path(&v.res.patch.files[0]))
-	v.collapsed[path] = true
+	v.collapsed[dv_key(v, path)] = true
 	v.dirty = true
 	sat_frame()
 	y1, _ = sat_line_y(20, 1)
 	testing.expectf(t, abs(y1 - y0) < 0.6, "closing the file above moved the next one by %.1f pt", y1 - y0)
-	delete_key(&v.collapsed, path)
+	delete_key(&v.collapsed, dv_key(v, path))
 	delete(path)
 	v.dirty = true
 }

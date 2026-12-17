@@ -19,7 +19,10 @@ final class ShellController: UIViewController, UIGestureRecognizerDelegate {
     private var content: UIViewController?
     private var shown: Shown?
     private let pan = UIPanGestureRecognizer()
+    /// Where the finger would have to be for the sheet to be where it was
+    /// caught, and what is still bringing it to rest.
     private var panStart: CGFloat = 0
+    private var settling: [UIViewPropertyAnimator] = []
     private var opened = false
     /// The side last felt, so a change of side taps once: while dragging, at
     /// the point where letting go would go the other way; else on the tap.
@@ -52,8 +55,12 @@ final class ShellController: UIViewController, UIGestureRecognizerDelegate {
     private var sidebarWidth: CGFloat { layout.sidebarWidth }
     /// How far the sheet slides to show the whole sidebar.
     private var reveal: CGFloat { view.safeAreaInsets.left + sidebarWidth }
+    private var travel: SheetTravel { SheetTravel(reveal: reveal, room: view.bounds.width - reveal) }
+    private static let spring = Spring(settling: 0.36)
     /// What the sheet shows, for tests.
     var shownController: UIViewController? { content }
+    /// Where the sheet is on screen, for tests.
+    var sheetPosition: CGFloat { (sheet.layer.presentation() ?? sheet.layer).frame.minX }
     /// Whether the sidebar is in sight: beside the chat, or drawn over it.
     var isSidebarOut: Bool { wide ? !sidebarHidden : progress > 0.5 }
 
@@ -149,6 +156,7 @@ final class ShellController: UIViewController, UIGestureRecognizerDelegate {
     private func arrange(_ mode: ShellLayout.Mode) {
         defer { placedMode = mode }
         guard let before = placedMode, before != mode else { return }
+        stopSettling()
         sheet.layer.removeAllAnimations()
         if mode == .drawer {
             progress = 0
@@ -222,17 +230,26 @@ final class ShellController: UIViewController, UIGestureRecognizerDelegate {
         if open { view.endEditing(true) }
         feel(open)
         let target: CGFloat = open ? 1 : 0
-        let distance = abs(target - progress) * reveal
-        let speed = distance > 1 ? min(abs(velocity) / distance, 30) : 0
         cover.isHidden = false
         guard !UIAccessibility.isReduceMotionEnabled else { progress = target; place(); return }
-        UIView.animate(withDuration: 0.36, delay: 0, usingSpringWithDamping: 1, initialSpringVelocity: speed,
-                       options: [.allowUserInteraction, .beginFromCurrentState]) {
+        let spring = Self.spring, position = progress * reveal
+        let speed = travel.velocity(finger: velocity, at: position, spring: spring)
+        let animator = spring.animator(start: spring.start(speed, distance: target * reveal - position))
+        animator.addAnimations {
             self.progress = target
             // The hairline and the rounding stay until the sheet has landed.
             self.place()
             if !open { self.sheet.layer.cornerRadius = 0 }
         }
+        animator.addCompletion { [weak self, weak animator] _ in self?.settling.removeAll { $0 === animator } }
+        settling.append(animator)
+        animator.startAnimation()
+    }
+
+    /// Leaves the sheet where it is on screen.
+    private func stopSettling() {
+        settling.forEach { $0.stopAnimation(true) }
+        settling = []
     }
 
     private func feel(_ open: Bool) {
@@ -246,22 +263,31 @@ final class ShellController: UIViewController, UIGestureRecognizerDelegate {
     @objc private func panned(_ gesture: UIPanGestureRecognizer) {
         switch gesture.state {
         case .began:
-            // Catch a sheet that is still moving where it is on screen.
-            if let layer = sheet.layer.presentation() { progress = min(max(layer.frame.minX / reveal, 0), 1) }
-            sheet.layer.removeAllAnimations()
-            panStart = progress
             Haptics.prepare()
+            catchSheet()
             view.endEditing(true)
-        case .changed:
-            let moved = panStart + gesture.translation(in: view).x / reveal
-            progress = moved > 1 ? 1 + (moved - 1) * 0.15 : max(0, moved)
-            feel(progress > 0.5)
-            place()
-        case .ended, .cancelled:
-            let velocity = gesture.velocity(in: view).x
-            setOpen(progress + velocity * 0.15 / reveal > 0.5, velocity: velocity)
+        case .changed: pull(by: gesture.translation(in: view).x)
+        case .ended, .cancelled: letGo(velocity: gesture.velocity(in: view).x)
         default: break
         }
+    }
+
+    /// Catches a sheet that may still be moving, where it is on screen.
+    func catchSheet() {
+        let position = sheetPosition
+        stopSettling()
+        panStart = travel.finger(position: position)
+        pull(by: 0)
+    }
+
+    func pull(by distance: CGFloat) {
+        progress = travel.position(finger: panStart + distance) / reveal
+        feel(progress > 0.5)
+        place()
+    }
+
+    func letGo(velocity: CGFloat) {
+        setOpen(progress + velocity * 0.15 / reveal > 0.5, velocity: velocity)
     }
 
     func gestureRecognizerShouldBegin(_ gesture: UIGestureRecognizer) -> Bool {
@@ -318,7 +344,7 @@ final class ShellController: UIViewController, UIGestureRecognizerDelegate {
         let id = model.selectedSessionID
         let session = id.flatMap(model.session)
         let next: Shown = if let id {
-            .session(id, terminal: asTerminal.contains(id) || session.map { $0.surface.map { $0 != "chat" } ?? ($0.kind.id == AgentKind.shell.id || $0.isNote) } ?? false)
+            .session(id, terminal: asTerminal.contains(id) || session.map { $0.surface != .chat } ?? false)
         } else { .new(newCount) }
         if next != shown { show(next) }
 
@@ -392,7 +418,7 @@ final class ShellController: UIViewController, UIGestureRecognizerDelegate {
                     (self?.content as? ChatController)?.openFind()
                 },
             ]
-            if model.liveFeatures.contains("chatPermission"), session.surface == "chat" {
+            if model.liveFeatures.contains("chatPermission"), session.isOdinChat {
                 let current = session.permMode ?? "auto"
                 let modes: [(id: String, title: String)] = [
                     ("full", "Full access"),
@@ -413,7 +439,7 @@ final class ShellController: UIViewController, UIGestureRecognizerDelegate {
             }
             parts.append(UIMenu(options: .displayInline, children: chatActions))
         }
-        if session.surface == nil, session.kind.id != AgentKind.shell.id, !session.isNote {
+        if session.hasAgentTerminal {
             let terminal = asTerminal.contains(session.id)
             parts.append(UIAction(title: terminal ? "Show as chat" : "Show terminal") { [weak self] _ in
                 guard let self else { return }

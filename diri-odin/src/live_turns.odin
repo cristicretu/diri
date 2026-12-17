@@ -311,7 +311,7 @@ send_wants_steer :: proc(d: ^Daemon, mode: string) -> bool {
 	case "queue": return false
 	case "steer": return true
 	}
-	return d.state.prefs.followup_mode == 1
+	return d.state.prefs.followup_mode == .Steer
 }
 
 // The one way a message for an existing thread leaves. `steer`: don't wait for the turn to end.

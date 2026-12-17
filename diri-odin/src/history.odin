@@ -565,7 +565,7 @@ history_action_for :: proc(r: ^Hist_Row, alt: bool) -> Hist_Action {
 // `codex resume <id>`. Empty when the agent or id cannot be resumed safely.
 history_resume_argv :: proc(r: ^Hist_Row, allocator := context.temp_allocator) -> []string {
 	argv: [6]cstring
-	n := diri1_build_resume_argv(r.agent, r.sid, &argv, allocator)
+	n := agent_resume_argv(r.agent, r.sid, &argv, allocator)
 	if n < 3 do return nil // no id: that would start a new session, not resume this one
 	out := make([]string, n, allocator)
 	for i in 0 ..< n do out[i] = string(argv[i])

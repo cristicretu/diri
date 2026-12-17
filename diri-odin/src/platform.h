@@ -275,6 +275,7 @@ int32_t diri_os_sprites_count(void);
 bool diri_os_marks_supported(void);
 double diri_os_media_time(void); // CACurrentMediaTime: the working mark's one clock
 void diri_os_headless_images_async(void);
+void diri_os_headless_images_hold(bool on);
 double diri_os_headless_gpu_ms(int32_t quad_count, float logical_w, float logical_h, float sx, float sy, float sw, float sh, int32_t reps);
 void diri_os_marks_set(const DiriMark *marks, int32_t n);
 /* Archived rows crumbling (archive_dissolve.odin): n rows of 8 floats (x, y, w, h, q0, q1, progress,
@@ -446,6 +447,7 @@ int32_t diri_os_agy_load_conversations(
 );
 // Async image atlas loader for Markdown ![alt](url) previews:
 // Returns 1 if ready (populates out_w/out_h/u0..v1), 0 if loading, -1 if failed.
+uint32_t diri_os_image_gen(void); // changes whenever an image finishes loading
 int32_t diri_os_image_slot(
     const char *url,
     float *out_w,

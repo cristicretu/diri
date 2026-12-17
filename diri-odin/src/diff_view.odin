@@ -124,7 +124,7 @@ Diff_View :: struct {
 	ctree:        Ftree,
 	ctree_serial: u64,
 	crows:        [dynamic]Ftree_Row,
-	ccollapsed:   map[string]bool,
+	ccollapsed:   map[Path_Key]bool, // folded folders (path_keys.odin)
 	crows_dirty:  bool,
 	mode_r:       [2]Rect,
 	// Row table
@@ -133,8 +133,8 @@ Diff_View :: struct {
 	file_row:   [dynamic]int,
 	stops:      [dynamic]int, // rows J / K step through: each file header, then its later hunks
 	gaps:       [dynamic]Diff_Gap,
-	expand:     map[string][2]i32, // "path#k" -> revealed {top, bot}
-	collapsed:  map[string]bool,
+	expand:     map[Path_Key][2]i32, // a gap -> revealed {top, bot}
+	collapsed:  map[Path_Key]bool, // folded files
 	dirty:      bool,
 	built_w:    f32,
 	num_cols:   int,
@@ -454,9 +454,8 @@ diff_first_visible_row :: proc(row_y: []f32, y: f32) -> int {
 	return lo
 }
 
-@(private = "file")
-dv_key :: proc(path: string, k: i32) -> string {
-	return fmt.tprintf("%s#%d", path, k)
+dv_key :: proc(v: ^Diff_View, path: string, k: i32 = 0) -> Path_Key {
+	return path_key(path_root(string(v.cwd[:v.cwd_len])), path, k)
 }
 
 @(private = "file")
@@ -598,7 +597,7 @@ diff_view_build_rows :: proc(v: ^Diff_View, width: f32) {
 		append(&v.file_row, len(v.rows))
 		append(&v.stops, len(v.rows))
 		dv_push_row(v, Diff_Row{kind = .File, file = fi32})
-		if v.collapsed[path] {
+		if v.collapsed[dv_key(v, path)] {
 			dv_push_row(v, Diff_Row{kind = .Spacer, file = fi32, h = 8})
 			continue
 		}
@@ -617,7 +616,7 @@ diff_view_build_rows :: proc(v: ^Diff_View, width: f32) {
 			gap_shown := false
 			stop := -1
 			if hi_new := h.new_start - 1; hi_new >= lo && h.new_start > 0 {
-				ex := v.expand[dv_key(path, k)]
+				ex := v.expand[dv_key(v, path, k)]
 				gap_shown = dv_emit_gap(v, fi32, f, Diff_Gap{
 					file = fi32, k = k, new_lo = lo, new_hi = hi_new, delta = h.old_start - h.new_start,
 					top = ex[0], bot = ex[1], heading = dv_hunk_heading(h.header),
@@ -676,7 +675,7 @@ diff_view_build_rows :: proc(v: ^Diff_View, width: f32) {
 			lo := lh.new_start + lh.new_count
 			k := i32(f.hunk_count)
 			if lo <= f.ctx_n {
-				ex := v.expand[dv_key(path, k)]
+				ex := v.expand[dv_key(v, path, k)]
 				_ = dv_emit_gap(v, fi32, f, Diff_Gap{
 					file = fi32, k = k, new_lo = lo, new_hi = f.ctx_n, delta = lh.old_start + lh.old_count - lo,
 					top = ex[0], bot = ex[1],
@@ -1103,7 +1102,7 @@ diff_view_set_mode :: proc(app: ^App_State, mode: Diff_Mode) {
 
 @(private = "file")
 dv_ctree_open :: proc(t: ^Ftree, node: i32, ud: rawptr) -> bool {
-	return !g_dv.ccollapsed[t.nodes[node].path]
+	return !g_dv.ccollapsed[dv_key(&g_dv, t.nodes[node].path)]
 }
 
 // The Changes list as a tree, rebuilt when a new result lands or a folder toggles.
@@ -1374,7 +1373,7 @@ diff_view_draw :: proc(dl: ^Draw_List, th: ^Theme, app: ^App_State, pane: Rect, 
 			n := &v.ctree.nodes[row.node]
 			r := Rect{lr.x, lr.y + f32(i) * FV_ROW_H - scroll_shown(&v.list), list_w, FV_ROW_H}
 			if n.entry < 0 {
-				fv_draw_tree_row(dl, th, r, row.depth, row.name, "", true, !v.ccollapsed[n.path], 0, 0, 0, false, false, hov_list && rect_contains(r, mx, my), hov_list)
+				fv_draw_tree_row(dl, th, r, row.depth, row.name, "", true, !v.ccollapsed[dv_key(v, n.path)], 0, 0, 0, false, false, hov_list && rect_contains(r, mx, my), hov_list)
 				continue
 			}
 			f := &p.files[n.entry]
@@ -1685,7 +1684,7 @@ dv_draw_file_header :: proc(dl: ^Draw_List, th: ^Theme, v: ^Diff_View, fi: i32, 
 	draw_rect(dl, r, bg)
 	draw_rect(dl, Rect{r.x, r.y + r.h - 1, r.w, 1}, th.border)
 	path := diff_file_display_path(f)
-	collapsed := v.collapsed[path]
+	collapsed := v.collapsed[dv_key(v, path)]
 	hov := !blocked && rect_contains(r, mx, my)
 	if collapsed {
 		draw_ui_icon(dl, .Chevron_Right, r.x + 16, r.y + r.h * 0.5, 12, hov ? th.text : th.text_muted)
@@ -1964,11 +1963,7 @@ diff_view_event :: proc(app: ^App_State, ev: Event) -> bool {
 			if i >= 0 && i < len(v.crows) {
 				n := &v.ctree.nodes[v.crows[i].node]
 				if n.entry < 0 {
-					if _, has := v.ccollapsed[n.path]; has {
-						v.ccollapsed[n.path] = !v.ccollapsed[n.path]
-					} else {
-						v.ccollapsed[strings.clone(n.path)] = true
-					}
+					path_keys_toggle(&v.ccollapsed, dv_key(v, n.path))
 					v.crows_dirty = true
 				} else if int(ev.key) >= 2 {
 					// Double-click: open the file itself.
@@ -2052,19 +2047,14 @@ diff_view_event :: proc(app: ^App_State, ev: Event) -> bool {
 		diff_nav_here(v, ri)
 		#partial switch row.kind {
 		case .File:
-			path := diff_file_display_path(&p.files[row.file])
-			if _, has := v.collapsed[path]; has {
-				v.collapsed[path] = !v.collapsed[path]
-			} else {
-				v.collapsed[strings.clone(path)] = true
-			}
+			path_keys_toggle(&v.collapsed, dv_key(v, diff_file_display_path(&p.files[row.file])))
 			v.dirty = true
 			return true
 		case .Gap:
 			g := v.gaps[row.a]
 			f := &p.files[row.file]
 			if f.ctx_first < 0 do return true
-			key := dv_key(diff_file_display_path(f), g.k)
+			key := dv_key(v, diff_file_display_path(f), g.k)
 			ex := v.expand[key]
 			bx := v.body_r.x + 8
 			up := ev.x < bx + 20 && int(g.k) < f.hunk_count
@@ -2077,11 +2067,7 @@ diff_view_event :: proc(app: ^App_State, ev: Event) -> bool {
 			case:
 				ex[0] = g.new_hi - g.new_lo + 1
 			}
-			if _, has := v.expand[key]; has {
-				v.expand[key] = ex
-			} else {
-				v.expand[strings.clone(key)] = ex
-			}
+			path_keys_set(&v.expand, key, ex)
 			v.dirty = true
 			return true
 		case .Comment:

@@ -2048,6 +2048,7 @@ words_layout_or_draw_whole :: proc(
 			curl := strings.clone_to_cstring(blk.url, context.temp_allocator)
 			nat_w, nat_h, u0, v0, u1, v1: f32
 			st := diri_os_image_slot(curl, &nat_w, &nat_h, &u0, &v0, &u1, &v1)
+			if st != 1 do g_words_img_waits += 1
 			alt_lbl := len(blk.lang) > 0 ? blk.lang : blk.url
 			if st == 1 && nat_w > 0 && nat_h > 0 {
 				max_iw := min(w, 440.0)

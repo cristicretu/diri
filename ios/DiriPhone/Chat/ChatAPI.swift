@@ -251,6 +251,14 @@ extension DiriClient {
                                        body: ["id": ask, "answers": list]))
     }
 
+    /// However the agent that asked is answered.
+    func answer(_ ask: AgentAsk, _ answers: [(question: String, labels: [String], text: String?)], sessionID: String) async throws {
+        guard ask.isTerminalMenu else { return try await answer(ask: ask.id, answers: answers, sessionID: sessionID) }
+        guard let label = answers.first?.labels.first,
+              let index = ask.questions.first?.options.firstIndex(where: { $0.label == label }) else { return }
+        try await input(Array(String(index + 1).utf8), to: sessionID, batchID: UUID().uuidString)
+    }
+
     func stop(sessionID: String) async throws {
         _ = try await send(try request("/api/session/\(escape(sessionID))/stop", method: "POST"))
     }

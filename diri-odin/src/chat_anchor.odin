@@ -1,7 +1,5 @@
 package diri
 
-import "core:strings"
-
 // The chat stays on the line being read, whatever changes height: a resize, a split divider, the
 // sidebar, a reply streaming further up, older messages joining above, or another chat in between
 // (scroll_anchor.odin has the rule). The anchor is the first message in view that isn't all but gone.
@@ -150,29 +148,17 @@ msg_look :: proc(app: ^App_State, live: ^Store_Thread, mi: int, cl: ^Chat_Lay, g
 	last := mi == len(live.messages) - 1
 	if cl.split {
 		k.live = live.running && last
-		k.key = chat_msg_height_key(m, cl.w, cl.sm.body_pt, k.live, false)
+		k.key = chat_msg_height_key(m, cl.w, cl.sm.body_pt, k.live, false, cl.reply_inset)
 		return
 	}
 	k.live = mi == grp_live
-	k.key = chat_msg_height_key(m, cl.w - cl.reply_inset, cl.sm.body_pt, k.live, len(m.steps) > 0 && msg_steps_is_open(m, k.live))
+	k.key = chat_msg_height_key(m, cl.w, cl.sm.body_pt, k.live, len(m.steps) > 0 && msg_steps_is_open(m, k.live), cl.reply_inset)
 	k.key = group_height_salt(k.key, app, m, k.live && !last)
 	k.head = m.from_user ? Reply_Head.First : reply_head_kind(live.messages[:], mi, live.model_id)
 	k.ends = m.from_user ? true : reply_run_ends(live.messages[:], mi, live.id, live.model_id, grp_live)
 	if !m.from_user do k.key = reply_meta_key(reply_head_key(k.key, k.head), k.ends)
 	k.key = subagents_height_key(k.key, live.id, mi)
 	return
-}
-
-// A picture in the text changes the height when it arrives. By the byte: a reply can be 200 KB.
-@(private = "file")
-has_image :: proc(s: string) -> bool {
-	for at := 0; at < len(s); {
-		k := strings.index_byte(s[at:], '!')
-		if k < 0 do return false
-		at += k + 1
-		if at < len(s) && s[at] == '[' do return true
-	}
-	return false
 }
 
 // The message's height, measured unless it is known. Kept, except for what changes as it is drawn.
@@ -182,9 +168,10 @@ chat_msg_height :: proc(app: ^App_State, live: ^Store_Thread, mi: int, cl: ^Chat
 	if reply_steered_away(m, cl.split ? live.running && last : mi == grp_live, live.id, mi) do return {}
 	k := chat_msg_look(app, live, mi, cl, grp_live)
 	if e, ok := chat_height_cache_get(cl.cache, mi, k.key); ok do return e
+	waits := g_words_img_waits
 	h, text_y := measure_chat_message(live, mi, cl.w, cl.sm, th, cl.split, cl.reply_inset, grp_live)
-	e := Chat_Height_Entry{key = k.key, total_h = h, rec_h = m.from_user && !cl.split ? h - USER_TURN_GAP : max(24.0, h), text_y = text_y}
-	if !k.live && !(live.running && last) && !m.mention.pending && !m.mention.failed && !has_image(m.text) {
+	e := Chat_Height_Entry{key = k.key, total_h = h, rec_h = m.from_user && !cl.split ? h - USER_TURN_GAP : max(24.0, h), text_y = text_y, waiting = g_words_img_waits != waits}
+	if !k.live && !(live.running && last) && !m.mention.pending && !m.mention.failed {
 		chat_height_cache_put(cl.cache, mi, e)
 	}
 	return e
@@ -196,6 +183,27 @@ chat_lay :: proc(c: ^Chat_Height_Cache, w: f32, sm: Size_Metrics, split: bool, r
 	return {cache = c, w = w, sm = sm, split = split, reply_inset = reply_inset}
 }
 
+// An image came in: the messages that had one missing are measured again, so this frame is placed with
+// their real heights. The selection moves along with what grew above the view. True when there were any.
+@(private = "file")
+chat_images_arrived :: proc(app: ^App_State, live: ^Store_Thread, cl: ^Chat_Lay, sa: ^Scroll_Area, sel: ^Words_Selection, th: ^Theme) -> (any: bool) {
+	c := cl.cache
+	gen := diri_os_image_gen()
+	if c.img_gen == gen do return false
+	c.img_gen = gen
+	grp_live := cl.split ? -1 : group_live_idx(live)
+	y := (cl.split ? f32(16.0) : 18.0) - sa.offset
+	for i in chat_from(live) ..< len(live.messages) {
+		was := c.entries[i]
+		y += was.total_h
+		if !was.waiting do continue
+		any = true
+		e := chat_msg_height(app, live, i, cl, grp_live, th)
+		if sel != nil && y <= 0 && e.key == was.key do words_sel_shift(sel, e.total_h - was.total_h)
+	}
+	return
+}
+
 // Once a frame, before the chat is drawn: its height if that is out of date, then its offset. `follow`:
 // it shows its end. `hold`: something else is moving it.
 chat_place :: proc(app: ^App_State, a: ^Agent_Thread, live: ^Store_Thread, cl: ^Chat_Lay, sa: ^Scroll_Area, sel: ^Words_Selection, vp_h: f32, th: ^Theme, code_lines: []string, follow, hold, measure: bool) {
@@ -205,7 +213,8 @@ chat_place :: proc(app: ^App_State, a: ^Agent_Thread, live: ^Store_Thread, cl: ^
 		c.frame = max(1, c.frame + 1)
 		chat_open_fill(app, live, cl, th, vp_h, whole = !follow && a.has_saved_scroll) // chat_open.odin
 	}
-	if measure || sa.content_h <= 1.0 || c.laid_w != cl.w || c.laid_sm != cl.sm {
+	arrived := live != nil && chat_images_arrived(app, live, cl, sa, sel, th)
+	if measure || arrived || sa.content_h <= 1.0 || c.laid_w != cl.w || c.laid_sm != cl.sm {
 		sa.content_h = measure_chat_content_height(app, a, live, cl.w, cl.sm, th, cl.split, code_lines, cl.reply_inset, c)
 		c.laid_w, c.laid_sm = cl.w, cl.sm
 	}

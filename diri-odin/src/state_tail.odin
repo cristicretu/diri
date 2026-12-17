@@ -33,15 +33,34 @@ STATE_TAIL_MAX :: 12 // messages
 STATE_PAGE_BYTES :: 96 << 10
 
 State_Tail :: struct {
-	sent: ^map[string]u64, // what the last broadcast said each chat hashes to; nil = send every tail
+	sent: ^map[string]State_Chain, // what the last broadcast said each chat hashes to; nil = send every tail
 }
 
 // What the daemon said about a chat's messages in the last state (client side).
 Thread_Wire :: struct {
 	tailed: bool,
 	from:   int, // first message in the line
-	prefix: u64, // chain over messages[:from]
-	all:    u64, // chain over all of them
+	prefix: State_Chain, // over messages[:from]
+	all:    State_Chain, // over all of them
+}
+
+// What a run of messages hashes to. `refs` covers Store_Message.att_refs, which the first chain never
+// did. It travels on its own so that apps and daemons of different versions still agree on `msgs`:
+// nil from a daemon that doesn't send it, and then it isn't compared.
+State_Chain :: struct {
+	msgs: u64,
+	refs: Maybe(u64),
+}
+
+STATE_CHAIN_START :: State_Chain{0, u64(0)}
+
+@(private = "file")
+chain_same :: proc(a, b: State_Chain) -> bool {
+	// A copy fetched from an older daemon says nothing about refs: fetched again when this one does.
+	if a.msgs != b.msgs do return false
+	rb, sent := b.refs.?
+	ra, known := a.refs.?
+	return !sent || (known && ra == rb)
 }
 
 @(private = "file")
@@ -50,7 +69,8 @@ mix_str :: #force_inline proc(h: u64, s: string) -> u64 {
 	return xxhash.XXH3_64_with_seed(transmute([]u8)s, h ~ u64(len(s)) * 0x9E3779B97F4A7C15)
 }
 
-// Chain value after message `m`. Covers everything store_message_write_json writes.
+// Chain value after message `m`. Covers everything store_message_write_json writes but att_refs
+// (State_Chain).
 store_message_chain :: proc(h: u64, m: ^Store_Message) -> u64 {
 	n := [4]u64{h, (m.from_user ? 1 : 0) | u64(len(m.steps)) << 1, u64(m.started_at), u64(m.worked_secs)}
 	x := xxhash.XXH3_64_with_seed((transmute([^]u8)&n)[:size_of(n)], 0)
@@ -73,9 +93,14 @@ store_message_chain :: proc(h: u64, m: ^Store_Message) -> u64 {
 	return x
 }
 
-store_messages_chain :: proc(h: u64, msgs: []Store_Message) -> u64 {
+store_messages_chain :: proc(h: State_Chain, msgs: []Store_Message) -> State_Chain {
 	x := h
-	for &m in msgs do x = store_message_chain(x, &m)
+	refs, known := h.refs.?
+	for &m in msgs {
+		x.msgs = store_message_chain(x.msgs, &m)
+		refs = (refs ~ u64(m.att_refs)) * 0x9E3779B97F4A7C15 + 1
+	}
+	if known do x.refs = refs
 	return x
 }
 
@@ -101,7 +126,7 @@ state_tail_from :: proc(msgs: []Store_Message) -> int {
 state_tail_write :: proc(sb: ^strings.Builder, t: ^Store_Thread, tail: ^State_Tail) -> (from: int) {
 	if tail == nil do return 0
 	from = state_tail_from(t.messages[:])
-	prefix := store_messages_chain(0, t.messages[:from])
+	prefix := store_messages_chain(STATE_CHAIN_START, t.messages[:from])
 	all := store_messages_chain(prefix, t.messages[from:])
 	if tail.sent != nil {
 		if was, ok := tail.sent[t.id]; ok && was == all {
@@ -112,7 +137,7 @@ state_tail_write :: proc(sb: ^strings.Builder, t: ^Store_Thread, tail: ^State_Ta
 			tail.sent[strings.clone(t.id)] = all
 		}
 	}
-	fmt.sbprintf(sb, `,"msg_from":%d,"msg_prefix":"%x","msg_all":"%x"`, from, prefix, all)
+	fmt.sbprintf(sb, `,"msg_from":%d,"msg_prefix":"%x","msg_all":"%x","refs_prefix":"%x","refs_all":"%x"`, from, prefix.msgs, all.msgs, prefix.refs.?, all.refs.?)
 	return
 }
 
@@ -139,7 +164,8 @@ daemon_history_line :: proc(d: ^Daemon, tid: string, to: int, allocator := conte
 		from -= 1
 		bytes += message_bytes(&msgs[from])
 	}
-	fmt.sbprintf(&sb, `,"from":%d,"to":%d,"prefix":"%x","messages":[`, from, to, store_messages_chain(0, msgs[:from]))
+	prefix := store_messages_chain(STATE_CHAIN_START, msgs[:from])
+	fmt.sbprintf(&sb, `,"from":%d,"to":%d,"prefix":"%x","refs_prefix":"%x","messages":[`, from, to, prefix.msgs, prefix.refs.?)
 	for &m, i in msgs[from:] {
 		if i > 0 do strings.write_byte(&sb, ',')
 		store_message_write_json(&sb, &m)
@@ -152,9 +178,10 @@ daemon_history_line :: proc(d: ^Daemon, tid: string, to: int, allocator := conte
 
 // Hashes travel as text: JSON numbers are read as floats and lose the low bits.
 @(private = "file")
-json_obj_hash :: proc(obj: json.Object, key: string) -> u64 {
-	v, _ := strconv.parse_u64_of_base(json_obj_str(obj, key, ""), 16)
-	return v
+json_obj_chain :: proc(obj: json.Object, msgs, refs: string) -> (c: State_Chain) {
+	c.msgs, _ = strconv.parse_u64_of_base(json_obj_str(obj, msgs, ""), 16)
+	if r, ok := strconv.parse_u64_of_base(json_obj_str(obj, refs, ""), 16); ok do c.refs = r
+	return
 }
 
 state_tail_parse_thread :: proc(tobj: json.Object, th: ^Store_Thread) {
@@ -162,8 +189,8 @@ state_tail_parse_thread :: proc(tobj: json.Object, th: ^Store_Thread) {
 	th.wire = Thread_Wire{
 		tailed = true,
 		from   = max(0, json_obj_int(tobj, "msg_from", 0)),
-		prefix = json_obj_hash(tobj, "msg_prefix"),
-		all    = json_obj_hash(tobj, "msg_all"),
+		prefix = json_obj_chain(tobj, "msg_prefix", "refs_prefix"),
+		all    = json_obj_chain(tobj, "msg_all", "refs_all"),
 	}
 }
 
@@ -171,7 +198,7 @@ state_tail_parse_thread :: proc(tobj: json.Object, th: ^Store_Thread) {
 client_state_replace :: proc(c: ^Daemon_Client, root: json.Object) {
 	old := c.state.threads
 	c.state.threads = nil
-	_ = store_state_parse_obj(root, &c.state)
+	_ = store_state_parse_whole(root, &c.state)
 	for &th in c.state.threads {
 		oi := -1
 		for &o, i in old do if o.id == th.id {
@@ -188,6 +215,7 @@ client_state_replace :: proc(c: ^Daemon_Client, root: json.Object) {
 	}
 	for &o in old do store_thread_destroy(&o)
 	delete(old)
+	agent_events_forget_closed(c.state.threads[:])
 	c.history_stuck = false
 }
 
@@ -212,8 +240,9 @@ state_tail_merge :: proc(th: ^Store_Thread, old: ^Store_Thread) {
 		same := false
 		if have == from && from >= old.load_from {
 			// Nothing in it changed since the last state, or the copy checks out.
-			same = len(th.messages) == 0 && old.wire.tailed && old.wire.all == th.wire.all
-			if !same do same = store_messages_chain(old.load_hash, old.messages[old.load_from:from]) == th.wire.prefix
+			same = len(th.messages) == 0 && old.wire.tailed && chain_same(old.wire.all, th.wire.all)
+			base := old.load_from == 0 ? STATE_CHAIN_START : old.load_hash
+			if !same do same = chain_same(store_messages_chain(base, old.messages[old.load_from:from]), th.wire.prefix)
 		}
 		if same do th.load_from, th.load_hash = old.load_from, old.load_hash
 	}
@@ -252,7 +281,7 @@ client_history_apply :: proc(c: ^Daemon_Client, obj: json.Object) -> bool {
 		m.steps_user_toggled, m.steps_expanded, m.steps_scroll_y, m.user_open, m.fold = toggled, expanded, scroll, user_open, fold
 	}
 	th.load_from = from
-	th.load_hash = json_obj_hash(obj, "prefix")
+	th.load_hash = json_obj_chain(obj, "prefix", "refs_prefix")
 	th.blank = min(th.blank, from)
 	if from == 0 do c.loaded_version += 1
 	delete(c.streamed_thread_id)

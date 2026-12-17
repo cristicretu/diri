@@ -15,7 +15,8 @@ import "core:time"
 //
 //   still open    a terminal or chat has the conversation: that row stays the only one
 //   closed        its terminal or chat is marked closed, and nothing else shows it
-//   settled       ui-state.json has "d1-<n>": the n-th session of that launch
+//   settled       ui-state.json had "d1-<n>": the n-th session of that launch. Reading the file makes
+//                 it "imported", by place in that list (store_migrate.odin)
 //   anything else has a row: the old build showed it at every launch, closed before or not, and
 //                 left no trace of which. Closed in this build, it stays closed.
 //
@@ -55,29 +56,12 @@ d1_earlier_find :: proc(data_dir: string) -> (f: Diri1_Earlier_Found) {
 	}
 	if os.exists(fmt.tprintf("%s/migrated_diri1.ids", data_dir)) do f.ran = true
 	if !f.ran {
-		up := fmt.tprintf("%s/ui-state.json", data_dir)
-		if fi, err := os.stat(up, context.temp_allocator); err == nil {
-			s: Ui_View_Store
-			if data, rerr := os.read_entire_file_from_path(up, context.temp_allocator); rerr == nil do ui_view_parse(&s, data)
-			for id in s.entries do if d1_old_number(id) > 0 do f.ran, f.at = true, time.to_unix_seconds(fi.modification_time)
-			for id in s.entries do delete(id, s.entries.allocator)
-			delete(s.entries)
-		}
+		ui, _ := store_read(.Ui_State, fmt.tprintf("%s/ui-state.json", data_dir))
+		if imported, _ := ui["imported"].(json.Object); len(imported) > 0 do f.ran, f.at = true, json_obj_i64(ui, "imported_at")
 	}
 	// Now, because the daemon drops its closed terminals when it starts.
 	if f.ran do d1_earlier_terms(fmt.tprintf("%s/terms/index.json", data_dir), &f.open, &f.shut)
 	return
-}
-
-// n of "d1-<n>", the row ids of the earlier builds. 0 = something else.
-d1_old_number :: proc(id: string) -> int {
-	if !strings.has_prefix(id, "d1-") || len(id) < 4 || len(id) > 9 do return 0
-	n := 0
-	for c in transmute([]u8)id[3:] {
-		if c < '0' || c > '9' do return 0
-		n = n * 10 + int(c - '0')
-	}
-	return n
 }
 
 d1_earlier_destroy :: proc(scan: ^Diri1_Migration_Scan) {
@@ -198,20 +182,36 @@ d1_earlier_chats :: proc(path: string, out: ^map[string]i64) {
 	}
 }
 
-// Main thread, with the rows already made: what was settled or snoozed on "d1-<n>" goes to the row of
-// the session that had that number (term_old_id_moved, term_family_app.odin). The terminals of the
-// saved layout took the first numbers, which app.next_term_seq has counted; a session one of those
-// showed got none. herdr's sessions are numbered the same way, by their own scan.
+// Main thread, with the rows already made: what was settled or snoozed in the earlier build goes to
+// the row of the session that had that place in its list. One a saved terminal showed had none.
+// herdr's sessions are counted on from there, by their own scan.
 d1_earlier_numbers :: proc(app: ^App_State, scan: ^Diri1_Migration_Scan) {
 	give :: proc(app: ^App_State, sid: string) {
 		r := d1_row_find(&app.d1_rows, d1_sid_hash(sid))
 		if r != nil && r.taken do return
-		app.next_term_seq += 1
-		if r != nil && !r.closed do term_old_id_moved(app, "d1-", d1_row_id(r.h))
+		app.ui_view.imported_n += 1
+		v, has := app.ui_view.imported[app.ui_view.imported_n]
+		if !has || r == nil || r.closed do return
+		id := d1_row_id(r.h)
+		if _, already := ui_view_get(&app.ui_view, id); !already do ui_view_put(&app.ui_view, id, v)
+		sbg_mark_dirty(app, false)
 	}
+	if len(app.ui_view.imported) == 0 do return
 	if scan.earlier.ran {
 		for sid in scan.earlier.order do give(app, sid)
 	} else {
 		for &s in scan.sessions do if strings.has_prefix(s.source_id, "herdr:") do give(app, s.source_id)
 	}
+}
+
+// Both launch imports (1.0, herdr) are in: what they didn't ask for belongs to sessions that are gone.
+ui_imported_done :: proc(app: ^App_State) {
+	if g_bg_diri1_in_flight || g_wl_herdr_in_flight || app.d1_rows.has_scan || app.ui_view.imported == nil do return
+	ui_imported_clear(app)
+	ui_view_save(app)
+}
+
+ui_imported_clear :: proc(app: ^App_State) {
+	delete(app.ui_view.imported)
+	app.ui_view.imported, app.ui_view.imported_at = nil, 0
 }

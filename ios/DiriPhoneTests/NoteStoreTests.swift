@@ -21,9 +21,19 @@ final class NoteStoreTests: XCTestCase {
         store = open()
     }
 
-    override func tearDown() async throws { try? FileManager.default.removeItem(at: folder) }
+    override func tearDown() async throws {
+        quit()
+        try? FileManager.default.removeItem(at: folder)
+    }
+
+    /// What a store still had to send goes nowhere, as when the app is gone.
+    private func quit() {
+        store?.reach = { _ in nil }
+        store?.takesNotes = { _ in nil }
+    }
 
     private func open() -> NoteStore {
+        quit()
         let store = NoteStore(directory: folder, pause: .seconds(600))
         store.reach = { [unowned self] id in online ? (id ?? "mac", client) : nil }
         store.takesNotes = { [unowned self] _ in takes }
@@ -55,6 +65,71 @@ final class NoteStoreTests: XCTestCase {
         XCTAssertNil(store.problems[id])
         XCTAssertEqual(store.notes[id]?.gateway, "mac")
         XCTAssertEqual(MacStub.notes.mapValues(\.markdown), [id: "# Train\n\nCall the bank today"])
+    }
+
+    // MARK: - Files
+
+    /// A file an app from before versions left, typed out here so no change
+    /// to the live type can change it.
+    private static let old = ##"{"id":"note-old","gateway":"mac","folder":"/w/harbor","projectID":"/w/harbor","project":"harbor","markdown":"# Train\n\nCall the bank \u2708","version":"v7","unsaved":true,"createdAt":1700000000123.5,"updatedAt":1700000000456.25,"readAt":1700000000001}"##
+
+    private func put(_ text: String, _ name: String) -> URL {
+        let file = folder.appendingPathComponent(name)
+        try! Data(text.utf8).write(to: file)
+        return file
+    }
+
+    private var aside: [String] {
+        (try? FileManager.default.contentsOfDirectory(atPath: folder.appendingPathComponent("unreadable").path)) ?? []
+    }
+
+    func testANoteFromBeforeVersionsIsBroughtForward() throws {
+        let file = put(Self.old, "note%2Dold.json")
+        let expected = LocalNote(id: "note-old", gateway: "mac", folder: "/w/harbor", projectID: "/w/harbor", project: "harbor",
+                                 markdown: "# Train\n\nCall the bank ✈", version: "v7", unsaved: true,
+                                 createdAt: 1_700_000_000_123.5, updatedAt: 1_700_000_000_456.25, readAt: 1_700_000_000_001)
+        XCTAssertEqual(open().notes["note-old"], expected)
+        XCTAssertEqual(try Stored.version(of: Data(contentsOf: file)), 1, "written back with its version")
+        XCTAssertEqual(open().notes["note-old"], expected, "and read the same from it")
+        XCTAssertEqual(aside, [])
+        // Someone who goes back to an older Diri still has their notes.
+        XCTAssertEqual(NoteFile.migrate0To1(try JSONDecoder().decode(NoteFile.V0.self, from: Data(contentsOf: file))), expected)
+    }
+
+    func testEveryFieldMayBeMissingThatCouldBe() throws {
+        _ = put(#"{"id":"n","projectID":"p","markdown":"one","unsaved":false,"createdAt":1,"updatedAt":2}"#, "n.json")
+        XCTAssertEqual(open().notes["n"], LocalNote(id: "n", projectID: "p", markdown: "one", unsaved: false, createdAt: 1, updatedAt: 2))
+    }
+
+    func testANoteThatCannotBeReadIsPutAside() throws {
+        let cut = String(Self.old.dropLast(40))
+        _ = put(cut, "note%2Dold.json")
+        _ = put(#"{"schemaVersion":1,"id":"b"}"#, "b.json")
+        _ = put(Self.old.replacingOccurrences(of: "note-old", with: "fine"), "fine.json")
+        store = open()
+        XCTAssertEqual(store.notes.keys.sorted(), ["fine"], "the others still open")
+        XCTAssertEqual(aside.count, 2)
+        let kept = try XCTUnwrap(aside.first { $0.hasPrefix("note%2Dold-") })
+        XCTAssertEqual(try String(contentsOf: folder.appendingPathComponent("unreadable/" + kept), encoding: .utf8), cut, "byte for byte")
+        XCTAssertEqual(open().notes.keys.sorted(), ["fine"])
+        XCTAssertEqual(aside.count, 2, "once")
+    }
+
+    /// The Mac still lists the note, so it is read again and saved over a file
+    /// only a later Diri understands: that file is put aside first.
+    func testANoteFromALaterDiriIsNotOverwritten() async throws {
+        let later = #"{"schemaVersion":2,"id":"note-7","pages":["words only here"]}"#
+        let file = put(later, "note%2D7.json")
+        store = open()
+        XCTAssertNil(store.notes["note-7"])
+        XCTAssertEqual(try String(contentsOf: file, encoding: .utf8), later, "left where the later one finds it")
+        XCTAssertEqual(aside, [])
+
+        MacStub.notes["note-7"] = .init(markdown: "# Plan", version: "a")
+        store.follow("mac", [row("note-7", 1)])
+        await settled { self.store.notes["note-7"] != nil }
+        XCTAssertEqual(try NoteFile.read(Data(contentsOf: file)).note.markdown, "# Plan")
+        XCTAssertEqual(try aside.map { try String(contentsOf: folder.appendingPathComponent("unreadable/" + $0), encoding: .utf8) }, [later])
     }
 
     func testAnOldMacKeepsTheNoteHere() async {
@@ -149,7 +224,7 @@ final class NoteStoreTests: XCTestCase {
     }
 
     private func row(_ id: String, _ at: Double) -> SessionRecord {
-        SessionRecord(id: id, kind: .note, cwd: "/w/harbor", projectID: "/w/harbor", title: "Plan", status: .idle, createdAt: 0, updatedAt: at, pinned: false)
+        SessionRecord(id: id, kind: .note, cwd: "/w/harbor", projectID: "/w/harbor", title: "Plan", status: .idle, createdAt: 0, updatedAt: at, pinned: false, surface: .note, origin: .odin)
     }
 
     private func settled(_ done: @escaping () -> Bool) async {

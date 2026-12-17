@@ -1046,39 +1046,6 @@ diri1_is_safe_resume_id :: proc(id: string, allow_path := false) -> bool {
 	return true
 }
 
-// Builds safe, NULL-terminated direct-exec `argv` (NO shell string concatenation!)
-// to resume a migrated Diri 1.0 session inside Diri 2.0's own independent PTY
-// while leaving Diri 1.0's files, daemon, and live holders completely untouched.
-//
-// Returns argc (number of populated entries before the trailing nil).
-// Dynamic cstrings (resume_id / $SHELL) are allocated via `allocator` (default: temp_allocator).
-diri1_build_resume_argv :: proc(
-	agent: Tui_Agent_Kind,
-	resume_id: string,
-	out_argv: ^[6]cstring,
-	allocator := context.temp_allocator,
-) -> int {
-	if out_argv == nil do return 0
-	out_argv^ = {}
-	if agent == .Shell || agent == .Generic {
-		sh, ok := os.lookup_env("SHELL", context.temp_allocator)
-		if !ok || len(sh) == 0 || strings.contains_any(sh, "\r\n\x00") {
-			sh = "/bin/zsh"
-		}
-		out_argv[0] = strings.clone_to_cstring(sh, allocator)
-		out_argv[1] = "-l"
-		return 2
-	}
-	bin := term_manifest_binary(agent)
-	if len(bin) == 0 do return 0
-	out_argv[0] = bin
-	// diri1_launch.odin: only ever by id. Without one the agent starts fresh.
-	args := make([dynamic]string, 0, 4, context.temp_allocator)
-	if !d1_resume_args(agent, resume_id, &args) do return 1
-	for a, i in args do out_argv[i + 1] = strings.clone_to_cstring(a, allocator)
-	return len(args) + 1
-}
-
 // ═════════════════════════════════════════════════════════════════════════════
 // UNIT TESTS (Isolated Temp Fixtures Only — Zero Memory Leaks!)
 // ═════════════════════════════════════════════════════════════════════════════
@@ -1437,78 +1404,78 @@ test_diri1_build_resume_argv_and_injection_safety :: proc(t: ^testing.T) {
 	argv: [6]cstring
 
 	// 1. Claude with & without resume_id
-	n := diri1_build_resume_argv(.Claude, "550e8400-e29b-41d4-a716-446655440000", &argv)
+	n := agent_resume_argv(.Claude, "550e8400-e29b-41d4-a716-446655440000", &argv)
 	testing.expect_value(t, n, 3)
 	testing.expect_value(t, string(argv[0]), "claude")
 	testing.expect_value(t, string(argv[1]), "--resume")
 	testing.expect_value(t, string(argv[2]), "550e8400-e29b-41d4-a716-446655440000")
 	testing.expect(t, argv[3] == nil, "argv must be nil-terminated")
 
-	n = diri1_build_resume_argv(.Claude, "", &argv)
+	n = agent_resume_argv(.Claude, "", &argv)
 	testing.expect_value(t, n, 1)
 	testing.expect_value(t, string(argv[0]), "claude")
 	testing.expect(t, argv[1] == nil, "bare claude nil-terminated")
 
 	// 2. Codex with & without resume_id
-	n = diri1_build_resume_argv(.Codex, "codex-thread-9988", &argv)
+	n = agent_resume_argv(.Codex, "codex-thread-9988", &argv)
 	testing.expect_value(t, n, 3)
 	testing.expect_value(t, string(argv[0]), "codex")
 	testing.expect_value(t, string(argv[1]), "resume")
 	testing.expect_value(t, string(argv[2]), "codex-thread-9988")
 
-	n = diri1_build_resume_argv(.Codex, "", &argv)
+	n = agent_resume_argv(.Codex, "", &argv)
 	testing.expect_value(t, n, 1)
 	testing.expect_value(t, string(argv[0]), "codex")
 
 	// 3. Pi with UUID, with .jsonl path, and without resume_id
-	n = diri1_build_resume_argv(.Pi, "/Users/dev/.pi/agent/sessions/abc.jsonl", &argv)
+	n = agent_resume_argv(.Pi, "/Users/dev/.pi/agent/sessions/abc.jsonl", &argv)
 	testing.expect_value(t, n, 3)
 	testing.expect_value(t, string(argv[0]), "pi")
 	testing.expect_value(t, string(argv[1]), "--session")
 	testing.expect_value(t, string(argv[2]), "/Users/dev/.pi/agent/sessions/abc.jsonl")
 
-	n = diri1_build_resume_argv(.Pi, "", &argv)
+	n = agent_resume_argv(.Pi, "", &argv)
 	testing.expect_value(t, n, 1)
 	testing.expect_value(t, string(argv[0]), "pi")
 
 	// 4. OpenCode with & without resume_id
-	n = diri1_build_resume_argv(.OpenCode, "ses_3a9f8c21", &argv)
+	n = agent_resume_argv(.OpenCode, "ses_3a9f8c21", &argv)
 	testing.expect_value(t, n, 3)
 	testing.expect_value(t, string(argv[0]), "opencode")
 	testing.expect_value(t, string(argv[1]), "-s")
 	testing.expect_value(t, string(argv[2]), "ses_3a9f8c21")
 
-	n = diri1_build_resume_argv(.OpenCode, "", &argv)
+	n = agent_resume_argv(.OpenCode, "", &argv)
 	testing.expect_value(t, n, 1)
 	testing.expect_value(t, string(argv[0]), "opencode")
 
 	// 5. Gemini with & without resume_id
-	n = diri1_build_resume_argv(.Gemini, "gem-uuid-77", &argv)
+	n = agent_resume_argv(.Gemini, "gem-uuid-77", &argv)
 	testing.expect_value(t, n, 3)
 	testing.expect_value(t, string(argv[0]), "gemini")
 	testing.expect_value(t, string(argv[1]), "--resume")
 	testing.expect_value(t, string(argv[2]), "gem-uuid-77")
 
-	n = diri1_build_resume_argv(.Gemini, "", &argv)
+	n = agent_resume_argv(.Gemini, "", &argv)
 	testing.expect_value(t, n, 1)
 	testing.expect_value(t, string(argv[0]), "gemini")
 
 	// 6. Other TUI agents use canonical manifest binary
-	n = diri1_build_resume_argv(.Cursor, "cursor-chat-1", &argv)
+	n = agent_resume_argv(.Cursor, "cursor-chat-1", &argv)
 	testing.expect_value(t, n, 3)
 	testing.expect_value(t, string(argv[1]), "--resume")
 	testing.expect_value(t, string(argv[0]), "cursor-agent")
 
-	n = diri1_build_resume_argv(.Antigravity, "", &argv) // never "the last one"
+	n = agent_resume_argv(.Antigravity, "", &argv) // never "the last one"
 	testing.expect_value(t, n, 1)
 	testing.expect_value(t, string(argv[0]), "agy")
 
-	n = diri1_build_resume_argv(.Kiro, "", &argv)
+	n = agent_resume_argv(.Kiro, "", &argv)
 	testing.expect_value(t, n, 1)
 	testing.expect_value(t, string(argv[0]), "kiro-cli")
 
 	// 7. Shell uses login shell ($SHELL -l)
-	n = diri1_build_resume_argv(.Shell, "", &argv)
+	n = agent_resume_argv(.Shell, "", &argv)
 	testing.expect_value(t, n, 2)
 	testing.expect(t, len(argv[0]) > 0, "shell binary must be non-empty")
 	testing.expect_value(t, string(argv[1]), "-l")
@@ -1526,22 +1493,22 @@ test_diri1_build_resume_argv_and_injection_safety :: proc(t: ^testing.T) {
 		"foo/bar",
 	}
 	for bad in unsafe_ids {
-		n = diri1_build_resume_argv(.Claude, bad, &argv)
+		n = agent_resume_argv(.Claude, bad, &argv)
 		testing.expect_value(t, n, 1)
 		testing.expect_value(t, string(argv[0]), "claude")
 		testing.expect(t, argv[1] == nil, "unsafe claude resume_id must be rejected")
 
-		n = diri1_build_resume_argv(.Codex, bad, &argv)
+		n = agent_resume_argv(.Codex, bad, &argv)
 		testing.expect_value(t, n, 1)
 		testing.expect_value(t, string(argv[0]), "codex")
 	}
 
 	// Pi path traversal rejection
-	n = diri1_build_resume_argv(.Pi, "/tmp/../etc/passwd", &argv)
+	n = agent_resume_argv(.Pi, "/tmp/../etc/passwd", &argv)
 	testing.expect_value(t, n, 1)
 	testing.expect_value(t, string(argv[0]), "pi")
 
-	n = diri1_build_resume_argv(.Pi, "--eval=bad", &argv)
+	n = agent_resume_argv(.Pi, "--eval=bad", &argv)
 	testing.expect_value(t, n, 1)
 	testing.expect_value(t, string(argv[0]), "pi")
 }
@@ -1602,14 +1569,14 @@ test_diri1_antigravity_conversation_matching_and_resume_argv :: proc(t: ^testing
 
 	// Resume argv with matched UUID -> `agy --conversation <uuid>`
 	argv: [6]cstring
-	argc := diri1_build_resume_argv(.Antigravity, sessions[0].resume_id, &argv)
+	argc := agent_resume_argv(.Antigravity, sessions[0].resume_id, &argv)
 	testing.expect_value(t, argc, 3)
 	testing.expect_value(t, string(argv[0]), "agy")
 	testing.expect_value(t, string(argv[1]), "--conversation")
 	testing.expect_value(t, string(argv[2]), "db2625bd-c3aa-4d4a-a9be-3bea00201228")
 
 	// Without one: a new conversation, never `--continue`
-	argc2 := diri1_build_resume_argv(.Antigravity, "", &argv)
+	argc2 := agent_resume_argv(.Antigravity, "", &argv)
 	testing.expect_value(t, argc2, 1)
 	testing.expect_value(t, string(argv[0]), "agy")
 }

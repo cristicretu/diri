@@ -30,44 +30,6 @@ term_row_is_dterm_id :: proc(id: string) -> bool {
 	return true
 }
 
-// ── Ids before terminals had their own ───────────────────────────────────────
-//
-// Rows used to be numbered as they came up (term-3, d1-7) by app.next_term_seq, and the sidebar
-// state in ui-state.json (settled, snoozed, visits) is filed under those. The counter still runs the
-// same way, so at the first launch with the new ids each restored row's number is known: what was
-// filed under it moves to the row, and the numbers are dropped. Nothing writes them any more.
-
-term_old_id_moved :: proc(app: ^App_State, prefix, id: string) {
-	old := fmt.tprintf("%s%d", prefix, app.next_term_seq)
-	v, ok := ui_view_get(&app.ui_view, old)
-	if !ok do return
-	if _, has := ui_view_get(&app.ui_view, id); !has do ui_view_put(&app.ui_view, id, v)
-	k, _ := delete_key(&app.ui_view.entries, old)
-	delete(k, runtime.heap_allocator())
-	app.ui_view.moved = true
-	sbg_mark_dirty(app, false)
-}
-
-// The rows that could claim a number have done so.
-term_old_ids_done :: proc(app: ^App_State, prefixes: ..string) {
-	gone := make([dynamic]string, 0, 8, context.temp_allocator)
-	for k in app.ui_view.entries do for p in prefixes do if strings.has_prefix(k, p) {
-		append(&gone, k)
-		break
-	}
-	for k in gone {
-		_, _ = delete_key(&app.ui_view.entries, k)
-		delete(k, runtime.heap_allocator())
-	}
-	if app.ui_view.moved || len(gone) > 0 do ui_view_save(app)
-	app.ui_view.moved = false
-}
-
-// Both launch imports (1.0, herdr) number their rows d1-N.
-term_old_d1_done :: proc(app: ^App_State) {
-	if !g_bg_diri1_in_flight && !g_wl_herdr_in_flight && !app.d1_rows.has_scan do term_old_ids_done(app, "d1-")
-}
-
 // Terminals are "dt…" (dterm_new_id) or, brought over from Diri 1.0, "d1<hash>"; chats are neither.
 term_id_is_terminal :: proc(id: string) -> bool {
 	_, d1 := d1_hash_of_term(id)
