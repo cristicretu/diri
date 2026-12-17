@@ -259,9 +259,12 @@ draw_reply_thinking_row :: proc(dl: ^Draw_List, app: ^App_State, agent_idx: int,
 
 // ── Sent attachments ─────────────────────────────────────────────────────────
 
+USER_VIDEO_W :: f32(116)
+
 User_Att_Item :: struct {
 	r:      Rect, // relative to the row's top-right corner (x <= 0)
 	is_img: bool,
+	is_vid: bool,
 	idx:    int,
 }
 
@@ -292,6 +295,27 @@ att_is_image_path :: proc(p: string) -> bool {
 	return false
 }
 
+// Case-insensitive video extension check without allocating.
+att_is_video_path :: proc(p: string) -> bool {
+	dot := -1
+	for i := len(p) - 1; i >= 0 && i >= len(p) - 6; i -= 1 {
+		if p[i] == '.' { dot = i; break }
+	}
+	if dot < 0 do return false
+	b: [5]u8
+	ext := p[dot + 1:]
+	if len(ext) > len(b) do return false
+	for i in 0 ..< len(ext) {
+		c := ext[i]
+		b[i] = (c >= 'A' && c <= 'Z') ? c + 32 : c
+	}
+	switch string(b[:len(ext)]) {
+	case "mp4", "mov", "m4v", "webm", "mkv":
+		return true
+	}
+	return false
+}
+
 att_base_name :: proc(p: string) -> string {
 	for i := len(p) - 1; i >= 0; i -= 1 {
 		if p[i] == '/' && i + 1 < len(p) do return p[i + 1:]
@@ -303,9 +327,9 @@ att_base_name :: proc(p: string) -> string {
 user_att_layout :: proc(atts: []string, max_w: f32) -> (L: User_Att_Layout) {
 	n := min(len(atts), USER_ATT_MAX)
 	if n == 0 do return
-	has_img := false
-	for i in 0 ..< n do if att_is_image_path(atts[i]) { has_img = true; break }
-	row_h := has_img ? USER_THUMB : USER_FILE_H
+	has_media := false
+	for i in 0 ..< n do if att_is_image_path(atts[i]) || att_is_video_path(atts[i]) { has_media = true; break }
+	row_h := has_media ? USER_THUMB : USER_FILE_H
 	// Lay out left-to-right per line, then shift each line flush right.
 	x: f32 = 0
 	y: f32 = 0
@@ -315,15 +339,17 @@ user_att_layout :: proc(atts: []string, max_w: f32) -> (L: User_Att_Layout) {
 	}
 	for i in 0 ..< n {
 		img := att_is_image_path(atts[i])
-		w := img ? USER_THUMB : clamp(measure_text(att_base_name(atts[i]), 12.0, .Regular) + 40.0, 80.0, min(220.0, max_w))
+		vid := !img && att_is_video_path(atts[i])
+		media := img || vid
+		w := img ? USER_THUMB : (vid ? min(USER_VIDEO_W, max_w) : clamp(measure_text(att_base_name(atts[i]), 12.0, .Regular) + 40.0, 80.0, min(220.0, max_w)))
 		if x > 0 && x + w > max_w {
 			flush(&L, line_start, x - USER_ATT_GAP)
 			line_start = L.count
 			x = 0
 			y += row_h + USER_ATT_GAP
 		}
-		h := img ? USER_THUMB : USER_FILE_H
-		L.items[L.count] = User_Att_Item{r = Rect{x, y + (row_h - h) * 0.5, w, h}, is_img = img, idx = i}
+		h := media ? USER_THUMB : USER_FILE_H
+		L.items[L.count] = User_Att_Item{r = Rect{x, y + (row_h - h) * 0.5, w, h}, is_img = img, is_vid = vid, idx = i}
 		L.count += 1
 		x += w + USER_ATT_GAP
 	}
@@ -364,25 +390,27 @@ draw_user_attachments :: proc(dl: ^Draw_List, atts: []string, right_x, y, max_w:
 		r := Rect{right_x + it.r.x, y + it.r.y, it.r.w, it.r.h}
 		min_x = min(min_x, r.x)
 		p := atts[it.idx]
-		if it.is_img {
-			placed := it.idx < 32 && (ref_mask & (u32(1) << u32(it.idx))) != 0
+		if it.is_img || it.is_vid {
+			placed := it.is_img && it.idx < 32 && (ref_mask & (u32(1) << u32(it.idx))) != 0
 			idx1 := it.idx + 1
 			if placed && zoom_key != 0 do sent_inline_record(dl, r, zoom_key, idx1)
 			linked := placed && zoom_key != 0 && sent_inline_is_linked(zoom_key, idx1)
 			dimmed := placed && zoom_key != 0 && sent_inline_is_dimmed(zoom_key, idx1, placed_imgs)
-			dr := r
-			if linked do dr.y -= 2.0
+			dr := r // stationary on hover: highlight with border & focus ring without shifting layout
 			img_alpha: f32 = dimmed ? 0.48 : 1.0
 			draw_rect(dl, dr, th.surfaces[2], USER_THUMB_R)
 			cbuf: [1024]u8
-			lifted := zoom_thumb(dl, dr, p, zoom_key | u64(it.idx), true, USER_THUMB_R) // attachment_zoom.odin: open, leaves its slot
+			lifted := zoom_thumb(dl, dr, p, zoom_key | u64(it.idx), true, USER_THUMB_R, is_video = it.is_vid) // attachment_zoom.odin: open, leaves its slot
 			if !lifted && len(p) < len(cbuf) {
 				copy(cbuf[:], p)
 				cbuf[len(p)] = 0
 				iw, ih, u0, v0, u1, v1: f32
 				if diri_os_image_slot(cstring(&cbuf[0]), &iw, &ih, &u0, &v0, &u1, &v1) == 1 {
-					cu0, cv0, cu1, cv1 := cover_uv(iw, ih, u0, v0, u1, v1)
+					cu0, cv0, cu1, cv1 := zoom_cover_uv_for(dr, iw, ih, u0, v0, u1, v1)
 					draw_image_rect(dl, dr, cu0, cv0, cu1, cv1, USER_THUMB_R, alpha = img_alpha)
+					if it.is_vid do zoom_draw_play_badge(dl, dr, false, img_alpha)
+				} else if it.is_vid {
+					zoom_draw_play_badge(dl, dr, false, img_alpha)
 				} else {
 					ic := th.text_muted
 					ic[3] *= img_alpha

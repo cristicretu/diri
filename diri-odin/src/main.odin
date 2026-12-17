@@ -4102,6 +4102,9 @@ app_frame :: proc "c" (
 	defer free_all(context.temp_allocator)
 	ca_marks_frame_begin() // ca_marks.odin
 	composer_blur_frame_begin() // composer_blur.odin
+	glass_frame_begin() // glass_experiment.odin
+	glass_demo_anim := glass_demo_tick()
+	glass_key_anim := glass_handle_keys(events[:event_count])
 	ad_frame_begin(&g_app, min(dt_in, 0.05)) // archive_dissolve.odin: one compare unless a row is crumbling
 	stream_mask_frame_begin(min(dt_in, 0.05)) // stream_soft_mask.odin: continuous 120Hz Soft Mask frontier
 	perf_frame_begin(events, event_count)
@@ -4282,6 +4285,7 @@ app_frame :: proc "c" (
 			anim := welcome_frame(&dl, events[:event_count], width, height, dt)
 			chrome_draw(&dl, &th, width) // window_chrome.odin
 			composer_blur_frame_end()
+			glass_frame_end(true)
 			anim |= ca_marks_finish(&dl, anim)
 			out_quad_count^ = dl.count
 			perf_lap(.Sheet)
@@ -4298,6 +4302,7 @@ app_frame :: proc "c" (
 		diri_os_browser_hide_all()
 		_ = ss_draw(&dl, width, height, dt)
 		composer_blur_frame_end()
+		glass_frame_end(true)
 		_ = ca_marks_finish(&dl, true) // no working marks over the black
 		out_quad_count^ = dl.count
 		perf_frame_end(&g_app, width, height, dl.count)
@@ -5104,6 +5109,7 @@ app_frame :: proc "c" (
 				sbg_menu_wheel(&g_app, ev.x, ev.y, ev.dy)
 				continue
 			}
+			if g_app.beh.overlay_count == 0 && mention_popup_scroll(&g_app.mention_popup, ev.x, ev.y, ev.dy) do continue // agent_mentions.odin
 			if g_app.beh.overlay_count == 0 && words_tables_wheel(ev) do continue // words_table_scroll.odin: sideways over a wide table
 			if g_app.beh.overlay_count == 0 && sub_dock_scroll(ev.x, ev.y, ev.dy) do continue // subagent_dock.odin
 			if g_app.beh.overlay_count == 0 {
@@ -5796,6 +5802,7 @@ app_frame :: proc "c" (
 
 			_, dismissed := behavior_pointer_down(&g_app.beh, ev.x, ev.y)
 			if dismissed do continue
+			if g_app.beh.overlay_count == 0 && !active_no_composer && mention_popup_mouse_down(&g_app, comp_r, ev.x, ev.y) do continue // agent_mentions.odin
 			if g_app.beh.overlay_count == 0 && !active_no_composer && perm_ui_mouse_down(&g_app, ev.x, ev.y, is_home) do continue // approvals_ui.odin
 			if g_app.beh.overlay_count == 0 && !active_no_composer && prompt_stash_mouse_down(&g_app, ev.x, ev.y) do continue // prompt_stash.odin
 			if g_app.beh.overlay_count == 0 && !is_home && sub_dock_mouse_down(app_active_store_thread(&g_app), ev.x, ev.y) do continue // subagent_dock.odin
@@ -6271,14 +6278,6 @@ app_frame :: proc "c" (
 				}
 			} else if ev.y <= titlebar_bottom && !(is_home && (rect_contains(lg.project_pill_r, ev.x, ev.y) || (lg.has_checkout && rect_contains(lg.checkout_pill_r, ev.x, ev.y)))) {
 				diri_os_begin_titlebar_drag()
-			} else if !active_no_composer && g_app.mention_popup.open && rect_contains(g_app.mention_popup.popup_rect, ev.x, ev.y) {
-				for mi in 0 ..< g_app.mention_popup.candidate_count {
-					if rect_contains(g_app.mention_popup.item_rects[mi], ev.x, ev.y) {
-						mention_apply_completion(&g_app.composer_field, &g_app.mention_popup, mi)
-						g_app.beh.focused_id = ID_COMPOSER_INPUT
-						break
-					}
-				}
 			} else if !active_no_composer && cvoice_click(&g_app, &g_app.composer_voice_hit, ev.x, ev.y) {
 				// before "+": while dictating, "+" is hidden under the dictation controls (composer_voice.odin)
 			} else if !active_no_composer && !dict_active(&g_cvoice.dict) && rect_contains(attach_btn_r, ev.x, ev.y) {
@@ -6859,18 +6858,39 @@ app_frame :: proc "c" (
 	fluid_hover_target(&g_app.ask_q.hover, aq_hit_r, aq_hit_on)
 	anim |= fluid_hover_step(&g_app.ask_q.hover, dt)
 
-	// Fluid Hover: CommandMenu
-	cmd_count = build_command_entries(&g_app, field_str(&g_app.cmd_field), &cmd_entries)
-	behavior_set_roving_count(&g_app.beh, ID_CMD_MENU, i32(cmd_count))
-	cmd_sel_r: Rect
-	cmd_sel_on := false
-	if top, has_top := behavior_top_overlay(&g_app.beh); has_top && top.id == ID_CMD_MENU && top.roving_index >= 0 && int(top.roving_index) < cmd_count {
-		cmd_layout_follow(int(top.roving_index))
-		cmd_sel_r = cmd_row_rect(cmd_r, int(top.roving_index))
-		cmd_sel_on = true
+	// Fluid Hover: CommandMenu (only rebuild & step while ID_CMD_MENU is actually open)
+	if behavior_is_open(&g_app.beh, ID_CMD_MENU) {
+		cmd_count = build_command_entries(&g_app, field_str(&g_app.cmd_field), &cmd_entries)
+		behavior_set_roving_count(&g_app.beh, ID_CMD_MENU, i32(cmd_count))
+		cmd_h = 52.0 + 10.0 + cmd_list_height() + 12.0
+		cmd_r = Rect{(width - cmd_w) * 0.5, max(56.0, height * 0.18), cmd_w, cmd_h}
+		cmd_input_r = Rect{cmd_r.x + 38, cmd_r.y + 8, cmd_r.w - 88, 36}
+		folder_palette_layout_input(&g_app, cmd_r, &cmd_input_r)
+		remote_palette_layout_input(&g_app, cmd_r, &cmd_input_r)
+		behavior_set_overlay_bounds(&g_app.beh, ID_CMD_MENU, cmd_r)
+		cmd_sel_r: Rect
+		cmd_sel_on := false
+		if top, has_top := behavior_top_overlay(&g_app.beh); has_top && top.id == ID_CMD_MENU && top.roving_index >= 0 && int(top.roving_index) < cmd_count {
+			cmd_layout_follow(int(top.roving_index))
+			cmd_sel_r = cmd_row_rect(cmd_r, int(top.roving_index))
+			cmd_sel_on = true
+		}
+		if cmd_sel_on && !g_app.cmd_hover.active {
+			// Snap highlight cleanly on Frame 1 of palette open (zero 20-frame fade-in lag).
+			g_app.cmd_hover.x = spring_init(cmd_sel_r.x)
+			g_app.cmd_hover.y = spring_init(cmd_sel_r.y)
+			g_app.cmd_hover.w = spring_init(cmd_sel_r.w)
+			g_app.cmd_hover.h = spring_init(cmd_sel_r.h)
+			g_app.cmd_hover.opacity = spring_init(1.0)
+			g_app.cmd_hover.active = true
+		} else {
+			fluid_hover_target(&g_app.cmd_hover, cmd_sel_r, cmd_sel_on)
+			anim |= fluid_hover_step(&g_app.cmd_hover, dt)
+		}
+	} else {
+		cmd_count = 0
+		g_app.cmd_hover = {}
 	}
-	fluid_hover_target(&g_app.cmd_hover, cmd_sel_r, cmd_sel_on)
-	anim |= fluid_hover_step(&g_app.cmd_hover, dt)
 
 	// Tooltips (tooltips.odin): controls offer theirs while drawing; these use last frame's rects.
 	sb_toggle_r = Rect{sheet.x + lay.sheet_hdr_x, hdr_cy - 14.0, 28, 28}
@@ -6958,12 +6978,24 @@ app_frame :: proc "c" (
 		cursor = sched_page_cursor(&g_app, mx, my)
 	} else if !blocked && bc_pointer_at(&g_app, active_si, is_home, mx, my) {
 		cursor = .Pointer
+	} else if !blocked && g_app.mention_popup.open && rect_contains(g_app.mention_popup.popup_rect, mx, my) {
+		cursor = .Arrow
+		for mi in 0 ..< g_app.mention_popup.candidate_count {
+			if rect_contains(g_app.mention_popup.item_rects[mi], mx, my) {
+				cursor = .Pointer
+				break
+			}
+		}
 	} else if g_app.words_sel.dragging || chat_text_hov || term_hov {
 		cursor = .IBeam
 	} else if !overlay_covered && behavior_is_open(&g_app.beh, ID_CMD_MENU) && rect_contains(cmd_input_r, mx, my) {
 		cursor = .IBeam
 	} else if !overlay_covered && behavior_is_open(&g_app.beh, ID_TERM_FONT_MENU) && rect_contains(tfp_field_rect(), mx, my) {
 		cursor = .IBeam
+	} else if !blocked && zoom_hovering_thumb(mx, my) {
+		cursor = .Pointer
+	} else if !blocked && !active_no_composer && composer_att_remove_hovered(&g_app.composer_att_hit, mx, my) {
+		cursor = .Pointer
 	} else if !blocked && !active_no_composer && (rect_contains(Rect{comp_g.box.x + composer_text_inset_l(comp_g.btn_h), comp_g.box.y + COMPOSER_PAD, max(0, comp_g.box.w - composer_text_inset_l(comp_g.btn_h) - composer_text_inset_r(comp_g.btn_h)), max(0, comp_g.box.h - COMPOSER_PAD * 2)}, mx, my) || (ask_hit.other_rect.w >= 96 && rect_contains(ask_hit.other_rect, mx, my))) {
 		cursor = .IBeam
 	} else if !blocked && active_is_note && rect_contains(term_vp, mx, my) && g_app.note_cursor != .Arrow {
@@ -6998,6 +7030,7 @@ app_frame :: proc "c" (
 		}
 	}
 	if !blocked && cursor == .Arrow && zoom_hovering_thumb(mx, my) do cursor = .Pointer // attachment_zoom.odin
+	if zoom_hovering_control(mx, my) do cursor = .Pointer // attachment_zoom.odin: video transport controls
 	if !blocked && cursor == .Arrow && update_note_back_hover(mx, my) do cursor = .Pointer // update_ready.odin: "Updated" opens What's New
 	if !blocked && cursor == .Arrow && feature_tips_hover_pointer(mx, my) do cursor = .Pointer // feature_tips.odin
 	if !blocked && active_is_browser && rect_contains(term_vp, mx, my) {
@@ -7024,12 +7057,24 @@ app_frame :: proc "c" (
 	}
 	// ── 1. Pinned Frosted Sidebar (slides smoothly without squishing!) ───────
 	if lay.sidebar_clip_r.w > 1.0 {
+		sb_glass := glass_sidebar_enabled() && !glass_workspace_covered()
+		sb_tok: Glass_Token
+		if sb_glass {
+			sb_card := Rect{
+				lay.sidebar_clip_r.x + (g_app.sidebar_side == .Left ? 8.0 : 0.0),
+				lay.sidebar_clip_r.y + 8.0,
+				max(0.0, lay.sidebar_clip_r.w - 8.0),
+				max(0.0, lay.sidebar_clip_r.h - 16.0),
+			}
+			sb_tok = glass_surface_begin(&dl, GLASS_ID_SIDEBAR, sb_card, 14.0)
+		}
 		old := clip_push(&dl, lay.sidebar_clip_r)
 		sb_fa, sb_aa := draw_sidebar_contents(&dl, &pinned_sg, &g_app, &th, sm, mx, my, blocked, dt)
 		anim |= sb_fa
 		ambient_anim |= sb_aa
 		dl.clip = old
 		sidebar_nav_draw(&dl, &g_app, sb_nav_r, &th, mx, my, blocked)
+		if sb_glass do glass_surface_end(&dl, sb_tok)
 	}
 
 	perf_lap(.Sidebar)
@@ -7046,6 +7091,7 @@ app_frame :: proc "c" (
 		g_tip.mx, g_tip.my = -1e6, -1e6
 		g_caret_hidden = true
 	}
+	comp_stack_top := comp_r.y
 	if !canvas_on || canvas_live_visible(&g_app) {
 		draw_surface(&dl, sheet_drawn_rect(sheet, width, height), 1, 14.0, &th, 0)
 		old := clip_push(&dl, sheet)
@@ -7280,8 +7326,16 @@ app_frame :: proc "c" (
 						comp.mode, p_qcnt, &g_app.composer_followup_hit, comp.no_steer, p_blur,
 					)
 					tips_composer(&g_app, pc_att_r, pc_mode_r, pc_send_r, comp, blocked)
+					p_pop_anchor := p_comp
+					if p_qcnt > 0 && g_app.composer_followup_hit.tray_r.h > 0 && g_app.composer_followup_hit.tray_r.y >= 220.0 {
+						p_pop_anchor.y = g_app.composer_followup_hit.tray_r.y
+					}
+					if !blocked && g_app.mention_popup.open {
+						_, m_anim := draw_mention_autocomplete_popup(&dl, &g_app.mention_popup, p_pop_anchor, &th, mx, my, dt, false)
+						anim |= m_anim
+					}
 					if !blocked && (g_stash.open || g_stash.open_sp.value > 0.02) {
-						anim |= prompt_stash_draw_popover(&dl, &g_app, p_comp, &th, mx, my, dt)
+						anim |= prompt_stash_draw_popover(&dl, &g_app, p_pop_anchor, &th, mx, my, dt)
 					}
 				} else {
 					if p_blur {
@@ -7430,10 +7484,17 @@ app_frame :: proc "c" (
 				ap_card_h := (active_live != nil) ? composer_approval_card_height(g_app.client.state.pending_approvals[:], active_live.id, g_app.events_view.editing_appr_n > 0, comp_r.w, g_app.size_tier == .Compact) : 0.0
 				extra_above_comp := (q_tray_h > 0 ? q_tray_h + 6.0 : 0.0) + (ap_card_h > 0 ? ap_card_h + 8.0 : 0.0) + ask_dock_pad(&g_app, comp_r.w) + sub_dock_pad(active_live)
 				stack_top := comp_r.y - extra_above_comp - gemini_banner(active_live, comp_r, 0, g_app.locale).pad
+				comp_stack_top = min(comp_stack_top, stack_top)
 				chat_vp = Rect{sheet.x, sheet.y + hdr_h + 1, sheet.w, max(0, stack_top - (sheet.y + hdr_h + 1) - 12)}
 				chat_draw_vp, chat_q0, vp_old, fade_old, chat_blur := composer_blur_chat_push(&dl, chat_vp, sheet.y + sheet.h, canvas_live_is_small())
 				toolbar_top_fade(&dl, g_app.chat_scroll.offset) // toolbar.odin: no rule under the header
 				mx, my := chat_float_mouse(chat_vp, mx, my)
+				if (g_app.mention_popup.open && rect_contains(g_app.mention_popup.popup_rect, mx, my)) ||
+				   (g_stash.open && rect_contains(g_stash.popover_r, mx, my)) ||
+				   (g_perm_ui.menu_open && rect_contains(g_perm_ui.menu_r, mx, my)) ||
+				   (g_ftips.vis.value > 0.02 && rect_contains(g_ftips.card_r, mx, my)) {
+					mx, my = -1e6, -1e6
+				}
 				cy := chat_vp.y + 18.0 + chat_find_room(active_live, &g_app.chat_scroll, &g_app.words_sel) - g_app.chat_scroll.offset // chat_find.odin
 				msg_scroller_begin_frame(&g_app.msg_scroller)
 				msg_actions_begin()
@@ -7818,19 +7879,31 @@ app_frame :: proc "c" (
 				&g_app.voice, &g_app.composer_voice_hit,
 				comp.mode, qcnt, &g_app.composer_followup_hit, comp.no_steer, !is_home && composer_blur_enabled(canvas_live_is_small()),
 			)
-			if show_suggestion do prompt_suggestion_draw(&dl, input_r, active_live.suggestion, &th)
+			if show_suggestion {
+				sug_tok := glass_overlay_begin(&dl, 0)
+				prompt_suggestion_draw(&dl, input_r, active_live.suggestion, &th)
+				glass_overlay_end(&dl, sug_tok)
+			}
 			tips_composer(&g_app, c_att_r, drawn_mode_r, c_send_r, comp, blocked)
 			composer_footer_draw(&dl, &g_app, drawn_mode_r, comp_r, active_live, is_home, cur_model.provider, &th, mx, my, blocked) // composer_footer.odin
 			home_send_mark_hi(&dl, is_home && active_si < 0)
 			if !is_home do msg_edit_draw_banner(&dl, comp_r, &th, mx, my, blocked)
+			// Lift @ menu and Prompt Stash cleanly above a docked queued-message tray so floating
+			// Tier-1 glass popovers never sit on top of queued items.
+			comp_pop_anchor := comp_r
+			if !is_home && q_tray_h_draw > 0 && g_app.composer_followup_hit.tray_r.h > 0 && g_app.composer_followup_hit.tray_r.y >= 220.0 {
+				comp_pop_anchor.y = g_app.composer_followup_hit.tray_r.y
+			}
 			if !blocked && g_app.mention_popup.open {
-				_, m_anim := draw_mention_autocomplete_popup(&dl, &g_app.mention_popup, comp_r, &th, mx, my, dt, false)
+				_, m_anim := draw_mention_autocomplete_popup(&dl, &g_app.mention_popup, comp_pop_anchor, &th, mx, my, dt, false)
 				anim |= m_anim
 			}
 			if !blocked && (g_stash.open || g_stash.open_sp.value > 0.02) {
-				anim |= prompt_stash_draw_popover(&dl, &g_app, comp_r, &th, mx, my, dt)
+				anim |= prompt_stash_draw_popover(&dl, &g_app, comp_pop_anchor, &th, mx, my, dt)
 			}
-			perm_ui_draw_menu(&dl, &g_app, active_live, cur_model.provider, &th, mx, my) // approvals_ui.odin
+			if !blocked {
+				perm_ui_draw_menu(&dl, &g_app, active_live, cur_model.provider, &th, mx, my) // approvals_ui.odin
+			}
 			if comp_pane_vis {
 				comp_vp := Rect{comp_pane_r.x, sheet.y + hdr_h + 1.0, comp_pane_r.w, max(0, sheet.h - hdr_h - 1.0)}
 				anim |= cua_computer_draw_pane(&dl, &th, active_tid, comp_vp, mx, my, blocked)
@@ -7854,16 +7927,28 @@ app_frame :: proc "c" (
 
 	// The sidebar toggle stays pinned in the window's corner row over the sidebar or sheet (and over Canvas).
 	{
+		sb_t_tok := glass_sidebar_enabled() && !blocked ? glass_overlay_begin(&dl, 0) : Glass_Token{}
 		t_hov := !blocked && !g_app.resizing_sidebar && !g_app.sb_drag.active && rect_contains(sb_toggle_r, mx, my)
 		if t_hov do draw_rect(&dl, sb_toggle_r, th.hover_fill, 7.0)
 		draw_sidebar_icon(&dl, sb_toggle_r.x + 14, sb_toggle_r.y + 14, t_hov ? th.text : th.text_muted, g_app.sidebar_side == .Right)
+		glass_overlay_end(&dl, sb_t_tok)
 	}
 
 	perf_lap(.Sheet)
 	if !canvas_on do anim |= sched_page_draw(&dl, &g_app, sheet, sheet.y + hdr_h, &th, mx, my, blocked, dt, out_ime_rect) // sched_page.odin
 	update_note_toolbar_draw(&dl, &g_app, &th, mx, my, blocked) // update_ready.odin: sidebar hidden
+	ft_comp_r := comp_r
+	if !is_home && !active_no_composer {
+		top_y := comp_stack_top
+		tray := g_app.composer_followup_hit.tray_r
+		if tray.h > 0 && tray.y < top_y do top_y = tray.y
+		if top_y < ft_comp_r.y {
+			ft_comp_r.h += ft_comp_r.y - top_y
+			ft_comp_r.y = top_y
+		}
+	}
 	ft_can_show := !blocked && !canvas_on && !sched_page_active(&g_app) && !update_note_up() && g_un.phase == .None && vis_browser_n == 0 && !g_app.onboarding.active && !g_ss.on && !chat_find_is_open()
-	anim |= feature_tips_frame(&g_app, sheet, hdr_h, comp_r, mx, my, ft_can_show, dt) // feature_tips.odin
+	anim |= feature_tips_frame(&g_app, sheet, hdr_h, ft_comp_r, mx, my, ft_can_show, dt) // feature_tips.odin
 	feature_tips_draw(&dl, &g_app, &th, mx, my, !ft_can_show) // feature_tips.odin
 	anim |= home_send_draw(&dl, &th, dt) // home_send.odin: the prompt carried into its conversation
 	anim |= drop_frame(&dl, &g_app, &th, sheet, hdr_h, comp_r, active_si, dt) // drop_overlay.odin
@@ -7881,12 +7966,19 @@ app_frame :: proc "c" (
 
 	// ── 3. Floating Peek-on-Hover Sidebar Card (when closed & hovering edge!) ─
 	if !g_app.sidebar_open && g_app.peek_sp.value > 0.01 {
-		draw_surface(&dl, peek_r, 3, 14.0, &th, 2)
+		pk_glass := glass_enabled() && !glass_workspace_covered()
+		pk_tok: Glass_Token
+		if pk_glass {
+			pk_tok = glass_surface_begin(&dl, GLASS_ID_PEEK_SIDEBAR, peek_r, 14.0, alpha = clamp(g_app.peek_sp.value, 0.0, 1.0))
+		} else {
+			draw_surface(&dl, peek_r, 3, 14.0, &th, 2)
+		}
 		old := clip_push(&dl, peek_r)
 		pk_fa, pk_aa := draw_sidebar_contents(&dl, &peek_sg, &g_app, &th, sm, mx, my, blocked, dt)
 		anim |= pk_fa
 		ambient_anim |= pk_aa
 		dl.clip = old
+		if pk_glass do glass_surface_end(&dl, pk_tok)
 	}
 
 	// ── 4. Floating Tooltip, Split Hover Popover & Detached Mini Tab Preview ─
@@ -7921,7 +8013,13 @@ app_frame :: proc "c" (
 		case ID_CMD_MENU:
 			draw_rect(&dl, Rect{0, 0, width, height}, th.backdrop)
 			cr := rect_scale_center(cmd_r, sc)
-			draw_surface(&dl, cr, 5, 16.0, &th, 3)
+			cmd_glass := glass_enabled()
+			cmd_tok: Glass_Token
+			if cmd_glass {
+				cmd_tok = glass_surface_begin(&dl, GLASS_ID_CMD_PALETTE, cr, 16.0)
+			} else {
+				draw_surface(&dl, cr, 5, 16.0, &th, 3)
+			}
 			old := clip_push(&dl, cr)
 
 			draw_search_icon(&dl, cmd_r.x + 22, cmd_r.y + 26, th.text_muted)
@@ -8003,6 +8101,7 @@ app_frame :: proc "c" (
 				dl.clip = list_old
 			}
 			dl.clip = old
+			if cmd_glass do glass_surface_end(&dl, cmd_tok)
 
 		case ID_RECORDING_MODAL:
 			anim |= cua_rec_modal_draw(&dl, width, height, sc, &th, mx, my, is_top)
@@ -8168,7 +8267,13 @@ app_frame :: proc "c" (
 
 		case ID_SETTINGS_SELECT_MENU:
 			pr := rect_scale_center(set_sel_popup_r, sc)
-			draw_surface(&dl, pr, 4, 14.0, &th, 2)
+			ss_glass := glass_enabled()
+			ss_tok: Glass_Token
+			if ss_glass {
+				ss_tok = glass_surface_begin(&dl, GLASS_ID_CONTEXT_MENU, pr, 14.0)
+			} else {
+				draw_surface(&dl, pr, 4, 14.0, &th, 2)
+			}
 			old := clip_push(&dl, pr)
 			for i in 0 ..< sel_opt_count {
 				ir := Rect{set_sel_popup_r.x + 6, set_sel_popup_r.y + 6 + f32(i) * 32, set_sel_popup_r.w - 12, 30}
@@ -8179,10 +8284,17 @@ app_frame :: proc "c" (
 				}
 			}
 			dl.clip = old
+			if ss_glass do glass_surface_end(&dl, ss_tok)
 
 		case ID_CONTEXT_MENU:
 			pr := rect_scale_center(ctx_popup_r, sc)
-			draw_surface(&dl, pr, 4, 12.0, &th, 2)
+			cm_glass := glass_enabled()
+			cm_tok: Glass_Token
+			if cm_glass {
+				cm_tok = glass_surface_begin(&dl, GLASS_ID_CONTEXT_MENU, pr, 12.0)
+			} else {
+				draw_surface(&dl, pr, 4, 12.0, &th, 2)
+			}
 			old := clip_push(&dl, pr)
 			for i in 0 ..< ctx_count {
 				item := ctx_items[i]
@@ -8201,6 +8313,7 @@ app_frame :: proc "c" (
 				draw_text_ellipsized(&dl, item.label, ir.x + 10, ir, max(0, ir.w - 20), 12.5, tcol, .Regular)
 			}
 			dl.clip = old
+			if cm_glass do glass_surface_end(&dl, cm_tok)
 
 		case ID_CLOSE_CONFIRM:
 			sbc_confirm_draw(&dl, &g_app, &th, ov.bounds, width, height, sc, mx, my, is_top && sbc_confirm_on_top(&g_app))
@@ -8216,7 +8329,13 @@ app_frame :: proc "c" (
 
 		case ID_PROJECT_PICKER_MENU:
 			pr := rect_scale_center(picker_popup_r, sc)
-			draw_surface(&dl, pr, 4, 12.0, &th, 2)
+			pp_glass := glass_enabled()
+			pp_tok: Glass_Token
+			if pp_glass {
+				pp_tok = glass_surface_begin(&dl, GLASS_ID_POPOVER, pr, 12.0)
+			} else {
+				draw_surface(&dl, pr, 4, 12.0, &th, 2)
+			}
 			old := clip_push(&dl, pr)
 			for i in 0 ..< picker_count {
 				item := picker_items[i]
@@ -8238,10 +8357,17 @@ app_frame :: proc "c" (
 				}
 			}
 			dl.clip = old
+			if pp_glass do glass_surface_end(&dl, pp_tok)
 
 		case ID_MORE_LAUNCHERS_MENU:
 			pr := rect_scale_center(more_popup_r, sc)
-			draw_surface(&dl, pr, 4, 12.0, &th, 2)
+			ml_glass := glass_enabled()
+			ml_tok: Glass_Token
+			if ml_glass {
+				ml_tok = glass_surface_begin(&dl, GLASS_ID_POPOVER, pr, 12.0)
+			} else {
+				draw_surface(&dl, pr, 4, 12.0, &th, 2)
+			}
 			old := clip_push(&dl, pr)
 			for i in 0 ..< lg.more_count {
 				item := lg.more_items[i]
@@ -8253,6 +8379,7 @@ app_frame :: proc "c" (
 				draw_text_ellipsized(&dl, item.label, ir.x + 28.0, ir, max(16.0, ir.w - 36.0), 12.5, rov ? th.text : th.text_secondary, .Regular)
 			}
 			dl.clip = old
+			if ml_glass do glass_surface_end(&dl, ml_tok)
 
 		case ID_PROJECT_TARGET_MENU:
 			pp_draw(&dl, &g_app, &th, int(ov.roving_index), sc, out_ime_rect) // project_picker.odin
@@ -8261,7 +8388,13 @@ app_frame :: proc "c" (
 
 		case ID_USAGE_POPOVER:
 			pr := rect_scale_center(usage_popup_r, sc)
-			draw_surface(&dl, pr, 4, 14.0, &th, 2)
+			up_glass := glass_enabled()
+			up_tok: Glass_Token
+			if up_glass {
+				up_tok = glass_surface_begin(&dl, GLASS_ID_POPOVER, pr, 14.0)
+			} else {
+				draw_surface(&dl, pr, 4, 14.0, &th, 2)
+			}
 			old := clip_push(&dl, pr)
 			hdr_r := Rect{usage_popup_r.x + 12.0, usage_popup_r.y + 8.0, usage_popup_r.w - 24.0, 26.0}
 			draw_text_ellipsized(&dl, tr(g_app.locale, .Usage_Today), hdr_r.x, hdr_r, 90.0, 12.5, th.text, .Medium)
@@ -8300,22 +8433,37 @@ app_frame :: proc "c" (
 			draw_text_ellipsized(&dl, "Usage details", btn_r.x + 26.0, btn_r, btn_r.w - 46.0, 12.0, bhov ? th.text : th.text_secondary, .Regular)
 			draw_ui_icon(&dl, .Chevron_Right, btn_r.x + btn_r.w - 12.0, btn_r.y + 14.0, 12.0, th.text_muted)
 			dl.clip = old
+			if up_glass do glass_surface_end(&dl, up_tok)
 
 		case ID_CHECKOUT_MENU:
 			pr := rect_scale_center(checkout_popup_r, sc)
-			draw_surface(&dl, pr, 4, 12.0, &th, 2)
+			ck_glass := glass_enabled()
+			ck_tok: Glass_Token
+			if ck_glass {
+				ck_tok = glass_surface_begin(&dl, GLASS_ID_POPOVER, pr, 12.0)
+			} else {
+				draw_surface(&dl, pr, 4, 12.0, &th, 2)
+			}
 			old := clip_push(&dl, pr)
 			ckm_draw(&dl, &g_app, checkout_popup_r, &ckm, int(ov.roving_index), &th, mx, my) // remote_checkout.odin
 			dl.clip = old
+			if ck_glass do glass_surface_end(&dl, ck_tok)
 
 
 		case ID_WORKSPACE_POPOVER:
 			pr := rect_scale_center(ws_popup_r, sc)
-			draw_surface(&dl, pr, 4, 14.0, &th, 2)
+			ws_glass := glass_enabled()
+			ws_tok: Glass_Token
+			if ws_glass {
+				ws_tok = glass_surface_begin(&dl, GLASS_ID_POPOVER, pr, 14.0)
+			} else {
+				draw_surface(&dl, pr, 4, 14.0, &th, 2)
+			}
 			old := clip_push(&dl, pr)
 
 			ws_pop_draw(&dl, &g_app, &ws_pop, ws_popup_r, ws_arts[:ws_vis_arts], &th, mx, my) // ws_popover.odin
 			dl.clip = old
+			if ws_glass do glass_surface_end(&dl, ws_tok)
 
 		case ID_BROWSER_VIEWPORT_MENU:
 			browser_vp_menu_draw(&dl, &g_app, int(ov.roving_index), sc, &th)
@@ -8331,10 +8479,14 @@ app_frame :: proc "c" (
 	anim |= ring_draw(&dl, &g_app, &th, dt) // launch_ring.odin: hold ⌘T
 	anim |= whats_new_draw(&dl, &g_app, &th, width, height, dt) // whats_new.odin
 	anim |= theme_editor_draw(&dl, &g_app, &th, width, height, dt, out_ime_rect) // theme editor
-	anim |= zoom_frame(&dl, &th, width, height, dt) // attachment_zoom.odin: over everything
+	anim |= zoom_frame(&dl, &th, width, height, dt, raw_mx, raw_my) // attachment_zoom.odin: over everything
 	anim |= tip_frame_end(g_app.elapsed_sec, dt, g_app.mouse_down)
 	_ = mcpx_ask_draw(&dl, &g_app, &th, width, height, mx, my) // mcpx_ask.odin: above everything else
-	draw_tip(&dl, width, height, &th)
+	{
+		tip_tok := glass_overlay_begin(&dl)
+		draw_tip(&dl, width, height, &th)
+		glass_overlay_end_if_intersects(&dl, tip_tok)
+	}
 
 	anim |= wl_import_draw(&dl, &th, sheet, dt) // welcome_import.odin: "Importing…" after Welcome's Done
 	anim |= move_draw(&dl, &th, sheet, sheet.y + hdr_h, dt) // machine_move.odin: "Moving to forge…"
@@ -8349,13 +8501,20 @@ app_frame :: proc "c" (
 		zlbl := fmt.bprintf(zbuf[:], "%d%%", zpct)
 		zw := max(54.0, measure_text(zlbl, 12.0, .Mono) + 22.0)
 		zr := Rect{sheet.x + (sheet.w - zw) * 0.5, sheet.y + hdr_h + 10.0, zw, 26.0}
-		bg_c := th.surfaces[4]; bg_c[3] *= alpha
-		bd_c := th.border_strong; bd_c[3] *= alpha
 		tx_c := th.text; tx_c[3] *= alpha
-		draw_rect(&dl, zr, bg_c, 13.0, bd_c, 1.0)
-		draw_text_center(&dl, zlbl, zr, 12.0, tx_c, .Mono)
+		if glass_enabled() {
+			zt_tok := glass_surface_begin(&dl, GLASS_ID_ZOOM_TOAST, zr, 13.0, alpha = alpha)
+			draw_text_center(&dl, zlbl, zr, 12.0, tx_c, .Mono)
+			glass_surface_end(&dl, zt_tok)
+		} else {
+			bg_c := th.surfaces[4]; bg_c[3] *= alpha
+			bd_c := th.border_strong; bd_c[3] *= alpha
+			draw_rect(&dl, zr, bg_c, 13.0, bd_c, 1.0)
+			draw_text_center(&dl, zlbl, zr, 12.0, tx_c, .Mono)
+		}
 	}
 
+	anim |= glass_draw_mode_toast(&dl, sheet, hdr_h, dt, &th) // glass_experiment.odin: Ctrl+Opt+G mode indicator
 	anim |= keys_notice_draw(&dl, &th, sheet, sheet.y + hdr_h + 10.0, dt) // keys_settings.odin: keybindings.json has a problem
 
 	chrome_draw(&dl, &th, width) // window_chrome.odin: over everything
@@ -8375,6 +8534,8 @@ app_frame :: proc "c" (
 	if layout_store_tick(&g_app) do diri_os_request_render_after(f64(max(0, LAYOUT_SAVE_INTERVAL - (g_app.elapsed_sec - g_app.layout_store.last_write))) * 1000.0 + 1.0) // debounced layout.json save: one later frame writes it
 	anim |= ad_frame_end(&g_app, &th) // archive_dissolve.odin: crumbling rows' masks, before marks pick a layer
 	composer_blur_frame_end() // composer_blur.odin: publish scrolled chat blur strips before CA mark hosting
+	glass_frame_end(g_ss.on || wave_covers() || canvas_live_is_small()) // glass_experiment.odin
+	anim |= glass_demo_anim || glass_key_anim
 	anim |= stream_mask_frame_end() // stream_soft_mask.odin: 120 Hz while any streaming feather settles, 0 Hz at rest
 	anim |= visual_frame_end() // visual_render.odin: 120 Hz while streaming inline visuals glide in, 0 Hz at rest
 	ambient_anim |= ca_marks_finish(&dl, anim) // ca_marks.odin: working marks Core Animation can't run
@@ -8913,6 +9074,17 @@ main :: proc() {
 		}
 		if os.args[i] == "--render-composer-blur" && i + 1 < len(os.args) { // composer_blur_render.odin
 			os.exit(composer_blur_render_main(os.args[i + 1:]))
+		}
+		if os.args[i] == "--render-glass-demo" && i + 1 < len(os.args) { // glass_experiment.odin
+			os.exit(glass_demo_render_main(os.args[i + 1:]))
+		}
+		if os.args[i] == "--glass-sandbox" && i + 1 < len(os.args) { // glass_experiment.odin
+			os.exit(glass_sandbox_main(os.args[i + 1:]))
+		}
+		if os.args[i] == "--liquid-glass" { // glass_experiment.odin
+			glass_set_mode(.Regular)
+		} else if strings.has_prefix(os.args[i], "--liquid-glass=") {
+			glass_set_mode(glass_parse_mode(os.args[i][len("--liquid-glass="):]))
 		}
 		if os.args[i] == "--render-wide-table" && i + 1 < len(os.args) { // wide_table_render.odin
 			os.exit(wide_table_render_main(os.args[i + 1:]))

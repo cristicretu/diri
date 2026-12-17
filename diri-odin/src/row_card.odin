@@ -735,8 +735,15 @@ rc_draw :: proc(dl: ^Draw_List, app: ^App_State, th: ^Theme, vp_w, vp_h: f32) {
 		oy := clamp(g_rc.anchor.y + g_rc.anchor.h * 0.5, r.y, r.y + r.h)
 		r = Rect{ox + (r.x - ox) * s, oy + (r.y - oy) * s, r.w * s, r.h * s}
 	}
-	draw_shadow(dl, r, 12.0, 20.0, 8.0, Color{0, 0, 0, (th.dark ? f32(0.45) : f32(0.14)) * a})
-	draw_rect(dl, r, rc_fade(surface_color(th, 4), a), 12.0, rc_fade(th.border, a), 1.0)
+	rc_glass := glass_enabled() && !glass_workspace_covered()
+	rc_tok: Glass_Token
+	if rc_glass {
+		rc_tok = glass_surface_begin(dl, GLASS_ID_ROW_CARD, r, 12.0, alpha = a)
+	} else {
+		draw_shadow(dl, r, 12.0, 20.0, 8.0, Color{0, 0, 0, (th.dark ? f32(0.45) : f32(0.14)) * a})
+		draw_rect(dl, r, rc_fade(surface_color(th, 4), a), 12.0, rc_fade(th.border, a), 1.0)
+	}
+	defer if rc_glass do glass_surface_end(dl, rc_tok)
 	old := clip_push(dl, r)
 	defer dl.clip = old
 

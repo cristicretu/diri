@@ -2032,7 +2032,14 @@ draw_note_slash_menu :: proc(
 	pr := Rect{px, py, pop_w, pop_h}
 	ed.slash_popup_r = pr
 
-	draw_surface(dl, pr, 4, 12.0, th, 2)
+	ns_glass := glass_enabled() && !glass_workspace_covered()
+	ns_tok: Glass_Token
+	if ns_glass {
+		ns_tok = glass_surface_begin(dl, GLASS_ID_POPOVER, pr, 12.0)
+	} else {
+		draw_surface(dl, pr, 4, 12.0, th, 2)
+	}
+	defer if ns_glass do glass_surface_end(dl, ns_tok)
 	old := clip_push(dl, pr)
 	defer dl.clip = old
 

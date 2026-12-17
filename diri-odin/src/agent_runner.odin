@@ -41,6 +41,15 @@ attachment_is_image :: proc(path: string) -> bool {
 		strings.has_suffix(low, ".heic")
 }
 
+attachment_is_video :: proc(path: string) -> bool {
+	low := strings.to_lower(path, context.temp_allocator)
+	return strings.has_suffix(low, ".mp4") ||
+		strings.has_suffix(low, ".mov") ||
+		strings.has_suffix(low, ".m4v") ||
+		strings.has_suffix(low, ".webm") ||
+		strings.has_suffix(low, ".mkv")
+}
+
 @(private = "file")
 short_rel_path :: proc(path: string) -> string {
 	p := strings.trim_space(path)

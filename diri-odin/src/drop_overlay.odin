@@ -273,12 +273,14 @@ drop_draw :: proc(dl: ^Draw_List, s: ^Drop_Overlay, th: ^Theme) {
 		r := s.shown.r
 		tint := th.focus_ring
 		tint[3] = 0.05 * a
+		ov_tok := glass_overlay_begin(dl, 0)
 		draw_rect(dl, r, tint, 22.0, s.shown_accept ? ring : Color{}, 1.5) // the composer's own radius
 		if !s.shown_accept || strings.contains(label, " of ") || strings.contains(label, "can't") {
 			col := th.text_secondary
 			col[3] *= a
 			draw_text_center(dl, label, Rect{r.x, r.y - 26, r.w, 20}, 12.5, col, .Regular)
 		}
+		glass_overlay_end(dl, ov_tok)
 		return
 	}
 	veil := surface_color(th, 1)
@@ -345,7 +347,7 @@ drop_deliver_paths :: proc(app: ^App_State, x, y: f32, paths: []string) -> bool 
 			if composer_add_attachment(app, p) {
 				added += 1
 				// Already decoding since the drag entered; this is a no-op lookup then.
-				when ODIN_OS == .Darwin do if attachment_is_image(p) {
+				when ODIN_OS == .Darwin do if attachment_is_image(p) || attachment_is_video(p) {
 					cp := strings.clone_to_cstring(p, context.temp_allocator)
 					_ = diri_os_image_slot(cp, nil, nil, nil, nil, nil, nil)
 				}

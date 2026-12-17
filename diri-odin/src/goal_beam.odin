@@ -1,6 +1,7 @@
 package diri
 
 import "core:math"
+import "core:sync"
 import "core:testing"
 
 // The beam that rides the composer while its message contains "/goal": the composer gets
@@ -202,20 +203,38 @@ draw_goal_word_beam :: proc(dl: ^Draw_List, x, w: f32, line_box: Rect, pt: f32, 
 }
 
 // Draws the small beam pill behind every standalone "/goal" word on the composer line
-// `full[ls:le]`. Text is drawn over it by the caller; x positions are measured from `ls` so
-// indentation, wrapping and earlier @mentions stay aligned.
-draw_goal_words_on_line :: proc(dl: ^Draw_List, full: string, ls, le: int, x: f32, line_box: Rect, pt: f32, th: ^Theme, gb: ^Goal_Beam = nil) {
+// `full[ls:le]`. Text is drawn over it by the caller; x positions use `composer_line_x_at` when
+// `field` is provided so inline @mention/project/thread/file chips and inline image anchors stay
+// pixel-aligned with the rendered "/goal" text.
+draw_goal_words_on_line :: proc(dl: ^Draw_List, full: string, ls, le: int, x: f32, line_box: Rect, pt: f32, th: ^Theme, gb: ^Goal_Beam = nil, field: ^Text_Field = nil) {
 	b := gb != nil ? gb : &g_goal_beam
 	if b.fade <= 0.002 || ls >= le do return
+	use_field := field != nil && field == &g_app.composer_field && field.marked_len == 0 && len(full) == field.len
+	toks: []Mention_Token
+	if use_field do toks = composer_mention_tokens(field)
 	n := len(GOAL_BEAM_WORD)
 	from := max(0, ls - n + 1)
 	word_w: f32 = 0
 	for pos := goal_beam_find(full, from); pos >= 0 && pos < le; pos = goal_beam_find(full, pos + n) {
 		end := pos + n
+		// Never paint a "/goal" pill inside a committed inline mention/project/thread chip.
+		inside_tok := false
+		for tok in toks {
+			if pos < tok.end && end > tok.start {
+				inside_tok = true
+				break
+			}
+		}
+		if inside_tok do continue
 		s := max(pos, ls)
 		e := min(end, le)
 		if s >= e do continue
-		gx := s > ls ? x + measure_text(full[ls:s], pt, .Regular) : x
+		gx: f32
+		if s > ls {
+			gx = x + (use_field ? composer_line_x_at(field, full, ls, s, pt) : measure_text(full[ls:s], pt, .Regular))
+		} else {
+			gx = x
+		}
 		gw: f32
 		if s == pos && e == end {
 			if word_w == 0 do word_w = measure_text(GOAL_BEAM_WORD, pt, .Regular)
@@ -393,4 +412,44 @@ test_goal_beam_words_on_line :: proc(t: ^testing.T) {
 	pad_x := GOAL_WORD_PAD_X + 12.0
 	testing.expect(t, abs(quads[0].clip_x - (40 - pad_x)) < 0.01)
 	testing.expect(t, abs(quads[0].clip_w - (400 + pad_x * 2.0)) < 0.01)
+}
+
+@(test)
+test_goal_beam_words_aligned_after_mention_chip :: proc(t: ^testing.T) {
+	sync.mutex_lock(&g_dterm_test_mu)
+	defer sync.mutex_unlock(&g_dterm_test_mu)
+
+	old_field := g_app.composer_field
+	old_popup := g_app.mention_popup
+	defer {
+		g_app.composer_field = old_field
+		g_app.mention_popup = old_popup
+		composer_context_clear()
+	}
+
+	composer_context_clear()
+	tok := composer_context_attach_project("diri", "/tmp/diri")
+	draft := "@diri is the folder /goal"
+	testing.expect_value(t, tok, "@diri")
+	g_app.composer_field = {}
+	g_app.mention_popup = {}
+	copy(g_app.composer_field.buf[:len(draft)], draft)
+	g_app.composer_field.len = len(draft)
+	g_app.composer_field.cursor = len(draft)
+
+	quads: [16]Quad
+	dl := Draw_List{quads = raw_data(quads[:]), cap = len(quads), clip = Rect{40, 20, 600, 44}}
+	th := theme_build(.Neutral, true, false)
+	gb := Goal_Beam{clock = 0.5, shown = true, fade = 1}
+	line_box := Rect{40, 20, 600, COMPOSER_LINE_H}
+
+	pos := goal_beam_find(draft, 0)
+	testing.expect(t, pos > 0)
+	plain_x := 40 + measure_text(draft[:pos], COMPOSER_FONT_PT, .Regular)
+	visual_x := 40 + composer_line_x_at(&g_app.composer_field, draft, 0, pos, COMPOSER_FONT_PT)
+	testing.expect(t, visual_x > plain_x + 10.0, "inline project chip is wider than raw @diri text")
+
+	draw_goal_words_on_line(&dl, draft, 0, len(draft), 40, line_box, COMPOSER_FONT_PT, &th, &gb, &g_app.composer_field)
+	testing.expect_value(t, dl.count, i32(4))
+	testing.expect(t, abs(quads[0].x - (visual_x - GOAL_WORD_PAD_X)) < 0.01, "/goal pill must align with visual chip offset")
 }

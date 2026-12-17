@@ -787,14 +787,23 @@ model_picker_draw_popup :: proc(dl: ^Draw_List, popup, trigger: Rect, cat: []Mod
 		return false
 	}
 	p.shown = true
+	o := p.open.value
+	toward := popup.y + popup.h * 0.5 < trigger.y ? f32(1) : f32(-1) // slides out of the button
+	dy := (1 - o) * 4 * toward
 	start := dl.count
-	draw_surface(dl, popup, 3, 14.0, th, 2)
+	mp_glass := glass_enabled() && !glass_workspace_covered()
+	mp_tok: Glass_Token
+	if mp_glass {
+		shifted := Rect{popup.x, popup.y + dy, popup.w, popup.h}
+		mp_tok = glass_surface_begin(dl, GLASS_ID_MODEL_PICKER, shifted, 14.0, alpha = clamp(o, 0.0, 1.0))
+	} else {
+		draw_surface(dl, popup, 3, 14.0, th, 2)
+	}
 	old := clip_push(dl, popup)
 	anim |= draw_model_picker(dl, popup, cat, sel_id, mx, my, th, pt, dt)
 	dl.clip = old
-	o := p.open.value
-	toward := popup.y + popup.h * 0.5 < trigger.y ? f32(1) : f32(-1) // slides out of the button
-	picker_fade(dl, start, o, 0, (1 - o) * 4 * toward)
+	picker_fade(dl, start, o, 0, dy)
+	if mp_glass do glass_surface_end(dl, mp_tok)
 	return anim
 }
 

@@ -946,7 +946,14 @@ chat_find_bar_draw :: proc(dl: ^Draw_List, app: ^App_State, vp: Rect, th: ^Theme
 	r := Rect{vp.x + vp.w - w - 12, vp.y + 10, w, h}
 	s.bar_r = r
 	s.seen = true
-	draw_surface(dl, r, 3, 9.0, th, 2)
+	cf_glass := glass_enabled() && !glass_workspace_covered()
+	cf_tok: Glass_Token
+	if cf_glass {
+		cf_tok = glass_surface_begin(dl, GLASS_ID_FIND_BAR, r, 9.0)
+	} else {
+		draw_surface(dl, r, 3, 9.0, th, 2)
+	}
+	defer if cf_glass do glass_surface_end(dl, cf_tok)
 	live := app.beh.overlay_count == 0 && !modal_above_overlays()
 	mx, my := live ? app.mouse_x : f32(-1e6), live ? app.mouse_y : f32(-1e6)
 	bs := f32(24)

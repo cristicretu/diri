@@ -90,7 +90,12 @@ slash_popup_sync :: proc(st: ^Mention_Popup_State, text: string, cursor_byte: in
 		mention_popup_close(st)
 		return true
 	}
-	if !st.open || string(st.query_buf[:st.query_len]) != q || st.trigger_start != start do st.selected = 0
+	if !st.open || string(st.query_buf[:st.query_len]) != q || st.trigger_start != start {
+		st.selected = 0
+		st.scroll_y = 0
+		st.ensure_visible = true
+		st.key_nav = false
+	}
 	st.open = true
 	st.trigger_start = start
 	st.trigger_end = clamp(cursor_byte, 0, len(text))
@@ -99,7 +104,7 @@ slash_popup_sync :: proc(st: ^Mention_Popup_State, text: string, cursor_byte: in
 	st.query_len = qn
 	st.candidate_count = cnt
 	st.selected = clamp(st.selected, 0, cnt - 1)
-	st.open_sp.target = 1.0
+	st.open_sp = spring_init(1.0)
 	return true
 }
 

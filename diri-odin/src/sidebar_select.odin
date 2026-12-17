@@ -1026,8 +1026,10 @@ sbsel_draw_drag_badge :: proc(dl: ^Draw_List, app: ^App_State, mx, my: f32, th: 
 	w := max(h, measure_text(s, pt, .Medium) + 10)
 	br := Rect{r.x + r.w - w * 0.5 - 4, r.y - h * 0.5 + 2, w, h}
 	a := max(lift, m)
+	ov_tok := glass_overlay_begin(dl)
 	draw_rect(dl, br, sbsel_fade(th.primary_bg, a), h * 0.5)
 	draw_text_centered_y(dl, s, br.x + (w - measure_text(s, pt, .Medium)) * 0.5, br, pt, sbsel_fade(th.primary_fg, a), .Medium)
+	glass_overlay_end_if_intersects(dl, ov_tok)
 }
 
 // ── Tests ───────────────────────────────────────────────────────────────────

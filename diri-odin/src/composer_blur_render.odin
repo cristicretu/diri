@@ -218,7 +218,6 @@ cbr_time :: proc() -> int {
 	return 0
 }
 
-@(private = "file")
 composer_blur_fixture :: proc(home: string) {
 	path := fmt.tprintf("%s/.diri-odin/state.json", home)
 	if os.exists(path) do return

@@ -667,7 +667,14 @@ history_draw :: proc(dl: ^Draw_List, app: ^App_State, th: ^Theme, width, height,
 
 	draw_rect(dl, Rect{0, 0, width, height}, th.backdrop)
 	pr := rect_scale_center(g.panel, g_hist.scale.value)
-	draw_surface(dl, pr, 5, 16.0, th, 3)
+	h_glass := glass_enabled()
+	h_tok: Glass_Token
+	if h_glass {
+		h_tok = glass_surface_begin(dl, GLASS_ID_HISTORY, pr, 16.0)
+	} else {
+		draw_surface(dl, pr, 5, 16.0, th, 3)
+	}
+	defer if h_glass do glass_surface_end(dl, h_tok)
 	old := clip_push(dl, pr)
 	defer dl.clip = old
 
