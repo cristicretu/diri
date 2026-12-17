@@ -278,7 +278,8 @@ sat_wrap_click :: proc(t: ^testing.T, sa: ^Scroll_Area, dy: f32) -> (moved, grew
 	return moved, sa.content_h - h
 }
 
-// Wraps or unwraps every draft. A test unwraps them when it is done: Wrap lasts for the app run.
+// Wraps or unwraps every draft. They start wrapped; a test that unwraps them wraps them again when
+// it is done: Wrap lasts for the app run.
 @(private = "file")
 sat_wrap_all :: proc(on: bool) {
 	th := &g_app.client.state.threads[store_find_thread(&g_app.client.state, "a-code")]
@@ -305,7 +306,8 @@ test_chat_wrap_keeps_the_block_under_the_pointer :: proc(t: ^testing.T) {
 	defer sat_end(&s)
 	if !testing.expect(t, sat_chat(s.home), "fixture") do return
 	select_agent(&g_app, find_agent_idx_by_id(&g_app, "a-code"))
-	defer sat_wrap_all(false)
+	sat_wrap_all(false)
+	defer sat_wrap_all(true)
 	for _ in 0 ..< 30 do sat_frame()
 
 	// Following the end: the block stays, and the chat grows below it.
@@ -338,7 +340,8 @@ test_split_chat_wrap_keeps_the_block_under_the_pointer :: proc(t: ^testing.T) {
 	layout_restore_from_bytes(&g_app, transmute([]u8)string(`{"version":1,"sidebar_open":true,"splits":[{"focused":0,"panes":[{"k":"chat","id":"a-code"},{"k":"chat","id":"a-short"}],"tree":{"d":"row","r":0.6,"a":{"p":0},"b":{"p":1}}}]}`))
 	ai := find_agent_idx_by_id(&g_app, "a-code")
 	select_agent(&g_app, ai)
-	defer sat_wrap_all(false)
+	sat_wrap_all(false)
+	defer sat_wrap_all(true)
 	for _ in 0 ..< 30 do sat_frame()
 	if !testing.expect(t, g_app.splits[0].active, "split restored") do return
 	sa := &g_app.split_vis.pane_scrolls[0]

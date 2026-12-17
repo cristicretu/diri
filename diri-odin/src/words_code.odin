@@ -8,7 +8,7 @@ import "core:unicode/utf8"
 // ── Fenced code in chat ──────────────────────────────────────────────────────
 // The body of a code block: the diff pane's tokenizer (diff_syntax.odin) picked by the fence's
 // language, row tints for ```diff, sideways scroll for lines wider than the block (the table
-// scroller, words_table_scroll.odin) or wrapped lines instead, and which block was just copied.
+// scroller, words_table_scroll.odin) or, in a chat reply, wrapped lines, and which block was just copied.
 //
 // A frame tokenizes only the rows on screen. What it needs from the rows above (an open comment,
 // the file a diff is in) and the widest line are worked out once per content and kept in a small
@@ -201,23 +201,27 @@ code_info :: proc(key: u64, fence: string, lines: []string, pt: f32, lang: Syn_L
 }
 
 // ── Wrapped lines ────────────────────────────────────────────────────────────
-// Wrap in a block's header lays its lines out in rows instead of scrolling them sideways. A row
-// ends after a space, or inside a word only when the word alone is wider than the block. Each line
-// keeps its number on its first row, so a wrapped row reads apart from a real line break. Which
-// blocks wrap lasts for the app run; their rows are kept and redone from the first line that
-// changed, so a block streaming in wraps only its last line again.
+// A block in a chat reply lays a line too long for it out in rows; Wrap in its header turns that
+// off, and the block scrolls sideways instead. A row ends after a space, or inside a word only when
+// the word alone is wider than the block. In a block where something wraps, each line has its number
+// on its first row, so a wrapped row reads apart from a real line break; a lone line needs none.
+// Which blocks were unwrapped lasts for the app run. Rows are kept for the blocks seen last and
+// redone from the first line that changed, so a block streaming in wraps only its last line again.
 
 @(private = "file")
-CODE_WRAP_SLOTS :: 32
+CODE_WRAP_SLOTS :: 64
 
 @(private = "file")
 Code_Wrap :: struct {
 	key:    u64, // the block (code_wrap_key); 0 = free
 	used:   u64,
 	whole:  u64, // of the lines, width, size and font the rows are for
-	w, pt:  f32,
+	w, pt:  f32, // w: a row's width
 	font:   u32,
+	gutter: f32, // the line numbers' room
+	wraps:  bool, // some line is too long; if not, the rows are the lines and first, starts are empty
 	sums:   [dynamic]u64, // of each line
+	wides:  [dynamic]f32, // how wide each line is
 	first:  [dynamic]u32, // each line's first row
 	starts: [dynamic]u32, // the byte of its line each row starts at
 }
@@ -228,6 +232,8 @@ g_code_wraps: [CODE_WRAP_SLOTS]Code_Wrap // thread_local: tests draw on several 
 g_code_wrap_tick: u64
 @(private = "file", thread_local)
 g_code_wrap_rev: u64
+@(private = "file", thread_local)
+g_code_unwrapped: [dynamic]u64 // the blocks Wrap was turned off for
 
 // The chat message being laid out, for code_wrap_key; 0 outside a chat, where nothing wraps.
 @(thread_local)
@@ -250,34 +256,21 @@ code_wrap_rev :: proc() -> u64 {
 	return g_code_wrap_rev
 }
 
-@(private = "file")
-code_wrap_find :: proc(key: u64) -> ^Code_Wrap {
-	if key == 0 do return nil
-	for &e in g_code_wraps do if e.key == key do return &e
-	return nil
-}
-
 code_wrap_on :: proc(key: u64) -> bool {
-	return code_wrap_find(key) != nil
+	if key == 0 do return false
+	for k in g_code_unwrapped do if k == key do return false
+	return true
 }
 
 code_wrap_toggle :: proc(key: u64) {
 	if key == 0 do return
 	g_code_wrap_rev += 1
-	if e := code_wrap_find(key); e != nil {
-		e.key = 0
+	for k, i in g_code_unwrapped do if k == key {
+		unordered_remove(&g_code_unwrapped, i)
 		return
 	}
-	slot := &g_code_wraps[0]
-	for &e in g_code_wraps {
-		if e.key == 0 {
-			slot = &e
-			break
-		}
-		if e.used < slot.used do slot = &e // the one seen longest ago unwraps
-	}
-	g_code_wrap_tick += 1
-	slot.key, slot.used, slot.whole = key, g_code_wrap_tick, 0
+	if raw_data(g_code_unwrapped) == nil do g_code_unwrapped = make([dynamic]u64, 0, 16, runtime.heap_allocator())
+	append(&g_code_unwrapped, key)
 }
 
 @(private = "file")
@@ -285,12 +278,6 @@ code_gutter_w :: proc(n: int, pt: f32) -> f32 {
 	digits := 1
 	for m := n; m >= 10; m /= 10 do digits += 1
 	return f32(digits) * measure_text("0", pt, .Mono) + WORDS_CODE_GUTTER
-}
-
-// Room for text in a wrapped block `w` wide with `n` lines.
-@(private = "file")
-code_wrap_w :: proc(w: f32, n: int, pt: f32) -> f32 {
-	return max(pt, w - WORDS_CODE_PAD * 2 - code_gutter_w(n, pt))
 }
 
 // Appends where the rows of `s` start, the first at 0.
@@ -329,38 +316,71 @@ code_wrap_line :: proc(s: string, w, pt: f32, out: ^[dynamic]u32) {
 	}
 }
 
+// The rows of a block `w` wide, or nil when each line is a row: Wrap is off, or every line fits.
 @(private = "file")
-code_wrap_layout :: proc(e: ^Code_Wrap, lines: []string, pt, w: f32) {
+code_wrap_layout :: proc(key: u64, lines: []string, pt, w: f32) -> ^Code_Wrap {
+	if len(lines) == 0 || !code_wrap_on(key) do return nil
+	e := &g_code_wraps[0]
+	for &c in g_code_wraps {
+		if c.key == key {
+			e = &c
+			break
+		}
+		if c.used < e.used do e = &c // the one seen longest ago makes room
+	}
 	g_code_wrap_tick += 1
-	e.used = g_code_wrap_tick
+	e.key, e.used = key, g_code_wrap_tick
 	whole := code_hash((u64(transmute(u32)w) ~ u64(transmute(u32)pt) << 32 ~ u64(g_code_font_gen) << 16) | 1, lines)
-	if whole == e.whole do return
-	if raw_data(e.first) == nil { // kept for the app run, not by whoever drew first
+	if whole == e.whole do return e.wraps ? e : nil
+	if raw_data(e.sums) == nil { // kept for the app run, not by whoever drew first
 		e.sums = make([dynamic]u64, 0, 64, runtime.heap_allocator())
+		e.wides = make([dynamic]f32, 0, 64, runtime.heap_allocator())
 		e.first = make([dynamic]u32, 0, 64, runtime.heap_allocator())
 		e.starts = make([dynamic]u32, 0, 64, runtime.heap_allocator())
 	}
+
+	// Lines that stayed keep their width, and their rows if those are as wide as before.
 	keep := 0
-	if e.w == w && e.pt == pt && e.font == g_code_font_gen {
+	if e.pt == pt && e.font == g_code_font_gen {
 		for keep < min(len(lines), len(e.sums)) && e.sums[keep] == text_hash(lines[keep]) do keep += 1
 	}
+	resize(&e.sums, keep)
+	resize(&e.wides, keep)
+	for ln in lines[keep:] {
+		append(&e.sums, text_hash(ln))
+		append(&e.wides, code_line_width(ln, pt))
+	}
+	widest: f32
+	for x in e.wides do widest = max(widest, x)
+	room := w - WORDS_CODE_PAD * 2
+	e.whole, e.pt, e.font = whole, pt, g_code_font_gen
+	e.wraps = widest > room + 0.5
+	if !e.wraps {
+		clear(&e.first)
+		clear(&e.starts)
+		return nil
+	}
+	e.gutter = len(lines) > 1 ? code_gutter_w(len(lines), pt) : 0
+	rw := max(pt, room - e.gutter)
+	keep = e.w == rw ? min(keep, len(e.first)) : 0
 	if keep < len(e.first) do resize(&e.starts, int(e.first[keep]))
 	resize(&e.first, keep)
-	resize(&e.sums, keep)
+	e.w = rw
 	for i in keep ..< len(lines) {
-		append(&e.sums, text_hash(lines[i]))
 		append(&e.first, u32(len(e.starts)))
-		code_wrap_line(lines[i], w, pt, &e.starts)
+		if e.wides[i] <= rw {
+			append(&e.starts, 0)
+		} else {
+			code_wrap_line(lines[i], rw, pt, &e.starts)
+		}
 	}
-	e.whole, e.w, e.pt, e.font = whole, w, pt, g_code_font_gen
+	return e
 }
 
 // Rows a block `w` wide takes: one per line unless it wraps.
 code_block_rows :: proc(wkey: u64, lines: []string, pt, w: f32) -> int {
-	e := code_wrap_find(wkey)
-	if e == nil || len(lines) == 0 do return len(lines)
-	code_wrap_layout(e, lines, pt, code_wrap_w(w, len(lines), pt))
-	return len(e.starts)
+	e := code_wrap_layout(wkey, lines, pt, w)
+	return e != nil ? len(e.starts) : len(lines)
 }
 
 // The line row `row` belongs to.
@@ -427,13 +447,12 @@ words_code_rows :: proc(dl: ^Draw_List, body: Rect, fence: string, lines: []stri
 	lang, is_diff := code_fence_lang(fence)
 	info := code_info(key, fence, lines, pt, lang, is_diff)
 	over = max(0, info.wide + WORDS_CODE_PAD * 2 - body.w)
-	wrap := code_wrap_find(wkey)
+	wrap := code_wrap_layout(wkey, lines, pt, body.w)
 	tx := body.x + WORDS_CODE_PAD
 	tw: f32 // a wrapped row's width
 	if wrap != nil {
-		tx += code_gutter_w(len(lines), pt)
-		tw = code_wrap_w(body.w, len(lines), pt)
-		code_wrap_layout(wrap, lines, pt, tw)
+		tx += wrap.gutter
+		tw = wrap.w
 	}
 	scroll: f32
 	if wrap == nil && over > 0.5 do scroll = clamp(words_table_scroll_get(key), 0, over)
@@ -502,7 +521,7 @@ words_code_rows :: proc(dl: ^Draw_List, body: Rect, fence: string, lines: []stri
 			if on && row >= row0 && row < row1 {
 				baseline := y + lh * 0.5 + pt * 0.35
 				if sign[3] > 0 do draw_rect(dl, Rect{body.x + 1, y, body.w - 2, lh}, Color{sign[0], sign[1], sign[2], th.dark ? 0.13 : 0.11})
-				if wrap != nil && row == r_lo {
+				if wrap != nil && wrap.gutter > 0 && row == r_lo {
 					num := fmt.tprint(i + 1)
 					draw_text(dl, num, tx - WORDS_CODE_GUTTER - measure_text(num, pt, .Mono), baseline, pt, th.text_muted, .Mono)
 				}

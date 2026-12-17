@@ -7,12 +7,13 @@ import "core:strings"
 
 // `diri-odin --render-code-blocks OUT [light]`: a reply with code in four fences, headless,
 // through the real app_frame. HOME is OUT/home.
-//   blocks.png     Rust, TypeScript, Odin and a diff, the long command at its left edge
-//   scrolled.png   after a sideways swipe over the long command
+//   blocks.png     Rust, TypeScript, Odin and a diff; the long command wraps
+//   scrolled.png   Wrap turned off on the long command, after a sideways swipe over it
 //   copied.png     one block just copied, pointer still on its button
 //   settled.png    two seconds later
-//   wrap-off.png   an email draft and a diff, the pointer over the draft: its Wrap shows
-//   wrap-on.png    both wrapped, numbered by line; wrap-narrow.png the same in a narrow window
+//   wrap-on.png    an email draft and a diff, wrapped and numbered by line, the pointer over the
+//                  draft: its Wrap shows; wrap-narrow.png the same in a narrow window
+//   wrap-off.png   Wrap turned off on the draft
 // and prints what a drag, a triple-click and a double-click in the wrapped draft would copy.
 
 @(private = "file")
@@ -90,17 +91,15 @@ cr_wrap :: proc() -> int {
 		fmt.eprintln("render-code-blocks: Wrap should show over the draft, got", wi.wrap_count)
 		return 1
 	}
-	cr_png("wrap-off")
-	w := wi.wraps[0].r
-	cr_click(w.x + w.w * 0.5, w.y + w.h * 0.5)
-	cr_settle()
-	if wi.copies[0].r.y != draft.r.y do fmt.eprintln("render-code-blocks: the draft moved from", draft.r.y, "to", wi.copies[0].r.y)
-	diff = wi.copies[1]
-	cr_settle({Event{kind = .Mouse_Move, x = diff.r.x - 200, y = diff.r.y + 60}})
-	w = wi.wraps[0].r
-	cr_click(w.x + w.w * 0.5, w.y + w.h * 0.5)
-	cr_settle({Event{kind = .Mouse_Move, x = 4, y = 300}})
 	cr_png("wrap-on")
+	for name in ([?]string{"wrap-off", ""}) { // off, and on again
+		w := wi.wraps[0].r
+		cr_click(w.x + w.w * 0.5, w.y + w.h * 0.5)
+		cr_settle()
+		if wi.copies[0].r.y != draft.r.y do fmt.eprintln("render-code-blocks: the draft moved from", draft.r.y, "to", wi.copies[0].r.y)
+		if len(name) > 0 do cr_png(name)
+	}
+	cr_settle({Event{kind = .Mouse_Move, x = 4, y = 300}})
 
 	// What a copy of a selection would take, without the real clipboard.
 	diff = wi.copies[1]
@@ -175,6 +174,13 @@ code_block_render_main :: proc(args: []string) -> int {
 	last := wi.copies[wi.copy_count - 1].r
 	at := Event{kind = .Mouse_Move, x = last.x - 200, y = last.y + 50}
 	cr_settle({at})
+	if wi.wrap_count != 1 {
+		fmt.eprintln("render-code-blocks: Wrap should show over the command, got", wi.wrap_count)
+		return 1
+	}
+	w := wi.wraps[0].r
+	cr_click(w.x + w.w * 0.5, w.y + w.h * 0.5)
+	cr_settle()
 	for _ in 0 ..< 8 do cr_frame({Event{kind = .Scroll, x = at.x, y = at.y, dx = -40}})
 	cr_settle({Event{kind = .Mouse_Move, x = 4, y = 300}})
 	cr_png("scrolled")

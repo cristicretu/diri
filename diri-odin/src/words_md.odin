@@ -1945,14 +1945,13 @@ draw_words_code_block :: proc(
 
 	if wi != nil && copy_btn_r.w > 0 do words_record_copy(wi, copy_btn_r, strings.join(lines, "\n", context.temp_allocator), key)
 
-	// Wrap, while the pointer is over a block with a line too long for it, or one that wraps.
+	// Wrap, while the pointer is over a block with a line too long for it.
 	lbl_w := max(0, r.w - 108)
-	wrapped := code_wrap_on(wkey)
-	if wi != nil && copy_btn_r.w > 0 && wkey != 0 && (wrapped || over > 0.5) && !blocked && rect_contains(r, mx, my) {
+	if wi != nil && copy_btn_r.w > 0 && wkey != 0 && over > 0.5 && !blocked && rect_contains(r, mx, my) {
 		wl := tr(g_app.locale, .Wrap_Code)
 		ww := max(52.0, measure_text(wl, 11.5, .Regular) + 18.0)
 		wrap_r := Rect{copy_btn_r.x - ww - 4.0, r.y + 5.0, ww, 24.0}
-		draw_ff_button(dl, wrap_r, wl, .Ghost, th, .Compact, rect_contains(wrap_r, mx, my), wrapped, false)
+		draw_ff_button(dl, wrap_r, wl, .Ghost, th, .Compact, rect_contains(wrap_r, mx, my), code_wrap_on(wkey), false)
 		words_record_wrap(wi, wrap_r, wkey)
 		lbl_w = max(0, lbl_w - ww - 4.0)
 	}

@@ -330,40 +330,64 @@ test_code_wrap_toggle_and_height :: proc(t: ^testing.T) {
 	defer g_code_wrap_text = 0
 	key := code_wrap_key(0)
 
-	// Off by default; Wrap shows only while the pointer is over a block with a long line.
-	flat := draw_wrap(quads, md, 400, &th, wi, mx = 200, my = 60)
-	testing.expect_value(t, wi.wrap_count, 1)
-	testing.expect_value(t, wi.wraps[0].key, key)
-	_ = draw_wrap(quads, md, 400, &th, wi)
-	testing.expect_value(t, wi.wrap_count, 0)
-	_ = draw_wrap(quads, wrap_md({"short"}), 400, &th, wi, mx = 200, my = 60)
-	testing.expect_value(t, wi.wrap_count, 0)
+	// On by default, in a chat; Wrap shows only while the pointer is over a block with a long line.
+	measure :: proc(md: string, w: f32, th: ^Theme) -> f32 {
+		return words_layout_or_draw_whole(nil, md, false, 0, 0, w, size_metrics(.Default), th, false, "Copy", "Copied", -1, -1, true)
+	}
 	g_code_wrap_text = 0
-	_ = draw_wrap(quads, md, 400, &th, wi, mx = 200, my = 60)
+	flat := draw_wrap(quads, md, 400, &th, wi, mx = 200, my = 60)
 	testing.expect_value(t, wi.wrap_count, 0) // outside a chat
 	g_code_wrap_text = 0xA11CE
+	testing.expect(t, code_wrap_on(key), "on until it is turned off")
+	_ = draw_wrap(quads, md, 400, &th, wi)
+	testing.expect_value(t, wi.wrap_count, 0)
 
+	// Where every line fits, nothing changes: no numbers, no button.
+	short := wrap_md({"short", "\tlines", "", "only"})
+	_ = draw_wrap(quads, short, 400, &th, wi, mx = 200, my = 60)
+	testing.expect_value(t, wi.wrap_count, 0)
+	for r in wi.runs[:wi.run_count] do if r.code_line > 0 do testing.expect(t, r.r.x == WORDS_CODE_PAD && !r.cont, "no room for numbers")
+	// One line alone wraps with no number either.
+	_ = draw_wrap(quads, wrap_md({WRAP_LINES[0]}), 400, &th, wi)
+	testing.expect(t, wi.run_count > 1 && wi.runs[1].cont && wi.runs[0].r.x == WORDS_CODE_PAD, "a lone line wraps without a number")
+
+	// Turned off, the block is as tall as outside a chat, and Wrap still shows.
 	rev := code_wrap_rev()
 	code_wrap_toggle(key)
-	defer if code_wrap_on(key) do code_wrap_toggle(key)
-	testing.expect(t, code_wrap_rev() != rev, "the height caches learn of it")
-	measured := words_layout_or_draw_whole(nil, md, false, 0, 0, 400, sm, &th, false, "Copy", "Copied", -1, -1, true)
+	testing.expect(t, code_wrap_rev() != rev && !code_wrap_on(key), "the height caches learn of it")
+	testing.expect_value(t, measure(md, 400, &th), flat)
+	testing.expect_value(t, draw_wrap(quads, md, 400, &th, wi, mx = 200, my = 60), flat)
+	testing.expect_value(t, wi.wrap_count, 1)
+	code_wrap_toggle(key)
+
+	measured := measure(md, 400, &th)
 	drawn := draw_wrap(quads, md, 400, &th, wi, mx = 200, my = 60)
 	testing.expect_value(t, drawn, measured)
 	testing.expectf(t, drawn > flat + 4 * (sm.code_pt + 6) - 0.5, "wrapped rows add height: %v -> %v", flat, drawn)
 	testing.expect_value(t, wi.wrap_count, 1)
+	testing.expect_value(t, wi.wraps[0].key, key)
 	rows := 0
 	for r in wi.runs[:wi.run_count] do if r.code_line > 0 do rows += 1
 	testing.expectf(t, rows > 5, "rows: %d", rows)
 	for r in wi.runs[:wi.run_count] do if r.code_line > 0 do testing.expect(t, r.r.x + r.r.w <= 400 - WORDS_CODE_PAD + 0.5, "no sideways scroll")
 
-	// The same block in another reply, or twice in one, wraps on its own.
-	g_code_wrap_text = 0xB0B
-	testing.expect_value(t, words_layout_or_draw_whole(nil, md, false, 0, 0, 400, sm, &th, false, "Copy", "Copied", -1, -1, true), flat)
-	g_code_wrap_text = 0xA11CE
+	// The same block in another reply, or twice in one, unwraps on its own.
+	code_wrap_toggle(key)
 	two := strings.concatenate({md, "\n\n", md}, context.temp_allocator)
-	both := words_layout_or_draw_whole(nil, two, false, 0, 0, 400, sm, &th, false, "Copy", "Copied", -1, -1, true)
+	both := measure(two, 400, &th)
 	testing.expectf(t, abs(both - (drawn + flat)) < 0.5, "only the first: %v", both)
+	g_code_wrap_text = 0xB0B
+	testing.expect_value(t, measure(md, 400, &th), drawn)
+	g_code_wrap_text = 0xA11CE
+	code_wrap_toggle(key)
+
+	// More blocks than rows are kept for: each still measures the same.
+	for i in 0 ..< 200 {
+		g_code_wrap_text = u64(0xF00 + i * 2 + 1)
+		testing.expect_value(t, measure(md, 400, &th), drawn)
+	}
+	g_code_wrap_text = 0xA11CE
+	testing.expect_value(t, measure(md, 400, &th), drawn)
 
 	// Piece by piece (a long reply) the block keeps its key and its height.
 	sb := strings.builder_make(context.temp_allocator)
@@ -372,15 +396,14 @@ test_code_wrap_toggle_and_height :: proc(t: ^testing.T) {
 	strings.write_string(&sb, md)
 	long := strings.to_string(sb)
 	key2 := code_wrap_key(at)
-	code_wrap_toggle(key2)
-	defer code_wrap_toggle(key2)
 	whole := words_layout_or_draw_whole(nil, long, false, 0, 0, 400, sm, &th, false, "Copy", "Copied", -1, -1, true)
 	pieces := words_layout_or_draw_metal(nil, long, false, 0, 0, 400, sm, &th, false, "Copy", "Copied", -1, -1, true)
 	testing.expectf(t, abs(whole - pieces) < 0.05, "whole %v, in pieces %v", whole, pieces)
 	streamed := words_layout_or_draw_metal(nil, long[:len(long) - 3], true, 0, 0, 400, sm, &th, false, "Copy", "Copied", -1, -1, true)
 	testing.expectf(t, abs(streamed - pieces) < 0.05, "still streaming %v, closed %v", streamed, pieces)
-	g_code_wrap_text = 0xB0B
-	testing.expect(t, words_layout_or_draw_metal(nil, long, false, 0, 0, 400, sm, &th, false, "Copy", "Copied", -1, -1, true) < pieces - 1, "not in another reply")
+	code_wrap_toggle(key2)
+	defer code_wrap_toggle(key2)
+	testing.expectf(t, abs(pieces - words_layout_or_draw_metal(nil, long, false, 0, 0, 400, sm, &th, false, "Copy", "Copied", -1, -1, true) - (drawn - flat)) < 0.5, "unwrapped by the same key")
 }
 
 @(test)
@@ -389,15 +412,11 @@ test_code_wrap_streams_like_whole :: proc(t: ^testing.T) {
 	if measure_text("a", 12, .Mono) <= 0 do return
 	g_code_wrap_text = 0x57EA
 	defer g_code_wrap_text = 0
-	grow, fresh := code_wrap_key(1), code_wrap_key(2)
-	code_wrap_toggle(grow)
-	defer code_wrap_toggle(grow)
+	grow := code_wrap_key(1)
 	src := strings.join(WRAP_LINES, "\n", context.temp_allocator)
 	for n := 1; n <= len(src); n += 7 {
 		lines := strings.split(src[:n], "\n", context.temp_allocator)
-		code_wrap_toggle(fresh)
-		want := code_block_rows(fresh, lines, 12, 300)
-		code_wrap_toggle(fresh)
+		want := code_block_rows(code_wrap_key(1 + n), lines, 12, 300) // laid out from nothing
 		testing.expectf(t, code_block_rows(grow, lines, 12, 300) == want, "at %d bytes", n)
 	}
 	lines := strings.split(src, "\n", context.temp_allocator)
@@ -424,9 +443,6 @@ test_code_wrap_copy_select_find :: proc(t: ^testing.T) {
 	md := strings.concatenate({"Intro line.\n\n", wrap_md(lines[:])}, context.temp_allocator)
 	g_code_wrap_text = 0xC0DE
 	defer g_code_wrap_text = 0
-	key := code_wrap_key(len("Intro line.\n\n"))
-	code_wrap_toggle(key)
-	defer code_wrap_toggle(key)
 	_ = draw_wrap(quads, md, 360, &th, wi)
 	code0, code1 := -1, -1
 	for r, i in wi.runs[:wi.run_count] do if r.code_line > 0 {
@@ -472,9 +488,6 @@ test_code_wrap_copy_select_find :: proc(t: ^testing.T) {
 	// between two wide characters, and a match there is found too.
 	wide := 0
 	jp := wrap_md({WRAP_LINES[2]})
-	key2 := code_wrap_key(0)
-	code_wrap_toggle(key2)
-	defer code_wrap_toggle(key2)
 	for w := f32(120); w <= 420; w += 4 {
 		_ = draw_wrap(quads, jp, w, &th, wi)
 		_, nw := wrap_find_across(t, wi.runs[:wi.run_count], WRAP_LINES[2])
@@ -537,9 +550,9 @@ test_code_wrap_details_own_key :: proc(t: ^testing.T) {
 	defer g_code_wrap_text = 0
 	one := measure(code, &th)
 	code_wrap_toggle(code_wrap_key(0))
-	grow := measure(code, &th) - one
+	shrink := one - measure(code, &th)
 	code_wrap_toggle(code_wrap_key(0))
-	testing.expect(t, grow > 1, "the block wraps")
+	testing.expect(t, shrink > 1, "the block wraps")
 	for md in ([]string{short, strings.concatenate({strings.to_string(pre), short}, context.temp_allocator)}) {
 		// Each block, the two in details too, has its own Wrap.
 		keys: [3]u64
@@ -551,13 +564,13 @@ test_code_wrap_details_own_key :: proc(t: ^testing.T) {
 			if wi.wrap_count == 1 do keys[i] = wi.wraps[0].key
 		}
 		testing.expectf(t, keys[0] != 0 && keys[0] != keys[1] && keys[1] != keys[2] && keys[0] != keys[2], "keys %v", keys)
-		// Wrapping one grows that one only, measured as drawn.
-		flat := measure(md, &th)
+		// Unwrapping one shrinks that one only, measured as drawn.
+		all := measure(md, &th)
 		code_wrap_toggle(keys[0])
-		testing.expectf(t, abs(measure(md, &th) - flat - grow) < 0.5, "only the top block grows: %v", measure(md, &th) - flat)
+		testing.expectf(t, abs(all - measure(md, &th) - shrink) < 0.5, "only the top block shrinks: %v", all - measure(md, &th))
 		code_wrap_toggle(keys[0])
 		code_wrap_toggle(keys[2])
-		testing.expectf(t, abs(measure(md, &th) - flat - grow) < 0.5, "only the last block grows: %v", measure(md, &th) - flat)
+		testing.expectf(t, abs(all - measure(md, &th) - shrink) < 0.5, "only the last block shrinks: %v", all - measure(md, &th))
 		testing.expect_value(t, draw_wrap(quads, md, 400, &th, wi), measure(md, &th))
 		code_wrap_toggle(keys[2])
 	}
@@ -581,16 +594,10 @@ test_code_wrap_without_language_or_text :: proc(t: ^testing.T) {
 		"```\r\na\r\n\r\nb\r\n```", "- item\n\n  ```\n  a\n\n  b\n  ```", "```diff\n\n+a\n\n```",
 		strings.concatenate({"```\n\n", long, "\n\n```"}, context.temp_allocator),
 	}) {
-		key := code_wrap_key(strings.index_any(md, "`~"))
-		code_wrap_toggle(key)
 		h := draw_wrap(quads, md, 400, &th, wi, mx = 200, my = 60)
 		testing.expectf(t, h == words_layout_or_draw_whole(nil, md, false, 0, 0, 400, size_metrics(.Default), &th, false, "Copy", "Copied", -1, -1, true), "%q: measured as drawn", md)
-		testing.expectf(t, wi.copy_count == 0 || wi.wrap_count == 1, "%q: Wrap shows while wrapped", md)
-		code_wrap_toggle(key)
 	}
 	key := code_wrap_key(0)
-	code_wrap_toggle(key)
-	defer code_wrap_toggle(key)
 	testing.expect_value(t, code_block_rows(key, []string{"", "", ""}, 12, 400), 3)
 	testing.expect_value(t, code_block_rows(key, []string{}, 12, 400), 0)
 	dl := Draw_List{quads = raw_data(quads), cap = i32(len(quads)), clip = Rect{0, 0, 2000, 2000}}
