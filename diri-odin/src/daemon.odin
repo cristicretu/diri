@@ -1108,6 +1108,10 @@ daemon_handle_client_line :: proc(d: ^Daemon, client_fd: i32, line: string) {
 	case "thread_move": // machine_move.odin
 		move_daemon_thread(d, obj)
 
+	case "flush": // machine_backup.odin: commit state.json before archiving
+		daemon_save_state(d)
+		daemon_send_line(client_fd, `{"ev":"flush","ok":true}`)
+
 	case "ask_answer", "ask_dismiss": // ask_user.odin
 		_ = ask_daemon_handle_op(d, op, obj)
 

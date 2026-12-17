@@ -429,6 +429,8 @@ void    diri_os_clear_dropped_paths(void);
 int32_t diri_os_pick_files(char *out_buf, int32_t cap);
 int32_t diri_os_probe_path(const char *path);
 int32_t diri_os_pick_folder(char *out_buf, int32_t cap);
+int32_t diri_os_save_file(const char *default_name, const char *ext, char *out_buf, int32_t cap);
+int32_t diri_os_pick_file(const char *ext, char *out_buf, int32_t cap);
 int64_t diri_os_local_day_start_unix(void);
 
 typedef struct {

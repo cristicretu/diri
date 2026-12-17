@@ -1400,6 +1400,27 @@ uint32_t diri_os_drag_payload(DiriDragPayload *out) { if (out) *out = g_drag; re
 void diri_os_set_drop_accept(bool on) { (void)on; }
 int32_t diri_os_pick_files(char *out, int32_t cap) { return g_window_loop ? win_pick(false, out, cap) : 0; }
 int32_t diri_os_pick_folder(char *out, int32_t cap) { return g_window_loop ? win_pick(true, out, cap) : 0; }
+int32_t diri_os_pick_file(const char *ext, char *out, int32_t cap) {
+    (void)ext;
+    if (!g_window_loop || !out || cap <= 1) return 0;
+    int32_t n = win_pick(false, out, cap);
+    if (n <= 0) return 0;
+    for (int32_t i = 0; i < n; i++) {
+        if (out[i] == '\n') { out[i] = '\0'; return i; }
+    }
+    return n;
+}
+int32_t diri_os_save_file(const char *default_name, const char *ext, char *out, int32_t cap) {
+    (void)ext;
+    if (!g_window_loop || !out || cap <= 1) return 0;
+    char dir[1024];
+    int32_t n = win_pick(true, dir, (int32_t)sizeof dir);
+    if (n <= 0) return 0;
+    while (n > 1 && (dir[n - 1] == '/' || dir[n - 1] == '\\')) dir[--n] = '\0';
+    const char *name = (default_name && default_name[0]) ? default_name : "diri-backup.diri-backup";
+    int r = snprintf(out, (size_t)cap, "%s/%s", dir, name);
+    return (r > 0 && r < cap) ? (int32_t)r : 0;
+}
 
 // ── The window's frame between launches ──────────────────────────────────────
 

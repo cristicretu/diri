@@ -373,3 +373,109 @@ cua_ob_render_main :: proc(out: string) -> int {
 	fmt.printf("rendered cua onboarding shots into %s\n", out)
 	return 0
 }
+
+// `diri-odin --render-backup-flow OUT`: headless PNGs of the full Mac-to-Mac transfer flow
+// across Welcome onboarding and Settings › General › Transfer & backup (dark & light).
+backup_flow_render_main :: proc(out: string) -> int {
+	os.make_directory(out)
+	home := fmt.aprintf("%s/home", strings.trim_right(out, "/"))
+	if !strings.has_prefix(home, "/") || strings.has_prefix(home, "/tmp") || strings.has_prefix(home, "/private/tmp") {
+		fmt.eprintln("render-backup-flow: give an absolute OUT outside /tmp")
+		return 2
+	}
+	wl_mkdir_all(home)
+	os.set_env("HOME", home)
+
+	if !diri_os_headless_init(2.0, 1.0) {
+		fmt.eprintln("render-backup-flow: Metal unavailable")
+		return 1
+	}
+	wl_r.quads = diri_os_headless_quad_buf(&wl_r.cap)
+	wl_r.out = out
+	g_welcome_headless = true
+	app_init()
+	perf_init(replay = true)
+	themes_store_init(themes_default_path())
+	g_app.locale = .EN
+	g_app.dark_mode = true
+	g_themes.builtin_auto = false
+	g_themes.selected = -1
+
+	sample := Backup_Manifest{
+		version          = BACKUP_VERSION,
+		source_home      = "/Users/alice",
+		source_os        = "darwin",
+		app_version      = DEFAULT_APP_VERSION,
+		chat_count       = 14,
+		term_count       = 6,
+		note_count       = 3,
+		schedule_count   = 2,
+		transcript_count = 12,
+		worktree_count   = 2,
+		phone_included   = true,
+	}
+
+	// ── Part 1: New Mac — First-run Onboarding (empty Mac, no local installs) ──
+	welcome_open(&g_app, false)
+	wl.intro_on = false
+	wl_set_section(.Import)
+	wl.choices.mode = .Dark
+	wl.scene_t = WL_SCENE_KEYS[.Import][2]
+	wl.fade_t = 10
+	wl_r_settle()
+	wl_r_shot("01-onboarding-fresh-mac-dark")
+
+	// Backup chosen with renamed home (/Users/alice -> /Users/bob)
+	g_wl_bk.phase = .Preview
+	g_wl_bk.manifest = sample
+	g_wl_bk.manifest.source_home = strings.clone(sample.source_home)
+	g_wl_bk.to_home = strings.clone("/Users/bob")
+	g_wl_bk.reloc = true
+	wl_r_settle()
+	wl_r_shot("02-onboarding-backup-preview-reloc-dark")
+
+	// Restored state with waiting worktrees notice
+	g_wl_bk.phase = .Restored
+	g_wl_bk.pending_wt = 2
+	wl_r_settle()
+	wl_r_shot("03-onboarding-backup-restored-dark")
+
+	// Light mode onboarding with existing local sources + backup preview
+	wl_make_fixture(home)
+	wl_plan_destroy(&wl.plan)
+	wl.plan = wl_plan_scan(home)
+	wl.plan_ready = true
+	wl.choices.mode = .Light
+	g_wl_bk.phase = .Preview
+	wl_r_settle()
+	wl_r_shot("04-onboarding-backup-preview-light")
+
+	// Dismiss welcome and open Settings › General
+	welcome_close(&g_app)
+	g_app.onboarding_completed = true
+	g_app.dark_mode = true
+	wl_r_settle()
+	_ = wl_r_frame({Event{kind = .Key_Down, key = .Comma, mods = MOD_CMD}}, 1.0 / 60)
+	g_app.settings_tab = .General
+	g_app.settings_scroll.offset = 1e6
+	wl_r_settle()
+	wl_r_shot("05-settings-general-row-dark")
+
+	// Settings › General › Transfer & backup — Exported state (Old Mac)
+	settings_open_sub(&g_app, .Backup)
+	backup_ui_set_render_state(false, {}, "", 0, "Saved backup (412 KB) — 14 chats, 6 terminals, 3 notes, 2 schedules, 12 transcripts, 2 worktrees", false)
+	wl_r_settle()
+	wl_r_shot("06-settings-export-done-dark")
+
+	// Settings › General › Transfer & backup — Import preview + relocation + waiting worktrees (Dark + Light)
+	backup_ui_set_render_state(true, sample, "/Users/bob", 2, "", false)
+	wl_r_settle()
+	wl_r_shot("07-settings-import-reloc-dark")
+
+	g_app.dark_mode = false
+	wl_r_settle()
+	wl_r_shot("08-settings-import-reloc-light")
+
+	fmt.printf("rendered backup flow into %s\n", out)
+	return 0
+}
