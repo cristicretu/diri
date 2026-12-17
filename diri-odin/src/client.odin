@@ -47,6 +47,7 @@ pending_tool_tab_destroy :: proc(r: ^Pending_Tool_Tab_Req) {
 
 Daemon_Client :: struct {
 	fd:                 Maybe(i32), // nil = no daemon; anything else is open (daemon_client_disconnect)
+	expected:           bool, // this app runs on a daemon, connected yet or not; headless renders and tests don't
 	sock_path:          string,
 	state_path:         string,
 	log_path:           string,
