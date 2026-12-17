@@ -952,6 +952,7 @@ evr_op_connect :: proc(d: ^Daemon, o: json.Object) -> string {
 	events_sync_lazy_transports(&d.events)
 	daemon_save_events_config(d)
 	daemon_broadcast_events_state(d)
+	setup_cards_reconcile_events(d)
 	return evr_write_source_reply(d, &cfg.sources[len(cfg.sources) - 1], generated_secret)
 }
 
@@ -1047,6 +1048,7 @@ evr_op_update_source :: proc(d: ^Daemon, o: json.Object) -> string {
 	events_sync_lazy_transports(&d.events)
 	daemon_save_events_config(d)
 	daemon_broadcast_events_state(d)
+	setup_cards_reconcile_events(d)
 	return evr_write_source_reply(d, s, generated_secret)
 }
 

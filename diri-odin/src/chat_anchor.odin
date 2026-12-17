@@ -149,6 +149,7 @@ msg_look :: proc(app: ^App_State, live: ^Store_Thread, mi: int, cl: ^Chat_Lay, g
 	if cl.split {
 		k.live = live.running && last
 		k.key = chat_msg_height_key(m, cl.w, cl.sm.body_pt, k.live, false, cl.reply_inset)
+		k.key = setup_cards_height_key(k.key, live, mi) // setup_card.odin
 		return
 	}
 	k.live = mi == grp_live
@@ -158,6 +159,7 @@ msg_look :: proc(app: ^App_State, live: ^Store_Thread, mi: int, cl: ^Chat_Lay, g
 	k.ends = m.from_user ? true : reply_run_ends(live.messages[:], mi, live.id, live.model_id, grp_live)
 	if !m.from_user do k.key = reply_meta_key(reply_head_key(k.key, k.head), k.ends)
 	k.key = subagents_height_key(k.key, live.id, mi)
+	k.key = setup_cards_height_key(k.key, live, mi) // setup_card.odin
 	return
 }
 

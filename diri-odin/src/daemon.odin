@@ -1666,6 +1666,7 @@ daemon_handle_client_line :: proc(d: ^Daemon, client_fd: i32, line: string) {
 		events_sync_lazy_transports(&d.events)
 		daemon_save_events_config(d)
 		daemon_broadcast_events_state(d)
+		setup_cards_reconcile_events(d)
 		rb: strings.Builder
 		strings.builder_init(&rb, context.temp_allocator)
 		strings.write_string(&rb, "{\"ev\":\"mcp_result\",\"ok\":true,\"source_id\":")
@@ -1717,6 +1718,7 @@ daemon_handle_client_line :: proc(d: ^Daemon, client_fd: i32, line: string) {
 		events_sync_lazy_transports(&d.events)
 		daemon_save_events_config(d)
 		daemon_broadcast_events_state(d)
+		setup_cards_reconcile_events(d)
 		rb: strings.Builder
 		strings.builder_init(&rb, context.temp_allocator)
 		strings.write_string(&rb, "{\"ev\":\"mcp_result\",\"ok\":true,\"route_id\":")
@@ -1861,6 +1863,10 @@ daemon_handle_client_line :: proc(d: ^Daemon, client_fd: i32, line: string) {
 		mcpx_tool_op(d, client_fd, obj)
 	case "mcpx_answer":
 		mcpx_answer_op(d, client_fd, obj)
+	case "setup_search", "setup_request": // setup_card.odin
+		daemon_send_line(client_fd, setup_mcp_handle_op(d, op, obj))
+	case "setup_card_action": // setup_card.odin
+		if mcpx_client_is_app(d, client_fd) do setup_card_handle_app_action(d, obj)
 
 	case "shutdown", "hello", "daemon_status", "daemon_upgrade": // daemon_handoff.odin
 		_ = daemon_handoff_handle_op(d, client_fd, op, obj)
@@ -3089,6 +3095,7 @@ daemon_run :: proc(sock_path, state_path: string) -> int {
 		if d.events.state_dirty {
 			d.events.state_dirty = false
 			daemon_broadcast_events_state(&d)
+			setup_cards_reconcile_events(&d)
 		}
 
 		// 6. Flush client output queues; close dead / runaway clients (daemon_out.odin)

@@ -383,6 +383,7 @@ Store_Thread :: struct {
 	perm_mode:               Perm_Mode,             // approvals.odin; Unset = project default
 	code_mode:               bool,                  // Claude Code Mode, fixed once its session starts (code_mode.odin)
 	tool_approvals:          [dynamic]Tool_Approval, // queued permission requests (approvals.odin)
+	setup_cards:             [dynamic]Setup_Card,    // inline integration setup cards (setup_card.odin)
 	// From the daemon only, never saved (live_turns.odin); `running` = the main agent is in a turn
 	background:              bool, // ... it is not, but subagents or commands it started are
 	live_ok:                 bool, // a message goes into the running process
@@ -479,6 +480,7 @@ store_thread_destroy :: proc(t: ^Store_Thread) {
 	delete(t.task_by)
 	pending_ask_destroy(&t.pending_ask)
 	approvals_thread_destroy(t)
+	setup_cards_thread_destroy(t)
 	for &m in t.messages do store_message_destroy(&m)
 	delete(t.messages)
 	for &q in t.queued do queued_message_destroy(&q)
@@ -836,6 +838,7 @@ store_state_write_json :: proc(sb: ^strings.Builder, s: ^Store_State, include_ru
 		acp_write_thread_json(sb, &t) // acp_driver.odin
 		approvals_write_thread_json(sb, &t, for_clients)
 		code_mode_write_thread_json(sb, &t)
+		setup_cards_write_thread_json(sb, &t)
 		msg_from := state_tail_write(sb, &t, tail) // state_tail.odin
 		strings.write_string(sb, ",\"messages\":[")
 		for &m, mi in t.messages[msg_from:] {
@@ -1169,6 +1172,7 @@ store_state_parse_obj :: proc(root: json.Object, out: ^Store_State) -> bool {
 					acp_parse_thread_json(tobj, &th) // acp_driver.odin
 					approvals_parse_thread_json(tobj, &th)
 					code_mode_parse_thread_json(tobj, &th)
+					setup_cards_parse_thread_json(tobj, &th)
 					state_tail_parse_thread(tobj, &th) // state_tail.odin
 					if mv, mok := tobj["messages"]; mok {
 						if marr, is_ma := mv.(json.Array); is_ma {
