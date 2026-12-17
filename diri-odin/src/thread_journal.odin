@@ -31,7 +31,8 @@ package diri
 // "send a message to continue" (the provider session id is journaled, so the CLI resumes).
 //
 // Nothing is removed from the journal. Closing a session writes `x` and keeps it searchable in
-// history (⌘⇧H), which reads threads.jsonl and can reopen any of them.
+// history (⌘⇧H), which reads threads.jsonl and can reopen any of them. A follow-up taken back out
+// of the queue before it ran writes `d`, and replay leaves it out.
 
 import "base:runtime"
 import "core:encoding/json"
@@ -383,12 +384,13 @@ journal_daemon_boot :: proc(d: ^Daemon, dir := "") -> Journal_Apply_Result {
 	for &it in res.interrupted {
 		_ = journal_append(j.threads_fd, journal_end_line(it.tid, it.ajid, JOURNAL_INTERRUPTED, 0, true), .None, &j.stats)
 	}
+	journal_daemon_taken_back(d, &res)
 	if len(res.interrupted) > 0 do journal_sync(j.threads_fd, .Fsync, &j.stats)
 	for &th in d.state.threads do if th.closed_bg do j.bg_count += 1
 	journal_daemon_settle_bg(d) // closed while working, and the agent did not survive the restart
 	j.replay_ms = time.duration_milliseconds(time.tick_since(t0))
 	if res.changed {
-		dlog("journal restored %d sessions and %d messages (%d interrupted) in %.1f ms", res.threads_added, res.msgs_added + res.msgs_updated, len(res.interrupted), j.replay_ms)
+		dlog("journal restored %d sessions and %d messages (%d interrupted, %d taken-back follow-ups removed) in %.1f ms", res.threads_added, res.msgs_added + res.msgs_updated, len(res.interrupted), len(res.taken_back), j.replay_ms)
 		daemon_save_state(d)
 	}
 	return res
@@ -491,6 +493,28 @@ journal_daemon_queued :: proc(d: ^Daemon, th: ^Store_Thread, q: ^Queued_Message)
 		host = th.host, rcwd = th.remote_cwd, origin = th.origin, ts = diri_now_unix(),
 	})
 	_ = journal_append(j.threads_fd, line, .Fsync, &j.stats)
+}
+
+// A queued follow-up taken back before it ran: removed, cleared, or edited (the new text is queued
+// under a new id). Replay leaves it out; a Diri without this record kind skips the line.
+journal_daemon_unqueued :: proc(d: ^Daemon, tid: string, q: ^Queued_Message) {
+	j := &d.journal
+	if !j.ready || len(q.jid) == 0 do return
+	_ = journal_append(j.threads_fd, journal_unqueued_line(tid, q.jid), .Fsync, &j.stats)
+}
+
+journal_unqueued_line :: proc(tid, jid: string) -> string {
+	sb: strings.Builder
+	strings.builder_init(&sb, context.temp_allocator)
+	jw_kv(&sb, "j", jid, true)
+	return journal_simple_line("d", tid, strings.to_string(sb))
+}
+
+// Replay removed saved ghosts: their `d` records, so no replay brings them back.
+journal_daemon_taken_back :: proc(d: ^Daemon, res: ^Journal_Apply_Result) {
+	if !d.journal.ready do return
+	for &g in res.taken_back do _ = journal_append(d.journal.threads_fd, journal_unqueued_line(g.tid, g.ajid), .None, &d.journal.stats)
+	if len(res.taken_back) > 0 do journal_sync(d.journal.threads_fd, .Fsync, &d.journal.stats)
 }
 
 journal_jid_ok :: proc(jid: string) -> bool {
@@ -687,6 +711,7 @@ journal_daemon_reopen :: proc(d: ^Daemon, tid: string) {
 	for &it in res.interrupted {
 		_ = journal_append(d.journal.threads_fd, journal_end_line(it.tid, it.ajid, JOURNAL_INTERRUPTED, 0, true), .None, &d.journal.stats)
 	}
+	journal_daemon_taken_back(d, &res)
 	if ti := store_find_thread(&d.state, tid); ti > 0 {
 		th := d.state.threads[ti]
 		ordered_remove(&d.state.threads, ti)
@@ -710,6 +735,8 @@ Jr_Msg :: struct {
 	att_refs:    int,
 	model:       string,
 	ts:          i64,
+	queued_recs: int, // `u` records without a turn: the app's at Enter, the daemon's when it queued it
+	queued_ts:   i64, // the last of them
 	ended:       bool,
 	worked:      int,
 	err:         string,
@@ -734,15 +761,16 @@ Jr_Thread :: struct {
 }
 
 Journal_Replay :: struct {
-	arena:   virtual.Arena,
-	alloc:   mem.Allocator,
-	threads: [dynamic]^Jr_Thread,
-	by_id:   map[string]^Jr_Thread,
-	by_jid:  map[string]^Jr_Msg,
-	owner:   map[string]^Jr_Thread, // jid -> thread that holds it
-	lines:   int,
-	bad:     int,
-	bytes:   int,
+	arena:    virtual.Arena,
+	alloc:    mem.Allocator,
+	threads:  [dynamic]^Jr_Thread,
+	by_id:    map[string]^Jr_Thread,
+	by_jid:   map[string]^Jr_Msg,
+	owner:    map[string]^Jr_Thread, // jid -> thread that holds it
+	unqueued: map[string]bool, // jids with a `d` record that never ran
+	lines:    int,
+	bad:      int,
+	bytes:    int,
 }
 
 journal_replay_destroy :: proc(jr: ^Journal_Replay) {
@@ -844,6 +872,10 @@ jr_apply_record :: proc(jr: ^Journal_Replay, obj: json.Object) {
 			}
 			m.att_refs = json_obj_int(obj, "ar", 0)
 		}
+		if !turn {
+			m.queued_recs += 1
+			m.queued_ts = max(m.queued_ts, ts)
+		}
 		if turn {
 			ajid := fmt.tprintf("%s.a", jid)
 			if _, ok := jr.by_jid[ajid]; !ok {
@@ -877,6 +909,15 @@ jr_apply_record :: proc(jr: ^Journal_Replay, obj: json.Object) {
 				for k in kv do if len(m.metas) < len(m.steps) do append(&m.metas, step_meta_parse(json_val_str(k)))
 			}
 		}
+	case "d":
+		jid := json_obj_str(obj, "j", "")
+		m, ok := jr.by_jid[jid]
+		if !ok || !m.from_user do return
+		if _, ran := jr.by_jid[fmt.tprintf("%s.a", jid)]; ran do return // it went after all: keep it
+		if t, has := jr.owner[jid]; has do jr_remove_msg(t, m)
+		delete_key(&jr.by_jid, jid)
+		delete_key(&jr.owner, jid)
+		jr.unqueued[m.jid] = true
 	case "e":
 		if m, ok := jr.by_jid[json_obj_str(obj, "j", "")]; ok {
 			m.ended = true
@@ -932,6 +973,7 @@ journal_load :: proc(jr: ^Journal_Replay, dir: string, threads_only: bool) {
 	jr.by_id = make(map[string]^Jr_Thread, 64, jr.alloc)
 	jr.by_jid = make(map[string]^Jr_Msg, 256, jr.alloc)
 	jr.owner = make(map[string]^Jr_Thread, 256, jr.alloc)
+	jr.unqueued = make(map[string]bool, 16, jr.alloc)
 	if len(dir) == 0 do return
 	line_arena: virtual.Arena
 	_ = virtual.arena_init_growing(&line_arena)
@@ -976,6 +1018,7 @@ Journal_Apply_Result :: struct {
 	msgs_added:    int,
 	msgs_updated:  int,
 	interrupted:   [dynamic]Journal_Interrupted, // temp allocator
+	taken_back:    [dynamic]Journal_Interrupted, // saved ghosts removed (jr_drop_saved_ghosts), temp allocator
 }
 
 journal_group_for :: proc(st: ^Store_State, jt: ^Jr_Thread) -> int {
@@ -1036,11 +1079,66 @@ journal_build_thread :: proc(jt: ^Jr_Thread, st: ^Store_State) -> Store_Thread {
 	return th
 }
 
+// Taken back out of the queue before the `d` record existed. The daemon queued it (two records: the
+// app's and its own), it never ran, it is not waiting, and the snapshot has a turn that started after
+// it. state.json is saved with the queue at every change, so a snapshot that far along would still
+// list it unless it was removed. Anything less certain stays the person's words and comes back.
+// Relies on: a message taken off the queue to be sent (daemon_pop_and_launch_queued) is in
+// th.messages under its jid (daemon_append_turn) or back in th.queued (daemon_enqueue_message)
+// before the next daemon_save_state, even when its own journal record fails to write.
+@(private = "file")
+jr_taken_back :: proc(jr: ^Journal_Replay, before: []Store_Message, m: ^Jr_Msg) -> bool {
+	if !m.from_user || len(m.from) > 0 || m.queued_recs < 2 do return false
+	if _, ran := jr.by_jid[fmt.tprintf("%s.a", m.jid)]; ran do return false
+	for &sm in before {
+		if sm.from_user || !strings.has_suffix(sm.jid, ".a") do continue
+		if a, ok := jr.by_jid[sm.jid]; ok && a.ts > m.queued_ts do return true
+	}
+	return false
+}
+
+// Taken-back follow-ups an older replay already saved at the end of a chat. Only a run of them
+// with nothing else after it goes: then no other message moves, and tool details, checkpoints,
+// approvals and questions are keyed by position. Ghosts with later messages after them stay.
+// Leaves updated_at alone, so the chat does not turn unread.
+@(private = "file")
+jr_drop_saved_ghosts :: proc(jr: ^Journal_Replay, st: ^Store_State, tid: string, res: ^Journal_Apply_Result) {
+	ti := store_find_thread(st, tid)
+	if ti < 0 do return
+	th := &st.threads[ti]
+	cut := len(th.messages)
+	for cut > 0 {
+		sm := &th.messages[cut - 1]
+		if !sm.from_user || len(sm.jid) == 0 do break
+		queued := false
+		for &q in th.queued do if q.jid == sm.jid do queued = true
+		if queued do break
+		if m, ok := jr.by_jid[sm.jid]; ok {
+			if !jr_taken_back(jr, th.messages[:cut - 1], m) do break
+		} else if sm.jid not_in jr.unqueued || fmt.tprintf("%s.a", sm.jid) in jr.by_jid {
+			break // only a `d` record proves it without the journal's copy (an older Diri put it back)
+		}
+		cut -= 1
+	}
+	if cut == len(th.messages) do return
+	if len(th.pending_ask.id) > 0 && th.pending_ask.msg_idx >= cut do return
+	for &a in th.tool_approvals do if a.msg_idx >= cut do return
+	for i in cut ..< len(th.messages) {
+		append(&res.taken_back, Journal_Interrupted{strings.clone(th.id, context.temp_allocator), strings.clone(th.messages[i].jid, context.temp_allocator)})
+		store_message_destroy(&th.messages[i])
+	}
+	resize(&th.messages, cut)
+	for &c in st.threads do if c.parent_id == th.id do c.parent_synced_msg_count = min(c.parent_synced_msg_count, cut)
+}
+
 // Merges the journal into a loaded snapshot. Idempotent: messages already present (by jid) are
 // only extended when the journal holds more of them. `running` = threads with a live agent.
 journal_apply :: proc(jr: ^Journal_Replay, st: ^Store_State, running: map[string]bool) -> (res: Journal_Apply_Result) {
 	res.interrupted = make([dynamic]Journal_Interrupted, context.temp_allocator)
+	res.taken_back = make([dynamic]Journal_Interrupted, context.temp_allocator)
 	added := make([dynamic]Store_Thread, 0, 4, context.temp_allocator)
+	// Before the merge: only what state.json itself holds proves a removal, not turns replayed below.
+	for jt in jr.threads do if !running[jt.id] do jr_drop_saved_ghosts(jr, st, jt.id, &res)
 	for jt in jr.threads {
 		if jt.dropped || len(jt.msgs) == 0 do continue
 		ti := store_find_thread(st, jt.id)
@@ -1052,6 +1150,7 @@ journal_apply :: proc(jr: ^Journal_Replay, st: ^Store_State, running: map[string
 			res.changed = true
 		} else {
 			th := &st.threads[ti]
+			saved := len(th.messages)
 			for m in jt.msgs {
 				mi := journal_find_msg(th, m.jid)
 				if mi >= 0 {
@@ -1076,7 +1175,7 @@ journal_apply :: proc(jr: ^Journal_Replay, st: ^Store_State, running: map[string
 				}
 				queued := false
 				for &q in th.queued do if q.jid == m.jid do queued = true
-				if queued do continue
+				if queued || jr_taken_back(jr, th.messages[:saved], m) do continue
 				// A user message whose reply never started is still the person's words: keep it.
 				append(&th.messages, jr_store_msg(m))
 				res.msgs_added += 1
@@ -1092,6 +1191,7 @@ journal_apply :: proc(jr: ^Journal_Replay, st: ^Store_State, running: map[string
 			if res.changed do th.updated_at = max(th.updated_at, jt.updated)
 		}
 	}
+	if len(res.taken_back) > 0 do res.changed = true // after the merge: it would bump updated_at
 	// Oldest first, so the newest recovered session ends up on top.
 	slice.sort_by(added[:], proc(a, b: Store_Thread) -> bool { return a.updated_at < b.updated_at })
 	for th in added do inject_at(&st.threads, 0, th)
