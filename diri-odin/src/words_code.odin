@@ -311,7 +311,6 @@ words_code_rows :: proc(dl: ^Draw_List, body: Rect, fence: string, lines: []stri
 // as it drifts; the label goes back by itself.
 
 COPIED_SEC :: f32(1.8)
-COPIED_DEMO_KEY :: u64(0x44454D4F) // the sample chat's itinerary block
 
 Copied_Block :: struct {
 	key:   u64,

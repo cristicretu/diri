@@ -19,7 +19,6 @@ ID_SETTINGS_TRIG        :: Widget_Id(109)
 ID_SETTINGS_DIALOG      :: Widget_Id(110)
 ID_SETTINGS_CLOSE       :: Widget_Id(111)
 ID_SETTINGS_SELECT_MENU :: Widget_Id(112)
-ID_ASK_OTHER_INPUT      :: Widget_Id(113)
 ID_CONTEXT_MENU         :: Widget_Id(114)
 ID_PROJECT_PICKER_MENU  :: Widget_Id(115)
 ID_MORE_LAUNCHERS_MENU  :: Widget_Id(116)
@@ -150,7 +149,6 @@ Agent_Thread :: struct {
 	title_len:       int,
 	title_key:       Str_Id,
 	has_key:         bool,
-	filled_dot:      bool,
 	is_thinking:     bool,
 	answering:       bool, // thread_answering (live_turns.odin)
 	needs_attention: bool,
@@ -159,7 +157,6 @@ Agent_Thread :: struct {
 	pinned:          bool,
 	archived:        bool,
 	sort_ts:         i64,  // Creation/activity timestamp so newest sessions ALWAYS stay at the very top!
-	has_demo_ui:         bool,
 	y_off_sp:            Spring, // Smooth Dia-style displacement spring when sessions reorder!
 	saved_scroll_offset: f32,    // Preserved per-session scroll offset across tab switches & splits!
 	has_saved_scroll:    bool,
@@ -381,8 +378,6 @@ App_State :: struct {
 	onboarding:         Onboarding_State,
 
 	// Component states
-	steps_expanded:     bool,
-	ask_q:              Ask_Questions_State,
 	sidebar_scroll:     Scroll_Area,
 	chat_scroll:        Scroll_Area,
 	tooltip:            Tooltip_State,
@@ -559,13 +554,11 @@ app_init :: proc() {
 	g_app.prev_active_agent = -1
 	thread_drafts_destroy(&g_app)
 	sidebar_nav_reset(&g_app.nav_hist)
-	g_app.steps_expanded = true
 	g_app.sidebar_open_sp = spring_init(1.0)
 	g_app.sidebar_side_sp = spring_init(0.0)
 	g_app.peek_sp = spring_init(0.0)
 	g_app.overlay_scale = spring_init(1.0)
 	g_app.send_btn_scale = spring_init(1.0)
-	g_app.ask_q = Ask_Questions_State{selected = {-1, -1}}
 	g_app.split_vis = Split_Visual_State{hover_split_idx = -1, resizing_div = -1}
 	g_app.beh.focused_id = ID_COMPOSER_INPUT
 	usage_view_init(&g_app.usage_view)
@@ -971,7 +964,6 @@ sync_app_from_daemon :: proc(app: ^App_State) {
 				browser_slot   = -1,
 				note_slot      = -1,
 				group          = dt.group_idx,
-				filled_dot      = thread_working(dt) || len(dt.messages) > 0,
 				is_thinking     = thread_working(dt),
 				answering       = thread_answering(dt),
 				needs_attention = store_thread_has_pending_approval(st, dt.id) || pending_ask_active(&dt.pending_ask) || thread_has_tool_approval(dt),
@@ -2516,7 +2508,6 @@ submit_prompt :: proc(app: ^App_State, prompt_in_raw: string, open_in_split: boo
 		a := &app.agents[0]
 		a^ = Agent_Thread{
 			group      = app.new_chat_group,
-			filled_dot = true,
 			has_reply  = true,
 		}
 		tn := min(len(prompt), len(a.title_buf))
@@ -2530,7 +2521,6 @@ submit_prompt :: proc(app: ^App_State, prompt_in_raw: string, open_in_split: boo
 		}
 	} else if app.active_agent < app.agent_count {
 		a := &app.agents[app.active_agent]
-		a.filled_dot = true
 		a.has_reply = true
 		agent_push_custom_msg(a, true, prompt)
 		agent_push_i18n_msg(a, false, .New_Reply_Offline)
@@ -4048,7 +4038,6 @@ measure_chat_content_height :: proc(
 	sm: Size_Metrics,
 	th: ^Theme,
 	in_split: bool,
-	code_lines: []string,
 	reply_inset: f32 = 0, // chat_column.odin
 ) -> f32 {
 	cy: f32 = in_split ? 16.0 : 18.0
@@ -4076,15 +4065,8 @@ measure_chat_content_height :: proc(
 				_, th_h := measure_text_wrapped(txt, tw + 1, sm.body_pt, 20.0, .Regular)
 				cy += (th_h + pad_y) + gap_y
 			} else {
-				if !in_split && mi == 1 && a.has_demo_ui {
-					cy += measure_ff_thinking_steps(app.steps_expanded, 3) + 14.0
-				}
 				_, th_h := measure_text_wrapped(txt, col_w, sm.body_pt, 21.0, .Regular)
 				cy += th_h + (in_split ? 14.0 : 16.0)
-				if !in_split && mi == 1 && a.has_demo_ui {
-					cy += measure_ff_code_block(code_lines) + 16.0
-					cy += measure_ff_ask_questions(&app.ask_q) + 16.0
-				}
 			}
 		}
 		if a.is_thinking do cy += 32.0
@@ -4477,10 +4459,6 @@ app_frame :: proc "c" (
 	behavior_set_overlay_bounds(&g_app.beh, ID_CHECKOUT_MENU, checkout_popup_r)
 	behavior_set_overlay_bounds(&g_app.beh, ID_WORKSPACE_POPOVER, ws_popup_r)
 
-	// Active chat interactive rects
-	steps_toggle_r: Rect
-	code_copy_r: Rect
-	ask_hit: Ask_Questions_Hit
 	chat_above_pad: f32 = 0.0
 	queue_tray_sync(&g_app, is_home ? nil : active_live, comp_r.y - sheet.y - hdr_h) // followup_queue.odin
 	if !is_home && active_live != nil {
@@ -4507,69 +4485,6 @@ app_frame :: proc "c" (
 		term_vp = Rect{pr.x, pr.y + hdr_h + 1, pr.w, max(0, pr.h - hdr_h - 1)}
 	}
 	if term_vp.w >= 40 && term_vp.h >= 30 do g_app.last_term_vp = term_vp
-
-	code_lines := [4]string{
-		"day_1: Shibuya Crossing -> Meiji Shrine -> Yoyogi Park",
-		"day_2: Yanaka Ginza -> Ueno Museum -> Nezu Coffee",
-		"day_3: Kamakura Great Buddha -> Enoshima Sunset",
-		"transit: Suica IC · ~25 min average between stops",
-	}
-
-	if !is_home {
-		a := &g_app.agents[g_app.active_agent]
-
-		// Only run pre-event hit-rect layout when a click actually arrived on a Chat pane (saves 33%+ CPU on steady frames!)
-		has_click := false
-		for ei in 0 ..< event_count {
-			if events[ei].kind == .Mouse_Down { has_click = true; break }
-		}
-		// Hit rects of the built-in sample chat only. Never the height or the offset: those come from the
-		// drawn frame, and a second estimate here made the chat jump on every click.
-		if !active_no_composer && has_click && active_live == nil {
-			cy := chat_vp.y + 18.0 - g_app.chat_scroll.offset
-			for mi in 0 ..< a.msg_count {
-				m := &a.msgs[mi]
-				txt := msg_text(m, g_app.locale)
-				if m.from_user {
-					max_bw := min(col_w * 0.74, 680.0)
-					tw := min(measure_text(txt, sm.body_pt, .Regular), max(60.0, max_bw - 28.0))
-					_, th_h := measure_text_wrapped(txt, tw + 1, sm.body_pt, 20.0, .Regular)
-					cy += (th_h + 18.0) + 16.0
-				} else {
-					if mi == 1 && a.has_demo_ui {
-						sh := measure_ff_thinking_steps(g_app.steps_expanded, 3)
-						steps_toggle_r = Rect{col_x, cy, col_w, 34.0}
-						cy += sh + 14.0
-					}
-					_, th_h := measure_text_wrapped(txt, col_w, sm.body_pt, 21.0, .Regular)
-					cy += th_h + 16.0
-					if mi == 1 && a.has_demo_ui {
-						cb_h := measure_ff_code_block(code_lines[:])
-						code_copy_r = Rect{col_x + col_w - 86, cy + 5, 78, 24}
-						cy += cb_h + 16.0
-
-						aq_h := measure_ff_ask_questions(&g_app.ask_q)
-						aq_r := Rect{col_x, cy, col_w, aq_h}
-						if !g_app.ask_q.submitted {
-							for oi in 0 ..< 3 {
-								ask_hit.option_rects[oi] = Rect{aq_r.x + 8, aq_r.y + 66 + f32(oi) * 38, aq_r.w - 16, 36}
-							}
-							fy := aq_r.y + aq_r.h - 42
-							ask_hit.skip_rect = Rect{aq_r.x + 8, fy, 58, 30}
-							p_lbl := (g_app.ask_q.step == 0) ? tr(g_app.locale, .Q_Next) : tr(g_app.locale, .Q_Submit)
-							nw := max(72.0, measure_text(p_lbl, 12.5, .Regular) + 28.0)
-							ask_hit.next_rect = Rect{aq_r.x + aq_r.w - 8 - nw, fy, nw, 30}
-							if g_app.ask_q.step > 0 {
-								ask_hit.back_rect = Rect{ask_hit.next_rect.x - 70, fy, 64, 30}
-							}
-							ask_hit.other_rect = Rect{aq_r.x + 74, fy, max(40, (g_app.ask_q.step > 0 ? ask_hit.back_rect.x : ask_hit.next_rect.x) - (aq_r.x + 82)), 30}
-						}
-						cy += aq_h + 16.0
-					}
-				}
-			}
-		}
-	}
 
 	perf_lap(.Layout)
 	pre_ev_agent := g_app.active_agent
@@ -5414,7 +5329,7 @@ app_frame :: proc "c" (
 				} else {
 					// First check if macOS clipboard contains an image/screenshot or Finder files!
 					attached_clip := false
-					if g_app.beh.overlay_count == 0 && g_app.beh.focused_id != ID_ASK_OTHER_INPUT {
+					if g_app.beh.overlay_count == 0 {
 						save_dir := fmt.tprintf("%s/pasted-images", diri_data_dir(context.temp_allocator))
 						csave := strings.clone_to_cstring(save_dir, context.temp_allocator)
 						fbuf: [4096]u8
@@ -5435,8 +5350,6 @@ app_frame :: proc "c" (
 							dst_f := &g_app.composer_field
 							if g_app.beh.focused_id == ID_CMD_INPUT && behavior_is_open(&g_app.beh, ID_CMD_MENU) {
 								dst_f = &g_app.cmd_field
-							} else if g_app.beh.focused_id == ID_ASK_OTHER_INPUT && g_app.beh.overlay_count == 0 {
-								dst_f = &g_app.ask_q.other_field
 							}
 							pasted := string(pbuf[:pn])
 							if dst_f == &g_app.composer_field do pasted = composer_inline_paste(pasted) // inline_images.odin
@@ -5468,8 +5381,6 @@ app_frame :: proc "c" (
 				dst_f := &g_app.composer_field
 				if g_app.beh.focused_id == ID_CMD_INPUT && behavior_is_open(&g_app.beh, ID_CMD_MENU) {
 					dst_f = &g_app.cmd_field
-				} else if g_app.beh.focused_id == ID_ASK_OTHER_INPUT && g_app.beh.overlay_count == 0 {
-					dst_f = &g_app.ask_q.other_field
 				}
 				if dst_f.len > 0 {
 					sel_f := field_selected_text(dst_f)
@@ -5596,20 +5507,6 @@ app_frame :: proc "c" (
 					cmd_count = build_command_entries(&g_app, field_str(&g_app.cmd_field), &cmd_entries)
 					behavior_set_roving_count(&g_app.beh, ID_CMD_MENU, i32(cmd_count))
 				}
-			} else if g_app.beh.focused_id == ID_ASK_OTHER_INPUT && g_app.beh.overlay_count == 0 {
-				if ev.key == .Enter && g_app.ask_q.other_field.len > 0 {
-					g_app.ask_q.selected[g_app.ask_q.step] = 3
-					if g_app.ask_q.step == 0 {
-						g_app.ask_q.step = 1
-					} else {
-						g_app.ask_q.submitted = true
-						g_app.beh.focused_id = ID_COMPOSER_INPUT
-	usage_view_init(&g_app.usage_view)
-	events_view_init(&g_app.events_view)
-					}
-					continue
-				}
-				field_handle_event(&g_app.ask_q.other_field, ev)
 			} else if g_app.beh.overlay_count == 0 {
 				if g_app.events_view.editing_appr_n > 0 {
 					if ev.key == .Escape {
@@ -5721,8 +5618,6 @@ app_frame :: proc "c" (
 					cmd_count = build_command_entries(&g_app, field_str(&g_app.cmd_field), &cmd_entries)
 					behavior_set_roving_count(&g_app.beh, ID_CMD_MENU, i32(cmd_count))
 				}
-			} else if g_app.beh.focused_id == ID_ASK_OTHER_INPUT && g_app.beh.overlay_count == 0 {
-				field_handle_event(&g_app.ask_q.other_field, ev)
 			} else if g_app.beh.overlay_count == 0 {
 				if g_app.events_view.editing_appr_n > 0 {
 					field_handle_event(&g_app.events_view.edit_field, ev)
@@ -6498,13 +6393,6 @@ app_frame :: proc "c" (
 						}
 					}
 				}
-				if !handled_chat && steps_toggle_r.w > 0 && rect_contains(steps_toggle_r, ev.x, ev.y) {
-					g_app.steps_expanded = !g_app.steps_expanded
-					handled_chat = true
-				} else if !handled_chat && code_copy_r.w > 0 && rect_contains(code_copy_r, ev.x, ev.y) {
-					words_mark_copied(COPIED_DEMO_KEY, 0)
-					handled_chat = true
-				}
 				// 3. Single-click drag, double-click word, triple-click full line selection!
 				if !handled_chat {
 					clicks := int(ev.key)
@@ -6514,32 +6402,6 @@ app_frame :: proc "c" (
 						_ = words_select_line_at(&g_app.words_wi, &g_app.words_sel, ev.x, ev.y)
 					} else {
 						words_sel_begin(&g_app.words_sel, ev.x, ev.y, active_scroll.offset)
-					}
-				}
-				if !handled_chat && active_live == nil && !g_app.ask_q.submitted {
-					if rect_contains(ask_hit.skip_rect, ev.x, ev.y) {
-						if g_app.ask_q.step == 0 {
-							g_app.ask_q.step = 1
-						} else {
-							g_app.ask_q.submitted = true
-						}
-					} else if g_app.ask_q.step > 0 && rect_contains(ask_hit.back_rect, ev.x, ev.y) {
-						g_app.ask_q.step = 0
-					} else if rect_contains(ask_hit.next_rect, ev.x, ev.y) {
-						if g_app.ask_q.step == 0 {
-							g_app.ask_q.step = 1
-						} else {
-							g_app.ask_q.submitted = true
-						}
-					} else if ask_hit.other_rect.w >= 96 && rect_contains(ask_hit.other_rect, ev.x, ev.y) {
-						g_app.beh.focused_id = ID_ASK_OTHER_INPUT
-					} else {
-						for oi in 0 ..< 3 {
-							if rect_contains(ask_hit.option_rects[oi], ev.x, ev.y) {
-								g_app.ask_q.selected[g_app.ask_q.step] = oi
-								break
-							}
-						}
 					}
 				}
 			}
@@ -6689,7 +6551,7 @@ app_frame :: proc "c" (
 			p_scroll := &g_app.split_vis.pane_scrolls[pi]
 			p_vp := g_app.split_vis.pane_vp_rects[pi]
 			if need_split_measure || g_app.split_vis.pane_auto_scroll[pi] || p_scroll.content_h <= 1.0 {
-				p_scroll.content_h = measure_chat_content_height(&g_app, pa, p_live, g_app.split_vis.pane_comp_rects[pi].w, chat_sm, &th, true, code_lines[:])
+				p_scroll.content_h = measure_chat_content_height(&g_app, pa, p_live, g_app.split_vis.pane_comp_rects[pi].w, chat_sm, &th, true)
 			}
 			max_off := max(0.0, p_scroll.content_h - p_vp.h)
 			if g_app.split_vis.pane_auto_scroll[pi] do pa.saved_follow = true
@@ -6722,7 +6584,7 @@ app_frame :: proc "c" (
 			g_app.last_chat_vp_h = chat_vp.h
 			need_measure := (g_app.active_agent != pre_ev_agent) || g_app.chat_scroll.content_h <= 1.0 || g_app.resizing_sidebar || fw_anim
 			if need_measure {
-				mh := measure_chat_content_height(&g_app, a, active_live, col_w, chat_sm, &th, false, code_lines[:], g_app.reply_inset)
+				mh := measure_chat_content_height(&g_app, a, active_live, col_w, chat_sm, &th, false, g_app.reply_inset)
 				g_app.chat_scroll.content_h = mh
 			}
 			max_off := max(0.0, g_app.chat_scroll.content_h - chat_vp.h)
@@ -6813,21 +6675,6 @@ app_frame :: proc "c" (
 	}
 	fluid_hover_target(&g_app.settings_nav_hover, snav_r, snav_on)
 	anim |= fluid_hover_step(&g_app.settings_nav_hover, dt)
-
-	// Fluid Hover: AskUserQuestions
-	aq_hit_r: Rect
-	aq_hit_on := false
-	if !blocked && !is_home && !g_app.ask_q.submitted {
-		for oi in 0 ..< 3 {
-			if ask_hit.option_rects[oi].w > 0 && rect_contains(ask_hit.option_rects[oi], mx, my) {
-				aq_hit_r = ask_hit.option_rects[oi]
-				aq_hit_on = true
-				break
-			}
-		}
-	}
-	fluid_hover_target(&g_app.ask_q.hover, aq_hit_r, aq_hit_on)
-	anim |= fluid_hover_step(&g_app.ask_q.hover, dt)
 
 	// Fluid Hover: CommandMenu
 	cmd_count = build_command_entries(&g_app, field_str(&g_app.cmd_field), &cmd_entries)
@@ -6950,11 +6797,11 @@ app_frame :: proc "c" (
 		cursor = .IBeam
 	} else if !overlay_covered && behavior_is_open(&g_app.beh, ID_TERM_FONT_MENU) && rect_contains(tfp_field_rect(), mx, my) {
 		cursor = .IBeam
-	} else if !blocked && !active_no_composer && (rect_contains(Rect{comp_g.box.x + composer_text_inset_l(comp_g.btn_h), comp_g.box.y + COMPOSER_PAD, max(0, comp_g.box.w - composer_text_inset_l(comp_g.btn_h) - composer_text_inset_r(comp_g.btn_h)), max(0, comp_g.box.h - COMPOSER_PAD * 2)}, mx, my) || (ask_hit.other_rect.w >= 96 && rect_contains(ask_hit.other_rect, mx, my))) {
+	} else if !blocked && !active_no_composer && (rect_contains(Rect{comp_g.box.x + composer_text_inset_l(comp_g.btn_h), comp_g.box.y + COMPOSER_PAD, max(0, comp_g.box.w - composer_text_inset_l(comp_g.btn_h) - composer_text_inset_r(comp_g.btn_h)), max(0, comp_g.box.h - COMPOSER_PAD * 2)}, mx, my)) {
 		cursor = .IBeam
 	} else if !blocked && active_is_note && rect_contains(term_vp, mx, my) && g_app.note_cursor != .Arrow {
 		cursor = g_app.note_cursor
-	} else if !blocked && (chat_link_hov || term_link_hov || sb_hit || aq_hit_on || rect_contains(sb_toggle_r, mx, my) || sidebar_nav_hovered_enabled(&g_app, sb_nav_r, mx, my, blocked) || (!is_home && ws_btn_on && rect_contains(ws_btn_r, mx, my)) || rect_contains(g_app.split_vis.split_btn_r, mx, my) || (!active_no_composer && ((model_notice.change.w > 0 && rect_contains(model_notice.change, mx, my)) || rect_contains(mode_btn_r, mx, my) || rect_contains(send_btn_r, mx, my) || (g_sched_ui.chip_r.w > 0 && rect_contains(g_sched_ui.chip_r, mx, my)) || (!dict_active(&g_cvoice.dict) && rect_contains(attach_btn_r, mx, my)) || (g_app.composer_voice_hit.mic_r.w > 0 && rect_contains(g_app.composer_voice_hit.mic_r, mx, my)) || (g_app.composer_voice_hit.cancel_r.w > 0 && rect_contains(g_app.composer_voice_hit.cancel_r, mx, my)) || (g_app.composer_voice_hit.done_r.w > 0 && rect_contains(g_app.composer_voice_hit.done_r, mx, my)) || (g_app.composer_voice_hit.settings_r.w > 0 && rect_contains(g_app.composer_voice_hit.settings_r, mx, my)) || (g_app.composer_followup_hit.tray_r.w > 0 && rect_contains(g_app.composer_followup_hit.tray_r, mx, my)))) || (sb_visible && (rect_contains(active_sg.settings_r, mx, my) || rect_contains(active_sg.usage_r, mx, my)))) {
+	} else if !blocked && (chat_link_hov || term_link_hov || sb_hit || rect_contains(sb_toggle_r, mx, my) || sidebar_nav_hovered_enabled(&g_app, sb_nav_r, mx, my, blocked) || (!is_home && ws_btn_on && rect_contains(ws_btn_r, mx, my)) || rect_contains(g_app.split_vis.split_btn_r, mx, my) || (!active_no_composer && ((model_notice.change.w > 0 && rect_contains(model_notice.change, mx, my)) || rect_contains(mode_btn_r, mx, my) || rect_contains(send_btn_r, mx, my) || (g_sched_ui.chip_r.w > 0 && rect_contains(g_sched_ui.chip_r, mx, my)) || (!dict_active(&g_cvoice.dict) && rect_contains(attach_btn_r, mx, my)) || (g_app.composer_voice_hit.mic_r.w > 0 && rect_contains(g_app.composer_voice_hit.mic_r, mx, my)) || (g_app.composer_voice_hit.cancel_r.w > 0 && rect_contains(g_app.composer_voice_hit.cancel_r, mx, my)) || (g_app.composer_voice_hit.done_r.w > 0 && rect_contains(g_app.composer_voice_hit.done_r, mx, my)) || (g_app.composer_voice_hit.settings_r.w > 0 && rect_contains(g_app.composer_voice_hit.settings_r, mx, my)) || (g_app.composer_followup_hit.tray_r.w > 0 && rect_contains(g_app.composer_followup_hit.tray_r, mx, my)))) || (sb_visible && (rect_contains(active_sg.settings_r, mx, my) || rect_contains(active_sg.usage_r, mx, my)))) {
 		cursor = .Pointer
 	} else if !blocked && sb_visible && !sb_drag_active(&g_app.sb_drag) && rect_contains(active_sg.list_vp_r, mx, my) {
 		for grp in 0 ..< active_sg.group_count {
@@ -7643,36 +7490,9 @@ app_frame :: proc "c" (
 							paired := (mi + 1 < a.msg_count && !a.msgs[mi + 1].from_user) ? msg_text(&a.msgs[mi + 1], g_app.locale) : ""
 							msg_scroller_record_item(&g_app.msg_scroller, mi, msg_y_start + g_app.chat_scroll.offset - chat_vp.y, bh, txt, paired)
 						} else {
-							if mi == 1 && a.has_demo_ui {
-								sh := measure_ff_thinking_steps(g_app.steps_expanded, 3)
-								steps := [3]Thinking_Step{{.Step_1, true}, {.Step_2, true}, {.Step_3, true}}
-								draw_ff_thinking_steps(&dl, Rect{col_x, cy, col_w, sh}, tr(g_app.locale, .Steps_Header), steps[:], g_app.steps_expanded, g_app.locale, &th, g_app.size_tier, mx, my, blocked)
-								cy += sh + 14.0
-							}
-
 							_, th_h := measure_text_wrapped(txt, col_w, sm.body_pt, 21.0, .Regular)
 							draw_text_wrapped(&dl, txt, col_x, cy, col_w, sm.body_pt, 21.0, th.text, .Regular)
 							cy += th_h + 16.0
-
-							if mi == 1 && a.has_demo_ui {
-								cb_h := measure_ff_code_block(code_lines[:])
-								draw_ff_code_block(&dl, Rect{col_x, cy, col_w, cb_h}, "itinerary.txt", code_lines[:], copied_block_is(&g_copied_block, COPIED_DEMO_KEY, 0, g_app.elapsed_sec), tr(g_app.locale, .Copy_Code), tr(g_app.locale, .Copied_Code), &th, mx, my, blocked)
-								cy += cb_h + 16.0
-
-								aq_h := measure_ff_ask_questions(&g_app.ask_q)
-								badge_buf: [32]u8
-								badge := format_step_badge(badge_buf[:], g_app.locale, g_app.ask_q.step)
-								q_title := (g_app.ask_q.step == 0) ? tr(g_app.locale, .Q1_Title) : tr(g_app.locale, .Q2_Title)
-								q_opts := (g_app.ask_q.step == 0) ? [3]string{tr(g_app.locale, .Q1_Opt_1), tr(g_app.locale, .Q1_Opt_2), tr(g_app.locale, .Q1_Opt_3)} : [3]string{tr(g_app.locale, .Q2_Opt_1), tr(g_app.locale, .Q2_Opt_2), tr(g_app.locale, .Q2_Opt_3)}
-								draw_ff_ask_questions(
-									&dl, Rect{col_x, cy, col_w, aq_h}, &g_app.ask_q,
-									badge, q_title, q_opts, tr(g_app.locale, .Q_Other),
-									tr(g_app.locale, .Q_Skip), tr(g_app.locale, .Q_Back), tr(g_app.locale, .Q_Next), tr(g_app.locale, .Q_Submit), tr(g_app.locale, .Q_Done),
-									!blocked && g_app.beh.focused_id == ID_ASK_OTHER_INPUT,
-									&th, g_app.size_tier, mx, my, blocked, out_ime_rect,
-								)
-								cy += aq_h + 16.0
-							}
 						}
 					}
 					if a.is_thinking {

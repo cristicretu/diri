@@ -33,7 +33,6 @@ Edit_Surface :: enum u8 {
 	Cmd_Palette,
 	Project_Filter, // the new-chat project menu (project_picker.odin)
 	Schedule,      // a field of the schedule editor (sched_editor.odin)
-	Ask_Other,
 	Approval_Edit,
 	Browser_URL,
 	Browser_Page,  // browser pane focused in Diri, page itself not focused
@@ -90,7 +89,6 @@ edit_route_surface :: proc(f: Edit_Focus_Facts) -> Edit_Surface {
 	if f.overlay_count > 0 && f.focused_id == ID_PROJECT_FILTER do return .Project_Filter
 	if f.sched_field do return .Schedule // also under its own calendar or list of times
 	if f.overlay_count > 0 || f.sched_page do return .None
-	if f.focused_id == ID_ASK_OTHER_INPUT do return .Ask_Other
 	if f.approval_editing do return .Approval_Edit
 	if f.is_diff do return f.diff_editing ? .Diff_Comment : .Diff
 	if f.is_term do return .Terminal
@@ -372,7 +370,6 @@ edit_surface_field :: proc(app: ^App_State, surface: Edit_Surface) -> (f: ^Text_
 	case .Cmd_Palette:   return &app.cmd_field, 0, false
 	case .Project_Filter: return &g_pp.field, 0, false
 	case .Schedule:      return sched_ed_focus_field()
-	case .Ask_Other:     return &app.ask_q.other_field, 0, false
 	case .Approval_Edit: return &app.events_view.edit_field, 0, true
 	case .Browser_URL:
 		if bt := app_browser_for_agent(app, app.active_agent); bt != nil do return &bt.url_field, 0, false
@@ -453,7 +450,7 @@ pointer_select :: proc(f: ^Text_Field, anchor, head: int) {
 @(private = "file")
 composer_pointer_event :: proc(app: ^App_State, ev: Event, surface: Edit_Surface) {
 	f := g_edit.hit_field
-	if f == nil || f != &app.composer_field || (surface != .Composer && surface != .Ask_Other) || f.marked_len > 0 {
+	if f == nil || f != &app.composer_field || surface != .Composer || f.marked_len > 0 {
 		g_edit.drag_field = nil
 		return
 	}

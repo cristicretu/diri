@@ -189,8 +189,7 @@ test_split_chat_no_flicker_on_daemon_sync :: proc(t: ^testing.T) {
 	p_live := app_store_thread_for_agent(&g_app, g_app.splits[0].panes[0])
 	th := theme_build(.Neutral, true, false)
 	sm := size_metrics(g_app.size_tier)
-	code_lines: [1]string
-	measured := measure_chat_content_height(&g_app, pa, p_live, g_app.split_vis.pane_comp_rects[0].w, sm, &th, true, code_lines[:])
+	measured := measure_chat_content_height(&g_app, pa, p_live, g_app.split_vis.pane_comp_rects[0].w, sm, &th, true)
 	testing.expectf(t, abs(measured - settled_h) < 1.0, "split measure (%.1f) must match rendered height (%.1f)", measured, settled_h)
 
 	// 2. Background daemon sync (dirty_version / roster_version bump from another session)

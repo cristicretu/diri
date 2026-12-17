@@ -79,10 +79,6 @@ test_edit_route_surface :: proc(t: ^testing.T) {
 	br.browser_editing_url = true
 	testing.expect_value(t, edit_route_surface(br), Edit_Surface.Browser_URL)
 
-	ask := base
-	ask.focused_id = ID_ASK_OTHER_INPUT
-	testing.expect_value(t, edit_route_surface(ask), Edit_Surface.Ask_Other)
-
 	appr := base
 	appr.approval_editing = true
 	testing.expect_value(t, edit_route_surface(appr), Edit_Surface.Approval_Edit)
