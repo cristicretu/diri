@@ -944,20 +944,32 @@ daemon_cli_main :: proc(is_stop: bool, sock, state, log: string) -> int {
 	return daemon_cli_status(sock)
 }
 
-// App lost the daemon (crash, or an old daemon replaced by --daemon-upgrade): reconnect, and
-// start a daemon if none answers. An upgrade by exec never gets here: the socket stays open.
+// App has no daemon (it crashed, was replaced by --daemon-upgrade, or wasn't up yet when the app
+// opened): keep looking, and start one if none answers. An upgrade by exec never gets here: the socket stays open.
 g_reconnect_last_ms: i64
-g_daemon_was_connected: bool // headless renders (perf replay, probes) never connect, so never spawn
+g_daemon_spawned_ms: i64 // when this app last started one
+
+// A busy Mac (just after a restart, say) can take many seconds to bring up a daemon that was asked
+// for. Until then only look for it: starting more would slow it further.
+DAEMON_SPAWN_GRACE_MS :: 20_000
+
+daemon_spawn_due :: proc(now_ms, spawned_ms: i64) -> bool {
+	return spawned_ms == 0 || now_ms < spawned_ms || now_ms - spawned_ms >= DAEMON_SPAWN_GRACE_MS
+}
+
+// Whether the tick below should look for the daemon now.
+daemon_reconnect_due :: proc(expected, connected, busy: bool, now_ms, last_ms: i64) -> bool {
+	return expected && !connected && !busy && now_ms - last_ms >= 2000
+}
 
 daemon_reconnect_tick :: proc() {
 	if daemon_client_connected(&g_app.client) {
-		g_daemon_was_connected = true
+		g_app.client.expected = true
 		return
 	}
-	if !g_daemon_was_connected || len(g_app.client.sock_path) == 0 do return
-	if g_daemon_needs_spawn || g_bg_daemon_in_flight do return
+	if len(g_app.client.sock_path) == 0 do return
 	now := time.to_unix_nanoseconds(time.now()) / 1_000_000
-	if now - g_reconnect_last_ms < 2000 do return
+	if !daemon_reconnect_due(g_app.client.expected, false, g_daemon_needs_spawn || g_bg_daemon_in_flight, now, g_reconnect_last_ms) do return
 	g_reconnect_last_ms = now
 	g_bg_daemon_in_flight = true
 	diri_os_dispatch_async_bg(bg_daemon_reconnect_work, bg_daemon_spawn_done, nil)
@@ -975,6 +987,7 @@ bg_daemon_reconnect_work :: proc "c" (p: rawptr) {
 		}
 		diri_sleep_ms(100)
 	}
+	if !daemon_spawn_due(time.to_unix_nanoseconds(time.now()) / 1_000_000, g_daemon_spawned_ms) do return
 	bg_daemon_spawn_work(rawptr(uintptr(1))) // connects or respawns ("app-reconnect"), then sets g_bg_daemon_fd
 }
 

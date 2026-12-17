@@ -2395,6 +2395,10 @@ edit_queued_message_in_composer :: proc(app: ^App_State, thread_id: string, qidx
 
 submit_prompt :: proc(app: ^App_State, prompt_in_raw: string, open_in_split: bool = false, mode: Maybe(Followup_Mode) = nil) {
 	prompt_in_raw := prompt_in_raw
+	// No daemon yet: a new session waits for it (si_dispatch), anything else stays in the box.
+	offline := app.client.expected && !daemon_client_connected(&app.client)
+	waiting := app.active_agent >= 0 && send_instant_find(&app.client, app_active_thread_id(app)) != nil // takes follow-ups
+	if offline && !waiting && (app.active_agent >= 0 || len(mention_extract_targets(prompt_in_raw, context.temp_allocator)) > 0) do return
 	thread_draft_send_begin(app) // thread_drafts.odin
 	defer thread_draft_send_end(app)
 	fb := field_bytes(&app.composer_field)
@@ -2421,7 +2425,7 @@ submit_prompt :: proc(app: ^App_State, prompt_in_raw: string, open_in_split: boo
 	launchers_record_use(&app.launchers, "gui:chat")
 	split_draft_note_submit(app)
 	home_draft_note_start(app)
-	if daemon_client_connected(&app.client) {
+	if daemon_client_connected(&app.client) || offline {
 		mid := model_current(app).id
 		tid := (app.active_agent >= 0) ? app_active_thread_id(app) : ""
 		live_now := (len(tid) > 0) ? app_active_store_thread(app) : nil
@@ -2494,7 +2498,7 @@ submit_prompt :: proc(app: ^App_State, prompt_in_raw: string, open_in_split: boo
 		return
 	}
 
-	// Offline / unit-test in-memory fallback
+	// Unit tests only: an app that runs on a daemon never gets here (Daemon_Client.expected).
 	if app.active_agent < 0 {
 		if alloc_agent_at_front(app) < 0 do return
 		anc := open_in_split ? app.prev_active_agent : -1
@@ -8468,6 +8472,7 @@ bg_daemon_spawn_work :: proc "c" (p: rawptr) { // p != nil: respawn after a lost
 	if fd < 0 {
 		clog := strings.clone_to_cstring(g_app.client.log_path, context.temp_allocator)
 		cstate := strings.clone_to_cstring(g_app.client.state_path, context.temp_allocator)
+		g_daemon_spawned_ms = time.to_unix_nanoseconds(time.now()) / 1_000_000
 		if daemon_spawn(clog, csock, cstate, p != nil ? "app-reconnect" : "app") == 0 {
 			for _ in 0 ..< 60 {
 				diri_sleep_ms(20)
@@ -8495,6 +8500,8 @@ bg_daemon_spawn_done :: proc "c" (_: rawptr) {
 		diri_os_request_render()
 	} else if fd >= 0 {
 		diri_fd_close(fd)
+	} else {
+		diri_os_request_render_after(2000) // an idle window draws nothing: daemon_reconnect_tick needs a frame
 	}
 }
 
@@ -8933,6 +8940,7 @@ on_after_first_frame :: proc "c" (_: rawptr) {
 	crash_test_from_env("app") // crash_reports.odin: end-to-end test only
 	if g_daemon_needs_spawn && !daemon_client_connected(&g_app.client) && !g_bg_daemon_in_flight {
 		g_daemon_needs_spawn = false
+		g_app.client.expected = true // however long it takes to come up (daemon_reconnect_tick)
 		g_bg_daemon_in_flight = true
 		diri_os_dispatch_async_bg(bg_daemon_spawn_work, bg_daemon_spawn_done, nil)
 	}
