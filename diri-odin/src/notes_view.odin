@@ -195,7 +195,8 @@ Note_Editor_State :: struct {
 	content_x:            f32,
 	content_w:            f32,
 	last_compact:         bool,
-	disk_stamp:           u64, // note_doc_stamp at the last external-change check
+	disk_stamp:           u64, // note_doc_stamp of the file as last read or written here
+	base:                 Note_Doc, // the note as last read or written here (notes_merge.odin)
 	blk:                  Note_Block_Ui, // block selection, marquee, group drag, undo (notes_blocks.odin)
 }
 
@@ -292,7 +293,9 @@ note_save_now :: proc(ed: ^Note_Editor_State) -> bool {
 		delete(ed.doc.last_editor)
 		ed.doc.last_editor = cloned
 	}
+	if note_take_disk(ed) do ed.agent_sync_flash_sec = 2.8 // keep what was written since (notes_merge.odin)
 	if note_doc_save(&ed.doc) {
+		note_base_set(ed)
 		ed.dirty = false
 		ed.saved_flash_sec = 1.8
 		return true
@@ -332,6 +335,7 @@ note_editor_open :: proc(ed: ^Note_Editor_State, note_id: string, title_fallback
 		_ = note_insert_block(&ed.doc, 0, .Paragraph, "")
 	}
 
+	note_base_set(ed)
 	note_set_field_text(&ed.title_field, note_title_field_text(ed.doc.title), true)
 	ed.loaded = true
 	ed.editing_title = false
@@ -350,6 +354,7 @@ note_editor_free_ui :: proc(ed: ^Note_Editor_State) {
 	delete(ed.geom)
 	ed.geom = nil
 	note_block_ui_destroy(&ed.blk)
+	note_doc_destroy(&ed.base)
 }
 
 note_editor_destroy :: proc(ed: ^Note_Editor_State) {
@@ -370,56 +375,20 @@ note_editor_destroy :: proc(ed: ^Note_Editor_State) {
 
 note_editor_sync_disk :: proc(ed: ^Note_Editor_State, elapsed_sec: f32) {
 	if ed == nil || !ed.loaded do return
+	// Blocks stay put under a drag.
+	if ed.drag_active || ed.blk.press != .None || ed.blk.tbl_op.kind != .None do return
 
-	// 1. Silent debounced atomic auto-save (~0.35s after last user edit)
-	if ed.dirty && (elapsed_sec - ed.last_edit_sec) >= 0.35 {
-		_ = note_save_now(ed)
+	// Saves ~0.35s after the last edit.
+	if ed.dirty {
+		if elapsed_sec - ed.last_edit_sec < 0.35 do return
+		if !note_save_now(ed) do ed.last_edit_sec = elapsed_sec + 2 // a full disk: try again in a while
 		return
 	}
 
-	// 2. Live external reload when an Agent MCP call bumps disk version
-	if !ed.dirty && (elapsed_sec - ed.last_disk_check_sec) >= 0.75 {
-		ed.last_disk_check_sec = elapsed_sec
-		stamp := note_doc_stamp(ed.doc.id)
-		if stamp == ed.disk_stamp do return // unchanged on disk: no read, no parse
-		ed.disk_stamp = stamp
-		if disk_ver, ok := note_doc_peek_version(ed.doc.id); ok && disk_ver > ed.doc.version {
-			fresh: Note_Doc
-			if note_doc_load(ed.doc.id, &fresh) {
-				prev_block_id := ""
-				if ed.active_block_idx >= 0 && ed.active_block_idx < len(ed.doc.blocks) {
-					prev_block_id = strings.clone(ed.doc.blocks[ed.active_block_idx].id, context.temp_allocator)
-				}
-				was_title := ed.editing_title
-				was_detail := ed.editing_detail
-
-				note_doc_destroy(&ed.doc)
-				ed.doc = fresh
-				note_bsel_clear(ed)
-				note_set_field_text(&ed.title_field, note_title_field_text(ed.doc.title), true)
-
-				if was_title {
-					ed.editing_title = true
-					ed.active_block_idx = -1
-				} else if len(prev_block_id) > 0 {
-					new_idx := note_find_block(&ed.doc, prev_block_id)
-					if new_idx < 0 && len(ed.doc.blocks) > 0 {
-						new_idx = clamp(ed.active_block_idx, 0, len(ed.doc.blocks) - 1)
-					}
-					ed.active_block_idx = -1
-					if new_idx >= 0 {
-						note_focus_block(ed, new_idx, was_detail, -1)
-					}
-				} else {
-					ed.active_block_idx = -1
-				}
-				ed.slash.open = false
-				ed.agent_sync_flash_sec = 2.8
-			} else {
-				note_doc_destroy(&fresh)
-			}
-		}
-	}
+	// Follows what an agent or the phone writes.
+	if elapsed_sec - ed.last_disk_check_sec < 0.75 do return
+	ed.last_disk_check_sec = elapsed_sec
+	if note_take_disk(ed) do ed.agent_sync_flash_sec = 2.8
 }
 
 // ── Slash Command Menu Logic ─────────────────────────────────────────────────
