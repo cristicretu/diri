@@ -6134,6 +6134,7 @@ app_frame :: proc "c" (
 					code_wrap_toggle(wh.key)
 					g_app.words_sel = {} // the text under the selection moved
 					chat_follow_hold(&g_app, ev.y)
+					chat_follow_pane_hold(&g_app)
 					handled_chat = true
 				}
 				// 1. Code block / LaTeX block Copy buttons (copies directly to macOS clipboard!)
@@ -6800,6 +6801,7 @@ app_frame :: proc "c" (
 					}
 					if chat_open_more(p_live) do anim = true
 				}
+				if is_foc do chat_follow_pane_settle(&g_app, pa, p_scroll, p_vp.h) // chat_follow.odin
 				if pa.saved_follow && !p_scroll.dragging { // chat_follow.odin: the exact height is known now
 					p_end := max(0.0, p_scroll.content_h - p_vp.h)
 					if abs(p_scroll.offset - p_end) > 0.25 {
