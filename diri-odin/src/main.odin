@@ -217,8 +217,9 @@ Sidebar_Drag_State :: struct {
 	detached:    bool,   // Dragged past sidebar safe zone -> Dia mini tab preview card!
 	settling:    bool,   // Pointer released & floating card settling smoothly into slot
 	settle_x_sp: Spring,
-	settle_y_sp: Spring,
+	settle_y_sp: Spring, // in the list's own space: y + the sidebar's scroll (sidebar_drag_settle.odin)
 	lift_sp:     Spring, // 0 -> 1 lifted shadow/elevation progress
+	went_out:    bool,   // was detached at some point: the card's morph is this drag's
 	split_drag:  bool,   // started on a split pill (split_drag.odin)
 	split_idx:   int,
 	split_pane:  int,    // pane grabbed: carried alone once dragged out of the sidebar
@@ -468,6 +469,7 @@ App_State :: struct {
 
 	// Sidebar drag-to-reorder & right-click context menu
 	sb_drag:               Sidebar_Drag_State,
+	sb_settle:             Sidebar_Drag_State, // the one before, still landing after the next was picked up (sidebar_drag_settle.odin)
 	sbd:                   Sbd_State, // sidebar_drop_settle.odin: drop on Settled, drag back out
 	sb_swipe:              Sb_Swipe, // trackpad swipe on a sidebar row (sidebar_swipe.odin)
 	ctx_menu:              Ctx_Menu_State,
@@ -1285,7 +1287,7 @@ resolve_launch_cwd :: proc(app: ^App_State, gidx: int) -> string {
 	if gidx < 0 || gidx >= app.group_count || app.groups[gidx].path_len <= 0 do return ""
 	base_path := string(app.groups[gidx].path_buf[:app.groups[gidx].path_len])
 	checkout_sync_for_path(&app.checkout, base_path)
-	if app.checkout.mode == .New_Worktree && app.checkout.is_git_repo {
+	if (app.checkout.mode == .New_Worktree || app.checkout.mode == .Sandbox) && app.checkout.is_git_repo {
 		if wt_path, ok := checkout_create_worktree(&app.checkout, base_path, context.temp_allocator); ok && len(wt_path) > 0 {
 			return wt_path
 		}
@@ -1307,8 +1309,9 @@ execute_checkout_menu_choice :: proc(app: ^App_State, idx: int) {
 		br := checkout_branch_at(&app.checkout, idx - 2)
 		if len(br) > 0 {
 			checkout_set_selected_branch(&app.checkout, br, true)
-			// Selecting a non-current branch switches to New Worktree so local dirty checkout stays untouched!
-			if br != checkout_current_branch(&app.checkout) {
+			// Selecting a non-current branch switches Local -> New Worktree so local dirty checkout stays untouched;
+			// preserve Sandbox mode when picking a base branch for a sandboxed session.
+			if br != checkout_current_branch(&app.checkout) && app.checkout.mode == .Local {
 				app.checkout.mode = .New_Worktree
 			}
 		}
@@ -1350,7 +1353,7 @@ alloc_agent_at_front :: proc(app: ^App_State) -> int {
 			if app.splits[si].panes[pi] >= 0 do app.splits[si].panes[pi] += 1
 		}
 	}
-	if d := &app.sb_drag; d.kind == .Agent { // the row being dragged moved down one
+	for d in ([2]^Sidebar_Drag_State{&app.sb_drag, &app.sb_settle}) do if d.kind == .Agent { // the row being dragged moved down one
 		d.src_idx += 1
 		d.orig_idx += 1
 	}
@@ -2124,10 +2127,17 @@ create_terminal_session :: proc(app: ^App_State, group_idx: int = -2, agent: Tui
 		base_cwd = string(app.groups[gidx].path_buf[:app.groups[gidx].path_len])
 	}
 	want_async_wt := false
+	want_sandbox := false
 	if len(base_cwd) > 0 && len(cwd) == 0 {
 		checkout_sync_for_path(&app.checkout, base_cwd)
 		if app.checkout.mode == .New_Worktree && app.checkout.is_git_repo {
 			want_async_wt = true
+		} else if app.checkout.mode == .Sandbox && g_remote.machine == 0 && sandbox_platform_supported() {
+			sandbox_ensure_loaded()
+			if sp := sandbox_selected_profile(&g_sandbox.cfg); sp != nil {
+				want_async_wt = true
+				want_sandbox = true
+			}
 		}
 	}
 
@@ -2137,7 +2147,7 @@ create_terminal_session :: proc(app: ^App_State, group_idx: int = -2, agent: Tui
 		idx := alloc_agent_at_front(app)
 		if idx < 0 do return -1
 		a := &app.agents[idx]
-		// 0ms instant tab open: create git worktree on GCD background queue (zero UI beachball!)
+		// 0ms instant tab open: create git worktree (+ optional sandbox) on GCD background queue (zero UI beachball!)
 		a^ = Agent_Thread{
 			kind         = .Terminal,
 			term_slot    = -1,
@@ -2162,7 +2172,7 @@ create_terminal_session :: proc(app: ^App_State, group_idx: int = -2, agent: Tui
 		a.title_len = tn
 		expand_project_if_valid(app, gidx)
 		select_agent(app, idx)
-		dispatch_async_worktree_term(app, id_str, base_cwd)
+		dispatch_async_worktree_term(app, id_str, base_cwd, agent, want_sandbox, app.checkout.is_git_repo)
 		analytics_record_session(.Terminal, agent)
 		return idx
 	}
@@ -2499,7 +2509,7 @@ submit_prompt :: proc(app: ^App_State, prompt_in_raw: string, open_in_split: boo
 		}
 		if len(tid) == 0 && len(base_cwd) > 0 {
 			checkout_sync_for_path(&app.checkout, base_cwd)
-			if app.checkout.mode == .New_Worktree && app.checkout.is_git_repo && g_remote.machine == 0 {
+			if (app.checkout.mode == .New_Worktree || app.checkout.mode == .Sandbox) && app.checkout.is_git_repo && g_remote.machine == 0 {
 				// The session shows now; the prompt goes out once the worktree exists (send_instant.odin).
 				new_tid := send_instant_start(app, gidx, mid, prompt, base_cwd, app.composer_attachments[:], effort_for_spec(model_spec_by_id(mid)), open_in_split, true)
 				if !open_in_split do home_send_start(new_tid) // home_send.odin
@@ -2606,6 +2616,7 @@ agent_row_remove :: proc(app: ^App_State, idx: int) {
 	}
 	app.agent_count -= 1
 	split_on_agent_closed(app, idx, shown)
+	if app.sb_settle.kind == .Agent do app.sb_settle = {}
 	if app.sb_drag.kind == .Agent do split_drag_end(app) // the rows under it moved
 }
 
@@ -2621,6 +2632,7 @@ close_session_at :: proc(app: ^App_State, idx: int, record_undo: bool = true) {
 		saved.is_thinking = false
 		if app.undo_closed_count >= MAX_UNDO_CLOSED {
 			evicted := app.undo_closed[0].agent
+			sandbox_on_session_archived(agent_id(&evicted))
 			if evicted.kind == .Terminal && evicted.term_slot >= 0 && evicted.term_slot < MAX_TERM_SESSIONS && app.terms[evicted.term_slot] != nil {
 				term_session_destroy(app.terms[evicted.term_slot])
 				app.terms[evicted.term_slot] = nil
@@ -2644,6 +2656,9 @@ close_session_at :: proc(app: ^App_State, idx: int, record_undo: bool = true) {
 		dterm_client_mark_closed(app, &saved, true)
 	}
 	thread_draft_closed(app, td_key_agent(app, idx), record_undo) // thread_drafts.odin
+	if !record_undo {
+		sandbox_on_session_archived(agent_id(&app.agents[idx]))
+	}
 	if app.client.connected && app.agents[idx].kind == .Chat {
 		tid := agent_id(&app.agents[idx])
 		if len(tid) == 0 && app.client.has_state && idx < len(app.client.state.threads) {
@@ -2933,6 +2948,7 @@ reorder_project_group_local :: proc(app: ^App_State, from_idx, to_idx: int) {
 	}
 	for &a in app.agents[:app.agent_count] do a.group = follow(a.group, from_idx, to_idx)
 	for &sp in app.splits do for &g in sp.draft_group[:sp.pane_count] do g = follow(g, from_idx, to_idx) // ⌘D panes
+	if app.sb_settle.kind == .Group do app.sb_settle.src_idx = follow(app.sb_settle.src_idx, from_idx, to_idx)
 }
 
 reorder_project_group :: proc(app: ^App_State, from_idx, to_idx: int) {
@@ -2962,6 +2978,7 @@ toggle_archive_session :: proc(app: ^App_State, idx: int) {
 	a.archived = !a.archived
 	if a.archived {
 		a.pinned = false
+		sandbox_on_session_archived(agent_id(a))
 		if si, pi := find_split_for_agent(app, idx); si >= 0 {
 			split_remove_pane(app, si, pi)
 		}
@@ -2991,6 +3008,7 @@ close_all_sessions_in_project :: proc(app: ^App_State, gidx: int) -> int {
 	for i < app.agent_count {
 		if app.agents[i].group == gidx && !app.agents[i].archived {
 			thread_draft_closed(app, td_key_agent(app, i), true) // thread_drafts.odin
+			sandbox_on_session_archived(agent_id(&app.agents[i]))
 			if app.agents[i].kind == .Terminal && app.agents[i].term_slot >= 0 && app.agents[i].term_slot < MAX_TERM_SESSIONS && app.terms[app.agents[i].term_slot] != nil {
 				term_session_destroy(app.terms[app.agents[i].term_slot])
 				app.terms[app.agents[i].term_slot] = nil
@@ -3015,6 +3033,7 @@ remove_project_group :: proc(app: ^App_State, gidx: int) {
 	for i < app.agent_count {
 		if app.agents[i].group == gidx {
 			thread_draft_closed(app, td_key_agent(app, i), false) // thread_drafts.odin
+			sandbox_on_session_archived(agent_id(&app.agents[i]))
 			if app.agents[i].kind == .Terminal && app.agents[i].term_slot >= 0 && app.agents[i].term_slot < MAX_TERM_SESSIONS && app.terms[app.agents[i].term_slot] != nil {
 				term_session_destroy(app.terms[app.agents[i].term_slot])
 				app.terms[app.agents[i].term_slot] = nil
@@ -3851,7 +3870,9 @@ draw_sidebar_contents :: proc(
 				si := row.split_idx
 				pg := split_primary_group(app, si)
 				if is_floating && app.sb_drag.kind == .Group && pg == app.sb_drag.src_idx do continue
-				if split_drag_floating(app) && app.sb_drag.split_idx == si do continue // split_drag.odin: lifted
+				if split_drag_floating(&app.sb_drag) && app.sb_drag.split_idx == si do continue // split_drag.odin: lifted
+				if split_drag_floating(&app.sb_settle) && app.sb_settle.split_idx == si do continue
+				if sb_settling(app, .Group, pg) do continue
 				g_off := (pg >= 0 && pg < app.group_count) ? app.groups[pg].y_off_sp.value : f32(0)
 				rr := row.r
 				rr.y += g_off
@@ -3865,29 +3886,8 @@ draw_sidebar_contents :: proc(
 		dl.fade = sb_fade // lifted rows and the scrollbar stay crisp
 		// 3. Dia-style lifted floating session (when inside sidebar!) OR floating project group rendered ON TOP!
 		//    (When detached past the safe zone, the mini preview card renders at the top layer outside sidebar clip!)
-		if is_floating && !(app.sb_drag.kind == .Agent && (app.sb_drag.detached || app.split_vis.morph_sp.value > 0.02)) {
-			lift := clamp(app.sb_drag.lift_sp.value, 0.0, 1.0)
-			if split_drag_floating(app) {
-				ambient_anim |= split_drag_draw_ghost(dl, app, th, sm, mx, my) // split_drag.odin
-			} else if app.sb_drag.kind == .Agent && app.sb_drag.src_idx >= 0 && app.sb_drag.src_idx < app.agent_count {
-				fr := Rect{app.sb_drag.cur_x, app.sb_drag.cur_y, app.sb_drag.block_w, app.sb_drag.block_h}
-				ambient_anim |= sbg_draw_lifted_row(dl, sg, app, app.sb_drag.src_idx, fr, lift, th, sm, mx, my)
-			} else if app.sb_drag.kind == .Group && app.sb_drag.src_idx >= 0 && app.sb_drag.src_idx < sg.group_count {
-				grp := app.sb_drag.src_idx
-				dx := app.sb_drag.cur_x - app.sb_drag.base_x
-				dy := app.sb_drag.cur_y - sg.group_lbl_y[grp]
-				card_r := Rect{app.sb_drag.cur_x - 4.0, app.sb_drag.cur_y - 4.0, app.sb_drag.block_w + 8.0, app.sb_drag.block_h + 6.0}
-				if lift > 0.01 {
-					sh_a := (th.dark ? f32(0.46) : f32(0.16)) * lift
-					draw_shadow(dl, card_r, 12.0, 18.0 * lift, 7.0 * lift, Color{0, 0, 0, sh_a})
-					surf := surface_color(th, 3)
-					surf[3] *= lift
-					bdr := Color{th.border_strong[0], th.border_strong[1], th.border_strong[2], th.border_strong[3] * lift}
-					draw_rect(dl, card_r, surf, 12.0, bdr, 1.0)
-				}
-				ambient_anim |= sbg_draw_floating_folder(dl, sg, app, grp, dx, dy, th, sm, mx, my)
-			}
-		}
+		ambient_anim |= sb_draw_lifted(dl, sg, app, &app.sb_settle, th, sm, mx, my) // sidebar_drag_settle.odin: dragged > settling > rest
+		ambient_anim |= sb_draw_lifted(dl, sg, app, &app.sb_drag, th, sm, mx, my)
 
 		fast_anim |= draw_overlay_scrollbar(dl, sg.list_vp_r, &app.sidebar_scroll, mx, my, th, dt)
 	}
@@ -4027,6 +4027,8 @@ compute_settings_geom :: proc(app: ^App_State, width, height: f32) -> Settings_G
 		sg.row_count = 0 // keys_settings.odin
 	case SETTINGS_TAB_MCP:
 		sg.row_count = 0 // mcpx_settings.odin
+	case SETTINGS_TAB_SANDBOXES:
+		sg.row_count = 0 // sandbox_ui.odin
 	}
 	settings_simplify_geom(&sg)
 	return sg
@@ -4199,7 +4201,7 @@ app_frame :: proc "c" (
 	daemon_reconnect_tick() // daemon_handoff.odin: reconnects only after a lost connection
 	if len(g_app.client.provisional) > 0 do send_instant_tick(&g_app.client)
 	if g_app.client.connected {
-		owed := g_app.sync_owed && !g_app.sb_drag.active && !g_app.sb_drag.settling // a drop's own echo usually gets there first
+		owed := g_app.sync_owed && !g_app.sb_drag.active && !g_app.sb_drag.settling && !g_app.sb_settle.settling // a drop's own echo usually gets there first
 		if g_app.client.roster_version != g_app.daemon_sync_ver || owed {
 			g_app.daemon_sync_ver = g_app.client.roster_version
 			g_app.daemon_stream_ver = g_app.client.dirty_version
@@ -4725,15 +4727,10 @@ app_frame :: proc "c" (
 				if !g_app.sb_drag.active && (abs(ev.y - g_app.sb_drag.start_y) > 4.0 || abs(ev.x - g_app.sb_drag.start_x) > 4.0) {
 					g_app.sb_drag.active = true
 					g_app.sb_drag.lift_sp.target = 1.0
+					if g_app.sb_settle.kind == g_app.sb_drag.kind && g_app.sb_settle.src_idx == g_app.sb_drag.src_idx do g_app.sb_settle = {} // the same one, caught again
 				}
 				if g_app.sb_drag.active {
-					// Raphael Salaja follow-through velocity lag on inner preview elements!
-					mdx := ev.x - prev_mx
-					mdy := ev.y - prev_my
-					g_app.split_vis.lag_x_sp.value = clamp(g_app.split_vis.lag_x_sp.value - mdx * 0.24, -10.0, 10.0)
-					g_app.split_vis.lag_y_sp.value = clamp(g_app.split_vis.lag_y_sp.value - mdy * 0.24, -8.0, 8.0)
-					g_app.split_vis.lag_x_sp.target = 0
-					g_app.split_vis.lag_y_sp.target = 0
+					g_app.split_vis.lag_moved += {ev.x - prev_mx, ev.y - prev_my} // stepped once a frame, however many events it took
 
 					if g_app.sb_drag.kind == .Agent {
 						// Safe zone hysteresis: drag > 34pt past sidebar edge to morph into mini preview card;
@@ -4741,7 +4738,8 @@ app_frame :: proc "c" (
 						sb_edge := (g_app.sidebar_side == .Left) ? (sg.bounds.x + sg.bounds.w) : sg.bounds.x
 						out_dist := (g_app.sidebar_side == .Left) ? (ev.x - sb_edge) : (sb_edge - ev.x)
 						if !g_app.sb_drag.detached && out_dist > 34.0 && !split_drag_on_draft(&g_app) {
-							g_app.sb_drag.detached = true
+							g_app.sb_drag.detached, g_app.sb_drag.went_out = true, true
+							g_app.sb_settle.went_out = false // one card: the one before lands as its row
 						} else if g_app.sb_drag.detached && out_dist < 10.0 {
 							g_app.sb_drag.detached = false
 						}
@@ -4897,33 +4895,7 @@ app_frame :: proc "c" (
 								}
 							}
 						}
-						// Hand off to smooth Dia release settle spring!
-						// On .Unsettle, only aim at a previewed slot in the active list; if the folder is
-						// collapsed (no row rect), glide toward its header or settle in place.
-						tx := g_app.sb_drag.base_x
-						ty := g_app.sb_drag.cur_y
-						if g_app.sb_drag.kind == .Agent {
-							if drop == .Unsettle {
-								if rr, ok := sidebar_find_agent_rect(&sg, g_app.sb_drag.src_idx); ok && rr.y < sg.sbg.shelf_r[1].y {
-									tx = rr.x
-									ty = rr.y
-								} else if grp := g_app.agents[g_app.sb_drag.src_idx].group; grp >= 0 && grp < sg.group_count && sg.sbg.folder_vis[grp] {
-									tx = sg.group_hdr_r[grp].x
-									ty = sg.group_hdr_r[grp].y
-								}
-							} else if rr, ok := sidebar_find_agent_rect(&sg, g_app.sb_drag.src_idx); ok {
-								tx = rr.x
-								ty = rr.y
-							}
-						} else if g_app.sb_drag.kind == .Group && g_app.sb_drag.src_idx >= 0 && g_app.sb_drag.src_idx < sg.group_count {
-							tx = sg.group_hdr_r[g_app.sb_drag.src_idx].x
-							ty = sg.group_lbl_y[g_app.sb_drag.src_idx]
-						}
-						g_app.sb_drag.active = false
-						g_app.sb_drag.settling = true
-						g_app.sb_drag.lift_sp.target = 0.0
-						g_app.sb_drag.settle_x_sp = Spring{value = g_app.sb_drag.cur_x, target = tx}
-						g_app.sb_drag.settle_y_sp = Spring{value = g_app.sb_drag.cur_y, target = ty}
+						sb_settle_begin(&g_app, &sg, &g_app.sb_drag) // sidebar_drag_settle.odin
 					}
 				} else {
 					// Clean click (did not cross 4pt drag threshold) -> select session OR collapse/expand project!
@@ -4959,7 +4931,7 @@ app_frame :: proc "c" (
 		case .Right_Mouse_Down:
 			g_app.mouse_x = ev.x
 			g_app.mouse_y = ev.y
-			g_app.sb_drag = {}
+			sb_settle_hand_over(&g_app)
 			// Dismiss any open context menu before checking new target
 			if top, has_top := behavior_top_overlay(&g_app.beh); has_top && top.id == ID_CONTEXT_MENU {
 				behavior_dismiss_top(&g_app.beh)
@@ -5253,6 +5225,8 @@ app_frame :: proc "c" (
 			if ev.key == .Escape && g_app.settings_tab == SETTINGS_TAB_HOSTS && remote_settings_escape() do continue
 			if mcpx_settings_key(&g_app, ev) do continue // mcpx_settings.odin
 			if ev.key == .Escape && mcpx_settings_escape(&g_app) do continue
+			if sandbox_settings_key(&g_app, ev) do continue // sandbox_ui.odin
+			if ev.key == .Escape && sandbox_settings_escape(&g_app) do continue
 			if ev.key == .Escape && g_app.settings_tab == 0 && behavior_is_open(&g_app.beh, ID_SETTINGS_DIALOG) && wtc_settings_escape() do continue // worktree_cleanup_ui.odin
 			if agent_defaults_settings_key(&g_app, ev) do continue // agent_defaults_ui.odin
 			if ev.key == .Escape && agent_defaults_settings_escape(&g_app) do continue // agent_defaults_ui.odin
@@ -5626,6 +5600,7 @@ app_frame :: proc "c" (
 					tfp_confirm(&g_app, int(idx))
 				} else if oid == ID_CHECKOUT_MENU && idx >= 0 && int(idx) < checkout_item_count {
 					if ckm_execute(&g_app, &ckm, int(idx)) do ckm_open(&g_app, lg.checkout_pill_r, width, height, false)
+					sandbox_open_settings_if_pending(&g_app, width, height)
 				} else if oid == ID_BROWSER_VIEWPORT_MENU {
 					browser_vp_menu_apply_row(&g_app, int(idx))
 				}
@@ -5752,6 +5727,7 @@ app_frame :: proc "c" (
 			g_app.sbsel.focus = false // typed text goes to the composer; the sidebar keys let go
 			if settings_events_text(&g_app, ev) do continue
 			if mcpx_settings_text(&g_app, ev) do continue // mcpx_settings.odin
+			if sandbox_settings_text(&g_app, ev) do continue // sandbox_ui.odin
 			if agent_defaults_settings_text(&g_app, ev) do continue // agent_defaults_ui.odin
 			if pp_field_event(&g_app, ev) do continue // project_picker.odin
 			if tfp_field_event(&g_app, ev) do continue // term_font_picker.odin
@@ -5906,6 +5882,7 @@ app_frame :: proc "c" (
 						if rect_contains(ir, ev.x, ev.y) {
 							behavior_dismiss_top(&g_app.beh)
 							if ckm_execute(&g_app, &ckm, i) do ckm_open(&g_app, lg.checkout_pill_r, width, height, false)
+							sandbox_open_settings_if_pending(&g_app, width, height)
 							break
 						}
 					}
@@ -5979,6 +5956,8 @@ app_frame :: proc "c" (
 						// phone_settings.odin
 					} else if g_app.settings_tab == SETTINGS_TAB_MCP && mcpx_settings_click(&g_app, ev.x, ev.y) {
 						// mcpx_settings.odin
+					} else if g_app.settings_tab == SETTINGS_TAB_SANDBOXES && sandbox_settings_click(&g_app, ev.x, ev.y) {
+						// sandbox_ui.odin
 					} else {
 						clicked_sel := false
 						for ri in 0 ..< set_g.row_count {
@@ -6100,6 +6079,7 @@ app_frame :: proc "c" (
 					if rect_contains(sg.group_hdr_r[grp], ev.x, ev.y) {
 						bh := max(24.0, sg.group_end_y[grp] - sg.group_lbl_y[grp])
 						bw := sg.group_plus_r[grp].x + sg.group_plus_r[grp].w - sg.group_hdr_r[grp].x
+						sb_settle_hand_over(&g_app)
 						g_app.sb_drag = Sidebar_Drag_State{
 							kind     = .Group,
 							src_idx  = grp,
@@ -6153,6 +6133,7 @@ app_frame :: proc "c" (
 									} else {
 										// Arm drag WITHOUT switching active_agent yet so dragging out splits onto the CURRENT session!
 										// Clean clicks without dragging select the session immediately on Mouse_Up!
+										sb_settle_hand_over(&g_app)
 										g_app.sb_drag = Sidebar_Drag_State{
 											kind       = .Agent,
 											src_idx    = row.agent_idx,
@@ -6477,7 +6458,7 @@ app_frame :: proc "c" (
 						lk := g_app.words_wi.links[li]
 						if rect_contains(lk.r, ev.x, ev.y) {
 							if lk.image.w > 0 && ev.mods == 0 {
-								zoom_open_image(lk.url, ZOOM_KEY_MARKDOWN | u64(li), lk.image, false, 10)
+								zoom_open_image(lk.url, ZOOM_KEY_MARKDOWN | u64(li), lk.image, false, 10, chat_vp)
 							} else if cua_rec_is_url(lk.url) {
 								_ = cua_rec_modal_open(&g_app, cua_rec_id_from_url(lk.url), width, height)
 							} else if file_link_is_local(lk.url) {
@@ -6655,45 +6636,25 @@ app_frame :: proc "c" (
 
 	// Step Dia-style per-row & per-project displacement springs + split morph/drop-zone/follow-through springs!
 	for gi in 0 ..< g_app.group_count {
-		anim |= spring_step(&g_app.groups[gi].y_off_sp, dt, 0.16)
+		anim |= spring_step(&g_app.groups[gi].y_off_sp, dt, 0.16, eps = SPRING_EPS_PX)
 	}
 	for ai in 0 ..< g_app.agent_count {
-		anim |= spring_step(&g_app.agents[ai].y_off_sp, dt, 0.15)
+		anim |= spring_step(&g_app.agents[ai].y_off_sp, dt, 0.15, eps = SPRING_EPS_PX)
 	}
 	anim |= sb_swipe_tick(&g_app, dt) // sidebar_swipe.odin: a released row springs home
 	fw_anim := spring_step(&g_app.full_width_sp, dt, 0.16)
 	anim |= fw_anim
 	anim |= spring_step(&g_app.split_vis.morph_sp, dt, 0.15)
-	anim |= spring_step(&g_app.split_vis.zone_x_sp, dt, 0.15)
-	anim |= spring_step(&g_app.split_vis.zone_y_sp, dt, 0.15)
-	anim |= spring_step(&g_app.split_vis.zone_w_sp, dt, 0.15)
-	anim |= spring_step(&g_app.split_vis.zone_h_sp, dt, 0.15)
+	anim |= spring_step(&g_app.split_vis.zone_x_sp, dt, 0.15, eps = SPRING_EPS_PX)
+	anim |= spring_step(&g_app.split_vis.zone_y_sp, dt, 0.15, eps = SPRING_EPS_PX)
+	anim |= spring_step(&g_app.split_vis.zone_w_sp, dt, 0.15, eps = SPRING_EPS_PX)
+	anim |= spring_step(&g_app.split_vis.zone_h_sp, dt, 0.15, eps = SPRING_EPS_PX)
 	anim |= spring_step(&g_app.split_vis.zone_alpha_sp, dt, 0.12)
-	anim |= spring_step(&g_app.split_vis.lag_x_sp, dt, 0.20)
-	anim |= spring_step(&g_app.split_vis.lag_y_sp, dt, 0.20)
-	if g_app.sb_drag.active || g_app.sb_drag.settling {
-		lift_a := spring_step(&g_app.sb_drag.lift_sp, dt, 0.12)
-		anim |= lift_a
-		if g_app.sb_drag.settling {
-			if g_app.sb_drag.kind == .Agent {
-				if rr, ok := sidebar_find_agent_rect(active_sg, g_app.sb_drag.src_idx); ok {
-					g_app.sb_drag.settle_x_sp.target = rr.x
-					g_app.sb_drag.settle_y_sp.target = rr.y
-				}
-			} else if g_app.sb_drag.kind == .Group && g_app.sb_drag.src_idx >= 0 && g_app.sb_drag.src_idx < active_sg.group_count {
-				g_app.sb_drag.settle_x_sp.target = active_sg.group_hdr_r[g_app.sb_drag.src_idx].x
-				g_app.sb_drag.settle_y_sp.target = active_sg.group_lbl_y[g_app.sb_drag.src_idx]
-			}
-			sx_a := spring_step(&g_app.sb_drag.settle_x_sp, dt, 0.14)
-			sy_a := spring_step(&g_app.sb_drag.settle_y_sp, dt, 0.14)
-			g_app.sb_drag.cur_x = g_app.sb_drag.settle_x_sp.value
-			g_app.sb_drag.cur_y = g_app.sb_drag.settle_y_sp.value
-			anim |= sx_a || sy_a
-			if !sx_a && !sy_a && !lift_a && g_app.sb_drag.lift_sp.value < 0.01 && g_app.split_vis.morph_sp.value < 0.01 {
-				g_app.sb_drag = {}
-			}
-		}
-	}
+	for limit, k in ([2]f32{10, 8}) do anim |= lag_step(&g_app.split_vis.lag[k], g_app.split_vis.lag_moved[k], dt, limit)
+	g_app.split_vis.lag_moved = {}
+	if g_app.sb_drag.active do anim |= spring_step(&g_app.sb_drag.lift_sp, dt, 0.12)
+	anim |= sb_settle_step(&g_app, active_sg, &g_app.sb_settle, dt) // sidebar_drag_settle.odin
+	anim |= sb_settle_step(&g_app, active_sg, &g_app.sb_drag, dt)
 
 	sheet = lay.sheet_r
 	sb_toggle_r = Rect{sheet.x + lay.sheet_hdr_x, hdr_cy - 14.0, 28, 28}
@@ -7468,12 +7429,12 @@ app_frame :: proc "c" (
 						cr := lg.checkout_pill_r
 						c_open := behavior_is_open(&g_app.beh, ID_CHECKOUT_MENU)
 						c_hov := !blocked && rect_contains(cr, mx, my)
-						is_wt := (g_app.checkout.mode == .New_Worktree)
+						is_wt := (g_app.checkout.mode == .New_Worktree || g_app.checkout.mode == .Sandbox)
 						c_fill := (c_hov || c_open) ? th.hover_fill : Color{0, 0, 0, 0}
 						c_bdr := (c_hov || c_open || is_wt) ? th.border_strong : th.border
 						draw_rect(&dl, cr, c_fill, cr.h * 0.5, c_bdr, 1.0)
 						c_ic := is_wt ? th.status_active : ((c_hov || c_open) ? th.text_secondary : th.text_muted)
-						draw_ui_icon(&dl, ckm_pill_icon(), cr.x + 13.0, cr.y + cr.h * 0.5, 11.5, c_ic)
+						draw_ui_icon(&dl, ckm_pill_icon(&g_app), cr.x + 13.0, cr.y + cr.h * 0.5, 11.5, c_ic)
 						cbuf: [96]u8
 						clbl := ckm_pill_label(&g_app, cbuf[:]) // remote_checkout.odin: "forge · main" on a host
 						draw_text_ellipsized(&dl, clbl, cr.x + 23.0, cr, max(16.0, cr.w - 45.0), 11.5, (c_hov || c_open || is_wt) ? th.text : th.text_muted, .Regular)
@@ -7927,13 +7888,8 @@ app_frame :: proc "c" (
 	anim |= row_card_frame(&dl, &g_app, active_sg, &th, mx, my, blocked, width, height, dt) // row_card.odin
 	mx, my = raw_mx, raw_my
 	g_tip.mx, g_tip.my = raw_mx, raw_my
-	if (g_app.sb_drag.active || g_app.sb_drag.settling) && g_app.sb_drag.kind == .Agent && (g_app.sb_drag.detached || g_app.split_vis.morph_sp.value > 0.02) {
-		anim |= draw_mini_tab_preview_card(
-			&dl, g_app.sb_drag.src_idx, mx, my,
-			g_app.sb_drag.cur_x, g_app.sb_drag.cur_y, g_app.sb_drag.block_w, g_app.sb_drag.block_h,
-			g_app.split_vis.morph_sp.value, g_app.sb_drag.lift_sp.value,
-			&g_app, &th, sm,
-		)
+	for d in ([2]^Sidebar_Drag_State{&g_app.sb_settle, &g_app.sb_drag}) do if (d.active || d.settling) && sb_drag_as_card(&g_app, d) {
+		anim |= draw_mini_tab_preview_card(&dl, d.src_idx, mx, my, d.cur_x, d.cur_y, d.block_w, d.block_h, g_app.split_vis.morph_sp.value, d.lift_sp.value, &g_app, &th, sm)
 	}
 	sbsel_draw_drag_badge(&dl, &g_app, mx, my, &th) // sidebar_select.odin: count of a multi-row drag
 
@@ -8066,6 +8022,7 @@ app_frame :: proc "c" (
 				tr(g_app.locale, .Computer_Use), // cua_settings.odin
 				ktr(g_app.locale, .Title), // Keyboard (keys_settings.odin)
 				mtr(g_app.locale, .Title), // MCP servers (mcpx_settings.odin)
+				sbtr(g_app.locale, .Title), // Sandboxes (sandbox_ui.odin)
 			}
 			for ni in 0 ..< SETTINGS_TAB_COUNT {
 				nr := set_g.nav_rects[ni]
@@ -8090,6 +8047,7 @@ app_frame :: proc "c" (
 				case SETTINGS_TAB_CUA: draw_ui_icon(&dl, .Mouse_Pointer, ix, iy, 13.0, ic)
 				case SETTINGS_TAB_KEYBOARD: draw_ui_icon(&dl, .Keyboard, ix, iy, 13.5, ic)
 				case SETTINGS_TAB_MCP: draw_mcp_icon(&dl, ix, iy, ic)
+				case SETTINGS_TAB_SANDBOXES: draw_ui_icon(&dl, .Package, ix, iy, 13.0, ic)
 				}
 				draw_text_ellipsized(&dl, nav_titles[ni], nr.x + 30, nr, max(0, nr.w - 40), 13.0, sel ? th.text : th.text_secondary, .Regular)
 			}
@@ -8125,6 +8083,9 @@ app_frame :: proc "c" (
 			} else if g_app.settings_tab == SETTINGS_TAB_MCP {
 				g_app.settings_update_btn_r = {}
 				anim |= mcpx_settings_draw(&dl, &g_app, set_g.pane_r, &th, mx, my, is_top, dt) // mcpx_settings.odin
+			} else if g_app.settings_tab == SETTINGS_TAB_SANDBOXES {
+				g_app.settings_update_btn_r = {}
+				anim |= sandbox_settings_draw(&dl, &g_app, set_g.pane_r, &th, mx, my, is_top, dt) // sandbox_ui.odin
 			} else if g_app.settings_tab == SETTINGS_TAB_CUA {
 				g_app.settings_update_btn_r = {}
 				anim |= cua_settings_draw(&g_app, &dl, set_g.pane_r, &th, mx, my, is_top, dt) // cua_settings.odin
@@ -8593,17 +8554,25 @@ trigger_bg_diri1_migration :: proc() {
 // ── Async 0ms Worktree Creation Worker (Eliminates Main-Thread Beachball!) ───
 
 Async_Wt_Job :: struct {
-	is_term:     bool,
-	term_id:     string,
-	group_idx:   int,
-	model_id:    string,
-	prompt:      string,
-	base_path:   string,
-	base_branch: string,
-	wt_seq:      int,
-	wt_path:     string,
-	wt_ok:       bool,
-	tid:         string, // provisional session waiting for this worktree (send_instant.odin)
+	is_term:         bool,
+	term_id:         string,
+	term_agent:      Tui_Agent_Kind,
+	group_idx:       int,
+	model_id:        string,
+	prompt:          string,
+	base_path:       string,
+	base_branch:     string,
+	wt_seq:          int,
+	wt_path:         string,
+	wt_ok:           bool,
+	is_git_repo:     bool,
+	tid:             string, // provisional session waiting for this worktree (send_instant.odin)
+	// Optional local sandbox launch (Apple Container / Tart VM)
+	use_sandbox:     bool,
+	sandbox_profile: Sandbox_Profile,
+	sandbox_id:      string,
+	sandbox_argv:    []string,
+	sandbox_ok:      bool,
 }
 
 bg_wt_launch_work :: proc "c" (ctx: rawptr) {
@@ -8611,7 +8580,13 @@ bg_wt_launch_work :: proc "c" (ctx: rawptr) {
 	defer free_all(context.temp_allocator)
 	job := cast(^Async_Wt_Job)ctx
 	if job == nil do return
-	job.wt_path, job.wt_ok = checkout_create_worktree_direct(job.base_path, job.base_branch, job.wt_seq, context.allocator)
+	if job.is_git_repo || !job.use_sandbox {
+		job.wt_path, job.wt_ok = checkout_create_worktree_direct(job.base_path, job.base_branch, job.wt_seq, context.allocator)
+	}
+	if job.use_sandbox {
+		mount_dir := (job.wt_ok && len(job.wt_path) > 0) ? job.wt_path : job.base_path
+		job.sandbox_argv, job.sandbox_id, job.sandbox_ok = sandbox_prepare_launch_argv(&job.sandbox_profile, mount_dir, job.term_agent, context.allocator)
+	}
 }
 
 bg_wt_launch_done :: proc "c" (ctx: rawptr) {
@@ -8627,6 +8602,9 @@ bg_wt_launch_done :: proc "c" (ctx: rawptr) {
 		delete(job.base_branch)
 		delete(job.wt_path)
 		delete(job.tid)
+		sandbox_profile_destroy(&job.sandbox_profile)
+		delete(job.sandbox_id)
+		sandbox_argv_free(job.sandbox_argv)
 		free(job)
 	}
 
@@ -8641,7 +8619,27 @@ bg_wt_launch_done :: proc "c" (ctx: rawptr) {
 					copy(g_app.agents[ai].term_cwd_buf[:cn], final_cwd[:cn])
 					g_app.agents[ai].term_cwd_len = cn
 				}
-				_ = ensure_terminal_spawned(&g_app, ai)
+				if job.use_sandbox && job.sandbox_ok && len(job.sandbox_argv) > 0 {
+					sandbox_ensure_loaded()
+					_ = sandbox_register_instance(&g_sandbox.cfg, Sandbox_Instance{
+						sandbox_id   = job.sandbox_id,
+						session_id   = job.term_id,
+						profile_id   = job.sandbox_profile.id,
+						profile_name = job.sandbox_profile.name,
+						runtime      = job.sandbox_profile.runtime,
+						image        = job.sandbox_profile.image,
+						worktree_dir = job.wt_ok ? job.wt_path : "",
+						repo_path    = job.wt_ok ? job.base_path : "",
+						branch       = job.base_branch,
+						running      = true,
+					})
+					sandbox_save_global()
+					g_open_argv = job.sandbox_argv
+					defer g_open_argv = nil
+					_ = ensure_terminal_spawned(&g_app, ai)
+				} else {
+					_ = ensure_terminal_spawned(&g_app, ai)
+				}
 				break
 			}
 		}
@@ -8665,20 +8663,32 @@ dispatch_async_worktree_chat :: proc(app: ^App_State, gidx: int, model_id, promp
 		base_path   = strings.clone(base_path),
 		base_branch = strings.clone(checkout_selected_branch(&app.checkout)),
 		wt_seq      = app.checkout.next_wt_seq,
+		is_git_repo = true,
 		tid         = strings.clone(tid),
 	}
 	diri_os_dispatch_async_bg(bg_wt_launch_work, bg_wt_launch_done, job)
 }
 
-dispatch_async_worktree_term :: proc(app: ^App_State, term_id, base_path: string) {
+dispatch_async_worktree_term :: proc(app: ^App_State, term_id, base_path: string, agent: Tui_Agent_Kind = .Shell, use_sandbox := false, is_git_repo := true) {
 	app.checkout.next_wt_seq += 1
 	job := new(Async_Wt_Job)
 	job^ = Async_Wt_Job{
 		is_term     = true,
 		term_id     = strings.clone(term_id),
+		term_agent  = agent,
 		base_path   = strings.clone(base_path),
 		base_branch = strings.clone(checkout_selected_branch(&app.checkout)),
 		wt_seq      = app.checkout.next_wt_seq,
+		is_git_repo = is_git_repo,
+		use_sandbox = use_sandbox,
+	}
+	if use_sandbox {
+		sandbox_ensure_loaded()
+		if p := sandbox_selected_profile(&g_sandbox.cfg); p != nil {
+			job.sandbox_profile = sandbox_profile_clone(p)
+		} else {
+			job.use_sandbox = false
+		}
 	}
 	diri_os_dispatch_async_bg(bg_wt_launch_work, bg_wt_launch_done, job)
 }

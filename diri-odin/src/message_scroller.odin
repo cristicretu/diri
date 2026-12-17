@@ -1126,7 +1126,7 @@ draw_message_scroller_overlay :: proc(
 				ms.card_y_initialized = true
 			}
 			ms.card_y_sp.target = desired_y
-			anim |= spring_step(&ms.card_y_sp, dt, 0.14)
+			anim |= spring_step(&ms.card_y_sp, dt, 0.14, eps = SPRING_EPS_PX)
 
 			slide_x := (1.0 - card_alpha) * 6.0
 			card_r := Rect{

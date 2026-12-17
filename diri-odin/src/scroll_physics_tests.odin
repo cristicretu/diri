@@ -211,3 +211,23 @@ test_fling_from_before_a_jump_or_send_does_not_stop_following :: proc(t: ^testin
 		testing.expectf(t, !chat_following(&app.chat_follow) && app.chat_scroll.offset < 1400, "case %d: the person scrolls up", how)
 	}
 }
+
+// Another jump while one is running goes on at the speed it had, and lands exactly.
+@(test)
+test_chat_jump_again_keeps_its_speed :: proc(t: ^testing.T) {
+	cf: Chat_Follow
+	sa := Scroll_Area{content_h = 5000, offset = 4500}
+	chat_follow_glide(&cf, &sa, 1000, false)
+	for _ in 0 ..< 4 do chat_follow_glide_step(&cf, &sa, 500, 1.0 / 120)
+	rest_cf: Chat_Follow
+	rest_sa := sa
+	at := sa.offset
+	chat_follow_glide(&cf, &sa, 500, false)
+	chat_follow_glide(&rest_cf, &rest_sa, 500, false)
+	chat_follow_glide_step(&cf, &sa, 500, 1.0 / 120)
+	chat_follow_glide_step(&rest_cf, &rest_sa, 500, 1.0 / 120)
+	moved, from_rest := at - sa.offset, at - rest_sa.offset
+	testing.expectf(t, moved > from_rest * 1.5, "%.2f points, %.2f from rest: it started over", moved, from_rest)
+	for _ in 0 ..< 240 do if !chat_follow_glide_step(&cf, &sa, 500, 1.0 / 120) do break
+	testing.expect_value(t, sa.offset, f32(500))
+}

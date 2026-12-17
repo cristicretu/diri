@@ -97,7 +97,15 @@ static inline float edge_s(float2 p, float2 b, float r) {
 // the same at every corner; border.rgb = the error colour, border.a = state (0 working, 1 done:
 // greyed, 2 failed: a fine crack of the error colour); shadow_blur = 1 in dark themes.
 // quad.shader carries the same function for Linux and Windows.
-static inline float face_hash(float2 p) { return fract(sin(dot(p, float2(127.1, 311.7))) * 43758.5453); }
+// hash_u32 and hash_unit of pseudo_random.odin, bit for bit.
+static inline uint hash_u32(uint h) {
+    h ^= h >> 16; h *= 0x7feb352du;
+    h ^= h >> 15; h *= 0x846ca68bu;
+    return h ^ (h >> 16);
+}
+static inline float face_hash(float2 p) { // p: a whole-number grid point
+    return float(hash_u32(uint(int(p.x)) + hash_u32(uint(int(p.y)))) >> 8) / 16777216.0;
+}
 static inline float face_noise(float2 p) {
     float2 i = floor(p), f = fract(p);
     float2 u = f * f * (3.0 - 2.0 * f);

@@ -24,7 +24,7 @@ ff_spring :: proc(s: ^Spring, dt, duration: f32) -> bool {
 
 ff_hover_step :: proc(h: ^Fluid_Hover, dt: f32) -> bool {
 	if !g_marks_still do return fluid_hover_step(h, dt)
-	for s in ([5]^Spring{&h.x, &h.y, &h.w, &h.h, &h.opacity}) do s.value = s.target
+	for s in ([5]^Spring{&h.x, &h.y, &h.w, &h.h, &h.opacity}) do s.value, s.vel = s.target, 0
 	return false
 }
 
@@ -352,8 +352,8 @@ ff_cal_show :: proc(c: ^Ff_Calendar, view: i64) {
 	c.dir = view > c.view ? 1 : -1
 	c.view = view
 	c.slide = Spring{value = 1}
-	c.hover.opacity.value = 0
-	c.ring.opacity.value = 0
+	c.hover.opacity = {}
+	c.ring.opacity = {}
 }
 
 // The same day `months` later, or the last one that month has.

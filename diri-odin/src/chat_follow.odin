@@ -1,6 +1,5 @@
 package diri
 
-import "core:math"
 import "core:time"
 
 // Where a chat is scrolled, and who decides it.
@@ -157,10 +156,10 @@ chat_follow_show :: proc(app: ^App_State, off: f32, at_end := false) {
 	}
 }
 
-// Springs to `y`, or to the end.
+// Springs to `y`, or to the end. Asked again on the way, it keeps its speed.
 chat_follow_glide :: proc(cf: ^Chat_Follow, sa: ^Scroll_Area, y: f32, to_end: bool) {
-	sp := spring_init(sa.offset)
-	sp.target = y
+	sp := Spring{value = sa.offset, target = y}
+	if g, on := cf.mode.(Chat_Glide); on do sp.vel = g.sp.vel
 	chat_follow_jump(cf, sa, Chat_Glide{y = y, sp = sp, to_end = to_end})
 }
 
@@ -171,9 +170,9 @@ chat_follow_glide_step :: proc(cf: ^Chat_Follow, sa: ^Scroll_Area, vp_h, dt: f32
 	max_off := max(0.0, sa.content_h - vp_h)
 	g.y = g.to_end ? max_off : clamp(g.y, 0.0, max_off)
 	g.sp.target = g.y
-	moving := spring_step(&g.sp, dt, 0.14)
+	moving := spring_step(&g.sp, dt, 0.14, eps = SPRING_EPS_PX)
 	sa.offset = clamp(g.sp.value, 0.0, max_off)
-	if moving && math.abs(sa.offset - g.y) >= 0.5 do return true
+	if moving do return true
 	sa.offset = g.y
 	if g.to_end do cf.mode = Chat_End{}
 	else do chat_follow_decide(cf, sa.offset, sa.content_h, vp_h)
