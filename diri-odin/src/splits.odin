@@ -1086,12 +1086,19 @@ draw_mini_tab_preview_card :: proc(
 
 	// Deep tactile floating shadow + elevated translucent window card
 	eff := max(lift, m)
-	sh_a := (th.dark ? f32(0.50) : f32(0.18)) * eff
-	draw_shadow(dl, r, rad, 16.0 + 10.0 * m, 6.0 + 6.0 * m, Color{0, 0, 0, sh_a})
-	surf := surface_color(th, 3)
-	bdr := th.border_strong
-	bdr[3] = clamp(bdr[3] * (0.8 + 0.4 * m), 0.12, 0.55) * eff
-	draw_rect(dl, r, surf, rad, bdr, 1.0)
+	dc_glass := glass_enabled()
+	dc_tok: Glass_Token
+	if dc_glass {
+		dc_tok = glass_surface_begin(dl, GLASS_ID_DRAG_CARD, r, rad, alpha = eff)
+	} else {
+		sh_a := (th.dark ? f32(0.50) : f32(0.18)) * eff
+		draw_shadow(dl, r, rad, 16.0 + 10.0 * m, 6.0 + 6.0 * m, Color{0, 0, 0, sh_a})
+		surf := surface_color(th, 3)
+		bdr := th.border_strong
+		bdr[3] = clamp(bdr[3] * (0.8 + 0.4 * m), 0.12, 0.55) * eff
+		draw_rect(dl, r, surf, rad, bdr, 1.0)
+	}
+	defer if dc_glass do glass_surface_end(dl, dc_tok)
 
 	old := clip_push(dl, r)
 	defer dl.clip = old

@@ -529,6 +529,7 @@ void    diri_os_video_close(void);
 void    diri_os_video_set_playing(bool playing);
 void    diri_os_video_seek_ms(double ms);
 void    diri_os_video_set_rate(float rate);
+void    diri_os_video_set_muted(bool muted);
 bool    diri_os_video_poll(double *out_time_ms, double *out_dur_ms, float *out_w, float *out_h, bool *out_playing);
 void    diri_os_reveal_in_finder(const char *path);
 

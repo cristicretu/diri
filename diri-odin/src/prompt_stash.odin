@@ -601,11 +601,18 @@ prompt_stash_draw_popover :: proc(dl: ^Draw_List, app: ^App_State, comp_r: Rect,
 	sr := rect_scale_center(Rect{anchor_x, anchor_y, pop_w, pop_h}, 0.96 + 0.04 * alpha)
 	g_stash.popover_r = sr
 
-	sh_a := (th.dark ? f32(0.46) : f32(0.12)) * alpha
-	draw_shadow(dl, sr, 12.0, 22.0, 8.0, Color{0, 0, 0, sh_a})
-	bg := surface_color(th, 4); bg[3] *= alpha
-	bdr := th.border_strong; bdr[3] *= alpha
-	draw_rect(dl, sr, bg, 12.0, bdr, 1.0)
+	ps_glass := glass_enabled() && !glass_workspace_covered()
+	ps_tok: Glass_Token
+	if ps_glass {
+		ps_tok = glass_surface_begin(dl, GLASS_ID_STASH, sr, 12.0, alpha = alpha)
+	} else {
+		sh_a := (th.dark ? f32(0.46) : f32(0.12)) * alpha
+		draw_shadow(dl, sr, 12.0, 22.0, 8.0, Color{0, 0, 0, sh_a})
+		bg := surface_color(th, 4); bg[3] *= alpha
+		bdr := th.border_strong; bdr[3] *= alpha
+		draw_rect(dl, sr, bg, 12.0, bdr, 1.0)
+	}
+	defer if ps_glass do glass_surface_end(dl, ps_tok)
 	old := clip_push(dl, sr)
 	defer dl.clip = old
 

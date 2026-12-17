@@ -7,7 +7,7 @@ W=$1; VT=${2:-}
 mkdir -p "$W/home" "$W/arena"
 B="$W/diri-odin-bench"
 (cd "$ODIN_DIR" && ./build.sh >/dev/null && odin build src -o:speed -minimum-os-version:14.0 -out:"$B" \
-  -extra-linker-flags:"-framework Cocoa -framework Metal -framework QuartzCore -framework CoreText -framework CoreGraphics -framework ImageIO -lsqlite3" 2>&1 | grep -v "duplicate lib" || true)
+  -extra-linker-flags:"-framework Cocoa -framework CoreAudio -framework Metal -framework QuartzCore -framework CoreText -framework CoreGraphics -framework ImageIO -lsqlite3" 2>&1 | grep -v "duplicate lib" || true)
 python3 "$HERE/make_states.py" "$W/states" "$W/arena"
 ST=$W/states
 run() { HOME="$W/home" "$B" --bench "$@"; }

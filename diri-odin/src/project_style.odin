@@ -479,7 +479,14 @@ project_style_popover_draw :: proc(dl: ^Draw_List, app: ^App_State, th: ^Theme, 
 	if len(root) == 0 do return
 	r := p.rect
 	pr := rect_scale_center(r, sc)
-	draw_surface(dl, pr, 4, 12.0, th, 2)
+	ps_glass := glass_enabled()
+	ps_tok: Glass_Token
+	if ps_glass {
+		ps_tok = glass_surface_begin(dl, GLASS_ID_POPOVER, pr, 12.0)
+	} else {
+		draw_surface(dl, pr, 4, 12.0, th, 2)
+	}
+	defer if ps_glass do glass_surface_end(dl, ps_tok)
 	old := clip_push(dl, pr)
 	defer dl.clip = old
 	committed := project_style_get(&g_project_styles, root)

@@ -407,6 +407,7 @@ when NATIVE_PLATFORM {
 		diri_os_video_set_playing :: proc(playing: bool) ---
 		diri_os_video_seek_ms     :: proc(ms: f64) ---
 		diri_os_video_set_rate    :: proc(rate: f32) ---
+		diri_os_video_set_muted   :: proc(muted: bool) ---
 		diri_os_video_poll        :: proc(out_time_ms, out_dur_ms: ^f64, out_w, out_h: ^f32, out_playing: ^bool) -> bool ---
 		diri_os_reveal_in_finder  :: proc(path: cstring) ---
 

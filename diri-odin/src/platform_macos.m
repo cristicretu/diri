@@ -38,6 +38,7 @@
 #include "wave_bridge.h"
 #include "drop_lens_bridge.h"
 #include "composer_blur_bridge.h"
+#include "glass_bridge.h"
 #include "../build/shader_src.h"
 
 extern int32_t diri_posix_mkdir_0700(const char *path);
@@ -81,6 +82,7 @@ static id<MTLTexture> g_img_tex = nil;
 static id<MTLTexture> g_img_placeholder_tex = nil;
 static id<MTLTexture> g_snap_tex = nil; // browser snapshot drawn while an overlay covers a WKWebView
 extern id<MTLTexture> diri_os_video_texture(void);
+extern bool diri_video_decode_poster(const char *path, float max_w, float max_h, uint8_t **out_rgba, int32_t *out_pw, int32_t *out_ph, float *out_nat_w, float *out_nat_h);
 id<MTLDevice> diri_os_get_metal_device(void) { return g_device; }
 static id<MTLSamplerState> g_img_sampler = nil;
 static id<MTLTexture> g_zoom_tex = nil; // the open attachment at full size (diri_os_zoom_image)
@@ -2347,10 +2349,15 @@ uint32_t diri_os_drag_payload(DiriDragPayload *out) {
 
 void diri_os_set_drop_accept(bool accept) { g_drop_accept = accept; }
 
-// Same extensions as attachment_is_image (agent_runner.odin).
+// Same extensions as attachment_is_image / attachment_is_video (agent_runner.odin).
 static bool drag_path_is_image(NSString *path) {
     NSString *ext = path.pathExtension.lowercaseString;
     return [@[@"png", @"jpg", @"jpeg", @"webp", @"gif", @"bmp", @"heic"] containsObject:ext];
+}
+
+static bool drag_path_is_video(NSString *path) {
+    NSString *ext = path.pathExtension.lowercaseString;
+    return [@[@"mp4", @"mov", @"m4v", @"webm", @"mkv"] containsObject:ext];
 }
 
 static DiriDragPayload drag_payload_from_pasteboard(NSPasteboard *pb) {
@@ -2380,6 +2387,11 @@ static DiriDragPayload drag_payload_from_pasteboard(NSPasteboard *pb) {
             // Start decoding now so the composer thumbnail is ready the frame the drop lands.
             struct stat st;
             if (warmed < 8 && stat(cp, &st) == 0 && st.st_size <= 64LL * 1024 * 1024) {
+                diri_os_image_slot(u.path.UTF8String, NULL, NULL, NULL, NULL, NULL, NULL);
+                warmed++;
+            }
+        } else if (drag_path_is_video(u.path)) {
+            if (warmed < 8) {
                 diri_os_image_slot(u.path.UTF8String, NULL, NULL, NULL, NULL, NULL, NULL);
                 warmed++;
             }
@@ -2435,6 +2447,14 @@ static void bind_quad_pipeline(id<MTLRenderCommandEncoder> enc, id<MTLBuffer> qu
     [enc setFragmentSamplerState:(g_zoom_sampler ? g_zoom_sampler : g_img_sampler) atIndex:2];
 }
 
+static inline void draw_quad_span(id<MTLRenderCommandEncoder> enc, int32_t from, int32_t to) {
+    if (to <= from) return;
+    [enc drawPrimitives:MTLPrimitiveTypeTriangleStrip
+            vertexStart:0 vertexCount:4
+          instanceCount:(NSUInteger)(to - from)
+           baseInstance:(NSUInteger)from];
+}
+
 // The app's quads into `target`, then whatever `over` adds in the same pass.
 static void encode_quads(id<MTLCommandBuffer> cb, id<MTLTexture> target, MTLClearColor clear, id<MTLBuffer> quad_buf, int32_t quad_count, float logical_w, float logical_h, float sc, void (^over)(id<MTLRenderCommandEncoder>)) {
     id<MTLTexture> vtex = diri_os_video_texture();
@@ -2456,6 +2476,19 @@ static void encode_quads(id<MTLCommandBuffer> cb, id<MTLTexture> target, MTLClea
         }
     }
 
+    // Pure single-pass Metal Liquid Glass backdrops (glass_bridge.m):
+    // encodes tiny 0.5x/0.25x-logical private blur backdrops into the SAME async command buffer
+    // before the main pass starts, then draws glass surfaces in exact painter's order below.
+    int32_t glass_n = 0;
+    if (quad_count > 0 && diri_glass_surface_count() > 0) {
+        const DiriQuad *quads_ptr = (const DiriQuad *)[quad_buf contents];
+        glass_n = diri_glass_encode_backdrops(cb, g_device, g_pipeline, quad_buf,
+                                              quads_ptr, quad_count,
+                                              g_atlas_tex, g_sampler, img_tex, g_img_sampler,
+                                              snap_tex, vid_tex, zoom_tex, zoom_samp,
+                                              clear, logical_w, logical_h, g_dark_chrome);
+    }
+
     MTLRenderPassDescriptor *rp = [MTLRenderPassDescriptor renderPassDescriptor];
     rp.colorAttachments[0].texture = target;
     rp.colorAttachments[0].loadAction = MTLLoadActionClear;
@@ -2465,42 +2498,71 @@ static void encode_quads(id<MTLCommandBuffer> cb, id<MTLTexture> target, MTLClea
     if (quad_count > 0) {
         DiriUniforms uniforms = diri_uniforms(logical_w, logical_h, sc);
         bind_quad_pipeline(enc, quad_buf, &uniforms, vtex);
-        if (blur_n <= 0) {
-            [enc drawPrimitives:MTLPrimitiveTypeTriangleStrip vertexStart:0 vertexCount:4 instanceCount:(NSUInteger)quad_count];
+        if (blur_n <= 0 && glass_n <= 0) {
+            draw_quad_span(enc, 0, quad_count);
         } else {
+            // Interleave progressive composer-blur regions [r->q0, r->q1) and Liquid Glass
+            // surfaces (sorted by q_at) in exact painter's order inside the single main pass.
             int32_t cursor = 0;
-            for (int32_t bi = 0; bi < blur_n; bi++) {
-                const DiriComposerBlurRegion *r = diri_cblur_region(bi);
-                if (!r) continue;
-                int32_t q0 = r->q0 < cursor ? cursor : (r->q0 > quad_count ? quad_count : r->q0);
-                int32_t q1 = r->q1 < q0 ? q0 : (r->q1 > quad_count ? quad_count : r->q1);
-                if (q0 > cursor) {
-                    [enc drawPrimitives:MTLPrimitiveTypeTriangleStrip
-                            vertexStart:0 vertexCount:4
-                          instanceCount:(NSUInteger)(q0 - cursor)
-                           baseInstance:(NSUInteger)cursor];
-                }
-                if (q1 > q0) {
-                    DiriUniforms cu = uniforms;
-                    cu.sharp_fade[0] = r->draw[1];
-                    cu.sharp_fade[1] = r->crossfade_h;
-                    [enc setVertexBytes:&cu length:sizeof(cu) atIndex:1];
-                    [enc drawPrimitives:MTLPrimitiveTypeTriangleStrip
-                            vertexStart:0 vertexCount:4
-                          instanceCount:(NSUInteger)(q1 - q0)
-                           baseInstance:(NSUInteger)q0];
-                }
-                diri_cblur_draw_composite(enc, bi, logical_w, logical_h);
-                cursor = q1;
-                if (cursor < quad_count || bi + 1 < blur_n) {
-                    bind_quad_pipeline(enc, quad_buf, &uniforms, vtex);
+            int32_t bi = 0;
+            int32_t gi = 0;
+            while (bi < blur_n || gi < glass_n) {
+                const DiriComposerBlurRegion *br = (bi < blur_n) ? diri_cblur_region(bi) : NULL;
+                const DiriGlassSurface *gs = (gi < glass_n) ? diri_glass_surface_at(gi) : NULL;
+                int32_t next_b = br ? br->q0 : (quad_count + 1);
+                int32_t next_g = gs ? gs->q_at : (quad_count + 1);
+
+                if (br && next_b <= next_g) {
+                    int32_t q0 = br->q0 < cursor ? cursor : (br->q0 > quad_count ? quad_count : br->q0);
+                    int32_t q1 = br->q1 < q0 ? q0 : (br->q1 > quad_count ? quad_count : br->q1);
+                    if (q0 > cursor) {
+                        draw_quad_span(enc, cursor, q0);
+                        cursor = q0;
+                    }
+                    if (q1 > cursor) {
+                        DiriUniforms cu = uniforms;
+                        cu.sharp_fade[0] = br->draw[1];
+                        cu.sharp_fade[1] = br->crossfade_h;
+                        [enc setVertexBytes:&cu length:sizeof(cu) atIndex:1];
+                        while (gi < glass_n) {
+                            const DiriGlassSurface *igs = diri_glass_surface_at(gi);
+                            if (!igs || igs->q_at >= q1) break;
+                            int32_t gq = igs->q_at < cursor ? cursor : igs->q_at;
+                            if (gq > cursor) {
+                                draw_quad_span(enc, cursor, gq);
+                                cursor = gq;
+                            }
+                            diri_glass_draw_surface(enc, gi, logical_w, logical_h, g_dark_chrome);
+                            bind_quad_pipeline(enc, quad_buf, &cu, vtex);
+                            gi++;
+                        }
+                        if (q1 > cursor) {
+                            draw_quad_span(enc, cursor, q1);
+                            cursor = q1;
+                        }
+                    }
+                    diri_cblur_draw_composite(enc, bi, logical_w, logical_h);
+                    if (cursor < quad_count || bi + 1 < blur_n || gi < glass_n) {
+                        bind_quad_pipeline(enc, quad_buf, &uniforms, vtex);
+                    }
+                    bi++;
+                } else if (gs) {
+                    int32_t q_at = gs->q_at < cursor ? cursor : (gs->q_at > quad_count ? quad_count : gs->q_at);
+                    if (q_at > cursor) {
+                        draw_quad_span(enc, cursor, q_at);
+                        cursor = q_at;
+                    }
+                    diri_glass_draw_surface(enc, gi, logical_w, logical_h, g_dark_chrome);
+                    if (cursor < quad_count || bi < blur_n || gi + 1 < glass_n) {
+                        bind_quad_pipeline(enc, quad_buf, &uniforms, vtex);
+                    }
+                    gi++;
+                } else {
+                    break;
                 }
             }
             if (quad_count > cursor) {
-                [enc drawPrimitives:MTLPrimitiveTypeTriangleStrip
-                        vertexStart:0 vertexCount:4
-                      instanceCount:(NSUInteger)(quad_count - cursor)
-                       baseInstance:(NSUInteger)cursor];
+                draw_quad_span(enc, cursor, quad_count);
             }
         }
     }
@@ -2868,6 +2930,13 @@ void diri_os_lens_prepare(void) { diri_lens_prepare(g_device); }
 - (void)onLink:(CADisplayLink *)l {
     if (_drain) { _drain = NO; return; }
     double t = now_ms();
+    // If setFrameSize: (or another direct renderNow:) already rendered on this vsync, skip
+    // emitting a duplicate animation frame in the same refresh interval (prevents 2x frames
+    // and CAMetalLayer nextDrawable timeouts when an animation runs during live resize).
+    double min_gap_ms = (1000.0 / (double)[self displayFps]) * 0.45;
+    if (!_needs_frame && (t - _last_frame_ms) < min_gap_ms) {
+        return;
+    }
     int32_t tick = diri_pacing_on_tick(_needs_frame, _anim_on, g_anim_fps, [self displayFps], t - _last_frame_ms);
     if (tick == DIRI_TICK_PAUSE) {
         l.paused = YES; // 0 Hz when idle
@@ -2932,6 +3001,8 @@ void diri_os_lens_prepare(void) { diri_lens_prepare(g_device); }
         ev.x = (float)newSize.width / g_ui_zoom;
         ev.y = (float)newSize.height / g_ui_zoom;
         [self pushEvent:ev];
+        _needs_frame = NO;
+        _data_frame = NO;
         [self renderNow:now_ms()]; // synchronous: a live resize shows the window at this size as soon as this returns
     }
 }
@@ -3427,6 +3498,7 @@ static bool ime_should_forward_key(
 #ifdef DIRI_WINDOW_BENCH
 static int wb_frame_begin(void);
 static void wb_frame_present(id<CAMetalDrawable> d, int i);
+static void wb_frame_present_now(int i);
 static void wb_frame_cost(int i, double cpu_ms);
 static void wb_start(void);
 #endif
@@ -5765,18 +5837,33 @@ int32_t diri_os_image_slot(
         return 0;
     } else {
         NSString *fpath = [url_str hasPrefix:@"file://"] ? [[NSURL URLWithString:url_str] path] : url_str;
+        bool is_vid = fpath && drag_path_is_video(fpath);
         if (g_headless_images_held) return 0;
         if (g_headless_images_inline) {
             // Headless renders have no main run loop to finish an async load: decode inline.
-            load_image_file_now(slot, fpath);
+            if (is_vid) {
+                DecodedImage im = {0};
+                (void)diri_video_decode_poster(fpath.UTF8String, (float)IMG_ATLAS_MAX_W, (float)IMG_ATLAS_MAX_H,
+                                               &im.rgba, &im.pw, &im.ph, &im.nat_w, &im.nat_h);
+                upload_decoded_image_to_slot(slot, nil, im);
+            } else {
+                load_image_file_now(slot, fpath);
+            }
             return diri_os_image_slot(url, out_w, out_h, out_u0, out_v0, out_u1, out_v1);
         }
         dispatch_async(dispatch_get_global_queue(QOS_CLASS_USER_INITIATED, 0), ^{
-            NSData *data = fpath ? [NSData dataWithContentsOfFile:fpath] : nil;
-            bool svg = data_is_svg(data);
-            DecodedImage im = svg ? (DecodedImage){0} : decode_image(data);
+            NSData *svg_data = nil;
+            DecodedImage im = {0};
+            if (is_vid) {
+                (void)diri_video_decode_poster(fpath.UTF8String, (float)IMG_ATLAS_MAX_W, (float)IMG_ATLAS_MAX_H,
+                                               &im.rgba, &im.pw, &im.ph, &im.nat_w, &im.nat_h);
+            } else {
+                NSData *data = fpath ? [NSData dataWithContentsOfFile:fpath] : nil;
+                if (data_is_svg(data)) svg_data = data;
+                else im = decode_image(data);
+            }
             dispatch_async(dispatch_get_main_queue(), ^{
-                upload_decoded_image_to_slot(slot, svg ? data : nil, im);
+                upload_decoded_image_to_slot(slot, svg_data, im);
                 DiriMetalView *v = g_active_view;
                 if (v) [v requestDataFrame]; // several images finish together: one frame
             });
@@ -6835,6 +6922,10 @@ void diri_os_run(const char *title, int32_t width, int32_t height, DiriFrameFn f
 
 static DiriNotifyDelegate *g_notify_delegate = nil;
 static BOOL g_notify_auth_requested = NO;
+
+uint32_t diri_os_window_number(void) {
+    return g_main_window ? (uint32_t)g_main_window.windowNumber : 0;
+}
 
 static BOOL diri_alerts_live(void) {
     return NSApp != nil && g_main_window != nil;

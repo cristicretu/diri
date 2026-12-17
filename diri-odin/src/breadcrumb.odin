@@ -482,7 +482,14 @@ bc_menu_draw :: proc(dl: ^Draw_List, app: ^App_State, th: ^Theme, roving: i32, s
 	if mn.count == 0 do return
 	m := bc_metrics(app.size_tier)
 	pr := rect_scale_center(mn.rect, sc)
-	draw_surface(dl, pr, 4, 12.0, th, 2)
+	bc_glass := glass_enabled()
+	bc_tok: Glass_Token
+	if bc_glass {
+		bc_tok = glass_surface_begin(dl, GLASS_ID_CONTEXT_MENU, pr, 12.0)
+	} else {
+		draw_surface(dl, pr, 4, 12.0, th, 2)
+	}
+	defer if bc_glass do glass_surface_end(dl, bc_tok)
 	old := clip_push(dl, pr)
 	defer dl.clip = old
 	for i in 0 ..< mn.count {

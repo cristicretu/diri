@@ -307,12 +307,10 @@ draw_ff_text_input :: proc(
 	caret_y := line_box.y + (line_box.h - caret_h) * 0.5
 
 	if len(txt) == 0 && len(marked) == 0 {
+		draw_text_centered_y(dl, placeholder, tx, line_box, pt, th.text_muted, .Regular)
 		if focused {
 			if caret_visible(tx, caret_y, 1.5, caret_h) do draw_rect(dl, Rect{tx, caret_y, 1.5, caret_h}, caret_col, 0.75)
 			out_ime_rect^ = {tx, caret_y, 2, caret_h}
-			draw_text_centered_y(dl, placeholder, tx + 5.0, line_box, pt, th.text_muted, .Regular)
-		} else {
-			draw_text_centered_y(dl, placeholder, tx, line_box, pt, th.text_muted, .Regular)
 		}
 	} else {
 		w := measure_text(txt, pt, .Regular)
@@ -505,11 +503,9 @@ draw_ff_multiline_input :: proc(
 		_ = composer_smooth_scroll_y(field, 0.0, false)
 		line_box := Rect{r.x, r.y, r.w, line_h}
 		caret_local_y := (line_h - caret_h) * 0.5
+		draw_text_centered_y(dl, placeholder, r.x, line_box, pt, th.text_muted, .Regular)
 		if focused {
 			composer_smooth_draw_caret(dl, field, r, 0.0, 0.0, caret_local_y, caret_h, caret_col, out_ime_rect, snap_caret)
-			draw_text_centered_y(dl, placeholder, r.x + 5.0, line_box, pt, th.text_muted, .Regular)
-		} else {
-			draw_text_centered_y(dl, placeholder, r.x, line_box, pt, th.text_muted, .Regular)
 		}
 		return
 	}
@@ -586,7 +582,7 @@ draw_ff_multiline_input :: proc(
 
 		// Each standalone "/goal" word on this line wears a small beam of its own (goal_beam.odin).
 		if visible && field == &g_app.composer_field && g_goal_beam.fade > 0.002 {
-			draw_goal_words_on_line(dl, full, ln.start, ln.end, r.x, line_box, pt, th)
+			draw_goal_words_on_line(dl, full, ln.start, ln.end, r.x, line_box, pt, th, nil, field)
 		}
 
 		// Render prefix text, optional IME marked text with underline, and suffix text
@@ -655,6 +651,14 @@ draw_ff_multiline_input :: proc(
 	}
 }
 
+composer_att_remove_hovered :: proc(hit: ^Composer_Attachment_Hit, mx, my: f32) -> bool {
+	if hit == nil do return false
+	for i in 0 ..< hit.count {
+		if rect_contains(hit.remove_rects[i], mx, my) do return true
+	}
+	return false
+}
+
 // Fluid Functionalism InputMessage (maJBA chat composer with attachments strip, multiline wrap,
 // Model Switcher, Voice Mic/TTS controls & Stop button)
 draw_ff_input_message :: proc(
@@ -689,14 +693,20 @@ draw_ff_input_message :: proc(
 	btn_h := g.btn_h
 	level := th.dark ? 2 : 3
 	rad := COMPOSER_RADIUS
-	if th.dark {
-		draw_shadow(dl, box, rad, 10.0, 2.0, Color{0, 0, 0, 0.14})
+	use_glass := glass_enabled() && !glass_workspace_covered() && field == &g_app.composer_field
+	glass_tok: Glass_Token
+	if use_glass {
+		glass_tok = glass_surface_begin(dl, GLASS_ID_COMPOSER, box, rad, interactive = true, merge_group = 1)
 	} else {
-		draw_shadow(dl, box, rad, 14.0, 3.0, Color{0, 0, 0, 0.045})
-		draw_shadow(dl, box, rad, 3.0, 1.0, Color{0, 0, 0, 0.025})
+		if th.dark {
+			draw_shadow(dl, box, rad, 10.0, 2.0, Color{0, 0, 0, 0.14})
+		} else {
+			draw_shadow(dl, box, rad, 14.0, 3.0, Color{0, 0, 0, 0.045})
+			draw_shadow(dl, box, rad, 3.0, 1.0, Color{0, 0, 0, 0.025})
+		}
+		border := composer_box_border(th, focused, solid_over_blur)
+		draw_rect(dl, box, composer_box_fill(th, solid_over_blur), rad, border, 1.0)
 	}
-	border := composer_box_border(th, focused, solid_over_blur)
-	draw_rect(dl, box, composer_box_fill(th, solid_over_blur), rad, border, 1.0)
 	if field == &g_app.composer_field {
 		goal_beam_frame(field) // goal_beam.odin: a draft that contains "/goal"
 		goal_beam_draw(dl, box, rad, .Md, th)
@@ -733,7 +743,8 @@ draw_ff_input_message :: proc(
 				base := p
 				if sl := strings.last_index_byte(p, '/'); sl >= 0 && sl + 1 < len(p) do base = p[sl + 1:]
 				is_img := attachment_is_image(p)
-				pw: f32 = is_img ? 44.0 : clamp(measure_text(base, 11.5, .Regular) + 46.0, 72.0, 168.0)
+				is_vid := !is_img && attachment_is_video(p)
+				pw: f32 = is_img ? 44.0 : (is_vid ? 52.0 : clamp(measure_text(base, 11.5, .Regular) + 46.0, 72.0, 168.0))
 				if pax + pw > max_x do break
 				if is_img {
 					if ikey := composer_inline_key_for(p); ikey >= 0 {
@@ -754,40 +765,47 @@ draw_ff_input_message :: proc(
 				base = p[sl + 1:]
 			}
 			is_img := attachment_is_image(p)
-			pill_w: f32 = is_img ? 44.0 : clamp(measure_text(base, 11.5, .Regular) + 46.0, 72.0, 168.0)
+			is_vid := !is_img && attachment_is_video(p)
+			is_media := is_img || is_vid
+			pill_w: f32 = is_img ? 44.0 : (is_vid ? 52.0 : clamp(measure_text(base, 11.5, .Regular) + 46.0, 72.0, 168.0))
 			if ax + pill_w > max_x do break
 			pr := Rect{ax, ay, pill_w, 36.0}
-			// An image with a place in the text lights up with it: pointer on either one.
+			// An image with a place in the text lights up with it: pointer on either one (no vertical shift).
 			ikey := is_comp && is_img ? composer_inline_key_for(p) : -1
 			linked := ikey >= 0 && ikey == g_cinline.hover_key
+			vid_hov := is_vid && !blocked && rect_contains(pr, mx, my)
 			dimmed := any_linked && !linked && ikey >= 0
-			if linked do pr.y -= 1.5
-			bcol := linked ? th.border_strong : th.border
+			bcol := (linked || vid_hov) ? th.border_strong : th.border
 			draw_rect(dl, pr, th.surfaces[1], 10.0, bcol, 1.0)
 			if linked do draw_rect(dl, rect_inset(pr, -2.0), Color{0, 0, 0, 0}, 12.0, th.focus_ring, 1.5)
 
 			// Remove 'x' badge
-			rem_r := is_img ? Rect{pr.x + pr.w - 13.0, pr.y - 3.0, 16.0, 16.0} : Rect{pr.x + pr.w - 20.0, pr.y + 10.0, 16.0, 16.0}
+			rem_r := is_media ? Rect{pr.x + pr.w - 13.0, pr.y - 3.0, 16.0, 16.0} : Rect{pr.x + pr.w - 20.0, pr.y + 10.0, 16.0, 16.0}
+			lifted := false
 
-			if is_img {
+			if is_media {
 				ir := rect_inset(pr, 1.0)
 				iw, ih, u0, v0, u1, v1: f32
 				cp := strings.clone_to_cstring(p, context.temp_allocator)
 				st := diri_os_image_slot(cp, &iw, &ih, &u0, &v0, &u1, &v1)
-				lifted := is_comp && zoom_thumb(dl, ir, p, ZOOM_KEY_COMPOSER | u64(ai), true, 9.0, rem_r)
+				lifted = is_comp && zoom_thumb(dl, ir, p, ZOOM_KEY_COMPOSER | u64(ai), true, 9.0, rem_r, is_vid)
 				img_alpha: f32 = dimmed ? 0.48 : 1.0
 				if lifted {
 					// attachment_zoom.odin: open full-window; its slot stays empty
 				} else if st == 1 {
 					cu0, cv0, cu1, cv1 := zoom_cover_uv_for(ir, iw, ih, u0, v0, u1, v1) // fill, not stretch
 					draw_image_rect(dl, ir, cu0, cv0, cu1, cv1, 9.0, alpha = img_alpha)
+					if is_vid do zoom_draw_play_badge(dl, ir, true, img_alpha)
+				} else if is_vid {
+					draw_rect(dl, ir, th.surfaces[2], 9.0)
+					zoom_draw_play_badge(dl, ir, true, img_alpha)
 				} else {
 					ic := th.text_muted
 					ic[3] *= img_alpha
 					draw_ui_icon(dl, .File_06, pr.x + pr.w * 0.5, pr.y + pr.h * 0.5, 13.0, ic)
 				}
 				// Corner index badge matching the inline numeric anchor in the text.
-				if ikey >= 0 && !lifted {
+				if is_img && ikey >= 0 && !lifted {
 					inline_draw_thumb_badge(dl, pr, ai + 1, true, dimmed ? 0.65 : 1.0)
 				}
 			} else {
@@ -795,12 +813,14 @@ draw_ff_input_message :: proc(
 				draw_text_ellipsized(dl, base, pr.x + 24.0, pr, max(12.0, pr.w - 44.0), 11.5, th.text_secondary, .Regular)
 			}
 
-			rhov := !blocked && rect_contains(rem_r, mx, my)
-			if is_img || rhov {
-				rbg := rhov ? th.primary_bg : th.surfaces[3]
-				draw_rect(dl, rem_r, rbg, 8.0, th.border, 1.0)
+			if !lifted {
+				rhov := !blocked && rect_contains(rem_r, mx, my)
+				if is_media || rhov {
+					rbg := rhov ? th.primary_bg : th.surfaces[3]
+					draw_rect(dl, rem_r, rbg, 8.0, th.border, 1.0)
+				}
+				draw_ui_icon(dl, .X_Close, rem_r.x + 8.0, rem_r.y + 8.0, 9.5, rhov ? th.primary_fg : th.text_muted)
 			}
-			draw_ui_icon(dl, .X_Close, rem_r.x + 8.0, rem_r.y + 8.0, 9.5, rhov ? th.primary_fg : th.text_muted)
 			if out_att_hit != nil && out_att_hit.count < len(out_att_hit.remove_rects) {
 				out_att_hit.remove_rects[out_att_hit.count] = rem_r
 				out_att_hit.count += 1
@@ -863,6 +883,7 @@ draw_ff_input_message :: proc(
 		draw_arrow_up_icon(dl, send_r.x + btn_h * 0.5, send_r.y + btn_h * 0.5, s_fg)
 	}
 	dl.clip = box_clip
+	if use_glass do glass_surface_end(dl, glass_tok)
 
 	// Settings row under the box: model chip on the left, "+" and mic/dictation on the right;
 	// composer_footer_draw fills the span between them (permissions, schedule, context meter).

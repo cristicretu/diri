@@ -425,25 +425,98 @@ msg_actions_assistant_row :: proc(dl: ^Draw_List, app: ^App_State, live: ^Store_
 	_ = vp
 }
 
-// Quote / Copy / Read aloud bar above a transcript text selection.
+@(private = "file")
+msg_sel_btn_label :: proc(a: Msg_Action) -> string {
+	#partial switch a {
+	case .Sel_Quote: return "Quote"
+	case .Sel_Copy:  return "Copy"
+	case .Sel_Read:  return "Read"
+	}
+	return ""
+}
+
+// Quote / Copy / Read bar above a transcript text selection.
 msg_actions_selection_bar :: proc(dl: ^Draw_List, app: ^App_State, vp: Rect, th: ^Theme, mx, my: f32, blocked: bool) {
 	sel := &app.words_sel
 	if blocked || sel.dragging do return
 	x0, y0, _, _, ok := words_selection_bounds(sel)
 	if !ok do return
 	sy := y0 - scroll_shown(chat_active_scroll(app))
-	bw: f32 = 3 * (MSG_ACT_BTN + 2) + 6
-	bh: f32 = MSG_ACT_BTN + 6
+
+	acts := [3]Msg_Action{.Sel_Quote, .Sel_Copy, .Sel_Read}
+	pad_x: f32 = 3.0
+	btn_h: f32 = 26.0
+	bh: f32 = btn_h + pad_x * 2.0 // 32pt capsule
+	rad: f32 = bh * 0.5
+	btn_rad: f32 = btn_h * 0.5
+	icon_sz: f32 = 13.0
+	font_sz: f32 = 12.0
+	gap: f32 = 2.0
+
+	btn_ws: [3]f32
+	bw: f32 = pad_x * 2.0
+	for act, i in acts {
+		lbl := msg_sel_btn_label(act)
+		tw := measure_text(lbl, font_sz, .Medium)
+		btn_ws[i] = 10.0 + icon_sz + 5.0 + tw + 11.0
+		bw += btn_ws[i]
+		if i + 1 < len(acts) do bw += gap
+	}
 	bx := clamp(x0 - 6, vp.x + 4, vp.x + vp.w - bw - 4)
-	by := sy - bh - 6
+	by := sy - bh - 14
 	if by < vp.y + 4 do by = sy + 26 // no room above: below the first line
 	if by > vp.y + vp.h - bh || by < vp.y do return
 	bar := Rect{bx, by, bw, bh}
-	draw_surface(dl, bar, 4, 10.0, th, 2)
-	acts := [3]Msg_Action{.Sel_Quote, .Sel_Copy, .Sel_Read}
-	for act, i in acts {
-		draw_act_btn(dl, Rect{bar.x + 3 + f32(i) * (MSG_ACT_BTN + 2), bar.y + 3, MSG_ACT_BTN, MSG_ACT_BTN}, act, -1, 1, th, mx, my, blocked, "")
+
+	sb_glass := glass_enabled() && !glass_workspace_covered()
+	sb_tok: Glass_Token
+	if sb_glass {
+		// Calibrated smoked/frosted tint keeps Liquid Glass edge refraction while ensuring high
+		// contrast over bold chat text and blue selection highlights underneath.
+		tint := th.dark ? Color{0.07, 0.075, 0.09, 0.62} : Color{0.97, 0.975, 0.99, 0.72}
+		sb_tok = glass_surface_begin(dl, GLASS_ID_SELECTION_BAR, bar, rad, tint = tint, interactive = true)
+		// Subtle contrast veil + crisp hairline rim for legibility over dense text.
+		scrim := th.dark ? Color{0.06, 0.065, 0.08, 0.36} : Color{1.0, 1.0, 1.0, 0.34}
+		rim := th.dark ? Color{1.0, 1.0, 1.0, 0.14} : Color{0.0, 0.0, 0.0, 0.10}
+		draw_rect(dl, bar, scrim, rad, rim, 1.0)
+	} else {
+		draw_surface(dl, bar, 4, rad, th, 2)
 	}
+
+	// Precompute hover index so adjacent dividers fade out cleanly around the active pill.
+	hov_idx := -1
+	bx_cur := bar.x + pad_x
+	btn_rs: [3]Rect
+	for i in 0 ..< len(acts) {
+		btn_rs[i] = Rect{bx_cur, bar.y + pad_x, btn_ws[i], btn_h}
+		if !blocked && rect_contains(btn_rs[i], mx, my) do hov_idx = i
+		bx_cur += btn_ws[i] + gap
+	}
+
+	hov_fill := sb_glass ? (th.dark ? Color{1, 1, 1, 0.15} : Color{0, 0, 0, 0.08}) : th.hover_fill
+	div_col := sb_glass ? (th.dark ? Color{1, 1, 1, 0.12} : Color{0, 0, 0, 0.10}) : fade(th.border_strong, 0.55)
+
+	for act, i in acts {
+		r := btn_rs[i]
+		hov := (hov_idx == i)
+		if hov {
+			draw_rect(dl, r, hov_fill, btn_rad)
+		}
+		icon_col := hov ? th.text : fade(th.text, 0.80)
+		text_col := hov ? th.text : fade(th.text, 0.92)
+		icx := r.x + 10.0 + icon_sz * 0.5
+		icy := r.y + r.h * 0.5
+		draw_ui_icon(dl, msg_action_icon(act), icx, icy, icon_sz, icon_col)
+		draw_text_centered_y(dl, msg_sel_btn_label(act), r.x + 10.0 + icon_sz + 5.0, r, font_sz, text_col, .Medium)
+		push_hit(r, act, -1)
+
+		if i + 1 < len(acts) && hov_idx != i && hov_idx != i + 1 {
+			dx := r.x + r.w + gap * 0.5
+			draw_rect(dl, Rect{dx, bar.y + 9.0, 1.0, bh - 18.0}, div_col, 0.5)
+		}
+	}
+
+	if sb_glass do glass_surface_end(dl, sb_tok)
 	push_hit(bar, .None, -1) // swallow clicks on the bar's padding
 }
 
@@ -503,6 +576,9 @@ msg_actions_tooltip :: proc(app: ^App_State, mx, my: f32, blocked: bool) {
 	for i in 0 ..< a.hit_count {
 		h := a.hits[i]
 		if h.act == .None || !rect_contains(h.r, mx, my) do continue
+		// Selection bar buttons already show explicit text labels ("Quote", "Copy", "Read"),
+		// so skip floating a tooltip over the selected text right below the bar.
+		if h.act == .Sel_Quote || h.act == .Sel_Copy || h.act == .Sel_Read do return
 		lbl := msg_action_label(h.act, cvoice_reading(tid, h.mi), a.confirm_mi == h.mi)
 		if h.act == .Time {
 			st := app_active_store_thread(app)

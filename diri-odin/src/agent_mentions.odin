@@ -107,6 +107,12 @@ Mention_Popup_State :: struct {
 	open_sp:         Spring,
 	item_rects:      [MENTION_POPUP_MAX]Rect,
 	popup_rect:      Rect,
+	last_mx:         f32,
+	last_my:         f32,
+	scroll_y:        f32,
+	scroll_max:      f32,
+	ensure_visible:  bool,
+	key_nav:         bool,
 }
 
 Message_Mention_Info :: struct {
@@ -658,6 +664,10 @@ mention_popup_close :: proc(st: ^Mention_Popup_State) {
 	st.selected = 0
 	st.open_sp.target = 0.0
 	st.hover = {}
+	st.scroll_y = 0
+	st.scroll_max = 0
+	st.ensure_visible = false
+	st.key_nav = false
 }
 
 mention_popup_sync :: proc(st: ^Mention_Popup_State, text: string, cursor_byte: int) {
@@ -690,7 +700,12 @@ mention_popup_sync :: proc(st: ^Mention_Popup_State, text: string, cursor_byte: 
 		mention_popup_close(st)
 		return
 	}
-	if !st.open || string(st.query_buf[:st.query_len]) != q || st.trigger_start != trig do st.selected = 0
+	if !st.open || string(st.query_buf[:st.query_len]) != q || st.trigger_start != trig {
+		st.selected = 0
+		st.scroll_y = 0
+		st.ensure_visible = true
+		st.key_nav = false
+	}
 	st.open = true
 	st.trigger_start = trig
 	st.trigger_end = clamp(cursor_byte, trig, len(text))
@@ -699,7 +714,7 @@ mention_popup_sync :: proc(st: ^Mention_Popup_State, text: string, cursor_byte: 
 	st.query_len = qn
 	st.candidate_count = cnt
 	st.selected = clamp(st.selected, 0, cnt - 1)
-	st.open_sp.target = 1.0
+	st.open_sp = spring_init(1.0)
 }
 
 // Replaces `[trigger_start:trigger_end]` in `text` with `handle + " "`.
@@ -773,9 +788,13 @@ mention_popup_handle_key :: proc(st: ^Mention_Popup_State, f: ^Text_Field, key: 
 	#partial switch key {
 	case .Up:
 		st.selected = (st.selected + st.candidate_count - 1) % st.candidate_count
+		st.ensure_visible = true
+		st.key_nav = true
 		return true
 	case .Down:
 		st.selected = (st.selected + 1) % st.candidate_count
+		st.ensure_visible = true
+		st.key_nav = true
 		return true
 	case .Tab, .Enter:
 		return mention_apply_completion(f, st)
@@ -784,6 +803,41 @@ mention_popup_handle_key :: proc(st: ^Mention_Popup_State, f: ^Text_Field, key: 
 		return true
 	}
 	return false
+}
+
+// Mouse wheel / trackpad scroll over the inline @ / / / # popup. Always consumes scroll when the
+// pointer is inside the popup so the chat behind never scrolls underneath.
+mention_popup_scroll :: proc(st: ^Mention_Popup_State, x, y, dy: f32) -> bool {
+	if st == nil || !st.open || st.popup_rect.w <= 0 || !rect_contains(st.popup_rect, x, y) {
+		return false
+	}
+	st.scroll_y = clamp(st.scroll_y - dy, 0.0, st.scroll_max)
+	st.ensure_visible = false
+	st.key_nav = false
+	return true
+}
+
+// Dismissable-layer pointer handler for the inline @ / / / # composer popup (mirrors @ui-sdk/core
+// createDismiss semantics without pushing a typing-blocking modal onto g_app.beh.overlays):
+// - Click inside popup -> pick row (if hit) and consume click so it never clicks through to chat.
+// - Click inside composer (text/send/footer) -> dismiss popup and pass click through.
+// - Click anywhere else outside -> dismiss popup and consume click (same as behavior_pointer_down).
+mention_popup_mouse_down :: proc(app: ^App_State, comp_r: Rect, x, y: f32) -> bool {
+	st := &app.mention_popup
+	if !st.open do return false
+	if st.popup_rect.w > 0 && rect_contains(st.popup_rect, x, y) {
+		for mi in 0 ..< st.candidate_count {
+			if rect_contains(st.item_rects[mi], x, y) {
+				mention_apply_completion(&app.composer_field, st, mi)
+				app.beh.focused_id = ID_COMPOSER_INPUT
+				break
+			}
+		}
+		return true
+	}
+	mention_popup_close(st)
+	if rect_contains(comp_r, x, y) do return false
+	return true
 }
 
 // ── Cross-Agent Message Metadata Helpers ─────────────────────────────────────
@@ -1345,4 +1399,96 @@ test_mention_apply_completion_advances_cursor :: proc(t: ^testing.T) {
 	_ = field_append_text(&f, "hello", false)
 	testing.expect(t, strings.has_suffix(field_str(&f), " hello"), "subsequent text appends after completed mention")
 	testing.expect(t, !strings.has_prefix(field_str(&f), "@hello"), "caret must never stay trapped after @")
+}
+
+@(test)
+test_mention_popup_click_outside_dismisses :: proc(t: ^testing.T) {
+	defer free_all(context.temp_allocator)
+	app := new(App_State)
+	defer free(app)
+	_ = field_append_text(&app.composer_field, "@", false)
+	mention_popup_sync(&app.mention_popup, field_str(&app.composer_field), field_cursor(&app.composer_field))
+	testing.expect(t, app.mention_popup.open && app.mention_popup.candidate_count > 0, "popup opens on @")
+	app.mention_popup.popup_rect = Rect{300, 420, 260, 220}
+	app.mention_popup.item_rects[0] = Rect{306, 450, 248, 32}
+	comp_r := Rect{300, 660, 680, 96}
+
+	// Clicking a section header inside popup_rect consumes the click and keeps the popup open.
+	testing.expect(t, mention_popup_mouse_down(app, comp_r, 320, 430), "header click inside popup is consumed")
+	testing.expect(t, app.mention_popup.open, "header click inside popup keeps popup open")
+
+	// Clicking outside both popup_rect and comp_r dismisses and consumes (matching behavior_pointer_down).
+	testing.expect(t, mention_popup_mouse_down(app, comp_r, 120, 200), "outside click is consumed")
+	testing.expect(t, !app.mention_popup.open, "outside click closes @ popup")
+
+	// Clicking inside comp_r (outside popup_rect) dismisses and passes the click through to the composer.
+	mention_popup_sync(&app.mention_popup, field_str(&app.composer_field), field_cursor(&app.composer_field))
+	app.mention_popup.popup_rect = Rect{300, 420, 260, 220}
+	testing.expect(t, !mention_popup_mouse_down(app, comp_r, 500, 690), "composer click passes through")
+	testing.expect(t, !app.mention_popup.open, "composer click also closes @ popup")
+
+	// Clicking a row inside popup_rect applies completion, focuses composer, and consumes.
+	mention_popup_sync(&app.mention_popup, field_str(&app.composer_field), field_cursor(&app.composer_field))
+	app.mention_popup.popup_rect = Rect{300, 420, 260, 220}
+	app.mention_popup.item_rects[0] = Rect{306, 450, 248, 32}
+	testing.expect(t, mention_popup_mouse_down(app, comp_r, 340, 466), "row click is consumed")
+	testing.expect(t, !app.mention_popup.open, "row click closes @ popup")
+	testing.expect_value(t, app.beh.focused_id, ID_COMPOSER_INPUT)
+}
+
+@(test)
+test_mention_popup_scroll_and_key_nav :: proc(t: ^testing.T) {
+	defer free_all(context.temp_allocator)
+	st := new(Mention_Popup_State)
+	defer free(st)
+	st.open = true
+	st.open_sp = spring_init(1.0)
+	// Populate 14 candidates across 3 sections so content overflows MENTION_POPUP_MAX_H.
+	st.candidate_count = 14
+	for i in 0 ..< 14 {
+		if i < 4 {
+			st.candidates[i] = Mention_Candidate{payload = Mention_Agent{}}
+		} else if i < 9 {
+			st.candidates[i] = Mention_Candidate{payload = Mention_Thread{}}
+		} else {
+			st.candidates[i] = Mention_Candidate{payload = Mention_Project{}}
+		}
+		lbl := fmt.tprintf("item-%d", i)
+		st.candidates[i].handle_len = copy(st.candidates[i].handle_buf[:], lbl)
+	}
+	th := theme_dark()
+	quads := make([]Quad, 2048)
+	defer delete(quads)
+	anchor := Rect{300, 680, 640, 80}
+
+	// Initial draw sets fixed height (capped at MENTION_POPUP_MAX_H) and scroll_max > 0.
+	dl := Draw_List{quads = raw_data(quads), cap = i32(len(quads))}
+	_, _ = draw_mention_autocomplete_popup(&dl, st, anchor, &th, -100, -100, 1.0 / 60.0)
+	base_h := st.popup_rect.h
+	testing.expect(t, st.scroll_max > 40.0, "14 multi-section candidates must overflow and enable scrolling")
+	testing.expect_value(t, base_h, MENTION_POPUP_MAX_H)
+
+	// Mouse wheel inside popup scrolls down & consumes; outside does not.
+	testing.expect(t, !mention_popup_scroll(st, 50, 50, -40), "scroll outside popup must not be consumed")
+	testing.expect(t, mention_popup_scroll(st, st.popup_rect.x + 20, st.popup_rect.y + 40, -64), "scroll inside popup must be consumed")
+	testing.expect_value(t, st.scroll_y, f32(64.0))
+
+	// Park stationary mouse over row 0, then arrow down repeatedly: highlight snaps immediately,
+	// popup height never jitters, and scroll follows selection to the bottom.
+	f: Text_Field
+	parked_x := st.popup_rect.x + 40
+	parked_y := st.popup_rect.y + 40
+	dl = Draw_List{quads = raw_data(quads), cap = i32(len(quads))}
+	_, _ = draw_mention_autocomplete_popup(&dl, st, anchor, &th, parked_x, parked_y, 1.0 / 60.0)
+	st.selected = 0
+	st.scroll_y = 0
+	for step in 1 ..= 12 {
+		testing.expect(t, mention_popup_handle_key(st, &f, .Down))
+		dl = Draw_List{quads = raw_data(quads), cap = i32(len(quads))}
+		_, _ = draw_mention_autocomplete_popup(&dl, st, anchor, &th, parked_x, parked_y, 1.0 / 60.0)
+		testing.expect_value(t, st.selected, step)
+		testing.expect_value(t, st.popup_rect.h, base_h)
+		testing.expect_value(t, st.hover.y.value, st.item_rects[step].y)
+	}
+	testing.expect(t, st.scroll_y > 0.0, "arrowing down past viewport must scroll selected row into view")
 }

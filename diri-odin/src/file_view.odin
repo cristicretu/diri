@@ -1265,7 +1265,14 @@ fv_draw_quote_bar :: proc(dl: ^Draw_List, th: ^Theme, app: ^App_State, vp: Rect,
 	y := clamp(y_want, vp.y + 10, max(vp.y + 10, vp.y + vp.h - h - 12))
 	r := Rect{vp.x + min(f32(60), max(12, vp.w - w - 12)), y, w, h}
 	v.quote_r = r
-	draw_surface(dl, r, 3, 9.0, th, 2)
+	fq_glass := glass_enabled() && !glass_workspace_covered()
+	fq_tok: Glass_Token
+	if fq_glass {
+		fq_tok = glass_surface_begin(dl, GLASS_ID_FIND_BAR, r, 9.0)
+	} else {
+		draw_surface(dl, r, 3, 9.0, th, 2)
+	}
+	defer if fq_glass do glass_surface_end(dl, fq_tok)
 
 	loc, _ := file_quote_format(string(v.quote_rel[:v.quote_rel_len]), v.quote_lo, v.quote_hi, "", context.temp_allocator)
 	draw_text_ellipsized(dl, loc, r.x + 12, Rect{r.x, r.y + 6, r.w - 24, 18}, r.w - 24, 11.5, th.text_muted, .Mono)
@@ -1384,7 +1391,14 @@ fv_draw_find_bar :: proc(dl: ^Draw_List, th: ^Theme, app: ^App_State, vp: Rect, 
 	h := f32(34)
 	r := Rect{vp.x + vp.w - w - 16, vp.y + 8, w, h}
 	v.find_r = r
-	draw_surface(dl, r, 3, 9.0, th, 2)
+	ff_glass := glass_enabled() && !glass_workspace_covered()
+	ff_tok: Glass_Token
+	if ff_glass {
+		ff_tok = glass_surface_begin(dl, GLASS_ID_FIND_BAR, r, 9.0)
+	} else {
+		draw_surface(dl, r, 3, 9.0, th, 2)
+	}
+	defer if ff_glass do glass_surface_end(dl, ff_tok)
 	bs := f32(24)
 	cy := r.y + h * 0.5
 	v.find_close_r = Rect{r.x + r.w - 6 - bs, cy - bs * 0.5, bs, bs}

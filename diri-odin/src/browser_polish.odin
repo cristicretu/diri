@@ -175,7 +175,14 @@ browser_vp_menu_draw :: proc(dl: ^Draw_List, app: ^App_State, roving: int, sc: f
 	bt := &app.browsers[slot]
 	pr := g_browser_vp_menu.popup_r
 	spr := rect_scale_center(pr, sc)
-	draw_surface(dl, spr, 4, 12.0, th, 2)
+	bv_glass := glass_enabled()
+	bv_tok: Glass_Token
+	if bv_glass {
+		bv_tok = glass_surface_begin(dl, GLASS_ID_POPOVER, spr, 12.0)
+	} else {
+		draw_surface(dl, spr, 4, 12.0, th, 2)
+	}
+	defer if bv_glass do glass_surface_end(dl, bv_tok)
 	old := clip_push(dl, spr)
 	defer dl.clip = old
 

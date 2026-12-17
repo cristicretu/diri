@@ -519,10 +519,17 @@ tfp_row_click :: proc(app: ^App_State, sr: Rect, x, y, vw, vh: f32) -> bool {
 tfp_draw :: proc(dl: ^Draw_List, app: ^App_State, th: ^Theme, roving: int, sc: f32, out_ime_rect: ^[4]f32) {
 	pr := tfp_popup_rect()
 	sr := rect_scale_center(pr, sc)
-	draw_surface(dl, sr, 4, 12.0, th, 2)
-	fill := surface_color(th, 4)
-	fill.a = 1
-	draw_rect(dl, sr, fill, 12.0, th.border, 1.0)
+	tf_glass := glass_enabled()
+	tf_tok: Glass_Token
+	if tf_glass {
+		tf_tok = glass_surface_begin(dl, GLASS_ID_POPOVER, sr, 12.0)
+	} else {
+		draw_surface(dl, sr, 4, 12.0, th, 2)
+		fill := surface_color(th, 4)
+		fill.a = 1
+		draw_rect(dl, sr, fill, 12.0, th.border, 1.0)
+	}
+	defer if tf_glass do glass_surface_end(dl, tf_tok)
 	old := clip_push(dl, sr)
 	defer dl.clip = old
 

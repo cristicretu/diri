@@ -168,6 +168,7 @@ void diri_os_video_close(void) {}
 void diri_os_video_set_playing(bool playing) { (void)playing; }
 void diri_os_video_seek_ms(double ms) { (void)ms; }
 void diri_os_video_set_rate(float rate) { (void)rate; }
+void diri_os_video_set_muted(bool muted) { (void)muted; }
 bool diri_os_video_poll(double *out_time_ms, double *out_dur_ms, float *out_w, float *out_h, bool *out_playing) {
     (void)out_time_ms; (void)out_dur_ms; (void)out_w; (void)out_h; (void)out_playing;
     return false;

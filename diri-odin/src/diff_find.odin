@@ -257,7 +257,14 @@ diff_find_draw_bar :: proc(dl: ^Draw_List, th: ^Theme, app: ^App_State, df: ^Dif
 	h := f32(34)
 	r := Rect{vp.x + vp.w - w - 16, vp.y + 8, w, h}
 	df.bar_r = r
-	draw_surface(dl, r, 3, 9.0, th, 2)
+	df_glass := glass_enabled() && !glass_workspace_covered()
+	df_tok: Glass_Token
+	if df_glass {
+		df_tok = glass_surface_begin(dl, GLASS_ID_FIND_BAR, r, 9.0)
+	} else {
+		draw_surface(dl, r, 3, 9.0, th, 2)
+	}
+	defer if df_glass do glass_surface_end(dl, df_tok)
 	bs := f32(24)
 	cy := r.y + h * 0.5
 	df.close_r = Rect{r.x + r.w - 6 - bs, cy - bs * 0.5, bs, bs}

@@ -356,7 +356,14 @@ perm_ui_draw_menu :: proc(dl: ^Draw_List, app: ^App_State, live: ^Store_Thread, 
 	if gi >= 0 do h += 7.0 + PERM_MENU_PROJ_H
 	r := Rect{u.ctrl_r.x, u.ctrl_r.y - 6.0 - h, PERM_MENU_W, h}
 	u.menu_r = r
-	draw_surface(dl, r, 4, 12.0, th, 2)
+	pm_glass := glass_enabled() && !glass_workspace_covered()
+	pm_tok: Glass_Token
+	if pm_glass {
+		pm_tok = glass_surface_begin(dl, GLASS_ID_PERM_MENU, r, 12.0)
+	} else {
+		draw_surface(dl, r, 4, 12.0, th, 2)
+	}
+	defer if pm_glass do glass_surface_end(dl, pm_tok)
 	old := clip_push(dl, r)
 	defer dl.clip = old
 	cur := perm_ui_current(app, live)

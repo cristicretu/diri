@@ -177,6 +177,101 @@ void diri_os_video_set_rate(float rate) {
     }
 }
 
+void diri_os_video_set_muted(bool muted) {
+    if (g_vid_player) {
+        g_vid_player.muted = muted ? YES : NO;
+    }
+}
+
+// Any thread: extracts a single poster frame from a local video into premultiplied RGBA8 pixels
+// for the shared image atlas (diri_os_image_slot), respecting track orientation metadata.
+bool diri_video_decode_poster(
+    const char *path,
+    float max_w,
+    float max_h,
+    uint8_t **out_rgba,
+    int32_t *out_pw,
+    int32_t *out_ph,
+    float *out_nat_w,
+    float *out_nat_h
+) {
+    if (out_rgba) *out_rgba = NULL;
+    if (out_pw) *out_pw = 0;
+    if (out_ph) *out_ph = 0;
+    if (out_nat_w) *out_nat_w = 0;
+    if (out_nat_h) *out_nat_h = 0;
+    if (!path || !path[0]) return false;
+
+    @autoreleasepool {
+        if (!ensure_video_frameworks_loaded()) return false;
+        NSString *ns = [NSString stringWithUTF8String:path];
+        if (!ns || ![[NSFileManager defaultManager] fileExistsAtPath:ns]) return false;
+        NSURL *url = [NSURL fileURLWithPath:ns];
+        Class av_url_asset_cls = NSClassFromString(@"AVURLAsset");
+        Class av_img_gen_cls = NSClassFromString(@"AVAssetImageGenerator");
+        if (!av_url_asset_cls || !av_img_gen_cls) return false;
+        AVURLAsset *asset = [av_url_asset_cls URLAssetWithURL:url options:@{ @"AVURLAssetPreferPreciseDurationAndTimingKey": @NO }];
+        AVAssetImageGenerator *gen = [av_img_gen_cls assetImageGeneratorWithAsset:asset];
+        gen.appliesPreferredTrackTransform = YES;
+        gen.maximumSize = CGSizeMake(max_w > 0 ? max_w : 1280.0, max_h > 0 ? max_h : 960.0);
+        gen.requestedTimeToleranceBefore = p_CMTimeMakeWithSeconds(0.5, 600);
+        gen.requestedTimeToleranceAfter = p_CMTimeMakeWithSeconds(0.5, 600);
+
+        CGImageRef cg = NULL;
+        NSError *err = nil;
+        CMTime t0 = p_CMTimeMakeWithSeconds(0.15, 600);
+#pragma clang diagnostic push
+#pragma clang diagnostic ignored "-Wdeprecated-declarations"
+        cg = [gen copyCGImageAtTime:t0 actualTime:NULL error:&err];
+        if (!cg) {
+            err = nil;
+            cg = [gen copyCGImageAtTime:g_cm_time_zero actualTime:NULL error:&err];
+        }
+#pragma clang diagnostic pop
+        if (!cg) return false;
+
+        CGFloat nat_w = (CGFloat)CGImageGetWidth(cg);
+        CGFloat nat_h = (CGFloat)CGImageGetHeight(cg);
+        if (nat_w <= 0 || nat_h <= 0) {
+            CGImageRelease(cg);
+            return false;
+        }
+        CGFloat sc = 1.0;
+        if (max_w > 0 && nat_w > max_w) sc = fmin(sc, max_w / nat_w);
+        if (max_h > 0 && nat_h > max_h) sc = fmin(sc, max_h / nat_h);
+        int32_t pw = (int32_t)fmax(16.0, round(nat_w * sc));
+        int32_t ph = (int32_t)fmax(16.0, round(nat_h * sc));
+
+        uint8_t *rgba = calloc((size_t)pw * (size_t)ph * 4, 1);
+        if (!rgba) {
+            CGImageRelease(cg);
+            return false;
+        }
+        CGColorSpaceRef cs = CGColorSpaceCreateDeviceRGB();
+        CGContextRef ctx = CGBitmapContextCreate(
+            rgba, (size_t)pw, (size_t)ph, 8, (size_t)(pw * 4),
+            cs, (CGBitmapInfo)(kCGImageAlphaPremultipliedLast | kCGBitmapByteOrder32Big)
+        );
+        CGColorSpaceRelease(cs);
+        if (ctx) {
+            CGContextSetInterpolationQuality(ctx, kCGInterpolationHigh);
+            CGContextDrawImage(ctx, CGRectMake(0, 0, pw, ph), cg);
+            CGContextRelease(ctx);
+        } else {
+            free(rgba);
+            CGImageRelease(cg);
+            return false;
+        }
+        CGImageRelease(cg);
+        if (out_rgba) *out_rgba = rgba; else free(rgba);
+        if (out_pw) *out_pw = pw;
+        if (out_ph) *out_ph = ph;
+        if (out_nat_w) *out_nat_w = (float)nat_w;
+        if (out_nat_h) *out_nat_h = (float)nat_h;
+        return true;
+    }
+}
+
 static void video_upload_pixel_buffer(CVPixelBufferRef pb) {
     id<MTLDevice> dev = diri_os_get_metal_device();
     if (!dev || !pb) return;

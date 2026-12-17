@@ -389,11 +389,18 @@ pick_target :: proc(app: ^App_State, entry: Project_Target_Entry) {
 pp_draw :: proc(dl: ^Draw_List, app: ^App_State, th: ^Theme, roving: int, sc: f32, out_ime_rect: ^[4]f32) {
 	pr := pp_popup_rect()
 	sr := rect_scale_center(pr, sc)
-	draw_surface(dl, sr, 4, 12.0, th, 2)
-	// Menu surfaces let a little of the page through; here that is the headline, right behind typed text.
-	fill := surface_color(th, 4)
-	fill.a = 1
-	draw_rect(dl, sr, fill, 12.0, th.border, 1.0)
+	pp_glass := glass_enabled()
+	pp_tok: Glass_Token
+	if pp_glass {
+		pp_tok = glass_surface_begin(dl, GLASS_ID_POPOVER, sr, 12.0)
+	} else {
+		draw_surface(dl, sr, 4, 12.0, th, 2)
+		// Menu surfaces let a little of the page through; here that is the headline, right behind typed text.
+		fill := surface_color(th, 4)
+		fill.a = 1
+		draw_rect(dl, sr, fill, 12.0, th.border, 1.0)
+	}
+	defer if pp_glass do glass_surface_end(dl, pp_tok)
 	old := clip_push(dl, sr)
 	defer dl.clip = old
 

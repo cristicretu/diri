@@ -341,15 +341,29 @@ draw_composer_queue_tray :: proc(
 	when ODIN_TEST do still = !g_queue_motion
 
 	h := composer_queue_tray_height(n)
-	tray_r := Rect{comp_r.x + QUEUE_INSET, comp_r.y - h, max(120.0, comp_r.w - QUEUE_INSET * 2), h}
+	tray_glass := glass_enabled() && !glass_workspace_covered()
+	tray_gap: f32 = tray_glass ? 8.0 : 0.0
+	tray_inset: f32 = tray_glass ? 4.0 : QUEUE_INSET
+	tray_r := Rect{comp_r.x + tray_inset, comp_r.y - h - tray_gap, max(120.0, comp_r.w - tray_inset * 2), h}
 	if out_hit != nil do out_hit.tray_r = tray_r
 
-	// Its lower end runs under the composer, which is drawn after it.
-	under := Rect{tray_r.x, tray_r.y, tray_r.w, h + 18.0}
-	clip0 := clip_push(dl, Rect{under.x, under.y, under.w, h + 1.0})
-	defer dl.clip = clip0
+	qt_tok: Glass_Token
+	clip0 := dl.clip
 	fill := composer_box_fill(th, true)
-	draw_rect(dl, under, fill, 14.0, th.border, 1.0)
+	if tray_glass {
+		tray_rad := min(18.0, h * 0.5)
+		qt_tok = glass_surface_begin(dl, GLASS_ID_QUEUE_TRAY, tray_r, tray_rad, interactive = true, merge_group = 1)
+		clip0 = clip_push(dl, tray_r)
+	} else {
+		// Its lower end runs under the composer, which is drawn after it.
+		under := Rect{tray_r.x, tray_r.y, tray_r.w, h + 18.0}
+		clip0 = clip_push(dl, Rect{under.x, under.y, under.w, h + 1.0})
+		draw_rect(dl, under, fill, 14.0, th.border, 1.0)
+	}
+	defer {
+		dl.clip = clip0
+		if tray_glass do glass_surface_end(dl, qt_tok)
+	}
 
 	list := Rect{tray_r.x, tray_r.y + QUEUE_PAD, tray_r.w, h - QUEUE_PAD * 2}
 	text_x := tray_r.x + 14.0

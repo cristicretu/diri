@@ -1099,7 +1099,14 @@ sbg_menu_draw :: proc(dl: ^Draw_List, app: ^App_State, th: ^Theme, roving: i32, 
 	m := &app.sbg.menu
 	if m.kind == .None do return
 	pr := rect_scale_center(m.rect, sc)
-	draw_surface(dl, pr, 4, 12.0, th, 2)
+	sbg_glass := glass_enabled()
+	sbg_tok: Glass_Token
+	if sbg_glass {
+		sbg_tok = glass_surface_begin(dl, GLASS_ID_CONTEXT_MENU, pr, 12.0)
+	} else {
+		draw_surface(dl, pr, 4, 12.0, th, 2)
+	}
+	defer if sbg_glass do glass_surface_end(dl, sbg_tok)
 	old := clip_push(dl, pr)
 	defer dl.clip = old
 	lr := sbg_menu_list_rect(m)

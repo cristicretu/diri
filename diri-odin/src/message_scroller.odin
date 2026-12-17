@@ -1137,13 +1137,19 @@ draw_message_scroller_overlay :: proc(
 			}
 
 			// Elevated translucent floating card (`bg-card border-border rounded-2xl shadow-sm`)
-			sh_a := (th.dark ? f32(0.42) : f32(0.11)) * card_alpha
-			draw_shadow(dl, card_r, 14.0, 22.0, 7.0, Color{0, 0, 0, sh_a})
-			card_fill := surface_color(th, th.dark ? 3 : 2)
-			card_fill[3] = card_alpha // opaque: it sits over chat text
-			bdr_col := th.border_strong
-			bdr_col[3] *= card_alpha
-			draw_rect(dl, card_r, card_fill, 14.0, bdr_col, 1.0)
+			card_glass := glass_enabled() && !glass_workspace_covered()
+			card_tok: Glass_Token
+			if card_glass {
+				card_tok = glass_surface_begin(dl, GLASS_ID_PREVIEW_CARD, card_r, 14.0, alpha = card_alpha, merge_group = 1)
+			} else {
+				sh_a := (th.dark ? f32(0.42) : f32(0.11)) * card_alpha
+				draw_shadow(dl, card_r, 14.0, 22.0, 7.0, Color{0, 0, 0, sh_a})
+				card_fill := surface_color(th, th.dark ? 3 : 2)
+				card_fill[3] = card_alpha // opaque: it sits over chat text
+				bdr_col := th.border_strong
+				bdr_col[3] *= card_alpha
+				draw_rect(dl, card_r, card_fill, 14.0, bdr_col, 1.0)
+			}
 
 			// Which prompt this is, top right ("3 / 12")
 			idx_buf: [24]u8
@@ -1166,6 +1172,7 @@ draw_message_scroller_overlay :: proc(
 				desc_col[3] *= card_alpha
 				_, _ = draw_msg_rail_spans(dl, desc_spans, inner_x, card_r.y + 32.0, inner_w, 11.5, 16.0, 2, .Regular, desc_col, th, card_alpha)
 			}
+			if card_glass do glass_surface_end(dl, card_tok)
 		}
 	} else {
 		ms.card_vis_sp.target = 0.0
@@ -1188,17 +1195,24 @@ draw_message_scroller_overlay :: proc(
 		rad := bw * 0.5
 		tip_hov(ms.jump_hovered, ms.jump_btn_r, tr(g_app.locale, .Tip_Jump_Latest))
 
-		sh_a := (th.dark ? f32(0.22) : f32(0.08)) * jump_a
-		draw_shadow(dl, br, rad, 8.0, 2.0, Color{0, 0, 0, sh_a})
-		btn_fill := surface_color(th, ms.jump_hovered ? 4 : 3)
-		btn_fill[3] = min(1.0, max(btn_fill[3], th.dark ? f32(0.95) : f32(0.98))) * jump_a
-		btn_bdr := th.border_strong
-		btn_bdr[3] *= jump_a
-		draw_rect(dl, br, btn_fill, rad, btn_bdr, 1.0)
+		jump_glass := glass_enabled() && !glass_workspace_covered()
+		jump_tok: Glass_Token
+		if jump_glass {
+			jump_tok = glass_surface_begin(dl, GLASS_ID_JUMP_BTN, br, rad, alpha = jump_a, interactive = true, merge_group = 1)
+		} else {
+			sh_a := (th.dark ? f32(0.22) : f32(0.08)) * jump_a
+			draw_shadow(dl, br, rad, 8.0, 2.0, Color{0, 0, 0, sh_a})
+			btn_fill := surface_color(th, ms.jump_hovered ? 4 : 3)
+			btn_fill[3] = min(1.0, max(btn_fill[3], th.dark ? f32(0.95) : f32(0.98))) * jump_a
+			btn_bdr := th.border_strong
+			btn_bdr[3] *= jump_a
+			draw_rect(dl, br, btn_fill, rad, btn_bdr, 1.0)
+		}
 
 		ico_col := ms.jump_hovered ? th.text : th.text_secondary
 		ico_col[3] *= jump_a
 		draw_ui_icon(dl, .Arrow_Down, br.x + br.w * 0.5, br.y + br.h * 0.5, 14.5, ico_col)
+		if jump_glass do glass_surface_end(dl, jump_tok)
 	}
 
 	return anim, cursor_pointer

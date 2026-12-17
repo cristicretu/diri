@@ -642,7 +642,17 @@ feature_tips_draw :: proc(dl: ^Draw_List, app: ^App_State, th: ^Theme, mx, my: f
 	}
 
 	action_hov := !blocked && f.card_hov && !f.close_hov && ft_actionable(tip_id)
-	ft_draw_surface_alpha(dl, r, FT_CARD_R, th, a, action_hov)
+	ft_glass := glass_enabled() && !glass_workspace_covered()
+	ft_tok: Glass_Token
+	if ft_glass {
+		ft_tok = glass_surface_begin(dl, GLASS_ID_FEATURE_TIP, r, FT_CARD_R, alpha = a)
+		if action_hov {
+			draw_rect(dl, r, ft_a(th.hover_fill, a * 0.65), FT_CARD_R)
+		}
+	} else {
+		ft_draw_surface_alpha(dl, r, FT_CARD_R, th, a, action_hov)
+	}
+	defer if ft_glass do glass_surface_end(dl, ft_tok)
 
 	// Left: miniature procedural gesture stage.
 	stage := Rect{r.x + FT_PAD, r.y + (r.h - FT_STAGE_H) * 0.5, FT_STAGE_W, FT_STAGE_H}

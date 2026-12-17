@@ -5,6 +5,7 @@ import "core:strings"
 // ── The composer @ picker: agents and project files, one list with a section per kind ──
 
 MENTION_PICKER_ROWS :: 8
+MENTION_POPUP_MAX_H :: f32(316.0) // Fixed cap so scrolling/arrowing never resizes the glass view
 MENTION_AGENTS_WITH_FILES :: 4 // agents kept when files also match, so both sections show
 
 mention_path :: proc(p: ^$T/Mention_Path) -> string {
@@ -78,14 +79,16 @@ draw_mention_autocomplete_popup :: proc(
 	mouse_released: bool = false,
 ) -> (clicked_idx: int, anim: bool) {
 	clicked_idx = -1
-	st.open_sp.target = (st.open && st.candidate_count > 0) ? 1.0 : 0.0
-	anim = spring_step(&st.open_sp, dt, 0.14)
-	alpha := clamp(st.open_sp.value, 0.0, 1.0)
 	for i in 0 ..< MENTION_POPUP_MAX do st.item_rects[i] = {}
-	if alpha < 0.02 || st.candidate_count <= 0 {
+	if !st.open || st.candidate_count <= 0 {
+		st.open_sp = spring_init(0.0)
 		st.popup_rect = {}
-		return -1, anim
+		return -1, false
 	}
+	// Keyboard-triggered autocomplete (@, /, #) opens instantaneously on Frame 1 at full opacity
+	// and final geometry (zero 200ms first-open fade/scale or multi-frame NSGlassEffectView resize).
+	st.open_sp = spring_init(1.0)
+	alpha := f32(1.0)
 
 	first_kind := mention_candidate_kind(&st.candidates[0])
 	multi_kind := false
@@ -95,71 +98,148 @@ draw_mention_autocomplete_popup :: proc(
 			break
 		}
 	}
-	first := clamp(st.selected - (MENTION_PICKER_ROWS - 1), 0, max(0, st.candidate_count - MENTION_PICKER_ROWS))
-	last := min(st.candidate_count, first + MENTION_PICKER_ROWS)
 
 	row_h: f32 = 32.0
 	hdr_h: f32 = 24.0
 	pad: f32 = 6.0
-	content_h: f32 = 0
-	for i in first ..< last {
+	// Lay out the ENTIRE candidate list once so popup height stays fixed while scrolling or
+	// arrowing across sections.
+	item_y: [MENTION_POPUP_MAX]f32
+	item_top: [MENTION_POPUP_MAX]f32
+	has_hdr: [MENTION_POPUP_MAX]bool
+	total_h: f32 = 0
+	for i in 0 ..< st.candidate_count {
 		k := mention_candidate_kind(&st.candidates[i])
-		if multi_kind && (i == first || k != mention_candidate_kind(&st.candidates[i - 1])) do content_h += hdr_h
-		content_h += row_h
-	}
-	pop_w := clamp(anchor_r.w * 0.65, 280.0, 420.0)
-	if first_kind == .Command || first_kind == .PR do pop_w = clamp(anchor_r.w * 0.8, 320.0, 560.0)
-	pop_h := content_h + pad * 2.0
-	pop_r := Rect{anchor_r.x + 8.0, anchor_r.y - pop_h - 8.0, pop_w, pop_h}
-	sr := rect_scale_center(pop_r, 0.96 + 0.04 * alpha)
-	st.popup_rect = sr
-
-	sh_a := (th.dark ? f32(0.46) : f32(0.12)) * alpha
-	draw_shadow(dl, sr, 12.0, 22.0, 8.0, Color{0, 0, 0, sh_a})
-	bg := surface_color(th, 4); bg[3] *= alpha
-	bdr := th.border_strong; bdr[3] *= alpha
-	draw_rect(dl, sr, bg, 12.0, bdr, 1.0)
-	old := clip_push(dl, sr)
-	defer dl.clip = old
-
-	// Rows (and section headers when multiple kinds are listed).
-	hov_idx := -1
-	y := sr.y + pad
-	hcol := th.text_muted; hcol[3] *= alpha
-	for i in first ..< last {
-		c := &st.candidates[i]
-		k := mention_candidate_kind(c)
-		if multi_kind && (i == first || k != mention_candidate_kind(&st.candidates[i - 1])) {
+		top_y := total_h
+		if multi_kind && (i == 0 || k != mention_candidate_kind(&st.candidates[i - 1])) {
 			lbl := mention_kind_section_label(g_app.locale, k)
 			if len(lbl) > 0 {
-				draw_text_centered_y(dl, lbl, sr.x + 14.0, Rect{sr.x, y + 2.0, sr.w, hdr_h}, 11.0, hcol, .Medium)
-				y += hdr_h
+				has_hdr[i] = true
+				total_h += hdr_h
 			}
 		}
-		ir := Rect{sr.x + pad, y, sr.w - pad * 2.0, row_h}
-		st.item_rects[i] = ir
-		if rect_contains(ir, mx, my) {
+		item_top[i] = top_y
+		item_y[i] = total_h
+		total_h += row_h
+	}
+
+	pop_w := clamp(anchor_r.w * 0.65, 280.0, 420.0)
+	if first_kind == .Command || first_kind == .PR do pop_w = clamp(anchor_r.w * 0.8, 320.0, 560.0)
+	pop_h := min(total_h + pad * 2.0, MENTION_POPUP_MAX_H)
+	pop_r := Rect{anchor_r.x + 8.0, max(8.0, anchor_r.y - pop_h - 8.0), pop_w, pop_h}
+	sr := pop_r
+	st.popup_rect = sr
+
+	vp_h := max(row_h, sr.h - pad * 2.0)
+	st.scroll_max = max(0.0, total_h - vp_h)
+	st.selected = clamp(st.selected, 0, st.candidate_count - 1)
+	if st.ensure_visible {
+		sel_top := item_top[st.selected]
+		sel_bot := item_y[st.selected] + row_h
+		if sel_top < st.scroll_y {
+			st.scroll_y = sel_top
+		} else if sel_bot > st.scroll_y + vp_h {
+			st.scroll_y = sel_bot - vp_h
+		}
+		st.ensure_visible = false
+	}
+	st.scroll_y = clamp(st.scroll_y, 0.0, st.scroll_max)
+
+	mn_glass := glass_enabled() && !glass_workspace_covered()
+	mn_tok: Glass_Token
+	if mn_glass {
+		mn_tok = glass_surface_begin(dl, GLASS_ID_MENTION, sr, 12.0, alpha = alpha)
+	} else {
+		sh_a := (th.dark ? f32(0.46) : f32(0.12)) * alpha
+		draw_shadow(dl, sr, 12.0, 22.0, 8.0, Color{0, 0, 0, sh_a})
+		bg := surface_color(th, 4); bg[3] *= alpha
+		bdr := th.border_strong; bdr[3] *= alpha
+		draw_rect(dl, sr, bg, 12.0, bdr, 1.0)
+	}
+	defer if mn_glass do glass_surface_end(dl, mn_tok)
+
+	vp_r := Rect{sr.x, sr.y + pad, sr.w, vp_h}
+	old_clip := clip_push(dl, vp_r)
+	defer dl.clip = old_clip
+
+	old_fade := dl.fade
+	if st.scroll_max > 1.0 {
+		top_k := u8(clamp(st.scroll_y / 14.0, 0.0, 1.0) * 255.0)
+		bot_k := u8(clamp((st.scroll_max - st.scroll_y) / 14.0, 0.0, 1.0) * 255.0)
+		dl.fade = Scroll_Fade{vp_r.y, vp_r.y + vp_r.h, 16.0, f32(u16(top_k) * 256 + u16(bot_k))}
+	}
+	defer dl.fade = old_fade
+
+	// Compute visible row rects & detect pointer hover inside the scroll viewport.
+	hov_idx := -1
+	in_vp := rect_contains(vp_r, mx, my)
+	row_w := sr.w - pad * 2.0 - (st.scroll_max > 1.0 ? 5.0 : 0.0)
+	for i in 0 ..< st.candidate_count {
+		ry := vp_r.y + item_y[i] - st.scroll_y
+		if ry + row_h <= vp_r.y || ry >= vp_r.y + vp_r.h do continue
+		ir := Rect{sr.x + pad, ry, row_w, row_h}
+		hit_ir := rect_intersect(ir, vp_r)
+		st.item_rects[i] = hit_ir
+		if in_vp && rect_contains(hit_ir, mx, my) {
 			hov_idx = i
 			if mouse_released do clicked_idx = i
 		}
-		y += row_h
 	}
-	hi := hov_idx >= 0 ? hov_idx : st.selected
-	if hi >= first && hi < last {
-		fluid_hover_target(&st.hover, st.item_rects[hi], true)
-	} else {
-		fluid_hover_target(&st.hover, {}, false)
-	}
-	anim |= fluid_hover_step(&st.hover, dt)
-	hc := th.active_fill; hc[3] *= alpha
-	draw_fluid_hover(dl, &st.hover, hc, 8.0)
 
+	ptr_moved := (mx != st.last_mx || my != st.last_my) && mx > -1e5
+	st.last_mx = mx
+	st.last_my = my
+	if ptr_moved {
+		st.key_nav = false
+		if hov_idx >= 0 {
+			st.selected = hov_idx
+		}
+	}
+
+	// `st.selected` is always the single source of truth so arrow keys never fight a stationary cursor.
+	sel_ry := vp_r.y + item_y[st.selected] - st.scroll_y
+	sel_vis := sel_ry + row_h > vp_r.y && sel_ry < vp_r.y + vp_r.h
+	if sel_vis {
+		sel_r := Rect{sr.x + pad, sel_ry, row_w, row_h}
+		if st.key_nav || !st.hover.active {
+			// Instant zero-lag snap on Up/Down arrow keys (zero trailing spring frames).
+			st.hover.x = spring_init(sel_r.x)
+			st.hover.y = spring_init(sel_r.y)
+			st.hover.w = spring_init(sel_r.w)
+			st.hover.h = spring_init(sel_r.h)
+			st.hover.opacity = spring_init(1.0)
+			st.hover.active = true
+		} else {
+			fluid_hover_target(&st.hover, sel_r, true)
+			anim |= spring_step(&st.hover.x, dt, 0.035)
+			anim |= spring_step(&st.hover.y, dt, 0.035)
+			anim |= spring_step(&st.hover.w, dt, 0.035)
+			anim |= spring_step(&st.hover.h, dt, 0.035)
+			anim |= spring_step(&st.hover.opacity, dt, 0.05)
+		}
+		hc := th.active_fill; hc[3] *= alpha
+		draw_fluid_hover(dl, &st.hover, hc, 8.0)
+	} else {
+		st.hover.active = false
+	}
+
+	hcol := th.text_muted; hcol[3] *= alpha
 	tcol := th.text; tcol[3] *= alpha
 	scol := th.text_muted; scol[3] *= alpha
 	icol := th.text_secondary; icol[3] *= alpha
-	for i in first ..< last {
+	for i in 0 ..< st.candidate_count {
 		c := &st.candidates[i]
-		ir := st.item_rects[i]
+		k := mention_candidate_kind(c)
+		if has_hdr[i] {
+			hy := vp_r.y + item_top[i] - st.scroll_y
+			if hy + hdr_h > vp_r.y && hy < vp_r.y + vp_r.h {
+				lbl := mention_kind_section_label(g_app.locale, k)
+				draw_text_centered_y(dl, lbl, sr.x + 14.0, Rect{sr.x, hy + 2.0, sr.w, hdr_h}, 11.0, hcol, .Medium)
+			}
+		}
+		ry := vp_r.y + item_y[i] - st.scroll_y
+		if ry + row_h <= vp_r.y || ry >= vp_r.y + vp_r.h do continue
+		ir := Rect{sr.x + pad, ry, row_w, row_h}
 		mid_y := ir.y + ir.h * 0.5
 		switch &it in c.payload {
 		case Mention_File:
@@ -230,6 +310,16 @@ draw_mention_autocomplete_popup :: proc(
 			smax := max(0, (ir.x + ir.w - 8.0) - sx)
 			if smax > 20.0 do draw_text_ellipsized(dl, sub, sx, ir, smax, 11.5, scol, .Regular)
 		}
+	}
+
+	// Whisper-thin scrollbar thumb when candidates overflow the fixed popup height.
+	if st.scroll_max > 1.0 && total_h > 1.0 {
+		dl.fade = {}
+		frac := clamp(vp_r.h / total_h, 0.16, 1.0)
+		th_h := max(22.0, vp_r.h * frac)
+		ty := vp_r.y + (st.scroll_y / st.scroll_max) * (vp_r.h - th_h)
+		sb_col := th.dark ? Color{1, 1, 1, 0.22 * alpha} : Color{0, 0, 0, 0.18 * alpha}
+		draw_rect(dl, Rect{sr.x + sr.w - 5.0, ty, 2.5, th_h}, sb_col, 1.25)
 	}
 	return clicked_idx, anim
 }

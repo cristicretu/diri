@@ -724,7 +724,12 @@ pr_picker_popup_sync :: proc(st: ^Mention_Popup_State, text: string, cursor_byte
 		mention_popup_close(st)
 		return true
 	}
-	if !st.open || string(st.query_buf[:st.query_len]) != q || st.trigger_start != trig do st.selected = 0
+	if !st.open || string(st.query_buf[:st.query_len]) != q || st.trigger_start != trig {
+		st.selected = 0
+		st.scroll_y = 0
+		st.ensure_visible = true
+		st.key_nav = false
+	}
 	st.open = true
 	st.trigger_start = trig
 	st.trigger_end = clamp(cursor_byte, trig, len(text))
@@ -733,7 +738,7 @@ pr_picker_popup_sync :: proc(st: ^Mention_Popup_State, text: string, cursor_byte
 	st.query_len = qn
 	st.candidate_count = cnt
 	st.selected = clamp(st.selected, 0, cnt - 1)
-	st.open_sp.target = 1.0
+	st.open_sp = spring_init(1.0)
 	return true
 }
 
