@@ -256,7 +256,7 @@ test_chat_error_card_frames :: proc(t: ^testing.T) {
 	testing.expect(t, len(card().lines) > CHAT_ERROR_LINES && card().h > folded)
 	testing.expect_value(t, card().lines[len(card().lines) - 1].end, len(CE_LONG)) // to the last byte
 	ce_parity(t, "open")
-	testing.expect(t, g_app.follow_chat_bottom && ce_has(.Dismiss) && ce_has(.Retry), "all of it on screen")
+	testing.expect(t, chat_following(&g_app.chat_follow) && ce_has(.Dismiss) && ce_has(.Retry), "all of it on screen")
 	testing.expect(t, strings.has_prefix(live().last_error[card().lines[2].start:], "    at Object"), "indent kept")
 	sc_shot("03-open-dark")
 	g_app.dark_mode = false

@@ -431,7 +431,7 @@ msg_actions_selection_bar :: proc(dl: ^Draw_List, app: ^App_State, vp: Rect, th:
 	if blocked || sel.dragging do return
 	x0, y0, _, _, ok := words_selection_bounds(sel)
 	if !ok do return
-	sy := y0 - chat_active_scroll(app).offset
+	sy := y0 - scroll_shown(chat_active_scroll(app))
 	bw: f32 = 3 * (MSG_ACT_BTN + 2) + 6
 	bh: f32 = MSG_ACT_BTN + 6
 	bx := clamp(x0 - 6, vp.x + 4, vp.x + vp.w - bw - 4)

@@ -3113,8 +3113,9 @@ static NSPoint g_middle_down;
 - (void)scrollWheel:(NSEvent *)e {
     NSPoint p = [self localPt:e];
     int32_t precise = e.hasPreciseScrollingDeltas ? 1 : 0;
-    // Trackpad gives pixel deltas (1.8x snappy); mouse wheels give discrete line notches (* 28pt)
-    float mult = (precise ? 1.8f : 28.0f) / g_ui_zoom;
+    // A trackpad's deltas are points already: content moves exactly as far as the fingers, at any
+    // zoom. Mouse wheels give discrete line notches (* 28 pt).
+    float mult = (precise ? 1.0f : 28.0f) / g_ui_zoom;
     float dx = (float)e.scrollingDeltaX * mult;
     float dy = (float)e.scrollingDeltaY * mult;
     // Trackpad gesture phase, for swipes on sidebar rows (sidebar_swipe.odin). MayBegin (fingers
@@ -3125,6 +3126,7 @@ static NSPoint g_middle_down;
     else if (e.phase & NSEventPhaseEnded) phase = DIRI_SCROLL_PHASE_ENDED;
     else if (e.phase & NSEventPhaseCancelled) phase = DIRI_SCROLL_PHASE_CANCELLED;
     else if (e.phase != NSEventPhaseNone) phase = DIRI_SCROLL_PHASE_CHANGED;
+    else if (!precise) phase = DIRI_SCROLL_PHASE_NOTCH;
     // Coalesce consecutive scroll events already queued before next frame, never across a phase change
     DiriEvent *last = diri_evq_last(&_evq, DIRI_EV_SCROLL);
     if (last && last->key == precise && last->phase == phase) {

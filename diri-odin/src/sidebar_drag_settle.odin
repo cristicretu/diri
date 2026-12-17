@@ -31,7 +31,7 @@ sb_settle_target :: proc(app: ^App_State, sg: ^Sidebar_Geom, d: ^Sidebar_Drag_St
 
 // Let go: from where it is drawn now to its slot.
 sb_settle_begin :: proc(app: ^App_State, sg: ^Sidebar_Geom, d: ^Sidebar_Drag_State) {
-	off := app.sidebar_scroll.offset
+	off := scroll_shown(&app.sidebar_scroll)
 	tx, ty, ok := sb_settle_target(app, sg, d)
 	if !ok do tx, ty = d.base_x, d.cur_y
 	d.active, d.detached, d.settling = false, false, true
@@ -49,7 +49,7 @@ sb_settle_hand_over :: proc(app: ^App_State) {
 // Once a frame, with this frame's layout and scroll offset. True while it moves; cleared when there.
 sb_settle_step :: proc(app: ^App_State, sg: ^Sidebar_Geom, d: ^Sidebar_Drag_State, dt: f32) -> bool {
 	if !d.settling do return false
-	off := app.sidebar_scroll.offset
+	off := scroll_shown(&app.sidebar_scroll)
 	if tx, ty, ok := sb_settle_target(app, sg, d); ok do d.settle_x_sp.target, d.settle_y_sp.target = tx, ty + off
 	moving := spring_step(&d.lift_sp, dt, 0.12)
 	moving |= spring_step(&d.settle_x_sp, dt, 0.14, eps = SPRING_EPS_PX)

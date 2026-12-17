@@ -289,10 +289,11 @@ sched_page_draw :: proc(dl: ^Draw_List, app: ^App_State, sheet: Rect, top: f32, 
 	// Content
 	u.in_head = false
 	vp := u.view_r
-	u.sa.offset = clamp(u.sa.offset, 0, max(0, u.sa.content_h - vp.h))
+	scroll_area_clamp(&u.sa, vp.h)
+	moving := scroll_area_step(&u.sa, vp.h, dt)
 	dl.clip = rect_intersect(old.w > 0 ? old : sheet, vp)
 	fade := scroll_fade_push(dl, vp, u.sa.offset, u.sa.content_h)
-	y := vp.y + 8 - u.sa.offset
+	y := vp.y + 8 - scroll_shown(&u.sa)
 	h: f32
 	a: bool
 	#partial switch u.page {
@@ -304,6 +305,7 @@ sched_page_draw :: proc(dl: ^Draw_List, app: ^App_State, sheet: Rect, top: f32, 
 	u.sa.content_h = h + 48
 	dl.fade = fade
 	dl.clip = sheet
+	anim |= moving
 	anim |= draw_overlay_scrollbar(dl, vp, &u.sa, mx, my, th, dt)
 	if u.page == .Edit do anim |= sched_ed_popup_draw(dl, app, sheet, th, mx, my, now, dt)
 	sched_d1_prompt_draw(dl, sheet, loc, th, mx, my) // diri1_sched_ask.odin
@@ -542,7 +544,7 @@ sched_event :: proc(app: ^App_State, ev: Event) -> bool {
 	case .Scroll:
 		if !inside do return false
 		if u.page == .Edit && sched_ed_wheel(ev) do return true
-		scroll_area_wheel(&u.sa, ev.dy, u.view_r.h)
+		scroll_area_wheel(&u.sa, ev.dy, u.view_r.h, ev.phase)
 		g_sched_list.keys = false
 		return true
 

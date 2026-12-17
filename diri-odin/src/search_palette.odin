@@ -685,14 +685,7 @@ search_apply_pending_jump :: proc(app: ^App_State, tid: string, vp_h: f32) -> bo
 	g_search.jump_active = false
 	max_off := max(0.0, app.chat_scroll.content_h - vp_h)
 	target := clamp(g_search.jump_y - 16.0, 0.0, max_off)
-	app.chat_scroll.offset = target
-	app.auto_scroll_chat = false
-	app.follow_chat_bottom = target >= max_off - 0.5
-	app.msg_scroller.scroll_target_active = false
-	if app.active_agent >= 0 && app.active_agent < app.agent_count {
-		app.agents[app.active_agent].saved_scroll_offset = target
-		app.agents[app.active_agent].has_saved_scroll = true
-	}
+	chat_follow_show(app, target, target >= max_off - 0.5) // chat_follow.odin
 	return true
 }
 

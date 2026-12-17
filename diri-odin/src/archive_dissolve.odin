@@ -275,7 +275,7 @@ ad_frame_end :: proc(app: ^App_State, th: ^Theme) -> bool {
 			p := clamp((g_ad.t - r.delay) / AD_FRONT_S, 0, 1)
 			if p <= 0 do continue
 			o := buf[n * 8:]
-			o[0], o[1], o[2], o[3] = r.rect.x, r.rect.y - app.sidebar_scroll.offset, r.rect.w, r.rect.h
+			o[0], o[1], o[2], o[3] = r.rect.x, r.rect.y - scroll_shown(&app.sidebar_scroll), r.rect.w, r.rect.h
 			o[4], o[5] = f32(r.q0), f32(r.q1)
 			o[6], o[7] = p, f32(r.seed % 1000) / 1000
 			n += 1
@@ -378,7 +378,7 @@ ad_draw_grains :: proc(dl: ^Draw_List, sg: ^Sidebar_Geom, app: ^App_State, th: ^
 		r := &g_ad.rows[k]
 		if !r.grains || !r.placed do continue
 		for j in 0 ..< AD_GRAINS {
-			g, ok := ad_grain(r, j, g_ad.t, g_ad.arrive, app.sidebar_scroll.offset, target, ember)
+			g, ok := ad_grain(r, j, g_ad.t, g_ad.arrive, scroll_shown(&app.sidebar_scroll), target, ember)
 			if !ok do continue
 			s := g.size
 			draw_rect(dl, Rect{g.x - s * 0.5, g.y - s * 0.5, s, s}, g.color, s * 0.3)

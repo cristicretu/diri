@@ -62,9 +62,9 @@ drawn_hits_check :: proc(app: ^App_State, split: int, w, h: f32) {
 	if drawn_for_now(app, split, w, h) != g_drawn_for do drawn_hits_forget(app)
 }
 
-// The pointer's y where the chat's hits were drawn. `at_draw` is the chat's offset when events began:
-// a scroll among them moved the text by the difference since.
+// The pointer's y where the chat's hits were drawn. `at_draw` is where the chat was scrolled to when
+// events began, stretch included (scroll_shown): a scroll among them moved the text by the difference.
 drawn_chat_y :: proc(app: ^App_State, vp: Rect, at_draw, x, y: f32) -> f32 {
 	if !rect_contains(vp, x, y) || layer_at(app, x, y) != .Sheet do return y
-	return y + (chat_active_scroll(app).offset - at_draw)
+	return y + (scroll_shown(chat_active_scroll(app)) - at_draw)
 }

@@ -180,6 +180,7 @@ Diff_View :: struct {
 	confirm_file:    i32,
 	confirm_hunk:    i32,
 	nav:             Diff_Nav, // where the keyboard is (diff_nav.odin)
+	anchor:          Diff_Anchor, // what is being read (diff_anchor.odin)
 	// Source thread run tracking (refresh when a run ends)
 	src_running: bool,
 	pf_agent:   [160]u8,
@@ -224,6 +225,7 @@ diff_view_on_result :: proc(old, r: ^Diff_Result) {
 		g_dv.dirty = true
 		g_dv.scroll.offset = 0
 		g_dv.list.offset = 0
+		g_dv.anchor = {}
 		diff_find_invalidate(&g_df)
 	}
 }
@@ -263,6 +265,7 @@ dv_show_cached :: proc() {
 	v.hscroll = 0
 	v.sel = {}
 	v.nav = {}
+	v.anchor = {}
 	v.editing = false
 	v.confirm_kind = .None
 	v.stage_hit_count = 0
@@ -690,6 +693,7 @@ diff_view_build_rows :: proc(v: ^Diff_View, width: f32) {
 	append(&v.row_y, y)
 	v.scroll.content_h = y
 	diff_view_sel_rows(v)
+	if nav_y < 0 || !v.nav.mark do diff_anchor_restore(v) // else the row the keyboard is on keeps its place
 	diff_nav_after_build(v, nav_y)
 	dv_apply_pending_jump(v)
 }
@@ -1350,22 +1354,24 @@ diff_view_draw :: proc(dl: ^Draw_List, th: ^Theme, app: ^App_State, pane: Rect, 
 	diff_find_refresh(&g_df, v)
 	anim |= diff_nav_step(v, dt)
 	p := &v.res.patch
-	first_vis := diff_first_visible_row(v.row_y[:], v.scroll.offset)
+	anim |= scroll_area_step(&v.scroll, body.h, dt)
+	first_vis := diff_first_visible_row(v.row_y[:], scroll_shown(&v.scroll))
 	cur_file := diff_nav_file(v)
 	if list_w > 0 && v.scope != .Commits {
 		lr := Rect{pane.x, pane.y + DIFF_TOOLBAR_H + 4, list_w, pane.h - DIFF_TOOLBAR_H - 10}
 		v.list_r = lr
 		dv_ctree_refresh(v)
 		v.list.content_h = f32(len(v.crows)) * FV_ROW_H + 8
-		scroll_area_wheel(&v.list, 0, lr.h)
+		scroll_area_clamp(&v.list, lr.h)
+		anim |= scroll_area_step(&v.list, lr.h, dt)
 		hov_list := !blocked && rect_contains(lr, mx, my)
 		lold := clip_push(dl, lr)
-		first := max(0, int(v.list.offset / FV_ROW_H) - 1)
+		first := max(0, int(scroll_shown(&v.list) / FV_ROW_H) - 1)
 		last := min(len(v.crows), first + int(lr.h / FV_ROW_H) + 3)
 		for i in first ..< last {
 			row := v.crows[i]
 			n := &v.ctree.nodes[row.node]
-			r := Rect{lr.x, lr.y + f32(i) * FV_ROW_H - v.list.offset, list_w, FV_ROW_H}
+			r := Rect{lr.x, lr.y + f32(i) * FV_ROW_H - scroll_shown(&v.list), list_w, FV_ROW_H}
 			if n.entry < 0 {
 				fv_draw_tree_row(dl, th, r, row.depth, row.name, "", true, !v.ccollapsed[dv_key(v, n.path)], 0, 0, 0, false, false, hov_list && rect_contains(r, mx, my), hov_list)
 				continue
@@ -1381,7 +1387,7 @@ diff_view_draw :: proc(dl: ^Draw_List, th: ^Theme, app: ^App_State, pane: Rect, 
 	}
 
 	// Body
-	scroll_area_wheel(&v.scroll, 0, body.h) // clamp after resize / rebuild
+	v.scroll.offset = scroll_anchor_clamp(&v.anchor.at, v.scroll.offset, v.scroll.content_h - body.h) // after a resize
 	bold := clip_push(dl, body)
 	dc := diff_colors(th)
 	mw := measure_text("0", DIFF_CODE_PT, .Mono)
@@ -1400,17 +1406,17 @@ diff_view_draw :: proc(dl: ^Draw_List, th: ^Theme, app: ^App_State, pane: Rect, 
 	v.hscroll = clamp(v.hscroll, 0, max_h)
 	hover_row := -1
 	if !blocked && rect_contains(body, mx, my) {
-		hover_row = diff_first_visible_row(v.row_y[:], v.scroll.offset + (my - body.y))
+		hover_row = diff_first_visible_row(v.row_y[:], scroll_shown(&v.scroll) + (my - body.y))
 	}
 	v.plus_r = {}
 	v.plus_row = -1
 	v.edit_ok_r, v.edit_cancel_r, v.edit_in_r = {}, {}, {}
 
 	i := first_vis
-	bottom := v.scroll.offset + body.h
+	bottom := scroll_shown(&v.scroll) + body.h
 	for ; i < len(v.rows) && v.row_y[i] < bottom; i += 1 {
 		row := v.rows[i]
-		y := body.y + v.row_y[i] - v.scroll.offset
+		y := body.y + v.row_y[i] - scroll_shown(&v.scroll)
 		rh := row.h
 		r := Rect{body.x, y, body.w, rh}
 		f := &p.files[row.file]
@@ -1587,7 +1593,7 @@ diff_view_draw :: proc(dl: ^Draw_List, th: ^Theme, app: ^App_State, pane: Rect, 
 			if k == .Line || k == .Ctx || k == .Split do pr = hover_row
 		}
 		if pr >= 0 && pr < len(v.rows) {
-			py := body.y + v.row_y[pr] - v.scroll.offset
+			py := body.y + v.row_y[pr] - scroll_shown(&v.scroll)
 			px := body.x + gutter + 7
 			if split && v.sel.active && v.sel.side == DIFF_SIDE_NEW do px += half
 			if split && !v.sel.active && mx > body.x + half do px += half
@@ -1605,7 +1611,7 @@ diff_view_draw :: proc(dl: ^Draw_List, th: ^Theme, app: ^App_State, pane: Rect, 
 		hr := Rect{body.x, body.y, body.w, DIFF_ROW_FILE_H}
 		// Push it up as the next file's header arrives.
 		if nf := int(fi) + 1; nf < len(v.file_row) {
-			next_y := body.y + v.row_y[v.file_row[nf]] - v.scroll.offset
+			next_y := body.y + v.row_y[v.file_row[nf]] - scroll_shown(&v.scroll)
 			if next_y < hr.y + hr.h do hr.y = next_y - hr.h
 		}
 		anim |= dv_draw_file_header(dl, th, v, fi, &p.files[fi], hr, mx, my, blocked)
@@ -1615,6 +1621,7 @@ diff_view_draw :: proc(dl: ^Draw_List, th: ^Theme, app: ^App_State, pane: Rect, 
 		draw_text_right(dl, "Diff cut off at 16 MB", Rect{body.x, body.y + body.h - 22, body.w, 20}, 24, 11.0, th.text_muted)
 	}
 	if g_df.open do diff_find_draw_bar(dl, th, app, &g_df, body, mx, my, focused, blocked, out_ime_rect)
+	diff_anchor_frame(v)
 	anim |= draw_overlay_scrollbar(dl, body, &v.scroll, mx, my, th, dt)
 	if git_h > 0 do anim |= diff_git_draw_bar(dl, th, app, git_r, diff_view_tid(), mx, my, focused, blocked, out_ime_rect)
 	else do g_dga.bar_r = {}
@@ -1766,7 +1773,7 @@ dv_draw_file_header :: proc(dl: ^Draw_List, th: ^Theme, v: ^Diff_View, fi: i32, 
 @(private = "file")
 dv_hit_line :: proc(v: ^Diff_View, x, y: f32) -> (row: int, side: u8, no: i32, ok: bool) {
 	if v.res == nil || len(v.rows) == 0 do return
-	ri := diff_first_visible_row(v.row_y[:], v.scroll.offset + (y - v.body_r.y))
+	ri := diff_first_visible_row(v.row_y[:], scroll_shown(&v.scroll) + (y - v.body_r.y))
 	if ri < 0 || ri >= len(v.rows) do return
 	r := v.rows[ri]
 	o, n := dv_row_nos(v, r)
@@ -1881,11 +1888,11 @@ diff_view_event :: proc(app: ^App_State, ev: Event) -> bool {
 	case .Scroll:
 		if !in_pane do return false
 		if v.scope == .Commits && g_dc.list_r.w > 0 && rect_contains(g_dc.list_r, ev.x, ev.y) {
-			scroll_area_wheel(&g_dc.scroll, ev.dy, g_dc.list_r.h)
+			scroll_area_wheel(&g_dc.scroll, ev.dy, g_dc.list_r.h, ev.phase)
 		} else if rect_contains(v.list_r, ev.x, ev.y) {
-			scroll_area_wheel(&v.list, ev.dy, v.list_r.h)
+			scroll_area_wheel(&v.list, ev.dy, v.list_r.h, ev.phase)
 		} else {
-			scroll_area_wheel(&v.scroll, ev.dy, v.body_r.h)
+			scroll_area_wheel(&v.scroll, ev.dy, v.body_r.h, ev.phase)
 			if abs(ev.dx) > 0.01 do v.hscroll = max(0, v.hscroll - ev.dx)
 		}
 		return true
@@ -1952,7 +1959,7 @@ diff_view_event :: proc(app: ^App_State, ev: Event) -> bool {
 		g_df.focused = false
 		if v.list_r.w > 0 && rect_contains(v.list_r, ev.x, ev.y) {
 			dv_ctree_refresh(v)
-			i := int((ev.y - v.list_r.y + v.list.offset) / FV_ROW_H)
+			i := int((ev.y - v.list_r.y + scroll_shown(&v.list)) / FV_ROW_H)
 			if i >= 0 && i < len(v.crows) {
 				n := &v.ctree.nodes[v.crows[i].node]
 				if n.entry < 0 {
@@ -2021,7 +2028,7 @@ diff_view_event :: proc(app: ^App_State, ev: Event) -> bool {
 		}
 		if v.plus_r.w > 0 && rect_contains(v.plus_r, ev.x, ev.y) {
 			if !v.sel.active || v.plus_row != v.sel.row_hi {
-				if ri, side, no, ok := dv_hit_line(v, ev.x, v.body_r.y + v.row_y[v.plus_row] - v.scroll.offset + 2); ok {
+				if ri, side, no, ok := dv_hit_line(v, ev.x, v.body_r.y + v.row_y[v.plus_row] - scroll_shown(&v.scroll) + 2); ok {
 					_ = ri
 					v.sel = Diff_Sel{active = true, file = v.rows[v.plus_row].file, side = side, anchor = no, head = no}
 					if v.layout == .Split && ev.x > v.body_r.x + v.half_w {
@@ -2033,7 +2040,7 @@ diff_view_event :: proc(app: ^App_State, ev: Event) -> bool {
 			dv_begin_comment(v)
 			return true
 		}
-		ri := diff_first_visible_row(v.row_y[:], v.scroll.offset + (ev.y - v.body_r.y))
+		ri := diff_first_visible_row(v.row_y[:], scroll_shown(&v.scroll) + (ev.y - v.body_r.y))
 		if ri < 0 || ri >= len(v.rows) do return true
 		row := v.rows[ri]
 		p := &v.res.patch
@@ -2050,8 +2057,10 @@ diff_view_event :: proc(app: ^App_State, ev: Event) -> bool {
 			key := dv_key(v, diff_file_display_path(f), g.k)
 			ex := v.expand[key]
 			bx := v.body_r.x + 8
+			up := ev.x < bx + 20 && int(g.k) < f.hunk_count
+			diff_anchor_hold_gap(v, ri, up)
 			switch {
-			case ev.x < bx + 20 && int(g.k) < f.hunk_count:
+			case up:
 				ex[1] += DIFF_EXPAND_STEP
 			case ev.x >= bx + 20 && ev.x < bx + 40 && g.k > 0:
 				ex[0] += DIFF_EXPAND_STEP
@@ -2065,7 +2074,7 @@ diff_view_event :: proc(app: ^App_State, ev: Event) -> bool {
 			c := &g_diff_comments.comments[row.a]
 			_ = c
 			cw := min(v.body_r.w - v.gutter_w - 24, 680)
-			xr := Rect{v.body_r.x + v.gutter_w + 8 + cw - 26, v.body_r.y + v.row_y[ri] - v.scroll.offset + 10, 20, 20}
+			xr := Rect{v.body_r.x + v.gutter_w + 8 + cw - 26, v.body_r.y + v.row_y[ri] - scroll_shown(&v.scroll) + 10, 20, 20}
 			if rect_contains(xr, ev.x, ev.y) {
 				diff_comments_remove(&g_diff_comments, int(row.a))
 				v.dirty = true

@@ -110,7 +110,7 @@ test_hits_follow_what_moves_under_the_pointer :: proc(t: ^testing.T) {
 	scroll := chat_active_scroll(&g_app)
 	if !testing.expect(t, scroll.offset > 400, "the chat is long and read at its end") do return
 	scroll.offset -= 300
-	g_app.auto_scroll_chat = false
+	g_app.chat_follow.mode = Chat_Read{}
 	sc_settle(10)
 	at, ok := fh_copy(SC_TEST_H * 0.3, 0)
 	if !testing.expect(t, ok, "a Copy button is on screen") do return
@@ -202,6 +202,10 @@ test_hits_follow_what_moves_under_the_pointer :: proc(t: ^testing.T) {
 	now := chat_active_scroll(&g_app).offset
 	testing.expect_value(t, drawn_chat_y(&g_app, vp, now - 40, 400, 200), 240)
 	testing.expect_value(t, drawn_chat_y(&g_app, vp, now - 40, 400, 700), 700) // below the chat
+	now_sa := chat_active_scroll(&g_app)
+	now_sa.over = 25 // stretched past an end, the text is drawn that much further
+	testing.expect_value(t, drawn_chat_y(&g_app, vp, now - 40, 400, 200), 265)
+	now_sa.over = 0
 	saved_open, saved_peek, saved_r := g_app.sidebar_open, g_app.sidebar_peeking, g_layers.peek_r
 	g_app.sidebar_open, g_app.sidebar_peeking, g_layers.peek_r = false, true, Rect{0, 0, 500, 760}
 	testing.expect_value(t, drawn_chat_y(&g_app, vp, now - 40, 400, 200), 200) // on the peeking sidebar
