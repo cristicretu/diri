@@ -451,7 +451,7 @@ sbg_fingerprint_dyn :: proc(app: ^App_State) -> u64 {
 	h := u64(0x84222325cbf29ce4)
 	for i in 0 ..< app.agent_count {
 		a := &app.agents[i]
-		h = fnv(h, u64(resolve_agent_status(a)) | u64(a.is_thinking) << 8)
+		h = fnv(h, u64(resolve_agent_status(a)) | u64(row_working(a)) << 8)
 		h = fnv(h, u64(a.sort_ts))
 		h = fnv(h, u64(a.status_failed_at))
 	}
@@ -572,7 +572,7 @@ sbg_rebuild :: proc(app: ^App_State, now: i64) {
 		if v, ok := ui_view_get(&app.ui_view, id); ok {
 			f := Sbg_Facts{
 				status      = resolve_agent_status(a),
-				working     = a.is_thinking,
+				working     = row_working(a),
 				failed_at   = a.status_failed_at,
 				run_started = run_started,
 				visible     = is_agent_visible(app, i),
@@ -711,7 +711,7 @@ sbg_rides :: proc(app: ^App_State, i, p: int) -> bool {
 sbg_quiet_since :: proc(app: ^App_State, i: int, at: i64, depth: int) -> bool {
 	c := &app.sbg
 	a := &app.agents[i]
-	if a.pinned || a.is_thinking || a.needs_attention do return false
+	if a.pinned || row_working(a) || a.needs_attention do return false
 	#partial switch resolve_agent_status(a) {
 	case .Awaiting_Input, .Plan_Ready: return false
 	}
@@ -828,7 +828,7 @@ sbg_settle :: proc(app: ^App_State, idx: int, animate := false) {
 	a := &app.agents[idx]
 	_ = ad_begin(app, idx) // archive_dissolve.odin: the row crumbles in its place first
 	v.settled_at = diri_now_unix()
-	v.settled_working = a.is_thinking
+	v.settled_working = row_working(a)
 	v.unsettled_at = 0
 	v.snoozed_until = 0
 	v.snoozed_at = 0
@@ -866,7 +866,7 @@ sbg_absorb_archived :: proc(app: ^App_State, idx: int, now: i64) -> (changed: bo
 	if !ok || len(app.ui_view.path) == 0 do return false
 	if v.settled_at == 0 {
 		v.settled_at = now
-		v.settled_working = app.agents[idx].is_thinking
+		v.settled_working = row_working(&app.agents[idx])
 		v.unsettled_at = 0
 		v.snoozed_until = 0
 		v.snoozed_at = 0

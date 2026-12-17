@@ -107,7 +107,7 @@ sb_swipe_acts :: proc(app: ^App_State, idx: int, sec: Sbg_Section) -> (left, rig
 	case:
 		left = .Settle
 	}
-	if app.agents[idx].has_reply do right = .Mark_Read
+	if app.agents[idx].unread != .No do right = .Mark_Read
 	else if status_can_mark_unread(app, idx) do right = .Mark_Unread
 	return
 }

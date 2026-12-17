@@ -88,7 +88,7 @@ agent_activity :: proc(app: ^App_State, agent_idx: int) -> Agent_Activity {
 	case .Terminal:
 		// Terminal agents expose only the reducer status; no per-tool detail.
 		if a.needs_attention do return {kind = .Awaiting_Input, label = tr(app.locale, .Activity_Needs_Input)}
-		if a.is_thinking do return {kind = .Working, label = tr(app.locale, .Activity_Working)}
+		if row_working(a) do return {kind = .Working, label = tr(app.locale, .Activity_Working)}
 		return {}
 	case .Chat:
 		// Waiting on the person (an agent question or an approval) outranks the running turn.
@@ -100,7 +100,7 @@ agent_activity :: proc(app: ^App_State, agent_idx: int) -> Agent_Activity {
 	slot := &app.activity_cache[agent_idx]
 	aid := agent_id(a)
 	if slot.valid && slot.version == app.client.dirty_version && slot.locale == app.locale &&
-	   slot.optimistic == a.is_thinking && string(slot.id_buf[:slot.id_len]) == aid {
+	   slot.optimistic == row_working(a) && string(slot.id_buf[:slot.id_len]) == aid {
 		return {kind = slot.kind, label = string(slot.label_buf[:slot.label_len]), started_at = slot.started_at}
 	}
 
@@ -112,16 +112,16 @@ agent_activity :: proc(app: ^App_State, agent_idx: int) -> Agent_Activity {
 	slot.id_len = n
 	slot.version = app.client.dirty_version
 	slot.locale = app.locale
-	slot.optimistic = a.is_thinking
+	slot.optimistic = row_working(a)
 
 	t := app_store_thread_for_agent(app, agent_idx)
 	awaiting := t != nil && store_thread_has_pending_approval(&app.client.state, t.id)
-	activity_slot_update(slot, t, a.is_thinking, awaiting, app.locale)
+	activity_slot_update(slot, t, row_working(a), awaiting, app.locale)
 	return {kind = slot.kind, label = string(slot.label_buf[:slot.label_len]), started_at = slot.started_at}
 }
 
-// Recomputes `slot` from thread `t` (may be nil). `optimistic` is the sidebar's
-// `is_thinking`, which flips on at send time before the daemon echoes `running`.
+// Recomputes `slot` from thread `t` (may be nil). `optimistic` is the row's
+// row_working, which flips on at send time before the daemon echoes `running`.
 activity_slot_update :: proc(slot: ^Agent_Activity_Slot, t: ^Store_Thread, optimistic, awaiting_approval: bool, loc: Locale) {
 	slot.kind = .Idle
 	slot.label_len = 0

@@ -338,7 +338,7 @@ sbc_facts :: proc(app: ^App_State) -> (title, name: string, busy: int) {
 		i := find_agent_idx_by_id(app, sbsel_id_str(&st.ids[k]))
 		if i < 0 do continue
 		if first < 0 do first = i
-		if app.agents[i].is_thinking || resolve_agent_status(&app.agents[i]) == .Working do busy += 1
+		if row_working(&app.agents[i]) || resolve_agent_status(&app.agents[i]) == .Working do busy += 1
 	}
 	if st.ids_n > 1 do return fmt.tprintf(SBC_STRINGS[app.locale][.Title_Many], st.ids_n), "", busy
 	if first >= 0 do name = agent_title(&app.agents[first], app.locale)

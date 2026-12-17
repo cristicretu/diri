@@ -904,7 +904,7 @@ bench_working :: proc(state_path: string) -> int {
 	set_running :: proc() {
 		for ai in 0 ..< g_app.agent_count {
 			id := agent_id(&g_app.agents[ai])
-			if id == "t-bench-10" || id == "t-bench-11" do g_app.agents[ai].is_thinking = true
+			if id == "t-bench-10" || id == "t-bench-11" do g_app.agents[ai].turn = .Working
 		}
 	}
 	for host in ([?]bool{false, true}) {
@@ -1026,7 +1026,7 @@ bench_canvas_setup :: proc() {
 		if a := bench_canvas_agent(id); a != nil do a.needs_attention = true
 	}
 	for id in ([]string{"t-bench-104", "t-bench-118", "t-bench-140"}) {
-		if a := bench_canvas_agent(id); a != nil do a.has_reply = true
+		if a := bench_canvas_agent(id); a != nil do a.unread = .Reply
 	}
 	g_app.sbg.valid = false
 	_ = bench_select_thread("t-bench-100")

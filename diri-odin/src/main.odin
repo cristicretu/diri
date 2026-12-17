@@ -136,10 +136,9 @@ Agent_Thread :: struct {
 	title_len:       int,
 	title_key:       Str_Id,
 	has_key:         bool,
-	is_thinking:     bool,
-	answering:       bool, // thread_answering (live_turns.odin)
+	turn:            Turn_State,
 	needs_attention: bool,
-	has_reply:       bool,
+	unread:          Unread,
 	pinned:          bool,
 	archived:        bool,
 	sort_ts:         i64,  // Creation/activity timestamp so newest sessions ALWAYS stay at the very top!
@@ -149,8 +148,6 @@ Agent_Thread :: struct {
 	// Unified status indicator facts (status_indicator.odin)
 	status_completed_at:  i64,
 	status_failed_at:     i64,
-	status_connecting:    bool,
-	status_forced_unread: bool,
 	last_viewed_at:       i64,
 	limit_resume_at:      i64, // paused for a usage limit until then (usage_limit.odin); 0 = not
 	named:                bool, // session_rename.odin: the person chose the name; programs and pages don't change it
@@ -776,8 +773,6 @@ sync_app_from_daemon :: proc(app: ^App_State) {
 			if len(aid) == 0 do continue
 			if ti := store_find_thread(st, aid); ti >= 0 {
 				dt := &st.threads[ti]
-				app.agents[ai].is_thinking = thread_working(dt)
-				app.agents[ai].answering = thread_answering(dt)
 				app.agents[ai].limit_resume_at = limit_row_resume_at(dt) // usage_limit.odin
 				if row_kind(&app.agents[ai]) == .Chat {
 					ui_changed |= status_sync_chat(app, &app.agents[ai], dt, is_agent_visible(app, ai), first_boot)
@@ -918,10 +913,7 @@ sync_app_from_daemon :: proc(app: ^App_State) {
 			a := &chat_rows[ti]
 			a^ = Agent_Thread{
 				group           = dt.group_idx,
-				is_thinking     = thread_working(dt),
-				answering       = thread_answering(dt),
 				needs_attention = store_thread_has_pending_approval(st, dt.id) || pending_ask_active(&dt.pending_ask) || thread_has_tool_approval(dt),
-				has_reply       = false,
 				pinned          = dt.pinned,
 				archived        = dt.archived,
 				sort_ts         = dt.updated_at,
@@ -1340,13 +1332,12 @@ is_agent_visible :: proc(app: ^App_State, idx: int) -> bool {
 mark_agent_seen :: proc(app: ^App_State, idx: int) {
 	if idx < 0 || idx >= app.agent_count do return
 	a := &app.agents[idx]
-	a.has_reply = false
+	a.unread = .No
 	sbg_on_viewed(app, idx)
 	if row_kind(a) == .Chat {
 		status_mark_viewed(app, idx)
 	} else if td := row_terminal(a); td != nil {
 		td.seen_done = true
-		a.status_forced_unread = false
 		if ts := app_term_for_agent(app, idx); ts != nil {
 			ts.has_unread_notify = false
 		}
@@ -2023,7 +2014,7 @@ create_terminal_session :: proc(app: ^App_State, group_idx: int = -2, agent: Tui
 		// 0ms instant tab open: create git worktree on GCD background queue (zero UI beachball!)
 		a^ = Agent_Thread{
 			data        = Terminal_Data{agent = agent, wt_pending = true},
-			is_thinking = true,
+			turn        = .Working,
 			group       = gidx,
 			sort_ts     = diri_now_unix(),
 		}
@@ -2117,22 +2108,16 @@ term_poll_row :: proc(app: ^App_State, ai: int, ts: ^Term_Session) -> (got_outpu
 	got_output = term_session_poll(ts, app.elapsed_sec)
 
 	td.agent = ts.agent_kind
-	a.is_thinking = (ts.status == .Working)
+	a.turn = ts.status == .Working ? .Working : .Idle
 	a.needs_attention = (ts.status == .Needs_Attention)
 	if ts.status == .Working {
 		td.seen_done = false
-		a.status_forced_unread = false
-		a.has_reply = false
-	} else if ts.status == .Done {
-		if is_agent_visible(app, ai) && !a.status_forced_unread {
-			td.seen_done = true
-			a.has_reply = false
-		} else {
-			a.has_reply = !td.seen_done
-		}
-	} else {
-		if ts.status == .Needs_Attention do a.status_forced_unread = false
-		a.has_reply = a.status_forced_unread // marked unread (status_mark_unread)
+		a.unread = .No
+	} else if ts.status == .Needs_Attention {
+		a.unread = .No
+	} else if a.unread != .Marked { // marked unread (status_mark_unread): until the next visit or turn
+		if ts.status == .Done && is_agent_visible(app, ai) do td.seen_done = true
+		a.unread = ts.status == .Done && !td.seen_done ? .Reply : .No
 	}
 	if fam_app_note_turn(a, ts) && ts.remote do remote_row_touched(app, a) // term_family_app.odin
 	term_names_sync_row(app, ai, a, ts) // program-aware label + icon (terminal_names.odin)
@@ -2408,8 +2393,9 @@ submit_prompt :: proc(app: ^App_State, prompt_in_raw: string, open_in_split: boo
 			}
 		} else if app.active_agent >= 0 && app.active_agent < app.agent_count {
 			// Optimistically light up the 3x3 matrix loader immediately on send!
-			app.agents[app.active_agent].is_thinking = true
-			app.agents[app.active_agent].has_reply = false
+			a := &app.agents[app.active_agent]
+			if !row_working(a) do a.turn = .Working
+			a.unread = .No
 		}
 		// Sending brings the new message into view, queued or not (chat_follow.odin).
 		chat_follow_on_send(app, len(tid) > 0 ? tid : new_tid, (len(tid) > 0 && live_now != nil) ? len(live_now.messages) : 0)
@@ -2440,7 +2426,7 @@ submit_prompt :: proc(app: ^App_State, prompt_in_raw: string, open_in_split: boo
 		a := &app.agents[0]
 		a^ = Agent_Thread{
 			group      = app.new_chat_group,
-			has_reply  = true,
+			unread = .Reply,
 		}
 		tn := min(len(prompt), len(a.title_buf))
 		copy(a.title_buf[:tn], prompt[:tn])
@@ -2452,7 +2438,7 @@ submit_prompt :: proc(app: ^App_State, prompt_in_raw: string, open_in_split: boo
 		}
 	} else if app.active_agent < app.agent_count {
 		a := &app.agents[app.active_agent]
-		a.has_reply = true
+		a.unread = .Reply
 		offline_chat_add(a, prompt)
 	}
 	field_clear(&app.composer_field)
@@ -2489,7 +2475,7 @@ close_session_at :: proc(app: ^App_State, idx: int, record_undo: bool = true) {
 	record_undo := record_undo && !note_on_close(app, idx) // notes_closed.odin: stays closed; blank ones go to .trash
 	if record_undo {
 		saved := app.agents[idx]
-		saved.is_thinking = false
+		saved.turn = .Idle
 		if app.undo_closed_count >= MAX_UNDO_CLOSED {
 			evicted := app.undo_closed[0].agent
 			row_release(app, &evicted)
@@ -2601,7 +2587,7 @@ redo_close_session :: proc(app: ^App_State) -> bool {
 
 	// Push back onto undo stack without wiping redo stack!
 	saved := app.agents[target]
-	saved.is_thinking = false
+	saved.turn = .Idle
 	if app.undo_closed_count >= MAX_UNDO_CLOSED {
 		for i in 0 ..< MAX_UNDO_CLOSED - 1 {
 			app.undo_closed[i] = app.undo_closed[i + 1]
@@ -2686,7 +2672,7 @@ stop_session_at :: proc(app: ^App_State, idx: int) {
 		}
 		if len(tid) > 0 do daemon_client_stop_thread(&app.client, tid)
 	}
-	app.agents[idx].is_thinking = false
+	app.agents[idx].turn = .Idle
 }
 
 reorder_session_local :: proc(app: ^App_State, src_idx, dst_idx: int, after: bool) -> int {
@@ -2915,7 +2901,7 @@ build_ctx_menu_items :: proc(app: ^App_State, out: ^[CTX_MENU_MAX]Ctx_Menu_Item)
 		if idx < 0 || idx >= app.agent_count do return 0
 		if sbsel_ctx_items(app, out, &n) do return n // sidebar_select.odin: a row inside a multi-selection
 		a := &app.agents[idx]
-		if a.is_thinking {
+		if row_working(a) {
 			out[n] = Ctx_Menu_Item{.Stop_Run, tr(app.locale, .Ctx_Stop_Run), false, 0}
 			n += 1
 		}
@@ -3981,7 +3967,7 @@ measure_chat_content_height :: proc(
 				cy += th_h + (in_split ? 14.0 : 16.0)
 			}
 		}
-		if a.is_thinking do cy += 32.0
+		if row_working(a) do cy += 32.0
 	}
 	return cy + (in_split ? 12.0 : 24.0)
 }
@@ -6531,7 +6517,7 @@ app_frame :: proc "c" (
 	for ai in 0 ..< g_app.agent_count {
 		// Elapsed labels of a thinking thread tick while it is on screen; off screen only its
 		// working mark moves, and Core Animation runs that (ca_marks.odin).
-		if g_app.agents[ai].is_thinking && app_thread_on_screen(agent_id(&g_app.agents[ai])) {
+		if row_working(&g_app.agents[ai]) && app_thread_on_screen(agent_id(&g_app.agents[ai])) {
 			idle_label_tick_seconds() // idle_ticks.odin: the label changes once a second, not 20x
 			break
 		}
@@ -6961,7 +6947,7 @@ app_frame :: proc "c" (
 							cy += th_h + 14.0
 						}
 					}
-					if pa.is_thinking {
+					if row_working(pa) {
 						draw_agent_activity_row(&dl, p_col_x, cy, p_col_w, &g_app, ai, &th)
 						idle_label_tick_seconds() // the mark runs in Core Animation
 						cy += 32.0
@@ -7404,7 +7390,7 @@ app_frame :: proc "c" (
 							cy += th_h + 16.0
 						}
 					}
-					if a.is_thinking {
+					if row_working(a) {
 						draw_agent_activity_row(&dl, col_x, cy, col_w, &g_app, g_app.active_agent, &th)
 						idle_label_tick_seconds() // idle_ticks.odin: its loader runs in Core Animation (ca_marks_finish)
 						cy += 32.0
@@ -8281,7 +8267,7 @@ bg_wt_launch_done :: proc "c" (ctx: rawptr) {
 			a := &g_app.agents[ai]
 			if td := row_terminal(a); td != nil && agent_id(a) == job.term_id {
 				td.wt_pending = false
-				a.is_thinking = false
+				a.turn = .Idle
 				if len(final_cwd) > 0 do td.cwd_len = copy(td.cwd_buf[:], final_cwd)
 				_ = ensure_terminal_spawned(&g_app, ai)
 				break
@@ -8889,9 +8875,9 @@ test_sidebar_reorder_projects_sessions_close_and_context_menu :: proc(t: ^testin
 	app.groups[2] = Sidebar_Group{name_len = 1}; app.groups[2].name_buf[0] = 'C'
 
 	app.agent_count = 3
-	app.agents[0] = Agent_Thread{group = 0, title_len = 2, has_reply = true}; copy(app.agents[0].title_buf[:2], "s0")
-	app.agents[1] = Agent_Thread{group = 0, title_len = 2, is_thinking = true}; copy(app.agents[1].title_buf[:2], "s1")
-	app.agents[2] = Agent_Thread{group = 2, title_len = 2, has_reply = true}; copy(app.agents[2].title_buf[:2], "s2")
+	app.agents[0] = Agent_Thread{group = 0, title_len = 2, unread = .Reply}; copy(app.agents[0].title_buf[:2], "s0")
+	app.agents[1] = Agent_Thread{group = 0, title_len = 2, turn = .Working}; copy(app.agents[1].title_buf[:2], "s1")
+	app.agents[2] = Agent_Thread{group = 2, title_len = 2, unread = .Reply}; copy(app.agents[2].title_buf[:2], "s2")
 	app.active_agent = 0
 
 	// 1. Reorder project A (0) -> end (2): order becomes [B, C, A] and every session follows its project!

@@ -36,7 +36,9 @@ Term_Look :: struct {
 	title, sort_ts:                                u64,
 	status, agent, row_agent, launched, progress:  i32,
 	pct, exit_code, fd:                            i32,
-	thinking, attention, reply, seen, unread, over: bool,
+	turn:                                          Turn_State,
+	row_unread:                                    Unread,
+	attention, seen, unread, over:                 bool,
 	icon:                                          u8,
 }
 
@@ -47,7 +49,7 @@ term_look :: proc(a: ^Agent_Thread, ts: ^Term_Session) -> Term_Look {
 		title = text_hash(string(a.title_buf[:a.title_len])), sort_ts = u64(a.sort_ts),
 		status = i32(ts.status), agent = i32(ts.agent_kind), row_agent = i32(td.agent), launched = i32(ts.launch_agent),
 		progress = i32(ts.osc_progress_state), pct = i32(ts.osc_progress_pct), exit_code = i32(ts.exit_code), fd = ts.master_fd,
-		thinking = a.is_thinking, attention = a.needs_attention, reply = a.has_reply, seen = td.seen_done,
+		turn = a.turn, row_unread = a.unread, attention = a.needs_attention, seen = td.seen_done,
 		unread = ts.has_unread_notify, over = ts.exited, icon = td.icon,
 	}
 }
@@ -107,7 +109,7 @@ test_term_pump_draws_only_for_what_shows :: proc(t: ^testing.T) {
 	a := &app.agents[1]
 	before := term_look(a, ts)
 	testing.expect(t, before == term_look(a, ts), "looking changes nothing")
-	a.is_thinking = true
+	a.turn = .Working
 	testing.expect(t, before != term_look(a, ts), "a row that starts working is drawn")
 	ts.status = .Working
 	testing.expect(t, term_status_pending(ts), "a working agent is polled on the timer")

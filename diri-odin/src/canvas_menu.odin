@@ -231,7 +231,7 @@ isle_done :: proc(app: ^App_State, g: int, out: []Sbsel_Id) -> int {
 		ai := int(c.tiles[i].agent)
 		a := &app.agents[ai]
 		st := resolve_agent_status(a)
-		if a.is_thinking || (st != .Idle && st != .Completed) || sbg_is_settled(app, ai) do continue
+		if row_working(a) || (st != .Idle && st != .Completed) || sbg_is_settled(app, ai) do continue
 		sbsel_id_set(&out[n], agent_id(a))
 		n += 1
 	}

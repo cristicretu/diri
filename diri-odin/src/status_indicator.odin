@@ -65,6 +65,30 @@ thread_failure_unseen :: proc(failed_at, last_viewed_at: i64) -> bool {
 	return failed_at > last_viewed_at
 }
 
+// Where the row's turn is.
+Turn_State :: enum u8 {
+	Idle,
+	Connecting, // sent, not started yet (a queued message)
+	Working,
+	Answering, // working on the last message typed, not on what subagents brought back (thread_answering)
+}
+
+// What finished here since the last visit.
+Unread :: enum u8 {
+	No,
+	Reply,
+	Marked, // "Mark as unread": stays until the next visit or turn, even on screen
+}
+
+thread_turn :: proc(dt: ^Store_Thread) -> Turn_State {
+	if thread_working(dt) do return thread_answering(dt) ? .Answering : .Working
+	return len(dt.queued) > 0 ? .Connecting : .Idle
+}
+
+row_working :: proc(a: ^Agent_Thread) -> bool {
+	return a.turn == .Working || a.turn == .Answering
+}
+
 // Pure on Agent_Thread fields that the daemon/terminal sync already maintains: no store scans, no
 // allocation, safe to call per row per frame.
 resolve_thread_status :: proc(app: ^App_State, agent_idx: int) -> Thread_Status {
@@ -77,7 +101,7 @@ resolve_agent_status :: proc(a: ^Agent_Thread) -> Thread_Status {
 	switch row_kind(a) {
 	case .Chat:
 		f.pending_approval = a.needs_attention
-		f.failed_unseen = thread_failure_unseen(a.status_failed_at, a.last_viewed_at) || (a.status_forced_unread && a.status_failed_at > 0)
+		f.failed_unseen = thread_failure_unseen(a.status_failed_at, a.last_viewed_at) || (a.unread == .Marked && a.status_failed_at > 0)
 	case .Terminal:
 		f.connecting = row_terminal(a).wt_pending
 		// Terminal reducer: OSC 9;4 error/paused or an unread desktop notification wants the user.
@@ -85,9 +109,9 @@ resolve_agent_status :: proc(a: ^Agent_Thread) -> Thread_Status {
 		f.failed_unseen = a.status_failed_at > 0 // non-zero exit, cleared when seen (terminal_names.odin)
 	case .Browser, .Note, .Diff:
 	}
-	f.working = a.is_thinking
-	f.connecting ||= a.status_connecting
-	f.completed_unread = a.has_reply
+	f.working = row_working(a)
+	f.connecting ||= a.turn == .Connecting
+	f.completed_unread = a.unread != .No
 	return thread_status_from_facts(f)
 }
 
@@ -304,7 +328,7 @@ status_sync_chat :: proc(app: ^App_State, a: ^Agent_Thread, dt: ^Store_Thread, v
 			break
 		}
 	}
-	a.status_connecting = !working && len(dt.queued) > 0
+	a.turn = thread_turn(dt)
 	a.status_failed_at = (!working && len(dt.last_error) > 0) ? dt.updated_at : 0
 	a.status_completed_at = (!working && len(dt.last_error) == 0 && has_reply_text) ? dt.updated_at : 0
 
@@ -327,8 +351,16 @@ status_sync_chat :: proc(app: ^App_State, a: ^Agent_Thread, dt: ^Store_Thread, v
 		}
 	}
 	a.last_viewed_at = v.last_viewed_at
-	a.status_forced_unread = v.forced_unread
-	a.has_reply = !working && ((v.forced_unread && max(a.status_completed_at, a.status_failed_at) > 0) || thread_completion_unread(a.status_completed_at, v.last_viewed_at))
+	switch {
+	case working: // it isn't over
+		a.unread = .No
+	case v.forced_unread && max(a.status_completed_at, a.status_failed_at) > 0:
+		a.unread = .Marked
+	case thread_completion_unread(a.status_completed_at, v.last_viewed_at):
+		a.unread = .Reply
+	case:
+		a.unread = .No
+	}
 	return
 }
 
@@ -344,15 +376,14 @@ status_mark_viewed :: proc(app: ^App_State, idx: int) {
 	v.last_viewed_at = max(now, a.status_completed_at, a.status_failed_at)
 	v.forced_unread = false
 	a.last_viewed_at = v.last_viewed_at
-	a.status_forced_unread = false
-	a.has_reply = false
+	a.unread = .No
 	if ui_view_put(&app.ui_view, id, v) do ui_view_save(app)
 }
 
 status_can_mark_unread :: proc(app: ^App_State, idx: int) -> bool {
 	if idx < 0 || idx >= app.agent_count do return false
 	a := &app.agents[idx]
-	if a.is_thinking || a.has_reply do return false
+	if row_working(a) || a.unread != .No do return false
 	switch row_kind(a) {
 	case .Chat: // a reply, or an error not already showing as unseen
 		return a.status_completed_at > 0 || (a.status_failed_at > 0 && !thread_failure_unseen(a.status_failed_at, a.last_viewed_at))
@@ -371,14 +402,11 @@ status_can_mark_unread :: proc(app: ^App_State, idx: int) -> bool {
 status_mark_unread :: proc(app: ^App_State, idx: int) {
 	if !status_can_mark_unread(app, idx) do return
 	a := &app.agents[idx]
-	if td := row_terminal(a); td != nil { // held by status_forced_unread until the next visit or turn (term_poll_row)
+	a.unread = .Marked
+	if td := row_terminal(a); td != nil { // held until the next visit or turn (term_poll_row)
 		td.seen_done = false
-		a.status_forced_unread = true
-		a.has_reply = true
 		return
 	}
-	a.status_forced_unread = true
-	a.has_reply = true
 	v, _ := ui_view_get(&app.ui_view, agent_id(a))
 	v.forced_unread = true
 	if ui_view_put(&app.ui_view, agent_id(a), v) do ui_view_save(app)
@@ -450,9 +478,8 @@ test_thread_status_sync_and_mark_unread :: proc(t: ^testing.T) {
 	// A new run completes later while the user is elsewhere -> unread.
 	dt.running = true
 	_ = status_sync_chat(app, a, &dt, false, false)
-	a.is_thinking = true
 	testing.expect_value(t, resolve_thread_status(app, 0), Thread_Status.Working)
-	dt.running = false; dt.updated_at = 1500; a.is_thinking = false
+	dt.running = false; dt.updated_at = 1500
 	_ = status_sync_chat(app, a, &dt, false, false)
 	testing.expect_value(t, resolve_thread_status(app, 0), Thread_Status.Completed)
 
@@ -497,6 +524,28 @@ test_thread_status_sync_and_mark_unread :: proc(t: ^testing.T) {
 	ov, ok := ui_view_get(&other, "t1")
 	testing.expect(t, ok)
 	testing.expect_value(t, ov.last_viewed_at, app.ui_view.entries["t1"].last_viewed_at)
+}
+
+@(test)
+test_thread_turn_is_one_state :: proc(t: ^testing.T) {
+	dt := Store_Thread{id = "t1", live_from = -1}
+	defer {
+		delete(dt.messages)
+		delete(dt.queued)
+	}
+	testing.expect_value(t, thread_turn(&dt), Turn_State.Idle)
+	append(&dt.queued, Queued_Message{})
+	testing.expect_value(t, thread_turn(&dt), Turn_State.Connecting)
+	dt.running = true
+	testing.expect_value(t, thread_turn(&dt), Turn_State.Working)
+	// Subagents still run above, and the newest message typed is being answered.
+	append(&dt.messages, Store_Message{from_user = true}, Store_Message{}, Store_Message{from_user = true}, Store_Message{})
+	dt.live_from = 1
+	testing.expect_value(t, thread_turn(&dt), Turn_State.Answering)
+	for s in Turn_State {
+		a := Agent_Thread{turn = s}
+		testing.expect_value(t, row_working(&a), s == .Working || s == .Answering)
+	}
 }
 
 // A chat whose last turn ended in an error (a daemon restart marks a cut-off turn so) can be marked

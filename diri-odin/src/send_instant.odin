@@ -491,7 +491,7 @@ test_send_instant_enter_never_shows_previous :: proc(t: ^testing.T) {
 	testing.expect(t, thread_id_is_client_proposed(id), id)
 	testing.expect_value(t, app_active_thread_id(app), id)
 	testing.expect_value(t, agent_id(&app.agents[0]), id)
-	testing.expect(t, app.agents[0].is_thinking)
+	testing.expect(t, row_working(&app.agents[0]))
 	live := app_active_store_thread(app)
 	testing.expect(t, live != nil && live.messages[0].text == "write the release notes")
 	home_draft_frame_sync(app)

@@ -231,7 +231,7 @@ test_sbg_partition_folders_and_show_more :: proc(t: ^testing.T) {
 	app.sbg.show_all[0] = false
 	app.groups[0].collapsed = true
 	app.agents[3].needs_attention = true
-	app.agents[3].has_reply = true
+	app.agents[3].unread = .Reply
 	sg = compute_sidebar_geom_in_box(app, 0, 52, 260, 0, 1400, clip)
 	testing.expect_value(t, sg.sbg.folder_hidden[0], i32(8))
 	testing.expect(t, sg.sbg.folder_dot[0] != .None)

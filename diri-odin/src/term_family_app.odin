@@ -164,17 +164,16 @@ fam_app_row :: proc(app: ^App_State, i: int, o: json.Object) {
 		a.has_key = false
 	}
 	if p := dterm_agent_from_name(json_obj_str(o, "program", "")); p != .Shell do td.agent = p
-	was := a.is_thinking || a.needs_attention
+	was := row_working(a) || a.needs_attention
 	st := json_obj_str(o, "status", "")
-	a.is_thinking = st == "working"
+	a.turn = st == "working" ? .Working : .Idle
 	a.needs_attention = st == "needs_input"
-	if a.is_thinking || a.needs_attention {
+	if row_working(a) || a.needs_attention {
 		td.seen_done = false
-		a.status_forced_unread = false
-		a.has_reply = false
+		a.unread = .No
 	} else if was && st == "done" {
-		a.has_reply = !is_agent_visible(app, i)
-		td.seen_done = !a.has_reply
+		td.seen_done = is_agent_visible(app, i)
+		a.unread = td.seen_done ? .No : .Reply
 	}
 }
 

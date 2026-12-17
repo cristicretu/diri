@@ -1179,7 +1179,7 @@ draw_mini_tab_preview_card :: proc(
 	by += 24.0
 
 	// Tiny assistant reply skeleton / preview snippet
-	if a.is_thinking {
+	if row_working(a) {
 		draw_working_mark(dl, bx + 8.0, by + 6.0, app.elapsed_sec, tcol, 1.0, true)
 		anim = true
 		mcol := th.text_muted; mcol[3] *= ca

@@ -96,7 +96,9 @@ se_agent :: proc(i: int) -> ^Agent_Thread {
 se_set :: proc(i: int, working, waiting, done: bool) {
 	a := se_agent(i)
 	if a == nil do return
-	a.is_thinking, a.needs_attention, a.has_reply = working, waiting, done
+	a.turn = working ? .Working : .Idle
+	a.needs_attention = waiting
+	a.unread = done ? .Reply : .No
 }
 
 @(private = "file")

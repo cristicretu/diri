@@ -195,7 +195,7 @@ test_fam_app_applies_the_terminal_list :: proc(t: ^testing.T) {
 	p, c := dterm_agent_index(app, P1), dterm_agent_index(app, C1)
 	if !testing.expect(t, p >= 0 && c >= 0) do return
 	testing.expect_value(t, app.agents[p].sort_ts, i64(5000))
-	testing.expect(t, app.agents[p].is_thinking)
+	testing.expect(t, row_working(&app.agents[p]))
 	testing.expect(t, app.agents[c].needs_attention)
 	testing.expect_value(t, agent_id(&app.agents[c]), C1)
 	testing.expect_value(t, agent_parent_id_for_test(&app.agents[c]), P1)
@@ -232,10 +232,10 @@ test_fam_settled_parent_takes_quiet_children :: proc(t: ^testing.T) {
 	sbg_rebuild(app, now)
 	testing.expect_value(t, app.sbg.section[p], Sbg_Section.Settled)
 	testing.expect(t, depth_of(app, c) == 1 && depth_of(app, g) == 2, "quiet helpers are put away with it")
-	app.agents[g].is_thinking = true
+	app.agents[g].turn = .Working
 	sbg_rebuild(app, now)
 	testing.expect(t, depth_of(app, c) == 0 && depth_of(app, g) == 1, "a working one stays listed, under its own parent")
-	app.agents[g].is_thinking = false
+	app.agents[g].turn = .Idle
 	app.agents[c].needs_attention = true
 	sbg_rebuild(app, now)
 	testing.expect_value(t, depth_of(app, c), 0)
@@ -457,8 +457,8 @@ test_fam_sidebar_png :: proc(t: ^testing.T) {
 			row(app, "t-1", P1, "Review the grammar", .Chat, now - 900)
 			row(app, "dt00000000000000c1", "", "Profile cold start", .Terminal, now - 7200)
 			row(app, "t-3", "", "Release notes", .Chat, now - 3600, 1)
-			app.agents[p].is_thinking = shot != "parent-settled"
-			app.agents[c].is_thinking = true
+			app.agents[p].turn = shot != "parent-settled" ? .Working : .Idle
+			app.agents[c].turn = .Working
 			app.active_agent = p
 			if shot == "collapsed" do sbg_tree_toggle(app, p)
 			if shot == "parent-settled" {
