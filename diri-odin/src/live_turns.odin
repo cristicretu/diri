@@ -307,7 +307,7 @@ thread_subagents_live :: proc(th: ^Store_Thread, mi: int) -> bool {
 
 // The setting behind a plain Enter, or what the sender asked for.
 send_wants_steer :: proc(d: ^Daemon, mode: Maybe(Followup_Mode) = nil) -> bool {
-	return (mode.? or_else Followup_Mode(clamp(d.state.prefs.followup_mode, 0, 1))) == .Steer
+	return (mode.? or_else d.state.prefs.followup_mode) == .Steer
 }
 
 // The one way a message for an existing thread leaves. `steer`: don't wait for the turn to end.

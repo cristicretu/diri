@@ -3,7 +3,7 @@ package diri
 // Window layout across quit / relaunch, app-side in ~/.diri-odin/layout.json (never state.json):
 // every split tree (directions + ratios), what each pane holds, the focused pane, the shown split / session / home, and whether the sidebar is collapsed.
 //
-//   {"version":1,"sidebar_open":true,
+//   {"version":2,"sidebar_open":true,
 //    "splits":[{"focused":1,"tree":{"d":"row","r":0.5,"a":{"p":0},"b":{"d":"col","r":0.5,"a":{"p":1},"b":{"p":2}}},
 //               "panes":[{"k":"chat","id":"t-1"},{"k":"draft","project":"/repo"},{"k":"term",...}]}],
 //    "active":{"split":0}}            (or {"pane":{...}} for a single session, {"home":"/repo"} for ⌘T)
@@ -204,7 +204,7 @@ layout_write_node :: proc(sb: ^strings.Builder, sp: ^Split_Tab, n: int) {
 }
 
 layout_serialize :: proc(app: ^App_State, sb: ^strings.Builder) {
-	fmt.sbprintf(sb, `{{"version":1,"sidebar_open":%v,"splits":[`, app.sidebar_open)
+	fmt.sbprintf(sb, `{{"version":%d,"sidebar_open":%v,"splits":[`, STORE_VERSION[.Layout], app.sidebar_open)
 	active_si := split_active_index(app)
 	out_k, active_k := 0, -1
 	for si in 0 ..< MAX_SPLITS {
@@ -254,11 +254,11 @@ Layout_Write_Job :: struct {
 	bytes: []u8,
 }
 
-@(private = "file")
 layout_write_work :: proc "c" (p: rawptr) {
 	context = runtime.default_context()
 	defer free_all(context.temp_allocator)
 	job := (^Layout_Write_Job)(p)
+	if !store_may_write(job.path) do return // store_file.odin
 	tmp := fmt.tprintf("%s.tmp", job.path)
 	if os.write_entire_file(tmp, job.bytes) == nil {
 		_ = os.rename(tmp, job.path)
@@ -310,10 +310,8 @@ layout_store_restore_once :: proc(app: ^App_State) {
 	ls.restored = true
 	if len(ls.path) == 0 do return
 	d1_rows_restore(app) // diri1_rows.odin: first, so its rows are found below
-	data, err := os.read_entire_file_from_path(ls.path, context.temp_allocator)
-	if err == nil do layout_restore_from_bytes(app, data)
+	if root, _ := store_open(.Layout, ls.path); root != nil do layout_restore(app, root)
 	dterm_client_sync_rows(app) // dterm_client.odin: daemon terminals the layout didn't show
-	term_old_ids_done(app, "term-", "hist-") // term_family_app.odin
 	ls.last_sig = layout_signature(app)
 	sb := strings.builder_make(0, 2048, context.temp_allocator)
 	layout_serialize(app, &sb)
@@ -371,9 +369,8 @@ make_terminal :: proc(app: ^App_State, o: json.Object) -> string {
 	if dt := json_obj_str(o, "dt", ""); len(dt) > 0 { // one row per daemon terminal
 		if di := dterm_agent_index(app, dt); di >= 0 do return strings.clone(agent_id(&app.agents[di]), context.temp_allocator)
 	}
-	if rid := json_obj_str(o, "row", ""); len(rid) > 0 { // diri1_rows.odin made this one already
-		if _, ours := d1_hash_of_row(rid); ours && find_agent_idx_by_id(app, rid) >= 0 do return rid
-	}
+	rid := json_obj_str(o, "row", "")
+	if len(rid) > 0 && find_agent_idx_by_id(app, rid) >= 0 do return rid // diri1_rows.odin made this one already
 	idx := alloc_agent_at_front(app)
 	if idx < 0 do return ""
 	project := json_obj_str(o, "project", "")
@@ -382,7 +379,6 @@ make_terminal :: proc(app: ^App_State, o: json.Object) -> string {
 	if len(title) == 0 do title = tui_agent_display_name(agent)
 	resume := json_obj_str(o, "resume", "")
 	ts := json_obj_i64(o, "ts", 0)
-	app.next_term_seq += 1
 	a := &app.agents[idx]
 	a^ = Agent_Thread{
 		data    = Terminal_Data{agent = agent},
@@ -400,13 +396,12 @@ make_terminal :: proc(app: ^App_State, o: json.Object) -> string {
 	if d1 := json_obj_str(o, "d1_sid", ""); d1h_sid_ok(d1) do td.d1_sid_len = copy(td.d1_sid_buf[:], d1)
 	if dt := row_dterm_id(a); term_row_is_dterm_id(dt) { // term_family_app.odin
 		a.id_len = copy(a.id_buf[:], dt)
-	} else if rid := json_obj_str(o, "row", ""); term_row_is_dterm_id(rid) && find_agent_idx_by_id(app, rid) < 0 {
+	} else if term_row_is_dterm_id(rid) {
 		a.id_len = copy(a.id_buf[:], rid)
 	} else {
 		_ = term_row_new_id(a)
 	}
 	a.parent_id_len = copy(a.parent_id_buf[:], json_obj_str(o, "parent", ""))
-	term_old_id_moved(app, "term-", agent_id(a)) // term_family_app.odin
 	return strings.clone(agent_id(a), context.temp_allocator)
 }
 
@@ -449,9 +444,7 @@ resolve_pane :: proc(app: ^App_State, v: json.Value) -> (id: string) {
 		id = json_obj_str(o, "id", "")
 		if find_agent_idx_by_id(app, id) < 0 do id = ""
 	case "term":
-		if h, ours := d1_hash_of_term(json_obj_str(o, "dt", json_obj_str(o, "row", ""))); ours { // closed on the phone since
-			if r := d1_row_find(&app.d1_rows, h); r != nil && r.closed do return
-		}
+		if d1_row_closed(&app.d1_rows, json_obj_str(o, "dt", json_obj_str(o, "row", ""))) do return // on the phone since
 		id = make_terminal(app, o)
 	case "browser":
 		url := json_obj_str(o, "url", "")
@@ -472,10 +465,10 @@ resolve_pane :: proc(app: ^App_State, v: json.Value) -> (id: string) {
 }
 
 layout_restore_from_bytes :: proc(app: ^App_State, data: []u8) {
-	v, err := json.parse(data, allocator = context.temp_allocator)
-	if err != .None do return
-	root, ok := v.(json.Object)
-	if !ok do return
+	if root, _ := store_parse(.Layout, data); root != nil do layout_restore(app, root)
+}
+
+layout_restore :: proc(app: ^App_State, root: json.Object) {
 	hydrate_saved_notes_once(app)
 	prev_active := strings.clone(app.active_agent >= 0 && app.active_agent < app.agent_count ? agent_id(&app.agents[app.active_agent]) : "", context.temp_allocator)
 

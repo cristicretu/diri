@@ -179,7 +179,8 @@ hb_terminals :: proc(b: ^Hb, dir: string) {
 			})
 		}
 	}
-	walk(b, hb_json(fmt.tprintf("%s/layout.json", dir)), closed)
+	layout, _ := store_read(.Layout, fmt.tprintf("%s/layout.json", dir))
+	walk(b, layout, closed)
 	// 1.0's own sessions that ran here and whose terminal ended.
 	for &r in b.rows.rows {
 		if !r.opened || r.closed || r.taken || len(r.resume) == 0 do continue
@@ -245,9 +246,10 @@ hand_back_json :: proc(dir: string, st: ^Store_State, off: []string, now_ms: i64
 	b.list.allocator = context.temp_allocator
 	b.seen = make(map[string]bool, allocator = context.temp_allocator)
 	b.convs = make(map[string]bool, allocator = context.temp_allocator)
-	if data, err := os.read_entire_file_from_path(fmt.tprintf("%s/diri1_rows.json", dir), context.temp_allocator); err == nil do _ = d1_rows_parse(&b.rows, data)
+	if root, _ := store_read(.Diri1_Rows, fmt.tprintf("%s/diri1_rows.json", dir)); root != nil do _ = d1_rows_from_json(&b.rows, root)
 	defer d1_rows_destroy(&b.rows)
-	b.view, _ = hb_json(fmt.tprintf("%s/ui-state.json", dir))["threads"].(json.Object)
+	ui, _ := store_read(.Ui_State, fmt.tprintf("%s/ui-state.json", dir))
+	b.view, _ = ui["threads"].(json.Object)
 	hb_terminals(&b, dir)
 	hb_chats(&b, st)
 

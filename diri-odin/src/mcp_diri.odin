@@ -498,7 +498,7 @@ mcp_parse_state_frame :: proc(line: string, out: ^Mcp_State_Snapshot) -> bool {
 	if !is_so do return false
 
 	mcp_state_snapshot_destroy(out)
-	if !store_state_parse_obj(sobj, &out.state) do return false
+	if !store_state_parse_whole(sobj, &out.state) do return false
 
 	// Extract optional additive fields (`parent_id`, `kind`) per thread without breaking old daemons
 	n := len(out.state.threads)

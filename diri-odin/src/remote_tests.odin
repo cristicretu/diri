@@ -545,11 +545,7 @@ test_remote_project_identity_merges_across_machines :: proc(t: ^testing.T) {
 	app.group_count = 2
 	app.groups[0].path_len = copy(app.groups[0].path_buf[:], other)
 	app.groups[1].path_len = copy(app.groups[1].path_buf[:], local)
-	defer {
-		for k in g_remote.origin_cache do delete(k)
-		delete(g_remote.origin_cache)
-		g_remote.origin_cache = nil
-	}
+	defer remote_origins_destroy()
 	testing.expect_value(t, remote_project_for_origin(app, key), local)
 	testing.expect_value(t, remote_project_for_origin(app, "github.com/nobody/nothing"), "")
 
@@ -826,12 +822,12 @@ test_remote_checkout_menu_layout :: proc(t: ^testing.T) {
 
 @(test)
 test_settings_hosts_nav_position :: proc(t: ^testing.T) {
-	seen: [SETTINGS_TAB_COUNT]bool
-	for i in 0 ..< SETTINGS_TAB_COUNT do seen[settings_nav_pos(i)] = true
+	seen: [len(Settings_Tab)]bool
+	for tab in Settings_Tab do seen[settings_nav_pos(tab)] = true
 	for s in seen do testing.expect(t, s)
-	testing.expect_value(t, settings_nav_pos(SETTINGS_TAB_HOSTS), 8)
-	testing.expect_value(t, settings_nav_pos(SETTINGS_TAB_MCP), settings_nav_pos(SETTINGS_TAB_ACCOUNTS) + 1) // MCP servers under Accounts
-	testing.expect_value(t, settings_nav_pos(5), SETTINGS_TAB_COUNT - 1) // About stays last
+	testing.expect_value(t, settings_nav_pos(.Hosts), 8)
+	testing.expect_value(t, settings_nav_pos(.Mcp), settings_nav_pos(.Accounts) + 1) // MCP servers under Accounts
+	testing.expect_value(t, settings_nav_pos(.About), len(Settings_Tab) - 1) // About stays last
 }
 
 @(test)

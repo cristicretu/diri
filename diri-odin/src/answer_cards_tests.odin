@@ -44,7 +44,6 @@ ac_drain :: proc(peer: i32) -> string {
 }
 
 // The app's answer lines only (it may also ask the daemon for history and the like).
-@(private = "file")
 ac_answers :: proc(peer: i32) -> string {
 	b := strings.builder_make(context.temp_allocator)
 	rest := ac_drain(peer)
@@ -63,13 +62,11 @@ AC_GMAIL :: `{"question":"gwscli needs approval to read Gmail. Which access shou
 AC_CHECKS :: `{"question":"Which checks should run before the release?","header":"Checks","multiSelect":true,"options":[{"label":"Lint"},{"label":"Tests","description":"Unit and integration"},{"label":"Typecheck"},{"label":"Build"}]}`
 @(private = "file")
 AC_WHEN :: `{"question":"When should it ship?","header":"Release","multiSelect":false,"options":[{"label":"Today"},{"label":"Tomorrow"}]}`
-@(private = "file")
 AC_BASH :: `{"id":"ap-@N@","tool":"Bash","title":"Run a command","detail":"npm test -- --watch=false","reason":"Runs the test suite","rule":"Always allow npm test …","msg_idx":1,"at":1}`
 
 @(private = "file")
 AC_OUTBOUND :: `{"id":"pa-1","thread_id":"s-a","source_name":"Slack","action_kind":"slack_reply","target_label":"Reply in #releases","draft_text":"Ship moved to tomorrow: the typecheck is still red.","status":"pending","created_ms":1}`
 
-@(private = "file")
 ac_bash :: proc(n: int) -> string {
 	out, _ := strings.replace_all(AC_BASH, "@N@", fmt.tprintf("%d", n), context.temp_allocator)
 	return out
@@ -77,7 +74,6 @@ ac_bash :: proc(n: int) -> string {
 
 // Sends the chat as the daemon would: `ask` is the pending question's questions array ("" = none),
 // `approvals` the tool_approvals array ("" = none).
-@(private = "file")
 ac_push :: proc(peer: i32, home, ask_id, ask, approvals: string, outbound := "", other := false) {
 	b := strings.builder_make(context.temp_allocator)
 	fmt.sbprintf(&b, `{{"ev":"state","state":{{"groups":[{{"name":"mail","path":"%s/mail"}}],"threads":[{{"id":"s-a","group_idx":0,"title":"Gmail triage","cwd":"%s/mail","model_id":"claude-opus-5-5","last_provider":"claude","running":true,"updated_at":%d,"messages":[{{"from_user":true,"text":"Summarise my unread mail"}},{{"text":"I need to read your Gmail first."}}]`, home, home, diri_now_unix())
@@ -93,7 +89,6 @@ ac_push :: proc(peer: i32, home, ask_id, ask, approvals: string, outbound := "",
 	sc_settle(4)
 }
 
-@(private = "file")
 ac_type :: proc(s: string) {
 	for r in s {
 		ev := Event{kind = .Text}
@@ -112,7 +107,6 @@ ac_wait_advance :: proc() {
 	sc_settle(3)
 }
 
-@(private = "file")
 ac_composer :: proc() -> string {return field_str(&g_app.composer_field)}
 
 @(test)

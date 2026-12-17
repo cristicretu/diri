@@ -56,8 +56,13 @@ wtc_roots :: proc(allocator := context.temp_allocator) -> []string {
 wtc_daemon_boot :: proc(d: ^Daemon, home: bool) {
 	g_wtc.on = home
 	g_wtc.config.rules = WTC_DEFAULT_RULES
-	if raw, err := os.read_entire_file_from_path(wtc_config_path(), context.temp_allocator); err == nil {
-		wtc_config_parse(string(raw), &g_wtc.config)
+	read := home ? store_open : store_read
+	if root, st := read(.Worktree_Cleanup, wtc_config_path(), context.temp_allocator); root != nil {
+		wtc_config_from_json(root, &g_wtc.config)
+	} else if st != .Missing {
+		// What it said about keeping folders isn't known, so none go until the person says so again.
+		g_wtc.config.rules = {}
+		if home do wtc_save_config()
 	}
 	g_wtc.next_at = diri_now_unix() + WTC_FIRST_SWEEP_SECS
 }
@@ -255,6 +260,7 @@ wtc_save_config :: proc() {
 	sb := strings.builder_make(context.temp_allocator)
 	wtc_config_write(&sb, &g_wtc.config)
 	path := wtc_config_path()
+	if !store_may_write(path) do return // store_file.odin
 	tmp := fmt.tprintf("%s.tmp", path)
 	if os.write_entire_file(tmp, transmute([]u8)strings.to_string(sb), os.Permissions{.Read_User, .Write_User}) == nil {
 		_ = os.rename(tmp, path)

@@ -9,6 +9,9 @@ Locale :: enum {
 }
 
 Str_Id :: enum {
+	File_Newer,
+	File_Unreadable, // %s its name, %s where it is kept
+	File_Blocked, // %s
 	Search_Row,
 	New_Row,
 	Search_Placeholder,
@@ -496,6 +499,9 @@ Str_Id :: enum {
 // Exhaustive compile-time tables: missing any key in EN, ES, or ZH is a compile error!
 STRINGS := [Locale][Str_Id]string{
 	.EN = {
+		.File_Newer = "Some saved data is from a newer version of Diri. Changes to it won't be kept until you update.",
+		.File_Unreadable = "%s couldn't be read. It's kept as %s.",
+		.File_Blocked = "%s couldn't be opened. Changes to it won't be kept.",
 		.Search_Row           = "Search...",
 		.New_Row              = "New",
 		.Search_Placeholder   = "Type a command or search...",
@@ -980,6 +986,9 @@ STRINGS := [Locale][Str_Id]string{
 		.Wl_Comma = ", ",
 	},
 	.ES = {
+		.File_Newer = "Hay datos de una versión más reciente de Diri. Actualiza para conservar los cambios.",
+		.File_Unreadable = "No se pudo leer %s. Se conserva como %s.",
+		.File_Blocked = "No se pudo abrir %s. Los cambios no se conservarán.",
 		.Search_Row           = "Buscar...",
 		.New_Row              = "Nuevo",
 		.Search_Placeholder   = "Escribe un comando o busca...",
@@ -1464,6 +1473,9 @@ STRINGS := [Locale][Str_Id]string{
 		.Wl_Comma = ", ",
 	},
 	.ZH = {
+		.File_Newer = "部分已保存的数据来自更新版本的 Diri。更新之前，对它的更改不会保留。",
+		.File_Unreadable = "无法读取 %s，已另存为 %s。",
+		.File_Blocked = "无法打开 %s，对它的更改不会保留。",
 		.Search_Row           = "搜索...",
 		.New_Row              = "新建",
 		.Search_Placeholder   = "输入命令或搜索...",

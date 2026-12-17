@@ -374,7 +374,7 @@ model_status_parse :: proc(s: string) -> Model_Provider_Status {
 
 models_cache_encode :: proc(b: ^Model_Bank, allocator := context.allocator) -> string {
 	sb := strings.builder_make(allocator)
-	fmt.sbprintf(&sb, `{{"version":2,"fetched_at":%d,"providers":{{`, b.fetched_at)
+	fmt.sbprintf(&sb, `{{"version":%d,"fetched_at":%d,"providers":{{`, STORE_VERSION[.Model_Cache], b.fetched_at)
 	for p, pi in Agent_Provider {
 		if pi > 0 do strings.write_byte(&sb, ',')
 		json_write_str(&sb, provider_name(p))
@@ -418,14 +418,8 @@ models_cache_encode :: proc(b: ^Model_Bank, allocator := context.allocator) -> s
 }
 
 models_cache_decode :: proc(text: string, allocator := context.allocator) -> (b: ^Model_Bank, ok: bool) {
-	val, jerr := json.parse_string(text, allocator = context.temp_allocator)
-	if jerr != .None do return nil, false
-	root, is_obj := val.(json.Object)
-	version := is_obj ? json_obj_int(root, "version", 0) : 0
-	if version != 1 && version != 2 do return nil, false
-	pv, has_p := root["providers"]
-	if !has_p do return nil, false
-	provs, is_po := pv.(json.Object)
+	root, _ := store_parse(.Model_Cache, transmute([]u8)text)
+	provs, is_po := root["providers"].(json.Object)
 	if !is_po do return nil, false
 	per: [Agent_Provider][dynamic]Model_Entry
 	status: [Agent_Provider]Model_Provider_Status
@@ -460,8 +454,7 @@ models_cache_decode :: proc(text: string, allocator := context.allocator) -> (b:
 			append(&per[p], e)
 		}
 	}
-	// A version 1 cache has no effort levels: keep its models but refresh on first use.
-	return model_bank_build(&per, status, version == 1 ? 0 : json_obj_i64(root, "fetched_at", 0), allocator), true
+	return model_bank_build(&per, status, json_obj_i64(root, "fetched_at", 0), allocator), true
 }
 
 @(private = "file")

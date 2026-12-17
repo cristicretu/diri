@@ -54,6 +54,7 @@ test_d1_earlier_import_is_taken_over :: proc(t: ^testing.T) {
 		de_session(10, "claudeCode", "Ten", id(10)),
 	}
 	de_write(fmt.tprintf("%s/state.json", one), fmt.tprintf(`{{"version":1,"projects":[{{"id":"p1","root":"/w/app","name":"app"}}],"sessions":[%s]}}`, strings.join(ss[:], ",", context.temp_allocator)))
+	de_write(fmt.tprintf("%s/layout.json", odin), DE_LAYOUT)
 	de_write(fmt.tprintf("%s/ui-state.json", odin), DE_UI)
 	de_write(fmt.tprintf("%s/terms/index.json", odin), DE_TERMS)
 	de_write(fmt.tprintf("%s/diri1_import.json", odin), DE_MARKER)
@@ -81,8 +82,10 @@ test_d1_earlier_import_is_taken_over :: proc(t: ^testing.T) {
 	testing.expect(t, found.ran, "an earlier import is noticed")
 	testing.expect_value(t, len(found.open), 1)
 	testing.expect_value(t, len(found.shut), 1)
-	ui_view_parse(&a.ui_view, transmute([]u8)string(DE_UI))
-	layout_restore_from_bytes(a, transmute([]u8)string(DE_LAYOUT))
+	ui, _ := store_open(.Ui_State, fmt.tprintf("%s/ui-state.json", odin))
+	ui_view_from_json(&a.ui_view, ui)
+	layout, _ := store_open(.Layout, fmt.tprintf("%s/layout.json", odin))
+	layout_restore(a, layout)
 	testing.expect_value(t, a.agent_count, 1)
 	two := strings.clone(agent_id(&a.agents[0]), context.temp_allocator)
 
@@ -90,7 +93,7 @@ test_d1_earlier_import_is_taken_over :: proc(t: ^testing.T) {
 	defer diri1_scan_destroy(&scan)
 	d1_earlier_read(&scan, found, odin)
 	_ = apply_diri1_migration_scan(a, &scan)
-	term_old_ids_done(a, "d1-")
+	ui_imported_clear(a)
 
 	row :: proc(a: ^App_State, n: int) -> ^Agent_Thread {
 		i := find_agent_idx_by_id(a, d1_row_id(d1_sid_hash(fmt.tprintf("s%d", n))))
@@ -105,7 +108,7 @@ test_d1_earlier_import_is_taken_over :: proc(t: ^testing.T) {
 	if r := row(a, 5); r != nil do testing.expect_value(t, string(r.parent_id_buf[:r.parent_id_len]), two)
 	v := a.ui_view.entries[d1_row_id(d1_sid_hash("s3"))]
 	testing.expect_value(t, v.settled_at, 1796914928)
-	for k in a.ui_view.entries do testing.expect(t, d1_old_number(k) == 0, "no old number is left")
+	for k in a.ui_view.entries do testing.expect(t, !strings.has_prefix(k, "d1-"), "no old number is left")
 	if _, ok := a.ui_view.entries[d1_row_id(d1_sid_hash("s1"))]; ok do testing.expect(t, false, "s1 was not settled")
 
 	// Again, and without the evidence: nothing returns.

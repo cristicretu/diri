@@ -44,7 +44,7 @@ phone_d1_row_id :: proc(d: ^D1_Rows, id: string) -> string {
 	if !ours do return id
 	p := d1_row_find(d, h)
 	if p == nil do return ""
-	if p.taken do return strings.has_prefix(p.row, "term-") ? "" : p.row
+	if p.taken do return p.row
 	return entry_id(p)
 }
 
@@ -57,10 +57,10 @@ entry_title :: proc(r: ^D1_Row) -> string {
 // `al` holds everything the rows keep (phone_files' arena).
 phone_d1_load :: proc(d: ^D1_Rows, dir: string, al: mem.Allocator) {
 	d^ = {}
-	data, err := os.read_entire_file_from_path(fmt.tprintf("%s/diri1_rows.json", dir), context.temp_allocator)
-	if err != nil do return
+	root, _ := store_read(.Diri1_Rows, fmt.tprintf("%s/diri1_rows.json", dir))
+	if root == nil do return
 	context.allocator = al
-	_ = d1_rows_parse(d, data)
+	_ = d1_rows_from_json(d, root)
 }
 
 // The entries nothing else in the list shows. `have`: ids and conversations already listed.
@@ -208,11 +208,11 @@ phone_d1_close :: proc(id: string) {
 		h, ok := d1_hash_of_row(id^)
 		if !ok do return
 		path := fmt.tprintf("%s/diri1_rows.json", phone_data_dir())
-		data, err := os.read_entire_file_from_path(path, context.temp_allocator)
-		if err != nil do return
+		root, _ := store_read(.Diri1_Rows, path)
+		if root == nil do return // never replace a file that couldn't be read
 		context.allocator = context.temp_allocator
 		d: D1_Rows
-		if !d1_rows_parse(&d, data) do return // never replace a file that couldn't be read
+		_ = d1_rows_from_json(&d, root)
 		r := d1_row_find(&d, h)
 		if r == nil || r.closed do return
 		r.closed = true

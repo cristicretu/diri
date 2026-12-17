@@ -303,6 +303,7 @@ daemon_client_apply_line :: proc(c: ^Daemon_Client, line: string) -> bool {
 		if sv, ok := obj["state"]; ok {
 			if sobj, is_so := sv.(json.Object); is_so {
 				client_state_replace(c, sobj) // state_tail.odin
+				store_problems_take(obj) // store_notice.odin
 				send_instant_overlay(c)
 				c.has_state = true
 				c.dirty_version += 1

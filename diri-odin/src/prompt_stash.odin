@@ -679,33 +679,32 @@ prompt_stash_draw_popover :: proc(dl: ^Draw_List, app: ^App_State, comp_r: Rect,
 	return anim
 }
 
-// Handles clicks on the stash footer button or open stash popover.
-prompt_stash_mouse_down :: proc(app: ^App_State, x, y: f32) -> bool {
-	if g_stash.open {
-		if rect_contains(g_stash.popover_r, x, y) {
-			if g_stash.stash_now_r.w > 0 && rect_contains(g_stash.stash_now_r, x, y) {
-				_ = prompt_stash_save(app)
-				return true
-			}
-			for i in 0 ..< g_stash.row_count {
-				if rect_contains(g_stash.del_rects[i], x, y) {
-					_ = prompt_stash_delete(g_stash.row_entry_idx[i])
-					return true
-				}
-				if rect_contains(g_stash.row_rects[i], x, y) {
-					_ = prompt_stash_restore(app, g_stash.row_entry_idx[i])
-					return true
-				}
-			}
-			return true
-		}
-		if g_stash.btn_r.w > 0 && rect_contains(g_stash.btn_r, x, y) {
-			prompt_stash_close()
-			return true
-		}
+// A press while the popover is open (layers.odin). Outside it closes; false lets the press go on.
+prompt_stash_popover_press :: proc(app: ^App_State, x, y: f32) -> bool {
+	if !rect_contains(g_stash.popover_r, x, y) {
+		on_btn := g_stash.btn_r.w > 0 && rect_contains(g_stash.btn_r, x, y)
 		prompt_stash_close()
-		return false
+		return on_btn
 	}
+	if g_stash.stash_now_r.w > 0 && rect_contains(g_stash.stash_now_r, x, y) {
+		_ = prompt_stash_save(app)
+		return true
+	}
+	for i in 0 ..< g_stash.row_count {
+		if rect_contains(g_stash.del_rects[i], x, y) {
+			_ = prompt_stash_delete(g_stash.row_entry_idx[i])
+			return true
+		}
+		if rect_contains(g_stash.row_rects[i], x, y) {
+			_ = prompt_stash_restore(app, g_stash.row_entry_idx[i])
+			return true
+		}
+	}
+	return true
+}
+
+// The footer button.
+prompt_stash_mouse_down :: proc(app: ^App_State, x, y: f32) -> bool {
 	if g_stash.btn_r.w > 0 && rect_contains(g_stash.btn_r, x, y) {
 		cnt := prompt_stash_count()
 		if cnt == 0 {
@@ -720,29 +719,31 @@ prompt_stash_mouse_down :: proc(app: ^App_State, x, y: f32) -> bool {
 	return false
 }
 
-// Handles keyboard navigation when the stash popover is open, plus ⌘⇧S / Ctrl+Shift+S shortcut.
-prompt_stash_handle_key :: proc(app: ^App_State, ev: Event, composer_active: bool) -> bool {
-	if ev.kind != .Key_Down do return false
-	if g_stash.open {
-		#partial switch ev.key {
-		case .Escape:
-			prompt_stash_close()
-			return true
-		case .Up:
-			if g_stash.row_count > 0 do g_stash.selected = (g_stash.selected + g_stash.row_count - 1) % g_stash.row_count
-			return true
-		case .Down:
-			if g_stash.row_count > 0 do g_stash.selected = (g_stash.selected + 1) % g_stash.row_count
-			return true
-		case .Enter, .Tab:
-			if g_stash.selected >= 0 && g_stash.selected < g_stash.row_count {
-				return prompt_stash_restore(app, g_stash.row_entry_idx[g_stash.selected])
-			}
-			prompt_stash_close()
-			return true
+// Keys while the popover is open (layers.odin).
+prompt_stash_popover_key :: proc(app: ^App_State, ev: Event) -> bool {
+	#partial switch ev.key {
+	case .Escape:
+		prompt_stash_close()
+		return true
+	case .Up:
+		if g_stash.row_count > 0 do g_stash.selected = (g_stash.selected + g_stash.row_count - 1) % g_stash.row_count
+		return true
+	case .Down:
+		if g_stash.row_count > 0 do g_stash.selected = (g_stash.selected + 1) % g_stash.row_count
+		return true
+	case .Enter, .Tab:
+		if g_stash.selected >= 0 && g_stash.selected < g_stash.row_count {
+			return prompt_stash_restore(app, g_stash.row_entry_idx[g_stash.selected])
 		}
-		return false
+		prompt_stash_close()
+		return true
 	}
+	return false
+}
+
+// ⌘⇧S / Ctrl+Shift+S.
+prompt_stash_handle_key :: proc(app: ^App_State, ev: Event, composer_active: bool) -> bool {
+	if ev.kind != .Key_Down || g_stash.open do return false
 	if composer_active && ev.key == .S && (ev.mods & MOD_CMD) != 0 && (ev.mods & MOD_SHIFT) != 0 && (ev.mods & (MOD_CTRL | MOD_ALT)) == 0 {
 		if composer_has_stashable_draft(app) {
 			return prompt_stash_save(app)

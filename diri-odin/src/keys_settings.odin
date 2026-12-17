@@ -8,8 +8,6 @@ import "core:strings"
 // Problems with the file are listed above the rows, in words, with their line.
 // Changes are written to ~/.diri-odin/keybindings.json (keybindings.odin), which reloads live.
 
-SETTINGS_TAB_KEYBOARD :: 10
-
 KEYS_ROW_H :: f32(34)
 
 Keys_Ui_Msg :: enum u8 {
@@ -411,8 +409,7 @@ keys_settings_click :: proc(app: ^App_State, x, y: f32) -> bool {
 keys_capture_event :: proc(app: ^App_State, ev: Event) -> bool {
 	u := &g_keys_ui
 	if u.recording == .None do return false
-	top, ok := behavior_top_overlay(&app.beh)
-	if !ok || top.id != ID_SETTINGS_DIALOG || app.settings_tab != SETTINGS_TAB_KEYBOARD {
+	if app.settings_tab != .Keyboard || !settings_on_top(app) {
 		u.recording = .None
 		return false
 	}
@@ -445,14 +442,19 @@ keys_notice_draw :: proc(dl: ^Draw_List, th: ^Theme, sheet: Rect, top_y: f32, dt
 	k := &g_keys
 	if k.notice_t <= 0 || len(k.notice) == 0 do return false
 	k.notice_t = max(0, k.notice_t - dt)
-	alpha := clamp(k.notice_t / 0.25, 0, 1)
+	notice_capsule_draw(dl, th, sheet, top_y, k.notice, k.notice_t)
+	return k.notice_t > 0
+}
+
+// One line at the top of the window that goes by itself; `left` = seconds it still has.
+notice_capsule_draw :: proc(dl: ^Draw_List, th: ^Theme, sheet: Rect, top_y: f32, text: string, left: f32) {
+	alpha := clamp(left / 0.25, 0, 1)
 	max_w := min(sheet.w - 80, 620)
-	tw := min(measure_text(k.notice, 12.5, .Regular), max_w - 28)
+	tw := min(measure_text(text, 12.5, .Regular), max_w - 28)
 	r := Rect{sheet.x + (sheet.w - tw - 28) * 0.5, top_y, tw + 28, 30}
 	bg := th.surfaces[4]; bg[3] *= alpha
 	bd := th.border_strong; bd[3] *= alpha
 	tx := th.text; tx[3] *= alpha
 	draw_rect(dl, r, bg, 15, bd, 1)
-	draw_text_ellipsized(dl, k.notice, r.x + 14, r, tw, 12.5, tx, .Regular)
-	return k.notice_t > 0
+	draw_text_ellipsized(dl, text, r.x + 14, r, tw, 12.5, tx, .Regular)
 }

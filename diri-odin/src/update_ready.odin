@@ -358,7 +358,7 @@ update_note_frame :: proc(app: ^App_State, sidebar_w, dt: f32) -> (anim: bool) {
 	key := diri_os_window_is_key()
 	was := n.phase
 	if diri_os_updater_take_restart() do un_act(n, .Restart, now)
-	free := app.beh.overlay_count == 0 && !modal_above_overlays()
+	free := !layer_blocked(app, .Sheet)
 	wake, install := un_step(n, Un_In {
 		staged  = staged,
 		ask     = ask,

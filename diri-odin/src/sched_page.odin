@@ -236,7 +236,7 @@ sched_page_draw :: proc(dl: ^Draw_List, app: ^App_State, sheet: Rect, top: f32, 
 	old := clip_push(dl, sheet)
 	defer dl.clip = old
 
-	live := !blocked && g_sched_list.d1_stage == .Closed && !sched_ed_popup_open()
+	live := !blocked && !sched_d1_asking() && !sched_ed_popup_open()
 	pad: f32 = sheet.w < 560 ? 20 : 32
 	w := min(SCHED_PAGE_W, sheet.w - pad * 2)
 	x := sheet.x + (sheet.w - w) * 0.5
@@ -305,7 +305,7 @@ sched_page_draw :: proc(dl: ^Draw_List, app: ^App_State, sheet: Rect, top: f32, 
 	dl.clip = sheet
 	anim |= draw_overlay_scrollbar(dl, vp, &u.sa, mx, my, th, dt)
 	if u.page == .Edit do anim |= sched_ed_popup_draw(dl, app, sheet, th, mx, my, now, dt)
-	sched_d1_prompt_draw(dl, sheet, loc, th, mx, my) // sched_list.odin
+	sched_d1_prompt_draw(dl, sheet, loc, th, mx, my) // diri1_sched_ask.odin
 	return
 }
 
@@ -458,7 +458,7 @@ detail_draw :: proc(dl: ^Draw_List, app: ^App_State, si: int, x, y0, w: f32, vp:
 }
 
 sched_page_cursor :: proc(app: ^App_State, x, y: f32) -> Cursor_Kind {
-	if g_sched_list.d1_stage != .Closed do return .Arrow
+	if sched_d1_asking() do return .Arrow
 	if sched_ed_popup_open() do return .Arrow
 	h := sched_hit_at(x, y)
 	if h.act == .None do return .Arrow
@@ -506,7 +506,7 @@ sched_event :: proc(app: ^App_State, ev: Event) -> bool {
 		sched_ed_popup_close()
 		return false
 	}
-	if sched_d1_event(app, ev) do return true // sched_list.odin
+	if sched_d1_event(app, ev) do return true // diri1_sched_ask.odin
 	inside := rect_contains(u.sheet_r, ev.x, ev.y)
 
 	#partial switch ev.kind {

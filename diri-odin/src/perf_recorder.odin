@@ -617,7 +617,7 @@ perf_snapshot_for_drop :: proc(f: ^Perf_Frame, now_ms: f64) -> string {
 		g_perf.snap_seen_n += 1
 	}
 
-	tmp := Store_State{version = st.version, prefs = st.prefs, groups = st.groups}
+	tmp := Store_State{prefs = st.prefs, groups = st.groups}
 	tmp.threads = make([dynamic]Store_Thread, 0, len(st.threads), context.temp_allocator)
 	for &t, i in st.threads {
 		c := t

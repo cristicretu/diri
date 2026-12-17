@@ -9,8 +9,6 @@ import "core:time"
 // waiting for its sign-in says so. "Use" switches every session of that agent (1.0's one-click
 // switch); "Remove" sits on hover. The rotation switch appears once an agent has two accounts.
 
-SETTINGS_TAB_ACCOUNTS :: 7
-
 ACC_ROWS_MAX :: 16
 
 Accounts_Page :: struct {

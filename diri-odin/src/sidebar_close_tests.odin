@@ -258,7 +258,7 @@ test_sidebar_close_and_reorder_frames :: proc(t: ^testing.T) {
 	sc_frame(Event{kind = .Mouse_Up, x = ok.x + 5, y = ok.y + 5})
 	sc_settle(3)
 	testing.expect_value(t, sc_rows(), "degh")
-	g_app.settings_tab = 0
+	g_app.settings_tab = .General
 	_ = behavior_open_overlay(&g_app.beh, Overlay_Layer{id = ID_SETTINGS_DIALOG, kind = .Modal})
 	sc_settle()
 	sc_shot("06-settings")

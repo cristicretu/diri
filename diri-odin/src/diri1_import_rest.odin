@@ -68,11 +68,14 @@ diri1_marker_path :: proc() -> string {
 }
 
 diri1_marker_parse :: proc(data: []u8) -> (m: D1_Marker) {
+	o, _ := store_parse(.Diri1_Import, data)
+	return diri1_marker_from_json(o)
+}
+
+@(private = "file")
+diri1_marker_from_json :: proc(o: json.Object) -> (m: D1_Marker) {
 	m.applied = make(map[string]string)
-	v, err := json.parse(data, allocator = context.temp_allocator)
-	if err != nil do return
-	o, ok := v.(json.Object)
-	if !ok do return
+	if o == nil do return
 	m.prefs = json_obj_bool(o, "prefs", false)
 	m.font_family = json_obj_bool(o, "font_family", false)
 	m.layout = json_obj_bool(o, "layout", false)
@@ -91,7 +94,7 @@ diri1_marker_parse :: proc(data: []u8) -> (m: D1_Marker) {
 
 diri1_marker_json :: proc(m: ^D1_Marker, allocator := context.temp_allocator) -> string {
 	sb := strings.builder_make(allocator)
-	fmt.sbprintf(&sb, "{{\"version\":1,\"prefs\":%v,\"layout\":%v,\"window\":%v,\"notes\":%d", m.prefs, m.layout, m.window, m.notes_rule)
+	fmt.sbprintf(&sb, "{{\"version\":%d,\"prefs\":%v,\"layout\":%v,\"window\":%v,\"notes\":%d", STORE_VERSION[.Diri1_Import], m.prefs, m.layout, m.window, m.notes_rule)
 	if m.font_family do strings.write_string(&sb, ",\"font_family\":true")
 	strings.write_string(&sb, ",\"titles\":{")
 	first := true
@@ -132,15 +135,19 @@ diri1_marker_destroy :: proc(m: ^D1_Marker) {
 diri1_marker_load :: proc(path: string) -> D1_Marker {
 	fi, err := os.lstat(path, context.temp_allocator)
 	if err != nil || fi.type != .Regular || fi.size > 4 << 20 do return diri1_marker_parse(nil)
-	data, rerr := os.read_entire_file_from_path(path, context.temp_allocator)
-	if rerr != nil do return diri1_marker_parse(nil)
-	return diri1_marker_parse(data)
+	o, st := store_open(.Diri1_Import, path)
+	m := diri1_marker_from_json(o)
+	if o == nil && st != .Missing { // there was one: what comes over once has, and the person has changed it since
+		m.prefs, m.font_family, m.layout, m.window, m.notes_rule = true, true, true, true, D1_NOTES_RULE
+		_ = diri1_marker_save(path, &m)
+	}
+	return m
 }
 
 diri1_marker_save :: proc(path: string, m: ^D1_Marker) -> bool {
 	diri_posix_mkdir_0700(strings.clone_to_cstring(path[:strings.last_index_byte(path, '/')], context.temp_allocator))
 	body := diri1_marker_json(m)
-	return diri_atomic_write_file(strings.clone_to_cstring(path, context.temp_allocator), raw_data(body), i32(len(body))) == 0
+	return store_save(path, body)
 }
 
 // ── 1.0's state: project roots and session titles ────────────────────────────
@@ -525,7 +532,7 @@ d1r_write_work :: proc "c" (ud: rawptr) {
 	body := (^string)(ud)
 	path := diri1_marker_path()
 	diri_posix_mkdir_0700(strings.clone_to_cstring(diri_data_dir(context.temp_allocator), context.temp_allocator))
-	_ = diri_atomic_write_file(strings.clone_to_cstring(path, context.temp_allocator), raw_data(body^), i32(len(body^)))
+	_ = store_save(path, body^)
 }
 
 @(private = "file")

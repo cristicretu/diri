@@ -158,10 +158,10 @@ test_sched_list_keys :: proc(t: ^testing.T) {
 	for _ in 0 ..< 3 do sched_event(&g_app, key(.Down))
 	g_sched_list.test_sent_len = 0
 	testing.expect(t, sched_event(&g_app, key(.Space)))
-	testing.expect_value(t, g_sched_list.d1_stage, Sched_D1_Stage.Ask)
+	testing.expect_value(t, g_sched_d1.stage, Sched_D1_Stage.Ask)
 	testing.expect_value(t, g_sched_list.test_sent_len, 0)
 	testing.expect(t, sched_event(&g_app, key(.Escape)))
-	testing.expect_value(t, g_sched_list.d1_stage, Sched_D1_Stage.Closed)
+	testing.expect_value(t, g_sched_d1.stage, Sched_D1_Stage.Closed)
 	testing.expect_value(t, g_sched_ui.page, Sched_Page.List)
 	testing.expect(t, list[2].paused, "nothing changed")
 
@@ -170,7 +170,7 @@ test_sched_list_keys :: proc(t: ^testing.T) {
 	sched_d1_choose(&g_app, false)
 	sent = string(g_sched_list.test_sent[:g_sched_list.test_sent_len])
 	testing.expect(t, strings.contains(sent, `"id":"diri1-c"`) && strings.contains(sent, `"paused":false`), sent)
-	testing.expect_value(t, g_sched_list.d1_stage, Sched_D1_Stage.Closed)
+	testing.expect_value(t, g_sched_d1.stage, Sched_D1_Stage.Closed)
 }
 
 // The page's "Next …" comes from the real calculation: "every weekday at 9:00" lands at 9:00

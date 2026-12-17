@@ -185,32 +185,6 @@ draw_ff_breadcrumb :: proc(
 	return bc_draw_static(dl, x, y, h, max_w, parent_lbl, current_lbl, th, tier, dimmed)
 }
 
-// Fluid Functionalism Tooltip: elevated dark/high-contrast capsule with fast spring entrance
-Tooltip_State :: struct {
-	text:      string,
-	anchor:    Rect,
-	active:    bool,
-	vis:       Spring,
-}
-
-draw_ff_tooltip :: proc(dl: ^Draw_List, tt: ^Tooltip_State, vp_w, vp_h: f32, th: ^Theme) {
-	if tt.vis.value <= 0.02 || len(tt.text) == 0 do return
-	tw := measure_text(tt.text, 11.5, .Regular) + 18.0
-	th_h: f32 = 26.0
-	x := clamp(tt.anchor.x + (tt.anchor.w - tw) * 0.5, 8.0, max(8.0, vp_w - tw - 8.0))
-	y := tt.anchor.y + tt.anchor.h + 6.0
-	if y + th_h > vp_h - 8.0 {
-		y = max(8.0, tt.anchor.y - th_h - 6.0)
-	}
-	sc := 0.94 + 0.06 * tt.vis.value
-	r := rect_scale_center(Rect{x, y, tw, th_h}, sc)
-	bg := Color{th.tooltip_bg[0], th.tooltip_bg[1], th.tooltip_bg[2], th.tooltip_bg[3] * tt.vis.value}
-	fg := Color{th.tooltip_fg[0], th.tooltip_fg[1], th.tooltip_fg[2], th.tooltip_fg[3] * tt.vis.value}
-	draw_shadow(dl, r, 8.0, 12.0, 4.0, Color{0, 0, 0, (th.dark ? 0.35 : 0.14) * tt.vis.value})
-	draw_rect(dl, r, bg, 8.0, th.border, 0.5)
-	draw_text_center(dl, tt.text, r, 11.5, fg, .Regular)
-}
-
 // Fluid Functionalism ThinkingIndicator: animated matrix dots + the agent's real activity label
 // (see agent_activity.odin) and an optional quieter trailing `meta` (elapsed time).
 draw_ff_thinking_indicator :: proc(

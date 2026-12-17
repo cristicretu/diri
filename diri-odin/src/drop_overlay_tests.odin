@@ -1,5 +1,6 @@
 package diri
 
+import "core:sync"
 import "core:testing"
 
 @(private = "file")
@@ -91,6 +92,8 @@ drop_target_follows_surface_under_pointer :: proc(t: ^testing.T) {
 
 @(test)
 drop_no_surfaces_for_internal_drags_or_palettes :: proc(t: ^testing.T) {
+	sync.mutex_lock(&g_dterm_test_mu) // which sheets are open is app-wide
+	defer sync.mutex_unlock(&g_dterm_test_mu)
 	app := new(App_State)
 	defer free(app)
 	s: Drop_Overlay
@@ -170,6 +173,8 @@ drop_insert_paths_into_note :: proc(t: ^testing.T) {
 // Every kind of session, alone and in a split: what it takes files on.
 @(test)
 drop_surfaces_per_session_kind :: proc(t: ^testing.T) {
+	test_app_wide_lock() // which sheets are open is app-wide
+	defer test_app_wide_unlock()
 	app := new(App_State)
 	defer free(app)
 	sheet, comp := Rect{0, 0, 800, 600}, Rect{100, 500, 600, 80}
