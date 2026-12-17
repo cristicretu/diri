@@ -412,6 +412,19 @@ journal_daemon_turn_begin :: proc(d: ^Daemon, th: ^Store_Thread, user_idx, asst_
 		jid = journal_new_jid()
 	}
 	if user_idx >= 0 && user_idx < len(th.messages) {
+		existing := th.messages[user_idx].jid
+		if len(existing) > 0 && existing != jid {
+			// Re-answering an already-journaled user message (e.g. crash auto-resume):
+			// keep the user message's original jid so replay never duplicates it, and give
+			// the new reply its own fresh assistant jid.
+			if asst_idx >= 0 && asst_idx < len(th.messages) {
+				delete(th.messages[asst_idx].jid)
+				th.messages[asst_idx].jid = fmt.aprintf("%s.a", jid)
+			}
+			delete(jid)
+			if j.ready && open do journal_daemon_turn_open(d, th, asst_idx)
+			return
+		}
 		delete(th.messages[user_idx].jid)
 		th.messages[user_idx].jid = jid
 	} else {

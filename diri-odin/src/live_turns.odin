@@ -398,6 +398,7 @@ live_send :: proc(d: ^Daemon, tidx: int, spec: Model_Spec, prompt, cwd: string, 
 	l.idle = false
 	l.idle_ms = 0
 	append(&l.msgs, m)
+	turn_resume_on_start(d, th, m.idx, spec, daemon_thread_cwd(d, th, cwd))
 	daemon_save_state(d)
 	daemon_broadcast_state(d)
 	return true
@@ -557,6 +558,7 @@ live_settle :: proc(d: ^Daemon, job: ^Daemon_Job, next_is_new: bool) {
 	th.last_provider = job.provider
 	if job.codex == nil && job.acp == nil do daemon_usage_on_job_finish(d, th, job.provider)
 	journal_daemon_turn_end(d, th, job)
+	turn_resume_on_finish(d, th.id, true)
 	// The reply is finished even though the process goes on: its parent gets it now, not when the
 	// background work ends (live_finish no longer does it).
 	th = daemon_deliver_to_parent(d, job)
@@ -582,6 +584,7 @@ live_finish :: proc(d: ^Daemon, job: ^Daemon_Job) -> (drain_tid: string) {
 	job.exit_code = 0 // the reply went to the parent when the turn ended (live_settle)
 	th.relay_check = true // the process held the next turn back (group_chat.odin)
 	ask_on_job_gone(d, job)
+	turn_resume_on_finish(d, th.id, !job.stopped_by_user)
 	daemon_save_state(d)
 	daemon_broadcast_done(d, th, job.msg_idx)
 	daemon_broadcast_state(d)

@@ -57,6 +57,7 @@ Settings_Select_Kind :: enum {
 	New_Chat_Perm, // permission mode new chats start in (approvals_ui.odin)
 	Open_At_Login, // login_items.odin
 	Confirm_Close, // sidebar_close.odin
+	Auto_Resume_Turns, // turn_resume.odin
 	Screensaver, // screensaver.odin
 	Terminal_Font, // term_font_picker.odin
 	Code_Font, // term_font_picker.odin (Font_Style.Mono)
@@ -373,6 +374,7 @@ App_State :: struct {
 	chat_h_cache:          Chat_Height_Cache,
 	onboarding_completed:  bool,
 	start_in_terminal:     bool, // ⌘N opens a terminal instead of a chat (Settings › General, the welcome)
+	auto_resume_turns:     bool, // Settings › General › Resume interrupted sessions (turn_resume.odin)
 	pending_select_newest: bool, // row_refs.odin
 	pending_newest_known:  [dynamic]string, // sessions there were when it was asked for
 	pending_newest_until:  f64,
@@ -512,6 +514,7 @@ app_init :: proc() {
 	g_app.settings_tab = .Appearance // Open straight onto Appearance (matches reference screenshot!)
 	g_app.alerts_on = true
 	g_app.sounds_on = true
+	g_app.auto_resume_turns = true
 	g_app.notify = Notify_Prefs{sounds = NOTIFY_DEFAULT_SOUNDS}
 	g_app.active_agent = -1
 	g_app.prev_active_agent = -1
@@ -686,6 +689,7 @@ app_build_prefs_snapshot :: proc(app: ^App_State) -> Store_Prefs {
 		notify_sounds         = notify_sounds_encode(app.notify.sounds),
 		start_in_terminal     = app.start_in_terminal,
 		confirm_close         = app.sbc.confirm,
+		auto_resume_turns     = app.auto_resume_turns,
 		screensaver_off       = g_ss.off,
 		working_mark          = g_mark_pattern,
 		term_font_pt          = g_term_font_pt == TERM_FONT_DEFAULT_PT ? 0 : g_term_font_pt,
@@ -785,6 +789,7 @@ sync_app_from_daemon :: proc(app: ^App_State) {
 		model_select_id(app, st.prefs.default_model)
 		app.start_in_terminal = st.prefs.start_in_terminal
 		app.sbc.confirm = st.prefs.confirm_close
+		app.auto_resume_turns = st.prefs.auto_resume_turns
 		g_ss.off = st.prefs.screensaver_off
 		term_font_set(st.prefs.term_font_pt) // term_font.odin
 		term_font_set_family(st.prefs.term_font_family)
@@ -3406,6 +3411,10 @@ settings_select_options :: proc(kind: Settings_Select_Kind, loc: Locale, out: ^[
 		out[0] = tr(loc, .Val_On)
 		out[1] = tr(loc, .Val_Off)
 		return 2, g_app.sbc.confirm ? 0 : 1
+	case .Auto_Resume_Turns:
+		out[0] = tr(loc, .Val_On)
+		out[1] = tr(loc, .Val_Off)
+		return 2, g_app.auto_resume_turns ? 0 : 1
 	case .Screensaver:
 		out[0] = tr(loc, .Val_On)
 		out[1] = tr(loc, .Val_Off)
@@ -3470,6 +3479,8 @@ apply_settings_select :: proc(app: ^App_State, kind: Settings_Select_Kind, idx: 
 		return
 	case .Confirm_Close:
 		app.sbc.confirm = idx == 0
+	case .Auto_Resume_Turns:
+		app.auto_resume_turns = idx == 0
 	case .Screensaver:
 		g_ss.off = idx != 0
 	case .Terminal_Font, .Code_Font:
@@ -3864,8 +3875,11 @@ Settings_Geom :: struct {
 	close_r:     Rect,
 	nav_rects:   [Settings_Tab]Rect,
 	row_sel_r:   [12]Rect,
+	row_y:       [12]f32,
+	row_h:       [12]f32,
 	row_kinds:   [12]Settings_Select_Kind,
 	row_count:   int,
+	rows_end_y:  f32,
 }
 
 settings_dialog_rect :: proc(width, height: f32) -> Rect {
@@ -3898,9 +3912,6 @@ compute_settings_geom :: proc(app: ^App_State, width, height: f32) -> Settings_G
 	sel_w: f32 = 172.0
 	sel_h: f32 = 34.0
 	sel_x := sg.pane_r.x + sg.pane_r.w - 28 - sel_w
-	for i in 0 ..< len(sg.row_sel_r) {
-		sg.row_sel_r[i] = Rect{sel_x, settings_rows_y(app, sg.pane_r) + f32(i) * settings_row_pitch(app.settings_tab), sel_w, sel_h}
-	}
 
 	settings_sub_sync(app) // settings_simple.odin
 	switch app.settings_tab {
@@ -3911,9 +3922,10 @@ compute_settings_geom :: proc(app: ^App_State, width, height: f32) -> Settings_G
 		sg.row_kinds[2] = .Preferred_Editor
 		sg.row_kinds[3] = .Followup_Mode
 		sg.row_kinds[4] = .New_Chat_Perm
-		sg.row_kinds[5] = .Confirm_Close
-		sg.row_kinds[6] = .Feature_Tips
-		sg.row_count = 7
+		sg.row_kinds[5] = .Auto_Resume_Turns
+		sg.row_kinds[6] = .Confirm_Close
+		sg.row_kinds[7] = .Feature_Tips
+		sg.row_count = 8
 		when HAS_CRASHES {
 			sg.row_kinds[sg.row_count] = .Share_Usage
 			sg.row_count += 1
@@ -3937,6 +3949,19 @@ compute_settings_geom :: proc(app: ^App_State, width, height: f32) -> Settings_G
 	case .Usage, .Events, .Notifications, .About, .Hosts, .Accounts, .Phone, .Computer_Use, .Keyboard, .Mcp, .Sandboxes:
 		sg.row_count = 0 // pages of their own (settings_tabs.odin)
 	}
+	cur_y := settings_rows_y(app, sg.pane_r)
+	for i in 0 ..< len(sg.row_sel_r) {
+		rk := i < sg.row_count ? sg.row_kinds[i] : Settings_Select_Kind.None
+		rh := i < sg.row_count ? settings_row_pitch_for(app, app.settings_tab, rk) : settings_row_pitch(app.settings_tab)
+		has_sub := i < sg.row_count && len(settings_row_subtitle(app, rk)) > 0
+		ctrl_h := has_sub ? f32(48.0) : sel_h
+		sg.row_y[i] = cur_y
+		sg.row_h[i] = rh
+		sg.row_sel_r[i] = Rect{sel_x, cur_y, sel_w, ctrl_h}
+		cur_y += rh
+		if i == sg.row_count - 1 do sg.rows_end_y = cur_y
+	}
+	if sg.row_count == 0 do sg.rows_end_y = settings_rows_y(app, sg.pane_r)
 	settings_simplify_geom(&sg)
 	return sg
 }
@@ -4020,6 +4045,7 @@ measure_chat_content_height :: proc(
 		}
 		cy += setup_cards_height_trailing(live, in_split ? col_w : max(60.0, col_w - reply_inset)) // setup_card.odin
 		if !in_split do cy += limit_banner_h(live) // usage_limit.odin
+		cy += turn_resume_banner_h(app, live, col_w) // turn_resume.odin
 		cy += chat_error_h(app, live, col_w, sm.body_pt) // chat_error_card.odin
 	} else if a != nil {
 		for &m in row_offline_msgs(a) {
@@ -5650,6 +5676,7 @@ app_frame :: proc "c" (
 			if on_sheet && !is_home && msg_actions_mouse_down(&g_app, cev.x, cev.y) do continue // message hover actions
 			if on_sheet && !is_home && setup_card_mouse_down(&g_app, cev.x, cev.y, set_g.dlg_r, sg.settings_r) do continue // setup_card.odin
 			if on_sheet && chat_error_mouse_down(&g_app, cev.x, cev.y, set_g.dlg_r, sg.settings_r) do continue // chat_error_card.odin: Retry, Copy, Dismiss...
+			if on_sheet && !is_home && turn_resume_mouse_down(&g_app, cev.x, cev.y) do continue // turn_resume.odin: Resume / Dismiss
 			if on_sheet && !is_home && limit_banner_mouse_down(&g_app, cev.x, cev.y) do continue // usage_limit.odin: Switch to <account>
 			if on_sheet && !is_home && dup_resume_mouse_down(&g_app, ev.x, ev.y) do continue // dup_resume.odin: Close the other copy
 
@@ -6732,6 +6759,7 @@ app_frame :: proc "c" (
 	if canvas_on do canvas_draw(&dl, &g_app, &th, canvas_frame_make(sheet, lay.sidebar_clip_r, width, height, hdr_h, hdr_cy, toolbar_text_x(sheet.x, sb_toggle_r), sb_toggle_r), blocked)
 	live_q0 := dl.count
 	chat_error_frame_begin() // chat_error_card.odin
+	turn_resume_frame_begin() // turn_resume.odin
 	setup_card_frame_begin() // setup_card.odin
 	sheet_mx, sheet_my := mx, my
 	tip_mx, tip_my := g_tip.mx, g_tip.my
@@ -6914,6 +6942,7 @@ app_frame :: proc "c" (
 						cy += 34.0
 					}
 					cy += setup_cards_draw_trailing(&dl, p_live, p_col_x, cy, p_col_w, p_vp, &th, mx, my, blocked || !is_foc) // setup_card.odin
+					cy += turn_resume_draw_banner(&dl, &g_app, p_live, p_col_x, cy, p_col_w, p_vp, &th, mx, my, blocked || !is_foc) // turn_resume.odin
 					cy += chat_error_draw(&dl, &g_app, p_live, p_col_x, cy, p_col_w, chat_sm.body_pt, p_vp, &th, mx, my, blocked) // chat_error_card.odin
 				} else {
 					for &m in row_offline_msgs(pa) {
@@ -7368,6 +7397,7 @@ app_frame :: proc "c" (
 					cy += plan_card_draw(&dl, active_live, col_x + g_app.reply_inset, cy, col_w - g_app.reply_inset, chat_sm, &th, mx, my, blocked, g_app.elapsed_sec) // agent_events_ui.odin
 					cy += setup_cards_draw_trailing(&dl, active_live, col_x + g_app.reply_inset, cy, col_w - g_app.reply_inset, chat_vp, &th, mx, my, blocked) // setup_card.odin
 					cy += limit_draw_banner(&dl, &g_app, active_live, col_x, cy, col_w, &th, mx, my) // usage_limit.odin
+					cy += turn_resume_draw_banner(&dl, &g_app, active_live, col_x, cy, col_w, chat_vp, &th, mx, my, blocked) // turn_resume.odin
 					cy += chat_error_draw(&dl, &g_app, active_live, col_x, cy, col_w, chat_sm.body_pt, chat_vp, &th, mx, my, blocked) // chat_error_card.odin
 				} else {
 					msgs := row_offline_msgs(a)
@@ -7894,12 +7924,19 @@ app_frame :: proc "c" (
 				for ri in 0 ..< set_g.row_count {
 					rk := set_g.row_kinds[ri]
 					sr := set_g.row_sel_r[ri]
-					by := row_base + f32(ri) * pitch
+					by := set_g.row_y[ri]
+					rh := set_g.row_h[ri]
 					rt, rtip := settings_row_label(&g_app, rk)
+					rsub := settings_row_subtitle(&g_app, rk)
 					right_edge := rk == .Terminal_Font ? (sr.x - TFP_STEPPER_GAP - TFP_STEPPER_W) : sr.x
 					text_max := max(60.0, (right_edge - 16) - px)
-					t_r := Rect{px, by + 7, min(text_max, measure_text(rt, 13.5, .Regular) + 4), 20}
+					title_y := len(rsub) > 0 ? by + 6 : by + 7
+					t_r := Rect{px, title_y, min(text_max, measure_text(rt, 13.5, .Regular) + 4), 20}
 					draw_text_ellipsized(&dl, rt, px, t_r, text_max, 13.5, th.text, .Regular)
+					if len(rsub) > 0 {
+						s_r := Rect{px, by + 27, text_max, 18}
+						draw_text_ellipsized(&dl, rsub, px, s_r, text_max, 12.0, th.text_muted, .Regular)
+					}
 					if len(rtip) > 0 do tip(t_r, rtip, "", ri, !is_top)
 					s_hov := is_top && rect_contains(sr, mx, my)
 					if rk == .Open_At_Login {
@@ -7920,14 +7957,15 @@ app_frame :: proc "c" (
 						draw_ff_select_trigger(&dl, sr, settings_row_value(&g_app, rk), r_open, s_hov, false, &th)
 					}
 					if ri < set_g.row_count - 1 {
-						draw_rect(&dl, Rect{px, by + 34 + (pitch - 34) * 0.5, pw, 1}, th.border)
+						div_y := len(rsub) > 0 ? by + rh - SETTINGS_GENERAL_GAP : by + 34 + (rh - 34) * 0.5
+						draw_rect(&dl, Rect{px, div_y, pw, 1}, th.border)
 					}
 				}
 				if tab_scrolls {
-					end := row_base + f32(set_g.row_count) * pitch
+					end := set_g.rows_end_y
 					if g_app.settings_tab == .General {
 						switch g_set_gen.sub { // settings_simple.odin
-						case .None:           end = settings_general_extras_draw(&dl, &g_app, px, row_base + f32(set_g.row_count) * pitch, pw, &th, mx, my, is_top)
+						case .None:           end = settings_general_extras_draw(&dl, &g_app, px, set_g.rows_end_y, pw, &th, mx, my, is_top)
 						case .Always_Allowed: end = perm_settings_draw(&dl, &g_app, px, row_base, pw, &th, mx, my, is_top) // approvals_ui.odin
 						case .Worktrees:      end = wtc_settings_draw(&dl, &g_app, px, row_base, pw, g_vp, &th, mx, my, is_top) // worktree_cleanup_ui.odin
 						case .Agents:         end = agent_defaults_settings_draw(&dl, &g_app, px, row_base, pw, g_vp, &th, mx, my, is_top) // agent_defaults_ui.odin

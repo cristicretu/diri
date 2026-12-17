@@ -902,6 +902,7 @@ approvals_settle :: proc(d: ^Daemon, th: ^Store_Thread, qi: int, dec: Approval_D
 	}
 	tool_approval_destroy(a)
 	ordered_remove(&th.tool_approvals, qi)
+	turn_resume_on_waiting_changed(d, th)
 }
 
 approval_find :: proc(th: ^Store_Thread, id: string) -> int {
@@ -1007,6 +1008,7 @@ approvals_daemon_request :: proc(d: ^Daemon, job: ^Daemon_Job, rid, tool, tuid: 
 		msg_idx      = job.msg_idx,
 		created_at   = diri_now_unix(),
 	})
+	turn_resume_on_waiting_changed(d, th)
 	daemon_save_state(d)
 	daemon_broadcast_state(d)
 }
