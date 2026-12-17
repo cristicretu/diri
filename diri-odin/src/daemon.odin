@@ -938,7 +938,7 @@ daemon_launch_remote_turn :: proc(d: ^Daemon, th: ^Store_Thread, spec: Model_Spe
 	extra_key := agent_defaults_effective_extra_key(launch_spec.provider, th.extra_args)
 	argv := remote_chat_argv(build_provider_argv(launch_spec, sid, prompt, context.temp_allocator, nil, remote_extra[:], stdin_prompt, perm_mode_resolved(perm_mode_for_thread(&d.state, th)), th.code_mode)[:])
 	rsid := remote_new_sid()
-	fd, ok := remote_chat_start(th.host, rsid, provider_name(launch_spec.provider), th.title, argv, th.remote_cwd, th.origin, stdin_prompt)
+	fd, ok := remote_chat_start(th.host, rsid, provider_name(launch_spec.provider), th.title, argv, th.remote_cwd, th.origin, stdin_prompt, launch_spec.provider)
 	if !ok {
 		delete(rsid)
 		th.running = false

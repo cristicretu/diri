@@ -19,7 +19,7 @@ Accounts_Page :: struct {
 	id_len:    [ACC_ROWS_MAX]int,
 	use_r:     [ACC_ROWS_MAX]Rect,
 	remove_r:  [ACC_ROWS_MAX]Rect,
-	add_r:     [2]Rect, // Claude, Codex
+	add_r:     [3]Rect, // Claude, Codex, Gemini
 	rotate_r:  Rect,
 	drawn_at:  time.Tick,
 	asked_at:  time.Tick,
@@ -34,9 +34,12 @@ Acc_Str :: enum u8 {
 	Tip_Rotate,
 	Add_Claude,
 	Add_Codex,
+	Add_Gemini,
 	Claude,
 	Codex,
+	Gemini,
 	In_Use,
+	On_Hosts,
 	Limited_Until,
 	Not_Signed_In,
 	Use,
@@ -51,9 +54,12 @@ ACC_STRINGS := [Locale][Acc_Str]string{
 		.Tip_Rotate    = "A session that hits its usage limit continues on the next account that has room",
 		.Add_Claude    = "Add Claude Code account",
 		.Add_Codex     = "Add Codex account",
+		.Add_Gemini    = "Add Gemini account",
 		.Claude        = "Claude Code",
 		.Codex         = "Codex",
+		.Gemini        = "Gemini",
 		.In_Use        = "In use",
+		.On_Hosts      = "On %s",
 		.Limited_Until = "Limited until %s",
 		.Not_Signed_In = "Not signed in",
 		.Use           = "Use",
@@ -66,9 +72,12 @@ ACC_STRINGS := [Locale][Acc_Str]string{
 		.Tip_Rotate    = "Una sesión que llega a su límite de uso sigue en la siguiente cuenta con margen",
 		.Add_Claude    = "Añadir cuenta de Claude Code",
 		.Add_Codex     = "Añadir cuenta de Codex",
+		.Add_Gemini    = "Añadir cuenta de Gemini",
 		.Claude        = "Claude Code",
 		.Codex         = "Codex",
+		.Gemini        = "Gemini",
 		.In_Use        = "En uso",
+		.On_Hosts      = "En %s",
 		.Limited_Until = "Limitada hasta las %s",
 		.Not_Signed_In = "Sin iniciar sesión",
 		.Use           = "Usar",
@@ -81,9 +90,12 @@ ACC_STRINGS := [Locale][Acc_Str]string{
 		.Tip_Rotate    = "达到用量上限的会话会在下一个有余量的账户上继续",
 		.Add_Claude    = "添加 Claude Code 账户",
 		.Add_Codex     = "添加 Codex 账户",
+		.Add_Gemini    = "添加 Gemini 账户",
 		.Claude        = "Claude Code",
 		.Codex         = "Codex",
+		.Gemini        = "Gemini",
 		.In_Use        = "使用中",
+		.On_Hosts      = "用于 %s",
 		.Limited_Until = "受限至 %s",
 		.Not_Signed_In = "未登录",
 		.Use           = "使用",
@@ -115,18 +127,21 @@ acc_live_windows :: proc(p: Agent_Provider, now: i64) -> string {
 	return strings.join(parts[:], " · ", context.temp_allocator)
 }
 
-// What the row says under the name: in use (and its windows), limited until, or not signed in.
-accounts_row_status :: proc(loc: Locale, a: ^Account, active: bool, now: i64) -> string {
+// What the row says under the name: in use (and its windows), limited until, host assignment, or not signed in.
+accounts_row_status :: proc(loc: Locale, s: ^Accounts_Store, a: ^Account, active: bool, now: i64) -> string {
 	if !a.has_login do return atr(loc, .Not_Signed_In)
+	parts := make([dynamic]string, 0, 3, context.temp_allocator)
 	if a.limited_until > now {
 		buf := make([]u8, 32, context.temp_allocator)
-		return fmt.tprintf(atr(loc, .Limited_Until), limit_format_time(buf, a.limited_until, now))
+		append(&parts, fmt.tprintf(atr(loc, .Limited_Until), limit_format_time(buf, a.limited_until, now)))
+	} else if active {
+		append(&parts, atr(loc, .In_Use))
+		if w := acc_live_windows(a.provider, now); len(w) > 0 do append(&parts, w)
 	}
-	if active {
-		if w := acc_live_windows(a.provider, now); len(w) > 0 do return strings.concatenate({atr(loc, .In_Use), " · ", w}, context.temp_allocator)
-		return atr(loc, .In_Use)
+	if hosts := accounts_hosts_for_account(s, a.id); len(hosts) > 0 {
+		append(&parts, fmt.tprintf(atr(loc, .On_Hosts), strings.join(hosts, ", ", context.temp_allocator)))
 	}
-	return ""
+	return strings.join(parts[:], " · ", context.temp_allocator)
 }
 
 accounts_settings_draw :: proc(dl: ^Draw_List, app: ^App_State, pane_r: Rect, th: ^Theme, mx, my: f32, is_top: bool) -> (anim: bool) {
@@ -140,7 +155,7 @@ accounts_settings_draw :: proc(dl: ^Draw_List, app: ^App_State, pane_r: Rect, th
 
 	y := pane_r.y + 62
 	g_accp.rotate_r = {}
-	if accounts_count(s, .Claude) >= 2 || accounts_count(s, .Codex) >= 2 {
+	if accounts_count(s, .Claude) >= 2 || accounts_count(s, .Codex) >= 2 || accounts_count(s, .Gemini) >= 2 {
 		rt := atr(loc, .Rotate)
 		t_r := Rect{px, y + 5, min(pw - 60, measure_text(rt, 13.5, .Regular) + 4), 20}
 		draw_text_ellipsized(dl, rt, px, t_r, pw - 60, 13.5, th.text, .Regular)
@@ -154,9 +169,12 @@ accounts_settings_draw :: proc(dl: ^Draw_List, app: ^App_State, pane_r: Rect, th
 	}
 
 	g_accp.count = 0
-	for p in ([2]Agent_Provider{.Claude, .Codex}) {
+	for p in ([3]Agent_Provider{.Claude, .Codex, .Gemini}) {
 		if accounts_count(s, p) == 0 do continue
-		draw_text_ellipsized(dl, atr(loc, p == .Claude ? .Claude : .Codex), px, Rect{px, y, pw, 20}, pw, 12.0, th.text_muted, .Regular)
+		p_lbl: Acc_Str = .Claude
+		if p == .Codex do p_lbl = .Codex
+		else if p == .Gemini do p_lbl = .Gemini
+		draw_text_ellipsized(dl, atr(loc, p_lbl), px, Rect{px, y, pw, 20}, pw, 12.0, th.text_muted, .Regular)
 		y += 24
 		for &a in s.accounts {
 			if a.provider != p || g_accp.count >= ACC_ROWS_MAX do continue
@@ -164,7 +182,7 @@ accounts_settings_draw :: proc(dl: ^Draw_List, app: ^App_State, pane_r: Rect, th
 			g_accp.count += 1
 			g_accp.id_len[i] = copy(g_accp.ids[i][:], a.id)
 			active := s.active[p] == a.id
-			status := accounts_row_status(loc, &a, active, now)
+			status := accounts_row_status(loc, s, &a, active, now)
 			row_h: f32 = len(status) > 0 ? 50 : 36
 			rr := Rect{px, y, pw, row_h}
 			hov := is_top && rect_contains(rr, mx, my)
@@ -210,11 +228,17 @@ accounts_settings_draw :: proc(dl: ^Draw_List, app: ^App_State, pane_r: Rect, th
 		y += 14
 	}
 
-	// One add button per agent.
+	// One add button per agent, wrapping cleanly if the pane is narrow.
+	add_ids := [3]Acc_Str{.Add_Claude, .Add_Codex, .Add_Gemini}
 	bx := px
-	for k in 0 ..< 2 {
-		lbl := atr(loc, k == 0 ? .Add_Claude : .Add_Codex)
-		br := Rect{bx, y, measure_text(lbl, 12.5, .Regular) + 28, 30}
+	for k in 0 ..< 3 {
+		lbl := atr(loc, add_ids[k])
+		bw := measure_text(lbl, 12.5, .Regular) + 28
+		if bx > px && bx + bw > px + pw {
+			bx = px
+			y += 38
+		}
+		br := Rect{bx, y, bw, 30}
 		draw_ff_button(dl, br, lbl, .Outline, th, .Compact, is_top && rect_contains(br, mx, my), false, false)
 		g_accp.add_r[k] = br
 		bx += br.w + 8
@@ -256,9 +280,10 @@ accounts_settings_click :: proc(app: ^App_State, x, y: f32) -> bool {
 		accounts_client_rotate(&app.client, s.rotate)
 		return true
 	}
-	for k in 0 ..< 2 {
+	add_provs := [3]Agent_Provider{.Claude, .Codex, .Gemini}
+	for k in 0 ..< 3 {
 		if rect_contains(g_accp.add_r[k], x, y) {
-			accounts_client_add(&app.client, k == 0 ? .Claude : .Codex)
+			accounts_client_add(&app.client, add_provs[k])
 			return true
 		}
 	}

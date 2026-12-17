@@ -756,6 +756,7 @@ move_to_remote_row :: proc(app: ^App_State, idx: int, host, cwd: string, agent: 
 	env := make([dynamic]string, context.temp_allocator)
 	append(&env, "TERM=xterm-256color", "COLORTERM=truecolor", "TERM_PROGRAM=Diri")
 	append(&env, ..g_move_spawn_env)
+	remote_auth_prepare_tui(g_remote.conns[hi], g_remote.hosts[hi].name, agent, &env)
 	rp.write_spawn(&frame, rp.Spawn_Req{
 		sid = sid, agent = fmt.tprint(agent), title = r.title, argv = argv, cwd = cwd,
 		env = env[:],

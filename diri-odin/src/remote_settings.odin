@@ -49,12 +49,21 @@ settings_nav_order :: proc(tab: int) -> int {
 }
 
 REMOTE_SET_MAX :: 16
+REMOTE_ACC_ITEMS_MAX :: 48
+
+Remote_Acc_Item :: struct {
+	r:        Rect,
+	provider: Agent_Provider,
+	id:       [64]u8, // "" = same as this Mac, "host" = host's own login, else account id
+	id_len:   int,
+}
 
 Remote_Settings_State :: struct {
 	count:     int,
 	row_r:     [REMOTE_SET_MAX]Rect,
 	connect_r: [REMOTE_SET_MAX]Rect,
 	more_r:    [REMOTE_SET_MAX]Rect,
+	acc_r:     [REMOTE_SET_MAX]Rect, // clickable Accounts fact value on each host row
 	add_r:     Rect,
 	// ⋯ menu
 	menu_open: bool,
@@ -63,6 +72,13 @@ Remote_Settings_State :: struct {
 	menu_r:    Rect,
 	item_r:    Rect, // Remove (or the confirming Remove)
 	anchor:    Rect,
+	// Accounts picker popover
+	acc_open:  bool,
+	acc_host:  int,
+	acc_anchor: Rect,
+	acc_menu_r: Rect,
+	acc_items: [REMOTE_ACC_ITEMS_MAX]Remote_Acc_Item,
+	acc_count: int,
 	drawn_at:  time.Tick, // remote_settings_refresh
 	asked_at:  time.Tick,
 }
@@ -81,13 +97,33 @@ remote_sessions_label :: proc(loc: Locale, n: int) -> string {
 	return n == 1 ? rtr(loc, .Sessions_1) : fmt.tprintf(rtr(loc, .Sessions_N), n)
 }
 
+// Concise summary of a host's account overrides for Settings › Hosts.
+remote_host_accounts_summary :: proc(loc: Locale, s: ^Accounts_Store, host: string) -> string {
+	parts := make([dynamic]string, 0, 3, context.temp_allocator)
+	for p in ([3]Agent_Provider{.Claude, .Codex, .Gemini}) {
+		aid := accounts_host_get(s, host, p)
+		if len(aid) == 0 do continue
+		pname := "Claude"
+		if p == .Codex do pname = "Codex"
+		else if p == .Gemini do pname = "Gemini"
+		if aid == HOST_ACCOUNT_OWN {
+			append(&parts, fmt.tprintf("%s: %s", pname, rtr(loc, .Acc_Host_Short)))
+		} else if a := accounts_find(s, aid); a != nil {
+			append(&parts, fmt.tprintf("%s: %s", pname, a.name))
+		}
+	}
+	if len(parts) == 0 do return rtr(loc, .Acc_Same_Mac)
+	return strings.join(parts[:], " · ", context.temp_allocator)
+}
+
 remote_settings_draw :: proc(dl: ^Draw_List, app: ^App_State, pane_r: Rect, th: ^Theme, mx, my: f32, is_top: bool) {
 	loc := app.locale
 	px := pane_r.x + 28
 	pw := max(260.0, pane_r.w - 56)
-	live := is_top && !g_rset.menu_open
+	live := is_top && !g_rset.menu_open && !g_rset.acc_open
 	if g_rset.menu_host >= len(g_remote.hosts) do g_rset.menu_open = false
-	remote_settings_refresh()
+	if g_rset.acc_host >= len(g_remote.hosts) do g_rset.acc_open = false
+	remote_settings_refresh(app)
 
 	add_lbl := rtr(loc, .Connect_Host)
 	g_rset.add_r = Rect{px, pane_r.y + 62, measure_text(add_lbl, 12.5, .Regular) + 28, 30}
@@ -96,24 +132,26 @@ remote_settings_draw :: proc(dl: ^Draw_List, app: ^App_State, pane_r: Rect, th: 
 	// Rows share the button's left edge; the glyph and the name share one line.
 	HEAD_H :: 22.0
 	LINE_H :: 19.0
+	ACC_H :: 22.0
 	y := g_rset.add_r.y + g_rset.add_r.h + 14
 	g_rset.count = 0
 	now := diri_now_unix()
 	label_w: f32 = 0
-	for k in ([]Remote_Str{.F_System, .F_Cpu, .F_Memory, .F_Disk, .F_Sessions, .F_Agents}) do label_w = max(label_w, measure_text(rtr(loc, k), 12.0, .Regular))
+	for k in ([]Remote_Str{.F_System, .F_Cpu, .F_Memory, .F_Disk, .F_Sessions, .F_Agents, .F_Accounts}) do label_w = max(label_w, measure_text(rtr(loc, k), 12.0, .Regular))
 	for h, i in g_remote.hosts {
 		if i >= REMOTE_SET_MAX do break
 		cn := g_remote.conns[i]
 		st := remote_host_state(h.name)
 		stats := remote_conn_stats(cn)
 		facts := remote_settings_facts(app, cn, st, stats, h.name)
-		row_h := 10 + HEAD_H + LINE_H + f32(len(facts)) * LINE_H + (len(facts) > 0 ? 6 : 0) + 8
+		row_h := 10 + HEAD_H + LINE_H + f32(len(facts)) * LINE_H + ACC_H + 6 + 8
 		rr := Rect{px, y, pw, row_h}
 		more_r := Rect{rr.x + rr.w - 34, rr.y + 9, 26, 24}
 		g_rset.row_r[i] = rr
 		g_rset.more_r[i] = more_r
 		g_rset.connect_r[i] = {}
-		menu_here := g_rset.menu_open && g_rset.menu_host == i
+		g_rset.acc_r[i] = {}
+		menu_here := (g_rset.menu_open && g_rset.menu_host == i) || (g_rset.acc_open && g_rset.acc_host == i)
 		hov := live && rect_contains(rr, mx, my)
 		if hov || menu_here do draw_rect(dl, rr, th.hover_fill, 10.0)
 
@@ -144,6 +182,20 @@ remote_settings_draw :: proc(dl: ^Draw_List, app: ^App_State, pane_r: Rect, th: 
 			draw_text_ellipsized(dl, f.value, vx, Rect{vx, fy, vw, LINE_H}, vw, 12.0, th.text_secondary, .Regular)
 			fy += LINE_H
 		}
+
+		// Accounts assignment row: clickable inline trigger aligned with the facts above.
+		acc_lbl_r := Rect{tx, fy, label_w, ACC_H}
+		draw_text_ellipsized(dl, rtr(loc, .F_Accounts), tx, acc_lbl_r, label_w, 12.0, th.text_muted, .Regular)
+		acc_val := remote_host_accounts_summary(loc, &g_accounts_view.store, h.name)
+		acc_max_w := max(60.0, rr.x + rr.w - 12 - vx)
+		acc_tw := min(measure_text(acc_val, 12.0, .Regular), acc_max_w - 26)
+		acc_btn := Rect{vx - 6, fy, acc_tw + 26, ACC_H}
+		g_rset.acc_r[i] = acc_btn
+		acc_open_here := g_rset.acc_open && g_rset.acc_host == i
+		acc_hov := live && rect_contains(acc_btn, mx, my)
+		if acc_hov || acc_open_here do draw_rect(dl, acc_btn, acc_open_here ? th.active_fill : th.hover_fill, 6.0)
+		draw_text_ellipsized(dl, acc_val, vx, acc_btn, acc_tw, 12.0, acc_hov || acc_open_here ? th.text : th.text_secondary, .Regular)
+		draw_ui_icon(dl, .Chevron_Down, acc_btn.x + acc_btn.w - 10, acc_btn.y + acc_btn.h * 0.5, 9.5, acc_hov || acc_open_here ? th.text : th.text_muted)
 
 		// Connect: only when not connected, as a quiet text action left of the ⋯ slot.
 		if st != .Online {
@@ -190,6 +242,95 @@ remote_settings_draw :: proc(dl: ^Draw_List, app: ^App_State, pane_r: Rect, th: 
 		if ih do draw_rect(dl, g_rset.item_r, th.hover_fill, 8.0)
 		draw_text_ellipsized(dl, rtr(loc, .Remove), x + 16, g_rset.item_r, w - 24, 13.0, rgba_hex(0xEF4444), .Regular)
 	}
+
+	// Accounts popover: assign Claude, Codex, and Gemini logins for this host.
+	if g_rset.acc_open {
+		remote_settings_draw_acc_menu(dl, app, pane_r, th, mx, my, is_top)
+	}
+}
+
+@(private = "file")
+remote_settings_draw_acc_menu :: proc(dl: ^Draw_List, app: ^App_State, pane_r: Rect, th: ^Theme, mx, my: f32, is_top: bool) {
+	loc := app.locale
+	hi := g_rset.acc_host
+	host := g_remote.hosts[hi].name
+	s := &g_accounts_view.store
+
+	SEC_H :: f32(22)
+	ITEM_H :: f32(26)
+	SEP_H :: f32(7)
+	PAD :: f32(6)
+	provs := [3]Agent_Provider{.Claude, .Codex, .Gemini}
+
+	// Measure total height and width.
+	w: f32 = 244
+	total_h := PAD * 2
+	for p, pi in provs {
+		if pi > 0 do total_h += SEP_H
+		total_h += SEC_H + ITEM_H * 2 // Same as this Mac + Host's own login
+		for &a in s.accounts {
+			if a.provider != p || !a.has_login do continue
+			total_h += ITEM_H
+			w = max(w, min(320.0, measure_text(a.name, 12.5, .Regular) + 56))
+		}
+	}
+	anc := g_rset.acc_anchor
+	x := min(anc.x, pane_r.x + pane_r.w - w - 12)
+	x = max(pane_r.x + 12, x)
+	y0 := anc.y + anc.h + 4
+	if y0 + total_h > pane_r.y + pane_r.h - 8 {
+		// Prefer opening beside the trigger when there is horizontal room, keeping the host row readable.
+		if anc.x + anc.w + 8 + w <= pane_r.x + pane_r.w - 12 {
+			x = anc.x + anc.w + 8
+			y0 = clamp(anc.y - 24, pane_r.y + 48, max(pane_r.y + 48, pane_r.y + pane_r.h - total_h - 12))
+		} else {
+			y0 = max(pane_r.y + 48, pane_r.y + pane_r.h - total_h - 12)
+		}
+	}
+	g_rset.acc_menu_r = Rect{x, y0, w, total_h}
+	draw_surface(dl, g_rset.acc_menu_r, 4, 12.0, th, 2)
+
+	g_rset.acc_count = 0
+	iy := y0 + PAD
+	for p, pi in provs {
+		if pi > 0 {
+			draw_rect(dl, Rect{x + 10, iy + SEP_H * 0.5, w - 20, 1}, th.border)
+			iy += SEP_H
+		}
+		p_lbl: Acc_Str = .Claude
+		if p == .Codex do p_lbl = .Codex
+		else if p == .Gemini do p_lbl = .Gemini
+		draw_text_ellipsized(dl, atr(loc, p_lbl), x + 14, Rect{x + 14, iy, w - 28, SEC_H}, w - 28, 11.0, th.text_muted, .Medium)
+		iy += SEC_H
+
+		cur := accounts_host_get(s, host, p)
+		// 1. Same as this Mac (default)
+		remote_acc_menu_row(dl, x, w, &iy, ITEM_H, p, "", rtr(loc, .Acc_Same_Mac), len(cur) == 0, th, mx, my, is_top)
+		// 2. Each signed-in account for this provider
+		for &a in s.accounts {
+			if a.provider != p || !a.has_login do continue
+			remote_acc_menu_row(dl, x, w, &iy, ITEM_H, p, a.id, a.name, cur == a.id, th, mx, my, is_top)
+		}
+		// 3. Host's own login
+		remote_acc_menu_row(dl, x, w, &iy, ITEM_H, p, HOST_ACCOUNT_OWN, rtr(loc, .Acc_Host_Own), cur == HOST_ACCOUNT_OWN, th, mx, my, is_top)
+	}
+}
+
+@(private = "file")
+remote_acc_menu_row :: proc(dl: ^Draw_List, x, w: f32, iy: ^f32, h: f32, p: Agent_Provider, id, label: string, selected: bool, th: ^Theme, mx, my: f32, is_top: bool) {
+	ir := Rect{x + 6, iy^, w - 12, h}
+	iy^ += h
+	hov := is_top && rect_contains(ir, mx, my)
+	if hov do draw_rect(dl, ir, th.hover_fill, 7.0)
+	draw_text_ellipsized(dl, label, ir.x + 10, ir, ir.w - 30, 12.5, selected || hov ? th.text : th.text_secondary, .Regular)
+	if selected do draw_check_icon(dl, ir.x + ir.w - 14, ir.y + ir.h * 0.5, th.text_secondary)
+	if g_rset.acc_count < REMOTE_ACC_ITEMS_MAX {
+		it := &g_rset.acc_items[g_rset.acc_count]
+		it.r = ir
+		it.provider = p
+		it.id_len = copy(it.id[:], id)
+		g_rset.acc_count += 1
+	}
 }
 
 Remote_Fact :: struct {
@@ -229,10 +370,13 @@ remote_settings_facts :: proc(app: ^App_State, cn: ^Remote_Conn, st: Remote_Host
 
 // Asks for fresh facts when the page opens and every REMOTE_STATS_EVERY_S while it is drawn
 // (sooner while a connected host has not answered yet). Never runs while the page is closed.
-remote_settings_refresh :: proc() {
+remote_settings_refresh :: proc(app: ^App_State) {
 	now := time.tick_now()
 	reopened := g_rset.drawn_at == {} || time.duration_seconds(time.tick_diff(g_rset.drawn_at, now)) > 1.5
 	g_rset.drawn_at = now
+	if reopened || g_accounts_view.version == 0 {
+		accounts_client_get(&app.client)
+	}
 	every := REMOTE_STATS_EVERY_S
 	for cn in g_remote.conns {
 		remote_conn_hold(cn, REMOTE_HOLD_MS) // the page is open: keep hosts connected while it is
@@ -251,6 +395,23 @@ remote_settings_refresh :: proc() {
 
 // True when the click hit a Hosts control (an open menu takes every click).
 remote_settings_click :: proc(app: ^App_State, x, y: f32) -> bool {
+	if g_rset.acc_open {
+		if g_rset.acc_host < len(g_remote.hosts) {
+			host := g_remote.hosts[g_rset.acc_host].name
+			for k in 0 ..< g_rset.acc_count {
+				it := &g_rset.acc_items[k]
+				if rect_contains(it.r, x, y) {
+					aid := string(it.id[:it.id_len])
+					_ = accounts_host_set(&g_accounts_view.store, host, it.provider, aid)
+					accounts_client_host_set(&app.client, host, it.provider, aid)
+					g_rset.acc_open = false
+					return true
+				}
+			}
+		}
+		g_rset.acc_open = false
+		return true
+	}
 	if g_rset.menu_open {
 		if rect_contains(g_rset.item_r, x, y) && g_rset.menu_host < len(g_remote.hosts) {
 			name := g_remote.hosts[g_rset.menu_host].name
@@ -270,6 +431,13 @@ remote_settings_click :: proc(app: ^App_State, x, y: f32) -> bool {
 		return true
 	}
 	for i in 0 ..< min(g_rset.count, len(g_remote.hosts)) {
+		if g_rset.acc_r[i].w > 0 && rect_contains(g_rset.acc_r[i], x, y) {
+			g_rset.acc_open = true
+			g_rset.acc_host = i
+			g_rset.acc_anchor = g_rset.acc_r[i]
+			g_rset.menu_open = false
+			return true
+		}
 		if g_rset.connect_r[i].w > 0 && rect_contains(g_rset.connect_r[i], x, y) {
 			if cn := g_remote.conns[i]; cn != nil do remote_conn_kick(cn) // retry now, not after back-off
 			return true
@@ -279,14 +447,19 @@ remote_settings_click :: proc(app: ^App_State, x, y: f32) -> bool {
 			g_rset.menu_host = i
 			g_rset.confirm = false
 			g_rset.anchor = g_rset.more_r[i]
+			g_rset.acc_open = false
 			return true
 		}
 	}
 	return false
 }
 
-// Esc closes the ⋯ menu before the dialog.
+// Esc closes an open popover before the dialog.
 remote_settings_escape :: proc() -> bool {
+	if g_rset.acc_open {
+		g_rset.acc_open = false
+		return true
+	}
 	if !g_rset.menu_open do return false
 	g_rset.menu_open = false
 	g_rset.confirm = false
