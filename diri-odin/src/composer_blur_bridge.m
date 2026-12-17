@@ -24,6 +24,7 @@ typedef struct {
     float dissolve_n;
     float origin[2];
     float sharp_fade[2];
+    float sharp_fade_top[4];
     float ember[4];
     float dissolve[16][8];
 } CBlurQuadUniforms;
@@ -54,6 +55,7 @@ typedef struct {
     float crossfade_h;
     float bg_rgb[3];
     float dark_mode;
+    float top_strength;
 } CBlurCompU;
 
 static DiriComposerBlurRegion g_regions[DIRI_COMPOSER_BLUR_MAX];
@@ -356,6 +358,7 @@ void diri_cblur_draw_composite(id<MTLRenderCommandEncoder> enc, int32_t idx, flo
         .crossfade_h  = r->crossfade_h,
         .bg_rgb       = { r->bg_rgb[0], r->bg_rgb[1], r->bg_rgb[2] },
         .dark_mode    = r->dark_mode,
+        .top_strength = r->top_strength,
     };
 
     [enc setRenderPipelineState:g_pipe_comp];

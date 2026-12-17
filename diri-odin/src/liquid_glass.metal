@@ -37,6 +37,9 @@ struct LGlassSurfU {
     float kind;                 // 0 = Regular, 1 = Clear, 2 = Frosted (VEV), 3 = Sidebar
     float dark_mode;
     float shadow_pad;           // outer quad expansion in logical points for contact shadow
+    float interactive;          // 1.0 when surface reacts to pointer proximity
+    float mouse_x, mouse_y;     // live logical pointer position
+    float mouse_active;         // 1.0 when pointer is active inside window
     float pad_;
 };
 
@@ -235,6 +238,18 @@ fragment float4 lglass_surface_fs(
     float sat = is_vev ? 1.06 : (dark ? 1.24 : 1.16);
     back_rgb = lg_saturate_rgb(back_rgb, sat);
 
+    // Coarse content-aware backdrop luminance from 0.25x blur_tex (2 wide bilinear taps + center,
+    // guaranteed inside the 64pt-padded blur scissor, zero extra passes).
+    float2 lum_p1 = clamp(in.screen_pos + float2(-16.0, -10.0), float2(1.0), max_pt);
+    float2 lum_p2 = clamp(in.screen_pos + float2( 16.0,  10.0), float2(1.0), max_pt);
+    float4 lb1 = blur_tex.sample(lglass_smp, lum_p1 / blur_sz);
+    float4 lb2 = blur_tex.sample(lglass_smp, lum_p2 / blur_sz);
+    float3 b0_rgb = blurred.rgb / max(blurred.a, 0.001);
+    float3 b1_rgb = lb1.rgb / max(lb1.a, 0.001);
+    float3 b2_rgb = lb2.rgb / max(lb2.a, 0.001);
+    float3 lum_rgb = b0_rgb * 0.5 + (b1_rgb + b2_rgb) * 0.25;
+    float backdrop_lum = dot(lum_rgb, float3(0.2126, 0.7152, 0.0722));
+
     // 3. Mode-calibrated Liquid Glass body tint (dark smoked vs. light frosted milk-glass).
     float3 base_tint;
     float  base_tint_a;
@@ -253,6 +268,9 @@ fragment float4 lglass_surface_fs(
             base_tint   = float3(0.105, 0.11, 0.122);
             base_tint_a = 0.46;
         }
+        // Boost smoked tint over bright content behind dark glass; 0 change over empty dark canvas.
+        float dark_adapt = smoothstep(0.18, 0.72, backdrop_lum);
+        base_tint_a = saturate(base_tint_a + 0.14 * dark_adapt);
     } else {
         if (is_clear) {
             base_tint   = float3(0.98, 0.985, 1.0);
@@ -268,6 +286,9 @@ fragment float4 lglass_surface_fs(
             base_tint   = float3(0.975, 0.98, 0.99);
             base_tint_a = 0.54;
         }
+        // Boost frosted milk-glass over dark content behind light glass; 0 change over clean canvas.
+        float light_adapt = smoothstep(0.75, 0.20, backdrop_lum);
+        base_tint_a = saturate(base_tint_a + 0.10 * light_adapt);
     }
 
     float3 rgb = mix(back_rgb, base_tint, base_tint_a);
@@ -277,7 +298,7 @@ fragment float4 lglass_surface_fs(
         rgb = mix(rgb, float3(u.tint_r, u.tint_g, u.tint_b), saturate(u.tint_a * 0.72));
     }
 
-    // 4. Directional Fresnel specular bevel + soft top optical sheen (the signature Apple glass rim).
+    // 4. Directional Fresnel specular bevel + soft top optical sheen + pointer-reactive catchlight.
     float2 light_dir = normalize(float2(-0.50, -0.86));
     float ndl = dot(n, light_dir);
     // Primary top-left specular + subtle opposite bottom-right catchlight.
@@ -286,12 +307,39 @@ fragment float4 lglass_surface_fs(
     float outer_rim = smoothstep(1.6, 0.0, edge_depth) * cov;
     float inner_sheen = smoothstep(6.0, 0.0, edge_depth) * saturate(-n.y * 0.75 + 0.25) * cov;
 
+    // Pointer-reactive grazing bevel catchlight (interactive surfaces only, strictly on the rim).
+    float catchlight = 0.0;
+    if (!is_vev && u.interactive > 0.5 && u.mouse_active > 0.5) {
+        float2 center = float2(u.rect_x + hs.x, u.rect_y + hs.y);
+        float2 m_local = float2(u.mouse_x, u.mouse_y) - center;
+        float m_sd = lg_sd_rbox(m_local, hs, rad);
+        float dist_to_rect = max(m_sd, 0.0);
+        if (dist_to_rect < 120.0) {
+            float prox = smoothstep(120.0, 0.0, dist_to_rect);
+            float2 to_m = m_local - in.local_pos;
+            float to_m_len = length(to_m);
+            float excess_d = max(to_m_len - dist_to_rect, 0.0);
+            float sigma = clamp(min(u.rect_w, u.rect_h) * 0.85, 36.0, 68.0);
+            float edge_falloff = exp(-0.5 * (excess_d / sigma) * (excess_d / sigma));
+            float facing = (to_m_len > 1e-3) ? saturate(dot(n, to_m / to_m_len) * 0.5 + 0.5) : 1.0;
+            float dir_w = mix(1.0, 0.35 + 0.65 * facing, smoothstep(0.0, 12.0, m_sd));
+            catchlight = prox * edge_falloff * dir_w;
+        }
+    }
+
     if (!is_vev) {
         float rim_str   = dark ? (is_clear ? 0.34 : 0.26) : (is_clear ? 0.72 : 0.62);
         float sheen_str = dark ? (is_clear ? 0.09 : 0.065) : (is_clear ? 0.18 : 0.14);
-        rgb = mix(rgb, float3(1.0), saturate(outer_rim * rim_str * spec_dir + inner_sheen * sheen_str));
+        float catch_sheen = smoothstep(5.5, 0.0, edge_depth) * cov;
+        float catch_rim_str   = dark ? (is_clear ? 0.22 : 0.19) : (is_clear ? 0.30 : 0.28);
+        float catch_sheen_str = dark ? (is_clear ? 0.048 : 0.040) : (is_clear ? 0.18 : 0.16);
+        float spec_lift = outer_rim * (rim_str * spec_dir + catch_rim_str * catchlight)
+                        + inner_sheen * sheen_str
+                        + catch_sheen * catch_sheen_str * catchlight;
+        rgb = mix(rgb, float3(1.0), saturate(spec_lift));
 
-        // Crisp 1px outer contact edge in light mode so glass reads cleanly over white backgrounds.
+        // Crisp 1px outer contact edge in light mode so glass reads cleanly over white backgrounds,
+        // framing the pure-white inner bevel glint just inside the hairline.
         if (!dark) {
             float contact = smoothstep(1.1, 0.0, edge_depth) * cov;
             rgb = mix(rgb, float3(0.0), contact * 0.085);

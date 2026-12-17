@@ -827,7 +827,7 @@ model_picker_draw_popup :: proc(dl: ^Draw_List, popup, trigger: Rect, cat: []Mod
 	mp_tok: Glass_Token
 	if mp_glass {
 		shifted := Rect{popup.x, popup.y + dy, popup.w, popup.h}
-		mp_tok = glass_surface_begin(dl, GLASS_ID_MODEL_PICKER, shifted, 14.0, alpha = clamp(o, 0.0, 1.0))
+		mp_tok = glass_surface_begin(dl, GLASS_ID_MODEL_PICKER, shifted, 14.0, alpha = clamp(o, 0.0, 1.0), interactive = true)
 	} else {
 		draw_surface(dl, popup, 3, 14.0, th, 2)
 	}

@@ -87,14 +87,21 @@ Glass_Token :: struct {
 
 @(private = "file")
 Glass_State :: struct {
-	inited:         bool,
-	exp_active:     bool, // true when launched via DIRI_LIQUID_GLASS or --liquid-glass (enables Ctrl+Opt+G cycling)
-	sandbox_active: bool, // true only inside `--glass-sandbox` (enables Ctrl+Opt+K mock queue preview)
-	sandbox_qcount: int,
-	mode:           Glass_Mode,
-	toast_timer:    f32,
-	surfaces:       [GLASS_MAX_SURFACES]Glass_Surface,
-	surf_count:     int,
+	inited:             bool,
+	exp_active:         bool, // true when launched via DIRI_LIQUID_GLASS or --liquid-glass (enables Ctrl+Opt+G cycling)
+	sandbox_active:     bool, // true only inside `--glass-sandbox` (enables Ctrl+Opt+K mock queue preview)
+	sandbox_qcount:     int,
+	mode:               Glass_Mode,
+	toast_timer:        f32,
+	surfaces:           [GLASS_MAX_SURFACES]Glass_Surface,
+	surf_count:         int,
+	mouse_x:            f32,
+	mouse_y:            f32,
+	mouse_seen:         bool,
+	mouse_active:       bool,
+	mouse_override:     bool,
+	last_composer_rect: Rect,
+	last_selbar_rect:   Rect,
 }
 
 g_glass: Glass_State
@@ -104,6 +111,8 @@ when ODIN_OS == .Darwin {
 	@(default_calling_convention = "c")
 	foreign glass_lib {
 		diri_os_glass_set               :: proc(surfaces: ^Glass_Surface, surface_count: i32) ---
+		diri_os_glass_set_pointer       :: proc(x, y: f32, active: bool) ---
+		diri_os_glass_get_pointer       :: proc(x, y: ^f32, active: ^bool) ---
 		diri_os_glass_available         :: proc() -> bool ---
 		diri_os_glass_interactive_avail :: proc() -> bool ---
 		diri_os_glass_env_mode          :: proc() -> i32 ---
@@ -256,6 +265,39 @@ glass_frame_begin :: proc() {
 	g_glass.surf_count = 0
 }
 
+// Tracks live logical pointer position for interactive bevel catchlights without scheduling
+// any extra frames when the cursor is stationary.
+glass_observe_pointer :: proc(events: []Event, mx, my, win_w, win_h: f32) {
+	if g_glass.mouse_override do return
+	for &ev in events {
+		#partial switch ev.kind {
+		case .Mouse_Move, .Mouse_Down, .Mouse_Up, .Scroll:
+			g_glass.mouse_seen = true
+		}
+	}
+	if !g_glass.mouse_seen {
+		g_glass.mouse_x = -1000.0
+		g_glass.mouse_y = -1000.0
+		g_glass.mouse_active = false
+		return
+	}
+	g_glass.mouse_x = mx
+	g_glass.mouse_y = my
+	g_glass.mouse_active = mx >= 0.0 && my >= 0.0 && mx <= win_w && my <= win_h
+}
+
+glass_set_pointer_override :: proc(x, y: f32, active: bool) {
+	g_glass.mouse_override = true
+	g_glass.mouse_seen = true
+	g_glass.mouse_x = x
+	g_glass.mouse_y = y
+	g_glass.mouse_active = active
+}
+
+glass_clear_pointer_override :: proc() {
+	g_glass.mouse_override = false
+}
+
 @(private = "file")
 glass_resolve_kind :: proc(force_kind: Glass_Kind) -> i32 {
 	if force_kind != .Auto do return i32(force_kind)
@@ -289,6 +331,9 @@ glass_surface_begin :: proc(
 	if eff_kind == .Auto && id == GLASS_ID_SIDEBAR {
 		eff_kind = .Vev_Behind
 	}
+	if id == GLASS_ID_COMPOSER do g_glass.last_composer_rect = r
+	if id == GLASS_ID_SELECTION_BAR do g_glass.last_selbar_rect = r
+	eff_interactive := interactive && !(tier == 0 && layer_blocked(&g_app, .Sheet))
 	g_glass.surfaces[g_glass.surf_count] = Glass_Surface{
 		id          = id,
 		q_at        = dl.count,
@@ -303,7 +348,7 @@ glass_surface_begin :: proc(
 		tint_a      = tint[3],
 		alpha       = clamp(alpha, 0.0, 1.0),
 		kind        = glass_resolve_kind(eff_kind),
-		interactive = interactive ? 1 : 0,
+		interactive = eff_interactive ? 1 : 0,
 		merge_group = merge_group,
 		tier        = tier,
 	}
@@ -339,9 +384,11 @@ glass_overlay_end_if_intersects :: proc(dl: ^Draw_List, tok: Glass_Token) {
 glass_frame_end :: proc(suppress: bool = false) {
 	when ODIN_OS == .Darwin {
 		if suppress || !glass_enabled() || g_glass.surf_count == 0 {
+			diri_os_glass_set_pointer(-1000.0, -1000.0, false)
 			diri_os_glass_set(nil, 0)
 			return
 		}
+		diri_os_glass_set_pointer(g_glass.mouse_x, g_glass.mouse_y, g_glass.mouse_active)
 		diri_os_glass_set(&g_glass.surfaces[0], i32(g_glass.surf_count))
 	} else {
 		_ = suppress
@@ -354,14 +401,38 @@ glass_frame_end :: proc(suppress: bool = false) {
 
 @(private = "file")
 Glass_Demo :: struct {
-	active:  bool,
-	out_dir: string,
-	step:    int,
-	wait:    int,
-	done:    bool,
+	active:        bool,
+	out_dir:       string,
+	step:          int,
+	wait:          int,
+	done:          bool,
+	backdrop_mode: int, // 0 = normal chat, 1 = dark-mode bright white card behind right half of composer, 2 = light-mode dark card behind right half
 }
 
 g_glass_demo: Glass_Demo
+
+// Demo-only high-contrast split backdrop behind the composer for adaptive luminance verification.
+// Strictly a no-op outside `--render-glass-demo`.
+glass_demo_draw_backdrop :: proc(dl: ^Draw_List, comp_r: Rect) {
+	if !g_glass_demo.active || g_glass_demo.backdrop_mode == 0 do return
+	card := Rect{comp_r.x + comp_r.w * 0.44, comp_r.y - 160.0, comp_r.w * 0.62, 260.0}
+	if g_glass_demo.backdrop_mode == 1 {
+		// Bright white image/document card scrolling behind dark smoked glass.
+		draw_rect(dl, card, Color{0.97, 0.975, 0.99, 1.0}, 14.0, Color{0.82, 0.84, 0.88, 1.0}, 1.0)
+		// Subtle accent stripes / content bars inside the white slide.
+		draw_rect(dl, Rect{card.x + 20, card.y + 24, card.w - 40, 18}, Color{0.88, 0.90, 0.94, 1.0}, 5.0)
+		draw_rect(dl, Rect{card.x + 20, card.y + 56, card.w * 0.65, 14}, Color{0.91, 0.92, 0.95, 1.0}, 4.0)
+		draw_rect(dl, Rect{card.x + 20, card.y + 168, card.w - 40, 26}, Color{0.99, 0.995, 1.0, 1.0}, 6.0)
+		draw_rect(dl, Rect{card.x + 20, card.y + 204, card.w * 0.72, 22}, Color{0.95, 0.96, 0.98, 1.0}, 6.0)
+	} else if g_glass_demo.backdrop_mode == 2 {
+		// Dark code/image card scrolling behind light frosted milk-glass.
+		draw_rect(dl, card, Color{0.07, 0.08, 0.10, 1.0}, 14.0, Color{0.20, 0.22, 0.26, 1.0}, 1.0)
+		draw_rect(dl, Rect{card.x + 20, card.y + 24, card.w - 40, 18}, Color{0.16, 0.18, 0.22, 1.0}, 5.0)
+		draw_rect(dl, Rect{card.x + 20, card.y + 56, card.w * 0.65, 14}, Color{0.13, 0.15, 0.19, 1.0}, 4.0)
+		draw_rect(dl, Rect{card.x + 20, card.y + 168, card.w - 40, 26}, Color{0.05, 0.06, 0.08, 1.0}, 6.0)
+		draw_rect(dl, Rect{card.x + 20, card.y + 204, card.w * 0.72, 22}, Color{0.10, 0.11, 0.14, 1.0}, 6.0)
+	}
+}
 
 @(private = "file")
 glass_demo_capture_window :: proc(path: string) -> bool {
@@ -412,7 +483,7 @@ glass_demo_apply_step :: proc(step: int) -> (name: string, ok: bool) {
 	}
 
 	// Clear composer draft, mock queue, & text selection unless a step specifically sets one.
-	if step < 14 {
+	if step < 14 || step >= 18 {
 		g_app.composer_field.len = 0
 		g_app.composer_field.cursor = 0
 		g_app.composer_field.sel_anchor = 0
@@ -421,6 +492,9 @@ glass_demo_apply_step :: proc(step: int) -> (name: string, ok: bool) {
 	g_app.words_sel = {}
 	mention_popup_close(&g_app.mention_popup)
 	glass_sandbox_set_queued(0)
+	g_glass_demo.backdrop_mode = 0
+	// Deterministic pointer baseline (offscreen) unless a specular sweep step sets a target point.
+	glass_set_pointer_override(-1000.0, -1000.0, false)
 
 	switch step {
 	case 0:
@@ -566,6 +640,107 @@ glass_demo_apply_step :: proc(step: int) -> (name: string, ok: bool) {
 		mention_popup_sync(&g_app.mention_popup, "@", 1)
 		return "18_dark_mention_queued_glass", true
 	case 18:
+		g_app.dark_mode = true
+		glass_set_mode(.Regular)
+		draft := "Walk me through the triage latency breakdown"
+		n := min(len(draft), len(g_app.composer_field.buf))
+		copy(g_app.composer_field.buf[:n], draft[:n])
+		g_app.composer_field.len = n
+		g_app.composer_field.cursor = n
+		g_app.composer_field.sel_anchor = n
+		cr := g_glass.last_composer_rect
+		if cr.w > 10 {
+			glass_set_pointer_override(cr.x + 12.0, cr.y + cr.h * 0.5, true)
+		}
+		return "19_dark_specular_left", true
+	case 19:
+		g_app.dark_mode = true
+		glass_set_mode(.Regular)
+		draft := "Walk me through the triage latency breakdown"
+		n := min(len(draft), len(g_app.composer_field.buf))
+		copy(g_app.composer_field.buf[:n], draft[:n])
+		g_app.composer_field.len = n
+		g_app.composer_field.cursor = n
+		g_app.composer_field.sel_anchor = n
+		cr := g_glass.last_composer_rect
+		if cr.w > 10 {
+			glass_set_pointer_override(cr.x + cr.w * 0.5, cr.y + 8.0, true)
+		}
+		return "20_dark_specular_center", true
+	case 20:
+		g_app.dark_mode = true
+		glass_set_mode(.Regular)
+		draft := "Walk me through the triage latency breakdown"
+		n := min(len(draft), len(g_app.composer_field.buf))
+		copy(g_app.composer_field.buf[:n], draft[:n])
+		g_app.composer_field.len = n
+		g_app.composer_field.cursor = n
+		g_app.composer_field.sel_anchor = n
+		cr := g_glass.last_composer_rect
+		if cr.w > 10 {
+			glass_set_pointer_override(cr.x + cr.w - 12.0, cr.y + cr.h * 0.5, true)
+		}
+		return "21_dark_specular_right", true
+	case 21:
+		g_app.dark_mode = true
+		glass_set_mode(.Regular)
+		draft := "Walk me through the triage latency breakdown"
+		n := min(len(draft), len(g_app.composer_field.buf))
+		copy(g_app.composer_field.buf[:n], draft[:n])
+		g_app.composer_field.len = n
+		g_app.composer_field.cursor = n
+		g_app.composer_field.sel_anchor = n
+		cr := g_glass.last_composer_rect
+		if cr.w > 10 {
+			glass_set_pointer_override(cr.x + cr.w * 0.5, cr.y - 260.0, true)
+		}
+		return "22_dark_specular_outside", true
+	case 22:
+		g_app.dark_mode = true
+		glass_set_mode(.Regular)
+		g_app.words_sel = Words_Selection{active = true, ax = 480.0, ay = mid_off + 205.0, fx = 760.0, fy = mid_off + 205.0}
+		sr := g_glass.last_selbar_rect
+		if sr.w > 10 {
+			glass_set_pointer_override(sr.x + 18.0, sr.y + sr.h * 0.5, true)
+		}
+		return "23_dark_specular_selbar", true
+	case 23:
+		g_app.dark_mode = false
+		glass_set_mode(.Regular)
+		draft := "Walk me through the triage latency breakdown"
+		n := min(len(draft), len(g_app.composer_field.buf))
+		copy(g_app.composer_field.buf[:n], draft[:n])
+		g_app.composer_field.len = n
+		g_app.composer_field.cursor = n
+		g_app.composer_field.sel_anchor = n
+		cr := g_glass.last_composer_rect
+		if cr.w > 10 {
+			glass_set_pointer_override(cr.x + 12.0, cr.y + cr.h * 0.5, true)
+		}
+		return "24_light_specular_left", true
+	case 24:
+		g_app.dark_mode = true
+		glass_set_mode(.Regular)
+		g_glass_demo.backdrop_mode = 1
+		draft := "Compare median and p95 latency across the direct API and connection pool runs"
+		n := min(len(draft), len(g_app.composer_field.buf))
+		copy(g_app.composer_field.buf[:n], draft[:n])
+		g_app.composer_field.len = n
+		g_app.composer_field.cursor = n
+		g_app.composer_field.sel_anchor = n
+		return "25_dark_bright_backdrop_legibility", true
+	case 25:
+		g_app.dark_mode = false
+		glass_set_mode(.Regular)
+		g_glass_demo.backdrop_mode = 2
+		draft := "Compare median and p95 latency across the direct API and connection pool runs"
+		n := min(len(draft), len(g_app.composer_field.buf))
+		copy(g_app.composer_field.buf[:n], draft[:n])
+		g_app.composer_field.len = n
+		g_app.composer_field.cursor = n
+		g_app.composer_field.sel_anchor = n
+		return "26_light_dark_backdrop_legibility", true
+	case 26:
 		vid_p := os.get_env("DIRI_GLASS_DEMO_VIDEO", context.temp_allocator)
 		if len(vid_p) == 0 do return "", false
 		g_app.dark_mode = true
@@ -579,7 +754,7 @@ glass_demo_apply_step :: proc(step: int) -> (name: string, ok: bool) {
 				}
 			}
 		}
-		return "19_dark_video_preview", true
+		return "27_dark_video_preview", true
 	}
 	return "", false
 }
@@ -987,4 +1162,94 @@ test_cmdk_hover_snaps_on_open_and_resets_on_esc :: proc(t: ^testing.T) {
 	_ = app_frame(&esc_ev[0], 1, 1280, 820, 1.0 / 60.0, raw_data(quads), i32(len(quads)), &qc, &bg, &dark, &ime)
 	testing.expect(t, !behavior_is_open(&g_app.beh, ID_CMD_MENU), "Esc must close palette")
 	testing.expect(t, !g_app.cmd_hover.active, "cmd_hover must reset immediately on close")
+}
+
+@(test)
+test_glass_pointer_uniform_and_zero_idle_wakeups :: proc(t: ^testing.T) {
+	sync.mutex_lock(&g_dterm_test_mu)
+	defer sync.mutex_unlock(&g_dterm_test_mu)
+	saved_app := new(App_State); saved_app^ = g_app
+	saved_glass := g_glass
+	saved_welcome := g_welcome_headless
+	defer {
+		g_app = saved_app^
+		free(saved_app)
+		g_glass = saved_glass
+		g_welcome_headless = saved_welcome
+	}
+	g_welcome_headless = true
+	g_app = {}
+	g_glass = {}
+	app_init()
+	glass_set_mode(.Regular)
+
+	quads := make([]Quad, 8192)
+	defer delete(quads)
+	qc: i32
+	bg: [4]f32
+	dark: bool
+	ime: [4]f32
+
+	// 1. Before any pointer event, pointer must start inactive (no stray catchlight at 0,0).
+	_ = app_frame(nil, 0, 1280, 820, 1.0 / 60.0, raw_data(quads), i32(len(quads)), &qc, &bg, &dark, &ime)
+	testing.expect(t, !g_glass.mouse_active, "pointer must start inactive before first mouse event")
+
+	// 2. Move pointer near the composer: logical coordinates and active=true propagate to g_glass & C bridge.
+	move_ev := [1]Event{{kind = .Mouse_Move, x = 420.0, y = 740.0}}
+	_ = app_frame(&move_ev[0], 1, 1280, 820, 1.0 / 60.0, raw_data(quads), i32(len(quads)), &qc, &bg, &dark, &ime)
+	testing.expect(t, g_glass.mouse_active, "in-window Mouse_Move must activate glass pointer")
+	testing.expect_value(t, g_glass.mouse_x, f32(420.0))
+	testing.expect_value(t, g_glass.mouse_y, f32(740.0))
+	when ODIN_OS == .Darwin {
+		cx, cy: f32
+		cact: bool
+		diri_os_glass_get_pointer(&cx, &cy, &cact)
+		testing.expect(t, cact, "C bridge pointer must be active")
+		testing.expect_value(t, cx, f32(420.0))
+		testing.expect_value(t, cy, f32(740.0))
+	}
+
+	// Composer surface must carry interactive=1 when uncovered.
+	comp_inter := i32(-1)
+	for i in 0 ..< g_glass.surf_count {
+		if g_glass.surfaces[i].id == GLASS_ID_COMPOSER do comp_inter = g_glass.surfaces[i].interactive
+	}
+	when ODIN_OS == .Darwin {
+		testing.expect_value(t, comp_inter, i32(1))
+	}
+
+	// 3. When pointer stops moving, springs settle and app_frame returns false (strictly 0 idle wakeups).
+	// Unfocus composer so caret/smooth typing is quiet, then run settle frames with no events.
+	g_app.beh.focused_id = 0
+	for _ in 0 ..< 120 {
+		_ = app_frame(nil, 0, 1280, 820, 1.0 / 60.0, raw_data(quads), i32(len(quads)), &qc, &bg, &dark, &ime)
+	}
+	still_anim := app_frame(nil, 0, 1280, 820, 1.0 / 60.0, raw_data(quads), i32(len(quads)), &qc, &bg, &dark, &ime)
+	testing.expect(t, !still_anim, "stationary pointer over interactive glass must schedule 0 idle frames")
+	testing.expect(t, g_glass.mouse_active, "stationary pointer inside window remains active for next redraw")
+
+	// 4. Open Cmd+K modal: Cmd+K itself is interactive=1 while covered composer (tier 0) drops to interactive=0.
+	_ = behavior_open_overlay(&g_app.beh, Overlay_Layer{id = ID_CMD_MENU, kind = .Modal, initial_focus_id = ID_CMD_INPUT, roving_count = 1})
+	_ = app_frame(nil, 0, 1280, 820, 1.0 / 60.0, raw_data(quads), i32(len(quads)), &qc, &bg, &dark, &ime)
+	when ODIN_OS == .Darwin {
+		cmd_inter := i32(-1)
+		comp_covered := i32(-1)
+		for i in 0 ..< g_glass.surf_count {
+			s := g_glass.surfaces[i]
+			if s.id == GLASS_ID_CMD_PALETTE do cmd_inter = s.interactive
+			if s.id == GLASS_ID_COMPOSER do comp_covered = s.interactive
+		}
+		testing.expect_value(t, cmd_inter, i32(1))
+		testing.expect_value(t, comp_covered, i32(0))
+	}
+	_, _ = behavior_dismiss_top(&g_app.beh)
+
+	// 5. Mouse exit (-1000, -1000) deactivates pointer in both Odin and C bridge.
+	exit_ev := [1]Event{{kind = .Mouse_Move, x = -1000.0, y = -1000.0}}
+	_ = app_frame(&exit_ev[0], 1, 1280, 820, 1.0 / 60.0, raw_data(quads), i32(len(quads)), &qc, &bg, &dark, &ime)
+	testing.expect(t, !g_glass.mouse_active, "offscreen mouse exit must deactivate glass pointer")
+	when ODIN_OS == .Darwin {
+		diri_os_glass_get_pointer(&cx, &cy, &cact)
+		testing.expect(t, !cact, "C bridge pointer must deactivate on mouse exit")
+	}
 }

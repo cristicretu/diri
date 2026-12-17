@@ -2409,6 +2409,7 @@ typedef struct {
     float dissolve_n;
     float origin[2];
     float sharp_fade[2];
+    float sharp_fade_top[4];
     float ember[4];
     float dissolve[DIRI_DISSOLVE_MAX][8];
 } DiriUniforms;
@@ -2425,7 +2426,7 @@ void diri_os_dissolve_set(const float *rows, int32_t n, const float *ember) {
 }
 
 static DiriUniforms diri_uniforms(float logical_w, float logical_h, float sc) {
-    DiriUniforms u = {{logical_w, logical_h}, sc, (float)g_dissolve_n, {0, 0}, {0, 0}, {0, 0, 0, 0}, {{0}}};
+    DiriUniforms u = {{logical_w, logical_h}, sc, (float)g_dissolve_n, {0, 0}, {0, 0}, {0, 0, 0, 0}, {0, 0, 0, 0}, {{0}}};
     if (g_dissolve_n > 0) {
         memcpy(u.ember, g_dissolve_ember, sizeof(u.ember));
         memcpy(u.dissolve, g_dissolve, sizeof(float) * 8 * (size_t)g_dissolve_n);
@@ -2513,6 +2514,14 @@ static void encode_quads(id<MTLCommandBuffer> cb, id<MTLTexture> target, MTLClea
                 int32_t next_g = gs ? gs->q_at : (quad_count + 1);
 
                 if (br && next_b <= next_g) {
+                    // Group consecutive blur regions sharing the same chat quad range [q0, q1)
+                    // (e.g., top header progressive blur + bottom composer blur on the same pane).
+                    int32_t bi_end = bi + 1;
+                    while (bi_end < blur_n) {
+                        const DiriComposerBlurRegion *nb = diri_cblur_region(bi_end);
+                        if (!nb || nb->q0 != br->q0 || nb->q1 != br->q1) break;
+                        bi_end++;
+                    }
                     int32_t q0 = br->q0 < cursor ? cursor : (br->q0 > quad_count ? quad_count : br->q0);
                     int32_t q1 = br->q1 < q0 ? q0 : (br->q1 > quad_count ? quad_count : br->q1);
                     if (q0 > cursor) {
@@ -2521,8 +2530,17 @@ static void encode_quads(id<MTLCommandBuffer> cb, id<MTLTexture> target, MTLClea
                     }
                     if (q1 > cursor) {
                         DiriUniforms cu = uniforms;
-                        cu.sharp_fade[0] = br->draw[1];
-                        cu.sharp_fade[1] = br->crossfade_h;
+                        for (int32_t k = bi; k < bi_end; k++) {
+                            const DiriComposerBlurRegion *kr = diri_cblur_region(k);
+                            if (!kr) continue;
+                            if (kr->top_strength > 0.001f) {
+                                cu.sharp_fade_top[0] = kr->draw[1] + kr->draw[3];
+                                cu.sharp_fade_top[1] = kr->crossfade_h;
+                            } else {
+                                cu.sharp_fade[0] = kr->draw[1];
+                                cu.sharp_fade[1] = kr->crossfade_h;
+                            }
+                        }
                         [enc setVertexBytes:&cu length:sizeof(cu) atIndex:1];
                         while (gi < glass_n) {
                             const DiriGlassSurface *igs = diri_glass_surface_at(gi);
@@ -2541,11 +2559,13 @@ static void encode_quads(id<MTLCommandBuffer> cb, id<MTLTexture> target, MTLClea
                             cursor = q1;
                         }
                     }
-                    diri_cblur_draw_composite(enc, bi, logical_w, logical_h);
-                    if (cursor < quad_count || bi + 1 < blur_n || gi < glass_n) {
+                    for (int32_t k = bi; k < bi_end; k++) {
+                        diri_cblur_draw_composite(enc, k, logical_w, logical_h);
+                    }
+                    if (cursor < quad_count || bi_end < blur_n || gi < glass_n) {
                         bind_quad_pipeline(enc, quad_buf, &uniforms, vtex);
                     }
-                    bi++;
+                    bi = bi_end;
                 } else if (gs) {
                     int32_t q_at = gs->q_at < cursor ? cursor : (gs->q_at > quad_count ? quad_count : gs->q_at);
                     if (q_at > cursor) {

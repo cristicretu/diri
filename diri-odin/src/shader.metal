@@ -28,6 +28,7 @@ struct Uniforms {
     float dissolve_n; // rows dissolving this frame; 0 = one compare per vertex
     float2 origin;    // logical-point offset for offscreen strip renders (0,0 on main target)
     float2 sharp_fade; // (y_start, ramp_h): main-pass sharp-chat cutoff into bottom blur (<= 0 = off)
+    float4 sharp_fade_top; // (y_end, ramp_h, 0, 0): main-pass sharp-chat cutoff into top header blur (<= 0 = off)
     float4 ember;     // the colour at the dissolve's front, straight alpha
     Dissolve dissolve[DIRI_DISSOLVE_MAX];
 };
@@ -52,6 +53,7 @@ struct VSOut {
     float4 dis_p [[flat]];    // progress, seed, unused, unused
     float4 dis_ember [[flat]];
     float2 sharp_fade [[flat]]; // composer blur sharp-chat cutoff: (y_start, ramp_h)
+    float2 sharp_fade_top [[flat]]; // top header blur sharp-chat cutoff: (y_end, ramp_h)
 };
 
 // Analytical SDF for a rounded box (Inigo Quilez)
@@ -479,6 +481,7 @@ vertex VSOut diri_vs(
     out.dis_p = float4(0.0);
     out.dis_ember = float4(0.0);
     out.sharp_fade = u.sharp_fade;
+    out.sharp_fade_top = u.sharp_fade_top.xy;
     if (u.dissolve_n > 0.5) {
         float fi = float(iid);
         for (int k = 0; k < DIRI_DISSOLVE_MAX && float(k) < u.dissolve_n; k++) {
@@ -1086,6 +1089,11 @@ fragment float4 diri_fs(
         float sf = saturate((in.sharp_fade.x + in.sharp_fade.y - in.screen_pos.y) / in.sharp_fade.y);
         if (sf <= 0.001) discard_fragment();
         c *= sf;
+    }
+    if (in.sharp_fade_top.y > 0.0) {
+        float sft = saturate((in.screen_pos.y - (in.sharp_fade_top.x - in.sharp_fade_top.y)) / in.sharp_fade_top.y);
+        if (sft <= 0.001) discard_fragment();
+        c *= sft;
     }
     if (in.dis_rect.z > 0.0) {
         c = dis_mask(c, in.screen_pos, in.dis_rect, in.dis_p.x, in.dis_p.y, in.dis_ember, in.kind < 0.5);
