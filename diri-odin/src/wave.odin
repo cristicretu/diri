@@ -278,13 +278,10 @@ wave_front :: proc(t: f32, src: Rect, w, h: f32, s: ^Wave_Style, focus: Maybe([2
 // ── The lumps on the edges (rimLumps) ────────────────────────────────────────
 
 wave_lumps :: proc(t, w, h, corner, pulse: f32) -> (out: [WAVE_LUMPS][3]f32) {
-	hash :: proc(i: int, a, b: f64) -> f32 { // f64: the last digits are the point
-		v := math.sin(f64(i) * a + b) * 43758.5453
-		return f32(v - math.floor(v))
-	}
+	hash :: proc(i: int, k: u32) -> f32 {return hash_unit(hash_mix(u32(i), k))}
 	around := 4 * (max(w * 0.5 - corner, 0) + max(h * 0.5 - corner, 0) + 0.5 * math.PI * corner)
 	for i in 0 ..< WAVE_LUMPS {
-		u, v, f := hash(i, 12.9898, 1.3), hash(i, 78.233, 4.1), hash(i, 39.425, 2.7)
+		u, v, f := hash(i, 0), hash(i, 1), hash(i, 2)
 		breath := (0.25 + 0.3 * pulse) * math.sin(t * (1.1 + 1.2 * u) * (1 + pulse) + f32(i) * 2.4)
 		out[i][0] = around * (f32(i) + 0.35 * u) / WAVE_LUMPS + t * (-22 + 44 * v) * (1 + 2 * pulse)
 		out[i][1] = around / WAVE_LUMPS * (0.2 + 0.25 * f)
@@ -321,26 +318,23 @@ wave_dot :: proc(i: int, fr: ^Wave_Front, src: Rect, s: ^Wave_Style) -> (x, y, a
 	cx, cy := src.x + src.w * 0.5, src.y + src.h * 0.5
 	half := min(src.w, src.h) * 0.5
 	if !fr.launched {
-		rnd :: proc(a, b, c: f64) -> f32 {
-			v := math.sin(a * 12.9898 + b * 78.233 + c * 37.719) * 43758.5453
-			return f32(v - math.floor(v))
-		}
+		rnd :: proc(i: int, hop: f32, k: u32) -> f32 {return hash_unit(hash_mix(u32(i), u32(i32(hop)), k))}
 		b := fr.time / hop + hop_off
 		m := math.floor(b)
 		q := b - m
 		a = fr.sparkle * smooth(0, 0.25, q) * (1 - smooth(0.55, 1, q)) * (1 - smooth(s.anticipation * 0.75, s.anticipation, fr.time)) * alpha * s.gather_dots
 		fall := s.particle_flight * q * q
 		if fr.ring {
-			e := rnd(n, f64(m), 1) * 2 * math.PI
+			e := rnd(i, m, 1) * 2 * math.PI
 			j := half + s.particle_gap + s.particle_flight
-			r := j + max(s.particle_reach - j, 0) * rnd(n, f64(m), 2) - fall
+			r := j + max(s.particle_reach - j, 0) * rnd(i, m, 2) - fall
 			return cx + math.cos(e) * r, cy + math.sin(e) * r, a, size
 		}
 		hl := (fr.sideways ? src.h : src.w) * 0.5
 		hs := (fr.sideways ? src.w : src.h) * 0.5
-		z := (rnd(n, f64(m), 1) * 2 - 1) * (hl + 24)
+		z := (rnd(i, m, 1) * 2 - 1) * (hl + 24)
 		base := s.particle_gap + s.particle_flight
-		off := hs + base + max(s.particle_reach - base, 0) * rnd(n, f64(m), 2)
+		off := hs + base + max(s.particle_reach - base, 0) * rnd(i, m, 2)
 		nz := min(max(z, -hl + half), hl - half)
 		px := fr.sideways ? cx + off : cx + z
 		py := fr.sideways ? cy + z : cy - off

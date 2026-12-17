@@ -1516,7 +1516,7 @@ sbg_draw_chrome :: proc(dl: ^Draw_List, sg: ^Sidebar_Geom, app: ^App_State, th: 
 	// Folder headers
 	for grp in 0 ..< sg.group_count {
 		if !g.folder_vis[grp] do continue
-		if is_floating && app.sb_drag.kind == .Group && app.sb_drag.src_idx == grp do continue
+		if (is_floating && app.sb_drag.kind == .Group && app.sb_drag.src_idx == grp) || sb_settling(app, .Group, grp) do continue
 		hr := sg.group_hdr_r[grp]
 		hr.y += app.groups[grp].y_off_sp.value
 		// The header and the "Show more" row scroll out of view separately.
@@ -1650,6 +1650,7 @@ sbg_draw_agent_row_slot :: proc(dl: ^Draw_List, sg: ^Sidebar_Geom, ri: int, app:
 		return false
 	}
 	if is_floating && app.sb_drag.kind == .Group && m.in_folder && a.group == app.sb_drag.src_idx do return false
+	if sb_settling(app, .Agent, idx) || (m.in_folder && sb_settling(app, .Group, a.group)) do return false // sidebar_drag_settle.odin
 	if rr.y + rr.h < vp_top || rr.y > vp_bot do return false
 	sel := idx == app.active_agent
 	menu_open := sbg_menu_open_for(app, idx)
@@ -1668,7 +1669,7 @@ sbg_draw_agent_row_slot :: proc(dl: ^Draw_List, sg: ^Sidebar_Geom, ri: int, app:
 	marked := sbsel_row_marked(app, idx)
 	q0, crumbling := ad_row_begin(dl, idx, rr, sel || marked, th) // archive_dissolve.odin
 	anim := sbg_draw_row(dl, rr, idx, m, acts, sel, row_hov, 0, app, th, sm, mx, my)
-	if crumbling do ad_row_end(dl, idx, q0, rr, (sel || marked) ? th.text : th.text_secondary)
+	if crumbling do ad_row_end(dl, idx, q0, rr, app.sidebar_scroll.offset, (sel || marked) ? th.text : th.text_secondary)
 	return anim
 }
 
@@ -1978,7 +1979,7 @@ sbg_draw_floating_folder :: proc(dl: ^Draw_List, sg: ^Sidebar_Geom, app: ^App_St
 }
 
 // Lifted row while dragging an agent out into a split.
-sbg_draw_lifted_row :: proc(dl: ^Draw_List, sg: ^Sidebar_Geom, app: ^App_State, idx: int, r: Rect, lift: f32, th: ^Theme, sm: Size_Metrics, mx, my: f32) -> bool {
+sbg_draw_lifted_row :: proc(dl: ^Draw_List, sg: ^Sidebar_Geom, app: ^App_State, idx: int, r: Rect, lift: f32, stack: bool, th: ^Theme, sm: Size_Metrics, mx, my: f32) -> bool {
 	m := Sbg_Row_Meta{section = .Active, in_folder = true}
 	for ri in 0 ..< sg.row_count {
 		if sg.rows[ri].kind == .Agent && sg.rows[ri].agent_idx == idx {
@@ -1986,6 +1987,6 @@ sbg_draw_lifted_row :: proc(dl: ^Draw_List, sg: ^Sidebar_Geom, app: ^App_State, 
 			break
 		}
 	}
-	sbsel_draw_drag_stack(dl, app, r, lift, th) // sidebar_select.odin: more than one row is moving
+	if stack do sbsel_draw_drag_stack(dl, app, r, lift, th) // sidebar_select.odin: more than one row is moving
 	return sbg_draw_row(dl, r, idx, m, {}, idx == app.active_agent, false, lift, app, th, sm, mx, my)
 }
