@@ -221,6 +221,44 @@ cua_live_get_frame :: proc(thread_id: string, index: int, allocator := context.t
 	return {}, 0, 0, false
 }
 
+// Returns the latest CUA live frame matching `surface_id` (e.g. "sim:<udid>" or "mirror:<wid>")
+// across all threads so the Phone pane can reuse CUA frames directly without double-capturing.
+cua_live_latest_for_surface :: proc(
+	surface_id: string,
+	allocator := context.temp_allocator,
+) -> (frame: Cua_Live_Frame, active: bool, ok: bool) {
+	if len(surface_id) == 0 do return {}, false, false
+	sync.mutex_lock(&g_cua_live.mu)
+	defer sync.mutex_unlock(&g_cua_live.mu)
+
+	best: ^Cua_Live_Frame = nil
+	best_active := false
+	best_ts: i64 = -1
+	for &th in g_cua_live.threads {
+		if len(th.frames) == 0 do continue
+		last := &th.frames[len(th.frames) - 1]
+		if last.surface != surface_id do continue
+		if best == nil || (th.active && !best_active) || (th.active == best_active && last.ts_ms >= best_ts) {
+			best = last
+			best_active = th.active
+			best_ts = last.ts_ms
+		}
+	}
+	if best == nil do return {}, false, false
+	return Cua_Live_Frame{
+		thread_id  = strings.clone(best.thread_id, allocator),
+		surface    = strings.clone(best.surface, allocator),
+		host       = strings.clone(best.host, allocator),
+		url        = strings.clone(best.url, allocator),
+		title      = strings.clone(best.title, allocator),
+		action     = strings.clone(best.action, allocator),
+		image_path = strings.clone(best.image_path, allocator),
+		step       = best.step,
+		ts_ms      = best.ts_ms,
+		closed     = best.closed,
+	}, best_active, true
+}
+
 // ── Background Click-to-Interact (never blocks the 120 Hz Metal UI thread) ───
 
 @(private = "file")

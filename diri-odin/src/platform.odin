@@ -203,6 +203,7 @@ Frame_Fn :: #type proc "c" (
 // macOS, src/plat/ (with daemon_posix.c or daemon_win32.c) on Linux and Windows.
 // What only macOS has so far. Elsewhere the control isn't drawn (src/plat/plat_stubs.c is the list).
 HAS_BROWSER      :: ODIN_OS == .Darwin
+HAS_PHONE_PANE   :: ODIN_OS == .Darwin // native Phone pane (iOS Simulator + iPhone Mirroring)
 HAS_VOICE        :: ODIN_OS == .Darwin // dictation, and replies read aloud
 HAS_COMPUTER_USE :: ODIN_OS == .Darwin
 HAS_PHONE        :: ODIN_OS == .Darwin // the pairing code
@@ -366,8 +367,19 @@ when NATIVE_PLATFORM {
 		diri_os_agy_load_conversations :: proc(db_path: cstring, out_items: [^]Agy_Conv_Record, max_items: i32) -> i32 ---
 		diri_os_image_slot    :: proc(url: cstring, out_w, out_h, out_u0, out_v0, out_u1, out_v1: ^f32) -> i32 ---
 		diri_os_zoom_image    :: proc(path: cstring, out_w, out_h: ^f32) -> i32 --- // attachment_zoom.odin; nil releases
-		diri_os_image_frames     :: proc(path: cstring, out_delays_ms: [^]f32, cap: i32) -> i32 --- // whats_new.odin: 1 = still, 0 = not known yet
-		diri_os_image_show_frame :: proc(path: cstring, idx: i32) -> i32 --- // the frame in the atlas now
+		diri_os_image_frames      :: proc(path: cstring, out_delays_ms: [^]f32, cap: i32) -> i32 --- // whats_new.odin: 1 = still, 0 = not known yet
+		diri_os_image_show_frame  :: proc(path: cstring, idx: i32) -> i32 --- // the frame in the atlas now
+		diri_os_image_update_rgba :: proc(key: cstring, rgba: [^]u8, w, h: i32, out_u0, out_v0, out_u1, out_v1: ^f32) -> i32 ---
+
+		// Native Phone pane bridge (phone_pane_bridge.m)
+		diri_os_phone_list_windows   :: proc(out_json: [^]u8, cap: i32) -> i32 ---
+		diri_os_phone_capture_window :: proc(wid: u32, crop_x, crop_y, crop_w, crop_h: f32, out_rgba: [^]u8, max_bytes: i32, out_w, out_h: ^i32, prev_hash: u64, out_hash: ^u64) -> i32 ---
+		diri_os_phone_decode_bytes   :: proc(bytes: [^]u8, byte_len: i32, out_rgba: [^]u8, max_bytes: i32, out_w, out_h: ^i32, prev_hash: u64, out_hash: ^u64) -> i32 ---
+		diri_os_phone_save_crop_png  :: proc(rgba: [^]u8, w, h: i32, nx, ny, nw, nh: f32, out_path: cstring) -> bool ---
+		diri_os_phone_post_click     :: proc(wid: u32, wx_norm, wy_norm: f32) -> bool ---
+		diri_os_phone_post_swipe     :: proc(wid: u32, x0_norm, y0_norm, x1_norm, y1_norm: f32, duration_ms: i32) -> bool ---
+		diri_os_phone_post_text      :: proc(wid: u32, utf8: cstring) -> bool ---
+		diri_os_phone_post_shortcut  :: proc(wid: u32, keycode: u16, mod_flags: u32) -> bool ---
 
 		// Native AVPlayer -> Metal video bridge (video_bridge.m)
 		diri_os_video_open        :: proc(path: cstring) -> bool ---

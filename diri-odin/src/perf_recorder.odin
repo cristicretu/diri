@@ -50,6 +50,7 @@ Perf_View :: enum u8 {
 	Chat,
 	Terminal,
 	Browser,
+	Phone,
 	Note,
 	Onboarding,
 }
@@ -358,6 +359,7 @@ perf_frame_end :: proc(app: ^App_State, width, height: f32, quads: i32) {
 		#partial switch app.agents[app.active_agent].kind {
 		case .Terminal: f.view = .Terminal
 		case .Browser:  f.view = .Browser
+		case .Phone:    f.view = .Phone
 		case .Note:     f.view = .Note
 		case:           f.view = .Chat
 		}
@@ -380,6 +382,7 @@ perf_view_name :: proc(v: Perf_View) -> string {
 	case .Chat:       return "chat"
 	case .Terminal:   return "terminal"
 	case .Browser:    return "browser"
+	case .Phone:      return "phone"
 	case .Note:       return "note"
 	case .Onboarding: return "onboarding"
 	}

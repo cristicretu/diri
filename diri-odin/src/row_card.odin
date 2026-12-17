@@ -39,6 +39,7 @@ Rc_Kind :: enum u8 {
 	Browser,
 	Note,
 	Diff,
+	Phone,
 	Draft,
 	Split_Draft,
 }
@@ -325,6 +326,8 @@ rc_fill :: proc(f: ^Rc_Facts, now: i64, loc: Locale, s: ^Rc_Section) {
 		if len(what) == 0 || what == strings.trim_space(f.title) do what = rctr(loc, .Terminal)
 	case .Browser:
 		what = f.url
+	case .Phone:
+		what = len(f.url) > 0 ? f.url : "Phone"
 	case .Note:
 		what = rctr(loc, .Note)
 	case .Diff:
@@ -477,6 +480,11 @@ rc_facts_for_agent :: proc(app: ^App_State, idx: int, section: Sbg_Section, cwd_
 	case .Browser:
 		f.kind = .Browser
 		if bt := app_browser_for_agent(app, idx); bt != nil do f.url = browser_tab_url(bt)
+	case .Phone:
+		f.kind = .Phone
+		if pp := app_phone_for_agent(app, idx); pp != nil && pp.has_device {
+			f.url = phone_device_surface_id(&pp.device)
+		}
 	case .Note:
 		f.kind = .Note
 	case .Diff:

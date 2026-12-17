@@ -1855,6 +1855,8 @@ sbg_draw_row :: proc(dl: ^Draw_List, r: Rect, idx: int, m: Sbg_Row_Meta, acts: [
 			}
 		case .Browser:
 			draw_browser_agent_icon(dl, app, a, icx, mid, emph ? th.text : th.status_active, 13.0)
+		case .Phone:
+			draw_phone_pane_icon(dl, icx, mid, icon_col, 13.0)
 		case .Note:
 			draw_notes_icon(dl, icx, mid, icon_col, 13.0)
 		case .Diff:

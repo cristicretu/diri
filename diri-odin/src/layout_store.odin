@@ -170,6 +170,14 @@ layout_write_agent :: proc(app: ^App_State, sb: ^strings.Builder, ai: int) {
 		strings.write_string(sb, `{"k":"browser"`)
 		write_kv(sb, "url", url)
 		write_kv(sb, "project", group_path(app, a.group))
+	case .Phone:
+		strings.write_string(sb, `{"k":"phone"`)
+		write_kv(sb, "project", group_path(app, a.group))
+		if pp := app_phone_for_agent(app, ai); pp != nil && pp.has_device {
+			write_kv(sb, "surface", phone_device_surface_id(&pp.device))
+			write_kv(sb, "device", phone_device_name(&pp.device))
+			if pp.landscape do strings.write_string(sb, `,"landscape":true`)
+		}
 	case .Diff:
 		strings.write_string(sb, `{"k":"diff"`)
 		write_kv(sb, "cwd", diff_view_cwd())
@@ -463,10 +471,19 @@ resolve_pane :: proc(app: ^App_State, v: json.Value) -> (id: string) {
 		if idx := create_browser_session(app, layout_group_by_path(app, json_obj_str(o, "project", "")), url); idx >= 0 {
 			id = strings.clone(agent_id(&app.agents[idx]), context.temp_allocator)
 		}
+	case "phone":
+		if HAS_PHONE_PANE {
+			if idx := create_phone_session(app, layout_group_by_path(app, json_obj_str(o, "project", "")), show = false); idx >= 0 {
+				if pp := app_phone_for_agent(app, idx); pp != nil {
+					pp.landscape = json_obj_bool(o, "landscape", false)
+				}
+				id = strings.clone(agent_id(&app.agents[idx]), context.temp_allocator)
+			}
+		}
 	case "diff":
 		id = make_diff(app, o)
 	}
-	if k := json_obj_str(o, "k", ""); (k == "browser" || k == "diff") && json_obj_bool(o, "named", false) {
+	if k := json_obj_str(o, "k", ""); (k == "browser" || k == "phone" || k == "diff") && json_obj_bool(o, "named", false) {
 		if i := find_agent_idx_by_id(app, id); i >= 0 {
 			a := &app.agents[i]
 			a.title_len = set_buf(a.title_buf[:], json_obj_str(o, "title", ""))

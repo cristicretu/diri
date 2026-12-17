@@ -264,6 +264,8 @@ side_pane_line :: proc(app: ^App_State, ai: int, rel: string, sb: ^strings.Build
 			if len(t) > 0 do fmt.sbprintf(sb, ": \"%s\"", t)
 			fmt.sbprintf(sb, len(t) > 0 ? " %s" : ": %s", browser_tab_url(bt))
 		}
+	case .Phone:
+		phone_side_pane_line(app_phone_for_agent(app, ai), rel, sb)
 	case .Note:
 		fmt.sbprintf(sb, "Note (%s): \"%s\"", rel, side_title(a))
 		if a.note_id_len > 0 do fmt.sbprintf(sb, ", note %s", string(a.note_id_buf[:a.note_id_len]))
@@ -447,6 +449,7 @@ side_pane_json :: proc(app: ^App_State, sb: ^strings.Builder, ai: int, rel: stri
 	case .Chat:     kind = "chat"
 	case .Terminal: kind = "terminal"
 	case .Browser:  kind = "browser"
+	case .Phone:    kind = "phone"
 	case .Note:     kind = "note"
 	case .Diff:     kind = g_dv.mode == .Files ? "files" : "changes"
 	}
@@ -556,6 +559,8 @@ side_pane_json :: proc(app: ^App_State, sb: ^strings.Builder, ai: int, rel: stri
 				if vcut do strings.write_string(sb, `,"visible_text_truncated":true`)
 			}
 		}
+	case .Phone:
+		phone_side_pane_json_fields(app_phone_for_agent(app, ai), sb)
 	case .Note:
 		side_kv(sb, "title", side_title(a))
 		if a.note_id_len > 0 do side_kv(sb, "note_id", string(a.note_id_buf[:a.note_id_len]))

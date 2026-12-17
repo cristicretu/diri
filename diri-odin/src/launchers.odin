@@ -16,6 +16,7 @@ Launcher_Kind :: enum {
 	Terminal,
 	Notes,
 	Browser,
+	Phone,
 	Files,
 	More_Agents,
 }
@@ -251,14 +252,16 @@ launchers_build_project_picker :: proc(
 		}
 	}
 
-	tools := [4]Launcher_Item{
+	tools := [5]Launcher_Item{
 		{kind = .Terminal, id = "tool:terminal", label = tr(loc, .Terminal_Row), installed = true},
 		{kind = .Notes, id = "tool:notes", label = tr(loc, .Launch_Notes), installed = true, soon = false},
 		{kind = .Browser, id = "tool:browser", label = tr(loc, .Launch_Browser), installed = true, soon = false},
+		{kind = .Phone, id = "tool:phone", label = tr(loc, .Launch_Phone), installed = true, soon = false},
 		{kind = .Files, id = "tool:files", label = tr(loc, .Launch_Files), installed = true, soon = true},
 	}
 	for t in tools {
 		if t.kind == .Browser && !HAS_BROWSER do continue
+		if t.kind == .Phone && !HAS_PHONE_PANE do continue
 		if n < len(out) {
 			out[n] = t
 			n += 1
@@ -280,7 +283,7 @@ Launchpad_Geom :: struct {
 	has_checkout:    bool,
 	row1:            [8]Launchpad_Chip,
 	row1_count:     int,
-	row2:           [4]Launchpad_Chip,
+	row2:           [5]Launchpad_Chip,
 	row2_count:     int,
 	more_items:     [8]Launcher_Item,
 	more_count:     int,
@@ -368,15 +371,17 @@ compute_launchpad_geom :: proc(
 		lg.row1_count += 1
 	}
 
-	// Row 2: Workspace tools (Terminal + Notes + Browser + Files)
-	tools := [4]Launcher_Item{
+	// Row 2: Workspace tools (Terminal + Notes + Browser + Phone + Files)
+	tools := [5]Launcher_Item{
 		{kind = .Terminal, id = "tool:terminal", label = tr(app.locale, .Terminal_Row), installed = true},
 		{kind = .Notes, id = "tool:notes", label = tr(app.locale, .Launch_Notes), installed = true, soon = false},
 		{kind = .Browser, id = "tool:browser", label = tr(app.locale, .Launch_Browser), installed = true, soon = false},
+		{kind = .Phone, id = "tool:phone", label = tr(app.locale, .Launch_Phone), installed = true, soon = false},
 		{kind = .Files, id = "tool:files", label = tr(app.locale, .Launch_Files), installed = true, soon = true},
 	}
 	for t in tools {
 		if t.kind == .Browser && !HAS_BROWSER do continue
+		if t.kind == .Phone && !HAS_PHONE_PANE do continue
 		lg.row2[lg.row2_count] = Launchpad_Chip{item = t}
 		lg.row2_count += 1
 	}
@@ -413,6 +418,8 @@ draw_launcher_item_icon :: proc(dl: ^Draw_List, item: Launcher_Item, cx, cy: f32
 		draw_notes_icon(dl, cx, cy, color, sz)
 	case .Browser:
 		draw_browser_icon(dl, cx, cy, color, sz)
+	case .Phone:
+		draw_phone_pane_icon(dl, cx, cy, color, sz)
 	case .Files:
 		draw_files_icon(dl, cx, cy, color, sz)
 	case .More_Agents:
