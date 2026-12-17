@@ -41,7 +41,6 @@ Idle_Probe :: struct {
 	thread_cpu_ms: f64, // CPU time of the thread running the frames (the main thread in the app)
 }
 
-@(private = "file")
 idle_thread_cpu_ms :: proc() -> f64 {
 	ts: posix.timespec
 	posix.clock_gettime(.THREAD_CPUTIME_ID, &ts)

@@ -1378,7 +1378,8 @@ diff_view_draw :: proc(dl: ^Draw_List, th: ^Theme, app: ^App_State, pane: Rect, 
 			}
 			f := &p.files[n.entry]
 			name := row.name
-			if f.status == .Renamed do name = fmt.tprintf("%s ← %s", row.name, f.old_path)
+			nb: [1024]u8
+			if f.status == .Renamed do name = fmt.bprintf(nb[:], "%s ← %s", row.name, f.old_path)
 			fv_draw_tree_row(dl, th, r, row.depth, name, "", false, false, dv_status_byte(f), i32(f.additions), i32(f.deletions),
 				false, int(n.entry) == cur_file, hov_list && rect_contains(r, mx, my), hov_list)
 		}
@@ -1692,7 +1693,8 @@ dv_draw_file_header :: proc(dl: ^Draw_List, th: ^Theme, v: ^Diff_View, fi: i32, 
 		draw_chevron_down(dl, r.x + 16, r.y + r.h * 0.5, hov ? th.text : th.text_muted, false)
 	}
 	disp := path
-	if f.status == .Renamed do disp = fmt.tprintf("%s → %s", f.old_path, f.new_path)
+	pb: [1024]u8
+	if f.status == .Renamed do disp = fmt.bprintf(pb[:], "%s → %s", f.old_path, f.new_path)
 	ab, db: [24]u8
 	dstr := fmt.bprintf(db[:], "-%d", f.deletions)
 	astr := fmt.bprintf(ab[:], "+%d", f.additions)

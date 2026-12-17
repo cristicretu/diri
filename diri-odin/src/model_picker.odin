@@ -467,6 +467,14 @@ model_picker_size :: proc(cat: []Model_Spec, efforts := true) -> (w, h: f32) {
 	return PICKER_W, PICKER_PAD * 3 + PICKER_SEARCH_H + min(list, PICKER_MAX_LIST) + picker_footer_h(cat, efforts)
 }
 
+// Open, or still fading out.
+model_picker_showing :: proc() -> bool {return g_picker.shown}
+
+model_picker_popup_rect :: proc(trigger: Rect, cat: []Model_Spec, width, height: f32) -> Rect {
+	w, h := model_picker_size(cat)
+	return anchor_popup(trigger, w, min(height - 80.0, h), width, height)
+}
+
 @(private = "file")
 picker_list_vp :: proc(popup: Rect, cat: []Model_Spec, efforts: bool) -> Rect {
 	top := popup.y + PICKER_PAD + PICKER_SEARCH_H + PICKER_PAD
