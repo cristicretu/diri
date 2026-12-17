@@ -451,6 +451,7 @@ ask_daemon_claude_line :: proc(d: ^Daemon, job: ^Daemon_Job, line: string) -> bo
 				questions     = qs,
 				questions_raw = strings.clone(raw),
 			}
+			turn_resume_on_waiting_changed(d, th)
 			daemon_save_state(d)
 			daemon_broadcast_state(d)
 		case "ExitPlanMode":
@@ -725,6 +726,7 @@ ask_codex_after_job :: proc(d: ^Daemon, job: ^Daemon_Job) {
 		for &o in q.options do append(&nq.options, Agent_Question_Option{label = strings.clone(o.label), description = strings.clone(o.description)})
 		append(&th.pending_ask.questions, nq)
 	}
+	turn_resume_on_waiting_changed(d, th)
 }
 
 // Test hook: run a fake agent executable instead of the provider CLI.

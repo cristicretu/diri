@@ -99,6 +99,7 @@ Daemon :: struct {
 	exe_path:       string, // realpath of this daemon's binary (daemon_handoff.odin)
 	build_id:       string, // LC_UUID of this daemon's binary
 	journal:        Daemon_Journal, // durable conversation journal (thread_journal.odin)
+	turn_resume:    Daemon_Turn_Resume, // crash/reboot/OOM/update auto-resume journal (turn_resume.odin)
 	schedules:      Sched_Engine,   // scheduled tasks (schedules_daemon.odin)
 	d1:             D1_Takeover,    // Diri 1.0's schedules move here when it closes (diri1_takeover.odin)
 	fam_gen:        u32,            // last terminal list sent to clients (term_family.odin)
@@ -468,6 +469,7 @@ daemon_broadcast_done :: proc(d: ^Daemon, t: ^Store_Thread, msg_idx: int) {
 		json_write_str(&sb, reply)
 	}
 	limit_write_thread_json(&sb, t) // usage_limit.odin
+	turn_resume_write_thread_json(&sb, t) // turn_resume.odin
 	strings.write_byte(&sb, '}')
 	daemon_broadcast_line(d, strings.to_string(sb))
 }
@@ -495,6 +497,7 @@ daemon_stop_thread :: proc(d: ^Daemon, thread_id: string) {
 		}
 	}
 	if ti := store_find_thread(&d.state, thread_id); ti >= 0 do limit_daemon_let_go(d, ti) // usage_limit.odin
+	turn_resume_on_stop(d, thread_id) // turn_resume.odin: explicit user Stop never auto-resumes
 	group_stop_children(d, thread_id) // tagged agents replying in this conversation (group_chat.odin)
 	// Replies still coming for its agent wait for the person's next message (group_chat.odin).
 	if ti := store_find_thread(&d.state, thread_id); ti >= 0 {
@@ -732,7 +735,8 @@ daemon_launch_thread_turn :: proc(
 	cli_in := len(cli_prompt_override) > 0 ? cli_prompt_override : prompt
 	cli_in = mention_files_for_provider(cli_in, spec.provider) // @file in the form this agent reads (mention_tokens.odin)
 	acp_fresh := acp_launch_prepare(th, spec, cli_in, attachments) // acp_driver.odin
-	effective_prompt := build_effective_prompt(th, spec.provider, cli_in, context.temp_allocator, attachments)
+	prior_lim := (prompt_at >= 0 && prompt_at < len(th.messages) && th.messages[prompt_at].from_user && len(thread_provider_sid(th, spec.provider)) == 0) ? prompt_at : -1
+	effective_prompt := build_effective_prompt(th, spec.provider, cli_in, context.temp_allocator, attachments, prior_lim)
 	readable := handoff_attachments(th, attachments, effective_prompt, acp_fresh) // also the earlier files a handoff names
 
 	th.running = true
@@ -771,6 +775,7 @@ daemon_launch_thread_turn :: proc(
 			job.live.suggest = prompt_suggestion_enabled(d, th, launch_spec.provider)
 			// `initialize` was already sent during prewarm; send the user message immediately!
 			_ = ask_job_send_prompt(job, effective_prompt, turn_key)
+			turn_resume_on_start(d, th, msg_idx, launch_spec, cwd, now)
 
 			daemon_save_state(d)
 			daemon_broadcast_state(d)
@@ -902,6 +907,7 @@ daemon_launch_thread_turn :: proc(
 	live_begin(&d.jobs[len(d.jobs) - 1], turn_key, launch_spec) // live_turns.odin
 	limit_job_set_account(&d.jobs[len(d.jobs) - 1].limit, acct)
 	cua_turn_begin(&d.jobs[len(d.jobs) - 1], launch_spec.effort) // cua_trace.odin
+	turn_resume_on_start(d, th, msg_idx, launch_spec, cwd, now)
 	if is_pi_rpc {
 		pi_job_begin(d, &d.jobs[len(d.jobs) - 1], launch_spec, effective_prompt, acp_fresh, cwd, attachments, pi_resumed)
 	} else if launch_spec.provider == .Acp || launch_spec.provider == .Gemini {
@@ -967,6 +973,7 @@ daemon_launch_remote_turn :: proc(d: ^Daemon, th: ^Store_Thread, spec: Model_Spe
 	})
 	turn_key := turn_prompt_key(th, msg_idx)
 	live_begin(&d.jobs[len(d.jobs) - 1], turn_key, launch_spec) // live_turns.odin
+	turn_resume_on_start(d, th, msg_idx, launch_spec, th.remote_cwd, now)
 	if stdin_prompt do _ = ask_job_send_prompt(&d.jobs[len(d.jobs) - 1], prompt, turn_key)
 }
 
@@ -1102,6 +1109,9 @@ daemon_handle_client_line :: proc(d: ^Daemon, client_fd: i32, line: string) {
 
 	case "dismiss_error":
 		daemon_handle_dismiss_error(d, obj) // chat_error_card.odin
+
+	case "turn_resume_now", "turn_resume_dismiss", "turn_resume_mark_update":
+		_ = turn_resume_daemon_handle_op(d, op, obj) // turn_resume.odin
 
 	case "stop":
 		tid := json_obj_str(obj, "thread_id", "")
@@ -2051,6 +2061,7 @@ daemon_process_job_line :: proc(d: ^Daemon, job: ^Daemon_Job, raw_line: string) 
 
 	if len(ev.session_id) > 0 {
 		thread_set_provider_sid(th, job.provider, ev.session_id)
+		turn_resume_on_sid(d, th, job.provider, ev.session_id)
 	}
 	daemon_usage_on_line(d, th, job.provider, line)
 	if ev.duration_ms > 0 {
@@ -2356,6 +2367,7 @@ daemon_finish_job :: proc(d: ^Daemon, job: ^Daemon_Job) -> (drain_tid: string) {
 		ask_on_job_gone(d, job)
 		if job.codex == nil do ask_codex_after_job(d, job)
 		journal_daemon_turn_end(d, th, job) // thread_journal.odin
+		turn_resume_on_finish(d, th.id, !job.stopped_by_user && job.exit_code == 0) // turn_resume.odin
 		daemon_save_state(d)
 		daemon_broadcast_done(d, th, job.msg_idx)
 		daemon_broadcast_state(d)
@@ -2790,6 +2802,7 @@ daemon_run :: proc(sock_path, state_path: string) -> int {
 		if d.listen_fd >= 0 do diri_fd_close(d.listen_fd)
 		store_state_destroy(&d.state)
 		journal_daemon_close(&d)
+		turn_resume_daemon_destroy(&d.turn_resume)
 		d1_takeover_close(&d) // diri1_takeover.odin
 		sched_engine_destroy(&d.schedules)
 		remote_chat_shutdown()
@@ -2802,6 +2815,7 @@ daemon_run :: proc(sock_path, state_path: string) -> int {
 		daemon_handoff_resume(&d) // adopts agents from an upgrade handoff, if any
 		_ = remote_turns_adopt(&d) // remote_chat_adopt.odin: turns still running on their hosts
 		journal_daemon_boot(&d)   // threads missing from state.json come back (thread_journal.odin)
+		_, _, _ = turn_resume_daemon_boot(&d) // turn_resume.odin: reconcile interrupted turns
 		if group_repair_pending(&d.state) > 0 do daemon_save_state(&d) // group_chat.odin
 		for &th in d.state.threads do th.relay_check = group_relay_due(&th) >= 0 // replies owed before the restart
 		ask_daemon_boot(&d)
@@ -3012,6 +3026,7 @@ daemon_run :: proc(sock_path, state_path: string) -> int {
 		prewarm_tick(&d) // daemon_prewarm.odin
 		limit_daemon_tick(&d) // usage_limit.odin: resume at the reset
 		auto_resume_tick(&d)  // auto_resume.odin
+		_ = turn_resume_daemon_tick(&d) // turn_resume.odin: bounded auto-resume after restart/OOM/update
 		fam_daemon_tick(&d) // term_family.odin: terminals as sessions
 		remote_chat_gc(d.jobs[:])
 

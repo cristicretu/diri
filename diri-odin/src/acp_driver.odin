@@ -707,6 +707,7 @@ acp_on_response :: proc(d: ^Daemon, job: ^Daemon_Job, id: int, obj: json.Object)
 		if tidx >= 0 {
 			th := &d.state.threads[tidx]
 			thread_set_provider_sid(th, r.provider, sid)
+			turn_resume_on_sid(d, th, r.provider, sid)
 			if r.provider == .Acp && th.acp_agent != r.agent {
 				delete(th.acp_agent)
 				th.acp_agent = strings.clone(r.agent)

@@ -371,6 +371,7 @@ update_note_frame :: proc(app: ^App_State, sidebar_w, dt: f32) -> (anim: bool) {
 	})
 	if n.phase != was do un_changed(app, was)
 	if install {
+		_ = daemon_client_turn_resume_mark_update(&app.client) // turn_resume.odin: mark live turns as planned update
 		bbuf: [64]u8
 		un_save(n, un_build_id(bbuf[:]), wave = key)
 		when UPDATE_NOTE_DEV {if g_un_clock < 0 do un_dev_install()} else {when ODIN_OS == .Darwin {diri_os_updater_install_now()} else {desk_install_now()}}

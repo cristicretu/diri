@@ -311,6 +311,7 @@ daemon_handoff_exec :: proc(d: ^Daemon, exe: string, force := false) -> (err: st
 
 	// Parse every complete line now so the new daemon starts from a line boundary.
 	for &j in d.jobs do daemon_drain_job_pipes(d, &j)
+	turn_resume_mark_all_update(d) // turn_resume.odin: planned update restart
 	daemon_save_state(d)
 	daemon_out_drain_before_exec(d) // daemon_out.odin; leftovers travel as "tx"
 	dterm_handoff_park() // dterm_daemon.odin: the terminal thread saves and stops (unparked if exec fails)
@@ -353,6 +354,8 @@ daemon_handoff_exec :: proc(d: ^Daemon, exe: string, force := false) -> (err: st
 	errno := diri_exec_argv(argv[0], raw_data(argv))
 
 	// Still here: exec failed. Undo and keep serving.
+	for &e in d.turn_resume.entries do e.reason = .Running
+	if len(d.turn_resume.entries) > 0 do _ = turn_resume_journal_save(d.turn_resume.journal_path, d.turn_resume.entries[:])
 	for fd in fds do diri_fd_set_cloexec(fd, 1)
 	dterm_handoff_unpark()
 	diri_unlink_file(cpath)
