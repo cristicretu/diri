@@ -17,16 +17,15 @@ Words_Wide :: struct {
 	left, right: f32,
 }
 
-// Where a table `total_w` wide sits for a text column at `x`, `w` wide. It keeps the text's
-// left edge and grows right; when the right runs out it moves left into the free side of the
-// lane, unless it opens the reply (the author logo sits left of that line). What still does
-// not fit scrolls.
+// Where a table `total_w` wide sits for a text column at `x`, `w` wide. It is centred on the
+// column and shifts toward whichever side of the lane has room, but never left of the text when
+// it opens the reply (the author logo sits left of that line). What still does not fit scrolls.
 words_table_place :: proc(x, w, total_w: f32, wide: Words_Wide, opens_reply: bool) -> (tbl_x, vis_w: f32) {
 	if total_w <= w || wide.right <= x + w do return x, w
 	left := x
 	if !opens_reply && wide.left > 0 do left = min(x, wide.left)
 	vis_w = min(total_w, wide.right - left)
-	return max(left, min(x, wide.right - vis_w)), vis_w
+	return clamp(x + (w - vis_w) / 2, left, wide.right - vis_w), vis_w
 }
 
 Words_Table_Hit :: struct {
@@ -167,9 +166,12 @@ test_words_table_place :: proc(t: ^testing.T) {
 	// Fits the column: fills it.
 	x, w := words_table_place(500, 640, 600, room, false)
 	testing.expect(t, x == 500 && w == 640, "fits")
-	// Wider: keeps the text edge, grows right.
+	// Wider: centred on the column.
 	x, w = words_table_place(500, 640, 800, room, false)
-	testing.expect(t, x == 500 && w == 800, "grows right")
+	testing.expect(t, x == 420 && w == 800, "centred")
+	// Little room on the left: shifts right.
+	x, w = words_table_place(100, 640, 1000, room, false)
+	testing.expect(t, x == 40 && w == 1000, "shifts right")
 	// Wider than the right side: moves left into the free side.
 	x, w = words_table_place(500, 640, 1200, room, false)
 	testing.expect(t, x == 200 && w == 1200, "moves left")
