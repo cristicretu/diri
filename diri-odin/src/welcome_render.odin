@@ -152,7 +152,7 @@ wl_render_main :: proc(out: string) -> int {
 		append(&g_app.client.state.approval_rules, Approval_Rule{project = strings.clone("/Users/sam/code/atlas"), tool = strings.clone(tool)})
 	}
 	wtc_view_fixture(WTC_RENDER_FIXTURE) // worktree_cleanup_ui.odin
-	g_app.settings_tab = 0
+	g_app.settings_tab = .General
 	g_login.items[.App] = {status = .Off, busy = true} // no main loop here to bring macOS's answer
 	wl_r_settle()
 	wl_r_shot("settings-general")
@@ -171,11 +171,11 @@ wl_render_main :: proc(out: string) -> int {
 		_ = wtc_settings_click(&g_app, 1, 1)
 	}
 	settings_open_sub(&g_app, .None)
-	g_app.settings_tab = 1
+	g_app.settings_tab = .Appearance
 	wl_r_settle()
 	wl_r_shot("settings-appearance")
 	// Computer use: one permission still off, then everything set up. No real checks here.
-	g_app.settings_tab = SETTINGS_TAB_CUA
+	g_app.settings_tab = .Computer_Use
 	g_app.computer_use.status = .Ready
 	g_cua_set.looking, g_bext.in_flight = true, true
 	g_cua_set.ax, g_cua_set.sr, g_bext.status = .Granted, .Denied, .Not_Set_Up
@@ -193,7 +193,7 @@ wl_render_main :: proc(out: string) -> int {
 	_ = wl_r_frame(nil, 1.0 / 60)
 	wl_r_shot("settings-computer-use-learned")
 	// Phone access: off, the app's code, then a made-up pairing code.
-	g_app.settings_tab = SETTINGS_TAB_PHONE
+	g_app.settings_tab = .Phone
 	wl_r_phone(`{"enabled":false,"state":"off","link":""}`)
 	wl_r_settle()
 	wl_r_shot("settings-phone-off")
@@ -210,18 +210,18 @@ wl_render_main :: proc(out: string) -> int {
 	wl_r_shot("settings-phone-no-tailscale")
 	for l in ([]Locale{.ES, .ZH}) {
 		g_app.locale = l
-		g_app.settings_tab = SETTINGS_TAB_CUA
+		g_app.settings_tab = .Computer_Use
 		g_cua_set.sr, g_bext.status = .Denied, .Not_Set_Up
 		wl_r_settle()
 		wl_r_shot(fmt.tprintf("settings-computer-use-%v", l))
-		g_app.settings_tab = SETTINGS_TAB_PHONE
+		g_app.settings_tab = .Phone
 		g_phone_set.show_app = true
 		wl_r_settle()
 		wl_r_shot(fmt.tprintf("settings-phone-app-%v", l))
 	}
 	// About in the build that replaced Diri 1.0 (go_back.odin), in each language, light and dark.
 	go_back_init(wl_r.out, wl_r.out)
-	g_app.settings_tab = 0
+	g_app.settings_tab = .General
 	g_app.settings_scroll.offset = 1e6 // the bottom of General
 	for l in ([]Locale{.EN, .ES, .ZH}) do for dark in ([]bool{true, false}) {
 		g_app.locale, g_app.dark_mode = l, dark
@@ -344,7 +344,7 @@ cua_ob_render_main :: proc(out: string) -> int {
 		g_cua_set.sr = .Denied
 		g_cua_set.looking = true // prevent background spawn during headless capture
 		_ = wl_r_frame({Event{kind = .Key_Down, key = .Comma, mods = MOD_CMD}}, 1.0 / 60)
-		g_app.settings_tab = SETTINGS_TAB_CUA
+		g_app.settings_tab = .Computer_Use
 		wl_r_settle(20)
 		wl_r_shot(fmt.tprintf("08-settings-cua-%s", tag))
 		for g_app.beh.overlay_count > 0 do behavior_dismiss_top(&g_app.beh)
@@ -456,7 +456,7 @@ backup_flow_render_main :: proc(out: string) -> int {
 	g_app.dark_mode = true
 	wl_r_settle()
 	_ = wl_r_frame({Event{kind = .Key_Down, key = .Comma, mods = MOD_CMD}}, 1.0 / 60)
-	g_app.settings_tab = 0
+	g_app.settings_tab = .General
 	g_app.settings_scroll.offset = 1e6
 	wl_r_settle()
 	wl_r_shot("05-settings-general-row-dark")

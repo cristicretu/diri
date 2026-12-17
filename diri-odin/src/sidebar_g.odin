@@ -119,6 +119,7 @@ Sidebar_G_State :: struct {
 	row_pass:      [MAX_AGENTS]u32,
 	pass:          u32,
 	kick:          bool,
+	kicked:        [MAX_AGENTS]bool, // sent gliding in this frame (sidebar_anchor.odin)
 	menu:          Sbg_Menu,
 	wake_req_at:   i64,
 	win_h:         f32,
@@ -471,7 +472,7 @@ sbg_ensure :: proc(app: ^App_State, list_vp: Rect) {
 	now := diri_now_unix()
 	fs := sbg_fingerprint_struct(app)
 	fd := sbg_fingerprint_dyn(app)
-	structural := !c.valid || fs != c.fp_struct
+	structural := !c.valid || fs != c.fp_struct || sbg_tree_kept(app) != c.tree.kept // sidebar_tree.odin
 	auto := fd != c.fp_dyn || (c.next_wake > 0 && now >= c.next_wake)
 	if structural || c.dirty {
 		sbg_rebuild(app, now)
@@ -672,6 +673,7 @@ sbg_rebuild :: proc(app: ^App_State, now: i64) {
 		c.sec_top[sec] = i32(kn)
 		c.sec_len[sec] = i32(c.count) - c.sec_start[sec]
 	}
+	c.tree.kept = sbg_tree_kept(app)
 	for g in 0 ..< MAX_GROUPS {
 		c.grp_start[g] = 0
 		c.grp_len[g] = 0
@@ -692,14 +694,16 @@ sbg_rebuild :: proc(app: ^App_State, now: i64) {
 // Whether thread `i` is listed under `p`. A settled or snoozed parent keeps a child that has been
 // quiet since: putting a finished job away puts its helpers away too. A child that works, asks
 // something or finished something later, and one brought back by hand, stands in its own section,
-// and so does one whose own child does.
+// and so does one whose own child does. A child put away on its own leaves a parent that was not.
 @(private = "file")
 sbg_rides :: proc(app: ^App_State, i, p: int) -> bool {
 	c := &app.sbg
 	if app.agents[i].dup_hidden do return false
 	ps := c.section[p]
 	if ps == .Hidden do return false
-	if (ps != .Settled && ps != .Snoozed) || c.section[i] == ps do return true
+	if c.section[i] == ps do return true
+	if c.section[i] == .Settled do return false
+	if ps != .Settled && ps != .Snoozed do return c.section[i] != .Snoozed
 	v, _ := ui_view_get(&app.ui_view, agent_id(&app.agents[p]))
 	return sbg_quiet_since(app, i, ps == .Settled ? v.settled_at : v.snoozed_at, 0)
 }
@@ -725,7 +729,7 @@ sbg_quiet_since :: proc(app: ^App_State, i: int, at: i64, depth: int) -> bool {
 }
 
 @(private = "file")
-sbg_emit_tree :: proc(app: ^App_State, idx: int, sec: Sbg_Section, depth: int, last: bool) {
+sbg_emit_tree :: proc(app: ^App_State, idx: int, sec: Sbg_Section, depth: int, last: bool, folded := false) {
 	c := &app.sbg
 	if c.count >= MAX_AGENTS do return
 	c.items[c.count] = Sbg_Item{idx = i16(idx), section = sec, depth = u8(min(depth, 2)), last = last}
@@ -741,7 +745,13 @@ sbg_emit_tree :: proc(app: ^App_State, idx: int, sec: Sbg_Section, depth: int, l
 		}
 	}
 	if kn == 0 do return
-	if sbg_tree_skip_kids(app, idx, kn) do return // sidebar_tree.odin: collapsed parent
+	if sbg_tree_folds(app, idx, depth) || folded { // sidebar_tree.odin: only the way to the open session
+		if k := sbg_tree_kept_child(app, idx); k >= 0 {
+			c.section[k] = sec
+			sbg_emit_tree(app, k, sec, depth + 1, true, true)
+		}
+		return
+	}
 	slice.sort_by(kids[:kn], sbg_key_less)
 	for k in 0 ..< kn {
 		c.section[kids[k].idx] = sec
@@ -1160,7 +1170,7 @@ sbg_layout :: proc(app: ^App_State, sg: ^Sidebar_Geom, inner_x, inner_w, y_in, t
 	g.sched_r = sched_button_rect(g.scope_r) // sched_button.odin
 
 	emitted_split: [MAX_SPLITS]bool
-	scroll := app.sidebar_scroll.offset
+	scroll := scroll_shown(&app.sidebar_scroll)
 	emit :: proc(app: ^App_State, sg: ^Sidebar_Geom, emitted: ^[MAX_SPLITS]bool, it: Sbg_Item, in_folder: bool, x, w: f32, y: ^f32, row_h, row_step, top_y, scroll: f32) {
 		idx := int(it.idx)
 		rr := Rect{x, y^, w, row_h}
@@ -1364,6 +1374,7 @@ sbg_note_row_y :: proc(app: ^App_State, idx: int, rel_y: f32) {
 		if abs(d) > 0.5 {
 			app.agents[idx].y_off_sp.value += d
 			app.agents[idx].y_off_sp.target = 0
+			c.kicked[idx] = true
 		}
 	}
 	c.row_y[idx] = rel_y
@@ -1394,6 +1405,7 @@ sbg_handle_click :: proc(app: ^App_State, sg: ^Sidebar_Geom, x, y: f32) -> bool 
 	}
 	if sched_button_click(app, g.sched_r, x, y) do return true // sched_button.odin
 	if project_style_header_click(app, sg, x, y) do return true // project_style.odin: tile -> icon picker
+	sb_anchor_click(app, sg, x, y) // sidebar_anchor.odin
 	if sbg_tree_handle_click(app, sg, x, y) do return true // sidebar_tree.odin
 	for ri in 0 ..< sg.row_count {
 		row := sg.rows[ri]
@@ -1507,11 +1519,11 @@ sbg_draw_chrome :: proc(dl: ^Draw_List, sg: ^Sidebar_Geom, app: ^App_State, th: 
 	// Folder headers
 	for grp in 0 ..< sg.group_count {
 		if !g.folder_vis[grp] do continue
-		if is_floating && app.sb_drag.kind == .Group && app.sb_drag.src_idx == grp do continue
+		if (is_floating && app.sb_drag.kind == .Group && app.sb_drag.src_idx == grp) || sb_settling(app, .Group, grp) do continue
 		hr := sg.group_hdr_r[grp]
 		hr.y += app.groups[grp].y_off_sp.value
-		if !visible(hr, vp_top, vp_bot) do continue
-		sbg_draw_folder_header(dl, sg, app, grp, hr, th, sm, mx, my, hov_ok && rect_contains(hr, mx, my), 0)
+		// The header and the "Show more" row scroll out of view separately.
+		if visible(hr, vp_top, vp_bot) do sbg_draw_folder_header(dl, sg, app, grp, hr, th, sm, mx, my, hov_ok && rect_contains(hr, mx, my), 0)
 		mr := g.more_r[grp]
 		if mr.w > 0 {
 			mr.y += app.groups[grp].y_off_sp.value
@@ -1641,6 +1653,7 @@ sbg_draw_agent_row_slot :: proc(dl: ^Draw_List, sg: ^Sidebar_Geom, ri: int, app:
 		return false
 	}
 	if is_floating && app.sb_drag.kind == .Group && m.in_folder && a.group == app.sb_drag.src_idx do return false
+	if sb_settling(app, .Agent, idx) || (m.in_folder && sb_settling(app, .Group, a.group)) do return false // sidebar_drag_settle.odin
 	if rr.y + rr.h < vp_top || rr.y > vp_bot do return false
 	sel := idx == app.active_agent
 	menu_open := sbg_menu_open_for(app, idx)
@@ -1659,7 +1672,7 @@ sbg_draw_agent_row_slot :: proc(dl: ^Draw_List, sg: ^Sidebar_Geom, ri: int, app:
 	marked := sbsel_row_marked(app, idx)
 	q0, crumbling := ad_row_begin(dl, idx, rr, sel || marked, th) // archive_dissolve.odin
 	anim := sbg_draw_row(dl, rr, idx, m, acts, sel, row_hov, 0, app, th, sm, mx, my)
-	if crumbling do ad_row_end(dl, idx, q0, rr, (sel || marked) ? th.text : th.text_secondary)
+	if crumbling do ad_row_end(dl, idx, q0, rr, scroll_shown(&app.sidebar_scroll), (sel || marked) ? th.text : th.text_secondary)
 	return anim
 }
 
@@ -1969,7 +1982,7 @@ sbg_draw_floating_folder :: proc(dl: ^Draw_List, sg: ^Sidebar_Geom, app: ^App_St
 }
 
 // Lifted row while dragging an agent out into a split.
-sbg_draw_lifted_row :: proc(dl: ^Draw_List, sg: ^Sidebar_Geom, app: ^App_State, idx: int, r: Rect, lift: f32, th: ^Theme, sm: Size_Metrics, mx, my: f32) -> bool {
+sbg_draw_lifted_row :: proc(dl: ^Draw_List, sg: ^Sidebar_Geom, app: ^App_State, idx: int, r: Rect, lift: f32, stack: bool, th: ^Theme, sm: Size_Metrics, mx, my: f32) -> bool {
 	m := Sbg_Row_Meta{section = .Active, in_folder = true}
 	for ri in 0 ..< sg.row_count {
 		if sg.rows[ri].kind == .Agent && sg.rows[ri].agent_idx == idx {
@@ -1977,6 +1990,6 @@ sbg_draw_lifted_row :: proc(dl: ^Draw_List, sg: ^Sidebar_Geom, app: ^App_State, 
 			break
 		}
 	}
-	sbsel_draw_drag_stack(dl, app, r, lift, th) // sidebar_select.odin: more than one row is moving
+	if stack do sbsel_draw_drag_stack(dl, app, r, lift, th) // sidebar_select.odin: more than one row is moving
 	return sbg_draw_row(dl, r, idx, m, {}, idx == app.active_agent, false, lift, app, th, sm, mx, my)
 }

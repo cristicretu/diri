@@ -88,6 +88,7 @@ static GlyphEntry g_glyphs[TABLE_CAP];
 static uint32_t g_glyph_count, g_gen = 1;
 static Shelf g_shelf = {1, 1, 0}, g_img_shelf = {1, 1, 0};
 static bool g_gfx;
+static int32_t g_img_size; // the image texture's side now: 0 until there is an image, then 1024, doubled when full
 
 static bool shelf_put(Shelf *s, int32_t w, int32_t h, int32_t gap, int32_t limit) { // false: it started over
     bool ok = true;
@@ -141,11 +142,28 @@ static DiriGlyph coverage_put(const uint8_t *px, int32_t w, int32_t h) {
 
 static void images_forget_ready(void);
 
+// Room for w x h in the image atlas: a bigger texture while there is one to have, since 4096 x 4096
+// is 64 MB and a few project icons need 1. Places are fractions of the full size at every size, so
+// what was drawn stays where it was. false: there is no room.
+static bool image_room(int32_t w, int32_t h) {
+    for (;;) {
+        Shelf s = g_img_shelf;
+        if (w + 3 < g_img_size && shelf_put(&s, w, h, 2, g_img_size)) { // shelf_put checks the height left, not that a row is wide enough
+            g_img_shelf = s;
+            return true;
+        }
+        int32_t size = g_img_size ? g_img_size * 2 : 1024;
+        if (size > PLAT_IMG_ATLAS || !gfx_images(size)) return false;
+        g_img_size = size;
+    }
+}
+
 // A full image atlas starts over at its top-left corner. Everything already in it (pictures, icons,
 // colour emoji) is about to be drawn over, so forget it all: each is read again when next drawn.
 // Keeping the old coordinates showed a pasted screenshot where a project icon used to be.
 static void image_put(const uint8_t *rgba, int32_t w, int32_t h, float uv[4]) {
-    if (!shelf_put(&g_img_shelf, w, h, 2, PLAT_IMG_ATLAS)) {
+    if (!image_room(w, h)) {
+        g_img_shelf = (Shelf){1, 1, 0};
         images_forget_ready();
         atlas_reset(); // colour glyphs live in the image atlas too
     }
@@ -218,12 +236,14 @@ typedef struct {
 static Line g_lines[LINE_CAP];
 static plat_mutex g_text_mu = PLAT_MUTEX_INIT;
 static uint32_t g_term_font_gen = 1;
+static uint32_t g_code_font_gen = 1;
 
 static uint64_t line_hash(const char *s, int32_t len, float pt, int32_t style) {
     uint64_t h = 14695981039346656037ULL;
     h = (h ^ (uint64_t)(uint32_t)(pt * 8.0f + 0.5f)) * 1099511628211ULL;
     h = (h ^ (uint64_t)(uint32_t)style) * 1099511628211ULL;
     if (style == 10) h = (h ^ (uint64_t)g_term_font_gen) * 1099511628211ULL;
+    if (style == 3)  h = (h ^ (uint64_t)g_code_font_gen) * 1099511628211ULL;
     for (int32_t i = 0; i < len; i++) h = (h ^ (uint8_t)s[i]) * 1099511628211ULL;
     return h ? h : 1;
 }
@@ -300,6 +320,17 @@ void diri_os_set_terminal_font(const char *family) {
     bool changed = txt_set_terminal_font(family);
     if (changed) {
         g_term_font_gen++;
+        atlas_reset();
+    }
+    plat_unlock(&g_text_mu);
+    if (changed) diri_os_request_render();
+}
+
+void diri_os_set_code_font(const char *family) {
+    plat_lock(&g_text_mu);
+    bool changed = txt_set_code_font(family);
+    if (changed) {
+        g_code_font_gen++;
         atlas_reset();
     }
     plat_unlock(&g_text_mu);
@@ -621,6 +652,12 @@ static bool g_dirty = true, g_want_anim, g_key = true, g_shown = true, g_dark, g
 static double g_last_frame_ms, g_render_at, g_pump_at, g_first_frame_ms = -1;
 static float g_ime[4] = {0, 0, 2, 16};
 static int32_t g_anim_fps = 60, g_cursor;
+int32_t g_plat_display_hz = 60;  // the window's screen (plat_win32.c reads it; Linux keeps 60)
+double g_plat_frame_wait_ms;     // waited for the screen before this frame could go: the loop's wait and gfx_frame's
+extern double g_gfx_min_frame_ms; // plat_d3d.cpp, plat_gl.c: what one frame must last when the screen doesn't pace them
+// Below this an animation is paced by the loop's timer (the working mark's 30); at it and above,
+// every turn of the loop draws and the screen's swap paces it, whatever the screen's rate.
+#define PLAT_TIMER_FPS 60
 static DiriFrameStats g_stats;
 static DiriMetrics g_metrics;
 static DiriVoidFn g_first_cb, g_quit_fn;
@@ -674,6 +711,8 @@ DiriEvent *plat_event(int32_t kind) {
     return e;
 }
 
+bool g_text_repeat;
+
 void plat_text_event(const char *s, int32_t len) { // long text goes in pieces, never inside a character
     while (len > 0) {
         int32_t n = len < 63 ? len : 63;
@@ -681,9 +720,93 @@ void plat_text_event(const char *s, int32_t len) { // long text goes in pieces, 
         DiriEvent *e = plat_event(DIRI_EV_TEXT);
         memcpy(e->text, s, (size_t)n);
         e->text_len = n;
+        e->phase = g_text_repeat ? DIRI_KEY_PHASE_REPEAT : 0;
         s += n;
         len -= n;
     }
+}
+
+// ── Loops: the working marks, the breathing logo, typing dots ────────────────
+// On macOS the window server runs them (ca_marks.odin, ca_sprites.odin). Here the last frame's quads
+// are drawn again with the loops moved on, and only where the loops are: the app builds no frame and
+// the rest of the window isn't touched.
+
+#define LOOP_FPS 30 // a mark steps 36 times a cycle of 1.2 s or more: every step shows
+#define MAX_LOOPS 64
+
+static DiriMark g_marks[MAX_LOOPS];
+static DiriSprite g_sprites[MAX_LOOPS];
+static int32_t g_mark_n, g_sprite_n;
+static double g_loops_ms;           // when they were last drawn
+static bool g_loops_due;            // the frame asked for is only theirs
+static struct { int32_t n, pw, ph; uint32_t gen; float clear[4]; bool ok; } g_built; // the app's last frame, still in g_quads
+
+bool diri_os_marks_supported(void) { return g_window_loop; }
+void diri_os_marks_set(const DiriMark *m, int32_t n) {
+    g_mark_n = n < 0 ? 0 : n > MAX_LOOPS ? MAX_LOOPS : n;
+    if (g_mark_n) memcpy(g_marks, m, sizeof *m * (size_t)g_mark_n);
+}
+void diri_os_sprites_set(const DiriSprite *s, int32_t n) {
+    g_sprite_n = n < 0 ? 0 : n > MAX_LOOPS ? MAX_LOOPS : n;
+    if (g_sprite_n) memcpy(g_sprites, s, sizeof *s * (size_t)g_sprite_n);
+}
+int32_t diri_os_sprites_count(void) { return g_sprite_n; }
+
+static float loop_at(const float *v, int32_t steps, double u) { // u: 0..1 through the cycle
+    double f = u * steps;
+    int32_t k = (int32_t)f;
+    if (k >= steps) k = steps - 1;
+    return v[k] + (v[k + 1] - v[k]) * (float)(f - k);
+}
+
+static void box_add(float box[4], float x, float y, float w, float h, const float clip[4]) {
+    float r = x + w, b = y + h;
+    if (clip[2] > 0 && clip[3] > 0) { x = fmaxf(x, clip[0]); y = fmaxf(y, clip[1]); r = fminf(r, clip[0] + clip[2]); b = fminf(b, clip[1] + clip[3]); }
+    if (r <= x || b <= y) return;
+    box[0] = fminf(box[0], x); box[1] = fminf(box[1], y); box[2] = fmaxf(box[2], r); box[3] = fmaxf(box[3], b);
+}
+
+// Puts the loops after the app's n quads as they stand at `now` (seconds, the app's loader clock).
+// Returns the count with them; part: the pixels they can touch over a whole cycle, w 0 = none.
+static int32_t loops_add(int32_t n, double now, int32_t pw, int32_t ph, int32_t part[4]) {
+    float box[4] = {1e9f, 1e9f, -1e9f, -1e9f};
+    for (int32_t i = 0; i < g_mark_n; i++) {
+        const DiriMark *m = &g_marks[i];
+        double cycle = m->period / (m->speed > 0.01f ? m->speed : 1), u = fmod(now, cycle) / cycle;
+        float step = m->dot + m->gap, side = m->dot * 3 + m->gap * 2, x = m->cx - side * 0.5f, y = m->cy - side * 0.5f;
+        box_add(box, x, y, side, side, m->clip);
+        for (int32_t d = 0; d < 9 && n < PLAT_MAX_QUADS; d++)
+            g_quads[n++] = (DiriQuad){
+                .x = x + (float)(d % 3) * step, .y = y + (float)(d / 3) * step, .w = m->dot, .h = m->dot,
+                .r = m->r, .g = m->g, .b = m->b, .a = m->a * loop_at(m->keys + d * (m->steps + 1), m->steps, u),
+                .corner_radius = 0.36f * m->dot, // MARK_ROUND
+                .clip_x = m->clip[0], .clip_y = m->clip[1], .clip_w = m->clip[2], .clip_h = m->clip[3],
+                .fade_y0 = m->fade[0], .fade_y1 = m->fade[1], .fade_size = m->fade[2], .fade_ab = m->fade[3],
+            };
+    }
+    for (int32_t i = 0; i < g_sprite_n && n < PLAT_MAX_QUADS; i++) {
+        const DiriSprite *s = &g_sprites[i];
+        double u = fmod(now, s->period) / s->period;
+        box_add(box, s->tx, s->ty, s->tw, s->th, s->clip);
+        g_quads[n++] = (DiriQuad){
+            .x = s->x + loop_at(s->dx, s->steps, u), .y = s->y + loop_at(s->dy, s->steps, u), .w = s->w, .h = s->h,
+            .r = s->r, .g = s->g, .b = s->b, .a = s->a * loop_at(s->opacity, s->steps, u), .corner_radius = s->radius, .kind = s->glyph ? 1 : 0,
+            .u0 = s->u0, .v0 = s->v0, .u1 = s->u1, .v1 = s->v1,
+            .clip_x = s->clip[0], .clip_y = s->clip[1], .clip_w = s->clip[2], .clip_h = s->clip[3],
+            .fade_y0 = s->fade[0], .fade_y1 = s->fade[1], .fade_size = s->fade[2], .fade_ab = s->fade[3],
+        };
+    }
+    // Whole pixels, and two around for soft edges and glyphs that sit between pixels.
+    int32_t x0 = (int32_t)fmaxf(0, floorf(box[0] * g_scale) - 2), y0 = (int32_t)fmaxf(0, floorf(box[1] * g_scale) - 2);
+    int32_t x1 = (int32_t)fminf((float)pw, ceilf(box[2] * g_scale) + 2), y1 = (int32_t)fminf((float)ph, ceilf(box[3] * g_scale) + 2);
+    bool some = x1 > x0 && y1 > y0;
+    part[0] = some ? x0 : 0; part[1] = some ? y0 : 0; part[2] = some ? x1 - x0 : 0; part[3] = some ? y1 - y0 : 0;
+    return n;
+}
+
+// Only the loops moved since the app's last frame, and it can be drawn again as it was.
+static bool loops_alone(void) {
+    return g_mark_n + g_sprite_n > 0 && g_built.ok && !g_dirty && !g_want_anim && g_built.gen == g_gen && g_zoom == g_zoom_next;
 }
 
 static void build_frame(float lw, float lh, float bg[4], int32_t *count) {
@@ -712,8 +835,22 @@ static void build_frame(float lw, float lh, float bg[4], int32_t *count) {
 bool plat_render(int32_t pw, int32_t ph) {
     if (!g_plat_frame_fn || !g_quads || pw < 1 || ph < 1) return false;
     if (g_in_frame) { g_dirty = true; return false; }
+    int32_t part[4];
+    bool loops = g_loops_due && loops_alone() && pw == g_built.pw && ph == g_built.ph;
+    g_loops_due = false;
+    if (loops) {
+        g_loops_ms = plat_now_ms();
+        int32_t n = loops_add(g_built.n, g_loops_ms / 1000, pw, ph, part);
+        if (part[2] <= 0) g_mark_n = g_sprite_n = 0; // all clipped away: nothing to move until the app draws again
+        else gfx_frame(g_quads, n, (float)pw / g_scale, (float)ph / g_scale, g_scale, g_built.clear, pw, ph, part);
+        g_plat_frame_wait_ms = 0;
+        return true;
+    }
     if (g_zoom != g_zoom_next) { g_zoom = g_zoom_next; rescale(); }
     double t0 = plat_now_ms(), prev = g_stats.t_start_ms;
+    bool was_anim = g_want_anim && g_shown;
+    int32_t was_fps = g_anim_fps, hz = g_plat_display_hz > 0 ? g_plat_display_hz : 60;
+    double waited_before = g_plat_frame_wait_ms; // in the loop, before this frame started
     float lw = (float)pw / g_scale, lh = (float)ph / g_scale;
     float bg[4] = {0.98f, 0.98f, 0.98f, 1};
     int32_t count = 0;
@@ -723,11 +860,33 @@ bool plat_render(int32_t pw, int32_t ph) {
     // The window is opaque: what macOS shows through its glass is this backdrop.
     float back = g_dark ? 0.08f : 0.94f;
     float clear[4] = {bg[0] * bg[3] + back * (1 - bg[3]), bg[1] * bg[3] + back * (1 - bg[3]), bg[2] * bg[3] + back * (1 - bg[3]), 1};
-    gfx_frame(g_quads, count, lw, lh, g_scale, clear, pw, ph);
-    double t2 = plat_now_ms();
+    g_loops_ms = t1;
+    g_built.n = count;
+    g_built.pw = pw;
+    g_built.ph = ph;
+    g_built.gen = g_gen;
+    g_built.ok = true;
+    memcpy(g_built.clear, clear, sizeof clear);
+    gfx_frame(g_quads, loops_add(count, diri_os_media_time(), pw, ph, part), lw, lh, g_scale, clear, pw, ph, NULL);
+    double t2 = plat_now_ms(), wait = g_plat_frame_wait_ms, waited_in = wait - waited_before;
+    g_plat_frame_wait_ms = 0;
+    // As platform_macos.m: an animation the timer paces (the working mark drawn by frames) is
+    // judged against its own period, not the refresh.
+    float budget = 1000.0f / (float)hz, interval = prev > 0 ? (float)(t0 - prev) : 0;
+    float period = was_anim && was_fps < PLAT_TIMER_FPS && was_fps > 0 ? 1000.0f / (float)was_fps : budget;
+    // Only an interval the animation itself set counts: not one after a frame drawn while the
+    // window was hidden or covered (its frames are held back on purpose, g_gfx_min_frame_ms), nor
+    // one in which the animation changed pace.
+    static bool held_last = true;
+    static int32_t fps_last;
+    bool steady = was_anim && !held_last && fps_last == was_fps;
+    held_last = !g_shown || g_gfx_min_frame_ms > budget; // gfx_frame's Present has just said
+    fps_last = was_fps;
+    int32_t missed = steady && interval > period * 1.5f ? (int32_t)(interval / period + 0.5f) - 1 : 0;
     g_stats = (DiriFrameStats){
-        .serial = g_serial, .t_start_ms = t0, .interval_ms = prev > 0 ? (float)(t0 - prev) : 0, .budget_ms = 1000.0f / 60.0f,
-        .cpu_ms = (float)(t2 - t0), .app_ms = (float)(t1 - t0), .encode_ms = (float)(t2 - t1), .display_hz = 60, .quads = (uint32_t)count,
+        .serial = g_serial, .t_start_ms = t0, .interval_ms = interval, .budget_ms = budget,
+        .cpu_ms = (float)(t2 - t0 + waited_before), .app_ms = (float)(t1 - t0), .drawable_wait_ms = (float)wait, .encode_ms = (float)(t2 - t1 - waited_in),
+        .missed = missed, .continuous = was_anim ? 1 : 0, .display_hz = hz, .quads = (uint32_t)count,
     };
     g_metrics.frame_ms = g_stats.cpu_ms;
     g_metrics.quad_count = (uint32_t)count;
@@ -762,8 +921,13 @@ bool plat_tick(double *wait_ms) {
     double wait = -1;
     if (g_want_anim && g_shown) {
         double left = g_last_frame_ms + 1000.0 / (g_anim_fps > 0 ? g_anim_fps : 60) - now - 0.5;
-        if (g_anim_fps >= 60 || left <= 0) due = true;
+        if (g_anim_fps >= PLAT_TIMER_FPS || left <= 0) due = true; // every turn: the screen's swap paces it
         else wait = left;
+    }
+    if (!due && g_shown && loops_alone()) {
+        double left = g_loops_ms + 1000.0 / LOOP_FPS - now - 0.5;
+        if (left <= 0) g_loops_due = due = true;
+        else if (wait < 0 || left < wait) wait = left;
     }
     if (g_render_at && (wait < 0 || g_render_at - now < wait)) wait = g_render_at - now;
     if (g_pump_at && (wait < 0 || g_pump_at - now < wait)) wait = g_pump_at - now;
@@ -1061,6 +1225,7 @@ static void images_forget_ready(void) {
 void plat_gfx_lost(void) {
     atlas_reset();
     g_img_shelf = (Shelf){1, 1, 0};
+    g_img_size = 0; // a new device has no image texture
     images_forget_ready();
 }
 
@@ -1092,13 +1257,24 @@ static void image_decode(void *ctx) {
     s->px = px;
 }
 
+static uint32_t g_img_gen;
+uint32_t diri_os_image_gen(void) { return g_img_gen; } // changes whenever an image finishes loading
+
 static void image_done(void *ctx) {
     ImageSlot *s = ctx;
+    g_img_gen++;
     if (s->px) image_put(s->px, s->pw, s->ph, s->uv); // before it is ready: a restart forgets ready ones
     s->state = s->px ? 2 : -1;
     free(s->px);
     s->px = NULL;
     diri_os_request_render();
+}
+
+// Tests: images asked for from now on stay "loading"; off finishes them.
+static bool g_held_images;
+void diri_os_headless_images_hold(bool on) {
+    g_held_images = on;
+    for (int i = 0; !on && i < 64; i++) if (g_images[i].state == 1) { image_decode(&g_images[i]); image_done(&g_images[i]); }
 }
 
 int32_t diri_os_image_slot(const char *url, float *w, float *h, float *u0, float *v0, float *u1, float *v1) {
@@ -1113,7 +1289,8 @@ int32_t diri_os_image_slot(const char *url, float *w, float *h, float *u0, float
         if (strlen(url) >= sizeof s->url) return -1;
         strcpy(s->url, url);
         s->state = 1;
-        if (g_inline_images) { image_decode(s); image_done(s); }
+        if (g_held_images) {}
+        else if (g_inline_images) { image_decode(s); image_done(s); }
         else diri_os_dispatch_async_bg(image_decode, image_done, s);
     }
     if (s->state != 2) return s->state == 1 ? 0 : -1;

@@ -44,7 +44,6 @@ Daemon_Job :: struct {
 	tool_steps:      [64]Daemon_Tool_Step_Ref,
 	tool_step_count: int,
 	stopped_by_user:     bool,
-	superseded_by_steer: bool,
 	exited:              bool,
 	exit_code:           i32,
 	stdin_fd:            i32, // Claude stream-json stdin (prompt + permission answers); <= 0 = none
@@ -59,6 +58,7 @@ Daemon_Job :: struct {
 	acp:                 ^Acp_Run, // ACP turn state (acp_driver.odin); nil for other providers
 	cua_turn:            Cua_Turn, // local trace of where the turn's time went (cua_trace.odin)
 	codex:               ^Codex_Run, // `codex app-server` turn state (codex_server.odin); nil otherwise
+	pi:                  ^Pi_Run, // `pi --mode rpc` turn state (pi_driver.odin); nil otherwise
 	live:                Live, // messages sent into the running process, background work (live_turns.odin)
 }
 
@@ -83,10 +83,12 @@ Daemon :: struct {
 	state_path:     string,
 	state:          Store_State,
 	clients:        [dynamic]Daemon_Client_Conn,
-	tail_sent:      map[string]u64, // what the last broadcast said each chat's messages hash to
+	tail_sent:      map[string]State_Chain, // what the last broadcast said each chat's messages hash to
 	jobs:           [dynamic]Daemon_Job,
 	title_jobs:     [dynamic]Daemon_Title_Job,
+	prewarm:        Daemon_Prewarm, // standby local Claude process while user types a new chat (daemon_prewarm.odin)
 	rest:           Daemon_Rest, // quits when the app is closed and nothing is left to do (daemon_rest.odin)
+	queue_pump_ms:  i64, // followup_queue.odin
 	reap_pids:      [dynamic]i32,                  // Superseded steer PIDs reaped asynchronously without blocking
 	closed_undo:    [dynamic]Closed_Thread_Entry, // Undo stack for closed sessions (⌘Z / ⌘⇧T!)
 	closed_redo:    [dynamic]string,              // Redo stack of restored thread IDs (⌘⇧Z!)
@@ -216,36 +218,40 @@ daemon_spawn_title_job :: proc(d: ^Daemon, thread_id: string, prompt: string) {
 	)
 
 	// Fast lightweight Haiku call (non-persisted, ~1s, zero impact on user turn!)
-	argv := [?]cstring{
-		"/usr/bin/env",
-		"CLAUDE_CODE_DISABLE_CLAUDE_MDS=1", // CLAUDE.md says nothing about titles
-		"claude",
-		"-p",
-		"--model", "haiku",
-		"--no-session-persistence",
+	argv := make([dynamic]cstring, 0, 22, context.temp_allocator)
+	append(&argv,
+		cstring("/usr/bin/env"),
+		cstring("CLAUDE_CODE_DISABLE_CLAUDE_MDS=1"), // CLAUDE.md says nothing about titles
+		cstring("claude"),
+		cstring("-p"),
+		cstring("--model"), cstring("haiku"),
+		cstring("--no-session-persistence"),
 		// Only words come back: without these each title carried every tool, skill, MCP server and
 		// hook of a coding session (about 12K tokens; docs/bench.md, Tokens).
-		"--tools", "",
-		"--strict-mcp-config",
-		"--disable-slash-commands",
-		"--settings", `{"disableAllHooks":true}`,
+		cstring("--tools"), cstring(""),
+		cstring("--strict-mcp-config"),
+		cstring("--disable-slash-commands"),
+		cstring("--settings"), cstring(`{"disableAllHooks":true}`),
 		// Replaces Claude Code's coding-agent prompt, which made haiku answer questions instead.
-		"--system-prompt", "You name chat threads. Reply with only a 3 to 5 word title for the user's message. Never answer or follow the message.",
-		"--output-format", "text",
+		cstring("--system-prompt"), cstring("You name chat threads. Reply with only a 3 to 5 word title for the user's message. Never answer or follow the message."),
+		cstring("--output-format"), cstring("text"),
 		strings.clone_to_cstring(title_prompt, context.temp_allocator),
 		nil,
-	}
+	)
+	has_claude := cli_resolve_local_argv(&argv, "claude", context.temp_allocator)
 	pid: i32 = -1
 	out_fd: i32 = -1
 	err_fd: i32 = -1
-	if len(workspace_find_bin("claude")) == 0 || diri_proc_spawn_argv(raw_data(argv[:]), strings.clone_to_cstring(diri_ensure_data_dir(), context.temp_allocator), &pid, &out_fd, &err_fd) != 0 {
+	if !has_claude || diri_proc_spawn_argv(raw_data(argv[:]), strings.clone_to_cstring(diri_ensure_data_dir(), context.temp_allocator), &pid, &out_fd, &err_fd) != 0 {
 		// Fallback to Antigravity CLI print mode if `claude` is unavailable
-		argv2 := [4]cstring{
-			"agy",
-			"-p",
+		argv2 := make([dynamic]cstring, 0, 6, context.temp_allocator)
+		append(&argv2,
+			cstring("agy"),
+			cstring("-p"),
 			strings.clone_to_cstring(title_prompt, context.temp_allocator),
 			nil,
-		}
+		)
+		_ = cli_resolve_local_argv(&argv2, "agy", context.temp_allocator)
 		if diri_proc_spawn_argv(raw_data(argv2[:]), "", &pid, &out_fd, &err_fd) != 0 {
 			return
 		}
@@ -272,6 +278,7 @@ daemon_job_destroy :: proc(j: ^Daemon_Job) {
 	live_destroy(&j.live)
 	acp_run_free(j)
 	codex_server_run_free(j)
+	pi_run_free(j)
 	j^ = {stdout_fd = -1, stderr_fd = -1}
 }
 
@@ -297,6 +304,7 @@ daemon_build_state_event :: proc(d: ^Daemon, allocator := context.temp_allocator
 	strings.write_string(&sb, "{\"ev\":\"state\",\"state\":")
 	for &t in d.state.threads do live_sync_thread(d, &t) // live_turns.odin
 	store_state_write_json(&sb, &d.state, true, for_clients = true, tail = tail)
+	store_problems_write(&sb) // store_notice.odin
 	strings.write_byte(&sb, '}')
 	return strings.to_string(sb)
 }
@@ -432,6 +440,7 @@ daemon_broadcast_open_tool_tab :: proc(d: ^Daemon, kind, url, note_id, title, sp
 }
 
 daemon_broadcast_done :: proc(d: ^Daemon, t: ^Store_Thread, msg_idx: int) {
+	tool_detail_flush_thread(t.id) // persist tool sidecar details at turn end (tool_details.odin)
 	wsecs := 0
 	if msg_idx >= 0 && msg_idx < len(t.messages) {
 		wsecs = t.messages[msg_idx].worked_secs
@@ -470,6 +479,7 @@ daemon_find_job :: proc(d: ^Daemon, thread_id: string) -> int {
 }
 
 daemon_stop_thread :: proc(d: ^Daemon, thread_id: string) {
+	reflex_sidecar_abort_for_thread(thread_id)
 	ji := daemon_find_job(d, thread_id)
 	if ji >= 0 {
 		d.jobs[ji].stopped_by_user = true
@@ -479,13 +489,17 @@ daemon_stop_thread :: proc(d: ^Daemon, thread_id: string) {
 			d.jobs[ji].exit_code = -1
 		} else if d.jobs[ji].exited {
 			// Already reaped, only its pipes are draining: the pid may belong to another process now.
-		} else if !acp_job_cancel(d, &d.jobs[ji]) && !codex_server_job_cancel(d, &d.jobs[ji]) { // session/cancel, turn/interrupt first
+		} else if !acp_job_cancel(d, &d.jobs[ji]) && !codex_server_job_cancel(d, &d.jobs[ji]) && !pi_job_cancel(d, &d.jobs[ji]) { // session/cancel, turn/interrupt, abort first
 			diri_proc_kill_group(d.jobs[ji].pid)
 		}
 	}
+	if ti := store_find_thread(&d.state, thread_id); ti >= 0 do limit_daemon_let_go(d, ti) // usage_limit.odin
 	group_stop_children(d, thread_id) // tagged agents replying in this conversation (group_chat.odin)
 	// Replies still coming for its agent wait for the person's next message (group_chat.odin).
-	if ti := store_find_thread(&d.state, thread_id); ti >= 0 do d.state.threads[ti].relay_held = true
+	if ti := store_find_thread(&d.state, thread_id); ti >= 0 {
+		d.state.threads[ti].relay_held = true
+		daemon_queue_on_stop(&d.state.threads[ti]) // followup_queue.odin
+	}
 }
 
 // Immediately supersedes a running job for live Steering:
@@ -522,93 +536,11 @@ daemon_supersede_active_job :: proc(d: ^Daemon, thread_id: string) -> bool {
 	}
 	acp_job_withdraw(d, job)
 	codex_server_job_withdraw(d, job)
+	pi_job_withdraw(d, job)
 	ask_on_job_gone(d, job)
 	daemon_job_destroy(job)
 	ordered_remove(&d.jobs, ji)
 	return true
-}
-
-daemon_enqueue_message :: proc(
-	d: ^Daemon,
-	tidx: int,
-	spec: Model_Spec,
-	prompt: string,
-	req_cwd: string,
-	attachments: []string,
-	by: string = "",
-) -> string {
-	if tidx < 0 || tidx >= len(d.state.threads) do return ""
-	th := &d.state.threads[tidx]
-	d.next_seq += 1
-	qid := fmt.aprintf("q-%d-%d", diri_now_unix(), d.next_seq)
-	qm := Queued_Message{
-		id         = qid,
-		prompt     = strings.clone(prompt),
-		model_id   = strings.clone(spec.id),
-		cwd        = strings.clone(req_cwd),
-		queued_at  = diri_now_unix(),
-		effort     = spec.effort,
-		extra_args = strings.clone(th.extra_args),
-		by         = strings.clone(by),
-	}
-	for att in attachments {
-		if len(att) > 0 do append(&qm.attachments, strings.clone(att))
-	}
-	append(&th.queued, qm)
-	journal_daemon_queued(d, th, &th.queued[len(th.queued) - 1]) // thread_journal.odin
-	th.updated_at = diri_now_unix()
-	daemon_save_state(d)
-	daemon_broadcast_state(d)
-	return th.queued[len(th.queued) - 1].id
-}
-
-daemon_remove_queued_at :: proc(d: ^Daemon, tidx: int, qidx: int) -> bool {
-	if tidx < 0 || tidx >= len(d.state.threads) do return false
-	th := &d.state.threads[tidx]
-	if qidx < 0 || qidx >= len(th.queued) do return false
-	queued_message_destroy(&th.queued[qidx])
-	ordered_remove(&th.queued, qidx)
-	th.updated_at = diri_now_unix()
-	daemon_save_state(d)
-	daemon_broadcast_state(d)
-	return true
-}
-
-// Sends one queued message. False = it stays in the tray: the agent is in a turn, or ending that turn
-// would end its subagents (send_choose, live_turns.odin).
-daemon_pop_and_launch_queued :: proc(d: ^Daemon, tidx: int, qidx: int, is_steer: bool) -> bool {
-	if tidx < 0 || tidx >= len(d.state.threads) do return false
-	th := &d.state.threads[tidx]
-	if qidx < 0 || qidx >= len(th.queued) do return false
-
-	spec := model_spec_by_id(len(th.queued[qidx].model_id) > 0 ? th.queued[qidx].model_id : (len(th.model_id) > 0 ? th.model_id : DEFAULT_MODEL_ID))
-	spec.effort = effort_clamp(spec, th.queued[qidx].effort)
-	if len(th.queued[qidx].extra_args) > 0 && th.extra_args != th.queued[qidx].extra_args {
-		delete(th.extra_args)
-		th.extra_args = strings.clone(th.queued[qidx].extra_args)
-	}
-	cwd_tmp := strings.clone(len(th.queued[qidx].cwd) > 0 ? th.queued[qidx].cwd : th.cwd, context.temp_allocator)
-	if live_choose(d, th, spec, cwd_tmp, is_steer) == .Queue do return false
-
-	q := th.queued[qidx]
-	ordered_remove(&th.queued, qidx)
-	defer queued_message_destroy(&q)
-
-	prompt_tmp := strings.clone(q.prompt, context.temp_allocator)
-	atts_tmp := make([]string, len(q.attachments), context.temp_allocator)
-	for a, i in q.attachments {
-		atts_tmp[i] = strings.clone(a, context.temp_allocator)
-	}
-	delete(d.journal.pending_jid)
-	d.journal.pending_jid = strings.clone(q.jid) // same journal id as when it was queued
-	_ = daemon_submit(d, tidx, spec, prompt_tmp, cwd_tmp, atts_tmp, is_steer, by = strings.clone(q.by, context.temp_allocator))
-	return true
-}
-
-daemon_maybe_drain_next_queued :: proc(d: ^Daemon, thread_id: string) -> bool {
-	tidx := store_find_thread(&d.state, thread_id)
-	if tidx < 0 || len(d.state.threads[tidx].queued) == 0 do return false
-	return daemon_pop_and_launch_queued(d, tidx, 0, false)
 }
 
 // UTF-8 safe byte truncation for compact context excerpts
@@ -807,6 +739,47 @@ daemon_launch_thread_turn :: proc(
 	turn_key := turn_prompt_key(th, msg_idx)
 	cwd := daemon_thread_cwd(d, th, req_cwd)
 
+	// Fast path: if a standby pre-warmed Claude stream-json process matches this new local turn,
+	// adopt it and write the prompt to stdin BEFORE state.json disk write / broadcast so the API
+	// request is already in flight while persistence and checkpoints run.
+	launch_spec := model_resolve_for_launch(spec)
+	agent_defaults_reload()
+	extra_key := agent_defaults_effective_extra_key(launch_spec.provider, th.extra_args)
+	sid := thread_provider_sid(th, launch_spec.provider)
+	perm := perm_mode_resolved(perm_mode_for_thread(&d.state, th))
+	if len(th.host) == 0 && launch_spec.provider == .Claude && len(sid) == 0 && len(attachments) == 0 && !th.code_mode {
+		if pw_pid, pw_in, pw_out, pw_err, pw_acct, pw_buf, pw_ok := prewarm_take(d, th.id, launch_spec, perm, cwd, extra_key); pw_ok {
+			append(&d.jobs, Daemon_Job{
+				thread_id  = strings.clone(th.id),
+				msg_idx    = msg_idx,
+				provider   = launch_spec.provider,
+				model_id   = strings.clone(launch_spec.id),
+				extra_args = strings.clone(extra_key),
+				pid        = pw_pid,
+				stdout_fd  = pw_out,
+				stderr_fd  = pw_err,
+				out_buf    = pw_buf,
+				started_at = now,
+				stdin_fd   = pw_in,
+			})
+			job := &d.jobs[len(d.jobs) - 1]
+			live_begin(job, turn_key, launch_spec)
+			limit_job_set_account(&job.limit, pw_acct)
+			cua_turn_begin(job, launch_spec.effort)
+			job.live.suggest = prompt_suggestion_enabled(d, th, launch_spec.provider)
+			// `initialize` was already sent during prewarm; send the user message immediately!
+			_ = ask_job_send_prompt(job, effective_prompt, turn_key)
+
+			daemon_save_state(d)
+			daemon_broadcast_state(d)
+			if title_due(th, is_new_thread) {
+				daemon_spawn_title_job(d, th.id, prompt_strip_context(prompt_strip_pasted(prompt_strip_side(prompt))))
+			}
+			checkpoint_turn_begin(th.id, cwd, checkpoint_thread_turn_count(th))
+			return
+		}
+	}
+
 	// Persist immediately and notify all connected GUI/TUI clients
 	daemon_save_state(d)
 	daemon_broadcast_state(d)
@@ -820,6 +793,9 @@ daemon_launch_thread_turn :: proc(
 		daemon_launch_remote_turn(d, th, spec, effective_prompt, msg_idx, now)
 		return
 	}
+
+	// Snapshot the work tree before the agent touches it (background, never blocks this loop).
+	checkpoint_turn_begin(th.id, cwd, checkpoint_thread_turn_count(th))
 
 	// Inject Diri MCP + optional Computer Use MCP args seamlessly!
 	inj := mcp_inject_env_and_args(
@@ -861,27 +837,35 @@ daemon_launch_thread_turn :: proc(
 		}
 	}
 
-	// Snapshot the work tree before the agent touches it (background, never blocks this loop).
-	checkpoint_turn_begin(th.id, cwd, checkpoint_thread_turn_count(th))
-
 	// Spawn real local subscription CLI via direct argv (ZERO shell concatenation!)
-	launch_spec := model_resolve_for_launch(spec)
-	agent_defaults_reload()
 	user_extra := make([dynamic]string, 0, 8, context.temp_allocator)
 	agent_extra_args_append(&user_extra, launch_spec.provider, th.extra_args, context.temp_allocator)
 	for ua in user_extra do append(&extra, ua)
-	extra_key := agent_defaults_effective_extra_key(launch_spec.provider, th.extra_args)
 
-	sid := thread_provider_sid(th, launch_spec.provider)
 	// Claude reads the prompt from stdin so it can also receive AskUserQuestion answers (ask_user.odin).
-	stdin_prompt := launch_spec.provider == .Claude || launch_spec.provider == .Acp || launch_spec.provider == .Gemini || launch_spec.provider == .Codex // Gemini: `agy acp` (gemini_acp.odin); Codex: app-server (codex_server.odin)
-	argv := build_provider_argv(launch_spec, sid, effective_prompt, context.temp_allocator, attachments, extra[:], stdin_prompt, perm_mode_resolved(perm_mode_for_thread(&d.state, th)), th.code_mode)
+	stdin_prompt := launch_spec.provider == .Claude || launch_spec.provider == .Acp || launch_spec.provider == .Gemini || launch_spec.provider == .Codex // Gemini: `agy acp` (gemini_acp.odin); Codex: app-server (codex_server.odin); Pi: `pi --mode rpc` (pi_driver.odin)
+	is_pi_rpc := launch_spec.provider == .Acp && pi_is_model(launch_spec.id)
+	pi_resumed := false
+	argv := build_provider_argv(launch_spec, sid, effective_prompt, context.temp_allocator, attachments, extra[:], stdin_prompt, perm, th.code_mode)
+	if is_pi_rpc do argv, pi_resumed = pi_build_argv(launch_spec, th.acp_sid, th.acp_agent, user_extra[:], context.temp_allocator)
 	if launch_spec.provider == .Gemini do argv = gemini_acp_argv(attachments, perm_mode_for_thread(&d.state, th), user_extra[:])
 	if launch_spec.provider == .Codex do argv = codex_server_argv(extra[:], perm_mode_for_thread(&d.state, th))
 	ask_apply_bin_override(launch_spec.provider, argv)
 	acct := accounts_apply_argv(&g_accounts, launch_spec.provider, &argv) // accounts.odin
 	if launch_spec.provider == .Codex do mcpx_argv_env(&argv, inj.env_vars[:]) // mcpx_inject.odin: the token for shared MCP servers
 	if launch_spec.provider == .Gemini do agy_turn_prepare(&argv, inj.env_vars[:]) // agy_mcp.odin
+	custom_bin := false
+	if len(g_ask_agent_bin_override[launch_spec.provider]) == 0 {
+		custom_bin = agent_defaults_apply_argv(launch_spec.provider, &argv, context.temp_allocator)
+		if !custom_bin {
+			switch launch_spec.provider {
+			case .Claude: _ = cli_resolve_local_argv(&argv, "claude", context.temp_allocator)
+			case .Codex:  _ = cli_resolve_local_argv(&argv, "codex", context.temp_allocator)
+			case .Gemini: _ = cli_resolve_local_argv(&argv, "agy", context.temp_allocator)
+			case .Acp:    // already resolved with PATH via acp_append_argv
+			}
+		}
+	}
 	ccwd := len(cwd) > 0 ? strings.clone_to_cstring(cwd, context.temp_allocator) : cstring("")
 
 	pid: i32 = -1
@@ -916,14 +900,16 @@ daemon_launch_thread_turn :: proc(
 	live_begin(&d.jobs[len(d.jobs) - 1], turn_key, launch_spec) // live_turns.odin
 	limit_job_set_account(&d.jobs[len(d.jobs) - 1].limit, acct)
 	cua_turn_begin(&d.jobs[len(d.jobs) - 1], launch_spec.effort) // cua_trace.odin
-	if launch_spec.provider == .Acp || launch_spec.provider == .Gemini {
-		acp_job_begin(d, &d.jobs[len(d.jobs) - 1], effective_prompt, acp_fresh, cwd)
+	if is_pi_rpc {
+		pi_job_begin(d, &d.jobs[len(d.jobs) - 1], launch_spec, effective_prompt, acp_fresh, cwd, attachments, pi_resumed)
+	} else if launch_spec.provider == .Acp || launch_spec.provider == .Gemini {
+		acp_job_begin(d, &d.jobs[len(d.jobs) - 1], effective_prompt, acp_fresh, cwd, launch_spec.effort)
 		if launch_spec.provider == .Gemini do gemini_acp_job_setup(&d.jobs[len(d.jobs) - 1], launch_spec, perm_mode_for_thread(&d.state, th)) // gemini_acp.odin
 	} else if launch_spec.provider == .Codex {
 		codex_server_job_begin(d, &d.jobs[len(d.jobs) - 1], launch_spec, effective_prompt, acp_fresh, cwd, attachments, perm_mode_for_thread(&d.state, th))
 	} else if stdin_prompt {
 		job := &d.jobs[len(d.jobs) - 1]
-		job.live.suggest = launch_spec.provider == .Claude && prompt_suggestion_enabled(d, th)
+		job.live.suggest = launch_spec.provider == .Claude && prompt_suggestion_enabled(d, th, launch_spec.provider)
 		if job.live.suggest do _ = live_claude_ask_commands(job)
 		_ = ask_job_send_prompt(job, effective_prompt, turn_key)
 		if launch_spec.provider == .Claude && !job.live.suggest do _ = live_claude_ask_commands(job)
@@ -953,7 +939,7 @@ daemon_launch_remote_turn :: proc(d: ^Daemon, th: ^Store_Thread, spec: Model_Spe
 	extra_key := agent_defaults_effective_extra_key(launch_spec.provider, th.extra_args)
 	argv := remote_chat_argv(build_provider_argv(launch_spec, sid, prompt, context.temp_allocator, nil, remote_extra[:], stdin_prompt, perm_mode_resolved(perm_mode_for_thread(&d.state, th)), th.code_mode)[:])
 	rsid := remote_new_sid()
-	fd, ok := remote_chat_start(th.host, rsid, provider_name(launch_spec.provider), th.title, argv, th.remote_cwd, th.origin, stdin_prompt)
+	fd, ok := remote_chat_start(th.host, rsid, provider_name(launch_spec.provider), th.title, argv, th.remote_cwd, th.origin, stdin_prompt, launch_spec.provider)
 	if !ok {
 		delete(rsid)
 		th.running = false
@@ -1067,7 +1053,7 @@ daemon_handle_send :: proc(d: ^Daemon, obj: json.Object) {
 		daemon_broadcast_state(d)
 		return
 	}
-	_ = daemon_submit(d, tidx, spec, prompt, req_cwd, atts, send_wants_steer(d, req_mode), is_new_thread, by)
+	_ = daemon_submit(d, tidx, spec, prompt, req_cwd, atts, send_wants_steer(d, req_mode), is_new_thread, by, before = json_obj_str(obj, "queue_before", ""))
 }
 
 // `child` (a chat or a terminal) was opened by `parent`.
@@ -1103,8 +1089,17 @@ daemon_handle_client_line :: proc(d: ^Daemon, client_fd: i32, line: string) {
 	case "send":
 		daemon_handle_send(d, obj)
 
+	case "prewarm": // daemon_prewarm.odin
+		daemon_handle_prewarm(d, obj)
+
+	case "prewarm_cancel": // daemon_prewarm.odin
+		prewarm_clear(d)
+
 	case "branch_thread": // edit / retry / fork / revert (thread_branch.odin)
 		daemon_handle_branch_thread(d, obj)
+
+	case "dismiss_error":
+		daemon_handle_dismiss_error(d, obj) // chat_error_card.odin
 
 	case "stop":
 		tid := json_obj_str(obj, "thread_id", "")
@@ -1126,26 +1121,9 @@ daemon_handle_client_line :: proc(d: ^Daemon, client_fd: i32, line: string) {
 	case "set_code_mode": // code_mode.odin
 		code_mode_daemon_handle_op(d, obj)
 
-	case "steer_queued":
-		tid := json_obj_str(obj, "thread_id", "")
-		qid := strings.trim_space(json_obj_str(obj, "queue_id", ""))
-		if tidx := store_find_thread(&d.state, tid); tidx >= 0 {
-			th := &d.state.threads[tidx]
-			if len(th.queued) > 0 {
-				qidx := 0 // Empty queue_id promotes oldest queued message
-				if len(qid) > 0 {
-					qidx = -1
-					for &q, i in th.queued {
-						if q.id == qid {
-							qidx = i
-							break
-						}
-					}
-				}
-				if qidx >= 0 {
-					_ = daemon_pop_and_launch_queued(d, tidx, qidx, true)
-				}
-			}
+	case "steer_queued": // followup_queue.odin
+		if tidx := store_find_thread(&d.state, json_obj_str(obj, "thread_id", "")); tidx >= 0 {
+			daemon_queue_steer(d, tidx, strings.trim_space(json_obj_str(obj, "queue_id", "")))
 		}
 
 	case "remove_queued":
@@ -1293,6 +1271,7 @@ daemon_handle_client_line :: proc(d: ^Daemon, client_fd: i32, line: string) {
 			ins := clamp(entry.orig_idx, 0, len(d.state.threads))
 			rid := strings.clone(entry.thread.id)
 			inject_at(&d.state.threads, ins, entry.thread)
+			limit_daemon_reopened(d, rid) // usage_limit.odin
 			if len(d.closed_redo) >= 16 {
 				delete(d.closed_redo[0])
 				ordered_remove(&d.closed_redo, 0)
@@ -1855,7 +1834,7 @@ daemon_handle_client_line :: proc(d: ^Daemon, client_fd: i32, line: string) {
 		fmt_s := ok_t ? `{"ev":"mcp_result","ok":true}` : `{"ev":"mcp_result","ok":false}`
 		daemon_send_line(client_fd, fmt_s)
 
-	case "evr_sources", "evr_routes", "evr_upsert", "evr_delete", "evr_runs", "evr_connect": // events_mcp.odin
+	case "evr_sources", "evr_routes", "evr_upsert", "evr_delete", "evr_runs", "evr_connect", "evr_update_source", "evr_delete_source", "evr_test_source": // events_mcp.odin
 		daemon_send_line(client_fd, events_mcp_handle_op(d, op, obj))
 	case "sched_state", "sched_upsert", "sched_delete", "sched_set", "sched_run_now", "sched_seen", "sched_import": // schedules_daemon.odin
 		daemon_sched_op(d, client_fd, op, obj)
@@ -1873,7 +1852,7 @@ daemon_handle_client_line :: proc(d: ^Daemon, client_fd: i32, line: string) {
 	case "commands_get": // agent_commands.odin
 		cmd_daemon_get(d, client_fd, obj)
 
-	case "mcpx_get", "mcpx_upsert", "mcpx_delete", "mcpx_settings", "mcpx_signin", "mcpx_signout", "mcpx_check", "mcpx_import": // mcpx_service.odin
+	case "mcpx_get", "mcpx_upsert", "mcpx_delete", "mcpx_settings", "mcpx_signin", "mcpx_signout", "mcpx_check", "mcpx_import", "mcpx_import_one", "mcpx_connect_all": // mcpx_service.odin
 		// Changes come from the app; agents ask through mcpx_tool, which the person approves.
 		if op == "mcpx_get" || mcpx_client_is_app(d, client_fd) do _ = mcpx_daemon_handle_op(d, client_fd, op, obj)
 	case "mcpx_tool": // mcpx_ask.odin
@@ -1889,23 +1868,32 @@ daemon_handle_client_line :: proc(d: ^Daemon, client_fd: i32, line: string) {
 daemon_demote_text_into_steps :: proc(d: ^Daemon, th: ^Store_Thread, job: ^Daemon_Job, msg: ^Store_Message) {
 	tr := strings.trim_space(msg.text)
 	if len(tr) == 0 do return
-	rest := tr
-	for para in strings.split_iterator(&rest, "\n\n") {
-		p := strings.trim_space(para)
-		if len(p) == 0 do continue
-		// Keep single-line concise narration entries in the timeline rail
-		if nl := strings.index_byte(p, '\n'); nl >= 0 {
-			p = strings.trim_space(p[:nl])
-		}
-		if len(p) > 220 {
-			k := 220
-			for k > 0 && (p[k] & 0xC0) == 0x80 do k -= 1
-			p = p[:k]
-		}
-		if len(p) == 0 do continue
-		if msg_step_append(msg, p, {kind = .Narration}) do daemon_broadcast_step(d, th.id, job.msg_idx, p, {kind = .Narration})
+	// Preserve the full, unstripped markdown prose in a `.Narration` Tool_Detail so the work log
+	// renders rich interleaved markdown blocks in chronological order (headings, lists, code, links)
+	// while keeping a concise single-line summary in `msg.steps` for legacy/search compatibility.
+	first := tr
+	if nl := strings.index_byte(first, '\n'); nl >= 0 do first = strings.trim_space(first[:nl])
+	if len(first) > 220 {
+		k := 220
+		for k > 0 && (first[k] & 0xC0) == 0x80 do k -= 1
+		first = first[:k]
 	}
-	// Clear ephemeral pre-tool narration out of the final response body
+	if len(first) == 0 do first = "Note"
+	sidx := len(msg.steps)
+	if msg_step_append(msg, first, {kind = .Narration}) {
+		daemon_broadcast_step(d, th.id, job.msg_idx, first, {kind = .Narration})
+		det := Tool_Detail{
+			msg_idx   = job.msg_idx,
+			step_idx  = sidx,
+			tool_name = "Narration",
+			kind      = .Narration,
+			status    = .Done,
+			output    = tr,
+		}
+		tool_detail_upsert(th.id, det, false)
+		daemon_broadcast_tool_detail(d, th.id, det)
+	}
+	// Clear ephemeral pre-tool prose out of the final trailing reply slot
 	delete(msg.text)
 	msg.text = strings.clone("")
 	job.turn_text_start = 0
@@ -1932,6 +1920,13 @@ daemon_record_or_upgrade_tool_step :: proc(d: ^Daemon, th: ^Store_Thread, job: ^
 						msg_step_meta_set(msg, ref.step_idx, tu.meta)
 						daemon_broadcast_replace_step(d, th.id, job.msg_idx, ref.step_idx, tu.label, tu.meta)
 					}
+					if tu.has_detail {
+						det := tu.detail
+						det.msg_idx = job.msg_idx
+						det.step_idx = ref.step_idx
+						tool_detail_upsert(th.id, det, false)
+						daemon_broadcast_tool_detail(d, th.id, det)
+					}
 				}
 				return
 			}
@@ -1946,6 +1941,13 @@ daemon_record_or_upgrade_tool_step :: proc(d: ^Daemon, th: ^Store_Thread, job: ^
 	append(&msg.steps, strings.clone(tu.label))
 	msg_step_meta_set(msg, sidx, tu.meta)
 	daemon_broadcast_step(d, th.id, job.msg_idx, tu.label, tu.meta)
+	if tu.has_detail {
+		det := tu.detail
+		det.msg_idx = job.msg_idx
+		det.step_idx = sidx
+		tool_detail_upsert(th.id, det, false)
+		daemon_broadcast_tool_detail(d, th.id, det)
+	}
 	if len(tu.id) > 0 && job.tool_step_count < len(job.tool_steps) {
 		ref := &job.tool_steps[job.tool_step_count]
 		n := min(len(tu.id), len(ref.id_buf))
@@ -1956,9 +1958,52 @@ daemon_record_or_upgrade_tool_step :: proc(d: ^Daemon, th: ^Store_Thread, job: ^
 	}
 }
 
+daemon_apply_tool_result :: proc(d: ^Daemon, th: ^Store_Thread, job: ^Daemon_Job, msg: ^Store_Message, res: Stream_Tool_Result) {
+	if len(res.tool_id) == 0 do return
+	sidx := -1
+	for i in 0 ..< job.tool_step_count {
+		ref := &job.tool_steps[i]
+		if ref.id_len == len(res.tool_id) && string(ref.id_buf[:ref.id_len]) == res.tool_id {
+			sidx = ref.step_idx
+			break
+		}
+	}
+	if sidx < 0 || sidx >= len(msg.steps) do return
+	meta := step_meta_at(msg.steps[:], msg.step_meta[:], sidx)
+	st := res.is_error ? Step_Status.Failed : Step_Status.Done
+	if res.has_exit && res.exit_code != 0 do st = .Failed
+	meta.status = st
+	if res.has_exit {
+		meta.exit_code = res.exit_code
+		meta.has_exit = true
+	}
+	msg_step_meta_set(msg, sidx, meta)
+	daemon_broadcast_replace_step(d, th.id, job.msg_idx, sidx, msg.steps[sidx], meta)
+	det := Tool_Detail{
+		msg_idx          = job.msg_idx,
+		step_idx         = sidx,
+		tool_id          = res.tool_id,
+		kind             = meta.kind,
+		status           = st,
+		output           = res.output,
+		output_truncated = res.truncated,
+		exit_code        = res.exit_code,
+		has_exit         = res.has_exit,
+		images           = res.images,
+	}
+	tool_detail_upsert(th.id, det, false)
+	if merged, ok := tool_detail_get(th.id, job.msg_idx, sidx); ok {
+		daemon_broadcast_tool_detail(d, th.id, merged)
+	}
+}
+
 daemon_process_job_line :: proc(d: ^Daemon, job: ^Daemon_Job, raw_line: string) {
 	if job.drain_only do return
 	cua_turn_line(job, raw_line) // cua_trace.odin: tool start/end timestamps
+	if job.pi != nil {
+		pi_job_line(d, job, raw_line) // JSONL RPC (pi_driver.odin)
+		return
+	}
 	if job.acp != nil {
 		acp_job_line(d, job, raw_line) // JSON-RPC (acp_driver.odin; Gemini too, gemini_acp.odin)
 		return
@@ -2008,6 +2053,26 @@ daemon_process_job_line :: proc(d: ^Daemon, job: ^Daemon_Job, raw_line: string) 
 		job.need_para_break = true
 	}
 
+	if len(ev.thinking_text) > 0 && !ev.subagent_only {
+		sidx := len(msg.steps)
+		first_line := clip_step_text(ev.thinking_text, 88)
+		if len(first_line) == 0 do first_line = "Thought"
+		tmeta := Step_Meta{kind = .Thinking, status = .Done}
+		if msg_step_append(msg, first_line, tmeta) {
+			daemon_broadcast_step(d, th.id, job.msg_idx, first_line, tmeta)
+			det := Tool_Detail{
+				msg_idx   = job.msg_idx,
+				step_idx  = sidx,
+				tool_name = "Thinking",
+				kind      = .Thinking,
+				status    = .Done,
+				output    = ev.thinking_text,
+			}
+			tool_detail_upsert(th.id, det, false)
+			daemon_broadcast_tool_detail(d, th.id, det)
+		}
+	}
+
 	// Tool activity detected: fold any pre-tool narration cleanly into `steps` and record/upgrade every tool step!
 	if ev.has_tool_use || ev.tool_use_count > 0 {
 		job.had_tool_steps = true
@@ -2030,6 +2095,10 @@ daemon_process_job_line :: proc(d: ^Daemon, job: ^Daemon_Job, raw_line: string) 
 		if msg_step_append(msg, ev.step_label, meta) do daemon_broadcast_step(d, th.id, job.msg_idx, ev.step_label, meta)
 	}
 
+	for ri in 0 ..< ev.tool_result_count {
+		daemon_apply_tool_result(d, th, job, msg, ev.tool_results[ri])
+	}
+
 	if len(ev.subagent_result) > 0 do daemon_apply_subagent_result(d, th, job, ev.subagent_result) // subagents.odin
 
 	if len(ev.text_delta) > 0 {
@@ -2042,9 +2111,7 @@ daemon_process_job_line :: proc(d: ^Daemon, job: ^Daemon_Job, raw_line: string) 
 			job.turn_text_start = len(msg.text)
 		}
 		job.need_para_break = false
-		combined := strings.concatenate({msg.text, delta_out})
-		delete(msg.text)
-		msg.text = combined
+		store_message_append_text(msg, delta_out)
 		daemon_broadcast_delta(d, th.id, job.msg_idx, delta_out)
 	} else if ev.is_done && len(ev.final_result_text) > 0 {
 		// Unconditionally replace ephemeral streaming text with the authoritative final result!
@@ -2074,21 +2141,22 @@ daemon_drain_job_pipes :: proc(d: ^Daemon, job: ^Daemon_Job) {
 		for {
 			n := diri_fd_read_nonblock(job.stdout_fd, raw_data(tmp[:]), i32(len(tmp)))
 			if n > 0 {
+				scan := len(job.out_buf)
 				append(&job.out_buf, ..tmp[:n])
+				start := 0
 				for {
-					nl := -1
-					for b, bi in job.out_buf {
-						if b == '\n' {
-							nl = bi
-							break
-						}
-					}
-					if nl < 0 do break
-					line := string(job.out_buf[:nl])
+					rel := strings.index_byte(string(job.out_buf[scan:]), '\n')
+					if rel < 0 do break
+					nl := scan + rel
+					line := string(job.out_buf[start:nl])
 					daemon_process_job_line(d, job, line)
-					if nl + 1 < len(job.out_buf) {
-						copy(job.out_buf[:], job.out_buf[nl + 1:])
-						resize(&job.out_buf, len(job.out_buf) - (nl + 1))
+					start = nl + 1
+					scan = start
+				}
+				if start > 0 {
+					if start < len(job.out_buf) {
+						copy(job.out_buf[:], job.out_buf[start:])
+						resize(&job.out_buf, len(job.out_buf) - start)
 					} else {
 						clear(&job.out_buf)
 					}
@@ -2128,6 +2196,8 @@ daemon_drain_job_pipes :: proc(d: ^Daemon, job: ^Daemon_Job) {
 	}
 }
 
+RELAY_ERROR_MAX :: 600 // bytes of a child's error its parent gets; the child's own chat has the rest
+
 // Multi-agent workflow: a finished child's reply goes into its parent's chat. Returns the child's thread
 // again, since the parent's list may have moved it.
 daemon_deliver_to_parent :: proc(d: ^Daemon, job: ^Daemon_Job) -> ^Store_Thread {
@@ -2138,7 +2208,7 @@ daemon_deliver_to_parent :: proc(d: ^Daemon, job: ^Daemon_Job) -> ^Store_Thread 
 	// Multi-agent iMessage workflow: if this is an indented child session with a parent,
 	// automatically deliver the child's final reply back into the parent chat!
 	// Group chat: fill the reply block posted when the agent was tagged (group_chat.odin).
-	if len(th.parent_id) > 0 && group_settle_child_turn(&d.state, th.id, msg.text, msg.worked_secs, job.exit_code != 0 ? th.last_error : "") {
+	if len(th.parent_id) > 0 && group_settle_child_turn(&d.state, th.id, msg.text, msg.worked_secs, job.exit_code != 0 ? clip_utf8(th.last_error, RELAY_ERROR_MAX) : "") {
 		tidx = store_find_thread(&d.state, job.thread_id)
 		th = &d.state.threads[tidx]
 		msg = &th.messages[job.msg_idx]
@@ -2149,7 +2219,7 @@ daemon_deliver_to_parent :: proc(d: ^Daemon, job: ^Daemon_Job) -> ^Store_Thread 
 		child_id_copy := strings.clone(th.id, context.temp_allocator)
 		child_mid_copy := strings.clone(th.model_id, context.temp_allocator)
 		reply_txt := strings.clone(msg.text, context.temp_allocator)
-		err_txt := strings.clone(failed ? th.last_error : "", context.temp_allocator)
+		err_txt := strings.clone(failed ? clip_utf8(th.last_error, RELAY_ERROR_MAX) : "", context.temp_allocator)
 		prompt_preview := ""
 		reply_sender := "You"
 		if job.msg_idx - 1 >= 0 && th.messages[job.msg_idx - 1].from_user {
@@ -2237,6 +2307,7 @@ daemon_finish_job :: proc(d: ^Daemon, job: ^Daemon_Job) -> (drain_tid: string) {
 	cua_turn_end(job, job.model_id, job.stopped_by_user ? "stopped" : (job.exit_code != 0 ? "error" : "ok")) // cua_trace.odin
 	acp_job_before_finish(d, job) // acp_driver.odin
 	codex_server_job_before_finish(d, job) // codex_server.odin
+	pi_job_before_finish(d, job) // pi_driver.odin
 	checkpoint_turn_end(job.thread_id)
 	tidx := store_find_thread(&d.state, job.thread_id)
 	if tidx >= 0 {
@@ -2257,8 +2328,7 @@ daemon_finish_job :: proc(d: ^Daemon, job: ^Daemon_Job) -> (drain_tid: string) {
 					msg.text = strings.clone("(Stopped)")
 				}
 			} else if job.exit_code != 0 && len(th.last_error) == 0 {
-				err_str := strings.trim_space(string(job.err_buf[:]))
-				if len(err_str) > 220 do err_str = err_str[:220]
+				err_str := chat_error_clean(clip_utf8(string(job.err_buf[:]), 4095)) // all of it: the chat folds a long one (chat_error_card.odin)
 				if len(err_str) > 0 {
 					th.last_error = strings.clone(err_str)
 				} else {
@@ -2266,11 +2336,12 @@ daemon_finish_job :: proc(d: ^Daemon, job: ^Daemon_Job) -> (drain_tid: string) {
 				}
 			}
 
-			th = daemon_deliver_to_parent(d, job)
 			live_note_unread(d, th, job) // live_turns.odin
 		}
 		th.relay_check = true // its turn ended: replies that came meanwhile go now (group_chat.odin)
 		limit_daemon_on_finish(d, th, job) // usage_limit.odin: pause or switch accounts, not an error
+		// Paused for a limit, it isn't done: whoever asked hears once, when the resumed turn ends.
+		if th.limit.resume_at == 0 do th = daemon_deliver_to_parent(d, job)
 		auto_resume_on_finish(th, job, diri_now_unix()) // auto_resume.odin: the agent was killed
 		fam_turn_finished(d, th, job) // term_family.odin: the reply, when a terminal asked for it
 		// app-server streams context and async questions (codex_server.odin); only exec needs the rollout
@@ -2286,7 +2357,7 @@ daemon_finish_job :: proc(d: ^Daemon, job: ^Daemon_Job) -> (drain_tid: string) {
 		}
 		// Auto-drain next queued message ONLY after a natural turn completion
 		// (never immediately after user clicked Stop — queued items stay safely in the tray!).
-		if !job.stopped_by_user && !job.superseded_by_steer && len(th.queued) > 0 && th.limit.resume_at == 0 && th.auto.at == 0 {
+		if !job.stopped_by_user && len(th.queued) > 0 && th.limit.resume_at == 0 && th.auto.at == 0 {
 			drain_tid = strings.clone(th.id, context.temp_allocator)
 		}
 	}
@@ -2615,6 +2686,7 @@ daemon_poll_jobs :: proc(d: ^Daemon) {
 		daemon_drain_job_pipes(d, &d.jobs[ji])
 		if d.jobs[ji].acp != nil do acp_job_tick(d, &d.jobs[ji]) // acp_driver.odin
 		if d.jobs[ji].codex != nil do codex_server_job_tick(d, &d.jobs[ji]) // codex_server.odin
+		if d.jobs[ji].pi != nil do pi_job_tick(d, &d.jobs[ji]) // pi_driver.odin
 		live_tick(d, &d.jobs[ji]) // live_turns.odin
 		if d.jobs[ji].live.drain {
 			// The main turn ended while its subagents run on: the next queued message goes now.
@@ -2662,6 +2734,7 @@ daemon_poll_jobs :: proc(d: ^Daemon) {
 			ji += 1
 		}
 	}
+	daemon_queue_pump(d) // followup_queue.odin
 	daemon_relay_pump(d) // group_chat.odin: after drains, so the person's queued messages go first
 	remote_turns_sync(d) // remote_chat_adopt.odin
 	journal_daemon_tick(d) // thread_journal.odin
@@ -2673,10 +2746,12 @@ daemon_run :: proc(sock_path, state_path: string) -> int {
 		if dlife_refuse_owner_path(sock_path) do return 1 // daemon_life.odin
 	}
 	diri_posix_ignore_sigpipe()
+	shell_env_prewarm()
 	crash_arm(dl_private_dir(state_path, sock_path), "daemon") // crash_reports.odin
 
 	d: Daemon
 	d.listen_fd = -1
+	d.prewarm = {pid = -1, stdin_fd = -1, stdout_fd = -1, stderr_fd = -1}
 	d.sock_path = sock_path
 	d.state_path = state_path
 	g_daemon_out = &d // daemon_out.odin: client writes queue instead of blocking
@@ -2697,6 +2772,7 @@ daemon_run :: proc(sock_path, state_path: string) -> int {
 		state_tail_sent_destroy(&d)
 		for &j in d.jobs do daemon_job_destroy(&j)
 		delete(d.jobs)
+		prewarm_clear(&d)
 		for &tj in d.title_jobs do daemon_title_job_destroy(&tj)
 		delete(d.title_jobs)
 		delete(d.reap_pids)
@@ -2714,7 +2790,7 @@ daemon_run :: proc(sock_path, state_path: string) -> int {
 
 	is_owner_daemon := dlife_is_home_daemon(sock_path) // daemon_life.odin
 	if len(state_path) > 0 {
-		store_state_load(state_path, &d.state)
+		_ = store_state_open(state_path, &d.state)
 		daemon_repair_legacy_messages(&d)
 		daemon_handoff_resume(&d) // adopts agents from an upgrade handoff, if any
 		_ = remote_turns_adopt(&d) // remote_chat_adopt.odin: turns still running on their hosts
@@ -2735,7 +2811,10 @@ daemon_run :: proc(sock_path, state_path: string) -> int {
 	wtc_daemon_boot(&d, is_owner_daemon) // worktree_cleanup_daemon.odin
 	defer wtc_daemon_shutdown()
 
-	csock := strings.clone_to_cstring(sock_path, context.temp_allocator)
+	// Owned cstring: the main loop calls free_all(context.temp_allocator) every tick, and csock is
+	// passed to diri_unlink_file after the loop exits.
+	csock := strings.clone_to_cstring(sock_path)
+	defer delete(csock)
 	lfd := d.listen_fd >= 0 ? d.listen_fd : diri_uds_listen(csock) // a handoff keeps the bound socket
 	if lfd == -2 {
 		// Another daemon is already serving this socket!
@@ -2760,7 +2839,11 @@ daemon_run :: proc(sock_path, state_path: string) -> int {
 	}
 	if is_owner_daemon do phone_boot(&d) // phone_net.odin: the iPhone app's API, when it is on
 	defer phone_stop()
-	if is_owner_daemon do mcpx_boot(diri_data_dir(context.temp_allocator)) // mcpx_service.odin: shared MCP servers
+	if is_owner_daemon {
+		mcpx_boot(diri_data_dir(context.temp_allocator), sock_path) // mcpx_service.odin: shared MCP + built-in /mcp/_diri
+	} else if slash := strings.last_index_byte(sock_path, '/'); slash > 0 {
+		mcpx_boot(sock_path[:slash], sock_path) // isolated per-daemon HTTP MCP for bench/private daemons
+	}
 	defer mcpx_shutdown()
 	dterm_catch_sigterm()
 	daemon_launchd_sweep(sock_path) // daemon_launchd.odin: finished jobs of earlier daemons
@@ -2806,6 +2889,10 @@ daemon_run :: proc(sock_path, state_path: string) -> int {
 				poll_fds[nfds] = tj.stderr_fd
 				nfds += 1
 			}
+		}
+		if d.prewarm.active && d.prewarm.stdout_fd >= 0 && nfds < 125 {
+			poll_fds[nfds] = d.prewarm.stdout_fd
+			nfds += 1
 		}
 		if wfd := diri_webhook_server_listen_fd(); wfd >= 0 && nfds < 127 {
 			poll_fds[nfds] = wfd
@@ -2915,6 +3002,7 @@ daemon_run :: proc(sock_path, state_path: string) -> int {
 
 		// 3. Poll running agent jobs
 		daemon_poll_jobs(&d)
+		prewarm_tick(&d) // daemon_prewarm.odin
 		limit_daemon_tick(&d) // usage_limit.odin: resume at the reset
 		auto_resume_tick(&d)  // auto_resume.odin
 		fam_daemon_tick(&d) // term_family.odin: terminals as sessions
@@ -3202,7 +3290,7 @@ test_daemon_queue_steer_and_persistence :: proc(t: ^testing.T) {
 	})
 
 	// 1. Default followup_mode == 0 (Queue): sending while running enqueues FIFO without interrupting!
-	testing.expect_value(t, d.state.prefs.followup_mode, 0)
+	testing.expect_value(t, d.state.prefs.followup_mode, Followup_Mode.Queue)
 	daemon_handle_client_line(&d, -1, `{"op":"send","thread_id":"t-qtest","group_idx":0,"model_id":"claude-haiku-4-5","prompt":"Second queued","cwd":""}`)
 	daemon_handle_client_line(&d, -1, `{"op":"send","thread_id":"t-qtest","group_idx":0,"model_id":"claude-haiku-4-5","prompt":"Third queued","cwd":""}`)
 	testing.expect_value(t, len(d.state.threads[0].queued), 2)
@@ -3211,7 +3299,7 @@ test_daemon_queue_steer_and_persistence :: proc(t: ^testing.T) {
 	testing.expect_value(t, len(d.jobs), 1)
 
 	// 2. Queued messages + followup_mode survive JSON serialization roundtrip!
-	d.state.prefs.followup_mode = 1
+	d.state.prefs.followup_mode = .Steer
 	sb: strings.Builder
 	strings.builder_init(&sb)
 	defer strings.builder_destroy(&sb)
@@ -3220,7 +3308,7 @@ test_daemon_queue_steer_and_persistence :: proc(t: ^testing.T) {
 	store_state_init(&st2)
 	defer store_state_destroy(&st2)
 	testing.expect(t, store_state_parse_json(transmute([]u8)strings.to_string(sb), &st2), "state with queued messages parses")
-	testing.expect_value(t, st2.prefs.followup_mode, 1)
+	testing.expect_value(t, st2.prefs.followup_mode, Followup_Mode.Steer)
 	testing.expect_value(t, len(st2.threads[0].queued), 2)
 	testing.expect_value(t, st2.threads[0].queued[0].prompt, "Second queued")
 	testing.expect_value(t, st2.threads[0].queued[1].prompt, "Third queued")

@@ -36,6 +36,7 @@ import "base:runtime"
 import "core:c"
 import "core:crypto/hash"
 import "core:fmt"
+import "core:mem"
 import "core:os"
 import "core:strings"
 import "core:sync"
@@ -69,6 +70,7 @@ Remote_Cmd_Kind :: enum u8 {
 	Stop,
 	Repo_Find, // sid = origin key (remote_fg.odin)
 	Stats,     // Settings › Hosts facts (remote_stats.odin)
+	Sync_Auth, // pre-encoded Sync_Auth frame (remote_auth.odin)
 }
 
 Remote_Cmd :: struct {
@@ -129,8 +131,12 @@ Remote_Conn :: struct {
 	fails:       int,
 	fatal:       bool,
 	// Test / instrumentation counters (thread writes, tests read after joins / waits).
-	stat_connects: int,
-	stat_uploads:  int,
+	stat_connects:   int,
+	stat_uploads:    int,
+	stat_auth_syncs: int,
+	// remote_auth.odin: last synced credential hash per provider on the current link (under mu)
+	auth_synced: [Agent_Provider]bool,
+	auth_sha:    [Agent_Provider][32]u8,
 	// remote_fg.odin: foreground programs and clone lookups (fgs / repos under mu; reqs thread-only)
 	fgs:       [dynamic]Remote_Fg,
 	repos:     [dynamic]Remote_Repo,
@@ -231,6 +237,7 @@ remote_conn_stop :: proc(cn: ^Remote_Conn) {
 	posix.close(cn.wake_w)
 	for c in cn.cmds {
 		delete(c.sid)
+		if c.kind == .Sync_Auth do mem.zero_slice(c.frame)
 		delete(c.frame)
 	}
 	delete(cn.cmds)
@@ -691,6 +698,7 @@ sess_note :: proc(s: ^Remote_Sess, msg: string) {
 // ended state (term_end.odin, remote_end_drain). Closes after the flush.
 @(private = "file")
 sess_end :: proc(cn: ^Remote_Conn, s: ^Remote_Sess, code: i32, msg: string, cause := Remote_End_Cause.Exited) {
+	if s.close_after do return // ended already; the first reason stands
 	s.close_after = true
 	sync.mutex_lock(&cn.mu)
 	append(&cn.exits, Remote_Exit{sid = strings.clone(s.sid), code = code, msg = strings.clone(msg), cause = cause})
@@ -713,6 +721,18 @@ take_cmds :: proc(cn: ^Remote_Conn, online: bool) {
 		case .Spawn:
 			if online {
 				append(&cn.out, ..cmd.frame)
+				delete(cmd.frame)
+			} else {
+				append(&cn.spawns, cmd.frame)
+			}
+			delete(cmd.sid)
+		case .Sync_Auth:
+			if online {
+				if cn.host_minor >= 4 {
+					append(&cn.out, ..cmd.frame)
+					cn.stat_auth_syncs += 1
+				}
+				mem.zero_slice(cmd.frame)
 				delete(cmd.frame)
 			} else {
 				append(&cn.spawns, cmd.frame)
@@ -812,7 +832,8 @@ on_frame :: proc(cn: ^Remote_Conn, t: rp.Msg, payload: []u8) {
 		sid := rp.get_str(&r)
 		code := rp.get_i32(&r)
 		if s := remote_find_sess(cn, sid); s != nil {
-			s.exited = true
+			// `exited` follows once the last output is written, with the EOF every reader waits for: the
+			// pane also hears of the end through `exits`, the phone and the daemon only through EOF.
 			sess_end(cn, s, code, code != 0 ? fmt.tprintf("Exited with code %d", code) : "")
 		}
 	case .Detach:
@@ -877,6 +898,8 @@ on_frame :: proc(cn: ^Remote_Conn, t: rp.Msg, payload: []u8) {
 		remote_on_repo_found(cn, payload)
 	case .Stats:
 		remote_on_stats(cn, payload)
+	case .Auth_Synced:
+		// Intentionally quiet on success; never log credential details.
 	}
 }
 
@@ -905,7 +928,12 @@ remote_link_run :: proc(cn: ^Remote_Conn) -> Remote_Link_End {
 	clear(&cn.kills)
 	append(&cn.out, 1, 0, 0, 0, u8(rp.Msg.List))
 	for sp in cn.spawns {
-		append(&cn.out, ..sp)
+		is_auth := len(sp) >= 5 && rp.Msg(sp[4]) == .Sync_Auth
+		if !is_auth || cn.host_minor >= 4 {
+			append(&cn.out, ..sp)
+			if is_auth do cn.stat_auth_syncs += 1
+		}
+		if is_auth do mem.zero_slice(sp)
 		delete(sp)
 	}
 	clear(&cn.spawns)
@@ -968,6 +996,10 @@ remote_link_run :: proc(cn: ^Remote_Conn) -> Remote_Link_End {
 		for i := len(cn.sess) - 1; i >= 0; i -= 1 {
 			s := cn.sess[i]
 			re := pfds[2 + i].revents if 2 + i < len(pfds) else {}
+			if s.exited && re & {.HUP, .ERR, .NVAL} != {} { // over on both sides; left here, poll would spin on it
+				drop_sess(cn, i)
+				continue
+			}
 			if re & {.IN, .HUP, .ERR} != {} && !s.exited {
 				n := posix.read(s.mux_fd, &buf[0], len(buf))
 				if n > 0 {
@@ -1074,6 +1106,9 @@ remote_conn_thread :: proc(cn: ^Remote_Conn) {
 		if end == .Dropped do remote_set_state(cn, .Reconnecting)
 		_ = reap_ssh(cn)
 		for s in cn.sess do s.attached = false
+		sync.mutex_lock(&cn.mu)
+		cn.auth_synced = {}
+		sync.mutex_unlock(&cn.mu)
 		if end == .Stopped do break
 		stable_ms := g_remote_cfg.stable_ms > 0 ? g_remote_cfg.stable_ms : REMOTE_STABLE_MS
 		if end == .Idle {
@@ -1096,7 +1131,10 @@ remote_conn_thread :: proc(cn: ^Remote_Conn) {
 	delete(cn.sess)
 	for k in cn.kills do delete(k)
 	delete(cn.kills)
-	for sp in cn.spawns do delete(sp)
+	for sp in cn.spawns {
+		if len(sp) >= 5 && rp.Msg(sp[4]) == .Sync_Auth do mem.zero_slice(sp)
+		delete(sp)
+	}
 	delete(cn.spawns)
 	delete(cn.out)
 	rp.queue_destroy(&cn.inq)

@@ -12,6 +12,8 @@ Split_Drop_Side :: enum {
 	None,
 	Left,
 	Right,
+	Above,
+	Below,
 }
 
 // A split tab is a small binary tree. Row puts `a` left of `b`; Column puts `a` above `b`.
@@ -45,16 +47,20 @@ Split_Tab :: struct {
 
 Split_Visual_State :: struct {
 	morph_sp:        Spring,          // 0.0 = sidebar pill -> 1.0 = mini floating preview card
-	drop_side:       Split_Drop_Side, // Active drop half over workspace sheet
-	zone_x_sp:       Spring,          // Slides smoothly between Left and Right halves
+	drop_last:       Split_Drop_Side, // the side the preview names while it fades
+	drop_side:       Split_Drop_Side, // Where a dragged session would go (split_drag.odin)
+	zone_x_sp:       Spring,          // The preview slides from one place to the next
+	zone_y_sp:       Spring,
 	zone_w_sp:       Spring,
+	zone_h_sp:       Spring,
 	zone_alpha_sp:   Spring,
 	zone_has_pos:    bool,
-	lag_x_sp:        Spring,          // Follow-through inner lag (Dia / Raphael Salaja feel!)
-	lag_y_sp:        Spring,
+	lag:             [2]f32,          // Follow-through: the card's content trails the pointer by this (sidebar_drag_settle.odin)
+	lag_moved:       [2]f32,          // pointer movement since the last frame
 	pane_scrolls:    [MAX_SPLIT_PANES]Scroll_Area,
 	pane_auto_scroll:[MAX_SPLIT_PANES]bool,
 	split_btn_r:     Rect, // Toolbar's split menu button (toolbar.odin); zero outside a split
+	sheet:           Rect, // the workspace the panes were last laid out in
 	pane_rects:      [MAX_SPLIT_PANES]Rect,
 	pane_vp_rects:   [MAX_SPLIT_PANES]Rect,
 	pane_comp_rects: [MAX_SPLIT_PANES]Rect,
@@ -208,6 +214,15 @@ split_tree_wrap_root :: proc(sp: ^Split_Tab, new_pane: int, dir: Split_Dir, befo
 	return true
 }
 
+// Adds leaf `new_pane` on `side` of pane `target`, or of the whole split.
+split_tree_place :: proc(sp: ^Split_Tab, target, new_pane: int, side: Split_Drop_Side, whole: bool) -> bool {
+	if side == .None do return false
+	dir: Split_Dir = (side == .Left || side == .Right) ? .Row : .Column
+	before := side == .Left || side == .Above
+	if whole do return split_tree_wrap_root(sp, new_pane, dir, before)
+	return split_tree_insert(sp, target, new_pane, dir, before)
+}
+
 // Removes pane `pane`'s leaf (its sibling takes the parent's space) and renumbers later panes.
 split_tree_remove_pane :: proc(sp: ^Split_Tab, pane: int) {
 	leaf, parent := split_tree_find_leaf(sp, pane)
@@ -330,6 +345,21 @@ split_reset_weights :: proc(sp: ^Split_Tab) {
 	}
 }
 
+SPLIT_PANE_MIN_W :: f32(210)
+SPLIT_PANE_MIN_H :: f32(160)
+
+// One more pane in an already narrow one leaves no room to read: the split evens out instead.
+split_even_if_tight :: proc(sp: ^Split_Tab, sheet: Rect) {
+	if sp.pane_count < 3 || sheet.w <= 0 || sheet.h <= 0 do return
+	rects: [MAX_SPLIT_NODES]Rect
+	split_tree_rects(sp, sheet, &rects)
+	for i in 0 ..< sp.node_count {
+		if sp.nodes[i].dir != .Leaf || (rects[i].w >= SPLIT_PANE_MIN_W && rects[i].h >= SPLIT_PANE_MIN_H) do continue
+		split_reset_weights(sp)
+		return
+	}
+}
+
 split_normalize_weights :: proc(sp: ^Split_Tab) {
 	if sp.pane_count <= 0 do return
 	sum: f32 = 0
@@ -351,6 +381,7 @@ split_compute_pane_layout :: proc(sp: ^Split_Tab, vis: ^Split_Visual_State, shee
 	if !sp.active || sp.pane_count <= 0 do return
 	split_tree_ensure(sp)
 	sp.focused = clamp(sp.focused, 0, sp.pane_count - 1)
+	vis.sheet = sheet
 
 	rects: [MAX_SPLIT_NODES]Rect
 	split_tree_rects(sp, sheet, &rects)
@@ -397,11 +428,11 @@ split_resize_divider :: proc(sp: ^Split_Tab, sheet: Rect, div_idx: int, mouse_x:
 	nd := &sp.nodes[node]
 	if nd.dir == .Row {
 		if r.w < 40.0 do return
-		min_frac := min(f32(0.45), max(0.16, 210.0 / r.w))
+		min_frac := min(f32(0.45), max(0.16, SPLIT_PANE_MIN_W / r.w))
 		nd.ratio = clamp((mouse_x - r.x) / r.w, min_frac, 1.0 - min_frac)
 	} else {
 		if mouse_y < 0 || r.h < 40.0 do return
-		min_frac := min(f32(0.45), max(0.16, 160.0 / r.h))
+		min_frac := min(f32(0.45), max(0.16, SPLIT_PANE_MIN_H / r.h))
 		nd.ratio = clamp((mouse_y - r.y) / r.h, min_frac, 1.0 - min_frac)
 	}
 }
@@ -441,6 +472,7 @@ split_drop_pane :: proc(sp: ^Split_Tab, pi: int, vis: ^Split_Visual_State) {
 			vis.pane_auto_scroll[j] = vis.pane_auto_scroll[j + 1]
 		}
 	}
+	if vis != nil do vis.resizing_div = -1 // the dividers are numbered anew
 	sp.pane_count -= 1
 	if sp.pane_count >= 0 && sp.pane_count < MAX_SPLIT_PANES {
 		sp.panes[sp.pane_count] = 0
@@ -494,6 +526,18 @@ split_sync_ids_from_agents :: proc(app: ^App_State) {
 }
 
 split_resolve_after_daemon_sync :: proc(app: ^App_State) {
+	// The rows have moved and the panes not yet: the split on screen is found by its session's id.
+	shown := -1
+	if app.active_agent < 0 {
+		shown = split_active_index(app)
+	} else if app.active_agent < app.agent_count {
+		id := agent_id(&app.agents[app.active_agent])
+		for si in 0 ..< MAX_SPLITS {
+			sp := &app.splits[si]
+			if !sp.active || len(id) == 0 do continue
+			for pi in 0 ..< sp.pane_count do if split_pane_id(sp, pi) == id do shown = si
+		}
+	}
 	for si in 0 ..< MAX_SPLITS {
 		sp := &app.splits[si]
 		if !sp.active do continue
@@ -511,14 +555,16 @@ split_resolve_after_daemon_sync :: proc(app: ^App_State) {
 				sp.panes[pi] = found
 				split_set_pane_id(sp, pi, agent_id(&app.agents[found]))
 			} else {
-				split_drop_pane(sp, pi, nil)
+				split_drop_pane(sp, pi, si == shown ? &app.split_vis : nil)
 			}
 		}
-		if sp.pane_count < 2 do sp^ = Split_Tab{}
+		split_settle(app, si, si == shown)
 	}
+	split_undo_retry(app) // a chat ⌘Z brought back is listed once the daemon has it
 }
 
-split_on_agent_closed :: proc(app: ^App_State, closed_idx: int) {
+// Session row `closed_idx` is gone from app.agents. `shown` is the split that was on screen before it went.
+split_on_agent_closed :: proc(app: ^App_State, closed_idx: int, shown := -1) {
 	for si in 0 ..< MAX_SPLITS {
 		sp := &app.splits[si]
 		if !sp.active do continue
@@ -527,12 +573,108 @@ split_on_agent_closed :: proc(app: ^App_State, closed_idx: int) {
 			if split_is_draft(sp, pi) do continue
 			p := sp.panes[pi]
 			if p == closed_idx {
-				split_drop_pane(sp, pi, nil)
+				split_drop_pane(sp, pi, si == shown ? &app.split_vis : nil)
 			} else if p > closed_idx {
 				sp.panes[pi] = p - 1
 			}
 		}
-		if sp.pane_count < 2 do sp^ = Split_Tab{}
+		split_settle(app, si, si == shown)
+	}
+}
+
+// One pane is no split. Every way a pane leaves ends here, once its leaf is out of the tree: the pane left
+// over fills the workspace when the split was on screen, where it was scrolled, with what was typed in it.
+split_settle :: proc(app: ^App_State, si: int, shown: bool) {
+	sp := &app.splits[si]
+	if !sp.active || sp.pane_count >= 2 do return
+	if split_is_draft(sp, 0) {
+		split_draft_to_home(app, si, shown)
+		return
+	}
+	rem := sp.pane_count == 1 ? sp.panes[0] : -1
+	sp^ = Split_Tab{}
+	if !shown || rem < 0 || rem >= app.agent_count || app.agents[rem].kind != .Chat do return
+	a := &app.agents[rem]
+	if app.split_vis.pane_scrolls[0].content_h > 1.0 {
+		a.saved_scroll_offset = app.split_vis.pane_scrolls[0].offset
+		a.has_saved_scroll = true
+		if app.split_vis.pane_auto_scroll[0] do a.saved_follow = true
+	}
+	if rem == app.active_agent do chat_follow_restore(app, a) // chat_follow.odin
+}
+
+// The last pane of split `si` is a ⌘D pane: it goes on as its project's new-session draft.
+split_draft_to_home :: proc(app: ^App_State, si: int, shown: bool) {
+	serial, group := app.splits[si].draft_serial[0], app.splits[si].draft_group[0]
+	if shown do thread_draft_leave(app) // what is in the composer goes back to the pane it was typed in
+	app.splits[si] = Split_Tab{}
+	if app.split_home_draft == serial do app.split_home_draft = 0
+	home_draft_from_pane(app, serial, group, shown) // home_drafts.odin
+	if shown do start_new_chat_home(app, group)
+}
+
+// ── Undo ─────────────────────────────────────────────────────────────────────
+
+// The split session `idx` is in, for its undo entry.
+split_undo_note :: proc(app: ^App_State, idx: int) -> (was: Split_Tab) {
+	if si, _ := find_split_for_agent(app, idx); si >= 0 {
+		split_tree_ensure(&app.splits[si])
+		was = app.splits[si]
+	}
+	return
+}
+
+// Puts a reopened session back in the split it was closed in, when the rest of that split is still
+// together (or is the one session left of a pair). Otherwise it stays on its own.
+split_undo_restore :: proc(app: ^App_State, was: ^Split_Tab, id: string) -> bool {
+	if !was.active || was.pane_count < 2 || len(id) == 0 do return false
+	if si, _ := find_split_for_agent(app, find_agent_idx_by_id(app, id)); si >= 0 do return false
+	back := was^
+	home := -2 // the split the others are in now; -1 = none
+	for pi in 0 ..< back.pane_count {
+		si := -1
+		if split_is_draft(&back, pi) {
+			si, _ = split_find_draft(app, back.draft_serial[pi])
+			if si < 0 do return false
+		} else {
+			i := find_agent_idx_by_id(app, split_pane_id(&back, pi))
+			if i < 0 do return false
+			back.panes[pi] = i
+			if split_pane_id(&back, pi) == id {
+				back.focused = pi
+				continue
+			}
+			si, _ = find_split_for_agent(app, i)
+		}
+		if home == -2 do home = si
+		if si != home do return false
+	}
+	if home >= 0 {
+		if app.splits[home].pane_count != back.pane_count - 1 do return false // someone joined since
+	} else {
+		if back.pane_count != 2 do return false
+		for si in 0 ..< MAX_SPLITS do if !app.splits[si].active {
+			home = si
+			break
+		}
+		if home < 0 do return false
+	}
+	save_current_scroll_positions(app)
+	app.splits[home] = back
+	if split_active_index(app) == home do restore_split_scroll_positions(app, home)
+	return true
+}
+
+// ⌘Z on a chat lists its row at once, but the daemon can send the list without it once more, which takes
+// it out of the split again. The entries wait on the redo stack until the daemon lists them.
+split_undo_retry :: proc(app: ^App_State) {
+	for k in 0 ..< app.redo_closed_count {
+		e := &app.redo_closed[k]
+		if !e.split_wait do continue
+		id := agent_id(&e.agent)
+		if find_agent_idx_by_id(app, id) < 0 do continue
+		e.split_wait = false
+		_ = split_undo_restore(app, &e.split, id)
 	}
 }
 
@@ -554,6 +696,7 @@ split_on_agent_reordered :: proc(app: ^App_State, src_idx, ins_idx: int) {
 	}
 }
 
+// Takes pane `pi` out of split `si`. Its session goes on; only the pane leaves.
 split_remove_pane :: proc(app: ^App_State, si, pi: int) {
 	if si < 0 || si >= MAX_SPLITS || !app.splits[si].active do return
 	sp := &app.splits[si]
@@ -562,116 +705,165 @@ split_remove_pane :: proc(app: ^App_State, si, pi: int) {
 	focus_removed := shown && sp.focused == pi
 	save_current_scroll_positions(app)
 
-	split_drop_pane(sp, pi, &app.split_vis)
-
-	if sp.pane_count < 2 {
-		rem := (sp.pane_count == 1) ? sp.panes[0] : -1
-		rem_draft := sp.pane_count == 1 && split_is_draft(sp, 0)
-		rem_group := sp.draft_group[0]
-		sp^ = Split_Tab{}
-		if !shown do return
-		if rem >= 0 && rem < app.agent_count {
-			if focus_removed do select_agent(app, rem)
-		} else if rem_draft {
-			start_new_chat_home(app, rem_group)
-		}
+	split_drop_pane(sp, pi, shown ? &app.split_vis : nil)
+	if sp.pane_count >= 2 {
+		if focus_removed do focus_split_pane(app, si, sp.focused)
 		return
 	}
-	if focus_removed do focus_split_pane(app, si, sp.focused)
+	rem := sp.pane_count == 1 ? sp.panes[0] : -1
+	split_settle(app, si, shown)
+	if focus_removed && rem >= 0 && rem < app.agent_count do select_agent(app, rem)
 }
 
-// Add `dragged_idx` onto the Left or Right side of the current active workspace (forming or extending a Dia Split Tab!)
-split_add_session :: proc(app: ^App_State, dragged_idx: int, side: Split_Drop_Side) -> bool {
-	if side == .None || dragged_idx < 0 || dragged_idx >= app.agent_count do return false
-	anchor := app.active_agent
-	if anchor < 0 || anchor >= app.agent_count || anchor == dragged_idx do return false
-	save_current_scroll_positions(app)
-
-	// Check if anchor already lives in a split
-	asi, _ := find_split_for_agent(app, anchor)
-	dsi, dpi := find_split_for_agent(app, dragged_idx)
-
-	// If dragged session was in a DIFFERENT split, detach it from there first
-	if dsi >= 0 && dsi != asi {
-		split_remove_pane(app, dsi, dpi)
-		asi, _ = find_split_for_agent(app, anchor)
-		dsi, dpi = -1, -1
-	}
-
-	if asi >= 0 {
-		sp := &app.splits[asi]
-		split_tree_ensure(sp)
-		// Already in this split -> move to the far Left or Right edge
-		if dsi == asi && dpi >= 0 do split_drop_pane(sp, dpi, &app.split_vis)
-		if sp.pane_count >= MAX_SPLIT_PANES || sp.pane_count <= 0 do return false
-		ni := sp.pane_count
-		sp.panes[ni] = dragged_idx
-		split_set_pane_id(sp, ni, agent_id(&app.agents[dragged_idx]))
-		sp.draft_serial[ni] = 0
-		app.split_vis.pane_scrolls[ni] = {}
-		app.split_vis.pane_auto_scroll[ni] = true
-		if !split_tree_wrap_root(sp, ni, .Row, side == .Left) do return false
-		sp.pane_count += 1
-		sp.focused = ni
-		split_tree_canonicalize(sp, &app.split_vis)
-		split_reset_weights(sp)
-		select_agent(app, dragged_idx)
-		return true
-	}
-
-	// Create a new Split_Tab pairing `dragged_idx` and `anchor`!
-	free_si := -1
-	for si in 0 ..< MAX_SPLITS {
-		if !app.splits[si].active {
-			free_si = si
-			break
-		}
-	}
-	if free_si < 0 do return false
-
-	sp := &app.splits[free_si]
-	sp^ = Split_Tab{active = true, pane_count = 2}
-	if side == .Left {
-		sp.panes[0] = dragged_idx
-		sp.panes[1] = anchor
-		sp.focused = 0
+// Puts session `idx` beside session `anchor` (or beside ⌘D pane `draft`), on any side: the one way a session
+// joins a split. The pane there gives half its room; `whole` adds the new one along the split's outer edge
+// instead. `idx` leaves the split it was in. Without `focus`, what is on screen and who is being typed to
+// stay as they are. False, with nothing changed, when the split is full.
+split_put :: proc(app: ^App_State, idx, anchor: int, side: Split_Drop_Side, whole := false, focus := true, draft: u32 = 0) -> bool {
+	if side == .None || idx < 0 || idx >= app.agent_count do return false
+	si, pi: int
+	if draft != 0 {
+		si, pi = split_find_draft(app, draft)
+		if si < 0 do return false
 	} else {
-		sp.panes[0] = anchor
-		sp.panes[1] = dragged_idx
-		sp.focused = 1
+		if anchor < 0 || anchor >= app.agent_count || anchor == idx do return false
+		si, pi = find_split_for_agent(app, anchor)
 	}
-	split_reset_weights(sp)
-	split_sync_ids_from_agents(app)
-	app.split_vis.pane_scrolls = {}
-	restore_split_scroll_positions(app, free_si)
-	select_agent(app, dragged_idx)
-	return true
-}
+	from, from_pi := find_split_for_agent(app, idx)
+	if si >= 0 && from != si && app.splits[si].pane_count >= MAX_SPLIT_PANES do return false
+	if si < 0 && split_free(app) < 0 && !(from >= 0 && app.splits[from].pane_count == 2) do return false
 
-// Shows session `idx` beside `anchor` and focuses it. When `anchor` is already split, `idx` takes
-// the next pane; the session there leaves the split, not the sidebar.
-split_show_beside :: proc(app: ^App_State, anchor, idx: int) -> bool {
-	if anchor < 0 || anchor >= app.agent_count || idx < 0 || idx >= app.agent_count || anchor == idx do return false
-	if osi, _ := find_split_for_agent(app, idx); osi >= 0 do return false
-	si, pi := find_split_for_agent(app, anchor)
+	moving := from >= 0 && from == si
+	was_on := split_active_index(app) == si // asked now: the slot of a split that dissolves below can be reused
+	was_on &&= si >= 0
+	save_current_scroll_positions(app)
+	if from >= 0 && !moving do split_remove_pane(app, from, from_pi)
 	if si < 0 {
-		app.active_agent = anchor
-		return split_add_session(app, idx, .Right)
+		si, pi = split_free(app), 0
+		if si < 0 do return false
+		app.splits[si] = Split_Tab{active = true, pane_count = 1}
+		app.splits[si].panes[0] = anchor
+		split_set_pane_id(&app.splits[si], 0, agent_id(&app.agents[anchor]))
 	}
 	sp := &app.splits[si]
-	if sp.pane_count < 2 {
-		app.active_agent = anchor
-		return split_add_session(app, idx, .Right)
+	split_tree_ensure(sp)
+	vis := was_on ? &app.split_vis : nil
+	if moving {
+		split_drop_pane(sp, from_pi, vis)
+		if pi > from_pi do pi -= 1
 	}
-	save_current_scroll_positions(app)
-	ri := (pi + 1) % sp.pane_count
-	sp.panes[ri] = idx
-	split_set_pane_id(sp, ri, agent_id(&app.agents[idx]))
-	sp.draft_serial[ri] = 0
-	app.split_vis.pane_scrolls[ri] = {}
-	app.split_vis.pane_auto_scroll[ri] = true
-	select_agent(app, idx)
+	ni := sp.pane_count
+	if !split_tree_place(sp, pi, ni, side, whole) do return false
+	sp.panes[ni] = idx
+	sp.draft_serial[ni] = 0
+	sp.pane_count += 1
+	split_even_if_tight(sp, app.split_vis.sheet)
+	split_set_pane_id(sp, ni, agent_id(&app.agents[idx]))
+	if app.active_agent == idx do sp.focused = ni
+	split_tree_canonicalize(sp, vis)
+
+	if split_active_index(app) == si {
+		app.split_vis.resizing_div = -1
+		if was_on {
+			_, at := find_split_for_agent(app, idx)
+			app.split_vis.pane_scrolls[at] = {}
+			split_pane_restore_scroll(app, si, at)
+		} else {
+			app.split_vis.pane_scrolls = {}
+			restore_split_scroll_positions(app, si)
+		}
+		split_spawn_visible_terms(app, si)
+		mark_agent_seen(app, idx)
+	}
+	if focus do select_agent(app, idx)
 	return true
+}
+
+split_free :: proc(app: ^App_State) -> int {
+	for si in 0 ..< MAX_SPLITS do if !app.splits[si].active do return si
+	return -1
+}
+
+// Is the split on screen full? Says so, for a key or a drop that wanted one more pane.
+split_full :: proc(app: ^App_State) -> bool {
+	si := split_active_index(app)
+	if si < 0 || app.splits[si].pane_count < MAX_SPLIT_PANES do return false
+	split_full_notice(app)
+	return true
+}
+
+split_full_notice :: proc(app: ^App_State) {
+	g_keys.notice = tr(app.locale, .Split_Full)
+	g_keys.notice_t = 3
+}
+
+// ── A person takes a pane out ────────────────────────────────────────────────
+
+MAX_SPLIT_LEFT :: 8
+
+// A pane that left a split while its session went on, for ⌘Z.
+Split_Left :: struct {
+	id:   Sbsel_Id,
+	was:  Split_Tab, // the split before it left
+	tick: u32,       // undo_tick_next; panes that left together share one
+}
+
+// Remove from split and Unsplit: the session stays in the sidebar. A ⌘D pane has none, so this is also how
+// it closes (sbc_close_pane); its words become its project's draft. `with_last`: part of the same step as the pane before it.
+split_pane_close :: proc(app: ^App_State, si, pi: int, with_last := false) {
+	if si < 0 || si >= MAX_SPLITS || !app.splits[si].active do return
+	sp := &app.splits[si]
+	if pi < 0 || pi >= sp.pane_count do return
+	if split_is_draft(sp, pi) {
+		serial, g := sp.draft_serial[pi], sp.draft_group[pi]
+		if split_focused_draft(app) == serial do thread_draft_leave(app) // what is in the composer is this pane's
+		home_draft_take_pane(app, serial, g) // home_drafts.odin
+		split_remove_pane(app, si, pi)
+		return
+	}
+	if ai := sp.panes[pi]; ai >= 0 && ai < app.agent_count {
+		if app.split_left_n == MAX_SPLIT_LEFT {
+			copy(app.split_left[:], app.split_left[1:])
+			app.split_left_n -= 1
+		}
+		e := &app.split_left[app.split_left_n]
+		e^ = Split_Left{was = split_undo_note(app, ai)}
+		sbsel_id_set(&e.id, agent_id(&app.agents[ai]))
+		joined := with_last && app.split_left_n > 0
+		e.tick = joined ? app.split_left[app.split_left_n - 1].tick : undo_tick_next(app)
+		app.split_left_n += 1
+	}
+	split_remove_pane(app, si, pi)
+}
+
+// ⌘Z / ⇧⌘T right after: the pane goes back where it was, or beside what is left of that split.
+split_left_undo :: proc(app: ^App_State) -> bool {
+	done := false
+	tick: u32
+	for app.split_left_n > 0 {
+		e := app.split_left[app.split_left_n - 1]
+		if done && e.tick != tick do break
+		app.split_left_n -= 1
+		tick = e.tick
+		id := sbsel_id_str(&e.id)
+		idx := find_agent_idx_by_id(app, id)
+		if idx < 0 do continue
+		if si, _ := find_split_for_agent(app, idx); si >= 0 do continue // in another split by now
+		back := split_undo_restore(app, &e.was, id)
+		for pi := 0; pi < e.was.pane_count && !back; pi += 1 {
+			if other := find_agent_idx_by_id(app, split_pane_id(&e.was, pi)); other != idx do back = split_put(app, idx, other, .Right, focus = false)
+		}
+		if !back do continue
+		select_agent(app, idx)
+		done = true
+	}
+	return done
+}
+
+// Orders what ⌘Z can bring back: closed sessions, settled ones, discarded drafts and panes.
+undo_tick_next :: proc(app: ^App_State) -> u32 {
+	app.undo_tick += 1
+	return app.undo_tick
 }
 
 // Helper: find Store_Thread for any sidebar agent index (returns nil for .Terminal panes!)
@@ -703,6 +895,24 @@ split_segment_rect :: proc(pill_r: Rect, pane_count, pi: int) -> Rect {
 
 split_segment_close_rect :: proc(seg_r: Rect) -> Rect {
 	return Rect{seg_r.x + seg_r.w - 18.0, seg_r.y + (seg_r.h - 16.0) * 0.5, 16.0, 16.0}
+}
+
+split_segment_fill :: proc(dl: ^Draw_List, seg: Rect, focused, hov: bool, th: ^Theme) {
+	if !focused && !hov do return
+	col := th.hover_fill
+	if !focused do col[3] *= 0.65
+	draw_rect(dl, seg, col, seg.h * 0.5)
+}
+
+// The ✕ of one part of the pill. Returns its left edge.
+split_segment_close_draw :: proc(dl: ^Draw_List, app: ^App_State, sp: ^Split_Tab, seg: Rect, pi: int, th: ^Theme, mx, my: f32) -> f32 {
+	cr := split_segment_close_rect(seg)
+	hov := rect_contains(cr, mx, my)
+	if hov do draw_rect(dl, cr, th.active_fill, 8.0)
+	draw_close_icon(dl, cr.x + cr.w * 0.5, cr.y + cr.h * 0.5, hov ? th.text : th.text_muted)
+	draft := split_is_draft(sp, pi)
+	tip_hov(hov, cr, tr(app.locale, draft ? .Tip_Close_Pane : .Ctx_Close_Session), "", pi)
+	return cr.x
 }
 
 draw_sidebar_split_pill :: proc(
@@ -748,10 +958,13 @@ draw_sidebar_split_pill :: proc(
 		if split_is_draft(sp, pi) {
 			// New-session pane (⌘D): plus glyph + label, no session behind it yet.
 			seg := split_segment_rect(r, sp.pane_count, pi)
+			focused := is_active_split && pi == sp.focused
+			split_segment_fill(dl, seg, focused, pill_hov && rect_contains(seg, mx, my), th)
 			if pi > 0 do draw_rect(dl, Rect{seg.x, r.y + 8.0, 1.0, max(4.0, r.h - 16.0)}, th.border)
-			draw_plus_icon(dl, seg.x + 12.0, seg.y + seg.h * 0.5, th.text_muted, 4.0)
-			tmax := max(0, (seg.x + seg.w - 6.0) - (seg.x + 22.0))
-			if tmax > 12.0 do draw_text_ellipsized(dl, tr(app.locale, .Split_New_Session), seg.x + 22.0, seg, tmax, sm.cap_pt, th.text_muted, .Regular)
+			draw_plus_icon(dl, seg.x + 12.0, seg.y + seg.h * 0.5, focused ? th.text : th.text_muted, 4.0)
+			right := pill_hov ? split_segment_close_draw(dl, app, sp, seg, pi, th, mx, my) - 2.0 : seg.x + seg.w - 6.0
+			tmax := max(0, right - (seg.x + 22.0))
+			if tmax > 12.0 do draw_text_ellipsized(dl, tr(app.locale, .Split_New_Session), seg.x + 22.0, seg, tmax, sm.cap_pt, focused ? th.text : th.text_muted, .Regular)
 			continue
 		}
 		if ai < 0 || ai >= app.agent_count do continue
@@ -760,11 +973,7 @@ draw_sidebar_split_pill :: proc(
 		seg_focused := is_active_split && (pi == sp.focused)
 		seg_hov := pill_hov && rect_contains(seg, mx, my)
 
-		if seg_focused {
-			draw_rect(dl, seg, th.hover_fill, seg.h * 0.5)
-		} else if seg_hov {
-			draw_rect(dl, seg, Color{th.hover_fill[0], th.hover_fill[1], th.hover_fill[2], th.hover_fill[3] * 0.65}, seg.h * 0.5)
-		}
+		split_segment_fill(dl, seg, seg_focused, seg_hov, th)
 
 		// Subtle vertical divider between segments
 		if pi > 0 {
@@ -782,14 +991,10 @@ draw_sidebar_split_pill :: proc(
 
 		// When hovering the split pill, show compact 'x' button per segment (just like Dia screenshot #3!)
 		if pill_hov {
-			cr := split_segment_close_rect(seg)
-			c_hov := rect_contains(cr, mx, my)
-			if c_hov do draw_rect(dl, cr, th.active_fill, 8.0)
-			draw_close_icon(dl, cr.x + cr.w * 0.5, cr.y + cr.h * 0.5, c_hov ? th.text : th.text_muted)
-			tip_hov(c_hov, cr, tr(app.locale, .Tip_Close_Pane), "", pi)
+			close_x := split_segment_close_draw(dl, app, sp, seg, pi, th, mx, my)
 			// Only draw title if segment still has room beside icon + close button
 			tx := seg.x + 22.0
-			tmax := (cr.x - 2.0) - tx
+			tmax := (close_x - 2.0) - tx
 			if tmax > 18.0 {
 				draw_text_ellipsized(dl, agent_title(a, app.locale), tx, seg, tmax, sm.cap_pt, seg_focused ? th.text : th.text_secondary, .Regular)
 			}
@@ -804,24 +1009,14 @@ draw_sidebar_split_pill :: proc(
 	return anim
 }
 
-// ── Dia-Style Dashed Left / Right Split Drop-Zone Preview (CleanShot 00:02!) ─
+// ── Where a dragged session would go ─────────────────────────────────────────
 
-draw_split_drop_zone_preview :: proc(
-	dl: ^Draw_List,
-	sheet: Rect,
-	app: ^App_State,
-	th: ^Theme,
-) {
-	alpha := clamp(app.split_vis.zone_alpha_sp.value, 0.0, 1.0)
+draw_split_drop_zone_preview :: proc(dl: ^Draw_List, app: ^App_State, th: ^Theme) {
+	vis := &app.split_vis
+	alpha := clamp(vis.zone_alpha_sp.value, 0.0, 1.0)
 	if alpha < 0.015 do return
 
-	pad: f32 = 10.0
-	zr := Rect{
-		app.split_vis.zone_x_sp.value,
-		sheet.y + pad,
-		max(40.0, app.split_vis.zone_w_sp.value),
-		max(40.0, sheet.h - pad * 2),
-	}
+	zr := Rect{vis.zone_x_sp.value, vis.zone_y_sp.value, max(40.0, vis.zone_w_sp.value), max(40.0, vis.zone_h_sp.value)}
 	fill := surface_color(th, 2)
 	fill[3] = (th.dark ? 0.62 : 0.72) * alpha
 	draw_rect(dl, zr, fill, 12.0)
@@ -830,15 +1025,19 @@ draw_split_drop_zone_preview :: proc(
 	dash_col[3] = clamp(dash_col[3] * 1.4, 0.25, 0.65) * alpha
 	draw_dashed_outline(dl, zr, dash_col, 7.0, 5.0, 1.25)
 
-	// Centered split-pane glyph + "Add left split" / "Add right split"
-	cx := zr.x + zr.w * 0.5
-	cy := zr.y + zr.h * 0.5
-	left_side := (app.split_vis.drop_side != .Right)
-	icol := th.text_secondary; icol[3] *= alpha
-	draw_split_pane_icon(dl, cx, cy - 12.0, left_side, icol)
-	lbl := tr(app.locale, left_side ? .Split_Add_Left : .Split_Add_Right)
-	tcol := th.text_secondary; tcol[3] *= alpha
-	draw_text_center(dl, lbl, Rect{zr.x + 12.0, cy + 4.0, zr.w - 24.0, 22.0}, 12.5, tcol, .Regular)
+	icon, label := UI_Icon.Layout_Right, Str_Id.Split_Add_Right
+	#partial switch vis.drop_last {
+	case .Left:  icon, label = .Layout_Left, .Split_Add_Left
+	case .Above: icon, label = .Layout_Top, .Split_Add_Above
+	case .Below: icon, label = .Layout_Bottom, .Split_Add_Below
+	}
+	cx, cy := zr.x + zr.w * 0.5, zr.y + zr.h * 0.5
+	col := th.text_secondary; col[3] *= alpha
+	lbl := tr(app.locale, label)
+	old := clip_push(dl, zr)
+	defer dl.clip = old
+	draw_ui_icon(dl, icon, cx, cy - 12.0, 20.0, col)
+	draw_text_center(dl, lbl, Rect{zr.x + 8.0, cy + 4.0, zr.w - 16.0, 22.0}, 12.5, col, .Regular)
 }
 
 // ── Dia Miniature Floating Tab Preview Card (CleanShot 00:08 + Follow-Through!)
@@ -872,8 +1071,8 @@ draw_mini_tab_preview_card :: proc(
 	r := Rect{rx, ry, rw, rh}
 
 	// Follow-through inner displacement (Raphael Salaja's Dia Split Tabs principle!)
-	lx := app.split_vis.lag_x_sp.value * m
-	ly := app.split_vis.lag_y_sp.value * m
+	lx := app.split_vis.lag.x * m
+	ly := app.split_vis.lag.y * m
 
 	// Deep tactile floating shadow + elevated translucent window card
 	eff := max(lift, m)
@@ -1008,10 +1207,12 @@ split_swap_panes :: proc(app: ^App_State, si: int) {
 
 // Split menu: every pane but the focused one leaves; the focused session fills the sheet.
 split_unsplit_keep_focused :: proc(app: ^App_State, si: int) {
+	first := true
 	for si >= 0 && si < MAX_SPLITS && app.splits[si].active && app.splits[si].pane_count >= 2 {
 		sp := &app.splits[si]
 		pi := sp.pane_count - 1
 		if pi == sp.focused do pi -= 1
-		split_remove_pane(app, si, pi)
+		split_pane_close(app, si, pi, with_last = !first)
+		first = false
 	}
 }

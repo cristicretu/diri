@@ -4,7 +4,7 @@
   if (window.__diriSkip) return void delete window.__diriSkip;
   if (window.__diriT) return;
   const st = window.setTimeout, ct = window.clearTimeout;
-  const T = (window.__diriT = { q: new Map(), f: 0, reqs: new Map(), rid: 0, loaded: 0, logs: [], st, ct });
+  const T = (window.__diriT = { q: new Map(), f: 0, reqs: new Map(), rid: 0, loaded: 0, long: 0, ws: 0, logs: [], st, ct });
   const push = (kind, msg) => {
     const s = String(msg || '').replace(/\s+/g, ' ').trim().slice(0, 240);
     if (!s) return;
@@ -33,7 +33,7 @@
   });
   window.setTimeout = function (fn, ms, ...a) {
     const d = +ms || 0;
-    if (typeof fn !== 'function' || d > 1500) return st.call(window, fn, ms, ...a);
+    if (typeof fn !== 'function' || d > 1500) { T.long++; return st.call(window, fn, ms, ...a); }
     const id = st.call(window, function () { if (T.q.delete(id)) fn.apply(this, a); }, ms);
     T.q.set(id, { fn, a, due: performance.now() + d });
     return id;
@@ -68,6 +68,9 @@
     }, { once: true });
     return os.apply(this, arguments);
   };
+  // Counted only, so a click whose whole effect is a socket message is not taken for a dead one.
+  const ws = window.WebSocket && WebSocket.prototype.send;
+  if (ws) WebSocket.prototype.send = function () { T.ws++; return ws.apply(this, arguments); };
   if (document.readyState === 'complete') T.loaded = performance.now();
   else addEventListener('load', () => { T.loaded = performance.now(); });
 })();

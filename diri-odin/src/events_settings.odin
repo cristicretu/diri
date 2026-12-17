@@ -192,7 +192,7 @@ events_source_detail_line :: proc(s: ^Event_Source, loc: Locale) -> string {
 @(private = "file")
 events_detail_height :: proc(snap: ^Events_Client_Snapshot, s: ^Event_Source) -> f32 {
 	lines := 0
-	if event_source_is_webhook_kind(s.kind) do lines += 2
+	if event_source_uses_webhook_url(s) do lines += 2
 	else do lines += 1
 	return f32(lines) * 22.0 + 10.0
 }
@@ -277,6 +277,8 @@ draw_events_settings_page :: proc(
 	ev_ui.log_row_count = 0
 	ev_ui.copy_url_r = {}
 	if ev_ui.expanded > len(snap.sources) do ev_ui.expanded = 0
+	// The form stays with its source when the list moves under it.
+	if ev_ui.flow.edit_src > 0 do ev_ui.expanded = events_flow_follow_source(&ev_ui.flow, snap.sources[:]) ? ev_ui.flow.edit_src : 0
 
 	if ev_ui.flow.open {
 		anim, cursor_pointer = draw_events_flow(dl, pane, snap, ev_ui, th, mx, my, interactive && !ev_ui.menu.open, dt)
@@ -303,7 +305,8 @@ draw_events_settings_page :: proc(
 	vp.h = max(60.0, (pane.y + pane.h - 16.0) - vp.y)
 	ev_ui.list_vp_r = vp
 	old_clip := clip_push(dl, vp)
-	y := vp.y - ev_ui.scroll.offset
+	anim |= scroll_area_step(&ev_ui.scroll, vp.h, dt)
+	y := vp.y - scroll_shown(&ev_ui.scroll)
 	in_vp :: proc(vp, r: Rect) -> bool { return r.y + r.h >= vp.y && r.y <= vp.y + vp.h }
 	hover_in := proc(live: bool, vp, r: Rect, mx, my: f32) -> bool { return live && rect_contains(vp, mx, my) && rect_contains(r, mx, my) }
 
@@ -358,7 +361,7 @@ draw_events_settings_page :: proc(
 			_ = draw_events_fix_fields(dl, &ev_ui.flow, tx, rr.y + row_h + 2.0, pw - 40.0, th, mx, my, row_live && rect_contains(vp, mx, my))
 		} else if expanded {
 			dy := rr.y + row_h + 2.0
-			if event_source_is_webhook_kind(s.kind) {
+			if event_source_uses_webhook_url(&s) {
 				url := events_source_url(snap, s.name)
 				cp_lbl := tr(loc, ev_ui.copied_timer > 0 && ev_ui.copy_src == i ? .Ev_Copied : .Ev_Copy_Link)
 				cp_w := measure_text(cp_lbl, 12.0, .Regular) + 20.0
@@ -424,7 +427,7 @@ draw_events_settings_page :: proc(
 		}
 	}
 
-	content_h := (y + ev_ui.scroll.offset) - vp.y + 8.0
+	content_h := (y + scroll_shown(&ev_ui.scroll)) - vp.y + 8.0
 	dl.clip = old_clip
 	ev_ui.scroll.content_h = content_h
 	ev_ui.scroll.offset = clamp(ev_ui.scroll.offset, 0, max(0, content_h - vp.h))

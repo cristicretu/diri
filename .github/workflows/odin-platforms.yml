@@ -55,11 +55,13 @@ jobs:
           echo "$RUNNER_TEMP/odin" >> "$GITHUB_PATH"
       - name: Build
         run: DIRI_ARCHS=arm64 ./build.sh --release
+      - name: Perf budgets
+        run: python3 scripts/bench/bg_perf.py --bin build/diri-odin --work "$RUNNER_TEMP/bg-perf" --cases startup,long_msgs,giant_reply,typing,idle,memory,vt --assert-budgets --ci
       - name: Tests
         run: |
           mkdir -p "$RUNNER_TEMP/home"
           HOME="$RUNNER_TEMP/home" odin test src -o:minimal -minimum-os-version:14.0 -out:"$RUNNER_TEMP/tests" \
-            "-extra-linker-flags:-framework Cocoa -framework Metal -framework QuartzCore -framework CoreText -framework CoreGraphics -framework WebKit -framework Speech -framework AVFoundation -framework ImageIO -framework CoreMedia -framework CoreVideo -framework AVKit -lsqlite3"
+            "-extra-linker-flags:-framework Cocoa -framework CoreAudio -framework Metal -framework QuartzCore -framework CoreText -framework CoreGraphics -framework ImageIO -lsqlite3"
 
   linux:
     needs: changes
@@ -83,6 +85,8 @@ jobs:
           echo /opt/odin >> "$GITHUB_PATH"
       - name: Build
         run: ./build_linux.sh --release
+      - name: Perf budgets
+        run: python3 scripts/bench/bg_perf.py --bin build/linux/diri-odin --work "$RUNNER_TEMP/bg-perf" --cases startup,long_msgs,giant_reply,typing,idle,memory,vt --assert-budgets --ci
       - name: Run it and take pictures
         run: scripts/platform/linux_shots.sh build/shots/linux
       - if: ${{ !cancelled() }}
@@ -209,6 +213,10 @@ jobs:
           Split-Path (Get-ChildItem $env:RUNNER_TEMP\odin -Recurse -Filter odin.exe | Select-Object -First 1).FullName >> $env:GITHUB_PATH
       - name: Build
         run: ./build_windows.ps1 -Release
+      - name: Perf budgets
+        run: python scripts/bench/bg_perf.py --bin build/windows/diri-odin.exe --work "$env:RUNNER_TEMP/bg-perf" --cases startup,long_msgs,giant_reply,typing,idle,memory,vt --assert-budgets --ci
+        env:
+          PYTHONUTF8: "1"
       - name: Run it and take pictures
         run: |
           try { Set-DisplayResolution -Width 1440 -Height 900 -Force } catch { "kept the screen's size: $_" }

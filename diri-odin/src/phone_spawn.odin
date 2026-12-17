@@ -123,7 +123,16 @@ phone_models :: proc(r: ^Phone_Request, res: ^Phone_Response) {
 				if j > 0 do strings.write_byte(&q.sb, ',')
 				phone_json_str(&q.sb, effort_wire(e))
 			}
-			strings.write_string(&q.sb, "]}")
+			strings.write_byte(&q.sb, ']')
+			if m.default_effort != .Default {
+				strings.write_string(&q.sb, `,"defaultEffort":`)
+				phone_json_str(&q.sb, effort_wire(m.default_effort))
+			}
+			if cur := phone_effort(m); cur != .Default {
+				strings.write_string(&q.sb, `,"effort":`)
+				phone_json_str(&q.sb, effort_wire(cur))
+			}
+			strings.write_byte(&q.sb, '}')
 		}
 		strings.write_string(&q.sb, `],"default":`)
 		phone_json_str(&q.sb, len(d.state.prefs.default_model) > 0 ? d.state.prefs.default_model : DEFAULT_MODEL_ID)
@@ -231,7 +240,7 @@ phone_directories :: proc(r: ^Phone_Request, res: ^Phone_Response) {
 		}
 	} else {
 		full = phone_expand_home(path)
-		if full[0] != '/' {
+		if !path_abs(full) {
 			phone_error(res, 400, "that isn't a folder path")
 			return
 		}
@@ -339,8 +348,8 @@ phone_spawn :: proc(r: ^Phone_Request, res: ^Phone_Response) {
 	worktree := json_obj_bool(o, "worktree", false)
 	if len(q.host) == 0 {
 		cwd = phone_expand_home(cwd)
-		if len(cwd) == 0 || cwd[0] != '/' || !os.is_dir(cwd) {
-			phone_error(res, 400, "that folder isn't on your Mac")
+		if len(cwd) == 0 || !path_abs(cwd) || !os.is_dir(cwd) {
+			phone_error(res, 400, "that folder isn't on this Mac" when ODIN_OS == .Darwin else "that folder isn't on this computer")
 			return
 		}
 		if len(cwd) > 1 do cwd = strings.trim_right(cwd, "/")
@@ -405,6 +414,10 @@ spawned_before :: proc(once: string) -> string {
 	sync.mutex_guard(&g_spawned_mu)
 	for &e in g_spawned do if e.once_n > 0 && string(e.once[:e.once_n]) == once do return strings.clone(string(e.id[:e.id_n]), context.temp_allocator)
 	return ""
+}
+
+phone_spawned_row :: proc(res: ^Phone_Response, id: string) {
+	spawned(res, id)
 }
 
 @(private = "file")
@@ -633,9 +646,14 @@ spawn_remote :: proc(q: ^Spawn) {
 	title := len(q.title) > 0 ? q.title : tui_agent_display_name(q.kind)
 	frame := make([dynamic]u8)
 	argv := remote_argv_for(q.kind)
+	env := make([dynamic]string, 0, 4, context.temp_allocator)
+	append(&env, "TERM=xterm-256color", "COLORTERM=truecolor", "TERM_PROGRAM=Diri")
+	if p, pok := remote_auth_provider_for_tui(q.kind); pok {
+		remote_auth_prepare_conn(cn, &g_accounts, q.host, p, &env)
+	}
 	rp.write_spawn(&frame, rp.Spawn_Req{
 		sid = sid, agent = fmt.tprint(q.kind), title = title, argv = argv, cwd = q.cwd,
-		env = {"TERM=xterm-256color", "COLORTERM=truecolor", "TERM_PROGRAM=Diri"},
+		env = env[:],
 		cols = 120, rows = 32, flags = len(argv) > 0 ? rp.FLAG_RETURN_SHELL : 0,
 	})
 	remote_conn_push(cn, Remote_Cmd{kind = .Spawn, sid = strings.clone(sid), frame = frame[:]})
@@ -675,7 +693,8 @@ remote_record_add :: proc(rec: Remote_Record) {
 		strings.write_string(&sb, `,"record":`)
 		phone_json_str(&sb, remote_sessions_json(one[:]))
 		if phone_tell_app(d, "new_remote", "id", rec.sid, strings.to_string(sb)) do return
-		recs := remote_records_read()
+		recs, ok := remote_records_read()
+		if !ok do return
 		inject_at(&recs, 0, rec^)
 		remote_records_write(recs[:])
 	})
@@ -684,7 +703,7 @@ remote_record_add :: proc(rec: Remote_Record) {
 phone_remote_forget :: proc(sid: string) {
 	s := sid
 	_ = phone_on_main(&s, proc(d: ^Daemon, sid: ^string) {
-		recs := remote_records_read()
+		recs, _ := remote_records_read()
 		for r, i in recs do if r.sid == sid^ {
 			ordered_remove(&recs, i)
 			remote_records_write(recs[:])
@@ -694,10 +713,9 @@ phone_remote_forget :: proc(sid: string) {
 }
 
 @(private = "file")
-remote_records_read :: proc() -> [dynamic]Remote_Record {
-	data, err := os.read_entire_file_from_path(fmt.tprintf("%s/remote-sessions.json", phone_data_dir()), context.temp_allocator)
-	if err != nil do return make([dynamic]Remote_Record, context.temp_allocator)
-	return remote_parse_sessions(data, context.temp_allocator)
+remote_records_read :: proc() -> (recs: [dynamic]Remote_Record, ok: bool) {
+	root, st := store_read(.Remote_Sessions, fmt.tprintf("%s/remote-sessions.json", phone_data_dir()))
+	return remote_sessions_from_json(root, context.temp_allocator), root != nil || st == .Missing // never replace a file that couldn't be read
 }
 
 @(private = "file")

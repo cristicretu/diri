@@ -79,3 +79,24 @@ run_cursor_selftest :: proc() {
 	thread.join(worker)
 	thread.destroy(worker)
 }
+
+run_track_selftest :: proc() {
+	if !cua_hal_gui_session_available() {
+		fmt.println(`{"skipped":"no window server session"}`)
+		return
+	}
+	worker := thread.create_and_start(proc() {
+		for !cua_hal_overlay_loop_running() do time.sleep(5 * time.Millisecond)
+		buf: [1024]u8
+		n := cua_hal_overlay_selftest_track(&buf[0], i32(len(buf)))
+		if n > 0 {
+			fmt.println(string(buf[:n]))
+		} else {
+			fmt.println(`{"error":"empty selftest-track output"}`)
+		}
+		cua_hal_overlay_quit_main_loop()
+	})
+	cua_hal_overlay_run_main_loop()
+	thread.join(worker)
+	thread.destroy(worker)
+}

@@ -15,6 +15,8 @@ odin test src -minimum-os-version:14.0 \
 
 The tests run `../build/cua/diri-cua selftest-cursor` and compile `tests/fixture_app.m`, so build first. Nothing they start appears on screen: the fixture is a Dock-less app with an offscreen window, and the cursor selftest uses an offscreen frame. Set `DIRI_CUA_PNG_DIR` to keep the cursor PNGs.
 
+`DIRI_CUA_TEST_RECORD=1 python3 tests/record_e2e.py` records a small Mac app and checks the video (motion, sheets, a replaced window). It is opt-in: its window opens on the desktop, behind every other window, and it needs Screen Recording, Accessibility and ffmpeg.
+
 ## Background by default
 
 No tool activates an app, raises a window, moves the person's physical mouse cursor, or switches tabs in the person's browser.
@@ -31,7 +33,7 @@ While an agent holds a window, a light runs along that window's edge in the agen
 ## MCP tools (9 total)
 
 - `cua_open` — Open a URL (in a background browser tab) or macOS app (without activating).
-- `cua_act` — Batch actions (`click`, `double_click`, `right_click`, `hover`, `drag`, `fill`, `clear`, `select`, `type`, `key`, `scroll`, `scroll_to`, `menu`, `wait`, `wait_for`, `navigate`, `focus`). Supports `@ref`, semantic `{role, name, nth}`, or normalized `x, y`.
+- `cua_act` — Batch actions (`click`, `double_click`, `right_click`, `hover`, `drag`, `fill`, `clear`, `select`, `type`, `key`, `scroll`, `scroll_to`, `menu`, `wait`, `wait_for`, `navigate`, `focus`). Supports `@ref`, semantic `{role, name, nth}`, or `x, y` (normalized, or page pixels in a browser tab; `coord_space: "screenshot"` takes pixels of the last screenshot).
 - `cua_observe` — Read a surface as `diff`, `tree`, `vision` (hybrid AX + OCR), or `screenshot` (optional `annotate: true` for Set-of-Marks `@ref` boxes, `interactive_only: true`, `find` filter).
 - `cua_find` — Filter matching elements on a surface without dumping the full tree.
 - `cua_close` — Close an agent-owned browser tab or app window cleanly.

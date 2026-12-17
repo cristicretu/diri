@@ -3,6 +3,7 @@
 
 #include <stdbool.h>
 #include <stdint.h>
+#include "cua_overlay_track.h"
 
 #ifdef __cplusplus
 extern "C" {
@@ -114,6 +115,7 @@ typedef struct {
     float    target_x, target_y, target_w, target_h; // element rect, 0..1 within the target
     uint32_t rgba; // 0xRRGGBBAA
     char     agent_label[32];                    // "" = no label
+    char     action_callout[48];                 // "" = no callout tag
 } CuaCursorOverlayEvent;
 
 typedef struct {
@@ -206,7 +208,9 @@ int32_t cua_hal_ax_scroll(
 );
 int32_t cua_hal_ax_scroll_to(int32_t pid, uint64_t native_id);
 int32_t cua_hal_ax_hover(int32_t pid, uint32_t window_id, uint64_t native_id, float norm_x, float norm_y);
+int32_t cua_hal_ax_read_value(int32_t pid, uint64_t native_id, char *buf, int32_t cap);
 int32_t cua_hal_ax_invoke_menu(int32_t pid, const char *menu_path, char *err_out, int32_t err_cap);
+int32_t cua_hal_ax_invoke_shortcut(int32_t pid, uint32_t window_id, const char *key_char, uint32_t mods, char *method_out, int32_t method_cap);
 bool    cua_hal_close_window_or_app(int32_t pid, uint32_t window_id, bool close_app, char *err_out, int32_t err_cap);
 
 // Captures a single window via ScreenCaptureKit (works even when occluded; falls back to
@@ -229,8 +233,22 @@ int32_t cua_hal_capture_window_ocr_region(
     CuaRawNode *out,
     int32_t cap
 );
+int32_t cua_hal_capture_window_ocr_region_fast(
+    uint32_t window_id,
+    int32_t max_w,
+    int32_t max_h,
+    float crop_x,
+    float crop_y,
+    float crop_w,
+    float crop_h,
+    CuaRawNode *out,
+    int32_t cap
+);
 // Asynchronously warms the Vision ANE model once per process (zero-blocking).
 void cua_hal_warm_ocr_async(void);
+// Ultra-fast (<0.3ms) pixel fingerprint of a cropped window region (ignoring top status bar)
+// so wait(text) polling skips redundant Vision OCR when the mirrored video frame is unchanged.
+uint64_t cua_hal_window_frame_hash(uint32_t window_id, float crop_x, float crop_y, float crop_w, float crop_h);
 
 // Captures a single window as a resized JPEG (optional Set-of-Marks boxes). Caller frees with cua_hal_free_bytes.
 int32_t cua_hal_capture_window_jpeg(
@@ -243,6 +261,42 @@ int32_t cua_hal_capture_window_jpeg(
     int32_t *out_w,
     int32_t *out_h
 );
+// Captures a cropped region of `window_id` (optionally auto-trimming uniform Device Hub canvas margins
+// around a mirrored phone bezel) as JPEG, remapping `som_boxes` from full-window 0..1 into crop space.
+int32_t cua_hal_capture_window_jpeg_region(
+    uint32_t window_id,
+    int32_t max_dim,
+    int32_t quality,
+    float crop_x,
+    float crop_y,
+    float crop_w,
+    float crop_h,
+    bool trim_canvas,
+    const CuaSomBox *som_boxes,
+    int32_t som_count,
+    uint8_t **out_bytes,
+    int32_t *out_w,
+    int32_t *out_h
+);
+// Captures `frame_count` (2..4) cropped frames spaced by `interval_ms` (150..2000) and stitches
+// them side-by-side into one compact horizontal JPEG filmstrip with frame index badges ("1", "2", ...).
+int32_t cua_hal_capture_window_filmstrip_jpeg(
+    uint32_t window_id,
+    int32_t max_width,
+    int32_t quality,
+    float crop_x,
+    float crop_y,
+    float crop_w,
+    float crop_h,
+    bool trim_canvas,
+    int32_t frame_count,
+    int32_t interval_ms,
+    uint8_t **out_bytes,
+    int32_t *out_w,
+    int32_t *out_h
+);
+// Returns the last auto-detected tight phone bezel rectangle (0..1 full-window coords) for `window_id`.
+bool cua_hal_get_mirror_phone_rect(uint32_t window_id, float *out_x, float *out_y, float *out_w, float *out_h);
 void cua_hal_free_bytes(uint8_t *ptr);
 
 // Reads UTF-8 plain text and optional HTML from the macOS pasteboard. Caller frees non-NULL buffers with cua_hal_free_bytes.
@@ -266,8 +320,34 @@ bool cua_hal_post_key_named(int32_t pid, uint32_t window_id, const char *key_nam
 bool cua_hal_post_text(int32_t pid, const char *utf8_text);
 bool cua_hal_post_text_ex(int32_t pid, uint32_t window_id, const char *utf8_text, bool physical_keycode_only, char *method_out, int32_t method_cap);
 bool cua_hal_post_swipe(int32_t pid, uint32_t window_id, float x0, float y0, float x1, float y1, uint16_t duration_ms);
+// Swipe with explicit inertia control: inertia=true flicks (FYP/edge back), inertia=false eases to zero velocity + pre-up dwell for dead-stop list scrolling.
+bool cua_hal_post_swipe_ex(int32_t pid, uint32_t window_id, float x0, float y0, float x1, float y1, uint16_t duration_ms, bool inertia);
+void cua_hal_set_motor(int32_t mode);
+int32_t cua_hal_get_motor(void);
 bool cua_hal_post_drag(int32_t pid, uint32_t window_id, float x0, float y0, float x1, float y1, uint16_t duration_ms);
 bool cua_hal_post_drag_ex(int32_t pid, uint32_t window_id, float x0, float y0, float x1, float y1, uint16_t duration_ms, uint32_t mods);
+
+// Native trackpad gestures (pinch/rotate/smart_zoom/pan/swipe) with SkyLight background targeting.
+enum {
+    CUA_GESTURE_PINCH      = 1,
+    CUA_GESTURE_ROTATE     = 2,
+    CUA_GESTURE_SMART_ZOOM = 3,
+    CUA_GESTURE_PAN        = 4,
+    CUA_GESTURE_SWIPE      = 5,
+};
+int cua_hal_post_trackpad_gesture(
+    uint32_t wid,
+    int pid,
+    int kind,
+    double x,
+    double y,
+    double value,
+    double dx,
+    double dy,
+    int steps,
+    int duration_ms
+);
+int cua_hal_validate_trackpad_gesture(int kind);
 
 // ── Agent cursor overlay (shims/macos_cua_overlay.m) ─────────────────────────
 bool    cua_hal_gui_session_available(void);
@@ -276,8 +356,29 @@ void    cua_hal_overlay_run_main_loop(void);   // main thread only; returns afte
 void    cua_hal_overlay_quit_main_loop(void);  // any thread
 bool    cua_hal_overlay_loop_running(void);
 void    cua_hal_cursor_overlay(const CuaCursorOverlayEvent *ev);
+int32_t cua_hal_overlay_confirm_pill(
+    uint32_t agent_slot,
+    uint32_t window_id,
+    float norm_x, float norm_y,
+    float target_x, float target_y, float target_w, float target_h,
+    uint32_t rgba,
+    const char *action_label,
+    int32_t timeout_ms
+);
+bool    cua_hal_overlay_render_confirm_png(const char *path, bool dark);
 int32_t cua_hal_overlay_window_count(void);     // any thread; live lane windows
 int32_t cua_hal_overlay_describe_lane(uint32_t slot, char *out, int32_t cap);
+void    cua_hal_overlay_track_init(CuaTrackState *st, double x, double y, double w, double h, bool onscreen, double now_sec);
+CuaTrackAction cua_hal_overlay_track_step(
+    CuaTrackState *st,
+    double now_sec,
+    bool exists,
+    bool onscreen,
+    double x, double y, double w, double h,
+    bool mouse_down,
+    bool reduce_motion
+);
+int32_t cua_hal_overlay_selftest_track(char *out, int32_t cap);
 bool    cua_hal_overlay_render_png(const char *path, bool dark, int32_t lanes, const uint32_t *rgba, const char *const *labels);
 // The edge light: stills and GIF frames (scene 0 one window, 1 three agents), GPU ms per frame,
 // and whether its GPU state is held (only while a lane shows it).
@@ -294,19 +395,52 @@ typedef struct {
     char    error[160];
 } CuaOpenResult;
 
+typedef struct {
+    uint32_t window_id;
+    int32_t  pid;
+    char     app_name[128];
+    char     title[256];
+    char     bundle_id[128];
+} CuaMruWindow;
+
+typedef struct {
+    bool         ok;
+    int32_t      frontmost_pid;
+    uint32_t     frontmost_window_id;
+    char         frontmost_app[128];
+    char         frontmost_bundle_id[128];
+    char         frontmost_title[256];
+    char         focused_role[64];
+    char         focused_label[160];
+    char         selected_text[2048];
+    int32_t      caret_location; // -1 when unknown
+    int32_t      caret_length;   // 0 when collapsed caret, >0 when selection active
+    int32_t      mru_count;      // 0..3 top MRU open windows
+    CuaMruWindow mru_windows[3];
+} CuaActiveContext;
+
 int32_t       cua_hal_frontmost_pid(void);
+bool          cua_hal_read_active_context(CuaActiveContext *out);
 bool          cua_hal_activate_pid(int32_t pid);
 CuaOpenResult cua_hal_open(const char *target, const char *app, bool activate);
 bool          cua_hal_app_is_active(int32_t pid);
 int32_t       cua_hal_app_name(int32_t pid, char *out, int32_t cap);
+int32_t       cua_hal_parent_pid(int32_t pid);
 bool          cua_hal_app_bundle_info(int32_t pid, char *bundle_id, int32_t bid_cap, char *name, int32_t name_cap, char *version, int32_t ver_cap);
 bool          cua_hal_resolve_installed_app(const char *query, char *bundle_id, int32_t bid_cap, char *name, int32_t name_cap, char *version, int32_t ver_cap);
+
+// ── Per-process audio muting (macOS 14.2+ CoreAudio Process Tap CATapMuted) ─
+bool          cua_hal_set_pid_audio_muted(int32_t pid, bool muted, char *err_buf, int32_t err_cap);
+bool          cua_hal_is_pid_audio_muted(int32_t pid);
 
 // ── Native H.264 Chaptered QA Session Recorder (AVFoundation / VideoToolbox) ─
 
 void *cua_rec_open(const char *mp4_path, int32_t width, int32_t height, int32_t fps);
 bool  cua_rec_append_jpeg(void *handle, const uint8_t *jpeg_bytes, int32_t jpeg_len, int64_t pts_ms, float cursor_x, float cursor_y, bool click_ring, const char *poster_path);
-bool  cua_rec_append_window(void *handle, uint32_t window_id, int64_t pts_ms, float cursor_x, float cursor_y, bool click_ring, const char *poster_path);
+void *cua_rec_grab_window(void *handle, uint32_t window_id);
+void  cua_rec_free_grab(void *grab);
+bool  cua_rec_grab_changed(void *handle, void *grab, float cursor_x, float cursor_y, bool click_ring);
+bool  cua_rec_append_grab(void *handle, void *grab, int64_t pts_ms, float cursor_x, float cursor_y, bool click_ring, const char *poster_path);
 bool  cua_rec_append_solid_frame(void *handle, uint32_t rgba, int64_t pts_ms, const char *poster_path);
 bool  cua_rec_close(void *handle, int64_t end_pts_ms);
 

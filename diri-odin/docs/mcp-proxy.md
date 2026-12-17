@@ -7,14 +7,16 @@ connect to Diri, Diri keeps one connection per server and holds the credentials.
 
 | File | What it does |
 | --- | --- |
-| `src/mcpx_config.odin` | The list (`mcp-servers.json`), secrets (`mcp-secrets.json`), presets, slugs, import from Claude Code and Codex |
+| `src/mcpx_config.odin` | The list (`mcp-servers.json`), secrets (`mcp-secrets.json`), presets, slugs, import from Claude Code (including plugins & project configs), Codex, Cursor, OpenCode, Gemini / Antigravity and Claude Desktop |
 | `src/mcpx_service.odin` | Daemon state (`g_mcpx`), the `mcpx_*` ops, the state event for the app, session tokens |
 | `src/mcpx_gateway.odin` | The localhost HTTP endpoint agents talk to, and the OAuth callback |
-| `src/mcpx_upstream.odin` | One connection per server: Streamable HTTP, older HTTP+SSE, local stdio |
-| `src/mcpx_oauth.odin` | Sign-in: discovery, dynamic registration, PKCE, refresh |
+| `src/mcpx_upstream.odin` | One connection per server: Streamable HTTP, older HTTP+SSE, local stdio (with enriched PATH lookup) |
+| `src/mcpx_oauth.odin` | Sign-in: discovery, dynamic registration, pre-registered client + fixed loopback callback port (e.g. Slack), PKCE, refresh |
 | `src/mcpx_http.odin` | Streaming HTTP client (`diri_http_stream`: NSURLSession, WinHTTP, libcurl) and the SSE parser |
+| `src/mcpx_late.odin` | `diri_mcp_tools` and `diri_mcp_call`: servers added while an agent is running |
 | `src/mcpx_inject.odin` | What each agent gets at launch, and the `--mcp-proxy` stdio bridge |
 | `src/mcpx_settings.odin` | Settings > MCP servers |
+| `src/mcpx_palette.odin` | `/mcp` quick-connect palette in any chat composer |
 
 All files live in the Diri data folder. Every one is written `0600` through `diri_atomic_write_file`.
 The list holds no secrets. Header values, env values and tokens are only in `mcp-secrets.json`.
@@ -33,6 +35,12 @@ The list holds no secrets. Header values, env values and tokens are only in `mcp
   is credited to that session.
 - Requests are refused when they carry an `Origin` header, a `Host` other than the loopback
   address, or come from a non-loopback peer. This blocks DNS rebinding and browser pages.
+- Numbers are passed on as they came. `-32601` written back as `-32601.0` makes Gemini's client
+  drop the server without a word, so parse with `parse_integers` before `mcpx_raw`.
+- `server/discover` is answered by the gateway with "method not found", so newer clients go on to
+  `initialize`.
+- Agents keep several connections open per server. With 64 or more open, each closes after its
+  answer. At 1,024, new ones wait for a place; a local connection is never dropped for being one too many.
 - Responses are plain JSON. The gateway does not keep sessions of its own (`Mcp-Session-Id` is not
   issued).
 
@@ -134,9 +142,12 @@ Daemon side:
 Who sees a new server:
 
 - In compact mode, running agents see it at once through `find_tools` and `call_tool`.
-- Otherwise new agents get it at launch, and the tool result says that running agents need a
-  restart. Agents hold one URL per server, so a new server is a new endpoint. A
-  `tools/list_changed` on an endpoint they already hold would not add it.
+- Otherwise chats in Diri get it with their next message, since each turn starts the agent with the
+  current list.
+- An agent that is already running (a terminal, or a turn in progress) uses `diri_mcp_tools` and
+  `diri_mcp_call` on Diri's own server, which every agent has from the start. They are
+  `find_tools` and `call_tool` under other names. Agents hold one URL per server, so a new server
+  is a new endpoint, and a `tools/list_changed` on one they already hold would not add it.
 
 ## Compact mode
 
@@ -149,16 +160,20 @@ has two tools:
 
 This keeps an agent's context small no matter how many servers are listed.
 
-## Settings
+## `/mcp` quick-connect and Settings
 
-Settings > MCP servers has these parts:
-
-- Add server: Slack, Linear, Notion, GitHub (token), Sentry, or Other (a URL or a command).
-- One row per server, showing its state in words and an on/off switch. A server that needs a
-  sign-in gets a Sign in button.
-- A menu on each row with Rename, Sign out and Remove.
-- Two switches: "Only Diri's servers" and the compact mode.
-- An import link, shown when Claude Code or Codex have servers Diri lacks.
+- Typing `/mcp` (or `/mcp <query>`, `/mcp connect <name>`, `/mcp connect all`, `/mcp https://…`) in
+  any chat composer opens the MCP quick-connect palette without leaving the conversation. `/mcp` is
+  always offered in the composer's `/` menu for every agent.
+- From the palette you can sign in, toggle, retry, connect individual servers discovered in other
+  tools (Claude Code, Claude plugins, Codex, Cursor, OpenCode, Gemini / Antigravity, Claude
+  Desktop), connect presets (Slack, Linear, Notion, GitHub, Sentry, Vercel, PostHog), or
+  paste any URL or command to add and connect it immediately.
+- **Connect all** / **Sign in to all** connects local, header, and open remote servers in parallel
+  in the background and chains every OAuth sign-in in a single browser tab via `302` callback
+  redirects.
+- Settings > MCP servers holds the full list, row menu (Rename, Sign out, Remove), "Only Diri's
+  servers", and compact mode.
 
 Tool calls are recorded per session: server, tool, duration and outcome. The last 64 calls are
 part of the state event.
@@ -191,9 +206,9 @@ each agent's launch format.
   servers are injected.
 - **Elicitation and sampling**: questions from servers are declined. They should appear as an
   approval in the chat, the way `ask_user` does.
-- **Live tool-list updates to agents**: agents see a changed tool list only after reconnecting.
+- **Live tool-list updates to agents**: a server's tools join an agent's own list only after it
+  reconnects. Until then `diri_mcp_tools` and `diri_mcp_call` reach them.
   The gateway sends no SSE stream down to agents.
-- **ACP and Gemini**: `session/new` `mcpServers` injection is not done.
 - **MCP Apps** (`ui://` resources) are not done.
 - **Bridge**: the stdio bridge sends one request at a time.
 - **Secrets**: agents run as the same user, so `0600` keeps tokens out of their config and argv

@@ -23,7 +23,7 @@ package diri
 //   3. Finish   (worker)  after the agent has exited, pack again (the turns and edits since step 1)
 //                         and apply on the target, which accepts its own step-1 tree.
 //   4. Switch   (main)    the row becomes the target session, started with the agent's resume
-//                         arguments (d1_resume_args) in the target's cwd. A chat's thread is
+//                         arguments (agent_resume_args) in the target's cwd. A chat's thread is
 //                         pointed at the target instead (`thread_move`, below).
 // A failure in step 1 leaves the source running untouched and says why in one line. A failure in
 // step 3 (rare: step 1 proved the way) starts the source again on its conversation.
@@ -728,7 +728,7 @@ move_resume_argv :: proc(agent: Tui_Agent_Kind, conv: string) -> []string {
 	if len(base) == 0 do return nil
 	out := make([dynamic]string, context.temp_allocator)
 	append(&out, ..base)
-	if len(conv) > 0 do _ = d1_resume_args(agent, conv, &out)
+	if len(conv) > 0 do _ = agent_resume_args(agent, conv, &out)
 	return out[:]
 }
 
@@ -756,6 +756,7 @@ move_to_remote_row :: proc(app: ^App_State, idx: int, host, cwd: string, agent: 
 	env := make([dynamic]string, context.temp_allocator)
 	append(&env, "TERM=xterm-256color", "COLORTERM=truecolor", "TERM_PROGRAM=Diri")
 	append(&env, ..g_move_spawn_env)
+	remote_auth_prepare_tui(g_remote.conns[hi], g_remote.hosts[hi].name, agent, &env)
 	rp.write_spawn(&frame, rp.Spawn_Req{
 		sid = sid, agent = fmt.tprint(agent), title = r.title, argv = argv, cwd = cwd,
 		env = env[:],
@@ -819,7 +820,7 @@ move_daemon_thread :: proc(d: ^Daemon, obj: json.Object) {
 	ti := store_find_thread(&d.state, json_obj_str(obj, "thread_id", ""))
 	host := strings.trim_space(json_obj_str(obj, "host", ""))
 	cwd := json_obj_str(obj, "cwd", "")
-	if ti < 0 || len(cwd) == 0 || cwd[0] != '/' do return
+	if ti < 0 || !path_abs(cwd) do return
 	if len(host) > 0 && !remote_valid_target(host) do return
 	th := &d.state.threads[ti]
 	tid := strings.clone(th.id, context.temp_allocator)

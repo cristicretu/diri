@@ -315,7 +315,17 @@ fam_on_fg :: proc(t: ^Dterm, pid: i32, exe: string, argv: []string, cwd: string)
 fam_retry_plain :: proc(t: ^Dterm) -> bool {
 	cwd := strings.clone(dterm_live_cwd(t), context.temp_allocator)
 	if !term_inject_retry_prepare(t.ts) do return false
+	fam_new_process(t)
 	return dterm_int_spawn(t, cwd)
+}
+
+// Another program runs in the terminal now: text typed into the last one's prompt went with it, so
+// a message that had no Return yet is still to be delivered.
+fam_new_process :: proc(t: ^Dterm) {
+	f := &t.fam
+	for &m in f.inbox do m.pasted = false
+	f.step_ms, f.verify_ms, f.draft = 0, 0, 0
+	f.due_ms = dterm_now_ms() + FAM_EVAL_MS
 }
 
 // ── Status ───────────────────────────────────────────────────────────────────
@@ -517,6 +527,10 @@ fam_step :: proc(t: ^Dterm, now: i64) -> (why: string) {
 		return ""
 	}
 	if now < f.step_ms do return ""
+	if fam_agent(t) == .Shell && t.ts.tn.valid { // it quit in between: Return would go to the shell
+		fam_new_process(t)
+		return "no agent is running in it"
+	}
 	if !t.running || f.blocked do return "a question or permission prompt is open"
 	if a := fam_agent(t); (a == .Claude || a == .Codex) && fam_prompt_state(t.ts, 1) == .Menu do return "a question or permission prompt is open"
 	fam_type(t, "\r")

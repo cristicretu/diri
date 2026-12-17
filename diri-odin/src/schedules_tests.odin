@@ -656,6 +656,45 @@ test_sched_persistence_and_replay :: proc(t: ^testing.T) {
 	}
 }
 
+// Moving a schedule to a one-time date, then restarting: the date still fires, once.
+@(test)
+test_sched_new_once_date_survives_restart :: proc(t: ^testing.T) {
+	defer free_all(context.temp_allocator)
+	for compact in ([]bool{false, true}) {
+		dir := scratch_dir(compact ? "redate-c" : "redate")
+		defer os.remove_all(dir)
+		at := utc(2026, 12, 9, 8, 0)
+		{
+			d := test_daemon(dir, utc(2026, 12, 8, 8, 0))
+			defer test_daemon_free(d)
+			_ = op(d, `{"op":"sched_upsert","when":"every day at 9","prompt":"Check CI"}`)
+			d.schedules.now_override = utc(2026, 12, 8, 9, 0)
+			sched_tick(d)
+			finish_thread(d, d.schedules.list[0].runs[0].tid, "All green.", "")
+			d.schedules.now_override += 30
+			sched_tick(d)
+			_ = op(d, fmt.tprintf(`{{"op":"sched_upsert","id":"%s","when":"tomorrow at 8"}}`, d.schedules.list[0].id))
+			testing.expect_value(t, d.schedules.list[0].next_due, at)
+			if compact do testing.expect(t, sched_compact(&d.schedules), "compacts")
+		}
+		{
+			d := test_daemon(dir, utc(2026, 12, 8, 12, 0))
+			defer test_daemon_free(d)
+			s := &d.schedules.list[0]
+			testing.expect_value(t, s.next_due, at)
+			d.schedules.now_override = at
+			sched_tick(d)
+			testing.expect_value(t, len(d.schedules.list[0].runs), 2)
+			testing.expect_value(t, d.schedules.list[0].next_due, 0)
+		}
+		{ // and not again after the next restart
+			d := test_daemon(dir, at + 60)
+			defer test_daemon_free(d)
+			testing.expect_value(t, d.schedules.list[0].next_due, 0)
+		}
+	}
+}
+
 @(test)
 test_sched_daemon_ops_and_state_wire :: proc(t: ^testing.T) {
 	defer free_all(context.temp_allocator)
@@ -783,4 +822,32 @@ test_sched_toggle_persists :: proc(t: ^testing.T) {
 	c2 := Sched_C{id = "diri1-y", paused = true, note = "Paused"}
 	kind2, _ := sched_toggle_plan(&c2)
 	testing.expect_value(t, kind2, Sched_Toggle.Send)
+}
+
+// Half done and waiting for a usage limit to reset is not done.
+@(test)
+test_sched_run_paused_for_a_limit_is_not_done :: proc(t: ^testing.T) {
+	defer free_all(context.temp_allocator)
+	dir := scratch_dir("limit")
+	defer os.remove_all(dir)
+	d := test_daemon(dir, utc(2026, 12, 8, 8, 0))
+	defer test_daemon_free(d)
+	_ = op(d, `{"op":"sched_upsert","when":"every day at 9","prompt":"standup"}`)
+	s := &d.schedules.list[0]
+	d.schedules.now_override = utc(2026, 12, 8, 9, 0)
+	sched_tick(d)
+	finish_thread(d, s.runs[0].tid, "Half way.", "")
+	ti := store_find_thread(&d.state, s.runs[0].tid)
+	d.state.threads[ti].limit.resume_at = utc(2026, 12, 8, 14, 1)
+	d.schedules.now_override = utc(2026, 12, 8, 9, 5)
+	sched_tick(d)
+	testing.expect_value(t, s.runs[0].state, Sched_Run_State.Running)
+	testing.expect_value(t, s.runs[0].result, "")
+
+	d.state.threads[ti].limit.resume_at = 0
+	append(&d.state.threads[ti].messages, Store_Message{text = strings.clone("Finished the rest.")})
+	d.schedules.now_override = utc(2026, 12, 8, 14, 5)
+	sched_tick(d)
+	testing.expect_value(t, s.runs[0].state, Sched_Run_State.Done)
+	testing.expect_value(t, s.runs[0].result, "Finished the rest.")
 }

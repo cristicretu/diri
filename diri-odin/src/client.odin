@@ -5,20 +5,34 @@ import "core:fmt"
 import "core:strings"
 
 Pending_Split_Req :: struct {
-	pending:           bool,
+	at:                i64, // unix seconds
 	direction:         string, // "left", "right", "bottom"
 	session_id:        string,
 	target_session_id: string,
 }
 
 Pending_Tool_Tab_Req :: struct {
-	pending:           bool,
 	kind:              string, // "browser" | "note"
 	url:               string,
 	note_id:           string,
 	title:             string,
 	split:             string, // "none" | "left" | "right" | "bottom"
 	target_session_id: string,
+}
+
+pending_split_destroy :: proc(r: ^Pending_Split_Req) {
+	delete(r.direction)
+	delete(r.session_id)
+	delete(r.target_session_id)
+}
+
+pending_tool_tab_destroy :: proc(r: ^Pending_Tool_Tab_Req) {
+	delete(r.kind)
+	delete(r.url)
+	delete(r.note_id)
+	delete(r.title)
+	delete(r.split)
+	delete(r.target_session_id)
 }
 
 Daemon_Client :: struct {
@@ -35,8 +49,8 @@ Daemon_Client :: struct {
 	events_version:     u64,
 	roster_version:     u64, // Increments ONLY on state/done/split (NOT on streaming text deltas!)
 	streamed_thread_id: string,
-	pending_split:      Pending_Split_Req,
-	pending_tool_tab:   Pending_Tool_Tab_Req,
+	pending_splits:     [dynamic]Pending_Split_Req, // agents' panes, in the order asked (agent_panes_tick)
+	pending_tool_tabs:  [dynamic]Pending_Tool_Tab_Req,
 	provisional:        [dynamic]Provisional_Send, // new sessions shown before the daemon has them (send_instant.odin)
 	on_screen:          proc(tid: string) -> bool, // whose older messages to fetch first
 	history_busy:       bool, // a page is on its way (state_tail.odin)
@@ -58,6 +72,13 @@ daemon_client_init :: proc(c: ^Daemon_Client, sock_path, state_path, log_path: s
 	store_state_init(&c.state)
 }
 
+daemon_client_panes_destroy :: proc(c: ^Daemon_Client) {
+	for &r in c.pending_splits do pending_split_destroy(&r)
+	for &r in c.pending_tool_tabs do pending_tool_tab_destroy(&r)
+	delete(c.pending_splits)
+	delete(c.pending_tool_tabs)
+}
+
 daemon_client_destroy :: proc(c: ^Daemon_Client) {
 	if c.fd >= 0 do diri_fd_close(c.fd)
 	delete(c.sock_path)
@@ -65,15 +86,7 @@ daemon_client_destroy :: proc(c: ^Daemon_Client) {
 	delete(c.log_path)
 	delete(c.rx_buf)
 	delete(c.streamed_thread_id)
-	delete(c.pending_split.direction)
-	delete(c.pending_split.session_id)
-	delete(c.pending_split.target_session_id)
-	delete(c.pending_tool_tab.kind)
-	delete(c.pending_tool_tab.url)
-	delete(c.pending_tool_tab.note_id)
-	delete(c.pending_tool_tab.title)
-	delete(c.pending_tool_tab.split)
-	delete(c.pending_tool_tab.target_session_id)
+	daemon_client_panes_destroy(c)
 	store_state_destroy(&c.state)
 	delete(c.terms_line)
 	events_client_snapshot_destroy(&c.events)
@@ -165,10 +178,107 @@ daemon_client_connect_or_spawn :: proc(c: ^Daemon_Client) -> bool {
 	return true
 }
 
+// Fast zero-alloc parser for canonical daemon streaming deltas:
+//   {"ev":"delta","thread_id":"<id>","msg_idx":<int>,"text":"<str>"}
+// Returns ok=false on any unexpected shape or \uXXXX escape so the caller falls back to json.parse.
+@(private = "file")
+daemon_try_parse_fast_delta :: proc(s: string) -> (tid: string, midx: int, txt: string, ok: bool) {
+	PREFIX :: `{"ev":"delta","thread_id":"`
+	if !strings.has_prefix(s, PREFIX) do return "", -1, "", false
+	i := len(PREFIX)
+	tid_start := i
+	for i < len(s) && s[i] != '"' {
+		if s[i] == '\\' do return "", -1, "", false
+		i += 1
+	}
+	if i >= len(s) do return "", -1, "", false
+	tid = s[tid_start:i]
+	i += 1 // closing '"'
+	MIDX_KEY :: `,"msg_idx":`
+	if !strings.has_prefix(s[i:], MIDX_KEY) do return "", -1, "", false
+	i += len(MIDX_KEY)
+	if i >= len(s) || s[i] < '0' || s[i] > '9' do return "", -1, "", false
+	idx := 0
+	for i < len(s) && s[i] >= '0' && s[i] <= '9' {
+		idx = idx * 10 + int(s[i] - '0')
+		if idx > 1_000_000 do return "", -1, "", false
+		i += 1
+	}
+	TEXT_KEY :: `,"text":"`
+	if !strings.has_prefix(s[i:], TEXT_KEY) do return "", -1, "", false
+	i += len(TEXT_KEY)
+	txt_start := i
+	has_escape := false
+	for i < len(s) {
+		c := s[i]
+		if c == '"' do break
+		if c == '\\' {
+			has_escape = true
+			if i + 1 >= len(s) || s[i + 1] == 'u' do return "", -1, "", false
+			i += 2
+			continue
+		}
+		if c < 0x20 do return "", -1, "", false
+		i += 1
+	}
+	if i + 2 != len(s) || s[i] != '"' || s[i + 1] != '}' do return "", -1, "", false
+	raw_txt := s[txt_start:i]
+	if !has_escape {
+		return tid, idx, raw_txt, true
+	}
+	buf := make([]u8, len(raw_txt), context.temp_allocator)
+	w := 0
+	j := 0
+	for j < len(raw_txt) {
+		c := raw_txt[j]
+		if c == '\\' && j + 1 < len(raw_txt) {
+			j += 1
+			switch raw_txt[j] {
+			case '"':  buf[w] = '"';  w += 1
+			case '\\': buf[w] = '\\'; w += 1
+			case '/':  buf[w] = '/';  w += 1
+			case 'n':  buf[w] = '\n'; w += 1
+			case 'r':  buf[w] = '\r'; w += 1
+			case 't':  buf[w] = '\t'; w += 1
+			case 'b':  buf[w] = '\b'; w += 1
+			case 'f':  buf[w] = '\f'; w += 1
+			case:      return "", -1, "", false
+			}
+		} else {
+			buf[w] = c
+			w += 1
+		}
+		j += 1
+	}
+	return tid, idx, string(buf[:w]), true
+}
+
+@(private = "file")
+daemon_client_apply_delta :: proc(c: ^Daemon_Client, tid: string, midx: int, txt: string) -> bool {
+	if ti := store_find_thread(&c.state, tid); ti >= 0 {
+		th := &c.state.threads[ti]
+		if midx >= 0 && midx < len(th.messages) {
+			store_message_append_text(&th.messages[midx], txt)
+			if c.streamed_thread_id != tid {
+				delete(c.streamed_thread_id)
+				c.streamed_thread_id = strings.clone(tid)
+			}
+			c.dirty_version += 1
+			c.last_line_delta = true
+			return true
+		}
+	}
+	return false
+}
+
 daemon_client_apply_line :: proc(c: ^Daemon_Client, line: string) -> bool {
 	c.last_line_delta = false
 	trimmed := strings.trim_space(line)
 	if len(trimmed) < 2 do return false
+
+	if tid, midx, txt, fast_ok := daemon_try_parse_fast_delta(trimmed); fast_ok {
+		return daemon_client_apply_delta(c, tid, midx, txt)
+	}
 
 	val, err := json.parse(transmute([]u8)trimmed)
 	if err != .None do return false
@@ -188,6 +298,7 @@ daemon_client_apply_line :: proc(c: ^Daemon_Client, line: string) -> bool {
 		if sv, ok := obj["state"]; ok {
 			if sobj, is_so := sv.(json.Object); is_so {
 				client_state_replace(c, sobj) // state_tail.odin
+				store_problems_take(obj) // store_notice.odin
 				send_instant_overlay(c)
 				c.has_state = true
 				c.dirty_version += 1
@@ -212,20 +323,7 @@ daemon_client_apply_line :: proc(c: ^Daemon_Client, line: string) -> bool {
 		tid := json_obj_str(obj, "thread_id", "")
 		midx := json_obj_int(obj, "msg_idx", -1)
 		txt := json_obj_str(obj, "text", "")
-		if ti := store_find_thread(&c.state, tid); ti >= 0 {
-			th := &c.state.threads[ti]
-			if midx >= 0 && midx < len(th.messages) {
-				m := &th.messages[midx]
-				combined := strings.concatenate({m.text, txt})
-				delete(m.text)
-				m.text = combined
-				delete(c.streamed_thread_id)
-				c.streamed_thread_id = strings.clone(tid)
-				c.dirty_version += 1
-				c.last_line_delta = true
-				return true
-			}
-		}
+		if daemon_client_apply_delta(c, tid, midx, txt) do return true
 
 	case "replace_text":
 		tid := json_obj_str(obj, "thread_id", "")
@@ -336,15 +434,12 @@ daemon_client_apply_line :: proc(c: ^Daemon_Client, line: string) -> bool {
 		sid := json_obj_str(obj, "session_id", "")
 		tsid := json_obj_str(obj, "target_session_id", "")
 		if len(sid) > 0 {
-			delete(c.pending_split.direction)
-			delete(c.pending_split.session_id)
-			delete(c.pending_split.target_session_id)
-			c.pending_split = Pending_Split_Req{
-				pending           = true,
+			append(&c.pending_splits, Pending_Split_Req{
+				at                = diri_now_unix(),
 				direction         = strings.clone(dir),
 				session_id        = strings.clone(sid),
 				target_session_id = strings.clone(tsid),
-			}
+			})
 			c.dirty_version += 1
 			c.roster_version += 1
 			return true
@@ -379,21 +474,14 @@ daemon_client_apply_line :: proc(c: ^Daemon_Client, line: string) -> bool {
 		split := json_obj_str(obj, "split", "right")
 		tsid := json_obj_str(obj, "target_session_id", "")
 		if kind == "browser" || kind == "note" {
-			delete(c.pending_tool_tab.kind)
-			delete(c.pending_tool_tab.url)
-			delete(c.pending_tool_tab.note_id)
-			delete(c.pending_tool_tab.title)
-			delete(c.pending_tool_tab.split)
-			delete(c.pending_tool_tab.target_session_id)
-			c.pending_tool_tab = Pending_Tool_Tab_Req{
-				pending           = true,
+			append(&c.pending_tool_tabs, Pending_Tool_Tab_Req{
 				kind              = strings.clone(kind),
 				url               = strings.clone(url),
 				note_id           = strings.clone(nid),
 				title             = strings.clone(title),
 				split             = strings.clone(split),
 				target_session_id = strings.clone(tsid),
-			}
+			})
 			c.dirty_version += 1
 			c.roster_version += 1
 			return true
@@ -401,6 +489,12 @@ daemon_client_apply_line :: proc(c: ^Daemon_Client, line: string) -> bool {
 
 	case "agent_event":
 		if agent_events_ingest_wire(obj) {
+			c.dirty_version += 1
+			return true
+		}
+
+	case "tool_detail":
+		if tool_detail_ingest_wire(obj) {
 			c.dirty_version += 1
 			return true
 		}
@@ -491,7 +585,33 @@ daemon_client_wait_initial_state :: proc(c: ^Daemon_Client, timeout_ms: int = 80
 	return c.has_state
 }
 
-daemon_client_send_prompt :: proc(c: ^Daemon_Client, thread_id: string, group_idx: int, model_id, prompt, cwd: string, attachments: []string = nil, mode: string = "auto", effort: Effort_Level = .Default, remote: Remote_Chat_Target = {}, msg_id: string = "") -> bool {
+daemon_client_prewarm :: proc(c: ^Daemon_Client, thread_id: string, group_idx: int, model_id, cwd: string, effort: Effort_Level, perm: Perm_Mode) -> bool {
+	if !c.connected || len(thread_id) == 0 do return false
+	sb := strings.builder_make(context.temp_allocator)
+	strings.write_string(&sb, `{"op":"prewarm","thread_id":`)
+	json_write_str(&sb, thread_id)
+	fmt.sbprintf(&sb, `,"group_idx":%d,"model_id":`, group_idx)
+	json_write_str(&sb, model_id)
+	strings.write_string(&sb, `,"cwd":`)
+	json_write_str(&sb, cwd)
+	if effort != .Default {
+		strings.write_string(&sb, `,"effort":`)
+		json_write_str(&sb, effort_wire(effort))
+	}
+	if perm != .Unset {
+		strings.write_string(&sb, `,"perm_mode":`)
+		json_write_str(&sb, perm_mode_wire(perm))
+	}
+	strings.write_byte(&sb, '}')
+	return daemon_client_write_line(c, strings.to_string(sb))
+}
+
+daemon_client_prewarm_cancel :: proc(c: ^Daemon_Client) -> bool {
+	if !c.connected do return false
+	return daemon_client_write_line(c, `{"op":"prewarm_cancel"}`)
+}
+
+daemon_client_send_prompt :: proc(c: ^Daemon_Client, thread_id: string, group_idx: int, model_id, prompt, cwd: string, attachments: []string = nil, mode: string = "auto", effort: Effort_Level = .Default, remote: Remote_Chat_Target = {}, msg_id: string = "", queue_before: string = "") -> bool {
 	if len(thread_id) == 0 do analytics_record_chat(model_id) // a new chat session (analytics.odin)
 	// The prompt is on disk before it leaves the app (thread_journal.odin). A caller passing
 	// `msg_id` journaled it already, at Enter.
@@ -519,6 +639,10 @@ daemon_client_send_prompt :: proc(c: ^Daemon_Client, thread_id: string, group_id
 	if effort != .Default {
 		strings.write_string(&sb, ",\"effort\":")
 		json_write_str(&sb, effort_wire(effort))
+	}
+	if len(queue_before) > 0 { // an edited queued message goes back to its place (followup_queue.odin)
+		strings.write_string(&sb, ",\"queue_before\":")
+		json_write_str(&sb, queue_before)
 	}
 	remote_chat_target_write(&sb, remote)
 	perm_ui_write_send(&sb, c, thread_id) // approvals_ui.odin: mode picked on the home composer

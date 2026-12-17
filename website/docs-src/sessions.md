@@ -50,9 +50,11 @@ Hold <kbd>⌘</kbd> and click rows to select them, or hold <kbd>⇧</kbd> for a 
 
 ## Splits
 
-Press <kbd>⌘</kbd><kbd>D</kbd> to split to the right and <kbd>⇧</kbd><kbd>⌘</kbd><kbd>D</kbd> to split below. You can also drag a row onto the left or right half of the window. A split holds up to six sessions: chats, terminals, notes and browser pages in any mix.
+Press <kbd>⌘</kbd><kbd>D</kbd> to split to the right and <kbd>⇧</kbd><kbd>⌘</kbd><kbd>D</kbd> to split below. <kbd>⌘</kbd><kbd>J</kbd> adds a terminal to the right. You can also drag a row from the sidebar onto any side of any part, or onto the window's edge to place it along the whole split. <kbd>Esc</kbd> cancels the drag. A split holds up to six sessions: chats, terminals, notes and browser pages in any mix.
 
 Drag a divider to resize, and double-click it to make the sizes equal. <kbd>⌘</kbd><kbd>[</kbd> and <kbd>⌘</kbd><kbd>]</kbd> move between the parts.
+
+To close the session in a part, press <kbd>⌘</kbd><kbd>W</kbd>, middle-click its title, or click the ✕ on its row in the sidebar. <kbd>⇧</kbd><kbd>⌘</kbd><kbd>T</kbd> brings it back in the same place. To take it out and keep it open, right-click its row and choose **Remove from split**.
 
 ## Sessions started by an agent
 

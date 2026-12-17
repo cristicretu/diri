@@ -1,8 +1,11 @@
 package diri
 
+import "base:runtime"
 import "core:encoding/json"
 import "core:fmt"
+import "core:os"
 import "core:strings"
+import "core:sync"
 import "core:testing"
 
 // ── Group chat ordering under interleaved fake streams ───────────────────────
@@ -254,22 +257,6 @@ test_group_reply_heads_name_blocks :: proc(t: ^testing.T) {
 	testing.expect(t, reply_head_key(1, .Named) != reply_head_key(1, .Switch))
 }
 
-@(test)
-test_group_anchor_keeps_reading_position :: proc(t: ^testing.T) {
-	c: Chat_Height_Cache
-	defer chat_height_cache_destroy(&c)
-	chat_height_cache_bind(&c, "p", 3)
-	chat_height_cache_put(&c, 0, 11, 200, 180)
-	off: f32 = 900
-	// Block entirely above the viewport grew by 40: offset follows, later content stays put.
-	testing.expect_value(t, group_anchor_adjust(&c, 0, 240, -500, 100, &off, false), f32(-40))
-	testing.expect_value(t, off, f32(940))
-	// Following the bottom, or a block reaching into the viewport: no adjustment.
-	testing.expect_value(t, group_anchor_adjust(&c, 0, 260, -500, 100, &off, true), f32(0))
-	testing.expect_value(t, group_anchor_adjust(&c, 0, 260, 0, 100, &off, false), f32(0))
-	testing.expect_value(t, off, f32(940))
-}
-
 // Replies from sessions an agent tagged reach that agent with its next turn; the person's own tags
 // only show in the chat.
 @(test)
@@ -358,4 +345,85 @@ test_task_owner :: proc(t: ^testing.T) {
 	testing.expect_value(t, th.task_by, "P")
 	group_task_from(&th, "") // the person
 	testing.expect_value(t, th.task_by, "")
+}
+
+// A running sub-session opened by the parent (not @tagged) must not draw a loading bubble or add
+// height to the parent's transcript; only a tagged child's pending block shows there.
+@(test)
+test_untagged_child_loading_stays_out_of_parent_chat :: proc(t: ^testing.T) {
+	sync.mutex_lock(&g_dterm_test_mu)
+	defer sync.mutex_unlock(&g_dterm_test_mu)
+	defer free_all(context.temp_allocator)
+	context.allocator = runtime.default_allocator()
+	saved := test_home_save()
+	defer test_home_restore(saved)
+	home := fmt.aprintf("%s/../build/test-homes/untagged-child-%d", #directory, os.get_pid())
+	wl_remove_tree(home)
+	_ = os.make_directory_all(fmt.tprintf("%s/.diri-odin", home))
+	defer {wl_remove_tree(home); delete(home)}
+	diri_os_wake_owner_only(true)
+	os.set_env("HOME", home)
+	defer {
+		diri_os_wake_owner_only(false)
+		store_state_destroy(&g_app.client.state)
+		g_app.client.state = {}
+		g_app.client.has_state = false
+		chat_height_cache_destroy(&g_app.chat_h_cache)
+		g_app.chat_h_cache = {}
+	}
+	if !testing.expect(t, diri_os_headless_init(2.0, 1.0), "Metal headless") do return
+
+	state_json := fmt.tprintf(
+		`{{"version":1,"prefs":{{"onboarding_completed":true,"dark_mode":true,"alerts_on":false,"sounds_on":false,"default_model":"gemini-4-neon-high"}},"groups":[{{"name":"dirijor","path":"%s"}}],"threads":[` +
+		`{{"id":"t-parent","group_idx":0,"title":"Parent","cwd":"%s","model_id":"gemini-4-neon-high","running":false,"updated_at":2,"messages":[{{"from_user":true,"model_id":"gemini-4-neon-high","text":"Open a sub-session","steps":[]}},{{"from_user":false,"model_id":"gemini-4-neon-high","text":"Opened legal side.","steps":[]}}]}},` +
+		`{{"id":"t-child","parent_id":"t-parent","group_idx":0,"title":"legal side","cwd":"%s","model_id":"gemini-4-neon-high","running":true,"updated_at":3,"messages":[{{"from_user":true,"model_id":"gemini-4-neon-high","text":"Do the work","steps":[]}},{{"from_user":false,"model_id":"gemini-4-neon-high","text":"","steps":["Read bench/excalidraw_arch_demo.py"]}}]}}]}}`,
+		home, home, home,
+	)
+	path := fmt.tprintf("%s/.diri-odin/state.json", home)
+	if !testing.expect(t, os.write_entire_file(path, transmute([]u8)state_json) == nil) do return
+
+	app_init()
+	store_state_destroy(&g_app.client.state)
+	if !testing.expect(t, store_state_load(path, &g_app.client.state)) do return
+	g_app.client.has_state = true
+	sync_app_from_daemon(&g_app)
+	g_app.onboarding.active = false
+	g_app.ui_view.path = ""
+	select_agent(&g_app, find_agent_idx_by_id(&g_app, "t-parent"))
+
+	frame_one :: proc() {
+		qcap, qc: i32
+		quads := diri_os_headless_quad_buf(&qcap)
+		bg, ime: [4]f32
+		dark: bool
+		diri_os_headless_frame_tick()
+		_ = app_frame(nil, 0, 1440, 900, 1.0 / 60, quads, qcap, &qc, &bg, &dark, &ime)
+	}
+
+	// 1. Untagged running child: no typing bubble hit, no extra height vs idle child.
+	frame_one()
+	frame_one()
+	running_h := g_app.chat_scroll.content_h
+	testing.expect_value(t, g_app.reply_hit_count, 0)
+
+	ci := store_find_thread(&g_app.client.state, "t-child")
+	pi := store_find_thread(&g_app.client.state, "t-parent")
+	th := theme_build(.Neutral, true, false)
+	sm := size_metrics(g_app.size_tier)
+	code_lines: [1]string
+	measured_running := measure_chat_content_height(&g_app, &g_app.agents[g_app.active_agent], &g_app.client.state.threads[pi], 680.0, sm, &th, false, code_lines[:], g_app.reply_inset)
+
+	g_app.client.state.threads[ci].running = false
+	frame_one()
+	idle_h := g_app.chat_scroll.content_h
+	measured_idle := measure_chat_content_height(&g_app, &g_app.agents[g_app.active_agent], &g_app.client.state.threads[pi], 680.0, sm, &th, false, code_lines[:], g_app.reply_inset)
+	testing.expectf(t, abs(running_h - idle_h) < 0.5, "untagged running child must not change parent height (%.1f vs %.1f)", running_h, idle_h)
+	testing.expectf(t, abs(measured_running - measured_idle) < 0.5, "untagged running child must not change measured height (%.1f vs %.1f)", measured_running, measured_idle)
+
+	// 2. Tagged child (pending block in parent): its loading state IS shown in the parent.
+	g_app.client.state.threads[ci].running = true
+	group_post_block(&g_app.client.state.threads[pi], "t-child", "gemini-4-neon-high", "You", "check", 0)
+	frame_one()
+	testing.expect_value(t, g_app.reply_hit_count, 1)
+	testing.expect(t, g_app.chat_scroll.content_h > idle_h + 20.0, "tagged pending block draws in parent")
 }

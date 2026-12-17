@@ -1,16 +1,16 @@
 package diri
 
 // The composer's settings row, under the box (composer_split.odin):
-//   [model ▾] [permissions ▾] [schedule chip ✕] .............. [meter] [+] [🎤]
+//   [model ▾] [permissions ▾] [schedule chip] .............. [meter] [+] [🎤]
 //
 // The model chip, "+" and mic are placed by draw_ff_input_message; the meter sits to the left of
 // them, and the items between share the span that is left, giving way in this order when short:
-//   1. the schedule chip drops "· next …", then ellipsizes down to its minimum width;
+//   1. the schedule chip drops to its short label, then ellipsizes down to its minimum width;
 //   2. the permission control shrinks to its mode's icon;
 //   3. the context meter goes;
-//   4. the chip shrinks to its clock and ✕ (the tooltip says the rest);
-//   5. the permission control goes. The chip never does: it is what says Return schedules
-//      instead of sending, and its ✕ is the way out.
+//   4. the chip shrinks to its compact form (clock only when unarmed, clock and ✕ when armed);
+//   5. the permission control goes. The chip never does: when armed it shows Return will schedule
+//      instead of sending and keeps ✕ reachable; when unarmed it stays available to opt in.
 
 FOOTER_GAP      :: f32(6)
 FOOTER_CHIP_MIN :: f32(104)
@@ -44,9 +44,10 @@ Footer_In :: struct {
 	meter_w:      f32, // 0 = no meter
 	perm_w:       f32, // 0 = no permission control
 	perm_icon_w:  f32,
-	chip_full_w:  f32, // 0 = no chip
-	chip_short_w: f32,
-	chip_h:       f32,
+	chip_full_w:    f32, // 0 = no chip
+	chip_short_w:   f32,
+	chip_compact_w: f32, // 0 = FOOTER_CHIP_COMPACT_W
+	chip_h:         f32,
 }
 
 Footer_Out :: struct {
@@ -97,7 +98,7 @@ composer_footer_layout :: proc(in_: Footer_In) -> (out: Footer_Out) {
 		case .Full:  cw = in_.chip_full_w
 		case .Short: cw = in_.chip_short_w
 		case .Fit:   cw = min(in_.chip_short_w, room)
-		case .Compact: cw = FOOTER_CHIP_COMPACT_W
+		case .Compact: cw = in_.chip_compact_w > 0 ? in_.chip_compact_w : FOOTER_CHIP_COMPACT_W
 		}
 		if chip != .Hidden {
 			if cw > room || (chip == .Fit && cw < min(FOOTER_CHIP_MIN, in_.chip_short_w)) do continue
@@ -119,7 +120,7 @@ composer_footer_draw :: proc(dl: ^Draw_List, app: ^App_State, mode_r, comp_r: Re
 	}
 	meter_t := is_home ? nil : live
 	_, perm_lbl := perm_ui_label(app, live, prov)
-	chip_full, chip_short, chip_ok := sched_chip_texts(app)
+	chip_full, chip_short, chip_armed, chip_ok := sched_chip_texts(app)
 	meta_right := g_composer_footer.meta_right_x
 	if meta_right <= mode_r.x + mode_r.w || meta_right > comp_r.x + comp_r.w {
 		meta_right = comp_r.x + comp_r.w - 8
@@ -140,12 +141,13 @@ composer_footer_draw :: proc(dl: ^Draw_List, app: ^App_State, mode_r, comp_r: Re
 		chip_h      = 22,
 	}
 	if chip_ok {
-		in_.chip_full_w = sched_chip_w(chip_full)
-		in_.chip_short_w = sched_chip_w(chip_short)
+		in_.chip_full_w = sched_chip_w(chip_full, chip_armed)
+		in_.chip_short_w = sched_chip_w(chip_short, chip_armed)
+		in_.chip_compact_w = chip_armed ? FOOTER_CHIP_COMPACT_W : SCHED_CHIP_COMPACT_OFF
 	}
 	out := composer_footer_layout(in_)
 	prompt_stash_footer_draw(dl, app, stash_r, th, mx, my, blocked)
 	draw_context_meter(dl, out.meter, meter_t, th)
 	perm_ui_draw_control(dl, app, out.perm, out.perm_mode == .Icon, live, prov, th, mx, my, blocked)
-	sched_draw_chip(dl, out.chip, out.chip_mode == .Full ? chip_full : chip_short, out.chip_mode == .Compact, th, mx, my, blocked)
+	sched_draw_chip(dl, out.chip, out.chip_mode == .Full ? chip_full : chip_short, chip_full, out.chip_mode, chip_armed, th, mx, my, blocked)
 }

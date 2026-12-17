@@ -49,7 +49,7 @@ test_state_tail_app_matches_daemon :: proc(t: ^testing.T) {
 	daemon_client_init(&c, "", "", "")
 	defer daemon_client_destroy(&c)
 	for ti in 0 ..< 6 {
-		th := Store_Thread{id = fmt.aprintf("t%d", ti), title = strings.clone("Chat"), model_id = strings.clone("claude-opus-5-5"), live_from = -1, steer_ok = true}
+		th := Store_Thread{id = fmt.aprintf("t%d", ti), title = strings.clone("Chat"), model_id = strings.clone("claude-opus-5-5"), group_idx = -1, live_from = -1, steer_ok = true}
 		for i in 0 ..< ti * 20 do append(&th.messages, st_msg(i % 2 == 0, i, 20 + (i * 37) % 400))
 		append(&d.state.threads, th)
 	}

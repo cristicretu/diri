@@ -33,6 +33,7 @@ Steer_Way :: enum u8 {
 	Claude_Stdin,
 	Codex_Turn,
 	Acp_Prompt,
+	Pi_Rpc,
 }
 
 // How a message reaches a running agent of this kind. A new provider is .None until proven.
@@ -42,6 +43,7 @@ steer_way :: proc(p: Agent_Provider, model_id: string, remote: bool) -> Steer_Wa
 	case .Codex:  return remote ? .None : .Codex_Turn // hosts run `codex exec`, without stdin
 	case .Gemini: return remote ? .None : .Acp_Prompt // hosts run `agy -p`
 	case .Acp:
+		if pi_is_model(model_id) && !remote do return .Pi_Rpc
 		if m, ok := acp_manifest_for_model(model_id); ok && m.steer && !remote do return .Acp_Prompt
 	}
 	return .None
@@ -206,6 +208,7 @@ live_same_agent :: proc(way: Steer_Way, from, to: Model_Spec, main_busy: bool) -
 		return true
 	case .Codex_Turn:   return !main_busy || from.id == to.id
 	case .Acp_Prompt:   return from.id == to.id && from.effort == to.effort
+	case .Pi_Rpc:       return from.id == to.id && from.effort == to.effort
 	}
 	return false
 }
@@ -224,6 +227,7 @@ live_takes_input :: proc(th: ^Store_Thread, job: ^Daemon_Job, spec: Model_Spec, 
 	case .Claude_Stdin: return true
 	case .Codex_Turn:   return codex_server_takes_input(job)
 	case .Acp_Prompt:   return acp_takes_input(job)
+	case .Pi_Rpc:       return pi_takes_input(job)
 	}
 	return false
 }
@@ -238,6 +242,7 @@ live_choose :: proc(d: ^Daemon, th: ^Store_Thread, spec: Model_Spec, cwd: string
 // What the apps see besides `running` (the main agent is in a turn). Derived, never stored.
 live_sync_thread :: proc(d: ^Daemon, th: ^Store_Thread) {
 	th.background, th.live_ok, th.steer_ok, th.live_from = false, false, true, -1
+	th.queue_held = daemon_queue_held(d, th) // followup_queue.odin
 	ji := daemon_find_job(d, th.id)
 	if ji < 0 do return
 	job := &d.jobs[ji]
@@ -306,7 +311,7 @@ send_wants_steer :: proc(d: ^Daemon, mode: string) -> bool {
 	case "queue": return false
 	case "steer": return true
 	}
-	return d.state.prefs.followup_mode == 1
+	return d.state.prefs.followup_mode == .Steer
 }
 
 // The one way a message for an existing thread leaves. `steer`: don't wait for the turn to end.
@@ -314,6 +319,7 @@ daemon_submit :: proc(
 	d: ^Daemon, tidx: int, spec: Model_Spec, prompt, cwd: string, atts: []string,
 	steer := false, is_new := false, by := "", cli_prompt := "",
 	prompt_at := -1, // answers a reply already in the chat (daemon_relay_turn, group_chat.odin)
+	before := "", // if it has to wait: in front of this queued message (followup_queue.odin)
 ) -> Send_Choice {
 	if len(by) == 0 && prompt_at < 0 do d.state.threads[tidx].relay_held = false // the person (or a schedule) speaks again
 	th := &d.state.threads[tidx]
@@ -321,6 +327,9 @@ daemon_submit :: proc(
 	cli_prompt := cli_prompt
 	if prompt_at < 0 && len(cli_prompt) == 0 && group_relative(d, th, by) do cli_prompt = fam_frame_message(.Message, fam_session_title(d, by), by, prompt)
 	choice := live_choose(d, th, spec, cwd, steer)
+	if steer || choice == .Live {
+		reflex_sidecar_abort_for_thread(th.id)
+	}
 	turn_by := fam_turn_by(d, th, by, steer)
 	// Replies posted here for this agent go in front of what it is sent (group_chat.odin).
 	relayed := prompt_at >= 0 ? prompt : group_relay_prompt(&d.state, tidx, len(cli_prompt) > 0 ? cli_prompt : prompt)
@@ -337,7 +346,7 @@ daemon_submit :: proc(
 	}
 	if choice == .Queue {
 		if prompt_at >= 0 do return choice // never queued: daemon_relay_pump tries again when the turn ends
-		_ = daemon_enqueue_message(d, tidx, spec, prompt, cwd, atts, by)
+		_ = daemon_enqueue_message(d, tidx, spec, prompt, cwd, atts, by, steer && len(by) == 0, before)
 	} else {
 		if prompt_at < 0 do group_task_from(th, by)
 		group_relay_taken(&d.state, th.id)
@@ -375,6 +384,10 @@ live_send :: proc(d: ^Daemon, tidx: int, spec: Model_Spec, prompt, cwd: string, 
 		sent = codex_server_live_send(job, &m, live_unread(job) > 0 || !l.idle)
 	case .Acp_Prompt:
 		m.key, sent = acp_live_send(job, cli)
+	case .Pi_Rpc:
+		m.text = strings.clone(cli)
+		m.images = pi_pack_images(atts)
+		sent = pi_live_send(job, &m, live_unread(job) > 0 || !l.idle)
 	}
 	if !sent {
 		live_msg_destroy(&m)
@@ -414,6 +427,7 @@ live_point_at :: proc(d: ^Daemon, th: ^Store_Thread, job: ^Daemon_Job, idx: int)
 	live_empty_message(&th.messages[idx])
 	codex_server_new_turn(job)
 	acp_new_turn(job)
+	pi_new_turn(job)
 	journal_daemon_turn_open(d, th, idx)
 	cua_turn_begin(job, job.live.effort)
 	if len(job.remote_host) == 0 && idx > 0 && th.messages[idx - 1].from_user {
@@ -562,6 +576,7 @@ live_settle :: proc(d: ^Daemon, job: ^Daemon_Job, next_is_new: bool) {
 live_finish :: proc(d: ^Daemon, job: ^Daemon_Job) -> (drain_tid: string) {
 	acp_job_withdraw(d, job)
 	codex_server_job_withdraw(d, job)
+	pi_job_withdraw(d, job)
 	checkpoint_turn_end(job.thread_id) // subagents may have edited files since
 	tidx := store_find_thread(&d.state, job.thread_id)
 	if tidx < 0 do return ""
@@ -614,12 +629,13 @@ live_tick :: proc(d: ^Daemon, job: ^Daemon_Job) {
 		switch l.way {
 		case .Claude_Stdin: done = l.bg == 0
 		case .Codex_Turn:   done = len(l.children) == 0 && (job.codex == nil || job.codex.sample_id == 0)
-		case .Acp_Prompt, .None: // its open request says when
+		case .Acp_Prompt, .Pi_Rpc, .None: // its open request says when
 		}
 		if done do l.idle_ms = now
 	}
 	if l.idle_ms > 0 && job.stdin_fd > 0 && now - l.idle_ms >= (l.await_suggestion ? 5000 : LIVE_IDLE_CLOSE_MS) {
 		if job.codex != nil do codex_server_close(job)
+		else if job.pi != nil do pi_close(job)
 		else do ask_job_close_stdin(job)
 		daemon_broadcast_state(d)
 	}

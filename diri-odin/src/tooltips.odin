@@ -134,10 +134,10 @@ tip_frame_end :: proc(now, dt: f32, pressed: bool) -> bool {
 		t.sc_n = copy(t.sc[:], t.cand_sc)
 		t.anchor = t.cand_r
 		t.vis.target = 1
-		if t.m.instant do t.vis.value = 1
+		if t.m.instant do t.vis = spring_init(1)
 	} else {
 		t.vis.target = 0
-		if pressed || t.m.hover_id != 0 do t.vis.value = 0 // pressed, or waiting on a new control: gone now
+		if pressed || t.m.hover_id != 0 do t.vis = spring_init(0) // pressed, or waiting on a new control: gone now
 	}
 	return spring_step(&t.vis, dt, 0.09)
 }
@@ -249,6 +249,8 @@ tips_composer :: proc(app: ^App_State, attach_r, mode_r, send_r: Rect, comp: Com
 	has_draft := app.composer_field.len > 0 || app.composer_field.marked_len > 0 || len(app.composer_attachments) > 0
 	if comp.stop && !has_draft {
 		tip(send_r, tr(loc, .Tip_Stop), "Esc")
+	} else if has_draft && sched_composer_is_armed(app) {
+		tip(send_r, "Schedule", "↵")
 	} else if comp.busy && has_draft {
 		tip(send_r, tr(loc, comp.mode == .Steer ? .Tip_Steer : .Tip_Queue), "↵")
 	} else {
@@ -257,8 +259,8 @@ tips_composer :: proc(app: ^App_State, attach_r, mode_r, send_r: Rect, comp: Com
 	fh := &app.composer_followup_hit
 	for i in 0 ..< fh.row_count {
 		row := fh.rows[i]
-		tip(row.steer_r, tr(loc, comp.busy ? .Tip_Steer : .Tip_Send), "", i)
-		tip(row.edit_r, tr(loc, .Tip_Edit), "", i)
+		text_w := (row.steer_r.w > 0 ? row.steer_r.x : row.remove_r.x) - row.row_r.x
+		if row.remove_r.w > 0 do tip(Rect{row.row_r.x, row.row_r.y, text_w, row.row_r.h}, tr(loc, .Tip_Edit), "", i)
 		tip(row.remove_r, tr(loc, .Tip_Remove), "", i)
 	}
 	ah := &app.composer_att_hit

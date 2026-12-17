@@ -7,6 +7,9 @@ const reach = (el, play, threshold = .45) => {
   const seen = new IntersectionObserver(([entry]) => { if (entry.isIntersecting) { seen.disconnect(); play(); } }, { threshold });
   seen.observe(el);
 };
+// Uneven but the same on every visit: 0 to 1 from two whole numbers (lowbias32, from Chris Wellons’ hash-prospector).
+const lowbias32 = n => { n = Math.imul((n >>> 16) ^ n, 0x21f0aaad); n = Math.imul((n >>> 15) ^ n, 0xd35a2d97); return (n >>> 15) ^ n; };
+const hash2 = (a, b) => (lowbias32(lowbias32(a) ^ b) >>> 0) / 0x100000000;
 
 // A session row shows one state at a time, as in the app: needs you, working, finished, or how long ago.
 const setState = (slot, state) => {
@@ -53,12 +56,17 @@ if (!still) {
 // The chat. The first message writes and sends itself. The second waits for you.
 const chat = $('[data-chat]'), thread = $('.thread > div', chat), draft = $('[data-draft]', chat), send = $('[data-send]', chat), composer = draft.parentElement;
 const EASE = 'cubic-bezier(.16, 1, .3, 1)';
-const push = el => {
-  const before = thread.offsetHeight;
-  thread.append(el);
-  const by = thread.offsetHeight - before;
-  return thread.animate({ transform: [`translateY(${by}px)`, 'none'] }, { duration: 520, easing: EASE });
-};
+// A message makes the thread taller. The browser says by how much after its own layout and before it draws,
+// so the thread can start lower and rise without ever being measured mid-change.
+let tall = 0, landed = null;
+new ResizeObserver(([{ borderBoxSize: [{ blockSize }] }]) => {
+  const by = blockSize - tall, then = landed;
+  tall = blockSize; landed = null;
+  if (!then) return;
+  then(by);
+  thread.animate({ transform: [`translateY(${by}px)`, 'none'] }, { duration: 520, easing: EASE });
+}).observe(thread);
+const push = (el, parent = thread, then = () => {}) => { landed = then; parent.append(el); };
 const type = async bubble => {
   const [pill, rest] = [$('.pill', bubble).cloneNode(true), bubble.lastChild.textContent], name = pill.textContent;
   composer.classList.add('typing');
@@ -71,13 +79,14 @@ const type = async bubble => {
   send.disabled = false;
 };
 const deliver = async (bubble, reply) => {
-  send.disabled = true;
   const from = $('.pill', draft).getBoundingClientRect();
+  send.disabled = true;
   composer.classList.remove('typing');
   draft.innerHTML = '<span class="hint">Message…</span>';
-  const rise = push(bubble); rise.pause();
-  const to = $('.pill', bubble).getBoundingClientRect(); rise.play();
-  bubble.animate({ transform: [`translate(${from.left - to.left}px, ${from.top - to.top}px)`, 'none'], backgroundColor: ['transparent', getComputedStyle(bubble).backgroundColor] }, { duration: 520, easing: EASE });
+  push(bubble, thread, by => {
+    const to = $('.pill', bubble).getBoundingClientRect();
+    bubble.animate([{ transform: `translate(${from.left - to.left}px, ${from.top - to.top - by}px)`, backgroundColor: 'transparent' }, {}], { duration: 520, easing: EASE });
+  });
   await wait(700);
   const who = $('.who', reply), [head, body] = [who.lastChild, reply.lastElementChild], worked = head.data;
   body.remove(); head.data = 'Working'; who.insertAdjacentHTML('beforeend', '<span class="state"></span>'); setState($('.state', who), 'working');
@@ -87,8 +96,7 @@ const deliver = async (bubble, reply) => {
   let count = 0;
   const words = node => node.nodeType === 3 ? node.data.split(/(?<= )/).map(word => { const one = document.createElement('span'); one.className = 'word'; one.style.setProperty('--i', count++); one.textContent = word; return one; }) : (node.classList.add('word'), node.style.setProperty('--i', count++), [node]);
   body.replaceChildren(...[...body.childNodes].flatMap(words));
-  const before = thread.offsetHeight; reply.append(body);
-  thread.animate({ transform: [`translateY(${thread.offsetHeight - before}px)`, 'none'] }, { duration: 520, easing: EASE });
+  push(body, reply);
   await wait(count * 34 + 400);
 };
 if (!still) {
@@ -132,25 +140,25 @@ if (!still) {
 // The sheet. Claude glides to the next empty cell, clicks, and types, on Diri’s own spring (stiffness 300, damping 30).
 const desk = $('[data-desk]');
 const SPRING = `linear(${Array.from({ length: 31 }, (_, i) => { const t = i / 30 * .45, w = 8.66; return (i === 30 ? 1 : 1 - Math.exp(-15 * t) * (Math.cos(w * t) + 15 / w * Math.sin(w * t))).toFixed(4); }).join()})`;
-const seenNow = el => { const box = el.getBoundingClientRect(); return !document.hidden && box.bottom > 0 && box.top < innerHeight; };
+let deskInView = false;
+new IntersectionObserver(([entry]) => { deskInView = entry.isIntersecting; }).observe(desk);
 const fillIn = async (name, pause) => {
-  const hand = $(`[data-pointer="${name}"]`, desk), cells = $$(`[data-by="${name}"]`, desk), words = cells.map(cell => cell.textContent);
+  const hand = $(`[data-pointer="${name}"]`, desk), ring = $('i', hand), cells = $$(`[data-by="${name}"]`, desk), words = cells.map(cell => cell.textContent);
   let at = null;
   for (;;) {
-    for (const cell of cells) cell.textContent = '';
+    for (const cell of cells) { cell.textContent = ''; cell.classList.remove('hit'); }
     await wait(pause);
     for (const [i, cell] of cells.entries()) {
-      while (!seenNow(desk)) await wait(400);
+      while (document.hidden || !deskInView) await wait(400);
       const box = cell.getBoundingClientRect(), base = desk.getBoundingClientRect();
       const to = `translate(${box.left - base.left + box.width * ((box.width < 150 ? .66 : .34) + .12 * (i * 7 % 5) / 5)}px, ${box.top - base.top + box.height * .55}px)`;
       if (at) hand.animate({ transform: [at, to] }, { duration: 450, easing: SPRING });
       hand.style.transform = at = to; hand.classList.add('on');
       await wait(430);
-      hand.classList.remove('click'); void hand.offsetWidth; hand.classList.add('click'); cell.classList.add('hit');
+      ring.animate({ opacity: [.9, 0], scale: [.3, 1.4] }, { duration: 280, easing: 'ease-out' }); cell.classList.add('hit');
       await wait(240);
-      for (const letter of words[i]) { cell.textContent += letter; await wait(55 + 40 * Math.random()); }
+      for (const [j, letter] of [...words[i]].entries()) { cell.textContent += letter; await wait(55 + 40 * hash2(i + 1, j)); }
       await wait(260 + pause * .4);
-      cell.classList.remove('hit');
     }
     await wait(1200); hand.classList.remove('on'); at = null;
     await wait(6000);
@@ -162,11 +170,11 @@ if (!still) fillIn('claude', 300);
 const day = $('[data-day]'), now = $('.now', day), clock = $('output', now), ticks = $$('.ticks i', day);
 const runs = $$('.runs li').map(li => ({ li, from: li.dataset.at * 60, long: +li.dataset.for, when: $('.when', li), said: '' }));
 const hhmm = m => `${Math.floor(m / 60) % 24}:${String(Math.floor(m % 60)).padStart(2, '0')}`;
-let minute = 510, aim = 510, held = 0, last = 0, ticking = 0;
+let minute = 510, aim = 510, said = '', held = still, resume = 0, inView = false, frame = 0, last = 0;
 const drawDay = () => {
-  const t = minute / 1440;
-  now.style.left = `${t * 100}%`; now.style.setProperty('--t', t); clock.value = hhmm(minute);
-  day.setAttribute('aria-valuenow', Math.round(minute)); day.setAttribute('aria-valuetext', hhmm(minute));
+  now.style.setProperty('--t', minute / 1440);
+  const time = hhmm(minute);
+  if (time !== said) { said = clock.value = time; day.setAttribute('aria-valuenow', Math.floor(minute)); day.setAttribute('aria-valuetext', time); }
   for (const [i, tick] of ticks.entries()) {
     const far = (i * 15 - minute) / 52, lift = Math.exp(-far * far), hour = i % 4 === 0;
     tick.style.transform = `scaleY(${(hour ? .3 : .14) + lift * (hour ? .56 : .72)})`; tick.style.opacity = (hour ? .4 : .22) + lift * .55;
@@ -180,25 +188,30 @@ const drawDay = () => {
     run.when.insertAdjacentHTML('afterbegin', '<span class="state"></span>'); setState($('.state', run.when), done < 1 ? 'working' : 'done');
   }
 };
+// Runs only while something moves: the day passing, or the hand catching up with you.
 const passDay = at => {
-  const gone = Math.min(50, at - last || 0); last = at;
-  if (!still && at > held) aim += gone * .024;
+  const gone = Math.min(50, Math.max(0, at - last)); last = at; frame = 0;
+  if (!held) aim += gone * .024;
   if (aim >= 1440) { aim = 0; minute = 0; }
-  minute += (aim - minute) * (still ? 1 : 1 - Math.exp(-gone / 45));
-  drawDay(); ticking = requestAnimationFrame(passDay);
+  minute = still || Math.abs(aim - minute) < .05 ? aim : minute + (aim - minute) * (1 - Math.exp(-gone / 45));
+  drawDay();
+  if (!held || minute !== aim) frame = requestAnimationFrame(passDay);
 };
-const grab = event => { const box = day.getBoundingClientRect(); aim = Math.min(1439, Math.max(0, (event.clientX - box.left) / box.width * 1440)); held = Infinity; };
+const wake = () => { if (inView && !frame) { last = performance.now(); frame = requestAnimationFrame(passDay); } };
+const hold = () => { held = true; clearTimeout(resume); wake(); };
+const letGo = after => { if (!still) resume = setTimeout(() => { held = false; wake(); }, after); };
+const grab = event => { const box = day.getBoundingClientRect(); aim = Math.min(1439, Math.max(0, (event.clientX - box.left) / box.width * 1440)); hold(); };
 day.addEventListener('pointerdown', event => { day.setPointerCapture(event.pointerId); grab(event); });
 day.addEventListener('pointermove', event => { if (day.hasPointerCapture(event.pointerId)) grab(event); });
-day.addEventListener('lostpointercapture', () => { held = performance.now() + 2200; });
+day.addEventListener('lostpointercapture', () => { hold(); letGo(2200); });
 day.addEventListener('keydown', event => {
   const by = { ArrowRight: 15, ArrowUp: 15, ArrowLeft: -15, ArrowDown: -15, PageUp: 60, PageDown: -60 }[event.key];
   const to = event.key === 'Home' ? 0 : event.key === 'End' ? 1439 : by ? aim + by : null;
   if (to === null) return;
-  event.preventDefault(); aim = Math.min(1439, Math.max(0, to)); held = performance.now() + 6000;
+  event.preventDefault(); aim = Math.min(1439, Math.max(0, to)); hold(); letGo(6000);
 });
 drawDay();
-new IntersectionObserver(([entry]) => { cancelAnimationFrame(ticking); last = performance.now(); if (entry.isIntersecting) ticking = requestAnimationFrame(passDay); }, { threshold: .2 }).observe(day);
+new IntersectionObserver(([entry]) => { inView = entry.isIntersecting; if (inView) return wake(); cancelAnimationFrame(frame); frame = 0; }, { threshold: .2 }).observe(day);
 
 // The note. Claude ticks one while you read. The rest is yours: tick, type, Return for a new line.
 const note = $('[data-note]'), list = $('ul', note);

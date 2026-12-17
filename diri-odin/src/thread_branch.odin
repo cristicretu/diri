@@ -149,7 +149,7 @@ daemon_handle_branch_thread :: proc(d: ^Daemon, obj: json.Object) {
 			checkpoint_flush(3000)
 			ok := len(cwd) > 0 && checkpoint_restore(cwd, src.id, turn)
 			store_thread_rewind(src, keep)
-			if !ok do src.last_error = strings.clone("Files not restored: no checkpoint for that turn (not a git work tree, or the turn predates checkpoints).")
+			if !ok do src.last_error = strings.clone(CHAT_ERROR_NOT_RESTORED)
 		} else {
 			store_thread_rewind(src, keep)
 		}

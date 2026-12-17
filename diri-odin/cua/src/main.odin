@@ -130,28 +130,47 @@ main :: proc() {
 		run_cursor_selftest()
 		return
 
+	case "selftest-track":
+		run_track_selftest()
+		return
+
 	case "render-rim":
 		os.exit(run_render_rim(os.args[2:]))
+
+	case "render-confirm":
+		if len(args) >= 4 {
+			ok_l := cua_hal_overlay_render_confirm_png(strings.clone_to_cstring(args[2], context.temp_allocator), false)
+			ok_d := cua_hal_overlay_render_confirm_png(strings.clone_to_cstring(args[3], context.temp_allocator), true)
+			os.exit(ok_l && ok_d ? 0 : 1)
+		}
+		fmt.eprintln("Usage: diri-cua render-confirm <light.png> <dark.png>")
+		os.exit(1)
 	}
 
 	reg: Surface_Registry
 	sm: Session_Manager
 	skills: Skill_Engine
 	rec: Recorder_State
+	watches: Watch_Registry
 	registry_init(&reg, mock_only = false)
 	session_manager_init(&sm, enable_overlay = true)
 	skills_init(&skills)
 	recorder_init(&rec)
+	watch_registry_init(&watches)
 	defer registry_destroy(&reg)
 	defer session_manager_destroy(&sm)
 	defer skills_destroy(&skills)
 	defer recorder_destroy(&rec)
+	defer watch_registry_destroy(&watches)
+	defer stream_shutdown_all()
 
 	// Each chat runs its own `diri-cua mcp`; Diri passes the agent's icon colour so the cursor
 	// matches the sidebar (Claude coral, Gemini blue). Monochrome brands get the neutral colour.
 	sm.tint = parse_tint_hex(os.get_env(TINT_ENV, context.temp_allocator))
+	// Default motor profile for this process; a per-call `motor` on cua_act overrides it.
+	cua_hal_set_motor(i32(parse_motor_mode(os.get_env(MOTOR_ENV, context.temp_allocator))))
 
-	ctx := Mcp_Context{reg = &reg, sm = &sm, skills = &skills, rec = &rec}
+	ctx := Mcp_Context{reg = &reg, sm = &sm, skills = &skills, rec = &rec, watches = &watches}
 	defer delete(ctx.last_surface)
 
 	switch cmd {
@@ -170,6 +189,7 @@ main :: proc() {
 			sm.overlay_on = false
 			mcp_run_stdio(&ctx)
 		}
+		stream_shutdown_all()
 		ab_shutdown()
 		remote_cua_shutdown_all()
 		ext_disconnect()

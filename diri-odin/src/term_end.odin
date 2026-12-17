@@ -368,6 +368,7 @@ term_end_tick :: proc(app: ^App_State) {
 		if ts.remote {
 			// The host reports every ending before the pane reads EOF; this only covers a link that
 			// closed without one.
+			if move_owns_sid(remote_agent_sid(a)) do continue // machine_move.odin: the move ended it
 			term_end_set(ts, .Remote_Ended, -1)
 			if ri := remote_record_index(remote_agent_sid(a)); ri >= 0 do g_remote.records[ri].end_kind = .Remote_Ended
 			sbg_mark_dirty(app, false)
@@ -426,6 +427,7 @@ term_end_close_row :: proc(app: ^App_State, idx: int) {
 	}
 	one: [1]Sbsel_Id
 	sbsel_id_set(&one[0], agent_id(a))
+	sbc_keep_drafts(app, one[:])
 	next := sbc_next(app, one[:])
 	close_session_at(app, idx, false) // remote rows: remote_on_close ends it on the host and drops the record
 	sbc_land(app, &next) // sidebar_close.odin
@@ -567,9 +569,12 @@ term_end_remote_restart :: proc(app: ^App_State, idx: int, ts: ^Term_Session) ->
 	sid := remote_new_sid()
 	argv := len(rec.d1) > 0 ? d1_remote_argv(rec.d1, rec.agent, rec.cwd) : remote_argv_for(rec.agent)
 	frame := make([dynamic]u8)
+	env := make([dynamic]string, 0, 4, context.temp_allocator)
+	append(&env, "TERM=xterm-256color", "COLORTERM=truecolor", "TERM_PROGRAM=Diri")
+	remote_auth_prepare_tui(cn, rec.host, rec.agent, &env)
 	rp.write_spawn(&frame, rp.Spawn_Req{
 		sid = sid, agent = fmt.tprint(rec.agent), title = rec.title, argv = argv, cwd = cwd,
-		env = {"TERM=xterm-256color", "COLORTERM=truecolor", "TERM_PROGRAM=Diri"},
+		env = env[:],
 		cols = u16(ts.primary.cols), rows = u16(ts.primary.rows),
 		flags = len(argv) > 0 ? rp.FLAG_RETURN_SHELL : 0,
 		origin = len(cwd) == 0 ? remote_project_origin(rec.project) : "",

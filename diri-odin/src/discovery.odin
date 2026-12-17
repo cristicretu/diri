@@ -1,5 +1,6 @@
 package diri
 
+import "core:encoding/json"
 import "core:fmt"
 import "core:os"
 import "core:slice"
@@ -117,6 +118,17 @@ extract_json_string_field :: proc(data: string, key: string) -> (val: string, ok
 	return "", false
 }
 
+// The "cwd" of a JSONL head, unescaped: Windows writes `"C:\\Users\\x"`, which read raw and
+// spelled with forward slashes became "C://Users//x".
+extract_json_cwd :: proc(data: string) -> (cwd: string, ok: bool) {
+	raw := extract_json_string_field(data, "cwd") or_return
+	if strings.index_byte(raw, '\\') < 0 do return raw, true
+	v, err := json.parse_string(fmt.tprintf(`"%s"`, raw), allocator = context.temp_allocator)
+	s, is_s := v.(json.String)
+	if err != nil || !is_s do return "", false
+	return s, true
+}
+
 // Extract clean `owner/repo` from `.git/config` remote origin URL (e.g., git@github.com:anaralabs/anara.git)
 parse_git_owner_repo :: proc(git_config: string) -> (name: string, ok: bool) {
 	idx := strings.index(git_config, "url =")
@@ -168,7 +180,7 @@ path_is_tcc_protected :: proc(path, home: string) -> bool {
 
 // Derive clean display name from project directory (prefers `.git/config` owner/repo, falls back to folder name)
 resolve_project_display_name :: proc(cwd: string, out_buf: []u8) -> int {
-	trimmed := strings.trim_right(path_own(cwd), "/")
+	trimmed := strings.trim_right(path_clean(cwd), "/")
 	if len(trimmed) == 0 do return 0
 
 	// Try reading `<cwd>/.git/config` for crisp `owner/repo` — skip TCC-protected folders so
@@ -286,7 +298,7 @@ parse_worktree_gitdir :: proc(content: string) -> (parent_repo: string, ok: bool
 
 // Roll up git worktrees, `.worktrees/*` dirs, deleted sibling worktrees, and subdirs to their canonical parent repo root!
 resolve_canonical_repo_root :: proc(cwd: string) -> string {
-	trimmed := strings.trim_right(path_own(cwd), "/")
+	trimmed := strings.trim_right(path_clean(cwd), "/")
 	if len(trimmed) < 2 || !path_abs(trimmed) do return trimmed
 
 	// Handle `.../.worktrees/<name>` immediately
@@ -338,18 +350,15 @@ resolve_canonical_repo_root :: proc(cwd: string) -> string {
 }
 
 find_or_add_project :: proc(res: ^Discovery_Result, cwd: string) -> ^Discovered_Project {
-	trimmed := strings.trim_right(path_own(cwd), "/")
+	trimmed := strings.trim_right(path_clean(cwd), "/")
 	if len(trimmed) < 2 || !path_abs(trimmed) do return nil
-	// Skip ephemeral temp paths
-	if strings.has_prefix(trimmed, "/tmp") || strings.has_prefix(trimmed, "/private/tmp") || strings.has_prefix(trimmed, "/var/folders") {
-		return nil
-	}
+	if path_is_scratch(trimmed) do return nil // ephemeral temp paths
 
 	canon := resolve_canonical_repo_root(trimmed)
 	if len(canon) < 2 || !path_abs(canon) do return nil
 
 	for i in 0 ..< res.project_count {
-		if project_path(&res.projects[i]) == canon {
+		if path_same(project_path(&res.projects[i]), canon) {
 			return &res.projects[i]
 		}
 	}
@@ -451,7 +460,7 @@ scan_claude_projects :: proc(res: ^Discovery_Result, home: string) {
 		// Extract real cwd from sample JSONL files
 		for si in 0 ..< sample_count {
 			head := read_file_head(sample_files[si].fullpath, head_buf[:])
-			if cwd, ok := extract_json_string_field(head, "cwd"); ok && len(cwd) > 1 {
+			if cwd, ok := extract_json_cwd(head); ok && len(cwd) > 1 {
 				dir_cwd = strings.clone(cwd, context.temp_allocator)
 				break
 			}
@@ -497,7 +506,7 @@ scan_codex_dir :: proc(res: ^Discovery_Result, dir_path: string, depth: int, hea
 		} else if e.type == .Regular && strings.has_suffix(e.name, ".jsonl") {
 			scanned_files^ += 1
 			head := read_file_head(e.fullpath, head_buf)
-			if cwd, ok := extract_json_string_field(head, "cwd"); ok && len(cwd) > 1 {
+			if cwd, ok := extract_json_cwd(head); ok && len(cwd) > 1 {
 				p := find_or_add_project(res, cwd)
 				if p != nil {
 					res.agents[1].session_count += 1
@@ -525,7 +534,7 @@ scan_pi_sessions :: proc(res: ^Discovery_Result, home: string) {
 		for f in files {
 			if f.type != .Regular || !strings.has_suffix(f.name, ".jsonl") do continue
 			head := read_file_head(f.fullpath, head_buf[:])
-			if cwd, ok := extract_json_string_field(head, "cwd"); ok && len(cwd) > 1 {
+			if cwd, ok := extract_json_cwd(head); ok && len(cwd) > 1 {
 				p := find_or_add_project(res, cwd)
 				if p != nil {
 					res.agents[2].session_count += 1
@@ -539,25 +548,8 @@ scan_pi_sessions :: proc(res: ^Discovery_Result, home: string) {
 }
 
 check_binary_installed :: proc(bin: string, home: string) -> bool {
-	dirs := [8]string{
-		"/opt/homebrew/bin",
-		"/usr/local/bin",
-		"/usr/bin",
-		fmt.tprintf("%s/.local/bin", home),
-		fmt.tprintf("%s/.npm-global/bin", home),
-		fmt.tprintf("%s/.bun/bin", home),
-		fmt.tprintf("%s/.volta/bin", home),
-		fmt.tprintf("%s/.cargo/bin", home),
-	}
-	for dir in dirs {
-		if len(bin_in_dir(dir, bin)) > 0 do return true
-	}
-	if path_env, ok := os.lookup_env("PATH", context.temp_allocator); ok {
-		for seg in strings.split_iterator(&path_env, PATH_SEP) {
-			if len(bin_in_dir(seg, bin)) > 0 do return true
-		}
-	}
-	return false
+	_ = home
+	return len(cli_find_bin(bin, wait_shell = true)) > 0
 }
 
 // Instant zero-I/O initialization so Frame 0 can render Onboarding cleanly before background disk scan finishes!
@@ -597,6 +589,7 @@ run_local_discovery :: proc(res: ^Discovery_Result) {
 		scanned := 0
 		scan_codex_dir(res, codex_root, 0, head_buf[:], title_buf[:], &scanned)
 		scan_pi_sessions(res, home)
+		scan_opencode_sessions(res, home)
 	}
 
 	// 3. Sort discovered projects by most recently active first!
@@ -641,6 +634,13 @@ test_jsonl_cwd_and_relative_age :: proc(t: ^testing.T) {
 	cwd, ok := extract_json_string_field(sample, "cwd")
 	testing.expect(t, ok)
 	testing.expect_value(t, cwd, "/Users/test/dev/diri")
+	win, wok := extract_json_cwd(`{"cwd":"C:\\Users\\apava\\github\\diri","x":1}`)
+	testing.expect(t, wok)
+	testing.expect_value(t, win, `C:\Users\apava\github\diri`)
+	when ODIN_OS == .Windows do testing.expect_value(t, path_clean(win), "C:/Users/apava/github/diri")
+	plain, pok := extract_json_cwd(sample)
+	testing.expect(t, pok)
+	testing.expect_value(t, plain, "/Users/test/dev/diri")
 
 	buf: [16]u8
 	testing.expect_value(t, format_relative_age(buf[:], 1000, 970), "Now")

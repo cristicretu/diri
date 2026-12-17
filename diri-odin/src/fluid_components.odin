@@ -185,32 +185,6 @@ draw_ff_breadcrumb :: proc(
 	return bc_draw_static(dl, x, y, h, max_w, parent_lbl, current_lbl, th, tier, dimmed)
 }
 
-// Fluid Functionalism Tooltip: elevated dark/high-contrast capsule with fast spring entrance
-Tooltip_State :: struct {
-	text:      string,
-	anchor:    Rect,
-	active:    bool,
-	vis:       Spring,
-}
-
-draw_ff_tooltip :: proc(dl: ^Draw_List, tt: ^Tooltip_State, vp_w, vp_h: f32, th: ^Theme) {
-	if tt.vis.value <= 0.02 || len(tt.text) == 0 do return
-	tw := measure_text(tt.text, 11.5, .Regular) + 18.0
-	th_h: f32 = 26.0
-	x := clamp(tt.anchor.x + (tt.anchor.w - tw) * 0.5, 8.0, max(8.0, vp_w - tw - 8.0))
-	y := tt.anchor.y + tt.anchor.h + 6.0
-	if y + th_h > vp_h - 8.0 {
-		y = max(8.0, tt.anchor.y - th_h - 6.0)
-	}
-	sc := 0.94 + 0.06 * tt.vis.value
-	r := rect_scale_center(Rect{x, y, tw, th_h}, sc)
-	bg := Color{th.tooltip_bg[0], th.tooltip_bg[1], th.tooltip_bg[2], th.tooltip_bg[3] * tt.vis.value}
-	fg := Color{th.tooltip_fg[0], th.tooltip_fg[1], th.tooltip_fg[2], th.tooltip_fg[3] * tt.vis.value}
-	draw_shadow(dl, r, 8.0, 12.0, 4.0, Color{0, 0, 0, (th.dark ? 0.35 : 0.14) * tt.vis.value})
-	draw_rect(dl, r, bg, 8.0, th.border, 0.5)
-	draw_text_center(dl, tt.text, r, 11.5, fg, .Regular)
-}
-
 // Fluid Functionalism CodeBlock: elevated surface + header + interactive Copy pill + monospace body
 measure_ff_code_block :: proc(lines: []string) -> f32 {
 	return 36.0 + f32(len(lines)) * 19.0 + 20.0
@@ -676,138 +650,6 @@ Composer_Voice_Hit :: struct {
 	settings_r: Rect, // "Settings" or "Continue" action inside permission pill
 }
 
-MAX_VISIBLE_QUEUED :: 4
-
-Composer_Queue_Row_Hit :: struct {
-	queue_idx: int,
-	row_r:     Rect,
-	steer_r:   Rect,
-	edit_r:    Rect,
-	remove_r:  Rect,
-}
-
-Composer_Followup_Hit :: struct {
-	tray_r:    Rect, // Queued messages tray docked directly above composer
-	rows:      [MAX_VISIBLE_QUEUED]Composer_Queue_Row_Hit,
-	row_count: int,
-}
-
-composer_queue_tray_height :: proc(queued_count: int) -> f32 {
-	if queued_count <= 0 do return 0.0
-	vis := min(queued_count, MAX_VISIBLE_QUEUED)
-	extra: f32 = (queued_count > MAX_VISIBLE_QUEUED) ? 18.0 : 0.0
-	return 8.0 + f32(vis) * 30.0 + extra
-}
-
-// Minimal, solid-surface Queued Messages Tray docked cleanly above the composer!
-draw_composer_queue_tray :: proc(
-	dl: ^Draw_List,
-	comp_r: Rect,
-	queued: []Queued_Message,
-	comp: Composer_Send,
-	th: ^Theme,
-	mx, my: f32,
-	blocked: bool,
-	out_hit: ^Composer_Followup_Hit,
-) {
-	if out_hit != nil {
-		out_hit.tray_r = {}
-		out_hit.row_count = 0
-	}
-	if len(queued) == 0 do return
-
-	tray_h := composer_queue_tray_height(len(queued))
-	tray_r := Rect{comp_r.x + 8.0, comp_r.y - tray_h - 6.0, max(120.0, comp_r.w - 16.0), tray_h}
-	if out_hit != nil do out_hit.tray_r = tray_r
-
-	// Solid opaque elevated surface so underlying chat text can never bleed through!
-	s_base := th.surfaces[2]
-	bg := Color{s_base[0], s_base[1], s_base[2], 0.99}
-	draw_rect(dl, tray_r, bg, 12.0, th.border, 1.0)
-
-	vis := min(len(queued), MAX_VISIBLE_QUEUED)
-	ry := tray_r.y + 4.0
-	for i in 0 ..< vis {
-		q := queued[i]
-		row_r := Rect{tray_r.x + 4.0, ry, max(40.0, tray_r.w - 8.0), 30.0}
-		rhov := !blocked && rect_contains(row_r, mx, my)
-		if rhov {
-			draw_rect(dl, row_r, th.hover_fill, 8.0)
-		}
-
-		// Right-side quiet controls: [Steer] [Edit (hover)] [×]
-		rem_r := Rect{row_r.x + row_r.w - 24.0, row_r.y + 4.0, 22.0, 22.0}
-		edit_r := Rect{rem_r.x - 24.0, row_r.y + 4.0, 22.0, 22.0}
-		steer_lbl := comp.busy ? "Steer" : "Send"
-		steer_w := comp.no_steer ? 0 : measure_text(steer_lbl, 11.5, .Regular) + 14.0 // not offered when it could only wait
-		steer_r := Rect{(rhov ? edit_r.x : rem_r.x) - 4.0 - steer_w, row_r.y + 4.0, steer_w, 22.0}
-
-		shov := !blocked && rect_contains(steer_r, mx, my)
-		ehov := rhov && rect_contains(edit_r, mx, my)
-		xhov := !blocked && rect_contains(rem_r, mx, my)
-
-		// Subtle leading indicator (clean muted dot or quiet index when multiple items)
-		txt_x := row_r.x + 24.0
-		if len(queued) > 1 {
-			idx_s := fmt.tprintf("%d", i + 1)
-			iw := measure_text(idx_s, 11.0, .Regular)
-			draw_text_centered_y(dl, idx_s, row_r.x + 12.0 - iw * 0.5, row_r, 11.0, th.text_muted, .Regular)
-		} else {
-			draw_rect(dl, Rect{row_r.x + 10.0, row_r.y + (row_r.h - 5.0) * 0.5, 5.0, 5.0}, th.text_muted, 2.5)
-		}
-
-		// 1-line clean prompt preview
-		pv := q.prompt
-		if nl := strings.index_byte(pv, '\n'); nl >= 0 {
-			pv = strings.trim_space(pv[:nl])
-		}
-		if len(q.attachments) > 0 {
-			pv = fmt.tprintf("%s  +%d", pv, len(q.attachments))
-		}
-		txt_max := max(20.0, steer_r.x - 10.0 - txt_x)
-		draw_text_ellipsized(dl, pv, txt_x, row_r, txt_max, 12.5, rhov ? th.text : th.text_secondary, .Regular)
-
-		// Quiet ghost Steer/Send action (highlights cleanly on hover, no heavy border clutter)
-		if !comp.no_steer {
-			if shov {
-				draw_rect(dl, steer_r, th.primary_bg, 6.0)
-			} else if rhov {
-				draw_rect(dl, steer_r, th.active_fill, 6.0)
-			}
-			s_fg := shov ? th.primary_fg : (rhov ? th.text : th.text_muted)
-			sw := measure_text(steer_lbl, 11.5, .Regular)
-			draw_text_centered_y(dl, steer_lbl, steer_r.x + (steer_r.w - sw) * 0.5, steer_r, 11.5, s_fg, .Regular)
-		}
-
-		// Edit icon (shown cleanly on row hover; clicking row text also edits)
-		if rhov {
-			if ehov do draw_rect(dl, edit_r, th.active_fill, 6.0)
-			draw_ui_icon(dl, .Edit_03, edit_r.x + edit_r.w * 0.5, edit_r.y + edit_r.h * 0.5, 11.5, ehov ? th.text : th.text_muted)
-		}
-
-		// Remove '×' button
-		if xhov do draw_rect(dl, rem_r, th.active_fill, 6.0)
-		draw_ui_icon(dl, .X_Close, rem_r.x + rem_r.w * 0.5, rem_r.y + rem_r.h * 0.5, 11.0, xhov ? th.text : th.text_muted)
-
-		if out_hit != nil && out_hit.row_count < MAX_VISIBLE_QUEUED {
-			out_hit.rows[out_hit.row_count] = Composer_Queue_Row_Hit{
-				queue_idx = i,
-				row_r     = row_r,
-				steer_r   = steer_r,
-				edit_r    = rhov ? edit_r : Rect{},
-				remove_r  = rem_r,
-			}
-			out_hit.row_count += 1
-		}
-		ry += 30.0
-	}
-
-	if len(queued) > MAX_VISIBLE_QUEUED {
-		more_s := fmt.tprintf("+%d more", len(queued) - MAX_VISIBLE_QUEUED)
-		draw_text_ellipsized(dl, more_s, tray_r.x + 14.0, Rect{tray_r.x + 14.0, ry, tray_r.w - 28.0, 16.0}, tray_r.w - 28.0, 11.0, th.text_muted, .Regular)
-	}
-}
-
 composer_desired_height :: proc(field: ^Text_Field, col_w: f32, is_home: bool, att_count: int = 0) -> f32 {
 	_ = is_home
 	att_h: f32 = att_count > 0 ? COMPOSER_ATT_STRIP_H : 0.0
@@ -1209,6 +1051,9 @@ draw_ff_input_message :: proc(
 		draw_rect(dl, sr, s_bg, sr.h * 0.5)
 		sq: f32 = 9.0
 		draw_rect(dl, Rect{send_r.x + (btn_h - sq) * 0.5, send_r.y + (btn_h - sq) * 0.5, sq, sq}, surface_color(th, level), 2.0)
+	} else if has_text && field == &g_app.composer_field && sched_composer_is_armed(&g_app) {
+		draw_rect(dl, sr, th.primary_bg, sr.h * 0.5)
+		draw_ui_icon(dl, .Clock, send_r.x + btn_h * 0.5, send_r.y + btn_h * 0.5, 15.0, th.primary_fg)
 	} else if is_running && has_text {
 		draw_rect(dl, sr, th.primary_bg, sr.h * 0.5)
 		draw_ui_icon(dl, followup_mode == .Steer ? .Corner_Up_Right : .List_Plus, send_r.x + btn_h * 0.5, send_r.y + btn_h * 0.5, 15.0, th.primary_fg)

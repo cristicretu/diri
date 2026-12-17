@@ -22,7 +22,7 @@ precision highp int;
 #endif
 
 #ifdef HLSL
-cbuffer U : register(b0) { float2 viewport; float scale; float pad_; };
+cbuffer U : register(b0) { float2 viewport; float scale; float img_k; }; // img_k: image uvs are of a 4096 atlas; the texture starts smaller
 struct Quad {
     float4 rect : TEXCOORD0; float4 color : TEXCOORD1; float4 border : TEXCOORD2; float4 shape : TEXCOORD3;
     float4 uv : TEXCOORD4; float4 clip : TEXCOORD5; float4 fade : TEXCOORD6; uint vid : SV_VertexID;
@@ -39,9 +39,10 @@ struct V {
     nointerpolation float4 uv_bounds : TEXCOORD7;
 };
 #else
-uniform vec4 u_view; // width, height, scale
+uniform vec4 u_view; // width, height, scale, and img_k: image uvs are of a 4096 atlas; the texture starts smaller
 #define viewport u_view.xy
 #define scale u_view.z
+#define img_k u_view.w
 #ifdef VERTEX
 #define VARY out
 layout(location = 0) in vec4 a_rect;
@@ -79,6 +80,10 @@ STATIC float2 corner_at(float4 rect, float4 shape, float2 c) {
         float pad = shape.z > 0.05 ? ceil(shape.z * 1.15) : 0.0;
         return base - pad + c * (rect.zw + pad * 2.0);
     }
+    if (shape.w > 25.5 && shape.w < 26.5) { // a glyph at a message's moving cut: room for its smear
+        float2 pad = float2(3.0, ceil(shape.z) + 1.0);
+        return floor(rect.xy * scale + 0.502) / scale - pad + c * (rect.zw + pad * 2.0);
+    }
     if (((shape.w > 0.5 && shape.w < 1.5) || shape.w > 2.5) && !beam && !seg)
         return floor(rect.xy * scale + 0.502) / scale + c * rect.zw;
     float pad = (shape.w > 1.5 && !seg) ? shape.z * 2.5 + 2.0 : 1.0;
@@ -87,6 +92,11 @@ STATIC float2 corner_at(float4 rect, float4 shape, float2 c) {
 STATIC float2 uv_at(float4 rect, float4 shape, float4 uvq, float2 c) {
     if (shape.w > 24.5 && shape.w < 25.5) {
         float pad = shape.z > 0.05 ? ceil(shape.z * 1.15) : 0.0;
+        float2 duv = (uvq.zw - uvq.xy) / max(rect.zw, float2(1e-3, 1e-3));
+        return lerp(uvq.xy - pad * duv, uvq.zw + pad * duv, c);
+    }
+    if (shape.w > 25.5 && shape.w < 26.5) {
+        float2 pad = float2(3.0, ceil(shape.z) + 1.0);
         float2 duv = (uvq.zw - uvq.xy) / max(rect.zw, float2(1e-3, 1e-3));
         return lerp(uvq.xy - pad * duv, uvq.zw + pad * duv, c);
     }
@@ -431,7 +441,15 @@ STATIC float4 state_edge(float2 p, float2 half_size, float2 uv, float4 color, fl
 }
 
 // A subagent's face: shader.metal's kind 23, line for line.
-STATIC float face_hash(float2 p) { return fract(sin(dot(p, float2(127.1, 311.7))) * 43758.5453); }
+// hash_u32 and hash_unit of pseudo_random.odin, bit for bit.
+STATIC uint hash_u32(uint h) {
+    h ^= h >> 16; h *= 0x7feb352du;
+    h ^= h >> 15; h *= 0x846ca68bu;
+    return h ^ (h >> 16);
+}
+STATIC float face_hash(float2 p) { // p: a whole-number grid point
+    return float(hash_u32(uint(int(p.x)) + hash_u32(uint(int(p.y)))) >> 8) / 16777216.0;
+}
 STATIC float face_noise(float2 p) {
     float2 i = floor(p), f = fract(p);
     float2 u = f * f * (3.0 - 2.0 * f);
@@ -525,10 +543,41 @@ STATIC float4 shade(float2 local, float2 screen, float2 uv, float2 half_size, fl
         float a2 = color.a * sc;
         return float4(color.rgb * a2, a2);
     }
+    if (kind > 25.5 && kind < 26.5) { // a glyph at a message's moving cut (user_fold.odin)
+        float near_cut = 1.0 - saturate((border.x - screen.y) / max(border.y, 1.0));
+        float s = border.z * near_cut * near_cut;
+        float2 lo = uv_bounds.xy, hi = uv_bounds.zw;
+        float2 duv = (hi - lo) / max(half_size * 2.0, float2(1e-3, 1e-3));
+        float side = min(abs(s) * 0.16, 1.4);
+        float j = fract(52.9829189 * fract(dot(pixel, float2(0.06711056, 0.00583715))));
+        float3 ch = float3(0.0, 0.0, 0.0);
+        float wsum = 0.0;
+        for (int i = 0; i < 16; i++) {
+            float f = (float(i) + j) / 16.0;
+            float w = 1.0 - f * 0.75;
+            float x = uv.x + ((i & 1) == 0 ? side * f : -side * f) * duv.x;
+            float yr = uv.y + s * f * duv.y, yg = uv.y + s * f * 0.8 * duv.y, yb = uv.y + s * (f * 0.75 - 0.15) * duv.y;
+            if (x >= lo.x && x <= hi.x) {
+                if (yr >= lo.y && yr <= hi.y) ch.x += w * TEX(atlas, float2(x, yr)).r;
+                if (yg >= lo.y && yg <= hi.y) ch.y += w * TEX(atlas, float2(x, yg)).r;
+                if (yb >= lo.y && yb <= hi.y) ch.z += w * TEX(atlas, float2(x, yb)).r;
+            }
+            wsum += w;
+        }
+        ch = ch / wsum;
+        float m = max(ch.x, max(ch.y, ch.z));
+        if (m < 0.002) return none;
+        float lum = dot(color.rgb, float3(0.2126, 0.7152, 0.0722));
+        float a = pow(m, lerp(1.0, 0.80, smoothstep(0.20, 0.82, lum))) * color.a;
+        float d = (ch.x - ch.z) / m; // > 0 the tail, < 0 the lead
+        float3 tint = d > 0.0 ? float3(1.0, 0.30, 0.34) : float3(0.28, 0.52, 1.0);
+        float3 rgb = lerp(color.rgb, tint, saturate(abs(d) * 1.2) * saturate(abs(s) * 0.3));
+        return float4(rgb * a, a);
+    }
     if (kind > 24.5 && kind < 25.5) { // streaming Soft Mask glyph (stream_soft_mask.odin)
-        float dist_behind = border.x - screen.x;
+        float dist_behind = (border.y < 0.0) ? (screen.x - border.x) : (border.x - screen.x);
         if (dist_behind <= 0.0) return none;
-        float p = saturate(dist_behind / max(border.y, 1.0));
+        float p = saturate(dist_behind / max(abs(border.y), 1.0));
         float u = 1.0 - p;
         float opacity = 1.0 - u * u * u;
         float blur_pt = shape.z * pow(u, 2.8);
@@ -578,7 +627,10 @@ STATIC float4 shade(float2 local, float2 screen, float2 uv, float2 half_size, fl
     }
     if (kind > 2.5) { // an image
         if (kind > 3.5) return none;
-        float2 atlas_sz = float2(4096.0, 4096.0);
+        float2 atlas_sz = float2(4096.0, 4096.0) / img_k;
+        uv = uv * img_k;
+        uv_fw = uv_fw * img_k;
+        uv_bounds = uv_bounds * img_k;
         float2 fp = uv_fw * atlas_sz;
         float4 tex;
         if (max(fp.x, fp.y) > 1.25) {

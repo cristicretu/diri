@@ -92,7 +92,7 @@ test_backup_relocate_claude_dir :: proc(t: ^testing.T) {
 @(test)
 test_backup_json_rewrite_preserves_prose_and_remote :: proc(t: ^testing.T) {
 	// 1. state.json: rewrites group path, cwd, attachments, approval project; keeps remote_cwd and prose
-	st_in := `{"version":2,"groups":[{"name":"app","path":"/Users/alice/app"}],"threads":[{"id":"t-1","cwd":"/Users/alice/app","remote_cwd":"/Users/alice/remote-copy","messages":[{"from_user":true,"text":"Check /Users/alice/app/README.md please","attachments":["/Users/alice/.diri-odin/pasted-images/a.png"]}]}],"approval_rules":[{"project":"/Users/alice/app","tool":"Bash"}]}`
+	st_in := `{"version":1,"groups":[{"name":"app","path":"/Users/alice/app"}],"threads":[{"id":"t-1","cwd":"/Users/alice/app","remote_cwd":"/Users/alice/remote-copy","messages":[{"from_user":true,"text":"Check /Users/alice/app/README.md please","attachments":["/Users/alice/.diri-odin/pasted-images/a.png"]}]}],"approval_rules":[{"project":"/Users/alice/app","tool":"Bash"}]}`
 	st_out := string(backup_rewrite_json_bytes(transmute([]u8)st_in, "/Users/alice", "/Users/bob", .General))
 	testing.expect(t, strings.contains(st_out, `"/Users/bob/app"`), "group/thread cwd relocated")
 	testing.expect(t, strings.contains(st_out, `"/Users/bob/.diri-odin/pasted-images/a.png"`), "attachment relocated")
@@ -148,7 +148,7 @@ test_backup_full_roundtrip_renamed_home :: proc(t: ^testing.T) {
 
 	// Populate old ~/.diri-odin
 	bkt_write(fmt.tprintf("%s/state.json", old_data), fmt.tprintf(
-		`{{"version":2,"prefs":{{"onboarding_completed":true,"dark_mode":true}},"groups":[{{"name":"my-app","path":"%s"}}],"threads":[{{"id":"t-1","group_idx":0,"title":"Auth fix","cwd":"%s","claude_sid":"%s","codex_sid":"%s","remote_cwd":"/srv/my-app","messages":[{{"from_user":true,"text":"Look at %s","attachments":["%s/.diri-odin/pasted-images/img1.png"]}}]}}]}}`,
+		`{{"version":1,"prefs":{{"onboarding_completed":true,"dark_mode":true}},"groups":[{{"name":"my-app","path":"%s"}}],"threads":[{{"id":"t-1","group_idx":0,"title":"Auth fix","cwd":"%s","claude_sid":"%s","codex_sid":"%s","remote_cwd":"/srv/my-app","messages":[{{"from_user":true,"text":"Look at %s","attachments":["%s/.diri-odin/pasted-images/img1.png"]}}]}}]}}`,
 		old_proj, old_proj, claude_sid, codex_sid, old_proj, old_home,
 	))
 	bkt_write(fmt.tprintf("%s/journal/threads.jsonl", old_data), fmt.tprintf(
@@ -321,7 +321,7 @@ test_backup_worktree_roundtrip_and_pending :: proc(t: ^testing.T) {
 	bkt_write(fmt.tprintf("%s/base.txt", old_wt), "line1\nunstaged edit\n")
 	bkt_write(fmt.tprintf("%s/untracked.txt", old_wt), "brand new file\n")
 
-	bkt_write(fmt.tprintf("%s/state.json", old_data), fmt.tprintf(`{{"version":2,"groups":[],"threads":[{{"id":"t-w","cwd":"%s"}}]}}`, old_wt))
+	bkt_write(fmt.tprintf("%s/state.json", old_data), fmt.tprintf(`{{"version":1,"groups":[],"threads":[{{"id":"t-w","cwd":"%s"}}]}}`, old_wt))
 
 	// Export
 	exp := backup_export(archive, Backup_Export_Opts{home = old_home, data_dir = old_data, no_phone = true}, context.temp_allocator)
@@ -364,12 +364,12 @@ test_backup_corruption_and_force_guard :: proc(t: ^testing.T) {
 	dst_data := fmt.tprintf("%s/.diri-odin", dst_home)
 	archive  := fmt.tprintf("%s/g.diri-backup", root)
 
-	bkt_write(fmt.tprintf("%s/state.json", src_data), `{"version":2,"groups":[],"threads":[]}`)
+	bkt_write(fmt.tprintf("%s/state.json", src_data), `{"version":1,"groups":[],"threads":[]}`)
 	exp := backup_export(archive, Backup_Export_Opts{home = src_home, data_dir = src_data, no_phone = true}, context.temp_allocator)
 	testing.expect_value(t, exp.err, "")
 
 	// 1. Refuse to overwrite existing state.json without force
-	bkt_write(fmt.tprintf("%s/state.json", dst_data), `{"version":2,"groups":[],"threads":[{"id":"old"}]}`)
+	bkt_write(fmt.tprintf("%s/state.json", dst_data), `{"version":1,"groups":[],"threads":[{"id":"old"}]}`)
 	imp1 := backup_import(archive, Backup_Import_Opts{to_home = dst_home, data_dir = dst_data, force = false}, context.temp_allocator)
 	testing.expect(t, len(imp1.err) > 0, "refuses overwrite without force")
 
@@ -400,7 +400,7 @@ test_wl_backup_onboarding_flow :: proc(t: ^testing.T) {
 	src_data := fmt.tprintf("%s/.diri-odin", src_home)
 	archive := fmt.tprintf("%s/ob.diri-backup", root)
 
-	bkt_write(fmt.tprintf("%s/state.json", src_data), fmt.tprintf(`{{"version":2,"groups":[{{"name":"app","path":"%s/app"}}],"threads":[{{"id":"t-1","cwd":"%s/app"}}]}}`, src_home, src_home))
+	bkt_write(fmt.tprintf("%s/state.json", src_data), fmt.tprintf(`{{"version":1,"groups":[{{"name":"app","path":"%s/app"}}],"threads":[{{"id":"t-1","cwd":"%s/app"}}]}}`, src_home, src_home))
 	exp := backup_export(archive, Backup_Export_Opts{home = src_home, data_dir = src_data, no_phone = true}, context.temp_allocator)
 	testing.expect_value(t, exp.err, "")
 

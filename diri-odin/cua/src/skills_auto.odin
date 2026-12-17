@@ -733,12 +733,16 @@ skills_auto_observe :: proc(ctx: ^Mcp_Context, tool_name: string, args: json.Obj
 						label   = strings.clone(n.label),
 					})
 				}
-				if tool_name == "cua_open" do return skills_saved_hint_for_surface(ctx, surface)
+				if tool_name == "cua_open" || (tool_name == "cua_observe" && surface_id_prefix(surface) == "mirror" && s.seq == 1 && !strings.equal_fold(jstr(args, "mode"), "screenshot")) {
+					return skills_saved_hint_for_surface(ctx, surface)
+				}
 				return ""
 			}
 		}
 		skills_passive_ingest_rows(eng, payload)
-		if tool_name == "cua_open" do return skills_saved_hint_for_surface(ctx, surface)
+		if tool_name == "cua_open" || (tool_name == "cua_observe" && surface_id_prefix(surface) == "mirror") {
+			return skills_saved_hint_for_surface(ctx, surface)
+		}
 		return ""
 
 	case "cua_act":

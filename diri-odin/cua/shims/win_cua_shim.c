@@ -24,6 +24,7 @@
 #include <windows.h>
 #include <dwmapi.h>
 #include <psapi.h>
+#include <tlhelp32.h>
 #include <ole2.h>
 #include <oleauto.h>
 #include <uiautomation.h>
@@ -1072,9 +1073,21 @@ int32_t cua_hal_ax_hover(int32_t pid, uint32_t window_id, uint64_t native_id, fl
     return CUA_ACT_OK_UNVERIFIED;
 }
 
+int32_t cua_hal_ax_read_value(int32_t pid, uint64_t native_id, char *buf, int32_t cap) {
+    (void)pid; (void)native_id;
+    if (buf && cap > 0) buf[0] = '\0';
+    return -1;
+}
+
 int32_t cua_hal_ax_invoke_menu(int32_t pid, const char *menu_path, char *err_out, int32_t err_cap) {
     (void)pid; (void)menu_path;
     copy_str(err_out, err_cap, "use UIA menu item click on Windows");
+    return CUA_ACT_FAILED;
+}
+
+int32_t cua_hal_ax_invoke_shortcut(int32_t pid, uint32_t window_id, const char *key_char, uint32_t mods, char *method_out, int32_t method_cap) {
+    (void)pid; (void)window_id; (void)key_char; (void)mods;
+    if (method_out && method_cap > 0) method_out[0] = '\0';
     return CUA_ACT_FAILED;
 }
 
@@ -1277,6 +1290,38 @@ int32_t cua_hal_capture_window_ocr_region(uint32_t window_id, int32_t max_w, int
     return 0;
 }
 
+int32_t cua_hal_capture_window_ocr_region_fast(uint32_t window_id, int32_t max_w, int32_t max_h, float crop_x, float crop_y, float crop_w, float crop_h, CuaRawNode *out, int32_t cap) {
+    return cua_hal_capture_window_ocr_region(window_id, max_w, max_h, crop_x, crop_y, crop_w, crop_h, out, cap);
+}
+
+int32_t cua_hal_capture_window_jpeg_region(
+    uint32_t window_id, int32_t max_dim, int32_t quality,
+    float crop_x, float crop_y, float crop_w, float crop_h, bool trim_canvas,
+    const CuaSomBox *som_boxes, int32_t som_count, uint8_t **out_bytes, int32_t *out_w, int32_t *out_h
+) {
+    (void)crop_x; (void)crop_y; (void)crop_w; (void)crop_h; (void)trim_canvas;
+    return cua_hal_capture_window_jpeg(window_id, max_dim, quality, som_boxes, som_count, out_bytes, out_w, out_h);
+}
+
+int32_t cua_hal_capture_window_filmstrip_jpeg(
+    uint32_t window_id, int32_t max_width, int32_t quality,
+    float crop_x, float crop_y, float crop_w, float crop_h, bool trim_canvas,
+    int32_t frame_count, int32_t interval_ms, uint8_t **out_bytes, int32_t *out_w, int32_t *out_h
+) {
+    (void)frame_count; (void)interval_ms;
+    return cua_hal_capture_window_jpeg_region(window_id, max_width, quality, crop_x, crop_y, crop_w, crop_h, trim_canvas, NULL, 0, out_bytes, out_w, out_h);
+}
+
+bool cua_hal_get_mirror_phone_rect(uint32_t window_id, float *out_x, float *out_y, float *out_w, float *out_h) {
+    (void)window_id; (void)out_x; (void)out_y; (void)out_w; (void)out_h;
+    return false;
+}
+
+uint64_t cua_hal_window_frame_hash(uint32_t window_id, float crop_x, float crop_y, float crop_w, float crop_h) {
+    (void)window_id; (void)crop_x; (void)crop_y; (void)crop_w; (void)crop_h;
+    return 0;
+}
+
 void cua_hal_warm_ocr_async(void) {}
 
 void cua_hal_free_bytes(uint8_t *ptr) {
@@ -1432,6 +1477,10 @@ bool cua_hal_prime_window(int32_t pid, uint32_t window_id, bool make_key) {
     (void)pid; (void)window_id; (void)make_key;
     return false;
 }
+
+static volatile LONG g_motor_mode = 0;
+void cua_hal_set_motor(int32_t mode) { InterlockedExchange(&g_motor_mode, mode != 0 ? 1 : 0); }
+int32_t cua_hal_get_motor(void)      { return (int32_t)InterlockedCompareExchange(&g_motor_mode, 0, 0); }
 
 bool cua_hal_post_mouse(int32_t pid, uint32_t window_id, float norm_x, float norm_y, bool is_right, bool is_double) {
     return cua_hal_post_mouse_ex(pid, window_id, norm_x, norm_y, is_right, is_double, false, NULL, 0);
@@ -1592,6 +1641,50 @@ bool cua_hal_post_swipe(int32_t pid, uint32_t window_id, float x0, float y0, flo
     return cua_hal_post_drag(pid, window_id, x0, y0, x1, y1, duration_ms);
 }
 
+bool cua_hal_post_swipe_ex(int32_t pid, uint32_t window_id, float x0, float y0, float x1, float y1, uint16_t duration_ms, bool inertia) {
+    (void)inertia;
+    return cua_hal_post_drag(pid, window_id, x0, y0, x1, y1, duration_ms);
+}
+
+int cua_hal_validate_trackpad_gesture(int kind) {
+    if (kind == CUA_GESTURE_PAN) return 0;
+    if (kind < CUA_GESTURE_PINCH || kind > CUA_GESTURE_SWIPE) return -1;
+    return -3;
+}
+
+int cua_hal_post_trackpad_gesture(
+    uint32_t wid,
+    int pid,
+    int kind,
+    double x,
+    double y,
+    double value,
+    double dx,
+    double dy,
+    int steps,
+    int duration_ms
+) {
+    (void)value;
+    if (kind < CUA_GESTURE_PINCH || kind > CUA_GESTURE_SWIPE) return -1;
+    if (kind == CUA_GESTURE_PAN) {
+        int n = steps > 0 ? steps : 6;
+        if (n > 20) n = 20;
+        int dur = duration_ms > 0 ? duration_ms : 160;
+        int step_ms = dur / n;
+        float nx = (float)(x < 0.0 ? 0.0 : (x > 1.0 ? 1.0 : x));
+        float ny = (float)(y < 0.0 ? 0.0 : (y > 1.0 ? 1.0 : y));
+        float sdx = (float)(dx / (double)n);
+        float sdy = (float)(dy / (double)n);
+        bool any = false;
+        for (int i = 0; i < n; i++) {
+            if (cua_hal_post_scroll((int32_t)pid, wid, nx, ny, sdx, sdy)) any = true;
+            if (step_ms > 0 && i + 1 < n) Sleep((DWORD)step_ms);
+        }
+        return any ? 0 : -1;
+    }
+    return -3;
+}
+
 // ── Browser Discovery & Windows Registry NMH Helper ──────────────────────────
 
 bool cua_hal_gui_session_available(void) { return false; }
@@ -1689,8 +1782,25 @@ void    cua_hal_overlay_run_main_loop(void) {}
 void    cua_hal_overlay_quit_main_loop(void) {}
 bool    cua_hal_overlay_loop_running(void) { return false; }
 void    cua_hal_cursor_overlay(const CuaCursorOverlayEvent *ev) { (void)ev; }
+int32_t cua_hal_overlay_confirm_pill(uint32_t slot, uint32_t wid, float nx, float ny, float tx, float ty, float tw, float th, uint32_t rgba, const char *lbl, int32_t to_ms) {
+    (void)slot; (void)wid; (void)nx; (void)ny; (void)tx; (void)ty; (void)tw; (void)th; (void)rgba; (void)lbl; (void)to_ms;
+    return -1;
+}
+bool    cua_hal_overlay_render_confirm_png(const char *path, bool dark) { (void)path; (void)dark; return false; }
 int32_t cua_hal_overlay_window_count(void) { return 0; }
 int32_t cua_hal_overlay_describe_lane(uint32_t slot, char *out, int32_t cap) { (void)slot; copy_str(out, cap, ""); return 0; }
+void    cua_hal_overlay_track_init(CuaTrackState *st, double x, double y, double w, double h, bool onscreen, double now_sec) {
+    CuaTrackRect r = { x, y, w, h };
+    cua_track_state_init(st, r, onscreen, now_sec);
+}
+CuaTrackAction cua_hal_overlay_track_step(
+    CuaTrackState *st, double now_sec, bool exists, bool onscreen,
+    double x, double y, double w, double h, bool mouse_down, bool reduce_motion
+) {
+    CuaTrackRect r = { x, y, w, h };
+    return cua_track_step(st, now_sec, exists, onscreen, r, mouse_down, reduce_motion);
+}
+int32_t cua_hal_overlay_selftest_track(char *out, int32_t cap) { copy_str(out, cap, "{\"skipped\":\"non-macos\"}"); return (int32_t)strlen(out); }
 bool    cua_hal_overlay_render_png(const char *path, bool dark, int32_t lanes, const uint32_t *rgba, const char *const *labels) {
     (void)path; (void)dark; (void)lanes; (void)rgba; (void)labels;
     return false;
@@ -1761,6 +1871,25 @@ int32_t cua_hal_app_name(int32_t pid, char *out, int32_t cap) {
     if (len > 4 && ascii_ieq(nm + len - 4, ".exe")) nm[len - 4] = '\0';
     copy_str(out, cap, nm);
     return (int32_t)strlen(out);
+}
+
+int32_t cua_hal_parent_pid(int32_t pid) {
+    if (pid <= 1) return 0;
+    HANDLE snap = CreateToolhelp32Snapshot(TH32CS_SNAPPROCESS, 0);
+    if (snap == INVALID_HANDLE_VALUE) return 0;
+    PROCESSENTRY32W pe;
+    pe.dwSize = sizeof(pe);
+    int32_t ppid = 0;
+    if (Process32FirstW(snap, &pe)) {
+        do {
+            if ((int32_t)pe.th32ProcessID == pid) {
+                ppid = (int32_t)pe.th32ParentProcessID;
+                break;
+            }
+        } while (Process32NextW(snap, &pe));
+    }
+    CloseHandle(snap);
+    return ppid;
 }
 
 bool cua_hal_app_bundle_info(int32_t pid, char *bundle_id, int32_t bid_cap, char *name, int32_t name_cap, char *version, int32_t ver_cap) {
@@ -1835,8 +1964,15 @@ void *cua_rec_open(const char *mp4_path, int32_t width, int32_t height, int32_t 
 bool cua_rec_append_jpeg(void *handle, const uint8_t *jpeg_bytes, int32_t jpeg_len, int64_t pts_ms, float cursor_x, float cursor_y, bool click_ring, const char *poster_path) {
     (void)handle; (void)jpeg_bytes; (void)jpeg_len; (void)pts_ms; (void)cursor_x; (void)cursor_y; (void)click_ring; (void)poster_path; return false;
 }
-bool cua_rec_append_window(void *handle, uint32_t window_id, int64_t pts_ms, float cursor_x, float cursor_y, bool click_ring, const char *poster_path) {
-    (void)handle; (void)window_id; (void)pts_ms; (void)cursor_x; (void)cursor_y; (void)click_ring; (void)poster_path; return false;
+void *cua_rec_grab_window(void *handle, uint32_t window_id) { (void)handle; (void)window_id; return NULL; }
+void  cua_rec_free_grab(void *grab) { (void)grab; }
+bool  cua_rec_grab_changed(void *handle, void *grab, float cursor_x, float cursor_y, bool click_ring) {
+    (void)handle; (void)grab; (void)cursor_x; (void)cursor_y; (void)click_ring;
+    return false;
+}
+bool  cua_rec_append_grab(void *handle, void *grab, int64_t pts_ms, float cursor_x, float cursor_y, bool click_ring, const char *poster_path) {
+    (void)handle; (void)grab; (void)pts_ms; (void)cursor_x; (void)cursor_y; (void)click_ring; (void)poster_path;
+    return false;
 }
 bool cua_rec_append_solid_frame(void *handle, uint32_t rgba, int64_t pts_ms, const char *poster_path) {
     (void)handle; (void)rgba; (void)pts_ms; (void)poster_path; return false;
@@ -1867,4 +2003,49 @@ CuaLlamaResult cua_llama_infer_constrained(const char *prompt, const char *gbnf_
     memset(&r, 0, sizeof(r));
     copy_str(r.error, (int32_t)sizeof(r.error), "local llama inference not enabled on Windows helper");
     return r;
+}
+
+bool cua_hal_read_active_context(CuaActiveContext *out) {
+    if (!out) return false;
+    memset(out, 0, sizeof(*out));
+    out->caret_location = -1;
+    int32_t fpid = cua_hal_frontmost_pid();
+    out->frontmost_pid = fpid;
+    if (fpid > 0) {
+        (void)cua_hal_app_name(fpid, out->frontmost_app, (int32_t)sizeof(out->frontmost_app));
+    }
+    CuaWindowInfo wins[16];
+    int32_t n = cua_hal_list_windows(wins, 16);
+    for (int32_t i = 0; i < n; i++) {
+        if (out->frontmost_window_id == 0 && (fpid <= 0 || wins[i].pid == fpid)) {
+            out->frontmost_window_id = wins[i].window_id;
+            if (out->frontmost_pid <= 0) out->frontmost_pid = wins[i].pid;
+            if (out->frontmost_app[0] == '\0') copy_str(out->frontmost_app, (int32_t)sizeof(out->frontmost_app), wins[i].app_name);
+            copy_str(out->frontmost_title, (int32_t)sizeof(out->frontmost_title), wins[i].title);
+        }
+        if (out->mru_count < 3) {
+            CuaMruWindow *dst = &out->mru_windows[out->mru_count++];
+            dst->window_id = wins[i].window_id;
+            dst->pid = wins[i].pid;
+            copy_str(dst->app_name, (int32_t)sizeof(dst->app_name), wins[i].app_name);
+            copy_str(dst->title, (int32_t)sizeof(dst->title), wins[i].title);
+            copy_str(dst->bundle_id, (int32_t)sizeof(dst->bundle_id), wins[i].bundle_id);
+        }
+        if (out->frontmost_window_id != 0 && out->mru_count >= 3) break;
+    }
+    out->ok = (out->frontmost_pid > 0 || out->mru_count > 0);
+    return out->ok;
+}
+
+bool cua_hal_set_pid_audio_muted(int32_t pid, bool muted, char *err_buf, int32_t err_cap) {
+    (void)pid;
+    if (err_buf && err_cap > 0) err_buf[0] = '\0';
+    if (!muted) return true;
+    copy_str(err_buf, err_cap, "per-app audio muting is only supported on macOS 14.2+");
+    return false;
+}
+
+bool cua_hal_is_pid_audio_muted(int32_t pid) {
+    (void)pid;
+    return false;
 }

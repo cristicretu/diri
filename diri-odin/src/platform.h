@@ -37,7 +37,7 @@ enum {
     DIRI_EV_KEY_UP = 16, /* a shortcut's key let go (it went down with Cmd or Ctrl): key and mods */
 };
 
-/* .phase on DIRI_EV_KEY_DOWN. 0: a key with no release to come (a menu item clicked, a synthetic key). */
+/* .phase on DIRI_EV_KEY_DOWN; DIRI_EV_TEXT carries only DIRI_KEY_PHASE_REPEAT. 0: a key with no release to come (a menu item clicked, a synthetic key). */
 enum {
     DIRI_KEY_PHASE_HELD = 1,   /* a real key press: a DIRI_EV_KEY_UP follows when it is let go */
     DIRI_KEY_PHASE_REPEAT = 2, /* the key repeating while held */
@@ -116,6 +116,7 @@ enum {
     DIRI_SCROLL_PHASE_ENDED = 3,
     DIRI_SCROLL_PHASE_CANCELLED = 4,
     DIRI_SCROLL_PHASE_MOMENTUM = 5,
+    DIRI_SCROLL_PHASE_NOTCH = 6, // a mouse wheel's click (macOS): scroll_physics.odin eases it
 };
 
 typedef struct {
@@ -153,6 +154,7 @@ int32_t diri_pacing_link_fps(bool needs_frame, bool want_anim, int32_t anim_fps,
 int32_t diri_pacing_on_tick(bool needs_frame, bool want_anim, int32_t anim_fps, int32_t display_fps, double ms_since_frame);
 bool diri_pacing_drain(double wait_ms, double work_ms, double vsync_ms, double ms_since_drain);
 double diri_pacing_input_delay_ms(int32_t link_fps, bool link_running, int32_t display_fps, double ms_since_frame);
+bool diri_pacing_wake_immediate(bool link_running, int32_t display_fps, double ms_since_frame);
 
 /* Pacing + cost of the last rendered frame. Layout mirrored by Frame_Stats in perf_recorder.odin. */
 typedef struct {
@@ -273,6 +275,7 @@ int32_t diri_os_sprites_count(void);
 bool diri_os_marks_supported(void);
 double diri_os_media_time(void); // CACurrentMediaTime: the working mark's one clock
 void diri_os_headless_images_async(void);
+void diri_os_headless_images_hold(bool on);
 double diri_os_headless_gpu_ms(int32_t quad_count, float logical_w, float logical_h, float sx, float sy, float sw, float sh, int32_t reps);
 void diri_os_marks_set(const DiriMark *marks, int32_t n);
 /* Archived rows crumbling (archive_dissolve.odin): n rows of 8 floats (x, y, w, h, q0, q1, progress,
@@ -303,6 +306,8 @@ int32_t diri_os_shape_text(
 float diri_os_line_height(float size_pt, int32_t font_style);
 // Sets the custom terminal font family (UTF-8; empty or NULL restores system monospace).
 void diri_os_set_terminal_font(const char *family);
+// Sets the custom code/diff monospace font family (UTF-8; empty or NULL restores system monospace).
+void diri_os_set_code_font(const char *family);
 // Writes installed font families as "M\t<Family>\n" (monospace/terminal) or "P\t<Family>\n" (other).
 int32_t diri_os_list_fonts(char *out_buf, int32_t cap);
 void diri_os_get_metrics(DiriMetrics *out);
@@ -409,6 +414,8 @@ void diri_os_open_notification_settings(void);
 void diri_os_open_privacy_settings(int32_t which);
 void diri_os_activate_app(void);
 void diri_os_allow_computer_use(int32_t which);
+bool diri_os_set_bundle_audio_muted(const char *bundle_id, bool muted, char *err_buf, int32_t err_cap);
+bool diri_os_is_bundle_audio_muted(const char *bundle_id);
 int32_t diri_os_bundle_location_kind(void);
 bool diri_os_move_to_applications(char *err_buf, int32_t cap);
 void diri_os_play_sound(const char *name); /* a /System/Library/Sounds name, at alert volume */
@@ -442,6 +449,7 @@ int32_t diri_os_agy_load_conversations(
 );
 // Async image atlas loader for Markdown ![alt](url) previews:
 // Returns 1 if ready (populates out_w/out_h/u0..v1), 0 if loading, -1 if failed.
+uint32_t diri_os_image_gen(void); // changes whenever an image finishes loading
 int32_t diri_os_image_slot(
     const char *url,
     float *out_w,
@@ -528,6 +536,7 @@ int32_t diri_proc_stop_owned(int32_t pid);
 void    diri_os_tts_speak(const char *utf8, float rate);
 void    diri_os_tts_enqueue(const char *utf8, float rate);
 void    diri_os_tts_speak_with_voice(const char *utf8, float rate, const char *voice_id);
+bool    diri_os_tts_pcm_play(const float *samples, int32_t frames, double sample_rate, bool interrupt_first);
 void    diri_os_tts_stop(void);
 bool    diri_os_tts_is_speaking(void);
 bool    diri_os_stt_start(void);

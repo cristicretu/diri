@@ -209,10 +209,13 @@ def build_state(settled=0, laptop=False):
                 needsInput={"kind": "permission", "summary": "Claude needs your permission to use Bash",
                             "promptExcerpt": "pnpm db:migrate --env staging", "options": ["Yes", "Yes, always", "No"],
                             "riskHint": "neutral", "occurredAt": t - 2 * MINUTE},
-                surface="chat", model={"id": "claude-opus-5-5", "label": "Opus 5.5"},
+                surface="chat", model={"id": "claude-opus-5-5", "label": "Opus 5.5"}, permMode="ask",
                 approval={"id": "ap_1", "title": "Run a command", "detail": "pnpm db:migrate --env staging",
                           "reason": "Adds the addresses table so I can test the form against real rows.",
-                          "ruleLabel": "Always allow pnpm db:migrate …", "createdAt": t - 2 * MINUTE}, approvalCount=1,
+                          "ruleLabel": "Always allow pnpm db:migrate …",
+                          "previewPath": "prisma/migrations/20260418_addresses/migration.sql",
+                          "preview": "@@ -0,0 +1,6 @@\n+CREATE TABLE \"Address\" (\n+  \"id\" TEXT PRIMARY KEY,\n+  \"customerId\" TEXT NOT NULL,\n+  \"line1\" TEXT NOT NULL,\n+  \"isDefault\" BOOLEAN DEFAULT false\n+);",
+                          "createdAt": t - 2 * MINUTE}, approvalCount=1,
                 changes={"files": 6, "added": 214, "removed": 9}),
         session("s_palette", "p_site", "Dark mode for the reading view", kind="codex", status=waiting_question, age=9,
                 seen=False, gitBranch="dark-reading",
@@ -226,7 +229,7 @@ def build_state(settled=0, laptop=False):
                          {"label": "Only bright ones", "description": "Measure each photo when it is uploaded"},
                          {"label": "None", "description": "Leave photos as they are"}]}]}),
         session("s_receipts", "p_store", "Customers get two receipts", age=4, seen=False, gitBranch="one-receipt",
-                surface="chat", model={"id": "claude-opus-5-5", "label": "Opus 5.5"},
+                surface="chat", model={"id": "claude-opus-5-5", "label": "Opus 5.5"}, permMode="auto",
                 preview="The duplicate receipts came from the retry, not the webhook.",
                 changes={"files": 4, "added": 37, "removed": 10}),
         session("s_search", "p_tide", "Make search work offline", status={"working": {}}, age=0,
@@ -260,10 +263,25 @@ def build_state(settled=0, laptop=False):
              "startedAt": t - 22 * MINUTE, "state": "done"},
             {"id": "m_2", "role": "agent", "model": "Opus 5.5", "text": REPLY, "startedAt": t - 22 * MINUTE,
              "workedSeconds": 754, "state": "done", "steps": [
-                 step("Search sendReceipt", "search"), step("Read src/receipts/send.ts", "read"),
-                 step("Read src/mail/provider.ts", "read"), step("Run pnpm test billing", "command"),
-                 step("Edited src/receipts/send.ts", "edit"), step("Wrote src/receipts/check.ts", "edit"),
-                 step("Edited src/receipts/send.test.ts", "edit"), step("Run pnpm test billing", "command"),
+                 step("Search sendReceipt", "search", detail={"tool": "Grep", "pattern": "sendReceipt", "output": "src/receipts/send.ts:14:export async function sendReceipt(order: Order) {\nsrc/receipts/send.test.ts:41:describe(\"sendReceipt\", () => {"}),
+                 step("Read src/receipts/send.ts", "read", detail={"tool": "Read", "filePath": "src/receipts/send.ts"}),
+                 step("Read src/mail/provider.ts", "read"),
+                 step("Run pnpm test billing", "command", failed=True, detail={"tool": "Bash", "command": "pnpm test billing", "exitCode": 1, "output": "FAIL src/receipts/send.test.ts\n  × sends one receipt when the provider is slow (12004 ms)\n    Expected length: 1\n    Received length: 2"}),
+                 step("Edited src/receipts/send.ts", "edit", detail={"tool": "Edit", "filePath": "src/receipts/send.ts", "add": 13, "del": 8, "diff": PATCH["src/receipts/send.ts"]}),
+                 step("Wrote src/receipts/check.ts", "edit", detail={"tool": "Write", "filePath": "src/receipts/check.ts", "add": 12, "del": 0, "diff": PATCH["src/receipts/check.ts"]}),
+                 step("Edited src/receipts/send.test.ts", "edit", detail={"tool": "Edit", "filePath": "src/receipts/send.test.ts", "add": 7, "del": 0, "diff": PATCH["src/receipts/send.test.ts"]}),
+                 step("Run pnpm test billing", "command", detail={"tool": "Bash", "command": "pnpm test billing", "exitCode": 0, "output": "PASS src/receipts/send.test.ts (48 tests)\nDuration 1.42s"}),
+                 step("Audit webhook retry callers", "subagent", subagent={
+                     "status": "done",
+                     "type": "Explore",
+                     "durationMs": "8400",
+                     "steps": [
+                         "Search sendReceipt across packages/billing",
+                         "Read src/webhooks/stripe.ts",
+                         "Check retry backoff in src/jobs/queue.ts",
+                     ],
+                     "report": "Found 3 callers of sendReceipt. Only the mail timeout path retries without an idempotency key; webhook retries already deduplicate by event.id.",
+                 }),
                  step("Edited README.md", "edit")]},
         ],
         "s_migrate": [
@@ -304,7 +322,20 @@ def build_state(settled=0, laptop=False):
             {"id": "m_1", "role": "user", "text": s["title"] + ".", "startedAt": s["updatedAt"] - 5 * MINUTE, "state": "done"},
             {"id": "m_2", "role": "agent", "model": (s.get("model") or {}).get("label"), "text": s.get("preview") or "Done.",
              "startedAt": s["updatedAt"] - 5 * MINUTE, "workedSeconds": 290, "state": "done", "steps": []}])
-    return {"projects": projects, "sessions": sessions, "messages": messages, "seq": 1, "sent": set(),
+    meta = {
+        "s_search": {
+            "todos": [
+                {"text": "Keep index footprint under 20 MB", "status": "completed"},
+                {"text": "Write incremental index updates on save", "status": "completed"},
+                {"text": "Verify offline query latency under load", "activeForm": "Running cargo test -p index", "status": "in_progress"},
+                {"text": "Add corruption fallback on launch", "status": "pending"},
+            ]
+        },
+        "s_tax": {
+            "plan": "# Round tax per line\n\nCompute tax on each line item in integer cents before summing the invoice total, so exported PDFs and Stripe charges always agree.\n\n1. Move rounding into `calcLineTax(cents, rateBps)` in `src/billing/tax.ts`.\n2. Update `sumInvoice` to total line subtotals and line taxes separately.\n3. Add a property test across 1,000 mixed-rate baskets.\n4. Update `InvoiceRow` formatting to show per-line tax.",
+        },
+    }
+    return {"projects": projects, "sessions": sessions, "messages": messages, "meta": meta, "seq": 1, "sent": set(),
             "notes": {"s_note": {"markdown": NOTE, "version": "v1"}}, "takesNotes": True}
 
 
@@ -321,7 +352,7 @@ def laptop_state():
     sessions = [session("l_bench", "p_lab", "Benchmark the parser on the laptop", 3),
                 session("l_store", "p_store", "Try checkout on Safari", 12)]
     messages = {s["id"]: [] for s in sessions}
-    return {"projects": projects, "sessions": sessions, "messages": messages, "seq": 1, "sent": set(),
+    return {"projects": projects, "sessions": sessions, "messages": messages, "meta": {}, "seq": 1, "sent": set(),
             "notes": {}, "takesNotes": True}
 
 
@@ -355,9 +386,10 @@ BUSY = "This conversation is running in another app on your Mac. Close it there 
 NO_FILES = "Diri on your Mac is missing its files for build-box. Install Diri again to fix it."
 
 FEATURES = ["messages", "approvals", "ask", "stop", "sendOnce", "models", "projects", "diffFiles", "settle", "upload", "rowDetail",
-            "notes", "projectIcons", "chatModel", "preview"]
+            "notes", "projectIcons", "chatModel", "preview", "todos", "plan", "toolDetails", "history", "folders",
+            "approvalPreview", "triage", "chatPermission", "subagents", "usage"]
 NEW_KEYS = {"surface", "model", "preview", "activity", "turnStartedAt", "changes", "settled", "error",
-            "approval", "approvalCount", "ask"}
+            "approval", "approvalCount", "ask", "permMode", "snoozedUntil"}
 
 
 class Fixture:
@@ -694,7 +726,10 @@ class Handler(BaseHTTPRequestHandler):
                 return {"agents": [{"kind": k, "binary": k, "path": f"/usr/local/bin/{k}"}
                                    for k in ("claude-code", "codex", "gemini", "shell")]}
             case ("GET", ["api", "hosts"]):
-                return {"hosts": [{"id": "h_box", "name": "build-box", "defaultCwd": "~"}]}
+                return {"hosts": [
+                    {"id": "h_box", "name": "build-box", "defaultCwd": "~/code/storefront"},
+                    {"id": "h_gpu", "name": "gpu-dev", "defaultCwd": "~/ml"},
+                ]}
             case ("GET", ["api", "directories"]):
                 return {"path": query.get("path", "~"), "parent": "/Users/sam", "truncated": False,
                         "entries": [{"name": p["name"], "path": p["root"]} for p in f.state["projects"]]}
@@ -706,16 +741,30 @@ class Handler(BaseHTTPRequestHandler):
                 return {"ok": True}
             case ("GET", ["api", "models"]) if new:
                 return {"default": "claude-opus-5-5", "models": [
-                    {"id": "claude-opus-5-5", "label": "Opus 5.5", "provider": "claude", "available": True},
-                    {"id": "claude-sonnet-5-5", "label": "Sonnet 5.5", "provider": "claude", "available": True},
-                    {"id": "gpt-5.6", "label": "GPT-5.6", "provider": "codex", "available": True},
-                    {"id": "gemini-3.5-pro", "label": "Gemini 3.5 Pro", "provider": "gemini", "available": True}]}
+                    {"id": "claude-opus-5-5", "label": "Opus 5.5", "provider": "claude", "available": True,
+                     "efforts": ["low", "medium", "high", "max"], "defaultEffort": "medium"},
+                    {"id": "claude-sonnet-5-5", "label": "Sonnet 5.5", "provider": "claude", "available": True,
+                     "efforts": ["low", "medium", "high"], "defaultEffort": "medium"},
+                    {"id": "gpt-5.6", "label": "GPT-5.6", "provider": "codex", "available": True,
+                     "efforts": ["low", "medium", "high", "xhigh"], "defaultEffort": "medium"},
+                    {"id": "gemini-3.5-pro", "label": "Gemini 3.5 Pro", "provider": "gemini", "available": True,
+                     "efforts": ["low", "medium", "high"], "defaultEffort": "medium"}]}
             case ("GET", ["api", "project", "icon"]) if new:
                 if query.get("id") != "p_store":
                     return {"error": "the project has no icon"}, 404
                 return lambda: self.picture(icon_png())
             case ("GET", ["api", "projects"]) if new:
                 return {"projects": f.state["projects"]}
+            case ("GET", ["api", "history"]) if new:
+                return self.history_list(query.get("q", ""))
+            case ("POST", ["api", "history", "open"]) if new:
+                return self.history_open(body)
+            case ("GET", ["api", "folders"]) if new:
+                return self.folders_list(query.get("q", ""))
+            case ("POST", ["api", "folders", "open"]) if new:
+                return self.folders_open(body)
+            case ("GET", ["api", "usage"]) if new:
+                return self.usage_summary()
             case ("POST", ["api", "upload"]) if new:
                 return {"id": f"up_{now()}", "url": "/api/upload/1"}
             case ("POST", ["api", "spawn"]):
@@ -726,6 +775,179 @@ class Handler(BaseHTTPRequestHandler):
                     return {"error": "no such session"}, 404
                 return self.session_route(method, s, rest, query, body)
         return missing
+
+    def history_list(self, q):
+        f = self.fixture
+        t = now()
+        items = [
+            {
+                "key": s["id"],
+                "kind": "terminal" if s.get("surface") == "terminal" else "chat",
+                "origin": "tui" if s.get("surface") == "terminal" else "gui",
+                "agent": "claude-code" if "claudeCode" in s.get("kind", {}) else "codex" if "codex" in s.get("kind", {}) else "gemini" if "gemini" in s.get("kind", {}) else "shell",
+                "section": "today",
+                "action": "unarchive" if s.get("settled") else "select",
+                "title": s["title"],
+                "project": s["cwd"].replace("/Users/sam", "~"),
+                "cwd": s["cwd"],
+                "ts": s["updatedAt"],
+                "archived": bool(s.get("settled")),
+                "closed": False,
+                "working": False,
+                "resumable": False,
+            }
+            for s in f.state["sessions"] if s.get("surface") != "note"
+        ]
+        items.append({
+            "key": "t-closed-deploy",
+            "kind": "chat",
+            "origin": "gui",
+            "agent": "claude-code",
+            "section": "yesterday",
+            "action": "reopen",
+            "title": "Rollback worker queues after timeout",
+            "project": "~/code/storefront",
+            "cwd": "/Users/sam/code/storefront",
+            "ts": t - 26 * 3600_000,
+            "archived": False,
+            "closed": True,
+            "working": False,
+            "resumable": False,
+        })
+        items.append({
+            "key": "sid-codex-older",
+            "sid": "sid-codex-older",
+            "kind": "transcript",
+            "origin": "tui",
+            "agent": "codex",
+            "section": "older",
+            "action": "resumeTerminal",
+            "altAction": "resumeChat",
+            "title": "Migrate billing webhooks to idempotent keys",
+            "project": "~/code/storefront",
+            "cwd": "/Users/sam/code/storefront",
+            "ts": t - 8 * 86400_000,
+            "archived": False,
+            "closed": False,
+            "working": False,
+            "resumable": True,
+        })
+        q = q.strip().lower()
+        if q:
+            matched = []
+            for it in items:
+                idx = it["title"].lower().find(q)
+                if idx >= 0 or q in it["project"].lower():
+                    c = dict(it, section="matches")
+                    if idx >= 0:
+                        c["highlights"] = [[idx, idx + len(q)]]
+                    matched.append(c)
+            items = matched
+        return {"items": items, "total": len(items)}
+
+    def history_open(self, body):
+        f = self.fixture
+        key = body.get("key", "")
+        s = f.session(key)
+        if s is not None:
+            s["settled"] = False
+            s.pop("archivedAt", None)
+            f.row(s["id"])
+            return f.public(s)
+        t = now()
+        sid = key if key.startswith("t-") else f"rs-{key}"
+        s = {
+            "id": sid,
+            "kind": {"claudeCode": {}},
+            "cwd": "/Users/sam/code/storefront",
+            "projectID": f.state["projects"][0]["id"],
+            "title": "Reopened session",
+            "status": {"idle": {}},
+            "createdAt": t,
+            "updatedAt": t,
+            "lastSeenAt": t,
+            "pinned": False,
+            "surface": "chat",
+            "model": {"id": "claude-opus-5-5", "label": "Opus 5.5"},
+        }
+        f.state["sessions"].insert(0, s)
+        f.state["messages"][sid] = []
+        f.row(sid)
+        return f.public(s)
+
+    def folders_list(self, q):
+        f = self.fixture
+        items = [
+            {
+                "name": p["name"],
+                "path": p["root"],
+                "displayPath": p["root"].replace("/Users/sam", "~"),
+                "section": "projects",
+                "git": True,
+                "projectID": p["id"],
+            }
+            for p in f.state["projects"]
+        ]
+        extras = [
+            {"name": "dirijor", "path": "/Users/sam/fun/dirijor", "displayPath": "~/fun/dirijor", "section": "recent", "git": True},
+            {"name": "sandbox", "path": "/Users/sam/notes/sandbox", "displayPath": "~/notes/sandbox", "section": "results", "git": False},
+        ]
+        q = q.strip().lower()
+        if not q:
+            return {"indexing": False, "items": items + [extras[0]]}
+        matched = []
+        for it in items + extras:
+            idx = it["name"].lower().find(q)
+            if idx >= 0 or q in it["displayPath"].lower():
+                c = dict(it, section="results")
+                if idx >= 0:
+                    c["highlights"] = [[idx, idx + len(q)]]
+                matched.append(c)
+        return {"indexing": False, "items": matched}
+
+    def folders_open(self, body):
+        f = self.fixture
+        path = (body.get("path") or "").rstrip("/")
+        if not path:
+            return {"error": "missing folder path"}, 400
+        name = path.rsplit("/", 1)[-1] or path
+        existing = next((p for p in f.state["projects"] if p["root"] == path), None)
+        if existing is None:
+            existing = {"id": path, "name": name, "root": path}
+            f.state["projects"].append(existing)
+        return {"path": path, "projectID": existing["id"], "name": existing["name"]}
+
+    def usage_summary(self):
+        day = int(time.time()) // 86400 * 86400
+        costs = [2.14, 4.82, 3.35, 6.18, 1.92, 5.44, 4.62]
+        tokens = [610_000, 1_420_000, 980_000, 1_890_000, 520_000, 1_640_000, 1_380_000]
+        turns = [18, 41, 29, 54, 15, 47, 36]
+        return {
+            "today": {
+                "costUsd": 4.62,
+                "inputTokens": 248_000,
+                "outputTokens": 42_500,
+                "cacheReadTokens": 1_010_000,
+                "cacheWriteTokens": 79_500,
+                "turns": 36,
+                "cacheSavingsUsd": 6.84,
+            },
+            "providers": [
+                {"id": "claude", "name": "Claude", "costUsd": 3.48, "tokens": 980_000, "turns": 24},
+                {"id": "codex", "name": "Codex", "costUsd": 0.92, "tokens": 310_000, "turns": 9},
+                {"id": "gemini", "name": "Gemini", "costUsd": 0.22, "tokens": 90_000, "turns": 3},
+            ],
+            "models": [
+                {"name": "claude-opus-4-6", "provider": "claude", "costUsd": 2.94, "tokens": 740_000, "turns": 17},
+                {"name": "gpt-5.4", "provider": "codex", "costUsd": 0.92, "tokens": 310_000, "turns": 9},
+                {"name": "claude-sonnet-4-6", "provider": "claude", "costUsd": 0.54, "tokens": 240_000, "turns": 7},
+                {"name": "gemini-3.5-pro", "provider": "gemini", "costUsd": 0.22, "tokens": 90_000, "turns": 3},
+            ],
+            "days": [
+                {"dayUnix": day - (6 - i) * 86400, "costUsd": costs[i], "tokens": tokens[i], "turns": turns[i]}
+                for i in range(7)
+            ],
+        }
 
     def spawn(self, body):
         f = self.fixture
@@ -831,13 +1053,32 @@ class Handler(BaseHTTPRequestHandler):
             return {"error": "no such endpoint"}, 404
         match (method, rest):
             case ("GET", ["messages"]):
+                meta = (f.state.get("meta") or {}).get(sid) or {}
+                extra = {}
+                if not query.get("before"):
+                    if meta.get("todos"):
+                        extra["todos"] = copy.deepcopy(meta["todos"])
+                    if meta.get("plan"):
+                        extra["plan"] = meta["plan"]
                 if not s.get("paged"):
-                    return {"messages": copy.deepcopy(log), "hasMore": False, "seq": f.state["seq"]}
+                    return {"messages": copy.deepcopy(log), "hasMore": False, "seq": f.state["seq"], **extra}
                 end = next((i for i, m in enumerate(log) if m["id"] == query.get("before")), len(log))
                 start = max(0, end - int(query.get("limit", 40)))
-                return {"messages": copy.deepcopy(log[start:end]), "hasMore": start > 0, "seq": f.state["seq"]}
+                return {"messages": copy.deepcopy(log[start:end]), "hasMore": start > 0, "seq": f.state["seq"], **extra}
             case ("GET", ["messages", "stream"]):
                 return lambda: self.sse([], sid=sid)
+            case ("POST", ["plan"]):
+                act = body.get("action")
+                if act not in ("approve", "dismiss"):
+                    return {"error": "action must be approve or dismiss"}, 400
+                meta = (f.state.get("meta") or {}).setdefault(sid, {})
+                if not meta.get("plan"):
+                    return {"error": "no pending plan"}, 409
+                meta.pop("plan", None)
+                f.publish("meta", {"todos": meta.get("todos") or [], "plan": None}, sid)
+                if act == "approve":
+                    f.agent_turn(sid, "Approved. I'm implementing the per-line tax rounding now.")
+                return {"ok": True}
             case ("POST", ["approval"]):
                 if (s.get("approval") or {}).get("id") != body.get("id"):
                     return {"error": "already answered"}, 409
@@ -868,11 +1109,44 @@ class Handler(BaseHTTPRequestHandler):
                     return {"error": "only a chat has a model to change"}, 400
                 if body.get("model") not in labels:
                     return {"error": "that model isn't available on your Mac"}, 400
-                s["model"] = {"id": body["model"], "label": labels[body["model"]]}
+                m = {"id": body["model"], "label": labels[body["model"]]}
+                if body.get("effort") and body.get("effort") != "default":
+                    m["effort"] = body["effort"]
+                s["model"] = m
                 f.row(sid)
                 return {"ok": True}
             case ("POST", ["settle"]):
                 s["settled"] = bool(body.get("settled", True))
+                f.row(sid)
+                return {"ok": True}
+            case ("POST", ["pin"]):
+                s["pinned"] = bool(body.get("pinned", False))
+                f.row(sid)
+                return {"ok": True}
+            case ("POST", ["rename"]):
+                title = (body.get("title") or "").strip()
+                if not title:
+                    return {"error": "title must not be empty"}, 400
+                s["title"] = title
+                f.row(sid)
+                return {"ok": True}
+            case ("POST", ["unread"]):
+                s["lastSeenAt"] = s["updatedAt"] - 1000
+                f.row(sid)
+                return {"ok": True}
+            case ("POST", ["snooze"]):
+                until = int(body.get("until") or 0)
+                if until <= 0:
+                    s.pop("snoozedUntil", None)
+                else:
+                    s["snoozedUntil"] = until * 1000
+                f.row(sid)
+                return {"ok": True}
+            case ("POST", ["permission"]):
+                mode = body.get("mode") or ""
+                if mode not in ("full", "auto", "ask", "plan"):
+                    return {"error": "mode must be full, auto, ask or plan"}, 400
+                s["permMode"] = mode
                 f.row(sid)
                 return {"ok": True}
             case ("GET", ["changes"]):

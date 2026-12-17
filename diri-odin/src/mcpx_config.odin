@@ -24,18 +24,19 @@ Mcpx_Auth :: enum u8 {
 }
 
 Mcpx_Server :: struct {
-	id:        string, // stable, never shown
-	name:      string, // what people read: "Slack — Team A"
-	slug:      string, // what agents read: the server name in tool names ("slack-team-a")
-	preset:    string, // "slack", … or "" for a custom one
-	url:       string, // remote servers
-	command:   string, // local servers
-	args:      [dynamic]string,
-	enabled:   bool,
-	auth:      Mcpx_Auth,
-	client_id: string, // a client registered ahead with the provider; "" = register on sign-in
-	scopes:    string,
-	secret_keys: [dynamic]string, // names of the headers / environment values it has (not the values)
+	id:            string, // stable, never shown
+	name:          string, // what people read: "Slack — Team A"
+	slug:          string, // what agents read: the server name in tool names ("slack-team-a")
+	preset:        string, // "slack", … or "" for a custom one
+	url:           string, // remote servers
+	command:       string, // local servers
+	args:          [dynamic]string,
+	enabled:       bool,
+	auth:          Mcpx_Auth,
+	client_id:     string, // a client registered ahead with the provider; "" = register on sign-in
+	callback_port: int,    // fixed loopback port for pre-registered clients (0 = gateway port)
+	scopes:        string,
+	secret_keys:   [dynamic]string, // names of the headers / environment values it has (not the values)
 }
 
 Mcpx_Config :: struct {
@@ -45,24 +46,38 @@ Mcpx_Config :: struct {
 }
 
 Mcpx_Preset :: struct {
-	key:  string,
-	name: string,
-	url:  string,
-	auth: Mcpx_Auth,
-	header: string, // Headers: the one to ask for
+	key:           string,
+	name:          string,
+	url:           string,
+	auth:          Mcpx_Auth,
+	header:        string, // Headers: the one to ask for
+	client_id:     string, // pre-registered public OAuth client (when the server has no DCR)
+	callback_port: int,    // fixed loopback callback port for that client (0 = gateway port)
 }
 
-// Remote servers their makers run. OAuth ones register Diri on first sign-in.
+// Remote servers their makers run. OAuth ones register Diri on first sign-in unless they require a
+// pre-registered client (Slack does not expose RFC 7591 dynamic registration).
 MCPX_PRESETS := [?]Mcpx_Preset{
-	{key = "slack", name = "Slack", url = "https://mcp.slack.com/mcp", auth = .OAuth},
-	{key = "linear", name = "Linear", url = "https://mcp.linear.app/mcp", auth = .OAuth},
-	{key = "notion", name = "Notion", url = "https://mcp.notion.com/mcp", auth = .OAuth},
-	{key = "github", name = "GitHub", url = "https://api.githubcopilot.com/mcp/", auth = .Headers, header = "Authorization"},
-	{key = "sentry", name = "Sentry", url = "https://mcp.sentry.dev/mcp", auth = .OAuth},
+	{key = "slack",   name = "Slack",   url = "https://mcp.slack.com/mcp",         auth = .OAuth, client_id = "1601185624273.8899143856786", callback_port = 3118},
+	{key = "linear",  name = "Linear",  url = "https://mcp.linear.app/mcp",        auth = .OAuth},
+	{key = "notion",  name = "Notion",  url = "https://mcp.notion.com/mcp",        auth = .OAuth},
+	{key = "github",  name = "GitHub",  url = "https://api.githubcopilot.com/mcp/", auth = .Headers, header = "Authorization"},
+	{key = "sentry",  name = "Sentry",  url = "https://mcp.sentry.dev/mcp",        auth = .OAuth},
+	{key = "vercel",  name = "Vercel",  url = "https://mcp.vercel.com",            auth = .OAuth},
+	{key = "posthog", name = "PostHog", url = "https://mcp.posthog.com/mcp",       auth = .OAuth},
 }
 
 mcpx_preset :: proc(key: string) -> (Mcpx_Preset, bool) {
 	for p in MCPX_PRESETS do if p.key == key do return p, true
+	return {}, false
+}
+
+mcpx_preset_by_url :: proc(url: string) -> (Mcpx_Preset, bool) {
+	want := strings.trim_right(strings.trim_space(url), "/")
+	if len(want) == 0 do return {}, false
+	for p in MCPX_PRESETS {
+		if strings.trim_right(p.url, "/") == want do return p, true
+	}
 	return {}, false
 }
 
@@ -84,16 +99,17 @@ mcpx_server_destroy :: proc(s: ^Mcpx_Server) {
 
 mcpx_server_clone :: proc(s: Mcpx_Server, allocator := context.allocator) -> Mcpx_Server {
 	c := Mcpx_Server{
-		id        = strings.clone(s.id, allocator),
-		name      = strings.clone(s.name, allocator),
-		slug      = strings.clone(s.slug, allocator),
-		preset    = strings.clone(s.preset, allocator),
-		url       = strings.clone(s.url, allocator),
-		command   = strings.clone(s.command, allocator),
-		enabled   = s.enabled,
-		auth      = s.auth,
-		client_id = strings.clone(s.client_id, allocator),
-		scopes    = strings.clone(s.scopes, allocator),
+		id            = strings.clone(s.id, allocator),
+		name          = strings.clone(s.name, allocator),
+		slug          = strings.clone(s.slug, allocator),
+		preset        = strings.clone(s.preset, allocator),
+		url           = strings.clone(s.url, allocator),
+		command       = strings.clone(s.command, allocator),
+		enabled       = s.enabled,
+		auth          = s.auth,
+		client_id     = strings.clone(s.client_id, allocator),
+		callback_port = s.callback_port,
+		scopes        = strings.clone(s.scopes, allocator),
 	}
 	c.args = make([dynamic]string, 0, len(s.args), allocator)
 	for a in s.args do append(&c.args, strings.clone(a, allocator))
@@ -229,6 +245,9 @@ mcpx_write_server_json :: proc(sb: ^strings.Builder, s: ^Mcpx_Server) {
 		strings.write_string(sb, `,"client_id":`)
 		json_write_str(sb, s.client_id)
 	}
+	if s.callback_port > 0 {
+		fmt.sbprintf(sb, `,"callback_port":%d`, s.callback_port)
+	}
 	if len(s.scopes) > 0 {
 		strings.write_string(sb, `,"scopes":`)
 		json_write_str(sb, s.scopes)
@@ -246,7 +265,7 @@ mcpx_write_server_json :: proc(sb: ^strings.Builder, s: ^Mcpx_Server) {
 
 mcpx_config_json :: proc(c: ^Mcpx_Config, allocator := context.temp_allocator) -> string {
 	sb := strings.builder_make(allocator)
-	fmt.sbprintf(&sb, `{{"version":1,"only_diri":%v,"compact":%v,"servers":[`, c.only_diri, c.compact)
+	fmt.sbprintf(&sb, `{{"version":%d,"only_diri":%v,"compact":%v,"servers":[`, STORE_VERSION[.Mcp_Servers], c.only_diri, c.compact)
 	for &s, i in c.servers {
 		if i > 0 do strings.write_byte(&sb, ',')
 		mcpx_write_server_json(&sb, &s)
@@ -257,16 +276,17 @@ mcpx_config_json :: proc(c: ^Mcpx_Config, allocator := context.temp_allocator) -
 
 mcpx_parse_server :: proc(o: json.Object, allocator := context.allocator) -> Mcpx_Server {
 	s := Mcpx_Server{
-		id        = strings.clone(json_obj_str(o, "id"), allocator),
-		name      = strings.clone(json_obj_str(o, "name"), allocator),
-		slug      = strings.clone(json_obj_str(o, "slug"), allocator),
-		preset    = strings.clone(json_obj_str(o, "preset"), allocator),
-		url       = strings.clone(json_obj_str(o, "url"), allocator),
-		command   = strings.clone(json_obj_str(o, "command"), allocator),
-		enabled   = json_obj_bool(o, "enabled", true),
-		auth      = mcpx_auth_from(json_obj_str(o, "auth")),
-		client_id = strings.clone(json_obj_str(o, "client_id"), allocator),
-		scopes    = strings.clone(json_obj_str(o, "scopes"), allocator),
+		id            = strings.clone(json_obj_str(o, "id"), allocator),
+		name          = strings.clone(json_obj_str(o, "name"), allocator),
+		slug          = strings.clone(json_obj_str(o, "slug"), allocator),
+		preset        = strings.clone(json_obj_str(o, "preset"), allocator),
+		url           = strings.clone(json_obj_str(o, "url"), allocator),
+		command       = strings.clone(json_obj_str(o, "command"), allocator),
+		enabled       = json_obj_bool(o, "enabled", true),
+		auth          = mcpx_auth_from(json_obj_str(o, "auth")),
+		client_id     = strings.clone(json_obj_str(o, "client_id"), allocator),
+		callback_port = json_obj_int(o, "callback_port"),
+		scopes        = strings.clone(json_obj_str(o, "scopes"), allocator),
 	}
 	s.args = make([dynamic]string, allocator)
 	s.secret_keys = make([dynamic]string, allocator)
@@ -275,16 +295,13 @@ mcpx_parse_server :: proc(o: json.Object, allocator := context.allocator) -> Mcp
 	return s
 }
 
-// Reads the list. A missing or unreadable file is an empty list.
-mcpx_config_load :: proc(dir: string, out: ^Mcpx_Config, allocator := context.allocator) -> bool {
+// Reads the list. A missing or unreadable file is an empty list. `read`: store_open for the daemon,
+// which keeps the file; everyone else only looks (store_file.odin).
+mcpx_config_load :: proc(dir: string, out: ^Mcpx_Config, allocator := context.allocator, read := store_read) -> bool {
 	out^ = {}
 	out.servers = make([dynamic]Mcpx_Server, allocator)
-	data, err := os.read_entire_file_from_path(mcpx_config_path(dir), context.temp_allocator)
-	if err != nil do return false
-	v, perr := json.parse(data, allocator = context.temp_allocator)
-	if perr != .None do return false
-	root, ok := v.(json.Object)
-	if !ok do return false
+	root, _ := read(.Mcp_Servers, mcpx_config_path(dir), context.temp_allocator)
+	if root == nil do return false
 	out.only_diri = json_obj_bool(root, "only_diri")
 	out.compact = json_obj_bool(root, "compact")
 	if arr, is_a := root["servers"].(json.Array); is_a {
@@ -303,7 +320,7 @@ mcpx_config_load :: proc(dir: string, out: ^Mcpx_Config, allocator := context.al
 }
 
 mcpx_write_private :: proc(path, contents: string) -> bool {
-	return diri_atomic_write_file(strings.clone_to_cstring(path, context.temp_allocator), raw_data(contents), i32(len(contents))) == 0
+	return store_save(path, contents)
 }
 
 mcpx_config_save :: proc(dir: string, c: ^Mcpx_Config) -> bool {
@@ -440,7 +457,7 @@ read_pairs :: proc(o: json.Object, key: string) -> [dynamic]Mcpx_Pair {
 
 mcpx_secrets_json :: proc(s: ^Mcpx_Secrets, allocator := context.temp_allocator) -> string {
 	sb := strings.builder_make(allocator)
-	strings.write_string(&sb, `{"version":1,"servers":{`)
+	fmt.sbprintf(&sb, `{{"version":%d,"servers":{{`, STORE_VERSION[.Mcp_Secrets])
 	for &e, i in s.servers {
 		if i > 0 do strings.write_byte(&sb, ',')
 		json_write_str(&sb, e.id)
@@ -485,12 +502,8 @@ mcpx_secrets_json :: proc(s: ^Mcpx_Secrets, allocator := context.temp_allocator)
 
 mcpx_secrets_load :: proc(dir: string, out: ^Mcpx_Secrets) {
 	out^ = {}
-	data, err := os.read_entire_file_from_path(mcpx_secrets_path(dir), context.temp_allocator)
-	if err != nil do return
-	v, perr := json.parse(data, allocator = context.temp_allocator)
-	if perr != .None do return
-	root, ok := v.(json.Object)
-	if !ok do return
+	root, _ := store_open(.Mcp_Secrets, mcpx_secrets_path(dir))
+	if root == nil do return
 	if so, is_o := root["servers"].(json.Object); is_o {
 		for id, ev in so {
 			eo, is_eo := ev.(json.Object)
@@ -532,19 +545,23 @@ mcpx_secrets_save :: proc(dir: string, s: ^Mcpx_Secrets) -> bool {
 // ── Importing from the agents' own settings (read only) ──────────────────────
 
 Mcpx_Import :: struct {
-	from:    string, // "Claude Code", "Codex"
-	name:    string,
-	url:     string,
-	command: string,
-	args:    [dynamic]string,
-	headers: [dynamic]Mcpx_Pair,
-	env:     [dynamic]Mcpx_Pair,
+	from:          string, // "Claude Code", "Claude plugin", "Codex", "Cursor", "OpenCode", "Gemini", "Claude Desktop", "Project"
+	name:          string,
+	url:           string,
+	command:       string,
+	args:          [dynamic]string,
+	headers:       [dynamic]Mcpx_Pair,
+	env:           [dynamic]Mcpx_Pair,
+	client_id:     string,
+	callback_port: int,
+	disabled:      bool,
 }
 
 mcpx_import_destroy :: proc(m: ^Mcpx_Import) {
 	delete(m.name)
 	delete(m.url)
 	delete(m.command)
+	delete(m.client_id)
 	for a in m.args do delete(a)
 	delete(m.args)
 	mcpx_pairs_destroy(&m.headers)
@@ -558,41 +575,198 @@ mcpx_imports_destroy :: proc(list: ^[dynamic]Mcpx_Import) {
 	list^ = nil
 }
 
-// Servers in ~/.claude.json (user scope) and ~/.codex/config.toml that Diri doesn't have yet (same
-// URL or command). Reads only; never writes either file.
-mcpx_scan_imports :: proc(home: string, have: ^Mcpx_Config, out: ^[dynamic]Mcpx_Import) {
-	known :: proc(have: ^Mcpx_Config, url, command: string) -> bool {
-		for &s in have.servers {
-			if len(url) > 0 && s.url == url do return true
-			if len(command) > 0 && s.command == command do return true
-		}
-		return false
+@(private = "file")
+mcpx_norm_url :: proc(u: string) -> string {
+	return strings.trim_right(strings.trim_space(u), "/")
+}
+
+@(private = "file")
+mcpx_same_cmd :: proc(c1: string, a1: []string, c2: string, a2: []string) -> bool {
+	if len(c1) == 0 || c1 != c2 || len(a1) != len(a2) do return false
+	for x, i in a1 do if x != a2[i] do return false
+	return true
+}
+
+@(private = "file")
+mcpx_import_reserved :: proc(name: string) -> bool {
+	low := strings.to_lower(strings.trim_space(name), context.temp_allocator)
+	if low == MCP_SERVER_NAME || low == "diri-computer-use" || low == "diri-tools" || low == "cua" do return true
+	return false
+}
+
+// Skips relative "./…" internal helper binaries (e.g. Codex's "./Codex Computer Use.app/…") that
+// cannot be started outside their parent bundle.
+@(private = "file")
+mcpx_unusable_local :: proc(home, cmd: string) -> bool {
+	if !strings.has_prefix(cmd, "./") && !strings.has_prefix(cmd, "../") do return false
+	return !os.exists(fmt.tprintf("%s/%s", home, cmd))
+}
+
+@(private = "file")
+mcpx_import_known :: proc(have: ^Mcpx_Config, out: []Mcpx_Import, url, cmd: string, args: []string) -> bool {
+	nu := mcpx_norm_url(url)
+	for &s in have.servers {
+		if len(nu) > 0 && mcpx_norm_url(s.url) == nu do return true
+		if len(cmd) > 0 && mcpx_same_cmd(s.command, s.args[:], cmd, args) do return true
 	}
+	for &m in out {
+		if len(nu) > 0 && mcpx_norm_url(m.url) == nu do return true
+		if len(cmd) > 0 && mcpx_same_cmd(m.command, m.args[:], cmd, args) do return true
+	}
+	return false
+}
+
+@(private = "file")
+mcpx_scan_mcp_servers_obj :: proc(from, home: string, servers: json.Object, have: ^Mcpx_Config, out: ^[dynamic]Mcpx_Import) {
+	for name, sv in servers {
+		so, is_o := sv.(json.Object)
+		if !is_o || mcpx_import_reserved(name) do continue
+		if json_obj_bool(so, "disabled", false) || !json_obj_bool(so, "enabled", true) do continue
+		url := strings.trim_space(json_obj_str(so, "url"))
+		if len(url) == 0 do url = strings.trim_space(json_obj_str(so, "serverUrl"))
+		cmd := strings.trim_space(json_obj_str(so, "command"))
+		if len(url) == 0 && (len(cmd) == 0 || mcpx_unusable_local(home, cmd)) do continue
+		m := Mcpx_Import{
+			from    = from,
+			name    = strings.clone(name),
+			url     = strings.clone(url),
+			command = strings.clone(cmd),
+		}
+		if av, is_a := so["args"].(json.Array); is_a do for a in av do if as, s_ok := a.(json.String); s_ok do append(&m.args, strings.clone(as))
+		m.headers = read_pairs(so, "headers")
+		m.env = read_pairs(so, "env")
+		if oa, is_oa := so["oauth"].(json.Object); is_oa {
+			m.client_id = strings.clone(json_obj_str(oa, "clientId"))
+			if len(m.client_id) == 0 do m.client_id = strings.clone(json_obj_str(oa, "client_id"))
+			m.callback_port = json_obj_int(oa, "callbackPort")
+			if m.callback_port == 0 do m.callback_port = json_obj_int(oa, "callback_port")
+		}
+		if mcpx_import_known(have, out[:], m.url, m.command, m.args[:]) {
+			mcpx_import_destroy(&m)
+			continue
+		}
+		append(out, m)
+	}
+}
+
+@(private = "file")
+mcpx_scan_json_file :: proc(from, home, path, key: string, have: ^Mcpx_Config, out: ^[dynamic]Mcpx_Import) {
+	data, err := os.read_entire_file_from_path(path, context.temp_allocator)
+	if err != nil do return
+	v, perr := json.parse(data, allocator = context.temp_allocator)
+	if perr != .None do return
+	root, ok := v.(json.Object)
+	if !ok do return
+	if servers, has := root[key].(json.Object); has {
+		mcpx_scan_mcp_servers_obj(from, home, servers, have, out)
+	}
+}
+
+// Enabled Claude Code plugins (~/.claude/settings.json + ~/.claude/plugins/installed_plugins.json)
+// whose install folder contains a .mcp.json (e.g. Slack and Figma official plugins).
+@(private = "file")
+mcpx_scan_claude_plugins :: proc(home: string, have: ^Mcpx_Config, out: ^[dynamic]Mcpx_Import) {
+	sdata, serr := os.read_entire_file_from_path(fmt.tprintf("%s/.claude/settings.json", home), context.temp_allocator)
+	if serr != nil do return
+	sv, sperr := json.parse(sdata, allocator = context.temp_allocator)
+	if sperr != .None do return
+	sroot, sok := sv.(json.Object)
+	if !sok do return
+	enabled, eok := sroot["enabledPlugins"].(json.Object)
+	if !eok do return
+
+	idata, ierr := os.read_entire_file_from_path(fmt.tprintf("%s/.claude/plugins/installed_plugins.json", home), context.temp_allocator)
+	if ierr != nil do return
+	iv, iperr := json.parse(idata, allocator = context.temp_allocator)
+	if iperr != .None do return
+	iroot, iok := iv.(json.Object)
+	if !iok do return
+	plugins, pok := iroot["plugins"].(json.Object)
+	if !pok do return
+
+	for plugin_key, ev in enabled {
+		if on, is_b := ev.(json.Boolean); !is_b || !bool(on) do continue
+		arr, aok := plugins[plugin_key].(json.Array)
+		if !aok || len(arr) == 0 do continue
+		entry, eok2 := arr[0].(json.Object)
+		if !eok2 do continue
+		install_path := json_obj_str(entry, "installPath")
+		if len(install_path) == 0 do continue
+		mcpx_scan_json_file("Claude plugin", home, fmt.tprintf("%s/.mcp.json", install_path), "mcpServers", have, out)
+	}
+}
+
+// OpenCode's ~/.config/opencode/opencode.json: `mcp.<name>` with `type:"remote"` (url, headers) or
+// `type:"local"` (command: [cmd, args...], environment).
+@(private = "file")
+mcpx_scan_opencode :: proc(home: string, have: ^Mcpx_Config, out: ^[dynamic]Mcpx_Import) {
+	data, err := os.read_entire_file_from_path(fmt.tprintf("%s/.config/opencode/opencode.json", home), context.temp_allocator)
+	if err != nil do return
+	v, perr := json.parse(data, allocator = context.temp_allocator)
+	if perr != .None do return
+	root, ok := v.(json.Object)
+	if !ok do return
+	mcp, mok := root["mcp"].(json.Object)
+	if !mok do return
+	for name, sv in mcp {
+		so, is_o := sv.(json.Object)
+		if !is_o || mcpx_import_reserved(name) do continue
+		if !json_obj_bool(so, "enabled", true) do continue
+		m := Mcpx_Import{from = "OpenCode", name = strings.clone(name)}
+		typ := json_obj_str(so, "type")
+		if typ == "remote" || len(json_obj_str(so, "url")) > 0 {
+			m.url = strings.clone(strings.trim_space(json_obj_str(so, "url")))
+			m.headers = read_pairs(so, "headers")
+		} else if carr, is_a := so["command"].(json.Array); is_a && len(carr) > 0 {
+			if first, is_s := carr[0].(json.String); is_s do m.command = strings.clone(strings.trim_space(string(first)))
+			for a in carr[1:] do if as, s_ok := a.(json.String); s_ok do append(&m.args, strings.clone(string(as)))
+			m.env = read_pairs(so, "environment")
+			if len(m.env) == 0 do m.env = read_pairs(so, "env")
+		}
+		if (len(m.url) == 0 && (len(m.command) == 0 || mcpx_unusable_local(home, m.command))) || mcpx_import_known(have, out[:], m.url, m.command, m.args[:]) {
+			mcpx_import_destroy(&m)
+			continue
+		}
+		append(out, m)
+	}
+}
+
+// Servers in Claude Code (user, project & plugins), Codex, Cursor, OpenCode, Gemini / Antigravity
+// and Claude Desktop that Diri doesn't have yet. Deduplicated across every source. Reads only;
+// never writes any external file.
+mcpx_scan_imports :: proc(home: string, have: ^Mcpx_Config, out: ^[dynamic]Mcpx_Import, cwd: string = "") {
+	// 1. Claude Code (~/.claude.json user scope + active project scope)
 	if data, err := os.read_entire_file_from_path(fmt.tprintf("%s/.claude.json", home), context.temp_allocator); err == nil {
 		if v, perr := json.parse(data, allocator = context.temp_allocator); perr == .None {
 			if root, ok := v.(json.Object); ok {
 				if servers, has := root["mcpServers"].(json.Object); has {
-					for name, sv in servers {
-						so, is_o := sv.(json.Object)
-						if !is_o || name == MCP_SERVER_NAME do continue
-						m := Mcpx_Import{from = "Claude Code", name = strings.clone(name), url = strings.clone(json_obj_str(so, "url")), command = strings.clone(json_obj_str(so, "command"))}
-						if av, is_a := so["args"].(json.Array); is_a do for a in av do if as, s_ok := a.(json.String); s_ok do append(&m.args, strings.clone(as))
-						m.headers = read_pairs(so, "headers")
-						m.env = read_pairs(so, "env")
-						if (len(m.url) == 0 && len(m.command) == 0) || known(have, m.url, m.command) {
-							mcpx_import_destroy(&m)
-							continue
+					mcpx_scan_mcp_servers_obj("Claude Code", home, servers, have, out)
+				}
+				if len(cwd) > 0 {
+					if projs, has_p := root["projects"].(json.Object); has_p {
+						clean_cwd := strings.trim_right(strings.trim_space(cwd), "/")
+						if po, ok_p := projs[clean_cwd].(json.Object); ok_p {
+							if pservers, has_ps := po["mcpServers"].(json.Object); has_ps {
+								mcpx_scan_mcp_servers_obj("Claude Code", home, pservers, have, out)
+							}
 						}
-						append(out, m)
 					}
 				}
 			}
 		}
 	}
+	// 2. Claude Code enabled plugins (Slack, Figma, …)
+	mcpx_scan_claude_plugins(home, have, out)
+	// 3. Project .mcp.json
+	if len(cwd) > 0 {
+		clean_cwd := strings.trim_right(strings.trim_space(cwd), "/")
+		mcpx_scan_json_file("Project", home, fmt.tprintf("%s/.mcp.json", clean_cwd), "mcpServers", have, out)
+	}
+	// 4. Codex (~/.codex/config.toml)
 	if data, err := os.read_entire_file_from_path(fmt.tprintf("%s/.codex/config.toml", home), context.temp_allocator); err == nil {
 		own := mcpx_codex_servers(string(data))
 		for &m in own {
-			if m.name == MCP_SERVER_NAME || (len(m.url) == 0 && len(m.command) == 0) || known(have, m.url, m.command) {
+			if m.disabled || mcpx_import_reserved(m.name) || (len(m.url) == 0 && (len(m.command) == 0 || mcpx_unusable_local(home, m.command))) || mcpx_import_known(have, out[:], m.url, m.command, m.args[:]) {
 				mcpx_import_destroy(&m)
 				continue
 			}
@@ -600,10 +774,24 @@ mcpx_scan_imports :: proc(home: string, have: ^Mcpx_Config, out: ^[dynamic]Mcpx_
 		}
 		delete(own)
 	}
+	// 5. Cursor (~/.cursor/mcp.json)
+	mcpx_scan_json_file("Cursor", home, fmt.tprintf("%s/.cursor/mcp.json", home), "mcpServers", have, out)
+	// 6. OpenCode (~/.config/opencode/opencode.json)
+	mcpx_scan_opencode(home, have, out)
+	// 7. Gemini CLI & Antigravity
+	mcpx_scan_json_file("Gemini", home, fmt.tprintf("%s/.gemini/settings.json", home), "mcpServers", have, out)
+	mcpx_scan_json_file("Gemini", home, fmt.tprintf("%s/.gemini/antigravity/mcp_config.json", home), "mcpServers", have, out)
+	mcpx_scan_json_file("Gemini", home, fmt.tprintf("%s/.gemini/config/mcp_config.json", home), "mcpServers", have, out)
+	// 8. Claude Desktop
+	when ODIN_OS == .Darwin {
+		mcpx_scan_json_file("Claude Desktop", home, fmt.tprintf("%s/Library/Application Support/Claude/claude_desktop_config.json", home), "mcpServers", have, out)
+	} else when ODIN_OS == .Linux {
+		mcpx_scan_json_file("Claude Desktop", home, fmt.tprintf("%s/.config/Claude/claude_desktop_config.json", home), "mcpServers", have, out)
+	}
 }
 
-// The [mcp_servers.<name>] tables of a Codex config: enough TOML for name, url, command, args and
-// env, which is all an import needs. Anything it doesn't understand is skipped.
+// The [mcp_servers.<name>] tables of a Codex config: enough TOML for name, url, command, args,
+// enabled and env, which is all an import needs. Anything it doesn't understand is skipped.
 mcpx_codex_servers :: proc(toml: string) -> [dynamic]Mcpx_Import {
 	out: [dynamic]Mcpx_Import
 	cur := -1
@@ -642,6 +830,8 @@ mcpx_codex_servers :: proc(toml: string) -> [dynamic]Mcpx_Import {
 			append(&m.headers, Mcpx_Pair{strings.clone(key), strings.clone(toml_unquote(val))})
 		case "":
 			switch key {
+			case "enabled":
+				if val == "false" do m.disabled = true
 			case "url":
 				delete(m.url)
 				m.url = strings.clone(toml_unquote(val))

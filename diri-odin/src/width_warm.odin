@@ -1,7 +1,10 @@
 package diri
 
 import "base:runtime"
+import "core:fmt"
+import "core:slice"
 import "core:strings"
+import "core:sync"
 import "core:testing"
 
 // ── Words measured ahead ─────────────────────────────────────────────────────
@@ -22,9 +25,18 @@ Width_Warm_Msg :: struct {
 	user: bool,
 }
 
+// What a chat was last measured as. Another text size measures other words, and another pixel scale
+// draws other glyphs, so either goes through it again.
+@(private = "file")
+Width_Warm_Seen :: struct {
+	sig:     u64, // how much of it there was
+	body_pt: f32,
+	scale:   f32,
+}
+
 @(private = "file")
 Width_Warm :: struct {
-	seen:      map[u64]u64, // thread id hash -> how much of it was measured
+	seen:      map[u64]Width_Warm_Seen, // by thread id hash
 	in_flight: bool,
 	next_sec:  f32,
 	msgs:      [dynamic]Width_Warm_Msg, // the worker's while in_flight
@@ -40,7 +52,11 @@ g_ww_glyphs: bool // also keep the glyphs of what width_warm_text measures
 width_warm_load :: proc() {
 	g_ww.path = strings.clone_to_cstring(strings.concatenate({diri_data_dir(context.temp_allocator), "/text-widths"}, context.temp_allocator))
 	_ = diri_os_widths_load(g_ww.path)
-	diri_os_set_will_quit_fn(proc "c" (_: rawptr) { _ = diri_os_widths_save(g_ww.path, 200) })
+	diri_os_set_will_quit_fn(proc "c" (_: rawptr) {
+		context = runtime.default_context()
+		thread_drafts_flush(&g_app) // thread_drafts.odin
+		_ = diri_os_widths_save(g_ww.path, 200)
+	})
 }
 
 // Once per frame: hands the next chat with unmeasured text to the worker. A chat that finishes in
@@ -48,24 +64,46 @@ width_warm_load :: proc() {
 width_warm_tick :: proc(app: ^App_State) {
 	if g_ww.path == nil || g_ww.in_flight || app.elapsed_sec < g_ww.next_sec || !app.client.has_state do return
 	g_ww.next_sec = app.elapsed_sec + WIDTH_WARM_GAP_SEC
-	active := app_active_thread_id(app)
-	for &t in app.client.state.threads {
+	body_pt := size_metrics_chat(app.size_tier).body_pt
+	t := width_warm_next(&g_ww.seen, app.client.state.threads[:], app_active_thread_id(app), body_pt, diri_os_pixel_scale())
+	if t == nil do return
+	size := 0
+	#reverse for &m in t.messages {
+		if size += len(m.text); size > WIDTH_WARM_CHAT_MAX do break
+		if len(m.text) > 0 do append(&g_ww.msgs, Width_Warm_Msg{strings.clone(m.text), m.from_user})
+	}
+	g_ww.body_pt = body_pt
+	g_ww.in_flight = true
+	diri_os_dispatch_async_low(width_warm_work, width_warm_done, nil)
+}
+
+// The next chat to measure, noted as done; nil when none needs it.
+@(private = "file")
+width_warm_next :: proc(seen: ^map[u64]Width_Warm_Seen, threads: []Store_Thread, active: string, body_pt, scale: f32) -> ^Store_Thread {
+	width_warm_forget_closed(seen, threads)
+	for &t in threads {
 		if t.running || len(t.messages) == 0 || t.load_from > 0 || t.id == active do continue
 		key := ca_mark_key_for(t.id)
 		last := &t.messages[len(t.messages) - 1]
-		sig := u64(len(t.messages)) << 32 | u64(len(last.text)) | 1
-		if g_ww.seen[key] == sig do continue
-		g_ww.seen[key] = sig
-		size := 0
-		#reverse for &m in t.messages {
-			if size += len(m.text); size > WIDTH_WARM_CHAT_MAX do break
-			if len(m.text) > 0 do append(&g_ww.msgs, Width_Warm_Msg{strings.clone(m.text), m.from_user})
-		}
-		g_ww.body_pt = size_metrics(app.size_tier).body_pt
-		g_ww.in_flight = true
-		diri_os_dispatch_async_low(width_warm_work, width_warm_done, nil)
-		return
+		now := Width_Warm_Seen{u64(len(t.messages)) << 32 | u64(len(last.text)) | 1, body_pt, scale}
+		if seen[key] == now do continue
+		seen[key] = now
+		return &t
 	}
+	return nil
+}
+
+// Closed chats leave the list once there are more of them than open ones.
+@(private = "file")
+width_warm_forget_closed :: proc(seen: ^map[u64]Width_Warm_Seen, threads: []Store_Thread) {
+	if len(seen) <= 2 * len(threads) + 16 do return
+	keep := make(map[u64]Width_Warm_Seen, len(threads), context.temp_allocator)
+	for &t in threads {
+		key := ca_mark_key_for(t.id)
+		if s, ok := seen[key]; ok do keep[key] = s
+	}
+	clear(seen)
+	for k, s in keep do seen[k] = s
 }
 
 @(private = "file")
@@ -173,4 +211,55 @@ test_widths_survive_a_restart :: proc(t: ^testing.T) {
 	testing.expect(t, diri_os_widths_save(path, 1), "saved")
 	testing.expect(t, diri_os_widths_load(path) > 0, "read back")
 	testing.expect(t, !diri_os_widths_save(path, 1000), "nothing much new: not written again")
+}
+
+// A chat is measured again at another text size and for another screen, and closed chats are forgotten.
+@(test)
+test_width_warm_again_at_another_size :: proc(t: ^testing.T) {
+	defer free_all(context.temp_allocator)
+	seen := make(map[u64]Width_Warm_Seen)
+	defer delete(seen)
+	msg := [1]Store_Message{{text = "words"}}
+	threads: [40]Store_Thread
+	for &th, i in threads {
+		th.id = fmt.tprintf("ww-%d", i)
+		th.messages = slice.into_dynamic(msg[:])
+		resize(&th.messages, 1)
+	}
+	compact, normal := size_metrics(.Compact).body_pt, size_metrics(.Default).body_pt
+	all :: proc(seen: ^map[u64]Width_Warm_Seen, threads: []Store_Thread, pt, scale: f32) -> (n: int) {
+		for width_warm_next(seen, threads, "ww-0", pt, scale) != nil do n += 1
+		return
+	}
+	testing.expect_value(t, all(&seen, threads[:2], compact, 2), 1) // not the open one
+	testing.expect_value(t, all(&seen, threads[:2], compact, 2), 0)
+	testing.expect_value(t, all(&seen, threads[:2], normal, 2), 1)
+	testing.expect_value(t, all(&seen, threads[:2], normal, 1), 1)
+	testing.expect_value(t, all(&seen, threads[:2], normal, 1), 0)
+	_ = all(&seen, threads[:], normal, 1)
+	testing.expect_value(t, len(seen), 39)
+	testing.expect_value(t, all(&seen, threads[:3], normal, 1), 0)
+	testing.expectf(t, len(seen) <= 3, "closed chats are forgotten (%d kept)", len(seen))
+}
+
+// Another pixel scale empties the list of glyphs to draw ahead; going through the words again fills it.
+@(test)
+test_glyphs_ahead_follow_the_pixel_scale :: proc(t: ^testing.T) {
+	when ODIN_OS == .Darwin {
+		sync.mutex_lock(&g_dterm_test_mu) // one atlas and one scale for every drawing test
+		defer sync.mutex_unlock(&g_dterm_test_mu)
+		if !diri_os_headless_init(2.0, 1.0) do return
+		defer diri_os_headless_init(2.0, 1.0)
+		_ = diri_os_headless_init(1.0, 1.0)
+		w := "zqxahead"
+		testing.expect(t, diri_os_width_warm(raw_data(w), i32(len(w)), 13.5, 0, true), "new word")
+		n := diri_os_glyphs_ahead_count()
+		testing.expect(t, n > 0, "its glyphs are listed")
+		testing.expect(t, !diri_os_width_warm(raw_data(w), i32(len(w)), 13.5, 0, true), "known word")
+		testing.expect_value(t, diri_os_glyphs_ahead_count(), n)
+		_ = diri_os_headless_init(2.0, 1.0)
+		testing.expect_value(t, diri_os_glyphs_ahead_count(), 0)
+		testing.expect(t, !diri_os_width_warm(raw_data(w), i32(len(w)), 13.5, 0, true), "its width is still good")
+		testing.expect(t, diri_os_glyphs_ahead_count() > 0, "listed again for this screen")
+	}
 }

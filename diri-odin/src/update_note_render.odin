@@ -244,7 +244,7 @@ when UPDATE_NOTE_DEV {
 			_ = split_close_focused_draft(&g_app)
 			g_app.active_agent = 0
 			un_r_run(5)
-			_ = split_add_session(&g_app, 4, .Right)
+			_ = split_put(&g_app, 4, g_app.active_agent, .Right, true)
 			un_r.w = 1800
 			un_r_run(60)
 			un_r_png("places-split")

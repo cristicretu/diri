@@ -1,9 +1,12 @@
 package diri
 
+import "base:runtime"
 import "core:fmt"
 import "core:os"
 import "core:strings"
+import "core:sync"
 import "core:testing"
+import "core:thread"
 import "core:time"
 
 // ── Frame-drop recorder ──────────────────────────────────────────────────────
@@ -57,6 +60,9 @@ PERF_SUMMARY_EVERY_MS :: 10_000.0
 PERF_MAX_RECORDS_PER_SEC :: 30
 PERF_MAX_BYTES_PER_DAY :: 64 * 1024 * 1024
 PERF_SNAPSHOT_MIN_GAP_MS :: 5_000.0
+PERF_IO_MAX_ITEMS :: 256
+PERF_IO_MAX_BYTES :: 4 * 1024 * 1024
+PERF_SNAP_SEEN_CAP :: 64
 
 Perf_Frame :: struct {
 	native:      Frame_Stats, // filled at the start of the next frame
@@ -94,9 +100,7 @@ Perf_Recorder :: struct {
 	lap_t0:       time.Tick,
 	in_frame:     bool,
 
-	log_fd:       i32,
 	log_day:      i32,
-	log_bytes:    i64,
 	log_path_buf: [512]u8,
 	log_path_len: int,
 
@@ -120,13 +124,174 @@ Perf_Recorder :: struct {
 
 	snap_last_ms:  f64,
 	snap_last_key: u64,
+	snap_seen:     [PERF_SNAP_SEEN_CAP]u64,
+	snap_seen_n:   int,
 }
 
 g_perf: Perf_Recorder
 
+@(private = "file")
+Perf_Io_Kind :: enum u8 {
+	Line,
+	Snapshot,
+}
+
+@(private = "file")
+Perf_Io_Item :: struct {
+	kind:     Perf_Io_Kind,
+	day:      i32,
+	base_dir: string,
+	perf_dir: string,
+	rel:      string,
+	data:     string,
+}
+
+// Background disk writer so perf logging never blocks the main UI thread on slow/stalled I/O.
+// Kept separate from g_perf so perf_init() can zero g_perf without touching a live mutex/thread.
+@(private = "file")
+Perf_Io_State :: struct {
+	mu:           sync.Mutex,
+	cv:           sync.Cond,
+	idle_cv:      sync.Cond,
+	started:      bool,
+	busy:         bool,
+	queue:        [dynamic]Perf_Io_Item,
+	queued_bytes: int,
+	// Owned exclusively by the writer thread.
+	log_fd:       i32,
+	log_day:      i32,
+	log_dir:      string,
+	log_bytes:    i64,
+}
+
+@(private = "file")
+g_perf_io := Perf_Io_State{log_fd = -1}
+
+@(private = "file")
+perf_io_item_free :: proc(it: ^Perf_Io_Item) {
+	ha := runtime.heap_allocator()
+	delete(it.base_dir, ha)
+	delete(it.perf_dir, ha)
+	delete(it.rel, ha)
+	delete(it.data, ha)
+	it^ = {}
+}
+
+@(private = "file")
+perf_io_write_item :: proc(it: ^Perf_Io_Item) {
+	defer free_all(context.temp_allocator)
+	switch it.kind {
+	case .Line:
+		if g_perf_io.log_fd < 0 || g_perf_io.log_day != it.day || g_perf_io.log_dir != it.perf_dir {
+			if g_perf_io.log_fd >= 0 do diri_fd_close(g_perf_io.log_fd)
+			g_perf_io.log_fd = -1
+			diri_posix_mkdir_0700(strings.clone_to_cstring(it.base_dir, context.temp_allocator))
+			diri_posix_mkdir_0700(strings.clone_to_cstring(it.perf_dir, context.temp_allocator))
+			y, m, d := it.day / 10000, (it.day / 100) % 100, it.day % 100
+			path := fmt.tprintf("%s/frames-%04d-%02d-%02d.jsonl", it.perf_dir, y, m, d)
+			g_perf_io.log_fd = diri_open_append_0600(strings.clone_to_cstring(path, context.temp_allocator))
+			g_perf_io.log_day = it.day
+			ha := runtime.heap_allocator()
+			delete(g_perf_io.log_dir, ha)
+			g_perf_io.log_dir = strings.clone(it.perf_dir, ha)
+			g_perf_io.log_bytes = 0
+			if st, err := os.stat(path, context.temp_allocator); err == nil do g_perf_io.log_bytes = st.size
+		}
+		if g_perf_io.log_fd < 0 || g_perf_io.log_bytes + i64(len(it.data)) > PERF_MAX_BYTES_PER_DAY do return
+		_ = diri_fd_write_all(g_perf_io.log_fd, raw_data(it.data), i32(len(it.data)))
+		g_perf_io.log_bytes += i64(len(it.data))
+	case .Snapshot:
+		path := fmt.tprintf("%s/%s", it.perf_dir, it.rel)
+		if os.exists(path) do return
+		diri_posix_mkdir_0700(strings.clone_to_cstring(it.base_dir, context.temp_allocator))
+		diri_posix_mkdir_0700(strings.clone_to_cstring(it.perf_dir, context.temp_allocator))
+		diri_posix_mkdir_0700(strings.clone_to_cstring(fmt.tprintf("%s/snap", it.perf_dir), context.temp_allocator))
+		_ = diri_atomic_write_file(strings.clone_to_cstring(path, context.temp_allocator), raw_data(it.data), i32(len(it.data)))
+	}
+}
+
+@(private = "file")
+perf_io_worker :: proc() {
+	context.allocator = runtime.heap_allocator()
+	for {
+		sync.mutex_lock(&g_perf_io.mu)
+		for len(g_perf_io.queue) == 0 {
+			g_perf_io.busy = false
+			sync.cond_broadcast(&g_perf_io.idle_cv)
+			sync.cond_wait(&g_perf_io.cv, &g_perf_io.mu)
+		}
+		it := g_perf_io.queue[0]
+		ordered_remove(&g_perf_io.queue, 0)
+		g_perf_io.queued_bytes = max(0, g_perf_io.queued_bytes - len(it.data))
+		g_perf_io.busy = true
+		sync.mutex_unlock(&g_perf_io.mu)
+
+		perf_io_write_item(&it)
+		perf_io_item_free(&it)
+	}
+}
+
+@(private = "file")
+perf_io_enqueue :: proc(kind: Perf_Io_Kind, day: i32, base_dir, perf_dir_path, rel, data: string) -> bool {
+	if len(data) == 0 do return false
+	ha := runtime.heap_allocator()
+	sync.mutex_lock(&g_perf_io.mu)
+	if len(g_perf_io.queue) >= PERF_IO_MAX_ITEMS || g_perf_io.queued_bytes + len(data) > PERF_IO_MAX_BYTES {
+		sync.mutex_unlock(&g_perf_io.mu)
+		return false
+	}
+	if g_perf_io.queue.allocator.procedure == nil {
+		g_perf_io.queue = make([dynamic]Perf_Io_Item, 0, 16, ha)
+	}
+	append(&g_perf_io.queue, Perf_Io_Item{
+		kind     = kind,
+		day      = day,
+		base_dir = strings.clone(base_dir, ha),
+		perf_dir = strings.clone(perf_dir_path, ha),
+		rel      = len(rel) > 0 ? strings.clone(rel, ha) : "",
+		data     = strings.clone(data, ha),
+	})
+	g_perf_io.queued_bytes += len(data)
+	start := !g_perf_io.started
+	if start do g_perf_io.started = true
+	sync.cond_signal(&g_perf_io.cv)
+	sync.mutex_unlock(&g_perf_io.mu)
+	if start {
+		ctx := runtime.default_context()
+		ctx.allocator = runtime.heap_allocator()
+		context.allocator = runtime.heap_allocator()
+		if thread.create_and_start(perf_io_worker, init_context = ctx, self_cleanup = true) == nil {
+			sync.mutex_lock(&g_perf_io.mu)
+			g_perf_io.started = false
+			for &qit in g_perf_io.queue do perf_io_item_free(&qit)
+			clear(&g_perf_io.queue)
+			g_perf_io.queued_bytes = 0
+			sync.cond_broadcast(&g_perf_io.idle_cv)
+			sync.mutex_unlock(&g_perf_io.mu)
+			return false
+		}
+	}
+	return true
+}
+
+perf_io_flush :: proc(close_fd := false) {
+	sync.mutex_lock(&g_perf_io.mu)
+	for g_perf_io.started && (len(g_perf_io.queue) > 0 || g_perf_io.busy) {
+		sync.cond_wait(&g_perf_io.idle_cv, &g_perf_io.mu)
+	}
+	if close_fd && g_perf_io.log_fd >= 0 {
+		diri_fd_close(g_perf_io.log_fd)
+		g_perf_io.log_fd = -1
+		g_perf_io.log_day = 0
+		delete(g_perf_io.log_dir, runtime.heap_allocator())
+		g_perf_io.log_dir = ""
+		g_perf_io.log_bytes = 0
+	}
+	sync.mutex_unlock(&g_perf_io.mu)
+}
+
 perf_init :: proc(replay := false) {
 	g_perf = Perf_Recorder{}
-	g_perf.log_fd = -1
 	g_perf.replay = replay
 	g_perf.enabled = true
 	if v, ok := os.lookup_env("DIRI_PERF", context.temp_allocator); ok && v == "0" do g_perf.enabled = false
@@ -305,9 +470,7 @@ perf_local_stamp :: proc(sb: ^strings.Builder) -> (day: i32) {
 }
 
 perf_dir :: proc() -> string {
-	dir := fmt.tprintf("%s/perf", diri_ensure_data_dir())
-	diri_posix_mkdir_0700(strings.clone_to_cstring(dir, context.temp_allocator))
-	return dir
+	return fmt.tprintf("%s/perf", diri_data_dir(context.temp_allocator))
 }
 
 perf_log_path :: proc() -> string {
@@ -316,21 +479,17 @@ perf_log_path :: proc() -> string {
 
 perf_write_line :: proc(line: string, day: i32) {
 	if g_perf.replay do return
-	if g_perf.log_fd < 0 || g_perf.log_day != day {
-		if g_perf.log_fd >= 0 do diri_fd_close(g_perf.log_fd)
+	base := diri_data_dir(context.temp_allocator)
+	pdir := fmt.tprintf("%s/perf", base)
+	if g_perf.log_day != day || g_perf.log_path_len == 0 {
 		y, m, d := day / 10000, (day / 100) % 100, day % 100
-		path := fmt.tprintf("%s/frames-%04d-%02d-%02d.jsonl", perf_dir(), y, m, d)
-		g_perf.log_fd = diri_open_append_0600(strings.clone_to_cstring(path, context.temp_allocator))
+		path := fmt.tprintf("%s/frames-%04d-%02d-%02d.jsonl", pdir, y, m, d)
 		g_perf.log_day = day
-		g_perf.log_bytes = 0
-		if st, err := os.stat(path, context.temp_allocator); err == nil do g_perf.log_bytes = st.size
 		n := min(len(path), len(g_perf.log_path_buf))
 		copy(g_perf.log_path_buf[:n], path[:n])
 		g_perf.log_path_len = n
 	}
-	if g_perf.log_fd < 0 || g_perf.log_bytes + i64(len(line)) > PERF_MAX_BYTES_PER_DAY do return
-	_ = diri_fd_write_all(g_perf.log_fd, raw_data(line), i32(len(line)))
-	g_perf.log_bytes += i64(len(line))
+	_ = perf_io_enqueue(.Line, day, base, pdir, "", line)
 }
 
 perf_write_frame_record :: proc(f: ^Perf_Frame, kind: string, now_ms: f64) {
@@ -446,14 +605,19 @@ perf_snapshot_for_drop :: proc(f: ^Perf_Frame, now_ms: f64) -> string {
 	key = (key ~ u64(len(th.messages))) * 0x100000001b3
 	key = (key ~ u64(text_bytes)) * 0x100000001b3
 	rel := fmt.tprintf("snap/%016x.json", key)
-	path := fmt.tprintf("%s/%s", perf_dir(), rel)
-	if key == g_perf.snap_last_key || os.exists(path) do return rel
+	if key == g_perf.snap_last_key do return rel
+	for i in 0 ..< g_perf.snap_seen_n {
+		if g_perf.snap_seen[i] == key do return rel
+	}
 	if now_ms - g_perf.snap_last_ms < PERF_SNAPSHOT_MIN_GAP_MS do return ""
 	g_perf.snap_last_ms = now_ms
 	g_perf.snap_last_key = key
+	if g_perf.snap_seen_n < PERF_SNAP_SEEN_CAP {
+		g_perf.snap_seen[g_perf.snap_seen_n] = key
+		g_perf.snap_seen_n += 1
+	}
 
-	diri_posix_mkdir_0700(strings.clone_to_cstring(fmt.tprintf("%s/snap", perf_dir()), context.temp_allocator))
-	tmp := Store_State{version = st.version, prefs = st.prefs, groups = st.groups}
+	tmp := Store_State{prefs = st.prefs, groups = st.groups}
 	tmp.threads = make([dynamic]Store_Thread, 0, len(st.threads), context.temp_allocator)
 	for &t, i in st.threads {
 		c := t
@@ -464,7 +628,9 @@ perf_snapshot_for_drop :: proc(f: ^Perf_Frame, now_ms: f64) -> string {
 	strings.builder_init(&sb, context.temp_allocator)
 	store_state_write_json(&sb, &tmp, false)
 	out := strings.to_string(sb)
-	if diri_atomic_write_file(strings.clone_to_cstring(path, context.temp_allocator), raw_data(out), i32(len(out))) != 0 do return ""
+	base := diri_data_dir(context.temp_allocator)
+	pdir := fmt.tprintf("%s/perf", base)
+	if !perf_io_enqueue(.Snapshot, 0, base, pdir, rel, out) do return ""
 	return rel
 }
 
@@ -480,4 +646,38 @@ test_perf_classify_and_percentiles :: proc(t: ^testing.T) {
 	testing.expect(t, !d3 && !s3, "waiting on a drawable while on pace is neither drop nor slow")
 	testing.expect_value(t, perf_percentile(vals[:], 0.5), f32(3))
 	testing.expect_value(t, perf_percentile(vals[:], 1.0), f32(5))
+}
+
+@(test)
+test_perf_async_writer_writes_jsonl_off_main_thread :: proc(t: ^testing.T) {
+	test_app_wide_lock()
+	defer test_app_wide_unlock()
+	defer free_all(context.temp_allocator)
+
+	tmp, mk_err := os.make_directory_temp("", "diri-perf-test-*", context.temp_allocator)
+	testing.expect(t, mk_err == nil, "temp dir created")
+	if mk_err != nil do return
+	prev_dir := g_test_data_dir
+	g_test_data_dir = fmt.tprintf("%s/.diri-odin", tmp)
+	defer {
+		perf_io_flush(close_fd = true)
+		g_test_data_dir = prev_dir
+		_ = os.remove_all(tmp)
+	}
+
+	perf_init(false)
+	day: i32 = 20261216
+	perf_write_line("{\"kind\":\"drop\",\"serial\":1}\n", day)
+	perf_write_line("{\"kind\":\"summary\",\"frames\":10}\n", day)
+	perf_io_flush(close_fd = true)
+
+	path := perf_log_path()
+	testing.expect(t, strings.has_suffix(path, "/perf/frames-2026-12-16.jsonl"), "log path recorded")
+	data, err := os.read_entire_file(path, context.temp_allocator)
+	testing.expect(t, err == nil, "perf jsonl written by background worker")
+	if err == nil {
+		got := string(data)
+		testing.expect(t, strings.contains(got, "\"serial\":1"), "first record written")
+		testing.expect(t, strings.contains(got, "\"frames\":10"), "second record written")
+	}
 }

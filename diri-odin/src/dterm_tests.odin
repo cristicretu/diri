@@ -78,9 +78,9 @@ test_dterm_restore_plan :: proc(t: ^testing.T) {
 	testing.expect(t, dterm_restore_plan(.Claude, "5f0c", true), "Claude resumes a conversation it wrote")
 	testing.expect(t, !dterm_restore_plan(.Claude, "5f0c", false), "never resume an id Claude never wrote")
 	argv: [6]cstring
-	n := diri1_build_resume_argv(.Claude, "5f0c", &argv, context.temp_allocator)
+	n := agent_resume_argv(.Claude, "5f0c", &argv, context.temp_allocator)
 	testing.expect(t, n >= 3 && string(argv[1]) == "--resume" && string(argv[2]) == "5f0c", "claude --resume <id>")
-	n = diri1_build_resume_argv(.Codex, "019a", &argv, context.temp_allocator)
+	n = agent_resume_argv(.Codex, "019a", &argv, context.temp_allocator)
 	testing.expect(t, n >= 3 && string(argv[1]) == "resume" && string(argv[2]) == "019a", "codex resume <id>")
 }
 
@@ -497,4 +497,29 @@ test_dterm_return_reclaims_size_after_external_resize :: proc(t: ^testing.T) {
 	_ = pump_until(ts, "", 150)
 	testing.expect_value(t, ts.primary.cols, 140)
 	testing.expect_value(t, ts.primary.rows, 48)
+}
+
+// Every new terminal and every fresh Claude conversation needs its own id. On Windows the ids were
+// read from /dev/urandom, which isn't there, so all of them came out zero and a new session
+// attached to the terminal already running under that id.
+@(test)
+test_dterm_new_ids_are_unique :: proc(t: ^testing.T) {
+	seen := make(map[string]bool, context.temp_allocator)
+	for _ in 0 ..< 500 {
+		buf: [32]u8
+		id := strings.clone(dterm_new_id(buf[:]), context.temp_allocator)
+		testing.expect(t, term_row_is_dterm_id(id), id)
+		testing.expect(t, id != "dt0000000000000000", "an all-zero terminal id")
+		testing.expect(t, !seen[id], id)
+		seen[id] = true
+	}
+	uuids := make(map[string]bool, context.temp_allocator)
+	for _ in 0 ..< 500 {
+		u := dterm_new_uuid(context.temp_allocator)
+		testing.expect_value(t, len(u), 36)
+		testing.expect_value(t, u[14], u8('4'))
+		testing.expect(t, u != "00000000-0000-4000-8000-000000000000", "an all-zero conversation id")
+		testing.expect(t, !uuids[u], u)
+		uuids[u] = true
+	}
 }

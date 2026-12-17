@@ -7,10 +7,12 @@ package diri
 import "base:runtime"
 import "core:encoding/json"
 import "core:fmt"
+import "core:mem/virtual"
 import "core:os"
 import "core:strings"
 import "core:sync"
 import "core:testing"
+import "core:thread"
 import "core:time"
 import "../sysport/posix"
 
@@ -451,10 +453,16 @@ test_mcpx_inject_formats :: proc(t: ^testing.T) {
 	_ = os.remove_all(dir)
 }
 
+// Serialise tests that boot the process-wide g_mcpx singleton.
+@(private = "file")
+g_mcpx_test_mu: sync.Mutex
+
 // The whole path: the gateway, every transport, sessions, sign-in for two workspaces of one
 // server, refresh, the compact pair, idle stop. One test: g_mcpx is the daemon's only one.
 @(test)
 test_mcpx_end_to_end :: proc(t: ^testing.T) {
+	sync.mutex_lock(&g_mcpx_test_mu)
+	defer sync.mutex_unlock(&g_mcpx_test_mu)
 	defer free_all(context.temp_allocator)
 	dir := scratch("e2e")
 	defer delete(dir)
@@ -502,6 +510,38 @@ test_mcpx_end_to_end :: proc(t: ^testing.T) {
 	r4 := mcpx_http("POST", gw, {"Content-Type: application/json", auth}, `{"jsonrpc":"2.0","method":"notifications/initialized"}`, 10)
 	testing.expect_value(t, r4.status, 202)
 	mcpx_http_resp_destroy(&r4)
+
+	// Many agents with many servers leave more than 64 connections open. The next one, which may be
+	// the browser back from a sign-in, is still answered.
+	{
+		diri_phone_raise_nofile(2048)
+		idle: [100]i32
+		for &fd in idle do fd = diri_phone_connect_local(i32(port))
+		for _ in 0 ..< 200 {
+			if sync.atomic_load(&g_mcpx.gw.conns) >= len(idle) do break
+			time.sleep(10 * time.Millisecond)
+		}
+		testing.expect(t, sync.atomic_load(&g_mcpx.gw.conns) >= len(idle))
+		cb := mcpx_http("GET", fmt.tprintf("http://127.0.0.1:%d/oauth/callback?state=x&code=y", port), nil, "", 10)
+		testing.expect_value(t, cb.status, 200)
+		testing.expect_value(t, mcpx_header(cb.headers, "connection"), "close") // busy: gives its place back
+		mcpx_http_resp_destroy(&cb)
+
+		// Full: a new connection waits for a place instead of being dropped.
+		sync.atomic_store(&g_mcpx.gw.conns_max, 50)
+		time.sleep(50 * time.Millisecond)
+		waiting := diri_phone_connect_local(i32(port))
+		testing.expect(t, phone_send_all(waiting, "GET /oauth/callback?state=x&code=y HTTP/1.1\r\nHost: 127.0.0.1\r\n\r\n"))
+		pfd := posix.pollfd{fd = posix.FD(waiting), events = {.IN}}
+		testing.expect_value(t, posix.poll(&pfd, 1, 300), 0)
+		for fd in idle do diri_fd_close(fd)
+		testing.expect_value(t, posix.poll(&pfd, 1, 10_000), 1)
+		b: [64]u8
+		n := posix.recv(posix.FD(waiting), &b[0], len(b), {})
+		testing.expect(t, n > 0 && strings.has_prefix(string(b[:max(n, 0)]), "HTTP/1.1 200"))
+		diri_fd_close(waiting)
+		sync.atomic_store(&g_mcpx.gw.conns_max, 0)
+	}
 
 	// One upstream connection for every agent.
 	for i in 0 ..< 4 {
@@ -584,6 +624,41 @@ test_mcpx_end_to_end :: proc(t: ^testing.T) {
 	testing.expect(t, !bad && txt == "user-2", txt)
 	txt, bad = call("t-agent-1", "", "call_tool", `{"server":"nope","name":"x"}`)
 	testing.expect(t, bad && strings.contains(txt, "No server named nope"), txt)
+
+	// Numbers pass through as sent. Gemini's client drops a server whose error code is -32601.0.
+	{
+		_, rep := mcpx_rpc("t-agent-1", "plain", `{"jsonrpc":"2.0","id":4,"method":"prompts/list"}`)
+		testing.expect(t, strings.contains(rep, `"id":4,`) && strings.contains(rep, "-32601") && !strings.contains(rep, "-32601."), rep)
+		_, rep = mcpx_rpc("t-agent-1", "plain", `{"jsonrpc":"2.0","id":1,"method":"server/discover","params":{}}`)
+		testing.expect(t, strings.contains(rep, `"id":1,"error":{"code":-32601,`), rep)
+		txt, bad = call("t-agent-1", "plain", "echo", `{"message":25}`)
+		testing.expect(t, !bad && txt == "echo: 25", txt)
+		txt, bad = call("t-agent-1", "plain", "echo", `{"message":0.5}`)
+		testing.expect(t, !bad && txt == "echo: 0.5", txt)
+	}
+
+	// An agent that was running before a server was added reaches it through Diri's own server.
+	{
+		op(&d, fmt.tprintf(`{{"op":"mcpx_upsert","server":{{"name":"Late One","url":"%s/mcp"}}}}`, plain.base))
+		ask := proc(dir, line: string, in_daemon: bool) -> string {
+			late := Mcp_Server{caller_session_id = "t-agent-1", sock_path = "/d.sock"}
+			if !in_daemon do return mcpx_late_rpc(&late, line, context.temp_allocator, dir) // over HTTP, as the `--mcp` process does
+			old := g_mcpx.diri_sock
+			g_mcpx.diri_sock = late.sock_path
+			defer g_mcpx.diri_sock = old
+			rep, _ := mcp_handle_jsonrpc_line(&late, line, context.temp_allocator)
+			return rep
+		}
+		for in_daemon in ([]bool{false, true}) {
+			rep := ask(dir, `{"jsonrpc":"2.0","id":9,"method":"tools/call","params":{"name":"diri_mcp_tools","arguments":{"query":"late echo"}}}`, in_daemon)
+			testing.expect(t, strings.contains(rep, `"id":9,`) && strings.contains(rep, `late-one`) && strings.contains(rep, "inputSchema"), rep)
+			rep = ask(dir, `{"jsonrpc":"2.0","id":10,"method":"tools/call","params":{"name":"diri_mcp_call","arguments":{"server":"Late One","tool":"echo","arguments":{"message":7}}}}`, in_daemon)
+			testing.expect(t, strings.contains(rep, "echo: 7") && !strings.contains(rep, "7.0"), rep)
+			rep = ask(dir, `{"jsonrpc":"2.0","id":11,"method":"tools/call","params":{"name":"diri_mcp_tools","arguments":{"server":"nope"}}}`, in_daemon)
+			testing.expect(t, strings.contains(rep, "No server named nope"), rep)
+		}
+		op(&d, fmt.tprintf(`{{"op":"mcpx_delete","id":"%s"}}`, slug_id("late-one")))
+	}
 
 	// Agents changing the list with Diri's own tools (mcpx_ask.odin): every change waits for the
 	// person's Allow or Deny in the window; with no window, nothing changes.
@@ -721,14 +796,14 @@ test_mcpx_ask_words :: proc(t: ^testing.T) {
 	want := [?]string{"needs sign-in", "not connected yet (connects when first used)", "error: Couldn't reach mcp.sentry.dev.", "off"}
 	for w, i in want do testing.expect_value(t, json_obj_str(servers[i].(json.Object), "status"), w)
 	testing.expect(t, !strings.contains(out, "sekrit"), out)
-	testing.expect(t, strings.contains(out, `"presets":["slack","linear","notion","github","sentry"]`), out)
-	// The tool catalog is valid JSON with the three new tools.
+	testing.expect(t, strings.contains(out, `"presets":["slack","linear","notion","github","sentry","vercel","posthog"]`), out)
+	// The tool catalog is valid JSON with the MCP tools.
 	cat := mcp_build_tools_list_json(context.temp_allocator)
 	cv, cerr := json.parse(transmute([]u8)cat, allocator = context.temp_allocator)
 	testing.expect(t, cerr == .None)
 	n := 0
 	for x in cv.(json.Object)["tools"].(json.Array) do if mcpx_is_tool(json_obj_str(x.(json.Object), "name")) do n += 1
-	testing.expect_value(t, n, 3)
+	testing.expect_value(t, n, 5)
 }
 
 // An agent's question while Diri is behind: notify once, only when not frontmost, and take the
@@ -857,4 +932,601 @@ test_mcpx_ask_notify_bridge :: proc(t: ^testing.T) {
 	title, _ := mcpx_ask_notify_text(.EN, mcpx_ask_agent_name(app, ""), &off)
 	testing.expect_value(t, title, "An agent wants to remove an MCP server")
 	for loc in Locale do for s in MCPX_NOTIFY_STRINGS[loc] do testing.expect(t, len(s) > 0)
+}
+
+@(test)
+test_mcpx_diri_builtin_http_endpoint :: proc(t: ^testing.T) {
+	sync.mutex_lock(&g_mcpx_test_mu)
+	defer sync.mutex_unlock(&g_mcpx_test_mu)
+	defer free_all(context.temp_allocator)
+
+	dir := scratch("diri-http")
+	defer {
+		_ = os.remove_all(dir)
+		delete(dir)
+	}
+	sock := fmt.tprintf("%s/diri.sock", dir)
+
+	mcpx_boot(dir, sock)
+	defer mcpx_shutdown()
+
+	// Endpoint is advertised only for the matching daemon socket.
+	url, tok, ok := mcpx_diri_http_endpoint(sock, "t-http-1")
+	testing.expect(t, ok, "expected built-in HTTP MCP endpoint to be active")
+	testing.expect(t, strings.has_suffix(url, "/mcp/_diri"), url)
+	testing.expect(t, len(tok) > 0, "expected bearer token")
+
+	_, _, other_ok := mcpx_diri_http_endpoint("/tmp/some-other-daemon.sock", "t-http-1")
+	testing.expect(t, !other_ok, "must not route mismatched daemon sockets")
+
+	auth := strings.concatenate({"Authorization: Bearer ", tok}, context.temp_allocator)
+	hello := `{"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":"2025-06-18","capabilities":{},"clientInfo":{"name":"t","version":"1"}}}`
+
+	// Auth and browser Origin checks apply to /mcp/_diri too.
+	r0 := mcpx_http("POST", url, {"Content-Type: application/json"}, hello, 10)
+	testing.expect_value(t, r0.status, 401)
+	mcpx_http_resp_destroy(&r0)
+
+	r1 := mcpx_http("POST", url, {"Content-Type: application/json", "Origin: https://evil.example", auth}, hello, 10)
+	testing.expect_value(t, r1.status, 403)
+	mcpx_http_resp_destroy(&r1)
+
+	// Valid initialize returns Diri MCP serverInfo.
+	r2 := mcpx_http("POST", url, {"Content-Type: application/json", "Accept: application/json, text/event-stream", auth}, hello, 10)
+	testing.expect_value(t, r2.status, 200)
+	testing.expect(t, strings.contains(r2.body, `"serverInfo":{"name":"diri"`), r2.body)
+	mcpx_http_resp_destroy(&r2)
+
+	// tools/list returns Diri's built-in tools without spawning a diri-odin --mcp child.
+	r3 := mcpx_http("POST", url, {"Content-Type: application/json", auth}, `{"jsonrpc":"2.0","id":2,"method":"tools/list","params":{}}`, 10)
+	testing.expect_value(t, r3.status, 200)
+	testing.expect(t, strings.contains(r3.body, `"diri_list_sessions"`), r3.body)
+	testing.expect(t, strings.contains(r3.body, `"diri_open_session"`), r3.body)
+	mcpx_http_resp_destroy(&r3)
+
+	// JSON-RPC notifications return 202 Accepted with empty body.
+	r4 := mcpx_http("POST", url, {"Content-Type: application/json", auth}, `{"jsonrpc":"2.0","method":"notifications/initialized"}`, 10)
+	testing.expect_value(t, r4.status, 202)
+	mcpx_http_resp_destroy(&r4)
+
+	// Claude and OpenCode injection emit Streamable HTTP config instead of stdio --mcp.
+	spec := Mcp_Inject_Spec{
+		session_id = "t-http-1",
+		sock_path  = sock,
+		exe_path   = "/bin/echo",
+		inject_dir = dir,
+	}
+	cl := mcp_inject_env_and_args(.Claude, spec, true)
+	defer mcp_inject_result_destroy(&cl)
+	cl_bytes, cl_ok := os.read_entire_file_from_path(cl.config_path, context.temp_allocator)
+	testing.expect(t, cl_ok == nil, "claude mcp config should exist")
+	testing.expect(t, strings.contains(string(cl_bytes), `"type":"http"`), string(cl_bytes))
+	testing.expect(t, strings.contains(string(cl_bytes), "/mcp/_diri"), string(cl_bytes))
+	testing.expect(t, !strings.contains(string(cl_bytes), `"--mcp"`), string(cl_bytes))
+
+	oc := mcp_inject_env_and_args(.OpenCode, spec, true)
+	defer mcp_inject_result_destroy(&oc)
+	oc_val := ""
+	for e in oc.env_vars {
+		if e.key == "OPENCODE_CONFIG_CONTENT" {
+			oc_val = e.value
+			break
+		}
+	}
+	testing.expect(t, strings.contains(oc_val, `"type":"remote"`), oc_val)
+	testing.expect(t, strings.contains(oc_val, "/mcp/_diri"), oc_val)
+	testing.expect(t, !strings.contains(oc_val, `"--mcp"`), oc_val)
+}
+
+@(test)
+test_mcpx_multi_source_imports_and_dedup :: proc(t: ^testing.T) {
+	defer free_all(context.temp_allocator)
+	home := scratch("multi-imp")
+	defer delete(home)
+	defer os.remove_all(home)
+	_ = os.make_directory_all(fmt.tprintf("%s/.claude/plugins/slack", home))
+	_ = os.make_directory_all(fmt.tprintf("%s/.codex", home))
+	_ = os.make_directory_all(fmt.tprintf("%s/.cursor", home))
+	_ = os.make_directory_all(fmt.tprintf("%s/.config/opencode", home))
+	_ = os.make_directory_all(fmt.tprintf("%s/.gemini/antigravity", home))
+	_ = os.make_directory_all(fmt.tprintf("%s/proj", home))
+
+	// Claude Code user + project scope
+	_ = os.write_entire_file(fmt.tprintf("%s/.claude.json", home), fmt.tprintf(`{{"mcpServers":{{"mobbin":{{"type":"http","url":"https://api.mobbin.com/mcp"}},"uvx-a":{{"command":"uvx","args":["mcp-a"]}}}},"projects":{{"%s/proj":{{"mcpServers":{{"proj-db":{{"command":"npx","args":["-y","db-mcp"]}}}}}}}}}}`, home))
+	// Claude plugin with pre-registered OAuth client + callbackPort (like Slack)
+	_ = os.write_entire_file(fmt.tprintf("%s/.claude/settings.json", home), `{"enabledPlugins":{"slack@official":true,"off@official":false}}`)
+	_ = os.write_entire_file(fmt.tprintf("%s/.claude/plugins/installed_plugins.json", home), fmt.tprintf(`{{"version":2,"plugins":{{"slack@official":[{{"installPath":"%s/.claude/plugins/slack"}}]}}}}`, home))
+	_ = os.write_entire_file(fmt.tprintf("%s/.claude/plugins/slack/.mcp.json", home), `{"mcpServers":{"slack":{"type":"http","url":"https://mcp.slack.com/mcp","oauth":{"clientId":"1601185624273.8899143856786","callbackPort":3118}}}}`)
+	// Codex: duplicate mobbin + unusable relative bundle + disabled server + distinct server
+	_ = os.write_entire_file(fmt.tprintf("%s/.codex/config.toml", home), "[mcp_servers.mobbin]\nurl = \"https://api.mobbin.com/mcp/\"\n[mcp_servers.computer-use]\ncommand = \"./Codex Computer Use.app/Contents/MacOS/Sky\"\n[mcp_servers.turned_off]\nurl = \"https://off.example/mcp\"\nenabled = false\n[mcp_servers.openaiDocs]\nurl = \"https://developers.openai.com/mcp\"\n")
+	// Cursor
+	_ = os.write_entire_file(fmt.tprintf("%s/.cursor/mcp.json", home), `{"mcpServers":{"cursor-only":{"url":"https://cursor-only.example/mcp"}}}`)
+	// OpenCode (local array command + duplicate remote)
+	_ = os.write_entire_file(fmt.tprintf("%s/.config/opencode/opencode.json", home), `{"mcp":{"mobbin":{"type":"remote","url":"https://api.mobbin.com/mcp"},"oc-local":{"type":"local","command":["uvx","mcp-b","--flag"],"environment":{"K":"V"}}}}`)
+	// Gemini / Antigravity (`serverUrl`)
+	_ = os.write_entire_file(fmt.tprintf("%s/.gemini/antigravity/mcp_config.json", home), `{"mcpServers":{"paper":{"serverUrl":"http://127.0.0.1:29979/mcp"}}}`)
+
+	have: Mcpx_Config
+	defer mcpx_config_destroy(&have)
+	list: [dynamic]Mcpx_Import
+	defer mcpx_imports_destroy(&list)
+	mcpx_scan_imports(home, &have, &list, fmt.tprintf("%s/proj", home))
+
+	mobbin_count := 0
+	found_slack, found_proj, found_openai, found_cursor, found_oc, found_paper := false, false, false, false, false, false
+	for m in list {
+		if m.name == "mobbin" do mobbin_count += 1
+		testing.expect(t, m.name != "computer-use", "unusable relative binary must be skipped")
+		testing.expect(t, m.name != "turned_off", "disabled Codex server must be skipped")
+		if m.name == "slack" {
+			found_slack = true
+			testing.expect_value(t, m.from, "Claude plugin")
+			testing.expect_value(t, m.client_id, "1601185624273.8899143856786")
+			testing.expect_value(t, m.callback_port, 3118)
+		}
+		if m.name == "proj-db" do found_proj = true
+		if m.name == "openaiDocs" do found_openai = true
+		if m.name == "cursor-only" do found_cursor = true
+		if m.name == "oc-local" {
+			found_oc = true
+			testing.expect_value(t, m.command, "uvx")
+			testing.expect_value(t, len(m.args), 2)
+			testing.expect(t, len(m.env) == 1 && m.env[0].key == "K")
+		}
+		if m.name == "paper" {
+			found_paper = true
+			testing.expect_value(t, m.url, "http://127.0.0.1:29979/mcp")
+		}
+	}
+	testing.expect_value(t, mobbin_count, 1) // deduplicated across Claude, Codex (trailing slash), and OpenCode
+	testing.expect(t, found_slack && found_proj && found_openai && found_cursor && found_oc && found_paper)
+}
+
+@(test)
+test_mcpx_stdio_path_and_preset_oauth :: proc(t: ^testing.T) {
+	defer free_all(context.temp_allocator)
+	// Slack preset carries pre-registered client_id + callback_port 3118 (also matched by URL).
+	sl, ok := mcpx_preset("slack")
+	testing.expect(t, ok && len(sl.client_id) > 0 && sl.callback_port == 3118)
+	sl2, ok2 := mcpx_preset_by_url("https://mcp.slack.com/mcp/")
+	testing.expect(t, ok2 && sl2.key == "slack" && sl2.callback_port == 3118)
+
+	when ODIN_OS != .Windows {
+		home := scratch("path")
+		defer delete(home)
+		defer os.remove_all(home)
+		bin_dir := fmt.tprintf("%s/.local/bin", home)
+		_ = os.make_directory_all(bin_dir)
+		fake_uvx := fmt.tprintf("%s/fake-uvx-tool", bin_dir)
+		_ = os.write_entire_file(fake_uvx, "#!/bin/sh\nexit 0\n")
+		_ = os.chmod(fake_uvx, {.Read_User, .Write_User, .Execute_User})
+		resolved, full_path := mcpx_stdio_path_and_cmd("fake-uvx-tool", home, "/usr/bin:/bin")
+		testing.expect_value(t, resolved, fake_uvx)
+		testing.expect(t, strings.contains(full_path, "/opt/homebrew/bin") && strings.contains(full_path, bin_dir), full_path)
+	}
+}
+
+@(test)
+test_mcpx_fixed_port_oauth_flow :: proc(t: ^testing.T) {
+	sync.mutex_lock(&g_mcpx_test_mu)
+	defer sync.mutex_unlock(&g_mcpx_test_mu)
+	defer free_all(context.temp_allocator)
+	dir := scratch("fixed-cb")
+	defer delete(dir)
+	defer os.remove_all(dir)
+
+	// Pick a free loopback port, then close it so mcpx_cb_listen binds it cleanly.
+	probe_fd := diri_phone_listen(0x7F000001, 0)
+	if !testing.expect(t, probe_fd >= 0) do return
+	cb_port := int(diri_phone_local_port(probe_fd))
+	diri_fd_close(probe_fd)
+
+	// Fake server with NO registration_endpoint (just like Slack) and a pre-registered client_id + fixed callback port.
+	fixed_spec := fmt.tprintf("pre-reg-1|http://localhost:%d/callback", cb_port)
+	fake, ok := fake_start(t, dir, "--mode", "http", "--oauth", "--fixed-client", fixed_spec)
+	defer fake_stop(&fake)
+	if !testing.expect(t, ok, "fake fixed-client oauth server didn't start") do return
+
+	mcpx_boot(dir)
+	defer mcpx_shutdown()
+	d: Daemon
+	op(&d, fmt.tprintf(`{{"op":"mcpx_upsert","server":{{"name":"FixedSlack","url":"%s/mcp","auth":"oauth","client_id":"pre-reg-1","callback_port":%d}}}}`, fake.base, cb_port))
+	id := slug_id("fixedslack")
+	url, err := mcpx_oauth_begin(id)
+	testing.expect(t, len(err) == 0, err)
+	want_redir := fmt.tprintf("redirect_uri=http%%3A%%2F%%2Flocalhost%%3A%d%%2Fcallback", cb_port)
+	testing.expect(t, strings.contains(url, want_redir), url)
+	testing.expect(t, strings.contains(url, "client_id=pre-reg-1"), url)
+	r := mcpx_http("GET", url, nil, "", 20)
+	defer mcpx_http_resp_destroy(&r)
+	testing.expect(t, strings.contains(r.body, "Signed in"), r.body)
+	// Token works through the gateway immediately.
+	txt, bad := call("t-agent-1", "fixedslack", "whoami")
+	testing.expect(t, !bad && txt == "user-1", txt)
+}
+
+@(test)
+test_mcpx_slash_and_palette :: proc(t: ^testing.T) {
+	defer free_all(context.temp_allocator)
+	saved_pal := g_mcpx_pal
+	defer g_mcpx_pal = saved_pal
+	g_mcpx_pal = {}
+
+	// Slash menu always offers /mcp even when no agent commands are cached.
+	st: Mention_Popup_State
+	testing.expect(t, slash_popup_sync(&st, "/mc", 3))
+	testing.expect(t, st.open && st.candidate_count >= 1)
+	testing.expect_value(t, string(st.candidates[0].handle_buf[:st.candidates[0].handle_len]), "/mcp")
+
+	// Submit interception for /mcp variants.
+	app := new(App_State)
+	defer free(app)
+	testing.expect(t, !mcpx_intercept_submit(app, "hello world"))
+	testing.expect(t, !mcpx_intercept_submit(app, "/mcpxyz"))
+	testing.expect(t, mcpx_intercept_submit(app, "/mcp"))
+	testing.expect(t, mcpx_palette_is_open())
+	testing.expect_value(t, field_str(&g_mcpx_pal.field), "")
+	mcpx_palette_close(app)
+	testing.expect(t, !mcpx_palette_is_open())
+
+	testing.expect(t, mcpx_intercept_submit(app, "/mcp connect slack"))
+	testing.expect(t, mcpx_palette_is_open())
+	testing.expect_value(t, field_str(&g_mcpx_pal.field), "slack")
+	testing.expect_value(t, string(g_mcpx_pal.auto_signin[:g_mcpx_pal.auto_signin_n]), "slack")
+
+	// Palette row building: pasted URL shows Add row; status_words surfaces sign-in errors.
+	u: Mcpx_Ui
+	defer delete(u.servers)
+	defer virtual.arena_destroy(&u.arena)
+	defer virtual.arena_destroy(&u.imp_arena)
+	field_clear(&g_mcpx_pal.field)
+	field_append_text(&g_mcpx_pal.field, "https://mcp.example.com/mcp")
+	mcpx_pal_build_rows(&g_mcpx_pal, &u)
+	testing.expect(t, g_mcpx_pal.row_count >= 1 && g_mcpx_pal.rows[0].kind == .Add_Raw)
+
+	srv := Mcpx_Ui_Server{enabled = true, auth = "oauth", preset = "slack", status = "sign_in", url = "https://mcp.slack.com/mcp", error = "Finish sign-in in your browser"}
+	words, bad := mcpx_ui_status_words(.EN, &srv, 1_800_000_000)
+	testing.expect(t, bad && words == "Finish sign-in in your browser", words)
+
+	// Non-preset idle OAuth servers (e.g. imported Mobbin) still offer Sign in and count for "Sign in to all".
+	mob := Mcpx_Ui_Server{enabled = true, auth = "oauth", status = "idle", url = "https://api.mobbin.com/mcp"}
+	open_srv := Mcpx_Ui_Server{enabled = true, auth = "none", status = "ready", url = "https://developers.openai.com/mcp"}
+	testing.expect(t, mcpx_ui_offers_sign_in(&mob))
+	testing.expect(t, !mcpx_ui_offers_sign_in(&open_srv))
+	append(&u.servers, srv, mob, open_srv)
+	testing.expect_value(t, mcpx_ui_pending_signins(&u), 2)
+
+	// `/mcp connect mobbin` waits for `mcpx_imports` instead of dropping auto_signin on `mcpx`.
+	saved_ui := g_mcpx_ui
+	defer g_mcpx_ui = saved_ui
+	g_mcpx_ui = {}
+	testing.expect(t, mcpx_intercept_submit(app, "/mcp connect mobbin"))
+	mcpx_palette_on_state(app, false)
+	testing.expect(t, g_mcpx_pal.auto_signin_n > 0, "should wait for mcpx_imports before giving up on import match")
+	mcpx_palette_on_state(app, true)
+	testing.expect_value(t, g_mcpx_pal.auto_signin_n, 0)
+
+	// `/mcp connect all` fires immediately without waiting on stale imports.
+	testing.expect(t, mcpx_intercept_submit(app, "/mcp connect all"))
+	mcpx_palette_on_state(app, false)
+	testing.expect_value(t, g_mcpx_pal.auto_signin_n, 0)
+	testing.expect_value(t, field_str(&g_mcpx_pal.field), "")
+	mcpx_palette_close(app)
+}
+
+@(test)
+test_mcpx_import_one_daemon_dispatch_and_open_remote :: proc(t: ^testing.T) {
+	sync.mutex_lock(&g_mcpx_test_mu)
+	defer sync.mutex_unlock(&g_mcpx_test_mu)
+	defer free_all(context.temp_allocator)
+
+	dir := scratch("import-one")
+	defer {
+		_ = os.remove_all(dir)
+		delete(dir)
+	}
+	// 1. Open (unauthenticated) remote HTTP server + 2. OAuth-protected remote HTTP server.
+	open_fake, ok1 := fake_start(t, dir, "--mode", "http")
+	defer fake_stop(&open_fake)
+	if !testing.expect(t, ok1, "open fake server didn't start") do return
+
+	auth_fake, ok2 := fake_start(t, dir, "--mode", "http", "--oauth")
+	defer fake_stop(&auth_fake)
+	if !testing.expect(t, ok2, "oauth fake server didn't start") do return
+
+	_ = os.make_directory_all(fmt.tprintf("%s/proj", dir))
+	_ = os.write_entire_file(
+		fmt.tprintf("%s/proj/.mcp.json", dir),
+		fmt.tprintf(`{{"mcpServers":{{"open-docs":{{"type":"http","url":"%s/mcp"}},"gated-api":{{"type":"http","url":"%s/mcp"}}}}}}`, open_fake.base, auth_fake.base),
+	)
+
+	mcpx_boot(dir)
+	defer mcpx_shutdown()
+	d: Daemon
+
+	// Exercise full daemon_handle_client_line dispatch (regression test for daemon.odin switch case).
+	// Open remote server connects immediately and flips auth from OAuth -> None.
+	daemon_handle_client_line(&d, -1, fmt.tprintf(`{{"op":"mcpx_import_one","name":"open-docs","from":"Project","cwd":"%s/proj"}}`, dir))
+	open_ready := false
+	for _ in 0 ..< 100 {
+		if id := slug_id("open-docs"); len(id) > 0 {
+			if up := mcpx_up_find(id); up != nil {
+				st, _, tools := mcpx_up_status(up)
+				if st == .Ready && tools > 0 {
+					if srv, has := mcpx_server_snapshot(id); has && srv.auth == .None {
+						open_ready = true
+						break
+					}
+				}
+			}
+		}
+		diri_sleep_ms(50)
+	}
+	testing.expect(t, open_ready, "open-docs should connect without auth and flip auth to none")
+
+	// OAuth-protected remote server probes 401 and automatically starts OAuth sign-in, leaving open_url + dirty set.
+	daemon_handle_client_line(&d, -1, fmt.tprintf(`{{"op":"mcpx_import_one","name":"gated-api","from":"Project","cwd":"%s/proj"}}`, dir))
+	got_open_url := ""
+	for _ in 0 ..< 100 {
+		sync.mutex_lock(&g_mcpx.mu)
+		if len(g_mcpx.open_url) > 0 {
+			got_open_url = strings.clone(g_mcpx.open_url, context.temp_allocator)
+		}
+		sync.mutex_unlock(&g_mcpx.mu)
+		if len(got_open_url) > 0 do break
+		diri_sleep_ms(50)
+	}
+	testing.expect(t, strings.contains(got_open_url, "/authorize?"), got_open_url)
+	testing.expect(t, sync.atomic_load(&g_mcpx.dirty), "expected dirty flag set so daemon tick delivers mcpx_open")
+}
+
+@(test)
+test_mcpx_single_tab_oauth_chain :: proc(t: ^testing.T) {
+	sync.mutex_lock(&g_mcpx_test_mu)
+	defer sync.mutex_unlock(&g_mcpx_test_mu)
+	defer free_all(context.temp_allocator)
+
+	dir := scratch("oauth-chain")
+	defer {
+		_ = os.remove_all(dir)
+		delete(dir)
+	}
+
+	// Pick a free fixed loopback port for the Slack-style server.
+	probe_fd := diri_phone_listen(0x7F000001, 0)
+	if !testing.expect(t, probe_fd >= 0) do return
+	cb_port := int(diri_phone_local_port(probe_fd))
+	diri_fd_close(probe_fd)
+
+	// 1. Open HTTP server (no auth), 2. Fixed-port OAuth server (Slack-style), 3. DCR OAuth server (Linear-style).
+	open_fake, ok1 := fake_start(t, dir, "--mode", "http")
+	defer fake_stop(&open_fake)
+	if !testing.expect(t, ok1, "open fake server didn't start") do return
+
+	fixed_spec := fmt.tprintf("chain-fixed-1|http://localhost:%d/callback", cb_port)
+	fixed_fake, ok2 := fake_start(t, dir, "--mode", "http", "--oauth", "--fixed-client", fixed_spec)
+	defer fake_stop(&fixed_fake)
+	if !testing.expect(t, ok2, "fixed-port fake server didn't start") do return
+
+	dcr_fake, ok3 := fake_start(t, dir, "--mode", "http", "--oauth")
+	defer fake_stop(&dcr_fake)
+	if !testing.expect(t, ok3, "dcr fake server didn't start") do return
+
+	_ = os.make_directory_all(fmt.tprintf("%s/proj", dir))
+	_ = os.write_entire_file(
+		fmt.tprintf("%s/proj/.mcp.json", dir),
+		fmt.tprintf(
+			`{{"mcpServers":{{"open-docs":{{"type":"http","url":"%s/mcp"}},"fixed-slack":{{"type":"http","url":"%s/mcp","oauth":{{"clientId":"chain-fixed-1","callbackPort":%d}}}},"dcr-linear":{{"type":"http","url":"%s/mcp"}}}}}}`,
+			open_fake.base, fixed_fake.base, cb_port, dcr_fake.base,
+		),
+	)
+
+	mcpx_boot(dir)
+	defer mcpx_shutdown()
+	d: Daemon
+
+	// One op imports all 3, connects open-docs without auth, and builds a single-tab chain for the 2 OAuth servers.
+	daemon_handle_client_line(&d, -1, fmt.tprintf(`{{"op":"mcpx_connect_all","import":true,"cwd":"%s/proj"}}`, dir))
+
+	first_url := ""
+	open_ready := false
+	for _ in 0 ..< 160 {
+		if id := slug_id("open-docs"); len(id) > 0 {
+			if up := mcpx_up_find(id); up != nil {
+				st, _, tools := mcpx_up_status(up)
+				if st == .Ready && tools > 0 do open_ready = true
+			}
+		}
+		sync.mutex_lock(&g_mcpx.mu)
+		if len(g_mcpx.open_url) > 0 && len(first_url) == 0 {
+			first_url = strings.clone(g_mcpx.open_url, context.temp_allocator)
+		}
+		all_settled := g_mcpx.chain.in_flight == 0 && g_mcpx.chain.browser_opened && g_mcpx.chain.total == 2 && len(g_mcpx.chain.queue) == 1
+		sync.mutex_unlock(&g_mcpx.mu)
+		if open_ready && all_settled && len(first_url) > 0 do break
+		diri_sleep_ms(50)
+	}
+	testing.expect(t, open_ready, "open-docs should connect without browser sign-in")
+	testing.expect(t, len(first_url) > 0, "expected single initial open_url")
+
+	// Following the ONE initial URL traverses provider 1 -> callback 1 -> 302 -> provider 2 -> callback 2 -> 200 summary!
+	r := mcpx_http("GET", first_url, nil, "", 25)
+	defer mcpx_http_resp_destroy(&r)
+	testing.expect_value(t, r.status, 200)
+	testing.expect(t, strings.contains(r.body, "Connected 2 of 2 servers"), r.body)
+
+	// Both OAuth servers now work immediately through the gateway.
+	t1, bad1 := call("t-agent-1", "fixed-slack", "whoami")
+	testing.expect(t, !bad1 && t1 == "user-1", t1)
+	t2, bad2 := call("t-agent-1", "dcr-linear", "whoami")
+	testing.expect(t, !bad2 && t2 == "user-1", t2)
+}
+
+@(test)
+test_mcpx_failed_stdio_handshake_cleans_up_process_tree :: proc(t: ^testing.T) {
+	sync.mutex_lock(&g_mcpx_test_mu)
+	defer sync.mutex_unlock(&g_mcpx_test_mu)
+	defer free_all(context.temp_allocator)
+	dir := scratch("stdio-leak")
+	defer {
+		_ = os.remove_all(dir)
+		delete(dir)
+	}
+	prev_init_ms := g_mcpx_init_ms
+	g_mcpx_init_ms = 300
+	defer g_mcpx_init_ms = prev_init_ms
+
+	// Wrapper server mimicking uvx/npx: spawns a child inheriting stdout, records pids, and either
+	// ignores initialize (timeout) or rejects it with a JSON-RPC error while staying open.
+	hang_script := fmt.tprintf("%s/hang_mcp.py", dir)
+	_ = os.write_entire_file(hang_script, `import json, os, subprocess, sys, time
+mode = sys.argv[1]
+log_path = sys.argv[2]
+child = subprocess.Popen([sys.executable, "-c", "import time; time.sleep(60)"])
+pgid = os.getpgrp() if hasattr(os, "getpgrp") else os.getpid()
+with open(log_path, "a") as f:
+    f.write(f"{os.getpid()} {pgid} {child.pid}\n")
+    f.flush()
+if mode == "error":
+    line = sys.stdin.readline()
+    if line:
+        req = json.loads(line)
+        sys.stdout.write(json.dumps({"jsonrpc": "2.0", "id": req.get("id", 1), "error": {"code": -32000, "message": "refused"}}) + "\n")
+        sys.stdout.flush()
+time.sleep(60)
+`)
+	hang_log := fmt.tprintf("%s/hang.pids", dir)
+	err_log := fmt.tprintf("%s/err.pids", dir)
+
+	recorded := make([dynamic]int)
+	defer {
+		for pid in recorded do if pid > 1 do diri_proc_kill_group(i32(pid))
+		delete(recorded)
+	}
+
+	parse_rows :: proc(path: string, seen: ^[dynamic]int) -> [][3]int {
+		data, err := os.read_entire_file_from_path(path, context.temp_allocator)
+		if err != nil do return nil
+		rows := make([dynamic][3]int, 0, 4, context.temp_allocator)
+		rem := string(data)
+		for line in strings.split_lines_iterator(&rem) {
+			fields := strings.fields(line, context.temp_allocator)
+			if len(fields) != 3 do continue
+			p, ok1 := phone_parse_uint(fields[0], 1 << 30)
+			g, ok2 := phone_parse_uint(fields[1], 1 << 30)
+			c, ok3 := phone_parse_uint(fields[2], 1 << 30)
+			if ok1 && ok2 && ok3 {
+				append(&rows, [3]int{p, g, c})
+				append(seen, p, c)
+			}
+		}
+		return rows[:]
+	}
+
+	wait_dead :: proc(pid: int, ms: int) -> bool {
+		when ODIN_OS == .Windows {
+			return true
+		} else {
+			for _ in 0 ..< ms / 25 {
+				if posix.kill(posix.pid_t(pid), posix.Signal(0)) != .OK do return true
+				diri_sleep_ms(25)
+			}
+			return posix.kill(posix.pid_t(pid), posix.Signal(0)) != .OK
+		}
+	}
+
+	mcpx_boot(dir)
+	defer mcpx_shutdown()
+	d: Daemon
+	op(&d, fmt.tprintf(`{{"op":"mcpx_upsert","server":{{"name":"Hang","command":"python3","args":["%s","timeout","%s"]}}}}`, hang_script, hang_log))
+	op(&d, fmt.tprintf(`{{"op":"mcpx_upsert","server":{{"name":"Refuse","command":"python3","args":["%s","error","%s"]}}}}`, hang_script, err_log))
+
+	// 1. Handshake timeout repeated twice: neither attempt leaks parent or grandchild.
+	up_hang := mcpx_up_for(slug_id("hang"))
+	for attempt in 0 ..< 2 {
+		e, _ := mcpx_up_ensure(up_hang)
+		testing.expect_value(t, e, Mcpx_Err.Timeout)
+		sync.mutex_lock(&up_hang.mu)
+		pid, in_f := up_hang.pid, up_hang.in_f
+		sync.mutex_unlock(&up_hang.mu)
+		testing.expect_value(t, pid, 0)
+		testing.expect(t, in_f == nil, "stdin pipe should be closed after failed handshake")
+
+		rows := parse_rows(hang_log, &recorded)
+		testing.expect_value(t, len(rows), attempt + 1)
+		if len(rows) > attempt {
+			row := rows[attempt]
+			when ODIN_OS != .Windows {
+				testing.expect_value(t, row[1], row[0]) // own process group
+			}
+			testing.expectf(t, wait_dead(row[0], 2000), "timed-out stdio server pid %d still alive/zombie", row[0])
+			testing.expectf(t, wait_dead(row[2], 2000), "timed-out stdio grandchild pid %d still alive", row[2])
+		}
+	}
+
+	// 2. Handshake JSON-RPC error while server stays open: torn down cleanly too.
+	up_err := mcpx_up_for(slug_id("refuse"))
+	e2, _ := mcpx_up_ensure(up_err)
+	testing.expect_value(t, e2, Mcpx_Err.Protocol)
+	sync.mutex_lock(&up_err.mu)
+	pid2, in_f2 := up_err.pid, up_err.in_f
+	sync.mutex_unlock(&up_err.mu)
+	testing.expect_value(t, pid2, 0)
+	testing.expect(t, in_f2 == nil, "stdin pipe should be closed after protocol error")
+	rows2 := parse_rows(err_log, &recorded)
+	testing.expect_value(t, len(rows2), 1)
+	if len(rows2) == 1 {
+		testing.expectf(t, wait_dead(rows2[0][0], 2000), "rejected stdio server pid %d still alive/zombie", rows2[0][0])
+		testing.expectf(t, wait_dead(rows2[0][2], 2000), "rejected stdio grandchild pid %d still alive", rows2[0][2])
+	}
+}
+
+// A local server that says hello and quits (a bad token, a missing file). It may be gone before Diri
+// writes it down as ready; left that way, every later call said "Not connected." and nothing restarted it.
+@(test)
+test_mcpx_server_that_quits_after_hello_is_not_ready :: proc(t: ^testing.T) {
+	sync.mutex_lock(&g_mcpx_test_mu)
+	defer sync.mutex_unlock(&g_mcpx_test_mu)
+	defer free_all(context.temp_allocator)
+	dir := scratch("quits")
+	defer delete(dir)
+	script := fmt.tprintf("%s/quits.sh", dir)
+	_ = os.write_entire_file(script, `read -r l
+id=$(printf '%s' "$l" | sed 's/.*"id":\([0-9]*\).*/\1/')
+while [ ! -e "$1" ]; do sleep 0.02; done
+printf '{"jsonrpc":"2.0","id":%s,"result":{"protocolVersion":"2025-06-18","capabilities":{}}}\n' "$id"
+`)
+	mcpx_boot(dir)
+	defer mcpx_shutdown()
+	d: Daemon
+	op(&d, fmt.tprintf(`{{"op":"mcpx_upsert","server":{{"name":"Quits","command":"sh","args":["%s","%s/go"]}}}}`, script, dir))
+
+	Hello :: struct {up: ^Mcpx_Up, err: Mcpx_Err}
+	hello := Hello{up = mcpx_up_for(slug_id("quits"))}
+	up := hello.up
+	seen :: proc(up: ^Mcpx_Up, f: proc(up: ^Mcpx_Up) -> bool) -> bool {
+		for _ in 0 ..< 2_000 {
+			sync.mutex_lock(&up.mu)
+			ok := f(up)
+			sync.mutex_unlock(&up.mu)
+			if ok do return true
+			time.sleep(5 * time.Millisecond)
+		}
+		return false
+	}
+	th := thread.create_and_start_with_poly_data(&hello, proc(h: ^Hello) {h.err, _ = mcpx_up_ensure(h.up)})
+	testing.expect(t, seen(up, proc(up: ^Mcpx_Up) -> bool {return len(up.pending) == 1}), "hello sent")
+	// Hold the line Diri answers hello with, so the server's end is seen first.
+	sync.mutex_lock(&up.write_mu)
+	_ = os.write_entire_file(fmt.tprintf("%s/go", dir), "")
+	testing.expect(t, seen(up, proc(up: ^Mcpx_Up) -> bool {return up.kind == .Unknown && up.pid == 0}), "the server's end is seen")
+	sync.mutex_unlock(&up.write_mu)
+	thread.join(th)
+	thread.destroy(th)
+
+	testing.expect(t, !up.ready, "ready with no server behind it")
+	testing.expect_value(t, hello.err, Mcpx_Err.Connect)
+	st, err, _ := mcpx_up_status(up)
+	testing.expect_value(t, st, Mcpx_Status.Failed)
+	testing.expect_value(t, err, "The server closed the connection.")
 }

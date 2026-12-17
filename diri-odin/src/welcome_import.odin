@@ -148,6 +148,7 @@ wl_scan_history :: proc(p: ^Wl_Plan, home: string) {
 	scanned := 0
 	scan_codex_dir(res, fmt.tprintf("%s/.codex/sessions", home), 0, head_buf[:], title_buf[:], &scanned)
 	scan_pi_sessions(res, home)
+	scan_opencode_sessions(res, home)
 	if res.project_count > 1 {
 		slice.sort_by(res.projects[:res.project_count], proc(a, b: Discovered_Project) -> bool {
 			return a.last_active > b.last_active
@@ -408,7 +409,7 @@ wl_herdr_bg_done :: proc "c" (_: rawptr) {
 	diri1_scan_destroy(&scan)
 	wl_plan_destroy(&g_wl_herdr_bg)
 	g_wl_herdr_in_flight = false
-	term_old_d1_done(&g_app) // term_family_app.odin
+	ui_imported_done(&g_app) // diri1_earlier.odin
 	diri_os_request_render()
 }
 

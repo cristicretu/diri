@@ -415,7 +415,7 @@ test_acp_agent_model :: proc(t: ^testing.T) {
 	testing.expect_value(t, th.acp_agent, "acp:opencode") // the session is the agent's, whatever the model
 	wire := acp_test_read(log)
 	testing.expect(t, strings.contains(wire, `"method":"session/set_config_option","params":{"sessionId":"sess-1","value":"zen/second","configId":"mdl"}`), wire)
-	testing.expect(t, len(acp_models("opencode")) == 3 && acp_models("opencode")[1] == {"zen/second", "Zen/Second"}, "its list is kept")
+	testing.expect(t, len(acp_models("opencode")) == 3 && acp_models("opencode")[1].id == "zen/second" && acp_models("opencode")[1].name == "Zen/Second", "its list is kept")
 
 	// Another model of the same agent goes on in the same session.
 	set :: proc(th: ^Store_Thread, id: string) {
@@ -494,4 +494,25 @@ test_acp_prompt_suggestions :: proc(t: ^testing.T) {
 		testing.expect_value(t, th.suggestion, scenario == "suggest" ? "Run the tests" : "")
 		testing.expect_value(t, th.messages[len(th.messages)-1].text, "Ready.")
 	}
+}
+
+@(test)
+test_acp_agent_by_path :: proc(t: ^testing.T) {
+	defer free_all(context.temp_allocator)
+	wd, _ := os.get_working_directory(context.temp_allocator)
+	dir := fmt.tprintf("%s/build/acp-by-path-%d", path_clean(wd), os.get_pid())
+	_ = os.make_directory_all(dir)
+	defer os.remove_all(dir)
+	bin := fmt.tprintf("%s/my-agent%s", dir, ".cmd" when ODIN_OS == .Windows else "")
+	_ = os.write_entire_file(bin, transmute([]u8)string("x\n"))
+	when ODIN_OS != .Windows do _ = os.chmod(bin, {.Read_User, .Write_User, .Execute_User})
+	m := Acp_Agent_Manifest{bins = {bin}}
+	testing.expect_value(t, acp_find_agent_bin(&m, nil), bin)
+	when ODIN_OS == .Windows {
+		back, _ := strings.replace_all(bin, "/", `\`, context.temp_allocator)
+		m.bins = {back}
+		testing.expect_value(t, acp_find_agent_bin(&m, nil), back)
+	}
+	m.bins = {"relative/my-agent"}
+	testing.expect_value(t, acp_find_agent_bin(&m, nil), "")
 }

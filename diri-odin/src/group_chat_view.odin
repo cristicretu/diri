@@ -65,8 +65,8 @@ group_draw_block_body :: proc(dl: ^Draw_List, app: ^App_State, m: ^Store_Message
 	txt, step := group_block_live_text(group_block_child(app, m))
 	if len(txt) > 0 {
 		sm_q0 := dl.count
-		bh := words_layout_or_draw_metal(dl, txt, true, x, y, w, sm, th, false, "", "", mx, my, blocked) + 8.0
-		return bh, stream_mask_apply(dl, sm_q0, m.mention.child_thread_id, -1, len(txt), true)
+		text_h := words_layout_or_draw_metal(dl, txt, true, x, y, w, sm, th, false, "", "", mx, my, blocked)
+		return text_h + 8.0, stream_mask_apply(dl, sm_q0, m.mention.child_thread_id, -1, len(txt), true, text_bottom = y + text_h, rtl = words_doc_is_rtl(txt))
 	}
 	group_draw_typing(dl, x, y, w, step, app.elapsed_sec, pt, th)
 	return REPLY_THINK_H + 6.0, false // the dots run in Core Animation
@@ -98,7 +98,7 @@ group_register_name_hit :: proc(app: ^App_State, m: ^Store_Message, x, content_y
 	app.reply_hit_count += 1
 }
 
-// True when `pth` shows a pending block for `child_id` (its "•••" lives there, not at the end).
+// True when `pth` has a pending reply block for `child_id` (a tagged child currently replying in `pth`).
 group_has_pending :: proc(pth: ^Store_Thread, child_id: string) -> bool {
 	for i := len(pth.messages) - 1; i >= 0; i -= 1 {
 		m := &pth.messages[i]
@@ -115,17 +115,4 @@ group_any_typing :: proc(app: ^App_State, pth: ^Store_Thread) -> bool {
 		if pth.messages[i].mention.pending do return true
 	}
 	return false
-}
-
-// Keeps what the person is reading still when a streaming block above the viewport grows:
-// the scroll offset moves by the growth. Not while following the bottom. Returns the
-// adjustment to apply to the running y.
-group_anchor_adjust :: proc(c: ^Chat_Height_Cache, mi: int, new_total, block_top, vp_top: f32, scroll_off: ^f32, following: bool) -> f32 {
-	if following || mi < 0 || mi >= len(c.entries) do return 0
-	e := c.entries[mi]
-	if e.key == 0 do return 0
-	d := new_total - e.total_h
-	if abs(d) < 0.5 || block_top + e.total_h > vp_top do return 0
-	scroll_off^ += d
-	return -d
 }

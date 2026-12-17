@@ -1130,54 +1130,6 @@ draw_reply_quote_bar :: proc(
 	return bar_r, bar_h, hovered
 }
 
-// Draws an iMessage-style live typing indicator bubble (`● ● ●`) when an `@mentioned`
-// child agent is actively working, optionally with its latest concise step beside it!
-draw_agent_typing_bubble :: proc(
-	dl: ^Draw_List,
-	x, y, max_w: f32,
-	spec: Model_Spec,
-	status_step: string,
-	phase_sec: f32,
-	th: ^Theme,
-	mx, my: f32,
-	blocked: bool = false,
-) -> (hit_r: Rect, total_h: f32) {
-	// Attribution row: [SVG Logo] Model Label
-	draw_agent_logo(dl, spec.logo_id, x + 7.0, y + 8.0, 13.0, agent_logo_tint(spec.logo_id, th))
-	draw_text_ellipsized(dl, spec.label, x + 20.0, Rect{x + 20.0, y, max(40.0, max_w - 20.0), 16.0}, max(40.0, max_w - 20.0), 11.5, th.text_muted, .Regular)
-
-	by := y + 22.0
-	pill_w: f32 = 54.0
-	pill_h: f32 = 28.0
-	pill_r := Rect{x, by, pill_w, pill_h}
-	hov := !blocked && rect_contains(pill_r, mx, my)
-	draw_surface(dl, pill_r, 2, pill_h * 0.5, th, 0)
-	if hov {
-		draw_rect(dl, pill_r, th.hover_fill, pill_h * 0.5)
-	}
-
-	// 3 smoothly wave-bouncing iMessage typing dots
-	dot_sz: f32 = 5.5
-	base_x := pill_r.x + 13.0
-	base_y := pill_r.y + pill_h * 0.5
-	for di in 0 ..< 3 {
-		cx := base_x + f32(di) * 11.0
-		q0 := dl.count
-		draw_rect(dl, Rect{cx - dot_sz * 0.5, base_y - dot_sz * 0.5, dot_sz, dot_sz}, Color{th.text_secondary[0], th.text_secondary[1], th.text_secondary[2], 1}, dot_sz * 0.5)
-		ca_sprite_record(dl, q0, ca_mark_key_for("typing-bubble"), TYPING_DOT_S, ca_curve_typing, f32(di) + 30) // ca_sprites.odin
-	}
-
-	hit_r = pill_r
-	if len(status_step) > 0 && max_w > pill_w + 48.0 {
-		sx := pill_r.x + pill_w + 10.0
-		sw := max(0.0, (x + max_w) - sx)
-		sr := Rect{sx, by, sw, pill_h}
-		draw_text_ellipsized(dl, status_step, sx, sr, sw, 11.5, th.text_muted, .Regular)
-		hit_r.w = min(max_w, pill_w + 10.0 + min(sw, measure_text(status_step, 11.5, .Regular) + 6.0))
-	}
-	return hit_r, 22.0 + pill_h + 10.0
-}
-
 // Draws a refined tree elbow connector (`│` + `└─` / `├─`) in the left sidebar gutter
 // for indented child sessions spawned by a parent agent, returning the indented row Rect!
 draw_sidebar_child_indent :: proc(

@@ -214,6 +214,8 @@ test_files_pane_through_app_frame :: proc(t: ^testing.T) {
 	if !testing.expect(t, link_r.w > 0, "the parser link is on screen") do return
 
 	// Clicking it opens Files beside the chat, at line 13.
+	g_fl_inline = true
+	defer g_fl_inline = false
 	fvt_click(link_r.x + link_r.w * 0.5, link_r.y + link_r.h * 0.5)
 	// Background jobs finish on the main queue, which this test thread does not run: load the
 	// index and the diff here, through the same install paths.

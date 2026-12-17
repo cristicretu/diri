@@ -34,6 +34,9 @@ MCPX_CALL_MS      :: 15 * 60 * 1000
 MCPX_PROTOCOL     :: "2025-06-18"
 MCPX_LINE_MAX     :: 32 << 20
 
+// Tests lower this so handshake-timeout paths finish quickly.
+g_mcpx_init_ms: i64 = MCPX_INIT_MS
+
 Mcpx_Status :: enum u8 {
 	Idle,       // not connected yet, or a local server that was stopped
 	Connecting,
@@ -98,7 +101,9 @@ mcpx_notify_json :: proc(method: string, allocator := context.temp_allocator) ->
 	return fmt.aprintf(`{{"jsonrpc":"2.0","method":"%s"}}`, method, allocator = allocator)
 }
 
-// The value of `key` in `obj` written back as JSON ("" when absent).
+// The value of `key` in `obj` written back as JSON ("" when absent). Parse `obj` with
+// parse_integers: otherwise -32601 is written back as -32601.0, which strict clients refuse
+// (Gemini's drops the whole server over it).
 mcpx_raw :: proc(obj: json.Object, key: string, allocator := context.temp_allocator) -> string {
 	v, ok := obj[key]
 	if !ok do return ""
@@ -143,6 +148,11 @@ set_status :: proc(up: ^Mcpx_Up, st: Mcpx_Status, err := "") {
 	if changed do mcpx_changed()
 }
 
+mcpx_up_set_status :: proc(up: ^Mcpx_Up, st: Mcpx_Status, err := "") {
+	if up == nil do return
+	set_status(up, st, err)
+}
+
 mcpx_up_status :: proc(up: ^Mcpx_Up) -> (st: Mcpx_Status, err: string, tools: int) {
 	sync.mutex_guard(&up.mu)
 	return up.status, strings.clone(up.err, context.temp_allocator), up.tool_count
@@ -174,8 +184,14 @@ mcpx_up_reset :: proc(up: ^Mcpx_Up, keep_status := false) {
 	}
 	if pid > 0 {
 		if st, _ := os.process_wait(ph, 500 * time.Millisecond); !st.exited {
-			_ = os.process_kill(ph)
-			_, _ = os.process_wait(ph, 2 * time.Second)
+			diri_proc_kill_group(i32(pid))
+			if st2, _ := os.process_wait(ph, 500 * time.Millisecond); !st2.exited {
+				when ODIN_OS != .Windows {
+					_ = posix.kill(posix.pid_t(-pid), .SIGKILL)
+				}
+				_ = os.process_kill(ph)
+				_, _ = os.process_wait(ph, 2 * time.Second)
+			}
 		}
 	}
 	mcpx_changed()
@@ -209,7 +225,7 @@ drop_wait :: proc(up: ^Mcpx_Up, w: ^Mcpx_Wait) {
 // Returns true when it was the answer to `want` (POST streams stop reading then).
 mcpx_up_incoming :: proc(up: ^Mcpx_Up, msg: string, want: i64 = -1, reply_fn: proc(up: ^Mcpx_Up, line: string) = nil) -> bool {
 	context.allocator = runtime.heap_allocator() // shared with other threads: one allocator for all of it
-	v, err := json.parse(transmute([]u8)msg, allocator = context.temp_allocator)
+	v, err := json.parse(transmute([]u8)msg, parse_integers = true, allocator = context.temp_allocator)
 	if err != .None do return false
 	obj, ok := v.(json.Object)
 	if !ok do return false
@@ -288,10 +304,18 @@ mcpx_up_ensure :: proc(up: ^Mcpx_Up) -> (Mcpx_Err, string) {
 	set_status(up, .Connecting)
 	e, d := connect(up, &srv)
 	if e != .None {
+		// Tear down any stdio child, reader thread or SSE stream started before the handshake failed.
+		mcpx_up_reset(up, true)
 		set_status(up, e == .Sign_In ? .Sign_In : .Failed, d)
 		return e, d
 	}
 	sync.mutex_lock(&up.mu)
+	if up.kind == .Unknown { // it answered hello and went away (or was turned off) before this line
+		sync.mutex_unlock(&up.mu)
+		d = "The server closed the connection."
+		set_status(up, .Failed, d)
+		return .Connect, d
+	}
 	up.ready = true
 	up.status = .Ready
 	replace_str(&up.err, "")
@@ -307,6 +331,10 @@ init_params :: proc() -> string {
 
 @(private = "file")
 connect :: proc(up: ^Mcpx_Up, srv: ^Mcpx_Server) -> (Mcpx_Err, string) {
+	sync.mutex_lock(&up.mu)
+	has_live := up.pid > 0 || up.in_f != nil
+	sync.mutex_unlock(&up.mu)
+	if has_live do mcpx_up_reset(up, true)
 	sync.mutex_lock(&up.mu)
 	up.gen += 1
 	up.sse_stop = false
@@ -324,14 +352,15 @@ connect :: proc(up: ^Mcpx_Up, srv: ^Mcpx_Server) -> (Mcpx_Err, string) {
 			if e, d := sse_start(up, srv); e != .None do return e, d
 		}
 	}
-	r, e, d, again := send(up, "initialize", init_params(), MCPX_INIT_MS, true)
-	if e == .Sign_In && again do r, e, d, _ = send(up, "initialize", init_params(), MCPX_INIT_MS, true) // token refreshed
+	init_ms := g_mcpx_init_ms > 0 ? g_mcpx_init_ms : MCPX_INIT_MS
+	r, e, d, again := send(up, "initialize", init_params(), init_ms, true)
+	if e == .Sign_In && again do r, e, d, _ = send(up, "initialize", init_params(), init_ms, true) // token refreshed
 	if e == .Protocol && !mcpx_is_local(srv) && up.kind == .Http {
 		sync.mutex_lock(&up.mu)
 		up.kind = .Sse
 		sync.mutex_unlock(&up.mu)
 		if e2, d2 := sse_start(up, srv); e2 != .None do return e, d
-		r, e, d, _ = send(up, "initialize", init_params(), MCPX_INIT_MS, true)
+		r, e, d, _ = send(up, "initialize", init_params(), init_ms, true)
 	}
 	if e != .None do return e, d
 	defer delete(r)
@@ -592,7 +621,8 @@ sse_start :: proc(up: ^Mcpx_Up, srv: ^Mcpx_Server) -> (Mcpx_Err, string) {
 		sse_release(rd)
 		return .Connect, "Couldn't start a thread."
 	}
-	got := sync.sema_wait_with_timeout(&rd.got_post, MCPX_INIT_MS * time.Millisecond)
+	init_ms := g_mcpx_init_ms > 0 ? g_mcpx_init_ms : MCPX_INIT_MS
+	got := sync.sema_wait_with_timeout(&rd.got_post, time.Duration(init_ms) * time.Millisecond)
 	sse_release(rd)
 	if !got do return .Timeout, "The server didn't open its event stream."
 	sync.mutex_lock(&up.mu)
@@ -676,6 +706,48 @@ stdio_thread :: proc(rd: ^Stdio_Reader) {
 	if mine do mcpx_up_reset(rd.up, true) // it exited: the next request starts it again
 }
 
+// Enriched PATH and executable lookup for local stdio servers: a Finder-launched app on macOS
+// starts with a minimal PATH (/usr/bin:/bin), missing Homebrew (/opt/homebrew/bin), uvx, npx, etc.
+mcpx_stdio_path_and_cmd :: proc(command, home, cur_path: string, allocator := context.temp_allocator) -> (resolved_cmd: string, full_path: string) {
+	when ODIN_OS == .Windows {
+		return strings.clone(command, allocator), strings.clone(cur_path, allocator)
+	}
+	dirs := make([dynamic]string, 0, 24, context.temp_allocator)
+	add_dir :: proc(dirs: ^[dynamic]string, d: string) {
+		if len(d) == 0 do return
+		for x in dirs do if x == d do return
+		append(dirs, d)
+	}
+	if len(home) > 0 {
+		for rel in ([?]string{".local/bin", ".bun/bin", ".cargo/bin", ".npm-global/bin", ".nvm/current/bin", ".volta/bin", ".asdf/shims", ".local/share/mise/shims"}) {
+			add_dir(&dirs, fmt.tprintf("%s/%s", home, rel))
+		}
+		for root in ([2]string{fmt.tprintf("%s/.local/share/nvm", home), fmt.tprintf("%s/.nvm/versions/node", home)}) {
+			if entries, err := os.read_all_directory_by_path(root, context.temp_allocator); err == nil {
+				for e in entries do if strings.has_prefix(e.name, "v") do add_dir(&dirs, fmt.tprintf("%s/%s/bin", root, e.name))
+			}
+		}
+	}
+	for d in ([?]string{"/opt/homebrew/bin", "/usr/local/bin", "/usr/bin", "/bin", "/usr/sbin", "/sbin"}) do add_dir(&dirs, d)
+	if len(cur_path) > 0 {
+		rem := cur_path
+		for seg in strings.split_iterator(&rem, PATH_SEP) do add_dir(&dirs, seg)
+	}
+	full_path = strings.join(dirs[:], PATH_SEP, allocator)
+	cmd := path_expand_home(command)
+	if strings.index_byte(cmd, '/') >= 0 {
+		return strings.clone(cmd, allocator), full_path
+	}
+	for d in dirs {
+		cand := fmt.tprintf("%s/%s", d, cmd)
+		fi, err := os.stat(cand, context.temp_allocator)
+		if err == nil && fi.type != .Directory && (.Execute_User in fi.mode || .Execute_Group in fi.mode || .Execute_Other in fi.mode) {
+			return strings.clone(cand, allocator), full_path
+		}
+	}
+	return strings.clone(cmd, allocator), full_path
+}
+
 @(private = "file")
 stdio_start :: proc(up: ^Mcpx_Up, srv: ^Mcpx_Server) -> (Mcpx_Err, string) {
 	in_r, in_w, e1 := os.pipe()
@@ -686,22 +758,28 @@ stdio_start :: proc(up: ^Mcpx_Up, srv: ^Mcpx_Server) -> (Mcpx_Err, string) {
 		os.close(in_w)
 		return .Connect, "Couldn't start the server."
 	}
+	home := os.get_env("HOME", context.temp_allocator)
+	cur_path := os.get_env("PATH", context.temp_allocator)
+	resolved_cmd, enriched_path := mcpx_stdio_path_and_cmd(srv.command, home, cur_path)
 	cmd := make([dynamic]string, 0, len(srv.args) + 1, context.temp_allocator)
-	append(&cmd, srv.command)
+	append(&cmd, resolved_cmd)
 	for a in srv.args do append(&cmd, a)
 	env, _ := os.environ(context.temp_allocator)
 	full := make([dynamic]string, 0, len(env) + 8, context.temp_allocator)
 	extra := mcpx_server_env(srv.id)
+	extra_has_path := false
+	for x in extra do if x.key == "PATH" do extra_has_path = true
 	for e in env {
 		skip := false
+		if !extra_has_path && strings.has_prefix(e, "PATH=") do skip = true
 		for x in extra do if strings.has_prefix(e, x.key) && len(e) > len(x.key) && e[len(x.key)] == '=' do skip = true
 		// Diri's own: a server started for everyone isn't any one session's.
 		for k in ([]string{"DIRI_SESSION_ID", "DIRIJOR_SESSION_ID", "DIRI_MCP_TOKEN"}) do if strings.has_prefix(e, k) && len(e) > len(k) && e[len(k)] == '=' do skip = true
 		if !skip do append(&full, e)
 	}
+	if !extra_has_path && len(enriched_path) > 0 do append(&full, fmt.tprintf("PATH=%s", enriched_path))
 	for x in extra do append(&full, fmt.tprintf("%s=%s", x.key, x.value))
-	home := os.get_env("HOME", context.temp_allocator)
-	p, err := proc_start(os.Process_Desc{command = cmd[:], env = full[:], stdin = in_r, stdout = out_w, working_dir = home})
+	p, err := proc_start(os.Process_Desc{command = cmd[:], env = full[:], stdin = in_r, stdout = out_w, working_dir = home}, own_group = true)
 	os.close(in_r)
 	os.close(out_w)
 	if err != nil {
@@ -781,7 +859,7 @@ mcpx_up_tools :: proc(up: ^Mcpx_Up) -> (tools: string, err: Mcpx_Err, detail: st
 		r, e, d := mcpx_up_request(up, "tools/list", params, MCPX_LIST_MS)
 		if e != .None do return "", e, d
 		defer delete(r)
-		v, perr := json.parse(transmute([]u8)r, allocator = context.temp_allocator)
+		v, perr := json.parse(transmute([]u8)r, parse_integers = true, allocator = context.temp_allocator)
 		obj, ok := v.(json.Object)
 		if perr != .None || !ok do return "", .Protocol, "The server's tool list wasn't MCP."
 		if eo, is_err := obj["error"].(json.Object); is_err do return "", .Protocol, strings.clone(json_obj_str(eo, "message", "The server refused to list its tools."), context.temp_allocator)

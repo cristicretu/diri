@@ -52,8 +52,8 @@ scroll_test_close :: proc(ts: ^Term_Session, r: i32) {
 
 @(private = "file")
 precise_scroll :: proc(dy: f32) -> Event {
-	// platform_macos.m delivers trackpad deltas as scrollingDeltaY * 1.8 with key == 1 (precise)
-	return Event{kind = .Scroll, x = 400, y = 300, dy = dy * 1.8, key = Key_Code(1)}
+	// platform_macos.m delivers trackpad deltas as scrollingDeltaY with key == 1 (precise)
+	return Event{kind = .Scroll, x = 400, y = 300, dy = dy, key = Key_Code(1)}
 }
 
 @(test)
@@ -149,6 +149,31 @@ test_pty_watch_buffer_keeps_order_and_reports_eof_after_the_data :: proc(t: ^tes
 	}
 	testing.expect_value(t, strings.to_string(tail), "bye")
 	testing.expect_value(t, last, -1)
+}
+
+// Unwatching an fd whose peer just closed races with extra_drain() suspending the read source on
+// EOF. On macOS, releasing a suspended dispatch_source_t aborts with SIGTRAP.
+@(test)
+test_pty_watch_unwatch_during_eof_does_not_crash :: proc(t: ^testing.T) {
+	// Case 1: already suspended at EOF before unwatch.
+	{
+		r, w := scroll_test_pipe()
+		diri_os_watch_extra_fd(r)
+		diri_fd_close(w)
+		_ = diri_os_fd_watch_pump(r)
+		diri_os_unwatch_extra_fd(r)
+		diri_fd_close(r)
+	}
+	// Case 2: peer closes right as unwatch runs, racing extra_drain()'s EOF suspend with teardown.
+	for _ in 0 ..< 500 {
+		r, w := scroll_test_pipe()
+		diri_os_watch_extra_fd(r)
+		_ = diri_fd_write_all(w, raw_data(string("x")), 1)
+		diri_fd_close(w)
+		diri_os_unwatch_extra_fd(r)
+		diri_fd_close(r)
+	}
+	testing.expect(t, true)
 }
 
 // macOS PTYs hold 1 KiB of unread output. The watch drains the PTY on a background queue, so a

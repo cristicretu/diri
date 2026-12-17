@@ -424,7 +424,7 @@ msg_actions_selection_bar :: proc(dl: ^Draw_List, app: ^App_State, vp: Rect, th:
 	if blocked || sel.dragging do return
 	x0, y0, _, _, ok := words_selection_bounds(sel)
 	if !ok do return
-	sy := y0 - app.chat_scroll.offset
+	sy := y0 - scroll_shown(chat_active_scroll(app))
 	bw: f32 = 3 * (MSG_ACT_BTN + 2) + 6
 	bh: f32 = MSG_ACT_BTN + 6
 	bx := clamp(x0 - 6, vp.x + 4, vp.x + vp.w - bw - 4)
@@ -476,7 +476,8 @@ msg_edit_draw_banner :: proc(dl: ^Draw_List, comp_r: Rect, th: ^Theme, mx, my: f
 	r := Rect{comp_r.x + 14, comp_r.y - 30, comp_r.w - 28, 26}
 	draw_surface(dl, r, 2, 9.0, th, 0)
 	draw_ui_icon(dl, .Edit_03, r.x + 14, r.y + 13, 12.0, th.text_secondary)
-	draw_text_ellipsized(dl, "Editing · sending rewinds the session to this message", r.x + 26, r, max(10, r.w - 60), 12.0, th.text_secondary, .Regular)
+	lbl := msg_edit_waits(&g_app) ? "Editing · you can send this when the reply finishes" : "Editing · sending rewinds the session to this message"
+	draw_text_ellipsized(dl, lbl, r.x + 26, r, max(10, r.w - 60), 12.0, th.text_secondary, .Regular)
 	xr := Rect{r.x + r.w - 24, r.y + 3, 20, 20}
 	hov := !blocked && rect_contains(xr, mx, my)
 	if hov do draw_rect(dl, xr, th.hover_fill, 6.0)
@@ -484,30 +485,26 @@ msg_edit_draw_banner :: proc(dl: ^Draw_List, comp_r: Rect, th: ^Theme, mx, my: f
 	a.edit_x_r = xr
 }
 
-msg_actions_tooltip :: proc(tt: ^Tooltip_State, app: ^App_State, mx, my: f32, blocked: bool) {
+msg_actions_tooltip :: proc(app: ^App_State, mx, my: f32, blocked: bool) {
 	a := &g_msg_act
-	if blocked || tt.active do return
+	if blocked do return
 	if a.edit_x_r.w > 0 && rect_contains(a.edit_x_r, mx, my) {
-		tt.text = msg_action_label(.Edit_Cancel)
-		tt.anchor = a.edit_x_r
-		tt.active = true
+		tip_hov(true, a.edit_x_r, msg_action_label(.Edit_Cancel))
 		return
 	}
 	tid := app_active_thread_id(app)
 	for i in 0 ..< a.hit_count {
 		h := a.hits[i]
 		if h.act == .None || !rect_contains(h.r, mx, my) do continue
+		lbl := msg_action_label(h.act, cvoice_reading(tid, h.mi), a.confirm_mi == h.mi)
 		if h.act == .Time {
 			st := app_active_store_thread(app)
 			if st == nil do return
 			t, ok := msg_local_time(msg_timestamp(st.messages[:], h.mi))
 			if !ok do return
-			tt.text = msg_time_full(t, a.date_buf[:])
-		} else {
-			tt.text = msg_action_label(h.act, cvoice_reading(tid, h.mi), a.confirm_mi == h.mi)
+			lbl = msg_time_full(t, a.date_buf[:])
 		}
-		tt.anchor = h.r
-		tt.active = true
+		tip_hov(true, h.r, lbl)
 		return
 	}
 }
@@ -554,6 +551,15 @@ msg_edit_escape :: proc(app: ^App_State) -> bool {
 	return true
 }
 
+// The session started working after the edit began (a schedule, the phone, another agent): it can't
+// rewind until that turn ends, so Send does nothing and the edit stays in the composer.
+msg_edit_waits :: proc(app: ^App_State) -> bool {
+	a := &g_msg_act
+	if a.edit_mi < 0 do return false
+	st := app_active_store_thread(app)
+	return st != nil && st.id == string(a.edit_tid[:a.edit_tid_len]) && thread_working(st)
+}
+
 // submit_prompt hook: while editing, Send rewinds to before the prompt and runs the new text.
 msg_edit_submit :: proc(app: ^App_State, prompt: string) -> bool {
 	a := &g_msg_act
@@ -588,9 +594,7 @@ msg_actions_run :: proc(app: ^App_State, act: Msg_Action, mi: int) {
 			clip_set(txt)
 		case .Sel_Read:
 			spoken := voice_strip_markdown_for_tts(txt, context.temp_allocator)
-			diri_os_tts_stop()
-			diri_os_tts_speak(fmt.ctprintf("%s", spoken), app.voice.tts_rate)
-			voice_mark_tts_speaking(&app.voice, true)
+			voice_speak(&app.voice, spoken)
 		case .None, .Copy, .Edit, .Retry, .Fork, .Revert, .Reply, .Read_Aloud, .Edit_Cancel, .Time:
 		}
 		app.words_sel = {}

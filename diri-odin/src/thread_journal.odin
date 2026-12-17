@@ -638,6 +638,7 @@ journal_daemon_reopen :: proc(d: ^Daemon, tid: string) {
 			d.state.threads[ti].closed_bg = false
 			d.journal.bg_count = max(0, d.journal.bg_count - 1)
 			journal_daemon_closed(d, tid, false)
+			limit_daemon_reopened(d, tid) // usage_limit.odin
 			daemon_save_state(d)
 		}
 		daemon_broadcast_state(d)
@@ -650,6 +651,7 @@ journal_daemon_reopen :: proc(d: ^Daemon, tid: string) {
 		ordered_remove(&d.closed_undo, i)
 		inject_at(&d.state.threads, 0, th)
 		journal_daemon_closed(d, tid, false)
+		limit_daemon_reopened(d, tid)
 		daemon_save_state(d)
 		daemon_broadcast_state(d)
 		return
@@ -677,6 +679,7 @@ journal_daemon_reopen :: proc(d: ^Daemon, tid: string) {
 		ordered_remove(&d.state.threads, ti)
 		inject_at(&d.state.threads, 0, th)
 	}
+	limit_daemon_reopened(d, tid)
 	daemon_save_state(d)
 	daemon_broadcast_state(d)
 }
@@ -1175,7 +1178,6 @@ JOURNAL_CLOSED_FILE :: "closed.jsonl"
 @(private = "file")
 journal_thread_state_json :: proc(th: ^Store_Thread) -> string {
 	tmp: Store_State
-	tmp.version = 1
 	tmp.threads = make([dynamic]Store_Thread, 0, 1, context.temp_allocator)
 	append(&tmp.threads, th^) // shallow: written, never destroyed
 	tmp.threads[0].closed_bg = false
@@ -1244,6 +1246,7 @@ journal_daemon_close_at :: proc(d: ^Daemon, i: int) -> (kept: bool) {
 		append(&d.journal.bg_order, strings.clone(th.id))
 		return true
 	}
+	if th.limit.resume_at > 0 do limit_daemon_tell_parent(d, i) // it won't resume while closed
 	moved := th^
 	moved.running = false
 	ordered_remove(&d.state.threads, i)
@@ -1256,6 +1259,7 @@ journal_daemon_close_thread :: proc(d: ^Daemon, tid: string) -> bool {
 	ti := store_find_thread(&d.state, tid)
 	if ti < 0 do return false
 	_ = journal_daemon_close_at(d, ti)
+	agent_events_forget_closed(d.state.threads[:])
 	return true
 }
 

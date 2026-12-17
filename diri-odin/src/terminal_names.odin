@@ -165,6 +165,7 @@ term_agent_from_program :: proc(name: string) -> (Tui_Agent_Kind, bool) {
 	switch name {
 	case "claude-code":           return .Claude, true
 	case "gemini-cli":            return .Gemini, true
+	case "antigravity":           return .Antigravity, true // Homebrew's `agy` links to a program of this name
 	case "kiro":                  return .Kiro, true
 	case "qoder", "qoder-cli":    return .Qoder, true
 	case "aider-chat":            return .Aider, true

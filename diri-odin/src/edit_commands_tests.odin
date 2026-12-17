@@ -2,6 +2,7 @@ package diri
 
 import "core:encoding/base64"
 import "core:strings"
+import "core:sync"
 import "core:testing"
 
 // Every pasteboard call in these tests goes to a private, uniquely named NSPasteboard
@@ -132,9 +133,14 @@ test_osc52_large_payload_reaches_clipboard :: proc(t: ^testing.T) {
 	testing.expect_value(t, len(term_osc_payload(ts)), len(ts.osc_buf) - 1)
 }
 
-// One test owns the private pasteboard and g_edit so nothing races on them.
+// Held while the private pasteboard is on: turned off early, a copy would land on the person's own.
+g_clip_test_mu: sync.Mutex
+
+// One test owns g_edit so nothing races on it.
 @(test)
 test_edit_commands_fields_terminal_and_undo :: proc(t: ^testing.T) {
+	sync.mutex_lock(&g_clip_test_mu)
+	defer sync.mutex_unlock(&g_clip_test_mu)
 	diri_os_clipboard_use_private(true)
 	defer diri_os_clipboard_use_private(false)
 	defer edit_history_reset_all()

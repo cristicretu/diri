@@ -423,6 +423,17 @@ read_until :: proc(fd: posix.FD, acc: ^[dynamic]u8, needle: string, ms: int) -> 
 	return false
 }
 
+// Reads until the other side says it is done.
+@(private = "file")
+rt_eof :: proc(fd: posix.FD, ms: int) -> bool {
+	rd: [8192]u8
+	for _ in 0 ..< ms / 10 {
+		if posix.read(fd, &rd[0], len(rd)) == 0 do return true
+		time.sleep(10 * time.Millisecond)
+	}
+	return false
+}
+
 @(private = "file")
 spawn_frame :: proc(sid: string, argv: []string) -> []u8 {
 	frame := make([dynamic]u8)
@@ -534,11 +545,7 @@ test_remote_project_identity_merges_across_machines :: proc(t: ^testing.T) {
 	app.group_count = 2
 	app.groups[0].path_len = copy(app.groups[0].path_buf[:], other)
 	app.groups[1].path_len = copy(app.groups[1].path_buf[:], local)
-	defer {
-		for k in g_remote.origin_cache do delete(k)
-		delete(g_remote.origin_cache)
-		g_remote.origin_cache = nil
-	}
+	defer remote_origins_destroy()
 	testing.expect_value(t, remote_project_for_origin(app, key), local)
 	testing.expect_value(t, remote_project_for_origin(app, "github.com/nobody/nothing"), "")
 
@@ -598,10 +605,10 @@ test_remote_sidebar_children_nest_and_collapse :: proc(t: ^testing.T) {
 	testing.expect_value(t, c.count, 2)
 	testing.expect(t, sbg_tree_has_kids(app, 0)) // still known to have children (chevron stays)
 
-	// The selected session is never hidden by a collapsed parent.
+	// A collapsed parent still lists the open session, and only that one.
 	app.active_agent = 3
 	sbg_rebuild(app, now)
-	testing.expect_value(t, c.count, 12)
+	testing.expect_value(t, c.count, 3)
 
 	// Expand again.
 	app.active_agent = 11
@@ -784,9 +791,10 @@ test_remote_checkout_menu_layout :: proc(t: ^testing.T) {
 		delete(g_remote.conns)
 	}
 	app.checkout.branch_count = 3
-	// No hosts: This Mac, Connect a host…, Local, New worktree, 3 branches.
+	// No hosts: This Mac, Connect a host…, Local, New worktree, [Sandbox on Apple Silicon], 3 branches.
+	sb_row := sandbox_platform_supported() ? 1 : 0
 	L := ckm_layout(app)
-	testing.expect_value(t, L.count, 7)
+	testing.expect_value(t, L.count, 7 + sb_row)
 	testing.expect_value(t, L.rows[0].kind, Ckm_Kind.Machine)
 	testing.expect_value(t, L.rows[1].kind, Ckm_Kind.Connect_Host)
 	testing.expect_value(t, L.rows[2].kind, Ckm_Kind.Checkout)
@@ -796,7 +804,7 @@ test_remote_checkout_menu_layout :: proc(t: ^testing.T) {
 	append(&g_remote.hosts, Remote_Host_Entry{name = "forge"}, Remote_Host_Entry{name = "gpu-box"})
 	append(&g_remote.conns, nil, nil)
 	L = ckm_layout(app)
-	testing.expect_value(t, L.count, 9)
+	testing.expect_value(t, L.count, 9 + sb_row)
 	// Picking a host keeps the menu open and replaces the checkout rows with the host's clone.
 	testing.expect(t, ckm_execute(app, &L, 1))
 	testing.expect_value(t, g_remote.machine, 1)
@@ -814,12 +822,12 @@ test_remote_checkout_menu_layout :: proc(t: ^testing.T) {
 
 @(test)
 test_settings_hosts_nav_position :: proc(t: ^testing.T) {
-	seen: [SETTINGS_TAB_COUNT]bool
-	for i in 0 ..< SETTINGS_TAB_COUNT do seen[settings_nav_pos(i)] = true
+	seen: [len(Settings_Tab)]bool
+	for tab in Settings_Tab do seen[settings_nav_pos(tab)] = true
 	for s in seen do testing.expect(t, s)
-	testing.expect_value(t, settings_nav_pos(SETTINGS_TAB_HOSTS), 8)
-	testing.expect_value(t, settings_nav_pos(SETTINGS_TAB_MCP), settings_nav_pos(SETTINGS_TAB_ACCOUNTS) + 1) // MCP servers under Accounts
-	testing.expect_value(t, settings_nav_pos(5), SETTINGS_TAB_COUNT - 1) // About stays last
+	testing.expect_value(t, settings_nav_pos(.Hosts), 8)
+	testing.expect_value(t, settings_nav_pos(.Mcp), settings_nav_pos(.Accounts) + 1) // MCP servers under Accounts
+	testing.expect_value(t, settings_nav_pos(.About), len(Settings_Tab) - 1) // About stays last
 }
 
 @(test)
@@ -1235,6 +1243,8 @@ test_remote_terminal_end_reported_not_printed :: proc(t: ^testing.T) {
 	_ = read_until(sv2[0], &acc2, "\x00never", 500)
 	testing.expect(t, !strings.contains(string(acc2[:]), "[diri]"))
 	testing.expect(t, !strings.contains(string(acc2[:]), "Exited with code"))
+	// The stream ends too: the phone has no other way to learn the program is over (phone_term.odin).
+	testing.expect(t, rt_eof(sv2[0], 5_000), "the terminal's stream ends with its program")
 	posix.close(sv2[0])
 }
 

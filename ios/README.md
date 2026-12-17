@@ -205,6 +205,15 @@ asks which to keep. Notes open and save without a connection. Creating one on
 the Mac needs a Diri that lists `notes` in `/api/health`; until then it stays
 on the phone. Diri 1.0 makes its own empty notes, so there the Mac is needed.
 
+## What the phone stores
+
+Notes (one JSON file each) and the paired Macs (keychain) say which version of
+their shape they are in `schemaVersion`; `Model/Stored.swift` has the rules for
+changing one. Files from before versions are brought forward when they are
+first read. A payload this build cannot read is kept as it was, in
+`notes/unreadable/` or the `gateways.unreadable` keychain item, and the reason,
+never the contents, goes to the log (`dev.dirijor.ios`, `storage`).
+
 ## Pairing link
 
 Settings › Phone access on the Mac shows the pairing code and link.

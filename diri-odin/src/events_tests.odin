@@ -327,11 +327,21 @@ test_events_provenance_taint_and_approval_gate :: proc(t: ^testing.T) {
 	testing.expect_value(t, d.state.pending_approvals[0].status, Approval_Status.Approved)
 	testing.expect(t, !store_thread_has_pending_approval(&d.state, tid), "no longer pending after approval")
 
+	// A second click on Approve and send, or a late one, doesn't send it again.
+	ok_again, _ := events_approve_pending_action(&d, aid1, "Edited twice", true)
+	testing.expect(t, ok_again, "already sent is not an error")
+	testing.expect_value(t, g_test_mock_http_calls, 1)
+	testing.expect_value(t, d.state.pending_approvals[0].draft_text, "Edited safe reply")
+
 	// 4. Dismiss transition
 	_, _ = events_request_reply(&d, tid, "slack", "slack_reply", "Reply 2", "C999", "1700.1", "Second draft", context.temp_allocator)
 	aid2 := strings.clone(d.state.pending_approvals[1].id, context.temp_allocator)
 	testing.expect(t, events_dismiss_pending_action(&d, aid2), "dismiss succeeds")
 	testing.expect_value(t, d.state.pending_approvals[1].status, Approval_Status.Dismissed)
+	ok_dis, _ := events_approve_pending_action(&d, aid2)
+	testing.expect(t, !ok_dis, "a dismissed reply is not sent")
+	testing.expect_value(t, d.state.pending_approvals[1].status, Approval_Status.Dismissed)
+	testing.expect_value(t, g_test_mock_http_calls, 1)
 
 	// 5. Reset taint -> now untainted thread with Auto_Send executes directly!
 	testing.expect(t, events_reset_thread_taint(&d, tid), "reset taint succeeds")
@@ -654,4 +664,79 @@ test_events_state_store_taint_and_approvals_roundtrip :: proc(t: ^testing.T) {
 	testing.expect_value(t, loaded.pending_approvals[0].draft_text, "Looks good! Ready to merge.")
 	testing.expect_value(t, loaded.pending_approvals[0].status, Approval_Status.Pending)
 	testing.expect(t, store_thread_has_pending_approval(&loaded, "t-ev-1"), "pending approval lookup succeeds after reload")
+}
+
+@(test)
+test_events_cua_watch_jsonl_ingestion :: proc(t: ^testing.T) {
+	defer free_all(context.temp_allocator)
+
+	d: Daemon
+	test_events_daemon_init(&d, 1_700_000_000_000)
+	defer test_events_daemon_destroy(&d)
+
+	tmp := fmt.tprintf("/tmp/diri-cua-watch-events-test-%d.jsonl", diri_now_unix())
+	defer _ = os.remove(tmp)
+	_ = os.write_entire_file_from_string(tmp, "")
+
+	d.events.cua_events_path = strings.clone(tmp)
+	d.events.cua_events_init = true
+	d.events.cua_events_offset = 0
+
+	append(&d.events.config.routes, Event_Route{
+		id          = strings.clone("rt-cua"),
+		name        = strings.clone("Bolt Food Refund Watcher"),
+		enabled     = true,
+		source_name = strings.clone("cua_watch"),
+		event_glob  = strings.clone("new_message"),
+		prompt_tpl  = strings.clone("From {{sender}} in {{channel}} ({{title}}): {{text}} [{{url}}]"),
+		model_id    = strings.clone(DEFAULT_MODEL_ID),
+	})
+
+	line := `{"event":"new_message","watch_id":"w_1","label":"bolt_food_support","surface":"mirror:143111","title":"Bolt Food Support","url":"app://boltfood","sender":"Alex","text":"Refund approved: €24.50 (Ref #RF-84920)","added_lines":["Refund approved: €24.50 (Ref #RF-84920)"],"channel":"bolt_food_support","timestamp_ms":1700000001000,"waited_ms":420,"noise_ignored_count":3}` + "\n"
+	werr := os.write_entire_file_from_string(tmp, line)
+	testing.expect(t, werr == nil, "write cua-events.jsonl line")
+
+	dispatched := events_poll_cua_watch_file(&d, 1_700_000_001_000)
+	testing.expect_value(t, dispatched, 1)
+	testing.expect_value(t, len(d.state.threads), 1)
+	testing.expect_value(t, d.state.threads[0].event_thread_key, "cua_watch:bolt_food_support")
+	testing.expect(t, len(d.state.threads[0].messages) > 0, "dispatched thread should have prompt message")
+	prompt_body := d.state.threads[0].messages[0].text
+	testing.expect(t, strings.contains(prompt_body, "From Alex in bolt_food_support (Bolt Food Support): Refund approved: €24.50 (Ref #RF-84920) [app://boltfood]"), prompt_body)
+}
+
+// Filling in a source's credentials while another source is deleted elsewhere: they go to the
+// source the form was opened for, or nowhere when that one is gone.
+@(test)
+test_events_fix_form_follows_its_source :: proc(t: ^testing.T) {
+	defer free_all(context.temp_allocator)
+	c: Daemon_Client
+	snap := &c.events
+	defer events_client_snapshot_destroy(snap)
+	for id, i in ([]string{"s1", "s2", "s3"}) {
+		append(&snap.sources, Event_Source{id = strings.clone(id), name = strings.clone(id), kind = i == 0 ? .GitHub : .Slack})
+	}
+	peer := ac_connect(&c) // answer_cards_tests.odin
+	defer ac_disconnect(&c, peer)
+
+	f := new(Events_Add_Flow)
+	defer free(f)
+	events_flow_open_fix(f, 1, snap) // s2
+	_ = field_append_text(&f.fields[0], "xapp-new")
+	_ = field_append_text(&f.fields[1], "xoxb-new")
+	event_source_destroy(&snap.sources[0])
+	ordered_remove(&snap.sources, 0)
+	events_flow_submit(f, &c)
+	line := ac_drain(peer)
+	testing.expect(t, strings.contains(line, `"id":"s2"`), line)
+	testing.expect(t, strings.contains(line, "xoxb-new"), line)
+
+	events_flow_open_fix(f, 0, snap) // s2 again, deleted before Save
+	_ = field_append_text(&f.fields[0], "xapp-new")
+	_ = field_append_text(&f.fields[1], "xoxb-new")
+	event_source_destroy(&snap.sources[0])
+	ordered_remove(&snap.sources, 0)
+	events_flow_submit(f, &c)
+	testing.expect_value(t, ac_drain(peer), "")
+	testing.expect_value(t, f.edit_src, 0)
 }

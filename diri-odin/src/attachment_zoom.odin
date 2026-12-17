@@ -18,7 +18,9 @@ import "core:testing"
 // full-size copy yet and show the atlas one.
 //
 // Thumbnails register themselves each frame (zoom_thumb) with their visible rect, so clicks hit
-// what was drawn and the closing flight lands where the thumbnail is now, even after a scroll.
+// what was drawn and the closing flight lands where the thumbnail is now, even after a scroll. One
+// scrolled out of view isn't drawn and can't say where it is, so its place is remembered together
+// with the scroll it was seen at and moves along with the list from there (zoom_src).
 // ═════════════════════════════════════════════════════════════════════════════
 
 ZOOM_MAX_THUMBS :: 32
@@ -26,6 +28,7 @@ ZOOM_KEY_COMPOSER :: u64(1) << 60
 ZOOM_KEY_CHAT :: u64(2) << 60
 ZOOM_KEY_WHATS_NEW :: u64(3) << 60 // whats_new.odin
 ZOOM_KEY_MARKDOWN :: u64(4) << 60
+ZOOM_KEY_TOOL :: u64(5) << 60 // tool_inspector.odin
 ZOOM_KEY_KIND :: u64(15) << 60
 ZOOM_MARGIN :: f32(40)
 ZOOM_RADIUS :: f32(8)
@@ -49,7 +52,10 @@ Attachment_Zoom :: struct {
 	active:     bool, // drawn: open, or flying back
 	path:       string,
 	key:        u64,
-	src:        Rect,
+	src:        Rect, // where the thumbnail was drawn last
+	src_off:    f32, // its list's scroll offset then
+	src_clip:   Rect, // the part of the window its list shows in; zero = all of it
+	src_drawn:  bool, // this frame
 	src_cover:  bool,
 	src_radius: f32,
 	t:          Spring, // 0 at the thumbnail .. 1 filling the window
@@ -82,12 +88,20 @@ zoom_thumb :: proc(dl: ^Draw_List, r: Rect, path: string, key: u64, cover: bool,
 		g_zoom.cur_n += 1
 	}
 	if g_zoom.active && key == g_zoom.key && path == g_zoom.path {
-		g_zoom.src = r
+		zoom_src_at(dl, r)
 		g_zoom.src_cover = cover
 		g_zoom.src_radius = radius
 		return true
 	}
 	return false
+}
+
+// The open image's thumbnail is drawn here this frame.
+zoom_src_at :: proc(dl: ^Draw_List, r: Rect) {
+	g_zoom.src = r
+	g_zoom.src_off = zoom_scroll(g_zoom.key)
+	g_zoom.src_clip = dl.clip.w >= 0 && dl.clip.h >= 0 ? dl.clip : {}
+	g_zoom.src_drawn = true
 }
 
 // Last frame's thumbnail under the pointer, for the click and the hand cursor.
@@ -103,7 +117,28 @@ zoom_open :: proc(t: ^Zoom_Thumb) {
 	zoom_open_image(zoom_thumb_path(t), t.key, t.r, t.cover, t.radius)
 }
 
-zoom_open_image :: proc(path: string, key: u64, r: Rect, cover: bool, radius: f32) {
+// Scroll offset of the list the thumbnail with this key is in; 0 for the composer, which doesn't scroll them.
+zoom_scroll :: proc(key: u64) -> f32 {
+	switch key & ZOOM_KEY_KIND {
+	case ZOOM_KEY_CHAT:
+		if pane := int(key >> 40 & 0xff); pane > 0 && pane <= MAX_SPLIT_PANES do return g_app.split_vis.pane_scrolls[pane - 1].offset
+		return g_app.chat_scroll.offset
+	case ZOOM_KEY_MARKDOWN, ZOOM_KEY_TOOL:
+		return chat_active_scroll(&g_app).offset
+	case ZOOM_KEY_WHATS_NEW:
+		return g_wn.scroll
+	}
+	return 0
+}
+
+// Where the thumbnail is now, on screen or not.
+zoom_src :: proc() -> Rect {
+	r := g_zoom.src
+	if !g_zoom.src_drawn do r.y += g_zoom.src_off - zoom_scroll(g_zoom.key)
+	return r
+}
+
+zoom_open_image :: proc(path: string, key: u64, r: Rect, cover: bool, radius: f32, clip: Rect = {}) {
 	if g_zoom.path != path {
 		delete(g_zoom.path)
 		g_zoom.path = strings.clone(path)
@@ -116,6 +151,7 @@ zoom_open_image :: proc(path: string, key: u64, r: Rect, cover: bool, radius: f3
 		when !ODIN_TEST { g_zoom.reduce = diri_os_reduce_motion() }
 	}
 	g_zoom.src, g_zoom.src_cover, g_zoom.src_radius = r, cover, radius
+	g_zoom.src_off, g_zoom.src_clip = zoom_scroll(key), clip
 	g_zoom.open = true
 	g_zoom.active = true
 	g_zoom.t.target = 1
@@ -129,27 +165,30 @@ zoom_close :: proc() {
 // Modal while open: any click closes, Esc / Space / Return close, and nothing reaches the app
 // underneath. Closed: a click on a thumbnail opens it.
 zoom_event :: proc(app: ^App_State, ev: Event) -> bool {
-	if g_zoom.open {
-		#partial switch ev.kind {
-		case .Mouse_Down, .Right_Mouse_Down, .Middle_Click:
-			zoom_close()
-			return true
-		case .Key_Down:
-			if ev.key == .Escape || ev.key == .Space || ev.key == .Enter do zoom_close()
-			return true
-		case .Text, .IME_Marked, .Scroll, .Mouse_Up:
-			return true
-		}
-		return false
-	}
-	if ev.kind == .Mouse_Down && ev.mods == 0 && app.beh.overlay_count == 0 && !history_is_open() {
-		// Over What's New only its own pictures open: the page under it is out of reach.
-		if t := zoom_thumb_at(ev.x, ev.y); t != nil && (!whats_new_is_open() || t.key & ZOOM_KEY_KIND == ZOOM_KEY_WHATS_NEW) {
-			zoom_open(t)
-			return true
-		}
+	if !g_zoom.open do return false
+	#partial switch ev.kind {
+	case .Mouse_Down, .Right_Mouse_Down, .Middle_Click:
+		zoom_close()
+		return true
+	case .Key_Down:
+		if ev.key == .Escape || ev.key == .Space || ev.key == .Enter do zoom_close()
+		return true
+	case .Text, .IME_Marked, .Scroll, .Mouse_Up:
+		return true
 	}
 	return false
+}
+
+// A press on a picture opens it. What's New's pictures sit on its sheet, all others on the
+// session's: one under another layer is out of reach.
+zoom_thumb_event :: proc(app: ^App_State, ev: Event) -> bool {
+	if g_zoom.open || ev.kind != .Mouse_Down || ev.mods != 0 do return false
+	t := zoom_thumb_at(ev.x, ev.y)
+	if t == nil do return false
+	on: Layer = t.key & ZOOM_KEY_KIND == ZOOM_KEY_WHATS_NEW ? .Whats_New : .Sheet
+	if layer_at(app, ev.x, ev.y) != on do return false
+	zoom_open(t)
+	return true
 }
 
 zoom_hovering_thumb :: proc(x, y: f32) -> bool {
@@ -188,6 +227,7 @@ zoom_frame :: proc(dl: ^Draw_List, th: ^Theme, width, height, dt: f32) -> bool {
 		g_zoom.prev = g_zoom.cur
 		g_zoom.prev_n = g_zoom.cur_n
 		g_zoom.cur_n = 0
+		g_zoom.src_drawn = false
 	}
 	if !g_zoom.active do return false
 
@@ -219,7 +259,8 @@ zoom_frame :: proc(dl: ^Draw_List, th: ^Theme, width, height, dt: f32) -> bool {
 	p := g_zoom.t.value
 	pc := clamp(p, 0, 1)
 	dst := zoom_fit_rect(nat_w, nat_h, width, height)
-	r := g_zoom.reduce ? dst : lerp_rect(g_zoom.src, dst, p)
+	src := zoom_src()
+	r := g_zoom.reduce ? dst : lerp_rect(src, dst, p)
 	radius := g_zoom.reduce ? ZOOM_RADIUS : g_zoom.src_radius + (ZOOM_RADIUS - g_zoom.src_radius) * pc
 	img_a := g_zoom.reduce ? pc : 1
 	// A thumbnail that shows the whole image keeps doing so; a cropped one opens up.
@@ -231,6 +272,8 @@ zoom_frame :: proc(dl: ^Draw_List, th: ^Theme, width, height, dt: f32) -> bool {
 	defer dl.clip, dl.fade = old_clip, old_fade
 
 	draw_rect(dl, Rect{0, 0, width, height}, Color{0, 0, 0, ZOOM_SCRIM * pc})
+	// Near the thumbnail it shows only where its list does, so one that scrolled away goes under the header with it.
+	if c := g_zoom.src_clip; !g_zoom.reduce && c.w > 0 && c.h > 0 do _ = clip_push(dl, lerp_rect(c, Rect{0, 0, width, height}, pc))
 	draw_shadow(dl, r, radius, 28.0, 6.0, Color{0, 0, 0, 0.28 * pc * img_a})
 	ha := g_zoom.hires.value
 	if ha < 0.999 || !hires_ok { // the atlas copy until the full-size one has faded in

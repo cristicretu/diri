@@ -122,3 +122,41 @@ test_stats_roundtrip :: proc(t: ^testing.T) {
 	testing.expect_value(t, h.agents, "claude 2.1.332\ncodex 0.154.0")
 	testing.expect(t, h.agents_ready)
 }
+
+@(test)
+test_sync_auth_roundtrip :: proc(t: ^testing.T) {
+	buf: [dynamic]u8
+	defer delete(buf)
+	payload_bytes := transmute([]u8)string(`{"token":"test"}`)
+	write_sync_auth(&buf, Sync_Auth_Req{req = 9, provider = "gemini", slot = "gemini-1", data = payload_bytes})
+	tt, payload, _, st := next_frame(buf[:])
+	testing.expect_value(t, st, Parse.Ok)
+	testing.expect_value(t, tt, Msg.Sync_Auth)
+	sa, ok := read_sync_auth(payload)
+	testing.expect(t, ok)
+	testing.expect_value(t, sa.req, u32(9))
+	testing.expect_value(t, sa.provider, "gemini")
+	testing.expect_value(t, sa.slot, "gemini-1")
+	testing.expect_value(t, string(sa.data), `{"token":"test"}`)
+
+	// Reject bad provider and path-traversal slot.
+	clear(&buf)
+	write_sync_auth(&buf, Sync_Auth_Req{req = 1, provider = "unknown", slot = "ok", data = payload_bytes})
+	_, p2, _, _ := next_frame(buf[:])
+	_, ok2 := read_sync_auth(p2)
+	testing.expect(t, !ok2)
+	clear(&buf)
+	write_sync_auth(&buf, Sync_Auth_Req{req = 1, provider = "claude", slot = "../bad", data = payload_bytes})
+	_, p3, _, _ := next_frame(buf[:])
+	_, ok3 := read_sync_auth(p3)
+	testing.expect(t, !ok3)
+
+	// Auth_Synced reply round-trip.
+	clear(&buf)
+	write_auth_synced(&buf, 9, true, "")
+	tt4, p4, _, st4 := next_frame(buf[:])
+	testing.expect_value(t, st4, Parse.Ok)
+	testing.expect_value(t, tt4, Msg.Auth_Synced)
+	req, okf, emsg, parsed := read_auth_synced(p4)
+	testing.expect(t, parsed && okf && req == 9 && len(emsg) == 0)
+}

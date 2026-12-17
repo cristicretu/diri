@@ -57,28 +57,34 @@ Store_Prefs :: struct {
 	start_in_terminal:     bool, // ⌘N opens a terminal (Settings › General › Start in)
 	confirm_close:         bool, // Settings › General › Ask before closing a session
 	dark_mode:             bool,
-	theme_preset:          int,
+	theme_preset:          Theme_Preset,
 	tint_surfaces:         bool,
 	full_width:            bool,
-	ui_zoom:               f32,
-	sidebar_side:          int,
-	sidebar_width:         f32,
-	size_tier:             int,
-	locale:                int,
+	ui_zoom:               f32, // [UI_ZOOM_MIN, UI_ZOOM_MAX]
+	sidebar_side:          Sidebar_Side,
+	sidebar_width:         f32, // [SIDEBAR_WIDTH_MIN, SIDEBAR_WIDTH_MAX]
+	size_tier:             Size_Tier,
+	locale:                Locale,
 	alerts_on:             bool,
 	sounds_on:             bool,
-	followup_mode:         int, // 0 = Queue (default), 1 = Steer
+	followup_mode:         Followup_Mode,
 	default_model:         string,
 	last_active_thread_id: string,
-	auto_speak:            bool, // read finished replies aloud (composer_voice.odin)
+	auto_speak:            bool, // compat mirror: true when speak_mode == "all_chats"
+	speak_mode:            string, // "per_chat" (default), "all_chats", or "off"
+	tts_voice:             string, // "" = System, or "pocket:<slug>" (pocket_tts.odin)
 	theme_auto:            bool,   // built-in themes follow the macOS appearance (themes.odin)
 	theme_id:              string, // selected custom theme id; empty = built-in preset
 	notify_bg_only:        bool,   // alerts only while Diri is in the background (alerts.odin)
 	notify_sounds:         string, // "Glass,Basso,Ping": finished, failed, needs input; "" name = none
 	working_mark:          Mark_Pattern, // how working marks move (mark_patterns.odin)
-	term_font_pt:          f32,    // terminal text size (term_font.odin); 0 = the default
-	term_font_family:      string, // custom terminal font family (term_font.odin); "" = system monospace
-	screensaver_off:       bool,   // Settings › Appearance › Screensaver turned off (screensaver.odin)
+	term_font_pt:          f32,            // terminal text size (term_font.odin); 0 = the default
+	term_font_family:      string,         // custom terminal font family (term_font.odin); "" = system monospace
+	code_font_family:      string,         // custom code/diff monospace font family (term_font.odin); "" = system monospace
+	chat_text_size:        Chat_Text_Size, // independent chat transcript text size (term_font.odin)
+	preferred_editor:      string,         // explicit preferred editor id (workspace_panel.odin); "" = Automatic
+	screensaver_off:       bool,           // Settings › Appearance › Screensaver turned off (screensaver.odin)
+	prompt_suggestions:    bool,   // Opt-in follow-up predictions for Claude (off by default: adds a full-context turn)
 }
 
 Store_Group :: struct {
@@ -102,8 +108,42 @@ Store_Message :: struct {
 	steps_user_toggled: bool,
 	steps_expanded:     bool,
 	steps_scroll_y:     f32,
+	user_open:          bool, // a long sent message shown whole (user_fold.odin)
+	fold:               Fold_Motion, // and on its way there or back
 	asked:              [dynamic]Message_Ask_Answer, // answered agent questions (ask_user.odin)
 	jid:                string, // journal id (thread_journal.odin); "" for messages older than the journal
+	// Runtime-only amortized append state for streaming deltas (turns O(N^2) concat into O(N)).
+	stream_buf_ptr:     rawptr,
+	stream_buf_len:     int,
+	stream_buf_cap:     int,
+}
+
+// Appends `delta` onto `m.text` in amortized O(1) time without leaking or breaking callers that
+// replace `m.text` directly: capacity is reused only when `raw_data(m.text)` and `len(m.text)`
+// match the last buffer we allocated.
+store_message_append_text :: proc(m: ^Store_Message, delta: string) {
+	if m == nil || len(delta) == 0 do return
+	cur_len := len(m.text)
+	new_len := cur_len + len(delta)
+	if m.stream_buf_ptr != nil &&
+	   raw_data(m.text) == m.stream_buf_ptr &&
+	   cur_len == m.stream_buf_len &&
+	   new_len <= m.stream_buf_cap {
+		dst := ([^]u8)(m.stream_buf_ptr)
+		copy(dst[cur_len:new_len], delta)
+		m.text = string(dst[:new_len])
+		m.stream_buf_len = new_len
+		return
+	}
+	new_cap := max(256, max(m.stream_buf_cap * 2, new_len))
+	buf := make([]u8, new_cap)
+	if cur_len > 0 do copy(buf[:cur_len], m.text)
+	copy(buf[cur_len:new_len], delta)
+	delete(m.text)
+	m.text = string(buf[:new_len])
+	m.stream_buf_ptr = raw_data(buf)
+	m.stream_buf_len = new_len
+	m.stream_buf_cap = new_cap
 }
 
 Queued_Message :: struct {
@@ -117,6 +157,7 @@ Queued_Message :: struct {
 	extra_args:  string,
 	jid:         string, // journal id of the prompt (thread_journal.odin)
 	by:          string, // session that queued it; "" = the person (term_family.odin)
+	steer:       bool, // Next: the person pressed Steer and it could not go yet (followup_queue.odin)
 }
 
 queued_message_destroy :: proc(q: ^Queued_Message) {
@@ -205,7 +246,7 @@ Store_Thread :: struct {
 	id:                      string,
 	parent_id:               string,
 	kind:                    string,
-	group_idx:               int,
+	group_idx:               int, // into Store_State.groups, -1 = no project
 	title:                   string,
 	cwd:                     string,
 	model_id:                string,
@@ -256,18 +297,18 @@ Store_Thread :: struct {
 	background:              bool, // ... it is not, but subagents or commands it started are
 	live_ok:                 bool, // a message goes into the running process
 	steer_ok:                bool, // a steer would not have to wait
+	queue_held:              bool, // queued messages wait for the person (followup_queue.odin)
 	live_from:               int,  // first message of the running process, -1 = none
 	turn_by:                 string, // session that started the latest turn; "" = the person, a schedule or an event (term_family.odin)
 	task_by:                 string, // who gave its agent the work it is on: "" = the person, or its parent session (group_chat.odin)
 	// In the app only: what of `messages` has arrived (state_tail.odin)
 	wire:                    Thread_Wire,
 	load_from:               int, // messages below this are still to be fetched
-	load_hash:               u64,
+	load_hash:               State_Chain,
 	blank:                   int, // messages below this have nothing to show yet
 }
 
 Store_State :: struct {
-	version:           int,
 	prefs:             Store_Prefs,
 	groups:            [dynamic]Store_Group,
 	threads:           [dynamic]Store_Thread,
@@ -280,14 +321,8 @@ store_prefs_default :: proc() -> Store_Prefs {
 	return Store_Prefs{
 		onboarding_completed = false,
 		dark_mode            = true,
-		theme_preset         = 0,
-		tint_surfaces        = false,
-		full_width           = false,
 		ui_zoom              = 1.0,
-		sidebar_side         = 0,
 		sidebar_width        = 244.0,
-		size_tier            = 0,
-		locale               = 0,
 		alerts_on            = true,
 		sounds_on            = true,
 		default_model        = strings.clone(DEFAULT_MODEL_ID),
@@ -305,6 +340,14 @@ store_prefs_destroy :: proc(p: ^Store_Prefs) {
 	p.notify_sounds = ""
 	delete(p.term_font_family)
 	p.term_font_family = ""
+	delete(p.code_font_family)
+	p.code_font_family = ""
+	delete(p.preferred_editor)
+	p.preferred_editor = ""
+	delete(p.tts_voice)
+	p.tts_voice = ""
+	delete(p.speak_mode)
+	p.speak_mode = ""
 }
 
 store_message_destroy :: proc(m: ^Store_Message) {
@@ -357,8 +400,7 @@ store_thread_destroy :: proc(t: ^Store_Thread) {
 
 store_state_init :: proc(s: ^Store_State) {
 	s^ = Store_State{
-		version = 1,
-		prefs   = store_prefs_default(),
+		prefs = store_prefs_default(),
 	}
 }
 
@@ -468,24 +510,23 @@ json_write_prefs :: proc(sb: ^strings.Builder, p: ^Store_Prefs) {
 	strings.write_string(sb, p.onboarding_completed ? "true" : "false")
 	strings.write_string(sb, ",\"dark_mode\":")
 	strings.write_string(sb, p.dark_mode ? "true" : "false")
-	fmt.sbprintf(sb, ",\"theme_preset\":%d", p.theme_preset)
+	fmt.sbprintf(sb, ",\"theme_preset\":%d", int(p.theme_preset))
 	strings.write_string(sb, ",\"tint_surfaces\":")
 	strings.write_string(sb, p.tint_surfaces ? "true" : "false")
 	strings.write_string(sb, ",\"full_width\":")
 	strings.write_string(sb, p.full_width ? "true" : "false")
-	uz := (p.ui_zoom >= 0.70 && p.ui_zoom <= 1.60) ? p.ui_zoom : f32(1.0)
-	fmt.sbprintf(sb, ",\"ui_zoom\":%.2f", uz)
-	fmt.sbprintf(sb, ",\"sidebar_side\":%d", p.sidebar_side)
+	fmt.sbprintf(sb, ",\"ui_zoom\":%.2f", p.ui_zoom)
+	fmt.sbprintf(sb, ",\"sidebar_side\":%d", int(p.sidebar_side))
 	fmt.sbprintf(sb, ",\"sidebar_width\":%.1f", p.sidebar_width)
-	fmt.sbprintf(sb, ",\"size_tier\":%d", p.size_tier)
-	fmt.sbprintf(sb, ",\"locale\":%d", p.locale)
+	fmt.sbprintf(sb, ",\"size_tier\":%d", int(p.size_tier))
+	fmt.sbprintf(sb, ",\"locale\":%d", int(p.locale))
 	strings.write_string(sb, ",\"alerts_on\":")
 	strings.write_string(sb, p.alerts_on ? "true" : "false")
 	strings.write_string(sb, ",\"sounds_on\":")
 	strings.write_string(sb, p.sounds_on ? "true" : "false")
 	strings.write_string(sb, ",\"auto_speak\":")
 	strings.write_string(sb, p.auto_speak ? "true" : "false")
-	fmt.sbprintf(sb, ",\"followup_mode\":%d", clamp(p.followup_mode, 0, 1))
+	fmt.sbprintf(sb, ",\"followup_mode\":%d", int(p.followup_mode))
 	strings.write_string(sb, ",\"default_model\":")
 	json_write_str(sb, len(p.default_model) > 0 ? p.default_model : DEFAULT_MODEL_ID)
 	if len(p.last_active_thread_id) > 0 {
@@ -496,6 +537,7 @@ json_write_prefs :: proc(sb: ^strings.Builder, p: ^Store_Prefs) {
 	if p.start_in_terminal do strings.write_string(sb, ",\"start_in_terminal\":true")
 	if p.confirm_close do strings.write_string(sb, ",\"confirm_close\":true")
 	if p.screensaver_off do strings.write_string(sb, ",\"screensaver_off\":true")
+	if p.prompt_suggestions do strings.write_string(sb, ",\"prompt_suggestions\":true")
 	if len(p.theme_id) > 0 {
 		strings.write_string(sb, ",\"theme_id\":")
 		json_write_str(sb, p.theme_id)
@@ -510,6 +552,26 @@ json_write_prefs :: proc(sb: ^strings.Builder, p: ^Store_Prefs) {
 	if len(p.term_font_family) > 0 {
 		strings.write_string(sb, ",\"term_font_family\":")
 		json_write_str(sb, p.term_font_family)
+	}
+	if len(p.code_font_family) > 0 {
+		strings.write_string(sb, ",\"code_font_family\":")
+		json_write_str(sb, p.code_font_family)
+	}
+	if p.chat_text_size != .Default {
+		strings.write_string(sb, ",\"chat_text_size\":")
+		json_write_str(sb, chat_text_size_id(p.chat_text_size))
+	}
+	if len(p.preferred_editor) > 0 {
+		strings.write_string(sb, ",\"preferred_editor\":")
+		json_write_str(sb, p.preferred_editor)
+	}
+	if len(p.tts_voice) > 0 {
+		strings.write_string(sb, ",\"tts_voice\":")
+		json_write_str(sb, p.tts_voice)
+	}
+	if len(p.speak_mode) > 0 {
+		strings.write_string(sb, ",\"speak_mode\":")
+		json_write_str(sb, p.speak_mode)
 	}
 	strings.write_byte(sb, '}')
 }
@@ -561,7 +623,7 @@ store_message_write_json :: proc(sb: ^strings.Builder, m: ^Store_Message) {
 
 store_state_write_json :: proc(sb: ^strings.Builder, s: ^Store_State, include_running: bool = true, for_clients := false, tail: ^State_Tail = nil) {
 	strings.write_string(sb, "{\"version\":")
-	fmt.sbprintf(sb, "%d,\"prefs\":", max(1, s.version))
+	fmt.sbprintf(sb, "%d,\"prefs\":", STORE_VERSION[.State])
 	json_write_prefs(sb, &s.prefs)
 
 	strings.write_string(sb, ",\"groups\":[")
@@ -613,7 +675,7 @@ store_state_write_json :: proc(sb: ^strings.Builder, s: ^Store_State, include_ru
 		strings.write_string(sb, ",\"running\":")
 		strings.write_string(sb, (include_running && t.running) ? "true" : "false")
 		if include_running && thread_working(&t) {
-			fmt.sbprintf(sb, ",\"background\":%v,\"live_ok\":%v,\"steer_ok\":%v,\"live_from\":%d", t.background, t.live_ok, t.steer_ok, t.live_from)
+			fmt.sbprintf(sb, ",\"background\":%v,\"live_ok\":%v,\"steer_ok\":%v,\"live_from\":%d,\"queue_held\":%v", t.background, t.live_ok, t.steer_ok, t.live_from, t.queue_held)
 		}
 		strings.write_string(sb, ",\"pinned\":")
 		strings.write_string(sb, t.pinned ? "true" : "false")
@@ -721,6 +783,7 @@ store_state_write_json :: proc(sb: ^strings.Builder, s: ^Store_State, include_ru
 					strings.write_string(sb, ",\"by\":")
 					json_write_str(sb, q.by)
 				}
+				if q.steer do strings.write_string(sb, ",\"steer\":true")
 				strings.write_byte(sb, '}')
 			}
 			strings.write_byte(sb, ']')
@@ -802,25 +865,36 @@ json_obj_f32 :: proc(obj: json.Object, key: string, fallback: f32 = 0) -> f32 {
 	return fallback
 }
 
+// A number that names one of T's values; anything else leaves the setting as it is.
+json_obj_enum :: proc(obj: json.Object, key: string, fallback: $T) -> T {
+	n := json_obj_int(obj, key, int(fallback))
+	return n >= int(min(T)) && n <= int(max(T)) ? T(n) : fallback
+}
+
+UI_ZOOM_MIN, UI_ZOOM_MAX :: f32(0.70), f32(1.60)
+SIDEBAR_WIDTH_MIN, SIDEBAR_WIDTH_MAX :: f32(192), f32(360)
+
+// The one place settings are checked, from disk and off the wire. Past here they are in range.
 store_prefs_from_json :: proc(obj: json.Object, p: ^Store_Prefs) {
 	p.onboarding_completed = json_obj_bool(obj, "onboarding_completed", p.onboarding_completed)
 	p.start_in_terminal = json_obj_bool(obj, "start_in_terminal", p.start_in_terminal)
 	p.confirm_close = json_obj_bool(obj, "confirm_close", p.confirm_close)
 	p.screensaver_off = json_obj_bool(obj, "screensaver_off", p.screensaver_off)
+	p.prompt_suggestions = json_obj_bool(obj, "prompt_suggestions", p.prompt_suggestions)
 	p.dark_mode = json_obj_bool(obj, "dark_mode", p.dark_mode)
-	p.theme_preset = clamp(json_obj_int(obj, "theme_preset", p.theme_preset), 0, 5)
+	p.theme_preset = json_obj_enum(obj, "theme_preset", p.theme_preset)
 	p.tint_surfaces = json_obj_bool(obj, "tint_surfaces", p.tint_surfaces)
 	p.full_width = json_obj_bool(obj, "full_width", p.full_width)
-	uz := json_obj_f32(obj, "ui_zoom", p.ui_zoom > 0 ? p.ui_zoom : 1.0)
-	p.ui_zoom = clamp(uz, 0.70, 1.60)
-	p.sidebar_side = clamp(json_obj_int(obj, "sidebar_side", p.sidebar_side), 0, 1)
-	p.sidebar_width = clamp(json_obj_f32(obj, "sidebar_width", p.sidebar_width), 192.0, 360.0)
-	p.size_tier = clamp(json_obj_int(obj, "size_tier", p.size_tier), 0, 1)
-	p.locale = clamp(json_obj_int(obj, "locale", p.locale), 0, 2)
+	zoom := json_obj_f32(obj, "ui_zoom", p.ui_zoom)
+	p.ui_zoom = zoom > 0 ? clamp(zoom, UI_ZOOM_MIN, UI_ZOOM_MAX) : 1.0
+	p.sidebar_side = json_obj_enum(obj, "sidebar_side", p.sidebar_side)
+	p.sidebar_width = clamp(json_obj_f32(obj, "sidebar_width", p.sidebar_width), SIDEBAR_WIDTH_MIN, SIDEBAR_WIDTH_MAX)
+	p.size_tier = json_obj_enum(obj, "size_tier", p.size_tier)
+	p.locale = json_obj_enum(obj, "locale", p.locale)
 	p.alerts_on = json_obj_bool(obj, "alerts_on", p.alerts_on)
 	p.sounds_on = json_obj_bool(obj, "sounds_on", p.sounds_on)
 	p.auto_speak = json_obj_bool(obj, "auto_speak", p.auto_speak)
-	p.followup_mode = clamp(json_obj_int(obj, "followup_mode", p.followup_mode), 0, 1)
+	p.followup_mode = json_obj_enum(obj, "followup_mode", p.followup_mode)
 	dm := json_obj_str(obj, "default_model", "")
 	if len(dm) > 0 {
 		delete(p.default_model)
@@ -849,6 +923,27 @@ store_prefs_from_json :: proc(obj: json.Object, p: ^Store_Prefs) {
 	if tf != p.term_font_family {
 		delete(p.term_font_family)
 		p.term_font_family = strings.clone(tf)
+	}
+	cf := term_font_normalize_family(json_obj_str(obj, "code_font_family", ""))
+	if cf != p.code_font_family {
+		delete(p.code_font_family)
+		p.code_font_family = strings.clone(cf)
+	}
+	p.chat_text_size = chat_text_size_from_id(json_obj_str(obj, "chat_text_size", ""))
+	pe := preferred_editor_normalize(json_obj_str(obj, "preferred_editor", ""))
+	if pe != p.preferred_editor {
+		delete(p.preferred_editor)
+		p.preferred_editor = strings.clone(pe)
+	}
+	tv := pocket_voice_normalize_id(json_obj_str(obj, "tts_voice", ""), context.temp_allocator)
+	if tv != p.tts_voice {
+		delete(p.tts_voice)
+		p.tts_voice = strings.clone(tv)
+	}
+	sm := json_obj_str(obj, "speak_mode", "")
+	if sm != p.speak_mode {
+		delete(p.speak_mode)
+		p.speak_mode = strings.clone(sm)
 	}
 }
 
@@ -890,10 +985,17 @@ store_message_from_json :: proc(mobj: json.Object) -> Store_Message {
 	return msg
 }
 
+// A whole state: its threads point into its own groups. (The journal and a handoff carry threads
+// alone, whose group_idx means the daemon's list, so store_state_parse_obj leaves it as it is.)
+store_state_parse_whole :: proc(root: json.Object, out: ^Store_State) -> bool {
+	store_state_parse_obj(root, out) or_return
+	for &th in out.threads do if th.group_idx < 0 || th.group_idx >= len(out.groups) do th.group_idx = -1
+	return true
+}
+
 store_state_parse_obj :: proc(root: json.Object, out: ^Store_State) -> bool {
 	store_state_destroy(out)
 	store_state_init(out)
-	out.version = json_obj_int(root, "version", 1)
 
 	if pv, ok := root["prefs"]; ok {
 		if pobj, is_o := pv.(json.Object); is_o {
@@ -907,7 +1009,7 @@ store_state_parse_obj :: proc(root: json.Object, out: ^Store_State) -> bool {
 				if gobj, is_o := item.(json.Object); is_o {
 					append(&out.groups, Store_Group{
 						name = strings.clone(json_obj_str(gobj, "name", "")),
-						path = strings.clone(json_obj_str(gobj, "path", "")),
+						path = strings.clone(path_clean(json_obj_str(gobj, "path", ""))), // older builds stored "C://Users//x"
 					})
 				}
 			}
@@ -935,6 +1037,7 @@ store_state_parse_obj :: proc(root: json.Object, out: ^Store_State) -> bool {
 						background    = json_obj_bool(tobj, "background", false),
 						live_ok       = json_obj_bool(tobj, "live_ok", false),
 						steer_ok      = json_obj_bool(tobj, "steer_ok", true),
+						queue_held    = json_obj_bool(tobj, "queue_held", false),
 						live_from     = json_obj_int(tobj, "live_from", -1),
 						pinned        = json_obj_bool(tobj, "pinned", false),
 						archived      = json_obj_bool(tobj, "archived", false),
@@ -988,6 +1091,7 @@ store_state_parse_obj :: proc(root: json.Object, out: ^Store_State) -> bool {
 										queued_at  = json_obj_i64(qobj, "queued_at", 0),
 										jid       = strings.clone(json_obj_str(qobj, "jid", "")),
 										by        = strings.clone(json_obj_str(qobj, "by", "")),
+										steer     = json_obj_bool(qobj, "steer", false),
 									}
 									qm.effort, _ = effort_parse(json_obj_str(qobj, "effort", ""))
 									if av, aok := qobj["attachments"]; aok {
@@ -1045,7 +1149,7 @@ store_state_parse_json :: proc(data: []u8, out: ^Store_State) -> bool {
 	defer json.destroy_value(val)
 	root, is_obj := val.(json.Object)
 	if !is_obj do return false
-	return store_state_parse_obj(root, out)
+	return store_state_parse_whole(root, out)
 }
 
 store_state_save_atomic :: proc(path: string, s: ^Store_State, include_running := false) -> bool {
@@ -1055,15 +1159,26 @@ store_state_save_atomic :: proc(path: string, s: ^Store_State, include_running :
 	// On disk, never persist `running = true` so after a Mac reboot threads load cleanly ready to resume!
 	store_state_write_json(&sb, s, include_running)
 	bytes := transmute([]u8)strings.to_string(sb)
-	cpath := strings.clone_to_cstring(path, context.temp_allocator)
-	return diri_atomic_write_file(cpath, raw_data(bytes), i32(len(bytes))) == 0
+	return store_save(path, string(bytes))
 }
 
+// For anyone but the daemon: what the file says, or false.
 store_state_load :: proc(path: string, out: ^Store_State) -> bool {
-	data, err := os.read_entire_file_from_path(path, context.allocator)
-	if err != nil do return false
-	defer delete(data)
-	return store_state_parse_json(data, out)
+	root, _ := store_read(.State, path, context.allocator)
+	defer json.destroy_value(root)
+	return root != nil && store_state_parse_whole(root, out)
+}
+
+// The daemon's own file, once at boot (store_file.odin).
+store_state_open :: proc(path: string, out: ^Store_State) -> Store_Read {
+	root, st := store_open(.State, path, context.allocator)
+	defer json.destroy_value(root)
+	if root != nil do _ = store_state_parse_whole(root, out)
+	else if st != .Missing {
+		out.prefs.onboarding_completed = true // someone was here: no welcome
+		_ = store_state_save_atomic(path, out)
+	}
+	return st
 }
 
 // ── Unit Tests ───────────────────────────────────────────────────────────────
@@ -1075,7 +1190,7 @@ test_state_store_roundtrip_and_atomic_save :: proc(t: ^testing.T) {
 	defer store_state_destroy(&s)
 
 	s.prefs.onboarding_completed = true
-	s.prefs.theme_preset = 1 // Rosé Pine
+	s.prefs.theme_preset = .Rose_Pine
 	s.prefs.tint_surfaces = true
 	s.prefs.sidebar_width = 272.0
 	delete(s.prefs.default_model)
@@ -1118,7 +1233,7 @@ test_state_store_roundtrip_and_atomic_save :: proc(t: ^testing.T) {
 	testing.expect(t, ok2, "load must succeed")
 	if !ok2 do return
 	testing.expect_value(t, loaded.prefs.onboarding_completed, true)
-	testing.expect_value(t, loaded.prefs.theme_preset, 1)
+	testing.expect_value(t, loaded.prefs.theme_preset, Theme_Preset.Rose_Pine)
 	testing.expect_value(t, loaded.prefs.default_model, "gemini-2.5-flash")
 	testing.expect_value(t, len(loaded.groups), 1)
 	testing.expect_value(t, loaded.groups[0].name, "diri")

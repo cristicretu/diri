@@ -51,11 +51,13 @@ Composer_Voice :: struct {
 	cancel_r:    Rect,
 	done_r:      Rect,
 	settings_r:  Rect,
-	// Read-aloud: which assistant message is being spoken
-	read_tid:    [64]u8,
+	// Read-aloud: which assistant message is being spoken + per-chat header speaker button
+	read_tid:     [64]u8,
 	read_tid_len: int,
-	read_mi:     int,
-	read_quiet:  f32, // seconds TTS has reported idle (grace before clearing)
+	read_mi:      int,
+	read_quiet:   f32, // seconds TTS has reported idle (grace before clearing)
+	hdr_btn_r:    Rect,
+	hdr_btn_vis:  bool,
 }
 
 g_cvoice := Composer_Voice{read_mi = -1}
@@ -231,7 +233,7 @@ cvoice_confirm_copy :: proc(loc: Locale) -> (msg, btn: string) {
 @(private = "file")
 cvoice_start_capture :: proc(app: ^App_State, animate := true) {
 	d := &g_cvoice.dict
-	if voice_begin_stt(&app.voice) do diri_os_tts_stop()
+	if voice_begin_stt(&app.voice) do voice_stop_all(&app.voice)
 	dict_begin(d, field_str(&app.composer_field))
 	if !animate do g_cvoice.swap = 1
 	app.beh.focused_id = ID_COMPOSER_INPUT
@@ -435,23 +437,6 @@ cvoice_tick :: proc(app: ^App_State, dt: f32) -> (animating: bool) {
 	return
 }
 
-cvoice_tooltip :: proc(tt: ^Tooltip_State, mx, my: f32, blocked: bool) {
-	if blocked || tt.active do return
-	if g_cvoice.mic_r.w > 0 && rect_contains(g_cvoice.mic_r, mx, my) {
-		tt.text = "Dictate"
-		tt.anchor = g_cvoice.mic_r
-		tt.active = true
-	} else if g_cvoice.cancel_r.w > 0 && rect_contains(g_cvoice.cancel_r, mx, my) {
-		tt.text = "Cancel dictation (Esc)"
-		tt.anchor = g_cvoice.cancel_r
-		tt.active = true
-	} else if g_cvoice.done_r.w > 0 && rect_contains(g_cvoice.done_r, mx, my) {
-		tt.text = "Insert dictation"
-		tt.anchor = g_cvoice.done_r
-		tt.active = true
-	}
-}
-
 // Click routing for the composer voice controls. Returns true when consumed.
 cvoice_click :: proc(app: ^App_State, hit: ^Composer_Voice_Hit, x, y: f32) -> bool {
 	if hit.cancel_r.w > 0 && rect_contains(hit.cancel_r, x, y) {
@@ -484,6 +469,10 @@ cvoice_reading :: proc(tid: string, mi: int) -> bool {
 	return g_cvoice.read_mi == mi && mi >= 0 && string(g_cvoice.read_tid[:g_cvoice.read_tid_len]) == tid
 }
 
+cvoice_reading_thread :: proc(tid: string) -> bool {
+	return g_cvoice.read_mi >= 0 && len(tid) > 0 && string(g_cvoice.read_tid[:g_cvoice.read_tid_len]) == tid
+}
+
 cvoice_mark_reading :: proc(tid: string, mi: int) {
 	n := min(len(tid), len(g_cvoice.read_tid))
 	copy(g_cvoice.read_tid[:n], tid[:n])
@@ -495,23 +484,108 @@ cvoice_mark_reading :: proc(tid: string, mi: int) {
 // Speaks one reply, or stops it when it is the one being read.
 cvoice_toggle_read_aloud :: proc(app: ^App_State, tid: string, mi: int, text: string) {
 	if cvoice_reading(tid, mi) {
-		diri_os_tts_stop()
-		voice_mark_tts_speaking(&app.voice, false)
+		voice_stop_all(&app.voice)
 		app.voice.tts_interrupted_by_user = true
 		g_cvoice.read_mi = -1
 		return
 	}
 	spoken := voice_prepare_reply_for_tts(&app.voice, text, context.temp_allocator)
 	if len(spoken) == 0 do return
-	diri_os_tts_stop()
-	diri_os_tts_speak(fmt.ctprintf("%s", spoken), app.voice.tts_rate)
-	voice_mark_tts_speaking(&app.voice, true)
+	voice_speak(&app.voice, spoken)
 	cvoice_mark_reading(tid, mi)
 }
 
-cvoice_set_auto_speak :: proc(app: ^App_State, on: bool) {
-	if voice_set_auto_speak(&app.voice, on) do diri_os_tts_stop()
+cvoice_set_speak_mode :: proc(app: ^App_State, mode: Voice_Speak_Mode) {
+	if voice_set_speak_mode(&app.voice, mode) {
+		voice_stop_all(&app.voice)
+		g_cvoice.read_mi = -1
+	}
 	persist_prefs_to_daemon(app)
+}
+
+cvoice_cycle_speak_mode :: proc(app: ^App_State) {
+	next: Voice_Speak_Mode
+	switch app.voice.speak_mode {
+	case .Per_Chat:  next = .All_Chats
+	case .All_Chats: next = .Off
+	case .Off:       next = .Per_Chat
+	}
+	cvoice_set_speak_mode(app, next)
+}
+
+cvoice_toggle_thread_speak :: proc(app: ^App_State, tid: string) -> bool {
+	if len(tid) == 0 do return false
+	now_on, should_stop := voice_toggle_thread_speak(&app.voice, tid)
+	if !now_on && (should_stop || cvoice_reading_thread(tid)) {
+		voice_stop_all(&app.voice)
+		g_cvoice.read_mi = -1
+	}
+	return now_on
+}
+
+@(private = "file")
+cvoice_hdr_tip :: proc(loc: Locale, on: bool) -> string {
+	switch loc {
+	case .EN: return on ? "Mute this chat" : "Read this chat aloud"
+	case .ES: return on ? "Silenciar este chat" : "Leer este chat en voz alta"
+	case .ZH: return on ? "静音此对话" : "朗读此对话"
+	}
+	return on ? "Mute this chat" : "Read this chat aloud"
+}
+
+// Per-chat speaker button in the chat header (mirrors Diri 1.0's title-bar read-aloud toggle).
+// Hidden when Read replies aloud is set to Off. Returns the updated left edge for the header trail.
+cvoice_draw_header_btn :: proc(
+	dl: ^Draw_List,
+	app: ^App_State,
+	th: ^Theme,
+	tid: string,
+	right_edge, hdr_y, hdr_h, mx, my: f32,
+	blocked: bool,
+) -> f32 {
+	g_cvoice.hdr_btn_vis = false
+	g_cvoice.hdr_btn_r = {}
+	when !HAS_VOICE do return right_edge
+	if len(tid) == 0 || app.voice.speak_mode == .Off do return right_edge
+
+	sz: f32 = 26.0
+	r := Rect{right_edge - sz, hdr_y + (hdr_h - sz) * 0.5, sz, sz}
+	g_cvoice.hdr_btn_r = r
+	g_cvoice.hdr_btn_vis = true
+
+	on := voice_thread_reads_aloud(&app.voice, tid)
+	speaking := on && cvoice_reading_thread(tid) && app.voice.tts_phase == .Speaking
+	hov := !blocked && rect_contains(r, mx, my)
+	if speaking {
+		draw_rect(dl, r, th.active_fill, 7.0, th.border, 1.0)
+	} else if on {
+		draw_rect(dl, r, hov ? th.active_fill : th.hover_fill, 7.0, th.border, 1.0)
+	} else if hov {
+		draw_rect(dl, r, th.hover_fill, 7.0)
+	}
+	col := (on || hov) ? th.text : th.text_muted
+	draw_ui_icon(dl, .Volume_Max, r.x + sz * 0.5, r.y + sz * 0.5, 13.0, col)
+	if !on {
+		for k in 0 ..< 5 {
+			f := f32(k) / 4.0
+			sx := r.x + 7.5 + f * 11.0
+			sy := r.y + 7.5 + f * 11.0
+			draw_rect(dl, Rect{sx - 1.0, sy - 1.0, 2.0, 2.0}, col, 1.0)
+		}
+	}
+	tip(r, cvoice_hdr_tip(app.locale, on), "", 67, blocked)
+	return r.x - 6.0
+}
+
+cvoice_header_click :: proc(app: ^App_State, tid: string, x, y: f32) -> bool {
+	when !HAS_VOICE do return false
+	if !g_cvoice.hdr_btn_vis || !rect_contains(g_cvoice.hdr_btn_r, x, y) do return false
+	_ = cvoice_toggle_thread_speak(app, tid)
+	return true
+}
+
+cvoice_set_auto_speak :: proc(app: ^App_State, on: bool) {
+	cvoice_set_speak_mode(app, on ? .All_Chats : .Per_Chat)
 }
 
 // ── Drawing ──────────────────────────────────────────────────────────────────

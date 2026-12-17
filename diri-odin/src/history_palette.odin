@@ -501,7 +501,6 @@ history_add_resume_terminal :: proc(app: ^App_State, r: ^Hist_Row) -> int {
 	gidx := history_group_for_path(app, cwd)
 	idx := alloc_agent_at_front(app)
 	if idx < 0 do return -1
-	app.next_term_seq += 1
 	a := &app.agents[idx]
 	a^ = Agent_Thread{
 		kind         = .Terminal,

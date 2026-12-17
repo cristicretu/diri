@@ -71,12 +71,22 @@ phone_app_apply :: proc(app: ^App_State, o: json.Object) {
 		status_mark_viewed(app, idx)
 		if a := &app.agents[idx]; a.kind == .Terminal {
 			a.has_reply = false
+			a.status_forced_unread = false
 			if ts := app_term_for_agent(app, idx); ts != nil {
 				ts.has_unread_notify = false
 				if ts.status == .Done do ts.status = .Idle
 			}
 			sbg_mark_dirty(app, false)
 		}
+	case "unread":
+		if idx >= 0 do status_mark_unread(app, idx)
+	case "snooze":
+		if idx >= 0 {
+			until := json_obj_i64(o, "until", 0)
+			if until > 0 do sbg_snooze(app, idx, until, true)
+		}
+	case "wake":
+		if idx >= 0 do sbg_wake(app, idx, true)
 	case "settle":
 		if idx >= 0 && !sbg_settled_now(app, idx) do sbg_settle(app, idx, true)
 	case "unsettle":

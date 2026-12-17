@@ -253,24 +253,18 @@ term_line_braille_verb_ing :: proc(line: string) -> bool {
 	return strings.has_suffix(word, "ing")
 }
 
-// Matches `(?i)·\s*[1-9][0-9]*\s+task`
-term_contains_task_chip :: proc(text_lower: string) -> bool {
-	s := text_lower
-	for {
-		idx := strings.index(s, "·")
-		if idx < 0 do return false
-		rest := strings.trim_left_space(s[idx + len("·"):])
-		if len(rest) > 0 && rest[0] >= '1' && rest[0] <= '9' {
-			i := 1
-			for i < len(rest) && rest[i] >= '0' && rest[i] <= '9' do i += 1
-			after_num := rest[i:]
-			if len(after_num) > 0 && (after_num[0] == ' ' || after_num[0] == '\t') {
-				after_ws := strings.trim_left_space(after_num)
-				if strings.has_prefix(after_ws, "task") do return true
-			}
-		}
-		s = s[idx + len("·"):]
+// Matches `^\s*Question \d+/\d+: `, the head of agy's question dialog.
+term_line_agy_question :: proc(line: string) -> bool {
+	s := strings.trim_left_space(line)
+	if !strings.has_prefix(s, "Question ") do return false
+	s = s[len("Question "):]
+	for sep in ([]string{"/", ": "}) {
+		n := 0
+		for n < len(s) && s[n] >= '0' && s[n] <= '9' do n += 1
+		if n == 0 || !strings.has_prefix(s[n:], sep) do return false
+		s = s[n + len(sep):]
 	}
+	return true
 }
 
 // Matches Cursor OSC title ` - [^A-Za-z]*(Working|Planning|Queued|Loading conversation|Reconnecting|Running shell command|Moving to cloud|Reviewing changes)`
@@ -692,11 +686,35 @@ term_evaluate_manifest :: proc(
 		}
 
 	case .Antigravity:
-		// [300] blocked-permission-request
-		if strings.contains(whole_lower, "requesting permission for:") &&
-		   (strings.contains(whole_lower, "do you want to proceed?") ||
-		    (strings.contains(whole_lower, "tab amend") && strings.contains(whole_lower, "edit command"))) {
-			return make_obs(.Blocked_Permission, "blocked-permission-request", 300, content_seq)
+		// [300] blocked-permission-request: "1. Yes, run command" under "Requesting permission for:"
+		// (commands) or above "tab Amend" (file edits). The question itself changes between versions.
+		bottom := term_region_bottom_non_empty(lines, 14)
+		_, bottom_low := term_join_lower(bottom)
+		if strings.contains(bottom_low, "requesting permission for:") || strings.contains(bottom_low, "tab amend") {
+			for ln in bottom {
+				choice := strings.trim_left_space(strings.trim_prefix(strings.trim_left_space(ln), ">"))
+				if strings.has_prefix(choice, "1. Yes, ") do return make_obs(.Blocked_Permission, "blocked-permission-request", 300, content_seq)
+			}
+		}
+		// [280-250] Its other dialogs: a question, folder trust, sign-in and the first-run pages. All of
+		// them end in a "↑/↓ Navigate" line, which an answer quoting the same words does not.
+		_, foot_low := term_join_lower(term_region_bottom_non_empty(lines, 3))
+		if strings.contains(foot_low, "↑/↓ navigate") {
+			if strings.contains(foot_low, "esc skip") {
+				for ln in term_region_bottom_non_empty(lines, 12) {
+					if term_line_agy_question(ln) do return make_obs(.Blocked_Question, "blocked-ask-question", 280, content_seq)
+				}
+			}
+			if strings.contains(bottom_low, "do you trust the contents of this project?") && strings.contains(bottom_low, "yes, i trust this folder") {
+				return make_obs(.Blocked_Question, "workspace-trust-dialog", 270, content_seq)
+			}
+			if strings.contains(bottom_low, "select login method:") && strings.contains(foot_low, "enter select") {
+				return make_obs(.Blocked_Question, "login-method-dialog", 260, content_seq)
+			}
+			_, page_low := term_join_lower(term_region_bottom_non_empty(lines, 40))
+			if strings.contains(page_low, "choose your color scheme:") || strings.contains(page_low, "terms of service & data use") {
+				return make_obs(.Blocked_Question, "onboarding-dialog", 250, content_seq)
+			}
 		}
 		// [100] working-spinner-verb
 		for ln in whole_lines {
@@ -704,9 +722,14 @@ term_evaluate_manifest :: proc(
 				return make_obs(.Working, "working-spinner-verb", 100, content_seq)
 			}
 		}
-		// [90] working-task-chip
-		if term_contains_task_chip(whole_lower) {
-			return make_obs(.Working, "working-task-chip", 90, content_seq)
+		// [50] idle-composer: the footer reads "esc to cancel" during a turn. Its "· 1 task(s) · /tasks"
+		// only says a background command is still running (a dev server, say), after the reply too, so
+		// it is not work: agy takes a prompt, and starts a turn by itself when the command ends.
+		for ln in term_region_bottom_non_empty(lines, 3) {
+			low := strings.to_lower(strings.trim_left_space(ln), context.temp_allocator)
+			if strings.has_prefix(low, "? for shortcuts") || strings.has_prefix(low, "press ctrl+c again to exit") || strings.has_prefix(low, "press ctrl+d again to exit") {
+				return make_obs(.Idle, "idle-composer", 50, content_seq)
+			}
 		}
 
 	case .OpenCode, .Kilo:

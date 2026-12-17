@@ -50,7 +50,7 @@ id_json :: proc(v: json.Value) -> string {
 
 // Takes a wait request or a cancellation off the loop. False: an ordinary line.
 mcp_wait_take :: proc(srv: ^Mcp_Server, line: string) -> bool {
-	if !strings.contains(line, "wait_for_") && !strings.contains(line, "diri_tag_agent") && !strings.contains(line, "diri_mcp_server") && !strings.contains(line, "notifications/cancelled") do return false
+	if !strings.contains(line, "wait_for_") && !strings.contains(line, "diri_tag_agent") && !strings.contains(line, "diri_mcp_") && !strings.contains(line, "notifications/cancelled") do return false
 	v, err := json.parse(transmute([]u8)line, allocator = context.temp_allocator)
 	if err != .None do return false
 	o, _ := v.(json.Object)

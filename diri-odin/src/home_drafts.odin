@@ -16,6 +16,7 @@ package diri
 // Cost: per frame, one pass over the used drafts (path compare) and a byte compare of the composer.
 
 import "core:encoding/json"
+import "core:fmt"
 import "core:strings"
 
 MAX_HOME_DRAFTS :: 33 // unsent texts kept at once, one per project (only touched when used)
@@ -47,6 +48,7 @@ Home_Drafts :: struct {
 	rev:  u32, // bumped on any change (layout.json signature)
 	gone:    Home_Draft, // the last one discarded with text in it, for ⌘Z
 	gone_c0: int,        // closed sessions on the undo stack then
+	gone_tick: u32,      // splits.odin, undo_tick_next
 }
 
 // ── Lookup ──────────────────────────────────────────────────────────────────
@@ -123,8 +125,10 @@ hd_alloc :: proc(app: ^App_State, g: int) -> int {
 	return -1
 }
 
-home_draft_remove :: proc(app: ^App_State, i: int) {
+home_draft_remove :: proc(app: ^App_State, i: int, undo := false) {
 	if i < 0 || i >= MAX_HOME_DRAFTS || !app.home_drafts.d[i].used do return
+	d := &app.home_drafts.d[i]
+	thread_draft_closed(app, td_key_home(string(d.path_buf[:d.path_len])), undo) // its pasted text and chips (thread_drafts.odin)
 	app.home_drafts.d[i] = {}
 	if app.home_drafts.cur1 == i + 1 do app.home_drafts.cur1 = 0
 	app.home_drafts.rev += 1
@@ -231,11 +235,13 @@ hd_rehome :: proc(app: ^App_State, i: int) {
 	d := &app.home_drafts.d[i]
 	if other < 0 || (app.home_drafts.d[other].text_len == 0 && app.home_drafts.d[other].att_count == 0) {
 		if other >= 0 do home_draft_remove(app, other)
+		was := td_key_home(string(d.path_buf[:d.path_len]))
 		hd_set_group(app, d, g)
+		thread_draft_rename(app, was, td_key_home(string(d.path_buf[:d.path_len]))) // thread_drafts.odin
 		app.home_drafts.rev += 1
 		return
 	}
-	if d.text_len == 0 && d.att_count == 0 && app.composer_field.len == 0 && len(app.composer_attachments) == 0 do home_draft_remove(app, i)
+	if d.text_len == 0 && d.att_count == 0 && app.composer_field.len == 0 && len(app.composer_attachments) == 0 && g_paste_chips.n == 0 do home_draft_remove(app, i)
 	app.home_drafts.cur1 = other + 1
 	hd_apply(app, other)
 }
@@ -280,7 +286,16 @@ home_draft_stash :: proc(app: ^App_State) {
 home_draft_leave :: proc(app: ^App_State) {
 	if !hd_on_home(app) do return
 	i := hd_current(app)
-	if i < 0 do return
+	if i < 0 {
+		// A home nobody opened (the last session on screen was closed): what was typed becomes its project's draft.
+		if len(strings.trim_space(field_str(&app.composer_field))) == 0 && len(app.composer_attachments) == 0 do return
+		if home_draft_find(app, app.new_chat_group) >= 0 { // which has one already: kept in the stash instead
+			if app == &g_app do _ = prompt_stash_save(app)
+			return
+		}
+		i = hd_alloc(app, app.new_chat_group)
+		if i < 0 do return
+	}
 	if !app.home_drafts.d[i].pending do hd_store(app, i)
 	app.home_drafts.cur1 = 0
 	field_clear(&app.composer_field)
@@ -317,6 +332,55 @@ home_draft_enter :: proc(app: ^App_State) {
 	app.home_drafts.cur1 = i + 1
 }
 
+// ⌘D pane `serial` outlived its split (splits.odin): what was typed in it becomes project `g`'s draft,
+// after what that one holds already. `shown`: it is on screen, so it is a draft even while empty.
+home_draft_from_pane :: proc(app: ^App_State, serial: u32, g: int, shown: bool) {
+	key := td_key_pane(serial)
+	text, atts, has := thread_draft_words(app, key)
+	i := home_draft_find(app, g)
+	if i >= 0 && app.home_drafts.d[i].pending {
+		home_draft_remove(app, i)
+		i = -1
+	}
+	if i >= 0 && !has do return
+	if i < 0 {
+		if !has && !shown do return
+		i = hd_alloc(app, g)
+		if i < 0 do return
+	}
+	if !has do return
+	d := &app.home_drafts.d[i]
+	fresh := d.text_len == 0 && d.att_count == 0
+	for k := len(atts); k > 0 && d.att_count > 0; k -= 1 { // its images are numbered after the ones there
+		text, _ = strings.replace_all(text, fmt.tprintf("[Image %d]", k), fmt.tprintf("[Image %d]", k + d.att_count), context.temp_allocator)
+	}
+	if d.text_len > 0 && len(text) > 0 do d.text_len += copy(d.text_buf[d.text_len:], "\n\n")
+	d.text_len += copy(d.text_buf[d.text_len:], text)
+	for a in atts {
+		if d.att_count >= HOME_DRAFT_MAX_ATTS do break
+		ws_set(d.att_buf[d.att_count][:], &d.att_len[d.att_count], a)
+		d.att_count += 1
+	}
+	if fresh do thread_draft_rename(app, key, td_key_home(string(d.path_buf[:d.path_len]))) // pasted text, quotes and chips
+	app.home_drafts.rev += 1
+}
+
+// ⌘D pane `serial` is going, its split may stay: its words become project `g`'s draft, also when that one is
+// on screen.
+home_draft_take_pane :: proc(app: ^App_State, serial: u32, g: int) {
+	on := hd_on_home(app) && app.new_chat_group == g
+	if on {
+		if _, _, has := thread_draft_words(app, td_key_pane(serial)); !has do return
+		thread_draft_leave(app)
+		home_draft_stash(app)
+		field_clear(&app.composer_field)
+		composer_clear_attachments(app)
+		app.home_drafts.cur1 = 0
+	}
+	home_draft_from_pane(app, serial, g, false)
+	if on do start_new_chat_home(app, g)
+}
+
 // A send, terminal, note or browser is starting from the ⌘T view: the draft becomes that session.
 home_draft_note_start :: proc(app: ^App_State) {
 	if !hd_on_home(app) do return
@@ -343,8 +407,9 @@ home_draft_discard :: proc(app: ^App_State, i: int) {
 	if len(strings.trim_space(hd_text(&app.home_drafts.d[i]))) > 0 || app.home_drafts.d[i].att_count > 0 {
 		app.home_drafts.gone = app.home_drafts.d[i]
 		app.home_drafts.gone_c0 = app.undo_closed_count
+		app.home_drafts.gone_tick = undo_tick_next(app)
 	}
-	home_draft_remove(app, i)
+	home_draft_remove(app, i, undo = true)
 	if !shown do return
 	field_clear(&app.composer_field)
 	composer_quotes_clear()
@@ -417,7 +482,7 @@ home_draft_draw_row :: proc(dl: ^Draw_List, sg: ^Sidebar_Geom, ri: int, app: ^Ap
 	i := row.agent_idx
 	if i < 0 || i >= MAX_HOME_DRAFTS || !app.home_drafts.d[i].used do return
 	g := app.home_drafts.d[i].group
-	if is_floating && app.sb_drag.kind == .Group && g == app.sb_drag.src_idx do return
+	if (is_floating && app.sb_drag.kind == .Group && g == app.sb_drag.src_idx) || sb_settling(app, .Group, g) do return
 	rr := row.r
 	if g >= 0 && g < app.group_count do rr.y += app.groups[g].y_off_sp.value
 	if rr.y + rr.h < vp_top || rr.y > vp_bot do return

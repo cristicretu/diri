@@ -13,13 +13,14 @@ package diri
 //   value), grain (a speckled stroke), transparency (a stroke that thins to an outline)
 //   Delete            Cancel  Done
 //
-// Pointer drags spring-follow (dots lag a touch and lift while held); keyboard changes apply
-// instantly with no animation. Idle editor = no frames (springs settle, caret blinks on demand).
+// The dot in hand stays under the pointer, lifted; the dots tied to it glide after it. Keyboard
+// changes apply instantly with no animation. Idle editor = no frames (springs settle, caret blinks on demand).
 // Every change re-derives the theme (themes.odin, ~30 us) through the preview seed.
 
 import "core:fmt"
 import "core:hash"
 import "core:math"
+import "core:sync"
 import "core:testing"
 
 TE_W :: f32(340)
@@ -60,6 +61,7 @@ Theme_Editor :: struct {
 	focus_visible: bool, // keyboard navigation shows rings; a click hides them
 	active_pt:     int,
 	drag_pt:       int, // -1 = none
+	put_pt:        int, // the dot just let go, still gliding into the harmony, + 1; 0 = none
 	slider_drag:   int, // Te_Slider + 1, 0 = none
 	dot_x, dot_y:  [THEME_MAX_POINTS]Spring,
 	dot_lift:      [THEME_MAX_POINTS]Spring,
@@ -258,7 +260,7 @@ te_close :: proc(app: ^App_State) {
 	g_themes.preview_on = false
 	themes_bump()
 	// Back to where it was opened from.
-	app.settings_tab = 1
+	app.settings_tab = .Appearance
 	sg := compute_settings_geom(app, g_te.win_w, g_te.win_h)
 	_ = behavior_open_overlay(&app.beh, Overlay_Layer{
 		id = ID_SETTINGS_DIALOG, kind = .Modal,
@@ -572,6 +574,7 @@ theme_editor_event :: proc(app: ^App_State, ev: Event, width, height: f32) -> bo
 				theme_harmony_apply(&te.seed)
 				te_changed(false)
 			}
+			te.put_pt = te.drag_pt + 1
 			te.drag_pt = -1
 		}
 		te.slider_drag = 0
@@ -599,7 +602,26 @@ theme_editor_event :: proc(app: ^App_State, ev: Event, width, height: f32) -> bo
 
 @(private = "file")
 te_dot_pos :: proc(cv: Rect, x, y: f32) -> (f32, f32) {
-	return cv.x + math.mod(x + 2.0, 1.0) * cv.w, cv.y + y * cv.h
+	wx := x
+	if x < 0 || x > 1 do wx = math.mod(x + 2.0, 1.0) // gliding round the hue wheel; 1 itself is the right edge
+	return cv.x + wx * cv.w, cv.y + y * cv.h
+}
+
+// The dots back to front.
+te_dot_order :: proc(out: []int) -> []int {
+	te := &g_te
+	put := te.put_pt - 1
+	n := 0
+	for i := te.seed.count - 1; i >= 0; i -= 1 {
+		if i == te.drag_pt || i == put do continue
+		out[n] = i
+		n += 1
+	}
+	for i in ([2]int{put == te.drag_pt ? -1 : put, te.drag_pt}) do if i >= 0 && i < te.seed.count {
+		out[n] = i
+		n += 1
+	}
+	return out[:n]
 }
 
 @(private = "file")
@@ -639,6 +661,9 @@ te_drag_to :: proc(k: int, to: [2]f32) {
 		s.pts[k] = to
 	}
 	te_changed(false)
+	// The dot in hand is where the pointer is; only the others glide.
+	g_te.dot_x[k] = spring_init(s.pts[k][0])
+	g_te.dot_y[k] = spring_init(s.pts[k][1])
 }
 
 @(private = "file")
@@ -745,8 +770,9 @@ theme_editor_draw :: proc(dl: ^Draw_List, app: ^App_State, th: ^Theme, width, he
 		anim |= spring_step(&te.dot_y[i], dt, 0.09)
 		anim |= spring_step(&te.dot_lift[i], dt, 0.12)
 	}
-	blocked := false
-	mx, my := te.mx, te.my
+	if k := te.put_pt - 1; k >= 0 && (k >= te.seed.count || (te.dot_x[k].value == te.dot_x[k].target && te.dot_y[k].value == te.dot_y[k].target)) do te.put_pt = 0
+	blocked := layer_blocked(app, .Theme_Editor)
+	mx, my := layer_mouse(app, .Theme_Editor, te.mx, te.my)
 
 	// Panel: scales in from 0.97 (pointer-opened, occasional), never dims the app behind.
 	pr := rect_scale_center(g.panel, te.scale.value)
@@ -773,11 +799,11 @@ theme_editor_draw :: proc(dl: ^Draw_List, app: ^App_State, th: ^Theme, width, he
 	if te.focus == .Canvas && te.focus_visible {
 		draw_rect(dl, rect_inset(cv, -2), Color{0, 0, 0, 0}, 14, th.focus_ring, 2)
 	}
-	// Dots: the accent dot is drawn last so it stays on top; the followers are a touch smaller,
-	// so the lead reads as the one the set hangs off.
+	// Dots: the one in hand is drawn last, the one just let go before it, then the accent dot. The
+	// followers are a touch smaller, so the lead reads as the one the set hangs off.
 	dclip := clip_push(dl, rect_inset(cv, -TE_DOT_R * 1.5))
-	for n := te.seed.count - 1; n >= 0; n -= 1 {
-		i := n
+	order: [THEME_MAX_POINTS]int
+	for i in te_dot_order(order[:]) {
 		dx, dy := te_dot_pos(cv, te.dot_x[i].value, te.dot_y[i].value)
 		rad := (i == 0 ? TE_DOT_R : TE_DOT_R - 2) * te.dot_lift[i].value
 		dr := Rect{dx - rad, dy - rad, rad * 2, rad * 2}
@@ -1017,6 +1043,8 @@ test_theme_swatch_row_layout :: proc(t: ^testing.T) {
 
 @(test)
 test_theme_editor_keyboard_snaps :: proc(t: ^testing.T) {
+	sync.mutex_lock(&g_dterm_test_mu) // g_te is app-wide: motion_tests.odin drives it through app_frame
+	defer sync.mutex_unlock(&g_dterm_test_mu)
 	saved_t, saved_e := g_themes, g_te
 	defer {
 		g_themes = saved_t

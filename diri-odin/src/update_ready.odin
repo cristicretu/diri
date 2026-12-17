@@ -2,7 +2,6 @@ package diri
 
 import "core:encoding/json"
 import "core:fmt"
-import "core:math"
 import "core:os"
 import "core:strings"
 
@@ -359,7 +358,7 @@ update_note_frame :: proc(app: ^App_State, sidebar_w, dt: f32) -> (anim: bool) {
 	key := diri_os_window_is_key()
 	was := n.phase
 	if diri_os_updater_take_restart() do un_act(n, .Restart, now)
-	free := app.beh.overlay_count == 0 && !modal_above_overlays()
+	free := !layer_blocked(app, .Sheet)
 	wake, install := un_step(n, Un_In {
 		staged  = staged,
 		ask     = ask,
@@ -394,32 +393,20 @@ update_note_frame :: proc(app: ^App_State, sidebar_w, dt: f32) -> (anim: bool) {
 	if n.grow.value < 0.02 || n.h.value <= 0 do n.h = spring_init(n.h.target)
 	n.bar.target = open && in_bar && place ? 1 : 0
 
-	anim |= un_spring(&n.grow, dt, n.reduce ? 0.22 : open ? 0.46 : 0.30, n.reduce ? 0 : open ? 0.24 : 0.02)
-	anim |= un_spring(&n.vis, dt, 0.18, 0)
-	anim |= un_spring(&n.h, dt, 0.32, 0.02)
-	anim |= un_spring(&n.mix, dt, 0.24, 0)
-	anim |= un_spring(&n.bar, dt, open ? 0.36 : 0.24, 0.02)
+	anim |= spring_step(&n.grow, dt, n.reduce ? 0.22 : open ? 0.46 : 0.30, n.reduce ? 0 : open ? 0.24 : 0.02)
+	anim |= spring_step(&n.vis, dt, 0.18, 0)
+	anim |= spring_step(&n.h, dt, 0.32, 0.02, eps = SPRING_EPS_PX)
+	anim |= spring_step(&n.mix, dt, 0.24, 0)
+	anim |= spring_step(&n.bar, dt, open ? 0.36 : 0.24, 0.02)
 	n.btn = n.reduce ? n.btn_room : min(n.btn_room, n.btn + dt / UN_BTN_FADE)
 	anim |= n.btn < n.btn_room
 	n.btn_room = 0
 	if n.press != .None {
-		anim |= un_spring(&n.press_sp, dt, 0.10, 0)
+		anim |= spring_step(&n.press_sp, dt, 0.10, 0)
 		if n.press_sp.target == 0 && n.press_sp.value == 0 do n.press = .None
 	}
 	n.bar_slot, n.restart_r, n.later_r, n.back_r = {}, {}, {}, {} // whatever draws this frame sets them
 	return anim
-}
-
-// Like spring_step, but done once the rest is under a twentieth of a point.
-@(private = "file")
-un_spring :: proc(s: ^Spring, dt, dur, bounce: f32) -> bool {
-	if !spring_step(s, dt, dur, bounce) do return false
-	if math.abs(s.target - s.value) < 0.0005 * max(1, math.abs(s.target)) && math.abs(s.vel) < 0.02 * max(1, math.abs(s.target)) {
-		s.value = s.target
-		s.vel = 0
-		return false
-	}
-	return true
 }
 
 @(private = "file")

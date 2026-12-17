@@ -226,7 +226,9 @@ async function addToGroup(s, msg, tab) {
 // as data-diri-ref. Same output as diri-cua's headless bridge (agent_browser.odin).
 function pageSnapshot() {
   if (window !== window.top && (window.innerWidth < 16 || window.innerHeight < 16 || document.visibilityState === 'hidden')) return null;
-  const INTER = 'a[href],button,input:not([type=hidden]),select,textarea,summary,[role=button],[role=link],[role=tab],[role=checkbox],[role=radio],[role=menuitem],[role=option],[role=switch],[role=combobox],[role=textbox],[role=searchbox],[role=gridcell],[role=columnheader],[contenteditable=""],[contenteditable=true]';
+  const INTER = 'a[href],button,input:not([type=hidden]),select,textarea,summary,[role=button],[role=link],[role=tab],[role=checkbox],[role=radio],[role=menuitem],[role=option],[role=switch],[role=combobox],[role=textbox],[role=searchbox],[role=gridcell],[role=columnheader],[aria-checked],[contenteditable=""],[contenteditable=true]';
+  const TG = window.__diriTG;
+  if (!TG) return 'no-controls';
   const FIELD = 'input:not([type=hidden]):not([type=submit]):not([type=button]):not([type=reset]),select,textarea,[contenteditable=""],[contenteditable=true],[role=textbox],[role=searchbox],[role=combobox]';
   const SKIP = { SCRIPT: 1, STYLE: 1, NOSCRIPT: 1, TEMPLATE: 1, HEAD: 1, META: 1, LINK: 1, svg: 1, SVG: 1, 'MJX-ASSISTIVE-MML': 1 };
   if (!window.__diriMO) {
@@ -269,6 +271,7 @@ function pageSnapshot() {
       if (ty === 'search') return 'searchbox';
       return 'textbox';
     }
+    if (e.hasAttribute('aria-checked')) return 'checkbox';
     return e.isContentEditable ? 'textbox' : 'el';
   };
   const name = (e) => {
@@ -276,12 +279,14 @@ function pageSnapshot() {
     if (!s && e.labels && e.labels.length) s = e.labels[0].innerText;
     if (!s && e.tagName !== 'INPUT' && e.tagName !== 'TEXTAREA' && e.tagName !== 'SELECT') s = e.innerText || e.textContent;
     if (!s) s = e.getAttribute('placeholder') || e.getAttribute('title') || e.getAttribute('data-tooltip') || e.getAttribute('alt') || '';
+    if (!clean(s) && e.matches(TG.ANY)) s = TG.near(e);
     if (!s && /^(INPUT|SELECT|TEXTAREA)$/.test(e.tagName)) s = e.getAttribute('name') || e.id || '';
     if (!s && e.tagName === 'INPUT' && /^(submit|button|reset)$/i.test(e.type)) s = e.value;
     return cut(clean(s), 100);
   };
-  const control = (e) => {
-    let s = '@' + ref(e) + ' ' + kind(e);
+  // at: what takes the click when the input itself is hidden.
+  const control = (e, at) => {
+    let s = '@' + ref(at || e) + ' ' + kind(e);
     const l = name(e);
     if (l) s += ' ' + q(l);
     if (e.tagName === 'A') {
@@ -294,7 +299,7 @@ function pageSnapshot() {
       if (v) s += ' val=' + q(cut(clean(v), 80));
     }
     if (e.checked || e.getAttribute('aria-checked') === 'true') s += ' checked';
-    else if (e.getAttribute('aria-checked') === 'false') s += ' unchecked';
+    else if (at || e.getAttribute('aria-checked') === 'false') s += ' unchecked';
     if (e.getAttribute('aria-expanded') === 'true') s += ' expanded';
     if (e.getAttribute('aria-selected') === 'true') s += ' selected';
     if (e.getAttribute('aria-pressed') === 'true' || e.getAttribute('data-state') === 'on' || (e.classList && (e.classList.contains('ProseMirror-menu-active') || (e.classList.contains('active') && e.closest && e.closest('[role=toolbar],.toolbar,.floating-text-format-popup'))))) s += ' pressed';
@@ -361,6 +366,13 @@ function pageSnapshot() {
       }
       return;
     }
+    const hidden = TG.box(e);
+    if (hidden) {
+      seen.add(hidden);
+      out.push(control(hidden, e));
+      for (const c of e.querySelectorAll(INTER)) if (!seen.has(c) && shown(c)) { seen.add(c); out.push(control(c)); }
+      return;
+    }
     if (e.getAttribute('role') === 'dialog' || e.getAttribute('aria-modal') === 'true' || (e.tagName === 'DIALOG' && e.open)) {
       const dl = clean(e.getAttribute('aria-label') || '');
       if (dl) out.push('## [dialog] ' + q(cut(dl, 80)));
@@ -380,7 +392,7 @@ function pageSnapshot() {
       const noNestedBlock = isRowTag ? !e.querySelector('ul,ol,table,section,article') : !e.querySelector('h1,h2,h3,h4,h5,h6,p,li,tr,ul,ol,table,div,section,article');
       if (noNestedBlock) {
         const rawTxt = clean(e.textContent);
-        if (rawTxt.length > 0 && rawTxt.length <= 240 && !e.querySelector(FIELD + ',iframe,canvas') && e.querySelectorAll(INTER).length <= 4) {
+        if (rawTxt.length > 0 && rawTxt.length <= 240 && !e.querySelector(FIELD + ',iframe,canvas,[aria-checked],[role=checkbox],[role=radio],[role=switch]') && ![...e.querySelectorAll('label')].some(TG.box) && e.querySelectorAll(INTER).length <= 4) {
           const line = cut(clean(inline(e)), 400);
           if (line && line !== out[out.length - 1]) out.push(pre + line);
           return;
@@ -425,7 +437,9 @@ function pageSnapshot() {
 // returns its viewport box. Nothing is drawn in the page (a tab the person is looking at would
 // flash); the worker draws the marks onto the captured image (drawMarks).
 function pageMarks() {
-  const INTER = 'a[href],button,input:not([type=hidden]),select,textarea,summary,[role=button],[role=link],[role=tab],[role=checkbox],[role=radio],[role=menuitem],[role=option],[role=switch],[role=combobox],[role=textbox],[role=searchbox],[role=gridcell],[role=columnheader],[contenteditable=""],[contenteditable=true]';
+  const INTER = 'a[href],button,input:not([type=hidden]),select,textarea,summary,[role=button],[role=link],[role=tab],[role=checkbox],[role=radio],[role=menuitem],[role=option],[role=switch],[role=combobox],[role=textbox],[role=searchbox],[role=gridcell],[role=columnheader],[aria-checked],[contenteditable=""],[contenteditable=true]';
+  const TG = window.__diriTG;
+  if (!TG) return 'no-controls';
   const old = document.getElementById('__diri_som');
   if (old) old.remove(); // left by an older extension
   let n = window.__diriRefN || 0;
@@ -433,9 +447,10 @@ function pageMarks() {
   const mark = (root, ox, oy) => {
     if (!root || marks.length >= 120) return;
     const list = root.querySelectorAll ? root.querySelectorAll(INTER) : [];
-    for (const el of list) {
+    for (const c of list) {
       if (marks.length >= 120) break;
-      if (el.id === '__diri_cursor') continue;
+      if (c.id === '__diri_cursor') continue;
+      const el = c.matches(TG.BOX) ? TG.stand(c) || c : c;
       if (el.checkVisibility && !el.checkVisibility({ checkOpacity: true, checkVisibilityCSS: true })) continue;
       const r = el.getBoundingClientRect();
       if (r.width < 6 || r.height < 6) continue;
@@ -568,7 +583,9 @@ function pagePump() {
 // Reads the full untruncated content + caret/selection state of one @ref (or semantic match),
 // walking Shadow DOM and same-origin iframes so long rich-text editors aren't cut off at 80 chars.
 function pageReadRef(sel, role, name, nth, maxChars) {
-  const INTER = 'a[href],button,input:not([type=hidden]),select,textarea,summary,[role=button],[role=link],[role=tab],[role=checkbox],[role=radio],[role=menuitem],[role=option],[role=switch],[role=combobox],[role=textbox],[role=searchbox],[role=gridcell],[role=columnheader],[contenteditable=""],[contenteditable=true]';
+  const INTER = 'a[href],button,input:not([type=hidden]),select,textarea,summary,[role=button],[role=link],[role=tab],[role=checkbox],[role=radio],[role=menuitem],[role=option],[role=switch],[role=combobox],[role=textbox],[role=searchbox],[role=gridcell],[role=columnheader],[aria-checked],[contenteditable=""],[contenteditable=true]';
+  const TG = window.__diriTG;
+  if (!TG) return 'no-controls';
   const clean = (s) => (s || '').replace(/\s+/g, ' ').trim();
   const kind = (e) => {
     const r = e.getAttribute('role');
@@ -585,6 +602,7 @@ function pageReadRef(sel, role, name, nth, maxChars) {
       if (ty === 'search') return 'searchbox';
       return 'textbox';
     }
+    if (e.hasAttribute('aria-checked')) return 'checkbox';
     return e.isContentEditable ? 'textbox' : t.toLowerCase();
   };
   const elLabel = (e) => {
@@ -592,6 +610,7 @@ function pageReadRef(sel, role, name, nth, maxChars) {
     if (!s && e.labels && e.labels.length) s = e.labels[0].innerText;
     if (!s && e.tagName !== 'INPUT' && e.tagName !== 'TEXTAREA' && e.tagName !== 'SELECT') s = e.innerText || e.textContent;
     if (!s) s = e.getAttribute('placeholder') || e.getAttribute('title') || e.getAttribute('data-tooltip') || e.getAttribute('alt') || '';
+    if (!clean(s) && e.matches(TG.ANY)) s = TG.near(e);
     if (!s && /^(INPUT|SELECT|TEXTAREA)$/.test(e.tagName)) s = e.getAttribute('name') || e.id || '';
     return clean(s).slice(0, 120);
   };
@@ -631,10 +650,10 @@ function pageReadRef(sel, role, name, nth, maxChars) {
     let seen = 0;
     const scan = (root, doc, win) => {
       if (!root) return null;
-      for (const el of root.querySelectorAll(INTER)) {
-        if (el.id === '__diri_cursor') continue;
-        if (roleMatch(kind(el)) && (!nl || elLabel(el).toLowerCase().includes(nl))) {
-          if (seen === (wantNth || 0)) return { el, doc, win };
+      for (const c of root.querySelectorAll(INTER)) {
+        if (c.id === '__diri_cursor') continue;
+        if (roleMatch(kind(c)) && (!nl || elLabel(c).toLowerCase().includes(nl))) {
+          if (seen === (wantNth || 0)) return { el: (c.matches(TG.BOX) && TG.stand(c)) || c, doc, win };
           seen++;
         }
       }
@@ -651,6 +670,7 @@ function pageReadRef(sel, role, name, nth, maxChars) {
   const found = sel ? findDeep(document, document, window) : ((role || name) ? findSemantic(role, name, nth) : null);
   if (!found) return { err: 'missing' };
   const { el, doc, win } = found;
+  const ctl = TG.box(el) || el; // a label on screen can stand for a hidden checkbox
   let val = '';
   if (el.tagName === 'SELECT') val = el.selectedOptions[0] ? el.selectedOptions[0].text : '';
   else if (el.isContentEditable) val = el.innerText;
@@ -712,20 +732,20 @@ function pageReadRef(sel, role, name, nth, maxChars) {
     }
   }
   const states = [];
-  if (el.checked || el.getAttribute('aria-checked') === 'true') states.push('checked');
-  else if (el.getAttribute('aria-checked') === 'false') states.push('unchecked');
+  if (ctl.checked || el.getAttribute('aria-checked') === 'true') states.push('checked');
+  else if (ctl !== el || el.getAttribute('aria-checked') === 'false') states.push('unchecked');
   if (el.getAttribute('aria-pressed') === 'true' || el.getAttribute('data-state') === 'on' || (el.classList && (el.classList.contains('ProseMirror-menu-active') || (el.classList.contains('active') && el.closest && el.closest('[role=toolbar],.toolbar,.floating-text-format-popup'))))) states.push('pressed');
   if (el.getAttribute('aria-expanded') === 'true') states.push('expanded');
   if (el.getAttribute('aria-selected') === 'true') states.push('selected');
   const sort = el.getAttribute('aria-sort');
   if (sort && sort !== 'none') states.push('sort=' + sort);
-  if (el.disabled || el.getAttribute('aria-disabled') === 'true') states.push('disabled');
+  if (ctl.disabled || el.getAttribute('aria-disabled') === 'true') states.push('disabled');
   const rc = el.getBoundingClientRect ? el.getBoundingClientRect() : null;
   const bbox = rc ? `${Math.round(rc.left)},${Math.round(rc.top)},${Math.round(rc.width)},${Math.round(rc.height)} (${win.innerWidth || 0}x${win.innerHeight || 0})` : '';
   return {
     tag: el.tagName.toLowerCase(),
-    role: kind(el),
-    label: elLabel(el),
+    role: kind(ctl),
+    label: elLabel(ctl),
     contenteditable: !!el.isContentEditable,
     focused: doc.activeElement === el || (doc.activeElement && el.contains(doc.activeElement)),
     value: val,
@@ -748,7 +768,9 @@ function pageCursor(sel, nx, ny, tint, who, click, modeOrTyping, role, name, nth
   const mode = (modeOrTyping === 'typing' || modeOrTyping === 'grab' || modeOrTyping === 'arrow')
     ? modeOrTyping : (modeOrTyping ? 'typing' : 'arrow');
   const typing = mode === 'typing';
-  const INTER = 'a[href],button,input:not([type=hidden]),select,textarea,summary,[role=button],[role=link],[role=tab],[role=checkbox],[role=radio],[role=menuitem],[role=option],[role=switch],[role=combobox],[role=textbox],[role=searchbox],[role=gridcell],[role=columnheader],[contenteditable=""],[contenteditable=true]';
+  const INTER = 'a[href],button,input:not([type=hidden]),select,textarea,summary,[role=button],[role=link],[role=tab],[role=checkbox],[role=radio],[role=menuitem],[role=option],[role=switch],[role=combobox],[role=textbox],[role=searchbox],[role=gridcell],[role=columnheader],[aria-checked],[contenteditable=""],[contenteditable=true]';
+  const TG = window.__diriTG;
+  if (!TG) return 'no-controls';
   const clean = (s) => (s || '').replace(/\s+/g, ' ').trim();
   const kind = (e) => {
     const r = e.getAttribute('role');
@@ -765,6 +787,7 @@ function pageCursor(sel, nx, ny, tint, who, click, modeOrTyping, role, name, nth
       if (ty === 'search') return 'searchbox';
       return 'textbox';
     }
+    if (e.hasAttribute('aria-checked')) return 'checkbox';
     return e.isContentEditable ? 'textbox' : 'el';
   };
   const elLabel = (e) => {
@@ -772,6 +795,7 @@ function pageCursor(sel, nx, ny, tint, who, click, modeOrTyping, role, name, nth
     if (!s && e.labels && e.labels.length) s = e.labels[0].innerText;
     if (!s && e.tagName !== 'INPUT' && e.tagName !== 'TEXTAREA' && e.tagName !== 'SELECT') s = e.innerText || e.textContent;
     if (!s) s = e.getAttribute('placeholder') || e.getAttribute('title') || e.getAttribute('data-tooltip') || e.getAttribute('alt') || '';
+    if (!clean(s) && e.matches(TG.ANY)) s = TG.near(e);
     if (!s && /^(INPUT|SELECT|TEXTAREA)$/.test(e.tagName)) s = e.getAttribute('name') || e.id || '';
     return clean(s);
   };
@@ -824,13 +848,16 @@ function pageCursor(sel, nx, ny, tint, who, click, modeOrTyping, role, name, nth
     const exact = [], partial = [], cands = [];
     const scan = (root, ox, oy) => {
       if (!root) return;
-      for (const el of root.querySelectorAll(INTER)) {
-        if (!isShown(el)) continue;
-        if (!roleMatch(kind(el))) continue;
-        const l = elLabel(el).toLowerCase();
+      for (const c of root.querySelectorAll(INTER)) {
+        const box = c.matches(TG.BOX);
+        const el = isShown(c) ? c : (box ? TG.stand(c) : null);
+        if (!el) continue;
+        if (!roleMatch(kind(c))) continue;
+        const l = elLabel(c).toLowerCase();
+        const id = box ? (c.getAttribute('name') || c.id || '').toLowerCase() : '';
         const m = hasModal && inM(el) ? 1 : 0;
-        if (!nl || l === nl) exact.push({ el, ox, oy, m });
-        else if (l.includes(nl)) partial.push({ el, ox, oy, m });
+        if (!nl || l === nl || id === nl) exact.push({ el, ox, oy, m });
+        else if (l.includes(nl) || id.includes(nl)) partial.push({ el, ox, oy, m });
         else if (nl.length >= 3 && l.length >= 2) cands.push({ el, ox, oy, l, m });
       }
       for (const el of root.querySelectorAll('*')) {
@@ -854,6 +881,8 @@ function pageCursor(sel, nx, ny, tint, who, click, modeOrTyping, role, name, nth
       const toks = nl.split(/[^a-z0-9]+/).filter((t) => t.length >= 2);
       const nums = nl.match(/\d+/g) || [];
       if (toks.length > 0) {
+        // "Forums Setup" is a heading here, not a loose way to write the "Forums" link.
+        if ([...document.querySelectorAll('h1,h2,h3,h4,h5,h6,p,span,div,td,li,legend,label')].some((x) => x.childElementCount < 3 && isShown(x) && clean(x.textContent).toLowerCase() === nl)) return null;
         let best = null, bestSc = 0;
         for (const c of cands) {
           if (nums.length > 0) {
@@ -926,7 +955,8 @@ function pageCursor(sel, nx, ny, tint, who, click, modeOrTyping, role, name, nth
       y = ry + r.height / 2;
     } else {
       if (roleAttr === 'columnheader') needsTrustedClick = true;
-      x = rx + r.width / 2; y = ry + r.height / 2;
+      const p = TG.box(e) ? TG.spot(e) : { x: r.width / 2, y: r.height / 2 };
+      x = rx + p.x; y = ry + p.y;
     }
   } else {
     const existing = document.getElementById('__diri_cursor');
@@ -1160,7 +1190,9 @@ function pageRelease() {
 
 // One step in the page with synthetic DOM events. Returns {} (or {copied}) or {err}.
 function pageStep(step, sel) {
-  const INTER = 'a[href],button,input:not([type=hidden]),select,textarea,summary,[role=button],[role=link],[role=tab],[role=checkbox],[role=radio],[role=menuitem],[role=option],[role=switch],[role=combobox],[role=textbox],[role=searchbox],[role=gridcell],[role=columnheader],[contenteditable=""],[contenteditable=true]';
+  const INTER = 'a[href],button,input:not([type=hidden]),select,textarea,summary,[role=button],[role=link],[role=tab],[role=checkbox],[role=radio],[role=menuitem],[role=option],[role=switch],[role=combobox],[role=textbox],[role=searchbox],[role=gridcell],[role=columnheader],[aria-checked],[contenteditable=""],[contenteditable=true]';
+  const TG = window.__diriTG;
+  if (!TG) return 'no-controls';
   const clean = (s) => (s || '').replace(/\s+/g, ' ').trim();
   const kind = (el) => {
     const r = el.getAttribute && el.getAttribute('role');
@@ -1177,6 +1209,7 @@ function pageStep(step, sel) {
       if (ty === 'search') return 'searchbox';
       return 'textbox';
     }
+    if (el.hasAttribute('aria-checked')) return 'checkbox';
     return el.isContentEditable ? 'textbox' : 'el';
   };
   const elLabel = (el) => {
@@ -1184,6 +1217,7 @@ function pageStep(step, sel) {
     if (!s && el.labels && el.labels.length) s = el.labels[0].innerText;
     if (!s && el.tagName !== 'INPUT' && el.tagName !== 'TEXTAREA' && el.tagName !== 'SELECT') s = el.innerText || el.textContent;
     if (!s && el.getAttribute) s = el.getAttribute('placeholder') || el.getAttribute('title') || el.getAttribute('alt') || '';
+    if (!clean(s) && el.matches && el.matches(TG.ANY)) s = TG.near(el);
     return clean(s);
   };
   const findDeep = (root, s, doc, win) => {
@@ -1237,13 +1271,16 @@ function pageStep(step, sel) {
     const scan = (root, doc, win) => {
       if (!root) return;
       const list = root.querySelectorAll ? root.querySelectorAll(qSel) : [];
-      for (const el of list) {
-        if (!isShown(el)) continue;
-        if (!roleMatch(kind(el))) continue;
-        const lbl = (elLabel(el) || (el.dataset && el.dataset.col) || '').toLowerCase();
+      for (const c of list) {
+        const box = c.matches(TG.BOX);
+        const el = isShown(c) ? c : (box ? TG.stand(c) : null);
+        if (!el) continue;
+        if (!roleMatch(kind(c))) continue;
+        const lbl = (elLabel(c) || (c.dataset && c.dataset.col) || '').toLowerCase();
+        const id = box ? (c.getAttribute('name') || c.id || '').toLowerCase() : '';
         const m = hasModal && inM(el) ? 1 : 0;
-        if (!nl || lbl === nl) exact.push({ el, doc, win, m });
-        else if (lbl.includes(nl)) partial.push({ el, doc, win, m });
+        if (!nl || lbl === nl || id === nl) exact.push({ el, doc, win, m });
+        else if (lbl.includes(nl) || id.includes(nl)) partial.push({ el, doc, win, m });
         else if (nl.length >= 3 && lbl.length >= 2) cands.push({ el, doc, win, l: lbl, m });
       }
       const all = root.querySelectorAll ? root.querySelectorAll('*') : [];
@@ -1263,6 +1300,8 @@ function pageStep(step, sel) {
       const toks = nl.split(/[^a-z0-9]+/).filter((t) => t.length >= 2);
       const nums = nl.match(/\d+/g) || [];
       if (toks.length > 0) {
+        // "Forums Setup" is a heading here, not a loose way to write the "Forums" link.
+        if ([...document.querySelectorAll('h1,h2,h3,h4,h5,h6,p,span,div,td,li,legend,label')].some((x) => x.childElementCount < 3 && isShown(x) && clean(x.textContent).toLowerCase() === nl)) return null;
         let best = null, bestSc = 0;
         for (const c of cands) {
           if (nums.length > 0) {
@@ -1860,6 +1899,140 @@ function pageStep(step, sel) {
     if (!best) scanScroll(doc.body || doc.documentElement, false);
     return best || win;
   };
+  // Watches what the click on `t` does to the page. clickEffect reads the answer:
+  //   changed   something a person could see, or the browser took over (a link, a form)
+  //   pressed   only the look of the button itself changed, as on any press
+  //   none      nothing
+  // Anything it cannot place counts as changed, because "none" may lead to a second click.
+  const watchClick = (t) => {
+    const ctl = (t.tagName === 'LABEL' && t.control) || TG.box(t) || t;
+    const look = (e) => e.closest('a,button,label,summary,[role=button],[role=link],[role=tab],[role=menuitem],[role=option],[role=checkbox],[role=radio],[role=switch]') || e;
+    const button = look(t);
+    const was = document.activeElement;
+    // Not the page's doing: Diri's cursor, and other extensions' frames (pageLiftFrames).
+    const own = (n) => n.nodeType === 1 && (n.id === '__diri_cursor' || n.id === '__diri_som' || (n.tagName === 'IFRAME' && /^[a-z-]+-extension:\/\//.test(n.src)));
+    const docs = [];
+    const collect = (root) => {
+      docs.push(root);
+      for (const el of root.querySelectorAll('*')) {
+        if (el.id === '__diri_cursor') continue;
+        let sh = el.shadowRoot;
+        try { sh = chrome.dom.openOrClosedShadowRoot(el) || sh; } catch {}
+        if (sh) collect(sh);
+        if (el.tagName === 'IFRAME') { try { if (el.contentDocument) collect(el.contentDocument); } catch {} }
+      }
+    };
+    collect(document);
+    const fields = () => {
+      const out = [];
+      for (const d of docs) for (const f of d.querySelectorAll('input,textarea,select,details,dialog')) out.push(f, f.type === 'password' ? f.value.length : f.value, !!f.checked, !!f.open, f.selectedIndex);
+      return out;
+    };
+    const scrolls = () => {
+      const out = [scrollX, scrollY];
+      for (let p = t; p; p = p.parentElement || (p.getRootNode().host || null)) out.push(p.scrollLeft, p.scrollTop);
+      return out;
+    };
+    const same = (a, b) => a.length === b.length && a.every((v, i) => v === b[i]);
+    const before = new Map(), looks = new Map(); // element -> attribute -> first value
+    const moved = (map) => [...map].some(([el, m]) => Object.keys(m).some((k) => el.getAttribute(k) !== m[k]));
+    let changed = false, pressing = true;
+    let f0 = fields(), s0 = scrolls(), href = location.href, event = null;
+    const read = (records) => {
+      for (const r of records) {
+        if (own(r.target)) continue;
+        if (r.type === 'attributes') {
+          if (r.attributeName.startsWith('data-diri')) continue;
+          const onButton = button.contains(r.target) || r.target.contains(button) || r.target === was;
+          const map = pressing && onButton && /^(class|style|data-.*)$/.test(r.attributeName) ? looks : before;
+          if (!map.has(r.target)) map.set(r.target, {});
+          const m = map.get(r.target);
+          if (!(r.attributeName in m)) m[r.attributeName] = r.oldValue;
+        } else if (r.type === 'childList') {
+          if (![...r.addedNodes, ...r.removedNodes].every(own)) changed = true;
+        } else changed = true;
+      }
+    };
+    const mo = new MutationObserver(read);
+    for (const d of docs) mo.observe(d, { subtree: true, childList: true, characterData: true, attributes: true, attributeOldValue: true });
+    const SEEN = ['input', 'change', 'submit', 'invalid', 'toggle', 'beforetoggle', 'play', 'pause', 'copy', 'cut', 'fullscreenchange', 'pagehide', 'beforeunload', 'scroll'];
+    const onSeen = (e) => {
+      if (e.type !== 'scroll' || (e.target.nodeType === 1 && !e.target.contains(t))) changed = true;
+    };
+    const onClick = (e) => { read(mo.takeRecords()); pressing = false; event = e; };
+    for (const n of SEEN) addEventListener(n, onSeen, true);
+    addEventListener('click', onClick, true);
+    const answer = () => {
+      read(mo.takeRecords());
+      if (moved(before) || location.href !== href || !t.isConnected || !same(f0, fields()) || !same(s0, scrolls())) changed = true;
+      // pageStep focuses the target itself; only a move past that, or a field taking the caret, counts.
+      const at = document.activeElement;
+      if (at !== was && at !== document.body && !(button.contains(at) || at.contains(button))) changed = true;
+      if (at !== was && at && at.matches('input:not([type=checkbox]):not([type=radio]):not([type=button]):not([type=submit]),textarea,select,iframe,[contenteditable]')) changed = true;
+      const link = event && !event.defaultPrevented && event.composedPath().find((n) => n.tagName === 'A' && n.href);
+      if (link && !/^javascript:/i.test(link.getAttribute('href')) && link.getAttribute('href') !== '#' && link.href.split('#')[0] !== location.href.split('#')[0]) changed = true;
+      return changed ? 'changed' : (moved(looks) ? 'pressed' : 'none');
+    };
+    if (window.__diriProbe) window.__diriProbe.stop();
+    const probe = (window.__diriProbe = {
+      read: answer,
+      // From here only what the second, real click does counts.
+      again() { answer(); before.clear(); looks.clear(); changed = false; pressing = true; f0 = fields(); s0 = scrolls(); href = location.href; event = null; },
+      stop() {
+        mo.disconnect();
+        for (const n of SEEN) removeEventListener(n, onSeen, true);
+        removeEventListener('click', onClick, true);
+        delete window.__diriProbe;
+      },
+      // Where a real click lands on the target now, or null when something else is there.
+      aim(x, y) {
+        const deep = (px, py) => {
+          let d = document, ox = 0, oy = 0, hit = null;
+          for (let i = 0; i < 12; i++) {
+            const h = d.elementFromPoint(px - ox, py - oy);
+            if (!h || h === hit) break;
+            hit = h;
+            if (h.shadowRoot) { d = h.shadowRoot; continue; }
+            let inner = null;
+            try { inner = h.tagName === 'IFRAME' && h.contentDocument; } catch {}
+            if (!inner) break;
+            const r = h.getBoundingClientRect();
+            ox += r.left + h.clientLeft; oy += r.top + h.clientTop; d = inner;
+          }
+          return hit;
+        };
+        const up = (n) => n.parentElement || (n.getRootNode().host || null) || null;
+        const inside = (n) => { for (let p = n; p; p = up(p)) if (p === t) return true; return false; };
+        const on = (px, py) => {
+          const hit = deep(px, py);
+          if (!hit || !(inside(hit) || look(hit) === button)) return false;
+          const nested = hit.closest('a[href],button,input,select,textarea');
+          return !nested || nested === ctl || nested.contains(t) || !inside(nested);
+        };
+        if (typeof x === 'number') return on(x, y) ? { x, y } : null;
+        const r = t.getBoundingClientRect();
+        let ox = 0, oy = 0;
+        for (let w = t.ownerDocument.defaultView; w && w !== window && w.frameElement; w = w.parent) {
+          const fr = w.frameElement.getBoundingClientRect();
+          ox += fr.left + w.frameElement.clientLeft; oy += fr.top + w.frameElement.clientTop;
+        }
+        const dx = Math.min(10, r.width / 4);
+        for (const [a, b] of [[r.width / 2, r.height / 2], [dx, r.height / 2], [r.width - dx, r.height / 2]]) {
+          const p = { x: ox + r.left + a, y: oy + r.top + b };
+          if (on(p.x, p.y)) return p;
+        }
+        return null;
+      },
+    });
+    const label = elLabel(ctl);
+    probe.about = {
+      name: label ? JSON.stringify(label.length > 40 ? label.slice(0, 39) + '…' : label) : 'that ' + (kind(ctl) === 'el' ? 'spot' : kind(ctl)),
+      disabled: !!ctl.disabled || !!t.closest('[aria-disabled=true],fieldset:disabled'),
+      // Drawn or foreign content changes without the page knowing; a chosen radio has nothing to do.
+      blind: /^(CANVAS|VIDEO|AUDIO|IFRAME|EMBED|OBJECT|HTML|BODY)$/.test(t.tagName) || (ctl.type === 'radio' && ctl.checked),
+    };
+    return probe;
+  };
   const op = String(step.op || step.action || "").toLowerCase();
   switch (op) {
     case 'click': {
@@ -1869,6 +2042,7 @@ function pageStep(step, sel) {
       const cx = (!e && typeof step.x === 'number') ? step.x : (r.left + r.width / 2);
       const cy = (!e && typeof step.y === 'number') ? step.y : (r.top + r.height / 2);
       const pt = { clientX: cx, clientY: cy, button: step.right ? 2 : 0, view: win };
+      const probe = step.probe ? watchClick(t) : null;
       fire(t, 'pointerover', pt, PointerEvent); fire(t, 'mouseover', pt, MouseEvent);
       fire(t, 'pointerdown', pt, PointerEvent); fire(t, 'mousedown', pt, MouseEvent);
       if (t.focus) t.focus({ preventScroll: true });
@@ -1888,11 +2062,15 @@ function pageStep(step, sel) {
         t.click();
         if (step.double) { t.click(); fire(t, 'dblclick', Object.assign({ detail: 2 }, pt), MouseEvent); }
       }
-      return {};
+      return probe ? { probe: probe.about } : {};
     }
     case 'fill':
     case 'type': {
-      const t = e || (activeCtx ? activeCtx.el : doc.activeElement);
+      let t = e || (activeCtx ? activeCtx.el : doc.activeElement);
+      if (!e && (!t || (t.tagName !== 'INPUT' && t.tagName !== 'TEXTAREA' && t.tagName !== 'SELECT' && !t.isContentEditable))) {
+        const wysiwyg = doc.querySelector('textarea.excalidraw-wysiwyg, .excalidraw-textEditorContainer textarea, textarea:not([hidden]):not([aria-hidden="true"])');
+        if (wysiwyg) t = wysiwyg;
+      }
       if (!t) return { err: 'nothing is focused' };
       const mode = fillMode(step);
       const selectText = (el, needle, wantNth) => {
@@ -2150,12 +2328,18 @@ async function timed(tabId, kind, fn) {
 // ── Running page scripts ──
 
 const RUN_TIMEOUT = Symbol("run_timeout");
+// What a page script returns in a document that does not have controls.js yet.
+const NO_CONTROLS = "no-controls";
 
 async function run(tabId, func, args = [], world = "ISOLATED", timeoutMs = 6000, frameId = 0) {
   return await timed(tabId, "script", async () => {
     const target = frameId > 0 ? { tabId, frameIds: [frameId] } : { tabId };
-    const p = chrome.scripting.executeScript({ target, func, args, world })
-      .then(([r]) => (r ? r.result : undefined));
+    const once = () => chrome.scripting.executeScript({ target, func, args, world }).then(([r]) => (r ? r.result : undefined));
+    const p = once().then(async (res) => {
+      if (res !== NO_CONTROLS) return res;
+      await chrome.scripting.executeScript({ target, files: ["controls.js"] });
+      return await once();
+    });
     if (timeoutMs > 0) {
       const res = await withTimeout(p, timeoutMs, RUN_TIMEOUT);
       if (res === RUN_TIMEOUT) throw fail("script_timeout", "page script timed out (a browser alert/confirm/prompt dialog may be open — handle with op:\"dialog\")");
@@ -2262,10 +2446,66 @@ function cancelScheduledDetach(tabId) {
   }
 }
 
-async function attach(tabId) {
+// The browser refuses the debugger on a page that holds a frame of another extension, and drops
+// it when one appears. Password managers put such a frame next to a focused field and often
+// leave it there. Where the debugger is needed, those frames leave the page until the command ends
+// (putFramesBack); the page's own elements are not touched.
+const OTHER_EXT = /extension:\/\/ URL of different extension/;
+const lifted = new Set(); // tabs with frames out of the page
+
+function pageLiftFrames() {
+  const held = (window.__diriFrames = window.__diriFrames || []);
+  const open = (el) => {
+    try { return chrome.dom.openOrClosedShadowRoot(el); } catch { return el.shadowRoot; }
+  };
+  const scan = (root) => {
+    for (const el of root.querySelectorAll("*")) {
+      if (el.tagName === "IFRAME" && /^[a-z-]+-extension:\/\//.test(el.src)) {
+        held.push({ el, parent: el.parentNode, next: el.nextSibling });
+        el.remove();
+        continue;
+      }
+      const sh = open(el);
+      if (sh) scan(sh);
+    }
+  };
+  scan(document);
+  return held.length;
+}
+
+function pagePutFramesBack() {
+  for (const { el, parent, next } of (window.__diriFrames || []).reverse()) {
+    if (!el.isConnected && parent.isConnected) parent.insertBefore(el, next && next.parentNode === parent ? next : null);
+  }
+  window.__diriFrames = [];
+}
+
+async function putFramesBack(tabId) {
+  if (!lifted.delete(tabId)) return;
+  await detach(tabId); // the browser would end the session anyway
+  await run(tabId, pagePutFramesBack).catch(() => {});
+}
+
+async function attach(tabId, mayLift = true) {
   cancelScheduledDetach(tabId);
   if (attached.has(tabId)) return;
-  await chrome.debugger.attach({ tabId }, "1.3");
+  for (let tries = 0; ; tries++) {
+    try {
+      await chrome.debugger.attach({ tabId }, "1.3");
+      break;
+    } catch (e) {
+      const why = String(e && e.message);
+      if (tries > 0 && tries < 5 && /^Another debugger/.test(why)) {
+        // Our own refused session (see cdp); it can be closed now that the frame is gone.
+        await chrome.debugger.detach({ tabId }).catch(() => {});
+        continue;
+      }
+      if (!mayLift || tries >= 5 || !OTHER_EXT.test(why)) throw e;
+      lifted.add(tabId);
+      await run(tabId, pageLiftFrames);
+      if (tries) await sleep(20 * tries); // the frame's process goes a moment after the element
+    }
+  }
   attached.add(tabId);
 }
 
@@ -2331,8 +2571,19 @@ chrome.debugger.onEvent.addListener((src, method, params) => {
   }
 });
 
-function cdp(tabId, method, params = {}) {
-  return chrome.debugger.sendCommand({ tabId }, method, params);
+async function cdp(tabId, method, params = {}, mayLift = true) {
+  try {
+    return await chrome.debugger.sendCommand({ tabId }, method, params);
+  } catch (e) {
+    // Another extension's frame appeared since the last command, and this one never ran. The
+    // session is gone, or still there and refusing everything; either way it starts over.
+    const why = String(e && e.message);
+    if (!/^Debugger is not attached/.test(why) && !OTHER_EXT.test(why)) throw e;
+    await detach(tabId);
+    await attach(tabId, mayLift);
+    if (/^Input\./.test(method)) await chrome.debugger.sendCommand({ tabId }, "Emulation.setFocusEmulationEnabled", { enabled: true });
+    return await chrome.debugger.sendCommand({ tabId }, method, params);
+  }
 }
 
 const CDP_KEYS = { Enter: [13, "\r"], Tab: [9, ""], Escape: [27, ""], Backspace: [8, ""], Delete: [46, ""], ArrowDown: [40, ""], ArrowUp: [38, ""], ArrowLeft: [37, ""], ArrowRight: [39, ""], PageDown: [34, ""], PageUp: [33, ""], Home: [36, ""], End: [35, ""], " ": [32, " "] };
@@ -2415,7 +2666,12 @@ function refSel(ref) {
 async function snapshotOf(tabId) {
   try {
     const results = await timed(tabId, "script", async () => {
-      const p = chrome.scripting.executeScript({ target: { tabId, allFrames: true }, func: pageSnapshot });
+      const target = { tabId, allFrames: true };
+      const p = chrome.scripting.executeScript({ target, func: pageSnapshot }).then(async (res) => {
+        if (!(res || []).some((r) => r && r.result === NO_CONTROLS)) return res;
+        await chrome.scripting.executeScript({ target, files: ["controls.js"] });
+        return await chrome.scripting.executeScript({ target, func: pageSnapshot });
+      });
       const res = await withTimeout(p, 6000, RUN_TIMEOUT);
       if (res === RUN_TIMEOUT) throw fail("script_timeout", "page script timed out");
       return res || [];
@@ -2451,6 +2707,698 @@ async function snapshotOf(tabId) {
   }
 }
 
+// What the page started that a DOM change would not show: requests, socket messages, late timers.
+// Same-origin frames count too: the click may have been in one.
+function pageStarted() {
+  if (!window.__diriT) return null;
+  const out = { sent: 0, later: 0, open: 0, soon: [] };
+  const add = (w, at) => {
+    let T = null;
+    try { T = w.__diriT; } catch { return; }
+    if (T) {
+      out.sent += T.rid + (T.ws || 0);
+      out.later += T.long || 0;
+      out.open += T.reqs.size;
+      for (const id of T.q.keys()) out.soon.push(at + id);
+    }
+    for (let i = 0; i < w.length && i < 20; i++) add(w[i], at + i + ".");
+  };
+  add(window, "");
+  return out;
+}
+
+const CLICK_WATCH_MS = 350; // how long a click has to show an effect
+const CLICK_WAIT_MS = 2000; // and when it left a request or a short timer running
+
+// Waits for the watched click to show an effect. Returns "changed", "pressed", "none", or "busy"
+// when nothing shows but the click may have started something.
+async function clickEffect(tabId, before, watchMs = CLICK_WATCH_MS) {
+  const t0 = performance.now();
+  let own = null; // timers this click left behind
+  for (;;) {
+    let seen, now;
+    try {
+      const tab = await chrome.tabs.get(tabId);
+      if (tab.status !== "complete" || (spawnedBy.get(tabId) || []).length > before.spawned) return "changed";
+      now = await run(tabId, pageStarted, [], "MAIN", 1000);
+      if (own === null && before.page && now) own = now.soon.filter((id) => !before.page.soon.includes(id));
+      await run(tabId, pagePump, [], "MAIN", 1000);
+      seen = await run(tabId, () => (window.__diriProbe ? window.__diriProbe.read() : "changed"), [], "ISOLATED", 1000);
+    } catch {
+      return "changed"; // the document went away, or a dialog holds it
+    }
+    if (!seen || seen === "changed") return "changed";
+    const ms = performance.now() - t0;
+    const sent = !!(before.page && now && now.sent > before.page.sent);
+    const waiting = (sent && now.open > 0) || (own || []).some((id) => now && now.soon.includes(id));
+    if (ms >= CLICK_WAIT_MS || (ms >= watchMs && !waiting)) {
+      return sent || waiting || (before.page && now && now.later > before.page.later) ? "busy" : seen;
+    }
+    await sleep(ms < 60 ? 10 : 30);
+  }
+}
+
+// A page can ignore clicks that did not come from a real mouse, and nothing says so. When a click
+// shows no effect at all, it is sent once more as real input; whenever it might have done
+// something, it is not. Either way the agent gets a note.
+async function followClick(tabId, about, before, step) {
+  const stop = () => run(tabId, () => { if (window.__diriProbe) window.__diriProbe.stop(); }, [], "ISOLATED", 1000).catch(() => {});
+  try {
+    if (about.blind) return "";
+    let seen = await clickEffect(tabId, before);
+    if (seen === "changed") return "";
+    const what = `the click on ${about.name}`;
+    if (about.disabled) return `${what} did nothing: it is disabled`;
+    const unsure = "It was not repeated in case it worked; if it did not, click again with trusted:true";
+    if (seen === "busy") return `${what} showed no change, but the page started a request or a timer. ${unsure}`;
+    if (seen === "pressed") return `${what} only changed how it looks itself. ${unsure}`;
+    try {
+      await attach(tabId);
+      // A background tab draws nothing until now, so an effect may have been waiting for a frame.
+      await cdp(tabId, "Emulation.setFocusEmulationEnabled", { enabled: true });
+      await sleep(120);
+      seen = await clickEffect(tabId, before, 0);
+      if (seen !== "none") return `${what} showed no change at first, then the page updated. It was not repeated`;
+      const given = !step.ref && !step.role && !step.name;
+      const p = await run(tabId, (x, y) => {
+        const at = window.__diriProbe.aim(x, y);
+        if (at) window.__diriProbe.again();
+        return at;
+      }, given ? [before.x, before.y] : [null, null]);
+      if (!p) return `${what} changed nothing, and something covers it, so it was not repeated`;
+      await cdpClick(tabId, p.x, p.y, {});
+    } catch (e) {
+      return `${what} changed nothing, and it could not be repeated as real input (${(e && e.message) || e})`;
+    }
+    seen = await clickEffect(tabId, Object.assign({}, before, { page: await run(tabId, pageStarted, [], "MAIN", 1000).catch(() => null) }));
+    if (seen === "none") return `${what} changed nothing, also when repeated as real input`;
+    return `${what} changed nothing, so it was repeated once as real input${seen === "changed" ? ", and the page changed" : ""}`;
+  } finally {
+    await stop();
+  }
+}
+
+async function goBackTab(tabId) {
+  const beforeUrl = (await chrome.tabs.get(tabId).catch(() => null))?.url || "";
+  try {
+    await chrome.tabs.goBack(tabId);
+  } catch (e) {
+    // Fallback for SPA pushState / GitHub Turbo / React Router / Next.js navigations
+    // where chrome.tabs.goBack throws "Cannot find a next page in history."
+    const res = await run(tabId, () => {
+      const len = window.history.length;
+      if (len > 1) {
+        window.history.back();
+        return { ok: true, len };
+      }
+      return { ok: false, len };
+    }).catch(() => ({ ok: false, len: 0 }));
+    if (!res || !res.ok) throw e;
+  }
+  const deadline = Date.now() + 2500;
+  while (Date.now() < deadline) {
+    const cur = await chrome.tabs.get(tabId).catch(() => null);
+    if (!cur) break;
+    if (cur.status === "loading") {
+      await waitLoad(tabId, 8000);
+      break;
+    }
+    if (cur.url && cur.url !== beforeUrl) break;
+    await sleep(25);
+  }
+  await settle(tabId, 3000, 100);
+}
+
+// Extracts normalized [0..1] DOM nodes (matching AB_SCENE_NODES_JS) for the Unified Cross-Modal Scene Graph.
+function pageSceneNodes() {
+  const vw = Math.max(window.innerWidth || 1280, 1);
+  const vh = Math.max(window.innerHeight || 900, 1);
+  const INTER = 'a[href],button,input:not([type=hidden]),select,textarea,summary,[role=button],[role=link],[role=tab],[role=checkbox],[role=radio],[role=menuitem],[role=option],[role=switch],[role=combobox],[role=textbox],[role=searchbox],[role=gridcell],[role=columnheader],[contenteditable=""],[contenteditable=true],[draggable=true],[data-diri-ref]';
+  const SKIP = { SCRIPT: 1, STYLE: 1, NOSCRIPT: 1, TEMPLATE: 1, HEAD: 1, META: 1, LINK: 1, SVG: 1, PATH: 1, DEFS: 1 };
+  const clean = (s) => (s || '').replace(/\s+/g, ' ').trim();
+  const shown = (e) => {
+    if (!e || e.id === '__diri_cursor' || e.id === '__diri_cua_cursor' || e.id === '__diri_som') return false;
+    const w = (e.ownerDocument && e.ownerDocument.defaultView) || window;
+    const cs = w.getComputedStyle(e);
+    if (cs.display === 'none' || cs.visibility === 'hidden' || cs.opacity === '0') return false;
+    const r = e.getBoundingClientRect();
+    return r.width > 1 && r.height > 1 && r.bottom > 0 && r.right > 0 && r.top < vh * 1.2 && r.left < vw * 1.2;
+  };
+  const kind = (e) => {
+    const r = e.getAttribute && e.getAttribute('role');
+    if (r) return r.toLowerCase();
+    const t = e.tagName;
+    if (t === 'A') return 'link';
+    if (t === 'BUTTON' || t === 'SUMMARY') return 'button';
+    if (t === 'SELECT') return 'select';
+    if (t === 'TEXTAREA') return 'textbox';
+    if (t === 'INPUT') {
+      const ty = (e.type || 'text').toLowerCase();
+      if (ty === 'checkbox' || ty === 'radio') return ty;
+      if (/^(submit|button|reset|image)$/.test(ty)) return 'button';
+      return 'textbox';
+    }
+    if (t === 'IMG') return 'image';
+    if (t === 'TR') return 'row';
+    if (t === 'TD' || t === 'TH') return 'cell';
+    return e.isContentEditable ? 'textbox' : 'text';
+  };
+  const lbl = (e) => {
+    const a = clean(e.getAttribute && (e.getAttribute('aria-label') || e.getAttribute('title') || e.getAttribute('alt') || e.getAttribute('data-icon') || e.getAttribute('placeholder') || e.getAttribute('name')));
+    if (a) return a.slice(0, 120);
+    if (e.labels && e.labels[0]) { const lt = clean(e.labels[0].innerText); if (lt) return lt.slice(0, 120); }
+    if (e.tagName !== 'INPUT' && e.tagName !== 'TEXTAREA' && e.tagName !== 'SELECT') {
+      const tx = clean(e.innerText || e.textContent);
+      if (tx) return tx.slice(0, 120);
+    }
+    return '';
+  };
+  let nextN = window.__diriRefN || 0;
+  const ensureRef = (e) => {
+    let r = e.getAttribute && e.getAttribute('data-diri-ref');
+    if (!r) { nextN += 1; r = 'e' + nextN; try { e.setAttribute('data-diri-ref', r); } catch {} }
+    return r;
+  };
+  const out = [];
+  const seen = new WeakSet();
+  const scan = (root, ox, oy) => {
+    if (!root || out.length >= 420) return;
+    for (const el of root.querySelectorAll('*')) {
+      if (out.length >= 420) break;
+      if (seen.has(el) || SKIP[el.tagName] || !shown(el)) continue;
+      const isInter = !!(el.matches && el.matches(INTER));
+      const isLeafText = !isInter && (el.childElementCount === 0 || (/^(H[1-6]|LABEL|SPAN|P|TD|TH|LI|DT|DD|FIGCAPTION|SECTION|ARTICLE|DIALOG|STRONG|B)$/.test(el.tagName) && el.childElementCount <= 4));
+      const isContainer = !isInter && (el.getAttribute('role') === 'dialog' || el.getAttribute('role') === 'region' || el.getAttribute('aria-modal') === 'true' || el.hasAttribute('data-col') || el.hasAttribute('data-droppable') || el.hasAttribute('data-lane') || el.tagName === 'DIALOG' || (el.classList && (el.classList.contains('col') || el.classList.contains('column') || el.classList.contains('lane') || el.classList.contains('droppable'))));
+      if (isInter || isLeafText || isContainer) {
+        const l = isContainer ? clean(el.getAttribute('aria-label') || el.getAttribute('data-col') || (el.querySelector && el.querySelector('h1,h2,h3,h4,strong,[data-col-title]') && el.querySelector('h1,h2,h3,h4,strong,[data-col-title]').innerText) || '') : lbl(el);
+        const val = (el.tagName === 'INPUT' || el.tagName === 'TEXTAREA') ? clean(String(el.value || '')).slice(0, 80) : '';
+        if (isInter || l.length > 0) {
+          seen.add(el);
+          const r = el.getBoundingClientRect();
+          const ref = isInter ? ensureRef(el) : (el.getAttribute('data-diri-ref') || '');
+          out.push({ ref, role: kind(el), label: l, value: val, x: +((ox + r.left) / vw).toFixed(4), y: +((oy + r.top) / vh).toFixed(4), w: +(r.width / vw).toFixed(4), h: +(r.height / vh).toFixed(4), i: isInter });
+        }
+      }
+      if (el.shadowRoot) scan(el.shadowRoot, ox, oy);
+      if (el.tagName === 'IFRAME') {
+        try {
+          if (el.contentDocument) {
+            const fr = el.getBoundingClientRect();
+            scan(el.contentDocument, ox + fr.left + (el.clientLeft || 0), oy + fr.top + (el.clientTop || 0));
+          }
+        } catch {}
+      }
+    }
+  };
+  scan(document, 0, 0);
+  window.__diriRefN = nextN;
+  return out;
+}
+
+// Smooth in-page synthetic PointerEvent + MouseEvent (+ HTML5 DragEvent) drag with zero focus steal.
+async function pageSyntheticDrag(gx0, gy0, gx1, gy1, fSel, tSel, modsRaw, durationMs, isDraggable) {
+  const findDeep = (root, q) => {
+    if (!root || !q) return null;
+    const h = root.querySelector && root.querySelector(q);
+    if (h) return h;
+    for (const el of root.querySelectorAll('*')) {
+      if (el.shadowRoot) { const r = findDeep(el.shadowRoot, q); if (r) return r; }
+    }
+    return null;
+  };
+  const m = typeof modsRaw === 'number' ? modsRaw : 0;
+  const mf = { shiftKey: !!(m & 1), ctrlKey: !!(m & 2), altKey: !!(m & 4), metaKey: !!(m & 8) };
+  const src = (fSel && findDeep(document, fSel)) || document.elementFromPoint(gx0, gy0) || document.body;
+  const dst = (tSel && findDeep(document, tSel)) || document.elementFromPoint(gx1, gy1) || document.body;
+  const isCanvas = !!(src && src.tagName === 'CANVAS');
+  const dt = (isDraggable && typeof DataTransfer === 'function') ? new DataTransfer() : undefined;
+  const mkPt = (x, y, buttons, pressure) => Object.assign({
+    bubbles: true, cancelable: true, composed: true, view: window,
+    pointerId: 1, pointerType: 'mouse', isPrimary: true, width: 1, height: 1,
+    clientX: x, clientY: y,
+    pageX: x + window.scrollX, pageY: y + window.scrollY,
+    screenX: x, screenY: y,
+    button: 0, buttons, pressure,
+  }, mf);
+  const fire = (el, type, init, Ctor) => {
+    if (!el || typeof Ctor !== 'function') return;
+    try { el.dispatchEvent(new Ctor(type, init)); } catch {}
+  };
+
+  const pHover = mkPt(gx0, gy0, 0, 0);
+  fire(src, 'pointerover', pHover, PointerEvent);
+  fire(src, 'mouseover', pHover, MouseEvent);
+  fire(src, 'pointermove', pHover, PointerEvent);
+  fire(src, 'mousemove', pHover, MouseEvent);
+
+  const p0 = mkPt(gx0, gy0, 1, 0.5);
+  fire(src, 'pointerdown', p0, PointerEvent);
+  fire(src, 'mousedown', p0, MouseEvent);
+  if (isDraggable && typeof DragEvent === 'function') {
+    fire(src, 'dragstart', Object.assign({ dataTransfer: dt }, p0), DragEvent);
+  }
+
+  const dist = Math.hypot(gx1 - gx0, gy1 - gy0);
+  const steps = Math.max(8, Math.min(18, Math.round(dist / 24)));
+  // MessageChannel yields a real macrotask to React/canvas listeners without hitting
+  // Chromium's 1000ms background-tab setTimeout clamp (~0.1ms/step vs 1000ms/step!).
+  const yieldTick = () => new Promise((resolve) => {
+    try {
+      const mc = new MessageChannel();
+      mc.port1.onmessage = () => resolve();
+      mc.port2.postMessage(0);
+    } catch {
+      Promise.resolve().then(resolve);
+    }
+  });
+  await yieldTick();
+  for (let i = 1; i <= steps; i++) {
+    const t = i / steps;
+    const e = t * t * (3 - 2 * t);
+    const cx = gx0 + (gx1 - gx0) * e;
+    const cy = gy0 + (gy1 - gy0) * e;
+    const pm = mkPt(cx, cy, 1, 0.5);
+    const over = isCanvas ? src : (document.elementFromPoint(cx, cy) || dst || src);
+    fire(over, 'pointermove', pm, PointerEvent);
+    fire(over, 'mousemove', pm, MouseEvent);
+    if (isDraggable && typeof DragEvent === 'function') {
+      fire(over, 'dragover', Object.assign({ dataTransfer: dt }, pm), DragEvent);
+    }
+    await yieldTick();
+  }
+
+  const p1 = mkPt(gx1, gy1, 0, 0);
+  const finalDst = isCanvas ? src : (document.elementFromPoint(gx1, gy1) || dst || src);
+  if (isDraggable && typeof DragEvent === 'function') {
+    fire(finalDst, 'dragenter', Object.assign({ dataTransfer: dt }, p1), DragEvent);
+    fire(finalDst, 'dragover', Object.assign({ dataTransfer: dt }, p1), DragEvent);
+    fire(finalDst, 'drop', Object.assign({ dataTransfer: dt }, p1), DragEvent);
+    fire(src, 'dragend', Object.assign({ dataTransfer: dt }, p1), DragEvent);
+  }
+  fire(finalDst, 'pointerup', p1, PointerEvent);
+  fire(finalDst, 'mouseup', p1, MouseEvent);
+  return { ok: true };
+}
+
+// Zero-copy in-page batched execution engine: runs a contiguous run of canvas drags,
+// scrolls, keys, clicks, and fills inside ONE single script injection at native
+// requestAnimationFrame (visible) / unthrottled MessageChannel (background) speed,
+// recording a lightweight MutationObserver DOM delta with zero focus steals.
+async function pageRunBatch(steps) {
+  const vw = Math.max(window.innerWidth || 1280, 1);
+  const vh = Math.max(window.innerHeight || 800, 1);
+  const clean = (s) => (s || '').replace(/\s+/g, ' ').trim();
+  const mutations = [];
+  const mutSeen = new Set();
+  const pushMut = (line) => {
+    if (!line || mutations.length >= 40 || mutSeen.has(line)) return;
+    mutSeen.add(line);
+    mutations.push(line);
+  };
+  let mo = null;
+  const recordMut = (recs) => {
+    for (const r of recs || []) {
+      if (mutations.length >= 40) break;
+      if (r.type === 'childList') {
+        for (const n of r.addedNodes || []) {
+          if (n.nodeType === 1 && n.id && n.id.startsWith('__diri')) continue;
+          const tx = clean(n.innerText || n.textContent || '').slice(0, 80);
+          if (tx) pushMut('+ ' + tx);
+        }
+        for (const n of r.removedNodes || []) {
+          if (n.nodeType === 1 && n.id && n.id.startsWith('__diri')) continue;
+          const tx = clean(n.innerText || n.textContent || '').slice(0, 80);
+          if (tx) pushMut('- ' + tx);
+        }
+      } else if (r.type === 'characterData') {
+        const tx = clean(r.target && r.target.data).slice(0, 80);
+        if (tx) pushMut('~ ' + tx);
+      } else if (r.type === 'attributes' && r.target && r.target.nodeType === 1) {
+        if (r.target.id && r.target.id.startsWith('__diri')) continue;
+        const val = clean(r.target.getAttribute(r.attributeName) || '').slice(0, 50);
+        const lbl = clean(r.target.getAttribute('aria-label') || r.target.innerText || r.target.tagName).slice(0, 40);
+        if (lbl) pushMut(`~ ${lbl} [${r.attributeName}=${val}]`);
+      }
+    }
+  };
+  try {
+    if (typeof MutationObserver === 'function' && (document.body || document.documentElement)) {
+      mo = new MutationObserver(recordMut);
+      mo.observe(document.body || document.documentElement, {
+        childList: true, subtree: true, characterData: true, attributes: true,
+        attributeFilter: ['class', 'aria-label', 'aria-checked', 'aria-expanded', 'value', 'disabled', 'hidden'],
+      });
+    }
+  } catch {}
+
+  const yieldTick = () => new Promise((resolve) => {
+    if (document.visibilityState === 'visible' && typeof requestAnimationFrame === 'function') {
+      let done = false;
+      const fin = () => { if (!done) { done = true; resolve(); } };
+      requestAnimationFrame(fin);
+      try { const mc = new MessageChannel(); mc.port1.onmessage = fin; mc.port2.postMessage(0); } catch {}
+      return;
+    }
+    try {
+      const mc = new MessageChannel();
+      mc.port1.onmessage = () => resolve();
+      mc.port2.postMessage(0);
+    } catch {
+      Promise.resolve().then(resolve);
+    }
+  });
+
+  const findDeep = (root, q) => {
+    if (!root || !q) return null;
+    const h = root.querySelector && root.querySelector(q);
+    if (h) return h;
+    for (const el of root.querySelectorAll('*')) {
+      if (el.shadowRoot) { const r = findDeep(el.shadowRoot, q); if (r) return r; }
+    }
+    return null;
+  };
+  const parseMods = (rawName, rawMods) => {
+    const tok = (s) => {
+      const l = String(s || '').trim().toLowerCase();
+      if (l === 'shift') return 1;
+      if (l === 'ctrl' || l === 'control') return 2;
+      if (l === 'alt' || l === 'opt' || l === 'option') return 4;
+      if (l === 'cmd' || l === 'command' || l === 'meta' || l === 'super') return 8;
+      return 0;
+    };
+    let m = typeof rawMods === 'number' ? rawMods : 0;
+    if (Array.isArray(rawMods)) { for (const x of rawMods) m |= tok(x); }
+    else if (typeof rawMods === 'string') { for (const x of rawMods.split('+')) m |= tok(x); }
+    let nm = String(rawName || 'Enter');
+    if (nm.includes('+') && nm.length > 1) {
+      const ps = nm.split('+');
+      let pm = 0, ok = ps.length >= 2 && ps[ps.length - 1].length > 0;
+      for (let i = 0; i < ps.length - 1; i++) { const b = tok(ps[i]); if (!b) { ok = false; break; } pm |= b; }
+      if (ok) { m |= pm; nm = ps[ps.length - 1]; }
+    }
+    return [nm, m];
+  };
+  const keyMeta = (nm) => {
+    const map = {
+      Enter: ['Enter', 'Enter', 13], Return: ['Enter', 'Enter', 13],
+      Escape: ['Escape', 'Escape', 27], Esc: ['Escape', 'Escape', 27],
+      Backspace: ['Backspace', 'Backspace', 8], Delete: ['Delete', 'Delete', 46],
+      Tab: ['Tab', 'Tab', 9], Space: [' ', 'Space', 32],
+      ArrowUp: ['ArrowUp', 'ArrowUp', 38], ArrowDown: ['ArrowDown', 'ArrowDown', 40],
+      ArrowLeft: ['ArrowLeft', 'ArrowLeft', 37], ArrowRight: ['ArrowRight', 'ArrowRight', 39],
+    };
+    if (map[nm]) return { key: map[nm][0], code: map[nm][1], keyCode: map[nm][2] };
+    if (nm.length === 1) {
+      const u = nm.toUpperCase();
+      const isAlpha = u >= 'A' && u <= 'Z';
+      const isDigit = u >= '0' && u <= '9';
+      return { key: nm, code: isAlpha ? ('Key' + u) : (isDigit ? ('Digit' + u) : ''), keyCode: u.charCodeAt(0) };
+    }
+    return { key: nm, code: nm, keyCode: 0 };
+  };
+  const setNativeVal = (el, val) => {
+    const proto = el.tagName === 'TEXTAREA' ? HTMLTextAreaElement.prototype : HTMLInputElement.prototype;
+    const desc = Object.getOwnPropertyDescriptor(proto, 'value');
+    if (desc && desc.set) desc.set.call(el, val);
+    else el.value = val;
+  };
+  const fire = (el, type, init, Ctor) => {
+    if (!el || typeof Ctor !== 'function') return true;
+    try { return el.dispatchEvent(new Ctor(type, init)); } catch { return true; }
+  };
+  const mkPt = (x, y, buttons, pressure, mf) => Object.assign({
+    bubbles: true, cancelable: true, composed: true, view: window,
+    pointerId: 1, pointerType: 'mouse', isPrimary: true, width: 1, height: 1,
+    clientX: x, clientY: y,
+    pageX: x + window.scrollX, pageY: y + window.scrollY,
+    screenX: x, screenY: y,
+    button: 0, buttons, pressure,
+  }, mf || {});
+
+  let executed = 0;
+  let error = '';
+  let lastCursor = null;
+  let lastEditEl = null;
+
+  try {
+    for (const step of steps) {
+      const op = String(step.op || step.action || '').toLowerCase();
+      if (op === 'wait') {
+        await yieldTick();
+        executed++;
+        continue;
+      }
+      if (op === 'scroll' || op === 'swipe') {
+        const dx = op === 'swipe' ? ((step.x0 ?? 0.5) - (step.x1 ?? 0.5)) * vw : (step.dx || 0);
+        const dy = op === 'swipe' ? ((step.y0 ?? 0.7) - (step.y1 ?? 0.3)) * vh : (step.dy !== undefined ? step.dy : (dx === 0 ? 600 : 0));
+        const refSel = step.ref ? `[data-diri-ref="${String(step.ref).replace(/^@/, '')}"]` : '';
+        const target = refSel ? findDeep(document, refSel) : null;
+        if (target && typeof target.scrollBy === 'function') target.scrollBy(dx, dy);
+        else window.scrollBy(dx, dy);
+        await yieldTick();
+        executed++;
+        continue;
+      }
+      if (op === 'scroll_to_top') {
+        window.scrollTo(0, 0);
+        await yieldTick();
+        executed++;
+        continue;
+      }
+      if (op === 'scroll_to') {
+        const refSel = step.ref ? `[data-diri-ref="${String(step.ref).replace(/^@/, '')}"]` : '';
+        const el = refSel ? findDeep(document, refSel) : null;
+        if (el && el.scrollIntoView) el.scrollIntoView({ block: 'center', inline: 'center' });
+        await yieldTick();
+        executed++;
+        continue;
+      }
+      if (op === 'click') {
+        const refSel = step.ref ? `[data-diri-ref="${String(step.ref).replace(/^@/, '')}"]` : '';
+        let el = refSel ? findDeep(document, refSel) : null;
+        let cx = 0, cy = 0;
+        if (el) {
+          const r = el.getBoundingClientRect();
+          cx = r.left + r.width / 2; cy = r.top + r.height / 2;
+        } else {
+          const rx = step.x ?? 0.5, ry = step.y ?? 0.5;
+          cx = rx > 1 ? rx : rx * vw;
+          cy = ry > 1 ? ry : ry * vh;
+          el = document.elementFromPoint(cx, cy) || document.body;
+        }
+        const p0 = mkPt(cx, cy, 1, 0.5);
+        const p1 = mkPt(cx, cy, 0, 0);
+        fire(el, 'pointerover', p1, PointerEvent);
+        fire(el, 'pointermove', p1, PointerEvent);
+        fire(el, 'pointerdown', p0, PointerEvent);
+        fire(el, 'mousedown', p0, MouseEvent);
+        if (el.focus) try { el.focus({ preventScroll: true }); } catch {}
+        fire(el, 'pointerup', p1, PointerEvent);
+        fire(el, 'mouseup', p1, MouseEvent);
+        fire(el, 'click', p1, MouseEvent);
+        if (step.double) {
+          const d0 = Object.assign({ detail: 2 }, p0), d1 = Object.assign({ detail: 2 }, p1);
+          fire(el, 'pointerdown', d0, PointerEvent); fire(el, 'mousedown', d0, MouseEvent);
+          fire(el, 'pointerup', d1, PointerEvent); fire(el, 'mouseup', d1, MouseEvent);
+          fire(el, 'click', d1, MouseEvent); fire(el, 'dblclick', d1, MouseEvent);
+        }
+        lastCursor = { x: cx, y: cy, vw, vh };
+        await yieldTick();
+        executed++;
+        continue;
+      }
+      if (op === 'key' || op === 'press') {
+        const [nm, mods] = parseMods(step.key || 'Enter', step.mods || 0);
+        const km = keyMeta(nm);
+        const mf = { shiftKey: !!(mods & 1), ctrlKey: !!(mods & 2), altKey: !!(mods & 4), metaKey: !!(mods & 8) };
+        const ae = document.activeElement;
+        const t = (lastEditEl && lastEditEl.isConnected && (!ae || ae === document.body || ae === document.documentElement))
+          ? lastEditEl
+          : (ae || document.body || document.documentElement);
+        const init = Object.assign({ bubbles: true, cancelable: true, composed: true, view: window, key: km.key, code: km.code, keyCode: km.keyCode, which: km.keyCode }, mf);
+        fire(t, 'keydown', init, KeyboardEvent);
+        if (km.key.length === 1 && !(mods & 14)) fire(t, 'keypress', init, KeyboardEvent);
+        fire(t, 'keyup', init, KeyboardEvent);
+        if (km.key === 'Escape' && lastEditEl && lastEditEl.isConnected) {
+          if (typeof lastEditEl.blur === 'function') try { lastEditEl.blur(); } catch {}
+          fire(lastEditEl, 'blur', { bubbles: false }, FocusEvent);
+          lastEditEl = null;
+        }
+        await yieldTick();
+        executed++;
+        continue;
+      }
+      if (op === 'drag') {
+        const fSel = step.from_ref ? `[data-diri-ref="${String(step.from_ref).replace(/^@/, '')}"]` : (step.ref ? `[data-diri-ref="${String(step.ref).replace(/^@/, '')}"]` : '');
+        const tSel = step.to_ref ? `[data-diri-ref="${String(step.to_ref).replace(/^@/, '')}"]` : '';
+        const se = fSel ? findDeep(document, fSel) : null;
+        const de = tSel ? findDeep(document, tSel) : null;
+        const sr = se ? se.getBoundingClientRect() : null;
+        const dr = de ? de.getBoundingClientRect() : null;
+        const rx0 = step.x0 ?? 0.3, ry0 = step.y0 ?? 0.5;
+        let gx0 = rx0 > 1 ? rx0 : rx0 * vw, gy0 = ry0 > 1 ? ry0 : ry0 * vh;
+        if (sr) {
+          gx0 = sr.left + sr.width * (typeof step.from_x === 'number' ? step.from_x : 0.5);
+          gy0 = sr.top + sr.height * (typeof step.from_y === 'number' ? step.from_y : 0.5);
+        }
+        const rx1 = step.x1 ?? 0.7, ry1 = step.y1 ?? 0.5;
+        let gx1 = rx1 > 1 ? rx1 : rx1 * vw, gy1 = ry1 > 1 ? ry1 : ry1 * vh;
+        if (dr) {
+          gx1 = dr.left + dr.width * (typeof step.to_x === 'number' ? step.to_x : 0.5);
+          gy1 = dr.top + dr.height * (typeof step.to_y === 'number' ? step.to_y : 0.5);
+        } else if (typeof step.dx === 'number' || typeof step.dy === 'number') {
+          gx1 = gx0 + (step.dx || 0); gy1 = gy0 + (step.dy || 0);
+        }
+        const [, dmods] = parseMods('Enter', step.mods || 0);
+        const mf = { shiftKey: !!(dmods & 1), ctrlKey: !!(dmods & 2), altKey: !!(dmods & 4), metaKey: !!(dmods & 8) };
+        const src = se || document.elementFromPoint(gx0, gy0) || document.body;
+        const dst = de || document.elementFromPoint(gx1, gy1) || document.body;
+        const isCanvas = !!(src && src.tagName === 'CANVAS');
+        const isDraggable = !!(src && (src.draggable || (src.getAttribute && src.getAttribute('draggable') === 'true')));
+        const dt = (isDraggable && typeof DataTransfer === 'function') ? new DataTransfer() : undefined;
+
+        const pHover = mkPt(gx0, gy0, 0, 0, mf);
+        fire(src, 'pointerover', pHover, PointerEvent);
+        fire(src, 'mouseover', pHover, MouseEvent);
+        fire(src, 'pointermove', pHover, PointerEvent);
+        fire(src, 'mousemove', pHover, MouseEvent);
+
+        const p0 = mkPt(gx0, gy0, 1, 0.5, mf);
+        fire(src, 'pointerdown', p0, PointerEvent);
+        fire(src, 'mousedown', p0, MouseEvent);
+        if (isDraggable && typeof DragEvent === 'function') {
+          fire(src, 'dragstart', Object.assign({ dataTransfer: dt }, p0), DragEvent);
+        }
+        await yieldTick();
+        const dist = Math.hypot(gx1 - gx0, gy1 - gy0);
+        const nSteps = Math.max(8, Math.min(18, Math.round(dist / 24)));
+        for (let i = 1; i <= nSteps; i++) {
+          const t = i / nSteps;
+          const e = t * t * (3 - 2 * t);
+          const cx = gx0 + (gx1 - gx0) * e, cy = gy0 + (gy1 - gy0) * e;
+          const pm = mkPt(cx, cy, 1, 0.5, mf);
+          const over = isCanvas ? src : (document.elementFromPoint(cx, cy) || dst || src);
+          fire(over, 'pointermove', pm, PointerEvent);
+          fire(over, 'mousemove', pm, MouseEvent);
+          if (isDraggable && typeof DragEvent === 'function') {
+            fire(over, 'dragover', Object.assign({ dataTransfer: dt }, pm), DragEvent);
+          }
+          await yieldTick();
+        }
+        const p1 = mkPt(gx1, gy1, 0, 0, mf);
+        const finalDst = isCanvas ? src : (document.elementFromPoint(gx1, gy1) || dst || src);
+        if (isDraggable && typeof DragEvent === 'function') {
+          fire(finalDst, 'dragenter', Object.assign({ dataTransfer: dt }, p1), DragEvent);
+          fire(finalDst, 'dragover', Object.assign({ dataTransfer: dt }, p1), DragEvent);
+          fire(finalDst, 'drop', Object.assign({ dataTransfer: dt }, p1), DragEvent);
+          fire(src, 'dragend', Object.assign({ dataTransfer: dt }, p1), DragEvent);
+        }
+        fire(finalDst, 'pointerup', p1, PointerEvent);
+        fire(finalDst, 'mouseup', p1, MouseEvent);
+        lastCursor = { x: gx1, y: gy1, vw, vh };
+        await yieldTick();
+        executed++;
+        continue;
+      }
+      if (op === 'fill' || op === 'type') {
+        const refSel = step.ref ? `[data-diri-ref="${String(step.ref).replace(/^@/, '')}"]` : '';
+        let el = refSel ? findDeep(document, refSel) : null;
+        // Poll up to 220ms using unthrottled ticks so React/canvas apps (Excalidraw, tldraw,
+        // Figma) finish mounting their async <textarea> or contenteditable after a Text-tool click.
+        const taDeadline = performance.now() + 260;
+        while (!el && !refSel) {
+          const wys = document.querySelector('textarea.excalidraw-wysiwyg, .excalidraw-textEditorContainer textarea');
+          if (wys) { el = wys; break; }
+          const ae = document.activeElement;
+          if (ae && (ae.tagName === 'INPUT' || ae.tagName === 'TEXTAREA' || ae.isContentEditable)) {
+            el = ae;
+            break;
+          }
+          const cands = document.querySelectorAll('textarea, [contenteditable="true"], [contenteditable=""], [role="textbox"]');
+          for (const c of cands) {
+            const st = getComputedStyle(c);
+            if (st.display !== 'none' && st.visibility !== 'hidden') { el = c; break; }
+          }
+          if (el) break;
+          if (performance.now() >= taDeadline) break;
+          await yieldTick();
+        }
+        const txt = String(step.text || '');
+        if (!el) {
+          if (op === 'type' && !refSel) {
+            const t = document.activeElement || document.body || document.documentElement;
+            for (const ch of txt) {
+              const km = keyMeta(ch);
+              const init = { bubbles: true, cancelable: true, composed: true, view: window, key: km.key, code: km.code, keyCode: km.keyCode, which: km.keyCode };
+              fire(t, 'keydown', init, KeyboardEvent);
+              fire(t, 'keypress', init, KeyboardEvent);
+              fire(t, 'keyup', init, KeyboardEvent);
+            }
+            await yieldTick();
+            executed++;
+            continue;
+          }
+          error = 'not a text field';
+          break;
+        }
+        lastEditEl = el;
+        if (el.focus) try { el.focus({ preventScroll: true }); } catch {}
+        if (el.tagName === 'INPUT' || el.tagName === 'TEXTAREA') {
+          const nextVal = (op === 'fill') ? txt : ((el.value || '') + txt);
+          setNativeVal(el, nextVal);
+          fire(el, 'input', { bubbles: true, cancelable: true, inputType: 'insertText', data: txt }, InputEvent);
+          fire(el, 'change', { bubbles: true }, Event);
+        } else if (el.isContentEditable) {
+          if (op === 'fill') el.textContent = txt;
+          else document.execCommand('insertText', false, txt);
+          fire(el, 'input', { bubbles: true, cancelable: true, inputType: 'insertText', data: txt }, InputEvent);
+        }
+        await yieldTick();
+        executed++;
+        continue;
+      }
+      error = `unsupported batch step: ${op}`;
+      break;
+    }
+  } finally {
+    if (mo) {
+      try { recordMut(mo.takeRecords()); mo.disconnect(); } catch {}
+    }
+  }
+  return { executed, error, mutations, lastCursor };
+}
+
+function isInPageBatchable(step, tabUrl) {
+  if (!step || step.trusted || step.optional || step.select_text || step.submit) return false;
+  if ((tabUrl || "").includes("docs.google.com/spreadsheets")) return false;
+  const parsed = parseRef(step.ref);
+  if (parsed.frameId !== 0) return false;
+  const op = String(step.op || step.action || "").toLowerCase();
+  if (op === "scroll" || op === "scroll_to" || op === "scroll_to_top" || op === "swipe") return true;
+  if (op === "wait") {
+    const ms = Number(step.ms ?? step.duration_ms ?? 0);
+    return !step.text && ms <= 50;
+  }
+  if (op === "drag") {
+    // Only batch drags whose endpoints don't need semantic label lookup in background.js
+    return !(step.from_name || step.from_role || step.to_name || step.to_role);
+  }
+  if (op === "key" || op === "press") {
+    const [kn, km] = normalizeKeyAndMods(step.key || "", step.mods || 0);
+    const l = kn.toLowerCase();
+    if ((l === "c" || l === "x" || l === "v") && ((km & 8) || (km & 2))) return false;
+    if (l === "enter" || l === "return") return false;
+    return true;
+  }
+  if (op === "click") {
+    return !step.role && !step.name && !step.right;
+  }
+  if (op === "fill" || op === "type") {
+    return !step.role && !step.name && !step.mode;
+  }
+  return false;
+}
+
 async function doStep(tab, msg, step, trusted, batchState) {
   const tabId = tab.id;
   const parsed = parseRef(step.ref);
@@ -2460,16 +3408,17 @@ async function doStep(tab, msg, step, trusted, batchState) {
   const op = String(step.op || step.action || "").toLowerCase();
   switch (op) {
     case "goto": {
-      if (step.url === "back") await chrome.tabs.goBack(tabId);
-      else await chrome.tabs.update(tabId, { url: step.url });
-      await waitLoad(tabId, 8000);
-      await settle(tabId, 3000, 100);
+      if (step.url === "back") {
+        await goBackTab(tabId);
+      } else {
+        await chrome.tabs.update(tabId, { url: step.url });
+        await waitLoad(tabId, 8000);
+        await settle(tabId, 3000, 100);
+      }
       return "";
     }
     case "back": {
-      await chrome.tabs.goBack(tabId);
-      await waitLoad(tabId, 8000);
-      await settle(tabId, 3000, 100);
+      await goBackTab(tabId);
       return "";
     }
     case "dialog": {
@@ -2656,11 +3605,13 @@ async function doStep(tab, msg, step, trusted, batchState) {
       return "no <input type=\"file\"> found on the page";
     }
     case "wait": {
+      // The same names, in the same order, as step_wait_ms in src/mcp.odin.
+      const ms = [step.duration_ms, step.ms, step.timeout_ms].find((v) => typeof v === "number") || 0;
       if (!step.text) {
-        await sleep(Math.min(step.duration_ms || 80, 10000));
+        await sleep(Math.min(ms || 80, 10000));
         return "";
       }
-      const limit = step.duration_ms > 80 ? step.duration_ms : 5000;
+      const limit = ms > 80 ? ms : 5000;
       const t0 = performance.now();
       while (performance.now() - t0 < limit) {
         try {
@@ -2678,6 +3629,124 @@ async function doStep(tab, msg, step, trusted, batchState) {
       ? step.replace
       : ((step.find && step.text && step.text !== needle) ? step.text : "");
     step = Object.assign({}, step, { op: "fill", select_text: needle, text: repl });
+  } else if (step.op === "patch_text") {
+    const needle = step.find_text || step.find || "";
+    const repl = step.replace_text !== undefined ? step.replace_text : (step.replace || "");
+    const occ = step.occurrence !== undefined ? step.occurrence : (step.nth || 0);
+    step = Object.assign({}, step, { op: "fill", select_text: needle, text: repl, nth: occ });
+  } else if (step.op === "jump_to") {
+    step = Object.assign({}, step, { op: "scroll_to" });
+  } else if (step.op === "pinch" || step.op === "rotate" || step.op === "smart_zoom" || step.op === "smartzoom") {
+    step = Object.assign({}, step, { op: "gesture", gesture: step.op === "smartzoom" ? "smart_zoom" : step.op });
+  }
+  if (step.op === "gesture") {
+    const gkind = String(step.gesture || step.kind || step.type || "pinch").trim().toLowerCase();
+    const geom = await runSafe(tabId, (s, rx, ry) => {
+      const vw = window.innerWidth || 1280, vh = window.innerHeight || 800;
+      let cx = (typeof rx === "number" ? rx : 0.5), cy = (typeof ry === "number" ? ry : 0.5);
+      cx = cx > 1 ? cx : cx * vw;
+      cy = cy > 1 ? cy : cy * vh;
+      if (s) {
+        const el = document.querySelector(s);
+        if (el) {
+          const rc = el.getBoundingClientRect();
+          if (rc.width > 0 && rc.height > 0) {
+            cx = rc.left + rc.width * 0.5;
+            cy = rc.top + rc.height * 0.5;
+          }
+        }
+      }
+      return { x: Math.round(cx), y: Math.round(cy), vw, vh };
+    }, [sel || "", typeof step.x === "number" ? step.x : 0.5, typeof step.y === "number" ? step.y : 0.5]);
+    const gx = geom ? geom.x : 640;
+    const gy = geom ? geom.y : 400;
+    const steps = Math.max(1, Math.min(60, Number(step.steps || 12)));
+    const durMs = Math.max(16, Math.min(5000, Number(step.duration_ms ?? step.ms ?? 220)));
+    await attach(tabId);
+    if (gkind === "pinch" || gkind === "magnify" || gkind === "zoom" || gkind === "smart_zoom" || gkind === "smartzoom" || gkind === "smart_magnify") {
+      let delta = 0.25;
+      if (gkind.startsWith("smart")) {
+        delta = 0.5;
+      } else if (typeof step.magnification === "number") {
+        delta = step.magnification;
+      } else if (typeof step.delta === "number") {
+        delta = step.delta;
+      } else if (typeof step.value === "number") {
+        delta = step.value;
+      } else if (typeof step.scale === "number") {
+        delta = step.scale - 1.0;
+      }
+      const scaleFactor = Math.max(0.1, Math.min(10.0, 1.0 + delta));
+      let pinched = false;
+      try {
+        await cdp(tabId, "Input.synthesizePinchGesture", {
+          x: gx,
+          y: gy,
+          scaleFactor,
+          relativeSpeed: Math.max(100, Math.round(800 * (220 / durMs))),
+          gestureSourceType: "default",
+        });
+        pinched = true;
+      } catch {}
+      if (!pinched) {
+        const totalDy = -delta * 240;
+        let prevS = 0;
+        for (let i = 1; i <= steps; i++) {
+          const t = i / steps;
+          const s = t * t * (3 - 2 * t);
+          const w = s - prevS;
+          prevS = s;
+          await cdp(tabId, "Input.dispatchMouseEvent", {
+            type: "mouseWheel",
+            x: gx,
+            y: gy,
+            deltaX: 0,
+            deltaY: totalDy * w,
+            modifiers: 2, // Ctrl+wheel zoom for canvas apps (Excalidraw/Figma/Maps)
+          });
+          if (i < steps) await sleep(Math.max(4, Math.round(durMs / steps)));
+        }
+      }
+      return "";
+    }
+    if (gkind === "pan" || gkind === "swipe") {
+      const dx = Number(step.dx || 0);
+      const dy = Number(step.dy || 0);
+      const scale = (gkind === "swipe" && Math.abs(dx) <= 2 && Math.abs(dy) <= 2) ? 320 : 1;
+      const tdx = dx * scale;
+      const tdy = dy * scale;
+      let prevS = 0;
+      for (let i = 1; i <= steps; i++) {
+        const t = i / steps;
+        const s = t * t * (3 - 2 * t);
+        const w = s - prevS;
+        prevS = s;
+        await cdp(tabId, "Input.dispatchMouseEvent", {
+          type: "mouseWheel",
+          x: gx,
+          y: gy,
+          deltaX: tdx * w,
+          deltaY: tdy * w,
+        });
+        if (i < steps) await sleep(Math.max(4, Math.round(durMs / steps)));
+      }
+      return "";
+    }
+    if (gkind === "rotate") {
+      const deg = Number(step.degrees ?? step.angle ?? step.delta ?? step.value ?? 45);
+      await runSafe(tabId, (x, y, rotation) => {
+        const el = document.elementFromPoint(x, y) || document.body;
+        if (!el) return;
+        for (const evName of ["gesturestart", "gesturechange", "gestureend"]) {
+          try {
+            const ev = new CustomEvent(evName, { bubbles: true, cancelable: true, detail: { rotation: evName === "gesturestart" ? 0 : rotation } });
+            el.dispatchEvent(ev);
+          } catch {}
+        }
+      }, [gx, gy, deg]);
+      return "";
+    }
+    return `unsupported browser gesture ${JSON.stringify(gkind)}`;
   }
   const isFill = step.op === "fill" || step.op === "type";
   const isKey = step.op === "key" || step.op === "press";
@@ -2815,14 +3884,21 @@ async function doStep(tab, msg, step, trusted, batchState) {
     const gy1 = geom ? geom.y1 : (step.y1 ?? 0.5) * 800;
     const gvw = Math.max((geom && geom.vw) || 1280, 1);
     const gvh = Math.max((geom && geom.vh) || 800, 1);
-    const a0 = await runSafe(tabId, pageCursor, ["", gx0 / gvw, gy0 / gvh, msg.tint || "", msg.who || "", false, "grab", "", "", 0, prevCur]);
-    const a1 = await runSafe(tabId, pageCursor, ["", gx1 / gvw, gy1 / gvh, msg.tint || "", msg.who || "", false, "grab", "", "", 0, a0 || prevCur]);
-    if (a1 && typeof a1.x === "number") {
-      tabCursors.set(tabId, { x: a1.x, y: a1.y, nx: a1.x / gvw, ny: a1.y / gvh, mode: "arrow", tint: msg.tint || "", who: msg.who || "" });
+    // Avoid burning ~200ms per stroke on cursor glide animations during multi-stroke canvas batches.
+    const fastDragBatch = !!(batchState && batchState.totalDrags >= 2);
+    if (!fastDragBatch) {
+      const a0 = await runSafe(tabId, pageCursor, ["", gx0 / gvw, gy0 / gvh, msg.tint || "", msg.who || "", false, "grab", "", "", 0, prevCur]);
+      const a1 = await runSafe(tabId, pageCursor, ["", gx1 / gvw, gy1 / gvh, msg.tint || "", msg.who || "", false, "grab", "", "", 0, a0 || prevCur]);
+      if (a1 && typeof a1.x === "number") {
+        tabCursors.set(tabId, { x: a1.x, y: a1.y, nx: a1.x / gvw, ny: a1.y / gvh, mode: "arrow", tint: msg.tint || "", who: msg.who || "" });
+      }
+    } else {
+      tabCursors.set(tabId, { x: gx1, y: gy1, nx: gx1 / gvw, ny: gy1 / gvh, mode: "arrow", tint: msg.tint || "", who: msg.who || "" });
     }
-    // Deliver real CDP mouse drag for trusted drags OR any non-HTML5-draggable surface (calendars, time-grids,
-    // resize handles, canvases, sliders, dnd-kit) so isTrusted, setPointerCapture, and modifiers work natively!
-    if (trusted || !(geom && geom.draggable)) {
+    // Only attach CDP debugger for trusted OS/CDP drag when explicitly requested (`trusted: true`
+    // or `via: "cdp"`). Default drags dispatch smooth synthetic PointerEvent + MouseEvent sequences
+    // directly in-page so canvas/board/card drags run ~5-10x faster with ZERO focus steals!
+    if (trusted) {
       const [, dmods] = normalizeKeyAndMods("Enter", step.mods || 0);
       const cdpMods = (dmods & 1 ? 8 : 0) | (dmods & 2 ? 2 : 0) | (dmods & 4 ? 1 : 0) | (dmods & 8 ? 4 : 0);
       await attach(tabId);
@@ -2841,6 +3917,9 @@ async function doStep(tab, msg, step, trusted, batchState) {
       await sleep(25);
       return "";
     }
+    const [, dmods] = normalizeKeyAndMods("Enter", step.mods || 0);
+    await run(tabId, pageSyntheticDrag, [gx0, gy0, gx1, gy1, fSel, tSel, dmods, step.duration_ms || 90, !!(geom && geom.draggable)], "ISOLATED", 8000);
+    return "";
   }
   // Always deliver real CDP mouseMoved on `hover` (even when `trusted` is false) so CSS `:hover`
   // / Tailwind `group-hover:*` action bars reveal reliably, PLUS dispatch JS pointer/mouse enter events.
@@ -3229,7 +4308,24 @@ async function doStep(tab, msg, step, trusted, batchState) {
       s.x = at.x;
       s.y = at.y;
     }
+    // trusted:false is the agent saying it wants the plain click and nothing after it.
+    const follow = step.op === "click" && frameId === 0 && !step.right && !step.double && step.trusted !== false;
+    let before = null;
+    if (follow) {
+      s.probe = true;
+      let page = await run(tabId, pageStarted, [], "MAIN", 1000).catch(() => null);
+      if (!page) { // the person's tab, opened before the agent could watch it
+        await chrome.scripting.executeScript({ target: { tabId }, files: ["timers.js"], world: "MAIN" }).catch(() => {});
+        page = await run(tabId, pageStarted, [], "MAIN", 1000).catch(() => null);
+      }
+      before = { x: s.x, y: s.y, spawned: (spawnedBy.get(tabId) || []).length, page };
+    }
     r = await run(tabId, pageStep, [s, sel], "ISOLATED", 6000, frameId);
+    if (r && r.probe) {
+      const note = await followClick(tabId, r.probe, before, step);
+      if (note && batchState) batchState.notes.push(note);
+      return "";
+    }
     if (isFill && step.submit && ((tab.url || "").includes("docs.google.com/spreadsheets") || /name box/i.test(step.name || ""))) {
       await sleep(65);
     }
@@ -3285,6 +4381,44 @@ async function doStep(tab, msg, step, trusted, batchState) {
   return "";
 }
 
+// The page's pixels through the debugger, or null when another extension's frame is in the way
+// and may not be moved.
+async function debuggerShot(tabId, mayLift) {
+  try {
+    await attach(tabId, mayLift);
+    const m = await cdp(tabId, "Page.getLayoutMetrics", {}, mayLift);
+    // Capture at the page's own size: a clip with scale < 1 makes Chromium redraw the visible
+    // page at that scale, so a tab the person is looking at shrinks into its top-left corner.
+    const shot = await timed(tabId, "shot", () => withTimeout(cdp(tabId, "Page.captureScreenshot", { format: "jpeg", quality: 90 }, mayLift), 3000, null));
+    if (!shot) throw fail("no_screenshot", "the browser did not draw this background tab; read its text instead");
+    return { data: shot.data, vw: m.cssVisualViewport.clientWidth };
+  } catch (e) {
+    if (mayLift || !OTHER_EXT.test(String(e && e.message))) throw e;
+    return null;
+  }
+}
+
+// What the window shows, when this tab is the one in front. Null if it is not, or if the person
+// switched tabs meanwhile: the picture would then be of a tab the agent may not see.
+async function visibleShot(tab) {
+  let switched = false;
+  const onSwitch = (info) => { if (info.windowId === tab.windowId) switched = true; };
+  chrome.tabs.onActivated.addListener(onSwitch);
+  try {
+    if (!(await chrome.tabs.get(tab.id)).active) return null;
+    const vw = await run(tab.id, () => innerWidth);
+    const take = () => chrome.tabs.captureVisibleTab(tab.windowId, { format: "jpeg", quality: 90 });
+    // The browser allows two of these a second.
+    const url = await timed(tab.id, "shot", () => take().catch(() => sleep(600).then(take)));
+    if (switched || !(await chrome.tabs.get(tab.id)).active) return null;
+    return { data: url.slice(url.indexOf(",") + 1), vw };
+  } catch {
+    return null;
+  } finally {
+    chrome.tabs.onActivated.removeListener(onSwitch);
+  }
+}
+
 const OPS = {
   async status() {
     return { version: VERSION };
@@ -3331,6 +4465,13 @@ const OPS = {
     return { tab: tab.id, text: await snapshotOf(tab.id) };
   },
 
+  async scene_nodes(msg) {
+    const tab = await usableTab(msg);
+    if (tab.status !== "complete") await waitLoad(tab.id, 5000);
+    const nodes = await runSafe(tab.id, pageSceneNodes, []);
+    return { tab: tab.id, nodes: Array.isArray(nodes) ? nodes : [] };
+  },
+
   async read_ref(msg) {
     const tab = await usableTab(msg);
     if (tab.status !== "complete") await waitLoad(tab.id, 5000);
@@ -3353,7 +4494,13 @@ const OPS = {
     const t0 = performance.now();
     let executed = 0;
     let error = "";
-    const batchState = { copied: "", dialog: null };
+    const stepsArr = Array.isArray(msg.steps) ? msg.steps : [];
+    const totalDrags = stepsArr.filter((st) => String(st && (st.op || st.action) || "").toLowerCase() === "drag").length;
+    const pureScrollBatch = stepsArr.length > 0 && stepsArr.every((st) => {
+      const o = String(st && (st.op || st.action) || "").toLowerCase();
+      return o === "scroll" || o === "swipe" || o === "scroll_to" || o === "scroll_to_top" || o === "wait";
+    });
+    const batchState = { copied: "", dialog: null, notes: [], totalDrags, mutations: [] };
     spawnedBy.set(tab.id, []);
     let guardedWin = null;
     try {
@@ -3363,32 +4510,70 @@ const OPS = {
         guardedWin = tab.windowId;
       }
     } catch {}
-    const unwatch = await watchTab(tab.id);
+    const unwatch = pureScrollBatch ? (async () => {}) : await watchTab(tab.id);
     let snapText = "";
     try {
-      for (const step of msg.steps || []) {
+      for (let idx = 0; idx < stepsArr.length; ) {
+        // Zero-copy in-page batching: coalesce >= 2 consecutive in-page steps (canvas strokes,
+        // feed scrolls, keys, coord clicks) into ONE single executeScript round-trip + MutationObserver delta!
+        if (msg.via !== "cdp" && isInPageBatchable(stepsArr[idx], tab.url)) {
+          let end = idx + 1;
+          while (end < stepsArr.length && isInPageBatchable(stepsArr[end], tab.url)) end++;
+          if (end - idx >= 2) {
+            const sub = stepsArr.slice(idx, end);
+            const br = await run(tab.id, pageRunBatch, [sub], "ISOLATED", 15000);
+            if (br && Array.isArray(br.mutations) && br.mutations.length) {
+              for (const mline of br.mutations) {
+                if (batchState.mutations.length < 40) batchState.mutations.push(mline);
+              }
+            }
+            if (br && br.lastCursor && typeof br.lastCursor.x === "number") {
+              const lc = br.lastCursor;
+              tabCursors.set(tab.id, { x: lc.x, y: lc.y, nx: lc.x / Math.max(lc.vw || 1280, 1), ny: lc.y / Math.max(lc.vh || 800, 1), mode: "arrow", tint: msg.tint || "", who: msg.who || "" });
+            }
+            executed += (br && typeof br.executed === "number") ? br.executed : 0;
+            if (br && br.error) {
+              error = br.error;
+              break;
+            }
+            idx = end;
+            continue;
+          }
+        }
+        const step = stepsArr[idx];
         const trusted = msg.via === "cdp" || !!step.trusted;
         error = await doStep(tab, msg, step, trusted, batchState);
-        if (error) break;
+        if (error) {
+          if (step && step.optional) { error = ""; idx++; continue; }
+          break;
+        }
         executed++;
         if (step.op === "click" || (step.op === "key" && /^(enter|return)$/i.test(step.key || "")) || step.submit) {
           await settle(tab.id, 1500, msg.fast_batch ? 15 : 25);
         }
+        idx++;
       }
-      const lastStep = (msg.steps && msg.steps.length) ? msg.steps[msg.steps.length - 1] : null;
-      if (!batchState.dialog && !msg.fast_batch && lastStep && (lastStep.op === "click" || lastStep.op === "drag")) {
+      const lastStep = stepsArr.length ? stepsArr[stepsArr.length - 1] : null;
+      if (!batchState.dialog && !msg.fast_batch && !pureScrollBatch && lastStep && (lastStep.op === "click" || (lastStep.op === "drag" && totalDrags <= 1))) {
         // Give async React/Closure popovers (e.g. Google Calendar event details, Sheets modals)
         // a brief window to start mounting before settle() checks quiet time.
         await sleep(55);
       }
-      if (!batchState.dialog) await settle(tab.id, msg.fast_batch ? 2000 : 5000, msg.fast_batch ? 15 : 35);
+      if (!batchState.dialog) {
+        if (pureScrollBatch) {
+          await sleep(15);
+        } else {
+          await settle(tab.id, msg.fast_batch ? 2000 : 5000, msg.fast_batch ? 15 : 35);
+        }
+      }
       // Capture snapshot BEFORE detaching CDP so CSS `:hover`-revealed toolbars (e.g. Slack/Discord
       // message actions) stay visible in the returned snapshot!
-      if (!batchState.dialog && !(msg.fast_batch && !error)) {
+      if (!batchState.dialog && !msg.skip_snapshot && !(msg.fast_batch && !error)) {
         try { snapText = await snapshotOf(tab.id); } catch {}
       }
     } finally {
       await unwatch();
+      await putFramesBack(tab.id);
       if (!batchState.dialog) scheduleDetach(tab.id);
       if (guardedWin !== null) activeGuard.delete(guardedWin);
     }
@@ -3404,6 +4589,8 @@ const OPS = {
     const out = { tab: tab.id, executed, error, ms: Math.round(performance.now() - t0), text: snapText };
     if (batchState.copied) out.copied = batchState.copied;
     if (batchState.dialog) out.dialog = batchState.dialog;
+    if (batchState.notes.length) out.notes = batchState.notes;
+    if (batchState.mutations.length) out.mutations = batchState.mutations;
     if (opened_tabs.length) out.opened_tabs = opened_tabs;
     return out;
   },
@@ -3413,33 +4600,31 @@ const OPS = {
     const annotate = !!msg.annotate;
     try {
       const marks = annotate ? ((await run(tab.id, pageMarks).catch(() => null)) || {}).marks || [] : null;
-      await attach(tab.id);
-      const m = await cdp(tab.id, "Page.getLayoutMetrics");
-      const vw = m.cssVisualViewport.clientWidth;
-      const scale = Math.min(1, 800 / Math.max(vw, 1));
-      // Capture at the page's own size: a clip with scale < 1 makes Chromium redraw the visible
-      // page at that scale, so a tab the person is looking at shrinks into its top-left corner.
-      const shot = await timed(tab.id, "shot", () => withTimeout(
-        cdp(tab.id, "Page.captureScreenshot", { format: "jpeg", quality: 90 }),
-        3000,
-        null,
-      ));
-      if (!shot) throw fail("no_screenshot", "the browser did not draw this background tab; read its text instead");
-      const img = await shrinkShot(shot.data, scale, vw, marks);
-      // The capture is the viewport as drawn, which can be shorter than the layout metrics
-      // said (the debugger bar takes space as it attaches); report the size of the image.
-      const w = Math.round(vw * scale);
-      return { tab: tab.id, data: img.data, w, h: Math.round(w * img.h / img.w), annotated: annotate };
+      // Next to another extension's frame (a password manager's menu) the debugger is refused.
+      // The browser's own capture does not mind, but only sees the tab in front; for any other
+      // tab that frame leaves the page while the picture is taken. The live view (passive) runs
+      // after every step and skips that.
+      let shot = await debuggerShot(tab.id, false) || await visibleShot(tab);
+      if (!shot && !msg.passive) shot = await debuggerShot(tab.id, true);
+      if (!shot) throw fail("no_screenshot", "another extension has a menu open in this tab, so it cannot be captured; read its text instead");
+      const img = await shrinkShot(shot.data, Math.min(1, 800 / Math.max(shot.vw, 1)), shot.vw, marks);
+      // w and h are the image's own pixels (twice the page's on a retina screen); css_w and css_h
+      // are the part of the page it shows, so a point in one can be found in the other.
+      return { tab: tab.id, data: img.data, w: img.w, h: img.h, css_w: shot.vw, css_h: Math.round(shot.vw * img.h / img.w), annotated: annotate };
     } finally {
+      await putFramesBack(tab.id);
       scheduleDetach(tab.id);
     }
   },
 
-  // Continuous compositor-driven screencast for smooth `cua_record` video capture (10–15 fps
-  // during live cursor glides, typing, and UI transitions with zero infobar flicker).
+  // Continuous compositor-driven screencast for smooth `cua_record` video capture (during live
+  // cursor glides, typing, and UI transitions with zero infobar flicker). Chrome does not draw a
+  // background tab, so without focus emulation the screencast gets no frames at all; it lasts
+  // until the debugger detaches.
   async screencast_start(msg) {
     const tab = await usableTab(msg);
     await attach(tab.id);
+    await cdp(tab.id, "Emulation.setFocusEmulationEnabled", { enabled: true });
     const fps = Math.max(4, Math.min(20, Number(msg.fps) || 12));
     const maxWidth = Math.max(320, Math.min(1920, Number(msg.width) || 1280));
     const maxHeight = Math.max(240, Math.min(1200, Number(msg.height) || 720));
@@ -3465,7 +4650,9 @@ const OPS = {
     const limit = Math.max(1, Math.min(24, Number(msg.max_frames) || 12));
     const frames = sc ? sc.frames.splice(0, limit) : [];
     const more = !!(sc && sc.frames.length > 0);
-    return { tab: tab.id, frames, more };
+    // on=false: the debugger detached (the person cancelled it, a lease ended) and took the
+    // screencast with it; the recorder starts it again.
+    return { tab: tab.id, frames, more, on: !!sc };
   },
 
   async screencast_stop(msg) {
@@ -3480,6 +4667,30 @@ const OPS = {
       scheduleDetach(tab.id);
     }
     return { tab: tab.id, frames, more };
+  },
+
+  // Background-tab-safe scoped MutationObserver watches (`cua_watch`). Zero tab switching, zero focus steal.
+  async watch_create(msg) {
+    const tab = await usableTab(msg);
+    const cfg = msg.watch || {};
+    const payload = await run(tab.id, pageWatchCreate, [cfg], "ISOLATED", 6000);
+    if (!payload) throw fail("watch_failed", "could not install page watch observer");
+    return { tab: tab.id, payload };
+  },
+
+  async watch_poll(msg) {
+    const tab = await usableTab(msg);
+    const watchId = String(msg.watch_id || "");
+    const payload = await run(tab.id, pageWatchPoll, [watchId], "ISOLATED", 4000);
+    if (!payload) return { tab: tab.id, payload: JSON.stringify({ ok: false, alive: false, events: [], noise_ignored: 0 }) };
+    return { tab: tab.id, payload };
+  },
+
+  async watch_remove(msg) {
+    const tab = await usableTab(msg);
+    const watchId = String(msg.watch_id || "");
+    await runSafe(tab.id, pageWatchRemove, [watchId]);
+    return { tab: tab.id, ok: true };
   },
 
   // Every tab, so the agent can ask for one by name. Titles and URLs only, never contents.
@@ -3599,6 +4810,7 @@ chrome.tabs.onRemoved.addListener(async (tabId) => {
   attached.delete(tabId);
   pendingDialogs.delete(tabId);
   armedDialogs.delete(tabId);
+  lifted.delete(tabId);
   tabCursors.delete(tabId);
   tabHover.delete(tabId);
   spawnedBy.delete(tabId);
@@ -3667,3 +4879,345 @@ chrome.runtime.onInstalled.addListener(connect);
 connect();
 // Match the early timers to the tabs agents own now (none after an update or reload).
 state().then(markAgentTabs);
+
+// ── Injected Background-Tab-Safe Reactive Watch Helpers (`cua_watch`) ────────
+function pageWatchCreate(cfg) {
+  const W = (window.__diriWatches = window.__diriWatches || {});
+  const BUILTIN = [
+    "is typing", "are typing", "typing...", "typing\u2026", "\u2022\u2022\u2022",
+    "sending...", "sending\u2026", "arriving in", "min away", "mins away", "minutes away", "just now",
+  ];
+  const RECEIPT = new Set(["sending", "delivered", "seen", "read", "sent", "typing", "online", "active now", "5g", "lte", "wi-fi"]);
+  const CUSTOM = (cfg.ignore || []).map((s) => String(s || "").trim().toLowerCase()).filter(Boolean);
+  const useChat = !!cfg.chat_noise;
+  const norm = (s) => String(s || "").replace(/\s+/g, " ").trim();
+  const isDots = (s) => /^[\s.\u2022\u00b7\u2026\u25cf\u25cb]+$/.test(s);
+  const isClock = (l) => /^\d{1,2}:\d{2}(?::\d{2})?(?:\s*[ap]m)?$/i.test(l);
+  const isRel = (l) =>
+    l === "just now" || l === "now" || l === "today" || l === "yesterday" ||
+    /^\d{1,4}\s*(s|sec|secs|second|seconds|m|min|mins|minute|minutes|h|hr|hrs|hour|hours|d|day|days)(\s+ago)?$/i.test(l);
+
+  const isNoise = (raw) => {
+    const t = norm(raw);
+    if (!t || isDots(t)) return true;
+    const l = t.toLowerCase();
+    for (const p of CUSTOM) { if (l.includes(p)) return true; }
+    if (!useChat) return false;
+    for (const p of BUILTIN) { if (l.includes(p)) return true; }
+    if (RECEIPT.has(l)) return true;
+    for (const r of RECEIPT) {
+      if (l.startsWith(r + " ")) {
+        const tail = l.slice(r.length + 1).trim();
+        if (isClock(tail) || isRel(tail)) return true;
+      }
+    }
+    return isClock(l) || isRel(l);
+  };
+
+  const resolveRoots = () => {
+    let doc = document;
+    if (cfg.iframe_selector) {
+      const sels = String(cfg.iframe_selector).split(",").map((s) => s.trim()).filter(Boolean);
+      for (const s of sels) {
+        try {
+          const fr = document.querySelector(s);
+          if (fr && fr.contentDocument) { doc = fr.contentDocument; break; }
+        } catch {}
+      }
+    }
+    if (cfg.selector) {
+      const sels = String(cfg.selector).split(",").map((s) => s.trim()).filter(Boolean);
+      for (const s of sels) {
+        try {
+          const el = doc.querySelector(s);
+          if (el) return { doc, root: el };
+        } catch {}
+      }
+    }
+    return { doc, root: doc.body || doc.documentElement };
+  };
+
+  const isVisible = (el) => {
+    if (!el || el.nodeType !== 1) return true;
+    if (el.hidden || el.getAttribute("aria-hidden") === "true") return false;
+    const tag = el.tagName;
+    if (tag === "SCRIPT" || tag === "STYLE" || tag === "NOSCRIPT" || tag === "TEMPLATE") return false;
+    try {
+      const cs = (el.ownerDocument.defaultView || window).getComputedStyle(el);
+      if (cs && (cs.display === "none" || cs.visibility === "hidden" || cs.opacity === "0")) return false;
+    } catch {}
+    return true;
+  };
+
+  const inRoi = (el) => {
+    if (!cfg.roi || cfg.roi.length !== 4) return true;
+    try {
+      const vw = Math.max(1, window.innerWidth || document.documentElement.clientWidth || 1280);
+      const vh = Math.max(1, window.innerHeight || document.documentElement.clientHeight || 800);
+      const r = el.getBoundingClientRect();
+      if (r.width === 0 && r.height === 0) return false;
+      const cx = (r.left + r.width * 0.5) / vw;
+      const cy = (r.top + r.height * 0.5) / vh;
+      return cx >= cfg.roi[0] && cx <= cfg.roi[0] + cfg.roi[2] && cy >= cfg.roi[1] && cy <= cfg.roi[1] + cfg.roi[3];
+    } catch { return true; }
+  };
+
+  const extractLines = (root) => {
+    const raw = [];
+    const senderMap = {};
+    if (!root) return { lines: [], noise: 0, senderMap };
+    if (cfg.roi && cfg.roi.length === 4) {
+      const walker = (root.ownerDocument || document).createTreeWalker(root, NodeFilter.SHOW_TEXT);
+      let n;
+      while ((n = walker.nextNode())) {
+        const p = n.parentElement;
+        if (!p || !isVisible(p) || !inRoi(p)) continue;
+        const t = norm(n.nodeValue);
+        if (t) raw.push(t);
+      }
+    } else {
+      const txt = typeof root.innerText === "string" ? root.innerText : (root.textContent || "");
+      for (const line of txt.split(/\r?\n/)) {
+        const t = norm(line);
+        if (t) raw.push(t);
+      }
+    }
+    try {
+      const items = root.querySelectorAll("[data-sender], [data-author], .message, .msg, [role='listitem']");
+      for (const it of items) {
+        const snd = it.getAttribute("data-sender") || it.getAttribute("data-author") || (it.querySelector(".sender, .author, [data-qa='message_sender']")?.textContent || "");
+        const st = norm(snd);
+        if (st) {
+          const body = norm(it.innerText || it.textContent || "");
+          for (const bl of body.split(/\r?\n/)) {
+            const nb = norm(bl);
+            if (nb && nb !== st) senderMap[nb] = st;
+          }
+        }
+      }
+    } catch {}
+    const lines = [];
+    let noise = 0;
+    for (const r of raw) {
+      if (isNoise(r)) { noise++; continue; }
+      lines.push(r);
+    }
+    return { lines, noise, senderMap };
+  };
+
+  const readBadge = (doc) => {
+    const parts = [];
+    const tm = String(document.title || "").match(/^\((\d+)\)/);
+    if (tm) parts.push("title:" + tm[1]);
+    try {
+      const els = (doc || document).querySelectorAll('[aria-label*="unread" i], [data-qa*="unread" i], .unread-badge, .unread-count');
+      for (const el of els) {
+        if (!isVisible(el)) continue;
+        const t = norm(el.getAttribute("aria-label") || el.textContent || "");
+        if (t) parts.push(t);
+      }
+    } catch {}
+    return parts.join(" | ");
+  };
+
+  const diffAdded = (base, cur) => {
+    const used = new Array(base.length).fill(false);
+    const added = [];
+    for (const line of cur) {
+      let ok = false;
+      for (let i = 0; i < base.length; i++) {
+        if (!used[i] && base[i] === line) { used[i] = true; ok = true; break; }
+      }
+      if (!ok) added.push(line);
+    }
+    return added;
+  };
+
+  const prev = W[cfg.watch_id];
+  if (prev) {
+    try { prev.mo && prev.mo.disconnect(); } catch {}
+    try { prev.headMo && prev.headMo.disconnect(); } catch {}
+    if (prev.timer) clearTimeout(prev.timer);
+  }
+
+  const { doc, root } = resolveRoots();
+  const init = extractLines(root);
+  const initBadge = readBadge(doc);
+  const st = {
+    cfg, doc, root,
+    baseline: init.lines,
+    baseBadge: initBadge,
+    pending: false,
+    pendingSince: 0,
+    noiseIgnored: 0,
+    lastNoiseSeen: init.noise,
+    queue: [],
+    timer: null,
+    mo: null,
+    headMo: null,
+    checkAndSchedule: null,
+    flushIfSettled: null,
+  };
+
+  const commitEvent = (added, badgeNow, senderMap) => {
+    const mt = norm(cfg.match_text).toLowerCase();
+    if (mt) {
+      const hit = added.some((l) => l.toLowerCase().includes(mt)) || (cfg.trigger === "unread_badge" && badgeNow.toLowerCase().includes(mt));
+      if (!hit) return;
+    }
+    let sender = "";
+    for (const l of added) {
+      if (senderMap && senderMap[l]) { sender = senderMap[l]; break; }
+      const ci = l.indexOf(": ");
+      if (ci > 0 && ci <= 28 && !l.slice(0, ci).includes("http")) { sender = l.slice(0, ci).trim(); break; }
+    }
+    const text = cfg.trigger === "unread_badge" && added.length === 0 ? badgeNow : added.join("\n");
+    const ev = {
+      added_lines: cfg.trigger === "unread_badge" && added.length === 0 ? [badgeNow] : added,
+      new_text: text,
+      sender,
+      title: document.title || "",
+      url: location.href || "",
+      timestamp_ms: Date.now(),
+      noise_ignored: st.noiseIgnored,
+    };
+    if (st.queue.length >= 64) st.queue.shift();
+    st.queue.push(ev);
+  };
+
+  const evaluateNow = () => {
+    if (!st.root || !st.root.isConnected) {
+      const r = resolveRoots();
+      st.doc = r.doc; st.root = r.root;
+    }
+    const cur = extractLines(st.root);
+    if (cur.noise > st.lastNoiseSeen) {
+      st.noiseIgnored += (cur.noise - st.lastNoiseSeen);
+    }
+    st.lastNoiseSeen = cur.noise;
+    const badge = readBadge(st.doc);
+    if (cfg.trigger === "unread_badge") {
+      if (badge !== st.baseBadge && badge.length > 0) {
+        return { changed: true, added: [badge], clean: cur.lines, badge, senderMap: cur.senderMap, noiseOnly: false };
+      }
+      return { changed: false, added: [], clean: cur.lines, badge, senderMap: cur.senderMap, noiseOnly: false };
+    }
+    const added = diffAdded(st.baseline, cur.lines);
+    let changed = added.length > 0;
+    let outAdded = added;
+    if (!changed && (cfg.trigger === "text_changed" || cfg.trigger === "state_changed")) {
+      if (cur.lines.join("\n") !== st.baseline.join("\n")) {
+        changed = true;
+        outAdded = cur.lines.length > 0 ? cur.lines : ["(cleared)"];
+      }
+    }
+    const noiseOnly = !changed && cur.noise > 0;
+    return { changed, added: outAdded, clean: cur.lines, badge, senderMap: cur.senderMap, noiseOnly };
+  };
+
+  st.flushIfSettled = (forceCheck) => {
+    const now = Date.now();
+    if (st.pending) {
+      if (now - st.pendingSince < Math.max(0, Number(cfg.settle_ms) || 0)) return;
+      if (st.timer) { clearTimeout(st.timer); st.timer = null; }
+      st.pending = false;
+      const ev = evaluateNow();
+      if (ev.changed) {
+        st.baseline = ev.clean;
+        st.baseBadge = ev.badge;
+        commitEvent(ev.added, ev.badge, ev.senderMap);
+      } else {
+        st.noiseIgnored++;
+      }
+      return;
+    }
+    if (forceCheck) {
+      const ev = evaluateNow();
+      if (ev.changed) {
+        const settle = Math.max(0, Number(cfg.settle_ms) || 0);
+        if (settle === 0) {
+          st.baseline = ev.clean;
+          st.baseBadge = ev.badge;
+          commitEvent(ev.added, ev.badge, ev.senderMap);
+        } else {
+          st.pending = true;
+          st.pendingSince = now;
+          st.timer = setTimeout(() => st.flushIfSettled(false), settle);
+        }
+      }
+    }
+  };
+
+  st.checkAndSchedule = () => {
+    const ev = evaluateNow();
+    if (!ev.changed) {
+      if (ev.noiseOnly) st.noiseIgnored++;
+      if (st.pending) {
+        if (st.timer) { clearTimeout(st.timer); st.timer = null; }
+        st.pending = false;
+        st.noiseIgnored++;
+      }
+      return;
+    }
+    const settle = Math.max(0, Number(cfg.settle_ms) || 0);
+    if (settle === 0) {
+      st.baseline = ev.clean;
+      st.baseBadge = ev.badge;
+      commitEvent(ev.added, ev.badge, ev.senderMap);
+      return;
+    }
+    st.pending = true;
+    st.pendingSince = Date.now();
+    if (st.timer) clearTimeout(st.timer);
+    st.timer = setTimeout(() => st.flushIfSettled(false), settle);
+  };
+
+  try {
+    st.mo = new MutationObserver(() => st.checkAndSchedule());
+    if (st.root) {
+      st.mo.observe(st.root, { subtree: true, childList: true, characterData: true, attributes: cfg.trigger === "unread_badge" });
+    }
+    if (cfg.trigger === "unread_badge" && document.head) {
+      st.headMo = new MutationObserver(() => st.checkAndSchedule());
+      st.headMo.observe(document.head, { subtree: true, childList: true, characterData: true });
+    }
+  } catch {}
+
+  W[cfg.watch_id] = st;
+  return JSON.stringify({
+    ok: true,
+    title: document.title || "",
+    url: location.href || "",
+    baseline_lines: st.baseline,
+    badge: st.baseBadge,
+    matched_selector: !!(cfg.selector && st.root && st.root !== document.body && st.root !== document.documentElement),
+  });
+}
+
+function pageWatchPoll(watchId) {
+  const W = window.__diriWatches || {};
+  const st = W[watchId];
+  if (!st) return JSON.stringify({ ok: false, alive: false, events: [], noise_ignored: 0 });
+  st.flushIfSettled(true);
+  const events = st.queue.splice(0, st.queue.length);
+  return JSON.stringify({
+    ok: true,
+    alive: true,
+    title: document.title || "",
+    url: location.href || "",
+    events,
+    noise_ignored: st.noiseIgnored,
+    pending: !!st.pending,
+  });
+}
+
+function pageWatchRemove(watchId) {
+  const W = window.__diriWatches || {};
+  const st = W[watchId];
+  if (!st) return JSON.stringify({ ok: true });
+  try { st.mo && st.mo.disconnect(); } catch {}
+  try { st.headMo && st.headMo.disconnect(); } catch {}
+  if (st.timer) clearTimeout(st.timer);
+  delete W[watchId];
+  return JSON.stringify({ ok: true });
+}

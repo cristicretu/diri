@@ -34,15 +34,24 @@ Account :: struct {
 	named:         bool,   // the name was chosen (in 1.0): sign-ins never rename it to the email
 }
 
+HOST_ACCOUNT_OWN :: "host"
+
+Host_Account_Assign :: struct {
+	host:     string,
+	provider: Agent_Provider,
+	account:  string, // account id, or HOST_ACCOUNT_OWN = use the host's own login
+}
+
 Accounts_Store :: struct {
-	dir:      string, // where accounts.json and logins/ live
-	accounts: [dynamic]Account,
-	active:   [Agent_Provider]string,
-	rotate:   bool,
-	loaded:   bool,
-	next_seq: int,
-	home:     string, // tests: a scratch HOME ("" = $HOME)
-	diri1_done: [dynamic]string, // Diri 1.0 profiles already brought over (never again, even if removed)
+	dir:          string, // where accounts.json and logins/ live
+	accounts:     [dynamic]Account,
+	active:       [Agent_Provider]string,
+	host_assigns: [dynamic]Host_Account_Assign,
+	rotate:       bool,
+	loaded:       bool,
+	next_seq:     int,
+	home:         string, // tests: a scratch HOME ("" = $HOME)
+	diri1_done:   [dynamic]string, // Diri 1.0 profiles already brought over (never again, even if removed)
 }
 
 g_accounts: Accounts_Store
@@ -168,6 +177,30 @@ accounts_claude_email :: proc(path: string) -> (email: string, signed_in: bool) 
 	return json_obj_str(oo, "emailAddress", ""), true
 }
 
+// Gemini (agy) antigravity-oauth-token: the email its ID token names (not secret).
+accounts_gemini_email :: proc(data: []u8) -> string {
+	val, err := json.parse(data, allocator = context.temp_allocator)
+	if err != .None do return ""
+	root, ok := val.(json.Object)
+	if !ok do return ""
+	return json_obj_str(root, "id_token_email", "")
+}
+
+// Reads a Gemini account slot's token file, promoting one written by `env HOME=<slot> agy login`.
+accounts_gemini_slot_token :: proc(s: ^Accounts_Store, a: ^Account) -> ([]u8, bool) {
+	dir := accounts_slot_dir(s, a)
+	direct := fmt.tprintf("%s/antigravity-oauth-token", dir)
+	if data, ok := acc_read_regular(direct); ok do return data, true
+	nested := fmt.tprintf("%s/.gemini/antigravity-cli/antigravity-oauth-token", dir)
+	if data, ok := acc_read_regular(nested); ok {
+		own := accounts_own_slot_dir(s, a)
+		acc_mkdirs(own)
+		_ = acc_write_private(fmt.tprintf("%s/antigravity-oauth-token", own), data)
+		return data, true
+	}
+	return nil, false
+}
+
 // Re-reads which accounts have a login and whose it is. Cheap: a few small files.
 accounts_refresh :: proc(s: ^Accounts_Store) -> (changed: bool) {
 	home := accounts_home(s)
@@ -194,6 +227,16 @@ accounts_refresh :: proc(s: ^Accounts_Store) -> (changed: bool) {
 				}
 			}
 		case .Gemini:
+			if data, ok := accounts_gemini_slot_token(s, &a); ok {
+				em := accounts_gemini_email(data)
+				has = true
+				email = em
+				if len(em) > 0 && em != a.ident {
+					delete(a.ident)
+					a.ident = strings.clone(em)
+					changed = true
+				}
+			}
 		}
 		if has != a.has_login {a.has_login = has; changed = true}
 		if len(email) > 0 && email != a.name && !a.named {
@@ -246,6 +289,32 @@ accounts_write_json :: proc(sb: ^strings.Builder, s: ^Accounts_Store, for_client
 		strings.write_byte(sb, '}')
 	}
 	strings.write_byte(sb, ']')
+	if len(s.host_assigns) > 0 {
+		// Group by host into {"host": {"claude": "id", ...}}.
+		seen := make([dynamic]string, 0, len(s.host_assigns), context.temp_allocator)
+		for &ha in s.host_assigns {
+			dup := false
+			for sh in seen do if sh == ha.host { dup = true; break }
+			if !dup do append(&seen, ha.host)
+		}
+		strings.write_string(sb, ",\"host_accounts\":{")
+		for h, hi in seen {
+			if hi > 0 do strings.write_byte(sb, ',')
+			json_write_str(sb, h)
+			strings.write_string(sb, ":{")
+			pf := true
+			for &ha in s.host_assigns {
+				if ha.host != h || len(ha.account) == 0 do continue
+				if !pf do strings.write_byte(sb, ',')
+				pf = false
+				json_write_str(sb, provider_name(ha.provider))
+				strings.write_byte(sb, ':')
+				json_write_str(sb, ha.account)
+			}
+			strings.write_byte(sb, '}')
+		}
+		strings.write_byte(sb, '}')
+	}
 	if !for_clients && len(s.diri1_done) > 0 {
 		strings.write_string(sb, ",\"diri1_done\":[")
 		for d, i in s.diri1_done {
@@ -264,6 +333,11 @@ accounts_clear :: proc(s: ^Accounts_Store) {
 	clear(&s.accounts)
 	for d in s.diri1_done do delete(d)
 	clear(&s.diri1_done)
+	for &ha in s.host_assigns {
+		delete(ha.host)
+		delete(ha.account)
+	}
+	clear(&s.host_assigns)
 	for p in Agent_Provider {
 		delete(s.active[p])
 		s.active[p] = ""
@@ -305,6 +379,25 @@ accounts_parse_obj :: proc(s: ^Accounts_Store, root: json.Object) {
 	if dv, ok := root["diri1_done"]; ok {
 		if arr, is_a := dv.(json.Array); is_a {
 			for item in arr do if str, is_s := item.(json.String); is_s do append(&s.diri1_done, strings.clone(string(str)))
+		}
+	}
+	if hv, ok := root["host_accounts"]; ok {
+		if ho, is_o := hv.(json.Object); is_o {
+			for hname, pmap in ho {
+				if len(hname) == 0 || !remote_valid_target(hname) do continue
+				po, is_po := pmap.(json.Object)
+				if !is_po do continue
+				for pname, aid_v in po {
+					p, pok := acc_provider_from(pname)
+					aid, is_s := aid_v.(json.String)
+					if !pok || !is_s || len(aid) == 0 do continue
+					append(&s.host_assigns, Host_Account_Assign{
+						host     = strings.clone(hname),
+						provider = p,
+						account  = strings.clone(string(aid)),
+					})
+				}
+			}
 		}
 	}
 }
@@ -356,20 +449,53 @@ accounts_signin_cmd :: proc(s: ^Accounts_Store, a: ^Account) -> string {
 	replace_str(&a.store, "")
 	dir := accounts_own_slot_dir(s, a)
 	acc_mkdirs(dir)
-	#partial switch a.provider {
-	case .Claude:
-		if a.builtin do return "claude auth login"
-		return fmt.tprintf("env CLAUDE_SECURESTORAGE_CONFIG_DIR='%s' CLAUDE_CONFIG_DIR='%s' claude auth login", dir, dir)
-	case .Codex:
-		return fmt.tprintf("env CODEX_HOME='%s' codex login", dir)
+	if a.provider == .Claude && a.builtin do return "claude auth login"
+	return accounts_signin_text(a.provider, dir)
+}
+
+Signin_Shell :: enum {
+	Posix,
+	PowerShell, // 5.1 and 7: what shell_argv (paths.odin) starts on Windows
+}
+
+SIGNIN_SHELL :: Signin_Shell.PowerShell when ODIN_OS == .Windows else Signin_Shell.Posix
+
+// The line typed into the sign-in tab's shell: the agent's own login, pointed at `dir`. PowerShell has
+// no `env`, so there the variables are set around the login and put back, even after Ctrl+C.
+accounts_signin_text :: proc(p: Agent_Provider, dir: string, shell := SIGNIN_SHELL) -> string {
+	vars: [2]string
+	login: string
+	#partial switch p {
+	case .Claude: vars, login = {"CLAUDE_SECURESTORAGE_CONFIG_DIR", "CLAUDE_CONFIG_DIR"}, "claude auth login"
+	case .Codex:  vars, login = {"CODEX_HOME", ""}, "codex login"
+	case .Gemini: vars, login = {"HOME", shell == .PowerShell ? "USERPROFILE" : ""}, "agy login" // agy is a Go program: on Windows its home is USERPROFILE
+	case: return ""
 	}
-	return ""
+	if shell == .PowerShell {
+		q := strings.builder_make(context.temp_allocator)
+		for r in dir {
+			switch r {
+			case '\'', '\u2018', '\u2019', '\u201a', '\u201b': strings.write_rune(&q, r) // each of these ends a quoted string unless doubled
+			}
+			strings.write_rune(&q, r)
+		}
+		list := fmt.tprintf("$env:%s", vars[0])
+		set := list
+		if len(vars[1]) > 0 {
+			list = fmt.tprintf("$env:%s, $env:%s", vars[0], vars[1])
+			set = fmt.tprintf("$env:%s = $env:%s", vars[0], vars[1])
+		}
+		return strings.concatenate({"$was = ", list, "; try { ", set, " = '", strings.to_string(q), "'; ", login, " } finally { ", list, " = $was }"}, context.temp_allocator)
+	}
+	q, _ := strings.replace_all(dir, "'", `'\''`, context.temp_allocator)
+	if len(vars[1]) > 0 do return fmt.tprintf("env %s='%s' %s='%s' %s", vars[0], q, vars[1], q, login)
+	return fmt.tprintf("env %s='%s' %s", vars[0], q, login)
 }
 
 // A new account waiting for its sign-in. The first one also records the login in use now, so
 // there are two to choose from. Returns the account and the command its sign-in tab runs.
 accounts_add :: proc(s: ^Accounts_Store, p: Agent_Provider) -> (id: string, cmd: string, ok: bool) {
-	if p == .Gemini do return
+	if p == .Acp do return
 	home := accounts_home(s)
 	if accounts_count(s, p) == 0 {
 		#partial switch p {
@@ -387,23 +513,30 @@ accounts_add :: proc(s: ^Accounts_Store, p: Agent_Provider) -> (id: string, cmd:
 				}
 			}
 		case .Gemini:
+			// Keep the login agy uses now in a slot of its own.
+			if data, rok := acc_read_regular(fmt.tprintf("%s/.gemini/antigravity-cli/antigravity-oauth-token", home)); rok {
+				cur := acc_new(s, .Gemini, "Gemini account")
+				dir := accounts_slot_dir(s, cur)
+				acc_mkdirs(dir)
+				if acc_write_private(fmt.tprintf("%s/antigravity-oauth-token", dir), data) {
+					replace_str(&s.active[.Gemini], cur.id)
+				}
+			}
 		}
 	}
 	n := accounts_count(s, p) + 1
-	label := p == .Claude ? fmt.tprintf("Claude account %d", n) : fmt.tprintf("Codex account %d", n)
+	label: string
+	#partial switch p {
+	case .Claude: label = fmt.tprintf("Claude account %d", n)
+	case .Codex:  label = fmt.tprintf("Codex account %d", n)
+	case .Gemini: label = fmt.tprintf("Gemini account %d", n)
+	}
 	a := acc_new(s, p, label)
 	dir := accounts_slot_dir(s, a)
 	acc_mkdirs(dir)
 	_ = accounts_refresh(s)
 	_ = accounts_save(s)
-	#partial switch p {
-	case .Claude:
-		cmd = fmt.tprintf("env CLAUDE_SECURESTORAGE_CONFIG_DIR='%s' CLAUDE_CONFIG_DIR='%s' claude auth login", dir, dir)
-	case .Codex:
-		cmd = fmt.tprintf("env CODEX_HOME='%s' codex login", dir)
-	case .Gemini:
-	}
-	return a.id, cmd, true
+	return a.id, accounts_signin_text(p, dir), true
 }
 
 acc_provider_from :: proc(s: string) -> (Agent_Provider, bool) {
@@ -427,6 +560,7 @@ accounts_remove :: proc(s: ^Accounts_Store, id: string) -> bool {
 		was_active := s.active[p] == id
 		delete(a.id); delete(a.name); delete(a.ident); delete(a.store); delete(a.diri1_id)
 		ordered_remove(&s.accounts, i)
+		accounts_host_clear_account(s, id)
 		if was_active {
 			replace_str(&s.active[p], "")
 			for &b in s.accounts {
@@ -470,10 +604,95 @@ accounts_activate :: proc(s: ^Accounts_Store, to: ^Account) -> bool {
 			_ = acc_write_private(fmt.tprintf("%s/previous-auth.json", bdir), cur_data)
 		}
 		if !acc_write_private(live, src) do return false
+	} else if p == .Gemini {
+		home := accounts_home(s)
+		live := fmt.tprintf("%s/.gemini/antigravity-cli/antigravity-oauth-token", home)
+		cur_data, have_cur := acc_read_regular(live)
+		if from := accounts_find(s, s.active[.Gemini]); from != nil && from.id != to.id && have_cur {
+			em := accounts_gemini_email(cur_data)
+			if len(from.ident) == 0 || em == from.ident {
+				dir := accounts_own_slot_dir(s, from)
+				acc_mkdirs(dir)
+				_ = acc_write_private(fmt.tprintf("%s/antigravity-oauth-token", dir), cur_data)
+			}
+		}
+		src, ok := accounts_gemini_slot_token(s, to)
+		if !ok do return false
+		acc_mkdirs(fmt.tprintf("%s/.gemini/antigravity-cli", home))
+		if have_cur {
+			bdir := fmt.tprintf("%s/logins/gemini", s.dir)
+			acc_mkdirs(bdir)
+			_ = acc_write_private(fmt.tprintf("%s/previous-token", bdir), cur_data)
+		}
+		if !acc_write_private(live, src) do return false
 	}
 	replace_str(&s.active[p], to.id)
 	_ = accounts_save(s)
 	return true
+}
+
+// ── Per-host account assignments ─────────────────────────────────────────────
+
+// Assigned account for (host, p): "" = follow this Mac, HOST_ACCOUNT_OWN = host's own login, else account id.
+accounts_host_get :: proc(s: ^Accounts_Store, host: string, p: Agent_Provider) -> string {
+	for &ha in s.host_assigns {
+		if ha.host == host && ha.provider == p do return ha.account
+	}
+	return ""
+}
+
+accounts_host_set :: proc(s: ^Accounts_Store, host: string, p: Agent_Provider, id: string) -> bool {
+	if len(host) == 0 || !remote_valid_target(host) || p == .Acp do return false
+	if len(id) > 0 && id != HOST_ACCOUNT_OWN {
+		a := accounts_find(s, id)
+		if a == nil || a.provider != p do return false
+	}
+	for &ha, i in s.host_assigns {
+		if ha.host == host && ha.provider == p {
+			if len(id) == 0 {
+				delete(ha.host)
+				delete(ha.account)
+				ordered_remove(&s.host_assigns, i)
+			} else {
+				replace_str(&ha.account, id)
+			}
+			_ = accounts_save(s)
+			return true
+		}
+	}
+	if len(id) == 0 do return true
+	append(&s.host_assigns, Host_Account_Assign{
+		host     = strings.clone(host),
+		provider = p,
+		account  = strings.clone(id),
+	})
+	_ = accounts_save(s)
+	return true
+}
+
+accounts_host_clear_account :: proc(s: ^Accounts_Store, id: string) {
+	i := 0
+	for i < len(s.host_assigns) {
+		if s.host_assigns[i].account == id {
+			delete(s.host_assigns[i].host)
+			delete(s.host_assigns[i].account)
+			ordered_remove(&s.host_assigns, i)
+			continue
+		}
+		i += 1
+	}
+}
+
+// Hosts explicitly assigned to `id` (temp allocator).
+accounts_hosts_for_account :: proc(s: ^Accounts_Store, id: string, allocator := context.temp_allocator) -> []string {
+	out := make([dynamic]string, 0, 4, allocator)
+	for &ha in s.host_assigns {
+		if ha.account != id do continue
+		dup := false
+		for h in out do if h == ha.host { dup = true; break }
+		if !dup do append(&out, ha.host)
+	}
+	return out[:]
 }
 
 // The next account of `p` after `after` (in list order, wrapping) that has a login and no limit.
@@ -505,7 +724,7 @@ accounts_apply_argv :: proc(s: ^Accounts_Store, p: Agent_Provider, argv: ^[dynam
 // A turn on `account` hit its limit (reset 0 = unknown). Records it, and with rotation on picks the
 // account the session continues on. Returns that account's name.
 accounts_on_limit :: proc(s: ^Accounts_Store, p: Agent_Provider, account: string, reset, now: i64) -> (name: string, ok: bool) {
-	if !s.loaded || p == .Gemini || len(account) == 0 do return
+	if !s.loaded || p == .Acp || len(account) == 0 do return
 	a := accounts_find(s, account)
 	if a == nil do return
 	a.limited_until = reset > now ? reset : now + LIMIT_UNKNOWN_RETRY
@@ -606,6 +825,14 @@ accounts_daemon_handle_op :: proc(d: ^Daemon, client_fd: i32, op: string, obj: j
 		_ = accounts_remove(s, json_obj_str(obj, "id", ""))
 		accounts_daemon_broadcast(d)
 		return true
+	case "accounts_host_set":
+		host := strings.trim_space(json_obj_str(obj, "host", ""))
+		p, pok := acc_provider_from(json_obj_str(obj, "agent", ""))
+		id := strings.trim_space(json_obj_str(obj, "id", ""))
+		if pok && accounts_host_set(s, host, p, id) {
+			accounts_daemon_broadcast(d)
+		}
+		return true
 	}
 	return false
 }
@@ -695,4 +922,16 @@ accounts_client_refresh :: proc(c: ^Daemon_Client) {
 
 accounts_client_get :: proc(c: ^Daemon_Client) {
 	acc_send(c, "{\"op\":\"accounts_get\"}")
+}
+
+accounts_client_host_set :: proc(c: ^Daemon_Client, host: string, p: Agent_Provider, id: string) {
+	sb := strings.builder_make(context.temp_allocator)
+	strings.write_string(&sb, "{\"op\":\"accounts_host_set\",\"host\":")
+	json_write_str(&sb, host)
+	strings.write_string(&sb, ",\"agent\":")
+	json_write_str(&sb, provider_name(p))
+	strings.write_string(&sb, ",\"id\":")
+	json_write_str(&sb, id)
+	strings.write_byte(&sb, '}')
+	acc_send(c, strings.to_string(sb))
 }

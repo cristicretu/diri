@@ -122,6 +122,7 @@ page_enter :: proc(app: ^App_State) {
 		u.from = .Draft
 	}
 	save_current_scroll_positions(app)
+	thread_draft_leave(app) // thread_drafts.odin
 	home_draft_leave(app)
 	app.active_agent = -1
 	app.split_home_draft = 0
@@ -164,7 +165,8 @@ sched_page_leave :: proc(app: ^App_State) {
 	case .Split_Draft:
 		if si, pi := split_find_draft(app, u.from_draft); si >= 0 {
 			app.splits[si].focused = pi
-			app.split_home_draft = u.from_draft // its words are still in the composer
+			app.split_home_draft = u.from_draft
+			thread_draft_bind(app) // its words come back
 			app.beh.focused_id = ID_COMPOSER_INPUT
 		} else {
 			start_new_chat_home(app, u.from_group)
@@ -235,7 +237,7 @@ sched_page_draw :: proc(dl: ^Draw_List, app: ^App_State, sheet: Rect, top: f32, 
 	old := clip_push(dl, sheet)
 	defer dl.clip = old
 
-	live := !blocked && g_sched_list.d1_stage == .Closed && !sched_ed_popup_open()
+	live := !blocked && !sched_d1_asking() && !sched_ed_popup_open()
 	pad: f32 = sheet.w < 560 ? 20 : 32
 	w := min(SCHED_PAGE_W, sheet.w - pad * 2)
 	x := sheet.x + (sheet.w - w) * 0.5
@@ -287,10 +289,11 @@ sched_page_draw :: proc(dl: ^Draw_List, app: ^App_State, sheet: Rect, top: f32, 
 	// Content
 	u.in_head = false
 	vp := u.view_r
-	u.sa.offset = clamp(u.sa.offset, 0, max(0, u.sa.content_h - vp.h))
+	scroll_area_clamp(&u.sa, vp.h)
+	moving := scroll_area_step(&u.sa, vp.h, dt)
 	dl.clip = rect_intersect(old.w > 0 ? old : sheet, vp)
 	fade := scroll_fade_push(dl, vp, u.sa.offset, u.sa.content_h)
-	y := vp.y + 8 - u.sa.offset
+	y := vp.y + 8 - scroll_shown(&u.sa)
 	h: f32
 	a: bool
 	#partial switch u.page {
@@ -302,9 +305,10 @@ sched_page_draw :: proc(dl: ^Draw_List, app: ^App_State, sheet: Rect, top: f32, 
 	u.sa.content_h = h + 48
 	dl.fade = fade
 	dl.clip = sheet
+	anim |= moving
 	anim |= draw_overlay_scrollbar(dl, vp, &u.sa, mx, my, th, dt)
 	if u.page == .Edit do anim |= sched_ed_popup_draw(dl, app, sheet, th, mx, my, now, dt)
-	sched_d1_prompt_draw(dl, sheet, loc, th, mx, my) // sched_list.odin
+	sched_d1_prompt_draw(dl, sheet, loc, th, mx, my) // diri1_sched_ask.odin
 	return
 }
 
@@ -457,7 +461,7 @@ detail_draw :: proc(dl: ^Draw_List, app: ^App_State, si: int, x, y0, w: f32, vp:
 }
 
 sched_page_cursor :: proc(app: ^App_State, x, y: f32) -> Cursor_Kind {
-	if g_sched_list.d1_stage != .Closed do return .Arrow
+	if sched_d1_asking() do return .Arrow
 	if sched_ed_popup_open() do return .Arrow
 	h := sched_hit_at(x, y)
 	if h.act == .None do return .Arrow
@@ -484,19 +488,28 @@ global_key :: proc(ev: Event) -> bool {
 sched_event :: proc(app: ^App_State, ev: Event) -> bool {
 	u := &g_sched_ui
 	if ev.kind == .Mouse_Down && app.beh.overlay_count == 0 {
-		// Composer chip ✕: send as a normal message instead.
+		// Composer schedule chip: opt-in toggle. Clicking unarmed arms scheduling on Return;
+		// clicking ✕ or the armed chip disarms it so Return sends normally again.
 		if u.chip_x_r.w > 0 && rect_contains(u.chip_x_r, ev.x, ev.y) {
-			u.dismissed = u.det_hash
+			sched_composer_disarm()
+			app.beh.focused_id = ID_COMPOSER_INPUT
+			diri_os_request_render()
 			return true
 		}
-		if u.chip_r.w > 0 && rect_contains(u.chip_r, ev.x, ev.y) do return true
+		if u.chip_r.w > 0 && rect_contains(u.chip_r, ev.x, ev.y) {
+			if u.armed do sched_composer_disarm()
+			else do sched_composer_arm(app)
+			app.beh.focused_id = ID_COMPOSER_INPUT
+			diri_os_request_render()
+			return true
+		}
 	}
 	if !sched_page_active(app) do return false
 	if app.beh.overlay_count > 0 {
 		sched_ed_popup_close()
 		return false
 	}
-	if sched_d1_event(app, ev) do return true // sched_list.odin
+	if sched_d1_event(app, ev) do return true // diri1_sched_ask.odin
 	inside := rect_contains(u.sheet_r, ev.x, ev.y)
 
 	#partial switch ev.kind {
@@ -531,7 +544,7 @@ sched_event :: proc(app: ^App_State, ev: Event) -> bool {
 	case .Scroll:
 		if !inside do return false
 		if u.page == .Edit && sched_ed_wheel(ev) do return true
-		scroll_area_wheel(&u.sa, ev.dy, u.view_r.h)
+		scroll_area_wheel(&u.sa, ev.dy, u.view_r.h, ev.phase)
 		g_sched_list.keys = false
 		return true
 

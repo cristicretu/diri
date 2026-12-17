@@ -21,6 +21,7 @@ static int32_t g_face_n;
 static Style g_styles[16];
 static IDWriteTypography *g_tnum;
 static wchar_t g_term_font[256] = {0};
+static wchar_t g_code_font[256] = {0};
 static plat_mutex g_mu = PLAT_MUTEX_INIT;
 
 static bool start(void) {
@@ -36,6 +37,11 @@ static const wchar_t *family(int32_t style) {
         UINT32 idx = 0;
         BOOL have = FALSE;
         if (SUCCEEDED(g_fonts->FindFamilyName(g_term_font, &idx, &have)) && have) return g_term_font;
+    }
+    if (style == 3 && g_code_font[0]) {
+        UINT32 idx = 0;
+        BOOL have = FALSE;
+        if (SUCCEEDED(g_fonts->FindFamilyName(g_code_font, &idx, &have)) && have) return g_code_font;
     }
     const wchar_t *const *l = (style == 3 || style == 10) ? mono : style == 6 ? math : style == 7 ? serif : ui;
     for (const wchar_t *const *p = l; *p; p++) {
@@ -72,6 +78,17 @@ static Style *style_get(int32_t style) {
     }
     if (fam) fam->Release();
     return s;
+}
+
+static PLAT_THREAD_FN warm(void *) {
+    plat_lock(&g_mu);
+    style_get(0);
+    plat_unlock(&g_mu);
+    return PLAT_THREAD_END;
+}
+extern "C" void txt_warm(void) {
+    static bool asked;
+    if (!asked) { asked = true; plat_thread(warm, NULL); }
 }
 
 static bool same_face(IDWriteFontFace *a, IDWriteFontFace *b) {
@@ -255,24 +272,32 @@ extern "C" float txt_line_height(float pt, int32_t style) {
     return h > 0 ? h : pt * 1.33f;
 }
 
-extern "C" bool txt_set_terminal_font(const char *family_utf8) {
+static bool txt_set_style_font_dw(wchar_t *dst, int32_t style_idx, const char *family_utf8) {
     wchar_t next[256] = {0};
     if (family_utf8 && family_utf8[0]) {
         MultiByteToWideChar(CP_UTF8, 0, family_utf8, -1, next, 255);
         next[255] = 0;
     }
     plat_lock(&g_mu);
-    if (wcscmp(g_term_font, next) == 0) {
+    if (wcscmp(dst, next) == 0) {
         plat_unlock(&g_mu);
         return false;
     }
-    wcsncpy(g_term_font, next, 255);
-    g_term_font[255] = 0;
-    Style *s = &g_styles[10];
+    wcsncpy(dst, next, 255);
+    dst[255] = 0;
+    Style *s = &g_styles[style_idx];
     if (s->fmt) { s->fmt->Release(); s->fmt = NULL; }
     s->ready = false;
     plat_unlock(&g_mu);
     return true;
+}
+
+extern "C" bool txt_set_terminal_font(const char *family_utf8) {
+    return txt_set_style_font_dw(g_term_font, 10, family_utf8);
+}
+
+extern "C" bool txt_set_code_font(const char *family_utf8) {
+    return txt_set_style_font_dw(g_code_font, 3, family_utf8);
 }
 
 struct DwFontItem { char *name; bool mono; };

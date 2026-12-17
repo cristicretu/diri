@@ -46,17 +46,23 @@ Acp_Phase :: enum u8 {
 	New,     // session/new sent
 	Prompt,  // session/prompt sent: updates are the turn
 	Closing, // turn over, stdin closed
-	Set_Model, // session/set_model sent (Gemini, gemini_acp.odin)
-	Set_Mode,  // session/set_mode sent
+	Set_Model,  // session/set_model or session/set_config_option(model) sent
+	Set_Effort, // session/set_config_option(thought_level) sent
+	Set_Mode,   // session/set_mode sent
 }
 
 Acp_Tool :: struct {
 	id, kind, title, detail, path: string,
-	new_file: bool,
-	failed:   bool,
-	open:     bool,   // running
-	denied:   bool,   // the permission was refused (by the person, the mode, or the agent's check)
-	mcp_server, mcp_tool: string, // agy's call_mcp_tool: which server and tool it calls
+	old_text, new_text, output:    string,
+	line_start:                    i32,
+	new_file:                      bool,
+	failed:                        bool,
+	open:                          bool,   // running
+	denied:                        bool,   // the permission was refused (by the person, the mode, or the agent's check)
+	mcp_server, mcp_tool:          string, // agy's call_mcp_tool: which server and tool it calls
+	sub_launched:                  bool,   // emitted \x1eS subagent launch record
+	sub_settled:                   bool,   // emitted \x1eR subagent result record
+	sub_last_detail:               string, // last child activity emitted via \x1eC
 }
 
 Acp_Perm_Option :: struct {
@@ -105,6 +111,9 @@ Acp_Run :: struct {
 	set_model:      string, // sent as session/set_model before the prompt ("" = none)
 	model_way:      Acp_Model_Way,
 	model_option:   string, // .Config: the option set_model goes to
+	set_effort:     Effort_Level, // sent as session/set_config_option(thought_level) before the prompt (.Default = none)
+	effort_option:  string,       // configId reported by the agent for thought_level (e.g. "effort")
+	effort_avail:   Effort_Set,   // effort levels the agent reported for the active model
 	set_mode:       string, // sent as session/set_mode before the prompt ("" = none)
 	use_fresh:      bool,   // the prompt goes to a new session (fresh_prompt)
 	denied:         bool,   // a tool was refused this turn
@@ -123,7 +132,8 @@ acp_now_ms :: proc() -> i64 {
 @(private = "file")
 acp_tool_destroy :: proc(t: ^Acp_Tool) {
 	delete(t.id); delete(t.kind); delete(t.title); delete(t.detail); delete(t.path)
-	delete(t.mcp_server); delete(t.mcp_tool)
+	delete(t.old_text); delete(t.new_text); delete(t.output)
+	delete(t.mcp_server); delete(t.mcp_tool); delete(t.sub_last_detail)
 	t^ = {}
 }
 
@@ -145,7 +155,7 @@ acp_run_free :: proc(j: ^Daemon_Job) {
 	delete(r.agent); delete(r.cwd); delete(r.session_id); delete(r.load_sid)
 	delete(r.prompt); delete(r.fresh_prompt); delete(r.stop_reason); delete(r.error)
 	delete(r.mcp_exe); delete(r.mcp_sock); delete(r.mcp_cua); delete(r.mcp_shared)
-	delete(r.set_model); delete(r.model_option); delete(r.set_mode); delete(r.says)
+	delete(r.set_model); delete(r.model_option); delete(r.effort_option); delete(r.set_mode); delete(r.says)
 	delete(r.thought)
 	for &t in r.tools do acp_tool_destroy(&t)
 	delete(r.tools)
@@ -323,14 +333,17 @@ acp_mcp_servers :: proc(r: ^Acp_Run, thread_id: string) -> string {
 
 // Starts the handshake on a freshly spawned agent. `prompt` is the turn's prompt; `fresh_prompt`
 // (may be "") the one to use if the saved session cannot be loaded.
-acp_job_begin :: proc(d: ^Daemon, job: ^Daemon_Job, prompt, fresh_prompt, cwd: string) {
+acp_job_begin :: proc(d: ^Daemon, job: ^Daemon_Job, prompt, fresh_prompt, cwd: string, effort: Effort_Level = .Default) {
 	r := new(Acp_Run)
 	job.acp = r
 	r.thought_step = -1
 	r.provider = job.provider == .Gemini ? .Gemini : .Acp
 	agent, want := acp_model_split(job.model_id)
 	r.agent = strings.clone(agent)
-	if r.provider == .Acp do r.set_model = strings.clone(want)
+	if r.provider == .Acp {
+		r.set_model = strings.clone(want)
+		r.set_effort = effort
+	}
 	r.cwd = strings.clone(cwd)
 	r.prompt = strings.clone(prompt)
 	r.fresh_prompt = strings.clone(len(fresh_prompt) > 0 ? fresh_prompt : prompt)
@@ -477,6 +490,14 @@ acp_after_session :: proc(job: ^Daemon_Job) {
 		} else {
 			r.session_req_id = acp_request(job, "session/set_model", params(r, "modelId", r.set_model))
 		}
+	case r.phase < .Set_Effort && r.set_effort != .Default && len(r.effort_option) > 0 && r.set_effort in r.effort_avail:
+		r.phase = .Set_Effort
+		opt := fmt.tprintf(`%s,"configId":`, strings.trim_suffix(params(r, "value", effort_wire(r.set_effort)), "}"))
+		sb := strings.builder_make(context.temp_allocator)
+		strings.write_string(&sb, opt)
+		json_write_str(&sb, r.effort_option)
+		strings.write_byte(&sb, '}')
+		r.session_req_id = acp_request(job, "session/set_config_option", strings.to_string(sb))
 	case r.phase < .Set_Mode && len(r.set_mode) > 0:
 		r.phase = .Set_Mode
 		r.session_req_id = acp_request(job, "session/set_mode", params(r, "modeId", r.set_mode))
@@ -488,6 +509,19 @@ acp_after_session :: proc(job: ^Daemon_Job) {
 	}
 }
 
+@(private = "file")
+acp_take_effort :: proc(r: ^Acp_Run, res: json.Object, active_model: string, is_default: bool) {
+	if r.provider != .Acp do return
+	ec := acp_effort_choice(res)
+	delete(r.effort_option)
+	r.effort_option = strings.clone(ec.option)
+	r.effort_avail = ec.efforts
+	agent_id := strings.trim_prefix(r.agent, ACP_MODEL_PREFIX)
+	if len(active_model) > 0 || (is_default && ec.efforts != {}) {
+		acp_models_update_efforts(agent_id, active_model, ec.efforts, is_default = is_default)
+	}
+}
+
 // The session's answer names the models it can run. False: it can't run the one asked for.
 @(private = "file")
 acp_take_models :: proc(job: ^Daemon_Job, res: json.Object) -> bool {
@@ -495,6 +529,7 @@ acp_take_models :: proc(job: ^Daemon_Job, res: json.Object) -> bool {
 	if r.provider != .Acp do return true
 	c := acp_model_choice(res)
 	acp_models_keep(strings.trim_prefix(r.agent, ACP_MODEL_PREFIX), c.models[:])
+	acp_take_effort(r, res, c.current, is_default = r.use_fresh && len(r.set_model) == 0)
 	if len(r.set_model) == 0 do return true
 	if c.way == .None && r.use_fresh { // a session it loaded may simply not repeat them
 		acp_fail(job, fmt.tprintf("%s has no choice of models here. Pick %s on its own.", acp_agent_name(r), acp_agent_name(r)))
@@ -651,6 +686,11 @@ acp_on_response :: proc(d: ^Daemon, job: ^Daemon_Job, id: int, obj: json.Object)
 			acp_fail(job, fmt.tprintf("%s can't use %s: %s", acp_agent_name(r), r.set_model, acp_error_text(r, eo)))
 			return
 		}
+		// Switching model may expose that model's thought_level configOption (e.g. OpenCode).
+		acp_take_effort(r, res, r.set_model, is_default = false)
+		acp_after_session(job)
+	case id == r.session_req_id && r.phase == .Set_Effort:
+		// Non-fatal if an agent rejects an effort option; still send the prompt.
 		acp_after_session(job)
 	case id == r.session_req_id && r.phase == .Set_Mode:
 		if is_err {
@@ -839,16 +879,33 @@ acp_tool_merge :: proc(t: ^Acp_Tool, o: json.Object) {
 		}
 	}
 	if locs, ok := acp_arr(o, "locations"); ok && len(locs) > 0 {
-		if lo, is_o := locs[0].(json.Object); is_o do acp_set(&t.path, json_obj_str(lo, "path", ""))
+		if lo, is_o := locs[0].(json.Object); is_o {
+			acp_set(&t.path, json_obj_str(lo, "path", ""))
+			if ln := json_obj_int(lo, "line", 0); ln > 0 do t.line_start = i32(ln)
+		}
+	}
+	if out_s, ok := o["rawOutput"].(json.String); ok && len(out_s) > 0 {
+		cleaned, _, _, _ := tool_output_clean(out_s, context.temp_allocator)
+		acp_set(&t.output, cleaned)
 	}
 	if content, ok := acp_arr(o, "content"); ok {
 		for cv in content {
 			co, is_o := cv.(json.Object)
-			if !is_o || json_obj_str(co, "type", "") != "diff" do continue
-			acp_set(&t.path, json_obj_str(co, "path", ""))
-			old_v, has_old := co["oldText"]
-			_, is_null := old_v.(json.Null)
-			t.new_file = !has_old || is_null
+			if !is_o do continue
+			ct := json_obj_str(co, "type", "")
+			if ct == "diff" {
+				acp_set(&t.path, json_obj_str(co, "path", ""))
+				old_v, has_old := co["oldText"]
+				_, is_null := old_v.(json.Null)
+				t.new_file = !has_old || is_null
+				if os_s, is_s := old_v.(json.String); is_s do acp_set(&t.old_text, os_s)
+				if ns_s := json_obj_str(co, "newText", ""); len(ns_s) > 0 do acp_set(&t.new_text, ns_s)
+			} else if ct == "content" || ct == "text" {
+				if txt := acp_text_of(co); len(txt) > 0 {
+					cleaned, _, _, _ := tool_output_clean(txt, context.temp_allocator)
+					acp_set(&t.output, cleaned)
+				}
+			}
 		}
 	}
 }
@@ -1011,10 +1068,80 @@ acp_on_update :: proc(d: ^Daemon, job: ^Daemon_Job, upd: json.Object, line: stri
 		if r.provider == .Gemini && kind == "tool_call" do gemini_model_replied(d, r, th)
 		t := acp_tool_find(r, id)
 		acp_tool_merge(t, upd)
-		if r.provider == .Gemini && strings.contains(t.title, "invoke_subagent") do r.spawned = true
+		is_sub := t.kind == "subagent" || t.mcp_tool == "invoke_subagent" || strings.contains(t.title, "invoke_subagent")
+		if r.provider == .Gemini && is_sub do r.spawned = true
 		job.had_tool_steps = true
 		if len(msg.text) > 0 do daemon_demote_text_into_steps(d, th, job, msg)
-		daemon_record_or_upgrade_tool_step(d, th, job, msg, Stream_Tool_Use{id = id, label = acp_tool_label(t), meta = {kind = acp_kind_step_kind(t.kind)}})
+		if is_sub {
+			if !t.sub_launched {
+				t.sub_launched = true
+				role := "subagent"
+				desc := t.title
+				if ri, has_ri := upd["rawInput"].(json.Object); has_ri {
+					if rr := json_obj_str(ri, "Role", ""); len(rr) > 0 do role = rr
+					else if rr2 := json_obj_str(ri, "role", ""); len(rr2) > 0 do role = rr2
+					else if rr3 := json_obj_str(ri, "TypeName", ""); len(rr3) > 0 do role = rr3
+					if dp := json_obj_str(ri, "Prompt", ""); len(dp) > 0 do desc = dp
+					else if dp2 := json_obj_str(ri, "prompt", ""); len(dp2) > 0 do desc = dp2
+					else if dp3 := json_obj_str(ri, "description", ""); len(dp3) > 0 do desc = dp3
+				}
+				desc = strings.trim_space(desc)
+				if nl := strings.index_byte(desc, '\n'); nl >= 0 do desc = strings.trim_space(desc[:nl])
+				if len(desc) > 160 do desc = desc[:160]
+				if len(desc) == 0 do desc = "Subagent task"
+				rec := subagent_make_record('S', {t.id, fmt.tprintf("%d", diri_now_unix()), "0", role, desc}, context.temp_allocator)
+				if msg_step_append(msg, rec, {}) {
+					daemon_broadcast_step(d, th.id, job.msg_idx, rec)
+				}
+			}
+			if t.open && len(t.detail) > 0 && t.detail != t.sub_last_detail {
+				delete(t.sub_last_detail)
+				t.sub_last_detail = strings.clone(t.detail)
+				rec := subagent_make_record('C', {t.id, "", t.detail}, context.temp_allocator)
+				if msg_step_append(msg, rec, {}) {
+					daemon_broadcast_step(d, th.id, job.msg_idx, rec)
+				}
+			}
+			if !t.open && !t.sub_settled {
+				t.sub_settled = true
+				status := t.denied ? "stopped" : (t.failed ? "failed" : "done")
+				rec := subagent_make_record('R', {t.id, status, "0", strings.trim_space(t.output)}, context.temp_allocator)
+				if msg_step_append(msg, rec, {}) {
+					daemon_broadcast_step(d, th.id, job.msg_idx, rec)
+				}
+			}
+			return
+		}
+		tmeta := Step_Meta{kind = acp_kind_step_kind(t.kind)}
+		if t.denied do tmeta.status = .Denied
+		else if t.failed do tmeta.status = .Failed
+		else if t.open do tmeta.status = .Running
+		else do tmeta.status = .Done
+		if tmeta.kind == .Edit && (len(t.old_text) > 0 || len(t.new_text) > 0) {
+			a, dd := wl_edit_counts(t.old_text, t.new_text)
+			tmeta.add, tmeta.del = i32(a), i32(dd)
+		}
+		tdet := Tool_Detail{
+			tool_id    = t.id,
+			tool_name  = len(t.mcp_tool) > 0 ? t.mcp_tool : t.kind,
+			kind       = tmeta.kind,
+			status     = tmeta.status,
+			command    = t.detail,
+			file_path  = t.path,
+			line_start = t.line_start,
+			old_text   = t.old_text,
+			new_text   = t.new_text,
+			output     = t.output,
+			add        = tmeta.add,
+			del        = tmeta.del,
+		}
+		daemon_record_or_upgrade_tool_step(d, th, job, msg, Stream_Tool_Use{
+			id         = id,
+			label      = acp_tool_label(t),
+			meta       = tmeta,
+			detail     = tdet,
+			has_detail = tool_detail_has_body(tdet),
+		})
 
 	case "plan":
 		agent_events_ingest_daemon(d, th.id, .Acp, line) // todos card (agent_events.odin)
