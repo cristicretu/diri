@@ -2481,6 +2481,8 @@ void diri_os_lens_prepare(void) { diri_lens_prepare(g_device); }
     double _last_drain_ms;
     double _last_frame_ms;
     NSString *_marked_text;
+    NSRange _marked_selected_range;
+    float _last_ime_rect[4];
     BOOL _handled_ime_text;
     BOOL _ime_passed_command; // the input method committed text and then asked for the key's own command
     BOOL _hidden_tick_pending; // window off screen: run app_frame without presenting
@@ -2520,6 +2522,7 @@ void diri_os_lens_prepare(void) { diri_lens_prepare(g_device); }
         self.layer = _layer;
         _last_frame_ms = now_ms();
         _marked_text = @"";
+        _marked_selected_range = NSMakeRange(0, 0);
         NSTrackingArea *ta = [[NSTrackingArea alloc]
             initWithRect:NSZeroRect
                  options:(NSTrackingMouseMoved | NSTrackingMouseEnteredAndExited | NSTrackingActiveInKeyWindow | NSTrackingInVisibleRect)
@@ -3083,6 +3086,53 @@ static NSPoint g_middle_down;
     return [super performKeyEquivalent:e];
 }
 
+static size_t clamp_utf8_prefix(const char *s, size_t len, size_t max_bytes) {
+    if (!s || len == 0 || max_bytes == 0) return 0;
+    if (len <= max_bytes) return len;
+    size_t n = max_bytes;
+    // Step back past any UTF-8 continuation bytes so we never split a multi-byte codepoint.
+    while (n > 0 && ((unsigned char)s[n] & 0xC0) == 0x80) n--;
+    return n;
+}
+
+static bool is_macos_function_pua(NSString *s) {
+    if (s.length == 0) return false;
+    unichar c = [s characterAtIndex:0];
+    return c >= 0xF700 && c <= 0xF8FF;
+}
+
+// Whether keyDown: should forward the raw key after giving the macOS input method a turn.
+// Never leak raw keys while composing or after an IME consumed/ended a composition (candidate
+// paging with -/=/Tab/arrows, Pinyin Enter/Space/1-9 commit, Esc cancel).
+// Exception: Korean commits a syllable on Enter/Esc/Tab/arrow and then passes the control key
+// through doCommandBySelector: once _marked_text is empty.
+static bool ime_should_forward_key(
+    bool route_to_ime, bool was_marked, bool now_marked,
+    bool handled_ime_text, bool ic_handled, bool ime_passed_command,
+    bool is_control_key
+) {
+    if (!route_to_ime) return true;
+    if (now_marked) return false;
+    if (ime_passed_command && is_control_key) return true;
+    return !was_marked && !handled_ime_text && !ic_handled;
+}
+
+- (void)pushUtf8TextEvents:(const char *)utf8 mods:(uint32_t)mods phase:(int32_t)phase {
+    if (!utf8) return;
+    size_t total = strlen(utf8);
+    size_t off = 0;
+    size_t cap = sizeof(((DiriEvent *)0)->text) - 1;
+    while (off < total) {
+        size_t chunk = clamp_utf8_prefix(utf8 + off, total - off, cap);
+        if (chunk == 0) chunk = (total - off < cap) ? (total - off) : cap;
+        DiriEvent ev = { .kind = DIRI_EV_TEXT, .mods = mods, .phase = phase };
+        memcpy(ev.text, utf8 + off, chunk);
+        ev.text_len = (int32_t)chunk;
+        [self pushEvent:ev];
+        off += chunk;
+    }
+}
+
 - (void)keyDown:(NSEvent *)e {
     double t0 = now_ms();
     _last_input_ms = t0; // a terminal's echo is data: render it at the full rate, not 60 Hz
@@ -3110,16 +3160,25 @@ static NSPoint g_middle_down;
     // When idle, let IME handle all printable keys (including 'a', 'k', 'l', 'space'!) while routing
     // control/navigation keys and Cmd/Ctrl shortcuts directly to our app.
     if (has_cmd_or_ctrl) [self commitComposition];
+    BOOL was_marked = (_marked_text.length > 0);
     _handled_ime_text = NO;
     _ime_passed_command = NO;
-    BOOL route_to_ime = !has_cmd_or_ctrl && (_marked_text.length > 0 || !is_control_key);
+    BOOL route_to_ime = !has_cmd_or_ctrl && (was_marked || !is_control_key);
+    BOOL ic_handled = NO;
     if (route_to_ime) {
-        [self interpretKeyEvents:@[e]];
+        NSTextInputContext *ic = self.inputContext;
+        if (ic) {
+            ic_handled = [ic handleEvent:e];
+        } else {
+            [self interpretKeyEvents:@[e]];
+        }
     }
-    // Korean commits the syllable on Enter, Esc, Tab or an arrow and then passes the key on through
-    // doCommandBySelector:, so the key still has to reach the app after the committed text.
-    // Pinyin and kana consume Enter to commit and never pass it on.
-    BOOL send_key = !_handled_ime_text || (_ime_passed_command && _marked_text.length == 0 && is_control_key);
+    BOOL now_marked = (_marked_text.length > 0);
+    BOOL send_key = ime_should_forward_key(
+        route_to_ime, was_marked, now_marked,
+        _handled_ime_text, ic_handled, _ime_passed_command,
+        is_control_key
+    );
     if (send_key) {
         if (is_control_key || has_cmd_or_ctrl) {
             DiriEvent ev = { .kind = DIRI_EV_KEY_DOWN, .key = key, .mods = mods, .phase = key_phase_of(e) };
@@ -3128,58 +3187,70 @@ static NSPoint g_middle_down;
             if (raw_chars.length > 0) {
                 const char *u = [raw_chars UTF8String];
                 if (u) {
-                    size_t n = strlen(u);
-                    if (n > sizeof(ev.text) - 1) n = sizeof(ev.text) - 1;
+                    size_t n = clamp_utf8_prefix(u, strlen(u), sizeof(ev.text) - 1);
                     memcpy(ev.text, u, n);
                     ev.text_len = (int32_t)n;
                 }
             }
             [self pushEvent:ev];
-        } else if (e.characters.length > 0) {
+        } else if (e.characters.length > 0 && !is_macos_function_pua(e.characters)) {
             const char *utf8 = [e.characters UTF8String];
             if (utf8 && (unsigned char)utf8[0] >= 0x20) {
-                DiriEvent ev = { .kind = DIRI_EV_TEXT, .mods = mods, .phase = e.isARepeat ? DIRI_KEY_PHASE_REPEAT : 0 };
-                size_t n = strlen(utf8);
-                if (n > sizeof(ev.text) - 1) n = sizeof(ev.text) - 1;
-                memcpy(ev.text, utf8, n);
-                ev.text_len = (int32_t)n;
-                [self pushEvent:ev];
+                [self pushUtf8TextEvents:utf8 mods:mods phase:(e.isARepeat ? DIRI_KEY_PHASE_REPEAT : 0)];
             }
         }
     }
     [self renderNow:t0];
 }
 
-// ── NSTextInputClient (Native macOS IME for Chinese Pinyin & Spanish dead keys) ──
+// ── NSTextInputClient (Native macOS IME for Chinese Pinyin, Korean, Japanese & dead keys) ──
 - (void)insertText:(id)string replacementRange:(NSRange)replacementRange {
     (void)replacementRange;
     NSString *s = [string isKindOfClass:[NSAttributedString class]] ? [(NSAttributedString *)string string] : (NSString *)string;
+    BOOL had_marked = (_marked_text.length > 0);
     _marked_text = @"";
+    _marked_selected_range = NSMakeRange(0, 0);
+    _handled_ime_text = YES;
     if (s.length > 0) {
         const char *utf8 = [s UTF8String];
         NSEvent *from = NSApp.currentEvent;
-        DiriEvent ev = { .kind = DIRI_EV_TEXT, .phase = from.type == NSEventTypeKeyDown && from.isARepeat ? DIRI_KEY_PHASE_REPEAT : 0 };
-        size_t n = strlen(utf8);
-        if (n > sizeof(ev.text) - 1) n = sizeof(ev.text) - 1;
-        memcpy(ev.text, utf8, n);
-        ev.text_len = (int32_t)n;
+        int32_t phase = from.type == NSEventTypeKeyDown && from.isARepeat ? DIRI_KEY_PHASE_REPEAT : 0;
+        [self pushUtf8TextEvents:utf8 mods:0 phase:phase];
+    } else if (had_marked) {
+        DiriEvent ev = { .kind = DIRI_EV_IME_MARKED, .text_len = 0 };
         [self pushEvent:ev];
-        _handled_ime_text = YES;
     }
+    [self.inputContext invalidateCharacterCoordinates];
 }
 
 - (void)setMarkedText:(id)string selectedRange:(NSRange)selectedRange replacementRange:(NSRange)replacementRange {
-    (void)selectedRange; (void)replacementRange;
     NSString *s = [string isKindOfClass:[NSAttributedString class]] ? [(NSAttributedString *)string string] : (NSString *)string;
-    _marked_text = s ?: @"";
+    s = s ?: @"";
+    if (replacementRange.location != NSNotFound && _marked_text.length > 0) {
+        NSUInteger loc = replacementRange.location <= _marked_text.length ? replacementRange.location : _marked_text.length;
+        NSUInteger max_len = _marked_text.length - loc;
+        NSUInteger len = replacementRange.length <= max_len ? replacementRange.length : max_len;
+        _marked_text = [_marked_text stringByReplacingCharactersInRange:NSMakeRange(loc, len) withString:s];
+    } else {
+        _marked_text = s;
+    }
+    if (_marked_text.length > 0) {
+        NSUInteger sel_loc = selectedRange.location == NSNotFound ? _marked_text.length : selectedRange.location;
+        if (sel_loc > _marked_text.length) sel_loc = _marked_text.length;
+        NSUInteger sel_len = selectedRange.location == NSNotFound ? 0 : selectedRange.length;
+        if (sel_loc + sel_len > _marked_text.length) sel_len = _marked_text.length - sel_loc;
+        _marked_selected_range = NSMakeRange(sel_loc, sel_len);
+    } else {
+        _marked_selected_range = NSMakeRange(0, 0);
+    }
     const char *utf8 = [_marked_text UTF8String];
     DiriEvent ev = { .kind = DIRI_EV_IME_MARKED };
-    size_t n = utf8 ? strlen(utf8) : 0;
-    if (n > sizeof(ev.text) - 1) n = sizeof(ev.text) - 1;
+    size_t n = utf8 ? clamp_utf8_prefix(utf8, strlen(utf8), sizeof(ev.text) - 1) : 0;
     if (n > 0) memcpy(ev.text, utf8, n);
     ev.text_len = (int32_t)n;
     [self pushEvent:ev];
     _handled_ime_text = YES;
+    [self.inputContext invalidateCharacterCoordinates];
 }
 
 // A shortcut or a click acts on the text before it, so an unfinished composition is committed first.
@@ -3189,6 +3260,7 @@ static NSPoint g_middle_down;
     if (_marked_text.length == 0) return;
     NSString *s = _marked_text;
     _marked_text = @"";
+    _marked_selected_range = NSMakeRange(0, 0);
     [self.inputContext discardMarkedText]; // the input method starts over instead of committing it again
     [self insertText:s replacementRange:NSMakeRange(NSNotFound, 0)];
     [self requestInputFrame];
@@ -3196,14 +3268,27 @@ static NSPoint g_middle_down;
 
 - (void)unmarkText {
     _marked_text = @"";
+    _marked_selected_range = NSMakeRange(0, 0);
     DiriEvent ev = { .kind = DIRI_EV_IME_MARKED, .text_len = 0 };
     [self pushEvent:ev];
+    _handled_ime_text = YES;
+    [self.inputContext invalidateCharacterCoordinates];
 }
 
-- (NSRange)selectedRange { return NSMakeRange(NSNotFound, 0); }
+// Never return NSNotFound: Apple Pinyin / Sogou / WeType / Rime query selectedRange between
+// consecutive keystrokes and auto-commit or break composition if it reports NSNotFound.
+- (NSRange)selectedRange {
+    return _marked_text.length > 0 ? _marked_selected_range : NSMakeRange(0, 0);
+}
 - (NSRange)markedRange { return _marked_text.length > 0 ? NSMakeRange(0, _marked_text.length) : NSMakeRange(NSNotFound, 0); }
 - (BOOL)hasMarkedText { return _marked_text.length > 0; }
-- (NSAttributedString *)attributedSubstringForProposedRange:(NSRange)range actualRange:(NSRangePointer)actualRange { (void)range; (void)actualRange; return nil; }
+- (NSAttributedString *)attributedSubstringForProposedRange:(NSRange)range actualRange:(NSRangePointer)actualRange {
+    if (_marked_text.length == 0) return nil;
+    NSRange clipped = NSIntersectionRange(range, NSMakeRange(0, _marked_text.length));
+    if (clipped.length == 0) return nil;
+    if (actualRange) *actualRange = clipped;
+    return [[NSAttributedString alloc] initWithString:[_marked_text substringWithRange:clipped]];
+}
 - (NSArray<NSAttributedStringKey> *)validAttributesForMarkedText { return @[]; }
 - (NSUInteger)characterIndexForPoint:(NSPoint)point { (void)point; return 0; }
 - (void)doCommandBySelector:(SEL)selector {
@@ -3284,6 +3369,12 @@ static void wb_start(void);
         bg, &dark, g_ime_rect
     );
     g_frame_depth--;
+    if (_marked_text.length > 0 && memcmp(_last_ime_rect, g_ime_rect, sizeof(_last_ime_rect)) != 0) {
+        memcpy(_last_ime_rect, g_ime_rect, sizeof(_last_ime_rect));
+        [self.inputContext invalidateCharacterCoordinates];
+    } else {
+        memcpy(_last_ime_rect, g_ime_rect, sizeof(_last_ime_rect));
+    }
     double t_app1 = now_ms();
     // The glyph atlas filled up and started over mid-frame: what was drawn before that points at
     // wiped glyphs. Draw once more; not again, in case one screen alone overfills it.
