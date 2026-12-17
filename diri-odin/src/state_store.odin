@@ -47,9 +47,100 @@ provider_name :: proc(p: Agent_Provider) -> string {
 	return "claude"
 }
 
+// state.json and the app name providers with provider_name; "" = none has answered yet.
+provider_from_name :: proc(s: string) -> (Agent_Provider, bool) {
+	switch s {
+	case "claude": return .Claude, true
+	case "codex":  return .Codex, true
+	case "gemini": return .Gemini, true
+	case "acp":    return .Acp, true
+	}
+	return .Claude, false
+}
+
+provider_parse :: proc(s: string) -> Maybe(Agent_Provider) {
+	if p, ok := provider_from_name(s); ok do return p
+	return nil
+}
+
+provider_wire :: proc(p: Maybe(Agent_Provider)) -> string {
+	if v, ok := p.?; ok do return provider_name(v)
+	return ""
+}
+
+Thread_Kind :: enum u8 {
+	Unset, // sent from the composer; the key is left out of state.json
+	Chat,  // opened by an agent, a tag or a branch
+	Other, // a kind this version doesn't know: kept out of the lists of chats
+}
+
+thread_kind_parse :: proc(s: string) -> Thread_Kind {
+	switch s {
+	case "":     return .Unset
+	case "chat": return .Chat
+	}
+	return .Other
+}
+
+thread_kind_wire :: proc(k: Thread_Kind) -> string {
+	switch k {
+	case .Unset: return ""
+	case .Chat:  return "chat"
+	case .Other: return "other"
+	}
+	return ""
+}
+
+// Where a reply an agent drafted goes (events.odin).
+Outbound_Action :: enum u8 {
+	Webhook_Post, // also anything unnamed or unknown
+	Slack_Reply,
+	Github_Comment,
+	Linear_Comment,
+}
+
+@(rodata)
+OUTBOUND_ACTION_WIRE := [Outbound_Action]string {
+	.Webhook_Post   = "webhook_post",
+	.Slack_Reply    = "slack_reply",
+	.Github_Comment = "github_comment",
+	.Linear_Comment = "linear_comment",
+}
+
+outbound_action_parse :: proc(s: string) -> Outbound_Action {
+	for w, a in OUTBOUND_ACTION_WIRE do if w == s do return a
+	return .Webhook_Post
+}
+
 Followup_Mode :: enum {
 	Queue, // Default: Enter queues while running, ⌘Enter steers!
 	Steer, // Enter steers immediately while running, ⌘Enter queues!
+}
+
+// What ⌘Enter does: the opposite of plain Enter.
+followup_other :: proc(m: Followup_Mode) -> Followup_Mode {
+	switch m {
+	case .Queue: return .Steer
+	case .Steer: return .Queue
+	}
+	return .Queue
+}
+
+// A send's "mode". nil = follow the setting; the key is then left out, or says "auto".
+send_mode_wire :: proc(m: Followup_Mode) -> string {
+	switch m {
+	case .Queue: return "queue"
+	case .Steer: return "steer"
+	}
+	return "queue"
+}
+
+send_mode_parse :: proc(s: string) -> Maybe(Followup_Mode) {
+	switch s {
+	case "queue": return .Queue
+	case "steer": return .Steer
+	}
+	return nil
 }
 
 Store_Prefs :: struct {
@@ -203,7 +294,7 @@ Pending_Approval :: struct {
 	id:               string,
 	thread_id:        string,
 	source_name:      string,
-	action_kind:      string, // "slack_reply", "github_comment", "linear_comment", "webhook_post"
+	action_kind:      Outbound_Action,
 	target_label:     string,
 	channel_or_url:   string,
 	thread_ts_or_ref: string,
@@ -217,7 +308,6 @@ pending_approval_destroy :: proc(a: ^Pending_Approval) {
 	delete(a.id)
 	delete(a.thread_id)
 	delete(a.source_name)
-	delete(a.action_kind)
 	delete(a.target_label)
 	delete(a.channel_or_url)
 	delete(a.thread_ts_or_ref)
@@ -231,7 +321,7 @@ pending_approval_clone :: proc(a: ^Pending_Approval, allocator := context.alloca
 		id               = strings.clone(a.id, allocator),
 		thread_id        = strings.clone(a.thread_id, allocator),
 		source_name      = strings.clone(a.source_name, allocator),
-		action_kind      = strings.clone(a.action_kind, allocator),
+		action_kind      = a.action_kind,
 		target_label     = strings.clone(a.target_label, allocator),
 		channel_or_url   = strings.clone(a.channel_or_url, allocator),
 		thread_ts_or_ref = strings.clone(a.thread_ts_or_ref, allocator),
@@ -245,13 +335,13 @@ pending_approval_clone :: proc(a: ^Pending_Approval, allocator := context.alloca
 Store_Thread :: struct {
 	id:                      string,
 	parent_id:               string,
-	kind:                    string,
+	kind:                    Thread_Kind,
 	group_idx:               int,
 	title:                   string,
 	cwd:                     string,
 	model_id:                string,
 	extra_args:              string, // optional per-session/per-schedule CLI launch arguments
-	last_provider:           string,
+	last_provider:           Maybe(Agent_Provider),
 	claude_sid:              string,
 	codex_sid:               string,
 	suggestion:              string, // client only, for the last completed reply
@@ -374,12 +464,10 @@ store_message_destroy :: proc(m: ^Store_Message) {
 store_thread_destroy :: proc(t: ^Store_Thread) {
 	delete(t.id)
 	delete(t.parent_id)
-	delete(t.kind)
 	delete(t.title)
 	delete(t.cwd)
 	delete(t.model_id)
 	delete(t.extra_args)
-	delete(t.last_provider)
 	delete(t.claude_sid)
 	delete(t.codex_sid)
 	delete(t.suggestion)
@@ -658,9 +746,9 @@ store_state_write_json :: proc(sb: ^strings.Builder, s: ^Store_State, include_ru
 			strings.write_string(sb, ",\"parent_id\":")
 			json_write_str(sb, t.parent_id)
 		}
-		if len(t.kind) > 0 {
+		if t.kind != .Unset {
 			strings.write_string(sb, ",\"kind\":")
-			json_write_str(sb, t.kind)
+			json_write_str(sb, thread_kind_wire(t.kind))
 		}
 		fmt.sbprintf(sb, ",\"group_idx\":%d", t.group_idx)
 		strings.write_string(sb, ",\"title\":")
@@ -674,7 +762,7 @@ store_state_write_json :: proc(sb: ^strings.Builder, s: ^Store_State, include_ru
 			json_write_str(sb, t.extra_args)
 		}
 		strings.write_string(sb, ",\"last_provider\":")
-		json_write_str(sb, t.last_provider)
+		json_write_str(sb, provider_wire(t.last_provider))
 		strings.write_string(sb, ",\"claude_sid\":")
 		json_write_str(sb, t.claude_sid)
 		strings.write_string(sb, ",\"codex_sid\":")
@@ -811,7 +899,7 @@ store_state_write_json :: proc(sb: ^strings.Builder, s: ^Store_State, include_ru
 			strings.write_string(sb, ",\"source_name\":")
 			json_write_str(sb, pa.source_name)
 			strings.write_string(sb, ",\"action_kind\":")
-			json_write_str(sb, pa.action_kind)
+			json_write_str(sb, OUTBOUND_ACTION_WIRE[pa.action_kind])
 			strings.write_string(sb, ",\"target_label\":")
 			json_write_str(sb, pa.target_label)
 			strings.write_string(sb, ",\"channel_or_url\":")
@@ -1015,13 +1103,13 @@ store_state_parse_obj :: proc(root: json.Object, out: ^Store_State) -> bool {
 					th := Store_Thread{
 						id            = strings.clone(json_obj_str(tobj, "id", "")),
 						parent_id     = strings.clone(json_obj_str(tobj, "parent_id", "")),
-						kind          = strings.clone(json_obj_str(tobj, "kind", "")),
+						kind          = thread_kind_parse(json_obj_str(tobj, "kind", "")),
 						group_idx     = json_obj_int(tobj, "group_idx", 0),
 						title         = strings.clone(json_obj_str(tobj, "title", "")),
 						cwd           = strings.clone(json_obj_str(tobj, "cwd", "")),
 						model_id      = strings.clone(json_obj_str(tobj, "model_id", DEFAULT_MODEL_ID)),
 						extra_args    = strings.clone(json_obj_str(tobj, "extra_args", "")),
-						last_provider = strings.clone(json_obj_str(tobj, "last_provider", "")),
+						last_provider = provider_parse(json_obj_str(tobj, "last_provider", "")),
 						claude_sid    = strings.clone(json_obj_str(tobj, "claude_sid", "")),
 						codex_sid     = strings.clone(json_obj_str(tobj, "codex_sid", "")),
 						gemini_sid    = strings.clone(json_obj_str(tobj, "gemini_sid", "")),
@@ -1118,7 +1206,7 @@ store_state_parse_obj :: proc(root: json.Object, out: ^Store_State) -> bool {
 						id               = strings.clone(json_obj_str(pao, "id", "")),
 						thread_id        = strings.clone(json_obj_str(pao, "thread_id", "")),
 						source_name      = strings.clone(json_obj_str(pao, "source_name", "")),
-						action_kind      = strings.clone(json_obj_str(pao, "action_kind", "")),
+						action_kind      = outbound_action_parse(json_obj_str(pao, "action_kind", "")),
 						target_label     = strings.clone(json_obj_str(pao, "target_label", "")),
 						channel_or_url   = strings.clone(json_obj_str(pao, "channel_or_url", "")),
 						thread_ts_or_ref = strings.clone(json_obj_str(pao, "thread_ts_or_ref", "")),
@@ -1184,7 +1272,7 @@ test_state_store_roundtrip_and_atomic_save :: proc(t: ^testing.T) {
 		group_idx     = 0,
 		title         = strings.clone("Refactor \"quote\"\nnewline"),
 		model_id      = strings.clone("claude-haiku-4-5"),
-		last_provider = strings.clone("claude"),
+		last_provider = .Claude,
 		claude_sid    = strings.clone("sid-claude-abc"),
 		gemini_sid    = strings.clone("sid-gem-xyz"),
 		running       = true,

@@ -409,9 +409,7 @@ daemon_client_apply_line :: proc(c: ^Daemon_Client, line: string) -> bool {
 			if s := json_obj_str(obj, "gemini_sid", ""); len(s) > 0 {
 				delete(th.gemini_sid); th.gemini_sid = strings.clone(s)
 			}
-			if lp := json_obj_str(obj, "last_provider", ""); len(lp) > 0 {
-				delete(th.last_provider); th.last_provider = strings.clone(lp)
-			}
+			if p, ok := provider_from_name(json_obj_str(obj, "last_provider", "")); ok do th.last_provider = p
 			limit_parse_thread_json(obj, th) // usage_limit.odin
 			c.dirty_version += 1
 			c.roster_version += 1
@@ -610,7 +608,7 @@ daemon_client_prewarm_cancel :: proc(c: ^Daemon_Client) -> bool {
 	return daemon_client_write_line(c, `{"op":"prewarm_cancel"}`)
 }
 
-daemon_client_send_prompt :: proc(c: ^Daemon_Client, thread_id: string, group_idx: int, model_id, prompt, cwd: string, attachments: []string = nil, mode: string = "auto", effort: Effort_Level = .Default, remote: Remote_Chat_Target = {}, msg_id: string = "", queue_before: string = "") -> bool {
+daemon_client_send_prompt :: proc(c: ^Daemon_Client, thread_id: string, group_idx: int, model_id, prompt, cwd: string, attachments: []string = nil, mode: Maybe(Followup_Mode) = nil, effort: Effort_Level = .Default, remote: Remote_Chat_Target = {}, msg_id: string = "", queue_before: string = "") -> bool {
 	if len(thread_id) == 0 do analytics_record_chat(model_id) // a new chat session (analytics.odin)
 	// The prompt is on disk before it leaves the app (thread_journal.odin). A caller passing
 	// `msg_id` journaled it already, at Enter.
@@ -631,9 +629,9 @@ daemon_client_send_prompt :: proc(c: ^Daemon_Client, thread_id: string, group_id
 	json_write_str(&sb, prompt)
 	strings.write_string(&sb, ",\"cwd\":")
 	json_write_str(&sb, cwd)
-	if len(mode) > 0 && mode != "auto" {
+	if m, asked := mode.?; asked {
 		strings.write_string(&sb, ",\"mode\":")
-		json_write_str(&sb, mode)
+		json_write_str(&sb, send_mode_wire(m))
 	}
 	if effort != .Default {
 		strings.write_string(&sb, ",\"effort\":")

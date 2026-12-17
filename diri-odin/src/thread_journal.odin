@@ -1018,7 +1018,7 @@ journal_build_thread :: proc(jt: ^Jr_Thread, st: ^Store_State) -> Store_Thread {
 		remote_cwd = strings.clone(jt.rcwd),
 		origin     = strings.clone(jt.origin),
 	}
-	if len(jt.model) > 0 do th.last_provider = strings.clone(provider_name(model_spec_by_id(jt.model).provider))
+	if len(jt.model) > 0 do th.last_provider = model_spec_by_id(jt.model).provider
 	for m in jt.msgs do append(&th.messages, jr_store_msg(m))
 	return th
 }

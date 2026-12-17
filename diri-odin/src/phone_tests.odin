@@ -534,7 +534,7 @@ test_phone_history_list_search_and_open :: proc(t: ^testing.T) {
 	}
 	append(&d.state.groups, Store_Group{name = strings.clone("repo"), path = strings.clone(proj)})
 	live_th := Store_Thread{
-		id = strings.clone("t-arch"), kind = strings.clone("chat"), group_idx = 0,
+		id = strings.clone("t-arch"), kind = .Chat, group_idx = 0,
 		title = strings.clone("Archived chat"), cwd = strings.clone(proj),
 		model_id = strings.clone(DEFAULT_MODEL_ID), updated_at = now - 60, archived = true,
 	}
@@ -543,7 +543,7 @@ test_phone_history_list_search_and_open :: proc(t: ^testing.T) {
 
 	// Record a closed conversation in the journal.
 	closed_th := Store_Thread{
-		id = strings.clone("t-closed"), kind = strings.clone("chat"), group_idx = 0,
+		id = strings.clone("t-closed"), kind = .Chat, group_idx = 0,
 		title = strings.clone("Closed journal chat"), cwd = strings.clone(proj),
 		model_id = strings.clone(DEFAULT_MODEL_ID), updated_at = now - 90,
 	}

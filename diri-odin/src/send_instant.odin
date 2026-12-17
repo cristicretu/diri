@@ -181,7 +181,7 @@ si_set_failed :: proc(c: ^Daemon_Client, p: ^Provisional_Send) {
 
 @(private = "file")
 si_dispatch :: proc(c: ^Daemon_Client, p: ^Provisional_Send) {
-	ok := daemon_client_connected(c) && daemon_client_send_prompt(c, p.id, p.group, p.model_id, p.prompt, p.cwd, p.attachments[:], "auto", p.effort, p.remote, p.jid)
+	ok := daemon_client_connected(c) && daemon_client_send_prompt(c, p.id, p.group, p.model_id, p.prompt, p.cwd, p.attachments[:], nil, p.effort, p.remote, p.jid)
 	if ok {
 		for f, fi in p.followups do _ = daemon_client_send_prompt(c, p.id, p.group, p.model_id, f, p.cwd, msg_id = fi < len(p.followup_jids) ? p.followup_jids[fi] : "")
 		for f in p.followups do delete(f)

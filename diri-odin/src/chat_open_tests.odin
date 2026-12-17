@@ -39,7 +39,7 @@ test_chat_opens_at_its_end_and_holds_still_while_older_messages_arrive :: proc(t
 	d.state.prefs.onboarding_completed = true
 	append(&d.state.groups, Store_Group{name = strings.clone("parser"), path = strings.clone(home)})
 	for id in ([]string{"o-long", "o-short"}) {
-		th := Store_Thread{id = strings.clone(id), title = strings.clone(id), cwd = strings.clone(home), model_id = strings.clone("claude-opus-5-5"), last_provider = strings.clone("claude"), updated_at = 1, live_from = -1, steer_ok = true}
+		th := Store_Thread{id = strings.clone(id), title = strings.clone(id), cwd = strings.clone(home), model_id = strings.clone("claude-opus-5-5"), last_provider = .Claude, updated_at = 1, live_from = -1, steer_ok = true}
 		for i in 0 ..< (id == "o-long" ? N : 2) {
 			m := Store_Message{from_user = i % 2 == 0, model_id = strings.clone("claude-opus-5-5")}
 			m.text = i % 2 == 0 ? fmt.aprintf("Question %d about the parser", i) : fmt.aprintf("## Answer %d\n\n%s\n\n- one\n- two with `code`\n\n```odin\nx := %d\n```", i, strings.repeat("The reader waits for more input when a line ends early. ", 3 + i % 7, context.temp_allocator), i)

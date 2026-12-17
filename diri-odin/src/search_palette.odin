@@ -891,7 +891,7 @@ daemon_resume_session_create :: proc(d: ^Daemon, tid_in, provider, sid_in, title
 	if len(title) == 0 do title = prov == .Claude ? "Claude session" : (prov == .Gemini ? "Gemini session" : (provider == "opencode" ? "OpenCode session" : "Codex session"))
 	th := Store_Thread{
 		id         = strings.clone(tid),
-		kind       = strings.clone("chat"),
+		kind       = .Chat,
 		group_idx  = gidx,
 		title      = strings.clone(title),
 		cwd        = strings.clone(cwd),
@@ -899,7 +899,7 @@ daemon_resume_session_create :: proc(d: ^Daemon, tid_in, provider, sid_in, title
 		updated_at = diri_now_unix(),
 	}
 	if len(sid) > 0 {
-		th.last_provider = strings.clone(provider_name(prov))
+		th.last_provider = prov
 		if prov == .Claude {
 			th.claude_sid = strings.clone(sid)
 		} else if prov == .Gemini {

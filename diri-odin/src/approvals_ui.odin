@@ -140,7 +140,7 @@ approval_ui_build_spec :: proc(live: ^Store_Thread, a: ^Tool_Approval, compact: 
 	}
 }
 
-approval_ui_decide :: proc(app: ^App_State, decision: string, note := "") {
+approval_ui_decide :: proc(app: ^App_State, decision: Approval_Decision, note := "") {
 	live, a := approval_ui_pending(app)
 	if a == nil do return
 	// Hidden only once the answer is on its way: offline, the card stays to be answered again.
@@ -157,14 +157,14 @@ approval_ui_pick :: proc(app: ^App_State, a: ^Tool_Approval, idx: int) -> bool {
 	deny_idx := has_always ? 2 : 1
 	switch {
 	case idx == 0:
-		approval_ui_decide(app, "allow")
+		approval_ui_decide(app, .Allow)
 		return true
 	case has_always && idx == 1:
-		approval_ui_decide(app, "always")
+		approval_ui_decide(app, .Always)
 		return true
 	case idx == deny_idx:
 		note := strings.clone(strings.trim_space(field_str(&app.composer_field)), context.temp_allocator)
-		approval_ui_decide(app, "deny", note)
+		approval_ui_decide(app, .Deny, note)
 		if len(note) > 0 do field_clear(&app.composer_field)
 		return true
 	}
@@ -238,7 +238,7 @@ approval_ui_handle_key :: proc(app: ^App_State, ev: Event) -> bool {
 	#partial switch ev.key {
 	case .Escape:
 		note := strings.clone(strings.trim_space(field_str(&app.composer_field)), context.temp_allocator)
-		approval_ui_decide(app, "deny", note)
+		approval_ui_decide(app, .Deny, note)
 		if len(note) > 0 do field_clear(&app.composer_field)
 		return true
 	case .Up, .Down:
@@ -269,7 +269,7 @@ approval_ui_intercept_submit :: proc(app: ^App_State, text: string) -> bool {
 	if a == nil do return false
 	note := strings.trim_space(text)
 	if len(note) == 0 do return true
-	approval_ui_decide(app, "deny", note)
+	approval_ui_decide(app, .Deny, note)
 	field_clear(&app.composer_field)
 	return true
 }

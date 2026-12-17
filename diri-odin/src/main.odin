@@ -2428,7 +2428,7 @@ edit_queued_message_in_composer :: proc(app: ^App_State, thread_id: string, qidx
 	return true
 }
 
-submit_prompt :: proc(app: ^App_State, prompt_in_raw: string, open_in_split: bool = false, followup_override: string = "auto") {
+submit_prompt :: proc(app: ^App_State, prompt_in_raw: string, open_in_split: bool = false, mode: Maybe(Followup_Mode) = nil) {
 	prompt_in_raw := prompt_in_raw
 	thread_draft_send_begin(app) // thread_drafts.odin
 	defer thread_draft_send_end(app)
@@ -2515,7 +2515,7 @@ submit_prompt :: proc(app: ^App_State, prompt_in_raw: string, open_in_split: boo
 			tgt := mentions[0]
 			daemon_client_tag_agent(&app.client, tid, gidx, tgt.id, "user", prompt, cwd, app.composer_attachments[:], group_mention_ids(mentions[:]))
 		} else {
-			daemon_client_send_prompt(&app.client, tid, gidx, mid, prompt, cwd, app.composer_attachments[:], followup_override, effort_for_spec(model_spec_by_id(mid)), len(tid) == 0 ? remote_chat_target_new(app) : {}, queue_before = queue_edit_take(tid))
+			daemon_client_send_prompt(&app.client, tid, gidx, mid, prompt, cwd, app.composer_attachments[:], mode, effort_for_spec(model_spec_by_id(mid)), len(tid) == 0 ? remote_chat_target_new(app) : {}, queue_before = queue_edit_take(tid))
 			// A follow-up that lands as a bubble (not queued behind a running turn) moves there too (home_send.odin).
 			if len(tid) > 0 && live_now != nil && !live_now.running && !open_in_split && split_active_index(app) < 0 && len(user_bubble_body(prompt)) == len(prompt) {
 				home_send_follow_start(tid, prompt, len(live_now.messages))
@@ -5697,8 +5697,7 @@ app_frame :: proc "c" (
 					if (ev.mods & MOD_CMD) != 0 {
 						txt := field_str(&g_app.composer_field)
 						if len(txt) > 0 || len(g_app.composer_attachments) > 0 || g_paste_chips.n > 0 {
-							opp := (g_app.followup_mode == .Steer) ? "queue" : "steer"
-							submit_prompt(&g_app, txt, false, opp)
+							submit_prompt(&g_app, txt, false, followup_other(g_app.followup_mode))
 						}
 						continue
 					}
@@ -6337,11 +6336,9 @@ app_frame :: proc "c" (
 				if comp.stop && !has_draft { // Stop also stops tagged agents (group_chat.odin)
 					stop_active_agent(&g_app)
 				} else if len(txt) > 0 || len(g_app.composer_attachments) > 0 || g_paste_chips.n > 0 {
-					ov := "auto"
-					if comp.busy && (ev.mods & MOD_CMD) != 0 {
-						ov = (g_app.followup_mode == .Steer) ? "queue" : "steer"
-					}
-					submit_prompt(&g_app, txt, false, ov)
+					mode: Maybe(Followup_Mode)
+					if comp.busy && (ev.mods & MOD_CMD) != 0 do mode = followup_other(g_app.followup_mode)
+					submit_prompt(&g_app, txt, false, mode)
 				}
 			} else if !active_no_composer && rect_contains(comp_r, ev.x, ev.y) {
 				removed_att := false

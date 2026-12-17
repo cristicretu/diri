@@ -63,9 +63,9 @@ test_hand_back_lists_what_odin_ran :: proc(t: ^testing.T) {
 	store_state_init(&st)
 	defer store_state_destroy(&st)
 	append(&st.groups, Store_Group{name = strings.clone("app"), path = strings.clone("/w/app")})
-	append(&st.threads, Store_Thread{id = strings.clone("th1"), title = strings.clone("A chat"), last_provider = strings.clone("gemini"), gemini_sid = strings.clone("gem-session-1"), updated_at = 400, group_idx = 0, named = true})
-	append(&st.threads, Store_Thread{id = strings.clone("th2"), title = strings.clone("Nothing sent"), last_provider = strings.clone("claude"), group_idx = 0})
-	append(&st.threads, Store_Thread{id = strings.clone("th3"), title = strings.clone("Same conversation"), last_provider = strings.clone("claude"), claude_sid = strings.clone(HBC2), group_idx = 0})
+	append(&st.threads, Store_Thread{id = strings.clone("th1"), title = strings.clone("A chat"), last_provider = .Gemini, gemini_sid = strings.clone("gem-session-1"), updated_at = 400, group_idx = 0, named = true})
+	append(&st.threads, Store_Thread{id = strings.clone("th2"), title = strings.clone("Nothing sent"), last_provider = .Claude, group_idx = 0})
+	append(&st.threads, Store_Thread{id = strings.clone("th3"), title = strings.clone("Same conversation"), last_provider = .Claude, claude_sid = strings.clone(HBC2), group_idx = 0})
 
 	body, n := hand_back_json(dir, &st, {"sched_x"}, 5000)
 	got := hbt_sessions(body)

@@ -509,7 +509,7 @@ canvas_one_object_from_far_out_to_the_session :: proc(t: ^testing.T) {
 	for i in 0 ..< 9 {
 		g := i % 3 == 0 ? "web" : "api"
 		id := fmt.aprintf("c-%d", i)
-		th := Store_Thread{id = id, title = fmt.aprintf("Fix the ledger rounding %d", i), cwd = fmt.aprintf("%s/%s", home, g), model_id = strings.clone("claude-opus-5-5"), last_provider = strings.clone("claude"), updated_at = i64(100 - i), live_from = -1, steer_ok = true}
+		th := Store_Thread{id = id, title = fmt.aprintf("Fix the ledger rounding %d", i), cwd = fmt.aprintf("%s/%s", home, g), model_id = strings.clone("claude-opus-5-5"), last_provider = .Claude, updated_at = i64(100 - i), live_from = -1, steer_ok = true}
 		append(&th.messages, Store_Message{from_user = true, model_id = strings.clone("claude-opus-5-5"), text = strings.clone("Why does a long invoice drift by a cent?")})
 		append(&th.messages, Store_Message{model_id = strings.clone("claude-opus-5-5"), text = strings.clone("The rounding happens per line, so long invoices drift by a cent. I changed `sum_lines()` to keep integer cents.\n\n- one\n- two")})
 		append(&d.state.threads, th)

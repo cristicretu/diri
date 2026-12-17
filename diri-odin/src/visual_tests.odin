@@ -461,7 +461,7 @@ visual_render_fixture :: proc(home: string) {
 	now := now_unix_ms() / 1000
 	t := Store_Thread{
 		id         = strings.clone("t-vis-1"),
-		kind       = strings.clone("chat"),
+		kind       = .Chat,
 		group_idx  = 1,
 		title      = strings.clone("Build profile"),
 		cwd        = fmt.aprintf("%s/code/website", home),

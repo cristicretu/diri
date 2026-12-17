@@ -370,17 +370,6 @@ handoff_adopt_fd :: proc(fd: int) -> i32 {
 	return f
 }
 
-@(private = "file")
-provider_from_name :: proc(s: string) -> (Agent_Provider, bool) {
-	switch s {
-	case "claude": return .Claude, true
-	case "codex":  return .Codex, true
-	case "gemini": return .Gemini, true
-	case "acp":    return .Acp, true
-	}
-	return .Claude, false
-}
-
 // Adopts the run table in `data`. Returns how many agents were adopted.
 daemon_handoff_adopt :: proc(d: ^Daemon, data: []u8) -> int {
 	val, perr := json.parse(data, allocator = context.temp_allocator)

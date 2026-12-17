@@ -2597,7 +2597,7 @@ events_poll_cua_watch_file :: proc(d: ^Daemon, now_ms: i64) -> int {
 
 events_execute_outbound_reply :: proc(
 	d: ^Daemon,
-	source_name, action_kind, channel_or_url, thread_ts_or_ref, text: string,
+	source_name: string, action_kind: Outbound_Action, channel_or_url, thread_ts_or_ref, text: string,
 	allocator := context.temp_allocator,
 ) -> (ok: bool, http_status: i32, resp_msg: string) {
 	eng := &d.events
@@ -2613,7 +2613,7 @@ events_execute_outbound_reply :: proc(
 	strings.builder_init(&body_sb, context.temp_allocator)
 
 	switch action_kind {
-	case "slack_reply":
+	case .Slack_Reply:
 		url = "https://slack.com/api/chat.postMessage"
 		if src != nil {
 			bt := events_expand_env(src.bot_token, context.temp_allocator)
@@ -2629,7 +2629,7 @@ events_execute_outbound_reply :: proc(
 		json_write_str(&body_sb, text)
 		strings.write_byte(&body_sb, '}')
 
-	case "github_comment":
+	case .Github_Comment:
 		url = channel_or_url
 		if !strings.has_prefix(url, "http") && strings.contains(thread_ts_or_ref, "#") {
 			if hash := strings.index_byte(thread_ts_or_ref, '#'); hash > 0 {
@@ -2645,7 +2645,7 @@ events_execute_outbound_reply :: proc(
 		json_write_str(&body_sb, text)
 		strings.write_byte(&body_sb, '}')
 
-	case "linear_comment":
+	case .Linear_Comment:
 		url = len(channel_or_url) > 0 && strings.has_prefix(channel_or_url, "http") ? channel_or_url : "https://api.linear.app/graphql"
 		if src != nil {
 			tok := events_expand_env(src.api_token, context.temp_allocator)
@@ -2657,7 +2657,7 @@ events_execute_outbound_reply :: proc(
 		json_write_str(&body_sb, text)
 		strings.write_string(&body_sb, "}}")
 
-	case: // "webhook_post"
+	case .Webhook_Post:
 		url = channel_or_url
 		if len(url) == 0 && src != nil {
 			url = src.api_url
@@ -2703,7 +2703,7 @@ events_execute_outbound_reply :: proc(
 
 events_request_reply :: proc(
 	d: ^Daemon,
-	thread_id, source_name, action_kind, target_label, channel_or_url, thread_ts_or_ref, draft_text: string,
+	thread_id, source_name: string, action_kind: Outbound_Action, target_label, channel_or_url, thread_ts_or_ref, draft_text: string,
 	allocator := context.temp_allocator,
 ) -> (result_json: string, ok: bool) {
 	eng := &d.events
@@ -2725,14 +2725,13 @@ events_request_reply :: proc(
 		}
 	}
 
-	eff_kind := len(action_kind) > 0 ? action_kind : "webhook_post"
 	eff_label := target_label
 	if len(eff_label) == 0 {
-		switch eff_kind {
-		case "slack_reply":    eff_label = fmt.tprintf("Reply to Slack %s", channel_or_url)
-		case "github_comment": eff_label = fmt.tprintf("Comment on GitHub %s", len(thread_ts_or_ref) > 0 ? thread_ts_or_ref : channel_or_url)
-		case "linear_comment": eff_label = fmt.tprintf("Comment on Linear %s", thread_ts_or_ref)
-		case:                  eff_label = fmt.tprintf("POST to %s", len(eff_source) > 0 ? eff_source : channel_or_url)
+		switch action_kind {
+		case .Slack_Reply:    eff_label = fmt.tprintf("Reply to Slack %s", channel_or_url)
+		case .Github_Comment: eff_label = fmt.tprintf("Comment on GitHub %s", len(thread_ts_or_ref) > 0 ? thread_ts_or_ref : channel_or_url)
+		case .Linear_Comment: eff_label = fmt.tprintf("Comment on Linear %s", thread_ts_or_ref)
+		case .Webhook_Post:   eff_label = fmt.tprintf("POST to %s", len(eff_source) > 0 ? eff_source : channel_or_url)
 		}
 	}
 
@@ -2744,7 +2743,7 @@ events_request_reply :: proc(
 			id               = aid,
 			thread_id        = strings.clone(thread_id),
 			source_name      = strings.clone(eff_source),
-			action_kind      = strings.clone(eff_kind),
+			action_kind      = action_kind,
 			target_label     = strings.clone(eff_label),
 			channel_or_url   = strings.clone(channel_or_url),
 			thread_ts_or_ref = strings.clone(thread_ts_or_ref),
@@ -2768,7 +2767,7 @@ events_request_reply :: proc(
 	}
 
 	// Untainted + Auto_Send: execute immediately
-	sent_ok, http_st, resp_msg := events_execute_outbound_reply(d, eff_source, eff_kind, channel_or_url, thread_ts_or_ref, draft_text, context.temp_allocator)
+	sent_ok, http_st, resp_msg := events_execute_outbound_reply(d, eff_source, action_kind, channel_or_url, thread_ts_or_ref, draft_text, context.temp_allocator)
 	sb: strings.Builder
 	strings.builder_init(&sb, allocator)
 	strings.write_string(&sb, "{\"status\":")
@@ -2807,7 +2806,7 @@ events_approve_pending_action :: proc(d: ^Daemon, approval_id: string, edited_dr
 	}
 	_ = events_record_log(
 		&d.events,
-		pa.source_name, pa.action_kind, sent_ok ? "reply.approved_sent" : "reply.approved_failed",
+		pa.source_name, OUTBOUND_ACTION_WIRE[pa.action_kind], sent_ok ? "reply.approved_sent" : "reply.approved_failed",
 		"owner", sent_ok ? "dispatched" : "failed", pa.target_label, pa.thread_id,
 		sent_ok ? "Approved outbound reply sent" : pa.error_msg, pa.draft_text,
 	)

@@ -341,7 +341,7 @@ mention_add_thread_candidates :: proc(app: ^App_State, query: string, out: []Men
 	if app.client.has_state && len(app.client.state.threads) > 0 {
 		for &th in app.client.state.threads {
 			if len(th.id) == 0 || th.id == cur_tid || th.archived || th.closed_bg do continue
-			if len(th.kind) > 0 && th.kind != "chat" do continue
+			if th.kind == .Other do continue
 			title := strings.trim_space(th.title)
 			if len(title) == 0 do continue
 			sub := ctx_path_basename(th.cwd)

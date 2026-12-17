@@ -122,7 +122,7 @@ test_metal_quad_ring_overlapping_canvas_frames :: proc(t: ^testing.T) {
 		th := Store_Thread{
 			id = strings.clone("qr-active"), title = strings.clone("ledger-audit"),
 			cwd = fmt.aprintf("%s/api-service", home),
-			model_id = strings.clone("claude-opus-5-5"), last_provider = strings.clone("claude"),
+			model_id = strings.clone("claude-opus-5-5"), last_provider = .Claude,
 			updated_at = now_s - 240, live_from = -1, steer_ok = true,
 		}
 		append(&th.messages, Store_Message{from_user = true, model_id = strings.clone("claude-opus-5-5"), text = strings.clone("Summarize the invoice rounding checks.")})
@@ -133,7 +133,7 @@ test_metal_quad_ring_overlapping_canvas_frames :: proc(t: ^testing.T) {
 		th := Store_Thread{
 			id = strings.clone("qr-working"), title = strings.clone("Index Rebuild"),
 			cwd = fmt.aprintf("%s/api-service", home),
-			model_id = strings.clone("claude-opus-5-5"), last_provider = strings.clone("claude"),
+			model_id = strings.clone("claude-opus-5-5"), last_provider = .Claude,
 			updated_at = now_s - 120, live_from = -1, running = true, steer_ok = true,
 		}
 		append(&th.messages, Store_Message{from_user = true, model_id = strings.clone("claude-opus-5-5"), text = strings.clone("Run the migration verification suite.")})
@@ -144,7 +144,7 @@ test_metal_quad_ring_overlapping_canvas_frames :: proc(t: ^testing.T) {
 		th := Store_Thread{
 			id = strings.clone("qr-other"), title = strings.clone("release-notes"),
 			cwd = fmt.aprintf("%s/web-app", home),
-			model_id = strings.clone("claude-opus-5-5"), last_provider = strings.clone("claude"),
+			model_id = strings.clone("claude-opus-5-5"), last_provider = .Claude,
 			updated_at = now_s - 10800, live_from = -1, steer_ok = true,
 		}
 		append(&th.messages, Store_Message{model_id = strings.clone("claude-opus-5-5"), text = strings.clone("Drafted changelog entries for the upcoming release.")})

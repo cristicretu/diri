@@ -246,10 +246,13 @@ history_thread_agent :: proc(th: ^Store_Thread) -> Tui_Agent_Kind {
 		if ag, ok := history_acp_agent_kind(th.model_id); ok do return ag
 		return .Generic
 	}
-	switch th.last_provider {
-	case "claude": return .Claude
-	case "codex":  return .Codex
-	case "gemini": return .Gemini
+	if p, answered := th.last_provider.?; answered {
+		switch p {
+		case .Claude: return .Claude
+		case .Codex:  return .Codex
+		case .Gemini: return .Gemini
+		case .Acp: // which agent is in its model
+		}
 	}
 	if len(th.model_id) > 0 do return history_provider_agent(model_spec_by_id(th.model_id).provider)
 	return .Shell

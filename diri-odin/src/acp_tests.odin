@@ -166,7 +166,7 @@ test_acp_full_turn_permission_and_resume :: proc(t: ^testing.T) {
 	msg := &th.messages[1]
 	testing.expect_value(t, th.last_error, "")
 	testing.expect(t, !th.running)
-	testing.expect_value(t, th.last_provider, "acp")
+	testing.expect_value(t, th.last_provider, Agent_Provider.Acp)
 	testing.expect_value(t, th.acp_sid, "sess-1")
 	testing.expect_value(t, th.acp_agent, "acp:opencode")
 	testing.expect_value(t, msg.text, "Done.")
@@ -216,7 +216,7 @@ test_acp_load_failure_falls_back_with_context :: proc(t: ^testing.T) {
 	th := &d.state.threads[0]
 	th.acp_sid = strings.clone("gone")
 	th.acp_agent = strings.clone("acp:opencode")
-	th.last_provider = strings.clone("acp")
+	th.last_provider = .Acp
 	append(&th.messages, Store_Message{from_user = true, text = strings.clone("what is 2+2")})
 	append(&th.messages, Store_Message{model_id = strings.clone("acp:opencode"), text = strings.clone("4")})
 
