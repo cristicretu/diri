@@ -30,6 +30,8 @@ package diri
 // a turn that never got its `e` record and has no running agent is marked interrupted with a plain
 // "send a message to continue" (the provider session id is journaled, so the CLI resumes).
 //
+// Messages cut from a chat (edit, retry, revert) write `w`, and replay leaves them out.
+//
 // Nothing is removed from the journal. Closing a session writes `x` and keeps it searchable in
 // history (⌘⇧H), which reads threads.jsonl and can reopen any of them.
 
@@ -643,6 +645,28 @@ journal_daemon_closed :: proc(d: ^Daemon, tid: string, closed: bool) {
 	_ = journal_append(d.journal.threads_fd, journal_simple_line(closed ? "x" : "o", tid), .Fsync, &d.journal.stats)
 }
 
+// Before messages[keep:] leave the chat: replay would put them back at its end. `new_session` = the
+// agent's session goes too (store_thread_rewind); it still holds what was cut. A Diri without this
+// record kind skips the line.
+journal_daemon_cut :: proc(d: ^Daemon, th: ^Store_Thread, keep: int, new_session: bool) {
+	j := &d.journal
+	if !j.ready do return
+	sb: strings.Builder
+	strings.builder_init(&sb, context.temp_allocator)
+	strings.write_string(&sb, ",\"j\":[")
+	n := 0
+	for i in clamp(keep, 0, len(th.messages)) ..< len(th.messages) {
+		if len(th.messages[i].jid) == 0 do continue
+		if n > 0 do strings.write_byte(&sb, ',')
+		json_write_str(&sb, th.messages[i].jid)
+		n += 1
+	}
+	strings.write_byte(&sb, ']')
+	if n == 0 && !new_session do return
+	if new_session do strings.write_string(&sb, ",\"new\":true")
+	_ = journal_append(j.threads_fd, journal_simple_line("w", th.id, strings.to_string(sb)), .Fsync, &j.stats)
+}
+
 // {"op":"journal_reopen"} and ⌘⇧T after a restart: a conversation the sidebar no longer has.
 journal_daemon_reopen :: proc(d: ^Daemon, tid: string) {
 	if len(tid) == 0 do return
@@ -711,6 +735,7 @@ Jr_Msg :: struct {
 	model:       string,
 	ts:          i64,
 	ended:       bool,
+	cut:         bool, // taken out of the chat (`w`): left out once the journal is read
 	worked:      int,
 	err:         string,
 }
@@ -845,8 +870,11 @@ jr_apply_record :: proc(jr: ^Journal_Replay, obj: json.Object) {
 			m.att_refs = json_obj_int(obj, "ar", 0)
 		}
 		if turn {
+			m.cut = false // answered again (turn_resume_dispatch)
 			ajid := fmt.tprintf("%s.a", jid)
-			if _, ok := jr.by_jid[ajid]; !ok {
+			if prev, ok := jr.by_jid[ajid]; ok {
+				prev.cut = false
+			} else {
 				a := jr_new_msg(jr, t, ajid, false, m)
 				a.model = m.model
 				a.ts = ts
@@ -915,6 +943,11 @@ jr_apply_record :: proc(jr: ^Journal_Replay, obj: json.Object) {
 			t.closed = false
 			t.working = false
 		}
+	case "w":
+		if av, aok := obj["j"].(json.Array); aok {
+			for a in av do if m, ok := jr.by_jid[json_val_str(a)]; ok do m.cut = true
+		}
+		if t, ok := jr.by_id[tid]; ok && json_obj_bool(obj, "new", false) do t.sids = {}
 	}
 }
 
@@ -963,6 +996,15 @@ journal_load :: proc(jr: ^Journal_Replay, dir: string, threads_only: bool) {
 			}
 			free_all(la)
 		}
+	}
+	// Last: stream.jsonl still has the text of replies that were cut. by_jid keeps them (they did run).
+	for t in jr.threads {
+		n := 0
+		for m in t.msgs do if !m.cut {
+			t.msgs[n] = m
+			n += 1
+		}
+		resize(&t.msgs, n)
 	}
 }
 

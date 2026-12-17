@@ -142,6 +142,7 @@ daemon_handle_branch_thread :: proc(d: ^Daemon, obj: json.Object) {
 			ordered_remove(&d.closed_undo, 0)
 		}
 		append(&d.closed_undo, Closed_Thread_Entry{orig_idx = tidx + 1, thread = snap})
+		journal_daemon_cut(d, src, keep, true) // thread_journal.odin
 		if restore {
 			cwd := src.cwd
 			if len(cwd) == 0 && src.group_idx >= 0 && src.group_idx < len(d.state.groups) do cwd = d.state.groups[src.group_idx].path
