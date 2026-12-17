@@ -89,6 +89,7 @@ static id<MTLSamplerState> g_zoom_sampler = nil;
 
 static ImageCacheEntry g_img_cache[MAX_CACHED_IMAGES];
 static bool g_headless_images_inline = false; // diri_os_headless_init: local images load synchronously
+static bool g_headless_images_held = false; // or stay loading until let go (diri_os_headless_images_hold)
 static int32_t g_img_atlas_x = 1, g_img_atlas_y = 1, g_img_atlas_row_h = 0;
 
 static GlyphEntry g_glyphs[GLYPH_TABLE_CAP];
@@ -225,16 +226,37 @@ static float current_rss_mb(void) {
     return 0.0f;
 }
 
+// Fonts by quarter-point size and style, asked for from any thread. When a new size needs a place the
+// least recently used font leaves, so every caller holds its own reference (FONT_REF).
 typedef struct {
-    uint32_t key;
+    uint32_t key; // size_q << 4 | style
+    uint32_t used;
     CTFontRef font;
     CFDictionaryRef attrs;
-    bool is_color;
 } FontCacheEntry;
 
-static FontCacheEntry g_font_cache[128];
-static _Atomic int g_font_cache_count = 0;
+typedef struct { CTFontRef font; CFDictionaryRef attrs; } FontRef;
+static void font_ref_drop(FontRef *f) {
+    if (f->attrs) CFRelease(f->attrs);
+    if (f->font) CFRelease(f->font);
+}
+#define FONT_REF __attribute__((cleanup(font_ref_drop))) FontRef
+
+#define FONT_CACHE_CAP 128
+static FontCacheEntry g_font_cache[FONT_CACHE_CAP];
+static int g_font_cache_count = 0;
+static uint32_t g_font_cache_clock = 0;
+static _Atomic uint32_t g_font_cache_gen = 1; // up when a font enters or leaves
+static _Atomic int32_t g_font_cache_held = 0;
 static os_unfair_lock g_font_cache_lock = OS_UNFAIR_LOCK_INIT;
+
+static void font_cache_entry_release(FontCacheEntry *e) { // g_font_cache_lock held
+    if (e->attrs) CFRelease(e->attrs);
+    if (e->font) { CFRelease(e->font); atomic_fetch_sub_explicit(&g_font_cache_held, 1, memory_order_relaxed); }
+    atomic_fetch_add_explicit(&g_font_cache_gen, 1, memory_order_release);
+}
+
+int32_t diri_os_fonts_held(void) { return atomic_load(&g_font_cache_held); } // tests
 static char g_term_font[256] = {0};
 static char g_code_font[256] = {0};
 
@@ -339,21 +361,25 @@ static CTFontRef resolve_mono_ct_font(const char *family, float size_pt) {
     return sys ? (__bridge_retained CTFontRef)sys : make_ui_ct_font(size_pt, 0);
 }
 
-static const FontCacheEntry *get_cached_font_entry(float size_pt, int32_t style) {
-    uint32_t sz_q = (uint32_t)(size_pt * 4.0f + 0.5f);
+// Fonts are kept per quarter point, and made at that size: one that comes back is the one that left,
+// and a word measured ahead is as wide as it is drawn.
+static float font_size_drawn(float size_pt) { return floorf(size_pt * 4.0f + 0.5f) * 0.25f; }
+
+static FontRef font_get(float size_pt, int32_t style) {
+    size_pt = font_size_drawn(size_pt);
+    uint32_t sz_q = (uint32_t)(size_pt * 4.0f);
     uint32_t key = (sz_q << 4) | (uint32_t)(style & 0xF);
-    int cnt = atomic_load_explicit(&g_font_cache_count, memory_order_acquire);
-    for (int i = 0; i < cnt; i++) {
-        if (g_font_cache[i].key == key) return &g_font_cache[i];
-    }
     os_unfair_lock_lock(&g_font_cache_lock);
-    cnt = atomic_load_explicit(&g_font_cache_count, memory_order_relaxed);
-    for (int i = 0; i < cnt; i++) {
-        if (g_font_cache[i].key == key) {
-            const FontCacheEntry *hit = &g_font_cache[i];
+    int at = 0; // the place to fill: a free one, else the least recently used
+    for (int i = 0; i < g_font_cache_count; i++) {
+        FontCacheEntry *e = &g_font_cache[i];
+        if (e->key == key) {
+            e->used = ++g_font_cache_clock;
+            FontRef hit = { e->font ? CFRetain(e->font) : NULL, e->attrs ? CFRetain(e->attrs) : NULL };
             os_unfair_lock_unlock(&g_font_cache_lock);
             return hit;
         }
+        if (g_font_cache_clock - e->used > g_font_cache_clock - g_font_cache[at].used) at = i;
     }
     if ((style == 6 || style == 7) && !g_stix_probed) {
         g_stix_probed = true;
@@ -381,23 +407,17 @@ static const FontCacheEntry *get_cached_font_entry(float size_pt, int32_t style)
         ref = nf ? (__bridge_retained CTFontRef)nf : make_ui_ct_font(size_pt, style);
     }
     CFDictionaryRef attrs = make_font_attrs(ref);
-    bool is_color = ref ? ((CTFontGetSymbolicTraits(ref) & kCTFontTraitColorGlyphs) != 0) : false;
-    const FontCacheEntry *res = NULL;
-    if (cnt < 128) {
-        g_font_cache[cnt] = (FontCacheEntry){ .key = key, .font = ref, .attrs = attrs, .is_color = is_color };
-        atomic_store_explicit(&g_font_cache_count, cnt + 1, memory_order_release);
-        res = &g_font_cache[cnt];
-    } else {
-        static FontCacheEntry overflow_entry;
-        overflow_entry = (FontCacheEntry){ .key = key, .font = ref, .attrs = attrs, .is_color = is_color };
-        res = &overflow_entry;
+    if (g_font_cache_count < FONT_CACHE_CAP) at = g_font_cache_count++;
+    else {
+        font_cache_entry_release(&g_font_cache[at]);
+        font_color_cache_clear(); // it is keyed by the font's address
     }
+    g_font_cache[at] = (FontCacheEntry){ .key = key, .used = ++g_font_cache_clock, .font = ref, .attrs = attrs };
+    if (ref) atomic_fetch_add_explicit(&g_font_cache_held, 1, memory_order_relaxed);
+    atomic_fetch_add_explicit(&g_font_cache_gen, 1, memory_order_release);
+    FontRef out = { ref ? CFRetain(ref) : NULL, attrs ? CFRetain(attrs) : NULL };
     os_unfair_lock_unlock(&g_font_cache_lock);
-    return res;
-}
-
-static CTFontRef get_cached_ct_font(float size_pt, int32_t style) {
-    return get_cached_font_entry(size_pt, style)->font;
+    return out;
 }
 
 static uint32_t g_atlas_gen = 1;
@@ -455,6 +475,7 @@ static dispatch_group_t g_pso_save_group = nil;
 static void width_cache_put(uint64_t h, int32_t len, float width);
 static bool width_cache_get(uint64_t h, int32_t len, float *out);
 static void run_cache_insert_raw(uint64_t h, uint64_t v);
+static uint64_t shape_hash_key(const char *utf8, int32_t len, uint32_t size_q, int32_t font_style);
 static bool run_cache_restore_pool(const uint32_t *src, uint32_t count_u32);
 static void run_cache_copy_pool(uint32_t *dst, uint32_t count_u32);
 
@@ -477,21 +498,34 @@ static void diri_os_version_str(char out[48]) {
     sysctlbyname("kern.osversion", out, &n, NULL, 0);
 }
 
+// size_q << 4 | style of a font from the cache, 0 for any other (a fallback font). Asked for every
+// glyph, so the last answer is kept.
 static uint32_t font_cache_key_for_font(CTFontRef font) {
-    int cnt = atomic_load_explicit(&g_font_cache_count, memory_order_acquire);
-    for (int i = 0; i < cnt; i++) {
-        if (g_font_cache[i].font == font) {
-            if ((g_font_cache[i].key & 0xF) == 10) return 0; // terminal font is user-configurable
-            return g_font_cache[i].key;
-        }
-    }
-    return 0;
+    static _Thread_local CTFontRef last = NULL;
+    static _Thread_local uint32_t last_key = 0, last_gen = 0;
+    uint32_t gen = atomic_load_explicit(&g_font_cache_gen, memory_order_acquire);
+    if (last == font && last_gen == gen) return last_key;
+    uint32_t key = 0;
+    os_unfair_lock_lock(&g_font_cache_lock);
+    for (int i = 0; i < g_font_cache_count && !key; i++) if (g_font_cache[i].font == font) key = g_font_cache[i].key;
+    os_unfair_lock_unlock(&g_font_cache_lock);
+    last = font; last_key = key; last_gen = gen;
+    return key;
+}
+
+// What the glyph table knows a font by. A cached font goes by its size and style: it may leave the
+// cache and come back at another address, or leave its address to another font. Others go by address
+// and are pinned (fallback_font_pin).
+#define FONT_IDENT_CACHED 0x20000000u
+static uint32_t font_ident(CTFontRef font) {
+    uint32_t key = font_cache_key_for_font(font);
+    return key ? FONT_IDENT_CACHED | key : (uint32_t)((uintptr_t)font >> 4) & (FONT_IDENT_CACHED - 1);
 }
 
 static void atlas_meta_record_font(CTFontRef font, CGGlyph glyph, uint8_t phase, float size_pt, DiriGlyph out) {
     if (g_atlas_y + g_atlas_row_h + 2 > ATLAS_CACHE_MAX_ROWS) return;
-    uint32_t fk = font_cache_key_for_font(font);
-    if (fk == 0) return;
+    uint32_t fk = font_cache_key_for_font(font), st = fk & 0xF;
+    if (fk == 0 || st == 10 || (st == 3 && g_code_font[0])) return; // a font the person picked can change before the next launch
     uint32_t idx = atomic_fetch_add_explicit(&g_atlas_meta_n, 1, memory_order_relaxed);
     if (idx >= ATLAS_CACHE_MAX_ENTRIES) {
         atomic_store_explicit(&g_atlas_meta_n, ATLAS_CACHE_MAX_ENTRIES, memory_order_relaxed);
@@ -669,8 +703,6 @@ static bool atlas_load_cache(void) {
                      withBytes:pixels
                    bytesPerRow:ATLAS_SIZE];
 
-    uint32_t last_fk = 0;
-    CTFontRef last_font = NULL;
     uint32_t loaded = 0;
     for (uint32_t i = 0; i < hd.entry_count; i++) {
         AtlasCacheEntry e = entries[i];
@@ -678,15 +710,8 @@ static bool atlas_load_cache(void) {
         if (e.font_key == 0xFFFFFFFFu) {
             key = e.raw_key;
         } else {
-            CTFontRef f = (e.font_key == last_fk && last_font)
-                ? last_font
-                : get_cached_ct_font(e.size_pt, (int32_t)(e.font_key & 0xF));
-            if (!f) continue;
-            last_fk = e.font_key;
-            last_font = f;
-            uint32_t font_hash = (uint32_t)((uintptr_t)f >> 4) & 0x3FFFFFFF;
             uint32_t sz_q = (uint32_t)(e.size_pt * 4.0f + 0.5f) & 0x3FFF;
-            key = ((uint64_t)font_hash << 34) | ((uint64_t)e.glyph_id << 18) | ((uint64_t)sz_q << 4) | (uint64_t)(e.phase & 3u);
+            key = ((uint64_t)(FONT_IDENT_CACHED | e.font_key) << 34) | ((uint64_t)e.glyph_id << 18) | ((uint64_t)sz_q << 4) | (uint64_t)(e.phase & 3u);
         }
         if (key == 0) continue;
         uint32_t slot = (uint32_t)((key * 11400714819323198485ULL) >> (64 - GLYPH_TABLE_BITS)) & (GLYPH_TABLE_CAP - 1);
@@ -874,9 +899,10 @@ static void atlas_reset(void) {
 
 // Glyphs and icons are drawn for one pixel scale. Another screen or zoom starts over: an atlas kept
 // from a Retina screen drops every other pixel on a 1x monitor.
+static void glyphs_ahead_rescale(float sc);
 static void set_backing_scale(float sc) {
     if (fabsf(sc - g_backing_scale) < 0.0001f) return;
-    g_backing_scale = sc;
+    glyphs_ahead_rescale(sc);
     if (g_atlas_tex) atlas_reset();
 }
 
@@ -970,9 +996,8 @@ static DiriGlyph rasterize_glyph(CTFontRef font, CGGlyph glyph, float size_pt, i
     fallback_font_pin(font);
     bool is_color = font_is_color_cached(font);
     uint32_t phase = is_color ? 0u : (uint32_t)(subpx_phase & 3);
-    uint32_t font_hash = (uint32_t)((uintptr_t)font >> 4) & 0x3FFFFFFF;
     uint32_t sz_q = (uint32_t)(size_pt * 4.0f + 0.5f) & 0x3FFF;
-    uint64_t key = ((uint64_t)font_hash << 34) | ((uint64_t)glyph << 18) | ((uint64_t)sz_q << 4) | (uint64_t)phase;
+    uint64_t key = ((uint64_t)font_ident(font) << 34) | ((uint64_t)glyph << 18) | ((uint64_t)sz_q << 4) | (uint64_t)phase;
     uint32_t slot = (uint32_t)((key * 11400714819323198485ULL) >> (64 - GLYPH_TABLE_BITS)) & (GLYPH_TABLE_CAP - 1);
 
     for (int i = 0; i < 64; i++) {
@@ -1202,14 +1227,16 @@ static const MonoAsciiCache *get_mono_ascii_cache(float size_pt, int32_t style) 
     for (int i = 0; i < 8; i++) {
         if (!g_mono_ascii[i].valid) { slot = i; break; }
     }
-    CTFontRef f = get_cached_ct_font(size_pt, style);
+    FONT_REF fr = font_get(size_pt, style);
+    CTFontRef f = fr.font;
     if (!f) return NULL;
     UniChar chars[95];
     for (int i = 0; i < 95; i++) chars[i] = (UniChar)(32 + i);
     MonoAsciiCache *c = &g_mono_ascii[slot];
     c->size_pt = size_pt;
     c->style = style;
-    c->font = f;
+    if (c->font) CFRelease(c->font);
+    c->font = CFRetain(f); // drawn with for as long as this is kept, whatever the font cache drops
     CTFontGetGlyphsForCharacters(f, chars, c->glyphs, 95);
     CGSize adv = {0, 0};
     CGGlyph mg = c->glyphs['M' - 32];
@@ -1288,21 +1315,31 @@ static void width_cache_put(uint64_t h, int32_t len, float width) {
 // points, so a change of display or zoom doesn't matter. Same any-thread scheme as the widths.
 #define RUN_MAX_GLYPHS SHAPE_CACHE_MAX_GLYPHS
 #define RUN_CACHE_CAP 65536
-#define RUN_POOL_BYTES (4u << 20) // about 80,000 words; only touched as it fills, then it stays as it is
+// The pool: first the words of the first frames, which the startup cache keeps on disk
+// (atlas_save_cache), then two halves of about 40,000 words each. When one half is full the other
+// starts over: the words in use come back as they are drawn, and the rest make room.
+#define RUN_POOL_BYTES (4u << 20)
+#define RUN_POOL_U32 (RUN_POOL_BYTES / 4)
+#define RUN_POOL_MID ((RUN_POOL_U32 + ATLAS_RUN_POOL_MAX_U32) / 2)
 typedef struct { _Atomic uint64_t key; _Atomic uint64_t val; } RunCacheEntry; // key = hash ^ val; val = (offset / 4 + 1) << 32 | len << 8 | glyphs
 static RunCacheEntry g_run_cache[RUN_CACHE_CAP] __attribute__((aligned(128)));
-static uint32_t g_run_pool[RUN_POOL_BYTES / 4];
-static _Atomic uint32_t g_run_pool_used = 0; // in 4-byte units
+static uint32_t g_run_pool[RUN_POOL_U32];
+static uint32_t g_run_pool_at = 0, g_run_pool_end = ATLAS_RUN_POOL_MAX_U32; // next free place in the part being filled, and its end
+static os_unfair_lock g_run_pool_lock = OS_UNFAIR_LOCK_INIT; // for writers
 
-static int32_t run_cache_get(uint64_t h, int32_t len, const float **x, const CGGlyph **g) {
+// The word's glyphs, copied out: its place in the pool may be filled again at any time.
+static int32_t run_cache_get(uint64_t h, int32_t len, float x[RUN_MAX_GLYPHS], CGGlyph g[RUN_MAX_GLYPHS]) {
     uint32_t base = (uint32_t)(h >> 32) & (RUN_CACHE_CAP - CACHE_WAYS);
     for (uint32_t i = 0; i < CACHE_WAYS; i++) {
         uint64_t v = atomic_load_explicit(&g_run_cache[base + i].val, memory_order_acquire);
         if ((atomic_load_explicit(&g_run_cache[base + i].key, memory_order_relaxed) ^ v) != h || (int32_t)((v >> 8) & 0xFFFF) != len) continue;
         int32_t n = (int32_t)(v & 0xFF);
-        *x = (const float *)&g_run_pool[(v >> 32) - 1];
-        *g = (const CGGlyph *)(*x + n);
-        return n;
+        const uint32_t *at = &g_run_pool[(v >> 32) - 1];
+        memcpy(x, at, sizeof(float) * (size_t)n);
+        memcpy(g, at + n, sizeof(CGGlyph) * (size_t)n);
+        // A half's words are forgotten before it is written again: still known means copied whole.
+        atomic_thread_fence(memory_order_acquire);
+        return atomic_load_explicit(&g_run_cache[base + i].val, memory_order_relaxed) == v ? n : -1;
     }
     return -1;
 }
@@ -1314,35 +1351,56 @@ static void run_cache_insert_raw(uint64_t h, uint64_t v) {
     atomic_store_explicit(&g_run_cache[base + slot].val, v, memory_order_release);
 }
 
-static bool run_cache_restore_pool(const uint32_t *src, uint32_t count_u32) {
-    if (!src || count_u32 == 0 || count_u32 > RUN_POOL_BYTES / 4) return false;
-    uint32_t expected = 0;
-    if (!atomic_compare_exchange_strong_explicit(&g_run_pool_used, &expected, count_u32, memory_order_acq_rel, memory_order_relaxed)) {
-        return false; // pool already populated
+// Room for `need`, or the start of the next part with its old words forgotten. g_run_pool_lock held.
+static uint32_t run_pool_take(uint32_t need) {
+    if (g_run_pool_at + need > g_run_pool_end) {
+        uint32_t at = g_run_pool_end == RUN_POOL_U32 ? ATLAS_RUN_POOL_MAX_U32 : g_run_pool_end;
+        uint32_t end = at == RUN_POOL_MID ? RUN_POOL_U32 : RUN_POOL_MID;
+        for (uint32_t i = 0; i < RUN_CACHE_CAP; i++) {
+            uint64_t v = atomic_load_explicit(&g_run_cache[i].val, memory_order_relaxed);
+            uint32_t o = (uint32_t)(v >> 32); // offset + 1
+            if (o > at && o <= end) atomic_store_explicit(&g_run_cache[i].val, 0, memory_order_relaxed);
+        }
+        atomic_thread_fence(memory_order_release);
+        g_run_pool_at = at;
+        g_run_pool_end = end;
     }
-    memcpy(g_run_pool, src, (size_t)count_u32 * sizeof(uint32_t));
-    return true;
+    uint32_t at = g_run_pool_at;
+    g_run_pool_at += need;
+    return at;
+}
+
+static bool run_cache_restore_pool(const uint32_t *src, uint32_t count_u32) {
+    if (!src || count_u32 == 0 || count_u32 > ATLAS_RUN_POOL_MAX_U32) return false;
+    os_unfair_lock_lock(&g_run_pool_lock);
+    bool empty = g_run_pool_at == 0;
+    if (empty) {
+        memcpy(g_run_pool, src, (size_t)count_u32 * sizeof(uint32_t));
+        g_run_pool_at = count_u32;
+    }
+    os_unfair_lock_unlock(&g_run_pool_lock);
+    return empty;
 }
 
 static void run_cache_copy_pool(uint32_t *dst, uint32_t count_u32) {
-    if (!dst || count_u32 == 0 || count_u32 > RUN_POOL_BYTES / 4) return;
+    if (!dst || count_u32 == 0 || count_u32 > ATLAS_RUN_POOL_MAX_U32) return;
     memcpy(dst, g_run_pool, (size_t)count_u32 * sizeof(uint32_t));
 }
 
 static void run_cache_put_arrays(uint64_t h, int32_t len, const CGGlyph *ids, const CGPoint *pos, CFIndex n) {
     if (n <= 0 || n > RUN_MAX_GLYPHS) return;
-    const float *x; const CGGlyph *g;
-    if (run_cache_get(h, len, &x, &g) >= 0) return;
+    float x[RUN_MAX_GLYPHS]; CGGlyph g[RUN_MAX_GLYPHS];
+    if (run_cache_get(h, len, x, g) >= 0) return;
     for (CFIndex i = 0; i < n; i++) if (pos[i].y != 0) return;
     uint32_t need = (uint32_t)n + ((uint32_t)n + 1) / 2;
-    if (atomic_load_explicit(&g_run_pool_used, memory_order_relaxed) + need > RUN_POOL_BYTES / 4) return;
-    uint32_t at = atomic_fetch_add_explicit(&g_run_pool_used, need, memory_order_relaxed);
-    if (at + need > RUN_POOL_BYTES / 4) return;
+    os_unfair_lock_lock(&g_run_pool_lock);
+    uint32_t at = run_pool_take(need);
     float *px = (float *)&g_run_pool[at];
     for (CFIndex i = 0; i < n; i++) px[i] = (float)pos[i].x;
     memcpy(px + n, ids, sizeof(CGGlyph) * (size_t)n);
     uint64_t v = (uint64_t)(at + 1) << 32 | (uint64_t)(uint32_t)len << 8 | (uint64_t)n;
     run_cache_insert_raw(h, v);
+    os_unfair_lock_unlock(&g_run_pool_lock);
     // Record early runs into the startup mmap cache (capped at ATLAS_RUN_CACHE_MAX & 64 KB pool).
     if (at + need <= ATLAS_RUN_POOL_MAX_U32) {
         uint32_t ridx = atomic_fetch_add_explicit(&g_atlas_runs_n, 1, memory_order_relaxed);
@@ -1362,8 +1420,6 @@ static void run_cache_put_arrays(uint64_t h, int32_t len, const CGGlyph *ids, co
 }
 
 static void run_cache_put(uint64_t h, int32_t len, CTLineRef line, CTFontRef font) {
-    const float *x; const CGGlyph *g;
-    if (run_cache_get(h, len, &x, &g) >= 0) return;
     CFArrayRef runs = CTLineGetGlyphRuns(line);
     if (CFArrayGetCount(runs) != 1) return;
     CTRunRef run = (CTRunRef)CFArrayGetValueAtIndex(runs, 0);
@@ -1377,52 +1433,76 @@ static void run_cache_put(uint64_t h, int32_t len, CTLineRef line, CTFontRef fon
     run_cache_put_arrays(h, len, ids, pos, n);
 }
 
+// Whether a word's glyphs are kept (tests and benches).
+bool diri_os_run_kept(const char *utf8, int32_t len, float size_pt, int32_t style) {
+    float x[RUN_MAX_GLYPHS]; CGGlyph g[RUN_MAX_GLYPHS];
+    return run_cache_get(shape_hash_key(utf8, len, (uint32_t)(size_pt * 8.0f + 0.5f), style), len, x, g) >= 0;
+}
+
 // Glyphs the worker's words need (shape, size and quarter-pixel step), drawn into the atlas between
 // frames: a chat's first frame otherwise draws up to 150 of them at 40 us each.
 #define GLYPHS_AHEAD_CAP 4096
 typedef struct { CGGlyph id; uint8_t phase, style; float size_pt; } GlyphAhead;
 static GlyphAhead g_ahead[GLYPHS_AHEAD_CAP];
-static _Atomic int32_t g_ahead_n = 0;
-static int32_t g_ahead_drawn = 0; // main thread
+static uint64_t g_ahead_seen[GLYPHS_AHEAD_CAP * 2];
+static int32_t g_ahead_n = 0, g_ahead_drawn = 0;
+static os_unfair_lock g_ahead_lock = OS_UNFAIR_LOCK_INIT; // the four above, and g_backing_scale against the worker
 static bool g_ahead_running = false;
 static double g_last_frame_s = 0;
 
-// Worker only, one at a time (width_warm.odin runs one job).
 static void glyphs_ahead_add(const float *x, const CGGlyph *ids, int32_t n, float size_pt, int32_t style) {
-    static uint64_t seen[GLYPHS_AHEAD_CAP * 2];
+    os_unfair_lock_lock(&g_ahead_lock);
     float sc = g_backing_scale;
-    for (int32_t i = 0; i < n; i++) {
+    for (int32_t i = 0; i < n && g_ahead_n < GLYPHS_AHEAD_CAP; i++) {
         float px = x[i] * sc;
         uint32_t phase = (uint32_t)floorf((px - floorf(px)) * 4.0f + 0.5f) & 3u;
         uint64_t k = (uint64_t)ids[i] << 32 | (uint64_t)(uint32_t)(size_pt * 8.0f + 0.5f) << 8 | (uint64_t)(uint32_t)style << 4 | phase << 1 | 1u;
         uint32_t at = (uint32_t)((k * 11400714819323198485ull) >> 40) & (GLYPHS_AHEAD_CAP * 2 - 1);
-        int32_t have = atomic_load_explicit(&g_ahead_n, memory_order_relaxed);
-        if (have >= GLYPHS_AHEAD_CAP) return;
-        while (seen[at] && seen[at] != k) at = (at + 1) & (GLYPHS_AHEAD_CAP * 2 - 1);
-        if (seen[at]) continue;
-        seen[at] = k;
-        g_ahead[have] = (GlyphAhead){ ids[i], (uint8_t)phase, (uint8_t)style, size_pt };
-        atomic_store_explicit(&g_ahead_n, have + 1, memory_order_release);
+        while (g_ahead_seen[at] && g_ahead_seen[at] != k) at = (at + 1) & (GLYPHS_AHEAD_CAP * 2 - 1);
+        if (g_ahead_seen[at]) continue;
+        g_ahead_seen[at] = k;
+        g_ahead[g_ahead_n++] = (GlyphAhead){ ids[i], (uint8_t)phase, (uint8_t)style, size_pt };
     }
+    os_unfair_lock_unlock(&g_ahead_lock);
 }
+
+// Another pixel scale puts the same glyphs on other quarter-pixel steps, in an empty atlas: the list
+// starts over, and width_warm.odin goes through the chats again.
+static void glyphs_ahead_rescale(float sc) {
+    os_unfair_lock_lock(&g_ahead_lock);
+    g_backing_scale = sc;
+    memset(g_ahead_seen, 0, sizeof g_ahead_seen);
+    g_ahead_n = g_ahead_drawn = 0;
+    os_unfair_lock_unlock(&g_ahead_lock);
+}
+
+static bool glyphs_ahead_next(GlyphAhead *out) {
+    os_unfair_lock_lock(&g_ahead_lock);
+    bool any = g_ahead_drawn < g_ahead_n;
+    if (any && out) *out = g_ahead[g_ahead_drawn++];
+    os_unfair_lock_unlock(&g_ahead_lock);
+    return any;
+}
+
+int32_t diri_os_glyphs_ahead_count(void) { return g_ahead_n; } // tests
 
 static void glyphs_ahead_slice(void) {
     double now = CACurrentMediaTime();
     bool busy = now - g_last_frame_s < 0.05;
     if (!busy && g_atlas_tex) {
-        int32_t n = atomic_load_explicit(&g_ahead_n, memory_order_acquire);
         // Half of the atlas stays free for what people open next.
-        while (g_ahead_drawn < n && g_atlas_y < ATLAS_SIZE / 2 && CACurrentMediaTime() - now < 0.0005) {
-            GlyphAhead a = g_ahead[g_ahead_drawn++];
-            (void)rasterize_glyph(get_cached_ct_font(a.size_pt, a.style), a.id, a.size_pt, a.phase);
+        GlyphAhead a;
+        while (g_atlas_y < ATLAS_SIZE / 2 && CACurrentMediaTime() - now < 0.0005 && glyphs_ahead_next(&a)) {
+            FONT_REF f = font_get(a.size_pt, a.style);
+            (void)rasterize_glyph(f.font, a.id, a.size_pt, a.phase);
         }
-        if (g_ahead_drawn >= n || g_atlas_y >= ATLAS_SIZE / 2) { g_ahead_running = false; return; }
+        if (!glyphs_ahead_next(NULL) || g_atlas_y >= ATLAS_SIZE / 2) { g_ahead_running = false; return; }
     }
     dispatch_after(dispatch_time(DISPATCH_TIME_NOW, busy ? 100 * NSEC_PER_MSEC : 4 * NSEC_PER_MSEC), dispatch_get_main_queue(), ^{ glyphs_ahead_slice(); });
 }
 
 void diri_os_glyphs_ahead(void) {
-    if (g_ahead_running || !g_atlas_tex || g_ahead_drawn >= atomic_load_explicit(&g_ahead_n, memory_order_acquire)) return;
+    if (g_ahead_running || !g_atlas_tex || !glyphs_ahead_next(NULL)) return;
     g_ahead_running = true;
     dispatch_async(dispatch_get_main_queue(), ^{ glyphs_ahead_slice(); });
 }
@@ -1431,6 +1511,9 @@ static uint64_t shape_hash_key(const char *utf8, int32_t len, uint32_t size_q, i
     uint64_t h = 14695981039346656037ULL;
     h ^= (uint64_t)size_q; h *= 1099511628211ULL;
     h ^= (uint64_t)(uint32_t)font_style; h *= 1099511628211ULL;
+    if (font_style == 3) { // the code font can be changed, and widths are kept on disk
+        for (const char *c = g_code_font; *c; c++) { h ^= (uint8_t)*c; h *= 1099511628211ULL; }
+    }
     for (int32_t i = 0; i < len; i++) {
         h ^= (uint8_t)utf8[i];
         h *= 1099511628211ULL;
@@ -1575,13 +1658,13 @@ int32_t diri_os_shape_text(
     }
 
     if (can_cache && use_word_cache && slot_e && out_glyphs && max_glyphs > 0) {
-        const float *rx; const CGGlyph *rg; float w;
-        int32_t n = run_cache_get(sh, utf8_len, &rx, &rg);
+        float rx[RUN_MAX_GLYPHS], w; CGGlyph rg[RUN_MAX_GLYPHS];
+        int32_t n = run_cache_get(sh, utf8_len, rx, rg);
         if (n >= 0 && n <= max_glyphs && width_cache_get(sh, utf8_len, &w)) {
-            CTFontRef f = get_cached_ct_font(size_pt, font_style);
+            FONT_REF f = font_get(size_pt, font_style);
             uint32_t gen = g_atlas_gen;
             int32_t count = 0;
-            for (int32_t i = 0; i < n; i++) if (shaped_glyph(f, rg[i], rx[i], 0, size_pt, &out_glyphs[count])) count++;
+            for (int32_t i = 0; i < n; i++) if (shaped_glyph(f.font, rg[i], rx[i], 0, size_pt, &out_glyphs[count])) count++;
             if (out_width) *out_width = w;
             shape_entry_fill(slot_e, utf8, utf8_len, sh, sz_q, font_style, w, out_glyphs, g_atlas_gen == gen ? count : -1);
             return count;
@@ -1589,9 +1672,9 @@ int32_t diri_os_shape_text(
     }
 
     // Zero-ObjC CoreFoundation shaping: reuses cached CFDictionaryRef per font and wraps utf8 without copying.
-    const FontCacheEntry *fe = get_cached_font_entry(size_pt, font_style);
-    CTFontRef base_font = fe->font;
-    CFDictionaryRef base_attrs = fe->attrs;
+    FONT_REF fr = font_get(size_pt, font_style);
+    CTFontRef base_font = fr.font;
+    CFDictionaryRef base_attrs = fr.attrs;
     if (!base_font || !base_attrs) return 0;
 
     CFStringRef cf_str = CFStringCreateWithBytesNoCopy(
@@ -1672,9 +1755,11 @@ int32_t diri_os_shape_text(
 bool diri_os_width_warm(const char *utf8, int32_t len, float size_pt, int32_t style, bool glyphs) {
     if (!utf8 || len <= 0 || len > SHAPE_CACHE_MAX_BYTES || style < 0 || style > 9 || style == 3 || style == 6 || style == 7) return false;
     uint64_t h = shape_hash_key(utf8, len, (uint32_t)(size_pt * 8.0f + 0.5f), style);
-    const float *rx; const CGGlyph *rg;
+    float rx[RUN_MAX_GLYPHS]; CGGlyph rg[RUN_MAX_GLYPHS];
     bool measured = width_cache_get(h, len, NULL);
-    if (measured && (!glyphs || run_cache_get(h, len, &rx, &rg) >= 0)) return false;
+    int32_t kept = glyphs ? run_cache_get(h, len, rx, rg) : -1;
+    if (kept > 0) glyphs_ahead_add(rx, rg, kept, size_pt, style);
+    if (measured && (!glyphs || kept > 0)) return false;
     static _Thread_local struct { float size; int32_t style; CTFontRef font; CFDictionaryRef attrs; } fonts[8];
     static _Thread_local int next = 0;
     CTFontRef font = NULL;
@@ -1686,9 +1771,8 @@ bool diri_os_width_warm(const char *utf8, int32_t len, float size_pt, int32_t st
         }
     }
     if (!font) {
-        // The same quarter-point size the cached fonts use is not needed: a key is an exact size.
         @autoreleasepool {
-            font = make_ui_ct_font(size_pt, style);
+            font = make_ui_ct_font(font_size_drawn(size_pt), style);
             attrs = make_font_attrs(font);
         }
         if (fonts[next].attrs) CFRelease(fonts[next].attrs);
@@ -1711,7 +1795,7 @@ bool diri_os_width_warm(const char *utf8, int32_t len, float size_pt, int32_t st
     if (!measured) width_cache_put(h, len, (float)CTLineGetTypographicBounds(line, NULL, NULL, NULL));
     if (glyphs) {
         run_cache_put(h, len, line, font);
-        int32_t n = run_cache_get(h, len, &rx, &rg);
+        int32_t n = run_cache_get(h, len, rx, rg);
         if (n > 0) glyphs_ahead_add(rx, rg, n, size_pt, style);
     }
     CFRelease(line);
@@ -1775,8 +1859,8 @@ bool diri_os_widths_save(const char *path, int32_t min_new) {
 }
 
 float diri_os_line_height(float size_pt, int32_t font_style) {
-    CTFontRef font = get_cached_ct_font(size_pt, font_style);
-    return (float)(CTFontGetAscent(font) + CTFontGetDescent(font) + CTFontGetLeading(font));
+    FONT_REF fr = font_get(size_pt, font_style);
+    return (float)(CTFontGetAscent(fr.font) + CTFontGetDescent(fr.font) + CTFontGetLeading(fr.font));
 }
 
 static void set_custom_mono_font(char *dst, size_t dst_cap, int32_t style, const char *family) {
@@ -1787,22 +1871,18 @@ static void set_custom_mono_font(char *dst, size_t dst_cap, int32_t style, const
     if (strcmp(dst, next) == 0) return;
     strlcpy(dst, next, dst_cap);
     os_unfair_lock_lock(&g_font_cache_lock);
-    int cnt = atomic_load_explicit(&g_font_cache_count, memory_order_relaxed);
     int out = 0;
-    for (int i = 0; i < cnt; i++) {
-        if ((g_font_cache[i].key & 0xF) == (uint32_t)(style & 0xF)) {
-            if (g_font_cache[i].attrs) CFRelease(g_font_cache[i].attrs);
-            if (g_font_cache[i].font) CFRelease(g_font_cache[i].font);
-            continue;
-        }
-        g_font_cache[out++] = g_font_cache[i];
+    for (int i = 0; i < g_font_cache_count; i++) {
+        if ((g_font_cache[i].key & 0xF) == (uint32_t)(style & 0xF)) font_cache_entry_release(&g_font_cache[i]);
+        else g_font_cache[out++] = g_font_cache[i];
     }
-    atomic_store_explicit(&g_font_cache_count, out, memory_order_release);
+    g_font_cache_count = out;
     os_unfair_lock_unlock(&g_font_cache_lock);
     font_color_cache_clear();
     for (int i = 0; i < 8; i++) {
         if (g_mono_ascii[i].style == style) {
             g_mono_ascii[i].valid = false;
+            if (g_mono_ascii[i].font) CFRelease(g_mono_ascii[i].font);
             g_mono_ascii[i].font = NULL;
         }
     }
@@ -5213,10 +5293,10 @@ static bool try_upload_svg_to_slot(int slot_idx, NSData *data) {
             NSString *label = [[NSString alloc] initWithBytes:(te + 1) length:(NSUInteger)(tc - (te + 1)) encoding:NSUTF8StringEncoding];
             if (label && label.length > 0) {
                 CGFloat fsz = fmax(12.0, fmin((CGFloat)ph * 0.42, 28.0));
-                CTFontRef font = get_cached_ct_font((float)fsz, 1);
+                FONT_REF fr = font_get((float)fsz, 1);
                 CGColorRef cgcol = CGColorCreateGenericRGB(tr, tg, tb, 1.0);
                 NSDictionary *attrs = @{
-                    (__bridge NSString *)kCTFontAttributeName: (__bridge id)font,
+                    (__bridge NSString *)kCTFontAttributeName: (__bridge id)fr.font,
                     (__bridge NSString *)kCTForegroundColorAttributeName: (__bridge id)cgcol,
                 };
                 NSAttributedString *as = [[NSAttributedString alloc] initWithString:label attributes:attrs];
@@ -5296,7 +5376,11 @@ static DecodedImage decode_image(NSData *data) {
 }
 
 // Main thread: puts a decoded image (or an SVG's data) in the atlas and takes its pixels.
+static uint32_t g_img_gen = 0;
+uint32_t diri_os_image_gen(void) { return g_img_gen; } // changes whenever an image finishes loading
+
 static void upload_decoded_image_to_slot(int slot_idx, NSData *svg, DecodedImage im) {
+    g_img_gen++;
     ensure_img_atlas();
     if (svg && g_img_tex && try_upload_svg_to_slot(slot_idx, svg)) { free(im.rgba); return; }
     if (!im.rgba && svg) im = decode_image(svg);
@@ -5467,6 +5551,20 @@ int32_t diri_os_zoom_image(const char *path, float *out_w, float *out_h) {
     return 0;
 }
 
+static void load_image_file_now(int slot, NSString *path) {
+    NSData *data = path ? [NSData dataWithContentsOfFile:path] : nil;
+    bool svg = data_is_svg(data);
+    upload_decoded_image_to_slot(slot, svg ? data : nil, svg ? (DecodedImage){0} : decode_image(data));
+}
+
+// Tests: local images asked for from now on stay "loading"; off finishes them.
+void diri_os_headless_images_hold(bool on) {
+    g_headless_images_held = on;
+    for (int i = 0; !on && i < MAX_CACHED_IMAGES; i++) {
+        if (g_img_cache[i].state == 1 && g_img_cache[i].url[0] == '/') load_image_file_now(i, [NSString stringWithUTF8String:g_img_cache[i].url]);
+    }
+}
+
 int32_t diri_os_image_slot(
     const char *url,
     float *out_w,
@@ -5521,11 +5619,10 @@ int32_t diri_os_image_slot(
         return 0;
     } else {
         NSString *fpath = [url_str hasPrefix:@"file://"] ? [[NSURL URLWithString:url_str] path] : url_str;
+        if (g_headless_images_held) return 0;
         if (g_headless_images_inline) {
             // Headless renders have no main run loop to finish an async load: decode inline.
-            NSData *data = fpath ? [NSData dataWithContentsOfFile:fpath] : nil;
-            bool svg = data_is_svg(data);
-            upload_decoded_image_to_slot(slot, svg ? data : nil, svg ? (DecodedImage){0} : decode_image(data));
+            load_image_file_now(slot, fpath);
             return diri_os_image_slot(url, out_w, out_h, out_u0, out_v0, out_u1, out_v1);
         }
         dispatch_async(dispatch_get_global_queue(QOS_CLASS_USER_INITIATED, 0), ^{

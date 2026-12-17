@@ -83,7 +83,7 @@ Daemon :: struct {
 	state_path:     string,
 	state:          Store_State,
 	clients:        [dynamic]Daemon_Client_Conn,
-	tail_sent:      map[string]u64, // what the last broadcast said each chat's messages hash to
+	tail_sent:      map[string]State_Chain, // what the last broadcast said each chat's messages hash to
 	jobs:           [dynamic]Daemon_Job,
 	title_jobs:     [dynamic]Daemon_Title_Job,
 	prewarm:        Daemon_Prewarm, // standby local Claude process while user types a new chat (daemon_prewarm.odin)

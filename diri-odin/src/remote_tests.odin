@@ -545,11 +545,7 @@ test_remote_project_identity_merges_across_machines :: proc(t: ^testing.T) {
 	app.group_count = 2
 	app.groups[0].path_len = copy(app.groups[0].path_buf[:], other)
 	app.groups[1].path_len = copy(app.groups[1].path_buf[:], local)
-	defer {
-		for k in g_remote.origin_cache do delete(k)
-		delete(g_remote.origin_cache)
-		g_remote.origin_cache = nil
-	}
+	defer remote_origins_destroy()
 	testing.expect_value(t, remote_project_for_origin(app, key), local)
 	testing.expect_value(t, remote_project_for_origin(app, "github.com/nobody/nothing"), "")
 

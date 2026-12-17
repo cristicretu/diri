@@ -18,6 +18,7 @@ import "core:encoding/json"
 import "core:fmt"
 import "core:os"
 import "core:strings"
+import "core:time"
 import "core:sync"
 import "../sysport/posix"
 import rp "../rproto"
@@ -70,9 +71,19 @@ Remote_Registry :: struct {
 	closed:        [dynamic]string, // sids closed here: never re-adopted from a host list
 	machine:       int,             // new sessions: 0 = this Mac, i+1 = hosts[i]
 	scope_machine: int,             // sidebar filter: 0 = all, 1 = this Mac, i+2 = hosts[i]
-	origin_cache:  map[string]string,
+	origins:       map[string]Remote_Origin, // by project folder
 	checkout_pill: Rect, // last ⌘T checkout pill (headless probes click it)
 }
+
+// Which repository a project folder is a clone of ("" = none), read from its git config. Read again
+// after a while: the person may add or change the remote while the app runs.
+Remote_Origin :: struct {
+	key: string,
+	at:  time.Tick,
+}
+
+REMOTE_ORIGIN_TTL :: 30 * time.Second
+REMOTE_ORIGINS_MAX :: 2 * MAX_GROUPS
 
 g_remote: Remote_Registry
 
@@ -335,12 +346,7 @@ remote_project_for_origin :: proc(app: ^App_State, key: string) -> string {
 	for g in 0 ..< app.group_count {
 		p := strings.trim_right(string(app.groups[g].path_buf[:app.groups[g].path_len]), "/")
 		if len(p) == 0 do continue
-		k, ok := g_remote.origin_cache[p]
-		if !ok {
-			k = rp.repo_origin_for_dir(p)
-			g_remote.origin_cache[strings.clone(p)] = k
-		}
-		if k == key do return p
+		if remote_project_origin(p) == key do return p
 	}
 	return ""
 }
@@ -484,14 +490,38 @@ remote_spawn :: proc(app: ^App_State, hi: int, agent: Tui_Agent_Kind, group_idx:
 	return idx
 }
 
+// The result is good until the next call.
 remote_project_origin :: proc(project: string) -> string {
+	return remote_project_origin_at(project, time.tick_now())
+}
+
+remote_project_origin_at :: proc(project: string, now: time.Tick) -> string {
 	if len(project) == 0 do return ""
-	k, ok := g_remote.origin_cache[project]
-	if !ok {
-		k = rp.repo_origin_for_dir(project)
-		g_remote.origin_cache[strings.clone(project)] = k
+	if o, ok := &g_remote.origins[project]; ok {
+		if time.tick_diff(o.at, now) < REMOTE_ORIGIN_TTL do return o.key
+		if len(o.key) > 0 do delete(o.key)
+		o^ = {rp.repo_origin_for_dir(project), now}
+		return o.key
 	}
-	return k
+	if len(g_remote.origins) >= REMOTE_ORIGINS_MAX { // the one read longest ago leaves
+		oldest, at := "", now
+		for k, o in g_remote.origins do if len(oldest) == 0 || time.tick_diff(o.at, at) > 0 do oldest, at = k, o.at
+		_, gone := delete_key(&g_remote.origins, oldest)
+		if len(gone.key) > 0 do delete(gone.key)
+		delete(oldest)
+	}
+	key := rp.repo_origin_for_dir(project)
+	g_remote.origins[strings.clone(project)] = {key, now}
+	return key
+}
+
+remote_origins_destroy :: proc() {
+	for k, o in g_remote.origins {
+		delete(k)
+		if len(o.key) > 0 do delete(o.key)
+	}
+	delete(g_remote.origins)
+	g_remote.origins = nil
 }
 
 // ensure_terminal_spawned for "r:" rows: a terminal whose master end is a socketpair the host
