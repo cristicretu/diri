@@ -53,13 +53,13 @@ test_rich_mentions_threads_projects_models_and_send :: proc(t: ^testing.T) {
 	testing.expect(t, st.open && st.candidate_count > 0, "bare @ opens picker")
 	has_agent, has_thread, has_proj, saw_archived := false, false, false, false
 	for i in 0 ..< st.candidate_count {
-		c := &st.candidates[i]
-		#partial switch c.kind {
-		case .Agent:   has_agent = true
-		case .Thread:
+		switch &c in st.candidates[i].payload {
+		case Mention_Agent:   has_agent = true
+		case Mention_Thread:
 			has_thread = true
 			if string(c.id_buf[:c.id_len]) == "t-arch" do saw_archived = true
-		case .Project: has_proj = true
+		case Mention_Project: has_proj = true
+		case Mention_File, Mention_PR, Mention_Command:
 		}
 	}
 	testing.expect(t, has_agent, "bare @ includes agents")
@@ -73,7 +73,7 @@ test_rich_mentions_threads_projects_models_and_send :: proc(t: ^testing.T) {
 	testing.expect(t, st.open, "@auth opens picker")
 	th_idx := -1
 	for i in 0 ..< st.candidate_count {
-		if st.candidates[i].kind == .Thread && string(st.candidates[i].id_buf[:st.candidates[i].id_len]) == "t-auth" {
+		if th, ok := &st.candidates[i].payload.(Mention_Thread); ok && string(th.id_buf[:th.id_len]) == "t-auth" {
 			th_idx = i
 			break
 		}
@@ -97,7 +97,7 @@ test_rich_mentions_threads_projects_models_and_send :: proc(t: ^testing.T) {
 	mention_popup_sync(&st, field_str(&g_app.composer_field), field_cursor(&g_app.composer_field))
 	proj_idx := -1
 	for i in 0 ..< st.candidate_count {
-		if st.candidates[i].kind == .Project && string(st.candidates[i].path_buf[:st.candidates[i].path_len]) == "/Users/dev/payments-api" {
+		if pj, ok := &st.candidates[i].payload.(Mention_Project); ok && mention_path(pj) == "/Users/dev/payments-api" {
 			proj_idx = i
 			break
 		}
@@ -169,19 +169,19 @@ test_pr_picker_detection_filtering_and_serialization :: proc(t: ^testing.T) {
 	pn := pr_picker_parse_gh_json(sample_json, prs[:])
 	testing.expect_value(t, pn, 3)
 	testing.expect_value(t, prs[0].number, 42)
-	testing.expect_value(t, prt_pr_state(&prs[1]), "DRAFT")
+	testing.expect_value(t, prs[1].state, Pr_State.Draft)
 
 	// 3. Number matching ranks exact #42 ahead of prefix #420.
 	cands: [8]Mention_Candidate
 	n_num := pr_picker_build_candidates(prs[:pn], "42", cands[:])
 	testing.expect_value(t, n_num, 2)
-	testing.expect_value(t, cands[0].pr_number, 42)
-	testing.expect_value(t, cands[1].pr_number, 420)
+	testing.expect_value(t, cands[0].payload.(Mention_PR).number, 42)
+	testing.expect_value(t, cands[1].payload.(Mention_PR).number, 420)
 
 	// 4. Text matching filters by title and branch.
 	n_txt := pr_picker_build_candidates(prs[:pn], "reconnect", cands[:])
 	testing.expect_value(t, n_txt, 1)
-	testing.expect_value(t, cands[0].pr_number, 128)
+	testing.expect_value(t, cands[0].payload.(Mention_PR).number, 128)
 
 	// 5. Selecting #42 inserts inline token and expands full PR metadata on send.
 	pr_picker_test_set_cache("/tmp/repo", prs[:pn])
@@ -205,7 +205,7 @@ test_pr_picker_detection_filtering_and_serialization :: proc(t: ^testing.T) {
 	st: Mention_Popup_State
 	mention_popup_sync(&st, field_str(&g_app.composer_field), field_cursor(&g_app.composer_field))
 	testing.expect(t, st.open && st.candidate_count >= 1, "#42 opens PR picker")
-	testing.expect_value(t, st.candidates[0].kind, Mention_Candidate_Kind.PR)
+	testing.expect_value(t, mention_candidate_kind(&st.candidates[0]), Mention_Candidate_Kind.PR)
 	testing.expect(t, mention_apply_completion(&g_app.composer_field, &st, 0), "apply PR chip")
 	testing.expect_value(t, field_str(&g_app.composer_field), "Please review #42 ")
 
@@ -328,7 +328,7 @@ test_prompt_stash_save_restore_delete_persistence_and_cap :: proc(t: ^testing.T)
 
 	// Compose a rich draft with text + quote + large paste chip + thread & PR context chips.
 	th_tok := composer_context_attach_thread("t-42", "Fix auth timeout")
-	pr_tok := composer_context_attach_pr(99, "Add stash", "feat/stash", "https://github.com/org/repo/pull/99", "OPEN")
+	pr_tok := composer_context_attach_pr(99, "Add stash", "feat/stash", "https://github.com/org/repo/pull/99", .Open)
 	_ = field_append_text(&g_app.composer_field, fmt.tprintf("Follow up on %s and %s", th_tok, pr_tok), true)
 	_ = composer_quote_add("Quoted reply line", "Opus", false)
 	big_paste := strings.repeat("line\n", 8000, context.temp_allocator)
@@ -511,9 +511,7 @@ test_context_chips_stash_png :: proc(t: ^testing.T) {
 			// Add 2 representative files so all 4 categories show cleanly in the popup
 			for fp in ([]string{"src/composer_context.odin", "src/mention_picker.odin"}) {
 				if n < MAX_MENTION_CANDIDATES {
-					c := &st.candidates[n]
-					c^ = Mention_Candidate{kind = .File, is_file = true}
-					c.path_len = copy(c.path_buf[:], fp)
+					st.candidates[n] = Mention_Candidate{payload = Mention_File(mention_path_make(fp))}
 					n += 1
 				}
 			}
@@ -559,7 +557,7 @@ test_context_chips_stash_png :: proc(t: ^testing.T) {
 			prompt_stash_reset_for_tests()
 			field_clear(&g_app.composer_field)
 
-			_ = composer_context_attach_pr(1290, "Composer inline context chips", "odin/context-chips-stash", "https://github.com/cristicretu/diri/pull/1290", "OPEN")
+			_ = composer_context_attach_pr(1290, "Composer inline context chips", "odin/context-chips-stash", "https://github.com/cristicretu/diri/pull/1290", .Open)
 			_ = field_append_text(&g_app.composer_field, "Check #1290 against #12", true)
 			mention_popup_sync(&g_app.mention_popup, field_str(&g_app.composer_field), field_cursor(&g_app.composer_field))
 			g_app.mention_popup.selected = 1

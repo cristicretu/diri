@@ -122,7 +122,7 @@ test_opencode_acp_sends_effort_config_option :: proc(t: ^testing.T) {
 
 	d: Daemon
 	d.state.threads = make([dynamic]Store_Thread)
-	append(&d.state.threads, Store_Thread{id = strings.clone("t-oc-eff"), kind = strings.clone("chat"), model_id = strings.clone("acp:opencode/opencode/claude-opus-4-6")})
+	append(&d.state.threads, Store_Thread{id = strings.clone("t-oc-eff"), kind = .Chat, model_id = strings.clone("acp:opencode/opencode/claude-opus-4-6")})
 	defer {
 		for &j in d.jobs {
 			acp_run_free(&j)
@@ -376,7 +376,7 @@ test_opencode_history_index_search_and_resume :: proc(t: ^testing.T) {
 		testing.expect_value(t, th.model_id, "acp:opencode/opencode/claude-opus-4-6")
 		testing.expect_value(t, th.acp_agent, "acp:opencode")
 		testing.expect_value(t, th.acp_sid, "ses_oc_main1")
-		testing.expect_value(t, th.last_provider, "acp")
+		testing.expect_value(t, th.last_provider, Agent_Provider.Acp)
 		testing.expect_value(t, len(th.messages), 2)
 	}
 	// Idempotent on second resume

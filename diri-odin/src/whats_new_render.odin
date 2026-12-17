@@ -37,8 +37,8 @@ wnr_frame :: proc(events: []Event = nil, dt: f32 = 1.0 / 60) {
 	dark: bool
 	ime: [4]f32
 	diri_os_headless_frame_tick()
-	g_un_clock += dt
-	g_wn_clock += dt
+	g_un_clock += f64(dt)
+	g_wn_clock += f64(dt)
 	_ = app_frame(raw_data(events), i32(len(events)), wnr.w, wnr.h, dt, wnr.quads, wnr.cap, &wnr.qc, &wnr.bg, &dark, &ime)
 }
 

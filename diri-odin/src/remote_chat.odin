@@ -238,7 +238,7 @@ remote_chat_sync_hosts :: proc(app: ^App_State) {
 // Host of any sidebar row: a remote terminal's record, or a chat thread's host. "" = this Mac.
 remote_row_host :: proc(a: ^Agent_Thread) -> string {
 	if remote_agent_is(a) do return remote_agent_host(a)
-	if a.kind == .Chat && len(g_rchat_hosts) > 0 {
+	if row_kind(a) == .Chat && len(g_rchat_hosts) > 0 {
 		if h, ok := g_rchat_hosts[string(a.id_buf[:a.id_len])]; ok do return h
 	}
 	return ""

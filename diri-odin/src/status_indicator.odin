@@ -4,6 +4,7 @@ import "base:runtime"
 import "core:encoding/json"
 import "core:fmt"
 import "core:os"
+import "core:strconv"
 import "core:strings"
 import "core:testing"
 
@@ -65,6 +66,30 @@ thread_failure_unseen :: proc(failed_at, last_viewed_at: i64) -> bool {
 	return failed_at > last_viewed_at
 }
 
+// Where the row's turn is.
+Turn_State :: enum u8 {
+	Idle,
+	Connecting, // sent, not started yet (a queued message)
+	Working,
+	Answering, // working on the last message typed, not on what subagents brought back (thread_answering)
+}
+
+// What finished here since the last visit.
+Unread :: enum u8 {
+	No,
+	Reply,
+	Marked, // "Mark as unread": stays until the next visit or turn, even on screen
+}
+
+thread_turn :: proc(dt: ^Store_Thread) -> Turn_State {
+	if thread_working(dt) do return thread_answering(dt) ? .Answering : .Working
+	return len(dt.queued) > 0 ? .Connecting : .Idle
+}
+
+row_working :: proc(a: ^Agent_Thread) -> bool {
+	return a.turn == .Working || a.turn == .Answering
+}
+
 // Pure on Agent_Thread fields that the daemon/terminal sync already maintains: no store scans, no
 // allocation, safe to call per row per frame.
 resolve_thread_status :: proc(app: ^App_State, agent_idx: int) -> Thread_Status {
@@ -74,19 +99,20 @@ resolve_thread_status :: proc(app: ^App_State, agent_idx: int) -> Thread_Status 
 
 resolve_agent_status :: proc(a: ^Agent_Thread) -> Thread_Status {
 	f: Thread_Status_Facts
-	switch a.kind {
+	switch row_kind(a) {
 	case .Chat:
 		f.pending_approval = a.needs_attention
-		f.failed_unseen = thread_failure_unseen(a.status_failed_at, a.last_viewed_at) || (a.status_forced_unread && a.status_failed_at > 0)
+		f.failed_unseen = thread_failure_unseen(a.status_failed_at, a.last_viewed_at) || (a.unread == .Marked && a.status_failed_at > 0)
 	case .Terminal:
+		f.connecting = row_terminal(a).wt_pending
 		// Terminal reducer: OSC 9;4 error/paused or an unread desktop notification wants the user.
 		f.awaiting_input = a.needs_attention
 		f.failed_unseen = a.status_failed_at > 0 // non-zero exit, cleared when seen (terminal_names.odin)
 	case .Browser, .Phone, .Note, .Diff:
 	}
-	f.working = a.is_thinking
-	f.connecting = a.status_connecting || a.wt_pending
-	f.completed_unread = a.has_reply
+	f.working = row_working(a)
+	f.connecting ||= a.turn == .Connecting
+	f.completed_unread = a.unread != .No
 	return thread_status_from_facts(f)
 }
 
@@ -96,7 +122,7 @@ thread_status_animates :: proc(s: Thread_Status) -> bool {
 
 // Draws the single indicator centered at (cx, cy) inside a ~14 pt slot. Returns true while animating.
 // `scale` sizes the static dots; the working mark is one size everywhere (mark_patterns.odin).
-draw_status_indicator :: proc(dl: ^Draw_List, status: Thread_Status, cx, cy: f32, th: ^Theme, elapsed_sec: f32, emphasized := false, scale: f32 = 1.0) -> bool {
+draw_status_indicator :: proc(dl: ^Draw_List, status: Thread_Status, cx, cy: f32, th: ^Theme, elapsed_sec: f64, emphasized := false, scale: f32 = 1.0) -> bool {
 	dot :: proc(dl: ^Draw_List, cx, cy, d: f32, c: Color) {
 		draw_rect(dl, Rect{cx - d * 0.5, cy - d * 0.5, d, d}, c, d * 0.5)
 	}
@@ -144,7 +170,11 @@ Ui_View_Store :: struct {
 	path:        string,                    // empty = in-memory only (tests, perf replay)
 	writing:     bool,
 	write_again: bool,
-	moved:       bool, // entries moved to new ids, not saved yet (term_family_app.odin)
+	// What an earlier build filed under a number of 1.0's sessions, by the place in its list, until
+	// that list has been read again (diri1_earlier.odin).
+	imported:    map[int]Ui_Thread_View,
+	imported_at: i64, // when that build last wrote the file
+	imported_n:  int, // places counted so far
 }
 
 ui_view_default_path :: proc() -> string {
@@ -170,52 +200,47 @@ ui_view_put :: proc(s: ^Ui_View_Store, id: string, v: Ui_Thread_View) -> (change
 }
 
 ui_view_parse :: proc(s: ^Ui_View_Store, data: []u8) {
-	v, err := json.parse(data, allocator = context.temp_allocator)
-	if err != .None do return
-	root, ok := v.(json.Object)
-	if !ok do return
-	tv, has := root["threads"]
-	if !has do return
-	threads, is_obj := tv.(json.Object)
-	if !is_obj do return
-	for id, ev in threads {
-		eo, eok := ev.(json.Object)
-		if !eok do continue
-		_ = ui_view_put(s, id, Ui_Thread_View{
-			last_viewed_at  = json_obj_i64(eo, "last_viewed_at", 0),
-			forced_unread   = json_obj_bool(eo, "unread", false),
-			snoozed_until   = json_obj_i64(eo, "snoozed_until", 0),
-			snoozed_at      = json_obj_i64(eo, "snoozed_at", 0),
-			snooze_q        = json_obj_bool(eo, "snooze_q", false),
-			woke_at         = json_obj_i64(eo, "woke_at", 0),
-			viewed_at       = json_obj_i64(eo, "viewed_at", 0),
-			settled_at      = json_obj_i64(eo, "settled_at", 0),
-			settled_working = json_obj_bool(eo, "settled_working", false),
-			unsettled_at    = json_obj_i64(eo, "unsettled_at", 0),
-			ord             = json_obj_i64(eo, "ord", 0),
-		})
+	if root, _ := store_parse(.Ui_State, data); root != nil do ui_view_from_json(s, root)
+}
+
+ui_view_from_json :: proc(s: ^Ui_View_Store, root: json.Object) {
+	threads, _ := root["threads"].(json.Object)
+	for id, ev in threads do if eo, ok := ev.(json.Object); ok do _ = ui_view_put(s, id, ui_thread_view_from_json(eo))
+	imported, _ := root["imported"].(json.Object)
+	if len(imported) == 0 do return
+	if s.imported == nil do s.imported = make(map[int]Ui_Thread_View, 16, runtime.heap_allocator())
+	for place, ev in imported {
+		eo := ev.(json.Object) or_continue
+		if n, ok := strconv.parse_int(place, 10); ok do s.imported[n] = ui_thread_view_from_json(eo)
+	}
+	s.imported_at = json_obj_i64(root, "imported_at")
+}
+
+ui_thread_view_from_json :: proc(eo: json.Object) -> Ui_Thread_View {
+	return Ui_Thread_View{
+		last_viewed_at  = json_obj_i64(eo, "last_viewed_at", 0),
+		forced_unread   = json_obj_bool(eo, "unread", false),
+		snoozed_until   = json_obj_i64(eo, "snoozed_until", 0),
+		snoozed_at      = json_obj_i64(eo, "snoozed_at", 0),
+		snooze_q        = json_obj_bool(eo, "snooze_q", false),
+		woke_at         = json_obj_i64(eo, "woke_at", 0),
+		viewed_at       = json_obj_i64(eo, "viewed_at", 0),
+		settled_at      = json_obj_i64(eo, "settled_at", 0),
+		settled_working = json_obj_bool(eo, "settled_working", false),
+		unsettled_at    = json_obj_i64(eo, "unsettled_at", 0),
+		ord             = json_obj_i64(eo, "ord", 0),
 	}
 }
 
 // Loads once at startup (small file, before the first daemon sync) and enables persistence.
 ui_view_enable :: proc(app: ^App_State, path: string) {
 	app.ui_view.path = path
-	data, rerr := os.read_entire_file_from_path(path, context.temp_allocator)
-	if rerr != nil do return
-	ui_view_parse(&app.ui_view, data)
+	if root, _ := store_open(.Ui_State, path); root != nil do ui_view_from_json(&app.ui_view, root)
 }
 
 ui_view_serialize :: proc(app: ^App_State, sb: ^strings.Builder) {
-	strings.write_string(sb, `{"version":1,"threads":{`)
-	first := true
-	for ai in 0 ..< app.agent_count {
-		id := agent_id(&app.agents[ai])
-		v, ok := ui_view_get(&app.ui_view, id)
-		if !ok do continue
-		if !first do strings.write_byte(sb, ',')
-		first = false
-		json_write_str(sb, id)
-		fmt.sbprintf(sb, `:{{"last_viewed_at":%d`, v.last_viewed_at)
+	write_view :: proc(sb: ^strings.Builder, v: Ui_Thread_View) {
+		fmt.sbprintf(sb, `{{"last_viewed_at":%d`, v.last_viewed_at)
 		if v.forced_unread do strings.write_string(sb, `,"unread":true`)
 		// Sidebar triage fields: written only when set, so older builds read the file unchanged.
 		if v.snoozed_until != 0 do fmt.sbprintf(sb, `,"snoozed_until":%d`, v.snoozed_until)
@@ -229,14 +254,39 @@ ui_view_serialize :: proc(app: ^App_State, sb: ^strings.Builder) {
 		if v.ord != 0 do fmt.sbprintf(sb, `,"ord":%d`, v.ord)
 		strings.write_byte(sb, '}')
 	}
+	fmt.sbprintf(sb, `{{"version":%d,"threads":{{`, STORE_VERSION[.Ui_State])
+	first := true
+	for ai in 0 ..< app.agent_count {
+		id := agent_id(&app.agents[ai])
+		v, ok := ui_view_get(&app.ui_view, id)
+		if !ok do continue
+		if !first do strings.write_byte(sb, ',')
+		first = false
+		json_write_str(sb, id)
+		strings.write_byte(sb, ':')
+		write_view(sb, v)
+	}
 	for id, v in app.ui_view.entries { // a row still to come (diri1_rows.odin) keeps what was saved about it
 		if !d1_rows_keeps(app, id) || find_agent_idx_by_id(app, id) >= 0 do continue
 		if !first do strings.write_byte(sb, ',')
 		first = false
 		json_write_str(sb, id)
-		fmt.sbprintf(sb, `:{{"last_viewed_at":%d,"snoozed_until":%d,"snoozed_at":%d,"woke_at":%d,"viewed_at":%d,"settled_at":%d,"unsettled_at":%d,"ord":%d}}`, v.last_viewed_at, v.snoozed_until, v.snoozed_at, v.woke_at, v.viewed_at, v.settled_at, v.unsettled_at, v.ord)
+		strings.write_byte(sb, ':')
+		write_view(sb, v)
 	}
-	strings.write_string(sb, "}}\n")
+	strings.write_byte(sb, '}')
+	if len(app.ui_view.imported) > 0 {
+		fmt.sbprintf(sb, `,"imported_at":%d,"imported":{{`, app.ui_view.imported_at)
+		first = true
+		for place, v in app.ui_view.imported {
+			if !first do strings.write_byte(sb, ',')
+			first = false
+			fmt.sbprintf(sb, `"%d":`, place)
+			write_view(sb, v)
+		}
+		strings.write_byte(sb, '}')
+	}
+	strings.write_string(sb, "}\n")
 }
 
 Ui_View_Write_Job :: struct {
@@ -244,11 +294,11 @@ Ui_View_Write_Job :: struct {
 	bytes: []u8,
 }
 
-@(private = "file")
 ui_view_write_work :: proc "c" (p: rawptr) {
 	context = runtime.default_context()
 	defer free_all(context.temp_allocator)
 	job := (^Ui_View_Write_Job)(p)
+	if !store_may_write(job.path) do return // store_file.odin
 	tmp := fmt.tprintf("%s.tmp", job.path)
 	if os.write_entire_file(tmp, job.bytes) == nil {
 		_ = os.rename(tmp, job.path)
@@ -303,7 +353,7 @@ status_sync_chat :: proc(app: ^App_State, a: ^Agent_Thread, dt: ^Store_Thread, v
 			break
 		}
 	}
-	a.status_connecting = !working && len(dt.queued) > 0
+	a.turn = thread_turn(dt)
 	a.status_failed_at = (!working && len(dt.last_error) > 0) ? dt.updated_at : 0
 	a.status_completed_at = (!working && len(dt.last_error) == 0 && has_reply_text) ? dt.updated_at : 0
 
@@ -326,8 +376,16 @@ status_sync_chat :: proc(app: ^App_State, a: ^Agent_Thread, dt: ^Store_Thread, v
 		}
 	}
 	a.last_viewed_at = v.last_viewed_at
-	a.status_forced_unread = v.forced_unread
-	a.has_reply = !working && ((v.forced_unread && max(a.status_completed_at, a.status_failed_at) > 0) || thread_completion_unread(a.status_completed_at, v.last_viewed_at))
+	switch {
+	case working: // it isn't over
+		a.unread = .No
+	case v.forced_unread && max(a.status_completed_at, a.status_failed_at) > 0:
+		a.unread = .Marked
+	case thread_completion_unread(a.status_completed_at, v.last_viewed_at):
+		a.unread = .Reply
+	case:
+		a.unread = .No
+	}
 	return
 }
 
@@ -335,7 +393,7 @@ status_sync_chat :: proc(app: ^App_State, a: ^Agent_Thread, dt: ^Store_Thread, v
 status_mark_viewed :: proc(app: ^App_State, idx: int) {
 	if idx < 0 || idx >= app.agent_count do return
 	a := &app.agents[idx]
-	if a.kind != .Chat do return
+	if row_kind(a) != .Chat do return
 	id := agent_id(a)
 	if len(id) == 0 do return
 	now := diri_now_unix()
@@ -343,23 +401,22 @@ status_mark_viewed :: proc(app: ^App_State, idx: int) {
 	v.last_viewed_at = max(now, a.status_completed_at, a.status_failed_at)
 	v.forced_unread = false
 	a.last_viewed_at = v.last_viewed_at
-	a.status_forced_unread = false
-	a.has_reply = false
+	a.unread = .No
 	if ui_view_put(&app.ui_view, id, v) do ui_view_save(app)
 }
 
 status_can_mark_unread :: proc(app: ^App_State, idx: int) -> bool {
 	if idx < 0 || idx >= app.agent_count do return false
 	a := &app.agents[idx]
-	if a.is_thinking || a.has_reply do return false
-	switch a.kind {
+	if row_working(a) || a.unread != .No do return false
+	switch row_kind(a) {
 	case .Chat: // a reply, or an error not already showing as unseen
 		return a.status_completed_at > 0 || (a.status_failed_at > 0 && !thread_failure_unseen(a.status_failed_at, a.last_viewed_at))
 	case .Terminal:
 		// An agent's turn ends at its prompt whether or not the row was opened or typed into since;
 		// a shell has finished something only while its last command is done.
 		if a.needs_attention do return false
-		if a.term_agent != .Shell do return true
+		if row_term_agent(a) != .Shell do return true
 		ts := app_term_for_agent(app, idx)
 		return ts != nil && ts.status == .Done
 	case .Browser, .Phone, .Note, .Diff:
@@ -370,14 +427,11 @@ status_can_mark_unread :: proc(app: ^App_State, idx: int) -> bool {
 status_mark_unread :: proc(app: ^App_State, idx: int) {
 	if !status_can_mark_unread(app, idx) do return
 	a := &app.agents[idx]
-	if a.kind == .Terminal { // held by status_forced_unread until the next visit or turn (term_poll_row)
-		a.seen_term_done = false
-		a.status_forced_unread = true
-		a.has_reply = true
+	a.unread = .Marked
+	if td := row_terminal(a); td != nil { // held until the next visit or turn (term_poll_row)
+		td.seen_done = false
 		return
 	}
-	a.status_forced_unread = true
-	a.has_reply = true
 	v, _ := ui_view_get(&app.ui_view, agent_id(a))
 	v.forced_unread = true
 	if ui_view_put(&app.ui_view, agent_id(a), v) do ui_view_save(app)
@@ -435,7 +489,7 @@ test_thread_status_sync_and_mark_unread :: proc(t: ^testing.T) {
 	}
 	app.agent_count = 1
 	a := &app.agents[0]
-	a^ = Agent_Thread{kind = .Chat, term_slot = -1, browser_slot = -1, note_slot = -1}
+	a^ = Agent_Thread{}
 	copy(a.id_buf[:], "t1"); a.id_len = 2
 
 	dt := Store_Thread{id = "t1", updated_at = 1000}
@@ -449,9 +503,8 @@ test_thread_status_sync_and_mark_unread :: proc(t: ^testing.T) {
 	// A new run completes later while the user is elsewhere -> unread.
 	dt.running = true
 	_ = status_sync_chat(app, a, &dt, false, false)
-	a.is_thinking = true
 	testing.expect_value(t, resolve_thread_status(app, 0), Thread_Status.Working)
-	dt.running = false; dt.updated_at = 1500; a.is_thinking = false
+	dt.running = false; dt.updated_at = 1500
 	_ = status_sync_chat(app, a, &dt, false, false)
 	testing.expect_value(t, resolve_thread_status(app, 0), Thread_Status.Completed)
 
@@ -498,6 +551,28 @@ test_thread_status_sync_and_mark_unread :: proc(t: ^testing.T) {
 	testing.expect_value(t, ov.last_viewed_at, app.ui_view.entries["t1"].last_viewed_at)
 }
 
+@(test)
+test_thread_turn_is_one_state :: proc(t: ^testing.T) {
+	dt := Store_Thread{id = "t1", live_from = -1}
+	defer {
+		delete(dt.messages)
+		delete(dt.queued)
+	}
+	testing.expect_value(t, thread_turn(&dt), Turn_State.Idle)
+	append(&dt.queued, Queued_Message{})
+	testing.expect_value(t, thread_turn(&dt), Turn_State.Connecting)
+	dt.running = true
+	testing.expect_value(t, thread_turn(&dt), Turn_State.Working)
+	// Subagents still run above, and the newest message typed is being answered.
+	append(&dt.messages, Store_Message{from_user = true}, Store_Message{}, Store_Message{from_user = true}, Store_Message{})
+	dt.live_from = 1
+	testing.expect_value(t, thread_turn(&dt), Turn_State.Answering)
+	for s in Turn_State {
+		a := Agent_Thread{turn = s}
+		testing.expect_value(t, row_working(&a), s == .Working || s == .Answering)
+	}
+}
+
 // A chat whose last turn ended in an error (a daemon restart marks a cut-off turn so) can be marked
 // unread once the error was seen: it shows as failed until the next visit, then reads as before.
 @(test)
@@ -511,7 +586,7 @@ test_thread_status_mark_failed_chat_unread :: proc(t: ^testing.T) {
 	app.active_agent = -1
 	app.agent_count = 1
 	a := &app.agents[0]
-	a^ = Agent_Thread{kind = .Chat, term_slot = -1, browser_slot = -1, note_slot = -1}
+	a^ = Agent_Thread{}
 	copy(a.id_buf[:], "t1"); a.id_len = 2
 	dt := Store_Thread{id = "t1", updated_at = 1000, last_error = JOURNAL_INTERRUPTED}
 	append(&dt.messages, Store_Message{from_user = true})

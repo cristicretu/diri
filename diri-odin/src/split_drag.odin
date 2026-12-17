@@ -2,8 +2,8 @@ package diri
 
 import "core:testing"
 
-// Dragging a split pill in the sidebar. It uses the session-row drag (Sidebar_Drag_State, kind
-// .Agent) so the threshold, lift, follow and settle are the same as a row's, with two rules:
+// Dragging a split pill in the sidebar. It uses the session-row drag (sidebar_drag.odin, kind .Split)
+// so the threshold, lift, follow and settle are the same as a row's, with two rules:
 //   - inside the sidebar the whole pill lifts and moves as one unit (src_idx = the split's first
 //     session, which is the pill's row identity);
 //   - dragged past the sidebar edge it carries only the pane that was grabbed, exactly like a row
@@ -25,8 +25,10 @@ split_drag_arm :: proc(app: ^App_State, row: Sidebar_Hit_Row, x, y: f32) {
 	}
 	first := split_first_agent(app, si)
 	grp := (first >= 0 && first < app.agent_count) ? app.agents[first].group : -1
+	sb_settle_hand_over(app)
 	app.sb_drag = Sidebar_Drag_State{
-		kind       = .Agent,
+		phase      = Sidebar_Drag_Press{},
+		kind       = .Split,
 		src_idx    = first,
 		orig_idx   = first,
 		src_group  = grp,
@@ -41,7 +43,6 @@ split_drag_arm :: proc(app: ^App_State, row: Sidebar_Hit_Row, x, y: f32) {
 		block_w    = row.r.w,
 		block_h    = row.r.h,
 		lift_sp    = spring_init(0.0),
-		split_drag = true,
 		split_idx  = si,
 		split_pane = pi,
 	}
@@ -50,11 +51,11 @@ split_drag_arm :: proc(app: ^App_State, row: Sidebar_Hit_Row, x, y: f32) {
 // The session a split drag currently carries: the grabbed pane once detached, else the pill.
 split_drag_sync_detach :: proc(app: ^App_State) {
 	d := &app.sb_drag
-	if !d.split_drag || d.split_idx < 0 || d.split_idx >= MAX_SPLITS do return
+	if d.kind != .Split || d.phase == nil || d.split_idx < 0 || d.split_idx >= MAX_SPLITS do return
 	sp := &app.splits[d.split_idx]
 	first := split_first_agent(app, d.split_idx)
 	d.src_idx = first
-	if d.detached && d.split_pane >= 0 && d.split_pane < sp.pane_count && !split_is_draft(sp, d.split_pane) {
+	if sb_drag_out(d) && d.split_pane >= 0 && d.split_pane < sp.pane_count && !split_is_draft(sp, d.split_pane) {
 		if pa := sp.panes[d.split_pane]; pa >= 0 && pa < app.agent_count do d.src_idx = pa
 	}
 	d.orig_idx = d.src_idx // a split drag never reorders: nothing to commit on release
@@ -62,28 +63,27 @@ split_drag_sync_detach :: proc(app: ^App_State) {
 
 // Released outside a drop zone: settle back as the whole pill.
 split_drag_redock :: proc(app: ^App_State) {
-	if !app.sb_drag.split_drag do return
-	app.sb_drag.detached = false
+	if !sb_drag_is_split(&app.sb_drag) do return
+	app.sb_drag.phase = Sidebar_Drag_Lifted{}
 	split_drag_sync_detach(app)
 }
 
 // Press without a drag: focus the grabbed pane. Returns false for non-split drags.
 split_drag_click :: proc(app: ^App_State) -> bool {
-	if !app.sb_drag.split_drag do return false
+	if !sb_drag_is_split(&app.sb_drag) do return false
 	focus_split_pane(app, app.sb_drag.split_idx, app.sb_drag.split_pane)
 	return true
 }
 
 // Lifted pill shown while the split is dragged inside the sidebar.
-split_drag_floating :: proc(app: ^App_State) -> bool {
-	return app.sb_drag.split_drag && !app.sb_drag.detached && (app.sb_drag.active || app.sb_drag.settling)
+split_drag_floating :: proc(d: ^Sidebar_Drag_State) -> bool {
+	return sb_drag_is_split(d) && sb_drag_floating(d) && !sb_drag_out(d)
 }
 
-split_drag_draw_ghost :: proc(dl: ^Draw_List, app: ^App_State, th: ^Theme, sm: Size_Metrics, mx, my: f32) -> bool {
-	d := &app.sb_drag
+split_drag_draw_ghost :: proc(dl: ^Draw_List, app: ^App_State, d: ^Sidebar_Drag_State, stack: bool, th: ^Theme, sm: Size_Metrics, mx, my: f32) -> bool {
 	lift := clamp(d.lift_sp.value, 0.0, 1.0)
 	r := Rect{d.cur_x, d.cur_y, d.block_w, d.block_h}
-	sbsel_draw_drag_stack(dl, app, r, lift, th) // sidebar_select.odin
+	if stack do sbsel_draw_drag_stack(dl, app, r, lift, th) // sidebar_select.odin
 	if lift > 0.01 {
 		sh_a := (th.dark ? f32(0.42) : f32(0.14)) * lift
 		draw_shadow(dl, r, r.h * 0.5, 14.0 * lift, 5.0 * lift, Color{0, 0, 0, sh_a})
@@ -97,7 +97,7 @@ split_drag_draw_ghost :: proc(dl: ^Draw_List, app: ^App_State, th: ^Theme, sm: S
 // Grabbed by its ⌘D pane: there is no session to carry out of the sidebar.
 split_drag_on_draft :: proc(app: ^App_State) -> bool {
 	d := &app.sb_drag
-	if !d.split_drag || d.split_idx < 0 || d.split_idx >= MAX_SPLITS do return false
+	if d.kind != .Split || d.phase == nil || d.split_idx < 0 || d.split_idx >= MAX_SPLITS do return false
 	return split_is_draft(&app.splits[d.split_idx], d.split_pane)
 }
 
@@ -228,15 +228,7 @@ split_drag_end :: proc(app: ^App_State) {
 // Let go where there is no place for it: the card springs back into its sidebar row.
 split_drag_settle :: proc(app: ^App_State, sg: ^Sidebar_Geom) {
 	split_drag_redock(app)
-	d := &app.sb_drag
-	tx, ty := d.base_x, d.cur_y
-	if rr, ok := sidebar_find_agent_rect(sg, d.src_idx); ok do tx, ty = rr.x, rr.y
-	d.active = false
-	d.detached = false
-	d.settling = true
-	d.lift_sp.target = 0
-	d.settle_x_sp = Spring{value = d.cur_x, target = tx}
-	d.settle_y_sp = Spring{value = d.cur_y, target = ty}
+	sb_settle_begin(app, sg, &app.sb_drag) // sidebar_drag_settle.odin
 	app.split_vis.morph_sp.target = 0
 	app.split_vis.drop_side = .None
 	app.split_vis.zone_alpha_sp.target = 0
@@ -244,7 +236,7 @@ split_drag_settle :: proc(app: ^App_State, sg: ^Sidebar_Geom) {
 
 // Escape with a session in hand over the workspace puts it back.
 split_drag_key :: proc(app: ^App_State, sg: ^Sidebar_Geom, ev: Event) -> bool {
-	if ev.key != .Escape || !app.sb_drag.active || !app.sb_drag.detached do return false
+	if ev.key != .Escape || !sb_drag_out(&app.sb_drag) do return false
 	split_drag_settle(app, sg)
 	return true
 }
@@ -256,7 +248,7 @@ sd_test_app :: proc(n: int) -> ^App_State {
 	app.group_count = 2
 	app.agent_count = n
 	for i in 0 ..< n {
-		app.agents[i] = Agent_Thread{group = 0, id_len = 2, title_len = 2, term_slot = -1, browser_slot = -1, note_slot = -1}
+		app.agents[i] = Agent_Thread{group = 0, id_len = 2, title_len = 2}
 		app.agents[i].id_buf[0] = 't'
 		app.agents[i].id_buf[1] = u8('0' + i)
 	}
@@ -284,16 +276,15 @@ test_split_drag_moves_whole_pill :: proc(t: ^testing.T) {
 	// Grab the right half: still the whole split, not a pane drag.
 	split_drag_arm(app, row, 180, 110)
 	d := &app.sb_drag
-	testing.expect_value(t, d.kind, Sidebar_Drag_Kind.Agent)
-	testing.expect(t, d.split_drag)
+	testing.expect(t, sb_drag_is_split(d))
 	testing.expect_value(t, d.src_idx, 0)
 	testing.expect_value(t, d.split_pane, 1)
 	testing.expect_value(t, d.block_w, f32(200))
 
 	// Inside the sidebar it floats as the pill, and settles back onto the pill's row.
-	d.active = true
+	d.phase = Sidebar_Drag_Lifted{}
 	split_drag_sync_detach(app)
-	testing.expect(t, split_drag_floating(app))
+	testing.expect(t, split_drag_floating(&app.sb_drag))
 	rr, ok := sidebar_find_agent_rect(&sg, d.src_idx)
 	testing.expect(t, ok && rr == row.r, "settle target is the pill row")
 	testing.expect_value(t, d.src_idx, d.orig_idx) // no reorder to commit
@@ -314,19 +305,18 @@ test_split_drag_pane_out_of_sidebar :: proc(t: ^testing.T) {
 
 	// Out past the sidebar edge the drag carries the grabbed pane only.
 	split_drag_arm(app, row, 180, 110)
-	app.sb_drag.active = true
-	app.sb_drag.detached = true
+	app.sb_drag.phase = Sidebar_Drag_Out{}
 	split_drag_sync_detach(app)
 	testing.expect_value(t, app.sb_drag.src_idx, 1)
-	testing.expect(t, !split_drag_floating(app))
+	testing.expect(t, !split_drag_floating(&app.sb_drag))
 
 	// Back inside: the whole pill again.
 	split_drag_redock(app)
 	testing.expect_value(t, app.sb_drag.src_idx, 0)
-	testing.expect(t, split_drag_floating(app))
+	testing.expect(t, split_drag_floating(&app.sb_drag))
 
 	// Dropped on the workspace beside another session: s1 leaves [s0|s1] and joins s2.
-	app.sb_drag.detached = true
+	app.sb_drag.phase = Sidebar_Drag_Out{}
 	split_drag_sync_detach(app)
 	app.active_agent = 2
 	testing.expect(t, split_put(app, app.sb_drag.src_idx, app.active_agent, .Right, true))

@@ -152,7 +152,7 @@ test_settings_editor_typography_visual_png :: proc(t: ^testing.T) {
 		delete(saved_ed)
 		tfp_reset_catalog()
 		for g_app.beh.overlay_count > 0 do behavior_dismiss_top(&g_app.beh)
-		g_app.settings_tab = 0
+		g_app.settings_tab = .General
 		g_app.settings_scroll.offset = 0
 	}
 
@@ -193,7 +193,7 @@ test_settings_editor_typography_visual_png :: proc(t: ^testing.T) {
 	_ = behavior_open_overlay(&g_app.beh, Overlay_Layer{id = ID_SETTINGS_DIALOG, kind = .Modal})
 
 	// 1 & 2: Settings › General (Preferred editor) in Dark + Light
-	g_app.settings_tab = 0
+	g_app.settings_tab = .General
 	g_app.settings_scroll.offset = 0
 	g_app.dark_mode = true
 	settle(&f)
@@ -206,7 +206,7 @@ test_settings_editor_typography_visual_png :: proc(t: ^testing.T) {
 	_ = diri_os_headless_render_png(fmt.ctprintf("%s/02-general-editor-light.png", png), f.qc, f.w, f.h, &bg[0])
 
 	// 3 & 4: Settings › Appearance (Chat text size, Code font, Terminal font) in Dark + Light
-	g_app.settings_tab = 1
+	g_app.settings_tab = .Appearance
 	g_app.settings_scroll.offset = 0
 	g_app.dark_mode = true
 	settle(&f)

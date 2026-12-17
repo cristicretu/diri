@@ -58,7 +58,7 @@ Usage_Model_Row :: struct {
 
 Usage_Today_Summary :: struct {
 	scanned:        bool,
-	last_scan_sec:  f32,
+	last_scan_sec:  f64,
 	total:          Usage_Bucket,
 	by_provider:    [Usage_Provider]Usage_Bucket,
 	day_start_unix: i64,
@@ -87,15 +87,15 @@ usage_provider_name :: proc(p: Usage_Provider) -> string {
 	return ""
 }
 
-usage_provider_logo_id :: proc(p: Usage_Provider) -> i32 {
+usage_provider_logo_id :: proc(p: Usage_Provider) -> Logo_Kind {
 	switch p {
-	case .Claude:   return 0
-	case .Codex:    return 1
-	case .Gemini:   return 3
-	case .Pi:       return 2
-	case .OpenCode: return 4
+	case .Claude:   return .Claude
+	case .Codex:    return .Codex
+	case .Gemini:   return .Gemini
+	case .Pi:       return .Pi
+	case .OpenCode: return .OpenCode
 	}
-	return -1
+	return .None
 }
 
 usage_bucket_total_tokens :: proc(b: Usage_Bucket) -> i64 {
@@ -971,7 +971,7 @@ usage_scan_today_from_home :: proc(s: ^Usage_Today_Summary, home: string, day_st
 	usage_refresh_label(s)
 }
 
-usage_scan_today :: proc(s: ^Usage_Today_Summary, now_sec: f32) {
+usage_scan_today :: proc(s: ^Usage_Today_Summary, now_sec: f64) {
 	s.last_scan_sec = now_sec
 	when ODIN_OS == .Darwin {
 		day_start := diri_os_local_day_start_unix()

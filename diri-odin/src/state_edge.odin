@@ -35,11 +35,11 @@ EDGE_MODE_DONE :: f32(1)
 Edge_Mem :: struct {
 	key:  u64,
 	done: bool,
-	at:   f32, // edge clock when it finished while we watched; -1 = it was done when first seen
+	at:   f64, // edge clock when it finished while we watched; -1 = it was done when first seen
 }
 
 Edge :: struct {
-	t:        f32, // the shared clock (seconds); tests and renders hold it
+	t:        f64, // the shared clock (seconds); tests and renders hold it
 	held:     bool,
 	mem:      [MAX_AGENTS]Edge_Mem, // by agent index, checked by key
 	sweeping: int, // sweeps drawn this frame
@@ -71,7 +71,7 @@ state_edge_done_age :: proc(ai: int) -> f32 {
 	if ai < 0 || ai >= MAX_AGENTS do return -1
 	m := &g_edge.mem[ai]
 	if !m.done || m.at < 0 do return -1
-	return max(g_edge.t - m.at, 0)
+	return f32(max(g_edge.t - m.at, 0))
 }
 
 // How far the finishing run has gone, 0..1 (1 = at rest).
@@ -114,11 +114,17 @@ state_edge_done :: proc(dl: ^Draw_List, r: Rect, radius: f32, ai: int, th: ^Them
 	edge_quad(dl, r, radius, state_edge_done_color(th), alpha, EDGE_MODE_DONE, p, 0, 0, 0, th, halo_margin)
 }
 
+// How far the dots have marched by `t`. It starts over every hour: the shader takes an f32, which
+// after some days would move them in visible steps.
+state_edge_head :: proc(t: f64) -> f32 {
+	return f32(math.mod(t, 3600)) * EDGE_DOT_SPEED
+}
+
 // The working edge of a canvas card: fine dots round it, a few lit and marching.
 state_edge_working :: proc(dl: ^Draw_List, r: Rect, radius: f32, th: ^Theme, alpha: f32 = 1, faint := false) {
 	if alpha <= 0.002 do return
 	g_edge.dots += 1
-	head := g_marks_still ? 0 : g_edge.t * EDGE_DOT_SPEED
+	head := g_marks_still ? 0 : state_edge_head(g_edge.t)
 	ink := th.text
 	ink[3] = 1
 	edge_quad(dl, r, radius, ink, alpha * (faint ? 0.55 : 1), EDGE_MODE_DOTS, head, EDGE_DOT_GAP, EDGE_DOT_R, 0.5, th)

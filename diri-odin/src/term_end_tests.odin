@@ -65,7 +65,7 @@ one_term_app :: proc(ts: ^Term_Session) -> ^App_State {
 	app := new(App_State)
 	app.active_agent = -1
 	app.terms[0] = ts
-	app.agents[0] = Agent_Thread{kind = .Terminal, term_slot = 0, browser_slot = -1, note_slot = -1, group = -1}
+	app.agents[0] = Agent_Thread{data = Terminal_Data{slot = 0}, group = -1}
 	app.agents[0].id_len = copy(app.agents[0].id_buf[:], "term-1")
 	app.agent_count = 1
 	return app
@@ -262,7 +262,7 @@ remote_gone_keeps_tab_clean_exit_closes :: proc(t: ^testing.T) {
 		ts.end.spawn_s -= 10
 		term_feed(ts, transmute([]u8)string("old output\r\n"))
 		app.terms[i] = ts
-		app.agents[i].term_slot = i
+		row_terminal(&app.agents[i]).slot = i
 		tss[i] = ts
 	}
 	defer for i in 0 ..< 2 do if app.terms[i] != nil do term_session_destroy(app.terms[i])

@@ -9,7 +9,7 @@ import "core:testing"
 // (diri_os_clipboard_use_private), never the user's general pasteboard.
 
 @(private = "file")
-type_into :: proc(app: ^App_State, f: ^Text_Field, s: string, t: f32) {
+type_into :: proc(app: ^App_State, f: ^Text_Field, s: string, t: f64) {
 	app.elapsed_sec = t
 	edit_observe_event(app, Event{kind = .Text}, {})
 	e := Event{kind = .Text}
@@ -78,10 +78,6 @@ test_edit_route_surface :: proc(t: ^testing.T) {
 	testing.expect_value(t, edit_route_surface(br), Edit_Surface.Browser_Page)
 	br.browser_editing_url = true
 	testing.expect_value(t, edit_route_surface(br), Edit_Surface.Browser_URL)
-
-	ask := base
-	ask.focused_id = ID_ASK_OTHER_INPUT
-	testing.expect_value(t, edit_route_surface(ask), Edit_Surface.Ask_Other)
 
 	appr := base
 	appr.approval_editing = true

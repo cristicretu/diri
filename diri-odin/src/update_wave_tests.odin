@@ -124,7 +124,10 @@ update_wave_test_run :: proc(t: ^testing.T) {
 
 	// The daemon never answers: it goes anyway.
 	relaunch(true)
-	for _ in 0 ..< 61 do frame(&r)
+	for _ in 0 ..< 5 do frame(&r)
+	testing.expect(t, update_wave_waiting())
+	g_uw.since -= f64(UW_WAIT_MAX) // a second of its few-times-a-second wakes
+	for _ in 0 ..< 2 do frame(&r)
 	testing.expect(t, !update_wave_waiting() && wave_playing())
 	wave_finish()
 

@@ -26,6 +26,7 @@ Daemon_Tool_Step_Ref :: struct {
 
 Daemon_Job :: struct {
 	thread_id:       string,
+	thread_at:       int, // where that thread was last (store_find_thread_near)
 	msg_idx:         int,
 	provider:        Agent_Provider,
 	model_id:        string,
@@ -83,7 +84,7 @@ Daemon :: struct {
 	state_path:     string,
 	state:          Store_State,
 	clients:        [dynamic]Daemon_Client_Conn,
-	tail_sent:      map[string]u64, // what the last broadcast said each chat's messages hash to
+	tail_sent:      map[string]State_Chain, // what the last broadcast said each chat's messages hash to
 	jobs:           [dynamic]Daemon_Job,
 	title_jobs:     [dynamic]Daemon_Title_Job,
 	prewarm:        Daemon_Prewarm, // standby local Claude process while user types a new chat (daemon_prewarm.odin)
@@ -304,6 +305,7 @@ daemon_build_state_event :: proc(d: ^Daemon, allocator := context.temp_allocator
 	strings.write_string(&sb, "{\"ev\":\"state\",\"state\":")
 	for &t in d.state.threads do live_sync_thread(d, &t) // live_turns.odin
 	store_state_write_json(&sb, &d.state, true, for_clients = true, tail = tail)
+	store_problems_write(&sb) // store_notice.odin
 	strings.write_byte(&sb, '}')
 	return strings.to_string(sb)
 }
@@ -458,7 +460,7 @@ daemon_broadcast_done :: proc(d: ^Daemon, t: ^Store_Thread, msg_idx: int) {
 	strings.write_string(&sb, ",\"gemini_sid\":")
 	json_write_str(&sb, t.gemini_sid)
 	strings.write_string(&sb, ",\"last_provider\":")
-	json_write_str(&sb, t.last_provider)
+	json_write_str(&sb, provider_wire(t.last_provider))
 	if len(t.parent_id) > 0 && msg_idx >= 0 && msg_idx < len(t.messages) {
 		reply := t.messages[msg_idx].text
 		if len(reply) > 16384 do reply = reply[:16384]
@@ -731,6 +733,7 @@ daemon_launch_thread_turn :: proc(
 	cli_in = mention_files_for_provider(cli_in, spec.provider) // @file in the form this agent reads (mention_tokens.odin)
 	acp_fresh := acp_launch_prepare(th, spec, cli_in, attachments) // acp_driver.odin
 	effective_prompt := build_effective_prompt(th, spec.provider, cli_in, context.temp_allocator, attachments)
+	readable := handoff_attachments(th, attachments, effective_prompt, acp_fresh) // also the earlier files a handoff names
 
 	th.running = true
 	now := diri_now_unix()
@@ -746,7 +749,7 @@ daemon_launch_thread_turn :: proc(
 	extra_key := agent_defaults_effective_extra_key(launch_spec.provider, th.extra_args)
 	sid := thread_provider_sid(th, launch_spec.provider)
 	perm := perm_mode_resolved(perm_mode_for_thread(&d.state, th))
-	if len(th.host) == 0 && launch_spec.provider == .Claude && len(sid) == 0 && len(attachments) == 0 && !th.code_mode {
+	if len(th.host) == 0 && launch_spec.provider == .Claude && len(sid) == 0 && len(readable) == 0 && !th.code_mode {
 		if pw_pid, pw_in, pw_out, pw_err, pw_acct, pw_buf, pw_ok := prewarm_take(d, th.id, launch_spec, perm, cwd, extra_key); pw_ok {
 			append(&d.jobs, Daemon_Job{
 				thread_id  = strings.clone(th.id),
@@ -845,9 +848,9 @@ daemon_launch_thread_turn :: proc(
 	stdin_prompt := launch_spec.provider == .Claude || launch_spec.provider == .Acp || launch_spec.provider == .Gemini || launch_spec.provider == .Codex // Gemini: `agy acp` (gemini_acp.odin); Codex: app-server (codex_server.odin); Pi: `pi --mode rpc` (pi_driver.odin)
 	is_pi_rpc := launch_spec.provider == .Acp && pi_is_model(launch_spec.id)
 	pi_resumed := false
-	argv := build_provider_argv(launch_spec, sid, effective_prompt, context.temp_allocator, attachments, extra[:], stdin_prompt, perm, th.code_mode)
+	argv := build_provider_argv(launch_spec, sid, effective_prompt, context.temp_allocator, readable, extra[:], stdin_prompt, perm, th.code_mode)
 	if is_pi_rpc do argv, pi_resumed = pi_build_argv(launch_spec, th.acp_sid, th.acp_agent, user_extra[:], context.temp_allocator)
-	if launch_spec.provider == .Gemini do argv = gemini_acp_argv(attachments, perm_mode_for_thread(&d.state, th), user_extra[:])
+	if launch_spec.provider == .Gemini do argv = gemini_acp_argv(readable, perm_mode_for_thread(&d.state, th), user_extra[:])
 	if launch_spec.provider == .Codex do argv = codex_server_argv(extra[:], perm_mode_for_thread(&d.state, th))
 	ask_apply_bin_override(launch_spec.provider, argv)
 	acct := accounts_apply_argv(&g_accounts, launch_spec.provider, &argv) // accounts.odin
@@ -1000,7 +1003,7 @@ daemon_handle_send :: proc(d: ^Daemon, obj: json.Object) {
 	if e, ok_e := effort_parse(json_obj_str(obj, "effort", "")); ok_e do spec.effort = effort_clamp(spec, e)
 	req_extra, has_req_extra, _ := agent_extra_args_from_json(obj, "extra_args", context.temp_allocator)
 	req_cwd := json_obj_str(obj, "cwd", "")
-	req_mode := strings.to_lower(strings.trim_space(json_obj_str(obj, "mode", "auto")), context.temp_allocator)
+	req_mode := send_mode_parse(strings.to_lower(strings.trim_space(json_obj_str(obj, "mode", "auto")), context.temp_allocator))
 	by := json_obj_str(obj, "sender_session_id", "") // an agent's diri_send_message
 	journal_daemon_take_send(d, obj) // the app's journal id for this prompt (thread_journal.odin)
 
@@ -1106,6 +1109,10 @@ daemon_handle_client_line :: proc(d: ^Daemon, client_fd: i32, line: string) {
 
 	case "thread_move": // machine_move.odin
 		move_daemon_thread(d, obj)
+
+	case "flush": // machine_backup.odin: commit state.json before archiving
+		daemon_save_state(d)
+		daemon_send_line(client_fd, `{"ev":"flush","ok":true}`)
 
 	case "ask_answer", "ask_dismiss": // ask_user.odin
 		_ = ask_daemon_handle_op(d, op, obj)
@@ -1516,7 +1523,7 @@ daemon_handle_client_line :: proc(d: ^Daemon, client_fd: i32, line: string) {
 			id         = new_id,
 			parent_id  = strings.clone(parent_id),
 			task_by    = strings.clone(len(caller) > 0 && caller == parent_id ? caller : ""), // group_chat.odin
-			kind       = strings.clone(kind),
+			kind       = thread_kind_parse(kind),
 			group_idx  = gidx,
 			title      = strings.clone(title),
 			named      = named,
@@ -1774,7 +1781,7 @@ daemon_handle_client_line :: proc(d: ^Daemon, client_fd: i32, line: string) {
 	case "events_reply":
 		tid := strings.trim_space(json_obj_str(obj, "thread_id", ""))
 		src_n := strings.trim_space(json_obj_str(obj, "source_name", ""))
-		akind := strings.trim_space(json_obj_str(obj, "action_kind", "webhook_post"))
+		akind := outbound_action_parse(strings.trim_space(json_obj_str(obj, "action_kind", "")))
 		tlabel := strings.trim_space(json_obj_str(obj, "target_label", ""))
 		ch_url := strings.trim_space(json_obj_str(obj, "channel_or_url", ""))
 		ref := strings.trim_space(json_obj_str(obj, "thread_ts_or_ref", ""))
@@ -2030,7 +2037,7 @@ daemon_process_job_line :: proc(d: ^Daemon, job: ^Daemon_Job, raw_line: string) 
 		live_on_output(d, job)
 	}
 
-	tidx := store_find_thread(&d.state, job.thread_id)
+	tidx := store_find_thread_near(&d.state, job.thread_id, &job.thread_at)
 	if tidx < 0 do return
 	th := &d.state.threads[tidx]
 	if job.msg_idx < 0 || job.msg_idx >= len(th.messages) do return
@@ -2310,8 +2317,7 @@ daemon_finish_job :: proc(d: ^Daemon, job: ^Daemon_Job) -> (drain_tid: string) {
 		th.running = false
 		th.updated_at = diri_now_unix()
 		if !job.stopped_by_user && job.exit_code == 0 {
-			delete(th.last_provider)
-			th.last_provider = strings.clone(provider_name(job.provider))
+			th.last_provider = job.provider
 		}
 
 		if job.msg_idx >= 0 && job.msg_idx < len(th.messages) {
@@ -2785,7 +2791,7 @@ daemon_run :: proc(sock_path, state_path: string) -> int {
 
 	is_owner_daemon := dlife_is_home_daemon(sock_path) // daemon_life.odin
 	if len(state_path) > 0 {
-		store_state_load(state_path, &d.state)
+		_ = store_state_open(state_path, &d.state)
 		daemon_repair_legacy_messages(&d)
 		daemon_handoff_resume(&d) // adopts agents from an upgrade handoff, if any
 		_ = remote_turns_adopt(&d) // remote_chat_adopt.odin: turns still running on their hosts
@@ -3285,7 +3291,7 @@ test_daemon_queue_steer_and_persistence :: proc(t: ^testing.T) {
 	})
 
 	// 1. Default followup_mode == 0 (Queue): sending while running enqueues FIFO without interrupting!
-	testing.expect_value(t, d.state.prefs.followup_mode, 0)
+	testing.expect_value(t, d.state.prefs.followup_mode, Followup_Mode.Queue)
 	daemon_handle_client_line(&d, -1, `{"op":"send","thread_id":"t-qtest","group_idx":0,"model_id":"claude-haiku-4-5","prompt":"Second queued","cwd":""}`)
 	daemon_handle_client_line(&d, -1, `{"op":"send","thread_id":"t-qtest","group_idx":0,"model_id":"claude-haiku-4-5","prompt":"Third queued","cwd":""}`)
 	testing.expect_value(t, len(d.state.threads[0].queued), 2)
@@ -3294,7 +3300,7 @@ test_daemon_queue_steer_and_persistence :: proc(t: ^testing.T) {
 	testing.expect_value(t, len(d.jobs), 1)
 
 	// 2. Queued messages + followup_mode survive JSON serialization roundtrip!
-	d.state.prefs.followup_mode = 1
+	d.state.prefs.followup_mode = .Steer
 	sb: strings.Builder
 	strings.builder_init(&sb)
 	defer strings.builder_destroy(&sb)
@@ -3303,7 +3309,7 @@ test_daemon_queue_steer_and_persistence :: proc(t: ^testing.T) {
 	store_state_init(&st2)
 	defer store_state_destroy(&st2)
 	testing.expect(t, store_state_parse_json(transmute([]u8)strings.to_string(sb), &st2), "state with queued messages parses")
-	testing.expect_value(t, st2.prefs.followup_mode, 1)
+	testing.expect_value(t, st2.prefs.followup_mode, Followup_Mode.Steer)
 	testing.expect_value(t, len(st2.threads[0].queued), 2)
 	testing.expect_value(t, st2.threads[0].queued[0].prompt, "Second queued")
 	testing.expect_value(t, st2.threads[0].queued[1].prompt, "Third queued")

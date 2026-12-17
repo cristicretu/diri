@@ -75,7 +75,7 @@ mcpx_palette_open :: proc(app: ^App_State, query := "", auto_connect := false) {
 	if auto_connect && len(q) > 0 {
 		p.auto_signin_n = copy(p.auto_signin[:], q)
 	}
-	if app != nil && app.client.connected {
+	if app != nil && daemon_client_connected(&app.client) {
 		mcpx_client_get(&app.client, mcpx_active_cwd(app))
 	}
 	if auto_connect && len(q) > 0 && g_mcpx_ui.have {
@@ -172,7 +172,7 @@ mcpx_palette_try_auto_connect :: proc(app: ^App_State, have_imports: bool) {
 @(private = "file")
 mcpx_palette_open_settings :: proc(app: ^App_State, preset_form := "") {
 	mcpx_palette_close(app)
-	app.settings_tab = SETTINGS_TAB_MCP
+	app.settings_tab = .Mcp
 	if !behavior_is_open(&app.beh, ID_SETTINGS_DIALOG) {
 		_ = behavior_open_overlay(&app.beh, Overlay_Layer{id = ID_SETTINGS_DIALOG, kind = .Modal})
 		trigger_overlay_entrance(app)
@@ -417,7 +417,7 @@ mcpx_palette_draw :: proc(dl: ^Draw_List, app: ^App_State, th: ^Theme, width, he
 	now := diri_now_unix()
 	mcpx_pal_build_rows(p, u)
 
-	if spring_step(&p.scale, dt, 380, 32) do anim = true
+	if spring_step(&p.scale, dt, 0.13) do anim = true
 
 	draw_rect(dl, Rect{0, 0, width, height}, th.backdrop)
 

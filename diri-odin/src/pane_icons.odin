@@ -15,28 +15,37 @@ Pane_Icon_Kind :: enum u8 {
 	Diff,
 }
 
-pane_icon_for :: proc(app: ^App_State, idx: int) -> (kind: Pane_Icon_Kind, logo: i32) {
-	if idx < 0 || idx >= app.agent_count do return .Chat, -1
+pane_icon_for :: proc(app: ^App_State, idx: int) -> (kind: Pane_Icon_Kind, logo: Logo_Kind) {
+	if idx < 0 || idx >= app.agent_count do return .Chat, .None
 	a := &app.agents[idx]
-	switch a.kind {
+	switch row_kind(a) {
 	case .Note:
-		return .Note, -1
+		return .Note, .None
 	case .Browser:
-		return .Browser, -1
+		return .Browser, .None
 	case .Phone:
-		return .Phone, -1
+		return .Phone, .None
 	case .Diff:
-		return .Diff, -1
+		return .Diff, .None
 	case .Terminal:
-		if lid := tui_agent_logo_id(a.term_agent); lid >= 0 do return .Provider, lid
-		return .Terminal, -1
+		if lid := tui_agent_logo_id(row_term_agent(a)); lid != .None do return .Provider, lid
+		return .Terminal, .None
 	case .Chat:
 		if st := app_store_thread_for_agent(app, idx); st != nil && len(st.model_id) > 0 {
 			return .Provider, model_spec_by_id(st.model_id).logo_id
 		}
-		return .Chat, -1
+		return .Chat, .None
 	}
-	return .Chat, -1
+	return .Chat, .None
+}
+
+// The agent's logo, or the terminal glyph for a shell.
+tui_agent_icon_draw :: proc(dl: ^Draw_List, agent: Tui_Agent_Kind, cx, cy: f32, shell_col: Color, th: ^Theme) {
+	if lid := tui_agent_logo_id(agent); lid != .None {
+		draw_agent_logo(dl, lid, cx, cy, 12.5, agent_logo_tint(lid, th))
+	} else {
+		draw_terminal_icon(dl, cx, cy, shell_col, 13.0)
+	}
 }
 
 draw_pane_icon :: proc(dl: ^Draw_List, app: ^App_State, idx: int, cx, cy, size: f32, emph: bool, th: ^Theme) {
@@ -67,11 +76,11 @@ test_pane_icon_each_kind_uses_its_own_icon :: proc(t: ^testing.T) {
 	app.agent_count = 7
 	kinds := [7]Session_Kind{.Chat, .Note, .Terminal, .Terminal, .Browser, .Diff, .Phone}
 	for k, i in kinds {
-		app.agents[i] = Agent_Thread{kind = k, id_len = 2, term_slot = -1, browser_slot = -1, note_slot = -1}
+		app.agents[i] = Agent_Thread{data = session_data_empty(k), id_len = 2}
 		app.agents[i].id_buf[0] = 't'
 		app.agents[i].id_buf[1] = u8('0' + i)
 	}
-	app.agents[3].term_agent = .Codex
+	row_terminal(&app.agents[3]).agent = .Codex
 	// The split from the report: a Claude chat (left) beside a note (right).
 	app.client.has_state = true
 	append(&app.client.state.threads, Store_Thread{id = "t0", model_id = "claude-opus-5-5"})
@@ -86,7 +95,7 @@ test_pane_icon_each_kind_uses_its_own_icon :: proc(t: ^testing.T) {
 
 	k, lid = pane_icon_for(app, 1)
 	testing.expect_value(t, k, Pane_Icon_Kind.Note) // never the chat's logo
-	testing.expect_value(t, lid, -1)
+	testing.expect_value(t, lid, Logo_Kind.None)
 
 	k, _ = pane_icon_for(app, 2)
 	testing.expect_value(t, k, Pane_Icon_Kind.Terminal)

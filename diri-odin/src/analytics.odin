@@ -32,8 +32,8 @@ ANALYTICS_RELEASE          :: #config(DIRI_RELEASE, false)
 ANALYTICS_ENDPOINT         :: "https://telemetry.diri.sh" // diri-telemetry Worker (1.0's DEFAULT_ENDPOINT)
 ANALYTICS_SEND_EVERY_MS    :: i64(24 * 60 * 60 * 1000)
 ANALYTICS_RETRY_MS         :: i64(3 * 60 * 60 * 1000)
-ANALYTICS_FIRST_CHECK_S    :: f32(30)
-ANALYTICS_CHECK_EVERY_S    :: f32(60)
+ANALYTICS_FIRST_CHECK_S    :: 30
+ANALYTICS_CHECK_EVERY_S    :: 60
 ANALYTICS_MAX_DAYS         :: 31
 ANALYTICS_MAX_SESSION_RECS :: 200 // the Worker indexes at most 200 sessions per batch
 
@@ -130,7 +130,7 @@ Analytics_State :: struct {
 	endpoint:        string,
 	app_version:     string,
 	build:           string,
-	next_check:      f32,
+	next_check:      f64,
 	last_attempt_ms: i64,
 	in_flight:       bool,
 	sent:            Analytics_Store, // snapshot of what the in-flight batch carries
@@ -637,7 +637,7 @@ analytics_set_sharing :: proc(on: bool) {
 }
 
 // Cheap enough for every frame: one float compare until a check is due (once a minute).
-analytics_tick :: proc(elapsed_sec: f32) {
+analytics_tick :: proc(elapsed_sec: f64) {
 	when ODIN_TEST do return
 	a := &g_analytics
 	if elapsed_sec < a.next_check do return

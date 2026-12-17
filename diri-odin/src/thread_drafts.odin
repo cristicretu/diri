@@ -30,7 +30,7 @@ import "core:time"
 // the main thread at most once a second, and at once when a draft is sent or its chat is closed.
 
 THREAD_DRAFT_CAP       :: 64
-THREAD_DRAFT_SAVE_SEC  :: f32(1.0)
+THREAD_DRAFT_SAVE_SEC  :: 1.0
 THREAD_DRAFT_PASTE_MAX :: 1 << 20 // pasted text written to disk, all drafts together, newest first; the rest lasts until quit
 
 @(private = "file") TD_PANE :: "pane:"
@@ -58,7 +58,7 @@ Thread_Drafts :: struct {
 	path:       string, // "" = not kept (tests, headless renders)
 	sig:        u64, // the composer when last looked at
 	dirty:      bool,
-	last_write: f32,
+	last_write: f64,
 	writing:    bool,
 	write_done: u32, // atomic: the worker is past the rename
 	write_again: bool,
@@ -87,7 +87,7 @@ td_key_pane :: proc(serial: u32) -> Td_Key {
 td_key_home :: proc(path: string) -> Td_Key {return td_key_make(TD_HOME, path)}
 
 td_key_agent :: proc(app: ^App_State, idx: int) -> Td_Key {
-	if idx < 0 || idx >= app.agent_count || app.agents[idx].kind != .Chat do return {}
+	if idx < 0 || idx >= app.agent_count || row_kind(&app.agents[idx]) != .Chat do return {}
 	return td_key_make(agent_id(&app.agents[idx]))
 }
 
@@ -185,8 +185,7 @@ td_capture :: proc(app: ^App_State, home: bool, old := -1) -> (e: Thread_Draft) 
 	if !home {
 		e.body.text = strings.clone(composer_inline_export(app, raw), h)
 		e.cursor = td_offset_out(app, raw, field_cursor(f))
-		if f.select_all do e.anchor = 0
-		else if f.cursor_active do e.anchor = td_offset_out(app, raw, f.sel_anchor)
+		if f.cursor_active do e.anchor = td_offset_out(app, raw, f.sel_anchor)
 		e.atts = make([dynamic]string, 0, len(app.composer_attachments), h)
 		for a in app.composer_attachments do append(&e.atts, strings.clone(a, h))
 	}
@@ -261,7 +260,6 @@ td_load :: proc(app: ^App_State, i: int) {
 	f.cursor = clamp(td_offset_in(app, raw, e.cursor), 0, f.len)
 	f.sel_anchor = min(td_offset_in(app, raw, e.anchor), f.len)
 	f.cursor_active = true
-	f.select_all = f.sel_anchor == 0 && f.cursor == f.len
 	f.stick_bottom = f.cursor == f.len
 }
 
@@ -311,7 +309,7 @@ thread_draft_bind :: proc(app: ^App_State) {
 	for a in extra.atts do _ = composer_add_attachment(app, a, false)
 	if td_has_chips(app) do stash_parts_apply(&extra.body)
 	if txt := strings.trim_space(extra.body.text); len(txt) > 0 {
-		f.cursor, f.sel_anchor, f.select_all = f.len, -1, false
+		f.cursor, f.sel_anchor = f.len, -1
 		if f.len > 0 do _ = field_append_text(f, "\n\n", true)
 		_ = field_append_text(f, txt, true)
 	}

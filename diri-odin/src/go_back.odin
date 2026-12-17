@@ -63,7 +63,7 @@ go_back_script :: proc(app: string) -> string {return fmt.tprintf("%s/Contents/R
 go_back_working :: proc(app: ^App_State) -> (n: int) {
 	for i in 0 ..< app.agent_count {
 		a := &app.agents[i]
-		if (a.is_thinking || a.needs_attention) && !remote_agent_is(a) && !d1h_row_attaches(a) do n += 1
+		if (row_working(a) || a.needs_attention) && !remote_agent_is(a) && !d1h_row_attaches(a) do n += 1
 	}
 	return
 }

@@ -330,8 +330,8 @@ fam_new_process :: proc(t: ^Dterm) {
 
 // ── Status ───────────────────────────────────────────────────────────────────
 
-fam_sec :: proc(ms: i64) -> f32 {
-	return f32(f64(ms - g_fam.base) / 1000.0) + 1
+fam_sec :: proc(ms: i64) -> f64 {
+	return f64(ms - g_fam.base) / 1000.0 + 1
 }
 
 // The agent this terminal talks to: the one it was started with, or one started by hand in its

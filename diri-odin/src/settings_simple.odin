@@ -14,21 +14,17 @@ SETTINGS_GENERAL_GAP :: (SETTINGS_GENERAL_PITCH - 34.0) * 0.5 // from a row's co
 
 // Where the rows start. General and Appearance scroll once their list is longer than the dialog.
 settings_rows_y :: proc(app: ^App_State, pane: Rect) -> f32 {
-	scrolls := app.settings_tab == 0 || app.settings_tab == 1
-	return pane.y + 96 + settings_content_shift(app.settings_tab) - (scrolls ? app.settings_scroll.offset : 0)
+	scrolls := app.settings_tab == .General || app.settings_tab == .Appearance
+	return pane.y + 96 + settings_content_shift(app.settings_tab) - (scrolls ? scroll_shown(&app.settings_scroll) : 0)
 }
-
-// Pages with a list that can outgrow the dialog: General, Appearance, Computer use (learned tasks),
-// Keyboard, MCP servers.
-settings_tab_scrolls :: proc(tab: int) -> bool {return tab == 0 || tab == 1 || tab == SETTINGS_TAB_CUA || tab == SETTINGS_TAB_KEYBOARD || tab == SETTINGS_TAB_MCP}
 
 // The part of the pane those scroll in: all of it under the title.
 settings_general_vp :: proc(pane: Rect) -> Rect {
 	return Rect{pane.x, pane.y + 60, pane.w, max(0, pane.h - 60)}
 }
 
-settings_row_pitch :: proc(tab: int) -> f32 {
-	return (tab == 0 || tab == 1) ? SETTINGS_GENERAL_PITCH : SETTINGS_ROW_PITCH
+settings_row_pitch :: proc(tab: Settings_Tab) -> f32 {
+	return (tab == .General || tab == .Appearance) ? SETTINGS_GENERAL_PITCH : SETTINGS_ROW_PITCH
 }
 
 settings_kind_is_switch :: proc(k: Settings_Select_Kind) -> bool {
@@ -114,21 +110,18 @@ settings_row_value :: proc(app: ^App_State, k: Settings_Select_Kind) -> string {
 
 // Esc closes an open Events menu before it closes Settings.
 settings_events_escape :: proc(app: ^App_State) -> bool {
-	top, ok := behavior_top_overlay(&app.beh)
-	if !ok || top.id != ID_SETTINGS_DIALOG || app.settings_tab != 3 do return false
+	if app.settings_tab != .Events || !settings_on_top(app) do return false
 	return events_view_close_menu(&app.events_view)
 }
 
 // Typing into an Events form field (add source / fix-it) while Settings › Events is on top.
 settings_events_key :: proc(app: ^App_State, ev: Event) -> bool {
-	top, ok := behavior_top_overlay(&app.beh)
-	if !ok || top.id != ID_SETTINGS_DIALOG || app.settings_tab != 3 do return false
+	if app.settings_tab != .Events || !settings_on_top(app) do return false
 	return events_flow_handle_key(&app.events_view, &app.client, ev)
 }
 
 settings_events_text :: proc(app: ^App_State, ev: Event) -> bool {
-	top, ok := behavior_top_overlay(&app.beh)
-	if !ok || top.id != ID_SETTINGS_DIALOG || app.settings_tab != 3 do return false
+	if app.settings_tab != .Events || !settings_on_top(app) do return false
 	return events_flow_handle_text(&app.events_view, ev)
 }
 
@@ -249,9 +242,9 @@ test_general_rows_move_with_the_scroll :: proc(t: ^testing.T) {
 	down := compute_settings_geom(app, 1280, 800)
 	testing.expect_value(t, down.row_sel_r[1].y, top.row_sel_r[1].y - 70)
 	testing.expect(t, !rect_contains(settings_general_vp(down.pane_r), down.row_sel_r[0].x + 4, down.row_sel_r[0].y + 4), "under the title: takes no clicks")
-	app.settings_tab = 1
+	app.settings_tab = .Appearance
 	testing.expect_value(t, compute_settings_geom(app, 1280, 800).row_sel_r[0].y, top.row_sel_r[0].y - 70)
-	app.settings_tab = 2
+	app.settings_tab = .Usage
 	testing.expect_value(t, compute_settings_geom(app, 1280, 800).row_sel_r[0].y, top.row_sel_r[0].y)
 }
 
@@ -260,7 +253,7 @@ test_general_rows_move_with_the_scroll :: proc(t: ^testing.T) {
 // one row each that opens its own view in the same pane (title gets a back arrow, Esc returns).
 // About was a page with one line, so the version and update button close out General instead.
 
-Settings_Sub :: enum u8 {None, Always_Allowed, Worktrees, Agents}
+Settings_Sub :: enum u8 {None, Always_Allowed, Worktrees, Agents, Backup}
 
 Settings_General_UI :: struct {
 	sub:       Settings_Sub,
@@ -268,6 +261,7 @@ Settings_General_UI :: struct {
 	agents_r:  Rect,
 	allowed_r: Rect,
 	wtc_r:     Rect,
+	backup_r:  Rect,
 	whats_new_r: Rect,
 }
 
@@ -279,6 +273,7 @@ settings_sub_title :: proc(sub: Settings_Sub) -> string {
 	case .Always_Allowed: return "Always allowed"
 	case .Worktrees:      return "Worktree cleanup"
 	case .Agents:         return "Agents"
+	case .Backup:         return "Transfer & backup"
 	}
 	return ""
 }
@@ -287,11 +282,12 @@ settings_open_sub :: proc(app: ^App_State, sub: Settings_Sub) {
 	g_set_gen.sub = sub
 	app.settings_scroll.offset = 0
 	if sub == .Agents do agent_defaults_ui_sync()
+	if sub == .Backup do backup_ui_sync()
 }
 
 // A view only lives while General is the open page.
 settings_sub_sync :: proc(app: ^App_State) {
-	if app.settings_tab != 0 || !behavior_is_open(&app.beh, ID_SETTINGS_DIALOG) do g_set_gen.sub = .None
+	if app.settings_tab != .General || !behavior_is_open(&app.beh, ID_SETTINGS_DIALOG) do g_set_gen.sub = .None
 }
 
 // The pane title: the page's, or a back arrow and the open view's.
@@ -313,7 +309,7 @@ settings_title_draw :: proc(dl: ^Draw_List, title: string, px, y, w: f32, th: ^T
 // Under General's rows: a row for each view that has something in it, then the version.
 settings_general_extras_draw :: proc(dl: ^Draw_List, app: ^App_State, px, y, pw: f32, th: ^Theme, mx, my: f32, live: bool) -> (end: f32) {
 	u := &g_set_gen
-	u.agents_r, u.allowed_r, u.wtc_r, u.whats_new_r = {}, {}, {}, {}
+	u.agents_r, u.allowed_r, u.wtc_r, u.backup_r, u.whats_new_r = {}, {}, {}, {}, {}
 	pitch := SETTINGS_GENERAL_PITCH
 	cy := y
 	link :: proc(dl: ^Draw_List, label, value, tip_s: string, px, cy, pw: f32, th: ^Theme, mx, my: f32, live: bool, tip_id: int) -> Rect {
@@ -338,6 +334,8 @@ settings_general_extras_draw :: proc(dl: ^Draw_List, app: ^App_State, px, y, pw:
 		u.wtc_r = link(dl, "Worktree cleanup", "", "Only worktrees Diri made. Their branches are kept.", px, cy, pw, th, mx, my, live, 9502)
 		cy += pitch
 	}
+	u.backup_r = link(dl, "Transfer & backup", "", "Move sessions, history, and settings to another Mac", px, cy, pw, th, mx, my, live, 9505)
+	cy += pitch
 	u.whats_new_r = link(dl, tr(app.locale, .Whats_New), "", "", px, cy, pw, th, mx, my, live, 9503) // whats_new.odin
 	cy += pitch
 	// The version and its update button, where About used to be.
@@ -366,6 +364,8 @@ settings_general_click :: proc(app: ^App_State, vp: Rect, x, y: f32) -> bool {
 		settings_open_sub(app, .Always_Allowed)
 	case u.wtc_r.w > 0 && rect_contains(u.wtc_r, x, y):
 		settings_open_sub(app, .Worktrees)
+	case u.backup_r.w > 0 && rect_contains(u.backup_r, x, y):
+		settings_open_sub(app, .Backup)
 	case u.whats_new_r.w > 0 && rect_contains(u.whats_new_r, x, y):
 		whats_new_open(app, keep_overlays = true) // over Settings, which is still there after Esc
 	case app.settings_update_btn_r.w > 0 && rect_contains(app.settings_update_btn_r, x, y):
@@ -379,7 +379,7 @@ settings_general_click :: proc(app: ^App_State, vp: Rect, x, y: f32) -> bool {
 
 // Esc in a view goes back to General before it closes Settings.
 settings_general_escape :: proc(app: ^App_State) -> bool {
-	if g_set_gen.sub == .None || app.settings_tab != 0 || !behavior_is_open(&app.beh, ID_SETTINGS_DIALOG) do return false
+	if g_set_gen.sub == .None || app.settings_tab != .General || !settings_on_top(app) do return false
 	settings_open_sub(app, .None)
 	return true
 }

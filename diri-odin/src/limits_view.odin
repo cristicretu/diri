@@ -33,7 +33,7 @@ draw_usage_limits_section :: proc(dl: ^Draw_List, popup: Rect, y: f32, th: ^Them
 		pl, prov := limits_section_provider(i)
 		if limits_live_count(pl, now) == 0 do continue
 		hr := Rect{popup.x + 10.0, ry, popup.w - 20.0, LIMITS_PROVIDER_ROW_H}
-		if lid := usage_provider_logo_id(prov); lid >= 0 {
+		if lid := usage_provider_logo_id(prov); lid != .None {
 			draw_agent_logo(dl, lid, hr.x + 10.0, hr.y + 12.0, 12.0, usage_provider_chart_color(prov, th))
 		}
 		draw_text_ellipsized(dl, usage_provider_name(prov), hr.x + 24.0, hr, 140.0, 12.0, th.text, .Regular)
@@ -105,12 +105,10 @@ draw_context_meter :: proc(dl: ^Draw_List, r: Rect, t: ^Store_Thread, th: ^Theme
 
 // Shows the meter's tooltip when hovered. Uses last frame's meter rect, then clears it so a meter
 // that is no longer drawn cannot keep a stale hover target.
-limits_ctx_meter_tooltip :: proc(tt: ^Tooltip_State, mx, my: f32, blocked: bool) {
+limits_ctx_meter_tooltip :: proc(mx, my: f32, blocked: bool) {
 	r := g_ctx_meter.r
 	g_ctx_meter.r = {}
-	if blocked || tt.active || r.w <= 0 || g_ctx_meter.text_len == 0 do return
+	if blocked || r.w <= 0 || g_ctx_meter.text_len == 0 do return
 	if !rect_contains(r, mx, my) do return
-	tt.text = string(g_ctx_meter.text_buf[:g_ctx_meter.text_len])
-	tt.anchor = r
-	tt.active = true
+	tip_hov(true, r, string(g_ctx_meter.text_buf[:g_ctx_meter.text_len]))
 }

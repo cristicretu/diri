@@ -259,7 +259,7 @@ draw_usage_settings_page :: proc(
 
 		pcol := usage_provider_chart_color(p, th)
 		lid := usage_provider_logo_id(p)
-		if lid >= 0 {
+		if lid != .None {
 			draw_agent_logo(dl, lid, px + 6.0, py + 8.0, 11.5, pcol)
 		} else {
 			draw_rect(dl, Rect{px + 2, py + 4, 8, 8}, pcol, 4.0)
@@ -478,7 +478,7 @@ draw_usage_settings_page :: proc(
 			mrow := &s.models[rm.idx]
 			pcol := usage_provider_chart_color(mrow.provider, th)
 			lid := usage_provider_logo_id(mrow.provider)
-			if lid >= 0 {
+			if lid != .None {
 				draw_agent_logo(dl, lid, px + 8.0, ry + 14.0, 12.0, pcol)
 			}
 			mname := string(mrow.name_buf[:mrow.name_len])

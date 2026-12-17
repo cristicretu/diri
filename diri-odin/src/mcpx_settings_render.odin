@@ -121,7 +121,7 @@ mcpx_settings_render_main :: proc(out_in: string) -> int {
 	mr_settle()
 
 	mr_frame({Event{kind = .Key_Down, key = .Comma, mods = MOD_CMD}}, 1.0 / 60)
-	g_app.settings_tab = SETTINGS_TAB_MCP
+	g_app.settings_tab = .Mcp
 	mr_event(`{"ev":"mcpx","only_diri":false,"compact":false,"port":0,"servers":[],"activity":[]}`)
 	mr_settle()
 	mr_shot("mcp-empty")

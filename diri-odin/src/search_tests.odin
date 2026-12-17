@@ -362,7 +362,7 @@ test_search_resume_session_creates_resumable_thread :: proc(t: ^testing.T) {
 	th := &d.state.threads[0]
 	testing.expect_value(t, th.id, "rs-abc")
 	testing.expect_value(t, th.claude_sid, "abc")
-	testing.expect_value(t, th.last_provider, "claude")
+	testing.expect_value(t, th.last_provider, Agent_Provider.Claude)
 	testing.expect_value(t, th.group_idx, 0) // merged into the existing project by path
 	testing.expect_value(t, len(th.messages), 2)
 	testing.expect_value(t, model_spec_by_id(th.model_id).provider, Agent_Provider.Claude)

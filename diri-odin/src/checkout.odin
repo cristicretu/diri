@@ -1,6 +1,7 @@
 package diri
 
 import "base:runtime"
+import "core:encoding/json"
 import "core:fmt"
 import "core:os"
 import "core:slice"
@@ -20,37 +21,47 @@ import "core:time"
 //   when launching in New Worktree mode (never shell-concatenated!).
 // - Isolated worktrees live under `~/.diri-odin/worktrees/` so repos without
 //   `.worktrees` in `.gitignore` stay completely clean.
+// - The last Local / New worktree + branch choice is remembered per project (layout.json
+//   "checkouts") and every new session there starts from it, until another one is picked.
 // ═════════════════════════════════════════════════════════════════════════════
 
 Checkout_Mode :: enum {
 	Local,
 	New_Worktree,
+	Sandbox,
 }
 
-MAX_CHECKOUT_BRANCHES :: 10
+CHECKOUT_BRANCH_CAP :: 128
+
+// What was last picked for a project. `branch` is empty until a branch was picked.
+Checkout_Choice :: struct {
+	path:     string,
+	branch:   string,
+	worktree: bool,
+}
 
 Checkout_State :: struct {
 	mode:                Checkout_Mode,
 	loaded_path_buf:     [1024]u8,
 	loaded_path_len:     int,
 	is_git_repo:         bool,
-	current_branch_buf:  [96]u8,
+	current_branch_buf:  [CHECKOUT_BRANCH_CAP]u8,
 	current_branch_len:  int,
-	default_branch_buf:  [96]u8,
+	default_branch_buf:  [CHECKOUT_BRANCH_CAP]u8,
 	default_branch_len:  int,
-	selected_branch_buf: [96]u8,
+	selected_branch_buf: [CHECKOUT_BRANCH_CAP]u8,
 	selected_branch_len: int,
 	selected_explicit:   bool,
-	branches:            [MAX_CHECKOUT_BRANCHES][96]u8,
-	branch_lens:         [MAX_CHECKOUT_BRANCHES]int,
-	branch_count:        int,
+	branches:            [dynamic]string, // every local branch, heap
+	choices:             [dynamic]Checkout_Choice, // one per project, heap
+	choices_rev:         u32, // bumped on change (layout.json signature)
 	next_wt_seq:         int,
 	// The last sync, for the branch order git fills in afterwards (checkout_refine_*).
 	refine_gen:           u64,
-	refine_prev_buf:      [96]u8, // the explicit choice the sync kept
+	refine_prev_buf:      [CHECKOUT_BRANCH_CAP]u8, // the explicit choice the sync kept
 	refine_prev_len:      int,
 	refine_prev_explicit: bool,
-	refine_sel_buf:       [96]u8, // the selection it left
+	refine_sel_buf:       [CHECKOUT_BRANCH_CAP]u8, // the selection it left
 	refine_sel_len:       int,
 	refine_sel_explicit:  bool,
 	refine_mode:          Checkout_Mode,
@@ -81,13 +92,160 @@ checkout_default_worktree_base :: proc(c: ^Checkout_State) -> string {
 checkout_selected_branch :: proc(c: ^Checkout_State) -> string {
 	if c == nil do return ""
 	if c.selected_branch_len > 0 do return string(c.selected_branch_buf[:c.selected_branch_len])
-	if c.mode == .New_Worktree do return checkout_default_worktree_base(c)
+	if c.mode == .New_Worktree || c.mode == .Sandbox do return checkout_default_worktree_base(c)
 	return checkout_current_branch(c)
 }
 
+checkout_select_sandbox :: proc(c: ^Checkout_State) {
+	if c == nil do return
+	if c.mode == .Local || !c.selected_explicit do checkout_select_worktree_base(c)
+	c.mode = .Sandbox
+}
+
+// Back on this Mac, or off to a host: what the project was left on before.
+checkout_leave_sandbox :: proc(c: ^Checkout_State) {
+	if c.mode != .Sandbox do return
+	c.mode = .Local
+	if !checkout_apply_remembered(c) do checkout_set_selected_branch(c, checkout_current_branch(c), false)
+}
+
 checkout_branch_at :: proc(c: ^Checkout_State, idx: int) -> string {
-	if c == nil || idx < 0 || idx >= c.branch_count do return ""
-	return string(c.branches[idx][:c.branch_lens[idx]])
+	if c == nil || idx < 0 || idx >= len(c.branches) do return ""
+	return c.branches[idx]
+}
+
+@(private = "file")
+checkout_clear_branches :: proc(c: ^Checkout_State) {
+	for b in c.branches do delete(b, runtime.heap_allocator())
+	clear(&c.branches)
+}
+
+checkout_destroy :: proc(c: ^Checkout_State) {
+	checkout_clear_branches(c)
+	delete(c.branches)
+	for ch in c.choices {
+		delete(ch.path, runtime.heap_allocator())
+		delete(ch.branch, runtime.heap_allocator())
+	}
+	delete(c.choices)
+	checkout_order_free(c)
+	c^ = {}
+}
+
+// ── Remembered choice per project ────────────────────────────────────────────
+
+@(private = "file")
+checkout_choice_for :: proc(c: ^Checkout_State, path: string) -> ^Checkout_Choice {
+	if len(path) == 0 do return nil
+	for &ch in c.choices do if ch.path == path do return &ch
+	return nil
+}
+
+@(private = "file")
+checkout_choice_set :: proc(c: ^Checkout_State, path: string, worktree: bool, branch: string) {
+	if len(path) == 0 do return
+	ha := runtime.heap_allocator()
+	ch := checkout_choice_for(c, path)
+	if ch == nil {
+		if c.choices == nil do c.choices = make([dynamic]Checkout_Choice, ha)
+		append(&c.choices, Checkout_Choice{path = strings.clone(path, ha)})
+		ch = &c.choices[len(c.choices) - 1]
+	} else if ch.worktree == worktree && ch.branch == branch {
+		return
+	}
+	ch.worktree = worktree
+	if ch.branch != branch {
+		next := strings.clone(branch, ha)
+		delete(ch.branch, ha)
+		ch.branch = next
+	}
+	c.choices_rev += 1
+}
+
+// The branch last picked in the loaded project, while it still exists.
+@(private = "file")
+checkout_remembered_branch :: proc(c: ^Checkout_State) -> string {
+	ch := checkout_choice_for(c, string(c.loaded_path_buf[:c.loaded_path_len]))
+	if ch == nil || len(ch.branch) == 0 do return ""
+	for b in c.branches do if b == ch.branch do return b
+	return ""
+}
+
+// Keeps the pick just made in the checkout menu. `branch` = "" leaves the remembered branch alone.
+@(private = "file")
+checkout_remember :: proc(c: ^Checkout_State, branch := "") {
+	path := string(c.loaded_path_buf[:c.loaded_path_len])
+	br := branch
+	if ch := checkout_choice_for(c, path); ch != nil && len(br) == 0 do br = ch.branch
+	checkout_choice_set(c, path, c.mode != .Local, br)
+}
+
+// New worktree starts from the remembered branch, else from the repository's default one.
+@(private = "file")
+checkout_select_worktree_base :: proc(c: ^Checkout_State) {
+	if br := checkout_remembered_branch(c); len(br) > 0 {
+		checkout_set_selected_branch(c, br, true)
+	} else {
+		checkout_set_selected_branch(c, checkout_default_worktree_base(c), false)
+	}
+}
+
+// Puts the loaded project's remembered choice in place. False = nothing was picked there yet.
+checkout_apply_remembered :: proc(c: ^Checkout_State) -> bool {
+	if !c.is_git_repo do return false
+	if c.mode == .Sandbox { // where it runs stays; only the branch is the project's
+		checkout_select_worktree_base(c)
+		return true
+	}
+	ch := checkout_choice_for(c, string(c.loaded_path_buf[:c.loaded_path_len]))
+	if ch == nil do return false
+	c.mode = ch.worktree ? .New_Worktree : .Local
+	if ch.worktree {
+		checkout_select_worktree_base(c)
+	} else {
+		checkout_set_selected_branch(c, checkout_current_branch(c), false)
+	}
+	return true
+}
+
+// Row `idx` of the checkout menu: 0 = work in this folder, 1.. = a new worktree from branches[idx - 1].
+checkout_choose :: proc(c: ^Checkout_State, idx: int) {
+	if idx == 0 {
+		c.mode = .Local
+		checkout_set_selected_branch(c, checkout_current_branch(c), false)
+		checkout_remember(c)
+		return
+	}
+	br := checkout_branch_at(c, idx - 1)
+	if len(br) == 0 do return
+	if c.mode == .Local do c.mode = .New_Worktree // a sandbox stays one
+	checkout_set_selected_branch(c, br, true)
+	checkout_remember(c, br)
+}
+
+// layout.json: ,"checkouts":[{"project","wt","branch"}]
+checkout_write_json :: proc(c: ^Checkout_State, sb: ^strings.Builder) {
+	for ch, i in c.choices {
+		strings.write_string(sb, i == 0 ? `,"checkouts":[` : ",")
+		strings.write_string(sb, `{"project":`)
+		json_write_str(sb, ch.path)
+		strings.write_string(sb, ch.worktree ? `,"wt":true,"branch":` : `,"wt":false,"branch":`)
+		json_write_str(sb, ch.branch)
+		strings.write_byte(sb, '}')
+	}
+	if len(c.choices) > 0 do strings.write_byte(sb, ']')
+}
+
+checkout_read_json :: proc(c: ^Checkout_State, root: json.Object) {
+	arr, ok := root["checkouts"].(json.Array)
+	if !ok do return
+	for v in arr {
+		o, is_obj := v.(json.Object)
+		if !is_obj do continue
+		path := strings.trim_right(json_obj_str(o, "project", ""), "/")
+		checkout_choice_set(c, path, json_obj_bool(o, "wt", false), json_obj_str(o, "branch", ""))
+	}
+	_ = checkout_apply_remembered(c) // the home screen may have loaded its project already
 }
 
 checkout_set_selected_branch :: proc(c: ^Checkout_State, br: string, explicit := false) {
@@ -274,7 +432,7 @@ checkout_sync_impl :: proc(c: ^Checkout_State, repo_path: string, force, git_now
 	same_repo := clean == loaded
 	if same_repo && !force do return
 
-	prev_selected_buf: [96]u8
+	prev_selected_buf: [CHECKOUT_BRANCH_CAP]u8
 	prev_selected_len := 0
 	prev_explicit := false
 	if same_repo && c.selected_explicit && c.selected_branch_len > 0 {
@@ -294,6 +452,7 @@ checkout_sync_impl :: proc(c: ^Checkout_State, repo_path: string, force, git_now
 	order := ""
 	if c.order_path_len > 0 && string(c.order_path_buf[:c.order_path_len]) == clean do order = c.order_refs
 	checkout_load(c, clean, prev_selected, prev_explicit, refs, refs_ok, order)
+	if !same_repo do _ = checkout_apply_remembered(c) // entering a project: what was last picked there
 	if !wants_git || git_now do return
 
 	// What the refinement needs to redo this sync, and the selection it left, so a choice made
@@ -348,7 +507,7 @@ checkout_load :: proc(c: ^Checkout_State, clean, prev_selected: string, prev_exp
 	c.default_branch_len = 0
 	c.selected_branch_len = 0
 	c.selected_explicit = false
-	c.branch_count = 0
+	checkout_clear_branches(c)
 
 	if len(clean) == 0 do return
 	git_dir, common_dir, ok := checkout_resolve_git_dirs(clean, context.temp_allocator)
@@ -453,33 +612,31 @@ checkout_load :: proc(c: ^Checkout_State, clean, prev_selected: string, prev_exp
 		c.default_branch_len = n
 	}
 
-	// 4. Priority order: current branch -> default branch -> remaining (recency then name).
-	seen := make(map[string]bool, MAX_CHECKOUT_BRANCHES * 2, context.temp_allocator)
+	// 4. Priority order: current branch -> default branch -> the picked one -> remaining (recency then name).
+	seen := make(map[string]bool, len(ordered_brs) + 2, context.temp_allocator)
+	if c.branches == nil do c.branches = make([dynamic]string, runtime.heap_allocator())
 	push_branch :: proc(c: ^Checkout_State, seen: ^map[string]bool, br: string) {
-		if c.branch_count >= MAX_CHECKOUT_BRANCHES || len(br) == 0 do return
-		if seen^[br] do return
+		if len(br) == 0 || seen^[br] do return
 		seen^[br] = true
-		n := min(len(br), len(c.branches[c.branch_count]))
-		copy(c.branches[c.branch_count][:n], br[:n])
-		c.branch_lens[c.branch_count] = n
-		c.branch_count += 1
+		append(&c.branches, strings.clone(br, runtime.heap_allocator()))
 	}
 
 	if len(cur_br) > 0 do push_branch(c, &seen, cur_br)
 	if len(def_br) > 0 do push_branch(c, &seen, def_br)
-	if c.mode == .New_Worktree && prev_explicit && len(prev_selected) > 0 && local_set[prev_selected] {
+	if (c.mode == .New_Worktree || c.mode == .Sandbox) && prev_explicit && len(prev_selected) > 0 && local_set[prev_selected] {
 		push_branch(c, &seen, prev_selected)
 	}
+	if ch := checkout_choice_for(c, clean); ch != nil && local_set[ch.branch] do push_branch(c, &seen, ch.branch)
 	for br in ordered_brs {
 		push_branch(c, &seen, br)
 	}
 
 	// 5. Select the active branch for the current mode.
-	if c.mode == .New_Worktree {
+	if c.mode == .New_Worktree || c.mode == .Sandbox {
 		if prev_explicit && len(prev_selected) > 0 && (local_set[prev_selected] || prev_selected == cur_br) {
 			checkout_set_selected_branch(c, prev_selected, true)
 		} else {
-			checkout_set_selected_branch(c, checkout_default_worktree_base(c), false)
+			checkout_select_worktree_base(c)
 		}
 	} else {
 		checkout_set_selected_branch(c, cur_br, false)
@@ -604,15 +761,14 @@ checkout_refine_now_for_test :: proc(c: ^Checkout_State, menu_open := false) -> 
 	return true
 }
 
+// "main" when working in the folder as it is, "New worktree from main" otherwise.
 checkout_pill_label :: proc(c: ^Checkout_State, loc: Locale, out_buf: []u8) -> string {
 	br := checkout_selected_branch(c)
-	mode_lbl := (c.mode == .New_Worktree) ? tr(loc, .Checkout_Worktree_Short) : tr(loc, .Checkout_Local)
-	if len(br) > 0 {
-		// Truncate very long branch names cleanly for the compact pill
-		short_br := (len(br) > 22) ? fmt.tprintf("%s…", br[:21]) : br
-		return fmt.bprintf(out_buf, "%s · %s", mode_lbl, short_br)
-	}
-	return fmt.bprintf(out_buf, "%s", mode_lbl)
+	// Truncate very long branch names cleanly for the compact pill
+	if len(br) > 22 do br = fmt.tprintf("%s…", br[:21])
+	if c.mode == .Local do return fmt.bprintf(out_buf, "%s", len(br) > 0 ? br : tr(loc, .Checkout_This_Folder))
+	if len(br) == 0 do return fmt.bprintf(out_buf, "%s", tr(loc, .Checkout_New_Worktree))
+	return fmt.bprintf(out_buf, "%s %s", tr(loc, .Checkout_From), br)
 }
 
 // Thread-safe direct-exec git worktree creator (safe to run on GCD background queue — zero main-thread beachball!)
@@ -692,20 +848,21 @@ test_checkout_repo_inspect_and_label :: proc(t: ^testing.T) {
 	_ = os.write_entire_file(fmt.tprintf("%s/.git/packed-refs", tmp), transmute([]u8)string("# pack-refs\n11111111 refs/heads/develop\n"))
 
 	cs: Checkout_State
+	defer checkout_destroy(&cs)
 	checkout_sync_for_path(&cs, tmp)
 	testing.expect(t, cs.is_git_repo, "must detect standard .git repo")
 	testing.expect_value(t, checkout_current_branch(&cs), "feat/ui")
 	testing.expect_value(t, checkout_selected_branch(&cs), "feat/ui")
-	testing.expect_value(t, cs.branch_count, 3)
+	testing.expect_value(t, len(cs.branches), 3)
 	testing.expect_value(t, checkout_branch_at(&cs, 0), "feat/ui")
 	testing.expect_value(t, checkout_branch_at(&cs, 1), "main")
 	testing.expect_value(t, checkout_branch_at(&cs, 2), "develop")
 
 	lbuf: [96]u8
-	testing.expect_value(t, checkout_pill_label(&cs, .EN, lbuf[:]), "Local · feat/ui")
+	testing.expect_value(t, checkout_pill_label(&cs, .EN, lbuf[:]), "feat/ui")
 	cs.mode = .New_Worktree
 	checkout_set_selected_branch(&cs, "main")
-	testing.expect_value(t, checkout_pill_label(&cs, .EN, lbuf[:]), "Worktree · main")
+	testing.expect_value(t, checkout_pill_label(&cs, .EN, lbuf[:]), "New worktree from main")
 
 	// Branch name safety check
 	testing.expect(t, checkout_is_safe_branch_name("feat/ui-2"))
@@ -767,6 +924,7 @@ test_checkout_many_packed_refs_and_worktree_default :: proc(t: ^testing.T) {
 
 	app := new(App_State)
 	defer free(app)
+	defer checkout_destroy(&app.checkout)
 	app.checkout.mode = .New_Worktree
 	checkout_sync_for_path(&app.checkout, tmp)
 
@@ -776,13 +934,16 @@ test_checkout_many_packed_refs_and_worktree_default :: proc(t: ^testing.T) {
 	testing.expect_value(t, checkout_branch_at(&app.checkout, 0), "polish/conversation-history")
 	testing.expect_value(t, checkout_branch_at(&app.checkout, 1), "main")
 
-	// Switching Local -> New worktree selects the default branch, not the checked-out feature branch.
+	// The first row is the folder as it is, the rest are a new worktree from that branch.
 	execute_checkout_menu_choice(app, 0)
 	testing.expect_value(t, app.checkout.mode, Checkout_Mode.Local)
 	testing.expect_value(t, checkout_selected_branch(&app.checkout), "polish/conversation-history")
-	execute_checkout_menu_choice(app, 1)
+	execute_checkout_menu_choice(app, 2)
 	testing.expect_value(t, app.checkout.mode, Checkout_Mode.New_Worktree)
 	testing.expect_value(t, checkout_selected_branch(&app.checkout), "main")
+	execute_checkout_menu_choice(app, 1) // the checked-out branch can be a worktree's base too
+	testing.expect_value(t, app.checkout.mode, Checkout_Mode.New_Worktree)
+	testing.expect_value(t, checkout_selected_branch(&app.checkout), "polish/conversation-history")
 }
 
 // Real git repository: branches sort current -> default (origin/HEAD) -> most recently committed,
@@ -833,21 +994,23 @@ test_checkout_recency_sort_and_origin_head :: proc(t: ^testing.T) {
 
 	app := new(App_State)
 	defer free(app)
+	defer checkout_destroy(&app.checkout)
 	checkout_sync_for_path_now(&app.checkout, tmp)
 	testing.expect_value(t, checkout_current_branch(&app.checkout), "alpha")
 	testing.expect_value(t, checkout_default_branch(&app.checkout), "trunk")
-	testing.expect_value(t, app.checkout.branch_count, 4)
+	testing.expect_value(t, len(app.checkout.branches), 4)
 	testing.expect_value(t, checkout_branch_at(&app.checkout, 0), "alpha")
 	testing.expect_value(t, checkout_branch_at(&app.checkout, 1), "trunk")
 	testing.expect_value(t, checkout_branch_at(&app.checkout, 2), "zeta")
 	testing.expect_value(t, checkout_branch_at(&app.checkout, 3), "beta")
 
 	// New worktree defaults to origin/HEAD (trunk).
-	execute_checkout_menu_choice(app, 1)
+	app.checkout.mode = .New_Worktree
+	checkout_sync_for_path_now(&app.checkout, tmp, true)
 	testing.expect_value(t, checkout_selected_branch(&app.checkout), "trunk")
 
 	// Picking zeta explicitly persists across a forced refresh (menu reopen).
-	execute_checkout_menu_choice(app, 4) // idx 2 + 2 = zeta
+	execute_checkout_menu_choice(app, 3) // branches[2] = zeta
 	testing.expect_value(t, checkout_selected_branch(&app.checkout), "zeta")
 	checkout_sync_for_path_now(&app.checkout, tmp, true)
 	testing.expect_value(t, checkout_selected_branch(&app.checkout), "zeta")
@@ -863,17 +1026,19 @@ test_checkout_recency_sort_and_origin_head :: proc(t: ^testing.T) {
 	// together they end where the blocking sync does.
 	want := new(App_State)
 	defer free(want)
+	defer checkout_destroy(&want.checkout)
 	checkout_sync_for_path_now(&want.checkout, tmp)
 	got := new(App_State)
 	defer free(got)
+	defer checkout_destroy(&got.checkout)
 	defer checkout_order_free(&got.checkout)
 	checkout_sync_for_path(&got.checkout, tmp)
 	testing.expect_value(t, checkout_current_branch(&got.checkout), "beta")
 	testing.expect_value(t, checkout_default_branch(&got.checkout), "trunk")
 	testing.expect_value(t, checkout_branch_at(&got.checkout, 2), "alpha") // name order for now
 	testing.expect(t, checkout_refine_now_for_test(&got.checkout), "refined")
-	testing.expect_value(t, got.checkout.branch_count, want.checkout.branch_count)
-	for i in 0 ..< want.checkout.branch_count do testing.expect_value(t, checkout_branch_at(&got.checkout, i), checkout_branch_at(&want.checkout, i))
+	testing.expect_value(t, len(got.checkout.branches), len(want.checkout.branches))
+	for i in 0 ..< len(want.checkout.branches) do testing.expect_value(t, checkout_branch_at(&got.checkout, i), checkout_branch_at(&want.checkout, i))
 	testing.expect_value(t, checkout_branch_at(&got.checkout, 2), "zeta")
 	testing.expect_value(t, checkout_selected_branch(&got.checkout), checkout_selected_branch(&want.checkout))
 	testing.expect_value(t, checkout_default_branch(&got.checkout), checkout_default_branch(&want.checkout))
@@ -893,20 +1058,22 @@ test_checkout_recency_sort_and_origin_head :: proc(t: ^testing.T) {
 	// branch it is on; the next open shows git's order at once.
 	open := new(App_State)
 	defer free(open)
+	defer checkout_destroy(&open.checkout)
 	defer checkout_order_free(&open.checkout)
 	checkout_sync_for_path(&open.checkout, tmp)
 	testing.expect_value(t, checkout_branch_at(&open.checkout, 2), "alpha") // name order
 	testing.expect(t, checkout_refine_now_for_test(&open.checkout, true), "landed")
 	testing.expect_value(t, checkout_branch_at(&open.checkout, 2), "alpha")
 	testing.expect_value(t, checkout_branch_at(&open.checkout, 3), "zeta")
-	execute_checkout_menu_choice(open, 4) // the third row
+	execute_checkout_menu_choice(open, 3) // the third branch
 	testing.expect_value(t, checkout_selected_branch(&open.checkout), "alpha")
 	again := new(App_State)
 	defer free(again)
+	defer checkout_destroy(&again.checkout)
 	defer checkout_order_free(&again.checkout)
 	checkout_sync_for_path(&again.checkout, tmp)
 	testing.expect(t, checkout_refine_now_for_test(&again.checkout, true), "landed")
 	checkout_sync_for_path(&again.checkout, tmp, true) // the menu opens again
-	for i in 0 ..< want.checkout.branch_count do testing.expect_value(t, checkout_branch_at(&again.checkout, i), checkout_branch_at(&want.checkout, i))
+	for i in 0 ..< len(want.checkout.branches) do testing.expect_value(t, checkout_branch_at(&again.checkout, i), checkout_branch_at(&want.checkout, i))
 	testing.expect_value(t, checkout_branch_at(&again.checkout, 2), "zeta")
 }

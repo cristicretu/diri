@@ -22,7 +22,8 @@ wrap_on_main_thread :: proc() -> bool {return pthread_main_np() != 0}
 // (sidebar row cards, tool descriptions, notes, toasts) wrap the same strings on every frame:
 // in a sample of the live app 65% of frame time was CoreText shaping under wrap_text_lines.
 // Results depend only on the bytes, width, size and style, so they are kept here keyed by a
-// hash of all four and checked against the stored length; fonts do not change at runtime.
+// hash of all four and checked against the stored length. The code and terminal fonts can be changed
+// while the app runs, so the key says which one it was (font_style_gen).
 // Only the main thread (the UI) uses it, so it needs no lock.
 
 WRAP_CACHE_ENABLED :: #config(WRAP_CACHE, true) // -define:WRAP_CACHE=false for before/after benches
@@ -46,7 +47,7 @@ wrap_cache_key :: proc(text: string, max_w, size_pt: f32, style: Font_Style) -> 
 	h := text_hash(text)
 	h = (h ~ u64(transmute(u32)max_w)) * 1099511628211
 	h = (h ~ u64(transmute(u32)size_pt)) * 1099511628211
-	h = (h ~ u64(style)) * 1099511628211
+	h = (h ~ (u64(style) | u64(font_style_gen(style)) << 8)) * 1099511628211
 	return h | 1 // 0 marks an empty slot
 }
 

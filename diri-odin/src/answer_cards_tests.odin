@@ -22,14 +22,13 @@ ac_connect :: proc(c: ^Daemon_Client) -> i32 {
 	if posix.socketpair(.UNIX, .STREAM, .IP, &sv) != .OK do return -1
 	diri_fd_set_blocking(i32(sv[0]), 0)
 	diri_fd_set_blocking(i32(sv[1]), 0)
-	c.fd, c.connected = i32(sv[0]), true
+	c.fd = i32(sv[0])
 	return i32(sv[1])
 }
 
 ac_disconnect :: proc(c: ^Daemon_Client, peer: i32) {
-	if c.fd >= 0 do posix.close(posix.FD(c.fd))
+	daemon_client_disconnect(c)
 	if peer >= 0 do posix.close(posix.FD(peer))
-	c.fd, c.connected = -1, false
 }
 
 // Every line the app wrote since the last call. Temp-allocated.
@@ -45,7 +44,6 @@ ac_drain :: proc(peer: i32) -> string {
 }
 
 // The app's answer lines only (it may also ask the daemon for history and the like).
-@(private = "file")
 ac_answers :: proc(peer: i32) -> string {
 	b := strings.builder_make(context.temp_allocator)
 	rest := ac_drain(peer)
@@ -64,13 +62,11 @@ AC_GMAIL :: `{"question":"gwscli needs approval to read Gmail. Which access shou
 AC_CHECKS :: `{"question":"Which checks should run before the release?","header":"Checks","multiSelect":true,"options":[{"label":"Lint"},{"label":"Tests","description":"Unit and integration"},{"label":"Typecheck"},{"label":"Build"}]}`
 @(private = "file")
 AC_WHEN :: `{"question":"When should it ship?","header":"Release","multiSelect":false,"options":[{"label":"Today"},{"label":"Tomorrow"}]}`
-@(private = "file")
 AC_BASH :: `{"id":"ap-@N@","tool":"Bash","title":"Run a command","detail":"npm test -- --watch=false","reason":"Runs the test suite","rule":"Always allow npm test …","msg_idx":1,"at":1}`
 
 @(private = "file")
 AC_OUTBOUND :: `{"id":"pa-1","thread_id":"s-a","source_name":"Slack","action_kind":"slack_reply","target_label":"Reply in #releases","draft_text":"Ship moved to tomorrow: the typecheck is still red.","status":"pending","created_ms":1}`
 
-@(private = "file")
 ac_bash :: proc(n: int) -> string {
 	out, _ := strings.replace_all(AC_BASH, "@N@", fmt.tprintf("%d", n), context.temp_allocator)
 	return out
@@ -78,7 +74,6 @@ ac_bash :: proc(n: int) -> string {
 
 // Sends the chat as the daemon would: `ask` is the pending question's questions array ("" = none),
 // `approvals` the tool_approvals array ("" = none).
-@(private = "file")
 ac_push :: proc(peer: i32, home, ask_id, ask, approvals: string, outbound := "", other := false) {
 	b := strings.builder_make(context.temp_allocator)
 	fmt.sbprintf(&b, `{{"ev":"state","state":{{"groups":[{{"name":"mail","path":"%s/mail"}}],"threads":[{{"id":"s-a","group_idx":0,"title":"Gmail triage","cwd":"%s/mail","model_id":"claude-opus-5-5","last_provider":"claude","running":true,"updated_at":%d,"messages":[{{"from_user":true,"text":"Summarise my unread mail"}},{{"text":"I need to read your Gmail first."}}]`, home, home, diri_now_unix())
@@ -94,7 +89,6 @@ ac_push :: proc(peer: i32, home, ask_id, ask, approvals: string, outbound := "",
 	sc_settle(4)
 }
 
-@(private = "file")
 ac_type :: proc(s: string) {
 	for r in s {
 		ev := Event{kind = .Text}
@@ -113,7 +107,6 @@ ac_wait_advance :: proc() {
 	sc_settle(3)
 }
 
-@(private = "file")
 ac_composer :: proc() -> string {return field_str(&g_app.composer_field)}
 
 @(test)
@@ -287,12 +280,13 @@ test_answer_cards_keys_frames :: proc(t: ^testing.T) {
 
 	// 9. Offline: the pick cannot be sent, so the card stays up to be answered again.
 	ac_push(peer, home, "r-9", AC_GMAIL, "")
-	g_app.client.connected = false
+	online := g_app.client.fd
+	g_app.client.fd = nil
 	ac_type("1")
 	ac_wait_advance()
 	_, still := ask_ui_pending(&g_app)
 	testing.expect(t, still != nil, "offline: the card stays")
-	g_app.client.connected = true
+	g_app.client.fd = online
 
 	// Light theme.
 	g_app.dark_mode = false
@@ -504,10 +498,11 @@ ac_back_keeps_answer :: proc(t: ^testing.T, peer: i32, home: string) {
 
 	// Offline, the last typed answer cannot be sent: the card stays with the words in the box.
 	ac_push(peer, home, "r-18d", AC_GMAIL, "")
-	g_app.client.connected = false
+	online := g_app.client.fd
+	g_app.client.fd = nil
 	ac_type("Starred")
 	sc_key(.Enter)
-	g_app.client.connected = true
+	g_app.client.fd = online
 	_, offline := ask_ui_pending(&g_app)
 	testing.expect(t, offline != nil, "offline: the card stays")
 	testing.expect_value(t, ac_composer(), "Starred")
@@ -652,9 +647,10 @@ ac_words_are_kept :: proc(t: ^testing.T, peer: i32, home: string) {
 	ac_click(g_ask_ui.hit.opt_r[0])
 	testing.expect_value(t, ac_composer(), "also e2e")
 	// Offline the whole answer stays in the box.
-	g_app.client.connected = false
+	online := g_app.client.fd
+	g_app.client.fd = nil
 	sc_key(.Enter, MOD_CMD)
-	g_app.client.connected = true
+	g_app.client.fd = online
 	testing.expect_value(t, ac_composer(), "Lint, also e2e")
 	sc_key(.Enter, MOD_CMD)
 	testing.expect_value(t, ac_answers(peer), `{"op":"ask_answer","thread_id":"s-a","id":"r-31","answers":["Only smoke tests","Lint, also e2e"]}`)

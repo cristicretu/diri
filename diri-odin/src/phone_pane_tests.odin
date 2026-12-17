@@ -217,7 +217,7 @@ test_phone_side_panes_context_and_pin_composer_chip :: proc(t: ^testing.T) {
 
 	// Set up Chat on left (index 1) + Phone on right (index 0) inside split 0.
 	g_app.agent_count = 1
-	g_app.agents[0] = Agent_Thread{kind = .Chat, term_slot = -1, browser_slot = -1, phone_slot = -1, note_slot = -1, group = -1}
+	g_app.agents[0] = Agent_Thread{data = Chat_Data{}, group = -1}
 	g_app.agents[0].id_len = copy(g_app.agents[0].id_buf[:], "chat-1")
 	g_app.agents[0].title_len = copy(g_app.agents[0].title_buf[:], "iOS checkout polish")
 	g_app.active_agent = 0
@@ -355,8 +355,8 @@ test_phone_launcher_toolbar_and_split_lifecycle :: proc(t: ^testing.T) {
 	// 3. Create + serialize layout + permanent close releases slot cleanly.
 	idx := create_phone_session(&g_app, -1, show = true)
 	testing.expect(t, idx >= 0, "phone session created")
-	slot := g_app.agents[idx].phone_slot
-	testing.expect(t, slot >= 0 && g_app.phone_used[slot], "phone slot marked used")
+	slot, has_slot := row_phone_slot(&g_app.agents[idx])
+	testing.expect(t, has_slot && slot >= 0 && g_app.phone_used[slot], "phone slot marked used")
 
 	sb := strings.builder_make(context.temp_allocator)
 	layout_serialize(&g_app, &sb)

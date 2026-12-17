@@ -238,11 +238,11 @@ dr_row :: proc(app: ^App_State, id, resume, dt: string, ts: i64) -> int {
 	i := app.agent_count
 	app.agent_count += 1
 	a := &app.agents[i]
-	a^ = Agent_Thread{kind = .Terminal, term_slot = -1, browser_slot = -1, note_slot = -1, term_agent = .Claude, group = -1, sort_ts = ts}
+	a^ = Agent_Thread{data = Terminal_Data{agent = .Claude}, group = -1, sort_ts = ts}
 	a.id_len = copy(a.id_buf[:], id)
 	a.title_len = copy(a.title_buf[:], "Odin version of diri")
-	a.term_resume_len = copy(a.term_resume_buf[:], resume)
-	a.dterm_id_len = copy(a.dterm_id_buf[:], dt)
+	row_terminal(a).resume_len = copy(row_terminal(a).resume_buf[:], resume)
+	row_terminal(a).dterm_id_len = copy(row_terminal(a).dterm_id_buf[:], dt)
 	return i
 }
 
@@ -266,15 +266,15 @@ test_dup_reconcile_collapses_rows :: proc(t: ^testing.T) {
 	g_dterm_sock = "" // no daemon: running copies come from the reply below
 	dup_resume_reconcile(app)
 	shown := 0
-	for i in 0 ..< app.agent_count do if !app.agents[i].dup_hidden do shown += 1
+	for i in 0 ..< app.agent_count do if !row_dup_hidden(&app.agents[i]) do shown += 1
 	testing.expect_value(t, shown, 2)
-	testing.expect(t, !app.agents[b].dup_hidden, "the newer daemon copy is the row")
-	testing.expect(t, app.agents[a].dup_hidden && app.agents[c].dup_hidden && !app.agents[u].dup_hidden)
+	testing.expect(t, !row_dup_hidden(&app.agents[b]), "the newer daemon copy is the row")
+	testing.expect(t, row_dup_hidden(&app.agents[a]) && row_dup_hidden(&app.agents[c]) && !row_dup_hidden(&app.agents[u]))
 
 	reply := `{"ev":"term_list","terms":[{"id":"dt2ba6affb87768a5a","running":true},{"id":"dtefa1e53cb32e4a9a","running":true},{"id":"dtf862afe1b1e24855","running":true}]}`
 	dup_apply_running(app, reply)
-	testing.expect_value(t, int(app.agents[b].dup_copies), 2)
-	testing.expect_value(t, int(app.agents[u].dup_copies), 0)
+	testing.expect_value(t, int(row_terminal(&app.agents[b]).dup_copies), 2)
+	testing.expect_value(t, int(row_terminal(&app.agents[u]).dup_copies), 0)
 	extras: [4]int
 	testing.expect_value(t, dup_extra_rows(app, b, extras[:], only_running = true), 1)
 	testing.expect_value(t, extras[0], a)
@@ -282,12 +282,12 @@ test_dup_reconcile_collapses_rows :: proc(t: ^testing.T) {
 	// The focused row wins, and the Diri 1.0 import does not add the conversation again.
 	app.active_agent = a
 	dup_resume_reconcile(app)
-	testing.expect(t, !app.agents[a].dup_hidden && app.agents[b].dup_hidden)
+	testing.expect(t, !row_dup_hidden(&app.agents[a]) && row_dup_hidden(&app.agents[b]))
 	testing.expect(t, dup_row_with_resume(app, id))
 
 	// A stopped copy (after a restart) is not counted as running.
 	dup_apply_running(app, `{"terms":[{"id":"dt2ba6affb87768a5a","running":true},{"id":"dtefa1e53cb32e4a9a","running":false}]}`)
-	testing.expect_value(t, int(app.agents[a].dup_copies), 0)
+	testing.expect_value(t, int(row_terminal(&app.agents[a]).dup_copies), 0)
 	g_dup = {}
 }
 
@@ -302,7 +302,7 @@ test_dup_guard_redirects_to_twin :: proc(t: ^testing.T) {
 	keep := dr_row(app, "term-1", id, "dtaaaaaaaaaaaaaaaa", 10)
 	lazy := dr_row(app, "hist-1", id, "", 20)
 	testing.expect(t, dup_resume_blocks_spawn(app, lazy, id), "no second process")
-	testing.expect(t, app.agents[lazy].dup_hidden)
+	testing.expect(t, row_dup_hidden(&app.agents[lazy]))
 	testing.expect_value(t, string(g_dup.redirect_buf[:g_dup.redirect_len]), agent_id(&app.agents[keep]))
 	g_dup = {}
 }
@@ -343,7 +343,7 @@ test_dup_guard_read_only_elsewhere :: proc(t: ^testing.T) {
 	i := dr_row(app, "d1-1", id, "", 30)
 	app.active_agent = i
 	testing.expect(t, ensure_terminal_spawned(app, i) == nil, "nothing spawned")
-	testing.expect_value(t, app.agents[i].dup_ext_pid, other)
+	testing.expect_value(t, row_dup_pid(&app.agents[i]), other)
 	v := dup_view_find("d1-1")
 	testing.expect(t, v != nil && !v.ended)
 	testing.expect(t, dup_resume_blocks_spawn(app, i, id), "still blocked while it runs")
@@ -486,7 +486,7 @@ test_dup_record_not_running_opens_normally :: proc(t: ^testing.T) {
 	defer free(app)
 	i := dr_row(app, "d1-7", id, "", 40)
 	testing.expect(t, !dup_resume_blocks_spawn(app, i, id), "nothing runs it: open normally")
-	testing.expect_value(t, app.agents[i].dup_ext_pid, 0)
+	testing.expect_value(t, row_dup_pid(&app.agents[i]), 0)
 	testing.expect(t, dup_view_find("d1-7") == nil, "no read-only pane")
 	g_dup = {}
 }
@@ -523,7 +523,7 @@ test_dup_live_elsewhere_shows_transcript :: proc(t: ^testing.T) {
 	app := dr_app()
 	defer free(app)
 	i := dr_row(app, "d1-8", id, "", 50)
-	app.agents[i].term_cwd_len = copy(app.agents[i].term_cwd_buf[:], "/Users/x/fun/anara")
+	row_terminal(&app.agents[i]).cwd_len = copy(row_terminal(&app.agents[i]).cwd_buf[:], "/Users/x/fun/anara")
 	app.active_agent = i
 	testing.expect(t, ensure_terminal_spawned(app, i) == nil, "nothing spawned")
 	v := dup_view_find("d1-8")
@@ -579,7 +579,7 @@ test_dup_view_missing_says_why :: proc(t: ^testing.T) {
 	}
 	a: Agent_Thread
 	a.id_len = copy(a.id_buf[:], "d1-9")
-	a.term_agent = .Claude
+	a.data = Terminal_Data{agent = .Claude}
 	dup_view_open(&a, "acac0000-0000-4000-8000-000000000009", "Diri 1.0")
 	v := dup_view_find("d1-9")
 	testing.expect(t, v != nil && v.why == .Not_Found && len(v.lines) == 0)
@@ -664,7 +664,7 @@ dr_count_procs :: proc(id: string) -> int {
 dr_pump :: proc(ts: ^Term_Session, want: string, ms: int) -> bool {
 	start := time.tick_now()
 	for time.duration_milliseconds(time.tick_since(start)) < f64(ms) {
-		_ = dterm_client_poll(ts, f32(time.duration_seconds(time.tick_since(start))))
+		_ = dterm_client_poll(ts, time.duration_seconds(time.tick_since(start)))
 		if strings.contains(dterm_plain_text(ts, context.temp_allocator), want) do return true
 		time.sleep(2 * time.Millisecond)
 	}
@@ -721,10 +721,10 @@ test_dup_two_upgrades_keep_one_resumed_process :: proc(t: ^testing.T) {
 	list := dterm_request(dterm_sock_path(sock, context.temp_allocator), `{"op":"term_list"}`, context.temp_allocator)
 	testing.expect_value(t, strings.count(list, `"id":`), 1)
 	testing.expect_value(t, dr_count_procs(id), 1)
-	testing.expect_value(t, int(app.agents[i].dterm_id_len), len("dtupgrade00000001"))
+	testing.expect_value(t, int(row_terminal(&app.agents[i]).dterm_id_len), len("dtupgrade00000001"))
 
 	term_session_destroy(ts) // closing the row ends it
-	app.terms[app.agents[i].term_slot] = nil
+	app.terms[row_terminal(&app.agents[i]).slot.?] = nil
 	time.sleep(50 * time.Millisecond)
 	dterm_service_stop(true)
 	for _ in 0 ..< 100 {
@@ -749,7 +749,7 @@ test_dup_view_png :: proc(t: ^testing.T) {
 	app := dr_app()
 	defer free(app)
 	i := dr_row(app, "d1-1", dr_uid(9), "", 1)
-	app.agents[i].dup_ext_pid = 1
+	row_terminal(&app.agents[i]).dup_ext_pid = 1
 	app.active_agent = i
 	turns := [?]Dup_Line{
 		{true, "Check the PDF engine rollout: error rate, p95 latency and the flag's percentage. Report anything off."},
@@ -776,7 +776,7 @@ test_dup_view_png :: proc(t: ^testing.T) {
 		v.stale = true
 		g_dup.last_count = app.agent_count
 		app.dark_mode = true
-		app.agents[i].dup_ext_pid = i32(posix.getpid())
+		row_terminal(&app.agents[i]).dup_ext_pid = i32(posix.getpid())
 		for k in 0 ..< sh.lines do append(&v.lines, Dup_Line{turns[k].user, strings.clone(turns[k].text)})
 		dup_resume_tick(app)
 		qcap: i32

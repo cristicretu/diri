@@ -133,6 +133,7 @@ Event :: struct {
 	text:     [64]u8,
 	text_len: i32,
 	phase:    i32, // .Scroll gesture phase (Scroll_Phase, sidebar_swipe.odin), 0 = unknown; KEY_PHASE_* on keys and text
+	timestamp_s: f64, // when it happened, on the frame clock (frame_clock.odin: event_time); 0 = unknown
 }
 
 Glyph :: struct {
@@ -251,7 +252,16 @@ when NATIVE_PLATFORM {
 	when ODIN_OS == .Darwin {
 		@(require) foreign import coreaudio_framework "system:CoreAudio.framework"
 		foreign platform_lib {
+			// The window's view with no window: its event queue and its frame, for frame_clock_tests.odin.
+			diri_os_test_view_open        :: proc(w, h: f32) -> bool ---
+			diri_os_test_view_close       :: proc() ---
+			diri_os_test_view_push        :: proc(kind: i32) ---
+			diri_os_test_view_frame       :: proc(fn: proc "c" (events: [^]Event, n: i32, dt: f32) -> bool) -> i32 ---
+			diri_os_test_view_wants_frame :: proc() -> bool ---
 			diri_os_open_url_background :: proc "c" (url: cstring) ---
+			diri_os_fonts_held         :: proc "c" () -> i32 --- // the last three: tests and benches
+			diri_os_run_kept           :: proc "c" (utf8: [^]u8, len: i32, size_pt: f32, style: i32) -> bool ---
+			diri_os_glyphs_ahead_count :: proc "c" () -> i32 ---
 		}
 	}
 	@(default_calling_convention = "c")
@@ -314,8 +324,10 @@ when NATIVE_PLATFORM {
 		diri_os_window_corner    :: proc() -> f32 ---
 		diri_os_marks_supported  :: proc() -> bool ---
 		diri_os_media_time       :: proc() -> f64 ---
+		diri_os_frame_time       :: proc() -> f64 ---
 		diri_os_pixel_scale      :: proc() -> f32 ---
 		diri_os_headless_images_async :: proc() ---
+		diri_os_headless_images_hold  :: proc(on: bool) --- // images stay "loading" until it is off again
 		diri_os_headless_gpu_ms  :: proc(quad_count: i32, logical_w, logical_h, sx, sy, sw, sh: f32, reps: i32) -> f64 ---
 		diri_os_marks_set        :: proc(marks: [^]Ca_Mark_Out, n: i32) ---
 		diri_os_sprites_set :: proc(sprites: [^]Ca_Sprite_Out, n: i32) --- // ca_sprites.odin
@@ -324,6 +336,11 @@ when NATIVE_PLATFORM {
 		diri_os_marks_frames     :: proc(out_xywh: [^]f32, out_keys: [^]u64, cap: i32, out_builds: ^i32) -> i32 ---
 		diri_pacing_link_fps       :: proc(needs_frame, want_anim: bool, anim_fps, display_fps: i32, ms_since_input: f64) -> i32 ---
 		diri_pacing_on_tick        :: proc(needs_frame, want_anim: bool, anim_fps, display_fps: i32, ms_since_frame: f64) -> i32 ---
+		diri_pacing_dt             :: proc(since_s: f64, was_animating: bool, display_fps: i32) -> f32 ---
+		diri_evq_new               :: proc() -> rawptr ---
+		diri_evq_push              :: proc(q: rawptr, kind: i32) -> ^Event ---
+		diri_evq_take              :: proc(q: rawptr, n: ^i32) -> [^]Event ---
+		diri_evq_free              :: proc(q: rawptr) ---
 		diri_pacing_drain          :: proc(wait_ms, work_ms, vsync_ms, ms_since_drain: f64) -> bool ---
 		diri_pacing_input_delay_ms :: proc(link_fps: i32, link_running: bool, display_fps: i32, ms_since_frame: f64) -> f64 ---
 		diri_pacing_wake_immediate :: proc(link_running: bool, display_fps: i32, ms_since_frame: f64) -> bool ---
@@ -363,8 +380,11 @@ when NATIVE_PLATFORM {
 		diri_os_pick_files              :: proc(out_buf: [^]u8, cap: i32) -> i32 ---
 		diri_os_probe_path              :: proc(path: cstring) -> i32 ---
 		diri_os_pick_folder      :: proc(out_buf: [^]u8, cap: i32) -> i32 ---
+		diri_os_save_file        :: proc(default_name, ext: cstring, out_buf: [^]u8, cap: i32) -> i32 ---
+		diri_os_pick_file        :: proc(ext: cstring, out_buf: [^]u8, cap: i32) -> i32 ---
 		diri_os_local_day_start_unix :: proc() -> i64 ---
 		diri_os_agy_load_conversations :: proc(db_path: cstring, out_items: [^]Agy_Conv_Record, max_items: i32) -> i32 ---
+		diri_os_image_gen     :: proc() -> u32 --- // changes whenever an image finishes loading
 		diri_os_image_slot    :: proc(url: cstring, out_w, out_h, out_u0, out_v0, out_u1, out_v1: ^f32) -> i32 ---
 		diri_os_zoom_image    :: proc(path: cstring, out_w, out_h: ^f32) -> i32 --- // attachment_zoom.odin; nil releases
 		diri_os_image_frames      :: proc(path: cstring, out_delays_ms: [^]f32, cap: i32) -> i32 --- // whats_new.odin: 1 = still, 0 = not known yet
@@ -602,7 +622,18 @@ Draw_List :: struct {
 	fade:  Scroll_Fade, // active scroll-edge mask, stamped like clip (scroll_fade.odin)
 }
 
+// Counts every quad handed to the draw list and each frame's scratch memory, for tests and
+// `--bench hotpath`; compiled out of the app.
+DRAW_STATS :: #config(DIRI_DRAW_STATS, ODIN_TEST)
+when DRAW_STATS {
+	@(thread_local)
+	g_draw_pushed: int
+	@(thread_local)
+	g_frame_temp: int
+}
+
 draw_push :: proc(dl: ^Draw_List, q: Quad) {
+	when DRAW_STATS do g_draw_pushed += 1
 	if dl.count >= dl.cap do return
 	// Completely culled by an empty clip intersection (e.g. scrolled above header or below composer!)
 	if dl.clip.w < 0 || dl.clip.h < 0 do return
@@ -796,42 +827,17 @@ draw_text_ellipsized :: proc(
 	defer dl.clip = old
 	baseline := box.y + box.h * 0.5 + size_pt * 0.35
 	ell :: "…"
-	fit_hash, fit_key := text_fit_key(text, size_pt, max_w, style)
-	if cut, ok := text_fit_lookup(fit_hash, fit_key); ok {
-		if cut < 0 do return draw_text(dl, text, x, baseline, size_pt, color, style)
-		w := draw_text(dl, text[:cut], x, baseline, size_pt, color, style)
-		return w + draw_text(dl, ell, x + w, baseline, size_pt, color, style)
+	key := text_fit_key(text, size_pt, max_w, style)
+	cut, known := text_fit_lookup(key)
+	if !known {
+		cut, _ = text_fit_prefix(text, max_w, size_pt, style) // text_wrap_fit.odin
+		if cut == len(text) do cut = -1
+		else do cut, _ = text_fit_prefix(text, max_w - measure_text(ell, size_pt, style), size_pt, style)
+		text_fit_store(key, cut)
 	}
-	if measure_text(text, size_pt, style) <= max_w {
-		text_fit_store(fit_hash, fit_key, -1)
-		return draw_text(dl, text, x, baseline, size_pt, color, style)
-	}
-	ell_w := measure_text(ell, size_pt, style)
-	avail := max(0, max_w - ell_w)
-	// Binary search the longest fitting prefix on rune boundaries: O(log n) shapes, not one per rune.
-	best_end := 0
-	lo, hi := 0, len(text)
-	for lo < hi {
-		mid := (lo + hi + 1) / 2
-		for mid > 0 && mid < len(text) && (text[mid] & 0xC0) == 0x80 do mid -= 1
-		if mid <= lo {
-			// Advance past one whole rune to keep making progress.
-			_, sz := utf8.decode_rune_in_string(text[lo:])
-			mid = lo + max(1, sz)
-			if mid > hi do break
-		}
-		if measure_text(text[:mid], size_pt, style) <= avail {
-			lo = mid
-			best_end = mid
-		} else {
-			hi = mid - 1
-			for hi > lo && hi < len(text) && (text[hi] & 0xC0) == 0x80 do hi -= 1
-		}
-	}
-	text_fit_store(fit_hash, fit_key, best_end)
-	w := draw_text(dl, text[:best_end], x, baseline, size_pt, color, style)
-	w += draw_text(dl, ell, x + w, baseline, size_pt, color, style)
-	return w
+	if cut < 0 do return draw_text(dl, text, x, baseline, size_pt, color, style)
+	w := draw_text(dl, text[:cut], x, baseline, size_pt, color, style)
+	return w + draw_text(dl, ell, x + w, baseline, size_pt, color, style)
 }
 
 draw_text_right :: proc(

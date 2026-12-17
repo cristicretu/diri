@@ -152,7 +152,7 @@ toolbar_pane_header :: proc(
 	a := &app.agents[ai]
 	cy := y + h * 0.5
 	x := x_in
-	working := a.is_thinking
+	working := row_working(a)
 	if working {
 		// Animates in the drawn scene (mark_patterns.odin): no frames requested.
 		draw_working_mark(dl, x + 7, cy, app.elapsed_sec, focused ? th.text_secondary : th.text_muted)

@@ -257,22 +257,6 @@ test_group_reply_heads_name_blocks :: proc(t: ^testing.T) {
 	testing.expect(t, reply_head_key(1, .Named) != reply_head_key(1, .Switch))
 }
 
-@(test)
-test_group_anchor_keeps_reading_position :: proc(t: ^testing.T) {
-	c: Chat_Height_Cache
-	defer chat_height_cache_destroy(&c)
-	chat_height_cache_bind(&c, "p", 3)
-	chat_height_cache_put(&c, 0, 11, 200, 180)
-	off: f32 = 900
-	// Block entirely above the viewport grew by 40: offset follows, later content stays put.
-	testing.expect_value(t, group_anchor_adjust(&c, 0, 240, -500, 100, &off, false), f32(-40))
-	testing.expect_value(t, off, f32(940))
-	// Following the bottom, or a block reaching into the viewport: no adjustment.
-	testing.expect_value(t, group_anchor_adjust(&c, 0, 260, -500, 100, &off, true), f32(0))
-	testing.expect_value(t, group_anchor_adjust(&c, 0, 260, 0, 100, &off, false), f32(0))
-	testing.expect_value(t, off, f32(940))
-}
-
 // Replies from sessions an agent tagged reach that agent with its next turn; the person's own tags
 // only show in the chat.
 @(test)
@@ -426,13 +410,12 @@ test_untagged_child_loading_stays_out_of_parent_chat :: proc(t: ^testing.T) {
 	pi := store_find_thread(&g_app.client.state, "t-parent")
 	th := theme_build(.Neutral, true, false)
 	sm := size_metrics(g_app.size_tier)
-	code_lines: [1]string
-	measured_running := measure_chat_content_height(&g_app, &g_app.agents[g_app.active_agent], &g_app.client.state.threads[pi], 680.0, sm, &th, false, code_lines[:], g_app.reply_inset)
+	measured_running := measure_chat_content_height(&g_app, &g_app.agents[g_app.active_agent], &g_app.client.state.threads[pi], 680.0, sm, &th, false, g_app.reply_inset)
 
 	g_app.client.state.threads[ci].running = false
 	frame_one()
 	idle_h := g_app.chat_scroll.content_h
-	measured_idle := measure_chat_content_height(&g_app, &g_app.agents[g_app.active_agent], &g_app.client.state.threads[pi], 680.0, sm, &th, false, code_lines[:], g_app.reply_inset)
+	measured_idle := measure_chat_content_height(&g_app, &g_app.agents[g_app.active_agent], &g_app.client.state.threads[pi], 680.0, sm, &th, false, g_app.reply_inset)
 	testing.expectf(t, abs(running_h - idle_h) < 0.5, "untagged running child must not change parent height (%.1f vs %.1f)", running_h, idle_h)
 	testing.expectf(t, abs(measured_running - measured_idle) < 0.5, "untagged running child must not change measured height (%.1f vs %.1f)", measured_running, measured_idle)
 

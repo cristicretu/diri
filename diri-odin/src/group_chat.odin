@@ -394,7 +394,7 @@ daemon_tag_agent_op :: proc(d: ^Daemon, client_fd: i32, obj: json.Object) {
 	}
 	posted_prompt := false
 	if main_too {
-		posted_prompt = .Queue != daemon_submit(d, pidx, model_spec_by_id(parent_model), prompt, req_cwd, atts, send_wants_steer(d, "auto"))
+		posted_prompt = .Queue != daemon_submit(d, pidx, model_spec_by_id(parent_model), prompt, req_cwd, atts, send_wants_steer(d))
 		pidx = store_find_thread(&d.state, parent_id_owned)
 	}
 	result_sid := parent_id_owned
@@ -427,7 +427,7 @@ daemon_tag_agent_op :: proc(d: ^Daemon, client_fd: i32, obj: json.Object) {
 			inject_at(&d.state.threads, ins, Store_Thread{
 				id         = fmt.aprintf("t-%d-%d", diri_now_unix(), d.next_seq),
 				parent_id  = strings.clone(parent_id_owned),
-				kind       = strings.clone("chat"),
+				kind       = .Chat,
 				group_idx  = gidx,
 				title      = fmt.aprintf("%s · %s", handle, clean_provisional_title(preview_owned, context.temp_allocator)),
 				cwd        = strings.clone(req_cwd),

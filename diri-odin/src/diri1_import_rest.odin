@@ -68,11 +68,14 @@ diri1_marker_path :: proc() -> string {
 }
 
 diri1_marker_parse :: proc(data: []u8) -> (m: D1_Marker) {
+	o, _ := store_parse(.Diri1_Import, data)
+	return diri1_marker_from_json(o)
+}
+
+@(private = "file")
+diri1_marker_from_json :: proc(o: json.Object) -> (m: D1_Marker) {
 	m.applied = make(map[string]string)
-	v, err := json.parse(data, allocator = context.temp_allocator)
-	if err != nil do return
-	o, ok := v.(json.Object)
-	if !ok do return
+	if o == nil do return
 	m.prefs = json_obj_bool(o, "prefs", false)
 	m.font_family = json_obj_bool(o, "font_family", false)
 	m.layout = json_obj_bool(o, "layout", false)
@@ -91,7 +94,7 @@ diri1_marker_parse :: proc(data: []u8) -> (m: D1_Marker) {
 
 diri1_marker_json :: proc(m: ^D1_Marker, allocator := context.temp_allocator) -> string {
 	sb := strings.builder_make(allocator)
-	fmt.sbprintf(&sb, "{{\"version\":1,\"prefs\":%v,\"layout\":%v,\"window\":%v,\"notes\":%d", m.prefs, m.layout, m.window, m.notes_rule)
+	fmt.sbprintf(&sb, "{{\"version\":%d,\"prefs\":%v,\"layout\":%v,\"window\":%v,\"notes\":%d", STORE_VERSION[.Diri1_Import], m.prefs, m.layout, m.window, m.notes_rule)
 	if m.font_family do strings.write_string(&sb, ",\"font_family\":true")
 	strings.write_string(&sb, ",\"titles\":{")
 	first := true
@@ -132,15 +135,19 @@ diri1_marker_destroy :: proc(m: ^D1_Marker) {
 diri1_marker_load :: proc(path: string) -> D1_Marker {
 	fi, err := os.lstat(path, context.temp_allocator)
 	if err != nil || fi.type != .Regular || fi.size > 4 << 20 do return diri1_marker_parse(nil)
-	data, rerr := os.read_entire_file_from_path(path, context.temp_allocator)
-	if rerr != nil do return diri1_marker_parse(nil)
-	return diri1_marker_parse(data)
+	o, st := store_open(.Diri1_Import, path)
+	m := diri1_marker_from_json(o)
+	if o == nil && st != .Missing { // there was one: what comes over once has, and the person has changed it since
+		m.prefs, m.font_family, m.layout, m.window, m.notes_rule = true, true, true, true, D1_NOTES_RULE
+		_ = diri1_marker_save(path, &m)
+	}
+	return m
 }
 
 diri1_marker_save :: proc(path: string, m: ^D1_Marker) -> bool {
 	diri_posix_mkdir_0700(strings.clone_to_cstring(path[:strings.last_index_byte(path, '/')], context.temp_allocator))
 	body := diri1_marker_json(m)
-	return diri_atomic_write_file(strings.clone_to_cstring(path, context.temp_allocator), raw_data(body), i32(len(body))) == 0
+	return store_save(path, body)
 }
 
 // ── 1.0's state: project roots and session titles ────────────────────────────
@@ -294,7 +301,7 @@ diri1_rest_tick :: proc(app: ^App_State) {
 		}
 		diri_os_dispatch_async_bg(d1r_bg_work, d1r_bg_done, nil)
 	}
-	if !g_d1r.accounts_sent && app.client.connected {
+	if !g_d1r.accounts_sent && daemon_client_connected(&app.client) {
 		g_d1r.accounts_sent = true
 		accounts_client_import_diri1(&app.client)
 	}
@@ -344,11 +351,12 @@ d1r_bg_done :: proc "c" (_: rawptr) {
 	g_d1r.ready = true
 	for i in 0 ..< g_app.agent_count {
 		a := &g_app.agents[i]
-		if a.kind != .Terminal do continue
-		a.d1_title_checked = true
+		td := row_terminal(a)
+		if td == nil do continue
+		td.d1_title_checked = true
 		_ = d1r_title_row(a)
 	}
-	if g_app.client.connected {
+	if daemon_client_connected(&g_app.client) {
 		for &dt in g_app.client.state.threads {
 			if t, ok := diri1_chat_title(&dt); ok do d1r_send_title(&g_app.client, dt.id, t)
 		}
@@ -401,7 +409,7 @@ diri1_rest_apply :: proc(app: ^App_State, m: ^D1_Marker, p: ^Diri1_Prefs, collap
 			}
 		}
 	}
-	if n > 0 && app.client.connected do persist_prefs_to_daemon(app)
+	if n > 0 && daemon_client_connected(&app.client) do persist_prefs_to_daemon(app)
 	if !m.layout && p.found {
 		m.layout = true
 		for c in collapsed {
@@ -431,9 +439,11 @@ diri1_rest_apply :: proc(app: ^App_State, m: ^D1_Marker, p: ^Diri1_Prefs, collap
 
 // terminal_names.odin, when a terminal would relabel its row: true keeps the row's title.
 diri1_title_hold :: proc(a: ^Agent_Thread) -> bool {
-	if a.title_from_diri1 do return true
-	if !g_d1r.ready || a.d1_title_checked do return false
-	a.d1_title_checked = true
+	td := row_terminal(a)
+	if td == nil do return false
+	if td.title_from_diri1 do return true
+	if !g_d1r.ready || td.d1_title_checked do return false
+	td.d1_title_checked = true
 	if d1r_title_row(a) {
 		d1r_marker_write()
 		return true
@@ -443,10 +453,10 @@ diri1_title_hold :: proc(a: ^Agent_Thread) -> bool {
 
 @(private = "file")
 d1r_title_row :: proc(a: ^Agent_Thread) -> bool {
-	key := diri1_row_key(string(a.term_resume_buf[:a.term_resume_len]), string(a.diri1_source_buf[:a.diri1_source_len]))
+	key := diri1_row_key(row_resume_id(a), row_diri1_source(a))
 	d1, found := g_d1r.titles[key]
-	if !found && a.term_resume_len > 0 && a.diri1_source_len > 0 {
-		key = diri1_row_key("", string(a.diri1_source_buf[:a.diri1_source_len]))
+	if !found && len(row_resume_id(a)) > 0 && len(row_diri1_source(a)) > 0 {
+		key = diri1_row_key("", row_diri1_source(a))
 		d1, found = g_d1r.titles[key]
 	}
 	if !found do return false
@@ -457,7 +467,7 @@ d1r_title_row :: proc(a: ^Agent_Thread) -> bool {
 	copy(a.title_buf[:tn], t[:tn])
 	a.title_len = tn
 	a.has_key = false
-	a.title_from_diri1 = true
+	if td := row_terminal(a); td != nil do td.title_from_diri1 = true
 	if !has || applied != string(a.title_buf[:tn]) {
 		if has {
 			delete(applied)
@@ -522,7 +532,7 @@ d1r_write_work :: proc "c" (ud: rawptr) {
 	body := (^string)(ud)
 	path := diri1_marker_path()
 	diri_posix_mkdir_0700(strings.clone_to_cstring(diri_data_dir(context.temp_allocator), context.temp_allocator))
-	_ = diri_atomic_write_file(strings.clone_to_cstring(path, context.temp_allocator), raw_data(body^), i32(len(body^)))
+	_ = store_save(path, body^)
 }
 
 @(private = "file")

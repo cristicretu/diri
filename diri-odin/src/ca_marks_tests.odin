@@ -23,7 +23,7 @@ Spin_Frame :: struct {
 
 @(private = "file")
 spin_agent :: proc(app: ^App_State, i: int, id: string, group: int, ts: i64, working: bool) {
-	app.agents[i] = Agent_Thread{group = group, term_slot = -1, sort_ts = ts, is_thinking = working}
+	app.agents[i] = Agent_Thread{group = group, sort_ts = ts, turn = working ? .Working : .Idle}
 	a := &app.agents[i]
 	copy(a.id_buf[:], id)
 	a.id_len = len(id)
@@ -113,7 +113,7 @@ spin_check :: proc(t: ^testing.T, app: ^App_State, res: ^Spin_Result, what: stri
 			a := &app.agents[row.agent_idx]
 			if ca_mark_key_for(string(a.id_buf[:a.id_len])) != f.key do continue
 			found = true
-			testing.expectf(t, a.is_thinking, "%s: layer for %s, which is not working", what, string(a.id_buf[:a.id_len]), loc = loc)
+			testing.expectf(t, row_working(a), "%s: layer for %s, which is not working", what, string(a.id_buf[:a.id_len]), loc = loc)
 			cx, cy := f.r.x + f.r.w * 0.5, f.r.y + f.r.h * 0.5
 			want_cx := row.r.x + row.r.w - SBG_SLOT_DOT_INSET
 			want_cy := row.r.y + row.r.h * 0.5
@@ -125,7 +125,7 @@ spin_check :: proc(t: ^testing.T, app: ^App_State, res: ^Spin_Result, what: stri
 	}
 	for ri in 0 ..< sg.row_count {
 		row := sg.rows[ri]
-		if row.kind != .Agent || !app.agents[row.agent_idx].is_thinking do continue
+		if row.kind != .Agent || !row_working(&app.agents[row.agent_idx]) do continue
 		if row.r.y < vp.y + 40 || row.r.y + row.r.h > vp.y + vp.h - 40 do continue // fade bands: drawn by frames
 		a := &app.agents[row.agent_idx]
 		key := ca_mark_key_for(string(a.id_buf[:a.id_len]))
@@ -164,9 +164,9 @@ test_ca_marks_follow_sidebar_rows :: proc(t: ^testing.T) {
 		app := spin_app(3, 9, side)
 		defer spin_free(app)
 		// An app restart with agents already running: the first frame already hosts them in place.
-		app.agents[8].is_thinking = true // each project's newest thread
-		app.agents[17].is_thinking = true
-		app.agents[25].is_thinking = true
+		app.agents[8].turn = .Working // each project's newest thread
+		app.agents[17].turn = .Working
+		app.agents[25].turn = .Working
 		res := spin_frame(app)
 		label := side == .Right ? "right" : "left"
 		testing.expectf(t, spin_check(t, app, &res, fmt.tprintf("%s first frame", label)) > 0, "%s: some spinner hosted", label)
@@ -206,9 +206,9 @@ test_ca_marks_follow_sidebar_rows :: proc(t: ^testing.T) {
 		spin_check(t, app, &res, fmt.tprintf("%s scrolled", label))
 
 		// A row stops working: its layer goes, the others stay.
-		for i in 0 ..< app.agent_count do if app.agents[i].is_thinking {
+		for i in 0 ..< app.agent_count do if row_working(&app.agents[i]) {
 			n_before := res.n
-			app.agents[i].is_thinking = false
+			app.agents[i].turn = .Idle
 			res = spin_frame(app)
 			spin_check(t, app, &res, fmt.tprintf("%s stopped", label))
 			_, still := spin_find(&res, ca_mark_key_for(string(app.agents[i].id_buf[:app.agents[i].id_len])))
@@ -217,7 +217,7 @@ test_ca_marks_follow_sidebar_rows :: proc(t: ^testing.T) {
 			break
 		}
 		// Nothing working: no layers at all.
-		for i in 0 ..< app.agent_count do app.agents[i].is_thinking = false
+		for i in 0 ..< app.agent_count do app.agents[i].turn = .Idle
 		res = spin_frame(app)
 		testing.expect_value(t, res.n, 0)
 	}
@@ -250,9 +250,9 @@ test_ca_marks_png_scrolled_right_sidebar :: proc(t: ^testing.T) {
 	app := spin_app(4, 8, .Right)
 	defer spin_free(app)
 	for g in 0 ..< app.group_count do app.sbg.show_all[g] = true
-	app.agents[2].is_thinking = true
-	app.agents[14].is_thinking = true
-	app.agents[12].is_thinking = true
+	app.agents[2].turn = .Working
+	app.agents[14].turn = .Working
+	app.agents[12].turn = .Working
 	app.active_agent = 14 // the selected row is one of the working ones
 	shots := [3]f32{200, 220, 250}
 	for off, si in shots {

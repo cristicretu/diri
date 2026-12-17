@@ -200,6 +200,13 @@ msg_actions_begin :: proc() {
 	g_msg_act.fresh = true
 }
 
+// Nothing it drew can be clicked any more (drawn_hits.odin). What is hovered fades by itself.
+msg_actions_forget :: proc() {
+	g_msg_act.hit_count = 0
+	g_msg_act.row_count = 0
+	g_msg_act.edit_x_r = {}
+}
+
 msg_actions_tick :: proc(app: ^App_State, dt: f32) -> (animating: bool) {
 	a := &g_msg_act
 	if !a.fresh {
@@ -424,7 +431,7 @@ msg_actions_selection_bar :: proc(dl: ^Draw_List, app: ^App_State, vp: Rect, th:
 	if blocked || sel.dragging do return
 	x0, y0, _, _, ok := words_selection_bounds(sel)
 	if !ok do return
-	sy := y0 - chat_active_scroll(app).offset
+	sy := y0 - scroll_shown(chat_active_scroll(app))
 	bw: f32 = 3 * (MSG_ACT_BTN + 2) + 6
 	bh: f32 = MSG_ACT_BTN + 6
 	bx := clamp(x0 - 6, vp.x + 4, vp.x + vp.w - bw - 4)
@@ -485,30 +492,26 @@ msg_edit_draw_banner :: proc(dl: ^Draw_List, comp_r: Rect, th: ^Theme, mx, my: f
 	a.edit_x_r = xr
 }
 
-msg_actions_tooltip :: proc(tt: ^Tooltip_State, app: ^App_State, mx, my: f32, blocked: bool) {
+msg_actions_tooltip :: proc(app: ^App_State, mx, my: f32, blocked: bool) {
 	a := &g_msg_act
-	if blocked || tt.active do return
+	if blocked do return
 	if a.edit_x_r.w > 0 && rect_contains(a.edit_x_r, mx, my) {
-		tt.text = msg_action_label(.Edit_Cancel)
-		tt.anchor = a.edit_x_r
-		tt.active = true
+		tip_hov(true, a.edit_x_r, msg_action_label(.Edit_Cancel))
 		return
 	}
 	tid := app_active_thread_id(app)
 	for i in 0 ..< a.hit_count {
 		h := a.hits[i]
 		if h.act == .None || !rect_contains(h.r, mx, my) do continue
+		lbl := msg_action_label(h.act, cvoice_reading(tid, h.mi), a.confirm_mi == h.mi)
 		if h.act == .Time {
 			st := app_active_store_thread(app)
 			if st == nil do return
 			t, ok := msg_local_time(msg_timestamp(st.messages[:], h.mi))
 			if !ok do return
-			tt.text = msg_time_full(t, a.date_buf[:])
-		} else {
-			tt.text = msg_action_label(h.act, cvoice_reading(tid, h.mi), a.confirm_mi == h.mi)
+			lbl = msg_time_full(t, a.date_buf[:])
 		}
-		tt.anchor = h.r
-		tt.active = true
+		tip_hov(true, h.r, lbl)
 		return
 	}
 }

@@ -160,7 +160,7 @@ test_term_font_visual_png :: proc(t: ^testing.T) {
 		term_font_set(saved_pt)
 		tfp_reset_catalog()
 		for g_app.beh.overlay_count > 0 do behavior_dismiss_top(&g_app.beh)
-		g_app.settings_tab = 0
+		g_app.settings_tab = .General
 	}
 
 	home := fmt.aprintf("%s/../build/test-homes/term-font-png-%d", #directory, os.get_pid())
@@ -197,7 +197,7 @@ test_term_font_visual_png :: proc(t: ^testing.T) {
 	tfp_reset_catalog()
 
 	_ = behavior_open_overlay(&g_app.beh, Overlay_Layer{id = ID_SETTINGS_DIALOG, kind = .Modal})
-	g_app.settings_tab = 1
+	g_app.settings_tab = .Appearance
 	settle(&f)
 	bg := f.bg; bg[3] = 1
 	_ = diri_os_headless_render_png(fmt.ctprintf("%s/01-appearance.png", png), f.qc, f.w, f.h, &bg[0])

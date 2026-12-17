@@ -6,7 +6,6 @@ package diri
 // the top of the pane, and the next key (and S) still has to know which one was reached. Scrolling
 // any other way lets go of it, and the file at the top is the current one again.
 
-import "core:math"
 
 DIFF_NAV_DUR :: f32(0.16)
 
@@ -61,6 +60,7 @@ nav_set :: proc(v: ^Diff_View, row: int, mark: bool) {
 diff_nav_to :: proc(v: ^Diff_View, row: int, smooth: bool) {
 	if v.res == nil || row < 0 || row >= len(v.rows) do return
 	nav_set(v, row, true)
+	scroll_area_still(&v.scroll)
 	n := &v.nav
 	to := nav_rest(v, row)
 	still := !smooth || v.body_r.h <= 0
@@ -71,8 +71,8 @@ diff_nav_to :: proc(v: ^Diff_View, row: int, smooth: bool) {
 		n.moving = false
 		v.scroll.offset = to
 	} else {
+		n.sp = Spring{value = v.scroll.offset, target = to, vel = n.moving ? n.sp.vel : 0} // pressed again on the way: it keeps its speed
 		n.moving = true
-		n.sp = Spring{value = v.scroll.offset, target = to}
 	}
 	n.at = v.scroll.offset
 }
@@ -111,14 +111,10 @@ diff_nav_step :: proc(v: ^Diff_View, dt: f32) -> bool {
 	live := diff_nav_live(v)
 	if !live do n.moving = false
 	if n.moving {
-		_ = spring_step(&n.sp, dt, DIFF_NAV_DUR)
-		if math.abs(n.sp.target - n.sp.value) < 0.5 {
-			n.sp.value = n.sp.target
-			n.moving = false
-		}
+		n.moving = spring_step(&n.sp, dt, DIFF_NAV_DUR, eps = SPRING_EPS_PX)
 		v.scroll.offset = n.sp.value
 	}
-	scroll_area_wheel(&v.scroll, 0, v.body_r.h)
+	scroll_area_clamp(&v.scroll, v.body_r.h)
 	if live do n.at = v.scroll.offset
 	return n.moving
 }

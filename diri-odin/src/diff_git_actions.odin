@@ -395,8 +395,7 @@ diff_git_probe_bg :: proc(cwd: string, a: runtime.Allocator) -> Diff_Git_Status 
 		if js, jok := ws_run(cwd, {gh, "pr", "view", "--json", "number,url,state"}); jok && len(js) > 2 {
 			if val, jerr := json.parse(transmute([]u8)js, allocator = context.temp_allocator); jerr == .None {
 				if obj, is_o := val.(json.Object); is_o {
-					st := strings.to_upper(json_obj_str(obj, "state", ""), context.temp_allocator)
-					if st == "OPEN" || st == "DRAFT" {
+					if pr_state_parse(json_obj_str(obj, "state", "")) == .Open {
 						s.has_open_pr = true
 						s.pr_number = json_obj_int(obj, "number", 0)
 						s.pr_url = strings.clone(json_obj_str(obj, "url", ""), a)
@@ -798,7 +797,7 @@ dga_action_done :: proc "c" (_: rawptr) {
 				if r := prt_find(tid); r != nil {
 					p := Prt_PR{number = pr_num, created = true}
 					ws_set(p.url_buf[:], &p.url_len, pr_url)
-					ws_set(p.state_buf[:], &p.state_len, "OPEN")
+					p.state = .Open
 					ws_set(p.head_buf[:], &p.head_len, branch)
 					prt_add_pr(&r.prs, &r.pr_count, p)
 					prt_order_prs(r.prs[:r.pr_count])

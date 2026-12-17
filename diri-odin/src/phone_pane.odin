@@ -88,13 +88,13 @@ Phone_Pin :: struct {
 	is_region:  bool,
 	nx, ny:     f32,
 	nw, nh:     f32,
-	dropped_at: f32,
+	dropped_at: f64,
 }
 
 Phone_Touch_Ripple :: struct {
 	active:     bool,
 	nx, ny:     f32,
-	at:         f32,
+	at:         f64,
 	from_agent: bool,
 }
 
@@ -102,8 +102,8 @@ Phone_Cadence_Input :: struct {
 	visible:       bool,
 	has_window:    bool,
 	cua_active:    bool,
-	last_input_at: f32,
-	now_sec:       f32,
+	last_input_at: f64,
+	now_sec:       f64,
 }
 
 Phone_Toolbar_Geom :: struct {
@@ -155,7 +155,7 @@ Phone_Pane_State :: struct {
 
 	ripple:             Phone_Touch_Ripple,
 	visible_this_frame: bool,
-	last_input_at:      f32,
+	last_input_at:      f64,
 	last_capture_ms:    i64,
 	capture_in_flight:  i32, // atomic 0/1
 
@@ -1275,7 +1275,7 @@ phone_pane_sync_agent_title :: proc(app: ^App_State, slot: int) {
 	pp := &app.phones[slot]
 	for i in 0 ..< app.agent_count {
 		a := &app.agents[i]
-		if a.kind == .Phone && a.phone_slot == slot && !a.named {
+		if ps, ok := row_phone_slot(a); ok && ps == slot && !a.named {
 			tbuf: [128]u8
 			lbl := phone_pane_display_title(pp, tbuf[:])
 			a.title_len = phone_buf_set(a.title_buf[:], lbl)
@@ -1461,7 +1461,7 @@ phone_agent_index_for_pane :: proc(app: ^App_State, pp: ^Phone_Pane_State) -> in
 	slot := phone_slot_index(app, pp)
 	if slot < 0 do return -1
 	for i in 0 ..< app.agent_count {
-		if app.agents[i].kind == .Phone && app.agents[i].phone_slot == slot do return i
+		if ps, ok := row_phone_slot(&app.agents[i]); ok && ps == slot do return i
 	}
 	return -1
 }
@@ -1502,7 +1502,7 @@ phone_attach_pin_to_composer :: proc(app: ^App_State, pp: ^Phone_Pane_State, pin
 			sp := &app.splits[si]
 			for pi in 0 ..< sp.pane_count {
 				ai := sp.panes[pi]
-				if ai >= 0 && ai < app.agent_count && app.agents[ai].kind == .Chat {
+				if ai >= 0 && ai < app.agent_count && row_kind(&app.agents[ai]) == .Chat {
 					focus_split_pane(app, si, pi)
 					break
 				}
@@ -2024,7 +2024,7 @@ draw_phone_pane :: proc(
 	tier: Size_Tier,
 	mx, my: f32,
 	blocked: bool,
-	elapsed_sec: f32,
+	elapsed_sec: f64,
 ) -> (want_anim: bool) {
 	if pp == nil || pane_vp.w < 40.0 || pane_vp.h < 60.0 do return false
 	pp.visible_this_frame = true
@@ -2194,7 +2194,7 @@ draw_phone_pane :: proc(
 
 	// Brief motivated touch ripple (user tap) or agent tap reticle (CUA/Reflex driving)
 	if pp.ripple.active {
-		age := clamp((elapsed_sec - pp.ripple.at) / 0.45, 0.0, 1.0)
+		age := f32(clamp((elapsed_sec - pp.ripple.at) / 0.45, 0.0, 1.0))
 		alpha := (1.0 - age) * (pp.ripple.from_agent ? 0.90 : 0.72)
 		px := sr.x + pp.ripple.nx * sr.w
 		py := sr.y + pp.ripple.ny * sr.h

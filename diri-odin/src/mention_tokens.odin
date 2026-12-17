@@ -274,7 +274,7 @@ mention_tokens_handle_key :: proc(f: ^Text_Field, ev: Event, toks: []Mention_Tok
 // After any caret move: the caret and the selection anchor never rest inside a token. The
 // caret leaves in the direction it was moving (from `prev`), a selection grows to cover it.
 mention_tokens_snap :: proc(f: ^Text_Field, prev: int, toks: []Mention_Token) {
-	if f == nil || len(toks) == 0 || !f.cursor_active || f.select_all do return
+	if f == nil || len(toks) == 0 || !f.cursor_active do return
 	c := clamp(f.cursor, 0, f.len)
 	if ti := mention_token_inside(toks, c); ti >= 0 {
 		t := toks[ti]

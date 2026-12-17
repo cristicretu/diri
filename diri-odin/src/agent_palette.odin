@@ -78,7 +78,7 @@ custom_manifest :: proc(command: string, taken: []Acp_Agent_Manifest, al: runtim
 	}
 	bins := make([]string, 1, al)
 	bins[0] = words[0]
-	return {id = id, name = strings.clone(name, al), bins = bins, args = words[1:], logo = -1}, true
+	return {id = id, name = strings.clone(name, al), bins = bins, args = words[1:], logo = .None}, true
 }
 
 // Replaces the list. What was handed out before stays valid: nothing is freed (it changes by hand).
@@ -187,7 +187,6 @@ AGENTS_STRINGS := [Locale][Agents_Str]string {
 @(private = "file") AGENTS_TYPED :: 1000 // search_idx of the typed command; below it, the added ones
 
 @(private = "file") g_ap: struct {
-	active:  bool,
 	typed:   [256]u8,
 	typed_n: int,
 	found:   bool, // the typed command's executable exists
@@ -196,17 +195,15 @@ AGENTS_STRINGS := [Locale][Agents_Str]string {
 agents_tr :: proc(app: ^App_State, s: Agents_Str) -> string {return AGENTS_STRINGS[app.locale][s]}
 
 agents_page_active :: proc(app: ^App_State) -> bool {
-	if g_ap.active && !behavior_is_open(&app.beh, ID_CMD_MENU) do g_ap.active = false
-	return g_ap.active
+	return cmd_page(&app.beh) == .Agents
 }
 
 agents_page_enter :: proc(app: ^App_State) {
-	g_ap.active = true
 	g_ap.typed_n = 0
 	field_clear(&app.cmd_field)
 	g_cmd_layout.scroll = 0
 	app.beh.focused_id = ID_CMD_INPUT
-	behavior_set_roving_index(&app.beh, ID_CMD_MENU, 0)
+	cmd_page_set(&app.beh, .Agents)
 }
 
 agents_page_key :: proc(app: ^App_State, ev: Event) -> bool {
@@ -217,10 +214,9 @@ agents_page_key :: proc(app: ^App_State, ev: Event) -> bool {
 		return g_ap.typed_n > 0 && !g_ap.found && int(top.roving_index) == g_cmd_layout.count - 1 && field_str(&app.cmd_field) != ""
 	}
 	if ev.key != .Escape && !(ev.key == .Backspace && app.cmd_field.len == 0 && app.cmd_field.marked_len == 0) do return false
-	g_ap.active = false
 	field_clear(&app.cmd_field)
 	g_cmd_layout.scroll = 0
-	behavior_set_roving_index(&app.beh, ID_CMD_MENU, 0)
+	cmd_page_set(&app.beh, .Root)
 	return true
 }
 
@@ -263,7 +259,6 @@ agents_page_execute :: proc(app: ^App_State, entry: Cmd_Entry) {
 		append(&next, string(g_ap.typed[:g_ap.typed_n]))
 		if !custom_save(next[:]) do return
 		for app.beh.overlay_count > 0 do behavior_dismiss_top(&app.beh)
-		g_ap.active = false
 		_ = models_reload_acp()
 		select_model_id(app, fmt.tprintf("%s%s", ACP_MODEL_PREFIX, g_custom.all[len(g_custom.all) - 1].id))
 		return
@@ -273,7 +268,6 @@ agents_page_execute :: proc(app: ^App_State, entry: Cmd_Entry) {
 	ordered_remove(&next, entry.search_idx)
 	_ = custom_save(next[:])
 	_ = models_reload_acp()
-	app.assistant_mode = model_index_by_id(model_selected_id())
 	agents_page_enter(app)
 }
 
@@ -297,7 +291,7 @@ test_custom_agent_commands :: proc(t: ^testing.T) {
 	testing.expect_value(t, len(w), 5)
 	testing.expect(t, w[0] == "/My Apps/agent" && w[1] == "acp" && w[3] == "a b" && w[4] == "x y")
 	m, ok := custom_manifest("~/bin/My.Agent acp", ACP_AGENTS[:], context.temp_allocator)
-	testing.expect(t, ok && m.id == "my-agent" && m.name == "My.Agent" && m.args[0] == "acp" && m.logo == -1)
+	testing.expect(t, ok && m.id == "my-agent" && m.name == "My.Agent" && m.args[0] == "acp" && m.logo == .None)
 	dup, _ := custom_manifest("/other/opencode acp --x", ACP_AGENTS[:], context.temp_allocator)
 	testing.expect_value(t, dup.id, "opencode-2")
 	_, none := custom_manifest("   ", nil, context.temp_allocator)

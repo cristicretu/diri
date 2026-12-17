@@ -90,7 +90,7 @@ adui_send_daemon :: proc(
 	send_bin := false,
 	send_env := false,
 ) {
-	if !app.client.connected do return
+	if !daemon_client_connected(&app.client) do return
 	sb := strings.builder_make(context.temp_allocator)
 	strings.write_string(&sb, `{"op":"agent_defaults_set","agent":`)
 	json_write_str(&sb, provider_name(p))
@@ -125,7 +125,7 @@ adui_send_daemon :: proc(
 
 @(private = "file")
 adui_send_acp_toggle :: proc(app: ^App_State, acp_id: string, on: bool) {
-	if !app.client.connected do return
+	if !daemon_client_connected(&app.client) do return
 	sb := strings.builder_make(context.temp_allocator)
 	strings.write_string(&sb, `{"op":"agent_defaults_set","acp_agent":`)
 	json_write_str(&sb, acp_id)
@@ -234,7 +234,7 @@ agent_defaults_settings_draw :: proc(dl: ^Draw_List, app: ^App_State, px, y0, pw
 
 		// Provider header row: logo + name + enable/disable switch
 		logo := model_logo_for_provider(p)
-		if logo >= 0 do draw_agent_logo(dl, logo, px + 7, cy + 11, 13.5, agent_logo_tint(logo, th))
+		if logo != .None do draw_agent_logo(dl, logo, px + 7, cy + 11, 13.5, agent_logo_tint(logo, th))
 		draw_text_ellipsized(dl, agent_provider_label(p), px + 23, Rect{px + 23, cy, pw - 70, 22}, pw - 70, 13.5, enabled ? th.text : th.text_muted, .Medium)
 
 		sw_r := Rect{px + pw - 34.0, cy + 1.0, 34.0, 20.0}
@@ -471,7 +471,7 @@ agent_defaults_settings_click :: proc(app: ^App_State, x, y: f32) -> bool {
 
 @(private = "file")
 adui_active :: proc(app: ^App_State) -> bool {
-	return app.settings_tab == 0 && g_set_gen.sub == .Agents && behavior_is_open(&app.beh, ID_SETTINGS_DIALOG)
+	return app.settings_tab == .General && g_set_gen.sub == .Agents && settings_on_top(app)
 }
 
 agent_defaults_settings_escape :: proc(app: ^App_State) -> bool {

@@ -36,7 +36,7 @@ collect_live_chats :: proc(d: ^Daemon, q: ^Live_Hist) {
 	if len(d.journal.dir) > 0 do q.journal_dir = strings.clone(d.journal.dir, q.al)
 	for &th in d.state.threads {
 		if len(th.id) == 0 || th.closed_bg do continue
-		if len(th.kind) > 0 && th.kind != "chat" do continue
+		if th.kind == .Other do continue
 		r: Hist_Row
 		r.kind = .Diri_Chat
 		r.origin = .Gui

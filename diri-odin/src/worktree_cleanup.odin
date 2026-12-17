@@ -134,7 +134,7 @@ wtc_rules_from_json :: proc(o: json.Object, base: Wtc_Rules) -> Wtc_Rules {
 }
 
 wtc_config_write :: proc(sb: ^strings.Builder, cfg: ^Wtc_Config) {
-	strings.write_string(sb, `{"version":1,"rules":`)
+	fmt.sbprintf(sb, `{{"version":%d,"rules":`, STORE_VERSION[.Worktree_Cleanup])
 	wtc_rules_write(sb, cfg.rules)
 	strings.write_string(sb, `,"projects":[`)
 	for p, i in cfg.projects {
@@ -165,11 +165,7 @@ wtc_config_from_json :: proc(o: json.Object, cfg: ^Wtc_Config) {
 
 wtc_config_parse :: proc(data: string, cfg: ^Wtc_Config) {
 	cfg.rules = WTC_DEFAULT_RULES
-	v, err := json.parse(transmute([]u8)data, allocator = context.temp_allocator)
-	if err != .None do return
-	o, ok := v.(json.Object)
-	if !ok do return
-	wtc_config_from_json(o, cfg)
+	if root, _ := store_parse(.Worktree_Cleanup, transmute([]u8)data); root != nil do wtc_config_from_json(root, cfg)
 }
 
 // ── One sweep's view of the world ────────────────────────────────────────────
@@ -310,7 +306,7 @@ wtc_parse_prs :: proc(js: string, allocator := context.temp_allocator) -> []Wtc_
 			number = n,
 			head_oid = strings.clone(oid, allocator),
 			base = strings.clone(json_obj_str(o, "baseRefName", ""), allocator),
-			merged = json_obj_str(o, "state", "") == "MERGED",
+			merged = pr_state_parse(json_obj_str(o, "state", "")) == .Merged,
 		})
 	}
 	return out[:]

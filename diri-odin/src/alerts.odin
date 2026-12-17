@@ -12,7 +12,7 @@ import "core:time"
 // The dock badge counts sessions waiting on the user.
 //
 // Transitions are detected once per frame in `alerts_tick` from the sidebar roster
-// (`Agent_Thread.is_thinking` / `.needs_attention`), which sync_app_from_daemon and
+// (`Agent_Thread.turn` / `.needs_attention`), which sync_app_from_daemon and
 // poll_all_terminals already keep current for chats and terminal agents alike. The steady state
 // is one id compare and two bool compares per session; no allocation, no message scans.
 //
@@ -579,10 +579,10 @@ alerts_tick :: proc(app: ^App_State) {
 	for i in 0 ..< n {
 		a := &app.agents[i]
 		ids[i] = agent_id(a)
-		is_agent := a.kind == .Chat || a.kind == .Terminal
+		is_agent := row_kind(a) == .Chat || row_kind(a) == .Terminal
 		obs[i] = Alert_Obs{
-			running   = a.is_thinking,
-			answering = a.answering,
+			running   = row_working(a),
+			answering = a.turn == .Answering,
 			attention = a.needs_attention,
 			silent    = !is_agent || a.archived,
 		}
@@ -731,7 +731,7 @@ alert_build_sound_cue :: proc(tr: ^Alert_Tracker, app: ^App_State, name: string,
 alert_run_failed :: proc(app: ^App_State, i: int) -> bool {
 	a := &app.agents[i]
 	if a.status_failed_at > 0 do return true
-	if a.kind == .Chat {
+	if row_kind(a) == .Chat {
 		if dt := app_store_thread_for_agent(app, i); dt != nil && len(dt.last_error) > 0 do return true
 	}
 	return false

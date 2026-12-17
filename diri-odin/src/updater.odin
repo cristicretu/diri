@@ -78,7 +78,7 @@ Appcast_Release :: struct {
 Updater_State :: struct {
 	status:              Updater_Status,
 	seen:                bool, // the row has shown this status, since `seen_at`
-	seen_at:             f32,
+	seen_at:             f64,
 	sparkle_available:   bool,
 	download_only:       bool, // Linux .deb, Windows zip: the newer version is a download (updater_desktop.odin)
 	current_version_buf: [64]u8,

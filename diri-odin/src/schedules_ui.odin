@@ -359,7 +359,7 @@ sched_draw_chip :: proc(dl: ^Draw_List, r: Rect, text, full_text: string, mode: 
 // only the editor's (sched_editor.odin).
 sched_intercept_submit :: proc(app: ^App_State, prompt_in: string) -> bool {
 	u := &g_sched_ui
-	if !app.client.connected do return false
+	if !daemon_client_connected(&app.client) do return false
 	if !sched_composer_is_armed(app) do return false
 	det := sched_composer_detect(app)
 	if det == nil || sched_composer_text(app) != prompt_in do return false

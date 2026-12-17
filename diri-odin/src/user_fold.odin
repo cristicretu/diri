@@ -220,16 +220,17 @@ user_fold_click :: proc(app: ^App_State, live: ^Store_Thread, scroll: ^Scroll_Ar
 		content_h := scroll.content_h + rest - h.f.shown_h
 		pin := h.f.open && h.top < vp.y
 		if fold_motion_on() {
-			fold_start(live, h.mi, h.f, vp.h, pin ? scroll : nil)
+			fold_start(live, h.mi, h.f, vp.h, pin)
 		} else {
 			m.fold = {}
-			if pin do scroll.offset = max(0, scroll.offset + rest - h.f.shown_h)
 		}
+		chat_anchor_hold(app, mi = h.mi, end = pin) // chat_anchor.odin
 		app.words_sel = {} // the text under the selection moved
 		chat_follow_hold(app)
 		if app.active_agent >= 0 && app.active_agent < app.agent_count {
 			a := &app.agents[app.active_agent]
-			a.saved_follow = chat_follow_near_bottom(scroll.offset, content_h, vp.h) // a split's chat follows by this
+			to := pin ? max(0, scroll.offset + rest - h.f.shown_h) : scroll.offset
+			a.saved_follow = chat_follow_near_bottom(to, content_h, vp.h) // a split's chat follows by this
 			a.saved_scroll_offset = scroll.offset
 		}
 		return true
@@ -247,7 +248,7 @@ Fold_Glide :: struct {
 	mi:       int,
 	t:        f32,
 	from, to: f32,
-	pin:      ^Scroll_Area, // closing from below: this view moves along, so the row stays put
+	pin:      bool, // closing from below: the view moves along, so the row stays put
 }
 
 @(private = "file")
@@ -271,7 +272,7 @@ fold_message :: proc(g: ^Fold_Glide) -> ^Store_Message {
 // `view_h`: no glide is longer than the view. The rest of a very long message is out of sight
 // anyway, and covering it would only make the part that shows race by.
 @(private = "file")
-fold_start :: proc(live: ^Store_Thread, mi: int, f: User_Fold, view_h: f32, pin: ^Scroll_Area) {
+fold_start :: proc(live: ^Store_Thread, mi: int, f: User_Fold, view_h: f32, pin: bool) {
 	if len(live.id) > len(g_glide[0].tid) do return
 	g := &g_glide[0]
 	for &o in g_glide { // this message's own, a free one, or the one closest to done
@@ -285,7 +286,6 @@ fold_start :: proc(live: ^Store_Thread, mi: int, f: User_Fold, view_h: f32, pin:
 	reach := f.short_h + view_h
 	g^ = Fold_Glide{on = true, mi = mi, from = min(f.shown_h, reach), to = min(m.user_open ? f.full_h : f.short_h, reach), pin = pin}
 	g.tid_n = copy(g.tid[:], live.id)
-	if pin != nil do pin.offset = max(0, pin.offset + g.from - f.shown_h)
 	m.fold = {h = g.from}
 }
 
@@ -303,8 +303,10 @@ user_fold_step :: proc(app: ^App_State, dt: f32) -> (anim: bool) {
 		g.t += dt
 		h := g.from + (g.to - g.from) * wave_bezier(0.32, 0.72, 0.0, 1.0, g.t / USER_FOLD_DUR)
 		m.fold = {h = h, v = dt > 0 ? (h - was) / dt : 0}
-		if g.pin != nil && shown do g.pin.offset = max(0, g.pin.offset + h - was)
-		if shown do chat_follow_hold(app) // whether the end is in view is settled at the last height
+		if shown {
+			chat_anchor_hold(app, mi = g.mi, end = g.pin)
+			chat_follow_hold(app) // whether the end is in view is settled at the last height
+		}
 		anim = true
 		if g.t >= USER_FOLD_DUR {
 			m.fold = {}

@@ -119,12 +119,13 @@ Sidebar_G_State :: struct {
 	row_pass:      [MAX_AGENTS]u32,
 	pass:          u32,
 	kick:          bool,
+	kicked:        [MAX_AGENTS]bool, // sent gliding in this frame (sidebar_anchor.odin)
 	menu:          Sbg_Menu,
 	wake_req_at:   i64,
 	win_h:         f32,
 	order:         Sbo_State, // sidebar_order.odin: rows as dragged so far
 	tree:          Sbg_Tree_State, // sidebar_tree.odin: collapsed parent rows
-	logo:          [MAX_AGENTS]i8, // chat rows: the thread's provider logo id, -1 = unknown (rebuild only)
+	logo:          [MAX_AGENTS]Logo_Kind, // chat rows: the thread's provider (rebuild only)
 }
 
 Sbg_Row_Meta :: struct {
@@ -437,7 +438,7 @@ sbg_fingerprint_struct :: proc(app: ^App_State) -> u64 {
 	h = fnv(h, u64(app.group_count))
 	for i in 0 ..< app.agent_count {
 		a := &app.agents[i]
-		h = fnv(h, u64(a.id_len) | u64(a.parent_id_len) << 16 | u64(a.kind) << 32)
+		h = fnv(h, u64(a.id_len) | u64(a.parent_id_len) << 16 | u64(row_kind(a)) << 32)
 		for k in 0 ..< min(a.id_len, 16) do h = fnv(h, u64(a.id_buf[k]))
 		for k in max(0, a.id_len - 8) ..< a.id_len do h = fnv(h, u64(a.id_buf[k]))
 		for k in 0 ..< a.parent_id_len do h = fnv(h, u64(a.parent_id_buf[k]))
@@ -451,7 +452,7 @@ sbg_fingerprint_dyn :: proc(app: ^App_State) -> u64 {
 	h := u64(0x84222325cbf29ce4)
 	for i in 0 ..< app.agent_count {
 		a := &app.agents[i]
-		h = fnv(h, u64(resolve_agent_status(a)) | u64(a.is_thinking) << 8)
+		h = fnv(h, u64(resolve_agent_status(a)) | u64(row_working(a)) << 8)
 		h = fnv(h, u64(a.sort_ts))
 		h = fnv(h, u64(a.status_failed_at))
 	}
@@ -478,7 +479,7 @@ sbg_ensure :: proc(app: ^App_State, list_vp: Rect) {
 		c.kick = !structural && c.animate
 	} else if auto {
 		hovering := list_vp.w > 0 && rect_contains(list_vp, app.mouse_x, app.mouse_y) && diri_os_window_is_key()
-		if !hovering && !app.sb_drag.active {
+		if !hovering && !sb_drag_active(&app.sb_drag) {
 			sbg_rebuild(app, now)
 			c.kick = true
 		}
@@ -549,9 +550,9 @@ sbg_rebuild :: proc(app: ^App_State, now: i64) {
 		c.snoozed_until[i] = 0
 		c.settled_at[i] = 0
 		run_started: i64 = 0
-		c.logo[i] = -1
+		c.logo[i] = .None
 		id := agent_id(a)
-		if a.kind == .Chat && st != nil && len(id) > 0 {
+		if row_kind(a) == .Chat && st != nil && len(id) > 0 {
 			// Chat rows keep the daemon's thread order, so a moving cursor finds each in O(1).
 			found := -1
 			for k in 0 ..< len(st.threads) {
@@ -564,7 +565,7 @@ sbg_rebuild :: proc(app: ^App_State, now: i64) {
 			if found >= 0 {
 				ti = found + 1
 				c.sort_key[i], run_started = sbg_thread_send_times(&st.threads[found])
-				if mid := st.threads[found].model_id; len(mid) > 0 do c.logo[i] = i8(model_spec_by_id(mid).logo_id)
+				if mid := st.threads[found].model_id; len(mid) > 0 do c.logo[i] = model_spec_by_id(mid).logo_id
 			}
 		}
 		if a.archived && sbg_absorb_archived(app, i, now) do changed = true
@@ -572,7 +573,7 @@ sbg_rebuild :: proc(app: ^App_State, now: i64) {
 		if v, ok := ui_view_get(&app.ui_view, id); ok {
 			f := Sbg_Facts{
 				status      = resolve_agent_status(a),
-				working     = a.is_thinking,
+				working     = row_working(a),
 				failed_at   = a.status_failed_at,
 				run_started = run_started,
 				visible     = is_agent_visible(app, i),
@@ -605,7 +606,7 @@ sbg_rebuild :: proc(app: ^App_State, now: i64) {
 		if hs, held := ad_held(i); held do sec = hs // archive_dissolve.odin: settled, still crumbling in its place
 		if scope_grp >= 0 && a.group != scope_grp do sec = .Hidden
 		if !remote_scope_admits(a) do sec = .Hidden // remote.odin: machine filter
-		if a.dup_hidden do sec = .Hidden // dup_resume.odin: another row shows this conversation
+		if row_dup_hidden(a) do sec = .Hidden // dup_resume.odin: another row shows this conversation
 		c.section[i] = sec
 	}
 	if changed do ui_view_save(app)
@@ -697,7 +698,7 @@ sbg_rebuild :: proc(app: ^App_State, now: i64) {
 @(private = "file")
 sbg_rides :: proc(app: ^App_State, i, p: int) -> bool {
 	c := &app.sbg
-	if app.agents[i].dup_hidden do return false
+	if row_dup_hidden(&app.agents[i]) do return false
 	ps := c.section[p]
 	if ps == .Hidden do return false
 	if c.section[i] == ps do return true
@@ -711,7 +712,7 @@ sbg_rides :: proc(app: ^App_State, i, p: int) -> bool {
 sbg_quiet_since :: proc(app: ^App_State, i: int, at: i64, depth: int) -> bool {
 	c := &app.sbg
 	a := &app.agents[i]
-	if a.pinned || a.is_thinking || a.needs_attention do return false
+	if a.pinned || row_working(a) || a.needs_attention do return false
 	#partial switch resolve_agent_status(a) {
 	case .Awaiting_Input, .Plan_Ready: return false
 	}
@@ -828,7 +829,7 @@ sbg_settle :: proc(app: ^App_State, idx: int, animate := false) {
 	a := &app.agents[idx]
 	_ = ad_begin(app, idx) // archive_dissolve.odin: the row crumbles in its place first
 	v.settled_at = diri_now_unix()
-	v.settled_working = a.is_thinking
+	v.settled_working = row_working(a)
 	v.unsettled_at = 0
 	v.snoozed_until = 0
 	v.snoozed_at = 0
@@ -866,7 +867,7 @@ sbg_absorb_archived :: proc(app: ^App_State, idx: int, now: i64) -> (changed: bo
 	if !ok || len(app.ui_view.path) == 0 do return false
 	if v.settled_at == 0 {
 		v.settled_at = now
-		v.settled_working = app.agents[idx].is_thinking
+		v.settled_working = row_working(&app.agents[idx])
 		v.unsettled_at = 0
 		v.snoozed_until = 0
 		v.snoozed_at = 0
@@ -882,7 +883,7 @@ sbg_absorb_archived :: proc(app: ^App_State, idx: int, now: i64) -> (changed: bo
 sbg_clear_archived :: proc(app: ^App_State, idx: int) {
 	a := &app.agents[idx]
 	a.archived = false
-	if tid := agent_id(a); app.client.connected && a.kind == .Chat && len(tid) > 0 {
+	if tid := agent_id(a); daemon_client_connected(&app.client) && row_kind(a) == .Chat && len(tid) > 0 {
 		daemon_client_set_thread_flags(&app.client, tid, a.pinned, false)
 	}
 }
@@ -1169,7 +1170,7 @@ sbg_layout :: proc(app: ^App_State, sg: ^Sidebar_Geom, inner_x, inner_w, y_in, t
 	g.sched_r = sched_button_rect(g.scope_r) // sched_button.odin
 
 	emitted_split: [MAX_SPLITS]bool
-	scroll := app.sidebar_scroll.offset
+	scroll := scroll_shown(&app.sidebar_scroll)
 	emit :: proc(app: ^App_State, sg: ^Sidebar_Geom, emitted: ^[MAX_SPLITS]bool, it: Sbg_Item, in_folder: bool, x, w: f32, y: ^f32, row_h, row_step, top_y, scroll: f32) {
 		idx := int(it.idx)
 		rr := Rect{x, y^, w, row_h}
@@ -1373,6 +1374,7 @@ sbg_note_row_y :: proc(app: ^App_State, idx: int, rel_y: f32) {
 		if abs(d) > 0.5 {
 			app.agents[idx].y_off_sp.value += d
 			app.agents[idx].y_off_sp.target = 0
+			c.kicked[idx] = true
 		}
 	}
 	c.row_y[idx] = rel_y
@@ -1403,6 +1405,7 @@ sbg_handle_click :: proc(app: ^App_State, sg: ^Sidebar_Geom, x, y: f32) -> bool 
 	}
 	if sched_button_click(app, g.sched_r, x, y) do return true // sched_button.odin
 	if project_style_header_click(app, sg, x, y) do return true // project_style.odin: tile -> icon picker
+	sb_anchor_click(app, sg, x, y) // sidebar_anchor.odin
 	if sbg_tree_handle_click(app, sg, x, y) do return true // sidebar_tree.odin
 	for ri in 0 ..< sg.row_count {
 		row := sg.rows[ri]
@@ -1516,7 +1519,7 @@ sbg_draw_chrome :: proc(dl: ^Draw_List, sg: ^Sidebar_Geom, app: ^App_State, th: 
 	// Folder headers
 	for grp in 0 ..< sg.group_count {
 		if !g.folder_vis[grp] do continue
-		if is_floating && app.sb_drag.kind == .Group && app.sb_drag.src_idx == grp do continue
+		if (is_floating && app.sb_drag.kind == .Group && app.sb_drag.src_idx == grp) || sb_settling(app, .Group, grp) do continue
 		hr := sg.group_hdr_r[grp]
 		hr.y += app.groups[grp].y_off_sp.value
 		// The header and the "Show more" row scroll out of view separately.
@@ -1645,11 +1648,12 @@ sbg_draw_agent_row_slot :: proc(dl: ^Draw_List, sg: ^Sidebar_Geom, ri: int, app:
 	dy := g_off + a.y_off_sp.value
 	rr := row.r
 	rr.y += dy
-	if is_floating && app.sb_drag.kind == .Agent && (app.sb_drag.src_idx == idx || sbd_previewing(app, idx)) {
+	if is_floating && app.sb_drag.kind != .Group && (app.sb_drag.src_idx == idx || sbd_previewing(app, idx)) {
 		if rr.y + rr.h >= vp_top && rr.y <= vp_bot do sbd_draw_slot(dl, rr, idx, app, th)
 		return false
 	}
 	if is_floating && app.sb_drag.kind == .Group && m.in_folder && a.group == app.sb_drag.src_idx do return false
+	if sb_settling(app, .Agent, idx) || (m.in_folder && sb_settling(app, .Group, a.group)) do return false // sidebar_drag_settle.odin
 	if rr.y + rr.h < vp_top || rr.y > vp_bot do return false
 	sel := idx == app.active_agent
 	menu_open := sbg_menu_open_for(app, idx)
@@ -1668,7 +1672,7 @@ sbg_draw_agent_row_slot :: proc(dl: ^Draw_List, sg: ^Sidebar_Geom, ri: int, app:
 	marked := sbsel_row_marked(app, idx)
 	q0, crumbling := ad_row_begin(dl, idx, rr, sel || marked, th) // archive_dissolve.odin
 	anim := sbg_draw_row(dl, rr, idx, m, acts, sel, row_hov, 0, app, th, sm, mx, my)
-	if crumbling do ad_row_end(dl, idx, q0, rr, (sel || marked) ? th.text : th.text_secondary)
+	if crumbling do ad_row_end(dl, idx, q0, rr, scroll_shown(&app.sidebar_scroll), (sel || marked) ? th.text : th.text_secondary)
 	return anim
 }
 
@@ -1774,7 +1778,7 @@ sbg_action_tip :: proc(sec: Sbg_Section, k: int) -> Str_Id {
 	return k == 0 ? .Sbg_Tip_Snooze : .Sbg_Tip_Settle
 }
 
-sbg_draw_slot_indicator :: proc(dl: ^Draw_List, kind: Sbg_Slot_Kind, status: Thread_Status, cx, cy: f32, th: ^Theme, elapsed: f32, emph: bool, row_a: f32) -> bool {
+sbg_draw_slot_indicator :: proc(dl: ^Draw_List, kind: Sbg_Slot_Kind, status: Thread_Status, cx, cy: f32, th: ^Theme, elapsed: f64, emph: bool, row_a: f32) -> bool {
 	#partial switch kind {
 	case .Working, .Setting_Up:
 		return draw_status_indicator(dl, status, cx, cy, th, elapsed, emph, 0.86)
@@ -1841,14 +1845,14 @@ sbg_draw_row :: proc(dl: ^Draw_List, r: Rect, idx: int, m: Sbg_Row_Meta, acts: [
 	icon_col := emph ? th.text : th.text_muted
 	if sbg_tree_draw_toggle(dl, app, idx, r, m.depth, hov, emph, th) {
 		// sidebar_tree.odin: collapse chevron in the icon slot
-	} else if !m.in_folder && m.depth == 0 && a.kind == .Chat && a.group >= 0 && a.group < app.group_count && m.section != .Ungrouped {
+	} else if !m.in_folder && m.depth == 0 && row_kind(a) == .Chat && a.group >= 0 && a.group < app.group_count && m.section != .Ungrouped {
 		sbg_draw_tile(dl, app, a.group, r.x + 16, mid, th, (hov || emph) ? 1.0 : 0.45)
 	} else if m.depth == 0 {
 		icx := r.x + 16
-		#partial switch a.kind {
+		switch row_kind(a) {
 		case .Chat:
 			// Same glyph column as TUI agent rows: the thread's provider logo, else a quiet chat glyph.
-			if lid := i32(c.logo[idx]); lid >= 0 {
+			if lid := c.logo[idx]; lid != .None {
 				draw_agent_logo(dl, lid, icx, mid, 12.5, dim(agent_logo_tint(lid, th), row_a))
 			} else {
 				draw_ui_icon(dl, .Message_Chat_Circle, icx, mid, 13.0, dim(icon_col, row_a))
@@ -1980,7 +1984,7 @@ sbg_draw_floating_folder :: proc(dl: ^Draw_List, sg: ^Sidebar_Geom, app: ^App_St
 }
 
 // Lifted row while dragging an agent out into a split.
-sbg_draw_lifted_row :: proc(dl: ^Draw_List, sg: ^Sidebar_Geom, app: ^App_State, idx: int, r: Rect, lift: f32, th: ^Theme, sm: Size_Metrics, mx, my: f32) -> bool {
+sbg_draw_lifted_row :: proc(dl: ^Draw_List, sg: ^Sidebar_Geom, app: ^App_State, idx: int, r: Rect, lift: f32, stack: bool, th: ^Theme, sm: Size_Metrics, mx, my: f32) -> bool {
 	m := Sbg_Row_Meta{section = .Active, in_folder = true}
 	for ri in 0 ..< sg.row_count {
 		if sg.rows[ri].kind == .Agent && sg.rows[ri].agent_idx == idx {
@@ -1988,6 +1992,6 @@ sbg_draw_lifted_row :: proc(dl: ^Draw_List, sg: ^Sidebar_Geom, app: ^App_State, 
 			break
 		}
 	}
-	sbsel_draw_drag_stack(dl, app, r, lift, th) // sidebar_select.odin: more than one row is moving
+	if stack do sbsel_draw_drag_stack(dl, app, r, lift, th) // sidebar_select.odin: more than one row is moving
 	return sbg_draw_row(dl, r, idx, m, {}, idx == app.active_agent, false, lift, app, th, sm, mx, my)
 }
