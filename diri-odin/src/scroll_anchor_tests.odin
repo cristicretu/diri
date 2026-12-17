@@ -55,9 +55,10 @@ sat_text_y :: proc(s: string) -> (y: f32, ok: bool) {
 	return
 }
 
-// Scrolls up until the text is at `to`.
+// Scrolls up from the end until the text is at `to`.
 @(private = "file")
 sat_read_at :: proc(x, y: f32, s: string, to: f32) -> bool {
+	sat_wheel(x, y, -100000)
 	for _ in 0 ..< 400 {
 		if at, ok := sat_text_y(s); ok && at > 60 {
 			sat_wheel(x, y, to - at)
