@@ -511,7 +511,8 @@ remote_palette_execute :: proc(app: ^App_State, entry: Cmd_Entry) {
 		if row.idx < 0 || row.idx >= len(g_remote.hosts) do return
 		for app.beh.overlay_count > 0 do behavior_dismiss_top(&app.beh)
 		g_rui.active = false
-		_ = remote_spawn(app, row.idx, .Shell, remote_current_group(app))
+		draft := split_focused_draft(app) // chosen from a ⌘D pane: the shell fills that pane
+		if remote_spawn(app, row.idx, .Shell, remote_current_group(app)) >= 0 && draft != 0 do split_draft_after_launch(app, draft, false)
 	case .Cand:
 		if row.idx >= 0 && row.idx < len(g_rui.cands) do _ = remote_add_host(g_rui.cands[row.idx].name)
 		remote_palette_enter(app) // stay on the page: the host's row now shows its live state
@@ -723,10 +724,11 @@ remote_current_group :: proc(app: ^App_State) -> int {
 	return app.new_chat_group
 }
 
-// execute_launcher_item hook: shells and TUI agents go to the chosen machine.
-remote_launch_intercept :: proc(app: ^App_State, item: Launcher_Item, group_idx: int) -> bool {
+// execute_launcher_item hook: shells and TUI agents go to the chosen machine. The new row, or -1
+// when the item starts on this Mac.
+remote_launch :: proc(app: ^App_State, item: Launcher_Item, group_idx: int) -> int {
 	m := g_remote.machine
-	if m <= 0 || m > len(g_remote.hosts) do return false
+	if m <= 0 || m > len(g_remote.hosts) do return -1
 	agent: Tui_Agent_Kind
 	#partial switch item.kind {
 	case .Terminal:
@@ -734,8 +736,8 @@ remote_launch_intercept :: proc(app: ^App_State, item: Launcher_Item, group_idx:
 	case .Tui_Agent:
 		agent = item.tui_agent
 	case:
-		return false
+		return -1
 	}
 	g := group_idx == -2 ? remote_current_group(app) : group_idx
-	return remote_spawn(app, m - 1, agent, g) >= 0
+	return remote_spawn(app, m - 1, agent, g)
 }

@@ -22,6 +22,35 @@ split_active_index :: proc(app: ^App_State) -> int {
 	return si
 }
 
+// The scroll position of the chat on screen: in a split, the focused pane's own.
+chat_active_scroll :: proc(app: ^App_State) -> ^Scroll_Area {
+	si := split_active_index(app)
+	if si < 0 do return &app.chat_scroll
+	return &app.split_vis.pane_scrolls[clamp(app.splits[si].focused, 0, MAX_SPLIT_PANES - 1)]
+}
+
+// The press that focused pane `pi` also starts selecting its text, so one drag is enough. Buttons and
+// links, and programs that read the mouse, still wait for the next click.
+split_press_select :: proc(app: ^App_State, si, pi: int, hdr_h: f32, ev: Event) {
+	if ev.mods != 0 || int(ev.key) > 1 do return
+	ai := app.splits[si].panes[pi]
+	if ai < 0 || ai >= app.agent_count do return
+	#partial switch app.agents[ai].kind {
+	case .Chat:
+		vp := app.split_vis.pane_vp_rects[pi]
+		if !rect_contains(vp, ev.x, ev.y) do return
+		sc := &app.split_vis.pane_scrolls[pi]
+		if scroll_area_pointer_down(sc, vp, ev.x, ev.y) do return
+		words_sel_begin(&app.words_sel, ev.x, ev.y, sc.offset)
+	case .Terminal:
+		ts := app_term_for_agent(app, ai)
+		if ts == nil || ts.mouse_tracking != .Off do return
+		pr := app.split_vis.pane_rects[pi]
+		col, row, inside := term_pos_to_cell(ts, Rect{pr.x, pr.y + hdr_h + 1, pr.w, max(0, pr.h - hdr_h - 1)}, ev.x, ev.y)
+		if inside do term_select_begin(ts, col, row)
+	}
+}
+
 split_find_draft :: proc(app: ^App_State, serial: u32) -> (si, pi: int) {
 	if serial == 0 do return -1, -1
 	for s in 0 ..< MAX_SPLITS {

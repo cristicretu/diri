@@ -898,16 +898,19 @@ term_handle_mouse_down :: proc(ts: ^Term_Session, vp: Rect, ev: Event, click_cou
 	} else if click_count == 2 {
 		term_select_word(ts, col, row)
 	} else {
-		abs_row := term_window_to_abs_row(ts, row)
-		pt := Term_Sel_Point{row = abs_row, col = col}
-		ts.selection = Term_Selection{
-			active   = true,
-			dragging = true,
-			anchor   = pt,
-			head     = pt,
-		}
+		term_select_begin(ts, col, row)
 	}
 	return true
+}
+
+term_select_begin :: proc(ts: ^Term_Session, col, row: int) {
+	pt := Term_Sel_Point{row = term_window_to_abs_row(ts, row), col = col}
+	ts.selection = Term_Selection{
+		active   = true,
+		dragging = true,
+		anchor   = pt,
+		head     = pt,
+	}
 }
 
 term_handle_mouse_move :: proc(ts: ^Term_Session, vp: Rect, ev: Event) -> bool {
