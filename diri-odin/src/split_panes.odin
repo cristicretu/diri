@@ -105,8 +105,7 @@ split_focus_draft :: proc(app: ^App_State, si, pi: int) {
 	sp.focused = pi
 	g := sp.draft_group[pi]
 	app.new_chat_group = (g >= 0 && g < app.group_count) ? g : -1
-	app.active_agent = -1
-	app_set_active_thread_id(app, "")
+	_ = app_set_active(app, -1)
 	app.split_home_draft = sp.draft_serial[pi]
 	if prev_si != si {
 		restore_split_scroll_positions(app, si)

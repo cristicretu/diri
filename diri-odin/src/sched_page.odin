@@ -124,9 +124,8 @@ page_enter :: proc(app: ^App_State) {
 	save_current_scroll_positions(app)
 	thread_draft_leave(app) // thread_drafts.odin
 	home_draft_leave(app)
-	app.active_agent = -1
+	_ = app_set_active(app, -1)
 	app.split_home_draft = 0
-	app_set_active_thread_id(app, "")
 	app.words_sel = {}
 	app.mention_popup.open = false
 	app.beh.focused_id = ID_NONE

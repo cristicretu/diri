@@ -121,7 +121,7 @@ fam_app_apply :: proc(app: ^App_State, line: string) {
 		fam_app_know(id)
 		fam_app_row(app, i, o)
 	}
-	if app.agent_count > 0 do app.active_agent = min(app.active_agent, app.agent_count - 1)
+	app_reanchor_active(app)
 }
 
 @(private = "file")

@@ -582,7 +582,7 @@ layout_restore_from_bytes :: proc(app: ^App_State, data: []u8) {
 		sp := &app.splits[active_si]
 		app.split_vis.pane_scrolls = {}
 		if split_is_draft(sp, sp.focused) {
-			app.active_agent = -1
+			_ = app_set_active(app, -1)
 			split_focus_draft(app, active_si, sp.focused)
 		} else {
 			select_agent(app, sp.panes[sp.focused])

@@ -316,8 +316,7 @@ send_instant_start :: proc(app: ^App_State, group: int, model_id, prompt, cwd: s
 	anc := len(anc_id) > 0 ? find_agent_idx_by_id(app, anc_id) : -1
 	if split_draft_claim(app, idx) {
 	} else if !split_put(app, idx, anc, .Right) {
-		app.active_agent = idx
-		app_set_active_thread_id(app, id)
+		_ = app_set_active(app, idx)
 	}
 	expand_project_if_valid(app, group)
 	return id

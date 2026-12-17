@@ -662,6 +662,30 @@ app_set_active_thread_id :: proc(app: ^App_State, id: string) {
 	app.active_thread_id_len = n
 }
 
+// Puts row `idx` on screen (-1 = Home). What is remembered is the session's id; `active_agent` is
+// only where its row is now, and app_reanchor_active finds it again when the rows are rebuilt.
+// True when another session was on screen.
+app_set_active :: proc(app: ^App_State, idx: int) -> (changed: bool) {
+	id := ""
+	app.active_agent = -1
+	if idx >= 0 && idx < app.agent_count {
+		app.active_agent = idx
+		id = agent_id(&app.agents[idx])
+	}
+	changed = app_active_thread_id(app) != id
+	app_set_active_thread_id(app, id)
+	return
+}
+
+// The rows were rebuilt: back to the one whose id is remembered, or Home when it is gone.
+app_reanchor_active :: proc(app: ^App_State) {
+	if id := app_active_thread_id(app); len(id) > 0 {
+		_ = app_set_active(app, find_agent_idx_by_id(app, id))
+	} else if app.active_agent >= app.agent_count {
+		app.active_agent = -1
+	}
+}
+
 app_active_store_thread :: proc(app: ^App_State) -> ^Store_Thread {
 	if !app.client.has_state do return nil
 	if app.active_agent >= 0 && app.active_agent < app.agent_count && app.agents[app.active_agent].kind != .Chat {
@@ -1025,7 +1049,9 @@ sync_app_from_daemon :: proc(app: ^App_State) {
 			wi += 1
 		}
 
-		// Re-anchor active_agent cleanly by stable thread ID (works for Chat, Terminal, Browser & Note!)
+		// What was on screen stays there, wherever its row is now; a session asked for since may take its place.
+		had_active := len(app_active_thread_id(app)) > 0
+		app_reanchor_active(app)
 		if nti := pending_newest_find(app); nti >= 0 && nti < chat_cnt { // row_refs.odin
 			pending_newest_clear(app)
 			newest := &st.threads[nti]
@@ -1036,40 +1062,23 @@ sync_app_from_daemon :: proc(app: ^App_State) {
 				app.pending_split_anc_len = 0
 				anc_idx := find_agent_idx_by_id(app, anc_id)
 				if !split_put(app, newest_idx, anc_idx, .Right) {
-					app.active_agent = newest_idx
-					app_set_active_thread_id(app, newest.id)
+					_ = app_set_active(app, newest_idx)
 					model_select_id(app, newest.model_id)
 				}
 			} else {
-				app.active_agent = newest_idx
-				app_set_active_thread_id(app, newest.id)
+				_ = app_set_active(app, newest_idx)
 				model_select_id(app, newest.model_id)
 			}
 		} else if app.pending_select_tid_len > 0 {
 			want_tid := string(app.pending_select_tid_buf[:app.pending_select_tid_len])
 			if idx := find_agent_idx_by_id(app, want_tid); idx >= 0 {
 				app.pending_select_tid_len = 0
-				app.active_agent = idx
-				app_set_active_thread_id(app, want_tid)
+				_ = app_set_active(app, idx)
 				if sti := store_find_thread(st, want_tid); sti >= 0 {
 					model_select_id(app, st.threads[sti].model_id)
 				}
 			}
-		} else if tid := app_active_thread_id(app); len(tid) > 0 {
-			found := -1
-			for ai in 0 ..< app.agent_count {
-				if agent_id(&app.agents[ai]) == tid {
-					found = ai
-					break
-				}
-			}
-			if found >= 0 {
-				app.active_agent = found
-			} else {
-				app.active_agent = -1
-				app_set_active_thread_id(app, "")
-			}
-		} else if first_boot && !app.onboarding.active && app.agent_count > 0 {
+		} else if !had_active && first_boot && !app.onboarding.active && app.agent_count > 0 {
 			// Reopen directly on the last active session (or most recent non-archived session) instead of Home!
 			restore_idx := -1
 			if len(st.prefs.last_active_thread_id) > 0 {
@@ -1089,16 +1098,13 @@ sync_app_from_daemon :: proc(app: ^App_State) {
 				}
 			}
 			if restore_idx >= 0 {
-				app.active_agent = restore_idx
+				_ = app_set_active(app, restore_idx)
 				app.auto_scroll_chat = true
-				if app.agents[restore_idx].kind == .Chat && restore_idx < chat_cnt {
-					app_set_active_thread_id(app, st.threads[restore_idx].id)
-					model_select_id(app, st.threads[restore_idx].model_id)
+				if dt := app_store_thread_for_agent(app, restore_idx); dt != nil {
+					model_select_id(app, dt.model_id)
 					expand_project_if_valid(app, app.agents[restore_idx].group)
 				}
 			}
-		} else if app.active_agent >= app.agent_count {
-			app.active_agent = -1
 		}
 
 		// Auto-scroll when the currently visible thread streams new tokens (only if user is near bottom!)
@@ -1184,8 +1190,7 @@ start_new_chat_home :: proc(app: ^App_State, group: int = -2) {
 			app.new_chat_group = -1
 		}
 	}
-	app.active_agent = -1
-	app_set_active_thread_id(app, "")
+	_ = app_set_active(app, -1)
 	app.chat_scroll.offset = 0
 	app.auto_scroll_chat = false
 	app.words_sel = {}
@@ -1402,6 +1407,23 @@ mark_agent_seen :: proc(app: ^App_State, idx: int) {
 	}
 }
 
+// Row `idx` was just put on screen: what it shows is started or loaded. `changed`: another was there.
+@(private = "file")
+session_opened :: proc(app: ^App_State, idx: int, changed: bool) {
+	switch app.agents[idx].kind {
+	case .Terminal:
+		if ts := ensure_terminal_spawned(app, idx); ts != nil do ts.has_unread_notify = false
+	case .Note:
+		_ = app_note_for_agent(app, idx)
+	case .Chat:
+		if dt := app_store_thread_for_agent(app, idx); dt != nil {
+			model_select_id(app, dt.model_id)
+			if changed && app.prefs_synced_once do persist_prefs_to_daemon(app)
+		}
+	case .Browser, .Diff: // drawn from what they already have
+	}
+}
+
 select_agent :: proc(app: ^App_State, idx: int) {
 	if idx < 0 || idx >= app.agent_count do return
 	thread_draft_leave(app, td_key_agent(app, idx)) // thread_drafts.odin
@@ -1413,7 +1435,7 @@ select_agent :: proc(app: ^App_State, idx: int) {
 	if switched {
 		save_current_scroll_positions(app)
 	}
-	app.active_agent = idx
+	changed := app_set_active(app, idx)
 	app.split_home_draft = 0
 	if new_si >= 0 {
 		app.splits[new_si].focused = new_pi
@@ -1425,27 +1447,7 @@ select_agent :: proc(app: ^App_State, idx: int) {
 	} else {
 		mark_agent_seen(app, idx)
 	}
-	if app.agents[idx].kind == .Terminal {
-		app_set_active_thread_id(app, agent_id(&app.agents[idx]))
-		if ts := ensure_terminal_spawned(app, idx); ts != nil {
-			ts.has_unread_notify = false
-		}
-	} else if app.agents[idx].kind == .Browser {
-		app_set_active_thread_id(app, agent_id(&app.agents[idx]))
-	} else if app.agents[idx].kind == .Note {
-		app_set_active_thread_id(app, agent_id(&app.agents[idx]))
-		_ = app_note_for_agent(app, idx)
-	} else if app.client.has_state {
-		if dt := app_store_thread_for_agent(app, idx); dt != nil {
-			prev_tid := app_active_thread_id(app)
-			changed_tid := (prev_tid != dt.id)
-			app_set_active_thread_id(app, dt.id)
-			model_select_id(app, dt.model_id)
-			if changed_tid && app.prefs_synced_once {
-				persist_prefs_to_daemon(app)
-			}
-		}
-	}
+	session_opened(app, idx, changed)
 	expand_project_if_valid(app, app.agents[idx].group)
 
 	// Restore exact per-session scroll position (zero jump / zero layout shift!)
@@ -1484,31 +1486,11 @@ focus_split_pane :: proc(app: ^App_State, si, pi: int) {
 	sp.focused = pi
 	idx := sp.panes[pi]
 	if idx < 0 || idx >= app.agent_count do return
-	app.active_agent = idx
+	changed := app_set_active(app, idx)
 	app.split_home_draft = 0
 	if prev_si != si do split_spawn_visible_terms(app, si)
 	mark_agent_seen(app, idx)
-	if app.agents[idx].kind == .Terminal {
-		app_set_active_thread_id(app, agent_id(&app.agents[idx]))
-		if ts := ensure_terminal_spawned(app, idx); ts != nil {
-			ts.has_unread_notify = false
-		}
-	} else if app.agents[idx].kind == .Browser {
-		app_set_active_thread_id(app, agent_id(&app.agents[idx]))
-	} else if app.agents[idx].kind == .Note {
-		app_set_active_thread_id(app, agent_id(&app.agents[idx]))
-		_ = app_note_for_agent(app, idx)
-	} else if app.client.has_state {
-		if dt := app_store_thread_for_agent(app, idx); dt != nil {
-			prev_tid := app_active_thread_id(app)
-			changed_tid := (prev_tid != dt.id)
-			app_set_active_thread_id(app, dt.id)
-			model_select_id(app, dt.model_id)
-			if changed_tid && app.prefs_synced_once {
-				persist_prefs_to_daemon(app)
-			}
-		}
-	}
+	session_opened(app, idx, changed)
 	if prev_si != si {
 		restore_split_scroll_positions(app, si)
 	}
@@ -2565,8 +2547,7 @@ agent_row_remove :: proc(app: ^App_State, idx: int) {
 	shown := split_active_index(app)
 	save_current_scroll_positions(app)
 	if app.active_agent == idx {
-		app.active_agent = -1
-		app_set_active_thread_id(app, "")
+		_ = app_set_active(app, -1)
 		app.words_sel = {}
 	} else if app.active_agent > idx {
 		app.active_agent -= 1
@@ -2936,8 +2917,7 @@ toggle_archive_session :: proc(app: ^App_State, idx: int) {
 			split_remove_pane(app, si, pi)
 		}
 		if app.active_agent == idx {
-			app.active_agent = -1
-			app_set_active_thread_id(app, "")
+			_ = app_set_active(app, -1)
 			app.words_sel = {}
 		}
 	}
