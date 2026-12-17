@@ -471,7 +471,7 @@ agent_defaults_settings_click :: proc(app: ^App_State, x, y: f32) -> bool {
 
 @(private = "file")
 adui_active :: proc(app: ^App_State) -> bool {
-	return app.settings_tab == 0 && g_set_gen.sub == .Agents && behavior_is_open(&app.beh, ID_SETTINGS_DIALOG)
+	return app.settings_tab == .General && g_set_gen.sub == .Agents && settings_on_top(app)
 }
 
 agent_defaults_settings_escape :: proc(app: ^App_State) -> bool {

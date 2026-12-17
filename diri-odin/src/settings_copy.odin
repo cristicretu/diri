@@ -5,13 +5,13 @@ import "core:testing"
 
 // Settings header subtitles. Every tab title already says what the page is, so none has
 // one; the hook stays so a page that genuinely needs a line can add it back.
-settings_tab_subtitle :: proc(tab: int) -> string {
+settings_tab_subtitle :: proc(tab: Settings_Tab) -> string {
 	return ""
 }
 
 // Vertical shift for a tab's rows: tabs without a subtitle pull their content up by the
 // subtitle's line so there is no empty band under the title.
-settings_content_shift :: proc(tab: int) -> f32 {
+settings_content_shift :: proc(tab: Settings_Tab) -> f32 {
 	return len(settings_tab_subtitle(tab)) > 0 ? 0.0 : -20.0
 }
 
@@ -26,8 +26,8 @@ test_settings_rows_without_description_center_title :: proc(t: ^testing.T) {
 	sel := Rect{0, 100, 172, 34}
 	testing.expect_value(t, settings_row_title_y(sel, true), f32(96))
 	testing.expect_value(t, settings_row_title_y(sel, false), f32(107))
-	testing.expect_value(t, settings_content_shift(0), f32(-20))
-	testing.expect_value(t, settings_content_shift(3), f32(-20))
+	testing.expect_value(t, settings_content_shift(.General), f32(-20))
+	testing.expect_value(t, settings_content_shift(.Events), f32(-20))
 }
 
 // The launchpad's split hint lives in the chips' tooltip instead of a permanent line.

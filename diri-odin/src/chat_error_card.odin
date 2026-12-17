@@ -420,7 +420,7 @@ chat_error_run :: proc(app: ^App_State, live: ^Store_Thread, act: Chat_Error_Act
 	case .Agents:
 		app.sidebar_peeking = false
 		app.peek_sp.target = 0
-		settings_open_tab(app, 0, dlg_r, from)
+		settings_open_tab(app, .General, dlg_r, from)
 		settings_open_sub(app, .Agents)
 	case .Retry:
 		if p := cec_unsent(app, live.id); p != nil {

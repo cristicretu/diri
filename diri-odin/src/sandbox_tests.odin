@@ -554,10 +554,10 @@ test_sandbox_checkout_picker_transitions :: proc(t: ^testing.T) {
 	}
 
 	// Settings nav includes Sandboxes cleanly.
-	seen: [SETTINGS_TAB_COUNT]bool
-	for i in 0 ..< SETTINGS_TAB_COUNT do seen[settings_nav_pos(i)] = true
+	seen: [len(Settings_Tab)]bool
+	for tab in Settings_Tab do seen[settings_nav_pos(tab)] = true
 	for s in seen do testing.expect(t, s)
-	testing.expect_value(t, settings_nav_pos(SETTINGS_TAB_SANDBOXES), settings_nav_pos(SETTINGS_TAB_HOSTS) + 1)
+	testing.expect_value(t, settings_nav_pos(.Sandboxes), settings_nav_pos(.Hosts) + 1)
 
 	app := new(App_State)
 	defer free(app)
@@ -671,7 +671,7 @@ test_sandbox_ui_screenshots :: proc(t: ^testing.T) {
 	defer {
 		diri_os_wake_owner_only(false)
 		for g_app.beh.overlay_count > 0 do behavior_dismiss_top(&g_app.beh)
-		g_app.settings_tab = 0
+		g_app.settings_tab = .General
 		g_app.dark_mode = true
 		g_app.checkout = {}
 		g_app.group_count = 0
@@ -780,7 +780,7 @@ test_sandbox_ui_screenshots :: proc(t: ^testing.T) {
 
 	// Screenshot 2: Settings › Sandboxes (both runtimes installed, profiles, active sandbox row, dark).
 	_ = behavior_open_overlay(&g_app.beh, Overlay_Layer{id = ID_SETTINGS_DIALOG, kind = .Modal})
-	g_app.settings_tab = SETTINGS_TAB_SANDBOXES
+	g_app.settings_tab = .Sandboxes
 	settle(&f)
 	testing.expect(t, g_sandbox_ui.prof_count == 3)
 	testing.expect(t, g_sandbox_ui.inst_count == 1)

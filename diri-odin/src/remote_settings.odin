@@ -11,45 +11,6 @@ import "core:strings"
 import "core:sync"
 import "core:time"
 
-SETTINGS_TAB_HOSTS     :: 6
-SETTINGS_TAB_SANDBOXES :: 12
-SETTINGS_TAB_COUNT     :: 13
-
-// Rail position of a settings tab.
-settings_nav_pos :: proc(tab: int) -> int {
-	pos := settings_nav_order(tab)
-	above := pos
-	for t in 0 ..< SETTINGS_TAB_COUNT do if !settings_tab_here(t) && settings_nav_order(t) < pos do above -= 1
-	return above
-}
-
-// Whether this system has what the page is for (platform.odin).
-settings_tab_here :: proc(tab: int) -> bool {
-	switch tab {
-	case SETTINGS_TAB_CUA:   return HAS_COMPUTER_USE
-	case SETTINGS_TAB_PHONE: return HAS_PHONE
-	case SETTINGS_TAB_ABOUT: return false // the version closes out General (settings_simple.odin)
-	}
-	return true
-}
-
-settings_nav_order :: proc(tab: int) -> int {
-	switch tab {
-	case SETTINGS_TAB_CUA:      return 2 // cua_settings.odin
-	case 2:                     return 3 // Usage
-	case SETTINGS_TAB_ACCOUNTS: return 4
-	case SETTINGS_TAB_MCP:      return 5 // mcpx_settings.odin
-	case 3:                     return 6 // Events
-	case 4:                     return 7 // Notifications
-	case SETTINGS_TAB_HOSTS:     return 8
-	case SETTINGS_TAB_SANDBOXES: return 9 // sandbox_ui.odin
-	case SETTINGS_TAB_PHONE:     return 10
-	case SETTINGS_TAB_KEYBOARD:  return 11 // keys_settings.odin
-	case SETTINGS_TAB_ABOUT:     return 12
-	}
-	return tab
-}
-
 REMOTE_SET_MAX :: 16
 REMOTE_ACC_ITEMS_MAX :: 48
 
