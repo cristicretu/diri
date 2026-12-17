@@ -215,19 +215,29 @@ Store_Message :: struct {
 store_message_append_text :: proc(m: ^Store_Message, delta: string) {
 	if m == nil || len(delta) == 0 do return
 	cur_len := len(m.text)
+	if len(delta) > max(int) - cur_len do return
 	new_len := cur_len + len(delta)
-	if m.stream_buf_ptr != nil &&
-	   raw_data(m.text) == m.stream_buf_ptr &&
-	   cur_len == m.stream_buf_len &&
-	   new_len <= m.stream_buf_cap {
+	owned := m.stream_buf_ptr != nil && raw_data(m.text) == m.stream_buf_ptr && cur_len == m.stream_buf_len
+	if owned && new_len <= m.stream_buf_cap {
 		dst := ([^]u8)(m.stream_buf_ptr)
 		copy(dst[cur_len:new_len], delta)
 		m.text = string(dst[:new_len])
 		m.stream_buf_len = new_len
 		return
 	}
-	new_cap := max(256, max(m.stream_buf_cap * 2, new_len))
-	buf := make([]u8, new_cap)
+	// If another caller replaced or cleared `m.text` (e.g. daemon_demote_text_into_steps),
+	// `m.stream_buf_cap` is stale and must not be doubled repeatedly across tool calls.
+	base_cap := owned ? m.stream_buf_cap : 0
+	doubled := base_cap <= max(int) / 2 ? base_cap * 2 : new_len
+	new_cap := max(256, max(doubled, new_len))
+	buf, alloc_err := make([]u8, new_cap)
+	if alloc_err != nil || len(buf) < new_len {
+		if new_cap > new_len {
+			buf, alloc_err = make([]u8, new_len)
+			new_cap = len(buf)
+		}
+		if alloc_err != nil || len(buf) < new_len do return
+	}
 	if cur_len > 0 do copy(buf[:cur_len], m.text)
 	copy(buf[cur_len:new_len], delta)
 	delete(m.text)
@@ -1349,6 +1359,26 @@ test_state_store_roundtrip_and_atomic_save :: proc(t: ^testing.T) {
 	testing.expect_value(t, len(loaded.threads[0].messages), 1)
 	testing.expect_value(t, len(loaded.threads[0].messages[0].steps), 1)
 	testing.expect_value(t, loaded.threads[0].messages[0].steps[0], "Read src/main.odin")
+}
+
+// Reproduces the 2.0.10 daemon slice_bounds crash: clearing/replacing `m.text` between streaming
+// deltas (e.g. daemon_demote_text_into_steps on each tool call) used to double stale stream_buf_cap
+// every time until make([]u8, new_cap) hit OOM and copy(buf[cur_len:new_len], delta) trapped.
+@(test)
+test_store_message_append_text_after_replace_does_not_grow_cap_exponentially :: proc(t: ^testing.T) {
+	m: Store_Message
+	defer delete(m.text)
+	for _ in 0 ..< 40 {
+		store_message_append_text(&m, "hello ")
+		store_message_append_text(&m, "world")
+		testing.expect_value(t, m.text, "hello world")
+		testing.expect_value(t, m.stream_buf_cap, 256)
+		delete(m.text)
+		m.text = ""
+	}
+	store_message_append_text(&m, "final")
+	testing.expect_value(t, m.text, "final")
+	testing.expect_value(t, m.stream_buf_cap, 256)
 }
 
 // `"step_meta":["n","c","e+12-3",…]`, one token per step, written only when some kind is known.
