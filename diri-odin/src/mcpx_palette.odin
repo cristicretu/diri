@@ -172,7 +172,7 @@ mcpx_palette_try_auto_connect :: proc(app: ^App_State, have_imports: bool) {
 @(private = "file")
 mcpx_palette_open_settings :: proc(app: ^App_State, preset_form := "") {
 	mcpx_palette_close(app)
-	app.settings_tab = SETTINGS_TAB_MCP
+	app.settings_tab = .Mcp
 	if !behavior_is_open(&app.beh, ID_SETTINGS_DIALOG) {
 		_ = behavior_open_overlay(&app.beh, Overlay_Layer{id = ID_SETTINGS_DIALOG, kind = .Modal})
 		trigger_overlay_entrance(app)

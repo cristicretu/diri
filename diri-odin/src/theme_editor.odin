@@ -258,7 +258,7 @@ te_close :: proc(app: ^App_State) {
 	g_themes.preview_on = false
 	themes_bump()
 	// Back to where it was opened from.
-	app.settings_tab = 1
+	app.settings_tab = .Appearance
 	sg := compute_settings_geom(app, g_te.win_w, g_te.win_h)
 	_ = behavior_open_overlay(&app.beh, Overlay_Layer{
 		id = ID_SETTINGS_DIALOG, kind = .Modal,
@@ -745,8 +745,8 @@ theme_editor_draw :: proc(dl: ^Draw_List, app: ^App_State, th: ^Theme, width, he
 		anim |= spring_step(&te.dot_y[i], dt, 0.09)
 		anim |= spring_step(&te.dot_lift[i], dt, 0.12)
 	}
-	blocked := false
-	mx, my := te.mx, te.my
+	blocked := layer_blocked(app, .Theme_Editor)
+	mx, my := layer_mouse(app, .Theme_Editor, te.mx, te.my)
 
 	// Panel: scales in from 0.97 (pointer-opened, occasional), never dims the app behind.
 	pr := rect_scale_center(g.panel, te.scale.value)

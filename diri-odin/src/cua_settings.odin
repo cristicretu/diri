@@ -13,8 +13,6 @@ import "core:time"
 // cua_ask.odin). diri-cua answers for macOS: everything the app and the daemon start counts as
 // Diri there, and a process that just started sees a permission the running app does not see yet.
 
-SETTINGS_TAB_CUA :: 9
-
 CUA_SET_PITCH :: f32(68.0)
 CUA_SET_LOOK_MS :: 2000.0 // how often an open page looks again while something is off
 
@@ -767,7 +765,7 @@ test_cua_settings_device_hub_mute_render :: proc(t: ^testing.T) {
 		g_app.onboarding.active = false
 		g_app.dark_mode = true
 		g_app.computer_use.status = .Ready
-		g_app.settings_tab = SETTINGS_TAB_CUA
+		g_app.settings_tab = .Computer_Use
 		g_app.settings_scroll.offset = 0
 		g_cua_set.ax = .Granted
 		g_cua_set.sr = .Granted
