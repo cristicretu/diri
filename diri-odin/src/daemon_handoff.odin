@@ -160,6 +160,7 @@ daemon_handoff_write_json :: proc(d: ^Daemon, sb: ^strings.Builder) {
 		json_write_str(sb, raw)
 		acp_handoff_write(sb, &j) // acp_driver.odin
 		codex_server_handoff_write(sb, &j) // codex_server.odin
+		pi_handoff_write(sb, &j) // pi_driver.odin
 		live_handoff_write(sb, &j) // live_turns.odin
 		strings.write_byte(sb, '}')
 	}
@@ -444,6 +445,7 @@ daemon_handoff_adopt :: proc(d: ^Daemon, data: []u8) -> int {
 				j.provider = prov
 				acp_handoff_read(o, &j) // acp_driver.odin
 				codex_server_handoff_read(o, &j) // codex_server.odin
+				pi_handoff_read(o, &j) // pi_driver.odin
 				live_handoff_read(o, &j) // live_turns.odin
 				j.msg_idx = json_obj_int(o, "msg_idx", -1)
 				j.started_at = i64(json_obj_int(o, "started_at", 0))

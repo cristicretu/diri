@@ -172,3 +172,38 @@ test_terminal_ime_draw_clamps_right_edge_and_sets_ime_rect :: proc(t: ^testing.T
 	testing.expect(t, ime_rect[0] < cb.x0, "wide composition at last column shifts left to avoid right-edge clipping")
 	testing.expect(t, ime_rect[3] > 0, "IME rect height is set")
 }
+
+// Chinese Pinyin in a Pi terminal session: consecutive keystrokes update the marked text without
+// auto-committing to the PTY, and a multi-chunk UTF-8 commit (> 63 bytes) lands intact.
+@(test)
+test_terminal_ime_chinese_pinyin_in_pi_session :: proc(t: ^testing.T) {
+	ts := term_session_create(80, 24, true)
+	defer term_session_destroy(ts)
+	ts.launch_agent = .Pi
+	r, w := ime_test_pipe()
+	ts.master_fd = w
+	defer {diri_fd_close(w); ts.master_fd = -1; diri_fd_close(r)}
+
+	// Simulate Pi startup negotiation + hidden cursor prompt at row 2.
+	term_feed(ts, transmute([]u8)string("\x1b[>7u\x1b[?u\x1b[?2004h\x1b[?25lpi> "))
+	_ = ime_test_drain(r)
+
+	for step in ([?]string{"n", "ni", "ni'h", "ni'ha", "ni'hao"}) {
+		_ = term_handle_text_event(ts, ime_test_event(.IME_Marked, step))
+		testing.expect_value(t, ime_test_drain(r), "")
+		testing.expect_value(t, string(ts.ime_marked[:ts.ime_marked_len]), step)
+	}
+	// Candidate selection commits the full phrase in UTF-8 chunks without breaking codepoints.
+	part1 := "你好世界，这是一段测试中文输入法连续按键"
+	part2 := "提交长句子的完整内容。"
+	_ = term_handle_text_event(ts, ime_test_event(.Text, part1))
+	_ = term_handle_text_event(ts, ime_test_event(.Text, part2))
+	testing.expect_value(t, ts.ime_marked_len, 0)
+	testing.expect_value(t, ime_test_drain(r), fmt.tprintf("%s%s", part1, part2))
+
+	// Cancelling a second composition clears the preview and writes nothing to Pi.
+	_ = term_handle_text_event(ts, ime_test_event(.IME_Marked, "ce'shi"))
+	_ = term_handle_text_event(ts, ime_test_event(.IME_Marked, ""))
+	testing.expect_value(t, ts.ime_marked_len, 0)
+	testing.expect_value(t, ime_test_drain(r), "")
+}
