@@ -64,6 +64,11 @@ test_backup_relocate_path_boundaries :: proc(t: ^testing.T) {
 	testing.expect(t, ch)
 	testing.expect_value(t, p, "file:///home/bob/docs")
 
+	// macOS realpath (/private/...) from proc_pidinfo / git
+	p, ch = backup_relocate_path("/private/var/folders/old/repo", "/var/folders/old", "/Users/bob")
+	testing.expect(t, ch)
+	testing.expect_value(t, p, "/Users/bob/repo")
+
 	// Identical home is a no-op
 	p, ch = backup_relocate_path("/Users/alice/docs", "/Users/alice", "/Users/alice")
 	testing.expect(t, !ch)

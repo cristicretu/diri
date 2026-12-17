@@ -316,6 +316,9 @@ dt_load_index :: proc() {
 		if snap, serr := os.read_entire_file_from_path(dt_snap_path(id), context.temp_allocator); serr == nil {
 			scr, d1_off := d1h_snap_split(snap)
 			if dterm_snapshot_apply(t.ts, scr) && len(t.d1_sid) > 0 do t.d1_off = d1_off
+			// index.json's `cwd` was saved from dterm_live_cwd and may have been relocated across
+			// machines; clear any stale OSC-7 cwd from the binary snapshot until the new shell reports.
+			if !adopting && len(t.cwd) > 0 do t.ts.osc_cwd_len = 0
 		}
 		t.restore_note = strings.clone(rebooted ? "Restored after your Mac restarted. The output above is from before." : "Restored after Diri restarted. The output above is from before.")
 		fam_load(t, o, adopting) // dterm_family.odin

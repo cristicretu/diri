@@ -210,7 +210,8 @@ backup_write_file_private :: proc(path: string, data: []u8) -> bool {
 // ── Home-path relocation ─────────────────────────────────────────────────────
 
 // Rewrites `old_home` -> `new_home` only at a path boundary (exact match or followed by `/`),
-// plus `file://<old_home>...`. Single-pass, never mangles `/Users/alex` when `old_home` is `/Users/al`.
+// plus `file://<old_home>...` and macOS realpath `/private<old_home>...` (returned by proc_pidinfo/git).
+// Single-pass, never mangles `/Users/alex` when `old_home` is `/Users/al`.
 backup_relocate_path :: proc(s, old_home, new_home: string, allocator := context.temp_allocator) -> (out: string, changed: bool) {
 	if len(old_home) == 0 || len(new_home) == 0 || old_home == new_home || len(s) < len(old_home) {
 		return s, false
@@ -220,6 +221,15 @@ backup_relocate_path :: proc(s, old_home, new_home: string, allocator := context
 	}
 	if strings.has_prefix(s, old_home) && s[len(old_home)] == '/' {
 		return strings.concatenate({new_home, s[len(old_home):]}, allocator), true
+	}
+	if !strings.has_prefix(old_home, "/private/") && strings.has_prefix(s, "/private") {
+		rest := s[len("/private"):]
+		if rest == old_home {
+			return strings.clone(new_home, allocator), true
+		}
+		if strings.has_prefix(rest, old_home) && rest[len(old_home)] == '/' {
+			return strings.concatenate({new_home, rest[len(old_home):]}, allocator), true
+		}
 	}
 	if strings.has_prefix(s, "file://") {
 		rest := s[len("file://"):]
@@ -1293,17 +1303,25 @@ backup_import :: proc(src_path: string, opts := Backup_Import_Opts{}, allocator 
 	old_wt_dir := fmt.tprintf("%s/worktrees", data_dir)
 	stage_wt_dir := fmt.tprintf("%s/worktrees", stage_dir)
 
-	// Move existing data_dir aside (never delete user data!) and move stage_dir into place.
+	// Move existing non-empty data_dir aside (never delete user data!) and move stage_dir into place.
 	if os.exists(data_dir) {
-		aside := fmt.tprintf("%s.before-import-%d", data_dir, ts)
-		if os.rename(data_dir, aside) != nil {
-			res.err = fmt.aprintf("Couldn't move existing %s aside", data_dir, allocator = allocator)
-			return
+		has_any := false
+		if ents, derr := os.read_all_directory_by_path(data_dir, context.temp_allocator); derr == nil && len(ents) > 0 {
+			has_any = true
 		}
-		res.backup_aside = strings.clone(aside, allocator)
-		aside_wt := fmt.tprintf("%s/worktrees", aside)
-		if os.exists(aside_wt) && !os.exists(stage_wt_dir) {
-			_ = os.rename(aside_wt, stage_wt_dir)
+		if has_any {
+			aside := fmt.tprintf("%s.before-import-%d", data_dir, ts)
+			if os.rename(data_dir, aside) != nil {
+				res.err = fmt.aprintf("Couldn't move existing %s aside", data_dir, allocator = allocator)
+				return
+			}
+			res.backup_aside = strings.clone(aside, allocator)
+			aside_wt := fmt.tprintf("%s/worktrees", aside)
+			if os.exists(aside_wt) && !os.exists(stage_wt_dir) {
+				_ = os.rename(aside_wt, stage_wt_dir)
+			}
+		} else {
+			_ = os.remove_all(data_dir)
 		}
 	}
 	if os.rename(stage_dir, data_dir) != nil {
@@ -1399,7 +1417,7 @@ backup_default_filename :: proc(allocator := context.temp_allocator) -> string {
 }
 
 backup_export_cli_main :: proc(args: []string) -> int {
-	opts := Backup_Export_Opts{sock_path = diri_default_sock_path(context.temp_allocator)}
+	opts := Backup_Export_Opts{sock_path = fmt.tprintf("%s/daemon.sock", diri_data_dir(context.temp_allocator))}
 	out_path := ""
 	for i := 0; i < len(args); i += 1 {
 		a := args[i]
@@ -1441,7 +1459,7 @@ backup_export_cli_main :: proc(args: []string) -> int {
 }
 
 backup_import_cli_main :: proc(args: []string) -> int {
-	opts := Backup_Import_Opts{sock_path = diri_default_sock_path(context.temp_allocator)}
+	opts := Backup_Import_Opts{sock_path = fmt.tprintf("%s/daemon.sock", diri_data_dir(context.temp_allocator))}
 	src_path := ""
 	for i := 0; i < len(args); i += 1 {
 		a := args[i]
