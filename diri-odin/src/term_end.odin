@@ -569,9 +569,12 @@ term_end_remote_restart :: proc(app: ^App_State, idx: int, ts: ^Term_Session) ->
 	sid := remote_new_sid()
 	argv := len(rec.d1) > 0 ? d1_remote_argv(rec.d1, rec.agent, rec.cwd) : remote_argv_for(rec.agent)
 	frame := make([dynamic]u8)
+	env := make([dynamic]string, 0, 4, context.temp_allocator)
+	append(&env, "TERM=xterm-256color", "COLORTERM=truecolor", "TERM_PROGRAM=Diri")
+	remote_auth_prepare_tui(cn, rec.host, rec.agent, &env)
 	rp.write_spawn(&frame, rp.Spawn_Req{
 		sid = sid, agent = fmt.tprint(rec.agent), title = rec.title, argv = argv, cwd = cwd,
-		env = {"TERM=xterm-256color", "COLORTERM=truecolor", "TERM_PROGRAM=Diri"},
+		env = env[:],
 		cols = u16(ts.primary.cols), rows = u16(ts.primary.rows),
 		flags = len(argv) > 0 ? rp.FLAG_RETURN_SHELL : 0,
 		origin = len(cwd) == 0 ? remote_project_origin(rec.project) : "",

@@ -468,9 +468,12 @@ remote_spawn :: proc(app: ^App_State, hi: int, agent: Tui_Agent_Kind, group_idx:
 	append(&g_remote.records, r)
 	frame := make([dynamic]u8)
 	argv := remote_argv_for(agent)
+	env := make([dynamic]string, 0, 4, context.temp_allocator)
+	append(&env, "TERM=xterm-256color", "COLORTERM=truecolor", "TERM_PROGRAM=Diri")
+	remote_auth_prepare_tui(g_remote.conns[hi], g_remote.hosts[hi].name, agent, &env)
 	rp.write_spawn(&frame, rp.Spawn_Req{
 		sid = sid, agent = fmt.tprint(agent), title = r.title, argv = argv,
-		env = {"TERM=xterm-256color", "COLORTERM=truecolor", "TERM_PROGRAM=Diri"},
+		env = env[:],
 		cols = 96, rows = 30, flags = len(argv) > 0 ? rp.FLAG_RETURN_SHELL : 0, origin = origin,
 	})
 	remote_conn_push(g_remote.conns[hi], Remote_Cmd{kind = .Spawn, sid = strings.clone(sid), frame = frame[:]})

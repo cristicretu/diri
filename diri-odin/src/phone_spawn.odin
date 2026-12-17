@@ -646,9 +646,14 @@ spawn_remote :: proc(q: ^Spawn) {
 	title := len(q.title) > 0 ? q.title : tui_agent_display_name(q.kind)
 	frame := make([dynamic]u8)
 	argv := remote_argv_for(q.kind)
+	env := make([dynamic]string, 0, 4, context.temp_allocator)
+	append(&env, "TERM=xterm-256color", "COLORTERM=truecolor", "TERM_PROGRAM=Diri")
+	if p, pok := remote_auth_provider_for_tui(q.kind); pok {
+		remote_auth_prepare_conn(cn, &g_accounts, q.host, p, &env)
+	}
 	rp.write_spawn(&frame, rp.Spawn_Req{
 		sid = sid, agent = fmt.tprint(q.kind), title = title, argv = argv, cwd = q.cwd,
-		env = {"TERM=xterm-256color", "COLORTERM=truecolor", "TERM_PROGRAM=Diri"},
+		env = env[:],
 		cols = 120, rows = 32, flags = len(argv) > 0 ? rp.FLAG_RETURN_SHELL : 0,
 	})
 	remote_conn_push(cn, Remote_Cmd{kind = .Spawn, sid = strings.clone(sid), frame = frame[:]})
