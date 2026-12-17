@@ -58,6 +58,7 @@ Daemon_Client :: struct {
 	events_version:     u64,
 	roster_version:     u64, // Increments ONLY on state/done/split (NOT on streaming text deltas!)
 	streamed_thread_id: string,
+	delta_at:           int, // where the last token's thread was (store_find_thread_near)
 	pending_splits:     [dynamic]Pending_Split_Req, // agents' panes, in the order asked (agent_panes_tick)
 	pending_tool_tabs:  [dynamic]Pending_Tool_Tab_Req,
 	provisional:        [dynamic]Provisional_Send, // new sessions shown before the daemon has them (send_instant.odin)
@@ -260,7 +261,7 @@ daemon_try_parse_fast_delta :: proc(s: string) -> (tid: string, midx: int, txt: 
 
 @(private = "file")
 daemon_client_apply_delta :: proc(c: ^Daemon_Client, tid: string, midx: int, txt: string) -> bool {
-	if ti := store_find_thread(&c.state, tid); ti >= 0 {
+	if ti := store_find_thread_near(&c.state, tid, &c.delta_at); ti >= 0 {
 		th := &c.state.threads[ti]
 		if midx >= 0 && midx < len(th.messages) {
 			store_message_append_text(&th.messages[midx], txt)

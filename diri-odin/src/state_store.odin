@@ -533,6 +533,19 @@ store_find_thread :: proc(s: ^Store_State, thread_id: string) -> int {
 	return -1
 }
 
+// As store_find_thread, trying where it was last time first: tokens arrive many to one reply.
+store_find_thread_near :: proc(s: ^Store_State, thread_id: string, at: ^int) -> int {
+	if at^ < 0 || at^ >= len(s.threads) || s.threads[at^].id != thread_id do at^ = store_find_thread(s, thread_id)
+	return at^
+}
+
+// Thread id -> index, for a pass that looks up many. Keys point into `s`: use it before `s` changes.
+store_thread_index :: proc(s: ^Store_State) -> map[string]int {
+	m := make(map[string]int, len(s.threads), context.temp_allocator)
+	for &t, i in s.threads do if t.id not_in m do m[t.id] = i
+	return m
+}
+
 // ── Isolated Storage Paths (~/.diri-odin/) ───────────────────────────────────
 
 @(thread_local)

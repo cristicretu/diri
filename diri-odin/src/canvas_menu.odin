@@ -84,10 +84,18 @@ canvas_collapsed_add :: proc(k: string) {
 
 // ── Selection ────────────────────────────────────────────────────────────────
 
+// Whether tile `t` is selected, by its session's id: for input, which changes the selection as it goes.
 canvas_tile_selected :: proc(app: ^App_State, t: int) -> bool {
 	c := &g_canvas
 	if app.sbsel.count == 0 || t < 0 || t >= c.n do return false
 	return sbsel_has(app, agent_id(&app.agents[c.tiles[t].agent]))
+}
+
+// The same from the sidebar's marks: for drawing and dragging, which ask it of every tile.
+canvas_tile_marked :: proc(app: ^App_State, t: int) -> bool {
+	c := &g_canvas
+	if app.sbsel.count == 0 || t < 0 || t >= c.n do return false
+	return sbsel_marked(app, int(c.tiles[t].agent)) // sidebar_select.odin
 }
 
 // The selected sessions that have a tile, in tile order.
@@ -110,7 +118,7 @@ canvas_sel_count :: proc(app: ^App_State) -> int {
 	c := &g_canvas
 	if app.sbsel.count == 0 do return 0
 	n := 0
-	for i in 0 ..< c.n do if sbsel_has(app, agent_id(&app.agents[c.tiles[i].agent])) do n += 1
+	for i in 0 ..< c.n do if canvas_tile_marked(app, i) do n += 1
 	return n
 }
 

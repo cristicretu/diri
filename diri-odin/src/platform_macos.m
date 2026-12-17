@@ -4259,6 +4259,19 @@ static bool marks_unchanged(MarksSeen *p, const void *items, size_t size, NSView
     return false;
 }
 
+// What a mark or sprite layer was last built from, kept on the layer. Rounded the way it is seen, so
+// a hair of float noise does not rebuild it. Compared whole: zero it first (padding).
+typedef struct { int32_t v[12]; uint32_t atlas; uint64_t screen, curve; const void *keys; } LayerLook;
+@interface DiriMarkLayer : CALayer { @public LayerLook look; bool built; } @end
+@implementation DiriMarkLayer @end
+static int32_t look_fix(float v, float steps) { return (int32_t)lroundf(v * steps); }
+static bool layer_look_is(DiriMarkLayer *l, const LayerLook *now) {
+    if (l->built && memcmp(&l->look, now, sizeof *now) == 0) return true;
+    l->look = *now;
+    l->built = true;
+    return false;
+}
+
 void diri_os_marks_set(const DiriMark *marks, int32_t n) {
     NSView *v = marks_view();
     if (!v || !v.layer) return;
@@ -4275,18 +4288,21 @@ void diri_os_marks_set(const DiriMark *marks, int32_t n) {
         uint64_t k = m->key;
         while (next[@(k)]) k = k * 1099511628211ull + 1; // the same owner drawn twice (drag ghost)
         NSNumber *key = @(k);
-        CALayer *box = g_mark_layers[key];
+        DiriMarkLayer *box = (DiriMarkLayer *)g_mark_layers[key];
         if (box) {
             [g_mark_layers removeObjectForKey:key];
         } else {
-            box = [CALayer layer];
+            box = [DiriMarkLayer layer];
             box.anchorPoint = CGPointMake(0, 0);
             [g_marks_host addSublayer:box];
         }
         next[key] = box;
-        NSString *look = [NSString stringWithFormat:@"%.2f %.2f %.3f %.3f %.3f %.3f %.2f %.2f %p", m->dot, m->gap, m->r, m->g, m->b, m->a, m->speed, z, (const void *)m->keys];
-        if (![box.name isEqualToString:look]) {
-            box.name = look;
+        LayerLook look;
+        memset(&look, 0, sizeof look);
+        const int32_t mv[] = { look_fix(m->dot, 100), look_fix(m->gap, 100), look_fix(m->r, 1000), look_fix(m->g, 1000), look_fix(m->b, 1000), look_fix(m->a, 1000), look_fix(m->speed, 100), look_fix(z, 100) };
+        memcpy(look.v, mv, sizeof mv);
+        look.keys = m->keys;
+        if (!layer_look_is(box, &look)) {
             mark_build(box, m, z);
             g_marks_builds++;
         }
@@ -4362,18 +4378,23 @@ void diri_os_sprites_set(const DiriSprite *sprites, int32_t n) {
         const DiriSprite *s = &sprites[i];
         uint64_t k = s->key;
         while (next[@(k)]) k = k * 1099511628211ull + 1;
-        CALayer *box = g_sprite_layers[@(k)];
+        DiriMarkLayer *box = (DiriMarkLayer *)g_sprite_layers[@(k)];
         if (box) [g_sprite_layers removeObjectForKey:@(k)];
-        else { box = [CALayer layer]; box.anchorPoint = CGPointMake(0, 0); [g_marks_host addSublayer:box]; }
+        else { box = [DiriMarkLayer layer]; box.anchorPoint = CGPointMake(0, 0); [g_marks_host addSublayer:box]; }
         next[@(k)] = box;
         uint64_t curve = 1469598103934665603ull;
         for (int32_t j = 0; j <= s->steps; j++) {
             uint32_t b[3]; memcpy(&b[0], &s->opacity[j], 4); memcpy(&b[1], &s->dx[j], 4); memcpy(&b[2], &s->dy[j], 4);
             for (int q = 0; q < 3; q++) curve = (curve ^ b[q]) * 1099511628211ull;
         }
-        NSString *look = [NSString stringWithFormat:@"%.2f %.2f %.3f %.3f %.3f %.3f %.2f %d %.5f %.5f %u %.3f %.2f %llu %llx", s->w, s->h, s->r, s->g, s->b, s->a, s->radius, s->glyph, s->u0, s->v0, s->glyph ? g_atlas_gen : 0, s->period, z, screen, curve];
-        if (![box.name isEqualToString:look]) {
-            box.name = look;
+        LayerLook look;
+        memset(&look, 0, sizeof look);
+        const int32_t sv[] = { look_fix(s->w, 100), look_fix(s->h, 100), look_fix(s->r, 1000), look_fix(s->g, 1000), look_fix(s->b, 1000), look_fix(s->a, 1000), look_fix(s->radius, 100), s->glyph, look_fix(s->u0, 100000), look_fix(s->v0, 100000), look_fix(s->period, 1000), look_fix(z, 100) };
+        memcpy(look.v, sv, sizeof sv);
+        look.atlas = s->glyph ? g_atlas_gen : 0;
+        look.screen = screen;
+        look.curve = curve;
+        if (!layer_look_is(box, &look)) {
             for (CALayer *l in [box.sublayers copy]) [l removeFromSuperlayer];
             CALayer *l = [CALayer layer];
             if (s->glyph) {

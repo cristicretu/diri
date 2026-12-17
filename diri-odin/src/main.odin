@@ -709,6 +709,29 @@ persist_onboarding_to_daemon :: proc(app: ^App_State) {
 	daemon_client_import_onboarding(&app.client, groups[:], threads[:], &p)
 }
 
+// Lookups for one sync, so it stays linear in sessions and projects. A repeated key keeps its first
+// index, as scanning from the start would.
+@(private = "file")
+index_first :: proc(m: ^map[string]int, key: string, i: int) {
+	if key not_in m do m[key] = i
+}
+
+@(private = "file")
+groups_by_path :: proc(app: ^App_State) -> map[string]int {
+	m := make(map[string]int, app.group_count, context.temp_allocator)
+	for gi in 0 ..< app.group_count {
+		g := &app.groups[gi]
+		index_first(&m, strings.trim_right(string(g.path_buf[:g.path_len]), "/"), gi)
+	}
+	return m
+}
+
+// The project path a terminal, browser, note or diff row was opened in.
+@(private = "file")
+local_session_project :: proc(a: ^Agent_Thread) -> string {
+	return strings.trim_right(string(a.project_path_buf[:a.project_path_len]), "/")
+}
+
 sync_app_from_daemon :: proc(app: ^App_State) {
 	if !app.client.has_state do return
 	st := &app.client.state
@@ -767,10 +790,11 @@ sync_app_from_daemon :: proc(app: ^App_State) {
 	if sb_drag_active(&app.sb_drag) {
 		app.sync_owed = true
 		ui_changed := false
+		by_id := store_thread_index(st)
 		for ai in 0 ..< app.agent_count {
 			aid := agent_id(&app.agents[ai])
 			if len(aid) == 0 do continue
-			if ti := store_find_thread(st, aid); ti >= 0 {
+			if ti, known := by_id[aid]; known {
 				dt := &st.threads[ti]
 				app.agents[ai].limit_resume_at = limit_row_resume_at(dt) // usage_limit.odin
 				if row_kind(&app.agents[ai]) == .Chat {
@@ -790,10 +814,14 @@ sync_app_from_daemon :: proc(app: ^App_State) {
 	old_g_paths: [MAX_GROUPS]string
 	old_g_sp: [MAX_GROUPS]Spring
 	old_g_col: [MAX_GROUPS]bool
+	old_g_by_name := make(map[string]int, old_g_cnt, context.temp_allocator) // first group with it
+	old_g_by_path := make(map[string]int, old_g_cnt, context.temp_allocator)
 	for gi in 0 ..< old_g_cnt {
 		old_g_names[gi] = strings.clone(group_label(&app.groups[gi], app.locale), context.temp_allocator)
 		gp := (app.groups[gi].path_len > 0) ? strings.trim_right(string(app.groups[gi].path_buf[:app.groups[gi].path_len]), "/") : ""
 		old_g_paths[gi] = strings.clone(gp, context.temp_allocator)
+		index_first(&old_g_by_name, old_g_names[gi], gi)
+		index_first(&old_g_by_path, old_g_paths[gi], gi)
 		old_g_sp[gi] = app.groups[gi].y_off_sp
 		old_g_col[gi] = app.groups[gi].collapsed
 	}
@@ -804,9 +832,11 @@ sync_app_from_daemon :: proc(app: ^App_State) {
 	old_a_has_scroll: [MAX_AGENTS]bool
 	old_a_follow: [MAX_AGENTS]bool
 	old_a_anchor := make([]Chat_Anchor, old_a_cnt, context.temp_allocator)
+	old_a_by_id := make(map[string]int, old_a_cnt, context.temp_allocator)
 	save_current_scroll_positions(app)
 	for ai in 0 ..< old_a_cnt {
 		old_a_ids[ai] = strings.clone(agent_id(&app.agents[ai]), context.temp_allocator)
+		index_first(&old_a_by_id, old_a_ids[ai], ai)
 		old_a_sp[ai] = app.agents[ai].y_off_sp
 		old_a_scroll[ai] = app.agents[ai].saved_scroll_offset
 		old_a_has_scroll[ai] = app.agents[ai].has_saved_scroll
@@ -854,37 +884,24 @@ sync_app_from_daemon :: proc(app: ^App_State) {
 			g.path_len = pn
 			sg_p := strings.trim_right(sg.path, "/")
 			g.collapsed = project_collapse_saved(sg_p) // project_collapse.odin
-			for og in 0 ..< old_g_cnt {
-				if (len(sg_p) > 0 && old_g_paths[og] == sg_p) || old_g_names[og] == sg.name {
-					g.y_off_sp = old_g_sp[og]
-					g.collapsed = old_g_col[og]
-					break
-				}
+			og, kept := old_g_by_name[sg.name]
+			if og_p, same := old_g_by_path[sg_p]; same && len(sg_p) > 0 && (!kept || og_p < og) do og, kept = og_p, true
+			if kept {
+				g.y_off_sp = old_g_sp[og]
+				g.collapsed = old_g_col[og]
 			}
 		}
 
 		// Preserve any locally-added groups whose async Add_Group IPC hasn't echoed back from daemon yet!
+		// Only those at least one local .Terminal session still references.
+		referenced := make(map[string]int, saved_term_cnt, context.temp_allocator)
+		for &a, ti in saved_terms do index_first(&referenced, local_session_project(&a), ti)
+		g_by_path := groups_by_path(app)
 		for og in 0 ..< old_g_cnt {
 			if len(old_g_paths[og]) == 0 || app.group_count >= MAX_GROUPS do continue
-			// Only keep if at least one local .Terminal session references this pending group path
-			referenced := false
-			for ti in 0 ..< saved_term_cnt {
-				tp := (saved_terms[ti].project_path_len > 0) ? strings.trim_right(string(saved_terms[ti].project_path_buf[:saved_terms[ti].project_path_len]), "/") : ""
-				if tp == old_g_paths[og] {
-					referenced = true
-					break
-				}
-			}
-			if !referenced do continue
-			exists := false
-			for gi in 0 ..< app.group_count {
-				gp := (app.groups[gi].path_len > 0) ? strings.trim_right(string(app.groups[gi].path_buf[:app.groups[gi].path_len]), "/") : ""
-				if gp == old_g_paths[og] {
-					exists = true
-					break
-				}
-			}
-			if !exists {
+			if old_g_paths[og] not_in referenced do continue
+			if old_g_paths[og] not_in g_by_path {
+				g_by_path[old_g_paths[og]] = app.group_count
 				g := &app.groups[app.group_count]
 				g^ = Sidebar_Group{y_off_sp = old_g_sp[og], collapsed = old_g_col[og]}
 				nn := min(len(old_g_names[og]), len(g.name_buf))
@@ -928,34 +945,24 @@ sync_app_from_daemon :: proc(app: ^App_State) {
 			tn := min(len(dt.title), len(a.title_buf))
 			if tn > 0 do copy(a.title_buf[:tn], dt.title[:tn])
 			a.title_len = tn
-			for oa in 0 ..< old_a_cnt {
-				if len(old_a_ids[oa]) > 0 && old_a_ids[oa] == dt.id {
-					a.y_off_sp = old_a_sp[oa]
-					a.saved_scroll_offset = old_a_scroll[oa]
-					a.has_saved_scroll = old_a_has_scroll[oa]
-					a.saved_follow = old_a_follow[oa]
-					a.anchor = old_a_anchor[oa]
-					break
-				}
+			if oa, kept := old_a_by_id[dt.id]; kept && len(dt.id) > 0 {
+				a.y_off_sp = old_a_sp[oa]
+				a.saved_scroll_offset = old_a_scroll[oa]
+				a.has_saved_scroll = old_a_has_scroll[oa]
+				a.saved_follow = old_a_follow[oa]
+				a.anchor = old_a_anchor[oa]
 			}
 			// Unread/failed/connecting facts from last_viewed_at (status_indicator.odin)
 			ui_changed |= status_sync_chat(app, a, dt, len(active_tid_before) > 0 && active_tid_before == dt.id, first_boot)
 		}
+		g_by_path := groups_by_path(app)
 		for ti in 0 ..< saved_term_cnt {
 			a := &saved_terms[ti]
 			// Remap local session to its EXACT project group by path (never clamp into group 0!)
 			if a.group >= 0 {
-				tp := (a.project_path_len > 0) ? strings.trim_right(string(a.project_path_buf[:a.project_path_len]), "/") : ""
+				tp := local_session_project(a)
 				matched := -1
-				if len(tp) > 0 {
-					for gi in 0 ..< app.group_count {
-						gp := (app.groups[gi].path_len > 0) ? strings.trim_right(string(app.groups[gi].path_buf[:app.groups[gi].path_len]), "/") : ""
-						if len(gp) > 0 && gp == tp {
-							matched = gi
-							break
-						}
-					}
-				}
+				if gi, found := g_by_path[tp]; found && len(tp) > 0 do matched = gi
 				if matched >= 0 {
 					a.group = matched
 				} else if a.group >= app.group_count {
@@ -3059,6 +3066,13 @@ execute_ctx_action :: proc(app: ^App_State, act: Ctx_Action, arg := 0) {
 	app.ctx_menu.target_kind = .None
 }
 
+// A ⌘K page (agents, hosts, folders) ends with the palette: each of these drops its own when closed.
+cmd_pages_drop_closed :: proc(app: ^App_State) {
+	_ = agents_page_active(app)
+	_ = remote_palette_active(app)
+	_ = folder_palette_active(app)
+}
+
 build_command_entries :: proc(app: ^App_State, query: string, out: ^[48]Cmd_Entry) -> int {
 	switch cmd_page(&app.beh) {
 	case .Agents:  return agents_page_entries(app, query, out)
@@ -3775,11 +3789,23 @@ Settings_Geom :: struct {
 	row_count:   int,
 }
 
-compute_settings_geom :: proc(app: ^App_State, width, height: f32) -> Settings_Geom {
-	sg: Settings_Geom
+settings_dialog_rect :: proc(width, height: f32) -> Rect {
 	w := min(width - 64.0, 960.0)
 	h := min(height - 64.0, 656.0)
-	sg.dlg_r = Rect{(width - w) * 0.5, (height - h) * 0.5, w, h}
+	return Rect{(width - w) * 0.5, (height - h) * 0.5, w, h}
+}
+
+// What a frame needs of it: everything while Settings is open, else only where the dialog will open.
+settings_geom_frame :: proc(app: ^App_State, width, height: f32) -> Settings_Geom {
+	if behavior_is_open(&app.beh, ID_SETTINGS_DIALOG) do return compute_settings_geom(app, width, height)
+	settings_sub_sync(app) // settings_simple.odin: a page's view ends with the dialog
+	return Settings_Geom{dlg_r = settings_dialog_rect(width, height)}
+}
+
+compute_settings_geom :: proc(app: ^App_State, width, height: f32) -> Settings_Geom {
+	sg: Settings_Geom
+	sg.dlg_r = settings_dialog_rect(width, height)
+	w, h := sg.dlg_r.w, sg.dlg_r.h
 	rail_w: f32 = 216.0
 	sg.rail_r = Rect{sg.dlg_r.x, sg.dlg_r.y, rail_w, h}
 	sg.pane_r = Rect{sg.dlg_r.x + rail_w, sg.dlg_r.y, max(0, w - rail_w), h}
@@ -3947,7 +3973,10 @@ app_frame :: proc "c" (
 	out_ime_rect: ^[4]f32,
 ) -> bool {
 	context = runtime.default_context()
-	defer free_all(context.temp_allocator)
+	defer {
+		when DRAW_STATS do g_frame_temp = int(runtime.global_default_temp_allocator_data.arena.total_used)
+		free_all(context.temp_allocator)
+	}
 	frame_clock_begin(&g_app, diri_os_frame_time()) // frame_clock.odin: the one clock read of a frame
 	dt := min(dt_in, FRAME_DT_MAX)
 	ca_marks_frame_begin() // ca_marks.odin
@@ -4225,8 +4254,8 @@ app_frame :: proc "c" (
 	}
 
 	// Overlays: only build overlay item lists when their overlay is open (zero wasted per-frame work!)
-	mode_popup_w, mode_popup_h := model_picker_size(model_cat)
-	mode_popup_r := anchor_popup(mode_btn_r, mode_popup_w, min(height - 80.0, mode_popup_h), width, height)
+	mode_popup_r: Rect
+	if behavior_is_open(&g_app.beh, ID_MODE_MENU) || model_picker_showing() do mode_popup_r = model_picker_popup_rect(mode_btn_r, model_cat, width, height)
 
 	picker_items: [MAX_PICKER_ITEMS]Launcher_Item
 	picker_count := behavior_is_open(&g_app.beh, ID_PROJECT_PICKER_MENU) ? launchers_build_project_picker(&g_app.launchers, g_app.locale, &picker_items) : 0
@@ -4254,7 +4283,7 @@ app_frame :: proc "c" (
 	folder_palette_layout_input(&g_app, cmd_r, &cmd_input_r)
 	remote_palette_layout_input(&g_app, cmd_r, &cmd_input_r)
 
-	set_g := compute_settings_geom(&g_app, width, height)
+	set_g := settings_geom_frame(&g_app, width, height)
 	tfp_trig: Rect
 	if g_app.settings_tab == .Appearance {
 		want_kind := g_tfp.target == .Code ? Settings_Select_Kind.Code_Font : Settings_Select_Kind.Terminal_Font
@@ -4352,6 +4381,7 @@ app_frame :: proc "c" (
 			hits_agent = g_app.active_agent
 			chat_off_drawn = scroll_shown(chat_active_scroll(&g_app))
 		}
+		if set_g.pane_r.w == 0 && behavior_is_open(&g_app.beh, ID_SETTINGS_DIALOG) do set_g = compute_settings_geom(&g_app, width, height) // an earlier event opened it
 		haptic_note_event(ev) // haptics.odin: did the finger on the trackpad do this?
 		// What scrolls moves under the pointer: hover, the cursor and a click after it go by where that is.
 		if ev.kind == .Scroll do g_app.mouse_x, g_app.mouse_y = ev.x, ev.y
@@ -5975,6 +6005,7 @@ app_frame :: proc "c" (
 				}
 				g_app.beh.focused_id = ID_COMPOSER_INPUT
 			} else if !active_no_composer && (rect_contains(mode_btn_r, ev.x, ev.y) || (model_notice.change.w > 0 && rect_contains(model_notice.change, ev.x, ev.y))) {
+				mode_popup_r = model_picker_popup_rect(mode_btn_r, model_cat, width, height)
 				if behavior_open_overlay(&g_app.beh, Overlay_Layer{
 					id = ID_MODE_MENU, kind = .Dropdown,
 					bounds = mode_popup_r, trigger_bounds = mode_btn_r,
@@ -6470,7 +6501,7 @@ app_frame :: proc "c" (
 	if top, has_top := behavior_top_overlay(&g_app.beh); has_top && top.id == ID_SETTINGS_DIALOG && settings_tab_scrolls(g_app.settings_tab) {
 		anim |= scroll_area_step(&g_app.settings_scroll, settings_general_vp(set_g.pane_r).h, dt)
 	}
-	set_g = compute_settings_geom(&g_app, width, height)
+	set_g = settings_geom_frame(&g_app, width, height)
 	snav_r: Rect
 	snav_on := false
 	if !overlay_covered {
@@ -6488,8 +6519,13 @@ app_frame :: proc "c" (
 	anim |= fluid_hover_step(&g_app.settings_nav_hover, dt)
 
 	// Fluid Hover: CommandMenu
-	cmd_count = build_command_entries(&g_app, field_str(&g_app.cmd_field), &cmd_entries)
-	behavior_set_roving_count(&g_app.beh, ID_CMD_MENU, i32(cmd_count))
+	cmd_count = 0
+	if behavior_is_open(&g_app.beh, ID_CMD_MENU) {
+		cmd_count = build_command_entries(&g_app, field_str(&g_app.cmd_field), &cmd_entries)
+		behavior_set_roving_count(&g_app.beh, ID_CMD_MENU, i32(cmd_count))
+	} else {
+		cmd_pages_drop_closed(&g_app)
+	}
 	cmd_sel_r: Rect
 	cmd_sel_on := false
 	if top, has_top := behavior_top_overlay(&g_app.beh); has_top && top.id == ID_CMD_MENU && top.roving_index >= 0 && int(top.roving_index) < cmd_count {
