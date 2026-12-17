@@ -7936,6 +7936,7 @@ app_frame :: proc "c" (
 	}
 	if wk, on := whats_new_cursor(mx, my); on do cursor = wk // whats_new.odin
 	if ck, on := canvas_cursor(mx, my); on && !blocked do cursor = ck // canvas.odin
+	g_cursor_now = cursor
 	diri_os_set_cursor(i32(cursor))
 
 	if (g_app.sb_drag.active || g_app.sb_drag.settling) && g_app.sb_drag.kind == .Agent && (g_app.sb_drag.detached || g_app.split_vis.morph_sp.value > 0.02) {

@@ -364,7 +364,7 @@ canvas_momentum_glides_and_stops :: proc(t: ^testing.T) {
 		_ = canvas_tick(app, 1.0 / 120)
 	}
 	testing.expect(t, g_canvas.panning)
-	_ = canvas_event(app, Event{kind = .Mouse_Up, x = far_x - 72, y = far_y, timestamp_s = 2 + 6.0 / 120}, fr)
+	_ = canvas_event(app, Event{kind = .Mouse_Up, x = far_x - 84, y = far_y, timestamp_s = 2 + 7.0 / 120}, fr)
 	testing.expectf(t, abs(g_canvas.vx + 1440) < 1, "as fast as it was thrown: 12 pt every 1/120 s (%v)", g_canvas.vx)
 	x0 := g_canvas.cam.x
 	frames = 0

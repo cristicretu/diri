@@ -251,6 +251,12 @@ when NATIVE_PLATFORM {
 	when ODIN_OS == .Darwin {
 		@(require) foreign import coreaudio_framework "system:CoreAudio.framework"
 		foreign platform_lib {
+			// The window's view with no window: its event queue and its frame, for frame_clock_tests.odin.
+			diri_os_test_view_open        :: proc(w, h: f32) -> bool ---
+			diri_os_test_view_close       :: proc() ---
+			diri_os_test_view_push        :: proc(kind: i32) ---
+			diri_os_test_view_frame       :: proc(fn: proc "c" (events: [^]Event, n: i32, dt: f32) -> bool) -> i32 ---
+			diri_os_test_view_wants_frame :: proc() -> bool ---
 			diri_os_open_url_background :: proc "c" (url: cstring) ---
 		}
 	}

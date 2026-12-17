@@ -1150,7 +1150,10 @@ canvas_event :: proc(app: ^App_State, ev: Event, fr: Canvas_Frame) -> bool {
 		moved, was_pan := c.moved, c.panning
 		c.press, c.panning, c.moved = false, false, false
 		c.drag_tile, c.drag_isle = -1, 0
-		if was_pan do c.vx, c.vy = vel_at(&c.vel, event_time(ev)) // pointer_velocity.odin
+		if was_pan {
+			vel_push(&c.vel, ev.x, ev.y, event_time(ev)) // the last of the throw, if no move told of it
+			c.vx, c.vy = vel_at(&c.vel, event_time(ev)) // pointer_velocity.odin
+		}
 		if c.lasso {
 			canvas_lasso_end()
 			return true

@@ -8,6 +8,7 @@ package diri
 
 FRAME_DT_MAX :: f32(0.05) // a frame that took longer moves springs this much and no further
 
+g_cursor_now: Cursor_Kind // the pointer's shape this frame
 g_frame_now: f64 // this frame's time in seconds, on diri_os_frame_time's clock
 
 frame_clock_begin :: proc(app: ^App_State, now: f64) {
