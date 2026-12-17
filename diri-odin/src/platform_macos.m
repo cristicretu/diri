@@ -2980,6 +2980,7 @@ void diri_os_lens_prepare(void) { diri_lens_prepare(g_device); }
 - (void)mouseDragged:(NSEvent *)e { [self mouseMoved:e]; }
 
 - (void)mouseExited:(NSEvent *)e {
+    if (NSEvent.pressedMouseButtons != 0) return;
     DiriEvent ev = { .kind = DIRI_EV_MOUSE_MOVE, .x = -1000.0f, .y = -1000.0f, .mods = translate_mods(e.modifierFlags), .timestamp_s = e.timestamp };
     [self pushEvent:ev];
     [self requestInputFrame];
