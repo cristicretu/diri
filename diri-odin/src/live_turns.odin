@@ -534,6 +534,7 @@ live_on_output :: proc(d: ^Daemon, job: ^Daemon_Job) {
 		for &m in l.msgs do if m.idx >= at do m.idx += 1
 		if th.pending_ask.msg_idx >= at do th.pending_ask.msg_idx += 1
 		for &a in th.tool_approvals do if a.msg_idx >= at do a.msg_idx += 1
+		for &sc in th.setup_cards do if sc.after_msg >= at do sc.after_msg += 1
 		inject_at(&l.msgs, mi, Live_Msg{idx = at, taken = true, own = true, model = strings.clone(job.model_id), effort = l.effort})
 		live_point_at(d, th, job, at)
 	}

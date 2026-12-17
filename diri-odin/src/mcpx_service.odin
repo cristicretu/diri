@@ -145,7 +145,10 @@ mcpx_daemon_tick :: proc(d: ^Daemon) {
 		daemon_broadcast_line(d, strings.to_string(sb))
 		delete(url)
 	}
-	if was_dirty do daemon_broadcast_line(d, mcpx_state_event())
+	if was_dirty {
+		daemon_broadcast_line(d, mcpx_state_event())
+		setup_cards_reconcile_mcp(d)
+	}
 }
 
 // ── The gateway's key and the tokens agents get ──────────────────────────────
@@ -586,6 +589,7 @@ mcpx_daemon_handle_op :: proc(d: ^Daemon, client_fd: i32, op: string, obj: json.
 	if any do _ = mcpx_gateway_start()
 	if d.prewarm.active do prewarm_clear(d) // it was started with the old list
 	daemon_broadcast_line(d, mcpx_state_event())
+	setup_cards_reconcile_mcp(d)
 	return true
 }
 

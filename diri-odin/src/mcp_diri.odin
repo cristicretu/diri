@@ -2205,6 +2205,7 @@ mcp_dispatch_tool :: proc(
 		return srv.mock_dispatch(srv, tool_name, args, allocator)
 	}
 	if r, e, ok := events_mcp_dispatch(srv, tool_name, args, allocator); ok do return r, e // events_mcp.odin
+	if r, e, ok := setup_mcp_dispatch(srv, tool_name, args, allocator); ok do return r, e // setup_card.odin
 	if r, e, ok := fam_mcp_dispatch(srv, tool_name, args, allocator); ok do return r, e // terminals (term_family.odin)
 
 	switch tool_name {
@@ -2342,7 +2343,7 @@ mcp_build_initialize_result_json :: proc(client_version: string, allocator := co
 	ver := len(client_version) > 0 ? client_version : MCP_PROTOCOL_DEFAULT
 	// In the model's context on every turn of every session: keep it short and the same bytes each
 	// time. Codex shows only the first 250 characters, so the abilities come first.
-	instructions := "Diri runs your session. Tools manage sessions/terminals, @tag models (diri_tag_agent), schedule runs (diri_schedule_agent), webhooks/Slack (diri_connect_source, diri_create_route, diri://events-setup), browsers, notes, panes (diri_whoami). Other MCP: diri_mcp_tools. Visuals: ```visual (<card>,<metrics>/<stat>,<bars>/<bar>,<line>/<series>,<spark>,<progress>,<kv>,<steps>,<flow>,<compare>,<callout>; diri://visual-guide)."
+	instructions := "Diri runs your session. Tools manage sessions/terminals, @tag models (diri_tag_agent), schedule runs (diri_schedule_agent), webhooks/Slack (diri_connect_source, diri_create_route, diri://events-setup), browsers, notes, panes (diri_whoami). Setup/MCP: diri_integrations_search, diri_request_setup, diri_mcp_tools. Visuals: ```visual (<card>,<metrics>/<stat>,<bars>/<bar>,<line>/<series>,<spark>,<progress>,<kv>,<steps>,<flow>,<compare>,<callout>; diri://visual-guide)."
 
 	sb: strings.Builder
 	strings.builder_init(&sb, allocator)
@@ -2384,10 +2385,11 @@ mcp_build_tools_list_json :: proc(allocator := context.allocator) -> string {
 		`{"name":"diri_events_log","description":"Recent events and what happened to each.","inputSchema":{"type":"object","properties":{"limit":{"type":"integer","description":"Default 30."},"source":{"type":"string","description":"Only this source."},"outcome":{"type":"string","description":"Only this outcome."}}}},` +
 		`{"name":"diri_events_replay","description":"Run a past event through the routes again.","inputSchema":{"type":"object","properties":{"log_id":{"type":"string","description":"From diri_events_log."}},"required":["log_id"]}},` +
 		MCPX_TOOLS_JSON + `,` +
-		`{"name":"diri_events_reply","description":"Reply outside Diri: a Slack message, a GitHub or Linear comment, or a webhook POST. Waits for the user's OK when the session handles an untrusted event.","inputSchema":{"type":"object","properties":{"action_kind":{"type":"string","enum":["slack_reply","github_comment","linear_comment","webhook_post"]},"source_name":{"type":"string","description":"Source that holds the credentials."},"target_label":{"type":"string","description":"Where it goes, e.g. Slack #eng-bugs."},"channel_or_url":{"type":"string","description":"Slack channel ID, GitHub comments API URL or webhook URL."},"thread_ts_or_ref":{"type":"string","description":"Slack thread_ts, GitHub repo#num or Linear issue ID."},"text":{"type":"string"},"thread_id":{"type":"string","description":"Default: the calling session."}},"required":["text"]}}` +
+		`{"name":"diri_events_reply","description":"Reply outside Diri (Slack, GitHub, Linear, or webhook). Waits for user OK on untrusted events.","inputSchema":{"type":"object","properties":{"action_kind":{"type":"string","enum":["slack_reply","github_comment","linear_comment","webhook_post"]},"source_name":{"type":"string","description":"Source holding credentials."},"target_label":{"type":"string","description":"Destination label, e.g. Slack #eng-bugs."},"channel_or_url":{"type":"string","description":"Slack channel ID, GitHub comments URL, or webhook URL."},"thread_ts_or_ref":{"type":"string","description":"Slack thread_ts, GitHub repo#num, or Linear issue ID."},"text":{"type":"string"},"thread_id":{"type":"string","description":"Default: calling session."}},"required":["text"]}}` +
 		`,` + SCHED_MCP_TOOLS_JSON + // schedules_mcp.odin
 		`,` + EVENTS_MCP_TOOLS_JSON + // events_mcp.odin
 		`,` + FAM_MCP_TOOLS_JSON + // term_family.odin
+		`,` + SETUP_MCP_TOOLS_JSON + // setup_card.odin
 		`,{"name":"diri_agent_defaults","description":"Get or set per-agent default model, effort, and CLI args.","inputSchema":{"type":"object","properties":{"agent":{"type":"string","enum":["claude","codex","gemini"]},"default_model":{"type":"string"},"effort":{"type":"string"},"extra_args":{}}}}` +
 		`]}`
 	return strings.clone(TOOLS_JSON, allocator)

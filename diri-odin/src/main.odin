@@ -4050,11 +4050,13 @@ measure_chat_messages :: proc(live: ^Store_Thread, from, to: int, col_w: f32, sm
 			if !in_split {
 				u_att_h, u_bub_h, _, _ := chat_user_block_h(m, col_w, sm.body_pt) // msg_header.odin
 				cy += u_att_h + u_bub_h + USER_TURN_GAP
+				cy += setup_cards_height_after_msg(live, mi, rw) // setup_card.odin
 				continue
 			}
 			u_att_h := user_att_block_h(m.attachments[:], min(col_w * 0.80, 420.0), len(strings.trim_space(m.text)) > 0)
 			_, u_bub_h, _, _ := split_user_bubble_size(user_msg_display_text(m), col_w, sm.body_pt, m.user_open, m.fold) // msg_header.odin
 			cy += u_att_h + u_bub_h + 14.0
+			cy += setup_cards_height_after_msg(live, mi, rw) // setup_card.odin
 		} else {
 			r_live := live.running && mi == len(live.messages) - 1
 			if !in_split do cy += chat_reply_pre_h(m, reply_head_kind(live.messages[:], mi, live.model_id), len(m.steps) > 0) // msg_header.odin
@@ -4089,6 +4091,7 @@ measure_chat_messages :: proc(live: ^Store_Thread, from, to: int, col_w: f32, sm
 				r_ends := reply_run_ends(live.messages[:], mi, live.id, live.model_id, grp_live)
 				cy += reply_meta_h(r_live || !r_ends)
 			}
+			cy += setup_cards_height_after_msg(live, mi, rw) // setup_card.odin
 		}
 	}
 	return
@@ -4115,6 +4118,7 @@ measure_chat_content_height :: proc(
 			if lm == nil || lm.from_user do cy += reply_head_h(reply_head_for(live.messages[:], live.model_id, live.model_id))
 			cy += REPLY_THINK_H + 6.0
 		}
+		cy += setup_cards_height_trailing(live, in_split ? col_w : max(60.0, col_w - reply_inset)) // setup_card.odin
 		if !in_split do cy += limit_banner_h(live) // usage_limit.odin
 		cy += chat_error_h(app, live, col_w, sm.body_pt) // chat_error_card.odin
 	} else if a != nil {
@@ -5833,6 +5837,7 @@ app_frame :: proc "c" (
 			if g_app.beh.overlay_count == 0 && !is_home && plan_card_mouse_down(&g_app, ev.x, ev.y) do continue // agent_events_ui.odin
 			if g_app.beh.overlay_count == 0 do sbsel_pointer_down(&g_app, &sg, sb_interactive, ev.x, ev.y, ev.mods) // sidebar_select.odin: a click outside clears
 			if !is_home && msg_actions_mouse_down(&g_app, ev.x, ev.y) do continue // message hover actions
+			if !is_home && setup_card_mouse_down(&g_app, ev.x, ev.y, set_g.dlg_r, sg.settings_r) do continue // setup_card.odin
 			if chat_error_mouse_down(&g_app, ev.x, ev.y, set_g.dlg_r, sg.settings_r) do continue // chat_error_card.odin: Retry, Copy, Dismiss...
 			if !is_home && limit_banner_mouse_down(&g_app, ev.x, ev.y) do continue // usage_limit.odin: Switch to <account>
 			if !is_home && dup_resume_mouse_down(&g_app, ev.x, ev.y) do continue // dup_resume.odin: Close the other copy
@@ -7064,6 +7069,7 @@ app_frame :: proc "c" (
 	if !blocked && cursor == .Arrow && zoom_hovering_thumb(mx, my) do cursor = .Pointer // attachment_zoom.odin
 	if !blocked && cursor == .Arrow && update_note_back_hover(mx, my) do cursor = .Pointer // update_ready.odin: "Updated" opens What's New
 	if !blocked && cursor == .Arrow && feature_tips_hover_pointer(mx, my) do cursor = .Pointer // feature_tips.odin
+	if !blocked && cursor == .Arrow && setup_card_hover_pointer(mx, my) do cursor = .Pointer // setup_card.odin
 	if !blocked && active_is_browser && rect_contains(term_vp, mx, my) {
 		if bt := app_browser_for_agent(&g_app, g_app.active_agent); bt != nil {
 			if bc := browser_toolbar_cursor(g_app.browser_tb_geom, bt, mx, my); bc != .Arrow {
@@ -7104,6 +7110,7 @@ app_frame :: proc "c" (
 	if canvas_on do canvas_draw(&dl, &g_app, &th, canvas_frame_make(sheet, lay.sidebar_clip_r, width, height, hdr_h, hdr_cy, toolbar_text_x(sheet.x, sb_toggle_r), sb_toggle_r), blocked)
 	live_q0 := dl.count
 	chat_error_frame_begin() // chat_error_card.odin
+	setup_card_frame_begin() // setup_card.odin
 	sheet_mx, sheet_my := mx, my
 	tip_mx, tip_my := g_tip.mx, g_tip.my
 	if canvas_live_is_small() {
@@ -7219,6 +7226,7 @@ app_frame :: proc "c" (
 						m_live := p_live.running && mi == len(p_live.messages) - 1
 						if reply_steered_away(&m, m_live, p_live.id, mi) do continue // msg_header.odin
 						m_key := chat_msg_height_key(&m, p_col_w, chat_sm.body_pt, m_live, false)
+						m_key = setup_cards_height_key(m_key, p_live, mi) // setup_card.odin
 						m_y := cy
 						if is_foc do chat_find_note_msg(mi, m_y + p_scroll.offset - p_vp.y)
 						if ce, ok := chat_height_cache_get(p_cache, mi, m_key); ok && chat_block_offscreen(cy, ce.total_h, p_draw_vp) {
@@ -7244,6 +7252,7 @@ app_frame :: proc "c" (
 							u_live := is_foc && !blocked // the focused chat takes the clicks
 							user_bubble_draw_content(&dl, br, m.text, u_disp, m.attachments[:], u_zoom, tx, ty, wrap_w, chat_sm.body_pt, SPLIT_BUBBLE_LH, u_fold, &th, wi_ptr, sel_ptr, is_foc ? mi : -1, u_live ? mx : -1e6, u_live ? my : -1e6) // user_fold.odin
 							cy += bh + 14.0
+							cy += setup_cards_draw_after_msg(&dl, p_live, mi, p_col_x, cy, p_col_w, p_vp, &th, mx, my, blocked || !is_foc) // setup_card.odin
 						} else {
 							mspec := model_spec_by_id(len(m.model_id) > 0 ? m.model_id : p_live.model_id)
 							draw_agent_logo(&dl, mspec.logo_id, p_col_x + 7.0, cy + 8.0, 12.5, agent_logo_tint(mspec.logo_id, &th))
@@ -7255,6 +7264,7 @@ app_frame :: proc "c" (
 								stream_mask_apply(&dl, sm_q0, p_live.id, mi, len(m.text), m_live, text_bottom = cy - 8.0, rtl = words_doc_is_rtl(m.text))
 							}
 							cy += ask_answered_rows(&dl, &m, p_col_x, cy, p_col_w, &th, g_app.locale) // ask_ui.odin
+							cy += setup_cards_draw_after_msg(&dl, p_live, mi, p_col_x, cy, p_col_w, p_vp, &th, mx, my, blocked || !is_foc) // setup_card.odin
 						}
 					}
 					if p_live.running {
@@ -7262,6 +7272,7 @@ app_frame :: proc "c" (
 						idle_label_tick_seconds() // the mark runs in Core Animation
 						cy += 34.0
 					}
+					cy += setup_cards_draw_trailing(&dl, p_live, p_col_x, cy, p_col_w, p_vp, &th, mx, my, blocked || !is_foc) // setup_card.odin
 					cy += chat_error_draw(&dl, &g_app, p_live, p_col_x, cy, p_col_w, chat_sm.body_pt, p_vp, &th, mx, my, blocked) // chat_error_card.odin
 				} else {
 					for mi in 0 ..< pa.msg_count {
@@ -7550,6 +7561,7 @@ app_frame :: proc "c" (
 						}
 						if !m.from_user do m_key = reply_meta_key(reply_head_key(m_key, r_head), r_ends)
 						m_key = subagents_height_key(m_key, active_live.id, mi) // subagents.odin
+						m_key = setup_cards_height_key(m_key, active_live, mi) // setup_card.odin
 						if ce, ok := chat_height_cache_get(&g_app.chat_h_cache, mi, m_key); ok && chat_block_offscreen(cy, ce.total_h, chat_draw_vp) {
 							doc_y := msg_y_start + g_app.chat_scroll.offset - chat_vp.y
 							if m.from_user {
@@ -7593,6 +7605,7 @@ app_frame :: proc "c" (
 							}
 							cy += bh + USER_TURN_GAP
 							msg_actions_user_row(&dl, &g_app, active_live, mi, br, &th, mx, my, blocked)
+							cy += setup_cards_draw_after_msg(&dl, active_live, mi, col_x + g_app.reply_inset, cy, col_w - g_app.reply_inset, chat_vp, &th, mx, my, blocked) // setup_card.odin
 							// Pair user prompt with next assistant reply for Preview Rail card description (beui.dev spec!)
 							paired := ""
 							if mi + 1 < len(active_live.messages) && !active_live.messages[mi + 1].from_user {
@@ -7687,6 +7700,7 @@ app_frame :: proc "c" (
 								_, end_mi := reply_run_bounds(active_live.messages[:], mi, active_live.id, active_live.model_id, grp_live)
 								msg_actions_register_row(Rect{rx, msg_y_start, rw, cy - msg_y_start}, end_mi, false)
 							}
+							cy += setup_cards_draw_after_msg(&dl, active_live, mi, rx, cy, rw, chat_vp, &th, mx, my, blocked) // setup_card.odin
 						}
 					}
 					if active_live.running && !last_had_steps && !grp_inline {
@@ -7701,6 +7715,7 @@ app_frame :: proc "c" (
 						idle_label_tick_seconds() // idle_ticks.odin; the breathing logo runs in Core Animation
 					}
 					cy += plan_card_draw(&dl, active_live, col_x + g_app.reply_inset, cy, col_w - g_app.reply_inset, chat_sm, &th, mx, my, blocked, g_app.elapsed_sec) // agent_events_ui.odin
+					cy += setup_cards_draw_trailing(&dl, active_live, col_x + g_app.reply_inset, cy, col_w - g_app.reply_inset, chat_vp, &th, mx, my, blocked) // setup_card.odin
 					cy += limit_draw_banner(&dl, &g_app, active_live, col_x, cy, col_w, &th, mx, my) // usage_limit.odin
 					cy += chat_error_draw(&dl, &g_app, active_live, col_x, cy, col_w, chat_sm.body_pt, chat_vp, &th, mx, my, blocked) // chat_error_card.odin
 				} else {
