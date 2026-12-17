@@ -601,7 +601,6 @@ test_inline_removed_image_is_gone_end_to_end :: proc(t: ^testing.T) {
 	testing.expect(t, posix.pipe(&fds) == .OK)
 	defer posix.close(fds[0])
 	app.client.fd = i32(fds[1])
-	app.client.connected = true
 	_ = posix.fcntl(fds[0], .SETFL, posix.fcntl(fds[0], .GETFL) | posix.O_NONBLOCK)
 	_ = daemon_client_apply_line(&app.client, fmt.tprintf(`{{"ev":"state","state":{{"version":1,"prefs":{{"onboarding_completed":true}},"groups":[{{"name":"proj","path":"%s"}}],"threads":[]}}}}`, dir))
 	sync_app_from_daemon(app)
@@ -772,7 +771,7 @@ test_inline_removed_image_is_gone_end_to_end :: proc(t: ^testing.T) {
 				ime: [4]f32
 				g_cinline.hit_n = 0
 				ctx := inline_ctx_set(inline_ctx_make(&th))
-				_, _, _, _ = draw_ff_input_message(&dl, Rect{0, 0, 900, 160}, f, "", "Claude Opus 5.5", 0, false, true, false, 1, &th, .Default, -1, -1, false, &ime, app.composer_attachments[:], &hit)
+				_, _, _, _ = draw_ff_input_message(&dl, Rect{0, 0, 900, 160}, f, "", "Claude Opus 5.5", .Claude, false, true, false, 1, &th, .Default, -1, -1, false, &ime, app.composer_attachments[:], &hit)
 				inline_ctx_restore(ctx)
 				testing.expectf(t, hit.count == len(want), "%s: strip draws %d thumbnails", tag, hit.count)
 				testing.expectf(t, g_cinline.hit_n == len(want), "%s: text draws %d images", tag, g_cinline.hit_n)
@@ -947,7 +946,7 @@ test_inline_home_draft_round_trip :: proc(t: ^testing.T) {
 	}
 	app.agent_count = 2
 	for i in 0 ..< 2 {
-		app.agents[i] = Agent_Thread{group = i, id_len = 2, title_len = 2, term_slot = -1, browser_slot = -1, note_slot = -1, sort_ts = 100 - i64(i)}
+		app.agents[i] = Agent_Thread{group = i, id_len = 2, title_len = 2, sort_ts = 100 - i64(i)}
 		app.agents[i].id_buf[0] = 't'
 		app.agents[i].id_buf[1] = u8('0' + i)
 		app.agents[i].title_buf[0] = 's'
@@ -1177,7 +1176,7 @@ test_model_switch_keeps_images_end_to_end :: proc(t: ^testing.T) {
 	}
 	append(&d.state.threads, Store_Thread{
 		id = strings.clone("t-switch"), title = strings.clone("Switch"), model_id = strings.clone("gemini-4-neon-high"),
-		last_provider = strings.clone("gemini"), gemini_sid = strings.clone("gm"), cwd = strings.clone(dir), group_idx = -1,
+		last_provider = .Gemini, gemini_sid = strings.clone("gm"), cwd = strings.clone(dir), group_idx = -1,
 	})
 	th := &d.state.threads[0]
 	append(&th.messages, Store_Message{from_user = true, model_id = strings.clone("gemini-4-neon-high"), text = strings.clone("why did this happen [Image 1]")})

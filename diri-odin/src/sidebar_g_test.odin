@@ -13,7 +13,7 @@ sbg_test_free_views :: proc(s: ^Ui_View_Store) {
 
 @(private = "file")
 sbg_test_agent :: proc(app: ^App_State, i: int, id: string, group: int, ts: i64) {
-	app.agents[i] = Agent_Thread{group = group, term_slot = -1, sort_ts = ts}
+	app.agents[i] = Agent_Thread{group = group, sort_ts = ts}
 	a := &app.agents[i]
 	copy(a.id_buf[:], id)
 	a.id_len = len(id)
@@ -231,7 +231,7 @@ test_sbg_partition_folders_and_show_more :: proc(t: ^testing.T) {
 	app.sbg.show_all[0] = false
 	app.groups[0].collapsed = true
 	app.agents[3].needs_attention = true
-	app.agents[3].has_reply = true
+	app.agents[3].unread = .Reply
 	sg = compute_sidebar_geom_in_box(app, 0, 52, 260, 0, 1400, clip)
 	testing.expect_value(t, sg.sbg.folder_hidden[0], i32(8))
 	testing.expect(t, sg.sbg.folder_dot[0] != .None)
@@ -405,16 +405,16 @@ test_sbd_drop_settles_and_brings_back :: proc(t: ^testing.T) {
 	lift :: proc(app: ^App_State, sg: ^Sidebar_Geom, idx: int) {
 		r: Rect
 		for ri in 0 ..< sg.row_count do if sg.rows[ri].kind == .Agent && sg.rows[ri].agent_idx == idx do r = sg.rows[ri].r
-		app.sb_drag = Sidebar_Drag_State{kind = .Agent, src_idx = idx, orig_idx = idx, active = true, cur_x = r.x, cur_y = r.y, block_w = r.w, block_h = r.h}
+		app.sb_drag = Sidebar_Drag_State{phase = Sidebar_Drag_Lifted{}, kind = .Agent, src_idx = idx, orig_idx = idx, cur_x = r.x, cur_y = r.y, block_w = r.w, block_h = r.h}
 	}
 	mid :: proc(r: Rect) -> (f32, f32) {return r.x + r.w * 0.5, r.y + r.h * 0.5}
 
 	// a1 onto the Settled row.
 	lift(app, &sg, 1)
 	testing.expect(t, sbd_follow_limit(app, &sg, 900) < sg.sbg.shelf_r[1].y)
-	app.sb_drag.split_drag = true
+	app.sb_drag.kind = .Split
 	testing.expect_value(t, sbd_follow_limit(app, &sg, 900), f32(900)) // split pills are not settle targets
-	app.sb_drag.split_drag = false
+	app.sb_drag.kind = .Agent
 	sx, sy := mid(sg.sbg.shelf_r[1])
 	testing.expect_value(t, sbd_target(app, &sg, sx, sy), Sbd_Target.Settle)
 	zx, zy := mid(sbd_zone(&sg))

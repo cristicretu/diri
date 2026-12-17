@@ -185,50 +185,6 @@ draw_ff_breadcrumb :: proc(
 	return bc_draw_static(dl, x, y, h, max_w, parent_lbl, current_lbl, th, tier, dimmed)
 }
 
-// Fluid Functionalism CodeBlock: elevated surface + header + interactive Copy pill + monospace body
-measure_ff_code_block :: proc(lines: []string) -> f32 {
-	return 36.0 + f32(len(lines)) * 19.0 + 20.0
-}
-
-draw_ff_code_block :: proc(
-	dl: ^Draw_List,
-	r: Rect,
-	lang: string,
-	lines: []string,
-	copied: bool,
-	copy_lbl, copied_lbl: string,
-	th: ^Theme,
-	mx, my: f32,
-	blocked: bool,
-) -> (copy_r: Rect) {
-	draw_surface(dl, r, 2, 12.0, th, 0)
-	old := clip_push(dl, r)
-	defer dl.clip = old
-
-	// Header strip
-	hdr_h: f32 = 34.0
-	draw_rect(dl, Rect{r.x, r.y + hdr_h, r.w, 1}, th.border)
-	draw_text_centered_y(dl, lang, r.x + 14, Rect{r.x, r.y, r.w * 0.5, hdr_h}, 11.5, th.text_muted, .Mono)
-
-	lbl := copied ? copied_lbl : copy_lbl
-	bw := max(58.0, measure_text(lbl, 11.5, .Regular) + 28.0)
-	copy_r = Rect{r.x + r.w - bw - 8, r.y + 5, bw, 24}
-	c_hov := !blocked && rect_contains(copy_r, mx, my)
-	if c_hov || copied {
-		draw_rect(dl, copy_r, th.hover_fill, 12.0)
-	}
-	draw_copy_icon(dl, copy_r.x + 13, copy_r.y + 12, copied ? th.text : th.text_muted)
-	draw_text_centered_y(dl, lbl, copy_r.x + 23, copy_r, 11.5, copied ? th.text : th.text_secondary, .Regular)
-
-	// Monospace code body
-	cy := r.y + hdr_h + 10.0
-	for ln in lines {
-		draw_text_ellipsized(dl, ln, r.x + 14, Rect{r.x + 14, cy, max(0, r.w - 28), 19.0}, max(0, r.w - 28), 12.0, th.text, .Mono)
-		cy += 19.0
-	}
-	return copy_r
-}
-
 // Fluid Functionalism ThinkingIndicator: animated matrix dots + the agent's real activity label
 // (see agent_activity.odin) and an optional quieter trailing `meta` (elapsed time).
 draw_ff_thinking_indicator :: proc(
@@ -256,75 +212,17 @@ draw_ff_thinking_indicator :: proc(
 	return h
 }
 
-// Fluid Functionalism ThinkingSteps: collapsible chain-of-thought step disclosure
-Thinking_Step :: struct {
-	label: Str_Id,
-	done:  bool,
-}
-
-measure_ff_thinking_steps :: proc(expanded: bool, step_count: int) -> f32 {
-	if !expanded do return 34.0
-	return 34.0 + f32(step_count) * 24.0 + 10.0
-}
-
-draw_ff_thinking_steps :: proc(
-	dl: ^Draw_List,
-	r: Rect,
-	header_lbl: string,
-	steps: []Thinking_Step,
-	expanded: bool,
-	loc: Locale,
-	th: ^Theme,
-	tier: Size_Tier,
-	mx, my: f32,
-	blocked: bool,
-) -> (toggle_r: Rect) {
-	sm := size_metrics(tier)
-	draw_surface(dl, r, 2, 12.0, th, 0)
-	old := clip_push(dl, r)
-	defer dl.clip = old
-
-	toggle_r = Rect{r.x, r.y, r.w, 34.0}
-	hov := !blocked && rect_contains(toggle_r, mx, my)
-	if hov {
-		draw_rect(dl, rect_inset(toggle_r, 3), th.hover_fill, 9.0)
-	}
-	draw_status_circle(dl, r.x + 16, r.y + 17, true, th.status_active)
-	draw_text_ellipsized(dl, header_lbl, r.x + 28, toggle_r, max(0, r.w - 56), sm.cap_pt + 0.5, hov ? th.text : th.text_secondary, .Regular)
-	draw_chevron_down(dl, r.x + r.w - 16, r.y + 17, th.text_muted, expanded)
-
-	if expanded {
-		draw_rect(dl, Rect{r.x + 12, r.y + 34, max(0, r.w - 24), 1}, th.border)
-		sy := r.y + 40.0
-		for st, i in steps {
-			sr := Rect{r.x + 14, sy, max(0, r.w - 28), 24.0}
-			// Vertical connector line between steps
-			if i < len(steps) - 1 {
-				draw_rect(dl, Rect{r.x + 15.5, sy + 16, 1.0, 12.0}, th.border_strong)
-			}
-			draw_status_circle(dl, r.x + 16, sy + 12, st.done, st.done ? th.text_secondary : th.text_muted)
-			draw_text_ellipsized(dl, tr(loc, st.label), r.x + 28, sr, max(0, r.w - 42), sm.cap_pt, st.done ? th.text_secondary : th.text_muted, .Regular)
-			sy += 24.0
-		}
-	}
-	return toggle_r
-}
-
 // Brand-accurate tint for each official SVG agent & captured-link brand logo
-// 0=Claude, 1=Codex, 2=Pi, 3=Gemini, 4=OpenCode, 5=Aider, 6=Amp
-// 7=GitHub, 8=Slack, 9=Linear, 10=Notion, 11=Figma, 12=Vercel
-agent_logo_tint :: proc(logo_id: i32, th: ^Theme) -> Color {
+agent_logo_tint :: proc(logo_id: Logo_Kind, th: ^Theme) -> Color {
 	switch logo_id {
-	case 0:  return Color{0.85, 0.47, 0.34, 1.0} // Claude coral (#D97757)
-	case 3:  return Color{0.31, 0.56, 0.98, 1.0} // Google Gemini blue
-	case 7:  return th.text                       // GitHub monochrome
-	case 8:  return Color{0.88, 0.24, 0.44, 1.0} // Slack magenta-rose
-	case 9:  return Color{0.44, 0.50, 0.94, 1.0} // Linear indigo (#5E6AD2)
-	case 10: return th.text                       // Notion monochrome
-	case 11: return Color{0.64, 0.35, 1.00, 1.0} // Figma violet (#A259FF)
-	case 12: return th.text                       // Vercel monochrome
-	case 13: return th.dark ? Color{0.66, 0.58, 0.90, 1.0} : Color{0.21, 0.18, 0.35, 1.0} // Sentry (#362D59, lifted on dark)
-	case 14: return Color{0.94, 0.31, 0.20, 1.0} // Git orange (#F05032)
+	case .Claude: return Color{0.85, 0.47, 0.34, 1.0}
+	case .Gemini: return Color{0.31, 0.56, 0.98, 1.0}
+	case .Slack: return Color{0.88, 0.24, 0.44, 1.0}
+	case .Linear: return Color{0.44, 0.50, 0.94, 1.0}
+	case .Figma: return Color{0.64, 0.35, 1.00, 1.0}
+	case .Sentry: return th.dark ? Color{0.66, 0.58, 0.90, 1.0} : Color{0.21, 0.18, 0.35, 1.0}
+	case .Git: return Color{0.94, 0.31, 0.20, 1.0}
+	case .None, .Codex, .Pi, .OpenCode, .Cursor, .Amp, .GitHub, .Notion, .Vercel: // monochrome
 	}
 	return th.text
 }
@@ -371,110 +269,6 @@ classify_step_icon :: proc(step: string) -> (icon: UI_Icon, is_narration: bool) 
 		return .Lightbulb_02, false
 	}
 	return .Info_Circle, true
-}
-
-// Fluid Functionalism AskUserQuestions (qa9aa stepped flow — sample/demo chat)
-Ask_Questions_State :: struct {
-	step:        int, // 0 or 1
-	selected:    [2]int, // -1 unselected, 0..2 option, 3 other
-	submitted:   bool,
-	other_field: Text_Field,
-	hover:       Fluid_Hover,
-}
-
-Ask_Questions_Hit :: struct {
-	option_rects: [3]Rect,
-	other_rect:   Rect,
-	skip_rect:    Rect,
-	back_rect:    Rect,
-	next_rect:    Rect,
-}
-
-measure_ff_ask_questions :: proc(st: ^Ask_Questions_State) -> f32 {
-	if st.submitted do return 46.0
-	return 236.0
-}
-
-draw_ff_ask_questions :: proc(
-	dl: ^Draw_List,
-	r: Rect,
-	st: ^Ask_Questions_State,
-	step_badge: string,
-	question: string,
-	options: [3]string,
-	other_placeholder: string,
-	skip_lbl, back_lbl, next_lbl, submit_lbl, done_lbl: string,
-	other_focused: bool,
-	th: ^Theme,
-	tier: Size_Tier,
-	mx, my: f32,
-	blocked: bool,
-	out_ime_rect: ^[4]f32,
-) -> Ask_Questions_Hit {
-	hit: Ask_Questions_Hit
-	sm := size_metrics(tier)
-	ff_ask_draw_surface(dl, r, th)
-	old := clip_push(dl, r)
-	defer dl.clip = old
-
-	if st.submitted {
-		draw_status_circle(dl, r.x + 20, r.y + r.h * 0.5, true, th.status_active)
-		draw_text_ellipsized(dl, done_lbl, r.x + 34, r, max(0, r.w - 50), sm.body_pt - 0.5, th.text_secondary, .Regular)
-		return hit
-	}
-
-	pad: f32 = 20.0
-	rin: f32 = 8.0
-	// Quiet step caption ("Question 1 of 2")
-	draw_text_ellipsized(dl, step_badge, r.x + pad, Rect{r.x + pad, r.y + 14, r.w - pad * 2, 18}, r.w - pad * 2, 12.0, th.text_muted, .Regular)
-
-	// Question title
-	draw_text_ellipsized(dl, question, r.x + pad, Rect{r.x + pad, r.y + 36, r.w - pad * 2, 22}, r.w - pad * 2, 15.5, th.text, .Medium)
-
-	// Option rows + Fluid Hover + right-side numbered chip / circular submit arrow
-	draw_fluid_hover(dl, &st.hover, th.hover_fill, 18.0)
-	oy := r.y + 66.0
-	sel := st.selected[st.step]
-	for i in 0 ..< 3 {
-		orr := Rect{r.x + rin, oy + f32(i) * 38.0, r.w - rin * 2, 36.0}
-		hit.option_rects[i] = orr
-		is_sel := (sel == i)
-		hov := !blocked && rect_contains(orr, mx, my)
-		if is_sel {
-			draw_rect(dl, orr, th.active_fill, 18.0)
-		}
-		chip_r := Rect{orr.x + orr.w - 6.0 - 26.0, orr.y + 5.0, 26.0, 26.0}
-		draw_text_ellipsized(dl, options[i], r.x + pad, orr, max(0, chip_r.x - 10.0 - (r.x + pad)), 13.5, (is_sel || hov) ? th.text : th.text_secondary, .Regular)
-		if hov {
-			draw_rect(dl, chip_r, th.primary_bg, 13.0)
-			draw_ui_icon(dl, .Arrow_Right, chip_r.x + 13.0, chip_r.y + 13.0, 12.0, th.primary_fg)
-		} else {
-			draw_text_center(dl, fmt.tprintf("%d", i + 1), chip_r, 11.5, is_sel ? th.text : th.text_muted, .Regular)
-		}
-	}
-
-	// Footer actions: Skip / Other / Back / Next or Submit (all full-pill Fluid Functionalism buttons!)
-	fy := r.y + r.h - 42.0
-	skip_w: f32 = 58.0
-	hit.skip_rect = Rect{r.x + rin, fy, skip_w, 30}
-	draw_ff_button(dl, hit.skip_rect, skip_lbl, .Ghost, th, .Compact, !blocked && rect_contains(hit.skip_rect, mx, my), false, false)
-
-	primary_lbl := (st.step == 0) ? next_lbl : submit_lbl
-	next_w := max(72.0, measure_text(primary_lbl, 12.5, .Regular) + 28.0)
-	hit.next_rect = Rect{r.x + r.w - rin - next_w, fy, next_w, 30}
-	draw_ff_button(dl, hit.next_rect, primary_lbl, .Primary, th, .Compact, !blocked && rect_contains(hit.next_rect, mx, my), false, false)
-
-	if st.step > 0 {
-		back_w: f32 = 64.0
-		hit.back_rect = Rect{hit.next_rect.x - back_w - 6, fy, back_w, 30}
-		draw_ff_button(dl, hit.back_rect, back_lbl, .Ghost, th, .Compact, !blocked && rect_contains(hit.back_rect, mx, my), false, false)
-	}
-
-	hit.other_rect = Rect{r.x + rin + skip_w + 8, fy, max(40, (st.step > 0 ? hit.back_rect.x : hit.next_rect.x) - (r.x + rin + skip_w + 16)), 30}
-	if hit.other_rect.w >= 96 {
-		draw_ff_text_input(dl, hit.other_rect, &st.other_field, other_placeholder, other_focused, th, out_ime_rect, 15.0)
-	}
-	return hit
 }
 
 // Neutral Fluid Functionalism Text Input (used in CommandMenu, composer & inline fields)
@@ -525,7 +319,7 @@ draw_ff_text_input :: proc(
 		avail := max(30.0, inner.w - 14.0)
 		scroll_x := w > avail ? (w - avail) : 0.0
 		dx := tx - scroll_x
-		if field.select_all && focused {
+		if focused && field_all_selected(field) {
 			// Hugs exact line height cleanly (never a giant tall box!)
 			draw_rect(dl, Rect{dx - 2, line_box.y + 1, w + 4, line_box.h - 2}, th.active_fill, 5.0)
 		}
@@ -537,7 +331,7 @@ draw_ff_text_input :: proc(
 			mw = draw_text_centered_y(dl, marked, dx + w, line_box, pt, th.text, .Regular)
 			draw_rect(dl, Rect{dx + w, line_box.y + line_box.h - 2, mw, 1.5}, caret_col)
 		}
-		if focused && !field.select_all {
+		if focused && !field_all_selected(field) {
 			cx := dx + w + mw + 1.5
 			if caret_visible(cx, caret_y, 1.5, caret_h) do draw_rect(dl, Rect{cx, caret_y, 1.5, caret_h}, caret_col, 0.75)
 			out_ime_rect^ = {cx, caret_y, 2, caret_h}
@@ -865,7 +659,7 @@ draw_ff_input_message :: proc(
 	field: ^Text_Field,
 	placeholder: string,
 	mode_label: string,
-	model_logo_id: i32,
+	model_logo_id: Logo_Kind,
 	is_running: bool,
 	focused: bool,
 	mode_open: bool,
@@ -1114,16 +908,6 @@ draw_ff_select_trigger :: proc(
 	draw_rect(dl, r, fill, rad, border, 1.0)
 	draw_text_ellipsized(dl, value_label, r.x + 14, r, max(0, r.w - 36), 13.0, th.text, .Regular)
 	draw_chevron_down(dl, r.x + r.w - 15, r.y + r.h * 0.5, th.text_muted, open)
-}
-
-// Helper for formatted step badge ("Question 1 of 2" / "Pregunta 1 de 2" / "问题 1 / 2")
-format_step_badge :: proc(buf: []u8, loc: Locale, step: int) -> string {
-	switch loc {
-	case .EN: return fmt.bprintf(buf, "Question %d of 2", step + 1)
-	case .ES: return fmt.bprintf(buf, "Pregunta %d de 2", step + 1)
-	case .ZH: return fmt.bprintf(buf, "问题 %d / 2", step + 1)
-	}
-	return fmt.bprintf(buf, "Question %d of 2", step + 1)
 }
 
 @(test)

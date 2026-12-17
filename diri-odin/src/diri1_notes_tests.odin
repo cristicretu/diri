@@ -390,7 +390,7 @@ fam_app :: proc() -> ^App_State {
 	now := diri_now_unix()
 	row :: proc(app: ^App_State, id, title, parent: string, group: int, ts: i64) {
 		a := &app.agents[app.agent_count]
-		a^ = Agent_Thread{kind = .Terminal, term_agent = .Claude, term_slot = -1, browser_slot = -1, note_slot = -1, group = group, sort_ts = ts}
+		a^ = Agent_Thread{data = Terminal_Data{agent = .Claude}, group = group, sort_ts = ts}
 		a.id_len = copy(a.id_buf[:], id)
 		a.title_len = copy(a.title_buf[:], title)
 		a.parent_id_len = copy(a.parent_id_buf[:], parent)
@@ -539,7 +539,7 @@ test_d1_notes_png :: proc(t: ^testing.T) {
 	app.groups[0].path_len = copy(app.groups[0].path_buf[:], n.proj)
 	nt_beta2_import(&n)
 	hydrate_saved_notes_once(app)
-	for i in 0 ..< app.agent_count do if app.agents[i].kind == .Note do app.agents[i].sort_ts = now - 86400 - 60
+	for i in 0 ..< app.agent_count do if row_kind(&app.agents[i]) == .Note do app.agents[i].sort_ts = now - 86400 - 60
 	draw :: proc(t: ^testing.T, app: ^App_State, name: string) {
 		for dark in ([2]bool{true, false}) {
 			qcap: i32

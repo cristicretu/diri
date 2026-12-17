@@ -160,14 +160,16 @@ Term_Session :: struct {
 	dark_mode_hint:      bool,
 
 	// Mouse reporting, precise scroll accumulator & local selection state
-	mouse_tracking:      Term_Mouse_Tracking,
-	mouse_sgr:           bool,
-	mouse_button_held:   bool,
-	mouse_held_button:   Term_Mouse_Button,
-	mouse_last_col:      int,
-	mouse_last_row:      int,
-	scroll_accum_px:     f32,
-	selection:           Term_Selection,
+	mouse_tracking:       Term_Mouse_Tracking,
+	mouse_sgr:            bool,
+	mouse_button_held:    bool,
+	mouse_held_button:    Term_Mouse_Button,
+	mouse_last_col:       int,
+	mouse_last_row:       int,
+	mouse_drag_outside:   bool,
+	scroll_accum_px:      f32,
+	sel_autoscroll_accum: f32,
+	selection:            Term_Selection,
 
 	// Tab stops & REP memory
 	tab_stops:           [256]bool,
@@ -250,20 +252,20 @@ Term_Session :: struct {
 	sb_gen:              u32, // history rows were trimmed or erased: their numbers shifted (phone_term.odin)
 }
 
-tui_agent_logo_id :: proc(k: Tui_Agent_Kind) -> i32 {
+tui_agent_logo_id :: proc(k: Tui_Agent_Kind) -> Logo_Kind {
 	switch k {
-	case .Shell, .Generic: return -1
-	case .Claude:          return 0
-	case .Codex:           return 1
-	case .Pi:              return 2
-	case .Gemini, .Antigravity: return 3
-	case .OpenCode:        return 4
-	case .Cursor:          return 5
-	case .Amp:             return 6
+	case .Shell, .Generic: return .None
+	case .Claude:          return .Claude
+	case .Codex:           return .Codex
+	case .Pi:              return .Pi
+	case .Gemini, .Antigravity: return .Gemini
+	case .OpenCode:        return .OpenCode
+	case .Cursor:          return .Cursor
+	case .Amp:             return .Amp
 	case .Aider, .Cline, .Copilot, .Devin, .Droid, .Grok, .Hermes, .Kilo, .Kimi, .Kiro, .Maki, .Qoder:
-		return -1
+		return .None
 	}
-	return -1
+	return .None
 }
 
 tui_agent_display_name :: proc(k: Tui_Agent_Kind) -> string {
@@ -1845,6 +1847,8 @@ term_reset_for_new_process :: proc(ts: ^Term_Session) {
 	ts.mouse_tracking = .Off
 	ts.mouse_sgr = false
 	ts.mouse_button_held = false
+	ts.mouse_drag_outside = false
+	ts.sel_autoscroll_accum = 0
 	ts.bracketed_paste = false
 	ts.app_cursor_keys = false
 	ts.origin_mode = false

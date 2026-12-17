@@ -240,7 +240,7 @@ test_diff_filter_reset_and_keys :: proc(t: ^testing.T) {
 	testing.expect(t, diff_view_filter_shown(), "shown while something is staged")
 
 	app.agent_count = 1
-	app.agents[0].kind = .Diff
+	app.agents[0].data = Diff_Data{}
 	v.drawn = true
 	v.pane_r = {0, 0, 800, 400}
 	v.body_r = {0, 0, 800, 300}

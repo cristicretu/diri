@@ -156,7 +156,7 @@ wave_fixture :: proc(home: string) {
 		at := now - c.ago
 		t := Store_Thread{
 			id         = fmt.aprintf("t-wave-%d", i + 1),
-			kind       = strings.clone("chat"),
+			kind       = .Chat,
 			group_idx  = c.group,
 			title      = strings.clone(c.title),
 			cwd        = fmt.aprintf("%s/code/%s", home, names[c.group]),

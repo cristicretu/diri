@@ -87,15 +87,15 @@ usage_provider_name :: proc(p: Usage_Provider) -> string {
 	return ""
 }
 
-usage_provider_logo_id :: proc(p: Usage_Provider) -> i32 {
+usage_provider_logo_id :: proc(p: Usage_Provider) -> Logo_Kind {
 	switch p {
-	case .Claude:   return 0
-	case .Codex:    return 1
-	case .Gemini:   return 3
-	case .Pi:       return 2
-	case .OpenCode: return 4
+	case .Claude:   return .Claude
+	case .Codex:    return .Codex
+	case .Gemini:   return .Gemini
+	case .Pi:       return .Pi
+	case .OpenCode: return .OpenCode
 	}
-	return -1
+	return .None
 }
 
 usage_bucket_total_tokens :: proc(b: Usage_Bucket) -> i64 {

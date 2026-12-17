@@ -181,7 +181,7 @@ si_set_failed :: proc(c: ^Daemon_Client, p: ^Provisional_Send) {
 
 @(private = "file")
 si_dispatch :: proc(c: ^Daemon_Client, p: ^Provisional_Send) {
-	ok := c.connected && daemon_client_send_prompt(c, p.id, p.group, p.model_id, p.prompt, p.cwd, p.attachments[:], "auto", p.effort, p.remote, p.jid)
+	ok := daemon_client_connected(c) && daemon_client_send_prompt(c, p.id, p.group, p.model_id, p.prompt, p.cwd, p.attachments[:], nil, p.effort, p.remote, p.jid)
 	if ok {
 		for f, fi in p.followups do _ = daemon_client_send_prompt(c, p.id, p.group, p.model_id, f, p.cwd, msg_id = fi < len(p.followup_jids) ? p.followup_jids[fi] : "")
 		for f in p.followups do delete(f)
@@ -274,7 +274,7 @@ send_instant_forget :: proc(c: ^Daemon_Client, id: string) {
 send_instant_tick :: proc(c: ^Daemon_Client) {
 	for &p in c.provisional {
 		if p.phase != .Sent do continue
-		if !c.connected || time.duration_milliseconds(time.tick_since(p.sent_at)) > SEND_INSTANT_TIMEOUT_MS {
+		if !daemon_client_connected(c) || time.duration_milliseconds(time.tick_since(p.sent_at)) > SEND_INSTANT_TIMEOUT_MS {
 			si_set_failed(c, &p)
 		}
 	}
@@ -316,8 +316,7 @@ send_instant_start :: proc(app: ^App_State, group: int, model_id, prompt, cwd: s
 	anc := len(anc_id) > 0 ? find_agent_idx_by_id(app, anc_id) : -1
 	if split_draft_claim(app, idx) {
 	} else if !split_put(app, idx, anc, .Right) {
-		app.active_agent = idx
-		app_set_active_thread_id(app, id)
+		_ = app_set_active(app, idx)
 	}
 	expand_project_if_valid(app, group)
 	return id
@@ -468,7 +467,6 @@ test_send_instant_enter_never_shows_previous :: proc(t: ^testing.T) {
 	testing.expect(t, posix.pipe(&fds) == .OK)
 	defer posix.close(fds[0])
 	app.client.fd = i32(fds[1]) // the daemon end of the socket: writes succeed, nothing answers yet
-	app.client.connected = true
 	prefs := `"prefs":{"onboarding_completed":true}`
 	groups := `"groups":[{"name":"A","path":"/a"},{"name":"B","path":"/b"}]`
 	echo := proc(prefs, groups, threads: string) -> string {
@@ -493,7 +491,7 @@ test_send_instant_enter_never_shows_previous :: proc(t: ^testing.T) {
 	testing.expect(t, thread_id_is_client_proposed(id), id)
 	testing.expect_value(t, app_active_thread_id(app), id)
 	testing.expect_value(t, agent_id(&app.agents[0]), id)
-	testing.expect(t, app.agents[0].is_thinking)
+	testing.expect(t, row_working(&app.agents[0]))
 	live := app_active_store_thread(app)
 	testing.expect(t, live != nil && live.messages[0].text == "write the release notes")
 	home_draft_frame_sync(app)

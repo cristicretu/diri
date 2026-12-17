@@ -13,8 +13,7 @@ package diri
 // into. ok = false when neither is laid out.
 sb_settle_target :: proc(app: ^App_State, sg: ^Sidebar_Geom, d: ^Sidebar_Drag_State) -> (x, y: f32, ok: bool) {
 	switch d.kind {
-	case .None:
-	case .Agent:
+	case .Agent, .Split:
 		if d.src_idx < 0 || d.src_idx >= app.agent_count do return
 		rr, listed := sidebar_find_agent_rect(sg, d.src_idx)
 		// Just un-settled: its old row under Settled is still laid out until the next rebuild.
@@ -34,27 +33,26 @@ sb_settle_begin :: proc(app: ^App_State, sg: ^Sidebar_Geom, d: ^Sidebar_Drag_Sta
 	off := scroll_shown(&app.sidebar_scroll)
 	tx, ty, ok := sb_settle_target(app, sg, d)
 	if !ok do tx, ty = d.base_x, d.cur_y
-	d.active, d.detached, d.settling = false, false, true
+	d.phase = Sidebar_Drag_Settling{x_sp = {value = d.cur_x, target = tx}, y_sp = {value = d.cur_y + off, target = ty + off}}
 	d.lift_sp.target = 0
-	d.settle_x_sp = Spring{value = d.cur_x, target = tx}
-	d.settle_y_sp = Spring{value = d.cur_y + off, target = ty + off}
 }
 
 // Another press in the list: what is still landing goes on landing.
 sb_settle_hand_over :: proc(app: ^App_State) {
-	if app.sb_drag.settling do app.sb_settle = app.sb_drag
+	if sb_drag_settling(&app.sb_drag) do app.sb_settle = app.sb_drag
 	app.sb_drag = {}
 }
 
 // Once a frame, with this frame's layout and scroll offset. True while it moves; cleared when there.
 sb_settle_step :: proc(app: ^App_State, sg: ^Sidebar_Geom, d: ^Sidebar_Drag_State, dt: f32) -> bool {
-	if !d.settling do return false
+	s, settling := &d.phase.(Sidebar_Drag_Settling)
+	if !settling do return false
 	off := scroll_shown(&app.sidebar_scroll)
-	if tx, ty, ok := sb_settle_target(app, sg, d); ok do d.settle_x_sp.target, d.settle_y_sp.target = tx, ty + off
+	if tx, ty, ok := sb_settle_target(app, sg, d); ok do s.x_sp.target, s.y_sp.target = tx, ty + off
 	moving := spring_step(&d.lift_sp, dt, 0.12)
-	moving |= spring_step(&d.settle_x_sp, dt, 0.14, eps = SPRING_EPS_PX)
-	moving |= spring_step(&d.settle_y_sp, dt, 0.14, eps = SPRING_EPS_PX)
-	d.cur_x, d.cur_y = d.settle_x_sp.value, d.settle_y_sp.value - off
+	moving |= spring_step(&s.x_sp, dt, 0.14, eps = SPRING_EPS_PX)
+	moving |= spring_step(&s.y_sp, dt, 0.14, eps = SPRING_EPS_PX)
+	d.cur_x, d.cur_y = s.x_sp.value, s.y_sp.value - off
 	if !moving && !sb_drag_as_card(app, d) do d^ = {}
 	return moving
 }
@@ -62,28 +60,30 @@ sb_settle_step :: proc(app: ^App_State, sg: ^Sidebar_Geom, d: ^Sidebar_Drag_Stat
 // Drawn as the preview card over the window instead of a row in the list: dragged out of the sidebar,
 // or on its way back from there.
 sb_drag_as_card :: proc(app: ^App_State, d: ^Sidebar_Drag_State) -> bool {
-	return d.kind == .Agent && d.went_out && (d.detached || app.split_vis.morph_sp.value > 0.02)
+	return d.kind != .Group && d.went_out && (sb_drag_out(d) || app.split_vis.morph_sp.value > 0.02)
 }
 
 // Row `idx` (or project) is still landing after a later one was picked up: the list leaves its slot empty.
 sb_settling :: proc(app: ^App_State, kind: Sidebar_Drag_Kind, idx: int) -> bool {
 	d := &app.sb_settle
-	return d.settling && d.kind == kind && d.src_idx == idx && !d.split_drag
+	return sb_drag_settling(d) && d.kind == kind && d.src_idx == idx
 }
 
 // The lifted row, split pill or project of one drag, over the rest of the list.
 sb_draw_lifted :: proc(dl: ^Draw_List, sg: ^Sidebar_Geom, app: ^App_State, d: ^Sidebar_Drag_State, th: ^Theme, sm: Size_Metrics, mx, my: f32) -> (ambient: bool) {
-	if !(d.active || d.settling) || sb_drag_as_card(app, d) do return
+	if !sb_drag_floating(d) || sb_drag_as_card(app, d) do return
 	lift := clamp(d.lift_sp.value, 0, 1)
 	r := Rect{d.cur_x, d.cur_y, d.block_w, d.block_h}
 	in_hand := d == &app.sb_drag // the stack under a dragged selection belongs to this one
-	if d.split_drag {
+	switch d.kind {
+	case .Split:
 		return split_drag_draw_ghost(dl, app, d, in_hand, th, sm, mx, my) // split_drag.odin
-	}
-	if d.kind == .Agent && d.src_idx >= 0 && d.src_idx < app.agent_count {
+	case .Agent:
+		if d.src_idx < 0 || d.src_idx >= app.agent_count do return
 		return sbg_draw_lifted_row(dl, sg, app, d.src_idx, r, lift, in_hand, th, sm, mx, my)
+	case .Group:
 	}
-	if d.kind != .Group || d.src_idx < 0 || d.src_idx >= sg.group_count do return
+	if d.src_idx < 0 || d.src_idx >= sg.group_count do return
 	if lift > 0.01 {
 		card_r := Rect{r.x - 4, r.y - 4, r.w + 8, r.h + 6}
 		draw_shadow(dl, card_r, 12.0, 18.0 * lift, 7.0 * lift, Color{0, 0, 0, (th.dark ? f32(0.46) : f32(0.16)) * lift})

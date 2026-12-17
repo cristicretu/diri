@@ -460,7 +460,7 @@ daemon_broadcast_done :: proc(d: ^Daemon, t: ^Store_Thread, msg_idx: int) {
 	strings.write_string(&sb, ",\"gemini_sid\":")
 	json_write_str(&sb, t.gemini_sid)
 	strings.write_string(&sb, ",\"last_provider\":")
-	json_write_str(&sb, t.last_provider)
+	json_write_str(&sb, provider_wire(t.last_provider))
 	if len(t.parent_id) > 0 && msg_idx >= 0 && msg_idx < len(t.messages) {
 		reply := t.messages[msg_idx].text
 		if len(reply) > 16384 do reply = reply[:16384]
@@ -1003,7 +1003,7 @@ daemon_handle_send :: proc(d: ^Daemon, obj: json.Object) {
 	if e, ok_e := effort_parse(json_obj_str(obj, "effort", "")); ok_e do spec.effort = effort_clamp(spec, e)
 	req_extra, has_req_extra, _ := agent_extra_args_from_json(obj, "extra_args", context.temp_allocator)
 	req_cwd := json_obj_str(obj, "cwd", "")
-	req_mode := strings.to_lower(strings.trim_space(json_obj_str(obj, "mode", "auto")), context.temp_allocator)
+	req_mode := send_mode_parse(strings.to_lower(strings.trim_space(json_obj_str(obj, "mode", "auto")), context.temp_allocator))
 	by := json_obj_str(obj, "sender_session_id", "") // an agent's diri_send_message
 	journal_daemon_take_send(d, obj) // the app's journal id for this prompt (thread_journal.odin)
 
@@ -1523,7 +1523,7 @@ daemon_handle_client_line :: proc(d: ^Daemon, client_fd: i32, line: string) {
 			id         = new_id,
 			parent_id  = strings.clone(parent_id),
 			task_by    = strings.clone(len(caller) > 0 && caller == parent_id ? caller : ""), // group_chat.odin
-			kind       = strings.clone(kind),
+			kind       = thread_kind_parse(kind),
 			group_idx  = gidx,
 			title      = strings.clone(title),
 			named      = named,
@@ -1781,7 +1781,7 @@ daemon_handle_client_line :: proc(d: ^Daemon, client_fd: i32, line: string) {
 	case "events_reply":
 		tid := strings.trim_space(json_obj_str(obj, "thread_id", ""))
 		src_n := strings.trim_space(json_obj_str(obj, "source_name", ""))
-		akind := strings.trim_space(json_obj_str(obj, "action_kind", "webhook_post"))
+		akind := outbound_action_parse(strings.trim_space(json_obj_str(obj, "action_kind", "")))
 		tlabel := strings.trim_space(json_obj_str(obj, "target_label", ""))
 		ch_url := strings.trim_space(json_obj_str(obj, "channel_or_url", ""))
 		ref := strings.trim_space(json_obj_str(obj, "thread_ts_or_ref", ""))
@@ -2317,8 +2317,7 @@ daemon_finish_job :: proc(d: ^Daemon, job: ^Daemon_Job) -> (drain_tid: string) {
 		th.running = false
 		th.updated_at = diri_now_unix()
 		if !job.stopped_by_user && job.exit_code == 0 {
-			delete(th.last_provider)
-			th.last_provider = strings.clone(provider_name(job.provider))
+			th.last_provider = job.provider
 		}
 
 		if job.msg_idx >= 0 && job.msg_idx < len(th.messages) {

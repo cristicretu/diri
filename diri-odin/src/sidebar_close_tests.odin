@@ -236,7 +236,7 @@ test_sidebar_close_and_reorder_frames :: proc(t: ^testing.T) {
 	// 5. Asking first: Esc keeps everything, Return closes.
 	if !sc_reset(t, home) do return
 	g_app.sbc.confirm = true
-	g_app.agents[find_agent_idx_by_id(&g_app, "s-a")].is_thinking = true
+	g_app.agents[find_agent_idx_by_id(&g_app, "s-a")].turn = .Working
 	sc_key(.W, MOD_CMD)
 	sc_settle()
 	sc_shot("04-ask-one")

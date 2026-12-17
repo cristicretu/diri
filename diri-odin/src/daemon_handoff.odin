@@ -370,17 +370,6 @@ handoff_adopt_fd :: proc(fd: int) -> i32 {
 	return f
 }
 
-@(private = "file")
-provider_from_name :: proc(s: string) -> (Agent_Provider, bool) {
-	switch s {
-	case "claude": return .Claude, true
-	case "codex":  return .Codex, true
-	case "gemini": return .Gemini, true
-	case "acp":    return .Acp, true
-	}
-	return .Claude, false
-}
-
 // Adopts the run table in `data`. Returns how many agents were adopted.
 daemon_handoff_adopt :: proc(d: ^Daemon, data: []u8) -> int {
 	val, perr := json.parse(data, allocator = context.temp_allocator)
@@ -958,7 +947,7 @@ g_reconnect_last_ms: i64
 g_daemon_was_connected: bool // headless renders (perf replay, probes) never connect, so never spawn
 
 daemon_reconnect_tick :: proc() {
-	if g_app.client.connected {
+	if daemon_client_connected(&g_app.client) {
 		g_daemon_was_connected = true
 		return
 	}

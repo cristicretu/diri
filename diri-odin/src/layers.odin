@@ -85,7 +85,7 @@ layer_rect :: proc(app: ^App_State, l: Layer) -> Rect {
 layers_composer_on :: proc(app: ^App_State) -> bool {
 	if canvas_is_open() || sched_page_active(app) do return false
 	ai := app.active_agent
-	return ai < 0 || ai >= app.agent_count || app.agents[ai].kind == .Chat
+	return ai < 0 || ai >= app.agent_count || row_kind(&app.agents[ai]) == .Chat
 }
 
 // Something above `l` has the whole window: `l` takes no pointer and no keys.
@@ -217,7 +217,7 @@ layers_popup_key :: proc(app: ^App_State, ev: Event) -> bool {
 	if layer_is_open(app, .Perm_Menu) && !layer_blocked(app, .Perm_Menu) && perm_menu_handle_key(app, ev) do return true
 	if layer_is_open(app, .Stash) && !layer_blocked(app, .Stash) && prompt_stash_popover_key(app, ev) do return true
 	if !layer_is_open(app, .Mention) || layer_blocked(app, .Mention) do return false
-	if app.beh.focused_id == ID_ASK_OTHER_INPUT || app.events_view.editing_appr_n > 0 do return false // typing in another field
+	if app.events_view.editing_appr_n > 0 do return false // typing in another field
 	if keys_resolve(&g_keys, ev, keys_app_ctx(app), .Late) != .None do return false
 	return mention_popup_handle_key(&app.mention_popup, &app.composer_field, ev.key)
 }

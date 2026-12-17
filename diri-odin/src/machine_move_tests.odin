@@ -340,12 +340,12 @@ test_move_session_to_host_and_back :: proc(t: ^testing.T) {
 	app.group_count = 1
 	app.groups[0].path_len = copy(app.groups[0].path_buf[:], m.repo)
 	a := &app.agents[0]
-	a^ = Agent_Thread{kind = .Terminal, term_slot = -1, browser_slot = -1, note_slot = -1, term_agent = .Claude, group = 0, sort_ts = 1000, named = true}
+	a^ = Agent_Thread{data = Terminal_Data{agent = .Claude}, group = 0, sort_ts = 1000, named = true}
 	a.id_len = copy(a.id_buf[:], "dt00000000000000a1")
 	a.title_len = copy(a.title_buf[:], "Fix the parser")
-	a.term_cwd_len = copy(a.term_cwd_buf[:], m.cwd)
-	a.term_resume_len = copy(a.term_resume_buf[:], MT_CONV)
-	a.term_group_path_len = copy(a.term_group_path_buf[:], m.repo)
+	row_terminal(a).cwd_len = copy(row_terminal(a).cwd_buf[:], m.cwd)
+	row_terminal(a).resume_len = copy(row_terminal(a).resume_buf[:], MT_CONV)
+	a.project_path_len = copy(a.project_path_buf[:], m.repo)
 	app.agent_count = 1
 
 	// 1. This Mac -> forge.
@@ -385,8 +385,8 @@ test_move_session_to_host_and_back :: proc(t: ^testing.T) {
 	testing.expectf(t, len(g_move_notice.text) == 0, "no error line (%q)", g_move_notice.text)
 	a = &app.agents[0]
 	testing.expect(t, !remote_agent_is(a), "the row is local again")
-	testing.expect_value(t, string(a.term_cwd_buf[:a.term_cwd_len]), m.cwd)
-	testing.expect_value(t, string(a.term_resume_buf[:a.term_resume_len]), MT_CONV)
+	testing.expect_value(t, row_cwd(a), m.cwd)
+	testing.expect_value(t, row_resume_id(a), MT_CONV)
 	testing.expect_value(t, len(g_remote.records), 0)
 	testing.expect_value(t, mt_sh(t, m.repo, "git rev-parse HEAD"), host_head)
 	testing.expect_value(t, mt_read(fmt.tprintf("%s/new.txt", m.repo)), "new\nmore\n")
@@ -401,12 +401,12 @@ test_move_session_to_host_and_back :: proc(t: ^testing.T) {
 	ts := term_session_create(96, 30, true)
 	ts.pid = i32(sleeper.pid)
 	app.terms[0] = ts
-	a.term_slot = 0
+	row_terminal(a).slot = 0
 	before := strings.clone(agent_id(a), context.temp_allocator)
 	if !mt_run(t, app, 0, 1) do return
 	testing.expectf(t, strings.has_prefix(g_move_notice.text, "Couldn't move to forge.") && strings.contains(g_move_notice.text, "~/parser has changes"), "error line: %q", g_move_notice.text)
 	testing.expect_value(t, agent_id(&app.agents[0]), before)
-	testing.expect(t, app.terms[0] == ts && app.agents[0].term_slot == 0, "the terminal is untouched")
+	testing.expect(t, app.terms[0] == ts && row_terminal(&app.agents[0]).slot == 0, "the terminal is untouched")
 	testing.expect(t, posix.kill(posix.pid_t(sleeper.pid), posix.Signal(0)) == .OK, "the agent still runs")
 	testing.expect(t, strings.has_suffix(mt_read(fmt.tprintf("%s/b.txt", host_top)), "theirs\n"), "forge's edit is kept")
 	term_session_destroy(ts)
@@ -448,9 +448,9 @@ test_move_to_unreachable_host_keeps_source :: proc(t: ^testing.T) {
 	app := new(App_State)
 	defer free(app)
 	a := &app.agents[0]
-	a^ = Agent_Thread{kind = .Terminal, term_slot = -1, browser_slot = -1, note_slot = -1, term_agent = .Codex, group = -1}
+	a^ = Agent_Thread{data = Terminal_Data{agent = .Codex}, group = -1}
 	a.id_len = copy(a.id_buf[:], "dt00000000000000b2")
-	a.term_cwd_len = copy(a.term_cwd_buf[:], m.cwd)
+	row_terminal(a).cwd_len = copy(row_terminal(a).cwd_buf[:], m.cwd)
 	app.agent_count = 1
 	status_before := mt_sh(t, m.repo, "git status --porcelain")
 	if !mt_run(t, app, 0, 1) do return
@@ -542,12 +542,12 @@ test_move_session_frames :: proc(t: ^testing.T) {
 	idx := alloc_agent_at_front(&g_app)
 	if !testing.expect(t, idx >= 0) do return
 	a := &g_app.agents[idx]
-	a^ = Agent_Thread{kind = .Terminal, term_slot = -1, browser_slot = -1, note_slot = -1, term_agent = .Claude, group = 0, sort_ts = diri_now_unix(), named = true}
+	a^ = Agent_Thread{data = Terminal_Data{agent = .Claude}, group = 0, sort_ts = diri_now_unix(), named = true}
 	a.id_len = copy(a.id_buf[:], "dt00000000000000c3")
 	a.title_len = copy(a.title_buf[:], "Fix the flaky upload test")
-	a.term_cwd_len = copy(a.term_cwd_buf[:], m.cwd)
-	a.term_resume_len = copy(a.term_resume_buf[:], MT_CONV)
-	a.term_group_path_len = copy(a.term_group_path_buf[:], m.repo)
+	row_terminal(a).cwd_len = copy(row_terminal(a).cwd_buf[:], m.cwd)
+	row_terminal(a).resume_len = copy(row_terminal(a).resume_buf[:], MT_CONV)
+	a.project_path_len = copy(a.project_path_buf[:], m.repo)
 	sbg_mark_dirty(&g_app, true)
 	sc_settle()
 
@@ -694,7 +694,7 @@ test_move_chat_thread_to_host_and_back :: proc(t: ^testing.T) {
 	app.group_count = 1
 	app.groups[0].path_len = copy(app.groups[0].path_buf[:], m.repo)
 	a := &app.agents[0]
-	a^ = Agent_Thread{kind = .Chat, term_slot = -1, browser_slot = -1, note_slot = -1, group = 0, sort_ts = 1000}
+	a^ = Agent_Thread{group = 0, sort_ts = 1000}
 	a.id_len = copy(a.id_buf[:], TID)
 	app.agent_count = 1
 	mk :: proc(m: ^Mt) -> Store_Thread {
@@ -710,7 +710,6 @@ test_move_chat_thread_to_host_and_back :: proc(t: ^testing.T) {
 	if !testing.expect(t, posix.socketpair(.UNIX, .STREAM, .IP, &sv) == .OK) do return
 	defer {posix.close(sv[0]); posix.close(sv[1])}
 	app.client.fd = i32(sv[0])
-	app.client.connected = true
 	d: Daemon
 	d.listen_fd = -1
 	store_state_init(&d.state)
@@ -728,7 +727,7 @@ test_move_chat_thread_to_host_and_back :: proc(t: ^testing.T) {
 	if !mt_run(t, app, 0, 1) do return
 	testing.expectf(t, len(g_move_notice.text) == 0, "no error line (%q)", g_move_notice.text)
 	testing.expect_value(t, agent_id(&app.agents[0]), TID) // the same row
-	testing.expect(t, app.agents[0].kind == .Chat, "still a chat")
+	testing.expect(t, row_kind(&app.agents[0]) == .Chat, "still a chat")
 	line := mt_daemon_line(sv[1])
 	testing.expectf(t, strings.contains(line, `"op":"thread_move"`) && strings.contains(line, `"host":"forge"`), "line: %q", line)
 	daemon_handle_client_line(&d, -1, line)
@@ -804,9 +803,9 @@ test_move_other_agent_and_shell :: proc(t: ^testing.T) {
 	app.groups[0].path_len = copy(app.groups[0].path_buf[:], m.repo)
 	row :: proc(app: ^App_State, i: int, id: string, agent: Tui_Agent_Kind, cwd: string) {
 		a := &app.agents[i]
-		a^ = Agent_Thread{kind = .Terminal, term_slot = -1, browser_slot = -1, note_slot = -1, term_agent = agent, group = 0, sort_ts = 1000}
+		a^ = Agent_Thread{data = Terminal_Data{agent = agent}, group = 0, sort_ts = 1000}
 		a.id_len = copy(a.id_buf[:], id)
-		a.term_cwd_len = copy(a.term_cwd_buf[:], cwd)
+		row_terminal(a).cwd_len = copy(row_terminal(a).cwd_buf[:], cwd)
 	}
 	row(app, 0, "dt00000000000000d4", .Aider, m.cwd)
 	row(app, 1, "dt00000000000000e5", .Shell, m.cwd)
@@ -830,8 +829,8 @@ test_move_other_agent_and_shell :: proc(t: ^testing.T) {
 	mt_sh(t, host_top, "echo aider >> new.txt")
 	if !mt_run(t, app, 0, 0) do return
 	testing.expectf(t, len(g_move_notice.text) == 0, "no error line (%q)", g_move_notice.text)
-	testing.expect(t, !remote_agent_is(&app.agents[0]) && app.agents[0].term_agent == .Aider, "Aider here again")
-	testing.expect_value(t, app.agents[0].term_resume_len, 0)
+	testing.expect(t, !remote_agent_is(&app.agents[0]) && row_term_agent(&app.agents[0]) == .Aider, "Aider here again")
+	testing.expect_value(t, row_terminal(&app.agents[0]).resume_len, 0)
 	testing.expect_value(t, mt_read(fmt.tprintf("%s/new.txt", m.repo)), "new\naider\n")
 
 	// 2. A shell: a shell opens in the matching folder on forge.

@@ -410,13 +410,12 @@ test_untagged_child_loading_stays_out_of_parent_chat :: proc(t: ^testing.T) {
 	pi := store_find_thread(&g_app.client.state, "t-parent")
 	th := theme_build(.Neutral, true, false)
 	sm := size_metrics(g_app.size_tier)
-	code_lines: [1]string
-	measured_running := measure_chat_content_height(&g_app, &g_app.agents[g_app.active_agent], &g_app.client.state.threads[pi], 680.0, sm, &th, false, code_lines[:], g_app.reply_inset)
+	measured_running := measure_chat_content_height(&g_app, &g_app.agents[g_app.active_agent], &g_app.client.state.threads[pi], 680.0, sm, &th, false, g_app.reply_inset)
 
 	g_app.client.state.threads[ci].running = false
 	frame_one()
 	idle_h := g_app.chat_scroll.content_h
-	measured_idle := measure_chat_content_height(&g_app, &g_app.agents[g_app.active_agent], &g_app.client.state.threads[pi], 680.0, sm, &th, false, code_lines[:], g_app.reply_inset)
+	measured_idle := measure_chat_content_height(&g_app, &g_app.agents[g_app.active_agent], &g_app.client.state.threads[pi], 680.0, sm, &th, false, g_app.reply_inset)
 	testing.expectf(t, abs(running_h - idle_h) < 0.5, "untagged running child must not change parent height (%.1f vs %.1f)", running_h, idle_h)
 	testing.expectf(t, abs(measured_running - measured_idle) < 0.5, "untagged running child must not change measured height (%.1f vs %.1f)", measured_running, measured_idle)
 

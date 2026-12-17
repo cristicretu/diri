@@ -228,7 +228,7 @@ test_composer_grows_as_it_wraps :: proc(t: ^testing.T) {
 	// The chat's composer.
 	for ai in 0 ..< g_app.agent_count do if agent_id(&g_app.agents[ai]) == "t-wrap" do select_agent(&g_app, ai)
 	cw_settle(30)
-	if !testing.expect(t, g_app.active_agent >= 0 && g_app.agents[g_app.active_agent].kind == .Chat, "the fixture chat is open") do return
+	if !testing.expect(t, g_app.active_agent >= 0 && row_kind(&g_app.agents[g_app.active_agent]) == .Chat, "the fixture chat is open") do return
 	run(t, "chat")
 
 	// The home's composer.

@@ -156,11 +156,11 @@ model_cli_default_spec :: proc(p: Agent_Provider) -> Model_Spec {
 	eff := provider_supported_efforts(p)
 	switch p {
 	case .Claude:
-		return Model_Spec{id = CLAUDE_DEFAULT_MODEL_ID, label = "Claude Code (default)", short = "Claude", provider = .Claude, logo_id = 0, efforts = eff}
+		return Model_Spec{id = CLAUDE_DEFAULT_MODEL_ID, label = "Claude Code (default)", short = "Claude", provider = .Claude, logo_id = .Claude, efforts = eff}
 	case .Codex:
-		return Model_Spec{id = CODEX_DEFAULT_MODEL_ID, label = "Codex (default)", short = "Codex", provider = .Codex, logo_id = 1, efforts = eff}
+		return Model_Spec{id = CODEX_DEFAULT_MODEL_ID, label = "Codex (default)", short = "Codex", provider = .Codex, logo_id = .Codex, efforts = eff}
 	case .Gemini:
-		return Model_Spec{id = GEMINI_DEFAULT_MODEL_ID, label = "Gemini (default)", short = "Gemini", provider = .Gemini, logo_id = 3, efforts = eff}
+		return Model_Spec{id = GEMINI_DEFAULT_MODEL_ID, label = "Gemini (default)", short = "Gemini", provider = .Gemini, logo_id = .Gemini, efforts = eff}
 	case .Acp:
 		return {}
 	}

@@ -288,7 +288,7 @@ archive_dissolve_fixture :: proc(home: string) {
 		at := now - c.ago
 		t := Store_Thread{
 			id         = strings.clone(c.id),
-			kind       = strings.clone("chat"),
+			kind       = .Chat,
 			group_idx  = c.group,
 			title      = strings.clone(c.title),
 			cwd        = fmt.aprintf("%s/code/%s", home, names[c.group]),

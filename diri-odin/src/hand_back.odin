@@ -195,11 +195,13 @@ hb_terminals :: proc(b: ^Hb, dir: string) {
 @(private = "file")
 hb_chat_conversation :: proc(th: ^Store_Thread) -> (kind, conv: string) {
 	acp, acp_ok := diri1_map_agent_kind(strings.trim_prefix(th.acp_agent, "acp:"))
-	switch th.last_provider {
-	case "claude": if len(th.claude_sid) > 0 do return "claude-code", th.claude_sid
-	case "codex":  if len(th.codex_sid) > 0 do return "codex", th.codex_sid
-	case "gemini": if len(th.gemini_sid) > 0 do return "gemini", th.gemini_sid
-	case "acp":    if len(th.acp_sid) > 0 && acp_ok do return diri1_agent_id(acp), th.acp_sid
+	if p, answered := th.last_provider.?; answered {
+		switch p {
+		case .Claude: if len(th.claude_sid) > 0 do return "claude-code", th.claude_sid
+		case .Codex:  if len(th.codex_sid) > 0 do return "codex", th.codex_sid
+		case .Gemini: if len(th.gemini_sid) > 0 do return "gemini", th.gemini_sid
+		case .Acp:    if len(th.acp_sid) > 0 && acp_ok do return diri1_agent_id(acp), th.acp_sid
+		}
 	}
 	if len(th.claude_sid) > 0 do return "claude-code", th.claude_sid
 	if len(th.codex_sid) > 0 do return "codex", th.codex_sid

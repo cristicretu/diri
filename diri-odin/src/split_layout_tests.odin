@@ -13,7 +13,7 @@ test_app :: proc(n: int) -> ^App_State {
 	copy(app.groups[0].path_buf[:], "/repo")
 	app.agent_count = n
 	for i in 0 ..< n {
-		app.agents[i] = Agent_Thread{group = 0, id_len = 2, title_len = 2, term_slot = -1, browser_slot = -1, note_slot = -1}
+		app.agents[i] = Agent_Thread{group = 0, id_len = 2, title_len = 2}
 		app.agents[i].id_buf[0] = 't'
 		app.agents[i].id_buf[1] = u8('0' + i)
 		app.agents[i].title_buf[0] = 's'
@@ -221,12 +221,12 @@ test_layout_restore_missing_sessions :: proc(t: ^testing.T) {
 
 	// Split 2: a bad tree falls back to an equal row; the terminal comes back as a lazy record.
 	ti := -1
-	for i in 0 ..< app.agent_count do if app.agents[i].kind == .Terminal do ti = i
+	for i in 0 ..< app.agent_count do if row_kind(&app.agents[i]) == .Terminal do ti = i
 	testing.expect(t, ti >= 0, "terminal pane restored")
 	tsi, _ := find_split_for_agent(app, ti)
 	testing.expect(t, tsi >= 0 && tsi != si)
-	testing.expect_value(t, app.agents[ti].term_slot, -1)
-	testing.expect_value(t, string(app.agents[ti].term_cwd_buf[:app.agents[ti].term_cwd_len]), "/repo")
+	testing.expect(t, row_terminal(&app.agents[ti]).slot == nil)
+	testing.expect_value(t, row_cwd(&app.agents[ti]), "/repo")
 	testing.expect_value(t, app.agents[ti].group, 0)
 	testing.expect_value(t, app.splits[tsi].nodes[0].dir, Split_Dir.Row)
 

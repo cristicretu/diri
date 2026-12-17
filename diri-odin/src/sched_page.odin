@@ -124,9 +124,8 @@ page_enter :: proc(app: ^App_State) {
 	save_current_scroll_positions(app)
 	thread_draft_leave(app) // thread_drafts.odin
 	home_draft_leave(app)
-	app.active_agent = -1
+	_ = app_set_active(app, -1)
 	app.split_home_draft = 0
-	app_set_active_thread_id(app, "")
 	app.words_sel = {}
 	app.mention_popup.open = false
 	app.beh.focused_id = ID_NONE
@@ -608,7 +607,7 @@ act :: proc(app: ^App_State, h: Sched_Hit) {
 	case .Delete_No:
 	case .Delete_Yes:
 		sched_send_simple(app, "sched_delete", id)
-		if si >= 0 && app.client.connected { // gone at once; the next sched_state confirms
+		if si >= 0 && daemon_client_connected(&app.client) { // gone at once; the next sched_state confirms
 			copy(u.list[si:], u.list[si + 1:])
 			u.list = u.list[:len(u.list) - 1]
 			u.version += 1

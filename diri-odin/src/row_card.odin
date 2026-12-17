@@ -84,7 +84,7 @@ Rc_Facts :: struct {
 	host:          string, // one line: "On forge" / "forge is offline: …"
 	parent:        string,
 	pr_number:     int,
-	pr_state:      string, // OPEN / DRAFT / MERGED / CLOSED
+	pr_state:      Pr_State,
 	ctx_used:      i64,
 	ctx_window:    i64,
 	preview:       string,
@@ -245,16 +245,17 @@ rc_span :: proc(buf: []u8, secs: i64) -> string {
 	return fmt.bprintf(buf, "%dd", m / (24 * 60))
 }
 
-rc_pr_state :: proc(state: string, loc: Locale) -> string {
+rc_pr_state :: proc(state: Pr_State, loc: Locale) -> string {
 	switch state {
-	case "OPEN":
+	case .Open:
 		return rctr(loc, .PR_Open)
-	case "DRAFT":
+	case .Draft:
 		return rctr(loc, .PR_Draft)
-	case "MERGED":
+	case .Merged:
 		return rctr(loc, .PR_Merged)
-	case "CLOSED":
+	case .Closed:
 		return rctr(loc, .PR_Closed)
+	case .Unknown:
 	}
 	return ""
 }
@@ -429,7 +430,7 @@ rc_facts_for_agent :: proc(app: ^App_State, idx: int, section: Sbg_Section, cwd_
 	if pi := rc_agent_by_id(app, string(a.parent_id_buf[:a.parent_id_len])); pi >= 0 && pi != idx {
 		f.parent = agent_title(&app.agents[pi], app.locale)
 	}
-	switch a.kind {
+	switch row_kind(a) {
 	case .Chat:
 		f.kind = .Chat
 		if dt := app_store_thread_for_agent(app, idx); dt != nil {
@@ -446,8 +447,9 @@ rc_facts_for_agent :: proc(app: ^App_State, idx: int, section: Sbg_Section, cwd_
 				}
 			}
 		} else {
-			for k := a.msg_count - 1; k >= 0; k -= 1 {
-				m := &a.msgs[k]
+			msgs := row_offline_msgs(a)
+			for k := len(msgs) - 1; k >= 0; k -= 1 {
+				m := &msgs[k]
 				if m.from_user || m.has_key do continue
 				if p := rc_preview_line(string(m.text_buf[:m.text_len]), prev_buf); len(p) > 0 {
 					f.preview = p
@@ -459,13 +461,13 @@ rc_facts_for_agent :: proc(app: ^App_State, idx: int, section: Sbg_Section, cwd_
 			f.branch = prt_str(r.branch_buf[:], r.branch_len)
 			if r.pr_count > 0 {
 				f.pr_number = r.prs[0].number
-				f.pr_state = prt_pr_state(&r.prs[0])
+				f.pr_state = r.prs[0].state
 			}
 		}
 	case .Terminal:
 		f.kind = .Terminal
-		cwd := string(a.term_cwd_buf[:a.term_cwd_len])
-		if a.term_agent != .Shell do f.program = tui_agent_display_name(a.term_agent)
+		cwd := row_cwd(a)
+		if row_term_agent(a) != .Shell do f.program = tui_agent_display_name(row_term_agent(a))
 		if ts := app_term_for_agent(app, idx); ts != nil && ts.tn.valid {
 			p := &ts.tn.prog
 			if len(f.program) == 0 && !p.at_shell do f.program = term_prog_label(p)
@@ -548,9 +550,9 @@ rc_fingerprint :: proc(app: ^App_State, kind: Sidebar_Item_Kind, idx, split: int
 		a := &app.agents[i]
 		mix(h, u64(resolve_agent_status(a)))
 		mix(h, u64(a.title_len))
-		mix(h, u64(a.msg_count))
+		mix(h, u64(len(row_offline_msgs(a))))
 		mix(h, u64(a.sort_ts))
-		mix(h, u64(a.term_icon))
+		if td := row_terminal(a); td != nil do mix(h, u64(td.icon))
 	}
 	switch kind {
 	case .Split:
@@ -670,7 +672,7 @@ row_card_frame :: proc(dl: ^Draw_List, app: ^App_State, sg: ^Sidebar_Geom, th: ^
 	sb_visible := (app.sidebar_open && app.sidebar_open_sp.value > 0.85) || (!app.sidebar_open && app.peek_sp.value > 0.7)
 	cand: u64
 	cand_ri := -1
-	if !blocked && sb_visible && !app.sb_drag.active && !app.sb_drag.settling && rect_contains(sg.list_vp_r, mx, my) {
+	if !blocked && sb_visible && !sb_drag_floating(&app.sb_drag) && rect_contains(sg.list_vp_r, mx, my) {
 		for ri in 0 ..< sg.row_count {
 			row := sg.rows[ri]
 			if row.kind != .Agent && row.kind != .Split && row.kind != .Draft do continue
@@ -832,7 +834,7 @@ test_rc_fields_chat :: proc(t: ^testing.T) {
 	testing.expect_value(t, rc_text(&s, .Preview), "Running the tests.")
 	testing.expect_value(t, s.tone, Rc_Tone.Working)
 	// Needs input, idle for 3h, a child with an open PR.
-	f = Rc_Facts{kind = .Chat, title = "Ask", status = .Input, model = "GPT-5", last_active = now - 3 * 3600, parent = "Plan release", pr_number = 412, pr_state = "OPEN"}
+	f = Rc_Facts{kind = .Chat, title = "Ask", status = .Input, model = "GPT-5", last_active = now - 3 * 3600, parent = "Plan release", pr_number = 412, pr_state = .Open}
 	rc_fill(&f, now, .EN, &s)
 	testing.expect_value(t, rc_text(&s, .Status), "Needs your input")
 	testing.expect_value(t, rc_text(&s, .Kind), "GPT-5 · 3h ago")
@@ -845,7 +847,7 @@ test_rc_fields_chat :: proc(t: ^testing.T) {
 	testing.expect_value(t, rc_text(&s, .Status), "Failed: Rate limited")
 	testing.expect_value(t, s.tone, Rc_Tone.Failed)
 	// Unknown PR state: no line.
-	f = Rc_Facts{kind = .Chat, title = "x", pr_number = 3, pr_state = ""}
+	f = Rc_Facts{kind = .Chat, title = "x", pr_number = 3}
 	rc_fill(&f, now, .EN, &s)
 	testing.expect(t, .PR not_in rc_shown(&s))
 }

@@ -75,7 +75,7 @@ mcpx_palette_open :: proc(app: ^App_State, query := "", auto_connect := false) {
 	if auto_connect && len(q) > 0 {
 		p.auto_signin_n = copy(p.auto_signin[:], q)
 	}
-	if app != nil && app.client.connected {
+	if app != nil && daemon_client_connected(&app.client) {
 		mcpx_client_get(&app.client, mcpx_active_cwd(app))
 	}
 	if auto_connect && len(q) > 0 && g_mcpx_ui.have {

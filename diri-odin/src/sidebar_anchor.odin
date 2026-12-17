@@ -87,7 +87,7 @@ sb_anchor_frame :: proc(app: ^App_State, sg: ^Sidebar_Geom) -> bool {
 	sa := &app.sidebar_scroll
 	if sg.list_vp_r.w <= 0 || sg.list_vp_r.h <= 0 || sa.over != 0 do return false
 	// At the top, what is new shows up at the top.
-	if app.sb_drag.active || app.sb_drag.settling || app.sb_settle.settling || sa.offset != a.offset || a.n == 0 || sa.offset <= 0 {
+	if sb_drag_floating(&app.sb_drag) || sb_drag_settling(&app.sb_settle) || sa.offset != a.offset || a.n == 0 || sa.offset <= 0 {
 		sba_pick(app, sg)
 		return false
 	}

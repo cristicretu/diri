@@ -31,7 +31,7 @@ tr_fixture :: proc() {
 	wi.branch_len = len(b)
 	wi.additions, wi.deletions = 42, 8
 	wi.has_pr, wi.pr_number = true, 1162
-	if ai := find_agent_idx_by_id(&g_app, "t-a"); ai >= 0 do g_app.agents[ai].is_thinking = true
+	if ai := find_agent_idx_by_id(&g_app, "t-a"); ai >= 0 do g_app.agents[ai].turn = .Working
 }
 
 @(private = "file")

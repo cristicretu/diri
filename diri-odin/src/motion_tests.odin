@@ -117,7 +117,7 @@ test_a_settling_row_rides_the_scroll :: proc(t: ^testing.T) {
 			g_app.sidebar_scroll.offset = 0
 			mt_settle()
 			mt_drag("s-a", 0, -70, scrolling ? "settle" : "")
-			testing.expect(t, g_app.sb_drag.settling, "on its way to its slot")
+			testing.expect(t, sb_drag_settling(&g_app.sb_drag), "on its way to its slot")
 			sg := mt_geom()
 			testing.expect(t, sg.content_h - sg.list_vp_r.h > 60, "the list scrolls")
 			idx := g_app.sb_drag.src_idx
@@ -129,13 +129,13 @@ test_a_settling_row_rides_the_scroll :: proc(t: ^testing.T) {
 					mt_frame()
 				}
 				if scrolling do mt_film("settle", 19 + i)
-				if !g_app.sb_drag.settling do continue
+				if !sb_drag_settling(&g_app.sb_drag) do continue
 				sg = mt_geom()
 				r, ok := sidebar_find_agent_rect(&sg, idx)
 				testing.expect(t, ok)
 				gaps[pass][i] = r.y - g_app.sb_drag.cur_y
 			}
-			testing.expect(t, g_app.sb_drag.kind == .None, "it has landed")
+			testing.expect(t, g_app.sb_drag.phase == nil, "it has landed")
 		}
 		testing.expect_value(t, g_app.sidebar_scroll.offset, 60)
 		testing.expectf(t, gaps[0][0] > 15, "it has some way to go: %v", gaps[0])
@@ -194,19 +194,20 @@ test_picking_up_another_row_lets_the_first_land :: proc(t: ^testing.T) {
 		mt_drag("s-a", 0, -70)
 		a := g_app.sb_drag.src_idx
 		mt_frame()
-		was := g_app.sb_drag.settle_y_sp
+		was := g_app.sb_drag.phase.(Sidebar_Drag_Settling).y_sp
 		x, y := mt_at("s-c")
 		mt_frame(Event{kind = .Mouse_Down, x = x, y = y, key = Key_Code(1)}, Event{kind = .Mouse_Move, x = x, y = y + 12})
 		first, second := &g_app.sb_settle, &g_app.sb_drag
-		testing.expect(t, second.active && second.src_idx == find_agent_idx_by_id(&g_app, "s-c"), "the second is in hand")
-		testing.expect(t, first.settling && first.src_idx == a && sb_settling(&g_app, .Agent, a), "the first is still landing")
-		testing.expectf(t, was.vel != 0 && first.settle_y_sp.value != was.value && abs(first.settle_y_sp.target - first.settle_y_sp.value) < abs(was.target - was.value), "and goes on from where it was: %v, then %v", was, first.settle_y_sp)
+		testing.expect(t, sb_drag_active(second) && second.src_idx == find_agent_idx_by_id(&g_app, "s-c"), "the second is in hand")
+		testing.expect(t, sb_drag_settling(first) && first.src_idx == a && sb_settling(&g_app, .Agent, a), "the first is still landing")
+		now := (first.phase.(Sidebar_Drag_Settling) or_else {}).y_sp
+		testing.expectf(t, was.vel != 0 && now.value != was.value && abs(now.target - now.value) < abs(was.target - was.value), "and goes on from where it was: %v, then %v", was, now)
 		for _ in 0 ..< 40 do mt_frame()
-		testing.expect(t, first.kind == .None, "it has landed")
-		testing.expect(t, second.active, "with the second still in hand")
+		testing.expect(t, first.phase == nil, "it has landed")
+		testing.expect(t, sb_drag_active(second), "with the second still in hand")
 		mt_frame(Event{kind = .Mouse_Up, x = x, y = y + 12})
 		mt_settle()
-		testing.expect(t, second.kind == .None && first.kind == .None, "nothing left over")
+		testing.expect(t, second.phase == nil && first.phase == nil, "nothing left over")
 	})
 }
 
@@ -218,22 +219,22 @@ test_a_settling_row_goes_into_a_folded_project :: proc(t: ^testing.T) {
 		g_app.sidebar_scroll.offset = 24
 		mt_settle()
 		mt_drag("s-c", 0, -20)
-		testing.expect(t, g_app.sb_drag.settling)
+		testing.expect(t, sb_drag_settling(&g_app.sb_drag))
 		g_app.groups[0].collapsed = true
 		sbg_mark_dirty(&g_app, false)
 		mt_frame()
 		seen := 0
 		for i in 0 ..< 4 {
 			mt_frame(Event{kind = .Scroll, x = 100, y = 150, dy = 6})
-			if !g_app.sb_drag.settling do break
+			if !sb_drag_settling(&g_app.sb_drag) do break
 			sg := mt_geom()
 			want := sg.group_hdr_r[0].y + g_app.sidebar_scroll.offset
-			testing.expectf(t, abs(g_app.sb_drag.settle_y_sp.target - want) < 0.5, "frame %d: heading for %v, the header is at %v", i, g_app.sb_drag.settle_y_sp.target, want)
+			testing.expectf(t, abs(g_app.sb_drag.phase.(Sidebar_Drag_Settling).y_sp.target - want) < 0.5, "frame %d: heading for %v, the header is at %v", i, g_app.sb_drag.phase.(Sidebar_Drag_Settling).y_sp.target, want)
 			seen += 1
 		}
 		testing.expectf(t, seen >= 2, "it was still on its way for %d frames", seen)
 		mt_settle()
-		testing.expect(t, g_app.sb_drag.kind == .None)
+		testing.expect(t, g_app.sb_drag.phase == nil)
 	})
 }
 

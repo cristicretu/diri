@@ -91,6 +91,28 @@ term_pos_to_cell :: proc(ts: ^Term_Session, vp: Rect, px, py: f32) -> (col, row:
 	return clamp(c, 0, max(0, sc.cols - 1)), clamp(r, 0, max(0, sc.rows - 1)), true
 }
 
+term_pos_to_cell_clamped :: proc(ts: ^Term_Session, vp: Rect, px, py: f32) -> (col, row: int, ok: bool) {
+	if ts == nil do return 0, 0, false
+	grid := term_end_grid_rect(ts, vp)
+	m := term_compute_viewport_metrics(grid)
+	sc := term_active_screen(ts)
+	c := int(math.floor((px - m.ox) / m.cell_w))
+	r := int(math.floor((py - m.oy) / m.cell_h))
+	return clamp(c, 0, max(0, sc.cols - 1)), clamp(r, 0, max(0, sc.rows - 1)), true
+}
+
+term_sel_point_at_pos :: proc(ts: ^Term_Session, vp: Rect, px, py: f32) -> (pt: Term_Sel_Point, ok: bool) {
+	if ts == nil do return {}, false
+	grid := term_end_grid_rect(ts, vp)
+	m := term_compute_viewport_metrics(grid)
+	sc := term_active_screen(ts)
+	raw_c := int(math.floor((px - m.ox) / m.cell_w))
+	r := clamp(int(math.floor((py - m.oy) / m.cell_h)), 0, max(0, sc.rows - 1))
+	// Past the left margin selects from column 0; inside or past the right reaches col + 1 (up to sc.cols).
+	sel_col := (raw_c < 0) ? 0 : (clamp(raw_c, 0, max(0, sc.cols - 1)) + 1)
+	return Term_Sel_Point{row = term_window_to_abs_row(ts, r), col = sel_col}, true
+}
+
 // ── Full Diri 1.0 Keyboard Encoding (`keys.rs` parity) ───────────────────────
 
 term_xterm_modifier :: proc(mods: u32) -> int {
@@ -529,6 +551,7 @@ term_has_selection :: proc(ts: ^Term_Session) -> bool {
 term_clear_selection :: proc(ts: ^Term_Session) {
 	if ts == nil do return
 	ts.selection = {}
+	ts.sel_autoscroll_accum = 0
 }
 
 Term_Word_Class :: enum {
@@ -886,6 +909,9 @@ term_handle_mouse_down :: proc(ts: ^Term_Session, vp: Rect, ev: Event, click_cou
 		if len(seq) > 0 {
 			ts.mouse_button_held = true
 			ts.mouse_held_button = btn
+			ts.mouse_last_col = col
+			ts.mouse_last_row = row
+			ts.mouse_drag_outside = false
 			term_write_bytes(ts, seq)
 			return true
 		}
@@ -905,6 +931,7 @@ term_handle_mouse_down :: proc(ts: ^Term_Session, vp: Rect, ev: Event, click_cou
 
 term_select_begin :: proc(ts: ^Term_Session, col, row: int) {
 	pt := Term_Sel_Point{row = term_window_to_abs_row(ts, row), col = col}
+	ts.sel_autoscroll_accum = 0
 	ts.selection = Term_Selection{
 		active   = true,
 		dragging = true,
@@ -915,37 +942,47 @@ term_select_begin :: proc(ts: ^Term_Session, col, row: int) {
 
 term_handle_mouse_move :: proc(ts: ^Term_Session, vp: Rect, ev: Event) -> bool {
 	if ts == nil do return false
-	col, row, inside := term_pos_to_cell(ts, vp, ev.x, ev.y)
-	if !inside do return false
 
 	if ts.selection.dragging {
-		abs_row := term_window_to_abs_row(ts, row)
-		ts.selection.head = Term_Sel_Point{row = abs_row, col = col + 1}
+		if head, ok := term_sel_point_at_pos(ts, vp, ev.x, ev.y); ok {
+			ts.selection.head = head
+		}
 		return true
 	}
 
-	if ts.mouse_tracking != .Off && ts.scroll_offset == 0 {
-		if ts.mouse_button_held && (ts.mouse_tracking == .Button_Motion || ts.mouse_tracking == .Any_Motion) {
-			if col != ts.mouse_last_col || row != ts.mouse_last_row {
-				ts.mouse_last_col = col
-				ts.mouse_last_row = row
-				buf: [48]u8
-				seq := term_encode_mouse_event(ts.mouse_tracking, ts.mouse_sgr, .Motion_Held, ts.mouse_held_button, ev.mods, col, row, buf[:])
-				if len(seq) > 0 {
-					term_write_bytes(ts, seq)
-					return true
+	if ts.mouse_button_held && ts.mouse_tracking != .Off && ts.scroll_offset == 0 {
+		if ts.mouse_tracking == .Button_Motion || ts.mouse_tracking == .Any_Motion {
+			col, row, ok := term_pos_to_cell_clamped(ts, vp, ev.x, ev.y)
+			if ok {
+				outside := !rect_contains(term_end_grid_rect(ts, vp), ev.x, ev.y)
+				crossed_out := outside && !ts.mouse_drag_outside
+				ts.mouse_drag_outside = outside
+				if col != ts.mouse_last_col || row != ts.mouse_last_row || crossed_out {
+					ts.mouse_last_col = col
+					ts.mouse_last_row = row
+					buf: [48]u8
+					seq := term_encode_mouse_event(ts.mouse_tracking, ts.mouse_sgr, .Motion_Held, ts.mouse_held_button, ev.mods, col, row, buf[:])
+					if len(seq) > 0 {
+						term_write_bytes(ts, seq)
+					}
 				}
 			}
-		} else if !ts.mouse_button_held && ts.mouse_tracking == .Any_Motion {
-			if col != ts.mouse_last_col || row != ts.mouse_last_row {
-				ts.mouse_last_col = col
-				ts.mouse_last_row = row
-				buf: [48]u8
-				seq := term_encode_mouse_event(ts.mouse_tracking, ts.mouse_sgr, .Motion_Free, .Left, ev.mods, col, row, buf[:])
-				if len(seq) > 0 {
-					term_write_bytes(ts, seq)
-					return true
-				}
+		}
+		return true
+	}
+
+	col, row, inside := term_pos_to_cell(ts, vp, ev.x, ev.y)
+	if !inside do return false
+
+	if ts.mouse_tracking == .Any_Motion && ts.scroll_offset == 0 && !ts.mouse_button_held {
+		if col != ts.mouse_last_col || row != ts.mouse_last_row {
+			ts.mouse_last_col = col
+			ts.mouse_last_row = row
+			buf: [48]u8
+			seq := term_encode_mouse_event(ts.mouse_tracking, ts.mouse_sgr, .Motion_Free, .Left, ev.mods, col, row, buf[:])
+			if len(seq) > 0 {
+				term_write_bytes(ts, seq)
+				return true
 			}
 		}
 	}
@@ -956,11 +993,13 @@ term_handle_mouse_up :: proc(ts: ^Term_Session, vp: Rect, ev: Event) -> bool {
 	if ts == nil do return false
 	if ts.selection.dragging {
 		ts.selection.dragging = false
+		ts.sel_autoscroll_accum = 0
 		return true
 	}
 	if ts.mouse_button_held {
 		ts.mouse_button_held = false
-		col, row, _ := term_pos_to_cell(ts, vp, ev.x, ev.y)
+		ts.mouse_drag_outside = false
+		col, row, _ := term_pos_to_cell_clamped(ts, vp, ev.x, ev.y)
 		buf: [48]u8
 		seq := term_encode_mouse_event(ts.mouse_tracking, ts.mouse_sgr, .Release, ts.mouse_held_button, ev.mods, col, row, buf[:])
 		if len(seq) > 0 {
@@ -969,6 +1008,72 @@ term_handle_mouse_up :: proc(ts: ^Term_Session, vp: Rect, ev: Event) -> bool {
 		}
 	}
 	return false
+}
+
+// Scrolls primary-screen scrollback while dragging a local terminal selection past the top or
+// bottom edge of the terminal grid. Returns true while more scrollback remains in that direction.
+term_step_drag_autoscroll :: proc(ts: ^Term_Session, vp: Rect, mx, my, dt: f32) -> bool {
+	if ts == nil || !ts.selection.dragging || ts.use_alt || len(ts.sb_lines) == 0 {
+		if ts != nil do ts.sel_autoscroll_accum = 0
+		return false
+	}
+	grid := term_end_grid_rect(ts, vp)
+	if grid.w < 40 || grid.h < 30 {
+		ts.sel_autoscroll_accum = 0
+		return false
+	}
+	// Do not auto-scroll on a stationary press inside the viewport padding before any drag move.
+	if ts.selection.head == ts.selection.anchor && my >= grid.y && my < grid.y + grid.h {
+		ts.sel_autoscroll_accum = 0
+		return false
+	}
+
+	m := term_compute_viewport_metrics(grid)
+	sc := term_active_screen(ts)
+	top_y := m.oy
+	bot_y := m.oy + f32(sc.rows) * m.cell_h
+
+	dir: f32 = 0
+	dist: f32 = 0
+	if my < top_y {
+		dir = 1
+		dist = top_y - my
+	} else if my >= bot_y {
+		dir = -1
+		dist = my - bot_y
+	} else {
+		ts.sel_autoscroll_accum = 0
+		return false
+	}
+
+	if (dir > 0 && ts.scroll_offset >= len(ts.sb_lines)) || (dir < 0 && ts.scroll_offset <= 0) {
+		ts.sel_autoscroll_accum = 0
+		if head, ok := term_sel_point_at_pos(ts, vp, mx, my); ok do ts.selection.head = head
+		return false
+	}
+
+	if ts.sel_autoscroll_accum != 0 && ((dir > 0) != (ts.sel_autoscroll_accum > 0)) {
+		ts.sel_autoscroll_accum = 0
+	}
+
+	t := clamp(dist / 96.0, 0.0, 1.5)
+	lines_per_sec := 6.0 + 30.0 * t * t
+	step_dt := clamp(dt, 0.0, 0.1)
+	ts.sel_autoscroll_accum += dir * lines_per_sec * step_dt
+
+	steps := int(ts.sel_autoscroll_accum)
+	if steps != 0 {
+		ts.sel_autoscroll_accum -= f32(steps)
+		new_off := clamp(ts.scroll_offset + steps, 0, len(ts.sb_lines))
+		if new_off != ts.scroll_offset {
+			ts.scroll_offset = new_off
+			ts.dirty = true
+		}
+		if head, ok := term_sel_point_at_pos(ts, vp, mx, my); ok {
+			ts.selection.head = head
+		}
+	}
+	return (dir > 0 && ts.scroll_offset < len(ts.sb_lines)) || (dir < 0 && ts.scroll_offset > 0)
 }
 
 // Mode-aware scroll wheel handler (Diri 1.0 ScrollRouter fractional accumulator + batched SGR!):

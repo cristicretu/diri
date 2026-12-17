@@ -305,8 +305,8 @@ un_now :: proc(app: ^App_State) -> f64 {return g_un_clock >= 0 ? g_un_clock : ap
 un_sessions_alive :: proc(app: ^App_State) -> bool {
 	for i in 0 ..< app.agent_count {
 		a := &app.agents[i]
-		if a.is_thinking || a.needs_attention do return true
-		if a.kind != .Terminal do continue
+		if row_working(a) || a.needs_attention do return true
+		if row_kind(a) != .Terminal do continue
 		if ts := app_term_for_agent(app, i); ts != nil && !ts.exited do return true
 	}
 	return false
@@ -364,9 +364,9 @@ update_note_frame :: proc(app: ^App_State, sidebar_w, dt: f32) -> (anim: bool) {
 		ask     = ask,
 		now     = now,
 		key     = key && place && free,
-		clear   = !app.mouse_down && !app.sb_drag.active && !app.resizing_sidebar && !rect_contains(under, mx, my),
+		clear   = !app.mouse_down && !sb_drag_active(&app.sb_drag) && !app.resizing_sidebar && !rect_contains(under, mx, my),
 		hover   = free && n.grow.value > 0.5 && rect_contains(under, mx, my),
-		settled = app.client.connected && app.layout_store.restored && app.client.terms_version > 0,
+		settled = daemon_client_connected(&app.client) && app.layout_store.restored && app.client.terms_version > 0,
 		alive   = un_sessions_alive(app),
 	})
 	if n.phase != was do un_changed(app, was)

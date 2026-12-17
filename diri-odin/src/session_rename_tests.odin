@@ -240,7 +240,7 @@ test_chosen_name_stays :: proc(t: ^testing.T) {
 	// Terminals: a program or a web address can't take it over, and it goes back when cleared.
 	ts := term_session_create(40, 6, true)
 	defer term_session_destroy(ts)
-	a := Agent_Thread{kind = .Terminal, term_slot = -1, named = true}
+	a := Agent_Thread{data = Terminal_Data{}, named = true}
 	a.title_len = set_buf(a.title_buf[:], "Deploy box")
 	ts.osc_title_len = copy(ts.osc_title_buf[:], "building the parser")
 	ts.agent_kind = .Claude

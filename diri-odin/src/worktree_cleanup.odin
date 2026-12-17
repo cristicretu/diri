@@ -306,7 +306,7 @@ wtc_parse_prs :: proc(js: string, allocator := context.temp_allocator) -> []Wtc_
 			number = n,
 			head_oid = strings.clone(oid, allocator),
 			base = strings.clone(json_obj_str(o, "baseRefName", ""), allocator),
-			merged = json_obj_str(o, "state", "") == "MERGED",
+			merged = pr_state_parse(json_obj_str(o, "state", "")) == .Merged,
 		})
 	}
 	return out[:]

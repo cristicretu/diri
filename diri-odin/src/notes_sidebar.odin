@@ -17,7 +17,7 @@ test_note_rows_sort_with_sessions_by_recency :: proc(t: ^testing.T) {
 	now := i64(1_800_000_000)
 	mk :: proc(app: ^App_State, kind: Session_Kind, id: string, ts: i64) {
 		a := &app.agents[app.agent_count]
-		a^ = Agent_Thread{kind = kind, term_slot = -1, browser_slot = -1, note_slot = -1, group = 0, sort_ts = ts}
+		a^ = Agent_Thread{data = session_data_empty(kind), group = 0, sort_ts = ts}
 		copy(a.id_buf[:], id)
 		a.id_len = len(id)
 		app.agent_count += 1

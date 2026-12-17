@@ -74,7 +74,7 @@ Model_Picker :: struct {
 g_picker := Model_Picker{at = -1, hover_k = -1}
 
 model_picker_open_reset :: proc(app: ^App_State) {
-	if models_reload_acp() do app.assistant_mode = model_index_by_id(model_selected_id()) // acp_catalog.odin
+	_ = models_reload_acp() // acp_catalog.odin
 	models_refresh_maybe() // retries missing CLIs on background thread (rate-limited by MODEL_RETRY_SECS)
 	model_picker_open(model_catalog_slice(), model_selected_id())
 }
@@ -932,7 +932,7 @@ draw_picker_row :: proc(dl: ^Draw_List, rr: Rect, cat: []Model_Spec, r: Picker_R
 		if m.provider == .Acp do m.efforts = acp_model_efforts(m.id)
 		chosen := m.id == sel_id || (m.id == base && len(cur_sub) > 0 && len(g_picker.agent) == 0)
 		logo := m.provider == .Acp ? m.logo_id : model_logo_for_provider(m.provider)
-		if logo >= 0 do draw_agent_logo(dl, logo, rr.x + 17, cy, 13.0, hot || chosen ? agent_logo_tint(logo, th) : th.text_muted)
+		if logo != .None do draw_agent_logo(dl, logo, rr.x + 17, cy, 13.0, hot || chosen ? agent_logo_tint(logo, th) : th.text_muted)
 		if picker_has_subs(cat, r) {
 			on := hot && mx >= rr.x + rr.w - PICKER_CHEVRON_W && rect_contains(rr, mx, my)
 			draw_ui_icon(dl, .Chevron_Right, rr.x + rr.w - 14, cy, 11.0, on ? th.text : th.text_muted)
@@ -960,7 +960,7 @@ draw_picker_row :: proc(dl: ^Draw_List, rr: Rect, cat: []Model_Spec, r: Picker_R
 		m := model_cli_default_spec(r.prov)
 		chosen := m.id == sel_id
 		logo := model_logo_for_provider(r.prov)
-		if logo >= 0 do draw_agent_logo(dl, logo, rr.x + 17, cy, 13.0, hot || chosen ? agent_logo_tint(logo, th) : th.text_muted)
+		if logo != .None do draw_agent_logo(dl, logo, rr.x + 17, cy, 13.0, hot || chosen ? agent_logo_tint(logo, th) : th.text_muted)
 		if chosen {
 			draw_check_icon(dl, right - 3, cy, th.text_secondary)
 			right -= 20
@@ -983,7 +983,7 @@ draw_picker_row :: proc(dl: ^Draw_List, rr: Rect, cat: []Model_Spec, r: Picker_R
 		inside := len(g_picker.agent) > 0
 		if !inside {
 			from = cat[r.mi].label // a search result: whose model it is
-			if logo := cat[r.mi].logo_id; logo >= 0 do draw_agent_logo(dl, logo, rr.x + 17, cy, 13.0, hot ? agent_logo_tint(logo, th) : th.text_muted)
+			if logo := cat[r.mi].logo_id; logo != .None do draw_agent_logo(dl, logo, rr.x + 17, cy, 13.0, hot ? agent_logo_tint(logo, th) : th.text_muted)
 		}
 		chosen := base == cat[r.mi].id && r.sub.id == cur_sub
 		if chosen {

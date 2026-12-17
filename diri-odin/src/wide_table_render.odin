@@ -106,7 +106,7 @@ wide_table_fixture :: proc(home: string) {
 	now := now_unix_ms() / 1000
 	t := Store_Thread{
 		id         = strings.clone("t-table-1"),
-		kind       = strings.clone("chat"),
+		kind       = .Chat,
 		group_idx  = 1,
 		title      = strings.clone("Open fixes"),
 		cwd        = fmt.aprintf("%s/code/website", home),

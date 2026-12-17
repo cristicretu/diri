@@ -426,13 +426,12 @@ build_effective_prompt :: proc(
 	attachments: []string = nil,
 ) -> string {
 	existing_sid := thread_provider_sid(t, target_provider)
-	target_name := provider_name(target_provider)
 
 	prompt_with_att := prompt_with_attachments(user_prompt, attachments)
 
 	// Count prior messages (exclude the newly appended user prompt & empty assistant placeholder if already pushed)
 	prior_count := len(t.messages)
-	same_provider_resume := len(existing_sid) > 0 && (len(t.last_provider) == 0 || t.last_provider == target_name)
+	same_provider_resume := len(existing_sid) > 0 && (t.last_provider == nil || t.last_provider == target_provider)
 	if prior_count == 0 || same_provider_resume {
 		return strings.clone(prompt_with_att, allocator)
 	}
@@ -1085,7 +1084,7 @@ test_mid_thread_model_switch_handoff :: proc(t: ^testing.T) {
 	th := Store_Thread{
 		id            = strings.clone("t-1"),
 		model_id      = strings.clone("claude-haiku-4-5"),
-		last_provider = strings.clone("claude"),
+		last_provider = .Claude,
 		claude_sid    = strings.clone("cl-abc"),
 	}
 	defer store_thread_destroy(&th)
@@ -1108,7 +1107,7 @@ test_mid_thread_model_switch_handoff :: proc(t: ^testing.T) {
 @(test)
 test_handoff_keeps_attachments :: proc(t: ^testing.T) {
 	defer free_all(context.temp_allocator)
-	th := Store_Thread{id = strings.clone("t-1"), last_provider = strings.clone("gemini"), gemini_sid = strings.clone("gm")}
+	th := Store_Thread{id = strings.clone("t-1"), last_provider = .Gemini, gemini_sid = strings.clone("gm")}
 	defer store_thread_destroy(&th)
 	append(&th.messages, Store_Message{from_user = true, text = strings.clone("why did this happen [Image 1]")})
 	append(&th.messages[0].attachments, strings.clone("/tmp/pasted/a.png"))
@@ -1148,7 +1147,7 @@ test_handoff_keeps_attachments :: proc(t: ^testing.T) {
 @(test)
 test_handoff_keeps_the_newest :: proc(t: ^testing.T) {
 	defer free_all(context.temp_allocator)
-	th := Store_Thread{id = strings.clone("t-1"), last_provider = strings.clone("claude"), claude_sid = strings.clone("cl")}
+	th := Store_Thread{id = strings.clone("t-1"), last_provider = .Claude, claude_sid = strings.clone("cl")}
 	defer store_thread_destroy(&th)
 	long := strings.repeat("é", 4000, context.temp_allocator)
 	for i in 0 ..< 60 {
@@ -1163,8 +1162,7 @@ test_handoff_keeps_the_newest :: proc(t: ^testing.T) {
 	testing.expect(t, len(p) < HANDOFF_BYTES + 2000 && utf8.valid_string(p))
 
 	// Claude comes back: only what Gemini did since.
-	delete(th.last_provider)
-	th.last_provider = strings.clone("gemini")
+	th.last_provider = .Gemini
 	append(&th.messages, Store_Message{from_user = true, text = strings.clone("to gemini")})
 	append(&th.messages, Store_Message{model_id = strings.clone("gemini-4-neon-high"), text = strings.clone("from gemini")})
 	b := build_effective_prompt(&th, .Claude, "back", context.temp_allocator)

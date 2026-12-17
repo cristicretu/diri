@@ -61,8 +61,7 @@ Model_Bank :: struct {
 @(private = "file") g_model_intern:    [dynamic]string
 @(private = "file") g_model_intern_mu: sync.Mutex
 
-// Selected model for the composer (main thread). The ID is the source of truth; the index in
-// `App_State.assistant_mode` is derived and is -1 when the ID is not in the picker list.
+// Selected model for the composer (main thread): its ID, which may not be in the picker list.
 // The composer's model: main-thread state in the app. Tests run many apps at once, one per test
 // thread, and a choice made by one must not show up in another's.
 when ODIN_TEST {
@@ -82,14 +81,14 @@ when ODIN_TEST {
 
 // ── Bank construction ───────────────────────────────────────────────────────
 
-model_logo_for_provider :: proc(p: Agent_Provider) -> i32 {
+model_logo_for_provider :: proc(p: Agent_Provider) -> Logo_Kind {
 	switch p {
-	case .Claude: return 0
-	case .Codex:  return 1
-	case .Gemini: return 3
-	case .Acp:    return -1 // each ACP agent has its own logo (acp_catalog.odin)
+	case .Claude: return .Claude
+	case .Codex:  return .Codex
+	case .Gemini: return .Gemini
+	case .Acp:    return .None // each ACP agent has its own logo (acp_catalog.odin)
 	}
-	return 0
+	return .Claude
 }
 
 @(private = "file")
@@ -540,7 +539,6 @@ models_acp_done :: proc "c" (_: rawptr) {
 	context = runtime.default_context()
 	defer free_all(context.temp_allocator)
 	if models_apply_acp(g_model_acp_found[:], g_model_acp_status) {
-		g_app.assistant_mode = model_index_by_id(model_selected_id())
 		diri_os_request_render()
 	}
 	for e in g_model_acp_found {
@@ -711,19 +709,11 @@ model_select_id :: proc(app: ^App_State, id_in: string) {
 	n := min(len(id), len(g_model_sel_buf))
 	copy(g_model_sel_buf[:n], id[:n])
 	g_model_sel_len = n
-	app.assistant_mode = model_index_by_id(model_selected_id())
 }
 
 // The model the composer will send with: the picked entry, or the raw selected ID.
 model_current :: proc(app: ^App_State) -> Model_Spec {
-	cat := model_catalog_slice()
-	sel := model_selected_id()
-	if app.assistant_mode >= 0 && app.assistant_mode < len(cat) && cat[app.assistant_mode].id == sel {
-		s := cat[app.assistant_mode]
-		if s.provider == .Acp do s.efforts = acp_model_efforts(s.id)
-		return s
-	}
-	return model_spec_by_id(sel)
+	return model_spec_by_id(model_selected_id())
 }
 
 // ── Background refresh ──────────────────────────────────────────────────────
@@ -850,7 +840,6 @@ models_refresh_done :: proc "c" (_: rawptr) {
 	if b := g_model_refresh_result; b != nil {
 		g_model_refresh_result = nil
 		sync.atomic_store(&g_model_bank, b)
-		g_app.assistant_mode = model_index_by_id(model_selected_id())
 	}
 	if g_model_refresh_again {
 		g_model_refresh_again = false

@@ -206,7 +206,7 @@ chat_images_arrived :: proc(app: ^App_State, live: ^Store_Thread, cl: ^Chat_Lay,
 
 // Once a frame, before the chat is drawn: its height if that is out of date, then its offset. `follow`:
 // it shows its end. `hold`: something else is moving it.
-chat_place :: proc(app: ^App_State, a: ^Agent_Thread, live: ^Store_Thread, cl: ^Chat_Lay, sa: ^Scroll_Area, sel: ^Words_Selection, vp_h: f32, th: ^Theme, code_lines: []string, follow, hold, measure: bool) {
+chat_place :: proc(app: ^App_State, a: ^Agent_Thread, live: ^Store_Thread, cl: ^Chat_Lay, sa: ^Scroll_Area, sel: ^Words_Selection, vp_h: f32, th: ^Theme, follow, hold, measure: bool) {
 	c := cl.cache
 	if live != nil {
 		chat_height_cache_bind(c, live.id, len(live.messages))
@@ -215,7 +215,7 @@ chat_place :: proc(app: ^App_State, a: ^Agent_Thread, live: ^Store_Thread, cl: ^
 	}
 	arrived := live != nil && chat_images_arrived(app, live, cl, sa, sel, th)
 	if measure || arrived || sa.content_h <= 1.0 || c.laid_w != cl.w || c.laid_sm != cl.sm {
-		sa.content_h = measure_chat_content_height(app, a, live, cl.w, cl.sm, th, cl.split, code_lines, cl.reply_inset, c)
+		sa.content_h = measure_chat_content_height(app, a, live, cl.w, cl.sm, th, cl.split, cl.reply_inset, c)
 		c.laid_w, c.laid_sm = cl.w, cl.sm
 	}
 	max_off := max(0.0, sa.content_h - vp_h)

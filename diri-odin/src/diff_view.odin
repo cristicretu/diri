@@ -310,7 +310,7 @@ diff_view_set_scope :: proc(scope: Diff_Scope) {
 
 diff_agent_idx :: proc(app: ^App_State) -> int {
 	for i in 0 ..< app.agent_count {
-		if app.agents[i].kind == .Diff do return i
+		if row_kind(&app.agents[i]) == .Diff do return i
 	}
 	return -1
 }
@@ -320,7 +320,7 @@ diff_view_open :: proc(app: ^App_State, cwd: string, prefer_branch: bool) {
 	clean := strings.trim_right(strings.trim_space(cwd), "/")
 	if len(clean) == 0 do return
 	src := app.active_agent
-	if src < 0 || src >= app.agent_count || app.agents[src].kind == .Diff do return
+	if src < 0 || src >= app.agent_count || row_kind(&app.agents[src]) == .Diff do return
 	src_id := strings.clone(agent_id(&app.agents[src]), context.temp_allocator)
 	same_target := diff_view_cwd() == clean && diff_view_tid() == src_id
 	scope := same_target && g_dv.res != nil ? g_dv.scope : (prefer_branch ? Diff_Scope.Branch : Diff_Scope.Uncommitted)
@@ -332,7 +332,7 @@ diff_view_open :: proc(app: ^App_State, cwd: string, prefer_branch: bool) {
 		if di < 0 do return
 		gidx := app.agents[find_agent_idx_by_id(app, src_id)].group
 		a := &app.agents[di]
-		a^ = Agent_Thread{kind = .Diff, term_slot = -1, browser_slot = -1, note_slot = -1, group = gidx, sort_ts = diri_now_unix()}
+		a^ = Agent_Thread{data = Diff_Data{}, group = gidx, sort_ts = diri_now_unix()}
 		ws_set(a.id_buf[:], &a.id_len, DIFF_AGENT_ID)
 		ws_set(a.title_buf[:], &a.title_len, "Changes")
 	} else {
@@ -388,13 +388,13 @@ diff_prefetch_tick :: proc(app: ^App_State, is_home: bool) {
 	diff_cache_trim() // the Changes view may have closed or moved on: drop what's off screen past the budget
 	if is_home || app.active_agent < 0 || app.active_agent >= app.agent_count do return
 	a := &app.agents[app.active_agent]
-	if a.kind != .Chat && a.kind != .Terminal {
+	if row_kind(a) != .Chat && row_kind(a) != .Terminal {
 		// The Changes tab itself: refresh when its source thread's run ends.
-		if a.kind == .Diff do diff_view_track_source(app)
+		if row_kind(a) == .Diff do diff_view_track_source(app)
 		return
 	}
 	id := agent_id(a)
-	msgs, running := a.msg_count, false
+	msgs, running := len(row_offline_msgs(a)), false
 	if st := app_store_thread_for_agent(app, app.active_agent); st != nil {
 		msgs, running = len(st.messages), thread_working(st)
 	}

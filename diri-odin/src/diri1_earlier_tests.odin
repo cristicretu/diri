@@ -156,11 +156,11 @@ test_d1_session_on_an_unusable_host_says_so :: proc(t: ^testing.T) {
 		testing.expect(t, !remote_agent_is(r), "no connection is tried")
 		l, project, ok := d1_launch_from_meta(dterm_row_meta(a, r))
 		testing.expect(t, ok, "the launch is recorded")
-		p, use := d1_launch_plan(r.term_agent, string(r.term_resume_buf[:r.term_resume_len]), "/w/app", project, &l, TEST_TMP, "/bin/zsh")
+		p, use := d1_launch_plan(row_terminal(r).agent, row_resume_id(r), "/w/app", project, &l, TEST_TMP, "/bin/zsh")
 		testing.expect(t, use && !p.runs && p.agent == .Shell, "a shell, not the agent")
 		testing.expect_value(t, p.cwd, TEST_TMP)
 		testing.expectf(t, strings.contains(p.note, "Diri can't connect to its address: "), "%s", p.note)
-		claude := r.term_agent == .Claude
+		claude := row_term_agent(r) == .Claude
 		testing.expect_value(t, strings.contains(p.note, "-oProxyCommand=x box"), claude)
 		testing.expect_value(t, strings.contains(p.note, fmt.tprintf("On that machine, run: cd /w/app && claude --resume %s", de_id(1))), claude)
 	}
@@ -192,13 +192,13 @@ test_d1_row_is_a_full_session :: proc(t: ^testing.T) {
 	if !testing.expect(t, top >= 0 && kid >= 0) do return
 	id := agent_id(&a.agents[top])
 	testing.expect(t, term_row_is_dterm_id(id) && term_id_is_terminal(id), id)
-	testing.expect_value(t, string(a.agents[top].d1_sid_buf[:a.agents[top].d1_sid_len]), "s-top")
+	testing.expect_value(t, row_d1_sid(&a.agents[top]), "s-top")
 	parent := d1_parent_from_meta(dterm_row_meta(a, &a.agents[kid]))
 	defer delete(parent)
 	testing.expect_value(t, parent, id)
 
 	i := a.agent_count // the chat it opened
-	a.agents[i] = Agent_Thread{kind = .Chat, group = a.agents[top].group, term_slot = -1, browser_slot = -1, note_slot = -1, sort_ts = 6}
+	a.agents[i] = Agent_Thread{group = a.agents[top].group, sort_ts = 6}
 	a.agents[i].id_len = copy(a.agents[i].id_buf[:], "t-1")
 	a.agents[i].parent_id_len = copy(a.agents[i].parent_id_buf[:], id)
 	a.agent_count += 1

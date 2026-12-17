@@ -472,7 +472,7 @@ bench_open :: proc(state_path, rounds_s: string) -> int {
 		defer delete(ms)
 		worst, worst_ai := 0.0, 0
 		for ai in 0 ..< g_app.agent_count {
-			if g_app.agents[ai].kind != .Chat do continue
+			if row_kind(&g_app.agents[ai]) != .Chat do continue
 			select_agent(&g_app, ai)
 			d, _ := bench_frame(nil)
 			append(&ms, d)
@@ -586,7 +586,7 @@ bench_firstword :: proc(state_path, sock: string) -> int {
 		done := false
 		for !done {
 			if time.duration_seconds(time.tick_since(t0)) > 30 { timeouts += 1; break }
-			fds := [1]i32{g_app.client.fd}
+			fds := [1]i32{g_app.client.fd.? or_else -1}
 			ready := [1]u8{0}
 			_ = diri_fd_poll(raw_data(fds[:]), 1, 5, raw_data(ready[:]))
 			_, _ = bench_frame(nil) // app_frame drains the socket itself
@@ -709,7 +709,7 @@ bench_cat :: proc(state_path, file: string) -> int {
 	ts := term_session_create(160, 50, g_app.dark_mode) // Diri 1.0's catbench size
 	g_app.terms[slot] = ts
 	a := &g_app.agents[idx]
-	a^ = Agent_Thread{kind = .Terminal, term_slot = slot, browser_slot = -1, note_slot = -1, term_agent = .Shell, group = -1}
+	a^ = Agent_Thread{data = Terminal_Data{slot = slot}, group = -1}
 	id := fmt.bprintf(a.id_buf[:], "term-bench")
 	a.id_len = len(id)
 	select_agent(&g_app, idx)
@@ -817,7 +817,7 @@ bench_cat_daemon :: proc(state_path, file: string) -> int {
 	if slot < 0 || idx < 0 do return 1
 	ts := term_session_create(160, 50, g_app.dark_mode)
 	a := &g_app.agents[idx]
-	a^ = Agent_Thread{kind = .Terminal, term_slot = slot, browser_slot = -1, note_slot = -1, term_agent = .Shell, group = -1}
+	a^ = Agent_Thread{data = Terminal_Data{slot = slot}, group = -1}
 	id := fmt.bprintf(a.id_buf[:], "term-bench")
 	a.id_len = len(id)
 
@@ -916,7 +916,7 @@ bench_working :: proc(state_path: string) -> int {
 	set_running :: proc() {
 		for ai in 0 ..< g_app.agent_count {
 			id := agent_id(&g_app.agents[ai])
-			if id == "t-bench-10" || id == "t-bench-11" do g_app.agents[ai].is_thinking = true
+			if id == "t-bench-10" || id == "t-bench-11" do g_app.agents[ai].turn = .Working
 		}
 	}
 	for host in ([?]bool{false, true}) {
@@ -993,7 +993,7 @@ bench_canvas_term :: proc(group: int, title: string, out: string) {
 	g_app.terms[slot] = ts
 	term_feed(ts, transmute([]u8)out)
 	a := &g_app.agents[idx]
-	a^ = Agent_Thread{kind = .Terminal, term_slot = slot, browser_slot = -1, note_slot = -1, term_agent = .Shell, group = group}
+	a^ = Agent_Thread{data = Terminal_Data{slot = slot}, group = group}
 	a.id_len = len(fmt.bprintf(a.id_buf[:], "term-canvas-%d", slot))
 	a.title_len = copy(a.title_buf[:], title)
 	a.named = true
@@ -1038,7 +1038,7 @@ bench_canvas_setup :: proc() {
 		if a := bench_canvas_agent(id); a != nil do a.needs_attention = true
 	}
 	for id in ([]string{"t-bench-104", "t-bench-118", "t-bench-140"}) {
-		if a := bench_canvas_agent(id); a != nil do a.has_reply = true
+		if a := bench_canvas_agent(id); a != nil do a.unread = .Reply
 	}
 	g_app.sbg.valid = false
 	_ = bench_select_thread("t-bench-100")
@@ -1061,7 +1061,7 @@ bench_canvas_sweep :: proc(state_path: string) -> int {
 	vp := g_canvas.fr.vp
 	zs := [?]f32{1.0, 0.7, 0.5, 0.36, 0.28, 0.23, 0.21, 0.19, 0.17, 0.14, 0.11, 0.08}
 	for z, i in zs {
-		g_canvas.anim = false
+		g_canvas.mode = nil
 		g_canvas.cam = canvas_cam_centered(r.x + r.w * 0.5, r.y + r.h * 0.5, z, vp)
 		_, _ = bench_frame(nil)
 		bench_canvas_shot(prefix, fmt.tprintf("sweep-%02d", i))

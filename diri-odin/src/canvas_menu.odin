@@ -140,26 +140,25 @@ targets :: proc(app: ^App_State, out: []Sbsel_Id) -> int {
 
 // ── Pointer ──────────────────────────────────────────────────────────────────
 
-canvas_menu_press :: proc(app: ^App_State, mods: u32) {
+canvas_menu_press :: proc(app: ^App_State, press: Canvas_Press, mods: u32) {
 	c := &g_canvas
 	g_press_shift = mods & MOD_SHIFT != 0
 	c.quiet = false
 	c.key_focus = false
-	if g_press_shift && c.press_tile < 0 && c.press_isle < 0 {
-		c.lasso = true
-		c.lasso_r = Rect{c.press_x, c.press_y, 0, 0}
+	if g_press_shift && press.on == nil {
+		c.pointer = Canvas_Lasso{x = press.x, y = press.y}
 		for i in 0 ..< c.n do g_lasso_base[i] = canvas_tile_selected(app, i)
 	}
 }
 
 // While a rectangle is drawn: every tile it touches joins what was selected before it started.
-canvas_lasso_move :: proc(app: ^App_State, x, y: f32) {
+canvas_lasso_move :: proc(app: ^App_State, l: ^Canvas_Lasso, x, y: f32) {
 	c := &g_canvas
-	x0, y0 := min(c.press_x, x), min(c.press_y, y)
-	c.lasso_r = Rect{x0, y0, abs(x - c.press_x), abs(y - c.press_y)}
+	r := Rect{min(l.x, x), min(l.y, y), abs(x - l.x), abs(y - l.y)}
+	l.r = r
 	for i in 0 ..< c.n {
 		sr := canvas_rect_w2s(c.cam, c.fr.vp, c.tiles[i].r)
-		hit := rect_intersect(sr, c.lasso_r)
+		hit := rect_intersect(sr, r)
 		on := g_lasso_base[i] || (hit.w > 0 && hit.h > 0)
 		if on != canvas_tile_selected(app, i) do canvas_select_tile(app, i, on)
 	}
@@ -167,11 +166,6 @@ canvas_lasso_move :: proc(app: ^App_State, x, y: f32) {
 
 // A press released in place. Returns true when it was a selection click (nothing to open).
 canvas_menu_click :: proc(app: ^App_State, t: int) -> bool {
-	c := &g_canvas
-	if c.lasso {
-		c.lasso = false
-		return true
-	}
 	if g_press_shift {
 		if t >= 0 {
 			canvas_select_tile(app, t, !canvas_tile_selected(app, t))
@@ -183,7 +177,10 @@ canvas_menu_click :: proc(app: ^App_State, t: int) -> bool {
 	return false
 }
 
-canvas_lasso_end :: proc() {g_canvas.lasso = false}
+canvas_lassoing :: proc() -> bool {
+	_, lassoing := g_canvas.pointer.(Canvas_Lasso)
+	return lassoing
+}
 
 // Moving a selected tile moves the selection.
 canvas_drag_moves_selection :: proc(app: ^App_State, t: int) -> bool {
@@ -242,7 +239,7 @@ isle_done :: proc(app: ^App_State, g: int, out: []Sbsel_Id) -> int {
 		ai := int(c.tiles[i].agent)
 		a := &app.agents[ai]
 		st := resolve_agent_status(a)
-		if a.is_thinking || (st != .Idle && st != .Completed) || sbg_is_settled(app, ai) do continue
+		if row_working(a) || (st != .Idle && st != .Completed) || sbg_is_settled(app, ai) do continue
 		sbsel_id_set(&out[n], agent_id(a))
 		n += 1
 	}
@@ -395,11 +392,12 @@ canvas_still_moving :: proc() -> bool {return g_canvas.nghost > 0 || g_links.gro
 
 // The lasso's rectangle, over the tiles.
 canvas_draw_lasso :: proc(dl: ^Draw_List, th: ^Theme) {
-	c := &g_canvas
-	if !c.lasso || c.lasso_r.w < 1 && c.lasso_r.h < 1 do return
+	l, lassoing := g_canvas.pointer.(Canvas_Lasso)
+	r, drawn := l.r.?
+	if !lassoing || !drawn || r.w < 1 && r.h < 1 do return
 	fill := th.focus_ring
 	fill[3] *= 0.08
 	edge := th.focus_ring
 	edge[3] *= 0.6
-	draw_rect(dl, c.lasso_r, fill, 2, edge, 1)
+	draw_rect(dl, r, fill, 2, edge, 1)
 }

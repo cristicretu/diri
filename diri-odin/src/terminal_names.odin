@@ -459,7 +459,7 @@ term_label_compose :: proc(p: ^Term_Prog, title, cwd, home: string) -> string {
 		t := term_title_clean(title)
 		if len(t) > 0 && !title_is_agent_name(t, p.agent) do return t
 		d := term_cwd_short(cwd, home)
-		if tui_agent_logo_id(p.agent) >= 0 && len(d) > 0 do return d
+		if tui_agent_logo_id(p.agent) != .None && len(d) > 0 do return d
 		if len(d) == 0 do return term_prog_name(p)
 		return strings.concatenate({term_prog_name(p), " · ", d}, context.temp_allocator)
 	}
@@ -771,7 +771,7 @@ term_row_label :: proc(a: ^Agent_Thread, ts: ^Term_Session) -> (lbl: string) {
 			p.agent = ts.agent_kind
 		}
 		lbl = term_label_compose(&p, term_fg_title(ts), cwd, term_home_dir())
-		a.term_icon = u8(p.icon)
+		if td := row_terminal(a); td != nil do td.icon = u8(p.icon)
 	} else {
 		// Not inspected yet (fresh spawn): agent title if it set one, else keep the restored label.
 		lbl = term_title_clean(term_osc_title(ts))
@@ -883,11 +883,13 @@ term_app_icon_uv :: proc(bundle: string) -> (uv: [4]f32, ok: bool) {
 // Sidebar row icon for a terminal: agent logo, app icon, program glyph, else the terminal glyph.
 term_row_draw_icon :: proc(dl: ^Draw_List, app: ^App_State, idx: int, cx, cy: f32, col: Color, row_a: f32, th: ^Theme) {
 	a := &app.agents[idx]
-	if lid := tui_agent_logo_id(a.term_agent); lid >= 0 {
+	td := row_terminal(a)
+	if td == nil do return
+	if lid := tui_agent_logo_id(td.agent); lid != .None {
 		draw_agent_logo(dl, lid, cx, cy, 12.5, tn_dim(agent_logo_tint(lid, th), row_a))
 		return
 	}
-	icon := Term_Prog_Icon(a.term_icon) if int(a.term_icon) < len(Term_Prog_Icon) else .Terminal
+	icon := Term_Prog_Icon(td.icon) if int(td.icon) < len(Term_Prog_Icon) else .Terminal
 	if icon == .App {
 		if ts := app_term_for_agent(app, idx); ts != nil && ts.tn.valid {
 			p := &ts.tn.prog

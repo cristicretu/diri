@@ -61,7 +61,7 @@ update_wave_frame_begin :: proc(events: []Event) {
 update_wave_frame_end :: proc(app: ^App_State, quad_count: ^i32, w, h: f32) {
 	if !g_uw.waiting do return
 	quad_count^ = 0
-	ready := g_uw_ready || (app.client.connected && app.layout_store.restored && app.client.terms_version > 0)
+	ready := g_uw_ready || (daemon_client_connected(&app.client) && app.layout_store.restored && app.client.terms_version > 0)
 	if !ready && g_uw.waited < UW_WAIT_MAX {
 		diri_os_request_render_after(f64(min(UW_WAIT_MAX - g_uw.waited, 0.1)) * 1000 + 1)
 		return

@@ -306,12 +306,8 @@ thread_subagents_live :: proc(th: ^Store_Thread, mi: int) -> bool {
 // ── Sending ──────────────────────────────────────────────────────────────────
 
 // The setting behind a plain Enter, or what the sender asked for.
-send_wants_steer :: proc(d: ^Daemon, mode: string) -> bool {
-	switch mode {
-	case "queue": return false
-	case "steer": return true
-	}
-	return d.state.prefs.followup_mode == .Steer
+send_wants_steer :: proc(d: ^Daemon, mode: Maybe(Followup_Mode) = nil) -> bool {
+	return (mode.? or_else d.state.prefs.followup_mode) == .Steer
 }
 
 // The one way a message for an existing thread leaves. `steer`: don't wait for the turn to end.
@@ -557,8 +553,7 @@ live_settle :: proc(d: ^Daemon, job: ^Daemon_Job, next_is_new: bool) {
 	l.fresh = l.fresh || next_is_new
 	th.running = false
 	th.updated_at = diri_now_unix()
-	delete(th.last_provider)
-	th.last_provider = strings.clone(provider_name(job.provider))
+	th.last_provider = job.provider
 	if job.codex == nil && job.acp == nil do daemon_usage_on_job_finish(d, th, job.provider)
 	journal_daemon_turn_end(d, th, job)
 	// The reply is finished even though the process goes on: its parent gets it now, not when the

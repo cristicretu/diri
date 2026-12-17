@@ -73,11 +73,9 @@ home_send_test_run :: proc(t: ^testing.T) {
 	flags := posix.fcntl(fds[1], .GETFL)
 	posix.fcntl(fds[1], .SETFL, flags | i32(posix.O_Flags{.NONBLOCK}))
 	g_app.client.fd = i32(fds[1])
-	g_app.client.connected = true
 	g_app.client.has_state = true
 	defer {
-		g_app.client.connected = false
-		g_app.client.fd = -1
+		g_app.client.fd = nil
 		posix.close(fds[0])
 		posix.close(fds[1])
 	}

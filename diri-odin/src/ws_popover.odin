@@ -71,11 +71,11 @@ ws_pop_build :: proc(app: ^App_State, x, y: f32, link_vis, link_total: int) -> (
 	wi := &app.ws_inspect
 	p.host = remote_agent_host(a)
 	p.cwd = active_session_cwd(app)
-	if (a.kind == .Chat || a.kind == .Terminal) && wi.cwd_len > 0 && !wi.pr_only && len(p.host) == 0 {
+	if (row_kind(a) == .Chat || row_kind(a) == .Terminal) && wi.cwd_len > 0 && !wi.pr_only && len(p.host) == 0 {
 		p.cwd = string(wi.cwd_buf[:wi.cwd_len]) // the thread's own worktree (pr_tracking.odin)
 	}
 	p.link_vis, p.link_total = link_vis, link_total
-	p.plan = ws_pop_plan(a.kind, p.host, p.cwd, wi.is_git_repo, wi.editor_app_len > 0 || wi.editor_id_len > 0, link_vis)
+	p.plan = ws_pop_plan(row_kind(a), p.host, p.cwd, wi.is_git_repo, wi.editor_app_len > 0 || wi.editor_id_len > 0, link_vis)
 
 	cy := y + 6.0
 	section :: proc(p: ^Ws_Pop, cy: ^f32, top: f32) {
@@ -192,14 +192,13 @@ ws_pop_draw :: proc(dl: ^Draw_List, app: ^App_State, p: ^Ws_Pop, pr: Rect, arts:
 		if pr_h > 0 {
 			r := Rect{x + 8, ry, pr.w - 16, 46}
 			if rect_contains(r, mx, my) do draw_rect(dl, r, th.hover_fill, 8.0)
-			pst := string(wi.pr_state_buf[:wi.pr_state_len])
-			draw_agent_logo(dl, 7, r.x + 14, r.y + 14, 13.0, agent_logo_tint(7, th))
+			draw_agent_logo(dl, .GitHub, r.x + 14, r.y + 14, 13.0, agent_logo_tint(.GitHub, th))
 			nbuf: [160]u8
 			pr_ttl := fmt.bprintf(nbuf[:], "#%d  %s", wi.pr_number, string(wi.pr_title_buf[:wi.pr_title_len]))
 			draw_text_ellipsized(dl, pr_ttl, r.x + 28, Rect{r.x, r.y + 2, r.w, 22}, r.w - 36, 12.0, th.text, .Regular)
 			sub_r := Rect{r.x + 28, r.y + 22, r.w - 36, 20}
-			sl := ws_pr_state_label(pst)
-			draw_text_ellipsized(dl, sl, sub_r.x, sub_r, 60, 11.0, ws_pr_state_color(pst, th), .Regular)
+			sl := ws_pr_state_label(wi.pr_state)
+			draw_text_ellipsized(dl, sl, sub_r.x, sub_r, 60, 11.0, ws_pr_state_color(wi.pr_state, th), .Regular)
 			cx := sub_r.x + measure_text(sl, 11.0, .Regular) + 10.0
 			xbuf: [64]u8
 			x_lbl, x_col := prt_pr_extra(wi, th, xbuf[:]) // review decision + mergeable
@@ -297,7 +296,7 @@ ws_pop_draw :: proc(dl: ^Draw_List, app: ^App_State, p: ^Ws_Pop, pr: Rect, arts:
 			ahov := rect_contains(ar, mx, my)
 			if ahov do draw_rect(dl, ar, th.hover_fill, 7.0)
 			lid := artifact_brand_logo_id(art)
-			if lid >= 7 {
+			if lid != .None {
 				draw_agent_logo(dl, lid, ar.x + 14, ar.y + 13, 13.0, agent_logo_tint(lid, th))
 			} else if art.kind == .Preview {
 				draw_browser_icon(dl, ar.x + 14, ar.y + 13, th.status_active, 12.5)
@@ -310,10 +309,9 @@ ws_pop_draw :: proc(dl: ^Draw_List, app: ^App_State, p: ^Ws_Pop, pr: Rect, arts:
 				if pm := pr_meta_find(artifact_url(art)); pm != nil && pm.ok {
 					lb: [180]u8
 					lbl = fmt.bprintf(lb[:], "#%d  %s", pm.number, pr_meta_title(pm))
-					st := pr_meta_state(pm)
-					sl := ws_pr_state_label(st)
+					sl := ws_pr_state_label(pm.state)
 					state_w = measure_text(sl, 11.0, .Regular) + 10.0
-					draw_text_right(dl, sl, ar, 8.0, 11.0, ws_pr_state_color(st, th), .Regular)
+					draw_text_right(dl, sl, ar, 8.0, 11.0, ws_pr_state_color(pm.state, th), .Regular)
 				}
 			}
 			draw_text_ellipsized(dl, lbl, ar.x + 28, ar, ar.w - 36 - state_w, 12.0, ahov ? th.text : th.text_secondary, .Regular)
@@ -406,7 +404,7 @@ test_ws_pop_layout_hides_empty_sections :: proc(t: ^testing.T) {
 	app := new(App_State)
 	defer free(app)
 	app.agent_count = 1
-	app.agents[0] = Agent_Thread{kind = .Chat, group = 0, id_len = 2, term_slot = -1, browser_slot = -1, note_slot = -1}
+	app.agents[0] = Agent_Thread{group = 0, id_len = 2}
 	copy(app.agents[0].id_buf[:], "t0")
 	app.group_count = 1
 	app.groups[0] = Sidebar_Group{path_len = 5}

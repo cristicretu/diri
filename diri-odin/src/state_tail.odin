@@ -293,7 +293,7 @@ client_history_apply :: proc(c: ^Daemon_Client, obj: json.Object) -> bool {
 
 // Asks for the next page, one at a time, chats on screen first.
 client_history_request :: proc(c: ^Daemon_Client) {
-	if c.history_busy || c.history_stuck || !c.connected do return
+	if c.history_busy || c.history_stuck || !daemon_client_connected(c) do return
 	next: ^Store_Thread
 	for &th in c.state.threads {
 		if th.load_from <= 0 do continue

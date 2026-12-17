@@ -210,10 +210,7 @@ draw_browser_favicon :: proc(dl: ^Draw_List, bt: ^Browser_Tab_State, cx, cy: f32
 
 // Same, for a Browser agent (sidebar row, split pill, pane header).
 draw_browser_agent_icon :: proc(dl: ^Draw_List, app: ^App_State, a: ^Agent_Thread, cx, cy: f32, globe_color: Color, size_pt: f32 = 14.0) {
-	bt: ^Browser_Tab_State
-	if app != nil && a != nil && a.kind == .Browser && a.browser_slot >= 0 && a.browser_slot < MAX_BROWSER_SESSIONS && app.browser_used[a.browser_slot] {
-		bt = &app.browsers[a.browser_slot]
-	}
+	bt := app != nil && a != nil ? row_browser(app, a) : nil
 	draw_browser_favicon(dl, bt, cx, cy, globe_color, size_pt)
 }
 
