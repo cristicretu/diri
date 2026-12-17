@@ -307,7 +307,7 @@ final class SidebarController: UIViewController, UICollectionViewDelegate {
     }
 
     private func swipe(_ path: IndexPath) -> UISwipeActionsConfiguration? {
-        guard let session = session(at: path), session.surface != nil else { return nil }
+        guard let session = session(at: path), session.origin == .odin else { return nil }
         let settled = session.settled == true
         let action = UIContextualAction(style: .normal, title: nil) { [weak self] _, _, done in
             done(true)
@@ -344,11 +344,11 @@ final class SidebarController: UIViewController, UICollectionViewDelegate {
     func rowMenu(_ session: SessionRecord, presenter: UIViewController? = nil) -> UIMenu {
         var elements: [UIMenuElement] = []
         let target = presenter ?? self
-        if session.surface == "chat", session.attention == .working || session.attention == .needsInput {
+        if session.isOdinChat, session.attention == .working || session.attention == .needsInput {
             elements.append(UIAction(title: "Stop") { [weak self] _ in Haptics.play(.stop); self?.run { try await $0.stop(session.id) } })
         }
         if model.liveFeatures.contains("triage") {
-            if session.surface == "chat" {
+            if session.isOdinChat {
                 elements.append(UIAction(title: session.pinned ? "Unpin" : "Pin", image: OdinIcon.pin.image(14)) { [weak self] _ in
                     Haptics.play(.pick)
                     self?.run { try await $0.pin(session.id, !session.pinned) }
@@ -358,7 +358,7 @@ final class SidebarController: UIViewController, UICollectionViewDelegate {
                     promptRename(session, on: target ?? self)
                 })
             }
-            if session.surface != nil {
+            if session.origin == .odin {
                 if session.isSnoozed {
                     elements.append(UIAction(title: "Wake up", image: OdinIcon.alarm.image(14)) { [weak self] _ in
                         Haptics.play(.light)
@@ -380,7 +380,7 @@ final class SidebarController: UIViewController, UICollectionViewDelegate {
                 }
             }
         }
-        if session.surface != nil {
+        if session.origin == .odin {
             let settled = session.settled == true
             elements.append(UIAction(title: settled ? "Move back to list" : "Settle") { [weak self] _ in self?.settle(session, !settled) })
         }

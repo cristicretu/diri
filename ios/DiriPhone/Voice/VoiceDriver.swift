@@ -472,7 +472,7 @@ enum VoiceText {
             if let detail = approval.detail, !detail.isEmpty { text += ": " + clip(detail, to: 160) }
             return VoiceMode.Prompt(purpose: .approval(approval.id), text: "\(agent) asks to \(lowerFirst(text)). Say allow or deny.")
         }
-        if let ask = session.ask, !ask.questions.isEmpty {
+        if let ask = session.ask, !ask.isTerminalMenu, !ask.questions.isEmpty {
             let spoken = ask.questions.map { question in
                 let labels = question.options.map(\.label)
                 return labels.isEmpty ? question.question : question.question + " " + list(labels) + "."
