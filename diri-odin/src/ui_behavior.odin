@@ -32,6 +32,15 @@ Overlay_Layer :: struct {
 	trap_focus:       bool,
 	roving_count:     i32,
 	roving_index:     i32,
+	cmd_page:         Cmd_Page, // ⌘K only. It lives and dies with the open palette.
+}
+
+// What ⌘K lists. It opens on Root; Esc or an empty Backspace goes back there.
+Cmd_Page :: enum u8 {
+	Root,
+	Folders, // folder_palette.odin
+	Hosts,   // remote_ui.odin
+	Agents,  // agent_palette.odin
 }
 
 Behavior_Outcome :: enum {
@@ -61,6 +70,18 @@ behavior_is_open :: proc(b: ^Behavior_State, id: Widget_Id) -> bool {
 		if b.overlays[i].id == id do return true
 	}
 	return false
+}
+
+// The page ⌘K shows; ok is false while it is closed.
+cmd_page :: proc(b: ^Behavior_State) -> (page: Cmd_Page, ok: bool) #optional_ok {
+	for i in 0 ..< b.overlay_count do if b.overlays[i].id == ID_CMD_MENU do return b.overlays[i].cmd_page, true
+	return .Root, false
+}
+
+// Turns the open palette to `page`, at its first row.
+cmd_page_set :: proc(b: ^Behavior_State, page: Cmd_Page) {
+	for i in 0 ..< b.overlay_count do if b.overlays[i].id == ID_CMD_MENU do b.overlays[i].cmd_page = page
+	behavior_set_roving_index(b, ID_CMD_MENU, 0)
 }
 
 // Opens an overlay with automatic Focus_Scope handoff:

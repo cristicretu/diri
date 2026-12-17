@@ -313,7 +313,6 @@ remote_parse_tailscale :: proc(data: []u8, out: ^[dynamic]Remote_Cand, allocator
 }
 
 Remote_Ui :: struct {
-	active:      bool,
 	cands:       [dynamic]Remote_Cand, // heap; replaced by the discovery job
 	loading:     bool,
 	rows:        [48]Remote_Ui_Row,
@@ -393,13 +392,11 @@ discover_done :: proc "c" (p: rawptr) {
 }
 
 remote_palette_active :: proc(app: ^App_State) -> bool {
-	if g_rui.active && !behavior_is_open(&app.beh, ID_CMD_MENU) do g_rui.active = false
-	return g_rui.active
+	return cmd_page(&app.beh) == .Hosts
 }
 
 // Opens ⌘K on the hosts page (or switches an open palette to it).
 remote_palette_enter :: proc(app: ^App_State) {
-	g_rui.active = true
 	field_clear(&app.cmd_field)
 	g_cmd_layout.scroll = 0
 	app.beh.focus_visible = true
@@ -412,7 +409,7 @@ remote_palette_enter :: proc(app: ^App_State) {
 	}
 	if behavior_is_open(&app.beh, ID_CMD_MENU) {
 		app.beh.focused_id = ID_CMD_INPUT
-		behavior_set_roving_index(&app.beh, ID_CMD_MENU, 0)
+		cmd_page_set(&app.beh, .Hosts)
 		return
 	}
 	for app.beh.overlay_count > 0 do behavior_dismiss_top(&app.beh)
@@ -420,17 +417,16 @@ remote_palette_enter :: proc(app: ^App_State) {
 		id = ID_CMD_MENU, kind = .Modal,
 		bounds = g_rui.cmd_r, trigger_id = ID_CMD_TRIG,
 		initial_focus_id = ID_CMD_INPUT,
-		roving_count = 1, roving_index = 0,
+		roving_count = 1, roving_index = 0, cmd_page = .Hosts,
 	}) {
 		trigger_overlay_entrance(app)
 	}
 }
 
 remote_palette_leave :: proc(app: ^App_State) {
-	g_rui.active = false
 	field_clear(&app.cmd_field)
 	g_cmd_layout.scroll = 0
-	behavior_set_roving_index(&app.beh, ID_CMD_MENU, 0)
+	cmd_page_set(&app.beh, .Root)
 }
 
 remote_palette_handle_key :: proc(app: ^App_State, ev: Event) -> bool {
@@ -526,7 +522,6 @@ remote_palette_execute :: proc(app: ^App_State, entry: Cmd_Entry) {
 		// An added host: start a shell there in the current project and close the palette.
 		if row.idx < 0 || row.idx >= len(g_remote.hosts) do return
 		for app.beh.overlay_count > 0 do behavior_dismiss_top(&app.beh)
-		g_rui.active = false
 		draft := split_focused_draft(app) // chosen from a ⌘D pane: the shell fills that pane
 		if remote_spawn(app, row.idx, .Shell, remote_current_group(app)) >= 0 && draft != 0 do split_draft_after_launch(app, draft, false)
 	case .Cand:

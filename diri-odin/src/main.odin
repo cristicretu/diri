@@ -358,7 +358,6 @@ App_State :: struct {
 	nav_hist:           Sidebar_Nav_History, // sidebar_nav.odin: session visit history + header press state
 	archived_expanded:  bool,         // Collapsible "Archived" section at bottom of sidebar
 	size_tier:          Size_Tier,    // Default (36pt) or Compact (28pt)
-	assistant_mode:     int,          // 0 = Auto, 1 = Fast, 2 = Deep
 	new_chat_group:     int,
 	home_prewarm_tid:   [64]u8,  // standby Claude thread id for active Home draft (daemon_prewarm.odin)
 	home_prewarm_tlen:  int,
@@ -3191,9 +3190,12 @@ execute_ctx_action :: proc(app: ^App_State, act: Ctx_Action, arg := 0) {
 }
 
 build_command_entries :: proc(app: ^App_State, query: string, out: ^[48]Cmd_Entry) -> int {
-	if agents_page_active(app) do return agents_page_entries(app, query, out)
-	if remote_palette_active(app) do return remote_palette_entries(app, query, out)
-	if folder_palette_active(app) do return folder_palette_entries(app, query, out)
+	switch cmd_page(&app.beh) {
+	case .Agents:  return agents_page_entries(app, query, out)
+	case .Hosts:   return remote_palette_entries(app, query, out)
+	case .Folders: return folder_palette_entries(app, query, out)
+	case .Root:
+	}
 	n := 0
 	actions := [13]struct {
 		kind: Cmd_Item_Kind,
