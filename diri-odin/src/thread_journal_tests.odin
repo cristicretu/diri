@@ -1029,3 +1029,38 @@ test_journal_popped_followup_without_turn_record_is_kept :: proc(t: ^testing.T) 
 	for &m in nth.messages do if m.jid == "m-b" do count += 1
 	testing.expect_value(t, count, 1)
 }
+
+// state.json is older than the journal (a failed save, an older copy restored): a turn that only the
+// journal holds proves nothing about the queue, so a follow-up that was still waiting comes back.
+@(test)
+test_journal_stale_snapshot_keeps_waiting_followup :: proc(t: ^testing.T) {
+	defer free_all(context.temp_allocator)
+	M :: "claude-opus-5-5"
+	dir := jt_dir("stalesnap")
+	defer os.remove_all(dir)
+	first := journal_user_line({tid = "t-s", jid = "m-2", text = "first follow-up", model = M, group_idx = -1, ts = 20})
+	waiting := journal_user_line({tid = "t-s", jid = "m-3", text = "still waiting", model = M, group_idx = -1, ts = 21})
+	lines := []string{
+		journal_user_line({tid = "t-s", jid = "m-1", text = "start", model = M, group_idx = -1, turn = true, ts = 10}),
+		first, first, waiting, waiting,
+		journal_end_line("t-s", "m-1.a", "", 3, false),
+		journal_user_line({tid = "t-s", jid = "m-2", text = "first follow-up", model = M, group_idx = -1, turn = true, ts = 30}),
+	}
+	data := strings.concatenate({strings.join(lines, "\n", context.temp_allocator), "\n"}, context.temp_allocator)
+	_ = os.write_entire_file(fmt.tprintf("%s/%s", dir, JOURNAL_THREADS_FILE), transmute([]u8)data)
+	st: Store_State
+	store_state_init(&st)
+	defer store_state_destroy(&st)
+	th := Store_Thread{id = strings.clone("t-s"), model_id = strings.clone(M), group_idx = -1}
+	append(&th.messages, Store_Message{from_user = true, text = strings.clone("start"), jid = strings.clone("m-1")})
+	append(&th.messages, Store_Message{text = strings.clone("ok"), jid = strings.clone("m-1.a"), worked_secs = 3})
+	append(&st.threads, th)
+	jr: Journal_Replay
+	journal_load(&jr, dir, true)
+	defer journal_replay_destroy(&jr)
+	res := journal_apply(&jr, &st, make(map[string]bool, context.temp_allocator))
+	testing.expect_value(t, len(res.taken_back), 0)
+	got := 0
+	for &m in st.threads[0].messages do if m.jid == "m-3" do got += 1
+	testing.expect_value(t, got, 1)
+}

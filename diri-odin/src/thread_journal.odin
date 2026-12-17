@@ -1116,7 +1116,6 @@ jr_drop_saved_ghosts :: proc(jr: ^Journal_Replay, st: ^Store_State, tid: string,
 	}
 	resize(&th.messages, cut)
 	for &c in st.threads do if c.parent_id == th.id do c.parent_synced_msg_count = min(c.parent_synced_msg_count, cut)
-	res.changed = true
 }
 
 // Merges the journal into a loaded snapshot. Idempotent: messages already present (by jid) are
@@ -1125,6 +1124,8 @@ journal_apply :: proc(jr: ^Journal_Replay, st: ^Store_State, running: map[string
 	res.interrupted = make([dynamic]Journal_Interrupted, context.temp_allocator)
 	res.taken_back = make([dynamic]Journal_Interrupted, context.temp_allocator)
 	added := make([dynamic]Store_Thread, 0, 4, context.temp_allocator)
+	// Before the merge: only what state.json itself holds proves a removal, not turns replayed below.
+	for jt in jr.threads do if !running[jt.id] do jr_drop_saved_ghosts(jr, st, jt.id, &res)
 	for jt in jr.threads {
 		if jt.dropped || len(jt.msgs) == 0 do continue
 		ti := store_find_thread(st, jt.id)
@@ -1136,6 +1137,7 @@ journal_apply :: proc(jr: ^Journal_Replay, st: ^Store_State, running: map[string
 			res.changed = true
 		} else {
 			th := &st.threads[ti]
+			saved := len(th.messages)
 			for m in jt.msgs {
 				mi := journal_find_msg(th, m.jid)
 				if mi >= 0 {
@@ -1160,7 +1162,7 @@ journal_apply :: proc(jr: ^Journal_Replay, st: ^Store_State, running: map[string
 				}
 				queued := false
 				for &q in th.queued do if q.jid == m.jid do queued = true
-				if queued || jr_taken_back(jr, th.messages[:], m) do continue
+				if queued || jr_taken_back(jr, th.messages[:saved], m) do continue
 				// A user message whose reply never started is still the person's words: keep it.
 				append(&th.messages, jr_store_msg(m))
 				res.msgs_added += 1
@@ -1176,7 +1178,7 @@ journal_apply :: proc(jr: ^Journal_Replay, st: ^Store_State, running: map[string
 			if res.changed do th.updated_at = max(th.updated_at, jt.updated)
 		}
 	}
-	for jt in jr.threads do if !running[jt.id] do jr_drop_saved_ghosts(jr, st, jt.id, &res)
+	if len(res.taken_back) > 0 do res.changed = true // after the merge: it would bump updated_at
 	// Oldest first, so the newest recovered session ends up on top.
 	slice.sort_by(added[:], proc(a, b: Store_Thread) -> bool { return a.updated_at < b.updated_at })
 	for th in added do inject_at(&st.threads, 0, th)
