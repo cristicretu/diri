@@ -291,11 +291,15 @@ int32_t diri_os_widths_load(const char *path);
 bool diri_os_widths_save(const char *path, int32_t min_new);
 void diri_os_run(const char *title, int32_t width, int32_t height, DiriFrameFn frame_fn);
 // font_style: 0=UI Regular, 1=UI Medium, 2=UI Semibold, 3=Mono Tabular, ..., 10=Terminal
+// origin_x: where the text will be drawn (points). Glyph x comes back relative to it, with the
+// subpixel phase taken from the absolute position, so a glyph lands on the same pixel however
+// its line is split into differently coloured runs.
 int32_t diri_os_shape_text(
     const char *utf8,
     int32_t utf8_len,
     float size_pt,
     int32_t font_style,
+    float origin_x,
     DiriShapedGlyph *out_glyphs,
     int32_t max_glyphs,
     float *out_width
