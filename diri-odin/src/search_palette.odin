@@ -380,7 +380,7 @@ search_sid_in_diri :: proc(app: ^App_State, sid: string) -> bool {
 	}
 	for i in 0 ..< app.agent_count {
 		a := &app.agents[i]
-		if a.term_resume_len > 0 && string(a.term_resume_buf[:a.term_resume_len]) == sid do return true
+		if len(row_resume_id(a)) > 0 && row_resume_id(a) == sid do return true
 	}
 	return false
 }

@@ -355,7 +355,7 @@ perf_frame_end :: proc(app: ^App_State, width, height: f32, quads: i32) {
 	if app.onboarding.active {
 		f.view = .Onboarding
 	} else if app.active_agent >= 0 && app.active_agent < app.agent_count {
-		#partial switch app.agents[app.active_agent].kind {
+		#partial switch row_kind(&app.agents[app.active_agent]) {
 		case .Terminal: f.view = .Terminal
 		case .Browser:  f.view = .Browser
 		case .Note:     f.view = .Note

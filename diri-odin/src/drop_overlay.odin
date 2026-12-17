@@ -207,7 +207,7 @@ drop_build_surfaces :: proc(app: ^App_State, s: ^Drop_Overlay, sheet: Rect, hdr_
 				drop_add_surface(s, .Chat, pr, pi, -1)
 				continue
 			}
-			#partial switch app.agents[ai].kind {
+			#partial switch row_kind(&app.agents[ai]) {
 			case .Chat:
 				drop_add_surface(s, .Composer, app.split_vis.pane_comp_rects[pi], pi, ai)
 				drop_add_surface(s, .Chat, pr, pi, ai)
@@ -225,7 +225,7 @@ drop_build_surfaces :: proc(app: ^App_State, s: ^Drop_Overlay, sheet: Rect, hdr_
 		drop_add_surface(s, .Chat, sheet, -1, -1)
 		return
 	}
-	#partial switch app.agents[ai].kind {
+	#partial switch row_kind(&app.agents[ai]) {
 	case .Chat:
 		drop_add_surface(s, .Composer, comp_r, -1, ai)
 		drop_add_surface(s, .Chat, sheet, -1, ai)

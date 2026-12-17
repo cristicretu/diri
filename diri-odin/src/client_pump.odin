@@ -65,7 +65,6 @@ test_tagged_agent_text_draws_in_its_parent :: proc(t: ^testing.T) {
 	defer free(app)
 	app.agent_count = 1
 	a := &app.agents[0]
-	a.kind, a.term_slot, a.browser_slot, a.note_slot = .Chat, -1, -1, -1
 	a.id_len = copy(a.id_buf[:], "parent")
 	app.client.has_state = true
 	append(&app.client.state.threads, Store_Thread{id = "parent"})

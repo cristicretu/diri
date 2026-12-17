@@ -22,7 +22,7 @@ test_ws_inspect_switch_during_scan_clears_last_thread :: proc(t: ^testing.T) {
 	}
 	app.agent_count, app.group_count = 2, 2
 	for i in 0 ..< 2 {
-		app.agents[i] = Agent_Thread{group = i, id_len = 2, term_slot = -1, browser_slot = -1, note_slot = -1}
+		app.agents[i] = Agent_Thread{group = i, id_len = 2}
 		app.agents[i].id_buf[0], app.agents[i].id_buf[1] = 't', u8('0' + i)
 		app.groups[i].path_len = copy(app.groups[i].path_buf[:], i == 0 ? "/w/shop" : "/w/docs")
 	}

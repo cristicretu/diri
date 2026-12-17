@@ -460,7 +460,7 @@ bench_open :: proc(state_path, rounds_s: string) -> int {
 		defer delete(ms)
 		worst, worst_ai := 0.0, 0
 		for ai in 0 ..< g_app.agent_count {
-			if g_app.agents[ai].kind != .Chat do continue
+			if row_kind(&g_app.agents[ai]) != .Chat do continue
 			select_agent(&g_app, ai)
 			d, _ := bench_frame(nil)
 			append(&ms, d)
@@ -697,7 +697,7 @@ bench_cat :: proc(state_path, file: string) -> int {
 	ts := term_session_create(160, 50, g_app.dark_mode) // Diri 1.0's catbench size
 	g_app.terms[slot] = ts
 	a := &g_app.agents[idx]
-	a^ = Agent_Thread{kind = .Terminal, term_slot = slot, browser_slot = -1, note_slot = -1, term_agent = .Shell, group = -1}
+	a^ = Agent_Thread{data = Terminal_Data{slot = slot}, group = -1}
 	id := fmt.bprintf(a.id_buf[:], "term-bench")
 	a.id_len = len(id)
 	select_agent(&g_app, idx)
@@ -805,7 +805,7 @@ bench_cat_daemon :: proc(state_path, file: string) -> int {
 	if slot < 0 || idx < 0 do return 1
 	ts := term_session_create(160, 50, g_app.dark_mode)
 	a := &g_app.agents[idx]
-	a^ = Agent_Thread{kind = .Terminal, term_slot = slot, browser_slot = -1, note_slot = -1, term_agent = .Shell, group = -1}
+	a^ = Agent_Thread{data = Terminal_Data{slot = slot}, group = -1}
 	id := fmt.bprintf(a.id_buf[:], "term-bench")
 	a.id_len = len(id)
 
@@ -981,7 +981,7 @@ bench_canvas_term :: proc(group: int, title: string, out: string) {
 	g_app.terms[slot] = ts
 	term_feed(ts, transmute([]u8)out)
 	a := &g_app.agents[idx]
-	a^ = Agent_Thread{kind = .Terminal, term_slot = slot, browser_slot = -1, note_slot = -1, term_agent = .Shell, group = group}
+	a^ = Agent_Thread{data = Terminal_Data{slot = slot}, group = group}
 	a.id_len = len(fmt.bprintf(a.id_buf[:], "term-canvas-%d", slot))
 	a.title_len = copy(a.title_buf[:], title)
 	a.named = true

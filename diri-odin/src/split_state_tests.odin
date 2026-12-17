@@ -14,7 +14,7 @@ ss_app :: proc(n: int) -> ^App_State {
 	app.group_count = 1
 	app.agent_count = n
 	for i in 0 ..< n {
-		app.agents[i] = Agent_Thread{group = 0, id_len = 2, title_len = 2, term_slot = -1, browser_slot = -1, note_slot = -1}
+		app.agents[i] = Agent_Thread{group = 0, id_len = 2, title_len = 2}
 		app.agents[i].id_buf[0] = 't'
 		app.agents[i].id_buf[1] = u8('0' + i)
 	}

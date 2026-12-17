@@ -295,20 +295,20 @@ history_collect_diri_rows :: proc(app: ^App_State, out: ^[dynamic]Hist_Row, allo
 	}
 	for i in 0 ..< app.agent_count {
 		a := &app.agents[i]
-		if a.kind != .Terminal do continue
-		if a.term_agent == .Shell && a.term_resume_len == 0 do continue
-		if a.dup_hidden do continue // dup_resume.odin
+		if row_kind(a) != .Terminal do continue
+		if row_term_agent(a) == .Shell && len(row_resume_id(a)) == 0 do continue
+		if row_dup_hidden(a) do continue // dup_resume.odin
 		r: Hist_Row
 		r.kind = .Diri_Terminal
 		r.origin = .Tui
-		r.agent = a.term_agent
+		r.agent = row_term_agent(a)
 		r.archived = a.archived
 		r.ts = a.sort_ts
 		r.key = strings.clone(agent_id(a), allocator)
-		r.sid = strings.clone(string(a.term_resume_buf[:a.term_resume_len]), allocator)
+		r.sid = strings.clone(row_resume_id(a), allocator)
 		r.title = strings.clone(agent_title(a, app.locale), allocator)
-		r.cwd = strings.clone(string(a.term_cwd_buf[:a.term_cwd_len]), allocator)
-		r.project = a.term_group_path_len > 0 ? strings.clone(string(a.term_group_path_buf[:a.term_group_path_len]), allocator) : r.cwd
+		r.cwd = strings.clone(row_cwd(a), allocator)
+		r.project = a.project_path_len > 0 ? strings.clone(string(a.project_path_buf[:a.project_path_len]), allocator) : r.cwd
 		append(out, r)
 	}
 }

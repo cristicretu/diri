@@ -437,7 +437,7 @@ sbg_fingerprint_struct :: proc(app: ^App_State) -> u64 {
 	h = fnv(h, u64(app.group_count))
 	for i in 0 ..< app.agent_count {
 		a := &app.agents[i]
-		h = fnv(h, u64(a.id_len) | u64(a.parent_id_len) << 16 | u64(a.kind) << 32)
+		h = fnv(h, u64(a.id_len) | u64(a.parent_id_len) << 16 | u64(row_kind(a)) << 32)
 		for k in 0 ..< min(a.id_len, 16) do h = fnv(h, u64(a.id_buf[k]))
 		for k in max(0, a.id_len - 8) ..< a.id_len do h = fnv(h, u64(a.id_buf[k]))
 		for k in 0 ..< a.parent_id_len do h = fnv(h, u64(a.parent_id_buf[k]))
@@ -551,7 +551,7 @@ sbg_rebuild :: proc(app: ^App_State, now: i64) {
 		run_started: i64 = 0
 		c.logo[i] = .None
 		id := agent_id(a)
-		if a.kind == .Chat && st != nil && len(id) > 0 {
+		if row_kind(a) == .Chat && st != nil && len(id) > 0 {
 			// Chat rows keep the daemon's thread order, so a moving cursor finds each in O(1).
 			found := -1
 			for k in 0 ..< len(st.threads) {
@@ -605,7 +605,7 @@ sbg_rebuild :: proc(app: ^App_State, now: i64) {
 		if hs, held := ad_held(i); held do sec = hs // archive_dissolve.odin: settled, still crumbling in its place
 		if scope_grp >= 0 && a.group != scope_grp do sec = .Hidden
 		if !remote_scope_admits(a) do sec = .Hidden // remote.odin: machine filter
-		if a.dup_hidden do sec = .Hidden // dup_resume.odin: another row shows this conversation
+		if row_dup_hidden(a) do sec = .Hidden // dup_resume.odin: another row shows this conversation
 		c.section[i] = sec
 	}
 	if changed do ui_view_save(app)
@@ -697,7 +697,7 @@ sbg_rebuild :: proc(app: ^App_State, now: i64) {
 @(private = "file")
 sbg_rides :: proc(app: ^App_State, i, p: int) -> bool {
 	c := &app.sbg
-	if app.agents[i].dup_hidden do return false
+	if row_dup_hidden(&app.agents[i]) do return false
 	ps := c.section[p]
 	if ps == .Hidden do return false
 	if c.section[i] == ps do return true
@@ -882,7 +882,7 @@ sbg_absorb_archived :: proc(app: ^App_State, idx: int, now: i64) -> (changed: bo
 sbg_clear_archived :: proc(app: ^App_State, idx: int) {
 	a := &app.agents[idx]
 	a.archived = false
-	if tid := agent_id(a); daemon_client_connected(&app.client) && a.kind == .Chat && len(tid) > 0 {
+	if tid := agent_id(a); daemon_client_connected(&app.client) && row_kind(a) == .Chat && len(tid) > 0 {
 		daemon_client_set_thread_flags(&app.client, tid, a.pinned, false)
 	}
 }
@@ -1841,11 +1841,11 @@ sbg_draw_row :: proc(dl: ^Draw_List, r: Rect, idx: int, m: Sbg_Row_Meta, acts: [
 	icon_col := emph ? th.text : th.text_muted
 	if sbg_tree_draw_toggle(dl, app, idx, r, m.depth, hov, emph, th) {
 		// sidebar_tree.odin: collapse chevron in the icon slot
-	} else if !m.in_folder && m.depth == 0 && a.kind == .Chat && a.group >= 0 && a.group < app.group_count && m.section != .Ungrouped {
+	} else if !m.in_folder && m.depth == 0 && row_kind(a) == .Chat && a.group >= 0 && a.group < app.group_count && m.section != .Ungrouped {
 		sbg_draw_tile(dl, app, a.group, r.x + 16, mid, th, (hov || emph) ? 1.0 : 0.45)
 	} else if m.depth == 0 {
 		icx := r.x + 16
-		#partial switch a.kind {
+		#partial switch row_kind(a) {
 		case .Chat:
 			// Same glyph column as TUI agent rows: the thread's provider logo, else a quiet chat glyph.
 			if lid := c.logo[idx]; lid != .None {

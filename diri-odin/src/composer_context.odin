@@ -361,7 +361,7 @@ mention_add_thread_candidates :: proc(app: ^App_State, query: string, out: []Men
 		for i in 0 ..< app.agent_count {
 			if i == app.active_agent do continue
 			a := &app.agents[i]
-			if a.kind != .Chat do continue
+			if row_kind(a) != .Chat do continue
 			id := agent_id(a)
 			if len(id) == 0 || id == cur_tid do continue
 			title := strings.trim_space(agent_title(a, app.locale))

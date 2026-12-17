@@ -603,7 +603,7 @@ split_settle :: proc(app: ^App_State, si: int, shown: bool) {
 	}
 	rem := sp.pane_count == 1 ? sp.panes[0] : -1
 	sp^ = Split_Tab{}
-	if !shown || rem < 0 || rem >= app.agent_count || app.agents[rem].kind != .Chat do return
+	if !shown || rem < 0 || rem >= app.agent_count || row_kind(&app.agents[rem]) != .Chat do return
 	a := &app.agents[rem]
 	if app.split_vis.pane_scrolls[0].content_h > 1.0 {
 		a.saved_scroll_offset = app.split_vis.pane_scrolls[0].offset
@@ -879,7 +879,7 @@ undo_tick_next :: proc(app: ^App_State) -> u32 {
 // Helper: find Store_Thread for any sidebar agent index (returns nil for .Terminal panes!)
 app_store_thread_for_agent :: proc(app: ^App_State, agent_idx: int) -> ^Store_Thread {
 	if !app.client.has_state || agent_idx < 0 || agent_idx >= app.agent_count do return nil
-	if app.agents[agent_idx].kind != .Chat do return nil
+	if row_kind(&app.agents[agent_idx]) != .Chat do return nil
 	aid := agent_id(&app.agents[agent_idx])
 	if len(aid) > 0 {
 		if ti := store_find_thread(&app.client.state, aid); ti >= 0 {
@@ -1130,7 +1130,7 @@ draw_mini_tab_preview_card :: proc(
 	by := hy + hdr_h + 10.0 + ly
 	bw := max(40.0, r.w - 24.0)
 
-	if a.kind == .Terminal {
+	if row_kind(a) == .Terminal {
 		ts := app_term_for_agent(app, agent_idx)
 		mcol := th.text_secondary; mcol[3] *= ca
 		shown := 0

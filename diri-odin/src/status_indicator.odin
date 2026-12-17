@@ -74,18 +74,19 @@ resolve_thread_status :: proc(app: ^App_State, agent_idx: int) -> Thread_Status 
 
 resolve_agent_status :: proc(a: ^Agent_Thread) -> Thread_Status {
 	f: Thread_Status_Facts
-	switch a.kind {
+	switch row_kind(a) {
 	case .Chat:
 		f.pending_approval = a.needs_attention
 		f.failed_unseen = thread_failure_unseen(a.status_failed_at, a.last_viewed_at) || (a.status_forced_unread && a.status_failed_at > 0)
 	case .Terminal:
+		f.connecting = row_terminal(a).wt_pending
 		// Terminal reducer: OSC 9;4 error/paused or an unread desktop notification wants the user.
 		f.awaiting_input = a.needs_attention
 		f.failed_unseen = a.status_failed_at > 0 // non-zero exit, cleared when seen (terminal_names.odin)
 	case .Browser, .Note, .Diff:
 	}
 	f.working = a.is_thinking
-	f.connecting = a.status_connecting || a.wt_pending
+	f.connecting ||= a.status_connecting
 	f.completed_unread = a.has_reply
 	return thread_status_from_facts(f)
 }
@@ -335,7 +336,7 @@ status_sync_chat :: proc(app: ^App_State, a: ^Agent_Thread, dt: ^Store_Thread, v
 status_mark_viewed :: proc(app: ^App_State, idx: int) {
 	if idx < 0 || idx >= app.agent_count do return
 	a := &app.agents[idx]
-	if a.kind != .Chat do return
+	if row_kind(a) != .Chat do return
 	id := agent_id(a)
 	if len(id) == 0 do return
 	now := diri_now_unix()
@@ -352,14 +353,14 @@ status_can_mark_unread :: proc(app: ^App_State, idx: int) -> bool {
 	if idx < 0 || idx >= app.agent_count do return false
 	a := &app.agents[idx]
 	if a.is_thinking || a.has_reply do return false
-	switch a.kind {
+	switch row_kind(a) {
 	case .Chat: // a reply, or an error not already showing as unseen
 		return a.status_completed_at > 0 || (a.status_failed_at > 0 && !thread_failure_unseen(a.status_failed_at, a.last_viewed_at))
 	case .Terminal:
 		// An agent's turn ends at its prompt whether or not the row was opened or typed into since;
 		// a shell has finished something only while its last command is done.
 		if a.needs_attention do return false
-		if a.term_agent != .Shell do return true
+		if row_term_agent(a) != .Shell do return true
 		ts := app_term_for_agent(app, idx)
 		return ts != nil && ts.status == .Done
 	case .Browser, .Note, .Diff:
@@ -370,8 +371,8 @@ status_can_mark_unread :: proc(app: ^App_State, idx: int) -> bool {
 status_mark_unread :: proc(app: ^App_State, idx: int) {
 	if !status_can_mark_unread(app, idx) do return
 	a := &app.agents[idx]
-	if a.kind == .Terminal { // held by status_forced_unread until the next visit or turn (term_poll_row)
-		a.seen_term_done = false
+	if td := row_terminal(a); td != nil { // held by status_forced_unread until the next visit or turn (term_poll_row)
+		td.seen_done = false
 		a.status_forced_unread = true
 		a.has_reply = true
 		return
@@ -435,7 +436,7 @@ test_thread_status_sync_and_mark_unread :: proc(t: ^testing.T) {
 	}
 	app.agent_count = 1
 	a := &app.agents[0]
-	a^ = Agent_Thread{kind = .Chat, term_slot = -1, browser_slot = -1, note_slot = -1}
+	a^ = Agent_Thread{}
 	copy(a.id_buf[:], "t1"); a.id_len = 2
 
 	dt := Store_Thread{id = "t1", updated_at = 1000}
@@ -511,7 +512,7 @@ test_thread_status_mark_failed_chat_unread :: proc(t: ^testing.T) {
 	app.active_agent = -1
 	app.agent_count = 1
 	a := &app.agents[0]
-	a^ = Agent_Thread{kind = .Chat, term_slot = -1, browser_slot = -1, note_slot = -1}
+	a^ = Agent_Thread{}
 	copy(a.id_buf[:], "t1"); a.id_len = 2
 	dt := Store_Thread{id = "t1", updated_at = 1000, last_error = JOURNAL_INTERRUPTED}
 	append(&dt.messages, Store_Message{from_user = true})

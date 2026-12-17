@@ -319,9 +319,9 @@ test_history_unarchive_and_resume_in_terminal :: proc(t: ^testing.T) {
 	app.group_count = 1
 	app.groups[0].path_len = set_buf(app.groups[0].path_buf[:], "/w/app")
 	app.agent_count = 2
-	app.agents[0] = Agent_Thread{kind = .Terminal, group = 0, term_slot = -1, browser_slot = -1, note_slot = -1, wt_pending = true}
+	app.agents[0] = Agent_Thread{data = Terminal_Data{wt_pending = true}, group = 0}
 	app.agents[0].id_len = set_buf(app.agents[0].id_buf[:], "term-1")
-	app.agents[1] = Agent_Thread{kind = .Terminal, term_agent = .Claude, group = 0, term_slot = -1, browser_slot = -1, note_slot = -1, archived = true, wt_pending = true}
+	app.agents[1] = Agent_Thread{data = Terminal_Data{agent = .Claude, wt_pending = true}, group = 0, archived = true}
 	app.agents[1].id_len = set_buf(app.agents[1].id_buf[:], "term-2")
 	app.active_agent = 0
 
@@ -342,16 +342,16 @@ test_history_unarchive_and_resume_in_terminal :: proc(t: ^testing.T) {
 	testing.expect_value(t, idx, 0)
 	testing.expect_value(t, app.agent_count, 3)
 	a := &app.agents[idx]
-	testing.expect_value(t, a.kind, Session_Kind.Terminal)
-	testing.expect_value(t, a.term_slot, -1)
-	testing.expect_value(t, a.term_agent, Tui_Agent_Kind.Codex)
-	testing.expect_value(t, string(a.term_resume_buf[:a.term_resume_len]), "019a-zz")
-	testing.expect_value(t, string(a.term_cwd_buf[:a.term_cwd_len]), "") // missing folder: not passed to the PTY
+	testing.expect_value(t, row_kind(a), Session_Kind.Terminal)
+	testing.expect(t, row_terminal(a).slot == nil)
+	testing.expect_value(t, row_terminal(a).agent, Tui_Agent_Kind.Codex)
+	testing.expect_value(t, row_resume_id(a), "019a-zz")
+	testing.expect_value(t, row_cwd(a), "") // missing folder: not passed to the PTY
 	testing.expect_value(t, string(a.title_buf[:a.title_len]), "Walrus port")
 	testing.expect_value(t, history_group_for_path(app, "/w/app/x"), 0)
 	testing.expect_value(t, history_group_for_path(app, "/w/apple"), -1)
 	// Opening it again selects the same terminal instead of adding a second one.
-	a.wt_pending = true // keep the test from spawning a PTY
+	row_terminal(a).wt_pending = true // keep the test from spawning a PTY
 	app.active_agent = -1
 	history_resume_in_terminal(app, &r)
 	testing.expect_value(t, app.agent_count, 3)

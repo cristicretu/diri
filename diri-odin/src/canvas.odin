@@ -1438,13 +1438,13 @@ is_glyph :: #force_inline proc(q: ^Quad) -> bool {return q.kind > 0.5 && q.kind 
 // A session's icon where its status has nothing to say: the agent's logo, or what kind it is.
 draw_kind_icon :: proc(dl: ^Draw_List, app: ^App_State, ai: int, cx, cy: f32, th: ^Theme, color: Color) {
 	a := &app.agents[ai]
-	switch a.kind {
+	switch row_kind(a) {
 	case .Chat:
 		lid := app.sbg.logo[ai]
 		if lid == .None do lid = .Claude
 		draw_agent_logo(dl, lid, cx, cy, 12.0, with_alpha(agent_logo_tint(lid, th), color[3]))
 	case .Terminal:
-		if lid := tui_agent_logo_id(a.term_agent); lid != .None {
+		if lid := tui_agent_logo_id(row_term_agent(a)); lid != .None {
 			draw_agent_logo(dl, lid, cx, cy, 12.0, with_alpha(agent_logo_tint(lid, th), color[3]))
 		} else {
 			draw_terminal_icon(dl, cx, cy, color, 12.5)
@@ -1778,9 +1778,9 @@ mini_key :: proc(app: ^App_State, th: ^Theme, sm: Size_Metrics, ai: int, vp: Rec
 	h = fnv1(h, u64(transmute(u32)vp.w) << 32 | u64(transmute(u32)vp.h))
 	h = fnv1(h, u64(transmute(u32)sm.body_pt) << 32 | u64(transmute(u32)g_term_font_pt))
 	h = fnv1(h, u64(g_term_font_gen))
-	h = fnv1(h, u64(a.kind) << 8 | u64(i64(a.group) + 1) << 16)
+	h = fnv1(h, u64(row_kind(a)) << 8 | u64(i64(a.group) + 1) << 16)
 	h = fnv1(h, id_hash(agent_title(a, app.locale)))
-	switch a.kind {
+	switch row_kind(a) {
 	case .Chat:
 		if live := app_store_thread_for_agent(app, ai); live != nil {
 			n := len(live.messages)
@@ -1952,7 +1952,7 @@ mini_build :: proc(dl: ^Draw_List, app: ^App_State, th: ^Theme, sm: Size_Metrics
 	for i in 0 ..< lay.n do bc_draw_crumb(dl, &lay.crumbs[i], m, th, 0, false)
 
 	body := Rect{vp.x, vp.y + fr.hdr_h + 1, vp.w, max(0, vp.h - fr.hdr_h - 1)}
-	switch a.kind {
+	switch row_kind(a) {
 	case .Chat:
 		mini_chat(dl, app, th, sm, ai, vp, body)
 	case .Terminal:

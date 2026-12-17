@@ -71,11 +71,11 @@ ws_pop_build :: proc(app: ^App_State, x, y: f32, link_vis, link_total: int) -> (
 	wi := &app.ws_inspect
 	p.host = remote_agent_host(a)
 	p.cwd = active_session_cwd(app)
-	if (a.kind == .Chat || a.kind == .Terminal) && wi.cwd_len > 0 && !wi.pr_only && len(p.host) == 0 {
+	if (row_kind(a) == .Chat || row_kind(a) == .Terminal) && wi.cwd_len > 0 && !wi.pr_only && len(p.host) == 0 {
 		p.cwd = string(wi.cwd_buf[:wi.cwd_len]) // the thread's own worktree (pr_tracking.odin)
 	}
 	p.link_vis, p.link_total = link_vis, link_total
-	p.plan = ws_pop_plan(a.kind, p.host, p.cwd, wi.is_git_repo, wi.editor_app_len > 0 || wi.editor_id_len > 0, link_vis)
+	p.plan = ws_pop_plan(row_kind(a), p.host, p.cwd, wi.is_git_repo, wi.editor_app_len > 0 || wi.editor_id_len > 0, link_vis)
 
 	cy := y + 6.0
 	section :: proc(p: ^Ws_Pop, cy: ^f32, top: f32) {
@@ -404,7 +404,7 @@ test_ws_pop_layout_hides_empty_sections :: proc(t: ^testing.T) {
 	app := new(App_State)
 	defer free(app)
 	app.agent_count = 1
-	app.agents[0] = Agent_Thread{kind = .Chat, group = 0, id_len = 2, term_slot = -1, browser_slot = -1, note_slot = -1}
+	app.agents[0] = Agent_Thread{group = 0, id_len = 2}
 	copy(app.agents[0].id_buf[:], "t0")
 	app.group_count = 1
 	app.groups[0] = Sidebar_Group{path_len = 5}

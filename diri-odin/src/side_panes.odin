@@ -89,7 +89,7 @@ side_relation :: proc(sp: ^Split_Tab, self_pi, other_pi: int) -> string {
 
 // The id tools know a session by: a terminal's daemon id, else the row's id.
 side_session_id :: proc(a: ^Agent_Thread) -> string {
-	if a.kind == .Terminal && a.dterm_id_len > 0 do return string(a.dterm_id_buf[:a.dterm_id_len])
+	if row_kind(a) == .Terminal && len(row_dterm_id(a)) > 0 do return row_dterm_id(a)
 	return agent_id(a)
 }
 
@@ -192,8 +192,8 @@ side_term_cwd :: proc(app: ^App_State, ai: int) -> string {
 		if c := term_osc_cwd(ts); len(c) > 0 do return c
 	}
 	a := &app.agents[ai]
-	if a.term_cwd_len > 0 do return string(a.term_cwd_buf[:a.term_cwd_len])
-	return string(a.term_group_path_buf[:a.term_group_path_len])
+	if len(row_cwd(a)) > 0 do return row_cwd(a)
+	return string(a.project_path_buf[:a.project_path_len])
 }
 
 @(private = "file")
@@ -206,7 +206,7 @@ side_title :: proc(a: ^Agent_Thread) -> string {
 // One line for a pane, as the agent and the person both read it. "" = nothing worth saying.
 side_pane_line :: proc(app: ^App_State, ai: int, rel: string, sb: ^strings.Builder) {
 	a := &app.agents[ai]
-	switch a.kind {
+	switch row_kind(a) {
 	case .Diff:
 		if g_dv.mode == .Files {
 			f := side_files_facts()
@@ -251,8 +251,8 @@ side_pane_line :: proc(app: ^App_State, ai: int, rel: string, sb: ^strings.Build
 		}
 		fmt.sbprintf(sb, ", session %s", agent_id(a))
 	case .Terminal:
-		who := tui_agent_display_name(a.term_agent)
-		fmt.sbprintf(sb, "%s (%s)", a.term_agent == .Shell ? "Terminal" : fmt.tprintf("%s in a terminal", who), rel)
+		who := tui_agent_display_name(row_term_agent(a))
+		fmt.sbprintf(sb, "%s (%s)", row_term_agent(a) == .Shell ? "Terminal" : fmt.tprintf("%s in a terminal", who), rel)
 		if cwd := side_term_cwd(app, ai); len(cwd) > 0 do fmt.sbprintf(sb, ": %s", cwd)
 		fmt.sbprintf(sb, ", session %s", side_session_id(a))
 	case .Browser:
@@ -266,7 +266,7 @@ side_pane_line :: proc(app: ^App_State, ai: int, rel: string, sb: ^strings.Build
 		}
 	case .Note:
 		fmt.sbprintf(sb, "Note (%s): \"%s\"", rel, side_title(a))
-		if a.note_id_len > 0 do fmt.sbprintf(sb, ", note %s", string(a.note_id_buf[:a.note_id_len]))
+		if len(row_note_id(a)) > 0 do fmt.sbprintf(sb, ", note %s", row_note_id(a))
 	}
 }
 
@@ -290,7 +290,7 @@ side_panes_block :: proc(app: ^App_State, self_ai: int, hint := true, allocator 
 		strings.write_string(&sb, strings.to_string(line))
 		lines += 1
 		// A Files selection goes along, so "this" is the selected code itself.
-		if app.agents[sp.panes[pi]].kind == .Diff && g_dv.mode == .Files {
+		if row_kind(&app.agents[sp.panes[pi]]) == .Diff && g_dv.mode == .Files {
 			f := side_files_facts()
 			if f.doc != nil && f.has_sel {
 				txt := fd_text_range(f.doc, f.lo, f.hi)
@@ -301,11 +301,11 @@ side_panes_block :: proc(app: ^App_State, self_ai: int, hint := true, allocator 
 			}
 		}
 		// The diff lines selected (or the hunk in view) in Changes.
-		if app.agents[sp.panes[pi]].kind == .Diff && g_dv.mode == .Changes {
+		if row_kind(&app.agents[sp.panes[pi]]) == .Diff && g_dv.mode == .Changes {
 			if d := side_changes_diff(); len(d.text) > 0 do side_write_fence(&sb, "diff", d.text, SIDE_SEL_PUSH)
 		}
 		// Text selected on a page.
-		if app.agents[sp.panes[pi]].kind == .Browser {
+		if row_kind(&app.agents[sp.panes[pi]]) == .Browser {
 			if pg := side_page_for(app, sp.panes[pi]); pg != nil && len(pg.selection) > 0 do side_write_fence(&sb, "text", pg.selection, SIDE_SEL_PUSH)
 		}
 	}
@@ -324,7 +324,7 @@ g_side_sent: map[string]u64
 side_panes_attach :: proc(app: ^App_State, prompt: string) -> string {
 	if len(prompt) == 0 do return prompt
 	self_ai := app.active_agent >= 0 && app.active_agent < app.agent_count ? app.active_agent : -1
-	if self_ai >= 0 && app.agents[self_ai].kind != .Chat do return prompt
+	if self_ai >= 0 && row_kind(&app.agents[self_ai]) != .Chat do return prompt
 	tid := self_ai >= 0 ? agent_id(&app.agents[self_ai]) : ""
 	remote := false
 	if st := app_store_thread_for_agent(app, self_ai); st != nil do remote = len(st.host) > 0
@@ -443,7 +443,7 @@ side_pos :: proc(sb: ^strings.Builder, k: string, p: Fd_Pos) {
 side_pane_json :: proc(app: ^App_State, sb: ^strings.Builder, ai: int, rel: string, focused: bool) {
 	a := &app.agents[ai]
 	kind := "chat"
-	switch a.kind {
+	switch row_kind(a) {
 	case .Chat:     kind = "chat"
 	case .Terminal: kind = "terminal"
 	case .Browser:  kind = "browser"
@@ -454,7 +454,7 @@ side_pane_json :: proc(app: ^App_State, sb: ^strings.Builder, ai: int, rel: stri
 	json_write_str(sb, kind)
 	side_kv(sb, "position", rel)
 	fmt.sbprintf(sb, `,"focused":%v`, focused)
-	switch a.kind {
+	switch row_kind(a) {
 	case .Diff:
 		if g_dv.mode == .Files {
 			f := side_files_facts()
@@ -533,7 +533,7 @@ side_pane_json :: proc(app: ^App_State, sb: ^strings.Builder, ai: int, rel: stri
 	case .Terminal:
 		side_kv(sb, "session_id", side_session_id(a))
 		side_kv(sb, "title", side_title(a))
-		side_kv(sb, "program", a.term_agent == .Shell ? "shell" : tui_agent_display_name(a.term_agent))
+		side_kv(sb, "program", row_term_agent(a) == .Shell ? "shell" : tui_agent_display_name(row_term_agent(a)))
 		side_kv(sb, "cwd", side_term_cwd(app, ai))
 		screen, cut := side_term_screen(app, ai)
 		side_kv(sb, "screen", screen)
@@ -558,7 +558,7 @@ side_pane_json :: proc(app: ^App_State, sb: ^strings.Builder, ai: int, rel: stri
 		}
 	case .Note:
 		side_kv(sb, "title", side_title(a))
-		if a.note_id_len > 0 do side_kv(sb, "note_id", string(a.note_id_buf[:a.note_id_len]))
+		if len(row_note_id(a)) > 0 do side_kv(sb, "note_id", row_note_id(a))
 	}
 	strings.write_byte(sb, '}')
 }
@@ -604,7 +604,7 @@ side_panes_app_answer :: proc(c: ^Daemon_Client, obj: json.Object) {
 		reading := false
 		for k in 0 ..< n {
 			bi := app.splits[si].panes[others[k]]
-			if app.agents[bi].kind == .Browser && side_page_start(app, bi) do reading = true
+			if row_kind(&app.agents[bi]) == .Browser && side_page_start(app, bi) do reading = true
 		}
 		if reading {
 			append(&g_side_pending, Side_Pending{rid = strings.clone(rid), sid = strings.clone(sid), at = app.elapsed_sec})
@@ -658,7 +658,7 @@ g_side_pending: [dynamic]Side_Pending
 side_page_start :: proc(app: ^App_State, ai: int) -> bool {
 	bt := app_browser_for_agent(app, ai)
 	if bt == nil do return false
-	slot := app.agents[ai].browser_slot
+	slot := row_browser_slot(&app.agents[ai]) or_else 0 // it has a page
 	started := false
 	if g_side_page_hook != nil {
 		started = true
@@ -673,7 +673,7 @@ side_page_start :: proc(app: ^App_State, ai: int) -> bool {
 side_page_poll :: proc(app: ^App_State, ai: int) -> bool {
 	bt := app_browser_for_agent(app, ai)
 	if bt == nil do return true
-	slot := app.agents[ai].browser_slot
+	slot := row_browser_slot(&app.agents[ai]) or_else 0 // it has a page
 	pg := &g_side_pages[slot]
 	if !pg.reading do return true
 	raw: string
@@ -705,11 +705,11 @@ side_page_poll :: proc(app: ^App_State, ai: int) -> bool {
 
 // The last read of a browser pane's page, if it is of the page showing now.
 side_page_for :: proc(app: ^App_State, ai: int) -> ^Side_Page {
-	if app.agents[ai].kind != .Browser do return nil
+	if row_kind(&app.agents[ai]) != .Browser do return nil
 	bt := app_browser_for_agent(app, ai)
 	if bt == nil do return nil
 	_ = side_page_poll(app, ai)
-	pg := &g_side_pages[app.agents[ai].browser_slot]
+	pg := &g_side_pages[row_browser_slot(&app.agents[ai]) or_else 0]
 	if !pg.have || pg.url != browser_tab_url(bt) do return nil
 	return pg
 }
@@ -720,7 +720,7 @@ side_panes_focus_leaving :: proc(app: ^App_State, sp: ^Split_Tab, to_pi: int) {
 	from := sp.focused
 	if from == to_pi || from < 0 || from >= sp.pane_count do return
 	ai := sp.panes[from]
-	if ai < 0 || ai >= app.agent_count || app.agents[ai].kind != .Browser do return
+	if ai < 0 || ai >= app.agent_count || row_kind(&app.agents[ai]) != .Browser do return
 	_ = side_page_start(app, ai)
 }
 
@@ -738,7 +738,7 @@ side_panes_tick :: proc(app: ^App_State) {
 				others, n := side_others(app, si, self_pi)
 				for k in 0 ..< n {
 					bi := app.splits[si].panes[others[k]]
-					if app.agents[bi].kind == .Browser && !side_page_poll(app, bi) do done = false
+					if row_kind(&app.agents[bi]) == .Browser && !side_page_poll(app, bi) do done = false
 				}
 			}
 		}

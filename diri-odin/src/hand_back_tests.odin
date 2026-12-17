@@ -108,8 +108,7 @@ test_hand_back_row_is_not_imported_twice :: proc(t: ^testing.T) {
 	}
 	append(&app.client.state.threads, Store_Thread{id = strings.clone("th1"), archived = true})
 	a := &app.agents[0]
-	a.kind = .Terminal
-	a.term_slot = -1
+	a.data = Terminal_Data{}
 	a.id_len = copy(a.id_buf[:], "dt00000000000000aa")
 	app.agent_count = 1
 
@@ -139,7 +138,7 @@ test_hand_back_row_is_not_imported_twice :: proc(t: ^testing.T) {
 	testing.expect_value(t, app.agent_count, 2)
 	i := find_agent_idx_by_id(app, d1_row_id(d1_sid_hash("odin-th1")))
 	testing.expect(t, i >= 0)
-	if i >= 0 do testing.expect_value(t, string(app.agents[i].term_resume_buf[:app.agents[i].term_resume_len]), HBC3)
+	if i >= 0 do testing.expect_value(t, row_resume_id(&app.agents[i]), HBC3)
 	// One that Odin no longer has comes in like any other.
 	scan_of(app, dir, term, rec("odin-th1", HBC3, ran), rec("odin-dt00000000000000ff", HBC4, ran))
 	testing.expect_value(t, app.agent_count, 3)

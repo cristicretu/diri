@@ -56,7 +56,7 @@ test_active_session_follows_its_id :: proc(t: ^testing.T) {
 
 	// The Changes tab is a row like any other: news from the daemon doesn't take you off it.
 	i := alloc_agent_at_front(app)
-	app.agents[i] = Agent_Thread{kind = .Diff, term_slot = -1, browser_slot = -1, note_slot = -1, sort_ts = 1}
+	app.agents[i] = Agent_Thread{data = Diff_Data{}, sort_ts = 1}
 	ws_set(app.agents[i].id_buf[:], &app.agents[i].id_len, DIFF_AGENT_ID)
 	select_agent(app, i)
 	agree(t, app, DIFF_AGENT_ID)

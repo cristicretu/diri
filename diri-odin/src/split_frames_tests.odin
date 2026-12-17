@@ -20,7 +20,7 @@ sf_panes :: proc() -> string {
 	for pi in 0 ..< sp.pane_count {
 		if pi == sp.focused do strings.write_byte(&b, '[')
 		if split_is_draft(sp, pi) do strings.write_byte(&b, '+')
-		else if g_app.agents[sp.panes[pi]].kind == .Terminal do strings.write_byte(&b, '>')
+		else if row_kind(&g_app.agents[sp.panes[pi]]) == .Terminal do strings.write_byte(&b, '>')
 		else do strings.write_string(&b, agent_id(&g_app.agents[sp.panes[pi]])[2:])
 		if pi == sp.focused do strings.write_byte(&b, ']')
 	}
@@ -76,7 +76,7 @@ test_split_mouse_and_keys_frames :: proc(t: ^testing.T) {
 	os.set_env("HOME", home)
 	defer {
 		diri_os_wake_owner_only(false)
-		for i := g_app.agent_count - 1; i >= 0; i -= 1 do if g_app.agents[i].kind == .Terminal do close_session_at(&g_app, i, false)
+		for i := g_app.agent_count - 1; i >= 0; i -= 1 do if row_kind(&g_app.agents[i]) == .Terminal do close_session_at(&g_app, i, false)
 		store_state_destroy(&g_app.client.state)
 		g_app.client.state = {}
 		g_app.client.has_state = false

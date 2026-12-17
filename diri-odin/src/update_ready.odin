@@ -307,7 +307,7 @@ un_sessions_alive :: proc(app: ^App_State) -> bool {
 	for i in 0 ..< app.agent_count {
 		a := &app.agents[i]
 		if a.is_thinking || a.needs_attention do return true
-		if a.kind != .Terminal do continue
+		if row_kind(a) != .Terminal do continue
 		if ts := app_term_for_agent(app, i); ts != nil && !ts.exited do return true
 	}
 	return false

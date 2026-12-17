@@ -87,7 +87,7 @@ td_key_pane :: proc(serial: u32) -> Td_Key {
 td_key_home :: proc(path: string) -> Td_Key {return td_key_make(TD_HOME, path)}
 
 td_key_agent :: proc(app: ^App_State, idx: int) -> Td_Key {
-	if idx < 0 || idx >= app.agent_count || app.agents[idx].kind != .Chat do return {}
+	if idx < 0 || idx >= app.agent_count || row_kind(&app.agents[idx]) != .Chat do return {}
 	return td_key_make(agent_id(&app.agents[idx]))
 }
 

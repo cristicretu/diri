@@ -35,7 +35,7 @@ gap_app :: proc(side: Sidebar_Side) -> ^App_State {
 	i := 0
 	for g in 0 ..< 3 {
 		for k in 0 ..< counts[g] {
-			app.agents[i] = Agent_Thread{group = g, term_slot = -1, browser_slot = -1, note_slot = -1, sort_ts = now - i64(i) * 1800}
+			app.agents[i] = Agent_Thread{group = g, sort_ts = now - i64(i) * 1800}
 			a := &app.agents[i]
 			id := fmt.tprintf("t%d-%d", g, k)
 			copy(a.id_buf[:], id)

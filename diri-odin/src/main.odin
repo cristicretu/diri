@@ -128,22 +128,9 @@ Agent_Thread :: struct {
 	id_len:          int,
 	parent_id_buf:   [64]u8,
 	parent_id_len:   int,
-	kind:                Session_Kind,
-	term_slot:           int,            // -1 for Chat OR lazy unspawned Diri 1.0 Terminal; 0..MAX_TERM_SESSIONS-1 for live PTY
-	browser_slot:        int,            // -1 for non-Browser; 0..MAX_BROWSER_SESSIONS-1 for live WKWebView tab
-	note_slot:           int,            // -1 for non-Note or lazy unopened Note; 0..MAX_NOTE_SESSIONS-1 for live editor
-	note_id_buf:         [64]u8,         // Disk note ID in ~/.diri-odin/notes/<id>.json
-	note_id_len:         int,
-	term_agent:          Tui_Agent_Kind, // Recognized live TUI agent inside Terminal pane
-	term_cwd_buf:        [256]u8,        // Saved CWD for lazy Diri 1.0 TUI resume
-	term_cwd_len:        int,
-	term_group_path_buf: [256]u8,        // Owning project folder path (survives async daemon group sync!)
-	term_group_path_len: int,
-	term_resume_buf:     [256]u8,        // Saved native CLI resume token/UUID/path (Claude/Codex/Pi/OpenCode/Gemini/Antigravity)
-	term_resume_len:     int,
-	diri1_source_buf:    [64]u8,         // Original Diri 1.0 session ID (for idempotent dedup!)
-	diri1_source_len:    int,
-	wt_pending:          bool,           // True while background GCD `git worktree add` is in flight (0ms instant UI!)
+	data:                Session_Data, // which kind of session this is, and what only that kind has (session_data.odin)
+	project_path_buf:    [ROW_PATH_CAP]u8, // its project's folder, for rows the daemon doesn't keep (terminals, browsers, notes)
+	project_path_len:    int,
 	group:               int,            // -1 = No project, 0..group_count-1 = project index
 	title_buf:       [128]u8,
 	title_len:       int,
@@ -153,34 +140,21 @@ Agent_Thread :: struct {
 	answering:       bool, // thread_answering (live_turns.odin)
 	needs_attention: bool,
 	has_reply:       bool,
-	seen_term_done:  bool, // True once user has viewed a completed Terminal session
 	pinned:          bool,
 	archived:        bool,
 	sort_ts:         i64,  // Creation/activity timestamp so newest sessions ALWAYS stay at the very top!
 	y_off_sp:            Spring, // Smooth Dia-style displacement spring when sessions reorder!
 	saved_scroll_offset: f32,    // Preserved per-session scroll offset across tab switches & splits!
 	has_saved_scroll:    bool,
-	msgs:                [MAX_MESSAGES]Message,
-	msg_count:           int,
 	// Unified status indicator facts (status_indicator.odin)
 	status_completed_at:  i64,
 	status_failed_at:     i64,
 	status_connecting:    bool,
 	status_forced_unread: bool,
 	last_viewed_at:       i64,
-	term_icon:            u8, // Term_Prog_Icon of the terminal's last foreground program (terminal_names.odin)
-	dterm_id_buf:         [24]u8, // the daemon's terminal for this row (dterm_client.odin)
-	dterm_id_len:         int,
 	limit_resume_at:      i64, // paused for a usage limit until then (usage_limit.odin); 0 = not
-	dup_hidden:           bool, // dup_resume.odin: another row shows this conversation
-	dup_ext_pid:          i32,  // dup_resume.odin: the conversation runs in another app's process (read-only pane)
-	dup_copies:           u8,   // dup_resume.odin: running copies of this row's conversation (>1: offer to close extras)
 	named:                bool, // session_rename.odin: the person chose the name; programs and pages don't change it
-	title_from_diri1:     bool, // diri1_import_rest.odin: shows Diri 1.0's title, kept over terminal titles
-	d1_title_checked:     bool, // diri1_import_rest.odin: looked up once
 	saved_follow:         bool, // chat_follow.odin: was following the bottom when last shown
-	d1_sid_buf:           [64]u8, // d1_holder.odin: the Diri 1.0 session this row is, while it runs there
-	d1_sid_len:           int,
 }
 
 agent_id :: proc(a: ^Agent_Thread) -> string {
@@ -268,22 +242,6 @@ msg_text :: proc(m: ^Message, loc: Locale) -> string {
 	if m.text_len > 0 do return string(m.text_buf[:m.text_len])
 	if m.has_key do return tr(loc, m.i18n_key)
 	return ""
-}
-
-agent_push_custom_msg :: proc(a: ^Agent_Thread, from_user: bool, txt: string) {
-	if a.msg_count >= MAX_MESSAGES do return
-	m := &a.msgs[a.msg_count]
-	m^ = Message{from_user = from_user}
-	n := min(len(txt), len(m.text_buf))
-	if n > 0 do copy(m.text_buf[:n], txt[:n])
-	m.text_len = n
-	a.msg_count += 1
-}
-
-agent_push_i18n_msg :: proc(a: ^Agent_Thread, from_user: bool, key: Str_Id) {
-	if a.msg_count >= MAX_MESSAGES do return
-	a.msgs[a.msg_count] = Message{from_user = from_user, i18n_key = key, has_key = true}
-	a.msg_count += 1
 }
 
 Cmd_Item_Kind :: enum {
@@ -681,7 +639,7 @@ app_reanchor_active :: proc(app: ^App_State) {
 
 app_active_store_thread :: proc(app: ^App_State) -> ^Store_Thread {
 	if !app.client.has_state do return nil
-	if app.active_agent >= 0 && app.active_agent < app.agent_count && app.agents[app.active_agent].kind != .Chat {
+	if app.active_agent >= 0 && app.active_agent < app.agent_count && row_kind(&app.agents[app.active_agent]) != .Chat {
 		return nil
 	}
 	tid := app_active_thread_id(app)
@@ -821,7 +779,7 @@ sync_app_from_daemon :: proc(app: ^App_State) {
 				app.agents[ai].is_thinking = thread_working(dt)
 				app.agents[ai].answering = thread_answering(dt)
 				app.agents[ai].limit_resume_at = limit_row_resume_at(dt) // usage_limit.odin
-				if app.agents[ai].kind == .Chat {
+				if row_kind(&app.agents[ai]) == .Chat {
 					ui_changed |= status_sync_chat(app, &app.agents[ai], dt, is_agent_visible(app, ai), first_boot)
 				}
 			}
@@ -867,7 +825,7 @@ sync_app_from_daemon :: proc(app: ^App_State) {
 	// Snapshot ONLY existing local .Terminal, .Browser & .Note sessions (zero 1.3 MB MAX_AGENTS malloc!)
 	saved_term_cnt := 0
 	for ai in 0 ..< app.agent_count {
-		if app.agents[ai].kind == .Terminal || app.agents[ai].kind == .Browser || app.agents[ai].kind == .Note || app.agents[ai].kind == .Diff {
+		if row_kind(&app.agents[ai]) != .Chat {
 			saved_term_cnt += 1
 		}
 	}
@@ -875,13 +833,13 @@ sync_app_from_daemon :: proc(app: ^App_State) {
 	defer if saved_terms != nil do delete(saved_terms)
 	saved_write := 0
 	for ai in 0 ..< app.agent_count {
-		if (app.agents[ai].kind == .Terminal || app.agents[ai].kind == .Browser || app.agents[ai].kind == .Note || app.agents[ai].kind == .Diff) && saved_write < saved_term_cnt {
+		if row_kind(&app.agents[ai]) != .Chat && saved_write < saved_term_cnt {
 			st_item := app.agents[ai]
-			if st_item.term_group_path_len == 0 && st_item.group >= 0 && st_item.group < old_g_cnt && len(old_g_paths[st_item.group]) > 0 {
+			if st_item.project_path_len == 0 && st_item.group >= 0 && st_item.group < old_g_cnt && len(old_g_paths[st_item.group]) > 0 {
 				gp := old_g_paths[st_item.group]
-				pn := min(len(gp), len(st_item.term_group_path_buf))
-				copy(st_item.term_group_path_buf[:pn], gp[:pn])
-				st_item.term_group_path_len = pn
+				pn := min(len(gp), len(st_item.project_path_buf))
+				copy(st_item.project_path_buf[:pn], gp[:pn])
+				st_item.project_path_len = pn
 			}
 			saved_terms[saved_write] = st_item
 			saved_write += 1
@@ -918,7 +876,7 @@ sync_app_from_daemon :: proc(app: ^App_State) {
 			// Only keep if at least one local .Terminal session references this pending group path
 			referenced := false
 			for ti in 0 ..< saved_term_cnt {
-				tp := (saved_terms[ti].term_group_path_len > 0) ? strings.trim_right(string(saved_terms[ti].term_group_path_buf[:saved_terms[ti].term_group_path_len]), "/") : ""
+				tp := (saved_terms[ti].project_path_len > 0) ? strings.trim_right(string(saved_terms[ti].project_path_buf[:saved_terms[ti].project_path_len]), "/") : ""
 				if tp == old_g_paths[og] {
 					referenced = true
 					break
@@ -959,18 +917,14 @@ sync_app_from_daemon :: proc(app: ^App_State) {
 			dt := &st.threads[ti]
 			a := &chat_rows[ti]
 			a^ = Agent_Thread{
-				kind           = .Chat,
-				term_slot      = -1,
-				browser_slot   = -1,
-				note_slot      = -1,
-				group          = dt.group_idx,
+				group           = dt.group_idx,
 				is_thinking     = thread_working(dt),
 				answering       = thread_answering(dt),
 				needs_attention = store_thread_has_pending_approval(st, dt.id) || pending_ask_active(&dt.pending_ask) || thread_has_tool_approval(dt),
 				has_reply       = false,
-				pinned         = dt.pinned,
-				archived       = dt.archived,
-				sort_ts        = dt.updated_at,
+				pinned          = dt.pinned,
+				archived        = dt.archived,
+				sort_ts         = dt.updated_at,
 			}
 			idn := min(len(dt.id), len(a.id_buf))
 			if idn > 0 do copy(a.id_buf[:idn], dt.id[:idn])
@@ -1000,7 +954,7 @@ sync_app_from_daemon :: proc(app: ^App_State) {
 			a := &saved_terms[ti]
 			// Remap local session to its EXACT project group by path (never clamp into group 0!)
 			if a.group >= 0 {
-				tp := (a.term_group_path_len > 0) ? strings.trim_right(string(a.term_group_path_buf[:a.term_group_path_len]), "/") : ""
+				tp := (a.project_path_len > 0) ? strings.trim_right(string(a.project_path_buf[:a.project_path_len]), "/") : ""
 				matched := -1
 				if len(tp) > 0 {
 					for gi in 0 ..< app.group_count {
@@ -1116,13 +1070,13 @@ save_current_scroll_positions :: proc(app: ^App_State) {
 		sp := &app.splits[si]
 		for pi in 0 ..< sp.pane_count {
 			pai := sp.panes[pi]
-			if pai >= 0 && pai < app.agent_count && app.agents[pai].kind == .Chat && app.split_vis.pane_scrolls[pi].content_h > 1.0 {
+			if pai >= 0 && pai < app.agent_count && row_kind(&app.agents[pai]) == .Chat && app.split_vis.pane_scrolls[pi].content_h > 1.0 {
 				app.agents[pai].saved_scroll_offset = app.split_vis.pane_scrolls[pi].offset
 				app.agents[pai].has_saved_scroll = true
 				if app.split_vis.pane_auto_scroll[pi] do app.agents[pai].saved_follow = true // sent to the end, not drawn yet
 			}
 		}
-	} else if app.active_agent >= 0 && app.active_agent < app.agent_count && app.agents[app.active_agent].kind == .Chat && app.chat_scroll.content_h > 1.0 {
+	} else if app.active_agent >= 0 && app.active_agent < app.agent_count && row_kind(&app.agents[app.active_agent]) == .Chat && app.chat_scroll.content_h > 1.0 {
 		app.agents[app.active_agent].saved_scroll_offset = app.chat_scroll.offset
 		app.agents[app.active_agent].has_saved_scroll = true
 		app.agents[app.active_agent].saved_follow = app.follow_chat_bottom || app.auto_scroll_chat
@@ -1136,7 +1090,7 @@ restore_split_scroll_positions :: proc(app: ^App_State, si: int) {
 
 split_pane_restore_scroll :: proc(app: ^App_State, si, pi: int) {
 	pai := app.splits[si].panes[pi]
-	if pai >= 0 && pai < app.agent_count && app.agents[pai].kind == .Chat {
+	if pai >= 0 && pai < app.agent_count && row_kind(&app.agents[pai]) == .Chat {
 		if app.agents[pai].has_saved_scroll {
 			app.split_vis.pane_scrolls[pi].offset = app.agents[pai].saved_scroll_offset
 			app.split_vis.pane_auto_scroll[pi] = app.agents[pai].saved_follow
@@ -1388,10 +1342,10 @@ mark_agent_seen :: proc(app: ^App_State, idx: int) {
 	a := &app.agents[idx]
 	a.has_reply = false
 	sbg_on_viewed(app, idx)
-	if a.kind == .Chat {
+	if row_kind(a) == .Chat {
 		status_mark_viewed(app, idx)
-	} else if a.kind == .Terminal {
-		a.seen_term_done = true
+	} else if td := row_terminal(a); td != nil {
+		td.seen_done = true
 		a.status_forced_unread = false
 		if ts := app_term_for_agent(app, idx); ts != nil {
 			ts.has_unread_notify = false
@@ -1402,7 +1356,7 @@ mark_agent_seen :: proc(app: ^App_State, idx: int) {
 // Row `idx` was just put on screen: what it shows is started or loaded. `changed`: another was there.
 @(private = "file")
 session_opened :: proc(app: ^App_State, idx: int, changed: bool) {
-	switch app.agents[idx].kind {
+	switch row_kind(&app.agents[idx]) {
 	case .Terminal:
 		if ts := ensure_terminal_spawned(app, idx); ts != nil do ts.has_unread_notify = false
 	case .Note:
@@ -1447,7 +1401,7 @@ select_agent :: proc(app: ^App_State, idx: int) {
 		if new_si != prev_si {
 			restore_split_scroll_positions(app, new_si)
 		}
-	} else if switched && app.agents[idx].kind == .Chat {
+	} else if switched && row_kind(&app.agents[idx]) == .Chat {
 		chat_follow_restore(app, &app.agents[idx]) // chat_follow.odin
 	}
 	app.words_sel = {}
@@ -1497,9 +1451,8 @@ focus_split_pane :: proc(app: ^App_State, si, pi: int) {
 app_term_for_agent :: proc(app: ^App_State, idx: int) -> ^Term_Session {
 	if idx < 0 || idx >= app.agent_count do return nil
 	a := &app.agents[idx]
-	if a.kind == .Terminal && a.dup_ext_pid > 0 do return dup_view_term(a) // dup_resume.odin: runs in another app
-	if a.kind != .Terminal || a.term_slot < 0 || a.term_slot >= MAX_TERM_SESSIONS do return nil
-	return app.terms[a.term_slot]
+	if row_dup_pid(a) > 0 do return dup_view_term(a) // dup_resume.odin: runs in another app
+	return row_term(app, a)
 }
 
 destroy_all_terminals :: proc(app: ^App_State) {
@@ -1517,10 +1470,7 @@ destroy_all_terminals :: proc(app: ^App_State) {
 
 app_browser_for_agent :: proc(app: ^App_State, idx: int) -> ^Browser_Tab_State {
 	if app == nil || idx < 0 || idx >= app.agent_count do return nil
-	a := &app.agents[idx]
-	if a.kind != .Browser || a.browser_slot < 0 || a.browser_slot >= MAX_BROWSER_SESSIONS do return nil
-	if !app.browser_used[a.browser_slot] do return nil
-	return &app.browsers[a.browser_slot]
+	return row_browser(app, &app.agents[idx])
 }
 
 destroy_all_browsers :: proc(app: ^App_State) {
@@ -1557,10 +1507,9 @@ app_note_slot_release :: proc(app: ^App_State, slot: int) {
 app_note_for_agent :: proc(app: ^App_State, idx: int) -> ^Note_Editor_State {
 	if app == nil || idx < 0 || idx >= app.agent_count do return nil
 	a := &app.agents[idx]
-	if a.kind != .Note do return nil
-	if a.note_slot >= 0 && a.note_slot < MAX_NOTE_SESSIONS && app.note_used[a.note_slot] && app.notes[a.note_slot] != nil {
-		return app.notes[a.note_slot]
-	}
+	nd, is_note := &a.data.(Note_Data)
+	if !is_note do return nil
+	if ed := row_note(app, a); ed != nil do return ed
 	// Lazy-open disk note into a live editor slot on first access
 	slot := -1
 	for i in 0 ..< MAX_NOTE_SESSIONS {
@@ -1570,20 +1519,18 @@ app_note_for_agent :: proc(app: ^App_State, idx: int) -> ^Note_Editor_State {
 		}
 	}
 	if slot < 0 do return nil
-	nid := a.note_id_len > 0 ? string(a.note_id_buf[:a.note_id_len]) : ""
+	nid := row_note_id(a)
 	if len(nid) == 0 {
 		app.next_note_seq += 1
 		nid = fmt.tprintf("note-%d-%d", diri_now_unix(), app.next_note_seq)
-		nn := min(len(nid), len(a.note_id_buf))
-		copy(a.note_id_buf[:nn], nid[:nn])
-		a.note_id_len = nn
+		nd.id_len = copy(nd.id_buf[:], nid)
 	}
-	proj := a.term_group_path_len > 0 ? string(a.term_group_path_buf[:a.term_group_path_len]) : ""
+	proj := a.project_path_len > 0 ? string(a.project_path_buf[:a.project_path_len]) : ""
 	tfb := a.title_len > 0 ? string(a.title_buf[:a.title_len]) : "Untitled note"
 	ed := app_note_slot_ensure(app, slot)
 	note_editor_open(ed, nid, tfb, proj)
 	app.note_used[slot] = true
-	a.note_slot = slot
+	nd.slot = slot
 	return ed
 }
 
@@ -1600,7 +1547,7 @@ find_note_agent_by_id :: proc(app: ^App_State, note_id: string) -> int {
 	if app == nil || len(note_id) == 0 do return -1
 	for i in 0 ..< app.agent_count {
 		a := &app.agents[i]
-		if a.kind == .Note && a.note_id_len > 0 && string(a.note_id_buf[:a.note_id_len]) == note_id {
+		if row_note_id(a) == note_id { // never empty (above)
 			return i
 		}
 	}
@@ -1652,21 +1599,17 @@ create_note_session :: proc(app: ^App_State, group_idx: int = -2, note_id: strin
 	if !select_now do app.agent_count += 1
 	a := &app.agents[idx]
 	a^ = Agent_Thread{
-		kind         = .Note,
-		term_slot    = -1,
-		browser_slot = -1,
-		note_slot    = slot,
-		group        = gidx,
-		sort_ts      = select_now ? diri_now_unix() : 0,
+		data    = Note_Data{slot = slot >= 0 ? Maybe(int)(slot) : nil},
+		group   = gidx,
+		sort_ts = select_now ? diri_now_unix() : 0,
 	}
 	if len(proj) > 0 {
-		gn := min(len(proj), len(a.term_group_path_buf))
-		copy(a.term_group_path_buf[:gn], proj[:gn])
-		a.term_group_path_len = gn
+		gn := min(len(proj), len(a.project_path_buf))
+		copy(a.project_path_buf[:gn], proj[:gn])
+		a.project_path_len = gn
 	}
-	nn := min(len(eff_nid), len(a.note_id_buf))
-	copy(a.note_id_buf[:nn], eff_nid[:nn])
-	a.note_id_len = nn
+	nd := &a.data.(Note_Data)
+	nd.id_len = copy(nd.id_buf[:], eff_nid)
 	id_str := fmt.bprintf(a.id_buf[:], "note-%s", eff_nid)
 	a.id_len = len(id_str)
 
@@ -1707,7 +1650,7 @@ hydrate_saved_notes_once :: proc(app: ^App_State) {
 			a := &app.agents[ni]
 			a.sort_ts = s.updated_at // sidebar age + recency order (notes_sidebar.odin)
 			a.parent_id_len = set_buf(a.parent_id_buf[:], s.parent)
-			if a.group < 0 do a.term_group_path_len = set_buf(a.term_group_path_buf[:], s.project_path) // its project may come later
+			if a.group < 0 do a.project_path_len = set_buf(a.project_path_buf[:], s.project_path) // its project may come later
 		}
 	}
 	d1_notes_place(app) // diri1_notes.odin
@@ -1757,18 +1700,15 @@ create_browser_session :: proc(app: ^App_State, group_idx: int = -2, initial_url
 	if idx < 0 do return -1
 	a := &app.agents[idx]
 	a^ = Agent_Thread{
-		kind         = .Browser,
-		term_slot    = -1,
-		browser_slot = slot,
-		note_slot    = -1,
-		group        = gidx,
-		sort_ts      = diri_now_unix(),
+		data    = Browser_Data{slot = slot},
+		group   = gidx,
+		sort_ts = diri_now_unix(),
 	}
 	if gidx >= 0 && gidx < app.group_count && app.groups[gidx].path_len > 0 {
 		gp := string(app.groups[gidx].path_buf[:app.groups[gidx].path_len])
-		gn := min(len(gp), len(a.term_group_path_buf))
-		copy(a.term_group_path_buf[:gn], gp[:gn])
-		a.term_group_path_len = gn
+		gn := min(len(gp), len(a.project_path_buf))
+		copy(a.project_path_buf[:gn], gp[:gn])
+		a.project_path_len = gn
 	}
 	id_str := fmt.bprintf(a.id_buf[:], "browser-%d", app.next_browser_seq)
 	a.id_len = len(id_str)
@@ -1966,10 +1906,9 @@ app_initial_term_size :: proc(app: ^App_State) -> (cols, rows: int, measured: bo
 ensure_terminal_spawned :: proc(app: ^App_State, idx: int) -> ^Term_Session {
 	if idx < 0 || idx >= app.agent_count do return nil
 	a := &app.agents[idx]
-	if a.kind != .Terminal || a.wt_pending do return nil
-	if a.term_slot >= 0 && a.term_slot < MAX_TERM_SESSIONS && app.terms[a.term_slot] != nil {
-		return app.terms[a.term_slot]
-	}
+	td := row_terminal(a)
+	if td == nil || td.wt_pending do return nil
+	if ts := row_term(app, a); ts != nil do return ts
 	if remote_agent_is(a) do return remote_ensure_terminal(app, idx) // remote.odin: attach over the host link
 
 	// Lazy-spawn imported Diri 1.0 TUI session on first click (0 startup PTY explosion, 100% independent of old Diri 1.0!)
@@ -1982,35 +1921,35 @@ ensure_terminal_spawned :: proc(app: ^App_State, idx: int) -> ^Term_Session {
 	}
 	if slot < 0 do return nil
 
-	cwd := (a.term_cwd_len > 0) ? string(a.term_cwd_buf[:a.term_cwd_len]) : ""
+	cwd := row_cwd(a)
 	if len(cwd) == 0 && a.group >= 0 && a.group < app.group_count && app.groups[a.group].path_len > 0 {
 		cwd = string(app.groups[a.group].path_buf[:app.groups[a.group].path_len])
 	}
 	cwd = d1_rows_cwd(app, a, cwd) // diri1_rows.odin
 	if len(g_open_cwd) > 0 { // open_handler.odin
 		cwd = g_open_cwd
-		a.term_cwd_len = copy(a.term_cwd_buf[:], cwd)
+		td.cwd_len = copy(td.cwd_buf[:], cwd)
 	}
-	resume_id := (a.term_resume_len > 0) ? string(a.term_resume_buf[:a.term_resume_len]) : ""
+	resume_id := row_resume_id(a)
 	if dup_resume_blocks_spawn(app, idx, resume_id) do return nil // dup_resume.odin: one live process per conversation
 
 	if dts := dterm_client_spawn(app, a, cwd, resume_id); dts != nil { // dterm_client.odin: runs in the daemon
 		app.terms[slot] = dts
-		a.term_slot = slot
+		td.slot = slot
 		return dts
 	}
 	init_cols, init_rows, _ := app_initial_term_size(app)
 	ts := term_session_create(init_cols, init_rows, app.dark_mode)
 	term_inject_set_owner(ts, agent_id(a), app.client.sock_path) // its agent's Diri tools know this row
 	open_argv_attach(ts)
-	_, handled, ok := d1_launch(ts, a.term_agent, cwd, resume_id, dterm_row_meta(app, a)) // diri1_launch.odin
-	if !handled do ok = len(resume_id) > 0 ? term_session_spawn_with_resume(ts, a.term_agent, cwd, resume_id) : term_session_spawn(ts, a.term_agent, cwd)
+	_, handled, ok := d1_launch(ts, td.agent, cwd, resume_id, dterm_row_meta(app, a)) // diri1_launch.odin
+	if !handled do ok = len(resume_id) > 0 ? term_session_spawn_with_resume(ts, td.agent, cwd, resume_id) : term_session_spawn(ts, td.agent, cwd)
 	if !ok {
 		term_session_destroy(ts)
 		return nil
 	}
 	app.terms[slot] = ts
-	a.term_slot = slot
+	td.slot = slot
 	return ts
 }
 
@@ -2083,22 +2022,16 @@ create_terminal_session :: proc(app: ^App_State, group_idx: int = -2, agent: Tui
 		a := &app.agents[idx]
 		// 0ms instant tab open: create git worktree on GCD background queue (zero UI beachball!)
 		a^ = Agent_Thread{
-			kind         = .Terminal,
-			term_slot    = -1,
-			browser_slot = -1,
-			note_slot    = -1,
-			term_agent   = agent,
-			wt_pending   = true,
-			is_thinking  = true,
-			group        = gidx,
-			sort_ts      = diri_now_unix(),
+			data        = Terminal_Data{agent = agent, wt_pending = true},
+			is_thinking = true,
+			group       = gidx,
+			sort_ts     = diri_now_unix(),
 		}
-		cn := min(len(base_cwd), len(a.term_cwd_buf))
-		copy(a.term_cwd_buf[:cn], base_cwd[:cn])
-		a.term_cwd_len = cn
-		gn := min(len(base_cwd), len(a.term_group_path_buf))
-		copy(a.term_group_path_buf[:gn], base_cwd[:gn])
-		a.term_group_path_len = gn
+		td := &a.data.(Terminal_Data)
+		td.cwd_len = copy(td.cwd_buf[:], base_cwd)
+		gn := min(len(base_cwd), len(a.project_path_buf))
+		copy(a.project_path_buf[:gn], base_cwd[:gn])
+		a.project_path_len = gn
 		id_str := term_row_new_id(a) // term_family_app.odin: stable, also the daemon's id for it
 		title := tui_agent_display_name(agent)
 		tn := min(len(title), len(a.title_buf))
@@ -2131,21 +2064,18 @@ create_terminal_session :: proc(app: ^App_State, group_idx: int = -2, agent: Tui
 	}
 	a := &app.agents[idx]
 	a^ = Agent_Thread{
-		kind         = .Terminal,
-		term_slot    = ts != nil ? slot : -1,
-		browser_slot = -1,
-		note_slot    = -1,
-		term_agent   = agent,
-		group        = gidx,
-		sort_ts      = diri_now_unix(),
+		data    = Terminal_Data{slot = ts != nil ? Maybe(int)(slot) : nil, agent = agent},
+		group   = gidx,
+		sort_ts = diri_now_unix(),
 	}
 	if start := len(cwd) > 0 ? cwd : base_cwd; len(start) > 0 {
-		a.term_cwd_len = copy(a.term_cwd_buf[:], start)
+		td := &a.data.(Terminal_Data)
+		td.cwd_len = copy(td.cwd_buf[:], start)
 	}
 	if len(base_cwd) > 0 {
-		gn := min(len(base_cwd), len(a.term_group_path_buf))
-		copy(a.term_group_path_buf[:gn], base_cwd[:gn])
-		a.term_group_path_len = gn
+		gn := min(len(base_cwd), len(a.project_path_buf))
+		copy(a.project_path_buf[:gn], base_cwd[:gn])
+		a.project_path_len = gn
 	}
 	_ = term_row_new_id(a)
 	title := tui_agent_display_name(agent)
@@ -2169,7 +2099,7 @@ poll_all_terminals :: proc(app: ^App_State) -> (pending: bool) {
 	defer term_parse_frame_end()
 	for ai in 0 ..< app.agent_count {
 		a := &app.agents[ai]
-		if a.kind != .Terminal || a.dup_ext_pid > 0 do continue
+		if row_kind(a) != .Terminal || row_dup_pid(a) > 0 do continue
 		ts := app_term_for_agent(app, ai)
 		if ts == nil do continue
 		_ = term_poll_row(app, ai, ts)
@@ -2181,22 +2111,24 @@ poll_all_terminals :: proc(app: ^App_State) -> (pending: bool) {
 // One terminal: its output, status and row facts.
 term_poll_row :: proc(app: ^App_State, ai: int, ts: ^Term_Session) -> (got_output: bool) {
 	a := &app.agents[ai]
+	td := row_terminal(a)
+	if td == nil do return
 	if ts.dterm do dterm_client_visibility(ts, is_agent_visible(app, ai), app.elapsed_sec) // dterm_client.odin
 	got_output = term_session_poll(ts, app.elapsed_sec)
 
-	a.term_agent = ts.agent_kind
+	td.agent = ts.agent_kind
 	a.is_thinking = (ts.status == .Working)
 	a.needs_attention = (ts.status == .Needs_Attention)
 	if ts.status == .Working {
-		a.seen_term_done = false
+		td.seen_done = false
 		a.status_forced_unread = false
 		a.has_reply = false
 	} else if ts.status == .Done {
 		if is_agent_visible(app, ai) && !a.status_forced_unread {
-			a.seen_term_done = true
+			td.seen_done = true
 			a.has_reply = false
 		} else {
-			a.has_reply = !a.seen_term_done
+			a.has_reply = !td.seen_done
 		}
 	} else {
 		if ts.status == .Needs_Attention do a.status_forced_unread = false
@@ -2513,8 +2445,7 @@ submit_prompt :: proc(app: ^App_State, prompt_in_raw: string, open_in_split: boo
 		tn := min(len(prompt), len(a.title_buf))
 		copy(a.title_buf[:tn], prompt[:tn])
 		a.title_len = tn
-		agent_push_custom_msg(a, true, prompt)
-		agent_push_i18n_msg(a, false, .New_Reply_Offline)
+		offline_chat_add(a, prompt)
 		if split_draft_claim(app, 0) {
 		} else if !split_put(app, 0, anc, .Right) {
 			select_agent(app, 0)
@@ -2522,8 +2453,7 @@ submit_prompt :: proc(app: ^App_State, prompt_in_raw: string, open_in_split: boo
 	} else if app.active_agent < app.agent_count {
 		a := &app.agents[app.active_agent]
 		a.has_reply = true
-		agent_push_custom_msg(a, true, prompt)
-		agent_push_i18n_msg(a, false, .New_Reply_Offline)
+		offline_chat_add(a, prompt)
 	}
 	field_clear(&app.composer_field)
 	app.beh.focused_id = ID_COMPOSER_INPUT
@@ -2562,18 +2492,7 @@ close_session_at :: proc(app: ^App_State, idx: int, record_undo: bool = true) {
 		saved.is_thinking = false
 		if app.undo_closed_count >= MAX_UNDO_CLOSED {
 			evicted := app.undo_closed[0].agent
-			if evicted.kind == .Terminal && evicted.term_slot >= 0 && evicted.term_slot < MAX_TERM_SESSIONS && app.terms[evicted.term_slot] != nil {
-				term_session_destroy(app.terms[evicted.term_slot])
-				app.terms[evicted.term_slot] = nil
-			} else if evicted.kind == .Browser && evicted.browser_slot >= 0 && evicted.browser_slot < MAX_BROWSER_SESSIONS && app.browser_used[evicted.browser_slot] {
-				if app.browsers[evicted.browser_slot].native_slot >= 0 {
-					diri_os_browser_destroy(app.browsers[evicted.browser_slot].native_slot)
-				}
-				app.browsers[evicted.browser_slot] = {}
-				app.browser_used[evicted.browser_slot] = false
-			} else if evicted.kind == .Note && evicted.note_slot >= 0 && evicted.note_slot < MAX_NOTE_SESSIONS && app.note_used[evicted.note_slot] {
-				app_note_slot_release(app, evicted.note_slot)
-			}
+			row_release(app, &evicted)
 			for i in 0 ..< MAX_UNDO_CLOSED - 1 {
 				app.undo_closed[i] = app.undo_closed[i + 1]
 			}
@@ -2585,7 +2504,7 @@ close_session_at :: proc(app: ^App_State, idx: int, record_undo: bool = true) {
 		dterm_client_mark_closed(app, &saved, true)
 	}
 	thread_draft_closed(app, td_key_agent(app, idx), record_undo) // thread_drafts.odin
-	if daemon_client_connected(&app.client) && app.agents[idx].kind == .Chat {
+	if daemon_client_connected(&app.client) && row_kind(&app.agents[idx]) == .Chat {
 		tid := agent_id(&app.agents[idx])
 		if len(tid) == 0 && app.client.has_state && idx < len(app.client.state.threads) {
 			tid = app.client.state.threads[idx].id
@@ -2609,7 +2528,7 @@ undo_close_session :: proc(app: ^App_State) -> bool {
 		entry.agent.group = clamp(entry.agent.group, 0, app.group_count - 1)
 	}
 
-	if entry.agent.kind == .Chat {
+	if row_kind(&entry.agent) == .Chat {
 		if tid := agent_id(&entry.agent); len(tid) > 0 {
 			n := min(len(tid), len(app.pending_select_tid_buf))
 			copy(app.pending_select_tid_buf[:n], tid[:n])
@@ -2628,7 +2547,7 @@ undo_close_session :: proc(app: ^App_State) -> bool {
 		app.agents[ins] = entry.agent
 		app.agent_count += 1
 		dterm_client_mark_closed(app, &app.agents[ins], false)
-		if entry.agent.kind == .Note && entry.agent.note_id_len > 0 do notes_closed_forget(&g_notes_closed, string(entry.agent.note_id_buf[:entry.agent.note_id_len]))
+		if len(row_note_id(&entry.agent)) > 0 do notes_closed_forget(&g_notes_closed, row_note_id(&entry.agent))
 		// Shift split indices above insertion point cleanly
 		for si in 0 ..< MAX_SPLITS {
 			if !app.splits[si].active do continue
@@ -2651,7 +2570,7 @@ undo_close_session :: proc(app: ^App_State) -> bool {
 		}
 		app.redo_closed_count = MAX_UNDO_CLOSED - 1
 	}
-	app.redo_closed[app.redo_closed_count] = Closed_Local_Entry{orig_idx = ins, agent = entry.agent, split = entry.split, split_wait = entry.split.active && entry.agent.kind == .Chat && daemon_client_connected(&app.client)}
+	app.redo_closed[app.redo_closed_count] = Closed_Local_Entry{orig_idx = ins, agent = entry.agent, split = entry.split, split_wait = entry.split.active && row_kind(&entry.agent) == .Chat && daemon_client_connected(&app.client)}
 	app.redo_closed_count += 1
 	return true
 }
@@ -2694,7 +2613,7 @@ redo_close_session :: proc(app: ^App_State) -> bool {
 	dterm_client_mark_closed(app, &saved, true)
 	thread_draft_closed(app, td_key_agent(app, target), true) // thread_drafts.odin
 
-	if daemon_client_connected(&app.client) && app.agents[target].kind == .Chat {
+	if daemon_client_connected(&app.client) && row_kind(&app.agents[target]) == .Chat {
 		daemon_client_redo_close(&app.client)
 	}
 	agent_row_remove(app, target)
@@ -2774,14 +2693,14 @@ reorder_session_local :: proc(app: ^App_State, src_idx, dst_idx: int, after: boo
 	if src_idx < 0 || src_idx >= app.agent_count || dst_idx < 0 || dst_idx >= app.agent_count || src_idx == dst_idx do return src_idx
 	moved := app.agents[src_idx]
 	moved.group = app.agents[dst_idx].group
-	if moved.kind == .Terminal {
+	if row_kind(&moved) == .Terminal {
 		if moved.group >= 0 && moved.group < app.group_count && app.groups[moved.group].path_len > 0 {
 			gp := string(app.groups[moved.group].path_buf[:app.groups[moved.group].path_len])
-			gn := min(len(gp), len(moved.term_group_path_buf))
-			copy(moved.term_group_path_buf[:gn], gp[:gn])
-			moved.term_group_path_len = gn
+			gn := min(len(gp), len(moved.project_path_buf))
+			copy(moved.project_path_buf[:gn], gp[:gn])
+			moved.project_path_len = gn
 		} else {
-			moved.term_group_path_len = 0
+			moved.project_path_len = 0
 		}
 	}
 	was_active := (app.active_agent == src_idx)
@@ -2889,7 +2808,7 @@ toggle_pin_session :: proc(app: ^App_State, idx: int) {
 	a := &app.agents[idx]
 	a.pinned = !a.pinned
 	if a.pinned do a.archived = false
-	if daemon_client_connected(&app.client) && a.kind == .Chat {
+	if daemon_client_connected(&app.client) && row_kind(a) == .Chat {
 		tid := agent_id(a)
 		if len(tid) > 0 {
 			daemon_client_set_thread_flags(&app.client, tid, a.pinned, a.archived)
@@ -2911,7 +2830,7 @@ toggle_archive_session :: proc(app: ^App_State, idx: int) {
 			app.words_sel = {}
 		}
 	}
-	if daemon_client_connected(&app.client) && a.kind == .Chat {
+	if daemon_client_connected(&app.client) && row_kind(a) == .Chat {
 		tid := agent_id(a)
 		if len(tid) > 0 {
 			daemon_client_set_thread_flags(&app.client, tid, a.pinned, a.archived)
@@ -2931,10 +2850,7 @@ close_all_sessions_in_project :: proc(app: ^App_State, gidx: int) -> int {
 	for i < app.agent_count {
 		if app.agents[i].group == gidx && !app.agents[i].archived {
 			thread_draft_closed(app, td_key_agent(app, i), true) // thread_drafts.odin
-			if app.agents[i].kind == .Terminal && app.agents[i].term_slot >= 0 && app.agents[i].term_slot < MAX_TERM_SESSIONS && app.terms[app.agents[i].term_slot] != nil {
-				term_session_destroy(app.terms[app.agents[i].term_slot])
-				app.terms[app.agents[i].term_slot] = nil
-			}
+			row_release(app, &app.agents[i])
 			agent_row_remove(app, i)
 			closed += 1
 		} else {
@@ -2955,10 +2871,7 @@ remove_project_group :: proc(app: ^App_State, gidx: int) {
 	for i < app.agent_count {
 		if app.agents[i].group == gidx {
 			thread_draft_closed(app, td_key_agent(app, i), false) // thread_drafts.odin
-			if app.agents[i].kind == .Terminal && app.agents[i].term_slot >= 0 && app.agents[i].term_slot < MAX_TERM_SESSIONS && app.terms[app.agents[i].term_slot] != nil {
-				term_session_destroy(app.terms[app.agents[i].term_slot])
-				app.terms[app.agents[i].term_slot] = nil
-			}
+			row_release(app, &app.agents[i])
 			agent_row_remove(app, i)
 		} else {
 			if app.agents[i].group > gidx {
@@ -3618,17 +3531,17 @@ draw_sidebar_agent_row :: proc(
 	if status := resolve_agent_status(a); status != .Idle {
 		anim = draw_status_indicator(dl, status, icon_cx, mid_y, th, app.elapsed_sec, sel || lifted > 0.01)
 		a_txt_x = r.x + 30.0
-	} else if a.kind == .Browser {
+	} else if row_kind(a) == .Browser {
 		draw_browser_agent_icon(dl, app, a, icon_cx, mid_y, (sel || lifted > 0.01) ? th.text : th.status_active, 13.0)
 		a_txt_x = r.x + 30.0
-	} else if a.kind == .Note {
+	} else if row_kind(a) == .Note {
 		draw_notes_icon(dl, icon_cx, mid_y, (sel || lifted > 0.01) ? th.text : th.text_muted, 13.0)
 		a_txt_x = r.x + 30.0
-	} else if a.kind == .Diff {
+	} else if row_kind(a) == .Diff {
 		draw_ui_icon(dl, .Git_Branch_02, icon_cx, mid_y, 13.0, (sel || lifted > 0.01) ? th.text : th.text_muted)
 		a_txt_x = r.x + 30.0
-	} else if a.kind == .Terminal {
-		lid := tui_agent_logo_id(a.term_agent)
+	} else if row_kind(a) == .Terminal {
+		lid := tui_agent_logo_id(row_term_agent(a))
 		if lid != .None {
 			draw_agent_logo(dl, lid, icon_cx, mid_y, 12.5, agent_logo_tint(lid, th))
 		} else {
@@ -4053,9 +3966,8 @@ measure_chat_content_height :: proc(
 		if !in_split do cy += limit_banner_h(live) // usage_limit.odin
 		cy += chat_error_h(app, live, col_w, sm.body_pt) // chat_error_card.odin
 	} else if a != nil {
-		for mi in 0 ..< a.msg_count {
-			m := &a.msgs[mi]
-			txt := msg_text(m, app.locale)
+		for &m in row_offline_msgs(a) {
+			txt := msg_text(&m, app.locale)
 			if m.from_user {
 				max_bw := in_split ? min(col_w * 0.80, 420.0) : min(col_w * 0.74, 680.0)
 				pad_x: f32 = in_split ? 24.0 : 28.0
@@ -4177,7 +4089,7 @@ app_frame :: proc "c" (
 
 	// Sync native WKWebView states -> sidebar tab titles & toolbar progress!
 	for ai in 0 ..< g_app.agent_count {
-		if g_app.agents[ai].kind != .Browser do continue
+		if row_kind(&g_app.agents[ai]) != .Browser do continue
 		bt := app_browser_for_agent(&g_app, ai)
 		if bt == nil || bt.native_slot < 0 do continue
 		ns: Browser_Native_State
@@ -4198,10 +4110,8 @@ app_frame :: proc "c" (
 
 	// Debounced auto-save + live external reload for all open Notion-style Block Notes!
 	for ai in 0 ..< g_app.agent_count {
-		if g_app.agents[ai].kind != .Note do continue
-		slot := g_app.agents[ai].note_slot
-		if slot < 0 || slot >= MAX_NOTE_SESSIONS || !g_app.note_used[slot] || g_app.notes[slot] == nil do continue
-		ed := g_app.notes[slot]
+		ed := row_note(&g_app, &g_app.agents[ai])
+		if ed == nil do continue
 		note_editor_sync_disk(ed, g_app.elapsed_sec)
 		note_sync_sort_ts(&g_app.agents[ai], ed) // notes_sidebar.odin
 		if len(ed.doc.title) > 0 {
@@ -4320,10 +4230,10 @@ app_frame :: proc "c" (
 
 	sheet := lay.sheet_r
 	is_home := g_app.active_agent < 0 || g_app.active_agent >= g_app.agent_count
-	active_is_term := !is_home && g_app.agents[g_app.active_agent].kind == .Terminal
-	active_is_browser := !is_home && g_app.agents[g_app.active_agent].kind == .Browser
-	active_is_note := !is_home && g_app.agents[g_app.active_agent].kind == .Note
-	active_is_diff := !is_home && g_app.agents[g_app.active_agent].kind == .Diff
+	active_is_term := !is_home && row_kind(&g_app.agents[g_app.active_agent]) == .Terminal
+	active_is_browser := !is_home && row_kind(&g_app.agents[g_app.active_agent]) == .Browser
+	active_is_note := !is_home && row_kind(&g_app.agents[g_app.active_agent]) == .Note
+	active_is_diff := !is_home && row_kind(&g_app.agents[g_app.active_agent]) == .Diff
 	ws_prefetch_tick(is_home)
 	diff_prefetch_tick(&g_app, is_home)
 	prt_tick(&g_app, is_home)
@@ -5018,14 +4928,14 @@ app_frame :: proc "c" (
 						ai := sp.panes[pi]
 						pr := g_app.split_vis.pane_rects[pi]
 						p_full := Rect{pr.x, pr.y + hdr_h + 1, pr.w, max(0, pr.h - hdr_h - 1)}
-						if ai >= 0 && ai < g_app.agent_count && g_app.agents[ai].kind == .Terminal {
+						if ai >= 0 && ai < g_app.agent_count && row_kind(&g_app.agents[ai]) == .Terminal {
 							if rect_contains(p_full, ev.x, ev.y) {
 								if ts := app_term_for_agent(&g_app, ai); ts != nil {
 									_ = term_handle_scroll(ts, p_full, ev)
 								}
 								break
 							}
-						} else if ai >= 0 && ai < g_app.agent_count && g_app.agents[ai].kind == .Note {
+						} else if ai >= 0 && ai < g_app.agent_count && row_kind(&g_app.agents[ai]) == .Note {
 							if rect_contains(p_full, ev.x, ev.y) {
 								if ed := app_note_for_agent(&g_app, ai); ed != nil {
 									_, _ = note_editor_handle_event(ed, ev, p_full, g_app.elapsed_sec)
@@ -5184,7 +5094,7 @@ app_frame :: proc "c" (
 					behavior_dismiss_top(&g_app.beh)
 				}
 				_ = terminal_open_here(&g_app, kc == .Terminal_New)
-				active_is_term = !is_home && g_app.active_agent >= 0 && g_app.active_agent < g_app.agent_count && g_app.agents[g_app.active_agent].kind == .Terminal
+				active_is_term = !is_home && g_app.active_agent >= 0 && g_app.active_agent < g_app.agent_count && row_kind(&g_app.agents[g_app.active_agent]) == .Terminal
 				continue
 			case .Palette_Open:
 				g_app.beh.focus_visible = true
@@ -6493,10 +6403,10 @@ app_frame :: proc "c" (
 	sheet = lay.sheet_r
 	sb_toggle_r = Rect{sheet.x + lay.sheet_hdr_x, hdr_cy - 14.0, 28, 28}
 	is_home = g_app.active_agent < 0 || g_app.active_agent >= g_app.agent_count
-	active_is_term = !is_home && g_app.agents[g_app.active_agent].kind == .Terminal
-	active_is_browser = !is_home && g_app.agents[g_app.active_agent].kind == .Browser
-	active_is_note = !is_home && g_app.agents[g_app.active_agent].kind == .Note
-	active_is_diff = !is_home && g_app.agents[g_app.active_agent].kind == .Diff
+	active_is_term = !is_home && row_kind(&g_app.agents[g_app.active_agent]) == .Terminal
+	active_is_browser = !is_home && row_kind(&g_app.agents[g_app.active_agent]) == .Browser
+	active_is_note = !is_home && row_kind(&g_app.agents[g_app.active_agent]) == .Note
+	active_is_diff = !is_home && row_kind(&g_app.agents[g_app.active_agent]) == .Diff
 	active_no_composer = active_is_term || active_is_browser || active_is_note || active_is_diff
 	active_si = split_active_index(&g_app)
 
@@ -6545,7 +6455,7 @@ app_frame :: proc "c" (
 		need_split_measure := (g_app.active_agent != pre_ev_agent) || g_app.resizing_sidebar || g_app.split_vis.resizing_div >= 0 || fw_anim
 		for pi in 0 ..< sp.pane_count {
 			ai := sp.panes[pi]
-			if ai < 0 || ai >= g_app.agent_count || g_app.agents[ai].kind != .Chat do continue
+			if ai < 0 || ai >= g_app.agent_count || row_kind(&g_app.agents[ai]) != .Chat do continue
 			pa := &g_app.agents[ai]
 			p_live := app_store_thread_for_agent(&g_app, ai)
 			p_scroll := &g_app.split_vis.pane_scrolls[pi]
@@ -6750,7 +6660,7 @@ app_frame :: proc "c" (
 			sp := &g_app.splits[active_si]
 			for pi in 0 ..< sp.pane_count {
 				ai := sp.panes[pi]
-				if ai >= 0 && ai < g_app.agent_count && g_app.agents[ai].kind == .Terminal {
+				if ai >= 0 && ai < g_app.agent_count && row_kind(&g_app.agents[ai]) == .Terminal {
 					pr := g_app.split_vis.pane_rects[pi]
 					p_term_vp := Rect{pr.x, pr.y + hdr_h + 1, pr.w, max(0, pr.h - hdr_h - 1)}
 					if rect_contains(p_term_vp, mx, my) {
@@ -6910,12 +6820,12 @@ app_frame :: proc "c" (
 					toolbar_draw_branch(&dl, &g_app, ws_btn_r, !blocked && rect_contains(ws_btn_r, mx, my), ws_open, ws_art_count, &th)
 					bc_right = ws_btn_r.x - 10.0
 				}
-				if pr.y <= sheet.y + 0.5 && pr.x + pr.w >= sheet.x + sheet.w - 0.5 do bc_right = update_note_toolbar_room(&g_app, bc_x, bc_right, hdr_cy, pa.kind == .Diff ? 400 : 160) // update_ready.odin
-				if pa.kind == .Diff do bc_right = diff_view_draw_header(&dl, &th, bc_right, pr.y, hdr_h, mx, my, blocked) - 8.0
+				if pr.y <= sheet.y + 0.5 && pr.x + pr.w >= sheet.x + sheet.w - 0.5 do bc_right = update_note_toolbar_room(&g_app, bc_x, bc_right, hdr_cy, row_kind(pa) == .Diff ? 400 : 160) // update_ready.odin
+				if row_kind(pa) == .Diff do bc_right = diff_view_draw_header(&dl, &th, bc_right, pr.y, hdr_h, mx, my, blocked) - 8.0
 				anim |= toolbar_pane_header(&dl, &g_app, pi, ai, bc_x, bc_right, pr.y, hdr_h, is_foc, false, &th, mx, my, blocked, dt)
 
 				// Native WKWebView Browser preview pane!
-				if pa.kind == .Browser {
+				if row_kind(pa) == .Browser {
 					p_br_vp := Rect{pr.x, pr.y + hdr_h + 1.0, pr.w, max(0, pr.h - hdr_h - 1.0)}
 					bt := app_browser_for_agent(&g_app, ai)
 					b_geom, b_anim := draw_browser_toolbar(&dl, p_br_vp, bt, is_foc && !blocked, &th, g_app.size_tier, mx, my, blocked, dt, out_ime_rect)
@@ -6935,7 +6845,7 @@ app_frame :: proc "c" (
 				}
 
 				// Notion-grade Block Note pane!
-				if pa.kind == .Note {
+				if row_kind(pa) == .Note {
 					p_note_vp := Rect{pr.x, pr.y + hdr_h + 1.0, pr.w, max(0, pr.h - hdr_h - 1.0)}
 					if ed := app_note_for_agent(&g_app, ai); ed != nil {
 						n_anim, n_cur := draw_note_editor(&dl, ed, p_note_vp, &th, sm, mx, my, blocked, is_foc && !blocked, dt, is_foc ? out_ime_rect : nil)
@@ -6945,14 +6855,14 @@ app_frame :: proc "c" (
 					continue
 				}
 
-				if pa.kind == .Diff {
+				if row_kind(pa) == .Diff {
 					p_diff_vp := Rect{pr.x, pr.y + hdr_h + 1.0, pr.w, max(0, pr.h - hdr_h - 1.0)}
 					anim |= diff_view_draw(&dl, &th, &g_app, p_diff_vp, mx, my, is_foc, blocked, dt, is_foc ? out_ime_rect : nil)
 					continue
 				}
 
 				// Terminal pane: full-height interactive VT100/xterm/OSC grid (no chat composer!)
-				if pa.kind == .Terminal {
+				if row_kind(pa) == .Terminal {
 					p_term_vp := Rect{pr.x, pr.y + hdr_h + 1.0, pr.w, max(0, pr.h - hdr_h - 1.0)}
 					p_grid := dup_resume_pane(&dl, &g_app, ai, p_term_vp, &th) // dup_resume.odin
 					p_mx := !blocked ? mx : f32(-1e9)
@@ -7033,9 +6943,8 @@ app_frame :: proc "c" (
 					}
 					cy += chat_error_draw(&dl, &g_app, p_live, p_col_x, cy, p_col_w, chat_sm.body_pt, p_vp, &th, mx, my, blocked) // chat_error_card.odin
 				} else {
-					for mi in 0 ..< pa.msg_count {
-						m := &pa.msgs[mi]
-						txt := msg_text(m, g_app.locale)
+					for &m in row_offline_msgs(pa) {
+						txt := msg_text(&m, g_app.locale)
 						if m.from_user {
 							max_bw := min(p_col_w * 0.80, 420.0)
 							tw := min(measure_text(txt, sm.body_pt, .Regular), max(60.0, max_bw - 24.0))
@@ -7171,8 +7080,8 @@ app_frame :: proc "c" (
 				} else {
 					g_app.events_view.taint_hit = {}
 				}
-				bc_right = update_note_toolbar_room(&g_app, bc_x, bc_right, hdr_cy, a.kind == .Diff ? 400 : 160) // update_ready.odin
-				if a.kind == .Diff do bc_right = diff_view_draw_header(&dl, &th, bc_right, sheet.y, hdr_h, mx, my, blocked) - 8.0
+				bc_right = update_note_toolbar_room(&g_app, bc_x, bc_right, hdr_cy, row_kind(a) == .Diff ? 400 : 160) // update_ready.odin
+				if row_kind(a) == .Diff do bc_right = diff_view_draw_header(&dl, &th, bc_right, sheet.y, hdr_h, mx, my, blocked) - 8.0
 				// The project leads the trail only when the sidebar, which names it, is hidden.
 				anim |= toolbar_pane_header(&dl, &g_app, BC_MAIN_SLOT, g_app.active_agent, bc_x, bc_right, sheet.y, hdr_h, true, !g_app.sidebar_open, &th, mx, my, blocked, dt) // toolbar.odin
 
@@ -7473,10 +7382,10 @@ app_frame :: proc "c" (
 					cy += limit_draw_banner(&dl, &g_app, active_live, col_x, cy, col_w, &th, mx, my) // usage_limit.odin
 					cy += chat_error_draw(&dl, &g_app, active_live, col_x, cy, col_w, chat_sm.body_pt, chat_vp, &th, mx, my, blocked) // chat_error_card.odin
 				} else {
-					for mi in 0 ..< a.msg_count {
+					msgs := row_offline_msgs(a)
+					for &m, mi in msgs {
 						msg_y_start := cy
-						m := &a.msgs[mi]
-						txt := msg_text(m, g_app.locale)
+						txt := msg_text(&m, g_app.locale)
 						if m.from_user {
 							max_bw := min(col_w * 0.74, 680.0)
 							tw := min(measure_text(txt, sm.body_pt, .Regular), max(60.0, max_bw - 28.0))
@@ -7487,7 +7396,7 @@ app_frame :: proc "c" (
 							draw_surface(&dl, br, 2, 16.0, &th, 0)
 							draw_text_wrapped(&dl, txt, br.x + 14, br.y + 9, max(40, br.w - 28), sm.body_pt, 20.0, th.text, .Regular)
 							cy += bh + 16.0
-							paired := (mi + 1 < a.msg_count && !a.msgs[mi + 1].from_user) ? msg_text(&a.msgs[mi + 1], g_app.locale) : ""
+							paired := (mi + 1 < len(msgs) && !msgs[mi + 1].from_user) ? msg_text(&msgs[mi + 1], g_app.locale) : ""
 							msg_scroller_record_item(&g_app.msg_scroller, mi, msg_y_start + g_app.chat_scroll.offset - chat_vp.y, bh, txt, paired)
 						} else {
 							_, th_h := measure_text_wrapped(txt, col_w, sm.body_pt, 21.0, .Regular)
@@ -7518,7 +7427,7 @@ app_frame :: proc "c" (
 				if active_live != nil && search_apply_pending_jump(&g_app, active_live.id, chat_vp.h) do anim = true
 				exact_max_off := max(0.0, g_app.chat_scroll.content_h - chat_vp.h)
 				_ = exact_max_off
-				if chat_follow_frame(&g_app, a, active_live != nil ? active_live.id : "", active_live != nil ? len(active_live.messages) : a.msg_count, &g_app.chat_scroll, chat_vp.h) do anim = true // chat_follow.odin
+				if chat_follow_frame(&g_app, a, active_live != nil ? active_live.id : "", active_live != nil ? len(active_live.messages) : len(row_offline_msgs(a)), &g_app.chat_scroll, chat_vp.h) do anim = true // chat_follow.odin
 				if active_live != nil { // chat_find.odin: matches on screen, and scrolling to the current one
 					if f_off, f_move, f_again := chat_find_chat_end(&dl, &g_app, active_live, &g_app.words_wi, chat_vp, &g_app.chat_scroll, &th); f_again {
 						anim = true
@@ -7737,8 +7646,8 @@ app_frame :: proc "c" (
 						ag := &g_app.agents[e.agent_idx]
 						if ag_st := resolve_agent_status(ag); ag_st != .Idle {
 							ambient_anim |= draw_status_indicator(&dl, ag_st, ir.x + 16, ir.y + 16, &th, g_app.elapsed_sec, sel)
-						} else if ag.kind == .Terminal {
-							lid := tui_agent_logo_id(ag.term_agent)
+						} else if row_kind(ag) == .Terminal {
+							lid := tui_agent_logo_id(row_term_agent(ag))
 							if lid != .None {
 								draw_agent_logo(&dl, lid, ir.x + 16, ir.y + 16, 12.5, agent_logo_tint(lid, &th))
 							} else {
@@ -8369,14 +8278,11 @@ bg_wt_launch_done :: proc "c" (ctx: rawptr) {
 	final_cwd := (job.wt_ok && len(job.wt_path) > 0) ? job.wt_path : job.base_path
 	if job.is_term {
 		for ai in 0 ..< g_app.agent_count {
-			if g_app.agents[ai].kind == .Terminal && agent_id(&g_app.agents[ai]) == job.term_id {
-				g_app.agents[ai].wt_pending = false
-				g_app.agents[ai].is_thinking = false
-				if len(final_cwd) > 0 {
-					cn := min(len(final_cwd), len(g_app.agents[ai].term_cwd_buf))
-					copy(g_app.agents[ai].term_cwd_buf[:cn], final_cwd[:cn])
-					g_app.agents[ai].term_cwd_len = cn
-				}
+			a := &g_app.agents[ai]
+			if td := row_terminal(a); td != nil && agent_id(a) == job.term_id {
+				td.wt_pending = false
+				a.is_thinking = false
+				if len(final_cwd) > 0 do td.cwd_len = copy(td.cwd_buf[:], final_cwd)
 				_ = ensure_terminal_spawned(&g_app, ai)
 				break
 			}
@@ -8424,11 +8330,11 @@ dispatch_async_worktree_term :: proc(app: ^App_State, term_id, base_path: string
 active_session_cwd :: proc(app: ^App_State) -> string {
 	if app == nil || app.active_agent < 0 || app.active_agent >= app.agent_count do return ""
 	a := &app.agents[app.active_agent]
-	if a.kind == .Terminal {
+	if row_kind(a) == .Terminal {
 		if ts := app_term_for_agent(app, app.active_agent); ts != nil {
 			if oc := term_osc_cwd(ts); len(oc) > 0 do return oc
 		}
-		if a.term_cwd_len > 0 do return string(a.term_cwd_buf[:a.term_cwd_len])
+		if len(row_cwd(a)) > 0 do return row_cwd(a)
 	} else if st := app_store_thread_for_agent(app, app.active_agent); st != nil {
 		if len(st.cwd) > 0 do return st.cwd
 	}
@@ -8485,9 +8391,9 @@ g_ws_pf_running: bool
 ws_prefetch_tick :: proc(is_home: bool) {
 	if is_home do return
 	a := &g_app.agents[g_app.active_agent]
-	if a.kind == .Browser || a.kind == .Note || a.kind == .Diff do return
+	if row_kind(a) == .Browser || row_kind(a) == .Note || row_kind(a) == .Diff do return
 	id := agent_id(a)
-	msgs, running := a.msg_count, false
+	msgs, running := len(row_offline_msgs(a)), false
 	if st := app_store_thread_for_agent(&g_app, g_app.active_agent); st != nil {
 		msgs, running = len(st.messages), st.running
 	}
@@ -8965,7 +8871,7 @@ test_home_submit_creates_agent_and_new_chat_resets_home :: proc(t: ^testing.T) {
 	testing.expect_value(t, app.agent_count, 1)
 	testing.expect_value(t, app.active_agent, 0)
 	testing.expect_value(t, agent_title(&app.agents[0], .EN), "Plan a weekend trip")
-	testing.expect_value(t, app.agents[0].msg_count, 2)
+	testing.expect_value(t, len(row_offline_msgs(&app.agents[0])), 2)
 
 	start_new_chat_home(app)
 	testing.expect_value(t, app.active_agent, -1)
@@ -9132,7 +9038,7 @@ test_tab_switch_preserves_scroll_position_without_layout_shift :: proc(t: ^testi
 	app.groups[0] = Sidebar_Group{name_len = 4}; copy(app.groups[0].name_buf[:4], "diri")
 	app.agent_count = 2
 	for i in 0 ..< 2 {
-		app.agents[i] = Agent_Thread{kind = .Chat, term_slot = -1, group = 0, id_len = 2, title_len = 2}
+		app.agents[i] = Agent_Thread{group = 0, id_len = 2, title_len = 2}
 		app.agents[i].id_buf[0] = 't'; app.agents[i].id_buf[1] = u8('0' + i)
 		app.agents[i].title_buf[0] = 'c'; app.agents[i].title_buf[1] = u8('0' + i)
 	}
@@ -9307,11 +9213,11 @@ test_daemon_sync_preserves_pending_terminal_project_groups :: proc(t: ^testing.T
 	app.groups[1].path_len = 23
 
 	app.agent_count = 1
-	app.agents[0] = Agent_Thread{kind = .Terminal, term_slot = -1, term_agent = .Antigravity, group = 1}
+	app.agents[0] = Agent_Thread{data = Terminal_Data{agent = .Antigravity}, group = 1}
 	copy(app.agents[0].title_buf[:], "agy --dangerously-sk ~/f/dirijor")
 	app.agents[0].title_len = 32
-	copy(app.agents[0].term_group_path_buf[:], "/Users/giga/fun/dirijor")
-	app.agents[0].term_group_path_len = 23
+	copy(app.agents[0].project_path_buf[:], "/Users/giga/fun/dirijor")
+	app.agents[0].project_path_len = 23
 
 	// 1. Stale daemon State arrives with ONLY group 0 (anara) before Add_Group(dirijor) echoes!
 	append(&app.client.state.groups, Store_Group{name = strings.clone("anara"), path = strings.clone("/Users/giga/fun/anara")})
@@ -9389,9 +9295,9 @@ test_close_all_pin_archive_and_drag_autoscroll :: proc(t: ^testing.T) {
 	copy(app.groups[1].name_buf[:], "dirijor"); app.groups[1].name_len = 7
 
 	app.agent_count = 3
-	app.agents[0] = Agent_Thread{group = 0, term_slot = -1}
-	app.agents[1] = Agent_Thread{group = 0, term_slot = -1}
-	app.agents[2] = Agent_Thread{group = 1, term_slot = -1}
+	app.agents[0] = Agent_Thread{group = 0}
+	app.agents[1] = Agent_Thread{group = 0}
+	app.agents[2] = Agent_Thread{group = 1}
 	app.active_agent = 0
 
 	// 1. Pin session 1 -> sorts ABOVE unpinned session 0 in sidebar!

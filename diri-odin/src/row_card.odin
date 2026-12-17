@@ -430,7 +430,7 @@ rc_facts_for_agent :: proc(app: ^App_State, idx: int, section: Sbg_Section, cwd_
 	if pi := rc_agent_by_id(app, string(a.parent_id_buf[:a.parent_id_len])); pi >= 0 && pi != idx {
 		f.parent = agent_title(&app.agents[pi], app.locale)
 	}
-	switch a.kind {
+	switch row_kind(a) {
 	case .Chat:
 		f.kind = .Chat
 		if dt := app_store_thread_for_agent(app, idx); dt != nil {
@@ -447,8 +447,9 @@ rc_facts_for_agent :: proc(app: ^App_State, idx: int, section: Sbg_Section, cwd_
 				}
 			}
 		} else {
-			for k := a.msg_count - 1; k >= 0; k -= 1 {
-				m := &a.msgs[k]
+			msgs := row_offline_msgs(a)
+			for k := len(msgs) - 1; k >= 0; k -= 1 {
+				m := &msgs[k]
 				if m.from_user || m.has_key do continue
 				if p := rc_preview_line(string(m.text_buf[:m.text_len]), prev_buf); len(p) > 0 {
 					f.preview = p
@@ -465,8 +466,8 @@ rc_facts_for_agent :: proc(app: ^App_State, idx: int, section: Sbg_Section, cwd_
 		}
 	case .Terminal:
 		f.kind = .Terminal
-		cwd := string(a.term_cwd_buf[:a.term_cwd_len])
-		if a.term_agent != .Shell do f.program = tui_agent_display_name(a.term_agent)
+		cwd := row_cwd(a)
+		if row_term_agent(a) != .Shell do f.program = tui_agent_display_name(row_term_agent(a))
 		if ts := app_term_for_agent(app, idx); ts != nil && ts.tn.valid {
 			p := &ts.tn.prog
 			if len(f.program) == 0 && !p.at_shell do f.program = term_prog_label(p)
@@ -549,9 +550,9 @@ rc_fingerprint :: proc(app: ^App_State, kind: Sidebar_Item_Kind, idx, split: int
 		a := &app.agents[i]
 		mix(h, u64(resolve_agent_status(a)))
 		mix(h, u64(a.title_len))
-		mix(h, u64(a.msg_count))
+		mix(h, u64(len(row_offline_msgs(a))))
 		mix(h, u64(a.sort_ts))
-		mix(h, u64(a.term_icon))
+		if td := row_terminal(a); td != nil do mix(h, u64(td.icon))
 	}
 	switch kind {
 	case .Split:

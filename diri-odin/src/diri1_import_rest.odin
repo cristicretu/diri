@@ -344,8 +344,9 @@ d1r_bg_done :: proc "c" (_: rawptr) {
 	g_d1r.ready = true
 	for i in 0 ..< g_app.agent_count {
 		a := &g_app.agents[i]
-		if a.kind != .Terminal do continue
-		a.d1_title_checked = true
+		td := row_terminal(a)
+		if td == nil do continue
+		td.d1_title_checked = true
 		_ = d1r_title_row(a)
 	}
 	if daemon_client_connected(&g_app.client) {
@@ -431,9 +432,11 @@ diri1_rest_apply :: proc(app: ^App_State, m: ^D1_Marker, p: ^Diri1_Prefs, collap
 
 // terminal_names.odin, when a terminal would relabel its row: true keeps the row's title.
 diri1_title_hold :: proc(a: ^Agent_Thread) -> bool {
-	if a.title_from_diri1 do return true
-	if !g_d1r.ready || a.d1_title_checked do return false
-	a.d1_title_checked = true
+	td := row_terminal(a)
+	if td == nil do return false
+	if td.title_from_diri1 do return true
+	if !g_d1r.ready || td.d1_title_checked do return false
+	td.d1_title_checked = true
 	if d1r_title_row(a) {
 		d1r_marker_write()
 		return true
@@ -443,10 +446,10 @@ diri1_title_hold :: proc(a: ^Agent_Thread) -> bool {
 
 @(private = "file")
 d1r_title_row :: proc(a: ^Agent_Thread) -> bool {
-	key := diri1_row_key(string(a.term_resume_buf[:a.term_resume_len]), string(a.diri1_source_buf[:a.diri1_source_len]))
+	key := diri1_row_key(row_resume_id(a), row_diri1_source(a))
 	d1, found := g_d1r.titles[key]
-	if !found && a.term_resume_len > 0 && a.diri1_source_len > 0 {
-		key = diri1_row_key("", string(a.diri1_source_buf[:a.diri1_source_len]))
+	if !found && len(row_resume_id(a)) > 0 && len(row_diri1_source(a)) > 0 {
+		key = diri1_row_key("", row_diri1_source(a))
 		d1, found = g_d1r.titles[key]
 	}
 	if !found do return false
@@ -457,7 +460,7 @@ d1r_title_row :: proc(a: ^Agent_Thread) -> bool {
 	copy(a.title_buf[:tn], t[:tn])
 	a.title_len = tn
 	a.has_key = false
-	a.title_from_diri1 = true
+	if td := row_terminal(a); td != nil do td.title_from_diri1 = true
 	if !has || applied != string(a.title_buf[:tn]) {
 		if has {
 			delete(applied)

@@ -303,7 +303,7 @@ test_phone_row_actions_in_the_app :: proc(t: ^testing.T) {
 	app.group_count = 1
 	app.groups[0].name_len = copy(app.groups[0].name_buf[:], "harbor")
 	for id, i in ([2]string{"t-1", "t-2"}) {
-		app.agents[i] = Agent_Thread{term_slot = -1, browser_slot = -1, note_slot = -1, sort_ts = diri_now_unix()}
+		app.agents[i] = Agent_Thread{sort_ts = diri_now_unix()}
 		app.agents[i].id_len = copy(app.agents[i].id_buf[:], id)
 		app.agents[i].title_len = copy(app.agents[i].title_buf[:], id)
 	}
@@ -362,7 +362,7 @@ test_phone_notes_in_the_app :: proc(t: ^testing.T) {
 	act(app, "new_note", "note-gone")
 	testing.expect_value(t, app.agent_count, 1)
 	a := &app.agents[0]
-	testing.expect(t, a.kind == .Note && a.group == 0 && a.sort_ts == doc.updated_at)
+	testing.expect(t, row_kind(a) == .Note && a.group == 0 && a.sort_ts == doc.updated_at)
 	testing.expect_value(t, string(a.title_buf[:a.title_len]), "Buy")
 	delete(doc.title)
 	doc.title = strings.clone("Buy milk")

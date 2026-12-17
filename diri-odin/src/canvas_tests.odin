@@ -192,8 +192,7 @@ canvas_test_app :: proc(n := 7) -> ^App_State {
 	app.agent_count = n
 	for i in 0 ..< n {
 		a := &app.agents[i]
-		a.kind = .Terminal
-		a.term_slot, a.browser_slot, a.note_slot = -1, -1, -1
+		a.data = Terminal_Data{}
 		a.group = groups[i]
 		a.id_len = copy(a.id_buf[:], fmt.tprintf("t-canvas-%d", i))
 		a.title_len = copy(a.title_buf[:], fmt.tprintf("Session %d", i))

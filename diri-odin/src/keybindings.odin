@@ -1055,7 +1055,7 @@ keys_app_ctx :: proc(app: ^App_State) -> Keys_Ctx {
 		ctx += {.Chat} // the home composer
 		return ctx
 	}
-	#partial switch app.agents[app.active_agent].kind {
+	#partial switch row_kind(&app.agents[app.active_agent]) {
 	case .Terminal: ctx += {.Terminal}
 	case .Note:     ctx += {.Note}
 	case .Browser:  ctx += {.Browser}

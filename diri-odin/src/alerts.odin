@@ -579,7 +579,7 @@ alerts_tick :: proc(app: ^App_State) {
 	for i in 0 ..< n {
 		a := &app.agents[i]
 		ids[i] = agent_id(a)
-		is_agent := a.kind == .Chat || a.kind == .Terminal
+		is_agent := row_kind(a) == .Chat || row_kind(a) == .Terminal
 		obs[i] = Alert_Obs{
 			running   = a.is_thinking,
 			answering = a.answering,
@@ -731,7 +731,7 @@ alert_build_sound_cue :: proc(tr: ^Alert_Tracker, app: ^App_State, name: string,
 alert_run_failed :: proc(app: ^App_State, i: int) -> bool {
 	a := &app.agents[i]
 	if a.status_failed_at > 0 do return true
-	if a.kind == .Chat {
+	if row_kind(a) == .Chat {
 		if dt := app_store_thread_for_agent(app, i); dt != nil && len(dt.last_error) > 0 do return true
 	}
 	return false

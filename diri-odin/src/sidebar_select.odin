@@ -1064,7 +1064,7 @@ sbsel_test_app :: proc(n: int) -> ^App_State {
 	app.group_count = 2
 	app.agent_count = n
 	for i in 0 ..< n {
-		app.agents[i] = Agent_Thread{group = i < n / 2 ? 0 : 1, term_slot = -1, browser_slot = -1, note_slot = -1}
+		app.agents[i] = Agent_Thread{group = i < n / 2 ? 0 : 1}
 		id := fmt.bprintf(app.agents[i].id_buf[:], "s%d", i)
 		app.agents[i].id_len = len(id)
 		copy(app.agents[i].title_buf[:], id)

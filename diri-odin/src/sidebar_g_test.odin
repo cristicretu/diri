@@ -13,7 +13,7 @@ sbg_test_free_views :: proc(s: ^Ui_View_Store) {
 
 @(private = "file")
 sbg_test_agent :: proc(app: ^App_State, i: int, id: string, group: int, ts: i64) {
-	app.agents[i] = Agent_Thread{group = group, term_slot = -1, sort_ts = ts}
+	app.agents[i] = Agent_Thread{group = group, sort_ts = ts}
 	a := &app.agents[i]
 	copy(a.id_buf[:], id)
 	a.id_len = len(id)

@@ -157,7 +157,7 @@ test_sb_swipe_mark_unread_terminal :: proc(t: ^testing.T) {
 	app.active_agent = -1
 	app.agent_count = 1
 	a := &app.agents[0]
-	a^ = Agent_Thread{kind = .Terminal, term_slot = -1, browser_slot = -1, note_slot = -1, group = -1, term_agent = .Claude}
+	a^ = Agent_Thread{data = Terminal_Data{agent = .Claude}, group = -1}
 	a.id_len = copy(a.id_buf[:], "dt0123456789abcdef")
 
 	_, right := sb_swipe_acts(app, 0, .Active)
@@ -173,7 +173,7 @@ test_sb_swipe_mark_unread_terminal :: proc(t: ^testing.T) {
 	ts := term_session_create(80, 24)
 	defer term_session_destroy(ts)
 	app.terms[0] = ts
-	a.term_slot = 0
+	row_terminal(a).slot = 0
 	ts.launch_agent, ts.agent_kind = .Claude, .Claude
 	ts.status = .Done
 	term_reducer_on_user_input(ts) // typed into after the turn ended
@@ -203,7 +203,7 @@ test_sb_swipe_mark_unread_terminal :: proc(t: ^testing.T) {
 	ts.status = .Done
 	app.active_agent = 0
 	_ = term_poll_row(app, 0, ts)
-	testing.expect(t, !a.has_reply && a.seen_term_done, "on screen, a finished turn is read")
+	testing.expect(t, !a.has_reply && row_terminal(a).seen_done, "on screen, a finished turn is read")
 	_, right = sb_swipe_acts(app, 0, .Active)
 	testing.expect_value(t, right, Sb_Swipe_Act.Mark_Unread)
 	sb_swipe_run(app, 0, right)
@@ -216,7 +216,7 @@ test_sb_swipe_mark_unread_terminal :: proc(t: ^testing.T) {
 	_ = term_poll_row(app, 0, ts)
 	testing.expect(t, !a.has_reply && !a.status_forced_unread, "opening it again does")
 	app.active_agent = -1
-	a.term_agent, ts.launch_agent, ts.agent_kind = .Shell, .Shell, .Shell
+	row_terminal(a).agent, ts.launch_agent, ts.agent_kind = .Shell, .Shell, .Shell
 	testing.expect(t, !status_can_mark_unread(app, 0), "an idle shell has nothing to mark")
 	ts.status = .Done
 	testing.expect(t, status_can_mark_unread(app, 0), "a shell whose command finished does")

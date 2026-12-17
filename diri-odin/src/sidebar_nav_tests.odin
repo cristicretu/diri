@@ -22,9 +22,6 @@ nav_test_app :: proc(n: int) -> ^App_State {
 	for i in 0 ..< n {
 		a := &app.agents[i]
 		a.group = 0
-		a.term_slot = -1
-		a.browser_slot = -1
-		a.note_slot = -1
 		id := fmt.tprintf("sess-%d", i)
 		copy(a.id_buf[:], id)
 		a.id_len = len(id)

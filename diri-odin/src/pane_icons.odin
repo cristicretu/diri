@@ -17,7 +17,7 @@ Pane_Icon_Kind :: enum u8 {
 pane_icon_for :: proc(app: ^App_State, idx: int) -> (kind: Pane_Icon_Kind, logo: Logo_Kind) {
 	if idx < 0 || idx >= app.agent_count do return .Chat, .None
 	a := &app.agents[idx]
-	switch a.kind {
+	switch row_kind(a) {
 	case .Note:
 		return .Note, .None
 	case .Browser:
@@ -25,7 +25,7 @@ pane_icon_for :: proc(app: ^App_State, idx: int) -> (kind: Pane_Icon_Kind, logo:
 	case .Diff:
 		return .Diff, .None
 	case .Terminal:
-		if lid := tui_agent_logo_id(a.term_agent); lid != .None do return .Provider, lid
+		if lid := tui_agent_logo_id(row_term_agent(a)); lid != .None do return .Provider, lid
 		return .Terminal, .None
 	case .Chat:
 		if st := app_store_thread_for_agent(app, idx); st != nil && len(st.model_id) > 0 {
@@ -62,11 +62,11 @@ test_pane_icon_each_kind_uses_its_own_icon :: proc(t: ^testing.T) {
 	app.agent_count = 6
 	kinds := [6]Session_Kind{.Chat, .Note, .Terminal, .Terminal, .Browser, .Diff}
 	for k, i in kinds {
-		app.agents[i] = Agent_Thread{kind = k, id_len = 2, term_slot = -1, browser_slot = -1, note_slot = -1}
+		app.agents[i] = Agent_Thread{data = session_data_empty(k), id_len = 2}
 		app.agents[i].id_buf[0] = 't'
 		app.agents[i].id_buf[1] = u8('0' + i)
 	}
-	app.agents[3].term_agent = .Codex
+	row_terminal(&app.agents[3]).agent = .Codex
 	// The split from the report: a Claude chat (left) beside a note (right).
 	app.client.has_state = true
 	append(&app.client.state.threads, Store_Thread{id = "t0", model_id = "claude-opus-5-5"})

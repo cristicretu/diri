@@ -280,15 +280,15 @@ dup_scan_live :: proc(id: string) -> (out: Dup_Live) {
 // ── Rows ──────────────────────────────────────────────────────────────────────
 
 dup_row_resume :: proc(a: ^Agent_Thread) -> string {
-	if a.kind != .Terminal || a.archived || a.term_resume_len == 0 || !dup_agent_resumes(a.term_agent) || remote_agent_is(a) do return ""
-	return string(a.term_resume_buf[:a.term_resume_len])
+	if row_kind(a) != .Terminal || a.archived || len(row_resume_id(a)) == 0 || !dup_agent_resumes(row_term_agent(a)) || remote_agent_is(a) do return ""
+	return row_resume_id(a)
 }
 
 // The row has (or had) a process: a daemon terminal or a pane open in this app.
 @(private = "file")
 dup_row_has_term :: proc(app: ^App_State, i: int) -> bool {
 	a := &app.agents[i]
-	return a.dterm_id_len > 0 || (a.term_slot >= 0 && a.term_slot < MAX_TERM_SESSIONS && app.terms[a.term_slot] != nil)
+	return len(row_dterm_id(a)) > 0 || row_term(app, a) != nil
 }
 
 // A row other than `idx` that runs conversation `id` in Diri Odin. -1 = none.
@@ -317,11 +317,10 @@ dup_resume_reconcile :: proc(app: ^App_State) {
 		if done[i] do continue
 		id := dup_row_resume(&app.agents[i])
 		if len(id) == 0 {
-			if app.agents[i].dup_hidden {
-				app.agents[i].dup_hidden = false
-				changed = true
+			if td := row_terminal(&app.agents[i]); td != nil {
+				changed |= td.dup_hidden
+				td.dup_hidden, td.dup_copies = false, 0
 			}
-			app.agents[i].dup_copies = 0
 			continue
 		}
 		keeper, best := -1, -1
@@ -329,23 +328,23 @@ dup_resume_reconcile :: proc(app: ^App_State) {
 		for j in i ..< app.agent_count {
 			if dup_row_resume(&app.agents[j]) != id do continue
 			done[j] = true
+			td := row_terminal(&app.agents[j])
 			score := 0
 			if j == app.active_agent do score += 16
 			if is_agent_visible(app, j) do score += 8
-			if app.agents[j].term_slot >= 0 do score += 4
-			if app.agents[j].dterm_id_len > 0 do score += 2
+			if td.slot != nil do score += 4
+			if td.dterm_id_len > 0 do score += 2
 			if score > best || (score == best && app.agents[j].sort_ts > best_ts) {
 				keeper, best, best_ts = j, score, app.agents[j].sort_ts
 			}
 		}
 		for j in i ..< app.agent_count {
 			if dup_row_resume(&app.agents[j]) != id do continue
+			td := row_terminal(&app.agents[j])
 			hide := j != keeper
-			if app.agents[j].dup_hidden != hide {
-				app.agents[j].dup_hidden = hide
-				changed = true
-			}
-			if hide do app.agents[j].dup_copies = 0
+			changed |= td.dup_hidden != hide
+			td.dup_hidden = hide
+			if hide do td.dup_copies = 0
 		}
 	}
 	if changed do sbg_mark_dirty(app, false)
@@ -358,9 +357,9 @@ dup_extra_rows :: proc(app: ^App_State, keeper: int, out: []int, only_running :=
 	n := 0
 	if len(id) == 0 do return 0
 	for j in 0 ..< app.agent_count {
-		if j == keeper || !app.agents[j].dup_hidden || app.agents[j].dterm_id_len == 0 do continue
+		if j == keeper || !row_dup_hidden(&app.agents[j]) || len(row_dterm_id(&app.agents[j])) == 0 do continue
 		if dup_row_resume(&app.agents[j]) != id || n >= len(out) do continue
-		if only_running && !dup_is_running(string(app.agents[j].dterm_id_buf[:app.agents[j].dterm_id_len])) do continue
+		if only_running && !dup_is_running(row_dterm_id(&app.agents[j])) do continue
 		out[n] = j
 		n += 1
 	}
@@ -377,9 +376,11 @@ dup_is_running :: proc(dt: string) -> bool {
 dup_request_running :: proc(app: ^App_State) {
 	if len(g_dterm_sock) == 0 || g_dup.list_busy do return
 	any_hidden := false
-	for i in 0 ..< app.agent_count do if app.agents[i].dup_hidden && app.agents[i].dterm_id_len > 0 do any_hidden = true
+	for i in 0 ..< app.agent_count do if row_dup_hidden(&app.agents[i]) && len(row_dterm_id(&app.agents[i])) > 0 do any_hidden = true
 	if !any_hidden {
-		for i in 0 ..< app.agent_count do app.agents[i].dup_copies = 0
+		for i in 0 ..< app.agent_count {
+			if td := row_terminal(&app.agents[i]); td != nil do td.dup_copies = 0
+		}
 		return
 	}
 	g_dup.list_busy = true
@@ -425,16 +426,18 @@ dup_apply_running :: proc(app: ^App_State, reply: string) {
 	}
 	for i in 0 ..< app.agent_count {
 		a := &app.agents[i]
-		a.dup_copies = 0
-		if a.dup_hidden || len(dup_row_resume(a)) == 0 do continue
+		td := row_terminal(a)
+		if td == nil do continue
+		td.dup_copies = 0
+		if td.dup_hidden || len(dup_row_resume(a)) == 0 do continue
 		extras: [16]int
 		n := dup_extra_rows(app, i, extras[:])
 		c := 1
 		for k in 0 ..< n {
 			b := &app.agents[extras[k]]
-			if string(b.dterm_id_buf[:b.dterm_id_len]) in running do c += 1
+			if row_dterm_id(b) in running do c += 1
 		}
-		if c > 1 do a.dup_copies = u8(min(c, 255))
+		if c > 1 do td.dup_copies = u8(min(c, 255))
 	}
 }
 
@@ -463,20 +466,20 @@ dup_close_extras :: proc(app: ^App_State, keeper: int) {
 		if k < 0 || dup_extra_rows(app, k, extras[:], only_running = true) == 0 do break
 		j := extras[0]
 		b := &app.agents[j]
-		if b.term_slot >= 0 && b.term_slot < MAX_TERM_SESSIONS && app.terms[b.term_slot] != nil {
-			term_session_destroy(app.terms[b.term_slot]) // ends it in the daemon
-			app.terms[b.term_slot] = nil
-			b.term_slot = -1
+		if row_term(app, b) != nil {
+			row_release(app, b) // ends it in the daemon
 		} else {
-			_ = dup_close_dterm(string(b.dterm_id_buf[:b.dterm_id_len]))
+			_ = dup_close_dterm(row_dterm_id(b))
 		}
-		dtid := string(b.dterm_id_buf[:b.dterm_id_len])
+		dtid := row_dterm_id(b)
 		for i in 0 ..< g_dup.running_n do if string(g_dup.running[i][:g_dup.running_len[i]]) == dtid {
 			g_dup.running_len[i] = 0 // ended
 		}
 		close_session_at(app, j, false)
 	}
-	if k := find_agent_idx_by_id(app, keep_id); k >= 0 do app.agents[k].dup_copies = 0
+	if k := find_agent_idx_by_id(app, keep_id); k >= 0 {
+		if td := row_terminal(&app.agents[k]); td != nil do td.dup_copies = 0
+	}
 	sbg_mark_dirty(app, false)
 	diri_os_request_render()
 }
@@ -488,15 +491,16 @@ dup_close_extras :: proc(app: ^App_State, keeper: int) {
 dup_resume_blocks_spawn :: proc(app: ^App_State, idx: int, resume_id: string) -> bool {
 	if idx < 0 || idx >= app.agent_count do return false
 	a := &app.agents[idx]
-	if len(resume_id) == 0 || !dup_agent_resumes(a.term_agent) || !dup_id_ok(resume_id) do return false
-	if a.dup_ext_pid > 0 {
-		if dup_pid_alive(a.dup_ext_pid) do return true
-		a.dup_ext_pid = 0 // it ended: look again
+	td := row_terminal(a)
+	if td == nil || len(resume_id) == 0 || !dup_agent_resumes(td.agent) || !dup_id_ok(resume_id) do return false
+	if td.dup_ext_pid > 0 {
+		if dup_pid_alive(td.dup_ext_pid) do return true
+		td.dup_ext_pid = 0 // it ended: look again
 	}
-	fresh := a.dterm_id_len == 0 // no daemon terminal yet: this would start a new process
+	fresh := td.dterm_id_len == 0 // no daemon terminal yet: this would start a new process
 	if fresh {
 		if j := dup_odin_twin(app, idx, resume_id); j >= 0 {
-			a.dup_hidden = true
+			td.dup_hidden = true
 			g_dup.redirect_len = copy(g_dup.redirect_buf[:], agent_id(&app.agents[j]))
 			sbg_mark_dirty(app, false)
 			diri_os_request_render()
@@ -508,14 +512,14 @@ dup_resume_blocks_spawn :: proc(app: ^App_State, idx: int, resume_id: string) ->
 	// The other process may be a Diri 1.0 session this row doesn't know yet.
 	if live.other_pid > 0 {
 		if sid := d1h_sid_for_pid(d1h_dir(), live.other_pid); len(sid) > 0 && len(g_dterm_sock) > 0 {
-			a.d1_sid_len = copy(a.d1_sid_buf[:], sid)
+			td.d1_sid_len = copy(td.d1_sid_buf[:], sid)
 			return false
 		}
 	}
 	// A row with a daemon terminal reattaches; its own process counts as Diri Odin's. It only
 	// starts one when none runs, so it is held back when only another app runs the conversation.
 	if live.other_pid > 0 && (fresh || live.odin_pid == 0) {
-		a.dup_ext_pid = live.other_pid
+		td.dup_ext_pid = live.other_pid
 		dup_view_open(a, resume_id, string(live.app_buf[:live.app_len]))
 		return true
 	}
@@ -574,12 +578,12 @@ dup_view_open :: proc(a: ^Agent_Thread, resume_id, app_label: string) {
 	}
 	v.app_len = copy(v.app_buf[:], app_label)
 	v.ended = false
-	v.agent = a.term_agent
+	v.agent = row_term_agent(a)
 	v.resume_len = copy(v.resume_buf[:], resume_id)
-	v.cwd_len = copy(v.cwd_buf[:], string(a.term_cwd_buf[:a.term_cwd_len]))
+	v.cwd_len = copy(v.cwd_buf[:], row_cwd(a))
 	if v.ts == nil do v.ts = term_session_create(96, 30, g_app.dark_mode)
 	v.stale = true
-	dup_watch(v, a.dup_ext_pid)
+	dup_watch(v, row_dup_pid(a))
 	if len(v.path) == 0 && !v.loading do dup_view_load(v)
 }
 
@@ -597,7 +601,7 @@ dup_watch :: proc(v: ^Dup_View, pid: i32) {
 
 // The terminal the pane of row `a` shows while another app runs the conversation.
 dup_view_term :: proc(a: ^Agent_Thread) -> ^Term_Session {
-	if a.dup_ext_pid <= 0 do return nil
+	if row_dup_pid(a) <= 0 do return nil
 	v := dup_view_find(agent_id(a))
 	return v != nil ? v.ts : nil
 }
@@ -836,7 +840,8 @@ dup_resume_tick :: proc(app: ^App_State) {
 	}
 	for i in 0 ..< app.agent_count {
 		a := &app.agents[i]
-		if a.dup_ext_pid <= 0 || !is_agent_visible(app, i) do continue
+		td := row_terminal(a)
+		if td == nil || td.dup_ext_pid <= 0 || !is_agent_visible(app, i) do continue
 		v := dup_view_find(agent_id(a))
 		if v == nil do continue
 		if sync.atomic_load(&v.fired) & 2 != 0 && !v.loading {
@@ -846,17 +851,17 @@ dup_resume_tick :: proc(app: ^App_State) {
 				v.next_check = app.elapsed_sec + 0.5
 				sync.atomic_and(&v.fired, ~i32(2))
 				dup_view_load(v)
-				dup_watch(v, a.dup_ext_pid)
+				dup_watch(v, td.dup_ext_pid)
 			}
 		}
-		if sync.atomic_load(&v.fired) & 1 == 0 || dup_pid_alive(a.dup_ext_pid) {
-			if !v.watch_file && len(v.path) > 0 do dup_watch(v, a.dup_ext_pid)
+		if sync.atomic_load(&v.fired) & 1 == 0 || dup_pid_alive(td.dup_ext_pid) {
+			if !v.watch_file && len(v.path) > 0 do dup_watch(v, td.dup_ext_pid)
 			if v.stale || (v.ts != nil && v.fill_cols != v.ts.primary.cols) do dup_fill_term(app, v)
 			continue
 		}
-		live := dup_scan_live(string(a.term_resume_buf[:a.term_resume_len]))
+		live := dup_scan_live(row_resume_id(a))
 		if live.other_pid > 0 { // opened again elsewhere meanwhile
-			a.dup_ext_pid = live.other_pid
+			td.dup_ext_pid = live.other_pid
 			sync.atomic_and(&v.fired, ~i32(1))
 			dup_watch(v, live.other_pid)
 			v.app_len = copy(v.app_buf[:], string(live.app_buf[:live.app_len]))
@@ -866,7 +871,7 @@ dup_resume_tick :: proc(app: ^App_State) {
 		v.ended = true
 		if g_dup_no_start do continue
 		// It ended: the conversation goes on here.
-		a.dup_ext_pid = 0
+		td.dup_ext_pid = 0
 		dup_view_free(v)
 		_ = ensure_terminal_spawned(app, i)
 		diri_os_request_render()
@@ -1012,7 +1017,7 @@ DUP_BAND_H :: f32(40)
 
 // Where the terminal of row `ai` goes: below the copies band when there is one.
 dup_resume_grid_rect :: proc(app: ^App_State, ai: int, vp: Rect) -> Rect {
-	if ai >= 0 && ai < app.agent_count && app.agents[ai].dup_copies > 1 && vp.h > DUP_BAND_H * 3 {
+	if ai >= 0 && ai < app.agent_count && row_dup_copies(&app.agents[ai]) > 1 && vp.h > DUP_BAND_H * 3 {
 		return Rect{vp.x, vp.y + DUP_BAND_H, vp.w, vp.h - DUP_BAND_H}
 	}
 	return vp
@@ -1040,7 +1045,7 @@ dup_button :: proc(dl: ^Draw_List, r: Rect, label: string, enabled: bool, th: ^T
 @(private = "file")
 dup_draw_copies_band :: proc(dl: ^Draw_List, app: ^App_State, ai: int, band: Rect, th: ^Theme) {
 	loc := app.locale
-	n := int(app.agents[ai].dup_copies)
+	n := row_dup_copies(&app.agents[ai])
 	label := n == 2 ? dstr(loc, .Close_Other) : fmt.tprintf(dstr(loc, .Close_Others), n - 1)
 	pt: f32 = 12.5
 	bw := measure_text(label, pt, .Regular) + 24

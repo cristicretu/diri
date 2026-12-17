@@ -35,7 +35,7 @@ split_press_select :: proc(app: ^App_State, si, pi: int, hdr_h: f32, ev: Event) 
 	if ev.mods != 0 || int(ev.key) > 1 do return
 	ai := app.splits[si].panes[pi]
 	if ai < 0 || ai >= app.agent_count do return
-	#partial switch app.agents[ai].kind {
+	#partial switch row_kind(&app.agents[ai]) {
 	case .Chat:
 		vp := app.split_vis.pane_vp_rects[pi]
 		if !rect_contains(vp, ev.x, ev.y) do return
@@ -87,7 +87,7 @@ split_spawn_visible_terms :: proc(app: ^App_State, si: int) {
 	sp := &app.splits[si]
 	for pi in 0 ..< sp.pane_count {
 		ai := sp.panes[pi]
-		if ai >= 0 && ai < app.agent_count && app.agents[ai].kind == .Terminal do _ = ensure_terminal_spawned(app, ai)
+		if ai >= 0 && ai < app.agent_count && row_kind(&app.agents[ai]) == .Terminal do _ = ensure_terminal_spawned(app, ai)
 	}
 }
 

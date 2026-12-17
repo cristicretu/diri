@@ -391,12 +391,10 @@ d1_notes_apply :: proc(app: ^App_State, list: ^[dynamic]D1_Auto_Note) {
 			a := &app.agents[idx]
 			a.title_len = set_buf(a.title_buf[:], n.title)
 			a.sort_ts = n.updated
-			a.term_group_path_len = set_buf(a.term_group_path_buf[:], n.project)
+			a.project_path_len = set_buf(a.project_path_buf[:], n.project)
 			a.parent_id_len = set_buf(a.parent_id_buf[:], n.parent)
 			a.group = -1
-			if a.note_slot >= 0 && a.note_slot < MAX_NOTE_SESSIONS && app.note_used[a.note_slot] && app.notes[a.note_slot] != nil && !app.notes[a.note_slot].dirty {
-				note_editor_open(app.notes[a.note_slot], n.id)
-			}
+			if ed := row_note(app, a); ed != nil && !ed.dirty do note_editor_open(ed, n.id)
 		}
 		if n.closed {
 			using_it := idx >= 0 && (app.agents[idx].pinned || is_agent_visible(app, idx))
@@ -452,8 +450,8 @@ d1_note_settle :: proc(app: ^App_State, idx: int, at: i64) {
 d1_notes_place :: proc(app: ^App_State) {
 	for i in 0 ..< app.agent_count {
 		a := &app.agents[i]
-		if a.kind != .Note do continue
-		if a.group < 0 && a.term_group_path_len > 0 do a.group = note_group_for(app, string(a.term_group_path_buf[:a.term_group_path_len]))
+		if row_kind(a) != .Note do continue
+		if a.group < 0 && a.project_path_len > 0 do a.group = note_group_for(app, string(a.project_path_buf[:a.project_path_len]))
 		if h, ok := d1_hash_of_row(string(a.parent_id_buf[:a.parent_id_len])); ok {
 			// Its 1.0 id until the session has a row; on a host, or already here, that row has another.
 			r := d1_row_find(&app.d1_rows, h)

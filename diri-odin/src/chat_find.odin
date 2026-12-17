@@ -321,7 +321,7 @@ find_target :: proc(app: ^App_State) -> (kind: Find_Kind, ts: ^Term_Session) {
 	if i < 0 || i >= app.agent_count || app.beh.overlay_count > 0 || app.onboarding.active do return .None, nil
 	if sched_page_active(app) || agents_page_active(app) do return .None, nil
 	a := &app.agents[i]
-	#partial switch a.kind {
+	#partial switch row_kind(a) {
 	case .Chat:
 		if app_store_thread_for_agent(app, i) != nil do return .Chat, nil
 	case .Terminal:

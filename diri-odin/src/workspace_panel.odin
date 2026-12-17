@@ -272,15 +272,16 @@ workspace_collect_session_artifacts :: proc(
 	if app == nil || agent_idx < 0 || agent_idx >= app.agent_count do return 0
 	a := &app.agents[agent_idx]
 
-	if a.kind == .Chat {
+	if row_kind(a) == .Chat {
 		if st := app_store_thread_for_agent(app, agent_idx); st != nil {
 			// Scan newest messages first so latest links appear at top!
 			for mi := len(st.messages) - 1; mi >= 0 && cnt < MAX_CAPTURED_ARTIFACTS; mi -= 1 {
 				artifacts_scan_text(st.messages[mi].text, out, &cnt)
 			}
 		} else {
-			for mi := a.msg_count - 1; mi >= 0 && cnt < MAX_CAPTURED_ARTIFACTS; mi -= 1 {
-				artifacts_scan_text(msg_text(&a.msgs[mi], app.locale), out, &cnt)
+			msgs := row_offline_msgs(a)
+			for mi := len(msgs) - 1; mi >= 0 && cnt < MAX_CAPTURED_ARTIFACTS; mi -= 1 {
+				artifacts_scan_text(msg_text(&msgs[mi], app.locale), out, &cnt)
 			}
 		}
 	} else if ts := app_term_for_agent(app, agent_idx); ts != nil {

@@ -158,14 +158,14 @@ fam_app_free :: proc(app: ^App_State) {
 @(private = "file")
 row :: proc(app: ^App_State, id, parent, title: string, kind: Session_Kind, ts: i64, group := 0) -> int {
 	i := app.agent_count
-	app.agents[i] = Agent_Thread{kind = kind, group = group, term_slot = -1, browser_slot = -1, note_slot = -1, sort_ts = ts}
+	app.agents[i] = Agent_Thread{data = session_data_empty(kind), group = group, sort_ts = ts}
 	a := &app.agents[i]
 	a.id_len = copy(a.id_buf[:], id)
 	a.parent_id_len = copy(a.parent_id_buf[:], parent)
 	a.title_len = copy(a.title_buf[:], title)
 	if kind == .Terminal {
-		a.term_agent = .Claude
-		a.dterm_id_len = copy(a.dterm_id_buf[:], id)
+		row_terminal(a).agent = .Claude
+		row_terminal(a).dterm_id_len = copy(row_terminal(a).dterm_id_buf[:], id)
 	}
 	app.agent_count += 1
 	return i
@@ -373,7 +373,7 @@ test_old_row_numbers_left_over_are_dropped :: proc(t: ^testing.T) {
 	next := fam_app_make()
 	defer fam_app_free(next)
 	testing.expect_value(t, layout_make_terminal(next, v.(json.Object)), one)
-	testing.expect_value(t, next.agents[0].dterm_id_len, 0)
+	testing.expect_value(t, row_terminal(&next.agents[0]).dterm_id_len, 0)
 }
 
 @(test)

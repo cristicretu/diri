@@ -84,7 +84,7 @@ agent_activity :: proc(app: ^App_State, agent_idx: int) -> Agent_Activity {
 	if agent_idx < 0 || agent_idx >= app.agent_count || agent_idx >= len(app.activity_cache) do return {}
 	a := &app.agents[agent_idx]
 
-	switch a.kind {
+	switch row_kind(a) {
 	case .Terminal:
 		// Terminal agents expose only the reducer status; no per-tool detail.
 		if a.needs_attention do return {kind = .Awaiting_Input, label = tr(app.locale, .Activity_Needs_Input)}
@@ -270,7 +270,7 @@ agent_activity_display :: proc(app: ^App_State, agent_idx: int, buf: []u8) -> (l
 // A chat waiting on the person already shows its question or approval card above the composer,
 // so the transcript's working line stays quiet instead of repeating it.
 agent_activity_card_shown :: proc(app: ^App_State, agent_idx: int) -> bool {
-	return agent_idx >= 0 && agent_idx < app.agent_count && app.agents[agent_idx].kind == .Chat && app.agents[agent_idx].needs_attention
+	return agent_idx >= 0 && agent_idx < app.agent_count && row_kind(&app.agents[agent_idx]) == .Chat && app.agents[agent_idx].needs_attention
 }
 
 // Draws the running-agent indicator row (matrix loader, activity label, elapsed time).
