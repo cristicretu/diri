@@ -430,15 +430,17 @@ push_folder :: proc(path: string) -> string {
 // The label for one session of this app: "Claude Code · unriddle", "Terminal · site".
 push_session_label :: proc(st: ^Store_State, a: ^Agent_Thread) -> string {
 	if a.kind == .Terminal {
-		cwd := string(a.term_group_path_buf[:a.term_group_path_len])
-		if len(cwd) == 0 do cwd = string(a.term_cwd_buf[:a.term_cwd_len])
-		return push_label(tui_agent_display_name(a.term_agent), push_folder(cwd))
+		// The owning project's folder only; a terminal's own cwd can be a private subdirectory.
+		return push_label(tui_agent_display_name(a.term_agent), push_folder(string(a.term_group_path_buf[:a.term_group_path_len])))
 	}
 	i := store_find_thread(st, string(a.id_buf[:a.id_len]))
 	if i < 0 do return "Diri"
 	th := &st.threads[i]
 	p, _ := agent_provider_parse(th.last_provider)
-	return push_label(agent_provider_label(p), push_folder(th.cwd))
+	// The project's folder, not the chat's cwd (a subdirectory or worktree); none for a chat outside a project.
+	folder := ""
+	if th.group_idx >= 0 && th.group_idx < len(st.groups) do folder = push_folder(st.groups[th.group_idx].path)
+	return push_label(agent_provider_label(p), folder)
 }
 
 // What to send for one alert. Empty when nothing should go out.

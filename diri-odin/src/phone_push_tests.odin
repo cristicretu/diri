@@ -255,9 +255,13 @@ test_push_label_never_carries_a_title :: proc(t: ^testing.T) {
 	defer {
 		for &th in st.threads do store_thread_destroy(&th)
 		delete(st.threads)
+		delete(st.groups)
 	}
-	append(&st.threads, Store_Thread{id = strings.clone("t-chat"), title = strings.clone(clean_provisional_title(prompt)), cwd = strings.clone("/Users/x/Repos/unriddle/"), last_provider = strings.clone("codex")})
-	append(&st.threads, Store_Thread{id = strings.clone("t-tag"), title = strings.clone("Codex · inspect private-file"), cwd = strings.clone(""), last_provider = strings.clone("")})
+	append(&st.groups, Store_Group{name = "unriddle", path = "/Users/x/Repos/unriddle/"})
+	// Runs in a private subdirectory of the project: the project folder goes out, not the cwd.
+	append(&st.threads, Store_Thread{id = strings.clone("t-chat"), group_idx = 0, title = strings.clone(clean_provisional_title(prompt)), cwd = strings.clone("/Users/x/Repos/unriddle/secret-customer-acme"), last_provider = strings.clone("codex")})
+	append(&st.threads, Store_Thread{id = strings.clone("t-tag"), group_idx = -1, title = strings.clone("Codex · inspect private-file"), cwd = strings.clone(""), last_provider = strings.clone("")})
+	append(&st.threads, Store_Thread{id = strings.clone("t-loose"), group_idx = -1, title = strings.clone("x"), cwd = strings.clone("/Users/x/private-dir"), last_provider = strings.clone("codex")})
 
 	a := new(Agent_Thread)
 	defer free(a)
@@ -269,6 +273,8 @@ test_push_label_never_carries_a_title :: proc(t: ^testing.T) {
 	testing.expect_value(t, push_session_label(&st, a), "Codex · unriddle")
 	set_id(a, "t-tag") // a tagged child: its title is the tag text
 	testing.expect_value(t, push_session_label(&st, a), "Claude Code")
+	set_id(a, "t-loose") // outside any project: no folder at all
+	testing.expect_value(t, push_session_label(&st, a), "Codex")
 	set_id(a, "t-missing")
 	testing.expect_value(t, push_session_label(&st, a), "Diri")
 
@@ -280,6 +286,7 @@ test_push_label_never_carries_a_title :: proc(t: ^testing.T) {
 	testing.expect_value(t, push_session_label(&st, a), "Claude Code · site")
 	a.term_agent = .Shell
 	a.term_group_path_len = 0
+	a.term_cwd_len = copy(a.term_cwd_buf[:], "/Users/x/private-dir") // not in a project: its cwd stays off the lock screen
 	testing.expect_value(t, push_session_label(&st, a), "Terminal")
 
 	for i in 0 ..< 2 {

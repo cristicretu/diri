@@ -272,10 +272,20 @@ final class PushCenter: NSObject, UNUserNotificationCenterDelegate {
     func tellMacs(reachableOnly: Bool = false) async {
         guard let registration else { return }
         for (id, client) in await model.gatewayClients(with: "push", reachableOnly: reachableOnly) where !toldMacs.contains(id) {
-            guard (try? await client.registerPush(registration, name: deviceName)) != nil,
-                  self.registration?.pushID == registration.pushID else { continue }
-            toldMacs.insert(id)
+            // Turned off (or replaced) while waiting for this Mac: don't register a dead id.
+            guard isActive(registration) else { return }
+            let told = (try? await client.registerPush(registration, name: deviceName)) != nil
+            // Turned off while the POST was in flight: it may have landed after the cleanup, so remove it again.
+            guard isActive(registration) else {
+                enqueueMacCleanup(registration, gateway: id)
+                return
+            }
+            if told { toldMacs.insert(id) }
         }
+    }
+
+    private func isActive(_ registration: PushRegistration) -> Bool {
+        isOn && self.registration?.pushID == registration.pushID
     }
 
     // MARK: - Turning off
@@ -283,6 +293,14 @@ final class PushCenter: NSObject, UNUserNotificationCenterDelegate {
     var pendingCleanups: [PushCleanup] {
         get { store.read(Self.cleanupAccount).flatMap { try? JSONDecoder().decode([PushCleanup].self, from: $0) } ?? [] }
         set { store.write(Self.cleanupAccount, newValue.isEmpty ? nil : try? JSONEncoder().encode(newValue)) }
+    }
+
+    /// Adds one Mac to the cleanup for this registration, keeping whatever is already queued for it.
+    private func enqueueMacCleanup(_ registration: PushRegistration, gateway: String) {
+        var item = pendingCleanups.first { $0.pushID == registration.pushID }
+            ?? PushCleanup(pushID: registration.pushID, secret: registration.secret, relay: false, macs: [])
+        if !item.macs.contains(gateway) { item.macs.append(gateway) }
+        enqueueCleanup(item)
     }
 
     private func enqueueCleanup(_ item: PushCleanup) {
