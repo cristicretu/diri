@@ -34,7 +34,6 @@ Remote_Str :: enum {
 	Remove,
 	Connect,
 	Not_On,       // %s = host
-	Looking_On,   // %s = host
 	Sessions_1,
 	Sessions_N,   // %d
 	Tip_On,       // %s = host
@@ -91,7 +90,6 @@ REMOTE_STRINGS := [Locale][Remote_Str]string{
 		.Remove = "Remove",
 		.Connect = "Connect",
 		.Not_On = "Not on %s",
-		.Looking_On = "Looking on %s…",
 		.Sessions_1 = "1 session",
 		.Sessions_N = "%d sessions",
 		.Tip_On = "On %s",
@@ -144,7 +142,6 @@ REMOTE_STRINGS := [Locale][Remote_Str]string{
 		.Remove = "Quitar",
 		.Connect = "Conectar",
 		.Not_On = "No está en %s",
-		.Looking_On = "Buscando en %s…",
 		.Sessions_1 = "1 sesión",
 		.Sessions_N = "%d sesiones",
 		.Tip_On = "En %s",
@@ -197,7 +194,6 @@ REMOTE_STRINGS := [Locale][Remote_Str]string{
 		.Remove = "移除",
 		.Connect = "连接",
 		.Not_On = "%s 上没有",
-		.Looking_On = "正在 %s 上查找…",
 		.Sessions_1 = "1 个会话",
 		.Sessions_N = "%d 个会话",
 		.Tip_On = "在 %s 上",
@@ -685,49 +681,63 @@ remote_scope_menu_draw_item :: proc(dl: ^Draw_List, app: ^App_State, k: int, ir:
 	if on do draw_ui_icon(dl, .Check, ir.x + ir.w - 14, cy, 11.5, th.text_secondary)
 }
 
-// ── New-session machine chip ─────────────────────────────────────────────────
+// ── New-session machine pill ─────────────────────────────────────────────────
 
+// "This Mac", the host and the branch its clone is on ("forge · main"), or "Sandbox · Node 22".
 remote_machine_label :: proc(app: ^App_State) -> string {
-	m := g_remote.machine
-	if m > 0 && m <= len(g_remote.hosts) do return g_remote.hosts[m - 1].name
-	return rtr(app.locale, .This_Mac)
+	hi := ckm_host()
+	if ckm_sandboxed(app) {
+		sandbox_ensure_loaded()
+		lbl := sbtr(app.locale, .Mode_Sandbox)
+		p := sandbox_selected_profile(&g_sandbox.cfg)
+		return p != nil ? fmt.tprintf("%s · %s", lbl, p.name) : lbl
+	}
+	if hi < 0 do return rtr(app.locale, .This_Mac)
+	name := g_remote.hosts[hi].name
+	if st, _, branch := ckm_remote_clone(app); st == .Found && len(branch) > 0 do return fmt.tprintf("%s · %s", name, branch)
+	return name
 }
 
+// Between the project and the branch, once there is a host or a sandbox to choose.
 remote_machine_chip_layout :: proc(app: ^App_State, lg: ^Launchpad_Geom, col_x, col_w: f32) {
 	lg.machine_pill_r = {}
 	g_remote.checkout_pill = lg.has_checkout ? lg.checkout_pill_r : {}
-	// With a git checkout pill the machines live in its menu ("Run on"); the chip is only for
-	// projects without one.
-	if len(g_remote.hosts) == 0 || lg.has_checkout do return
+	if !ckm_has_machines(app) do return
 	if g_remote.machine > len(g_remote.hosts) do g_remote.machine = 0
+	gap :: f32(8)
+	p, c := &lg.project_pill_r, &lg.checkout_pill_r
 	mw := min(col_w * 0.34, measure_text(remote_machine_label(app), 11.5, .Regular) + 46.0)
-	x0 := lg.project_pill_r.x
-	x1 := lg.has_checkout ? lg.checkout_pill_r.x + lg.checkout_pill_r.w : lg.project_pill_r.x + lg.project_pill_r.w
-	gap: f32 = 8
-	total := (x1 - x0) + gap + mw
-	sx := col_x + (col_w - total) * 0.5
-	dx := sx - x0
-	lg.project_pill_r.x += dx
-	if lg.has_checkout do lg.checkout_pill_r.x += dx
-	lg.machine_pill_r = Rect{x1 + dx + gap, lg.project_pill_r.y, mw, lg.project_pill_r.h}
+	gaps := lg.has_checkout ? gap * 2 : gap
+	sum := p.w + mw + (lg.has_checkout ? c.w : 0)
+	k := min(1, (col_w - gaps) / sum) // a narrow pane: all give up width alike
+	p.w, mw = p.w * k, mw * k
+	p.x = col_x + (col_w - sum * k - gaps) * 0.5
+	lg.machine_pill_r = Rect{p.x + p.w + gap, p.y, mw, p.h}
+	if lg.has_checkout {
+		c.w *= k
+		c.x = lg.machine_pill_r.x + mw + gap
+		g_remote.checkout_pill = c^
+	}
 }
 
 remote_machine_chip_draw :: proc(dl: ^Draw_List, app: ^App_State, r: Rect, hov: bool, th: ^Theme) {
 	if r.w <= 0 do return
-	remote := g_remote.machine > 0
-	st := remote ? remote_host_state(g_remote.hosts[g_remote.machine - 1].name) : Remote_Host_State.Online
-	draw_rect(dl, r, hov ? th.hover_fill : Color{0, 0, 0, 0}, r.h * 0.5, (hov || remote) ? th.border_strong : th.border, 1.0)
-	ic := remote ? (remote_state_quiet(st) ? th.text_secondary : remote_state_color(st, th)) : (hov ? th.text_secondary : th.text_muted)
-	draw_ui_icon(dl, remote ? .Server : .Laptop, r.x + 13.0, r.y + r.h * 0.5, 11.5, ic)
-	draw_text_ellipsized(dl, remote_machine_label(app), r.x + 23.0, r, max(16.0, r.w - 45.0), 11.5, (hov || remote) ? th.text : th.text_muted, .Regular)
-	draw_ui_icon(dl, .Chevron_Selector_Vertical, r.x + r.w - 12.0, r.y + r.h * 0.5, 11.5, hov ? th.text_secondary : th.text_muted)
-}
-
-// Click cycles This Mac -> host 1 -> ... -> This Mac.
-remote_machine_chip_click :: proc(app: ^App_State, r: Rect, x, y: f32) -> bool {
-	if r.w <= 0 || !rect_contains(r, x, y) do return false
-	g_remote.machine = (g_remote.machine + 1) % (len(g_remote.hosts) + 1)
-	return true
+	hi := ckm_host()
+	open := g_ckm.menu == .Machine && behavior_is_open(&app.beh, ID_CHECKOUT_MENU)
+	on := hov || open
+	draw_rect(dl, r, on ? th.hover_fill : Color{0, 0, 0, 0}, r.h * 0.5, on ? th.border_strong : th.border, 1.0)
+	ic := on ? th.text_secondary : th.text_muted
+	tip_s := rtr(app.locale, .Run_On)
+	if hi >= 0 {
+		name := g_remote.hosts[hi].name
+		if st := remote_host_state(name); !remote_state_quiet(st) do ic = remote_state_color(st, th)
+		tip_s = remote_host_tip(app, name)
+		if clone, _, _ := ckm_remote_clone(app); clone == .Missing && app.checkout.is_git_repo do tip_s = fmt.tprintf(rtr(app.locale, .Not_On), name)
+	}
+	draw_ui_icon(dl, hi >= 0 ? .Server : (ckm_sandboxed(app) ? .Package : .Laptop), r.x + 13.0, r.y + r.h * 0.5, 11.5, ic)
+	draw_text_ellipsized(dl, remote_machine_label(app), r.x + 23.0, r, max(16.0, r.w - 45.0), 11.5, on ? th.text : th.text_muted, .Regular)
+	draw_chevron_down(dl, r.x + r.w - 12.0, r.y + r.h * 0.5, on ? th.text_secondary : th.text_muted, open)
+	tip_hov(hov && !open, r, tip_s)
 }
 
 remote_current_group :: proc(app: ^App_State) -> int {

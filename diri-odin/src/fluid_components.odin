@@ -283,6 +283,7 @@ draw_ff_text_input :: proc(
 	radius: f32 = 10.0,
 	frameless: bool = false,
 	top_aligned: bool = false,
+	size: f32 = 0, // 0 = 14.5 frameless, 13 framed
 ) {
 	if !frameless {
 		bg := th.dark ? th.surfaces[1] : th.surfaces[2]
@@ -298,11 +299,11 @@ draw_ff_text_input :: proc(
 	old := clip_push(dl, inner)
 	defer dl.clip = old
 
-	pt: f32 = frameless ? 14.5 : 13.0
+	pt: f32 = size > 0 ? size : (frameless ? 14.5 : 13.0)
 	line_h: f32 = min(r.h, frameless ? 24.0 : 22.0)
 	line_y := top_aligned ? r.y : (r.y + (r.h - line_h) * 0.5)
 	line_box := Rect{r.x, line_y, r.w, line_h}
-	caret_h: f32 = frameless ? 18.0 : min(16.0, line_h - 4.0)
+	caret_h: f32 = frameless && size == 0 ? 18.0 : min(16.0, line_h - 4.0)
 	caret_y := line_box.y + (line_box.h - caret_h) * 0.5
 
 	if len(txt) == 0 && len(marked) == 0 {

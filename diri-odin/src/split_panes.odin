@@ -276,13 +276,13 @@ split_draw_draft_body :: proc(dl: ^Draw_List, app: ^App_State, sp: ^Split_Tab, p
 	draw_files_icon(dl, ppr.x + 13.0, ppr.y + ppr.h * 0.5, th.text_muted, 11.5)
 	draw_text_ellipsized(dl, grp_lbl, ppr.x + 23.0, ppr, max(16.0, ppr.w - 45.0), 11.5, th.text_muted, .Regular)
 	draw_chevron_down(dl, ppr.x + ppr.w - 12.0, ppr.y + ppr.h * 0.5, th.text_muted)
+	if same_project do remote_machine_chip_draw(dl, app, lg.machine_pill_r, false, th)
 	if same_project && lg.has_checkout {
 		cr := lg.checkout_pill_r
-		is_wt := app.checkout.mode == .New_Worktree || app.checkout.mode == .Sandbox
-		draw_rect(dl, cr, Color{0, 0, 0, 0}, cr.h * 0.5, is_wt ? th.border_strong : th.border, 1.0)
-		draw_ui_icon(dl, ckm_pill_icon(app), cr.x + 13.0, cr.y + cr.h * 0.5, 11.5, is_wt ? th.status_active : th.text_muted)
+		draw_rect(dl, cr, Color{0, 0, 0, 0}, cr.h * 0.5, th.border, 1.0)
+		draw_ui_icon(dl, .Git_Branch_02, cr.x + 13.0, cr.y + cr.h * 0.5, 11.5, th.text_muted)
 		cbuf: [96]u8
-		draw_text_ellipsized(dl, checkout_pill_label(&app.checkout, app.locale, cbuf[:]), cr.x + 23.0, cr, max(16.0, cr.w - 45.0), 11.5, is_wt ? th.text : th.text_muted, .Regular)
+		draw_text_ellipsized(dl, checkout_pill_label(&app.checkout, app.locale, cbuf[:]), cr.x + 23.0, cr, max(16.0, cr.w - 45.0), 11.5, th.text_muted, .Regular)
 		draw_chevron_down(dl, cr.x + cr.w - 12.0, cr.y + cr.h * 0.5, th.text_muted)
 	}
 

@@ -561,71 +561,83 @@ test_sandbox_checkout_picker_transitions :: proc(t: ^testing.T) {
 
 	app := new(App_State)
 	defer free(app)
+	defer delete(app.checkout.branches)
+	app.group_count = 1
+	app.groups[0].path_len = copy(app.groups[0].path_buf[:], "/repo")
 	app.checkout.is_git_repo = true
-	app.checkout.branch_count = 2
-	app.checkout.branch_lens[0] = copy(app.checkout.branches[0][:], "main")
-	app.checkout.branch_lens[1] = copy(app.checkout.branches[1][:], "feat/auth")
+	append(&app.checkout.branches, "main", "feat/auth")
 	app.checkout.current_branch_len = copy(app.checkout.current_branch_buf[:], "main")
 	app.checkout.default_branch_len = copy(app.checkout.default_branch_buf[:], "main")
+	saved_menu := g_ckm.menu
+	defer g_ckm.menu = saved_menu
+	defer delete(g_remote.hosts)
+	defer delete(g_remote.conns)
 
-	// Start in Local -> switch to New Worktree -> switch to Sandbox.
-	testing.expect_value(t, app.checkout.mode, Checkout_Mode.Local)
-	execute_checkout_menu_choice(app, 1)
-	testing.expect_value(t, app.checkout.mode, Checkout_Mode.New_Worktree)
-
-	// Find Sandbox_Mode row and execute it (neither runtime installed yet).
-	L := ckm_layout(app)
-	sb_row := -1
-	for r, i in L.rows[:L.count] {
-		if r.kind == .Sandbox_Mode { sb_row = i; break }
+	count :: proc(app: ^App_State, menu: Ckm_Menu, kind: Ckm_Kind) -> (n: int) {
+		g_ckm.menu = menu
+		L := ckm_layout(app)
+		for i in 0 ..< L.count do if ckm_row(&L, i).kind == kind do n += 1
+		return
 	}
-	testing.expect(t, sb_row >= 0)
-	testing.expect(t, ckm_execute(app, &L, sb_row), "selecting Sandbox keeps menu open")
+
+	// No runtime, no host: no machine pill. A host shows it, still without sandboxes.
+	testing.expect(t, !ckm_has_machines(app))
+	append(&g_remote.hosts, Remote_Host_Entry{name = "forge"})
+	append(&g_remote.conns, nil)
+	testing.expect(t, ckm_has_machines(app))
+	testing.expect_value(t, count(app, .Machine, .Sandbox), 0)
+
+	// Apple Container installed: its two profiles, not the Tart one.
+	g_sandbox.statuses[.Apple_Container].installed = true
+	testing.expect_value(t, count(app, .Machine, .Sandbox), 2)
+	pick :: proc(app: ^App_State, kind: Ckm_Kind, idx: int) {
+		g_ckm.menu = .Machine
+		L := ckm_layout(app)
+		for i in 0 ..< L.count do if r := ckm_row(&L, i); r.kind == kind && r.idx == idx {
+			ckm_execute(app, &L, i)
+			break
+		}
+	}
+	g_remote.machine = 1
+	pick(app, .Sandbox, 1)
+	testing.expect_value(t, g_remote.machine, 0)
 	testing.expect_value(t, app.checkout.mode, Checkout_Mode.Sandbox)
-	testing.expect_value(t, ckm_pill_icon(app), UI_Icon.Package)
+	testing.expect_value(t, g_sandbox.cfg.selected_profile, "default-node")
+	testing.expect_value(t, remote_machine_label(app), "Sandbox · Node 22")
+	L := ckm_layout(app)
+	testing.expect_value(t, ckm_row(&L, ckm_initial_index(app, &L)), ckm_row(&L, 3)) // this Mac, forge, Ubuntu, Node
 
-	// Neither runtime installed -> shows Sandbox_Notice + Sandbox_Settings link.
+	// The branch menu then lists only what the sandbox's worktree starts from, and picking keeps the sandbox.
+	g_ckm.menu = .Branch
 	L = ckm_layout(app)
-	has_notice, set_row := false, -1
-	for r, i in L.rows[:L.count] {
-		if r.kind == .Sandbox_Notice do has_notice = true
-		if r.kind == .Sandbox_Settings do set_row = i
-	}
-	testing.expect(t, has_notice)
-	testing.expect(t, set_row >= 0)
-	_ = ckm_execute(app, &L, set_row)
-	testing.expect(t, g_sandbox.pending_open_tab)
-	g_sandbox.pending_open_tab = false
-
-	// Picking a non-current branch while in Sandbox preserves Sandbox mode!
-	execute_checkout_menu_choice(app, 3) // "feat/auth"
+	testing.expect_value(t, L.count, 2)
+	testing.expect_value(t, L.fixed, 0)
+	ckm_execute(app, &L, 1)
 	testing.expect_value(t, app.checkout.mode, Checkout_Mode.Sandbox)
 	testing.expect_value(t, checkout_selected_branch(&app.checkout), "feat/auth")
-
-	// With Apple Container installed -> shows Sandbox_Profile rows and selects profile.
-	g_sandbox.statuses[.Apple_Container].installed = true
-	g_sandbox.statuses[.Apple_Container].probed = true
-	L = ckm_layout(app)
-	prof_row := -1
-	for r, i in L.rows[:L.count] {
-		if r.kind == .Sandbox_Profile && r.idx == 1 { prof_row = i; break }
-	}
-	testing.expect(t, prof_row >= 0)
-	_ = ckm_execute(app, &L, prof_row)
-	testing.expect_value(t, g_sandbox.cfg.selected_profile, "default-node")
-
 	pbuf: [96]u8
-	testing.expect_value(t, ckm_pill_label(app, pbuf[:]), "Sandbox · Node 22")
+	testing.expect_value(t, checkout_pill_label(&app.checkout, .EN, pbuf[:]), "New worktree from feat/auth")
+	// Another project's remembered branch never takes the session out of the sandbox.
+	_ = checkout_apply_remembered(&app.checkout)
+	testing.expect_value(t, app.checkout.mode, Checkout_Mode.Sandbox)
 
-	// Switch back to Local.
-	execute_checkout_menu_choice(app, 0)
-	testing.expect_value(t, app.checkout.mode, Checkout_Mode.Local)
-	testing.expect_value(t, ckm_pill_icon(app), UI_Icon.Git_Branch_02)
+	// No folder: nothing to put in a sandbox, so the pill does not claim one.
+	app.new_chat_group = -1
+	testing.expect(t, !ckm_sandboxed(app))
+	app.new_chat_group = 0
+
+	// A host, or this Mac again, leaves the sandbox.
+	pick(app, .Machine, 1)
+	testing.expect(t, app.checkout.mode != .Sandbox)
+	pick(app, .Sandbox, 0)
+	pick(app, .Machine, 0)
+	testing.expect(t, app.checkout.mode != .Sandbox)
+	testing.expect_value(t, remote_machine_label(app), "This Mac")
 }
 
 // 2x Retina headless Metal visual verification for Local Sandboxes.
-// Run with `-define:SANDBOX_PNG_OUT=/tmp/sandbox-shots` to capture 4 screenshots:
-//   01-composer-checkout-sandbox-dark.png
+// Run with `-define:SANDBOX_PNG_OUT=/tmp/sandbox-shots` to capture 5 screenshots:
+//   01-composer-sandbox-machine-dark.png, 05-composer-sandbox-branch-dark.png
 //   02-settings-sandboxes-dark.png
 //   03-settings-sandboxes-uninstalled-dark.png
 //   04-settings-sandboxes-light.png
@@ -771,11 +783,16 @@ test_sandbox_ui_screenshots :: proc(t: ^testing.T) {
 	checkout_select_sandbox(&g_app.checkout)
 	settle(&f)
 
-	// Screenshot 1: Composer with checkout popover open showing Local / Worktree / Sandbox + profile picker (dark).
-	testing.expect(t, g_remote.checkout_pill.w > 0)
-	ckm_open(&g_app, g_remote.checkout_pill, f.w, f.h, false)
+	// Screenshot 1: Composer in a sandbox: the machine menu with its profiles, then the branches it can start from (dark).
+	lg := pt_launchpad(f.w, f.h)
+	testing.expect(t, lg.machine_pill_r.w > 0 && lg.checkout_pill_r.w > 0)
+	ckm_open(&g_app, .Machine, lg.machine_pill_r, f.w, f.h)
 	settle(&f)
-	shot(&f, has_png, "01-composer-checkout-sandbox-dark")
+	shot(&f, has_png, "01-composer-sandbox-machine-dark")
+	for g_app.beh.overlay_count > 0 do behavior_dismiss_top(&g_app.beh)
+	ckm_open(&g_app, .Branch, lg.checkout_pill_r, f.w, f.h)
+	settle(&f)
+	shot(&f, has_png, "05-composer-sandbox-branch-dark")
 	for g_app.beh.overlay_count > 0 do behavior_dismiss_top(&g_app.beh)
 
 	// Screenshot 2: Settings › Sandboxes (both runtimes installed, profiles, active sandbox row, dark).

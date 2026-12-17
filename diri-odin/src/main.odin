@@ -1210,26 +1210,7 @@ resolve_launch_cwd :: proc(app: ^App_State, gidx: int) -> string {
 }
 
 execute_checkout_menu_choice :: proc(app: ^App_State, idx: int) {
-	if idx == 0 {
-		app.checkout.mode = .Local
-		checkout_set_selected_branch(&app.checkout, checkout_current_branch(&app.checkout), false)
-	} else if idx == 1 {
-		was_local := app.checkout.mode == .Local
-		app.checkout.mode = .New_Worktree
-		if was_local || !app.checkout.selected_explicit {
-			checkout_set_selected_branch(&app.checkout, checkout_default_worktree_base(&app.checkout), false)
-		}
-	} else if idx >= 2 && idx - 2 < app.checkout.branch_count {
-		br := checkout_branch_at(&app.checkout, idx - 2)
-		if len(br) > 0 {
-			checkout_set_selected_branch(&app.checkout, br, true)
-			// Selecting a non-current branch switches Local -> New Worktree so local dirty checkout stays untouched;
-			// preserve Sandbox mode when picking a base branch for a sandboxed session.
-			if br != checkout_current_branch(&app.checkout) && app.checkout.mode == .Local {
-				app.checkout.mode = .New_Worktree
-			}
-		}
-	}
+	checkout_choose(&app.checkout, idx) // checkout.odin
 }
 
 execute_project_target_entry :: proc(app: ^App_State, entry: Project_Target_Entry) {
@@ -4267,8 +4248,7 @@ app_frame :: proc "c" (
 
 	pp_frame(&g_app, lg.project_pill_r, width, height) // project_picker.odin
 
-	checkout_popup_r, ckm := ckm_popup_rect(&g_app, lg.checkout_pill_r, width, height) // remote_checkout.odin: Run on + checkout
-	checkout_item_count := ckm.count
+	checkout_popup_r, ckm := ckm_popup_rect(&g_app, ckm_pill(&lg), width, height) // remote_checkout.odin
 
 	cmd_entries: [48]Cmd_Entry
 	cmd_count := behavior_is_open(&g_app.beh, ID_CMD_MENU) ? build_command_entries(&g_app, field_str(&g_app.cmd_field), &cmd_entries) : 0
@@ -4585,13 +4565,7 @@ app_frame :: proc "c" (
 				case ID_TERM_FONT_MENU:
 					tfp_hover(&g_app, ev.x, ev.y)
 				case ID_CHECKOUT_MENU:
-					for i in 0 ..< checkout_item_count {
-						ir := ckm_item_rect(checkout_popup_r, &ckm, i)
-						if rect_contains(ir, ev.x, ev.y) {
-							behavior_set_roving_index(&g_app.beh, ID_CHECKOUT_MENU, i32(i))
-							break
-						}
-					}
+					if i := ckm_row_at(checkout_popup_r, &ckm, ev.x, ev.y); i >= 0 do behavior_set_roving_index(&g_app.beh, ID_CHECKOUT_MENU, i32(i))
 				case ID_BROWSER_VIEWPORT_MENU:
 					browser_vp_menu_hover(&g_app, ev.x, ev.y)
 				}
@@ -4830,6 +4804,10 @@ app_frame :: proc "c" (
 			}
 			if top, has_top := behavior_top_overlay(&g_app.beh); has_top && top.id == ID_TERM_FONT_MENU {
 				tfp_wheel(&g_app, ev.x, ev.y, ev.dy)
+				continue
+			}
+			if top, has_top := behavior_top_overlay(&g_app.beh); has_top && top.id == ID_CHECKOUT_MENU {
+				ckm_wheel(&g_app, checkout_popup_r, &ckm, ev.x, ev.y, ev.dy)
 				continue
 			}
 			if top, has_top := behavior_top_overlay(&g_app.beh); has_top && top.id == ID_SBG_MENU {
@@ -5325,6 +5303,7 @@ app_frame :: proc "c" (
 			outcome, oid, idx := behavior_key_down(&g_app.beh, ev.key, ev.mods, dlg_ring[:])
 			if outcome == .Roving_Moved && oid == ID_PROJECT_TARGET_MENU do pp_follow(int(idx))
 			if outcome == .Roving_Moved && oid == ID_TERM_FONT_MENU do tfp_follow(int(idx))
+			if outcome == .Roving_Moved && oid == ID_CHECKOUT_MENU do ckm_follow(&ckm, int(idx))
 			if outcome == .Roving_Moved && oid == ID_SBG_MENU do sbg_menu_follow(&g_app, int(idx))
 			if outcome == .Roving_Confirmed {
 				want_split := (ev.mods & MOD_SHIFT) != 0
@@ -5351,10 +5330,7 @@ app_frame :: proc "c" (
 				case ID_TERM_FONT_MENU:
 					tfp_confirm(&g_app, n)
 				case ID_CHECKOUT_MENU:
-					if n >= 0 && n < checkout_item_count {
-						if ckm_execute(&g_app, &ckm, n) do ckm_open(&g_app, lg.checkout_pill_r, width, height, false)
-						sandbox_open_settings_if_pending(&g_app, width, height)
-					}
+					ckm_execute(&g_app, &ckm, n)
 				case ID_BROWSER_VIEWPORT_MENU:
 					browser_vp_menu_apply_row(&g_app, n)
 				}
@@ -5363,6 +5339,10 @@ app_frame :: proc "c" (
 			if outcome != .None do continue
 			if pp_field_event(&g_app, ev) do continue // project_picker.odin
 			if tfp_field_event(&g_app, ev) do continue // term_font_picker.odin
+			if ckm_field_event(&g_app, &ckm, ev) { // remote_checkout.odin
+				checkout_popup_r, ckm = ckm_popup_rect(&g_app, ckm_pill(&lg), width, height)
+				continue
+			}
 
 			if g_app.beh.focused_id == ID_CMD_INPUT && behavior_is_open(&g_app.beh, ID_CMD_MENU) {
 				if field_handle_event(&g_app.cmd_field, ev) {
@@ -5462,6 +5442,10 @@ app_frame :: proc "c" (
 			if settings_page_text(&g_app, ev) do continue // settings_tabs.odin
 			if pp_field_event(&g_app, ev) do continue // project_picker.odin
 			if tfp_field_event(&g_app, ev) do continue // term_font_picker.odin
+			if ckm_field_event(&g_app, &ckm, ev) { // remote_checkout.odin
+				checkout_popup_r, ckm = ckm_popup_rect(&g_app, ckm_pill(&lg), width, height)
+				continue
+			}
 			if top, has_top := behavior_top_overlay(&g_app.beh); has_top && top.id == ID_MODE_MENU {
 				_, _ = model_picker_event(mode_popup_r, model_cat, ev)
 				continue
@@ -5607,14 +5591,9 @@ app_frame :: proc "c" (
 				case ID_TERM_FONT_MENU:
 					tfp_click(&g_app, ev.x, ev.y)
 				case ID_CHECKOUT_MENU:
-					for i in 0 ..< checkout_item_count {
-						ir := ckm_item_rect(checkout_popup_r, &ckm, i)
-						if rect_contains(ir, ev.x, ev.y) {
-							behavior_dismiss_top(&g_app.beh)
-							if ckm_execute(&g_app, &ckm, i) do ckm_open(&g_app, lg.checkout_pill_r, width, height, false)
-							sandbox_open_settings_if_pending(&g_app, width, height)
-							break
-						}
+					if i := ckm_row_at(checkout_popup_r, &ckm, ev.x, ev.y); i >= 0 {
+						behavior_dismiss_top(&g_app.beh)
+						ckm_execute(&g_app, &ckm, i)
 					}
 				case ID_WORKSPACE_POPOVER:
 					if rect_contains(ws_btn_r, ev.x, ev.y) {
@@ -5993,7 +5972,7 @@ app_frame :: proc "c" (
 				}) {
 					trigger_overlay_entrance(&g_app)
 				}
-			} else if ev.y <= titlebar_bottom && !(is_home && (rect_contains(lg.project_pill_r, ev.x, ev.y) || (lg.has_checkout && rect_contains(lg.checkout_pill_r, ev.x, ev.y)))) {
+			} else if ev.y <= titlebar_bottom && !(is_home && (rect_contains(lg.project_pill_r, ev.x, ev.y) || rect_contains(lg.machine_pill_r, ev.x, ev.y) || (lg.has_checkout && rect_contains(lg.checkout_pill_r, ev.x, ev.y)))) {
 				diri_os_begin_titlebar_drag()
 			} else if !active_no_composer && cvoice_click(&g_app, &g_app.composer_voice_hit, ev.x, ev.y) {
 				// before "+": while dictating, "+" is hidden under the dictation controls (composer_voice.odin)
@@ -6074,13 +6053,13 @@ app_frame :: proc "c" (
 				}
 			} else if is_home {
 				want_split := (ev.mods & MOD_SHIFT) != 0
-				if remote_machine_chip_click(&g_app, lg.machine_pill_r, ev.x, ev.y) {
-					// remote_ui.odin: cycles This Mac / hosts
+				if rect_contains(lg.machine_pill_r, ev.x, ev.y) {
+					ckm_open(&g_app, .Machine, lg.machine_pill_r, width, height) // remote_checkout.odin
 				} else if rect_contains(lg.project_pill_r, ev.x, ev.y) {
 					trigger_bg_discovery_if_needed()
 					pp_open(&g_app, lg.project_pill_r, width, height) // project_picker.odin
 				} else if lg.has_checkout && rect_contains(lg.checkout_pill_r, ev.x, ev.y) {
-					ckm_open(&g_app, lg.checkout_pill_r, width, height) // remote_checkout.odin
+					ckm_open(&g_app, .Branch, lg.checkout_pill_r, width, height) // remote_checkout.odin
 				} else {
 					clicked_chip := false
 					for i in 0 ..< lg.row1_count {
@@ -6972,17 +6951,16 @@ app_frame :: proc "c" (
 					remote_machine_chip_draw(&dl, &g_app, lg.machine_pill_r, !blocked && rect_contains(lg.machine_pill_r, mx, my), &th)
 					if lg.has_checkout {
 						cr := lg.checkout_pill_r
-						c_open := behavior_is_open(&g_app.beh, ID_CHECKOUT_MENU)
+						c_open := g_ckm.menu == .Branch && behavior_is_open(&g_app.beh, ID_CHECKOUT_MENU)
 						c_hov := !blocked && rect_contains(cr, mx, my)
-						is_wt := (g_app.checkout.mode == .New_Worktree || g_app.checkout.mode == .Sandbox)
 						c_fill := (c_hov || c_open) ? th.hover_fill : Color{0, 0, 0, 0}
-						c_bdr := (c_hov || c_open || is_wt) ? th.border_strong : th.border
+						c_bdr := (c_hov || c_open) ? th.border_strong : th.border
 						draw_rect(&dl, cr, c_fill, cr.h * 0.5, c_bdr, 1.0)
-						c_ic := is_wt ? th.status_active : ((c_hov || c_open) ? th.text_secondary : th.text_muted)
-						draw_ui_icon(&dl, ckm_pill_icon(&g_app), cr.x + 13.0, cr.y + cr.h * 0.5, 11.5, c_ic)
+						c_ic := (c_hov || c_open) ? th.text_secondary : th.text_muted
+						draw_ui_icon(&dl, .Git_Branch_02, cr.x + 13.0, cr.y + cr.h * 0.5, 11.5, c_ic)
 						cbuf: [96]u8
-						clbl := ckm_pill_label(&g_app, cbuf[:]) // remote_checkout.odin: "forge · main" on a host
-						draw_text_ellipsized(&dl, clbl, cr.x + 23.0, cr, max(16.0, cr.w - 45.0), 11.5, (c_hov || c_open || is_wt) ? th.text : th.text_muted, .Regular)
+						clbl := checkout_pill_label(&g_app.checkout, g_app.locale, cbuf[:])
+						draw_text_ellipsized(&dl, clbl, cr.x + 23.0, cr, max(16.0, cr.w - 45.0), 11.5, (c_hov || c_open) ? th.text : th.text_muted, .Regular)
 						draw_chevron_down(&dl, cr.x + cr.w - 12.0, cr.y + cr.h * 0.5, (c_hov || c_open) ? th.text_secondary : th.text_muted, c_open)
 						tip_hov(c_hov && !c_open, cr, tr(g_app.locale, .Tip_Checkout))
 					}
@@ -7500,6 +7478,8 @@ app_frame :: proc "c" (
 		cursor = .IBeam
 	} else if !overlay_covered && behavior_is_open(&g_app.beh, ID_TERM_FONT_MENU) && rect_contains(tfp_field_rect(), raw_mx, raw_my) {
 		cursor = .IBeam
+	} else if !overlay_covered && ckm.search && behavior_is_open(&g_app.beh, ID_CHECKOUT_MENU) && rect_contains(ckm_field_rect(checkout_popup_r, &ckm), raw_mx, raw_my) {
+		cursor = .IBeam
 	} else if !blocked && !active_no_composer && (rect_contains(Rect{comp_g.box.x + composer_text_inset_l(comp_g.btn_h), comp_g.box.y + COMPOSER_PAD, max(0, comp_g.box.w - composer_text_inset_l(comp_g.btn_h) - composer_text_inset_r(comp_g.btn_h)), max(0, comp_g.box.h - COMPOSER_PAD * 2)}, mx, my)) {
 		cursor = .IBeam
 	} else if !blocked && active_is_note && rect_contains(term_vp, mx, my) && g_app.note_cursor != .Arrow {
@@ -7514,7 +7494,7 @@ app_frame :: proc "c" (
 			}
 		}
 	} else if !blocked && is_home {
-		if rect_contains(lg.project_pill_r, mx, my) || (lg.has_checkout && rect_contains(lg.checkout_pill_r, mx, my)) {
+		if rect_contains(lg.project_pill_r, mx, my) || rect_contains(lg.machine_pill_r, mx, my) || (lg.has_checkout && rect_contains(lg.checkout_pill_r, mx, my)) {
 			cursor = .Pointer
 		} else {
 			for i in 0 ..< lg.row1_count {
@@ -7910,8 +7890,11 @@ app_frame :: proc "c" (
 		case ID_CHECKOUT_MENU:
 			pr := rect_scale_center(checkout_popup_r, sc)
 			draw_surface(&dl, pr, 4, 12.0, &th, 2)
+			fill := surface_color(&th, 4)
+			fill.a = 1 // no headline showing through behind the names, as in the project menu
+			draw_rect(&dl, pr, fill, 12.0, th.border, 1.0)
 			old := clip_push(&dl, pr)
-			ckm_draw(&dl, &g_app, checkout_popup_r, &ckm, int(ov.roving_index), &th, mx, my) // remote_checkout.odin
+			ckm_draw(&dl, &g_app, checkout_popup_r, &ckm, int(ov.roving_index), &th, mx, my, out_ime_rect) // remote_checkout.odin
 			dl.clip = old
 
 

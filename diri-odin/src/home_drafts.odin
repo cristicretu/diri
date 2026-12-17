@@ -38,7 +38,7 @@ Home_Draft :: struct {
 	model_buf:  [96]u8,
 	model_len:  int,
 	worktree:   bool,
-	branch_buf: [96]u8,
+	branch_buf: [CHECKOUT_BRANCH_CAP]u8,
 	branch_len: int,
 }
 
@@ -175,8 +175,9 @@ hd_store :: proc(app: ^App_State, i: int) {
 		app.home_drafts.rev += 1
 	}
 	// The checkout pill describes the project it last loaded; only record it for this draft's project.
+	// A sandbox is where the session runs, not part of the draft.
 	c := &app.checkout
-	if d.group >= 0 && c.loaded_path_len > 0 && string(c.loaded_path_buf[:c.loaded_path_len]) == hd_group_path(app, d.group) {
+	if d.group >= 0 && c.mode != .Sandbox && c.loaded_path_len > 0 && string(c.loaded_path_buf[:c.loaded_path_len]) == hd_group_path(app, d.group) {
 		wt := c.mode == .New_Worktree
 		br := c.selected_branch_len > 0 ? string(c.selected_branch_buf[:c.selected_branch_len]) : ""
 		if wt != d.worktree || br != string(d.branch_buf[:d.branch_len]) {
@@ -204,9 +205,11 @@ hd_apply :: proc(app: ^App_State, i: int) {
 	}
 	if d.model_len > 0 do model_select_id(app, string(d.model_buf[:d.model_len]))
 	if p := hd_group_path(app, d.group); len(p) > 0 {
-		app.checkout.mode = d.worktree ? .New_Worktree : .Local
+		if app.checkout.mode != .Sandbox do app.checkout.mode = d.worktree ? .New_Worktree : .Local
 		checkout_sync_for_path(&app.checkout, p)
-		if d.branch_len > 0 {
+		if checkout_apply_remembered(&app.checkout) {
+			// the project's last pick wins over what this draft was left with
+		} else if d.branch_len > 0 {
 			checkout_set_selected_branch(&app.checkout, string(d.branch_buf[:d.branch_len]), d.worktree)
 		} else if d.worktree {
 			checkout_set_selected_branch(&app.checkout, checkout_default_worktree_base(&app.checkout), false)
