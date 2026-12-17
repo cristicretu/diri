@@ -555,8 +555,13 @@ test_sandbox_checkout_picker_transitions :: proc(t: ^testing.T) {
 
 	// Settings nav includes Sandboxes cleanly.
 	seen: [len(Settings_Tab)]bool
-	for tab in Settings_Tab do seen[settings_nav_pos(tab)] = true
-	for s in seen do testing.expect(t, s)
+	here := 0
+	for tab in Settings_Tab {
+		if !settings_tab_here(tab) do continue // a page this system has no use for
+		seen[settings_nav_pos(tab)] = true
+		here += 1
+	}
+	for s in seen[:here] do testing.expect(t, s)
 	testing.expect_value(t, settings_nav_pos(.Sandboxes), settings_nav_pos(.Hosts) + 1)
 
 	app := new(App_State)

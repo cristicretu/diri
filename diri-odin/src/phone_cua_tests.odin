@@ -315,6 +315,7 @@ http_roundtrip :: proc(port: int, raw_req: string, allocator := context.temp_all
 
 @(test)
 test_phone_cua_ws_proxy_e2e :: proc(t: ^testing.T) {
+	sync.mutex_guard(&g_phone_test_mu) // phone_tests.odin: the folder, config and gateway are global
 	dir := fmt.aprintf("%s/diri-cua-ws-%d", strings.trim_right(os.get_env("TMPDIR", context.temp_allocator), "/"), os.get_pid())
 	os.remove_all(dir)
 	_ = os.make_directory(dir)

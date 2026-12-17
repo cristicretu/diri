@@ -93,6 +93,23 @@ cs_draw_composer_frame :: proc(
 	return dl.count, wants_120hz, wake_delay, req_wake, ime
 }
 
+// Off a Mac the composer's caret blinks like every other caret: two frames a period, never animating.
+@(test)
+test_composer_caret_blink_step_never_animates :: proc(t: ^testing.T) {
+	frames := 0
+	now := 10.0
+	for now - 10.0 + CARET_EARLY_SEC < CARET_BLINK_STOP_SEC {
+		a, anim, wake := composer_caret_blink_step(10.0, now)
+		testing.expect(t, !anim && (a == 0 || a == 1))
+		if !testing.expect(t, wake > now, "each frame waits for the next toggle") do return
+		now = wake
+		frames += 1
+	}
+	testing.expect_value(t, frames, 20)
+	a, anim, wake := composer_caret_blink_step(10.0, now)
+	testing.expect(t, a == 1 && !anim && wake == 0, "settled: steady, no wake")
+}
+
 @(test)
 test_composer_smooth_caret_glide_typing_and_reduce_motion :: proc(t: ^testing.T) {
 	sync.mutex_lock(&g_dterm_test_mu)

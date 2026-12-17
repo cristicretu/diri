@@ -13,7 +13,6 @@ import "core:thread"
 // Parser, admission, files. The whole service against a real daemon is scripts/phone_e2e.py.
 // Nothing here reads 1.0's folder or Tailscale: a scratch folder, and a fake LocalAPI socket.
 
-@(private = "file")
 g_phone_test_mu: sync.Mutex // the folder and socket overrides are global
 
 @(private = "file")

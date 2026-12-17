@@ -13,7 +13,7 @@ import "core:math"
 //   2. Smooth caret blink: 1.06 s rhythm matching CARET_ON_SEC + CARET_OFF_SEC
 //      with 180 ms cosine exhale/inhale ramps, 0 Hz during flat holds (waking
 //      only when a ramp starts), solid 100% while typing/moving, and settling
-//      steady at CARET_BLINK_STOP_SEC (0 Hz idle).
+//      steady at CARET_BLINK_STOP_SEC (0 Hz idle). Mac only: see COMPOSER_BLINK_FADES.
 //   3. Smooth typing ink reveal: newly typed characters (1–8 byte inserts at
 //      the caret) ease in from 18% -> 100% alpha over 95 ms cubic ease-out on
 //      their emitted glyph quads — preserving full CoreText kerning, shaping,
@@ -145,6 +145,18 @@ composer_caret_blink_alpha :: proc(reset_at, now: f64) -> (alpha: f32, animating
 	}
 	u := clamp((p - t_fade_in_start) / COMPOSER_BLINK_FADE_DUR, 0.0, 1.0)
 	return f32(0.5 * (1.0 - math.cos(math.PI * u))), true, 0
+}
+
+// Off a Mac the caret still glides, but blinks on and off. Each step of a fade is a redraw of the
+// whole window there: the fades alone made a working agent cost three times the processor on a
+// Linux machine drawing without a graphics card (scripts/platform/linux_shots.sh).
+COMPOSER_BLINK_FADES :: ODIN_OS == .Darwin
+
+// The ordinary blink (caret_blink.odin) in the shape of composer_caret_blink_alpha: two frames a period.
+composer_caret_blink_step :: proc(reset_at, now: f64) -> (alpha: f32, animating: bool, next_wake: f64) {
+	if now - reset_at + CARET_EARLY_SEC >= CARET_BLINK_STOP_SEC do return 1.0, false, 0
+	visible, next := caret_phase(reset_at, now)
+	return visible ? 1.0 : 0.0, false, next
 }
 
 @(private = "file")
@@ -438,6 +450,9 @@ composer_smooth_draw_caret :: proc(
 	}
 
 	blink_a, blink_anim, next_wake := composer_caret_blink_alpha(g_caret.reset_at, g_caret.now)
+	when !COMPOSER_BLINK_FADES {
+		blink_a, blink_anim, next_wake = composer_caret_blink_step(g_caret.reset_at, g_caret.now)
+	}
 	if gliding {
 		blink_a = 1.0
 	} else if blink_anim {
