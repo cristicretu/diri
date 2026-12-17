@@ -7409,17 +7409,35 @@ typedef struct {
 } DiriBundleTapSlot;
 
 typedef struct {
+    bool active;
+    char bundle_id[128];
+} DiriMutedDesired;
+
+typedef struct {
     bool              active;
     char              bundle_id[128];
     DiriBundleTapSlot taps[DIRI_MAX_BUNDLE_TAPS];
 } DiriMutedBundle;
 
+// g_diri_mute_mu guards only g_diri_mute_desired (never held across CoreAudio HAL calls).
+// All CoreAudio HAL work, g_diri_muted_bundles taps, and g_diri_mute_listener* live solely on
+// diri_mute_queue() so toggling mute never blocks the main UI thread on coreaudiod IPC.
 static pthread_mutex_t  g_diri_mute_mu = PTHREAD_MUTEX_INITIALIZER;
+static DiriMutedDesired g_diri_mute_desired[DIRI_MAX_MUTED_BUNDLES];
 static DiriMutedBundle  g_diri_muted_bundles[DIRI_MAX_MUTED_BUNDLES];
 static dispatch_queue_t g_diri_mute_io_q = nil;
 static dispatch_queue_t g_diri_mute_watch_q = nil;
 static AudioObjectPropertyListenerBlock g_diri_mute_listener = nil;
 static bool             g_diri_mute_listener_on = false;
+
+static dispatch_queue_t diri_mute_queue(void) {
+    static dispatch_once_t once;
+    dispatch_once(&once, ^{
+        dispatch_queue_attr_t attr = dispatch_queue_attr_make_with_qos_class(DISPATCH_QUEUE_SERIAL, QOS_CLASS_USER_INITIATED, 0);
+        g_diri_mute_watch_q = dispatch_queue_create("com.diri.audio_mute_watch", attr);
+    });
+    return g_diri_mute_watch_q;
+}
 
 static void diri_mute_copy_err(char *buf, int32_t cap, const char *msg) {
     if (!buf || cap <= 0) return;
@@ -7652,7 +7670,9 @@ static bool diri_mute_sync_bundle_locked(DiriMutedBundle *b, char *err_buf, int3
     return false;
 }
 
-static void diri_mute_update_listener_locked(void) {
+static void diri_mute_reconcile_on_queue(void);
+
+static void diri_mute_update_listener_on_queue(void) {
     if (@available(macOS 14.2, *)) {
         bool any = false;
         for (int i = 0; i < DIRI_MAX_MUTED_BUNDLES; i++) {
@@ -7663,46 +7683,84 @@ static void diri_mute_update_listener_locked(void) {
             kAudioObjectPropertyScopeGlobal,
             kAudioObjectPropertyElementMain
         };
+        dispatch_queue_t q = diri_mute_queue();
         if (any && !g_diri_mute_listener_on) {
-            if (!g_diri_mute_watch_q) {
-                g_diri_mute_watch_q = dispatch_queue_create("com.diri.audio_mute_watch", DISPATCH_QUEUE_SERIAL);
-            }
             if (!g_diri_mute_listener) {
                 g_diri_mute_listener = ^(UInt32 inNumberAddresses, const AudioObjectPropertyAddress *inAddresses) {
                     (void)inNumberAddresses; (void)inAddresses;
-                    dispatch_async(g_diri_mute_watch_q, ^{
-                        pthread_mutex_lock(&g_diri_mute_mu);
-                        for (int i = 0; i < DIRI_MAX_MUTED_BUNDLES; i++) {
-                            if (g_diri_muted_bundles[i].active) {
-                                diri_mute_sync_bundle_locked(&g_diri_muted_bundles[i], NULL, 0);
-                            }
-                        }
-                        pthread_mutex_unlock(&g_diri_mute_mu);
-                    });
+                    diri_mute_reconcile_on_queue();
                 };
             }
-            if (AudioObjectAddPropertyListenerBlock(kAudioObjectSystemObject, &addr, g_diri_mute_watch_q, g_diri_mute_listener) == noErr) {
+            if (AudioObjectAddPropertyListenerBlock(kAudioObjectSystemObject, &addr, q, g_diri_mute_listener) == noErr) {
                 g_diri_mute_listener_on = true;
             }
         } else if (!any && g_diri_mute_listener_on && g_diri_mute_listener) {
-            AudioObjectRemovePropertyListenerBlock(kAudioObjectSystemObject, &addr, g_diri_mute_watch_q, g_diri_mute_listener);
+            AudioObjectRemovePropertyListenerBlock(kAudioObjectSystemObject, &addr, q, g_diri_mute_listener);
             g_diri_mute_listener_on = false;
         }
     }
 }
 
+static void diri_mute_reconcile_on_queue(void) {
+    DiriMutedDesired desired[DIRI_MAX_MUTED_BUNDLES];
+    pthread_mutex_lock(&g_diri_mute_mu);
+    memcpy(desired, g_diri_mute_desired, sizeof(desired));
+    pthread_mutex_unlock(&g_diri_mute_mu);
+
+    // Tear down taps for any bundle no longer in the desired set.
+    for (int i = 0; i < DIRI_MAX_MUTED_BUNDLES; i++) {
+        DiriMutedBundle *b = &g_diri_muted_bundles[i];
+        if (!b->active) continue;
+        bool wanted = false;
+        for (int j = 0; j < DIRI_MAX_MUTED_BUNDLES; j++) {
+            if (desired[j].active && strcasecmp(desired[j].bundle_id, b->bundle_id) == 0) {
+                wanted = true;
+                break;
+            }
+        }
+        if (!wanted) {
+            for (int k = 0; k < DIRI_MAX_BUNDLE_TAPS; k++) {
+                diri_mute_teardown_tap_locked(&b->taps[k]);
+            }
+            b->active = false;
+            b->bundle_id[0] = '\0';
+        }
+    }
+
+    // Ensure every desired bundle has an active slot and synced CoreAudio process taps.
+    for (int j = 0; j < DIRI_MAX_MUTED_BUNDLES; j++) {
+        if (!desired[j].active) continue;
+        int existing = -1, freeIdx = -1;
+        for (int i = 0; i < DIRI_MAX_MUTED_BUNDLES; i++) {
+            if (g_diri_muted_bundles[i].active) {
+                if (strcasecmp(g_diri_muted_bundles[i].bundle_id, desired[j].bundle_id) == 0) existing = i;
+            } else if (freeIdx < 0) {
+                freeIdx = i;
+            }
+        }
+        int idx = (existing >= 0) ? existing : freeIdx;
+        if (idx < 0) continue;
+        DiriMutedBundle *b = &g_diri_muted_bundles[idx];
+        if (!b->active) {
+            memset(b, 0, sizeof(*b));
+            b->active = true;
+            strlcpy(b->bundle_id, desired[j].bundle_id, sizeof(b->bundle_id));
+        }
+        (void)diri_mute_sync_bundle_locked(b, NULL, 0);
+    }
+
+    diri_mute_update_listener_on_queue();
+}
+
 static void diri_mute_cleanup_all(void) {
     pthread_mutex_lock(&g_diri_mute_mu);
-    for (int i = 0; i < DIRI_MAX_MUTED_BUNDLES; i++) {
-        if (!g_diri_muted_bundles[i].active) continue;
-        for (int k = 0; k < DIRI_MAX_BUNDLE_TAPS; k++) {
-            diri_mute_teardown_tap_locked(&g_diri_muted_bundles[i].taps[k]);
-        }
-        g_diri_muted_bundles[i].active = false;
-        g_diri_muted_bundles[i].bundle_id[0] = '\0';
-    }
-    diri_mute_update_listener_locked();
+    memset(g_diri_mute_desired, 0, sizeof(g_diri_mute_desired));
     pthread_mutex_unlock(&g_diri_mute_mu);
+    if (g_diri_mute_watch_q) {
+        dispatch_sync(g_diri_mute_watch_q, ^{
+            diri_mute_reconcile_on_queue();
+        });
+    }
 }
 
 bool diri_os_set_bundle_audio_muted(const char *bundle_id, bool muted, char *err_buf, int32_t err_cap) {
@@ -7710,6 +7768,15 @@ bool diri_os_set_bundle_audio_muted(const char *bundle_id, bool muted, char *err
     if (!bundle_id || !bundle_id[0]) {
         diri_mute_copy_err(err_buf, err_cap, "Missing bundle identifier.");
         return false;
+    }
+
+    if (muted) {
+        if (@available(macOS 14.2, *)) {
+            // Supported; CoreAudio taps attach asynchronously on diri_mute_queue().
+        } else {
+            diri_mute_copy_err(err_buf, err_cap, "Per-app audio muting requires macOS 14.2 or newer.");
+            return false;
+        }
     }
 
     static dispatch_once_t exitOnce;
@@ -7721,8 +7788,8 @@ bool diri_os_set_bundle_audio_muted(const char *bundle_id, bool muted, char *err
     int existing = -1;
     int freeIdx = -1;
     for (int i = 0; i < DIRI_MAX_MUTED_BUNDLES; i++) {
-        if (g_diri_muted_bundles[i].active) {
-            if (strcasecmp(g_diri_muted_bundles[i].bundle_id, bundle_id) == 0) existing = i;
+        if (g_diri_mute_desired[i].active) {
+            if (strcasecmp(g_diri_mute_desired[i].bundle_id, bundle_id) == 0) existing = i;
         } else if (freeIdx < 0) {
             freeIdx = i;
         }
@@ -7730,46 +7797,30 @@ bool diri_os_set_bundle_audio_muted(const char *bundle_id, bool muted, char *err
 
     if (!muted) {
         if (existing >= 0) {
-            for (int k = 0; k < DIRI_MAX_BUNDLE_TAPS; k++) {
-                diri_mute_teardown_tap_locked(&g_diri_muted_bundles[existing].taps[k]);
-            }
-            g_diri_muted_bundles[existing].active = false;
-            g_diri_muted_bundles[existing].bundle_id[0] = '\0';
+            g_diri_mute_desired[existing].active = false;
+            g_diri_mute_desired[existing].bundle_id[0] = '\0';
         }
-        diri_mute_update_listener_locked();
         pthread_mutex_unlock(&g_diri_mute_mu);
+        dispatch_async(diri_mute_queue(), ^{
+            diri_mute_reconcile_on_queue();
+        });
         return true;
     }
 
-    if (@available(macOS 14.2, *)) {
-        int idx = (existing >= 0) ? existing : freeIdx;
-        if (idx < 0) {
-            pthread_mutex_unlock(&g_diri_mute_mu);
-            diri_mute_copy_err(err_buf, err_cap, "Too many muted apps.");
-            return false;
-        }
-        DiriMutedBundle *b = &g_diri_muted_bundles[idx];
-        if (!b->active) {
-            memset(b, 0, sizeof(*b));
-            b->active = true;
-            strlcpy(b->bundle_id, bundle_id, sizeof(b->bundle_id));
-        }
-        bool ok = diri_mute_sync_bundle_locked(b, err_buf, err_cap);
-        if (!ok) {
-            for (int k = 0; k < DIRI_MAX_BUNDLE_TAPS; k++) {
-                diri_mute_teardown_tap_locked(&b->taps[k]);
-            }
-            b->active = false;
-            b->bundle_id[0] = '\0';
-        }
-        diri_mute_update_listener_locked();
+    int idx = (existing >= 0) ? existing : freeIdx;
+    if (idx < 0) {
         pthread_mutex_unlock(&g_diri_mute_mu);
-        return ok;
-    } else {
-        pthread_mutex_unlock(&g_diri_mute_mu);
-        diri_mute_copy_err(err_buf, err_cap, "Per-app audio muting requires macOS 14.2 or newer.");
+        diri_mute_copy_err(err_buf, err_cap, "Too many muted apps.");
         return false;
     }
+    g_diri_mute_desired[idx].active = true;
+    strlcpy(g_diri_mute_desired[idx].bundle_id, bundle_id, sizeof(g_diri_mute_desired[idx].bundle_id));
+    pthread_mutex_unlock(&g_diri_mute_mu);
+
+    dispatch_async(diri_mute_queue(), ^{
+        diri_mute_reconcile_on_queue();
+    });
+    return true;
 }
 
 bool diri_os_is_bundle_audio_muted(const char *bundle_id) {
@@ -7777,7 +7828,7 @@ bool diri_os_is_bundle_audio_muted(const char *bundle_id) {
     pthread_mutex_lock(&g_diri_mute_mu);
     bool res = false;
     for (int i = 0; i < DIRI_MAX_MUTED_BUNDLES; i++) {
-        if (g_diri_muted_bundles[i].active && strcasecmp(g_diri_muted_bundles[i].bundle_id, bundle_id) == 0) {
+        if (g_diri_mute_desired[i].active && strcasecmp(g_diri_mute_desired[i].bundle_id, bundle_id) == 0) {
             res = true;
             break;
         }
