@@ -17,8 +17,8 @@ import "core:unicode/utf8"
 // a prompt recognised, and fish's shared-pgid quirk (the shell being the foreground group is not
 // proof the program ended: look for a live child in that group).
 
-TERM_FG_DEBOUNCE_SEC :: f32(0.30)
-TERM_FG_LONG_RUN_SEC :: f32(3.0) // a plain command must run this long to leave a "done" dot
+TERM_FG_DEBOUNCE_SEC :: 0.30
+TERM_FG_LONG_RUN_SEC :: 3.0 // a plain command must run this long to leave a "done" dot
 
 Term_Prog_Icon :: enum u8 {
 	Terminal,
@@ -53,20 +53,20 @@ Term_Fg_State :: struct {
 	valid:         bool,
 	pid:           i32,
 	gen:           u32, // bumps when the program, label or cwd changes
-	since_sec:     f32, // last check that still saw the previous program (approximate start)
-	checked_sec:   f32,
-	due_sec:       f32,
-	out_seen:      f32,
+	since_sec:     f64, // last check that still saw the previous program (approximate start)
+	checked_sec:   f64,
+	due_sec:       f64,
+	out_seen:      f64,
 	input_seq:     u32,
 	input_seen:    u32,
-	title_set_sec: f32, // output clock of the last OSC 0/2 title change
+	title_set_sec: f64, // output clock of the last OSC 0/2 title change
 	cwd_buf:       [256]u8,
 	cwd_len:       int,
 	failed:        bool, // last command or agent exited non-zero, until the row is seen
 	prev_batch:    bool,
-	batch_start:   f32,
+	batch_start:   f64,
 	synced_gen:    u32,
-	synced_title:  f32,
+	synced_title:  f64,
 	synced:        bool,
 	checks:        u32, // diagnostics: foreground inspections performed
 }
@@ -610,7 +610,7 @@ term_fg_note_input :: proc(ts: ^Term_Session) {
 
 // Called once per term_session_poll. Inspects the foreground program after output or input, at most
 // once per debounce window, with a trailing check scheduled by a one-shot render wake.
-term_fg_tick :: proc(ts: ^Term_Session, now_sec: f32) -> (changed: bool) {
+term_fg_tick :: proc(ts: ^Term_Session, now_sec: f64) -> (changed: bool) {
 	if ts == nil do return false
 	if ts.remote do return remote_fg_tick(ts, now_sec) // the host reports it (remote_fg.odin)
 	if ts.dterm do return dterm_client_fg_tick(ts, now_sec) // the daemon reports it (dterm_client.odin)
@@ -675,7 +675,7 @@ term_fg_agent :: proc(ts: ^Term_Session) -> (k: Tui_Agent_Kind, ok: bool) {
 }
 
 // Plain-program status for a Shell terminal. Returns true when it decided the status.
-term_fg_shell_status :: proc(ts: ^Term_Session, now_sec: f32) -> bool {
+term_fg_shell_status :: proc(ts: ^Term_Session, now_sec: f64) -> bool {
 	fg := &ts.tn
 	if !fg.valid || ts.agent_kind != .Shell do return false
 	p := &fg.prog

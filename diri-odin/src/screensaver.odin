@@ -66,8 +66,6 @@ Screensaver :: struct {
 	// Headless renders and tests drive the clock themselves.
 	fake_clock: bool,
 	fake_now:   f64,
-	clock_init: bool,
-	clock_t0:   time.Tick,
 }
 
 g_ss: Screensaver
@@ -81,11 +79,7 @@ SS_SETTING := [Locale][2]string{
 
 ss_now :: proc(ss: ^Screensaver) -> f64 {
 	if ss.fake_clock do return ss.fake_now
-	if !ss.clock_init {
-		ss.clock_t0 = time.tick_now()
-		ss.clock_init = true
-	}
-	return time.duration_seconds(time.tick_since(ss.clock_t0))
+	return g_frame_now // frame_clock.odin
 }
 
 ss_is_input :: proc(k: Event_Kind) -> bool {

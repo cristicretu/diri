@@ -307,7 +307,7 @@ App_State :: struct {
 	sb_reveal_idx:      int,
 	sidebar_peeking:       bool,         // Hover-to-peek floating sidebar when closed!
 	sidebar_peek_suppress: bool,         // Closing via toggle suppresses peek until pointer leaves toggle/edge
-	sidebar_toggle_hov_at: f32,          // elapsed_sec when pointer entered sb_toggle_r while closed (0 = none)
+	sidebar_toggle_hov_at: f64,          // elapsed_sec when pointer entered sb_toggle_r while closed (0 = none)
 	nav_hist:           Sidebar_Nav_History, // sidebar_nav.odin: session visit history + header press state
 	archived_expanded:  bool,         // Collapsible "Archived" section at bottom of sidebar
 	size_tier:          Size_Tier,    // Default (36pt) or Compact (28pt)
@@ -337,9 +337,9 @@ App_State :: struct {
 	sidebar_scroll:     Scroll_Area,
 	sb_anchor:          Sb_Anchor, // sidebar_anchor.odin
 	chat_scroll:        Scroll_Area,
-	elapsed_sec:        f32,
+	elapsed_sec:        f64,
 	clock_started:      bool,
-	clock_start_tick:   time.Tick,
+	clock_start_s:      f64, // frame_clock.odin
 
 	// Fluid Hover state machines (single gliding pill per list!)
 	sb_hover:           Fluid_Hover,
@@ -372,7 +372,7 @@ App_State :: struct {
 	start_in_terminal:     bool, // ⌘N opens a terminal instead of a chat (Settings › General, the welcome)
 	pending_select_newest: bool, // row_refs.odin
 	pending_newest_known:  [dynamic]string, // sessions there were when it was asked for
-	pending_newest_until:  f32,
+	pending_newest_until:  f64,
 	sync_owed:             bool, // the daemon's list changed while a row was being dragged
 	last_chat_vp_h:        f32,
 	last_term_vp:          Rect,
@@ -2091,19 +2091,19 @@ poll_all_terminals :: proc(app: ^App_State) -> (pending: bool) {
 		if row_kind(a) != .Terminal || row_dup_pid(a) > 0 do continue
 		ts := app_term_for_agent(app, ai)
 		if ts == nil do continue
-		_ = term_poll_row(app, ai, ts)
+		_ = term_poll_row(app, ai, ts, app.elapsed_sec)
 		pending |= term_status_pending(ts)
 	}
 	return
 }
 
-// One terminal: its output, status and row facts.
-term_poll_row :: proc(app: ^App_State, ai: int, ts: ^Term_Session) -> (got_output: bool) {
+// One terminal: its output, status and row facts. `now` is the app clock's time (elapsed_sec in a frame).
+term_poll_row :: proc(app: ^App_State, ai: int, ts: ^Term_Session, now: f64) -> (got_output: bool) {
 	a := &app.agents[ai]
 	td := row_terminal(a)
 	if td == nil do return
-	if ts.dterm do dterm_client_visibility(ts, is_agent_visible(app, ai), app.elapsed_sec) // dterm_client.odin
-	got_output = term_session_poll(ts, app.elapsed_sec)
+	if ts.dterm do dterm_client_visibility(ts, is_agent_visible(app, ai), now) // dterm_client.odin
+	got_output = term_session_poll(ts, now)
 
 	td.agent = ts.agent_kind
 	a.turn = ts.status == .Working ? .Working : .Idle
@@ -2140,7 +2140,7 @@ select_model_id :: proc(app: ^App_State, id: string) {
 	}
 }
 
-SIDEBAR_TOGGLE_PEEK_DELAY :: f32(0.18) // dwell on the toggle button before peeking so a normal click doesn't flash peek
+SIDEBAR_TOGGLE_PEEK_DELAY :: 0.18 // dwell on the toggle button before peeking so a normal click doesn't flash peek
 
 toggle_sidebar_side :: proc(app: ^App_State) {
 	app.sidebar_side = (app.sidebar_side == .Left) ? .Right : .Left
@@ -3711,7 +3711,7 @@ draw_sidebar_contents :: proc(
 		ambient_anim |= sb_draw_lifted(dl, sg, app, &app.sb_settle, th, sm, mx, my) // sidebar_drag_settle.odin: dragged > settling > rest
 		ambient_anim |= sb_draw_lifted(dl, sg, app, &app.sb_drag, th, sm, mx, my)
 
-		fast_anim |= draw_overlay_scrollbar(dl, sg.list_vp_r, &app.sidebar_scroll, mx, my, th, dt)
+		scrollbar_paint(dl, sg.list_vp_r, &app.sidebar_scroll, th)
 	}
 
 	// Footer: [Today · $XX.XX · X.XM]   [Settings gear] (No placeholder name, no dark mode toggle!)
@@ -3948,10 +3948,12 @@ app_frame :: proc "c" (
 ) -> bool {
 	context = runtime.default_context()
 	defer free_all(context.temp_allocator)
+	frame_clock_begin(&g_app, diri_os_frame_time()) // frame_clock.odin: the one clock read of a frame
+	dt := min(dt_in, FRAME_DT_MAX)
 	ca_marks_frame_begin() // ca_marks.odin
 	composer_blur_frame_begin() // composer_blur.odin
-	ad_frame_begin(&g_app, min(dt_in, 0.05)) // archive_dissolve.odin: one compare unless a row is crumbling
-	stream_mask_frame_begin(min(dt_in, 0.05)) // stream_soft_mask.odin: continuous 120Hz Soft Mask frontier
+	ad_frame_begin(&g_app, dt) // archive_dissolve.odin: one compare unless a row is crumbling
+	stream_mask_frame_begin(dt) // stream_soft_mask.odin: continuous 120Hz Soft Mask frontier
 	perf_frame_begin(events, event_count)
 	g_app.win_w = width
 	g_app.win_h = height
@@ -3962,22 +3964,15 @@ app_frame :: proc "c" (
 	caret_frame_begin(events[:event_count]) // caret blink clock (caret_blink.odin)
 	key_guard_filter(events[:event_count]) // ⌘W / Delete meant for another window (key_guard.odin)
 	ss_frame_begin(events[:event_count], width, height) // screensaver.odin: input that wakes it is swallowed here
-	wave_frame_begin(events[:event_count], width, height, min(dt_in, 0.05)) // wave.odin: one compare unless the welcome just closed
-	update_wave_frame_begin(events[:event_count], min(dt_in, 0.05)) // update_wave.odin: one compare unless an update just relaunched
+	wave_frame_begin(events[:event_count], width, height, dt) // wave.odin: one compare unless the welcome just closed
+	update_wave_frame_begin(events[:event_count]) // update_wave.odin: one compare unless an update just relaunched
 	when WAVE_DEV {
 		wave_dev_keys(events[:event_count])
-		wave_dev_auto(dt_in)
+		wave_dev_auto(dt)
 	}
 
-	if !g_app.clock_started {
-		g_app.clock_start_tick = time.tick_now()
-		g_app.clock_started = true
-	}
-	g_app.elapsed_sec = f32(time.duration_seconds(time.tick_since(g_app.clock_start_tick)))
-	g_loader_clock = diri_os_media_time() // ca_marks.odin: working marks' phase clock
 	// Tests set it themselves: the Mac running them may have Reduce Motion on (CI's do).
 	when !ODIN_TEST { if !g_marks_still_fixed do g_marks_still = diri_os_reduce_motion() }
-	dt := min(dt_in, f32(0.05))
 	analytics_tick(g_app.elapsed_sec) // analytics.odin: one compare until a daily check is due
 	update_poll_tick(g_app.elapsed_sec) // update_poll.odin: one compare until the 15-minute ask is due
 	crash_tick(g_app.elapsed_sec) // crash_reports.odin: two compares; a folder check every few minutes
@@ -4194,8 +4189,7 @@ app_frame :: proc "c" (
 	chat_sheet, comp_pane_r, comp_pane_vis := cua_computer_split_sheet(sheet, active_si < 0 ? active_tid : "")
 	col_x, col_w, _ := chat_column_rect(chat_wrap_sheet(chat_sheet, width, height), is_home)
 
-	comp_h := composer_desired_height(&g_app.composer_field, col_w, is_home, len(g_app.composer_attachments))
-	if active_si < 0 do comp_h = composer_shown_h(comp_h, composer_h_key(is_home, g_app.active_agent, active_si)) // composer_split.odin: height springs
+	comp_h := composer_desired_height(&g_app.composer_field, col_w, is_home, len(g_app.composer_attachments)) // where it is going; its spring is for drawing
 	home_block_h: f32 = 32.0 + 22.0 + 112.0 + 18.0 + (32.0 * 2 + 8.0)
 	home_top_y := max(sheet.y + hdr_h + 24.0, sheet.y + (sheet.h - home_block_h) * 0.44)
 	comp_y := is_home ? (home_top_y + 54.0) : (sheet.y + sheet.h - comp_h - 18.0)
@@ -4206,7 +4200,7 @@ app_frame :: proc "c" (
 		sp := &g_app.splits[active_si]
 		split_compute_pane_layout(sp, &g_app.split_vis, sheet, hdr_h, comp_h)
 		comp_r = g_app.split_vis.pane_comp_rects[sp.focused]
-		comp_h = composer_shown_h(composer_desired_height(&g_app.composer_field, comp_r.w, false, len(g_app.composer_attachments)), composer_h_key(is_home, g_app.active_agent, active_si))
+		comp_h = composer_desired_height(&g_app.composer_field, comp_r.w, false, len(g_app.composer_attachments))
 		split_compute_pane_layout(sp, &g_app.split_vis, sheet, hdr_h, comp_h)
 		comp_r = g_app.split_vis.pane_comp_rects[sp.focused]
 		col_x = comp_r.x
@@ -4348,9 +4342,22 @@ app_frame :: proc "c" (
 
 	cfr := canvas_frame_make(sheet, lay.sidebar_clip_r, width, height, hdr_h, hdr_cy, toolbar_text_x(sheet.x, sb_toggle_r), sb_toggle_r) // canvas.odin
 	// ── Event Processing ─────────────────────────────────────────────────────
+	drawn_hits_check(&g_app, active_si, width, height) // drawn_hits.odin
+	hits_agent := g_app.active_agent
+	chat_off_drawn := scroll_shown(chat_active_scroll(&g_app))
 	for ei in 0 ..< event_count {
 		ev := events[ei]
+		if g_app.active_agent != hits_agent { // an event before this one opened another session
+			drawn_hits_forget(&g_app)
+			hits_agent = g_app.active_agent
+			chat_off_drawn = scroll_shown(chat_active_scroll(&g_app))
+		}
 		haptic_note_event(ev) // haptics.odin: did the finger on the trackpad do this?
+		// What scrolls moves under the pointer: hover, the cursor and a click after it go by where that is.
+		if ev.kind == .Scroll do g_app.mouse_x, g_app.mouse_y = ev.x, ev.y
+		// For what the chat drew: this event, with the pointer where the text under it was drawn.
+		cev := ev
+		if !is_home && !active_no_composer do cev.y = drawn_chat_y(&g_app, chat_vp, chat_off_drawn, ev.x, ev.y)
 		if ev.kind == .Key_Down && ev.key == .Menu_Welcome { // Help › Welcome to Diri
 			if theme_editor_is_open() { g_te.open = false; g_themes.preview_on = false; themes_bump() }
 			for g_app.beh.overlay_count > 0 do behavior_dismiss_top(&g_app.beh)
@@ -4365,7 +4372,7 @@ app_frame :: proc "c" (
 		if layers_event(&g_app, ev, width, height) do continue // layers.odin: whatever floats over the sheet, topmost first
 		if keys_capture_event(&g_app, ev) do continue // keys_settings.odin: Settings › Keyboard is waiting for a key
 		if rename_event(&g_app, ev) do continue // session_rename.odin: the name being edited comes first
-		if layers_open_event(&g_app, ev) do continue // layers.odin: a thumbnail, ⌘T, ⌘Y
+		if layers_open_event(&g_app, ev, cev.y) do continue // layers.odin: a thumbnail, ⌘T, ⌘Y
 		if canvas_event(&g_app, ev, cfr) { // canvas.odin: pinch, pan and keys over the plane of sessions
 			if canvas_take_menu() { // canvas_menu.odin: a tile's or an island's menu, opened as the sidebar opens its own
 				ctx_count = build_ctx_menu_items(&g_app, &ctx_items)
@@ -4502,13 +4509,7 @@ app_frame :: proc "c" (
 			if top, has_top := behavior_top_overlay(&g_app.beh); has_top {
 				switch top.id {
 				case ID_CMD_MENU:
-					for row_i in 0 ..< cmd_count {
-						ir := cmd_row_rect(cmd_r, row_i)
-						if cmd_row_visible(cmd_r, row_i) && rect_contains(ir, ev.x, ev.y) {
-							behavior_set_roving_index(&g_app.beh, ID_CMD_MENU, i32(row_i))
-							break
-						}
-					}
+					if at := cmd_row_at(cmd_r, ev.x, ev.y); at >= 0 && at < cmd_count do behavior_set_roving_index(&g_app.beh, ID_CMD_MENU, i32(at))
 				case ID_MODE_MENU:
 					model_picker_hover(mode_popup_r, model_cat, ev.x, ev.y)
 				case ID_SETTINGS_SELECT_MENU:
@@ -4716,8 +4717,8 @@ app_frame :: proc "c" (
 						}
 					}
 				}
-			} else if layer_at(&g_app, ev.x, ev.y) == .Sheet && !is_home && msg_actions_row_at(&g_app, ev.x, ev.y) >= 0 {
-				g_app.ctx_menu = Ctx_Menu_State{target_kind = .Message, target_idx = msg_actions_row_at(&g_app, ev.x, ev.y), pos_x = ev.x, pos_y = ev.y}
+			} else if layer_at(&g_app, ev.x, ev.y) == .Sheet && !is_home && msg_actions_row_at(&g_app, cev.x, cev.y) >= 0 {
+				g_app.ctx_menu = Ctx_Menu_State{target_kind = .Message, target_idx = msg_actions_row_at(&g_app, cev.x, cev.y), pos_x = ev.x, pos_y = ev.y}
 				ctx_count = build_ctx_menu_items(&g_app, &ctx_items)
 				if ctx_count > 0 {
 					ctx_h = f32(ctx_count) * 30.0 + 12.0
@@ -4786,12 +4787,11 @@ app_frame :: proc "c" (
 				continue
 			}
 			if top, has_top := behavior_top_overlay(&g_app.beh); has_top && top.id == ID_CMD_MENU {
-				cmd_layout_scroll_by(-ev.dy)
-				behavior_set_roving_index(&g_app.beh, ID_CMD_MENU, i32(cmd_layout_visible_sel(cmd_r, int(top.roving_index))))
+				behavior_set_roving_index(&g_app.beh, ID_CMD_MENU, i32(cmd_layout_wheel(cmd_r, ev.x, ev.y, ev.dy, int(top.roving_index))))
 				continue
 			}
 			if top, has_top := behavior_top_overlay(&g_app.beh); has_top && top.id == ID_MODE_MENU {
-				model_picker_wheel(mode_popup_r, model_cat, ev.dy)
+				model_picker_wheel(mode_popup_r, model_cat, ev.x, ev.y, ev.dy)
 				continue
 			}
 			if top, has_top := behavior_top_overlay(&g_app.beh); has_top && top.id == ID_PROJECT_TARGET_MENU {
@@ -4807,20 +4807,23 @@ app_frame :: proc "c" (
 				continue
 			}
 			if on_peek {
-				if rect_contains(sg.list_vp_r, ev.x, ev.y) do scroll_area_wheel(&g_app.sidebar_scroll, ev.dy, sg.list_vp_r.h, ev.phase)
+				if rect_contains(sg.list_vp_r, ev.x, ev.y) {
+					scroll_area_wheel(&g_app.sidebar_scroll, ev.dy, sg.list_vp_r.h, ev.phase)
+					if ei + 1 < event_count do sg = compute_sidebar_geom_in_box(&g_app, peek_r.x, peek_r.y + 12, peek_r.w, peek_r.y, peek_r.h, peek_r) // a click later in this frame finds the rows here
+				}
 				continue
 			}
-			if g_app.beh.overlay_count == 0 && words_tables_wheel(ev, &g_app.words_sel, g_app.words_wi.scroll_off) do continue // words_table_scroll.odin: sideways over a wide table or code block
+			if g_app.beh.overlay_count == 0 && words_tables_wheel(cev, &g_app.words_sel, g_app.words_wi.scroll_off) do continue // words_table_scroll.odin: sideways over a wide table or code block
 			if g_app.beh.overlay_count == 0 && queue_tray_wheel(&g_app, ev.x, ev.y, ev.dy) do continue // followup_queue.odin
-			if g_app.beh.overlay_count == 0 && sub_dock_scroll(ev.x, ev.y, ev.dy, ev.phase) do continue // subagent_dock.odin
-			if g_app.beh.overlay_count == 0 && tool_drawer_wheel(ev.x, ev.y, ev.dy) do continue // tool_inspector.odin: scroll inside expanded tool drawer
+			if g_app.beh.overlay_count == 0 && !active_no_composer && sub_dock_scroll(ev.x, ev.y, ev.dy, ev.phase) do continue // subagent_dock.odin
+			if g_app.beh.overlay_count == 0 && tool_drawer_wheel(cev.x, cev.y, ev.dy) do continue // tool_inspector.odin: scroll inside expanded tool drawer
 			if g_app.beh.overlay_count == 0 {
 				// 1. Scroll inside expanded ThinkingSteps 312px bounded rail if hovered!
 				scrolled_steps := false
 				if !active_no_composer && active_live != nil {
 					for si in 0 ..< g_app.steps_hit_count {
 						sh := g_app.steps_hits[si]
-						if sh.max_scroll_y > 1.0 && sh.list_r.w > 0 && rect_contains(sh.list_r, ev.x, ev.y) {
+						if sh.max_scroll_y > 1.0 && sh.list_r.w > 0 && rect_contains(sh.list_r, cev.x, cev.y) {
 							if sh.msg_idx >= 0 && sh.msg_idx < len(active_live.messages) {
 								ms := &active_live.messages[sh.msg_idx]
 								old_sy := ms.steps_scroll_y
@@ -4840,7 +4843,12 @@ app_frame :: proc "c" (
 					g_app.composer_field.scroll_y = clamp(g_app.composer_field.scroll_y - ev.dy, 0.0, comp_max_sy)
 					g_app.composer_field.stick_bottom = (g_app.composer_field.scroll_y >= comp_max_sy - 2.0)
 				} else if sb_interactive && rect_contains(sg.list_vp_r, ev.x, ev.y) {
+					was := scroll_shown(&g_app.sidebar_scroll)
 					scroll_area_wheel(&g_app.sidebar_scroll, ev.dy, sg.list_vp_r.h, ev.phase)
+					// The rows moved: a click later in this same frame finds them where they are now.
+					if scroll_shown(&g_app.sidebar_scroll) != was && ei + 1 < event_count {
+						sg = compute_sidebar_geom_in_box(&g_app, lay.sidebar_content_x, lay.sb_top_y, lay.sidebar_full_w, 0, height, lay.sidebar_clip_r)
+					}
 				} else if active_si >= 0 {
 					sp := &g_app.splits[active_si]
 					for pi in 0 ..< sp.pane_count {
@@ -4909,7 +4917,7 @@ app_frame :: proc "c" (
 			}
 			if !is_home && !active_no_composer && rect_contains(chat_vp, ev.x, ev.y) {
 				for lk in g_app.words_wi.links[:g_app.words_wi.link_count] {
-					if !rect_contains(lk.r, ev.x, ev.y) do continue
+					if !rect_contains(lk.r, cev.x, cev.y) do continue
 					if strings.has_prefix(lk.url, FILE_LINK_SCHEME) do break // not a page to open
 					diri_os_open_url(strings.clone_to_cstring(lk.url, context.temp_allocator))
 					break
@@ -4942,7 +4950,7 @@ app_frame :: proc "c" (
 			}
 			if layers_popup_key(&g_app, ev) do continue // layers.odin: the composer's open menu or picker
 			if project_style_handle_key(&g_app, ev) do continue // project_style.odin
-			if ev.key == .Escape && g_app.beh.overlay_count == 0 && sub_dock_escape() do continue // subagent_dock.odin
+			if ev.key == .Escape && g_app.beh.overlay_count == 0 && !active_no_composer && sub_dock_escape() do continue // subagent_dock.odin
 			if ev.key == .Escape && g_app.beh.overlay_count == 0 && (cvoice_escape(&g_app) || msg_edit_escape(&g_app)) do continue
 			if active_live != nil && !active_is_term && !active_is_note && !active_is_browser && msg_sel_bar_key(&g_app, ev) do continue // message_actions.odin
 			if settings_page_key(&g_app, ev) do continue // settings_tabs.odin: the open page's fields and menus
@@ -4988,6 +4996,8 @@ app_frame :: proc "c" (
 				g_app.ui_zoom = new_z
 				g_app.zoom_toast_timer = 1.15
 				diri_os_set_ui_zoom(new_z)
+				g_app.mouse_x *= prev_z / new_z // the pointer didn't move; the points did
+				g_app.mouse_y *= prev_z / new_z
 				g_app.chat_scroll.content_h = 0
 				if active_si >= 0 {
 					for pi in 0 ..< g_app.splits[active_si].pane_count {
@@ -5479,13 +5489,13 @@ app_frame :: proc "c" (
 			on_sheet := layer_at(&g_app, ev.x, ev.y) == .Sheet // layers.odin: else a menu's, or the peeking sidebar's
 			if on_sheet && !active_no_composer && perm_ui_mouse_down(&g_app, ev.x, ev.y, is_home) do continue // approvals_ui.odin
 			if on_sheet && !active_no_composer && prompt_stash_mouse_down(&g_app, ev.x, ev.y) do continue // prompt_stash.odin
-			if on_sheet && !is_home && sub_dock_mouse_down(app_active_store_thread(&g_app), ev.x, ev.y) do continue // subagent_dock.odin
+			if on_sheet && !is_home && !active_no_composer && sub_dock_mouse_down(app_active_store_thread(&g_app), ev.x, ev.y) do continue // subagent_dock.odin
 			if on_sheet && !is_home && todo_dock_mouse_down(app_active_store_thread(&g_app), ev.x, ev.y) do continue // agent_events_ui.odin
 			if on_sheet && !is_home && plan_card_mouse_down(&g_app, ev.x, ev.y) do continue // agent_events_ui.odin
 			if g_app.beh.overlay_count == 0 do sbsel_pointer_down(&g_app, &sg, sb_interactive, ev.x, ev.y, ev.mods) // sidebar_select.odin: a click outside clears
-			if on_sheet && !is_home && msg_actions_mouse_down(&g_app, ev.x, ev.y) do continue // message hover actions
-			if on_sheet && chat_error_mouse_down(&g_app, ev.x, ev.y, set_g.dlg_r, sg.settings_r) do continue // chat_error_card.odin: Retry, Copy, Dismiss...
-			if on_sheet && !is_home && limit_banner_mouse_down(&g_app, ev.x, ev.y) do continue // usage_limit.odin: Switch to <account>
+			if on_sheet && !is_home && msg_actions_mouse_down(&g_app, cev.x, cev.y) do continue // message hover actions
+			if on_sheet && chat_error_mouse_down(&g_app, cev.x, cev.y, set_g.dlg_r, sg.settings_r) do continue // chat_error_card.odin: Retry, Copy, Dismiss...
+			if on_sheet && !is_home && limit_banner_mouse_down(&g_app, cev.x, cev.y) do continue // usage_limit.odin: Switch to <account>
 			if on_sheet && !is_home && dup_resume_mouse_down(&g_app, ev.x, ev.y) do continue // dup_resume.odin: Close the other copy
 
 			// 1. Active overlays (LIFO stack: nested select dropdown -> Settings dialog -> CommandMenu -> Mode menu)
@@ -6103,14 +6113,14 @@ app_frame :: proc "c" (
 				}
 				handled_chat := false
 				// 0. Inline visual card Source/Visual toggle buttons (visual_render.odin)
-				if visual_handle_click(ev.x, ev.y) {
+				if visual_handle_click(cev.x, cev.y) {
 					handled_chat = true
 				}
 				// 1. Code block / LaTeX block Copy buttons (copies directly to macOS clipboard!)
 				for ci in 0 ..< g_app.words_wi.copy_count {
 					if handled_chat do break
 					cp := g_app.words_wi.copies[ci]
-					if rect_contains(cp.r, ev.x, ev.y) {
+					if rect_contains(cp.r, cev.x, cev.y) {
 						if len(cp.text) > 0 {
 							diri_os_clipboard_set(raw_data(cp.text), i32(len(cp.text)))
 						}
@@ -6123,7 +6133,7 @@ app_frame :: proc "c" (
 				if !handled_chat {
 					for li in 0 ..< g_app.words_wi.link_count {
 						lk := g_app.words_wi.links[li]
-						if rect_contains(lk.r, ev.x, ev.y) {
+						if rect_contains(lk.r, cev.x, cev.y) {
 							if lk.image.w > 0 && ev.mods == 0 {
 								zoom_open_image(lk.url, ZOOM_KEY_MARKDOWN | u64(li), lk.image, false, 10, chat_vp)
 							} else if cua_rec_is_url(lk.url) {
@@ -6143,12 +6153,12 @@ app_frame :: proc "c" (
 						}
 					}
 				}
-				if !handled_chat && user_fold_click(&g_app, active_live, active_scroll, chat_vp, ev.x, ev.y) do handled_chat = true // user_fold.odin
+				if !handled_chat && user_fold_click(&g_app, active_live, active_scroll, chat_vp, cev.x, cev.y) do handled_chat = true // user_fold.odin
 				// 2b. Per-message Fluid Thinking Steps disclosure toggle!
 				if !handled_chat && active_live != nil {
 					for si in 0 ..< g_app.steps_hit_count {
 						sh := g_app.steps_hits[si]
-						if sh.toggle_r.w > 0 && rect_contains(sh.toggle_r, ev.x, ev.y) {
+						if sh.toggle_r.w > 0 && rect_contains(sh.toggle_r, cev.x, cev.y) {
 							if sh.msg_idx >= 0 && sh.msg_idx < len(active_live.messages) {
 								ms := &active_live.messages[sh.msg_idx]
 								is_last := (sh.msg_idx == len(active_live.messages) - 1)
@@ -6162,15 +6172,15 @@ app_frame :: proc "c" (
 						}
 					}
 				}
-				if !handled_chat && tool_drawer_handle_click(&g_app, ev.x, ev.y) { // tool_inspector.odin: Copy/Open/Changes
+				if !handled_chat && tool_drawer_handle_click(&g_app, cev.x, cev.y) { // tool_inspector.odin: Copy/Open/Changes
 					chat_follow_hold(&g_app, ev.y)
 					handled_chat = true
 				}
-				if !handled_chat && work_log_handle_click(ev.x, ev.y) { // work_log.odin: a folded group or inspectable step
+				if !handled_chat && work_log_handle_click(cev.x, cev.y) { // work_log.odin: a folded group or inspectable step
 					chat_follow_hold(&g_app, ev.y)
 					handled_chat = true
 				}
-				if !handled_chat && subagents_handle_click(ev.x, ev.y) { // subagents.odin
+				if !handled_chat && subagents_handle_click(cev.x, cev.y) { // subagents.odin
 					chat_follow_hold(&g_app, ev.y)
 					handled_chat = true
 				}
@@ -6178,7 +6188,7 @@ app_frame :: proc "c" (
 				if !handled_chat {
 					for ri in 0 ..< g_app.reply_hit_count {
 						rh := &g_app.reply_hits[ri]
-						if rh.r.w > 0 && rect_contains(rh.r, ev.x, ev.y) && rh.child_tid_len > 0 {
+						if rh.r.w > 0 && rect_contains(rh.r, cev.x, cev.y) && rh.child_tid_len > 0 {
 							target_cid := string(rh.child_tid_buf[:rh.child_tid_len])
 							for ai in 0 ..< g_app.agent_count {
 								if agent_id(&g_app.agents[ai]) == target_cid {
@@ -6195,9 +6205,9 @@ app_frame :: proc "c" (
 				if !handled_chat {
 					clicks := int(ev.key)
 					if clicks == 2 {
-						_ = words_select_word_at(&g_app.words_wi, &g_app.words_sel, ev.x, ev.y)
+						_ = words_select_word_at(&g_app.words_wi, &g_app.words_sel, cev.x, cev.y)
 					} else if clicks >= 3 {
-						_ = words_select_line_at(&g_app.words_wi, &g_app.words_sel, ev.x, ev.y)
+						_ = words_select_line_at(&g_app.words_wi, &g_app.words_sel, cev.x, cev.y)
 					} else {
 						words_sel_begin(&g_app.words_sel, ev.x, ev.y, active_scroll.offset)
 					}
@@ -6225,6 +6235,10 @@ app_frame :: proc "c" (
 	anim |= spring_step(&g_app.overlay_scale, dt, 0.13)
 	anim |= spring_step(&g_app.send_btn_scale, dt, 0.10)
 	anim |= composer_height_step(dt) // composer_split.odin
+	if g_app.zoom_toast_timer > 0 {
+		g_app.zoom_toast_timer = max(0, g_app.zoom_toast_timer - dt)
+		anim = true // and the frame that clears it
+	}
 	anim |= user_fold_step(&g_app, dt) // user_fold.odin
 	anim |= update_note_frame(&g_app, lay.sidebar_full_w - 24.0, dt) // update_ready.odin
 
@@ -6446,6 +6460,7 @@ app_frame :: proc "c" (
 		}
 	}
 	_, _ = hov_split, hov_split_r // the row hover card (row_card.odin) covers split pills too
+	anim |= scrollbar_step(active_sg.list_vp_r, &g_app.sidebar_scroll, sb_blocked ? LAYER_AWAY : sb_mx, sb_blocked ? LAYER_AWAY : sb_my, dt)
 	if sb_hit && rect_contains(active_sg.sbg.scope_r, sb_mx, sb_my) do sb_hit_r = active_sg.sbg.scope_r // project filter button
 	if sb_hit && rect_contains(active_sg.sbg.sched_r, sb_mx, sb_my) do sb_hit_r = active_sg.sbg.sched_r // sched_button.odin
 	fluid_hover_target(&g_app.sb_hover, sb_hit_r, sb_hit)
@@ -6501,7 +6516,7 @@ app_frame :: proc "c" (
 	// ── Draw Frame into Unified Zero-Copy Metal Buffer ───────────────────────
 	dl := Draw_List{quads = out_quads, cap = max_quads}
 	home_send_frame_begin() // home_send.odin
-	words_tables_frame_begin() // words_table_scroll.odin
+	drawn_hits_begin(&g_app, active_si, width, height) // drawn_hits.odin
 	theme_grain_draw(&dl, &th, width, height) // under everything: the window background's grain
 	seam_hov := !blocked && g_app.sidebar_open && rect_contains(lay.resize_seam_r, mx, my)
 	split_seam_hov := -1
@@ -6514,129 +6529,7 @@ app_frame :: proc "c" (
 		}
 	}
 
-	// Cursor feedback (links/copy -> Pointer, selectable chat text & terminal -> IBeam!)
-	chat_link_hov := false
-	chat_text_hov := false
-	if !blocked && !is_home && !active_is_term && rect_contains(chat_vp, mx, my) {
-		for ci in 0 ..< g_app.words_wi.copy_count {
-			if rect_contains(g_app.words_wi.copies[ci].r, mx, my) { chat_link_hov = true; break }
-		}
-		if user_fold_hovered(mx, my) do chat_link_hov = true // user_fold.odin
-		if !chat_link_hov && visual_is_hovered(mx, my) {
-			chat_link_hov = true
-		}
-		if !chat_link_hov {
-			for li in 0 ..< g_app.words_wi.link_count {
-				if rect_contains(g_app.words_wi.links[li].r, mx, my) { chat_link_hov = true; break }
-			}
-		}
-		if !chat_link_hov {
-			for ri in 0 ..< g_app.words_wi.run_count {
-				if rect_contains(g_app.words_wi.runs[ri].r, mx, my) { chat_text_hov = true; break }
-			}
-		}
-	}
-	visual_frame_begin(min(dt_in, 0.05)) // visual_render.odin: resets toggle hits & advances streaming reveal
-	term_hov := false
-	term_link_hov := false
-	if !blocked && !is_home {
-		if active_si >= 0 {
-			sp := &g_app.splits[active_si]
-			for pi in 0 ..< sp.pane_count {
-				ai := sp.panes[pi]
-				if ai >= 0 && ai < g_app.agent_count && row_kind(&g_app.agents[ai]) == .Terminal {
-					pr := g_app.split_vis.pane_rects[pi]
-					p_term_vp := Rect{pr.x, pr.y + hdr_h + 1, pr.w, max(0, pr.h - hdr_h - 1)}
-					if rect_contains(p_term_vp, mx, my) {
-						term_hov = true
-						if ts := app_term_for_agent(&g_app, ai); ts != nil {
-							p_grid := dup_resume_grid_rect(&g_app, ai, p_term_vp)
-							if _, _, _, ok := term_hover_link_at_pos(ts, p_grid, mx, my); ok {
-								term_link_hov = true
-							}
-						}
-						break
-					}
-				}
-			}
-		} else if active_is_term && rect_contains(term_vp, mx, my) {
-			term_hov = true
-			if ts := app_term_for_agent(&g_app, g_app.active_agent); ts != nil {
-				t_grid := dup_resume_grid_rect(&g_app, g_app.active_agent, term_vp)
-				if _, _, _, ok := term_hover_link_at_pos(ts, t_grid, mx, my); ok {
-					term_link_hov = true
-				}
-			}
-		}
-	}
-
-	msg_rail_hov := !blocked && !is_home && !active_is_term && active_si < 0 &&
-		((g_app.msg_scroller.overflowing && (g_app.msg_scroller.scrubbing || rect_contains(g_app.msg_scroller.rail_rect, mx, my))) ||
-		 (g_app.msg_scroller.jump_vis_sp.value > 0.25 && rect_contains(g_app.msg_scroller.jump_btn_r, mx, my)))
-
-	cursor := Cursor_Kind.Arrow
-	if g_app.resizing_sidebar || seam_hov || g_app.split_vis.resizing_div >= 0 || split_seam_hov >= 0 {
-		cursor = split_resize_cursor(&g_app.split_vis, g_app.resizing_sidebar || seam_hov, split_seam_hov)
-	} else if rename_cursor_at(raw_mx, raw_my) || (!blocked && chat_find_cursor_at(mx, my)) || (!blocked && diff_view_ibeam_at(&g_app, mx, my)) {
-		cursor = .IBeam
-	} else if msg_rail_hov {
-		cursor = .Pointer
-	} else if !blocked && sched_on && rect_contains(sheet, mx, my) && !rect_contains(sb_toggle_r, mx, my) {
-		cursor = sched_page_cursor(&g_app, mx, my)
-	} else if !blocked && bc_pointer_at(&g_app, active_si, is_home, mx, my) {
-		cursor = .Pointer
-	} else if g_app.words_sel.dragging || chat_text_hov || (term_hov && !term_link_hov) {
-		cursor = .IBeam
-	} else if !overlay_covered && behavior_is_open(&g_app.beh, ID_CMD_MENU) && rect_contains(cmd_input_r, raw_mx, raw_my) {
-		cursor = .IBeam
-	} else if !overlay_covered && behavior_is_open(&g_app.beh, ID_TERM_FONT_MENU) && rect_contains(tfp_field_rect(), raw_mx, raw_my) {
-		cursor = .IBeam
-	} else if !blocked && !active_no_composer && (rect_contains(Rect{comp_g.box.x + composer_text_inset_l(comp_g.btn_h), comp_g.box.y + COMPOSER_PAD, max(0, comp_g.box.w - composer_text_inset_l(comp_g.btn_h) - composer_text_inset_r(comp_g.btn_h)), max(0, comp_g.box.h - COMPOSER_PAD * 2)}, mx, my)) {
-		cursor = .IBeam
-	} else if !blocked && active_is_note && rect_contains(term_vp, mx, my) && g_app.note_cursor != .Arrow {
-		cursor = g_app.note_cursor
-	} else if !blocked && (chat_link_hov || term_link_hov || sb_hit || rect_contains(sb_toggle_r, mx, my) || sidebar_nav_hovered_enabled(&g_app, sb_nav_r, mx, my, blocked) || (!is_home && ws_btn_on && rect_contains(ws_btn_r, mx, my)) || rect_contains(g_app.split_vis.split_btn_r, mx, my) || (!active_no_composer && ((model_notice.change.w > 0 && rect_contains(model_notice.change, mx, my)) || rect_contains(mode_btn_r, mx, my) || rect_contains(send_btn_r, mx, my) || (g_sched_ui.chip_r.w > 0 && rect_contains(g_sched_ui.chip_r, mx, my)) || (!dict_active(&g_cvoice.dict) && rect_contains(attach_btn_r, mx, my)) || (g_app.composer_voice_hit.mic_r.w > 0 && rect_contains(g_app.composer_voice_hit.mic_r, mx, my)) || (g_app.composer_voice_hit.cancel_r.w > 0 && rect_contains(g_app.composer_voice_hit.cancel_r, mx, my)) || (g_app.composer_voice_hit.done_r.w > 0 && rect_contains(g_app.composer_voice_hit.done_r, mx, my)) || (g_app.composer_voice_hit.settings_r.w > 0 && rect_contains(g_app.composer_voice_hit.settings_r, mx, my)) || (g_app.composer_followup_hit.tray_r.w > 0 && rect_contains(g_app.composer_followup_hit.tray_r, mx, my)))) || (sb_visible && (rect_contains(active_sg.settings_r, sb_mx, sb_my) || rect_contains(active_sg.usage_r, sb_mx, sb_my)))) {
-		cursor = .Pointer
-	} else if !sb_blocked && sb_visible && !sb_drag_active(&g_app.sb_drag) && rect_contains(active_sg.list_vp_r, sb_mx, sb_my) {
-		for grp in 0 ..< active_sg.group_count {
-			if rect_contains(active_sg.group_hdr_r[grp], sb_mx, sb_my) || rect_contains(active_sg.group_plus_r[grp], sb_mx, sb_my) {
-				cursor = .Pointer
-				break
-			}
-		}
-	} else if !blocked && is_home {
-		if rect_contains(lg.project_pill_r, mx, my) || (lg.has_checkout && rect_contains(lg.checkout_pill_r, mx, my)) {
-			cursor = .Pointer
-		} else {
-			for i in 0 ..< lg.row1_count {
-				if !lg.row1[i].item.soon && rect_contains(lg.row1[i].r, mx, my) {
-					cursor = .Pointer
-					break
-				}
-			}
-			if cursor == .Arrow {
-				for i in 0 ..< lg.row2_count {
-					if !lg.row2[i].item.soon && rect_contains(lg.row2[i].r, mx, my) {
-						cursor = .Pointer
-						break
-					}
-				}
-			}
-		}
-	}
-	if !blocked && cursor == .Arrow && zoom_hovering_thumb(mx, my) do cursor = .Pointer // attachment_zoom.odin
-	if !blocked && cursor == .Arrow && update_note_back_hover(mx, my) do cursor = .Pointer // update_ready.odin: "Updated" opens What's New
-	if !blocked && cursor == .Arrow && feature_tips_hover_pointer(mx, my) do cursor = .Pointer // feature_tips.odin
-	if !blocked && active_is_browser && rect_contains(term_vp, mx, my) {
-		if bt := app_browser_for_agent(&g_app, g_app.active_agent); bt != nil {
-			if bc := browser_toolbar_cursor(g_app.browser_tb_geom, bt, mx, my); bc != .Arrow {
-				cursor = bc
-			}
-		}
-	}
-	if wk, on := whats_new_cursor(&g_app, raw_mx, raw_my); on do cursor = wk // whats_new.odin
-	if ck, on := canvas_cursor(mx, my); on && !blocked do cursor = ck // canvas.odin
-	diri_os_set_cursor(i32(cursor))
+	visual_frame_begin(dt) // visual_render.odin: resets toggle hits & advances streaming reveal
 
 	// Track visible native WKWebView slots this frame so overlays/peek/drag never clip under WebKit!
 	vis_browser_slots := [4]i32{-1, -1, -1, -1}
@@ -7492,6 +7385,133 @@ app_frame :: proc "c" (
 
 	// ── 4. Floating Tooltip, Split Hover Popover & Detached Mini Tab Preview ─
 	anim |= row_card_frame(&dl, &g_app, active_sg, &th, sb_mx, sb_my, sb_blocked, width, height, dt) // row_card.odin
+
+	// Read after the sheet is drawn: the pointer's shape is for what this frame shows under it, also when
+	// that came there by scrolling. Menus and dialogs drawn after this may set their own.
+	// Cursor feedback (links/copy -> Pointer, selectable chat text & terminal -> IBeam!)
+	chat_link_hov := false
+	chat_text_hov := false
+	if !blocked && !is_home && !active_is_term && rect_contains(chat_vp, mx, my) {
+		for ci in 0 ..< g_app.words_wi.copy_count {
+			if rect_contains(g_app.words_wi.copies[ci].r, mx, my) { chat_link_hov = true; break }
+		}
+		if user_fold_hovered(mx, my) do chat_link_hov = true // user_fold.odin
+		if !chat_link_hov && visual_is_hovered(mx, my) {
+			chat_link_hov = true
+		}
+		if !chat_link_hov {
+			for li in 0 ..< g_app.words_wi.link_count {
+				if rect_contains(g_app.words_wi.links[li].r, mx, my) { chat_link_hov = true; break }
+			}
+		}
+		if !chat_link_hov {
+			for ri in 0 ..< g_app.words_wi.run_count {
+				if rect_contains(g_app.words_wi.runs[ri].r, mx, my) { chat_text_hov = true; break }
+			}
+		}
+	}
+	term_hov := false
+	term_link_hov := false
+	if !blocked && !is_home {
+		if active_si >= 0 {
+			sp := &g_app.splits[active_si]
+			for pi in 0 ..< sp.pane_count {
+				ai := sp.panes[pi]
+				if ai >= 0 && ai < g_app.agent_count && row_kind(&g_app.agents[ai]) == .Terminal {
+					pr := g_app.split_vis.pane_rects[pi]
+					p_term_vp := Rect{pr.x, pr.y + hdr_h + 1, pr.w, max(0, pr.h - hdr_h - 1)}
+					if rect_contains(p_term_vp, mx, my) {
+						term_hov = true
+						if ts := app_term_for_agent(&g_app, ai); ts != nil {
+							p_grid := dup_resume_grid_rect(&g_app, ai, p_term_vp)
+							if _, _, _, ok := term_hover_link_at_pos(ts, p_grid, mx, my); ok {
+								term_link_hov = true
+							}
+						}
+						break
+					}
+				}
+			}
+		} else if active_is_term && rect_contains(term_vp, mx, my) {
+			term_hov = true
+			if ts := app_term_for_agent(&g_app, g_app.active_agent); ts != nil {
+				t_grid := dup_resume_grid_rect(&g_app, g_app.active_agent, term_vp)
+				if _, _, _, ok := term_hover_link_at_pos(ts, t_grid, mx, my); ok {
+					term_link_hov = true
+				}
+			}
+		}
+	}
+
+	msg_rail_hov := !blocked && !is_home && !active_is_term && active_si < 0 &&
+		((g_app.msg_scroller.overflowing && (g_app.msg_scroller.scrubbing || rect_contains(g_app.msg_scroller.rail_rect, mx, my))) ||
+		 (g_app.msg_scroller.jump_vis_sp.value > 0.25 && rect_contains(g_app.msg_scroller.jump_btn_r, mx, my)))
+
+	cursor := Cursor_Kind.Arrow
+	if g_app.resizing_sidebar || seam_hov || g_app.split_vis.resizing_div >= 0 || split_seam_hov >= 0 {
+		cursor = split_resize_cursor(&g_app.split_vis, g_app.resizing_sidebar || seam_hov, split_seam_hov)
+	} else if rename_cursor_at(raw_mx, raw_my) || (!blocked && chat_find_cursor_at(mx, my)) || (!blocked && diff_view_ibeam_at(&g_app, mx, my)) {
+		cursor = .IBeam
+	} else if msg_rail_hov {
+		cursor = .Pointer
+	} else if !blocked && sched_on && rect_contains(sheet, mx, my) && !rect_contains(sb_toggle_r, mx, my) {
+		cursor = sched_page_cursor(&g_app, mx, my)
+	} else if !blocked && bc_pointer_at(&g_app, active_si, is_home, mx, my) {
+		cursor = .Pointer
+	} else if g_app.words_sel.dragging || chat_text_hov || (term_hov && !term_link_hov) {
+		cursor = .IBeam
+	} else if !overlay_covered && behavior_is_open(&g_app.beh, ID_CMD_MENU) && rect_contains(cmd_input_r, raw_mx, raw_my) {
+		cursor = .IBeam
+	} else if !overlay_covered && behavior_is_open(&g_app.beh, ID_TERM_FONT_MENU) && rect_contains(tfp_field_rect(), raw_mx, raw_my) {
+		cursor = .IBeam
+	} else if !blocked && !active_no_composer && (rect_contains(Rect{comp_g.box.x + composer_text_inset_l(comp_g.btn_h), comp_g.box.y + COMPOSER_PAD, max(0, comp_g.box.w - composer_text_inset_l(comp_g.btn_h) - composer_text_inset_r(comp_g.btn_h)), max(0, comp_g.box.h - COMPOSER_PAD * 2)}, mx, my)) {
+		cursor = .IBeam
+	} else if !blocked && active_is_note && rect_contains(term_vp, mx, my) && g_app.note_cursor != .Arrow {
+		cursor = g_app.note_cursor
+	} else if !blocked && (chat_link_hov || term_link_hov || sb_hit || rect_contains(sb_toggle_r, mx, my) || sidebar_nav_hovered_enabled(&g_app, sb_nav_r, mx, my, blocked) || (!is_home && ws_btn_on && rect_contains(ws_btn_r, mx, my)) || rect_contains(g_app.split_vis.split_btn_r, mx, my) || (!active_no_composer && ((model_notice.change.w > 0 && rect_contains(model_notice.change, mx, my)) || rect_contains(mode_btn_r, mx, my) || rect_contains(send_btn_r, mx, my) || (g_sched_ui.chip_r.w > 0 && rect_contains(g_sched_ui.chip_r, mx, my)) || (!dict_active(&g_cvoice.dict) && rect_contains(attach_btn_r, mx, my)) || (g_app.composer_voice_hit.mic_r.w > 0 && rect_contains(g_app.composer_voice_hit.mic_r, mx, my)) || (g_app.composer_voice_hit.cancel_r.w > 0 && rect_contains(g_app.composer_voice_hit.cancel_r, mx, my)) || (g_app.composer_voice_hit.done_r.w > 0 && rect_contains(g_app.composer_voice_hit.done_r, mx, my)) || (g_app.composer_voice_hit.settings_r.w > 0 && rect_contains(g_app.composer_voice_hit.settings_r, mx, my)) || (g_app.composer_followup_hit.tray_r.w > 0 && rect_contains(g_app.composer_followup_hit.tray_r, mx, my)))) || (sb_visible && (rect_contains(active_sg.settings_r, sb_mx, sb_my) || rect_contains(active_sg.usage_r, sb_mx, sb_my)))) {
+		cursor = .Pointer
+	} else if !sb_blocked && sb_visible && !sb_drag_active(&g_app.sb_drag) && rect_contains(active_sg.list_vp_r, sb_mx, sb_my) {
+		for grp in 0 ..< active_sg.group_count {
+			if rect_contains(active_sg.group_hdr_r[grp], sb_mx, sb_my) || rect_contains(active_sg.group_plus_r[grp], sb_mx, sb_my) {
+				cursor = .Pointer
+				break
+			}
+		}
+	} else if !blocked && is_home {
+		if rect_contains(lg.project_pill_r, mx, my) || (lg.has_checkout && rect_contains(lg.checkout_pill_r, mx, my)) {
+			cursor = .Pointer
+		} else {
+			for i in 0 ..< lg.row1_count {
+				if !lg.row1[i].item.soon && rect_contains(lg.row1[i].r, mx, my) {
+					cursor = .Pointer
+					break
+				}
+			}
+			if cursor == .Arrow {
+				for i in 0 ..< lg.row2_count {
+					if !lg.row2[i].item.soon && rect_contains(lg.row2[i].r, mx, my) {
+						cursor = .Pointer
+						break
+					}
+				}
+			}
+		}
+	}
+	if !blocked && cursor == .Arrow && zoom_hovering_thumb(mx, my) do cursor = .Pointer // attachment_zoom.odin
+	if !blocked && cursor == .Arrow && update_note_back_hover(mx, my) do cursor = .Pointer // update_ready.odin: "Updated" opens What's New
+	if !blocked && cursor == .Arrow && feature_tips_hover_pointer(mx, my) do cursor = .Pointer // feature_tips.odin
+	if !blocked && active_is_browser && rect_contains(term_vp, mx, my) {
+		if bt := app_browser_for_agent(&g_app, g_app.active_agent); bt != nil {
+			if bc := browser_toolbar_cursor(g_app.browser_tb_geom, bt, mx, my); bc != .Arrow {
+				cursor = bc
+			}
+		}
+	}
+	if wk, on := whats_new_cursor(&g_app, raw_mx, raw_my); on do cursor = wk // whats_new.odin
+	if ck, on := canvas_cursor(mx, my); on && !blocked do cursor = ck // canvas.odin
+	g_cursor_now = cursor
+	diri_os_set_cursor(i32(cursor))
+
 	mx, my = raw_mx, raw_my
 	for d in ([2]^Sidebar_Drag_State{&g_app.sb_settle, &g_app.sb_drag}) do if sb_drag_floating(d) && sb_drag_as_card(&g_app, d) {
 		anim |= draw_mini_tab_preview_card(&dl, d.src_idx, mx, my, d.cur_x, d.cur_y, d.block_w, d.block_h, g_app.split_vis.morph_sp.value, d.lift_sp.value, &g_app, &th, sm)
@@ -7700,6 +7720,7 @@ app_frame :: proc "c" (
 						case .Always_Allowed: end = perm_settings_draw(&dl, &g_app, px, row_base, pw, &th, mx, my, is_top) // approvals_ui.odin
 						case .Worktrees:      end = wtc_settings_draw(&dl, &g_app, px, row_base, pw, g_vp, &th, mx, my, is_top) // worktree_cleanup_ui.odin
 						case .Agents:         end = agent_defaults_settings_draw(&dl, &g_app, px, row_base, pw, g_vp, &th, mx, my, is_top) // agent_defaults_ui.odin
+						case .Backup:         end = backup_settings_draw(&dl, &g_app, px, row_base, pw, g_vp, &th, mx, my, is_top) // machine_backup_ui.odin
 						}
 					}
 					dl.fade = rows_fade
@@ -7896,8 +7917,6 @@ app_frame :: proc "c" (
 
 	// Subtle floating zoom percentage pill (fades cleanly after 1.15s)
 	if g_app.zoom_toast_timer > 0.0 {
-		g_app.zoom_toast_timer = max(0.0, g_app.zoom_toast_timer - dt)
-		if g_app.zoom_toast_timer > 0.0 do anim = true
 		alpha := clamp(g_app.zoom_toast_timer / 0.25, 0.0, 1.0)
 		zpct := int(g_app.ui_zoom * 100.0 + 0.5)
 		zbuf: [16]u8
@@ -7939,6 +7958,7 @@ app_frame :: proc "c" (
 	update_wave_frame_end(&g_app, out_quad_count, width, height) // update_wave.odin: the empty window, then the wave
 	perf_lap(.Overlays)
 	perf_frame_end(&g_app, width, height, dl.count)
+	frame_wake_flush() // frame_clock.odin
 	caret_frame_end() // one redraw at the next blink toggle, not a continuous display link
 	width_warm_tick(&g_app) // width_warm.odin: measures other chats' words in the background
 	idle_ticks_frame_end() // idle_ticks.odin: one redraw when the next drawn time label changes
@@ -8533,6 +8553,9 @@ main :: proc() {
 		if os.args[i] == "--render-cua-onboarding" && i + 1 < len(os.args) { // welcome_render.odin
 			os.exit(cua_ob_render_main(os.args[i + 1]))
 		}
+		if os.args[i] == "--render-backup-flow" && i + 1 < len(os.args) { // welcome_render.odin
+			os.exit(backup_flow_render_main(os.args[i + 1]))
+		}
 		if os.args[i] == "--render-screensaver" && i + 1 < len(os.args) { // screensaver_render.odin
 			os.exit(screensaver_render_main(os.args[i + 1:]))
 		}
@@ -8606,6 +8629,18 @@ main :: proc() {
 		}
 		if os.args[i] == "--open-session" { // agent_cli.odin
 			os.exit(open_session_cli_main(os.args[i + 1:]))
+		}
+		if os.args[i] == "--export" { // machine_backup.odin
+			os.exit(backup_export_cli_main(os.args[i + 1:]))
+		}
+		if os.args[i] == "--import" { // machine_backup.odin
+			os.exit(backup_import_cli_main(os.args[i + 1:]))
+		}
+		if os.args[i] == "--inspect-backup" { // machine_backup.odin
+			os.exit(backup_inspect_cli_main(os.args[i + 1:]))
+		}
+		if os.args[i] == "--apply-worktrees" { // machine_backup.odin
+			os.exit(backup_apply_worktrees_cli_main(os.args[i + 1:]))
 		}
 		if os.args[i] == "--handoff-caps" { // daemon_handoff.odin
 			daemon_handoff_print_caps()

@@ -664,7 +664,7 @@ dr_count_procs :: proc(id: string) -> int {
 dr_pump :: proc(ts: ^Term_Session, want: string, ms: int) -> bool {
 	start := time.tick_now()
 	for time.duration_milliseconds(time.tick_since(start)) < f64(ms) {
-		_ = dterm_client_poll(ts, f32(time.duration_seconds(time.tick_since(start))))
+		_ = dterm_client_poll(ts, time.duration_seconds(time.tick_since(start)))
 		if strings.contains(dterm_plain_text(ts, context.temp_allocator), want) do return true
 		time.sleep(2 * time.Millisecond)
 	}

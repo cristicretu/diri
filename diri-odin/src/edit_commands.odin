@@ -132,7 +132,7 @@ Field_Snap :: struct {
 }
 
 FIELD_HISTORY_MAX :: 100
-FIELD_HISTORY_COALESCE_SEC :: f32(1.5)
+FIELD_HISTORY_COALESCE_SEC :: 1.5
 
 Field_History :: struct {
 	field:       ^Text_Field,
@@ -142,9 +142,9 @@ Field_History :: struct {
 	undo:        [dynamic]Field_Snap,
 	redo:        [dynamic]Field_Snap,
 	last_kind:   int, // +1 typing, -1 deleting, 0 anything else (never coalesced)
-	last_t:      f32,
+	last_t:      f64,
 	last_cursor: int,
-	sync_t:      f32, // when the field was last looked at: a change found now happened after it
+	sync_t:      f64, // when the field was last looked at: a change found now happened after it
 }
 
 Edit_State :: struct {
@@ -253,7 +253,7 @@ change_kind :: proc(old, new_s: string) -> int {
 
 // Records the field's current content if it changed since the last look. Called before every event,
 // so each event's edit is captured by the next one; ⌘Z syncs first so nothing is lost.
-field_history_sync :: proc(h: ^Field_History, now: f32) {
+field_history_sync :: proc(h: ^Field_History, now: f64) {
 	if h == nil || h.field == nil do return
 	f := h.field
 	cur := field_str(f)
@@ -297,7 +297,7 @@ field_history_sync :: proc(h: ^Field_History, now: f32) {
 	h.last_cursor = c
 }
 
-field_history_undo :: proc(h: ^Field_History, now: f32) -> bool {
+field_history_undo :: proc(h: ^Field_History, now: f64) -> bool {
 	if h == nil || h.field == nil do return false
 	field_history_sync(h, now)
 	if len(h.undo) == 0 do return false
@@ -310,7 +310,7 @@ field_history_undo :: proc(h: ^Field_History, now: f32) -> bool {
 	return true
 }
 
-field_history_redo :: proc(h: ^Field_History, now: f32) -> bool {
+field_history_redo :: proc(h: ^Field_History, now: f64) -> bool {
 	if h == nil || h.field == nil do return false
 	field_history_sync(h, now)
 	if len(h.redo) == 0 do return false
@@ -327,7 +327,7 @@ field_history_redo :: proc(h: ^Field_History, now: f32) -> bool {
 
 // Applies `cmd` to a plain Text_Field. Copy/Cut return handled=false when there is no selection so
 // callers can fall back (the composer falls back to the chat selection).
-edit_field_apply :: proc(f: ^Text_Field, cmd: Edit_Cmd, allow_newlines: bool, h: ^Field_History, now: f32) -> (handled, changed: bool) {
+edit_field_apply :: proc(f: ^Text_Field, cmd: Edit_Cmd, allow_newlines: bool, h: ^Field_History, now: f64) -> (handled, changed: bool) {
 	if f == nil do return false, false
 	#partial switch cmd {
 	case .Copy:

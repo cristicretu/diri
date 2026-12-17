@@ -164,6 +164,7 @@ settings_page_click :: proc(app: ^App_State, x, y: f32) -> bool {
 		case .Always_Allowed: return perm_settings_click(app, x, y) // approvals_ui.odin
 		case .Worktrees:      return wtc_settings_click(app, x, y) // worktree_cleanup_ui.odin
 		case .Agents:         return agent_defaults_settings_click(app, x, y) // agent_defaults_ui.odin
+		case .Backup:         return backup_settings_click(app, x, y) // machine_backup_ui.odin
 		}
 	case .Usage:
 		return usage_view_handle_click(&app.usage_view, x, y)

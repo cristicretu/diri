@@ -628,7 +628,7 @@ side_panes_reply :: proc(c: ^Daemon_Client, rid, sid: string) {
 
 // ── Browser pages ────────────────────────────────────────────────────────────
 
-SIDE_PAGE_WAIT_S :: f32(0.4) // longest an answer waits for a page to say what it shows
+SIDE_PAGE_WAIT_S :: 0.4 // longest an answer waits for a page to say what it shows
 SIDE_PAGE_MAX    :: 256 * 1024 // the script cuts the selection at 40,000 and the text at 12,000 UTF-16 units
 
 // What a page showed when last read: its selection and the text in its viewport.
@@ -648,7 +648,7 @@ g_side_page_hook: proc(bt: ^Browser_Tab_State) -> (page_json: string, ready: boo
 
 Side_Pending :: struct {
 	rid, sid: string, // heap
-	at:       f32,
+	at:       f64,
 }
 
 g_side_pending: [dynamic]Side_Pending

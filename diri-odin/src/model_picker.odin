@@ -688,9 +688,12 @@ model_picker_click :: proc(popup: Rect, cat: []Model_Spec, x, y: f32, efforts :=
 	return "", true
 }
 
-model_picker_wheel :: proc(popup: Rect, cat: []Model_Spec, dy: f32, efforts := true) {
+// The list moves under a pointer at (x, y): the row now there is the one a click would pick, so it is
+// the one highlighted.
+model_picker_wheel :: proc(popup: Rect, cat: []Model_Spec, x, y, dy: f32, efforts := true) {
 	g_picker.scroll -= dy
 	picker_clamp(popup, cat, efforts, false)
+	if !g_picker.pressed do model_picker_hover(popup, cat, x, y, efforts)
 }
 
 @(private = "file")

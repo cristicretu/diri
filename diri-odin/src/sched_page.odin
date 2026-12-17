@@ -57,7 +57,7 @@ Sched_View :: struct {
 	page:          Sched_Page,
 	page_id:       [64]u8,
 	page_id_len:   int,
-	wait_until:    f32, // just made: the daemon's list may not have it yet
+	wait_until:    f64, // just made: the daemon's list may not have it yet
 	from:          Sched_From,
 	from_tid:      [64]u8,
 	from_tid_len:  int,

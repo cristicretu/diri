@@ -522,7 +522,7 @@ usage_prices_try_fetch :: proc(home: string, now_unix: i64) -> bool {
 
 // Background-job entry point: loads cached prices, scans transcripts, and refreshes
 // the price list when it is missing or older than a day (re-pricing after a refresh).
-usage_scan_today_with_prices :: proc(s: ^Usage_Today_Summary, now_sec: f32) {
+usage_scan_today_with_prices :: proc(s: ^Usage_Today_Summary, now_sec: f64) {
 	home := os.get_env("HOME", context.temp_allocator)
 	now_unix := time.to_unix_seconds(time.now())
 	g_usage_price_active = &g_usage_prices

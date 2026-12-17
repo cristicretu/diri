@@ -18,7 +18,8 @@ UW_WAIT_MAX :: f32(1.0) // the longest the empty window waits for the daemon
 
 Update_Wave :: struct {
 	waiting: bool, // the empty window is up, the wave not yet
-	waited:  f32,
+	since:   f64, // g_frame_now of its first frame, 0: none yet
+	waited:  f32, // by the clock: it wakes a few times a second, so its frames' steps don't add up to the time
 	mouse:   [2]f32, // where the pointer went meanwhile
 	moved:   bool,
 }
@@ -38,10 +39,11 @@ update_wave_init :: proc() {
 update_wave_waiting :: proc() -> bool {return g_uw.waiting}
 
 // app_frame, before any event is handled.
-update_wave_frame_begin :: proc(events: []Event, dt: f32) {
+update_wave_frame_begin :: proc(events: []Event) {
 	if !g_uw.waiting do return
 	wave_prepare() // compiled in the background while the window waits (the window has a GPU by now)
-	g_uw.waited += dt
+	if g_uw.since == 0 do g_uw.since = g_frame_now
+	g_uw.waited = f32(g_frame_now - g_uw.since)
 	for &ev in events {
 		#partial switch ev.kind {
 		case .Mouse_Move:

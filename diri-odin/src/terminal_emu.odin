@@ -27,7 +27,7 @@ TERM_FLAG_UL_CUSTOM  :: u16(1 << 11)
 
 TERM_SCROLLBACK_MAX    :: 2000
 TERM_MAX_HYPERLINKS    :: 256
-TERM_SYNC_TIMEOUT_SEC  :: f32(0.25)
+TERM_SYNC_TIMEOUT_SEC  :: 0.25
 MAX_TERM_SESSIONS      :: 256
 
 Term_Cursor_Shape :: enum u8 {
@@ -125,7 +125,7 @@ Term_Session :: struct {
 	// Synchronized output (?2026) render hold snapshot
 	sync_snapshot:       Term_Screen,
 	has_sync_snapshot:   bool,
-	sync_started_sec:    f32,
+	sync_started_sec:    f64,
 
 	// Circular scrollback ring (primary screen, ~4 MiB cap)
 	sb_lines:            [dynamic][dynamic]Term_Cell,
@@ -211,9 +211,9 @@ Term_Session :: struct {
 	was_working:         bool,
 	reducer:             Term_Status_Reducer,
 	content_seq:         u64,
-	last_output_sec:     f32,
-	last_fg_poll_sec:    f32,
-	last_screen_scan:    f32,
+	last_output_sec:     f64,
+	last_fg_poll_sec:    f64,
+	last_screen_scan:    f64,
 	dirty:               bool,
 	osc_big:             [dynamic]u8, // OSC 52 payloads that outgrow osc_buf (terminal_osc52.odin)
 	tn:                  Term_Fg_State, // foreground program, row label + icon (terminal_names.odin)
@@ -233,11 +233,11 @@ Term_Session :: struct {
 	dterm_hello:         string, // attach line minus size: how to reattach (or recreate) after a drop
 	dterm_got_snap:      bool,
 	dterm_fails:         int,
-	dterm_retry_at:      f32,
+	dterm_retry_at:      f64,
 	dterm_dark:          i8,     // dark hint last told to the daemon (-1 unknown)
 	dterm_parked:        bool,   // hidden: only the visible grid is kept; the daemon has the history
 	dterm_hidden:        bool,   // not shown on the previous poll (visibility transition)
-	dterm_seen_at:       f32,
+	dterm_seen_at:       f64,
 	styles:              [dynamic]Term_Style, // terminal_style.odin: what a cell's style id means
 	style_ids:           [dynamic]u16, // open-addressing slots over `styles` (terminal_style.odin)
 	pen_sid:             u16, // cached id of the pen (term_pen_style)
@@ -970,7 +970,7 @@ term_apply_sgr_params :: proc(ts: ^Term_Session, params: []CSI_Param) {
 	}
 }
 
-term_dispatch_csi :: proc(ts: ^Term_Session, final: u8, now_sec: f32) {
+term_dispatch_csi :: proc(ts: ^Term_Session, final: u8, now_sec: f64) {
 	raw := string(ts.csi_buf[:ts.csi_len])
 	prefix: u8 = 0
 	s := raw
@@ -1569,7 +1569,7 @@ term_dispatch_osc :: proc(ts: ^Term_Session) {
 }
 
 // Feed raw PTY byte stream into the VT100/OSC state machine (handles split UTF-8 & split escapes!)
-term_feed :: proc(ts: ^Term_Session, data: []u8, now_sec: f32 = 0) {
+term_feed :: proc(ts: ^Term_Session, data: []u8, now_sec: f64 = 0) {
 	if ts == nil || len(data) == 0 do return
 	ts.dirty = true
 	ts.content_seq += 1
@@ -1816,7 +1816,7 @@ term_feed :: proc(ts: ^Term_Session, data: []u8, now_sec: f32 = 0) {
 }
 
 // Releases a stalled synchronized update (?2026) once its 250ms safety deadline expires.
-term_flush_expired_sync :: proc(ts: ^Term_Session, now_sec: f32) -> bool {
+term_flush_expired_sync :: proc(ts: ^Term_Session, now_sec: f64) -> bool {
 	if ts == nil || !ts.sync_output do return false
 	if now_sec > 0 && (now_sec - ts.sync_started_sec) >= TERM_SYNC_TIMEOUT_SEC {
 		ts.sync_output = false
@@ -1938,7 +1938,7 @@ term_agent_quit_note :: proc(agent: Tui_Agent_Kind, code: i32, lived_s: f64) -> 
 }
 
 // Non-blocking PTY drain + exit check + sync timeout + Diri 1.0 status reduction
-term_session_poll :: proc(ts: ^Term_Session, now_sec: f32) -> bool {
+term_session_poll :: proc(ts: ^Term_Session, now_sec: f64) -> bool {
 	if ts == nil do return false
 	got_data := false
 	if ts.dterm {
@@ -2052,7 +2052,7 @@ draw_terminal_pane :: proc(
 	full_vp: Rect,
 	focused: bool,
 	th: ^Theme,
-	elapsed_sec: f32,
+	elapsed_sec: f64,
 	out_ime_rect: ^[4]f32 = nil,
 	hover_mx: f32 = -1e9,
 	hover_my: f32 = -1e9,

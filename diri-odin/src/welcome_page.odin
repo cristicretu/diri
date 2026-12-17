@@ -80,6 +80,9 @@ WL_ID_SWATCH_CUSTOM :: 26
 WL_ID_SEG :: 40 // + seg*4 + option
 WL_ID_CU_SET_UP :: 70
 WL_ID_CU_NOT_NOW :: 71
+WL_ID_BACKUP_CHOOSE :: 74
+WL_ID_BACKUP_CONFIRM :: 75
+WL_ID_BACKUP_CANCEL :: 76
 WL_ID_REPLAY :: 80 // + Section
 WL_ID_DOT :: 100 // + Section
 
@@ -124,6 +127,15 @@ wl_activate :: proc(id: int) {
 	case id == WL_ID_CU_NOT_NOW:
 		wl_sfx(.Toggle)
 		c.computer_use = c.computer_use == .Not_Now ? .Unset : .Not_Now
+	case id == WL_ID_BACKUP_CHOOSE:
+		wl_sfx(.Toggle)
+		wl_backup_choose()
+	case id == WL_ID_BACKUP_CONFIRM:
+		wl_sfx(.Toggle)
+		wl_backup_confirm()
+	case id == WL_ID_BACKUP_CANCEL:
+		wl_sfx(.Toggle)
+		wl_backup_reset()
 	case id >= WL_ID_REPLAY && id < WL_ID_REPLAY + len(Wl_Section):
 		wl_restart_scene()
 	case id >= WL_ID_DOT && id < WL_ID_DOT + len(Wl_Section):
@@ -331,15 +343,19 @@ wl_draw_chapter :: proc(c: ^Wl_Ctx, s: Wl_Section, y0: f32, live: bool) -> f32 {
 			y += wl_para(c, wl_t(.Import_Checking), y, th.text_secondary)
 			break
 		}
-		if !wl_plan_any(&wl.plan) {
-			y += wl_para(c, wl_t(.Import_None), y, th.text_secondary)
-			break
+		has_local := wl_plan_any(&wl.plan)
+		if !has_local {
+			if g_wl_bk.phase == .Idle {
+				y += wl_para(c, wl_t(.Import_None), y, th.text_secondary)
+			}
+		} else {
+			y += wl_para(c, wl_t(.Import_Body), y, th.text_secondary) + 18
+			for src in Wl_Source {
+				if !wl_plan_found(&wl.plan, src) do continue
+				y += wl_import_row(c, src, y)
+			}
 		}
-		y += wl_para(c, wl_t(.Import_Body), y, th.text_secondary) + 18
-		for src in Wl_Source {
-			if !wl_plan_found(&wl.plan, src) do continue
-			y += wl_import_row(c, src, y)
-		}
+		y += wl_backup_draw(c, y, has_local)
 
 	case .Look:
 		y += wl_heading(c, wl_t(.Look_Title), y) + 16
@@ -620,8 +636,8 @@ wl_rect_intersect :: proc(a, b: Rect) -> Rect {
 // "1 hosts" → "1 host". The count templates are plural; English and Spanish need the singular
 // after a 1. Chinese has no plural forms.
 wl_singular_ones :: proc(text: string) -> string {
-	EN :: [7][2]string{{"sessions", "session"}, {"projects", "project"}, {"hosts", "host"}, {"notes", "note"}, {"conversations", "conversation"}, {"panes", "pane"}, {"workspaces", "workspace"}}
-	ES :: [7][2]string{{"sesiones", "sesión"}, {"proyectos", "proyecto"}, {"hosts", "host"}, {"notas", "nota"}, {"conversaciones", "conversación"}, {"paneles", "panel"}, {"espacios", "espacio"}}
+	EN :: [8][2]string{{"sessions", "session"}, {"projects", "project"}, {"hosts", "host"}, {"notes", "note"}, {"conversations", "conversation"}, {"panes", "pane"}, {"workspaces", "workspace"}, {"worktrees", "worktree"}}
+	ES :: [8][2]string{{"sesiones", "sesión"}, {"proyectos", "proyecto"}, {"hosts", "host"}, {"notas", "nota"}, {"conversaciones", "conversación"}, {"paneles", "panel"}, {"espacios", "espacio"}, {"árboles", "árbol"}}
 	out := text
 	switch wl.choices.locale {
 	case .EN:

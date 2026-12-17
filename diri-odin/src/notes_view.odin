@@ -171,8 +171,8 @@ Note_Editor_State :: struct {
 	drag_start_y:         f32,
 	slash:                Note_Slash_Menu_State,
 	dirty:                bool,
-	last_edit_sec:        f32,
-	last_disk_check_sec:  f32,
+	last_edit_sec:        f64,
+	last_disk_check_sec:  f64,
 	saved_flash_sec:      f32,
 	agent_sync_flash_sec: f32,
 
@@ -273,7 +273,7 @@ note_focus_block :: proc(ed: ^Note_Editor_State, idx: int, edit_detail: bool = f
 	}
 }
 
-note_mark_dirty :: proc(ed: ^Note_Editor_State, elapsed_sec: f32) {
+note_mark_dirty :: proc(ed: ^Note_Editor_State, elapsed_sec: f64) {
 	if ed == nil do return
 	ed.dirty = true
 	ed.last_edit_sec = elapsed_sec
@@ -373,7 +373,7 @@ note_editor_destroy :: proc(ed: ^Note_Editor_State) {
 	}
 }
 
-note_editor_sync_disk :: proc(ed: ^Note_Editor_State, elapsed_sec: f32) {
+note_editor_sync_disk :: proc(ed: ^Note_Editor_State, elapsed_sec: f64) {
 	if ed == nil || !ed.loaded do return
 	// Blocks stay put under a drag.
 	if ed.drag_active || ed.blk.press != .None || ed.blk.tbl_op.kind != .None do return
@@ -440,7 +440,7 @@ note_slash_open :: proc(ed: ^Note_Editor_State, block_idx, slash_byte_pos: int, 
 }
 
 @(private = "file")
-note_slash_apply_selected :: proc(ed: ^Note_Editor_State, elapsed_sec: f32) -> bool {
+note_slash_apply_selected :: proc(ed: ^Note_Editor_State, elapsed_sec: f64) -> bool {
 	if ed == nil || !ed.slash.open || ed.slash.filtered_count <= 0 do return false
 	sel := clamp(ed.slash.selected, 0, ed.slash.filtered_count - 1)
 	item := NOTE_SLASH_ITEMS[ed.slash.filtered[sel]]
@@ -678,7 +678,7 @@ note_editor_handle_event :: proc(
 	ed: ^Note_Editor_State,
 	ev: Event,
 	vp: Rect,
-	elapsed_sec: f32,
+	elapsed_sec: f64,
 ) -> (consumed: bool, title_changed: bool) {
 	if ed == nil || !ed.loaded do return false, false
 
@@ -2347,7 +2347,7 @@ note_block_at_y :: proc(ed: ^Note_Editor_State, y: f32) -> int {
 
 // A click (no drag) in open space: beside a block focuses that block; below the last block focuses
 // a trailing empty paragraph, adding one when needed.
-note_click_empty :: proc(ed: ^Note_Editor_State, x, y: f32, elapsed_sec: f32) {
+note_click_empty :: proc(ed: ^Note_Editor_State, x, y: f32, elapsed_sec: f64) {
 	if hit := note_block_at_y(ed, y); hit >= 0 {
 		if ed.doc.blocks[hit].kind != .Divider do note_focus_block(ed, hit, false, -1)
 		return
@@ -2366,7 +2366,7 @@ note_click_empty :: proc(ed: ^Note_Editor_State, x, y: f32, elapsed_sec: f32) {
 }
 
 // Commits the active field after an edit made outside the editor (undo/redo from edit_commands.odin).
-note_editor_after_external_edit :: proc(ed: ^Note_Editor_State, elapsed_sec: f32) {
+note_editor_after_external_edit :: proc(ed: ^Note_Editor_State, elapsed_sec: f64) {
 	note_commit_active_field(ed)
 	note_mark_dirty(ed, elapsed_sec)
 }

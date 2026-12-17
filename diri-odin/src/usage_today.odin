@@ -58,7 +58,7 @@ Usage_Model_Row :: struct {
 
 Usage_Today_Summary :: struct {
 	scanned:        bool,
-	last_scan_sec:  f32,
+	last_scan_sec:  f64,
 	total:          Usage_Bucket,
 	by_provider:    [Usage_Provider]Usage_Bucket,
 	day_start_unix: i64,
@@ -971,7 +971,7 @@ usage_scan_today_from_home :: proc(s: ^Usage_Today_Summary, home: string, day_st
 	usage_refresh_label(s)
 }
 
-usage_scan_today :: proc(s: ^Usage_Today_Summary, now_sec: f32) {
+usage_scan_today :: proc(s: ^Usage_Today_Summary, now_sec: f64) {
 	s.last_scan_sec = now_sec
 	when ODIN_OS == .Darwin {
 		day_start := diri_os_local_day_start_unix()

@@ -24,7 +24,7 @@ import "core:strings"
 CHAT_ERROR_LINES  :: 3         // shown before "Show more"
 CHAT_ERROR_GAP    :: f32(10.0) // under the card
 CHAT_ERROR_BTN_PT :: f32(12.5)
-CHAT_ERROR_COPIED :: f32(1.4)  // seconds "Copied" stays
+CHAT_ERROR_COPIED :: 1.4  // seconds "Copied" stays
 
 // The turn before it went fine: trying that one again would not bring the files back.
 CHAT_ERROR_NOT_RESTORED :: "Files not restored: no checkpoint for that turn (not a git work tree, or the turn predates checkpoints)."
@@ -158,7 +158,7 @@ g_cec: struct {
 	open:         [8]u64, // errors shown in full
 	open_next:    int,
 	copied:       u64,
-	copied_until: f32, // app.elapsed_sec
+	copied_until: f64, // app.elapsed_sec
 	hits:         [MAX_SPLIT_PANES * 5]Cec_Hit,
 	hit_n:        int,
 }

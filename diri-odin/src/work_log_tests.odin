@@ -357,7 +357,7 @@ test_work_log_png :: proc(t: ^testing.T) {
 			sm := sub_slot(key, true)
 			clear(&sm.open_groups)
 			if s.open_first do append(&sm.open_groups, 1)
-			sm.live_n, sm.live_t = len(WL_SAMPLE), 10 - s.sweep * WL_SWEEP_S
+			sm.live_n, sm.live_t = len(WL_SAMPLE), 10 - f64(s.sweep * WL_SWEEP_S)
 			a := s.a
 			a.locale = .EN
 			metas: []Step_Meta = s.old ? nil : WL_SAMPLE_META[:]
@@ -389,7 +389,7 @@ test_work_log_png :: proc(t: ^testing.T) {
 		sm := sub_slot(key, true)
 		sm.live_n, sm.live_t = len(WL_SAMPLE), 0
 		a := Work_Log_Args{running = true, live_label = "Build second tag and run terminal family e2e", live_meta = "6m 2s", show_loader = true, locale = .EN}
-		_ = draw_work_log(&dl, Rect{12, 9, SW - 24, WL_HEAD_H}, WL_SAMPLE[:], WL_SAMPLE_META[:], a, sm, key, f32(f) * WL_SWEEP_S / 10, &th, .Default, -1, -1, true)
+		_ = draw_work_log(&dl, Rect{12, 9, SW - 24, WL_HEAD_H}, WL_SAMPLE[:], WL_SAMPLE_META[:], a, sm, key, f64(f32(f) * WL_SWEEP_S / 10), &th, .Default, -1, -1, true)
 		bg := th.surfaces[0]
 		bg[3] = 1
 		path := fmt.tprintf("%s/sweep/frame_%04d.png", WL_PNG_OUT, f)

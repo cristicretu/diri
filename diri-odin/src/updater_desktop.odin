@@ -30,7 +30,7 @@ import "core:testing"
 DESK_FEED_URL     :: "https://github.com/cristicretu/diri/releases/download/odin-latest/odin-release.json"
 DESK_DOWNLOADS    :: "https://github.com/cristicretu/diri/releases/download/"
 DESK_PAGES        :: "https://github.com/cristicretu/diri/releases/"
-DESK_FIRST_CHECK  :: f32(20)          // seconds after launch
+DESK_FIRST_CHECK  :: 20          // seconds after launch
 DESK_EVERY        :: i64(6 * 60 * 60) // then every 6 hours, as Sparkle does on macOS
 DESK_MAX_FEED     :: 256 * 1024
 DESK_MAX_DOWNLOAD :: i64(1 << 30)
@@ -309,7 +309,7 @@ desk_check_now :: proc() {
 }
 
 // Once per frame: the automatic checks, and "Downloading" while the worker fetches.
-desk_updater_tick :: proc(u: ^Updater_State, elapsed: f32) {
+desk_updater_tick :: proc(u: ^Updater_State, elapsed: f64) {
 	if !desk_updater_active() do return
 	if g_desk.job.busy {
 		if sync.atomic_load(&g_desk.job.downloading) && u.status == .Checking do updater_set(u, .Downloading, string(g_desk.job.version[:g_desk.job.version_len]))

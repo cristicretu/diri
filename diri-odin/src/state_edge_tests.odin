@@ -54,7 +54,7 @@ se_frame :: proc(events: ..Event) -> bool {
 	dark: bool
 	ime: [4]f32
 	diri_os_headless_frame_tick()
-	g_caret.reset_at = caret_clock_now(&g_caret) - CARET_BLINK_STOP_SEC - 1
+	g_caret.reset_at = diri_os_media_time() - CARET_BLINK_STOP_SEC - 1
 	return app_frame(raw_data(events), i32(len(events)), g_se.w, g_se.h, 1.0 / 60, g_se.quads, g_se.qcap, &g_se.qc, &g_se.bg, &dark, &ime)
 }
 
@@ -111,9 +111,9 @@ se_states :: proc() {
 
 // Clocks held at `t` seconds.
 @(private = "file")
-se_at :: proc(t: f32) {
+se_at :: proc(t: f64) {
 	g_edge.held, g_breath.held = true, true
-	g_edge.t, g_breath.t = t, t
+	g_edge.t, g_breath.t = t, f32(t)
 	for &k in g_breath.keys[:g_breath.key_n] do k.since = -10
 	_ = se_frame()
 }
@@ -234,9 +234,9 @@ test_state_edges :: proc(t: ^testing.T) {
 	ai1 := find_agent_idx_by_id(&g_app, "c-01")
 	testing.expect_value(t, state_edge_done_age(ai1), f32(0))
 	testing.expect(t, state_edge_sweep(ai1) < 1, "the run starts")
-	g_edge.t = 2 + EDGE_SWEEP_S * 0.5
+	g_edge.t = 2 + f64(EDGE_SWEEP_S) * 0.5
 	testing.expect(t, se_frame(), "the run wants frames")
-	g_edge.t = 2 + EDGE_SWEEP_S + 0.01
+	g_edge.t = 2 + f64(EDGE_SWEEP_S) + 0.01
 	_ = se_frame()
 	testing.expect_value(t, state_edge_sweep(ai1), f32(1))
 	testing.expect(t, !state_edge_frame_end(), "at rest: no frames")
@@ -253,7 +253,7 @@ test_state_edges :: proc(t: ^testing.T) {
 	testing.expect(t, diri_os_headless_timer_in_ms() > 0, "marching dots ask for a timed frame")
 	for q in g_se.quads[:g_se.qc] {
 		if q.kind != EDGE_KIND || q.border_r > 0.5 do continue
-		testing.expect(t, q.border_g == g_edge.t * EDGE_DOT_SPEED, "one shared clock")
+		testing.expect(t, q.border_g == state_edge_head(g_edge.t), "one shared clock")
 	}
 
 	// Off screen: a card out of view draws nothing.
@@ -319,7 +319,7 @@ se_shots :: proc(home: string, d: ^Daemon) {
 	for i in 0 ..< 150 {
 		if i == 20 do se_set(1, false, false, true)
 		if i == 75 do se_set(2, false, true, false)
-		se_at(t0 + f32(i) / 30)
+		se_at(f64(t0 + f32(i) / 30))
 		se_shot(fmt.tprintf("seq/%04d", i))
 	}
 	se_set(1, true, false, false)
@@ -328,11 +328,11 @@ se_shots :: proc(home: string, d: ^Daemon) {
 	// The sidebar alone: done rows (a ring) beside needs-you rows (the breath).
 	canvas_close()
 	for _ in 0 ..< 6 do _ = se_frame()
-	se_at(BREATH_PERIOD * 0.5)
+	se_at(f64(BREATH_PERIOD) * 0.5)
 	se_shot("sidebar-dark")
 	g_app.dark_mode = false
 	for _ in 0 ..< 6 do _ = se_frame()
-	se_at(BREATH_PERIOD * 0.5)
+	se_at(f64(BREATH_PERIOD) * 0.5)
 	se_shot("sidebar-light")
 	g_app.dark_mode = true
 	for _ in 0 ..< 6 do _ = se_frame()
@@ -340,7 +340,7 @@ se_shots :: proc(home: string, d: ^Daemon) {
 	wl_mkdir_all(fmt.tprintf("%s/row", g_se.png))
 	for i in 0 ..< 45 {
 		if i == 5 do se_set(3, false, false, true)
-		se_at(20 + f32(i) / 30)
+		se_at(20 + f64(i) / 30)
 		se_shot(fmt.tprintf("row/%04d", i))
 	}
 	se_set(3, true, false, false)

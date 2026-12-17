@@ -136,6 +136,10 @@ visual_record_toggle_hit :: proc(dl: ^Draw_List, r: Rect, key: u64) {
 	g_visual_hit_count += 1
 }
 
+visual_hits_forget :: proc() {
+	g_visual_hit_count = 0
+}
+
 visual_handle_click :: proc(mx, my: f32) -> bool {
 	for h in g_visual_hits[:g_visual_hit_count] {
 		if rect_contains(h.r, mx, my) {

@@ -15,7 +15,7 @@ import "core:testing"
 // ~/.diri-odin/text-widths (hashes and widths, no text) for the next launch. For the newest text of
 // a chat, what opening it shows, the words' glyphs are kept too (in memory only).
 
-WIDTH_WARM_GAP_SEC :: f32(1.0)
+WIDTH_WARM_GAP_SEC :: 1.0
 WIDTH_WARM_CHAT_MAX :: 2 << 20 // bytes of one chat, newest messages first
 WIDTH_WARM_GLYPHS_MAX :: 48 << 10 // of those, how much also keeps its glyphs
 
@@ -38,7 +38,7 @@ Width_Warm_Seen :: struct {
 Width_Warm :: struct {
 	seen:      map[u64]Width_Warm_Seen, // by thread id hash
 	in_flight: bool,
-	next_sec:  f32,
+	next_sec:  f64,
 	msgs:      [dynamic]Width_Warm_Msg, // the worker's while in_flight
 	body_pt:   f32,
 	path:      cstring,

@@ -16,7 +16,7 @@ import "core:os"
 import "core:strings"
 import "../sysport/posix"
 
-DTERM_RETRY_S :: f32(0.2)
+DTERM_RETRY_S :: 0.2
 DTERM_MAX_FAILS :: 3 // connections refused before any snapshot: the daemon can't run it
 
 g_dterm_quitting: bool       // the app is quitting: leave every terminal running in the daemon
@@ -177,7 +177,7 @@ dc_lost :: proc(ts: ^Term_Session) {
 }
 
 @(private = "file")
-dc_reconnect :: proc(ts: ^Term_Session, now_sec: f32) {
+dc_reconnect :: proc(ts: ^Term_Session, now_sec: f64) {
 	if ts.dterm_retry_at == 0 do ts.dterm_retry_at = now_sec // first try right away
 	if now_sec < ts.dterm_retry_at {
 		diri_os_request_render_after(f64(ts.dterm_retry_at - now_sec) * 1000 + 1)
@@ -200,7 +200,7 @@ dc_reconnect :: proc(ts: ^Term_Session, now_sec: f32) {
 }
 
 // term_session_poll for a daemon terminal. True when the screen changed.
-dterm_client_poll :: proc(ts: ^Term_Session, now_sec: f32) -> bool {
+dterm_client_poll :: proc(ts: ^Term_Session, now_sec: f64) -> bool {
 	if ts.master_fd < 0 {
 		if ts.dterm && len(g_dterm_sock) > 0 do dc_reconnect(ts, now_sec)
 		if ts.master_fd < 0 do return false
@@ -233,7 +233,7 @@ dterm_client_poll :: proc(ts: ^Term_Session, now_sec: f32) -> bool {
 
 // Applies every complete frame in dterm_rx.
 @(private = "file")
-dc_frames :: proc(ts: ^Term_Session, now_sec: f32) -> (got: bool) {
+dc_frames :: proc(ts: ^Term_Session, now_sec: f64) -> (got: bool) {
 	off := 0
 	for {
 		kind, payload, used, ok, bad := dterm_frame_next(ts.dterm_rx[off:])
@@ -297,7 +297,7 @@ dc_info :: proc(ts: ^Term_Session, payload: []u8) {
 }
 
 // term_fg_tick for a daemon terminal: applies the daemon's latest report. True when it changed.
-dterm_client_fg_tick :: proc(ts: ^Term_Session, now_sec: f32) -> bool {
+dterm_client_fg_tick :: proc(ts: ^Term_Session, now_sec: f64) -> bool {
 	if len(ts.dterm_fg) == 0 do return false
 	defer clear(&ts.dterm_fg)
 	v, err := json.parse(ts.dterm_fg[:], allocator = context.temp_allocator)
@@ -426,12 +426,12 @@ dterm_client_mark_closed :: proc(app: ^App_State, a: ^Agent_Thread, closed: bool
 
 // ── Hidden tabs ───────────────────────────────────────────────────────────────
 
-DTERM_PARK_AFTER_S :: f32(5)
+DTERM_PARK_AFTER_S :: 5
 
 // A tab hidden for DTERM_PARK_AFTER_S keeps only its visible grid: its history (most of a
 // terminal's memory) lives in the daemon. Output still parses, so status, names and
 // notifications keep working. Shown again, it asks the daemon for a snapshot with the history.
-dterm_client_visibility :: proc(ts: ^Term_Session, visible: bool, now_sec: f32) {
+dterm_client_visibility :: proc(ts: ^Term_Session, visible: bool, now_sec: f64) {
 	if visible {
 		ts.dterm_seen_at = now_sec
 		if ts.dterm_hidden {

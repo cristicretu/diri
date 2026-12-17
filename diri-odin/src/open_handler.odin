@@ -21,7 +21,7 @@ import "core:testing"
 
 OPEN_LINK_MAX :: 4096
 // Waits this long for the daemon after a cold start by a link; then the app runs it itself.
-OPEN_WAIT_DAEMON_S :: f32(6)
+OPEN_WAIT_DAEMON_S :: 6
 
 @(private = "file")
 OPEN_TELNET := [3]string{"/opt/homebrew/bin/telnet", "/usr/local/bin/telnet", "/usr/bin/telnet"}

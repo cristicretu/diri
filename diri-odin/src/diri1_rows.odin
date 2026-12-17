@@ -28,7 +28,7 @@ import "core:strings"
 // or diri1_remote.odin for a session on another machine).
 
 D1_IMPORT_RESERVE :: 128 // rows left free for what the user opens next
-D1_RESCAN_S :: f32(30)
+D1_RESCAN_S :: 30
 
 D1_Row :: struct {
 	sid:      string,
@@ -66,13 +66,13 @@ D1_Rows :: struct {
 	tabs:     [dynamic]string, // what is done once: 1.0 split tabs rebuilt, pinned projects ("p:<path>")
 	dirty:    bool,
 	writing:  bool,
-	next_s:   f32,
+	next_s:   f64,
 	waiting:  int,  // entries with no room in the sidebar
 	notice_s: f32,  // how long the line about them has been up
 	scan:     Diri1_Migration_Scan, // arrived before the saved state did
 	has_scan: bool,
 	back_waits: bool, // it has sessions that started here, and what is here isn't known yet
-	rescan_s: f32,
+	rescan_s: f64,
 	src_mtime: i64,
 }
 

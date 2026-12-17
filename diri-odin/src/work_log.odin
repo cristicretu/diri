@@ -793,7 +793,7 @@ draw_work_log :: proc(
 	a: Work_Log_Args,
 	sm: ^Subagent_Msg, // per-reply UI state (open groups, sweep, scroll follow); nil = static
 	key: u64,
-	phase_sec: f32,
+	phase_sec: f64,
 	th: ^Theme,
 	tier: Size_Tier,
 	mx, my: f32,
@@ -853,7 +853,7 @@ draw_work_log :: proc(
 			sm.live_n = len(steps)
 			sm.live_t = phase_sec
 		}
-		sweep = (phase_sec - sm.live_t) / WL_SWEEP_S
+		sweep = f32(phase_sec - sm.live_t) / WL_SWEEP_S
 		if sweep > 0 && sweep < 1 do out.animating = true
 	}
 	{
@@ -891,7 +891,7 @@ draw_work_log :: proc(
 		dl: ^Draw_List, list: []string, metas: []Step_Meta, sidx: int,
 		ax, aw: f32, y: ^f32, sp: Wl_Spec, a_eff: Work_Log_Args,
 		sm: ^Subagent_Msg, key: u64, list_r: Rect,
-		th: ^Theme, mx, my: f32, blocked: bool, phase_sec: f32,
+		th: ^Theme, mx, my: f32, blocked: bool, phase_sec: f64,
 	) {
 		det, has_det := wl_step_detail(a_eff, sidx)
 		is_exp := has_det && wl_step_is_open(a_eff.open_steps, sidx)

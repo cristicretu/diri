@@ -253,7 +253,7 @@ test_general_rows_move_with_the_scroll :: proc(t: ^testing.T) {
 // one row each that opens its own view in the same pane (title gets a back arrow, Esc returns).
 // About was a page with one line, so the version and update button close out General instead.
 
-Settings_Sub :: enum u8 {None, Always_Allowed, Worktrees, Agents}
+Settings_Sub :: enum u8 {None, Always_Allowed, Worktrees, Agents, Backup}
 
 Settings_General_UI :: struct {
 	sub:       Settings_Sub,
@@ -261,6 +261,7 @@ Settings_General_UI :: struct {
 	agents_r:  Rect,
 	allowed_r: Rect,
 	wtc_r:     Rect,
+	backup_r:  Rect,
 	whats_new_r: Rect,
 }
 
@@ -272,6 +273,7 @@ settings_sub_title :: proc(sub: Settings_Sub) -> string {
 	case .Always_Allowed: return "Always allowed"
 	case .Worktrees:      return "Worktree cleanup"
 	case .Agents:         return "Agents"
+	case .Backup:         return "Transfer & backup"
 	}
 	return ""
 }
@@ -280,6 +282,7 @@ settings_open_sub :: proc(app: ^App_State, sub: Settings_Sub) {
 	g_set_gen.sub = sub
 	app.settings_scroll.offset = 0
 	if sub == .Agents do agent_defaults_ui_sync()
+	if sub == .Backup do backup_ui_sync()
 }
 
 // A view only lives while General is the open page.
@@ -306,7 +309,7 @@ settings_title_draw :: proc(dl: ^Draw_List, title: string, px, y, w: f32, th: ^T
 // Under General's rows: a row for each view that has something in it, then the version.
 settings_general_extras_draw :: proc(dl: ^Draw_List, app: ^App_State, px, y, pw: f32, th: ^Theme, mx, my: f32, live: bool) -> (end: f32) {
 	u := &g_set_gen
-	u.agents_r, u.allowed_r, u.wtc_r, u.whats_new_r = {}, {}, {}, {}
+	u.agents_r, u.allowed_r, u.wtc_r, u.backup_r, u.whats_new_r = {}, {}, {}, {}, {}
 	pitch := SETTINGS_GENERAL_PITCH
 	cy := y
 	link :: proc(dl: ^Draw_List, label, value, tip_s: string, px, cy, pw: f32, th: ^Theme, mx, my: f32, live: bool, tip_id: int) -> Rect {
@@ -331,6 +334,8 @@ settings_general_extras_draw :: proc(dl: ^Draw_List, app: ^App_State, px, y, pw:
 		u.wtc_r = link(dl, "Worktree cleanup", "", "Only worktrees Diri made. Their branches are kept.", px, cy, pw, th, mx, my, live, 9502)
 		cy += pitch
 	}
+	u.backup_r = link(dl, "Transfer & backup", "", "Move sessions, history, and settings to another Mac", px, cy, pw, th, mx, my, live, 9505)
+	cy += pitch
 	u.whats_new_r = link(dl, tr(app.locale, .Whats_New), "", "", px, cy, pw, th, mx, my, live, 9503) // whats_new.odin
 	cy += pitch
 	// The version and its update button, where About used to be.
@@ -359,6 +364,8 @@ settings_general_click :: proc(app: ^App_State, vp: Rect, x, y: f32) -> bool {
 		settings_open_sub(app, .Always_Allowed)
 	case u.wtc_r.w > 0 && rect_contains(u.wtc_r, x, y):
 		settings_open_sub(app, .Worktrees)
+	case u.backup_r.w > 0 && rect_contains(u.backup_r, x, y):
+		settings_open_sub(app, .Backup)
 	case u.whats_new_r.w > 0 && rect_contains(u.whats_new_r, x, y):
 		whats_new_open(app, keep_overlays = true) // over Settings, which is still there after Esc
 	case app.settings_update_btn_r.w > 0 && rect_contains(app.settings_update_btn_r, x, y):

@@ -6,7 +6,6 @@ import "core:fmt"
 import "core:math"
 import "core:slice"
 import "core:strings"
-import "core:time"
 
 // ── Canvas: every session on one plane you can zoom out of and back into ─────
 // Pinch out (or ⌥⌘-) on a session and it shrinks into its tile on a plane of every session the
@@ -45,8 +44,6 @@ CANVAS_ANIM_S        :: f32(0.34)
 CANVAS_XFADE_S       :: f32(0.2) // a tile that becomes the session crossfades into it
 CANVAS_PAN_TAU       :: f32(0.32) // momentum after a drag
 CANVAS_ZOOM_TAU      :: f32(0.14) // and after a pinch
-CANVAS_HAND_TAU      :: f32(0.018) // the hand's speed, smoothed (0.6 of a 60 Hz sample is new)
-CANVAS_GAP_MAX       :: f32(0.05) // longer than this it had stopped
 CANVAS_BAND          :: f32(0.25) // how far (ln zoom) a pinch can stretch past either end
 CANVAS_DOT_MIN       :: f32(40)  // dot field spacing on screen before a coarser level takes over
 CANVAS_CACHE_QUADS   :: 60_000   // ~7 MB of kept miniatures at most, freed when the canvas closes
@@ -146,14 +143,16 @@ Canvas_Landed :: struct {}
 Canvas_Pinch :: struct {
 	x, y: f32,
 	raw:  f32, // ln(zoom) the fingers asked for, before the rubber band
-	acc:  f32, // ln(zoom) moved since the last tick
-	gap:  f32, // seconds it moved in (canvas_velocity)
-	v:    f32, // ln(zoom) per second
-	wall: time.Tick, // when they last moved
+	ln:   f32, // ln(zoom) the fingers moved since the pinch began
+	vel:  Pointer_Velocity, // of `ln`
 }
 
 // The fingers just left: the next tick decides whether the zoom glides on or settles.
-Canvas_Lifted :: distinct Canvas_Pinch
+Canvas_Lifted :: struct {
+	x, y: f32,
+	raw:  f32, // as in Canvas_Pinch
+	vz:   f32, // ln(zoom) per second, as they left
+}
 
 // Momentum, of a pinch and of a pan thrown while it was still going.
 Canvas_Glide :: struct {
@@ -185,6 +184,7 @@ Canvas_Press_Target :: union {
 Canvas_Press :: struct {
 	x, y: f32,
 	on:   Canvas_Press_Target,
+	vel:  Pointer_Velocity, // from where it went down, for the pan it may become
 }
 
 Canvas_Drag_Tile :: struct {
@@ -199,10 +199,7 @@ Canvas_Drag_Isle :: struct {
 
 Canvas_Pan :: struct {
 	last_x, last_y: f32,
-	acc_x, acc_y:   f32, // moved since the last tick
-	gap:            f32, // seconds it moved in (canvas_velocity)
-	vx, vy:         f32, // screen points per second
-	wall:           time.Tick, // when it last moved
+	vel:            Pointer_Velocity, // in screen points
 }
 
 // ⇧ held over open water (canvas_menu.odin).
@@ -1021,13 +1018,6 @@ canvas_key :: proc(app: ^App_State, k: Canvas_Key, fr: Canvas_Frame) {
 	}
 }
 
-// The speed of a hand that moved by `moved` over the last `gap` seconds, smoothed into `v`. `gap` is the
-// time since it last moved, not the frame's: a 60 Hz pointer on a 120 Hz screen moves every other frame.
-canvas_velocity :: proc(v, moved, gap: f32) -> f32 {
-	gap := clamp(gap, 1.0 / 1000, CANVAS_GAP_MAX)
-	return v + (moved / gap - v) * ease_k(gap, CANVAS_HAND_TAU)
-}
-
 // Coasting for `dt` with the speed dying away over `tau`: how far it goes, and the speed left.
 canvas_coast :: proc(v, dt, tau: f32) -> (by, left: f32) {
 	k := ease_k(dt, tau)
@@ -1089,38 +1079,15 @@ canvas_tick :: proc(app: ^App_State, dt: f32) -> (anim: bool) {
 	}
 	dt := max(dt, 1.0 / 240)
 
-	// A pan: how fast it goes, for when it is let go.
-	if p, ok := &c.pointer.(Canvas_Pan); ok {
-		p.gap += dt
-		if p.acc_x != 0 || p.acc_y != 0 {
-			p.vx = canvas_velocity(p.vx, p.acc_x, p.gap)
-			p.vy = canvas_velocity(p.vy, p.acc_y, p.gap)
-			p.acc_x, p.acc_y, p.gap = 0, 0, 0
-		}
-	}
-
 	// `settle` may start a flight, so each case writes its own mode before calling it.
-	pinch_speed :: proc(p: ^Canvas_Pinch, dt: f32) {
-		p.gap += dt
-		if p.acc == 0 do return
-		p.v = canvas_velocity(p.v, p.acc, p.gap)
-		p.acc, p.gap = 0, 0
-	}
 	switch m in c.mode {
-	case Canvas_Pinch:
-		p := m
-		pinch_speed(&p, dt)
-		c.mode = p
 	case Canvas_Lifted:
-		p := Canvas_Pinch(m)
-		pinch_speed(&p, dt)
-		if time.duration_seconds(time.tick_since(p.wall)) > 0.08 do p.v = 0 // they had stopped
-		p.v = clamp(p.v, -6, 6)
-		if abs(p.v) < 0.6 {
+		vz := clamp(m.vz, -6, 6)
+		if abs(vz) < 0.6 {
 			c.mode = nil
-			settle(app, p.x, p.y)
+			settle(app, m.x, m.y)
 		} else {
-			c.mode = Canvas_Glide{x = p.x, y = p.y, raw = p.raw, vz = p.v}
+			c.mode = Canvas_Glide{x = m.x, y = m.y, raw = m.raw, vz = vz}
 		}
 		anim = true
 	case Canvas_Glide:
@@ -1144,7 +1111,7 @@ canvas_tick :: proc(app: ^App_State, dt: f32) -> (anim: bool) {
 		c.mode = (g.vz != 0 || g.vx != 0 || g.vy != 0) ? g : nil
 		if zoomed && g.vz == 0 do settle(app, g.x, g.y)
 		anim = true
-	case Canvas_Flight, Canvas_Landed:
+	case Canvas_Pinch, Canvas_Flight, Canvas_Landed:
 	}
 
 	if f, ok := c.mode.(Canvas_Flight); ok {
@@ -1224,7 +1191,7 @@ pointer_grab :: proc(p: Canvas_Press) -> Canvas_Interaction {
 	case Canvas_Isle_Idx:
 		if is := &c.islands[on]; !is.collapsed do return Canvas_Drag_Isle{group = is.group, last_x = p.x, last_y = p.y}
 	}
-	return Canvas_Pan{last_x = p.x, last_y = p.y}
+	return Canvas_Pan{last_x = p.x, last_y = p.y, vel = p.vel}
 }
 
 // A press let go in place: into the tile, or over the island.
@@ -1248,15 +1215,14 @@ pointer_click :: proc(app: ^App_State, p: Canvas_Press, x, y: f32) {
 
 // A pan let go: the plane goes on the way it was thrown, unless the camera already has somewhere to be.
 @(private = "file")
-pointer_throw :: proc(p: Canvas_Pan) {
-	if time.duration_seconds(time.tick_since(p.wall)) > 0.08 do return // it had stopped
-	if p.vx == 0 && p.vy == 0 do return
+pointer_throw :: proc(vx, vy: f32) {
+	if vx == 0 && vy == 0 do return
 	switch m in g_canvas.mode {
 	case nil:
-		canvas_set_mode(Canvas_Glide{vx = p.vx, vy = p.vy})
+		canvas_set_mode(Canvas_Glide{vx = vx, vy = vy})
 	case Canvas_Glide:
 		g := m
-		g.vx, g.vy = p.vx, p.vy
+		g.vx, g.vy = vx, vy
 		canvas_set_mode(g)
 	case Canvas_Flight, Canvas_Landed, Canvas_Pinch, Canvas_Lifted:
 	}
@@ -1289,17 +1255,18 @@ canvas_event :: proc(app: ^App_State, ev: Event, fr: Canvas_Frame) -> bool {
 		p, pinching := c.mode.(Canvas_Pinch)
 		if phase & CANVAS_MAG_BEGAN != 0 || !pinching {
 			p = Canvas_Pinch{raw = math.ln(c.cam.z)}
-			if pan, ok := &c.pointer.(Canvas_Pan); ok do pan.vx, pan.vy = 0, 0
+			if pan, ok := &c.pointer.(Canvas_Pan); ok do vel_reset(&pan.vel)
 		}
 		p.x, p.y = ev.x, ev.y
 		if ev.dx != 0 {
 			d := math.ln(clamp(1 + ev.dx, 0.5, 2))
 			zoom_step(&p.raw, d, ev.x, ev.y)
-			p.acc += d
-			p.wall = time.tick_now()
+			p.ln += d
+			vel_push(&p.vel, p.ln, 0, event_time(ev))
 		}
 		if phase & CANVAS_MAG_ENDED != 0 {
-			canvas_set_mode(Canvas_Lifted(p))
+			vz, _ := vel_at(&p.vel, event_time(ev)) // pointer_velocity.odin
+			canvas_set_mode(Canvas_Lifted{x = p.x, y = p.y, raw = p.raw, vz = vz})
 		} else {
 			canvas_set_mode(p)
 		}
@@ -1319,9 +1286,13 @@ canvas_event :: proc(app: ^App_State, ev: Event, fr: Canvas_Frame) -> bool {
 	case .Mouse_Move:
 		if !in_area && c.pointer == nil do return false
 		app.mouse_x, app.mouse_y = ev.x, ev.y
-		if p, ok := c.pointer.(Canvas_Press); ok {
-			if abs(ev.x - p.x) <= 4 && abs(ev.y - p.y) <= 4 do return true
-			c.pointer = pointer_grab(p)
+		if p, ok := &c.pointer.(Canvas_Press); ok {
+			if abs(ev.x - p.x) <= 4 && abs(ev.y - p.y) <= 4 {
+				vel_push(&p.vel, ev.x, ev.y, event_time(ev))
+				return true
+			}
+			press := p^ // the pan is written over it
+			c.pointer = pointer_grab(press)
 			if canvas_flying() do canvas_set_mode(nil)
 		}
 		switch &p in c.pointer {
@@ -1343,9 +1314,7 @@ canvas_event :: proc(app: ^App_State, ev: Event, fr: Canvas_Frame) -> bool {
 			p.last_x, p.last_y = ev.x, ev.y
 			c.cam.x -= dx / c.cam.z
 			c.cam.y -= dy / c.cam.z
-			p.acc_x += dx
-			p.acc_y += dy
-			p.wall = time.tick_now()
+			vel_push(&p.vel, ev.x, ev.y, event_time(ev))
 		case Canvas_Lasso:
 			if p.r != nil || abs(ev.x - p.x) > 4 || abs(ev.y - p.y) > 4 do canvas_lasso_move(app, &p, ev.x, ev.y) // canvas_menu.odin
 		}
@@ -1359,6 +1328,7 @@ canvas_event :: proc(app: ^App_State, ev: Event, fr: Canvas_Frame) -> bool {
 		} else if ii := isle_at(app, ev.x, ev.y); ii >= 0 {
 			press.on = Canvas_Isle_Idx(ii)
 		}
+		vel_push(&press.vel, ev.x, ev.y, event_time(ev))
 		c.pointer = press
 		stop_slide()
 		canvas_menu_press(app, press, ev.mods) // canvas_menu.odin: ⇧ selects
@@ -1367,11 +1337,12 @@ canvas_event :: proc(app: ^App_State, ev: Event, fr: Canvas_Frame) -> bool {
 		put_down(app)
 		was := c.pointer
 		c.pointer = nil
-		switch p in was {
+		switch &p in was {
 		case Canvas_Press:
 			pointer_click(app, p, ev.x, ev.y)
 		case Canvas_Pan:
-			pointer_throw(p)
+			vel_push(&p.vel, ev.x, ev.y, event_time(ev)) // the last of the throw, if no move told of it
+			pointer_throw(vel_at(&p.vel, event_time(ev))) // pointer_velocity.odin
 		case Canvas_Drag_Tile, Canvas_Drag_Isle, Canvas_Lasso: // what they moved or selected stays so
 		case nil:
 			return false

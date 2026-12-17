@@ -40,7 +40,7 @@ Breath_Settle :: struct {
 
 Breath :: struct {
 	t:        f32, // the shared breath clock: runs while anything waits, 0 when nothing does
-	last:     f32, // elapsed_sec at the last frame end
+	last:     f64, // elapsed_sec at the last frame end
 	held:     bool, // tests and renders set `t` (and settle times) themselves
 	drawn:    int, // waiting rows drawn this frame
 	keys:     [BREATH_KEYS]Breath_Key,
@@ -135,9 +135,9 @@ breath_row_settle :: proc(dl: ^Draw_List, r: Rect, key: u64, th: ^Theme) {
 
 // End of app_frame: moves the clocks and asks for the next breath. Returns true while a light is
 // settling (it wants every frame for its BREATH_SETTLE).
-breath_frame_end :: proc(elapsed_sec: f32) -> bool {
+breath_frame_end :: proc(elapsed_sec: f64) -> bool {
 	g := &g_breath
-	step := clamp(elapsed_sec - g.last, 0, 0.25)
+	step := f32(clamp(elapsed_sec - g.last, 0, 0.25))
 	g.last = elapsed_sec
 	// Settling lights age; one not drawn this frame (its row gone or off screen) is dropped.
 	n := 0

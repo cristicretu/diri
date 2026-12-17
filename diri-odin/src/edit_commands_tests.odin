@@ -9,7 +9,7 @@ import "core:testing"
 // (diri_os_clipboard_use_private), never the user's general pasteboard.
 
 @(private = "file")
-type_into :: proc(app: ^App_State, f: ^Text_Field, s: string, t: f32) {
+type_into :: proc(app: ^App_State, f: ^Text_Field, s: string, t: f64) {
 	app.elapsed_sec = t
 	edit_observe_event(app, Event{kind = .Text}, {})
 	e := Event{kind = .Text}

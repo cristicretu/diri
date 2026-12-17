@@ -378,12 +378,12 @@ canvas_momentum_glides_and_stops :: proc(t: ^testing.T) {
 
 	// A fast pinch out: after the fingers lift it carries on, slows, and stops; then nothing.
 	for i in 0 ..< 8 {
-		ev := Event{kind = .Magnify, x = 700, y = 400, dx = -0.06, key = Key_Code(i == 0 ? CANVAS_MAG_BEGAN : 2)}
+		ev := Event{kind = .Magnify, x = 700, y = 400, dx = -0.06, key = Key_Code(i == 0 ? CANVAS_MAG_BEGAN : 2), timestamp_s = 1 + f64(i) / 120}
 		testing.expect(t, canvas_event(app, ev, fr))
 		_ = canvas_tick(app, 1.0 / 120)
 	}
 	z_lift := g_canvas.cam.z
-	_ = canvas_event(app, Event{kind = .Magnify, x = 700, y = 400, key = Key_Code(CANVAS_MAG_ENDED)}, fr)
+	_ = canvas_event(app, Event{kind = .Magnify, x = 700, y = 400, key = Key_Code(CANVAS_MAG_ENDED), timestamp_s = 1 + 8.0 / 120}, fr)
 	frames := 0
 	for canvas_tick(app, 1.0 / 120) && frames < 600 do frames += 1
 	testing.expectf(t, frames > 5 && frames < 240, "glides for a moment (%d frames)", frames)
@@ -407,15 +407,17 @@ canvas_momentum_glides_and_stops :: proc(t: ^testing.T) {
 	testing.expect(t, canvas_open_here(app, fr))
 	g_canvas.cam = canvas_zoom_about(g_canvas.cam, sheet, 760, 400, 0.2, 0.01, 1)
 	far_x, far_y: f32 = 1240, 780 // open water at the corner of the window
-	_ = canvas_event(app, Event{kind = .Mouse_Down, x = far_x, y = far_y}, fr)
-	g_canvas.pointer = Canvas_Press{x = far_x, y = far_y}
+	_ = canvas_event(app, Event{kind = .Mouse_Down, x = far_x, y = far_y, timestamp_s = 2}, fr)
+	if p, ok := &g_canvas.pointer.(Canvas_Press); ok do p.on = nil
 	for i in 1 ..= 6 {
-		_ = canvas_event(app, Event{kind = .Mouse_Move, x = far_x - f32(i) * 12, y = far_y}, fr)
+		_ = canvas_event(app, Event{kind = .Mouse_Move, x = far_x - f32(i) * 12, y = far_y, timestamp_s = 2 + f64(i) / 120}, fr)
 		_ = canvas_tick(app, 1.0 / 120)
 	}
 	_, panning := g_canvas.pointer.(Canvas_Pan)
 	testing.expect(t, panning)
-	_ = canvas_event(app, Event{kind = .Mouse_Up, x = far_x - 72, y = far_y}, fr)
+	_ = canvas_event(app, Event{kind = .Mouse_Up, x = far_x - 84, y = far_y, timestamp_s = 2 + 7.0 / 120}, fr)
+	thrown, gliding := g_canvas.mode.(Canvas_Glide)
+	testing.expectf(t, gliding && abs(thrown.vx + 1440) < 1, "as fast as it was thrown: 12 pt every 1/120 s (%v)", thrown.vx)
 	x0 := g_canvas.cam.x
 	frames = 0
 	for canvas_tick(app, 1.0 / 120) && frames < 600 do frames += 1
@@ -468,7 +470,9 @@ canvas_modes_replace_each_other :: proc(t: ^testing.T) {
 
 	// A right click while the plane is being dragged: the drag is over, and nothing is thrown.
 	testing.expect(t, canvas_open_here(app, fr))
-	g_canvas.pointer = Canvas_Pan{last_x = 700, last_y = 400, vx = 900}
+	pan := Canvas_Pan{last_x = 700, last_y = 400}
+	for i in 0 ..= 6 do vel_push(&pan.vel, 610 + f32(i) * 15, 400, 5 + f64(i) / 60)
+	g_canvas.pointer = pan
 	_ = canvas_event(app, Event{kind = .Right_Mouse_Down, x = 700, y = 400}, fr)
 	testing.expect(t, g_canvas.pointer == nil && g_canvas.mode == nil)
 }
@@ -539,7 +543,7 @@ cv_frame :: proc(ev: []Event = nil) -> (wants: bool, quads: []Quad) {
 	diri_os_headless_frame_tick()
 	// A steady caret: the blink runs on the wall clock, so two frames compared quad for quad could
 	// straddle a toggle on a slow runner (a Linux CI flake: 384 vs 383 quads, the caret).
-	g_caret.reset_at = caret_clock_now(&g_caret) - CARET_BLINK_STOP_SEC - 1
+	g_caret.reset_at = diri_os_media_time() - CARET_BLINK_STOP_SEC - 1
 	wants = app_frame(raw_data(ev), i32(len(ev)), CANVAS_TW, CANVAS_TH, 1.0 / 120, q, qcap, &qc, &bg, &dark, &ime)
 	return wants, q[:qc]
 }

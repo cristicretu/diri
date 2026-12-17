@@ -73,7 +73,7 @@ term_pump :: proc(app: ^App_State) -> bool {
 		return false
 	}
 	g_term_pump_last = time.tick_now()
-	if app.clock_started do app.elapsed_sec = f32(time.duration_seconds(time.tick_since(app.clock_start_tick)))
+	now := app_clock_now(app) // only a frame moves elapsed_sec
 	g_term_pumping = true
 	defer g_term_pumping = false
 	term_parse_frame_begin()
@@ -86,7 +86,7 @@ term_pump :: proc(app: ^App_State) -> bool {
 		if ts == nil || ts.master_fd < 0 || !(diri_os_fd_ready(ts.master_fd) || term_status_pending(ts)) do continue
 		before := term_look(a, ts)
 		held := ts.sync_output
-		got := term_poll_row(app, ai, ts)
+		got := term_poll_row(app, ai, ts, now)
 		// An on-screen one can get output after the check above, while the others are read.
 		if before != term_look(a, ts) || (is_agent_visible(app, ai) && (got || (held && !ts.sync_output))) do draw = true
 		pending |= term_status_pending(ts)

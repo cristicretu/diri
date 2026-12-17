@@ -122,7 +122,7 @@ thread_status_animates :: proc(s: Thread_Status) -> bool {
 
 // Draws the single indicator centered at (cx, cy) inside a ~14 pt slot. Returns true while animating.
 // `scale` sizes the static dots; the working mark is one size everywhere (mark_patterns.odin).
-draw_status_indicator :: proc(dl: ^Draw_List, status: Thread_Status, cx, cy: f32, th: ^Theme, elapsed_sec: f32, emphasized := false, scale: f32 = 1.0) -> bool {
+draw_status_indicator :: proc(dl: ^Draw_List, status: Thread_Status, cx, cy: f32, th: ^Theme, elapsed_sec: f64, emphasized := false, scale: f32 = 1.0) -> bool {
 	dot :: proc(dl: ^Draw_List, cx, cy, d: f32, c: Color) {
 		draw_rect(dl, Rect{cx - d * 0.5, cy - d * 0.5, d, d}, c, d * 0.5)
 	}

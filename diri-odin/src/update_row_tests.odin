@@ -74,7 +74,7 @@ test_update_row_words_and_time :: proc(t: ^testing.T) {
 	}
 	for c in lasting {
 		updater_set(&u, c.s, "2.1.0")
-		for at in ([]f32{700, 9000}) {
+		for at in ([]f64{700, 9000}) {
 			row = updater_row(&u, .EN, at, false)
 			testing.expectf(t, row.label == c.label && row.act == c.act && row.wake == 0, "%v: %v", c.s, row)
 		}
@@ -283,7 +283,7 @@ test_update_row_frames :: proc(t: ^testing.T) {
 	say(.Up_To_Date)
 	_ = settle(&f)
 	testing.expect(t, g_app.settings_update_btn_r == {})
-	g_app.clock_start_tick = time.tick_add(g_app.clock_start_tick, -5 * time.Second)
+	g_app.clock_start_s -= 5
 	_ = frame(&f)
 	testing.expect(t, g_app.settings_update_btn_r.w > 0)
 	click(&f, g_app.settings_update_btn_r)

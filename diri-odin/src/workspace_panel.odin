@@ -351,7 +351,7 @@ Workspace_Inspect_State :: struct {
 	untracked:        int,    // untracked files, shown separately from the line counts
 	from_thread_pr:   bool,   // folder sat on the default branch; values come from the thread's own PR
 	pr_only:          bool,   // that PR's branch has no local checkout: counts are GitHub's PR totals
-	scanned_at_sec:   f32,
+	scanned_at_sec:   f64,
 	loading:          bool,
 	pr_review_buf:    [24]u8, // tracked PR's review decision (pr_tracking.odin)
 	pr_review_len:    int,

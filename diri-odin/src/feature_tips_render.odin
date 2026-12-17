@@ -33,7 +33,7 @@ ftr: Ftr
 ftr_frame :: proc(events: []Event, dt: f32) {
 	dark: bool
 	ime: [4]f32
-	g_ftips_clock += dt
+	g_ftips_clock += f64(dt)
 	diri_os_headless_frame_tick()
 	_ = app_frame(raw_data(events), i32(len(events)), ftr.w, ftr.h, dt, ftr.quads, ftr.cap, &ftr.qc, &ftr.bg, &dark, &ime)
 }
