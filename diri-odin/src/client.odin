@@ -413,6 +413,7 @@ daemon_client_apply_line :: proc(c: ^Daemon_Client, line: string) -> bool {
 			}
 			if p, ok := provider_from_name(json_obj_str(obj, "last_provider", "")); ok do th.last_provider = p
 			limit_parse_thread_json(obj, th) // usage_limit.odin
+			turn_resume_parse_thread_json(obj, th) // turn_resume.odin
 			c.dirty_version += 1
 			c.roster_version += 1
 			return true

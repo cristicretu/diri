@@ -372,7 +372,7 @@ HANDOFF_NEW_COUNT  :: 4
 
 // The conversation from message `from` on. When it doesn't fit, the newest messages win and the
 // text says how many are missing; a long message keeps its start and its end.
-handoff_write_turns :: proc(sb: ^strings.Builder, t: ^Store_Thread, from: int) {
+handoff_write_turns :: proc(sb: ^strings.Builder, t: ^Store_Thread, from: int, upto := -1) {
 	clip :: proc(s: string, cap: int) -> string {
 		if len(s) <= cap do return s
 		head := utf8_prefix_len(s, cap * 2 / 3)
@@ -382,7 +382,8 @@ handoff_write_turns :: proc(sb: ^strings.Builder, t: ^Store_Thread, from: int) {
 	}
 	parts := make([dynamic]string, 0, 32, context.temp_allocator)
 	left, newer, skipped := HANDOFF_BYTES, 0, 0
-	for i := len(t.messages) - 1; i >= from; i -= 1 {
+	end := upto >= 0 ? min(upto, len(t.messages)) : len(t.messages)
+	for i := end - 1; i >= from; i -= 1 {
 		m := &t.messages[i]
 		text := strings.trim_space(m.text)
 		if len(text) == 0 && len(m.steps) == 0 && len(m.attachments) == 0 do continue
@@ -424,13 +425,14 @@ build_effective_prompt :: proc(
 	user_prompt: string,
 	allocator := context.allocator,
 	attachments: []string = nil,
+	prior_limit := -1,
 ) -> string {
 	existing_sid := thread_provider_sid(t, target_provider)
 
 	prompt_with_att := prompt_with_attachments(user_prompt, attachments)
 
 	// Count prior messages (exclude the newly appended user prompt & empty assistant placeholder if already pushed)
-	prior_count := len(t.messages)
+	prior_count := prior_limit >= 0 ? min(prior_limit, len(t.messages)) : len(t.messages)
 	same_provider_resume := len(existing_sid) > 0 && (t.last_provider == nil || t.last_provider == target_provider)
 	if prior_count == 0 || same_provider_resume {
 		return strings.clone(prompt_with_att, allocator)
@@ -439,7 +441,8 @@ build_effective_prompt :: proc(
 	// A model that has been here before only missed what came after its last reply.
 	from := 0
 	if len(existing_sid) > 0 {
-		#reverse for &m, i in t.messages {
+		for i := prior_count - 1; i >= 0; i -= 1 {
+			m := &t.messages[i]
 			if m.from_user || len(m.model_id) == 0 || model_spec_by_id(m.model_id).provider != target_provider do continue
 			from = i + 1
 			break
@@ -453,7 +456,7 @@ build_effective_prompt :: proc(
 	} else {
 		strings.write_string(&sb, "[Diri mid-thread handoff: continuing an existing conversation from another model. Recent context:]\n")
 	}
-	handoff_write_turns(&sb, t, from)
+	handoff_write_turns(&sb, t, from, prior_count)
 	strings.write_string(&sb, "\nCurrent user message:\n")
 	strings.write_string(&sb, prompt_with_att)
 	return strings.to_string(sb)

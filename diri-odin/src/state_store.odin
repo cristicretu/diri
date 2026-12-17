@@ -176,6 +176,7 @@ Store_Prefs :: struct {
 	preferred_editor:      string,         // explicit preferred editor id (workspace_panel.odin); "" = Automatic
 	screensaver_off:       bool,           // Settings › Appearance › Screensaver turned off (screensaver.odin)
 	prompt_suggestions:    bool,   // Opt-in follow-up predictions for Claude (off by default: adds a full-context turn)
+	auto_resume_turns:     bool,   // Settings › General › Resume interrupted sessions (turn_resume.odin; default true)
 }
 
 Store_Group :: struct {
@@ -378,6 +379,7 @@ Store_Thread :: struct {
 	relay_check:             bool, // daemon only, never saved: look for replies to give its agent (daemon_relay_pump)
 	limit:                   Thread_Limit, // paused for a usage limit (usage_limit.odin)
 	auto:                    Auto_Resume,  // its agent was killed: continues by itself (auto_resume.odin)
+	turn_resume:             Thread_Turn_Resume, // crash/reboot/OOM/update auto-resume state (turn_resume.odin)
 	acp_agent:               string, // ACP agent model ID that owns acp_sid (acp_driver.odin)
 	acp_sid:                 string, // that agent's ACP sessionId, for session/load
 	perm_mode:               Perm_Mode,             // approvals.odin; Unset = project default
@@ -416,6 +418,7 @@ store_prefs_default :: proc() -> Store_Prefs {
 		sidebar_width        = 244.0,
 		alerts_on            = true,
 		sounds_on            = true,
+		auto_resume_turns    = true,
 		default_model        = strings.clone(DEFAULT_MODEL_ID),
 	}
 }
@@ -641,6 +644,8 @@ json_write_prefs :: proc(sb: ^strings.Builder, p: ^Store_Prefs) {
 	if p.confirm_close do strings.write_string(sb, ",\"confirm_close\":true")
 	if p.screensaver_off do strings.write_string(sb, ",\"screensaver_off\":true")
 	if p.prompt_suggestions do strings.write_string(sb, ",\"prompt_suggestions\":true")
+	strings.write_string(sb, ",\"auto_resume_turns\":")
+	strings.write_string(sb, p.auto_resume_turns ? "true" : "false")
 	if len(p.theme_id) > 0 {
 		strings.write_string(sb, ",\"theme_id\":")
 		json_write_str(sb, p.theme_id)
@@ -835,6 +840,7 @@ store_state_write_json :: proc(sb: ^strings.Builder, s: ^Store_State, include_ru
 		}
 		ask_write_thread_json(sb, &t)
 		limit_write_thread_json(sb, &t) // usage_limit.odin
+		turn_resume_write_thread_json(sb, &t) // turn_resume.odin
 		acp_write_thread_json(sb, &t) // acp_driver.odin
 		approvals_write_thread_json(sb, &t, for_clients)
 		code_mode_write_thread_json(sb, &t)
@@ -985,6 +991,7 @@ store_prefs_from_json :: proc(obj: json.Object, p: ^Store_Prefs) {
 	p.confirm_close = json_obj_bool(obj, "confirm_close", p.confirm_close)
 	p.screensaver_off = json_obj_bool(obj, "screensaver_off", p.screensaver_off)
 	p.prompt_suggestions = json_obj_bool(obj, "prompt_suggestions", p.prompt_suggestions)
+	p.auto_resume_turns = json_obj_bool(obj, "auto_resume_turns", p.auto_resume_turns)
 	p.dark_mode = json_obj_bool(obj, "dark_mode", p.dark_mode)
 	p.theme_preset = json_obj_enum(obj, "theme_preset", p.theme_preset)
 	p.tint_surfaces = json_obj_bool(obj, "tint_surfaces", p.tint_surfaces)
@@ -1169,6 +1176,7 @@ store_state_parse_obj :: proc(root: json.Object, out: ^Store_State) -> bool {
 					}
 					ask_parse_thread_json(tobj, &th)
 					limit_parse_thread_json(tobj, &th) // usage_limit.odin
+					turn_resume_parse_thread_json(tobj, &th) // turn_resume.odin
 					acp_parse_thread_json(tobj, &th) // acp_driver.odin
 					approvals_parse_thread_json(tobj, &th)
 					code_mode_parse_thread_json(tobj, &th)

@@ -497,7 +497,11 @@ cx_adopt_thread :: proc(d: ^Daemon, job: ^Daemon_Job, res: json.Object) -> bool 
 	id := json_obj_str(t, "id", "")
 	if len(id) == 0 do return false
 	cx_set(&r.thread_id, id)
-	if tidx := store_find_thread(&d.state, job.thread_id); tidx >= 0 do thread_set_provider_sid(&d.state.threads[tidx], .Codex, id)
+	if tidx := store_find_thread(&d.state, job.thread_id); tidx >= 0 {
+		th := &d.state.threads[tidx]
+		thread_set_provider_sid(th, .Codex, id)
+		turn_resume_on_sid(d, th, .Codex, id)
+	}
 	return true
 }
 

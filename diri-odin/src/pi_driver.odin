@@ -455,6 +455,7 @@ pi_save_session :: proc(d: ^Daemon, job: ^Daemon_Job, r: ^Pi_Run) {
 			th.acp_sid = strings.clone(sid)
 			changed = true
 		}
+		turn_resume_on_sid(d, th, .Acp, sid)
 		if changed do daemon_save_state(d)
 	}
 }

@@ -47,6 +47,7 @@ drawn_hits_forget :: proc(app: ^App_State) {
 	msg_actions_forget()
 	ae_ui_reset_hits()
 	chat_error_frame_begin()
+	turn_resume_frame_begin()
 	setup_card_frame_begin()
 	words_tables_frame_begin()
 	g_limit_switch_r = {}
