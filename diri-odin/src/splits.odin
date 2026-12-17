@@ -931,7 +931,7 @@ draw_sidebar_split_pill :: proc(
 
 	// Is this split currently active in the workspace?
 	is_active_split := split_active_index(app) == si
-	pill_hov := !blocked && !app.sb_drag.active && rect_contains(r, mx, my)
+	pill_hov := !blocked && !sb_drag_active(&app.sb_drag) && rect_contains(r, mx, my)
 
 	// Outer unified Dia container pill
 	rad := r.h * 0.5

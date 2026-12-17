@@ -115,7 +115,7 @@ test_split_mouse_and_keys_frames :: proc(t: ^testing.T) {
 	sc_frame(Event{kind = .Mouse_Up, x = 650, y = 750})
 	sc_settle(60)
 	testing.expect_value(t, sf_panes(), "ac[d]")
-	testing.expect(t, g_app.sb_drag.kind == .None)
+	testing.expect(t, g_app.sb_drag.phase == nil)
 
 	// Middle-click on a pill part, its ✕, a pane's title, and ⌘W: the session closes, its neighbour takes over,
 	// and ⇧⌘T brings it back in its place.

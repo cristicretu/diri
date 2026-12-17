@@ -731,12 +731,12 @@ sbsel_on_press :: proc(app: ^App_State, sg: ^Sidebar_Geom, ri: int, mods: u32) -
 sbsel_on_release :: proc(app: ^App_State, sg: ^Sidebar_Geom) -> bool {
 	st := &app.sbsel
 	d := &app.sb_drag
-	if d.kind != .Agent do return false
+	if !sb_drag_is_session(d) do return false
 	units: [192]Sbsel_Unit
 	nu := sbsel_units(sg, units[:])
 	ui := -1
 	for u, i in units[:nu] {
-		if (d.split_drag && u.split_idx == d.split_idx) || (!d.split_drag && u.split_idx < 0 && u.agent_idx == d.src_idx) {
+		if (d.kind == .Split && u.split_idx == d.split_idx) || (d.kind == .Agent && u.split_idx < 0 && u.agent_idx == d.src_idx) {
 			ui = i
 			break
 		}
@@ -1034,12 +1034,12 @@ sbsel_draw_drag_stack :: proc(dl: ^Draw_List, app: ^App_State, r: Rect, lift: f3
 sbsel_draw_drag_badge :: proc(dl: ^Draw_List, app: ^App_State, mx, my: f32, th: ^Theme) {
 	st := &app.sbsel
 	d := &app.sb_drag
-	if !st.drag_multi || d.kind != .Agent || !(d.active || d.settling) do return
+	if !st.drag_multi || d.kind == .Group || !sb_drag_floating(d) do return
 	lift := clamp(d.lift_sp.value, 0, 1)
 	m := clamp(app.split_vis.morph_sp.value, 0, 1)
-	if !(d.detached || m > 0.02) && lift < 0.05 do return
+	if !(sb_drag_out(d) || m > 0.02) && lift < 0.05 do return
 	r := Rect{d.cur_x, d.cur_y, d.block_w, d.block_h}
-	if d.detached || m > 0.02 {
+	if sb_drag_out(d) || m > 0.02 {
 		cw, ch: f32 = 196, 124
 		cx, cy := mx - cw * 0.5, my - ch * 0.32
 		r = Rect{d.cur_x + (cx - d.cur_x) * m, d.cur_y + (cy - d.cur_y) * m, d.block_w + (cw - d.block_w) * m, d.block_h + (ch - d.block_h) * m}

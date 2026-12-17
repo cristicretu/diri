@@ -670,7 +670,7 @@ row_card_frame :: proc(dl: ^Draw_List, app: ^App_State, sg: ^Sidebar_Geom, th: ^
 	sb_visible := (app.sidebar_open && app.sidebar_open_sp.value > 0.85) || (!app.sidebar_open && app.peek_sp.value > 0.7)
 	cand: u64
 	cand_ri := -1
-	if !blocked && sb_visible && !app.sb_drag.active && !app.sb_drag.settling && rect_contains(sg.list_vp_r, mx, my) {
+	if !blocked && sb_visible && !sb_drag_floating(&app.sb_drag) && rect_contains(sg.list_vp_r, mx, my) {
 		for ri in 0 ..< sg.row_count {
 			row := sg.rows[ri]
 			if row.kind != .Agent && row.kind != .Split && row.kind != .Draft do continue

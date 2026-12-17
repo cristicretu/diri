@@ -478,7 +478,7 @@ sbg_ensure :: proc(app: ^App_State, list_vp: Rect) {
 		c.kick = !structural && c.animate
 	} else if auto {
 		hovering := list_vp.w > 0 && rect_contains(list_vp, app.mouse_x, app.mouse_y) && diri_os_window_is_key()
-		if !hovering && !app.sb_drag.active {
+		if !hovering && !sb_drag_active(&app.sb_drag) {
 			sbg_rebuild(app, now)
 			c.kick = true
 		}
@@ -1645,7 +1645,7 @@ sbg_draw_agent_row_slot :: proc(dl: ^Draw_List, sg: ^Sidebar_Geom, ri: int, app:
 	dy := g_off + a.y_off_sp.value
 	rr := row.r
 	rr.y += dy
-	if is_floating && app.sb_drag.kind == .Agent && (app.sb_drag.src_idx == idx || sbd_previewing(app, idx)) {
+	if is_floating && app.sb_drag.kind != .Group && (app.sb_drag.src_idx == idx || sbd_previewing(app, idx)) {
 		if rr.y + rr.h >= vp_top && rr.y <= vp_bot do sbd_draw_slot(dl, rr, idx, app, th)
 		return false
 	}

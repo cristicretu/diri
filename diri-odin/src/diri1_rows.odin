@@ -630,7 +630,7 @@ d1_rows_sync :: proc(app: ^App_State) {
 }
 
 d1_rows_ready :: proc(app: ^App_State) -> bool {
-	return app.prefs_synced_once && (len(app.layout_store.path) == 0 || app.layout_store.restored) && !app.sb_drag.active
+	return app.prefs_synced_once && (len(app.layout_store.path) == 0 || app.layout_store.restored) && !sb_drag_active(&app.sb_drag)
 }
 
 // layout_store_restore_once, before the saved layout looks for its panes.

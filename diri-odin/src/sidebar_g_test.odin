@@ -405,16 +405,16 @@ test_sbd_drop_settles_and_brings_back :: proc(t: ^testing.T) {
 	lift :: proc(app: ^App_State, sg: ^Sidebar_Geom, idx: int) {
 		r: Rect
 		for ri in 0 ..< sg.row_count do if sg.rows[ri].kind == .Agent && sg.rows[ri].agent_idx == idx do r = sg.rows[ri].r
-		app.sb_drag = Sidebar_Drag_State{kind = .Agent, src_idx = idx, orig_idx = idx, active = true, cur_x = r.x, cur_y = r.y, block_w = r.w, block_h = r.h}
+		app.sb_drag = Sidebar_Drag_State{phase = Sidebar_Drag_Lifted{}, kind = .Agent, src_idx = idx, orig_idx = idx, cur_x = r.x, cur_y = r.y, block_w = r.w, block_h = r.h}
 	}
 	mid :: proc(r: Rect) -> (f32, f32) {return r.x + r.w * 0.5, r.y + r.h * 0.5}
 
 	// a1 onto the Settled row.
 	lift(app, &sg, 1)
 	testing.expect(t, sbd_follow_limit(app, &sg, 900) < sg.sbg.shelf_r[1].y)
-	app.sb_drag.split_drag = true
+	app.sb_drag.kind = .Split
 	testing.expect_value(t, sbd_follow_limit(app, &sg, 900), f32(900)) // split pills are not settle targets
-	app.sb_drag.split_drag = false
+	app.sb_drag.kind = .Agent
 	sx, sy := mid(sg.sbg.shelf_r[1])
 	testing.expect_value(t, sbd_target(app, &sg, sx, sy), Sbd_Target.Settle)
 	zx, zy := mid(sbd_zone(&sg))

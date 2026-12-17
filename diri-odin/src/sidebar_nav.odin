@@ -214,7 +214,7 @@ sidebar_nav_btn_enabled :: proc(app: ^App_State, btn: Sidebar_Nav_Btn) -> bool {
 }
 
 sidebar_nav_hovered_enabled :: proc(app: ^App_State, nr: Sidebar_Nav_Rects, mx, my: f32, blocked: bool) -> bool {
-	if blocked || !app.sidebar_open || app.resizing_sidebar || app.sb_drag.active do return false
+	if blocked || !app.sidebar_open || app.resizing_sidebar || sb_drag_active(&app.sb_drag) do return false
 	btn := sidebar_nav_hit(nr, mx, my)
 	return sidebar_nav_btn_enabled(app, btn)
 }
@@ -243,7 +243,7 @@ sidebar_nav_mouse_up :: proc(app: ^App_State) {
 // ── Rendering & tooltips ─────────────────────────────────────────────────────
 
 sidebar_nav_offer_tips :: proc(app: ^App_State, nr: Sidebar_Nav_Rects, blocked: bool) {
-	off := blocked || !app.sidebar_open || app.resizing_sidebar || app.sb_drag.active || app.sidebar_peeking
+	off := blocked || !app.sidebar_open || app.resizing_sidebar || sb_drag_active(&app.sb_drag) || app.sidebar_peeking
 	if nr.back_r.w > 0 && sidebar_nav_btn_enabled(app, .Back) {
 		tip(nr.back_r, tr(app.locale, .Tip_Nav_Back), "", 0, off)
 	}
@@ -260,7 +260,7 @@ sidebar_nav_draw :: proc(dl: ^Draw_List, app: ^App_State, nr: Sidebar_Nav_Rects,
 	old := clip_push(dl, nr.clip_r)
 	defer dl.clip = old
 
-	interactive := !blocked && app.sidebar_open && !app.resizing_sidebar && !app.sb_drag.active
+	interactive := !blocked && app.sidebar_open && !app.resizing_sidebar && !sb_drag_active(&app.sb_drag)
 	disabled_ink := th.text_muted
 	disabled_ink[3] *= 0.36
 

@@ -195,7 +195,7 @@ drop_build_surfaces :: proc(app: ^App_State, s: ^Drop_Overlay, sheet: Rect, hdr_
 	s.split = -1
 	s.sheet = sheet
 	// Diri's own drags (sidebar rows, tabs) and open palettes / menus take no files.
-	if app.sb_drag.active || app.beh.overlay_count > 0 || sched_page_active(app) do return
+	if sb_drag_active(&app.sb_drag) || app.beh.overlay_count > 0 || sched_page_active(app) do return
 	if active_si >= 0 {
 		sp := &app.splits[active_si]
 		s.split = active_si

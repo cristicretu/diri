@@ -530,9 +530,9 @@ test_split_drag_survives_a_row_going :: proc(t: ^testing.T) {
 	app := ss_app(3)
 	defer ss_free(app)
 	app.active_agent = 0
-	app.sb_drag = Sidebar_Drag_State{kind = .Agent, src_idx = 2, orig_idx = 2, active = true, detached = true}
+	app.sb_drag = Sidebar_Drag_State{phase = Sidebar_Drag_Out{}, kind = .Agent, src_idx = 2, orig_idx = 2}
 	_ = alloc_agent_at_front(app)
 	testing.expect_value(t, app.sb_drag.src_idx, 3)
 	agent_row_remove(app, 1)
-	testing.expect(t, !app.sb_drag.active, "the row under the pointer may be another one now")
+	testing.expect(t, app.sb_drag.phase == nil, "the row under the pointer may be another one now")
 }

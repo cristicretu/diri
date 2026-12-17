@@ -167,7 +167,7 @@ sb_swipe_event :: proc(app: ^App_State, sg: ^Sidebar_Geom, ev: Event, list_ok: b
 		return s.ate
 	case .Began:
 		s.mode, s.idx, s.acc_x, s.acc_y, s.raw, s.ate, s.armed, s.preview_hold = .Scrolling, -1, 0, 0, 0, false, false, 0
-		if !list_ok || !rect_contains(sg.list_vp_r, ev.x, ev.y) || app.sb_drag.active do return false
+		if !list_ok || !rect_contains(sg.list_vp_r, ev.x, ev.y) || sb_drag_active(&app.sb_drag) do return false
 		for ri in 0 ..< sg.row_count {
 			row := sg.rows[ri]
 			if row.kind != .Agent || !rect_contains(row.r, ev.x, ev.y) do continue

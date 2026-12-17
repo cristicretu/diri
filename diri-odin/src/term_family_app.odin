@@ -92,7 +92,7 @@ fam_app_heard :: proc(app: ^App_State) -> bool {
 }
 
 fam_app_tick :: proc(app: ^App_State) {
-	if app.client.terms_version == g_fam_app.applied || !app.layout_store.restored || app.sb_drag.active do return
+	if app.client.terms_version == g_fam_app.applied || !app.layout_store.restored || sb_drag_active(&app.sb_drag) do return
 	g_fam_app.applied = app.client.terms_version
 	fam_app_apply(app, app.client.terms_line)
 }

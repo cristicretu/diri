@@ -73,14 +73,14 @@ row_refs_tick :: proc(app: ^App_State) {
 	s.shown_idx = ref_follow(app, &g_refs.swipe_home, s.shown_idx, true)
 
 	d := &app.sb_drag
-	if i := ref_follow(app, &g_refs.drag, d.src_idx, d.kind != .None, d.kind == .Group); i != d.src_idx {
+	if i := ref_follow(app, &g_refs.drag, d.src_idx, d.phase != nil, d.kind == .Group); i != d.src_idx {
 		if i < 0 {
 			d^ = {}
 		} else {
 			d.src_idx = i
-			if !d.active { // pressed, not moved yet: it is still where it started
+			if _, pressed := d.phase.(Sidebar_Drag_Press); pressed { // pressed, not moved yet: it is still where it started
 				d.orig_idx = i
-				if d.kind == .Agent do d.src_group, d.orig_group = app.agents[i].group, app.agents[i].group
+				if d.kind != .Group do d.src_group, d.orig_group = app.agents[i].group, app.agents[i].group
 			}
 		}
 	}

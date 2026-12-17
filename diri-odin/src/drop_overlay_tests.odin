@@ -97,10 +97,10 @@ drop_no_surfaces_for_internal_drags_or_palettes :: proc(t: ^testing.T) {
 	app.active_agent = -1
 	drop_build_surfaces(app, &s, Rect{0, 0, 800, 760}, 40, Rect{100, 600, 600, 120}, -1)
 	testing.expect_value(t, s.surface_count, 2) // home: composer + sheet
-	app.sb_drag.active = true // dragging a sidebar row / tab
+	app.sb_drag.phase = Sidebar_Drag_Lifted{} // dragging a sidebar row / tab
 	drop_build_surfaces(app, &s, Rect{0, 0, 800, 760}, 40, Rect{100, 600, 600, 120}, -1)
 	testing.expect_value(t, s.surface_count, 0)
-	app.sb_drag.active = false
+	app.sb_drag.phase = nil
 	app.beh.overlay_count = 1 // ⌘K palette open
 	drop_build_surfaces(app, &s, Rect{0, 0, 800, 760}, 40, Rect{100, 600, 600, 120}, -1)
 	testing.expect_value(t, s.surface_count, 0)
