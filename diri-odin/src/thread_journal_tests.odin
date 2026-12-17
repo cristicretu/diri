@@ -354,6 +354,123 @@ test_journal_corrupt_tail :: proc(t: ^testing.T) {
 	testing.expect_value(t, res.threads_added, 3)
 }
 
+// A chat with three finished turns, in state.json and in the journal (reply text in stream.jsonl).
+@(private = "file")
+jt_three_turns :: proc(d: ^Daemon) {
+	M :: "claude-opus-5-5"
+	th := Store_Thread{id = strings.clone("t-w"), title = strings.clone("Rewind"), model_id = strings.clone(M), group_idx = -1, claude_sid = strings.clone("sess-old")}
+	for i in 1 ..= 3 {
+		jid := fmt.tprintf("m-%d", i)
+		ajid := fmt.tprintf("m-%d.a", i)
+		append(&th.messages, Store_Message{from_user = true, text = fmt.aprintf("prompt %d", i), jid = strings.clone(jid)})
+		append(&th.messages, Store_Message{text = fmt.aprintf("reply %d", i), jid = strings.clone(ajid), worked_secs = 2})
+		_ = journal_append(d.journal.threads_fd, journal_user_line({tid = "t-w", jid = jid, text = fmt.tprintf("prompt %d", i), model = M, group_idx = -1, turn = true, ts = i64(i * 10)}))
+		_ = journal_append(d.journal.threads_fd, journal_sid_line("t-w", "claude", "sess-old"))
+		_ = journal_append(d.journal.stream_fd, fmt.tprintf(`{{"r":"a","th":"t-w","j":"%s","ts":%d,"ta":0,"t":"reply %d"}}`, ajid, i * 10, i))
+		_ = journal_append(d.journal.threads_fd, journal_end_line("t-w", ajid, "", 2, false))
+	}
+	append(&d.state.threads, th)
+	daemon_save_state(d)
+}
+
+// Messages cut by edit, retry or revert stay cut after a restart, and the agent session that still
+// holds them is not picked up again. Also when state.json is gone and the journal is all there is.
+@(test)
+test_journal_rewind_stays_cut :: proc(t: ^testing.T) {
+	defer free_all(context.temp_allocator)
+	for lost_state in ([2]bool{false, true}) {
+		dir := jt_dir(lost_state ? "rewind-lost" : "rewind")
+		defer os.remove_all(dir)
+		jdir := fmt.tprintf("%s/journal", dir)
+		d: Daemon
+		jt_daemon(&d, dir, false)
+		journal_daemon_boot(&d, jdir)
+		jt_three_turns(&d)
+		daemon_handle_client_line(&d, -1, `{"op":"branch_thread","thread_id":"t-w","mode":"rewind","keep":2}`)
+		testing.expect_value(t, len(d.state.threads[0].messages), 2)
+		jt_crash(&d)
+		if lost_state do os.remove(fmt.tprintf("%s/state.json", dir))
+
+		for _ in 0 ..< 2 { // and the restart after that
+			n: Daemon
+			jt_daemon(&n, dir)
+			journal_daemon_boot(&n, jdir)
+			defer jt_crash(&n)
+			th := jt_thread(&n, "t-w")
+			testing.expect(t, th != nil)
+			if th == nil do return
+			testing.expectf(t, len(th.messages) == 2, "lost=%v: %d messages, want 2", lost_state, len(th.messages))
+			testing.expectf(t, len(th.claude_sid) == 0, "lost=%v: the old session is back", lost_state)
+		}
+	}
+}
+
+// Edit and send: only the new prompt follows what was kept.
+@(test)
+test_journal_rewind_and_resend :: proc(t: ^testing.T) {
+	defer free_all(context.temp_allocator)
+	dir := jt_dir("rewind-send")
+	defer os.remove_all(dir)
+	jdir := fmt.tprintf("%s/journal", dir)
+	jt_setup_agent(dir)
+	defer g_ask_agent_bin_override[.Claude] = ""
+	d: Daemon
+	jt_daemon(&d, dir, false)
+	journal_daemon_boot(&d, jdir)
+	jt_three_turns(&d)
+	daemon_handle_client_line(&d, -1, `{"op":"branch_thread","thread_id":"t-w","mode":"rewind","keep":2,"prompt":"edited prompt"}`)
+	testing.expect_value(t, len(d.state.threads[0].messages), 4)
+	jt_crash(&d)
+
+	n: Daemon
+	jt_daemon(&n, dir)
+	journal_daemon_boot(&n, jdir)
+	defer jt_crash(&n)
+	th := jt_thread(&n, "t-w")
+	testing.expect(t, th != nil)
+	if th == nil do return
+	testing.expect_value(t, len(th.messages), 4)
+	if len(th.messages) == 4 do testing.expect_value(t, th.messages[2].text, "edited prompt")
+}
+
+// Auto-resume takes out the empty reply of the interrupted turn and answers again: with the agent's
+// session under a new id, without one under the same id. Neither leaves a blank reply behind.
+@(test)
+test_journal_resumed_turn_leaves_no_blank_reply :: proc(t: ^testing.T) {
+	defer free_all(context.temp_allocator)
+	for has_sid in ([2]bool{true, false}) {
+		dir := jt_dir(has_sid ? "blank-sid" : "blank")
+		defer os.remove_all(dir)
+		jdir := fmt.tprintf("%s/journal", dir)
+		jt_setup_agent(dir)
+		defer g_ask_agent_bin_override[.Claude] = ""
+		M :: "claude-opus-5-5"
+		d: Daemon
+		jt_daemon(&d, dir, false)
+		journal_daemon_boot(&d, jdir)
+		th := Store_Thread{id = strings.clone("t-b"), title = strings.clone("Blank"), model_id = strings.clone(M), group_idx = -1}
+		if has_sid do th.claude_sid = strings.clone("sess-1")
+		append(&th.messages, Store_Message{from_user = true, text = strings.clone("go"), jid = strings.clone("m-1")})
+		append(&th.messages, Store_Message{jid = strings.clone("m-1.a")})
+		append(&d.state.threads, th)
+		_ = journal_append(d.journal.threads_fd, journal_user_line({tid = "t-b", jid = "m-1", text = "go", model = M, group_idx = -1, turn = true, ts = 10}))
+		testing.expect(t, turn_resume_dispatch(&d, 0, .Unexpected, false), "resumed")
+		testing.expect_value(t, len(d.state.threads[0].messages), 2)
+		reply := strings.clone(d.state.threads[0].messages[1].jid, context.temp_allocator)
+		jt_crash(&d)
+
+		n: Daemon
+		jt_daemon(&n, dir)
+		journal_daemon_boot(&n, jdir)
+		defer jt_crash(&n)
+		nth := jt_thread(&n, "t-b")
+		testing.expect(t, nth != nil)
+		if nth == nil do return
+		testing.expectf(t, len(nth.messages) == 2, "sid=%v: %d messages, want 2", has_sid, len(nth.messages))
+		if len(nth.messages) == 2 do testing.expect_value(t, nth.messages[1].jid, reply)
+	}
+}
+
 // Closing keeps a conversation in history; replay does not put it back in the sidebar; history
 // can reopen it; the app's own id and a daemon-minted id for one message become one thread.
 @(test)

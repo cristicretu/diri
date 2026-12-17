@@ -858,6 +858,7 @@ turn_resume_dispatch :: proc(d: ^Daemon, tidx: int, reason: Interrupt_Reason, ma
 	if n := len(th.messages); n > 0 {
 		last := &th.messages[n - 1]
 		if !last.from_user && len(strings.trim_space(last.text)) == 0 && len(last.steps) == 0 {
+			journal_daemon_cut(d, th, n - 1, false) // thread_journal.odin
 			store_message_destroy(last)
 			pop(&th.messages)
 		}
