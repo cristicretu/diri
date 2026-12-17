@@ -6751,6 +6751,14 @@ app_frame :: proc "c" (
 			}
 		}
 	}
+	// Smooth top/bottom edge auto-scroll while dragging a local terminal selection, in a split's pane too.
+	if !is_home && active_is_term && g_app.beh.overlay_count == 0 {
+		if ts := app_term_for_agent(&g_app, g_app.active_agent); ts != nil {
+			if term_step_drag_autoscroll(ts, term_vp, g_app.mouse_x, g_app.mouse_y, dt) {
+				anim = true
+			}
+		}
+	}
 	for ai in 0 ..< g_app.agent_count {
 		// Elapsed labels of a thinking thread tick while it is on screen; off screen only its
 		// working mark moves, and Core Animation runs that (ca_marks.odin).
@@ -7826,6 +7834,13 @@ app_frame :: proc "c" (
 		((g_app.msg_scroller.overflowing && (g_app.msg_scroller.scrubbing || rect_contains(g_app.msg_scroller.rail_rect, mx, my))) ||
 		 (g_app.msg_scroller.jump_vis_sp.value > 0.25 && rect_contains(g_app.msg_scroller.jump_btn_r, mx, my)))
 
+	term_sel_dragging := false
+	if !is_home && active_is_term {
+		if ts := app_term_for_agent(&g_app, g_app.active_agent); ts != nil && ts.selection.dragging {
+			term_sel_dragging = true
+		}
+	}
+
 	cursor := Cursor_Kind.Arrow
 	if g_app.resizing_sidebar || seam_hov || g_app.split_vis.resizing_div >= 0 || split_seam_hov >= 0 {
 		cursor = split_resize_cursor(&g_app.split_vis, g_app.resizing_sidebar || seam_hov, split_seam_hov)
@@ -7837,7 +7852,7 @@ app_frame :: proc "c" (
 		cursor = sched_page_cursor(&g_app, mx, my)
 	} else if !blocked && bc_pointer_at(&g_app, active_si, is_home, mx, my) {
 		cursor = .Pointer
-	} else if g_app.words_sel.dragging || chat_text_hov || (term_hov && !term_link_hov) {
+	} else if g_app.words_sel.dragging || term_sel_dragging || chat_text_hov || (term_hov && !term_link_hov) {
 		cursor = .IBeam
 	} else if !overlay_covered && behavior_is_open(&g_app.beh, ID_CMD_MENU) && rect_contains(cmd_input_r, raw_mx, raw_my) {
 		cursor = .IBeam

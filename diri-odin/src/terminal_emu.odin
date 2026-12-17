@@ -160,14 +160,16 @@ Term_Session :: struct {
 	dark_mode_hint:      bool,
 
 	// Mouse reporting, precise scroll accumulator & local selection state
-	mouse_tracking:      Term_Mouse_Tracking,
-	mouse_sgr:           bool,
-	mouse_button_held:   bool,
-	mouse_held_button:   Term_Mouse_Button,
-	mouse_last_col:      int,
-	mouse_last_row:      int,
-	scroll_accum_px:     f32,
-	selection:           Term_Selection,
+	mouse_tracking:       Term_Mouse_Tracking,
+	mouse_sgr:            bool,
+	mouse_button_held:    bool,
+	mouse_held_button:    Term_Mouse_Button,
+	mouse_last_col:       int,
+	mouse_last_row:       int,
+	mouse_drag_outside:   bool,
+	scroll_accum_px:      f32,
+	sel_autoscroll_accum: f32,
+	selection:            Term_Selection,
 
 	// Tab stops & REP memory
 	tab_stops:           [256]bool,
@@ -1845,6 +1847,8 @@ term_reset_for_new_process :: proc(ts: ^Term_Session) {
 	ts.mouse_tracking = .Off
 	ts.mouse_sgr = false
 	ts.mouse_button_held = false
+	ts.mouse_drag_outside = false
+	ts.sel_autoscroll_accum = 0
 	ts.bracketed_paste = false
 	ts.app_cursor_keys = false
 	ts.origin_mode = false
