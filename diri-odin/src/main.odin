@@ -385,6 +385,7 @@ App_State :: struct {
 
 	// Sidebar drag-to-reorder & right-click context menu
 	sb_drag:               Sidebar_Drag_State,
+	sb_settle:             Sidebar_Drag_State, // the one before, still landing after the next was picked up (sidebar_drag_settle.odin)
 	sbd:                   Sbd_State, // sidebar_drop_settle.odin: drop on Settled, drag back out
 	sb_swipe:              Sb_Swipe, // trackpad swipe on a sidebar row (sidebar_swipe.odin)
 	ctx_menu:              Ctx_Menu_State,
@@ -1268,7 +1269,7 @@ alloc_agent_at_front :: proc(app: ^App_State) -> int {
 			if app.splits[si].panes[pi] >= 0 do app.splits[si].panes[pi] += 1
 		}
 	}
-	if d := &app.sb_drag; sb_drag_is_session(d) { // the row being dragged moved down one
+	for d in ([2]^Sidebar_Drag_State{&app.sb_drag, &app.sb_settle}) do if sb_drag_is_session(d) { // the row being dragged moved down one
 		d.src_idx += 1
 		d.orig_idx += 1
 	}
@@ -2471,6 +2472,7 @@ agent_row_remove :: proc(app: ^App_State, idx: int) {
 	}
 	app.agent_count -= 1
 	split_on_agent_closed(app, idx, shown)
+	if sb_drag_is_session(&app.sb_settle) do app.sb_settle = {}
 	if sb_drag_is_session(&app.sb_drag) do split_drag_end(app) // the rows under it moved
 }
 
@@ -2791,6 +2793,7 @@ reorder_project_group_local :: proc(app: ^App_State, from_idx, to_idx: int) {
 	}
 	for &a in app.agents[:app.agent_count] do a.group = follow(a.group, from_idx, to_idx)
 	for &sp in app.splits do for &g in sp.draft_group[:sp.pane_count] do g = follow(g, from_idx, to_idx) // ⌘D panes
+	if app.sb_settle.kind == .Group do app.sb_settle.src_idx = follow(app.sb_settle.src_idx, from_idx, to_idx)
 }
 
 reorder_project_group :: proc(app: ^App_State, from_idx, to_idx: int) {
@@ -3706,7 +3709,9 @@ draw_sidebar_contents :: proc(
 				si := row.split_idx
 				pg := split_primary_group(app, si)
 				if is_floating && app.sb_drag.kind == .Group && pg == app.sb_drag.src_idx do continue
-				if split_drag_floating(app) && app.sb_drag.split_idx == si do continue // split_drag.odin: lifted
+				if split_drag_floating(&app.sb_drag) && app.sb_drag.split_idx == si do continue // split_drag.odin: lifted
+				if split_drag_floating(&app.sb_settle) && app.sb_settle.split_idx == si do continue
+				if sb_settling(app, .Group, pg) do continue
 				g_off := (pg >= 0 && pg < app.group_count) ? app.groups[pg].y_off_sp.value : f32(0)
 				rr := row.r
 				rr.y += g_off
@@ -3720,29 +3725,8 @@ draw_sidebar_contents :: proc(
 		dl.fade = sb_fade // lifted rows and the scrollbar stay crisp
 		// 3. Dia-style lifted floating session (when inside sidebar!) OR floating project group rendered ON TOP!
 		//    (When detached past the safe zone, the mini preview card renders at the top layer outside sidebar clip!)
-		if is_floating && !(app.sb_drag.kind != .Group && (sb_drag_out(&app.sb_drag) || app.split_vis.morph_sp.value > 0.02)) {
-			lift := clamp(app.sb_drag.lift_sp.value, 0.0, 1.0)
-			if split_drag_floating(app) {
-				ambient_anim |= split_drag_draw_ghost(dl, app, th, sm, mx, my) // split_drag.odin
-			} else if app.sb_drag.kind != .Group && app.sb_drag.src_idx >= 0 && app.sb_drag.src_idx < app.agent_count {
-				fr := Rect{app.sb_drag.cur_x, app.sb_drag.cur_y, app.sb_drag.block_w, app.sb_drag.block_h}
-				ambient_anim |= sbg_draw_lifted_row(dl, sg, app, app.sb_drag.src_idx, fr, lift, th, sm, mx, my)
-			} else if app.sb_drag.kind == .Group && app.sb_drag.src_idx >= 0 && app.sb_drag.src_idx < sg.group_count {
-				grp := app.sb_drag.src_idx
-				dx := app.sb_drag.cur_x - app.sb_drag.base_x
-				dy := app.sb_drag.cur_y - sg.group_lbl_y[grp]
-				card_r := Rect{app.sb_drag.cur_x - 4.0, app.sb_drag.cur_y - 4.0, app.sb_drag.block_w + 8.0, app.sb_drag.block_h + 6.0}
-				if lift > 0.01 {
-					sh_a := (th.dark ? f32(0.46) : f32(0.16)) * lift
-					draw_shadow(dl, card_r, 12.0, 18.0 * lift, 7.0 * lift, Color{0, 0, 0, sh_a})
-					surf := surface_color(th, 3)
-					surf[3] *= lift
-					bdr := Color{th.border_strong[0], th.border_strong[1], th.border_strong[2], th.border_strong[3] * lift}
-					draw_rect(dl, card_r, surf, 12.0, bdr, 1.0)
-				}
-				ambient_anim |= sbg_draw_floating_folder(dl, sg, app, grp, dx, dy, th, sm, mx, my)
-			}
-		}
+		ambient_anim |= sb_draw_lifted(dl, sg, app, &app.sb_settle, th, sm, mx, my) // sidebar_drag_settle.odin: dragged > settling > rest
+		ambient_anim |= sb_draw_lifted(dl, sg, app, &app.sb_drag, th, sm, mx, my)
 
 		fast_anim |= draw_overlay_scrollbar(dl, sg.list_vp_r, &app.sidebar_scroll, mx, my, th, dt)
 	}
@@ -4047,7 +4031,7 @@ app_frame :: proc "c" (
 	daemon_reconnect_tick() // daemon_handoff.odin: reconnects only after a lost connection
 	if len(g_app.client.provisional) > 0 do send_instant_tick(&g_app.client)
 	if daemon_client_connected(&g_app.client) {
-		owed := g_app.sync_owed && !sb_drag_floating(&g_app.sb_drag) // a drop's own echo usually gets there first
+		owed := g_app.sync_owed && !sb_drag_floating(&g_app.sb_drag) && !sb_drag_settling(&g_app.sb_settle) // a drop's own echo usually gets there first
 		if g_app.client.roster_version != g_app.daemon_sync_ver || owed {
 			g_app.daemon_sync_ver = g_app.client.roster_version
 			g_app.daemon_stream_ver = g_app.client.dirty_version
@@ -4508,15 +4492,10 @@ app_frame :: proc "c" (
 			if _, pressed := g_app.sb_drag.phase.(Sidebar_Drag_Press); pressed && (abs(ev.y - g_app.sb_drag.start_y) > 4.0 || abs(ev.x - g_app.sb_drag.start_x) > 4.0) {
 				g_app.sb_drag.phase = Sidebar_Drag_Lifted{}
 				g_app.sb_drag.lift_sp.target = 1.0
+				if sb_drag_same(&g_app.sb_settle, &g_app.sb_drag) do g_app.sb_settle = {} // caught again
 			}
 			if sb_drag_active(&g_app.sb_drag) {
-				// Raphael Salaja follow-through velocity lag on inner preview elements!
-				mdx := ev.x - prev_mx
-				mdy := ev.y - prev_my
-				g_app.split_vis.lag_x_sp.value = clamp(g_app.split_vis.lag_x_sp.value - mdx * 0.24, -10.0, 10.0)
-				g_app.split_vis.lag_y_sp.value = clamp(g_app.split_vis.lag_y_sp.value - mdy * 0.24, -8.0, 8.0)
-				g_app.split_vis.lag_x_sp.target = 0
-				g_app.split_vis.lag_y_sp.target = 0
+				g_app.split_vis.lag_moved += {ev.x - prev_mx, ev.y - prev_my} // stepped once a frame, however many events it took
 
 				if g_app.sb_drag.kind != .Group {
 					// Safe zone hysteresis: drag > 34pt past sidebar edge to morph into mini preview card;
@@ -4526,6 +4505,8 @@ app_frame :: proc "c" (
 					is_out := sb_drag_out(&g_app.sb_drag)
 					if !is_out && out_dist > 34.0 && !split_drag_on_draft(&g_app) {
 						g_app.sb_drag.phase = Sidebar_Drag_Out{}
+						g_app.sb_drag.went_out = true
+						g_app.sb_settle.went_out = false // one card: the one before lands as its row
 					} else if is_out && out_dist < 10.0 {
 						g_app.sb_drag.phase = Sidebar_Drag_Lifted{}
 					}
@@ -4681,29 +4662,7 @@ app_frame :: proc "c" (
 							}
 						}
 					}
-					// Hand off to smooth Dia release settle spring!
-					// On .Unsettle, only aim at a previewed slot in the active list; if the folder is
-					// collapsed (no row rect), glide toward its header or settle in place.
-					tx := g_app.sb_drag.base_x
-					ty := g_app.sb_drag.cur_y
-					if g_app.sb_drag.kind != .Group {
-						if drop == .Unsettle {
-							if rr, ok := sidebar_find_agent_rect(&sg, g_app.sb_drag.src_idx); ok && rr.y < sg.sbg.shelf_r[1].y {
-								tx = rr.x
-								ty = rr.y
-							} else if grp := g_app.agents[g_app.sb_drag.src_idx].group; grp >= 0 && grp < sg.group_count && sg.sbg.folder_vis[grp] {
-								tx = sg.group_hdr_r[grp].x
-								ty = sg.group_hdr_r[grp].y
-							}
-						} else if rr, ok := sidebar_find_agent_rect(&sg, g_app.sb_drag.src_idx); ok {
-							tx = rr.x
-							ty = rr.y
-						}
-					} else if g_app.sb_drag.src_idx >= 0 && g_app.sb_drag.src_idx < sg.group_count {
-						tx = sg.group_hdr_r[g_app.sb_drag.src_idx].x
-						ty = sg.group_lbl_y[g_app.sb_drag.src_idx]
-					}
-					sb_drag_settle(&g_app.sb_drag, tx, ty)
+					sb_settle_begin(&g_app, &sg, &g_app.sb_drag) // sidebar_drag_settle.odin
 				}
 			case Sidebar_Drag_Press:
 				// Clean click (did not cross 4pt drag threshold) -> select session OR collapse/expand project!
@@ -4738,7 +4697,7 @@ app_frame :: proc "c" (
 		case .Right_Mouse_Down:
 			g_app.mouse_x = ev.x
 			g_app.mouse_y = ev.y
-			g_app.sb_drag = {}
+			sb_settle_hand_over(&g_app)
 			// Dismiss any open context menu before checking new target
 			if top, has_top := behavior_top_overlay(&g_app.beh); has_top && top.id == ID_CONTEXT_MENU {
 				behavior_dismiss_top(&g_app.beh)
@@ -5868,6 +5827,7 @@ app_frame :: proc "c" (
 					if rect_contains(sg.group_hdr_r[grp], ev.x, ev.y) {
 						bh := max(24.0, sg.group_end_y[grp] - sg.group_lbl_y[grp])
 						bw := sg.group_plus_r[grp].x + sg.group_plus_r[grp].w - sg.group_hdr_r[grp].x
+						sb_settle_hand_over(&g_app)
 						g_app.sb_drag = Sidebar_Drag_State{
 							phase    = Sidebar_Drag_Press{},
 							kind     = .Group,
@@ -5922,6 +5882,7 @@ app_frame :: proc "c" (
 									} else {
 										// Arm drag WITHOUT switching active_agent yet so dragging out splits onto the CURRENT session!
 										// Clean clicks without dragging select the session immediately on Mouse_Up!
+										sb_settle_hand_over(&g_app)
 										g_app.sb_drag = Sidebar_Drag_State{
 											phase      = Sidebar_Drag_Press{},
 											kind       = .Agent,
@@ -6245,7 +6206,7 @@ app_frame :: proc "c" (
 						lk := g_app.words_wi.links[li]
 						if rect_contains(lk.r, ev.x, ev.y) {
 							if lk.image.w > 0 && ev.mods == 0 {
-								zoom_open_image(lk.url, ZOOM_KEY_MARKDOWN | u64(li), lk.image, false, 10)
+								zoom_open_image(lk.url, ZOOM_KEY_MARKDOWN | u64(li), lk.image, false, 10, chat_vp)
 							} else if cua_rec_is_url(lk.url) {
 								_ = cua_rec_modal_open(&g_app, cua_rec_id_from_url(lk.url), width, height)
 							} else if file_link_is_local(lk.url) {
@@ -6386,27 +6347,25 @@ app_frame :: proc "c" (
 
 	// Step Dia-style per-row & per-project displacement springs + split morph/drop-zone/follow-through springs!
 	for gi in 0 ..< g_app.group_count {
-		anim |= spring_step(&g_app.groups[gi].y_off_sp, dt, 0.16)
+		anim |= spring_step(&g_app.groups[gi].y_off_sp, dt, 0.16, eps = SPRING_EPS_PX)
 	}
 	for ai in 0 ..< g_app.agent_count {
-		anim |= spring_step(&g_app.agents[ai].y_off_sp, dt, 0.15)
+		anim |= spring_step(&g_app.agents[ai].y_off_sp, dt, 0.15, eps = SPRING_EPS_PX)
 	}
 	anim |= sb_swipe_tick(&g_app, dt) // sidebar_swipe.odin: a released row springs home
 	fw_anim := spring_step(&g_app.full_width_sp, dt, 0.16)
 	anim |= fw_anim
 	anim |= spring_step(&g_app.split_vis.morph_sp, dt, 0.15)
-	anim |= spring_step(&g_app.split_vis.zone_x_sp, dt, 0.15)
-	anim |= spring_step(&g_app.split_vis.zone_y_sp, dt, 0.15)
-	anim |= spring_step(&g_app.split_vis.zone_w_sp, dt, 0.15)
-	anim |= spring_step(&g_app.split_vis.zone_h_sp, dt, 0.15)
+	anim |= spring_step(&g_app.split_vis.zone_x_sp, dt, 0.15, eps = SPRING_EPS_PX)
+	anim |= spring_step(&g_app.split_vis.zone_y_sp, dt, 0.15, eps = SPRING_EPS_PX)
+	anim |= spring_step(&g_app.split_vis.zone_w_sp, dt, 0.15, eps = SPRING_EPS_PX)
+	anim |= spring_step(&g_app.split_vis.zone_h_sp, dt, 0.15, eps = SPRING_EPS_PX)
 	anim |= spring_step(&g_app.split_vis.zone_alpha_sp, dt, 0.12)
-	anim |= spring_step(&g_app.split_vis.lag_x_sp, dt, 0.20)
-	anim |= spring_step(&g_app.split_vis.lag_y_sp, dt, 0.20)
-	if sb_drag_floating(&g_app.sb_drag) {
-		lift_a := spring_step(&g_app.sb_drag.lift_sp, dt, 0.12)
-		anim |= lift_a
-		anim |= sb_drag_settle_step(&g_app, active_sg, lift_a, dt)
-	}
+	for limit, k in ([2]f32{10, 8}) do anim |= lag_step(&g_app.split_vis.lag[k], g_app.split_vis.lag_moved[k], dt, limit)
+	g_app.split_vis.lag_moved = {}
+	if sb_drag_active(&g_app.sb_drag) do anim |= spring_step(&g_app.sb_drag.lift_sp, dt, 0.12)
+	anim |= sb_settle_step(&g_app, active_sg, &g_app.sb_settle, dt) // sidebar_drag_settle.odin
+	anim |= sb_settle_step(&g_app, active_sg, &g_app.sb_drag, dt)
 
 	sheet = lay.sheet_r
 	sb_toggle_r = Rect{sheet.x + lay.sheet_hdr_x, hdr_cy - 14.0, 28, 28}
@@ -7581,13 +7540,8 @@ app_frame :: proc "c" (
 	anim |= row_card_frame(&dl, &g_app, active_sg, &th, mx, my, blocked, width, height, dt) // row_card.odin
 	mx, my = raw_mx, raw_my
 	g_tip.mx, g_tip.my = raw_mx, raw_my
-	if sb_drag_floating(&g_app.sb_drag) && g_app.sb_drag.kind != .Group && (sb_drag_out(&g_app.sb_drag) || g_app.split_vis.morph_sp.value > 0.02) {
-		anim |= draw_mini_tab_preview_card(
-			&dl, g_app.sb_drag.src_idx, mx, my,
-			g_app.sb_drag.cur_x, g_app.sb_drag.cur_y, g_app.sb_drag.block_w, g_app.sb_drag.block_h,
-			g_app.split_vis.morph_sp.value, g_app.sb_drag.lift_sp.value,
-			&g_app, &th, sm,
-		)
+	for d in ([2]^Sidebar_Drag_State{&g_app.sb_settle, &g_app.sb_drag}) do if sb_drag_floating(d) && sb_drag_as_card(&g_app, d) {
+		anim |= draw_mini_tab_preview_card(&dl, d.src_idx, mx, my, d.cur_x, d.cur_y, d.block_w, d.block_h, g_app.split_vis.morph_sp.value, d.lift_sp.value, &g_app, &th, sm)
 	}
 	sbsel_draw_drag_badge(&dl, &g_app, mx, my, &th) // sidebar_select.odin: count of a multi-row drag
 

@@ -65,8 +65,8 @@ Split_Visual_State :: struct {
 	zone_h_sp:       Spring,
 	zone_alpha_sp:   Spring,
 	zone_has_pos:    bool,
-	lag_x_sp:        Spring,          // Follow-through inner lag (Dia / Raphael Salaja feel!)
-	lag_y_sp:        Spring,
+	lag:             [2]f32,          // Follow-through: the card's content trails the pointer by this (sidebar_drag_settle.odin)
+	lag_moved:       [2]f32,          // pointer movement since the last frame
 	pane_scrolls:    [MAX_SPLIT_PANES]Scroll_Area,
 	pane_auto_scroll:[MAX_SPLIT_PANES]bool,
 	split_btn_r:     Rect, // Toolbar's split menu button (toolbar.odin); zero outside a split
@@ -1081,8 +1081,8 @@ draw_mini_tab_preview_card :: proc(
 	r := Rect{rx, ry, rw, rh}
 
 	// Follow-through inner displacement (Raphael Salaja's Dia Split Tabs principle!)
-	lx := app.split_vis.lag_x_sp.value * m
-	ly := app.split_vis.lag_y_sp.value * m
+	lx := app.split_vis.lag.x * m
+	ly := app.split_vis.lag.y * m
 
 	// Deep tactile floating shadow + elevated translucent window card
 	eff := max(lift, m)

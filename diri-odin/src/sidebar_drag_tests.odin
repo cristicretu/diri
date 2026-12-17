@@ -38,16 +38,42 @@ test_sidebar_drag_settles_into_its_slot :: proc(t: ^testing.T) {
 	defer free(sg)
 	sg.rows[0] = Sidebar_Hit_Row{.Agent, 0, 0, Rect{10, 100, 200, 30}}
 	sg.row_count = 1
+	app.agent_count = 1
 	d := &app.sb_drag
 	d^ = {phase = Sidebar_Drag_Lifted{}, kind = .Agent, cur_x = 60, cur_y = 240}
-	testing.expect(t, !sb_drag_settle_step(app, sg, false, 1.0 / 120) && sb_drag_lifted(d), "still held: nothing settles")
-	sb_drag_settle(d, 10, 100)
+	testing.expect(t, !sb_settle_step(app, sg, d, 1.0 / 120) && sb_drag_lifted(d), "still held: nothing settles")
+	sb_settle_begin(app, sg, d)
 	testing.expect(t, sb_drag_settling(d) && !sb_drag_active(d))
 	frames := 0
-	for sb_drag_settle_step(app, sg, false, 1.0 / 120) && frames < 600 {
+	for sb_settle_step(app, sg, d, 1.0 / 120) && frames < 600 {
 		frames += 1
 		if frames == 5 do sg.rows[0].r.y = 130 // a row above it opened: the slot moved
 	}
 	testing.expectf(t, frames > 5 && frames < 600, "%d frames", frames)
 	testing.expect(t, d.phase == nil, "in its slot the drag is over")
+}
+
+// Picking up the next thing hands the one still landing over, whatever it is; only its own slot is left empty.
+@(test)
+test_sidebar_drag_hands_over_each_kind :: proc(t: ^testing.T) {
+	app := new(App_State)
+	defer free(app)
+	for kind in Sidebar_Drag_Kind {
+		app.sb_settle = {}
+		app.sb_drag = {phase = Sidebar_Drag_Lifted{}, kind = kind, src_idx = 2}
+		sb_settle_hand_over(app)
+		testing.expect(t, app.sb_drag.phase == nil && app.sb_settle.phase == nil, "still held: dropped, not landing")
+
+		app.sb_drag = {phase = Sidebar_Drag_Settling{}, kind = kind, src_idx = 2, went_out = true}
+		sb_settle_hand_over(app)
+		testing.expect(t, app.sb_drag.phase == nil && sb_drag_settling(&app.sb_settle))
+		for other in Sidebar_Drag_Kind do testing.expect_value(t, sb_settling(app, other, 2), other == kind)
+		testing.expect(t, !sb_settling(app, kind, 1))
+
+		// Back from the workspace it is the card until that has morphed back; a project never is.
+		app.split_vis.morph_sp.value = 1
+		testing.expect_value(t, sb_drag_as_card(app, &app.sb_settle), kind != .Group)
+		app.split_vis.morph_sp.value = 0
+		testing.expect(t, !sb_drag_as_card(app, &app.sb_settle))
+	}
 }

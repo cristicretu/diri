@@ -24,9 +24,10 @@ Sidebar_Drag_Press :: struct {} // down, not moved yet: let go here it is a clic
 Sidebar_Drag_Lifted :: struct {} // held in the list
 Sidebar_Drag_Out :: struct {} // past the sidebar's edge: the card over the workspace
 
-// Let go: the row springs into its slot.
+// Let go: the row springs into its slot (sidebar_drag_settle.odin).
 Sidebar_Drag_Settling :: struct {
-	x_sp, y_sp: Spring,
+	x_sp: Spring,
+	y_sp: Spring, // in the list's own space: y + sidebar_scroll.offset
 }
 
 Sidebar_Drag_State :: struct {
@@ -46,6 +47,7 @@ Sidebar_Drag_State :: struct {
 	block_w:    f32,
 	block_h:    f32,
 	lift_sp:    Spring, // 0 -> 1 lifted shadow/elevation progress
+	went_out:   bool, // was out at some point: the card's morph is this drag's
 	split_idx:  int, // kind .Split
 	split_pane: int, // kind .Split: pane grabbed, carried alone once dragged out of the sidebar
 }
@@ -98,27 +100,7 @@ sb_drag_is_split :: proc(d: ^Sidebar_Drag_State) -> bool {
 	return d.phase != nil && d.kind == .Split
 }
 
-// Let go: from where it is to its slot at (x, y).
-sb_drag_settle :: proc(d: ^Sidebar_Drag_State, x, y: f32) {
-	d.phase = Sidebar_Drag_Settling{x_sp = {value = d.cur_x, target = x}, y_sp = {value = d.cur_y, target = y}}
-	d.lift_sp.target = 0
-}
-
-// One frame on the way back, towards where the slot is now. True while anything still moves; the drag is
-// over when the row is in its slot and the card it may have been is gone.
-sb_drag_settle_step :: proc(app: ^App_State, sg: ^Sidebar_Geom, lift_moving: bool, dt: f32) -> bool {
-	d := &app.sb_drag
-	s, settling := &d.phase.(Sidebar_Drag_Settling)
-	if !settling do return false
-	switch d.kind {
-	case .Agent, .Split:
-		if rr, ok := sidebar_find_agent_rect(sg, d.src_idx); ok do s.x_sp.target, s.y_sp.target = rr.x, rr.y
-	case .Group:
-		if d.src_idx >= 0 && d.src_idx < sg.group_count do s.x_sp.target, s.y_sp.target = sg.group_hdr_r[d.src_idx].x, sg.group_lbl_y[d.src_idx]
-	}
-	mx := spring_step(&s.x_sp, dt, 0.14)
-	my := spring_step(&s.y_sp, dt, 0.14)
-	d.cur_x, d.cur_y = s.x_sp.value, s.y_sp.value
-	if !mx && !my && !lift_moving && d.lift_sp.value < 0.01 && app.split_vis.morph_sp.value < 0.01 do d^ = {}
-	return mx || my
+// Both hold the same row or project: the one landing was caught again.
+sb_drag_same :: proc(a, b: ^Sidebar_Drag_State) -> bool {
+	return a.phase != nil && b.phase != nil && (a.kind == .Group) == (b.kind == .Group) && a.src_idx == b.src_idx
 }

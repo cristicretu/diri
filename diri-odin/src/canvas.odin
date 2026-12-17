@@ -45,6 +45,8 @@ CANVAS_ANIM_S        :: f32(0.34)
 CANVAS_XFADE_S       :: f32(0.2) // a tile that becomes the session crossfades into it
 CANVAS_PAN_TAU       :: f32(0.32) // momentum after a drag
 CANVAS_ZOOM_TAU      :: f32(0.14) // and after a pinch
+CANVAS_HAND_TAU      :: f32(0.018) // the hand's speed, smoothed (0.6 of a 60 Hz sample is new)
+CANVAS_GAP_MAX       :: f32(0.05) // longer than this it had stopped
 CANVAS_BAND          :: f32(0.25) // how far (ln zoom) a pinch can stretch past either end
 CANVAS_DOT_MIN       :: f32(40)  // dot field spacing on screen before a coarser level takes over
 CANVAS_CACHE_QUADS   :: 60_000   // ~7 MB of kept miniatures at most, freed when the canvas closes
@@ -145,6 +147,7 @@ Canvas_Pinch :: struct {
 	x, y: f32,
 	raw:  f32, // ln(zoom) the fingers asked for, before the rubber band
 	acc:  f32, // ln(zoom) moved since the last tick
+	gap:  f32, // seconds it moved in (canvas_velocity)
 	v:    f32, // ln(zoom) per second
 	wall: time.Tick, // when they last moved
 }
@@ -197,6 +200,7 @@ Canvas_Drag_Isle :: struct {
 Canvas_Pan :: struct {
 	last_x, last_y: f32,
 	acc_x, acc_y:   f32, // moved since the last tick
+	gap:            f32, // seconds it moved in (canvas_velocity)
 	vx, vy:         f32, // screen points per second
 	wall:           time.Tick, // when it last moved
 }
@@ -221,6 +225,8 @@ Canvas_State :: struct {
 	seen_len:   int,
 	live_agent: i32, // the session drawn by its own code
 	xfade:      f32, // 1 → 0: the live tile still showing its miniature over itself
+	put_ids:    [MAX_AGENTS]u64, // tile_ids of what was put down last: over the rest until something else is picked up
+	put_n:      int,
 	// remembered overview, in tile units (layout.json)
 	saved:      Maybe(Canvas_Cam),
 	spots:      [dynamic]Canvas_Spot,
@@ -698,10 +704,59 @@ tile_at :: proc(sx, sy: f32) -> int {
 	c := &g_canvas
 	wx, wy := canvas_s2w(c.cam, c.fr.vp, sx, sy)
 	if d, ok := c.pointer.(Canvas_Drag_Tile); ok && int(d.tile) < c.n && rect_contains(c.tiles[d.tile].r, wx, wy) do return int(d.tile)
+	under := -1
 	for i := c.n - 1; i >= 0; i -= 1 {
-		if rect_contains(c.tiles[i].r, wx, wy) do return i
+		if !rect_contains(c.tiles[i].r, wx, wy) do continue
+		if tile_put_down(i) do return i
+		if under < 0 do under = i
 	}
-	return -1
+	return under
+}
+
+@(private = "file")
+tile_put_down :: proc(i: int) -> bool {
+	c := &g_canvas
+	for id in c.put_ids[:c.put_n] do if id == c.tile_ids[i] do return true
+	return false
+}
+
+// Tiles draw in three bands: what is being dragged, over what was put down last, over the rest. A tile
+// let go half over another one stays in front instead of dropping behind it on the same frame.
+Canvas_Band :: enum u8 {
+	Rest,
+	Put_Down,
+	Dragged,
+}
+
+canvas_tile_bands :: proc(app: ^App_State, out: []Canvas_Band) {
+	c := &g_canvas
+	with_sel := false
+	if d, ok := c.pointer.(Canvas_Drag_Tile); ok do with_sel = canvas_drag_moves_selection(app, int(d.tile))
+	for i in 0 ..< c.n {
+		held := false
+		#partial switch d in c.pointer { // every other use of the pointer holds nothing
+		case Canvas_Drag_Tile: held = i32(i) == d.tile || (with_sel && canvas_tile_selected(app, i))
+		case Canvas_Drag_Isle: held = i32(c.tiles[i].group) == d.group
+		}
+		out[i] = held ? .Dragged : tile_put_down(i) ? .Put_Down : .Rest
+	}
+}
+
+// Letting go: what is in hand becomes what was put down last.
+@(private = "file")
+put_down :: proc(app: ^App_State) {
+	c := &g_canvas
+	#partial switch _ in c.pointer {
+	case Canvas_Drag_Tile, Canvas_Drag_Isle:
+	case: return
+	}
+	bands: [MAX_AGENTS]Canvas_Band
+	canvas_tile_bands(app, bands[:])
+	c.put_n = 0
+	for i in 0 ..< c.n do if bands[i] == .Dragged {
+		c.put_ids[c.put_n] = c.tile_ids[i]
+		c.put_n += 1
+	}
 }
 
 @(private = "file")
@@ -757,6 +812,7 @@ canvas_open_here :: proc(app: ^App_State, fr: Canvas_Frame) -> bool {
 	c.laid_out = true // the tiles are this opening's: one that goes from here on fades
 	c.mode = nil
 	c.pointer = nil
+	c.put_n = 0
 	c.xfade = 0
 	active := app.active_agent
 	c.live_agent = i32(active)
@@ -965,6 +1021,19 @@ canvas_key :: proc(app: ^App_State, k: Canvas_Key, fr: Canvas_Frame) {
 	}
 }
 
+// The speed of a hand that moved by `moved` over the last `gap` seconds, smoothed into `v`. `gap` is the
+// time since it last moved, not the frame's: a 60 Hz pointer on a 120 Hz screen moves every other frame.
+canvas_velocity :: proc(v, moved, gap: f32) -> f32 {
+	gap := clamp(gap, 1.0 / 1000, CANVAS_GAP_MAX)
+	return v + (moved / gap - v) * ease_k(gap, CANVAS_HAND_TAU)
+}
+
+// Coasting for `dt` with the speed dying away over `tau`: how far it goes, and the speed left.
+canvas_coast :: proc(v, dt, tau: f32) -> (by, left: f32) {
+	k := ease_k(dt, tau)
+	return v * tau * k, v * (1 - k)
+}
+
 // Once per frame while open: momentum, the flight, and a session chosen elsewhere (sidebar, ⌘1…9).
 canvas_tick :: proc(app: ^App_State, dt: f32) -> (anim: bool) {
 	c := &g_canvas
@@ -1021,17 +1090,21 @@ canvas_tick :: proc(app: ^App_State, dt: f32) -> (anim: bool) {
 	dt := max(dt, 1.0 / 240)
 
 	// A pan: how fast it goes, for when it is let go.
-	if p, ok := &c.pointer.(Canvas_Pan); ok && (p.acc_x != 0 || p.acc_y != 0) {
-		p.vx = p.vx * 0.4 + (p.acc_x / dt) * 0.6
-		p.vy = p.vy * 0.4 + (p.acc_y / dt) * 0.6
-		p.acc_x, p.acc_y = 0, 0
+	if p, ok := &c.pointer.(Canvas_Pan); ok {
+		p.gap += dt
+		if p.acc_x != 0 || p.acc_y != 0 {
+			p.vx = canvas_velocity(p.vx, p.acc_x, p.gap)
+			p.vy = canvas_velocity(p.vy, p.acc_y, p.gap)
+			p.acc_x, p.acc_y, p.gap = 0, 0, 0
+		}
 	}
 
 	// `settle` may start a flight, so each case writes its own mode before calling it.
 	pinch_speed :: proc(p: ^Canvas_Pinch, dt: f32) {
+		p.gap += dt
 		if p.acc == 0 do return
-		p.v = p.v * 0.4 + (p.acc / dt) * 0.6
-		p.acc = 0
+		p.v = canvas_velocity(p.v, p.acc, p.gap)
+		p.acc, p.gap = 0, 0
 	}
 	switch m in c.mode {
 	case Canvas_Pinch:
@@ -1054,17 +1127,18 @@ canvas_tick :: proc(app: ^App_State, dt: f32) -> (anim: bool) {
 		g := m
 		zoomed := g.vz != 0
 		if zoomed {
-			zoom_step(&g.raw, g.vz * dt, g.x, g.y)
 			tau := (g.raw > 0 || g.raw < math.ln(zmin())) ? f32(0.05) : CANVAS_ZOOM_TAU // past an end: it stops soon
-			g.vz *= math.exp(-dt / tau)
+			by: f32
+			by, g.vz = canvas_coast(g.vz, dt, tau)
+			zoom_step(&g.raw, by, g.x, g.y)
 			if abs(g.vz) < 0.08 do g.vz = 0
 		}
 		if g.vx != 0 || g.vy != 0 {
-			c.cam.x -= g.vx * dt / c.cam.z
-			c.cam.y -= g.vy * dt / c.cam.z
-			k := math.exp(-dt / CANVAS_PAN_TAU)
-			g.vx *= k
-			g.vy *= k
+			by: [2]f32
+			by.x, g.vx = canvas_coast(g.vx, dt, CANVAS_PAN_TAU)
+			by.y, g.vy = canvas_coast(g.vy, dt, CANVAS_PAN_TAU)
+			c.cam.x -= by.x / c.cam.z
+			c.cam.y -= by.y / c.cam.z
 			if g.vx * g.vx + g.vy * g.vy < 36 do g.vx, g.vy = 0, 0
 		}
 		c.mode = (g.vz != 0 || g.vx != 0 || g.vy != 0) ? g : nil
@@ -1290,6 +1364,7 @@ canvas_event :: proc(app: ^App_State, ev: Event, fr: Canvas_Frame) -> bool {
 		canvas_menu_press(app, press, ev.mods) // canvas_menu.odin: ⇧ selects
 		return true
 	case .Mouse_Up:
+		put_down(app)
 		was := c.pointer
 		c.pointer = nil
 		switch p in was {
@@ -1550,18 +1625,10 @@ canvas_draw :: proc(dl: ^Draw_List, app: ^App_State, th: ^Theme, fr: Canvas_Fram
 			}
 		}
 	}
-	drag_tile: i32 = -1
-	if d, ok := c.pointer.(Canvas_Drag_Tile); ok do drag_tile = d.tile
-	group_drag := drag_tile >= 0 && canvas_drag_moves_selection(app, int(drag_tile))
-	for i in 0 ..< c.n {
-		if i32(i) == c.live_tile || i32(i) == drag_tile || (group_drag && canvas_tile_selected(app, i)) do continue
-		canvas_draw_tile_body(dl, app, th, sm, i, fr, 1)
-	}
-	// What is being dragged goes over the rest.
-	if group_drag {
-		for i in 0 ..< c.n do if i32(i) != c.live_tile && canvas_tile_selected(app, i) do canvas_draw_tile_body(dl, app, th, sm, i, fr, 1)
-	} else if drag_tile >= 0 && drag_tile != c.live_tile {
-		canvas_draw_tile_body(dl, app, th, sm, int(drag_tile), fr, 1)
+	bands: [MAX_AGENTS]Canvas_Band
+	canvas_tile_bands(app, bands[:])
+	for band in Canvas_Band {
+		for i in 0 ..< c.n do if i32(i) != c.live_tile && bands[i] == band do canvas_draw_tile_body(dl, app, th, sm, i, fr, 1)
 	}
 	// Tiles of sessions that just left, fading where they were.
 	for gi in 0 ..< c.nghost {

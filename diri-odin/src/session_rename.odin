@@ -71,7 +71,7 @@ rename_start :: proc(app: ^App_State, idx: int) -> bool {
 	rename_select_all()
 	field_history_sync(field_history_for(&s.field, s.serial), app.elapsed_sec)
 	app.beh.focused_id = ID_SESSION_RENAME
-	app.sb_drag = {}
+	app.sb_drag, app.sb_settle = {}, {}
 	if !app.sidebar_open {
 		s.peeked = !app.sidebar_peeking
 		app.sidebar_peeking = true
