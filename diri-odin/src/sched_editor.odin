@@ -120,7 +120,7 @@ g_sched_ed: Sched_Ed
 put_field :: proc(f: ^Text_Field, s: string) {
 	b := field_bytes(f)
 	f.len = copy(b, s)
-	f.cursor, f.sel_anchor, f.select_all = f.len, -1, false
+	f.cursor, f.sel_anchor = f.len, -1
 	f.cursor_active = true
 	f.marked_len = 0
 }
@@ -448,10 +448,7 @@ focus :: proc(to: Ed_Focus) {
 	if e.focus == .Date || e.focus == .Time || e.focus == .Every do write_times(g_app.locale)
 	e.focus = to
 	if to != .Prompt {
-		if f := field_for(to); f != nil && f.len > 0 { // the next thing typed replaces it
-			f.sel_anchor, f.cursor, f.select_all = 0, f.len, true
-			f.cursor_active = true
-		}
+		if f := field_for(to); f != nil do field_select_all(f) // the next thing typed replaces it
 	}
 }
 
@@ -831,7 +828,7 @@ sched_ed_move :: proc(app: ^App_State, ev: Event) {
 	if e.drag != .None {
 		if f := field_for(e.drag); f != nil {
 			at := index_at(e.drag, ev.x, ev.y)
-			f.cursor, f.sel_anchor, f.cursor_active, f.select_all = at, at == e.anchor ? -1 : e.anchor, true, false
+			f.cursor, f.sel_anchor, f.cursor_active = at, at == e.anchor ? -1 : e.anchor, true
 		}
 		return
 	}
@@ -904,7 +901,7 @@ sched_ed_press :: proc(app: ^App_State, ev: Event) -> bool {
 	case ev.kind == .Right_Mouse_Down: field_move_cursor(tf, at, false)
 	case clicks >= 2:
 		lo, hi := text_unit_range(field_str(tf), at, clicks) // edit_commands.odin
-		tf.sel_anchor, tf.cursor, tf.cursor_active, tf.select_all = lo, hi, true, false
+		tf.sel_anchor, tf.cursor, tf.cursor_active = lo, hi, true
 	case ev.mods & MOD_SHIFT != 0: field_move_cursor(tf, at, true)
 	case (f == .Date || f == .Time || f == .Every) && fresh: // a first click selects it all: typing replaces it
 	case:

@@ -185,7 +185,6 @@ snap_restore :: proc(f: ^Text_Field, s: Field_Snap) {
 	f.cursor = clamp(s.cursor, 0, n)
 	f.sel_anchor = -1
 	f.cursor_active = true
-	f.select_all = false
 	f.marked_len = 0
 	f.stick_bottom = (f.cursor == f.len)
 }
@@ -354,12 +353,7 @@ edit_field_apply :: proc(f: ^Text_Field, cmd: Edit_Cmd, allow_newlines: bool, h:
 		if f == &g_app.composer_field do clip = composer_inline_paste(clip) // plain text never makes an image (inline_images.odin)
 		return true, field_append_text(f, clip, allow_newlines)
 	case .Select_All:
-		if f.len > 0 {
-			f.cursor_active = true
-			f.sel_anchor = 0
-			f.cursor = f.len
-			f.select_all = true
-		}
+		field_select_all(f)
 		return true, false
 	case .Undo:
 		ok := field_history_undo(h, now)
@@ -450,7 +444,6 @@ text_unit_range :: proc(s: string, i: int, clicks: int) -> (lo, hi: int) {
 
 pointer_select :: proc(f: ^Text_Field, anchor, head: int) {
 	field_sync_cursor(f)
-	f.select_all = false
 	f.sel_anchor = clamp(anchor, 0, f.len)
 	f.cursor = clamp(head, 0, f.len)
 	if f.sel_anchor == f.cursor do f.sel_anchor = -1

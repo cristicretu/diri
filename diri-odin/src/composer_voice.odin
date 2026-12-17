@@ -148,7 +148,6 @@ dict_field_set :: proc(f: ^Text_Field, parts: ..string) -> int {
 	f.cursor = n
 	f.sel_anchor = -1
 	f.marked_len = 0
-	f.select_all = false
 	f.cursor_active = true
 	f.stick_bottom = true
 	return n

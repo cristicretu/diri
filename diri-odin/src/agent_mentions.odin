@@ -760,7 +760,6 @@ mention_apply_completion :: proc(f: ^Text_Field, st: ^Mention_Popup_State, candi
 	f.cursor = new_cur
 	f.cursor_active = true
 	f.sel_anchor = -1
-	f.select_all = false
 	f.marked_len = 0
 	f.stick_bottom = true
 	mention_popup_close(st)

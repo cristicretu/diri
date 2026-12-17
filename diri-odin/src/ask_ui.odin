@@ -303,7 +303,7 @@ ask_ui_submit :: proc(app: ^App_State, live: ^Store_Thread, p: ^Pending_Ask) {
 		f := &app.composer_field
 		for w, qi in u.typed {
 			if len(w) == 0 || len(u.custom[qi]) > 0 do continue
-			f.cursor, f.sel_anchor, f.select_all = f.len, -1, false
+			f.cursor, f.sel_anchor = f.len, -1
 			if f.len > 0 do _ = field_append_text(f, "\n", true)
 			_ = field_append_text(f, w, true)
 		}

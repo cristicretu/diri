@@ -546,7 +546,7 @@ draw_ff_text_input :: proc(
 		avail := max(30.0, inner.w - 14.0)
 		scroll_x := w > avail ? (w - avail) : 0.0
 		dx := tx - scroll_x
-		if field.select_all && focused {
+		if focused && field_all_selected(field) {
 			// Hugs exact line height cleanly (never a giant tall box!)
 			draw_rect(dl, Rect{dx - 2, line_box.y + 1, w + 4, line_box.h - 2}, th.active_fill, 5.0)
 		}
@@ -558,7 +558,7 @@ draw_ff_text_input :: proc(
 			mw = draw_text_centered_y(dl, marked, dx + w, line_box, pt, th.text, .Regular)
 			draw_rect(dl, Rect{dx + w, line_box.y + line_box.h - 2, mw, 1.5}, caret_col)
 		}
-		if focused && !field.select_all {
+		if focused && !field_all_selected(field) {
 			cx := dx + w + mw + 1.5
 			if caret_visible(cx, caret_y, 1.5, caret_h) do draw_rect(dl, Rect{cx, caret_y, 1.5, caret_h}, caret_col, 0.75)
 			out_ime_rect^ = {cx, caret_y, 2, caret_h}

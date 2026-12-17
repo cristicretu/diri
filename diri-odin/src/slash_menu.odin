@@ -138,7 +138,6 @@ slash_apply_completion :: proc(f: ^Text_Field, st: ^Mention_Popup_State, idx: in
 	f.cursor = min(n, s0 + len(name) + 1)
 	f.cursor_active = true
 	f.sel_anchor = -1
-	f.select_all = false
 	f.marked_len = 0
 	f.stick_bottom = true
 	mention_popup_close(st)

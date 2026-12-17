@@ -826,7 +826,7 @@ rename_start :: proc(i: int) {
 	if s == nil do return
 	field_clear(&g_mcpx_fields[3])
 	field_append_text(&g_mcpx_fields[3], s.name)
-	g_mcpx_fields[3].select_all = true
+	field_select_all(&g_mcpx_fields[3])
 	p.rename_row = i
 	p.focus = 3
 }
